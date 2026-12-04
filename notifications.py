@@ -44,6 +44,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "steward": "이슈 정리자",
               "dispose": "위임 처분",
               "perm_ask": "권한 창",
+              "team": "팀",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}

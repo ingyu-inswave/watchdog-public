@@ -243,3 +243,46 @@ def test_report_and_file_shapes(run):
     assert [c["op"] for c in files] == ["append", "update"] and all(set(c["data"]) == FILE for c in files)
     todo = [c for c in changes if c["entity"] == "todo"][0]
     assert todo["op"] == "append" and set(todo["data"]) == TODO
+
+
+def test_pan_c_requests_in_contract(run):
+    """판 C 가 서버에 기대는 여섯 계약(spec 0.2 의 9) — 판 B 시험(`test_server_api.py`)에만 있던 것을 골든에도 한 줄씩."""
+    a = run.api
+    # 1) me.ranges 일곱 표
+    code, _, me = a.get("/me")
+    assert code == 200 and set(me["ranges"]) == SEVEN
+    # 2) 콘솔이 보낸 쓰기(src.kind=sync)는 맡는 방식(owner)이 접히지 않는다
+    iid0 = a.new_issue("맡김", owner="claude", src={"kind": "sync", "detail": ""})
+    assert a.get(f"/issues/{iid0}")[2]["issue"]["owner"] == "claude"
+    # 3) 결정 만들기 — log_text / log_id / 로그 없음 / step
+    iid = a.new_issue()
+    code, _, one = a.post(f"/issues/{iid}/decisions", {"log_text": "[결정 필요] 하나", "title": "하나", "body": "",
+                                                        "step": "설계"})
+    assert code == 201 and one["log"] and one["decision"]["log_id"] == one["log"]["id"]
+    assert one["decision"]["step"] == "설계"
+    code, _, lg = a.post(f"/issues/{iid}/logs", {"text": "[결정 필요] 둘"})
+    assert code == 201
+    code, _, two = a.post(f"/issues/{iid}/decisions", {"log_id": lg["log"]["id"], "title": "둘", "body": ""})
+    assert code == 201 and two["log"] is None and two["decision"]["log_id"] == lg["log"]["id"]
+    code, _, three = a.post(f"/issues/{iid}/decisions", {"title": "셋", "body": ""})
+    assert code == 201 and three["log"] is None and three["decision"]["log_id"] is None
+    # 4) 첨부 설명 끝점 — evidence 만 보내도 note 는 그대로
+    code, _, f = a.call("POST", f"/issues/{iid}/files?op_id=pc-f1&name=a.txt&note=" + urllib.parse.quote("처음"),
+                        raw=b"abc", ctype="application/octet-stream")
+    assert code == 201, f
+    fid = f["file"]["id"]
+    code, _, out = a.post(f"/issues/{iid}/files/{fid}/note", {"evidence": 1})
+    assert code == 200 and out["file"]["evidence"] == 1 and out["file"]["note"] == "처음"
+    # 5) 한 묶음(tx)은 한 페이지 — limit=1 이어도 로그와 결정 두 행이 같이 온다
+    head = a.changes(0)[2]["head"]
+    code, _, made = a.post(f"/issues/{iid}/decisions", {"log_text": "[결정 필요] 넷", "title": "넷", "body": ""})
+    assert code == 201
+    code, _, page = a.changes(head, limit=1)
+    assert code == 200
+    assert [c["entity"] for c in page["changes"]] == ["log", "decision"]
+    assert len({c["tx"] for c in page["changes"]}) == 1
+    # 6) 로그의 출처(src)가 변경 데이터에 실린다
+    code, _, out = a.post(f"/issues/{iid}/logs", {"text": "cli 줄", "src": {"kind": "cli", "detail": "issue-log"}})
+    assert code == 201, out
+    logs = [c for c in a.changes(0, limit=1000)[2]["changes"] if c["entity"] == "log" and c["data"]["id"] == out["log"]["id"]]
+    assert logs and logs[0]["data"]["src_kind"] == "cli" and logs[0]["data"]["src_detail"] == "issue-log"

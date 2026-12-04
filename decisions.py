@@ -353,12 +353,14 @@ def _undo_decision(conn, did):
     (`tracker.add_decision` 주석). 실패 경로가 자기가 만든 것만 지우는 편이
     훨씬 작은 변경이고 그 계약을 안 흔든다.
 
-    보상이 또 실패하면 삼킨다 — 호출자에게 가야 하는 건 원래 예외다."""
+    보상이 또 실패하면 삼킨다 — 호출자에게 가야 하는 건 원래 예외다. 팀 서버에 이미 만든 결정은 트리거가 지우기를
+    거절하고 행은 남는다(이슈 #2294 판 C 3.3) — 실패한 DELETE 가 연 트랜잭션(쓰기 잠금)은 되돌려 닫는다."""
     try:
         conn.execute("DELETE FROM issue_decision WHERE id=?", (did,))
         conn.commit()
     except sqlite3.Error:
-        pass
+        if conn.in_transaction:
+            conn.rollback()
 
 
 def record_self_decision(conn, iid, *, title, chose, over=(), why="", step=""):
@@ -571,7 +573,11 @@ def handle_reopen(did, form):
                 return 409, (
                     "이슈가 닫혀 있어 되돌릴 수 없다 — 먼저 이슈를 다시 "
                     "열어라"), None
-        tracker.reopen_decision(conn, did)
+        try:
+            tracker.reopen_decision(conn, did)
+        except tracker.TeamRecordLocked as e:
+            # 팀 이슈의 서버에 간 결정(이슈 #2294 판 C 3.3) — 서버에 되돌리기가 없다. 쓰기 전 거절이라 바뀐 것이 없다.
+            return 400, str(e), None
         tracker.add_log(conn, row["issue_id"],
                         f'[결정 되돌림] {row["title"]} — 다시 열림')
         import sessionlist  # 지연 import — 다시 열린 결정이 오늘 화면 묶음에 바로 보이게
@@ -1315,12 +1321,20 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
                      head_extra=_defer_form(token, row) if defer_btn else "")
 
 
-def _revert_row(token, row):
+def _revert_row(token, row, *, locked=False):
     """자동 확정분 한 줄 — `.row.rowform` 관용구 그대로(글은
     왼쪽에서 자라고, 폼은 오른쪽에 고정폭으로 붙었다가 좁은 화면에서
     아래로 접힌다). `drow`·`tabindex="-1"` 는 `_decision_row` 와 같은 이유
     (이슈 #404 Ruling R14). `class="rev"` 는 `ui.KEYS_JS` 의 `u` 키가
-    되돌림 폼을 찾는 표식이다."""
+    되돌림 폼을 찾는 표식이다. `locked`(팀 이슈의 서버에 간 결정, 이슈 #2294 판 C 3.3)면
+    되돌리기가 거절되므로 폼을 그리지 않는다 — 확정 사실 줄은 남긴다."""
+    form = "" if locked else (
+        f'<form class="rev" action="{ui.base()}/decisions/{row["id"]}/reopen"'
+        ' method="post">'
+        + ui.hidden("token", token)
+        + '<button type="submit" class="btn ghost"'
+        + ui.tip("다시 열어 사람이 답하게 한다")
+        + '>되돌림</button></form>')
     return (
         '<div class="row rowform drow" tabindex="-1"><div class="row-main">'
         f'<div class="row-name">#{row["issue_id"]}.{row["seq"]} '
@@ -1329,12 +1343,7 @@ def _revert_row(token, row):
         f'({ui.ts(row["answered_at"])} · '
         f'{ui.esc(ANSWERED_BY_LABEL.get(row["answered_by"], "자동"))})'
         '</p></div>'
-        f'<form class="rev" action="{ui.base()}/decisions/{row["id"]}/reopen"'
-        ' method="post">'
-        + ui.hidden("token", token)
-        + '<button type="submit" class="btn ghost"'
-        + ui.tip("다시 열어 사람이 답하게 한다")
-        + '>되돌림</button></form></div>')
+        + form + '</div>')
 
 
 def _row_key(r):
@@ -1457,6 +1466,9 @@ def render_page(token, q):
                  and (r["answered_at"] or "") >= cutoff),
                 key=lambda r: ((r["answered_at"] or ""), r["issue_id"],
                                r["seq"]), reverse=True)
+        # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다.
+        locked_reverts = {r["id"] for r in reverts
+                          if tracker.team_locked(conn, "issue_decision", r["issue_id"], r["id"])}
         # 최종 리뷰 finding 2 — `all` 보기에 섞이는 `carried` 행의 이월
         # 주소를 conn 이 살아 있는 여기서 미리 구한다(닫힌 뒤엔 못 뗀다).
         # `f=""`(열림) 보기는 rows 가 늘 open 이라 이 목록이 비고, 렌더
@@ -1521,7 +1533,7 @@ def render_page(token, q):
             '<div class="card"><div class="card-head">'
             '<span class="card-title">되돌릴 수 있음'
             f' (최근 {REVERT_DAYS}일 · 사람이 안 고른 확정)</span></div>'
-            + "".join(_revert_row(token, r) for r in reverts)
+            + "".join(_revert_row(token, r, locked=r["id"] in locked_reverts) for r in reverts)
             + '</div>')
     elif reverts:
         # 여기는 기본(열림) 보기다 — reverts 는 f 가 "" 나 "revert" 일 때만 찬다.

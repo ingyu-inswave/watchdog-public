@@ -84,18 +84,33 @@ def save(conn, iid, name, data, note="", *, at=None):
     """첨부 한 건 저장 → fid. 이슈가 없으면 None. DB 행 먼저, 파일 실패 시
     행 롤백 — 순서·이유 모두 issue_report.save 와 같다. 롤백 자체가 죽으면
     (3-writer 락 등) PartialSave 로 구분해 올린다. `at` 은 첨부의 원래 시각이고 없으면 지금이다
-    (`tracker.add_file` 의 같은 인자, 이슈 #2294 판 B 3.3)."""
+    (`tracker.add_file` 의 같은 인자, 이슈 #2294 판 B 3.3).
+
+    **서버 먼저(이슈 #2294 판 C 3.5).** 합류한 콘솔의 팀 이슈면 서버에 먼저 올려 서버 번호로 넣는다. 그 뒤 본문 쓰기가
+    실패하면 행을 지우지 않고(`PartialSave` 도 아니다 — 본문은 서버에 있다) 내려받기 줄을 세우고 fid 를 돌려준다.
+    못 닿으면 지금 길(개인 번호대의 임시 첨부)이고 보낼 칸 줄에 그 요청을 얼린다."""
     if tracker.get(conn, iid) is None:
         return None
-    fid = tracker.add_file(conn, iid, name, len(data), note, at=at)
+    frozen = None
+    ts = tracker.teamsync_for_issue(conn, iid)
+    if ts is not None:
+        at = at or tracker._now()   # 서버 먼저와 임시 행이 같은 시각 — 다시 보내기가 같은 쿼리가 되게
+        r, req = ts.send_first(conn, "file", {"issue_id": iid, "name": name, "note": note, "evidence": 0,
+                                              "created": at, "data": data})
+        got = ts.apply_file_created(conn, iid, r.body) if r.ok else None
+        if got is not None:
+            fid, sha = got
+            try:
+                _write(iid, fid, data)
+                ok = True
+            except OSError:
+                ok = False      # 서버 행은 지울 수 없다 — 본문은 서버에서 받는다(spec 3.3 끝)
+            ts.body_written(conn, "file", fid, iid, sha, ok)
+            return fid
+        frozen = ts.frozen(r, req)
+    fid = tracker.add_file(conn, iid, name, len(data), note, at=at, frozen=frozen)
     try:
-        os.makedirs(_dir(iid), mode=0o700, exist_ok=True)
-        p = path_for(iid, fid)
-        tmp = p + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, p)
+        _write(iid, fid, data)
     except OSError:
         try:
             tracker.delete_file(conn, iid, fid)
@@ -103,6 +118,17 @@ def save(conn, iid, name, data, note="", *, at=None):
             raise PartialSave(str(e)) from e
         raise
     return fid
+
+
+def _write(iid, fid, data):
+    """본문을 `path_for(iid, fid)` 에 쓴다(700/600, 원자 교체) — 실패는 OSError."""
+    os.makedirs(_dir(iid), mode=0o700, exist_ok=True)
+    p = path_for(iid, fid)
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
 
 
 def read(conn, iid, fid):
@@ -119,6 +145,7 @@ def read(conn, iid, fid):
 
 def delete(conn, iid, fid):
     """행 + 파일. 행 먼저 — 순서·이유 모두 issue_report.delete 와 같다."""
+    tracker.refuse_team_locked(conn, "issue_file", iid, fid)   # 팀 이슈의 서버에 간 행(이슈 #2294 판 C 3.3)
     if tracker.get_file(conn, iid, fid) is None:
         return False
     tracker.delete_file(conn, iid, fid)

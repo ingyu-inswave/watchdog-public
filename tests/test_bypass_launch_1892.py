@@ -26,7 +26,7 @@ def _set(**kv):
 def _capture(monkeypatch, captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
                         display="", effort=None, skip_perms=False,
-                        perm_mode=None):
+                        perm_mode=None, issue_id=None):
         captured.update(skip_perms=skip_perms, perm_mode=perm_mode)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)

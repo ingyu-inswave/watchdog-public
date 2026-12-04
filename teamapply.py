@@ -1,0 +1,462 @@
+"""받은 변경을 로컬 사본에 넣기(이슈 #2294 판 C 3.7) — 받기 페이지, 보내기 응답, 서버 먼저 넣기가 함께 쓴다.
+
+**호출자가 `teamschema.applying` 안에서 부른다.** 여기 함수는 날 SQL 만 쓰고 커밋하지 않는다 — `tracker` 함수를
+거치지 않는 까닭은 그 함수들이 번호를 새로 매기고 맡는 방식 문턱을 다시 걸며, 몇몇은 스스로 커밋하기 때문이다
+(커밋된 `sync_applying` 표지는 다른 연결의 보낼 칸까지 막는다). 표지 안에서는 `team_` 트리거가 모두 꺼지므로,
+임시 행을 지울 때 그 행의 보낼 칸 줄도 여기서 손으로 지운다(`c_*_del` 트리거가 돌지 않는다).
+
+넣기는 몇 번 해도 같다 — 받기 커서가 겹쳐도(합류 CLI 와 스레드), 세대가 바뀌어 처음부터 다시 받아도 행은 하나다.
+넣은 뒤(커밋 뒤)에 할 일(재개·알림)은 `Ctx.after` 에 쌓고 `run_after` 가 커밋 뒤에 한다. 다시 받은 옛 변경이
+알림·재개를 또 부르지 않게, 할 일은 「로컬에서 실제로 바뀌었을 때」만 쌓는다(넣기 전 값과 견준다).
+
+팀 레포·프로젝트의 부딪힘(판 E 3.6 의 ㄱ~ㅁ)은 `reconcile_repo`·`reconcile_project` 한 자리가 고르고 `team_conflict`
+에 적는다 — `/team` 과 `watchdog team check` 가 읽는다."""
+import dataclasses
+import datetime
+import json
+import sys
+
+import teamrange
+import teamschema
+
+PREFETCH_DAYS = 30           # 리포트 본문을 미리 받는 이슈 — 열렸거나 이 날 수 안에 바뀐 것(spec 3.7, 갈림길 2)
+_TS = "%Y-%m-%dT%H:%M:%S"    # tracker._now() 꼴
+
+_ISSUE_SERVER_COLS = ("created_login", "closed_login", "updated", "done_at", "sync_seq")   # 늘 서버 값
+_ISSUE_CREATE_COLS = ("created", "src_kind", "src_detail")                                 # 처음 넣을 때만
+_ANSWER_COLS = ("state", "answer", "answer_opt", "answered_at", "answered_by", "answered_login")
+_DECISION_COLS = ("issue_id", "seq", "log_id", "title", "body", "options", "default_opt", "default_note", "step",
+                  "state", "answer", "answer_opt", "answered_at", "answered_by", "answered_login", "created",
+                  "carried_from", "carried_to")
+_REPORT_COLS = ("issue_id", "title", "bytes", "created", "verdict", "commit_sha", "no_change_reason", "sha256",
+                "bundle_files", "bundle_bytes")
+_FILE_COLS = ("issue_id", "name", "bytes", "created", "note", "evidence", "sha256")
+_TODO_COLS = ("issue_id", "report_id", "label", "text", "created", "done_at", "done_login")
+_COMMIT_COLS = ("issue_id", "sha", "subject", "at", "branch", "source", "gh_repo", "recorded")
+_LIVE = ("pending", "sending")   # 아직 서버에 안 간 보낼 칸 줄
+
+
+@dataclasses.dataclass
+class Ctx:
+    """넣기 한 묶음의 문맥. `after` 는 커밋 뒤에 할 일 —
+    `("resume", iid, by)`·`("notify", title, body, iid)`·`("notify_decision", title, body, iid, did)`·
+    `("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
+    ranges: dict
+    me: str
+    after: list
+    seen: set | None = None
+
+
+def _now():
+    return datetime.datetime.now().strftime(_TS)
+
+
+def _see(ctx, table, rid):
+    if ctx is not None and ctx.seen is not None and rid is not None:
+        ctx.seen.add((table, int(rid)))
+
+
+def _upsert(conn, table, rid, row, cols, *, keep=()):
+    """`id` 로 넣거나 덮는다 — `keep` 의 칸은 이미 있는 행에서 건드리지 않는다."""
+    names = ("id",) + cols
+    sets = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in keep)
+    conn.execute(f"INSERT INTO {table}({', '.join(names)}) VALUES({', '.join('?' for _ in names)})"
+                 f" ON CONFLICT(id) DO UPDATE SET {sets}",
+                 (rid,) + tuple(row.get(c) for c in cols))
+
+
+def _live_line(conn, entity, row_id):
+    """그 행에 아직 안 간 보낼 칸 줄이 있나."""
+    return conn.execute(f"SELECT 1 FROM sync_outbox WHERE entity=? AND row_id=? AND state IN {_LIVE} LIMIT 1",
+                        (entity, row_id)).fetchone() is not None
+
+
+# ── 이슈 ──────────────────────────────────────────────────────────────
+
+def pending_fields(conn, iid):
+    """그 이슈의 아직 안 간 `issue` 보낼 칸 줄들의 `fields` 합집합 — 넣기가 건너뛸 칸(내 쓰기가 서버에 가면 나중
+    도착이 이기므로 그때 서버가 정한다, 작성자 판단 4)."""
+    out = set()
+    for (fields,) in conn.execute(f"SELECT fields FROM sync_outbox WHERE entity='issue' AND issue_id=?"
+                                  f" AND state IN {_LIVE}", (iid,)):
+        out.update(f for f in (fields or "").split(",") if f)
+    return out
+
+
+def apply_issue_row(conn, row, *, fields=None, ctx, create=False):
+    """서버 이슈 행 하나를 넣는다. 쓸 칸 = (`fields` 가 주어지면 그 가운데 함께 쓰는 칸, 아니면 함께 쓰는 칸 전부) −
+    `pending_fields`. 로컬에 없던 행이면 처음 넣는 것이라 함께 쓰는 칸 전부와 `created`·`src_kind`·`src_detail` 도
+    쓴다(`create=True` 여도 그 셋을 쓴다). `updated`·`done_at`·사람 칸·`sync_seq` 는 늘 서버 값이다.
+    `parent_id` 가 서버에서 None 인데 로컬 부모가 팀 번호대가 아니면 로컬 값을 둔다(보내지 않은 개인 연결,
+    작성자 판단 9). 실제로 쓴 함께 쓰는 칸의 집합을 돌려준다."""
+    iid = int(row["id"])
+    before = conn.execute("SELECT * FROM issue WHERE id=?", (iid,)).fetchone()
+    if before is None:
+        conn.execute("INSERT OR IGNORE INTO issue(id, title, created, updated) VALUES(?, ?, ?, ?)",
+                     (iid, row.get("title") or "", row.get("created") or _now(), row.get("updated") or _now()))
+        fields = None
+        create = True
+    want = teamschema.SHARED_ISSUE_FIELDS if fields is None else [f for f in fields
+                                                                  if f in teamschema.SHARED_ISSUE_FIELDS]
+    skip = pending_fields(conn, iid)
+    cols = [f for f in want if f not in skip and f in row]
+    if "parent_id" in cols and row.get("parent_id") is None and before is not None:
+        local = before["parent_id"]
+        if local is not None and not teamrange.in_range(ctx.ranges, "issue", local):
+            cols.remove("parent_id")
+    server = [c for c in _ISSUE_SERVER_COLS if c in row]
+    if create:
+        server += [c for c in _ISSUE_CREATE_COLS if c in row]
+    every = cols + server
+    if every:
+        conn.execute(f"UPDATE issue SET {', '.join(f'{c}=?' for c in every)} WHERE id=?",
+                     tuple(row[c] for c in every) + (iid,))
+    _see(ctx, "issue", iid)
+    return set(cols)
+
+
+# ── 덧붙는 행 ─────────────────────────────────────────────────────────
+
+def apply_log_row(conn, row, ctx=None):
+    """로그 — 서버 번호 그대로, 이미 있으면 건너뛴다(로그는 고치지 않는다)."""
+    conn.execute("INSERT OR IGNORE INTO issue_log(id, issue_id, at, text, src_kind, src_detail)"
+                 " VALUES(?, ?, ?, ?, ?, ?)",
+                 (row["id"], row["issue_id"], row["at"], row["text"], row.get("src_kind") or "",
+                  row.get("src_detail") or ""))
+    _see(ctx, "issue_log", row["id"])
+
+
+def apply_decision_row(conn, row, ctx):
+    """결정 — 서버 번호로 넣거나 덮는다. 그 결정에 아직 안 간 `decision_answer` 줄이 있으면 답 칸은 건너뛴다(내
+    답이 서버에 가서 먼저 온 것이 이기는지는 보내기의 409 가 정한다). 각자 칸(`notified_at`·`deferred_at`)은 손대지
+    않는다. 답 칸을 건너뛰었으면 참."""
+    did = int(row["id"])
+    data = dict(row)
+    data["options"] = json.dumps(list(row.get("options") or []), ensure_ascii=False)
+    keep = _ANSWER_COLS if _live_line(conn, "decision_answer", did) else ()
+    _upsert(conn, "issue_decision", did, data, _DECISION_COLS, keep=keep)
+    _see(ctx, "issue_decision", did)
+    return bool(keep)
+
+
+def _fetch_state(conn, iid):
+    r = conn.execute("SELECT state, updated FROM issue WHERE id=?", (iid,)).fetchone()
+    if r is None:
+        return "lazy"
+    cutoff = (datetime.datetime.now() - datetime.timedelta(days=PREFETCH_DAYS)).strftime(_TS)
+    return "wait" if r["state"] != "done" or (r["updated"] or "") >= cutoff else "lazy"
+
+
+def _queue_fetch(conn, kind, row, state, ctx):
+    cur = conn.execute("INSERT OR IGNORE INTO team_fetch(kind, id, issue_id, sha256, state) VALUES(?, ?, ?, ?, ?)",
+                       (kind, row["id"], row["issue_id"], row.get("sha256") or "", state))
+    if cur.rowcount and state == "wait" and ctx is not None:
+        ctx.after.append(("fetch", kind, int(row["id"])))
+
+
+def apply_report_meta(conn, row, ctx):
+    """리포트 메타만 넣고 본문은 `team_fetch` 에 줄을 세운다 — 그 이슈가 열렸거나 30일 안에 바뀌었으면 `wait`(스레드가
+    미리 받는다), 아니면 `lazy`(처음 열 때 받는다)."""
+    _upsert(conn, "issue_report", int(row["id"]), row, _REPORT_COLS)
+    _queue_fetch(conn, "report", row, _fetch_state(conn, row["issue_id"]), ctx)
+    _see(ctx, "issue_report", row["id"])
+
+
+def apply_file_meta(conn, row, ctx):
+    """첨부 메타만 넣고 본문은 늘 `lazy`(처음 열 때 받는다, spec 9절 갈림길 2 보기 1)."""
+    _upsert(conn, "issue_file", int(row["id"]), row, _FILE_COLS)
+    _queue_fetch(conn, "file", row, "lazy", ctx)
+    _see(ctx, "issue_file", row["id"])
+
+
+def apply_todo_row(conn, row, ctx=None):
+    """할 일 — 넣거나 `done_at`·`done_login` 을 덮는다(나머지 칸은 리포트가 정해 바뀌지 않는다)."""
+    conn.execute("INSERT INTO human_todo(id, issue_id, report_id, label, text, created, done_at, done_login)"
+                 " VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
+                 " ON CONFLICT(id) DO UPDATE SET done_at=excluded.done_at, done_login=excluded.done_login",
+                 (row["id"],) + tuple(row.get(c) if c not in ("label", "done_login") else (row.get(c) or "")
+                                      for c in _TODO_COLS))
+    _see(ctx, "human_todo", row["id"])
+
+
+def apply_commit_row(conn, row, ctx=None):
+    """커밋 — 같은 (이슈, sha) 의 임시 행(번호가 상한 위)이 있으면 그 행과 그 보낼 칸 줄을 지우고 서버 행을 넣는다
+    (표지 안이라 `c_issue_commit_del` 트리거가 돌지 않는다). 아니면 이미 있으면 건너뛴다."""
+    ceiling = teamrange.CEILINGS["issue_commit"]
+    for (old,) in conn.execute("SELECT id FROM issue_commit WHERE issue_id=? AND sha=? AND id>?",
+                               (row["issue_id"], row["sha"], ceiling)).fetchall():
+        conn.execute("DELETE FROM sync_outbox WHERE entity='commit' AND row_id=? AND state<>'done'", (old,))
+        conn.execute("DELETE FROM issue_commit WHERE id=?", (old,))
+    conn.execute(f"INSERT OR IGNORE INTO issue_commit(id, {', '.join(_COMMIT_COLS)})"
+                 f" VALUES({', '.join('?' for _ in range(len(_COMMIT_COLS) + 1))})",
+                 (row["id"],) + tuple(row.get(c) if c in ("issue_id", "sha", "recorded") else (row.get(c) or "")
+                                      for c in _COMMIT_COLS))
+    _see(ctx, "issue_commit", row["id"])
+
+
+# ── 연결(통째 바꾸기) ─────────────────────────────────────────────────
+
+def _team_project_id(conn, key):
+    """서버 프로젝트 키 → 로컬 팀 프로젝트 id. 개인 프로젝트이거나 ㄹ 부딪힘이 남은 키는 None(묶지 않는다)."""
+    if not key:
+        return None
+    r = conn.execute("SELECT id FROM project WHERE key=? AND team=1 AND NOT EXISTS"
+                     " (SELECT 1 FROM team_conflict WHERE kind='project' AND key=? AND rule='ㄹ')",
+                     (key, key)).fetchone()
+    return r[0] if r is not None else None
+
+
+def apply_issue_projects(conn, iid, keys):
+    """그 이슈의 팀 프로젝트 연결만 서버 목록으로 바꾼다 — 개인 프로젝트 연결은 둔다. 로컬에 팀 프로젝트로 없는
+    키(ㄹ 포함)는 묶지 않는다. 풀린 프로젝트의 마일스톤 연결은 함께 걷는다(`tracker.set_issue_projects` 의 불변식)."""
+    conn.execute("DELETE FROM issue_project WHERE issue_id=? AND project_id IN (SELECT id FROM project WHERE team=1)",
+                 (iid,))
+    for key in keys or ():
+        pid = _team_project_id(conn, key)
+        if pid is not None:
+            conn.execute("INSERT OR IGNORE INTO issue_project(issue_id, project_id) VALUES(?, ?)", (iid, pid))
+    conn.execute("DELETE FROM issue_milestone WHERE issue_id=? AND milestone_id IN"
+                 " (SELECT m.id FROM project_milestone m WHERE m.project_id NOT IN"
+                 "  (SELECT project_id FROM issue_project WHERE issue_id=?))", (iid, iid))
+
+
+def apply_issue_deps(conn, iid, deps, ranges):
+    """그 이슈의 팀 번호대 선행만 서버 목록(`proposed=0`)으로 바꾼다 — 개인 선행은 둔다."""
+    first, ceiling = ranges["issue"]
+    conn.execute("DELETE FROM issue_dep WHERE issue_id=? AND dep_id BETWEEN ? AND ?", (iid, first, ceiling))
+    now = _now()
+    for dep in deps or ():
+        conn.execute("INSERT OR IGNORE INTO issue_dep(issue_id, dep_id, created, proposed) VALUES(?, ?, ?, 0)",
+                     (iid, int(dep), now))
+
+
+# ── 사람·설정 ─────────────────────────────────────────────────────────
+
+def apply_person(conn, row):
+    conn.execute("INSERT INTO team_person(login, name, disabled, updated) VALUES(?, ?, ?, ?)"
+                 " ON CONFLICT(login) DO UPDATE SET name=excluded.name, disabled=excluded.disabled,"
+                 " updated=excluded.updated",
+                 (row["login"], row.get("name") or "", 1 if row.get("disabled") else 0, _now()))
+
+
+def apply_setting(conn, row):
+    """팀 설정은 `team.srv.<키>` 로 넣는다 — 콘솔 키와 섞지 않는다."""
+    now = _now()
+    conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?)"
+                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+                 (f"team.srv.{row['key']}", str(row.get("value") if row.get("value") is not None else ""), now))
+
+
+# ── 레포·프로젝트 부딪힘(판 E 3.6) ────────────────────────────────────
+
+def _conflict(conn, kind, key, rule, detail):
+    conn.execute("INSERT INTO team_conflict(kind, key, rule, detail, at) VALUES(?, ?, ?, ?, ?)"
+                 " ON CONFLICT(kind, key) DO UPDATE SET rule=excluded.rule, detail=excluded.detail, at=excluded.at",
+                 (kind, key, rule, detail, _now()))
+
+
+def _clear_conflict(conn, kind, key):
+    conn.execute("DELETE FROM team_conflict WHERE kind=? AND key=?", (kind, key))
+
+
+def _enabled(row):
+    return 0 if row.get("enabled") in (0, False, "0") else 1
+
+
+def _update_repo_team_cols(conn, key, row):
+    """이미 팀 레포 — 서버가 정하는 칸만 갱신한다. 머지에 닿는 칸(`base` 등)은 로컬 값이다."""
+    conn.execute("UPDATE repo SET label=?, github=?, project_id=?, enabled=?, updated=? WHERE key=?",
+                 (row.get("label") or "", row.get("github") or "", _team_project_id(conn, row.get("project")),
+                  _enabled(row), _now(), key))
+
+
+def _adopt_repo(conn, key, row):
+    """ㄱ — 개인 레포를 입양한다. 서버 값으로 쓰는 칸은 `team`·`label`·`project_id`·`enabled` 뿐이다(`updated` 는
+    지금 시각). `base`·`manifest_path`·체크아웃 묶기·`merge_redirect`·실행기 칸은 로컬 값을 둔다."""
+    conn.execute("UPDATE repo SET team=1, label=?, project_id=?, enabled=?, updated=? WHERE key=?",
+                 (row.get("label") or "", _team_project_id(conn, row.get("project")), _enabled(row), _now(), key))
+
+
+def _insert_team_repo(conn, row):
+    now = _now()
+    conn.execute("INSERT INTO repo(key, label, github, base, project_id, enabled, team, created, updated)"
+                 " VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                 (row["key"], row.get("label") or "", row.get("github") or "", row.get("base") or "",
+                  _team_project_id(conn, row.get("project")), _enabled(row), now, now))
+
+
+def reconcile_repo(conn, row):
+    """팀 레포 한 줄을 로컬에 맞춘다 → 고른 규칙 글자. ㄱ 같은 키·같은 GitHub(대소문자 무시) — 입양.
+    ㄴ 같은 키·다른 GitHub — 바꾸지 않고 적는다(그 키의 팀 이슈 발사는 3.9 문턱이 거절한다). ㄷ 다른 키·같은
+    GitHub — 팀 행을 새로 넣고 개인 행은 두며 적는다. 이미 팀 행이면 `same`, 아무것도 없으면 `new`."""
+    key, gh = row["key"], (row.get("github") or "")
+    same_key = conn.execute("SELECT * FROM repo WHERE key=?", (key,)).fetchone()
+    same_gh = conn.execute("SELECT * FROM repo WHERE lower(github)=lower(?) AND key<>?",
+                           (gh, key)).fetchone() if gh else None
+    if same_key and same_key["team"] == 1:
+        _update_repo_team_cols(conn, key, row)
+        return "same"
+    if same_key and (same_key["github"] or "").lower() == gh.lower():
+        _adopt_repo(conn, key, row)
+        _clear_conflict(conn, "repo", key)
+        return "ㄱ"
+    if same_key:
+        _conflict(conn, "repo", key, "ㄴ",
+                  f"팀 레포 {key}({gh}) 가 이 PC 의 개인 레포 {key}({same_key['github']}) 와 키가 같다")
+        return "ㄴ"
+    _insert_team_repo(conn, row)
+    if same_gh:
+        _conflict(conn, "repo", key, "ㄷ", f"팀 레포 {key} 와 개인 레포 {same_gh['key']} 가 같은 GitHub {gh} 다")
+        return "ㄷ"
+    _clear_conflict(conn, "repo", key)
+    return "new"
+
+
+def reconcile_project(conn, row):
+    """팀 프로젝트 한 줄을 로컬에 맞춘다 → 고른 규칙 글자. 같은 키의 팀 프로젝트면 칸을 갱신(`same`), 같은 키의 개인
+    프로젝트면 ㄹ(바꾸지 않고 적는다 — 입양 전에는 팀 이슈의 그 연결을 묶지 않는다), 없으면 `team=1` 로 넣고, 이름만
+    같은 다른 프로젝트가 있으면 ㅁ(둘 다 두고 정보 줄만), 아니면 `new`."""
+    key, name = row["key"], row.get("name") or ""
+    now = _now()
+    same_key = conn.execute("SELECT * FROM project WHERE key=?", (key,)).fetchone()
+    if same_key and same_key["team"] == 1:
+        conn.execute("UPDATE project SET name=?, state=?, brief=?, updated=? WHERE key=?",
+                     (name, row.get("state") or "active", row.get("brief") or "", now, key))
+        return "same"
+    if same_key:
+        _conflict(conn, "project", key, "ㄹ",
+                  f"팀 프로젝트 {key} 가 이 PC 의 개인 프로젝트 {key} 와 키가 같다 — 입양 전에는 팀 이슈의 연결을 묶지 않는다")
+        return "ㄹ"
+    conn.execute("INSERT INTO project(key, name, state, brief, created, updated, team) VALUES(?, ?, ?, ?, ?, ?, 1)",
+                 (key, name, row.get("state") or "active", row.get("brief") or "", now, now))
+    other = conn.execute("SELECT key FROM project WHERE name=? AND key<>?", (name, key)).fetchone()
+    if other:
+        _conflict(conn, "project", key, "ㅁ", f"팀 프로젝트 {key} 와 이 PC 의 프로젝트 {other['key']} 가 이름({name})이 같다")
+        return "ㅁ"
+    _clear_conflict(conn, "project", key)
+    return "new"
+
+
+# ── 변경 한 줄 ────────────────────────────────────────────────────────
+
+def _issue_of(conn, iid):
+    return conn.execute("SELECT title, assignee FROM issue WHERE id=?", (iid,)).fetchone()
+
+
+def _decision_text(conn, row):
+    """결정 알림 본문 — `issues.handle_log` 와 같게 그 결정 로그의 글(접두 뺀 300자). 로그가 아직 없으면 제목·본문."""
+    import tracker  # 함수 안 — 맨 위는 가볍게 둔다
+    log = None
+    if row.get("log_id") is not None:
+        log = conn.execute("SELECT text FROM issue_log WHERE id=?", (row["log_id"],)).fetchone()
+    if log is not None:
+        text = log["text"]
+        return text[len(tracker.DECISION_PREFIX):].strip()[:300] if text.startswith(tracker.DECISION_PREFIX) \
+            else text[:300]
+    return f"{row.get('title') or ''}\n{row.get('body') or ''}".strip()[:300]
+
+
+def _apply_issue_change(conn, change, data, ctx, by):
+    iid = int(data["id"])
+    old = _issue_of(conn, iid)
+    written = apply_issue_row(conn, data, fields=change.get("fields") if change.get("op") != "create" else None,
+                              ctx=ctx, create=change.get("op") == "create")
+    new = _issue_of(conn, iid)
+    if ("assignee" in written and by != ctx.me and new["assignee"] == ctx.me
+            and (old is None or old["assignee"] != ctx.me)):
+        ctx.after.append(("notify", f"#{iid} 이 나에게 넘어왔다({by})", new["title"], iid))
+
+
+def _apply_decision_change(conn, change, data, ctx, by):
+    did, iid, op = int(data["id"]), int(data["issue_id"]), change.get("op")
+    before = conn.execute("SELECT state FROM issue_decision WHERE id=?", (did,)).fetchone()
+    skipped = apply_decision_row(conn, data, ctx)
+    if by == ctx.me:
+        return
+    issue = _issue_of(conn, iid)
+    if issue is None or issue["assignee"] != ctx.me:
+        return
+    if op == "answer" and not skipped and data.get("state") == "answered" \
+            and (before is None or before["state"] != "answered"):
+        ctx.after.append(("resume", iid, data.get("answered_by")))
+    elif op == "create" and before is None and data.get("state") == "open":
+        ctx.after.append(("notify_decision", f"🧭 결정 필요: #{iid} {issue['title']}".strip(),
+                          _decision_text(conn, data), iid, did))
+
+
+# 아직 안 간 내 쓰기가 있으면 받은 변경을 건너뛰는 개체 — 보내기가 로컬 지금 값을 통째로 보내 나중 도착이 이긴다
+# (작성자 판단 4 를 이슈 칸 밖의 통째 바꾸기·「했다」·첨부 설명에도 같게 적용한다).
+_SKIP_WHEN_LIVE = {("todo", "update"): "todo", ("file", "update"): "file_meta",
+                   ("issue_projects", "set"): "issue_projects", ("issue_deps", "set"): "issue_deps"}
+
+
+def apply(conn, change, ctx):
+    """spec 2.3 의 변경 한 줄을 넣는다(`entity`·`op`·`id`·`issue_id`·`fields`·`data`·`by`). 호출자가
+    `teamschema.applying` 안에서 부른다 — 커밋하지 않는다. 모르는 개체는 건너뛴다(서버가 앞선 판이면 생길 수 있다)."""
+    entity, op, data, by = change.get("entity"), change.get("op"), change.get("data") or {}, change.get("by") or ""
+    live = _SKIP_WHEN_LIVE.get((entity, op))
+    if live is not None:
+        row_id = int(change["issue_id"]) if entity.startswith("issue_") else int(change["id"])
+        if _live_line(conn, live, row_id):
+            return
+    if entity == "issue":
+        _apply_issue_change(conn, change, data, ctx, by)
+    elif entity == "log":
+        apply_log_row(conn, data, ctx)
+    elif entity == "decision":
+        _apply_decision_change(conn, change, data, ctx, by)
+    elif entity == "report":
+        apply_report_meta(conn, data, ctx)
+    elif entity == "file":
+        apply_file_meta(conn, data, ctx)
+    elif entity == "todo":
+        apply_todo_row(conn, data, ctx)
+    elif entity == "commit":
+        apply_commit_row(conn, data, ctx)
+    elif entity == "issue_projects":
+        apply_issue_projects(conn, int(data["issue_id"]), data.get("projects") or [])
+    elif entity == "issue_deps":
+        apply_issue_deps(conn, int(data["issue_id"]), data.get("deps") or [], ctx.ranges)
+    elif entity == "repo":
+        reconcile_repo(conn, data)
+    elif entity == "project":
+        reconcile_project(conn, data)
+    elif entity == "person":
+        apply_person(conn, data)
+    elif entity == "setting":
+        apply_setting(conn, data)
+
+
+# ── 커밋 뒤 ───────────────────────────────────────────────────────────
+
+def _warn(what, exc):
+    print(f"[teamapply] {what} 실패: {exc!r}", file=sys.stderr)
+
+
+def run_after(conn, ctx):
+    """커밋 뒤에 부른다 — 쌓인 할 일(결정 재개·알림)을 한다. 하나가 실패해도 나머지는 하고, 예외는 삼켜 stderr 에만
+    남긴다(넣기는 이미 커밋됐다). `fetch` 는 받기 스레드의 몫이라 여기서는 하지 않는다."""
+    for item in list(ctx.after):
+        kind = item[0]
+        try:
+            # 함수 안에서 싣는다 — 무거운 모듈이고 넣기 자체는 이것 없이 돈다. 싣기 실패도 아래에서 삼킨다.
+            import config
+            import notify
+            import tracker
+            if kind == "resume":
+                import batch
+                _, iid, by = item
+                batch.resume_on_decision(conn, iid, by=by, source="answer")
+            elif kind == "notify":
+                _, title, body, iid = item
+                notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}",
+                                   issue_id=iid)
+            elif kind == "notify_decision":
+                _, title, body, iid, did = item
+                pushed, _gate = notify.emit_detail("decision", title, body=body or title,
+                                                   url=f"{config.OPS_SVC_BASE}/decisions?d={did}", prio=4,
+                                                   issue_id=iid, tags=["compass"])
+                if pushed:
+                    tracker.mark_decision_notified(conn, did)
+        except Exception as exc:  # noqa: BLE001 — 커밋 뒤 부가 일이라 넣기를 되돌리지 않는다
+            _warn(kind, exc)

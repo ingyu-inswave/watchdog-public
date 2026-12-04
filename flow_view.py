@@ -664,8 +664,10 @@ DETAIL_SLOT = '<aside class="wf-detail" data-pane="detail" aria-label="선택한
 
 
 def _sink_band():
-    """알림 경고 띠(이슈 #1108) — 맨 `/issues` 가 이 쪽이라 옛 목록과 같은 띠를 여기서도 싣는다.
+    """알림 경고 띠(이슈 #1108) — 맨 `/issues` 가 이 쪽이라 옛 목록과 같은 띠를 여기서도 싣는다. 팀 서버 머리 한 줄
+    (`issues.team_line`, 이슈 #2294 판 C 3.8 — 합류하지 않았으면 빈 글)도 상태별 목록처럼 그 뒤에 선다.
     `sink_health` 는 안 터지지만 연결은 터질 수 있다 — 띠만 접는다."""
+    import issues
     import notify
     import tracker
     try:
@@ -673,7 +675,7 @@ def _sink_band():
     except Exception:  # noqa: BLE001
         return ""
     try:
-        return ui.sink_banner(notify.sink_health(conn))
+        return ui.sink_banner(notify.sink_health(conn)) + issues.team_line(conn)
     finally:
         conn.close()
 
@@ -792,14 +794,16 @@ def _recent_events(conn, token, iid):
         return ""
     logs = {e["id"]: e for e in tracker.logs(conn, iid)}
     detail = f"/issues/{iid}"
+    lock = tracker.team_lock_check(conn, iid)   # 팀 이슈의 서버에 간 기록은 고치기·지우기 단추가 없다(이슈 #2294 판 C 3.3)
 
     def log_item(e):
-        return issues._log_item(token, iid, "/issues", detail, e, 0)
+        return issues._log_item(token, iid, "/issues", detail, e, 0, locked=lock("issue_log", e["id"]))
 
     def dec_log(lid):
         e = logs.get(lid)
-        return issues._log_body(e, detail) if e is not None else ""
-    return timeline.render(token, iid, evs, log_item=log_item, dec_log=dec_log, keep=(("back", flow.BACK),))
+        return issues._log_body(e, detail, locked=lock("issue_log", lid)) if e is not None else ""
+    return timeline.render(token, iid, evs, log_item=log_item, dec_log=dec_log, keep=(("back", flow.BACK),),
+                           lock=lock)
 
 
 def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):

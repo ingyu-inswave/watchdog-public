@@ -322,7 +322,7 @@ def test_launch_records_options_and_appends_budget(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured["prompt"] = prompt
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
 
@@ -368,7 +368,7 @@ def test_handoff_api_auto_launches_with_inherited_options(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured.update(prompt=prompt, model=model, seq=seq, effort=effort,
                         skip_perms=skip_perms)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
@@ -426,7 +426,7 @@ def test_handoff_api_old_session_rows_launch_without_new_flags(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured.update(effort=effort, skip_perms=skip_perms)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
 
@@ -503,7 +503,8 @@ def test_followup_form_post_create_failure_reports_created(monkeypatch):
     pid = tracker.project_create(conn, "proj", "프로젝트")
     tracker.set_issue_projects(conn, a, [pid])
     conn.close()
-    monkeypatch.setattr(issues.tracker, "set_issue_projects", boom)
+    # 프로젝트 연결은 이제 만들기 안에서 한다(이슈 #2294 판 C 3.6) — 등록 뒤 첫 단계인 로그 쓰기를 깨뜨린다
+    monkeypatch.setattr(issues.tracker, "add_log", boom)
     _code, body, loc = issues.handle_followup(
         a, {"title": ["잔여"], "close_parent": ["1"], "token": ["t"]})
     assert loc == ""
@@ -525,7 +526,8 @@ def test_handoff_api_post_create_failure_reports_created(monkeypatch):
     pid = tracker.project_create(conn, "proj", "프로젝트")
     tracker.set_issue_projects(conn, a, [pid])
     conn.close()
-    monkeypatch.setattr(issues.tracker, "set_issue_projects", boom)
+    # 프로젝트 연결은 이제 만들기 안에서 한다(이슈 #2294 판 C 3.6) — 등록 뒤 첫 단계인 로그 쓰기를 깨뜨린다
+    monkeypatch.setattr(issues.tracker, "add_log", boom)
     code, text = issues.handle_handoff_api(a, "잔여", "")
     assert code == 200                               # 500 은 '등록 실패'로 읽힌다
     assert text.startswith("followup #") and "warn:" in text

@@ -75,8 +75,44 @@ def _launch_defaults():
         return defaults.factory("launch")
 
 
-def sheet(token, back, launch):
-    """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다.
+def project_field(conn):
+    """판의 「프로젝트」 접이(이슈 #2294 판 C 3.6·3.10) — **합류한 콘솔에만** 선다(합류하지 않았으면 빈 글 — 판 모양 그대로).
+    「팀」 묶음(팀 프로젝트, `project.team=1`)이 맨 위이고 그 아래 「개인」 묶음이다. 칸 이름은 `project`(값은 id) —
+    `issues.create_core` 가 읽어 만들 때 팀 판정을 한 번에 세운다. 팀 프로젝트를 고르면 팀 이슈로(서버 번호) 생긴다."""
+    if tracker._teamsync(conn) is None:
+        return ""
+    projs = tracker.project_list(conn)
+    if not projs:
+        return ""
+
+    def group(key, label, rows):
+        if not rows:
+            return ""
+        boxes = "".join(f'<label class="ni-pick"><input type="checkbox" name="project" value="{int(p["id"])}"> '
+                        f'{ui.esc(p["name"])}</label>' for p in rows)
+        return f'<div class="ni-pg" data-ni-pgroup="{key}"><h3 class="ni-sh">{label}</h3>{boxes}</div>'
+    team = [p for p in projs if p.get("team")]
+    own = [p for p in projs if not p.get("team")]
+    return (f'<details class="ni-fold" data-ni-projects><summary>{ui.icon("expand_more")}프로젝트</summary>'
+            '<div class="ni-fb ni-proj">' + group("team", "팀", team) + group("own", "개인", own) + '</div>'
+            '<p class="ni-hint">팀 프로젝트를 고르면 팀 이슈로 만든다 — 팀 서버가 번호를 준다.</p></details>')
+
+
+def _project_field():
+    """`project_field` — 연결을 스스로 열고 닫는다. 못 읽으면 칸 없이 판이 선다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return project_field(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+
+
+def sheet(token, back, launch, projects=""):
+    """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다. `projects` 는
+    `project_field` 의 접이(합류 안 했으면 빈 글)다.
 
     폼 하나가 세 단추를 다 싣는다 — 「담기만」은 이름 없는 제출, 「담고 세션 시작」은 `launch=1`, 접이의 둘은 `refine=1`·
     `to_claude=1`. JS 가 없으면 그 값이 그대로 가고 서버가 302 로 답한다. JS 는 같은 칸을 `FormData` 로 모아 `fmt=json` 을 싣는다.
@@ -106,7 +142,8 @@ def sheet(token, back, launch):
           '<p class="ni-dt"><span class="ni-fine">여기로 끌어 놓거나, 글 칸에서 붙여넣기(Ctrl+V)로도 넣는다</span>'
           '<span class="ni-coarse">사진을 찍거나 고른다 · 여러 장을 한 번에</span>'
           f' · {limits_text()}</p></div>'
-          f'<details class="ni-fold"><summary>{ic("expand_more")}다른 방식으로 담기</summary><div class="ni-fb">'
+          + projects
+          + f'<details class="ni-fold"><summary>{ic("expand_more")}다른 방식으로 담기</summary><div class="ni-fb">'
           '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
           '<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
           f'</div><p class="ni-hint">{REFINE_NOTE}</p></details>'
@@ -125,7 +162,7 @@ def sheet(token, back, launch):
 def block(token, back):
     """판 폼 + 스크립트 — 세 보기(차례별·만든 순·상태별)가 도구줄 뒤에 함께 싣는다. 스크립트는 판을 여는 길(도구줄·`n`·FAB·
     `#new`·끌어 놓기)과 보내기를 맡는다(`window.WdNewIssue`)."""
-    return sheet(token, back, _launch_defaults()) + f"<script>{ui.NEWISSUE_JS}</script>"
+    return sheet(token, back, _launch_defaults(), _project_field()) + f"<script>{ui.NEWISSUE_JS}</script>"
 
 
 # ── 한 번 길(POST /issues/new, multipart) ────────────────────────────────────
@@ -185,7 +222,8 @@ def handle_post(fields, files):
     want_launch = _f(fields, "launch") == "1"
     want_refine = _f(fields, "refine") == "1" and not want_launch
     form = {"title": [title], "body": [body or ""], "back": [back],
-            "to_claude": ["1" if _f(fields, "to_claude") == "1" else ""]}
+            "to_claude": ["1" if _f(fields, "to_claude") == "1" else ""],
+            "project": fields.get("project") or []}      # 판의 「프로젝트」 접이(합류한 콘솔, 이슈 #2294 판 C)
     out = {"ok": False, "issue": None, "title": title, "uploaded": [], "failed": [], "launched": False,
            "talk": "", "loc": "", "why": ""}
     try:

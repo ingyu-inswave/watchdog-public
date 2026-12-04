@@ -308,7 +308,7 @@ def row_main(r, href, *, evidence=False, note_action="", token=""):
             f'<div class="row-detail">{detail}</div></div>')
 
 
-def render_card(token, iid, rows):
+def render_card(token, iid, rows, *, lock=None):
     """이슈 상세의 첨부 카드. 리포트 카드와 달리 **폼이 있다** — 첨부는 사람이
     폰·PC 브라우저에서 올리는 것이라 화면이 입구다. 파일이 없으면 카드는
     접힌 업로드 폼만 남는다(빈 목록 절을 그리지 않는다).
@@ -316,19 +316,26 @@ def render_card(token, iid, rows):
     **증적 표식**(이슈 #354) — `evidence=1` 인 행은 이름 옆에 알약을 단다.
     검증 산출물(테스트·빌드 출력·캡처)과 참고자료를 가르는 유일한 시각
     표식이라, 회차 상자가 이 알약이 없는 행은 아예 안 보여준다
-    (verdict.round_parts — 이슈 상세 타임라인의 회차 시작 상자)."""
+    (verdict.round_parts — 이슈 상세 타임라인의 회차 시작 상자).
+
+    `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에 간 첨부는 지우기가 거절되므로(이슈 #2294
+    판 C 3.3) 지우기 단추를 그리지 않는다. None 이면 늘 그린다."""
+    def delete(r):
+        if lock and lock("issue_file", r["id"]):
+            return ""
+        return (f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
+                'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '
+                '되돌릴 수 없습니다\')">'
+                f'{ui.hidden("token", token)}'
+                f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
+                f'{ui.icon("delete")}</button>'
+                '</form>')
     items = "".join(
         f'<div class="row" id="file{int(r["id"])}">'
         + row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',
                    evidence=bool(r.get("evidence")), token=token,
                    note_action=f'/issues/{int(iid)}/file/{r["id"]}/note')
-        + f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
-        'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '
-        '되돌릴 수 없습니다\')">'
-        f'{ui.hidden("token", token)}'
-        f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
-        f'{ui.icon("delete")}</button>'
-        '</form></div>' for r in rows)
+        + delete(r) + '</div>' for r in rows)
     rows_html = f'<div class="rows">{items}</div>' if rows else ""
     form = ('<details class="fold-inline">'
             f'<summary>{ui.icon("add")} 파일 올리기</summary>'

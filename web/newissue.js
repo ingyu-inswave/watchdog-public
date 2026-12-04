@@ -153,6 +153,9 @@
     files.forEach(function(x){ if (x.url) try { URL.revokeObjectURL(x.url); } catch (e) {} });
     files = []; T.value = ''; iid = 0; want = ''; mode = 'edit'; say(''); drawSteps(null);
     ss(KD, null); ss(KF, null);
+    /* 프로젝트 체크도 푼다 — 남으면 다음 이슈가 말없이 팀 이슈가 된다(서버에 지우기가 없다) */
+    Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]'), function(c){ c.checked = false; });
+    var pf = F.querySelector('[data-ni-projects]'); if (pf) pf.open = false;
   }
 
   /* ── 첨부 ── */
@@ -240,6 +243,8 @@
     if (a === 'launch') fd.append('launch', '1');
     if (a === 'refine') fd.append('refine', '1');
     if (a === 'toclaude') fd.append('to_claude', '1');
+    // 묶을 프로젝트(이슈 #2294 판 C — 합류한 콘솔에만 칸이 선다). 고른 것만 싣는다.
+    Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]:checked'), function(c){ fd.append('project', c.value); });
     files.forEach(function(x){ fd.append('files', x.f, x.name); fd.append('note', x.note || ''); });
     var st = stepList(files.length, a === 'launch');
     drawSteps(st); draw();

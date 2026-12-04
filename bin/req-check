@@ -271,8 +271,10 @@ def record(argv):
         return 1
     base = resolved[1].rstrip("/")
     try:
+        # 기다림 60초 — 첨부로 남기므로 팀 이슈면 콘솔이 서버 먼저(연결 2 + 본문 30초)와 DB 잠금(15초)을 기다린다.
+        # CLI 가 먼저 끊기면 다시 보내 첨부가 둘 생긴다(그물 tests/test_team_offline.py).
         with cli_request("req-check", f"/issues/{iid}/req-check", data=data, method="POST",
-                         headers={"Content-Type": "application/json"}, resolved=resolved) as r:
+                         headers={"Content-Type": "application/json"}, timeout=60, resolved=resolved) as r:
             print(r.read().decode("utf-8", "replace").rstrip("\n"))
         return 0
     except urllib.error.HTTPError as e:

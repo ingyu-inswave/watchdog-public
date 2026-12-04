@@ -113,7 +113,7 @@ def _launch_fake(monkeypatch, tmp_path):
     seen = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
-                        effort=None, skip_perms=False, perm_mode=None, session_row=None):
+                        effort=None, skip_perms=False, perm_mode=None, session_row=None, issue_id=None):
         # 팀 모드 발사는 `session_row` 를 싣는다(이슈 #1159) — 이 가짜는 P3 처럼 그 자리에서 뜬 줄을 돌려주므로
         # 부른 쪽은 지금처럼 그 id8 로 세션 행을 짓는다.
         seen["requested_by"] = work.requested_by_default()

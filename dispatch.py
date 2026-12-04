@@ -102,8 +102,9 @@ def _stop_now(bg_id):
     return (p.returncode == 0 and claude_run.stopped_ok(out)), out
 
 
-# 이슈 발사의 seq 꼴 `i<번호>x<n>` — 그 번호를 `work.issue_id` 로 싣는다(아는 자리만).
-_ISSUE_SEQ_RE = re.compile(r"^i(\d+)x\d+$")
+# 이슈 발사의 seq 꼴 `i<번호>x<n>`·재해석 `i<번호>re<n>`·이정표 `i<번호>ms<n>` — 그 번호를 `work.issue_id` 로 싣고
+# 담당 문턱(`_launch_gate`)에 넘긴다. 이 꼴이 아닌 발사는 부르는 쪽이 `issue_id=` 를 넘긴다(이슈 #2294 판 C 3.9).
+_ISSUE_SEQ_RE = re.compile(r"^i(\d+)(?:x|re|ms)\d+$")
 
 
 def _issue_of(seq):
@@ -111,8 +112,27 @@ def _issue_of(seq):
     return int(m.group(1)) if m else None
 
 
+def _launch_gate(iid):
+    """담당 문턱(이슈 #2294 판 C 3.9, `teamsync.launch_gate`) — 빈 값이면 통과, 아니면 거절 사유. 이슈가 없거나 팀
+    번호대가 아니면(합류 안 한 콘솔 포함) `teamsync` 를 싣지 않고 통과한다. DB 는 여기서만 연다(이 모듈은 DB 를 안
+    들고 import 된다)."""
+    if iid is None:
+        return ""
+    import teamrange
+    import tracker
+    c = tracker.connect()
+    try:
+        team = teamrange.is_team_id(c, "issue", int(iid))
+    finally:
+        c.close()
+    if not team:
+        return ""
+    import teamsync
+    return teamsync.launch_gate(int(iid))
+
+
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
-               effort=None, skip_perms=False, perm_mode=None, kind=None):
+               effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None):
     """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 `_launch_now`.
     이름은 실제 `claude --name`(display, 비면 wrapper 라벨 `subexec-*` — `claude_run.build_argv`, 이슈 #1994)이고
     호출부가 세션 행(`tmux` 칸)에 적는다. 원장의 `via` 도 같은 값이다(`_h_launch`).
@@ -120,14 +140,21 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     (`work.Refused`) `(label, 2, "refused: <사유>")` 다.
 
     `kind` 가 None 이면 `once` 일 때 `oneshot`, 아니면 `launch` 다. 배치 발사만 `session` 을 준다.
-    페이로드는 몸통의 인자 사전 그대로다(프롬프트 전문 포함)."""
+    페이로드는 몸통의 인자 사전 그대로다(프롬프트 전문 포함).
+
+    **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
+    아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다."""
     if kind is None:
         kind = "oneshot" if once else "launch"
+    iid = issue_id if issue_id is not None else _issue_of(seq)
+    why = _launch_gate(iid)
+    if why:
+        return (display or claude_run.session_name(seq, prompt), 2, f"refused: {why}")
     payload = {"prompt": prompt, "seq": seq, "cwd": cwd, "model": model, "once": once,
                "display": display, "effort": effort, "skip_perms": skip_perms,
                "perm_mode": perm_mode}
     try:
-        return work.run(kind, payload, issue_id=_issue_of(seq))
+        return work.run(kind, payload, issue_id=iid)
     except work.Refused as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
@@ -161,9 +188,13 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     return (name, p.returncode, out)
 
 
-def resume_claude(session_id, prompt, cwd):
+def resume_claude(session_id, prompt, cwd, *, issue_id=None):
     """멈춘 세션 이어 띄우기. (ok, 출력요약). 일 종류 `resume` 으로 `work` 를 지난다(이슈 #1153) —
-    몸통과 그 계약은 `_resume_now`. 처리기가 거절하면(채우지 않은 자리표시) `(False, "refused: <사유>")`."""
+    몸통과 그 계약은 `_resume_now`. 처리기가 거절하면(채우지 않은 자리표시) `(False, "refused: <사유>")`.
+    `issue_id` 를 주면 발사와 같은 담당 문턱을 지난다(이슈 #2294 판 C 3.9) — 거절은 `(False, "refused: <사유>")`."""
+    why = _launch_gate(issue_id)
+    if why:
+        return (False, f"refused: {why}")
     try:
         return work.run("resume", {"session_id": session_id, "prompt": prompt, "cwd": cwd})
     except work.Refused as e:

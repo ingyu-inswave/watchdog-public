@@ -50,6 +50,8 @@ import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
+import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
+import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import issue_file  # noqa: E402
 import issue_file_view  # noqa: E402
@@ -308,6 +310,11 @@ def _local_queue():
     return th
 
 
+def _team_sync():
+    """팀 사본 동기화 스레드 `team-sync`(이슈 #2294 판 C 3.7) — 합류하지 않았어도 띄운다(합류 뒤 재기동 없이 붙는다)."""
+    return teamsync.start_thread()
+
+
 def _known_issue_ids(ids):
     """이슈 번호 후보 중 **실존하는 것만**(이슈 #715).
 
@@ -564,6 +571,8 @@ def parse_issue_path(path):
                                         "report", "close", "followup",
                                         "handoff", "next", "date", "sched",
                                         "parent", "reinterpret", "pin",
+                                        # 이슈 #2294 판 C — 사람 확인 팀으로 올리기(카드·bin/issue promote).
+                                        "promote",
                                         # 이슈 #1556 — 요건 올리기·달기·떼기·고치기.
                                         "req",
                                         # "launch-cancel"(예약 발사 취소,
@@ -2394,6 +2403,9 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "prefix", "/api/issues/", "_post_api_issue",
                  auth="header", body="form", resp="json",
                  name="/api/issues/<id>"),
+    # 「지금 맞추기」(이슈 #2294 판 C 3.7) — `watchdog team sync` 가 부른다. 받기 스레드를 깨운다.
+    routes.Route("POST", "exact", "/team/sync", "_post_team_sync",
+                 auth="header", body="raw", resp="json", name="/team/sync"),
     # 기술지원 시작(이슈 #2022) — `bin/field-start` 가 부른다. 본문은 폼 인코딩 또는 JSON 이라 raw 로 받아 가른다.
     routes.Route("POST", "exact", fieldstart.API_PATH, "_post_api_field_start",
                  auth="header", body="raw", resp="json", name="/api/field/start"),
@@ -2680,7 +2692,8 @@ ISSUE_FORM_ACTIONS = {
     "milestone-launch": "handle_milestone_launch",   # 이슈 #107 5항
     "split": "handle_split",                  # 이슈 #115
     "pin": "handle_pin",                      # 이슈 #70 8항
-    "req": "handle_req",                      # 이슈 #1556 — 요건 올리기·달기·떼기·고치기
+    "promote": "handle_promote",              # 팀으로 올리기(이슈 #2294 판 C 3.6) — 카드와 bin/issue promote
+    "req":"handle_req",                      # 이슈 #1556 — 요건 올리기·달기·떼기·고치기
     "merge-rollback": "handle_merge_rollback",  # 이슈 #70 3항
     "owner": "handle_owner",                  # 이슈 #200
     # 목록 판정 칸(이슈 #703). **이름 주의**: "handle_" 바로 뒤에 "verdict" 를
@@ -3470,7 +3483,9 @@ class Handler(BaseHTTPRequestHandler):
                             # 「요건」 거르기(이슈 #1556) — `1` 만 켠다. 모르는 값은 끈 것으로 본다.
                             req_only=(q.get("req") or [""])[0] == "1",
                             # 목록 몸통 조각(이슈 #2344) — 거르기 칸이 치는 대로 받아 갈아 낀다
-                            frag=(q.get("frag") or [""])[0] == "rows")
+                            frag=(q.get("frag") or [""])[0] == "rows",
+                            # 「팀」 거르기(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔이면 화면이 버린다
+                            team=(q.get("team") or [None])[0] or None)
                     except Exception as e:
                         code, body = 200, _page(f"상태별 보기 조회 실패: {e}",
                                                 title="이슈", active="/issues")
@@ -3551,14 +3566,22 @@ class Handler(BaseHTTPRequestHandler):
                 # 헤더는 issue_file_view.download_headers 가 SOT(octet-stream +
                 # nosniff + attachment).
                 fiid, fid = file_view_ids(u.path)
-                data, frow = None, None
+                data, frow, moved_to = None, None, None
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
                         frow = tracker.get_file(conn, fiid, fid)
                         data = issue_file.read(conn, fiid, fid)
+                        if frow is None:
+                            # 서버 번호로 바꿔 단 임시 첨부의 옛 번호(이슈 #2294 판 C 3.5) — 대응표가 새 번호로 넘긴다.
+                            import migrate
+                            moved_to = migrate.mapped_file(conn, fiid, fid)
                     finally:
                         conn.close()
+                if moved_to is not None:
+                    # 주소는 만들어 낸다(받은 경로를 되울리지 않는다).
+                    self._redirect(f"/issues/{int(fiid)}/file/{int(moved_to)}")
+                    return
                 if data is None or frow is None:
                     code, body = 404, _page(
                         "없는 첨부 — 지워졌거나 본문 파일이 사라졌다",
@@ -4058,6 +4081,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     code, body = 200, _page(f"결정 대기함 조회 실패: {e}",
                                             title="결정", active="/decisions")
+            elif u.path == "/team":
+                # 팀 동기화 상태(이슈 #2294 판 C 3.10) — 읽기만 한다(망을 부르지 않는다). 단추는 `POST /team/held`.
+                tconn = tracker.connect()
+                try:
+                    tbody = team_page.render(tconn, token=auth.page_token(), msg=(q.get("m") or [""])[0])
+                finally:
+                    tconn.close()
+                code, body = 200, ui.page(team_page.TITLE, tbody, active="/issues")
             elif u.path == "/sessions":
                 # 세션 목록(이슈 #1024). agents(ssh)를 부르지 않는다 — 레지스트리·잡 폴더·대화 기록만.
                 # 이슈 #2348 — 기본 보기는 「대화」(이슈 하나가 한 줄), 옛 주소(`?s=`·`?more=1`)·
@@ -4728,6 +4759,14 @@ class Handler(BaseHTTPRequestHandler):
         code, text = issues.handle_api_update(int(rest), form)
         _log("POST", self.path, True, code)
         self._send_json(code, text)
+
+    def _post_team_sync(self, u, length):
+        """POST /team/sync — 「지금 맞추기」(이슈 #2294 판 C 3.7). 헤더 토큰은 표가 이미 쟀다. 본문은 읽고 버린다."""
+        if length:
+            self.rfile.read(length)
+        teamsync.request_sync()
+        _log("POST", self.path, True, 200)
+        self._send_json(200, '{"ok": true}')
 
     def _post_api_field_start(self, u, length):
         """POST /api/field/start — 기술지원 시작(이슈 #2022). 헤더 토큰은 표가 이미 쟀다. 본문은 폼 또는 JSON(`site`·
@@ -5484,6 +5523,7 @@ class Handler(BaseHTTPRequestHandler):
             auth.clear()
             tracker.clear_src()
             ui.set_request_path(None)
+            teamsync.wake()     # 요청 하나 = 쓰기 몇 줄 — 보낼 칸 줄이 생겼으면 곧바로 보낸다(이슈 #2294 판 C)
 
     def _do_post(self):
         try:
@@ -5905,6 +5945,21 @@ class Handler(BaseHTTPRequestHandler):
                              bool(self.headers.get("X-Watchdog-Token")), 302)
                         return
                     body = _page(msg or "띄우지 못했다", active="/sessions")
+            elif u.path == "/team/held":
+                # `/team` 의 단추 넷(이슈 #2294 판 C 3.10) — 다시 보내기·버리고 서버 것으로 맞추기·다시 올리기·지금 맞추기.
+                # 「지금 맞추기」 CLI 길(`POST /team/sync`)은 헤더 토큰 표 갈래라 폼은 여기로 온다.
+                provided = (form.get("token") or [""])[0]
+                if not auth.form_ok(provided):
+                    code, body = 403, _page("토큰 불일치", active="/issues")
+                else:
+                    code, loc = team_page.handle_post((form.get("action") or [""])[0], form)
+                    if loc:
+                        self.send_response(302)
+                        self.send_header("Location", loc)
+                        self.end_headers()
+                        _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), 302)
+                        return
+                    body = _page("모르는 동작이거나 줄 번호가 틀렸다 — /team 에서 다시 눌러라", active="/issues")
             elif u.path in ("/sessions/stop", "/sessions/cleanup"):
                 provided = (form.get("token") or [""])[0]
                 if not auth.form_ok(provided):
@@ -6281,6 +6336,7 @@ def main():
     if not _read_token():
         sys.exit("console: 토큰 미설정 — ~/.watchdog/token 필요")
     _local_queue()
+    _team_sync()
     _search_indexer()
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한
     # 평문 폴백은 두지 않는다(tlsserve.load_context_or_exit docstring). 루프백 바인드만은

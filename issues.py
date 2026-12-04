@@ -52,6 +52,7 @@ import plugin_registry  # 이슈 채팅 카드 조각(⑦ `issue.chat_card`, 판
 import sessionchat
 import sessguard
 import textlinks
+import teamrange  # 팀 번호대 판정(이슈 #2294 판 C) — 표준 라이브러리만 싣는다
 import tracker
 import ui
 import work       # 살려 둠이 늦춘 멈춤 일을 거둔다(이슈 #1159) — work 는 issues 를 안 부른다
@@ -116,7 +117,7 @@ def safe_back(raw):
 
 
 def list_back(*, state=None, tag=None, q=None, kind=None, project=None,
-              expand=False, merge=False, owner=None, chrome=True, req_only=False):
+              expand=False, merge=False, owner=None, chrome=True, req_only=False, team=None):
     """목록에서 한 행동(완료·되돌리기·발사)이 돌아올 자리 — **현재 필터를 그대로 실은**
     `/issues`(spec 1-1). 필터가 없으면 `/issues?view=list`(맨 `/issues` 는 작업 흐름, 이슈 #1082). 종전엔 호출부가 `"/issues"` 를 박아, 걸러 놓은 목록에서 ✓ 하나를
     누르면 필터 없는 최상단으로 떨어지고 스크롤·expand·j/k 커서가 함께 죽었다.
@@ -124,10 +125,11 @@ def list_back(*, state=None, tag=None, q=None, kind=None, project=None,
     `safe_back` 은 손대지 않는다 — 이 값이 그 문자집합(`[A-Za-z0-9=&,%._-]`)을 지나야
     하므로 공백은 `%20`, `/` 는 `%2F` 다: `urlencode` 기본값(`quote_plus`)은 공백을 `+`
     로 만들고 `+` 는 집합 밖이라 통째로 `/issues` 로 접힌다. `chrome=False` 면 `chrome=0`
-    을 싣는다(spec §3 — 패널 안에서 한 행동의 복귀가 chrome 없이 돌아온다). `req_only` 는 「요건」 거르기(이슈 #1556)."""
+    을 싣는다(spec §3 — 패널 안에서 한 행동의 복귀가 chrome 없이 돌아온다). `req_only` 는 「요건」 거르기(이슈 #1556),
+    `team` 은 「팀」 거르기(이슈 #2294 판 C)."""
     params = {"state": state, "tag": tag, "q": q, "kind": kind, "project": project,
               "expand": "1" if expand else "", "merge": "1" if merge else "",
-              "owner": owner, "req": "1" if req_only else "",
+              "owner": owner, "req": "1" if req_only else "", "team": team,
               "chrome": "" if chrome else "0"}
     return _list_href(params, quote_via=urllib.parse.quote)
 
@@ -204,6 +206,13 @@ def _back_card(iid, href="", label=""):
     `/issues` 목록에 없으므로 "이 이슈로 돌아가기"가 조각에겐 거짓말이다."""
     return (f'<p class="meta"><a href="{ui.addr(ui.esc(href or f"/issues/{iid}"))}">'
             f'← {ui.esc(label or "이 이슈로 돌아가기")}</a></p>')
+
+
+def _team_locked_fail(iid, e):
+    """팀 이슈의 서버에 간 기록을 지우거나 고치려 했다(`tracker.TeamRecordLocked`, 이슈 #2294 판 C 3.3) — 400 과 그 글.
+    거절은 쓰기 전에 오므로 아무것도 바뀌지 않았다. 단추는 상세가 그리지 않으니 옛 화면·다른 탭에서 온 요청이다."""
+    return 400, ui.page("이슈", ui.alert("바꾸지 않았다", str(e), "팀 서버에 지우기가 없다 — 아무것도 바뀌지 않았다.")
+                        + _back_card(iid), active="/issues"), ""
 
 
 def _pill_for(row):
@@ -321,21 +330,22 @@ def _log_edit_link(e, detail_url):
             + ui.tip("이 기록을 고치거나 지운다") + f'>{ui.icon("edit_note")}</a>')
 
 
-def _log_body(e, detail_url):
+def _log_body(e, detail_url, *, locked=False):
     """로그 한 줄의 글 html — 전문(줄바꿈 보존), 출처 배지, 고치기 연필. 결정 물음 상자가 물음을 남긴
     로그를 펼 때 쓴다(`timeline._dec_q`) — 그 줄은 타임라인에 따로 서지 않으므로 고치기 길이 여기 있어야
-    한다(이슈 #1081)."""
+    한다(이슈 #1081). `locked`(팀 이슈의 서버에 간 로그, 이슈 #2294 판 C 3.3)면 연필을 그리지 않는다."""
     return (f'{textlinks.esc(e["text"]).replace(chr(10), "<br>")}{_log_src_badge(e)} '
-            + _log_edit_link(e, detail_url))
+            + ("" if locked else _log_edit_link(e, detail_url)))
 
 
-def _log_item(token, iid, back, detail_url, e, editlog):
+def _log_item(token, iid, back, detail_url, e, editlog, *, locked=False):
     """타임라인의 로그 항목 하나(이슈 #1081) — 종전 「댓글·결정 로그」 카드의 행을 세로선 항목으로 옮겼다.
     행 id(`log<id>`)·고치기 연필(`?editlog=`)·태그 줄 접기(이슈 #802)·출처 배지(이슈 #619)는 그대로다.
     기계 줄(태그 줄)은 작은 `sys` 항목이다. 시각은 줄 끝(`.w`)으로 옮겼다 — 세로선의 다른 사건과 같은
-    자리다."""
+    자리다. `locked`(팀 이슈의 서버에 간 로그, 이슈 #2294 판 C 3.3)면 고치기·지우기가 거절되므로 연필도 편집
+    폼도 그리지 않는다(`?editlog=` 로 와도 보통 줄로 낸다)."""
     attrs = f' id="log{e["id"]}"'
-    if editlog and e["id"] == editlog:
+    if editlog and e["id"] == editlog and not locked:
         # 편집 폼 — 저장은 edit, 삭제는 delete 로 간다. 빈 저장은 서버가
         # 거절한다(오탭 삭제 방지 — 지우려면 삭제 버튼을 명시로).
         form = (f'<form action="{ui.base()}/issues/{iid}/log/{e["id"]}/edit" method="post">'
@@ -351,8 +361,8 @@ def _log_item(token, iid, back, detail_url, e, editlog):
                 + '<div class="btns end"><button type="submit" class="btn sm danger"'
                 + ui.tip("이 기록을 지운다 — 되돌릴 수 없다") + '>삭제</button></div></form>')
         return timeline.item("log", timeline.norm(e["at"]), "edit", form, cls="logform", attrs=attrs)
-    edit = _log_edit_link(e, detail_url)
-    text_html = textlinks.esc(e["text"]).replace("\n", "<br>")
+    edit = "" if locked else _log_edit_link(e, detail_url)
+    text_html =textlinks.esc(e["text"]).replace("\n", "<br>")
     at = timeline.norm(e["at"])
     if _log_is_tagline(e):
         # 태그 줄은 한 줄이다(이슈 #802, 인계문 접이 #760 SYS-E 를 넓혔다) — 요약(말줄임)이 손잡이고
@@ -1040,6 +1050,41 @@ def _archive_options():
     return out
 
 
+# 목록 「팀」 거르기(이슈 #2294 판 C 3.9) — 쿼리 값과 칩 글. 합류한 콘솔에만 선다(`tracker.team_filter_sql`).
+TEAM_FILTERS = (("mine", "내 담당"), ("none", "담당 없음"), ("others", "남의 담당"))
+
+
+def _team_hm(at, today):
+    """머리 줄 시각 — 오늘이면 `HH:MM`, 아니면 `MM-DD HH:MM`. 비었으면 빈 글."""
+    a = str(at or "")
+    if len(a) < 16:
+        return ""
+    return a[11:16] if a[:10] == today else f"{a[5:10]} {a[11:16]}"
+
+
+def team_line(conn):
+    """이슈 목록 머리 한 줄(이슈 #2294 판 C 3.8) — 「팀 서버 — 맞춤 14:02 · 보낼 것 0」, 누르면 `/team`. 합류하지 않았으면
+    빈 글이고 `teamsync` 를 싣지 않는다(값싼 합류 판정이 먼저다). 끊김이 10분을 넘거나 막힌 줄이 있으면(`status` 의
+    `warn`) 경고 갈래(`teamline warn`)다. 상태를 못 읽어도 목록은 선다 — 그 말을 경고 갈래로 낸다."""
+    ts = tracker._teamsync(conn)
+    if ts is None:
+        return ""
+    try:
+        st = ts.status(conn)
+    except sqlite3.Error as e:
+        return (f'<a class="teamline warn" href="{ui.addr(ui.esc('/team'))}">{ui.icon("sync")} '
+                f'{ui.esc("팀 서버 — 상태를 못 읽었다: " + _exc_line(e))}</a>')
+    when = _team_hm(st["last_pull"], tracker.today_str())
+    if st["state"] == "ok":
+        head = f"맞춤 {when}" if when else "아직 맞춘 적 없음"
+    else:
+        head = st["state_label"] + (f" · 마지막 맞춤 {when}" if when else "")
+    blocked = len(st["held"]) + sum(1 for p in st["pending"] if p["state"] == "held")
+    text = f"팀 서버 — {head} · 보낼 것 {st['outbox']}" + (f" · 막힌 줄 {blocked}" if blocked else "")
+    return (f'<a class="teamline{" warn" if st["warn"] else ""}" href="{ui.addr(ui.esc('/team'))}"{ui.tip("팀 동기화 상태 — /team")}>'
+            f'{ui.icon("sync")} {ui.esc(text)}</a>')
+
+
 def _chip(label, params, on):
     # 모든 칸이 비거나 `q` 하나뿐이면 `view=list` 를 싣는다(이슈 #1082·#2344) — 맨 `/issues`·`/issues?q=` 는 차례별이라
     # 「전체」·보관함 끄기·병합 모드 끄기·후속 펼치기 끄기가 상태별에서 차례별로 튄다(`list_back` 과 같은 규칙)
@@ -1049,7 +1094,7 @@ def _chip(label, params, on):
 
 
 def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
-                  merge=False, owner=None, archived=False, req_only=False):
+                  merge=False, owner=None, archived=False, req_only=False, team=None, joined=False):
     # 축마다 다른 칩을 눌러도 나머지 축은 살아 있어야 한다 — 그래서 모든 칩의
     # href 에 kind 를 함께 hidden 으로 태운다(다른 축도 서로에게 그렇게 한다).
     # expand(후속 펼치기)만 예외로 다른 칩에 안 태운다 — 필터를 바꾸면 기본
@@ -1061,17 +1106,22 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
     # 「요건」(req, 이슈 #1556)은 상태 칩과 **함께** 걸리는 거르기다(완료+요건 = 닫힌 요건). 다섯 축처럼 상태·
     # 태그·분류·프로젝트·주체 칩과 검색 폼이 함께 싣고, 「전체」는 이것도 끈다(「전체」 params 에 안 넣는다).
     # 보관함은 다른 거르기를 지우는 종전 그대로고, 후속 펼치기·병합 모드와는 서로 안 싣는다(표시 변형).
+    # 「팀」(team, 이슈 #2294 판 C 3.9)은 합류한 콘솔에만 서는 축이다 — 다섯 축처럼 모든 칩이 싣는다(보관함만 뺀다).
+    # 칩마다 params 에 적어 넣는 대신 `_chip` 을 감싼다(`tchip`): 칩이 `team` 을 직접 실으면 그 값이 이긴다.
     rq = "1" if req_only else ""
-    out = _chip("전체", {"tag": tag, "q": q, "kind": kind, "project": project,
+
+    def tchip(label, params, on):
+        return _chip(label, {"team": team, **params}, on)
+    out = tchip("전체", {"tag": tag, "q": q, "kind": kind, "project": project,
                         "owner": owner},
                 not state and not tag and not kind and not project
-                and not owner and not archived and not req_only)
+                and not owner and not archived and not req_only and not team)
     for s in tracker.STATES:
-        out += _chip(tracker.STATE_LABEL[s],
+        out += tchip(tracker.STATE_LABEL[s],
                      {"state": s, "tag": tag, "q": q, "kind": kind,
                       "project": project, "owner": owner, "req": rq}, state == s)
     # 「요건」 칩 — 상태 칩 뒤, 보관함 앞. 누르면 켜고 끈다(다른 축은 그대로 싣는다).
-    out += _chip("요건", {"state": state, "tag": tag, "q": q, "kind": kind,
+    out += tchip("요건", {"state": state, "tag": tag, "q": q, "kind": kind,
                          "project": project, "owner": owner,
                          "req": "" if req_only else "1"}, req_only)
     # 보관함(이슈 #712 태스크 B) — 상태 축이 **아니다**. 보관은 상태가
@@ -1083,14 +1133,14 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
     if not state:
         # 상태 필터 화면은 애초에 안 접으므로(구성원 단위 노출) 토글이 무동작
         # — 눌러도 안 변하는 칩은 안 낸다.
-        out += _chip("후속 펼치기",
+        out += tchip("후속 펼치기",
                      {"state": state, "tag": tag, "q": q, "kind": kind,
                       "project": project, "owner": owner,
                       "expand": "" if expand else "1"},
                      expand)
         # 병합 모드(이슈 #70 3항) — expand 와 같은 표시 변형이라 다른 칩에
         # 안 태운다(필터를 바꾸면 기본으로 돌아오는 것이 의도).
-        out += _chip("병합 모드",
+        out += tchip("병합 모드",
                      {"state": state, "tag": tag, "q": q, "kind": kind,
                       "project": project, "owner": owner,
                       "merge": "" if merge else "1"},
@@ -1105,12 +1155,12 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
     # 열어 둔다 — 안 그러면 켜진 칩이 안 보여 화면이 지금 필터를 말 안 한다.
     all_tags = tracker.all_tags(conn)
     for t in all_tags[:TAG_SHOW]:
-        fold += _chip(f"#{t}", {"state": state, "tag": t, "q": q,
+        fold += tchip(f"#{t}", {"state": state, "tag": t, "q": q,
                                 "kind": kind, "project": project,
                                 "owner": owner, "req": rq}, tag == t)
     rest = all_tags[TAG_SHOW:]
     if rest:
-        more = "".join(_chip(f"#{t}", {"state": state, "tag": t, "q": q,
+        more = "".join(tchip(f"#{t}", {"state": state, "tag": t, "q": q,
                                        "kind": kind, "project": project,
                                        "owner": owner, "req": rq}, tag == t)
                        for t in rest)
@@ -1119,32 +1169,39 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
                  f'<summary>{len(rest)}개 더</summary>'
                  f'<div class="chips">{more}</div></details>')
     for k in tracker.TASK_KINDS:
-        fold += _chip(f"{tracker.KIND_LABEL[k]}",
+        fold += tchip(f"{tracker.KIND_LABEL[k]}",
                       {"state": state, "tag": tag, "q": q, "kind": k,
                        "project": project, "owner": owner, "req": rq}, kind == k)
     for p in tracker.project_list(conn):
-        fold += _chip(f"@{p['key']}",
+        fold += tchip(f"@{p['key']}",
                       {"state": state, "tag": tag, "q": q, "kind": kind,
                        "project": p["key"], "owner": owner, "req": rq},
                       project == p["key"])
     # 처리 주체 축(이슈 #200) — 직접/클로드/미정 세 칩. 기존 칩들은 아이콘이
     # 없으니 여기도 라벨만으로 통일한다(과장 금지 — 기존 스타일 우선).
-    fold += _chip("직접",
+    fold += tchip("직접",
                   {"state": state, "tag": tag, "q": q, "kind": kind,
                    "project": project, "owner": "me", "req": rq}, owner == "me")
-    fold += _chip("클로드",
+    fold += tchip("클로드",
                   {"state": state, "tag": tag, "q": q, "kind": kind,
                    "project": project, "owner": "claude", "req": rq}, owner == "claude")
-    fold += _chip("미정",
+    fold += tchip("미정",
                   {"state": state, "tag": tag, "q": q, "kind": kind,
                    "project": project, "owner": "none", "req": rq}, owner == "none")
+    if joined:
+        # 「팀」 축(이슈 #2294 판 C 3.9) — 팀 번호대 이슈를 담당으로 가른다. 켜진 칩을 다시 누르면 끈다.
+        for key, lab in TEAM_FILTERS:
+            fold += tchip(f"팀: {lab}",
+                          {"state": state, "tag": tag, "q": q, "kind": kind, "project": project,
+                           "owner": owner, "req": rq, "team": "" if team == key else key}, team == key)
     # 켜진 필터는 요약 라벨에도 싣는다 — 접혀 있어도 "무엇으로 걸러진 화면
     # 인가"가 한 줄에서 읽히게.
     on = [x for x in (f"#{tag}" if tag else "",
                       tracker.KIND_LABEL.get(kind, "") if kind else "",
                       f"@{project}" if project else "",
                       {"me": "직접", "claude": "클로드",
-                       "none": "미정"}.get(owner, "") if owner else "") if x]
+                       "none": "미정"}.get(owner, "") if owner else "",
+                      f"팀: {dict(TEAM_FILTERS)[team]}" if joined and team in dict(TEAM_FILTERS) else "") if x]
     openattr = " open" if on else ""
     label = "태그·분류·프로젝트" + (f" — {' '.join(on)}" if on else "")
     # `.scrollx`(이슈 #240 E3-14) — 폰에선 상태 칩 줄이 한 줄 가로 스크롤
@@ -1185,24 +1242,29 @@ def _live_by_issue(conn, agents):
 def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                        project=None, added=None, agents=None, agents_error="",
                        expand=False, merge=False, owner=None, archived=False,
-                       req_only=False, frag=False):
+                       req_only=False, frag=False, team=None):
     """`GET /issues?…`(상태별 보기). 머리(알림 띠·도구줄·빠른등록) 아래 목록 몸통(`[data-pane=ilist]` — 칩·번호 후보 카드·
     미결 카드·「완료」 줄)이다. `frag` 면 그 몸통 하나만 돌려준다 — 도구줄 거르기 칸이 치는 대로 받아 갈아 끼우는 조각
-    (`GET /issues?…&frag=rows`, 이슈 #2344 r1 점검 문항 15). 칩·행 폼이 `q` 를 싣고 있어 몸통째 간다."""
+    (`GET /issues?…&frag=rows`, 이슈 #2344 r1 점검 문항 15). 칩·행 폼이 `q` 를 싣고 있어 몸통째 간다.
+    `team` 은 「팀」 거르기(`mine`·`none`·`others`, 이슈 #2294 판 C) — 합류하지 않은 콘솔이면 버린다."""
     q = (q or "").strip() or None
     conn = tracker.connect()
     try:
+        joined = tracker._teamsync(conn) is not None
+        team = team if joined and team in dict(TEAM_FILTERS) else None
         # 알림 경고 띠(이슈 #1108) — 연 연결로 한 번 잰다. 실패는 띠만 접는다(sink_health 가 삼킨다).
-        band = ui.sink_banner(notify.sink_health(conn))
+        # 팀 서버 머리 한 줄(이슈 #2294 판 C 3.8)이 그 뒤에 선다 — 합류하지 않았으면 빈 글.
+        band = ui.sink_banner(notify.sink_health(conn)) + team_line(conn)
         rows = tracker.list_issues(conn, state=state, tag=tag, q=q, kind=kind,
                                    project=project, owner=owner,
                                    archived=True if archived else None,
                                    owner_user=auth.acting_user(),
-                                   req_only=req_only)
+                                   req_only=req_only, team=team)
         # 보관함은 사슬을 안 접는다 — 상태 필터와 같은 이유다. 접으면 대표 행이
         # **보관되지 않은** 구성원일 수 있어, 보관함이 보관 아닌 것을 보여 준다.
         # 「요건」 거르기(이슈 #1556)도 같은 이유로 안 접는다 — 요건이 사슬 시작점이면 대표 행은 요건 아닌 후속이다.
-        if not expand and not state and not archived and not req_only:
+        # 「팀」 거르기(이슈 #2294 판 C)도 — 접으면 대표 행이 남의 담당 후속이라 「내 담당」에 남의 행이 선다.
+        if not expand and not state and not archived and not req_only and not team:
             # 기본은 사슬당 1행(이슈 #30 4항 — 기본 접힘 + 토글). 표시 행은
             # **말단 미완 이슈**다(2026-08-17 스펙 A 개정 — 사슬 전체 done 일
             # 때만 root). 필터·검색 매칭은 위 list_issues 가 사슬 구성원
@@ -1270,13 +1332,13 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         except sqlite3.Error:
             coord_of = {}
         chips = _filter_chips(conn, state, tag, q, kind, project, expand,
-                              merge, owner, archived, req_only)
+                              merge, owner, archived, req_only, team=team, joined=joined)
         live = _live_by_issue(conn, agents)
         # 「완료」 줄의 수 — 누르면 서는 만든 순 「끝남」의 수다(`made_count(state="done")`, 거르기 글만 건다). 링크가 실어 가지
         # 못하는 거르기(태그·종류·프로젝트·담당·요건·보관함)가 서 있으면 두 수가 갈라지므로 수를 내지 않는다. 상태 거르기가
         # 서 있으면 줄이 없다. 못 세면 수 없이 줄만 선다.
         done_n = None
-        if not (state or tag or kind or project or owner or req_only or archived):
+        if not (state or tag or kind or project or owner or req_only or archived or team):
             try:
                 done_n = tracker.made_count(conn, q or "", state="done")
             except sqlite3.Error:
@@ -1288,7 +1350,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # 잠근다: 후속 행에 순번을 매겨 봐야 접힌 기본 화면 순서와 어긋난다.
     # 병합 모드도 잠근다: 행의 손잡이 자리는 체크박스 선택에 쓰인다.
     can_reorder = not (state or tag or q or kind or project or expand or merge
-                      or owner or req_only)
+                      or owner or req_only or team)
 
     def _pin(r):
         return r.get("_pinned") or r.get("pinned")
@@ -1347,7 +1409,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # 한 번만, 무조건 계산한다(순수 함수라 부작용 없음).
     back = list_back(state=state, tag=tag, q=q, kind=kind, project=project,
                      expand=expand, merge=merge, owner=owner, chrome=ui.chrome_on(),
-                     req_only=req_only)
+                     req_only=req_only, team=team)
     import flow_view   # 도구줄(이슈 #2344) — 목록 화면에서만 쓰는 가벼운 지연 import
     import newissue    # 새 이슈 판(이슈 #2344 판 3) — newissue 가 이 모듈을 싣는다
     # 접힌 빠른등록(`quick_form(fold=True)`, 이슈 #240 E3-14)은 걷었다 — 새 이슈 판이 대신한다(대응표: 빠른등록 → 새 이슈 판).
@@ -1441,7 +1503,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                                    owner=owner, chrome=ui.chrome_on()))
             note = ('이슈 상세의 「요건으로 지정」이나 <code>issue-new --req new</code> 로 만든다<br>'
                     f'<a href="{ui.addr(off)}">요건 거르기 끄기</a>')
-        elif state or tag or q or kind or project or owner or req_only:
+        elif state or tag or q or kind or project or owner or req_only or team:
             clear = ui.esc(list_back(chrome=ui.chrome_on()))
             head = ("조건에 맞는 미결 이슈가 없다" if done_rows
                     else "조건에 맞는 이슈가 없다")
@@ -3821,10 +3883,11 @@ def _propose_card(token, row, back):
         '</div></div>')
 
 
-def _merge_card(token, iid, minfo):
+def _merge_card(token, iid, minfo, *, locked=False):
     """병합 카드(이슈 #70 3항) — 이 이슈가 병합 결과일 때만 그린다. 원본
     나열(지워진 원본은 제목 없이 번호만) + 롤백 버튼. 롤백은 원본들을 병합
-    전 상태로 복원하고 **이 이슈를 지운다** — 파괴적이라 confirm 을 건다."""
+    전 상태로 복원하고 **이 이슈를 지운다** — 파괴적이라 confirm 을 건다.
+    `locked`(팀 이슈, 이슈 #2294 판 C 3.3)면 롤백이 거절되므로 버튼을 그리지 않는다."""
     if not minfo:
         return ""
     items = ""
@@ -3847,7 +3910,7 @@ def _merge_card(token, iid, minfo):
             + '<div class="btns end"><button type="submit" class="btn sm danger"'
             + ui.tip("원본 이슈들을 병합 전 상태로 되돌리고 이 병합 이슈를 지운다")
             + f'>{ui.icon("undo")} 병합 롤백 — 이 이슈는 지워진다'
-              '</button></div></form>')
+              '</button></div></form>') if not locked else ""
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.icon("account_tree")} 병합</span>'
             + ui.pill("idle", f'원본 {len(minfo["srcs"])}건')
@@ -3897,7 +3960,28 @@ def decision_card(token, iid, back, *, keep=(), data_key="", anchor=True):
                               toggle_back="flow" if dict(keep).get("back") == "flow" else "detail", ctx=ctx)
 
 
-def _side_settings(token, row, back, projs, linked):
+def _team_side(conn, row):
+    """이슈 상세의 팀 재료(이슈 #2294 판 C 3.9) — 합류하지 않았으면 None. {"mark": 글, "kind": 알약 갈래,
+    "people": 팀 이슈면 담당으로 고를 수 있는 켜진 팀 사람 아이디 목록, 개인 이슈면 None}. 머리 표지는 「팀으로 올리기」
+    머리 줄·카드(`_team_up_html`)와 겹치지 않는다 — 그쪽은 올라갈 차례·올리기만 말하고, 이쪽은 번호가 팀인지와 담당이다."""
+    mark, kind = tracker.team_mark(conn, row["id"], row.get("assignee"))
+    if not mark:
+        return None
+    people = None
+    if teamrange.is_team_id(conn, "issue", row["id"]):
+        people = [r[0] for r in conn.execute("SELECT login FROM team_person WHERE disabled=0 ORDER BY login")]
+    return {"mark": mark, "kind": kind, "people": people}
+
+
+def _team_mark_html(team):
+    """상세 머리 상태 알약 옆 「팀 · 담당 <아이디>」·「개인」 알약 — 재료가 없으면(합류 안 함) 빈 글."""
+    if not team:
+        return ""
+    ic = "group" if team["people"] is not None else "person"
+    return f'<span data-teammark="{ui.esc(team["mark"])}">{ui.pill(team["kind"], team["mark"], ic=ic)}</span>'
+
+
+def _side_settings(token, row, back, projs, linked, team=None):
     """상세 사이드바 맨 위 설정 블록(이슈 #1080, 계획서 #1055 §3.5).
 
     값 한 줄이 `<details>` 하나다 — 펴면 그 칸 하나짜리 폼이 `/issues/<id>/set` 으로 간다(JS 없음).
@@ -3953,6 +4037,15 @@ def _side_settings(token, row, back, projs, linked):
            f'<input type="text" name="tags" value="{ui.esc(row["tags"])}" placeholder="태그(콤마)">',
            "tags", ("tags",)),
     ]
+    if team and team["people"] is not None:
+        # 팀 담당(이슈 #2294 판 C 3.9) — 팀 이슈에만. 고를 수 있는 것은 켜진 팀 사람과 「없음」이고, 지금 담당이 꺼진
+        # 사람이면 그 값을 그대로 보이되 고를 목록에는 넣지 않는다(저장하면 바뀐다). 「담당」(맡는 방식)과 다른 칸이다.
+        cur = row.get("assignee") or ""
+        opts = [("", "없음")] + [(p, p) for p in team["people"]]
+        if cur and cur not in team["people"]:
+            opts.insert(1, (cur, f"{cur}(꺼짐)"))
+        rows.append(kv("팀 담당", ui.esc(team["mark"].replace("팀 · ", "", 1)),
+                       _select("assignee", opts, cur), "assignee", ("assignee",)))
     if projs:
         # 프로젝트가 하나도 없는 설치는 칸도 없다(_project_checks 와 같은 논거)
         rows.append(kv("프로젝트", proj_v,
@@ -4089,6 +4182,9 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
         sessions = tracker.sessions_for(conn, iid) if row else []
         files = tracker.files_for(conn, iid) if row else []
         minfo = tracker.merge_of(conn, iid) if row else None
+        # 팀 이슈의 서버에 간 기록은 지우기·고치기가 거절된다(이슈 #2294 판 C 3.3) — 그 단추를 그리지 않는다.
+        # 렌더는 연결이 닫힌 뒤라 번호대를 여기서 한 번 읽어 둔다.
+        lock = tracker.team_lock_check(conn, iid)
         projs = tracker.project_list(conn) if row else []
         linked = tracker.projects_of_issue(conn, iid) if row else []
         linked_ms = tracker.milestones_of_issue(conn, iid) if row else []
@@ -4148,6 +4244,10 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
         # 팀 콘솔로 옮긴 안내 행·옮겨 오지 않은 부모(이슈 #1165 A10) — 대응표가 없는 DB 는 둘 다 None 이다.
         moved_url = migrate.sealed_link(conn, iid) if row else None
         left_parent = migrate.unmoved_parent(conn, row) if row else None
+        # 팀으로 올리기(이슈 #2294 판 C 3.6) — 올라갈 차례 머리 줄과 「팀으로 올리기」 카드의 재료. 합류하지 않은 콘솔은 None.
+        team_up = _team_up_data(conn, iid) if row and not moved_url else None
+        # 팀·개인 표지와 팀 담당 칸(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔은 None(표지도 칸도 없다).
+        team_side = _team_side(conn, row) if row else None
         # 머지 진행 띠(이슈 #1328 결정 3) — 머리 카드 브랜치 줄 아래. 요청이 없어도 빈 자리는 선다(30초마다 새 요청을
         # 보고 생기면 띠를 끼운다, `web/merge_band.js`). 못 읽어도 「머지 진행을 못 읽었다」 띠 하나로 접힌다.
         merge_slot = merge_band.issue_slot(conn, iid, place="head", token=token) if row else ""
@@ -4282,13 +4382,23 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 옮긴 안내 행(spec 4.4) — 머리 카드보다 위에 팀 콘솔의 같은 번호로 가는 링크 하나. 여기 본문과 기록은
     # 되돌릴 때의 원본이라 지우지 않는다. 주소는 seal 이 http(s) 꼴을 재고 적은 값이다.
     moved_note = ""
-    if moved_url:
+    promoted_to = re.fullmatch(r"/issues/(\d+)", moved_url or "")
+    if promoted_to:
+        # 팀으로 올린 안내 행(이슈 #2294 판 C 3.6, `migrate.seal_one`) — 이 콘솔 안의 새 팀 번호로 간다(새 창 아님).
+        moved_note = ('<div class="card moved-note"><div class="card-head">'
+                      f'<span class="card-title">{ui.icon("upload")} 팀 이슈로 올림</span>'
+                      f'{ui.pill("idle", "안내 행")}</div>'
+                      '<p class="meta">이 이슈는 '
+                      f'<a href="{ui.addr(ui.esc(moved_url))}">팀 이슈 #{int(promoted_to.group(1))}</a> 으로 올렸다 — '
+                      '여기 기록은 옛 번호에 그대로 남는다.</p></div>')
+    elif moved_url:
         moved_note = ('<div class="card moved-note"><div class="card-head">'
                       f'<span class="card-title">{ui.icon("open_in_new")} 팀 콘솔로 옮김</span>'
                       f'{ui.pill("idle", "안내 행")}</div>'
                       '<p class="meta">이 이슈는 팀 콘솔의 같은 번호에서 이어 간다 — '
                       f'<a href="{ui.addr(ui.esc(moved_url))}" target="_blank" rel="noopener">{ui.esc(moved_url)}</a>'
                       '</p></div>')
+    pending_note, promote_card = _team_up_html(token, row["id"], back, team_up)
     # 팀 콘솔에서 부모가 개인 콘솔에 남은 번호(spec 4.1 표) — 없는 곳으로 가는 링크 대신 글로 둔다.
     parent_line = (f'<p class="meta">부모 개인 콘솔 #{int(left_parent)}(옮기지 않음)</p>'
                    if left_parent else "")
@@ -4301,7 +4411,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
             f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
             f'<span class="id-hacts">{edit_btn}{next_btn}{pin_btn}</span></div>'
             f'{next_line}{lfold}'
-            f'<div class="id-sub">{_pill_for(row)}{maint_pill}{open_pill}'
+            f'<div class="id-sub">{_pill_for(row)}{_team_mark_html(team_side)}{maint_pill}{open_pill}'
             f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 '
             f'{ui.ts(row["updated"], both=True)}{_src_frag(row)}</p></div>'
             f'{support_line}{parent_line}{proj_line}{ms_line}{plan_line}{branch_line}{merge_slot}</div>')
@@ -4447,13 +4557,16 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
             + f'<label class="btn sm ghost" for="edittog{row["id"]}"'
             + ui.tip("고치기를 멈추고 렌더된 본문으로 돌아간다 — 저장은 위 버튼")
             + f'>{ui.icon("visibility")} 읽기로</label></div>'
-            + f'<form action="{ui.base()}/issues/{row["id"]}/delete" method="post" '
-              'onsubmit="return confirm(\'이 이슈를 지울까요? '
-              '되돌릴 수 없습니다\')">'
-            + ui.hidden("token", token) + ui.hidden("back", back)
-            + '<div class="btns end"><button type="submit" class="btn sm danger"'
-            + ui.tip("이 이슈와 그 결정 로그·리포트를 지운다 — 되돌릴 수 없다")
-            + f'>{ui.icon("delete")} 삭제</button></div></form></div>')
+            # 팀 이슈는 지우지 않는다(이슈 #2294 판 C 3.3) — 삭제 폼을 그리지 않는다
+            + ("" if lock() else (
+                f'<form action="{ui.base()}/issues/{row["id"]}/delete" method="post" '
+                'onsubmit="return confirm(\'이 이슈를 지울까요? '
+                '되돌릴 수 없습니다\')">'
+                + ui.hidden("token", token) + ui.hidden("back", back)
+                + '<div class="btns end"><button type="submit" class="btn sm danger"'
+                + ui.tip("이 이슈와 그 결정 로그·리포트를 지운다 — 되돌릴 수 없다")
+                + f'>{ui.icon("delete")} 삭제</button></div></form>'))
+            + '</div>')
     # 체크박스가 두 pane 보다 **앞**이어야 CSS 의 `~` 가 닿는다.
     body_card = (f'<div class="card bodycard">'
                  f'<input type="checkbox" class="edittog" '
@@ -4473,11 +4586,12 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     log_by_id = {e["id"]: e for e in log_entries}
 
     def log_item(e):
-        return _log_item(token, row["id"], back, detail_url, e, editlog)
+        return _log_item(token, row["id"], back, detail_url, e, editlog, locked=lock("issue_log", e["id"]))
 
     def dec_log(lid):
         e = log_by_id.get(lid)
-        return _log_body(e, detail_url) if e is not None and lid != editlog else ""
+        return (_log_body(e, detail_url, locked=lock("issue_log", lid))
+                if e is not None and lid != editlog else "")
     # 결정 카드(이슈 #404 Task 8) — 로그 카드 **바로 위**. 결정은 답을
     # 기다리는 것이고 로그는 읽는 것이라, 답할 것이 먼저 보여야 한다.
     dec_card = decision_card(token, row["id"], back)
@@ -4500,11 +4614,11 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 병합 카드(이슈 #70 3항) — 이 이슈가 병합 결과일 때만. 리포트보다 위:
     # "이게 왜 생겼지/마음에 안 든다"가 병합 직후의 첫 물음이라 롤백 입구가
     # 본문 바로 아래 있어야 한다.
-    merge_card = _merge_card(token, row["id"], minfo)
+    merge_card = _merge_card(token, row["id"], minfo, locked=lock())
     # 첨부 카드(이슈 #70 4항) — 참고자료는 리포트(결과) 다음. 회차 카드 유무와
     # 무관하게 늘 그린다 — 첨부는 회차 소속이 아니라 이슈 전체의 참고자료라
     # 판정 화면(아래) 유무로 숨거나 나타나면 안 된다.
-    file_card = issue_file_view.render_card(token, row["id"], files)
+    file_card = issue_file_view.render_card(token, row["id"], files, lock=lock)
     # 채팅 카드(이슈 #596) — 전달분·구독 목록. google 플러그인의 조각(`issue.chat_card`, 판 G)이
     # `(카드, 빈 카드 이름)` 을 낸다. 이름이 있으면 아래 빈 카드 묶음으로 간다. 조각이 없으면(google
     # 을 끈 설치) 카드도 묶음 칸도 없다.
@@ -4565,15 +4679,15 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 120초 캐시라 타임라인이 다시 불러도 git 을 또 치지 않는다.
     found, found_note = commits.discover(row["id"])
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
-    docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs)
-    main = (docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec
+    docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock)
+    main = (promote_card + docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec
             + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
     side = (req_card.side_top(token, row["id"], req_data, back, req_open)
-            + _side_settings(token, row, back, projs, linked) + propose_card
+            + _side_settings(token, row, back, projs, linked, team=team_side) + propose_card
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
-                        band + moved_note + head
+                        band + moved_note + pending_note + head
                         + _chip_row(row, lead=req_card.chip(req_data))
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
@@ -4613,6 +4727,46 @@ def _create_parent(conn, raw):
     if parent["state"] == "done":
         return None, f"부모 #{pid} 은 닫혔다 — 닫힌 이슈 밑에 조각을 만들지 않는다"
     return pid, ""
+
+
+def project_ids_of(conn, values):
+    """프로젝트 값 목록(id 나 키, 한 값에 쉼표로 여럿도) → (id 목록, 거절 사유) — 이슈 #2294 판 C 3.6 의 새 이슈 폼·
+    `bin/issue-new --project`·`bin/issue set --project` 가 같이 쓴다. 빈 값은 건너뛴다. 없는 id·키가 하나라도 있으면
+    사유를 돌려주고 목록은 비운다(부분 적용은 화면과 DB 가 어긋난 채 성공처럼 보인다 — `set_issue_projects` 와 같은 논거)."""
+    out, missing = [], []
+    for raw in values:
+        for part in str(raw or "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            row = tracker.project_get(conn, int(part) if re.fullmatch(r"[0-9]{1,9}", part) else part)
+            if row is None:
+                missing.append(part)
+            elif row["id"] not in out:
+                out.append(row["id"])
+    if missing:
+        return [], f"없는 프로젝트다: {', '.join(missing)}"
+    return out, ""
+
+
+def _team_was(conn, iid):
+    """고치기 앞 — 합류한 콘솔의 개인 이슈면 지금 팀 조건인가(`teamsync.judge_issue`), 아니면 None(뒤에서 볼 것이
+    없다). 합류하지 않았으면 `teamsync` 를 싣지도 않는다(이슈 #2294 판 C 3.6)."""
+    ts = tracker._teamsync(conn)
+    if ts is None or teamrange.is_team_id(conn, "issue", iid):
+        return None
+    return ts.judge_issue(conn, iid)
+
+
+def _team_gained(conn, iid, was):
+    """고치기 뒤 — 개인 이슈가 팀 조건을 새로 얻었으면 「팀 조건이 됐다」 로그 한 줄(`teamsync.note_gained`, 알림
+    없음). 그 실패는 저장을 되돌리지 않는다 — 고치기는 이미 커밋됐다."""
+    if was is None:
+        return
+    try:
+        tracker._teamsync(conn).note_gained(conn, iid, was)
+    except Exception as e:  # noqa: BLE001
+        print(f"[issues] 팀 조건 로그 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
 
 
 def handle_create(form):
@@ -4711,6 +4865,11 @@ def create_core(conn, form, *, src_detail="빠른등록 폼"):
         tags=_f(form, "tags") or d["issue.tags"])
     if why:
         return None, why, ""
+    # 묶을 프로젝트(이슈 #2294 판 C 3.6) — 폼 칸 `project`(여럿)는 id 나 키다(`bin/issue-new --project <키>`).
+    # 만들 때 넘겨야 팀 판정이 한 번에 선다. 모르는 것이 하나라도 있으면 아무것도 안 만든다.
+    pids, why = project_ids_of(conn, form.get("project") or [])
+    if why:
+        return None, why, "프로젝트 키를 확인해라"
     iid = tracker.recent_by_title(conn, _f(form, "title"))
     if iid is None:
         # 출처(이슈 #619 A2) — `bin/issue-new` 가 헤더로 심어 둔 `cli`
@@ -4730,7 +4889,7 @@ def create_core(conn, form, *, src_detail="빠른등록 폼"):
                              parent_id=parent, src=src,
                              is_req=(req_arg == "new" and not now), req_id=req_id,
                              inherit_req=inherit, requester=_f(form, "requester").strip(),
-                             recipient=_f(form, "recipient").strip())
+                             recipient=_f(form, "recipient").strip(), projects=pids)
     elif to_claude:
         row = tracker.get(conn, iid)
         if row is not None and row["owner"] == "":
@@ -5105,6 +5264,7 @@ def _preset_form_fields(form):
     return {k: _f(form, k) for k in ("launch_model", "launch_effort")}
 
 
+@tracker.manual_entry
 def handle_update(iid, form):
     """상세 편집 저장.
 
@@ -5120,6 +5280,7 @@ def handle_update(iid, form):
         try:
             prev_row = tracker.get(conn, iid)
             prev_state = prev_row["state"] if prev_row else None
+            team_was = _team_was(conn, iid) if prev_row else None
             if new_state == "done" and prev_state not in (None, "done"):
                 refused = _session_close_refusal(iid, "편집 폼 저장(/issues/<N>)")
                 if refused is not None:
@@ -5181,6 +5342,7 @@ def handle_update(iid, form):
                         conn, iid, form.get("milestone_ids") or [])
                 except sqlite3.Error as e:
                     link_err = e
+                _team_gained(conn, iid, team_was)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -5293,6 +5455,7 @@ SIDE_SET_FIELDS = ("state", "prio", "size", "kind", "maint", "owner", "tags",
                    "due", "promised")
 
 
+@tracker.manual_entry
 def handle_set(iid, form):
     """POST /issues/<id>/set — 사이드바 설정 블록의 한 칸 저장(이슈 #1080).
 
@@ -5306,6 +5469,8 @@ def handle_set(iid, form):
     names = form.get("set") or []
     fields = {k: _f(form, k) for k in SIDE_SET_FIELDS if k in names}
     with_projects = "projects" in names
+    if "assignee" in names:
+        fields["assignee"] = _f(form, "assignee").strip()      # 팀 담당(이슈 #2294 판 C 3.9) — 아래에서 거르기
     if not fields and not with_projects:
         return 400, ui.page("이슈", ui.alert("바꿀 칸이 없다", "폼에 저장할 칸이 실리지 않았다.")
                             + _back_card(iid), active="/issues"), ""
@@ -5317,6 +5482,12 @@ def handle_set(iid, form):
             prev = tracker.get(conn, iid)
             if prev is None:
                 return 404, ui.page("이슈", ui.empty("없는 이슈다"), active="/issues"), ""
+            if "assignee" in fields:
+                why = _assignee_refusal(conn, iid, fields["assignee"])
+                if why:
+                    return 400, ui.page("이슈", ui.alert("담당을 바꾸지 않았다", why, "켜진 팀 사람이나 「없음」을 골라라.")
+                                        + _back_card(iid), active="/issues"), ""
+            team_was = _team_was(conn, iid)
             if fields.get("state") == "done":
                 if prev["state"] != "done":
                     refused = _session_close_refusal(iid, "사이드바 설정(/issues/<N>/set)")
@@ -5336,6 +5507,7 @@ def handle_set(iid, form):
             if with_projects and saved:
                 proj_ok = tracker.set_issue_projects(
                     conn, iid, form.get("project_ids") or [])
+            _team_gained(conn, iid, team_was)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -6072,6 +6244,8 @@ def handle_followup(iid, form):
                                                 # 위임 처분 보류 표식(이슈 #1963)은 그 이슈의 것이다 — 후속이 요약 없이 보류를 물려받지 않는다
                                                 tracker.DISPOSE_HOLD_TAG)),
                 parent_id=iid, size=size,
+                # 부모의 프로젝트 연결은 만들 때 넘긴다 — 팀 판정이 만들 때 한 번에 선다(이슈 #2294 판 C 3.6)
+                projects=_parent_pids(conn, iid),
                 # 출처(이슈 #619 A2) — 계보 자리는 `web` 이 아니라 `child` 다.
                 # 세션 칸은 넘기지 않아 스레드에 심긴 값을 물려받는다.
                 src=("child", f"#{iid} 후속"))
@@ -6086,9 +6260,6 @@ def handle_followup(iid, form):
             # 재시도가 중복 후속을 만든다(독립 리뷰 I1, handle_session_launch
             # 의 add_session 분리와 같은 계약).
             try:
-                pids = [p["id"] for p in tracker.projects_of_issue(conn, iid)]
-                if pids:
-                    tracker.set_issue_projects(conn, new_id, pids)
                 tracker.add_log(conn, iid, f"{HANDOFF_MOVED_PREFIX}{new_id} 로 넘김")
                 if _f(form, "close_parent") == "1" and row["state"] != "done":
                     # prev-state 가드는 위 if 조건에 이미 들어 있다(row 는 이
@@ -6226,7 +6397,7 @@ def _launch_reinterpret(conn, row):
         cwd, _eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             reinterpret_prompt(row), f"i{iid}re{int(time.time())}",
-            cwd=cwd, model="opus", once=True)
+            cwd=cwd, model="opus", once=True, issue_id=iid)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -6350,7 +6521,7 @@ def _launch_milestone(conn, row):
         cwd, _eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             milestone_prompt(row), f"i{iid}ms{int(time.time())}",
-            cwd=cwd, model=MILESTONE_MODEL, once=True)
+            cwd=cwd, model=MILESTONE_MODEL, once=True, issue_id=iid)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -6768,6 +6939,114 @@ def handle_req(iid, form):
         return 200, json.dumps({"ok": True, "prev": prev, "msg": msg, "undo": undo, **extra}, ensure_ascii=False), ""
     loc = detail_loc(iid, back)
     return 200, "", loc + ("&" if "?" in loc else "?") + "rq=" + code + "#req"
+
+
+def _team_up_data(conn, iid):
+    """팀으로 올리기(이슈 #2294 판 C 3.6)의 상세 재료 — 합류하지 않은 콘솔이면 None(`teampromote` 를 싣지도 않는다).
+    {"pending": `team_pending` 줄(사전) 또는 None, "preview": 카드 재료 또는 None, "error": 재료를 못 읽은 까닭}.
+    카드는 올라갈 차례 줄이 없거나 막혔을(`held`) 때만 낸다 — 기다리는 줄은 동기화 스레드가 사람 확인 없이 올린다."""
+    if tracker._teamsync(conn) is None:
+        return None
+    import teampromote   # 늦은 import — 합류한 콘솔에서만
+    out = {"pending": None, "preview": None, "error": ""}
+    try:
+        pend = conn.execute("SELECT state, error, new_id FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+        out["pending"] = dict(pend) if pend is not None else None
+        if (pend is None or pend["state"] == "held") and teampromote.offer(conn, iid):
+            out["preview"] = teampromote.preview(conn, iid)
+    except Exception as e:  # noqa: BLE001 — 규칙(site 의 개인 값 목록)·줄을 못 읽어도 상세는 선다(카드 자리에 까닭)
+        print(f"[issues] 팀으로 올리기 재료 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
+        out["error"] = _exc_line(e)
+    return out
+
+
+def _team_up_html(token, iid, back, data):
+    """(머리 위 올라갈 차례 줄, 본문 열 맨 위 「팀으로 올리기」 카드). 재료가 없으면 둘 다 빈 글."""
+    if not data:
+        return "", ""
+    note = ""
+    pend = data["pending"]
+    if pend is not None:
+        if pend["state"] == "held":
+            text, kind, label = f'팀으로 올리기가 막혔다 — {pend["error"] or "서버가 받지 않았다"}', "bad", "막힘"
+        elif pend["new_id"]:
+            text, kind, label = (f'팀 이슈 #{int(pend["new_id"])} 로 올라가는 중 — 서버에 닿으면 이어서 올라간다',
+                                 "warn", "올라갈 차례")
+        else:
+            text, kind, label = "팀 이슈로 올라갈 차례 — 서버에 닿으면 올라간다", "warn", "올라갈 차례"
+        note = ('<div class="card moved-note"><div class="card-head">'
+                f'<span class="card-title">{ui.icon("schedule")} {ui.esc(text)}</span>'
+                f'{ui.pill(kind, label)}</div></div>')
+    if data["error"]:
+        return note, ('<div class="card">'
+                      + ui.alert("팀으로 올리기 카드를 그리지 못했다", data["error"],
+                                 "아무것도 올리지 않았다 — 개인 값 규칙(site 의 migrate.personal_values)이나 "
+                                 "DB 를 확인한 뒤 다시 열어라.") + '</div>')
+    p = data["preview"]
+    if p is None:
+        return note, ""
+    counts = (f'로그 {p["logs"]} · 결정 {p["decisions"]} · 리포트 {p["reports"]}'
+              f'(data: 이미지 {p["report_data_images"]}) · 첨부 {p["files"]}({p["file_bytes"] / 1024:.1f}KB)'
+              f' · 보낼 커밋 {p["commits_send"]} · 남길 커밋 {p["commits_keep"]}')
+    hits = ""
+    if p["hits"]:
+        hits = ('<details class="fold-inline"><summary>' + ui.pill("warn", f'개인 값·고객사 이름이 걸린 자리 {len(p["hits"])}')
+                + '</summary><ul>' + "".join(f"<li>{ui.esc(h)}</li>" for h in p["hits"]) + '</ul></details>')
+    card = ('<div class="card team-promote"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("upload")} 팀으로 올리기</span>'
+            f'{ui.pill("idle", "개인 이슈")}</div>'
+            f'<p class="meta">함께 올라갈 것 — {counts}</p>' + hits
+            + '<p class="meta">되돌릴 수 없다 — 서버에 새 팀 이슈를 만들어 기록을 붙이고, 이 번호는 그 팀 이슈를 가리키는 '
+              '안내 행이 된다. 이 이슈에 세션이 도는 동안은 올리지 않는다.</p>'
+            f'<form action="{ui.base()}/issues/{int(iid)}/promote" method="post">'
+            f'{ui.hidden("token", token)}{ui.hidden("back", back)}{ui.hidden("confirm", "1")}'
+            '<button type="submit" class="btn sm"'
+            + ui.tip("이 이슈를 팀 이슈로 올린다 — 되돌릴 수 없다")
+            + f'>{ui.icon("upload")} 팀으로 올리기</button></form></div>')
+    return note, card
+
+
+def handle_promote(iid, form):
+    """POST /issues/<id>/promote — 사람 확인 팀으로 올리기(이슈 #2294 판 C 3.6 「쌓인 개인 이슈 올리기」).
+
+    이슈 상세의 「팀으로 올리기」 카드(폼 토큰 + `confirm=1`)와 사람 터미널의 `bin/issue promote <번호> --yes` 가 같이
+    쓴다. `teampromote.refusal` 이 빈 값일 때만 `teampromote.promote` 를 부른다 — 출처에 세션이 실린 요청(CLI 의
+    `X-Watchdog-Session`)은 거절, 세션 등록부를 못 읽으면 산 세션이 있는지 몰라 거절이다. 성공은 302 → 새 팀 이슈.
+
+    끊긴 올리기(`TeamPromoteBroken`)는 500 이 아니다 — 줄이 남아 서버에 닿으면 동기화 스레드가 이어서 올리므로
+    `teampromote._broken` 으로 줄 상태를 적고 이 이슈 상세로 302 한다(머리 줄이 「서버에 닿으면 이어서 올라간다」).
+    DB 실패는 `_db_fail`, 그 밖의 예외도 오류 화면(200)으로 낸다 — 앞서 보낸 것은 서버에 남고 다시 누르면 이어진다."""
+    back = safe_back(_f(form, "back"))
+    try:
+        rows = sessguard.registry_rows()
+    except sessguard.RegistryError:
+        rows = None                       # 거절 까닭은 `refusal` 이 쓴다
+    import teampromote   # 늦은 import — teampromote 는 동기화 모듈을 싣는다
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.get(conn, iid) is None:
+                return 404, ui.page("이슈", ui.empty("없는 이슈다"), active="/issues"), ""
+            why = teampromote.refusal(conn, iid, confirmed=_f(form, "confirm") == "1", src=tracker._src_now(),
+                                      registry_rows=rows)
+            if why:
+                return 400, ui.page("이슈", ui.alert("팀으로 올리지 않았다", why, "아무것도 보내지 않았다.")
+                                    + _back_card(iid), active="/issues"), ""
+            try:
+                new_id = teampromote.promote(conn, iid)
+            except teampromote.TeamPromoteBroken as e:
+                teampromote._broken(conn, iid, e)
+                return 200, "", detail_loc(iid, back)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _db_fail(e)
+    except Exception as e:  # noqa: BLE001 — 몸통의 뜻밖 실패도 화면으로(콘솔의 「내부 오류」 500 으로 묻지 않는다)
+        print(f"[issues] 팀으로 올리기 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
+        return 200, ui.page("이슈", ui.alert("팀으로 올리기가 멈췄다", _exc_line(e),
+                                             "앞서 보낸 것은 서버에 남는다 — 다시 누르면 이어서 올라간다.")
+                            + _back_card(iid), active="/issues"), ""
+    return 200, "", detail_loc(new_id, back)
 
 
 def handle_pin(iid, form):
@@ -7327,6 +7606,8 @@ def handle_merge_rollback(iid, form):
             restored, err = tracker.merge_rollback(conn, iid)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     if err:
@@ -7480,6 +7761,8 @@ def handle_file_delete(iid, fid, form):
             issue_file.delete(conn, iid, fid)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     return 200, "", loc
@@ -7559,14 +7842,15 @@ def _next_pan_wait(conn, nxt, iid):
     return _wait_kind(nxt["tags"])
 
 
+def _parent_pids(conn, parent_id):
+    """자식이 물려받을 부모의 프로젝트 id 목록 — 만들기의 `projects` 인자로 넘긴다(이슈 #2294 판 C 3.6)."""
+    return [p["id"] for p in tracker.projects_of_issue(conn, parent_id)]
+
+
 def _inherit_child(conn, parent_id, new_id, wait_push=False, wait_merge=False):
-    """자식 이슈에 부모의 프로젝트 연결을 승계하고, 필요 시 `wait:push` /
-    `wait:merge` 태그를 얹는다(태그 자체는 create 시점 승계) — handoff(후속)·
-    split(분할)이 공유. sqlite3.Error 는 호출자에게 올라간다(등록-후-실패
-    처리는 호출자 계약)."""
-    pids = [p["id"] for p in tracker.projects_of_issue(conn, parent_id)]
-    if pids:
-        tracker.set_issue_projects(conn, new_id, pids)
+    """자식 이슈에 필요 시 `wait:push` / `wait:merge` 태그를 얹는다(태그 자체는 create 시점 승계) — handoff(후속)·
+    split(분할)이 공유. 부모의 프로젝트 연결은 만들 때 `projects=_parent_pids(…)` 로 넘긴다(이슈
+    #2294 판 C 3.6). sqlite3.Error 는 호출자에게 올라간다(등록-후-실패 처리는 호출자 계약)."""
     add = ([t for t, on in (("wait:push", wait_push), ("wait:merge", wait_merge))
             if on])
     if add:
@@ -7595,6 +7879,7 @@ def _spawn_child(conn, parent_row, title, body="", wait_push=False, size=None,
     new_id = tracker.create(conn, title, body=(body or "").strip(),
                             tags=tags, size=size,
                             parent_id=parent_row["id"],
+                            projects=_parent_pids(conn, parent_row["id"]),
                             # 출처(이슈 #619 A2) — 쪼개기도 계보라 `child` 다.
                             src=("child", f'#{parent_row["id"]} 쪼갬'))
     if new_id is None:
@@ -8265,6 +8550,7 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                                     # 그 값, 안 주면 부모 승계(_spawn_child
                                     # 와 같은 계약).
                                     size=size or row["size"] or "M",
+                                    projects=_parent_pids(conn, iid),
                                     # 출처(이슈 #619 A2) — `bin/issue-followup`
                                     # 이 헤더로 심은 `cli` 를 계보 라벨로 덮되
                                     # **세션 id 는 물려받는다**(세션 칸 생략).
@@ -8688,7 +8974,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                 model=None if model == "-" else model, once=False,
                 display=display,
                 effort=None if effort == "-" else effort,
-                skip_perms=bool(skip_perms), perm_mode=perm_mode or None)
+                skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=new_id)
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
         return (f"launch-failed: {e or e.__class__.__name__} — 후속 이슈는 "
                 "등록됐다, 세션은 떠 있을 수도 있다(시스템 탭 확인)")
@@ -9659,6 +9945,8 @@ def handle_log_edit(iid, lid, form):
                 tracker.log_update(conn, iid, lid, text)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     if not text:
@@ -9676,6 +9964,8 @@ def handle_log_delete(iid, lid, form):
             tracker.log_delete(conn, iid, lid)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     return 200, "", detail_loc(iid, back)
@@ -9689,6 +9979,8 @@ def handle_delete(iid, form):
             deleted = tracker.delete(conn, iid)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     if deleted:
@@ -9724,6 +10016,8 @@ def handle_report_delete(iid, rid, form):
             issue_report.delete(conn, iid, rid)
         finally:
             conn.close()
+    except tracker.TeamRecordLocked as e:
+        return _team_locked_fail(iid, e)
     except sqlite3.Error as e:
         return _db_fail(e)
     return 200, "", loc
@@ -10173,7 +10467,7 @@ def _launch_core(conn, iid, row, opts, prompt):
             model=None if model == "-" else model, once=False,
             display=display,
             effort=None if effort == "-" else effort,
-            skip_perms=bool(skip_perms), perm_mode=perm_mode or None)
+            skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=iid)
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
         detail = str(e) or e.__class__.__name__
         return LaunchResult("fail", code=500, maybe=True,
@@ -10399,6 +10693,7 @@ def handle_session_json(iid, form):
     return 409, {**out, "loc": got.loc, "why": got.why}
 
 
+@tracker.manual_entry
 def handle_session_launch(iid, form, preflight_origin=None):
     """사람 발사(이슈 상세 머리 줄·「옵션 바꿔 띄우기」 접이·인박스·확인 화면 재제출). prompt 가 비면 session_prompt(row) 기본값. model·effort·
     perm_mode·ctx_max 는 폼 값이 허용 목록 밖이거나 비면 **`/settings` 의
@@ -11023,6 +11318,17 @@ def handle_api_list(state=""):
     return _json(200, [_api_row(r, with_body=False) for r in rows])
 
 
+def _assignee_refusal(conn, iid, login):
+    """담당 고르기의 거절 사유(이슈 #2294 판 C 3.9) — 통과면 ''. 팀 번호대가 아니면 「개인 이슈는 담당을 두지 않는다」,
+    값이 비지 않았는데 켜진 팀 사람(`team_person.disabled=0`)이 아니면 「팀 사람이 아니다: <값>」."""
+    if not teamrange.is_team_id(conn, "issue", iid):
+        return "개인 이슈는 담당을 두지 않는다"
+    if login and not conn.execute("SELECT 1 FROM team_person WHERE login=? AND disabled=0", (login,)).fetchone():
+        return f"팀 사람이 아니다: {login}"
+    return ""
+
+
+@tracker.manual_entry
 def handle_api_update(iid, form):
     """POST /api/issues/<id> — 부분 갱신. **온 키만** tracker.update 로 넘긴다
     (폼 화면 handle_update 는 폼의 전 필드를 늘 다시 쓰는 계약이라 재사용하면
@@ -11069,9 +11375,14 @@ def handle_api_update(iid, form):
             return _json(400, {"error": f"저장 거절 — {bad}"})
         fields.update(preset)
     dep_raw = _f(form, "dep") if "dep" in form else None
-    if not fields and dep_raw is None:
+    # 프로젝트 연결(이슈 #2294 판 C 3.6, `bin/issue set --project <키,키>`) — 쉼표로 이은 키(또는 id) 목록으로 **통째
+    # 바꾼다**(빈 값은 전부 해제). issue 행 칸이 아니라 issue_project 행이라 dep 처럼 따로 받는다.
+    proj_raw = _f(form, "projects") if "projects" in form else None
+    # 담당(이슈 #2294 판 C 3.9, `bin/issue set --assignee <아이디>`) — 팀 이슈만, 값은 켜진 팀 사람이거나 빈 값.
+    assignee = _f(form, "assignee").strip() if "assignee" in form else None
+    if not fields and dep_raw is None and proj_raw is None and assignee is None:
         return _json(400, {"error": "갱신할 필드가 없다 — "
-                                    f"허용: {', '.join(API_SET_FIELDS)}, dep"})
+                                    f"허용: {', '.join(API_SET_FIELDS)}, dep, projects, assignee"})
     dep_ids = []
     if dep_raw is not None:
         for part in dep_raw.split(","):
@@ -11101,6 +11412,17 @@ def handle_api_update(iid, form):
                 return _json(409, {"error": (
                     f"태그 {disposition.HOLD_TAG} 는 issue set 으로 못 뗀다 — {disposition.session_refusal(iid)} "
                     f"{disposition.SESSION_REFUSAL_HINT}")})
+            pids = None
+            if proj_raw is not None:
+                pids, why = project_ids_of(conn, [proj_raw])
+                if why:
+                    return _json(400, {"error": why})        # 아무것도 적용하기 전에 거절한다
+            if assignee is not None:
+                why = _assignee_refusal(conn, iid, assignee)
+                if why:
+                    return _json(400, {"error": why})        # 아무것도 적용하기 전에 거절한다
+                fields["assignee"] = assignee
+            team_was = _team_was(conn, iid)
             for dep_id in dep_ids:
                 err = tracker.add_dep(conn, iid, dep_id)
                 if err:
@@ -11114,6 +11436,9 @@ def handle_api_update(iid, form):
                     "domains": {"state": list(tracker.STATES),
                                 "prio": list(tracker.PRIOS),
                                 "support_url": "https?://…"}})
+            if pids is not None and not tracker.set_issue_projects(conn, iid, pids):
+                return _json(400, {"error": "프로젝트를 잇지 못했다 — 그새 프로젝트가 지워졌을 수 있다"})
+            _team_gained(conn, iid, team_was)
             # 선행을 건 순간 기다릴 머지가 이미 착지했으면 태그는 두고 띄우는 길을 알린다(이슈 #1795, 재리뷰 N1).
             note = _landed_merge_wait_note(conn, iid, cli_bin_for(auth.current())) if dep_ids else ""
             row = tracker.get(conn, iid)
@@ -11500,6 +11825,11 @@ def handle_relay_issue_api(iid, form):
             if iid != want:
                 why = (f"이 이어달리기의 주 이슈는 #{want} 다(받은 #{iid})" if want
                        else f"옛 세대 {old} 는 묶인 열린 이슈가 없다 — 0 으로 부른다(받은 #{iid})")
+                return 409, {"ok": False, "msg": f"refused: {why}"}
+            ts = tracker.teamsync_for_issue(conn, iid) if iid else None
+            why = ts.launch_gate(iid, conn=conn) if ts is not None else ""
+            if why:
+                # 담당 문턱(이슈 #2294 판 C 3.9) — 남이 담당인 팀 이슈에 이 PC 의 새 세대를 넣지 않는다.
                 return 409, {"ok": False, "msg": f"refused: {why}"}
             return 200, {"ok": True, "lines": _relay_record(conn, iid, old, new, bound, stop=stop, delay=delay)}
         finally:

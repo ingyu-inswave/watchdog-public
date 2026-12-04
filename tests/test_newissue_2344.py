@@ -409,3 +409,13 @@ def test_js_review_guards_present():
     lf = js[js.index("function launchFail"):js.index("function after")]
     assert lf.index("clearDraft()") < lf.index("mode = 'lfail'")
     assert "getData('text/plain')" in js
+
+
+def test_clear_draft_unchecks_projects():
+    """띄우기 실패 뒤 비운 판에 프로젝트 체크가 남으면 다음 이슈가 말없이 팀 이슈가 된다(서버에 지우기가 없다, 최종 리뷰 I4) —
+    `clearDraft` 가 `project` 칸을 모두 풀고 프로젝트 접이(`data-ni-projects`)를 닫는다."""
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "newissue.js").read_text(encoding="utf-8")
+    cd = js[js.index("function clearDraft"):js.index("/* ── 첨부 ── */")]
+    assert "input[name=\"project\"]" in cd and ".checked = false" in cd
+    assert "[data-ni-projects]" in cd and ".open = false" in cd

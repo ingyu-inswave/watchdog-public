@@ -7,10 +7,12 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
 import sitecfg
+import team_fixture
 import teamapi
 
 from server_api_fixture import Running
@@ -115,6 +117,37 @@ def test_call_unreachable_is_code_zero_net(tmp_path, monkeypatch):
     _site(tmp_path, monkeypatch, f"http://127.0.0.1:{_closed_port()}")
     code, body, h = teamapi.call("GET", "/me", timeout=5)
     assert code == 0 and body["error"] == "net" and body["message"] and h == {}
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_call_connect_is_capped_at_two_seconds(tmp_path, monkeypatch, scheme):
+    """연결은 요청의 기다림 상한과 따로 2초에서 끊는다(spec 3.5 「연결 2초」, 최종 리뷰 I2) — 닿지 않는 주소에 30초짜리 본문
+    요청을 해도 연결에서 2초 남짓에 코드 0 으로 돌아온다."""
+    seen = []
+
+    def stuck(addr, timeout=None, *a, **kw):              # 응답 없는 주소로 가는 연결 — 상한까지 매달린다
+        seen.append(timeout)
+        time.sleep(timeout if isinstance(timeout, (int, float)) else 10)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", stuck)
+    _site(tmp_path, monkeypatch, f"{scheme}://127.0.0.1:{_closed_port()}")
+    t0 = time.monotonic()
+    code, body, _h = teamapi.call("POST", "/issues/1/reports", data=b"x", timeout=30)
+    took = time.monotonic() - t0
+    assert code == 0 and body["error"] == "net"
+    assert seen == [teamapi.CONNECT_TIMEOUT] and took < 2.5, (seen, took)
+
+
+def test_call_read_waits_its_own_timeout_after_connect(tmp_path, monkeypatch):
+    """연결 뒤 읽기는 요청의 상한을 그대로 기다린다 — 연결 상한 2초가 읽기를 자르지 않는다."""
+    with team_fixture.HangServer() as s:
+        _site(tmp_path, monkeypatch, s.url)
+        t0 = time.monotonic()
+        code, body, _h = teamapi.call("GET", "/me", timeout=3)
+        took = time.monotonic() - t0
+    assert code == 0 and body["error"] == "net"
+    assert 2.8 <= took <= 4.5, took
 
 
 def test_call_without_url_is_not_configured(tmp_path, monkeypatch):

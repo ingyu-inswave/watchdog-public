@@ -230,10 +230,32 @@ def create_bundle_idea(conn, head, rows):
                           owner="claude", src=("web", "맡길 거리 묶음"))
 
 
-def attach_bundle(conn, bid, ids):
-    """발사가 뜬 뒤(`loc`) 묶음을 건다 — 승격 → 원래 이슈가 묶음을 선행으로 기다림(한 트랜잭션) → 원래 이슈 로그.
-    성공 None, 거절은 사유 글. `sqlite3.Error` 는 승격·선행에서 그대로 올라간다(부르는 쪽이 정직한 문구로 접는다)."""
+def promote_first(conn, bid):
+    """팀 조건 묶음 조각이면 **띄우기 전에** 승격하고 팀으로 올린다(이슈 #2294 판 C 3.6) → 띄울 번호(새 팀 번호, 서버에
+    못 닿으면 옛 번호 — `team_pending` 줄이 남아 세션이 끝난 뒤 스레드가 올린다). 팀 조건이 아니거나 합류하지 않았으면
+    None 이고 아무것도 안 바꾼다(지금 순서 — 띄운 뒤 `attach_bundle` 이 승격한다).
+
+    띄운 뒤에 승격하면 `tracker.promote` 가 깨운 스레드의 자동 올리기가 등록부에 아직 없는 묶음 세션 밑에서 옛 번호를
+    봉하고, 원래 이슈가 기다리는 옛 번호가 닫힌 것으로 읽힌다. 그래서 팀 조건이면 순서를 뒤집는다 — 승격은 되돌릴 수
+    없으므로(서버에 이미 있다) 발사가 실패해도 묶음은 이슈로 남고, 부르는 쪽이 그 번호에 묶음을 건다(`promoted=True`)."""
+    ts = tracker._teamsync(conn)
+    row = tracker.get(conn, bid)
+    if ts is None or row is None or row.get("kind") != "idea":
+        return None
+    pids = [r[0] for r in conn.execute("SELECT project_id FROM issue_project WHERE issue_id=?", (bid,))]
+    if not ts.judge(conn, row.get("tags") or "", pids, row.get("parent_id"), kind="normal"):
+        return None
     if not tracker.promote(conn, bid):
+        return None
+    import teampromote  # 합류한 길에서만
+    return teampromote.promote_now(conn, bid) or bid
+
+
+def attach_bundle(conn, bid, ids, *, promoted=False):
+    """발사가 뜬 뒤(`loc`) 묶음을 건다 — 승격 → 원래 이슈가 묶음을 선행으로 기다림(한 트랜잭션) → 원래 이슈 로그.
+    성공 None, 거절은 사유 글. `sqlite3.Error` 는 승격·선행에서 그대로 올라간다(부르는 쪽이 정직한 문구로 접는다).
+    `promoted` 면 띄우기 전에 이미 승격했다(`promote_first`, `bid` 는 띄운 번호) — 승격을 건너뛴다."""
+    if not promoted and not tracker.promote(conn, bid):
         return "묶음 조각이 아니다"
     reason = tracker.add_deps(conn, ids, bid)
     if reason is not None:

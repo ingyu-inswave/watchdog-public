@@ -345,12 +345,14 @@ def _resolve(sid, lookup, sock_exists, agents_all):
 
 
 def _drop(conn, iid, fids):
-    """앞서 저장한 첨부를 거둔다 — 우편이 없는 첨부를 남기지 않는다(spec 6.2 4·5단계)."""
+    """앞서 저장한 첨부를 거둔다 — 우편이 없는 첨부를 남기지 않는다(spec 6.2 4·5단계). 팀 서버에 이미 올린 첨부는
+    트리거가 지우기를 거절하고 행은 남는다(이슈 #2294 판 C 3.3) — 실패한 DELETE 가 연 트랜잭션은 되돌려 닫는다."""
     for fid in fids:
         try:
             issue_file.delete(conn, iid, fid)
         except (OSError, sqlite3.Error):
-            pass
+            if conn.in_transaction:
+                conn.rollback()
 
 
 # 같은 세션을 두 번 이어 깨우지 않는다(최종 리뷰 I-3). 이어 깨우기(`resume_claude`)는 ~20초

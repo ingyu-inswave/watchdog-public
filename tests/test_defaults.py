@@ -263,7 +263,7 @@ def test_launch_card_without_rows_is_todays_form():
 def _capture(monkeypatch, captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
                         display="", effort=None, skip_perms=False,
-                        perm_mode=None):
+                        perm_mode=None, issue_id=None):
         captured.update(prompt=prompt, cwd=cwd, model=model, effort=effort,
                         skip_perms=skip_perms, perm_mode=perm_mode)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")

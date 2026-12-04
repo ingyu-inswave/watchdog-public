@@ -2039,6 +2039,8 @@ def wake_quiet_decisions(now=None, emit_fn=None):
         for row in tracker.decisions(conn, state="open"):
             if row["notified_at"] or row["deferred_at"]:   # 밀어 둔 결정은 다시 밀지 않는다(이슈 #1936)
                 continue
+            if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+                continue
             stale = _decision_is_backfilled(conn, row)
             if stale and stale_today >= STALE_DECISION_WAKE_PER_DAY:
                 continue
@@ -2088,6 +2090,8 @@ def warn_decision_defaults(now=None, emit_fn=None):
             key = f'{row["id"]}:{row["notified_at"]}'
             if not dmod.auto_confirmable(row) or key in seen:   # 경계 결정은 확정되지 않으니 예고도 없다(#1474)
                 continue
+            if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+                continue
             if not _decision_deadline_passed(row, now_dt, DECISION_WARN_MINUTES):
                 continue
             if _decision_deadline_passed(row, now_dt, DECISION_AUTO_MINUTES):
@@ -2125,6 +2129,8 @@ def apply_decision_defaults(now=None):
     try:
         for row in tracker.decisions(conn, state="open"):
             if not dmod.auto_confirmable(row):   # 기본값 없음·경계 결정(#1474)은 사람 답을 기다린다
+                continue
+            if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만 — 기본 답이 사람 수만큼 생기지 않게(판 C 3.9)
                 continue
             if not _decision_deadline_passed(row, now_dt, DECISION_AUTO_MINUTES):
                 continue
@@ -2200,6 +2206,8 @@ def settle_closed_issue_decisions(now=None):
     try:
         for row in tracker.decisions(conn, state="open"):
             if _decision_issue_live(conn, row):
+                continue
+            if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
                 continue
             has_issue = tracker.get(conn, row["issue_id"]) is not None
             if row["notified_at"]:
@@ -2313,6 +2321,8 @@ def hold_undecided_issues(now=None, emit_fn=None):
     try:
         blocking = {}
         for row in tracker.decisions(conn, state="open"):
+            if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+                continue
             if _decision_blocks_launch(conn, row, now_dt):
                 blocking.setdefault(row["issue_id"], []).append(row)
 
@@ -2376,7 +2386,8 @@ def hold_undecided_issues(now=None, emit_fn=None):
 
         for r in conn.execute(
                 "SELECT DISTINCT issue_id FROM session_event"
-                " WHERE kind='decision_block' AND issue_id IS NOT NULL"):
+                " WHERE kind='decision_block' AND issue_id IS NOT NULL AND "
+                + tracker.mine_clause(conn, "session_event.issue_id")):
             iid = r["issue_id"]
             if iid in blocking:
                 continue               # 아직 막는 결정이 남았다
@@ -2777,8 +2788,9 @@ def push_waiters(conn):
       짜고 머지한 경우가 있고, 요건 표시는 풀릴 일이 없어 보류하면 push 마다 보류 줄만 쌓인다.
     보류 행마다 `hold_why` 에 사유를 싣는다(`merge_waiters` 와 같은 칸)."""
     arch, arch_day = tracker.archive_visible()
+    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done'" + arch
+        "SELECT * FROM issue_task WHERE state<>'done'" + arch + mine
         + " ORDER BY id", (arch_day,))]
     waiting, held = [], []
     for r in rows:
@@ -2808,8 +2820,9 @@ def slot_waiters(conn):
     분할(크기를 바꾸며 태그는 남긴다)·수동 태그 편집이 두 표식을 비 S·담당
     있는 이슈에 남길 수 있는데, 태그만 보면 그 판정·크기를 기계가 건너뛴다."""
     arch, arch_day = tracker.archive_visible()
+    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch + " ORDER BY id",
+        "SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch + mine + " ORDER BY id",
         (arch_day,))]
     want = {issues.SPAWN_TAG, tracker.WAIT_SLOT_TAG}
     return [r for r in rows
@@ -2958,10 +2971,11 @@ def merge_waiters(conn, issue_id):
     # 따로 돌려주는 것과 달리, 보관은 **돌아올 날이 이미 정해져 있어** 영구
     # 대기가 아니다. 그래서 조용히 빼도 잃는 것이 없다.
     _arch, _arch_day = tracker.archive_visible()
+    _mine = " AND " + tracker.mine_clause(conn, "issue_task.id")    # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state<>'done' AND (parent_id=? OR id IN "
         "(SELECT issue_id FROM issue_dep WHERE dep_id=? AND proposed=0))"
-        + _arch + " ORDER BY id", (issue_id, issue_id, _arch_day))]
+        + _arch + _mine + " ORDER BY id", (issue_id, issue_id, _arch_day))]
     waiting, held = [], []
     for r in rows:
         if WAIT_MERGE_TAG not in (r["tags"] or "").split(","):
@@ -3465,8 +3479,9 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     try:
         today = (now or tracker._now())[:10]
         woken = delivered = blocked = human = 0
-        rows = conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND body LIKE ? ORDER BY id",
-                            (f"%{pan_ledger.BEGIN}%",)).fetchall()
+        rows = conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND body LIKE ? AND "
+                            + tracker.mine_clause(conn, "issue_task.id")      # 팀 이슈는 내 담당만(판 C 3.9)
+                            + " ORDER BY id", (f"%{pan_ledger.BEGIN}%",)).fetchall()
         for row in rows:
             iid = row["id"]
             pans = pan_ledger.parse_ledger(row["body"] or "")
@@ -3755,6 +3770,15 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
             return _push_answer_to_live(conn, iid, _log,
                                         left=len(tracker.unanswered_decisions(conn, iid)),
                                         tail="표식이 없어 새 세션은 띄우지 않는다")
+        return "", ""
+    if not tracker.is_mine(conn, iid):
+        # 남이 담당인 팀 이슈(이슈 #2294 판 C 3.7·3.9) — 표식·발사는 담당 PC 의 받기가 부르는 재개 몫이다. 여기서 표식을
+        # 떼거나 재개 로그를 남기면 그 변경이 답과 함께 담당 PC 에 닿아 거기 재개가 표식을 못 본다. 이 PC 에 산 세션이
+        # 있으면(담당이 넘어가도 도는 세션은 끄지 않는다) 답만 넣는다.
+        if push:
+            return _push_answer_to_live(conn, iid, _log,
+                                        left=len(tracker.unanswered_decisions(conn, iid)),
+                                        tail="담당이 다른 사람이라 재개는 담당 PC 가 한다")
         return "", ""
 
     if row["state"] == "done":

@@ -302,6 +302,11 @@ def test_no_new_raw_list_queries():
         # 바뀜 감지용 집계이고, 흐름의 「후속 등록」 줄은 `timeline.events` 가 `tracker.chain_of`(표 직접)로 조각까지
         # 그리므로 같은 모집단을 세야 그 줄이 설 때 도장이 움직인다. 정확성은 `test_talk_routes.py` 가 지킨다.
         ("tools/watchdog/talkview.py", "_history"),
+        # 이슈 #2294 판 C 작업 11 — `watchdog team leave --purge` 가 세고 지울 팀 번호대 이슈 번호 전부. 목록 화면이 아니라
+        # 팀 사본 지우기의 모집단이라 뷰가 가리는 조각 꼴 행도 들어야 한다(안 그러면 지운 뒤 팀 번호대에 행이 남아 다시
+        # 합류가 어긋난다). 정확성은 `test_team_refused_leave.py::test_leave_purge_drop_unsent_deletes_rows_and_files` 가
+        # 조각 꼴 팀 행을 두고 잰다.
+        ("tools/watchdog/teamsync.py", "_team_issue_ids"),
     }
     bad = []
     for path in _leak_scan_files():

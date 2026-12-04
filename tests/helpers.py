@@ -985,6 +985,7 @@ _REAL_COORD_DELIVER_ASYNC = coord.deliver_async
 # 콘솔이 뜰 때 띄우는 데몬 스레드 둘(이슈 #1159) — autouse `_no_console_threads` 가 덮었다. 고리를 재는 시험이 되돌린다.
 import console  # noqa: E402
 _REAL_LOCAL_QUEUE = console._local_queue
+_REAL_TEAM_SYNC = console._team_sync
 _REAL_SEARCH_INDEXER = console._search_indexer
 _REAL_GC_TUNE = console._gc_tune
 # 알림 발송(`notify._dispatch`)의 진짜 구현(이슈 #949) — 켠 발송처 표를 도는 그 함수를 재는

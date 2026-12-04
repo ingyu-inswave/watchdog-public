@@ -8,6 +8,8 @@
         [--promised YYYY-MM-DD] [--state open|doing|hold]
         [--maint 0|1] [--support-url URL] [--size S|M|L]
         [--owner me|claude] [--dep 367,375] [--model <M|->] [--effort <E|->]
+        [--project <키,키>] [--assignee <아이디>]
+    bin/issue promote <이슈번호> --yes   # 개인 이슈를 팀 이슈로 올린다(되돌릴 수 없다)
 
 `set` 은 **준 필드만** 바꾼다(부분 갱신 — 서버 handle_api_update 가 계약).
 원 요건의 실례가 "제목 수정 불가"였다 — 화면 편집폼 없이 제목 하나를 고칠
@@ -22,18 +24,35 @@ done 전이를 400 으로 거절하고(이슈 #1488) 닫기 게이트(리포트�
 벗겨 보낸다 — 서버가 `tracker.add_dep` 으로 하나씩 풀며 순환·자기참조·
 done 을 거절한다(부모 parent_id 는 의존이 아니다).
 
+`--project`(이슈 #2294 판 C 3.6)는 프로젝트 연결을 **통째로 바꾼다** — 쉼표로 이은 키 목록, 빈 문자열이면 전부
+해제다. 모르는 키면 서버가 아무것도 안 바꾸고 400 이다. 합류한 콘솔에서 개인 이슈가 팀 프로젝트를 얻으면 그 이슈에
+「팀 조건이 됐다」 로그가 남는다(올리기는 사람이 한다).
+
+`--assignee`(이슈 #2294 판 C 3.9)는 팀 이슈의 담당을 고른다 — 값은 켜진 팀 사람(`team_person`)의 GitHub 아이디거나
+빈 문자열(담당 없음)이다. 그 밖의 값과 개인 이슈는 서버가 아무것도 안 바꾸고 400 이다. 사람 터미널에서 맡는 방식을
+`me`·`claude` 로 정하면 담당이 빈 팀 이슈는 그 사람이 담당이 된다(세션이 친 것은 아니다).
+
 `--model`·`--effort`(이슈 #1400)는 **판에 정한 발사 옵션**이다 — 자동 발사 길(머지·push·결정 재개, 닫기의
 다음 판 이어발사, 인계 후속)이 조상 발사분 대신 이 값으로 띄운다. `-` 는 지우기다. 값 목록은 서버가
 거른다(`claude_run.MODELS`·`EFFORT_LEVELS`, 밖이면 400 과 이유 한 줄).
 
+`promote`(이슈 #2294 판 C 3.6)는 합류한 콘솔의 쌓인 개인 이슈를 새 팀 이슈로 올린다 — 이슈 상세의 「팀으로 올리기」
+카드와 같은 라우트(`POST /issues/<번호>/promote`, 폼 토큰 + `confirm=1`)를 부른다. 올리기는 콘솔 프로세스가 한다(올리기
+잠금이 거기서만 걸린다). `--yes` 가 없으면 요청 없이 거절하고, 세션 셸(`CLAUDE_CODE_SESSION_ID` 가 있어 출처 헤더에
+세션이 실린다)이면 콘솔이 거절한다 — 사람 터미널에서만 올린다. 302 는 따라가지 않는다: 새 번호로 가면 올린 것, 같은
+번호로 돌아오면 도중에 끊겨 서버에 닿으면 이어서 올라간다는 뜻이다.
+
 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(헤더 X-Watchdog-Token),
 주소는 `WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) — issue-log 와 같은 관례다."""
 import argparse
+import html
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import cli_request, cli_token  # noqa: E402
@@ -54,6 +73,46 @@ def call(method, path, *, body=None, src=None):
         sys.exit(f"실패 {e.code}: {msg}")
     except (urllib.error.URLError, OSError) as e:
         sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """302 를 따라가지 않는다 — Location 이 곧 결과다(`HTTPError` 302 로 올라온다)."""
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def _page_text(raw):
+    """오류 화면 HTML 에서 경고 상자(`ui.alert`)의 글만 — 없으면 태그를 걷은 글 전부(공백 접기)."""
+    m = re.search(r'<div class="alert">(.*?)</div>\s*(?:<p|$)', raw, re.S)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", m.group(1) if m else raw)).split())
+
+
+PROMOTE_NEEDS_YES = ("확인(--yes)이 없다 — 팀으로 올리기는 되돌릴 수 없다. 이슈 상세의 「팀으로 올리기」 카드에서 함께 "
+                     "올라갈 것과 개인 값이 걸린 자리를 본 뒤 --yes 를 붙여라")
+
+
+def promote(iid, src):
+    """`POST /issues/<번호>/promote`(폼 토큰 + `confirm=1`) — 돌아오면 올린 것이다. 실패는 끝낸다."""
+    base = src[1].rstrip("/")
+    try:
+        with cli_request("issue", f"/issues/{iid}/promote", data={"token": src[0], "confirm": "1"},
+                         method="POST", opener=_NoRedirect, resolved=src, timeout=300) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (302, 303):
+            loc = e.headers.get("Location", "") if e.headers else ""
+            m = re.search(r"/issues/(\d+)", loc)
+            new_id = int(m.group(1)) if m else None
+            if new_id is None:
+                sys.exit(f"올리기 응답의 Location 을 못 읽었다({loc!r}) — {base}/issues/{iid} 에서 확인해라")
+            if new_id == iid:
+                sys.exit(f"#{iid} 올리기가 도중에 끊겼다 — 서버에 닿으면 이어서 올라간다({base}/issues/{iid})")
+            print(f"promoted #{iid} → 팀 이슈 #{new_id} {base}/issues/{new_id}")
+            return
+        sys.exit(f"올리지 않았다 {e.code}: {_page_text((e.read() or b'').decode('utf-8', 'replace'))[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    sys.exit(f"올리지 못했다: {_page_text(raw)[:300]}")
 
 
 def line(row):
@@ -105,7 +164,14 @@ def main(argv):
     p_set.add_argument("--dep", help="선행 이슈 번호, 쉼표로 여러 개(#접두 가능)")
     p_set.add_argument("--model", help="판에 정할 다음 발사 모델(opus|sonnet|fable), - 는 지우기(이슈 #1400)")
     p_set.add_argument("--effort", help="판에 정할 다음 발사 effort(low…max), - 는 지우기(이슈 #1400)")
+    p_set.add_argument("--project", help="프로젝트 키, 쉼표로 여러 개 — 연결을 통째로 바꾼다. 빈 문자열이면 전부 해제")
+    p_set.add_argument("--assignee", help="팀 이슈의 담당(GitHub 아이디, 켜진 팀 사람) — 빈 문자열이면 담당 없음")
+    p_promote = sub.add_parser("promote", help="개인 이슈를 팀 이슈로 올린다(되돌릴 수 없다 — 사람 터미널에서 --yes 와)")
+    p_promote.add_argument("id", type=int)
+    p_promote.add_argument("--yes", action="store_true", help="되돌릴 수 없음을 확인했다")
     args = ap.parse_args(argv[1:])
+    if args.cmd == "promote" and not args.yes:
+        sys.exit(PROMOTE_NEEDS_YES)
 
     src = cli_token()
     if not src[0]:
@@ -114,6 +180,9 @@ def main(argv):
     if args.cmd == "show":
         obj = call("GET", f"/api/issues/{args.id}", src=src)
         print(json.dumps(obj, ensure_ascii=False, indent=2))
+        return
+    if args.cmd == "promote":
+        promote(args.id, src)
         return
     if args.cmd == "list":
         qs = f"?state={urllib.parse.quote(args.state)}" if args.state else ""
@@ -129,7 +198,7 @@ def main(argv):
         sys.exit("--body 와 --body-file 은 함께 못 쓴다")
     fields = {}
     for key in ("title", "body", "tags", "prio", "due", "promised",
-                "state", "maint", "support_url", "size", "owner"):
+                "state", "maint", "support_url", "size", "owner", "assignee"):
         v = getattr(args, key)
         if v is not None:
             fields[key] = v
@@ -143,18 +212,23 @@ def main(argv):
     # --dep(이슈 #703) 은 issue 행 컬럼이 아니라 issue_dep 행이라 fields 와
     # 따로 싣는다 — obj(갱신 후 행)에는 안 나오므로 changed 요약에도 안 낀다.
     dep = args.dep
-    if not fields and dep is None:
+    if not fields and dep is None and args.project is None:
         sys.exit("바꿀 필드를 하나 이상 줘라(issue set --help)")
     post_fields = dict(fields)
     if dep is not None:
         post_fields["dep"] = dep
+    if args.project is not None:
+        post_fields["projects"] = args.project
     body = urllib.parse.urlencode(post_fields).encode("utf-8")
     obj = call("POST", f"/api/issues/{args.id}", body=body, src=src)
-    changed = " ".join(f"{k}={obj.get(k)!r}" for k in fields)
+    # 담당은 응답 칸(`issues.API_FIELDS`) 밖이라 보낸 값을 적는다 — 서버가 거절하면 위 `call` 이 이미 끝냈다.
+    changed = " ".join(f"{k}={obj.get(k, fields[k])!r}" for k in fields)
     line_out = f'updated #{obj["id"]}' + (f" — {changed}" if changed else "")
     print(line_out)
     if dep is not None:
         print(f"  dep {dep} 추가 — add_dep 이 순환·자기참조·done 을 거른다")
+    if args.project is not None:
+        print(f"  projects {args.project!r} 로 바꿨다" if args.project else "  projects 전부 해제")
     if fields.get("owner") == "claude" and obj.get("owner") != "claude":
         # CLI 는 항상 web 이 아니다 — 서버가 결정적으로 접거나(미판정 행)
         # 통째로 무시한다(이미 판정된 행, 수리 라운드 1 — 사람 판정을 지우면

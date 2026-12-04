@@ -354,6 +354,14 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
             redirect = repos.merge_redirect(conn, repo)
             if redirect:
                 return 409, f"이 저장소의 머지는 {redirect} 에서 받는다 — 등록하지 않았다"
+            # 팀 레포 머지는 팀 이슈에만(이슈 #2294 판 C 작업 13) — 쓰기 전에 거절한다. 합류 안 한 DB 는 `teamsync` 를
+            # 싣지 않는다(값싼 합류 판정이 먼저).
+            import teamrange
+            if teamrange.joined(conn):
+                import teamsync
+                why = teamsync.merge_refusal(conn, iid, repo)
+                if why:
+                    return 400, why
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"

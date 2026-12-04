@@ -1303,6 +1303,13 @@ a.tile{display:block;text-decoration:none;color:inherit}
 .sinkband-more{margin-top:4px;padding:6px 10px;border-left:3px solid var(--danger);color:var(--text);
   overflow-wrap:anywhere}
 .sinkband-more .why{opacity:.8;font-size:12px;margin-top:2px}
+/* 팀 서버 머리 한 줄(이슈 #2294 판 C 3.8, `issues.team_line`) — 합류한 콘솔의 이슈 목록 머리. 누르면 `/team`. 평소엔 옅은
+   한 줄 칩이고, 끊김이 10분을 넘거나 막힌 줄이 있으면 --warn 이다(`stale_chip` 과 같은 칩 꼴). */
+.teamline{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin:0 0 8px;padding:3px 10px;border-radius:999px;
+  background:var(--surface-2);color:var(--muted);font-size:12.5px;font-weight:600;text-decoration:none;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.teamline .msr{font-size:15px}
+.teamline.warn{background:var(--warn-bg);color:var(--warn)}
 /* 하단 탭 — **z-index 를 명시한다**(이슈 #395 C1). `auto` 로 두면 본문의
    positioned 요소가 하나만 z-index 를 가져도 그 위로 올라온다: `/plan` 간트의
    `.glabel`·`.rowact`(sticky + z-index:6 + 흰 배경 + pointer-events:auto)가
@@ -3619,6 +3626,9 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .ni-fold>summary::-webkit-details-marker{display:none}
 .ni-fold[open]>summary .msr{transform:rotate(180deg)}
 .ni-fb{display:flex;flex-wrap:wrap;gap:8px;padding:4px 0 0}
+/* 판의 「프로젝트」 접이(이슈 #2294 판 C — 합류한 콘솔에만) — 「팀」 묶음이 맨 위, 그 아래 「개인」 묶음. */
+.ni-pg{flex:1 1 100%;display:flex;flex-direction:column;gap:2px}
+.ni-pick{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px}
 .ni-steps{margin:12px 0 0;padding:0;list-style:none;font-size:12px;color:var(--muted)}
 .ni-steps[hidden]{display:none}
 .ni-steps li{display:flex;align-items:center;gap:8px;min-height:24px}

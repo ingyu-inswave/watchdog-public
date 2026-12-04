@@ -252,6 +252,19 @@ def _call_locked(conn, iid, *, who, text, model, effort, registry, agents_all, p
     row = tracker.get(conn, iid)
     if row is None or not is_coord(row):
         return False, f"launch-failed: #{iid} 는 조정 이슈가 아니다"
+    # 담당 문턱(이슈 #2294 판 C 3.9) — 칸의 조정자에게 글을 넣든 깨우든 새로 띄우든 이 입구 하나에서 건다
+    # (`_launch_new` 의 발사는 그래서 `issue_id` 를 안 싣는다 — 같은 문턱을 둘째 연결에서 다시 걸지 않게).
+    # 문턱은 이 연결에서 커밋하지 않는다 — 들어올 때 열린 트랜잭션이 없었으면 넘겨받은 담당을 여기서 커밋한다.
+    ts = tracker.teamsync_for_issue(conn, iid)
+    if ts is not None:
+        was = conn.in_transaction
+        why = ts.launch_gate(iid, conn=conn)
+        if why:
+            # `launch-failed:` 다 — `launch-blocked:` 는 `retry_later` 가 일시 상태로 읽어 알림 없이 영영 다시 부른다.
+            # 담당(과 레포 부딪힘·떠난 콘솔)은 다음 호출이 바꿔 주지 않는다(최종 리뷰 Q5c).
+            return False, f"launch-failed: {why}"
+        if not was and conn.in_transaction:
+            conn.commit()
     slot = tracker.coord_slot(conn)
     if slot is None:
         return _launch_new(conn, iid, who=who, text=text, model=model, effort=effort, gen=1,

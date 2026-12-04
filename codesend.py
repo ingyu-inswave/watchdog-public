@@ -390,6 +390,12 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         why = guard(conn, sid[:8], True) if guard and conn is not None else ""
         if why:
             return 409, {"error": why}
+        import tracker      # 함수 안 — 이 모듈의 다른 tracker 자리와 같다
+        ts = tracker.teamsync_for_issue(conn, iid) if iid and conn is not None else None
+        why = ts.launch_gate(iid, conn=conn) if ts is not None else ""
+        if why:
+            # 담당 문턱(이슈 #2294 판 C 3.9) — 남이 담당인 팀 이슈의 쉬는 세션은 이 PC 에서 이어 깨우지 않는다.
+            return 409, {"error": why}
         if not sessionchat._claim_wake(sid):
             return 409, {"error": sessionchat.WAKING_BUSY}
         ok = False

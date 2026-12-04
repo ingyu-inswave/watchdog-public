@@ -4128,7 +4128,8 @@ def launch_repair(row, verdict, detail):
         # 떠넘기고 끝난다(08-28 큐 91 실측, 이슈 #267).
         _label, rc, out = dispatch.run_claude(
             repair_prompt(row, verdict, detail), seq=row["id"],
-            cwd=wt, display=repair_display(row), skip_perms=True)
+            cwd=wt, display=repair_display(row), skip_perms=True,
+            issue_id=row["issue_id"])       # seq 가 머지 요청 번호라 이슈를 따로 싣는다 — 담당 문턱(판 C 3.9)
     except Exception as e:  # noqa: BLE001 — 발사 실패도 process 로 새면 안 된다
         _notify(row, title,
                 f'{detail[:120]} / 수리 세션 발사 실패'

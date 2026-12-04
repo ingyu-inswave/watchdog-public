@@ -69,11 +69,13 @@ def is_explicit(text):
 def _issue(conn, n):
     # 인박스 조각(kind='idea')은 뷰에 없어 대상이 아니다. 보관분은 가리지 않는다 —
     # 번호를 알고 가는 길이다.
-    r = conn.execute("SELECT id, title, state FROM issue_task WHERE id=?",
+    r = conn.execute("SELECT id, title, state, assignee FROM issue_task WHERE id=?",
                      (n,)).fetchone()
     if r is None:
         return None
-    return (r["title"], "이슈 · " + tracker.STATE_LABEL.get(r["state"], r["state"]),
+    # 팀·개인 표지(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔은 빈 글이라 꼬리가 붙지 않는다.
+    mark, _kind = tracker.team_mark(conn, r["id"], r["assignee"])
+    return (r["title"], "이슈 · " + tracker.STATE_LABEL.get(r["state"], r["state"]) + (f" · {mark}" if mark else ""),
             f"/issues/{int(r['id'])}")
 
 

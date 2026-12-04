@@ -157,9 +157,11 @@ def candidates(conn, limit=MAX_PER_RUN):
     # 모양(느린 「안 함」)이 이 한 자리로 샌다.
     arch, arch_day = tracker.archive_visible()
     tree, tree_args = tracker.without_coord_clause(coords=True)
+    # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 남의 담당·담당 없음은 어느 PC 도 분류하지 않는다.
+    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")
     return conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND owner='' "
-        "AND owner_hint='' AND is_req=0" + arch + tree + " ORDER BY created ASC, id ASC LIMIT ?",
+        "AND owner_hint='' AND is_req=0" + arch + tree + mine + " ORDER BY created ASC, id ASC LIMIT ?",
         (arch_day, *tree_args, int(limit))).fetchall()
 
 

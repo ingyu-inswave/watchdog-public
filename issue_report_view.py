@@ -389,9 +389,18 @@ def _size_label(n):
     return f"{n / (1024 * 1024):.1f}MB"
 
 
-def render_row(token, iid, r):
+def render_row(token, iid, r, *, lock=None):
     """리포트 한 행(제목, 시각, 크기, 내려받기, 열기, 지우기) — 카드와 이슈 상세 타임라인의 리포트 상자
-    (`timeline.py`, 이슈 #1081)가 같은 행을 쓴다."""
+    (`timeline.py`, 이슈 #1081)가 같은 행을 쓴다. `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에
+    간 리포트는 지우기가 거절되므로(이슈 #2294 판 C 3.3) 지우기 단추를 그리지 않는다. None 이면 늘 그린다."""
+    delete = "" if lock and lock("issue_report", r["id"]) else (
+        f'<form action="{ui.base()}/issues/{int(iid)}/report/{r["id"]}/delete" '
+        'method="post" onsubmit="return confirm(\'이 리포트를 지울까요? '
+        '되돌릴 수 없습니다\')">'
+        f'{ui.hidden("token", token)}'
+        f'<button type="submit" class="btn sm danger" aria-label="리포트 지우기"{ui.tip("이 리포트를 지운다")}>'
+        f'{ui.icon("delete")}</button>'
+        '</form>')
     return (
         '<div class="row"><div class="row-main"><div class="row-name">'
         f'{ui.icon("description")} {ui.esc(r["title"])}</div>'
@@ -403,16 +412,10 @@ def render_row(token, iid, r):
         f'<a class="btn ghost" href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}" '
         'target="_blank" rel="noopener" style="flex:none">'
         f'{ui.icon("visibility")} 열기</a>'
-        f'<form action="{ui.base()}/issues/{int(iid)}/report/{r["id"]}/delete" '
-        'method="post" onsubmit="return confirm(\'이 리포트를 지울까요? '
-        '되돌릴 수 없습니다\')">'
-        f'{ui.hidden("token", token)}'
-        f'<button type="submit" class="btn sm danger" aria-label="리포트 지우기"{ui.tip("이 리포트를 지운다")}>'
-        f'{ui.icon("delete")}</button>'
-        '</form></div>')
+        + delete + '</div>')
 
 
-def render_card(token, iid, rows):
+def render_card(token, iid, rows, *, lock=None):
     """이슈 상세의 리포트 카드. 업로드 폼은 두지 않는다 — 리포트는 세션이
     `bin/issue-report` 로 올리는 것이고, 폰에서 HTML 파일을 고를 일이 없다.
 
@@ -442,8 +445,8 @@ def render_card(token, iid, rows):
     if len(rows) > 1:
         older = ('<details class="fold-inline"><summary>'
                  f'이전 결과 리포트 {len(rows) - 1}</summary><div class="rows">'
-                 + "".join(render_row(token, iid, r) for r in rows[1:]) + '</div></details>')
+                 + "".join(render_row(token, iid, r, lock=lock) for r in rows[1:]) + '</div></details>')
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.icon("description")} 결과 리포트</span>'
             f'{ui.pill("idle", str(len(rows)))}</div>'
-            f'<div class="rows">{render_row(token, iid, rows[0])}</div>{older}</div>')
+            f'<div class="rows">{render_row(token, iid, rows[0], lock=lock)}</div>{older}</div>')

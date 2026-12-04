@@ -1,17 +1,61 @@
 #!/usr/bin/env python3
-"""team — 이 콘솔과 팀 서버의 연결(이슈 #2294 판 B 2.5).
+"""team — 이 콘솔과 팀 서버의 연결(이슈 #2294 판 B 2.5·판 C).
 
     watchdog team check      # 서버 <주소>, 나 <아이디>, 세대 <epoch>, 순번 <head>
+    watchdog team join       # 합류 — 합류: 서버 <주소>, 나 <아이디>, 세대 <epoch>, 받은 변경 <n>
+    watchdog team status     # /team 과 같은 내용(상태·보낼 것·막힌 줄·올라갈 차례·부딪힘)
+    watchdog team sync       # 「지금 맞추기」 — 콘솔의 받기 스레드를 깨워 곧바로 받게 한다
+    watchdog team held [retry|drop <줄 번호>]          # 막힌 줄 목록 · 다시 보내기 · 버리고 서버 것으로
+    watchdog team leave [--purge [--drop-unsent] --yes] # 떠나기(팀 사본 읽기 전용) · 팀 사본 지우기
 
 주소는 사이트 설정 `[team] url`, 토큰은 `[team] token_file`(기본 `~/.watchdog/team-token`, 첫 줄, 600)이다. 실패하면
-무엇을 고칠지 한 줄로 말한다. 종료코드: 0 연결됨 · 1 고칠 것이 있다 · 2 인자 오류. 로직은 `teamapi.check` 가 든다."""
+무엇을 고칠지 한 줄로 말한다. 종료코드: 0 됐다 · 1 고칠 것이 있다(또는 바꾸지 않았다) · 2 인자 오류. `check` 로직은
+`teamapi.check` 가 들고 끝에 거절 뒤 다음 `GET /me` 확인을 지금으로 당긴다(`teamsync.recheck_now`). `sync` 는 콘솔의
+`POST /team/sync` 를 부른다(받기는 콘솔의 `team-sync` 스레드가 한다). `join`·`status`·`held`·`leave` 는 이 PC 의 관제소
+DB 를 직접 연다 — `join` 의 첫 받기와 `held drop` 의 다시 받기는 이 프로세스가 한다(콘솔 스레드와 함께 돌아도 된다).
+`leave --purge` 는 `--yes` 없이는 지울 수와 바이트만 보이고 아무것도 바꾸지 않는다(되돌릴 수 없는 일이다)."""
 import argparse
+import contextlib
+import json
 import os
+import sqlite3
 import sys
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
 import sitecfg  # noqa: E402
 import teamapi  # noqa: E402
+
+
+def _print(rc, lines):
+    for line in lines:
+        print(line, file=sys.stdout if rc == 0 else sys.stderr)
+    return rc
+
+
+@contextlib.contextmanager
+def _db():
+    import tracker  # 함수 안 — `check`·`sync` 는 DB 를 열지 않아도 된다
+    conn = tracker.connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _joined_teamsync(conn):
+    """합류했으면 `teamsync` 모듈, 아니면 None — 합류 판정(값싼 `setting` 조회)이 먼저다."""
+    import teamrange
+    if not teamrange.joined(conn):
+        return None
+    import teamsync
+    return teamsync
+
+
+def _not_joined():
+    print("합류하지 않았다 — watchdog team join 으로 먼저 합류하라", file=sys.stderr)
+    return 1
 
 
 def _check(_a):
@@ -20,17 +64,132 @@ def _check(_a):
     except sitecfg.SiteError as e:
         print(f"사이트 설정을 못 읽는다 — {e}", file=sys.stderr)
         return 1
-    for line in lines:
-        print(line, file=sys.stdout if rc == 0 else sys.stderr)
+    _print(rc, lines)
+    try:
+        with _db() as conn:
+            ts = _joined_teamsync(conn)
+            if ts is not None:
+                ts.recheck_now(conn)                # 거절 뒤면 콘솔 스레드가 곧바로 `GET /me` 로 다시 본다
+    except sqlite3.Error as e:
+        print(f"경고: 관제소 DB 를 못 열어 거절 확인을 당기지 못했다 — {e}", file=sys.stderr)
     return rc
+
+
+def _join(_a):
+    with _db() as conn:
+        import teamsync
+        return _print(*teamsync.join(conn))
+
+
+def _when(v):
+    return v.replace("T", " ") if v else "없음"
+
+
+def _status(_a):
+    with _db() as conn:
+        ts = _joined_teamsync(conn)
+        if ts is None:
+            return _not_joined()
+        st = ts.status(conn)
+    out = [f"상태 {st['state_label']}" + (f"(다시 볼 시각 {_when(st['down_until'])})" if st["down_until"] else "")
+           + (" · 처음부터 다시 받는 중" if st["resync"] else "") + (" · 경고" if st["warn"] else ""),
+           f"서버 {st['url'] or '(주소 없음)'} · 나 {st['login']} · 세대 {st['epoch']}",
+           f"서버 순번 {st['head'] or 0} · 내 커서 {st['cursor'] or 0} · 마지막 받기 {_when(st['last_pull'])}"
+           f" · 마지막 보내기 {_when(st['last_push'])}",
+           f"보낼 것 {st['outbox']} · 막힌 줄 {len(st['held'])} · 올라갈 차례 {len(st['pending'])}"
+           f" · 남은 팀 이슈 번호 {'모름' if st['issue_left'] is None else st['issue_left']}"]
+    out += _held_lines(st["held"])
+    out += [f"올라갈 차례: 이슈 #{p['issue_id']} {p['state']}" + (f" — {p['error']}" if p["error"] else "")
+            for p in st["pending"]]
+    out += [f"부딪힘: {c['kind']} {c['key']} ({c['rule']}) {c['detail']}".rstrip() for c in st["conflicts"]]
+    out += [f"서버에 없는 팀 기록: {t} {v if isinstance(v, int) else ', '.join(f'#{i}' for i in v)}"
+            for t, v in st["orphans"].items()]
+    return _print(0, out)
+
+
+def _held_lines(held):
+    return [f"막힌 줄 #{h['id']}: 이슈 #{h['issue_id']} {h['entity']} {h['row_id']} — {h['error'] or '?'}"
+            f" (시도 {h['tries']}) · watchdog team held retry|drop {h['id']}" for h in held]
+
+
+def _held(a):
+    if a.action and a.id is None:
+        print(f"줄 번호가 없다 — watchdog team held {a.action} <줄 번호>", file=sys.stderr)
+        return 2
+    with _db() as conn:
+        ts = _joined_teamsync(conn)
+        if ts is None:
+            return _not_joined()
+        if not a.action:
+            lines = _held_lines(ts.status(conn)["held"])
+            return _print(0, lines or ["막힌 줄 없음"])
+        import teampush
+        held = conn.execute("SELECT 1 FROM sync_outbox WHERE id=? AND state='held'", (a.id,)).fetchone()
+        if held is None:
+            return _print(1, [f"막힌 줄 #{a.id} 가 없다 — watchdog team held 로 목록을 보라"])
+        if a.action == "retry":
+            teampush.retry(conn, a.id)
+            return _print(0, [f"막힌 줄 #{a.id} 를 다시 보낼 줄로 돌렸다 — 콘솔이 곧 보낸다"])
+        if teampush.drop_and_refetch(conn, a.id):
+            return _print(0, [f"막힌 줄 #{a.id} 를 버리고 서버 것으로 맞췄다"])
+        return _print(1, ["서버 것을 받지 못했다 — 줄은 그대로 막혀 있다. watchdog team check 로 연결을 보라"])
+
+
+def _leave(a):
+    with _db() as conn:
+        ts = _joined_teamsync(conn)
+        if ts is None:
+            return _not_joined()
+        preview = a.purge and not a.yes
+        rc, lines = ts.leave(conn, purge=a.purge, drop_unsent=a.drop_unsent, dry_run=preview)
+    _print(rc, lines)
+    if preview and rc == 0:
+        print("지우려면 --yes 를 붙여 다시 쳐라 — 되돌릴 수 없다", file=sys.stderr)
+        return 1
+    return rc
+
+
+def _sync(_a):
+    try:
+        with config.cli_request("team", "/team/sync", data=b"", method="POST") as r:
+            r.read()
+    except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            msg = json.loads(raw).get("error", raw)
+        except (ValueError, AttributeError):
+            msg = raw[:300]
+        print(f"관제소가 거절했다({e.code}): {msg}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"관제소 콘솔에 닿지 못했다({getattr(e, 'reason', e)}) — 콘솔이 떠 있는지 보라", file=sys.stderr)
+        return 1
+    print("맞추기를 부탁했다 — 콘솔의 받기 스레드가 곧 받는다")
+    return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="watchdog team", description="이 콘솔과 팀 서버의 연결.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="서버에 닿아 나·세대·순번을 본다").set_defaults(fn=_check)
+    sub.add_parser("join", help="팀에 합류한다(다시 합류도 같다)").set_defaults(fn=_join)
+    sub.add_parser("status", help="동기화 상태 — /team 과 같은 내용").set_defaults(fn=_status)
+    sub.add_parser("sync", help="「지금 맞추기」 — 콘솔이 곧바로 서버에서 받게 한다").set_defaults(fn=_sync)
+    p = sub.add_parser("held", help="막힌 줄 — 목록, retry <줄 번호>, drop <줄 번호>")
+    p.add_argument("action", nargs="?", choices=("retry", "drop"))
+    p.add_argument("id", nargs="?", type=int)
+    p.set_defaults(fn=_held)
+    p = sub.add_parser("leave", help="팀을 떠난다 — 팀 사본은 읽기 전용")
+    p.add_argument("--purge", action="store_true", help="팀 사본(팀 번호대 행과 리포트·첨부 파일)을 지운다")
+    p.add_argument("--drop-unsent", action="store_true", help="안 보낸 줄이 있어도 지운다(--purge 와 함께)")
+    p.add_argument("--yes", action="store_true", help="--purge 를 정말 한다(없으면 미리 보기)")
+    p.set_defaults(fn=_leave)
     a = ap.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except sitecfg.SiteError as e:
+        print(f"사이트 설정을 못 읽는다 — {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

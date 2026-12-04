@@ -8,6 +8,7 @@
   요청에 싣는다(2.3 「판 머리」).
 - `call(method, path, …)` → `(코드, 사전 또는 바이트, 머리)`. 응답이 JSON 이면 사전, 아니면 바이트. 머리는 소문자 이름의
   사전이다. 닿지 못하면(이름 풀기·연결·시간 초과·TLS) 코드 0 과 `{"error": "net", "message": <사유>}`.
+  연결(TCP·TLS 맞잡기)은 `CONNECT_TIMEOUT`(2초)에서 끊고, 붙은 뒤의 읽기는 요청의 `timeout` 을 기다린다(spec 3.5).
 - 재시도와 보낼 칸(밀린 쓰기 줄)은 넣지 않는다 — 판 C 몫이다.
 
 출처 머리(`config.cli_src_headers`, `X-Watchdog-Src`)는 싣지 않는다 — 그것은 관제소 **콘솔**이 CLI 와 화면 폼을 가르는
@@ -28,6 +29,54 @@ API = "/api/v1"
 DEFAULT_TOKEN_FILE = "~/.watchdog/team-token"
 TOKEN_PREFIX = "wdc_"
 TIMEOUT = 15
+CONNECT_TIMEOUT = 2      # 연결(TCP·TLS 맞잡기) 상한 — 요청의 기다림 상한(`timeout`)과 따로 잰다(spec 3.5 「연결 2초」)
+
+
+def _connect_cap(read):
+    return min(CONNECT_TIMEOUT, read) if isinstance(read, (int, float)) and read > 0 else CONNECT_TIMEOUT
+
+
+class _CapConnect:
+    """연결만 `CONNECT_TIMEOUT` 으로 잡고, 붙은 뒤의 소켓은 요청의 상한(`timeout`)으로 되돌린다 — `urlopen(timeout=)` 하나로는
+    연결과 읽기가 같은 상한이라, 매달린 서버에 30초 본문 요청이 연결에서도 30초를 쓴다(최종 리뷰 I2)."""
+
+    def connect(self):
+        read = self.timeout
+        self.timeout = _connect_cap(read)
+        try:
+            super().connect()
+        finally:
+            self.timeout = read
+        if self.sock is not None:
+            self.sock.settimeout(read if isinstance(read, (int, float)) else None)
+
+
+class _HTTPConnection(_CapConnect, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_CapConnect, http.client.HTTPSConnection):
+    pass
+
+
+_CAPPED = {http.client.HTTPConnection: _HTTPConnection, http.client.HTTPSConnection: _HTTPSConnection}
+
+
+class _CapDoOpen:
+    def do_open(self, http_class, req, **kw):
+        return super().do_open(_CAPPED.get(http_class, http_class), req, **kw)
+
+
+class _HTTPHandler(_CapDoOpen, urllib.request.HTTPHandler):
+    pass
+
+
+class _HTTPSHandler(_CapDoOpen, urllib.request.HTTPSHandler):
+    pass
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open(req, timeout=timeout)
 
 
 class NotConfigured(Exception):
@@ -96,7 +145,7 @@ def call(method, path, *, json=None, data=None, ctype=None, query=None, headers=
     h.update(headers or {})
     req = urllib.request.Request(full, data=body, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, timeout) as r:
             code, raw, hdrs = r.status, r.read(), r.headers
     except urllib.error.HTTPError as e:
         code, raw, hdrs = e.code, e.read(), e.headers

@@ -575,7 +575,7 @@ def test_handle_session_launch_success_records_session_and_redirects(monkeypatch
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured.update(prompt=prompt, seq=seq, cwd=cwd, model=model,
                         once=once, display=display)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
@@ -613,7 +613,7 @@ def test_handle_session_launch_uses_session_prompt_when_form_blank(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured["prompt"] = prompt
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -631,7 +631,7 @@ def test_handle_session_launch_bad_model_falls_back_to_opus(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured["model"] = model
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -647,7 +647,7 @@ def test_handle_session_launch_dash_model_means_no_model_flag(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured["model"] = model
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -657,7 +657,7 @@ def test_handle_session_launch_dash_model_means_no_model_flag(monkeypatch):
 
 def _capture_launch(monkeypatch, captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         captured.update(effort=effort, skip_perms=skip_perms,
                         perm_mode=perm_mode, prompt=prompt)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
@@ -840,7 +840,7 @@ def test_handle_session_launch_seq_counts_prior_sessions(monkeypatch):
     conn.close()
     seqs = []
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
         seqs.append(seq)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)

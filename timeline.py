@@ -307,12 +307,15 @@ def _dec_open(iid, d, text, anchor):
             f'<a class="jump" href="#d{int(d["id"])}" data-jump="{int(d["id"])}">결정 대기에서 답하기</a></div>')
 
 
-def _reopen_form(token, d, keep):
+def _reopen_form(token, d, keep, *, lock=None):
     """답한 결정의 「다시 열기」(이슈 #1326 결정 25) — 종전 `POST /decisions/<id>/reopen` 에 진입점만 더한다. 상세로
     돌아오는 칸(keep)을 싣는다. 사람이 그 자리에서 되돌릴 만한 최근 답(되돌림 구역과 같은 `REVERT_DAYS`)에만 선다 —
-    오래된 결정을 다시 여는 길은 `/decisions?f=all` 이 그대로 지킨다."""
+    오래된 결정을 다시 여는 길은 `/decisions?f=all` 이 그대로 지킨다. 팀 이슈의 서버에 간 결정(`lock`,
+    `tracker.team_lock_check` 술어)은 되돌리기가 거절되므로(이슈 #2294 판 C 3.3) 그리지 않는다."""
     import decisions as dmod
     if d.get("state") != "answered" or (d.get("answered_at") or "") < dmod._cutoff_iso(dmod.REVERT_DAYS):
+        return ""
+    if lock and lock("issue_decision", d["id"]):
         return ""
     kept = "".join(ui.hidden(k, v) for k, v in keep)
     return (f'<form class="reo" action="{ui.base()}/decisions/{int(d["id"])}/reopen" method="post">'
@@ -321,7 +324,7 @@ def _reopen_form(token, d, keep):
             + '>다시 열기</button></form>')
 
 
-def _dec_q(token, iid, e, dec_log, keep=()):
+def _dec_q(token, iid, e, dec_log, keep=(), lock=None):
     """결정 물음 상자 — 같은 분에 물은 결정을 한 상자에(번호, 물음, 답). 물음마다 접이 하나다: 펴면 물음을
     남긴 로그 원문(선택지까지)과 고치기 연필이 나온다. 그 로그 행을 따로 안 내는 대신(중복) 원문과
     딥링크 자리(`id="log<id>"`)를 여기서 지킨다 — 알림이 그 주소로 들어온다. `dec_log(log id)` 는 그
@@ -346,7 +349,7 @@ def _dec_q(token, iid, e, dec_log, keep=()):
             f'<span class="a">{int(iid)}.{int(d["seq"])}</span>'
             f'<span class="dq">{ui.esc(d["title"])}</span>'
             f'<span class="ans">{_answer_html(d)}</span></summary>{body}</details>'
-            + _reopen_form(token, d, keep) + '</div>')
+            + _reopen_form(token, d, keep, lock=lock) + '</div>')
     head = (f'<b>결정 필요 {len(rows)}건</b>'
             + (f' {ui.pill("warn", f"답 대기 {open_n}")}' if open_n else "")
             + (f' <span>· {_rnd(e)}</span>' if e.get("round") else "") + when(e["at"]))
@@ -454,7 +457,7 @@ def _child_line(e):
                 + when(e["at"]), tone="acc")
 
 
-def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=()):
+def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lock=None):
     k = e["kind"]
     if k == "create":
         return item(k, e["at"], "note_add", f'<span class="who">등록</span>{src_frag}{when(e["at"])}')
@@ -469,7 +472,7 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=()):
                     f'<span class="who">{e["round"]}회차 끝남</span>'
                     + (f' · {took}' if took else "") + when(e["at"]), cls="sys")
     if k == "dec_q":
-        return _dec_q(token, iid, e, dec_log, keep)
+        return _dec_q(token, iid, e, dec_log, keep, lock)
     if k == "dec_a":
         return _dec_a(iid, e)
     if k == "commit":
@@ -482,7 +485,7 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=()):
                     f'<div class="tcard"><div class="tcard-h"><b>결과 리포트 {int(r["id"])}</b>'
                     + (f' <span>· {_rnd(e)}</span>' if e.get("round") else "") + when(e["at"])
                     + f'</div><div class="tcard-b"><div class="rows">'
-                    f'{issue_report_view.render_row(token, iid, r)}</div></div></div>',
+                    f'{issue_report_view.render_row(token, iid, r, lock=lock)}</div></div></div>',
                     tone="ok", cls="boxed")
     if k in ("merge", "merged"):
         return _merge_line(e)
@@ -518,7 +521,7 @@ def _has_log(e, lid):
 
 
 def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=None, src_frag="",
-           editlog=0, note="", keep=()):
+           editlog=0, note="", keep=(), lock=None):
     """사건 목록 → 세로선 html(`.tl`). 사건이 TL_FOLD_MIN 보다 많으면 가운데를 접는다.
 
     - log_item(row) → 로그 행 하나의 `.tli` html(호출자 몫 — 고치기 폼·출처 배지·태그 줄)
@@ -526,7 +529,9 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
     - round_parts: {세션 행 id: `verdict.round_parts` 결과} — 회차 시작 상자의 곁가지
     - editlog: 고치기 폼을 편 로그 id — 그 줄이 가운데에 있으면 접이를 연 채로 낸다
     - note: 커밋 자동 수집이 불완전할 때의 사유 한 줄(`commits.discover`) — 조용히 적게 내지 않는다
-    - keep: 결정 상자의 답 폼마다 실을 숨은 칸 `(이름, 값)` — 답한 뒤 돌아올 화면(`decisions._back`)"""
+    - keep: 결정 상자의 답 폼마다 실을 숨은 칸 `(이름, 값)` — 답한 뒤 돌아올 화면(`decisions._back`)
+    - lock: `tracker.team_lock_check` 술어 — 팀 이슈의 서버에 간 리포트·결정의 지우기·「다시 열기」 단추를 가린다
+      (이슈 #2294 판 C 3.3). None 이면 늘 그린다"""
     round_parts = round_parts or {}
 
     seen = {"day": ""}
@@ -538,7 +543,7 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
         if day:
             seen["day"] = day
         return band + _one(token, iid, e, log_item=log_item, dec_log=dec_log, round_parts=round_parts,
-                           src_frag=src_frag, keep=keep)
+                           src_frag=src_frag, keep=keep, lock=lock)
 
     n = len(evs)
     if n > TL_FOLD_MIN:
@@ -574,6 +579,7 @@ def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=Non
         evs = events(conn, iid, found=found, ends=ends, keep_logs=(editlog,) if editlog else ())
         reports = tracker.reports_for(conn, iid)
         files = tracker.files_for(conn, iid)
+        lock = tracker.team_lock_check(conn, iid)   # 렌더는 연결이 닫힌 뒤다 — 번호대를 여기서 읽어 둔다
         rep_b = verdict._bucket(sess, reports)
         file_b = verdict._bucket(sess, files)
         parts = {}
@@ -587,4 +593,4 @@ def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=Non
         conn.close()
     recorded = any(e["kind"] in ("commit", "commits") for e in evs)
     return render(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=parts, src_frag=src_frag,
-                  editlog=editlog, note=note if recorded else "", keep=keep)
+                  editlog=editlog, note=note if recorded else "", keep=keep, lock=lock)

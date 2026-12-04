@@ -84,7 +84,9 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
              " WHERE s.issue_id=issue_task.id)"
            + " AND NOT EXISTS (SELECT 1 FROM issue_decision d"
              " WHERE d.issue_id=issue_task.id AND d.state='open')"
-           + " AND instr(',' || issue_task.tags, ',wait:') = 0")
+           + " AND instr(',' || issue_task.tags, ',wait:') = 0"
+           # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 담당이 빈 팀 이슈는 어느 PC 의 정리자도 보지 않는다
+           + " AND " + tracker.mine_clause(conn, "issue_task.id"))
     args = [arch_day, *tree_args]
     # 위임 처분 「등록만」 판(`위임대기`, 이슈 #1963 설계 6.3)은 위임 처분 요약 뒤에 풀릴 때까지 정리자 몫이 아니다.
     skip = [TAG_HUMAN, TAG_DEFER, _old(TAG_HUMAN), _old(TAG_DEFER), tracker.SPAWN_TAG, disposition.HOLD_TAG]

@@ -75,6 +75,13 @@ CORE_MODULES = frozenset({
     "tracker", "issues", "decisions",
     "teamrange",                         # 팀 번호대 상한의 유일한 자리 — 서버와 콘솔이 함께 싣는다(#2294)
     "teamapi",                           # 팀 서버를 부르는 콘솔 쪽 얇은 클라이언트 — `watchdog team check`(#2294 판 B 2.5)
+    "teamschema",                        # 팀 사본 동기화의 표·보낼 칸 트리거·`sync_applying` 표지(#2294 판 C 3.3)
+    "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
+    "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)
+    "teampush",                          # 보내기·접기·얼리기·바꿔 달기(#2294 판 C 3.4·3.5)
+    "teampull",                          # 받기·커서·세대 다시 받기·본문 내려받기(#2294 판 C 3.7)
+    "teampromote",                       # 팀으로 올리기 — 못 닿아 만든 팀 이슈·조각 자동 올리기(#2294 판 C 3.6)
+    "team_page",                         # `/team` 동기화 상태 화면 — 막힌 줄 다시 보내기·버리기(#2294 판 C 3.10)
     "auth",                             # 요청의 「누구」·로그인 세션·CSRF·실행기 토큰(팀 콘솔 P3, #1157)
     "people",                            # 사람·실행기·권한 표·사람 설정(팀 콘솔 P3, #1157)
     "migrate",                           # 업무 이슈를 팀 콘솔로 옮기기 — 타워 plan·export, 143 import(#1165)

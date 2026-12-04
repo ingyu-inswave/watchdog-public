@@ -5,7 +5,7 @@
                   [--tags a,b] [--owner me|claude] [--dep 367,375] [--now]
                   [--parent N] [--model <M>] [--effort <E>]
                   [--req <N|none|new>] [--requester <사람>] [--recipient <사람>]
-                  [--repo <키>] [--attach]
+                  [--repo <키>] [--project <키>]... [--attach]
 
 성공하면 **이슈 번호와 URL 한 줄**을 stdout 에 낸다(`#<번호> <URL>`) — 그
 값을 그대로 다음 단계에 넘기면 된다(`issue-log`·`issue-report` 의 인자,
@@ -97,7 +97,7 @@ USAGE = ('usage: issue-new "<제목>" --size <S|M|L> '
          '[--body <텍스트> | --body-file <경로>] [--tags a,b] '
          '[--owner me|claude] [--dep 367,375] [--now] [--parent N] '
          '[--model <M>] [--effort <E>] [--req <N|none|new>] '
-         '[--requester <사람>] [--recipient <사람>] [--repo <키>] [--attach]')
+         '[--requester <사람>] [--recipient <사람>] [--repo <키>] [--project <키>]... [--attach]')
 
 # 세션 id(8자) — `bin/issue-attach` 의 `BG_RE` 와 같은 꼴이다.
 BG_RE = re.compile(r"\A[0-9a-f]{8}\Z")
@@ -111,7 +111,7 @@ PARENT_NOW_REASON = "조각 이슈는 coord-launch 로 띄운다 — --now 를 �
 # 값을 받는 옵션 — `parse_args`·`split_now`·`split_parent` 가 같은 목록을 본다. 따로 두면
 # 한쪽에만 옵션이 늘어 값 자리의 「--now」·「--parent」를 플래그로 오인한다.
 VALUE_OPTS = ("--body", "--body-file", "--tags", "--size", "--owner", "--dep",
-              "--parent", "--model", "--effort", "--req", "--requester", "--recipient", "--repo")
+              "--parent", "--model", "--effort", "--req", "--requester", "--recipient", "--repo", "--project")
 
 
 def parse_args(args, require_size=True):
@@ -161,6 +161,8 @@ def parse_args(args, require_size=True):
                 return "", "", "", "", "", [], f"{a} 는 split_req 로 먼저 떼야 한다"
             elif a == "--repo":
                 return "", "", "", "", "", [], "--repo 는 split_repo 로 먼저 떼야 한다"
+            elif a == "--project":
+                return "", "", "", "", "", [], "--project 는 split_project 로 먼저 떼야 한다"
             else:
                 tags = val
             i += 2
@@ -422,6 +424,29 @@ def split_repo(args):
         rest.append(a)
         i += 1
     return rest, repo, ""
+
+
+def split_project(args):
+    """(`--project <키>` 를 뗀 인자, 키 목록, 오류) — 묶을 프로젝트(이슈 #2294 판 C 3.6). 여러 번 줄 수 있고 한 값에
+    쉼표로 여럿도 된다. 서버(`/issues/new`)가 폼 칸 `project` 의 키를 id 로 바꾸고, 팀 프로젝트가 있으면 팀 이슈로
+    만든다 — 모르는 키면 아무것도 안 만들고 거절한다. 빈 값·플래그 꼴 값은 오류다(`split_repo` 와 같은 이유)."""
+    rest, keys, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--project":
+            val = args[i + 1].strip() if i + 1 < len(args) else ""
+            if not val or val.startswith("--"):
+                return args, [], "--project 에 값이 없다"
+            keys += [k.strip() for k in val.split(",") if k.strip() and k.strip() not in keys]
+            i += 2
+            continue
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, keys, ""
 
 
 def repo_error(repo):
@@ -700,6 +725,9 @@ def main(argv):
     repo = None
     if not err:
         rest, repo, err = split_repo(rest)
+    projects = []
+    if not err:
+        rest, projects, err = split_project(rest)
     if not err:
         title, body, tags, size, owner, deps, err = parse_args(
             rest, require_size=reqf.get("req") != "new")
@@ -731,7 +759,9 @@ def main(argv):
         # 등록 뒤 발사(`_spawn`)가 이어진다는 사실을 서버에 알린다 — 서버가 최종선이다(`handle_create`
         # 는 이 값으로 아무것도 발사하지 않고, `parent` 와 같이 오는 것만 거절한다).
         fields["now"] = "1"
-    data = urllib.parse.urlencode(fields).encode("utf-8")
+    if projects:
+        fields["project"] = projects
+    data = urllib.parse.urlencode(fields, doseq=True).encode("utf-8")
     # 출처 헤더(이슈 #619) — 브라우저 폼과 **같은 라우트**라 서버가 인증으로는
     # 못 가른다(토큰 하나를 같이 쓴다). 이 헤더 둘이 없으면 세션이 연 이슈가
     # 화면에서 '빠른등록 폼'으로 보인다. 토큰과 달리 URL 에 실리지 않는다.

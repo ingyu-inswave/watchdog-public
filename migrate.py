@@ -378,6 +378,46 @@ def mapped_report(conn, iid, rid):
     return r[0]
 
 
+def map_put(conn, kind, old_id, new_id, data=None):
+    """대응 한 행을 넣거나 바꾼다(판 C 바꿔 달기 — 임시 번호 → 서버 번호, kind 는 `log`·`decision`·`report`·`file`).
+    `data` 가 있으면 JSON 글로 적는다. **커밋하지 않는다** — `teamschema.applying` 안에서 불린다. 그래서 커밋하는
+    `ensure_map` 대신 표 만들기 글만 돌린다(SQLite 의 표 만들기는 트랜잭션 안에서도 된다)."""
+    conn.execute(MAP_SCHEMA)
+    conn.execute("INSERT OR REPLACE INTO migrate_map(kind, old_id, new_id, data, at) VALUES(?, ?, ?, ?, ?)",
+                 (kind, int(old_id), new_id, json.dumps(data, ensure_ascii=False) if data is not None else "",
+                  tracker._now()))
+
+
+def mapped_file(conn, iid, fid):
+    """옛 첨부 번호 → 그 이슈의 새 첨부 번호(판 C 바꿔 달기, kind='file'). `mapped_report` 와 같은 꼴 — 대응이 없거나
+    대응표가 없거나 새 첨부가 그 이슈 것이 아니면 None."""
+    try:
+        r = conn.execute("SELECT new_id FROM migrate_map WHERE kind='file' AND old_id=?", (int(fid),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if r is None or tracker.get_file(conn, iid, r[0]) is None:
+        return None
+    return r[0]
+
+
+def mapped_decision(conn, iid, seq):
+    """옛 결정 주소 `iid.seq` → 새 주소의 `seq`(판 C 바꿔 달기, kind='decision' 행의 `data` 가 `{"issue_id", "seq_old",
+    "seq_new"}`). 대응이 없거나 대응표가 없으면 None."""
+    try:
+        iid, seq = int(iid), int(seq)
+        rows = conn.execute("SELECT data FROM migrate_map WHERE kind='decision'").fetchall()
+    except (TypeError, ValueError, sqlite3.OperationalError):
+        return None
+    for (raw,) in rows:
+        try:
+            d = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("issue_id") == iid and d.get("seq_old") == seq:
+            return d.get("seq_new")
+    return None
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -796,10 +836,41 @@ def seal_state(conn, iid):
 
 
 def sealed_link(conn, iid):
-    """안내 행이면 팀 콘솔의 그 이슈 주소, 아니면 None — 이슈 화면 맨 위 줄이 쓴다."""
+    """안내 행이면 그 이슈가 간 곳의 주소, 아니면 None — 이슈 화면 맨 위 줄이 쓴다. 팀 콘솔로 옮긴 안내 행은 팀 콘솔의
+    http(s) 주소, 팀으로 올린 안내 행(이슈 #2294 판 C 3.6, `seal_one`)은 이 콘솔의 로컬 경로 `/issues/<새 번호>` 다."""
     st = seal_state(conn, iid)
     url = (st or {}).get("url") or ""
-    return url if _TEAM_URL.fullmatch(url) else None
+    return url if _TEAM_URL.fullmatch(url) or _LOCAL_ISSUE.fullmatch(url) else None
+
+
+_LOCAL_ISSUE = re.compile(r"/issues/\d+")
+PROMOTED_LOG = "팀 이슈 #{new_id} 로 올림"
+
+
+def seal_one(conn, old_id, new_id, link, *, log=None, at=None):
+    """이슈 한 건을 안내 행으로 만든다 — `seal` 의 이슈 한 건 몸통(이슈 #2294 판 C 3.6 이 떼어 냈다). 대응표
+    `migrate_map(kind='seal')` 행에 `new_id` 와 옮기기 직전 `state`·`end_kind`·`tags`·`url`(= `link`)을 적고, 상태
+    `done`·종료 유형 `인계`, 태그에서 `hold:migrate` 를 떼고, 마지막 로그 `log`(없으면 「팀 이슈 #<새 번호> 로 올림」)를
+    남긴다 — 한 트랜잭션이다(대응표 행·상태·로그가 같이 들어가거나 같이 안 들어간다). 이미 안내 행이면 아무것도 안
+    한다(올리기를 다시 돌려도 두 번 봉하지 않는다). 커밋한다."""
+    if seal_state(conn, old_id) is not None:
+        return
+    row = tracker.get(conn, old_id)
+    if row is None:
+        raise MigrateError(f"#{old_id} 는 없다")
+    conn.execute(MAP_SCHEMA)                    # 커밋하지 않는 표 만들기 — 아래 한 트랜잭션에 든다
+    data = {"state": row["state"], "end_kind": row.get("end_kind") or "", "tags": row["tags"] or "", "url": link}
+    tags = ",".join(t for t in (row["tags"] or "").split(",") if t and t != HOLD_TAG)
+    try:
+        conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, data, at) VALUES(?, ?, ?, ?, ?)",
+                     (SEAL_KIND, int(old_id), int(new_id), json.dumps(data, ensure_ascii=False), at or tracker._now()))
+        if not tracker.update(conn, old_id, state="done", end_kind="인계", tags=tags, commit=False):
+            raise MigrateError(f"#{old_id} 의 상태를 못 바꿨다")
+        if tracker.add_log(conn, old_id, log or PROMOTED_LOG.format(new_id=new_id)) is None:   # 커밋한다
+            raise MigrateError(f"#{old_id} 에 로그를 못 남겼다")
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def unmoved_parent(conn, row):
@@ -877,20 +948,8 @@ def seal(conn, approved, team_url, *, now=None):
     for i in ids:
         if i in already:
             continue
-        row = tracker.get(conn, i)
         url = _team_issue_url(team_url, i)
-        data = {"state": row["state"], "end_kind": row.get("end_kind") or "", "tags": row["tags"] or "", "url": url}
-        tags = ",".join(t for t in (row["tags"] or "").split(",") if t and t != HOLD_TAG)
-        try:
-            conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, data, at) VALUES(?, ?, ?, ?, ?)",
-                         (SEAL_KIND, i, i, json.dumps(data, ensure_ascii=False), at))
-            if not tracker.update(conn, i, state="done", end_kind="인계", tags=tags, commit=False):
-                raise MigrateError(f"#{i} 의 상태를 못 바꿨다")
-            if tracker.add_log(conn, i, MOVED_LOG.format(url=url)) is None:       # 커밋한다
-                raise MigrateError(f"#{i} 에 로그를 못 남겼다")
-        except BaseException:
-            conn.rollback()
-            raise
+        seal_one(conn, i, i, url, log=MOVED_LOG.format(url=url), at=at)
         done.append(i)
     projects = []
     for i in ids:

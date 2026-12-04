@@ -604,12 +604,12 @@ def _chunk_state(bid):
     return (row or {}).get("state") or ""
 
 
-def _attach(bid, ids):
-    """걸기 — 성공 None, 아니면 사유 글."""
+def _attach(bid, ids, *, promoted=False):
+    """걸기 — 성공 None, 아니면 사유 글. `promoted` 는 `dm.attach_bundle` 의 같은 인자."""
     try:
         conn = tracker.connect()
         try:
-            return dm.attach_bundle(conn, bid, ids)
+            return dm.attach_bundle(conn, bid, ids, promoted=promoted)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -623,6 +623,9 @@ def _launch_bundle(bid, ids, form):
     - 떴다(조각이 `doing` — 발사가 진행으로 옮긴 뒤 기록만 실패): 묶음을 걸고 원래 말 그대로 알린다.
     - 떴는지 모른다(`MAYBE_STARTED`): 「다시 띄우기」 없이 원래 말을 그대로 싣고 세션 목록을 보라, 다시 맡기지 말라고 한다."""
     f = {"token": form.get("token", [""]), "notify": ["1"], "back": [PATH], "pf_force": ["1"]}
+    run = _promote_first(bid)
+    if run is not None:
+        return _launch_team_bundle(run, ids, f)
     code, page, loc = issues.handle_session_launch(
         bid, f, preflight_origin=(f"/delegate/bundle/{bid}/launch", PATH, "맡길 거리로", PATH, "묶음"))
     why_attach = f"원래 이슈가 아직 맡길 거리에 보이니 다시 맡기지 마라 — 묶음 이슈 #{bid} 상세에서 세션이 도는지 확인해라"
@@ -655,6 +658,33 @@ def _launch_bundle(bid, ids, form):
     if reason is not None:
         return _fail_page(200, "세션은 떴는데 묶음을 걸지 못했다", reason, why_attach)
     return 200, "", f"{PATH}?bundled={bid}"
+
+
+def _promote_first(bid):
+    """`dm.promote_first` — 연결을 열고 닫는다. 팀 조건이 아니면 None."""
+    conn = tracker.connect()
+    try:
+        return dm.promote_first(conn, bid)
+    finally:
+        conn.close()
+
+
+def _launch_team_bundle(run, ids, f):
+    """팀 조건 묶음(이슈 #2294 판 C 3.6) — `promote_first` 가 이미 승격하고 올렸다. `run`(새 팀 번호, 못 닿았으면 옛
+    번호)으로 띄우고, 뜨든 안 뜨든 그 번호에 묶음을 건다 — 묶음은 이미 이슈라 되돌릴 수 없고, 「다시 띄우기」(조각 꼴을
+    요구한다) 대신 그 이슈 화면에서 다시 띄운다. 걸지 않으면 원래 이슈가 맡길 거리에 남아 두 번 맡길 수 있다."""
+    code, page, loc = issues.handle_session_launch(run, f)
+    reason = _attach(run, ids, promoted=True)
+    if reason is not None:
+        return _fail_page(200, "묶음을 걸지 못했다", reason,
+                          f"묶음 이슈 #{run} 은 팀 이슈로 올라갔다 — 그 이슈 상세에서 세션이 도는지 확인해라. 다시 맡기지 마라")
+    if not loc:
+        title, detail, why = _alert_parts(page)
+        link = f' <a href="{ui.addr(f"/issues/{run}")}">묶음 이슈 #{run}</a>'
+        return _fail_page(200, "묶음 세션을 못 띄웠을 수 있다", title,
+                          f"{why} · 묶음 #{run} 은 팀 이슈로 올라가 원래 {len(ids)}건을 걸어 두었다 — 다시 맡기지 말고 "
+                          "그 이슈 화면에서 띄워라", f'<p class="dlg-foot">{link}에서 확인해라.</p>')
+    return 200, "", f"{PATH}?bundled={run}"            # 옛 조각 번호는 올렸으면 안내 행이다(`migrate.seal_one`)
 
 
 # 묶기 POST 를 한 줄로 세운다(머지 전 리뷰 Minor) — 확인 → 조각 → 발사 → 걸기 사이에 거의 동시에 온 둘째 POST 가 같은
@@ -732,6 +762,7 @@ def handle_bundle(form):
 
 
 @_serialized
+@tracker.manual_entry
 def handle_bundle_launch(bid, form):
     """다시 띄우기(계획 D4) — 묶음 조각의 본문에서 원래 번호를 다시 읽어 같은 성공 길(선행 걸기)을 탄다."""
     try:

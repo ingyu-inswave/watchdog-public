@@ -979,6 +979,7 @@ def _opened(token, q, rows, *, ttyd_base, now):
     return row["key"], None, found
 
 
+@tracker.manual_entry
 def handle_launch(form):
     """POST /sessions/launch — 끝난 회차의 다음 회차를 띄운다(spec 4.4). 다음 회차 후보 판정(`NEXT_ROUND` — 끊김·세움·
     정상 종료, 이슈 #1117) 뒤에는 이슈 상세 머리 줄의 한 번 누름과 같은 길을 탄다(이슈 #1487 결정 20·30, builder check

@@ -20,7 +20,7 @@ def _row(title="제목", body="본문"):
 def _fake_run(captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
                         display="", effort=None, skip_perms=False,
-                        perm_mode=None):
+                        perm_mode=None, issue_id=None):
         captured.update(prompt=prompt, perm_mode=perm_mode)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     return fake_run_claude

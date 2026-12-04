@@ -697,6 +697,7 @@ def release(conn, now):
     today = _day(now)
     rows = conn.execute(
         "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
+        " AND " + tracker.mine_clause(conn, "i.id") +              # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
         " AND EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?"
         " AND substr(l.at,1,10) < ?) ORDER BY i.id",
         (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC, today)).fetchall()
@@ -723,6 +724,7 @@ def _held_unreported(conn):
     요약이 보고한다."""
     return [r["id"] for r in conn.execute(
         "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
+        " AND " + tracker.mine_clause(conn, "i.id") +              # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
         " AND NOT EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?)"
         " ORDER BY i.id",
         (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC))]
@@ -937,8 +939,10 @@ def _defang(text):
 def _population(conn, now):
     """지난 `SAMPLE_DAYS` 일의 효과 줄 — `(로그 id, 발견처, 처분, 머리 뗀 글)` 목록(id 순). 출처 `dispose` 만 센다."""
     out = []
+    # 팀 이슈의 효과 줄은 담당이 나인 것만(이슈 #2294 판 C 3.9) — 받은 남의 줄로 표본 결정을 만들지 않는다
+    mine = tracker.mine_clause(conn, "issue_log.issue_id")
     for r in conn.execute("SELECT id, issue_id, text FROM issue_log WHERE src_kind=? AND text LIKE ? AND at>=?"
-                          " ORDER BY id", (SRC_KIND, HEAD + "%", _shift(now, -SAMPLE_DAYS))):
+                          " AND " + mine + " ORDER BY id", (SRC_KIND, HEAD + "%", _shift(now, -SAMPLE_DAYS))):
         k = _effect_kind(r["text"])
         if k is not None:
             out.append((r["id"], r["issue_id"], k, r["text"][len(HEAD):].strip()))
@@ -963,7 +967,7 @@ def _target_ok(conn, iid, agents):
     실패했으면(`agents` None) 세션이 붙은 이슈는 모르는 채 달지 않는다."""
     import issues
     row = tracker.get(conn, iid)
-    if row is None or row.get("state") in ("done", "doing"):
+    if row is None or row.get("state") in ("done", "doing") or not tracker.is_mine(conn, iid):
         return False
     if tracker.WAIT_DECISION_TAG in tracker.norm_tags(row.get("tags") or "").split(","):
         return False

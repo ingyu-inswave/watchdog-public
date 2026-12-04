@@ -70,8 +70,9 @@ def candidates(conn, now=None):
     now_dt = _now_dt(now)
     sql = "SELECT * FROM issue_task WHERE state='hold' AND is_req=0"
     clause, day = tracker.archive_visible(now_dt.date().isoformat())
+    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     out = []
-    for row in conn.execute(sql + clause + " ORDER BY updated", (day,)):
+    for row in conn.execute(sql + clause + mine + " ORDER BY updated", (day,)):
         if tracker.unanswered_decisions(conn, row["id"]):
             continue
         if any(p.state == "기다림" for p in pan_ledger.parse_ledger(row["body"] or "") or []):
@@ -138,16 +139,19 @@ def apply_answers(now=None):
     closed = reopened = withdrawn = 0
     conn = tracker.connect()
     try:
+        # 팀 이슈는 담당이 나인 것만 옮긴다(이슈 #2294 판 C 3.9) — 모든 PC 가 같은 답을 옮기면 로그가 사람 수만큼 생긴다
+        mine_d = tracker.mine_clause(conn, "d.issue_id")
+        mine_i = tracker.mine_clause(conn, "issue_task.id")
         # 닫힌 이슈는 뺀다 — 그 결정은 `batch.settle_closed_issue_decisions` 가 만료시킨다
         for d in conn.execute(
                 "SELECT d.id, d.issue_id FROM issue_decision d JOIN issue_task i ON i.id=d.issue_id"
-                " WHERE d.title=? AND d.state='open' AND i.state IN ('open','doing')",
+                " WHERE d.title=? AND d.state='open' AND i.state IN ('open','doing') AND " + mine_d,
                 (REVIEW_TITLE,)).fetchall():
             if tracker.set_decision_state(conn, d["id"], "dropped", expect_state="open"):
                 tracker.add_log(conn, d["issue_id"],
                                 f"{LOG_HEAD} 보류가 풀려 물음을 거뒀다")
                 withdrawn += 1
-        for issue in conn.execute("SELECT * FROM issue_task WHERE state='hold'").fetchall():
+        for issue in conn.execute("SELECT * FROM issue_task WHERE state='hold' AND " + mine_i).fetchall():
             review = _last_review(conn, issue["id"])
             if (review is None or review["state"] != "answered"
                     or review["answer_opt"] not in (OPT_CLOSE, OPT_REOPEN)):

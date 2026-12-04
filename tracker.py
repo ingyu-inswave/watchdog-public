@@ -12,6 +12,7 @@ database is locked` 로 죽는다(2026-08-11 실측). "WAL 켰으니 동시 쓰�
 import collections
 import contextlib
 import datetime as _dt
+import functools
 import hashlib
 import json
 import os
@@ -25,6 +26,8 @@ import traceback
 # 타는 원칙은 그대로다 — config 는 상수만 든 모듈이라 의존이 한 방향이다.
 import claude_run
 import config
+import teamrange
+import teamschema
 import work
 
 DB_PATH = os.environ.get("WATCHDOG_TRACKER_DB",
@@ -1814,7 +1817,8 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
            due=None, today_on=None, source="", source_url="",
            kind="normal", requester="", channel="", promised=None, size=None,
            parent_id=None, owner="", src=None,
-           is_req=0, req_id=None, inherit_req=True, recipient="", mail_thread=""):
+           is_req=0, req_id=None, inherit_req=True, recipient="", mail_thread="",
+           projects=(), assignee=None):
     """이슈 하나. 제목이 비거나 상태/우선순위/kind/size/owner 가 허용 목록 밖이면
     None. kind 가 'idea' 가 아닌데 size 가 비어도 None(이슈 #703 크기 게이트,
     아래 INSERT 앞 주석 참조). source 가 이미 있으면 None(회의록 중복 등록).
@@ -1832,7 +1836,15 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
     **`src_kind` 가 빈 채로 행이 만들어지는 길은 없다** — `_src_value` 가
     허용 목록 밖을 'direct' 로 접고, 그래도 빈 값이 오면 아래 INSERT 직전이
     한 번 더 메운다. 화면의 사각 표시(`direct`·`session`)가 읽을 값이 없으면
-    이 판이 하려던 일 자체가 무의미해진다."""
+    이 판이 하려던 일 자체가 무의미해진다.
+
+    `projects` 는 묶을 프로젝트 id 목록이다 — 만든 뒤 `set_issue_projects` 로 잇는다(팀 판정이 만들 때 한 번에
+    서야 해서 받는다, 이슈 #2294 판 C 3.6). `assignee` 는 팀 이슈의 담당이고 개인 이슈는 보지 않는다(spec 3.9).
+
+    **팀 길(판 C 3.5·3.6).** 합류한 콘솔에서 `teamsync.judge` 가 팀 조건이면 서버에 먼저 만든다
+    (`teamsync.create_remote`). 받으면 서버 번호로 넣고(표지 안 — 보낼 칸 0줄), 못 닿으면 개인 번호로 만들고
+    `team_pending` 에 그 요청을 적는다(올리기가 같은 `op_id` 로 다시 보낸다). 서버가 `422 not_team` 이면 개인으로
+    두고 로그 한 줄을 남긴다. 합류하지 않은 콘솔과 서버 DB 는 `teamsync` 를 싣지도 않는다."""
     title = (title or "").strip()
     size = size or None
     promised = promised or None
@@ -1884,24 +1896,224 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
         raise IssueIdCeiling(f"이슈 번호가 상한 {ceiling} 에 닿았다 — 새 이슈를 만들지 않았다(site [issue] id_ceiling)")
     now = _now()
     s_kind, s_detail, s_session = _src_value(src)
+    # 팀 길(이슈 #2294 판 C 3.5·3.6) — 로컬 검사를 다 지난 뒤, INSERT 앞에서 서버에 먼저 만든다.
+    ts = _teamsync(conn)
+    team_plan = None
+    projects = list(projects or ())
+    if ts is not None and kind != "idea":
+        tags, projects, assignee = ts.inherit(conn, parent_id, tags, projects, assignee)
+        if ts.judge(conn, tags, projects, parent_id, kind=kind):
+            # 아래 INSERT 가 막을 중복 — 서버에 고아 팀 이슈를 남기지 않게 먼저 거른다(조각의 출처는 보지 않는다:
+            # 그 드문 부딪힘은 INSERT 가 막고, 서버에 남은 팀 이슈는 받기가 들인다)
+            if source and conn.execute("SELECT 1 FROM issue_task WHERE source=?", (source,)).fetchone():
+                return None
+            team_plan = ts.create_remote(conn, dict(title=title, body=body or "", state=state, prio=prio, kind=kind,
+                                                    size=size, tags=norm_tags(tags), due=due or None, owner=owner,
+                                                    parent_id=parent_id, assignee=assignee or ""),
+                                         projects, (s_kind or "direct", s_detail))
+    created = ts is not None and isinstance(team_plan, ts.Created)
+    pending = ts is not None and isinstance(team_plan, ts.Pending)
     # 사람 칸(팀 콘솔 P3) — 만든 요청의 사람(스레드에 심긴 사람, 없으면 NULL).
     who = src_user_now()
     created_by = who
-    try:
-        cur = conn.execute(
-            "INSERT INTO issue(title,body,state,prio,tags,due,today_on,"
+    cols = ("title,body,state,prio,tags,due,today_on,"
             "source,source_url,created,updated,kind,requester,channel,"
             "promised,size,parent_id,owner,owner_hint,src_kind,src_detail,"
-            "src_session,created_by,owner_user,is_req,req_id,recipient,mail_thread)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (title, body or "", state, prio, norm_tags(tags), due or None,
-             today_on or None, source or "", source_url or "", now, now,
-             kind, requester or "", channel or "", promised, size, parent_id,
-             owner, owner_hint, s_kind or "direct", s_detail, s_session,
-             created_by, who if owner == "me" else None,
-             is_req, req_id, recipient or "", mail_thread or ""))
+            "src_session,created_by,owner_user,is_req,req_id,recipient,mail_thread")
+    vals = (title, body or "", state, prio, norm_tags(tags), due or None,
+            today_on or None, source or "", source_url or "", now, now,
+            kind, requester or "", channel or "", promised, size, parent_id,
+            owner, owner_hint, s_kind or "direct", s_detail, s_session,
+            created_by, who if owner == "me" else None,
+            is_req, req_id, recipient or "", mail_thread or "")
+    if created or pending:
+        # 담당은 팀 이슈만 본다(spec 3.9) — 못 닿아 개인 번호로 만든 팀 이슈는 올라갈 때 쓸 값을 둔다
+        cols, vals = cols + ",assignee", vals + (assignee or "",)
+    new_id = None
+    if created:
+        # 서버 번호로 넣는다 — 표지 안이라 트리거가 보낼 칸에 줄을 쓰지 않는다(서버가 이미 안다)
+        new_id = int(team_plan.row["id"])        # 표지 앞 — 번호가 깨진 응답이 표지를 남기지 않게
+        _teamschema().mark_applying(conn, "create")
+        if conn.execute("SELECT 1 FROM issue WHERE id=?", (new_id,)).fetchone() is not None:
+            cols = None      # 받기가 그 서버 행을 먼저 넣었다 — 다시 넣지 않고 아래 넣기로 맞춘다
+        else:
+            cols, vals = "id," + cols, (new_id,) + vals
+    try:
+        if cols is not None:
+            cur = conn.execute(f"INSERT INTO issue({cols}) VALUES({','.join('?' * len(vals))})", vals)
+            new_id = cur.lastrowid
     except sqlite3.IntegrityError:
+        if created:
+            conn.rollback()  # 표지를 남기지 않는다
         return None
+    try:
+        _create_rest(conn, new_id, parent_id, state, s_session, s_kind, s_detail, fresh=cols is not None)
+        if created:
+            _apply_created(conn, ts, new_id, team_plan.row, projects)
+        elif pending:
+            conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body) VALUES(?, ?, ?, ?)",
+                         (new_id, now, team_plan.op_id, team_plan.body))
+        conn.commit()
+    except BaseException:
+        if created and conn.in_transaction:
+            conn.rollback()  # 표지가 커밋되면 모든 연결의 트리거가 꺼진다
+        raise
+    if not created and projects:
+        # 만들기는 이미 커밋됐다 — 연결 실패를 예외로 올리면 부르는 쪽이 「아무것도 안 됐다」로 접어 재시도가
+        # 중복을 만든다(handle_followup 의 등록-후-실패 계약). 남기고 번호를 돌려준다.
+        try:
+            set_issue_projects(conn, new_id, projects)
+        except sqlite3.Error:
+            traceback.print_exc()
+    if ts is not None and isinstance(team_plan, ts.NotTeam):
+        add_log(conn, new_id, f"팀 서버가 팀 이슈로 받지 않았다({team_plan.message})", src=("sync", ""))
+    return new_id
+
+
+def _teamsync(conn):
+    """합류한 DB 면 `teamsync` 모듈, 아니면 None — 합류하지 않은 콘솔과 서버 DB 는 그 모듈을 싣지 않는다
+    (이슈 #2294 판 C 3.5)."""
+    if not teamrange.joined(conn):
+        return None
+    import teamsync  # 합류했을 때만 — 맨 위에서 싣지 않는다
+    return teamsync
+
+
+def teamsync_for_issue(conn, iid):
+    """합류한 콘솔의 팀 번호대 이슈면 `teamsync` 모듈, 아니면 None — 결정·리포트·첨부의 서버 먼저 자리가 부른다
+    (이슈 #2294 판 C 3.5). 합류하지 않았으면 그 모듈을 싣지 않는다."""
+    ts = _teamsync(conn)
+    return ts if ts is not None and teamrange.is_team_id(conn, "issue", iid) else None
+
+
+# 사람 발사 표지(이슈 #2294 판 C 3.9) — 입구가 세우는 스레드 지역 표지. 출처(`_src`)와 같은 꼴의 자리에 둔다 — 입구를
+# 감싸는 장식이 합류 안 한 콘솔에서 `teamsync` 를 싣지 않게(`teamsync.manual_launch`·`in_manual`·`carry_manual` 은 이것을
+# 그대로 잇는다).
+_manual = threading.local()
+
+
+@contextlib.contextmanager
+def manual_launch():
+    """사람 발사 입구의 문맥 — **사람의 요청일 때만** 표지를 세운다. 사람의 요청은 스레드에 심긴 출처가 `web`(콘솔
+    POST)이거나 `cli`(사람 터미널)이고 세션 머리가 없는 것이다. 세션이 친 CLI 는 `X-Watchdog-Session` 머리가 실려
+    표지가 안 선다. 출처 값으로 사람 발사를 가르지 않는 까닭은 사람이 결정에 답한 요청 안에서 도는 자동 재개도
+    `web` 이기 때문이다(spec 3.9 갈림 F2) — 그래서 표지는 입구만 세운다. 나올 때 앞 값으로 되돌린다."""
+    kind, _detail, session = src_planted()
+    before = getattr(_manual, "on", False)
+    if kind in ("web", "cli") and not session:
+        _manual.on = True
+    try:
+        yield
+    finally:
+        _manual.on = before
+
+
+def in_manual():
+    """지금 이 스레드가 사람 발사 입구의 표지 안인가."""
+    return bool(getattr(_manual, "on", False))
+
+
+def carry_manual(fn):
+    """지금 스레드의 `in_manual()` 값을 잡아 두었다가 `fn` 을 부를 때 그 스레드에 다시 세운다 — 입구가 발사를 다른
+    스레드로 넘길 때 `threading.Thread(target=carry_manual(fn))` 로 쓴다(판 C 계획 Review Focus 1)."""
+    on = in_manual()
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        before = getattr(_manual, "on", False)
+        _manual.on = on
+        try:
+            return fn(*a, **kw)
+        finally:
+            _manual.on = before
+    return run
+
+
+def manual_entry(fn):
+    """사람 발사 입구를 `manual_launch()` 로 감싸는 장식 — 입구 다섯(`issues.handle_session_launch`·`inbox.handle_launch`
+    ·`sessionlist.handle_launch`·`delegate_view.handle_bundle_launch`, 다섯째 `bin/issue-launch` 는 첫째를 지난다)과
+    맡는 방식 폼(`issues.handle_update`·`handle_set`·`handle_api_update`)이 쓴다."""
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        with manual_launch():
+            return fn(*a, **kw)
+    return run
+
+
+def mine_clause(conn, col):
+    """자동 일의 고르는 조회에 더할 「내 담당만」 조건(이슈 #2294 판 C 3.9, `teamsync.mine_clause`) — 합류 안 했으면
+    `"1"` 이고 `teamsync` 를 싣지 않는다."""
+    ts = _teamsync(conn)
+    return "1" if ts is None else ts.mine_clause(conn, col)
+
+
+def team_mark(conn, iid, assignee=None):
+    """이슈 하나의 팀·개인 표지(이슈 #2294 판 C 3.9, 상세 머리·번호 후보 카드) → (글, 알약 갈래). 합류하지 않았으면
+    `("", "")` — 표지를 그리지 않는다. 팀 번호대가 아니면 「개인」, 팀이면 「팀 · 담당 <아이디>」(사람이 꺼졌으면
+    「팀 · 담당(꺼짐) <아이디>」)·「팀 · 담당 없음」. `assignee` 를 안 주면 행에서 읽는다. `teamsync` 를 싣지 않는다."""
+    if not teamrange.joined(conn):
+        return "", ""
+    if not teamrange.is_team_id(conn, "issue", iid):
+        return "개인", "idle"
+    if assignee is None:
+        r = conn.execute("SELECT assignee FROM issue WHERE id=?", (iid,)).fetchone()
+        assignee = (r[0] if r is not None else "") or ""
+    if not assignee:
+        return "팀 · 담당 없음", "warn"
+    try:
+        off = conn.execute("SELECT disabled FROM team_person WHERE login=?", (assignee,)).fetchone()
+    except sqlite3.OperationalError:       # 표가 아직 없다(합류 중)
+        off = None
+    if off is not None and off[0]:
+        return f"팀 · 담당(꺼짐) {assignee}", "warn"
+    return f"팀 · 담당 {assignee}", "ok"
+
+
+def team_filter_sql(conn, which, tbl="issue_task"):
+    """목록 「팀」 거르기(이슈 #2294 판 C 3.9) → SQL 조건 조각(앞에 ` AND `). `which` 는 `mine`(내 담당 — `mine_clause`)·
+    `none`(담당 없음)·`others`(남의 담당). 셋 다 팀 번호대 이슈만 남긴다. 합류하지 않았거나 모르는 값이면 빈 글(거르지
+    않는다). `tbl` 은 바깥 조회의 이슈 표 이름(부르는 쪽 코드의 상수 — `mine_clause` 의 하위 조회 안에서 바깥 열을
+    가리키려면 표 이름을 붙여야 한다). 번호대·로그인은 그 DB 에서 읽어 숫자·하위 조회로 박는다."""
+    pair = (teamrange.ranges_of(conn) or {}).get("issue")
+    if pair is None or which not in ("mine", "none", "others"):
+        return ""
+    col, who = f"{tbl}.id", f"{tbl}.assignee"
+    team = f"{col} BETWEEN {int(pair[0])} AND {int(pair[1])}"
+    if which == "mine":
+        return f" AND {team} AND {mine_clause(conn, col)}"
+    if which == "none":
+        return f" AND {team} AND {who}=''"
+    return f" AND {team} AND {who}<>'' AND {who} IS NOT (SELECT value FROM setting WHERE key='team.login')"
+
+
+def is_mine(conn, iid):
+    """`mine_clause` 의 한 이슈 판정(`teamsync.is_mine`) — 합류 안 했거나 팀 번호대가 아니면 참."""
+    ts = teamsync_for_issue(conn, iid)
+    return True if ts is None else ts.is_mine(conn, iid)
+
+
+def _teamschema():
+    import teamschema  # 표준 라이브러리만 싣는 모듈이지만 합류한 길에서만 부른다
+    return teamschema
+
+
+def _apply_created(conn, ts, iid, row, projects):
+    """서버가 만든 팀 이슈를 넣은 뒤(표지 안) — 서버가 채운 칸(`created_login`·`sync_seq` 등)을 넣고 로컬 프로젝트
+    연결을 전부 날 SQL 로 잇는다(개인 프로젝트 연결도 로컬에는 둔다). 표지를 지운다 — 커밋은 호출자."""
+    import teamapply  # 합류한 길에서만
+    ctx = teamapply.Ctx(ranges=teamrange.ranges_of(conn) or {}, me=ts.login(conn), after=[])
+    teamapply.apply_issue_row(conn, row, ctx=ctx)
+    for pid in dict.fromkeys(projects):
+        if str(pid).strip().isdecimal() and conn.execute("SELECT 1 FROM project WHERE id=?", (int(pid),)).fetchone():
+            conn.execute("INSERT OR IGNORE INTO issue_project(issue_id, project_id) VALUES(?, ?)", (iid, int(pid)))
+    _teamschema().unmark_applying(conn)
+
+
+def _create_rest(conn, new_id, parent_id, state, s_session, s_kind, s_detail, *, fresh):
+    """`create` 의 INSERT 뒤 — 순서(rank)와 생성 사건. 커밋은 호출자. `fresh` 가 거짓이면(받기가 먼저 넣은 서버 행)
+    하지 않는다."""
+    if not fresh:
+        return
     # 새 등록은 목록 맨 위에 세운다(이슈 #189 4항) — rank 미부여는 _ORDER 계약상
     # rank 블록 **아래**로 떨어져, 방금 담은 이슈가 접힌 화면 밖으로 사라졌다.
     # make_next 와 같은 MIN-1 관례(음수 허용 — 다음 reorder 가 1..N 정규화).
@@ -1911,13 +2123,11 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
     if parent_id is None and state in ("open", "doing"):
         m = conn.execute("SELECT MIN(rank) AS m FROM issue").fetchone()["m"]
         conn.execute("UPDATE issue SET rank=? WHERE id=?",
-                     (1 if m is None else m - 1, cur.lastrowid))
+                     (1 if m is None else m - 1, new_id))
     # 생성 이벤트(이슈 #619 A2) — 피드가 "이 이슈가 언제 어디서 생겼나"를
-    # 같은 타임라인에 싣는다. `_event` 는 커밋을 안 해 아래 commit 에 편승한다:
+    # 같은 타임라인에 싣는다. `_event` 는 커밋을 안 해 호출자의 commit 에 편승한다:
     # 따로 커밋하면 등록은 됐는데 이벤트만 없는 순간이 생긴다.
-    _event(conn, "create", cur.lastrowid, s_session, f"{s_kind} · {s_detail}")
-    conn.commit()
-    return cur.lastrowid
+    _event(conn, "create", new_id, s_session, f"{s_kind} · {s_detail}")
 
 
 def get(conn, iid):
@@ -2143,6 +2353,18 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
             if new_user is not None or cur_o["owner_user"] is not None:
                 sets.append("owner_user=?")
                 vals.append(new_user)
+        if (cur_o is not None and cur_o["owner"] != new_owner and new_owner in ("me", "claude")
+                and "assignee=?" not in sets):
+            # 맡는 방식 → 담당(이슈 #2294 판 C 3.9) — 사람이 화면 폼·사람 터미널에서 맡는 방식을 정하면, 팀 이슈의
+            # 담당이 비었을 때 그 사람(`team.login`)이 담당이 된다. 사람인지는 출처 값이 아니라 입구 표지로 가른다.
+            # 합류 안 했으면 `teamsync` 를 싣지 않는다.
+            ts = teamsync_for_issue(conn, iid) if in_manual() else None
+            if ts is not None:
+                me = ts.login(conn)
+                cur_a = conn.execute("SELECT assignee FROM issue WHERE id=?", (iid,)).fetchone()
+                if me and cur_a is not None and not cur_a["assignee"]:
+                    sets.append("assignee=?")
+                    vals.append(me)
     if not sets:
         # 위 owner 필드-단위 no-op 이 이 호출의 유일한 변경 요청이었을 때만
         # 여기 닿는다(그 밖의 경로는 이 시점 이전에 이미 최소 1개를 채운다) —
@@ -2343,6 +2565,47 @@ def rename_issue_tag(conn, old, new):
     return a + b
 
 
+class TeamRecordLocked(sqlite3.IntegrityError):
+    """팀 이슈의 서버에 간 기록을 지우거나 고치려 했다(이슈 #2294 판 C 3.3) — 서버 API 에 지우기·되돌리기가 없다.
+
+    트리거(`teamschema` 의 `team_g_*`)가 내는 것과 같은 `IntegrityError` 갈래다 — 보상 지우기를 `sqlite3.Error` 로
+    삼키는 자리(`decisions._undo_decision`·`sessionchat._drop`)가 지금처럼 삼키고, 화면 핸들러는 이 이름으로 먼저
+    잡아 400 을 낸다. 거절은 쓰기 전에 오므로 트랜잭션을 열지 않는다."""
+
+    def __init__(self, msg=teamschema.GUARD_MSG):
+        super().__init__(msg)
+
+
+def _row_no(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def team_lock_check(conn, iid):
+    """`iid` 기록의 잠김 판정 술어 `(table="issue", row_id=None) -> bool` — 연결을 닫은 뒤 그리는 화면용.
+    뜻은 `team_locked` 와 같고, 번호대는 여기서 한 번만 읽는다. 합류 안 한 DB·서버 DB 는 늘 거짓이다."""
+    ranges = teamrange.ranges_of(conn)
+    team = ranges is not None and teamrange.in_range(ranges, "issue", _row_no(iid))
+
+    def locked(table="issue", row_id=None):
+        return team and (row_id is None or teamrange.in_range(ranges, table, _row_no(row_id)))
+    return locked
+
+
+def team_locked(conn, table, iid, row_id=None):
+    """합류했고 `iid` 가 팀 번호대이고 (`row_id` 가 None 이거나 `table` 의 서버 번호대)면 참 — 임시 행(아직 서버에
+    안 간 번호)과 개인 이슈는 거짓이다."""
+    return team_lock_check(conn, iid)(table, row_id)
+
+
+def refuse_team_locked(conn, table, iid, row_id=None):
+    """`team_locked` 면 `TeamRecordLocked` — 지우기·고치기 함수의 맨 앞 첫 그물(두 번째는 트리거)."""
+    if team_locked(conn, table, iid, row_id):
+        raise TeamRecordLocked()
+
+
 def delete(conn, iid):
     """이슈 한 건 + 딸린 리포트·첨부 **행**. 리포트·첨부 파일은 호출자
     (issues.handle_delete → issue_report/issue_file.delete_all_files)가 지운다 —
@@ -2359,7 +2622,10 @@ def delete(conn, iid):
 
     자식의 parent_id 는 NULL 로 푼다(이슈 #30 삭제 가드) — 남겨 두면 사슬
     걷기가 없는 행을 참조하는 고아가 된다. 자식 이슈 자체는 지우지 않는다:
-    후속은 부모의 소유물이 아니라 잔여 작업의 정본이다."""
+    후속은 부모의 소유물이 아니라 잔여 작업의 정본이다.
+
+    팀 이슈는 지우지 않는다(`TeamRecordLocked`, 이슈 #2294 판 C 3.3)."""
+    refuse_team_locked(conn, "issue", iid)
     conn.execute("UPDATE issue SET parent_id=NULL WHERE parent_id=?", (iid,))
     # 요건을 지우면 거기 묶였던 이슈는 요건 없는 이슈로 돌아간다(이슈 #1556) — 없는 번호를 가리키는 고아를 안 남긴다.
     conn.execute("UPDATE issue SET req_id=NULL WHERE req_id=?", (iid,))
@@ -2433,14 +2699,16 @@ def _filter_sql(q):
 
 
 def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
-                project=None, owner=None, limit=200, archived=None, owner_user=None, req_only=False):
+                project=None, owner=None, limit=200, archived=None, owner_user=None, req_only=False,
+                team=None):
     """이슈 목록. `owner_user` 는 「내 것」 거르기의 사람이다(팀 콘솔 P3, 이슈 #1157) — `owner="me"` 일 때만
     걸리고 그 사람의 담당만 남긴다. None(개인 모드·사람 없는 호출)이면 지금처럼 `owner` 만 본다.
     `archived` 는 보관 칸(이슈 #712)을 가르는 축이다 —
     None(기본)·False 는 보관 중인 행을 **가리고**, True 는 보관 중인 행
     **만** 돌려준다(보관함 화면이 이 한 번의 조회로 그린다 — 화면용 두 번째
     쿼리를 따로 만들면 정렬·필터가 두 벌이 된다). 정렬은 어느 쪽이든 같다.
-    `req_only` 가 참이면 요건(`is_req=1`)만 남긴다(요건 줄, 이슈 #1556)."""
+    `req_only` 가 참이면 요건(`is_req=1`)만 남긴다(요건 줄, 이슈 #1556). `team` 은 「팀」 거르기(`mine`·`none`·`others`,
+    `team_filter_sql` — 합류하지 않은 DB 에서는 거르지 않는다, 이슈 #2294 판 C)."""
     sql = "SELECT * FROM issue_task WHERE 1=1"
     args = []
     # 목록은 "무엇을 할까"에 답하는 자리라 보관분이 끼면 미뤄 둔 일이 매번
@@ -2466,6 +2734,8 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
         args.append(kind)
     if req_only:
         sql += " AND is_req=1"
+    if team:
+        sql += team_filter_sql(conn, team)
     if owner == "none":
         sql += " AND owner=''"
     elif owner in ("me", "claude"):
@@ -2690,14 +2960,26 @@ def promote(conn, iid):
     넘어가는 이음매다. 여기서 안 채우면 "size 빈 이슈 = 게이트 이전
     소급분" 이라는 불변식이 깨지고 게이트 이후에도 계속 반례가 들어온다.
     비어 있으면(''·NULL 둘 다 가능 — TEXT 컬럼에 NOT NULL 이 없다) 공장값과
-    같은 M, 이미 값이 있으면(드물지만 조각도 size 를 받을 수 있다) 그대로."""
+    같은 M, 이미 값이 있으면(드물지만 조각도 size 를 받을 수 있다) 그대로.
+
+    합류한 콘솔에서는 커밋 뒤 팀 판정을 한다(이슈 #2294 판 C 3.6) — 조각은 만들 때 판정하지 않으므로 이슈가 되는
+    이 순간이 판정 자리다. 팀 조건이면 `teamsync.on_idea_promoted` 가 `team_pending` 에 올릴 줄을 넣는다. 그 실패는
+    승격을 되돌리지 않는다(승격은 이미 커밋됐다)."""
     cur = conn.execute(
         "UPDATE issue SET kind='normal',"
         " size=COALESCE(NULLIF(size,''), 'M'), updated=?"
         " WHERE id=? AND kind='idea'",
         (_now(), int(iid)))
     conn.commit()
-    return cur.rowcount == 1
+    if cur.rowcount != 1:
+        return False
+    ts = _teamsync(conn)
+    if ts is not None:
+        try:
+            ts.on_idea_promoted(conn, int(iid))
+        except Exception:  # noqa: BLE001 — 올릴 줄 넣기가 승격을 거짓으로 만들지 않는다
+            traceback.print_exc()
+    return True
 
 
 def today_issues(conn, day=None):
@@ -2816,9 +3098,12 @@ def launch_queue(conn, limit=2):
     # 사람이 판정 칸에서 「클로드」를 누른 조각을 원장의 「대기」·model·effort 도, 앞 조각의 머지 확인도 없이
     # 띄웠다. 거르는 일은 SQL 이 하므로 거른 행이 `limit` 을 먹지 않는다.
     frag, frag_args = without_coord_clause()
+    # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 남의 담당은 그 PC 가 띄운다. 여기서 거르므로 순번
+    # (`issues.launch_ready_now`)도 남의 이슈를 세지 않는다.
+    mine = mine_clause(conn, "issue_task.id")
     rows = conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND owner='claude'"
-        " AND is_req=0" + arch + frag + _QUEUE_ORDER, (arch_day, *frag_args)).fetchall()
+        " AND is_req=0" + arch + frag + f" AND {mine}" + _QUEUE_ORDER, (arch_day, *frag_args)).fetchall()
     ids = [r["id"] for r in rows]
     blockers = open_blockers_map(conn, ids)
     decisions = open_decisions_map(conn, ids)
@@ -3682,6 +3967,20 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
     if not any(o.startswith(STATUS_QUO_PREFIX) for o in options):
         options.append(STATUS_QUO_LABEL)
     now = at or _now()
+    # 서버 먼저(이슈 #2294 판 C 3.5) — 팀 이슈의 결정은 주소(`404.2`)가 밖으로 나가므로 서버 번호로 먼저 만든다.
+    # 못 닿으면 임시 결정이고 주소 `seq` 는 1001 부터다(서버 seq 와 겹치지 않게).
+    ts = teamsync_for_issue(conn, issue_id)
+    got, seq_floor = None, 0
+    if ts is not None:
+        values = dict(issue_id=issue_id, log_id=log_id, title=title, body=body, options=options,
+                      default_opt=default_opt, default_note=default_note, step=step, carried_from=carried_from,
+                      created=now)
+        r, req = ts.send_first(conn, "decision", values)
+        if r.ok:
+            did = ts.apply_decision_created(conn, issue_id, log_id, req, r.body)
+            if did is not None:
+                return did
+        got, seq_floor = ts.frozen(r, req), 1000
     # 유일성은 애플리케이션이 아니라 DB(idx_decision_addr)가 강제한다 — 이
     # 모듈의 docstring 이 스스로 밝히듯 쓰는 주체가 콘솔(웹)·Claude 세션·cron
     # 셋이라, MAX(seq) 조회와 INSERT 사이가 트랜잭션으로 안 묶이면 둘이 같은
@@ -3693,8 +3992,8 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
     # 재시도해도 같은 결과인 충돌과는 구분해야 한다(무한히 같은 값이 나온다).
     for _ in range(5):
         seq = conn.execute(
-            "SELECT COALESCE(MAX(seq), 0) + 1 s FROM issue_decision"
-            " WHERE issue_id=?", (issue_id,)).fetchone()["s"]
+            "SELECT MAX(?, COALESCE(MAX(seq), 0)) + 1 s FROM issue_decision"
+            " WHERE issue_id=?", (seq_floor, issue_id)).fetchone()["s"]
         try:
             cur = conn.execute(
                 "INSERT INTO issue_decision (issue_id, log_id, seq, title, body,"
@@ -3707,6 +4006,7 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
             if "seq" not in str(e):
                 raise          # log_id 중복 등은 재시도해도 같은 결과다
             continue           # 번호만 부딪혔다 — 다시 읽어 넣는다
+        _freeze(conn, "decision", cur.lastrowid, got)   # 트리거가 쓴 보낼 칸 줄 — 같은 커밋
         conn.commit()
         return cur.lastrowid
     raise sqlite3.IntegrityError(
@@ -3768,10 +4068,16 @@ def get_decision(conn, did):
 
 
 def decision_by_addr(conn, issue_id, seq):
-    """CLI 주소 '404.2' 의 해석 자리."""
-    return conn.execute(
-        "SELECT * FROM issue_decision WHERE issue_id=? AND seq=?",
-        (issue_id, seq)).fetchone()
+    """CLI 주소 '404.2' 의 해석 자리. 행이 없으면 판 C 의 바꿔 달기 대응표로 한 번 넘긴다 — 임시 결정의 옛 주소
+    (`404.1001`)가 알림·로그로 나간 뒤 서버 주소로 바뀌었다(`migrate.mapped_decision`)."""
+    sql = "SELECT * FROM issue_decision WHERE issue_id=? AND seq=?"
+    r = conn.execute(sql, (issue_id, seq)).fetchone()
+    if r is None:
+        import migrate  # 함수 안 — migrate 가 tracker 를 싣는다
+        new_seq = migrate.mapped_decision(conn, issue_id, seq)
+        if new_seq is not None and new_seq != seq:
+            r = conn.execute(sql, (issue_id, new_seq)).fetchone()
+    return r
 
 
 def answer_decision(conn, did, *, answer, answer_opt=None, by, at=None,
@@ -3810,7 +4116,12 @@ def reopen_decision(conn, did, at=None):
     **성공한 뒤에만** 채워져 dedup 키를 계산하는 시점(깨움 시도 전)엔 늘
     비어 있으므로 라운드 마커로 못 쓴다 — 되돌림 자체를 세면 서술형
     결정(default_opt 없음, decision_warn 이 아예 안 도는)도 똑같이 라운드가
-    갈린다."""
+    갈린다.
+
+    팀 이슈의 서버에 간 결정은 되돌리지 않는다(`TeamRecordLocked`, 이슈 #2294 판 C 3.3)."""
+    r = conn.execute("SELECT issue_id FROM issue_decision WHERE id=?", (did,)).fetchone()
+    if r is not None:
+        refuse_team_locked(conn, "issue_decision", r[0], did)
     cur = conn.execute(
         "UPDATE issue_decision SET state='open', answer='', answer_opt=NULL,"
         " answered_at=NULL, answered_by=NULL, answered_user=NULL, notified_at=NULL, deferred_at=NULL WHERE id=?",
@@ -5463,11 +5774,12 @@ def triage(conn, day=None):
     return out
 
 
-def add_log(conn, iid, text, *, src=None, at=None):
+def add_log(conn, iid, text, *, src=None, at=None, commit=True):
     """로그 한 줄. `src` 는 `create()` 와 **같은 계약**이다(이슈 #619 7단계) —
     안 주면 `_src_now()` 가 유도하고, 웹 요청이면 라우트가 심어 둔 값이 잡힌다.
     `at` 은 그 줄의 원래 시각(`_now()` 꼴)이고 없으면 지금이다 — 팀 서버에서 받은 덧붙는 행이 서버 시각을 그대로
-    갖게 한다(이슈 #2294 판 B 3.3).
+    갖게 한다(이슈 #2294 판 B 3.3). `commit=False` 면 커밋하지 않는다 — 부르는 쪽 트랜잭션 안에서 쓰는 담당 문턱
+    (`teamsync.launch_gate(conn=…)`, 판 C 3.9)이 쓴다.
 
     이슈 출처와 한 벌인 이유: 로그는 이슈보다 훨씬 자주 늘고, "이 줄을 누가
     남겼나" 를 못 가르면 결정 로그가 사람 판단인지 세션 보고인지가 섞인다."""
@@ -5479,7 +5791,8 @@ def add_log(conn, iid, text, *, src=None, at=None):
         "INSERT INTO issue_log(issue_id,at,text,src_kind,src_detail,src_session,src_user)"
         " VALUES(?,?,?,?,?,?,?)",
         (iid, at or _now(), text, s_kind or "direct", s_detail, s_session, src_user_now()))
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 
@@ -5494,7 +5807,8 @@ def log_update(conn, iid, lid, text):
 
     WHERE 에 issue_id 를 함께 거는 이유: lid 는 URL 에서 온 전역 일련번호라,
     이슈 경계를 안 걸면 다른 이슈의 로그를 이 이슈 화면에서 고칠 수 있다
-    (log_delete·launch_sched_cancel 도 같은 계약)."""
+    (log_delete·launch_sched_cancel 도 같은 계약). 팀 이슈의 서버에 간 로그는 고치지 않는다(`TeamRecordLocked`)."""
+    refuse_team_locked(conn, "issue_log", iid, lid)
     text = (text or "").strip()
     if not text:
         return False
@@ -5505,6 +5819,8 @@ def log_update(conn, iid, lid, text):
 
 
 def log_delete(conn, iid, lid):
+    """로그 한 건 지우기 — 팀 이슈의 서버에 간 로그는 지우지 않는다(`TeamRecordLocked`, 이슈 #2294 판 C 3.3)."""
+    refuse_team_locked(conn, "issue_log", iid, lid)
     cur = conn.execute("DELETE FROM issue_log WHERE id=? AND issue_id=?",
                        (lid, iid))
     conn.commit()
@@ -5814,7 +6130,8 @@ def issues_with_sessions(conn, bg_ids):
     return out
 
 
-def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change_reason="", todos=(), at=None):
+def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change_reason="", todos=(), at=None,
+               frozen=None):
     """리포트 메타 한 행 → rid. 본문 파일은 issue_report 모듈 몫이다.
     제목이 비면 '결과 리포트' — 목록에서 빈 링크가 되면 누를 것이 없다.
 
@@ -5826,7 +6143,9 @@ def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change
     따로 커밋하면 할 일 넣기가 깨졌을 때 리포트만 남아 세션이 다시 올리고, 리포트가 두 장이 된다. 어느 쪽이 깨져도
     되돌리고 다시 던진다.
 
-    `at` 은 리포트의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이고 함께 넣는 할 일도 그 시각을 갖는다."""
+    `at` 은 리포트의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이고 함께 넣는 할 일도 그 시각을 갖는다.
+    `frozen` 은 서버 먼저가 실패한 팀 이슈 리포트의 `(op_id, body)` — 트리거가 쓴 보낼 칸 줄에 같은 커밋으로 적는다
+    (이슈 #2294 판 C 3.5)."""
     clean_title = (title or "").strip() or "결과 리포트"
     at = at or _now()
     try:
@@ -5837,11 +6156,19 @@ def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change
         rid = cur.lastrowid
         _insert_todos(conn, iid, rid, todos, at=at)
         _event(conn, "report", iid, "", clean_title)
+        _freeze(conn, "report", rid, frozen)
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     return rid
+
+
+def _freeze(conn, entity, row_id, frozen):
+    """서버 먼저가 실패한 임시 행의 보낼 칸 줄에 `(op_id, body)` 를 적는다 — 커밋은 호출자(행 넣기와 한 커밋)."""
+    if frozen is not None:
+        import teamsync  # 얼린 값이 있으면 합류한 길이다
+        teamsync.freeze(conn, entity, row_id, frozen)
 
 
 def reports_for(conn, iid):
@@ -6045,15 +6372,16 @@ def open_todo_count(conn, older_than=None):
 # --------------------------------------------------- 첨부 파일(이슈 #70 4항)
 # issue_report 4함수의 미러 — 메타는 여기(DB), 본문 파일은 issue_file 모듈.
 
-def add_file(conn, iid, name, nbytes, note="", *, at=None):
+def add_file(conn, iid, name, nbytes, note="", *, at=None, frozen=None):
     """첨부 메타 한 행 → fid. 이름이 비면 'file' — 원본 파일명이 이름의
     정본이라(저장 파일명은 fid 뿐) 빈 이름은 내려받기 자체를 망가뜨린다.
-    `at` 은 첨부의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이다."""
+    `at` 은 첨부의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이다. `frozen` 은 `add_report` 의 같은 인자."""
     clean = (name or "").strip() or "file"
     cur = conn.execute(
         "INSERT INTO issue_file(issue_id,name,bytes,created,note)"
         " VALUES(?,?,?,?,?)",
         (iid, clean, int(nbytes), at or _now(), note_clean(note)))
+    _freeze(conn, "file", cur.lastrowid, frozen)
     conn.commit()
     return cur.lastrowid
 
@@ -6373,14 +6701,13 @@ def merge_register(conn, src_ids, title, body):
     size = max(sizes, key=SIZES.index) if sizes else "M"
     # 요건 승계(이슈 #1556) — 원본들이 같은 요건에 달려 있으면 병합 이슈도 거기 달고, 둘 이상에 걸치면 비운다.
     reqs = {r["req_id"] for r in rows if r["req_id"] is not None}
-    new_id = create(conn, title, body=body or "", tags=tags, size=size,
-                    req_id=reqs.pop() if len(reqs) == 1 else None, inherit_req=False)
-    if new_id is None:
-        return None, "병합 이슈를 만들지 못했다"
+    # 프로젝트 연결은 만들 때 넘긴다 — 팀 판정이 만들 때 한 번에 선다(이슈 #2294 판 C 3.6)
     pids = list(dict.fromkeys(
         p["id"] for r in rows for p in projects_of_issue(conn, r["id"])))
-    if pids:
-        set_issue_projects(conn, new_id, pids)
+    new_id = create(conn, title, body=body or "", tags=tags, size=size,
+                    req_id=reqs.pop() if len(reqs) == 1 else None, inherit_req=False, projects=pids)
+    if new_id is None:
+        return None, "병합 이슈를 만들지 못했다"
     # 선행 승계(이슈 #192 I2 수리, 2026-08-27 최종 리뷰) — **복사**다, 이동이
     # 아니다. 원본(src) 간선을 그대로 남겨두면 롤백(merge_rollback)은 병합
     # 이슈 delete() 의 양방향 소거(`issue_dep WHERE issue_id=? OR dep_id=?`)
@@ -6472,7 +6799,11 @@ def merge_rollback(conn, new_issue_id):
     이슈와 함께 지운다(리뷰 I2) — 삭제가 실패하면 기록·이슈가 함께 남아
     롤백 재시도가 가능하고(복원 재실행은 같은 값 재저장이라 무해), 기록만
     사라져 롤백 길이 없어지는 상태는 만들어지지 않는다. 병합 이슈에 딸린
-    리포트·첨부 **파일** 정리는 호출자 몫(delete() 관례와 같다)."""
+    리포트·첨부 **파일** 정리는 호출자 몫(delete() 관례와 같다).
+
+    병합 이슈가 팀 이슈면 아무것도 바꾸기 전에 `TeamRecordLocked` 다(이슈 #2294 판 C 3.3) — 원본만 복원되고 지우기가
+    막히는 반쪽 롤백을 만들지 않는다."""
+    refuse_team_locked(conn, "issue", new_issue_id)
     m = merge_of(conn, new_issue_id)
     if m is None:
         return None, "병합 기록이 없다 — 이 이슈는 병합 결과가 아니다"

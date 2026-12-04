@@ -379,7 +379,7 @@ def _doc_row(d, name, rounds, multi_repo, mixed):
             f'<div class="row-detail">{" · ".join(parts)}</div></div></a>')
 
 
-def render_card(token, iid, reports, docs, note, sessions, merge_reqs):
+def render_card(token, iid, reports, docs, note, sessions, merge_reqs, *, lock=None):
     """「이 판의 문서」 칸. 리포트 0 · 문서 0 · 사유 없음이면 ""(결정 11 — 누를 것 없는 상자를 맨 위에 두지 않는다).
 
     묶음은 둘이다(결정 6). ① 「결과 리포트 N」 — 최신 1행만 펴고 나머지는 「이전 결과 리포트 N건」(#802 규칙
@@ -392,7 +392,8 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs):
     「머지 전」 행 표지는 그 저장소가 섞였을 때만 붙는다 — 표본 7건 모두 섞임 0 이라 행마다 쓰면 같은 말이
     반복된다. 저장소 이름은 행들이 저장소 둘 이상에 걸칠 때만 붙인다.
 
-    `sessions` 는 `tracker.sessions_for`(새것부터), `merge_reqs` 는 `tracker.merge_reqs_for`."""
+    `sessions` 는 `tracker.sessions_for`(새것부터), `merge_reqs` 는 `tracker.merge_reqs_for`. `lock` 은 리포트 행의
+    지우기 단추를 가리는 `tracker.team_lock_check` 술어다(`issue_report_view.render_row`, 이슈 #2294 판 C 3.3)."""
     reports, docs = list(reports or []), list(docs or [])
     if not reports and not docs and not note:
         return ""
@@ -408,12 +409,12 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs):
             cur.clear()
     if reports:
         cur.append(f'<div class="sect">결과 리포트 {len(reports)}</div>'
-                   + issue_report_view.render_row(token, iid, reports[0]))
+                   + issue_report_view.render_row(token, iid, reports[0], lock=lock))
         if len(reports) > 1:
             flush()
             parts.append('<details class="fold-inline"><summary>'
                          f'이전 결과 리포트 {len(reports) - 1}건</summary><div class="rows">'
-                         + "".join(issue_report_view.render_row(token, iid, r) for r in reports[1:])
+                         + "".join(issue_report_view.render_row(token, iid, r, lock=lock) for r in reports[1:])
                          + '</div></details>')
     if not (docs or note):
         flush()

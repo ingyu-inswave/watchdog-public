@@ -499,6 +499,10 @@ def handle_delete(iid, form):
                 active="/inbox"), ""
         parent = _idea_row(conn, row.get("parent_id"))
         ids = _subtree_ids(conn, iid)
+        # 팀 번호대 행이 끼어 있으면 하나도 지우지 않는다(이슈 #2294 판 C 3.3) — 조각은 개인 번호라 보통은 없지만,
+        # 반쯤 지운 묶음을 남기지 않게 지우기 전에 모두 잰다.
+        if any(tracker.team_locked(conn, "issue", x) for x in ids):
+            raise tracker.TeamRecordLocked()
         # 깊은 쪽부터 — 순서는 결과에 상관없지만(어차피 전부 지운다) 중간에
         # 실패해도 남는 것이 부모를 잃은 고아가 아니라 덜 지워진 묶음이 된다.
         gone = [x for x in reversed(ids) if tracker.delete(conn, x)]
@@ -512,6 +516,9 @@ def handle_delete(iid, form):
                 conn.execute("UPDATE issue SET updated=? WHERE id=?",
                              (tracker._now(), pid))
             conn.commit()
+    except tracker.TeamRecordLocked as e:
+        return 400, ui.page("인박스", ui.empty(f"지우지 않았다: {e}"),
+                            active="/inbox"), ""
     except sqlite3.Error as e:
         return 500, ui.page("인박스", ui.empty(f"지우지 못했다: {e}"),
                             active="/inbox"), ""
@@ -751,6 +758,42 @@ def _link_team_marks(iid):
         pass
 
 
+def _team_bound(conn, row):
+    """이 조각이 이슈가 되면 팀 이슈인가(이슈 #2294 판 C 3.6) — 합류한 콘솔에서 `teamsync.judge` 를 이슈 꼴(`kind`
+    가 `idea` 가 아니게)로 부른다. 합류하지 않았으면 `teamsync` 를 싣지 않고 거짓."""
+    ts = tracker._teamsync(conn)
+    if ts is None:
+        return False
+    pids = [r[0] for r in conn.execute("SELECT project_id FROM issue_project WHERE issue_id=?", (row["id"],))]
+    return ts.judge(conn, row.get("tags") or "", pids, row.get("parent_id"), kind="normal")
+
+
+def _launch_team_idea(iid, f, marks):
+    """팀 조건 조각의 발사(이슈 #2294 판 C 3.6) — **띄우기 전에** 이슈로 올리고(`settle_promotion`, 그 안의
+    `tracker.promote` 가 `team_pending` 줄을 넣는다) 곧바로 팀으로 올려(`teampromote.promote_now`) 새 팀 번호로 띄운다.
+    세션이 옛 개인 번호에 묶이면 올리기가 그 세션이 끝날 때까지 기다려야 하고(산 세션 가드), 그동안 세션의 기록이 팀
+    밖에 쌓인다. 서버에 못 닿으면 옛 번호로 띄우고 줄은 남아 동기화 스레드가 세션이 끝난 뒤 올린다.
+
+    그래서 개인 조각의 「발사가 확인된 뒤에만 승격」(`handle_launch` 머리말)과 순서가 다르다 — 발사가 실패하면 조각이
+    아니라 (팀) 이슈로 남는다. 팀 이슈는 서버에 이미 있어 되돌릴 수 없으므로, 이슈 화면에서 다시 띄우면 된다. 프리플라이트
+    재제출도 이미 이슈라 기본 문(`/issues/<번호>/session`)으로 간다."""
+    import issues                    # 순환 import 회피 — 함수 지역에서
+    import teampromote
+    conn = tracker.connect()
+    try:
+        try:
+            if not settle_promotion(conn, iid, marks, "내용은 발사 프롬프트에 실린다"):
+                return 400, ui.page("인박스", ui.empty("조각이 아니다."), active="/inbox"), ""
+            run_id = teampromote.promote_now(conn, iid) or iid
+        except sqlite3.Error as e:
+            return 500, ui.page("인박스", ui.empty(f"이슈로 올리지 못했다: {e}"), active="/inbox"), ""
+    finally:
+        conn.close()
+    _link_team_marks(run_id)
+    return issues.handle_session_launch(run_id, f)
+
+
+@tracker.manual_entry
 def handle_launch(iid, form):
     """POST /inbox/<id>/launch — 조각을 그대로 발사한다.
 
@@ -803,11 +846,14 @@ def handle_launch(iid, form):
             return _closed_refusal()
         prompt = gather(conn, iid)
         marks = is_any_mark_group(row)
+        team = _team_bound(conn, row)
     finally:
         conn.close()
 
     f = dict(form)
     f["prompt"] = [prompt]
+    if team:
+        return _launch_team_idea(int(iid), f, marks)
     # 프리플라이트 인터스티셜의 재제출 주소를 **인박스 문으로** 되돌린다
     # (코드리뷰 라운드 2, Critical-3). 안 넘기면 「그대로 발사」가
     # `/issues/<id>/session` 으로 곧장 들어가 이 함수를 안 타고, 승격이 이
@@ -865,7 +911,10 @@ def render_detail(token, iid):
         # 없으면 load 내부가 공장값으로 접는다). 이슈 발사 폼과 같은 조회
         # (issues._session_launch_card 의 dflt 인자와 동일 출처).
         dflt = defaults.load(conn, "launch")
-        n_under = len(_subtree_ids(conn, iid)) - 1   # 삭제 확인창이 알릴 개수
+        under = _subtree_ids(conn, iid)
+        n_under = len(under) - 1   # 삭제 확인창이 알릴 개수
+        # 팀 번호대 행이 끼면 버리기가 거절된다(`handle_delete`, 이슈 #2294 판 C 3.3) — 단추를 그리지 않는다
+        locked = any(tracker.team_locked(conn, "issue", x) for x in under)
     finally:
         conn.close()
 
@@ -966,12 +1015,13 @@ def render_detail(token, iid):
     if n_under:
         ask += f"묶인 조각 {n_under}개도 함께 지워집니다. "
     ask += "되돌릴 수 없습니다"
-    body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/delete"
-             + f'" method="post" onsubmit="return confirm(\'{ask}\')">'
-             + ui.hidden("token", token)
-             + '<div class="btns end"><button type="submit" class="btn sm danger"'
-             + ui.tip((f"이 조각과 묶인 조각 {n_under}개를" if n_under
-                       else "이 조각을") + " 지운다 — 되돌릴 수 없다")
-             + f'>{ui.icon("delete")} 삭제</button></div></form></div>')
+    if not locked:
+        body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/delete"
+                 + f'" method="post" onsubmit="return confirm(\'{ask}\')">'
+                 + ui.hidden("token", token)
+                 + '<div class="btns end"><button type="submit" class="btn sm danger"'
+                 + ui.tip((f"이 조각과 묶인 조각 {n_under}개를" if n_under
+                           else "이 조각을") + " 지운다 — 되돌릴 수 없다")
+                 + f'>{ui.icon("delete")} 삭제</button></div></form></div>')
 
     return ui.page(f"인박스 · {row['title']}", body, active="/inbox")

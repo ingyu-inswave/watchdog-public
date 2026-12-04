@@ -328,7 +328,7 @@ def _verdict_mark(s):
             f'{ui.esc(label)}{note} ({ui.ts(s["verdict_at"])})</p>')
 
 
-def _orphan_html(token, iid, orphan_reports, orphan_commits):
+def _orphan_html(token, iid, orphan_reports, orphan_commits, *, lock=None):
     """회차보다 먼저 기록된 리포트·커밋 — 어느 회차의 성과도 아니라 회차
     카드 안에는 못 넣지만, 그렇다고 화면에서 지우면 안 된다(사람이 손으로
     처리한 흔적이 통째로 사라진다)."""
@@ -337,7 +337,7 @@ def _orphan_html(token, iid, orphan_reports, orphan_commits):
     return ('<div class="card"><h3>회차 이전 기록</h3>'
             '<p class="meta">이 이슈에 세션이 뜨기 전에 남은 기록이다 — '
             '어느 회차의 성과도 아니다.</p>'
-            + issue_report_view.render_card(token, iid, orphan_reports)
+            + issue_report_view.render_card(token, iid, orphan_reports, lock=lock)
             + commits.render_card(orphan_commits) + '</div>')
 
 
@@ -421,6 +421,7 @@ def render_session_cards(token, iid):
         all_commits = tracker.commits_for(conn, iid)
         reports = tracker.reports_for(conn, iid)
         files = tracker.files_for(conn, iid)
+        lock = tracker.team_lock_check(conn, iid)   # 팀 이슈의 서버에 간 리포트는 지우기 단추가 없다(이슈 #2294 판 C 3.3)
         earliest = min(s["created"] for s in sess)
         orphan_commits = [c for c in all_commits if (c.get("at") or "") < earliest]
         orphan_reports = [r for r in reports if (r.get("created") or "") < earliest]
@@ -441,7 +442,7 @@ def render_session_cards(token, iid):
             evid_rows = [r for r in file_buckets.get(s["id"], []) if r.get("evidence")]
             parts = round_parts(conn, iid, s, commit_rows, rep_rows, evid_rows)
             title = f'{len(sess) - n + 1}회차 {ui.ts(s["created"])}'
-            report_html = issue_report_view.render_card(token, iid, rep_rows)
+            report_html = issue_report_view.render_card(token, iid, rep_rows, lock=lock)
             if parts["diff"]:
                 diff = parts["diff"]
             elif commit_rows:
@@ -467,7 +468,7 @@ def render_session_cards(token, iid):
                 if s.get("verdict"):
                     bits.append(ui.esc(_VERDICT_LABEL.get(s["verdict"], s["verdict"])))
                 older.append((f'round{s["id"]}', " · ".join(bits), inner))
-        orphan = _orphan_html(token, iid, orphan_reports, orphan_commits)
+        orphan = _orphan_html(token, iid, orphan_reports, orphan_commits, lock=lock)
         if orphan:
             older.append(("round-orphan", "회차 이전 기록", orphan))
         return out + _older_rounds_card(older, len(sess) - len(keep))

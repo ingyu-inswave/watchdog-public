@@ -1177,6 +1177,8 @@ def _no_console_threads(monkeypatch):
     import console
     started = []
     monkeypatch.setattr(console, "_local_queue", lambda: started.append("local-queue"))
+    # 팀 사본 동기화 스레드(이슈 #2294 판 C) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 로 보내기·받기를 돈다.
+    monkeypatch.setattr(console, "_team_sync", lambda: started.append("team-sync"))
     # 본문 색인기(이슈 #1382) — 두 모드 모두 뜬다. 진짜 스레드가 남으면 뒤 시험의 임시 색인 자리를 짓는다.
     monkeypatch.setattr(console, "_search_indexer", lambda: started.append("search-indexer"))
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를

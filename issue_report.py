@@ -140,7 +140,7 @@ def path_for(iid, rid):
     return os.path.join(_dir(iid), f"{int(rid)}.html")
 
 
-def save(conn, iid, title, data, *, commit_sha="", no_change_reason="", at=None):
+def save(conn, iid, title, data, *, commit_sha="", no_change_reason="", at=None, _remote=True, _frozen=None):
     """리포트 한 장 저장 → rid. 이슈가 없으면 None.
 
     순서는 DB INSERT → 파일 쓰기다. 파일이 먼저면 rid 를 모르고, 파일 쓰기가
@@ -148,30 +148,88 @@ def save(conn, iid, title, data, *, commit_sha="", no_change_reason="", at=None)
     실패하면 행을 지워 되돌린다(부분 상태를 남기지 않는다).
 
     `commit_sha`·`no_change_reason` 은 요건 리포트 관문(`requirement_gate`)이 통과시킨 값이다.
-    `at` 은 리포트의 원래 시각이고 없으면 지금이다(`tracker.add_report` 의 같은 인자, 이슈 #2294 판 B 3.3)."""
+    `at` 은 리포트의 원래 시각이고 없으면 지금이다(`tracker.add_report` 의 같은 인자, 이슈 #2294 판 B 3.3).
+
+    **서버 먼저(이슈 #2294 판 C 3.5).** 합류한 콘솔의 팀 이슈면(`_remote` 일 때 — 묶음이 있으면 `save_with_bundle`
+    이 올리고 여기는 `_remote=False`) 서버에 먼저 올려 서버 번호로 넣는다. 그 뒤 본문 쓰기가 실패하면 행을 지우지
+    않는다 — 본문은 서버에 있으니 내려받기 줄을 세우고 rid 를 돌려준다. 못 닿으면 지금 길(개인 번호대의 임시
+    리포트)이고 보낼 칸 줄에 그 요청을 얼린다(`_frozen`)."""
     if tracker.get(conn, iid) is None:
         return None
+    if _remote:
+        ts = tracker.teamsync_for_issue(conn, iid)
+        if ts is not None:
+            at = at or tracker._now()   # 서버 먼저와 임시 행이 같은 시각 — 다시 보내기가 같은 쿼리가 되게
+            rid, _frozen = _server_first(conn, ts, iid, title, data, None, at=at, commit_sha=commit_sha,
+                                         no_change_reason=no_change_reason)
+            if rid is not None:
+                return rid
     # 「당신이 할 일」(이슈 #1478)은 리포트 행과 한 트랜잭션으로 넣는다(`tracker.add_report` 의 `todos`). 옛 리포트는
     # meta 가 없어 아무것도 안 들어간다(소급 파싱은 안 한다).
     nexts = extract_next(data)
     rid = tracker.add_report(conn, iid, title, len(data),
                              verdict=extract_verdict(data),
-                             commit_sha=commit_sha, no_change_reason=no_change_reason, todos=nexts, at=at)
+                             commit_sha=commit_sha, no_change_reason=no_change_reason, todos=nexts, at=at,
+                             frozen=_frozen)
     try:
-        # 리포트 본문엔 소스 diff 가 들어간다 — `~/.watchdog` 의 다른 비밀값
-        # (token·ttyd-cred)과 같은 권한(700/600)으로 맞춘다.
-        os.makedirs(_dir(iid), mode=0o700, exist_ok=True)
-        p = path_for(iid, rid)
-        tmp = p + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, p)          # 원자 교체 — 반쯤 쓰인 파일을 열지 않게
+        _write_report(iid, rid, data)
     except OSError:
         tracker.delete_report(conn, iid, rid)
         tracker.drop_report_todos(conn, rid)     # 업로드가 실패했다 — 함께 넣은 할 일도 걷는다
         raise
     return rid
+
+
+def _write_report(iid, rid, data):
+    """본문을 `path_for(iid, rid)` 에 쓴다 — 실패는 OSError."""
+    # 리포트 본문엔 소스 diff 가 들어간다 — `~/.watchdog` 의 다른 비밀값
+    # (token·ttyd-cred)과 같은 권한(700/600)으로 맞춘다.
+    os.makedirs(_dir(iid), mode=0o700, exist_ok=True)
+    p = path_for(iid, rid)
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)          # 원자 교체 — 반쯤 쓰인 파일을 열지 않게
+
+
+def _server_first(conn, ts, iid, title, data, files, *, at, commit_sha="", no_change_reason=""):
+    """팀 이슈 리포트를 서버에 먼저 올린다(묶음이 있으면 tar 한 번) → `(rid, None)` 이면 서버 행을 넣고 본문까지
+    썼다(못 쓴 본문은 내려받기 줄), `(None, 얼린 값)` 이면 서버에 못 만들었다 — 부르는 쪽이 임시 리포트로 간다."""
+    r, req = ts.send_first(conn, "report", {"issue_id": iid, "title": title, "commit_sha": commit_sha,
+                                            "no_change_reason": no_change_reason, "created": at, "html": data,
+                                            "files": files or None})
+    got = ts.apply_report_created(conn, iid, r.body) if r.ok else None
+    if got is None:
+        return None, ts.frozen(r, req)
+    rid, sha = got
+    ok = True
+    try:
+        _write_report(iid, rid, data)
+    except OSError:
+        ok = False              # 서버 행은 지울 수 없다 — 본문은 서버에서 받는다(spec 3.3 끝)
+    if ok and files:
+        try:
+            _write_bundle(iid, rid, files)
+        except OSError as e:
+            # 묶음을 받는 길은 이 판에 없다 — 내려받기 줄은 html 만 되살린다. 조용히 잃지 않게 알린다.
+            ok = False
+            _bundle_lost(iid, rid, e)
+    ts.body_written(conn, "report", rid, iid, sha, ok)
+    return rid, None
+
+
+def _bundle_lost(iid, rid, exc):
+    """서버 행 리포트의 묶음을 디스크에 못 썼다 — stderr 경고와 `team` 알림 한 건(알림 실패는 삼킨다)."""
+    import sys
+    msg = f"리포트 {rid} 의 묶음을 디스크에 못 썼다 — 본문만 남았다"
+    print(f"[issue_report] #{iid} {msg}: {exc!r}", file=sys.stderr)
+    try:
+        import notify
+        notify.emit_detail("team", msg, body=f"#{iid} 리포트 {rid}", url=f"{config.OPS_SVC_BASE}/issues/{iid}",
+                           issue_id=iid)
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 저장을 멈추지 않는다
+        print(f"[issue_report] 알림 실패: {e!r}", file=sys.stderr)
 
 
 def read(conn, iid, rid):
@@ -402,9 +460,23 @@ def _write_bundle(iid, rid, files):
 def save_with_bundle(conn, iid, title, data, files, *, at=None, **meta):
     """리포트 + 묶음 저장 → rid. 묶음 쓰기가 깨지면 리포트도 지운다 — 링크가
     죽은 리포트가 성공 URL 과 함께 남는 것이 `save` 가 막는 그 부분 상태다.
-    `meta` 는 `save` 의 키워드(`commit_sha`·`no_change_reason`) 그대로고 `at` 은 `save` 의 같은 인자다."""
-    rid = save(conn, iid, title, data, at=at, **meta)
-    if rid is None or not files:
+    `meta` 는 `save` 의 키워드(`commit_sha`·`no_change_reason`) 그대로고 `at` 은 `save` 의 같은 인자다.
+
+    합류한 콘솔의 팀 이슈에 묶음이 있으면 `pack_upload` 의 tar 로 서버에 한 번 올린다(이슈 #2294 판 C 3.5). 서버 행이면
+    본문·묶음 쓰기가 실패해도 지우지 않고 내려받기 줄을 세운다. 안의 `save` 는 서버를 다시 부르지 않는다."""
+    if not files:
+        return save(conn, iid, title, data, at=at, **meta)
+    if tracker.get(conn, iid) is None:
+        return None
+    frozen = None
+    ts = tracker.teamsync_for_issue(conn, iid)
+    if ts is not None:
+        at = at or tracker._now()
+        rid, frozen = _server_first(conn, ts, iid, title, data, files, at=at, **meta)
+        if rid is not None:
+            return rid
+    rid = save(conn, iid, title, data, at=at, _remote=False, _frozen=frozen, **meta)
+    if rid is None:
         return rid
     try:
         _write_bundle(iid, rid, files)
@@ -449,6 +521,7 @@ def delete(conn, iid, rid):
     링크가 계속 뜨고 누르면 404 다 — `save` 가 롤백까지 넣어 막은 바로 그
     상태다(리뷰 I3). 순서를 뒤집으면 실패 시 남는 것은 화면에 안 보이는 고아
     파일이고, 그건 delete_all_files 가 이미 '삼켜도 되는 것'으로 다루는 쪽이다."""
+    tracker.refuse_team_locked(conn, "issue_report", iid, rid)   # 팀 이슈의 서버에 간 행(이슈 #2294 판 C 3.3)
     if tracker.get_report(conn, iid, rid) is None:
         return False
     tracker.delete_report(conn, iid, rid)
