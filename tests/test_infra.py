@@ -86,9 +86,9 @@ def test_dashboard_flags_stale_snapshot():
     old = {"ts": int(_time.time()) - console.STALE_AFTER_SEC - 60,
            "checks": [{"name": "disk", "ok": True, "detail": "42%"}]}
     out = console.render_dashboard(old)
-    assert "갱신되지 않는다" in out
+    assert "갱신 안 됨" in out
     fresh = dict(old, ts=int(_time.time()))
-    assert "갱신되지 않는다" not in console.render_dashboard(fresh)
+    assert "갱신 안 됨" not in console.render_dashboard(fresh)
 
 
 def test_live_infra_reads_an_unreadable_or_future_ts_as_stale(monkeypatch):
@@ -110,7 +110,7 @@ def test_live_infra_reads_an_unreadable_or_future_ts_as_stale(monkeypatch):
             monkeypatch.setattr(console, "_load_snapshot", lambda s=snap: s)
             code, body = c.get("/infra")
             assert code == 200, raw
-            assert "갱신되지 않는다" in body, raw
+            assert "갱신 안 됨" in body, raw
             assert "시각을 알 수 없다" in body, raw
 
 

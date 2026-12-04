@@ -547,11 +547,110 @@ def test_bin_executor_repo_binds_through_executor_endpoint(team, monkeypatch, tm
     assert cli.cmd_repo("/src/name") == 0
     assert "executor account sync" in capsys.readouterr().out
     origin["url"] = "git@github.com:someone/else.git"
+    monkeypatch.setattr(cli, "_repo_cli", lambda: _FakeRepoCli([]))      # 개인 콘솔에도 없다(이슈 #2321)
     assert cli.cmd_repo("/src/name") == 1
     assert "등록되지 않은 저장소" in capsys.readouterr().err
     conf.write_text(f'console = "{team.base}"\ntoken = "wde_wrong"\n', encoding="utf-8")
     assert cli.cmd_repo("/src/name") == 3
     assert "토큰 폐기됨" in capsys.readouterr().err
+
+
+class _FakeRepoCli:
+    """개인 콘솔의 `bin/repo` 호출 함수 대역 — 받은 호출을 적고 `list` 에 주어진 행을 낸다."""
+
+    def __init__(self, rows, *, list_code=200):
+        self.rows, self.list_code, self.calls = rows, list_code, []
+
+    def call(self, action, form):
+        self.calls.append((action, dict(form)))
+        if action == "list":
+            return self.list_code, ({"repos": self.rows} if self.list_code == 200 else {"error": "관제소에 닿지 못했다"})
+        if action == "check":
+            return 200, {}
+        return 200, {"ok": True}
+
+    def check_line(self, key, obj):
+        return f"{key}: 선언 정상 · 신뢰 예"
+
+
+def _team_cli(team, monkeypatch, tmp_path, tok, url):
+    """팀 실행기 설정을 깐 `bin/executor` — 체크아웃은 `/src/mine`, origin 은 `url`, 폴더 신뢰는 예."""
+    conf = tmp_path / "executor.toml"
+    conf.write_text(f'console = "{team.base}"\ntoken = "{tok}"\n', encoding="utf-8")
+    monkeypatch.setattr(config, "EXECUTOR_CONF_PATH", str(conf))
+    monkeypatch.setenv("WATCHDOG_POOL_ROOT", str(tmp_path / "accounts"))
+    cli = _bin_executor()
+    monkeypatch.setattr(cli, "_git", lambda path, *a: (0, "/src/mine", "") if a[:1] == ("rev-parse",) else (0, url, ""))
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json: True)
+    return cli, conf
+
+
+def test_bin_executor_repo_falls_back_to_personal_console(team, monkeypatch, tmp_path, capsys):
+    """팀 설정이 있는 머신에서도 팀 콘솔이 모르는 저장소는 개인 콘솔에 실행기 `local` 로 묶는다(이슈 #2321) —
+    전에는 팀 길만 쳐 「등록되지 않은 저장소다」로 끝났다. 팀 쪽 [repos] 에는 적지 않는다."""
+    _uid, _eid, tok = _executor()
+    _repo(base="main")                                     # 팀 콘솔엔 owner/name 만 있다
+    cli, conf = _team_cli(team, monkeypatch, tmp_path, tok, "https://github.com/me/mine.git")
+    fake = _FakeRepoCli([{"key": "mine", "github": "me/mine", "enabled": 1}])
+    monkeypatch.setattr(cli, "_repo_cli", lambda: fake)
+    assert cli.cmd_repo("/src/mine") == 0
+    out = capsys.readouterr()
+    assert out.out == "팀 콘솔에 없는 저장소라 개인 콘솔에 묶는다\n묶었다: mine → /src/mine\nmine: 선언 정상 · 신뢰 예\n"
+    assert out.err == ""
+    assert fake.calls[1] == ("bind", {"key": "mine", "executor_id": "local", "local_path": "/src/mine",
+                                      "trusted": "1"})
+    assert config.executor_conf(str(conf)).get("repos", {}) == {}
+
+
+def test_bin_executor_repo_fallback_reports_both_refusals(team, monkeypatch, tmp_path, capsys):
+    """개인 콘솔에서도 못 묶으면 두 거절을 함께 찍고 1 이다 — origin 은 한 번만 붙는다(전엔 두 번 붙었다)."""
+    _uid, _eid, tok = _executor()
+    url = "https://github.com/me/mine.git"
+    cli, _conf = _team_cli(team, monkeypatch, tmp_path, tok, url)
+    fake = _FakeRepoCli([])
+    monkeypatch.setattr(cli, "_repo_cli", lambda: fake)
+    assert cli.cmd_repo("/src/mine") == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == f"팀 콘솔: 등록되지 않은 저장소다 (origin: {url})"
+    assert err[1].startswith("개인 콘솔: 등록된 저장소가 아니다 — watchdog repo add") and err[1].count("origin:") == 1
+    assert [a for a, _f in fake.calls] == ["list"]          # 아무것도 묶지 않았다
+    monkeypatch.setattr(cli, "_repo_cli", lambda: _FakeRepoCli([], list_code=0))
+    assert cli.cmd_repo("/src/mine") == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err == [f"팀 콘솔: 등록되지 않은 저장소다 (origin: {url})", "개인 콘솔: 관제소에 닿지 못했다"]
+
+
+def test_bin_executor_repo_no_fallback_for_other_team_refusals(team, monkeypatch, tmp_path, capsys):
+    """팀 콘솔이 저장소를 아는데 거절한 것(꺼진 저장소)은 개인 콘솔로 넘기지 않는다."""
+    _uid, _eid, tok = _executor()
+    _repo(base="main")
+    c = tracker.connect()
+    try:
+        repos.set_enabled(c, "proj", False)
+    finally:
+        c.close()
+    cli, _conf = _team_cli(team, monkeypatch, tmp_path, tok, "git@github.com:owner/name.git")
+    monkeypatch.setattr(cli, "_repo_cli", lambda: pytest.fail("개인 콘솔로 넘기면 안 된다"))
+    assert cli.cmd_repo("/src/mine") == 1
+    assert "꺼진 저장소다" in capsys.readouterr().err
+
+
+def test_bin_executor_repo_local_flag_skips_team(team, monkeypatch, tmp_path, capsys):
+    """`--local` 은 팀 콘솔을 치지 않고 개인 콘솔에만 묶는다 — 팀 콘솔에도 같은 저장소가 있을 때 개인 쪽 행을
+    다시 묶는 길(이슈 #2321). 옵션은 경로 앞뒤 어디든 되고, 경로가 없거나 남는 인자가 있으면 사용법(2)이다."""
+    _uid, eid, tok = _executor()
+    _repo(base="main")
+    cli, _conf = _team_cli(team, monkeypatch, tmp_path, tok, "git@github.com:owner/name.git")
+    fake = _FakeRepoCli([{"key": "proj", "github": "owner/name", "enabled": 1}])
+    monkeypatch.setattr(cli, "_repo_cli", lambda: fake)
+    for argv in (["executor", "repo", "--local", "/src/mine"], ["executor", "repo", "/src/mine", "--local"]):
+        assert cli.main(argv) == 0
+        assert "묶었다: proj → /src/mine" in capsys.readouterr().out
+    assert _row("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key='proj'", (eid,)) is None
+    for argv in (["executor", "repo", "--local"], ["executor", "repo", "--local", "a", "b"],
+                 ["executor", "repo", "--local", "--local", "a"], ["executor", "repo", "--x", "a"]):
+        assert cli.main(argv) == 2, argv
+    assert "executor repo [--local]" in capsys.readouterr().err
 
 
 # ── 꺼짐 문턱의 env 덮기(끝에서 끝 시험, Task 14) ─────────────────────────────

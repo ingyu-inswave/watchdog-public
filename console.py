@@ -1111,13 +1111,15 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
     head = ui.pill("bad", f"{bad}건 실패") if bad else ui.pill("ok", "모두 정상")
     # 신선도. watch.timer 가 죽어도 meta refresh 가 낡은 내용을 계속 다시 내주므로
     # 화면은 **살아 있는 전면 초록**으로 읽힌다 — 시각을 찍는 것만으로는 부족하다.
+    # 빨간 상자가 아니라 한 줄 칩이다(이슈 #2320) — 주황 칩도 초록 위에서 「그 시점 값」을 말한다.
     stale = ""
     if age is None or age > STALE_AFTER_SEC:
-        stale = ui.alert("점검이 갱신되지 않는다",
-                         (f"마지막 수집 {age // 60}분 전" if age is not None
-                          else "마지막 수집 시각을 알 수 없다")
-                         + f" (주기 {WATCH_PERIOD_SEC // 60}분)",
-                         "아래 초록은 그 시점의 값이지 지금 상태가 아니다.")
+        stale = ui.stale_chip(f"점검 {age // 60}분 전 값 · 갱신 안 됨" if age is not None
+                              else "점검 수집 시각 모름 · 갱신 안 됨",
+                              (f"마지막 수집 {age // 60}분 전" if age is not None
+                               else "마지막 수집 시각을 알 수 없다")
+                              + f" (주기 {WATCH_PERIOD_SEC // 60}분)",
+                              "아래 초록은 그 시점의 값이지 지금 상태가 아니다.")
     body = (f'{render_hub_tiles()}{plugin_registry.render_fragments("infra.row", host=host)}'
             f'{stale}{_track_summary(tracks, tracks_error)}'
             f'<div class="card"><div class="card-head">'

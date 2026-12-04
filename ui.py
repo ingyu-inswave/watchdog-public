@@ -2138,6 +2138,17 @@ def alert(title, detail, why=""):
             f"{why_html}</div>")
 
 
+def stale_chip(label, detail, why=""):
+    """값이 낡았다는 한 줄 표시(이슈 #2320) — 「N분 전 값 · 새로고침 중」.
+
+    `alert` 는 실패를 실패로 보이게 하는 상자라 세 줄을 차지한다. 낡음은 실패가 아니라 「아래 값은 그 시점
+    것이다」라는 단서라 그 상자로 그리면 봐야 할 데이터를 밀어낸다(폰 /issues 실측). 그래서 한 줄 칩으로 서고,
+    누르면 사유(detail·why)가 펼쳐진다. 색은 빨강이 아니라 주황(warn)이다 — 그래도 초록 위에서 눈에 띈다."""
+    why_html = f'<div class="why">{esc(why)}</div>' if why else ""
+    return (f'<details class="stalechip"><summary>{icon("history")} {esc(label)}</summary>'
+            f'<div class="stalechip-more">{esc(detail)}{why_html}</div></details>')
+
+
 def sink_banner(health):
     """알림이 나가지 않는다는 경고 띠(이슈 #1108, 결정 1103.11) — `notify.sink_health` 의 값을 그린다.
 

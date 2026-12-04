@@ -993,12 +993,14 @@ def list_state(note):
 
 def stale_note(age, err):
     """목록이 TTL 을 한참 넘긴 값이거나(갱신이 계속 실패) 갱신 오류를 실은 값이면 그 나이를 알린다.
-    만료 직후 SWR(곧 새 값이 끼워진다)은 알리지 않는다."""
+    만료 직후 SWR(곧 새 값이 끼워진다)은 알리지 않는다. 한 줄 칩이다(이슈 #2320) — 빨간 상자는 폰에서 목록 위
+    세 줄을 먹어 봐야 할 행을 밀어냈다. 사유는 칩을 눌러 펼친다."""
     if age is None or (age < STALE_AFTER_S and not err):
         return ""
     label = f"{age // 3600}시간 전 값" if age >= 3600 else f"{max(1, age // 60)}분 전 값"
-    return ui.alert(f"세션 목록이 {label}이다", err or "목록 갱신이 끝나지 않았다",
-                    "묶음과 상태는 그 시점 것이다 — 지금 상태가 아닐 수 있다")
+    return ui.stale_chip(f"세션 목록 {label} · {'갱신 실패' if err else '새로고침 중'}",
+                         err or "목록 갱신이 끝나지 않았다",
+                         "묶음과 상태는 그 시점 것이다 — 지금 상태가 아닐 수 있다")
 
 
 def _more(q):

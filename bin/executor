@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """executor — 이 장비(실행기)의 로컬 상태를 관제소 등록부에 알린다(이슈 #1153, 하위 설계 3).
 
-    executor repo <체크아웃 경로>
+    executor repo [--local] <체크아웃 경로>
 
 체크아웃의 `origin` 주소를 `owner/name` 으로 줄여 `watchdog repo list` 의 `github` 와 맞추고, 맞는
 저장소 키에 이 경로를 묶는다(`bind`). 이어 폴더 신뢰를 로컬에서 재 함께 올리고(`repos.trusted` —
@@ -15,7 +15,10 @@
 실행기 설정(`~/.watchdog/executor.toml` 의 `console`·`token`)이 있는 머신이면 `repo` 는 그 콘솔의 실행기 끝점
 `POST /api/executor/repo` 만 친다(이슈 #1159 — 실행기 토큰은 `/api/repos/` 에 닿지 않는다, 열린 결정 6). 첫 요청이
 묶고 저장소의 base·선언 경로를 받아 오면 선언을 이 머신에서 재(`repos.measure`) 둘째 요청으로 올리고 판정 줄을
-받는다. 종료 코드 3 은 실행기 토큰 폐기다. 실행기 id 는 토큰의 것이다.
+받는다. 종료 코드 3 은 실행기 토큰 폐기다. 실행기 id 는 토큰의 것이다. 팀 콘솔이 「등록되지 않은 저장소다」로
+거절하면 개인 콘솔(`/api/repos/`)에서 같은 origin 을 찾아 위의 개인 길(`local`)로 묶는다 — 같은 머신에 개인 콘솔 저장소가
+함께 있어서다(이슈 #2321). 개인 콘솔에서도 못 묶으면 두 거절을 함께 찍고 1 이다. `--local` 은 팀 길을 건너뛰고 처음부터
+개인 길로만 묶는다(팀 콘솔에도 같은 저장소가 있을 때 개인 쪽 행을 다시 묶는 길).
 
     executor token new <이름> [--user <github-login>]   # 실행기 토큰 발급 — 평문은 이 한 번만 찍는다
     executor token revoke <executor_id>                  # 폐기
@@ -123,9 +126,18 @@ def _team_conf():
     return conf if conf.get("console") and conf.get("token") else None
 
 
-def _bind_team(conf, top, url, *, restart_hint=True):
+UNREGISTERED_PREFIX = "등록되지 않은 저장소다"   # `repos.by_origin` 의 거절 글 머리 — 개인 길로 넘길 신호(이슈 #2321)
+
+
+def _with_origin(why, url):
+    """거절 글 끝에 origin 을 단다 — 콘솔 글이 이미 달고 왔으면 다시 달지 않는다."""
+    return why if f"(origin: {url})" in why else f"{why} (origin: {url})"
+
+
+def _bind_team(conf, top, url, *, restart_hint=True, unregistered=None):
     """실행기 끝점으로 묶기 — 묶고 잴 자리를 받고, 재서 다시 올린다. 종료 코드를 돌려준다. 설치(`--repo`)는 데몬을
-    띄우기 전에 묶으므로 다시 띄우라는 안내를 뺀다(`restart_hint`)."""
+    띄우기 전에 묶으므로 다시 띄우라는 안내를 뺀다(`restart_hint`). 팀 콘솔이 「등록되지 않은 저장소」로 거절하고
+    `unregistered` 가 있으면 그 거절 글로 그것을 불러 그 종료 코드를 낸다(개인 콘솔로 넘기기, 이슈 #2321)."""
     import executor
     import repos
     try:
@@ -148,7 +160,10 @@ def _bind_team(conf, top, url, *, restart_hint=True):
             why = json.loads(e.msg).get("error") or e.msg
         except (ValueError, AttributeError):
             why = str(e)
-        print(f"{why} (origin: {url})", file=sys.stderr)
+        why = _with_origin(why, url)
+        if unregistered is not None and e.code == 404 and why.startswith(UNREGISTERED_PREFIX):
+            return unregistered(why)
+        print(why, file=sys.stderr)
         return 1
     except (executor.NetError, KeyError, TypeError) as e:
         print(f"묶지 못했다: {e}", file=sys.stderr)
@@ -185,47 +200,58 @@ def _origin(path):
     return top, url
 
 
-def cmd_repo(path):
+def cmd_repo(path, *, local=False):
+    """체크아웃을 묶는다. 실행기 설정(팀 콘솔)이 있으면 팀 길이 먼저고, 팀 콘솔에 없는 저장소면 개인 콘솔로 넘어간다.
+    `local` 이면 팀 길을 건너뛰고 개인 콘솔에만 묶는다(이슈 #2321)."""
     try:
-        team = _team_conf()
+        team = None if local else _team_conf()
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
-    cli = None if team else _repo_cli()
     try:
         top, url = _origin(path)
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
     if team:
-        return _bind_team(team, top, url)
+        return _bind_team(team, top, url, unregistered=lambda why: _bind_personal(top, url, team_why=why))
+    return _bind_personal(top, url)
+
+
+def _bind_personal(top, url, *, team_why=""):
+    """개인 콘솔(`/api/repos/`)에 실행기 `local` 로 묶고 선언을 잰다. 종료 코드를 돌려준다. `team_why` 는 팀 콘솔이
+    이 저장소를 모른다고 거절한 글이다 — 있으면 개인 콘솔로 넘어왔다고 먼저 알리고, 개인 콘솔에서도 못 묶으면 두
+    거절을 함께 찍는다."""
+    cli = _repo_cli()
     import repos  # DB 를 열지 않는 `github_of`·`trusted` 만 쓴다
+
+    def fail(msg):
+        if team_why:
+            print(f"팀 콘솔: {team_why}", file=sys.stderr)
+            msg = f"개인 콘솔: {msg}"
+        print(msg, file=sys.stderr)
+        return 1
     gh = repos.github_of(url)
     code, obj = cli.call("list", {})
     if code != 200:
-        print(obj.get("error", "저장소 목록을 못 읽었다"), file=sys.stderr)
-        return 1
+        return fail(obj.get("error", "저장소 목록을 못 읽었다"))
     matched = [r for r in obj["repos"] if gh and (r.get("github") or "").strip().lower() == gh]
     hits = [r for r in matched if r.get("enabled")]      # 꺼진 저장소는 맞추지 않는다(등록 해제는 enabled=0)
     if matched and not hits:
-        print(f"등록은 있으나 꺼진 저장소다 — watchdog repo enable {matched[0]['key']}  (origin: {url})",
-              file=sys.stderr)
-        return 1
+        return fail(f"등록은 있으나 꺼진 저장소다 — watchdog repo enable {matched[0]['key']}  (origin: {url})")
     if not hits:
-        print(f"등록된 저장소가 아니다 — watchdog repo add --key <키> --github "
-              f"{gh or '<owner/name>'} --base <브랜치>  (origin: {url})", file=sys.stderr)
-        return 1
+        return fail(f"등록된 저장소가 아니다 — watchdog repo add --key <키> --github "
+                    f"{gh or '<owner/name>'} --base <브랜치>  (origin: {url})")
     if len(hits) > 1:
-        print(f"같은 주소({gh})로 등록된 저장소가 여럿이다: "
-              + ", ".join(r["key"] for r in hits), file=sys.stderr)
-        return 1
+        return fail(f"같은 주소({gh})로 등록된 저장소가 여럿이다: " + ", ".join(r["key"] for r in hits))
+    if team_why:
+        print("팀 콘솔에 없는 저장소라 개인 콘솔에 묶는다")
     key = hits[0]["key"]
     trusted = repos.trusted(top, None)
     code, obj = cli.call("bind", {"key": key, "executor_id": EXECUTOR_ID, "local_path": top,
                                   "trusted": "1" if trusted else "0"})
     if code != 200:
-        print(obj.get("error", "묶지 못했다"), file=sys.stderr)
-        return 1
+        return fail(obj.get("error", "묶지 못했다"))
     print(f"묶었다: {key} → {top}")
     code, obj = cli.call("check", {"key": key})
     if code != 200:
@@ -1242,7 +1268,7 @@ def _make_default(conf):
     return ""
 
 
-USAGE = ("usage: executor repo <체크아웃 경로>\n"
+USAGE = ("usage: executor repo [--local] <체크아웃 경로>\n"
          "       executor run | hello | status\n"
          "       executor install --console <주소> [--yes] [--dry-run] [--no-systemd] [--src <발행 체크아웃>]\n"
          "                        [--repo <저장소 체크아웃>]… [--default]\n"
@@ -1254,8 +1280,10 @@ USAGE = ("usage: executor repo <체크아웃 경로>\n"
 
 
 def main(argv):
-    if len(argv) == 3 and argv[1] == "repo":
-        return cmd_repo(argv[2])
+    if len(argv) > 1 and argv[1] == "repo":
+        rest = [a for a in argv[2:] if a != "--local"]
+        if len(rest) == 1 and not rest[0].startswith("-") and len(argv) - 2 - len(rest) <= 1:
+            return cmd_repo(rest[0], local=len(rest) != len(argv) - 2)
     if len(argv) > 1 and argv[1] == "install":
         return cmd_install(argv[2:])
     if len(argv) == 2 and argv[1] in ("run", "hello", "status"):

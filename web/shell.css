@@ -1268,6 +1268,17 @@ a.tile{display:block;text-decoration:none;color:inherit}
   100%{opacity:0;visibility:hidden}
 }
 .alert .why{color:var(--text);opacity:.8;font-size:12px;margin-top:4px}
+/* 값이 낡았다는 한 줄 칩(이슈 #2320, `ui.stale_chip`) — 빨간 .alert 상자가 폰에서 목록 위 세 줄을 먹었다.
+   한 줄로 서고 눌러야 사유가 펼쳐진다. 색은 --warn(실패가 아니라 「그 시점 값」이라는 단서다). */
+.stalechip{margin:0 0 8px;font-size:12.5px;color:var(--warn)}
+.stalechip>summary{display:inline-flex;align-items:center;gap:4px;max-width:100%;cursor:pointer;
+  list-style:none;background:var(--warn-bg);border-radius:999px;padding:3px 10px;font-weight:600;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stalechip>summary::-webkit-details-marker{display:none}
+.stalechip>summary .msr{font-size:15px}
+.stalechip-more{margin-top:4px;padding:6px 10px;border-left:3px solid var(--warn);color:var(--text);
+  overflow-wrap:anywhere}
+.stalechip-more .why{opacity:.8;font-size:12px;margin-top:2px}
 /* 하단 탭 — **z-index 를 명시한다**(이슈 #395 C1). `auto` 로 두면 본문의
    positioned 요소가 하나만 z-index 를 가져도 그 위로 올라온다: `/plan` 간트의
    `.glabel`·`.rowact`(sticky + z-index:6 + 흰 배경 + pointer-events:auto)가

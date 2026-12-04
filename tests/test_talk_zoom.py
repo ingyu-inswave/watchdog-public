@@ -5,6 +5,7 @@
 거쳐 문서까지 거슬러 부른다. 문서에 단 `wheel`·`touch*` 듣개는 브라우저처럼 `{passive:false}` 가 아니면 `preventDefault` 가
 먹지 않는다. 줄 높이는 `--fz` 비례(fz/14 × 100px), 흐름 상자 `clientHeight` 500(사전 점검 P20)."""
 import json
+import re
 
 import ui
 import talkview
@@ -369,3 +370,21 @@ def test_column_cap_is_lifted_only_on_the_talk_face():
 def test_zoom_pill_hides_while_the_pop_panel_is_open():
     """뜬 칸이 열려 있으면 「글자 nnpx」 알약을 숨긴다 — 칸(z 10)이 알약(z 4)을 반쯤 덮었다(Task 9 폰 캡처)."""
     assert "#sessionchat.talk.fzpop .tk-zind{display:none}" in ui.TALK_CSS
+
+
+def test_flow_row_heights_and_gaps_follow_the_font_size():
+    """이슈 #2326 — 글자만 줄고 px 고정 줄 높이·여백이 남아 57% 에서도 한 화면 줄 수가 그대로였다. 흐름 상자 안 세로 길이는
+    `--zk`(글자 크기/14, 100% 에서 1px) 배수이고, 누르는 줄(묶음 머리·접힌 글·도구 줄)은 터치에서 24px 아래로 안 내린다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    assert "#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{--zk:calc(var(--fz,14px) / 14);--rowz:calc(var(--zk) * 32);--hit:0px}" in css
+    coarse = css.split("@media (pointer:coarse){", 1)[1].split("}")[0]
+    assert "--rowz:calc(var(--zk) * 48);--hit:24px" in coarse          # 셸 `.sc` 의 터치 --row 48 과 같은 100% 값
+    tap = "min-height:max(var(--hit,0px),var(--rowz,var(--row)))"
+    for sel in ("#sessionchat.talk .tb .tg{", "#sessionchat.talk details.ln.fold>summary{"):
+        assert tap in css.split(sel, 1)[1].split("}")[0], sel
+    assert "#sessionchat.talk .ln.tool{min-height:max(var(--hit,0px),calc(var(--zk,1px) * 24))}" in css
+    assert "margin:calc(var(--zk,1px) * 24) 16px calc(var(--zk,1px) * 8)" in css.split("#sessionchat.talk .seam{", 1)[1].split("}")[0]
+    # 셸 `.ln` 4px 를 덮는 규칙은 제 세로 여백을 따로 정하는 줄(도구 padding 0·날짜 0·내 글·턴 끝)을 빼야 그 값을 안 덮는다
+    assert "#sessionchat.talk>.sc-body .ln:not(.tool):not(.day):not(.mine):not(.end){padding-top:calc(var(--zk) * 4)" in css
+    # 아이콘 위 2px 도 같다 — 도구 줄 아이콘은 셸이 0 으로 두므로(`.ln.tool>.msr`) 빼야 100% 에서 1px 내려가지 않는다(독립 확인 회차 1)
+    assert "#sessionchat.talk>.sc-body .ln:not(.tool)>.msr{margin-top:calc(var(--zk) * 2)}" in css
