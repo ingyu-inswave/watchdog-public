@@ -373,6 +373,13 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .tm-shot img{display:block;max-width:100%;height:auto;border-radius:6px}
 #sessionchat.talk .tm-shots{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 #sessionchat.talk .ln.mine .files>.tm-shot,#sessionchat.talk .ln.mine .files>.tm-shots{margin-top:4px}
+/* 넓은 창(이슈 #2331) — 말풍선이 160ch 까지 넓어 세로로 긴 폰 캡처가 원본 비율 그대로 화면을 다 차지했다. 그림은 높이 320px 상한
+   썸네일(비율 유지, 폭은 그 높이에 따른다)이고 누르면 덮개로 크게 본다. 칸은 그림 폭만 — 옆 빈자리를 눌러 덮개가 뜨지 않게.
+   리포트 대표(`.tm-rep`)는 위쪽 맞춤 잘라 보기라 뺀다. 폰(좁은 창·손가락)은 위 기본값 그대로다 */
+@media (min-width:1180px),(pointer:fine){
+  #sessionchat.talk .tm-shot:has(>img:not(.tm-rep)){width:fit-content;max-width:100%;cursor:zoom-in}
+  #sessionchat.talk .tm-shot img:not(.tm-rep){width:auto;max-height:320px}
+}
 #sessionchat.talk .tm-rep{max-height:320px;width:100%;object-fit:cover;object-position:top}
 #sessionchat.talk .tm-video{position:relative;aspect-ratio:16/9;background:var(--photo-bg);border-radius:8px;overflow:hidden}
 #sessionchat.talk .tm-video video{display:block;width:100%;height:100%}
@@ -411,6 +418,16 @@ body:has(#sessionchat.talk){--colcap:none}
 .tm-ov button:focus-visible{outline:2px solid var(--photo-ink);outline-offset:2px}
 .tm-ov-stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
 .tm-ov-stage img{display:block;max-width:100%;max-height:100%;transform-origin:center;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
+/* 배율 단추와 마우스 손맛(이슈 #2331) — [−]·[배율]·[+] 는 넓은 창·정밀 포인터에서만 선다(폰 머리 줄은 그대로). 무대 커서는
+   1배에서 두 번 클릭 키우기를 알리는 zoom-in, 키운 뒤에는 끌기 grab·grabbing */
+.tm-ov-zoom{display:none;flex:none;align-items:center;gap:4px}
+.tm-ov .tm-ov-zpct{min-width:64px;font-variant-numeric:tabular-nums}
+@media (min-width:1180px),(pointer:fine){
+  .tm-ov-zoom{display:flex}
+  .tm-ov-stage{cursor:zoom-in}
+  .tm-ov-stage.tm-big{cursor:grab}
+  .tm-ov-stage.tm-grab{cursor:grabbing}
+}
 @media (prefers-reduced-motion:reduce){
   .tm-ov-stage img{transition:none}
 }

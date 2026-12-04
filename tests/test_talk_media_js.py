@@ -563,3 +563,86 @@ def test_modified_enter_on_shot_keeps_the_browser_default():
         r = _run(f"boot(); var a = [fire('keydown', a1, {{key: 'Enter', {mod}: true}}), fire('click', a1, {{{mod}: true}})];"
                  " a.push(!!body.querySelector('.tm-ov'), toggles); console.log(JSON.stringify(a));")
         assert r == [False, False, False, 0], mod
+
+
+# ── 마우스 키우기(이슈 #2331) ────────────────────────────────────────────────
+
+_RECT = "stage().getBoundingClientRect = function(){ return {left: 0, top: 0, width: 400, height: 800}; };"
+
+
+def test_wheel_zooms_around_the_cursor_within_1_to_4_and_blocks_page_zoom():
+    """휠은 커서 자리 기준으로 키운다 — 무대 400×800 의 (300,400) 은 가운데에서 오른쪽 100 이라 4배면 이동 100−4·100 = −300.
+    아래로 굴리면 1배로 돌아오고 가운데로 선다. 휠은 막아 브라우저 확대·스크롤이 일지 않는다."""
+    r = _run("boot(); openAt(a1); " + _RECT + " var s = stage(), a = [];"
+             " a.push(fire('wheel', s, {deltaY: -1000, deltaMode: 0, clientX: 300, clientY: 400}), oimg().style.transform);"
+             " fire('wheel', s, {deltaY: 3000, deltaMode: 0, clientX: 300, clientY: 400}); a.push(oimg().style.transform);"
+             " fire('wheel', s, {deltaY: 3000, deltaMode: 0, clientX: 300, clientY: 400}); a.push(oimg().style.transform);"
+             " console.log(JSON.stringify(a));")
+    assert r == [True, "translate(-300px,0px) scale(4)", "translate(0px,0px) scale(1)", "translate(0px,0px) scale(1)"]
+
+
+def test_wheel_lines_count_as_16px_steps():
+    """줄 단위 휠(`deltaMode` 1)은 16px 로 친다 — 한 칸(−3줄 = −48px)은 e^(0.096) ≈ 1.1배."""
+    r = _run("boot(); openAt(a1); fire('wheel', stage(), {deltaY: -3, deltaMode: 1, clientX: 200, clientY: 400});"
+             " console.log(JSON.stringify(ov.querySelector('.tm-ov-zpct').textContent));")
+    assert r == "110%"
+
+
+def test_double_click_toggles_2x_at_the_cursor():
+    r = _run("boot(); openAt(a1); " + _RECT + " var s = stage(), a = [];"
+             " a.push(fire('dblclick', s, {clientX: 300, clientY: 400}), oimg().style.transform);"
+             " fire('dblclick', s, {clientX: 10, clientY: 10}); a.push(oimg().style.transform); console.log(JSON.stringify(a));")
+    assert r == [True, "translate(-100px,0px) scale(2)", "translate(0px,0px) scale(1)"]
+
+
+def test_mouse_drag_pans_only_when_zoomed_and_stops_at_mouseup():
+    """키운 상태에서 끌면 옮긴다(무대 밖으로는 안 나간다). 1배 끌기는 아무것도 안 하고 막지도 않는다. 뗀 뒤 움직임은 무시."""
+    r = _run("boot(); openAt(a1); var s = stage(), a = [];"
+             " a.push(fire('mousedown', s, {clientX: 200, clientY: 400, button: 0})); fire('mousemove', body, {clientX: 100, clientY: 300});"
+             " a.push(oimg().style.transform);"
+             " fire('dblclick', s, {clientX: 200, clientY: 400}); a.push(fire('mousedown', s, {clientX: 200, clientY: 400, button: 0}), !!s.cls['tm-grab']);"
+             " fire('mousemove', body, {clientX: 150, clientY: 430}); a.push(oimg().style.transform);"
+             " fire('mousemove', body, {clientX: -5000, clientY: 5000}); a.push(oimg().style.transform);"
+             " fire('mouseup', body, {}); fire('mousemove', body, {clientX: 0, clientY: 0}); a.push(oimg().style.transform, !!s.cls['tm-grab']);"
+             " console.log(JSON.stringify(a));")
+    assert r == [False, "translate(0px,0px) scale(1)", True, True, "translate(-50px,30px) scale(2)",
+                 "translate(-200px,400px) scale(2)", "translate(-200px,400px) scale(2)", False]
+
+
+def test_zoom_buttons_step_by_1_5_show_percent_and_disable_at_ends():
+    r = _run("boot(); openAt(a1); var zo = ov.querySelector('.tm-ov-zout'), zi = ov.querySelector('.tm-ov-zin'),"
+             " zp = ov.querySelector('.tm-ov-zpct'), a = [zp.textContent, zo.disabled, zi.disabled, zo.getAttribute('aria-label'),"
+             " zi.getAttribute('aria-label')]; zi.click(); a.push(zp.textContent, zo.disabled, !!stage().cls['tm-big']);"
+             " zi.click(); zi.click(); zi.click(); a.push(zp.textContent, zi.disabled); zo.click(); a.push(zp.textContent);"
+             " zp.click(); a.push(zp.textContent, zo.disabled, oimg().style.transform, !!stage().cls['tm-big']);"
+             " console.log(JSON.stringify(a));")
+    assert r == ["100%", True, False, "작게", "크게", "150%", False, True, "400%", True, "267%", "100%", True,
+                 "translate(0px,0px) scale(1)", False]
+
+
+def test_plus_minus_zero_keys_zoom_and_ctrl_keys_stay_the_browsers():
+    r = _run("boot(); openAt(a1); var zp = ov.querySelector('.tm-ov-zpct'), a = [];"
+             " a.push(fire('keydown', body, {key: '+'}), zp.textContent); fire('keydown', body, {key: '='}); a.push(zp.textContent);"
+             " fire('keydown', body, {key: '-'}); a.push(zp.textContent); fire('keydown', body, {key: '0'}); a.push(zp.textContent);"
+             " a.push(fire('keydown', body, {key: '+', ctrlKey: true}), zp.textContent); console.log(JSON.stringify(a));")
+    assert r == [True, "150%", "225%", "150%", "100%", False, "100%"]
+
+
+def test_next_image_resets_zoom_label_and_ends_a_drag():
+    r = _run("boot(); openAt(a1); var s = stage(); fire('dblclick', s, {clientX: 200, clientY: 400});"
+             " fire('mousedown', s, {clientX: 200, clientY: 400, button: 0}); fire('keydown', body, {key: 'ArrowRight'});"
+             " fire('mousemove', body, {clientX: 0, clientY: 0});"
+             " console.log(JSON.stringify([ct(), ov.querySelector('.tm-ov-zpct').textContent, oimg().style.transform, !!s.cls['tm-grab']]));")
+    assert r == ["2 / 3", "100%", "translate(0px,0px) scale(1)", False]
+
+
+def test_desktop_css_caps_flow_shots_and_shows_zoom_buttons_only_on_wide_or_fine():
+    """넓은 창·정밀 포인터에서만 흐름 그림을 높이 320px 로 묶고(리포트 대표는 제외) 배율 단추를 세운다 — 폰은 그대로."""
+    import re
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    assert "#sessionchat.talk .tm-shot img{display:block;max-width:100%;height:auto;border-radius:6px}" in css
+    assert ".tm-ov-zoom{display:none" in css
+    wide = [b for b in css.split("@media (min-width:1180px),(pointer:fine){")[1:]]
+    blob = "".join(w.split("\n}")[0] for w in wide)
+    assert "#sessionchat.talk .tm-shot img:not(.tm-rep){width:auto;max-height:320px}" in blob
+    assert ".tm-ov-zoom{display:flex}" in blob

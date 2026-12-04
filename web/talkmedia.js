@@ -2,7 +2,8 @@
   /* 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3, 판단 15·16·20, 설계 6.9) — `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로
      싣는다. 흐름 그림 칸(`a.tm-shot[data-shot]`, `sessionchat.shots_html`)을 누르면 같은 화면 덮개로 크게 본다: 좌우 넘기기·
      두 손가락과 두 번 톡 키우기(1~4배)·아래로 끌어 닫기·뒤로 가기와 Esc 닫기, 단추 대안 [이전]·[다음]·[닫기]. 영상·음성의
-     [재생](`.tm-play`)은 그 자리에서 튼다. JS 가 없으면 그림 칸은 원본을 새 탭으로 여는 링크 그대로다.
+     [재생](`.tm-play`)은 그 자리에서 튼다. 마우스(이슈 #2331)는 휠(커서 자리 기준)·두 번 클릭·끌기와 머리 줄 [−]·[배율]·[+] 단추,
+     자판 +·−·0 으로 같은 1~4배를 쓴다. JS 가 없으면 그림 칸은 원본을 새 탭으로 여는 링크 그대로다.
      덮개는 `document.body` 의 `<dialog>` 하나다 — 흐름 뿌리(id `sessionchat`) 밖이라 뿌리의 두 손가락(`talkzoom.js`)이 덮개
      위 집기를 흐름 글자 크기로 받지 않고(갈림길 1), 1초 갱신이 흐름 조각을 갈아 끼워도 덮개는 열린 채 연 때 모은 주소 목록을
      쥔다(Review Focus 3 — 보던 그림으로 튀지 않는다). 갱신으로 새 그림 칸이 서면 처음 보는 주소만 목록 뒤에 붙이고 「n / m」의 m 만
@@ -14,14 +15,16 @@
   /* 손맛 값(decisions.md 10절 — 같은 이름은 그 값이 이긴다): 넘기기 덮개 폭 50%, 닫기 덮개 높이 25%, 튕김 120px/s·60px,
      방향 판정 8px, 두 번 톡 300ms·2배, 최대 4배, 전환 300ms M3 standard. 가로 판정 비 1.5 는 계획 Global Constraints */
   var SWIPE = 0.5, CLOSE = 0.25, FLING_V = 120, FLING_MIN = 60, SLOP = 8, RATIO = 1.5,
-      DBL_MS = 300, DBL_ZOOM = 2, MAX_ZOOM = 4, EASE = 'transform 300ms cubic-bezier(0.2,0,0,1)';
+      DBL_MS = 300, DBL_ZOOM = 2, MAX_ZOOM = 4, STEP = 1.5, WHEEL_K = 0.002, EASE = 'transform 300ms cubic-bezier(0.2,0,0,1)';
   var I_CLOSE = '<span class="msr" aria-hidden="true">close</span>',
       I_PREV = '<span class="msr" aria-hidden="true">chevron_left</span>',
       I_NEXT = '<span class="msr" aria-hidden="true">chevron_right</span>',
+      I_OUT = '<span class="msr" aria-hidden="true">remove</span>',
+      I_IN = '<span class="msr" aria-hidden="true">add</span>',
       I_PLAY = '<span class="msr" aria-hidden="true">play_arrow</span>',
       I_PAUSE = '<span class="msr" aria-hidden="true">pause</span>';
 
-  var ov = null, ct, nm, img, stage, prev, next;
+  var ov = null, ct, nm, img, stage, prev, next, zout, zin, zpct, drag = null;
   var list = [], idx = 0, open = false, opener = null, skipPop = 0, scope0 = null, watch = null;
   var S = {s: 1, x: 0, y: 0}, g = null, lastTap = 0;
 
@@ -49,6 +52,14 @@
     ct = el('span', 'tm-ov-ct', bar);
     ct.setAttribute('aria-live', 'polite');
     nm = el('span', 'tm-ov-nm', bar);
+    /* 배율 단추 — 마우스 자리(넓은 창·정밀 포인터)에서만 보인다(CSS). 가운데 [배율 글]은 누르면 1배 */
+    var zb = el('span', 'tm-ov-zoom', bar);
+    zout = button('tm-ov-zout', '작게', I_OUT, zb);
+    zpct = button('tm-ov-zpct', '원래 크기', '100%', zb);
+    zin = button('tm-ov-zin', '크게', I_IN, zb);
+    zout.addEventListener('click', function(){ zoomTo(S.s / STEP, null, true); });
+    zin.addEventListener('click', function(){ zoomTo(S.s * STEP, null, true); });
+    zpct.addEventListener('click', function(){ zoomTo(1, null, true); });
     button('tm-ov-x', '닫기', I_CLOSE, bar).addEventListener('click', function(){ hide(false); });
     stage = el('div', 'tm-ov-stage', ov);
     img = el('img', '', stage);
@@ -65,6 +76,9 @@
     stage.addEventListener('touchmove', move, nopass);
     stage.addEventListener('touchend', up, nopass);
     stage.addEventListener('touchcancel', up, nopass);
+    stage.addEventListener('wheel', wheel, nopass);
+    stage.addEventListener('dblclick', dbl);
+    stage.addEventListener('mousedown', mdown);
     /* iOS Safari 는 집기를 gesture* 로도 낸다 — 덮개 위에서는 브라우저 확대를 막는다 */
     function gesture(e){ e.preventDefault(); }
     ov.addEventListener('gesturestart', gesture);
@@ -75,6 +89,10 @@
     img.style.transition = anim && !calm() ? EASE : 'none';
     img.style.transform = 'translate(' + S.x + 'px,' + (S.y + (dy || 0)) + 'px) scale(' + S.s + ')';
     ov.style.opacity = fade == null ? '' : String(fade);
+    zpct.textContent = Math.round(S.s * 100) + '%';
+    zout.disabled = S.s <= 1;
+    zin.disabled = S.s >= MAX_ZOOM;
+    stage.classList.toggle('tm-big', S.s > 1);
   }
   /* 키운 그림은 무대 밖으로 나가지 않는다 — 그림 가장자리가 무대 가장자리를 넘어 빈칸을 내지 않게, 무대보다 작은 축은 가운데 */
   function bound(){
@@ -83,8 +101,56 @@
     S.x = Math.max(-mx, Math.min(mx, S.x));
     S.y = Math.max(-my, Math.min(my, S.y));
   }
+  /* 배율을 `ns` 로 — 무대 위 점 `at`(clientX·Y)이 그 자리에 머문다(없으면 무대 가운데). 그림은 무대 가운데 서고 변환 원점이
+     그림 가운데라, 점 p(무대 가운데 기준) 아래의 그림 자리가 그대로 남으려면 새 이동 = p − (새 배율/옛 배율)(p − 옛 이동) 이다 */
+  function zoomTo(ns, at, anim){
+    if (!open) return;
+    ns = Math.max(1, Math.min(MAX_ZOOM, ns));
+    if (ns <= 1.001) S = {s: 1, x: 0, y: 0};
+    else {
+      var px = 0, py = 0, r = at && stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
+      if (r) { px = at.x - (r.left + r.width / 2); py = at.y - (r.top + r.height / 2); }
+      var k = ns / S.s;
+      S.x = px - k * (px - S.x); S.y = py - k * (py - S.y); S.s = ns;
+      bound();
+    }
+    apply(anim);
+  }
+  /* ── 마우스(이슈 #2331) ── 휠은 커서 자리 기준으로 키우고 줄인다(Ctrl+휠·터치패드 집기도 같은 휠로 온다 — 브라우저 확대는
+     막는다). 두 번 클릭은 2배 ↔ 1배, 키운 상태 끌기는 옮기기. 손가락 톡은 흉내 마우스 이벤트를 막아 두어 여기로 오지 않는다 */
+  function wheel(e){
+    if (e.cancelable) e.preventDefault();
+    var dy = e.deltaY || 0;
+    if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= 400;
+    if (!dy) return;
+    zoomTo(S.s * Math.exp(-dy * WHEEL_K), {x: e.clientX, y: e.clientY}, false);
+  }
+  function dbl(e){
+    if (e.cancelable) e.preventDefault();
+    zoomTo(S.s > 1 ? 1 : DBL_ZOOM, {x: e.clientX, y: e.clientY}, true);
+  }
+  function mdown(e){
+    if ((e.button && e.button !== 0) || S.s <= 1) return;
+    if (e.cancelable) e.preventDefault();
+    drag = {x0: e.clientX, y0: e.clientY, px: S.x, py: S.y};
+    stage.classList.add('tm-grab');
+  }
+  function mmove(e){
+    if (!drag) return;
+    S.x = drag.px + e.clientX - drag.x0; S.y = drag.py + e.clientY - drag.y0;
+    bound();
+    apply(false);
+  }
+  function mup(){
+    if (!drag) return;
+    drag = null;
+    stage.classList.remove('tm-grab');
+  }
+  win.addEventListener('mousemove', mmove);
+  win.addEventListener('mouseup', mup);
+
   function show(i){
-    idx = i; S = {s: 1, x: 0, y: 0}; g = null; lastTap = 0;
+    idx = i; S = {s: 1, x: 0, y: 0}; g = null; lastTap = 0; mup();
     var it = list[i];
     img.src = it.src;
     img.alt = it.alt;
@@ -169,7 +235,7 @@
      이력의 popstate 는 늦게 온다 — 그 사이 다시 연 덮개를 닫지 않게 하나 거른다 */
   function hide(fromPop){
     if (!open) return;
-    open = false; g = null;
+    open = false; g = null; mup();
     watchOff();
     if (typeof ov.close === 'function') ov.close(); else ov.removeAttribute('open');
     ov.style.opacity = '';
@@ -306,7 +372,7 @@
     if (openFrom(a)) e.preventDefault();
   }, true);
   /* 덮개가 떠 있는 동안 글쇠는 창 잡기 단계에서 받는다 — 문서 잡기 단계에 먼저 달린 셸 듣개(`keys.js` Shift 두 번·`searchwin.js`
-     종류 바로 열기·`talkzoom.js` Esc)보다 앞이라 뒤 화면이 움직이지 않는다. Esc·←·→ 는 덮개 몫, Tab 은 초점 이동 그대로,
+     종류 바로 열기·`talkzoom.js` Esc)보다 앞이라 뒤 화면이 움직이지 않는다. Esc·←·→·+·−·0 은 덮개 몫, Tab 은 초점 이동 그대로,
      그 밖은 멈추기만 한다(막지 않아 초점 받은 단추의 Enter·Space 는 산다) */
   function guard(e){
     if (!open) return;
@@ -316,6 +382,10 @@
       if (k === 'Escape') { e.preventDefault(); hide(false); }
       else if (k === 'ArrowLeft') { e.preventDefault(); step(-1); }
       else if (k === 'ArrowRight') { e.preventDefault(); step(1); }
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && (k === '+' || k === '=' || k === '-' || k === '0')) {
+        e.preventDefault();
+        zoomTo(k === '0' ? 1 : k === '-' ? S.s / STEP : S.s * STEP, null, true);
+      }
     }
     e.stopPropagation();
   }

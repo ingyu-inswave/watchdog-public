@@ -343,8 +343,9 @@ def test_width_rule_is_wide_window_only_and_keeps_the_phone_bubble():
     import re
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     q = "@media (min-width:1180px),(pointer:fine){"
-    assert css.count(q) == 1
-    block = css.split(q)[1].split("\n}")[0]
+    blocks = [b.split("\n}")[0] for b in css.split(q)[1:]]                  # 같은 질의는 그림 칸·덮개 단추(#2331)도 쓴다
+    block = next(b for b in blocks if "160ch" in b)
+    assert sum("160ch" in b for b in blocks) == 1
     assert block.count("}") == 2                                              # 질의 안 규칙 둘 — 질의가 비거나 일찍 닫히면 깨진다
     assert "{max-width:160ch}" in block and "#sessionchat.talk .ln.mine>div{max-width:min(85%,160ch)}" in block
     assert css.count("{max-width:160ch}") == 1 and css.count("min(85%,160ch)") == 1
