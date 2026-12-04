@@ -1091,7 +1091,13 @@ def _subchip(path, label, active):
 
 def subnav(active):
     """현재 경로가 속한 그룹의 2단 탭. 그룹이 없거나 서브탭이 없으면 빈 문자열. 개인 접힌 메뉴는
-    `_team_subnav`(이슈 #1346·#1647)."""
+    `_team_subnav`(이슈 #1346·#1647).
+
+    드로어 전용 화면(`DRAWER_EXTRA`, 이슈 #1420 판단 5 로 서브탭에서 뺀 `/sessions`)은 줄을 내지 않는다 — 그 화면엔 켜질
+    칸이 없어, 형제 칩만 늘어놓으면 「여기가 어디」를 거짓말한다(이슈 #2313). 빈 자리 표지를 내 본문 첫 `.chips` 가
+    서브탭으로 걷히지 않게 한다. 위치는 폰 하단 「메뉴」와 데스크톱 레일이 켠다."""
+    if any(active == p for items in DRAWER_EXTRA.values() for p, _l, _ic in items):
+        return NOSUB
     if folded():
         return _team_subnav(active)
     group = GROUP.get(active)
