@@ -58,9 +58,20 @@ def _read(full):
         return f.read()
 
 
+MUST_FIND = {"config.py", "console.py", "auth.py", "bin/deploy-console", "server/api.py"}
+
+
 def test_files_are_found():
     rels = {rel for rel, _ in _files()}
-    assert {"config.py", "console.py", "auth.py", "bin/deploy-console", "server/api.py"} <= rels
+    assert MUST_FIND <= rels
+
+
+def test_walk_finds_files_without_git():
+    """git 없는 길(발행 트리의 `pubgate.files` 걷기)을 작업 체크아웃에서도 직접 잰다 — 이 길은 발행 때만 타서,
+    깨지면 머지 게이트는 초록인 채 공개 발행만 빨개진다(이슈 #2382)."""
+    walked = {rel for _full, rel in pubgate.files(WD)}
+    assert MUST_FIND <= walked
+    assert not any(rel.startswith(".git/") or "/__pycache__/" in rel for rel in walked)
 
 
 def test_no_team_mode_names():
