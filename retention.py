@@ -1,0 +1,982 @@
+#!/usr/bin/env python3
+"""보관 정책 대장(이슈 #2325) — 지우거나 옮기는 자리의 목록과 그 자리의 크기 기록, 이상 알림.
+
+관제소와 플러그인에는 자리를 비우는 실행기가 여럿 있다(상태 백업 보존, 워크트리 백업 보존, 머지 큐의 남은
+워크트리 스윕, 개인 플러그인의 끝난 잡 정리). 그런데 「어느 자리를 누가 언제까지 지키나」 를 한눈에 보는 곳도,
+정리 잡이 꺼지거나 실패해 자리가 조용히 커지는 것을 잡는 곳도 없었다. 이 모듈이 그 자리다.
+
+- 대장(`places`): 세 곳에서 모은다. ① 핵심 내장(`core_places`) — 상수는 실행기 모듈의 값을 그 자리에서 읽는다
+  (복사하지 않는다 — 실행기 값을 고치면 대장도 같이 바뀐다) ② 플러그인 등록(`reg.retention`) ③ 사이트 설정
+  `[retention.places.<키>]`. 같은 키가 사이트에도 있으면 사이트는 **상한 칸만** 덮는다(`OVERRIDABLE`) — 사이트의
+  상한은 알림 문턱일 뿐이고 실행기가 무엇을 지우는지는 바꾸지 않는다.
+- 측정(`measure`): 자리마다 `du -sx --block-size=1`(겉보기 크기가 아니라 실제 디스크 점유), 바로 아래 항목 수, 그중
+  가장 오래된 것의 나이. 핵심 자리는 실행기가 나이로 지우는 항목만 나이에 넣을 수 있다(`age_filter` — 거른 것은
+  「나이 판정 밖 N개」로 센다). 그리고 훑기 뿌리마다 `du -x --block-size=1 --max-depth` 한 번으로 대장 밖 큰 자리를
+  찾는다(`unlisted` — 같은 바이트를 부모·자식에서 두 번 세지 않고, 뿌리 자신은 자리로 보고하지 않는다). 권한
+  때문에 일부만 읽힌 자리는 `partial` 로 남긴다.
+- 기록: `config.RETENTION_LOG_PATH` 에 회차마다 한 줄(append-only, 지우지 않는다 — 하루 한 줄). 측정 자식의
+  stdout·stderr 는 같은 디렉터리의 `measure.log` 에 붙는다 — 회차마다 몇 줄이라 따로 돌리지 않고, `LOG_MAX_BYTES`
+  를 넘으면 띄우기 전에 `measure.log.1` 하나로 밀어 둔다(그 이상은 안 남긴다).
+- 판정·알림(`judge`·`apply_alerts`): 상한 초과, 정리 잡 꺼짐·실패·오래 안 돎을 전이 때만 알린다. 전이 상태는
+  `config.RETENTION_STATE_PATH` 에 따로 둔다(selfcheck 머리말의 논거 — 한 파일을 둘이 통째로 쓰면 서로 덮는다).
+  대장 밖 큰 자리는 회차마다 새로 넘은 것을 알림 **하나**로 묶는다(첫 회차에 수십 건이 한꺼번에 울리지 않게).
+- 측정이 멎은 것은 측정 회차가 알릴 수 없으니 5분 tick 의 자체 점검이 잡는다(`selfcheck.check_retention_measure`).
+
+`claude_run.JOBS_FRESH_DAYS` 는 대장에 넣지 않는다 — 끝난 세션을 `jobs/` 에서 되찾을 때의 신선도 창이지 무엇을
+지우는 보관 기한이 아니다(그 폴더를 정리하는 것은 개인 플러그인 jobs_sweep 이고, 그쪽이 `reg.retention` 으로 올린다).
+
+배치 잡 `retention-measure`(매일 03:50, 켜진 채 심는다 — 읽기만 한다)가 `run_batch` 를 부르고, `run_batch` 는
+`issue_triage` 와 같은 처방(별개 유닛·cgroup 의 자식)으로 `python3 retention.py measure` 를 던지고 즉시 돌아온다.
+손으로는 `python3 retention.py measure --dry-run`(기록·알림 없이 결과만 출력)으로 잰다.
+
+**지우지 않는다.** 이 모듈이 디스크에 쓰는 것은 측정 기록 한 줄, 전이 상태 파일, 측정 자식의 `measure.log` 뿐이다.
+"""
+import datetime as _dt
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+
+if __name__ == "__main__":
+    # 플러그인 등록부가 `import retention` 으로 자리를 검사한다 — 같은 모듈을 가리키게 한다(batch 와 같은 처방).
+    sys.modules.setdefault("retention", sys.modules[__name__])
+
+import config
+import notify
+import selfcheck
+import sitecfg
+import state
+
+GB = 10 ** 9
+DAY = 86400
+JOB_KEY = "retention-measure"                 # batch.CATALOG 의 측정 잡 키
+UNIT = "watchdog-retention-measure"           # 측정 자식의 systemd --user 유닛 이름(고정)
+DISPOSALS = ("비우기", "옮기기", "알림만")
+DEFAULT_STALE_DAYS = 3
+# 사이트 설정이 핵심·플러그인 자리에서 덮을 수 있는 칸 — 사람이 상한을 고치는 곳이 사이트라서다. 경로·주인·처분·
+# 실행기는 그 자리를 지우는 코드가 정본이라 사이트가 바꾸면 대장이 실행기와 어긋난다.
+OVERRIDABLE = ("max_age_days", "max_gb", "stale_days", "note")
+MEASURE_STALE_SEC = selfcheck.RETENTION_MAX_AGE_SEC   # 화면 낡음 칩과 자체 점검이 같은 문턱을 쓴다
+WEEK_SEC = 7 * DAY
+DEFAULT_SCAN_ROOTS = ("~", "/var/lib/libvirt", "/srv")
+DEFAULT_SCAN_DEPTH = 3
+DEFAULT_UNLISTED_MIN_GB = 20
+DEFAULT_TIMEOUT_SEC = 1800
+UNLISTED_PREFIX = "retention:unlisted:"
+
+KEY_RE = re.compile(r"[a-z][a-z0-9_-]*")
+RUNNER_RE = re.compile(r"(batch:[a-z][a-z0-9-]*|unit:[A-Za-z0-9@_.:-]+\.service)")
+_FIELDS = ("label", "path", "owner", "max_age_days", "max_gb", "disposal", "runner", "stale_days", "consts", "note")
+# 핵심 자리만 쓰는 칸 — `age_filter(경로) -> bool` 은 바로 아래 항목 가운데 실행기가 나이로 지우는 것만 참이다.
+# 함수라 사이트 TOML 로는 적을 수 없고, 플러그인에는 열지 않는다(실행기와 다른 판정을 대장이 갖게 되면 안 된다).
+_CORE_ONLY = ("age_filter", "age_filter_why")
+LOG_MAX_BYTES = 1_000_000
+
+# 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
+# 접두로 막는다.
+CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive"})
+CORE_KEY_PREFIXES = ("merge-leftover-",)
+
+# 판정 상태 → (알약 종류, 사람 말).
+STATUS = {
+    "ok": ("ok", "정상"),
+    "over": ("bad", "상한 넘음"),
+    "job_off": ("warn", "정리 잡 꺼짐"),
+    "job_failed": ("bad", "정리 잡 실패"),
+    "job_stale": ("warn", "정리 잡 오래 안 돎"),
+}
+
+
+def is_core_key(key):
+    return key in CORE_KEYS or any(key.startswith(p) for p in CORE_KEY_PREFIXES)
+
+
+# ── 대장 ──────────────────────────────────────────────────────────────
+
+def _num(name, v, *, minimum, allow_none=True):
+    if v is None and allow_none:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < minimum:
+        raise ValueError(f"{name} 는 {minimum} 이상의 수여야 한다: {v!r}")
+    return v
+
+
+def _field(name, v):
+    """칸 하나를 재고 다듬는다 — 안 되면 ValueError. 사이트 덮기(`merge_places`)도 같은 규칙을 쓴다."""
+    if name == "label":
+        if not (isinstance(v, str) and v.strip()):
+            raise ValueError(f"label 은 빈 글이 아니어야 한다: {v!r}")
+        return v.strip()
+    if name in ("owner", "note"):
+        if not isinstance(v, str):
+            raise ValueError(f"{name} 은 글이어야 한다: {v!r}")
+        return v.strip()
+    if name in ("max_age_days", "max_gb"):
+        return _num(name, v, minimum=0)
+    if name == "stale_days":
+        return _num(name, v, minimum=1, allow_none=False)
+    if name == "disposal":
+        if v not in DISPOSALS:
+            raise ValueError(f"disposal 은 {DISPOSALS} 중 하나다: {v!r}")
+        return v
+    if name == "runner":
+        if v in ("", None):
+            return ""
+        if not (isinstance(v, str) and RUNNER_RE.fullmatch(v)):
+            raise ValueError(f"runner 는 batch:<잡 키>·unit:<유닛>.service·빈 값 중 하나다: {v!r}")
+        return v
+    if name == "consts":
+        out = []
+        for c in v or ():
+            if not (isinstance(c, (list, tuple)) and len(c) == 2 and isinstance(c[0], str)):
+                raise ValueError(f"consts 는 (이름, 값) 짝의 목록이다: {c!r}")
+            out.append((c[0], c[1]))
+        return out
+    raise ValueError(f"모르는 칸: {name}")
+
+
+def make_place(key, spec, *, source):
+    """대장 한 줄(dict). 칸은 `_FIELDS` 이고 `label`·`path` 만 반드시 있어야 한다. `path` 는 글자나 인자 없는
+    함수(부를 때 읽는다)이고 `~` 를 편다. 안 되면 ValueError."""
+    if not (isinstance(key, str) and KEY_RE.fullmatch(key)):
+        raise ValueError(f"보관 대장 키는 [a-z][a-z0-9_-]* 꼴이다: {key!r}")
+    if not isinstance(spec, dict):
+        raise ValueError(f"{key}: spec 은 dict 여야 한다")
+    extra = sorted(set(spec) - set(_FIELDS) - set(_CORE_ONLY))
+    if extra:
+        raise ValueError(f"{key}: 모르는 칸 {extra}")
+    core_only = sorted(set(spec) & set(_CORE_ONLY))
+    if core_only and source != "core":
+        raise ValueError(f"{key}: {core_only} 는 핵심 자리만 쓴다")
+    age_filter = spec.get("age_filter")
+    if age_filter is not None and not callable(age_filter):
+        raise ValueError(f"{key}: age_filter 는 함수여야 한다")
+    path = spec.get("path")
+    if callable(path):
+        path = path()
+    if not (isinstance(path, str) and path.strip()):
+        raise ValueError(f"{key}: path 는 빈 글이 아니어야 한다: {path!r}")
+    out = {"key": key, "path": os.path.expanduser(path.strip()), "source": source,
+           "label": _field("label", spec.get("label")),
+           "owner": _field("owner", spec.get("owner", "")),
+           "max_age_days": _field("max_age_days", spec.get("max_age_days")),
+           "max_gb": _field("max_gb", spec.get("max_gb")),
+           "disposal": _field("disposal", spec.get("disposal", "알림만")),
+           "runner": _field("runner", spec.get("runner", "")),
+           "stale_days": _field("stale_days", spec.get("stale_days", DEFAULT_STALE_DAYS)),
+           "consts": _field("consts", spec.get("consts", [])),
+           "note": _field("note", spec.get("note", "")),
+           "age_filter": age_filter,
+           "age_filter_why": str(spec.get("age_filter_why") or ""),
+           "site_ignored": []}
+    return out
+
+
+def _slug(text):
+    return re.sub(r"[^a-z0-9_-]+", "-", str(text).lower()).strip("-") or "x"
+
+
+def _archive_ages_out(path):
+    """`worktree_archive.prune` 이 나이로 지우는 백업인가 — 실행기와 같은 판정(디렉터리이고 `meta.json` 의
+    `archived_at` 을 읽을 수 있다). 실행기에 따로 떼어 둔 판정 함수가 없어 그 조건을 여기 그대로 옮겼다 —
+    실행기 판정이 바뀌면(이슈 #2328) 여기도 같이 고친다."""
+    try:
+        with open(os.path.join(path, "meta.json"), encoding="utf-8") as f:
+            _dt.datetime.fromisoformat(json.load(f)["archived_at"])
+        return os.path.isdir(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def core_places():
+    """관제소 자신이 지우는 자리. 상수는 실행기 모듈에서 **그 자리에서** 읽는다(복사 금지).
+
+    머지 큐의 남은 워크트리 스윕(`merge_worker.sweep_leftover_worktrees`)은 저장소마다 `.claude/worktrees` 뿌리
+    하나라 등록 저장소(`config.MERGE_REPOS`)마다 한 줄을 세운다."""
+    import merge_worker
+    import state_backup
+    import worktree_archive
+    out = [make_place("retention-record", {
+        "label": "보관 대장 측정 기록", "path": config.RETENTION_DIR, "owner": "관제소 보관 대장",
+        "disposal": "알림만", "runner": f"batch:{JOB_KEY}",
+        "note": "측정 기록은 지우지 않는다 — 하루 한 줄씩 쌓인다"}, source="core")]
+    if state_backup.BACKUP_DIR:
+        out.append(make_place("state-backup", {
+            "label": "상태 저장소 백업", "path": state_backup.BACKUP_DIR, "owner": "state_backup",
+            "max_age_days": state_backup.KEEP_DAYS, "disposal": "비우기",
+            "runner": f"unit:{selfcheck.BACKUP_SERVICE_UNIT}",
+            "consts": [("state_backup.KEEP_DAYS", state_backup.KEEP_DAYS)],
+            "note": "meta.json 을 못 읽는 스냅샷은 지우지 않는다"}, source="core"))
+    out.append(make_place("worktree-archive", {
+        "label": "워크트리 백업", "path": worktree_archive.ARCHIVE_DIR, "owner": "worktree_archive",
+        "max_age_days": worktree_archive.PRUNE_DAYS, "disposal": "비우기", "runner": "unit:merge-worker.service",
+        "consts": [("worktree_archive.PRUNE_DAYS", worktree_archive.PRUNE_DAYS)],
+        "note": "meta.json 이 없거나 못 읽는 백업은 지우지 않는다",
+        "age_filter": _archive_ages_out, "age_filter_why": "meta.json 없음(실행기가 나이로 안 지운다)"},
+        source="core"))
+    for rkey, spec in list(config.MERGE_REPOS.items()):
+        root = (spec or {}).get("path")
+        if not root:
+            continue
+        out.append(make_place(f"merge-leftover-{_slug(rkey)}", {
+            "label": f"머지 큐 남은 워크트리({rkey})",
+            "path": os.path.join(os.path.expanduser(root), ".claude", "worktrees"),
+            "owner": "merge_worker", "disposal": "비우기", "runner": "unit:merge-worker.service",
+            "consts": [("merge_worker.LEFTOVER_DAYS", merge_worker.LEFTOVER_DAYS),
+                       ("merge_worker.LEFTOVER_LIMIT", merge_worker.LEFTOVER_LIMIT)],
+            "note": f"머지된 지 {merge_worker.LEFTOVER_DAYS}일 안의 워크트리만 다시 지운다 — 쓰는 중인 워크트리는 남는다"},
+            source="core"))
+    return out
+
+
+def plugin_places(errors=None):
+    """플러그인이 `reg.retention` 으로 올린 자리. 경로 함수는 여기서 부른다."""
+    import plugin_registry
+    out = []
+    for name, key, spec in list(plugin_registry.RETENTIONS):
+        try:
+            out.append(make_place(key, spec, source=f"plugin:{name}"))
+        except Exception as e:  # noqa: BLE001 — 한 줄이 깨져도 대장 전체를 잃지 않는다
+            if errors is not None:
+                errors.append(f"플러그인 {name} 의 {key}: {e}")
+    return out
+
+
+def merge_places(core, plugin, site, errors):
+    """세 출처를 한 목록으로. 플러그인 키가 핵심과 겹치면 뺀다(등록 때 이미 거절된다 — 방어). 사이트 표의 같은 키는
+    `OVERRIDABLE` 칸만 덮고 나머지 칸은 `site_ignored` 에 적는다. 사이트의 새 키는 「사이트」 출처 자리다. 잘못된
+    사이트 항목은 `errors` 에 한 줄 남기고 건너뛴다(대장 화면 머리에 보인다)."""
+    out = {}
+    for p in list(core) + list(plugin):
+        if p["key"] in out:
+            errors.append(f"{p['source']} 의 {p['key']}: 키가 이미 있다 — 뺐다")
+            continue
+        out[p["key"]] = dict(p)
+    for key, tbl in (site or {}).items():
+        if not isinstance(tbl, dict):
+            errors.append(f"site [retention.places.{key}] 가 표가 아니다")
+            continue
+        if key in out:
+            p = dict(out[key])
+            ignored = []
+            try:
+                for name, v in tbl.items():
+                    if name in OVERRIDABLE:
+                        p[name] = _field(name, v)
+                    else:
+                        ignored.append(name)
+            except ValueError as e:
+                errors.append(f"site [retention.places.{key}]: {e}")
+                continue
+            p["site_ignored"] = sorted(ignored)
+            out[key] = p
+            continue
+        try:
+            out[key] = make_place(key, dict({"label": key}, **tbl), source="site")
+        except ValueError as e:
+            errors.append(f"site [retention.places.{key}]: {e}")
+    return list(out.values())
+
+
+def places(errors=None):
+    """대장 전체(핵심 → 플러그인 → 사이트 순). `errors` 목록을 주면 건너뛴 항목의 사유가 쌓인다."""
+    errors = [] if errors is None else errors
+    site = sitecfg.get("retention.places", {})
+    if not isinstance(site, dict):
+        errors.append("site [retention.places] 가 표가 아니다")
+        site = {}
+    return merge_places(core_places(), plugin_places(errors), site, errors)
+
+
+def scan_settings():
+    """대장 밖 훑기 설정 — 사이트 `[retention]` 의 `scan_roots`·`scan_depth`·`unlisted_min_gb`·`measure_timeout_sec`.
+    꼴이 틀린 값은 기본값으로 떨어진다."""
+    roots = sitecfg.get("retention.scan_roots", list(DEFAULT_SCAN_ROOTS))
+    if not (isinstance(roots, list) and all(isinstance(r, str) and r for r in roots)):
+        roots = list(DEFAULT_SCAN_ROOTS)
+    depth = sitecfg.get("retention.scan_depth", DEFAULT_SCAN_DEPTH)
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        depth = DEFAULT_SCAN_DEPTH
+    gb = sitecfg.get("retention.unlisted_min_gb", DEFAULT_UNLISTED_MIN_GB)
+    if isinstance(gb, bool) or not isinstance(gb, (int, float)) or gb <= 0:
+        gb = DEFAULT_UNLISTED_MIN_GB
+    tmo = sitecfg.get("retention.measure_timeout_sec", DEFAULT_TIMEOUT_SEC)
+    if isinstance(tmo, bool) or not isinstance(tmo, (int, float)) or tmo <= 0:
+        tmo = DEFAULT_TIMEOUT_SEC
+    return {"roots": [os.path.expanduser(r) for r in roots], "depth": depth,
+            "min_bytes": int(gb * GB), "timeout": tmo}
+
+
+# ── du 파서·대장 밖 계산(순수) ──────────────────────────────────────────
+
+def parse_du_total(out):
+    """`du -sb` 출력의 마지막 줄 첫 칸(바이트) 또는 None."""
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    head = lines[-1].split("\t", 1)[0].strip()
+    return int(head) if head.isdigit() else None
+
+
+def parse_du_tree(out):
+    """`du -b --max-depth` 출력 → {경로: 바이트}. 경로에 공백이 있어도 탭 하나로 가른다."""
+    tree = {}
+    for ln in (out or "").splitlines():
+        size, sep, path = ln.partition("\t")
+        if sep and size.strip().isdigit() and path:
+            tree[path] = int(size)
+    return tree
+
+
+def _under(path, root):
+    root = root.rstrip("/") + "/"
+    return path == root.rstrip("/") or path.startswith(root) or root == "/"
+
+
+def unlisted(tree, ledger, min_bytes):
+    """대장 밖 큰 자리 [(경로, 잔여 바이트)] — 큰 순.
+
+    `tree` 는 한 훑기 뿌리의 `du --max-depth` 결과, `ledger` 는 {대장 경로: 그 뿌리 훑기 안에서의 바이트}다. 대장
+    경로와 같거나 그 아래인 경로는 후보가 아니다. 깊은 쪽부터 「잔여 = 크기 − 그 아래 대장 자리 − 그 아래 이미
+    보고한 경로」를 계산해 문턱 이상만 보고한다 — 같은 바이트가 부모와 자식에서 두 번 보고되지 않는다. 훑기 깊이보다
+    깊은 대장 자리는 가장 가까운 훑기 조상에서 뺀다."""
+    leds = {os.path.normpath(p): b for p, b in ledger.items()}
+
+    def covered(p):
+        return any(_under(p, lp) for lp in leds)
+
+    tset = set(tree)
+    children = {}
+    for p in tree:
+        par = os.path.dirname(p)
+        if par != p and par in tset:
+            children.setdefault(par, []).append(p)
+    extra = {}
+    for lp, b in leds.items():
+        if lp in tset or any(lp != m and _under(lp, m) for m in leds):
+            continue
+        a = os.path.dirname(lp)
+        while a not in tset and a != os.path.dirname(a):
+            a = os.path.dirname(a)
+        if a in tset and not covered(a):
+            extra[a] = extra.get(a, 0) + int(b or 0)
+    acc, out = {}, []
+    for p in sorted(tree, key=lambda x: x.rstrip("/").count("/"), reverse=True):
+        size = tree[p]
+        if covered(p):
+            acc[p] = size
+            continue
+        inner = sum(acc.get(c, 0) for c in children.get(p, ())) + extra.get(p, 0)
+        resid = size - inner
+        if resid >= min_bytes:
+            out.append((p, resid))
+            acc[p] = size
+        else:
+            acc[p] = inner
+    out.sort(key=lambda x: (-x[1], x[0]))
+    return out
+
+
+def weekly_growth(rounds, key):
+    """그 자리의 주간 증가(바이트) — 최신 회차 − (최신 시각 − 7일 이전의 가장 최근 회차). 없으면 None."""
+    good = [r for r in rounds if isinstance(r.get("ts"), (int, float))]
+    if not good:
+        return None
+    last = max(good, key=lambda r: r["ts"])
+    cur = ((last.get("places") or {}).get(key) or {}).get("bytes")
+    if cur is None:
+        return None
+    base = [r for r in good if r["ts"] <= last["ts"] - WEEK_SEC
+            and ((r.get("places") or {}).get(key) or {}).get("bytes") is not None]
+    if not base:
+        return None
+    return cur - max(base, key=lambda r: r["ts"])["places"][key]["bytes"]
+
+
+def fmt_bytes(b):
+    if b is None:
+        return "—"
+    neg = b < 0
+    b = abs(b)
+    for unit, n in (("TB", 10 ** 12), ("GB", GB), ("MB", 10 ** 6), ("KB", 10 ** 3)):
+        if b >= n:
+            s = f"{b / n:.1f}{unit}"
+            break
+    else:
+        s = f"{b}B"
+    return ("−" if neg else "") + s
+
+
+# ── 정리 잡 상태 ───────────────────────────────────────────────────────
+
+def _local_epoch(text):
+    try:
+        return time.mktime(_dt.datetime.fromisoformat(str(text)).timetuple())
+    except (TypeError, ValueError):
+        return None
+
+
+def brief_job_view(brief):
+    """`batch.job_briefs` 한 줄 → 잡 보기(`judge`·화면이 읽는 꼴)."""
+    return {"kind": "batch", "name": brief.get("name") or "", "enabled": bool(brief.get("enabled")),
+            "last_at": _local_epoch(brief.get("last_at")) if brief.get("last_at") else None,
+            "last_ok": brief.get("last_ok"), "detail": brief.get("last_detail") or "", "href": "/batch"}
+
+
+def _run(argv, timeout):
+    """(rc, stdout, stderr). 시간 초과·실행 불가는 rc None 이다."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", "시간 초과"
+    except OSError as e:
+        return None, "", f"실행 못 함: {e}"
+    return p.returncode, p.stdout or "", p.stderr or ""
+
+
+def unit_timestamp(unit, prop, run=None):
+    """유닛 속성 하나의 시각(epoch) 또는 None(모름). `--timestamp=unix` 로 물어 `@<초>` 꼴만 받는다 — 로케일
+    문장(`selfcheck._UNIT_PROPS` 머리말이 피한 함정)은 받지 않는다. 빈 값·rc≠0·시간 초과·그 옵션이 없는 옛
+    systemd(248 미만)는 모두 None 이다."""
+    run = run or _run
+    rc, out, _err = run(["systemctl", "--user", "show", unit, f"--property={prop}", "--timestamp=unix"], 10)
+    if rc != 0:
+        return None
+    m = re.search(rf"^{re.escape(prop)}=@(\d+)\s*$", out or "", re.M)
+    return int(m.group(1)) if m else None
+
+
+def unit_job_view(service, status=None, stamp=None):
+    """`unit:<서비스>` 정리 잡 보기 — 서비스를 못 읽으면 None. 켜짐은 짝 타이머(`<이름>.timer`)가 떠 있나로,
+    마지막 결과는 서비스의 `Result`·`ActiveState` 로 본다. 타이머가 없는 유닛(상주 서비스 등)은 켜짐으로 본다.
+
+    마지막 실행 시각은 서비스의 `ExecMainExitTimestamp` 와 타이머의 `LastTriggerUSec` 중 늦은 것이다. 재부팅이
+    서비스 쪽을 지우지만 Persistent 타이머는 발동 시각을 남긴다 — 서비스 쪽만 보면 재부팅 뒤 멀쩡한 잡이
+    「오래 안 돎」이 된다. 둘 다 못 읽으면 `last_unknown` 이다 — 판정은 「오래 안 돎」을 내리지 않는다(`judge`)."""
+    status = status or selfcheck.unit_status
+    stamp = stamp or (lambda unit, prop: unit_timestamp(unit, prop))
+    s = status(service)
+    if s is None:
+        return None
+    timer = service[: -len(".service")] + ".timer"
+    t = status(timer)
+    ok = s.get("result") == "success" and s.get("active_state") != "failed"
+    times = [x for x in (stamp(service, "ExecMainExitTimestamp"), stamp(timer, "LastTriggerUSec")) if x]
+    return {"kind": "unit", "name": service, "enabled": True if t is None else t.get("active_state") == "active",
+            "last_at": max(times) if times else None, "last_unknown": not times, "last_ok": ok,
+            "detail": f"result={s.get('result')} · ActiveState={s.get('active_state')}", "href": "/infra"}
+
+
+def job_views(pl):
+    """{자리 키: 잡 보기 또는 None} — 실행기가 있는 자리만. 배치 잡은 `batch.job_briefs` 질의 한 번이고, 유닛은
+    `systemctl --user show` 를 유닛마다 한 번 묻는다(같은 유닛은 한 번)."""
+    keys = sorted({p["runner"][len("batch:"):] for p in pl if p["runner"].startswith("batch:")})
+    briefs = {}
+    if keys:
+        try:
+            import batch
+            briefs = batch.job_briefs(keys)
+        except Exception as e:  # noqa: BLE001 — 잡 표를 못 읽으면 「못 찾음」으로 서고 화면은 산다
+            print(f"[retention] 잡 상태를 못 읽었다: {e}", file=sys.stderr)
+    units = {}
+    out = {}
+    for p in pl:
+        r = p["runner"]
+        if r.startswith("batch:"):
+            b = briefs.get(r[len("batch:"):])
+            out[p["key"]] = brief_job_view(b) if b else None
+        elif r.startswith("unit:"):
+            u = r[len("unit:"):]
+            if u not in units:
+                units[u] = unit_job_view(u)
+            out[p["key"]] = units[u]
+    return out
+
+
+# ── 판정(순수) ─────────────────────────────────────────────────────────
+
+def _days(x):
+    return f"{x:.0f}일" if x >= 1 else f"{x * 24:.0f}시간"
+
+
+def judge(place, m, job, now):
+    """자리 하나의 판정 — `{"status", "size_ok", "size_why", "job_ok", "job_state", "job_why"}`.
+
+    `size_ok` 는 None(모름 — 측정이 시간 초과)·True·False, `job_ok` 는 실행기가 없으면 None 이다. `status` 는 상한
+    넘음이 잡 상태보다 앞선다. 가장 오래된 것의 나이는 하루를 봐준다(정리 잡이 하루 한 번 돌면 나이가 상한 + 하루
+    가까이까지 가는 것이 정상이다)."""
+    size_ok, why = True, []
+    if not m or (m.get("exists") and m.get("bytes") is None):
+        size_ok = None
+    elif m.get("exists"):
+        mg, ma = place.get("max_gb"), place.get("max_age_days")
+        if mg is not None and m["bytes"] > mg * GB:
+            why.append(f"크기 {fmt_bytes(m['bytes'])} — 상한 {mg:g}GB")
+        od = m.get("oldest_days")
+        if ma is not None and od is not None and od > ma + 1:
+            why.append(f"가장 오래된 것 {_days(od)} — 상한 {ma:g}일")
+        size_ok = not why
+    job_ok, job_state, job_why = None, None, ""
+    if place.get("runner"):
+        stale = place.get("stale_days") or DEFAULT_STALE_DAYS
+        if job is None:
+            job_state, job_why = "job_off", f"정리 잡을 못 찾았다({place['runner']})"
+        elif job.get("enabled") is False:
+            job_state, job_why = "job_off", f"정리 잡이 꺼져 있다({job.get('name') or place['runner']})"
+        elif job.get("last_ok") is False:
+            job_state, job_why = "job_failed", f"정리 잡 마지막 실행이 실패했다 — {job.get('detail') or ''}".rstrip(" —")
+        elif job.get("last_unknown"):
+            job_state, job_why = "ok", "마지막 실행 모름(유닛 시각을 못 읽었다)"
+        elif job.get("last_at") is None:
+            job_state, job_why = "job_stale", "정리 잡이 한 번도 안 돌았다"
+        elif now - job["last_at"] > stale * DAY:
+            job_state = "job_stale"
+            job_why = f"정리 잡이 {_days((now - job['last_at']) / DAY)} 동안 안 돌았다(기준 {stale:g}일)"
+        else:
+            job_state = "ok"
+        job_ok = job_state == "ok"
+    if size_ok is False:
+        status = "over"
+    elif job_state and job_state != "ok":
+        status = job_state
+    else:
+        status = "ok"
+    return {"status": status, "size_ok": size_ok, "size_why": " · ".join(why),
+            "job_ok": job_ok, "job_state": job_state, "job_why": job_why}
+
+
+# ── 측정 ──────────────────────────────────────────────────────────────
+
+def _err_line(stderr):
+    lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    head = lines[0][:200]
+    return head if len(lines) == 1 else f"{head} 외 {len(lines) - 1}줄"
+
+
+def _entries(path, now, age_filter=None):
+    """(바로 아래 항목 수, 그중 가장 오래된 mtime 의 나이(일), 나이에서 거른 항목 수, 오류 한 줄). 파일이면
+    (None, 그 파일의 나이, 0, ""). `age_filter` 가 있으면 그것이 참인 항목만 나이에 넣고 나머지는 센다."""
+    try:
+        if not os.path.isdir(path):
+            return None, round((now - os.stat(path).st_mtime) / DAY, 2), 0, ""
+        n, skipped, oldest = 0, 0, None
+        with os.scandir(path) as it:
+            for e in it:
+                n += 1
+                if age_filter is not None and not age_filter(e.path):
+                    skipped += 1
+                    continue
+                try:
+                    mt = e.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                oldest = mt if oldest is None else min(oldest, mt)
+        return n, (round((now - oldest) / DAY, 2) if oldest is not None else None), skipped, ""
+    except OSError as e:
+        return None, None, 0, f"목록을 못 읽었다: {e.strerror or e}"
+
+
+def _mount_of(path):
+    p = os.path.realpath(path)
+    while not os.path.ismount(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return p
+
+
+def df_rows(paths):
+    """경로들이 걸친 파일 시스템마다 한 줄 `{"path": 마운트 지점, "pct", "used", "size"}` — 마운트 지점 순.
+    사용률은 `df` 와 같은 식(used / (used + avail), 올림)이다."""
+    seen = {}
+    for p in paths:
+        try:
+            dev = os.stat(p).st_dev
+        except OSError:
+            continue
+        if dev in seen:
+            continue
+        mount = _mount_of(p)
+        try:
+            v = os.statvfs(mount)
+        except OSError:
+            continue
+        size = v.f_blocks * v.f_frsize
+        used = size - v.f_bfree * v.f_frsize
+        avail = v.f_bavail * v.f_frsize
+        pct = math.ceil(used * 100 / (used + avail)) if used + avail else 0
+        seen[dev] = {"path": mount, "pct": pct, "used": used, "size": size}
+    return sorted(seen.values(), key=lambda r: r["path"])
+
+
+def scan_roots(roots):
+    """훑기 뿌리 정리 — 정규화하고, 다른 뿌리 안에 든 뿌리는 뺀다(같은 바이트를 두 번 훑지 않게). 순서는 지킨다."""
+    norm = []
+    for r in roots:
+        r = os.path.normpath(os.path.expanduser(r))
+        if r not in norm:
+            norm.append(r)
+    return [r for r in norm if not any(o != r and _under(r, o) for o in norm)]
+
+
+def _iso(now):
+    return _dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
+
+
+def measure(pl, scan, now=None, run=None):
+    """한 회차 측정 → 기록 한 줄(dict). 쓰지 않는다(`run_measure` 가 쓴다). `run(argv, timeout)` 은 `du` 대역 자리다.
+
+    전체 예산은 `scan["timeout"]` 초다 — 자리마다·뿌리마다 남은 예산을 넘겨 주고, 다 쓰면 남은 것은 「시간 초과」로
+    남긴다(측정이 다음 날 회차와 겹치지 않게)."""
+    run = run or _run
+    now = time.time() if now is None else now
+    t0 = time.monotonic()
+    deadline = t0 + float(scan.get("timeout") or DEFAULT_TIMEOUT_SEC)
+
+    def left():
+        return max(deadline - time.monotonic(), 0)
+
+    rec_places = {}
+    for p in pl:
+        path = p["path"]
+        row = {"path": path, "bytes": None, "entries": None, "oldest_days": None, "exists": False,
+               "err": "", "partial": False}
+        if os.path.lexists(path):
+            row["exists"] = True
+            if left() <= 0:
+                rc, out, err = None, "", "시간 초과(측정 예산 소진)"
+            else:
+                rc, out, err = run(["du", "-sx", "--block-size=1", path], max(left(), 1))
+            row["bytes"] = parse_du_total(out)
+            row["partial"] = rc != 0
+            row["err"] = _err_line(err)
+            row["entries"], row["oldest_days"], skipped, e2 = _entries(path, now, p.get("age_filter"))
+            if p.get("age_filter") is not None:
+                row["age_skipped"] = skipped
+            if e2:
+                row["err"] = f"{row['err']} · {e2}" if row["err"] else e2
+        rec_places[p["key"]] = row
+
+    found, scans = {}, []
+    roots = scan_roots(scan.get("roots") or ())
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        if left() <= 0:
+            rc, out, err = None, "", "시간 초과(측정 예산 소진)"
+        else:
+            rc, out, err = run(["du", "-x", "--block-size=1",
+                                f"--max-depth={int(scan.get('depth', DEFAULT_SCAN_DEPTH))}", root], max(left(), 1))
+        entry = {"root": root, "partial": rc != 0, "err": _err_line(err)}
+        if rc is None:
+            entry["timeout"] = True
+            scans.append(entry)
+            continue
+        scans.append(entry)
+        tree = parse_du_tree(out)
+        try:
+            root_dev = os.stat(root).st_dev
+        except OSError:
+            root_dev = None
+        ledger_in = {}
+        for p in pl:
+            lp = os.path.normpath(p["path"])
+            m = rec_places.get(p["key"]) or {}
+            if lp in tree:
+                ledger_in[lp] = tree[lp]
+            elif _under(lp, root) or _under(root, lp):
+                try:
+                    same = os.stat(lp).st_dev == root_dev
+                except OSError:
+                    same = False
+                ledger_in[lp] = (m.get("bytes") or 0) if same else 0
+        for path, b in unlisted(tree, ledger_in, int(scan.get("min_bytes") or 0)):
+            if path in roots:
+                continue                                    # 뿌리 자신은 자리가 아니다 — 흩어진 잔여일 뿐이다
+            if path not in found:
+                found[path] = b
+    df_paths = [r["path"] for r in rec_places.values() if r["exists"]] + [s["root"] for s in scans]
+    return {"ts": int(now), "at": _iso(now), "took_sec": round(time.monotonic() - t0, 1),
+            "places": rec_places,
+            "unlisted": [{"path": p, "bytes": b} for p, b in sorted(found.items(), key=lambda x: (-x[1], x[0]))],
+            "scan": scans, "roots": roots, "df": df_rows(df_paths)}
+
+
+# ── 기록 ──────────────────────────────────────────────────────────────
+
+def _append(rec):
+    path = config.RETENTION_LOG_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def _parse_lines(text):
+    out = []
+    for ln in text.splitlines():
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool):
+            out.append(r)
+    return out
+
+
+def read_rounds():
+    """기록 전체(오래된 순, 측정 실패 줄 포함) — 못 읽으면 []. 하루 한 줄이라 몇 년치도 수 MB 다."""
+    try:
+        with open(config.RETENTION_LOG_PATH, encoding="utf-8") as f:
+            return _parse_lines(f.read())
+    except OSError:
+        return []
+
+
+def last_round(ok_only=True):
+    """마지막 회차(기본은 측정이 끝난 회차 — `places` 가 있는 줄) 또는 None. 끝 64KB 만 읽는다(5분 tick 이 부른다).
+    끝 조각에 맞는 줄이 없으면 전체를 읽는다."""
+    path = config.RETENTION_LOG_PATH
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(size - 65536, 0))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    rows = [r for r in _parse_lines(tail) if not ok_only or "places" in r]
+    if not rows and size > 65536:
+        rows = [r for r in read_rounds() if not ok_only or "places" in r]
+    return rows[-1] if rows else None
+
+
+def selfcheck_inputs():
+    """자체 점검(`selfcheck.check_retention_measure`)의 입력 `(마지막 성공 회차 시각|None, 측정 잡 켜짐, 잡 마지막
+    실행 epoch|None)`. 대장은 측정 기록 자리(`retention-record`)를 늘 가지므로 비는 일이 없어 다시 짓지 않는다(5분
+    tick 마다 핵심 자리·등록 저장소를 읽지 않게). 측정 잡 상태는 기록이 없을 때만 묻는다(그때만 판정에 쓴다)."""
+    last = last_round()
+    if last is not None:
+        return last["ts"], None, None
+    import batch
+    brief = batch.job_briefs([JOB_KEY]).get(JOB_KEY) or {}
+    at = _local_epoch(brief["last_at"]) if brief.get("last_at") else None
+    return None, bool(brief.get("enabled")), at
+
+
+# ── 알림 ──────────────────────────────────────────────────────────────
+
+def anchor_for_path(path):
+    """대장 밖 자리 줄의 id — 경로를 안전한 글자로 접는다(`u-` 접두, 같은 글자로 접히는 경로를 가르려 짧은 해시)."""
+    import hashlib
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", path).strip("-")[:60]
+    return f"u-{base}-{hashlib.sha1(path.encode('utf-8')).hexdigest()[:6]}"
+
+
+def _publish(event, title, body, anchor):
+    """selfcheck `_publish` 와 같은 꼴 — 단추 없음, 실패는 high(4)·warning. 링크는 그 줄로 바로 간다."""
+    if event == "to_ok":
+        kind, prio, tags = "watch_ok", 3, ["white_check_mark"]
+    else:
+        kind, prio, tags = "watch_fail", 4, ["warning"]
+    sent, gate = notify.emit_detail(kind, title, body=body, url=f"{config.OPS_SVC_BASE}/retention#{anchor}",
+                                    prio=prio, tags=tags, actions=[])
+    if not sent and not gate:
+        print(f"[retention] 알림 발송 실패 — {event} {title}: {body}", file=sys.stderr)
+    elif gate:
+        print(f"[retention] {event} {title} 게이트({gate})로 미발송", file=sys.stderr)
+
+
+def apply_alerts(rec, pl, jobs, st, now, publish=None):
+    """측정 회차 끝의 전이 알림 — `st`(전이 상태 dict)를 제자리에서 고친다.
+
+    키: `retention:<키>:size`(상한), `retention:<키>:job`(정리 잡), `retention:unlisted:<경로>`. 크기를 모르는
+    회차(시간 초과)는 크기 키를 건드리지 않는다. 대장 밖 자리는 새로 넘은 것을 알림 하나로, 사라진 것을 복구 알림
+    하나로 묶고, 사라진 키는 지운다. 훑기가 시간 초과로 못 본 뿌리 아래의 키는 그대로 둔다(모르는 것은 복구가 아니다)."""
+    publish = publish or _publish
+    measured = rec.get("places") or {}
+    for p in pl:
+        key, label = p["key"], p["label"]
+        v = judge(p, measured.get(key), jobs.get(key), now)
+        if v["size_ok"] is not None:
+            ev = state.transition(st, f"retention:{key}:size", v["size_ok"], now)
+            if ev == "to_fail":
+                publish(ev, f"🔴 보관: {label} 상한 넘음", f"{v['size_why']}\n{p['path']}", key)
+            elif ev == "to_ok":
+                publish(ev, f"✅ 보관: {label} 크기 정상", p["path"], key)
+        if p["runner"]:
+            ev = state.transition(st, f"retention:{key}:job", bool(v["job_ok"]), now)
+            if ev == "to_fail":
+                publish(ev, f"🔴 보관: {label} {STATUS[v['job_state']][1]}", f"{v['job_why']}\n{p['path']}", key)
+            elif ev == "to_ok":
+                publish(ev, f"✅ 보관: {label} 정리 잡 정상", p["path"], key)
+    cur = {u["path"]: u["bytes"] for u in rec.get("unlisted") or []}
+    fresh = []
+    for path, b in cur.items():
+        if state.transition(st, UNLISTED_PREFIX + path, False, now) == "to_fail":
+            fresh.append((path, b))
+    seen_roots = [s["root"] for s in rec.get("scan") or [] if not s.get("timeout")]
+    roots = rec.get("roots")
+    roots = [s["root"] for s in rec.get("scan") or []] if roots is None else roots
+    gone = []
+    for k in [k for k in list(st) if k.startswith(UNLISTED_PREFIX)]:
+        path = k[len(UNLISTED_PREFIX):]
+        if path in cur:
+            continue
+        if not any(_under(path, r) for r in roots):
+            st.pop(k, None)                                 # 설정에서 뺀 뿌리 — 복구가 아니라 조용히 잊는다
+            continue
+        if not any(_under(path, r) for r in seen_roots):
+            continue
+        if state.transition(st, k, True, now) == "to_ok":
+            gone.append(path)
+        st.pop(k, None)
+    if fresh:
+        publish("to_fail", f"🔴 보관: 대장에 없는 큰 자리 {len(fresh)}곳",
+                "\n".join(f"{p} {fmt_bytes(b)}" for p, b in fresh), "unlisted")
+    if gone:
+        publish("to_ok", f"✅ 보관: 대장에 없는 큰 자리 {len(gone)}곳이 문턱 밑으로 내려갔다",
+                "\n".join(gone), "unlisted")
+
+
+def run_measure(dry_run=False, now=None, run=None):
+    """측정 한 회차 — 기록 한 줄을 쓰고 전이 알림을 낸다. `dry_run` 이면 아무것도 안 쓰고 안 알린다.
+    측정이 예외로 죽어도 기록에는 `err` 한 줄을 남긴다(그 줄은 화면과 자체 점검이 「측정 실패」로 읽는다)."""
+    now = time.time() if now is None else now
+    try:
+        errors = []
+        pl = places(errors)
+        rec = measure(pl, scan_settings(), now=now, run=run)
+        if errors:
+            rec["ledger_errors"] = errors
+        jobs = job_views(pl)
+    except Exception as e:
+        if not dry_run:
+            _append({"ts": int(now), "at": _iso(now), "err": f"{type(e).__name__}: {e}"})
+        raise
+    rec["_jobs"] = jobs
+    if dry_run:
+        return rec
+    out = {k: v for k, v in rec.items() if not k.startswith("_")}
+    try:
+        _append(out)
+    except OSError as e:
+        # 기록을 못 쓴 회차(디스크 가득 등)일수록 알림이 필요하다 — 멈추지 않고 알림으로 간다.
+        print(f"[retention] 측정 기록을 못 썼다 — {e}", file=sys.stderr)
+    st = state.load(config.RETENTION_STATE_PATH)
+    apply_alerts(rec, pl, jobs, st, now)
+    state.save(config.RETENTION_STATE_PATH, st)
+    return rec
+
+
+# ── 배치 진입점 ─────────────────────────────────────────────────────────
+
+def _log_path():
+    return os.path.join(config.RETENTION_DIR, "measure.log")
+
+
+def _is_active(unit):
+    p = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=30)
+    return (p.stdout or "").strip().splitlines()[-1:] == ["active"]
+
+
+def run_batch():
+    """카탈로그 진입점(`batch.RUNNERS["retention_measure"]`) — 측정 자식 유닛을 띄우고 즉시 돌아온다.
+
+    `issue_triage._spawn` 과 같은 처방이다(그 머리말이 근거): `batch.service` 는 oneshot·`KillMode=control-group`
+    이라 스레드도 setsid 자식도 tick 이 끝나면 함께 죽는다 — `systemd-run --user --collect` 로 별개 유닛을 판다.
+    `du` 가 디스크를 훑으므로 그 유닛은 `Nice=10`·`IOSchedulingClass=idle` 로 돈다(`batch.service` 와 같은 값).
+    이미 도는 중이면 새로 안 띄운다. `(ok, 한 줄)` — ok 는 「띄웠다」이고 측정 결과는 기록과 알림이 말한다."""
+    import tracker
+    log = _log_path()
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    try:
+        if os.path.getsize(log) > LOG_MAX_BYTES:
+            os.replace(log, log + ".1")                     # 한 벌만 남긴다 — 회차마다 몇 줄이라 몇 년에 한 번이다
+    except OSError:
+        pass
+    subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True, timeout=30)
+    if _is_active(UNIT):
+        return True, f"측정이 이미 도는 중이다 — 유닛 {UNIT}(이번 기동은 건너뛴다)"
+    argv = ["systemd-run", "--user", f"--unit={UNIT}", "--collect",
+            f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
+            "--property=Nice=10", "--property=IOSchedulingClass=idle",
+            f"--setenv=WATCHDOG_TRACKER_DB={os.environ.get('WATCHDOG_TRACKER_DB', tracker.DB_PATH)}"]
+    for name in ("WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS"):
+        if name in os.environ:
+            argv.append(f"--setenv={name}={os.environ[name]}")
+    argv += [f"--working-directory={os.path.dirname(os.path.abspath(__file__))}", "--",
+             sys.executable, os.path.abspath(__file__), "measure"]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    except Exception as e:  # noqa: BLE001 — 자원 고갈 등 유닛 기동 실패
+        return False, f"측정 유닛을 못 띄웠다: {e}"
+    if p.returncode != 0:
+        return False, f"측정 유닛 기동 실패(rc={p.returncode}): {(p.stderr or p.stdout or '').strip()[:150]}"
+    return True, f"측정 시작 — 유닛 {UNIT}"
+
+
+# ── CLI ───────────────────────────────────────────────────────────────
+
+def _load_plugins():
+    try:
+        import plugin_registry
+        plugin_registry.load_headless(("retention",))
+    except Exception as e:  # noqa: BLE001 — 플러그인 자리가 빠져도 핵심 자리는 잰다
+        print(f"[retention] 플러그인 자리 적재 실패: {e}", file=sys.stderr)
+
+
+def summary(rec, pl, jobs, now):
+    """사람이 읽는 결과 줄들(CLI 출력)."""
+    lines = [f"보관 측정 {rec['at']} — 자리 {len(rec['places'])}곳 · 대장 밖 큰 자리 {len(rec['unlisted'])}곳 · "
+             f"{rec['took_sec']}초"]
+    for d in rec.get("df") or ():
+        lines.append(f"  디스크 {d['path']} {d['pct']}% ({fmt_bytes(d['used'])} / {fmt_bytes(d['size'])})")
+    by = {p["key"]: p for p in pl}
+    order = sorted(rec["places"].items(), key=lambda kv: -(kv[1].get("bytes") or 0))
+    for key, m in order:
+        p = by.get(key)
+        v = judge(p, m, jobs.get(key), now) if p else {"status": "ok", "size_why": "", "job_why": ""}
+        why = " · ".join(x for x in (v["size_why"], v["job_why"]) if x)
+        old = (f" 가장 오래된 것 {_days(m['oldest_days'])}"
+               if m.get("oldest_days") is not None and "가장 오래된 것" not in why else "")
+        part = " [일부만 잼]" if m.get("partial") else ""
+        if m.get("age_skipped"):
+            part += f" [나이 판정 밖 {m['age_skipped']}개 — {(p or {}).get('age_filter_why') or '거름'}]"
+        miss = " [없음]" if not m.get("exists") else ""
+        lines.append(f"  {STATUS[v['status']][1]:<10} {key:<28} {fmt_bytes(m.get('bytes')):>9}{old}{part}{miss}"
+                     + (f" — {why}" if why else "") + (f" ({m['err']})" if m.get("err") else ""))
+    for u in rec.get("unlisted") or ():
+        lines.append(f"  대장 밖   {u['path']} {fmt_bytes(u['bytes'])}")
+    for s in rec.get("scan") or ():
+        if s.get("partial"):
+            lines.append(f"  훑기 일부만 읽음 {s['root']} — {s['err']}")
+    for e in rec.get("ledger_errors") or ():
+        lines.append(f"  대장 항목 건너뜀: {e}")
+    return lines
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] != "measure" or any(a not in ("measure", "--dry-run") for a in argv):
+        print("쓰는 법: retention.py measure [--dry-run]", file=sys.stderr)
+        return 2
+    dry = "--dry-run" in argv
+    _load_plugins()
+    now = time.time()
+    rec = run_measure(dry_run=dry, now=now)
+    pl = places()
+    for ln in summary(rec, pl, rec.get("_jobs") or {}, now):
+        print(ln)
+    if dry:
+        print("(--dry-run — 기록·전이 상태·알림 없음)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

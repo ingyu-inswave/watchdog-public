@@ -68,6 +68,7 @@ import permask  # noqa: E402 — 권한 창 폰 답(이슈 #1992)
 import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래가 자리를 잡기 전에 거른다(이슈 #2112)
 import plugin_registry  # noqa: E402
 import pool_page  # noqa: E402 — 팀 모드 계정 풀 화면(팀 콘솔 P6, #1163)
+import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import setup_check  # noqa: E402 — 팀 모드 발사 준비 판정·머리 띠(이슈 #1267)
 import setup_page  # noqa: E402 — 팀 모드 `/setup` 발사 준비 화면(이슈 #1267)
 import sessionref  # noqa: E402
@@ -3551,6 +3552,12 @@ class Handler(BaseHTTPRequestHandler):
                                                            nx=(q.get("nx") or [""])[0])
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"지금 화면 조회 실패: {e}", title="지금", active="/")
+            elif u.path == retention_page.PATH:
+                # 보관 현황(이슈 #2325) — 보관 정책 대장과 마지막 측정. 읽기만 한다(그 모듈 머리말).
+                try:
+                    code, body = 200, retention_page.render_page(auth.page_token())
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
             elif u.path == fieldstart.PATH:
                 # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
                 code, body = 200, fieldstart.render_page(auth.page_token())

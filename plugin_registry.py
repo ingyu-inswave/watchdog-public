@@ -24,6 +24,10 @@
 핵심 `search` 의 갈래 하나로, 본문 트리를 `state_backup.sources()` 의 트리 하나로 더한다. 백업은
 콘솔 밖(`bin/backup-state`)에서도 담아야 하므로 `load_headless` 의 `"backups"` 종류다.
 
+보관 대장 자리(`reg.retention`, 이슈 #2325): 플러그인이 지우거나 옮기는 자리를 보관 정책 대장(`retention`)의 한 줄로
+더한다. spec 의 계약은 `retention.make_place` 다. 측정은 콘솔 밖(배치가 띄우는 `retention.py measure`)에서도 돌므로
+`load_headless` 의 `"retention"` 종류다.
+
 라우트 접두(`reg.prefix`, 판 B Task 7): mangru 의 `/ai/s/` 처럼 경로 한 갈래를 통째로 받는 GET 행이다. 페이지
 함수 계약은 `reg.get` 과 같고 콘솔 라우트 표의 접두 행으로 든다. 핵심 접두와 겹치면 표 검사
 (`routes.Registry.add` 의 접두 겹침 거절)가 그 플러그인을 끈다. 접두는 `/` 로 끝나는 두 글자 이상이다 —
@@ -120,11 +124,13 @@ FRAGMENT_SLOTS = ("home.tile", "infra.row",
                   "now.next")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
-HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema")
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention")
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
 SEARCH_SOURCES = {}
 # 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
 BACKUPS = []
+# 보관 대장 자리(이슈 #2325) [(플러그인, 키, spec)] — 콘솔은 load_all, `retention.py measure` 는 load_headless.
+RETENTIONS = []
 # 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 콘솔이 넘기는 넷은
 # `peek_agents(max_age)`, `agents_or_none()`, `load_snapshot()`, `request_host()` 다(`console.PLUGINS`).
 CONSOLE_CTX = {}
@@ -205,6 +211,7 @@ class Reg:
         self.pieces = []        # [(이름, fn)] — ⑨
         self.search_sources = []  # [(갈래, list_fn, read_fn, 접두)] — ⑦ 검색 출처(판 E)
         self.backups = []       # [("tree", 이름, path_fn)] — ⑥ 백업 대상(판 E)
+        self.retentions = []    # [(키, spec)] — 보관 대장 자리(이슈 #2325)
         self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
         self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
@@ -250,6 +257,17 @@ class Reg:
         if any(n == name for _k, n, _f in self.backups):
             raise ValueError(f"백업 이름이 겹친다: {name}")
         self.backups.append((kind, name, path_fn))
+
+    def retention(self, key, spec):
+        """보관 대장 자리(이슈 #2325). `spec` 의 칸과 검사는 `retention.make_place` 가 정본이다 — 여기서 미리 재서
+        잘못된 자리는 등록 때 그 플러그인을 끈다. `path` 는 글자나 경로 함수다 — 함수는 등록 때 `make_place` 가 한 번
+        불러 재고, 대장을 지을 때마다(`retention.plugin_places`) 다시 부른다(테스트 격리가 그 시점 값을 받게).
+        핵심 전용 칸(`age_filter`)은 받지 않는다."""
+        import retention
+        retention.make_place(key, spec, source=f"plugin:{self.name}")
+        if any(k == key for k, _s in self.retentions):
+            raise ValueError(f"보관 대장 키가 겹친다: {key}")
+        self.retentions.append((key, dict(spec)))
 
     def prefix(self, path_prefix, fn):
         """GET 접두 행. `path_prefix` 로 시작하는 경로를 전부 `fn` 이 받는다(`fn` 계약은 `get` 과 같다)."""
@@ -492,6 +510,20 @@ def _backups_check(entries, taken=None):
             raise ValueError(f"백업 이름을 이미 누가 쓴다: {n}")
 
 
+def _retention_check(entries, taken=None):
+    """보관 대장 키가 핵심 자리 키(`retention.is_core_key`)나 이미 실린 플러그인 키와 겹치면 거절한다. 사이트 설정의
+    같은 키는 겹침이 아니다 — 그쪽은 상한 칸만 덮는다(`retention.merge_places`)."""
+    if not entries:
+        return
+    import retention
+    names = [k for _p, k, _s in (RETENTIONS if taken is None else taken)]
+    for key, _spec in entries:
+        if retention.is_core_key(key):
+            raise ValueError(f"보관 대장 키가 핵심 자리 키와 겹친다: {key}")
+        if key in names:
+            raise ValueError(f"보관 대장 키를 이미 누가 쓴다: {key}")
+
+
 def _page(method, path, fn, resp, kind="exact", max_bytes=None):
     if not (isinstance(path, str) and path.startswith("/")):
         raise ValueError(f"경로는 / 로 시작하는 글자여야 한다: {path!r}")
@@ -548,6 +580,7 @@ class Host:
     check_pieces(pairs) · add_pieces(pairs) : 프롬프트 조각 묶음(⑨)을 검사 / 넣는다.
     search_sources : 갈래 → (플러그인, list_fn, read_fn, 접두) 딕셔너리 — 기본은 모듈의 `SEARCH_SOURCES`(판 E).
     backups : [(플러그인, "tree", 이름, path_fn)] — 기본은 모듈의 `BACKUPS`(판 E).
+    retentions : [(플러그인, 키, spec)] — 기본은 모듈의 `RETENTIONS`(보관 대장, 이슈 #2325).
     check_schema(entries) · add_schema(entries) : 표 묶음(④, `[(플러그인, sql, on_issue_delete)]`)을
         검사 / 넣는다(판 G — `tracker.check_plugin_schema`·`add_plugin_schema`).
     check_settings(entries) · add_settings(entries) : 설정 항목 묶음(⑥, `[(spec, group)]`)을 검사 /
@@ -573,6 +606,7 @@ class Host:
     add_pieces: object = _pieces_add
     search_sources: dict = dataclasses.field(default_factory=lambda: SEARCH_SOURCES)
     backups: list = dataclasses.field(default_factory=lambda: BACKUPS)
+    retentions: list = dataclasses.field(default_factory=lambda: RETENTIONS)
     check_schema: object = _schema_check
     add_schema: object = _schema_add
     check_settings: object = _settings_check
@@ -724,6 +758,9 @@ def load_headless(kinds, env=None, plugins_dir=None):
                 elif kind == "backups":
                     _backups_check(reg.backups)
                     BACKUPS.extend((name, *b) for b in reg.backups)
+                elif kind == "retention":
+                    _retention_check(reg.retentions)
+                    RETENTIONS.extend((name, *r) for r in reg.retentions)
                 elif kind == "schema":
                     schemas = [(name, sql, hook) for sql, hook in reg.schemas]
                     _schema_check(schemas)
@@ -819,6 +856,7 @@ def _load_one(host, name, d):
         host.check_pieces(reg.pieces)
         _search_check(reg.search_sources, host.search_sources)
         _backups_check(reg.backups, host.backups)
+        _retention_check(reg.retentions, host.retentions)
         schemas = [(name, sql, hook) for sql, hook in reg.schemas]
         host.check_schema(schemas)
         host.check_settings(reg.settings)
@@ -845,6 +883,7 @@ def _load_one(host, name, d):
     for kind, list_fn, read_fn, prefix in reg.search_sources:
         host.search_sources[kind] = (name, list_fn, read_fn, prefix)
     host.backups.extend((name, *b) for b in reg.backups)
+    host.retentions.extend((name, *r) for r in reg.retentions)
     host.add_schema(schemas)
     host.add_settings(reg.settings)
     host.add_scripts(scripts)

@@ -730,6 +730,19 @@ def _isolate_selfcheck(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_retention(tmp_path, monkeypatch):
+    """보관 정책 대장(`retention`, 이슈 #2325)의 측정 기록·전이 상태를 라이브에서 떼고, 유닛 마지막 실행 시각(서비스 종료·타이머 발동)을 묻는
+    `systemctl --user show` 를 「못 읽음」(None) 스텁으로 덮는다. `selfcheck.gather` 를 지나가는 테스트가 라이브
+    `~/.watchdog/retention/measure.jsonl` 을 읽으면 결과가 머신 상태에 매인다."""
+    import retention
+    d = tmp_path / "retention-test"
+    monkeypatch.setattr(config, "RETENTION_DIR", str(d))
+    monkeypatch.setattr(config, "RETENTION_LOG_PATH", str(d / "measure.jsonl"))
+    monkeypatch.setattr(config, "RETENTION_STATE_PATH", str(tmp_path / "retention-state-test.json"))
+    monkeypatch.setattr(retention, "unit_timestamp", lambda unit, prop, run=None: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_merge_worker_spawn(monkeypatch):
     """`merge_queue.spawn_worker` 로 나가는 실 프로세스 발사를 항상 끊는다 —
     fail closed 스텁.
@@ -952,7 +965,7 @@ def _isolate_batch_tables(monkeypatch):
     그리는 카드를 재는 테스트가 그 등록을 전제하고, 조각을 비운 화면은 테스트가 스스로 비운다.
     테스트가 더하거나 비운 것은 다음 테스트로 새지 않는다. 동작 목록(`ops.CATALOG`, ⑧)과 프롬프트
     조각(`prompt_pieces.PIECES`, ⑨)도 같은 꼴로 덮는다(판 C). 검색 출처(`SEARCH_SOURCES`)와 백업
-    대상(`BACKUPS`)도 같다(판 E). 판 G 의 표·이슈 삭제 훅·설정 셋도 같다."""
+    대상(`BACKUPS`)과 보관 대장 자리(`RETENTIONS`, 이슈 #2325)도 같다(판 E). 판 G 의 표·이슈 삭제 훅·설정 셋도 같다."""
     import console  # noqa: F401 — import 때의 load_all 을 덮기 전에 끝낸다
     import plugin_registry
     for name, base in _CORE_BATCH_TABLES.items():
@@ -976,6 +989,8 @@ def _isolate_batch_tables(monkeypatch):
     monkeypatch.setattr(prompt_pieces, "PIECES", dict(prompt_pieces.PIECES))
     monkeypatch.setattr(plugin_registry, "SEARCH_SOURCES", dict(plugin_registry.SEARCH_SOURCES))
     monkeypatch.setattr(plugin_registry, "BACKUPS", list(plugin_registry.BACKUPS))
+    # 보관 대장 자리(이슈 #2325)도 백업 대상과 같은 꼴로 덮는다.
+    monkeypatch.setattr(plugin_registry, "RETENTIONS", list(plugin_registry.RETENTIONS))
     # 판 G: 표 자리(④)·설정 자리(⑥). 설정 셋은 `defaults.add_specs` 가 갈아 끼우는 값이라
     # setattr 로 원래 값을 붙잡아 테스트 뒤 되돌린다. 채팅 프롬프트 조각의 지연 적재는
     # `batch._PLUGIN_JOBS_LOADED` 와 같은 이유로 「이미 했다」로 둔다.

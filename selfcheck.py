@@ -5,6 +5,9 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
 
 - 백업: `state_backup.BACKUP_DIR`(site.toml `[backup] dir`)이 비면 백업도 이 점검도 꺼진다.
 - TLS: `config.TLS_CERT` 파일이 없으면 점검이 꺼진다(루프백 평문 설치에는 인증서가 없다).
+- 보관 측정(이슈 #2325): 보관 정책 대장의 측정 기록(`config.RETENTION_LOG_PATH`)이 이틀 넘게 안 남았으면 실패다.
+  기록이 한 줄도 없는데 측정 배치 잡이 꺼졌거나 아직 한 번도 안 돌았으면 점검이 서지 않는다(대장은 측정 기록
+  자리를 늘 가지므로 비는 일이 없다).
 
 상태(전이 판정)와 결과는 home 의 `state.json`·`snapshot.json` 과 따로 둔다(`config.SELFCHECK_STATE_PATH`,
 `config.SELFCHECK_SNAPSHOT_PATH`). home 감시 tick 이 자기 상태 파일을 통째로 load→save 하므로 한 파일을 둘이
@@ -34,6 +37,12 @@ BACKUP_TIMER_UNIT = "backup-state.timer"       # 꺼지면 그 뒤로 한 번도
 # 늦게라도 잡는 최후의 그물**이라, 좁히는 것보다 넉넉한 쪽이 제 역할에 맞다.
 BACKUP_MAX_AGE_SEC = 48 * 3600
 TLS_WARN_DAYS = 30   # 만료 이만큼 전부터 tls_cert 점검이 부른다(인증서 경로는 `config.TLS_CERT`)
+# 보관 측정 기록의 나이 임계. 측정은 매일 03:50 한 번이라 48시간이면 한 밤을 통째로 거른 것까지는 봐준다(백업 축과
+# 같은 판단). 화면 머리의 낡음 칩도 이 값을 쓴다(`retention.MEASURE_STALE_SEC`).
+RETENTION_MAX_AGE_SEC = 48 * 3600
+# 기록이 한 줄도 없을 때, 측정 잡이 마지막으로 자식을 띄운 뒤 이만큼 지나도 기록이 없으면 실패다. 측정 예산이 30분이라
+# 6시간이면 넉넉하다. 잡이 한 번도 안 돌았으면(갓 배포한 설치) 울지 않는다 — 첫 03:50 을 기다리는 중이다.
+RETENTION_FIRST_GRACE_SEC = 6 * 3600
 
 # 알림 모양 — home `recovery.note` 와 같은 표(복구 단추가 없는 점검이라 그 표의 우선순위·태그만 쓴다).
 _PRIO = {"urgent": 5, "high": 4, "info": 3}
@@ -181,10 +190,45 @@ def check_tls_cert(not_after, now, warn_sec):
     return _result("tls_cert", True, "high", f"TLS 인증서 정상(만료까지 {days}일)", [])
 
 
+def check_retention_measure(last_ts, job_enabled, now, max_age_sec, job_last_at=None):
+    """보관 정책 대장(이슈 #2325)의 측정이 살아 있나 — 결과 또는 None(점검이 서지 않음).
+
+    `last_ts` 는 기록의 마지막 성공 회차 시각(epoch) 또는 None(한 줄도 없음), `job_enabled` 는 측정 배치 잡이 켜져
+    있나, `job_last_at` 은 그 잡이 마지막으로 돈 시각(epoch|None)이다. 기록도 없고 잡도 안 켜졌으면 재기 시작한 적이
+    없는 설치라 점검을 세우지 않는다 — 그 자리에서 울면 대장을 안 쓰는 설치가 늘 빨갛다. 잡이 켜졌는데 기록이 없으면,
+    잡이 돈 지 `RETENTION_FIRST_GRACE_SEC` 가 지났을 때만 실패다(측정 자식이 매번 죽는다). 잡이 아직 한 번도 안
+    돌았으면 첫 회차를 기다리는 중이라 서지 않는다 — 배포 당일에 울지 않게.
+
+    전이 알림은 자리마다의 상한 초과·정리 잡 이상을 측정 회차 끝에서 낸다(`retention.apply_alerts`). 그 알림은
+    측정이 돌아야 나가므로, 측정이 멎은 것은 이 5분 tick 점검이 따로 잡는다."""
+    if last_ts is None:
+        if not job_enabled or job_last_at is None or now - job_last_at <= RETENTION_FIRST_GRACE_SEC:
+            return None
+        return _result("retention_measure", False, "high",
+                       "보관 측정 기록이 한 줄도 없다 — 측정 배치 잡은 켜져 있다(배치 화면의 마지막 결과를 봐라)", [])
+    age = now - last_ts
+    if age > max_age_sec:
+        return _result("retention_measure", False, "high",
+                       f"보관 측정이 멎었다 — 마지막 측정 {_age_text(age)} 전(임계 {_age_text(max_age_sec)})", [])
+    return _result("retention_measure", True, "high", f"보관 측정 정상 — 마지막 측정 {_age_text(age)} 전", [])
+
+
+def _retention_measure(now):
+    """`check_retention_measure` 의 입력을 모은다. 대장 모듈은 함수 안에서 싣는다(retention 이 이 모듈의
+    `unit_status` 를 쓴다 — 머리에서 서로 부르면 순환이다). 입력을 못 모은 것은 실패 줄이다."""
+    try:
+        import retention
+        got = retention.selfcheck_inputs()
+    except Exception as e:  # noqa: BLE001 — 못 읽은 것은 정상이 아니다
+        return _result("retention_measure", False, "high", f"보관 측정 점검을 못 했다: {e}", [])
+    last_ts, job_enabled, job_last_at = got
+    return check_retention_measure(last_ts, job_enabled, now, RETENTION_MAX_AGE_SEC, job_last_at)
+
+
 # ── 한 회차 ───────────────────────────────────────────────────────────────
 
 def gather(now):
-    """켜진 점검의 결과 목록 — 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다)."""
+    """켜진 점검의 결과 목록 — 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정."""
     out = []
     if state_backup.BACKUP_DIR:
         out.append(check_backup_state(
@@ -193,6 +237,9 @@ def gather(now):
     if os.path.isfile(config.TLS_CERT):
         out.append(check_tls_cert(tlsserve.cert_not_after(config.TLS_CERT), now=now,
                                   warn_sec=TLS_WARN_DAYS * 86400))
+    rm = _retention_measure(now)
+    if rm:
+        out.append(rm)
     return out
 
 

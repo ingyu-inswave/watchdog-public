@@ -705,6 +705,8 @@ SUBNAV = {
     # 트랙·세션·실행은 이슈 #354 에서 인박스·판정으로 흡수됐다.
     "/infra": (("/infra", "현황", "monitoring"),
                ("/batch", "배치", "play_circle"),
+               # 보관 현황(이슈 #2325) — 정리 잡이 지키는 자리를 보는 화면이라 배치 바로 뒤다.
+               ("/retention", "보관 현황", "data_usage"),
                ("/settings", "설정", "build"), ("/keys", "단축키", "keyboard")),
 }
 
@@ -755,7 +757,8 @@ HOTKEY_DEFAULTS = {
     "/docs": "d",
     # 할 일(#1478)은 `3` — 소문자는 다 찼다(사이트 바로가기가 k 를 쓴다). 인박스 묶음의 셋째 칸이다.
     "/inbox": "n", "/notifications": "l", "/todos": "3",
-    "/infra": "f", "/batch": "b",
+    # 보관 현황(#2325)은 `4` — 소문자는 다 찼다(위 `/sessions` 주석).
+    "/infra": "f", "/batch": "b", "/retention": "4",
     "/settings": ",", "/keys": "y",
 }
 

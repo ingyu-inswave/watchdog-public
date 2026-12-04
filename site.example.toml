@@ -115,6 +115,23 @@ latest_worktree = ""
 # 상태 백업 디렉터리(절대 경로, ~ 허용). 비우면 백업과 그 점검이 꺼진다.
 dir = ""
 
+# 보관 정책 대장(이슈 #2325, `/retention` 「보관 현황」). 아래 값은 기본값이다. 상한은 알림 문턱일 뿐이고 정리 실행기가
+# 지우는 것은 바꾸지 않는다(실행기 상수는 화면의 상한 칸 아래 따로 보인다).
+# [retention]
+# scan_roots = ["~", "/var/lib/libvirt", "/srv"]   # 대장 밖 큰 자리를 훑을 뿌리(du -x 라 뿌리의 파일 시스템 안만)
+# scan_depth = 3                                  # 훑기 깊이
+# unlisted_min_gb = 20                            # 대장 밖 자리 알림 문턱 — 대장 자리를 뺀 잔여 GB
+# measure_timeout_sec = 1800                      # 측정 한 회차 전체 예산(초)
+#
+# 지우는 코드가 없는 자리(알림만)나 대장에 더할 자리. 키는 [a-z][a-z0-9_-]* 다. 칸: label·path(필수)·owner·max_gb·
+# max_age_days·disposal(비우기·옮기기·알림만, 기본 알림만)·runner(batch:<잡 키>·unit:<유닛>.service)·stale_days(기본 3,
+# 주 1회 도는 정리 잡이면 8)·note. 핵심·플러그인 자리와 같은 키를 적으면 max_gb·max_age_days·stale_days·note 만 덮는다.
+# [retention.places.vm-images]
+# label = "VM 이미지"
+# path = "/var/lib/libvirt/images"
+# disposal = "알림만"
+# max_gb = 200
+
 [issue]
 # 이슈 번호 상한. 새 이슈 번호가 이 값을 넘으면 만들기를 거절한다. 0 이면 상한이 없다.
 # 팀 콘솔은 20000 이다 — 개인 콘솔이 옮긴 뒤 새 이슈를 20001 부터 내므로 두 번호 공간이 겹치지 않는다.

@@ -163,6 +163,8 @@ CORE_MODULES = frozenset({
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
+    "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)
+    "retention_page",                    # 「보관 현황」 화면 /retention(#2325)
     "state",                             # 상태 파일 load/save/전이
     "ops",                               # 동작 목록 자리(⑧) — relay 셋과 검증
     "prompt_pieces",                     # 프롬프트 조각 자리(⑨)

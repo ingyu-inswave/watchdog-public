@@ -47,6 +47,7 @@ import peersock   # 발사분 없는 이슈의 결정 답 전달(이슈 #1047)
 import prompt_pieces
 import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이슈 #1155)
 import repos
+import retention  # 보관 자리 측정(이슈 #2325) — retention 은 잡 상태를 읽을 때만 batch 를 함수 안에서 부른다
 import sessguard   # 착지 때 같은 이슈 깨우기의 산 세션 판정(이슈 #1779 D2-2) — sessguard 는 batch 를 모른다
 import sessionref
 import state
@@ -204,6 +205,16 @@ CATALOG = {
         "run": "pan_wake",
         "seed": [("*", "08:00")],
     },
+    # 보관 자리 크기 재기(이슈 #2325) — 보관 정책 대장의 자리마다 크기·가장 오래된 것을 재고 대장 밖 큰 자리를
+    # 훑어 `~/.watchdog/retention/measure.jsonl` 에 한 줄 남기고, 상한 초과·정리 잡 이상을 전이 때만 알린다. 읽기만
+    # 하므로 켜진 채 심는다. 03:50 인 까닭: 개인 플러그인의 매시 :20·:40 칸과 04:00 백업·04:10 잡 임시 비우기를 피한
+    # 새벽 칸이다(`du` 가 수 분 걸리고 디스크를 읽는다). `run` 은 자식 유닛으로 던지고 즉시 돌아온다(retention 머리말).
+    "retention-measure": {
+        "name": "보관 자리 크기 재기",
+        "action": "command",
+        "run": "retention_measure",
+        "seed": [("*", "03:50")],
+    },
     # 이슈 관리인(이슈 #914) — 판정 대기 백로그를 위임 정책 안에서 처리하는 정기 세션.
     # 평일 09·13·17시. 볼 이슈가 0건이거나 앞 회차 실행권이 열려 있으면 게이트가 접는다.
     # 실행권은 발사가 성사된 자리(발사 후 훅)에서만 연다 — `AFTER_LAUNCH` 머리말과 같은
@@ -336,6 +347,7 @@ RUNNERS = {
     "hold_review": hold_review.run_batch,
     "dispose_digest": disposition.run_batch,
     "dispose_sample": disposition.run_sample_batch,
+    "retention_measure": retention.run_batch,
 }
 
 # 이름 → 발사해도 되나. `(통과할까, 사유)` 를 돌려준다. 게이트가 접으면 세션을 안 띄우되
@@ -656,6 +668,32 @@ def home_summary(conn, now=None):
                    if not (last.get(j["id"]) or {"ok": 1})["ok"]],
         "next": min(cands) if cands else None,
     }
+
+
+def job_briefs(keys, conn=None):
+    """보관 정책 대장(이슈 #2325)이 정리 잡의 상태를 읽는 자리 — **읽기만 한다**.
+
+    `{카탈로그 키: {"id", "name", "enabled", "last_at", "last_ok", "last_detail"}}`. 잡 행이 없는 키는 빠진다.
+    `last_at` 은 마지막 실행 행의 시각 글자(로컬, 초까지)이고 실행 이력이 없으면 None 이다(`last_ok` 도 None).
+    여기 두는 까닭은 `home_summary` 와 같다 — 잡 표를 아는 모듈은 이 파일과 `tracker.py` 둘뿐이라는 계약
+    (`tests/test_batch_eff_net.py`)을 지킨다. 마지막 실행은 `tracker.batch_last_runs` 의 질의 한 번이다."""
+    own = conn is None
+    conn = tracker.connect() if own else conn
+    try:
+        last = tracker.batch_last_runs(conn)
+        out = {}
+        for key in keys:
+            row = tracker.batch_job_by_key(conn, key)
+            if row is None:
+                continue
+            run = last.get(int(row["id"])) or {}
+            out[key] = {"id": row["id"], "name": row["name"], "enabled": bool(row["enabled"]),
+                        "last_at": run.get("at"), "last_ok": (bool(run["ok"]) if run else None),
+                        "last_detail": run.get("detail") or ""}
+        return out
+    finally:
+        if own:
+            conn.close()
 
 
 # ── 실행 ────────────────────────────────────────────────────────────────

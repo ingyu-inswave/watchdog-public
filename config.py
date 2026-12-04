@@ -709,6 +709,14 @@ SELFCHECK_STATE_PATH = os.environ.get("WATCHDOG_SELFCHECK_STATE",
 SELFCHECK_SNAPSHOT_PATH = os.environ.get("WATCHDOG_SELFCHECK_SNAPSHOT",
                                          os.path.expanduser("~/.watchdog/selfcheck.json"))
 
+# 보관 정책 대장(`retention`, 이슈 #2325)의 측정 기록 자리와 전이 상태. 기록(`measure.jsonl`)은 하루 한 줄씩 쌓는
+# append-only 이고 지우지 않는다 — 이 디렉터리 자체가 대장의 한 자리다(「알림만」). 전이 상태는 selfcheck·home 상태
+# 파일과 섞지 않는다 — 둘 다 자기 파일을 통째로 load→save 하므로 한 파일을 같이 쓰면 서로의 전이를 덮는다.
+RETENTION_DIR = os.environ.get("WATCHDOG_RETENTION_DIR", os.path.expanduser("~/.watchdog/retention"))
+RETENTION_LOG_PATH = os.path.join(RETENTION_DIR, "measure.jsonl")
+RETENTION_STATE_PATH = os.environ.get("WATCHDOG_RETENTION_STATE",
+                                      os.path.expanduser("~/.watchdog/retention-state.json"))
+
 # push 재개(이슈 #107 7항, batch.resume_on_push) — 직전 tick 의 origin/develop tip
 # 박제 자리. 저장소의 push 는 이 머신의 배치 push 뿐이라 remote-tracking ref 변화가
 # 곧 push 신호다(네트워크 불요). 감시 대상 저장소는 머지 저장소 기본 행의 path 다

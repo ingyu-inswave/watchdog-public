@@ -68,9 +68,12 @@ PAN_WAKE = ("pan-wake",)
 DISPOSE_DIGEST = ("dispose-digest",)
 # 위임 처분 표본 대조(이슈 #1963) — 지난주 위임 처분 K건을 결정으로 묻는 command 잡. 월요일 10:10.
 DISPOSE_SAMPLE = ("dispose-sample",)
+# 보관 자리 크기 재기(이슈 #2325) — 보관 정책 대장의 자리를 재는 command 잡. 매일 03:50.
+RETENTION_MEASURE = ("retention-measure",)
 # 월요일 밤에 차례가 오는 핵심 잡 — 평일 잡 전부, 월요일 잡(보류 재고·위임 처분 표본 대조), 매일 잡(판 깨우기·위임 처분
-# 요약). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
-MONDAY = ("issue-triage", "issue-steward", "hold-review", "pan-wake", "dispose-digest", "dispose-sample")
+# 요약·보관 자리 크기 재기). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
+MONDAY = ("issue-triage", "issue-steward", "hold-review", "pan-wake", "dispose-digest", "dispose-sample",
+          "retention-measure")
 
 
 # ── ① 철수(#742) ────────────────────────────────────────────────────────
@@ -198,9 +201,11 @@ def test_ensure_catalog_jobs_plants_missing_keys_on_an_already_seeded_db():
 
     added = batch.ensure_catalog_jobs(conn, FRI_EARLY)
 
-    assert sorted(added) == sorted(ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE)
+    assert sorted(added) == sorted(ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
+                          + RETENTION_MEASURE)
     keys = {(j.get("catalog_key") or "") for j in tracker.batch_jobs(conn)}
-    assert set(EFFECT + ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE) <= keys
+    assert set(EFFECT + ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
+                          + RETENTION_MEASURE) <= keys
     assert not keys & set(RETIRED), "걷어낸 키가 잡으로 심겼다"
     conn.close()
 
@@ -421,7 +426,8 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     표는 핵심 것만이다(루트 conftest 가 테스트마다 핵심 기준으로 돌린다) — 플러그인 잡의
     같은 그물은 그 플러그인 tests 에 있다."""
     runners = {name: (lambda: (True, "스텁")) for name in (
-        "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_sample")}
+        "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_sample",
+        "retention_measure")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

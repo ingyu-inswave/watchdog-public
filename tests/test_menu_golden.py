@@ -24,10 +24,10 @@ SUBNAV = {
     '/issues': (('/issues', '이슈', 'sync'), ('/calendar', '달력', 'event'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/roadmap', '로드맵', 'area_chart'), ('/projects', '프로젝트', 'label_outline'), ('/recent', '최근 처리', 'check_circle')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/chat', '채팅', 'chat'), ('/todos', '할 일', 'assignment')),
-    '/infra': (('/infra', '현황', 'monitoring'), ('/batch', '배치', 'play_circle'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
+    '/infra': (('/infra', '현황', 'monitoring'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
-HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/calendar': 'c', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/roadmap': 'r', '/projects': 'o', '/recent': 'a', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/chat': 'z', '/infra': 'f', '/batch': 'b', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/calendar': 'c', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/roadmap': 'r', '/projects': 'o', '/recent': 'a', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/chat': 'z', '/infra': 'f', '/batch': 'b', '/retention': '4', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
 # 세션은 서브탭에서 빠져 드로어에만 선다(이슈 #1420) — 그룹은 작업 그대로라 하단 탭이 켜진다.
 DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}
