@@ -103,17 +103,109 @@ def test_panel_without_a_branch_has_no_shortcut_group(no_sessions):
     assert 'class="wf-sc"' not in h
 
 
-def test_panel_decision_card_answers_back_to_flow_with_row_key(no_sessions):
+def _open_decision_ids(iid):
+    conn = tracker.connect()
+    try:
+        return [int(r["id"]) for r in tracker.decisions(conn, iid, state="open")]
+    finally:
+        conn.close()
+
+
+def _boards(h):
+    return re.findall(r'<section class="wf-dec" data-dp-root aria-label="열린 결정">(.*?)</section>', h, re.S)
+
+
+def test_panel_decision_area_is_the_shared_decision_board(no_sessions):
+    """열린 결정 자리는 지금 화면과 같은 공유 결정 판(#2280 판단 42·64, 이슈 #2344 판 4) — 옛 결정 카드(`.drow`·결정마다
+    폼)가 아니라 폼 하나(`form.dp`, `back=flow`) · 판 줄(밀어 두기·결정 화면에서 보기 — 패널엔 「전체 화면」이 있어 이슈 열기는
+    없다) · 보이는 주 단추(`[data-dp-go]`, 숨은 `.rp-acts` 밖)다. 뿌리 `[data-dp-root]` 를 decpanel.js 가 원본으로 받는다."""
+    import decision_panel
+    iid = _seed_panel_issue()
+    (did,) = _open_decision_ids(iid)
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert 'id="idec"' not in h and "drow" not in h
+    (board,) = _boards(h)
+    form = re.search(r'<form class="dp" data-dkey="dec-(\d+)" data-iid="(\d+)"[^>]*>(.*?)</form>', board, re.S)
+    assert form and form.group(1) == form.group(2) == str(iid)
+    assert ui.hidden("back", flow.BACK) in form.group(3) and ui.hidden("token", "TOK") in form.group(3)
+    assert f'name="d{did}_opt" value="1"' in board and f'name="d{did}_opt" value="2"' in board
+    # 판 줄과 주 단추는 보인다 — 숨은 행 → 판 묶음이 아니다
+    assert "rp-acts" not in board and " hidden" not in board.split("</form>", 1)[1]
+    lines = board[board.index('<div class="wf-dl">'):board.index('<div class="wf-dgo">')]
+    assert f'action="/decisions/{did}/defer"' in lines and ui.hidden("back", flow.BACK) in lines
+    assert f'href="/decisions?d={did}"' in lines and "이슈 열기" not in lines
+    go = re.search(r'<div class="wf-dgo">(<button[^>]*>.*?</button>)</div>$', board).group(1)
+    assert go == decision_panel.go(iid, _decision_rows(iid))
+    assert f'data-dp-go data-dkey="dec-{iid}"' in go
+    # 결정은 최근 기록 위, 리포트 덩이 아래
+    assert h.index('class="wf-stage') < h.index('class="wf-dec"') < h.index('<form class="wf-plog"')
+
+
+def _decision_rows(iid):
+    conn = tracker.connect()
+    try:
+        return tracker.decisions(conn, iid, state="open")
+    finally:
+        conn.close()
+
+
+def test_panel_board_marks_all_deferred_decisions(no_sessions):
+    """모두 밀어 둔 결정이면 판 머리에 그 표지, 줄은 「되올리기」(`on=0`)."""
+    iid = _seed_panel_issue()
+    (did,) = _open_decision_ids(iid)
+    conn = tracker.connect()
+    try:
+        tracker.defer_decision(conn, did, True)
+        conn.commit()
+    finally:
+        conn.close()
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    (board,) = _boards(h)
+    assert 'class="dp-snz"' in board and "되올리기" in board and ui.hidden("on", "0") in board
+
+
+def test_panel_without_open_decisions_has_no_board(no_sessions):
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "결정 없는 이슈")
+    finally:
+        conn.close()
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert "data-dp-root" not in h and "data-dp-go" not in h
+
+
+def test_panel_stage_carries_the_row_menu_with_flow_extras(no_sessions, monkeypatch):
+    """목록 행의 ⋯ 이 보이지 않게 되어(판 4) 같은 행 메뉴를 패널 상태 줄의 행 동작 옆에 단다 — 흐름 전용 인자(회차 bg,
+    브랜치 바로가기)도 목록 행과 같게 넘긴다."""
+    iid = _seed_panel_issue()
+    real_one = flow.one
+    seen = {}
+
+    def one(conn, i, **kw):
+        r = real_one(conn, i, **kw)
+        r.update(next_bg="abcd1234", shortcuts=[("코드", "/code/x", "difference")])
+        return r
+
+    def spy(r, token, back, **kw):
+        seen.update(iid=r["id"], token=token, back=back, **kw)
+        return '<details class="rowmenu">SPY</details>'
+
+    monkeypatch.setattr(flow, "one", one)
+    monkeypatch.setattr(issues, "_row_menu", spy)
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert seen == {"iid": iid, "token": "TOK", "back": "/issues", "round_bg": "abcd1234",
+                    "shortcuts": [("코드", "/code/x", "difference")]}
+    stage = h[h.index('class="wf-stage'):]
+    stage = stage[:stage.index("</div>")]
+    assert stage.endswith('<details class="rowmenu">SPY</details>')
+    assert stage.index("data-nav-main") < stage.index("rowmenu")
+
+
+def test_panel_stage_row_menu_is_the_real_menu(no_sessions):
     iid = _seed_panel_issue()
     _code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert 'id="idec"' not in h                              # 패널의 결정 카드는 상세 앵커를 안 단다
-    rows = re.findall(r'<div class="row drow" id="d\d+" tabindex="-1"([^>]*)>', h)
-    assert rows and all(r.startswith(f' data-key="issue-{iid}"') for r in rows)
-    forms = re.findall(r'<form[^>]*action="/decisions/\d+/answer"[^>]*>(.*?)</form>', h, re.S)
-    assert len(forms) >= 3                                   # 선택지 둘 + 직접
-    for f in forms:
-        assert ui.hidden("back", flow.BACK) in f and ui.hidden("token", "TOK") in f
-    assert 'name="opt" value="1"' in h and 'name="opt" value="2"' in h
+    stage = h[h.index('class="wf-stage'):h.index('class="wf-dec"')]
+    assert '<details class="rowmenu">' in stage and f'action="/issues/{iid}/state"' in stage
 
 
 def test_panel_shows_last_five_timeline_events(no_sessions):
@@ -148,7 +240,9 @@ def test_panel_for_chain_member_draws_the_representative_and_member_decisions(no
         conn.close()
     _code, h = fv.render_panel("TOK", root, now=NOW)
     assert f'data-panel="{child}"' in h                      # 표시 행은 말단 미완 이슈
-    assert f'data-key="issue-{child}"' in h and "뿌리의 물음" in h
+    # 결정 판은 결정이 있는 구성원 이슈의 것이다 — 보내기 단위(accept-proposals)가 이슈 하나라 판의 열쇠·폼이 그 이슈다
+    (board,) = _boards(h)
+    assert f'data-dkey="dec-{root}" data-iid="{root}"' in board and f'data-dp-go data-dkey="dec-{root}"' in board
 
 
 def test_panel_missing_issue_is_404_with_same_root(no_sessions):
@@ -218,6 +312,24 @@ def test_flow_page_has_no_meta_refresh_and_carries_flow_js(monkeypatch):
     assert 'http-equiv="refresh"' not in h
     assert f"<script>{ui.FLOW_JS}</script>" in h
     assert 'data-frag="/merge/strip"' not in h and fv.DETAIL_SLOT in h      # 머지 띠는 이슈 화면에서 뺐다(이슈 #2344)
+
+
+def test_flow_page_carries_the_decision_board_scripts_after_the_engine(monkeypatch):
+    """패널 결정 판(이슈 #2344 판 4) — 결정 판 클라이언트(decpanel)와 「방금 처리」 기록(recent_done)을 싣는다. 판은 유예
+    엔진(swipe)을 쓰니 그 뒤다. 행 → 판 부품(rowpanel)은 싣지 않는다 — 데스크톱에 `aside#rp-panel` 이 뜨면 안 된다."""
+    monkeypatch.setattr(flow, "build", lambda conn, now=None: ([], [], ""))
+    h = fv.render_page("TOK")
+    at = {k: h.index(f"<script>{getattr(ui, k)}</script>") for k in ("SWIPE_JS", "RECENT_DONE_JS", "DECPANEL_JS")}
+    assert at["SWIPE_JS"] < at["RECENT_DONE_JS"] < at["DECPANEL_JS"]
+    assert str(ui.ROWPANEL_JS) not in h
+
+
+def test_refused_mark_on_issues_is_still_the_turn_view(no_sessions):
+    """패널 결정 판의 「제안대로」가 거절된 결정을 품으면 서버는 `/issues?nx=refused` 로 돌려보낸다(`flow.FLOW_REFUSED_LOC`) —
+    그 주소도 차례별 보기다(상태별 목록으로 새지 않는다)."""
+    with LiveConsole() as c:
+        s, body = c.get(flow.FLOW_REFUSED_LOC)
+        assert s == 200 and 'data-pane="list"' in body and 'data-pane="ilist"' not in body
 
 
 # ── 머지 띠(태스크 8) ──────────────────────────────────────────────────────

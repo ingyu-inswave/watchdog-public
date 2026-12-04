@@ -250,7 +250,17 @@ def test_toolbar_menu_items():
         ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/merge", "머지 큐 열기")]
     assert "칸 읽는 법" in menu and "원판 세션 · 고리 머지 · 칸에 대면 단계 이름" in menu
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 거르기 칸" in menu and "<kbd>j</kbd>" in menu
-    assert "칸 읽는 법" not in fv.toolbar("list") and "칸 읽는 법" not in fv.toolbar("chains")
+    # 키와 행 누르는 법(#2280 판단 88) — Enter·`.`, 폰 누름·길게 누름, 데스크톱 누름·두 번 누름
+    legend = menu[menu.index('<div class="wf-legend-b">'):menu.index("</details>")]
+    assert re.findall(r"<p>(.*?)</p>", legend) == [
+        "원판 세션 · 고리 머지 · 칸에 대면 단계 이름",
+        "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 이슈 열기 · "
+        "<kbd>.</kbd> 행 메뉴",
+        "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트",
+        "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"]
+    for v in ("list", "chains", "made"):
+        other = fv.toolbar(v)
+        assert "칸 읽는 법" not in other and "길게 누르면" not in other and "<kbd>Enter</kbd>" not in other
 
 
 def test_toolbar_filter_field_contract():
@@ -341,7 +351,7 @@ def test_keys_f_tries_the_filter_field_first():
 def test_flow_js_refresh_carries_the_filter_and_typing_does_not_block_it():
     js = ui.FLOW_JS
     assert "frag('/issues/flow' + fq())" in js and "window._wfRefresh = function(){ return refreshList(true); };" in js
-    busy = js[js.index("function busy(){"):js.index("function dirty(){")]
+    busy = js[js.index("function busy(){"):js.index("function dirty(except){")]
     assert "[data-wd-filter]" in busy
 
 
@@ -401,8 +411,8 @@ def test_rows_carry_ids_and_title_for_the_on_screen_filter():
                                                  {"id": 11, "state": "open", "done_at": None}])
     rows = _rows([rep]) + _rows([], sess=[_sess(None, "work", "working", bg="dddddddd")])
     h = fv.render_list(rows, token="TOK")
-    assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;">' in h
-    assert re.search(r'data-key="bg-dddddddd" data-ids="" data-title="[^"]+">', h)
+    assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp>' in h
+    assert re.search(r'data-key="bg-dddddddd" data-ids="" data-title="[^"]+" data-lp>', h)
     conn = tracker.connect()
     a = new_issue(conn, "상태별 행", body="본문 낱말 코끼리")
     conn.close()

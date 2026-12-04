@@ -339,6 +339,8 @@ def handle_accept_proposals(iid, form):
     loc = flow.back_loc(form) or issues.detail_loc(int(iid), issues.safe_back(_f(form, "iback") or "/issues"))
     if fail and _f(form, "back") == flow.NOW_BACK:
         loc = flow.NOW_REFUSED_LOC      # 지금 화면 — 받지 않은 결정이 있다는 표식(리뷰 I2, web/swipe.js 가 거절로 센다)
+    elif fail and _f(form, "back") == flow.BACK:
+        loc = flow.FLOW_REFUSED_LOC     # 이슈 화면 패널의 결정 판(이슈 #2344 판 4) — 같은 표식
     return 200, {"ok": ok, "fail": fail, "open_left": left, "resume": resume or ""}, loc
 
 

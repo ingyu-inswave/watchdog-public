@@ -75,6 +75,9 @@ NOW_DISMISS_BACK = "now-dismiss"
 # 지금 화면 결정 판의 「제안대로」(`decisions.handle_accept_proposals`)가 받지 않은 결정이 있을 때 돌아갈 곳(리뷰 I2) — 경로는
 # `/` 그대로라 엔진(web/swipe.js `backHere`)이 「돌아왔다」로 보고, 표식 `nx=refused` 로 거절을 가른다. `back` 값이 아니다
 NOW_REFUSED_LOC = "/?nx=refused"
+# 같은 것의 이슈 화면 판(이슈 #2344 판 4 — 패널의 결정 판이 `back=flow` 로 보낸다). 경로 `/issues` 에 쿼리가 `q`·`nx` 뿐이면
+# 콘솔이 차례별 보기를 그린다(`console.py` `/issues` 갈래)
+FLOW_REFUSED_LOC = "/issues?nx=refused"
 # 알림함 이슈별 묶음 머리의 같은 동작(이슈 #1327 2라운드) — 동작 뒤 알림함으로 돌아온다
 NOTIF_BACK = "notif"
 # 할 일 화면(`/todos`, 이슈 #2145)의 동작 뒤 돌아올 자리
@@ -494,7 +497,7 @@ def _sort_key(r, order):
 
 
 def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blockers=None, branches=None,
-         viewer=None, sess_users=None, member_issues=None):
+         viewer=None, sess_users=None, member_issues=None, pending=None):
     """재료 → 작업 흐름 행 목록(묶음 순, 묶음 안 정렬까지). 순수 함수.
 
     issues: `collapse_chains` 를 거친 사슬 대표 행(정렬 그대로). `_members`(사슬 구성원 [{id, state, done_at}])가
@@ -513,6 +516,9 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     member_issues: 사슬의 표시 이슈가 아닌 진행 구성원 id → 이슈 행(지금 화면만 준다 — `collect(include_doing=True)`).
       주면 그 구성원이 멈춤 정의에 맞을 때 제 id 의 멈춤 행을 더한다(`now="stall"`) — 사슬은 가장 작은 미완 id 를 보이므로
       표시 이슈만 재면 뒤 구성원의 멈춤이 샌다(spec §2 「빠짐없이」, 머지 전 리뷰 Important 2). 차례별 보기는 주지 않는다.
+
+    pending: 이슈 id → 밀어 두지 않은 열린 결정 수(`open_decision_counts(pending_only=True)`). 주면 「답하기」 행의 열린 결정이
+      모두 밀어 둔 것일 때 `deferred` 를 참으로 단다 — 차례별 행 꼬리 앞 낱말을 흐리게 칠 재료다(#2280 판단 87). None 이면 늘 거짓.
 
     최근 끝남은 늦게 닫힌 `DONE_CAP` 개만 싣고, 실은 행마다 잘린 수를 `closed_more` 에 단다(그림이 「더 보기」를 그린다)."""
     reports, blockers, branches = reports or {}, blockers or {}, branches or {}
@@ -545,6 +551,8 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
                            dec_iid=max((x for x in ids if dcounts.get(x, 0) > 0), default=None),
                            blockers=[b for x in ids for b in blockers.get(x, ()) if b not in ids],
                            branch=branches.get(i["id"]), mine_turn=_turn_is_mine(i, last_user, viewer))
+        r["deferred"] = (pending is not None and r["action"]["kind"] == "answer"
+                         and not sum(pending.get(x, 0) for x in ids))
         out.append(r)
         out += _member_stalls(i, r, member_issues or {}, mine, by_req.get(i["id"], []), dcounts, blockers, ids,
                               superseded=superseded, now=now, viewer=viewer, sess_users=sess_users)
@@ -662,7 +670,8 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
                 if r and r.get("kind") != "idea" and not ((r.get("archived_until") or "") > today):
                     member_issues[m["id"]] = r
     return {"issues": issues, "sess_rows": srows, "merges": merges,
-            "dcounts": tracker.open_decision_counts(conn), "today": today, "now": now,
+            "dcounts": tracker.open_decision_counts(conn), "pending": tracker.open_decision_counts(conn, pending_only=True),
+            "today": today, "now": now,
             "reports": tracker.latest_report_ids(conn, ids), "blockers": tracker.open_blockers_map(conn, ids),
             "branches": (_branches(conn, issues, merges, probe if probe is not None else links.Probe())
                          if branches else {}),
@@ -701,6 +710,7 @@ def one(conn, iid, *, now=None, viewer=None):
     got = rows([rep], srows, merges, tracker.open_decision_counts(conn), today=today, now=now,
                reports=tracker.latest_report_ids(conn, ids), blockers=tracker.open_blockers_map(conn, ids),
                branches=_branches(conn, [rep], merges, probe),
-               viewer=viewer, sess_users=last_session_users(conn) if viewer is not None else {})
+               viewer=viewer, sess_users=last_session_users(conn) if viewer is not None else {},
+               pending=tracker.open_decision_counts(conn, pending_only=True))
     row = next((r for r in got if r["iid"] == rep["id"]), None)
     return attach_shortcuts([row], probe)[0] if row is not None else None

@@ -3430,9 +3430,10 @@ class Handler(BaseHTTPRequestHandler):
                     if uniq is not None:
                         self._redirect(uniq.href)
                         return
-                if {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)} <= {"q"}:
+                if {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)} <= {"q", "nx"}:
                     # 맨 `/issues` 는 작업 흐름(이슈 #1082, spec 1055 §5.4 태스크 6) — ssh(agents) 없이 세션 목록
                     # 캐시를 빌린다. 거르기 글 `q` 하나만 실린 주소도 차례별이다(이슈 #2344 — 거르기 칸이 주소에 남긴다).
+                    # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)이다 — 엔진이 읽고 화면은 그대로다.
                     # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`·빠른 등록 `added`) 아래 상태별 목록이다.
                     try:
                         code, body = 200, flow_view.render_page(auth.page_token(), ttyd_base=ttyd_base(), q=iq)

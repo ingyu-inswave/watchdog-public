@@ -7,9 +7,10 @@
 - `cells(row)` — 압축 1 의 12×8px 아홉 칸(세션 다섯, 틈 하나, 머지 넷). 평소 숨고 행(`.wf-row`)에 올려 놓거나
   포커스하거나 고른 행(`.sel`)에서만 펼친다(결정 D8 9 고리와 포커스 펼침).
 - `mark(row)` — 둘을 한 자리에.
-- `render_list(rows, *, token, ttyd_base)` — 묶음 넷과 행(`.wf-row[data-nav-item]`, 행 동작 하나에 `data-nav-main`,
-  `.` 행 메뉴는 `issues._row_menu`). 행 동작 폼은 `back=flow` 를 싣는다(`flow.back_loc`). 묶음마다 카드 하나이고
-  머리(색 점, 이름, 개수 알약)는 카드 위에 선다 — 세션 목록과 같은 꼴(이슈 #1116, spec 1113 §4.3).
+- `render_list(rows, *, token, ttyd_base)` — 묶음 넷과 행(`.wf-row[data-nav-item]`, 행 본문 링크 `a.wf-go` 에
+  `data-nav-main` — #2280 꼴, `row_html`). 행 동작과 `.` 행 메뉴(`issues._row_menu`)는 숨은 `.wf-a` 에 남는다. 행 동작 폼은
+  `back=flow` 를 싣는다(`flow.back_loc`). 폰 길게 누름 시트의 재료(열린 결정 판·동작 줄)는 행 끝 숨은 덩이다(`_sheet`).
+  묶음 머리(색 점, 이름, 개수 알약)는 목록 위에 선다(이슈 #1116, spec 1113 §4.3).
 - 단추 꼴(spec 1113 §4.5) — 내 차례 행만 아이콘+글 채운 단추, 나머지 구획과 이슈 없는 행은 아이콘만 유령 단추
   (`aria-label` 이 이름, 툴팁이 누르면 일어나는 일). 한 번뿐인 머리 동작(접기, 지금 push, 머지 큐, 전체 화면)은
   글만 쓴다.
@@ -126,6 +127,9 @@ SEGMENTS = (("turn", "/issues", "차례별", "차례별 — 다음에 누가 움
             ("list", LIST_HREF, "상태별", "상태별 — 저장된 상태로 묶음"))
 FILTER_PLACEHOLDER = "번호·제목으로 거르기 — 본문은 검색 창"
 LEGEND = "원판 세션 · 고리 머지 · 칸에 대면 단계 이름"
+# 행 누르는 법(#2280 판단 88) — 폰은 탭이 상세·길게 누름이 시트, 1180px 이상은 누름이 패널·두 번 누름이 상세(flow.js)
+LEGEND_TOUCH = "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트"
+LEGEND_DESK = "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"
 # 구획 색 — 머리 점과 개수 알약이 같이 쓴다(spec 1113 §4.3). 내 차례 호박, 진행 중 강조색, 최근 끝남 초록, 대기 회색.
 # 머리 아이콘은 없다(§4.5 규칙 4 — 같은 아이콘이 행 동작과 뜻을 다퉜다)
 _BUCKET_TONE = {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
@@ -152,8 +156,8 @@ def _jump_re():
 
 def _more_menu(view, extra=None):
     """도구줄 ⋯ — 하루 한 번도 안 쓰는 것을 접는다(#2280 판단 88). 데스크톱·폰 모두 행 메뉴와 같은 펼침 메뉴
-    (`details.rowmenu` — 바깥 누름 닫기·화살표는 `rowmenu.js`). 「칸 읽는 법」은 옛 범례 글을 옮긴 접이이고 차례별에서만
-    뜻이 있다(r1 점검 문항 30). 「사슬 보기」는 사슬 보기 자신에서는 뺀다(지금 쪽을 가리킨다).
+    (`details.rowmenu` — 바깥 누름 닫기·화살표는 `rowmenu.js`). 「칸 읽는 법」은 옛 범례 글을 옮긴 접이(키와 행 누르는 법도 —
+    판단 88)이고 차례별에서만 뜻이 있다(r1 점검 문항 30). 「사슬 보기」는 사슬 보기 자신에서는 뺀다(지금 쪽을 가리킨다).
     extra: 그 보기만의 맨 앞 항목 [(이름, 주소)] — 만든 순의 차례 바꾸기(판단 11: 번호 차례 뒤집기, #2348 판단 79: 「처리된
     순으로」·「만든 순으로」). (이름, 주소) 하나만 줘도 된다. 주소는 거르기 글을 실은 채라 `data-keepq` 를 달아 치는 동안
     `issuefind.js` 가 글을 고쳐 단다."""
@@ -166,7 +170,9 @@ def _more_menu(view, extra=None):
     if view == "turn":
         items += ('<details class="wf-legend"><summary class="mi">칸 읽는 법</summary>'
                   f'<div class="wf-legend-b"><p>{ui.esc(LEGEND)}</p>'
-                  '<p><kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동</p></div></details>')
+                  '<p><kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · '
+                  '<kbd>Enter</kbd> 이슈 열기 · <kbd>.</kbd> 행 메뉴</p>'
+                  f'<p>{ui.esc(LEGEND_TOUCH)}</p><p>{ui.esc(LEGEND_DESK)}</p></div></details>')
     tip = " · ".join(x for x in (*(n for n, _u in extra), "사슬 보기" if view != "chains" else "", "기술지원 시작",
                                     "머지 큐 열기", "칸 읽는 법" if view == "turn" else "") if x)
     # `wf-tools` — `wf-more` 는 최근 끝남 「최근 처리에서 더 보기」 링크(12px 글)의 이름이라 겹치면 ⋯ 가 작은 글자로 선다
@@ -267,8 +273,8 @@ def action(row, *, token="", ttyd_base="", compact=True):
     """행 동작 하나(spec §5.4 판단 2) — `data-nav-main` 을 단 링크나 폼 단추 하나. 행의 Enter 가 이것을 누른다.
     compact: 목록 행(구획 규칙대로 아이콘만일 수 있다). 상세 패널은 False 로 늘 아이콘+글이다.
 
-    답하기는 상세의 결정 카드(`#idec`)로 간다. 1180px 이상의 상세 패널이 서면(태스크 7) `flow.js` 가 이 링크를
-    가로채 패널의 결정 행에 포커스를 준다 — 숫자 키가 거기서 답한다. 좁은 화면과 패널 전에는 상세가 그 자리다.
+    답하기는 상세의 결정 카드(`#idec`)로 간다. 1180px 이상에서 패널이 서면 `flow.js` 가 이 링크(목록 행의 숨은 원본이든
+    패널 상태 줄의 것이든)를 가로채 패널의 결정 판(첫 보기 줄)에 포커스를 준다. 좁은 화면과 패널 전에는 상세가 그 자리다.
     질문 카드·권한 창 행의 「답하기」(reply)는 터미널에 붙는다 — 결정 답하기(`call_split`)와 아이콘(`terminal`)으로 갈린다."""
     import issues
     a = row["action"]
@@ -326,18 +332,55 @@ def swipe_go_attrs(iid, talk_href=""):
             f' data-go-talk="{ui.esc(ui.addr(talk))}" data-go-info="{ui.esc(ui.addr(f"/issues/{int(iid)}"))}"')
 
 
+# 꼬리 앞 낱말 색(#2280 판단 87) — 구획 → 지금 쪽 낱말 색 클래스(`.nw-k` + `.st-*`, `now_list._k` 와 같은 꼴)
+_TAIL_TONE = {"me": "warn", "run": "ok", "done": "ok", "wait": "mute"}
+
+
+def tail_tone(row):
+    """꼬리 앞 낱말의 색 — 판정은 다시 하지 않고 흐름 행이 이미 낸 값만 읽는다. 「답하기」 행의 열린 결정이 모두 밀어 둔
+    것(`deferred`)이면 흐린 색, 그 밖은 구획 색. 실패는 앞 낱말이 아니라 「실패」 낱말 자체가 칠해진다(`tail`)."""
+    if row["bucket"] == "me" and row.get("deferred"):
+        return "mute"
+    return _TAIL_TONE[row["bucket"]]
+
+
+def _failed(row):
+    """흐름이 이미 낸 실패 신호 — 열린 실패 요청(`fail_rid`) 또는 고리 가운데 ✕(`center == "f"`). 새 판정이 아니다."""
+    return bool(row.get("fail_rid")) or row.get("center") == "f"
+
+
+def tail(row):
+    """행 꼬리 — 흐름 상태 글(`row["status"]`, 「단계 · 나머지」) 그대로, 앞 낱말(첫 「 · 」 앞) 하나만 구획 색을 입힌다.
+    실패 행(`_failed`)은 나머지 글 안 「실패」로 시작하는 첫 낱말(「실패」·「실패한」)을 위험 색으로 따로 칠한다(#2280 판단 87
+    「실패 낱말은 --danger」) — 앞 낱말은 구획 색 그대로다."""
+    head, sep, rest = (row["status"] or "").partition(" · ")
+    out = f'<span class="nw-k st-{tail_tone(row)}">{ui.esc(head)}</span>'
+    if not sep:
+        return out
+    words = rest.split(" ")
+    hit = next((i for i, w in enumerate(words) if w.startswith("실패")), None) if _failed(row) else None
+    return out + " · " + " ".join(f'<span class="nw-k st-bad">{ui.esc(w)}</span>' if i == hit else ui.esc(w)
+                                  for i, w in enumerate(words))
+
+
 def row_html(row, *, token="", ttyd_base="", over=False):
-    """행 하나 — `.wf-row[data-nav-item][data-key]`. 제목 줄(번호와 제목은 상세 링크), 단계 표시와 상태 글과
-    비용·걸린 시간(폰은 숨김), 오른쪽에 행 동작 하나와 `.` 행 메뉴. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`)."""
+    """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 이슈 상세 —
+    이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
+    꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
+    40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다 — 이슈 상세(판단 42).
+
+    행 동작과 `.` 행 메뉴(`.wf-a`)는 DOM 에만 남고 CSS 가 숨긴다 — `.` 키가 연 메뉴만 보인다. 행 동작은 `data-nav-main` 을
+    떼고 싣는다. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`)."""
     import issues
     title = row["title"]
     if row["free"]:
-        head = f'<span class="free">이슈 없음</span>{ui.esc(title)}'
+        href = f'/sessions?s={row.get("bg8") or row["key"][3:]}'
+        head = f'<span class="free">이슈 없음</span> {ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
+        full = title
     else:
-        head = (f'<a href="{ui.base()}/issues/{row["iid"]}"><span class="id">#{row["iid"]}</span>'
-                f'{ui.esc(title)}</a>')
-    hot = row["bucket"] == "me"
-    st = f'<span class="wf-st{" hot" if hot else ""}" title="{ui.esc(row["status"])}">{ui.esc(row["status"])}</span>'
+        href = f'/issues/{row["iid"]}'
+        head = f'<span class="id">#{row["iid"]}</span> {ui.esc(title)}'
+        full = f'#{row["iid"]} {title}'
     # 흐름 전용 인자(이슈 #1117·#1119) — 회차 끝 행에만 「다음 회차 띄우기」, 브랜치가 있는 행엔 바로가기 묶음(§4.7).
     # 상태별 보기(`?view=list`)의 행 메뉴는 이 인자를 안 받는다(f3)
     menu = (issues._row_menu(row["issue"], token, "/issues", round_bg=row.get("next_bg"),
@@ -348,11 +391,50 @@ def row_html(row, *, token="", ttyd_base="", over=False):
     done = row["bucket"] == "done" and not (row.get("session") or {}).get("live")
     # 진행 중 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376)
     go = swipe_go_attrs(row["iid"]) if row["bucket"] == "run" and not row["free"] else ""
+    act = action(row, token=token, ttyd_base=ttyd_base).replace(" data-nav-main", "")
+    lp, sheet = _sheet(row, token=token, ttyd_base=ttyd_base)
     return (f'<div class="wf-row{" done" if done else ""}"{" hidden data-wover" if over else ""}'
-            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}>'
-            f'<div class="wf-t" title="{ui.esc(title)}">{head}</div>'
-            f'<div class="wf-m">{mark(row)}{st}{_cost(row)}</div>'
-            f'<div class="wf-a">{action(row, token=token, ttyd_base=ttyd_base)}{menu}</div></div>')
+            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}>'
+            f'<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
+            f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t>{head}</span>{cells(row)}'
+            f'<span class="wf-st" data-lp-m title="{ui.esc(row["status"])}">{tail(row)}</span>{_cost(row)}</a>'
+            f'<div class="wf-a">{act}{menu}</div>{sheet}</div>')
+
+
+# 폰 길게 누름 시트의 줄 이름(#2280 판단 41)
+SHEET_TALK = "세션에 보내기"
+SHEET_OPEN = "이슈 열기"
+SHEET_ROUND = "다음 회차 띄우기"
+
+
+def _sheet(row, *, token="", ttyd_base=""):
+    """폰 길게 누름 시트의 숨은 재료(#2280 판단 41, 이슈 #2344 판 4) — (행 표식, HTML). `web/flow.js` 가 공통 밀기 엔진의 상세
+    시트(`esqSwipe.detail`)에 `[data-lp]` 행을 알리고, 엔진이 이 숨은 덩이를 복제해 시트를 짓는다(행 → 판 공용 부품 `rowpanel`
+    의 숨은 덩이 꼴 그대로 — `.rp-info` 덧줄, `.rp-acts` 의 자식 하나가 줄 하나, `[data-rp-primary]` 가 맨 아래 채운 주 단추).
+
+    - 덧줄: 그 행에 열린 결정이 있으면(`row["board"]`, `_attach_boards`) 공유 결정 판(`decision_panel.render`, 복귀 `back=flow`).
+      그 행은 판의 원본 뿌리라 `data-dp-root`(web/decpanel.js 가 시트 주 단추 → 원본 누름을 받아 10초 유예로 보낸다)와
+      `rowpanel.FULL`(시트 92%)·`rowpanel.KEEP` 표식을 단다. 주 단추는 `decision_panel.go`.
+    - 줄: 행 동작(흐름 동작 차례 그대로 — 패널처럼 늘 아이콘+글), 「다음 회차 띄우기」(회차 끝 행), 「세션에 보내기」(이슈 대화 면),
+      「이슈 열기」. 이슈 없는 세션 행은 행 동작 하나. 최근 기록·작성칸은 싣지 않는다(상세의 몫).
+    행 동작은 `data-nav-main` 을 뗀다 — 행의 Enter 표적은 본문 링크 하나다."""
+    import decision_panel
+    import flow
+    import rowpanel
+    lines = action(row, token=token, ttyd_base=ttyd_base, compact=False).replace(" data-nav-main", "")
+    if not row["free"]:
+        iid = row["iid"]
+        if row.get("next_bg"):
+            lines += (f'<form action="{ui.base()}/sessions/launch" method="post">' + ui.hidden("token", token)
+                      + ui.hidden("iid", str(iid)) + ui.hidden("s", row["next_bg"]) + ui.hidden("back", flow.BACK)
+                      + f'<button type="submit">{ui.icon("play_circle")} {SHEET_ROUND}</button></form>')
+        lines += (f'<a href="{ui.esc(ui.addr(f"/issues/{iid}/talk"))}">{ui.icon("forum")} {SHEET_TALK}</a>'
+                  f'<a href="{ui.esc(ui.addr(f"/issues/{iid}"))}">{ui.icon("article")} {SHEET_OPEN}</a>')
+    d = row.get("board")
+    if not d:
+        return " data-lp", rowpanel.acts(lines, "")
+    return (" data-lp data-dp-root" + rowpanel.FULL + rowpanel.KEEP,
+            rowpanel.acts(lines, decision_panel.go(int(d["issue"]["id"]), d["rows"])) + rowpanel.info(_board(token, d)))
 
 
 def filter_attrs(row):
@@ -379,14 +461,15 @@ def _fold(rows, keep, label, *, token, ttyd_base):
 def _halt_row(label, why, now):
     """머지 큐 정지 행(이슈 #2344 판단 48) — 「내 차례」 맨 위 한 행. 누르면 재개 단추가 있는 머지 큐 화면이다. 시각은 정지
     사유 머리(`merge_worker._set_halt` 가 `YYYY-MM-DDTHH:MM:SS · …` 로 적는다)에서 읽고, 없으면(손으로 세운 정지) 뺀다.
-    `data-key` 가 `halt-` 라 흐름 패널·첫 행 고르기(`flow.js` rowOf)는 이 행을 건너뛴다."""
+    `data-key` 가 `halt-` 라 흐름 패널·첫 행 고르기(`flow.js` rowOf)는 이 행을 건너뛴다. 꼴은 이슈 행과 같다(`row_html` —
+    원판 자리에 경고 아이콘, 꼬리는 「머지 큐에서 다시 돌린다」)."""
     m = re.match(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})", why or "")
     since = _hm_or_day(m.group(1), now) if m else ""
     head = " · ".join(p for p in ("머지 큐가 멈췄다", label, f"{since} 부터" if since else "") if p)
     return (f'<div class="wf-row wf-stop" data-nav-item data-key="halt-{ui.esc(label)}">'
-            f'<div class="wf-t"{ui.tip(why)}><a href="{ui.addr("/merge")}" data-nav-main>'
-            f'<span class="wf-danger">{ui.icon("warning")}</span>{ui.esc(head)}</a></div>'
-            '<div class="wf-m"><span class="wf-st">머지 큐에서 다시 돌린다</span></div></div>')
+            f'<a class="wf-go" href="{ui.addr("/merge")}" data-nav-main{ui.tip(why)}>'
+            f'<span class="wf-ic wf-danger">{ui.icon("warning")}</span><span class="wf-t">{ui.esc(head)}</span>'
+            '<span class="wf-st">머지 큐에서 다시 돌린다</span></a></div>')
 
 
 def guide(q, nomatch=False, *, made=False, made_n=None):
@@ -506,7 +589,8 @@ def _build(now):
     import tracker
     conn = tracker.connect()
     try:
-        return flow.build(conn, now=now, **_viewer())
+        rows, notes, stale = flow.build(conn, now=now, **_viewer())
+        return _attach_boards(conn, rows), notes, stale
     finally:
         conn.close()
 
@@ -622,6 +706,9 @@ def render_page(token, *, ttyd_base="", now=None, q=""):
             + f"<script>{ui.FLOW_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"
+            # 패널의 결정 판(이슈 #2344 판 4, #2280 판단 64) — 엔진(swipe) 뒤. 「방금 처리」 기록(recent_done)은 이 화면에 자리가
+            # 없고 같은 탭 기록에만 넣는다 — 「지금」으로 가면 「결정 다시 열기」가 거기 있다(답한 토스트가 가리키는 곳)
+            + f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.DECPANEL_JS}</script>"
             # 패널의 머지 진행 띠(이슈 #1328) — 패널은 innerHTML 로 끼니 받는 스크립트를 쪽에 미리 싣는다
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
     return ui.page(TITLE, body, active="/issues", subtitle=sub)
@@ -719,9 +806,8 @@ def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
     """`GET /issues/<id>/panel` — 1180px 이상에서 목록 오른쪽 `[data-pane=detail]` 에 끼는 조각(`web/flow.js`).
     (상태 코드, html). 뿌리는 `.wf-panel[data-panel=<표시 행 id>]` 하나, 실패는 같은 꼴의 경고 상자다.
 
-    머리(번호, 전체 화면), 제목, 칩 줄(상세 `#iset` 으로), 큰 아홉 칸, 상태 글과 행 동작, 리포트 덩이(최근 셋 — 이슈 #2344
-    판 2, `made_view.reports_block`), 열린 결정(`issues.decision_card` —
-    숫자·d·u 키가 그대로 먹는다, 답하면 `back=flow` 로 `/issues` 에 돌아와 같은 행에 포커스), 최근 기록 다섯, 짧은
+    머리(번호, 전체 화면), 제목, 칩 줄(상세 `#iset` 으로), 큰 아홉 칸, 상태 글과 행 동작·행 메뉴(⋯), 리포트 덩이(최근 셋 —
+    이슈 #2344 판 2, `made_view.reports_block`), 열린 결정(공유 결정 판 — `_panel_decisions`), 최근 기록 다섯, 짧은
     작성칸. 사슬 구성원의 열린 결정도 함께 낸다(행의 결정 수가 구성원 합이다).
 
     agents: 살아 있는 세션 목록(`console.peek_agents(PANEL_AGENTS_AGE)` 의 캐시 값, 비었으면 `_agents_or_none`, None 은 조회 실패) — 작성칸 위 「대화 면에서
@@ -739,7 +825,7 @@ def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
             row = flow.one(conn, iid, now=now, **_viewer())
             issue = tracker.get(conn, row["iid"]) if row else None
             tl = _recent_events(conn, token, row["iid"]) if row else ""
-            dec_ids = sorted(_member_ids(conn, row["iid"])) if row else []
+            decs = _panel_decisions(conn, token, row) if row else ""
             sessions = tracker.sessions_for(conn, row["iid"]) if row else []
             mslot = _panel_band(conn, token, row, now) if row else ""
             reps, rcount = tracker.recent_reports(conn, row["iid"]) if row else ([], 0)
@@ -750,19 +836,18 @@ def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
     if row is None or issue is None:
         return 404, _panel_fail(iid, "없는 이슈", f"#{iid} 를 찾지 못했다 — 지워졌거나 번호가 틀렸다")
     rid = row["iid"]
-    # 패널 안 결정 카드는 `#idec` 을 안 단다 — 사슬 구성원마다 카드가 여럿일 수 있고, 행의 「답하기」는 flow.js 가
-    # 패널의 첫 결정 행으로 받는다
-    decs = "".join(issues.decision_card(token, m, "/issues", keep=(("back", flow.BACK),), data_key=row["key"],
-                                        anchor=False)
-                   for m in dec_ids)
     hot = " hot" if row["bucket"] == "me" else ""
     head = (f'<div class="wf-dh"><span class="id">#{rid}</span>'
             f'{_pill(row["bucket"], dict((b, n) for b, n, _m in flow.BUCKETS)[row["bucket"]])}'
             f'<a class="wf-full" href="{ui.base()}/issues/{rid}">전체 화면</a></div>'
             f'<h2 class="wf-dt"><a href="{ui.base()}/issues/{rid}">{ui.esc(row["title"])}</a></h2>')
+    # 행 메뉴(⋯) — 목록 행의 ⋯ 이 보이지 않게 되어(#2280 꼴, 판 4) 같은 메뉴를 패널 행 동작 옆에 단다(기능을 잃지 않는 덧붙임)
+    menu = (issues._row_menu(row["issue"], token, "/issues", round_bg=row.get("next_bg"),
+                             shortcuts=row.get("shortcuts"))
+            if row.get("issue") else "")
     stage = (f'<div class="wf-stage{hot}" data-nav-item>'
              f'<span class="wf-what">{ui.esc(row["status"])}</span>'
-             f'{action(row, token=token, ttyd_base=ttyd_base, compact=False)}</div>')
+             f'{action(row, token=token, ttyd_base=ttyd_base, compact=False)}{menu}</div>')
     # 칩 줄과 바로가기 셋은 한 줄에 서되 영역은 따로다 — 칩 줄은 「설정 요약」 길잡이, 바로가기는 제 이름의 묶음(리뷰 반영)
     # 리포트 덩이(이슈 #2344 판 2, 판단 19·20, r1 점검 문항 9) — 상태 글 아래, 만든 순 가벼운 판과 같은 그리는 함수
     import made_view
@@ -773,6 +858,72 @@ def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
             + (f'<h3 class="wf-sub">최근 기록</h3>{tl}' if tl else "")
             + _panel_composer(token, rid, sessions, agents))
     return 200, f'<div class="wf-panel" data-panel="{rid}">{body}</div>'
+
+
+def _panel_decisions(conn, token, row):
+    """패널의 열린 결정 자리(#2280 판단 42·64, 이슈 #2344 판 4) — 지금 화면과 같은 공유 결정 판(`decision_panel.render`).
+    사슬 구성원마다 열린 결정이 있는 이슈 하나에 판 하나(`.wf-dec[data-dp-root]` — 폼 · 판 줄 · 주 단추 `[data-dp-go]`).
+    결정 판의 보내기 단위(`accept-proposals`)가 이슈 하나라 구성원 이슈를 한 폼에 섞지 않는다 — 한 이슈의 결정 여럿은 한 판에
+    결정마다 덩이다(판단 82). 판은 패널이 원본이라 `web/decpanel.js` 가 `[data-dp-root]` 를 뿌리로 받아 보낸다(10초 유예,
+    판단 83). 답의 복귀는 `back=flow`. 밀어 둔 결정도 싣는다 — 모두 밀어 둔 것이면 판 머리에 그 표지와 「되올리기」 줄."""
+    import decision_panel
+    import flow
+    live = _live(row)
+    out = ""
+    for m in sorted(_member_ids(conn, row["iid"])):
+        d = _dec_data(conn, m, live)
+        if d is None:
+            continue
+        lines = decision_panel.lines(token, m, d["rows"], deferred=d["deferred"], back=flow.BACK, issue_link=False)
+        out += ('<section class="wf-dec" data-dp-root aria-label="열린 결정">' + _board(token, d)
+                + f'<div class="wf-dl">{lines}</div><div class="wf-dgo">{decision_panel.go(m, d["rows"])}</div></section>')
+    return out
+
+
+def _live(row):
+    """흐름 행 세션이 산 갈래인가 — 결정 판의 세션 낱말(`decision_panel.session_word`) 재료."""
+    import now_list
+    return (row.get("session") or {}).get("group") in now_list.LIVE_GROUPS
+
+
+def _dec_data(conn, iid, live):
+    """이슈 하나의 열린 결정 판 재료 `{"issue", "rows", "prior", "live", "wait_tag", "deferred"}` — 열린 결정이 없으면 None.
+    패널의 결정 자리(`_panel_decisions`)와 폰 시트(`_attach_boards`)가 같이 쓴다. 밀어 둔 결정도 싣는다 — 모두 밀어 둔
+    것이면 `deferred`(판 머리 표지)."""
+    import decision_panel
+    import tracker
+    rows = tracker.decisions(conn, iid, state="open")
+    issue = tracker.get(conn, iid) if rows else None
+    if issue is None:
+        return None
+    return {"issue": issue, "rows": rows, "live": live,
+            "prior": {int(r["id"]): decision_panel.prior_lines(conn, r) for r in rows},
+            "wait_tag": tracker.WAIT_DECISION_TAG in [t for t in (issue.get("tags") or "").split(",") if t],
+            "deferred": all(r["deferred_at"] for r in rows)}
+
+
+def _board(token, d):
+    """공유 결정 판 폼(`decision_panel.render`, 복귀 `back=flow`) — `_dec_data` 재료로."""
+    import decision_panel
+    import flow
+    return decision_panel.render(token, d["issue"], d["rows"], prior=d["prior"], live=d["live"], wait_tag=d["wait_tag"],
+                                 deferred=d["deferred"], back=flow.BACK)
+
+
+def _attach_boards(conn, rows):
+    """폰 길게 누름 시트의 결정 판 재료(#2280 판단 41)를 행에 단다 — 사슬 구성원 가운데 열린 결정이 있는 가장 늦은 이슈
+    (`flow.rows` 의 「답하기」 `dec_iid` 와 같은 규칙) 하나의 판을 `row["board"]` 로. 행 하나에 판 하나다 — 시트의 주 단추는
+    하나이고 결정 판의 보내기 단위가 이슈 하나다. 사슬 구성원 여럿이 결정을 품으면 나머지는 데스크톱 패널·이슈 상세에서 답한다.
+    이슈 없는 행은 건너뛴다."""
+    import tracker
+    counts = tracker.open_decision_counts(conn)
+    for r in rows:
+        if r["free"]:
+            continue
+        dec = max((i for i in {r["iid"], *(r.get("member_ids") or ())} if counts.get(i, 0) > 0), default=None)
+        if dec is not None:
+            r["board"] = _dec_data(conn, dec, _live(r))
+    return rows
 
 
 def _panel_band(conn, token, row, now):

@@ -81,6 +81,8 @@
       return true;
     }
     var want=side==='list'?other.querySelector('.drow'):other.querySelector('.sel');
+    /* 결정 행이 없는 패널(이슈 화면 — 공유 결정 판, 이슈 #2344 판 4)은 web/flow.js 가 판으로 들인다 */
+    if(side==='list'&&!want&&window._wfFocusDecision&&window._wfFocusDecision())return true;
     var hit=-1;
     for(var q=0;q<rs.length;q++){
       if(!other.contains(rs[q].row))continue;
@@ -216,17 +218,24 @@
     if(!m)return false;
     m.click();return true;
   }
-  /* Space — 항목 안 접이(행 메뉴 말고) 열고 닫기. 포커스가 버튼·summary 면 그쪽 기본 동작이 이긴다. */
+  /* Space — 항목 안 접이(행 메뉴 말고) 열고 닫기. 포커스가 버튼·summary 면 그쪽 기본 동작이 이긴다.
+     보이는 접이만 — 행 → 판 부품의 숨은 덩이(`.rp-info` 안 결정 판의 「글 덧붙이기」 접이 등, 시트·판이 복제해 쓰는 원본)를
+     열면 화면에는 아무 일도 없는데 Space 가 삼켜지고, 열린 채 남아 흐름 30초 갱신(flow.js busy)까지 멈춘다(이슈 #2344 판 4 리뷰) */
+  function firstShown(row,sel){
+    var ds=row.querySelectorAll(sel);
+    for(var i=0;i<ds.length;i++)if(ds[i].getClientRects().length)return ds[i];
+    return null;
+  }
   function spaceTarget(){
     var a=document.activeElement;
     if(!a||(a.closest&&a.closest('button,summary,select')))return null;
     var r=rowOf();
     /* 항목이 Space 몫을 따로 고르면(data-nav-space — 배치 타일은 Enter 가 편집, Space 가 지난 실행) 그것 */
     if(!r)return null;
-    var sp=r.row.querySelector('details[data-nav-space]');
+    var sp=firstShown(r.row,'details[data-nav-space]');
     if(sp)return sp;
     /* data-nav-space 를 쓰는 타일(배치)에 그 접이가 없으면(지난 실행 없음) Space 는 아무것도 안 연다 — 편집으로 떨어지지 않게 */
-    return r.row.matches('.tilegrid > *')?null:r.row.querySelector('details:not(.rowmenu)');
+    return r.row.matches('.tilegrid > *')?null:firstShown(r.row,'details:not(.rowmenu)');
   }
   function space(){
     var d=spaceTarget();if(!d)return false;

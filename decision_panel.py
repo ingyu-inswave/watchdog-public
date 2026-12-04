@@ -257,20 +257,29 @@ def tail(rows, *, live, wait_tag, age):
     return " · ".join(bits)
 
 
-def acts(token, issue_id, rows, *, deferred=False, back="now"):
-    """판 줄과 주 동작 — `rowpanel.acts(...)` 결과. 줄: 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그
-    밖은 결정 화면에서) · 결정 화면에서 보기 · 이슈 열기. 주 동작은 `[data-dp-go]` 단추(글은 `go_label`) — 누르면
-    `web/decpanel.js` 가 판 폼의 값으로 보낸다."""
+def lines(token, issue_id, rows, *, deferred=False, back="now", issue_link=True):
+    """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 결정 화면에서
+    보기 · 이슈 열기(`issue_link`). 자식 하나가 줄 하나다. 이슈 화면 패널(#2344)은 「전체 화면」이 이미 있어 이슈 열기를 뺀다."""
     rows = list(rows)
-    iid = int(issue_id)
     did = int(_g(rows[0], "id"))
     on, word = ("0", "되올리기") if deferred else ("1", "밀어 두기")
     ic = ui.icon("undo") if deferred else ui.icon("snooze")
-    lines = (f'<form method="post" action="{ui.base()}/decisions/{did}/defer">' + ui.hidden("token", token)
-             + ui.hidden("back", back) + ui.hidden("on", on) + f'<button type="submit">{ic} {word}</button></form>'
-             + f'<a href="{ui.base()}/decisions?d={did}">{ui.icon("call_split")} 결정 화면에서 보기</a>'
-             + f'<a href="{ui.base()}/issues/{iid}">{ui.icon("article")} 이슈 열기</a>')
+    out = (f'<form method="post" action="{ui.base()}/decisions/{did}/defer">' + ui.hidden("token", token)
+           + ui.hidden("back", back) + ui.hidden("on", on) + f'<button type="submit">{ic} {word}</button></form>'
+           + f'<a href="{ui.base()}/decisions?d={did}">{ui.icon("call_split")} 결정 화면에서 보기</a>')
+    if issue_link:
+        out += f'<a href="{ui.base()}/issues/{int(issue_id)}">{ui.icon("article")} 이슈 열기</a>'
+    return out
+
+
+def go(issue_id, rows):
+    """주 동작 단추 `[data-dp-go]`(글은 `go_label`) — 누르면 `web/decpanel.js` 가 판 폼의 값으로 보낸다."""
     label, locked = go_label([model(r) for r in rows])
-    go = (f'<button type="button" class="dp-go" data-dp-go data-dkey="dec-{iid}"{" disabled" if locked else ""}>'
-          f'{ui.esc(label)}</button>')
-    return rowpanel.acts(lines, go)
+    return (f'<button type="button" class="dp-go" data-dp-go data-dkey="dec-{int(issue_id)}"'
+            f'{" disabled" if locked else ""}>{ui.esc(label)}</button>')
+
+
+def acts(token, issue_id, rows, *, deferred=False, back="now"):
+    """판 줄과 주 동작 — `rowpanel.acts(lines(...), go(...))`(숨은 묶음, 행 → 판 부품)."""
+    rows = list(rows)
+    return rowpanel.acts(lines(token, issue_id, rows, deferred=deferred, back=back), go(issue_id, rows))

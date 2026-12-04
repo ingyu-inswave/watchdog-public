@@ -6,6 +6,9 @@
      누르게 되어 있어(web/rowpanel.js `run`, web/swipe.js 시트 동작) 이 파일은 **원래 단추**의 누름만 받고, 값은 사람이 마지막으로
      만진 폼(없으면 행 안 원본 — 서버가 제안을 미리 골라 둔 것)에서 읽는다. 같은 결정의 주 단추는 어디 있든(원본·판·시트) 같은 글과
      잠금을 단다 — 원본이 잠겨 있으면 판에서 누른 것이 원본에 닿지 않는다.
+     이슈 화면(#2344 판 4)은 원본 뿌리가 `.rp-row` 가 아니라 `[data-dp-root]` 다 — 데스크톱 패널의 결정 자리는 그 자체가 원본(복제
+     없음)이라 거기 주 단추를 바로 받고, 보낸 뒤에는 그 자리를 접었다가 받아지면 `window._wfAnswered(뿌리)`(web/flow.js)로 패널과
+     목록을 다시 받는다. 폰 시트의 원본이 될 이슈 행도 같은 표식을 달면 지금 쪽 행과 같은 길(시트 주 단추 → 원본 누름)을 탄다.
      순수 함수 `label`·`posts`·`state` 는 `window.esqDecPanel` 로 내놓는다(tests/test_decpanel_js.py 가 node 위에서 부른다). */
   if(window.esqDecPanel)return;
 
@@ -80,7 +83,11 @@
 
   /* ── DOM 연결(문서 위임 — 원본·판·시트 어디서나) ── */
   var live={};   /* 결정 열쇠(data-dkey) → 사람이 마지막으로 만진 폼 */
-  var gone={};   /* 결정 id → 1 — 일부만 받아진 보내기에서 받아진 결정(리뷰 I2) */
+  var gone={};   /* 결정 id → 1 — 받아진 보내기의 결정(일부만 받아진 것도, 리뷰 I2) */
+  /* 결정 id → 1 — 10초 유예 중이거나 POST 가 아직 오가는 결정. 그 사이 같은 결정이 다시 답할 수 있는 꼴로 서도(데스크톱 패널을
+     다시 받음, 폰 거르기 칸이 목록을 갈아 접힌 행이 열린 새 행으로) 두 번째 누름이 POST 를 또 보내지 않게 한다 — `handle_answer`
+     는 열린 결정인지 보지 않아 두 번 가면 답을 덮어쓰고 산 세션에 답이 두 번 들어간다. 되돌리기·거절이면 풀고, 받아지면 gone 으로 */
+  var flying={};
   function refetchTodo(){if(window.nxRefetch)window.nxRefetch(document.querySelector('.nw-todo[data-src]'));}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function cssv(v){return window.CSS&&CSS.escape?CSS.escape(v):v;}
@@ -93,14 +100,20 @@
     });
   }
   function entriesOf(form){var out=[];try{new FormData(form).forEach(function(v,k){out.push([k,String(v)]);});}catch(x){}return out;}
+  /* 원본 뿌리 — 판(폼 + 주 단추)을 원본으로 품은 자리. 지금 쪽 행 `.rp-row`, 또는 `[data-dp-root]` 를 단 다른 자리(이슈 화면
+     데스크톱 패널의 결정 자리 — 이슈 #2344 판 4, flow_view `_panel_decisions`. 폰 시트의 원본이 될 이슈 행도 이 표식을 단다).
+     복제본(판 `.rp-panel`, 시트 `.sheet`) 안에 든 것은 뿌리가 아니다 — 시트의 주 단추는 셸이 원본을 누르게 한다 */
+  var ROOT='.rp-row,[data-dp-root]';
+  function rootOf(el){var r=el&&el.closest?el.closest(ROOT):null;return r&&!r.closest('.sheet,.rp-panel')?r:null;}
   function original(key){
-    var b=document.querySelector('.rp-row [data-dp-go][data-dkey="'+cssv(key)+'"]');
-    return b?b.closest('.rp-row'):null;
+    var k=cssv(key),bs=document.querySelectorAll('.rp-row [data-dp-go][data-dkey="'+k+'"],[data-dp-root] [data-dp-go][data-dkey="'+k+'"]');
+    for(var i=0;i<bs.length;i++){var r=rootOf(bs[i]);if(r)return r;}
+    return null;
   }
-  /* 쓸 폼 — 만진 폼이 문서에 붙어 있으면 그것, 아니면 행 안 원본 */
-  function formFor(key){
+  /* 쓸 폼 — 만진 폼이 문서에 붙어 있으면 그것, 아니면 누른 뿌리(root, 없으면 원본 뿌리) 안 폼 */
+  function formFor(key,root){
     var f=live[key];if(f&&f.isConnected)return f;
-    var row=original(key);return row?row.querySelector('form.dp'):null;
+    var row=root||original(key);return row?row.querySelector('form.dp'):null;
   }
   function look(form){
     var meta=metaOf(form),en=entriesOf(form);
@@ -119,12 +132,15 @@
       return many?esc(t?t.textContent:'')+': '+got:got;
     }).join('<br>');
   }
+  /* 「이미 답했다 — 다른 곳에서」가 선 자리(이슈 화면 패널 판 — web/flow.js `gone`, 폰 시트 — 아래 watch)의 주 단추는 보기를
+     바꿔도 잠긴 채다 */
+  function stale(el){var g=el.closest(ROOT+',.sheet');return !!(g&&g.querySelector('.rp-gone'));}
   /* 한 결정 이슈의 주 단추(원본·판·시트 모두)를 쓸 폼의 상태로 맞춘다 */
-  function sync(key){
-    var form=formFor(key);if(!form)return null;
+  function sync(key,root){
+    var form=formFor(key,root);if(!form)return null;
     var L=look(form),lb=label(L.blocks);
     [].forEach.call(document.querySelectorAll('[data-dp-go][data-dkey="'+cssv(key)+'"]'),function(b){
-      b.textContent=lb.text;b.disabled=lb.disabled;
+      b.textContent=lb.text;b.disabled=lb.disabled||stale(b);
     });
     return {form:form,L:L,lb:lb};
   }
@@ -154,19 +170,28 @@
   }
   document.addEventListener('click',function(e){
     var t=e.target,go=t&&t.closest&&t.closest('[data-dp-go]');if(!go)return;
-    var row=go.closest('.rp-row');if(!row)return;   /* 원본만 — 판·시트의 복제는 셸이 원본을 누르게 한다 */
+    var row=rootOf(go);if(!row)return;   /* 원본만 — 판·시트의 복제는 셸이 원본을 누르게 한다 */
+    /* rp: 지금 쪽 행. 아니면 이슈 화면 뿌리(`[data-dp-root]`) — 보낸 뒤 손댈 것 대신 흐름 목록·패널을 다시 받고
+       (web/flow.js `_wfAnswered`), 데스크톱 판이 다음 행으로 가지 않는다(이슈 #2344 판 4) */
+    var rp=row.matches('.rp-row');
     e.preventDefault();
-    var S=window.esqSwipe,key=go.getAttribute('data-dkey'),st=sync(key);if(!st||!S)return;
+    var S=window.esqSwipe,key=go.getAttribute('data-dkey');
+    if(stale(go)){if(S)S.toast('이미 답했다 — 다른 곳에서');return;}
+    var st=sync(key,row);if(!st||!S)return;
     if(st.lb.disabled){S.toast(st.lb.text);return;}
+    var refetch=rp?refetchTodo:function(){if(window._wfAnswered)window._wfAnswered(row);};
     var form=st.form,iid=form.getAttribute('data-iid')||'';
     var tok=form.querySelector('input[name=token]'),bk=form.querySelector('input[name=back]');
     /* 앞서 일부만 받아진 보내기의 받아진 결정(gone)은 다시 보내지 않는다 — 판을 다시 받기 전에 또 눌러도 같은 답이 두 번
        가지 않게(`handle_answer` 는 열린 결정인지 보지 않는다 — 답한 결정을 고쳐 답하는 CLI 길이라 서버에서 막지 않았다) */
-    var meta=st.L.meta.filter(function(m){return !gone[+m.did];});
+    var meta=st.L.meta.filter(function(m){return !gone[+m.did]&&!flying[+m.did];});
     var blocks=meta.map(function(m){return st.L.blocks[st.L.meta.indexOf(m)];});
     var list=posts(meta,st.L.en,tok?tok.value:'',iid,bk?bk.value:'now',window.WD_BASE||'');
     if(!list.length){
-      if(meta.length<st.L.meta.length){S.toast('이미 보낸 답이다 — 손댈 것을 다시 받는다');refetchTodo();}
+      /* 보내는 중인 결정 — 다시 받지 않는다. 유예 토스트가 서 있으면 새 토스트를 띄우지 않는다(토스트를 걷으면 엔진이 유예를
+         그 자리에서 보내 되돌릴 길이 없어진다 — swipe.js toast) */
+      if(st.L.meta.some(function(m){return flying[+m.did];})){if(!S.pending())S.toast('답을 보내는 중이다');}
+      else if(meta.length<st.L.meta.length){S.toast('이미 보낸 답이다 — '+(rp?'손댈 것':'목록')+'을 다시 받는다');refetch();}
       else S.toast(st.lb.text);
       return;
     }
@@ -174,26 +199,31 @@
     var how=bs.every(function(b){return b.sq;})?'현 상태 유지로':bs.every(same)?'제안대로':'고른 대로';
     var dids=meta.filter(function(m,i){return done(blocks[i]);}).map(function(m){return +m.did;});
     var word=form.getAttribute('data-word')||'',todo=row.closest('.nw-todo');
+    var fly=[];list.forEach(function(q){(q.dids||[]).forEach(function(d){flying[d]=1;fly.push(d);});});
+    function land(){fly.forEach(function(d){delete flying[d];});}
+    /* row 를 접는다 — 지금 쪽은 행, 이슈 화면 데스크톱은 패널의 결정 자리(되돌리기·거절이면 되살린다), 폰은 시트의 원본 행 */
     window.esqSwipe.defer(form,{row:row,posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
       text:'#'+iid+' '+how+' 답했다 — {s}초 안에 되돌리기',sentText:'#'+iid+' 답을 이미 보냈다',
       nums:[todo&&todo.querySelector('.nw-cnt')],
       /* 거절·끊김(리뷰 I2) — 받아진 POST 의 결정은 기억하고 「방금 처리」에 싣고, 판이 서버 상태를 보이게 손댈 것을 다시 받는다 */
+      onUndo:land,
       onFail:function(r){
-        var ds=[];
+        var ds=[];land();
         ((r&&r.sent)||[]).forEach(function(q){(q.dids||[]).forEach(function(d){gone[d]=1;ds.push(d);});});
         if(ds.length&&window.esqRecent)window.esqRecent.add(iid,'answer',{dids:ds});
-        refetchTodo();
+        refetch();
       },
       onSent:function(sent){
+        land();fly.forEach(function(d){gone[d]=1;});
         if(window.esqRecent)window.esqRecent.add(iid,'answer',{dids:dids});
         if(sent==='beacon'||S.pending())return;   /* 떠나는 중이거나 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다 */
         S.toast('#'+iid+' 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
-                +'되돌리려면 「방금 처리」에서 「결정 다시 열기」');
-        refetchTodo();
+                +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」');
+        refetch();
       }});
     delete live[key];
-    /* 데스크톱 — 판이 같은 절의 다음 행으로 간다. 없으면 빈 판 글(판단 54 ⑥) */
-    if(!S.phone()&&window.esqRowPanel){
+    /* 데스크톱 지금 쪽 — 판이 같은 절의 다음 행으로 간다. 없으면 빈 판 글(판단 54 ⑥) */
+    if(rp&&!S.phone()&&window.esqRowPanel){
       var n=nextRow(row);
       if(n)window.esqRowPanel.open(n,true);else window.esqRowPanel.note('손댈 것을 다 끝냈다');
     }
@@ -211,7 +241,9 @@
     var gk=Object.keys(gone);
     if(gk.length){
       var have={};
-      [].forEach.call(document.querySelectorAll('.rp-row fieldset.dp-d[data-did]'),function(f){have[f.getAttribute('data-did')]=1;});
+      [].forEach.call(document.querySelectorAll('.rp-row fieldset.dp-d[data-did],[data-dp-root] fieldset.dp-d[data-did]'),function(f){
+        if(rootOf(f))have[f.getAttribute('data-did')]=1;
+      });
       gk.forEach(function(d){if(!have[d])delete gone[d];});
     }
     [].forEach.call(document.querySelectorAll('.sheet.on form.dp[data-dkey]'),function(f){

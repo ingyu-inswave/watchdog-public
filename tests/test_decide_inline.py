@@ -379,9 +379,10 @@ def test_accept_proposals_back_now_marks_refusal(conn, monkeypatch):
                                                       "back": [flow.NOW_BACK]})
     assert [f["id"] for f in obj["fail"]] == [d4] and obj["ok"] == [d3]
     assert loc == "/?nx=refused" == flow.NOW_REFUSED_LOC
-    # 다른 화면의 돌아갈 곳은 그대로다 — 흐름은 `/issues`, 기본은 이슈 상세
+    # 이슈 화면 패널의 결정 판(`back=flow`, 이슈 #2344 판 4)도 같은 표식 — 경로는 `/issues` 그대로(다 받은 경우는 아래 시험)
     _c, _o, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"], "back": [flow.BACK]})
-    assert loc == flow.back_loc({"back": [flow.BACK]})
+    assert loc == "/issues?nx=refused" == flow.FLOW_REFUSED_LOC
+    # 기본은 이슈 상세 그대로
     _c, _o, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"]})
     assert loc == f"/issues/{iid}"
 

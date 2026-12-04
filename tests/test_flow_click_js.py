@@ -1,0 +1,204 @@
+"""차례별 행 누름(이슈 #2344 판 4, #2280 판단 42) — 실제 브라우저에서 web/flow.js 를 진짜 행 꼴(`flow_view.row_html`)로 돌린다.
+
+- 1180px 이상: 마우스 누름 = 그 행의 패널을 열고 행을 고른다(.sel, 주소는 그대로). 두 번 누름 = 이슈 상세.
+  Enter(keys.js 가 행 본문 링크 `[data-nav-main]` 을 합성 누름) = 이슈 상세. 수정 키 누름은 링크대로(가로채지 않는다).
+  머지 정지 행은 행이 아니라 머지 큐로 간다.
+- 더 좁으면 누름은 링크 그대로 상세다(폰 길게 누름 시트는 따로).
+Playwright·node 가 없으면 건너뛴다(test_decpanel_js.py 와 같은 길)."""
+import json
+import os
+import subprocess
+
+import flow_view as fv
+import ui
+from test_decpanel_js import PW, needs_browser
+from test_flow_page import NOW, _issue, _rows
+
+_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ORIGIN = 'https://wd.test';
+const out = {};
+const b = await chromium.launch();
+async function open(width, extra){
+  const ctx = await b.newContext({ viewport: { width, height: 900 }, ...(extra || {}) });
+  const gets = [];
+  await ctx.route('**/*', async (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin !== ORIGIN) return route.abort();
+    gets.push(u.pathname);
+    const m = /^\/issues\/(\d+)\/panel$/.exec(u.pathname);
+    const body = m ? `<div class="wf-panel" data-panel="${m[1]}"><p>패널 ${m[1]}</p></div>`
+      : u.pathname === '/issues' ? P.page : `<p>쪽 ${u.pathname}</p>`;
+    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
+  });
+  const page = await ctx.newPage();
+  await page.goto(ORIGIN + '/issues');
+  return { ctx, page, gets };
+}
+const state = (page) => page.evaluate(() => ({
+  path: location.pathname,
+  panel: (document.querySelector('[data-pane=detail] [data-panel]') || {}).getAttribute?.('data-panel') ?? null,
+  sel: [...document.querySelectorAll('[data-pane=list] .sel')].map((x) => x.getAttribute('data-key')) }));
+const go = (k) => `[data-key="${k}"] [data-nav-main]`;
+/* 행 본문 링크 높이(이슈 행만) — 판단 30 의 세 높이. 두 줄 꼴은 grid 라 flex 꼴의 gap 이 줄 사이로 새지 않아야 한다 */
+const heights = (page) => page.evaluate(() => [...new Set([...document.querySelectorAll('[data-key^="issue-"] > [data-nav-main]')]
+  .map((a) => a.getBoundingClientRect().height))]);
+/* 행 안 보이는 누름 자리(판단 31 — 행 안 단추 0) — 행 본문 링크 밖에서 그려진(크기 있는) a·button·summary */
+const shownCtl = (page) => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] [data-key^="issue-"]')]
+  .flatMap((r) => [...r.querySelectorAll('a,button,summary')].filter((x) => !x.closest('[data-nav-main]')
+    && x.getClientRects().length && x.getBoundingClientRect().width > 0)
+    .map((x) => r.getAttribute('data-key') + ' ' + x.textContent.trim())));
+try {
+  /* 넓은 화면 — 첫 행 패널이 선 뒤 둘째 행을 누르면 그 패널·고름, 주소 그대로 */
+  { const { ctx, page } = await open(1280);
+    await page.waitForSelector('[data-pane=detail] [data-panel="7"]');
+    out.first = await state(page);
+    out.h1280 = await heights(page);
+    out.ctl1280 = await shownCtl(page);
+    await page.click(go('issue-8'));
+    await page.waitForSelector('[data-pane=detail] [data-panel="8"]');
+    out.click = await state(page);
+    /* 수정 키 누름은 가로채지 않는다 — 창 끝에서 기본 동작이 살아 있었는지 적고 (새 탭을 안 띄우게) 그때 막는다 */
+    await page.evaluate(() => { window.__mod = []; window.addEventListener('click', (e) => {
+      window.__mod.push(e.defaultPrevented); e.preventDefault(); }); });
+    await page.click(go('issue-8'), { modifiers: ['Control'] });
+    await page.click(go('issue-8'), { modifiers: ['Shift'] });
+    out.mod = { prevented: await page.evaluate(() => window.__mod), ...(await state(page)) };
+    await ctx.close(); }
+  { const { ctx, page } = await open(1280);
+    await page.waitForSelector('[data-pane=detail] [data-panel="7"]');
+    await page.dblclick(go('issue-8'));
+    await page.waitForURL('**/issues/8');
+    out.dbl = new URL(page.url()).pathname;
+    await ctx.close(); }
+  /* j 로 다음 행 — 패널이 따라간다(구현자 몫 「데스크톱 이슈 행 누름」). Enter — 키 층(kbdbase.js·keys.js)이 고른 행의
+     본문 링크를 합성 누름(detail 0)으로 누른다 → 상세 */
+  { const { ctx, page } = await open(1280);
+    await page.waitForSelector('[data-pane=detail] [data-panel="7"]');
+    await page.keyboard.press('j');
+    await page.waitForSelector('[data-pane=detail] [data-panel="8"]');
+    out.j = await state(page);
+    await page.keyboard.press('Enter');
+    await page.waitForURL('**/issues/8');
+    out.enter = new URL(page.url()).pathname;
+    await ctx.close(); }
+  { const { ctx, page } = await open(1280);
+    await page.waitForSelector('[data-pane=detail] [data-panel="7"]');
+    await page.click('[data-key^="halt-"] [data-nav-main]');
+    await page.waitForURL('**/merge');
+    out.halt = new URL(page.url()).pathname;
+    await ctx.close(); }
+  /* 좁은 화면 — 누름은 링크 그대로 상세, 패널 요청 없음 */
+  { const { ctx, page, gets } = await open(1000);
+    out.h1000 = await heights(page);
+    out.ctl1000 = await shownCtl(page);
+    await page.click(go('issue-8'));
+    await page.waitForURL('**/issues/8');
+    out.narrow = { path: new URL(page.url()).pathname, panels: gets.filter((g) => g.endsWith('/panel')).length };
+    await ctx.close(); }
+  /* 폰(1179↓·coarse) — 두 줄 64px */
+  { const { ctx, page } = await open(390, { hasTouch: true, isMobile: true });
+    out.h390 = await heights(page);
+    out.ctl390 = await shownCtl(page);
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_wide_click_opens_panel_double_click_and_enter_open_detail(tmp_path):
+    rows = _rows([_issue(7, title="일곱"), _issue(8, title="여덟")], dcounts={7: 1, 8: 1})
+    lst = ('<div data-pane="list">' + fv._halt_row("develop", "", NOW)
+           + "".join(fv.row_html(r, token="T") for r in rows) + "</div>")
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
+    page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style>'
+            f'<div>{lst}<div data-pane="detail" hidden></div></div>{scripts}')
+    (tmp_path / "p.json").write_text(json.dumps({"page": page}), encoding="utf-8")
+    js = tmp_path / "click.mjs"
+    js.write_text(_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["first"] == {"path": "/issues", "panel": "7", "sel": ["issue-7"]}
+    assert got["click"] == {"path": "/issues", "panel": "8", "sel": ["issue-8"]}     # 누름 = 패널·고름, 상세 아님
+    assert got["mod"] == {"prevented": [False, False], "path": "/issues", "panel": "8", "sel": ["issue-8"]}
+    assert got["dbl"] == "/issues/8"
+    assert got["j"] == {"path": "/issues", "panel": "8", "sel": ["issue-8"]}
+    assert got["enter"] == "/issues/8"
+    assert got["halt"] == "/merge"
+    assert got["narrow"] == {"path": "/issues/8", "panels": 0}
+    # 행 본문 높이(판단 30) — 한 줄 40 · 마우스 좁은 창 두 줄 48 · 폰 두 줄 64. 두 줄 꼴(grid)에 flex 꼴의 gap 12px 이 줄 사이로
+    # 새면 59·67 이 된다(사본 콘솔 live 실측으로 잡혔다, 이슈 #2344 판 4)
+    assert got["h1280"] == [40] and got["h1000"] == [48] and got["h390"] == [64], got
+    # 숨은 원본(.wf-a 의 행 동작 a.btn 등)이 셸의 a.btn{display:inline-flex}(특이도 0,1,1)에 이겨 행 위에 서면 안 된다(live 실측)
+    assert got["ctl1280"] == [] and got["ctl1000"] == [] and got["ctl390"] == [], got
+
+
+_ARROW_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ORIGIN = 'https://wd.test';
+const out = {};
+const b = await chromium.launch();
+try {
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
+  await ctx.route('**/*', async (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin !== ORIGIN) return route.abort();
+    const m = /^\/issues\/(\d+)\/panel$/.exec(u.pathname);
+    const body = m ? P.panels[m[1]] : u.pathname === '/issues' ? P.page : `<p>쪽 ${u.pathname}</p>`;
+    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
+  });
+  const page = await ctx.newPage();
+  await page.goto(ORIGIN + '/issues');
+  const where = () => page.evaluate(() => { const a = document.activeElement;
+    return a ? (a.getAttribute('data-probe') || a.tagName) : null; });
+  /* 결정 판이 있는 패널 — → 는 판(고를 보기)으로 */
+  await page.waitForSelector('[data-pane=detail] [data-panel="7"]');
+  await page.focus('[data-key="issue-7"] [data-nav-main]');
+  await page.keyboard.press('ArrowRight');
+  out.board = await where();
+  /* 판 뿌리에서 ← — 목록의 고른 행으로(보기를 바꾸지 않는다) */
+  await page.keyboard.press('ArrowLeft');
+  out.back = await page.evaluate(() => ({ key: document.activeElement.getAttribute('data-key'),
+    picked: !!document.querySelector('[data-pane=detail] input[type=radio]:checked') }));
+  /* 판이 없는 패널 — → 는 종전대로 패널 첫 항목 */
+  await page.keyboard.press('j');
+  await page.waitForSelector('[data-pane=detail] [data-panel="8"]');
+  await page.keyboard.press('ArrowRight');
+  out.plain = await where();
+  await ctx.close();
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_arrow_right_from_a_row_enters_the_panel_decision_board(tmp_path):
+    """목록 행의 → (keys.js `across`) — 이슈 화면 패널에는 `.drow` 가 없다. 패널에 공유 결정 판(`[data-dp-root]`)이 있으면
+    flow.js `_wfFocusDecision` 이 판 뿌리로 들이고(보기가 아니다 — 라디오 위 ← 는 고른 보기를 바꾼다), 판 뿌리의 ← 는 목록의
+    고른 행으로 돌아온다. 판이 없으면 종전대로 패널 첫 항목(두 상태)."""
+    rows = _rows([_issue(7, title="일곱"), _issue(8, title="여덟")], dcounts={7: 1, 8: 1})
+    lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.DECPANEL_JS, ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
+    page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style>'
+            f'<div>{lst}<div data-pane="detail" hidden></div></div>{scripts}')
+    first = '<a data-nav-item data-probe="first" href="/issues/{0}">#{0}</a>'
+    panels = {
+        "7": ('<div class="wf-panel" data-panel="7">' + first.format(7)
+              + '<section class="wf-dec" data-dp-root data-probe="board"><form class="dp" data-dkey="d7">'
+              '<input type="radio" name="d1_opt" value="1" data-probe="option"></form>'
+              '<button type="button" data-dp-go data-dkey="d7">답하기</button></section></div>'),
+        "8": '<div class="wf-panel" data-panel="8">' + first.format(8) + '</div>',
+    }
+    (tmp_path / "p.json").write_text(json.dumps({"page": page, "panels": panels}), encoding="utf-8")
+    js = tmp_path / "arrow.mjs"
+    js.write_text(_ARROW_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got == {"board": "board", "back": {"key": "issue-7", "picked": False}, "plain": "first"}

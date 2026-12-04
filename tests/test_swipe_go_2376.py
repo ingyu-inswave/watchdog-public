@@ -37,6 +37,7 @@ def test_issue_list_only_running_issue_rows_get_go():
     a = _attrs(run1.split(">", 1)[0])
     assert a["data-swipe-l"] == "talk" and a["data-swipe-r"] == "info"
     assert a["data-go-talk"] == "/issues/1/talk" and a["data-go-info"] == "/issues/1"
+    assert '<a class="wf-go" href="/issues/1" data-nav-main' in run1      # #2280 꼴(판 4) — 행 본문 링크 위에서도 민다
     others = [v.split(">", 1)[0] for k, v in blocks.items() if k != "issue-1"]
     assert others and all("data-swipe-go" not in o for o in others)   # 대기 행 · 이슈 없는 세션 행
 

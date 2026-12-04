@@ -4,7 +4,7 @@ import datetime as dt
 import re
 
 import pytest
-from helpers import LiveConsole, media_block, new_issue
+from helpers import LiveConsole, css_rule, media_block, new_issue
 
 import decisions
 import flow
@@ -75,13 +75,14 @@ def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
         assert b.count("data-nav-main") == 1, k
 
 
-def test_hot_status_only_in_my_turn_bucket():
+def test_tail_front_word_is_warn_only_in_my_turn_bucket():
     rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "card"), _sess(2, "work", "working",
                                                                                bg="bbbbbbbb")])
     me, run = _row_blocks(fv.render_list(rows, token="T"))
-    assert 'class="wf-st hot"' in me and 'class="wf-st hot"' not in run
-    # 내 차례는 아이콘+글 채운 단추, 진행 중은 아이콘만 유령 단추(spec 1113 §4.5 규칙 1·2)
-    assert 'class="btn sm" data-nav-main' in me and 'class="btn sm ghost icon" data-nav-main' in run
+    assert '<span class="nw-k st-warn">' in me and "st-warn" not in run and "wf-st hot" not in me
+    # 숨은 행 동작의 꼴은 그대로 — 내 차례는 아이콘+글 채운 단추, 진행 중은 아이콘만 유령 단추(spec 1113 §4.5 규칙 1·2).
+    # 폰 시트 줄이 이 원본을 복제한다(판 4 방식 1)
+    assert '<div class="wf-a"><a class="btn sm" href=' in me and '<div class="wf-a"><a class="btn sm ghost icon" href=' in run
 
 
 def test_row_menu_is_the_shared_issue_menu():
@@ -106,6 +107,123 @@ def test_titles_and_status_are_escaped():
     (r,) = _rows([_issue(1, title='<b x="1">')])
     h = fv.row_html(r, token="T")
     assert '<b x="1">' not in h and "&lt;b x=&quot;1&quot;&gt;" in h
+
+
+# ── #2280 행 꼴(이슈 #2344 판 4) — 행 본문 링크 하나, Enter 대상, 꼬리 앞 낱말 색, 숨은 행 단추 ─────────────
+
+def test_row_body_is_one_link_to_detail_and_the_enter_target():
+    """행 본문은 `a.wf-go` 하나가 원판·제목·꼬리를 감싸고, Enter(`data-nav-main`)는 그 링크 = 이슈 상세다(판단 42).
+    행 동작은 `data-nav-main` 을 떼고 숨은 `.wf-a` 에 남는다."""
+    (r,) = _rows([_issue(3, title="긴 제목")], dcounts={3: 1})
+    h = fv.row_html(r, token="T")
+    go = re.search(r'<a class="wf-go" href="/issues/3" data-nav-main title="#3 긴 제목">(.*?)</a><div class="wf-a">', h)
+    assert go, h
+    body = go.group(1)
+    assert body.startswith('<span class="wf-ic"><svg class="wf-ring"')
+    assert '<span class="wf-t" data-lp-t><span class="id">#3</span> 긴 제목</span>' in body
+    assert body.index('class="wf-t"') < body.index('class="wf-cells"') < body.index('class="wf-st"')
+    assert h.count("data-nav-main") == 1
+    hidden = h[h.index('<div class="wf-a">'):]
+    assert 'href="/issues/3#idec"' in hidden and '<details class="rowmenu">' in hidden
+
+
+def test_issueless_row_links_to_its_session():
+    (r,) = _rows([], sess=[_sess(None, "work", "working", bg="abcd1234ffff")])
+    h = fv.row_html(r, token="T")
+    assert '<a class="wf-go" href="/sessions?s=abcd1234" data-nav-main' in h and h.count("data-nav-main") == 1
+
+
+def test_row_link_carries_base_path(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "BASE_PATH", "/wd")
+    (r,) = _rows([_issue(4)])
+    assert '<a class="wf-go" href="/wd/issues/4" data-nav-main' in fv.row_html(r, token="T")
+
+
+def _tone(h):
+    m = re.search(r'<span class="wf-st"[^>]*><span class="nw-k st-([a-z]+)">([^<]*)</span>', h)
+    return m and (m.group(1), m.group(2))
+
+
+def test_tail_front_word_tone_five_cases():
+    """꼬리 = 흐름 상태 글 그대로, 앞 낱말(첫 「 · 」 앞) 하나만 구획 색(#2280 판단 87) — 내 차례 warn · 밀어 둔 결정 mute ·
+    진행 중/최근 끝남 ok · 대기 mute. 다섯째 갈래 「실패 낱말은 --danger」는 앞 낱말이 아니라 「실패」 낱말 자체다 — 실패 행의
+    앞 낱말(「진행」)은 구획 색 그대로다. 실패는 흐름이 이미 낸 값(`fail_rid`·`center`)만 읽는다."""
+    rows = {r["key"]: r for r in _rows(
+        [_issue(1), _issue(2), _issue(3), _issue(4, "done", done_at=TODAY + "T09:00:00"), _issue(5), _issue(6)],
+        sess=[_sess(1, "wait", "card", bg="11111111"), _sess(3, "work", "working", bg="33333333")],
+        merges=[_req(60, 6, "failed")], dcounts={2: 1}, pending={})}
+    want = {"issue-1": "warn", "issue-2": "mute", "issue-3": "ok", "issue-4": "ok", "issue-5": "mute", "issue-6": "warn"}
+    assert {k: rows[k]["bucket"] for k in want} == {"issue-1": "me", "issue-2": "me", "issue-3": "run",
+                                                     "issue-4": "done", "issue-5": "wait", "issue-6": "me"}
+    for k, tone in want.items():
+        h = fv.row_html(rows[k], token="T")
+        got = _tone(h)
+        assert got and got[0] == tone, (k, got)
+        assert got[1] == rows[k]["status"].split(" · ")[0], k            # 앞 낱말만 구획 색
+        assert f'title="{rows[k]["status"]}"' in h, k
+        assert ("st-bad" in h) == (k == "issue-6"), k                     # 위험 색은 실패 행에만
+    # 실패 행: 「진행」은 구획 색, 「실패」 낱말만 위험 색
+    fail = fv.tail(rows["issue-6"])
+    assert rows["issue-6"]["status"] == "진행 · 실패"
+    assert fail == '<span class="nw-k st-warn">진행</span> · <span class="nw-k st-bad">실패</span>'
+
+
+def test_failure_word_is_coloured_on_its_own_only_with_a_flow_failure_signal():
+    """앞선 실패 요청이 남은 행(「실패한 요청 #N」)도 그 낱말만 위험 색. 흐름의 실패 신호(`fail_rid`·`center`)가 없으면 글에
+    「실패」가 들어 있어도 칠하지 않는다 — 새 판정을 하지 않는다."""
+    (r,) = _rows([_issue(7)], merges=[_req(70, 7, "failed")])
+    assert r["fail_rid"] == 70
+    older = dict(r, center="", status="진행 · 실패한 요청 #70")          # `flow` 의 앞선 실패 갈래 글 꼴
+    assert fv.tail(older) == '<span class="nw-k st-warn">진행</span> · <span class="nw-k st-bad">실패한</span> 요청 #70'
+    plain = dict(r, fail_rid=None, center="", status="구현 · 실패 원인 찾는 중")
+    assert "st-bad" not in fv.tail(plain)
+    by_center = dict(plain, center="f")
+    assert '<span class="nw-k st-bad">실패</span> 원인 찾는 중' in fv.tail(by_center)
+
+
+def test_deferred_only_when_every_open_decision_is_deferred():
+    """`deferred` 는 「답하기」 행의 열린 결정이 모두 밀어 둔 것일 때만 — 하나라도 안 밀어 둔 결정이 있으면 내 차례 색."""
+    (all_def,) = _rows([_issue(1)], dcounts={1: 2}, pending={})
+    (one_live,) = _rows([_issue(1)], dcounts={1: 2}, pending={1: 1})
+    (no_info,) = _rows([_issue(1)], dcounts={1: 2})
+    assert (all_def["deferred"], one_live["deferred"], no_info["deferred"]) == (True, False, False)
+    assert fv.tail_tone(one_live) == "warn" and fv.tail_tone(all_def) == "mute"
+
+
+def test_no_visible_buttons_in_the_row():
+    """행 안 보이는 단추 0(#2280) — 단추·폼·⋯ 은 모두 숨은 `.wf-a` 안에만 있고, CSS 가 `.wf-a` 의 자식을 숨긴다.
+    `.` 키가 연 행 메뉴(`details[open]`)만 서고, 그 요약 단추(⋯)는 열린 뒤에도 숨는다."""
+    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    for k, b in _by_key(h).items():
+        vis = b[:b.index('<div class="wf-a">')] if '<div class="wf-a">' in b else b
+        assert not re.search(r"<(?:button|form|details|summary)\b|class=\"btn\b", vis), k
+    css = open(CSS, encoding="utf-8").read()
+    assert "display:none" in css_rule(css, ".wf-row>.wf-a>*")    # a.btn(0,1,1) 보다 높은 특이도
+    assert "display:block" in css_rule(css, ".wf-a>details[open]")
+    assert "display:none" in css_rule(css, ".wf-a>details[open]>summary")
+
+
+def test_row_heights_follow_the_three_shapes():
+    """1180px 이상 한 줄 40px · 그 아래 두 줄 48px · 폰(1179↓·coarse) 두 줄 64px(판단 30) — 만든 순 `.mv-row` 와 같은 세 높이."""
+    css = open(CSS, encoding="utf-8").read()
+    assert "min-height:40px" in css_rule(css, ".wf-go") and "display:flex" in css_rule(css, ".wf-go")
+    narrow = media_block(css[css.index(".wf-go{"):], "@media (max-width:1179px){")
+    assert re.search(r"\.wf-go\{display:grid;[^}]*min-height:48px", narrow)
+    # 두 줄 꼴(grid)은 줄 사이 틈 0 — 넓은 꼴(flex)의 gap:12px 이 row-gap 으로 남으면 48·64 가 59·67 이 된다(live 실측)
+    assert re.search(r"\.wf-go\{display:grid;[^}]*gap:0 12px", narrow)
+    phone = media_block(css[css.index(".wf-go{"):], "@media (max-width:1179px) and (pointer:coarse){")
+    assert re.search(r"\.wf-go\{[^}]*min-height:64px", phone)
+    assert "left:52px" in phone and "border-radius:0" in phone           # 틀 없이 위아래 선만, 행 사이 선은 52px 부터
+    assert "border-radius:8px" in css_rule(css, ".wf-bl")                 # 데스크톱은 테두리 하나·모서리 8
+    assert "max-width:280px" in css_rule(css, ".wf-st")
+
+
+def test_selected_row_is_second_surface_with_four_px_accent_bar():
+    """고른 행 = `--surface-2` + 왼쪽 4px `--accent`(#2280 구현자 몫 「고른 행」, 판단 61) — `--sel-bg` 가 아니다."""
+    rule = css_rule(open(CSS, encoding="utf-8").read(), ".wf-row.sel")
+    assert "background:var(--surface-2)" in rule and "box-shadow:inset 4px 0 0 var(--accent)" in rule
+    assert "--sel-bg" not in rule
 
 
 # ── 행 동작 ─────────────────────────────────────────────────────────────────
@@ -355,10 +473,11 @@ def test_toolbar_only_on_the_issue_views():
     assert fv.toolbar("list") in list_body
 
 
-def test_phone_hides_cost_and_elapsed():
+def test_cost_and_elapsed_only_on_desktop():
+    """비용·걸린 시간은 1180px 이상 한 줄 행의 꼬리 뒤에만 선다 — 두 줄 꼴(폰·좁은 마우스 창)은 숨긴다(#2280 판단 87)."""
     css = open(CSS, encoding="utf-8").read()
-    block = media_block(css[css.index(".wf-cols{"):], "@media (max-width:700px){")
-    assert ".wf-cost{display:none}" in block
+    block = media_block(css[css.index(".wf-cols{"):], "@media (max-width:1179px){")
+    assert ".wf-cost{display:none}" in block or ",.wf-cost{display:none}" in block
 
 
 def test_bare_issues_is_flow_and_any_query_is_old_list():
@@ -415,7 +534,9 @@ def test_panel_decision_card_resume_toggle_returns_to_flow():
 def test_flow_js_keeps_a_typed_panel_composer_on_refresh():
     import ui
     js = ui.FLOW_JS
-    assert "function dirty()" in js and "!dirty()" in js and "defaultValue" in js
+    # 갱신은 패널을 받아 보되(결정 판이 그새 답해졌는지 — 이슈 #2344 판 4) 안 낸 글이 있으면 갈지 않는다 — 행동은
+    # test_flow_refresh_js.py 가 잰다
+    assert "function dirty(except)" in js and "|| dirty()); }" in js and "if (held()) {" in js and "defaultValue" in js
 
 
 def test_keys_across_waits_for_the_focused_rows_panel():
@@ -480,7 +601,7 @@ def test_my_turn_rows_keep_icon_and_text_filled_buttons():
     for k, ic, name in (("issue-1", "call_split", "답하기"), ("issue-2", "terminal", "답하기"),
                         ("issue-3", "play_circle", "다시 띄우기"), ("issue-4", "check", "승인"),
                         ("issue-5", "replay", "재시도")):
-        m = re.search(r'<(?:a|button)[^>]*class="btn sm"[^>]*data-nav-main[^>]*>(.*?)</(?:a|button)>', blocks[k])
+        m = re.search(r'<(?:a|button)[^>]*class="btn sm"[^>]*>(.*?)</(?:a|button)>', blocks[k])
         assert m and m.group(1) == f'<span class="msr" aria-hidden="true">{ic}</span> {name}', k
 
 
@@ -489,7 +610,7 @@ def test_other_sections_and_issueless_rows_are_icon_only_ghost_buttons_with_name
     for k, ic, name in (("issue-6", "terminal", "터미널"), ("issue-7", "history", "로그"),
                         ("issue-8", "description", "리포트"), ("issue-9", "open_in_new", "열기"),
                         ("issue-10", "play_circle", "띄우기"), ("bg-ffffffff", "terminal", "터미널")):
-        m = re.search(r'<(a|button) class="btn sm ghost icon" data-nav-main[^>]*>(.*?)</\1>', blocks[k])
+        m = re.search(r'<(a|button) class="btn sm ghost icon"[^>]*>(.*?)</\1>', blocks[k])
         assert m, k
         assert m.group(2) == f'<span class="msr" aria-hidden="true">{ic}</span>', k     # 글 없음
         assert f'aria-label="{name}"' in m.group(0) and 'data-tip="' in m.group(0), k
