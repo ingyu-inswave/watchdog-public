@@ -1,0 +1,446 @@
+"""sessguard — 한 이슈에 산 세션은 하나(이슈 #841 spec 9절).
+
+세션을 시작하거나 깨우는 입구(수동·자동 발사, 머지 수리, 세션 대화와 /code 의 이어
+깨우기, handoff-relay)가 `check_start` 를 부른다. 판정의 정본은 CLI 세션 레지스트리
+(`~/.claude/sessions/<pid>.json`)와 `/proc` 다 — `claude agents` 의 상태 문자열이 아니다.
+옛 가드(`issues.live_sessions_of`)는 working·blocked 만 세고 조회 실패를 통과시켜서,
+쉬는 세션 위로 두 번째 세션이 떴다(#691 — 두 세션이 한 워크트리에서 28분 겹쳤다).
+
+**조회 실패는 거절이다.** 레지스트리 폴더를 못 읽으면 `RegistryError` 이고 `check_start`
+는 거절로 끝난다. 콘솔과 세션은 같은 머신이라(config.CLAUDE_RUN_SSH 주석) 폴더는 늘
+있다 — 없으면 HOME 이 어긋난 것이고, 그때 통과시키면 가드가 조용히 꺼진다.
+
+**정지와 인계 잠금도 이 모듈이 맡는다(spec 9.2·9.3).** `stop_confirm` 은 `claude stop` 을 보내고
+레지스트리에서 사라질 때까지 기다린다. `resolve_leases` 는 열린 인계 잠금을 닫거나 정지·알림을
+보낸다(정지는 관제소가 띄운 옛 세대에만). `clear_for_launch` 는 자동 발사 앞에서 쉬는 관제소
+세션만 정지하고 통과시킨다.
+
+이 모듈은 조정자를 모른다. 조정자에게만 붙는 규칙은 `coord` 가 이 위에 얹는다."""
+import datetime as _dt
+import json
+import os
+import time
+from typing import NamedTuple
+
+import claudedirs
+import config
+import dispatch
+import notify
+import tracker
+from config import OPS_SVC_BASE
+
+BOUND_ORIGINS = ("launch", "inherit", "attach", "repair")
+DEFAULT_ROOT = "~/.claude/sessions"
+STOP_WAIT_S = 15      # 「정지 후 발사」가 프로세스 소멸을 기다리는 상한(spec 9.2)
+LEASE_STOP_S = 120    # 인계 잠금 — 관제소가 띄운 옛 세대가 이만큼 살아 있으면 정지를 한 번 보낸다(spec 9.3)
+# 정지를 보낸 뒤 (LEASE_ALERT_S − LEASE_STOP_S)초가 더 지나도 옛 세대가 살아 있으면 사람에게 한 번
+# 알린다(잠금은 둔다). 정지를 보낸 라운드에는 알리지 않는다 — 알림은 인계 시작 180초 전에는 안 나간다.
+# 관제소가 띄우지 않은 옛 세대(사람 터미널)에는 정지를 보내지 않고, 인계 시작 LEASE_ALERT_S 초가
+# 지나도 살아 있으면 한 번 알린다(spec 9.2 — 사람이 띄운 세션은 자동으로 멈추지 않는다).
+# 정지·알림은 새 세대가 살아 있을 때만이다 — LEASE_STOP_S 가 지나도 새 세대가 없으면 잠금만 닫는다.
+LEASE_ALERT_S = 180
+# handoff-relay 허가가 넘겨준 옛 세대를 정지하는 데 쓰는 전체 시간 예산(이슈 #1384) — `bin/relay-guard` 가 15초에
+# 끊는다. 예산이 바닥나면 다음 정지를 보내지 않고 거절해, 답이 끊겨 알림 없이 「못 물어봄」이 되는 일을 막는다.
+# `claude stop` 한 번은 예산이 자르지 못한다(실측 0~1초, 상한은 `dispatch._stop_now` 의 15초).
+RELAY_STOP_BUDGET_S = 10
+
+
+class RegistryError(Exception):
+    """레지스트리를 못 읽었다 — '없다'가 아니라 '못 물어봤다'다."""
+
+
+class Verdict(NamedTuple):
+    """`check_start` 의 답. 거절이면 `reason` 이 화면·로그에 그대로 나갈 문장이다.
+    `live` 는 막은 산 세션들(`live_bound` 의 행), `lease` 는 걸려 있던 인계 잠금 행,
+    `error` 는 레지스트리를 못 읽은 사유(그때만 채워진다)."""
+    ok: bool
+    reason: str = ""
+    live: tuple = ()
+    lease: dict = None
+    error: str = ""
+
+
+def root():
+    """`peersock.root` 와 같은 환경변수 — 테스트가 한 임시 폴더를 둘 다에 쓴다.
+    env → 계정 문맥(`claudedirs`) → 기본값 순서다."""
+    return os.path.expanduser(os.environ.get("WATCHDOG_CLAUDE_SESSIONS")
+                              or claudedirs.sub("sessions") or DEFAULT_ROOT)
+
+
+def proc_start(pid):
+    """`/proc/<pid>/stat` 22번째 칸(시작 시각). 프로세스가 없으면 None, 있는데 못
+    읽으면 ''. 둘째 칸(comm)에 공백·괄호가 들어갈 수 있어 마지막 ')' 뒤부터 센다."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="ascii", errors="replace") as f:
+            st = f.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return ""
+    try:
+        return st[st.rindex(")") + 2:].split()[19]
+    except (ValueError, IndexError):
+        return ""
+
+
+def registry_rows(read_start=None, broken=None):
+    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, sock}]. 폴더를 못 읽으면 RegistryError.
+
+    `status_at` 은 등록부의 `statusUpdatedAt`(그 상태가 된 시각, epoch 밀리초)이고 없거나 깨졌으면 0 이다 —
+    이슈 상세 머리 줄과 세션 칸이 「쉬는 중 · N분째」를 이 값 하나로 잰다(이슈 #1487 결정 7·21).
+
+    산 것: pid 프로세스가 있고 시작 시각이 `procStart` 와 같다(다르면 pid 를 재사용한
+    남의 프로세스다). 시작 시각을 못 읽으면 산 것으로 친다 — 틀리면 거절 쪽으로 틀린다.
+    깨진 파일(쓰는 중·사라짐)은 건너뛴다 — 다음 조회가 본다. `.key` 파일이 섞여 있다.
+    `broken` 에 목록을 주면 건너뛴 깨진 파일 이름을 거기 담는다(「없다」와 「못 읽었다」를 가르려는
+    쪽 — 실행기 맥박의 끝남 판정, 이슈 #1159)."""
+    read_start = read_start or proc_start
+    d = root()
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+    except OSError as e:
+        raise RegistryError(f"{d}: {e.strerror or e}") from e
+    out = []
+    for n in names:
+        try:
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            r = None
+        if not isinstance(r, dict):
+            if broken is not None:
+                broken.append(n)
+            continue
+        try:
+            pid = int(r.get("pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            continue
+        start = read_start(pid)
+        if start is None:
+            continue
+        want = str(r.get("procStart") or "")
+        if start and want and start != want:
+            continue
+        sid = str(r.get("sessionId") or "")
+        try:
+            status_at = int(r.get("statusUpdatedAt") or 0)
+        except (TypeError, ValueError):
+            status_at = 0
+        out.append({"sid": sid, "bg": str(r.get("jobId") or sid[:8]), "pid": pid,
+                    "status": str(r.get("status") or ""), "status_at": status_at,
+                    "sock": str(r.get("messagingSocketPath") or "")})
+    return out
+
+
+def _bound(conn, iid):
+    """이슈에 묶인 세션 행 — bg 마다 최신 하나. commit 묶음은 뺀다(커밋 메시지로 우연히 붙음)."""
+    seen, out = set(), []
+    for r in tracker.sessions_for(conn, iid):
+        bg = r.get("bg_id") or ""
+        if not bg or r.get("origin") not in BOUND_ORIGINS or bg in seen:
+            continue
+        seen.add(bg)
+        out.append(r)
+    return out
+
+
+def live_bound(conn, iid, rows):
+    """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy}]. 대화형 세션도 센다.
+    쉬는 중은 status 가 `idle` 일 때뿐이다 — 다른 값이면 일하는 중으로 친다(spec 9.1)."""
+    out = []
+    for s in _bound(conn, iid):
+        bg, sid = s["bg_id"], s.get("claude_sid") or ""
+        r = next((x for x in rows if x["bg"] == bg or (sid and x["sid"] == sid)), None)
+        if r is not None:
+            out.append({"bg": bg, "sid": r["sid"] or sid, "status": r["status"],
+                        "busy": r["status"] != "idle"})
+    return out
+
+
+def describe(live):
+    return ", ".join(f'{s["bg"]}({"일하는 중" if s["busy"] else "쉬는 중"})' for s in live)
+
+
+def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None):
+    """이 이슈에 세션을 시작하거나 깨워도 되나 — Verdict.
+
+    caller 는 시작·깨우기의 당사자(이어 깨울 세션, 인계를 부른 세션)의 bg id 다 — 자기는
+    세지 않는다. `wake` 는 이미 있는 세션을 이어 깨우는 호출이면 True 다(이어 깨우기 입구).
+    발사와 인계 입구(handoff-relay·합격선 안 이어가기·조정자 세대 교체)는 기본값을 쓴다.
+
+    열린 인계 잠금이 있는 동안(spec 9.3)에는 `wake` 이고 caller 가 새 세대(`new_bg`)일 때만
+    통과하고, 그때만 아직 살아 있는 옛 세대를 세지 않는다(정지 확인은 잠금 정리 몫). 나머지는
+    모두 「인계 중」 거절이다 — 새 세대가 다음 인계를 시작하는 호출(`wake=False`)도 옛 세대가
+    멎기 전에는 거절이고, 새 세대 id 가 빈 잠금은 아무도 통과시키지 않는다. 잠금이 없으면
+    `wake` 는 판정에 영향이 없다.
+
+    판정에 앞서 그 이슈의 열린 잠금을 먼저 정리한다(`resolve_leases`, spec 9.3) — 옛 세대가
+    이미 사라졌으면 잠금이 닫혀 통과한다(새 세대가 120초가 지나도 없으면 잠금만 닫히고, 살아 있는
+    옛 세대는 산 세션으로 남아 거절 사유가 된다). 관제소가 띄운 옛 세대면 잠금이 120초 넘게 묵었을 때
+    정지가, 그 정지를 보낸 지 60초가 지나도 안 멎었으면 알림이, 관제소 밖 옛 세대면 180초가
+    지났을 때 알림만 이 호출에서 나갈 수 있다. `now`·`stop`·`alert` 는 그
+    정리에 그대로 넘어가는 인자다. 레지스트리 조회(`registry`)는 호출 때 풀어서
+    (`registry or registry_rows`) 테스트의 monkeypatch 가 따라온다."""
+    registry = registry or registry_rows
+    resolve_leases(conn, iid=iid, registry=registry, stop=stop, alert=alert, now=now)
+    try:
+        rows = registry()
+    except RegistryError as e:
+        return Verdict(False, f"세션 레지스트리를 못 읽었다 — {e}", error=str(e))
+    leases = tracker.leases_open(conn, iid)
+    lease = leases[-1] if leases else None
+    if lease and not (wake and caller and caller == lease["new_bg"]):
+        new = lease["new_bg"]
+        only = f"새 세대 {new} 를 깨우는 것 말고는 거절한다" if new else "새 세대가 기록되지 않아 모두 거절한다"
+        return Verdict(False, f'인계 중(옛 세대 {lease["old_bg"]} 정지 확인 전) — {only}', lease=lease)
+    skip = {caller} | ({lease["old_bg"]} if lease else set())
+    live = tuple(s for s in live_bound(conn, iid, rows) if s["bg"] not in skip)
+    if live:
+        return Verdict(False, f"이 이슈에 산 세션이 있다 — {describe(live)}",
+                       live=live, lease=lease)
+    return Verdict(True, lease=lease)
+
+
+def stop_confirm(bg, *, stop=None, registry=None, wait_s=None, sleep=None, clock=None):
+    """`claude stop` 을 보내고 레지스트리에서 그 세션이 사라질 때까지 기다린다 — (멈췄나, 사유).
+
+    `claude stop` 은 없는 id 에도 rc 0 이라(claude_run.stopped_ok) 출력과 레지스트리로
+    판정한다. 이미 사라졌으면 출력과 무관하게 멈춘 것이다. 출력이 정지를 말하지 않는데
+    살아 있으면 기다리지 않고 실패다. 레지스트리에서는 **bg id 로만** 그 세션을 찾는다 —
+    산 세션 판정(`check_start`)은 sessionId 로도 이어서, 둘이 어긋난 세션은 여기서
+    「사라졌다」여도 살아 있을 수 있다. 정지 뒤 발사하는 호출자는 `check_start` 를 다시
+    불러야 한다(`clear_for_launch` 가 그렇게 한다).
+
+    `wait_s`·`sleep`·`clock` 은 `None` 으로 받아 부를 때 `STOP_WAIT_S`·`time.sleep`·
+    `time.monotonic` 으로 푼다 — 함수 기본 인자로 얼리면 테스트의 monkeypatch 가 안 따라와
+    실제로 15초를 잔다."""
+    stop = stop or dispatch.stop_session
+    registry = registry or registry_rows
+    wait_s = STOP_WAIT_S if wait_s is None else wait_s
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    try:
+        said_ok, out = stop(bg)
+    except Exception as e:  # noqa: BLE001 — ssh 시간 초과도 '못 멈췄다'로 접는다
+        said_ok, out = False, str(e) or e.__class__.__name__
+    deadline = clock() + wait_s
+    while True:
+        try:
+            alive = any(r["bg"] == bg for r in registry())
+        except RegistryError as e:
+            return False, f"정지 확인 중 레지스트리를 못 읽었다 — {e}"
+        if not alive:
+            return True, "정지 확인"
+        if not said_ok:
+            return False, f"claude stop 이 멈췄다고 하지 않았다 — {(out or '')[:120]}"
+        if clock() >= deadline:
+            return False, f"{wait_s}초 안에 프로세스가 안 사라졌다"
+        sleep(0.5)
+
+
+def open_lease(conn, iid, kind, old_bg, new_bg):
+    """인계 잠금을 남긴다 — 새 세대 발사에 성공한 뒤에만 부른다(spec 9.3)."""
+    lid = tracker.lease_add(conn, iid, kind, old_bg, new_bg)
+    tracker.add_log(conn, iid, f"[인계 잠금] {kind} — {old_bg or '?'} → {new_bg} "
+                               "(옛 세대 정지 확인 전까지 다른 시작·깨움 거절)")
+    return lid
+
+
+def _age_s(since, now):
+    t0 = _dt.datetime.fromisoformat(since[:19])
+    t1 = _dt.datetime.fromisoformat((now or tracker._now())[:19])
+    return (t1 - t0).total_seconds()
+
+
+def _alert_lease(lease, why):
+    notify.emit("launch_blocked", f"⛔ 인계 잠금이 안 풀린다: #{lease['issue_id']}",
+                body=why, url=f"{OPS_SVC_BASE}/issues/{lease['issue_id']}", prio=4,
+                issue_id=lease["issue_id"], tags=["no_entry"])
+
+
+def alert_relay_refused(iid, caller, why):
+    """인계 허가를 거절했다고 사람에게 한 번 알린다(이슈 #1384) — 알렸나. 거절당한 세션은 턴을 끝내고 사람을
+    기다리므로(재시도가 없다) 알리지 않으면 막은 세션이 사라진 뒤에도 그 이슈가 멎어 있다. 같은 이슈 알림이
+    몰리면 `notify` 의 몰림·간격 규칙이 접는다."""
+    try:
+        return bool(notify.emit(
+            "launch_blocked", f"⛔ 인계가 거부됐다: #{iid}",
+            body=(f"{caller} 의 handoff-relay 를 거절했다 — {why}. 그 세션은 턴을 끝내고 기다린다"
+                  "(막은 세션을 정리한 뒤 그 세션에 다시 하라고 말하라)"),
+            url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"]))
+    except Exception:  # noqa: BLE001 — 알림 실패가 거절 답을 죽이면 안 된다
+        return False
+
+
+def _alert_once(conn, L, alert, now, why):
+    """잠금 L 의 옛 세대에 사람 알림을 한 번만 보낸다 — 그 옛 세대의 열린 잠금 전부에 표를 찍고, 처음
+    찍었으면 보내고 True(`tracker.lease_mark_old`)."""
+    if not tracker.lease_mark_old(conn, L["old_bg"], "alerted_at", at=now):
+        return False
+    try:
+        alert(L, why)
+    except Exception:  # noqa: BLE001 — 알림 실패가 정리를 죽이면 안 된다
+        pass
+    return True
+
+
+def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=None):
+    """열린 잠금을 정리한다 — 한 일(사람용 줄) 목록. 레지스트리를 못 읽으면 아무것도 안 한다.
+
+    옛 세대가 사라졌으면 닫는다. 잠금이 LEASE_STOP_S 를 넘었는데 새 세대(`new_bg`)가 레지스트리에
+    없으면(기동 중 죽음) 옛 세대를 끄지도 알리지도 않고 잠금만 닫는다 — 끄면 그 이슈에 아무도 없다
+    (handoff-relay 의 STOP-SKIPPED 와 같은 판단). 그 전에는 새 세대가 아직 뜨는 중일 수 있어 둔다.
+    새 세대가 살아 있으면 옛 세대를 누가 띄웠는지(`tracker.owned_bg_ids`)로 갈린다.
+
+    - 관제소가 띄운 옛 세대: LEASE_STOP_S 가 지나도 살아 있으면 `claude stop` 을 한 번 보낸다 —
+      먹었는지는 다음 정리가 레지스트리로 본다. **정지를 보낸 라운드에는 알리지 않는다.** 정지를
+      보낸 지 LEASE_ALERT_S − LEASE_STOP_S 초가 지나도 살아 있을 때 사람에게 한 번 알리고 잠금은
+      둔다(5분 점검이 부르면 첫 정리가 흔히 180초를 넘는데, 그때 정지와 알림을 한꺼번에 내면 방금
+      정지한 세션을 두고 사람을 부르게 된다).
+    - 관제소 밖 옛 세대(사람 터미널 — `bin/issue-followup` 은 대화형 세션 id 를 caller 로 보낸다):
+      정지를 보내지 않는다(spec 9.2). 잠금 시작 LEASE_ALERT_S 가 지나도 살아 있으면 사람에게 한 번
+      알린다 — `stop_sent_at` 은 비운 채 `alerted_at` 만 찍고 잠금은 둔다.
+
+    정지를 이미 보낸 잠금은 소유와 무관하게 첫 갈래의 알림 규칙을 따른다. 표는 나이를 재는 것과
+    같은 `now` 로 찍는다. 부르는 곳: 핵심 tick(`tick.py`) 5분 점검, `check_start`.
+
+    정지와 알림은 잠금이 아니라 **옛 세대마다 한 번**이다 — 조정자 세대 교체는 열린 조정 이슈마다 잠금을
+    남겨 옛 세대 하나가 잠금을 여럿 쥔다(spec 9.4). 처음 보내는 잠금이 그 옛 세대의 열린 잠금 전부에 표를
+    함께 찍으므로(`tracker.lease_mark_old`) 같은 회차의 나머지 잠금도, 이 이슈만 정리한 `check_start` 뒤의
+    5분 점검도 같은 옛 세대에 다시 보내지 않는다. 닫기는 잠금마다 따로다."""
+    leases = tracker.leases_open(conn, iid)
+    if not leases:
+        return []
+    registry = registry or registry_rows
+    try:
+        alive = {r["bg"] for r in registry()}
+    except RegistryError as e:
+        return [f"잠금 정리 못 함 — 레지스트리: {e}"]
+    stop = stop or dispatch.stop_session
+    alert = alert or _alert_lease
+    owned = tracker.owned_bg_ids(conn)
+    done = []
+    for L in leases:
+        old, new = L["old_bg"], L["new_bg"]
+        if old not in alive:
+            # 동시에 닫은 쪽이 있으면 건너뛴다
+            if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
+                tracker.add_log(conn, L["issue_id"],
+                                f"[인계 잠금] 닫음 — 옛 세대 {old or '?'} 정지 확인")
+                done.append(f"#{L['issue_id']} 잠금 닫음")
+            continue
+        age = _age_s(L["started"], now)
+        if age >= LEASE_STOP_S and new not in alive:
+            if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
+                tracker.add_log(conn, L["issue_id"],
+                                "[인계 잠금] 새 세대가 살아 있지 않아 잠금을 닫는다 — 옛 세대는 그대로"
+                                f"({old} → {new or '?'})")
+                done.append(f"#{L['issue_id']} 잠금 닫음(새 세대 없음)")
+            continue
+        sent = L["stop_sent_at"]    # 이 라운드가 읽은 값 — 이 라운드에 보내는 정지는 안 보인다
+        if sent:
+            waited = _age_s(sent, now)
+            why = (f"옛 세대 {old} 이 정지를 보낸 지 {int(waited)}초가 지나도 안 멈췄다 — "
+                   "잠금을 두었다(그 세션을 손으로 정지하라)")
+            if waited >= LEASE_ALERT_S - LEASE_STOP_S and _alert_once(conn, L, alert, now, why):
+                done.append(f"#{L['issue_id']} 사람에게 알림")
+        elif old not in owned:
+            why = (f"옛 세대 {old} 이 인계 시작 {int(age)}초가 지나도 살아 있다 — 관제소가 띄운 "
+                   "세션이 아니라 정지를 보내지 않았다. 잠금을 두었다(그 세션을 손으로 정지하라)")
+            if age >= LEASE_ALERT_S and _alert_once(conn, L, alert, now, why):
+                done.append(f"#{L['issue_id']} 사람에게 알림")
+        elif age >= LEASE_STOP_S and tracker.lease_mark_old(conn, old, "stop_sent_at", at=now):
+            try:
+                stop(old)
+            except Exception:  # noqa: BLE001 — 결과는 다음 정리가 레지스트리로 본다
+                pass
+            done.append(f"#{L['issue_id']} 옛 세대 {old} 정지 보냄")
+    return done
+
+
+def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=None, now=None,
+                     wait_s=None, sleep=None, clock=None, budget_s=None):
+    """자동 발사 앞 가드 — (통과?, 사유). spec 9.2 자동 발사 줄.
+
+    `caller` 가 빈 진짜 자동 발사는 산 세션이 모두 **쉬는 관제소 세션**(`tracker.owned_bg_ids`)이면
+    하나씩 정지를 확인하고 통과한다 — 결정을 물은 세션은 턴만 끝내고 15~60분 살아 있어서
+    (spec 5절), 정지 없이는 결정 재개가 늘 막힌다. 일하는 세션·사람이 띄운 세션·인계 잠금·조회
+    실패는 거절이다. `wait_s`·`sleep`·`clock` 은 `stop_confirm` 으로 그대로 넘어간다.
+
+    `caller` 가 있으면(인계 — handoff-relay 허가·합격선 안 이어가기) 인계 셋은 호출자 자신만 살아 있을
+    때 허용하므로(spec 9.3, 9.2 표 relay 줄) 호출자 말고 산 세션이 있으면 거절이고, 잠금 중이면 「인계
+    중」이다. 예외는 하나다(이슈 #1384): 산 세션이 모두 쉬는 관제소 세션이면서 **이 이슈의 닫힌 인계
+    잠금이 넘겨준 옛 세대**(`tracker.lease_handed_off`)면 정지를 확인하고 통과한다 — 인계로 일을 넘겨준
+    세대가 이어 깨우기로 되살아나 쉬고 있으면, 정지 없이는 그 뒤 인계가 사람이 올 때까지 막힌다. 일하는
+    세션·사람이 띄운 세션·넘겨준 적 없는 세션이 하나라도 있으면 아무도 정지하지 않고 거절이다.
+
+    `budget_s` 는 정지 전체(보내기와 기다리기)에 쓸 시간 상한이다 — 남은 시간만큼만 기다리고, 바닥나면 남은
+    세션에 정지를 보내지 않고 거절한다. 시간 제한이 있는 호출자(handoff-relay 허가)가 준다.
+
+    정지를 다 확인한 뒤 같은 인자로 `check_start` 를 다시 불러, 아직 산 세션이 있으면 그
+    사유로 거절한다. `stop_confirm` 은 bg id 로만 사라졌는지 보는데 산 세션 판정은
+    sessionId 로도 잇는다(spec 9.1) — DB 의 bg id 와 레지스트리 jobId 가 어긋난 세션은
+    정지 확인이 통과해도 살아 있다. 가드는 닫히는 쪽으로 틀려야 한다."""
+    def verdict():
+        return check_start(conn, iid, caller, registry=registry, stop=stop, now=now)
+
+    v = verdict()
+    if v.ok:
+        return True, ""
+    if v.error or not v.live:
+        return False, v.reason
+    owned = tracker.owned_bg_ids(conn) if owned is None else owned
+    gone = tracker.lease_handed_off(conn, iid) if caller else None
+    if any(s["busy"] or s["bg"] not in owned or (caller and s["bg"] not in gone) for s in v.live):
+        return False, v.reason
+    clock = clock or time.monotonic
+    t0 = clock()
+    for s in v.live:
+        w = wait_s
+        if budget_s is not None:
+            left = budget_s - (clock() - t0)
+            if left <= 0:
+                return False, f"{budget_s}초 안에 정지를 다 확인하지 못했다 — {s['bg']} 는 정지를 보내지 않았다"
+            w = min(STOP_WAIT_S if wait_s is None else wait_s, left)
+        ok, why = stop_confirm(s["bg"], stop=stop, registry=registry,
+                               wait_s=w, sleep=sleep, clock=clock)
+        if not ok:
+            return False, f"쉬는 세션 {s['bg']} 을 멈추지 못했다 — {why}"
+    after = verdict()
+    if not after.ok:
+        return False, after.reason
+    names = ", ".join(s["bg"] for s in v.live)
+    tracker.add_log(conn, iid, f"[정지 후 인계] 인계로 넘겨준 옛 세대 {names} 가 다시 쉬고 있어 정지 확인"
+                               f" — {caller} 의 인계를 잇는다" if caller else
+                    f"[정지 후 발사] 쉬는 관제소 세션 {names} 정지 확인")
+    return True, "stopped"
+
+
+def check_wake(conn, bg, *, resume, skip=()):
+    """세션 대화·/code 가 세션 bg 에 글을 넣거나(resume=False) 이어 깨우기(resume=True)
+    전에 — '' 이면 통과, 아니면 거절 사유(spec 9.2 이어 깨우기 줄).
+
+    그 세션이 묶인 열린 이슈마다 본다. 깨울 때만 `check_start(caller=bg, wake=True)` 를 탄다 —
+    글 넣기는 새 세션을 만들지 않으므로 이 층에서는 늘 통과다. `wake=True` 라서 인계 잠금이
+    열린 동안에도 새 세대를 이어 깨우는 것은 통과한다(spec 9.3). skip 의 이슈 번호는 건너뛴다 —
+    위층(`coord.check_wake`)이 따로 판정한다.
+
+    팀 모드(이슈 #1159)는 세션이 실행기 머신에 있어 이 머신의 등록부(`check_start`)로 가르지 않는다 — 깨우기 판정은
+    콘솔 DB 의 3.4 1겹(`issues.launch_blocked(caller=bg)`: 그 이슈의 도는 발사 일·맥박의 다른 산 세션)이다."""
+    team = config.is_team()
+    for r in tracker.issues_of_session(conn, bg):
+        if (r["origin"] not in BOUND_ORIGINS or r["state"] == "done"
+                or r["issue_id"] in skip):
+            continue
+        if resume and team:
+            import issues                   # 늦은 import — issues 가 이 모듈을 쓴다
+            why = issues.launch_blocked(conn, r["issue_id"], caller=bg)
+            if why:
+                return f"#{r['issue_id']}: {why}"
+        elif resume:
+            v = check_start(conn, r["issue_id"], caller=bg, wake=True)
+            if not v.ok:
+                return f"#{r['issue_id']}: {v.reason}"
+    return ""

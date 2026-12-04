@@ -1,0 +1,135 @@
+"""web/mymenu.js(이슈 #1647 설계 6.6) — node 로 순수 함수를, 글자로 손맛 값 계약을 잰다. DOM 동작은 tests/live/my-menu.mjs.
+
+글자 못 박기는 계약 값(decisions.md 8절 손맛 값 — 끌기 가장자리 90px·한 틱 26px·16ms 틱·유예 10초·진동 10ms·줄인 움직임)과
+설계 3.2 의 「`[data-reorder]` 를 쓰지 않는다」뿐이다 — 코드 짜임은 못 박지 않는다(판 3 사전 점검 F9). 서버가 그린 글과
+JS 가 다시 그리는 글이 같은지는 짝 시험 하나가 잰다(F8)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+import config
+import menu_days
+import mymenu
+import mymenu_page
+import ui
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JS = os.path.join(HERE, "web", "mymenu.js")
+
+
+def _node(body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — mymenu.js 검사를 건너뛴다")
+    js = "var W = {}; (new Function('window', %s))(W); var M = W._mymenu;\n%s" % (json.dumps(ui.MYMENU_JS), body)
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_parses_and_runs_without_a_document():
+    assert _node("console.log(JSON.stringify(Object.keys(M).sort()))") == sorted(
+        ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "badge", "failConn", "failReject", "body", "reason"])
+
+
+def test_josa():
+    assert _node("console.log(JSON.stringify(['일정','배치','Claude 계정','/zz-off'].map(M.jo)))") == ["을", "를", "을", "을(를)"]
+
+
+def test_suggest_threshold_and_order():
+    rows = [{"p": "/", "days": 30, "i": 0}, {"p": "/infra", "days": 29, "i": 20}, {"p": "/issues", "days": 29, "i": 3},
+            {"p": "/decisions", "days": 29, "i": 6}, {"p": "/plan", "days": 22, "i": 5}, {"p": "/batch", "days": 23, "i": 21}]
+    got = _node(f"console.log(JSON.stringify(M.suggest({json.dumps(rows)}, 23)))")
+    assert got == ["/", "/issues", "/decisions", "/infra", "/batch"]
+
+
+def test_suggest_copy_states():
+    """문턱은 인자다 — JS 는 뿌리 `data-sug-min` 에서 읽는다(F8, 글자 23 없음)."""
+    got = _node("console.log(JSON.stringify([M.sugCopy('ok',[{label:'지금',days:30},{label:'이슈',days:29}],23),"
+                "M.sugCopy('ok',[],23), M.sugCopy('counting',[],23), M.sugCopy('failed',[],23), M.sugCopy('ok',[],9)]))")
+    assert got[0] == {"btn": "30일 중 23일 이상 연 2화면으로 채우기", "meta": "지금 30일 · 이슈 29일 — 채운 뒤 저장해야 메뉴가 바뀐다"}
+    assert got[1] == {"btn": None, "meta": "30일 중 23일 이상 연 화면이 없다 — 아래 목록에서 넣는다"}
+    assert got[2] == {"btn": None, "meta": "30일 연 날을 세는 중이라 제안은 아직 없다 — 아래 목록에서 넣을 수 있다"}
+    assert got[3] == {"btn": None, "meta": "30일 연 날을 세지 못해 제안이 없다 — 아래 목록에서 넣는다"}
+    assert got[4]["meta"].startswith("30일 중 9일 이상")
+
+
+def test_in_and_out_messages():
+    got = _node("console.log(JSON.stringify([M.msgIn('일정',3), M.msgIn('일정',7), M.msgIn('배치',9),"
+                "M.msgOut('일정','작업'), M.msgOut('/zz-off','')]))")
+    assert got[0]["long"] == "「일정」을 내 메뉴 3째에 넣었다 — 폰 하단 탭 안. 저장 전"
+    assert got[1] == {"short": "일정을 7째에 넣었다", "long": "「일정」을 내 메뉴 7째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 바닥. 저장 전"}
+    assert got[2]["long"] == "「배치」를 내 메뉴 9째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 맨 위. 저장 전"
+    assert got[3] == {"short": "일정을 뺐다", "long": "「일정」을 뺐다 — 「도구 모두」 작업 묶음으로 돌아간다. 저장 전"}
+    assert got[4]["long"] == "「/zz-off」을(를) 뺐다. 저장 전"
+
+
+def test_badge_fail_and_body():
+    got = _node("console.log(JSON.stringify([M.badge(6,1), M.badge(0,0), M.failConn(), M.failReject('모르는 화면: /x'),"
+                "M.body('T',['/','/issues']), M.body('T',[])]))")
+    assert got[:2] == ["6칸 · 꺼짐 1", "0칸"]
+    assert got[2] == "저장하지 못했다 — 콘솔에 닿지 않는다. 고친 것은 이 화면에 남아 있다."
+    assert got[3] == "저장하지 못했다 — 콘솔이 받지 않았다(모르는 화면: /x). 고친 것은 이 화면에 남아 있다."
+    assert got[4] == "token=T&n=2&p=%2F&p=%2Fissues" and got[5] == "token=T&n=0"
+
+
+def test_reject_reason_only_from_plain_text():
+    """거절 이유는 평문 응답의 첫 줄만 — text/html(프록시 413·팀 모드 404 페이지) 첫 줄은 `<!doctype` 이라 'HTTP 상태'."""
+    got = _node("console.log(JSON.stringify([M.reason(200,'text/plain; charset=utf-8','ok\\n'),"
+                "M.reason(400,'text/plain; charset=utf-8','모르는 화면: /x\\n둘째 줄'),"
+                "M.reason(413,'text/html; charset=utf-8','<!doctype html>\\n<p>too large'),"
+                "M.reason(400,'text/plain',''), M.reason(200,'text/html','<!doctype html>'), M.reason(500,null,'x')]))")
+    assert got == [None, "모르는 화면: /x", "HTTP 413", "HTTP 400", "HTTP 200", "HTTP 500"]
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
+        monkeypatch.setattr(ui, name, getattr(ui, name))
+    monkeypatch.setattr(mymenu, "_PREV", None)
+    st = {"state": "ok", "days": {"/": 30, "/issues": 29}, "lo": "2026-10-29", "hi": "2026-11-27",
+          "at": "2026-11-28 09:32", "err": None}
+    monkeypatch.setattr(menu_days, "state", lambda log_path, today=None: st)
+
+    def render(mine=()):
+        ui.set_mine(mine)
+        return mymenu_page.render_page("T", {}, str(tmp_path / "ops.log"))
+    return render
+
+
+def test_server_and_js_copy_agree(page):
+    """서버가 처음 그린 글과 JS 가 고친 뒤 다시 그리는 글이 같다(F8) — 배지 둘, 제안 문턱(`data-sug-min`), 점선·못 셈 글."""
+    html = page(("/issues", "/zz-off", "/"))
+    mine_badge, rest_badge = re.findall(r'<span class="badge mm-badge"[^>]*>([^<]+)</span>', html)
+    n_rest = len(re.findall(r'<li class="mm-row[^"]*" data-p=', html[html.index('data-card="rest"'):]))
+    sug_min = int(re.search(r'data-sug-min="(\d+)"', html).group(1))
+    got = _node(f"console.log(JSON.stringify([M.badge(2,1), M.badge({n_rest},0), M.sugCopy('ok',[],{sug_min}).meta]))")
+    assert got[:2] == [mine_badge, rest_badge]
+    assert got[2] == f"30일 중 {mymenu_page.SUGGEST_MIN}일 이상 연 화면이 없다 — 아래 목록에서 넣는다"
+    js = ui.MYMENU_JS
+    assert mymenu_page.CUT in js                                   # 서버가 점선을 안 그린 초안에서 JS 가 세운다
+    assert mymenu_page.NOTE["failed"][1] in js and mymenu_page.DAYS_SR["failed"] in js   # 세는 중 → 못 셈 바꿈
+    assert not re.search(r"\b23\b", js)                            # 문턱은 뿌리에서 읽는다
+
+
+def test_feel_values_are_decisions_8():
+    """decisions.md 8절 손맛 값 — 끌기 가장자리 90px·한 틱 최대 26px·16ms 틱, 유예 10초, 진동 10ms, 줄인 움직임이면 끔."""
+    js = ui.MYMENU_JS
+    for name, val in (("EDGE", 90), ("EDGE_MAX", 26), ("TICK", 16), ("GRACE", 10000), ("HAP", 10)):
+        assert re.search(rf"\b{name}\s*=\s*{val}\b", js), name
+    assert "prefers-reduced-motion" in js
+    assert "data-reorder" not in js and "/issues/reorder" not in js     # 설계 3.2 — reorder.js 의 표식·주소를 쓰지 않는다
+
+
+def test_node_check():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    p = subprocess.run([node, "--check", JS], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr

@@ -1,0 +1,8 @@
+[claude-test] pytest : 실행됨 · 1 failed, 12097 passed, 3 skipped, 36 subtests passed in 99.60s (0:01:39) · 재실행 초록(flaky 1건)
+[claude-test] pytest flaky · tests/test_team_queue_land.py::test_hold_releases_reservation
+[claude-test] plugin-edgesquare : 실행됨 · 507 passed in 6.78s
+[claude-test] plugin-personal : 실행됨 · 498 passed in 13.04s
+[claude-test] plugin-hooks : 실행됨 · 3/3 파일 rc=0
+[claude-test] diff-report : 실행됨 · 561 passed in 31.61s
+[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 33.10s
+[claude-test] 판정 : 초록

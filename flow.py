@@ -1,0 +1,703 @@
+"""flow — 작업 흐름 목록의 행 모델(이슈 #1082, spec `specs/2026-10-13-console-ux-1055-design.md` §3.3 A·§5.4).
+
+행 하나가 이슈 사슬 하나다(대표는 `/issues` 기본 접기 `tracker.collapse_chains` 그대로). 세 화면의 단위를 이렇게
+접는다 — 세션은 그 사슬의 대표 세션 행(세션 목록 `sessionlist` 의 캐시 행)이 다섯 조각과 상태 글을 정하고, 머지는 사슬의
+최신 요청 하나가 네 호를 정한다. 이슈 없는 산 세션은 `bg-<8자>` 행이다.
+
+두 층이다. `rows` 는 순수 함수(재료 → 행 dict 목록), `collect` 가 DB 와 세션 목록 캐시에서 재료를 모은다. 그림은
+`flow_view` 가 맡는다 — 여기서는 HTML 을 만들지 않는다. 세션 판정은 새로 하지 않는다(`sessionlist` 행을 그대로 빌린다).
+
+칸 상태 키(조각·호·아홉 칸이 같이 쓴다, §3.3 표):
+  d 끝남 · c 하는 중 · w 내 차례, 답(머지 축에서는 승인 대기) · h 내 차례, 띄우기 · p 일부 · u 아직 · k 건너뜀 ·
+  g 단계 모름 · q 머지 요청 전 · r 등록, 자동 차례 · ok 완료 · f 실패 · x 취소"""
+import datetime as dt
+import re
+
+import links
+import merge_queue
+import sessionlist as sl
+import tracker
+
+SESSION_PHASES = tracker.STEPS[:5]          # 여섯째 「머지」는 머지 축이 맡는다
+MERGE_STAGES = ("대기", "등록", "진행", "완료")
+# 구획 순서(이슈 #1116, spec 1113 §4.4) — 최근 끝남은 진행 중 다음, 대기 위다. 결과 리포트로 바로 가는 자리가
+# 대기 수십 행과 접기 뒤에 묻혀 있었다.
+BUCKETS = (("me", "내 차례", "내가 움직여야 넘어갑니다"),
+           ("run", "진행 중", "세션이나 머지 게이트가 하는 중"),
+           ("done", "최근 끝남", "회차가 끝나 닫거나 다음 회차를 정할 이슈, 그리고 최근에 닫힌 이슈"),
+           ("wait", "대기", "아직 시작 전이거나 앞 일을 기다립니다"))
+# 최근 끝남에 싣는 닫힌 사슬 수. 그 밖은 구획 끝 「최근 처리에서 더 보기」(`/recent`)로 넘긴다. 날짜로 자르지 않아
+# 아침에도 어제 닫힌 것이 보인다(옛 「끝남(오늘)」은 아침마다 비어 구획째 사라졌다).
+DONE_CAP = 5
+# 재료를 모을 때 더 읽는 닫힌 이슈 수 — 사슬 구성원이 아직 열린 이슈는 닫힌 사슬이 아니라서 상한보다 넉넉히 읽는다
+DONE_FETCH = DONE_CAP * 4
+DONE_MORE_HREF = "/recent"
+# 최근 끝남의 두 층(이슈 #1117, spec 1113 §4.4·D3) — 몫을 따로 준다. 한 줄 상한으로 세우면 닫힌 사슬이 많은 날 닫힌 쪽이
+# 몫을 다 먹어 닫을 일이 남은 회차 끝이 대기로 밀린다. 위층 「회차 끝」은 7일 안 전부, 아래층 「닫힘」은 `DONE_CAP` 개
+LAYERS = (("round", "회차 끝", "7일 안 전부"), ("closed", "닫힘", f"최근 {DONE_CAP}개"))
+# 회차 끝이 위층에 서는 창 — 잡 state.json `updatedAt` 에서 지난 시간(7×24시간)으로 잰다. 날짜 차이로 세지 않는다
+ROUND_DONE_MIN = 7 * 1440
+WORD = {"d": "끝남", "c": "하는 중", "w": "내 차례, 답", "h": "내 차례, 띄우기", "p": "일부", "u": "아직",
+        "k": "건너뜀", "g": "단계 모름", "q": "머지 요청 전", "r": "자동 차례", "ok": "완료", "f": "실패", "x": "취소"}
+NO_MERGE_FREE = "이슈가 없어 머지 축이 없다"
+NO_MERGE_CLOSED = "요청 없이 닫힌 이슈"
+# 행 동작 이름은 누르면 일어나는 일이다(이슈 #1116, spec 1113 §4.2). 「이어하기」는 지켜보기·다음 지시·답하기 세 뜻을
+# 한 이름으로 졌다 — 터미널 붙기는 「터미널」, 물음에 답하러 붙는 것은 「답하기」(결정 답하기와 아이콘으로 갈린다),
+# 끊긴 회차를 새로 띄우는 것은 「다시 띄우기」다(이슈 #1117 — 정상 종료·세움 회차는 내 차례에 서지 않는다). 대기 행의
+# 띄우기(첫 발사, 세운 회차, 7일 지난 회차 끝)는 「띄우기」로 남는다.
+ACTION_LABEL = {"answer": "답하기", "reply": "답하기", "terminal": "터미널", "launch": "띄우기",
+                "relaunch": "다시 띄우기", "open": "열기", "approve": "승인", "retry": "재시도", "log": "로그",
+                "report": "리포트"}
+
+# 최신 요청 상태 → 네 호(대기, 등록, 진행, 완료). 실패는 실패한 칸(진행)에 ✕, 취소는 등록 칸에 사선(§3.3 머지 칸 표)
+_ARCS = {"waiting": ("d", "w", "u", "u"), "approved": ("d", "r", "u", "u"), "running": ("d", "d", "c", "u"),
+         "merged": ("d", "d", "d", "ok"), "failed": ("d", "d", "f", "u"), "canceled": ("d", "x", "u", "u")}
+_ARC_WORD = {("등록", "w"): "승인 대기", ("등록", "r"): "자동 차례", ("대기", "q"): "머지 요청 전"}
+_MERGE_NOW = {"waiting": "등록", "approved": "등록", "running": "진행", "failed": "진행", "merged": "완료",
+              "canceled": "등록"}
+_ACTIVE = ("waiting", "approved", "running")
+_GROUP_RANK = {"wait": 0, "work": 1, "unknown": 2, "ended": 3}
+_WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm": "권한 창", "ask": "물음",
+              "held": "글 승인 기다림", "limit": "계정 한도로 멈춤", "blocked": "막힘", "relaunch": "끊김"}
+_TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
+             "wait:slot": "자리 기다림"}
+_STILL = re.compile(r"((?:\d+일 )?(?:\d+시간 )?\d+(?:분|시간|일))째")
+
+# 행 동작 폼의 `back` 값(태스크 5). 받는 쪽 넷(`decisions._back`, `merge_queue._transition`, `sessionlist.handle_launch`,
+# `issues.handle_log`)이 `back_loc` 하나로 흐름 화면을 돌려준다 — 값은 이 고정 글자 하나만 받는다(오픈 리다이렉트 없음).
+# `now` 는 지금 화면(`/`) — 판 1, 이슈 #1214
+BACK = "flow"
+BACK_LOC = "/issues"
+NOW_BACK = "now"
+# 「다음 할 일」 머지 실패 행의 재시도·내리기(이슈 #1327 B9) — 지금 화면으로 돌아가 토스트 한 줄을 띄운다
+NOW_RETRY_BACK = "now-retry"
+NOW_DISMISS_BACK = "now-dismiss"
+# 알림함 이슈별 묶음 머리의 같은 동작(이슈 #1327 2라운드) — 동작 뒤 알림함으로 돌아온다
+NOTIF_BACK = "notif"
+# 할 일 화면(`/todos`, 이슈 #2145)의 동작 뒤 돌아올 자리
+TODOS_BACK = "todos"
+_BACK_LOCS = {BACK: BACK_LOC, NOW_BACK: "/", NOW_RETRY_BACK: "/?nx=retry", NOW_DISMISS_BACK: "/?nx=dismiss",
+              NOTIF_BACK: "/notifications", TODOS_BACK: "/todos"}
+
+
+def back_loc(form, *, toast=True):
+    """폼(`parse_qs` 꼴 dict)이나 글의 `back` 이 흐름이면 `/issues`, 지금 화면이면 `/`, 아니면 None — 부르는 쪽이
+    제 기본 목적지로 간다. 포커스 복원(`scroll_keep.js`)은 같은 주소일 때만 돌므로 쿼리를 싣지 않는다 — 예외는 지금
+    화면의 머지 실패 행 둘(토스트 표식 `nx` 하나, 고정 값)이다. `toast=False` 는 그 표식을 뗀 곳 — 동작이 거절된
+    화면의 「돌아가기」가 쓴다(됐다는 토스트가 거짓말을 하면 안 된다)."""
+    raw = (form.get("back") or [""])[0] if isinstance(form, dict) else form
+    loc = _BACK_LOCS.get(raw)
+    return loc.split("?nx=", 1)[0] if loc and not toast else loc
+
+
+def _cell(name, state, word=None):
+    return {"name": name, "state": state, "word": word or WORD[state]}
+
+
+# ── 두 축 ───────────────────────────────────────────────────────────────────
+
+def _phase_cells(phases):
+    return [[p["name"], [s["state"] for s in p.get("steps") or []] or [p["state"]]] for p in phases]
+
+
+def session_states(srow, *, mark=True):
+    """세션 행 → 큰 단계 여섯의 칸 상태(이름, 상태). 마지막 근거 단계 앞의 `u` 는 건너뜀(`k`), 내 차례 행은
+    `sessionlist.wait_bar` 와 같은 칸에 `w`(띄우기 기다림이면 `h`). 세션이 없으면 None.
+    mark=False: 세션은 기다림이지만 행이 내 차례가 아니다(머지가 도는 끊긴 회차, 이슈 #1117) — 그 칸을 세우지 않는다."""
+    if srow is None:
+        return None
+    phases = list(((srow.get("steps") or {}).get("phases")) or [])
+    if not phases:
+        return [(p, "u") for p in tracker.STEPS]
+    seen = [i for i, p in enumerate(phases) if p["state"] != "u"]
+    out = []
+    for i, p in enumerate(phases):
+        st = p["state"]
+        if st == "u" and seen and i < seen[-1]:
+            st = "k"
+        out.append([p["name"], st])
+    if srow.get("group") == "wait" and mark:
+        cell = "h" if srow.get("kind") == "relaunch" else "w"
+        for (name, cells), o in zip(sl.wait_bar(_phase_cells(phases)), out):
+            if "w" in cells and o[1] != "w":
+                o[1] = cell
+    return [tuple(o) for o in out]
+
+
+def slices_of(srow, *, has_req, mark=True):
+    """다섯 조각(설계~리포트). 이슈 없는 세션은 「단계 모름」, 세션이 없으면 다섯 다 아직. 머지 요청이 생기면
+    남은 아직은 건너뜀으로 접는다(접는 규칙 2)."""
+    if srow is not None and srow.get("iid") is None:
+        return [_cell(n, "g") for n in SESSION_PHASES]
+    states = dict(session_states(srow, mark=mark) or ())
+    out = []
+    for n in SESSION_PHASES:
+        st = states.get(n, "u")
+        if st == "u" and has_req:
+            st = "k"
+        out.append(_cell(n, st))
+    return out
+
+
+def arcs_of(req):
+    """네 호. 요청이 없으면 대기(요청 전)부터 아직. 칸이 없는 경우(이슈 없음, 요청 없이 닫힘)는 부르는 쪽이 None."""
+    states = _ARCS.get((req or {}).get("state"), ("q", "u", "u", "u")) if req else ("q", "u", "u", "u")
+    return [_cell(n, st, _ARC_WORD.get((n, st))) for n, st in zip(MERGE_STAGES, states)]
+
+
+# ── 재료 접기 ───────────────────────────────────────────────────────────────
+
+def _members(issue):
+    return issue.get("_members") or [{"id": issue["id"], "state": issue.get("state"),
+                                       "done_at": issue.get("done_at")}]
+
+
+def _pick_session(srows):
+    """사슬의 대표 세션 행 — 묶음 순서(나를 기다림 > 일하는 중 > 상태 모름 > 끝남), 같으면 늦게 시작한 회차."""
+    if not srows:
+        return None
+    return min(srows, key=lambda r: (_GROUP_RANK.get(r.get("group"), 9), sl._neg(r.get("start") or "")))
+
+
+def _now_phase(states):
+    if not states:
+        return ""
+    hot = next((n for n, st in states if st in ("w", "h", "c")), "")
+    if hot:
+        return hot
+    done = [n for n, st in states if st not in ("u", "k")]
+    return done[-1] if done else ""
+
+
+def _dur(m):
+    return sl.dur_text(m) if m is not None else ""
+
+
+def _join(*parts):
+    return " · ".join(p for p in parts if p)
+
+
+def _wait_text(srow):
+    """내 차례 세션 글 — 「결정 답 기다림 5분」(세션 목록 상태 줄에서 「째」·「다음 회차 띄워야 함」을 뺀 꼴)."""
+    return " ".join(p for p in (_WAIT_TEXT.get(srow.get("kind"), ""), _dur(srow.get("wait_min"))) if p)
+
+
+def _work_text(srow):
+    """일하는 중 세션 글 — 세션 목록 상태 줄에서 「째」와 「기다림」 덧말만 뺀다(글자 규칙 4)."""
+    s = srow.get("status") or ""
+    if srow.get("group") == "unknown":
+        return "상태 모름"
+    s = s.replace("하위 작업 기다림", "하위 작업")
+    return _STILL.sub(r"\1", s)
+
+
+def _ago(at, now):
+    d = sl.kst(at)
+    if d is None or now is None:
+        return ""
+    return sl.dur_text(max(0, int((now - d).total_seconds() // 60))) + " 전"
+
+
+def _end_at(srow):
+    """회차 끝 시각. 산 세션(턴 끝, R2)은 조용함 판정과 같은 잡 타임라인 마지막 줄 시각(`last_at`)이다 — 잡 updatedAt 은
+    타임라인 없이도 갱신된다(리뷰 반영). 끝난 회차는 잡 state.json `updatedAt`(`job_at`), 없으면 세션 목록의 끝난 시각."""
+    s = srow or {}
+    if s.get("group") == "work" and s.get("last_at"):
+        return s["last_at"]
+    return s.get("job_at") or s.get("ended_at") or ""
+
+
+def _spaced(word, age):
+    """「세움 4일」 — 나이를 모르면 이름만(빈칸을 남기지 않는다)."""
+    return f"{word} {age}" if age else word
+
+
+def _end_min(srow, now):
+    d = sl.kst(_end_at(srow))
+    return None if d is None or now is None else max(0, int((now - d).total_seconds() // 60))
+
+
+def _age(m):
+    """세움·회차 끝 나이 — 하루 넘으면 날만(「세움 4일」), 하루 안이면 시간과 분. 모르면 빈 글."""
+    if m is None:
+        return ""
+    return f"{m // 1440}일" if m >= 1440 else sl.dur_text(m)
+
+
+def _current_reqs(reqs, round_start, closed):
+    """머지 축을 정하는 요청 — 사슬의 최신 회차가 시작한 뒤(같은 시각 포함)에 만든 것과, 시각과 상관없이 아직 도는
+    요청(`_ACTIVE`). 앞 구성원이 머지된 뒤 새 회차가 일하는 중이면 그 머지는 지난 일이라 축이 「대기」다(#1085·#1082 행이
+    「완료 · 하위 작업」으로 보였다). 앞 구성원의 승인 대기·실행 중 요청은 지난 일이 아니다 — 거르면 「승인」이 사라진다.
+    닫힌 대표는 걸러내지 않는다 — 머지 뒤 마무리 회차가 지난 머지를 지우면 안 된다. 시각을 못 읽으면 거르지 않는다."""
+    start = sl.kst(round_start) if round_start else None
+    if closed or start is None:
+        return reqs
+    return [r for r in reqs if r["state"] in _ACTIVE or (sl.kst(r.get("created")) or start) >= start]
+
+
+def _open_fails(all_reqs, superseded):
+    """사람이 다시 올려야 할 실패 — 해소 안 됐고(`superseded_fn`), 같은 (저장소, 브랜치, base)의 더 늦은 요청이 아직
+    돌지 않는 것. 793 실패 뒤 796 이 도는 중이면 793 은 재시도 거리가 아니다(재시도가 같은 브랜치 요청을 하나 더 세운다)."""
+    def key(r):
+        return (merge_queue._repo_of(r), r.get("branch"), r.get("base"))
+    live = {}
+    for r in all_reqs:
+        if r["state"] in _ACTIVE:
+            live[key(r)] = max(live.get(key(r), 0), r["id"])
+    return [r for r in all_reqs
+            if r["state"] == "failed" and not superseded(r) and live.get(key(r), 0) <= r["id"]]
+
+
+def _turn_is_mine(issue, last_user, viewer):
+    """팀 모드의 「내 차례」 몫(팀 콘솔 P3, 이슈 #1157). 그 이슈의 마지막 세션을 시킨 사람(`last_user`)이나
+    `owner_user` 가 보는 사람(`viewer`)이면 내 몫이다. 둘 다 없으면 모두에게 내 몫이다. 보는 사람을 모르는
+    호출(개인 모드·시험)은 거르지 않는다."""
+    if viewer is None:
+        return True
+    names = {u for u in (last_user, issue.get("owner_user")) if u is not None}
+    return not names or viewer in names
+
+
+def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blockers, round_start=None,
+                   dec_iid=None, branch=None, mine_turn=True):
+    """이슈 행 하나. round_start: 사슬의 가장 늦은 회차 시작 시각. 닫힌 사슬은 모두 최근 끝남 후보이고, 몇 개를
+    실을지는 `rows` 가 자른다(`DONE_CAP`).
+    dec_iid: 열린 결정을 가진 사슬 구성원(가장 늦은 것) — 「답하기」가 그 이슈의 결정 카드로 간다.
+    branch: 요청이 하나도 없는 사슬의 브랜치(`links.branch_of_issue` 의 커밋·폴더 근거, `collect` 가 모은다).
+      요청이 있으면 사슬의 가장 늦은 요청이 브랜치다(`links.of_request` — 이슈 상세와 같은 규칙)."""
+    all_reqs = sorted(reqs, key=lambda r: r["id"])
+    members = _members(issue)
+    rep_state = issue.get("_rep_state") or issue.get("state")
+    closed = rep_state == "done"
+    last_done = max((m.get("done_at") or "" for m in members), default="")
+    reqs = _current_reqs(all_reqs, round_start, closed)
+    latest = reqs[-1] if reqs else None
+    # 해소 안 된 실패는 회차와 상관없이 센다 — 새 회차가 섰다고 사람이 다시 올려야 할 요청을 숨기지 않는다.
+    # 뒤에 같은 브랜치 요청이 도는 실패는 뺀다(재시도 중복). 앞선 실패 수(빨간 숫자)는 그와 따로 센다
+    open_fails = _open_fails(all_reqs, superseded)
+    prior_fails = sum(1 for r in reqs[:-1] if r["state"] == "failed")
+    lstate = (latest or {}).get("state", "")
+    group = (srow or {}).get("group")
+    kind = (srow or {}).get("kind", "")
+    live_sess = group in ("wait", "work", "unknown")
+
+    # 끝난 모양(이슈 #1117, spec 1113 §4.1) — 세션 목록이 잡 state 로 가른 세 갈래를 빌린다. 끊긴 회차(relaunch)만
+    # 「다시 띄우기」 거리다. 정상 종료(next)는 닫거나 다음 회차를 정할 회차, 세움(stopped)은 세운 쪽이 까닭을 안다
+    relaunch = group == "wait" and kind == "relaunch"
+    stopped = group == "ended" and kind == "stopped"
+    round_done = group == "ended" and kind == "next"
+    turn_done = group == "work" and kind == "quiet" and (srow or {}).get("job") == "done"     # R2 턴 끝난 산 세션
+    asked = stopped and (srow or {}).get("last_state") == "blocked"        # 사람을 기다리다 세워졌다
+    end_min = _end_min(srow, now) if (stopped or round_done or turn_done) else None
+    fresh = end_min is not None and end_min <= ROUND_DONE_MIN
+    merging = lstate in ("approved", "running")
+
+    # 묶음(§5.4 판단 1, spec 1113 §4.1 구획 규칙 — 먼저 맞는 줄이 이긴다) — 내 차례 > 진행 중 > 최근 끝남 > 대기.
+    # 끝난 회차는 산 세션이 아니라 열린 결정이 그대로 답할 거리다. 승인됐거나 도는 머지는 끊긴 회차도 이긴다 —
+    # 머지가 끝나면 닫을 일이라 지금 다시 띄울 까닭이 없다(옛 판정은 멈춘 회차가 이겨 「띄우기」를 냈다)
+    answer = dc > 0 and (not live_sess or relaunch)
+    # 팀 모드면 무리 판정 뒤에 「내 몫인가」를 더한다 — 남의 몫이면 `me` 대신 그다음(`run` 이하) 판정을 탄다
+    me = mine_turn and ((group == "wait" and not (relaunch and merging)) or answer or lstate == "waiting"
+                        or bool(open_fails) or asked)
+    run = (group in ("work", "unknown") and not turn_done) or merging
+    if me:
+        bucket = "me"
+    elif run:
+        bucket = "run"
+    elif closed or ((round_done or turn_done) and fresh):
+        bucket = "done"
+    else:
+        bucket = "wait"
+    layer = ("closed" if closed else "round") if bucket == "done" else ""
+
+    slices = slices_of(srow, has_req=latest is not None, mark=bucket == "me")
+    arcs = None if (closed and latest is None) else arcs_of(latest)
+    latest_fail = lstate == "failed" and not superseded(latest)
+    center = "f" if latest_fail else "w" if bucket == "me" else "ok" if lstate == "merged" else ""
+
+    # 지금 단계 이름(상태 글 앞머리 — 폰의 유일한 이름표)
+    states = session_states(srow, mark=bucket == "me")
+    phase = _now_phase(states)
+    if lstate in _ACTIVE or latest_fail:
+        step = _MERGE_NOW[lstate]
+    elif live_sess and phase and not turn_done:
+        step = phase
+    elif open_fails:
+        step = "진행"                      # 앞선 요청이 게이트에서 깨진 채 남았다(접는 규칙 3)
+    elif lstate == "merged":
+        step = "완료"
+    else:
+        step = phase or ("끝남" if closed else "대기")
+
+    # 행 동작 하나(§5.4 판단 2)와 상태 글
+    rid = (latest or {}).get("id")
+    act, rest = None, ""
+    if bucket == "me":
+        # 사람 일이 여럿이면 다시 띄우기가 맨 뒤다 — 끊긴 회차보다 답, 승인, 재시도가 먼저다(오래 끊긴 회차 접이에
+        # 그런 행이 숨으면 안 된다). 질문 카드·권한 창·물음·글 승인은 터미널에 붙어 답한다(「답하기」, 아이콘 terminal)
+        if group == "wait" and not relaunch:
+            rest = _wait_text(srow)
+            act = {"decision": "answer", "blocked": "open"}.get(kind, "reply")
+        elif asked:
+            # 물음으로 끝난 턴을 세웠다 — 터미널에 붙으면 끝난 대화도 다시 열려 답한다(spec 1113 §4.2)
+            rest, act = _spaced("물음 · 세움", _age(end_min)), "reply"
+        elif answer:
+            rest, act = f"결정 {dc}건 답 기다림", "answer"
+        elif lstate == "waiting":
+            rest, act = "승인 대기", "approve"
+        elif open_fails:
+            rid = open_fails[-1]["id"]
+            rest, act = ("실패" if latest_fail else f"실패한 요청 #{rid}"), "retry"
+        else:
+            rest, act = _wait_text(srow), "relaunch"
+    elif bucket == "run":
+        if live_sess and not relaunch:           # 끊긴 회차는 붙을 세션이 없다 — 도는 머지의 로그다
+            rest, act = _work_text(srow), "terminal"
+        else:
+            rest, act = ("자동 차례" if lstate == "approved" else "게이트 도는 중"), "log"
+    elif bucket == "wait":
+        tags = [t for t in (issue.get("tags") or "").split(",") if t]
+        tag = next((t for t in tags if t in _TAG_WORD), "")
+        if blockers:
+            rest = f"선행 #{blockers[0]} 기다림"
+        elif tag:
+            rest = _TAG_WORD[tag]
+        elif rep_state == "hold":
+            rest = "보류"
+        elif stopped:
+            rest = _spaced("세움", _age(end_min))
+        elif round_done or turn_done:
+            rest = _spaced("회차 끝", _age(end_min))    # 7일이 지난 회차 끝(창 밖이라 「N일」), 시각 모르면 이름만
+        # 산 세션은 다음 회차를 못 띄운다(산 세션은 하나 — `sessguard`) — 7일 넘게 턴이 끝난 채면 붙는 길만 둔다
+        act = "terminal" if turn_done else "launch"
+    else:
+        act = "report" if report_id else "open"
+    status = step if (not rest or rest == step) else f"{step} · {rest}"
+
+    # 「지금」 갈래(이슈 #1214, spec 1213 §3.1 — 먼저 맞는 줄이 이긴다). 멈춤은 사슬 대표 상태가 아니라 **표시 이슈 자신의
+    # state** 로 잰다 — 판 사슬(진행 판 뒤 대기 판들)은 대표 상태가 대기라 대표로 재면 진행 판이 멈춤에서 샌다(계획 D2).
+    # 머지 축이 살아 있는 이슈는 머지 큐가 움직이는 중이라 멈춤이 아니다(D3)
+    own_state = issue.get("state")
+    itags = [t for t in (issue.get("tags") or "").split(",") if t]
+    if bucket == "me" and act in ("answer", "reply", "open"):
+        now_k, stall = "ask", ""
+    elif group in ("work", "unknown"):                   # 산 세션(턴 끝 조용함 포함)
+        now_k, stall = "run", ""
+    elif bucket == "me" and act == "relaunch":
+        now_k, stall = "stall", "cut"
+    elif (mine_turn and own_state == "doing" and not any(t.startswith("wait:") for t in itags)
+          and lstate not in _ACTIVE and not live_sess):
+        # 팀 모드는 보는 사람 몫만(`mine_turn` — 「내 차례」와 같은 규칙). 개인 모드는 늘 참이다(머지 전 리뷰 Important 1)
+        now_k = "stall"
+        stall = "next" if round_done else "stopped" if stopped else "cut" if relaunch else "none"
+    else:
+        now_k, stall = "", ""
+    if layer == "closed":
+        # 정렬(닫힌 시각이 늦은 순)과 같은 시각을 쓴다 — 머지 나이를 쓰면 「머지됨 15일 전」이 오늘 닫힌 행 사이에 낀다
+        status = _join("닫힘", _ago(last_done, now))
+    elif layer == "round":
+        # 회차 끝 시각(잡 updatedAt — 정렬과 같다)과 세션이 남긴 상태 한 줄(spec 1113 §4.4)
+        status = _join("회차 끝", _ago(_end_at(srow), now), (srow or {}).get("detail") or "")
+
+    bg = (srow or {}).get("bg") or ""
+    action = {"kind": act, "label": ACTION_LABEL[act], "iid": issue["id"], "bg": bg,
+              "rid": rid if act in ("approve", "retry", "log") else None,
+              "report": report_id[0] if act == "report" else None,
+              # 리포트 주소는 그 리포트를 가진 구성원 이슈 아래다(`/issues/<그 이슈>/report/<id>` — 이슈 경계 검사)
+              "report_iid": report_id[1] if act == "report" else None,
+              # 열린 결정이 사슬의 다른 구성원에 있으면 「답하기」는 그 이슈 상세의 결정 카드로 간다
+              "dec_iid": (dec_iid or issue["id"]) if act == "answer" else None}
+    return {"key": f"issue-{issue['id']}", "iid": issue["id"], "title": issue.get("title") or "",
+            "free": False, "root_id": issue.get("_root_id") or issue["id"], "state": rep_state,
+            "done_at": last_done if closed else "",           # 닫힘 층 정렬(늦게 닫힌 순) — 구성원 닫힌 시각 최댓값
+            # 최근 끝남의 층(round 회차 끝 · closed 닫힘, 다른 구획은 "")과 회차 끝 층 정렬 시각(잡 updatedAt)
+            "layer": layer, "end_at": _end_at(srow) if layer == "round" else "",
+            # ⋯ 메뉴 「다음 회차 띄우기」의 회차 bg — 회차 끝 행(최근 끝남 위층·대기의 7일 지난 회차 끝)이고 산 세션이
+            # 아닐 때만(`/sessions/launch` 가 받는 정상 종료 회차). 그 밖은 None
+            "next_bg": (((srow or {}).get("bg") or "")[:8] or None)
+            if round_done and (layer == "round" or bucket == "wait") else None,
+            "bucket": bucket, "slices": slices, "arcs": arcs,
+            "arcs_none": "" if arcs is not None else NO_MERGE_CLOSED,
+            "center": center, "prior_fails": prior_fails, "req_n": len(all_reqs),
+            "req": ({k: latest.get(k) for k in ("id", "state", "repo", "branch", "created", "updated")} if latest else None),
+            # 브랜치 바로가기(이슈 #1119, spec 1113 §4.7)의 재료 — `links.BranchOf` 또는 None. 묶음은 `build` 가 단다
+            "branch": links.of_request(all_reqs[-1]) if all_reqs else branch,
+            "fail_rid": open_fails[-1]["id"] if open_fails else None, "decisions": dc,
+            "step": step, "status": status, "hot": bucket == "me", "action": action,
+            "session": _sess(srow), "kind": kind,
+            # 큰 단계 → 첫 근거 시각(`sessionsteps` 조립의 evidence) — 상세 패널의 큰 아홉 칸이 단다
+            "evidence": dict(((srow or {}).get("steps") or {}).get("evidence") or {}),
+            # 행 메뉴(`issues._row_menu`)가 읽는 표시 이슈 자신의 값 — 상태 전이는 표시 행 자신이 대상이다
+            "issue": {k: issue.get(k) for k in ("id", "state", "archived_until", "pinned", "_pinned")},
+            # 오래 끊긴 회차 접이에는 다시 띄우기만 든다 — 답, 승인, 재시도가 걸린 행은 접지 않는다
+            "old_relaunch": act == "relaunch" and (srow.get("wait_min") or 0) > sl.OLD_RELAUNCH_MIN,
+            # 물음으로 세운 회차는 세운 뒤 지난 시간이 기다린 시간이다 — 내 차례 안에서 오래 기다린 순에 선다
+            "wait_min": end_min if asked else (srow or {}).get("wait_min"), "cost": (srow or {}).get("cost") or "",
+            "run": (srow or {}).get("run") or "",
+            # 「지금」 갈래(이슈 #1214) — 카드 가르기(now)·멈춤 모양(stall)과 지금 화면 행이 그리는 칸
+            "now": now_k, "stall": stall, "n": (srow or {}).get("n"), "gen": (srow or {}).get("gen"),
+            "sstatus": (srow or {}).get("status") or "",
+            "last_at": _end_at(srow) or (srow or {}).get("start") or "",
+            "member_ids": [m["id"] for m in members], "bg8": ((srow or {}).get("bg") or "")[:8]}
+
+
+def _sess(srow):
+    if srow is None:
+        return None
+    # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30)
+    return {k: srow.get(k) for k in ("key", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail")}
+
+
+def _free_row(srow):
+    """이슈 없는 산 세션 — 단계 모름 다섯 조각, 머지 축 없음."""
+    me = srow.get("group") == "wait"
+    kind = srow.get("kind", "")
+    if me:
+        status = _join("단계 모름", _wait_text(srow))
+    else:
+        status = _join("단계 모름", _work_text(srow))
+    bg = srow.get("bg") or ""
+    return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True,
+            "root_id": None, "state": "", "done_at": "", "bucket": "me" if me else "run",
+            "slices": slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
+            "center": "w" if me else "", "prior_fails": 0, "req_n": 0, "req": None, "fail_rid": None,
+            "decisions": 0, "step": "단계 모름", "status": status, "hot": me,
+            # 내 차례(물음에 걸린 산 세션)면 이슈 행처럼 「답하기」 — 같은 터미널 붙기다(독립 확인 지적)
+            "action": {"kind": "reply" if me else "terminal", "label": ACTION_LABEL["reply" if me else "terminal"],
+                       "iid": None, "bg": bg,
+                       "rid": None, "report": None, "report_iid": None, "dec_iid": None},
+            "session": _sess(srow), "kind": kind, "issue": None, "old_relaunch": False, "evidence": {},
+            "layer": "", "end_at": "", "next_bg": None, "branch": None,
+            "wait_min": srow.get("wait_min"), "cost": srow.get("cost") or "", "run": srow.get("run") or "",
+            # 「지금」 갈래(이슈 #1214) — 이슈 없는 산 세션은 물음이면 답 기다림, 그 밖은 돌고 있음
+            "now": "ask" if me else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
+            "sstatus": srow.get("status") or "", "last_at": _end_at(srow) or srow.get("start") or "",
+            "member_ids": [], "bg8": bg[:8]}
+
+
+def _sort_key(r, order):
+    """묶음 안 순서. 내 차례: 답할 것이 오래 기다린 순, 그 뒤 다시 띄우기가 최근 멈춘 순(세션 목록과 같다).
+    진행 중·대기: `/issues` 정렬(순위). 최근 끝남: 늦게 닫힌 순. 이슈 없는 행은 묶음 끝."""
+    pos = order.get(r["iid"], len(order)) if r["iid"] is not None else len(order) + 1
+    if r["bucket"] == "me":
+        w = r["wait_min"] or 0
+        return (1, w, pos) if r["action"]["kind"] == "relaunch" else (0, -w, pos)
+    if r["bucket"] == "done":
+        # 위층(회차 끝)이 먼저, 층마다 끝난 시각이 늦은 순(회차 끝 시각·닫힌 시각)
+        if r.get("layer") == "round":
+            return (0, sl._neg(r.get("end_at") or ""), pos)
+        return (1, sl._neg(r.get("done_at") or ""), pos)
+    return (0, 0, pos)
+
+
+def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blockers=None, branches=None,
+         viewer=None, sess_users=None, member_issues=None):
+    """재료 → 작업 흐름 행 목록(묶음 순, 묶음 안 정렬까지). 순수 함수.
+
+    issues: `collapse_chains` 를 거친 사슬 대표 행(정렬 그대로). `_members`(사슬 구성원 [{id, state, done_at}])가
+      있으면 세션과 요청을 구성원 id 로 붙인다 — 없으면 행 자신만.
+    sess_rows: `sessionlist.list_rows_with_hidden` 행. merges: `tracker.merge_reqs` **전체**(해소 판정이 전체 행을 본다).
+    dcounts: 이슈 id → 열린 결정 수. today: `YYYY-MM-DD`(쓰지 않는다 — 최근 끝남은 날짜로 자르지 않는다, 이슈 #1116.
+      재료 dict 를 그대로 받으려고 남긴다). now: 지역 시각 datetime(「N분 전」).
+    reports: 이슈 id → 최신 리포트 id. blockers: 이슈 id → 미완 선행 id 목록.
+    branches: 요청 없는 사슬 대표 id → `links.BranchOf`(이슈 #1119 — `collect` 의 `_branches`). 없으면 그 행은 바로가기가 없다.
+
+    viewer: 보는 사람의 `user.id` — 팀 모드만 준다. 그 이슈의 마지막 세션을 시킨 사람(`sess_users`)이나 `owner_user`
+      가 보는 사람인 행만 「내 차례」에 담고, 둘 다 없으면 모두에게 담는다. None(개인 모드)이면 거르지 않는다.
+    sess_users: 이슈 id → `(마지막 세션 id, 그 세션을 시킨 사람)` (`last_session_users`). 사슬은 구성원 가운데 세션 id 가
+      가장 큰 쪽이 마지막이다.
+
+    member_issues: 사슬의 표시 이슈가 아닌 진행 구성원 id → 이슈 행(지금 화면만 준다 — `collect(include_doing=True)`).
+      주면 그 구성원이 멈춤 정의에 맞을 때 제 id 의 멈춤 행을 더한다(`now="stall"`) — 사슬은 가장 작은 미완 id 를 보이므로
+      표시 이슈만 재면 뒤 구성원의 멈춤이 샌다(spec §2 「빠짐없이」, 머지 전 리뷰 Important 2). 차례별 보기는 주지 않는다.
+
+    최근 끝남은 늦게 닫힌 `DONE_CAP` 개만 싣고, 실은 행마다 잘린 수를 `closed_more` 에 단다(그림이 「더 보기」를 그린다)."""
+    reports, blockers, branches = reports or {}, blockers or {}, branches or {}
+    sess_users = sess_users or {}
+    superseded = merge_queue.superseded_fn(merges)
+    owner = {}
+    for i in issues:
+        for m in _members(i):
+            owner[m["id"]] = i["id"]
+    by_sess, by_req, frees = {}, {}, []
+    for s in sess_rows:
+        if s.get("iid") is None:
+            if s.get("group") in ("wait", "work", "unknown"):
+                frees.append(s)
+            continue
+        if s["iid"] in owner:
+            by_sess.setdefault(owner[s["iid"]], []).append(s)
+    for m in merges:
+        if m.get("issue_id") in owner:
+            by_req.setdefault(owner[m["issue_id"]], []).append(m)
+    out = []
+    for i in issues:
+        ids = [m["id"] for m in _members(i)]
+        mine = by_sess.get(i["id"]) or []
+        last_user = max((sess_users[x] for x in ids if x in sess_users), default=(0, None))[1]
+        r = _row_for_issue(i, _pick_session(mine), by_req.get(i["id"], []),
+                           sum(dcounts.get(x, 0) for x in ids), superseded=superseded, now=now,
+                           round_start=max((s.get("start") or "" for s in mine), default="") or None,
+                           report_id=max(((reports[x], x) for x in ids if x in reports), default=None),
+                           dec_iid=max((x for x in ids if dcounts.get(x, 0) > 0), default=None),
+                           blockers=[b for x in ids for b in blockers.get(x, ()) if b not in ids],
+                           branch=branches.get(i["id"]), mine_turn=_turn_is_mine(i, last_user, viewer))
+        out.append(r)
+        out += _member_stalls(i, r, member_issues or {}, mine, by_req.get(i["id"], []), dcounts, blockers, ids,
+                              superseded=superseded, now=now, viewer=viewer, sess_users=sess_users)
+    out += [_free_row(s) for s in frees]
+    order = {i["id"]: n for n, i in enumerate(issues)}
+    rank = {b: n for n, (b, _l, _m) in enumerate(BUCKETS)}
+    out.sort(key=lambda r: (rank[r["bucket"]],) + _sort_key(r, order))
+    # 상한은 아래층(닫힘)에만 건다 — 위층(회차 끝)은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다(이슈 #1117)
+    done = [r for r in out if r["bucket"] == "done" and r.get("layer") == "closed"]
+    cut = {id(r) for r in done[DONE_CAP:]}
+    for r in done[:DONE_CAP]:
+        r["closed_more"] = len(cut)
+    return [r for r in out if id(r) not in cut]
+
+
+def _member_stalls(chain, rep_row, member_issues, sess, reqs, dcounts, blockers, ids, *, superseded, now, viewer,
+                   sess_users):
+    """사슬의 표시 이슈가 아닌 진행 구성원의 멈춤 행 — 구성원 자신의 세션·요청·결정으로 `_row_for_issue` 를 한 번 더
+    재서 멈춤(`now="stall"`)인 것만 낸다(정의가 둘로 갈리지 않게). 행 동작은 그 구성원 id 를 겨눈다."""
+    out = []
+    for m in _members(chain):
+        mi = member_issues.get(m["id"])
+        if m["id"] == chain["id"] or mi is None:
+            continue
+        msess = [s for s in sess if s.get("iid") == m["id"]]
+        mrow = _row_for_issue(mi, _pick_session(msess), [q for q in reqs if q.get("issue_id") == m["id"]],
+                              dcounts.get(m["id"], 0), superseded=superseded, now=now,
+                              round_start=max((s.get("start") or "" for s in msess), default="") or None,
+                              report_id=None, blockers=[b for b in blockers.get(m["id"], ()) if b not in ids],
+                              mine_turn=_turn_is_mine(mi, sess_users.get(m["id"], (0, None))[1], viewer))
+        if mrow["now"] != "stall":
+            continue
+        if rep_row["now"] == "stall" and mrow["bg8"] and mrow["bg8"] == rep_row["bg8"]:
+            continue                       # 표시 행이 이미 그 회차로 멈춤에 섰다 — 같은 회차를 두 번 세우지 않는다
+        out.append(mrow)
+    return out
+
+
+# ── 재료 모으기 ─────────────────────────────────────────────────────────────
+
+def _branches(conn, issues, merges, probe):
+    """요청이 하나도 없는 사슬 대표 → `links.BranchOf`(커밋 한 쌍 · 워크트리 폴더 근거, 이슈 #1119). 요청이 있는 사슬은
+    행이 요청에서 바로 읽으므로 묻지 않는다. 워크트리 조회는 `probe` 한 벌이라 화면당 git 이 행 수만큼 늘지 않는다."""
+    has_req = {m["issue_id"] for m in merges}
+    out = {}
+    for i in issues:
+        if not any(m["id"] in has_req for m in _members(i)):
+            b = links.branch_of_issue(conn, i["id"], probe=probe)
+            if b is not None:
+                out[i["id"]] = b
+    return out
+
+
+def attach_shortcuts(out, probe):
+    """행마다 브랜치 바로가기 묶음(`shortcuts`, [(라벨, href, 아이콘)])을 단다 — ⋯ 메뉴와 상세 패널이 그린다.
+    `probe` 는 `collect` 와 같은 한 벌이다(브랜치 맵·허용목록을 화면당 한 번)."""
+    for r in out:
+        r["shortcuts"] = links.shortcuts(r.get("branch"), probe)
+    return out
+
+
+def last_session_users(conn):
+    """이슈 id → `(마지막 세션 id, 그 세션을 시킨 사람)` — 사람이 NULL 인 세션도 마지막 세션으로 센다(옛 세션이
+    새 세션 앞에서 사람을 지어내지 않게)."""
+    return {r["issue_id"]: (r["id"], r["user_id"]) for r in conn.execute(
+        "SELECT issue_id, id, user_id FROM issue_session"
+        " WHERE id IN (SELECT MAX(id) FROM issue_session GROUP BY issue_id)")}
+
+
+def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, branches=True):
+    """재료 dict — `rows(**재료)` 로 그대로 넘긴다(`notes`·`stale` 은 빼고). 세션 행은 세션 목록의 10초 캐시
+    (`sessionlist._assembled`)를 빌린다 — `now` 를 준 호출(시험)은 캐시를 건너뛴다. ssh(agents)는 부르지 않는다.
+
+    이슈는 `/issues` 기본 접기와 같다(`list_issues` → `collapse_chains`). 그 목록 밖(개수 상한)이지만
+    세션·진행 중 머지가 있는 이슈와 최근에 닫힌 이슈(`DONE_FETCH` 개)는 더해서 접는다.
+
+    include_doing: 진행(`doing`) 이슈를 개수 상한 밖까지 더한다 — 지금 화면의 멈춤은 진행 이슈 전부를 봐야 한다(이슈 #1214).
+    branches: 거짓이면 브랜치 바로가기 재료(`_branches`, 행마다 git 조회)를 모으지 않는다 — 지금 화면은 안 그린다."""
+    # 세션 목록 캐시가 아예 없으면(첫 기동) 조립을 기다리지 않고 빈 세션 행 + 「모으는 중」 알림(`sl.PENDING`)으로 그린다
+    (srows, notes, _hidden), stale = sl._assembled(False, now, wait=False)
+    now = now or dt.datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    base = tracker.list_issues(conn)
+    merges = tracker.merge_reqs(conn)
+    have = {r["id"] for r in base}
+    want = {s["iid"] for s in srows if s.get("iid") is not None}
+    superseded = merge_queue.superseded_fn(merges)
+    want |= {m["issue_id"] for m in merges
+             if m["state"] in _ACTIVE or (m["state"] == "failed" and not superseded(m))}
+    if include_doing:
+        want |= {r["id"] for r in tracker.list_issues(conn, state="doing")}
+    extra = [r for r in tracker.recent_done(conn, DONE_FETCH) if r["id"] not in have]
+    have |= {r["id"] for r in extra}
+    for iid in sorted(want - have):
+        r = tracker.get(conn, iid)
+        if r and r.get("kind") != "idea" and not ((r.get("archived_until") or "") > today):
+            extra.append(r)
+    issues = tracker.collapse_chains(conn, base + extra)
+    idx = tracker.chain_index(conn)
+    members = {}
+    for iid, (root, state, done_at) in idx.items():
+        members.setdefault(root, []).append({"id": iid, "state": state, "done_at": done_at})
+    for i in issues:
+        i["_members"] = members.get(idx.get(i["id"], (i["id"],))[0]) or None
+    ids = [m["id"] for i in issues for m in _members(i)]
+    # 지금 화면: 표시 이슈가 아닌 진행 구성원(멈춤 후보) — 행 계산이 제 id 로 멈춤을 잰다(`rows` 의 member_issues)
+    member_issues = {}
+    if include_doing:
+        shown = {i["id"] for i in issues}
+        for i in issues:
+            for m in _members(i):
+                if m["id"] in shown or m.get("state") != "doing":
+                    continue
+                r = tracker.get(conn, m["id"])
+                if r and r.get("kind") != "idea" and not ((r.get("archived_until") or "") > today):
+                    member_issues[m["id"]] = r
+    return {"issues": issues, "sess_rows": srows, "merges": merges,
+            "dcounts": tracker.open_decision_counts(conn), "today": today, "now": now,
+            "reports": tracker.latest_report_ids(conn, ids), "blockers": tracker.open_blockers_map(conn, ids),
+            "branches": (_branches(conn, issues, merges, probe if probe is not None else links.Probe())
+                         if branches else {}),
+            "viewer": viewer, "sess_users": last_session_users(conn) if viewer is not None else {},
+            "member_issues": member_issues, "notes": notes, "stale": stale}
+
+
+def build(conn, *, now=None, viewer=None):
+    """(행, 알림 `(제목, 사유, 까닭)` 목록, 낡음 알림 HTML) — 목록 조각과 패널이 쓴다. 행마다 바로가기 묶음이 달린다."""
+    probe = links.Probe()
+    got = collect(conn, now=now, probe=probe, viewer=viewer)
+    notes, stale = got.pop("notes"), got.pop("stale")
+    return attach_shortcuts(rows(**got), probe), notes, stale
+
+
+def one(conn, iid, *, now=None, viewer=None):
+    """상세 패널의 행 하나 — `iid` 가 든 사슬 하나만 조립한다(목록 전체를 짓지 않는다, 예산 §5.4). 없는 이슈는 None.
+
+    목록과 같은 재료(세션 목록 캐시, 전체 머지 요청 — 해소 판정이 전체를 본다)에 같은 `rows` 를 돌린다. 오래전에
+    닫힌 사슬도 패널은 그린다 — 목록이 `DONE_CAP` 밖이라 버리는 행이라도 주소로는 열 수 있다(사슬 하나라 늘 상한 안이다)."""
+    (srows, _notes, _hidden), _stale = sl._assembled(False, now, wait=False)   # 목록과 같다 — 첫 기동엔 세션 없이
+    now = now or dt.datetime.now()
+    issue = tracker.get(conn, iid)
+    if issue is None:
+        return None
+    reps = tracker.collapse_chains(conn, [dict(issue)]) or [dict(issue)]
+    rep = reps[0]
+    idx = tracker.chain_index(conn)
+    root = idx.get(rep["id"], (rep["id"],))[0]
+    members = [{"id": i, "state": st, "done_at": d} for i, (r, st, d) in sorted(idx.items()) if r == root]
+    rep["_members"] = members or None
+    ids = [m["id"] for m in _members(rep)]
+    today = now.strftime("%Y-%m-%d")
+    merges = tracker.merge_reqs(conn)
+    probe = links.Probe()
+    got = rows([rep], srows, merges, tracker.open_decision_counts(conn), today=today, now=now,
+               reports=tracker.latest_report_ids(conn, ids), blockers=tracker.open_blockers_map(conn, ids),
+               branches=_branches(conn, [rep], merges, probe),
+               viewer=viewer, sess_users=last_session_users(conn) if viewer is not None else {})
+    row = next((r for r in got if r["iid"] == rep["id"]), None)
+    return attach_shortcuts([row], probe)[0] if row is not None else None

@@ -1,0 +1,1 @@
+try{if(localStorage.getItem('wd.navfold')==='1')document.documentElement.classList.add('navfold');var w=parseInt(localStorage.getItem('wd.treew'));if(w>0)document.documentElement.style.setProperty('--tree',w+'px')}catch(e){}

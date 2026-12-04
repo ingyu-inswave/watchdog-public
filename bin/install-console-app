@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# 관제소를 이 머신의 Chrome 에 **설치형 앱**으로 등록한다(이슈 #716, https 전환은 #732).
+# 머신마다 한 번 돌린다(타워·노트북). 되돌리기는 `--remove`.
+#
+# 정책이 하는 일 둘:
+#  - WebAppInstallForceList: Chrome 이 켜질 때 그 https 앱을 창 모드로 깔고 바로가기를
+#    만든다.
+#  - DefaultBrowserSettingEnabled=false: "기본 브라우저로 설정" 안내·버튼을 끈다.
+#    아래 xdg 핸들러가 http·https 를 가져가면 Chrome 눈엔 자기가 기본이 아니라서 켤 때마다
+#    묻고, 한 번 누르면 mimeapps.list 를 되돌려 핸들러가 조용히 빠진다(노트북 실측
+#    2026-09-21 18:56 — 프로필 선택 직후 http 가 google-chrome 으로 돌아가 있었다).
+#
+# 옛 판의 보안 예외 정책(주소 하나를 보안 컨텍스트로 치던 것)은 뺐다 — 관제소가
+# https 라(#732) 필요 없다.
+#
+# 정책은 **머신 전역**이다(`/etc/opt/chrome/policies/managed/`) — 그 머신의 모든
+# Chrome 프로필과 다른 OS 사용자까지 받는다. 개인 머신이라 실질 차이는 없지만,
+# 옮겨 가는 사람이 프로필 단위로 오해하지 않게 적어 둔다.
+#
+# 셋째 조각은 xdg 다(이슈 #718, #732). Chrome 의 링크 캡처는 밖에서 오는 `xdg-open`
+# 을 안 잡는다(스위치·flag 다 켜고 재시작해도 탭 — 2026-09-21 실측). 그래서
+# `bin/console-app-open` 을 `~/.local/bin/` 에 복사해 http·https 두 스킴 다의
+# 기본 앱으로 건다 — 전환 뒤 관제소가 발행하는 링크는 전부 https 라 http 만 걸면
+# 데스크톱에서 탭으로 열린다. 대가로 이 머신의 모든 https 링크가 `console-app-open`
+# 을 지나게 되고, 그 폴백(예외가 나면 원래 URL 로 Chrome)은 `tests/test_pwa.py` 가 묶는다.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+POLICY_DIR=/etc/opt/chrome/policies/managed
+POLICY="$POLICY_DIR/console-app.json"
+HANDLER_SRC="$PWD/bin/console-app-open"
+HANDLER_BIN="$HOME/.local/bin/console-app-open"
+APPS_DIR="$HOME/.local/share/applications"
+HANDLER_DESKTOP="$APPS_DIR/console-app-open.desktop"
+SCHEMES=(http https)
+
+usage() {
+    cat >&2 <<EOS
+사용법: install-console-app [--remove]
+  (인자 없음)  이 머신의 Chrome 에 관제소를 설치형 앱으로 등록한다
+  --remove     정책 파일을 지운다(Chrome 을 껐다 켜면 설치본도 사라진다)
+EOS
+    exit 2
+}
+
+# 아는 인자만 받는다 — `--remve` 오타가 설치로 떨어지면 sudo 가 돈다.
+[ "$#" -le 1 ] || usage
+case "${1:-}" in
+    "") action=install ;;
+    --remove) action=remove ;;
+    *) usage ;;
+esac
+
+# --remove 전용: install 이 그 스킴에 적어 둔 값을 그대로 읽는다(지금 xdg-mime 이
+# 우리를 가리키는지는 안 본다 — Chrome 의 "기본으로 설정" 버튼이 조용히 자기로
+# 되돌려 놔도 되돌릴 대상은 여전히 install 때 적어 둔 값이다). 옛 설치본(#732 전,
+# http 하나만 걸던 시절)의 `X-ESQ-Previous-Handler=` 로 http 만 폴백한다.
+recorded_prev() {
+    local s="$1" prev
+    prev="$(sed -n "s/^X-ESQ-Previous-Handler-$s=//p" "$HANDLER_DESKTOP")"
+    if [ -z "$prev" ] && [ "$s" = http ]; then
+        prev="$(sed -n 's/^X-ESQ-Previous-Handler=//p' "$HANDLER_DESKTOP")"   # 옛 설치본 호환(http)
+    fi
+    [ -n "$prev" ] || prev=google-chrome.desktop
+    printf '%s' "$prev"
+}
+
+# install/재설치 전용: 지금 xdg-mime 이 우리 자신이면(재설치) .desktop 에 적힌 값을
+# 지켜 잃지 않는다 — 아니면 지금 값이 "이전" 이다. `.desktop` 이 사라진 채 등록만
+# 남았으면 자기 자신이 "이전" 으로 잡히니 그때도 google-chrome.desktop 으로 튄다.
+prev_for() {
+    local s="$1" prev
+    prev="$(xdg-mime query default "x-scheme-handler/$s" 2>/dev/null || true)"
+    if [ "$prev" = console-app-open.desktop ] && [ -f "$HANDLER_DESKTOP" ]; then
+        prev="$(sed -n "s/^X-ESQ-Previous-Handler-$s=//p" "$HANDLER_DESKTOP")"
+        if [ -z "$prev" ] && [ "$s" = http ]; then
+            prev="$(sed -n 's/^X-ESQ-Previous-Handler=//p' "$HANDLER_DESKTOP")"   # 옛 설치본 호환(http)
+        fi
+    fi
+    [ -n "$prev" ] && [ "$prev" != console-app-open.desktop ] || prev=google-chrome.desktop
+    printf '%s' "$prev"
+}
+
+if [ "$action" = remove ]; then
+    # xdg 핸들러는 정책과 별개로 되돌린다 — 스킴마다 깔 때 적어 둔 이전 기본 앱으로.
+    if [ -f "$HANDLER_DESKTOP" ]; then
+        for s in "${SCHEMES[@]}"; do
+            prev="$(recorded_prev "$s")"
+            xdg-mime default "$prev" "x-scheme-handler/$s"
+            echo "$s 링크를 다시 $prev 로 돌렸다"
+        done
+        rm -f -- "$HANDLER_DESKTOP" "$HANDLER_BIN"
+    fi
+    [ -f "$POLICY" ] || { echo "이미 없다: $POLICY"; exit 0; }
+    echo "── 지울 내용 ──"
+    sudo cat -- "$POLICY"
+    echo "──────────────"
+    printf '지울까? [y/N] '
+    read -r ans
+    case "$ans" in [yY]*) ;; *) echo "그만둔다."; exit 0 ;; esac
+    sudo rm -f -- "$POLICY"
+    echo "제거했다: $POLICY"
+    echo "Chrome 을 껐다 켜면 설치본도 함께 사라진다(정책이 깐 앱이라)."
+    exit 0
+fi
+
+base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')" \
+    || { echo "실패: config.OPS_SVC_BASE 를 못 읽었다" >&2; exit 1; }
+origin="${base%/}"
+
+# 값도 덮기 전에 본다. `OPS_SVC_BASE` 는 env `WATCHDOG_OPS` 로 갈리는 **실재하는
+# 손잡이**라(bin/ 의 여러 스크립트가 쓴다), 워크트리 콘솔을 띄워 둔 셸에서 이걸
+# 부르면 그 **일회용 포트**가 머신 전역 정책에 영구히 박힌다. 파일은 덮기 전에
+# 읽으면서 값은 안 보는 비대칭이 그 사고의 길이다.
+case "$origin" in
+    https://*/*)
+        echo "실패: 경로가 붙었다($origin) — 정책은 스킴+호스트+포트만 받는다." >&2
+        echo "      WebAppInstallForceList 의 url 이 하위 경로가 되면 manifest 의" >&2
+        echo "      scope(\"/\") 와 어긋나 링크가 앱 밖으로 샌다." >&2
+        exit 1 ;;
+    https://?*) ;;
+    *) echo "실패: https origin 이 아니다($origin) — 정책이 무의미하다" >&2; exit 1 ;;
+esac
+
+printf '이 주소를 앱으로 깐다:\n  %s\n계속할까? [y/N] ' "$origin"
+read -r ok
+case "$ok" in [yY]*) ;; *) echo "그만둔다."; exit 0 ;; esac
+
+# 이 이름의 파일이 이미 있으면 누가 손으로 넣었을 수 있다 — 보여 주고 묻는다.
+if [ -f "$POLICY" ]; then
+    echo "이미 있다: $POLICY"
+    echo "── 현재 내용 ──"
+    sudo cat -- "$POLICY"
+    echo "──────────────"
+    printf '덮어쓸까? [y/N] '
+    read -r ans
+    case "$ans" in [yY]*) ;; *) echo "그만둔다."; exit 0 ;; esac
+fi
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+# JSON 은 셸 문자열이 아니라 python 으로 만든다 — 따옴표·이스케이프를 손으로
+# 맞추면 Chrome 이 조용히 무시하는 파일이 나온다.
+python3 - "$origin" > "$tmp" <<'PY'
+import json
+import sys
+
+origin = sys.argv[1]
+print(json.dumps({
+    "WebAppInstallForceList": [{
+        "url": origin + "/",
+        "default_launch_container": "window",
+        "create_desktop_shortcut": True,
+    }],
+    "DefaultBrowserSettingEnabled": False,
+}, ensure_ascii=False, indent=2))
+PY
+
+sudo mkdir -p -- "$POLICY_DIR"
+# `cp` + `chmod` 은 그 사이에 권한이 넓은 창이 열린다 — install 은 한 번에 놓는다.
+sudo install -m 644 -- "$tmp" "$POLICY"
+
+echo "깔았다: $POLICY"
+sudo cat -- "$POLICY"
+
+# xdg 핸들러. 스킴마다 이전 기본 앱을 .desktop 안에 적어 둔다 — --remove 가 그걸
+# 스킴별로 읽어 되돌린다. 이미 우리 핸들러면(재설치) 그 안의 값을 지켜 잃지 않는다.
+prev_http="$(prev_for http)"
+prev_https="$(prev_for https)"
+mkdir -p -- "$(dirname "$HANDLER_BIN")" "$APPS_DIR"
+install -m 755 -- "$HANDLER_SRC" "$HANDLER_BIN"
+cat > "$HANDLER_DESKTOP" <<EOS
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=관제소 링크 열기
+Comment=관제소 주소는 앱 창으로, 나머지 링크는 Chrome 으로
+Exec=$HANDLER_BIN --origin $origin %u
+NoDisplay=true
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+X-ESQ-Previous-Handler-http=$prev_http
+X-ESQ-Previous-Handler-https=$prev_https
+EOS
+command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" || true
+for s in "${SCHEMES[@]}"; do
+    xdg-mime default console-app-open.desktop "x-scheme-handler/$s"
+done
+echo "http 링크 핸들러: $(xdg-mime query default x-scheme-handler/http) (이전: $prev_http)"
+echo "https 링크 핸들러: $(xdg-mime query default x-scheme-handler/https) (이전: $prev_https)"
+
+# 안내문에 옛 http 관제소 주소를 보이려고 만든다 — 글자로 박지 않고 https origin 을
+# 되돌려 계산한다(#732, Task 8 그물).
+legacy="http://${origin#https://}"
+cat <<EOS
+
+다음은 사람 몫이다:
+ 1) 잠시 뒤 런처에 '관제소' 가 생긴다(Chrome 이 정책 디렉터리 변경을 읽는다 —
+    타워 Chrome 153 은 1분 안). 몇 분이 지나도 안 보이면 chrome://policy 에서
+    '정책 다시 로드' 를 누르거나 Chrome 을 완전히 껐다 켠다.
+ 2) chrome://apps 에 관제소가 보이면 설치는 끝이다.
+ 3) xdg-open $origin/issues 를 두 번, $legacy 를 한 번 더 — 셋 다 탭이 아니라
+    앱 창으로 열리면 된다(#776 부터 링크마다 새 앱 창이 뜬다). 확인은
+    gio mime x-scheme-handler/http 와 gio mime x-scheme-handler/https 둘로. 탭으로 가면 docs/install-app.md 의
+    "링크가 여전히 탭으로 열리면".
+
+깐 앱은 Chrome UI 로는 못 지운다(정책이 깐 것이라) — 되돌리기는 --remove 다.
+EOS

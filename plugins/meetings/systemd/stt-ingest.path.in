@@ -1,0 +1,10 @@
+[Unit]
+Description=~/stt-inbox 변경 감시 → stt-ingest 발화
+
+[Path]
+# Syncthing 이 tmp→rename 으로 파일을 놓으므로 디렉터리 변경을 본다.
+PathChanged=%h/stt-inbox
+Unit=stt-ingest.service
+
+[Install]
+WantedBy=default.target

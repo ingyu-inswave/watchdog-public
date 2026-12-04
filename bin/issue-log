@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""issue-log — 세션이 이슈에 결정 로그 한 줄을 남긴다(이슈 #107 3항).
+
+    bin/issue-log <이슈번호> "<로그 한 줄>"
+
+주 용도는 **기본값 적용 박제**다: 세션이 "기본값(답 없으면) X"로 진행했으면
+`[기본값 적용] <결정 요지> → <택한 값>` 을 남겨라 — 지금은 그 사실이 어디에도
+안 남아 왜 그렇게 됐는지 사후 추적이 안 된다(2026-08-19 전수 점검: 결정 23건
+중 응답 9건, 나머지는 조용히 기본값으로 흘렀다). `[결정 필요] …` 를 남기면
+관제소가 폰 알림을 쏘고 무응답이면 재알림한다(이슈 #107 4항).
+
+기존 POST /issues/<id>/log 폼 경로를 그대로 쓴다(서버 변경 없음) — 폼 토큰을
+본문에 싣는다. 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는
+`WATCHDOG_OPS`(기본값은 config.OPS_SVC_BASE) — issue-close 와 같은 관례다."""
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = 'usage: issue-log <이슈번호> "<로그 한 줄>"'
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args):
+        # 본문 자리에 온 `--help` 를 로그로 올리지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return
+    if len(args) != 2 or not args[0].isdecimal() or not args[1].strip():
+        sys.exit(USAGE)
+    iid, text = int(args[0]), args[1].strip()
+    if cli_option_shaped(text):
+        sys.exit(f"옵션 꼴({text})은 로그로 올리지 않는다 — issue-log 는 옵션을 받지 않는다. "
+                 f"그 글을 정말 올리려면 앞에 말을 붙여라\n{USAGE}")
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    data = urllib.parse.urlencode(
+        {"token": token, "text": text}).encode("utf-8")
+    # 출처 헤더(이슈 #619 7단계) — **이 판의 핵심이 여기다.** 이 헤더가
+    # 없으면 세션이 남긴 로그가 사람이 폼에서 친 로그와 DB 에서 구분되지
+    # 않는다(A4 가 닫으려던 사각 그 자체다).
+    try:
+        # 성공은 302 → 상세로 리다이렉트다(urllib 이 따라간 최종 200 == 성공).
+        # 실패(403·404·500)만 HTTPError 로 떨어진다.
+        with cli_request("issue-log", f"/issues/{iid}/log", data=data, method="POST", timeout=30, resolved=(token, base)):
+            pass
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        if e.code == 422:
+            # 결정 글 검사 거절(이슈 #1498) — 빠진 칸과 고칠 꼴이 본문 전부라 자르지 않는다(stderr, 종료코드 1).
+            sys.exit(body)
+        sys.exit(f"남기지 못했다 {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    print(f"logged #{iid} — {base}/issues/{iid}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

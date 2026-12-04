@@ -1,0 +1,65 @@
+# 아이콘 폰트 — self-host MSR subset
+
+> 관제소 화면 아이콘 폰트가 왜 subset 이고, 그 때문에 무엇을 지켜야 하는지 다룹니다. 화면에 아이콘을
+> 새로 쓰거나 폰트를 다시 만드는 Claude 세션이 읽습니다. `tools/watchdog/CLAUDE.md` 에서 분리한
+> SOT 이고, 이슈 #34(폰트에 없는 이름이 글자로 노출)의 처방과 그물이 여기 있습니다.
+
+## 이 문서를 읽는 길
+
+| 하려는 일 | 읽을 절 |
+|---|---|
+| 화면에 아이콘 이름을 쓴다 | [없는 이름은 글자로 뜬다](#없는-이름은-글자로-뜬다), [보유 목록과 그물](#보유-목록과-그물) |
+| 테스트가 아이콘 이름으로 빨개졌다 | [보유 목록과 그물](#보유-목록과-그물) |
+| 폰트에 새 아이콘을 넣는다 | [새 아이콘 넣기](#새-아이콘-넣기) |
+
+## 없는 이름은 글자로 뜬다
+
+화면 아이콘은 Material Symbols Rounded ligature 다(`ui.icon("delete")` → `<span class="msr">delete</span>`).
+콘솔이 `/assets/msr.woff2` 를 직접 서빙하는데, 이 폰트는 subset 이라 폰트에 없는 이름은 빈칸이 아니라
+글자 그대로 뜬다. 2026-08-15 "계보" 카드 제목이 `account_tree 계보` 로 보인 사고(이슈 #34)가 그것이다.
+
+`font-display:block` 은 로딩 전 노출만 막을 뿐, 없는 글리프는 못 막는다.
+
+## 보유 목록과 그물
+
+- 보유 목록은 `assets/msr-icons.txt` 다. 출력 폰트에서 뽑은 값이라 손으로 고치지 않는다.
+- 그물은 `tests/test_icons.py` 다. ① 소스 정적 스캔과 ② 렌더 출력 스캔 두 겹으로 목록 밖 이름을
+  잡는다.
+- 추출 규칙은 `icon_scan.py` 한 벌뿐이다. 재생성 스크립트와 게이트가 같은 모듈을 부른다. 규칙이
+  갈라지면 그물이 헛돈다.
+
+## 새 아이콘 넣기
+
+목록에 없는 아이콘이 필요하면 `bin/regen-msr-subset` 으로 폰트를 다시 만든다.
+
+원본은 EdgeSquare 저장소의 `MaterialSymbolsRounded.full.woff2`(5.3MB)다. 자주 동기화되는 `~/.claude` 에
+두지 않고 참조하며, 경로가 다르면 `MSR_FULL_WOFF2` 로 덮는다. 의존은 로컬에서 한 번
+`sudo apt install python3-fonttools python3-brotli` 를 깔면 된다. 상주 서비스와 게이트는 fontTools 없이
+돈다.
+
+1. 화면 코드에 새 아이콘 이름을 쓴다.
+2. 관제소 디렉터리에서 `bin/regen-msr-subset` 을 돌린다. 스크립트는 소스가 쓰는 이름을
+   모아 subset 을 만들고(`assets/msr.woff2`), 만든 폰트를 다시 읽어 `assets/msr-icons.txt` 를 쓰고,
+   `@font-face src ?v=` 를 폰트 바이트 해시로 갱신한다.
+3. 바뀐 폰트, 목록, CSS 를 함께 커밋한다.
+
+`?v=` 를 갱신하는 이유는 콘솔이 폰트를 `immutable` 30일로 캐시시키기 때문이다(`console.py`). URL 을 안
+바꾸면 폰이 옛 폰트를 계속 쓴다. `@font-face` 는 처음에 `ui.py` 에 있었고, 공통 CSS 가 옮겨 간 #738
+부터는 `web/shell.css` 에 있다. 같은 해시를 목록 머리(`# sha256:`)에도 박아 fontTools 가 없는
+머신에서도 폰트, 목록, `?v=` 셋이 묶이게 한다.
+
+적용 확인은 둘이다. `assets/msr-icons.txt` 에 새 이름이 있고, `python3 -m pytest tests/test_icons.py`
+가 통과한다.
+
+되돌리기는 커밋 전이라면 `git checkout -- assets/msr.woff2 assets/msr-icons.txt web/shell.css` 다.
+
+## 대화 면 터미널 글꼴(D2Coding 부분 글꼴, 이슈 #2295)
+
+`assets/d2coding.woff2`·`d2coding-bold.woff2` 는 D2Coding 1.3.3 TTF 에서 KS X 1001 한글 2,350자와 기호 범위만 뽑은 woff2 다. 힌팅은 남긴다(`--no-hinting` 을 쓰지 않는다 — 윈도 작은 글자가 번진다, 이슈 #2295 결정 3). 다시 만들 때는 관제소 디렉터리에서 아래를 굵기마다(`D2Coding`·`D2CodingBold`) 돌리고, 새 파일 md5 앞 10자로 `web/talk.css` `@font-face` 의 `?v=` 를 바꾼다(`tests/test_talk_theme.py` 가 대조한다).
+
+```bash
+python3 -c "import sys; print(''.join(chr(c) for c in range(0xAC00, 0xD7A4) if len(chr(c).encode('euc-kr')) == 2))" > /tmp/ksx1001.txt
+python3 -m fontTools.subset <D2Coding TTF> --text-file=/tmp/ksx1001.txt \
+  --unicodes='U+0020-007E,U+00A0-00FF,U+2010-2027,U+2030-203B,U+2190-21FF,U+2200-22FF,U+2300-23FF,U+2460-24FF,U+2500-25FF,U+2600-26FF,U+2713-2717,U+3000-303F,U+3131-318E,U+FF01-FF5E,U+FFE0-FFE6,U+FFFD' \
+  --flavor=woff2 --layout-features='*' --desubroutinize --output-file=assets/d2coding.woff2
+```

@@ -1,0 +1,48 @@
+[Unit]
+Description=폰 녹음 자동 인제스트(발견→pull→turbo 전사→관제소 업로드)
+After=console.service
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+ExecStart=@WD_DIR@/plugins/meetings/bin/stt-audio-ingest
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+# 타임아웃 없으면 전사 hang 이 유닛을 activating 에 영구 가둬 타이머가 다시 발화하지
+# 못한다 — 파이프라인이 조용히 멈춘다(리뷰 I5).
+#
+# 상한은 45min 이었는데 2026-09-17 에 무너졌다(이슈 #644). 2시간 33분 녹음(9176초)이
+# **73분**을 먹고 SIGTERM 에 잘렸다. 전사가 끝나야 `.txt` 캐시가 생기므로 중단은
+# 진도를 하나도 안 남기고, 5분 뒤 주기가 처음부터 다시 돌아 **21시간 무한 루프**가
+# 됐다(매 회 CPU 2h47m).
+#
+# **RTF 를 상수로 믿지 마라 — 실측이 0.32 와 0.479 로 갈렸다**:
+#   4620초 음원 → 1496초 (RTF 0.324, 2026-09-15)
+#   9176초 음원 → 4396초 (RTF 0.479, 2026-09-17 · 8G·swap 210M·타 부하와 경합)
+# 유닛 주석이 오래 달고 있던 0.26 은 벤치값이지 운영값이 아니었고, 그걸로 45min 을
+# 잡은 게 사고의 시작이다. 보수적으로 0.48 을 쓰면 3h 는 **6시간짜리 녹음**까지
+# 받는다 — 하루치 회의보다 길다. 이 값을 다시 만질 땐 아래 MemorySwapMax 와
+# audio_ingest.py 의 ATTEMPT_ALERT_AT 을 같이 재라(알림 지연 = 문턱 x 이 상한).
+#
+# 이 값만으로는 hang 을 늦게 잡을 뿐이라, 되풀이 실패를 뒤로 밀고(`candidates` 의
+# `attempts`) 문턱에서 폰으로 알리는 그물이 `audio_ingest.py` 에 함께 있다.
+TimeoutStartSec=3h
+TimeoutStopSec=30s
+# 무인 잡이 대화형 세션을 굶기지 않게 — 이 호스트는 systemd-oomd 가 PSI 기준으로
+# tmux 트리를 통째로 kill 한 이력이 있다(리뷰 I8).
+Nice=10
+IOSchedulingClass=idle
+# 6G 는 천장이 아니라 **스래싱 시작점**이었다(이슈 #644). `MemorySwapMax` 가 무제한
+# 이라 cgroup 이 초과분을 swap 으로 무한정 밀어냈고, 사고 주기 28회는 전부 6G cap
+# 에 붙은 채 swap 을 2.1G 씩 썼다. 같은 파일을 8G 로 돌리니 swap 유출이 210M 으로
+# 떨어졌다(2026-09-17 실측). 호스트 RAM 은 45G 라 8G 는 부담이 아니다.
+#
+# `MemoryPeak` 이 8G cap 과 같게 찍히는 건 정상이다 — cgroup 메모리엔 page cache 가
+# 들어가고 295MB 파일을 읽으면 그게 찬다. 커널은 cap 에서 reclaimable page cache 를
+# 먼저 버린다. **압박의 실제 지표는 swap 유출량**이지 peak 이 아니니, peak 이 cap 과
+# 같다고 "8G 도 부족하다" 로 읽지 마라(같은 실행의 anon 사용량은 2.5G 였다).
+MemoryMax=8G
+# swap 을 유한으로 묶는 게 위 TimeoutStartSec 를 의미 있게 만든다 — 3시간이
+# **계산 시간**이어야지 swap 대기 시간이면 안 된다. 8G 로도 안 들어가는 녹음은
+# 3시간 갈아 넣고 실패하는 것보다 빨리 OOM 으로 떨어지는 편이 낫다. 그 실패는
+# `audio_ingest.py` 의 시도 카운터가 세고 문턱에서 폰으로 알린다.
+MemorySwapMax=1G

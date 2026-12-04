@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""migrate — 개인 콘솔의 업무 이슈를 팀 콘솔로 옮긴다(이슈 #1165, spec 2026-10-16-team-migration 4절).
+
+    watchdog migrate plan --out <plan.tsv> [--mark] [--db <tracker.db>]
+        # (타워) 열린 이슈마다 옮김·남김·물음 제안과 글 검사를 TSV 로 쓴다. 제안 칸을 move·keep 으로 고친
+        # 파일이 승인본이다. --mark 는 move 제안 이슈에 hold:migrate 를 단다(그 이슈는 발사를 거절한다)
+    watchdog migrate export --plan <승인본.tsv> --out <묶음 디렉터리> [--db <tracker.db>]
+        # (타워, 개인 DB 읽기만) 승인본의 move 이슈만 bundle.db·files.tar·manifest.json 으로 담는다. 개인 site
+        # [console] url 이 있으면 manifest 에 적어 import 가 첫 로그에 그 이슈의 개인 콘솔 링크를 단다
+    watchdog migrate import <묶음 디렉터리> --me <GitHub 아이디> [--dry-run] [--db <tracker.db>]
+        # (143, 팀 콘솔을 멈춘 채) 한 트랜잭션으로 넣는다. 이슈는 같은 번호, 나머지는 새 번호. 같은 묶음을
+        # 다시 치면 아무것도 안 한다. 리포트·첨부 파일 자리는 WATCHDOG_REPORTS_DIR·WATCHDOG_FILES_DIR·
+        # WATCHDOG_PROJECT_FILES_DIR(없으면 ~/.watchdog 아래 기본 자리). --dry-run 은 같은 검사와 넣기를 해 본 뒤
+        # 되감는다(파일을 쓰지 않고 다음 번호도 안 올린다)
+    watchdog migrate seal --plan <승인본.tsv> --team-url https://esqdev.inswave.kr/watchdog [--db <tracker.db>]
+        # (타워 개인 DB 만, import 뒤 — 팀 모드나 import 를 받은 DB 면 거절) 옮긴 이슈를 같은 번호의 안내 행으로 — 옮기기 직전 상태·종료 유형·태그를 migrate_map 에
+        # 적고 상태 done·종료 유형 인계·마지막 로그 「팀 콘솔로 옮김 — <주소>/issues/<N>」, hold:migrate 를 뗀다.
+        # 연결 프로젝트(console-hub 밖)는 「팀 콘솔로 옮김」. 다음 번호를 20001 로. 다시 치면 아무것도 안 바꾼다
+    watchdog migrate undo --plan <승인본.tsv> [--db <tracker.db>]
+        # (타워 개인 DB 만, 첫 착지 전까지만) seal 을 되돌린다 — 상태·태그(hold:migrate 는 빼고)·프로젝트를 직전
+        # 값으로, 로그는 지우지 않고 「옮기기 되돌림」 한 줄. 되살린 wait:* 를 이슈마다 찍는다. 다음 번호는 그대로
+
+콘솔이 도는 머신의 셸에서 치는 명령이다 — `tracker.DB_PATH`(env `WATCHDOG_TRACKER_DB`, 또는 `--db`)를 직접 연다.
+`--mark` 없는 `plan` 은 DB 를 읽기 전용으로 연다. 종료 코드: 0 성공 · 1 거절 · 2 사용법."""
+import argparse
+import os
+import sqlite3
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import migrate  # noqa: E402
+import sitecfg  # noqa: E402
+import tracker  # noqa: E402
+
+
+def _fail(msg):
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def cmd_plan(a):
+    path = migrate.db_path(a.db)
+    try:
+        conn = tracker.connect(path) if a.mark else migrate.connect_ro(path)
+    except (OSError, sqlite3.Error) as e:
+        return _fail(f"DB 를 못 열었다 — {e}")
+    try:
+        rows = migrate.plan(conn)
+        migrate.write_plan(rows, a.out)
+        print(f"{migrate.summary(rows)} — {a.out}")
+        if a.mark:
+            marked = migrate.mark(conn, rows)
+            print(f"{migrate.HOLD_TAG} 를 단 이슈 {len(marked)}개" + (f": {', '.join(f'#{i}' for i in marked)}"
+                                                                   if marked else ""))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_export(a):
+    rows = migrate.read_plan(a.plan)
+    try:
+        conn = migrate.connect_ro(migrate.db_path(a.db))
+    except (OSError, sqlite3.Error) as e:
+        return _fail(f"DB 를 못 열었다 — {e}")
+    try:
+        man = migrate.export(conn, rows, a.out)
+    finally:
+        conn.close()
+    print(f"묶음을 만들었다 — 이슈 {len(man['issues'])}건, 프로젝트 {len(man['projects'])}개, "
+          f"그날 최댓값 #{man['max_issue_id']} — {a.out}")
+    if man["missing"]:
+        print(f"본문 파일이 없는 행 {len(man['missing'])}개(행만 옮긴다): {', '.join(man['missing'][:10])}")
+    return 0
+
+
+def cmd_import(a):
+    path = migrate.db_path(a.db)
+    if not os.path.isfile(path):                       # 오타 난 --db 에 빈 DB 를 새로 만들지 않는다
+        return _fail(f"팀 DB 가 없다: {path}")
+    try:
+        conn = tracker.connect(path)
+    except (OSError, sqlite3.Error) as e:
+        return _fail(f"DB 를 못 열었다 — {e}")
+    try:
+        res = migrate.import_bundle(conn, a.bundle, a.me, dry_run=a.dry_run)
+    finally:
+        conn.close()
+    if res["noop"]:
+        print("이미 넣었다 — 같은 묶음(manifest sha256)이라 아무것도 바꾸지 않았다")
+        return 0
+    print(f"{'넣을 수 있다(--dry-run, 되감았다)' if res['dry_run'] else '넣었다'} — 이슈 {len(res['moved'])}건({', '.join(f'#{i}' for i in res['moved'])}), "
+          f"프로젝트 {len(res['projects'])}개, 지운 닫힌 선행 고리 {len(res['dropped_deps'])}개")
+    return 0
+
+
+def cmd_seal(a):
+    rows = migrate.read_plan(a.plan)
+    try:
+        conn = tracker.connect(migrate.db_path(a.db))
+    except (OSError, sqlite3.Error) as e:
+        return _fail(f"DB 를 못 열었다 — {e}")
+    try:
+        res = migrate.seal(conn, rows, a.team_url)
+    finally:
+        conn.close()
+    ids = lambda xs: ", ".join(f"#{i}" for i in xs)  # noqa: E731
+    if res["sealed"]:
+        print(f"안내 행으로 만들었다 — 이슈 {len(res['sealed'])}건({ids(res['sealed'])})")
+    if res["already"]:
+        print(f"이미 안내 행이다 — {ids(res['already'])}(그대로 뒀다)")
+    if res["projects"]:
+        print(f"「팀 콘솔로 옮김」 프로젝트 {len(res['projects'])}개: {', '.join(res['projects'])}")
+    print(f"다음 이슈 번호는 {res['next_id']} 이상이다")
+    return 0
+
+
+def cmd_undo(a):
+    rows = migrate.read_plan(a.plan)
+    try:
+        conn = tracker.connect(migrate.db_path(a.db))
+    except (OSError, sqlite3.Error) as e:
+        return _fail(f"DB 를 못 열었다 — {e}")
+    try:
+        res = migrate.undo(conn, rows)
+    finally:
+        conn.close()
+    if not res["restored"]:
+        print("되돌릴 안내 행이 없다 — 아무것도 바꾸지 않았다")
+        return 0
+    print(f"되돌렸다 — 이슈 {len(res['restored'])}건({', '.join(f'#{i}' for i in res['restored'])}), "
+          f"프로젝트 {len(res['projects'])}개. 다음 이슈 번호는 그대로다")
+    for i, w in res["waits"].items():
+        print(f"#{i}: {', '.join(w)} 를 되살렸다 — 그 기다림이 풀리면(다음 머지·push) 재개 세션이 뜬다")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="watchdog migrate", description="업무 이슈를 팀 콘솔로 옮긴다")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("plan", help="옮길 이슈 제안과 글 검사")
+    p.add_argument("--out", required=True, help="쓸 TSV 경로")
+    p.add_argument("--mark", action="store_true", help="move 제안 이슈에 hold:migrate 를 단다")
+    p.add_argument("--db", help="tracker.db 경로(기본: WATCHDOG_TRACKER_DB 또는 ~/.watchdog/tracker.db)")
+    p = sub.add_parser("export", help="승인한 이슈만 묶음으로 담는다(개인 DB 읽기만)")
+    p.add_argument("--plan", required=True, help="승인본 TSV")
+    p.add_argument("--out", required=True, help="묶음 디렉터리(비었거나 없는 자리)")
+    p.add_argument("--db", help="개인 tracker.db 경로")
+    p = sub.add_parser("import", help="묶음을 팀 DB 에 넣는다(한 트랜잭션)")
+    p.add_argument("bundle", help="묶음 디렉터리")
+    p.add_argument("--me", required=True, help="옮긴 이슈의 「나」가 될 팀 DB 의 GitHub 아이디")
+    p.add_argument("--dry-run", action="store_true", help="검사와 넣기를 해 본 뒤 되감는다")
+    p.add_argument("--db", help="팀 tracker.db 경로")
+    p = sub.add_parser("seal", help="옮긴 이슈를 개인 콘솔의 안내 행으로(타워)")
+    p.add_argument("--plan", required=True, help="승인본 TSV")
+    p.add_argument("--team-url", required=True, help="팀 콘솔 주소(예: https://esqdev.inswave.kr/watchdog)")
+    p.add_argument("--db", help="개인 tracker.db 경로")
+    p = sub.add_parser("undo", help="seal 을 되돌린다(첫 착지 전까지)")
+    p.add_argument("--plan", required=True, help="승인본 TSV")
+    p.add_argument("--db", help="개인 tracker.db 경로")
+    a = ap.parse_args(argv)
+    try:
+        return {"plan": cmd_plan, "export": cmd_export, "import": cmd_import, "seal": cmd_seal,
+                "undo": cmd_undo}[a.cmd](a)
+    except (ValueError, sitecfg.SiteError) as e:
+        return _fail(str(e))
+    except (OSError, sqlite3.Error) as e:              # 없는 경로·잠긴 DB 는 traceback 이 아니라 한 줄로
+        return _fail(f"{type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""project-brief — 프로젝트 브리프(맥락 정본)를 읽고 갱신한다(이슈 #26).
+
+    project-brief show <key>                    브리프 전문 → stdout
+    project-brief set  <key> <파일> [--note "한 줄"]
+                                                새 판 저장 → URL 한 줄
+    project-brief list                          key\tname\tstate 목록
+
+발사된 세션이 마무리 때 `set` 으로 **바로 반영**한다 — 승인 대기는 없다.
+사람은 관제소 /projects/<key> 에서 판본 diff 를 보고 언제든 되돌린다(되돌리기도
+새 판 — 이력은 append-only). 브리프는 「현재 상태 / 최근 결정 / 다음 할 일」만
+담는 전문 재작성이다 — 타임라인을 덧붙여 키우지 마라, 이력은 판본이 남긴다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(set 만 — show·list 는 무토큰),
+주소는 `WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) — issue-report 와 같은 관례."""
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import projects  # noqa: E402
+import tracker  # noqa: E402
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: project-brief show <key> | set <key> <파일> [--note …] | list")
+
+
+def _base(src):
+    return src[1].rstrip("/")
+
+
+def _get(path):
+    src = cli_token()                          # 한 실행 한 출처 — 요청과 오류 글의 주소
+    try:
+        with cli_request("project-brief", path, timeout=15, resolved=src) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        sys.exit(f"실패 {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({_base(src)}): {e}")
+
+
+def cmd_show(key):
+    print(_get(f"/projects/{urllib.parse.quote(key)}/brief"))
+
+
+def cmd_list():
+    print(_get("/projects/index.txt"))
+
+
+def cmd_set(key, path, note):
+    src = cli_token()
+    if not src[0]:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        sys.exit(f"파일을 못 읽었다: {e}")
+    # 상한은 보내기 전에 로컬에서도 잰다(issue-report 와 같은 이유 — 서버 413 은
+    # 본문을 안 읽고 연결을 닫아 클라이언트에겐 Broken pipe 로 보인다). 여기서
+    # 읽는 상수는 저장소 사본이고 서버는 배포 사본으로 돈다 — 상한을 바꿨으면
+    # `bin/deploy-console` 부터.
+    # 자는 **서버와 같은 것**을 쓴다(이슈 #106 리뷰 I-6) — 원문 길이로 재면
+    # CRLF 로 저장된 파일이 줄 수만큼 부풀어, 서버는 받아 줄 브리프를 CLI 가
+    # 먼저 거절한다(#106 2항이 서버에서 고친 그 거짓 양성의 클라이언트 판).
+    text = projects.norm_brief(data.decode("utf-8", "replace"))
+    if len(text) > tracker.MAX_BRIEF_CHARS:
+        sys.exit(f"브리프가 상한을 넘는다: {len(text)}자 > "
+                 f"{tracker.MAX_BRIEF_CHARS}자 — 현재 상태·다음 할 일만 남겨라")
+    if not text:
+        sys.exit(f"빈 파일이다: {path} — 브리프를 비우려면 관제소 화면에서 해라")
+    path = f"/projects/{urllib.parse.quote(key)}/brief"
+    if note:
+        path += "?" + urllib.parse.urlencode({"note": note})
+    try:
+        with cli_request("project-brief", path, data=data, method="POST",
+                         headers={"Content-Type": "text/plain; charset=utf-8"}, timeout=30,
+                         resolved=src) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        sys.exit(f"갱신 실패 {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({_base(src)}): {e}")
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(USAGE)
+    cmd = argv[1]
+    if cmd == "list" and len(argv) == 2:
+        return cmd_list()
+    if cmd == "show" and len(argv) == 3:
+        return cmd_show(argv[2])
+    if cmd == "set" and len(argv) >= 4:
+        note = ""
+        rest = argv[4:]
+        if rest[:1] == ["--note"] and len(rest) == 2:
+            note = rest[1]
+        elif rest:
+            sys.exit(USAGE)
+        return cmd_set(argv[2], argv[3], note)
+    sys.exit(USAGE)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

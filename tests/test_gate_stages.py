@@ -1,0 +1,275 @@
+"""게이트 단계 가르기(이슈 #1328 D2) — 실제 게이트 로그 줄 꼴(`tests/fixtures/gate-logs/`)로 잰다.
+
+그물의 축: ① claude 레인 줄은 그 단계의 **끝** 표지이고 다음 번호 단계가 그때 시작한다(발행 게이트 pubgate 는 번호 밖 레인)
+② edge 는 gradle `> Task` 줄로 빌드·warInitBuild·test·jsTest 를 가르고 요약 블록(BUILD …)은 단계가 아니다
+③ 판정 줄(`[claude-test] 판정`)·`esq-test 요약` 은 단계가 아니고 그 위치만 남는다 ④ 단계 위치는 바이트다
+⑤ 첫 실패 줄은 한 줄, ANSI 를 지운 원문 ⑥ 게이트 명령으로 갈래를 고른다.
+"""
+import os
+import re
+
+import gate_stages as gs
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "gate-logs")
+
+
+def _read(name):
+    with open(os.path.join(FIX, name), encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _feed_all(profile, text, head="", t=None):
+    """줄마다 (바이트 위치, 받은 시각) 를 주며 먹인다 — t 는 줄 번호 → 시각 함수(없으면 시각 없음)."""
+    p = gs.StageParser(profile)
+    off = len(head.encode())
+    p.begin(t(0) if t else None, off)
+    for i, line in enumerate(text.splitlines(keepends=True), 1):
+        p.feed(line, off, t(i) if t else None)
+        off += len(line.encode())
+    return p
+
+
+def test_profile_of_gate_command():
+    assert gs.profile_of(["bin/claude-test"]) == "claude"
+    assert gs.profile_of(["/x/y/bin/esq-test", "--js"]) == "edge"
+    assert gs.profile_of(["python3", "gate.py"]) == ""
+    assert gs.profile_of([]) == ""
+    assert gs.profile_of(["scripts/claude-home-test"]) == "claude-home"
+
+
+def test_claude_home_gate_parses_relayed_and_own_lane_lines():
+    """claude-home 게이트(이슈 #2294 판 A 작업 5)는 1단계 동안 claude-test 줄을 그대로 옮겨 찍고(`[claude-test]`) 제 레인
+    줄(`[claude-home-test]`)을 더한다 — 두 머리 다 단계 표지이고, 레인 이름이 같아도 갈래가 하나라 한 칸이다."""
+    assert gs.DEFAULT_STAGES["claude-home"] == ("준비", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report",
+                                               "plugin-personal", "hooks", "scrub-hooks", "facade", "올리기")
+    assert gs.DEFAULT_LANES["claude-home"] == ("laptop-run", "pubgate")
+    text = ("[claude-test] pytest : 실행됨 · 9 passed in 50.00s\n"
+            "[claude-test] plugin-edgesquare : 실행됨 · 3 passed in 5.00s\n"
+            "[claude-test] plugin-hooks : 실행됨 · 3/3 파일 rc=0\n"
+            "[claude-test] diff-report : 실행됨 · 2 passed in 2.00s\n"
+            "[claude-test] pubgate : 실행됨 · 고객사 0 in 30.00s\n"
+            "[claude-home-test] plugin-personal : 실행됨 · 4 passed in 4.00s\n"
+            "[claude-home-test] hooks : 실행됨 · 13/13 파일 rc=0\n"
+            "[claude-home-test] scrub-hooks : 실패 · rc=1 · FAIL: 1 실패\n"
+            "[claude-home-test] facade : 실행됨 · 12 passed in 3.00s\n"
+            "[claude-home-test] laptop-run : 실행됨 · 88 passed in 199.00s\n"
+            "[claude-home-test] 판정 : 빨강\n")
+    p = _feed_all("claude-home", text, t=lambda i: 1000.0 + i * 10)
+    names = [s["name"] for s in p.ordered() if not s["lane"]]
+    assert names == ["pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "plugin-personal", "hooks",
+                     "scrub-hooks", "facade"]
+    assert p.stages["scrub-hooks"]["result"] == "fail" and p.failed_stage() == "scrub-hooks"
+    assert p.stages["laptop-run"]["lane"] and p.stages["laptop-run"]["ended"] == 1100.0   # 받은 때가 시작+199초보다 이르다
+    assert p.stages["pubgate"]["lane"] and p.stages["pubgate"]["result"] == "done"
+    assert p.verdict_offset == text.encode().index("[claude-home-test] 판정".encode())
+    assert gs.first_fail_line("claude-home", text) == "[claude-home-test] scrub-hooks : 실패 · rc=1 · FAIL: 1 실패"
+    assert gs.first_fail_line("claude-home", "[claude-home-test] facade 진 테스트 · FAILED t.py::x - y\n") == (
+        "FAILED t.py::x - y")
+
+
+def test_default_plans_follow_decision_6():
+    assert gs.DEFAULT_STAGES["claude"] == ("준비", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks",
+                                          "diff-report", "올리기")
+    assert gs.DEFAULT_LANES["claude"] == ("pubgate",)
+    assert gs.DEFAULT_STAGES["edge"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
+    assert gs.DEFAULT_LANES["edge"] == ()
+    assert gs.GENERIC_STAGES == ("준비", "게이트", "올리기")
+
+
+def test_claude_lines_close_stage_and_open_next_at_receive_time():
+    text = _read("claude-green-flaky.log")
+    p = _feed_all("claude", text, t=lambda i: 1000.0 + i * 30)
+    st = p.stages
+    names = [s["name"] for s in p.ordered() if not s["lane"]]
+    assert names == ["pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report"]
+    assert st["pytest"]["started"] == 1000.0, "첫 번호 단계는 게이트 명령 시작에 연다"
+    assert st["pytest"]["ended"] == 1030.0 and st["pytest"]["result"] == "done"
+    # pytest 줄 다음 줄은 flaky 줄 — plugin-edgesquare 는 pytest 줄을 받은 때 시작한다
+    assert st["plugin-edgesquare"]["started"] == 1030.0
+    assert st["plugin-edgesquare"]["ended"] == 1090.0
+    assert st["diff-report"]["result"] == "done"
+    lane = st["pubgate"]
+    assert lane["lane"] and lane["started"] == 1000.0 and lane["result"] == "done"
+    # pubgate 는 join 뒤에야 찍힌다(받은 때 1210) — 끝은 시작 + 그 줄의 「in 33.10s」
+    assert lane["ended"] == 1000.0 + 33.10
+    # 그 값이 받은 때보다 늦으면 받은 때가 끝이다(끝난 뒤에 받을 수는 없다)
+    q = _feed_all("claude", text, t=lambda i: 1000.0 + i)
+    assert q.stages["pubgate"]["ended"] == 1007.0
+    assert p.verdict_offset == text.encode().index("[claude-test] 판정".encode())
+    assert "판정" not in st and "경고" not in st
+
+
+def test_claude_offsets_are_bytes_of_the_stage_line():
+    text = _read("claude-green-flaky.log")
+    head = "REMOTE-RUN 인프라 실패 — 끊김\n"
+    p = _feed_all("claude", text, head=head)
+    raw = (head + text).encode()
+    assert p.stages["plugin-personal"]["offset"] == raw.index("[claude-test] plugin-personal".encode())
+    assert p.stages["pytest"]["started"] is None, "시각 없이 먹이면 시각은 비고 위치·결과만 남는다"
+    assert p.stages["pytest"]["result"] == "done"
+
+
+def test_claude_red_lane_is_fail_and_others_keep_running():
+    p = _feed_all("claude", _read("claude-red.log"), t=lambda i: float(i))
+    assert p.stages["pytest"]["result"] == "fail"
+    assert p.stages["plugin-edgesquare"]["result"] == "done"
+    assert p.failed_stage() == "pytest"
+
+
+def test_claude_unknown_lane_name_takes_the_speculative_slot():
+    """`plugin-a-b` 처럼 기본 목록 밖 이름이 오면 미리 연 칸(plugin-edgesquare)의 시작을 넘겨받고, 그 칸은 지운다."""
+    text = ("[claude-test] pytest : 실행됨 · 1 passed in 1.00s\n"
+            "[claude-test] plugin-a-b : 실행됨 · 2 passed in 1.00s\n"
+            "[claude-test] plugin-personal : 실행됨 · 3 passed in 1.00s\n")
+    p = _feed_all("claude", text, t=lambda i: float(i))
+    names = [s["name"] for s in p.ordered() if not s["lane"]]
+    assert names[:3] == ["pytest", "plugin-a-b", "plugin-personal"]
+    assert "plugin-edgesquare" not in p.stages
+    assert p.stages["plugin-a-b"]["started"] == 1.0
+    assert p.stages["plugin-personal"]["started"] == 2.0
+
+
+def test_edge_task_lines_group_into_decision_6_stages():
+    text = _read("edge-green.log")
+    lines = text.splitlines(keepends=True)
+    p = _feed_all("edge", text, t=lambda i: float(i))
+    names = [s["name"] for s in p.ordered()]
+    assert names == ["빌드", "warInitBuild", "test", "jsTest"]
+    raw = text.encode()
+
+    def line_no(prefix):
+        return next(i for i, ln in enumerate(lines, 1) if ln.startswith(prefix))
+    w = line_no("> Task :webapp-manager:warInitBuild")
+    t_ = line_no("> Task :webapp-manager:test\n")
+    n = line_no("> Task :webapp-manager:npmInstallForTests")
+    b = line_no("BUILD SUCCESSFUL")
+    assert p.stages["빌드"]["started"] == 0.0 and p.stages["빌드"]["offset"] == 0
+    assert p.stages["빌드"]["ended"] == float(w)
+    assert p.stages["warInitBuild"]["started"] == float(w)
+    assert p.stages["warInitBuild"]["offset"] == raw.index(b"> Task :webapp-manager:warInitBuild")
+    assert p.stages["test"]["started"] == float(t_)
+    assert p.stages["jsTest"]["started"] == float(n), "npmInstallForTests 부터 jsTest 단계다"
+    assert p.stages["jsTest"]["ended"] == float(b), "BUILD 줄이 마지막 단계를 닫는다"
+    assert all(s["result"] == "done" for s in p.stages.values())
+    assert p.verdict_offset == raw.index(b"BUILD SUCCESSFUL")
+    # 요약 블록의 「test task : 실행됨」·「warInitBuild : 실행됨」은 단계 표지가 아니다
+    assert p.stages["warInitBuild"]["offset"] < p.verdict_offset
+
+
+def test_edge_red_marks_the_failed_task_stage():
+    p = _feed_all("edge", _read("edge-red.log"), t=lambda i: float(i))
+    assert p.stages["test"]["result"] == "fail"
+    assert p.stages["warInitBuild"]["result"] == "done"
+    assert "jsTest" not in p.stages
+    assert p.failed_stage() == "test"
+
+
+def test_edge_build_failed_without_task_mark_fails_running_stage():
+    text = "> Task :webapp-manager:compileJava\nerror: x\nBUILD FAILED in 3s\n"
+    p = _feed_all("edge", text, t=lambda i: float(i))
+    assert p.stages["빌드"]["result"] == "fail"
+
+
+def test_edge_going_backwards_is_ignored():
+    text = ("> Task :webapp-manager:test\n> Task :webapp-manager:warInitBuild\n"
+            "> Task :webapp-manager:jsTest\n")
+    p = _feed_all("edge", text, t=lambda i: float(i))
+    # 표지 없이 건너뛴 warInitBuild 는 시작=끝인 끝남, 뒤늦은 warInitBuild 표지는 되돌리지 않는다
+    assert [s["name"] for s in p.ordered()] == ["빌드", "warInitBuild", "test", "jsTest"]
+    assert p.stages["warInitBuild"]["started"] == p.stages["warInitBuild"]["ended"] == 1.0
+    assert (p.stages["test"]["started"], p.stages["test"]["ended"]) == (1.0, 3.0)
+
+
+def test_finish_closes_running_stage():
+    p = gs.StageParser("edge")
+    p.begin(10.0, 0)
+    p.feed("> Task :webapp-manager:test\n", 0, 20.0)
+    p.finish(ok=False, t=50.0, timed_out=True)
+    assert p.stages["test"]["ended"] == 50.0 and p.stages["test"]["result"] == "fail"
+    p = gs.StageParser("edge")
+    p.begin(10.0, 0)
+    p.finish(ok=True, t=30.0)
+    assert p.stages["빌드"]["result"] == "done" and p.stages["빌드"]["ended"] == 30.0
+
+
+def test_generic_profile_has_no_stages():
+    p = _feed_all("", "hello\nBUILD SUCCESSFUL\n", t=lambda i: float(i))
+    assert p.ordered() == []
+
+
+def test_merge_live_times_with_final_offsets():
+    """도는 동안 받은 시각 + 끝난 뒤 최종 파일에서 다시 잰 위치를 합친다(최종 파일은 stdout+stderr 를 잇는다)."""
+    live = gs.StageParser("edge")
+    live.begin(1.0, 0)
+    live.feed("> Task :webapp-manager:test\n", 999, 5.0)
+    final_text = "x\n> Task :webapp-manager:test\nBUILD SUCCESSFUL in 1s\n"
+    merged = gs.merge(live, gs.parse_text("edge", final_text), ok=True, t=9.0)
+    by = {s["name"]: s for s in merged.ordered()}
+    assert by["test"]["started"] == 5.0 and by["test"]["offset"] == 2
+    assert by["test"]["ended"] == 9.0 and by["test"]["result"] == "done"
+    assert merged.verdict_offset == final_text.encode().index(b"BUILD")
+
+
+def test_first_fail_line():
+    assert gs.first_fail_line("claude", _read("claude-red.log")) == (
+        "FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal")
+    assert gs.first_fail_line("edge", _read("edge-red.log")).startswith(
+        "공지사항 수신 대상 역조회 (ESQ-719) > 한 공지의 대상 전량 조회")
+    assert gs.first_fail_line("edge", _read("edge-green.log")) == ""
+    assert gs.first_fail_line("edge", "\x1b[31mBUILD FAILED in 3s\x1b[0m\n") == "BUILD FAILED in 3s"
+    assert gs.first_fail_line("claude", "[claude-test] plugin-hooks : 실패 · 1/3 파일 rc=1\n") == (
+        "[claude-test] plugin-hooks : 실패 · 1/3 파일 rc=1")
+
+
+def test_a_skipped_personal_lane_is_not_a_failure():
+    """개인 묶음이 없는 사본(공개 레포)의 claude-test 는 `plugin-personal : 건너뜀` 줄을 찍는다(이슈 #2294 판 A 작업 4).
+    그 줄은 실패가 아니다 — 첫 실패 줄은 진짜 실패를 가리키고, 초록 게이트의 그 단계는 실패로 칠하지 않는다. 발행
+    게이트의 건너뜀(고객사 대조를 못 했다 — 큐 마크가 빠져 머지가 빨강)만 실패로 친다."""
+    skip = "[claude-test] plugin-personal : 건너뜀 · 개인 묶음이 없는 체크아웃(config.PERSONAL_SRC 빈 값) — 큐 마크를 찍지 않는다\n"
+    red = ("[claude-test] pytest : 실행됨 · 9 passed in 5.00s\n"
+           "[claude-test] plugin-edgesquare : 실행됨 · 3 passed in 1.00s\n" + skip +
+           "[claude-test] plugin-hooks : 실패 · 2/3 파일 통과 · 실패: test_x.py(rc=1 · 졌다)\n"
+           "[claude-test] diff-report : 실행됨 · 2 passed in 1.00s\n"
+           "[claude-test] pubgate : 실행됨 · 고객사 0 in 1.00s\n"
+           "[claude-test] 판정 : RED\n")
+    assert gs.first_fail_line("claude", red).startswith("[claude-test] plugin-hooks : 실패 · ")
+    p = _feed_all("claude", red, t=lambda i: float(i))
+    assert p.stages["plugin-personal"]["result"] != "fail" and p.failed_stage() == "plugin-hooks"
+    green = red.replace("plugin-hooks : 실패 · 2/3 파일 통과 · 실패: test_x.py(rc=1 · 졌다)",
+                        "plugin-hooks : 실행됨 · 3/3 파일 rc=0").replace("판정 : RED", "판정 : 초록")
+    assert gs.first_fail_line("claude", green) == ""
+    q = gs.parse_text("claude", green)
+    assert q.failed_stage() is None and all(s["result"] != "fail" for s in q.stages.values())
+    pg = green.replace("pubgate : 실행됨 · 고객사 0 in 1.00s", "pubgate : 건너뜀 · 고객사 건너뜀(목록 없음) in 1.00s")
+    assert gs.first_fail_line("claude", pg).startswith("[claude-test] pubgate : 건너뜀")
+    assert gs.parse_text("claude", pg).stages["pubgate"]["result"] == "fail"
+
+
+def test_first_fail_line_prefers_the_original_failure_line():
+    """D8 「첫 실패 줄 원문 한 줄」 — 요약 줄보다 가장 구체적인 원문 실패 줄을 먼저 낸다(줄 순서가 아니라 꼴 순서)."""
+    red = _read("claude-red.log")
+    # 맨 pytest 출력(접두 없음 — 원격 게이트·라이브 견본의 꼴)이어도 요약 줄이 아니라 FAILED 줄이다
+    raw = red.replace("[claude-test] pytest 진 테스트 · ", "")
+    assert raw.splitlines()[0].startswith("[claude-test] pytest : 실패")
+    assert gs.first_fail_line("claude", raw) == (
+        "FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal")
+    # 수집 실패(ERROR)도 원문 실패 줄이다
+    err = raw.replace("FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal",
+                      "ERROR tests/test_personal_literals.py - ImportError: x")
+    assert gs.first_fail_line("claude", err) == "ERROR tests/test_personal_literals.py - ImportError: x"
+    # 원문 실패 줄이 없으면 요약 줄로 물러선다
+    summary_only = "\n".join(ln for ln in raw.splitlines() if not ln.startswith("FAILED "))
+    assert gs.first_fail_line("claude", summary_only).startswith("[claude-test] pytest : 실패 · rc=1 · 1 failed")
+    # 「ERROR」로 시작하는 아무 줄은 원문 실패 줄이 아니다(테스트 경로가 있어야 한다)
+    assert gs.first_fail_line("claude", "ERROR: 무엇\n" + summary_only).startswith("[claude-test] pytest : 실패")
+    # edge — 진 테스트 줄이 먼저, 없으면 `> Task … FAILED`, 그 다음 FAILURE·BUILD FAILED
+    edge = _read("edge-red.log")
+    assert gs.first_fail_line("edge", edge).endswith(
+        "한 공지의 대상 전량 조회(저장 replace-all·상세 조립 공용) FAILED")
+    no_tests = "\n".join(ln for ln in edge.splitlines() if not re.search(r"\sFAILED\s*$", ln)
+                         or ln.startswith("> Task "))
+    assert gs.first_fail_line("edge", no_tests) == "> Task :webapp-manager:test FAILED"
+
+
+def test_strip_ansi():
+    assert gs.strip_ansi("\x1b[33mwarn\x1b[39m ok\x1b[0m") == "warn ok"

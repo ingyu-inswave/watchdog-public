@@ -1,0 +1,3991 @@
+{
+ "_about": [
+  "이슈 #737 라우트 골든 — test_route_characterization.py 가 대조한다.",
+  "떠낸 코드: claude-home main @ 2f292f8ee(라우트 표 도입 전). 그 체크아웃의",
+  "tools/watchdog·tools/diff-report 를 임시 디렉터리로 복사하고, 이 테스트 파일과",
+  "tests/helpers.py(LiveConsole.request 추가분)만 얹어",
+  "`ROUTE_GOLDEN_WRITE=<이 파일> python3 -m pytest tests/test_route_characterization.py`",
+  "로 한 번 떴다. 키 = '<METHOD> <경로 틀> [<모드>]' — anon: 토큰 없음,",
+  "token: 헤더+필드 토큰(케이스마다 새 이슈·프로젝트), huge: Content-Length 10^9.",
+  "값 = status · ctype(주 형식) · location(3xx) · marker(갈래 표식, 숫자는 N).",
+  "의도한 변경은 골든을 고치지 말고 테스트 파일의 ALLOW 에 이유와 함께 적는다."
+ ],
+ "cases": {
+  "GET / [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 오늘",
+   "status": 200
+  },
+  "GET /ai [anon]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "GET /api/decisions [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/decisions [token]": {
+   "ctype": "application/json",
+   "marker": "list",
+   "status": 200
+  },
+  "GET /api/issues [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/issues [token]": {
+   "ctype": "application/json",
+   "marker": "list",
+   "status": 200
+  },
+  "GET /api/issues/ [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/issues/ [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "GET /api/issues/abc [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/issues/abc [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "GET /api/issues/{id} [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/issues/{id} [token]": {
+   "ctype": "application/json",
+   "marker": "keys:body,channel,created,done_at,due,id,kind,maint,owner,pinned,prio,promised,rank,requester,sessions,size,state,summary,support_url,tags,title,today_on,updated",
+   "status": 200
+  },
+  "GET /api/issues/{id}/decision-graph [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/issues/{id}/decision-graph [token]": {
+   "ctype": "application/json",
+   "marker": "json?",
+   "status": 204
+  },
+  "GET /api/session/abcdef12/issues [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "GET /api/session/abcdef12/issues [token]": {
+   "ctype": "application/json",
+   "marker": "keys:bg_id,issues,primary",
+   "status": 200
+  },
+  "GET /assets/msr.woff2 [anon]": {
+   "ctype": "font/woff2",
+   "status": 200
+  },
+  "GET /assets/no-such.css [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assets/no-such.css today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /assets/{css} [anon]": {
+   "ctype": "text/css",
+   "status": 200
+  },
+  "GET /assist [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 비서·메모",
+   "status": 200
+  },
+  "GET /assist/mail/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /batch [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 배치",
+   "status": 200
+  },
+  "GET /briefing [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 브리핑",
+   "status": 200
+  },
+  "GET /briefing/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 브리핑 — 그 날짜·슬롯의 브리핑이 없다",
+   "status": 404
+  },
+  "GET /briefing/2026-01-01/open [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 브리핑 — 그 날짜·슬롯의 브리핑이 없다",
+   "status": 404
+  },
+  "GET /briefing/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 브리핑 — 그 날짜·슬롯의 브리핑이 없다",
+   "status": 404
+  },
+  "GET /calendar [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 달력",
+   "status": 200
+  },
+  "GET /calendar/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /calendar/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /calendar/event/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /calendar/event/a/b [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /calendar/event/e1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 일정",
+   "status": 200
+  },
+  "GET /chat [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 채팅",
+   "status": 200
+  },
+  "GET /claude-run [anon]": {
+   "ctype": "",
+   "location": "/inbox",
+   "status": 302
+  },
+  "GET /code [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 코드",
+   "status": 200
+  },
+  "GET /code-inbox/status [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:",
+   "status": 200
+  },
+  "GET /code-inbox/targets [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 저장소 없음:",
+   "status": 404
+  },
+  "GET /code/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 코드",
+   "status": 404
+  },
+  "GET /confirm [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 미등록 복구 동작",
+   "status": 404
+  },
+  "GET /confirm?name=no-such [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 미등록 복구 동작",
+   "status": 404
+  },
+  "GET /decisions [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 결정",
+   "status": 200
+  },
+  "GET /docs [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 문서",
+   "status": 200
+  },
+  "GET /docs-stale/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /docs-stale/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /docs-stale/2026-01-01 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /docs-stale/<date> today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /docs/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 문서",
+   "status": 200
+  },
+  "GET /docs/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 문서 | 문서를 찾지 못했다",
+   "status": 404
+  },
+  "GET /favicon.ico [anon]": {
+   "ctype": "image/svg+xml",
+   "status": 200
+  },
+  "GET /fragment/dash-tiles [anon]": {
+   "ctype": "text/html",
+   "status": 200
+  },
+  "GET /fragment/no-such [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /fragment/no-such today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /git/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 커밋",
+   "status": 404
+  },
+  "GET /go [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /go today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /inbox [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 인박스",
+   "status": 200
+  },
+  "GET /inbox/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /inbox/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 조각이다",
+   "status": 404
+  },
+  "GET /infra [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 현황",
+   "status": 200
+  },
+  "GET /infra/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /infra/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /issues [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "GET /issues/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/99999 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 404
+  },
+  "GET /issues/abc [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/flow [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/merge [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id} [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "GET /issues/{id}/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "GET /issues/{id}/a/b/c [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/close [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/decided [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/file/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 첨부 — 지워졌거나 본문 파일이 사라졌다",
+   "status": 404
+  },
+  "GET /issues/{id}/file/1/img [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 이미지 — 지워졌거나 이미지가 아니다",
+   "status": 404
+  },
+  "GET /issues/{id}/log [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/no-such-action [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/panel [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/report/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 리포트 — 지워졌거나 본문 파일이 사라졌다",
+   "status": 404
+  },
+  "GET /issues/{id}/report/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 리포트 — 지워졌거나 본문 파일이 사라졌다",
+   "status": 404
+  },
+  "GET /issues/{id}/session [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/sessionchat [anon]": {
+   "ctype": "text/html",
+   "status": 404
+  },
+  "GET /issues/{id}/sessionchat/wake [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/spawn [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/split [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N",
+   "status": 200
+  },
+  "GET /issues/{id}/state [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/summary [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issues/{id}/wait-decision [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "GET /issuesx [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /issuesx today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /keys [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 단축키",
+   "status": 200
+  },
+  "GET /live [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 관전",
+   "status": 200
+  },
+  "GET /live/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 관전 | refresh 자동 갱신 준비 · visibility 워크트리 전체",
+   "status": 404
+  },
+  "GET /meetings [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 회의록",
+   "status": 200
+  },
+  "GET /meetings/m1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 회의록",
+   "status": 404
+  },
+  "GET /meetings/m1/clip/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/clip/N today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /memos [anon]": {
+   "ctype": "",
+   "location": "/inbox",
+   "status": 302
+  },
+  "GET /memos/m1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 메모",
+   "status": 404
+  },
+  "GET /merge [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "GET /merge/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /merge/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /merge/1/log [anon]": {
+   "ctype": "text/plain",
+   "marker": "게이트 로그가 없다 — 이 기능 전의 요청이거나 정리로 지워졌다",
+   "status": 404
+  },
+  "GET /merge/strip [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /merge/strip today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /merge/x/log [anon]": {
+   "ctype": "text/plain",
+   "marker": "게이트 로그가 없다 — 이 기능 전의 요청이거나 정리로 지워졌다",
+   "status": 404
+  },
+  "GET /nightly/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /nightly/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /nightly/2026-01-01 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /nightly/<date> today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /no-such-route [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /no-such-route today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /notifications [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 알림",
+   "status": 200
+  },
+  "GET /notifications/read [anon]": {
+   "ctype": "",
+   "location": "/notifications",
+   "status": 302
+  },
+  "GET /o/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 열기 | 그런 워크트리가 없다: x",
+   "status": 404
+  },
+  "GET /op [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /op today 오늘로 search 검색",
+   "status": 404
+  },
+  "GET /palette/items [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:issues,screens",
+   "status": 200
+  },
+  "GET /pending [anon]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "GET /plan [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 일정",
+   "status": 200
+  },
+  "GET /projects [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "GET /projects/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트 | 없는 경로",
+   "status": 404
+  },
+  "GET /projects/index.txt [anon]": {
+   "ctype": "text/plain",
+   "marker": "gold-key 골든 프로젝트 active",
+   "status": 200
+  },
+  "GET /projects/no-such-key [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트 | 없는 프로젝트다",
+   "status": 404
+  },
+  "GET /projects/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트 | 없는 경로",
+   "status": 404
+  },
+  "GET /projects/{pk} [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 골든 프로젝트",
+   "status": 200
+  },
+  "GET /projects/{pk}/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 골든 프로젝트",
+   "status": 200
+  },
+  "GET /projects/{pk}/brief [anon]": {
+   "ctype": "text/plain",
+   "status": 200
+  },
+  "GET /projects/{pk}/file/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트 | 없는 첨부 — 지워졌거나 본문 파일이 사라졌다",
+   "status": 404
+  },
+  "GET /projects/{pk}/nope [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트 | 없는 경로",
+   "status": 404
+  },
+  "GET /recent [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 진행·최근 처리",
+   "status": 200
+  },
+  "GET /relay [anon]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "GET /roadmap [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 로드맵",
+   "status": 200
+  },
+  "GET /search [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 검색",
+   "status": 200
+  },
+  "GET /search/hits [anon]": {
+   "ctype": "text/html",
+   "status": 200
+  },
+  "GET /sessions [anon]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "GET /settings [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 설정",
+   "status": 200
+  },
+  "GET /verdict [anon]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "GET /work [anon]": {
+   "ctype": "",
+   "location": "/merge",
+   "status": 302
+  },
+  "POST / [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — / today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST / [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/issues today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /api/issues [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/issues today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /api/issues/ [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /api/issues/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues/ [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "POST /api/issues/abc [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /api/issues/abc [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues/abc [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "POST /api/issues/{id} [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /api/issues/{id} [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues/{id} [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 갱신할 필드가 없다 — 허용: title, body, state, prio, tags, due, promised, maint, support_u",
+   "status": 400
+  },
+  "POST /api/issues/{id}/ [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /api/issues/{id}/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues/{id}/ [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "POST /api/issues/{id}/x [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /api/issues/{id}/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issues/{id}/x [token]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 잘못된 경로",
+   "status": 404
+  },
+  "POST /api/issuesx [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/issuesx today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /api/issuesx [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /api/issuesx [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /api/issuesx today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /assist/event [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/event [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/event/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/event/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /assist/event/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/event/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/event/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/event/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/event/delete/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /assist/event/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/mail-to-issue [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /assist/mail-to-issue [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /assist/mail-to-issue/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/mail-to-issue/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /assist/mail-to-issue/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/run [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/run [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/run/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/run/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/schedules [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/schedules [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/schedules/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/schedules/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/toggle [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/toggle [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/1/toggle/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/1/toggle/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /batch/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /batch/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/e1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/e1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/e1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/e1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/e1/nope [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/e1/nope [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/e1/nope/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/e1/nope/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/move [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/move [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/move/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/move/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/event/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/event/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/issue/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /calendar/issue/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /calendar/issue/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /calendar/issue/new/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /calendar/issue/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/pick [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /chat/pick [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/pick/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /chat/pick/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /chat/pick/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/subscribe [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /chat/subscribe [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/subscribe/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /chat/subscribe/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /chat/subscribe/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/unsubscribe [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /chat/unsubscribe [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /chat/unsubscribe/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /chat/unsubscribe/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /chat/unsubscribe/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /claude-run [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /claude-run [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /claude-run/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /claude-run/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /claude-run/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /code-inbox/send [anon]": {
+   "ctype": "application/json",
+   "marker": "keys:error | 토큰 불일치",
+   "status": 403
+  },
+  "POST /code-inbox/send [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /code-inbox/send/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /code-inbox/send/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /code-inbox/send/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /decisions/1/answer [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /decisions/1/answer [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /decisions/1/answer [token]": {
+   "ctype": "text/html",
+   "marker": "그런 결정이 없다",
+   "status": 404
+  },
+  "POST /decisions/1/answer/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /decisions/1/answer/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /decisions/1/answer/ [token]": {
+   "ctype": "text/html",
+   "marker": "그런 결정이 없다",
+   "status": 404
+  },
+  "POST /decisions/1/reopen [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /decisions/1/reopen [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /decisions/1/reopen [token]": {
+   "ctype": "text/html",
+   "marker": "그런 결정이 없다",
+   "status": 404
+  },
+  "POST /decisions/1/reopen/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /decisions/1/reopen/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /decisions/1/reopen/ [token]": {
+   "ctype": "text/html",
+   "marker": "그런 결정이 없다",
+   "status": 404
+  },
+  "POST /inbox/1/add [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/add [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/1/add/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/add/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/1/group [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/group [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/1/group/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/group/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/1/launch [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/launch [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/1/launch/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/1/launch/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /inbox/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /inbox/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /issues today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /issues [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /issues today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /issues/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues//merge [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues//merge [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues//merge [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/99999/close [anon]": {
+   "ctype": "text/html",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/99999/close [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/99999/close [token]": {
+   "ctype": "text/html",
+   "marker": "없는 이슈다: #N",
+   "status": 404
+  },
+  "POST /issues/abc/close [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/abc/close [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/abc/close [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/merge [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/merge [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/merge [token]": {
+   "ctype": "text/plain",
+   "marker": "병합은 서로 다른 이슈 N건 이상부터다",
+   "status": 400
+  },
+  "POST /issues/merge-launch [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/merge-launch [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/merge-launch [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/merge-launch/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/merge-launch/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/merge-launch/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/merge/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/merge/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/merge/ [token]": {
+   "ctype": "text/plain",
+   "marker": "병합은 서로 다른 이슈 N건 이상부터다",
+   "status": 400
+  },
+  "POST /issues/merge// [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/merge// [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/merge// [token]": {
+   "ctype": "text/plain",
+   "marker": "병합은 서로 다른 이슈 N건 이상부터다",
+   "status": 400
+  },
+  "POST /issues/mergex [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/mergex [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/mergex [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/new [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/new/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/owner-propose-launch [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/owner-propose-launch [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/owner-propose-launch [token]": {
+   "ctype": "",
+   "location": "/issues?owner=none",
+   "status": 302
+  },
+  "POST /issues/owner-propose-launch/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/owner-propose-launch/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/owner-propose-launch/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/reorder [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/reorder [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/reorder [token]": {
+   "ctype": "text/html",
+   "marker": "bad ids",
+   "status": 400
+  },
+  "POST /issues/reorder/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/reorder/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/reorder/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/scan-act [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/scan-act [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/scan-act [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 일정",
+   "status": 400
+  },
+  "POST /issues/scan-act/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/scan-act/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/scan-act/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id} [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id} [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id} [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}//close [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}//close [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}//close [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/archive [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/archive [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/archive [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/archive/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/archive/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/archive/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/attach [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/attach [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/attach [token]": {
+   "ctype": "text/plain",
+   "marker": "세션 를 못 찾았다 — 도는 세션 목록에도, ~/.claude/jobs/ 에도 N일 안에 시작한 기록으로는 없다",
+   "status": 404
+  },
+  "POST /issues/{id}/attach-form [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/attach-form [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/attach-form [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 404
+  },
+  "POST /issues/{id}/attach/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/attach/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/attach/ [token]": {
+   "ctype": "text/plain",
+   "marker": "세션 를 못 찾았다 — 도는 세션 목록에도, ~/.claude/jobs/ 에도 N일 안에 시작한 기록으로는 없다",
+   "status": 404
+  },
+  "POST /issues/{id}/close [anon]": {
+   "ctype": "text/html",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/close [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/close [token]": {
+   "ctype": "text/html",
+   "marker": "결과 리포트가 한 건도 없다 — #N 를 닫지 않았다.",
+   "status": 409
+  },
+  "POST /issues/{id}/close/ [anon]": {
+   "ctype": "text/html",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/close/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/close/ [token]": {
+   "ctype": "text/html",
+   "marker": "결과 리포트가 한 건도 없다 — #N 를 닫지 않았다.",
+   "status": 409
+  },
+  "POST /issues/{id}/close/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/close/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/close/x [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/closex [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/closex [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/closex [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/commits [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/commits [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/commits [token]": {
+   "ctype": "text/plain",
+   "marker": "커밋을 한 건도 못 읽었다 — 본문은 `git log --format='%H\\xNf%aI\\xNf%s'` 출력이어야 한다",
+   "status": 400
+  },
+  "POST /issues/{id}/commits/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/commits/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/commits/ [token]": {
+   "ctype": "text/plain",
+   "marker": "커밋을 한 건도 못 읽었다 — 본문은 `git log --format='%H\\xNf%aI\\xNf%s'` 출력이어야 한다",
+   "status": 400
+  },
+  "POST /issues/{id}/date [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/date [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/date [token]": {
+   "ctype": "text/html",
+   "marker": "옮길 수 없는 필드다",
+   "status": 400
+  },
+  "POST /issues/{id}/date/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/date/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/date/ [token]": {
+   "ctype": "text/html",
+   "marker": "옮길 수 없는 필드다",
+   "status": 400
+  },
+  "POST /issues/{id}/decided [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/decided [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/decided [token]": {
+   "ctype": "text/html",
+   "marker": "갈림길 제목이 비었다",
+   "status": 400
+  },
+  "POST /issues/{id}/decided/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/decided/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/decided/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/delete [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/delete/ [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/dep [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/dep [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/dep [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 선행 지정 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/dep/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/dep/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/dep/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 선행 지정 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/file [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/file [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/file [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/file/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/file/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/file/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/file/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/file/1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/file/1/delete [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/file/1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/file/1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/file/1/delete/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/file/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/file/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/file/x [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/followup [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/followup [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/followup [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/followup/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/followup/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/followup/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/handoff [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/handoff [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/handoff [token]": {
+   "ctype": "text/plain",
+   "marker": "후속 제목이 비었다 — 아무것도 만들지 않았다",
+   "status": 400
+  },
+  "POST /issues/{id}/handoff/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/handoff/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/handoff/ [token]": {
+   "ctype": "text/plain",
+   "marker": "후속 제목이 비었다 — 아무것도 만들지 않았다",
+   "status": 400
+  },
+  "POST /issues/{id}/log [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/log [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/log [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/log/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/log/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/log/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/log/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/log/1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/log/1/delete [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/log/1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/log/1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/log/1/delete/ [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/merge-request [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/merge-request [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/merge-request [token]": {
+   "ctype": "text/plain",
+   "marker": "등록하지 못했다 — 브랜치 형식(-로 시작 금지)·develop 과 동일·빈 --green(검증 증적 필수)·같은 저장소 같은 브랜치의 대기 중",
+   "status": 400
+  },
+  "POST /issues/{id}/merge-request/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/merge-request/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/merge-request/ [token]": {
+   "ctype": "text/plain",
+   "marker": "등록하지 못했다 — 브랜치 형식(-로 시작 금지)·develop 과 동일·빈 --green(검증 증적 필수)·같은 저장소 같은 브랜치의 대기 중",
+   "status": 400
+  },
+  "POST /issues/{id}/merge-rollback [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/merge-rollback [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/merge-rollback [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N",
+   "status": 200
+  },
+  "POST /issues/{id}/merge-rollback/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/merge-rollback/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/merge-rollback/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N",
+   "status": 200
+  },
+  "POST /issues/{id}/milestone [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/milestone [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/milestone [token]": {
+   "ctype": "text/plain",
+   "marker": "milestone #N — https://N.N.N.N:N/issues/N",
+   "status": 200
+  },
+  "POST /issues/{id}/milestone-launch [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/milestone-launch [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/milestone-launch [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/milestone/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/milestone/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/milestone/ [token]": {
+   "ctype": "text/plain",
+   "marker": "milestone #N — https://N.N.N.N:N/issues/N",
+   "status": 200
+  },
+  "POST /issues/{id}/next [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/next [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/next [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/next/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/next/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/next/ [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/no-such-action [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/no-such-action [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/no-such-action [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/no-such-action/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/no-such-action/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/no-such-action/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/owner [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/owner [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/owner [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/owner-hint [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/owner-hint [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/owner-hint [token]": {
+   "ctype": "text/plain",
+   "marker": "hinted #N",
+   "status": 200
+  },
+  "POST /issues/{id}/owner-hint/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/owner-hint/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/owner-hint/ [token]": {
+   "ctype": "text/plain",
+   "marker": "hinted #N",
+   "status": 200
+  },
+  "POST /issues/{id}/pan/?k=1 [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/pan/?k=1 [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/pan/?k=1 [token]": {
+   "ctype": "text/plain",
+   "marker": "판 장부가 없다 — 아래 명령으로 먼저 등록하라",
+   "status": 409
+  },
+  "POST /issues/{id}/pan?k=1 [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/pan?k=1 [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/pan?k=1 [token]": {
+   "ctype": "text/plain",
+   "marker": "판 장부가 없다 — 아래 명령으로 먼저 등록하라",
+   "status": 409
+  },
+  "POST /issues/{id}/parent [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/parent [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/parent [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/parent/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/parent/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/parent/ [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/pin [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/pin [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/pin [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/pin/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/pin/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/pin/ [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/reinterpret [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/reinterpret [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/reinterpret [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/reinterpret/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/reinterpret/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/reinterpret/ [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/report/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report/1 [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report/1 [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/report/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report/1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report/1/delete [token]": {
+   "ctype": "",
+   "location": "/issues/<id>",
+   "status": 302
+  },
+  "POST /issues/{id}/report/1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report/1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report/1/delete/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/report/?title=golden [anon]": {
+   "ctype": "text/html",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report/?title=golden [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report/?title=golden [token]": {
+   "ctype": "text/html",
+   "status": 200
+  },
+  "POST /issues/{id}/report/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report/x [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/report?title=golden [anon]": {
+   "ctype": "text/html",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/report?title=golden [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/report?title=golden [token]": {
+   "ctype": "text/html",
+   "status": 200
+  },
+  "POST /issues/{id}/req [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/req [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/req [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 요건",
+   "status": 400
+  },
+  "POST /issues/{id}/req/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/req/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/req/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 요건",
+   "status": 400
+  },
+  "POST /issues/{id}/sched [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sched [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sched [token]": {
+   "ctype": "text/html",
+   "marker": "days 또는 mode 가 필요하다",
+   "status": 400
+  },
+  "POST /issues/{id}/sched/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sched/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sched/ [token]": {
+   "ctype": "text/html",
+   "marker": "days 또는 mode 가 필요하다",
+   "status": 400
+  },
+  "POST /issues/{id}/scope [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/scope [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/scope [token]": {
+   "ctype": "text/plain",
+   "marker": "scope #N — https://N.N.N.N:N/issues/N",
+   "status": 200
+  },
+  "POST /issues/{id}/scope/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/scope/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/scope/ [token]": {
+   "ctype": "text/plain",
+   "marker": "scope #N — https://N.N.N.N:N/issues/N",
+   "status": 200
+  },
+  "POST /issues/{id}/session [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/session [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/session [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N 발사 전 확인",
+   "status": 200
+  },
+  "POST /issues/{id}/session/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/session/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/session/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N 발사 전 확인",
+   "status": 200
+  },
+  "POST /issues/{id}/session/kill [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/session/kill [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/session/kill [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/session/kill/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/session/kill/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/session/kill/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /issues/{id}/sessionchat [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sessionchat [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sessionchat [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 세션 ID 꼴이 아니다",
+   "status": 400
+  },
+  "POST /issues/{id}/sessionchat/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sessionchat/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sessionchat/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 세션 ID 꼴이 아니다",
+   "status": 400
+  },
+  "POST /issues/{id}/sessionchat/wake [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sessionchat/wake [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sessionchat/wake [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 세션 ID 꼴이 아니다",
+   "status": 400
+  },
+  "POST /issues/{id}/sessionchat/wake/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sessionchat/wake/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sessionchat/wake/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 세션 ID 꼴이 아니다",
+   "status": 400
+  },
+  "POST /issues/{id}/sessionchat/x [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/sessionchat/x [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/sessionchat/x [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/spawn [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/spawn [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/spawn [token]": {
+   "ctype": "text/plain",
+   "marker": "not-launched: 열린 이슈가 아니다(#N doing) — 아무것도 안 바꿨다",
+   "status": 409
+  },
+  "POST /issues/{id}/spawn/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/spawn/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/spawn/ [token]": {
+   "ctype": "text/plain",
+   "marker": "not-launched: 열린 이슈가 아니다(#N doing) — 아무것도 안 바꿨다",
+   "status": 409
+  },
+  "POST /issues/{id}/split [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/split [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/split [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N",
+   "status": 200
+  },
+  "POST /issues/{id}/split/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/split/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/split/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 #N",
+   "status": 200
+  },
+  "POST /issues/{id}/state [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/state [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/state [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/state/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/state/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/state/ [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/summary [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/summary [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/summary [token]": {
+   "ctype": "",
+   "location": "/issues/<id>#summary",
+   "status": 302
+  },
+  "POST /issues/{id}/summary/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/summary/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/summary/ [token]": {
+   "ctype": "",
+   "location": "/issues/<id>#summary",
+   "status": 302
+  },
+  "POST /issues/{id}/unarchive [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/unarchive [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/unarchive [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/unarchive/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/unarchive/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/unarchive/ [token]": {
+   "ctype": "",
+   "location": "/issues",
+   "status": 302
+  },
+  "POST /issues/{id}/verdict [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/verdict [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/verdict [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/verdict/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/verdict/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/verdict/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈 | 이 이슈로 돌아가기",
+   "status": 400
+  },
+  "POST /issues/{id}/wait-decision [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/wait-decision [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/wait-decision [token]": {
+   "ctype": "text/html",
+   "marker": "on 은 N(켬) 또는 N(끔)이다",
+   "status": 400
+  },
+  "POST /issues/{id}/wait-decision/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/wait-decision/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/wait-decision/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 이슈",
+   "status": 200
+  },
+  "POST /keys/save [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /keys/save [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /keys/save/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /keys/save/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /keys/save/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/delete/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/rerun [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/rerun [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/rerun/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/rerun/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/rerun/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/reviewed [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/reviewed [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/reviewed/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/reviewed/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/reviewed/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/share [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/share [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/share/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/share/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/share/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/speakers/name [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/speakers/name [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/speakers/name/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/speakers/name/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/speakers/name/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/terms/add [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/terms/add [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/terms/add/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/terms/add/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/terms/add/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/to-issues [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/m1/to-issues [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/m1/to-issues/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/to-issues/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/m1/to-issues/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/upload [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /meetings/upload [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /meetings/upload/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /meetings/upload/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /meetings/upload/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memo [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /memo [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memo/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /memo/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /memo/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /memos/m1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/delete/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /memos/m1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/rerun [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /memos/m1/rerun [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/rerun/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/rerun/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /memos/m1/rerun/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/to-issues [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /memos/m1/to-issues [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/m1/to-issues/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/to-issues/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /memos/m1/to-issues/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/upload [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /memos/upload [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /memos/upload/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /memos/upload/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /memos/upload/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/approve [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/approve [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/approve [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/approve/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/approve/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/approve/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/cancel [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/cancel [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/cancel [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/cancel/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/cancel/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/cancel/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/dismiss [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/dismiss [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/dismiss [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/dismiss/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/dismiss/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/dismiss/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/retry [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/retry [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/retry [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/retry/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/retry/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/retry/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/run [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/run [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/run [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/1/run/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/1/run/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/1/run/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 머지 큐",
+   "status": 200
+  },
+  "POST /merge/auto [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/auto [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/auto/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/auto/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/push [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/push [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/push/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/push/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/resume [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/resume [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /merge/resume/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /merge/resume/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /no-such-route [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /no-such-route today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /no-such-route [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /no-such-route/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /no-such-route/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /no-such-route/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /notifications/pref [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /notifications/pref [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /notifications/pref/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /notifications/pref/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /notifications/pref/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /notifications/read [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /notifications/read [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /notifications/read/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /notifications/read/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /notifications/read/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /op [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /op [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /op/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /op/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /op/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /pending [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /pending [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /pending/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /pending/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /pending/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/new [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/new [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/new [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "POST /projects/new/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/new/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/new/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /projects/x/brief [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/x/brief [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/x/brief [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /projects/{pk}/brief [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/brief [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/brief [token]": {
+   "ctype": "text/plain",
+   "marker": "갱신 — https://N.N.N.N:N/projects/gold-tN",
+   "status": 200
+  },
+  "POST /projects/{pk}/brief/ [anon]": {
+   "ctype": "text/plain",
+   "marker": "토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/brief/ [huge]": {
+   "ctype": "text/plain",
+   "marker": "본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/brief/ [token]": {
+   "ctype": "text/plain",
+   "marker": "갱신 — https://N.N.N.N:N/projects/gold-tN",
+   "status": 200
+  },
+  "POST /projects/{pk}/briefx [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/briefx [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/briefx [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /projects/{pk}/context [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/context [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/context [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/context/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/context/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/context/ [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/delete [token]": {
+   "ctype": "",
+   "location": "/projects",
+   "status": 302
+  },
+  "POST /projects/{pk}/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/delete/ [token]": {
+   "ctype": "",
+   "location": "/projects",
+   "status": 302
+  },
+  "POST /projects/{pk}/edit [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/edit [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/edit [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/edit/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/edit/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/edit/ [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/file [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/file [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/file [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "POST /projects/{pk}/file/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/file/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NMB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/file/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "POST /projects/{pk}/file/1 [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/file/1 [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/file/1 [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /projects/{pk}/file/1/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/file/1/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/file/1/delete [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/file/1/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/file/1/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/file/1/delete/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /projects/{pk}/milestone [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 400
+  },
+  "POST /projects/{pk}/milestone/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 400
+  },
+  "POST /projects/{pk}/milestone/date [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone/date [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone/date [token]": {
+   "ctype": "text/html",
+   "marker": "일정 번호가 잘못됐다",
+   "status": 400
+  },
+  "POST /projects/{pk}/milestone/date/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone/date/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone/date/ [token]": {
+   "ctype": "text/html",
+   "marker": "일정 번호가 잘못됐다",
+   "status": 400
+  },
+  "POST /projects/{pk}/milestone/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone/delete [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/milestone/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/milestone/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/milestone/delete/ [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/person [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/person [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/person [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "POST /projects/{pk}/person/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/person/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/person/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 200
+  },
+  "POST /projects/{pk}/person/delete [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/person/delete [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/person/delete [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/person/delete/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/person/delete/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/person/delete/ [token]": {
+   "ctype": "",
+   "location": "/projects/<pk>",
+   "status": 302
+  },
+  "POST /projects/{pk}/revert [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/revert [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/revert [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 400
+  },
+  "POST /projects/{pk}/revert/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /projects/{pk}/revert/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /projects/{pk}/revert/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 · 프로젝트",
+   "status": 400
+  },
+  "POST /sessions/cleanup [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /sessions/cleanup [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /sessions/cleanup/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /sessions/cleanup/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /sessions/cleanup/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /sessions/stop [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /sessions/stop [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /sessions/stop/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /sessions/stop/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /sessions/stop/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/save [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /settings/save [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /settings/save/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /settings/save/ today 오늘로 search 검색",
+   "status": 404
+  },
+  "POST /settings/save/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  }
+ }
+}

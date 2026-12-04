@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""repo — 관제소의 저장소 등록부를 다룬다(이슈 #1153, 하위 설계 3).
+
+    repo add --key K --github O/N --base B [--label L] [--project P] [--manifest-path M]
+    repo list
+    repo show K
+    repo check K
+    repo enable K
+    repo disable K
+    repo set-default --project P K
+    repo redirect K <주소> | --clear
+
+HTTP 로만 쓴다 — `POST /api/repos/<동작>` 하나를 부르고 DB 를 열지 않는다(팀 모드에서는 이 장비에
+개인 DB 가 없다. `tests/test_session_cli_db.py` 가 잰다). 토큰은 env `WATCHDOG_TOKEN` →
+`~/.watchdog/token`, 주소는 env `WATCHDOG_OPS` → `config.OPS_SVC_BASE` 다(`bin/issue-log` 와 같다).
+`disable` 은 행을 지우지 않는다(머지 기록·이슈 로그가 키를 가리킨다). `redirect` 는 「머지 안 받음」이다(이슈 #1165) —
+그 저장소의 머지 요청만 `이 저장소의 머지는 <주소> 에서 받는다` 로 거절하고, 열람·잡·경로는 그대로다. `--clear` 로 푼다.
+
+종료 코드: 0 성공 · 1 실패(관제소가 거절했거나 닿지 못했다) · `check` 는 선언이 정상이 아니어도 1 ·
+2 인자 오류. 경로를 이 저장소 체크아웃에 묶는 일은 `watchdog executor repo <경로>` 가 한다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def call(action, form):
+    """`(HTTP 코드, 사전)`. 닿지 못하면 `(0, {"error": …})` — 부르는 쪽이 한 줄로 낸다."""
+    from config import cli_request, cli_token
+    token, base = cli_token()
+    if not token:
+        return 0, {"error": "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token"}
+    base = base.rstrip("/")
+    try:
+        with cli_request("repo", f"/api/repos/{action}", data=urllib.parse.urlencode(form).encode("utf-8"),
+                         method="POST", timeout=60, resolved=(token, base)) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"error": raw[:300] or f"HTTP {e.code}"}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return 0, {"error": f"관제소에 닿지 못했다({base}): {e}"}
+
+
+def state_of(ex):
+    """실행기 한 줄의 선언 상태 글."""
+    if not ex.get("local_path"):
+        return "경로 없음"
+    if ex.get("manifest_ok"):
+        return "선언 정상"
+    if ex.get("manifest_error"):
+        return "선언 깨짐"
+    return "아직 안 재었다"
+
+
+def lines_of(r):
+    """list 용 — 실행기마다 한 줄(묶인 실행기가 없으면 저장소 한 줄)."""
+    head = r["key"] + (" [꺼짐]" if not r.get("enabled") else "")
+    exs = r.get("executors") or [{}]
+    return [f"{head}\t{r['base']}\t{state_of(ex)}\t{ex.get('local_path') or '-'}" for ex in exs]
+
+
+def _fail(obj):
+    print(obj.get("error", "실패"), file=sys.stderr)
+    return 1
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="repo")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("--key", required=True)
+    a.add_argument("--github", required=True, help="owner/name")
+    a.add_argument("--base", required=True)
+    a.add_argument("--label", default="")
+    a.add_argument("--project", default="")
+    a.add_argument("--manifest-path", default="")
+    sub.add_parser("list")
+    for name in ("show", "check", "enable", "disable"):
+        sub.add_parser(name).add_argument("key")
+    d = sub.add_parser("set-default")
+    d.add_argument("--project", required=True)
+    d.add_argument("key", help="빈 문자열이면 기본 저장소 지정을 푼다")
+    rd = sub.add_parser("redirect")
+    rd.add_argument("key")
+    rd.add_argument("url", nargs="?", default="", help="머지를 받는 곳(http(s) 주소)")
+    rd.add_argument("--clear", action="store_true", help="「머지 안 받음」을 푼다")
+    n = p.parse_args(argv[1:])
+    if n.cmd == "redirect" and bool(n.url) == n.clear:
+        rd.error("주소 하나 또는 --clear 하나를 준다")
+
+    if n.cmd == "add":
+        code, obj = call("add", {"key": n.key, "github": n.github, "base": n.base, "label": n.label,
+                                 "project": n.project, "manifest_path": n.manifest_path})
+        if code != 200:
+            return _fail(obj)
+        print(f"등록했다: {n.key} ({n.github}, base {n.base}) — 경로는 "
+              f"`watchdog executor repo <체크아웃 경로>` 로 묶는다")
+        return 0
+    if n.cmd == "list":
+        code, obj = call("list", {})
+        if code != 200:
+            return _fail(obj)
+        for r in obj["repos"]:
+            for ln in lines_of(r):
+                print(ln)
+        return 0
+    if n.cmd == "show":
+        code, obj = call("show", {"key": n.key})
+        if code != 200:
+            return _fail(obj)
+        r = obj["repo"]
+        print(f"{r['key']}  {r.get('label') or ''}".rstrip())
+        print(f"  github {r['github'] or '-'} · base {r['base']} · 선언 {r['manifest_path']}"
+              f" · 프로젝트 {r['project'] or '-'} · {'켜짐' if r['enabled'] else '꺼짐'}")
+        for ex in r["executors"] or []:
+            print(f"  실행기 {ex['executor_id']}: {ex['local_path'] or '-'} · "
+                  f"신뢰 {'예' if ex['trusted'] else '아니오'} · {state_of(ex)}"
+                  + (f" — {ex['manifest_error']}" if ex.get("manifest_error") else ""))
+        if not r["executors"]:
+            print("  묶인 실행기 없음")
+        if r.get("merge_redirect"):
+            print(f"  머지 안 받음 — 이 저장소의 머지는 {r['merge_redirect']} 에서 받는다")
+        return 0
+    if n.cmd == "redirect":
+        code, obj = call("redirect", {"key": n.key, "url": "" if n.clear else n.url})
+        if code != 200:
+            return _fail(obj)
+        print(f"{n.key}: 머지 요청을 다시 받는다" if n.clear
+              else f"{n.key}: 머지 안 받음 — 머지 요청은 {n.url} 로 돌려보낸다(열람·잡·경로는 그대로)")
+        return 0
+    if n.cmd == "check":
+        code, obj = call("check", {"key": n.key})
+        if code != 200:
+            return _fail(obj)
+        print(check_line(n.key, obj))
+        return 0 if obj.get("manifest_ok") else 1
+    if n.cmd in ("enable", "disable"):
+        code, obj = call(n.cmd, {"key": n.key})
+        if code != 200:
+            return _fail(obj)
+        print(f"{n.key}: {'켰다' if n.cmd == 'enable' else '껐다(행은 남는다)'}")
+        return 0
+    code, obj = call("set-default", {"project": n.project, "key": n.key})
+    if code != 200:
+        return _fail(obj)
+    print(f"프로젝트 {n.project} 의 기본 저장소: {n.key or '(지정 없음)'}")
+    return 0
+
+
+def check_line(key, obj):
+    """check 결과 한 줄 — `bin/executor` 가 이 파일을 싣고 같은 함수를 쓴다."""
+    if not obj.get("local_path"):
+        return f"{key}: 이 실행기에 경로가 없다 — watchdog executor repo <경로>"
+    trust = "신뢰 예" if obj.get("trusted") else "신뢰 아니오"
+    if obj.get("manifest_ok"):
+        return f"{key}: 선언 정상 · {trust}"
+    return f"{key}: 선언 깨짐 · {trust} — {obj.get('manifest_error') or '사유 없음'}"
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

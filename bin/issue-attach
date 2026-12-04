@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""issue-attach — 도는 세션을 관제소 이슈에 붙인다(이슈 #378).
+
+    bin/issue-attach <이슈번호>                    # 자기 자신을 붙인다
+    bin/issue-attach <이슈번호> --bg <id8>         # 다른 세션을 붙인다
+    bin/issue-attach <이슈번호> --origin commit
+    bin/issue-attach                               # 지금 붙은 이슈를 낸다
+    bin/issue-attach --detach [<이슈번호>…]        # 뗀다(번호 없으면 전부)
+    bin/issue-attach --from-subject "<커밋 제목>"  # `[#N]` 접두에서 뽑아 붙인다
+
+`issue-close` 와 갈린다: 저건 **일을 마쳤다**는 선언이라 리포트·결정 게이트를
+지나야 하고 세션을 정리한다. 이건 **지금 무슨 일을 하는 중인지**를 잇는 것이라
+게이트가 없고 세션에 손대지 않는다.
+
+자기 id 는 `CLAUDE_CODE_SESSION_ID`(전체 uuid, 앞 8자가 bg id)에서 온다 —
+`issue-close` 와 같은 관용구다. 못 구하면 아무것도 안 하고 그 사실을 말한다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — issue-close 와 같은 관례다."""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ('usage: issue-attach [<이슈번호>…] [--bg <id8>] [--origin <출처>] '
+         '[--detach] [--from-subject "<커밋 제목>"]')
+BG_RE = re.compile(r"\A[0-9a-f]{8}\Z")
+# 커밋 제목 접두 — `[#97]` · `[#90,#92]` · `[#97][Matrix]` 를 받고 `[N/A]` 와
+# 옛 `[ESQ-702]` 는 안 받는다(형식 SOT: tools/githooks/commit-msg 머리 주석).
+SUBJECT_RE = re.compile(r"\A\[#(\d+(?:\s*,\s*#?\d+)*)\]")
+
+
+def own_bg_id():
+    """이 명령을 부르는 세션 자신의 bg id(8자). 못 구하면 빈 문자열 —
+    `issue-close.own_bg_id` 와 같은 관용구다."""
+    head = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()[:8].lower()
+    return head if BG_RE.match(head) else ""
+
+
+def issues_in_subject(subject):
+    """`[#90,#92] 제목` → [90, 92]. 접두가 없거나 `[N/A]` 면 빈 목록."""
+    m = SUBJECT_RE.match(subject or "")
+    if not m:
+        return []
+    return [int(x.strip().lstrip("#")) for x in m.group(1).split(",")]
+
+
+def call(method, path, src):
+    """`src` 는 `cli_token()` 의 (토큰, 주소) — 한 실행 안의 요청이 모두 한 출처를 쓴다."""
+    base = src[1].rstrip("/")
+    try:
+        with cli_request("issue-attach", path, data=b"", method=method, timeout=30, resolved=src) as r:
+            return r.status, r.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace").strip()
+    except (urllib.error.URLError, OSError) as e:
+        return 0, f"관제소에 닿지 못했다({base}): {e}"
+
+
+def parse_args(argv):
+    """(번호들, bg, origin, subject, detach) — 어긋나면 None.
+
+    값을 갖는 플래그의 값이 `-` 로 시작하면 멈춘다(`issue-close.parse_args`
+    와 같은 이유): 값을 빠뜨리면 다음 플래그가 값으로 삼켜져 조용히 사라진다."""
+    args, nums = list(argv), []
+    bg = origin = subject = ""
+    detach = False
+    while args:
+        a = args.pop(0)
+        if a in ("--bg", "--origin", "--from-subject"):
+            if not args or not args[0].strip() or args[0].lstrip().startswith("-"):
+                print(f"{a} 에는 값이 필요하다", file=sys.stderr)
+                return None
+            v = args.pop(0).strip()
+            if a == "--bg":
+                bg = v.lower()
+            elif a == "--origin":
+                origin = v
+            else:
+                subject = v
+        elif a == "--detach":
+            detach = True
+        elif a.lstrip("#").isdecimal():
+            nums.append(int(a.lstrip("#")))
+        else:
+            print(f"모르는 인자: {a}\n{USAGE}", file=sys.stderr)
+            return None
+    return nums, bg, origin, subject, detach
+
+
+def linked_issues(bg, src):
+    """(목록, 오류문구) — 오류면 목록이 None."""
+    code, text = call("GET", f"/api/session/{bg}/issues", src)
+    if code != 200:
+        return None, text
+    try:
+        return json.loads(text), ""
+    except ValueError as e:
+        return None, f"응답을 못 읽었다: {e}"
+
+
+def main(argv):
+    parsed = parse_args(argv)
+    if parsed is None:
+        return 2
+    nums, bg, origin, subject, detach = parsed
+    bg = bg or own_bg_id()
+    if not BG_RE.match(bg):
+        print("세션 id 를 못 구했다 — CLAUDE_CODE_SESSION_ID 가 없다"
+              " (다른 세션은 --bg <id8> 로 지정해라)", file=sys.stderr)
+        return 1
+    src = cli_token()
+    if not src[0]:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token",
+              file=sys.stderr)
+        return 1
+    if subject:
+        nums = issues_in_subject(subject)
+        if not nums:            # `[N/A]`·접두 없음 — 붙일 근거가 없다
+            return 0
+    if detach:
+        targets = nums
+        if not targets:
+            data, err = linked_issues(bg, src)
+            if data is None:
+                print(err, file=sys.stderr)
+                return 1
+            targets = [r["id"] for r in data["issues"]]
+        rc = 0
+        for n in targets:
+            q = urllib.parse.urlencode({"bg": bg, "detach": "1"})
+            code, text = call("POST", f"/issues/{n}/attach?{q}", src)
+            print(text)
+            rc = rc or (0 if code == 200 else 1)
+        return rc
+    if not nums:
+        data, err = linked_issues(bg, src)
+        if data is None:
+            print(err, file=sys.stderr)
+            return 1
+        if not data["issues"]:
+            print(f"{bg} — 붙은 이슈가 없다")
+            return 0
+        for r in data["issues"]:
+            mark = "★" if r["id"] == data["primary"] else " "
+            print(f"{mark} #{r['id']} [{r['state']}] {r['title']} ({r['origin']})")
+        return 0
+    rc = 0
+    for n in nums:
+        q = urllib.parse.urlencode({"bg": bg, "origin": origin or "attach"})
+        code, text = call("POST", f"/issues/{n}/attach?{q}", src)
+        print(text)
+        rc = rc or (0 if code == 200 else 1)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

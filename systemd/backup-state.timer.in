@@ -1,0 +1,14 @@
+[Unit]
+Description=관제소 상태 백업 — 매일 04:00(KST), 놓치면 다음 부팅 후 보충
+
+[Timer]
+# 04:00 은 **빈 창을 골라 앉힌 값이다**(2026-09-13 실측). batch_schedule 의 야간
+# 잡이 00:00·01:30·02:00 에 있고 05:50 부터 아침 잡이 다시 시작한다 — 그 사이가
+# 라이브 DB 로 가는 쓰기가 가장 적은 구간이다. 백업은 읽기 트랜잭션 하나라
+# 겹쳐도 막히지는 않지만, 겹치지 않으면 스냅샷과 실제가 더 가깝다.
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+Unit=backup-state.service
+
+[Install]
+WantedBy=timers.target

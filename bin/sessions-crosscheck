@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""sessions-crosscheck — 세션 목록 조립을 실데이터 기대 값과 대조한다(이슈 #1024 spec 9.2).
+
+    bin/sessions-crosscheck [--tracker ~/.watchdog/tracker.db] [--agmon ~/.agmon/data.db]
+
+줄마다 `PASS|FAIL <항목> 기대 <값> 실제 <값>`, 끝 줄 `통과 N/M`. 하나라도 FAIL 이면 종료코드 1.
+값 대조가 없는 항목(`assemble`)은 조립이 예외 없이 끝나는지만 보고 단계 수·notes 를 적는다.
+
+**읽기 전용이다.** tracker DB 는 `?mode=ro` 로 열어 그 연결을 모듈 함수에 넘기고 `tracker.connect()` 는
+부르지 않는다(스키마 실행·이전이 라이브 DB 에 쓴다). 혹시 누가 불러도 라이브로 가지 않게 시작 전에
+`WATCHDOG_TRACKER_DB` 를 임시 자리로 둔다. 비용은 mangru 색인을 `?mode=ro` 로 여는
+`ai_sessions.sessions_by_id` 로 읽는다(콘솔 밖이라 세션 제공자가 없어 이 스크립트가 잠깐 끼운다).
+조립 결과는 캐시에 담지 않는다(`steps_for` 가 아니라 `load_inputs`·`assemble` 을 직접 부른다)."""
+import argparse
+import decimal
+import importlib.util
+import os
+import sqlite3
+import sys
+import tempfile
+
+os.environ.setdefault("WATCHDOG_TRACKER_DB", os.path.join(
+    tempfile.gettempdir(), f"sessions-crosscheck-{os.getpid()}", "tracker.db"))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+import config  # noqa: E402
+import plugin_registry  # noqa: E402
+import sessionlist as sl  # noqa: E402
+import sessionref  # noqa: E402
+import sessionsteps as ss  # noqa: E402
+
+# 개인 묶음(`config.PERSONAL_SRC`, 이슈 #2294 판 A)의 mangru — 빈 값이면 개인 묶음이 없는 체크아웃이다.
+MANGRU = os.path.join(config.PERSONAL_SRC, "mangru", "ai_sessions.py") if config.PERSONAL_SRC else ""
+
+# spec 9.2(2026-10-12 실측). 기대 값을 결과에 맞춰 고치지 마라 — 어긋나면 조립인지 기대인지 원문으로 가른다.
+CASES = [
+    {"kind": "cards", "iid": 1004, "round": 1,
+     "want": "100분 35초(되물음) · 7분 10초 · 6분 49초 · 12분 58초 · 합 127분 32초"},
+    {"kind": "decision", "iid": 1004, "seq": 1, "want": "3분 26초 만에 답함"},
+    {"kind": "card_times", "iid": 886, "round": 1, "want": "17:12:46 열림 → 17:34:01 답"},
+    {"kind": "rounds", "iid": 987, "want": "3회차 · 마지막 회차 3세대"},
+    {"kind": "rounds", "iid": 1004, "want": "3회차 · 마지막 회차 1세대"},
+    {"kind": "cost", "iid": 1013, "gen": 5, "want": "본 세션 $5.76 · 하위 에이전트 2개 $21.05"},
+    {"kind": "assemble", "iid": 985},
+    {"kind": "assemble", "iid": 1003},
+]
+
+
+def open_ro(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _load_mangru():
+    if not MANGRU or not os.path.isfile(MANGRU):
+        sys.exit(f"개인 묶음의 mangru 가 없다({MANGRU or '개인 묶음 자리 없음'}) — "
+                 "env WATCHDOG_PERSONAL_SRC 나 site [paths] personal_src 로 개인 묶음 자리를 정해라")
+    spec = importlib.util.spec_from_file_location("sessions_crosscheck_ai", MANGRU)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class _Provider(sessionref._Null):
+    """by_id 만 mangru 색인(읽기 전용)에서 — 나머지는 빈 값."""
+
+    def __init__(self, agmon):
+        self._ai, self._db = _load_mangru(), agmon
+
+    def by_id(self, ids):
+        return self._ai.sessions_by_id(ids, db_path=self._db)
+
+
+def _ms(sec):
+    sec = int(sec)                      # 초 아래는 버린다 — 조립의 `_mins` 와 같은 내림
+    return f"{sec // 60}분 {sec % 60}초"
+
+
+def _usd(x):
+    return "$" + str(decimal.Decimal(repr(float(x or 0))).quantize(
+        decimal.Decimal("0.01"), rounding=decimal.ROUND_HALF_UP))
+
+
+class _Miss(Exception):
+    pass
+
+
+def _round(conn, case):
+    rounds = sl.rounds_of(conn, case["iid"])
+    if "gen" in case:
+        hit = [r for r in rounds if r.gen == case["gen"]]
+    else:
+        hit = [r for r in rounds if r.n == case.get("round", 1)]
+    if not hit:
+        raise _Miss(f"회차 없음(회차 {len(rounds)}개)")
+    return hit[0]
+
+
+def _inputs(conn, rnd):
+    return ss.load_inputs(conn, rnd, live=False, now=sl.dt.datetime.now())
+
+
+def _cards(conn, case):
+    scan = _inputs(conn, _round(conn, case)).scan
+    if scan is None:
+        raise _Miss("대화 기록 못 읽음")
+    return scan["cards"]
+
+
+def _actual(conn, case):
+    kind = case["kind"]
+    if kind == "cards":
+        parts, total = [], 0
+        for c in _cards(conn, case):
+            o, e = sl.utc_to_kst(c["open"]), sl.utc_to_kst(c["close"]) if c.get("close") else None
+            if e is None:
+                parts.append("열림")
+                continue
+            sec = (e - o).total_seconds()
+            total += sec
+            parts.append(_ms(sec) + ("(되물음)" if c.get("rejected") else ""))
+        return " · ".join(parts + [f"합 {_ms(total)}"])
+    if kind == "card_times":
+        cards = _cards(conn, case)
+        if not cards:
+            raise _Miss("카드 없음")
+        c = cards[0]
+        o = sl.utc_to_kst(c["open"]).strftime("%H:%M:%S")
+        if not c.get("close"):
+            return f"{o} 열림 → 열림"
+        word = "되물음" if c.get("rejected") else "답"
+        return f"{o} 열림 → {sl.utc_to_kst(c['close']).strftime('%H:%M:%S')} {word}"
+    if kind == "decision":
+        d = next((dict(r) for r in conn.execute(
+            "SELECT * FROM issue_decision WHERE issue_id=? AND seq=?", (case["iid"], case["seq"]))), None)
+        if d is None:
+            raise _Miss("결정 없음")
+        c, a = sl.kst(d.get("created")), sl.kst(d.get("answered_at"))
+        if not (c and a):
+            return f"답 없음(state={d.get('state')})"
+        return f"{_ms((a - c).total_seconds())} 만에 답함"
+    if kind == "rounds":
+        rounds = sl.rounds_of(conn, case["iid"])
+        if not rounds:
+            return "0회차"
+        return f"{len(rounds)}회차 · 마지막 회차 {rounds[-1].gen}세대"
+    if kind == "cost":
+        cost = ss.assemble(_inputs(conn, _round(conn, case)))["cost"]
+        if cost is None:
+            raise _Miss("mangru 행 없음")
+        return f"본 세션 {_usd(cost['main_usd'])} · 하위 에이전트 {cost['sub_n']}개 {_usd(cost['sub_usd'])}"
+    if kind == "assemble":
+        out = []
+        for rnd in sl.rounds_of(conn, case["iid"]):
+            st = ss.assemble(_inputs(conn, rnd))
+            n = sum(len(p["steps"]) for p in st["phases"])
+            solid = sum(1 for p in st["phases"] if p["state"] != "u")
+            out.append(f"{rnd.n}회차 칸 {n}·실선 단계 {solid}" + (f"·notes {st['notes']}" if st["notes"] else ""))
+        return " / ".join(out) or "회차 없음"
+    raise _Miss(f"모르는 항목 {kind}")
+
+
+def _label(case):
+    k = case["kind"]
+    where = f"#{case['iid']}" + (f".{case['seq']}" if "seq" in case else "") \
+        + (f" {case['round']}회차" if "round" in case else "") + (f" {case['gen']}세대" if "gen" in case else "")
+    return f"{k}({where})"
+
+
+def check(conn, agmon, cases):
+    """→ [(ok, 줄)]. 세션 제공자는 이 호출 동안만 끼우고 되돌린다."""
+    prev = plugin_registry.PROVIDERS.get(sessionref.NAME)
+    plugin_registry.PROVIDERS[sessionref.NAME] = _Provider(agmon)
+    res = []
+    try:
+        for case in cases:
+            want = case.get("want")
+            try:
+                got = _actual(conn, case)
+                ok = True if want is None else got == want
+            except _Miss as e:
+                got, ok = f"({e})", False
+            except Exception as e:  # noqa: BLE001 — 한 항목의 예외가 나머지 대조를 막지 않게
+                got, ok = f"(예외 {type(e).__name__}: {e})", False
+            w = "(조립만)" if want is None else want
+            res.append((ok, f"{'PASS' if ok else 'FAIL'} {_label(case)} 기대 {w} 실제 {got}"))
+    finally:
+        if prev is None:
+            plugin_registry.PROVIDERS.pop(sessionref.NAME, None)
+        else:
+            plugin_registry.PROVIDERS[sessionref.NAME] = prev
+    return res
+
+
+def main(argv=None, cases=None):
+    ap = argparse.ArgumentParser(prog="sessions-crosscheck")
+    ap.add_argument("--tracker", default=os.path.expanduser("~/.watchdog/tracker.db"))
+    ap.add_argument("--agmon", default=os.path.expanduser("~/.agmon/data.db"))
+    a = ap.parse_args(argv)
+    conn = open_ro(a.tracker)
+    try:
+        res = check(conn, a.agmon, CASES if cases is None else cases)
+    finally:
+        conn.close()
+    for _ok, line in res:
+        print(line)
+    n = sum(1 for ok, _ in res if ok)
+    print(f"통과 {n}/{len(res)}")
+    return 0 if n == len(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

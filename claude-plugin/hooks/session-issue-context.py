@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""SessionStart 훅 — 이 세션이 붙어 있는 관제소 이슈를 주입한다(이슈 #378).
+
+재개 세션과 이어달리기 세션이 자기 출처를 잃지 않게 한다. 붙은 사실은 DB 에
+남아 있는데 세션 **안**에서는 그걸 볼 길이 없어서, 이어받은 세션이 "무슨
+이슈였더라"를 사람에게 되묻는 왕복이 났다. 조회는 `bin/issue-attach` 하나로
+한다 — 기록점도 조회점도 한 곳이다(`tools/watchdog/docs/sessions.md`).
+
+**안 붙은 세션에는 아무것도 주입하지 않는다.** 세션 대부분이 이슈 없는
+잡일이고(실측: 손 발화 316건 중 재료가 있는 것 9%), 매번 "이슈 없음"을
+주입하면 그 줄이 신호가 아니라 배경이 된다. 조회 실패도 같다 — 조용히
+넘긴다. 이 훅이 내는 것은 **주입문 하나뿐**이고, 어느 갈래로 빠지든 출력은
+없고 rc=0 이다(세션 시작마다 도는 자리라 잡음이 곧 전역 오염이다).
+
+**관제소는 `watchdog` 명령의 자리에서 찾는다**(플러그인 사본, 5단계 판 B). 플러그인은 설정 아래
+캐시로 복사돼 실리므로 자기 위치로는 관제소를 못 센다 — `lib/wdtree.py` 가 PATH 의 `watchdog` 를
+따라가 트리를 푼다. 못 찾으면(관제소 없는 머신) 조회를 안 하고 출력 없이 끝난다.
+
+**주입 형태는 JSON 이다** — 평문 stdout 은 SessionStart 에서 버려진다.
+CLI 2.1.263 바이너리 실측: 훅이 JSON 이 아닌 것을 내면
+`(t==="UserPromptSubmit"||t==="UserPromptExpansion")&&N!==""` 인 경우에만 그
+문자열을 `additionalContext` 로 싣고 나머지 이벤트는 `answer:{}` 로 버린다.
+같은 바이너리가 `hookEventName:C("SessionStart"),additionalContext:s()
+.optional()` 스키마를 갖고 `case"SessionStart"` 에서 그 값을 읽는다. 그래서
+평문 `echo` 관용구는 여기서 못 쓴다. 형태가 어긋난 JSON 은 조용히 버려지는 것이 아니라
+"hook JSON output failed validation" 경고로 사람 화면에 뜬다.
+
+**기다림은 3초로 자른다**(`TIMEOUT_SEC`). `bin/issue-attach` 자신의 HTTP
+타임아웃은 30초라(Task 4 에서 10→30), 여기서 안 자르면 **관제소가 안 뜨는
+날 이 머신의 모든 세션 시작이 최대 30초씩 멈춘다**(실측 2026-09-07: 닿을 수
+없는 주소로 12초까지 매달려 있었다). 반대로 관제소 프로세스가 죽어 연결이
+거절되면 0.04초에 끝난다(실측) — 흔한 실패는 원래 빠르고, 자르는 것이 막는
+것은 드물지만 비싼 쪽이다. 3초를 고른 근거: 이 조회는 LAN HTTP GET 한 번 +
+SQLite 읽기 하나라 정상값이 수십 ms 다(30배 여유). 짧아서 잘리면 결과는
+"주입 없음" — 이슈가 안 붙은 세션과 **같은 그림**이라 사람이 손해 볼 것이
+없고, 길어서 매달리면 붙지도 않은 세션까지 전부 그 값을 낸다."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import wdtree  # noqa: E402 — 플러그인 lib/ 의 관제소 찾기
+
+TIMEOUT_SEC = 3
+# CLI 목록 줄의 표식(`★ #378 [open] 제목 (attach)`). 이슈 번호가 없는 줄은
+# 안 싣는다 — "붙은 이슈가 없다"·앞으로 늘어날 안내문이 전부 여기서 걸린다.
+# 형식을 통째로 앵커하지 않는 이유는 반대 방향의 사고를 막기 위해서다:
+# 띄어쓰기 하나로 기능이 죽는 것보다, 못 알아본 줄을 안 싣는 편이 낫다.
+ISSUE_RE = re.compile(r"#\d+")
+HEAD = "이 세션은 관제소 이슈에 붙어 있다(★ 가 주 이슈):"
+TAIL = "결과는 `bin/issue-report`·`bin/issue-close --end <완료|절단|인계>` 로 그 이슈에 남긴다."
+
+
+def build_context(stdout):
+    """CLI 무인자 출력 → 주입문. 실을 줄이 없으면 **빈 문자열**."""
+    lines = [ln.rstrip() for ln in (stdout or "").splitlines()
+             if ISSUE_RE.search(ln)]
+    if not lines:
+        return ""
+    return "\n".join([HEAD] + lines + [TAIL])
+
+
+def linked_output():
+    """`bin/issue-attach` 무인자 stdout. 못 물어봤으면 빈 문자열.
+
+    세션 id 부터 본다 — 없으면 CLI 가 어차피 rc=1 로 떨어지고, 그 갈래는
+    프로세스 하나를 통째로 헛되이 띄우는 것이다. CLI 는 관제소 트리의 `bin/` 에서
+    찾고(`wdtree.cli`), 트리가 없거나 실행 파일이 아니면 훅 전체가 no-op 이다
+    (옛 relay 승계와 같은 게이트·같은 이유)."""
+    if not (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip():
+        return ""
+    attach = wdtree.cli("issue-attach")
+    if not attach:
+        return ""
+    try:
+        p = subprocess.run([attach], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True,
+                           timeout=TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if p.returncode != 0:
+        return ""                       # 오류는 stderr 로 갔다 — 주입 안 한다
+    return p.stdout or ""
+
+
+GATE_VERSION = "1"
+
+
+def write_cap():
+    """멈춤 문 판 번호를 `<session-ctl>/<sid>/cap` 에 쓴다(이슈 #2112 판 2, 설계 5.7·결정 42).
+
+    관제소는 이 파일이 있으면 이 세션에 멈춤 문(`session-stop-gate.sh`)이 있다고 본다. 관제소 없는 머신
+    (`wdtree.tree()` 빈 값)엔 디렉터리를 만들지 않는다. 실패는 삼킨다 — 출력도 없다."""
+    sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    if not sid or not wdtree.tree():
+        return
+    root = os.environ.get("WATCHDOG_SESSION_CTL") or os.path.join(os.path.expanduser("~"), ".watchdog",
+                                                                   "session-ctl")
+    try:
+        d = os.path.join(root, sid)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cap"), "w", encoding="utf-8") as f:
+            f.write(GATE_VERSION + "\n")
+    except OSError:
+        pass
+
+
+def main():
+    ctx = build_context(linked_output())
+    if not ctx:
+        return
+    json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                      "additionalContext": ctx}},
+              sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    try:
+        write_cap()
+    except Exception:                                       # noqa: BLE001
+        pass
+    try:
+        main()
+    except Exception:                                       # noqa: BLE001
+        pass
+    sys.exit(0)

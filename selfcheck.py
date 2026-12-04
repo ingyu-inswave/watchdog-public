@@ -1,0 +1,266 @@
+"""핵심 자체 점검(이슈 #1051, 결정 1049.8) — 상태 저장소 백업 신선도와 TLS 인증서 만료.
+
+두 점검은 관제소 자신을 재므로 핵심 tick(`tick.main`)의 한 자리로 돈다. 예전에는 home 플러그인의 감시
+tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치에는 백업도 점검도 없었다.
+
+- 백업: `state_backup.BACKUP_DIR`(site.toml `[backup] dir`)이 비면 백업도 이 점검도 꺼진다.
+- TLS: `config.TLS_CERT` 파일이 없으면 점검이 꺼진다(루프백 평문 설치에는 인증서가 없다).
+
+상태(전이 판정)와 결과는 home 의 `state.json`·`snapshot.json` 과 따로 둔다(`config.SELFCHECK_STATE_PATH`,
+`config.SELFCHECK_SNAPSHOT_PATH`). home 감시 tick 이 자기 상태 파일을 통째로 load→save 하므로 한 파일을 둘이
+쓰면 서로의 전이를 덮는다. 화면의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 이 결과를 자기 점검
+뒤에 이어 붙여 낸다(`checks` — 낡은 결과는 실패 줄로 바꿔서). 알림은 전이 때만, 핵심 알림 경로(`notify.emit_detail`)로 home 인프라 알림과 같은
+모양(제목·우선순위·태그, 단추 없음)으로 간다."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import config
+import notify
+import state
+import state_backup
+import tlsserve
+
+# 상태 저장소 백업(이슈 #531)의 신호. 백업이 조용히 죽는 걸 막는 유일한 장치라, 유닛 이름은 여기 한 벌만
+# 둔다(`systemd/backup-state.{service,timer}.in` 템플릿의 유닛 이름과 같아야 한다 — 어긋나면 `systemctl show` 가 rc=0 에
+# `LoadState=not-found` 를 내고, 그 함정은 `unit_status` 가 None 으로 접어 "못 읽었다" 로 운다).
+BACKUP_SERVICE_UNIT = "backup-state.service"   # 실행 1회 — 실패하면 여기 남는다
+BACKUP_TIMER_UNIT = "backup-state.timer"       # 꺼지면 그 뒤로 한 번도 안 돈다
+# 스냅샷 실물의 나이 임계. 타이머가 **매일 04:00** 이라(그 유닛의 `OnCalendar`) 48시간이면 *한 밤을 통째로
+# 거른 것*까지는 봐준다 — 재부팅·정전으로 한 회차가 빠지는 일은 실재하고, 그때마다 울면 그 경보는 곧 아무도
+# 안 보는 배경음이 된다. 날카로운 그물은 A(실행 실패)·B(타이머 미가동) 쪽이고 **이 축은 둘이 다 놓친 경우를
+# 늦게라도 잡는 최후의 그물**이라, 좁히는 것보다 넉넉한 쪽이 제 역할에 맞다.
+BACKUP_MAX_AGE_SEC = 48 * 3600
+TLS_WARN_DAYS = 30   # 만료 이만큼 전부터 tls_cert 점검이 부른다(인증서 경로는 `config.TLS_CERT`)
+
+# 알림 모양 — home `recovery.note` 와 같은 표(복구 단추가 없는 점검이라 그 표의 우선순위·태그만 쓴다).
+_PRIO = {"urgent": 5, "high": 4, "info": 3}
+_TAG = {"urgent": "rotating_light", "high": "warning", "info": "information_source"}
+
+
+# ── 수집 ──────────────────────────────────────────────────────────────────
+
+# `systemctl --user show` 가 내주는 것 중 **토큰 값만** 읽는다. `ActiveState`·`Result`·`ExecMainStatus` 는
+# 어느 로케일에서나 같은 문자열이고, `LoadState` 는 유닛이 존재하기는 하는지를 가르는 유일한 표시다.
+#
+# **타임스탬프 계열은 일부러 안 읽는다.** `ExecMainExitTimestamp` 는 로케일로 찍힌 문장이라("Sun 2026-09-13
+# 08:24:10 KST" — 2026-09-13 실측) 파싱이 로케일·타임존에 매인다. 신선도는 스냅샷 실물의 나이로 잰다
+# (`state_backup.latest`) — 유닛이 성공을 보고해도 목적지가 빌 수 있으니, 그쪽이 끝단까지 잰 정직한 값이다.
+_UNIT_PROPS = ("ActiveState", "Result", "ExecMainStatus", "LoadState")
+
+
+def unit_status(unit):
+    """`systemctl --user show <unit>` → {'active_state','result','exit_status'} 또는 None(못 읽음).
+
+    **못 읽은 것을 반쪽 dict 로 내지 않는다.** 부분값을 주면 점검이 그 반쪽으로 판정하는데, 이 수집기가
+    지키는 것이 하필 "조용히 죽은 백업"이라 반쪽 판정은 곧 가짜 초록이다.
+
+    **없는 유닛도 None 이다.** `systemctl show` 는 유닛이 없어도 rc=0 에 `Result=success` 를 낸다(2026-09-13
+    실측) — 그대로 믿으면 유닛을 지우거나 이름이 어긋난 순간 "마지막 실행 성공"이 된다. `LoadState=not-found`
+    가 그걸 가르는 유일한 표시라 함께 물어보고 여기서 접는다.
+
+    타이머에는 `ExecMainStatus` 가 아예 없다(띄우는 프로세스가 없다) — `exit_status` 는 None 이 되지만
+    **dict 는 낸다.** 없다고 None 으로 접으면 멀쩡히 떠 있는 타이머가 매번 '못 읽었다'로 빨개진다."""
+    argv = ["systemctl", "--user", "show", unit]
+    argv += [f"--property={p}" for p in _UNIT_PROPS]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    vals = {}
+    for line in (proc.stdout or "").splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            vals[k.strip()] = v.strip()
+    # 출력 순서는 요청순도 알파벳순도 아니다(실측) — 키로 가른다.
+    #
+    # **`masked` 는 여기서 접지 않는다.** masked 유닛도 `ActiveState=inactive` 를 정직하게 낸다 — 즉 "타이머가
+    # 안 떠 있다" 로 제대로 읽힌다. None 으로 접으면 그 사실이 "상태를 못 읽었다" 라는 틀린 말로 바뀐다.
+    load = vals.get("LoadState")
+    if not load or load == "not-found" or "ActiveState" not in vals:
+        return None
+    try:
+        exit_status = int(vals["ExecMainStatus"])
+    except (KeyError, ValueError):
+        exit_status = None
+    return {"active_state": vals.get("ActiveState"),
+            "result": vals.get("Result"),
+            "exit_status": exit_status}
+
+
+# ── 판정(순수) ────────────────────────────────────────────────────────────
+
+def _result(name, ok, severity, detail, recoveries):
+    return {"name": name, "ok": ok, "severity": severity, "detail": detail,
+            "recoveries": recoveries if not ok else []}
+
+
+def _age_text(sec):
+    """사람이 읽는 경과 길이. 한 시간 미만에서만 분을 쓴다 — 폰 알림 한 줄에 "2880분" 이 뜨면 그게
+    이틀인지 사람이 암산해야 한다."""
+    sec = max(int(sec), 0)
+    return f"{sec // 60}분" if sec < 3600 else f"{sec // 3600}시간"
+
+
+def check_backup_state(service, timer, latest, now, max_age_sec):
+    """상태 저장소 백업(이슈 #531)이 살아 있나 — 입력 셋, 실패 모드 셋.
+
+    `service`/`timer` 는 `unit_status` 결과 또는 None(못 읽음), `latest` 는 `state_backup.latest()` 결과 또는
+    None(0장).
+
+    **왜 이 점검이 있나**(2026-09-13 실측): #531 의 백업은 퇴화하면 stderr 에 찍고 정리를 건너뛴 뒤 1 로
+    죽는데, **그 신호를 읽는 것이 아무 데도 없었다.** journal 은 사람이 찾아가야 보이는 자리라 조용한 백업
+    실패는 몇 달을 산다 — 그동안 '백업이 있다'고 믿고 있는 것이 진짜 위험이다.
+
+    **왜 셋을 다 보나 — 서로 갈리기 때문이다.**
+      A `service` 실패 — 돌긴 돌았는데 실패했다(= 퇴화로 1 을 낸 밤).
+      B `timer` 미가동 — disable·mask·stop. 그 뒤로는 **한 번도 안 돈다.**
+        `OnFailure=` 유닛으로는 절대 못 잡는다(안 돈 실행에는 실패가 없다).
+      C 스냅샷 없음/낡음 — A·B 가 초록을 보고해도 목적지가 빌 수 있다. 유닛 속성이 아니라 **결과물**을
+        재는 유일한 축이라 끝단까지 정직하다.
+
+    **모든 실패를 함께 낸다** — 먼저 걸린 것에서 return 하면 "타이머가 꺼졌다" 가 "마지막 실행이 실패했다"
+    뒤에 숨고, 사람은 실행만 고친 뒤 꺼진 타이머를 그대로 둔다.
+
+    **못 읽은 것은 정상이 아니다** — 미측정을 초록으로 발행하면 `state.transition` 이 직전의 진짜 실패를
+    '✅ 복구' 로까지 쏜다.
+
+    복구 동작은 없다(`recoveries=[]`). 백업 실패를 기계가 자동으로 되돌릴 길이 없고, 되돌리는 척하는
+    버튼이 오히려 사람을 안 오게 만든다."""
+    parts = []
+    # A. 마지막 실행. `Result` 와 `ActiveState` 는 **따로 뒤집힌다** — 시그널로 죽은 회차는
+    # ActiveState=failed 인데 Result 가 success 로 남을 수 있다.
+    if service is None:
+        parts.append("마지막 실행 상태를 못 읽었다")
+    elif service.get("result") != "success" or service.get("active_state") == "failed":
+        bits = [f"result={service.get('result')}",
+                f"ActiveState={service.get('active_state')}"]
+        if service.get("exit_status") is not None:
+            bits.append(f"종료코드 {service['exit_status']}")
+        parts.append("마지막 실행 실패(" + " · ".join(bits) + ")")
+    # B. 타이머. `active` 가 아닌 것은 전부 "안 떠 있다" 다 — 어느 길로 꺼졌든 결과는 같다.
+    if timer is None:
+        parts.append("타이머 상태를 못 읽었다")
+    elif timer.get("active_state") != "active":
+        parts.append(f"타이머가 안 떠 있다(ActiveState={timer.get('active_state')})")
+    # C. 실물. 임계를 넉넉히 두는 것은 이 축이 **최후의 그물**이라서다.
+    if not latest:
+        parts.append("스냅샷이 한 장도 없다")
+    else:
+        age = now - (latest.get("at") or 0)
+        if age > max_age_sec:
+            parts.append(f"최신 스냅샷이 {_age_text(age)} 전이다"
+                         f"(임계 {_age_text(max_age_sec)})")
+    if parts:
+        return _result("backup_state", False, "high", "백업 " + " / ".join(parts), [])
+    return _result("backup_state", True, "high",
+                   f"백업 정상 — 최신 스냅샷 {_age_text(now - latest['at'])} 전", [])
+
+
+def check_tls_cert(not_after, now, warn_sec):
+    """관제소·미리보기·ttyd 가 함께 싣는 TLS 인증서(이슈 #732)의 남은 수명.
+
+    mkcert leaf 는 약 27개월짜리이고 갱신 자동화가 없다 — 만료 날 폰 앱·데스크톱 앱·CLI 가 한꺼번에
+    끊긴다. 못 읽음·만료는 urgent, `warn_sec` 안이면 high. **못 읽은 것은 정상이 아니다.** 복구 동작은
+    없다(`recoveries=[]`) — 갱신은 손으로 한다(docs/deploy.md 「인증서」)."""
+    fix = " — 갱신: docs/deploy.md 「인증서」"
+    if not_after is None:
+        return _result("tls_cert", False, "urgent", "TLS 인증서 만료일을 못 읽었다" + fix, [])
+    left = not_after - now
+    if left <= 0:
+        return _result("tls_cert", False, "urgent", "TLS 인증서가 만료됐다" + fix, [])
+    days = int(left // 86400)
+    # 「만료까지 N일」 이다(#760 G6-14) — 「만료 N일 전」 은 콘솔 전역의 「N일 전」(과거)과 같은 꼴이라
+    # 멀쩡한 인증서가 820일 전에 만료된 것으로 읽혔다.
+    if left < warn_sec:
+        return _result("tls_cert", False, "high", f"TLS 인증서 만료까지 {days}일" + fix, [])
+    return _result("tls_cert", True, "high", f"TLS 인증서 정상(만료까지 {days}일)", [])
+
+
+# ── 한 회차 ───────────────────────────────────────────────────────────────
+
+def gather(now):
+    """켜진 점검의 결과 목록 — 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다)."""
+    out = []
+    if state_backup.BACKUP_DIR:
+        out.append(check_backup_state(
+            unit_status(BACKUP_SERVICE_UNIT), unit_status(BACKUP_TIMER_UNIT),
+            state_backup.latest(), now=now, max_age_sec=BACKUP_MAX_AGE_SEC))
+    if os.path.isfile(config.TLS_CERT):
+        out.append(check_tls_cert(tlsserve.cert_not_after(config.TLS_CERT), now=now,
+                                  warn_sec=TLS_WARN_DAYS * 86400))
+    return out
+
+
+def _publish(event, res):
+    if event == "to_ok":
+        kind, title, prio, tags = "watch_ok", f"✅ 복구: {res['name']}", 3, ["white_check_mark"]
+    else:
+        kind, title = "watch_fail", f"🔴 {res['name']}"
+        prio, tags = _PRIO[res["severity"]], [_TAG[res["severity"]]]
+    sent, gate = notify.emit_detail(kind, title, body=res["detail"],
+                                    url=f"{config.OPS_SVC_BASE}/infra",
+                                    prio=prio, tags=tags, actions=[])
+    if not sent and not gate:
+        # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
+        # 무발행이 되어 장애가 통째로 묻힌다 — 놓친 사실만은 남긴다.
+        print(f"[watch] 알림 발송 실패 — {event} {res['name']}: {res['detail']}", file=sys.stderr)
+    elif gate:
+        print(f"[watch] {event} {res['name']} 게이트({gate})로 미발송", file=sys.stderr)
+
+
+def run(now=None):
+    """점검 한 회차 — 전이 때만 알리고, 결과를 `config.SELFCHECK_SNAPSHOT_PATH` 에 `{ts, checks}` 로 남긴다."""
+    now = int(time.time()) if now is None else now
+    results = gather(now)
+    st = state.load(config.SELFCHECK_STATE_PATH)
+    for res in results:
+        ev = state.transition(st, res["name"], res["ok"], now)
+        if ev:
+            _publish(ev, res)
+    state.save(config.SELFCHECK_STATE_PATH, st)
+    path = config.SELFCHECK_SNAPSHOT_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"ts": now, "checks": results}, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return results
+
+
+def latest():
+    """마지막 회차 결과 `{ts, checks}` 또는 None — **어떤 실패도 None 이다**(화면이 죽지 않게)."""
+    try:
+        with open(config.SELFCHECK_SNAPSHOT_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:  # noqa: BLE001 — 못 읽으면 '없음' 이지 화면 사망이 아니다
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def checks(ref_ts=None):
+    """화면이 이어 붙일 점검 줄 — 마지막 결과가 `ref_ts`(기본: 지금)보다 `config.SNAPSHOT_STALE_SEC` 넘게
+    낡았거나 시각이 없으면 줄마다 실패(ok=False, 「자체 점검 결과가 낡았다」)로 바꾼다. 결과가 없으면 [].
+
+    **왜 바꾸나**(이슈 #1051 리뷰): `run` 이 회차마다 죽으면(import 실패, `state_backup.latest()`·`state.save`
+    예외 — `tick.main` 이 삼킨다) 결과 파일은 마지막 성공에 멈춘다. home 현황이 새 시각으로 그 「백업 정상」
+    을 이어 붙이면 화면의 낡음 판정(home 스냅숏 `ts` 만 본다)을 그대로 통과해 신선한 초록이 된다. 옮기기
+    전에는 같은 실패가 스냅숏 전체를 낡게 만들어 정직하게 「모름」 이었다. 줄을 빼지 않고 실패로 바꾸는
+    것은 줄 수와 순서를 지키면서 「안 돌고 있다」 를 사람 눈에 닿게 하려는 것이다."""
+    data = latest()
+    rows = [c for c in ((data or {}).get("checks") or []) if isinstance(c, dict)]
+    if not rows:
+        return []
+    ref = int(time.time()) if ref_ts is None else ref_ts
+    ts = data.get("ts")
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ref - ts <= config.SNAPSHOT_STALE_SEC:
+        return rows
+    why = (f"자체 점검 결과가 낡았다(마지막 결과 {_age_text(ref - ts)} 전)"
+           if isinstance(ts, (int, float)) and not isinstance(ts, bool)
+           else "자체 점검 결과가 낡았다(시각 없음)")
+    return [_result(str(c.get("name") or "?"), False, c.get("severity") or "high", why, [])
+            for c in rows]

@@ -1,0 +1,260 @@
+[
+ {
+  "log_id": 1,
+  "issue_id": 101,
+  "title": "정적 문서 묶음이 모든 판에 실린다",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": []
+ },
+ {
+  "log_id": 2,
+  "issue_id": 102,
+  "title": "시험 환경 마련 방식",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": []
+ },
+ {
+  "log_id": 3,
+  "issue_id": 103,
+  "title": "부하 시험 착수",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 4,
+  "issue_id": 104,
+  "title": "안내 메일 발송",
+  "n_options": 3,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 5,
+  "issue_id": 105,
+  "title": "알림 수신자",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 6,
+  "issue_id": 106,
+  "title": "업로드 측정 승인",
+  "n_options": 3,
+  "default_opt": 2,
+  "carried_from": []
+ },
+ {
+  "log_id": 7,
+  "issue_id": 107,
+  "title": "범위 밖 기본값",
+  "n_options": 2,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 8,
+  "issue_id": 108,
+  "title": "주간 실행 허용",
+  "n_options": 3,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 9,
+  "issue_id": 109,
+  "title": "배포 방식",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 10,
+  "issue_id": 110,
+  "title": "알림 수신자 재확인",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 11,
+  "issue_id": 111,
+  "title": "캐시 만료 시간",
+  "n_options": 3,
+  "default_opt": 2,
+  "carried_from": []
+ },
+ {
+  "log_id": 12,
+  "issue_id": 112,
+  "title": "로그 보존 기간",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": []
+ },
+ {
+  "log_id": 13,
+  "issue_id": 113,
+  "title": "화면 기본 정렬",
+  "n_options": 4,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 14,
+  "issue_id": 120,
+  "title": "(스모크 시험 — 무시해도 됨) 알림 경로 확인용",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 15,
+  "issue_id": 121,
+  "title": "완화책은 머지 완료(0a1b2c3d4e)",
+  "n_options": 2,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 16,
+  "issue_id": 122,
+  "title": "측정 «병렬 4»(spec §6.3) 와 «동시 1»(spec §9) 충돌",
+  "n_options": 2,
+  "default_opt": 2,
+  "carried_from": []
+ },
+ {
+  "log_id": 17,
+  "issue_id": 123,
+  "title": "판 밖 발견의 등록",
+  "n_options": 3,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 18,
+  "issue_id": 124,
+  "title": "전환 여부",
+  "n_options": 2,
+  "default_opt": 2,
+  "carried_from": []
+ },
+ {
+  "log_id": 19,
+  "issue_id": 125,
+  "title": "눈 라운드 1",
+  "n_options": 2,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 20,
+  "issue_id": 126,
+  "title": "안내 추가",
+  "n_options": 3,
+  "default_opt": 1,
+  "carried_from": []
+ },
+ {
+  "log_id": 21,
+  "issue_id": 127,
+  "title": "표 머리(열 이름 — 짧게) 정리",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": []
+ },
+ {
+  "log_id": 22,
+  "issue_id": 128,
+  "title": "대시 없는 제목",
+  "n_options": 2,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 23,
+  "issue_id": 130,
+  "title": "보고서 형식",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": [
+   129
+  ]
+ },
+ {
+  "log_id": 24,
+  "issue_id": 133,
+  "title": "시험 환경 마련 방식",
+  "n_options": 2,
+  "default_opt": 1,
+  "carried_from": [
+   132,
+   131,
+   130
+  ]
+ },
+ {
+  "log_id": 25,
+  "issue_id": 134,
+  "title": "부하 시험 착수 여부",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": [
+   133
+  ]
+ },
+ {
+  "log_id": 26,
+  "issue_id": 135,
+  "title": "정리 순서",
+  "n_options": 3,
+  "default_opt": null,
+  "carried_from": [
+   134
+  ]
+ },
+ {
+  "log_id": 27,
+  "issue_id": 140,
+  "title": "형식을 안 지킨 한 줄짜리 물음",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 28,
+  "issue_id": 141,
+  "title": "이름 하나",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 29,
+  "issue_id": 142,
+  "title": "다음 판의 합격선 문구를 어떻게 적을지 적어 달라",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 30,
+  "issue_id": 143,
+  "title": "문의 회신 주소",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ },
+ {
+  "log_id": 31,
+  "issue_id": 144,
+  "title": "화면 이름",
+  "n_options": 0,
+  "default_opt": null,
+  "carried_from": []
+ }
+]

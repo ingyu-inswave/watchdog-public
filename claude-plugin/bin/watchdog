@@ -1,0 +1,11 @@
+#!/bin/sh
+# watchdog 심 — 세션 PATH 에 실려, 관제소 트리의 `bin/watchdog`(판 A 디스패처)로 넘긴다(이슈 #1106 리뷰).
+# 비로그인 셸은 PATH 에 홈 아래 .local/bin 이 없을 때가 있어 스킬의 `watchdog <x>`·`$(watchdog url)` 이 끊긴다.
+# 트리는 lib/wdtree.py 와 같은 순서로 찾는다(이 심 자신은 실제 자리가 플러그인이라 건너뛴다).
+lib="$(dirname "$(dirname "$(readlink -f "$0")")")/lib/wdtree.py"
+tree="$(python3 "$lib" 2>/dev/null)"
+if [ -z "$tree" ]; then
+    echo "watchdog: 관제소를 찾지 못했다 — 관제소 설치(bin/install 또는 bin/deploy-console)가 까는 watchdog 링크가 없다" >&2
+    exit 127
+fi
+exec "$tree/bin/watchdog" "$@"

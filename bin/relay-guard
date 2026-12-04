@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""relay-guard — handoff-relay 가 관제소에 묻는 유일한 길(이슈 #841 허가·잠금, #1159 이어달리기).
+
+    bin/relay-guard permit <옛 bg> [--json]  # 새 세대를 띄워도 되나(발사 앞). --json 은 답 전체(묶인 이슈·모드)
+    bin/relay-guard lease <옛 bg> <새 bg>    # 인계 잠금을 남긴다(발사 뒤 — 옛 relay 의 길)
+    bin/relay-guard facts <N>                # 이름 짓기용 이슈 제목·사슬 위치·출발 번호 — GET /api/issues/<N>/relay-facts
+                                             # (이슈 #1212). 0 이면 stdout 이 `{"title": …, "pos": [k, n] | null, "root": R | null,
+                                             # "next_name": "<이름>", "pan": [k, n, "<판 제목>"] | null}` 한 줄
+                                             # (출발 번호 root 는 #1225 — 옛 관제소는 안 줘서 null. next_name·pan 은 #1994 —
+                                             # 옛 관제소는 안 줘서 ""·null).
+                                             # 사슬은 관제소가 센다(`issues.relay_chain_pos`) — 제목 `[k/n]` 의 우선은
+                                             # handoff-relay 의 `issue_display` 가 가른다
+    bin/relay-guard relay <N> --old-id8 <옛 bg> [--old-sid <uuid>] [--new-id8 <새 bg>] [--cwd <폴더>]
+                          [--prompt-file <파일>] [--name <이름>] [--model <m>] [--effort <e>]
+                          [--delay <초>] [--stop]
+        # POST /api/issues/<N>/relay — 원장·승계·잠금·늦춘 정지(개인 모드, --new-id8) 또는 새 세대 넣기(팀 모드).
+        # N 은 옛 세션의 주 이슈, 묶인 이슈가 없으면 0. 0 이면 stdout 이 관제소가 준 줄들이다.
+
+판정은 전부 관제소(`issues.handle_relay_api`·`handle_relay_issue_api`)가 한다 — 이 스크립트는 묻고 답을
+종료 코드로 옮길 뿐이다. 종료 코드: 0 허가·기록, 1 거절(관제소가 4xx 로 답했다), 2 못 물어봄(토큰 없음·
+연결 실패·5xx·JSON 아님·인자 꼴이 틀림). 0·1 이면 stdout 이 관제소가 준 `msg`(한 줄 — `--json` 이면 답 전체 JSON
+한 줄, `relay` 의 0 이면 줄들)이고 handoff-relay 가 그대로 싣는다. 2 면 사유가 stderr 로 간다.
+
+토큰·주소·TLS 는 `config.cli_token`·`cli_request` 가 찾는다(env `WATCHDOG_TOKEN`, 실행기 세션 토큰 파일, 개인
+토큰 순) — handoff-relay 는 `config` 를 싣지 않으므로 이 CLI 가 그 한 벌을 대신 쓴다."""
+import argparse
+import http.client
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: relay-guard permit <옛 bg> [--json] | relay-guard lease <옛 bg> <새 bg>"
+         " | relay-guard relay <N> --old-id8 <옛 bg> […] | relay-guard facts <N>")
+# handoff-relay 가 이 프로세스를 20초(GUARD_TIMEOUT_SEC)에 끊는다 — 그 안에 끝나야 사유가 남는다.
+TIMEOUT_SEC = 15
+
+
+def parse_args(argv):
+    """허가·잠금의 쿼리 사전. 꼴이 틀리면 None — id 꼴은 관제소가 잰다(400). `permit … --json` 은 끝 칸을 뗀다."""
+    args = argv[1:]
+    if len(args) == 2 and args[0] == "permit":
+        return {"phase": "permit", "caller": args[1]}
+    if len(args) == 3 and args[0] == "lease":
+        return {"phase": "lease", "caller": args[1], "new": args[2]}
+    return None
+
+
+class _Usage(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _Usage(message)
+
+
+def parse_relay(args):
+    """`relay` 하위 명령의 (이슈 번호, 폼 사전). 꼴이 틀리거나 프롬프트 파일을 못 읽으면 `_Usage`."""
+    ap = _Parser(prog="relay-guard relay", add_help=False)
+    ap.add_argument("iid")
+    ap.add_argument("--old-id8", required=True)
+    for flag in ("--old-sid", "--new-id8", "--cwd", "--prompt-file", "--name", "--model", "--effort", "--delay"):
+        ap.add_argument(flag, default="")
+    ap.add_argument("--stop", action="store_true")
+    a = ap.parse_args(args)
+    if not a.iid.isdecimal():
+        raise _Usage(f"이슈 번호가 숫자가 아니다: {a.iid[:20]!r}")
+    form = {"old_id8": a.old_id8}
+    for key in ("old_sid", "new_id8", "cwd", "name", "model", "effort", "delay"):
+        if getattr(a, key):
+            form[key] = getattr(a, key)
+    if a.prompt_file:
+        try:
+            with open(a.prompt_file, encoding="utf-8") as f:
+                form["prompt"] = f.read()
+        except OSError as e:
+            raise _Usage(f"프롬프트 파일을 못 읽었다: {e}") from e
+    if a.stop:
+        form["stop"] = "1"
+    return int(a.iid), form
+
+
+def cannot_ask(why):
+    print(why, file=sys.stderr)
+    return 2
+
+
+def _pan_ok(pan):
+    """relay-facts 의 `pan` 꼴 `[k, n, "<판 제목>"]`(이슈 #1994) — 꼴이 틀리면 null 로 옮긴다."""
+    return (isinstance(pan, list) and len(pan) == 3 and isinstance(pan[2], str)
+            and all(isinstance(x, int) and not isinstance(x, bool) for x in pan[:2]))
+
+
+def main(argv):
+    as_json = len(argv) == 4 and argv[1] == "permit" and argv[3] == "--json"
+    relay = len(argv) > 1 and argv[1] == "relay"
+    facts = len(argv) > 1 and argv[1] == "facts"
+    method = "POST"
+    if facts:
+        if len(argv) != 3 or not argv[2].isdecimal():
+            return cannot_ask(USAGE)
+        path, data, method = f"/api/issues/{int(argv[2])}/relay-facts", None, "GET"
+    elif relay:
+        try:
+            iid, form = parse_relay(argv[2:])
+        except _Usage as e:
+            return cannot_ask(f"{USAGE}\n{e}")
+        path, data = f"/api/issues/{iid}/relay", urllib.parse.urlencode(form).encode()
+    else:
+        query = parse_args(argv[:3] if as_json else argv)
+        if query is None:
+            return cannot_ask(USAGE)
+        path, data = f"/api/guard/relay?{urllib.parse.urlencode(query)}", b""
+    token, base = cli_token()
+    if not token:
+        return cannot_ask("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        with cli_request("relay-guard", path, data=data, method=method,
+                         timeout=TIMEOUT_SEC, resolved=(token, base)) as resp:
+            code, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        return cannot_ask(f"관제소에 닿지 못했다({base}): {e}")
+    text = raw.decode("utf-8", "replace")
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if not isinstance(obj, dict):
+        return cannot_ask(f"관제소 답이 JSON 이 아니다(HTTP {code}): {text.strip()[:200]}")
+    msg = " ".join(str(obj.get("msg") or obj.get("error") or "").split())
+    if code == 200 or 400 <= code < 500:
+        if facts and code == 200:
+            pos, root = obj.get("pos"), obj.get("root")
+            name, pan = obj.get("next_name"), obj.get("pan")
+            print(json.dumps({"title": str(obj.get("title") or ""),
+                              "pos": pos if isinstance(pos, list) else None,
+                              "root": root if isinstance(root, int) and not isinstance(root, bool) else None,
+                              "next_name": name if isinstance(name, str) else "",
+                              "pan": pan if _pan_ok(pan) else None},
+                             ensure_ascii=False))
+        elif as_json:
+            print(json.dumps(obj, ensure_ascii=False))
+        elif relay and code == 200:
+            lines = obj.get("lines")
+            if not (isinstance(lines, list) and all(isinstance(ln, str) for ln in lines)):
+                return cannot_ask(f"관제소 답에 줄이 없다(HTTP {code}): {text.strip()[:200]}")
+            for line in lines:
+                print(line.replace("\r", " ").replace("\n", " "))
+        else:
+            print(msg)
+        return 0 if code == 200 else 1
+    return cannot_ask(f"관제소 오류 {code}: {msg}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

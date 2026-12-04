@@ -1,0 +1,1091 @@
+"""판 밖 위임 처분(이슈 #1963) — 세션이 판 밖 발견을 묻지 않고 서버 정책 아래에서 처분하는 길.
+
+처분은 셋이다(`KINDS`). 「이어서」는 발견처 판에서 이어서 고치고, 「등록만」은 띄우지 않을 새 이슈를 만들고,
+「기록만」은 이슈 없이 발견처에 기록만 남긴다. 셋 다 하루 한 번 위임 처분 요약에 실린다.
+
+꼴은 이슈 정리자 `steward.act` 와 같다 — 검사(`check`) → 출처 `dispose` 심기 → 효과 → 요청의 출처로 되돌림
+(`_request_src`·`_restore_src`). 거절은 아무것도 바꾸지 않고 발견처에 `[위임 거절]` 줄 하나만 남긴다(`refuse`,
+그 줄의 출처는 요청 그대로다). HTTP 로는 `cli`·`web` 출처만 생겨(`console.Handler._req_src`) `dispose` 출처
+줄은 위조되지 않는다 — 하루 상한(`count_today`)이 그 출처의 효과 줄만 세는 근거다.
+
+**정책은 여기 서버 코드가 강제한다.** 지시문·스킬 문장은 설명일 뿐이다.
+
+`issues`·`coord` 는 함수 안에서만 import 한다 — `issues`·`steward`·`batch` 가 이 모듈을 import 한다
+(`pan_ledger` 와 같은 이유, 순환 금지)."""
+import datetime
+import json
+import random
+import re
+import sqlite3
+import sys
+import urllib.parse
+
+import config
+import defaults
+import notify
+import repos
+import requirement
+import tracker
+
+# 처분 셋 — 효과 줄·요약·표본 대조가 이 글자로 센다. 이슈 조정자의 「자가 승인」(판 3)은 효과 줄에만 쓴다.
+KINDS = ("이어서", "등록만", "기록만")
+# 「등록만」으로 만든 이슈의 표식 — `tracker.NO_LAUNCH_TAG` 와 함께 박는다. 요약 뒤 풀린다(설계 6.3).
+HOLD_TAG = tracker.DISPOSE_HOLD_TAG   # "위임대기" — 글자는 tracker 에 하나(`triage_chip` 이 본다, 순환 금지)
+# 줄머리. 효과 줄(`HEAD`)은 발견처(판 3 은 조정 이슈)에만 쓰고 상한·요약이 그것만 센다. 새 이슈 쪽 줄은
+# `ORIGIN_HEAD` 라 안 센다. 거절 줄은 출처가 요청의 것(`cli`)이라 상한에 안 든다.
+HEAD = "[위임 처분]"
+ORIGIN_HEAD = "[위임 등록]"
+REJECT_HEAD = "[위임 거절]"
+# 되돌림 줄 — 「위임대기」 판을 사람(web)이 손으로 띄우거나 판정 칸에서 「클로드」를 고르면 남는다(`release_by_hand`).
+# 위임 처분 요약이 「사람이 되돌린 위임 이슈」로 센다. 그 이슈 자신에 쓰므로 효과 줄(`HEAD`) 상한에 안 든다.
+REVERT_HEAD = "[위임 되돌림]"
+REVERT_LINE = f"{REVERT_HEAD} 보류 중에 사람이 손으로 띄웠다"
+# 보고·풀림 줄(Task 4) — 요약을 **보낸** 실행만 보류 중인 위임 이슈에 보고 줄을 찍고, 보고 줄의 날짜가 오늘보다 앞선
+# 이슈만 다음 실행이 두 표식을 떼며 풀림 줄을 남긴다(설계 6.3). 둘 다 그 이슈 자신에 쓴다.
+REPORT_HEAD = "[위임 보고]"
+RELEASE_HEAD = "[위임 풀림]"
+RELEASE_LINE = f"{RELEASE_HEAD} 위임 처분 요약 뒤 하루가 지나 보통 재고로 돌린다"
+# 출처 종류(`tracker.SRC_KINDS`) — 검사를 통과한 뒤에만 심는다.
+SRC_KIND = "dispose"
+# 요약·표본 대조 잡이 심는 출처 — 보고·풀림 줄은 이 출처일 때만 믿는다(같은 글자를 `issue-log` 로 남기면 `cli` 다).
+# 되돌림 줄은 사람 손(`web`)일 때만 센다(`release_by_hand` 가 `by_hand()` 일 때만 쓴다).
+BATCH_SRC = "batch"
+# 거절 사유 키 — `check` 가 돌려주는 키(판 3 이 「계획 승인」을 더한다). 요약이 거절 줄을 이 글자로 가른다.
+REFUSE_KEYS = ("꺼짐", "발견처", "신원", "상한", "위험", "크기", "머지 큐", "같은 일", "계획 승인")
+# 세션 자체 결정(`decisions.record_self_decision`)의 제목 머리 — 닫기 게이트(`tracker.unregistered_register_answers`)가
+# 이 머리를 `REGISTER_ASK_RE` 로 알아보고, 고른 보기가 「등록만」·「이 판에서 이어서」면 처리 줄을 요구한다(「기록만」은
+# 요구하지 않는다). 보기 머리 셋은 고르지 않은 보기(보기 2·3)로도 그대로 쓴다.
+SELF_TITLE = "[판 밖 등록]"
+CHOICE_HEADS = {"이어서": "이 판에서 이어서 고친다", "등록만": "등록만", "기록만": "기록만 남긴다"}
+
+# 위험 태그(소문자 비교) — 10-01 이후 실측 태그(설계 6.2 검사 5). 목록 변경은 코드 리뷰를 거친다.
+RISK_TAGS = frozenset({"delivery", "납품", "security", "보안", "db", "deploy", "배포", "release",
+                       "site-ledger"})
+# 위험 낱말 — 발견의 제목·본문·근거에 하나라도 있으면 묻는다(「의심되면 묻기」). 11-01 이후 판 밖 등록 물음
+# 169건에 대면 85건(50%)이 걸린다. 결정 1963.1-3 이 이 넓이를 골랐으니 줄이지 않고, 위임 처분 요약의 거절
+# 사유별 수로 지켜본다. `DB` 는 앞뒤가 영문자가 아닐 때만(「DBus」·「IDB」는 아니다).
+RISK_WORDS_RE = re.compile(
+    r"삭제|운영|납품|공용|고객|(?<![A-Za-z])DB(?![A-Za-z])|스키마|마이그레이션|배포|릴리스|보안|인증|비밀|토큰"
+    r"|password|secret|credential|production|drop table",
+    re.IGNORECASE)
+
+
+def is_held(row):
+    """이 이슈가 위임 처분 요약을 기다리는 판(태그 `HOLD_TAG`)인가."""
+    tags = (row["tags"] if not isinstance(row, dict) else row.get("tags")) or ""
+    return HOLD_TAG in tracker.norm_tags(tags).split(",")
+
+
+def by_hand():
+    """지금 요청이 사람 손인가 — 출처가 `web` 이고 세션 호출(`bin/console post` 등)이 아니다(설계 6.3)."""
+    import auth
+    return tracker.src_kind_now() == "web" and not auth.session_caller()
+
+
+def session_hand():
+    """지금 요청이 세션 손인가 — 출처가 `cli`(`issue-*`)이거나 세션 호출(`bin/console post`)이다. 배치 tick·결정 답
+    재개는 세션 손이 아니다(그 방아쇠는 이미 사람 손에서 지나갔다). 「위임대기」 판을 띄우거나 풀려는 세션 손을
+    거절하는 자리(`issues._held_session_refusal`·`handle_handoff_api`)가 이 잣대 하나를 쓴다."""
+    import auth
+    return tracker.src_kind_now() == "cli" or auth.session_caller()
+
+
+def session_refusal(iid):
+    """세션 손 거절 글 — 이슈 화면 409·CLI 평문 409 가 같은 글을 쓴다."""
+    return (f"#{iid} 은 위임 처분으로 등록돼 다음 위임 처분 요약 뒤에 풀린다 — 세션은 띄우지 않는다. "
+            "아무것도 바꾸지 않았다(이슈 #1963).")
+
+
+SESSION_REFUSAL_HINT = "사람이 이슈 화면에서 띄우면 풀린다"
+
+
+def release_by_hand(conn, iid):
+    """띄우는 길이 부른다 — `HOLD_TAG` 를 떼고, 뗐고 사람 손이면 `REVERT_LINE` 을 그 이슈에 남긴다. 뗐으면 True.
+
+    떼기는 조건부 UPDATE(`tracker.claim_issue_tag`)라 판정 칸 「클로드」와 뒤이은 발사(`issues._mark_doing`)가
+    둘 다 불러도 줄은 하나다. 사람 손이 아닌 발사(배치 tick·결정 답 재개)는 표식만 떼고 되돌림으로 세지 않는다
+    — 그 발사의 방아쇠(판정·답)는 이미 사람 손에서 지나갔다."""
+    if not tracker.claim_issue_tag(conn, iid, HOLD_TAG):
+        return False
+    if by_hand():
+        tracker.add_log(conn, iid, REVERT_LINE)
+    return True
+
+
+def _day(now=None):
+    """`tracker._now()` 꼴 시각(또는 None) → 그날 `YYYY-MM-DD`."""
+    return now.replace(" ", "T")[:10] if now else tracker.today_str()
+
+
+def count_today(conn, origin=None, day=None):
+    """그날 위임 처분 효과 줄 수 — 출처가 `dispose` 이고 `HEAD` 로 시작하는 줄만 센다(`steward.actions_today` 꼴).
+
+    같은 줄머리를 `issue-log` 로 흉내 내도 출처가 `cli` 라 안 센다. `origin` 이 None 이면 관제소 전체다."""
+    day = day or tracker.today_str()
+    sql = ("SELECT COUNT(*) FROM issue_log WHERE src_kind=? AND substr(at,1,10)=? AND text LIKE ?")
+    params = [SRC_KIND, day, HEAD + "%"]
+    if origin is not None:
+        sql += " AND issue_id=?"
+        params.append(origin)
+    return conn.execute(sql, params).fetchone()[0]
+
+
+def _tags(row):
+    return {t.strip().lower() for t in (row.get("tags") or "").split(",") if t.strip()}
+
+
+def _check_origin(conn, origin, day):
+    row = tracker.get(conn, origin) if origin is not None else None
+    if row is None:
+        return None, f"발견처 이슈 #{origin} 이 없다"
+    if row.get("state") == "done":
+        return row, f"발견처 #{origin} 은 닫혔다"
+    if (row.get("archived_until") or "") > day:
+        return row, f"발견처 #{origin} 은 {row['archived_until']} 까지 보관 중이다"
+    import coord
+    parent = coord.parent_coord(conn, origin, row)
+    if parent:
+        return row, f"발견처 #{origin} 은 조정 이슈 #{parent} 의 조각이다 — 발견은 이슈 조정자에게 넘긴다"
+    return row, None
+
+
+def _check_caller(conn, origin, sid, agents):
+    """호출 세션이 발견처에 발사·승계로 묶여 있고 지금 살아 있나(설계 6.2 검사 2). 아니면 사유."""
+    import issues
+    if not sid:
+        return "호출 세션을 모른다(세션 id 머리 없음)"
+    if origin not in requirement._bound_issues(conn, sid):
+        return f"세션 {sid} 는 #{origin} 에 발사·승계로 묶이지 않았다(손 붙임은 증거가 아니다)"
+    mine = {r["bg_id"] for r in conn.execute(
+        "SELECT bg_id FROM issue_session WHERE issue_id=? AND (bg_id=? OR substr(claude_sid,1,8)=?)",
+        (origin, sid, sid)) if r["bg_id"]}
+    live = {bg for bg, _state in issues.live_sessions_of(conn, origin, agents)}
+    if not mine & live:
+        return f"세션 {sid} 가 지금 #{origin} 에서 돌고 있지 않다"
+    return None
+
+
+def _coord_caller(conn, sid, row):
+    """호출 세션이 현재 이슈 조정자(칸의 `bg_id`)이고 발견처가 조정 이슈인가(판 3). 빈 sid 는 칸이 비어도 아니다."""
+    import coord
+    slot = tracker.coord_slot(conn)
+    return bool(sid and slot and slot.get("bg_id") and sid == slot["bg_id"] and coord.is_coord(row))
+
+
+def _check_cap(conn, origin, day):
+    """하루 상한 — 관제소 전체와 발견처(판 3 은 조정 이슈) 하나. 넘었으면 사유, 아니면 None."""
+    cap_all, cap_issue = defaults.get(conn, "dispose.daily_cap"), defaults.get(conn, "dispose.issue_cap")
+    n_all = count_today(conn, day=day)
+    if n_all >= cap_all:
+        return f"오늘 관제소 위임 처분이 {n_all}건으로 상한 {cap_all}건에 닿았다"
+    n_issue = count_today(conn, origin, day=day)
+    if n_issue >= cap_issue:
+        return f"오늘 #{origin} 의 위임 처분이 {n_issue}건으로 이슈당 상한 {cap_issue}건에 닿았다"
+    return None
+
+
+def _check_risk(row, origin, text, where="발견처", writing="발견 글"):
+    """위험 표지(설계 6.2 검사 5) — 발견처 이슈의 태그와 글(제목·본문·근거)의 위험 낱말. 걸리면 사유. 자가 승인은
+    `where="조정 이슈"`·`writing="조각 글"` 로 부른다(그 글은 발견이 아니라 만들 조각의 제목·본문·근거다)."""
+    risky = sorted(_tags(row) & RISK_TAGS)
+    if risky:
+        return f"{where} #{origin} 의 태그 {', '.join(risky)} 는 위험 표지다"
+    m = RISK_WORDS_RE.search(text)
+    if m:
+        return f"{writing}에 위험 낱말 「{m.group(0)}」이 있다"
+    return None
+
+
+def check(conn, kind, origin, fields, sid, *, agents, now=None):
+    """위임 처분 요청 하나의 정책 검사 — 통과면 None, 거절이면 `(키, 사유)`. 아무것도 쓰지 않는다.
+
+    순서가 계약이다(앞에서 걸리면 뒤는 안 본다): 꺼짐 → 발견처 → 신원 → 상한 → 위험 → 크기 → 머지 큐 → 같은 일.
+    `fields` 키는 `title`·`body`·`why`·`size`·`covered`(없는 키는 빈 값).
+
+    이슈 조정자 갈래(판 3, 신원 앞): 호출 세션이 조정자 칸의 `bg_id` 이고 발견처가 조정 이슈면 신원을 통과한다 —
+    조정 이슈의 판 밖 발견 「등록만」·「기록만」. 「이어서」는 조정자에게 신원으로 거절한다(조정자는 코드를 고치지
+    않는다 — #841)."""
+    fields = fields or {}
+    title = (fields.get("title") or "").strip()
+    sid = (sid or "").strip()
+    day = _day(now)
+    if not defaults.get(conn, "dispose.on"):
+        return "꺼짐", "위임 처분이 꺼져 있다(/settings 「위임 처분」)"
+    row, why = _check_origin(conn, origin, day)
+    if why:
+        return "발견처", why
+    if _coord_caller(conn, sid, row):
+        if kind == "이어서":
+            return "신원", "이슈 조정자는 이 판에서 이어서 고치지 않는다(이슈 조정자는 코드를 고치지 않는다 — 이슈 #841)"
+    else:
+        why = _check_caller(conn, origin, sid, agents)
+        if why:
+            return "신원", why
+    why = _check_cap(conn, origin, day)
+    if why:
+        return "상한", why
+    why = _check_risk(row, origin, "\n".join((title, fields.get("body") or "", fields.get("why") or "")))
+    if why:
+        return "위험", why
+    if kind == "이어서":
+        size = (fields.get("size") or "").strip()
+        if size != "S":
+            return "크기", f"이 판에서 이어서 고치는 일은 S 크기여야 한다(받은 값 {size or '없음'})"
+        states = [s for (s,) in conn.execute("SELECT state FROM merge_request WHERE issue_id=?", (origin,))]
+        queued = [s for s in states if s in (*tracker.MERGE_OPEN_STATES, "merged")]
+        if queued:
+            return "머지 큐", f"발견처 #{origin} 은 이미 머지 큐에 올랐다({queued[0]}) — 등록한 브랜치에는 더 얹지 못한다"
+    if kind == "등록만":
+        hit = conn.execute("SELECT id FROM issue_task WHERE title=? AND state<>'done' ORDER BY id LIMIT 1",
+                           (title,)).fetchone()
+        if hit:
+            n = hit["id"]
+            return "같은 일", (f"같은 제목의 열린 이슈 #{n} 이 있다 — `기록만 --covered {n}` 로 다시 불러라")
+    return None
+
+
+def refuse(conn, kind, origin, fields, key, reason):
+    """거절 — 발견처가 있으면 `[위임 거절]` 줄 하나만 쓰고(출처는 요청의 것), 응답 글을 돌려준다.
+
+    줄 꼴: `[위임 거절] <처분> 「<요지>」 — <키>: <사유>`. 응답 글: `거절(<키>): <사유> — 결정으로 물어라`. 「같은 일」만
+    `거절(같은 일): <사유>` 로 끝난다 — 그 사유가 이미 「`기록만 --covered N` 로 다시 불러라」이고, 발사문
+    (`issues._DISPOSE_RULE`)도 그 거절은 묻지 말고 다시 부르라고 한다."""
+    title = ((fields or {}).get("title") or "").strip()
+    if origin is not None and tracker.get(conn, origin) is not None:
+        tracker.add_log(conn, origin, f"{REJECT_HEAD} {kind} 「{title}」 — {key}: {reason}")
+    if key == "같은 일":
+        return f"거절({key}): {reason}"
+    return f"거절({key}): {reason} — 결정으로 물어라"
+
+
+def _request_src():
+    """이 스레드에 심긴 요청의 출처 `(kind, detail, session)` — 안 심겼으면 None(`steward._request_src` 와 같다).
+
+    효과가 `dispose` 를 덮어쓰기 전에 챙겨 둔다. 심긴 값만 읽는다 — 안 심겼을 때 환경으로 유도한 값을 심긴
+    출처처럼 되돌리면 안 된다."""
+    return tracker._src_now() if tracker.src_kind_now() else None
+
+
+def _restore_src(prev):
+    """심은 `dispose` 를 걷는다 — 요청의 출처로 되돌리고, 없었으면 지운다. 새어 든 `dispose` 는 되살리지 않는다."""
+    if prev is None or prev[0] == SRC_KIND:
+        tracker.clear_src()
+    else:
+        tracker.set_src(*prev)
+
+
+# ── 효과(Task 2) ───────────────────────────────────────────────────────
+
+_ADDR_RE = re.compile(r"(\d+)\.(\d+)")
+
+
+def _inputs(conn, kind, origin, fields):
+    """요청 글의 형식 검사 — `(다듬은 fields, 처리할 물음의 seq 또는 None)` 또는 400 사유 문자열.
+
+    정책(`check`)과 다르다 — 이 거절은 줄을 남기지 않는다(고쳐 다시 부를 입력 실수다). 「이어서」의 크기는 비면 S 다."""
+    f = {k: (v.strip() if isinstance(v, str) else "") for k, v in (fields or {}).items()}
+    for k in ("title", "body", "why", "size", "dep", "covered", "for", "repo"):
+        f.setdefault(k, "")
+    if kind not in KINDS:
+        return f"처분은 {'·'.join(KINDS)} 중 하나다(받은 값 {kind!r})"
+    if not f["title"]:
+        return "요지·제목이 비었다"
+    if not f["why"]:
+        return "근거가 비었다 — --why 를 줘라"
+    if kind == "이어서" and not f["size"]:
+        f["size"] = "S"
+    if kind == "등록만" and not f["size"]:
+        return "등록만은 크기가 있어야 한다 — --size S|M|L"
+    if kind != "기록만" and f["size"] not in tracker.SIZES:
+        return f"크기는 {'·'.join(tracker.SIZES)} 중 하나다(받은 값 {f['size']!r})"
+    if f["dep"] not in ("", "0", "1"):
+        return f"dep 은 1 또는 빈 값이다(받은 값 {f['dep']!r})"
+    if f["dep"] == "1" and kind != "등록만":
+        return "--dep 은 등록만에만 쓴다"
+    if f["repo"]:
+        # 새 이슈의 저장소(이슈 #2005) — 이슈를 만드는 처분에만 뜻이 있다. 키는 `issue-new --repo` 와 같이 잰다.
+        if kind != "등록만":
+            return "--repo 는 등록만에만 쓴다"
+        known = list(config.MERGE_REPOS)
+        if known and f["repo"] not in known:
+            return f"모르는 저장소다: {f['repo']} — 키: {', '.join(known)}"
+    if f["covered"]:
+        if kind != "기록만":
+            return "--covered 는 기록만에만 쓴다"
+        if not f["covered"].isdecimal():
+            return f"--covered 는 이슈 번호다(받은 값 {f['covered']!r})"
+        row = tracker.get(conn, int(f["covered"]))
+        if row is None or row.get("state") == "done":
+            return f"--covered #{f['covered']} 는 없거나 닫힌 이슈다 — 열린 이슈 번호를 준다"
+        f["covered"] = str(int(f["covered"]))
+    seq = None
+    if f["for"]:
+        if kind == "이어서":
+            return "--for 는 등록만·기록만에만 쓴다 — 이어서는 고친 뒤 처리 줄을 직접 남긴다"
+        m = _ADDR_RE.fullmatch(f["for"])
+        if not m:
+            return f"--for 는 <이슈>.<번호> 꼴이다(받은 값 {f['for']!r})"
+        n, seq = int(m.group(1)), int(m.group(2))
+        if n != origin:
+            return f"--for {f['for']} 는 발견처 #{origin} 의 결정이 아니다"
+        asked = tracker.decision_by_addr(conn, n, seq)
+        if asked is None:
+            return f"결정 {f['for']} 이 없다"
+        if not tracker.REGISTER_ASK_RE.search(asked["title"] or ""):
+            # 처리 줄은 판 밖 등록 물음의 것이다 — 다른 결정에 달면 닫기 게이트가 엉뚱한 물음을 처리됨으로 읽는다
+            return f"결정 {f['for']} 은 판 밖 등록 물음이 아니다 — --for 는 판 밖 등록을 물은 결정에만 쓴다"
+    return f, seq
+
+
+def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
+    """위임 처분 요청 하나 — `(HTTP 코드, 평문)`. 200 효과 · 400 입력 실수(아무것도 안 쓴다) · 409 정책 거절
+    (`[위임 거절]` 줄 하나만) · 500 중간 실패.
+
+    순서가 계약이다(`steward.act` 꼴): 입력 검사 → 정책 검사(`check`) → 출처 `dispose` 심기 → 효과 → 요청의 출처로
+    되돌림(예외로 끝나도). 효과 줄 `[위임 처분] …` 은 발견처에만 쓴다(하루 상한이 그것만 센다).
+
+    - 「등록만」 — 띄우지 않을 새 이슈(표식 `hold:no-launch`·`위임대기` 를 만들 때 함께 박는다, 담당 비움, 부모 없음,
+      요건은 발견처가 요건이면 그 번호·아니면 발견처의 요건, `dep` 이면 발견처를 선행으로, 저장소 태그는 `repo` 가
+      있으면 그 키·아니면 발견처의 `repo:` — 둘 다 없고 저장소가 둘 이상이면 400, 이슈 #2005). 자체 결정 `[판 밖 등록]
+      <요지>` 와 그 처리 줄 `[판 밖 등록 처리] <발견처>.<seq> → #<새 번호> (위임 처분)` 을 같은 요청에서 쓴다.
+      응답 `등록만 #<새 번호> — 띄우지 않는다(…) · 결정 <발견처>.<seq>`.
+    - 「기록만」 — 이슈를 만들지 않는다. 자체 결정과 `[위임 처분] 기록만 「<요지>」[ → #<covered> 이 맡음]`.
+      응답 `기록만 「<요지>」 — 이슈를 만들지 않았다 · 결정 <발견처>.<seq>`.
+    - 「이어서」 — 이슈를 만들지 않는다. 자체 결정과 `[위임 처분] 이어서 「<요지>」 — 결정 <발견처>.<seq>`. 처리 줄은
+      쓰지 않는다 — 세션이 고친 뒤 남길 때까지 닫기 게이트가 막는다. 응답 첫 줄 `이어서 「<요지>」 — 이 판에서
+      고친다 · 결정 <발견처>.<seq>`, 둘째 줄 `고친 뒤: <bin>/issue-log <발견처> "[판 밖 등록 처리] <발견처>.<seq> →
+      이 판: <커밋>"`.
+    - `for`(<발견처>.<번호>) — 물었던 판 밖 등록 결정의 처리 줄도 같은 요청에서 쓴다(「등록만」은 `→ #<새 번호> (위임
+      처분)`, 「기록만」은 `→ 안 함: 기록만 — <근거>`).
+
+    세 응답 모두 결정 주소를 `결정 <발견처>.<seq>` 꼴로 담는다 — 세션과 시험이 이 글자로 주소를 찾는다.
+    중간 단계가 예외로 끝나면 500 `일부만 됐다: <된 것> — 다시 부르지 마라`. 새 이슈의 표식은 만들 때 박혀 있어
+    부분 실패에도 뜨지 않는다."""
+    got = _inputs(conn, kind, origin, fields)
+    if isinstance(got, str):
+        return 400, got
+    f, for_seq = got
+    refusal = check(conn, kind, origin, f, sid, agents=agents, now=now)
+    if refusal is not None:
+        return 409, refuse(conn, kind, origin, f, *refusal)
+    repo_tag = ""
+    if kind == "등록만":
+        # 저장소 태그(이슈 #2005) — `--repo` 가 이기고, 없으면 발견처의 `repo:` 를 잇는다. 둘 다 없는데 저장소가 둘
+        # 이상이면 입력 실수로 400 이다(정책 거절이 아니다 — 줄을 안 남기고, `--repo` 를 붙여 다시 부르면 된다).
+        key = f["repo"] or repos.issue_tag_repo(conn, origin)
+        if key:
+            repo_tag = f"{repos.REPO_TAG_PREFIX}{key}"
+        elif len(config.MERGE_REPOS) >= 2:
+            return 400, repos.missing_repo_refusal(
+                f"발견처 #{origin} 에 `repo:` 태그가 없어 새 이슈의 저장소를 모른다")
+    import decisions
+    bin_ = bin_ or config.CLI_BIN
+    title, why = f["title"], f["why"]
+    addr_line = f"{tracker.REGISTER_DONE_TAG} {origin}.{for_seq}" if for_seq is not None else ""
+    done = []
+    prev = _request_src()
+    try:
+        tracker.set_src(SRC_KIND, kind, (sid or "").strip())
+        over = tuple(CHOICE_HEADS[k] for k in KINDS if k != kind)
+        if kind == "등록만":
+            row = tracker.get(conn, origin)
+            new = tracker.create(conn, title, body=f["body"], size=f["size"],
+                                 tags=tracker.norm_tags(f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG},{repo_tag}"), owner="",
+                                 req_id=requirement.req_of(row), inherit_req=False)
+            if not new:
+                raise RuntimeError("새 이슈를 만들지 못했다")
+            done.append(f"#{new} 생성(hold:no-launch·위임대기)")
+            if f["dep"] == "1":
+                reason = tracker.add_dep(conn, new, origin)
+                if reason is not None:
+                    raise RuntimeError(f"#{new} 에 선행 #{origin} 을 달지 못했다: {reason}")
+                done.append(f"선행 #{origin}")
+            _did, seq = decisions.record_self_decision(
+                conn, origin, title=f"{SELF_TITLE} {title}",
+                chose=f"등록만 — #{new} 를 띄우지 않고 위임 처분 요약에 싣는다", over=over, why=why)
+            done.append(f"결정 {origin}.{seq}")
+            tracker.add_log(conn, origin, f"{tracker.REGISTER_DONE_TAG} {origin}.{seq} → #{new} (위임 처분)")
+            done.append(f"처리 줄 {origin}.{seq}")
+            if addr_line:
+                tracker.add_log(conn, origin, f"{addr_line} → #{new} (위임 처분)")
+                done.append(f"처리 줄 {f['for']}")
+            tracker.add_log(conn, origin, f"{HEAD} 등록만 #{new} 「{title}」")
+            done.append(f"#{origin} {HEAD} 줄")
+            tracker.add_log(conn, new, f"{ORIGIN_HEAD} #{origin} 에서 위임 처분으로 등록 — {why}")
+            return 200, (f"등록만 #{new} — 띄우지 않는다(hold:no-launch·위임대기). 다음 위임 처분 요약에 실리고 "
+                         f"그다음 요약 때 풀린다 · 결정 {origin}.{seq}")
+        if kind == "기록만":
+            cov = f["covered"]
+            chose = f"기록만 남긴다 — {why}" + (f" · #{cov} 이 맡음" if cov else "")
+            _did, seq = decisions.record_self_decision(conn, origin, title=f"{SELF_TITLE} {title}",
+                                                       chose=chose, over=over, why=why)
+            done.append(f"결정 {origin}.{seq}")
+            if addr_line:
+                tracker.add_log(conn, origin, f"{addr_line} → 안 함: 기록만 — {why}")
+                done.append(f"처리 줄 {f['for']}")
+            tail = f" → #{cov} 이 맡음" if cov else ""
+            tracker.add_log(conn, origin, f"{HEAD} 기록만 「{title}」{tail}")
+            return 200, f"기록만 「{title}」{tail} — 이슈를 만들지 않았다 · 결정 {origin}.{seq}"
+        _did, seq = decisions.record_self_decision(conn, origin, title=f"{SELF_TITLE} {title}",
+                                                   chose=f"이 판에서 이어서 고친다 — {why}", over=over, why=why)
+        done.append(f"결정 {origin}.{seq}")
+        tracker.add_log(conn, origin, f"{HEAD} 이어서 「{title}」 — 결정 {origin}.{seq}")
+        return 200, (f"이어서 「{title}」 — 이 판에서 고친다 · 결정 {origin}.{seq}\n"
+                     f'고친 뒤: {bin_}/issue-log {origin} "{tracker.REGISTER_DONE_TAG} {origin}.{seq} → 이 판: <커밋>"')
+    except Exception as e:  # noqa: BLE001 — 된 것을 알려야 세션이 같은 처분을 두 번 하지 않는다
+        return 500, (f"일부만 됐다: {' · '.join(done) or '아무것도 안 됐다'} — 다시 부르지 마라"
+                     f" ({type(e).__name__}: {e})")
+    finally:
+        _restore_src(prev)
+
+
+def handle_api(iid, form, caller_sid, *, agents=None):
+    """POST /issues/<id>/dispose — urlencoded 본문(`kind`·`title`·`body`·`why`·`size`·`dep`·`covered`·`for`)을 받아
+    `act` 를 부른다(`pan_ledger.handle_api` 꼴 — 연결을 열고 닫는다). `caller_sid` 는 요청의 세션 머리(id8)다.
+    `agents` 가 None 이면 지금 산 세션을 새로 묻고, 응답 글의 CLI 경로는 요청 주체의 것이다(`issues.cli_bin_for`)."""
+    import auth
+    import issues
+
+    def one(k):
+        v = (form or {}).get(k)
+        return (v[0] if isinstance(v, list) and v else v) or ""
+    kind = one("kind").strip()
+    fields = {k: one(k) for k in ("title", "body", "why", "size", "dep", "covered", "for", "repo")}
+    if agents is None:
+        agents = issues._launch_agents()
+    bin_ = issues.cli_bin_for(auth.current())
+    try:
+        conn = tracker.connect()
+        try:
+            return act(conn, kind, iid, fields, caller_sid, agents=agents, bin_=bin_)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, f"저장하지 못했다: {e}"
+
+
+# ── 이슈 조정자 자가 승인(판 3 Task 7, 설계 6.5) ─────────────────────────
+
+APPROVE_KIND = "자가 승인"            # 효과 줄·거절 줄의 처분 글자(`KINDS` 밖 — 이슈 조정자만 쓴다)
+PLAN_TITLE = "계획 승인"              # 지시문이 가르치는 계획 승인 결정의 제목(`prompts/coordinator.md`)
+APPROVE_SIZES = ("S", "M")            # 자가 승인 크기 — L 은 묻는다(이슈 정리자의 승인 범위와 같다)
+APPROVE_OVER = ("고쳐서(무엇을)", "버린다")   # 자체 결정의 고르지 않은 보기
+_DRAFT_RE = re.compile(r"\A안[1-9][0-9]{0,2}\Z")   # 원장의 안번호 꼴(`ledger._FRAG_RE` 의 안 갈래)
+
+
+def plan_approved(conn, coord_iid):
+    """조정 이슈의 계획이 사람에게 승인됐나 — 제목이 `PLAN_TITLE` 로 시작하는 결정 가운데 가장 최근(seq 최대) 행이
+    `answered`·`answer_opt=1`·`answered_by ∈ sessionsteps.PERSON` 이면 참. 다시 묻는 중(최근 행 미응답)이면 거짓이고,
+    기본값 자동 확정(`default-auto`)은 사람의 승인이 아니다."""
+    import sessionsteps
+    row = conn.execute("SELECT state, answer_opt, answered_by FROM issue_decision WHERE issue_id=? AND title LIKE ?"
+                       " ORDER BY seq DESC LIMIT 1", (coord_iid, PLAN_TITLE + "%")).fetchone()
+    return bool(row and row["state"] == "answered" and row["answer_opt"] == 1
+                and row["answered_by"] in sessionsteps.PERSON)
+
+
+def _approve_inputs(conn, fields):
+    """자가 승인 요청 글의 형식 검사 — `(다듬은 fields, 선행 번호 목록)` 또는 400 사유. 줄을 남기지 않는다.
+
+    크기 L 은 형식 실수가 아니라 정책(「크기」)이라 여기서 받는다."""
+    f = {k: (v.strip() if isinstance(v, str) else "") for k, v in (fields or {}).items()}
+    for k in ("draft", "title", "body", "size", "deps", "why"):
+        f.setdefault(k, "")
+    if not _DRAFT_RE.fullmatch(f["draft"]):
+        return f"안번호는 원장의 「안k」 꼴이다(받은 값 {f['draft']!r})"
+    if not f["title"]:
+        return "조각 제목이 비었다"
+    if not f["why"]:
+        return "근거가 비었다 — --why 로 합격선 안인 까닭을 줘라"
+    if f["size"] not in tracker.SIZES:
+        return f"크기는 {'·'.join(tracker.SIZES)} 중 하나다(받은 값 {f['size']!r})"
+    deps = []
+    for d in (x.strip() for x in f["deps"].split(",") if x.strip()):
+        if not d.isdecimal():
+            return f"선행은 쉼표로 가른 이슈 번호다(받은 값 {f['deps']!r})"
+        row = tracker.get(conn, int(d))
+        if row is None or row.get("state") == "done":
+            return f"선행 #{int(d)} 는 없거나 닫힌 이슈다 — 열린 이슈 번호를 준다"
+        if int(d) not in deps:
+            deps.append(int(d))
+    return f, deps
+
+
+def _check_approve(conn, coord_iid, f, sid, day):
+    """자가 승인 정책 검사 — 통과면 None, 거절이면 `(키, 사유)`. 아무것도 쓰지 않는다.
+
+    순서가 계약이다: 꺼짐 → 신원(조정자 칸 `bg_id` 가 아니면 — 사람의 빈 sid 도) → 발견처(조정 이슈가 아니거나 닫힘·
+    보관 중) → 계획 승인 → 같은 일(`_same_work` — 원장에 아직 없는 같은 안k 의 열린 조각, 같은 제목의 열린 조각.
+    읽기만 하므로 상한 앞이다: 마지막 상한 자리를 쓴 승인의 응답을 잃고 다시 불러도 「상한」이 아니라 「같은 일」이다)
+    → 상한(`check` 와 같은 셈, 조정 이슈당 `dispose.issue_cap`) → 위험(조정 이슈 태그와 조각의 제목·본문·근거) →
+    크기(S·M 만). 「같은 일」 응답은 「결정으로 물어라」로 끝나지 않는다(`refuse`) — 거절문대로 원장을 고치면 된다."""
+    import coord
+    if not defaults.get(conn, "dispose.on"):
+        return ("꺼짐", "위임 처분이 꺼져 있다(/settings 「위임 처분」)")
+    slot = tracker.coord_slot(conn)
+    if not (sid and slot and slot.get("bg_id") and sid == slot["bg_id"]):
+        return ("신원", "자가 승인은 현재 이슈 조정자만 한다 — 사람·다른 세션은 결정으로 묻는다")
+    row = tracker.get(conn, coord_iid)
+    if row is None:
+        return ("발견처", f"조정 이슈 #{coord_iid} 이 없다")
+    if not coord.is_coord(row):
+        return ("발견처", f"#{coord_iid} 는 조정 이슈가 아니다")
+    if row.get("state") == "done":
+        return ("발견처", f"조정 이슈 #{coord_iid} 은 닫혔다")
+    if (row.get("archived_until") or "") > day:
+        return ("발견처", f"조정 이슈 #{coord_iid} 은 {row['archived_until']} 까지 보관 중이다")
+    if not plan_approved(conn, coord_iid):
+        return ("계획 승인", f"조정 이슈 #{coord_iid} 의 가장 최근 「{PLAN_TITLE}」 결정을 사람이 1번(승인)으로 답하지 "
+                           "않았다")
+    why = _same_work(conn, coord_iid, row, f["draft"], f["title"])   # 읽기만 한다 — 상한보다 앞(응답을 잃은 다시 부르기)
+    if why:
+        return ("같은 일", why)
+    why = _check_cap(conn, coord_iid, day)
+    if why:
+        return ("상한", why)
+    why = _check_risk(row, coord_iid, "\n".join((f["title"], f["body"], f["why"])), where="조정 이슈",
+                      writing="조각 글")
+    if why:
+        return ("위험", why)
+    if f["size"] not in APPROVE_SIZES:
+        return ("크기", f"자가 승인은 {'·'.join(APPROVE_SIZES)} 만이다(받은 값 {f['size']})")
+    return None
+
+
+def _same_work(conn, coord_iid, row, draft, title):
+    """같은 일(최종 리뷰 I1) — 응답을 잃은 뒤 다시 부른 승인이 고아 조각을 또 만들지 않게 한다. 걸리면 사유, 아니면 None.
+
+    1. 같은 `draft` 를 승인한 효과 줄(출처 `dispose`)의 조각 #M 이 열려 있고 원장에 아직 #M 행이 없다 — 응답을 잃은
+       승인이다. 원장에 #M 이 이미 있으면 조정자가 응답대로 원장을 고친 뒤 빈 이름 `안k` 를 다른 일에 다시 쓴 것이라
+       막지 않는다(라이브 조정 이슈 #862 가 몇 분 안에 안2 를 다시 썼다).
+    2. 조정 이슈 밑에 같은 제목의 열린 조각 #N 이 있다 — 원장에 없으면 「안k 를 #N 로 써라」, 있으면 「겹친 안k 를
+       지워라」(써라 하면 원장에 #N 행이 둘이 된다).
+    닫힌 조각은 막지 않는다. 원장은 `ledger.parse` 가 읽어 낸 행만 본다(형식 오류가 있어도 읽힌 행은 쓴다)."""
+    import ledger
+    rows, _errs = ledger.parse(ledger.section(row.get("body") or ""))
+    in_ledger = {r.issue for r in rows if r.issue is not None}
+    prefix = f"{HEAD} {APPROVE_KIND} {draft} → #"
+    for (text,) in conn.execute(
+            "SELECT text FROM issue_log WHERE issue_id=? AND src_kind=? AND substr(text, 1, ?)=? ORDER BY id",
+            (coord_iid, SRC_KIND, len(prefix), prefix)):
+        m = re.match(r"(\d+)", text[len(prefix):])
+        if not m:
+            continue
+        n = int(m.group(1))
+        got = tracker.get(conn, n)
+        if got is not None and got.get("state") != "done" and n not in in_ledger:
+            return f"{draft} 는 이미 #{n} 으로 승인됐고 원장에 아직 없다 — 다시 승인하지 말고 원장의 {draft} 를 #{n} 로 써라"
+    hit = conn.execute("SELECT id FROM issue_task WHERE parent_id=? AND title=? AND state<>'done'"
+                       " ORDER BY id LIMIT 1", (coord_iid, title)).fetchone()
+    if not hit:
+        return None
+    n = hit[0]
+    if n in in_ledger:
+        return f"「{title}」 는 이미 원장의 #{n} 이다 — 다시 승인하지 말고 원장에서 겹치는 {draft} 를 지워라"
+    return f"같은 제목의 열린 조각 #{n} 이 원장에 아직 없다 — 다시 승인하지 말고 원장의 {draft} 를 #{n} 로 써라"
+
+
+def approve(conn, coord_iid, fields, sid, *, now=None, bin_=""):
+    """이슈 조정자 자가 승인 하나 — `(HTTP 코드, 평문)`. 200 효과 · 400 입력 실수(아무것도 안 쓴다) · 409 정책
+    거절(조정 이슈에 `[위임 거절] 자가 승인 「<제목>」 — <키>: <사유>` 한 줄만) · 500 중간 실패.
+
+    `fields` 키는 `draft`(`안k`)·`title`·`body`·`size`·`deps`(쉼표로 가른 번호)·`why`. 검사(`_check_approve`)를 지나면
+    출처 `dispose`(세부 「자가 승인」)를 심고: 조정 이슈 밑에 조각을 만든다(두 표식 `hold:no-launch`·`위임대기` 를 만들
+    때 함께 박는다, 요건은 부모 승계) → 선행마다 `add_dep` → 조정 이슈에 자체 결정 `새 조각 <안k> 승인` → 효과 줄
+    `[위임 처분] 자가 승인 <안k> → #<새 번호> 「<제목>」`. 원장은 건드리지 않는다(`ledger.py` 머리 「관제소는 원장을
+    고치지 않는다」) — 응답이 원장·합격선을 쓰라고 알려 준다. 띄움은 보류 풀림 사건 뒤 `coord-launch` 다."""
+    got = _approve_inputs(conn, fields)
+    if isinstance(got, str):
+        return 400, got
+    f, deps = got
+    sid = (sid or "").strip()
+    refusal = _check_approve(conn, coord_iid, f, sid, _day(now))
+    if refusal is not None:
+        return 409, refuse(conn, APPROVE_KIND, coord_iid, f, *refusal)
+    import decisions
+    bin_ = bin_ or config.CLI_BIN
+    draft, title = f["draft"], f["title"]
+    done = []
+    prev = _request_src()
+    try:
+        tracker.set_src(SRC_KIND, APPROVE_KIND, sid)
+        key = repos.issue_tag_repo(conn, coord_iid)  # 조각은 조정 이슈의 저장소 폴더에서 뜬다(이슈 #2005)
+        tags = f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG}" + (f",{repos.REPO_TAG_PREFIX}{key}" if key else "")
+        new = tracker.create(conn, title, body=f["body"], size=f["size"], parent_id=coord_iid,
+                             tags=tracker.norm_tags(tags))
+        if not new:
+            raise RuntimeError("조각 이슈를 만들지 못했다")
+        done.append(f"#{new} 생성(hold:no-launch·위임대기)")
+        for d in deps:
+            reason = tracker.add_dep(conn, new, d)
+            if reason is not None:
+                raise RuntimeError(f"#{new} 에 선행 #{d} 를 달지 못했다: {reason}")
+            done.append(f"선행 #{d}")
+        _did, seq = decisions.record_self_decision(
+            conn, coord_iid, title=f"새 조각 {draft} 승인",
+            chose=f"이대로 — #{new} 를 만들고 보류 풀림 뒤 띄운다", over=APPROVE_OVER, why=f["why"])
+        done.append(f"결정 {coord_iid}.{seq}")
+        tracker.add_log(conn, coord_iid, f"{HEAD} {APPROVE_KIND} {draft} → #{new} 「{title}」")
+        return 200, (f"{APPROVE_KIND} {draft} → #{new} 「{title}」 — 띄우지 않는다(hold:no-launch·위임대기) · "
+                     f"결정 {coord_iid}.{seq}\n"
+                     f"다음: 원장의 {draft} 를 #{new}·「대기」로 쓰고 {bin_}/issue-scope {new} 로 합격선을 박아라. "
+                     f"띄움은 보류 풀림 사건 뒤 {bin_}/coord-launch {new}")
+    except Exception as e:  # noqa: BLE001 — 된 것을 알려야 조정자가 같은 승인을 두 번 하지 않는다
+        return 500, (f"일부만 됐다: {' · '.join(done) or '아무것도 안 됐다'} — 다시 부르지 마라"
+                     f" ({type(e).__name__}: {e})")
+    finally:
+        _restore_src(prev)
+
+
+def handle_approve_api(iid, form, caller_sid):
+    """POST /issues/<id>/approve — urlencoded 본문(`draft`·`title`·`body`·`size`·`deps`·`why`)을 받아 `approve` 를
+    부른다(`handle_api` 꼴 — 연결을 열고 닫는다). `caller_sid` 는 요청의 세션 머리(id8)다. 응답 글의 CLI 경로는 요청
+    주체의 것이다(`issues.cli_bin_for`)."""
+    import auth
+    import issues
+
+    def one(k):
+        v = (form or {}).get(k)
+        return (v[0] if isinstance(v, list) and v else v) or ""
+    fields = {k: one(k) for k in ("draft", "title", "body", "size", "deps", "why")}
+    bin_ = issues.cli_bin_for(auth.current())
+    try:
+        conn = tracker.connect()
+        try:
+            return approve(conn, iid, fields, caller_sid, bin_=bin_)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, f"저장하지 못했다: {e}"
+
+
+# ── 위임 처분 요약(Task 4, 설계 6.3·6.4·6.7) ─────────────────────────────
+
+DIGEST_KEY = "dispose.last_digest"   # 설정 행 — JSON {"at", "sent", "gate", "counts"}. `at` 은 마지막으로 보낸 실행 시각
+DIGEST_KIND = "dispose"              # 알림 종류(요구 — `notify.NOTICE_KINDS` 에 넣지 않는다, 설계 6.3)
+DIGEST_MAX_ITEMS = 20                # 본문에 한 줄씩 싣는 효과 줄 상한 — 넘치면 `(외 N건 — 목록 링크)`
+REVERT_DROP_DAYS = 7                 # 보고 뒤 이 날수 안에 착수 전 절단으로 닫히면 되돌림으로 센다(설계 6.7)
+_COUNT_KEYS = KINDS + ("자가 승인",)
+_REFUSE_RE = re.compile("」 — (" + "|".join(map(re.escape, REFUSE_KEYS)) + "): ")
+
+
+def _has_hold_sql(alias="i"):
+    return f"instr(',' || {alias}.tags || ',', ',' || ? || ',') > 0"
+
+
+def _shift(at, days):
+    """`tracker._now()` 꼴 시각에 날수를 더한다(같은 꼴로)."""
+    d = datetime.datetime.fromisoformat(at.replace(" ", "T")[:19]) + datetime.timedelta(days=days)
+    return d.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+RELEASE_EVENT = ("위임 처분 요약 뒤 보류가 풀렸다 — 원장이 「대기」이고 의존이 풀렸으면 "
+                 "coord-launch 로 띄운다")   # 「보류 풀림」 사건 본문(판 3 Task 8, 설계 6.5)
+
+
+def release(conn, now):
+    """보고된 위임 이슈를 푼다 — 뗀 번호 목록. 뗀 이슈가 조각(부모가 조정 이슈 — 이슈 조정자가 자가 승인한 것)이면
+    이슈 조정자에게 「보류 풀림」 사건(`release`)을 우편에 남기고, 하나라도 남겼으면 끝에 콘솔을 한 번 찌른다
+    (`coord.poke` — 요약 잡은 콘솔 밖 프로세스라 보내기는 콘솔 몫이다, `tick.poke_coord_mail` 꼴). 사건 기록 실패는
+    풀기를 막지 않고 journal(stderr)에 한 줄을 남긴다(`issues._record_coord_event` 꼴).
+
+    대상은 `HOLD_TAG` 가 있고 닫히지 않았으며 `[위임 보고]` 줄(출처 `BATCH_SRC` 만 — `issue-log` 로 흉내 낸 `cli` 줄은
+    아니다)의 날짜(`at[:10]`)가 오늘(`now`)보다 앞선 이슈다. 같은
+    날 다시 돌아도(배치 화면 「지금 실행」) 몇 분 전에 보고한 이슈는 안 푼다. 사람이 닫은 이슈는 거른다 — 닫힌 이슈에
+    풀림 줄을 남기면 요약의 풀림 수가 거짓이 된다. 떼기는 조건부 UPDATE(`tracker.claim_issue_tag`)라 두 실행이
+    겹쳐도 줄은 하나다."""
+    today = _day(now)
+    rows = conn.execute(
+        "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
+        " AND EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?"
+        " AND substr(l.at,1,10) < ?) ORDER BY i.id",
+        (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC, today)).fetchall()
+    import coord  # 지연 import — 순환 금지(모듈 머리 주석)
+    out, events = [], 0
+    for r in rows:
+        if not tracker.claim_issue_tag(conn, r["id"], HOLD_TAG):
+            continue
+        tracker.claim_issue_tag(conn, r["id"], tracker.NO_LAUNCH_TAG)
+        tracker.add_log(conn, r["id"], RELEASE_LINE)
+        out.append(r["id"])
+        try:
+            if coord.record_event(conn, r["id"], "release", RELEASE_EVENT):
+                events += 1
+        except Exception as e:  # noqa: BLE001 — 사건이 못 가도 풀기는 끝났다
+            print(f"[disposition] 조정 사건 기록 실패(#{r['id']}): {e}", file=sys.stderr, flush=True)
+    if events:
+        coord.poke()
+    return out
+
+
+def _held_unreported(conn):
+    """보류 중(`HOLD_TAG`)이고 열린 채 아직 `[위임 보고]` 줄(출처 `BATCH_SRC`)이 없는 이슈 — 창과 무관하게 다음 보낸
+    요약이 보고한다."""
+    return [r["id"] for r in conn.execute(
+        "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
+        " AND NOT EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?)"
+        " ORDER BY i.id",
+        (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC))]
+
+
+def _reversed(conn, since):
+    """창 안의 되돌림 수(설계 6.7, 좁게) — `[위임 되돌림]` 줄 + 착수 전 절단으로 닫힌 위임 이슈(보고 뒤 7일 안, 보고
+    전이면 언제든). 완료 닫기와 풀린 뒤의 발사는 정상 흐름이라 안 센다(판정 「안 함」은 착수 전 절단으로 닫힌다).
+    되돌림 줄은 출처 `web`(사람 손)만, 보고 줄은 출처 `BATCH_SRC` 만 믿는다."""
+    n = conn.execute("SELECT COUNT(*) FROM issue_log WHERE at>=? AND src_kind='web' AND text LIKE ?",
+                     (since, REVERT_HEAD + "%")).fetchone()[0]
+    for r in conn.execute(
+            "SELECT i.done_at, (SELECT MIN(l.at) FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ?"
+            " AND l.src_kind='batch') AS rep"
+            " FROM issue_task i WHERE i.src_kind=? AND i.state='done' AND i.end_kind='절단'"
+            " AND COALESCE(i.started_at,'')='' AND i.done_at>=?",
+            (REPORT_HEAD + "%", SRC_KIND, since)):
+        if r["rep"] is None or r["done_at"] <= _shift(r["rep"], REVERT_DROP_DAYS):
+            n += 1
+    return n
+
+
+def _effect_kind(text):
+    rest = text[len(HEAD):].strip()
+    for k in _COUNT_KEYS:
+        if rest.startswith(k):
+            return k
+    return None
+
+
+def digest(conn, since, now):
+    """`since` 뒤의 위임 처분을 **센 값**으로 요약한다 — 세션이 쓴 문장을 근거로 쓰지 않는다(`steward.digest` 꼴).
+
+    효과 줄은 출처가 `dispose` 인 `[위임 처분]` 줄만 센다(같은 줄머리를 `issue-log` 로 흉내 내도 출처가 `cli` 라 안
+    센다). 거절은 요청의 출처로 남으므로 줄머리로 세고 사유 키(`REFUSE_KEYS`)별로 나눈다. 풀림은 창 안의 `[위임 풀림]`
+    줄(출처 `BATCH_SRC`) 수, 되돌림은 `_reversed` 다. `now` 는 지금 쓰지 않는다(Task 5 의 표본 줄 자리).
+
+    돌려주는 dict: `title`·`body`·`url`·`counts`(`KINDS` + 「자가 승인」)·`rejected`(키별 수, 0 은 빠진다)·
+    `reversed`·`released`·`items`(효과 줄 수)·`held_unreported`(보고 안 된 보류 이슈 번호)·`sample`(지난 7일
+    `sample_score`). 표본 대조가 1건 이상이면 셋째 줄에 `표본 대조 사람 답 m/k · 일치 n` 을 싣는다(Task 5)."""
+    counts = {k: 0 for k in _COUNT_KEYS}
+    items = []
+    for r in conn.execute("SELECT issue_id, text FROM issue_log WHERE at>=? AND src_kind=? AND text LIKE ?"
+                          " ORDER BY id", (since, SRC_KIND, HEAD + "%")):
+        k = _effect_kind(r["text"])
+        if k is None:
+            continue
+        counts[k] += 1
+        items.append(f"#{r['issue_id']} {r['text'][len(HEAD):].strip()}")
+    rejected = {}
+    for (text,) in conn.execute("SELECT text FROM issue_log WHERE at>=? AND text LIKE ? ORDER BY id",
+                                (since, REJECT_HEAD + "%")):
+        m = _REFUSE_RE.search(text)
+        key = m.group(1) if m else "기타"
+        rejected[key] = rejected.get(key, 0) + 1
+    rejected = {k: rejected[k] for k in (*REFUSE_KEYS, "기타") if k in rejected}
+    n_rej = sum(rejected.values())
+    rev = _reversed(conn, since)
+    released = conn.execute("SELECT COUNT(*) FROM issue_log WHERE at>=? AND src_kind=? AND text LIKE ?",
+                            (since, BATCH_SRC, RELEASE_HEAD + "%")).fetchone()[0]
+    rej_part = f"거절 {n_rej}" + (f"({' · '.join(f'{k} {v}' for k, v in rejected.items())})" if n_rej else "")
+    score = sample_score(conn, _shift(now, -SAMPLE_DAYS))
+    lines = [" · ".join(f"{k} {counts[k]}" for k in ("등록만", "기록만", "이어서", "자가 승인")),
+             f"{rej_part} · 되돌림 {rev} · 풀림 {released}"]
+    if score[0]:
+        lines.append(f"표본 대조 사람 답 {score[1]}/{score[0]} · 일치 {score[2]}")
+    lines += items[:DIGEST_MAX_ITEMS]
+    if len(items) > DIGEST_MAX_ITEMS:
+        lines.append(f"(외 {len(items) - DIGEST_MAX_ITEMS}건 — 목록 링크)")
+    return {"title": f"위임 처분 요약 — 처분 {sum(counts.values())}건 · 거절 {n_rej}건",
+            "body": "\n".join(lines),
+            "url": f"{config.OPS_SVC_BASE}/issues?tag={urllib.parse.quote(HOLD_TAG)}",
+            "counts": counts, "rejected": rejected, "reversed": rev, "released": released,
+            "items": len(items), "held_unreported": _held_unreported(conn), "sample": score}
+
+
+def _summary_line(d):
+    c = d["counts"]
+    return (" · ".join(f"{k} {c[k]}" for k in ("등록만", "기록만", "이어서", "자가 승인"))
+            + f" · 거절 {sum(d['rejected'].values())} · 되돌림 {d['reversed']} · 풀림 {d['released']}")
+
+
+def _as_batch(detail, fn, *a, **kw):
+    """출처 `BATCH_SRC` 를 심고 `fn` 을 부른 뒤 요청의 출처로 되돌린다 — 요약·표본 대조가 쓰는 줄(보고·풀림·결정)이
+    어느 진입점(배치 tick·「지금 실행」·시험)에서 불려도 같은 출처가 된다(`issue_triage.run_one` 꼴). 보고·풀림 줄은
+    이 출처일 때만 믿는다(`release`·`_held_unreported`)."""
+    prev = _request_src()
+    tracker.set_src(BATCH_SRC, detail)
+    try:
+        return fn(*a, **kw)
+    finally:
+        _restore_src(prev)
+
+
+def run_digest(conn, now=None, *, emit=None):
+    """위임 처분 요약 한 번 — 출처 `BATCH_SRC`(「위임 처분 요약」)를 심고 `_run_digest` 를 부른다."""
+    return _as_batch("위임 처분 요약", _run_digest, conn, now, emit=emit)
+
+
+def _run_digest(conn, now=None, *, emit=None):
+    """위임 처분 요약 한 번 — `(ok, 한 줄)`. `emit` 이 None 이면 `notify.emit_detail`.
+
+    순서가 계약이다: ① `release`(보고 줄 날짜가 오늘보다 앞선 이슈만) ② `digest(since=마지막으로 보낸 시각)`(설정 행이
+    없으면 하루 전) ③ 실을 것(효과·거절·되돌림·보고 안 된 보류)이 있으면 알림 하나(`dedup_sent_only=True` — 게이트에만
+    막힌 앞 시도를 「이미 도착」으로 치지 않는다) ④ 보냈으면 보고 안 된 보류 이슈마다 `[위임 보고]` 줄, 설정 행 `at = now`
+    ⑤ 못 보냈으면 `at` 은 창의 시작 그대로 두고(처음이면 이번 창의 시작을 적는다) `gate` 만 적는다 — 다음 실행이 같은
+    항목을 다시 싣는다. 알림 dedup 은 막힌 줄도 보낸 셈으로 치므로(`notify._seen`) 「보고됨」은 반환값으로만 판정한다.
+
+    게이트에 막힌 것은 `(True, "… · 못 보냄(<사유>)")` 다(사람이 정한 받는 방식이다). 게이트를 지나고 발송이 실패한
+    것(`(False, "")`)만 `(False, …)` 다. `burst`·`backoff` 는 `emit_detail` 이 「알렸다」(True)로 돌려주니 보낸 것이다."""
+    now = now or tracker._now()
+    emit = emit or notify.emit_detail
+    today = _day(now)
+    release(conn, now)
+    try:
+        last = json.loads(tracker.setting_get(conn, DIGEST_KEY) or "{}")
+    except ValueError:
+        last = {}
+    since = (last.get("at") if isinstance(last, dict) else "") or _shift(now, -1)
+    d = digest(conn, since, now)
+    line = _summary_line(d)
+    has = d["items"] or d["rejected"] or d["reversed"] or d["held_unreported"]
+    sent, gate, ok = False, "", True
+    if not has:
+        line += " · 실을 것 없음"
+    else:
+        sent, gate = emit(DIGEST_KIND, d["title"], body=d["body"], url=d["url"], prio=3,
+                          dedup=f"dispose-{today}", dedup_sent_only=True)
+        sent = bool(sent)
+        if sent:
+            for iid in d["held_unreported"]:
+                tracker.add_log(conn, iid, f"{REPORT_HEAD} {today} 위임 처분 요약에 실었다")
+            line += " · 보냄"
+        elif gate:
+            line += f" · 못 보냄({gate})"
+        else:
+            ok = False
+            line += " · 발송 실패"
+    counts = dict(d["counts"], 거절=d["rejected"], 되돌림=d["reversed"], 풀림=d["released"])
+    tracker.setting_set(conn, DIGEST_KEY, json.dumps(
+        {"at": now if sent else since, "sent": sent, "gate": gate, "counts": counts}, ensure_ascii=False))
+    return ok, line
+
+
+def run_batch():
+    """카탈로그 진입점(`batch.RUNNERS["dispose_digest"]`). `(ok, 한 줄)`."""
+    conn = tracker.connect()
+    try:
+        return run_digest(conn)
+    finally:
+        conn.close()
+
+
+# ── 표본 대조(Task 5, 설계 6.4·6.7, 결정 1963.3) ─────────────────────────
+
+SAMPLE_TITLE = "위임 처분 표본 대조"   # 표본 결정 제목 머리 — `위임 처분 표본 대조 — <요지>`. 점수(`sample_score`)가 이 글자로 센다
+SAMPLE_DAYS = 7                        # 모집단 창 — 지난 7일의 효과 줄. 요약의 표본 줄도 같은 창이다
+# 감사 이슈 태그 — 「기록만」·「이어서」 표본을 항목마다 다는 늘 열린 이슈 하나(결정 1963.3). 그 발견처는 거의 다 하루
+# 안에 닫혀(11-01~11-12 판 밖 등록 결정 80건 중 75건) 거기 달면 표본이 알림 없이 만료된다(`batch._decision_issue_live`).
+AUDIT_TAG = "위임감사"
+AUDIT_TITLE = f"{SAMPLE_TITLE} — 기록만·이어서 감사"
+AUDIT_BODY = ("주 1회 위임 처분 표본 대조(`dispose-sample`)가 「기록만」·「이어서」 처분의 표본 결정을 항목마다 여기 단다. "
+              "발견처는 대개 하루 안에 닫혀 거기 달면 결정이 알림 없이 만료되기 때문이다. 결정마다 「맞았다」(기본값)·"
+              "「등록했어야 했다」·「물었어야 했다」 중 하나로 답한다. 닫으면 다음 표본 대조가 새로 만든다.")
+# 처분별 보기 — 보기 1(「맞았다」)이 기본값이다(기한 뒤 자동 확정 — 일치율은 사람 답만 센다).
+SAMPLE_OPTIONS = {
+    "등록만": ("맞았다", "띄웠어야 했다", "기록만이 맞았다", "물었어야 했다"),
+    "기록만": ("맞았다", "등록했어야 했다", "물었어야 했다"),
+    "이어서": ("맞았다", "등록했어야 했다", "물었어야 했다"),
+    "자가 승인": ("맞았다", "물었어야 했다"),
+}
+_ON_TARGET = {"등록만": re.compile(r"^등록만 #(\d+)"), "자가 승인": re.compile(r"→ #(\d+)")}   # 그 새 이슈에 단다
+_GIST_RE = re.compile(r"「([^」]*)」")
+_KEY_HEAD = "효과 줄 "   # 표본 결정 본문 첫 줄 `효과 줄 <로그 id>` — `#` 를 붙이지 않는다(본문의 `#N` 은 이슈 번호로 읽힌다)
+_UNSET = object()
+
+
+def audit_issue(conn):
+    """감사 이슈 번호 — 태그 `AUDIT_TAG` 가 달리고 닫히지 않은 가장 작은 번호. 없으면 만든다.
+
+    담당 `me` 로 만든다 — 이슈 정리자 후보(담당 빔)도 발사 큐(담당 `claude`)도 아니고, 열린 결정이 있으면 목록 칩이
+    사람 차례로 보인다. `위임대기`·`hold:no-launch` 는 달지 않는다(앞것은 요약이 떼고, 뒷것은 칩이 결정 제목을
+    가린다). `source` 는 비운다 — 같은 `source` 가 있으면 `tracker.create` 가 None 이라 닫은 뒤 새로 못 만든다."""
+    row = conn.execute("SELECT id FROM issue_task WHERE state<>'done' AND " + _has_hold_sql("issue_task") +
+                       " ORDER BY id LIMIT 1", (AUDIT_TAG,)).fetchone()
+    if row:
+        return row["id"]
+    new = tracker.create(conn, AUDIT_TITLE, body=AUDIT_BODY, tags=AUDIT_TAG, owner="me", size="S",
+                         src=("batch", SAMPLE_TITLE))
+    if not new:
+        raise RuntimeError("감사 이슈를 만들지 못했다")
+    return new
+
+
+def _defang(text):
+    """표본 결정의 글이 그 결정이 달린 이슈를 해치지 않게 무른다(Review Focus 3).
+
+    ① 판 밖 등록 물음(`tracker.REGISTER_ASK_RE`)으로 읽히면 그 이슈의 닫기 게이트가 처리 줄을 요구한다 — `[판 밖 등록]`
+    글자를 빼고, 그래도 걸리는 자리는 `…` 로 접는다(걸린 자리는 늘 두 글자 넘게 길어 고리는 끝난다). ② 경계 낱말
+    (`decisions.BOUNDARY_WORDS` — `decisions.is_boundary` 가 보는 그 목록)이 있으면 자동 확정이 못 닫아 기한 뒤
+    `batch.hold_undecided_issues` 가 그 이슈를 보류로 끌어간다 — 낱말마다 `…` 로 바꾼다. `…` 는 어느 쪽 글자도
+    아니라 바꿈이 새 걸림을 만들지 않는다."""
+    import decisions
+    text = (text or "").replace(SELF_TITLE, "").strip()
+    while (m := tracker.REGISTER_ASK_RE.search(text)):
+        text = text[:m.start()] + "…" + text[m.end():]
+    for w in decisions.BOUNDARY_WORDS:
+        text = text.replace(w, "…")
+    return text
+
+
+def _population(conn, now):
+    """지난 `SAMPLE_DAYS` 일의 효과 줄 — `(로그 id, 발견처, 처분, 머리 뗀 글)` 목록(id 순). 출처 `dispose` 만 센다."""
+    out = []
+    for r in conn.execute("SELECT id, issue_id, text FROM issue_log WHERE src_kind=? AND text LIKE ? AND at>=?"
+                          " ORDER BY id", (SRC_KIND, HEAD + "%", _shift(now, -SAMPLE_DAYS))):
+        k = _effect_kind(r["text"])
+        if k is not None:
+            out.append((r["id"], r["issue_id"], k, r["text"][len(HEAD):].strip()))
+    return out
+
+
+def _sampled_keys(conn):
+    """이미 표본이 된 효과 줄 id — 표본 결정 본문 첫 줄 **전체**가 `효과 줄 <id>` 인 것만(접두 비교면 12 가 123 을 먹는다)."""
+    keys = set()
+    for (body,) in conn.execute("SELECT body FROM issue_decision WHERE title LIKE ?", (SAMPLE_TITLE + " — %",)):
+        first = (body or "").split("\n", 1)[0]
+        if first.startswith(_KEY_HEAD) and first[len(_KEY_HEAD):].isdecimal():
+            keys.add(int(first[len(_KEY_HEAD):]))
+    return keys
+
+
+def _target_ok(conn, iid, agents):
+    """「등록만」·「자가 승인」 대상에 표본 결정을 달아도 되나(리뷰 I2·Review Focus 3).
+
+    닫혔으면(결정이 알림도 확정도 없이 만료된다) · `doing` 이거나 산 세션이 있으면(열린 결정이 그 세션의 닫기를
+    막는다) · 결정 대기(`wait:decision` — 결정 답 재개가 늦어진다) · 이미 표본 결정이 있으면 안 된다. 세션 조회가
+    실패했으면(`agents` None) 세션이 붙은 이슈는 모르는 채 달지 않는다."""
+    import issues
+    row = tracker.get(conn, iid)
+    if row is None or row.get("state") in ("done", "doing"):
+        return False
+    if tracker.WAIT_DECISION_TAG in tracker.norm_tags(row.get("tags") or "").split(","):
+        return False
+    if conn.execute("SELECT 1 FROM issue_decision WHERE issue_id=? AND title LIKE ?",
+                    (iid, SAMPLE_TITLE + " — %")).fetchone():
+        return False
+    if agents is None:
+        return not tracker.sessions_for(conn, iid)
+    return not issues.live_sessions_of(conn, iid, agents)
+
+
+def _reason(conn, origin, gist, lid):
+    """효과 줄의 근거 — 발견처의 자체 결정 `[판 밖 등록] <요지>` 가운데 그 줄보다 앞선 가장 최근 것의 본문(없으면 '')."""
+    row = conn.execute(
+        "SELECT body FROM issue_decision WHERE issue_id=? AND title=?"
+        " AND created <= (SELECT at FROM issue_log WHERE id=?) ORDER BY seq DESC LIMIT 1",
+        (origin, f"{SELF_TITLE} {gist}", lid)).fetchone()
+    return (row["body"] or "").strip() if row else ""
+
+
+def sample(conn, now, *, k, rng, agents=_UNSET):
+    """주 1회 표본 — 지난 7일 효과 줄에서 `k` 건을 무작위로 골라 결정을 단다. `(결정을 단 이슈, 결정 id)` 목록.
+
+    「등록만」·「자가 승인」은 효과 줄의 새 번호에 단다(`_target_ok` 가 거르는 것은 모집단에서 뺀다). 「기록만」·「이어서」는
+    감사 이슈(`audit_issue`)에 항목마다 단다 — 발견처가 닫혔거나 돌고 있어도 뽑는다(결정이 거기 달리지 않는다). 이미
+    표본이 된 효과 줄은 다시 뽑지 않는다(같은 주 재실행). 결정은 기본값 1(「맞았다」)이고 `log_id` 는 비운다(그 칸은 같은
+    이슈 안의 물음 줄을 가리킨다). 본문은 첫 줄 `효과 줄 <로그 id>`, 감사 이슈면 둘째 줄 `발견처 #<번호>`, 그 아래 효과
+    줄 글과 근거다. `agents` 를 안 넘기면 지금 산 세션을 묻는다(`issues._launch_agents`, 실패는 None)."""
+    if k <= 0:
+        return []
+    import decisions
+    if agents is _UNSET:
+        import issues
+        agents = issues._launch_agents()
+    done = _sampled_keys(conn)
+    eligible = []
+    for lid, origin, kind, rest in _population(conn, now):
+        if lid in done:
+            continue
+        target = None
+        if kind in _ON_TARGET:
+            m = _ON_TARGET[kind].search(rest)
+            if not m:
+                continue
+            target = int(m.group(1))
+            if not _target_ok(conn, target, agents):
+                continue
+        eligible.append((lid, origin, kind, rest, target))
+    picked = sorted(rng.sample(eligible, min(k, len(eligible))))
+    out, used = [], set()
+    for lid, origin, kind, rest, target in picked:
+        if target is not None and target in used:
+            continue        # 한 이슈에 표본 결정은 하나(같은 새 번호를 가리키는 효과 줄이 둘)
+        m = _GIST_RE.search(rest)
+        gist = (m.group(1) if m else rest).strip()
+        lines = [f"{_KEY_HEAD}{lid}"] + ([f"발견처 #{origin}"] if target is None else []) + [_defang(rest)]
+        why = _reason(conn, origin, gist, lid)
+        if why:
+            lines.append(f"근거: {_defang(why)}")
+        title = f"{SAMPLE_TITLE} — {_defang(gist) or kind}"
+        body = "\n".join(lines)
+        # 제목과 본문의 이음매에 걸렸거나 짜 맞춘 결정이 아직 경계 결정이면 — 요지를 접는다
+        if (tracker.REGISTER_ASK_RE.search(f"{title} {body}")
+                or decisions.is_boundary({"title": title, "body": body})):
+            title = f"{SAMPLE_TITLE} — {kind}"
+        where = target if target is not None else audit_issue(conn)
+        did = tracker.add_decision(conn, where, title=title, body=body,
+                                   options=list(SAMPLE_OPTIONS[kind]), default_opt=1)
+        if target is not None:
+            used.add(target)
+        out.append((where, did))
+    return out
+
+
+def sample_score(conn, since):
+    """`since` 뒤에 단 표본 결정의 `(표본 수, 사람 답 수, 일치 수)`. 사람 답은 `answered_by ∈ sessionsteps.PERSON` 만
+    — 자동 확정(`default-auto`)은 「감사 안 됨」이라 일치율을 오염하지 않는다. 일치는 사람 답 중 `answer_opt == 1`."""
+    import sessionsteps
+    n = person = match = 0
+    for r in conn.execute("SELECT state, answered_by, answer_opt FROM issue_decision WHERE title LIKE ? AND created>=?",
+                          (SAMPLE_TITLE + " — %", since)):
+        n += 1
+        if r["state"] == "answered" and r["answered_by"] in sessionsteps.PERSON:
+            person += 1
+            match += r["answer_opt"] == 1
+    return n, person, match
+
+
+def run_sample(conn, now=None, *, rng=None, agents=_UNSET, emit=None):
+    """표본 대조 한 번 — 출처 `BATCH_SRC`(「위임 처분 표본 대조」)를 심고 `_run_sample` 을 부른다."""
+    return _as_batch(SAMPLE_TITLE, _run_sample, conn, now, rng=rng, agents=agents, emit=emit)
+
+
+def _run_sample(conn, now=None, *, rng=None, agents=_UNSET, emit=None):
+    """표본 대조 한 번 — `(ok, 한 줄)`. `k = dispose.sample_k`, 0 이면 아무것도 하지 않는다(감사 이슈도 안 만든다).
+
+    단 결정은 알림 하나로 묶어 보낸다(`hold_review.ask` 꼴 — 결정마다 깨우면 K 통이 온다). 폰까지 갔을 때만 결정마다
+    알림 시각을 찍고(그 시각이 자동 확정 기한의 시작이다), 안 찍힌 결정은 `batch.wake_quiet_decisions` 가 다시 민다."""
+    now = now or tracker._now()
+    k = defaults.get(conn, "dispose.sample_k")
+    if not k:
+        return True, "표본 대조 0건(꺼짐 — 위임 처분 표본 수 0)"
+    got = sample(conn, now, k=k, rng=rng or random.Random(), agents=agents)
+    if not got:
+        return True, "표본 대조 0건(뽑을 위임 처분 없음)"
+    emit = emit or notify.emit_detail
+    cut = len(SAMPLE_TITLE) + len(" — ")
+    lines = [f"#{w} {tracker.get_decision(conn, did)['title'][cut:]}" for w, did in got]
+    pushed, gate = emit("decision", f"🧭 {SAMPLE_TITLE} {len(got)}건 — 맞았는지 묻는다",
+                        body="\n".join(lines)[:300], url=f"{config.OPS_SVC_BASE}/decisions", prio=3,
+                        tags=["compass"], dedup=f"dispose_sample:{_day(now)}")
+    if pushed:
+        for _w, did in got:
+            tracker.mark_decision_notified(conn, did)
+    tail = "알림 보냄" if pushed else f"알림 못 보냄({gate or '실패'})"
+    return True, f"표본 대조 {len(got)}건 — " + " · ".join(f"#{w}" for w, _d in got) + f" · {tail}"
+
+
+def run_sample_batch():
+    """카탈로그 진입점(`batch.RUNNERS["dispose_sample"]`). `(ok, 한 줄)`."""
+    conn = tracker.connect()
+    try:
+        return run_sample(conn)
+    finally:
+        conn.close()

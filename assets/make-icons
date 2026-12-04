@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# console-icon.svg → console-icon-512.png / -192.png 재생성.
+# 팀 모드 아이콘 console-icon-team.svg(이슈 #1263)도 같은 꼴로 -team-512/-192 를 굽는다.
+# 아이콘을 고칠 땐 SVG 만 고치고 이 스크립트를 돌린다(산출 PNG 도 커밋한다 —
+# 콘솔은 표준 라이브러리만 쓰는 런타임이라 서빙 시점에 변환기를 두지 않는다).
+# 의존: google-chrome(래스터화) + python3-PIL(축소). 둘 다 개발 머신에만 필요하다.
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+for stem in console-icon console-icon-team; do
+  google-chrome --headless=new --disable-gpu --hide-scrollbars \
+    --user-data-dir="$tmp/profile" --default-background-color=00000000 \
+    --window-size=512,512 --screenshot="$tmp/$stem.png" \
+    "file://$PWD/$stem.svg" >/dev/null 2>&1
+  python3 - "$tmp/$stem.png" "$stem" <<'PY'
+import sys
+from PIL import Image
+src = Image.open(sys.argv[1]).convert("RGBA")
+stem = sys.argv[2]
+src.save(f"{stem}-512.png", optimize=True)
+src.resize((192, 192), Image.LANCZOS).save(f"{stem}-192.png", optimize=True)
+print("생성:", stem, src.size, "→ 512 / 192")
+PY
+done

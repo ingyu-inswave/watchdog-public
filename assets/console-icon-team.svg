@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="팀 관제소">
+  <!-- 팀 관제소 앱 아이콘(이슈 #1263). console-icon.svg 와 같은 레이더를 청록 바탕에 얹었다 —
+       개인 콘솔과 가르는 일은 바탕색이 한다(16px 에선 배지 글자가 안 읽힌다).
+       레이더 = 감시(watch), 중앙 점 = 제어.
+       색: 바탕 #0f766e(청록), 고리 #2fa597, 스윕·중심 흰색 계열.
+       PNG(console-icon-team-192/512)는 이 파일에서 굽는다 — assets/make-icons 참조. -->
+  <rect width="512" height="512" rx="112" fill="#0f766e"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#2fa597" stroke-width="14"/>
+  <circle cx="256" cy="256" r="92" fill="none" stroke="#2fa597" stroke-width="14"/>
+  <!-- 스윕: 중심에서 우상단으로 열린 부채꼴 -->
+  <path d="M256 256 L256 92 A164 164 0 0 1 372 140 Z" fill="#e6fffb" opacity="0.9"/>
+  <!-- 스윕 선단 -->
+  <path d="M256 256 L372 140" stroke="#ffffff" stroke-width="16" stroke-linecap="round"/>
+  <!-- 중심 = 제어 -->
+  <circle cx="256" cy="256" r="30" fill="#ffffff"/>
+  <!-- 잡힌 신호 두 점 -->
+  <circle cx="168" cy="330" r="20" fill="#35d07f"/>
+  <circle cx="340" cy="332" r="14" fill="#f2c94c"/>
+</svg>

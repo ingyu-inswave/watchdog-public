@@ -1,0 +1,7 @@
+[claude-test] pytest : 실패 · rc=1 · 1 failed, 12014 passed, 3 skipped, 36 subtests passed in 103.17s (0:01:43)
+[claude-test] pytest 진 테스트 · FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal
+[claude-test] plugin-edgesquare : 실행됨 · 503 passed in 6.05s
+[claude-test] plugin-personal : 실행됨 · 485 passed in 14.20s
+[claude-test] plugin-hooks : 실행됨 · 3/3 파일 rc=0
+[claude-test] diff-report : 실행됨 · 561 passed in 35.00s
+[claude-test] 판정 : RED

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""coord-handover — 조정자 세대를 교체한다(이슈 #841 spec 9.4). 현재 조정자 자신이나 사람이 부른다.
+
+    bin/coord-handover [--model m] [--effort e]     # 안 주면 현재 조정자의 발사 값을 물려받는다
+
+조정자는 교체를 부른 뒤 턴을 끝낸다 — 옛 세대 정지는 관제소가 잠금 정리로 확인한다. 부르기 전에 원장을
+먼저 갱신한다(원장이 인계문이다).
+
+판정과 발사는 전부 관제소(`coord.handover`)가 한다 — 이 스크립트는 묻고 답을 종료 코드로 옮길 뿐이다.
+관제소는 아래 다섯 단계를 차례로 밟고, 1·2단계에서 걸리면 아무것도 바꾸지 않는다:
+
+  1. 열린 조정 이슈에 coord 인계 잠금이 열려 있으면 거절한다(교체 직후) — 새 세대가 첫 화면을 잘못 읽고
+     바로 또 넘기는 인계 고리를 막는다.
+  2. 열린 조정 이슈마다 원장의 마지막 갱신([계획 원장] 로그 시각)이 그 이슈에 마지막으로 전달된 사건보다
+     새것인지 본다. 낡았으면 「원장부터 갱신하라(#N)」로 거절한다.
+  3. 새 세대를 띄운다. model·effort 는 현재 조정자의 발사 행에서 물려받고 --model·--effort 가 이긴다.
+     발사문 첫머리에 「교체는 앞 세대가 이미 했다 — 다시 하지 마라.」가 붙는다.
+  4. 띄웠으면 조정자 칸을 새 세대로 바꾸고, 새 세대를 열린 조정 이슈 전부에 붙이고, 조정 이슈마다 coord
+     잠금을 남긴다. 못 띄우면 칸을 바꾸지 않고 옛 세대를 둔다.
+  5. 옛 세대 정지는 인계 잠금 정리가 맡는다 — 관제소가 띄운 옛 세대가 120초 넘게 살아 있으면 정지를 한
+     번 보내고, 그 뒤 60초가 지나도 살아 있으면 사람에게 한 번 알린다.
+
+부르는 쪽은 현재 조정자(`X-Watchdog-Session` 이 칸의 세션)이거나 사람(세션 밖 터미널)이다 — 다른 세션이
+부르면 관제소가 거절한다.
+
+종료 코드: 0 교체, 1 거절(관제소가 4xx 로 답했다), 2 못 물어봄(토큰 없음·연결 실패·5xx — 발사 실패 502
+포함·JSON 아님·인자 꼴이 틀림). 0·1 이면 stdout 한 줄이 관제소가 준 `msg` 이고, 2 면 사유가 stderr 로 간다.
+
+토큰과 주소는 `config.cli_token` 이 찾는다 — `WATCHDOG_TOKEN`(주소는 `WATCHDOG_OPS`, 기본값
+config.OPS_SVC_BASE), 실행기가 띄운 세션이면 그 세션 토큰 파일(주소는 실행기 설정의 `console`),
+아니면 `~/.watchdog/token` — coord-launch·relay-guard 와 같은 관례다."""
+import http.client
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from claude_run import EFFORT_LEVELS, MODELS  # noqa: E402
+from config import cli_request, cli_token  # noqa: E402
+
+# 허용값은 관제소와 같은 목록이다 — 관제소는 목록 밖 값을 말없이 물려받기로 떨어뜨리므로 여기서 거절한다.
+ALLOWED = {"--model": MODELS, "--effort": EFFORT_LEVELS}
+USAGE = (f"usage: coord-handover [--model {'|'.join(MODELS)}] "
+         f"[--effort {'|'.join(EFFORT_LEVELS)}]")
+# 관제소는 조정자 잠금(`coord._LOCK` — 다른 호출의 이어 깨우기 ~20초)을 기다린 뒤 원격에 새 세대를 띄우고
+# 답한다(`coord.CALL_VIA_CONSOLE_TIMEOUT_S` 와 같은 이유).
+TIMEOUT_SEC = 90
+
+
+def parse_args(argv):
+    """{"model", "effort"} — 안 준 것은 빈 값(관제소가 물려준다). 꼴이 틀리면 None: 모르는 인자, 값 없는
+    옵션, 허용값 밖 값, 같은 옵션 두 번."""
+    args, out = argv[1:], {"model": "", "effort": ""}
+    while args:
+        if len(args) < 2 or args[0] not in ALLOWED or args[1] not in ALLOWED[args[0]]:
+            return None
+        key = args[0][2:]
+        if out[key]:
+            return None
+        out[key] = args[1]
+        args = args[2:]
+    return out
+
+
+def cannot_ask(why):
+    print(why, file=sys.stderr)
+    return 2
+
+
+def main(argv):
+    query = parse_args(argv)
+    if query is None:
+        return cannot_ask(USAGE)
+    token, base = cli_token()
+    if not token:
+        return cannot_ask("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        with cli_request("coord-handover", f"/api/coord/handover?{urllib.parse.urlencode(query)}", data=b"", method="POST",
+                         timeout=TIMEOUT_SEC, resolved=(token, base)) as resp:
+            code, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        # 시간이 넘었으면 끊은 쪽이 이 스크립트라 관제소는 아직 교체하는 중일 수 있다.
+        late = isinstance(getattr(e, "reason", e), TimeoutError)
+        return cannot_ask(f"관제소에 닿지 못했다({base}): {e}"
+                          + (" — 관제소가 아직 교체하는 중일 수 있다. 조정 이슈의 세션을 확인한 뒤 "
+                             "다시 불러라" if late else ""))
+    text = raw.decode("utf-8", "replace")
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if not isinstance(obj, dict):
+        return cannot_ask(f"관제소 답이 JSON 이 아니다(HTTP {code}): {text.strip()[:200]}")
+    msg = " ".join(str(obj.get("msg") or obj.get("error") or "").split())
+    if code == 200:
+        print(msg)
+        return 0
+    if 400 <= code < 500:
+        print(msg)
+        return 1
+    return cannot_ask(f"관제소 오류 {code}: {msg}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

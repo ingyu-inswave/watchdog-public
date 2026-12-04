@@ -1,0 +1,1573 @@
+/* 이슈 화면 세션 대화(이슈 #769 → #807 → #2112) — 입력, 이미지 붙여넣기·끌어다 놓기·고르기, 미리보기, 보내기,
+   답 조각 다시 받기. 조각(`/issues/<id>/sessionchat?sid=&stamp=`)은 서버가 세션 기록 파일에서 그린다. 입력칸은 조각
+   밖이라 쓰던 글이 안 지워진다. 파일은 형식으로 거르지 않는다 — 이미지 판별은 서버가 앞 바이트로 하고, 이미지가 아닌
+   파일(로그·압축)도 받는다(이슈 #2022). 미리보기는 이미지만 그림, 그 밖은 이름 칩이다.
+   그리기(이슈 #2112 설계 5.11): 첫 조각과 `.sc-log` 없는 옛 꼴은 통째로 갈아 끼운다. 그 뒤로는 줄마다 열쇠(`data-k`)와
+   지문(`data-h`)으로 맞춰(`merge`) 같은 줄은 노드째 두고, 바뀐 줄은 사람 상태(펼침·고른 보기·보는 물음·카드 안 스크롤)를
+   옮겨(`carry`) 바꾼다. 머리 칸 `.sc-headx`·지금 줄 자리 `.sc-mid`·서브에이전트 줄 `.sc-subx` 는 패널의
+   `.sc-headslot`·`.sc-midslot`·`.sc-subslot` 으로 옮긴다.
+   조작(판 2, 설계 5.10): 지금 줄·카드·사다리의 `data-act` 단추가 `POST …/sessionchat/<조작>`(`op`)을 부른다. 안 닿음과
+   늦음은 붙박이 알림 줄(`.sc-noteslot`, 결정 59), 끄기는 확인 칸(`.sc-confirmslot`, 결정 21)을 거친다. 카드·확인 칸이 선
+   동안 작성칸은 접힌다(`.sc-unfold`, 결정 17).
+   다시 받기(설계 5.1): 마지막 조각이 `data-wait="1"` 이고 탭이 보이면 `&wait=1` 로 바뀔 때까지 기다리는 요청을 건다 —
+   200·304 를 받으면 곧바로 다음 기다림이다(꺼진 세션도 기다린다 — 다른 기기가 깨우면 1초 안에 본다). 아니면(상한 넘김·
+   팀 모드) 5초 폴링이고, 탭이 보이고 (세션이 살아 있거나, 보낸 뒤 120초 안이거나, 조각이 직전과 달라졌거나, 세션 목록을
+   못 물어봤을 때) 돈다. 보낸 직후는 즉시·2초·5초. 실패하면 5초 뒤 폴링 한 번, 그 답이 다시 `data-wait` 를 정한다. 탭이 숨으면 기다리는 요청을 끊는다.
+   지난 조각의 stamp 를 같이 보내 같으면 304 다. 이벤트 스트림은 없다.
+   초 세기: 서버는 시작·마감 시각만 `data-t0` 로 주고 여기서 1초마다 센다(그린 직후에도 한 번).
+   묶기는 뿌리(`.sc[data-iid]`)마다 한 번이다(이슈 #1181). 대화 면은 실린 자리에서 뿌리(id `sessionchat`)를 바로
+   묶는다 — 흐름 상세 패널에는 세션 대화가 없고 /issues 는 이 스크립트를 싣지 않는다(이슈 #2245). 문서에서 떨어진
+   뿌리는 다시 받기·초 세기를 멈춘다(안 멈추면 뿌리를 갈아 끼울 때마다 주기가 하나씩 쌓인다). `window.scBind` 는
+   시험이 뿌리를 직접 묶는 길이다.
+   대화 면(이슈 #2245, 뿌리 `.sc.talk` — id 는 옛 그대로 `sessionchat`): 흐름 조각을 `data-flow` 에서 받고(`from`·`before`·
+   `session` 커서 — `data-frag` 는 전 화면 `frag.js` 가 처음에 받아 갈아 끼우는 이름이라 쓰지 않는다), 흐름 상자 `.sc-body` 가 굴린다. 앞 회차 줄·잘린 앞부분 단추는 커서를 바꿔 stamp 없이 곧바로 받고 보던 줄을
+   그대로 둔다. 처음 자리는 `#s-<sid8>` 해시 이음매 아니면 맨 아래(판단 30), 끊기면 지금 줄이 「상태 모름」 + [다시 받기](판단
+   40), 받는 세션은 작성 줄 맨 앞 칩(조각의 `.sc-whox` → `.tk-whoslot`)이 여는 시트(`.tk-sheet`)에서 고르고 흐름은 비우지
+   않는다. 조각의 탭 상태(`.sc-tabx`)는 머리 `.tk-tabslot` 으로 가고 그 상태 낱말이 대화 링크 이름(「대화 — 종료됨」)이 된다.
+   `data-lock` 은 글 칸·보내기를 잠그고, `data-ph` 가 있으면(종료됨·보관 지남) 그것이 입력칸 안내다(#2291). 자판이 올라오면 뿌리를 `visualViewport` 에 맞춘다(판단 39). 면을 오갈 때 흐름 자리·편
+   줄·커서를 `sessionStorage` `talk:<iid>` 에 남긴다(16절 29). 팀 모드 대화 면은 폼이 없다 — 보기만 돈다. */
+(function(){
+  if (typeof window !== 'undefined') { window.scBind = bind; window.scMerge = merge; }
+
+/* 열쇠 맞추기(설계 5.11) — 옛 기록(`old`)을 새 기록(`neu`)의 차례로 맞춘다. 같은 열쇠·같은 지문은 옛 노드를 그대로
+   두고(초점·펼침·스크린리더 알림이 흔들리지 않게), 지문이 다르면 사람 상태를 옮겨 새 노드로 바꾼다. 새 열쇠 수를 돌려준다 */
+function merge(old, neu){
+  var keep = {}, prev = null, added = 0;
+  Array.prototype.slice.call(old.children).forEach(function(n){
+    var k = n.getAttribute('data-k'); if (k && !keep[k]) keep[k] = n; else n.remove(); });
+  Array.prototype.slice.call(neu.children).forEach(function(n){
+    var k = n.getAttribute('data-k'), o = k ? keep[k] : null, put = n;
+    if (o) { delete keep[k]; if (o.getAttribute('data-h') === n.getAttribute('data-h')) put = o; else carry(o, n); }
+    else added++;
+    var at = prev ? prev.nextSibling : old.firstChild;
+    if (put !== at) old.insertBefore(put, at);
+    if (o && put !== o) o.remove();
+    prev = put;
+  });
+  Object.keys(keep).forEach(function(k){ keep[k].remove(); });
+  return added;
+}
+/* 카드 안 스크롤은 문서에 붙은 뒤에야 먹는다 — 그린 쪽이 노드를 넣은 뒤 비운다(`settle`) */
+var later = [];
+function each(el, s, f){ if (el && typeof el.querySelectorAll === 'function') Array.prototype.forEach.call(el.querySelectorAll(s), f); }
+function has(el, c){ return !!(el && el.classList && el.classList.contains(c)); }
+/* 한 쌍(같은 열쇠의 옛·새 노드)의 펼침 — `details` 의 open, 도구 줄의 `.open` 과 `aria-expanded`, 대화 면 묶음(`.tb`)의
+   `.open` 과 머리 `.tg` 의 `aria-expanded`(묶음에 줄이 더 붙으면 지문이 바뀐다, #2245 판단 8) */
+function same(a, b){
+  if ('open' in a && 'open' in b && a.tagName === b.tagName) b.open = !!a.open;
+  if ((has(a, 'tool') || has(a, 'tb')) && b.classList) {
+    var on = has(a, 'open'), t = has(a, 'tb') ? (b.querySelector ? b.querySelector('.tg') : null) : b;
+    if (on) b.classList.add('open'); else b.classList.remove('open');
+    if (t && t.setAttribute) t.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+}
+/* 바뀐 줄로 사람 상태를 옮긴다 — 자기와 안쪽 열쇠 줄의 펼침, 고른 보기(이름·값 짝), 「다른 답」 글(`data-q`), 보는 물음,
+   카드 안 스크롤. 없는 API(가짜 DOM)는 건너뛴다 */
+function carry(o, n){
+  same(o, n);
+  if (typeof o.querySelectorAll !== 'function' || typeof n.querySelectorAll !== 'function') return;
+  var byK = {}, picked = {}, other = {};
+  each(n, '[data-k]', function(x){ byK[x.getAttribute('data-k')] = x; });
+  each(o, '[data-k]', function(x){ var y = byK[x.getAttribute('data-k')]; if (y) same(x, y); });
+  /* 고른 보기는 이름·값 짝으로 옮긴다 — 이름(`cq-<도구 id>-<물음>`)에 카드가 들어 있어 다른 카드로 새지 않는다 */
+  each(o, 'input[name]', function(x){ picked[x.name + '\n' + x.value] = x.checked; });
+  each(n, 'input[name]', function(x){ var k = x.name + '\n' + x.value; if (k in picked) x.checked = picked[k]; });
+  /* 「다른 답」 글·보는 물음·카드 안 스크롤은 같은 카드(`data-tid`)일 때만 — 다른 카드(다른 세션·새 질문)로 새면 첫 물음을
+     놓치고 남의 글이 들어간다 */
+  var oc = has(o, 'cq') ? o : o.querySelector('.cq'), nc = has(n, 'cq') ? n : n.querySelector('.cq');
+  var tid = oc && oc.getAttribute('data-tid');
+  if (!tid || !nc || nc.getAttribute('data-tid') !== tid) return;
+  each(oc, '.other[data-q]', function(x){ other[x.getAttribute('data-q')] = x.value; });
+  each(nc, '.other[data-q]', function(x){ var q = x.getAttribute('data-q'); if (q in other) x.value = other[q]; });
+  var tab = oc.querySelector('[role=tab][aria-selected=true]'), qi = tab && tab.getAttribute('data-qi');
+  if (qi !== null && qi !== undefined && nc.querySelector('[role=tab][data-qi="' + qi + '"]')) {
+    each(nc, '[role=tab]', function(x){ x.setAttribute('aria-selected', x.getAttribute('data-qi') === qi ? 'true' : 'false'); });
+    each(nc, '.qpane[data-qi]', function(x){ x.hidden = x.getAttribute('data-qi') !== qi; });
+  }
+  if (oc.scrollTop) { var top = oc.scrollTop; later.push(function(){ nc.scrollTop = top; }); }
+  refocus(oc, nc);
+}
+/* 갈린 카드 노드에 초점·캐럿을 옮긴다(합격 측정 D1) — 「다른 답」 글(`.other[data-q]`)이나 보기(이름·값 짝)에 초점이 있었으면
+   새 노드의 같은 칸에 초점과 고른 범위를 되살린다. 옛 노드가 빠지면 초점이 BODY 로 가니 새 노드를 넣고 카드 맞추기(`cards` —
+   서버는 「다른 답」 칸을 숨긴 채 그리고 `cardSync` 가 편다)가 끝난 뒤(`refocused`) 한다 — 숨은 칸에는 초점이 안 간다 */
+function refocus(oc, nc){
+  var ae = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!ae || typeof oc.contains !== 'function' || !oc.contains(ae)) return;
+  var to = null, q = ae.getAttribute ? ae.getAttribute('data-q') : null;
+  if (has(ae, 'other') && q !== null) to = nc.querySelector('.other[data-q="' + q + '"]');
+  else if (ae.name) each(nc, 'input[name]', function(x){ if (!to && x.name === ae.name && x.value === ae.value) to = x; });
+  if (!to || typeof to.focus !== 'function') return;
+  var s = typeof ae.selectionStart === 'number' ? [ae.selectionStart, ae.selectionEnd] : null;
+  focusLater.push(function(){
+    to.focus();
+    if (s && typeof to.setSelectionRange === 'function') { try { to.setSelectionRange(s[0], s[1]); } catch (x) { /* 고를 수 없는 칸 */ } }
+  });
+}
+function settle(){ var l = later; later = []; l.forEach(function(f){ f(); }); }
+var focusLater = [];
+function refocused(){ var l = focusLater; focusLater = []; l.forEach(function(f){ f(); }); }
+
+/* 걸린 시간 — 10초 미만은 소수 한 자리, 1분 넘으면 분·초(시안 `sec`) */
+function sec(s){ if(s==null) return ''; if(s<10) return (Math.round(s*10)/10).toFixed(1)+'초'; if(s<60) return Math.floor(s)+'초';
+  var m=Math.floor(s/60), r=Math.floor(s%60); return m+'분'+(r?' '+r+'초':''); }
+function mins(s){ return s>=60 ? Math.floor(s/60)+'분' : Math.max(0,Math.floor(s))+'초'; }
+function z(n){ return (n < 10 ? '0' : '') + n; }
+function clock(ms, withSec){ var d = new Date(ms); return z(d.getHours()) + ':' + z(d.getMinutes()) + (withSec ? ':' + z(d.getSeconds()) : ''); }
+function icon(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+
+/* 작성칸 안내(시안 `phText` — 긴 것, 붙박이 줄의 짧은 것)와 힌트(시안 `cmpHint`) */
+var PH = {busy: ['지금 보내면 도는 도구가 끝난 뒤 이 턴에 끼어 읽힌다', '도구 뒤에 끼어 읽힌다'],
+          gone: ['보내면 세션을 이어 띄운다 — Ctrl+Enter 로 보낸다', '보내면 이어 띄운다'],
+          waking: ['지금 보내면 관제소가 들고 있다가 앞 글 다음에 넘긴다', '앞 글 다음에 읽힌다'],      /* 결정 25 */
+          card: ['카드와 따로 가는 글 — Ctrl+Enter 로 보낸다', '카드와 따로 가는 글']};
+PH.perm = PH.card;
+PH.relay = ['다음 회차에 보낼 글', '다음 회차에 보낼 글'];      /* 대화 면 인계 중(#2245 Task 9) */
+var HINT_CARD = '이 글은 카드 답이 아니다 — 카드가 끝난 뒤 읽힌다',
+    HINT_OFF = '관제소에 닿지 않는 동안 보내면 실패할 수 있다 — 실패하면 글은 칸에 그대로 남는다',
+    HINT_UNKNOWN = '상태를 모른 채 보낸다 — 살아 있으면 바로, 멈췄으면 이어 띄운다';
+/* 못 불러옴(결정 35, 시안 `ALERT_FETCH`) — 기록 위 알림 상자와 「상태 모름」 지금 줄 */
+function alertFetch(at, raw){
+  return '<div class="h">' + icon('report_problem') + '대화를 못 불러왔다</div><div class="meta" title="원문: ' + esc(raw) + '">'
+    + '관제소에 닿지 못했다(네트워크). 저절로 다시 보는 중이다 — 아래는 ' + at + ' 에 받은 기록이다.</div>'
+    + '<button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh') + '지금 다시 보기</button>';
+}
+var NOW_OFF = '<div class="now" role="status" aria-live="polite" data-kind="unknown"><span class="k idle">' + icon('priority_high')
+  + '상태 모름</span><span class="d"><span class="txt">관제소에 닿지 못해 세션 상태를 모른다</span></span></div>';
+var NOW_LOADING = '<div class="now" role="status" aria-live="polite" data-kind="loading"><span class="k idle">' + icon('sync')
+  + '불러오는 중</span><span class="d"><span class="txt">기록과 상태를 받는 중</span></span></div>';
+var SEND_LOST = '못 보냈다 — 관제소에 닿지 못했다. 글은 칸에 그대로 있다';
+/* 대화 면 끊김(판단 40) — 지금 줄 「상태 모름」 + 마지막 200 을 받은 때 + [다시 받기]. 받는 세션 칩은 작성 줄에 그대로 있다.
+   대화 탭은 같은 낱말(`TAB_OFF`, 서버 `talkview.tab_html("unknown")` 꼴 — 점 없음) */
+function nowLost(at){
+  return '<div class="now" role="status" aria-live="polite" data-kind="unknown"><span class="k idle">' + icon('priority_high')
+    + '상태 모름</span><span class="d"><span class="txt">'
+    + (at ? at + ' 뒤로 새 줄을 못 받았다 — 다시 받는 중. 보내기는 된다' : '관제소에 닿지 못해 세션 상태를 모른다 — 다시 받는 중. 보내기는 된다')
+    + '</span></span><span class="acts"><button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh')
+    + '다시 받기</button></span></div>';
+}
+var TAB_OFF = '<span class="st idle" data-kind="unknown" data-word="상태 모름"></span>';
+/* 잠긴 입력칸(판단 26, 서버 `talkview.LOCK_FORM`) — 보내기 자리의 띄우기 링크 글과 안내 */
+var LOCK_FORM = {none: ['세션 띄우기', '보낼 세션이 없다'], expired: ['새 회차 띄우기', '새 회차로 시작한다']};
+
+/* 조작(판 2) — 손잡이 이름(알림 줄이 「<손잡이> 요청이 …」로 부른다), 알림 줄 글(결정 59), 끄기 확인 칸(시안 `confirmKill`) */
+var HANDLE = {stop: '멈춤', 'stop/cancel': '멈춤 취소', kill: '세션 끄기', 'kill-answer': '끄고 답 보내기', card: '답 보내기',
+              resend: '다시 보내기', withdraw: '거두기'};
+var NOTE_UNSTOPPED = '멈춤을 풀고 이 글을 지금 턴에 넣었다 — 세션이 다음 도구 전에 읽는다';
+var WD_LATE = '거두지 못했다 — 이미 세션에 넘어갔다({at}). ';
+var NOHOOK_STOP = '이 세션은 「다음 도구 전 멈춤」을 못 받는다(관제소 밖에서 띄웠거나 이 기능 전에 떴다) — 끄는 길만 있다.';
+var SEEN_NOTE = '(지금 보이는 것 기준)';      /* 확인 칸의 안 읽은 글은 조각이 읽은 기록 꼬리에서 센다 — 끄기는 기록 전체를 본다 */
+/* 목적격 조사 — 끝 글자에 받침이 있으면 「을」 */
+function obj(w){ var c = String(w).charCodeAt(w.length - 1) - 0xAC00; return c >= 0 && c < 11172 && c % 28 ? '을' : '를'; }
+function unreached(h){
+  return esc(h) + ' 요청이 관제소에 닿지 못했다 — 세션은 하던 대로 일한다. 「' + esc(h) + '」' + obj(h) + ' 다시 누른다';
+}
+function lateNote(name, j){
+  var at = esc(j.at || '');
+  if (name === 'stop/cancel' && j.late === 'stopped')
+    return '「멈춤 취소」가 늦었다 — 턴은 ' + at + ' 에 이미 섰다. 이어 가려면 글을 보낸다';
+  if (name === 'stop' && j.late === 'idle')
+    return '「멈춤」이 늦었다 — 세션은 ' + (j.at ? clock(j.at, true) + ' 에 ' : '') + '이미 쉬고 있다';
+  if (name === 'stop' && j.late === 'waiting') return '「멈춤」이 늦었다 — 세션은 카드·권한 확인을 기다리는 중이다';
+  if (j.late === 'gone') return '「' + esc(HANDLE[name]) + '」' + (name === 'stop' ? '이' : '가') + ' 늦었다 — 세션은 이미 꺼졌다';
+  if (name === 'resend' && j.late === 'resent') return '「다시 보내기」가 늦었다 — 이 글은 이미 아래에 다시 보냈다';
+  if (name === 'withdraw' && j.late === 'failed')
+    return '거둘 것이 없다 — 이 글은 이미 전달 안 됨이다' + (at ? '(' + at + ')' : '') + '. 「다시 보내기」로 보낸다';
+  return '';
+}
+/* 카드 — 보이는 보기 이름(시안 `recOf` — 「(Recommended)」·신호등 머리를 뗀다), 물음이 답을 다 갖췄나(시안 `qDone`) */
+function recName(l){
+  var m = /^(.*?)\s*\((Recommended|권장|추천)\)\s*$/i.exec(l);
+  if (m) return m[1];
+  var heads = ['\uD83D\uDFE2', '\uD83D\uDFE1', '\uD83D\uDD34'];
+  for (var i = 0; i < heads.length; i++) if (l.indexOf(heads[i]) === 0) return l.slice(heads[i].length).replace(/^\s+/, '');
+  return l;
+}
+function qDone(p, other){ return p.length > 0 && (p.indexOf('__other') < 0 || String(other || '').trim().length > 0); }
+function confirmHtml(c, kd){
+  var q = kd.unread, li = [];
+  if (c.nohookStop) li.push(NOHOOK_STOP);
+  if (c.card) li.push('질문 카드는 답 없이 닫힌다. 고른 답 「' + esc(c.answer) + '」 는 세션을 이어 띄워 새 글로 넣는다(뜬 뒤 30초쯤).');
+  else if (kd.tool) li.push('지금 도는 ' + esc(kd.tool) + ' 은 결과 없이 끊긴다.');
+  li.push(q.length ? '아직 안 읽은 글 ' + q.length + '건이 사라진다: ' + q.map(function(m){
+      var t = String(m.text || '');
+      return (m.who ? esc(m.who) + ' ' : '') + '<q>' + esc(t.length > 40 ? t.slice(0, 40) + '…' : t) + '</q>';
+    }).join(', ') + ' — 끈 뒤 그 글에 「다시 보내기」가 붙는다' + SEEN_NOTE + '.'
+    : '아직 안 읽은 글은 없다' + SEEN_NOTE + '.');
+  if (!c.card) li.push('다음 글은 세션을 이어 띄워 읽는다(뜬 뒤 30초쯤).');
+  return '<div class="confirm" role="alertdialog" aria-label="세션 끄기 확인"><p><b>'
+    + (c.card ? '세션을 끄고 답을 새 글로 보낸다.' : '세션을 끈다.') + '</b></p><ul>'
+    + li.map(function(x){ return '<li>' + x + '</li>'; }).join('') + '</ul>'
+    + '<div class="acts"><button class="btn" type="button" data-act="kill-cancel">취소</button>'
+    + '<button class="btn risk" type="button" data-act="kill-go">' + icon('stop_circle') + (c.card ? '끄고 답 보내기' : '세션 끄기')
+    + '</button></div></div>';
+}
+/* 맨 아래로 보는 문턱(결정 27) — 기록 끝이 보이는 아래 끝에서 이만큼 안이면 맨 아래를 보고 있는 것이다 */
+var SC_BOTTOM_PX = 48;
+
+function bind(root){
+  /* 대화 면 뿌리는 팀 모드에 폼이 없다(보기만, 설계 5.13) — 그래도 흐름은 받는다 */
+  var talk = has(root, 'talk');
+  if (!root || root.dataset.ready || (!talk && !root.querySelector('form.sc-form'))) return;
+  root.dataset.ready = '1';
+  var iid = root.dataset.iid;
+  var sel = root.querySelector('[name=sid]');
+  var body = root.querySelector('.sc-body');
+  var form = root.querySelector('form.sc-form');
+  var ta = form ? form.querySelector('textarea[name=text]') : null;
+  var pick = form ? form.querySelector('input[type=file]') : null;
+  var prev = form ? form.querySelector('.sc-prev') : null;
+  var err = form ? form.querySelector('.sc-err') : null;
+  var btn = form ? form.querySelector('button[type=submit]') : null;
+  var headslot = root.querySelector('.sc-headslot'), midslot = root.querySelector('.sc-midslot');
+  var subslot = root.querySelector('.sc-subslot');
+  var noteslot = root.querySelector('.sc-noteslot'), confirmslot = root.querySelector('.sc-confirmslot');
+  var unfoldBtn = root.querySelector('.sc-unfold');
+  var newc = root.querySelector('.sc-newc'), dock = root.querySelector('.sc-dockwrap');
+  var files = [];
+  var win = typeof window !== 'undefined' ? window : {};
+  /* 붙박이 줄(1180px 미만, shell.css 와 같은 문턱)은 짧은 안내를 쓴다 — 390 폭에서 긴 안내가 잘렸다(이슈 #1181).
+     폭이 문턱을 넘나들면 따라 바꾼다. 뿌리에 data-ph-dock 이 있을 때만(전체 화면의 dock) */
+  var phDock = root.dataset.phDock, phLong = ta ? ta.placeholder : '', mq = null, block = '';
+  function ph(){
+    if (!ta) return;
+    var narrow = !!(mq && mq.matches) || !!(phone && phone.matches), p = locked() ? null : PH[block];
+    var tp = talk && frag ? ((phone && phone.matches && frag.getAttribute('data-ph-n')) || frag.dataset.ph || '') : '';
+    var v = tp || (p ? p[narrow ? 1 : 0] : ((narrow && phDock) || phLong));
+    if (v !== undefined && ta.placeholder !== v) ta.placeholder = v;
+  }
+  /* 대화 면 폰(판단 32 문턱)과 좁은 창은 짧은 안내 — `PH` 의 둘째 글과 조각의 `data-ph-n`(#2291). 390 폭 글 칸 한 줄에 든다 */
+  var phone = talk && win.matchMedia ? win.matchMedia('(max-width:1179px) and (pointer:coarse),(max-width:767px)') : null;
+  if (phone && phone.addEventListener) phone.addEventListener('change', ph);
+  if (phDock && win.matchMedia) {
+    mq = win.matchMedia('(max-width:1179px)');
+    ph();
+    if (mq.addEventListener) mq.addEventListener('change', ph);
+  }
+  var timer = 0, seq = 0, loadErr = false, shown = null, stamp = '', sentPlan = [], drawnAt = 0;
+  var frag = null, ctl = null, pollOnce = false, off = false, offMid = null, offSub = null, alertEl = null, okAt = 0;
+  var hint = null, newLines = 0, iv = 0;
+  /* 조작 상태 — 도는 조작(하나씩), 알림 줄의 기준 상태(띄운 뒤 첫 조각이 다시 잡는다), 열린 확인 칸, 편 작성칸,
+     카드에서 고른 차례(`pickOrder[tid][qi]`, 노드가 갈려도 남는다), 거두지 못한 글(mid → 시각), 답을 보낸 카드(`sentCard[tid]`) */
+  var opBusy = false, noteOn = false, noteBase = null, confirmC = null, confirmShown = '';
+  var unfolded = false, foldWhy = '', foldLabel = '';
+  var pickOrder = {}, wdLate = {}, sentCard = {};
+  /* 대화 면 — 흐름 커서(`from` 시각 또는 `s:<sid8>`, `before` sid8 → 바이트 위치), 마지막 200 을 받은 때(끊김 글), 커서를 바꿔
+     받은 조각이 오면 보던 줄을 지킨다(`keepView`), 처음 자리를 아직 안 잡았다(`placed`)·해시 이음매를 찾아 한 번 더 받는 중
+     (`anchor`), 머리 탭 상태 자리·시트·잠금 상태 */
+  var from = '', before = {}, got200 = 0, keepView = false, placed = false, anchor = '';
+  var tabslot = talk ? root.querySelector('.tk-tabslot') : null, sheet = talk ? root.querySelector('.tk-sheet') : null;
+  var whoslot = talk && form ? form.querySelector('.tk-whoslot') : null;
+  var lockNow = null, offTab = null, io = null, ioOn = null, launchA = null, lockNote = null;
+  /* 처음 자리 재료(판단 30·16절 29) — 주소 해시의 회차(`#s-<sid8>`)와 이 탭에 남긴 자리. 해시를 따라 새로 온 면은 남긴 자리를
+     안 쓴다 — 돌아온 면(뒤로 가기·새로 고침)만 쓴다. 남긴 커서는 첫 받기부터 싣는다 */
+  var KEY = 'talk:' + iid, saved = null, hashSid = '';
+  if (talk) {
+    try { hashSid = (/^#s-([0-9a-f]{8})$/.exec(win.location.hash || '') || ['', ''])[1]; } catch (x) { hashSid = ''; }
+    try { saved = JSON.parse(win.sessionStorage.getItem(KEY) || 'null'); } catch (x) { saved = null; }
+    if (!saved || typeof saved !== 'object' || (saved.session || '') !== (root.dataset.session || '')) saved = null;
+    if (saved && hashSid && !revisit()) saved = null;
+    if (saved && typeof saved.from === 'string') from = saved.from;
+    if (saved && saved.before && typeof saved.before === 'object') before = saved.before;
+  }
+  function locked(){ return talk && !!form && Object.prototype.hasOwnProperty.call(LOCK_FORM, lockNow || ''); }
+  /* 잠긴 채 그린 대화 면 폼에는 보내기 단추가 없다 — 잠금이 풀리면 보일 단추를 숨겨 지어 둔다(`lockSync`) */
+  if (talk && form && !btn) {
+    btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.className = 'btn pri';
+    btn.innerHTML = icon('send') + ' <span class="sc-lab">보내기</span>';
+    btn.hidden = true;
+    (form.querySelector('.btns') || form).appendChild(btn);
+  }
+
+  /* 뿌리가 문서에서 떨어졌다 — 주기·기다리는 요청·초 세기와 문서 쪽 리스너를 걷는다(떨어진 패널을 붙잡아 두지 않게) */
+  function gone(){
+    if (root.isConnected !== false) return false;
+    clearTimeout(timer);
+    cut();
+    if (iv && win.clearInterval) { win.clearInterval(iv); iv = 0; }
+    if (document.removeEventListener) {
+      document.removeEventListener('visibilitychange', onVis);
+      document.removeEventListener('scroll', onScroll, {capture: true});
+    }
+    if (io) { io.disconnect(); io = null; }
+    if (ro) { ro.disconnect(); ro = null; }
+    if (vv && vv.removeEventListener) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); }
+    if (win.removeEventListener) win.removeEventListener('pagehide', leave);
+    return true;
+  }
+  function base(){ return '/issues/' + iid + '/sessionchat'; }
+  function sid(){ return sel ? sel.value : ''; }
+  /* 대화 면 받는 세션 — 사람이 시트·[그 세션 보기]로 고른 적이 없으면(`pinned` false) 숨은 칸은 서버를 따른다: 흐름은 빈 sid 로
+     받아 서버 `default_sid` 가 고르게 하고, 그린 조각의 `data-sid` 로 칸을 맞춘다(열어 둔 면에 세션이 새로 뜨거나 인계가 와도
+     보내기·카드 답·멈춤이 그 세션으로 간다). `?session=` 보기는 처음부터 고른 것이다 */
+  var pinned = talk && !!root.dataset.session;
+  function flowSid(){ return talk && !pinned ? '' : sid(); }
+  function track(){
+    if (!talk || pinned || !sel || !frag) return;
+    var s = frag.dataset.sid;
+    if (typeof s !== 'string' || s === sel.value) return;
+    sel.value = s;
+    confirmC = null;                                   /* 옛 받는 세션에 연 끄기 확인 칸이 새 세션을 끄지 않게 */
+  }
+  /* 받기 주소 — 옛 뿌리는 세션 조각, 대화 면은 흐름 조각(`data-flow`)과 커서 */
+  function fragUrl(s){
+    if (!talk) return base() + '?sid=' + encodeURIComponent(s);
+    var bs = Object.keys(before).map(function(k){ return k + ':' + before[k]; }).join(','), ses = root.dataset.session || '';
+    return root.dataset.flow + '?sid=' + encodeURIComponent(s) + (from ? '&from=' + encodeURIComponent(from) : '')
+      + (bs ? '&before=' + encodeURIComponent(bs) : '') + (ses ? '&session=' + encodeURIComponent(ses) : '');
+  }
+  function isHeic(f){ return /hei[cf]/i.test(f.type || '') || /\.hei[cf]$/i.test(f.name || ''); }
+  function say(msg, fromLoad){ loadErr = !!fromLoad; if (!err) return; err.textContent = msg || ''; err.title = ''; }
+  /* 기다리는 요청을 끊는다(숨은 탭·세션 바꿈·보낸 뒤 다시 걸기) */
+  function cut(){ if (ctl) { var c = ctl; ctl = null; try { c.abort(); } catch (x) { /* 이미 끝났다 */ } } }
+
+  var SENT_WINDOW = 120;
+  function again(ms){ clearTimeout(timer); if (!document.hidden && !gone()) timer = setTimeout(load, ms); }
+  function schedule(f, changed){
+    clearTimeout(timer);
+    if (document.hidden || gone()) return;
+    if (f && f.dataset.wait === '1') { sentPlan = []; load(); return; }      /* 기다림 갈래 — 곧바로 다음 기다림 */
+    if (sentPlan.length) { again(sentPlan.shift()); return; }
+    if (!f) { again(5000); return; }
+    // data-sent 는 그릴 때의 값이다. 304 로 같은 조각이 이어지는 동안에도 시간은 흐르니 그린 뒤
+    // 지난 초를 더해야 120초 창이 닫힌다.
+    var sent = parseInt(f.dataset.sent || '1000000', 10) + (drawnAt ? Math.floor((Date.now() - drawnAt) / 1000) : 0);
+    if (changed || f.dataset.live === '1' || f.dataset.asked === '0' || sent <= SENT_WINDOW) again(5000);
+  }
+
+  /* 초 세기 — `[data-tk=up]` 은 시작 뒤 지난 초, `[data-tk=due]` 는 마감까지(지나면 「마감 지남 · HH:MM」 + 카드 `late`) */
+  function tick(){
+    if (gone()) return;
+    if (talk && form) pendSweep();                     /* 서버 줄이 선 올리는 중 말풍선을 걷는다(판단 36) — 그린 뒤에도 부른다 */
+    if (typeof root.querySelectorAll !== 'function') return;
+    var now = Date.now();
+    Array.prototype.forEach.call(root.querySelectorAll('[data-tk]'), function(el){
+      var t0 = parseInt(el.getAttribute('data-t0'), 10), tk = el.getAttribute('data-tk');
+      if (isNaN(t0)) return;
+      if (tk === 'up') { var t = sec(Math.max(0, (now - t0) / 1000)); if (el.textContent !== t) el.textContent = t; return; }
+      if (tk !== 'due') return;
+      var left = (t0 - now) / 1000, h;
+      if (left > 0) h = '마감까지 <b>' + mins(left) + '</b>';
+      else {
+        h = '<b>마감 지남</b> · ' + clock(t0);
+        if (el.classList) el.classList.add('late');
+        var card = el.closest ? el.closest('.cq') : null;
+        if (card) card.classList.add('late');
+      }
+      if (el.innerHTML !== h) el.innerHTML = h;
+    });
+  }
+  if (win.setInterval) iv = win.setInterval(tick, 1000);
+
+  /* 스크롤(결정 27) — 기록 끝(`.sc-body` 아래 끝)이 보이는 아래 끝(가장 가까운 스크롤 조상, 없으면 문서 — 붙박이가
+     그 위를 덮으면 붙박이 위 끝)보다 얼마나 아래에 있나. 그릴 수 없는 자리(숨은 탭·가짜 DOM)면 null */
+  function scroller(){
+    if (talk) return body;                             /* 대화 면은 흐름 상자만 굴린다(문서는 안 굴린다) */
+    for (var el = root.parentElement; el && win.getComputedStyle; el = el.parentElement) {
+      var oy = win.getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+  function view(){
+    if (talk) {
+      if (!body.clientHeight) return null;              /* 그릴 수 없는 자리(숨은 탭) */
+      return {sc: body, gap: body.scrollHeight - body.scrollTop - body.clientHeight, seen: true};
+    }
+    if (!body.getBoundingClientRect || !dock) return null;
+    var b = body.getBoundingClientRect(), d = dock.getBoundingClientRect();
+    if (!b.height && !d.height) return null;
+    var sc = scroller(), isDoc = sc === document.scrollingElement || sc === document.documentElement;
+    var bottom = Math.min(isDoc ? win.innerHeight : sc.getBoundingClientRect().bottom, d.top);
+    return {sc: sc, gap: b.bottom - bottom, seen: b.top < bottom};
+  }
+  function toEnd(){ var v = view(); if (talk) stick = true; if (v && v.gap > 0) v.sc.scrollTop += v.gap; }
+  /* 맨 아래 붙들기(대화 면, 이슈 #2293) — 맨 아래로 굴린 뒤 흐름이 늦게 커져도(썸네일·글꼴·카드) 사람이 흐름을 손으로
+     만지기 전까지는 맨 아래에 붙어 있다. 붙듦(`stick`)은 맨 아래로 굴릴 때(`toEnd`) 서고, 흐름 상자 안의 손(휠·터치·누르기·
+     자판)에 풀리며, 그 뒤 굴림이 맨 아래 문턱 안에 닿으면 다시 선다. 브라우저 스크롤 앵커링이 낸 굴림은 풀지 않는다(손이 아니다).
+     흐름 상자(보이는 칸)와 그 안 조각(내용 높이)의 크기가 바뀌면 붙어 있을 때만 맨 아래로 다시 굴린다 */
+  var stick = false, ro = null, roOn = null;
+  function hand(){ stick = false; }
+  function onBodyScroll(){
+    if (stick) return;
+    var v = view();
+    if (v && v.gap <= SC_BOTTOM_PX) stick = true;
+  }
+  function watchSize(){
+    if (!talk || !win.ResizeObserver) return;
+    if (!ro) {
+      ro = new win.ResizeObserver(function(){ if (stick && !gone()) toEnd(); });
+      ro.observe(body);
+    }
+    var f = body.firstElementChild;
+    if (f === roOn) return;
+    if (roOn) ro.unobserve(roOn);
+    roOn = f;
+    if (f) ro.observe(f);
+  }
+  if (talk && body.addEventListener) {
+    ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(function(t){ body.addEventListener(t, hand, {passive: true}); });
+    body.addEventListener('scroll', onBodyScroll, {passive: true});
+  }
+  function quiet(){ newLines = 0; if (newc) newc.hidden = true; delete root.dataset.scrolled; }
+  function follow(was, added){
+    if (!was) return;
+    if (was.gap <= SC_BOTTOM_PX) { toEnd(); quiet(); return; }
+    if (was.seen) root.dataset.scrolled = '1';                 /* 흐름 패널 30초 갱신이 이 뿌리를 갈지 않게(flow.js dirty) */
+    if (added && newc) {
+      newLines += added;
+      if (talk) newc.innerHTML = icon('arrow_downward') + '새 줄 ' + newLines;      /* 16절 16 — 흐름 오른쪽 아래 */
+      else newc.textContent = '새 줄 ' + newLines + '개';
+      newc.hidden = false;
+    }
+  }
+  if (newc) newc.addEventListener('click', function(){ toEnd(); quiet(); });
+  /* 손으로 맨 아래까지 내렸다 — 표지와 칩을 걷는다(안 걷으면 흐름 패널 30초 갱신이 그 뒤로 영영 멈춘다). 스크롤은
+     버블되지 않으니 문서에서 capture 로 받고, 표지가 있을 때만 한 프레임에 한 번 잰다 */
+  var scrollPend = false;
+  function onScroll(){
+    if (scrollPend || (root.dataset.scrolled !== '1' && !(newc && !newc.hidden))) return;
+    scrollPend = true;
+    (win.requestAnimationFrame || function(f){ f(); })(function(){
+      scrollPend = false;
+      var v = view();
+      if (v && v.gap <= SC_BOTTOM_PX) quiet();
+    });
+  }
+  if (document.addEventListener) document.addEventListener('scroll', onScroll, {capture: true, passive: true});
+
+  /* 패널 자리로 옮긴다 — 열쇠·지문이 같으면 있던 노드를 두고, 다르면 사람 상태를 옮겨 바꾼다 */
+  function slot(s, n){
+    if (!s || !n) return;
+    var o = s.firstElementChild, k = n.getAttribute('data-k');
+    if (o && o.getAttribute('data-k') === k) {
+      if (o.getAttribute('data-h') === n.getAttribute('data-h')) { if (n.parentNode) n.parentNode.removeChild(n); return; }
+      carry(o, n);
+    }
+    s.textContent = '';
+    s.appendChild(n);
+  }
+  /* 통째로 갈아 끼우기 — 첫 조각, 세션을 바꾼 뒤, `.sc-log` 없는 옛 꼴 */
+  function full(html){
+    // 끝난 세션의 대화 접이(#802) — 직전에 대화가 보이고 있었으면(접이가 없었거나 펴
+    // 있었으면) 새로 온 접이도 편다. 보던 대화가 다시 그리는 순간 접히면 안 된다.
+    var old = body.firstElementChild, of = body.querySelector('details.scfold');
+    var wasShown = !!old && (!of || of.open);
+    body.innerHTML = html;
+    if (wasShown) { var fd = body.querySelector('details.scfold'); if (fd) fd.open = true; }
+    frag = body.firstElementChild;
+    alertEl = null;
+    if (frag && body.querySelector('.sc-log')) {
+      slot(headslot, body.querySelector('.sc-headx'));
+      slot(midslot, body.querySelector('.sc-mid'));
+      slot(subslot, body.querySelector('.sc-subx'));
+    }
+    if (talk && frag) talkSlots(body);
+  }
+  /* 대화 면 조각의 받는 세션 칩·시트 몸통·탭 상태를 작성 줄·시트·머리 자리로. 칩 자리가 없으면(팀 모드는 폼이 없다) 흐름에
+     남지 않게 떼어 낸다 */
+  function talkSlots(f){
+    var wx = f.querySelector('.sc-whox');
+    if (whoslot) slot(whoslot, wx); else if (wx && wx.parentNode) wx.parentNode.removeChild(wx);
+    var sx = f.querySelector('.sc-sheetx');
+    /* 열린 시트는 갈지 않는다 — 상태 글이 바쁨·쉼마다 바뀌어 몸통을 갈면 고르던 라디오의 초점이 body 로 빠진다(GC 「열린 시트」).
+       닫힌 뒤 오는 조각이 바꾼다. 안 옮긴 몸통은 흐름에 남지 않게 떼어 낸다 */
+    if (sheet && sheet.open) { if (sx && sx.parentNode) sx.parentNode.removeChild(sx); }
+    else slot(sheet, sx);
+    slot(tabslot, f.querySelector('.sc-tabx'));
+    tabName();
+  }
+  /* 대화 링크 이름(#2291) — 탭 상태 칸의 `data-word` 로 「대화 — <상태>」를 `title`·`aria-label` 에 둔다(보이는 것은 점뿐이다) */
+  function tabName(){
+    var a = tabslot ? tabslot.parentNode : null;
+    if (!a || typeof a.setAttribute !== 'function') return;
+    var st = typeof tabslot.querySelector === 'function' ? tabslot.querySelector('[data-word]') : null;
+    var w = st ? st.getAttribute('data-word') : '', t = '대화' + (w ? ' — ' + w : '');
+    if (a.getAttribute && a.getAttribute('aria-label') === t) return;
+    a.setAttribute('aria-label', t);
+    a.setAttribute('title', t);
+  }
+  function paint(html){
+    var olog = frag ? body.querySelector('.sc-log') : null, was = olog ? view() : null, added = 0, tpl = null, nf = null;
+    /* 커서를 바꿔 받은 조각 — 위에 붙은 줄 높이만큼 내려 보던 줄을 그대로 둔다(새 줄 칩은 세지 않는다) */
+    var hold = talk && keepView && olog ? {h: body.scrollHeight, t: body.scrollTop} : null;
+    /* 새 꼴 판별은 글자 찾기가 아니라 풀어 본 뒤 `.sc-log` 가 있는가로 한다(속성 순서·따옴표에 안 흔들린다) */
+    if (olog) {
+      tpl = document.createElement('template');
+      if (tpl.content) { tpl.innerHTML = html; nf = tpl.content.querySelector('.sc-log') ? tpl.content.firstElementChild : null; }
+    }
+    var nlog = nf ? nf.querySelector('.sc-log') : null;
+    if (nlog) {
+      added = merge(olog, nlog);
+      slot(headslot, nf.querySelector('.sc-headx'));
+      slot(midslot, nf.querySelector('.sc-mid'));
+      slot(subslot, nf.querySelector('.sc-subx'));
+      if (talk) talkSlots(nf);
+      Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
+    } else full(html);
+    track();
+    settle();
+    drawnAt = Date.now();
+    stamp = frag ? (frag.dataset.stamp || '') : '';
+    block = frag ? (frag.dataset.block || '') : '';
+    lockSync();
+    noteAge();
+    cards();
+    refocused();                                       /* 카드 맞추기가 「다른 답」 칸을 편 뒤에 초점을 되살린다(D1) */
+    wdMark();
+    drawConfirm();
+    ph();
+    hints();
+    fold();
+    names();
+    foldSync();                                        /* 갈린 배치 이음매에 편 상태를 다시 단다(판단 58) */
+    allSync();                                         /* 갈린 도구 줄에 [다 보기]로 받은 전문을 다시 단다(설계 6.5) */
+    tick();
+    if (!talk) { follow(was, added); return; }
+    if (hold) { keepView = false; body.scrollTop = hold.t + (body.scrollHeight - hold.h); }
+    else if (placed) follow(was, added);
+    if (!placed) place();
+    watchSize();
+    /* 앞 회차 줄 저절로 받기는 처음 자리를 잡은 뒤에 켠다 — 해시 이음매를 찾는 받기(`from=s:<sid8>`) 동안 흐름은 맨 위라 그 줄이
+       보이고, 먼저 켜면 관찰자가 커서를 바꿔 이음매 조각을 낡은 것으로 버린다 */
+    if (placed) watchOlder();
+  }
+
+  /* ── 대화 면(이슈 #2245) — 처음 자리·커서·잠금·자판·면을 오갈 때 남기기 ─────────────────────────────────────────────── */
+  function logEl(){ return body.querySelector('.sc-log'); }
+  function byKey(k){ var l = logEl(); return l ? l.querySelector('[data-k="' + String(k).replace(/["\\]/g, '\\$&') + '"]') : null; }
+  /* 흐름 상자 안에서 그 줄 머리가 상자 위 끝에서 `off` 만큼 아래에 오게 굴린다 */
+  function toLine(el, off){
+    if (!el || !el.getBoundingClientRect || !body.getBoundingClientRect) return false;
+    stick = false;                                     /* 그 줄에 선다 — 맨 아래에 붙들지 않는다(#2293) */
+    body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - (off || 0);
+    return true;
+  }
+  /* 처음 자리(판단 30) — 돌아온 면(뒤로 가기·새로 고침)은 남긴 자리, 해시 `#s-<sid8>` 은 그 회차 이음매(첫 조각에 없으면
+     `from=s:<sid8>` 로 한 번 더 받고 거기로), 아니면 맨 아래 */
+  function place(){
+    if (anchor) {
+      var a = anchor; anchor = ''; placed = true;
+      if (!toLine(seamOf(a))) { toEnd(); quiet(); }
+      return;
+    }
+    if (saved) { var st = saved; saved = null; placed = true; restore(st); return; }
+    if (hashSid) {
+      if (toLine(seamOf(hashSid))) { placed = true; return; }
+      if (from !== 's:' + hashSid) { anchor = hashSid; from = 's:' + hashSid; stamp = ''; load(); return; }
+    }
+    placed = true;
+    toEnd(); quiet();
+  }
+  function seamOf(s8){ return body.querySelector('[id="s-' + s8 + '"]') || byKey('s:' + s8); }
+  function revisit(){
+    try { var n = win.performance.getEntriesByType('navigation')[0]; return n.type === 'back_forward' || n.type === 'reload'; }
+    catch (x) { return false; }
+  }
+  /* 편 줄·묶음 — `details` 의 open, 도구 줄·묶음의 `.open`, 이음매 접힘의 `aria-expanded` */
+  function isOpen(x){
+    return (x.tagName === 'DETAILS' && !!x.open) || has(x, 'open') || (x.getAttribute && x.getAttribute('aria-expanded') === 'true');
+  }
+  function reopen(x){
+    if (x.tagName === 'DETAILS') { x.open = true; return; }
+    if (x.classList) x.classList.add('open');
+    var t = x.getAttribute('aria-expanded') !== null ? x : (x.querySelector ? x.querySelector('[aria-expanded]') : null);
+    if (t) t.setAttribute('aria-expanded', 'true');
+  }
+  function restore(st){
+    (Array.isArray(st.open) ? st.open : []).forEach(function(k){ var x = byKey(k); if (x) reopen(x); });
+    if (!st.bottom && st.top && toLine(byKey(st.top), st.off)) return;
+    toEnd(); quiet();
+  }
+  /* 면을 떠난다(`pagehide`) — 흐름 자리(맨 아래인가, 아니면 상자 맨 위에 걸친 줄 열쇠와 그 어긋남)·편 줄 열쇠·커서 */
+  function leave(){
+    if (!frag) return;
+    var st = {session: root.dataset.session || '', from: from, before: before, open: []}, v = view(), l = logEl();
+    /* 배치 세션 펼침은 남기지 않는다(판단 58 「기억 안 함」 — 메모리의 편 sid8 이 정본이다) */
+    each(l, '[data-k]', function(x){ if (isOpen(x) && !has(x, 'sfold')) st.open.push(x.getAttribute('data-k')); });
+    if (!v || v.gap <= SC_BOTTOM_PX || !l || !body.getBoundingClientRect) st.bottom = true;
+    else {
+      var top = body.getBoundingClientRect().top;
+      Array.prototype.some.call(l.children, function(x){
+        var r = x.getBoundingClientRect ? x.getBoundingClientRect() : null;
+        if (!r || r.bottom <= top || !x.getAttribute('data-k')) return false;
+        st.top = x.getAttribute('data-k'); st.off = r.top - top; return true;
+      });
+      if (!st.top) st.bottom = true;
+    }
+    try { win.sessionStorage.setItem(KEY, JSON.stringify(st)); } catch (x) { /* 저장소를 못 쓴다 — 남기지 않는다 */ }
+  }
+  /* 커서를 바꿨다 — 기다리던 요청을 끊고 stamp 없이 곧바로 받는다. 그 조각이 오면 보던 줄을 지킨다 */
+  function cursor(){ keepView = true; stamp = ''; load(); }
+  /* 앞 회차 줄(`[data-act=older]`) — 그 `data-from` 으로. 같은 커서를 거듭 받지 않는다(줄이 보일 때마다 부른다) */
+  function older(b){
+    var f = b.getAttribute('data-from') || '';
+    if (!f || f === from) return;
+    from = f; cursor();
+  }
+  /* 잘린 앞부분 단추(`[data-before]` = `<sid8>:<위치>`) — sid8 마다 작은 값 */
+  function earlier(b){
+    var m = /^([0-9a-f]{8}):(\d+)$/.exec(b.getAttribute('data-before') || ''), n = m ? parseInt(m[2], 10) : 0;
+    if (!m || (m[1] in before && before[m[1]] <= n)) return;
+    before[m[1]] = n; cursor();
+  }
+  /* 앞 회차 줄이 보이면 저절로 받는다(없으면 누름만) */
+  function watchOlder(){
+    if (!win.IntersectionObserver) return;
+    var b = body.querySelector('[data-act=older]');
+    if (b === ioOn) return;
+    if (!io) io = new win.IntersectionObserver(function(es){
+      es.forEach(function(e){ if (e.isIntersecting && e.target === ioOn && !keepView) older(e.target); });
+    }, {root: body});
+    if (ioOn) io.unobserve(ioOn);
+    ioOn = b;
+    if (b) io.observe(b);
+  }
+  /* 잠금(판단 26) — 조각의 `data-lock` 이 바뀌면 글 칸·클립을 막고 보내기 단추와 띄우기 링크·안내 가운데 하나만 보인다.
+     서버는 처음 잠금에 맞는 한 꼴만 그리니 없는 쪽은 여기서 짓는다 */
+  function lockSync(){
+    if (!talk || !form || !frag) return;
+    var lk = frag.dataset.lock || '';
+    if (lk === lockNow) return;
+    lockNow = lk;
+    var on = locked(), lf = on ? LOCK_FORM[lk] : null, box = form.querySelector('.btns') || form;
+    ta.disabled = on;
+    if (pick) pick.disabled = on;
+    var clip = pick && pick.closest ? pick.closest('label') : null;
+    if (clip) { if (on) clip.setAttribute('aria-disabled', 'true'); else clip.removeAttribute('aria-disabled'); }
+    btn.hidden = on;
+    var a = launchA || form.querySelector('a.btn.pri'), note = lockNote || form.querySelector('.tk-lock');
+    if (on && !a) {
+      a = document.createElement('a');
+      a.className = 'btn pri';
+      a.href = base().replace(/\/sessionchat$/, '') + '#launch';
+      a.innerHTML = icon('play_arrow') + ' <span class="sc-lab">' + esc(lf[0]) + '</span>';
+      box.appendChild(a);
+      launchA = a;
+    } else if (on) { var lab = a.querySelector('.sc-lab'); if (lab) lab.textContent = lf[0]; }
+    if (on && !note) { note = document.createElement('span'); note.className = 'meta tk-lock'; box.appendChild(note); lockNote = note; }
+    if (a) a.hidden = !on;
+    if (note) { note.hidden = !on; if (on) note.textContent = lf[1]; }
+    ph();
+  }
+  /* 도구 보기 세 방식(판단 4·6·47·57) — 묶음(`b`)·줄마다(`l`)·전부 펼침(`a`). 뿌리 class `tv-<값>` 하나를 달면 `talk.css` 가
+     고른다. 값은 기기(그 브라우저)에 하나 `talk:view`(묶을 때의 `win.localStorage`), 기본 묶음. 머리 손잡이 — 넓은 창 아이콘
+     세 칸(`[data-act=view-set]`, `aria-pressed`)과 폰·좁은 창 단추 하나(`.tk-view1`, 지금 방식 아이콘 + 「도구 보기: <방식>」
+     이름, #2291). 값마다 [이름, 다음 값, 아이콘(서버 `talkview.VIEWS` 와 같다)]. 글쇠 `o` 는 keys.js 가 `window.talkView.cycle()`
+     로 부른다 */
+  var VIEWS = {b: ['묶음', 'l', 'unfold_less'], l: ['줄마다', 'a', 'format_list_bulleted'], a: ['전부 펼침', 'b', 'unfold_more']};
+  var VIEW_KEY = 'talk:view', tv = '';
+  function viewSet(v, keep){
+    if (!talk || !VIEWS.hasOwnProperty(v)) return;
+    var was = tv ? view() : null;
+    tv = v;
+    Object.keys(VIEWS).forEach(function(k){ if (k === v) root.classList.add('tv-' + k); else root.classList.remove('tv-' + k); });
+    each(root, '[data-act=view-set]', function(x){ x.setAttribute('aria-pressed', x.getAttribute('data-v') === v ? 'true' : 'false'); });
+    var one = root.querySelector('.tk-view1'), ic = one && one.querySelector ? one.querySelector('.msr') : null;
+    if (ic) ic.textContent = VIEWS[v][2];
+    if (one) { one.title = '도구 보기: ' + VIEWS[v][0]; one.setAttribute('aria-label', one.title); }
+    foldSync();
+    if (was && was.gap <= SC_BOTTOM_PX) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
+    if (keep) { try { win.localStorage.setItem(VIEW_KEY, v); } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ } }
+  }
+  if (talk) {
+    var tv0 = '';
+    try { tv0 = win.localStorage.getItem(VIEW_KEY) || ''; } catch (x) { tv0 = ''; }
+    win.talkView = {cycle: function(){ viewSet(VIEWS[tv || 'b'][1], true); }, set: function(v){ viewSet(v, true); }};
+  }
+  /* 묶음 하나 펴기(판단 8) — 그 묶음(`.tb`)의 `open` 만 바꾼다(`aria-expanded` 는 머리 `.tg`). 보기 방식은 그대로, 기억 안 함 */
+  function bundleToggle(tg){
+    var tb = tg.parentNode;
+    if (!tb || !tb.classList) return;
+    var on = !has(tb, 'open');
+    if (on) tb.classList.add('open'); else tb.classList.remove('open');
+    tg.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  /* 배치 세션 펼침(판단 58) — 묶음 보기는 배치 세션 줄(`[data-fold="<sid8>"]`)을 숨기고, 접힌 이음매(`.seam.sfold`, 열쇠
+     `s:<sid8>`)를 누르면 그 세션만 편다. 편 sid8 은 메모리에만(기억 안 함) 두고 뿌리 안 `<style id="tk-unfold">` 의 숨김 규칙
+     하나를 다시 쓴다 — 줄 노드를 안 건드리니 1초 갱신이 접지 않는다. 숨김을 `display:revert` 로 되살리면 줄의 격자(`.ln`)가
+     브라우저 기본 block 으로 풀려, 숨김 규칙에서 편 sid8 을 `:not()` 으로 빼는 꼴로 쓴다. 줄마다·전부 펼침은 접지 않는다 */
+  var unfoldSids = {}, unfoldEl = null;
+  function sfoldSid(x){ var m = /^s:([\w-]+)/.exec(x.getAttribute('data-k') || ''); return m ? m[1] : ''; }
+  function foldSync(){
+    if (!talk) return;
+    /* 고르개는 `.talk.tv-b#sessionchat ` 꼴(무게는 `#sessionchat.talk.tv-b` 와 같다) — `#sessionchat ` 뒤 공백 꼴이라 링크
+       그물(Task 15, 「CSS 고르개 글은 뺀다」)이 링크로 읽지 않는다. 숨김이 셸 `.ln` 격자(id 한 개)를 이기려면 id 가 든다 */
+    var css = '.talk.tv-b#sessionchat .sc-log>[data-fold]'
+      + Object.keys(unfoldSids).map(function(s){ return ':not([data-fold="' + s + '"])'; }).join('') + '{display:none}';
+    if (!unfoldEl && document.createElement) {
+      unfoldEl = document.createElement('style');
+      unfoldEl.id = 'tk-unfold';
+      root.appendChild(unfoldEl);
+    }
+    if (unfoldEl && unfoldEl.textContent !== css) unfoldEl.textContent = css;
+    each(logEl(), '.seam.sfold', function(x){
+      x.setAttribute('aria-expanded', tv !== 'b' || unfoldSids[sfoldSid(x)] ? 'true' : 'false');
+    });
+  }
+  /* [다 보기](설계 6.5) — 「전부 펼침」에서 200줄을 넘는 결과의 전문을 `talk/tool` 로 받아 그 결과 칸(`.blk.res`)에 class `all` 과
+     `.tk-all` 하나로 세운다. 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/tool` 로 바꿔 짓는다(콘솔 주소를 글자로 안 짓는다). 받은
+     전문은 메모리 표(`alls`, 열쇠는 단추의 `data-call`)에만 두고(기억 안 함) 열쇠 맞추기 뒤마다 다시 단다 — 1초 갱신이 줄 노드를
+     갈아도 남는다. 받는 동안 다시 누르면 받지 않는다(`allBusy`). 실패면 단추 옆 「전문을 못 받았다」 하나, 다시 누를 수 있다 */
+  var alls = {}, allBusy = {};
+  function toolAll(b){
+    var call = b.getAttribute('data-call') || '', i = call.indexOf(':'), flow = root.dataset.flow || '';
+    if (allBusy[call]) return;
+    if (i < 1 || !/\/flow$/.test(flow)) { allFail(call); return; }     /* sid 없는 단추·주소 못 짓는 뿌리 — 조용히 서지 않는다 */
+    allBusy[call] = true;
+    var url = flow.replace(/\/flow$/, '/tool') + '?sid=' + encodeURIComponent(call.slice(0, i))
+      + '&tid=' + encodeURIComponent(call.slice(i + 1));
+    fetch(url, {cache: 'no-store', credentials: 'same-origin'})
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function(html){ delete allBusy[call]; alls[call] = html; allSync(); },
+            function(){ delete allBusy[call]; allFail(call); });
+  }
+  function allSync(){
+    if (!talk) return;
+    each(logEl(), '[data-call]', function(b){
+      var call = b.getAttribute('data-call'), res = b.closest ? b.closest('.blk.res') : null;
+      if (!res || !Object.prototype.hasOwnProperty.call(alls, call) || res.querySelector('.tk-all')) return;
+      var box = document.createElement('div');
+      box.setAttribute('class', 'tk-all');
+      box.innerHTML = alls[call];
+      res.appendChild(box);
+      res.classList.add('all');
+    });
+  }
+  function allFail(call){
+    each(logEl(), '[data-call]', function(b){
+      var at = b.getAttribute('data-call') === call && b.closest ? b.closest('.more200') : null;
+      if (!at || at.querySelector('.meta')) return;
+      var n = document.createElement('span');
+      n.setAttribute('class', 'meta');
+      n.textContent = '전문을 못 받았다';
+      at.appendChild(n);
+    });
+  }
+  function unfoldToggle(seam){
+    var s = sfoldSid(seam);
+    if (tv !== 'b' || !s) return;                       /* 줄마다·전부 펼침은 이미 다 보인다 */
+    if (unfoldSids[s]) delete unfoldSids[s]; else unfoldSids[s] = true;
+    foldSync();
+  }
+  if (talk) viewSet(VIEWS.hasOwnProperty(tv0) ? tv0 : 'b', false);
+  /* 자판(판단 39) — 보이는 칸(`visualViewport`)의 높이·위치에 뿌리를 맞춘다. 자판 몫이 120 을 넘으면 `kbd`(CSS 가 지금 줄
+     설명을 숨긴다). 맨 아래를 보고 있었으면 맞춘 뒤에도 맨 아래. 손가락으로 키운 동안(`scale` > 1)은 두지 않는다 */
+  var vv = talk ? win.visualViewport : null;
+  function fit(){
+    if (!vv || gone() || (vv.scale && vv.scale > 1.01)) return;
+    var v = view(), end = !!(v && v.gap <= SC_BOTTOM_PX);
+    root.style.height = vv.height + 'px';
+    root.style.transform = vv.offsetTop ? 'translateY(' + vv.offsetTop + 'px)' : '';
+    if ((win.innerHeight || 0) - vv.height > 120) root.classList.add('kbd'); else root.classList.remove('kbd');
+    if (end) toEnd();
+  }
+  if (vv && vv.addEventListener) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
+  if (talk && win.addEventListener) win.addEventListener('pagehide', leave);
+  /* 세션 고르기 상자의 줄마다 그 세션의 상태(결정 51) — 「이름 · 상태」, 값은 그대로 */
+  function names(){
+    var raw = frag && frag.dataset.sessions, m = null;
+    if (!raw || !sel || !sel.options) return;
+    try { m = JSON.parse(raw); } catch (x) { return; }
+    Array.prototype.forEach.call(sel.options, function(o){
+      if (!o.hasAttribute('data-name')) o.setAttribute('data-name', o.textContent);
+      var t = o.getAttribute('data-name') + (m && m[o.value] ? ' · ' + m[o.value] : '');
+      if (o.textContent !== t) o.textContent = t;
+    });
+  }
+  function hints(){
+    if (!form) return;
+    var t = off ? HINT_OFF : (block === 'card' || block === 'perm') ? HINT_CARD
+      : (block === 'unknown' || block === 'shell') ? HINT_UNKNOWN : '';
+    if (!t && !hint) return;
+    if (!hint) {
+      hint = document.createElement('div');
+      hint.className = 'sc-hint meta';
+      hint.style.cssText = 'flex:1 0 100%;margin:4px 0 0';
+      form.appendChild(hint);
+    }
+    hint.textContent = t;
+    hint.hidden = !t;
+  }
+  /* 못 불러옴 — 그린 기록이 있으면 그 위에 알림 상자(원문은 title)와 「상태 모름」 지금 줄, 없으면 오류 줄.
+     대화 면은 알림 상자 없이 지금 줄이 마지막 200 시각과 [다시 받기]를 진다(판단 40 — 위로 올려 읽는 중에도 보이게) */
+  function lost(raw){
+    var drawn = frag && midslot && body.querySelector('.sc-log');
+    if (!drawn) say(raw, true);
+    /* 그린 기록이 없어도 지금 줄은 「상태 모름」이다 — 세션을 바꾼 뒤 첫 조각이 실패하면 「불러오는 중」에 머물렀다.
+       서브에이전트 줄도 걷는다(상태를 모르는데 옛 도구 줄이 남아 있었다) — 다시 닿으면 둘 다 되돌린다 */
+    if (midslot && !off) {
+      off = true; offMid = midslot.firstElementChild;
+      midslot.innerHTML = talk ? nowLost(got200 ? clock(got200, true) : '') : NOW_OFF;
+      if (subslot) { offSub = subslot.firstElementChild; subslot.textContent = ''; }
+      if (tabslot) { offTab = tabslot.firstElementChild; tabslot.innerHTML = TAB_OFF; tabName(); }
+      hints(); fold();
+    }
+    if (!drawn || talk) return;
+    var at = clock(okAt || drawnAt, true), key = at + '\n' + raw;
+    if (!alertEl) {
+      alertEl = document.createElement('div');
+      alertEl.className = 'sc-alert';
+      alertEl.setAttribute('role', 'alert');
+    }
+    if (alertEl.parentNode !== body) body.insertBefore(alertEl, body.firstChild);
+    if (alertEl.getAttribute('data-raw') !== key) { alertEl.setAttribute('data-raw', key); alertEl.innerHTML = alertFetch(at, raw); }
+  }
+  /* 다시 닿았다 — 알림 상자를 걷고 지금 줄·서브에이전트 줄을 되돌린다 */
+  function back(){
+    if (alertEl && alertEl.parentNode) alertEl.parentNode.removeChild(alertEl);
+    if (!off) return;
+    off = false;
+    midslot.textContent = '';
+    if (offMid) midslot.appendChild(offMid);
+    if (subslot && offSub) { subslot.textContent = ''; subslot.appendChild(offSub); }
+    if (tabslot) { tabslot.textContent = ''; if (offTab) tabslot.appendChild(offTab); tabName(); }
+    offMid = null; offSub = null; offTab = null;
+    hints(); fold();
+  }
+  function load(){
+    var my = ++seq, s = flowSid();
+    clearTimeout(timer);
+    cut();
+    if ((!s && !talk) || gone()) return;          /* 대화 면은 빈 sid 면 서버가 기본 받는 세션을 고른다 */
+    var wait = !pollOnce && !document.hidden && !!stamp && !!frag && frag.dataset.wait === '1';
+    pollOnce = false;
+    var q = (stamp ? '&stamp=' + encodeURIComponent(stamp) : '') + (wait ? '&wait=1' : '');
+    var opt = {cache: 'no-store', credentials: 'same-origin'}, mine = null;
+    var AC = wait ? (win.AbortController || (typeof AbortController !== 'undefined' ? AbortController : null)) : null;
+    if (AC) { mine = ctl = new AC(); opt.signal = mine.signal; }
+    fetch(fragUrl(s) + q, opt)
+      .then(function(r){
+        if (r.status === 304) return null;
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      })
+      .then(function(html){
+        if (my !== seq) return;
+        if (ctl === mine) ctl = null;
+        okAt = Date.now();
+        if (loadErr) say('');
+        back();
+        if (html === null) { schedule(frag, false); return; }
+        got200 = Date.now();                               /* 끊김 글의 시각은 마지막 200 — 304 는 세지 않는다 */
+        // 지난번 조각과 글자가 다르면 5초 뒤 한 번 더 본다 — 세션이 도구를 부르고 답을 쓰는 동안은
+        // 조각이 계속 바뀌고, 끝나는 순간의 조각은 목록만으로는 알 수 없다.
+        var changed = shown !== null && html !== shown;
+        shown = html;
+        paint(html);
+        if (my !== seq) return;                            /* 그리다가 커서를 바꿔 다시 받았다(대화 면 처음 자리) */
+        schedule(frag, changed);
+      })
+      .catch(function(x){
+        if (my !== seq) return;
+        if (ctl === mine) ctl = null;
+        lost(String(x && x.message || x));
+        pollOnce = true;                                   /* 실패 뒤는 기다리지 않고 5초 뒤 폴링 한 번 */
+        again(5000);
+      });
+  }
+  function draw(){
+    prev.textContent = '';
+    root.dataset.unsent = files.length ? '1' : '';     /* 흐름 패널 30초 갱신이 이 뿌리를 갈지 않게(flow.js dirty) */
+    if (talk) { chips(); return; }
+    files.forEach(function(f, i){
+      var chip = document.createElement('span');
+      chip.className = 'pill';
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin:2px';
+      if (isHeic(f) || !/^image\//.test(f.type || '')) {
+        chip.appendChild(document.createTextNode(isHeic(f) ? 'HEIC — 보낼 때 JPEG 로 바뀐다' : (f.name || '파일')));
+      } else {
+        var im = document.createElement('img');
+        im.alt = '';
+        im.style.cssText = 'max-height:56px;max-width:96px;border-radius:4px';
+        im.src = URL.createObjectURL(f);
+        im.onload = function(){ URL.revokeObjectURL(im.src); };
+        chip.appendChild(im);
+      }
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'btn ghost';
+      x.title = '지우기';
+      x.innerHTML = icon('close') + '<span class="srlive">지우기</span>';
+      x.onclick = function(){ files.splice(i, 1); draw(); };
+      chip.appendChild(x);
+      prev.appendChild(chip);
+    });
+  }
+  function add(list){
+    if (!form) return;
+    for (var i = 0; i < (list ? list.length : 0); i++) files.push(list[i]);
+    draw();
+  }
+
+  /* ── 대화 면 첨부·보내기(판단 35~37)와 쓰던 것 남기기(16절 29) ─────────────────────────────────────────────────────────── */
+  /* 올리는 중·실패한 내 말풍선은 `.sc-log` 밖 `.tk-pend` 에 둔다 — 열쇠 맞추기가 모르는 줄을 지운다. `pends[n]` = {n, text, files,
+     fd(같은 FormData 로 다시 보낸다), sid(보낸 받는 세션, 실패 응답이 `sid` 를 주면 그 행의 sid), urls(미리보기 주소), state(`up` 올리는 중·`sent` 받았다·`bad` 전달 안 됨),
+     loaded, mid(서버가 행을 쓴 글 — `bad` 여도 있으면 [다시 보내기]는 #2112 `resend`), why} */
+  var pend = talk && form ? root.querySelector('.tk-pend') : null, pends = {}, pn = 0;
+  /* 받은(`sent`) 글의 줄이 이만큼 지나도 흐름에 안 서면 걷는다 — `?session=` 보기에 다른 세션으로 넘긴 글(retarget)은 안 선다.
+     전달 안 된(`bad`) 말풍선은 시간으로 걷지 않는다 — 그 줄이 흐름에 안 서는 실(기록 없는 새 세대·나눈 세션)이면 [다시 보내기]가 사라진다 */
+  var PEND_LINGER = 30000;
+  var DRAFT = 'talk:draft:' + iid;
+  function mb(n){ return (n / 1048576).toFixed(1) + 'MB'; }
+  function total(fl){ return fl.reduce(function(a, f){ return a + (f.size || 0); }, 0); }
+  function isPic(f){ return !isHeic(f) && /^image\//.test(f.type || ''); }
+  /* 고른 파일 칩(판단 35) — 64px, 그림은 미리보기·그 밖은 문서 아이콘 + 크기, 오른쪽 위 [빼기], 끝에 「n개 · 합계 x.xMB」 */
+  function chips(){
+    files.forEach(function(f, i){
+      var chip = document.createElement('span');
+      chip.className = 'tk-fc';
+      chip.title = (f.name || '파일') + (isHeic(f) ? ' — HEIC 는 보낼 때 JPEG 로 바뀐다' : '');
+      if (isPic(f)) {
+        var im = document.createElement('img');
+        im.alt = '';
+        im.src = URL.createObjectURL(f);
+        im.onload = function(){ URL.revokeObjectURL(im.src); };
+        chip.appendChild(im);
+      } else {
+        var d = document.createElement('span');
+        d.className = 'fi';
+        d.innerHTML = icon('description') + '<span class="sz">' + mb(f.size || 0) + '</span>';
+        chip.appendChild(d);
+      }
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'x';
+      x.title = '빼기';
+      x.innerHTML = icon('close') + '<span class="srlive">빼기</span>';
+      x.onclick = function(){ files.splice(i, 1); draw(); };
+      chip.appendChild(x);
+      prev.appendChild(chip);
+    });
+    if (files.length) {
+      var sum = document.createElement('span');
+      sum.className = 'tk-fsum';
+      sum.textContent = files.length + '개 · 합계 ' + mb(total(files));
+      prev.appendChild(sum);
+    }
+    draftFiles();
+  }
+  /* 쓰던 것 남기기 — 글은 `sessionStorage`, 고른 파일은 IndexedDB(`File` 은 sessionStorage 에 못 든다). 입력칸을 그대로 비춘다
+     (보내면 칸이 비니 둘 다 지워진다). 못 쓰는 브라우저는 조용히 건너뛴다 */
+  function draftText(){
+    if (!talk || !ta) return;
+    try { if (ta.value) win.sessionStorage.setItem(DRAFT, ta.value); else win.sessionStorage.removeItem(DRAFT); }
+    catch (x) { /* 저장소를 못 쓴다 */ }
+  }
+  function idb(mode, f){
+    try {
+      if (!win.indexedDB) return;
+      var rq = win.indexedDB.open('watchdog-talk', 1);
+      rq.onupgradeneeded = function(){ rq.result.createObjectStore('draft'); };
+      rq.onsuccess = function(){
+        try {
+          var db = rq.result, t = db.transaction('draft', mode);
+          t.oncomplete = t.onabort = t.onerror = function(){ db.close(); };
+          f(t.objectStore('draft'));
+        } catch (x) { /* 못 쓴다 */ }
+      };
+    } catch (x) { /* 못 쓴다 */ }
+  }
+  function draftFiles(){
+    if (!talk) return;
+    var fl = files.slice();
+    idb('readwrite', function(st){ if (fl.length) st.put(fl, iid); else st['delete'](iid); });
+  }
+  if (talk && ta) {
+    try { var d0 = win.sessionStorage.getItem(DRAFT); if (d0 && !ta.value) ta.value = d0; } catch (x) { /* 못 쓴다 */ }
+    ta.addEventListener('input', draftText);
+    idb('readonly', function(st){
+      var q = st.get(iid);
+      q.onsuccess = function(){ if (Array.isArray(q.result) && q.result.length && !files.length) { files = q.result.slice(); draw(); } };
+    });
+  }
+  /* 파일마다 막대 채움 — 올린 바이트를 FormData 차례의 파일 크기로 나눈다 */
+  function fills(p){
+    var left = p.loaded;
+    return p.files.map(function(f){
+      var sz = f.size || 0, r = sz ? Math.min(1, Math.max(0, left) / sz) : (p.state === 'sent' ? 1 : 0);
+      left -= sz;
+      return Math.round(r * 100);
+    });
+  }
+  function pendHtml(p){
+    var bad = p.state === 'bad', fl = fills(p), sz = total(p.files);
+    var pics = p.files.map(function(f, i){
+      return '<span class="pf">' + (p.urls[i] ? '<img alt="" src="' + esc(p.urls[i]) + '">'
+        : '<span class="fi">' + icon('description') + '<span class="sz">' + mb(f.size || 0) + '</span></span>')
+        + (bad ? '' : '<span class="bar"><i style="width:' + fl[i] + '%"></i></span>') + '</span>';
+    }).join('');
+    var tail = bad
+      ? '<div class="lad2 bad" role="status"><span class="k">' + icon('report_problem') + '전달 안 됨 · <span class="why">'
+        + esc(p.why) + '</span></span><span class="acts">'
+        + '<button class="btn ghost" type="button" data-act="pend-resend" data-p="' + p.n + '">' + icon('send') + '다시 보내기</button>'
+        + '<button class="btn ghost" type="button" data-act="pend-withdraw" data-p="' + p.n + '">' + icon('undo') + '거두기</button>'
+        + '</span></div>'
+      : '<div class="lad"><span class="st cur ok">' + (p.files.length ? '올리는 중 <span class="tk-upn">' + mb(p.loaded) + '</span> / '
+        + mb(sz) : '보내는 중') + '</span>' + (p.state === 'up' && p.xhr ? '<button class="btn ghost" type="button" data-act="pend-abort" data-p="'
+        + p.n + '">' + icon('close') + '올리기 그만</button>' : '') + '</div>';
+    return '<div>' + (p.text ? '<div class="txt">' + esc(p.text) + '</div>' : '')
+      + (pics ? '<div class="files">' + pics + '</div>' : '') + tail + '</div>';
+  }
+  function pendDraw(p){
+    if (!p.el) {
+      p.el = document.createElement('div');
+      p.el.dataset.k = 'p:' + p.n;
+      if (pend) pend.appendChild(p.el);
+    }
+    p.el.className = 'ln mine pend' + (p.state === 'bad' ? ' bad' : '');
+    p.el.innerHTML = pendHtml(p);
+  }
+  /* 올리는 중 — 막대와 「x.xMB」만 고친다(그림을 다시 그리지 않는다) */
+  function pendProgress(p){
+    var fl = fills(p), i = 0, n = p.el && p.el.querySelector ? p.el.querySelector('.tk-upn') : null;
+    each(p.el, '.bar>i', function(b){ b.style.width = fl[i++] + '%'; });
+    if (n) n.textContent = mb(p.loaded);
+  }
+  function upload(p){
+    var x = new XMLHttpRequest();
+    p.xhr = x; p.state = 'up'; p.loaded = 0; p.why = '';
+    pendDraw(p);
+    x.open('POST', base());
+    x.setRequestHeader('Accept', 'application/json');
+    if (x.upload) x.upload.onprogress = function(e){
+      if (p.xhr !== x) return;
+      var sz = total(p.files), head = e.lengthComputable ? Math.max(0, e.total - sz) : 0;      /* 파일 앞 글 칸 몫은 뺀다 */
+      p.loaded = Math.max(0, Math.min(sz, e.loaded - head));
+      pendProgress(p);
+    };
+    x.onload = function(){
+      if (p.xhr !== x) return;
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (y) { j = null; }
+      landed(p, x.status, j && typeof j === 'object' ? j : {});
+    };
+    x.onerror = function(){ if (p.xhr === x) { p.xhr = null; failed(p, '관제소에 닿지 못했다'); } };
+    x.send(p.fd);
+  }
+  /* 응답 — mid 가 있으면 그 글은 기록에 섰다: 다음 조각에 그 줄이 서면 말풍선을 걷는다(서버 줄이 대신한다). `failed`(502 + mid,
+     인계 중 새 세대 소켓 없음 등)는 그 줄이 설 때까지 「전달 안 됨」 + [다시 보내기](mid 로 `resend`) — 그 실이 대화를 안 그리면
+     서버 줄이 영영 안 선다. mid 없이 실패면 그 자리에서 「전달 안 됨」. `retarget` 이면 받는 세션을 그 세션으로 바꾼다(설계 6.7) */
+  function landed(p, status, j){
+    p.xhr = null;
+    if (j.unstopped && p.stopping) note(NOTE_UNSTOPPED);
+    if (j.retarget && j.retarget.sid && sel && sel.value !== String(j.retarget.sid)) { sel.value = String(j.retarget.sid); switched(); }
+    if (j.retarget && j.retarget.note) note(esc(j.retarget.note));
+    if (j.mid && j.state === 'failed') {
+      p.mid = String(j.mid); p.at = Date.now();
+      if (j.sid) p.sid = String(j.sid);                 /* 행을 쓴 sid — 인계 중 소켓 실패는 새 세대 sid 로 섰다 */
+      failed(p, j.error || j.note || 'HTTP ' + status);
+      pendSweep();
+      refresh();
+      return;
+    }
+    if (j.mid) {
+      p.mid = String(j.mid); p.state = 'sent'; p.loaded = total(p.files); p.at = Date.now();
+      pendDraw(p);
+      say(j.error || j.note || '');
+      pendSweep();
+      refresh();
+      return;
+    }
+    var why = j.error || j.note || 'HTTP ' + status;
+    if (j.files) why += ' — ' + j.files.map(function(f){ return f.name + ': ' + f.reason; }).join(' · ');
+    failed(p, why);
+  }
+  function failed(p, why){ p.state = 'bad'; p.why = why; pendDraw(p); }
+  /* 서버 행이 있는 실패 글의 [다시 보내기] — 같은 FormData 를 다시 올리면 실패 행이 둘 남는다. #2112 사다리 [다시 보내기]와 같은
+     `resend`(그 행의 sid·mid)로 보낸다. 이미 다시 보냈으면(늦음 `resent`) 말풍선을 걷는다 — 새 글이 흐름에 선다 */
+  function pendResend(p){
+    p.state = 'up'; p.why = ''; p.loaded = total(p.files);
+    pendDraw(p);
+    op('resend', {mid: p.mid}, p.sid).then(function(res){
+      if (pends[p.n] !== p) return;
+      var j = res.j || {};
+      if (!res.status) { failed(p, '관제소에 닿지 못했다'); return; }
+      if (j.late === 'resent') { pendDrop(p); refresh(); return; }
+      landed(p, res.status, j);
+    });
+  }
+  function pendDrop(p){
+    delete pends[p.n];
+    if (p.el && pend) pend.removeChild(p.el);
+    p.urls.forEach(function(u){ if (u) URL.revokeObjectURL(u); });
+  }
+  /* 서버 줄이 섰나 — 섰으면(또는 mid 를 받고 PEND_LINGER 가 지났으면) 걷는다. 초 세기(`tick`, 그린 뒤에도 부른다)마다 */
+  function pendSweep(){
+    Object.keys(pends).forEach(function(n){
+      var p = pends[n];
+      if (!p.mid || p.state === 'up') return;
+      var ok = /^[\w-]+$/.test(p.mid);
+      if (ok ? body.querySelector('[data-k="m:' + p.mid + '"]') || (p.state === 'sent' && Date.now() - p.at > PEND_LINGER)
+             : p.state === 'sent') pendDrop(p);
+    });
+  }
+  /* 말풍선 손잡이 — [다시 보내기](같은 FormData), [거두기]·[올리기 그만](말풍선을 걷고 글·파일을 입력칸으로 — 새 글이 있으면
+     그 앞에 줄바꿈으로 붙인다) */
+  function pendAct(act, b){
+    var p = pends[b.getAttribute('data-p') || ''];
+    if (!p) return;
+    if (act === 'pend-resend') { if (p.state === 'bad') { if (p.mid && /^[\w-]+$/.test(p.mid)) pendResend(p); else upload(p); } return; }
+    if (act === 'pend-abort') {
+      if (p.state !== 'up' || !p.xhr) return;
+      var x = p.xhr;
+      p.xhr = null;
+      try { x.abort(); } catch (y) { /* 이미 끝났다 */ }
+    } else if (act !== 'pend-withdraw' || p.state !== 'bad') return;
+    pendDrop(p);
+    var cur = String(ta.value || '');
+    ta.value = p.text && cur ? p.text + '\n' + cur : (p.text || cur);
+    files = p.files.concat(files);
+    draw();
+    draftText();
+    unfolded = true; fold();                           /* 접힌 폼에 되돌려 숨기지 않는다 */
+  }
+  /* 보내기(판단 36) — 누르는 즉시 말풍선을 세우고 입력칸·칩을 비운다(다음 글을 곧바로 쓴다). 여럿이 함께 올라갈 수 있다 */
+  function sendTalk(fd, stopping, s){
+    var fl = files.slice(), p = {n: ++pn, text: String(ta.value || ''), files: fl, fd: fd, stopping: stopping, sid: s,
+                                 urls: fl.map(function(f){ return isPic(f) ? URL.createObjectURL(f) : ''; })};
+    pends[p.n] = p;
+    ta.value = ''; files = [];
+    draw(); draftText(); say('');
+    upload(p);
+  }
+  function send(e){
+    if (e) e.preventDefault();
+    if (btn.disabled) return;
+    if (locked()) return;                              /* 대화 면 잠금(판단 26) — 보낼 세션이 없다 */
+    if (!ta.value.trim() && !files.length) { say('보낼 글이나 파일이 없다'); return; }
+    var fd = new FormData(), s = sid();
+    fd.append('token', form.querySelector('input[name=token]').value);
+    fd.append('sid', s);
+    fd.append('text', ta.value);
+    files.forEach(function(f){ fd.append('img', f, f.name || 'image.png'); });
+    /* 「멈추는 중」([멈춤 취소]가 선 지금 줄)에 보내면 서버가 멈춤을 푼다(풀림 1) — 알림 줄로 말한다 */
+    var stopping = !!(midslot && midslot.querySelector('[data-act=unstop]'));
+    if (talk) { sendTalk(fd, stopping, s); return; }
+    var label = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = '보내는 중…';
+    say('');
+    fetch(base(), {method: 'POST', body: fd, headers: {'Accept': 'application/json'}, credentials: 'same-origin'})
+      .then(function(r){
+        return r.text().then(function(t){
+          var j = null;
+          try { j = JSON.parse(t); } catch (x) { j = null; }
+          return {status: r.status, j: j || {}};
+        });
+      })
+      .then(function(res){
+        var j = res.j;
+        if (j.unstopped && stopping) note(NOTE_UNSTOPPED);
+        // 기다리는 중이면 끊고 곧바로 다시 건다(load 가 끊는다). 폴링 갈래는 즉시·2초·5초. 실패(`state` failed)도 mid 가
+        // 있으면 비운다 — 그 글은 기록에 「전달 안 됨」으로 서고 거기서 다시 보낸다
+        if (j.mid) { ta.value = ''; files = []; draw(); refresh(); }
+        var msg = j.error || j.note || (j.mid ? '' : 'HTTP ' + res.status);
+        if (j.files) msg += ' — ' + j.files.map(function(f){ return f.name + ': ' + f.reason; }).join(' · ');
+        say(msg);
+      })
+      .catch(function(x){ say(SEND_LOST); err.title = '원문: ' + String(x && x.message || x); })     /* 결정 49 */
+      .then(function(){ btn.disabled = false; btn.innerHTML = label; });
+  }
+
+  if (form) {
+    form.addEventListener('submit', send);
+    ta.addEventListener('keydown', function(e){
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
+    });
+    ta.addEventListener('paste', function(e){
+      var cd = e.clipboardData;
+      if (!cd || !cd.files || !cd.files.length) return;
+      add(cd.files);
+      if (!cd.getData('text/plain')) e.preventDefault();
+    });
+    pick.addEventListener('change', function(){ add(pick.files); pick.value = ''; });
+  }
+  root.addEventListener('dragover', function(e){
+    if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0) e.preventDefault();
+  });
+  root.addEventListener('drop', function(e){
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    add(e.dataTransfer.files);
+  });
+  /* 세션을 바꿨다 — 그 세션의 첫 조각을 stamp 없이 곧바로 받는다(기다리던 요청은 load 가 끊는다). 대화 면은 흐름을 비우지
+     않는다 — 흐름은 받는 세션과 무관하고 지금 줄·입력칸 안내만 바뀐다(16절 19) */
+  function switched(){
+    if (!talk) { body.textContent = ''; frag = null; }
+    alertEl = null; off = false; offMid = null; offSub = null; offTab = null;
+    /* 옛 세션의 머리 칸·카드·알림 줄·확인 칸을 걷는다 — 새 세션 첫 조각이 옛 카드와 맞춰지지 않게(지금 줄은 「불러오는 중」) */
+    if (headslot) headslot.textContent = '';
+    if (subslot) subslot.textContent = '';
+    if (midslot) midslot.innerHTML = NOW_LOADING;
+    shown = null; stamp = ''; block = ''; sentPlan = []; drawnAt = 0; pollOnce = false; wdLate = {}; sentCard = {};
+    unnote(); confirmC = null; drawConfirm(); unfolded = false;
+    quiet(); say(''); ph(); hints(); fold(); load();
+  }
+  if (sel) sel.addEventListener('change', switched);
+  /* 받는 세션 시트(판단 23) — 조각이 시트 몸통을 `.tk-sheet` 로 옮겨 둔다. 고르면 시트를 닫고 그 세션으로 받는다 */
+  function openSheet(){
+    if (!sheet || sheet.open) return;
+    if (sheet.showModal) sheet.showModal(); else sheet.setAttribute('open', '');
+  }
+  function pickSid(v){
+    if (sheet && sheet.open && sheet.close) sheet.close();
+    if (!v || !sel) return;
+    if (!pinned) { pinned = true; if (sel.value === v) { stamp = ''; load(); return; } }    /* 고른 세션은 1초 갱신이 안 바꾼다 */
+    if (sel.value === v) return;
+    sel.value = v;
+    switched();
+  }
+  /* 도구 줄 펼치기 — 누름·Enter·Space 로 `.open` 을 바꾼다(입력 전문과 결과는 늘 실려 있고 CSS 가 펼 때만 보인다) */
+  function toggle(b){
+    var on = !has(b, 'open');
+    if (on) b.classList.add('open'); else b.classList.remove('open');
+    b.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  /* 물음이 여럿인 카드의 물음 줄 — 고른 물음의 칸만 보인다 */
+  function qgo(b){
+    var cq = b.closest ? b.closest('.cq') : null, qi = b.getAttribute('data-qi');
+    each(cq, '[role=tab]', function(x){ x.setAttribute('aria-selected', x.getAttribute('data-qi') === qi ? 'true' : 'false'); });
+    each(cq, '.qpane[data-qi]', function(x){ x.hidden = x.getAttribute('data-qi') !== qi; });
+    if (cq) cq.scrollTop = 0;
+    cues();
+  }
+
+  /* ── 조작(판 2, 설계 5.10) ─────────────────────────────────────────────────────────────────────────────────────── */
+  /* 곧바로 다시 받는다 — 기다리는 중이면 load 가 끊고 다시 걸고, 폴링 갈래는 즉시·2초·5초 */
+  function refresh(){ if (!(frag && frag.dataset.wait === '1')) sentPlan = [2000, 5000]; load(); }
+  /* 조작 한 번 — `POST …/sessionchat/<name>`(폼 토큰·sid + data, urlencoded) → {status, j}. 안 닿으면 status 0. `s` 를 주면
+     받는 세션 대신 그 sid(올리는 중 말풍선의 다시 보내기 — 그 글을 쓴 세션) */
+  function op(name, data, s){
+    var tok = form ? form.querySelector('input[name=token]') : null, parts = ['token=' + encodeURIComponent(tok ? tok.value : ''),
+                                                                'sid=' + encodeURIComponent(s === undefined ? sid() : s)];
+    Object.keys(data || {}).forEach(function(k){ parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k])); });
+    return fetch(base() + '/' + name, {method: 'POST', body: parts.join('&'), credentials: 'same-origin',
+                                       headers: {'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'}})
+      .then(function(r){
+        return r.text().then(function(t){
+          var j = null;
+          try { j = JSON.parse(t); } catch (x) { j = null; }
+          return {status: r.status, j: j && typeof j === 'object' ? j : {}};
+        });
+      })
+      .catch(function(){ return {status: 0, j: {}}; });   /* fetch 도, 몸통 읽기 끊김도 안 닿음 — 조작이 잠긴 채 남지 않게 */
+  }
+  /* 알림 줄(결정 59, 시안 `dockNote`) — `html` 은 이미 이스케이프한 글. 띄운 뒤 첫 조각이 기준 상태를 잡고, 그 뒤 조각의
+     `data-stamp` 앞부분(상태)이 바뀌면 걷는다 — 띄운 직후 조각은 그 사건(먼저 답함·이미 섬)을 이미 담고 올 수 있다 */
+  function note(html, raw){
+    if (!noteslot) return;
+    noteslot.innerHTML = '<div class="dnote" role="status">' + icon('report_problem') + '<span class="txt"'
+      + (raw ? ' title="원문: ' + esc(raw) + '"' : '') + '>' + html + '</span></div>';
+    noteOn = true; noteBase = null;
+  }
+  function unnote(){ if (noteOn && noteslot) noteslot.textContent = ''; noteOn = false; noteBase = null; }
+  function noteAge(){
+    if (!noteOn) return;
+    var head = stamp.split('|')[0];
+    if (noteBase === null) noteBase = head;
+    else if (head !== noteBase) unnote();
+  }
+  /* 조작 응답 가름 — 안 닿음(0·5xx)은 지금 줄을 그대로 두고 알림 줄, 늦음(200 + late)은 그 사건의 알림 줄, 오류(4xx)는
+     서버 글 그대로(R2). 그 밖은 곧바로 다시 받는다. 늦음을 따로 다루는 갈래는 `late(j)` 가 true 를 돌려준다 */
+  function settled(name, res, late){
+    var j = res.j || {};
+    /* 글이 기록에 섰다(mid) — 깨우기·소켓이 실패해도 그 글은 「전달 안 됨」으로 서고 거기서 다시 보낸다 */
+    if (j.mid) { if (j.error) note(esc(j.error)); refresh(); return; }
+    if (!res.status || res.status >= 500) { note(unreached(HANDLE[name] || name), j.error); return; }
+    if (j.late) {
+      if (!(late && late(j))) { var t = lateNote(name, j); if (t) note(t); }
+      refresh();
+      return;
+    }
+    if (j.error) { note(esc(j.error)); return; }
+    refresh();
+  }
+  /* 한 번에 조작 하나 — 누른 단추는 답이 올 때까지 닫는다(두 번 누름). 도는 동안 세션을 바꿨으면 돌아온 결과(알림 줄·작성칸에
+     남길 글)는 버린다 — 옛 세션의 결과가 새 세션 화면에 앉지 않게 */
+  function run(name, data, b, done){
+    if (opBusy) return;
+    opBusy = true;
+    if (b) b.disabled = true;
+    var s0 = sid();
+    op(name, data).then(function(res){
+      opBusy = false;
+      if (b) b.disabled = false;
+      if (sid() === s0) done(res);
+      cards();
+    });
+  }
+  /* 끄고 답 보내기가 돌려준 답 글을 작성칸에 남긴다 — 쓰던 글이 있으면 지우지 않고 그 뒤에 덧붙인다 */
+  function keepText(t){
+    if (!ta) return;
+    var cur = String(ta.value || '');
+    ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + t : t;
+    draftText();
+    unfolded = true; fold();
+  }
+
+  /* 질문 카드(시안 `cardState`·`cardAct`) — 보기 바뀜마다 답 줄 글과 단추 열림을 고친다. 고른 차례는 `pickOrder` 가 쥔다 */
+  function tidOf(cq){ return cq.getAttribute('data-tid') || ''; }
+  function qInputs(cq, qi){
+    var out = [];
+    each(cq, 'input[data-q="' + qi + '"]', function(x){ if (!has(x, 'other')) out.push(x); });
+    return out;
+  }
+  function picksOf(cq, qi){
+    var ord = (pickOrder[tidOf(cq)] || {})[qi] || [], on = [];
+    qInputs(cq, qi).forEach(function(x){ if (x.checked) on.push(x.value); });
+    var out = ord.filter(function(v){ return on.indexOf(v) >= 0; });
+    on.forEach(function(v){ if (out.indexOf(v) < 0) out.push(v); });
+    return out;
+  }
+  function otherOf(cq, qi){ var o = cq.querySelector('input.other[data-q="' + qi + '"]'); return o ? String(o.value || '') : ''; }
+  function nq(cq){ return cq.querySelectorAll('.qpane[data-qi]').length; }
+  /* 서버에 보낼 고름 `{"<qi>": {labels, other?, none?}}` — labels 는 고른 차례 */
+  function picksJson(cq){
+    var o = {};
+    for (var qi = 0; qi < nq(cq); qi++) {
+      var p = picksOf(cq, qi), e = {labels: p.filter(function(v){ return v !== '__none' && v !== '__other'; })};
+      if (p.indexOf('__other') >= 0) e.other = otherOf(cq, qi);
+      if (p.indexOf('__none') >= 0) e.none = true;
+      o[String(qi)] = e;
+    }
+    return JSON.stringify(o);
+  }
+  /* 사람이 읽는 고른 답 — 물음 안은 「, 」, 물음 사이는 「 / 」(시안 `pickText`) */
+  function pickText(cq){
+    var out = [];
+    for (var qi = 0; qi < nq(cq); qi++) {
+      out.push(picksOf(cq, qi).map(function(v){
+        return v === '__other' ? otherOf(cq, qi).trim() : v === '__none' ? '하나도 안 고름' : recName(v);
+      }).join(', '));
+    }
+    return out.join(' / ');
+  }
+  function cardSync(cq){
+    var btn = cq.querySelector('[data-act=answer]') || cq.querySelector('[data-act=answer-kill]');
+    if (!btn) return;                                  /* 팀 모드·이미 답을 보낸 카드 — 고칠 답 줄이 없다 */
+    var n = nq(cq), done = 0, left = [];
+    for (var qi = 0; qi < n; qi++) {
+      var p = picksOf(cq, qi), oth = otherOf(cq, qi), ok = qDone(p, oth), box = cq.querySelector('input.other[data-q="' + qi + '"]');
+      if (box) { var show = p.indexOf('__other') >= 0; if (box.hidden === show) box.hidden = !show; }
+      if (ok) done++; else left.push(qi);
+      var tab = cq.querySelector('.qt[data-qi="' + qi + '"]');
+      if (tab && tab.classList) {
+        if (ok) tab.classList.add('done'); else tab.classList.remove('done');
+        var mark = tab.querySelector ? tab.querySelector('.msr') : null;
+        if (ok && !mark && tab.insertAdjacentHTML) tab.insertAdjacentHTML('afterbegin', icon('check_circle'));
+        else if (!ok && mark && mark.remove) mark.remove();
+      }
+    }
+    var full = n > 0 && done === n, line;
+    if (n > 1) {
+      line = full ? '물음 ' + n + '개 모두 답함' : '물음 ' + n + '개 중 <b>' + done + '개</b> 답함 — 남은 물음 ' + left.map(function(i){
+        var t = cq.querySelector('.qt[data-qi="' + i + '"]'), h = t ? String(t.textContent || '').trim() : String(i + 1);
+        return '<button class="btn quiet go" type="button" data-act="qgo" data-qi="' + i + '">' + esc(h) + '</button>';
+      }).join('');
+    } else line = full ? '고른 답: <b>' + esc(pickText(cq)) + '</b>' : '보기를 고르면 「답 보내기」가 열린다';
+    var pk = cq.querySelector('.pick');
+    if (pk && pk.getAttribute('data-line') !== line) { pk.setAttribute('data-line', line); pk.innerHTML = line; }
+    /* 답이 받아진 카드는 그려져 있는 동안 닫아 둔다 — 훅이 읽기 전까지 같은 카드가 남고, 다시 보내면 「먼저 답했다」가 거짓으로 선다 */
+    btn.disabled = !full || opBusy || !!sentCard[tidOf(cq)];
+  }
+  /* 카드 안이 넘치고 끝까지 안 내렸으면 답 줄에 「카드 안에서 아래로 내리면 보기가 더 있다」(시안 `cueCards`) */
+  function cues(){
+    each(midslot, '.cq', function(cq){
+      var cue = cq.querySelector('.cue');
+      if (!cue) return;
+      function upd(){
+        var v = !(cq.scrollHeight > cq.clientHeight + 2 && cq.scrollTop + cq.clientHeight < cq.scrollHeight - 8);
+        if (cue.hidden !== v) cue.hidden = v;
+      }
+      upd();
+      if (!cq.scCue && cq.addEventListener) { cq.scCue = true; cq.addEventListener('scroll', upd, {passive: true}); }
+    });
+  }
+  /* 그린 뒤 — 갈린 카드 노드도 고른 것은 carry 가 옮겼다. 「다른 답」 칸·물음 표시·단추 열림을 다시 맞춘다 */
+  function cards(){
+    Object.keys(sentCard).forEach(function(t){
+      var up = false;
+      each(midslot, '.cq', function(cq){ if (tidOf(cq) === t) up = true; });
+      if (!up) delete sentCard[t];                    /* 카드가 내려갔다 — 같은 tid 가 다시 서면 다시 연다 */
+    });
+    each(midslot, '.cq', cardSync); cues();
+  }
+  root.addEventListener('change', function(e){
+    var x = e.target;
+    if (talk && x && x.name === 'tk-sid') { pickSid(x.value); return; }
+    var cq = x && x.closest ? x.closest('.cq') : null;
+    if (!cq || has(x, 'other') || !x.getAttribute || x.getAttribute('data-q') === null) return;
+    var qi = x.getAttribute('data-q'), tid = tidOf(cq), byQ = pickOrder[tid] = pickOrder[tid] || {};
+    var ord = byQ[qi] = byQ[qi] || [];
+    /* 「하나도 안 고름」은 다른 보기와 서로 푼다 */
+    if (x.type === 'checkbox' && x.checked)
+      qInputs(cq, qi).forEach(function(y){ if (y !== x && (x.value === '__none' || y.value === '__none')) y.checked = false; });
+    var i = ord.indexOf(x.value);
+    if (i >= 0) ord.splice(i, 1);
+    if (x.type === 'radio') ord.length = 0;
+    if (x.checked) ord.push(x.value);
+    cardSync(cq);
+    if (x.value === '__other' && x.checked) { var o = cq.querySelector('input.other[data-q="' + qi + '"]'); if (o && o.focus) o.focus(); }
+    cues();
+  });
+  root.addEventListener('input', function(e){
+    var x = e.target, cq = has(x, 'other') && x.closest ? x.closest('.cq') : null;
+    if (cq) cardSync(cq);
+  });
+
+  /* 거두기가 늦었다 — 그 글의 뜻 줄 머리에 「거두지 못했다 …」를 단다. 다시 그려도 그 글 사다리가 「답함」이 될 때까지 단다 */
+  function wdMark(){
+    Object.keys(wdLate).forEach(function(mid){
+      var ln = body.querySelector('.ln.mine[data-k="m:' + mid + '"]');
+      if (!ln) return;
+      if (ln.querySelector('.st.cur.ok')) { delete wdLate[mid]; return; }
+      var g = ln.querySelector('.gloss'), f = g && g.firstChild;
+      if (!g || has(f, 'sc-wdlate')) return;
+      var s = document.createElement('span');
+      s.setAttribute('class', 'sc-wdlate');
+      s.textContent = WD_LATE.replace('{at}', wdLate[mid]);
+      g.insertBefore(s, g.firstChild);
+    });
+  }
+
+  /* 끄기 확인 칸(결정 21·42) — 자료는 지금 줄 조각의 숨은 칸 `.sc-killdata`(안 읽은 글·도는 도구·멈춤 문) */
+  function killData(){
+    var el = midslot ? midslot.querySelector('.sc-killdata') : null, unread = [];
+    if (el) { try { unread = JSON.parse(el.getAttribute('data-unread') || '[]'); } catch (x) { unread = []; } }
+    return {unread: Array.isArray(unread) ? unread : [], tool: el ? el.getAttribute('data-tool') || '' : '',
+            gate: el ? el.getAttribute('data-gate') : null};
+  }
+  function drawConfirm(){
+    if (!confirmslot) return;
+    if (!confirmC) { if (confirmShown) { confirmslot.textContent = ''; confirmShown = ''; } return; }
+    var kd = killData(), c = {card: confirmC.card, answer: confirmC.answer,
+                              nohookStop: !confirmC.card && (confirmC.nohookStop || kd.gate === '0')};
+    var h = confirmHtml(c, kd);
+    if (h === confirmShown) return;
+    var first = !confirmShown;
+    confirmslot.innerHTML = h;
+    confirmShown = h;
+    var cancel = first ? confirmslot.querySelector('[data-act=kill-cancel]') : null;
+    if (cancel && cancel.focus) cancel.focus();
+  }
+  function openConfirm(c){ confirmC = c; drawConfirm(); fold(); }
+  function closeConfirm(){ confirmC = null; drawConfirm(); fold(); }
+
+  /* 작성칸 접기(결정 17) — 카드·권한 확인(`data-block` 또는 붙박이의 `.cq`)이나 확인 칸이 서면 폼을 숨기고 한 줄 단추를
+     보인다. 펴면 접을 까닭이 걷힐 때까지 편 채다. 쓰던 글·고른 파일이 있거나 글 칸에 초점이 있으면 접지 않는다 */
+  function fold(){
+    if (!unfoldBtn) return;
+    var cardUp = block === 'card' || block === 'perm' || !!(midslot && midslot.querySelector('.cq'));
+    var why = cardUp ? 'card' : confirmC ? 'plain' : '';
+    if (!why) unfolded = false;
+    else if (why !== foldWhy && !unfolded && (String(ta.value || '').trim() || files.length || document.activeElement === ta))
+      unfolded = true;                                /* 쓰던 글을 숨기지 않는다 — 카드가 서는 순간 쓰고 있었다 */
+    foldWhy = why;
+    var shut = !!why && !unfolded;
+    if (form.hidden !== shut) form.hidden = shut;
+    if (unfoldBtn.hidden !== !shut) unfoldBtn.hidden = !shut;
+    if (shut && foldLabel !== why) {
+      foldLabel = why;
+      unfoldBtn.innerHTML = icon('edit_note') + (why === 'card' ? '카드와 따로 글 쓰기' : '글 쓰기');
+      unfoldBtn.title = why === 'card' ? '카드 답과 따로 세션에 글을 보낸다' : '세션에 보낼 글을 쓴다';
+    }
+  }
+  function unfold(){ unfolded = true; fold(); if (ta.focus) ta.focus(); }
+
+  /* 손잡이 — 지금 줄([멈춤]·[멈춤 취소]·[세션 끄기]), 카드([답 보내기]·[끄고 답 보내기]), 확인 칸, 사다리([다시 보내기]·[거두기]) */
+  function handle(a, b){
+    if (a === 'stop') {
+      run('stop', null, b, function(res){
+        if (res.status === 200 && res.j.nogate) { openConfirm({nohookStop: true}); return; }     /* 결정 42 */
+        settled('stop', res);
+      });
+    } else if (a === 'unstop') run('stop/cancel', null, b, function(res){ settled('stop/cancel', res); });
+    else if (a === 'kill') openConfirm({});
+    else if (a === 'kill-cancel') closeConfirm();
+    else if (a === 'kill-go') {
+      var c = confirmC;
+      if (!c || opBusy) return;
+      closeConfirm();
+      if (!c.card) { run('kill', null, null, function(res){ settled('kill', res); }); return; }
+      run('kill-answer', {picks: c.picks}, null, function(res){
+        var j = res.j || {};
+        /* 안 꺼졌거나(409) 끈 뒤 보내기가 거절됐다(가드·깨우기 자리·세션 목록 못 물어봄) — 답 글은 작성칸에 남긴다(설계 5.7, 최종 리뷰 I1) */
+        if ((res.status < 200 || res.status >= 300) && j.keep) { keepText(String(j.keep)); say(j.error || ''); return; }
+        settled('kill-answer', res);
+      });
+    } else if (a === 'answer' || a === 'answer-kill') {
+      var cq = b.closest ? b.closest('.cq') : null;
+      if (!cq || b.disabled) return;
+      if (a === 'answer-kill') { openConfirm({card: true, answer: pickText(cq), picks: picksJson(cq)}); return; }
+      var tid = tidOf(cq), said = pickText(cq);
+      run('card', {picks: picksJson(cq)}, b, function(res){
+        settled('card', res, function(j){
+          if (j.late !== 'answered') return false;
+          /* 먼저 답했다 — 고른 것은 그대로 두고 누가 언제 답했는지 말한다(결정 59) */
+          note('이 카드는 ' + (j.by === 'terminal' ? '터미널' : '다른 화면') + '에서 ' + esc(j.at || '') + ' 에 먼저 답했다 — 여기서 고른 「'
+               + esc(said) + '」는 보내지 않았다');
+          return true;
+        });
+        if ((res.status === 200 && !res.j.late && !res.j.error) || res.j.mid) { delete pickOrder[tid]; sentCard[tid] = true; }
+      });
+    } else if (a === 'resend' || a === 'withdraw') {
+      var mid = b.getAttribute('data-mid') || '';
+      if (!/^[\w-]+$/.test(mid)) return;
+      run(a, {mid: mid}, b, function(res){
+        settled(a, res, function(j){
+          if (a !== 'withdraw' || j.late !== 'delivered') return false;
+          wdLate[mid] = String(j.at || ''); wdMark();
+          return true;
+        });
+      });
+    } else if (a === 'unfold') unfold();
+  }
+  root.addEventListener('click', function(e){
+    var t = e.target, b = t && t.closest ? t.closest('[data-act], .ln.tool, .tb > .tg, .seam.sfold') : null;
+    if (!b || (root.contains && !root.contains(b))) return;
+    var act = b.getAttribute('data-act');
+    if (act === 'goto-session') {                         /* 머리의 다른 세션 줄 [그 세션 보기](R19) */
+      var s = b.getAttribute('data-sid');
+      if (s && sel) { pinned = true; sel.value = s; switched(); }
+    } else if (act === 'reload') load();                  /* 못 불러옴 상자의 [지금 다시 보기]·대화 면 지금 줄의 [다시 받기] */
+    else if (talk && act === 'sheet') openSheet();        /* 작성 줄 받는 세션 칩(판단 23, #2291) */
+    else if (talk && act === 'older') older(b);           /* 앞 회차 줄(판단 29) */
+    else if (talk && act === 'before') earlier(b);        /* 잘린 앞부분(설계 6.4) */
+    else if (talk && act === 'view-set') viewSet(b.getAttribute('data-v'), true);   /* 도구 보기 세 칸(판단 4) */
+    else if (talk && act === 'view') win.talkView.cycle();                         /* 폰·좁은 창 단추 — 다음 보기 */
+    else if (act === 'qgo') qgo(b);
+    else if (talk && form && /^pend-/.test(act || '')) pendAct(act, b);   /* 올리는 중·실패 말풍선(판단 36·37) */
+    else if (talk && act === 'tool-all') toolAll(b);      /* [다 보기] — 단추가 도구 줄 안이라도 줄은 접고 펴지 않는다 */
+    else if (act) handle(act, b);                         /* 조작 손잡이 */
+    else if (talk && has(b, 'tg')) bundleToggle(b);      /* 묶음 머리(판단 8) */
+    else if (talk && has(b, 'sfold')) unfoldToggle(b);   /* 배치 세션 접힌 줄(판단 58) */
+    else if (has(b, 'tool')) {
+      if (win.getSelection && String(win.getSelection())) return;      /* 글을 고르는 중이면 접지 않는다 */
+      toggle(b);
+    }
+  });
+  root.addEventListener('keydown', function(e){
+    var b = e.target;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (talk && has(b, 'tg')) { e.preventDefault(); bundleToggle(b); return; }
+    if (talk && has(b, 'sfold')) { e.preventDefault(); unfoldToggle(b); return; }
+    if (!has(b, 'ln') || !has(b, 'tool')) return;
+    e.preventDefault();
+    toggle(b);
+  });
+  /* 탭이 숨으면 주기를 멈추고 기다리는 요청을 끊는다. 다시 보이면 곧바로 받는다 */
+  function onVis(){
+    if (!document.hidden) { load(); return; }
+    clearTimeout(timer);
+    if (ctl) { seq++; cut(); }
+  }
+  document.addEventListener('visibilitychange', onVis);
+  load();
+}
+
+/* 값(var)이 다 선 뒤에 묶는다 — 위의 상수가 묶기 전에 서야 한다 */
+bind(document.getElementById('sessionchat'));
+})();

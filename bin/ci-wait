@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""ci-wait — GitHub Actions 실행 하나가 끝날 때까지 기다리고 결론을 낸다(이슈 #362).
+
+    ci-wait [<실행번호>] [-R 소유자/저장소] [--workflow develop-ci.yml]
+            [--commit SHA] [--timeout 540] [--interval 20] [--no-log]
+
+**Bash 도구로 부를 때는 `timeout: 600000` 을 함께 줘라.** 도구 기본 상한은
+2분이라, 안 주면 이 명령이 540초에 스스로 끊기 전에 하네스가 먼저 죽인다.
+
+번호를 안 주면 그 워크플로의 실행을 고른다 — `--commit` 을 주면 **그 커밋의
+실행**(짧은 SHA 는 cwd 저장소에서 40자로 푼다. push 직후라 실행이 아직 안
+생겼으면 `--timeout` 안에서 생길 때까지 기다린다), 안 주면 **가장 최근 실행**
+이다. 후자는 push 직후 새 실행이 생기기 전이면 앞 push 의 결론을 낼 수 있다 —
+특정 push 를 기다릴 때는 `--commit` 을 써라. 고른 번호는 첫 줄에 찍는다.
+
+**종료코드가 계약이다:**
+  0  성공으로 끝났다(success·neutral·skipped)
+  1  성공이 아닌 결론으로 끝났다(failure·cancelled·timed_out 등) — 실패 job 과
+     실패 step 마다 로그 꼬리를 함께 낸다
+  2  쓰임새 오류이거나 gh 가 연달아 실패했다(실행 번호가 없다 등)
+  3  `--timeout` 안에 안 끝났다 — **실패가 아니다**, 마지막 줄의 명령(절대경로)을
+     그대로 다시 치면 같은 실행을 잇는다
+
+**왜 있나**: 세션들이 `for i in $(seq 1 40); do …; sleep 30; done` 을 50회
+손으로 짰고, 그 루프가 Bash 도구의 10분 상한에 걸려 통째로 죽은 일이 있다
+(Exit 143 — 결론도 못 보고 진행 상태도 잃는다). 그래서 기본 `--timeout` 은
+540초로 상한 아래에서 **스스로** 끊고 3 으로 나온다. 더 오래 기다리려면 다시
+부르거나 백그라운드 실행에서 `--timeout 0`(무제한)을 준다.
+
+**`gh run watch` 를 감싸지 않고 `gh run view --json` 을 재는 이유**: watch 는
+끝나기 전에 끊으면 「아직 진행 중」과 「실패」를 종료코드로 못 가르고, 진행
+상황을 사람 눈용 표로 계속 다시 그려 출력이 길어진다. 여기서는 상태가 바뀔 때만
+한 줄을 낸다.
+
+**저장소 기본값은 `inswave/EdgeSquare` 다** — cwd 의 origin 을 따르지 않는다.
+이 도구를 부르는 세션은 대개 claude-home 이나 EdgeSquare 워크트리에 서 있는데,
+claude-home 에 서서 origin 을 따르면 그 저장소엔 `develop-ci.yml` 이 없어 404 로
+끝났다(독립 리뷰 실측). 다른 저장소는 `-R` 로 준다. cwd 에 맡기지 않는 다른 이유는
+저장소 밖에서 gh 가 "failed to determine base repo" 로 바로 죽는 것이다
+(`plugins/edgesquare/ci_check.py` 머리말의 2026-09-08 실측)."""
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+DEFAULT_REPO = "inswave/EdgeSquare"
+DEFAULT_WORKFLOW = "develop-ci.yml"
+DEFAULT_TIMEOUT = 540
+DEFAULT_INTERVAL = 20
+OK_CONCLUSIONS = ("success", "neutral", "skipped")
+VIEW_FIELDS = "status,conclusion,displayTitle,headSha,url,jobs"
+# gh 호출이 연달아 이만큼 실패하면 포기한다(일시적 네트워크 흔들림은 넘긴다).
+MAX_GH_ERRORS = 3
+LOG_TAIL_PER_STEP = 15
+MAX_ERROR_LINES = 10
+
+
+class GhError(Exception):
+    pass
+
+
+def gh(args, timeout=60):
+    try:
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True,
+                           timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GhError(str(e)) from e
+    if p.returncode != 0:
+        raise GhError((p.stderr or p.stdout).strip()[:300])
+    return p.stdout
+
+
+def full_sha(commit):
+    """짧은 SHA 를 cwd 저장소에서 40자로 푼다. `gh run list --commit` 은 40자만
+    맞춰 짧은 SHA 에는 빈 목록을 준다(독립 리뷰 실측: `6dde47480e` → `[]`) —
+    그러면 「CI 가 안 돌았다」로 읽힌다. 못 풀면 None."""
+    if re.fullmatch(r"[0-9a-f]{40}", commit):
+        return commit
+    try:
+        p = subprocess.run(["git", "rev-parse", "--verify", "--quiet",
+                            f"{commit}^{{commit}}"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = p.stdout.strip()
+    return out if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) \
+        else None
+
+
+def latest_run(repo, workflow, commit=""):
+    args = ["run", "list", "-R", repo, "--workflow", workflow, "--limit", "1",
+            "--json", "databaseId"]
+    if commit:
+        args += ["--commit", commit]
+    rows = json.loads(gh(args) or "[]")
+    return rows[0]["databaseId"] if rows else None
+
+
+def is_ancestor(sha, head):
+    """True/False, 판정 못 하면(로컬에 head 객체가 없다 등) None."""
+    try:
+        p = subprocess.run(["git", "merge-base", "--is-ancestor", sha, head],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 1: False}.get(p.returncode)
+
+
+def covering_run(repo, workflow, sha, limit=20):
+    """(실행번호, head, 판정 못 한 수) — 이 커밋을 **품은** 가장 이른 실행.
+
+    `develop-ci` 는 push 하나에 실행 하나이고 그 push 의 head 에만 붙는다.
+    배치 push 한 번에 머지 여럿이 실리면 head 가 아닌 머지 커밋에는 자기
+    실행이 끝내 안 생긴다 — 그 커밋을 「실행 생성 전」으로 기다리면 이미
+    실패로 끝난 CI 를 「진행 중·실패 아님」으로 끝없이 기다린다(독립 리뷰
+    실측: `36597af654` 는 실패한 37555439765 에 묶여 돌았다). 그래서 최근
+    실행의 head 가 이 커밋의 자손인지 로컬 git 으로 잰다."""
+    rows = json.loads(gh(["run", "list", "-R", repo, "--workflow", workflow,
+                          "--limit", str(limit),
+                          "--json", "databaseId,headSha,createdAt"]) or "[]")
+    unknown = 0
+    for i, r in enumerate(sorted(rows, key=lambda r: r.get("createdAt") or "")):
+        head = r.get("headSha") or ""
+        anc = True if head == sha else is_ancestor(sha, head)
+        if anc:
+            # 창(최근 limit)의 첫 행이면 창 밖에 더 이른 실행이 있을 수 있다 —
+            # 그 앞 실행이 이 커밋을 안 품는다는 확인이 없다.
+            if i == 0 and len(rows) >= limit and head != sha:
+                head += f" — 최근 {limit}개 창의 가장 오래된 실행이라 창 밖에 더 이른 실행이 있을 수 있다"
+            return r["databaseId"], head, unknown
+        if anc is None:
+            unknown += 1
+    return None, "", unknown
+
+
+def view(repo, run_id):
+    return json.loads(gh(["run", "view", str(run_id), "-R", repo,
+                          "--json", VIEW_FIELDS]))
+
+
+def progress(run):
+    """상태 한 줄 — 바뀔 때만 찍는다(같은 줄을 매 회 반복하면 출력이 는다)."""
+    jobs = run.get("jobs") or []
+    done = sum(1 for j in jobs if j.get("status") == "completed")
+    running = [j["name"] for j in jobs if j.get("status") == "in_progress"]
+    out = f'{run["status"]} · job {done}/{len(jobs)} 끝'
+    if running:
+        out += " · 진행: " + ", ".join(running[:4]) \
+            + (f" 외 {len(running) - 4}" if len(running) > 4 else "")
+    return out
+
+
+def failed_jobs(run):
+    return [j for j in (run.get("jobs") or [])
+            if j.get("status") == "completed"
+            and j.get("conclusion") not in OK_CONCLUSIONS]
+
+
+_TS_RE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+
+
+def summarize_failed_log(text, n=LOG_TAIL_PER_STEP):
+    """`--log-failed` 출력(`job<TAB>step<TAB>시각 본문`)을 실패 step 마다 묶어
+    꼬리 n 줄만 남긴다. 통째 꼬리는 마지막 job 만 보여 앞 job 의 실패가
+    가려진다(2026-10-07 실측: run 37555439765 는 실패 job 2개, 로그 876줄 중
+    824줄이 뒤 job). `##[error]` 줄은 꼬리 밖에 있어도 싣는다 — 실패 사유가
+    대개 거기 한 줄이다."""
+    groups = {}
+    for raw in text.splitlines():
+        parts = raw.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        key = (parts[0], parts[1])
+        groups.setdefault(key, []).append(_TS_RE.sub("", parts[2]))
+    out = []
+    for (job, step), lines in groups.items():
+        tail_from = max(0, len(lines) - n)
+        errs = [ln for ln in lines[:tail_from] if "##[error]" in ln]
+        if len(errs) > MAX_ERROR_LINES:   # 컴파일 오류 annotation 수백 줄 방지
+            errs = errs[:MAX_ERROR_LINES] + [
+                f"(##[error] {len(errs) - MAX_ERROR_LINES}줄 더 생략)"]
+        out.append(f"▸ {job} / {step} ({len(lines)}줄 중 꼬리 {n})")
+        out += [f"  {ln}" for ln in errs]
+        if errs:
+            out.append("  …")
+        out += [f"  {ln}" for ln in lines[tail_from:]]
+    return "\n".join(out)
+
+
+def log_tail(repo, run_id):
+    """실패 step 로그 요약. 실행이 끝난 뒤에만 부른다 — 끝나기 전엔
+    `--log-failed` 가 「아직 진행 중」으로 거절한다."""
+    try:
+        text = gh(["run", "view", str(run_id), "-R", repo, "--log-failed"],
+                  timeout=120)
+    except GhError as e:
+        return f"(실패 로그를 못 읽었다: {e})"
+    return summarize_failed_log(text) or "(실패 step 로그가 비었다)"
+
+
+def rerun_cmd(args, run_id):
+    """같은 실행을 잇는 명령. **절대경로**다 — watchdog `bin/` 은 PATH 에 없어
+    `ci-wait …` 를 그대로 치면 127 이 난다(독립 리뷰 실측). 실행이 아직 안
+    생겼으면(커밋 대기) 번호 대신 같은 `--commit` 을 넘긴다."""
+    parts = [os.path.abspath(__file__)]
+    if run_id is not None:
+        parts.append(str(run_id))
+    else:
+        parts += ["--commit", args.commit]
+        if args.workflow != DEFAULT_WORKFLOW:
+            parts += ["--workflow", args.workflow]
+    parts += ["-R", args.repo]
+    if args.timeout != DEFAULT_TIMEOUT:
+        parts += ["--timeout", str(args.timeout)]
+    if args.interval != DEFAULT_INTERVAL:
+        parts += ["--interval", str(args.interval)]
+    if args.no_log:
+        parts.append("--no-log")
+    return " ".join(shlex.quote(x) for x in parts)
+
+
+def finish(args, run_id, run):
+    concl = run.get("conclusion") or ""
+    if concl in OK_CONCLUSIONS:
+        print(f"끝: {concl}", flush=True)
+        return 0
+    print(f"끝: {concl or '(결론 없음)'}", flush=True)
+    for j in failed_jobs(run):
+        print(f'  ✗ {j.get("name")} — {j.get("conclusion")}')
+    if not args.no_log:
+        print(f"--- 실패 step 로그(step 마다 꼬리 {LOG_TAIL_PER_STEP}줄) ---")
+        print(log_tail(args.repo, run_id))
+    return 1
+
+
+def main(argv, *, sleep=time.sleep, clock=time.monotonic):
+    ap = argparse.ArgumentParser(prog="ci-wait", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run_id", nargs="?", type=int, help="실행 번호(databaseId)")
+    ap.add_argument("-R", "--repo", default=DEFAULT_REPO, help="소유자/저장소")
+    ap.add_argument("--workflow", default=DEFAULT_WORKFLOW,
+                    help="번호가 없을 때 고를 워크플로")
+    ap.add_argument("--commit", default="",
+                    help="번호가 없을 때 이 커밋의 실행(짧은 SHA 는 cwd 저장소에서 푼다)")
+    ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
+                    help="이 초가 지나면 3 으로 나온다(0=무제한)")
+    ap.add_argument("--interval", type=int, default=DEFAULT_INTERVAL,
+                    help="재는 간격(초)")
+    ap.add_argument("--no-log", action="store_true", help="실패 로그 꼬리를 안 낸다")
+    try:
+        args = ap.parse_args(argv[1:])
+    except SystemExit as e:
+        return 2 if e.code else 0
+    if args.timeout < 0 or args.interval < 1:
+        print("--timeout 은 0 이상, --interval 은 1 이상이다", file=sys.stderr)
+        return 2
+    if args.run_id is not None and args.commit:
+        print("실행 번호와 --commit 은 함께 못 준다", file=sys.stderr)
+        return 2
+    if args.commit:
+        sha = full_sha(args.commit)
+        if sha is None:
+            print(f"커밋을 못 풀었다: {args.commit!r} — 40자 SHA 를 주거나 그 커밋이"
+                  " 있는 저장소 안에서 불러라", file=sys.stderr)
+            return 2
+        args.commit = sha
+
+    start = clock()
+    run_id = args.run_id
+    if run_id is not None:
+        print(f"실행 {run_id} ({args.repo})", flush=True)
+    errors = 0
+    last = ""
+    waiting_note = False
+    while True:
+        run = None
+        try:
+            if run_id is None:
+                run_id = latest_run(args.repo, args.workflow, args.commit)
+                if run_id is None and not args.commit:
+                    print(f"{args.repo} {args.workflow} 에 실행이 없다",
+                          file=sys.stderr)
+                    return 2
+                unknown = 0
+                if run_id is None:
+                    run_id, head, unknown = covering_run(
+                        args.repo, args.workflow, args.commit)
+                    if run_id is not None:
+                        print(f"커밋 {args.commit[:10]} 은 자기 실행이 없고 "
+                              f"head {head[:10]} 의 실행에 묶여 돌았다{head[40:]}",
+                              flush=True)
+                if run_id is not None:
+                    print(f"실행 {run_id} ({args.repo})", flush=True)
+                elif not waiting_note:
+                    # 이 커밋도, 이 커밋을 품은 최근 실행도 없다 — 아직 push
+                    # 전이거나 GitHub 이 실행을 만들기 전이다.
+                    hint = (f" (최근 실행 {unknown}건은 head 가 로컬에 없어 못 쟀다"
+                            " — 그 커밋이 있는 저장소 안에서, git fetch 뒤 다시 불러라)" if unknown else "")
+                    print(f"커밋 {args.commit[:10]} 을 품은 {args.workflow} 실행이"
+                          " 아직 없다 — push 전이거나 실행 생성 전, 생길 때까지"
+                          " 기다린다" + hint, flush=True)
+                    waiting_note = True
+            if run_id is not None:
+                run = view(args.repo, run_id)
+            errors = 0
+        except (GhError, ValueError) as e:
+            # 404 는 기다려도 안 바뀐다 — 저장소를 잘못 골랐거나 번호가 없다.
+            # 흔들림처럼 재시도하면 간격 × 3 을 버리고 같은 말을 세 번 한다.
+            if "HTTP 404" in str(e):
+                what = f"실행 {run_id}" if run_id is not None else args.workflow
+                print(f"{args.repo} 에 {what} 이 없다 — -R·--workflow 를 확인하라"
+                      f" ({e})", file=sys.stderr)
+                return 2
+            errors += 1
+            print(f"gh 실패({errors}/{MAX_GH_ERRORS}): {e}", file=sys.stderr,
+                  flush=True)
+            if errors >= MAX_GH_ERRORS:
+                return 2
+        if run is not None:
+            if last == "":
+                print(f'{run.get("displayTitle", "")} '
+                      f'({(run.get("headSha") or "")[:10]}) {run.get("url", "")}',
+                      flush=True)
+            if run.get("status") == "completed":
+                return finish(args, run_id, run)
+            now = progress(run)
+            if now != last:
+                print(now, flush=True)
+                last = now
+        if args.timeout and clock() - start >= args.timeout:
+            what = ("실행이 아직 안 생겼다" if run_id is None
+                    else "아직 진행 중")
+            print(f"{what} — {args.timeout}초 안에 안 끝났다. "
+                  f"이어 기다리려면: {rerun_cmd(args, run_id)}", flush=True)
+            return 3
+        sleep(args.interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

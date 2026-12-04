@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""units — systemd 사용자 유닛을 소유자의 템플릿에서 렌더·대조·설치한다(이슈 #1053, 3단계 판 D).
+
+    bin/units render              # <소유자>\\t<유닛 이름> 줄을 이름 순으로(켠 소유자 몫만)
+    bin/units render --out DIR    # DIR(없거나 비어 있어야 한다)에 렌더한 파일을 쓴다
+    bin/units check               # 설치본(~/.config/systemd/user)과 대조 — 읽기만. 어긋나면 1
+    bin/units install             # 바뀔 파일과 diff 만 찍는다(쓰지 않는다)
+    bin/units install --yes       # 쓰고 daemon-reload, timer 켜고 띄우기. 재시작은 안 한다
+
+**설치는 사람이다(결정 1049.7).** `install --yes` 는 사람이 친다 — 배포(`bin/deploy-console`)는 `render`
+와 `check` 만 부른다. 템플릿 자리는 핵심 `systemd/*.in` 과 켠 플러그인의 `<플러그인>/systemd/*.in` 이고,
+자리표시자와 `%h` 꼴은 `units.py` 머리말이 SOT 다. 개인 플러그인 템플릿을 저장소에서 읽게 하려면
+`WATCHDOG_PLUGIN_PATH` 로 개인 디렉터리를 준다(site 의 `plugins.path` 는 배포 사본이다).
+
+로직은 전부 `units.py` 가 든다. 여기 있는 건 인자 해석과 출력뿐이다(`bin/backup-state` 와 같은 나눔).
+렌더할 수 없는 템플릿(`units.UnitError`)은 어느 동사든 메시지와 2 다."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import units  # noqa: E402
+
+FIX = ("고치기: WATCHDOG_PLUGIN_PATH=<저장소의 개인 디렉터리> bin/units install(계획) → 같은 env 로 bin/units install --yes"
+       " — 개인 몫 템플릿은 배포 사본이 아니라 저장소에서 읽어야 빠지지 않는다")
+
+
+def _render(out):
+    rendered = units.render()
+    if not out:
+        for name, (owner, _text) in rendered.items():
+            print(f"{owner}\t{name}")
+        return 0
+    if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        print(f"실패: --out 자리가 비어 있지 않다 — {out}", file=sys.stderr)
+        return 1
+    os.makedirs(out, exist_ok=True)
+    for name, (_owner, text) in rendered.items():
+        with open(os.path.join(out, name), "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    print(f"유닛 {len(rendered)}개를 썼다 — {out}")
+    return 0
+
+
+def _check():
+    rendered = units.render()
+    fails = units.check(rendered)
+    if fails:
+        for line in fails:
+            print(f"실패: {line}", file=sys.stderr)
+        print(FIX, file=sys.stderr)
+        return 1
+    print(f"유닛 {len(rendered)}개 — 설치본과 같다")
+    return 0
+
+
+def _install(yes):
+    rendered = units.render()
+    if not yes:
+        plan = units.plan_install(rendered)
+        if not plan:
+            print(f"바꿀 유닛 파일 없음(유닛 {len(rendered)}개, {units.UNIT_DIR})")
+        for name, kind, diff in plan:
+            print(f"{kind}\t{name}")
+            if diff:
+                print(diff, end="" if diff.endswith("\n") else "\n")
+        print("설치하려면: bin/units install --yes (daemon-reload 와 timer 켜고 띄우기가 따라온다, 재시작은 안 한다)")
+        return 0
+    for line in units.install(rendered):
+        print(line)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="units", description="systemd 사용자 유닛 템플릿 렌더·대조·설치.")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    r = sub.add_parser("render", help="켠 소유자의 유닛을 렌더한다")
+    r.add_argument("--out", default=None, help="렌더한 파일을 쓸 디렉터리(없거나 비어 있어야 한다)")
+    sub.add_parser("check", help="설치본과 대조한다(읽기만)")
+    i = sub.add_parser("install", help="설치 계획을 찍는다 — --yes 면 설치한다")
+    i.add_argument("--yes", action="store_true", help="쓰고 daemon-reload, timer 를 켠다")
+    a = ap.parse_args(argv)
+    try:
+        if a.verb == "render":
+            return _render(a.out)
+        if a.verb == "check":
+            return _check()
+        return _install(a.yes)
+    except units.UnitError as e:
+        print(f"실패: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

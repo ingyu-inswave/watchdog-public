@@ -1,0 +1,958 @@
+"""repos — 저장소 등록부·선언 읽기·검증·명세 조립·폴더 신뢰(팀 콘솔 P1, 이슈 #1153).
+
+하위 설계 3(team-repos)의 3·4·7절을 코드로 옮긴다. 표(`repo`·`executor_repo`)는 `tracker.SCHEMA` 에
+있고 읽고 쓰는 곳은 이 파일 하나다.
+
+불변식:
+- 선언은 **base 브랜치의 머지된 커밋본에서만** 읽는다(`git show <origin/base 끝 sha>:<자리>`).
+  작업본·세션 브랜치 파일은 읽지 않는다 — 선언 속 명령은 무인으로 도니, 머지 리뷰를 안 거친
+  글이 명령을 바꾸면 안 된다(4.1).
+- 선언이 깨지면 그 저장소를 막는다. 마지막 정상본으로 계속 돌지 않는다(결정 R6) — 그래서
+  `executor_repo.manifest_text` 에는 깨진 원문을 그대로 남긴다.
+- 해제는 `enabled = 0` 이다. 행을 지우지 않는다(머지 기록·이슈 로그가 키를 가리킨다).
+- 덮기는 머신마다 다른 값만 받는다(`gate.remote` 의 `config`·`off`·`sem`). 선언 속 명령은 덮지 못한다.
+- `trusted` 는 DB 를 열지 않는다 — DB 없이 도는 CLI(`bin/executor`)도 부른다.
+- 이 파일에는 특정 저장소 키나 개인 경로를 적지 않는다(새 핵심 파일 그물).
+"""
+import copy
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tomllib
+
+import config
+import repo_jobs
+import tracker
+
+KEY_RE = tracker.PROJECT_KEY_RE
+DEFAULT_MANIFEST = ".watchdog/repo.toml"
+GIT_TIMEOUT = 15
+
+# git 인자로 들어가는 값 — `-` 로 시작하면 옵션으로 읽히고, 공백·`:` 은 `<rev>:<path>` 를 흐린다.
+_BASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+# `action = "plugin"` 의 `run` — `<플러그인>.<잡 키>`. 플러그인 이름은 `plugin_registry.NAME_RE` 꼴.
+_PLUGIN_RUN_RE = re.compile(r"^[a-z][a-z0-9_]*\.[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+NO_PATH = "이 실행기에 경로가 없다 — watchdog executor repo <경로>"
+
+
+# ------------------------------------------------------------------ 등록부
+
+def get(conn, key):
+    r = conn.execute("SELECT * FROM repo WHERE key=?", (key,)).fetchone()
+    return dict(r) if r else None
+
+
+def rows(conn, *, enabled_only=False):
+    """등록 순(rowid). 순서가 곧 「첫 키」라 기본 저장소가 등록 순을 따른다."""
+    sql = "SELECT * FROM repo" + (" WHERE enabled=1" if enabled_only else "") + " ORDER BY rowid"
+    return [dict(r) for r in conn.execute(sql)]
+
+
+def add(conn, key, *, github, base, label="", project_key="", manifest_path=DEFAULT_MANIFEST):
+    """등록. 키 형식 위반·중복·빈 base·모르는 프로젝트는 ValueError."""
+    if not isinstance(key, str) or not KEY_RE.match(key):
+        raise ValueError(f"저장소 키 형식이 아니다: {key!r}")
+    if not isinstance(base, str) or not _BASE_RE.match(base):
+        raise ValueError(f"base 브랜치 이름이 아니다: {base!r}")
+    if not manifest_path or not isinstance(manifest_path, str):
+        raise ValueError("선언 파일 자리가 비었다")
+    pid = None
+    if project_key:
+        p = tracker.project_get(conn, project_key)
+        if not p:
+            raise ValueError(f"없는 프로젝트: {project_key}")
+        pid = p["id"]
+    if get(conn, key):
+        raise ValueError(f"이미 등록된 저장소: {key}")
+    now = tracker._now()
+    conn.execute(
+        "INSERT INTO repo (key, label, github, base, project_id, manifest_path, created, updated)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (key, label or "", github or "", base, pid, manifest_path, now, now))
+    conn.commit()
+    return get(conn, key)
+
+
+def set_enabled(conn, key, on):
+    cur = conn.execute("UPDATE repo SET enabled=?, updated=? WHERE key=?",
+                       (1 if on else 0, tracker._now(), key))
+    conn.commit()
+    if not cur.rowcount:
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+
+
+def set_default(conn, project_key, repo_key):
+    """프로젝트의 기본 저장소. 빈 `repo_key` 는 지정을 푼다."""
+    p = tracker.project_get(conn, project_key)
+    if not p:
+        raise ValueError(f"없는 프로젝트: {project_key}")
+    if repo_key and not get(conn, repo_key):
+        raise ValueError(f"등록되지 않은 저장소: {repo_key}")
+    conn.execute("UPDATE project SET default_repo=?, updated=? WHERE id=?",
+                 (repo_key or "", tracker._now(), p["id"]))
+    conn.commit()
+
+
+# 「머지 안 받음」 주소 — 거절 응답에 그대로 실리고 사람이 열 주소라 http(s) 만 받는다(`issue.support_url` 과 같은 이유).
+_REDIRECT_RE = re.compile(r"^https?://[^\s]+$")
+
+
+def merge_redirect(conn, key):
+    """「머지 안 받음」 주소(이슈 #1165 A6). 빈 값이면 머지 요청을 받는다 — 등록 행이 없어도 빈 값이다.
+    값이 있으면 머지 요청만 거절한다(`merge_queue.handle_request_api`). 열람·잡·경로는 이 값을 보지 않는다."""
+    r = conn.execute("SELECT merge_redirect FROM repo WHERE key=?", (key,)).fetchone()
+    return (r["merge_redirect"] or "") if r else ""
+
+
+def set_merge_redirect(conn, key, url):
+    """「머지 안 받음」을 건다. 빈 `url` 은 푼다. 등록되지 않은 키·http(s) 가 아닌 주소는 ValueError."""
+    url = (url or "").strip()
+    if url and not _REDIRECT_RE.match(url):
+        raise ValueError(f"http(s) 주소가 아니다: {url!r}")
+    cur = conn.execute("UPDATE repo SET merge_redirect=?, updated=? WHERE key=?",
+                       (url, tracker._now(), key))
+    conn.commit()
+    if not cur.rowcount:
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+
+
+def _er(conn, key, executor_id):
+    r = conn.execute("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
+                     (executor_id, key)).fetchone()
+    return dict(r) if r else None
+
+
+def bind(conn, key, executor_id, local_path, *, trusted=None):
+    """`executor_repo` 행을 만들거나 경로를 바꾼다. 경로가 바뀌면 `manifest_sha` 를 비워 다음 탐침이
+    선언을 다시 읽게 한다. `trusted` 를 주면(실행기가 로컬에서 잰 값) 함께 적는다."""
+    if not get(conn, key):
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+    path = (local_path or "").strip()
+    old = _er(conn, key, executor_id)
+    if old is None:
+        conn.execute("INSERT INTO executor_repo (executor_id, repo_key, local_path) VALUES (?, ?, ?)",
+                     (executor_id, key, path))
+    elif old["local_path"] != path:
+        conn.execute("UPDATE executor_repo SET local_path=?, manifest_sha='' "
+                     "WHERE executor_id=? AND repo_key=?", (path, executor_id, key))
+    if trusted is not None:
+        conn.execute("UPDATE executor_repo SET trusted=? WHERE executor_id=? AND repo_key=?",
+                     (1 if trusted else 0, executor_id, key))
+    conn.commit()
+
+
+# `git@github.com:o/n.git` · `ssh://git@github.com/o/n.git` · `https://github.com/o/n(.git)` · ssh 별칭의 scp 꼴
+# `[<사용자>@]<별칭>:o/n(.git)`(이슈 #1267 T4 — `~/.ssh/config` 의 `Host github-team-merge` 처럼 키를 가르는 별칭).
+# 별칭은 점 없는 두 글자 이상이다 — 점이 든 이름은 진짜 호스트(`git@gitlab.com:`)이고 한 글자는 드라이브(`C:`)다.
+_GH_RE = re.compile(r"^(?:git@github\.com:|ssh://git@github\.com/|https?://github\.com/"
+                    r"|(?:[\w.-]+@)?[A-Za-z0-9_-]{2,}:(?!//))"
+                    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+
+def github_of(url):
+    """원격 주소 → 소문자 `owner/name`. 모르는 꼴이면 빈 문자열."""
+    m = _GH_RE.match((url or "").strip())
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def by_origin(conn, origin):
+    """체크아웃의 origin 주소로 등록 저장소 행을 찾는다 → `(행 사전, "")` 또는 `(None, 사유)`.
+    `github` 칸(대소문자 무시)이 같은 **켜진** 행 하나여야 한다 — 꺼진 행은 맞추지 않는다(해제는 `enabled=0`)."""
+    gh = github_of(origin)
+    matched = [r for r in rows(conn) if gh and (r.get("github") or "").strip().lower() == gh]
+    hits = [r for r in matched if r["enabled"]]
+    if len(hits) == 1:
+        return hits[0], ""
+    if len(hits) > 1:
+        return None, f"같은 주소({gh})로 등록된 저장소가 여럿이다: " + ", ".join(r["key"] for r in hits)
+    if matched:
+        return None, f"등록은 있으나 꺼진 저장소다: {matched[0]['key']} (origin: {origin})"
+    return None, f"등록되지 않은 저장소다 (origin: {origin})"
+
+
+def store_probe(conn, executor_id, repo_key, measured, *, commit=True):
+    """실행기가 잰 선언 값을 그 실행기의 `executor_repo` 행에 적고 그 행(사전)을 돌려준다.
+
+    `measured` 는 `{"sha", "text", "error"}`(`measure`·`read_manifest` 의 세 값)이고 `trusted` 가 있으면 함께
+    적는다. 셋이 다 비었으면 「재지 않았다」로 막는다(sha 가 있으면 빈 원문도 잰 값이다 — 판정이 거절한다).
+    원문은 콘솔이 지금 규칙(`validate_manifest`)으로 판정한다 — 실행기의 판정을 믿지 않는다. 깨진 원문도
+    그대로 남긴다(R6). 행이 없으면(묶기 전) ValueError. `commit=False` 면 커밋하지 않는다 — 부른 쪽이 연 트랜잭션
+    안에 남긴다(팀 게이트 결과가 실은 선언으로 사본을 갈아 끼우는 `team_queue`)."""
+    repo = get(conn, repo_key)
+    if not repo:
+        raise ValueError(f"등록되지 않은 저장소: {repo_key}")
+    if _er(conn, repo_key, executor_id) is None:
+        raise ValueError(f"이 실행기에 묶이지 않은 저장소: {repo_key}")
+    m = measured or {}
+    sha, text, err = str(m.get("sha") or ""), str(m.get("text") or ""), str(m.get("error") or "")
+    if not err and not text and not sha:
+        err = "선언을 재지 않았다"
+    if not err:
+        _m, err = validate_manifest(text, base=repo["base"])
+    conn.execute(
+        "UPDATE executor_repo SET manifest_sha=?, manifest_ok=?, manifest_text=?, manifest_error=?,"
+        " reported_at=? WHERE executor_id=? AND repo_key=?",
+        (sha, 0 if err else 1, text, err, tracker._now(), executor_id, repo_key))
+    if "trusted" in m:
+        conn.execute("UPDATE executor_repo SET trusted=? WHERE executor_id=? AND repo_key=?",
+                     (1 if m["trusted"] else 0, executor_id, repo_key))
+    if commit:
+        conn.commit()
+    return _er(conn, repo_key, executor_id)
+
+
+def verdict_line(key, er):
+    """`executor_repo` 행 하나의 선언 판정 한 줄 — `bin/repo` 의 `check_line` 과 같은 글이다."""
+    er = er or {}
+    if not er.get("local_path"):
+        return f"{key}: {NO_PATH}"
+    trust = "신뢰 예" if er.get("trusted") else "신뢰 아니오"
+    if er.get("manifest_ok"):
+        return f"{key}: 선언 정상 · {trust}"
+    return f"{key}: 선언 깨짐 · {trust} — {er.get('manifest_error') or '사유 없음'}"
+
+
+# ------------------------------------------------------------------ API(POST /api/repos/<동작>)
+
+def _form(form, name, default=""):
+    """`parse_qs` 사전(값이 목록)의 첫 값. 값이 문자열인 사전도 받는다(테스트·내부 호출)."""
+    v = (form or {}).get(name)
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else default
+    return default if v is None else str(v).strip()
+
+
+def _public(conn, repo):
+    """응답용 저장소 한 건 — 프로젝트 키와 실행기별 자리·신뢰·선언 상태. 선언 원문은 싣지 않는다."""
+    out = dict(repo)
+    pid = out.pop("project_id", None)
+    p = conn.execute("SELECT key FROM project WHERE id=?", (pid,)).fetchone() if pid else None
+    out["project"] = p["key"] if p else ""
+    out["executors"] = [
+        {k: r[k] for k in ("executor_id", "local_path", "trusted", "manifest_sha", "manifest_ok",
+                           "manifest_error", "reported_at")}
+        for r in conn.execute("SELECT * FROM executor_repo WHERE repo_key=? ORDER BY executor_id",
+                              (repo["key"],))]
+    return out
+
+
+def handle_api(action, form):
+    """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404.
+
+    동작: add·list·show·check·enable·disable·set-default·bind·redirect(`url` 빈 값이면 푼다, 이슈 #1165). 쓰기 뒤에는 `config.repos_reload()` 로
+    채운 사전을 버린다. `check` 는 `repo_probe` 일을 `work.run` 으로 돌려 `work` 에 행이 남게 한다(재기는 처리기,
+    쓰기와 채운 사전 버리기는 그 기록 몫)."""
+    if action not in ("add", "list", "show", "check", "enable", "disable", "set-default", "bind",
+                      "redirect"):
+        return 404, {"error": f"모르는 동작: {action}"}
+    key = _form(form, "key")
+    conn = tracker.connect()
+    try:
+        try:
+            if action == "list":
+                return 200, {"repos": [_public(conn, r) for r in rows(conn)]}
+            if action == "add":
+                add(conn, key, github=_form(form, "github"), base=_form(form, "base"),
+                    label=_form(form, "label"), project_key=_form(form, "project"),
+                    manifest_path=_form(form, "manifest_path") or DEFAULT_MANIFEST)
+                config.repos_reload()
+                return 200, {"repo": _public(conn, get(conn, key))}
+            if action == "set-default":
+                set_default(conn, _form(form, "project"), key)
+                config.repos_reload()
+                return 200, {"ok": True}
+            repo = get(conn, key)
+            if not repo:
+                raise ValueError(f"등록되지 않은 저장소: {key}")
+            if action == "check":
+                payload = probe_payload(conn, key)
+            if action == "show":
+                return 200, {"repo": _public(conn, repo)}
+            if action in ("enable", "disable"):
+                set_enabled(conn, key, action == "enable")
+                config.repos_reload()
+                return 200, {"repo": _public(conn, get(conn, key))}
+            if action == "redirect":
+                set_merge_redirect(conn, key, _form(form, "url"))
+                return 200, {"repo": _public(conn, get(conn, key))}
+            if action == "bind":
+                t = _form(form, "trusted")
+                if t not in ("", "0", "1"):
+                    raise ValueError("trusted 는 0·1 이다")
+                bind(conn, key, _form(form, "executor_id") or "local", _form(form, "local_path"),
+                     trusted=None if t == "" else t == "1")
+                config.repos_reload()
+                return 200, {"repo": _public(conn, get(conn, key))}
+        finally:
+            conn.close()
+        # check — `work.run` 이 자기 연결을 연다(위 연결은 닫은 뒤다). 재기는 처리기, 쓰기는 그 기록 몫이
+        # 하고(이슈 #1159), 응답은 그 뒤 적힌 행을 다시 읽는다.
+        import dispatch  # noqa: F401 — `repo_probe` 처리기가 이 import 로 등록된다
+        import work
+        before = tracker._now()
+        try:
+            work.run("repo_probe", payload, requested_by="cli:repo")
+        except work.Refused as e:
+            return 400, {"error": str(e)}
+        conn = tracker.connect()
+        try:
+            row = probe_view(conn, key)
+        finally:
+            conn.close()
+        if payload.get("local_path") and (row.get("reported_at") or "") < before:
+            # 기록 몫이 실패했다(`work` 가 삼킨다) — 응답은 앞 탐침의 행이다. 조용히 옛 값을 돌려주지 않게 한 줄.
+            print(f"[repos] check {key}: 이번 탐침이 기록되지 않았다 — 앞 탐침의 행을 돌려준다",
+                  file=sys.stderr, flush=True)
+        row = {k: v for k, v in row.items() if k != "manifest_text"}
+        return 200, {"repo_key": key, **row}
+    except ValueError as e:
+        return 400, {"error": str(e)}
+
+
+# 이슈가 속한 저장소를 적는 태그 머리(이슈 #1709) — `repo:<키>`. `issue-new --repo` 가 단다.
+REPO_TAG_PREFIX = "repo:"
+
+
+def repo_key_for(conn, issue_id=None):
+    """이슈가 속한 저장소 키 — 세션을 띄울 자리(`launch_cwd`)와 `wait:push` 를 깨울 push(`batch.resume_on_push`)가
+    같이 쓴다. 두 판정이 갈리면 「세션은 A 저장소에서 뜨는데 A 의 push 로는 안 깬다」가 생긴다.
+
+    순서(하위 설계 3 의 6절, ⓪은 이슈 #1709): ⓪ 이슈 태그 `repo:<키>`(쉼표 구분 태그 중 첫 번째, 값 앞뒤 공백은
+    지우고 빈 값은 건너뛴다) ① 이슈에 연결된 프로젝트를 **연결 순서**(`issue_project` rowid)로 읽어
+    `default_repo` 가 빈 값이 아닌 첫 프로젝트의 키 ② site `merge.default_repo` ③ `config.MERGE_REPO_DEFAULT`
+    (켜진 등록 행의 첫 키). 이슈 없는 물음은 `issue_id=None`(②부터). 프로젝트 이름순
+    `tracker.projects_of_issue` 는 쓰지 않는다 — 첫 연결이 이긴다. 키가 등록됐는지는 보지 않는다(모르는 키면
+    `launch_cwd` 가 거절한다). ⓪ 이 있는 까닭: 프로젝트 연결이 거의 없어 다른 저장소의 이슈 세션도 site 기본
+    저장소에서 떴고, 그 cwd 가 머지 등록 저장소를 잘못 고르게 했다(큐 1426)."""
+    if issue_id is not None:
+        t = conn.execute("SELECT tags FROM issue WHERE id=?", (issue_id,)).fetchone()
+        for tag in ((t["tags"] if t else "") or "").split(","):
+            tag = tag.strip()
+            if tag.startswith(REPO_TAG_PREFIX):
+                key = tag[len(REPO_TAG_PREFIX):].strip()
+                if key:
+                    return key
+        r = conn.execute(
+            "SELECT p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
+            " WHERE ip.issue_id=? AND p.default_repo<>'' ORDER BY ip.rowid LIMIT 1",
+            (issue_id,)).fetchone()
+        if r:
+            return r["default_repo"]
+    return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or ""
+
+
+def tag_repo(tags):
+    """태그열(쉼표 구분)의 첫 `repo:<키>` 의 키 — 없으면 ''. 빈 값은 건너뛴다(`repo_key_for` ⓪ 과 같은 읽기)."""
+    for tag in (tags or "").split(","):
+        tag = tag.strip()
+        if tag.startswith(REPO_TAG_PREFIX):
+            key = tag[len(REPO_TAG_PREFIX):].strip()
+            if key:
+                return key
+    return ""
+
+
+def issue_tag_repo(conn, issue_id):
+    """이슈 태그의 `repo:` 키만 — 프로젝트·site 기본값으로 내려가지 않는다(없으면 '')."""
+    row = conn.execute("SELECT tags FROM issue WHERE id=?", (issue_id,)).fetchone()
+    return tag_repo(row["tags"] if row else "")
+
+
+def with_tag(tags, key):
+    """태그열에 `repo:<키>` 를 붙인다(`tracker.norm_tags` 로 다듬는다)."""
+    return tracker.norm_tags(f"{tags or ''},{REPO_TAG_PREFIX}{key}")
+
+
+def missing_repo_refusal(lead):
+    """`repo:` 를 못 정해 등록을 거절하는 한 줄 — 앞머리(`lead`)에 고칠 길과 등록된 저장소 키를 잇는다."""
+    keys = " · ".join(config.MERGE_REPOS) or "(없음)"
+    return (f"{lead} — 이슈 세션이 뜰 저장소 폴더는 `repo:` 태그가 정한다. "
+            f"--repo <키> 를 줘라. 저장소 키: {keys}")
+
+
+def resolve_new_repo(conn, *, sid, cli, parent_id, tags):
+    """새 이슈에 달 `repo:` 태그 — `(태그열, 거절문)`. 거절문이 비면 통과다(이슈 #2005).
+
+    순서: ① 태그에 이미 `repo:<키>` 가 있으면(`--repo`·`--tags`) 그대로 ② 부모(`parent_id`)에 `repo:` 가 있으면
+    잇는다 — 어느 출처든 ③ `issue-new` CLI(`cli`)로 온 세션이면 그 세션이 묶인 이슈들(`requirement.bound_issues`)의
+    `repo:` 키가 하나로 모일 때 잇고, 둘 이상으로 갈리면 거절한다 ④ 그래도 없고 세션이 보냈으면 — 묶인 세션이거나
+    원장 밖 세션이면 — 저장소가 둘 이상 등록돼 있을 때 거절한다. 묶이지 않은 배치 세션(`tracker.owned_bg_ids`)은
+    사람이 묻는 자리가 없어 그대로 통과한다. 웹 폼·사람 터미널(세션 id 없음)은 ② 말고는 그대로다.
+    `cli` 의 뜻은 `requirement.resolve_new` 와 같다. 세션 기본 저장소(`repo_key_for` 의 ②③)는 건드리지 않는다 —
+    태그 없는 이슈가 그 기본 저장소에서 뜨는 것이 고칠 구멍이었다."""
+    import requirement
+    if tag_repo(tags):
+        return tags, ""
+    if parent_id is not None:
+        key = issue_tag_repo(conn, parent_id)
+        if key:
+            return with_tag(tags, key), ""
+    sid = (sid or "").strip()
+    if not cli or not sid:
+        return tags, ""
+    bound = requirement.bound_issues(conn, sid)
+    keys = list(dict.fromkeys(k for k in (issue_tag_repo(conn, i) for i in bound) if k))
+    if len(keys) == 1:
+        return with_tag(tags, keys[0]), ""
+    if len(keys) > 1:
+        return tags, missing_repo_refusal(
+            f"이 세션이 묶인 이슈들의 저장소가 갈린다({', '.join(keys)}) — 새 이슈를 어느 저장소에 둘지 모른다")
+    if len(config.MERGE_REPOS) < 2:
+        return tags, ""
+    if bound:
+        nums = ", ".join(f"#{i}" for i in bound)
+        return tags, missing_repo_refusal(
+            f"부모 이슈도 이 세션이 묶인 이슈({nums})도 `repo:` 태그가 없어 새 이슈의 저장소를 모른다")
+    if sid in tracker.owned_bg_ids(conn):
+        return tags, ""                        # 배치 세션 — 사람이 묻는 자리가 없다
+    return tags, missing_repo_refusal("이 세션은 어느 이슈에도 묶여 있지 않아 새 이슈의 저장소를 모른다")
+
+
+class NoLaunchRepo(RuntimeError):
+    """세션을 띄울 저장소를 못 풀었다 — 글이 곧 사람에게 보일 사유다(발사 자리의 `except` 가 그대로 낸다)."""
+
+
+_REGISTER = "watchdog repo add … 뒤 watchdog executor repo <경로>"
+
+
+def _team_setup():
+    """팀 모드 거절 글이 가리킬 고칠 자리 — 그 콘솔의 `/setup`(이슈 #1267 T2)."""
+    return f"{config.OPS_SVC_BASE}/setup"
+
+
+def launch_cwd(conn, issue_id=None, *, executor_id="local"):
+    """세션을 띄울 폴더 — 등록 저장소의 이 실행기 경로다. 못 풀면 `NoLaunchRepo` 로 거절한다.
+
+    키는 `repo_key_for`. 그 키가 등록돼 있고 켜져 있고(`enabled=1`) 이 실행기에 경로가 묶여 있어야 한다
+    (하위 설계 3 의 6절 3·4). 실행기가 `local` 이면 묶인 경로가 지금 있는 디렉터리인지도 잰다 — 없는
+    자리에서 띄우면 세션이 홈으로 떨어지거나 신뢰 프롬프트에 선다(P1 잔여 ②). 돌려주는 값은 묶인 글자
+    그대로다(`~` 는 대상 셸이 확장한다). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다.
+
+    팀 모드의 거절 글은 고칠 사람과 자리를 말한다 — 등록은 관리자가 `/setup` 에서, 경로 묶기는 그 실행기
+    머신에서(이슈 #1267 T2). 개인 모드 글자는 그대로다."""
+    team = config.is_team()
+    register = f"관리자가 {_team_setup()} 에서 저장소를 등록해야 한다" if team else _REGISTER
+    key = repo_key_for(conn, issue_id)
+    repo = get(conn, key) if key else None
+    if repo is None:
+        if key and rows(conn):
+            raise NoLaunchRepo(f"저장소 {key} 가 등록되지 않았다 — {register}")
+        raise NoLaunchRepo(f"등록된 저장소가 없다 — {register}")
+    if not repo["enabled"]:
+        raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다")
+    er = _er(conn, key, executor_id)
+    path = ((er or {}).get("local_path") or "").strip()
+    if not path:
+        if team:
+            raise NoLaunchRepo(f"실행기 {executor_id} 에 {key} 저장소 경로가 묶여 있지 않다 — 그 실행기 머신에서 "
+                               "watchdog executor repo <체크아웃 경로> 를 쳐라")
+        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog executor repo <경로>")
+    if executor_id == "local" and not os.path.isdir(os.path.expanduser(path)):
+        raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog executor repo {path} 로 다시 묶어라")
+    return path
+
+
+def launch_cwd_open(issue_id=None, *, executor_id="local"):
+    """`launch_cwd` — 연결이 없는 호출 자리용. DB 를 짧게 열고 닫는다(발사 동안 쥐지 않는다).
+    DB 를 못 열거나 읽지 못하면 그것도 `NoLaunchRepo` 다 — 어느 저장소인지 모르는 채 띄우지 않는다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return launch_cwd(conn, issue_id, executor_id=executor_id)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        raise NoLaunchRepo(f"등록 표를 못 읽었다 — {e or e.__class__.__name__}") from e
+
+
+# ------------------------------------------------------------------ 선언 검증(순수)
+
+class _Bad(Exception):
+    pass
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _str_list(v, *, nonempty=False):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v) and (bool(v) or not nonempty)
+
+
+def _keys(tbl, where, allowed, required=()):
+    """표 꼴·schema 밖 키·필수 키를 본다. `where` 는 절 이름(최상위는 "")."""
+    if not isinstance(tbl, dict):
+        raise _Bad(f"형식 오류: {where} 는 표여야 한다")
+    for k in tbl:
+        if k not in allowed:
+            raise _Bad(f"schema 밖 키: {where + '.' if where else ''}{k}")
+    for k in required:
+        if k not in tbl:
+            raise _Bad(f"필수 키 없음: {where + '.' if where else ''}{k}")
+
+
+def _type(ok, where, what):
+    if not ok:
+        raise _Bad(f"형식 오류: {where} 는 {what}이어야 한다")
+
+
+_TASK_KEYS = ("key", "name", "action", "run", "prompt", "timeout", "lock")
+
+
+def _tasks(items, where, *, extra=()):
+    """`[[jobs]]`·`[[on.merge]]`·`[[on.push]]` 목록 하나. 키 형식·중복·action 별 규칙."""
+    _type(isinstance(items, list), where, "표 목록")
+    seen = set()
+    for i, t in enumerate(items):
+        w = f"{where}[{i}]"
+        _keys(t, w, _TASK_KEYS + tuple(extra), ("key", "action"))
+        key = t["key"]
+        _type(isinstance(key, str) and bool(KEY_RE.match(key)), f"{w}.key", "키 형식 문자열")
+        if key in seen:
+            raise _Bad(f"키 중복: {where} 의 {key}")
+        seen.add(key)
+        if "name" in t:
+            _type(isinstance(t["name"], str), f"{w}.name", "문자열")
+        if "timeout" in t:
+            _type(_is_int(t["timeout"]) and t["timeout"] > 0, f"{w}.timeout", "양의 정수")
+        if "lock" in t:
+            _type(isinstance(t["lock"], bool), f"{w}.lock", "참·거짓")
+        action = t["action"]
+        if action == "command":
+            if "run" not in t:
+                raise _Bad(f"필수 키 없음: {w}.run")
+            _type(_str_list(t["run"], nonempty=True), f"{w}.run", "비지 않은 문자열 목록")
+            if "prompt" in t:
+                raise _Bad(f"형식 오류: {w}.prompt 는 action=command 에 쓰지 않는다")
+        elif action == "session":
+            if "prompt" not in t:
+                raise _Bad(f"필수 키 없음: {w}.prompt")
+            _type(isinstance(t["prompt"], str) and bool(t["prompt"].strip()), f"{w}.prompt",
+                  "비지 않은 문자열")
+            if "run" in t:
+                raise _Bad(f"형식 오류: {w}.run 은 action=session 에 쓰지 않는다")
+        elif action == "plugin":
+            if "run" not in t:
+                raise _Bad(f"필수 키 없음: {w}.run")
+            _type(isinstance(t["run"], str) and bool(_PLUGIN_RUN_RE.match(t["run"])), f"{w}.run",
+                  "<플러그인>.<잡 키> 꼴 문자열")
+            if "prompt" in t:
+                raise _Bad(f"형식 오류: {w}.prompt 는 action=plugin 에 쓰지 않는다")
+        else:
+            raise _Bad(f"형식 오류: {w}.action 은 command·session·plugin 중 하나여야 한다")
+        if "when" in t:
+            # 꼴 밖의 요일·시각은 그 작업만 조용히 빠지는 것이 아니라 선언 오류다(R6) — 빠지면 사람은 선언에
+            # 적힌 시각을 믿고, 작업은 영영 안 돈다.
+            _type(isinstance(t["when"], list), f"{w}.when", "표 목록")
+            for j, slot in enumerate(t["when"]):
+                ww = f"{w}.when[{j}]"
+                _keys(slot, ww, ("dow", "at"), ("at",))
+                _type(isinstance(slot["at"], str) and bool(repo_jobs.AT_RE.fullmatch(slot["at"])),
+                      f"{ww}.at", "HH:MM(00:00~23:59) 문자열")
+                if "dow" in slot:
+                    _type(isinstance(slot["dow"], str), f"{ww}.dow", "문자열")
+                    try:
+                        repo_jobs.parse_dow(slot["dow"])
+                    except ValueError as e:
+                        raise _Bad(f"형식 오류: {ww}.dow — {e}") from None
+        if "after" in t:
+            _type(_is_int(t["after"]) and t["after"] >= 0, f"{w}.after", "0 이상의 정수")
+
+
+def _check(m, base):
+    _keys(m, "", ("schema", "repo", "gate", "submit", "push", "deploy", "code", "jobs", "on"),
+          ("schema", "repo", "gate"))
+    _type(_is_int(m["schema"]) and m["schema"] == 1, "schema", "1")
+
+    _keys(m["repo"], "repo", ("label", "base"), ("base",))
+    if "label" in m["repo"]:
+        _type(isinstance(m["repo"]["label"], str), "repo.label", "문자열")
+    _type(isinstance(m["repo"]["base"], str), "repo.base", "문자열")
+    if m["repo"]["base"] != base:
+        raise _Bad(f"base 불일치: 선언 {m['repo']['base']} ≠ 등록 {base}")
+
+    g = m["gate"]
+    _keys(g, "gate", ("cmd", "cwd", "marks", "slots", "remote", "timeout", "ledger", "skip_check"), ("cmd",))
+    _type(_str_list(g["cmd"], nonempty=True), "gate.cmd", "비지 않은 문자열 목록")
+    if "cwd" in g:
+        _type(isinstance(g["cwd"], str), "gate.cwd", "문자열")
+    if "marks" in g:
+        _type(_str_list(g["marks"]), "gate.marks", "문자열 목록")
+    if "slots" in g:
+        _type(isinstance(g["slots"], bool), "gate.slots", "참·거짓")
+    if "timeout" in g:
+        # 머지 워커가 로컬 게이트에 거는 시한(초). 없으면 `merge_worker.GATE_TIMEOUT_SEC`(이슈 #1456)
+        _type(_is_int(g["timeout"]) and g["timeout"] > 0, "gate.timeout", "양의 정수")
+    if "ledger" in g:
+        # 트리 단위 게이트 기록·생략을 켠다(이슈 #1527). 없으면 꺼짐
+        _type(isinstance(g["ledger"], bool), "gate.ledger", "참·거짓")
+    if "remote" in g:
+        r = g["remote"]
+        _keys(r, "gate.remote", ("client", "args", "local_share"), ("client", "args"))
+        _type(isinstance(r["client"], str) and bool(r["client"]), "gate.remote.client",
+              "비지 않은 문자열")
+        _type(_str_list(r["args"]), "gate.remote.args", "문자열 목록")
+        if "local_share" in r:
+            # 원격 게이트 예산 안에서 로컬 폴백이 쓸 몫(초, 이슈 #1527)
+            _type(_is_int(r["local_share"]) and r["local_share"] > 0, "gate.remote.local_share",
+                  "양의 정수")
+    if "skip_check" in g:
+        # 게이트 생략 갈래(브랜치가 base 를 담았다)에서도 큐가 직접 도는 짧은 점검(이슈 #2285). marks 없이는 종료코드만
+        # 믿게 되니 필수다 — `[submit]` 과 같은 이유.
+        sc = g["skip_check"]
+        _keys(sc, "gate.skip_check", ("cmd", "cwd", "marks", "timeout"), ("cmd", "marks"))
+        _type(_str_list(sc["cmd"], nonempty=True), "gate.skip_check.cmd", "비지 않은 문자열 목록")
+        if "cwd" in sc:
+            _type(isinstance(sc["cwd"], str), "gate.skip_check.cwd", "문자열")
+        _type(_str_list(sc["marks"], nonempty=True), "gate.skip_check.marks", "비지 않은 문자열 목록")
+        if "timeout" in sc:
+            _type(_is_int(sc["timeout"]) and sc["timeout"] > 0, "gate.skip_check.timeout", "양의 정수")
+
+    if "submit" in m:
+        # 팀 제출 게이트(P5). 개인 모드는 이 절을 읽지 않지만 schema 안이라 막지는 않는다.
+        sb = m["submit"]
+        _keys(sb, "submit", ("gate", "cwd", "marks", "timeout"), ("gate",))
+        _type(_str_list(sb["gate"], nonempty=True), "submit.gate", "비지 않은 문자열 목록")
+        if "cwd" in sb:
+            _type(isinstance(sb["cwd"], str), "submit.cwd", "문자열")
+        # marks 없이 gate 만 있으면 종료코드 0 만 믿게 된다 — 판정 줄 없는 초록을 선언으로 못 낸다.
+        if "marks" not in sb or not sb["marks"]:
+            raise _Bad("필수 키 없음: [submit] gate 에는 marks 가 있어야 한다")
+        _type(_str_list(sb["marks"]), "submit.marks", "문자열 목록")
+        if "timeout" in sb:
+            _type(_is_int(sb["timeout"]) and sb["timeout"] > 0, "submit.timeout", "양의 정수")
+
+    if "push" in m:
+        p = m["push"]
+        _keys(p, "push", ("how", "job", "window", "after_merge"), ("how",))
+        _type(p["how"] in ("batch", "direct", "none"), "push.how", "batch·direct·none 중 하나")
+        if "job" in p:
+            _type(isinstance(p["job"], str) and bool(p["job"]), "push.job", "비지 않은 문자열")
+        elif p["how"] == "batch":
+            raise _Bad("필수 키 없음: push.job(how=batch)")
+        for k in ("window", "after_merge"):
+            if k in p:
+                _type(isinstance(p[k], bool), f"push.{k}", "참·거짓")
+
+    if "deploy" in m:
+        d = m["deploy"]
+        _keys(d, "deploy", ("cmd", "cwd", "timeout"), ("cmd",))
+        _type(_str_list(d["cmd"], nonempty=True), "deploy.cmd", "비지 않은 문자열 목록")
+        if "cwd" in d:
+            _type(isinstance(d["cwd"], str), "deploy.cwd", "문자열")
+        if "timeout" in d:
+            _type(_is_int(d["timeout"]) and d["timeout"] > 0, "deploy.timeout", "양의 정수")
+
+    if "code" in m:
+        _keys(m["code"], "code", ("snapshot_exclude",))
+        if "snapshot_exclude" in m["code"]:
+            _type(_str_list(m["code"]["snapshot_exclude"]), "code.snapshot_exclude", "문자열 목록")
+
+    if "jobs" in m:
+        _tasks(m["jobs"], "jobs", extra=("when",))
+    if "on" in m:
+        _keys(m["on"], "on", ("merge", "push"))
+        if "merge" in m["on"]:
+            _tasks(m["on"]["merge"], "on.merge")
+        if "push" in m["on"]:
+            _tasks(m["on"]["push"], "on.push", extra=("after",))
+    # 작업 행의 키(`repo.<저장소>.<작업>`)에 트리거가 없다 — 절이 달라도 같은 키면 행 하나를 두 작업이 다툰다.
+    seen = {}
+    for where, items in (("jobs", m.get("jobs", [])), ("on.merge", m.get("on", {}).get("merge", [])),
+                         ("on.push", m.get("on", {}).get("push", []))):
+        for t in items:
+            if t["key"] in seen:
+                raise _Bad(f"키 중복: {seen[t['key']]} 와 {where} 의 {t['key']} — 작업 키는 절 사이에서도 하나다")
+            seen[t["key"]] = where
+
+
+def validate_manifest(text, *, base):
+    """선언 원문 → `(정규화한 사전, "")` 또는 `(None, "<사유 한 줄>")`. 순수 함수.
+
+    정규화는 빠진 선택 키를 채운다: `gate.cwd=""`·`gate.marks=[]`·`gate.slots=False`·
+    `code.snapshot_exclude=[]`. `on.push[*].after` 는 채우지 않는다 — 빠졌으면 plugin 동작이 가리키는
+    카탈로그 항목의 `after` 를 쓴다(P2 결정 6)."""
+    try:
+        m = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, TypeError) as e:
+        return None, f"TOML 오류: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
+    try:
+        _check(m, base)
+    except _Bad as e:
+        return None, str(e)
+    m = copy.deepcopy(m)
+    g = m["gate"]
+    g.setdefault("cwd", "")
+    g.setdefault("marks", [])
+    g.setdefault("slots", False)
+    m.setdefault("code", {}).setdefault("snapshot_exclude", [])
+    return m, ""
+
+
+SKIP_CHECK_TIMEOUT_DEFAULT = 300   # `[gate.skip_check]` timeout 기본(초, 이슈 #2285)
+SUBMIT_TIMEOUT_DEFAULT = 5400       # `[submit]` 이 있을 때 timeout 기본(초)
+SUBMIT_TIMEOUT_FALLBACK = 1200      # `[submit]` 이 없어 `[gate]` 를 쓸 때 timeout(초)
+
+
+def submit_of(m):
+    """검증을 지난 선언 사전 → 제출 게이트 `{"cmd", "cwd", "marks", "timeout"}`. 순수 함수(DB·파일 0).
+
+    `[submit]` 이 있으면 그 값(cwd 기본 "", timeout 기본 5400). 없으면 `[gate]` 의 `cmd`·`cwd`·`marks` 와
+    timeout 1200. 실행기는 DB 가 없어 `spec_of` 를 못 부르니, `git show origin/<base>:<선언>` →
+    `validate_manifest` → 이 함수로 읽는다. 돌려주는 목록은 사본이다."""
+    sb = m.get("submit")
+    if sb is not None:
+        return {"cmd": list(sb["gate"]), "cwd": sb.get("cwd", ""), "marks": list(sb["marks"]),
+                "timeout": sb.get("timeout", SUBMIT_TIMEOUT_DEFAULT)}
+    g = m["gate"]
+    return {"cmd": list(g["cmd"]), "cwd": g.get("cwd", ""), "marks": list(g.get("marks", [])),
+            "timeout": SUBMIT_TIMEOUT_FALLBACK}
+
+
+def manifest(conn, key, executor_id="local"):
+    """그 실행기에 저장된 선언 사본을 지금 규칙으로 검증한 사전. 탐침하지 않는다(부른 쪽이 `probe` 를 먼저
+    부르거나 `config.merge_repo(key, fresh=True)` 를 지난다). 모르는 키·꺼짐·경로 없음·선언 오류면 None."""
+    repo = get(conn, key)
+    if not repo or not repo["enabled"]:
+        return None
+    er = _er(conn, key, executor_id)
+    if not er or not (er["local_path"] or "").strip() or not er["manifest_ok"]:
+        return None
+    m, _err = validate_manifest(er["manifest_text"] or "", base=repo["base"])
+    return m
+
+
+# ------------------------------------------------------------------ 선언 읽기(git)
+
+def _git(path, *args):
+    """(rc, stdout, 오류 한 줄). 예외를 내지 않는다."""
+    try:
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 1, "", f"git 이 {GIT_TIMEOUT}초 안에 끝나지 않았다"
+    except OSError as e:
+        return 1, "", f"git 을 못 띄웠다({type(e).__name__})"
+    first = (r.stderr.strip().splitlines() or [""])[0]
+    return r.returncode, r.stdout, first
+
+
+def _base_sha(local_path, base):
+    """(sha, 오류). `origin/<base>` 의 끝 커밋."""
+    if not os.path.isdir(local_path):
+        return "", f"경로가 없다: {local_path}"
+    rc, out, err = _git(local_path, "rev-parse", "--verify", "--quiet", f"origin/{base}^{{commit}}")
+    sha = out.strip()
+    if rc != 0 or not sha:
+        return "", f"origin/{base} 를 못 읽었다" + (f": {err}" if err else "")
+    return sha, ""
+
+
+def read_manifest(local_path, base, manifest_path):
+    """`(sha, 원문, 오류)`. 선언은 `origin/<base>` 끝 커밋본에서만 읽는다 — sha 를 먼저 재고 그 sha 의
+    파일을 읽어, 두 git 호출 사이에 base 가 움직여도 sha 와 원문이 어긋나지 않는다. git 실패도 오류 글로."""
+    sha, err = _base_sha(local_path, base)
+    if err:
+        return "", "", err
+    rc, out, gerr = _git(local_path, "show", f"{sha}:{manifest_path}")
+    if rc != 0:
+        return sha, "", f"선언 파일이 없다: origin/{base}:{manifest_path}" + (f" ({gerr})" if gerr else "")
+    return sha, out, ""
+
+
+# ------------------------------------------------------------------ 폴더 신뢰
+
+def _default_claude_json():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"),
+                        ".claude.json")
+
+
+def trusted(path, claude_json):
+    """Claude Code 가 `path` 를 신뢰하나. `claude_json` 은 `.claude.json` 자리(None 이면 기본 자리).
+
+    규칙은 `bin/install` 이 쓰던 그대로다: realpath 를 먼저, 안 푼 경로를 다음으로 보고, 각각 조상을
+    오르되 git 저장소 안이면 그 루트에서 멈춘다. `hasTrustDialogAccepted is True` 만 신뢰다.
+    파일이 없거나 깨졌으면 False. DB 를 열지 않는다."""
+    try:
+        with open(claude_json or _default_claude_json(), encoding="utf-8") as f:
+            projects = json.load(f).get("projects") or {}
+        if not isinstance(projects, dict):
+            projects = {}
+    except (OSError, ValueError, AttributeError):
+        projects = {}
+
+    def walk(start):
+        root, q = None, start
+        while True:
+            if os.path.exists(os.path.join(q, ".git")):
+                root = q
+                break
+            if os.path.dirname(q) == q:
+                break
+            q = os.path.dirname(q)
+        p = start
+        while True:
+            entry = projects.get(p)
+            if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True:
+                return True
+            if p == root or os.path.dirname(p) == p:
+                return False
+            p = os.path.dirname(p)
+
+    p = os.path.normpath(os.path.expanduser(path))
+    return walk(os.path.realpath(p)) or walk(p)
+
+
+# ------------------------------------------------------------------ 탐침
+
+def _no_path(key, executor_id):
+    """그 실행기에 경로가 없는 저장소의 탐침 결과 모양 — 행을 만들지 않는다."""
+    return {"executor_id": executor_id, "repo_key": key, "local_path": "", "trusted": 0,
+            "manifest_sha": "", "manifest_ok": 0, "manifest_text": "",
+            "manifest_error": NO_PATH, "reported_at": ""}
+
+
+def measure(local_path, base, manifest_path, *, claude_json=None, known_sha="", known_text=""):
+    """탐침의 재기 몫 — `{"sha", "text", "error", "trusted"}`. DB 를 열지 않는다(실행기 머신에서 돈다).
+
+    `origin/<base>` sha 를 먼저 읽어 `known_sha`(저장된 값)와 같고 `known_text` 가 있으면 git 으로 선언을
+    다시 읽지 않고 그 원문을 돌려준다(신뢰만 다시 잰다). 판정은 쓰는 쪽(`store_probe`)이 지금 규칙으로 다시
+    한다 — 검증 규칙이 바뀐 배포 뒤 base 가 움직이기 전까지 옛 판정이 남지 않게. 읽기 실패(`git show` 일시
+    실패·파일 없음)는 sha 를 남기지 않는다 — 남기면 base 가 움직이기 전까지 위 지름길이 저장된 실패를
+    되풀이한다. 다음 탐침이 다시 읽고, 그동안은 막힌다(R6). 검증 실패는 원문과 sha 를 남긴다(같은 원문은
+    같은 판정이다)."""
+    is_trusted = trusted(local_path, claude_json)
+    sha, err = _base_sha(local_path, base)
+    if err:
+        return {"sha": "", "text": "", "error": err, "trusted": is_trusted}
+    if sha == known_sha and known_text:
+        return {"sha": sha, "text": known_text, "error": "", "trusted": is_trusted}
+    sha, text, err = read_manifest(local_path, base, manifest_path)
+    if err:
+        sha, text = "", ""
+    return {"sha": sha, "text": text, "error": err, "trusted": is_trusted}
+
+
+def probe(conn, key, executor_id="local", *, claude_json=None):
+    """신뢰와 선언을 재(`measure`) `executor_repo` 행을 갱신하고(`store_probe`) 그 행(사전)을 돌려준다 —
+    재기와 쓰기를 한 머신에서 잇는 콘솔 쪽 길(개인 모드, `config.merge_repo(fresh=True)`). 실행기에서는 둘이
+    갈린다(`dispatch._h_repo_probe` 와 기록 몫 `_rec_repo_probe`).
+
+    경로가 없는 실행기는 행을 만들지 않고 사유를 담은 사전만 돌려준다. 모르는 키는 ValueError."""
+    repo = get(conn, key)
+    if not repo:
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+    er = _er(conn, key, executor_id)
+    if not er or not er["local_path"]:
+        return _no_path(key, executor_id)
+    m = measure(er["local_path"], repo["base"], repo["manifest_path"], claude_json=claude_json,
+                known_sha=er["manifest_sha"], known_text=er["manifest_text"])
+    return store_probe(conn, executor_id, key, m)
+
+
+def probe_payload(conn, key, executor_id="local"):
+    """`repo_probe` 일의 페이로드 — 재기 몫이 DB 없이 쓸 값(`repo_key`·`local_path`·`base`·`manifest_path`).
+    경로는 그 실행기의 `executor_repo` 행 값(없으면 빈 값 — 재기 몫이 「경로 없음」만 싣는다). 모르는 키는
+    ValueError."""
+    repo = get(conn, key)
+    if not repo:
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+    er = _er(conn, key, executor_id) or {}
+    return {"repo_key": key, "local_path": er.get("local_path") or "", "base": repo["base"],
+            "manifest_path": repo["manifest_path"]}
+
+
+def probe_view(conn, key, executor_id="local"):
+    """탐침이 적은 행 — `probe` 가 돌려주는 것과 같은 모양(경로가 없으면 「경로 없음」 사전)."""
+    er = _er(conn, key, executor_id)
+    return er if er and er["local_path"] else _no_path(key, executor_id)
+
+
+def manifest_sha(conn, key, executor_id="local"):
+    """그 실행기에 저장된 선언 사본의 `origin/<base>` 커밋(없으면 빈 값)."""
+    er = _er(conn, key, executor_id)
+    return (er or {}).get("manifest_sha") or ""
+
+
+# ------------------------------------------------------------------ 명세 조립
+
+_OVERRIDE_REMOTE = ("config", "off", "sem")
+
+
+def _overrides_remote(overrides):
+    """덮기 사전에서 `gate.remote` 의 받는 키만 꺼낸다. 칸 밖이면 _Bad."""
+    out = {}
+    if not isinstance(overrides or {}, dict):
+        raise _Bad("덮기 칸 밖: 표가 아니다")
+    for k, v in (overrides or {}).items():
+        if k != "gate" or not isinstance(v, dict):
+            raise _Bad(f"덮기 칸 밖: {k}")
+        for gk, gv in v.items():
+            if gk != "remote" or not isinstance(gv, dict):
+                raise _Bad(f"덮기 칸 밖: gate.{gk}")
+            for rk, rv in gv.items():
+                if rk not in _OVERRIDE_REMOTE:
+                    raise _Bad(f"덮기 칸 밖: gate.remote.{rk}")
+                if not isinstance(rv, str):
+                    raise _Bad(f"덮기 칸 밖: gate.remote.{rk} 는 문자열이어야 한다")
+                out[rk] = rv
+    return out
+
+
+def spec_of(repo_row, er_row, overrides):
+    """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
+    repo_row = dict(repo_row)
+    er_row = dict(er_row) if er_row else None
+    if not repo_row.get("enabled"):
+        return None, "꺼진 저장소"
+    if not er_row or not er_row.get("local_path"):
+        return None, NO_PATH
+    if not er_row.get("manifest_ok"):
+        return None, "선언 오류: " + (er_row.get("manifest_error") or "")
+    m, err = validate_manifest(er_row.get("manifest_text") or "", base=repo_row["base"])
+    if m is None:
+        return None, "선언 오류: " + err
+    try:
+        remote_over = _overrides_remote(overrides)
+    except _Bad as e:
+        return None, str(e)
+    g = m["gate"]
+    spec = {
+        "label": m["repo"].get("label") or repo_row.get("label") or "",
+        "path": er_row["local_path"],
+        "github": repo_row.get("github") or "",
+        "base": repo_row["base"],
+        "gate": list(g["cmd"]),
+        "gate_cwd": g["cwd"],
+        "gate_marks": tuple(g["marks"]),
+        "slots": g["slots"],
+        "gate_ledger": g.get("ledger", False),
+        "submit": submit_of(m),
+    }
+    if "timeout" in g:
+        spec["gate_timeout"] = g["timeout"]
+    if "remote" in g:
+        spec["remote"] = {"client": g["remote"]["client"], "args": list(g["remote"]["args"]),
+                          **remote_over}
+        if "local_share" in g["remote"]:
+            spec["remote"]["local_share"] = g["remote"]["local_share"]
+    if "skip_check" in g:
+        sc = g["skip_check"]
+        spec["skip_check"] = {"cmd": list(sc["cmd"]), "cwd": sc.get("cwd", ""), "marks": tuple(sc["marks"]),
+                              "timeout": sc.get("timeout", SKIP_CHECK_TIMEOUT_DEFAULT)}
+    p = m.get("push")
+    if p and p["how"] != "none":
+        spec["push"] = {"how": p["how"], "window": p.get("window", False)}
+        for k in ("job", "after_merge"):
+            if k in p:
+                spec["push"][k] = p[k]
+    if "deploy" in m:
+        spec["deploy"] = {k: m["deploy"][k] for k in ("cmd", "cwd", "timeout") if k in m["deploy"]}
+    return spec, ""
+

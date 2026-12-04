@@ -1,0 +1,108 @@
+{
+  "description": "관제소 세션 훅 여덟 — 붙은 이슈 주입, 코드 코멘트 우편함, 워크트리 삭제 가드(옛 settings.json 배치 그대로), 권한 창 폰 답과 heredoc 안 $$( 막기(이슈 #1992), 관제소 멈춤 문(이슈 #2112)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-issue-context.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox-gate.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox-gate.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/worktree-archive-guard.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/heredoc-dollar-guard.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/heredoc-dollar-guard.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-stop-gate.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\"",
+            "timeout": 1860
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox-gate.sh\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/code-inbox.py\" --wait",
+            "timeout": 43200,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ]
+  }
+}

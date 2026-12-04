@@ -1,0 +1,414 @@
+"""주기 작업 자리(⑤)와 핵심 tick 러너(판 C) — 감시 timer 가 5분마다 `tick.main()` 을 돈다.
+
+플러그인은 `reg.tick(이름, fn)` 으로 일을 건다. `fn(now)` 의 예외는 그 일만 실패로 적고 다음 일로
+간다 — 한 플러그인의 점검이 뒤따르는 핵심 점검(조용시간 digest 등)을 삼키면 안 된다(옛
+`check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
+
+`main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
+tick(등록 순) ③ 핵심 여섯 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
+(`check_agents`) → 조용시간 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기. 여섯은 하나씩
+가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+배달된다.
+
+timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
+가리키게 한다 — 안 그러면 표가 둘이 되어 넣은 일이 안 보인다(배치와 같은 이유)."""
+import sys
+if __name__ == "__main__":
+    sys.modules.setdefault("tick", sys.modules[__name__])
+import datetime
+import os
+import time
+
+_WD = os.path.dirname(os.path.abspath(__file__))
+if _WD not in sys.path:
+    sys.path.insert(0, _WD)
+import claude_run  # noqa: E402
+import config  # noqa: E402
+import notify  # noqa: E402
+import people  # noqa: E402
+import plugin_registry  # noqa: E402
+import state  # noqa: E402
+import tracker  # noqa: E402
+
+PERIOD_SEC = 300
+TICKS = []      # [(이름, fn)] — 등록 순
+# tick 프로세스가 싣는 화면 밖 자리 — 일, 발송처(알림), 동작 목록(인프라 tick 이 복구 티어를 읽는다).
+HEADLESS = ("ticks", "sinks", "ops")
+
+
+def check(pairs):
+    pairs = list(pairs)
+    have = {n for n, _ in TICKS}
+    seen = set()
+    for name, fn in pairs:
+        if name in seen or (name in have and dict(TICKS)[name] is not fn):
+            raise ValueError(f"tick 이름이 겹친다: {name}")
+        seen.add(name)
+
+
+def add(pairs):
+    have = {n for n, _ in TICKS}
+    TICKS.extend((n, f) for n, f in pairs if n not in have)
+
+
+def run(now=None):
+    """[(이름, ok, 한 줄)] — 등록 순으로 한 번씩 돈다."""
+    now = int(time.time()) if now is None else now
+    out = []
+    for name, fn in list(TICKS):
+        try:
+            fn(now)
+            out.append((name, True, ""))
+        except Exception as e:  # noqa: BLE001
+            line = f"{type(e).__name__}: {e}"[:200]
+            print(f"[tick] {name} 실패: {line}", file=sys.stderr)
+            out.append((name, False, line))
+    return out
+
+
+SESSION_END_GRACE_MIN = 10   # 이 안에 이슈가 닫혔으면 완주 알림이 대신 갔다
+
+
+def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None):
+    """opt-in 발사 세션의 blocked 진입 + 종료를 한 번에 본다.
+
+    **스냅샷을 두 번 쓰지 않는다.** 검사마다 state 를 읽고 쓰면 뒤에 쓰는 쪽이
+    앞의 전이를 덮어 알림이 통째로 사라진다. 그래서 전이 2종을 한 번에 뽑고
+    저장은 tick 당 1회다. 5분 주기라 최대 5분 지연 — 알림 용도로 수용.
+
+    수집 실패는 감시 본체를 막지 않고 **스냅샷도 갱신하지 않는다**(실패 후
+    복귀 주기의 전이 오탐 방지).
+
+    막힘은 사람이 답해야 풀리는 요구라 결정과 같은 `prio=4` 다. 두 갈래 모두 `emit_detail` 의 사유를 보고,
+    사유가 있으면(조용시간·dedup·음소거, 종료는 통지 보류 `notice` 까지 — 이슈 #1231) 발행 실패로 찍지 않는다 —
+    밤마다 막힌 알림이 가짜 실패 줄로 쌓인다. `emit_fn`(테스트 대역)은 bool 만 돌려주므로 사유는 호출부가 건
+    접음(`suppress`)뿐이다."""
+    def emit_detail(**kw):
+        if emit_fn is not None:
+            return bool(emit_fn(**kw)), kw.get("suppress") or ""
+        return notify.emit_detail(**kw)
+
+    try:
+        cur = {a["id"]: a.get("state", "") for a in agents_fn()}
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] agents 수집 실패 — 전이 감지 건너뜀: {e}",
+              file=sys.stderr)
+        return
+    prev = state.load(state_path)
+    blocked = claude_run.blocked_transitions(prev, cur)
+    ended = claude_run.ended_transitions(prev, cur)
+    try:
+        # 전이가 없으면 조회 자체를 건너뛴다 — 대부분의 tick 은 아무 일도
+        # 없는데 그때마다 DB 를 두 번 여는 것은 5분마다 내는 공짜 아닌 비용이다.
+        for t in (notify_fn(blocked) if blocked else ()):
+            sent, why = emit_detail(
+                kind="blocked", prio=4,
+                title=f"⏸ 세션 막힘: #{t['issue_id']} {t['title']}",
+                body=f"{t['bg_id']} 입력 대기",
+                url=f"{config.OPS_SVC_BASE}/issues/{t['issue_id']}",
+                issue_id=t["issue_id"], tags=["pause_button"],
+                dedup=f"blocked:{t['bg_id']}")
+            if not sent and not why:
+                print(f"[watch] blocked 알림 발행 실패: {t['bg_id']}",
+                      file=sys.stderr)
+        for t in (notify_fn(ended) if ended else ()):
+            # 이슈를 닫으며 끝난 세션은 완주 알림이 이미 갔다 — 겹쳐 내지 않되
+            # **원장엔 사유를 남긴다**(독립 리뷰 I3). 그냥 continue 하면
+            # "왜 종료 알림이 안 왔나"의 답이 아무 데도 없다. 이 접음도, 통지
+            # 보류·조용시간 같은 게이트도 사유가 있으니 실패 줄은 사유 없이 못
+            # 보낸 때만 찍는다.
+            gap = ("superseded" if _superseded_by_close(t["issue_id"], now)
+                   else "")
+            sent, why = emit_detail(
+                kind="session_end", suppress=gap,
+                title=f"■ 세션 종료: #{t['issue_id']} {t['title']}",
+                body=_with_card(t["issue_id"], f"{t['bg_id']} 이슈를 닫지 않고 끝났다"),
+                url=f"{config.OPS_SVC_BASE}/issues/{t['issue_id']}",
+                issue_id=t["issue_id"], tags=["stop_button"],
+                dedup=f"session_end:{t['bg_id']}")
+            if not sent and not why:
+                print(f"[watch] 종료 알림 발행 실패: {t['bg_id']}",
+                      file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 스냅샷을 막지 않는다
+        print(f"[watch] 전이 알림 실패: {e}", file=sys.stderr)
+    # state.save 와 같은 원자적 쓰기(디렉터리 생성 + tmp + os.replace) — 직접
+    # open(..., "w") 로 쓰면 프로세스가 중간에 죽었을 때 잘린 JSON 이 남고, 다음
+    # 주기가 그걸 못 읽어 prev={} 로 떨어져 살아있는 모든 blocked 세션을 다시
+    # 신규 등장으로 오탐한다(리뷰 지적, 스펙의 "전이 오탐 방지" 의도 위반).
+    state.save(state_path, cur)
+
+
+def _with_card(issue_id, body):
+    """종료 알림 본문 머리에 세 줄 카드(합격선·판정·할 일, 이슈 #1478 — `todos.card_lines`)를 붙인다. 무엇에 관한
+    세션이었는지 사람이 떠올리게 하는 자리다. 못 만들면 원래 본문 그대로 — 알림이 카드 때문에 실패하면 안 된다."""
+    try:
+        import todos
+        conn = tracker.connect()
+        try:
+            return todos.with_card(conn, issue_id, body)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 종료 알림 카드 실패(본문만 낸다): {e}", file=sys.stderr)
+        return body
+
+
+def _superseded_by_close(issue_id, now=None):
+    """이슈가 방금 닫혔으면 완주 알림이 대신 갔다.
+
+    못 재면 **알림을 내는 쪽으로** 떨어진다 — 판정 실패로 알림을 삼키면
+    조용한 실패가 되고, 겹쳐 오는 알림 한 건이 사라진 알림보다 낫다."""
+    at = (datetime.datetime.fromisoformat(now) if now
+          else datetime.datetime.now())
+    since = (at - datetime.timedelta(minutes=SESSION_END_GRACE_MIN)
+             ).isoformat(timespec="seconds")
+    try:
+        conn = tracker.connect()
+        try:
+            return tracker.recently_closed(conn, issue_id, since)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 닫힘 겹침 판정 실패(알림은 낸다): {e}", file=sys.stderr)
+        return False
+
+
+def check_quiet_release(conn, now=None, emit_fn=None):
+    """조용시간 → 평시 전이 때 한 번만, 억제분 건수를 digest 로.
+
+    전이로만 낸다 — 매 tick 내면 아침 내내 같은 알림이 반복된다. 억제분이
+    0이면 무발송(remind.py 와 같은 규율: 무해당은 조용하다).
+
+    한 행은 한 묶음이다. 낮 묶음(`check_notice_digest`)이 돌 때(받는 방식이 낮 묶음인 종류 `notify.digest_kinds`
+    가 있고 칸 `digest_at` 이 있을 때)는 그 종류의 밤 행(`gate='quiet'`)을 그쪽이 세므로 여기선 나머지만 센다.
+    낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다."""
+    emit = emit_fn or notify.emit
+    at = now or datetime.datetime.now().isoformat(timespec="seconds")
+    if config.is_team():
+        return _check_quiet_release_team(conn, at, emit)
+    pref = notify.load_pref(conn)
+    start = notify._hm(pref["quiet_from"], 0)
+    end = notify._hm(pref["quiet_to"], 0)
+    quiet_now = notify.in_quiet(notify._hm(at[11:16], 0), start, end)
+    was = tracker.setting_get(conn, "notify.quiet_last", "0") == "1"
+    if quiet_now != was:
+        # 값이 바뀔 때만 쓴다 — 매 tick setting_set 을 부르면 5분마다 tracker.db
+        # 를 여는 writer 가 하나 더 생긴다(WAL 이라 치명적이진 않지만 공짜도 아니다).
+        tracker.setting_set(conn, "notify.quiet_last", "1" if quiet_now else "0")
+    if quiet_now or not was:
+        return
+    since = (datetime.datetime.fromisoformat(at)
+             - datetime.timedelta(days=1)).isoformat(timespec="seconds")
+    held = sorted(notify.digest_kinds(pref)) if pref["digest_at"] else []
+    if held:
+        n = conn.execute(
+            "SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=? AND kind NOT IN ("
+            + ",".join("?" * len(held)) + ")", (since, *held)).fetchone()["c"]
+    else:
+        n = conn.execute("SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?",
+                         (since,)).fetchone()["c"]
+    if not n:
+        return
+    emit(kind="quiet_digest", title=f"밤사이 {n}건",
+         body="조용시간에 막힌 알림이 있다",
+         url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"])
+
+
+def check_notice_digest(conn, now=None, emit_fn=None):
+    """폰에 안 보내고 쌓아 둔 알림(이슈 #1231 — 받는 방식이 낮 묶음인 종류, 이슈 #1236)을 낮 정해진 시각에 무음
+    1건으로 묶어 낸다. 개인 모드만. 기본으로 묶이는 것은 통지 종류고(`notify.deliver_of`), 사람이 요구 종류도 낮
+    묶음으로 돌릴 수 있다 — 묶음에 요구가 하나라도 섞이면 제목이 「통지」가 아니라 「알림」이다.
+
+    칸은 설정 `notify.digest_at`(`load_pref`)이고, 오늘의 칸 가운데 지금 이하인 가장 늦은 칸을 본다.
+    `notify.digest_last` 가 그 칸 이상이면 이미 처리한 것이라 돌아간다 — tick 이 5분마다라 같은 칸에 여러 번
+    들어오고, 감시기가 늦게 떠도 지난 칸은 한 번만 따라잡는다(칸이 둘 지났어도 한 건). 건수는 마지막 묶음
+    시각(`notify.digest_since`, 없으면 하루 전) 이후 쌓인 행이다: 폰 보류(`gate='notice'`)와, 조용시간에
+    선 낮 묶음 종류(`gate='quiet'` 이고 `notify.digest_kinds` — 조용시간 검사가 보류보다 앞이라 사유가 `quiet` 로
+    남는다). 0건이면 안 내고 `digest_since` 만 옮긴다(remind.py 와 같은 규율). 묶음 끔(`digest_at` 빈 값)이나
+    낮 묶음으로 받는 종류가 하나도 없으면(예: `phone_notice=send` 이고 따로 고른 종류도 없음) 묶음을 안 내고
+    `digest_since` 만 지금으로 옮긴다 — 그동안의 밤 행은 밤사이 묶음(`check_quiet_release`)이 세므로, 낮 묶음을
+    되살린 첫 칸이 그 행을 다시 쓸어 담으면 안 된다.
+    남은 할 일(이슈 #1478, `human_todo`)이 있으면 묶음 본문 첫 줄에 「리포트 할 일 N건」을 붙이고, 쌓인 알림이 0건이어도
+    할 일이 있으면 그날 첫 칸에만 그 줄로 묶음 한 건(링크 `/todos`)을 낸다. 묶음이 쉬는 동안은 이 줄도 쉰다.
+    이 갈래는 tick 마다 설정 한 칸을 쓴다."""
+    if config.is_team():
+        return
+    emit = emit_fn or notify.emit
+    at = now or datetime.datetime.now().isoformat(timespec="seconds")
+    pref = notify.load_pref(conn)
+    held = sorted(notify.digest_kinds(pref))
+    if not pref["digest_at"] or not held:
+        tracker.setting_set(conn, "notify.digest_since", at)
+        return
+    due = [s for s in pref["digest_at"] if s <= at[11:16]]
+    if not due:
+        return
+    slot = f"{at[:10]}T{due[-1]}"
+    last = tracker.setting_get(conn, "notify.digest_last", "")
+    if last >= slot:
+        return
+    # 오늘 첫 칸(점심 묶음)을 아직 안 냈나 — 할 일만 남은 묶음은 그 칸에서만 낸다(따라잡기로 첫 칸을 건너뛰어도 한 번)
+    first_of_day = last < f"{at[:10]}T{due[0]}"
+    tracker.setting_set(conn, "notify.digest_last", slot)
+    since = tracker.setting_get(conn, "notify.digest_since", "") or (
+        datetime.datetime.fromisoformat(at) - datetime.timedelta(days=1)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        "SELECT kind, COUNT(*) c FROM notification WHERE at>=? AND "
+        "(gate='notice' OR (gate='quiet' AND kind IN (" + ",".join("?" * len(held)) + "))) "
+        "GROUP BY kind ORDER BY c DESC, kind", (since, *held)).fetchall()
+    n = sum(r["c"] for r in rows)
+    todo_n, todo = _todo_digest_line(conn, at)
+    if n:
+        try:
+            from notifications import KIND_LABEL
+        except Exception:  # noqa: BLE001 — 라벨이 없어도 종류 이름으로 낸다
+            KIND_LABEL = {}
+        head = "통지" if all(notify.is_notice(r["kind"]) for r in rows) else "알림"
+        body = " · ".join(f"{KIND_LABEL.get(r['kind'], r['kind'])} {r['c']}" for r in rows[:4])
+        emit(kind="notice_digest", title=f"{head} {n}건",
+             body=f"{todo}\n{body}" if todo else body,
+             url=f"{config.OPS_SVC_BASE}/notifications", prio=2, tags=["mailbox"])
+    elif todo and first_of_day:
+        # 쌓인 알림은 없어도 남은 할 일이 있으면 그날 첫 칸에 묶음 한 건으로 떠올린다 — 가는 곳은 할 일 화면이다.
+        # 칸마다 내면 같은 수가 하루 두세 번 울린다. 쌓인 알림이 있는 묶음에는 칸마다 그 줄이 붙는다.
+        emit(kind="notice_digest", title=f"리포트 할 일 {todo_n}건", body=todo,
+             url=f"{config.OPS_SVC_BASE}/todos", prio=2, tags=["mailbox"])
+    tracker.setting_set(conn, "notify.digest_since", at)
+
+
+def _todo_digest_line(conn, at):
+    """(남은 수, 낮 묶음 머리 줄) — 줄은 「리포트 할 일 N건」에 하루 넘은 것이 있으면 「(하루 넘은 M)」(이슈 #1478).
+    없거나 못 세면 (0, '')."""
+    try:
+        n = tracker.open_todo_count(conn)
+        if not n:
+            return 0, ""
+        day_ago = (datetime.datetime.fromisoformat(at)
+                   - datetime.timedelta(days=1)).isoformat(timespec="seconds")
+        old = tracker.open_todo_count(conn, older_than=day_ago)
+    except Exception as e:  # noqa: BLE001 — 할 일 줄 때문에 묶음이 멈추면 안 된다
+        print(f"[watch] 남은 할 일 세기 실패: {e}", file=sys.stderr)
+        return 0, ""
+    return n, f"리포트 할 일 {n}건" + (f"(하루 넘은 {old})" if old else "")
+
+
+def _check_quiet_release_team(conn, at, emit):
+    """팀 모드: 사람마다 그 사람의 조용한 시간 전이를 본다(`notify.quiet_last` 도 사람 설정). 전이한 사람에게만,
+    그 사람이 조용한 시간 때문에 못 받은 건수(원장 `send_error` 의 「조용시간」 묶음, `notify.held_for`)를 그 사람에게만
+    묶음으로 낸다 — 한 사람의 아침이 남의 알림을 깨우지 않는다. 묶음 알림 자체는 목록에 한 행(받는 사람 그 사람)으로 선다."""
+    since = (datetime.datetime.fromisoformat(at)
+             - datetime.timedelta(days=1)).isoformat(timespec="seconds")
+    for person in people.list_people(conn, include_disabled=False):
+        uid = person["id"]
+        pref = notify.load_pref(conn, uid)
+        quiet_now = notify.in_quiet(notify._hm(at[11:16], 0), notify._hm(pref["quiet_from"], 0),
+                                    notify._hm(pref["quiet_to"], 0))
+        was = people.pref_get(conn, "notify.quiet_last", uid, "0") == "1"
+        if quiet_now != was:
+            people.pref_set(conn, "notify.quiet_last", uid, "1" if quiet_now else "0")
+        if quiet_now or not was:
+            continue
+        n = notify.held_for(conn, uid, "조용시간", since)
+        if not n:
+            continue
+        emit(kind="quiet_digest", title=f"밤사이 {n}건",
+             body="조용시간에 막힌 알림이 있다",
+             url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"], to=[uid])
+
+
+def poke_coord_mail(conn):
+    """못 보낸 조각 사건이 있으면 콘솔을 찌른다(이슈 #841 spec 8절) — 찔렀으면 True. 보내기는
+    콘솔이 한다(깨우기 자리가 콘솔 메모리다). 우편이 비었으면 찌르지 않는다 — 5분마다 빈 찌르기가
+    콘솔 접근 기록(ops.log)에 한 줄씩 쌓인다."""
+    import coord
+    return bool(tracker.coord_events_pending(conn)) and coord.poke()
+
+
+def _notify_targets(bg_ids):
+    conn = tracker.connect()
+    try:
+        return tracker.notify_sessions(conn, bg_ids)
+    finally:
+        conn.close()
+
+
+def main(now=None):
+    """감시 timer 의 진입점. 로그 머리 `[watch]` 는 유닛 이름(`watchdog.service`)과 journal 습관을 따른다."""
+    now = int(time.time()) if now is None else now
+    try:
+        plugin_registry.load_headless(HEADLESS)
+    except Exception as e:  # noqa: BLE001 — 적재가 깨져도 이미 든 일과 핵심 다섯은 돈다
+        print(f"[tick] 플러그인 적재 실패 — 등록된 일과 핵심 점검만 돈다: {type(e).__name__}: {e}",
+              file=sys.stderr)
+    run(now)
+    # 핵심 자체 점검(이슈 #1051, 결정 1049.8) — 백업 신선도와 TLS 만료. 자리가 없으면 그 점검이 꺼진다.
+    # 실패가 감시기를 죽이면 안 된다.
+    try:
+        import selfcheck
+        selfcheck.run(now)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 자체 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    import dispatch
+    check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets)
+    # 조용시간 해제 digest — 억제분이 있었을 때만 한 건. 이어서 낮 통지 묶음(칸마다 한 건, 쌓인 게 있을 때만).
+    # 앞의 실패가 뒤를 삼키지 않게 따로 가둔다.
+    try:
+        conn = tracker.connect()
+        try:
+            check_quiet_release(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — digest 실패가 감시기를 죽이면 안 된다
+        print(f"[watch] 조용시간 digest 실패: {e}", file=sys.stderr)
+    try:
+        conn = tracker.connect()
+        try:
+            check_notice_digest(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 통지 묶음 실패: {e}", file=sys.stderr)
+    # 인계 잠금 정리(이슈 #841 spec 9.3, sessguard.resolve_leases) — 옛 세대가 사라졌으면 닫는다.
+    # 120초가 지나도 새 세대가 살아 있지 않으면 정지·알림 없이 잠금만 닫고 옛 세대는 그대로 둔다.
+    # 새 세대가 살아 있으면: 관제소가 띄운 옛 세대는 120초 지나 살아 있을 때 정지를 한 번, 정지 뒤
+    # 60초가 지나도 살아 있으면 사람에게 한 번 알린다. 관제소가 띄우지 않은 옛 세대(사람 터미널 등)는
+    # 정지하지 않고, 인계 시작 180초가 지나도 살아 있으면 사람에게 한 번 알린다. 실패가 감시기를
+    # 죽이면 안 된다.
+    try:
+        import sessguard
+        conn = tracker.connect()
+        try:
+            for line in sessguard.resolve_leases(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 인계 잠금 정리 실패: {e}", file=sys.stderr)
+    # 멈춘 조각 감시(이슈 #883, coord.check_stalled) — 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면
+    # 조정자 우편에 멈춤 사건 하나를 쓰고 사람에게 한 번 알린다. 우편만 쓰고 보내기는 바로 아래 찌르기가
+    # 콘솔에 맡긴다 — 콘솔 밖인 여기서 배달하면 같은 세션에 `--resume` 이 두 번 나간다(#746). 그래서 이
+    # 블록이 찌르기 앞이다(같은 회차에 배달된다). 실패가 감시기를 죽이면 안 된다.
+    try:
+        import coord
+        conn = tracker.connect()
+        try:
+            for line in coord.check_stalled(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 멈춘 조각 감시 실패: {e}", file=sys.stderr)
+    # 못 보낸 조각 사건 재전송(이슈 #841 spec 8절) — 보내기는 콘솔이 한다(깨우기 자리가 콘솔
+    # 메모리다). 여기서는 찌르기만. 실패가 감시기를 죽이면 안 된다.
+    try:
+        conn = tracker.connect()
+        try:
+            poke_coord_mail(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 조정 사건 찌르기 실패: {e}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

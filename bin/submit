@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""submit — 개인 develop 묶음을 팀 큐에 지금 제출한다(이슈 #1161, 하위 설계 4 의 4.2·6.3). 팀 모드 콘솔에만 있다.
+
+    watchdog submit <저장소> [--executor <실행기 id>]
+
+`POST /merge/submit` 을 친다. 실행기는 콘솔이 고른다 — 세션 토큰이면 그 세션을 띄운 실행기, 사람이면 그 사람의
+기본 실행기다(`--executor` 는 사람이 기본 아닌 제 실행기를 고를 때). 출력은 한 줄이다 — 넣은 제출 일 번호
+(`제출 일 #N`), 또는 넣지 않았으면 「이미 열린 제출 #S」(그 제출이 끝난 뒤 다음 제출에 실린다)·「이미 들어간 제출
+일 #W」. 제출 줄은 그 실행기가 묶음을 떠 올린 뒤 생긴다 — 개인 develop 이 `origin/<base>` 보다 앞서지 않으면 생기지
+않는다.
+
+종료코드: 0 넣었거나 이미 열려 있다 · 1 서버 거절 또는 접속 실패 · 2 인자 오류.
+토큰은 `WATCHDOG_TOKEN`, 실행기가 띄운 세션의 토큰 파일 순(`config.cli_token`), 주소는 `WATCHDOG_OPS` — `merge-status`
+와 같은 관례다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+# 본문이 JSON 이 아닌 거절(진입 검사의 HTML 화면)의 한 줄 풀이.
+_PLAIN = {401: "로그인·토큰이 없다(팀 모드 세션이나 사람 토큰으로 쳐라)",
+          403: "이 실행기에 제출할 권한이 없다 — 세션은 제 세션의 실행기만, 사람은 제 실행기만",
+          404: "제출이 없는 콘솔이다(개인 모드 콘솔에는 팀 큐가 없다)"}
+
+
+def _error_text(code, body):
+    try:
+        got = json.loads(body)
+    except ValueError:
+        got = None
+    if isinstance(got, dict):
+        return got
+    return {"error": _PLAIN.get(code, body.strip()[:200])}
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="submit", usage="submit <저장소> [--executor <실행기 id>]",
+                                 description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("repo", help="저장소 키(등록부의 키)")
+    ap.add_argument("--executor", default="", help="제출할 실행기 id(사람만 — 기본은 기본 실행기)")
+    args = ap.parse_args(argv[1:])
+    if not args.repo.strip():
+        ap.error("저장소가 비었다")
+
+    src = cli_token()
+    if not src[0]:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 실행기가 띄운 세션의 토큰")
+    query = urllib.parse.urlencode([(k, v) for k, v in (("repo", args.repo.strip()),
+                                                         ("executor", args.executor.strip())) if v])
+    try:
+        with cli_request("submit", f"/merge/submit?{query}", data=b"", method="POST", timeout=30,
+                         resolved=src) as r:
+            obj = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        obj = _error_text(e.code, e.read().decode("utf-8", "replace"))
+        if e.code == 409 and obj.get("submission"):
+            print(f"이미 열린 제출 #{obj['submission']}")
+            return 0
+        if e.code == 409 and obj.get("work"):
+            print(f"이미 들어간 제출 일 #{obj['work']}")
+            return 0
+        print(f"실패 {e.code}: {obj.get('error') or '이유 없음'}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"관제소에 닿지 못했다({src[1].rstrip('/')}): {e}", file=sys.stderr)
+        return 1
+    print(f"제출 일 #{obj['work']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

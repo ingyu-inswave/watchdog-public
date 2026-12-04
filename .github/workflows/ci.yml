@@ -1,0 +1,33 @@
+# 관제소 발행본 CI(4단계 계획 「private 레포의 CI 워크플로」, 결정 1083.13, 이슈 #2294 판 A spec 3.7).
+# 원본은 관제소 디렉터리의 .github/workflows/ci.yml 이다. 발행본에서는 뿌리 .github/ 가 되어 돈다. 고치려면 원본을
+# 고쳐 다시 발행한다. job 은 공개 레포에서만 돈다 — 작업 레포(비공개)는 머지마다 돌면 무료 실행 시간을 금세 넘고,
+# 머지 전 확인은 로컬 게이트가 한다. 발행이 머지마다 나므로 새 발행이 같은 ref 의 앞 실행을 끊는다(concurrency).
+# pytest 는 pubgate.py --pytest(레인 (1) 과 diff-report — bin/claude-test, bin/publish 와 같은 목록)다.
+name: ci
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 시험 의존
+        run: python3 -m pip install pytest==8.3.5 Pygments==2.18.0 Pillow==11.3.0
+      # 코드 보기·검색이 rg 를 /usr/bin/rg 로 부른다(symbols.RG). 호스트 러너에는 없다 — 판 C(#1086) 첫 CI 실측.
+      - name: ripgrep
+        run: sudo apt-get update -q && sudo apt-get install -y -q ripgrep && /usr/bin/rg --version
+      - name: 공개 게이트
+        run: python3 pubgate.py --ci .
+      - name: pytest
+        run: python3 pubgate.py --pytest .

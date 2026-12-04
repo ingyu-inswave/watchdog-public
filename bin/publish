@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+"""publish — 관제소 발행 도구(4단계 계획 「공통 계약」 `bin/publish`, 결정 1083.14, 이슈 #2294 판 A spec 3.7).
+
+    bin/publish (--dry-run | --push)                                          # 관제소 → 공개 레포 발행 클론
+    bin/publish --plugin <이름> --to <프로젝트 워크트리> --issue <N> [--dry-run]   # 프로젝트 플러그인 → 그 레포
+
+원본은 「이 파일이 든 git 저장소의 `main`」이다. 관제소 디렉터리(`--source`, 기본은 이 파일의 부모)까지의 접두는
+`git rev-parse --show-prefix` 로 잰다 — 관제소가 저장소의 하위 디렉터리여도(접두 있음) 뿌리여도(접두 없음) 같은
+코드가 돈다. 발행은 커밋본에서만 뜬다 — `main` HEAD 를 `git archive` 로 뜨고(작업 트리가 다른 브랜치여도 `main` 의
+SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 변경은 발행되지 않는다.
+
+관제소 대상:
+1. 원본 `main` 의 SHA 와 접두를 정한다. `--push` 면 먼저 클론과 원격을 잰다(6 의 원격 보호 — 읽기와 fetch 만).
+2. 관제소 발행 트리를 임시 디렉터리에 만든다 — 관제소 디렉터리 − `pubgate.PUBLISH_EXCLUDE` − 프로젝트
+   플러그인 − 캐시. 트리 뿌리 = 관제소 디렉터리 내용(그래서 `.github/workflows/ci.yml` 이 레포 뿌리에 선다).
+   발행 번호 n 은 발행 클론 HEAD 의 `release.json` 의 `number` + 1 이다(없거나 깨졌으면 0 + 1 — 첫 발행이 1).
+   세션 쪽 플러그인의 `claude-plugin/.claude-plugin/plugin.json` version 을 그 트리에서만 정한다(결정 1103.3 —
+   버전이 같으면 `claude plugin update` 가 갱신하지 않는다). 플러그인이 지난 발행본(발행 클론 HEAD)과 version
+   칸만 빼고 같으면 그 버전을 그대로 싣고, 다르거나 처음이면 `0.<발행 날짜 YYYYMMDD>.<n>` 을 찍는다. 팀원
+   설치(`bin/install` → `deploy-console` 울타리)는 이 버전을 그대로 쓴다. 원본은 `0.0.0-dev` 그대로다.
+3. 「변경 없음」 가르기 — 트리가 발행 클론 HEAD 와 `release.json` 만 빼고 같으면 `--push` 는 게이트·pytest 없이
+   「변경 없음」으로 끝난다(rc 0, 번호를 쓰지 않는다). 발행에서 빠지는 곳(`specs/`·`.watchdog/` 등)만 바뀐 머지가
+   이 길이다. `--dry-run` 은 그렇다고 한 줄 찍고 끝까지 돈다. 다르면 `--push` 는 원격·클론에 태그 `r<n>` 이 이미
+   있는지 잰다 — 있으면 원격 보호처럼 아무것도 쓰지 않고 멈춘다(3). 그다음 트리 뿌리에 `release.json`
+   (`{"number": n, "compat": <원본 release.COMPAT>, "source": <원본 SHA 40자리>, "published": <한국 날짜>}`)을 쓴다.
+4. 게이트 셋(`pubgate.local_groups` — 비밀 값 대조, 신원, 고객사 이름).
+5. 그 트리의 사본에서 레인 (1) pytest(`pubgate.lane1_runs`). 테스트와 그 자식이 트리에 남기는 것
+   (`__pycache__`, 테스트가 쓴 파일)이 발행본에 실리지 않게 게이트를 지난 원본 트리는 손대지 않는다.
+   `--dry-run` 이면 요약을 찍고 끝 — 임시 디렉터리 밖에는 아무것도 쓰지 않고, 임시 디렉터리는 지운다.
+6. 원격 보호: 클론(`--repo-dir`, 기본 site.toml `[publish] repo_dir`)에 미커밋 변경이 있으면 멈춘다. fetch 뒤
+   원격 main 이 비었으면(첫 발행) 지나가고, 아니면 원격 main = 로컬 main = 상태 파일(이 도구가 마지막으로
+   push 한 SHA)일 때만 지나간다. 하나라도 어긋나면 아무것도 쓰지 않고 멈춘다 — 되살리기는 사람이 원격을
+   보고 정한다. 1 에서 재고, 긴 pytest 뒤 쓰기 직전에 태그 겹침과 함께 다시 잰다.
+7. 클론의 `.git` 밖 내용을 트리로 바꾼다(지운 파일도). 전체를 스테이지하고, 커밋 전에 스테이지된 파일 목록이
+   트리 목록과 같은지 잰다. 여기서부터 9 까지 무엇이든 실패하면 클론을 이 실행 전 HEAD 로 되돌린다(발행 전용
+   클론이고 시작에서 깨끗함을 쟀다 — 만든 태그도 지운다) — 실패한 실행이 클론을 더럽혀 다음 실행을 막지 않는다.
+8. 커밋 `관제소 발행 r<n> — watchdog <SHA 12자리>`, 본문은 원본 SHA 전체·파일 수·게이트와 pytest 결과 한 줄씩.
+   그 커밋에 태그 `r<n>` 을 단다.
+9. `git push --atomic origin main refs/tags/r<n>` 한 번. 성공하면 상태 파일에 그 커밋 SHA 를 쓴다. 그 쓰기만
+   실패하면 클론은 되돌리지 않고(push 는 이미 원격에 올랐다) 「push 됨 · 상태 파일만 실패」와 손으로 고칠 한 줄을
+   찍고 4 로 끝난다 — 다음 실행은 6 에서 멈추고 그 멈춤 안내가 같은 단서를 준다. 덮어쓰는 push 는 이 도구에
+   없다 — 원격이 예상과 다르면 6 에서 멈춘다. 실제 실행은 `--push` 를 요구한다(커밋만 하고 멈추면 다음 실행이
+   원격 보호에 걸려 도구 안에서 되살릴 길이 없다).
+
+플러그인 대상(`--plugin`):
+1. 같은 원본 SHA 에서 플러그인 발행 트리(`plugins/<이름>` − 캐시)를 `<임시>/ext/<이름>/` 으로 만든다.
+   `<이름>` 은 `pubgate.PROJECT_PLUGINS` 중 하나다.
+2. `pubgate.local_groups(plugin=<이름>)` — 그 플러그인의 `TEAM_LITERALS` 는 그 안에서만 받는다.
+3. 레인 (2) — 관제소 발행 트리 + 바깥 플러그인 경로 = 플러그인 트리의 부모(팀원이 싣는 모양), 둘 다 사본. 관제소 루트
+   conftest 는 바깥 경로의 테스트에 닿지 않으므로, 부모 자리에 그 파일을 싣는 얇은 conftest 를 임시로 둔다
+   (`watchdog-personal/conftest.py` 와 같은 길).
+4. `--dry-run` 이면 요약을 찍고 끝.
+5. `<워크트리>/tools/watchdog-plugins/<이름>/` 을 트리로 바꾸고 그 경로만 add 해 커밋
+   `[#N] 관제소 <이름> 플러그인 발행 — watchdog <SHA 12자리>`. 그 경로에 미커밋 변경이 있으면 멈춘다.
+   바꾼 뒤 실패하면 그 경로만 HEAD 로 되돌린다(프로젝트 워크트리의 다른 자리는 건드리지 않는다).
+6. 브랜치 만들기, push, 머지 큐 등록은 하지 않는다.
+
+덮어쓰기 인자(테스트가 라이브 상태를 건드리지 않게): `--source`(관제소 디렉터리, 기본은 이 파일의 부모),
+`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`),
+`--site`(site.toml — 없으면 `WATCHDOG_SITE`, 그다음 기본 자리).
+
+종료코드: 0 초록(「변경 없음」 포함), 1 게이트·pytest 빨강, 2 인자·설정·원본 오류, 3 원격 보호·태그 겹침·클론 상태로
+멈춤, 4 push 는 됐고 상태 파일만 못 씀(원격은 새 발행이다 — 안내대로 상태 파일을 고치면 다음 실행이 지나간다).
+"""
+import argparse
+import ast
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True      # 원본 저장소에 __pycache__ 를 남기지 않는다(--dry-run 은 아무것도 안 쓴다)
+HERE = os.path.dirname(os.path.abspath(__file__))
+WD = os.path.dirname(HERE)          # 관제소 디렉터리
+sys.path.insert(0, WD)
+import pubgate  # noqa: E402
+
+PLUGINS_DEST = "tools/watchdog-plugins"   # 프로젝트 레포에서 플러그인이 서는 자리
+CACHE_NAMES = frozenset({"__pycache__", ".pytest_cache", "node_modules"})
+PYTEST_TIMEOUT_SEC = 1800
+DEFAULT_STATE = "~/.watchdog/publish-last"
+RELEASE_FILE = "release.json"       # 발행 트리 뿌리의 발행 번호 파일(`release.py` 가 읽는다)
+KST = datetime.timezone(datetime.timedelta(hours=9))     # 발행 날짜는 한국 날짜
+
+RC_RED, RC_USAGE, RC_STOP, RC_STATE = 1, 2, 3, 4
+
+
+class Stop(Exception):
+    """멈춤 — (종료코드, 사유)."""
+
+    def __init__(self, rc, msg):
+        super().__init__(msg)
+        self.rc = rc
+
+
+def say(msg):
+    print(f"[publish] {msg}", flush=True)
+
+
+def git(repo, *args, check=True, input=None):
+    """`git -C repo …` — 출력은 붙잡는다. `check` 면 실패에 Stop(종료코드 2 가 아니라 3 — 원격·클론 쪽 실패)."""
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, input=input)
+    if check and p.returncode != 0:
+        raise Stop(RC_STOP, f"git {' '.join(args[:2])} 실패(rc={p.returncode}) — {p.stderr.strip()[-400:]}")
+    return p
+
+
+def kst_today():
+    return datetime.datetime.now(KST).date()
+
+
+# ── 원본과 트리 ───────────────────────────────────────────────────────────────
+
+def resolve_source(source, ref):
+    """(저장소 뿌리, 관제소 디렉터리까지의 접두 — 뿌리면 "", 커밋 SHA 전체). 접두는 `git rev-parse --show-prefix`
+    로 잰다. 원본이 git 저장소 안이 아니거나 ref 가 없으면 Stop(2)."""
+    p = subprocess.run(["git", "-C", source, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    q = subprocess.run(["git", "-C", source, "rev-parse", "--show-prefix"], capture_output=True, text=True)
+    if p.returncode != 0 or q.returncode != 0:
+        raise Stop(RC_USAGE, f"원본이 git 저장소가 아니다 — {source}")
+    top, prefix = p.stdout.strip(), q.stdout.strip().strip("/")
+    p = subprocess.run(["git", "-C", top, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                       capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():
+        raise Stop(RC_USAGE, f"원본에 {ref} 가 없다 — {top}")
+    return top, prefix, p.stdout.strip()
+
+
+def _treeish(sha, prefix, rel=""):
+    """원본 커밋 `sha` 에서 관제소 디렉터리(`prefix`, 뿌리면 "") 아래 `rel` 자리의 트리 이름."""
+    path = "/".join(x for x in (prefix, rel) if x)
+    return f"{sha}:{path}" if path else f"{sha}^{{tree}}"
+
+
+def _strip_caches(root):
+    for dp, dns, _ in os.walk(root):
+        for d in [d for d in dns if d in CACHE_NAMES]:
+            shutil.rmtree(os.path.join(dp, d))
+            dns.remove(d)
+
+
+def _extract(top, treeish, pathspec, dest):
+    """`git archive <treeish> -- <pathspec>` 를 dest 에 푼다(트리 뿌리 = treeish 의 뿌리)."""
+    os.makedirs(dest, exist_ok=True)
+    arc = subprocess.Popen(["git", "-C", top, "archive", "--format=tar", treeish, "--", *pathspec],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    tar = subprocess.run(["tar", "-x", "-C", dest], stdin=arc.stdout, capture_output=True)
+    arc.stdout.close()
+    err = arc.stderr.read().decode(errors="replace")
+    if arc.wait() != 0 or tar.returncode != 0:
+        raise Stop(RC_USAGE, f"git archive 를 못 풀었다 — {err.strip() or tar.stderr.decode(errors='replace').strip()}")
+    _strip_caches(dest)
+
+
+def build_console_tree(top, sha, prefix, dest):
+    """관제소 발행 트리 — 관제소 디렉터리 내용이 dest 뿌리에 선다(제외 목록·프로젝트 플러그인·캐시 뺌)."""
+    _extract(top, _treeish(sha, prefix), pubgate.archive_pathspec("."), dest)
+    return dest
+
+
+def build_plugin_tree(top, sha, prefix, name, ext):
+    """플러그인 발행 트리 — `ext/<name>/` 에 그 플러그인 디렉터리 내용(캐시 뺌)."""
+    dest = os.path.join(ext, name)
+    _extract(top, _treeish(sha, prefix, f"plugins/{name}"), ["."], dest)
+    if not os.path.isfile(os.path.join(dest, "plugin.py")):
+        raise Stop(RC_USAGE, f"원본에 플러그인 {name} 이 없다(plugin.py 없음)")
+    return dest
+
+
+PLUGIN_MANIFEST = os.path.join("claude-plugin", ".claude-plugin", "plugin.json")
+
+
+STAMPED_RX = re.compile(r"0\.\d{8}\.\d+")
+
+
+def _manifest(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _has_head(repo):
+    return bool(repo) and os.path.isdir(repo) and \
+        git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False).returncode == 0
+
+
+def previous_tree(repo, dest):
+    """발행 클론 HEAD(지난 발행본) 전체를 `dest` 에 푼다 — 읽기만 한다(`git archive`). 클론이 없거나 커밋이
+    없으면 None."""
+    if not _has_head(repo):
+        return None
+    try:
+        _extract(repo, "HEAD", ["."], dest)
+    except Stop:
+        return None
+    return dest
+
+
+def previous_number(repo):
+    """발행 클론 HEAD 의 `release.json` 의 `number`(`release.number` 와 같은 잣대) — 클론·커밋·파일이 없거나
+    깨졌거나 0 이상의 정수가 아니면 0. 다음 발행 번호는 이것 + 1 이다."""
+    if not _has_head(repo):
+        return 0
+    p = git(repo, "show", f"HEAD:{RELEASE_FILE}", check=False)
+    if p.returncode != 0:
+        return 0
+    try:
+        data = json.loads(p.stdout)
+    except ValueError:
+        return 0
+    n = data.get("number") if isinstance(data, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+
+
+def same_as_previous(tree, prev):
+    """발행 트리가 지난 발행본과 `release.json` 만 빼고 같은지 — 파일 목록·내용·실행 비트·심볼릭 링크를
+    `git diff --no-index` 로 잰다. 두 자리 모두 이 실행의 임시 디렉터리다(그 안의 `release.json` 을 지운다)."""
+    if not prev:
+        return False
+    for root in (tree, prev):
+        p = os.path.join(root, RELEASE_FILE)
+        if os.path.lexists(p):
+            os.unlink(p)
+    p = subprocess.run(["git", "diff", "--no-index", "--no-ext-diff", "--quiet", "--", prev, tree],
+                       capture_output=True, text=True)
+    if p.returncode not in (0, 1):
+        raise Stop(RC_USAGE, f"지난 발행본과 못 견줬다(git diff --no-index rc={p.returncode}) — "
+                             f"{p.stderr.strip()[-300:]}")
+    return p.returncode == 0
+
+
+def _compat_in(path):
+    """`release.py` 의 `COMPAT = <정수>` 를 AST 로 읽는다(싣지 않는다). 없거나 꼴이 다르면 None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            mod = ast.parse(f.read())
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in mod.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["COMPAT"]:
+            v = node.value
+            if isinstance(v, ast.Constant) and isinstance(v.value, int) and not isinstance(v.value, bool):
+                return v.value
+    return None
+
+
+def source_compat(tree):
+    """`release.json` 의 `compat` — 발행하는 원본 트리(`tree`)의 `release.COMPAT`. 트리에 없으면 이 도구 옆의
+    `release.py` 의 값. 둘 다 없으면 Stop(2)."""
+    for path in (os.path.join(tree, "release.py"), os.path.join(WD, "release.py")):
+        v = _compat_in(path)
+        if v is not None:
+            return v
+    raise Stop(RC_USAGE, "release.py 의 COMPAT 을 못 읽었다 — 원본 트리와 이 도구 옆 둘 다")
+
+
+def write_release(tree, number, sha, today=None):
+    """트리 뿌리에 `release.json` 을 쓴다. 쓴 값(dict)을 돌려준다."""
+    data = {"number": number, "compat": source_compat(tree), "source": sha,
+            "published": (today or kst_today()).strftime("%Y-%m-%d")}
+    with open(os.path.join(tree, RELEASE_FILE), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return data
+
+
+def _same_plugin(new, old):
+    """두 플러그인 트리가 매니페스트의 version 칸만 빼고 같은지(`deploy-console` 의 `_plugin_same` 과 같은 잣대)."""
+    if tree_files(new) != tree_files(old):
+        return False
+    rel = PLUGIN_MANIFEST[len("claude-plugin") + 1:].replace(os.sep, "/")
+    for f in tree_files(new):
+        a, b = os.path.join(new, f), os.path.join(old, f)
+        if f == rel:
+            ma, mb = _manifest(a), _manifest(b)
+            ma.pop("version", None)
+            mb.pop("version", None)
+            if ma != mb:
+                return False
+        else:
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                if fa.read() != fb.read():
+                    return False
+    return True
+
+
+def stamp_plugin_version(tree, number, prev=None, today=None):
+    """발행 트리의 세션 쪽 플러그인 매니페스트 version 을 정한다(결정 1103.3, 판 E 리뷰). (버전, 사유) 를 돌려준다
+    — 매니페스트가 없으면 (None, "").
+
+    지난 발행본(`prev` — 발행 클론 HEAD 의 `claude-plugin/`)과 version 칸만 빼고 같고 그 버전이 찍힌 꼴이면 그
+    버전을 그대로 싣는다 — 플러그인이 안 바뀐 재발행이 「변경 없음」으로 남고 팀원 설치본 버전도 그대로다. 아니면
+    `0.<발행 날짜 YYYYMMDD>.<발행 번호>` 를 새로 찍는다(spec 3.7 — 플러그인이 바뀐 발행에만). 쓰기 모양은
+    `deploy-console` 과 같다(indent 2)."""
+    path = os.path.join(tree, PLUGIN_MANIFEST)
+    if not os.path.isfile(path):
+        return None, ""
+    man = _manifest(path)
+    plugin = os.path.dirname(os.path.dirname(path))
+    old = ""
+    if prev and os.path.isfile(os.path.join(prev, ".claude-plugin", "plugin.json")):
+        old = str(_manifest(os.path.join(prev, ".claude-plugin", "plugin.json")).get("version", ""))
+    if old and STAMPED_RX.fullmatch(old) and _same_plugin(plugin, prev):
+        ver, why = old, "지난 발행본과 같은 내용 — 그 버전 그대로"
+    else:
+        ver = f"0.{(today or kst_today()).strftime('%Y%m%d')}.{number}"
+        why = "새로 찍음" + (f"(지난 발행본 {old})" if old else "(지난 발행본에 없음)")
+    man["version"] = ver
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(man, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return ver, why
+
+
+def tree_files(root):
+    """트리의 파일 목록(`/` 로 이은 상대경로, 정렬) — `.git` 은 뺀다."""
+    out = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d != ".git"]
+        rel = os.path.relpath(dp, root)
+        for fn in fns:
+            out.append(fn if rel == "." else os.path.join(rel, fn).replace(os.sep, "/"))
+    return sorted(out)
+
+
+def tree_size(root):
+    return sum(os.lstat(os.path.join(root, f)).st_size for f in tree_files(root))
+
+
+def human_size(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+
+
+# ── 게이트와 pytest ───────────────────────────────────────────────────────────
+
+def run_gates(root, plugin, names_file):
+    """(초록?, 결과 줄들). 일치 줄은 `pubgate.report` 가 「규칙 · 파일:줄」로만 찍는다. 건너뛴 게이트는
+    「게이트 고객사 건너뜀(목록 없음)」·「게이트 고객사 건너뜀(목록 비어 있음)」— 진짜 0 과 갈린다. 건너뜀은 경고일 뿐
+    발행을 막지 않는다(적중 수만 센다)."""
+    groups = pubgate.local_groups(root, plugin=plugin, names_file=names_file)
+    total = pubgate.report(groups)
+    return total == 0, ["게이트 " + pubgate.group_label(g, h) for g, h in groups.items()]
+
+
+def copy_for_pytest(src, dest):
+    """pytest 를 돌릴 사본 — 게이트를 지난 원본 트리는 발행까지 손대지 않는다."""
+    shutil.copytree(src, dest, symlinks=True)
+    return dest
+
+
+def _pytest(name, cwd, targets, env, work, idx):
+    """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다."""
+    base = os.path.join(work, f"b{idx}")
+    tmp = os.path.join(work, f"t{idx}")
+    os.makedirs(tmp, exist_ok=True)
+    full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        p = subprocess.run([sys.executable, "-m", "pytest", *targets, "-q", "-rfE", "--color=no",
+                            "-p", "no:cacheprovider", f"--basetemp={base}"],
+                           cwd=cwd, env=full, capture_output=True, text=True, timeout=PYTEST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return False, f"pytest {name} · 빨강 · 타임아웃({PYTEST_TIMEOUT_SEC}초)"
+    text = (p.stdout or "") + (p.stderr or "")
+    lines = [l for l in text.strip().splitlines() if l.strip()]
+    tail = lines[-1].strip("= ").strip() if lines else "(출력 없음)"
+    ok = p.returncode == 0 and "passed" in text
+    if not ok:
+        for l in lines:
+            if l.startswith(("FAILED ", "ERROR ")):
+                print(l, flush=True)
+    return ok, f"pytest {name} · {'초록' if ok else '빨강'} · {tail}"
+
+
+def run_lane1(tree, work):
+    """레인 (1)(관제소·diff-report) — `pubgate.lane1_runs` 그대로. (초록?, 줄들)."""
+    ok, out = True, []
+    for i, r in enumerate(pubgate.lane1_runs(tree)):
+        good, line = _pytest(r.name, r.cwd, r.targets, r.env, work, i)
+        say(line)
+        ok &= good
+        out.append(line)
+    return ok, out
+
+
+_SHIM = '''"""bin/publish 레인 (2) 의 임시 conftest — 관제소 발행 트리의 루트 conftest 를 싣는다."""
+import importlib.util
+import os
+_ROOT = {root!r}
+if os.path.isfile(_ROOT):
+    _spec = importlib.util.spec_from_file_location("watchdog_root_conftest", _ROOT)
+    _root = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_root)
+    globals().update({{k: v for k, v in vars(_root).items() if not k.startswith("__")}})
+'''
+
+
+def run_lane2(tree, ext, name, work):
+    """레인 (2) — 관제소 발행 트리(cwd) + 바깥 플러그인 경로 `ext`, 켤 목록은 레인 (1) 의 것 + `name`."""
+    with open(os.path.join(ext, "conftest.py"), "w", encoding="utf-8") as f:
+        f.write(_SHIM.format(root=os.path.join(tree, "conftest.py")))
+    tests = os.path.join(ext, name, "tests")
+    if not os.path.isdir(tests):
+        line = f"pytest plugin-{name} · 빨강 · 테스트 디렉터리가 없다"
+        say(line)
+        return False, [line]
+    env = {"WATCHDOG_TEST_PLUGIN_PATH": ext,
+           "WATCHDOG_TEST_PLUGINS": ",".join(pubgate.console_plugins(tree) + [name])}
+    good, line = _pytest(f"plugin-{name}", tree, [tests], env, work, 0)
+    say(line)
+    return good, [line]
+
+
+# ── 쓰기(관제소 대상) ─────────────────────────────────────────────────────────
+
+def _rev(repo, ref):
+    p = git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def read_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def check_clone(repo):
+    """클론이 발행 전용 git 클론이고 미커밋 변경이 없고 커밋 신원(user.name·user.email)이 서는지. 아니면
+    Stop(3) — 신원은 긴 pytest 전에 잰다(없으면 커밋 단계에서야 멈춘다)."""
+    if not os.path.isdir(repo):
+        raise Stop(RC_STOP, f"클론이 없다 — {repo}")
+    p = git(repo, "rev-parse", "--show-toplevel", check=False)
+    if p.returncode != 0 or os.path.realpath(p.stdout.strip()) != os.path.realpath(repo):
+        raise Stop(RC_STOP, f"클론 뿌리가 아니다 — {repo}")
+    if git(repo, "status", "--porcelain").stdout.strip():
+        raise Stop(RC_STOP, f"클론에 미커밋 변경이 있다 — {repo}. 사람이 보고 정리한 뒤 다시 돌린다")
+    if any(git(repo, "var", v, check=False).returncode != 0 for v in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")):
+        raise Stop(RC_STOP, f"클론에 커밋 신원이 없다 — `git -C {repo} config user.name …`·`user.email …` 로 "
+                            "정한 뒤 다시 돌린다")
+
+
+def guard_remote(repo, state_file):
+    """결정 1083.14 — fetch 뒤 원격 main 이 비었거나, 원격 main = 로컬 main = 상태 파일일 때만 지나간다.
+    지나가면 사유 한 줄, 아니면 Stop(3) — 아무것도 쓰지 않는다(fetch 의 추적 참조 갱신만)."""
+    git(repo, "fetch", "--prune", "--no-tags", "origin")    # 태그는 받지 않는다 — 겹침은 ls-remote 로 잰다
+    remote = _rev(repo, "refs/remotes/origin/main")
+    head = git(repo, "symbolic-ref", "--quiet", "HEAD", check=False).stdout.strip()
+    local = _rev(repo, "refs/heads/main")
+    if _rev(repo, "HEAD") and head != "refs/heads/main":
+        raise Stop(RC_STOP, f"클론이 main 이 아니다({head or 'detached'}) — 사람이 보고 정한다")
+    if not remote:
+        if local:
+            raise Stop(RC_STOP, "원격 main 은 비었는데 로컬 main 에 커밋이 있다 — 사람이 보고 정한다")
+        return "원격 main 비어 있음(첫 발행)"
+    last = read_state(state_file)
+    if local != remote:
+        raise Stop(RC_STOP, f"원격 main({remote[:12]}) 과 로컬 main({local[:12] or '없음'}) 이 다르다 — "
+                            "누가 push 했거나 push 안 한 발행이 있다. 사람이 원격을 보고 정한다")
+    if remote != last:
+        raise Stop(RC_STOP, f"원격 main({remote[:12]}) 이 이 도구가 마지막으로 push 한 커밋"
+                            f"({last[:12] or '기록 없음'}) 이 아니다 — 사람이 원격을 보고 정한다. 로컬 main 도 "
+                            "같으므로 앞 실행이 push 는 하고 상태 파일만 못 썼을 수 있다(push 됨 · 상태 파일만 "
+                            f"실패). 원격 main 이 이 도구의 발행 커밋이면 `echo {remote} > {state_file}` 뒤 "
+                            "다시 돌린다")
+    return f"원격 main = 로컬 main = 마지막 발행({remote[:12]})"
+
+
+def replace_contents(repo, tree, sub=""):
+    """`repo/sub` 의 `.git` 밖 내용을 `tree` 로 바꾼다(지운 파일도 반영)."""
+    dest = os.path.join(repo, sub) if sub else repo
+    if sub:
+        if os.path.lexists(dest):
+            shutil.rmtree(dest)
+    else:
+        for n in os.listdir(dest):
+            if n == ".git":
+                continue
+            p = os.path.join(dest, n)
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.unlink(p)
+    shutil.copytree(tree, dest, symlinks=True, dirs_exist_ok=True)
+
+
+def staged_matches(repo, tree, sub=""):
+    """스테이지 뒤 색인의 파일 목록(`sub` 아래)이 트리 목록과 같은지. (같다?, 차이 설명)."""
+    args = ["ls-files", "-z"] + (["--", sub] if sub else [])
+    idx = sorted(x for x in git(repo, *args).stdout.split("\0") if x)
+    want = sorted((f"{sub}/{f}" if sub else f) for f in tree_files(tree))
+    if idx == want:
+        return True, ""
+    extra, missing = sorted(set(idx) - set(want)), sorted(set(want) - set(idx))
+    return False, f"색인에만 {len(extra)}개{(' — ' + ', '.join(extra[:5])) if extra else ''} · " \
+                  f"트리에만 {len(missing)}개{(' — ' + ', '.join(missing[:5])) if missing else ''}"
+
+
+def write_state(path, sha):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(sha + "\n")
+    os.replace(tmp, path)
+
+
+def check_tag_free(repo, tag):
+    """발행 태그 `tag` 가 클론에도 원격에도 없는지 — 있으면 원격 보호처럼 아무것도 쓰지 않고 Stop(3)."""
+    if git(repo, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False).returncode == 0:
+        raise Stop(RC_STOP, f"클론에 태그 {tag} 가 이미 있다 — 앞 실행이 남겼거나 손으로 단 것이다. 사람이 보고 정한다")
+    if git(repo, "ls-remote", "--tags", "origin", f"refs/tags/{tag}").stdout.strip():
+        raise Stop(RC_STOP, f"원격에 태그 {tag} 가 이미 있다 — 발행 클론 HEAD 의 번호와 원격 태그가 어긋났다. "
+                            "사람이 원격을 보고 정한다")
+
+
+def restore_clone(repo, orig, tag=None):
+    """발행 전용 클론을 이 실행 전 HEAD(`orig`, 빈 클론이면 "")로 되돌린다 — 색인·작업 트리·만든 커밋·만든
+    태그(`tag`)까지. 되돌리기 자체가 실패하면 한 줄 알리고 넘어간다(원래 실패를 가리지 않는다). 태그 지우기는
+    맨 뒤에 두고 실패해도 경고만 한다 — 태그를 만들기 전에 실패한 실행이면 지울 태그가 없고, 그 실패가 reset·clean
+    을 건너뛰게 하면 클론에 push 안 된 커밋이 남는다."""
+    steps = ([("reset", "-q", "--hard", orig)] if orig else
+             [("update-ref", "-d", "refs/heads/main"), ("read-tree", "--empty")])
+    steps.append(("clean", "-q", "-fdx"))
+    if tag:
+        steps.append(("tag", "-d", tag))
+    for args in steps:
+        p = git(repo, *args, check=False)
+        if p.returncode != 0 and args[0] != "update-ref":
+            say(f"경고 · 클론 되돌리기 실패(git {args[0]}) — 사람이 보고 정리한다: {p.stderr.strip()[-200:]}")
+            if args[0] != "tag":
+                return
+    say(f"클론 되돌림 · {orig[:12] if orig else '빈 main'}")
+
+
+def publish_console(a, sha, tree, tag, results):
+    """단계 6–9. 반환은 종료코드."""
+    repo = os.path.abspath(a.repo_dir)
+    check_clone(repo)
+    say("원격 보호(쓰기 직전) · " + guard_remote(repo, a.state_file))
+    check_tag_free(repo, tag)
+    orig = _rev(repo, "HEAD")
+    made = None
+    try:
+        if not orig:
+            git(repo, "symbolic-ref", "HEAD", "refs/heads/main")    # 빈 클론 — 첫 커밋을 main 에
+        replace_contents(repo, tree)
+        git(repo, "add", "--all", "--", ".")
+        ok, why = staged_matches(repo, tree)
+        if not ok:
+            raise Stop(RC_STOP, f"스테이지된 목록이 트리와 다르다({why}) — 커밋하지 않았다")
+        n = len(tree_files(tree))
+        msg = "\n".join([f"관제소 발행 {tag} — watchdog {sha[:12]}", "", f"watchdog {sha}", f"파일 {n}개",
+                         *results]) + "\n"
+        git(repo, "commit", "-q", "-F", "-", input=msg)
+        new = _rev(repo, "HEAD")
+        say(f"커밋 · {new[:12]} · {repo}")
+        git(repo, "tag", tag, new)
+        made = tag
+        say(f"태그 · {tag}")
+        p = git(repo, "push", "--atomic", "origin", "main", f"refs/tags/{tag}", check=False)
+        if p.returncode != 0:
+            raise Stop(RC_STOP, f"push 실패(rc={p.returncode}) — {p.stderr.strip()[-400:]}. 상태 파일은 그대로다")
+    except BaseException:
+        restore_clone(repo, orig, made)
+        raise
+    try:
+        write_state(a.state_file, new)
+    except OSError as e:     # push 는 원격에 올랐다 — 클론을 되돌리지 않고(로컬 = 원격) 갈라 말한다
+        say(f"push · origin main = {new[:12]} · {tag}")
+        print(f"[publish] push 됨 · 상태 파일만 실패 — origin main = {new} 은 원격에 올랐고 상태 파일 "
+              f"{a.state_file} 쓰기만 실패했다({type(e).__name__}: {e}). 고치기: "
+              f"`echo {new} > {a.state_file}` — 안 고치면 다음 실행이 원격 보호에서 멈춘다",
+              file=sys.stderr, flush=True)
+        return RC_STATE
+    say(f"push · origin main = {new[:12]} · {tag} · 상태 파일 {a.state_file}")
+    return 0
+def restore_sub(top, sub):
+    """프로젝트 워크트리의 `sub` 만 HEAD 로 되돌린다(색인·작업 트리) — 다른 자리는 건드리지 않는다."""
+    git(top, "reset", "-q", "--", sub, check=False)
+    if git(top, "ls-tree", "-d", "HEAD", "--", sub, check=False).stdout.strip():
+        git(top, "checkout", "-q", "HEAD", "--", sub, check=False)
+    git(top, "clean", "-q", "-fdx", "--", sub, check=False)
+    say(f"되돌림 · {sub} = HEAD")
+
+
+def publish_plugin(a, sha, ptree):
+    """플러그인 대상 단계 5 — 그 경로만 add 해 커밋. 반환은 종료코드."""
+    to = os.path.abspath(a.to)
+    p = git(to, "rev-parse", "--show-toplevel", check=False)
+    if p.returncode != 0:
+        raise Stop(RC_STOP, f"--to 가 git 워크트리가 아니다 — {to}")
+    top = p.stdout.strip()
+    sub = os.path.relpath(os.path.join(to, PLUGINS_DEST, a.plugin), top).replace(os.sep, "/")
+    if git(top, "status", "--porcelain", "--", sub).stdout.strip():
+        raise Stop(RC_STOP, f"{sub} 에 미커밋 변경이 있다 — 사람이 보고 정리한 뒤 다시 돌린다")
+    try:
+        replace_contents(top, ptree, sub)
+        git(top, "add", "--all", "--", sub)
+        ok, why = staged_matches(top, ptree, sub)
+        if not ok:
+            raise Stop(RC_STOP, f"스테이지된 목록이 트리와 다르다({why}) — 커밋하지 않았다")
+        if git(top, "diff", "--cached", "--quiet", "--", sub, check=False).returncode == 0:
+            say("변경 없음 — 커밋하지 않았다")
+            return 0
+        msg = (f"[#{a.issue}] 관제소 {a.plugin} 플러그인 발행 — watchdog {sha[:12]}\n\n"
+               f"watchdog {sha}\n파일 {len(tree_files(ptree))}개\n")
+        git(top, "commit", "-q", "-F", "-", "--", sub, input=msg)
+    except BaseException:
+        restore_sub(top, sub)
+        raise
+    say(f"커밋 · {_rev(top, 'HEAD')[:12]} · {sub} (브랜치·push·머지 큐 등록은 하지 않는다)")
+    return 0
+
+
+# ── 명령 ─────────────────────────────────────────────────────────────────────
+
+def _site_get(key):
+    import sitecfg
+    try:
+        return sitecfg.get(key, "") or ""
+    except Exception as e:  # noqa: BLE001 — 설정을 못 읽으면 빈 값(아래에서 멈추거나 경고)
+        say(f"경고 · site.toml 을 못 읽었다: {type(e).__name__}")
+        return ""
+
+
+def parse(argv):
+    ap = argparse.ArgumentParser(prog="publish", description="관제소 발행 도구")
+    ap.add_argument("--dry-run", action="store_true", help="트리·게이트·pytest 까지만, 아무것도 쓰지 않는다")
+    ap.add_argument("--push", action="store_true",
+                    help="(관제소 대상) 커밋·태그 r<n> 뒤 git push --atomic origin main refs/tags/r<n> — 실제 실행에 필수")
+    ap.add_argument("--plugin", metavar="NAME", help="프로젝트 플러그인 발행 대상")
+    ap.add_argument("--to", metavar="WORKTREE", help="(--plugin) 프로젝트 워크트리")
+    ap.add_argument("--issue", metavar="N", type=int, help="(--plugin) 커밋 제목의 이슈 번호")
+    ap.add_argument("--source", metavar="DIR",
+                    help="관제소 디렉터리(기본: 이 파일의 부모) — 그 git 저장소의 ref 를 뜨고 접두는 --show-prefix 로 잰다")
+    ap.add_argument("--ref", default="main", help="원본에서 뜰 ref(기본 main)")
+    ap.add_argument("--repo-dir", metavar="DIR", help="발행 클론(기본 site.toml [publish] repo_dir)")
+    ap.add_argument("--customer-names", metavar="FILE",
+                    help="고객사 이름 목록(기본 site.toml [publish] customer_names_file)")
+    ap.add_argument("--state-file", metavar="FILE", help=f"마지막 push SHA 기록(기본 {DEFAULT_STATE})")
+    ap.add_argument("--site", metavar="FILE", help="site.toml(기본 WATCHDOG_SITE, 그다음 ~/.watchdog/site.toml)")
+    a = ap.parse_args(argv)
+    if a.plugin:
+        if a.plugin not in pubgate.PROJECT_PLUGINS:
+            ap.error(f"--plugin 은 프로젝트 플러그인({', '.join(pubgate.PROJECT_PLUGINS)}) 중 하나다 — {a.plugin}")
+        if not a.to or a.issue is None:
+            ap.error("--plugin 은 --to 와 --issue 를 같이 쓴다")
+        if a.push:
+            ap.error("--plugin 대상은 push 하지 않는다")
+    elif a.to or a.issue is not None:
+        ap.error("--to·--issue 는 --plugin 과 같이 쓴다")
+    if a.push and a.dry_run:
+        ap.error("--dry-run 과 --push 는 같이 못 쓴다")
+    if not a.plugin and not a.dry_run and not a.push:
+        ap.error("관제소 대상의 실제 실행은 --push 를 같이 쓴다 — 커밋만 하고 멈추면 다음 실행이 원격 보호에"
+                 " 걸려 도구 안에서 되살릴 길이 없다(재기만 하려면 --dry-run)")
+    if a.site:
+        os.environ["WATCHDOG_SITE"] = os.path.abspath(a.site)
+    if a.customer_names is None:
+        v = _site_get("publish.customer_names_file")
+        a.customer_names = os.path.expanduser(v) if v else None
+    if a.repo_dir is None and not a.plugin:
+        v = _site_get("publish.repo_dir")
+        a.repo_dir = os.path.expanduser(v) if v else None
+    a.state_file = os.path.abspath(os.path.expanduser(a.state_file or DEFAULT_STATE))
+    a.source = os.path.abspath(a.source or WD)
+    return a
+
+
+def prepare_release(a, tree, sha, work):
+    """관제소 대상 단계 2–3 — 발행 번호, 플러그인 버전, 「변경 없음」 가르기, 태그 겹침, `release.json`.
+    「변경 없음」인 `--push` 면 None(게이트·pytest 없이 끝낸다), 아니면 발행 태그 `r<n>`."""
+    repo = os.path.abspath(a.repo_dir) if a.repo_dir else None
+    prev = previous_tree(repo, os.path.join(work, "prev"))     # 읽기만 — 발행 클론 HEAD 를 임시 자리에 푼다
+    number = previous_number(repo) + 1
+    tag = f"r{number}"
+    prev_plugin = os.path.join(prev, "claude-plugin") if prev else None
+    ver, why = stamp_plugin_version(tree, number, prev_plugin if prev_plugin and os.path.isdir(prev_plugin) else None)
+    if ver:
+        say(f"플러그인 버전 · watchdog {ver} · {why} (원본 0.0.0-dev 는 그대로)")
+    if same_as_previous(tree, prev):
+        if a.push:
+            say("변경 없음 — 발행 트리가 발행 클론 HEAD 와 release.json 만 빼고 같다. 게이트·pytest 없이 끝, 번호를 "
+                "쓰지 않았다")
+            return None
+        say("변경 없음 — 발행 클론 HEAD 와 release.json 만 빼고 같다(--push 면 게이트·pytest 없이 끝난다). "
+            "그래도 끝까지 잰다")
+    elif a.push:
+        check_tag_free(repo, tag)
+    data = write_release(tree, number, sha)
+    say(f"발행 번호 · {tag} · compat {data['compat']} · {data['published']}")
+    return tag
+
+
+def run(a):
+    if not a.plugin and not a.dry_run and not a.repo_dir:
+        raise Stop(RC_USAGE, "발행 클론 자리가 없다 — site.toml [publish] repo_dir 나 --repo-dir")
+    if not a.dry_run:       # 긴 pytest 전에 싼 것부터(읽기와 fetch 만) — 쓰기 직전에 다시 잰다
+        if a.plugin:
+            if git(os.path.abspath(a.to), "rev-parse", "--show-toplevel", check=False).returncode != 0:
+                raise Stop(RC_STOP, f"--to 가 git 워크트리가 아니다 — {a.to}")
+        else:
+            repo = os.path.abspath(a.repo_dir)
+            check_clone(repo)
+            say("원격 보호 · " + guard_remote(repo, a.state_file))
+    top, prefix, sha = resolve_source(a.source, a.ref)
+    say(f"원본 · {top} {a.ref} = {sha[:12]} · 관제소 접두 {prefix or '(뿌리)'}")
+    work = tempfile.mkdtemp(prefix="publish-")
+    try:
+        tree = build_console_tree(top, sha, prefix, os.path.join(work, "wd"))
+        tag = None
+        if not a.plugin:
+            tag = prepare_release(a, tree, sha, work)
+            if tag is None:
+                return 0
+        if a.plugin:
+            ext = os.path.join(work, "ext")
+            target = build_plugin_tree(top, sha, prefix, a.plugin, ext)
+        else:
+            ext, target = None, tree
+        files = tree_files(target)
+        say(f"트리 · {'플러그인 ' + a.plugin if a.plugin else '관제소'} · 파일 {len(files)}개 · "
+            f"{human_size(tree_size(target))}")
+        gate_ok, results = run_gates(target, a.plugin, a.customer_names)
+        say(" · ".join(results) + f" · {'초록' if gate_ok else '빨강'}")
+        if not gate_ok:
+            say("pytest · 건너뜀(게이트 빨강)")
+            say("판정 · 빨강 — 아무것도 쓰지 않았다")
+            return RC_RED
+        pt = os.path.join(work, "pt")
+        os.makedirs(pt)
+        run_dir = os.path.join(work, "run")      # pytest 는 사본에서 — 원본 트리는 발행까지 그대로
+        run_tree = copy_for_pytest(tree, os.path.join(run_dir, "wd"))
+        if a.plugin:
+            run_ext = os.path.join(run_dir, "ext")
+            copy_for_pytest(target, os.path.join(run_ext, a.plugin))
+            test_ok, lines = run_lane2(run_tree, run_ext, a.plugin, pt)
+        else:
+            test_ok, lines = run_lane1(run_tree, pt)
+        results += lines
+        if not test_ok:
+            say("판정 · 빨강 — 아무것도 쓰지 않았다")
+            return RC_RED
+        if a.dry_run:
+            say("판정 · 초록 (--dry-run — 아무것도 쓰지 않았다)")
+            return 0
+        if a.plugin:
+            return publish_plugin(a, sha, target)
+        return publish_console(a, sha, tree, tag, results)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+def main(argv=None):
+    a = parse(argv)
+    try:
+        return run(a)
+    except Stop as e:
+        say(f"멈춤 · {e}")
+        return e.rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

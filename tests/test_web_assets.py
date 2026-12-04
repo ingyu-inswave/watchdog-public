@@ -1,0 +1,406 @@
+"""셸 JS·CSS 의 파일 자리(이슈 #735·#738) — ui.py 에서 `web/<이름>.js`·`web/shell.css` 로 옮긴 블록.
+
+옮긴 것은 글자뿐이다. 파이썬 이름(`ui.X_JS`)과 등록(`SHELL_JS_PARTS`, `_register_asset`)
+은 그대로라, 이 파일은 **이름과 파일이 1:1 로 이어져 있는가**와 파일이 배포까지
+따라가는가를 잰다. 바이트 동일성의 증적은 이동 커밋 시점의 해시 대조(계획서
+Task 1)이고, 해시를 여기 영구히 박지는 않는다. 박으면 JS 를 한 글자 고칠 때마다
+이 파일이 빨개지고, 그렇게 빨개지는 그물은 곧 지워진다. #746 이 처음부터 web/ 에
+난 블록(옮긴 것이 아니라 새로 지은 것)을 더한다 — `ADDED`.
+"""
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+import ui
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = os.path.join(HERE, "web")
+
+# 옮긴 블록. #735 가 16개를, #780 이 KEYS 를, #738 이 나머지 일곱(#717 이 넣은
+# TREE·ANNOT·NAVFOLD 둘 포함)을 옮겼다. ui.py 에 남은 인라인 JS 본문은 없다.
+# CALDRAG 는 판 G 가 google 플러그인의 전 화면 스크립트(`plugins/google/web/caldrag.js`)로 옮겼다.
+MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
+         "TOAST_URL_JS", "RECENT_JS", "REORDER_JS", "TRACKDRAG_JS",
+         "PEEK_JS", "ZOOM_JS", "FAB_JS", "TIP_JS",
+         "SHEET_JS", "PANEL_JS", "ROWMENU_JS", "KEYS_JS",
+         "BLOB_JS", "BLAME_JS", "SCREENPREV_JS", "TREE_JS", "ANNOT_JS",
+         "NAVFOLD_JS", "NAVFOLD_BOOT_JS")
+
+# 스타일 — 이름이 `_JS` 꼴이 아니라 파일 이름을 따로 적는다(#738).
+STYLES = {"CSS": "shell.css",
+          "MARK_FLOAT_CSS": "mark_float.css",   # 이슈 #1132 — 셸 밖 별도 창 마킹(ui.mark_float 가 인라인)
+          "GATELOG_CSS": "gatelog.css",         # 이슈 #1328 — 게이트 로그 보기(merge_gate_view 가 인라인)
+          "TEAM_CSS": "team.css",               # 이슈 #1346 — 팀 메뉴(팀 모드 화면에만 싣는 자산)
+          "DOCS_CSS": "docs.css",               # 이슈 #1619 — 문서 허브·md 문서 화면(docs_page 가 인라인)
+          "TODOS_CSS": "todos.css",             # 이슈 #2145 — 할 일 한 화면(todos.render_page 가 인라인)
+          "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
+          "MYMENU_CSS": "mymenu.css"}           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+
+ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
+         "TRACE_JS",            # 이슈 #749 — 코드 추적
+         "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
+         "PALETTE_JS",          # 이슈 #780 — Ctrl+K 팔레트(keys 에셋에 이어 붙는다)
+         "CODEPICK_JS",         # 이슈 #1015 — code-server 워크트리 선택 창(`/o`)
+         "SESSIONS_JS",         # 이슈 #1024 — 세션 목록
+         "FLOW_JS",             # 이슈 #1082 — 작업 흐름(상세 패널·조각 갱신)
+         "MARK_JS",             # 이슈 #1120 — 화면 마킹(상단 바 토글·오버레이)
+         "NOW_JS",              # 이슈 #1214 — 지금 화면 폰 행 누름
+         "DELEGATE_JS",         # 이슈 #1228 — 맡길 거리 맡기기·확인 줄·폰 줄 메뉴
+         "DECIDE_JS",           # 이슈 #1326 — 결정 바로 답하기(모두 제안대로 유예·되돌리기·beacon)
+         "NEXT_JS",             # 이슈 #1327 — 다음 할 일 펼침·봤음 되돌리기·폰 밀기·당기기
+         "SWIPE_JS",            # 이슈 #1229 — 공통 밀기 엔진(esqSwipe — 손맛 값·문턱·배경 띠)
+         "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
+         "RECENT_DONE_JS",      # 이슈 #1229 — 「방금 처리」 줄(esqRecent — 같은 탭 목록·그림)
+         "LAUNCH_JS",           # 이슈 #1487 — 머리 줄 띄우기(쉬는 세션 확인 창·토스트·도착 초점·다시 재기)
+         "REQ_CARD_JS",         # 이슈 #1556 — 요건 카드 조작 되돌리기 알림·물음 전문 펼치기
+         "MERGE_BAND_JS",       # 이슈 #1328 — 머지 진행 띠 묶음 받기·경과·갱신 끊김
+         "FACETAB_JS",          # 이슈 #2245 — 정보 면 대화 탭 상태 30초 받기
+         "TALKZOOM_JS",         # 이슈 #2245 판 2 — 대화 면 흐름 글자 크기(머리 단추·Ctrl+휠·두 손가락·기기 기억)
+         "TALKMEDIA_JS",        # 이슈 #2245 판 3 — 대화 면 그림 덮개(넘기기·키우기·닫기)·영상 음성 제자리 재생
+         "GATELOG_JS",          # 이슈 #1328 — 게이트 로그 보기(덧붙임 받기·따라가기)
+         "TEAM_BOOT_JS",        # 이슈 #1346 — 팀 메뉴 「도구 모두」 펼침 기억 부트(팀 모드에서만 싣는다)
+         "TEAM_MENU_JS",        # 이슈 #1346 — 팀 메뉴 「도구 모두」 단추·/keys 펼침(팀 모드에서만 싣는다)
+         "FETCHPOLL_JS",        # 이슈 #1374 — 받기 상태 조각 읽기·상대 시각 다시 적기
+         "RVJOB_JS",            # 이슈 #1374 — 원격 보기 바꾸기 진행 화면 읽기·끝 화면 뒤 넘어가기
+         "CODEFIND_JS",         # 이슈 #1374 — 치는 대로 거르기의 맞춤 규칙 하나(/o·/code 랜딩)
+         "SEARCH_JS",           # 이슈 #1409 — 통합검색 창(합치기·순위·고정의 순수 함수)
+         "SEARCHWIN_JS",        # 이슈 #1409 T11 — 통합검색 창의 화면 층(셸 번들)
+         "DOCS_HUB_JS",         # 이슈 #1619 — 문서 허브 거르기·키·펼침 기억
+         "DOCS_BACK_JS",        # 이슈 #1619 — 문서 화면 돌아가는 줄(뒤로 가기)·닿은 절 목록 표시
+         "LINEAGE_JS",          # 이슈 #1956 — 계보 카드 착지(#lineage 로 온 상세 쪽의 스크롤·초점)
+         "TODOS_JS",            # 이슈 #2145 — 할 일 화면 띠 채우기·펼침·시트·10초 유예·밀기·누름 막기
+         "MYMENU_JS")           # 이슈 #1647 — 내 메뉴 고치기 화면 — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+
+
+def _file(name):
+    """`SUBMIT_GUARD_JS` → `submit_guard.js`."""
+    return name[:-len("_JS")].lower() + ".js"
+
+
+def _web_files():
+    return sorted(f for f in os.listdir(WEB) if f.endswith(".js"))
+
+
+def _web_css_files():
+    return sorted(f for f in os.listdir(WEB) if f.endswith(".css"))
+
+
+def _loads():
+    """상수 이름 → 파일 이름. JS 는 이름에서 짓고 스타일은 STYLES 에서 온다."""
+    return {**{n: _file(n) for n in MOVED + ADDED}, **STYLES}
+
+
+# ── 이름과 파일 ─────────────────────────────────────────────────────────
+
+def test_web_holds_exactly_the_moved_blocks():
+    """고아 파일도 빠진 파일도 없다. 고아는 아무도 안 읽는 채로 배포만 따라간다."""
+    assert _web_files() == sorted(_file(n) for n in MOVED + ADDED)
+    assert _web_css_files() == sorted(STYLES.values())
+
+
+def test_each_constant_is_loaded_from_its_own_file():
+    """`X_JS = _web("x.js")` 꼴을 ui.py 소스(AST)에서 센다.
+
+    값만 대조하면 **인라인 사본이 되살아나도 초록**이다. 글자가 같으니까. 그때
+    파일은 아무도 안 읽는 고아가 되고, 다음 사람은 파일을 고쳤는데 화면이 안
+    바뀌는 것을 본다."""
+    with open(os.path.join(HERE, "ui.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    loads = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id in ("_web", "_web_based")):
+            (arg,) = node.value.args
+            loads[node.targets[0].id] = arg.value
+    assert loads == _loads()
+
+
+def test_constant_equals_the_raw_file_bytes():
+    """`_web` 를 거치지 않고 파일 바이트를 직접 풀어 대조한다.
+
+    `_web` 로 읽은 값끼리 비교하면 항진명제다. `_web` 에 누가 strip 이나 줄끝
+    정규화를 끼우면 여기서만 갈린다."""
+    for n, fn in _loads().items():
+        with open(os.path.join(WEB, fn), "rb") as f:
+            assert f.read().decode("utf-8") == getattr(ui, n), n
+
+
+def test_loader_keeps_carriage_returns(tmp_path, monkeypatch):
+    """`newline=""` 계약. 기본 모드(universal newlines)는 CRLF 를 LF 로 바꿔 읽어
+    파일과 서빙 본문이 조용히 갈린다."""
+    (tmp_path / "x.js").write_bytes(b"a\r\nb\n")
+    monkeypatch.setattr(ui, "_WEB_DIR", str(tmp_path))
+    assert ui._web("x.js") == "a\r\nb\n"
+
+
+def test_loader_does_not_depend_on_cwd(tmp_path, monkeypatch):
+    """상주 콘솔은 코드 자리가 아닌 곳에서 돈다. `console.service` 에는
+    WorkingDirectory 가 없어 사용자 서비스의 기본값인 홈이 작업 디렉터리다. 상대
+    경로로 읽으면 import 가 거기서만 죽는다 — 테스트는 늘 watchdog 안에서 돌아
+    못 보는 결함이다."""
+    monkeypatch.chdir(tmp_path)
+    assert ui._web("fab.js") == ui.FAB_JS
+
+
+def test_loader_does_not_depend_on_cwd_in_a_fresh_process(tmp_path):
+    """위 테스트는 `_WEB_DIR = os.path.join(os.getcwd(), "web")`(import 시점의
+    cwd 를 한 번만 굳히는 변이)를 못 잡는다 — `ui` 는 이미 이 파일이 import 될 때
+    (pytest 가 늘 tools/watchdog 안에서 돌 때) 한 번 로드돼 있어, 그 뒤에
+    `monkeypatch.chdir` 를 해도 이미 굳은 `_WEB_DIR` 은 안 바뀐다. 진짜 함정은
+    **처음 import 할 때** cwd 가 다른 것이라, 여기서는 새 프로세스를 띄워 거기서
+    처음 `import ui` 를 시킨다."""
+    env = {**os.environ, "PYTHONPATH": HERE,
+           "WATCHDOG_TRACKER_DB": str(tmp_path / "t.db")}
+    p = subprocess.run([sys.executable, "-c", "import ui"],
+                        cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+
+
+def test_web_files_are_lf_only_without_control_chars():
+    """줄끝은 LF 하나로 둔다. CRLF 로 저장되면 `_web` 는 그대로 싣고(위 계약),
+    그러면 JS 를 한 줄도 안 고쳤는데 내용 해시가 갈린다. BOM 도 같다. 붙여넣은
+    제어문자는 화면에 두부로 뜬다(test_css_hygiene 의 제어문자 서명을 .js 쪽에서
+    잇는다)."""
+    for fn in _web_files() + _web_css_files():
+        with open(os.path.join(WEB, fn), "rb") as f:
+            text = f.read().decode("utf-8")
+        bad = sorted({f"U+{ord(c):04X}" for c in text
+                      if (ord(c) < 0x20 and c not in "\n\t") or c == "\ufeff"})
+        assert not bad, (fn, bad)
+
+
+def test_web_js_parses():
+    """문법 오류 하나면 셸 번들(13조각을 한 파일로 묶는다)이 통째로 죽는다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — web/*.js 문법 검사를 건너뛴다")
+    for fn in _web_files():
+        p = subprocess.run([node, "--check", os.path.join(WEB, fn)],
+                           capture_output=True, text=True)
+        assert p.returncode == 0, (fn, p.stderr)
+
+
+# ── 배포가 web/ 를 싣는다 ───────────────────────────────────────────────
+# 빠지면 배포 사본의 `import ui` 가 죽고 console.service(Restart=always)가 재시작
+# 루프에 빠진다. 머지 워커는 머지마다 이 스크립트를 친다(#705). 스크립트를 실제로
+# 돌려 재지 않는다 — DST 가 고정이고 끝에서 상주 서비스를 재시작한다. 그래서
+# 본문을 읽어 잰다(test_console.py 의 배포 게이트 그물과 같은 방식).
+
+def _deploy_src():
+    """주석 줄을 뺀 본문. 주석이 인용한 문자열이 그물을 속이지 않게 한다."""
+    with open(os.path.join(HERE, "bin", "deploy-console"), encoding="utf-8") as f:
+        return "\n".join(line for line in f.read().splitlines()
+                         if not line.lstrip().startswith("#"))
+
+
+def test_deploy_refuses_to_run_without_web_files():
+    src = _deploy_src()
+    m = re.search(r"mapfile -t (\w+) < <\(ls -- web/\*\.js\)", src)
+    assert m, "web/*.js 목록을 lib 블록과 같은 꼴로 받아야 한다"
+    assert re.search(r'\[ "\$\{#%s\[@\]\}" -gt 0 \] \|\| '
+                     r'\{ echo "[^"]*web/[^"]*" >&2; exit 1; \}' % m.group(1), src), \
+        "0개면 멈춰야 한다 — [ -d ] 로 감싸면 부품이 빠진 배포가 조용히 초록이다"
+    assert m.start() < src.index('mkdir -p "$DST"'), "복사를 시작하기 전에 멈춰야 한다"
+
+
+def test_deploy_refuses_to_run_without_the_shell_css():
+    """`ui.CSS` 도 import 때 web/ 에서 읽는다(#738). .js 목록 게이트는 .css 를 안 세므로
+    따로 멈춰야 한다 — 빠진 채 배포하면 배포 사본의 `import ui` 가 죽는다."""
+    src = _deploy_src()
+    gate = '[ -f web/shell.css ] || { echo'
+    assert gate in src, "web/shell.css 가 없을 때 멈추는 게이트가 없다"
+    assert src.index(gate) < src.index('mkdir -p "$DST"'), "복사를 시작하기 전에 멈춰야 한다"
+
+
+def test_deploy_counts_a_web_only_change_as_a_change():
+    """JS 만 고친 머지도 배포다. 이 검사가 없으면 changed=0 이라 "변경 없음" 으로
+    끝나고 새 JS 는 영영 안 나간다."""
+    src = _deploy_src()
+    drift = 'diff -rq web "$DST/web"'
+    assert drift in src, "web/ 드리프트 검사가 없다"
+    i = src.index(drift)
+    block = src[i:src.index("\nfi", i)]
+    assert 'echo "갱신: web/"' in block and "changed=1" in block
+    assert src.index("changed=0") < i < src.index('if [ "$changed" -eq 0 ]')
+
+
+def test_deploy_copies_web_after_the_empty_dst_guard():
+    src = _deploy_src()
+    assert 'rm -rf "$DST/web" && cp' not in src, \
+        "지우고 복사하는 옛 모양이다 — 도중 실패가 web/ 를 반쯤 바뀐 채로 둔다(이슈 #754)"
+    copy = 'cp -r -- web "$new"'
+    swap = 'mv -T -- "$new" "$DST/web"'
+    assert copy in src and swap in src, "web/ 를 배포 사본으로 옮기지 않는다"
+    i, j = src.index(copy), src.index(swap)
+    assert src.index('[ -n "$DST" ] ||') < i, "빈 DST 가드보다 먼저 손대면 안 된다"
+    assert i < j < src.index("systemctl --user restart"), "재시작 전에 옮겨야 한다"
+    # web/ 은 *.py 보다 먼저 옮긴다(머지 전 리뷰 Important 1) — 둘 사이에서
+    # 멈추면 새 ui.py 가 web/ 없이 남으면 안 된다.
+    assert (src.index('if [ "$changed" -eq 0 ]') < i
+            and j < src.index('cp -- "${files[@]}"')), \
+        "web/ 교체는 변경 없음 조기 종료 뒤, *.py 복사 바로 앞이어야 한다"
+
+
+# ── web/ 교체는 반쯤 바뀐 채로 남지 않는다(이슈 #754) ────────────────────
+# 스크립트 전체는 돌리지 않지만(위 머리말) 교체 블록은 `$DST` 와 cwd 만 읽는다.
+# 표식 사이를 떼어 임시 DST 에서 실제로 돌리고, 실패는 권한(root 면 안 먹어 건너뛴다)
+# 이나 `mv` 대역으로 주입한다. 본문 글자를 재는 위 그물은 순서만 잰다 — 도중에
+# 실패했을 때 무엇이 남는지는 돌려 봐야 안다.
+
+def _web_swap_block():
+    """`# >>> web-swap` 과 `# <<< web-swap` 사이(표식 줄 제외)."""
+    with open(os.path.join(HERE, "bin", "deploy-console"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    begin = [i for i, s in enumerate(lines) if s.startswith("# >>> web-swap")]
+    end = [i for i, s in enumerate(lines) if s.startswith("# <<< web-swap")]
+    assert len(begin) == 1 and len(end) == 1 and begin[0] < end[0], \
+        "web/ 교체 블록의 표식이 한 쌍이어야 테스트가 그 블록을 뗀다"
+    return "\n".join(lines[begin[0] + 1:end[0]])
+
+
+def _swap_dirs(tmp_path, old_web=True):
+    """src/web 은 새 a·b, dst/web 은 옛 a·c(c 는 새 트리에 없는 이름이다)."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "web").mkdir(parents=True)
+    (src / "web" / "a.js").write_text("new-a")
+    (src / "web" / "b.js").write_text("new-b")
+    dst.mkdir()
+    if old_web:
+        (dst / "web").mkdir()
+        (dst / "web" / "a.js").write_text("old-a")
+        (dst / "web" / "c.js").write_text("old-c")
+    return src, dst
+
+
+def _run_swap(src, dst, prefix="", path_first=None):
+    """배포 스크립트와 같은 `set -euo pipefail` 아래에서, `cd "$SRC"` 한 자리처럼
+    src 에서 돌린다."""
+    env = {**os.environ, "DST": str(dst)}
+    if path_first:
+        env["PATH"] = str(path_first) + os.pathsep + env["PATH"]
+    script = "set -euo pipefail\n" + prefix + _web_swap_block() + "\n"
+    return subprocess.run(["bash", "-c", script], cwd=src, env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def _tree(d):
+    """{상대 경로: 내용} — 디렉터리는 None."""
+    out = {}
+    for root, dirs, files in os.walk(d):
+        for n in dirs:
+            out[os.path.relpath(os.path.join(root, n), d)] = None
+        for n in files:
+            p = os.path.join(root, n)
+            with open(p, encoding="utf-8") as f:
+                out[os.path.relpath(p, d)] = f.read()
+    return out
+
+
+def _leftovers(dst):
+    return sorted(n for n in os.listdir(dst)
+                  if n.startswith(("web.new.", "web.old.")))
+
+
+def _needs_non_root():
+    if os.geteuid() == 0:
+        pytest.skip("root 에는 권한으로 주입한 실패가 안 먹는다")
+
+
+def test_web_swap_replaces_the_tree_and_leaves_nothing_behind(tmp_path):
+    src, dst = _swap_dirs(tmp_path)
+    p = _run_swap(src, dst)
+    assert p.returncode == 0, p.stderr
+    assert _tree(dst / "web") == _tree(src / "web"), "옛 이름(c.js)도 사라져야 한다"
+    assert _leftovers(dst) == []
+
+
+def test_web_swap_first_deploy_without_an_old_tree(tmp_path):
+    src, dst = _swap_dirs(tmp_path, old_web=False)
+    p = _run_swap(src, dst)
+    assert p.returncode == 0, p.stderr
+    assert _tree(dst / "web") == _tree(src / "web")
+    assert _leftovers(dst) == []
+
+
+def test_web_swap_copy_failure_keeps_the_old_tree(tmp_path):
+    """복사(①)가 도중에 실패해도 `$DST/web` 은 손대기 전 그대로다 — 옛 모양은
+    이미 지운 뒤라 새 파일 일부만 남았다."""
+    _needs_non_root()
+    src, dst = _swap_dirs(tmp_path)
+    before = _tree(dst / "web")
+    unreadable = src / "web" / "z.js"
+    unreadable.write_text("new-z")
+    unreadable.chmod(0)
+    try:
+        p = _run_swap(src, dst)
+    finally:
+        unreadable.chmod(0o644)
+    assert p.returncode != 0
+    assert "실패" in p.stderr
+    assert _tree(dst / "web") == before
+    assert _leftovers(dst) == [], "반쯤 복사한 옆자리를 지워야 한다"
+
+
+def test_web_swap_rename_failure_restores_the_old_tree(tmp_path):
+    """제자리 놓기(③)가 실패하면 비켜 둔 옛 web/ 를 되돌린다. 같은 디렉터리
+    안의 이름 바꾸기라 권한으로는 ②만 통과시키고 ③만 막을 수 없어, `mv` 대역이
+    옆자리(`web.new.*`)를 옮기는 호출만 실패시킨다."""
+    src, dst = _swap_dirs(tmp_path)
+    before = _tree(dst / "web")
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "mv").write_text(
+        '#!/bin/sh\ncase "$*" in *web.new.*) echo "mv: 주입한 실패" >&2; exit 1;; esac\n'
+        f'exec {shutil.which("mv")} "$@"\n')
+    (shim / "mv").chmod(0o755)
+    p = _run_swap(src, dst, path_first=shim)
+    assert p.returncode != 0
+    assert "주입한 실패" in p.stderr, "대역이 불리지 않았다 — 다른 갈래를 잰 것이다"
+    assert _tree(dst / "web") == before
+    assert _leftovers(dst) == []
+
+
+def test_web_swap_old_tree_removal_failure_only_warns(tmp_path):
+    """옛 트리 지우기(④)는 교체 **뒤**다 — 못 지우는 항목이 있어도 새 web/ 는
+    제자리이고 배포는 이어진다. 같은 주입(chmod 555 하위 디렉터리)이 옛 모양에서는
+    web/ 를 반쯤 지운 채 멈췄다."""
+    _needs_non_root()
+    src, dst = _swap_dirs(tmp_path)
+    locked = dst / "web" / "locked"
+    locked.mkdir()
+    (locked / "keep.js").write_text("old-keep")
+    locked.chmod(0o555)
+    try:
+        p = _run_swap(src, dst)
+        assert p.returncode == 0, p.stderr
+        assert "주의" in p.stderr
+        assert _tree(dst / "web") == _tree(src / "web")
+        left = _leftovers(dst)
+        assert len(left) == 1 and left[0].startswith("web.old."), left
+    finally:
+        for d in dst.glob("web*/locked"):
+            d.chmod(0o755)
+
+
+def test_web_swap_refuses_a_leftover_with_the_same_name(tmp_path):
+    """같은 번호의 잔재(강제 종료된 옛 배포)가 있으면 손대지 않고 멈춘다 — 그
+    위에 `cp -r` 하면 새 트리가 잔재 **안**(`web.new.N/web`)으로 들어가고, 그것이
+    제자리로 가면 web/ 가 통째로 어긋난다. `$$` 는 떼어 돌리는 셸의 번호라
+    같은 셸 안에서 먼저 만든다."""
+    src, dst = _swap_dirs(tmp_path)
+    before = _tree(dst / "web")
+    p = _run_swap(src, dst, prefix='mkdir -- "$DST/web.new.$$"\n')
+    assert p.returncode != 0
+    assert "잔재" in p.stderr
+    assert _tree(dst / "web") == before
+    left = _leftovers(dst)
+    assert len(left) == 1 and os.listdir(dst / left[0]) == [], \
+        "잔재 안으로 복사가 들어갔다"

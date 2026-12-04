@@ -1,0 +1,1269 @@
+{
+ "_doc": "통합검색 순위 열쇠의 고정 표(이슈 #1409 계획 결정 6) — 파이썬 `searchrank.key`(T5)와 화면 `web/search.js` 의 `rankKey`(T10)가 같은 파일로 맞춘다. cases: q 와 고름 사본 picks(searchrecent.picks_snapshot 꼴)에서 promoted = searchrecent.promoted(picks, q), 열쇠 = key(row, qshape(q), promoted) 로 rows 를 정렬하면 want 순서다. 열쇠: (바로 가기 아님, 고른 항목 아님, 이름 정확 일치 아님, 정확 일치면 질의 꼴 종류 순, grade, gap, 자리 행(places 있음 — 이슈 #1722 B9), -mru, 질의 꼴 종류 순, 시험·증적 경로, -when, 이름 길이, key). 정확 일치 = 이름과 질의(줄 꼬리 :N·#LN 을 떼고 `/` 가 있으면 마지막 마디)를 소문자로 하고 구분자 `-_./ :#`·공백을 뺀 글자가 같음. 행 picked 는 열쇠에 쓰지 않는다(결정 이력 9). 종류 순 칸에는 문서 묶음 자리가 끼인다(이슈 #2203, 설계 10.2절 3항·결정 14) — 질의 꼴 순서의 rec 바로 앞에 doc:guide·doc:manual·doc:ops, 바로 뒤에 doc:canon·doc:record·doc:other(그 밖 doc: 종류), rec 가 없으면 끝에 여섯. pin_cases 는 화면만 쓴다(B6 위쪽 행 고정).",
+ "cases": [
+  {
+   "name": "jump-above-exact",
+   "rule": "12-1",
+   "q": "1409",
+   "rows": [
+    {
+     "key": "i:1409",
+     "kind": "issue",
+     "title": "1409",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "jump:issue:#1409",
+     "kind": "jump",
+     "title": "#1409 통합검색",
+     "grade": null,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "jump:issue:#1409",
+    "i:1409"
+   ]
+  },
+  {
+   "name": "promoted-between-jump-and-exact",
+   "rule": "12-2 / threshold 7",
+   "q": "합격",
+   "picks": [
+    {
+     "q": "합격선",
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "href": "/x/m:58",
+     "sids": [
+      "w0",
+      "w1",
+      "w2"
+     ],
+     "last": 1000.0
+    }
+   ],
+   "rows": [
+    {
+     "key": "a:/plan",
+     "kind": "act",
+     "title": "합격",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "jump:url:x",
+     "kind": "jump",
+     "title": "이 주소 새 탭에서 열기",
+     "grade": null,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "jump:url:x",
+    "m:58",
+    "a:/plan"
+   ]
+  },
+  {
+   "name": "two-windows-is-not-promoted",
+   "rule": "12-2 / B17 boundary 2",
+   "q": "합격",
+   "picks": [
+    {
+     "q": "합격선",
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "href": "/x/m:58",
+     "sids": [
+      "w0",
+      "w1"
+     ],
+     "last": 1000.0
+    }
+   ],
+   "rows": [
+    {
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "a:/plan",
+     "kind": "act",
+     "title": "합격",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/plan",
+    "m:58"
+   ]
+  },
+  {
+   "name": "promoted-only-the-last-opened",
+   "rule": "threshold 6",
+   "q": "합격",
+   "picks": [
+    {
+     "q": "합격선",
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "href": "/x/m:58",
+     "sids": [
+      "w0",
+      "w1",
+      "w2"
+     ],
+     "last": 1000.0
+    },
+    {
+     "q": "합격선 정리",
+     "key": "i:7",
+     "kind": "issue",
+     "title": "합격선 정리",
+     "href": "/x/i:7",
+     "sids": [
+      "w0"
+     ],
+     "last": 2000.0
+    }
+   ],
+   "rows": [
+    {
+     "key": "a:/plan",
+     "kind": "act",
+     "title": "합격",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "m:58",
+     "kind": "meeting",
+     "title": "합격선 회의",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "i:7",
+     "kind": "issue",
+     "title": "합격선 정리",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/plan",
+    "i:7",
+    "m:58"
+   ]
+  },
+  {
+   "name": "promotion-from-snapshot-not-row-picked",
+   "rule": "decision log 9",
+   "q": "sse",
+   "picks": [
+    {
+     "q": "sseemitter",
+     "key": "s:B",
+     "kind": "type",
+     "title": "SseB",
+     "href": "/x/s:B",
+     "sids": [
+      "w0",
+      "w1",
+      "w2"
+     ],
+     "last": 10.0
+    }
+   ],
+   "rows": [
+    {
+     "key": "s:A",
+     "kind": "type",
+     "title": "SseA",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "picked": 9
+    },
+    {
+     "key": "s:B",
+     "kind": "type",
+     "title": "SseB",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "picked": 0
+    }
+   ],
+   "want": [
+    "s:B",
+    "s:A"
+   ]
+  },
+  {
+   "name": "one-char-prefix-does-not-promote",
+   "rule": "threshold 4 (2 chars)",
+   "q": "s",
+   "picks": [
+    {
+     "q": "sseemitter",
+     "key": "s:B",
+     "kind": "type",
+     "title": "SseB",
+     "href": "/x/s:B",
+     "sids": [
+      "w0",
+      "w1",
+      "w2"
+     ],
+     "last": 10.0
+    }
+   ],
+   "rows": [
+    {
+     "key": "s:A",
+     "kind": "type",
+     "title": "SseA",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "s:B",
+     "kind": "type",
+     "title": "SseB",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:A",
+    "s:B"
+   ]
+  },
+  {
+   "name": "exact-over-title-phrase-with-mru",
+   "rule": "12-3",
+   "q": "합격선",
+   "rows": [
+    {
+     "key": "i:9",
+     "kind": "issue",
+     "title": "합격선 정리",
+     "grade": 0,
+     "gap": 0,
+     "mru": 3.0
+    },
+    {
+     "key": "a:/x",
+     "kind": "act",
+     "title": "합격선",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/x",
+    "i:9"
+   ]
+  },
+  {
+   "name": "exact-ignores-case-and-separators",
+   "rule": "12-3",
+   "q": "sse emitter",
+   "rows": [
+    {
+     "key": "s:cfg",
+     "kind": "type",
+     "title": "SseEmitterConfig",
+     "grade": 2,
+     "gap": 0,
+     "mru": 5.0
+    },
+    {
+     "key": "s:se",
+     "kind": "type",
+     "title": "SseEmitter",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:se",
+    "s:cfg"
+   ]
+  },
+  {
+   "name": "exact-line-suffix-and-path-tail",
+   "rule": "12-3 / 51 / 53",
+   "q": "search/stream.py:40",
+   "rows": [
+    {
+     "key": "f:a",
+     "kind": "file",
+     "title": "stream_test.py",
+     "grade": 1,
+     "gap": 0,
+     "mru": 2.0,
+     "loc": "tools/search/stream_test.py"
+    },
+    {
+     "key": "f:b",
+     "kind": "file",
+     "title": "stream.py",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0,
+     "loc": "tools/search/stream.py"
+    }
+   ],
+   "want": [
+    "f:b",
+    "f:a"
+   ]
+  },
+  {
+   "name": "exacts-follow-query-shape-before-mru-camel",
+   "rule": "12-3 + 48",
+   "q": "SseEmitter",
+   "rows": [
+    {
+     "key": "f:md",
+     "kind": "file",
+     "title": "SseEmitter",
+     "grade": 0,
+     "gap": 0,
+     "mru": 2.0
+    },
+    {
+     "key": "s:t",
+     "kind": "type",
+     "title": "SseEmitter",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:t",
+    "f:md"
+   ]
+  },
+  {
+   "name": "exacts-follow-query-shape-hangul",
+   "rule": "12-3 + 48",
+   "q": "배치",
+   "rows": [
+    {
+     "key": "i:3",
+     "kind": "issue",
+     "title": "배치",
+     "grade": 0,
+     "gap": 0,
+     "mru": 1.0
+    },
+    {
+     "key": "a:/batch",
+     "kind": "act",
+     "title": "배치",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/batch",
+    "i:3"
+   ]
+  },
+  {
+   "name": "grade-over-mru",
+   "rule": "12-4",
+   "q": "clus",
+   "rows": [
+    {
+     "key": "s:sc",
+     "kind": "type",
+     "title": "SseCluster",
+     "grade": 3,
+     "gap": 0,
+     "mru": 9.0
+    },
+    {
+     "key": "s:cs",
+     "kind": "type",
+     "title": "ClusterService",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:cs",
+    "s:sc"
+   ]
+  },
+  {
+   "name": "gap-over-mru",
+   "rule": "12-5",
+   "q": "CSE",
+   "rows": [
+    {
+     "key": "s:m",
+     "kind": "type",
+     "title": "CacheStoreMapEntry",
+     "grade": 2,
+     "gap": 1,
+     "mru": 4.0
+    },
+    {
+     "key": "s:e",
+     "kind": "type",
+     "title": "CacheStoreEntry",
+     "grade": 2,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:e",
+    "s:m"
+   ]
+  },
+  {
+   "name": "mru-within-grade",
+   "rule": "12-6 / B17 same grade",
+   "q": "clu",
+   "rows": [
+    {
+     "key": "s:a",
+     "kind": "type",
+     "title": "ClusterA",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "s:b",
+     "kind": "type",
+     "title": "ClusterB",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0.5
+    }
+   ],
+   "want": [
+    "s:b",
+    "s:a"
+   ]
+  },
+  {
+   "name": "mru-over-query-shape",
+   "rule": "12-6 over 12-7",
+   "q": "ClusterS",
+   "rows": [
+    {
+     "key": "s:t",
+     "kind": "type",
+     "title": "ClusterService",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "f:md",
+     "kind": "file",
+     "title": "ClusterSync.md",
+     "grade": 1,
+     "gap": 0,
+     "mru": 1.0
+    }
+   ],
+   "want": [
+    "f:md",
+    "s:t"
+   ]
+  },
+  {
+   "name": "query-shape-camel-name-first",
+   "rule": "12-7 + 48",
+   "q": "ClusterS",
+   "rows": [
+    {
+     "key": "f:md",
+     "kind": "file",
+     "title": "ClusterSync.md",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "s:t",
+     "kind": "type",
+     "title": "ClusterService",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:t",
+    "f:md"
+   ]
+  },
+  {
+   "name": "query-shape-extension-file-first",
+   "rule": "12-7 + 48",
+   "q": "foo.py",
+   "rows": [
+    {
+     "key": "s:d",
+     "kind": "symbol",
+     "title": "foo.pyx",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "f:p",
+     "kind": "file",
+     "title": "foo.pyi",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "f:p",
+    "s:d"
+   ]
+  },
+  {
+   "name": "query-shape-hangul-act-first",
+   "rule": "12-7 + 48",
+   "q": "배",
+   "rows": [
+    {
+     "key": "f:x",
+     "kind": "file",
+     "title": "배포.md",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "i:4",
+     "kind": "issue",
+     "title": "배포 정리",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "a:/x",
+     "kind": "act",
+     "title": "배치 관리",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/x",
+    "i:4",
+    "f:x"
+   ]
+  },
+  {
+   "name": "test-and-evidence-paths-after",
+   "rule": "12-8",
+   "q": "fooser",
+   "rows": [
+    {
+     "key": "f:t",
+     "kind": "file",
+     "title": "FooService.java",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "loc": "webapp-manager/src/test/java/a/FooService.java"
+    },
+    {
+     "key": "f:e",
+     "kind": "file",
+     "title": "FooService.png",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "loc": "evidence/2026-10-01-x/FooService.png"
+    },
+    {
+     "key": "f:m",
+     "kind": "file",
+     "title": "FooService.kts",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "loc": "webapp-manager/src/main/java/a/FooService.kts"
+    }
+   ],
+   "want": [
+    "f:m",
+    "f:e",
+    "f:t"
+   ]
+  },
+  {
+   "name": "records-latest-first",
+   "rule": "12-9",
+   "q": "정리",
+   "rows": [
+    {
+     "key": "i:1",
+     "kind": "issue",
+     "title": "정리 하나",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "when": "2026-10-01T00:00:00Z"
+    },
+    {
+     "key": "i:2",
+     "kind": "issue",
+     "title": "정리 둘",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0,
+     "when": "2026-10-30T00:00:00Z"
+    }
+   ],
+   "want": [
+    "i:2",
+    "i:1"
+   ]
+  },
+  {
+   "name": "short-name-first",
+   "rule": "12-10",
+   "q": "fo",
+   "rows": [
+    {
+     "key": "s:fb",
+     "kind": "type",
+     "title": "Foobar",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "s:f",
+     "kind": "type",
+     "title": "Foo",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:f",
+    "s:fb"
+   ]
+  },
+  {
+   "name": "key-breaks-ties",
+   "rule": "determinism",
+   "q": "fo",
+   "rows": [
+    {
+     "key": "s:b",
+     "kind": "type",
+     "title": "Foo",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "s:a",
+     "kind": "type",
+     "title": "Foo",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:a",
+    "s:b"
+   ]
+  },
+  {
+   "name": "missing-fields-sort-last",
+   "rule": "defaults",
+   "q": "fo",
+   "rows": [
+    {
+     "key": "s:n",
+     "kind": "type",
+     "title": "Fox"
+    },
+    {
+     "key": "s:g",
+     "kind": "type",
+     "title": "Fob",
+     "grade": 4,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "s:g",
+    "s:n"
+   ]
+  },
+  {
+   "name": "develop-file-before-branch-file",
+   "rule": "1722-B9",
+   "q": "IntegrityErrorEquipVO.java",
+   "rows": [
+    {
+     "key": "bf:x/IntegrityErrorEquipVO.java",
+     "kind": "file",
+     "title": "IntegrityErrorEquipVO.java",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0,
+     "when": 1999999999,
+     "places": [
+      {
+       "label": "for-site"
+      }
+     ]
+    },
+    {
+     "key": "f:edge:x/IntegrityErrorEquipVO.java",
+     "kind": "file",
+     "title": "IntegrityErrorEquipVO.java",
+     "grade": 0,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "f:edge:x/IntegrityErrorEquipVO.java",
+    "bf:x/IntegrityErrorEquipVO.java"
+   ]
+  },
+  {
+   "name": "doc-groups-in-reader-order",
+   "rule": "14 doc-groups",
+   "q": "머지",
+   "rows": [
+    {
+     "key": "doc:c.md",
+     "kind": "doc:canon",
+     "title": "머지 정본",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:g.html",
+     "kind": "doc:guide",
+     "title": "머지 안내",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:m:1",
+     "kind": "doc:manual",
+     "title": "머지 매뉴얼",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:o.md",
+     "kind": "doc:ops",
+     "title": "머지 운영",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:a.md",
+     "kind": "doc:record",
+     "title": "머지 감사",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "doc:g.html",
+    "doc:m:1",
+    "doc:o.md",
+    "doc:c.md",
+    "doc:a.md"
+   ]
+  },
+  {
+   "name": "doc-ties-split-around-records",
+   "rule": "14 doc-vs-rec",
+   "q": "머지",
+   "rows": [
+    {
+     "key": "doc:c.md",
+     "kind": "doc:canon",
+     "title": "머지 정본",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "i:1",
+     "kind": "issue",
+     "title": "머지 이슈",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:g.html",
+     "kind": "doc:guide",
+     "title": "머지 안내",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "a:/merge",
+     "kind": "act",
+     "title": "머지 화면",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "a:/merge",
+    "doc:g.html",
+    "i:1",
+    "doc:c.md"
+   ]
+  },
+  {
+   "name": "grade-beats-doc-group",
+   "rule": "14 grade-first",
+   "q": "머지",
+   "rows": [
+    {
+     "key": "doc:g.html",
+     "kind": "doc:guide",
+     "title": "머지 안내",
+     "grade": 2,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:c.md",
+     "kind": "doc:canon",
+     "title": "머지 정본",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    }
+   ],
+   "want": [
+    "doc:c.md",
+    "doc:g.html"
+   ]
+  },
+  {
+   "name": "mru-beats-doc-group",
+   "rule": "14 mru-first",
+   "q": "머지",
+   "rows": [
+    {
+     "key": "doc:g.html",
+     "kind": "doc:guide",
+     "title": "머지 안내",
+     "grade": 1,
+     "gap": 0,
+     "mru": 0
+    },
+    {
+     "key": "doc:c.md",
+     "kind": "doc:canon",
+     "title": "머지 정본",
+     "grade": 1,
+     "gap": 0,
+     "mru": 5
+    }
+   ],
+   "want": [
+    "doc:c.md",
+    "doc:g.html"
+   ]
+  }
+ ],
+ "pin_cases": [
+  {
+   "name": "late-chunks-keep-top-three-exact-goes-to-0",
+   "q": "cluster",
+   "gen": 1,
+   "steps": [
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 1,
+      "items": [
+       {
+        "key": "s:c3",
+        "kind": "type",
+        "title": "ClusterThree",
+        "grade": 3,
+        "gap": 0,
+        "mru": 0
+       },
+       {
+        "key": "s:c1",
+        "kind": "type",
+        "title": "ClusterOne",
+        "grade": 1,
+        "gap": 0,
+        "mru": 0
+       },
+       {
+        "key": "s:c2",
+        "kind": "type",
+        "title": "ClusterTwo",
+        "grade": 2,
+        "gap": 0,
+        "mru": 0
+       },
+       {
+        "key": "s:c4",
+        "kind": "type",
+        "title": "ClusterFour",
+        "grade": 4,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "s:c4"
+     ],
+     "bottom": []
+    },
+    {
+     "chunk": {
+      "contrib": "text",
+      "gen": 1,
+      "items": [
+       {
+        "key": "i:5",
+        "kind": "issue",
+        "title": "cluster 정리",
+        "grade": 0,
+        "gap": 0,
+        "mru": 9.0
+       },
+       {
+        "key": "i:6",
+        "kind": "issue",
+        "title": "본문에 cluster",
+        "grade": 3,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "i:5",
+      "s:c4"
+     ],
+     "bottom": [
+      "i:6"
+     ]
+    },
+    {
+     "chunk": {
+      "contrib": "talk",
+      "gen": 1,
+      "items": [
+       {
+        "key": "t:1",
+        "kind": "talk",
+        "title": "cluster 이야기",
+        "grade": 0,
+        "gap": 0,
+        "mru": 9.0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "i:5",
+      "s:c4"
+     ],
+     "bottom": [
+      "i:6",
+      "t:1"
+     ]
+    },
+    {
+     "chunk": {
+      "contrib": "code",
+      "gen": 1,
+      "items": [
+       {
+        "key": "c:1",
+        "kind": "code",
+        "title": "Cluster.java:3",
+        "grade": 0,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "i:5",
+      "s:c4"
+     ],
+     "bottom": [
+      "c:1",
+      "i:6",
+      "t:1"
+     ]
+    },
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 1,
+      "items": [
+       {
+        "key": "s:c0",
+        "kind": "type",
+        "title": "Cluster",
+        "grade": 0,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c0",
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "i:5",
+      "s:c4"
+     ],
+     "bottom": [
+      "c:1",
+      "i:6",
+      "t:1"
+     ]
+    },
+    {
+     "chunk": {
+      "contrib": "text",
+      "gen": 1,
+      "items": [
+       {
+        "key": "i:8",
+        "kind": "issue",
+        "title": "cluster",
+        "grade": 0,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c0",
+      "i:8",
+      "s:c1",
+      "s:c2",
+      "s:c3",
+      "i:5",
+      "s:c4"
+     ],
+     "bottom": [
+      "c:1",
+      "i:6",
+      "t:1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "before-first-paint-nothing-is-pinned",
+   "q": "cluster",
+   "gen": 1,
+   "steps": [
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 1,
+      "items": [
+       {
+        "key": "s:c2",
+        "kind": "type",
+        "title": "ClusterTwo",
+        "grade": 2,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": false,
+     "top": [
+      "s:c2"
+     ],
+     "bottom": []
+    },
+    {
+     "chunk": {
+      "contrib": "text",
+      "gen": 1,
+      "items": [
+       {
+        "key": "i:5",
+        "kind": "issue",
+        "title": "cluster 정리",
+        "grade": 1,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "i:5",
+      "s:c2"
+     ],
+     "bottom": []
+    },
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 1,
+      "items": [
+       {
+        "key": "s:c1",
+        "kind": "type",
+        "title": "ClusterOne",
+        "grade": 1,
+        "gap": 0,
+        "mru": 1.0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "i:5",
+      "s:c2",
+      "s:c1"
+     ],
+     "bottom": []
+    }
+   ]
+  },
+  {
+   "name": "old-gen-chunk-is-dropped",
+   "q": "cluster",
+   "gen": 1,
+   "steps": [
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 0,
+      "items": [
+       {
+        "key": "s:old",
+        "kind": "type",
+        "title": "Cluster",
+        "grade": 0,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [],
+     "bottom": []
+    },
+    {
+     "chunk": {
+      "contrib": "name",
+      "gen": 1,
+      "items": [
+       {
+        "key": "s:c1",
+        "kind": "type",
+        "title": "ClusterOne",
+        "grade": 1,
+        "gap": 0,
+        "mru": 0
+       }
+      ]
+     },
+     "shown": true,
+     "top": [
+      "s:c1"
+     ],
+     "bottom": []
+    }
+   ]
+  }
+ ]
+}

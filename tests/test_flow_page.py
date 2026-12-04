@@ -1,0 +1,668 @@
+"""작업 흐름 목록과 쪽(이슈 #1082, spec 1055 §5.4 태스크 5·6) — 묶음, 행마다 동작 하나, `back=flow` 왕복(고정 값만),
+접이 둘, 보기 칩, 맨 `/issues` 갈래."""
+import datetime as dt
+import re
+
+import pytest
+from helpers import LiveConsole, media_block, new_issue
+
+import decisions
+import flow
+import flow_view as fv
+import issues
+import merge_queue
+import sessionlist as sl
+import tracker
+
+NOW = dt.datetime(2026, 10, 14, 15, 0, 0)
+TODAY = "2026-10-14"
+CSS = (fv.__file__.rsplit("/", 1)[0] + "/web/shell.css")
+
+
+def _issue(iid, state="open", **kw):
+    return {"id": iid, "title": kw.pop("title", f"이슈 {iid}"), "state": state, "_rep_state": state,
+            "tags": kw.pop("tags", ""), "done_at": kw.pop("done_at", None), **kw}
+
+
+def _sess(iid, group, kind, *, bg="aaaaaaaa", wait_min=3):
+    return {"key": bg[:8], "bg": bg, "sid": "s", "iid": iid, "title": "잡", "n": 1, "gen": 1, "group": group,
+            "kind": kind, "status": "일하는 중", "cost": "$1.0", "run": "1시간", "bar": [],
+            "start": "2026-10-14T09:00:00", "ended_at": "", "live": True, "wait_min": wait_min,
+            "steps": {"phases": [{"name": n, "state": "u", "steps": []} for n in tracker.STEPS]}}
+
+
+def _req(rid, iid, state, branch="feat-x"):
+    return {"id": rid, "issue_id": iid, "repo": "", "branch": branch, "base": "develop", "state": state,
+            "created": "2026-10-14T14:00:00", "updated": "2026-10-14T14:30:00"}
+
+
+def _rows(issues_, sess=(), merges=(), dcounts=None, **kw):
+    return flow.rows(list(issues_), list(sess), list(merges), dcounts or {}, today=TODAY, now=NOW, **kw)
+
+
+def _row_blocks(html):
+    """`.wf-row` 하나씩(중첩 없음 — 행 안에 다른 행이 없다)."""
+    starts = [m.start() for m in re.finditer(r'<div class="wf-row(?: done)?"', html)]
+    return [html[s:(starts[i + 1] if i + 1 < len(starts) else len(html))] for i, s in enumerate(starts)]
+
+
+# ── 묶음과 행 ───────────────────────────────────────────────────────────────
+
+def test_buckets_in_order_empty_bucket_not_drawn_and_mean_is_tooltip():
+    rows = _rows([_issue(1), _issue(2), _issue(3, "done", done_at=TODAY + "T09:00:00")],
+                 sess=[_sess(1, "wait", "decision"), _sess(2, "work", "working", bg="bbbbbbbb")])
+    h = fv.render_list(rows, token="TOK")
+    ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
+    assert ids == ["me", "run", "done"]                        # 대기 묶음은 비어 안 그린다
+    for b, name, mean in flow.BUCKETS:
+        if b != "wait":
+            assert f'<h2 class="wf-g" title="{mean}">' in h and name in h
+    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록">')
+    assert f'href="{fv.LIST_HREF}"' not in h                    # 상태별 보기로 가는 길은 목록 밖 보기 칩이다(spec 1113 §4.6)
+
+
+def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
+    rows = _rows([_issue(1), _issue(2), _issue(3), _issue(4), _issue(5, "done", done_at=TODAY + "T09:00:00")],
+                 sess=[_sess(1, "wait", "decision"), _sess(9, "work", "working", bg="cccccccc")],
+                 merges=[_req(7, 2, "waiting"), _req(8, 3, "failed"), _req(9, 4, "running")],
+                 reports={5: 42})
+    rows += _rows([], sess=[dict(_sess(None, "work", "working", bg="dddddddd"))])
+    h = fv.render_list(rows, token="TOK", ttyd_base="https://t")
+    blocks = _row_blocks(h)
+    keys = [re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)">', b).group(1) for b in blocks]
+    assert sorted(keys) == sorted(r["key"] for r in rows)
+    for k, b in zip(keys, blocks):
+        assert b.count("data-nav-main") == 1, k
+
+
+def test_hot_status_only_in_my_turn_bucket():
+    rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "card"), _sess(2, "work", "working",
+                                                                               bg="bbbbbbbb")])
+    me, run = _row_blocks(fv.render_list(rows, token="T"))
+    assert 'class="wf-st hot"' in me and 'class="wf-st hot"' not in run
+    # 내 차례는 아이콘+글 채운 단추, 진행 중은 아이콘만 유령 단추(spec 1113 §4.5 규칙 1·2)
+    assert 'class="btn sm" data-nav-main' in me and 'class="btn sm ghost icon" data-nav-main' in run
+
+
+def test_row_menu_is_the_shared_issue_menu():
+    (r,) = _rows([_issue(1)])
+    h = fv.row_html(r, token="TOK")
+    menu = issues._row_menu(r["issue"], "TOK", "/issues")
+    assert menu.startswith('<details class="rowmenu">') and menu in h
+    assert 'action="/issues/1/state"' in menu
+    # 이슈 목록도 같은 함수를 쓴다
+    row = {"id": 1, "title": "t", "state": "open", "prio": "normal", "tags": "", "due": "", "size": "",
+           "kind": "normal"}
+    assert issues._row_menu(row, "TOK", "/issues") in issues.issue_rows([row], "TOK", "/issues")
+
+
+def test_issueless_row_has_no_menu_and_no_issue_link():
+    (r,) = _rows([], sess=[_sess(None, "work", "working")])
+    h = fv.row_html(r, token="T")
+    assert "rowmenu" not in h and 'href="/issues/' not in h and '<span class="free">이슈 없음</span>' in h
+
+
+def test_titles_and_status_are_escaped():
+    (r,) = _rows([_issue(1, title='<b x="1">')])
+    h = fv.row_html(r, token="T")
+    assert '<b x="1">' not in h and "&lt;b x=&quot;1&quot;&gt;" in h
+
+
+# ── 행 동작 ─────────────────────────────────────────────────────────────────
+
+def _act(rows, i=0, **kw):
+    return fv.action(rows[i], token="TOK", **kw)
+
+
+def test_answer_links_to_detail_decision_card():
+    a = _act(_rows([_issue(3)], dcounts={3: 2}))
+    assert 'href="/issues/3#idec"' in a and "답하기" in a and "data-nav-main" in a
+
+
+def test_decision_card_has_the_answer_anchor():
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "결정 이슈")
+        tracker.add_decision(conn, iid, title="고를 것", body="", options=("가", "나"))
+    finally:
+        conn.close()
+    assert issues.decision_card("TOK", iid, "/issues").startswith('<div class="card dz" id="idec"')
+
+
+def test_approve_and_retry_post_to_merge_endpoints_with_token_back_and_confirm():
+    rows = _rows([_issue(1), _issue(2)], merges=[_req(7, 1, "waiting"), _req(8, 2, "failed", branch="fix-y")])
+    ap = next(fv.action(r, token="TOK") for r in rows if r["iid"] == 1)
+    assert '<form class="wf-af" action="/merge/7/approve" method="post" onsubmit="return confirm(' in ap
+    assert '<input type="hidden" name="token" value="TOK">' in ap
+    assert '<input type="hidden" name="back" value="flow">' in ap
+    assert "feat-x 을 큐에 올린다" in ap
+    rt = next(fv.action(r, token="TOK") for r in rows if r["iid"] == 2)
+    assert 'action="/merge/8/retry"' in rt and "fix-y 을 큐에 다시 올린다" in rt and 'value="flow"' in rt
+
+
+def test_relaunch_posts_sessions_launch_and_wait_launch_links_detail_launch_form():
+    me = _rows([_issue(1)], sess=[_sess(1, "wait", "relaunch")])
+    a = _act(me)
+    assert 'action="/sessions/launch"' in a and 'name="iid" value="1"' in a and 'name="s" value="aaaaaaaa"' in a
+    assert 'name="back" value="flow"' in a
+    wait = _rows([_issue(2)])
+    assert wait[0]["bucket"] == "wait"
+    assert 'href="/issues/2#launch"' in _act(wait)
+
+
+def test_resume_uses_terminal_link_or_falls_back_to_open():
+    rows = _rows([_issue(1)], sess=[_sess(1, "wait", "card")])
+    with_t = _act(rows, ttyd_base="https://tower")
+    assert issues.resume_href("https://tower", "aaaaaaaa") in with_t.replace("&amp;", "&")
+    assert 'target="_blank"' in with_t
+    without = _act(rows)
+    assert 'href="/issues/1"' in without and "열기" in without
+    (free,) = _rows([], sess=[_sess(None, "work", "working")])
+    assert 'href="/sessions?s=aaaaaaaa"' in fv.action(free, token="T")
+
+
+def test_free_row_in_my_turn_keeps_label_but_running_free_row_is_icon_only():
+    """이슈 없는 bg 세션도 내 차례(물음)에 서면 이름을 읽어야 한다 — 규칙 2 가 규칙 1 보다 앞선다(독립 확인 지적)."""
+    (ask,) = _rows([], sess=[_sess(None, "wait", "card")])
+    assert ask["bucket"] == "me"
+    a = fv.action(ask, token="T", ttyd_base="https://tower")
+    assert "답하기</a>" in a and " icon" not in a.split(">", 1)[0] and "aria-label" not in a
+    (run,) = _rows([], sess=[_sess(None, "work", "working")])
+    r = fv.action(run, token="T", ttyd_base="https://tower")
+    assert 'class="btn sm ghost icon"' in r and 'aria-label="터미널"' in r
+
+
+def test_log_report_and_open_links():
+    rows = _rows([_issue(1), _issue(2, "done", done_at=TODAY + "T09:00:00"),
+                  _issue(3, "done", done_at=TODAY + "T10:00:00")],
+                 merges=[_req(9, 1, "running")], reports={2: 42})
+    by = {r["iid"]: fv.action(r, token="T") for r in rows}
+    assert 'href="/merge/9/gate"' in by[1]          # 게이트 로그 보기(이슈 #1328 결정 20)
+    assert 'href="/issues/2/report/42"' in by[2]
+    assert 'href="/issues/3"' in by[3]
+
+
+def test_report_link_uses_the_member_that_owns_the_report():
+    rep = _issue(5, "done", done_at=TODAY + "T09:00:00", _members=[{"id": 4, "state": "done", "done_at": TODAY + "T08:00:00"},
+                             {"id": 5, "state": "done", "done_at": TODAY + "T09:00:00"}])
+    (r,) = _rows([rep], reports={4: 77})
+    assert 'href="/issues/4/report/77"' in fv.action(r, token="T")
+
+
+# ── 접이 ────────────────────────────────────────────────────────────────────
+
+def test_old_cut_rows_fold_at_the_end_of_my_turn():
+    rows = _rows([_issue(1), _issue(2)],
+                 sess=[_sess(1, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5),
+                       _sess(2, "wait", "relaunch", bg="bbbbbbbb", wait_min=10)])
+    h = fv.render_list(rows, token="T")
+    i = h.index('<details class="fold-inline wf-fold" data-keep="wf-old">')
+    assert h.index('data-key="issue-2"') < i < h.index('data-key="issue-1"')
+    assert '<summary data-nav-item data-key="fold-wf-old" tabindex="0">' in h and "오래 끊긴 회차 1건" in h
+
+
+def test_wait_bucket_folds_after_issues_constant():
+    n = issues.WAIT_FOLD_AFTER
+    rows = _rows([_issue(i) for i in range(1, n + 4)])
+    h = fv.render_list(rows, token="T")
+    i = h.index('data-keep="wf-wait"')
+    assert len(re.findall(r'class="wf-row(?: done)?"', h[:i])) == n and len(re.findall(r'class="wf-row(?: done)?"', h[i:])) == 3
+    assert "나머지 3건" in h and f"#{n + 1} · #{n + 2} · #{n + 3}" in h
+
+
+def test_no_fold_when_few_rows():
+    assert "wf-fold" not in fv.render_list(_rows([_issue(1)]), token="T")
+
+
+def test_empty_list_says_so():
+    assert fv.EMPTY in fv.render_list([], token="T")
+
+
+# ── back=flow ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("raw,want", [("flow", "/issues"), ("", None), ("/issues", None), ("//evil.example", None),
+                                      ("https://evil.example/", None), ("flow?x=1", None), ("FLOW", None),
+                                      ("now", "/")])
+def test_back_loc_takes_only_the_fixed_value(raw, want):
+    assert flow.back_loc({"back": [raw]}) == want
+    assert flow.back_loc(raw) == want
+    assert flow.back_loc({}) is None
+
+
+def test_decisions_back_returns_to_flow():
+    assert decisions._back({"back": ["flow"]}, 3) == "/issues"
+    assert decisions._back({"back": ["//evil"]}, 3) != "//evil"
+
+
+def _waiting_req(branch="feat-flow"):
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "머지 이슈")
+        rid = tracker.merge_req_create(conn, iid, branch, "초록")
+        assert rid is not None
+        conn.execute("UPDATE merge_request SET state='waiting' WHERE id=?", (rid,))
+        conn.commit()
+        return rid
+    finally:
+        conn.close()
+
+
+def test_approve_with_back_flow_returns_to_issues_and_without_to_merge():
+    rid = _waiting_req()
+    assert merge_queue.handle_approve(rid, {"back": ["flow"], "token": ["x"]})[2] == "/issues"
+    rid2 = _waiting_req("feat-flow-2")
+    assert merge_queue.handle_approve(rid2, {"back": ["https://evil"]})[2] == "/merge"
+
+
+def test_refused_transition_back_link_follows_back():
+    rid = _waiting_req()
+    code, body, loc = merge_queue.handle_retry(rid, {"back": ["flow"]})     # waiting 은 재시도 대상이 아니다
+    assert loc == "" and 'href="/issues">← 돌아가기' in body
+
+
+def test_refused_retry_from_now_goes_back_without_success_toast():
+    # 두 번 누름·두 탭으로 이미 실패가 아닌 요청 — 「돌아가기」가 `/?nx=retry`(「머지 큐에 다시 올렸다」)면 거짓 토스트다(리뷰)
+    import flow
+    rid = _waiting_req()
+    code, body, loc = merge_queue.handle_retry(rid, {"back": [flow.NOW_RETRY_BACK]})
+    assert loc == "" and 'href="/">← 돌아가기' in body and "nx=" not in body
+    code, body, loc = merge_queue.handle_dismiss(rid, {"back": [flow.NOW_DISMISS_BACK]})
+    assert loc == "" and 'href="/">← 돌아가기' in body and "nx=" not in body
+    assert flow.back_loc({"back": [flow.NOW_RETRY_BACK]}) == "/?nx=retry"              # 성공 길은 그대로 토스트를 싣는다
+    assert flow.back_loc({"back": [flow.NOW_RETRY_BACK]}, toast=False) == "/"
+    assert flow.back_loc({"back": ["https://evil"]}, toast=False) is None
+
+
+def test_handle_log_with_back_flow_returns_to_issues():
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "로그 이슈")
+    finally:
+        conn.close()
+    assert issues.handle_log(iid, {"text": ["메모"], "back": ["flow"]})[2] == "/issues"
+    assert issues.handle_log(iid, {"text": ["메모"]})[2].startswith(f"/issues/{iid}")
+
+
+def test_handle_launch_with_back_flow_returns_to_issues(monkeypatch):
+    import sessguard
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "띄울 이슈")
+    finally:
+        conn.close()
+    monkeypatch.setattr(sl, "rounds_of", lambda c, i: [type("R", (), {"bg": "aaaaaaaa1111"})()])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda: [])
+    monkeypatch.setattr(sl, "collect", lambda *a, **k: {})
+    monkeypatch.setattr(sl, "verdict", lambda sig: ("wait", "relaunch"))
+    monkeypatch.setattr(issues, "_quick_launch",
+                        lambda c, i, *a, **k: (200, f"/issues/{i}", issues.LaunchResult("ok", bg="bbbbbbbb")))
+    monkeypatch.setattr(sl, "forget_verdicts", lambda: None)
+    assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"], "back": ["flow"]})[2] == "/issues"
+    assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"]})[2] == "/sessions?s=aaaaaaaa"
+    assert sl.handle_launch({"iid": [str(iid)], "back": ["//evil"]})[2] == "/sessions"
+
+
+# ── 쪽, 칩, 갈래 ────────────────────────────────────────────────────────────
+
+def test_view_chips_three_views_and_active():
+    # 한 화면 세 보기 「차례별 · 상태별 · 사슬」(spec 1113 §4.6, D4 · 이슈 #1956 D1) — 세션·머지 큐는 칩에 없다
+    h = fv.view_chips(fv.LIST_HREF)
+    assert re.findall(r'href="([^"]+)"', h) == ["/issues", "/issues?view=list", "/issues?view=chains"]
+    assert re.findall(r'>([^<]+)</a>', h) == ["차례별", "상태별", "사슬"]
+    assert '<a class="chip on" href="/issues?view=list" aria-current="page">상태별</a>' in h
+    assert h.count("chip on") == 1
+
+
+def test_render_page_shell_slots_and_no_meta_refresh(monkeypatch):
+    monkeypatch.setattr(flow, "build", lambda conn, now=None: (_rows([_issue(1)]), [("알림", "사유", "")], ""))
+    h = fv.render_page("TOK")
+    assert "<title>관제소 · 이슈</title>" in h
+    assert fv.view_chips("/issues") in h and fv.strip_slot() in h and fv.DETAIL_SLOT in h
+    assert 'data-pane="detail"' in h and 'http-equiv="refresh"' not in h
+    assert "대기 1" in h and "알림" in h
+
+
+def test_render_page_failure_is_an_alert_with_way_to_list(monkeypatch):
+    def boom(conn, now=None):
+        raise RuntimeError("깨짐")
+    monkeypatch.setattr(flow, "build", boom)
+    h = fv.render_page("TOK")
+    assert "차례별 보기를 만들 수 없다" in h and "깨짐" in h and f'href="{fv.LIST_HREF}"' in h
+
+
+def test_view_chips_only_on_the_two_issue_views():
+    # 세션·머지 큐 화면에는 보기 칩 줄이 없다(spec 1113 §4.6 「세션·머지 큐 칩 — 뺀다」)
+    assert "wf-views" not in merge_queue.render_page("TOK")
+    assert "wf-views" not in sl.render_page("TOK", {}, now=NOW)
+    with LiveConsole() as c:
+        _s, flow_body = c.get("/issues")
+        _s, list_body = c.get("/issues?view=list")
+    assert fv.view_chips("/issues") in flow_body
+    assert fv.view_chips(fv.LIST_HREF) in list_body
+
+
+def test_phone_hides_cost_and_elapsed():
+    css = open(CSS, encoding="utf-8").read()
+    block = media_block(css[css.index(".wf-views{"):], "@media (max-width:700px){")
+    assert ".wf-cost{display:none}" in block
+
+
+def test_bare_issues_is_flow_and_any_query_is_old_list():
+    with LiveConsole() as c:
+        s, body = c.get("/issues")
+        assert s == 200 and "<title>관제소 · 이슈</title>" in body and 'data-pane="list"' in body
+        s, body = c.get("/issues?view=list")
+        assert s == 200 and "<title>관제소 · 이슈</title>" in body and 'data-pane="list"' not in body
+
+
+# ── 리뷰 반영(#1082) — 옛 목록 칩·목록으로·답할 구성원·패널 재개 토글 ────────────
+
+def test_old_list_chips_without_params_stay_on_the_old_list():
+    # 모든 칸이 빈 칩(전체, 보관함 끄기, 병합 모드 끄기, 후속 펼치기 끄기)이 맨 `/issues`(작업 흐름)로 튀지 않는다
+    assert 'href="/issues?view=list"' in issues._chip("전체", {"tag": "", "q": None}, True)
+    assert 'href="/issues?tag=x"' in issues._chip("x", {"tag": "x"}, False)
+    conn = tracker.connect()
+    try:
+        chips = issues._filter_chips(conn, "", "", "", "", archived=True, merge=True, expand=True)
+    finally:
+        conn.close()
+    assert 'href="/issues"' not in chips and 'href="/issues?view=list"' in chips
+
+
+def test_db_fail_back_link_is_the_old_list():
+    _code, h, _loc = issues._db_fail(RuntimeError("잠김"))
+    assert 'href="/issues?view=list">← 목록으로' in h
+
+
+def test_answer_links_to_the_member_that_owns_the_open_decision():
+    rep = _issue(11, _members=[{"id": 10, "state": "done", "done_at": "2026-10-13T18:00:00"},
+                               {"id": 11, "state": "open", "done_at": None}])
+    a = _act(_rows([rep], dcounts={10: 1}))
+    assert 'href="/issues/10#idec"' in a
+
+
+def test_panel_decision_card_resume_toggle_returns_to_flow():
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "결정 이슈")
+        tracker.add_decision(conn, iid, title="고를 것", body="", options=("가", "나"))
+    finally:
+        conn.close()
+    panel = issues.decision_card("TOK", iid, "/issues", keep=(("back", flow.BACK),), anchor=False)
+    tog = re.search(r'<form action="/issues/\d+/wait-decision".*?</form>', panel, re.S).group(0)
+    assert '<input type="hidden" name="back" value="flow">' in tog
+    detail = issues.decision_card("TOK", iid, "/issues")
+    assert '<input type="hidden" name="back" value="detail">' in detail
+    assert decisions.handle_wait_decision(iid, {"on": ["1"], "back": ["flow"]}) == (200, "", "/issues")
+    assert decisions.handle_wait_decision(iid, {"on": ["0"], "back": ["flow"]}) == (200, "", "/issues")
+    assert decisions.handle_wait_decision(iid, {"on": ["0"], "back": ["detail"]})[2] == f"/issues/{iid}"
+
+
+def test_flow_js_keeps_a_typed_panel_composer_on_refresh():
+    import ui
+    js = ui.FLOW_JS
+    assert "function dirty()" in js and "!dirty()" in js and "defaultValue" in js
+
+
+def test_keys_across_waits_for_the_focused_rows_panel():
+    # ↓ 직후(패널을 받기 전) → 가 앞 행의 패널로 들어가지 않는다 — 패널 뿌리의 열쇠(data-panel)가 그 행이어야 한다
+    import pathlib
+    js = (pathlib.Path(fv.__file__).parent / "web" / "keys.js").read_text(encoding="utf-8")
+    body = js[js.index("function wantPanel("):js.index("function rowOf()")]
+    assert "data-panel" in body and "setTimeout" in body
+    fjs = (pathlib.Path(fv.__file__).parent / "web" / "flow.js").read_text(encoding="utf-8")
+    assert fjs.count("data-panel=") >= 2                     # 이슈 없는 행의 자리 카드와 불러오기 실패 상자도 열쇠를 단다
+
+
+# ── 판 1 표시(이슈 #1116, spec 1113 §4.2~§4.5) — 구획 카드·순서, 동작 이름, 단추 꼴, 아이콘 ──────────────────
+
+def _mixed_rows():
+    """구획 넷과 동작 여럿이 다 서는 재료 — 내 차례(결정·카드·멈춤·승인·재시도), 진행 중(일하는 세션·머지 진행·이슈 없는
+    세션), 최근 끝남(리포트 있음·없음), 대기."""
+    rows = _rows([_issue(1), _issue(2), _issue(3), _issue(4), _issue(5), _issue(6), _issue(7),
+                  _issue(8, "done", done_at=TODAY + "T09:00:00"), _issue(9, "done", done_at=TODAY + "T14:23:00"),
+                  _issue(10)],
+                 sess=[_sess(1, "wait", "decision", bg="11111111"), _sess(2, "wait", "card", bg="22222222"),
+                       _sess(3, "wait", "relaunch", bg="33333333"), _sess(6, "work", "working", bg="66666666")],
+                 merges=[_req(40, 4, "waiting"), _req(50, 5, "failed"), _req(70, 7, "running")],
+                 reports={8: 42})
+    return rows + _rows([], sess=[_sess(None, "work", "working", bg="ffffffff")])
+
+
+def _by_key(h):
+    return {re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)">', b).group(1): b
+            for b in _row_blocks(h)}
+
+
+def test_sections_in_order_me_run_recent_done_wait_each_a_card():
+    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h) == ["me", "run", "done", "wait"]
+    assert re.findall(r'<h2 class="wf-g"[^>]*><i class="wf-dot [a-z]+" aria-hidden="true"></i>([^<]+?) <span',
+                      h) == ["내 차례", "진행 중", "최근 끝남", "대기"]
+    # 머리는 카드(.wf-bl) 위, 행은 카드 안 — 섹션마다 카드 하나
+    for b in ("me", "run", "done", "wait"):
+        sec = h[h.index(f'id="wf-g-{b}"'):]
+        sec = sec[:sec.index("</section>")]
+        assert re.search(r'</h2><div class="wf-bl"><div class="wf-row(?: done)?"', sec), b
+    # 개수 알약은 구획 색 — 대기와 최근 끝남이 더는 같은 색이 아니다
+    pills = dict(re.findall(r'id="wf-g-([a-z]+)".*?<span class="pill ([a-z]+)">', h))
+    assert pills == {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
+    assert "msr" not in "".join(re.findall(r'<h2 class="wf-g".*?</h2>', h))     # 머리 아이콘은 없다(규칙 4)
+
+
+def test_action_names_follow_what_happens():
+    rows = _mixed_rows()
+    want = {"issue-1": ("answer", "답하기"), "issue-2": ("reply", "답하기"), "issue-3": ("relaunch", "다시 띄우기"),
+            "issue-4": ("approve", "승인"), "issue-5": ("retry", "재시도"), "issue-6": ("terminal", "터미널"),
+            "issue-7": ("log", "로그"), "issue-8": ("report", "리포트"), "issue-9": ("open", "열기"),
+            "issue-10": ("launch", "띄우기"), "bg-ffffffff": ("terminal", "터미널")}
+    assert {r["key"]: (r["action"]["kind"], r["action"]["label"]) for r in rows} == want
+    h = fv.render_list(rows, token="T", ttyd_base="https://t")
+    assert "이어하기" not in h
+
+
+def test_my_turn_rows_keep_icon_and_text_filled_buttons():
+    blocks = _by_key(fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t"))
+    for k, ic, name in (("issue-1", "call_split", "답하기"), ("issue-2", "terminal", "답하기"),
+                        ("issue-3", "play_circle", "다시 띄우기"), ("issue-4", "check", "승인"),
+                        ("issue-5", "replay", "재시도")):
+        m = re.search(r'<(?:a|button)[^>]*class="btn sm"[^>]*data-nav-main[^>]*>(.*?)</(?:a|button)>', blocks[k])
+        assert m and m.group(1) == f'<span class="msr" aria-hidden="true">{ic}</span> {name}', k
+
+
+def test_other_sections_and_issueless_rows_are_icon_only_ghost_buttons_with_names():
+    blocks = _by_key(fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t"))
+    for k, ic, name in (("issue-6", "terminal", "터미널"), ("issue-7", "history", "로그"),
+                        ("issue-8", "description", "리포트"), ("issue-9", "open_in_new", "열기"),
+                        ("issue-10", "play_circle", "띄우기"), ("bg-ffffffff", "terminal", "터미널")):
+        m = re.search(r'<(a|button) class="btn sm ghost icon" data-nav-main[^>]*>(.*?)</\1>', blocks[k])
+        assert m, k
+        assert m.group(2) == f'<span class="msr" aria-hidden="true">{ic}</span>', k     # 글 없음
+        assert f'aria-label="{name}"' in m.group(0) and 'data-tip="' in m.group(0), k
+    assert fv.TERMINAL_TIP in blocks["issue-6"] and fv.TERMINAL_TIP in blocks["bg-ffffffff"]
+
+
+def test_rule4_icons_one_meaning_each_in_list_and_panel_actions():
+    rows = {r["key"]: r for r in _mixed_rows()}
+    assert ">history</span>" in fv.action(rows["issue-7"], token="T")              # 로그
+    assert ">description</span>" in fv.action(rows["issue-8"], token="T")          # 리포트
+    assert "check_circle" not in fv.render_list(list(rows.values()), token="T", ttyd_base="https://t")
+    # 상세 패널의 단추는 자리가 넉넉해 아이콘+글이다
+    panel = fv.action(rows["issue-6"], token="T", ttyd_base="https://t", compact=False)
+    assert '<span class="msr" aria-hidden="true">terminal</span> 터미널</a>' in panel and "aria-label" not in panel
+
+
+def test_every_icon_in_the_list_is_hidden_from_screen_readers():
+    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    assert h.count('class="msr"') == h.count('class="msr" aria-hidden="true"') > 0
+
+
+def test_recent_done_more_link_only_beyond_the_cap():
+    few = _rows([_issue(i, "done", done_at=f"2026-10-0{i}T10:00:00") for i in range(1, flow.DONE_CAP + 1)])
+    assert "최근 처리에서 더 보기" not in fv.render_list(few, token="T")
+    many = _rows([_issue(i, "done", done_at=f"2026-10-0{i}T10:00:00") for i in range(1, flow.DONE_CAP + 3)])
+    h = fv.render_list(many, token="T")
+    sec = h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
+    assert len(re.findall(r'class="wf-row(?: done)?"', sec)) == flow.DONE_CAP
+    assert re.search(r'</div><a class="wf-more" href="/recent"[^>]*>최근 처리에서 더 보기</a>$', sec)
+
+
+def test_one_off_header_actions_are_text_only():
+    rows = _rows([_issue(i) for i in range(1, issues.WAIT_FOLD_AFTER + 3)]
+                 + [_issue(99)], sess=[_sess(99, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5)])
+    h = fv.render_list(rows, token="T")
+    sums = re.findall(r"<summary data-nav-item[^>]*>(.*?)</summary>", h)
+    assert len(sums) == 2
+    for s in sums:
+        assert "msr" not in s and (s.startswith("오래 끊긴 회차") or s.startswith("나머지"))
+    assert "wf-tolist" not in h and ">이슈 목록</a>" not in h   # 상태별 칩이 대신한다(spec 1113 §4.6)
+    s = fv.strip("T", auto=True, pushes=[("edge", "EdgeSquare", 2, "", True)])
+    assert re.search(r'<button type="submit" class="btn ghost sm"[^>]*>지금 push</button>', s)
+    assert '<a class="wf-sg wf-tomq" href="/merge">머지 큐</a>' in s
+
+
+def test_fold_summary_beats_the_shell_fold_inline_rule():
+    """`.wf-fold>summary`(0,1,1)가 `details.fold-inline>summary`(0,1,2)에 져서 여백과 색이 빠지던 결함(spec 1113 §5)."""
+    css = open(CSS, encoding="utf-8").read()
+    assert "details.fold-inline.wf-fold>summary{padding:6px 12px;" in css
+    assert not re.search(r"(?m)^\.wf-fold>summary\{", css)
+
+
+def test_icon_button_padding_is_not_tied_to_the_batch_tile():
+    css = open(CSS, encoding="utf-8").read()
+    assert re.search(r"(?m)^\.btn\.icon\{padding-left:6px;padding-right:6px\}", css)
+    assert ".bt-h .btn.icon" not in css
+    # 1180px+ 블록의 `.btn.sm`(같은 특이도)보다 문서 뒤라야 이긴다
+    assert css.index(".btn.icon{padding-left") > css.index(".btn.sm{min-height:28px")
+
+
+# ── 판 2 끝난 모양(이슈 #1117, spec 1113 §4.1 ⋯ 메뉴·§4.4 두 층) ─────────────────────────────────────────
+
+def _ended(iid, kind, *, bg, job_at, ended, job, live=False, group="ended", detail="판 끝"):
+    r = _sess(iid, group, kind, bg=bg)
+    r.update(live=live, ended=ended, job=job, job_at=job_at, detail=detail, last_state="", flow_only=False)
+    return r
+
+
+def _round_end(iid, bg="d0ne0001", job_at="2026-10-14T13:00:00"):
+    return _ended(iid, "next", bg=bg, job_at=job_at, ended="done", job="done")
+
+
+def _menu(block):
+    return block[block.index('<details class="rowmenu">'):]
+
+
+def test_round_end_row_menu_offers_next_round_launch():
+    (r,) = _rows([_issue(1)], sess=[_round_end(1)])
+    assert (r["bucket"], r["layer"]) == ("done", "round")
+    m = _menu(fv.row_html(r, token="TOK"))
+    f = re.search(r'<form action="/sessions/launch" method="post">(.*?)</form>', m)
+    assert f, m
+    assert all(x in f.group(1) for x in ('name="token" value="TOK"', 'name="iid" value="1"',
+                                         'name="s" value="d0ne0001"', 'name="back" value="flow"'))
+    assert "다음 회차 띄우기</button>" in f.group(1) and ">play_circle</span>" in f.group(1)
+    # 닫기는 새로 더하지 않는다 — 「완료로」가 같은 동작이다(spec 1113 §4.1)
+    assert m.count("완료로") == 1 and "닫기" not in m
+
+
+def test_old_round_end_in_wait_also_offers_next_round_launch():
+    (r,) = _rows([_issue(1)], sess=[_round_end(1, job_at="2026-10-05T10:00:00")])
+    assert r["bucket"] == "wait"
+    assert "다음 회차 띄우기" in _menu(fv.row_html(r, token="TOK"))
+
+
+@pytest.mark.parametrize("make", [
+    lambda: _rows([_issue(1, "done", done_at=TODAY + "T10:00:00")], sess=[_round_end(1)]),          # 닫힘 층
+    lambda: _rows([_issue(1)], sess=[_ended(1, "quiet", bg="7d0e0001", job_at="2026-10-14T14:00:00", ended="",
+                                            job="done", live=True, group="work")]),                 # 산 세션
+    lambda: _rows([_issue(1)], sess=[_ended(1, "stopped", bg="5t0p0001", job_at="2026-10-12T10:00:00",
+                                            ended="stopped", job="stopped")]),                       # 세움(대기)
+    lambda: _rows([_issue(1)], sess=[_sess(1, "wait", "relaunch")]),                                 # 끊김
+    lambda: _rows([_issue(1)]),                                                                      # 시작 전
+])
+def test_other_rows_have_no_next_round_item(make):
+    (r,) = make()
+    assert "다음 회차 띄우기" not in fv.row_html(r, token="TOK")
+
+
+def test_status_view_row_menu_is_unchanged():
+    """상태별 보기(`?view=list`)의 행 메뉴는 그대로다 — 흐름 전용 인자는 흐름 행만 준다(f3). 브랜치 바로가기
+    줄(이슈 #1119)도 없다."""
+    row = {"id": 1, "title": "t", "state": "open", "prio": "normal", "tags": "", "due": "", "size": "",
+           "kind": "normal"}
+    listed = issues.issue_rows([row], "TOK", "/issues")
+    assert "다음 회차 띄우기" not in listed and "/sessions/launch" not in listed
+    assert '<a class="mi"' not in listed
+    assert issues._row_menu(row, "TOK", "/issues") == issues._row_menu(row, "TOK", "/issues", round_bg=None,
+                                                                        shortcuts=None)
+
+
+# ── 브랜치 바로가기(이슈 #1119, spec 1113 §4.7) ─────────────────────────────
+
+@pytest.fixture
+def held_branch(tmp_path, monkeypatch, code_server_base):
+    """`feat-x` 를 edge 워크트리 하나(`i1-feat`)가 잡고 있는 상태 — 맵과 허용목록을 함께 돌린다."""
+    import config
+    import links
+    import livediff
+    root = tmp_path / "edge"
+    root.mkdir()
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(root))
+    wt = livediff.WT("i1-feat", str(root / ".worktrees" / "i1-feat"), str(root), "develop")
+    monkeypatch.setattr(links, "branch_map_for", lambda repo: {"feat-x": [wt.path]} if repo == "edge" else {})
+    monkeypatch.setattr(links, "worktree_index", lambda: {wt.slug: wt})
+    return wt
+
+
+def _with_shortcuts(rows_):
+    import links
+    return flow.attach_shortcuts(rows_, links.Probe())
+
+
+def test_flow_row_menu_carries_the_three_shortcuts_after_the_state_items(held_branch):
+    """⋯ 메뉴 끝에 코드 · code-server · 관전 링크 줄 — 행의 주 동작은 그대로 하나다(1055 판단 2)."""
+    (r,) = _with_shortcuts(_rows([_issue(1)], merges=[_req(5, 1, "waiting")]))
+    block = fv.row_html(r, token="TOK")
+    m = _menu(block)
+    got = re.findall(r'<a class="mi" href="([^"]+)"[^>]*><span class="msr" aria-hidden="true">([a-z_]+)</span> ([^<]+)</a>',
+                     m)
+    assert got == [("/code/edge/feat-x/changes?base=develop", "difference", "코드"),
+                   ("/o/i1-feat", "edit", "code-server"),
+                   ("/live/i1-feat", "remove_red_eye", "관전")]
+    assert m.index("완료로") < m.index('<a class="mi"')
+    assert block.count("data-nav-main") == 1
+
+
+def test_flow_row_without_branch_has_no_shortcut_lines():
+    (r,) = _with_shortcuts(_rows([_issue(1)]))
+    assert r["shortcuts"] == [] and '<a class="mi"' not in fv.row_html(r, token="TOK")
+
+
+def test_merged_flow_row_code_shortcut_is_the_merge_commit(held_branch):
+    sha = "0123abcd" * 5
+    req = dict(_req(5, 1, "merged"), detail=sha + " 머지 완료")
+    (r,) = _with_shortcuts(_rows([_issue(1)], merges=[req]))
+    assert r["shortcuts"][0] == ("코드", f"/git/edge/{sha}", "difference")
+    assert "/code/edge/feat-x/changes" not in fv.row_html(r, token="TOK")
+
+
+def test_recent_done_draws_round_end_layer_above_closed_layer_in_one_card():
+    rows = _rows([_issue(1), _issue(2, "done", done_at=TODAY + "T14:00:00")], sess=[_round_end(1)])
+    h = fv.render_list(rows, token="T")
+    sec = h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
+    assert sec.count('<div class="wf-bl">') == 1
+    heads = re.findall(r'<div class="wf-layer">([^<]+)<span>', sec)
+    assert heads == ["회차 끝 ", "닫힘 "]
+    assert sec.index("회차 끝 <span>") < sec.index('data-key="issue-1"') < sec.index("닫힘 <span>") \
+        < sec.index('data-key="issue-2"')
+    assert re.search(r'</h2><div class="wf-bl"><div class="wf-layer">', sec)
+    css = open(CSS, encoding="utf-8").read()
+    assert re.search(r"(?m)^\.wf-layer\{", css)
+
+
+def test_recent_done_with_closed_only_draws_no_layer_heads():
+    """위층이 비면 층 머리를 그리지 않는다 — 닫힘만 있는 날은 판 1 모양 그대로다."""
+    h = fv.render_list(_rows([_issue(2, "done", done_at=TODAY + "T14:00:00")]), token="T")
+    assert 'class="wf-layer"' not in h
+    (r,) = _rows([_issue(1)], sess=[_round_end(1)])
+    assert '<div class="wf-layer">회차 끝 <span>' in fv.render_list([r], token="T")    # 회차 끝만 있어도 머리는 선다

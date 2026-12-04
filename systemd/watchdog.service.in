@@ -1,0 +1,7 @@
+[Unit]
+Description=watchdog 감시 tick 1회 실행(핵심 점검 + 플러그인 tick)
+[Service]
+@PATH_ENV@
+Type=oneshot
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+ExecStart=@PYTHON@ @DEPLOY_DIR@/tick.py

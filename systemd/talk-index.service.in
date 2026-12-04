@@ -1,0 +1,26 @@
+[Unit]
+Description=관제소 대화 발화 캐시 1회 갱신 — `~/.claude/projects` → `~/.watchdog/talk`
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# **배포 사본에서 돈다.** `talk.py` 는 최상위 *.py 라 `bin/deploy-console` 이
+# 옮기고 콘솔 검색도 같은 사본을 읽는다 — 저장소에서 돌리면 색인하는 코드와
+# 읽는 코드가 갈린다(batch.service·merge-worker.service 와 같은 자리).
+WorkingDirectory=@DEPLOY_DIR@
+ExecStart=@PYTHON@ @DEPLOY_DIR@/talk.py refresh
+# 본문 색인(`~/.watchdog/search`) 타이머 백업(이슈 #1382) — 캐시를 갱신한 바로 뒤 색인을 한 번 맞춘다.
+# 주체는 콘솔 프로세스의 색인 스레드이고, 콘솔이 내려가 있어도 색인이 10분 넘게 낡지 않게 하는 자리다.
+# 둘은 `SEARCH_DIR/.lock` 하나로 갈리고 못 잡은 쪽은 rc 0 으로 건넌다. 플러그인 갈래는 콘솔에서만 돈다.
+# 앞의 `-` 는 실패를 유닛 실패로 올리지 않는다 — 원천 하나만 실패해도 rc 1 인데(edge 저장소의 develop 을
+# 못 읽는 머신의 심볼 원천이 늘 그렇다), 그 실패는 색인의 원천 상태(`indexer.py stats`)와 검색 화면 안내에
+# 이미 남는다. 유닛의 failed 는 지금처럼 「대화 캐시 갱신 실패」 하나만 뜻한다.
+ExecStart=-@PYTHON@ @DEPLOY_DIR@/indexer.py once
+# hang 이 유닛을 activating 에 가두면 타이머가 다시 발화하지 못한다
+# (calsync·gtasks-sync 와 같은 함정). 실측(2026-09-16, 더운 캐시): 첫 회차가
+# 전사 2,467파일 3.9GB 를 훑어 20.6초, 그 뒤 증분은 0.1초다. 상한은 그 합이
+# 아니라 "진짜 hang" 을 잡는 안전망이라 찬 캐시·첫 설치를 넉넉히 덮는다.
+TimeoutStartSec=15min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""field-wrapup — 현장 마무리(스킬 watchdog:field-wrapup)가 쓰는 자료 모음·본문 갱신·회신 초안(이슈 #1934).
+
+    bin/field-wrapup gather <기술지원 이슈> [--date YYYY-MM-DD ...] [--meeting <회의 id> ...] [--json]
+    bin/field-wrapup body   <기술지원 이슈> --items <목록.md> --out <새 본문.md>
+    bin/field-wrapup reply  <요건 번호>
+
+`gather` 는 그 이슈 로그의 `[현장]`·`[현장 메모]`·`[대화]` 줄과, 같은 날짜에 녹음된 회의록 후보를 낸다. 날짜를
+안 주면 `[현장]` 줄이 찍힌 날짜들이다. 회의록 날짜는 녹음 파일 이름의 `YYMMDD_`(또는 `YYYYMMDD_`) 이고, 없으면
+업로드 시각이다. 이 명령은 어느 회의록이 그 현장 것인지 고르지 않는다 — 제목·주제를 보고 세션이 고르고,
+`--meeting` 은 사람이 지정한 것을 날짜와 상관없이 싣는다. 정리가 안 끝난 회의록(`status` 가 완료가 아님)은
+`정리 중` 으로 표시된다.
+
+`body` 는 이슈 본문의 「현장 후속 목록」 구획(`<!-- 현장후속:시작 -->`…`<!-- 현장후속:끝 -->`)을 목록 파일 내용으로
+갈아 끼운 새 본문을 `--out` 에 쓴다. 구획이 없으면 끝에 붙인다. 올리는 것은 `watchdog issue set <이슈> --body-file
+<새 본문>` 이다 — 이 명령은 관제소에 쓰지 않는다.
+
+`reply` 는 사이트 회신 초안이다 — `req-digest` 한 장 아래에 요건 본문의 「현장 후속 목록」 구획을 붙인다.
+
+`gather` 는 이 머신의 `tracker.db`(`WATCHDOG_TRACKER_DB`)와 회의록 폴더(`WATCHDOG_MEETINGS_DIR`)를 읽기 전용으로
+읽는다 — 관제소가 도는 머신에서 부른다. `body`·`reply` 는 관제소 API 를 읽는다(토큰과 주소는 `config.cli_token`)."""
+import json
+import os
+import re
+import sqlite3
+import sys
+import urllib.error
+
+WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, WD)
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: field-wrapup gather <이슈> [--date YYYY-MM-DD ...] [--meeting <회의 id> ...] [--json]\n"
+         "       field-wrapup body <이슈> --items <목록.md> --out <새 본문.md>\n"
+         "       field-wrapup reply <요건 번호>")
+
+START, END = "<!-- 현장후속:시작 -->", "<!-- 현장후속:끝 -->"
+SECTION_HEAD = "## 현장 후속 목록(요건에 적어 둔 것)"
+LOG_TAGS = ("[현장 메모]", "[현장]", "[대화]")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_KEY_DATE_RE = re.compile(r"(?<!\d)(\d{8}|\d{6})_\d{6}(?!\d)")
+
+
+def tracker_db():
+    return os.environ.get("WATCHDOG_TRACKER_DB", os.path.expanduser("~/.watchdog/tracker.db"))
+
+
+def meetings_dir():
+    return os.environ.get("WATCHDOG_MEETINGS_DIR", os.path.expanduser("~/.watchdog/meetings"))
+
+
+def _num(raw):
+    raw = raw[1:] if raw.startswith("#") else raw
+    return int(raw) if raw.isdecimal() and len(raw) <= 9 else None
+
+
+def log_tag(text):
+    """로그 줄의 머리 태그 — 셋 밖이면 빈 글."""
+    for t in LOG_TAGS:
+        if text.startswith(t):
+            return t
+    return ""
+
+
+def read_issue(iid):
+    """(제목, 로그 [(at, 태그, 글)]) — 읽기 전용. 이슈가 없으면 LookupError."""
+    path = tracker_db()
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"tracker.db 가 없다: {path} — 관제소가 도는 머신에서 불러라")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT title FROM issue WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise LookupError(f"없는 이슈다: #{iid}")
+        rows = conn.execute("SELECT at, text FROM issue_log WHERE issue_id=? ORDER BY at, id",
+                            (iid,)).fetchall()
+    finally:
+        conn.close()
+    logs = [(at, log_tag(tx), tx) for at, tx in rows if log_tag(tx)]
+    return row[0], logs
+
+
+def meeting_date(meta):
+    """녹음 날짜 YYYY-MM-DD — 파일 이름의 날짜가 먼저, 없으면 업로드 시각."""
+    for key in (meta.get("source_key") or "", meta.get("title") or ""):
+        m = _KEY_DATE_RE.search(key)
+        if m:
+            d = m.group(1)
+            if len(d) == 6:
+                d = "20" + d
+            return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+    created = meta.get("created") or ""
+    return created[:10] if _DATE_RE.match(created[:10]) else ""
+
+
+def _lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
+def read_meeting(mid):
+    """회의록 한 건의 요약 dict. 폴더나 meta.json 이 없으면 None."""
+    d = os.path.join(meetings_dir(), mid)
+    try:
+        with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    no = meta.get("no")
+    return {
+        "id": mid,
+        "ref": f"M{no}" if no else mid,
+        "date": meeting_date(meta),
+        "title": meta.get("title") or "",
+        "subject": meta.get("subject") or "",
+        "status": meta.get("status") or "",
+        "raw": os.path.join(d, "raw.txt"),
+        "raw_lines": _lines(os.path.join(d, "raw.txt")),
+        "notes": os.path.join(d, "notes.md"),
+        "notes_lines": _lines(os.path.join(d, "notes.md")),
+    }
+
+
+def meetings_on(dates):
+    root = meetings_dir()
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        m = read_meeting(name)
+        if m and m["date"] in dates:
+            out.append(m)
+    return out
+
+
+def gather(iid, dates=(), picked=()):
+    title, logs = read_issue(iid)
+    want = set(dates) or {at[:10] for at, tag, _ in logs if tag == "[현장]"}
+    logs = [(at, tag, tx) for at, tag, tx in logs if at[:10] in want]
+    meets = meetings_on(want)
+    have = {m["id"] for m in meets}
+    missing = []
+    for mid in picked:
+        if mid in have:
+            continue
+        m = read_meeting(mid)
+        if m is None:
+            missing.append(mid)
+        else:
+            m["picked"] = True
+            meets.append(m)
+    return {"issue": iid, "title": title, "dates": sorted(want),
+            "logs": [{"at": at, "tag": tag, "text": tx} for at, tag, tx in logs],
+            "meetings": meets, "missing_meetings": missing}
+
+
+def render(g):
+    out = [f"# #{g['issue']} {g['title']}", f"날짜: {', '.join(g['dates']) or '(없음 — [현장] 줄이 없다)'}", ""]
+    counts = {t: sum(1 for x in g["logs"] if x["tag"] == t) for t in LOG_TAGS}
+    out.append(f"## 로그 — [현장] {counts['[현장]']} · [현장 메모] {counts['[현장 메모]']} · [대화] {counts['[대화]']}")
+    for x in g["logs"]:
+        out.append(f"- {x['at']} {x['text']}")
+    out += ["", f"## 같은 날 회의록 후보 {len(g['meetings'])}건 — 그 현장 것인지는 제목·주제로 고른다"]
+    for m in g["meetings"]:
+        flag = "" if m["status"] == "완료" else " · 정리 중"
+        pick = " · 사람 지정" if m.get("picked") else ""
+        out.append(f"- {m['ref']} {m['date']} 「{m['title']}」 {m['subject']} "
+                   f"(raw {m['raw_lines']}줄 · notes {m['notes_lines']}줄{flag}{pick})")
+        out.append(f"  raw: {m['raw']}")
+        out.append(f"  notes: {m['notes']}")
+    for mid in g["missing_meetings"]:
+        out.append(f"- 지정한 회의록이 없다: {mid}")
+    return "\n".join(out)
+
+
+def replace_section(body, items):
+    """본문의 현장 후속 구획을 items 로 갈아 끼운다. 구획이 없으면 끝에 붙인다."""
+    if body.count(START) > 1 or body.count(END) > 1:
+        raise ValueError("본문에 현장 후속 표지가 둘 이상이다 — 사람이 고친 자리를 덮지 않게 멈춘다, 본문을 손으로 정리하라")
+    block = f"{START}\n{SECTION_HEAD}\n\n{items.strip()}\n{END}"
+    s, e = body.find(START), body.find(END)
+    if s != -1 and e != -1 and e > s:
+        return body[:s] + block + body[e + len(END):]
+    return body.rstrip("\n") + ("\n\n" if body.strip() else "") + block + "\n"
+
+
+def section_of(body):
+    """본문의 현장 후속 구획 안쪽(머리 줄 뺀 것). 없으면 빈 글."""
+    s, e = body.find(START), body.find(END)
+    if s == -1 or e == -1 or e < s:
+        return ""
+    inner = body[s + len(START):e].strip()
+    if inner.startswith(SECTION_HEAD):
+        inner = inner[len(SECTION_HEAD):].strip()
+    return inner
+
+
+def _get(path, resolved, want_json):
+    with cli_request("field-wrapup", path, timeout=15, resolved=resolved) as r:
+        text = r.read().decode("utf-8", "replace")
+    return json.loads(text) if want_json else text
+
+
+def api_body(iid, resolved):
+    return _get(f"/api/issues/{iid}", resolved, True).get("body") or ""
+
+
+def reply(req, resolved):
+    digest = _get(f"/api/issues/{req}/req-digest", resolved, False).rstrip()
+    noted = section_of(api_body(req, resolved))
+    tail = noted or "(요건 본문에 적어 둔 항목이 없다)"
+    return f"{digest}\n\n## 이슈로 만들지 않고 적어 둔 것\n\n{tail}\n"
+
+
+def parse(argv):
+    """(동작, 이슈 번호, 옵션 dict, 오류)."""
+    if not argv or argv[0] in ("-h", "--help"):
+        return "", None, {}, USAGE
+    cmd, rest = argv[0], argv[1:]
+    if cmd not in ("gather", "body", "reply"):
+        return "", None, {}, f"모르는 동작이다: {cmd}\n{USAGE}"
+    opts = {"date": [], "meeting": [], "json": False, "items": "", "out": ""}
+    pos, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--json" and cmd == "gather":
+            opts["json"] = True
+            i += 1
+            continue
+        allowed = {"gather": ("--date", "--meeting"), "body": ("--items", "--out"), "reply": ()}[cmd]
+        if a in allowed:
+            if i + 1 >= len(rest):
+                return "", None, {}, f"{a} 에 값이 없다"
+            val = rest[i + 1]
+            key = a[2:]
+            if key == "date" and not _DATE_RE.match(val):
+                return "", None, {}, f"--date 는 YYYY-MM-DD 다: {val!r}"
+            if isinstance(opts[key], list):
+                opts[key].append(val)
+            else:
+                opts[key] = val
+            i += 2
+            continue
+        if a.startswith("-"):
+            return "", None, {}, f"{cmd} 가 모르는 옵션이다: {a}"
+        pos.append(a)
+        i += 1
+    if len(pos) != 1:
+        return "", None, {}, USAGE
+    num = _num(pos[0])
+    if num is None:
+        return "", None, {}, f"번호가 아니다: {pos[0]!r}"
+    if cmd == "body" and not (opts["items"] and opts["out"]):
+        return "", None, {}, f"body 는 --items 와 --out 이 다 있어야 한다\n{USAGE}"
+    return cmd, num, opts, ""
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    cmd, num, opts, err = parse(argv)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    if cmd == "gather":
+        try:
+            g = gather(num, opts["date"], opts["meeting"])
+        except (FileNotFoundError, LookupError, sqlite3.Error) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print(json.dumps(g, ensure_ascii=False, indent=1) if opts["json"] else render(g))
+        return 0
+    resolved = cli_token()
+    if not resolved[0]:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        return 1
+    try:
+        if cmd == "reply":
+            print(reply(num, resolved), end="")
+            return 0
+        with open(opts["items"], encoding="utf-8") as f:
+            items = f.read()
+        if not items.strip():
+            print("--items 가 비었다", file=sys.stderr)
+            return 2
+        new = replace_section(api_body(num, resolved), items)
+        with open(opts["out"], "w", encoding="utf-8") as f:
+            f.write(new)
+        print(f"새 본문 → {opts['out']} — 올리기: watchdog issue set {num} --body-file {opts['out']}")
+        return 0
+    except urllib.error.HTTPError as e:
+        print(f"실패 {e.code}: {e.read().decode('utf-8', 'replace').strip()[:300]}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"실패: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

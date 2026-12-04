@@ -1,0 +1,15 @@
+[Unit]
+Description=관제소 주간 현황 → gmail 임시보관함 초안(목 08:20, 수신자 비움)
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+# 판 G(#1022): weekly_report 는 google 플러그인 안에 산다. 스크립트가 머리에서 관제소 루트를 sys.path 에
+# 얹는다.
+WorkingDirectory=@DEPLOY_DIR@/plugins/google
+ExecStart=@DEPLOY_DIR@/plugins/google/weekly_report.py
+TimeoutStartSec=3min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,889 @@
+"""플러그인 등록부(이슈 #929 1단계, spec `specs/2026-10-06-console-split-design.md` 4절·10절).
+
+관제소 기능을 핵심 밖 플러그인으로 붙이는 자리다. 플러그인은 디렉터리 하나이고 그 안의
+`plugin.py` 가 `register(reg)` 를 낸다. 찾는 곳은 관제소 안 `plugins/` 와 바깥 경로 둘이다 — 바깥
+경로는 환경변수 `WATCHDOG_PLUGIN_PATH`(`os.pathsep` 목록), 그 키가 없으면 site.toml `plugins.path`
+(`config.plugin_path`, 이슈 #1050).
+
+켤 목록: 환경변수 `WATCHDOG_PLUGINS`(쉼표 목록)가 있으면 빈 값이어도 그것이 이긴다. 없으면
+`config.PLUGINS_ENABLED` 이고, None 이면 `plugins/` 와 바깥 경로 아래 전부다(바깥 경로를 준 것
+자체가 켜겠다는 뜻이다 — 결정 947.14). 목록을 주면 바깥 플러그인도 그 목록에 이름이 있어야 켜진다.
+
+실패 격리: import 가 실패하거나 register 가 던지거나 등록이 이미 있는 자리와 부딪히면 그
+플러그인만 끈다. 등록은 `Reg` 에 모았다가 register 가 끝까지 돈 뒤 검사를 통과해야 한꺼번에
+넣는다 — 반쯤 등록된 플러그인은 없다. 알림 발송처(`reg.sink`)는 수납처(`notify.register_sinks`)가
+묶음 전체를 검사한 뒤 한꺼번에 넣으므로(하나라도 안 되면 하나도 안 넣는다) 마지막 검사 자리에서 넣는다.
+
+제공자(`reg.provider`, ⑦): 핵심이 묻기만 하는 자리에 플러그인이 답을 꽂는다. 자리 이름과 그
+자리가 요구하는 메서드는 `PROVIDER_SLOTS` 가 정하고(지금은 넷이다. 세션 제공자 `"sessions"` 의
+계약은 `sessionref`, 문서 제공자 `"docs"` 의 계약은 `docs_page` 머리말, 현황 제공자 `"infra"` 의
+계약은 `console._load_snapshot`, 회의록 번호 점프 `"meeting_jump"` 는 `PROVIDER_SLOTS` 의 주석에
+있다), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.
+
+검색 출처(`reg.search_source`)와 백업 대상(`reg.backup`, 판 E): 회의록·메모처럼 파일로 사는 갈래를
+핵심 `search` 의 갈래 하나로, 본문 트리를 `state_backup.sources()` 의 트리 하나로 더한다. 백업은
+콘솔 밖(`bin/backup-state`)에서도 담아야 하므로 `load_headless` 의 `"backups"` 종류다.
+
+라우트 접두(`reg.prefix`, 판 B Task 7): mangru 의 `/ai/s/` 처럼 경로 한 갈래를 통째로 받는 GET 행이다. 페이지
+함수 계약은 `reg.get` 과 같고 콘솔 라우트 표의 접두 행으로 든다. 핵심 접두와 겹치면 표 검사
+(`routes.Registry.add` 의 접두 겹침 거절)가 그 플러그인을 끈다. 접두는 `/` 로 끝나는 두 글자 이상이다 —
+끝 `/` 가 없으면 핵심의 맨 경로(`/ai` 흡수 리다이렉트 같은 옛 사슬의 정확 경로)까지 삼킨다.
+
+POST 술어 행(`reg.post_match`, 판 E): 회의록 동작처럼 경로 안에 id 가 끼는 POST 를 받는다. 술어 밖
+경로는 표가 모르는 주소라 토큰 검사 전에 404 다. `label` 은 표본 주소(`/meetings/<id>/rerun` 꼴)이고
+싣기 전에 표의 술어 행마다 표본 주소를 풀어 겹침을 잰다(`_check_pred_samples`). POST 행은
+`max_bytes=` 로 제 413 상한을 갖는다(int 또는 인자 없는 함수 — `routes.Route.max_bytes`).
+
+알림함 기록은 `load_all` 이 아니라 `report` 가 한다. 콘솔은 import 될 때 플러그인을 싣는데,
+pytest 는 테스트 모듈을 모으며 콘솔을 import 하고 그때는 conftest 격리(트래커 DB·ntfy)가 아직
+걸리지 않는다. 그 자리에서 알리면 실패 한 건이 진짜 알림함과 폰으로 샌다. 그래서 import 때는
+stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 보낸다.
+
+평면 이름: 켜진 플러그인 디렉터리는 sys.path 끝에 얹혀, 안의 모듈을 `import db_page` 처럼
+평면 이름으로 부른다. 2단계에서 핵심의 허용 목록 간선이 옮겨 간 모듈을 이름 그대로 계속
+불러야 점진 이사가 된다. 이름이 겹치면 sys.path 에서 먼저 잡힌 쪽이 조용히 이기므로, 경계
+그물(`tests/test_layer_boundary.py`)이 겹침을 막고 여기서는 실린 모듈이 정말 그 디렉터리
+것인지 잰다(배포 사본에 남은 옛 최상위 파일이 플러그인 모듈을 가리는 사고).
+
+별도 프로세스(watch·subexec)는 `prepare_paths` 로 켠 디렉터리만 sys.path 에 올려 발송처
+모듈을 import 한다. 등록은 안 한다.
+
+동작 목록(`reg.op`, ⑧)과 프롬프트 조각(`reg.prompt_piece`, ⑨, 판 C): spec 과 조각의 계약은 `ops`·
+`prompt_pieces` 머리말에 있다. 같은 플러그인 안의 이름 겹침만 여기서 거절하고, 핵심·다른 플러그인과의
+겹침은 수납처 검사(`ops.check`·`prompt_pieces.check`)가 잡는다. 콘솔 밖에서는 `load_headless` 의
+`"ops"`·`"pieces"` 종류로 넣는다.
+
+표(`reg.schema`, ④)와 설정 항목(`reg.setting`, ⑥, 판 G): 표 SQL 은 `tracker.connect` 가 핵심 스키마 뒤에
+돌리고 이슈 삭제 훅은 `tracker.delete` 가 부른다(계약은 `tracker.check_plugin_schema`). 콘솔 밖에서 표를
+쓰는 프로세스는 `load_headless` 의 `"schema"` 종류로 넣는다. 설정 항목의 계약은 `defaults.check_specs` 다.
+값을 돌려받는 조각 자리(`issue.chat_card` 등)는 `fragment_results` 로 읽는다.
+
+전 화면 스크립트(`reg.page_script`, 판 G): 셸 스크립트(`ui.SHELL_JS_PARTS`)는 ui import 때 자산 하나로
+묶이는데 플러그인은 그 뒤에 실린다. 그래서 `<플러그인 디렉터리>/web/<이름>` 을 따로 내용주소 자산으로
+등록하고 `ui.page` 가 셸 스크립트 바로 뒤에 붙인다(`ui.add_page_script`). 파일이 없으면 그 플러그인을 끈다.
+
+콘솔 문맥(`CONSOLE_CTX`, 판 G): 플러그인은 console 을 import 하지 못한다(운영 콘솔은 `__main__` 으로 돌아
+`import console` 이 두 번째 모듈을 싣는다 — `console._NOSNIFF` 앞 주석). 홈처럼 콘솔 프로세스 상태(세션
+조회 캐시·현황 스냅숏·요청 Host)를 읽는 화면은 콘솔이 `Host(context=...)` 로 넘긴 함수를 여기서 부른다.
+콘솔 밖이나 가짜 Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
+"""
+import dataclasses
+import importlib.util
+import os
+import re
+import sys
+import time
+import typing
+
+import config
+import notify
+import routes
+import sessionref
+
+PLUGINS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+# 제공자 자리 → 그 자리의 제공자가 가져야 할 메서드. 자리는 쓰는 판이 연다.
+PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
+                  # 문서 제공자(판 D, 결정 947.19) — 계약은 `docs_page` 머리말.
+                  "docs": ("index_html", "fetch", "adapt_html"),
+                  # 현황 제공자(판 C, 결정 947.24) — `snapshot()` 이 `/infra` 의 스냅숏 한 장(dict|None).
+                  "infra": ("snapshot",),
+                  # 회의록 번호 점프(판 E) — `find(n) -> (제목, 설명, 주소) | None`(`jump._meeting`).
+                  "meeting_jump": ("find",),
+                  # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 세션
+                  # 「터미널」 링크가 그 뒤에 `:8098/?arg=…` 를 붙인다(`console.ttyd_base`).
+                  "terminal": ("base",)}
+# 자리의 선택 메서드 — 없어도 등록은 되고, 쓰는 쪽이 `provider_method` 로 있는지 본다. 문서 제공자의
+# `search_sections(since=None)` 은 매뉴얼 절을 본문 색인에 넘긴다(이슈 #2203 — 계약은 `docs_page` 머리말).
+OPTIONAL_METHODS = {"docs": ("search_sections",)}
+# 등록된 제공자 {자리: 객체}. 콘솔 프로세스에서만 찬다 — 밖에서는 `sessionref.NULL` 갈래다.
+PROVIDERS = {}
+
+
+def provider_method(slot, name):
+    """등록된 제공자 `slot` 의 메서드 `name` — 제공자가 없거나 그 메서드를 부를 수 없으면 None."""
+    fn = getattr(PROVIDERS.get(slot), name, None)
+    return fn if callable(fn) else None
+# 화면 조각(⑦, 판 D) — 자리 이름 → [(플러그인, fn)]. fn(**ctx) -> html. 자리는 이 목록만 연다.
+FRAGMENT_SLOTS = ("home.tile", "infra.row",
+                  "infra.hub",      # 이슈 #1051: `/infra` 화면 타일 바로 뒤 카드(워크스페이스) — fn() -> html
+                  "infra.body",     # 판 C: 점검 카드 뒤 머신·슬롯 카드 — fn(snap, host) -> html
+                  # 판 G: 이슈 상세 채팅 카드 — fn(token, iid) -> (html, 빈 카드 이름). 이름이 비지
+                  # 않으면 이슈 상세의 빈 카드 묶음으로 간다. 값이 글이 아니라 `fragment_results` 로 읽는다.
+                  "issue.chat_card",
+                  "roadmap.calendar",  # 판 G: 로드맵의 외부 일정 줄 — fn(off, fresh) -> html
+                  "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
+                  "now.tokens",        # 이슈 #1214: 지금 화면 토큰 — fn(place) -> html, place 는 "head"(머리 칩 줄)·"card"(폰 토큰 카드). 빈 글이면 그 자리가 통째로 빠진다
+                  "now.tiles",         # 이슈 #1214 결정 1214.2: 지금 머리의 신호 띠(오늘 화면 여섯 칸) — fn() -> html. 빈 글이면 띠 줄이 없다
+                  # 이슈 #1327 결정 31: 다음 할 일의 「계정」 갈래 — fn() -> [{"name", "href"}](재로그인이 필요한 계정).
+                  # 값이 글이 아니라 `fragment_results` 로 읽는다. 빈 목록이면 갈래 수 0
+                  "now.next")
+FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
+# 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema")
+# 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
+SEARCH_SOURCES = {}
+# 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
+BACKUPS = []
+# 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 콘솔이 넘기는 넷은
+# `peek_agents(max_age)`, `agents_or_none()`, `load_snapshot()`, `request_host()` 다(`console.PLUGINS`).
+CONSOLE_CTX = {}
+# 전 화면 스크립트 이름(판 G) — `web/` 아래 파일 이름. 확장자까지 받는다.
+PAGE_SCRIPT_RE = re.compile(r"[a-z][a-z0-9_]*\.js")
+_HEADLESS = {}      # 이름 → Reg
+_APPLIED = set()    # (이름, 종류)
+_FAILED = set()     # `load_all` 이 끈 이름 — 지연 등록이 다시 싣지 않는다(반쪽 등록 방지)
+# 지연 등록에서 켰는데 못 넣은 자리 {(이름, 종류): 사유} — 실패는 stderr 한 줄로 삼키므로, 빠진 것이
+# 「안 켬」인지 「깨짐」인지는 여기서만 가린다. 백업(`state_backup.plugin_failures`)이 이것으로 퇴화를 낸다.
+HEADLESS_FAILED = {}
+# 팀 모드(이슈 #1157)가 허용하는 플러그인 — 나머지(개인 층·ntfy·meetings·google)는 `enabled_names` 가 거절한다.
+TEAM_PLUGINS = ("edgesquare",)
+
+
+@dataclasses.dataclass(frozen=True)
+class Page:
+    """플러그인 라우트 한 행 — 경로(정확 또는 접두) 하나와 페이지 함수.
+
+    페이지 함수는 `fn(path, params, token=...) -> (code, body, ctype)` 다(`db_page.handle` 꼴).
+    GET 의 params 는 쿼리, POST 는 폼 본문이고 둘 다 `urllib.parse.parse_qs` 결과다. ctype 이
+    None 이면 body 는 HTML 화면이다. GET 의 body 가 바이트 조각을 내는 이터레이터면 콘솔이
+    헤더를 보낸 뒤 조각마다 흘려 보낸다(스트림 — SSE 등). POST 는 콘솔이 폼 필드 `token` 을
+    먼저 재고, 403 과 413 은 `resp` 형식(html·plain·json)으로 낸다. `kind` 는 `routes.KINDS` 의
+    "exact", "prefix"(GET 만), "pred"(POST 만 — `path` 자리가 술어 함수다)다.
+
+    판 E 가 더한 응답 꼴 둘: POST 에서 `ctype == "redirect"` 면 body 가 `Location` 이다(폼 POST 뒤
+    PRG). GET 에서 ctype 이 있고 body 가 바이트면 그대로 보낸다(녹음 조각). 판 G: 그 GET 은 넷째 칸
+    `headers`(`(이름, 값)` 쌍 튜플)로 응답 머리를 정할 수 있다 — 없으면 `nosniff` 하나다."""
+    method: str
+    path: object
+    fn: object
+    resp: str = "html"
+    kind: str = "exact"
+    max_bytes: object = None      # POST 상한(None = 콘솔 기본). int 또는 인자 없는 함수
+    label: str = ""               # 술어 행의 표본 주소(판 E)
+
+
+@dataclasses.dataclass(frozen=True)
+class MenuItem:
+    """`ui.SUBNAV[group]` 의 `after` 바로 뒤에 들어갈 항목과 그 화면의 `g` 단축키 글자.
+    `after` 가 None 이면 맨 앞이다(판 E) — 하단 탭은 그 그룹 서브탭의 첫 칸(`ui.group_root`)으로 간다."""
+    group: str
+    path: str
+    label: str
+    icon: str
+    after: str
+    hotkey: str
+
+
+class LinkItem(typing.NamedTuple):
+    """드로어 바로가기 한 줄(이슈 #1051, `reg.link`). site.toml `[[links]]` 줄(`config.SITE_LINKS`)과
+    같은 네 칸이라 `ui` 가 한 길로 잰다. `hotkey` 가 비면 글자 없이 링크만 든다."""
+    link_id: str
+    label: str
+    url: str
+    hotkey: str = ""
+
+
+def _links_ignore(items):
+    """가짜 Host 의 바로가기 자리 — 받기만 하고 버린다. 콘솔은 `ui.check_ext_links`·`add_ext_links` 를 넘긴다."""
+
+
+class Reg:
+    """플러그인 하나가 `register(reg)` 에서 받는 창구. 받기만 하고 바로 넣지 않는다."""
+
+    def __init__(self, name):
+        self.name = name
+        self.pages = []
+        self.menus = []
+        self.links = []         # [LinkItem] — 드로어 바로가기(이슈 #1051)
+        self.sinks = []
+        self.providers = {}
+        self.batches = []       # [(key, item, fns)] — ③
+        self.ticks = []         # [(이름, fn)] — ⑤
+        self.fragments = []     # [(자리, fn)] — ⑦
+        self.ops = {}           # {이름: spec} — ⑧
+        self.pieces = []        # [(이름, fn)] — ⑨
+        self.search_sources = []  # [(갈래, list_fn, read_fn, 접두)] — ⑦ 검색 출처(판 E)
+        self.backups = []       # [("tree", 이름, path_fn)] — ⑥ 백업 대상(판 E)
+        self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
+        self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
+        self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
+
+    def get(self, path, fn):
+        self.pages.append(_page("GET", path, fn, "html"))
+
+    def post(self, path, fn, resp="html", *, max_bytes=None):
+        self.pages.append(_page("POST", path, fn, resp, max_bytes=max_bytes))
+
+    def post_match(self, pred, fn, *, label, resp="html", max_bytes=None):
+        """POST 술어 행(판 E). `pred(path) -> bool` 이 참인 경로만 받는다 — 맞지 않는 경로는 표가
+        모르는 주소라 토큰 검사 전에 404 다(라우트 골든의 `…/rerun/` 행). 다른 술어와의 겹침은
+        싣는 자리(`_check_pred_samples`)가 표본 주소로 잰다."""
+        if not callable(pred):
+            raise ValueError(f"술어가 함수가 아니다: {pred!r}")
+        # label 은 표본 주소다(핵심 술어 행의 name 과 같은 꼴 — `/issues/<id>/report`). 오류 형식 그물이
+        # `<id>` 를 번호로 바꿔 그 주소를 찌르므로, 바꾼 주소를 술어가 받아야 한다.
+        if not (isinstance(label, str) and label.startswith("/") and pred(_sample(label))):
+            raise ValueError(f"label 은 술어가 받는 표본 주소여야 한다(<id> 자리 허용): {label!r}")
+        if not callable(fn):
+            raise ValueError(f"페이지 함수가 아니다: {fn!r}")
+        if resp not in routes.RESPS:
+            raise ValueError(f"resp 는 {routes.RESPS} 중 하나다: {resp!r}")
+        self.pages.append(Page("POST", pred, fn, resp, "pred", max_bytes, label))
+
+    def search_source(self, kind, list_fn, read_fn, path_prefix):
+        """검색 파일 출처(⑦, 판 E). `list_fn() -> [meta]`(id·title·subject·created), `read_fn(id) -> 본문|None`.
+        결과 주소는 `f"{path_prefix}/{id}"`. 점수와 스니펫은 핵심 `search` 가 매긴다 — 플러그인은
+        search 내부를 모른다."""
+        if not (isinstance(kind, str) and kind.strip()) or not callable(list_fn) or not callable(read_fn):
+            raise ValueError(f"검색 출처는 갈래 이름과 함수 둘이어야 한다: {kind!r}")
+        if not (isinstance(path_prefix, str) and path_prefix.startswith("/") and not path_prefix.endswith("/")):
+            raise ValueError(f"{kind}: 접두는 / 로 시작하고 / 로 끝나지 않는다: {path_prefix!r}")
+        if any(k == kind for k, *_ in self.search_sources):
+            raise ValueError(f"검색 출처가 겹친다: {kind}")
+        self.search_sources.append((kind, list_fn, read_fn, path_prefix))
+
+    def backup(self, kind, name, path_fn):
+        """백업 대상(⑥, 판 E). `kind` 는 "tree" 하나, `path_fn() -> 경로`(호출 시점에 읽는다 — 테스트 격리)."""
+        if kind != "tree" or not callable(path_fn) or not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+            raise ValueError(f"백업 대상은 (\"tree\", [a-z][a-z0-9_]* 이름, 경로 함수)다: {kind!r} {name!r}")
+        if any(n == name for _k, n, _f in self.backups):
+            raise ValueError(f"백업 이름이 겹친다: {name}")
+        self.backups.append((kind, name, path_fn))
+
+    def prefix(self, path_prefix, fn):
+        """GET 접두 행. `path_prefix` 로 시작하는 경로를 전부 `fn` 이 받는다(`fn` 계약은 `get` 과 같다)."""
+        if not (isinstance(path_prefix, str) and len(path_prefix) > 1
+                and path_prefix.endswith("/")):
+            raise ValueError(f"접두는 / 로 시작하고 / 로 끝나는 두 글자 이상이어야 한다: {path_prefix!r}")
+        self.pages.append(_page("GET", path_prefix, fn, "html", kind="prefix"))
+
+    def menu(self, group, path, label, icon, *, after, hotkey):
+        self.menus.append(MenuItem(group, path, label, icon, after, hotkey))
+
+    def link(self, link_id, label, url, *, hotkey=""):
+        """드로어 바로가기(이슈 #1051). site.toml `[[links]]` 뒤에 등록 순서대로 선다. 꼴과 글자
+        겹침은 싣는 자리(host 의 `check_links`)가 잰다 — 걸리면 이 플러그인을 끈다."""
+        self.links.append(LinkItem(link_id, label, url, hotkey))
+
+    def sink(self, name, send):
+        if not callable(send):
+            raise ValueError(f"{name}: 발송 함수가 아니다: {send!r}")
+        if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+            raise ValueError(f"발송처 이름은 [a-z][a-z0-9_]* 꼴이어야 한다: {name!r}")
+        if any(name == n for n, _ in self.sinks):
+            raise ValueError(f"발송처 이름이 겹친다: {name}")
+        self.sinks.append((name, send))
+
+    def provider(self, name, obj):
+        methods = PROVIDER_SLOTS.get(name)
+        if methods is None:
+            raise ValueError(f"모르는 제공자 자리: {name!r} — {sorted(PROVIDER_SLOTS)}")
+        missing = [m for m in methods if not callable(getattr(obj, m, None))]
+        if missing:
+            raise ValueError(f"{name}: 제공자에 메서드가 없다: {missing}")
+        if name in self.providers:
+            raise ValueError(f"제공자 자리가 겹친다: {name}")
+        self.providers[name] = obj
+
+    def batch(self, key, item, *, run=None, gate=None, after_launch=None, trigger="schedule", after=0):
+        """배치 카탈로그 한 줄(③). `item` 은 `batch.CATALOG` 의 값 꼴이고, 그 안의 `run`·`gate`·
+        `after_launch` 이름에 붙을 함수를 같은 이름의 인자로 준다(이름만 있고 함수가 없거나 그 반대면 거절).
+
+        `trigger` 는 `schedule`(제 스케줄 행이 선다)·`push`(훅 전용 — 행을 세우지 않고 저장소 선언
+        `[[on.push]] action = "plugin"` 이 가리킬 때만 돈다, 이슈 #1155 결정 6). `push` 항목은 `seed` 를 가질 수
+        없다. `after` 는 push 뒤 지연 초(0 이상 정수) — 선언이 `after` 를 적지 않았을 때 쓴다. 넣을 때 항목에
+        플러그인 이름(`plugin`)·`trigger`·`after` 를 찍는다 — 선언의 `<플러그인>.<잡 키>` 가 그 이름과 대조된다."""
+        if not (isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9-]*", key)):
+            raise ValueError(f"배치 키는 [a-z][a-z0-9-]* 꼴이어야 한다: {key!r}")
+        if any(k == key for k, _i, _f in self.batches):
+            raise ValueError(f"배치 키가 겹친다: {key}")
+        if trigger not in ("schedule", "push"):
+            raise ValueError(f"{key}: trigger 는 schedule·push 중 하나다: {trigger!r}")
+        if not (isinstance(after, int) and not isinstance(after, bool) and after >= 0):
+            raise ValueError(f"{key}: after 는 0 이상의 정수다: {after!r}")
+        if trigger == "push" and "seed" in item:
+            raise ValueError(f"{key}: trigger=push 항목은 seed 를 가질 수 없다(훅 전용)")
+        fns = {"run": run, "gate": gate, "after_launch": after_launch}
+        for field, fn in fns.items():
+            named = bool(item.get(field))
+            if named != (fn is not None) or (fn is not None and not callable(fn)):
+                raise ValueError(f"{key}: item[{field!r}] 이름과 함수가 짝이 아니다")
+        item = dict(item, plugin=self.name, trigger=trigger, after=after)
+        self.batches.append((key, item, {f: fn for f, fn in fns.items() if fn}))
+
+    def tick(self, name, fn, period_sec=300):
+        """주기 작업(⑤). 판 D 의 러너는 감시기 5분 주기 하나라 300 만 받는다(일반화는 판 C)."""
+        if period_sec != 300:
+            raise ValueError(f"{name}: 주기는 아직 300초만 받는다(판 C 가 연다): {period_sec}")
+        if not callable(fn) or not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+            raise ValueError(f"tick 은 [a-z][a-z0-9_]* 이름과 함수여야 한다: {name!r}")
+        if any(n == name for n, _ in self.ticks):
+            raise ValueError(f"tick 이름이 겹친다: {name}")
+        self.ticks.append((name, fn))
+
+    def fragment(self, slot, fn):
+        """화면 조각(⑦). `fn(**ctx) -> str`. 자리는 `FRAGMENT_SLOTS` 중 하나."""
+        if slot not in FRAGMENT_SLOTS:
+            raise ValueError(f"모르는 조각 자리: {slot!r} — {FRAGMENT_SLOTS}")
+        if not callable(fn):
+            raise ValueError(f"{slot}: 조각 함수가 아니다: {fn!r}")
+        self.fragments.append((slot, fn))
+
+    def op(self, name, spec):
+        """동작 한 줄(⑧). spec 계약은 `ops.check` — 여기서는 같은 플러그인 안의 이름 겹침만 거절한다."""
+        if name in self.ops:
+            raise ValueError(f"동작 이름이 겹친다: {name}")
+        self.ops[name] = dict(spec)
+
+    def schema(self, sql, *, on_issue_delete=None):
+        """표(④, 판 G). 여러 번 불러도 된다. `on_issue_delete(conn, iid)` 는 이슈 행을 지우기 바로
+        앞에서 불린다. SQL 의 계약(새 표 이름만)은 `tracker.check_plugin_schema` 가 잰다."""
+        if not (isinstance(sql, str) and sql.strip()):
+            raise ValueError(f"표 SQL 은 빈 글이 아니어야 한다: {sql!r}")
+        if on_issue_delete is not None and not callable(on_issue_delete):
+            raise ValueError(f"이슈 삭제 훅이 함수가 아니다: {on_issue_delete!r}")
+        self.schemas.append((sql, on_issue_delete))
+
+    def setting(self, spec, *, group=None):
+        """설정 항목(⑥, 판 G). `spec` 은 `defaults.Spec`, `group` 은 `spec.group` 이 핵심 그룹에 없을
+        때 주는 `(그룹 id, 화면 제목)`. 계약은 `defaults.check_specs` — 여기서는 같은 플러그인 안의
+        키 겹침만 거절한다."""
+        key = getattr(spec, "key", None)
+        if any(getattr(s, "key", None) == key for s, _g in self.settings):
+            raise ValueError(f"설정 키가 겹친다: {key}")
+        self.settings.append((spec, tuple(group) if group is not None else None))
+
+    def page_script(self, name):
+        """전 화면 스크립트(판 G). `name` 은 이 플러그인 `web/` 아래 파일 이름(`[a-z][a-z0-9_]*.js`)이다.
+        파일은 싣는 자리(`_load_one`)가 읽는다 — 없으면 그 플러그인을 끈다."""
+        if not (isinstance(name, str) and PAGE_SCRIPT_RE.fullmatch(name)):
+            raise ValueError(f"전 화면 스크립트 이름은 [a-z][a-z0-9_]*.js 꼴이어야 한다: {name!r}")
+        if name in self.page_scripts:
+            raise ValueError(f"전 화면 스크립트가 겹친다: {name}")
+        self.page_scripts.append(name)
+
+    def prompt_piece(self, name, fn):
+        """프롬프트 조각(⑨). 계약은 `prompt_pieces.check` — 여기서는 같은 플러그인 안의 겹침만 거절한다."""
+        if any(n == name for n, _ in self.pieces):
+            raise ValueError(f"프롬프트 조각이 겹친다: {name}")
+        self.pieces.append((name, fn))
+
+
+def fragment_results(slot, **ctx):
+    """자리에 꽂힌 조각의 반환값을 등록 순 목록으로 낸다(값이 글이 아닌 자리 — 판 G).
+    조각 하나의 예외는 그 조각만 빠진다(stderr 한 줄)."""
+    out = []
+    for plugin, fn in FRAGMENTS.get(slot, ()):
+        try:
+            out.append(fn(**ctx))
+        except Exception as e:  # noqa: BLE001 — 조각 하나가 화면을 죽이면 안 된다
+            print(f"[plugin] 조각 실패: {plugin} {slot} — {type(e).__name__}: {e}", file=sys.stderr)
+    return out
+
+
+def render_fragments(slot, **ctx):
+    """자리에 꽂힌 조각을 등록 순으로 잇는다. 조각 하나의 예외는 그 조각만 비운다(stderr 한 줄)."""
+    return "".join(v or "" for v in fragment_results(slot, **ctx))
+
+
+def _batch_check(entries):
+    import batch
+    batch.check_jobs(entries)
+
+
+def _batch_add(entries):
+    import batch
+    batch.add_jobs(entries)
+
+
+def _tick_check(pairs):
+    import tick
+    tick.check(pairs)
+
+
+def _tick_add(pairs):
+    import tick
+    tick.add(pairs)
+
+
+def _ops_check(catalog):
+    import ops
+    ops.check(catalog)
+
+
+def _ops_add(catalog):
+    import ops
+    ops.add(catalog)
+
+
+def _pieces_check(pairs):
+    import prompt_pieces
+    prompt_pieces.check(pairs)
+
+
+def _pieces_add(pairs):
+    import prompt_pieces
+    prompt_pieces.add(pairs)
+
+
+def _schema_check(entries):
+    import tracker
+    tracker.check_plugin_schema(entries)
+
+
+def _schema_add(entries):
+    import tracker
+    tracker.add_plugin_schema(entries)
+
+
+def _settings_check(entries):
+    import defaults
+    defaults.check_specs(entries)
+
+
+def _settings_add(entries):
+    import defaults
+    defaults.add_specs(entries)
+
+
+def _scripts_add(pairs):
+    import ui
+    for stem, text in pairs:
+        ui.add_page_script(stem, text)
+
+
+def _read_page_scripts(name, d, names):
+    """[(자산 이름 줄기, 본문)] — `web/<파일>` 을 읽는다. 없거나 못 읽으면 던진다(그 플러그인을 끈다)."""
+    out = []
+    for n in names:
+        path = os.path.join(d, "web", n)
+        try:
+            with open(path, encoding="utf-8") as f:
+                out.append((f"{name}-{n[:-len('.js')]}", f.read()))
+        except OSError as e:
+            raise FileNotFoundError(f"전 화면 스크립트를 못 읽었다: web/{n} — {e.strerror or e}") from None
+    return out
+
+
+def _search_check(entries, taken):
+    """검색 출처 갈래가 핵심 갈래(`search.KINDS`)나 이미 실린 플러그인 갈래와 겹치면 거절한다 —
+    겹치면 `search_all` 의 결과 딕셔너리에서 한 갈래가 다른 갈래를 덮는다."""
+    if not entries:
+        return
+    import search
+    clash = sorted({k for k, *_ in entries} & (set(taken) | set(search.KINDS)))
+    if clash:
+        raise ValueError(f"검색 출처 갈래를 이미 누가 차지했다: {clash}")
+
+
+def _backups_check(entries, taken=None):
+    """백업 이름이 핵심 트리 이름이나 이미 실린 플러그인 이름과 겹치면 거절한다(스냅숏 안 디렉터리
+    이름이 겹친다). 핵심 이름은 `state_backup._core_sources()` 가 SOT 다 — 함수 안 import 라 순환이 없다."""
+    if not entries:
+        return
+    import state_backup
+    core = {n for _k, n, _p, _t in state_backup._core_sources()}
+    names = [n for _p, _k, n, _f in (BACKUPS if taken is None else taken)]
+    for _k, n, _f in entries:
+        if n in core:
+            raise ValueError(f"백업 이름이 핵심 트리 이름과 겹친다: {n}")
+        if n in names:
+            raise ValueError(f"백업 이름을 이미 누가 쓴다: {n}")
+
+
+def _page(method, path, fn, resp, kind="exact", max_bytes=None):
+    if not (isinstance(path, str) and path.startswith("/")):
+        raise ValueError(f"경로는 / 로 시작하는 글자여야 한다: {path!r}")
+    if not callable(fn):
+        raise ValueError(f"{path}: 페이지 함수가 아니다: {fn!r}")
+    if resp not in routes.RESPS:
+        raise ValueError(f"{path}: resp 는 {routes.RESPS} 중 하나다: {resp!r}")
+    return Page(method, path, fn, resp, kind, max_bytes)
+
+
+def _sample(label):
+    """술어 행 이름(`/issues/<id>/report` 꼴)의 표본 주소 — 자리 표시를 실제 값 꼴로 바꾼다."""
+    return label.replace("<id>", "1").replace("<key>", "k")
+
+
+def _check_pred_samples(table, new_rows):
+    """술어 행 겹침 검사(판 E). `routes.Registry.add` 는 술어끼리 이름만 견주고, 두 술어가 같은
+    경로를 받는 일은 요청 때 `resolve` 가 `AmbiguousRoute` 로 낸다 — 그러면 그 주소가 500 이 된다.
+    그래서 싣기 전에 표의 술어 행마다 표본 주소를 풀어 본다. 둘 이상 맞으면 거절하고, 새 행은
+    제 표본 주소가 제게로 풀려야 한다(앞선 정확·접두 행에 가려진 술어는 오류 형식 그물이 찌를
+    주소를 잃는다). 이름이 주소 꼴이 아닌 행(함수 이름)은 표본이 없어 건너뛴다."""
+    new = {id(r) for r in new_rows}
+    for r in table.routes():
+        if r.kind != "pred" or not r.label.startswith("/"):
+            continue
+        sample = _sample(r.label)
+        try:
+            hit = table.resolve(r.method, sample)
+        except routes.AmbiguousRoute as e:
+            raise ValueError(f"술어 겹침: {e}") from None
+        if id(r) in new and hit is not r:
+            raise ValueError(f"술어 행 {r.label} 의 표본 주소 {sample} 를 "
+                             f"{hit.label if hit else '아무도'} 가 받는다")
+
+
+@dataclasses.dataclass(frozen=True)
+class Host:
+    """등록이 들어갈 실제 자리 — console 이 만들고, 테스트는 가짜를 넣는다.
+
+    route(page, plugin) -> routes.Route : 페이지 행을 라우트 표 한 행으로 감싼다. 행의 종류는
+        `page.kind`(정확·접두)를 따른다.
+    tables : {"GET": routes.Registry, "POST": routes.Registry}
+    check_menu(items) : 넣지 않고 검사만 한다. 안 되면 ValueError.
+    add_menu(items) : 검사를 통과한 항목을 넣는다.
+    check_links(items) · add_links(items) : 드로어 바로가기(`[LinkItem]`, 이슈 #1051)를 검사 / 넣는다.
+        기본은 받고 버리는 자리다 — 콘솔은 `ui.check_ext_links`·`ui.add_ext_links` 를 넘긴다.
+    register_sinks(pairs) : 알림 발송처 `(이름, send)` 묶음을 전부 검사한 뒤 한꺼번에 넣는다.
+        하나라도 안 되면 ValueError 이고 아무것도 안 넣는다.
+    providers : {자리: 제공자} — 기본은 모듈의 `PROVIDERS`. 이미 있는 자리면 그 플러그인을 끈다.
+    check_batch(entries) · add_batch(entries) : 배치 잡 묶음(③)을 넣지 않고 검사 / 넣는다.
+    check_ticks(pairs) · add_ticks(pairs) : tick 묶음(⑤)을 검사 / 넣는다.
+    fragments : 자리 이름을 [(플러그인, fn)] 목록에 잇는 딕셔너리 — 기본은 모듈의 `FRAGMENTS`(⑦).
+    check_ops(catalog) · add_ops(catalog) : 동작 묶음(⑧, 이름 → spec 딕셔너리)을 검사 / 넣는다.
+    check_pieces(pairs) · add_pieces(pairs) : 프롬프트 조각 묶음(⑨)을 검사 / 넣는다.
+    search_sources : 갈래 → (플러그인, list_fn, read_fn, 접두) 딕셔너리 — 기본은 모듈의 `SEARCH_SOURCES`(판 E).
+    backups : [(플러그인, "tree", 이름, path_fn)] — 기본은 모듈의 `BACKUPS`(판 E).
+    check_schema(entries) · add_schema(entries) : 표 묶음(④, `[(플러그인, sql, on_issue_delete)]`)을
+        검사 / 넣는다(판 G — `tracker.check_plugin_schema`·`add_plugin_schema`).
+    check_settings(entries) · add_settings(entries) : 설정 항목 묶음(⑥, `[(spec, group)]`)을 검사 /
+        넣는다(판 G — `defaults.check_specs`·`add_specs`).
+    add_scripts(pairs) : 전 화면 스크립트 `[(자산 이름 줄기, 본문)]` 을 넣는다(판 G — `ui.add_page_script`).
+    context : 콘솔 문맥(이름 → 함수 딕셔너리) — `load_all` 이 `CONSOLE_CTX` 에 더한다(판 G). 기본은 빈 딕셔너리."""
+    route: object
+    tables: dict
+    check_menu: object
+    add_menu: object
+    check_links: object = _links_ignore
+    add_links: object = _links_ignore
+    register_sinks: object = notify.register_sinks
+    providers: dict = dataclasses.field(default_factory=lambda: PROVIDERS)
+    check_batch: object = _batch_check
+    add_batch: object = _batch_add
+    check_ticks: object = _tick_check
+    add_ticks: object = _tick_add
+    fragments: dict = dataclasses.field(default_factory=lambda: FRAGMENTS)
+    check_ops: object = _ops_check
+    add_ops: object = _ops_add
+    check_pieces: object = _pieces_check
+    add_pieces: object = _pieces_add
+    search_sources: dict = dataclasses.field(default_factory=lambda: SEARCH_SOURCES)
+    backups: list = dataclasses.field(default_factory=lambda: BACKUPS)
+    check_schema: object = _schema_check
+    add_schema: object = _schema_add
+    check_settings: object = _settings_check
+    add_settings: object = _settings_add
+    add_scripts: object = _scripts_add
+    context: dict = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class Result:
+    name: str
+    state: str          # loaded · off · failed
+    reason: str = ""
+    path: str = ""
+
+
+def enabled_names(env, configured, internal):
+    """켤 이름 목록(중복 없이, 이름 순)."""
+    raw = env.get("WATCHDOG_PLUGINS")
+    if raw is not None:
+        names = [s.strip() for s in raw.split(",") if s.strip()]
+    elif configured is None:
+        names = list(internal)
+    else:
+        names = list(configured)
+    if config.is_team():
+        # 거절 사유는 `HEADLESS_FAILED` 에 (이름, "team") 으로 남긴다 — 종류가 `HEADLESS_KINDS` 밖이라
+        # 백업의 「켰는데 깨짐」(`k == "backups"`)에는 안 섞인다.
+        for n in sorted(set(names) - set(TEAM_PLUGINS)):
+            HEADLESS_FAILED[(n, "team")] = "팀 모드에서 허용 안 함"
+        names = [n for n in names if n in TEAM_PLUGINS]
+    return sorted(set(names))
+
+
+def discover(roots, results):
+    """{이름: 디렉터리}. 앞 루트가 이긴다. 못 쓰는 것은 results 에 failed 로 남긴다."""
+    found = {}
+    for root in roots:
+        if not os.path.isdir(root):
+            results.append(Result("", "failed", f"플러그인 경로가 없다: {root}", root))
+            continue
+        for entry in sorted(os.listdir(root)):
+            d = os.path.join(root, entry)
+            if not os.path.isfile(os.path.join(d, "plugin.py")):
+                continue
+            if not NAME_RE.fullmatch(entry):
+                results.append(Result(entry, "failed",
+                                      "이름은 [a-z][a-z0-9_]* 꼴이어야 한다", d))
+            elif entry in found:
+                results.append(Result(entry, "failed",
+                                      f"이름이 겹친다 — {found[entry]} 를 쓴다", d))
+            else:
+                found[entry] = d
+    return found
+
+
+def _find_enabled(env, plugins_dir, configured, results):
+    """(찾은 {이름: 디렉터리}, 켤 이름 목록, 정규화된 플러그인 루트) — `load_all`·`prepare_paths`·
+    `load_sinks` 가 같은 규칙으로 찾고 켜도록 한 자리에 둔다."""
+    plugins_dir = os.path.abspath(plugins_dir or PLUGINS_DIR)
+    configured = config.PLUGINS_ENABLED if configured is ... else configured
+    extra = config.plugin_path(env)     # env → site.toml `plugins.path`(이슈 #1050)
+    found = discover([plugins_dir, *extra], results)
+    # 바깥 경로를 준 것 자체가 켜겠다는 뜻이다(결정 947.14) — 찾은 것 전부가 기본값이다.
+    return found, enabled_names(env, configured, list(found))
+
+
+def load_all(host, *, plugins_dir=None, env=None, configured=...):
+    """찾고 켤 것만 싣는다. [Result](실패 포함). 실패는 stderr 에만 적는다 — 알림은 report."""
+    env = os.environ if env is None else env
+    CONSOLE_CTX.update(host.context)
+    results = []
+    found, want = _find_enabled(env, plugins_dir, configured, results)
+    for name in sorted(found):
+        if name not in want:
+            results.append(Result(name, "off", path=found[name]))
+    for name in want:
+        if name not in found:
+            results.append(Result(name, "failed", "켤 목록에 있는데 못 찾았다"))
+        else:
+            results.append(_load_one(host, name, found[name]))
+    for r in results:
+        if r.state == "failed":
+            print(_message(r), file=sys.stderr)
+    return results
+
+
+def prepare_paths(env=None, plugins_dir=None):
+    """켠 플러그인 디렉터리를 sys.path 끝에 얹고 돌려준다(이름 순). 등록은 안 한다.
+
+    별도 프로세스(watch·subexec)가 플러그인 안 모듈을 평면 이름으로 import 하는 길이다.
+    찾는 곳·켤 목록은 `load_all` 과 같다. 못 찾은 이름과 못 쓰는 디렉터리는 조용히 건너뛴다 —
+    그 보고는 콘솔이 `load_all` 로 한다. 실린 모듈이 가려지는지 재는 `_check_shadow` 도 안 돈다 —
+    별도 프로세스는 경로만 있으면 된다."""
+    env = os.environ if env is None else env
+    found, want = _find_enabled(env, plugins_dir, ..., [])
+    dirs = [found[n] for n in want if n in found]
+    for d in dirs:
+        if d not in sys.path:
+            sys.path.append(d)
+    return dirs
+
+
+def load_headless(kinds, env=None, plugins_dir=None):
+    """켠 플러그인의 화면 밖 자리(`HEADLESS_KINDS` 중 `kinds`)만 넣는다(콘솔 밖 프로세스용).
+    넣은 (이름, 종류) 목록을 돌려준다.
+
+    batch·merge-worker·remind·calsync·watch 는 별도 프로세스라 콘솔의 `load_all` 이 넣은 것을
+    못 본다. 발송처는 `notify._dispatch` 가, 배치 잡은 `batch.run_due` 가, tick 은 `tick.main` 이
+    필요할 때 부른다. 동작(`"ops"`)은 subexec 가, 프롬프트 조각(`"pieces"`)은 배치 잡과 함께 `batch.run_due` 가
+    (머지 워커에서는 `prompt_pieces.issue_chat` 이 처음 불릴 때) 부른다. 표(`"schema"`, 판 G)는 플러그인 표를
+    쓰는 콘솔 밖 프로세스(calsync)가 부른다. 플러그인은 프로세스당 한 번 싣고(`_HEADLESS`), 종류마다 한 번 넣는다
+    (`_APPLIED`) — 먼저 부른 쪽이 발송처만 원했어도 뒤에 배치를 원하면 그때 배치를 넣는다.
+    `load_all` 이 실은 플러그인과 `load_all` 이 끈 플러그인(`_FAILED`)은 건너뛴다. 플러그인 하나의
+    실패는 stderr 한 줄로 삼키고 `HEADLESS_FAILED` 에 (이름, 종류) 로 남긴다 — 켠 목록에 있는데 못
+    찾은 것·못 실은 것·자리 검사에 걸린 것이다. 안 켠 플러그인은 남지 않는다."""
+    env = os.environ if env is None else env
+    bad = sorted(set(kinds) - set(HEADLESS_KINDS))
+    if bad:
+        raise ValueError(f"모르는 종류: {bad}")
+    found, want = _find_enabled(env, plugins_dir, ..., [])
+    done = []
+    for name in want:
+        if name not in found:
+            _headless_fail(name, kinds, "켤 목록에 있는데 못 찾았다")
+            continue
+        reg = _HEADLESS.get(name)
+        if reg is None:
+            reg, why = _exec_register(name, found[name])
+            if reg is None:
+                if why:
+                    _headless_fail(name, kinds, why)
+                continue
+        for kind in kinds:
+            if (name, kind) in _APPLIED:
+                continue
+            try:
+                if kind == "sinks":
+                    notify.register_sinks(reg.sinks)
+                elif kind == "batch":
+                    _batch_check(reg.batches)
+                    _batch_add(reg.batches)
+                elif kind == "ticks":
+                    _tick_check(reg.ticks)
+                    _tick_add(reg.ticks)
+                elif kind == "ops":
+                    _ops_check(reg.ops)
+                    _ops_add(reg.ops)
+                elif kind == "backups":
+                    _backups_check(reg.backups)
+                    BACKUPS.extend((name, *b) for b in reg.backups)
+                elif kind == "schema":
+                    schemas = [(name, sql, hook) for sql, hook in reg.schemas]
+                    _schema_check(schemas)
+                    _schema_add(schemas)
+                else:
+                    _pieces_check(reg.pieces)
+                    _pieces_add(reg.pieces)
+            except Exception as e:  # noqa: BLE001
+                print(f"[plugin] {kind} 등록 실패: {name} — {type(e).__name__}: {e}", file=sys.stderr)
+                _headless_fail(name, (kind,), f"{kind} 등록 실패 — {type(e).__name__}: {e}")
+                continue
+            _APPLIED.add((name, kind))
+            HEADLESS_FAILED.pop((name, kind), None)
+            done.append((name, kind))
+    return done
+
+
+def _headless_fail(name, kinds, why):
+    for kind in kinds:
+        if (name, kind) not in _APPLIED:
+            HEADLESS_FAILED[(name, kind)] = why
+
+
+def load_sinks(env=None, plugins_dir=None):
+    """발송처만(판 A 의 이름 — `notify._load_plugin_sinks` 가 부른다). 넣은 발송처 이름 목록."""
+    found_names = [n for n, k in load_headless(("sinks",), env, plugins_dir)]
+    return [s for n in found_names for s, _ in _HEADLESS[n].sinks]
+
+
+def _exec_register(name, d):
+    """`(Reg, None)` 또는 `(None, 사유)`. 사유가 None 이면 실패가 아니다(콘솔이 이미 실었다).
+    가림 검사(`_check_shadow`)도 `_load_one` 과 같이 한다 — 옛 최상위 파일이 플러그인 모듈을 가리면
+    콘솔 밖에서도 끈다(가려진 모듈로 반쯤 도는 것보다 실패로 드러나는 편이 낫다)."""
+    if name in _FAILED:
+        # load_all 이 껐다 — 여기서 다시 실으면 검사를 건너뛴 반쪽 등록이 된다
+        return None, "콘솔 등록(load_all)이 껐다"
+    if f"wdplugin_{name}" in sys.modules and name not in _HEADLESS:
+        return None, None   # load_all 이 실었다 — 그쪽이 이미 넣었다
+    added = d not in sys.path
+    if added:
+        sys.path.append(d)
+    modname = f"wdplugin_{name}"
+    try:
+        spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[modname] = mod
+        spec.loader.exec_module(mod)
+        register = getattr(mod, "register", None)
+        if not callable(register):
+            raise TypeError("plugin.py 에 register(reg) 가 없다")
+        reg = Reg(name)
+        register(reg)
+        _check_shadow(d)
+    except Exception as e:  # noqa: BLE001 — 한 플러그인의 실패가 다른 일을 막으면 안 된다
+        sys.modules.pop(modname, None)
+        if added:
+            sys.path.remove(d)
+        why = f"{type(e).__name__}: {e}"
+        print(f"[plugin] 등록 실패: {name} — {why}", file=sys.stderr)
+        return None, why
+    _HEADLESS[name] = reg
+    return reg, None
+
+
+def _load_one(host, name, d):
+    added = d not in sys.path
+    if added:
+        sys.path.append(d)
+    modname = f"wdplugin_{name}"
+    try:
+        spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[modname] = mod
+        spec.loader.exec_module(mod)
+        register = getattr(mod, "register", None)
+        if not callable(register):
+            raise TypeError("plugin.py 에 register(reg) 가 없다")
+        reg = Reg(name)
+        register(reg)
+        rows = [host.route(p, name) for p in reg.pages]
+        for method, table in host.tables.items():
+            mine = [r for r in rows if r.method == method]
+            _check_pred_samples(routes.Registry(table.routes() + mine), mine)
+        host.check_menu(reg.menus)
+        host.check_links(reg.links)
+        taken = sorted(set(reg.providers) & set(host.providers))
+        if taken:
+            raise ValueError(f"제공자 자리를 이미 누가 차지했다: {taken}")
+        _check_shadow(d)
+        host.check_batch(reg.batches)
+        host.check_ticks(reg.ticks)
+        host.check_ops(reg.ops)
+        host.check_pieces(reg.pieces)
+        _search_check(reg.search_sources, host.search_sources)
+        _backups_check(reg.backups, host.backups)
+        schemas = [(name, sql, hook) for sql, hook in reg.schemas]
+        host.check_schema(schemas)
+        host.check_settings(reg.settings)
+        scripts = _read_page_scripts(name, d, reg.page_scripts)
+        host.register_sinks(reg.sinks)
+    except Exception as e:  # noqa: BLE001 — 어떤 실패든 이 플러그인만 끈다
+        sys.modules.pop(modname, None)
+        if added:
+            sys.path.remove(d)
+        _FAILED.add(name)
+        return Result(name, "failed", f"{type(e).__name__}: {e}", d)
+    _FAILED.discard(name)
+    for r in rows:
+        host.tables[r.method].add(r)
+    host.add_menu(reg.menus)
+    host.add_links(reg.links)
+    host.providers.update(reg.providers)
+    host.add_batch(reg.batches)
+    host.add_ticks(reg.ticks)
+    host.add_ops(reg.ops)
+    host.add_pieces(reg.pieces)
+    for slot, fn in reg.fragments:
+        host.fragments[slot].append((name, fn))
+    for kind, list_fn, read_fn, prefix in reg.search_sources:
+        host.search_sources[kind] = (name, list_fn, read_fn, prefix)
+    host.backups.extend((name, *b) for b in reg.backups)
+    host.add_schema(schemas)
+    host.add_settings(reg.settings)
+    host.add_scripts(scripts)
+    _APPLIED.update((name, k) for k in HEADLESS_KINDS)
+    return Result(name, "loaded", path=d)
+
+
+def _check_shadow(d):
+    """이 디렉터리의 모듈 이름으로 이미 실린 것이 다른 파일이면 던진다."""
+    real = os.path.realpath(d)
+    for entry in os.listdir(d):
+        stem, ext = os.path.splitext(entry)
+        if ext != ".py" or stem == "plugin":
+            continue
+        mod = sys.modules.get(stem)
+        where = os.path.realpath(getattr(mod, "__file__", "") or "") if mod else ""
+        if mod is not None and os.path.dirname(where) != real:
+            raise ImportError(f"{stem} 가 {where or '(내장)'} 에서 실렸다 — "
+                              f"같은 이름의 다른 파일이 플러그인 모듈을 가린다")
+
+
+def _message(r):
+    return f"플러그인 꺼짐: {r.name or r.path} — {r.reason}"
+
+
+def report(results, emit=None, today=None):
+    """실패마다 알림함에 한 건씩 남긴다(같은 플러그인은 하루 한 번). 알림이 죽어도 던지지 않는다."""
+    emit = emit or _emit
+    day = today or time.strftime("%Y-%m-%d")
+    for r in results:
+        if r.state != "failed":
+            continue
+        try:
+            emit(r, _message(r), f"plugin-fail:{r.name or r.path}:{day}")
+        except Exception as e:  # noqa: BLE001 — 알림이 죽어도 콘솔은 뜬다
+            print(f"플러그인 실패를 알림함에 못 남겼다: {e}", file=sys.stderr)
+
+
+def _emit(r, msg, dedup):
+    import notify
+    notify.emit("other", f"플러그인 꺼짐: {r.name or r.path}", body=r.reason[:400],
+                prio=4, dedup=dedup, tags=["warning"])

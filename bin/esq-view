@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""esq-view — 저장소 안의 파일을 **관제소에서 렌더된 채로** 여는 링크(이슈 #371).
+
+    bin/esq-view <경로>[:행] [--ref <ref>]
+
+`esq-open` 의 이웃이다. 갈리는 축은 *무엇으로 여느냐*다:
+
+- **esq-open → code-server** — 고칠 파일, 특정 행 지목, 소스 읽기.
+- **esq-view → 관제소 `/code`** — *읽을* 문서. 마크다운이 렌더돼 나오고 폰에서
+  바로 읽힌다. code-server 의 마크다운 미리보기는 webview 계층이라 **그 기기에
+  mkcert CA 가 깔려 있어야** 뜨는데, 폰은 대개 안 깔려 있어 빈 화면이 된다.
+
+`/code` 는 체크아웃이 아니라 **오브젝트 DB** 에서 읽는다 — 워크트리 브랜치도,
+체크아웃 안 된 브랜치도 열린다. 대신 **커밋된 것만 보인다**: 미커밋 파일이면
+링크는 내되 그 사실을 stderr 로 경고한다(stdout 은 URL 한 줄이라는 계약을
+`esq-open` 과 똑같이 지킨다 — `U=$(bin/esq-view f)` 가 그대로 쓰인다).
+
+경로는 realpath 로 푼다 — 팀 repo 의 `.claude/` 처럼 **심링크로 들어간 파일은
+진짜 사는 저장소**(claude-home)로 풀려 나온다. 그게 맞는 답이다.
+
+**관제소 미등록 저장소는 GitHub blob URL 로 폴백한다**(이슈 #977) — `MERGE_REPOS` 에
+없는 개인 저장소는 관제소 `/code` 가 못 열지만, origin 이 GitHub 면
+그쪽이 마크다운을 렌더해 준다. 거절하면 `spec_link_gate` 훅이 그 저장소 세션을
+지킬 방법 없이 매 턴 막는다. GitHub 은 push 된 것만 보이므로 ref·파일 경고는
+`origin/<ref>` 기준으로 낸다. origin 이 GitHub 이 아니면 종전대로 거절한다.
+"""
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import config  # noqa: E402
+
+
+def die(msg):
+    sys.exit(f"esq-view: {msg}")
+
+
+GITHUB_RE = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def github_slug(top):
+    """origin 이 GitHub 면 `owner/repo`, 아니면 ""."""
+    r = subprocess.run(("git", "-C", top, "remote", "get-url", "origin"),
+                       capture_output=True, text=True)
+    m = GITHUB_RE.match(r.stdout.strip()) if r.returncode == 0 else None
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def repo_identity(d):
+    """(top, main_repo, 관제소 키, GitHub slug) — 키가 있으면 slug 는 안 잰다.
+
+    `spec_link_gate` 훅도 이걸로 \"관제소 미등록 + GitHub\" 를 판정한다(같은
+    판정을 두 곳에 두면 한쪽만 고쳐지는 순간 훅이 esq-view 가 낸 URL 을 막는다).
+    """
+    top = os.path.realpath(git(d, "rev-parse", "--path-format=absolute", "--show-toplevel"))
+    common = git(d, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # 워크트리든 메인 체크아웃이든 common 은 **메인 저장소의** .git 을 가리킨다.
+    main_repo = os.path.dirname(common) if os.path.basename(common) == ".git" else common
+    main_repo = os.path.realpath(main_repo)
+    key = next((k for k, spec in config.MERGE_REPOS.items()
+                if os.path.realpath(os.path.expanduser(spec["path"])) == main_repo), "")
+    return top, main_repo, key, ("" if key else github_slug(top))
+
+
+def git(cwd, *args):
+    r = subprocess.run(("git", "-C", cwd) + args, capture_output=True, text=True)
+    if r.returncode:
+        die(f"git {' '.join(args)} 실패 — {r.stderr.strip() or r.returncode}")
+    return r.stdout.strip()
+
+
+def resolve(arg, ref_override=""):
+    """(url, warning) 을 낸다. 경로 해석 실패는 die."""
+    line = ""
+    if ":" in arg:
+        head, _, tail = arg.rpartition(":")
+        if head and tail.isdigit():
+            arg, line = head, tail
+    path = os.path.realpath(os.path.expanduser(arg))
+    if not os.path.exists(path):
+        die(f"그런 경로가 없다 — {path}")
+    d = path if os.path.isdir(path) else os.path.dirname(path)
+
+    # **realpath 로 맞춘다** — path 는 이미 realpath 인데 git 이 낸 toplevel 은
+    # 심링크를 남길 수 있어, 저장소가 심링크 뒤에 있으면 relpath 가 `../..` 로
+    # 튄다(2026-09-06 변이 주입에서 드러난 자리).
+    top, main_repo, key, slug = repo_identity(d)
+    if not key and not slug:
+        die(f"등록되지 않은 저장소다(origin 도 GitHub 이 아니다) — {main_repo}\n"
+            f"  아는 저장소: {', '.join(config.MERGE_REPOS)}")
+
+    ref = ref_override or git(d, "rev-parse", "--abbrev-ref", "HEAD")
+    if ref == "HEAD":  # detached — sha 로 연다
+        ref = git(d, "rev-parse", "HEAD")
+
+    rel = os.path.relpath(path, top)
+    if rel.startswith(".."):
+        # 불변식이다 — top 은 path 자신의 디렉터리에서 뽑고 둘 다 realpath 라
+        # 정상 경로로는 안 걸린다(그래서 변이 주입으로도 안 잡힌다). 리팩터가
+        # 그 전제를 깨면 조용히 남의 파일을 가리키느니 여기서 죽는 게 낫다.
+        die(f"저장소 밖이다 — {path}")
+
+    # **ref 부재와 파일 부재를 갈라 말한다** — 합치면 남의 저장소 ref 를 준
+    # 실수가 "미커밋인가 보다"로 읽혀 원인을 못 찾는다(2026-09-06 실측:
+    # claude-home 파일에 `--ref develop` 을 줬더니 파일 탓으로 나왔다).
+    if slug:
+        return _github_url(top, slug, ref, rel, line)
+
+    warn = ""
+    if subprocess.run(("git", "-C", top, "rev-parse", "--verify", "--quiet",
+                       f"{ref}^{{commit}}"), capture_output=True).returncode:
+        warn = f"⚠ {key} 저장소에 `{ref}` 라는 ref 가 없다 — 링크는 404 로 뜬다"
+    elif subprocess.run(("git", "-C", top, "cat-file", "-e", f"{ref}:{rel}"),
+                        capture_output=True).returncode:
+        warn = (f"⚠ {ref} 에 아직 없는 파일이다(미커밋이거나 다른 브랜치의 것) — "
+                f"링크는 404 로 뜬다")
+
+    base = os.environ.get("WATCHDOG_OPS", config.OPS_SVC_BASE).rstrip("/")
+    url = (f"{base}/code/{urllib.parse.quote(key, safe='')}"
+           f"/{urllib.parse.quote(ref, safe='')}/blob/{urllib.parse.quote(rel)}")
+    if line:
+        url += f"#L{line}"
+    return url, warn
+
+
+def _github_url(top, slug, ref, rel, line):
+    """관제소 미등록 저장소의 폴백 — GitHub 은 push 된 것만 보이니 origin 기준으로 경고한다."""
+    remote = ref if len(ref) == 40 and all(c in "0123456789abcdef" for c in ref) \
+        else f"origin/{ref}"
+    warn = ""
+    if subprocess.run(("git", "-C", top, "rev-parse", "--verify", "--quiet",
+                       f"{remote}^{{commit}}"), capture_output=True).returncode:
+        warn = f"⚠ GitHub({slug}) 에 `{ref}` 가 아직 없다(push 전) — 링크는 404 로 뜬다"
+    elif subprocess.run(("git", "-C", top, "cat-file", "-e", f"{remote}:{rel}"),
+                        capture_output=True).returncode:
+        warn = (f"⚠ {remote} 에 아직 없는 파일이다(미커밋이거나 push 전) — "
+                f"링크는 404 로 뜬다")
+    url = (f"https://github.com/{slug}/blob/{urllib.parse.quote(ref, safe='')}"
+           f"/{urllib.parse.quote(rel)}")
+    if line:
+        url += f"#L{line}"
+    return url, warn
+
+
+def main(argv):
+    args, ref = [], ""
+    it = iter(argv)
+    for a in it:
+        if a == "--ref":
+            ref = next(it, "")
+        elif a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        else:
+            args.append(a)
+    if len(args) != 1:
+        die("사용법: esq-view <경로>[:행] [--ref <ref>]")
+    url, warn = resolve(args[0], ref)
+    if warn:
+        print(warn, file=sys.stderr)
+    print(url)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

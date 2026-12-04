@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""coord-approve — 이슈 조정자가 계획 승인 뒤 새 조각 안k 를 스스로 승인해 만든다(이슈 #1963 판 3).
+
+    bin/coord-approve <조정 이슈> <안k> "<조각 제목>" --size <S|M> --body-file <설명.md>
+        --why "<합격선 안인 까닭>" [--dep <번호들>]
+
+현재 이슈 조정자(조정자 칸의 세션)만 부른다. 관제소가 검사한다 — 위임 처분이 켜져 있고, 부른 세션이 조정자이고,
+조정 이슈가 열려 있고, 그 이슈의 가장 최근 「계획 승인」 결정에 사람이 1번(승인)으로 답했고, 오늘 위임 처분 상한
+안이고, 위험 표지(조정 이슈 태그·조각 제목·본문·근거의 위험 낱말)가 없고, 크기가 S·M 일 때만 만든다. L 은 서버가
+「크기」로 거절한다 — 결정으로 묻는다.
+
+만든 조각은 조정 이슈 밑에 달리고 표식 hold:no-launch·위임대기 가 붙어 띄우지 않는다. 조정 이슈에는 자체 결정
+`새 조각 <안k> 승인` 과 `[위임 처분] 자가 승인 <안k> → #<새 번호> 「<제목>」` 줄이 남는다. `--dep` 은 쉼표로 가른
+선행 이슈 번호다. 관제소는 원장을 고치지 않는다 — 응답대로 원장의 안k 를 #<새 번호>·「대기」로 쓰고 issue-scope 로
+합격선을 박는다. 띄움은 보류 풀림 사건이 온 뒤 coord-launch 로 한다.
+
+응답(표준 출력 두 줄):
+    자가 승인 <안k> → #<새 번호> 「<제목>」 — 띄우지 않는다(hold:no-launch·위임대기) · 결정 <조정 이슈>.<번호>
+    다음: 원장의 <안k> 를 #<새 번호>·「대기」로 쓰고 <관제소>/bin/issue-scope <새 번호> 로 합격선을 박아라. …
+
+종료 코드: 0 만듦 · 3 서버가 거절함(`거절(<키>): <사유> — 결정으로 물어라` 를 찍는다 — 그 조각은
+`[결정 필요] 새 조각 안k 승인` 으로 묻는다. 「같은 일」만 「결정으로 물어라」 없이 끝난다 — 그 일은 이미 열린
+조각이니 거절문대로 원장을 고친다: 원장에 아직 없으면 그 번호를 쓰고, 이미 원장 행이면 겹친 안k 를 지운다) · 1 그 밖(인자 실수·입력 거절·관제소에 못 닿음·일부만 됨).
+일부만 됐다는 응답이면 다시 부르지 마라. 관제소에 못 닿았거나 응답을 못 받았으면 승인이 이미 됐을 수 있다 —
+다시 부르기 전에 조정 이슈 로그에서 `[위임 처분] 자가 승인 <안k>` 줄을 찾아 있으면 그 번호를 원장에 쓴다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — issue-dispose 와 같은 관례다."""
+import os
+import re
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+SIZES = ("S", "M", "L")           # L 도 보낸다 — 서버가 「크기」로 거절해 거절 줄이 요약에 실린다
+DRAFT_RE = re.compile(r"\A안[1-9][0-9]{0,2}\Z")   # disposition._DRAFT_RE 와 같은 꼴(서버가 다시 잰다)
+DEPS_RE = re.compile(r"\A[0-9]+(?:,[0-9]+)*\Z")
+USAGE = ('usage: coord-approve <조정 이슈> <안k> "<조각 제목>" --size <S|M> --body-file <설명.md> '
+         '--why "<합격선 안인 까닭>" [--dep <번호들>]')
+_VALUED = ("--size", "--body-file", "--why", "--dep")
+
+
+def parse_args(args):
+    """→ (폼 dict, 조정 이슈) 또는 오류 글. 제목이 `-` 로 시작해도 옵션으로 오인하지 않게 옵션 꼴 낱말만 옵션이다
+    (issue-dispose 와 같다)."""
+    opts, pos = {}, []
+    rest = list(args)
+    while rest:
+        a = rest.pop(0)
+        if a in _VALUED:
+            if not rest:
+                return f"{a} 에 값이 없다\n{USAGE}"
+            opts[a] = rest.pop(0)
+        elif cli_option_shaped(a):
+            return f"모르는 옵션이다: {a}\n{USAGE}"
+        else:
+            pos.append(a)
+    if len(pos) != 3:
+        return USAGE
+    cid, draft, title = pos[0], pos[1].strip(), pos[2].strip()
+    if not cid.isdecimal():
+        return f"조정 이슈 번호가 아니다: {cid!r}\n{USAGE}"
+    if not DRAFT_RE.fullmatch(draft):
+        return f"안번호는 원장의 「안k」 꼴이다: {draft!r}\n{USAGE}"
+    if not title:
+        return "조각 제목이 비었다"
+    size = opts.get("--size", "").strip()
+    if size not in SIZES:
+        return f"--size 는 S·M 이다 — L 은 관제소가 「크기」로 거절한다(받은 값 {size or '없음'})\n{USAGE}"
+    why = opts.get("--why", "").strip()
+    if not why:
+        return "--why 가 없다 — 합격선 안인 까닭을 적어라"
+    path = opts.get("--body-file", "")
+    if not path:
+        return "--body-file 이 있어야 한다 — 조각 본문(무엇을·합격선 요지)을 파일로 준다"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+    except OSError as e:
+        return f"본문 파일을 못 읽었다: {e}"
+    if not body.strip():
+        return f"본문 파일이 비었다: {path}"
+    deps = opts.get("--dep", "").replace(" ", "")
+    if deps and not DEPS_RE.fullmatch(deps):
+        return f"--dep 은 쉼표로 가른 이슈 번호다: {opts['--dep']!r}"
+    form = {"draft": draft, "title": title, "body": body, "size": size, "deps": deps, "why": why}
+    return form, int(cid)
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args):
+        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return 0
+    got = parse_args(args)
+    if isinstance(got, str):
+        print(got, file=sys.stderr)
+        return 1
+    form, cid = got
+    token, base = cli_token()
+    if not token:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        return 1
+    base = base.rstrip("/")
+    try:
+        with cli_request("coord-approve", f"/issues/{cid}/approve", data=form, method="POST",
+                         headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+        return 0
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace").strip()[:1200]
+        if e.code == 409:
+            print(text)
+            return 3
+        print(f"승인하지 못했다 {e.code}: {text}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        # 요청이 닿고 응답만 잃었을 수 있다(시간 초과·끊김) — 그때 다시 부르면 같은 안k 가 두 번 승인된다(최종 리뷰 I1).
+        draft = form["draft"]
+        print(f"관제소에 닿지 못했다({base}): {e}\n"
+              f"승인이 이미 됐을 수 있다 — 다시 부르기 전에 조정 이슈 #{cid} 로그에서 "
+              f"`[위임 처분] 자가 승인 {draft}` 줄을 찾아라. 있으면 그 번호를 원장의 {draft} 에 쓰고 다시 부르지 마라",
+              file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

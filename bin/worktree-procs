@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""worktree-procs — 지워진 워크트리에 남은 프로세스를 보고 거둔다(이슈 #1635).
+
+    worktree-procs                 # 목록 — 거둘 것과 남길 것(사유), 워크트리별 메모리 합
+    worktree-procs --reap          # 주인 없는 것을 거둔다(SIGTERM → 3초 → SIGKILL)
+    worktree-procs --under <경로>  # 그 워크트리 아래만
+    worktree-procs --json
+
+손으로 워크트리를 지운 뒤(`git worktree remove`·`rm -rf`) 남은 것을 볼 때 쓴다. 머지 큐는
+지울 때와 매 tick 에 같은 판정(`worktree_procs.classify`)으로 스스로 거둔다.
+종료코드: 0 정상(남은 것이 없거나 다 거뒀다) · 1 남긴 것이 있다 · 2 인자 오류."""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import worktree_procs as wp  # noqa: E402
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="worktree-procs", description=__doc__.split("\n")[0])
+    ap.add_argument("--reap", action="store_true", help="주인 없는 것을 거둔다")
+    ap.add_argument("--under", help="이 워크트리 경로 아래만")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    res = wp.sweep(under=a.under, dry_run=not a.reap)
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 1 if res["kept"] else 0
+    verb = "거둠" if a.reap else "거둘 것"
+    print(f"{verb} {len(res['reaped'])}개 · {res['reaped_kb'] // 1024}MB")
+    for p in res["reaped"]:
+        print(f"  {p['rss_kb'] // 1024:>5}MB  {wp.brief(p)}")
+    print(f"남길 것 {len(res['kept'])}개")
+    for p in res["kept"]:
+        print(f"  {p['rss_kb'] // 1024:>5}MB  {wp.brief(p)}  ← {p['reason']}")
+    if res["kept"]:
+        print("남길 것은 사유를 보고 직접 정리해라(kill <pid>).")
+    return 1 if res["kept"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""캡처 도우미 — 세션과 독립 확인자가 같은 인자로 증거를 남긴다(이슈 #731, spec §5.3).
+
+  capture shot --url URL --out FILE.png [--width 1280] [--height 900] [--selector CSS]
+               [--wait-for CSS] [--full-page] [--selector-timeout MS] [--fallback-viewport]
+               [--trust-spki B64]
+  capture run  --out FILE.json [--cwd DIR] -- <명령>
+
+shot 은 Node Playwright(chromium, headless)로 찍는다(capture.mjs). 모듈은
+PLAYWRIGHT_MODULE 에서 찾고 없으면 종료 코드 2 다 — 이 머신에 파이썬 playwright 는 없다.
+--fallback-viewport 는 선택자가 MS 안에 안 보이면 그 자리 대신 뷰포트를 찍고 종료 코드 3 으로
+알린다(관제소 마킹 「이 이슈 세션에 보내기」, 이슈 #1181 — 패널 안 요소는 새로 연 화면에 없다).
+--trust-spki 는 그 공개키(SPKI sha256 base64)의 인증서만 믿지 않아도 받는다 — 관제소가 제 화면을
+찍을 때 제 인증서를 넘긴다(Chromium `--ignore-certificate-errors-spki-list`).
+run 은 명령을 bash -c 로 돌려 cmd, cwd, exit, output, at, head 를 JSON 으로 남긴다.
+명령이 실패해도 기록은 남기고 0 으로 끝난다 — 버그 수리의 전 증거는 실패가 정답이다.
+`--` 뒤 낱말이 하나면 셸 문자열 그대로(파이프 가능), 여럿이면 따옴표를 살려 묶는다.
+"""
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))   # 옛 자리 심링크로 불려도 capture.mjs 옆
+DEFAULT_PW = os.path.expanduser('~/git/EdgeSquare/tests/e2e/node_modules/playwright')
+OUTPUT_MAX = 64 * 1024
+FALLBACK_RC = 3      # --fallback-viewport 가 선택자 대신 뷰포트를 찍었다
+
+
+def _head(cwd):
+    r = subprocess.run(['git', '-C', cwd, 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def cmd_run(a):
+    words = a.cmd[1:] if a.cmd[:1] == ['--'] else a.cmd
+    if not words:
+        print('capture run: -- 뒤에 명령이 없다', file=sys.stderr)
+        return 2
+    cmd = words[0] if len(words) == 1 else shlex.join(words)
+    cwd = os.path.abspath(a.cwd or os.getcwd())
+    at = datetime.now().astimezone().isoformat(timespec='seconds')
+    p = subprocess.run(['bash', '-c', cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    cut = len(p.stdout) > OUTPUT_MAX
+    text = p.stdout[:OUTPUT_MAX].decode('utf-8', 'replace')
+    if cut:
+        text += f'\n… (64KB 에서 잘랐다 — 원래 {len(p.stdout):,}바이트)\n'
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, 'w', encoding='utf-8') as f:
+        json.dump({'cmd': cmd, 'cwd': cwd, 'exit': p.returncode, 'output': text, 'at': at,
+                   'head': _head(cwd), 'truncated': cut}, f, ensure_ascii=False, indent=1)
+    print(f'exit={p.returncode} → {out}')
+    _warn_source_read(cmd, cwd, out)
+    return 0
+
+
+def _warn_source_read(cmd, cwd, out):
+    """세션 증거(before/·after/ 아래)가 저장소 원문을 읽으면 찍는 자리에서 한 줄 경고한다(#1063) —
+    리포트 때 거절 5 로 알면 운영 조치의 전 상태처럼 다시 못 찍는 증거가 있다. 종료 코드와 파일은
+    그대로 두고, 확인자 회차(check/<N>/)에는 경고하지 않는다. 경고가 capture 를 깨지는 않는다."""
+    if os.path.basename(os.path.dirname(out)) not in ('before', 'after'):
+        return
+    try:
+        sys.path.insert(0, HERE)
+        import proof
+        hit = proof.reads_repo_source({'cmd': cmd, 'cwd': cwd})
+    except Exception:
+        return
+    if hit:
+        print(f'WARNING: 이 증거는 저장소 파일 원문을 읽는다(`{proof._head(hit)}`) — 리포트가 거절 5 로 '
+              f'거절한다(조사 항목이면 괜찮다). {proof.SOURCE_READ_ADVICE}', file=sys.stderr)
+
+
+def cmd_shot(a):
+    module = os.environ.get('PLAYWRIGHT_MODULE') or DEFAULT_PW
+    if not os.path.exists(module):
+        print(f'capture shot: Playwright 모듈이 없다 — {module} (PLAYWRIGHT_MODULE 로 바꿀 수 있다)',
+              file=sys.stderr)
+        return 2
+    if not shutil.which('node'):
+        print('capture shot: node 가 PATH 에 없다', file=sys.stderr)
+        return 2
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    spec = {'module': module, 'url': a.url, 'out': out, 'width': a.width, 'height': a.height,
+            'selector': a.selector, 'waitFor': a.wait_for, 'fullPage': a.full_page,
+            'selectorTimeout': a.selector_timeout, 'fallbackViewport': a.fallback_viewport,
+            'trustSpki': a.trust_spki}
+    r = subprocess.run(['node', os.path.join(HERE, 'capture.mjs'), json.dumps(spec)])
+    missed = r.returncode == FALLBACK_RC and a.fallback_viewport
+    if r.returncode != 0 and not missed:
+        return r.returncode
+    if not os.path.isfile(out):
+        print(f'capture shot: 파일이 안 생겼다 — {out}', file=sys.stderr)
+        return 1
+    print(out)
+    return FALLBACK_RC if missed else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='capture', description='증거 캡처 — 화면(shot)과 명령 출력(run)')
+    sub = ap.add_subparsers(dest='what', required=True)
+    s = sub.add_parser('shot', help='주소를 열어 PNG 로 찍는다')
+    s.add_argument('--url', required=True)
+    s.add_argument('--out', required=True)
+    s.add_argument('--width', type=int, default=1280)
+    s.add_argument('--height', type=int, default=900)
+    s.add_argument('--selector', help='이 요소만 찍는다(첫 번째)')
+    s.add_argument('--wait-for', help='이 요소가 뜰 때까지 기다린다')
+    s.add_argument('--full-page', action='store_true')
+    s.add_argument('--selector-timeout', type=int, help='선택자를 기다리는 상한(ms) — 없으면 Playwright 기본')
+    s.add_argument('--fallback-viewport', action='store_true',
+                   help='선택자가 안 보이면 뷰포트를 찍고 종료 코드 3')
+    s.add_argument('--trust-spki', help='이 공개키(SPKI sha256 base64)의 인증서는 믿지 않아도 받는다')
+    r = sub.add_parser('run', help='명령을 돌려 종료 코드와 출력을 JSON 으로 남긴다')
+    r.add_argument('--out', required=True)
+    r.add_argument('--cwd')
+    r.add_argument('cmd', nargs=argparse.REMAINDER)
+    a = ap.parse_args(argv)
+    return cmd_shot(a) if a.what == 'shot' else cmd_run(a)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

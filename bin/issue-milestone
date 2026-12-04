@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""issue-milestone — 이정표 once 세션이 산출물을 이슈 본문에 붙인다(이슈 #107).
+
+    bin/issue-milestone <이슈번호> --file <이정표.md>
+
+이슈 본문의 마커 구획(`<!-- 이정표:시작 -->` … `<!-- 이정표:끝 -->`)을 넣거나
+교체한다 — 마커 밖 본문은 건드리지 않는다. 파일에는 표지 줄을 빼고 장부만 담는다
+(이슈 #2173). 설계 문서에서 `awk '/이정표:시작/,/이정표:끝/'` 로 뽑아 맨 앞·맨 끝에 붙은
+표지 한 쌍은 서버가 벗기지만, 그 밖에 표지 줄이 남으면 400 으로 거절한다 — 그대로 감싸면
+다시 등록할 때마다 표지가 겹쳐 쌓여서다. 등록되면 폰에 "발사 가능" 알림이
+간다(서버 몫). 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는
+`WATCHDOG_OPS`(기본값은 config.OPS_SVC_BASE) — issue-followup 과 같은 관례다."""
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = "usage: issue-milestone <이슈번호> --file <이정표.md>"
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args):
+        # 표지 줄을 빼고 보내라는 안내가 이 설명문에 있다(이슈 #2173) — 도움말로 닿게 한다.
+        print(__doc__.strip())
+        return
+    if (len(args) != 3 or not args[0].isdecimal() or args[1] != "--file"):
+        sys.exit(USAGE)
+    iid = int(args[0])
+    try:
+        with open(args[2], encoding="utf-8") as f:
+            body = f.read()
+    except OSError as e:
+        sys.exit(f"이정표 파일을 못 읽었다: {e}")
+    if not body.strip():
+        sys.exit("이정표 파일이 비어 있다 — 아무것도 보내지 않았다")
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        with cli_request("issue-milestone", f"/issues/{iid}/milestone", data=body.encode("utf-8"), method="POST",
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"붙이지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:300]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

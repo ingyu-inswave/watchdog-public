@@ -1,0 +1,493 @@
+"""층 경계 그물(spec `specs/2026-10-06-console-split-design.md` 4절·10절).
+
+관제소는 핵심과 플러그인으로 나뉘어 있다. 핵심은 관제소 디렉터리의 최상위 `*.py` 이고, 플러그인은
+`plugins/<이름>/`(팀 선택)과 `watchdog-personal/<이름>/`(개인)이다 — 위치가 곧 층이다. 재는 것은 다섯이다.
+
+- 핵심 목록(`CORE_MODULES`): 최상위 모듈은 모두 이 집합에 적혀 있어야 한다. 비핵심 기능은 최상위에
+  두지 않고 플러그인 디렉터리로 낸다. 지운 모듈이 집합에 남아 있어도 실패다.
+- 핵심 → 플러그인 간선은 0 이다(허용 목록 없음). 핵심은 등록 자리로만 플러그인을 받는다.
+- 플러그인 → 다른 플러그인 간선도 0 이다. 테스트 파일만 예외 하나 — import 가 든 바로 그 함수 안에
+  `find_spec("<이름>")` 건너뛰기가 있으면 된다. 이 그물이 끊는 것은 **import 층의 결합뿐**이다(아래
+  `test_no_cross_plugin_import` 독스트링).
+- 이름: 핵심과 플러그인을 통틀어 모듈 이름이 겹치지 않는다. 플러그인 디렉터리는 sys.path 에 평면으로
+  얹히므로(`plugin_registry`) 겹치면 먼저 잡힌 쪽이 조용히 이긴다.
+- 플러그인 디렉터리 꼴: `<이름>/plugin.py`, 이름은 정해 둔 팀 선택 넷·개인 묶음 셋 중 하나.
+
+import 는 AST 로 센다. 함수 안의 지연 import 도 간선이다. 핵심 쪽 범위는 최상위 `*.py` 뿐이다
+(`bin/`·`tests/` 는 재지 않는다). 2단계(#947)가 동결 목록을 0 으로 줄인 뒤 이 꼴로 닫았다(#1023).
+"""
+import ast
+import os
+import pathlib
+import re
+
+import pytest
+
+import config
+from helpers import in_work_checkout
+
+WD = pathlib.Path(__file__).resolve().parent.parent
+PLUGINS = WD / "plugins"
+
+
+def _personal_layer(src, strict):
+    """개인 층 자리(spec 3절) — `config.PERSONAL_SRC`(이슈 #2294 판 A, spec 3.4 표). 형제 자리 글자로 두면 관제소가 제
+    레포로 나간 날 그 자리가 없어 개인 층 점검이 소리 없이 빠진다. 그래서 작업 체크아웃(`strict`)에서 비었거나 없으면
+    **실패**하고, 그 밖(공개 레포 클론 — 개인 묶음이 없다)에서만 None(안 본다)이다."""
+    if src and os.path.isdir(src):
+        return pathlib.Path(src)
+    if strict:
+        pytest.fail(f"작업 체크아웃인데 개인 묶음 자리(config.PERSONAL_SRC)가 {'비었다' if not src else '없다: ' + src}"
+                    " — 개인 층 경계를 재지 못한다(env WATCHDOG_PERSONAL_SRC 나 site [paths] personal_src)", pytrace=False)
+    return None
+
+
+def _personal():
+    return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
+
+TEAM = ("edgesquare", "ntfy", "meetings", "google")
+# 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502).
+PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep")
+# 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`)과 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165).
+# 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 둘만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
+PERSONAL_NON_PLUGIN = frozenset({"bin", "team-143"})
+NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+
+# 최상위 모듈 — 모두 핵심이다. 근거는 spec 3절 표.
+CORE_MODULES = frozenset({
+    # 핵심 — 화면 뼈대·설정·인증
+    "config", "sitecfg", "ui", "tlsserve", "routes",
+    "cache", "defaults", "settings_page",
+    "hotkeys", "keys_page", "palette", "jump",
+    "menu_counts",                       # 팀 메뉴의 아이디 줄·내 몫 개수(이슈 #1346)
+    "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)
+    "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+    "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+    "icon_scan", "console", "state_backup",
+    "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
+    # 핵심 — 알림함과 알림 단일 경로
+    "notify", "notifications", "todos",
+    "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
+    "permask",                           # 권한 창 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
+    # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
+    "tracker", "issues", "decisions",
+    "auth",                              # 요청의 「누구」·로그인 세션·CSRF·실행기 토큰(팀 콘솔 P3, #1157)
+    "people",                            # 사람·실행기·권한 표·사람 설정(팀 콘솔 P3, #1157)
+    "people_api",                        # 사람·실행기 관리 API(팀 콘솔 P3, #1157)
+    "migrate",                           # 업무 이슈를 팀 콘솔로 옮기기 — 타워 plan·export, 143 import(#1165)
+    "sessowner",                         # 세션 id8 의 귀속 — 처음 보고한 실행기(팀 콘솔 P4, #1159)
+    "sesstoken",                         # 세션 토큰·콘솔 머신 서비스 토큰(팀 콘솔 P4, #1159)
+    "executor_api",                      # 실행기 끝점 hello·끌어오기·보고·bye·저장소 묶기(팀 콘솔 P4, #1159)
+    "executor",                          # 실행기 데몬 — 끌어오기·장부·발사 몫·거절 규칙(팀 콘솔 P4, #1159)
+    "executor_beat",                     # 맥박 모으기 — 세션 칸·세션 기록 증분(팀 콘솔 P4, #1159)
+    "decision_graph", "issue_report", "issue_file",
+    "issue_summary", "issue_triage", "commits",
+    "hold_review",                       # 보류 재고 — 오래된 보류를 결정으로 묻고 답을 옮긴다(#1325)
+    "projects", "project_file", "inbox",
+    "teammarks",                         # 팀 포털 화면 마크를 인박스 묶음으로 불러오기(#2182)
+    "verdict", "recent", "plan", "roadmap",
+    "timeline",                          # 이슈 상세 시간순 기록(#1081)
+    "issue_docs",                        # 이슈 상세 「이 판의 문서」 칸(#1331)
+    "requirement",                       # 요건 줄 — 새 이슈를 어느 요건에 달지 정한다(#1556)
+    "req_card",                          # 요건 카드 — 이슈 상세의 요건 카드·달린 이슈 카드·지정 제안 줄(#1556)
+    "pan_ledger",                        # 판 장부 — 읽기·상태 줄·문지기(#1779)
+    "pan_check",                         # 매일 판 장부 점검 — 멈춘 것만 아침 한 건(#1779)
+    "chain_state",                       # 사슬 상태 판정 — 갈래·끊김·재개 지점(이슈 #1947)
+    "chain_cli",                         # `watchdog chain` 의 글 꼴(이슈 #1947)
+    "chain_view",                        # 이슈 화면 「사슬」 보기 — 열린 사슬 목록 쪽·조각(이슈 #1956)
+    "chain_words",                       # 사슬 상태 공용 낱말 — 판정·화면·CLI 가 함께 쓴다(이슈 #1955)
+    "remind", "steward",                 # steward: 이슈 관리인(#914)
+    "disposition",                       # 판 밖 위임 처분 — 검사·효과·요약(#1963)
+    # 핵심 — 머지 큐와 워크트리 백업
+    "merge_queue", "merge_worker", "worktree_archive", "worktree_procs",
+    "gatelog",
+    "gate_stages", "merge_progress", "merge_band",   # 머지 진행 — 게이트 단계 가르기·띠 자료·띠 그림(#1328)
+    "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
+    "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
+    "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
+    "statusline_merge",                  # 상태 줄 머지 칸의 수집기 — 진행률 재료·게이트 부하 캐시(#1862)
+    "repos",                             # 저장소 등록부·선언·신뢰(팀 콘솔 P1, #1153)
+    "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)
+    "repo_jobs",                         # 저장소 선언 작업 해석·command 일(팀 콘솔 P2, #1155)
+    "team_queue",                        # 팀 머지 큐 상태 기계 — 받기·고르기·결과 기록(팀 콘솔 P5, #1161)
+    "merge_bundles",                     # 팀 머지 큐 bundle 자리·상한·정리·끝점(팀 콘솔 P5, #1161)
+    "team_merge_exec",                   # 팀 머지 큐의 실행기 몫 git 일 — 제출·따라잡기(팀 콘솔 P5, #1161)
+    # 핵심 — 세션 발사·조정자·한 세션 가드
+    "claude_run", "dispatch", "sessguard",
+    "sessionchat", "peersock", "transcript",
+    "sessionctl",                        # 세션 대화의 멈춤·끄기 — 표식 파일·session_ctl 표·정리 쓸기(#2112)
+    "sessionwake",                       # 세션 대화의 깨우기 일 — 이어 띄우기·등록 확인·받아 둔 글 넘기기(#2112)
+    "sessionacts",                       # 세션 대화 패널의 조작 몸통 — 카드 답·끄고 답 보내기·다시 보내기·거두기(#2112)
+    "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)
+    "talkhl",                            # 이슈 대화 면의 칠하기 — 렉서·줄 단위 칠하기·내용 지문 메모(#2245 판 2)
+    "talkview",                          # 이슈 대화 면의 흐름 그리기 — 이력 한 줄·이음매·묶음·받는 세션 조각(#2245)
+    "talkmedia",                         # 이슈 대화 면의 미디어 순수 함수 — 오디오·비디오 판별·그림 경로·`/f/` 주소(#2245 판 3)
+    "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
+    "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
+    "oauthusage",                        # 사용량 읽기·읽기용 사슬 갱신 — 개인 /infra/claude 와 공용 실행기 계정 풀이 함께(무인 계정 풀, #1163)
+    "pool",                              # 무인 계정 풀의 계정 디렉터리 — 심링크·두 사슬·등록·제거(#1163)
+    "pool_page",                         # 팀 콘솔 /infra/claude — 무인 계정 풀 화면(#1163)
+    "setup_check", "setup_page",         # 팀 콘솔 발사 준비 판정·머리 띠와 /setup 화면(#1267)
+    "coord", "ledger", "preflight",
+    "workledger", "sessionlist", "sessionsteps",
+    "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
+    "now_model", "now_view",             # 첫 화면 「지금」 행 모델과 그림(#1214)
+    "next_action", "next_view",          # 다음 할 일 판정·열람 기록과 그림(#1327)
+    "delegate_model", "delegate_view",   # 맡길 거리 모델과 그림(#1228)
+    # 핵심 — 배치 엔진
+    "batch",
+    # 핵심 — 코드 뷰어
+    "codeview", "codecache", "codetrace",
+    "symbols", "gitlog", "codeopen", "codepick",
+    "codeinbox", "codesend", "livediff",
+    "preview", "links",
+    "remotebranch",                      # ref 전체 목록·팀원 판정·목록 소속 대조·손맛 값(#1374)
+    "fetchstate",                        # 받기 번호·상태·결과 — 머지 큐 받기와 한 수열(#1374)
+    "codeseen",                          # 본 기록 표 code_seen·code_seen_hold 와 본 뒤 범위 계산(#1374)
+    "remoteview",                        # 원격 보기 워크트리 git 동작·진행 작업(#1374)
+    # 핵심 — 대화 검색
+    "search", "searchq", "talk",
+    "textindex", "indexer", "searchstream",   # 본문 색인 질의·색인기·흘려보내기(#1382)
+    "fileview",                          # 저장소 밖 허용 자리 파일 보기 /f/(#1409)
+    "searchrecent",                      # 통합검색 사람별 최근 기록·클릭·보존(#1409)
+    "namematch", "hangul",               # 이름 매처·두벌식 자판과 초성(#1409)
+    "searchui", "nameindex",                        # 통합검색 화면 상수 — 종류별 아이콘(#1409)
+    "namesrc",                           # 이름 색인 원천 — 색인기 쪽, 검색 경로 밖(#1409)
+    "searchrank",                        # 통합검색 순위 열쇠 — 화면 rankKey 와 한 고정 표(#1409)
+    "searchpreview",                     # 검색 창 미리보기 몸통 /search/preview(#1409 T11)
+    "changesrc",                         # 브랜치·워크트리 변경분 모으기 — 색인기 쪽, 검색 경로 밖(#1722)
+    "branchsearch",                      # 브랜치·워크트리 변경분 검색 쪽 — 목록·슬롯 읽기만(#1722)
+    # 핵심 — 플러그인 등록부와 자리
+    "plugin_registry",
+    "pubgate",                           # 발행 경계 상수 — 프로젝트 플러그인 목록(4단계 판 A·B)
+    "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
+    "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
+    "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
+    "state",                             # 상태 파일 load/save/전이
+    "ops",                               # 동작 목록 자리(⑧) — relay 셋과 검증
+    "prompt_pieces",                     # 프롬프트 조각 자리(⑨)
+    "sessionref",                        # 세션 제공자 자리(⑦)
+    "docs_page",                         # 문서 목록·관제소 묶음(브랜드 매뉴얼은 esq_docs 제공자)
+    "docsections",                       # 관제소 문서 절 가르기·절 주소(허브·md 화면, 판 2 색인기가 함께 부른다 — #1619)
+    "sinks",
+    "units",                             # 유닛 템플릿 렌더(#1053)
+    "mdrender",                          # md 렌더러
+    "textlinks",                         # 글 속 경로 → 관제소 읽기 화면 주소 판정 — 실재하는 것만 링크(#1638)
+})
+
+
+def _core_dir_modules():
+    return {p.stem: p for p in WD.glob("*.py") if p.stem != "conftest"}
+
+
+def _plugin_dirs():
+    """(묶음 종류, 디렉터리) — 팀 선택은 plugins/, 개인은 watchdog-personal/."""
+    out = []
+    for root, kind in ((PLUGINS, "team"), (_personal(), "personal")):
+        if root is None or not root.is_dir():
+            continue
+        for d in sorted(root.iterdir()):
+            if d.is_dir() and not d.name.startswith(("_", ".")):
+                if kind == "personal" and d.name in PERSONAL_NON_PLUGIN:
+                    continue
+                out.append((kind, d))
+    return out
+
+
+# 경로로 고유 이름을 붙여 싣는 선언 파일 — 플러그인마다 같은 이름이 정상이다. `plugin.py` 는 등록부가
+# 싣는다. 이 이름을 `import` 하는 코드는 없어야 한다(머지 행 선언 `merge_repos.py` 는 퇴역했다 — 아래
+# `test_plugins_ship_no_merge_repos`).
+DECLARATION_FILES = frozenset({"plugin.py"})
+
+
+def _owned_names(d):
+    """그 플러그인이 sys.path 에 얹는 평면 이름 — 최상위 `*.py`(plugin.py 제외. 고유 이름으로 실린다)와
+    하위 패키지(`__init__.py` 가 있는 디렉터리, tests 제외)."""
+    names = {p.stem for p in d.glob("*.py") if p.name not in DECLARATION_FILES}
+    names |= {s.name for s in d.iterdir()
+              if s.is_dir() and s.name != "tests" and (s / "__init__.py").is_file()}
+    return names
+
+
+def _plugin_modules():
+    """모듈 이름 → [경로]. 최상위 `*.py` 만(하위 패키지는 이름 겹침 대상이 아니다 — 지금 하나뿐)."""
+    out = {}
+    for _kind, d in _plugin_dirs():
+        for p in sorted(d.glob("*.py")):
+            if p.name not in DECLARATION_FILES:
+                out.setdefault(p.stem, []).append(p)
+    return out
+
+
+def _import_nodes(tree):
+    """(import 한 최상위 이름, 줄, 감싼 가장 안쪽 함수 노드 또는 None). 상대 import(level>0)는 제 패키지
+    안이라 안 센다."""
+    out = []
+
+    def visit(node, func):
+        for child in ast.iter_child_nodes(node):
+            inner = child if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else func
+            if isinstance(child, ast.Import):
+                out.extend((a.name.split(".")[0], child.lineno, func) for a in child.names)
+            elif isinstance(child, ast.ImportFrom) and child.level == 0 and child.module:
+                out.append((child.module.split(".")[0], child.lineno, func))
+            visit(child, inner)
+    visit(tree, None)
+    return out
+
+
+def _guards_with_find_spec(func, name):
+    """그 함수 몸통에 `find_spec("<name>")` 호출이 있나 — `importlib.util.find_spec` 처럼 어떤 속성 사슬이든
+    끝이 find_spec 이고 첫 인자가 같은 이름의 문자열 상수여야 한다. 주석이나 다른 함수의 가드는 안 친다."""
+    for node in ast.walk(func):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        f = node.func
+        callee = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+        arg = node.args[0]
+        if callee == "find_spec" and isinstance(arg, ast.Constant) and arg.value == name:
+            return True
+    return False
+
+
+def _imported(path):
+    return {n for n, _l, _f in _import_nodes(ast.parse(path.read_text(encoding="utf-8")))}
+
+
+def _all_plugin_names():
+    return {n for _k, d in _plugin_dirs() for n in _owned_names(d)}
+
+
+def _core_edges():
+    plugin_names, mods = _all_plugin_names(), _core_dir_modules()
+    return {(m, t) for m, path in mods.items() for t in _imported(path) if t in plugin_names}
+
+
+def _plugin_py_files(d):
+    return [p for p in sorted(d.rglob("*.py")) if "__pycache__" not in p.parts]
+
+
+def _cross_plugin_offenders():
+    owners = {d: _owned_names(d) for _k, d in _plugin_dirs()}
+    bad = []
+    for d, mine in owners.items():
+        others = {n: o.name for o, names in owners.items() if o != d for n in names}
+        for path in _plugin_py_files(d):
+            text = path.read_text(encoding="utf-8")
+            in_tests = "tests" in path.relative_to(d).parts
+            for name, line, func in _import_nodes(ast.parse(text)):
+                if name not in others or name in mine:
+                    continue
+                if in_tests and func is not None and _guards_with_find_spec(func, name):
+                    continue
+                bad.append(f"{path.relative_to(WD.parent)}:{line} → {name}({others[name]})")
+    return bad
+
+
+def test_every_top_level_module_is_declared_core():
+    missing = sorted(set(_core_dir_modules()) - CORE_MODULES)
+    assert not missing, (f"CORE_MODULES 에 없는 최상위 모듈: {missing} — 핵심이면 CORE_MODULES 에 적고,"
+                         " 핵심이 아니면 최상위에 두지 말고 `plugins/<이름>/`(팀 선택)이나"
+                         " `watchdog-personal/<이름>/`(개인)으로 내라(spec 3절 표가 근거다)")
+
+
+def test_core_list_has_no_stale_entry():
+    stale = sorted(CORE_MODULES - set(_core_dir_modules()))
+    assert not stale, (f"CORE_MODULES 에만 있는 이름: {stale} — 파일을 지웠거나 플러그인으로 옮겼다."
+                       " CORE_MODULES 에서 지워라")
+
+
+def test_module_names_are_unique_across_core_and_plugins():
+    core = set(_core_dir_modules())
+    clash = {n: [str(p) for p in places] for n, places in _plugin_modules().items()
+             if n in core or len(places) > 1}
+    assert not clash, f"모듈 이름이 겹친다(sys.path 에서 먼저 잡힌 쪽이 이긴다): {clash}"
+
+
+def test_plugin_dirs_are_well_formed():
+    for kind, d in _plugin_dirs():
+        assert NAME_RE.fullmatch(d.name), f"{d}: 이름은 [a-z][a-z0-9_]* 꼴이어야 한다"
+        assert (d / "plugin.py").is_file(), f"{d}: plugin.py(register(reg))가 없다"
+        known = TEAM if kind == "team" else PERSONAL_BUNDLES
+        assert d.name in known, f"{d}: 정해 둔 플러그인 이름이 아니다 — {sorted(known)}"
+        # 핵심 테스트 여럿이 `from conftest import` 로 이름을 가져온다. 플러그인 tests/ 에
+        # conftest.py 가 하나 더 있으면 한 프로세스에서 그 이름(conftest)을 가로챈다(실측).
+        assert not (d / "tests" / "conftest.py").exists(), (
+            f"{d}/tests/conftest.py 를 두지 마라 — 테스트 파일 머리에서 sys.path 를 잡아라")
+
+
+def test_core_imports_no_plugin_module():
+    edges = sorted(_core_edges())
+    assert not edges, (f"핵심 → 플러그인 간선: {edges} — 핵심은 플러그인 쪽 모듈을 import 하지"
+                       " 않는다. 기능을 플러그인 안으로 옮기거나 등록 자리로 풀어라")
+
+
+def test_no_cross_plugin_import():
+    """플러그인 사이의 **import 층 결합**만 끊는다 — 한 플러그인의 파일이 다른 플러그인 모듈 이름을 직접
+    부르지 않는다. 등록부를 거친 결합(다른 플러그인이 넣는 조각·잡·제공자에 기대는 화면 단언)은 이 그물
+    밖이다. 그래서 테스트의 find_spec 가드는 「그 모듈이 없을 때 그 칸만 건너뛴다」이지, 일부 플러그인만
+    켠 테스트 레인을 받친다는 뜻이 아니다 — 그런 레인은 지원하지 않는다(핵심 테스트도 모듈 머리에서
+    플러그인을 import 한다). 끈 꼴은 `test_all_plugins_off` 가 자식 프로세스로 잰다."""
+    bad = _cross_plugin_offenders()
+    assert not bad, (
+        "플러그인이 다른 플러그인 모듈을 import 한다:\n  " + "\n  ".join(bad) + "\n"
+        "운영 코드는 등록 자리(조각·제공자·잡)로 풀어라. 테스트는 함수 안에서 import 하고 **그 함수 안에**"
+        ' `if importlib.util.find_spec("<이름>") is None: pytest.skip(...)` 를 둬라 — 모듈 머리 import 는'
+        " 그 플러그인을 끈 실행에서 수집 오류가 난다(`importorskip` 은 깨진 import 도 건너뛰니 쓰지 않는다)")
+
+
+# ── 프로젝트 플러그인 경계(4단계 판 A, 결정 1083.11·1083.12) ─────────────────
+# 프로젝트 플러그인(`pubgate.PROJECT_PLUGINS`)은 관제소 레포에 들지 않고 제 프로젝트 레포로 따로 발행된다.
+# 관제소 레인은 그 플러그인을 켜지 않지만, 켤 목록만으로는 「안 쓴다」를 못 막는다 — 테스트가 그 모듈을
+# 직접 import 하거나 그 디렉터리를 경로로 가리킬 수 있다. 그래서 그 디렉터리 밖 `.py` 를 AST 로 훑는다.
+# 독스트링과 주석은 대상이 아니다(옮긴 자리를 알려 주는 글이다).
+# 밖: `tests/live/`(라이브 8097·사본 콘솔에 붙는 하네스 — 발행 트리 제외 후보, 판 B `PUBLISH_EXCLUDE`)와
+# 기록·캐시 디렉터리(리터럴 그물과 같은 셋).
+_BOUNDARY_SKIP_DIRS = {"evidence", "specs", "plans", "__pycache__", ".pytest_cache", "node_modules"}
+_BOUNDARY_SKIP_PATHS = {pathlib.Path("tests", "live"), pathlib.Path("diff-report", "served"),
+                        pathlib.Path("diff-report", ".run")}
+
+
+def _docstring_ids(tree):
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body:
+            first = n.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+                    and isinstance(first.value.value, str):
+                out.add(id(first.value))
+    return out
+
+
+def _project_plugin_refs(tree, name, owned):
+    """(줄, 무엇) — `owned`(그 플러그인의 평면 모듈 이름) import, 문자열 상수 안의 `plugins/<name>` 경로,
+    `os.path.join(…, "plugins", "<name>", …)` 꼴로 이어 지은 경로."""
+    hits = [(line, f"import {mod}") for mod, line, _f in _import_nodes(tree) if mod in owned]
+    docs = _docstring_ids(tree)
+    rx = re.compile(r"plugins[/\\]+" + re.escape(name) + r"\b")
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs \
+                and rx.search(n.value):
+            hits.append((n.lineno, f"경로 {n.value[:60]!r}"))
+        elif isinstance(n, ast.Call):
+            vals = [a.value if isinstance(a, ast.Constant) else None for a in n.args]
+            if any(a == "plugins" and b == name for a, b in zip(vals, vals[1:])):
+                hits.append((n.lineno, f'경로 조립 "plugins", "{name}"'))
+    return hits
+
+
+def _boundary_files(exclude):
+    for p in sorted(WD.rglob("*.py")):
+        rel = p.relative_to(WD)
+        if any(part in _BOUNDARY_SKIP_DIRS for part in rel.parts):
+            continue
+        if any(rel.parts[:len(s.parts)] == s.parts for s in _BOUNDARY_SKIP_PATHS):
+            continue
+        if any(rel.parts[:len(e.parts)] == e.parts for e in exclude):
+            continue
+        yield p
+
+
+def test_core_files_do_not_reference_project_plugin():
+    """프로젝트 플러그인 디렉터리 밖의 관제소 파일은 그 플러그인 모듈을 import 하지 않고 그 디렉터리를 경로로
+    가리키지 않는다 — 발행본(그 디렉터리를 뺀 트리)에서 그 자리가 수집 오류나 없는 파일이 된다. 그 플러그인의
+    동작을 재는 테스트는 그 플러그인 `tests/` 에 둔다(레인 (2) 가 잰다)."""
+    from pubgate import PROJECT_PLUGINS
+    bad = []
+    for name in PROJECT_PLUGINS:
+        d = PLUGINS / name
+        owned = _owned_names(d) if d.is_dir() else set()
+        for p in _boundary_files([pathlib.Path("plugins", name)]):
+            for line, what in _project_plugin_refs(ast.parse(p.read_text(encoding="utf-8")),
+                                                   name, owned):
+                bad.append(f"{p.relative_to(WD)}:{line} → {name}: {what}")
+    assert not bad, ("프로젝트 플러그인 밖 파일이 그 플러그인을 가리킨다:\n  " + "\n  ".join(bad)
+                     + "\n그 플러그인의 동작을 재는 테스트는 그 플러그인 tests/ 로 옮기고, 핵심 동작을 재면서 그"
+                       " 플러그인에 기대던 자리는 가짜 행·가짜 플러그인(tmp_path)으로 바꿔라")
+
+
+def test_boundary_net_catches_the_three_shapes():
+    """그물의 양 상태 — import·경로 상수·경로 조립 셋은 잡고, 독스트링·주석은 안 잡는다."""
+    src = ('"""plugins/proj 를 말하는 독스트링."""\n'
+           "# plugins/proj 주석\n"
+           "import projmod\n"
+           "P = 'tools/watchdog/plugins/proj/x.py'\n"
+           "Q = os.path.join(WD, 'plugins', 'proj', 'tests')\n"
+           "R = 'plugins/project-other'\n")
+    hits = _project_plugin_refs(ast.parse(src), "proj", {"projmod"})
+    assert [line for line, _w in hits] == [3, 4, 5], hits
+
+
+# 새 핵심 파일(팀 콘솔 P1, #1153)은 저장소 키 리터럴과 개인 경로를 적지 않는다. 기존 파일의 리터럴은
+# 이 그물 밖이다(하위 설계 3 의 9절) — 등록부가 채우기 전까지 지금 값을 지키는 자리라서다.
+# 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`·`people_api.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
+# `test_auth_nets.py::test_new_core_no_repo_literals`(문자열 값 전체로 잰다)가 지킨다.
+_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "sesstoken.py", "sessowner.py", "executor_api.py", "executor.py",
+                   "executor_beat.py", "team_queue.py", "merge_bundles.py", "team_merge_exec.py")
+_REPO_LITERAL_RES = (
+    re.compile(r"""["'](edge|claude)["']"""),
+    re.compile(r"~/git/"),
+    re.compile(r"EdgeSquare"),
+)
+
+
+def test_new_core_has_no_repo_literal():
+    bad = []
+    for name in _NEW_CORE_FILES:
+        text = (WD / name).read_text(encoding="utf-8")
+        for rx in _REPO_LITERAL_RES:
+            for m in rx.finditer(text):
+                line = text.count("\n", 0, m.start()) + 1
+                bad.append(f"{name}:{line} → {m.group(0)}")
+    assert not bad, ("새 핵심 파일에 저장소 키·개인 경로 리터럴이 있다:\n  " + "\n  ".join(bad)
+                     + "\n저장소 값은 등록부(`repos`)에서 받고, 파일에는 적지 마라")
+
+
+# ── 플러그인은 머지 저장소 행을 내지 않는다(하위 설계 5 의 5절 6단계, P2 Task 11) ─────────────────
+# 머지 행은 등록 표(`repo`·`executor_repo`)와 저장소에 커밋된 선언(`.watchdog/repo.toml`)에서만 온다.
+# 플러그인 선언 파일(`merge_repos.py`)과 그것을 읽던 `config.plugin_merge_repos`·`_CORE_MERGE_REPOS` 는
+# 퇴역했다 — 다시 생기면 등록 표 밖의 두 번째 정본이 된다.
+def test_plugins_ship_no_merge_repos():
+    import config
+    found = []
+    for root in (PLUGINS, _personal()):
+        if root is not None and root.is_dir():
+            found += [str(p.relative_to(root.parent)) for p in sorted(root.rglob("merge_repos.py"))]
+    left = [n for n in ("plugin_merge_repos", "_CORE_MERGE_REPOS") if hasattr(config, n)]
+    assert not found and not left, (
+        f"플러그인 머지 행 선언 파일 {found} · config 에 남은 이름 {left} — 머지 행은 등록 표만 낸다"
+        "(`watchdog repo add`)")
+
+
+# ── 개인 층 자리(이슈 #2294 판 A 작업 4, spec 3.4 표) ──────────────────────────
+
+@pytest.mark.parametrize("src", ["", "/nonexistent/watchdog-personal"])
+def test_missing_personal_src_in_a_work_checkout_fails_instead_of_skipping(src):
+    """작업 체크아웃에서 `PERSONAL_SRC` 가 비었거나 없는 자리면 개인 층을 건너뛰지 않고 실패한다."""
+    with pytest.raises(pytest.fail.Exception):
+        _personal_layer(src, True)
+    assert _personal_layer(src, False) is None
+
+
+@pytest.mark.parametrize("work,outcome", [(True, pytest.fail.Exception), (False, None)])
+def test_personal_wires_strict_to_the_work_checkout_verdict(monkeypatch, work, outcome):
+    """`_personal()` 이 작업 체크아웃 판정을 `strict` 로 넘긴다 — 지금 자리에서는 `PERSONAL_SRC` 가 늘 잡혀 그 갈래에
+    닿지 않으므로 빈 값을 심어 잰다. 작업 체크아웃이면 실패(건너뜀 아님), 밖이면 None 이다(최종 리뷰 M5b)."""
+    import sys
+    monkeypatch.setattr(config, "PERSONAL_SRC", "")
+    monkeypatch.setattr(sys.modules[__name__], "in_work_checkout", lambda: work)
+    if outcome is None:
+        assert _personal() is None
+        return
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as ei:
+        _personal()
+    assert ei.type is outcome
+
+
+def test_personal_layer_is_measured_in_this_checkout():
+    """지금 자리에서 개인 층을 실제로 잰다 — 개인 묶음 디렉터리가 하나라도 그물에 든다."""
+    if not in_work_checkout():
+        pytest.skip("작업 체크아웃 밖 사본(공개 레포) — 개인 묶음이 없다")
+    root = _personal()
+    assert root is not None and root == pathlib.Path(config.PERSONAL_SRC)
+    assert any(kind == "personal" for kind, _d in _plugin_dirs()), "개인 층 플러그인이 하나도 안 잡혔다"

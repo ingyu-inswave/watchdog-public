@@ -1,0 +1,86 @@
+"""ctx — 한도 판정 그물(플러그인 사본 `claude-plugin/lib/ctx.py`, 옛 `tools/ctx/tests/test_ctx.py` 를 복사 — 이슈 #1106).
+
+이 파일이 지키는 것 하나: **모르는 것을 단정하지 않는다.** 옛 판은 1M 창
+세션을 200k 눈금으로 재서, 그 세션이 200k 를 넘기 전까지 위험 구간(60~99%)을
+통째로 거짓 경보로 지나갔다(2026-08-15 이슈 #36 세션이 80.9% 를 보고 인계 —
+실제 잔량 83%). 그래서 `known=False` 를 확인하는 단언이 이 그물의 중심이다.
+"""
+import os
+import sys
+
+import importlib.util  # noqa: E402
+
+_CTX_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "claude-plugin", "lib", "ctx.py")
+_spec = importlib.util.spec_from_file_location("plugin_ctx", _CTX_PY)
+ctx = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ctx)
+
+
+class TestResolveLimit:
+    def test_explicit_wins_and_is_certain(self):
+        assert ctx.resolve_limit(10, "claude-opus-5", explicit=123) == (123, True)
+
+    def test_env_wins_over_guess(self):
+        assert ctx.resolve_limit(10, "claude-opus-5", env=ctx.BIG_LIMIT) == (
+            ctx.BIG_LIMIT, True)
+
+    def test_explicit_beats_env(self):
+        assert ctx.resolve_limit(10, "m", explicit=7, env=9) == (7, True)
+
+    def test_model_marker_is_certain(self):
+        assert ctx.resolve_limit(10, "claude-opus-5[1m]") == (ctx.BIG_LIMIT, True)
+        assert ctx.resolve_limit(10, "CLAUDE-OPUS-5[1M]") == (ctx.BIG_LIMIT, True)
+
+    def test_above_std_is_certainly_big(self):
+        # 200k 를 넘겨 살아 있는 세션은 확장 창이 확실하다(표준 창이면 죽었다)
+        assert ctx.resolve_limit(ctx.STD_LIMIT + 1, "claude-opus-5") == (
+            ctx.BIG_LIMIT, True)
+
+    def test_below_std_without_marker_is_uncertain(self):
+        """결함의 핵심 자리 — 여기서 True 를 내면 거짓 경보가 부활한다."""
+        limit, known = ctx.resolve_limit(171_632, "claude-opus-5")
+        assert limit == ctx.STD_LIMIT   # 보수적으로 잡되
+        assert known is False           # **단정하지 않는다**
+
+    def test_uncertain_band_covers_the_whole_danger_zone(self):
+        # 60~99% 로 읽히는 구간 전체가 미확정이어야 한다 — 한 점만 막으면
+        # 바로 옆 값에서 같은 사고가 난다
+        for used in (120_000, 150_000, 171_632, 195_000, 200_000):
+            assert ctx.resolve_limit(used, "claude-opus-5")[1] is False
+
+    def test_missing_model_name_is_not_evidence(self):
+        assert ctx.resolve_limit(10, None)[1] is False
+        assert ctx.resolve_limit(10, "")[1] is False
+
+
+class TestOccupancy861:
+    """#861 — advisor 요청은 top-level usage 가 실행 반복을 합산한다(320K→637K)."""
+
+    def test_last_message_iteration_wins(self):
+        u = {"input_tokens": 34, "cache_creation_input_tokens": 2463,
+             "cache_read_input_tokens": 640_000,
+             "iterations": [
+                 {"type": "message", "input_tokens": 32, "cache_read_input_tokens": 320_000},
+                 {"type": "advisor_message", "input_tokens": 320_000},
+                 {"type": "message", "input_tokens": 2, "cache_read_input_tokens": 320_000,
+                  "cache_creation_input_tokens": 2118}]}
+        assert ctx.occupancy(u) == 322_120
+
+    def test_plain_usage_sums(self):
+        assert ctx.occupancy({"input_tokens": 1, "cache_read_input_tokens": 9}) == 10
+
+
+def test_json_flags_past_cut_line(tmp_path, monkeypatch, capsys):
+    import json as _j
+    t = tmp_path / "abc.jsonl"
+    t.write_text(_j.dumps({"type": "assistant", "message": {
+        "model": "claude-opus-5", "usage": {"input_tokens": 5,
+                                            "cache_read_input_tokens": 298_000}}}) + "\n")
+    monkeypatch.setattr(ctx, "find_transcript", lambda sid: str(t))
+    monkeypatch.delenv("ESQ_CTX_BUDGET", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ctx.py", "abc", "--json"])
+    assert ctx.main() == 0
+    out = _j.loads(capsys.readouterr().out)
+    assert out["past_cut_line"] is True and out["cut_line"] == 250_000
+    assert out["note"].startswith("⚠ 절단선 250K")

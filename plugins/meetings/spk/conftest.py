@@ -1,0 +1,38 @@
+"""spk 테스트 격리 — 상태 파일이 실 홈(`~/.watchdog/`)으로 새지 않게 한다.
+
+2026-08-20 실측 사고: `phone_listing` 테스트가 `LOG`·`DIR_STATE_FILE` 을 안
+가리고 돌아서 **운영 로그에 가짜 진단 줄을 남겼다**(`ssh 실패(rc=255)` 등 —
+픽스처가 만든 값이 진짜 폰 실패처럼 보였다). 로그는 append-only 라 되돌릴 수
+없고, 무인 파이프라인의 유일한 진단 근거를 오염시킨다.
+
+그래서 개별 테스트의 monkeypatch 에 기대지 않고 **autouse 로 먼저 덮는다** —
+테스트가 깜빡해도 실 경로에 못 쓴다(fail-closed). 개별 테스트가 자기 tmp 로
+다시 덮는 건 무해하다.
+"""
+import pytest
+
+from spk import audio_ingest
+
+
+# 홈으로 새면 안 되는 상태 파일들. 새 상태 파일을 추가하면 여기에도 넣어라 —
+# 아래 가드 테스트가 `~` 로 시작하는 기본값을 전부 훑어 누락을 잡는다.
+_STATE_ATTRS = ("LOG", "SEEN_FILE", "SKIPPED_FILE", "DIR_STATE_FILE",
+                "PULL_FAIL_FILE", "TOKEN_FILE", "ATTEMPT_FILE",
+                # 보존 정리(이슈 #1946)가 **지우는** 자리 — 새면 운영 음성이 지워진다.
+                "MEETINGS_DIR", "INBOX_DIR", "CACHE_DIR")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_state_files(tmp_path, monkeypatch):
+    for attr in _STATE_ATTRS:
+        monkeypatch.setattr(audio_ingest, attr, str(tmp_path / attr.lower()))
+    # 회의 목록은 있는 빈 폴더로 둔다 — 없으면 run() 이 주기마다 '목록을 못 읽었다' 줄을 남긴다.
+    (tmp_path / "meetings_dir").mkdir()
+    # 업로드 토큰은 쓰기가 아니라 **읽기**가 문제다 — 격리를 안 하면 테스트가
+    # 실 토큰을 읽어 들고, 업로드 경로를 덜 가린 테스트가 진짜 관제소로 POST
+    # 할 수 있다. 더미를 깔아 두면 그런 테스트는 인증 실패로 드러난다.
+    (tmp_path / "token_file").write_text("test-token", encoding="utf-8")
+    # 스위트는 사이트 설정 없이 돌아 폰 주소가 비고, 빈 주소는 폰을 안 부른다(이슈 #1051).
+    # 가짜 실행기로 폰 경로를 재는 테스트를 위해 문서용 주소를 세운다.
+    monkeypatch.setattr(audio_ingest.identify, "PHONE_SSH", "192.0.2.2")
+    yield

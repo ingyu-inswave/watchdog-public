@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# watchdog — 관제소 명령을 한 이름으로 부른다(이슈 #1105, 5단계 판 A, 결정 1103.15).
+#
+#   watchdog <하위 명령> [인자...]            # = <이 bin>/<하위 명령> 인자...
+#   watchdog proof|capture|serve|diff-report  # = 관제소 트리 diff-report/ 의 같은 이름 도구
+#   watchdog url                              # 관제소 주소 한 줄(config.OPS_SVC_BASE)
+#   watchdog tree                             # 관제소 트리 뿌리 한 줄(플러그인 도구를 부를 때 쓴다)
+#   watchdog help                             # 하위 명령 목록
+#
+# 자리는 자기 위치에서 푼다 — `~/.local/bin/watchdog` 심링크로 불려도 `readlink -f` 로 원본 bin/ 을
+# 찾는다(사용자 머신은 저장소 트리, 팀원은 배포 사본). 이 bin/ 밖의 파일은 실행하지 않는다: 이름에
+# `/` 가 들었거나 `.` 으로 시작하면 거절한다. 없는 이름은 목록을 찍고 2 로 끝난다.
+set -euo pipefail
+
+BIN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+TREE="$(dirname "$BIN")"
+DR="$TREE/diff-report"
+SELF="$(basename "$(readlink -f "${BASH_SOURCE[0]}")")"
+
+_names() {   # 하위 명령 이름 — bin/ 의 실행 파일(자기 자신 빼고) + diff-report 넷 + url·tree·help
+    local f n
+    for f in "$BIN"/*; do
+        n="$(basename -- "$f")"
+        [ "$n" = "$SELF" ] && continue
+        [ -f "$f" ] && [ -x "$f" ] && echo "$n"
+    done
+    printf '%s\n' proof capture serve diff-report url tree help
+}
+
+_usage() {
+    echo "usage: watchdog <하위 명령> [인자...]"
+    echo "하위 명령:"
+    _names | sort -u | sed 's/^/  /'
+}
+
+[ $# -gt 0 ] || { _usage >&2; exit 2; }
+name="$1"
+shift
+
+case "$name" in
+    help|-h|--help) _usage; exit 0 ;;
+esac
+# 이름 꼴 — bin/ 밖으로 나가는 이름(`..`·`a/b`·숨은 파일)과 옵션처럼 생긴 이름을 받지 않는다.
+if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "watchdog: 하위 명령 이름이 아니다: $name" >&2
+    _usage >&2
+    exit 2
+fi
+
+case "$name" in
+    url)
+        exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.OPS_SVC_BASE.rstrip("/"))' "$TREE" ;;
+    tree)
+        echo "$TREE"; exit 0 ;;
+    proof|capture|serve)
+        exec "$DR/$name" "$@" ;;
+    diff-report)
+        exec python3 "$DR/diff_report.py" "$@" ;;
+esac
+
+if [ "$name" != "$SELF" ] && [ -f "$BIN/$name" ] && [ -x "$BIN/$name" ]; then
+    exec "$BIN/$name" "$@"
+fi
+echo "watchdog: 없는 하위 명령이다: $name" >&2
+_usage >&2
+exit 2

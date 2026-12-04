@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""issue-req — 이슈를 요건으로 올리고, 요건에 달고 떼고, 요건 정보를 고친다(이슈 #1556).
+
+    bin/issue-req promote <이슈> [--requester 이름] [--recipient 이름]
+    bin/issue-req attach  <이슈> <요건>
+    bin/issue-req detach  <이슈>
+    bin/issue-req set     <요건> [--requester 이름] [--recipient 이름]    # 이름 자리의 `-` 는 비우기
+    bin/issue-req list
+
+`promote` 는 그 이슈를 요건으로 올리고, 그 이슈의 후손과 그 이슈 세션이 만든 이슈(태그 `판밖발사` 는 뺀다)를
+함께 단다. 다른 요건에 이미 달린 것은 건드리지 않는다. 몇 건이 달렸는지는 이슈 로그 `[요건]` 줄에 남는다.
+이미 요건에 달린 이슈는 못 올린다. `attach` 의 요건은 `#12` 꼴도 받는다. `detach` 는 그 이슈의 `req_id` 만
+비운다(이미 달린 자식은 그대로).
+
+기존 `POST /issues/<번호>/req` 폼 경로를 부른다 — 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는
+`WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) — issue-log 와 같은 관례다. `list` 는 `GET /api/issues` 를 읽는다
+(옛 서버는 요건 칸을 몰라 빈 목록이 아니라 안내 한 줄이 나온다)."""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: issue-req promote <이슈> [--requester 이름] [--recipient 이름]\n"
+         "       issue-req attach <이슈> <요건>\n"
+         "       issue-req detach <이슈>\n"
+         "       issue-req set <요건> [--requester 이름] [--recipient 이름]\n"
+         "       issue-req list")
+
+NAME_OPTS = ("--requester", "--recipient")
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _num(raw):
+    raw = raw[1:] if raw.startswith("#") else raw
+    return int(raw) if raw.isdecimal() and len(raw) <= 9 else None
+
+
+def parse_args(argv):
+    """(동작, 번호들, 이름 옵션 dict, 오류). 오류가 비면 앞은 쓸 수 있다."""
+    if not argv or argv[0] in ("-h", "--help"):
+        return "", [], {}, USAGE
+    cmd, rest = argv[0], argv[1:]
+    if cmd not in ("promote", "attach", "detach", "set", "list"):
+        return "", [], {}, f"모르는 동작이다: {cmd}\n{USAGE}"
+    opts, pos, i = {}, [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in NAME_OPTS:
+            if cmd not in ("promote", "set"):
+                return "", [], {}, f"{cmd} 는 {a} 를 받지 않는다\n{USAGE}"
+            if i + 1 >= len(rest):
+                return "", [], {}, f"{a} 에 값이 없다"
+            opts[a[2:]] = rest[i + 1]
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            return "", [], {}, f"모르는 옵션이다: {a}"
+        pos.append(a)
+        i += 1
+    want = {"promote": 1, "attach": 2, "detach": 1, "set": 1, "list": 0}[cmd]
+    if len(pos) != want:
+        return "", [], {}, USAGE
+    nums = [_num(p) for p in pos]
+    if None in nums:
+        return "", [], {}, f"번호가 아니다: {pos[nums.index(None)]!r}"
+    if cmd == "set" and not opts:
+        return "", [], {}, f"set 은 --requester·--recipient 중 하나는 줘야 한다\n{USAGE}"
+    return cmd, nums, opts, ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None                     # 302 를 그대로 보고 싶다(issue-wait-decision 과 같다)
+
+
+def _reason(text):
+    """거절 응답(HTML 경고 카드)에서 사람이 읽을 글만 — 태그를 벗기고 한 줄로 접는다."""
+    return " ".join(_TAG_RE.sub(" ", text).split())[:300]
+
+
+def post_req(iid, form, resolved):
+    """`POST /issues/<iid>/req` → (코드, 본문, Location). 연결 실패는 코드가 None."""
+    token, _base = resolved
+    body = urllib.parse.urlencode({"token": token, "back": "detail", **form}).encode()
+    try:
+        with cli_request("issue-req", f"/issues/{iid}/req", data=body, method="POST",
+                         headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         timeout=30, opener=_NoRedirect, resolved=resolved) as r:
+            return r.status, r.read().decode("utf-8", "replace"), r.headers.get("Location", "")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace"), e.headers.get("Location", "")
+    except urllib.error.URLError as e:
+        print(f"관제소에 못 닿았다: {e}", file=sys.stderr)
+        return None, "", ""
+
+
+def list_requirements(resolved):
+    """`GET /api/issues` → 0 또는 1(실패). 열린 요건을 한 줄씩 찍는다."""
+    try:
+        with cli_request("issue-req", "/api/issues", method="GET", timeout=30, resolved=resolved) as r:
+            rows = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        print(f"실패: {e.code} {_reason(e.read().decode('utf-8', 'replace'))}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, ValueError) as e:
+        print(f"관제소에서 목록을 못 읽었다: {e}", file=sys.stderr)
+        return 1
+    if rows and "is_req" not in rows[0]:
+        print("이 관제소는 아직 요건을 모른다(서버를 새 코드로 올려야 한다)", file=sys.stderr)
+        return 1
+    reqs = [r for r in rows if r.get("is_req") and r.get("state") != "done"]
+    for r in sorted(reqs, key=lambda x: -x["id"]):
+        n = sum(1 for x in rows if x.get("req_id") == r["id"] and x.get("state") != "done")
+        who = f" — 받는 사람 {r['recipient']}" if r.get("recipient") else ""
+        print(f"#{r['id']} {r['title']} (열린 이슈 {n}건){who}")
+    if not reqs:
+        print("(열린 요건 없음)")
+    return 0
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):      # 도움말을 물은 것은 실패가 아니다
+        print(USAGE)
+        return 0
+    cmd, nums, opts, err = parse_args(argv)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    resolved = cli_token()                      # 한 실행 한 출처 — 본문·헤더 토큰과 출력 주소
+    base = resolved[1].rstrip("/")
+    if cmd == "list":
+        return list_requirements(resolved)
+    form = dict(opts)
+    form["op"] = cmd
+    if cmd == "attach":
+        form["req"] = str(nums[1])
+    code, text, loc = post_req(nums[0], form, resolved)
+    if code is None:
+        return 1
+    if code not in (301, 302, 303):
+        print(f"실패: {code} {_reason(text)}", file=sys.stderr)
+        return 1
+    # 사람이 읽는 글은 화면 이름을 따른다(요건으로 지정·요건 해제, 이슈 #1556 결정 1556.1) — 명령 이름은 그대로다
+    done = {"promote": "요건으로 지정했다", "attach": "요건에 달았다",
+            "detach": "요건에서 해제했다", "set": "요청자·받는 사람을 고쳤다"}[cmd]
+    if cmd == "attach" and "rq=same." in loc:    # 이미 그 요건에 달려 있었다 — 옛 서버는 이 표지를 안 줘 종전 글이 나간다
+        done = "이미 그 요건에 달려 있다 — 바뀐 것이 없다:"
+    print(f"{done} #{nums[0]}  {base}/issues/{nums[0]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

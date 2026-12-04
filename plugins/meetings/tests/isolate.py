@@ -1,0 +1,13 @@
+"""meetings 플러그인의 테스트 격리 — 루트 conftest 의 `_plugin_isolation` 이 테스트마다 부른다.
+
+옛 루트 `_isolate_memo_meeting_dirs` 몫이다(판 E, #1017). 회의록 업로드가 메모를, 메모 업로드가
+회의록을 읽는 경로(cross-track dedup, 2026-08-14)가 있고, 검색·번호 점프·백업 대상 자리가 이 두
+디렉터리를 부를 때 읽는다. 격리가 없으면 그 자리를 지나는 핵심 테스트마다 라이브
+`~/.watchdog/{meetings,memos}` 를 읽는다. 루트 conftest 는 플러그인 모듈 이름을 모른다(경계 그물)."""
+import meetings
+import memos
+
+
+def isolate(monkeypatch, tmp_path):
+    monkeypatch.setattr(meetings, "MEETINGS_DIR", str(tmp_path / "meetings-test"))
+    monkeypatch.setattr(memos, "MEMOS_DIR", str(tmp_path / "memos-test"))

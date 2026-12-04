@@ -1,0 +1,293 @@
+"""문서 화면의 핵심 몫 — `/docs` 목록 조립과 관제소 문서 묶음(#860), 복귀 줄.
+
+EdgeSquare 매뉴얼(브랜드 산출 서빙·낡음 판정)은 문서 제공자 `plugins/edgesquare/esq_docs.py` 이고
+그 그물은 `plugins/edgesquare/tests/test_esq_docs.py` 다(판 D #998, 결정 947.19). 여기 테스트는
+제공자를 떼어 둔 채로 돈다 — 핵심 화면이 제공자 없이 서는지가 이 파일의 전제다.
+"""
+import os
+import re
+import sys
+import urllib.request
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from helpers import LiveConsole, in_work_checkout  # noqa: E402
+
+import docs_page  # noqa: E402
+import plugin_registry  # noqa: E402
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """문서 제공자가 없는 문서 화면. 관제소 묶음은 이 모듈 옆 실제 `docs/` 를 읽는다 — 떼어 두지
+    않으면 목록 화면 테스트가 저장소의 문서 이름에 기대게 된다. 채우는 건 ⑩ 의 픽스처다."""
+    monkeypatch.delitem(plugin_registry.PROVIDERS, docs_page.PROVIDER, raising=False)
+    monkeypatch.setattr(docs_page, "CONSOLE_DIR", str(tmp_path / "console-docs"))
+    return tmp_path
+
+
+class _FakeDocs:
+    """문서 제공자 대역 — 자리 계약(메서드 셋)만 지킨다."""
+
+    def index_html(self):
+        return '<div class="card" id="brands">브랜드 목록</div>'
+
+    def fetch(self, rel):
+        return ("file", "image/png", b"png") if rel == "b/x.png" else None
+
+    def adapt_html(self, data, ctype):
+        return data.replace(b"BTN", b"")
+
+
+# ── 제공자 자리 ──────────────────────────────────────────────────────
+
+
+def test_docs_index_shows_console_bundle_without_docs_provider(hub):
+    """제공자가 없으면 `/docs` 는 관제소 카드만이다 — 「산출이 없다」 경고는 제공자 몫이다."""
+    html = docs_page.render_index()
+    assert 'id="console"' in html
+    assert "문서 산출이 없다" not in html and "docs-build" not in html
+    assert "<title>관제소 · 문서</title>" in html
+
+
+def test_docs_brand_path_404_without_provider(hub):
+    for rel in ("edgesquare/", "edgesquare", "edgesquare/index.html", "x/y.png"):
+        assert docs_page.fetch(rel) is None, rel
+    with LiveConsole() as c:
+        assert c.get("/docs/edgesquare/")[0] == 404
+        assert c.get("/docs")[0] == 200
+
+
+def test_docs_provider_rows_render_above_console_card(hub, monkeypatch):
+    monkeypatch.setitem(plugin_registry.PROVIDERS, docs_page.PROVIDER, _FakeDocs())
+    html = docs_page.render_index()
+    assert html.index('id="brands"') < html.index('id="console"')
+    assert docs_page.fetch("b/x.png") == ("file", "image/png", b"png")
+    assert docs_page.fetch("b/nope") is None
+    # 제공자 손질 뒤에 복귀 줄이 붙는다.
+    out = docs_page.adapt_html(b"<html><body>BTN x</body></html>", docs_page.HTML_TYPE)
+    assert b"BTN" not in out and docs_page._bar() in out
+
+
+def test_provider_slot_names_the_three_methods():
+    assert plugin_registry.PROVIDER_SLOTS[docs_page.PROVIDER] == (
+        "index_html", "fetch", "adapt_html")
+
+
+# ── ⑤ 서빙 직전 손질 — 복귀 줄 ───────────────────────────────────────
+
+def test_bar_injected_into_html_only(hub):
+    html = b"<html><body>\xeb\xb3\xb8\xeb\xac\xb8</body></html>"
+    out = docs_page.adapt_html(html, "text/html; charset=utf-8")
+    assert b"/docs" in out and out.index(b"<body>") < out.index(b"\xeb\xb3\xb8")
+    png = b"\x89PNG <body> not really"
+    assert docs_page.adapt_html(png, "image/png") == png
+
+
+def test_page_without_download_button_unharmed(hub):
+    html = "<html><body><h1>제목</h1></body></html>".encode()
+    out = docs_page.adapt_html(html, "text/html; charset=utf-8")
+    assert "제목".encode() in out and b"/docs" in out
+
+
+def test_bar_skipped_when_no_body_tag(hub):
+    """못 넣는다고 문서를 안 보여 줄 이유는 없다 — 주입은 편의이지 계약이 아니다."""
+    frag = "<div>body 없는 조각</div>".encode()
+    assert docs_page.adapt_html(frag, "text/html; charset=utf-8") == frag
+
+
+def _headers(base, path):
+    req = urllib.request.Request(base + path)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return dict(r.headers)
+
+
+def _headers_allow_404(base, path):
+    """4xx 에서도 헤더를 본다 — 주입은 실패 응답에도 붙을 수 있다."""
+    import urllib.error
+    try:
+        return _headers(base, path)
+    except urllib.error.HTTPError as e:
+        return dict(e.headers)
+
+
+# ── ⑩ 관제소 문서 묶음(#860) ──────────────────────────────────────────
+# 굽지 않는 묶음이다 — 모듈 옆 `docs/`(배포 사본이면 그 자리의 `docs`)를 그대로 읽는다.
+# 서빙 판정은 브랜드(`esq_docs`)와 같은 원칙이다: **목록 함수 하나**가 낸 이름과 정확히 같을 때만 연다.
+
+@pytest.fixture
+def console_docs(hub, tmp_path):
+    """관제소 문서 폴더 — 안내 html 하나 + md 둘, 그리고 목록에 오르면 안 되는 것들
+    (숨김·`_` 초안·허용 밖 확장자·확장자 붙은 폴더·루트 밖을 가리키는 심링크)."""
+    d = tmp_path / "console-docs"
+    d.mkdir()
+    (d / "guide.html").write_text(
+        "<html><head><title>조정자 &amp; 안내</title></head>"
+        "<body>흐름도</body></html>", encoding="utf-8")
+    (d / "b.md").write_text("# 둘째 **굵게** `코드`\n\n본문 **b**\n", encoding="utf-8")
+    (d / "a.md").write_text("머리 없는 문서\n\n본문 a\n", encoding="utf-8")
+    (d / ".hidden.md").write_text("# 숨김\n", encoding="utf-8")
+    (d / "_draft.md").write_text("# 초안\n", encoding="utf-8")
+    (d / "notes.txt").write_text("텍스트\n", encoding="utf-8")
+    (d / "dir.md").mkdir()
+    secret = tmp_path / "secret.md"
+    secret.write_text("# 비밀\n", encoding="utf-8")
+    os.symlink(secret, d / "leak.md")
+    return d
+
+
+def test_console_docs_list_html_first_then_md_by_name(console_docs, monkeypatch):
+    """안내(html)가 맨 위, md 는 파일명 순 — 읽으러 오는 사람이 먼저 찾는 게 안내다.
+
+    `listdir` 순서는 파일시스템마다 다르다(tmpfs 는 생성 역순이라 a·b 가 저절로 정렬돼
+    「파일명 순」 절반이 빈 통과였다). 정렬과도 그 역과도 다른 순서를 준다."""
+    real = os.listdir
+    monkeypatch.setattr(docs_page.os, "listdir", lambda p: (
+        ["b.md", "guide.html", "a.md"] if p == docs_page.CONSOLE_DIR else real(p)))
+    assert [r["name"] for r in docs_page.console_docs()] == ["guide.html", "a.md", "b.md"]
+
+
+def test_console_docs_skip_what_is_not_a_document(console_docs):
+    """심링크는 대상이 어디든 뺀다 — 폴더 안의 링크는 문서가 아니라 통로다(머리말 ①)."""
+    names = {r["name"] for r in docs_page.console_docs()}
+    for bad in (".hidden.md", "_draft.md", "notes.txt", "dir.md", "leak.md"):
+        assert bad not in names, bad
+
+
+def test_console_doc_titles(console_docs):
+    titles = {r["name"]: r["title"] for r in docs_page.console_docs()}
+    assert titles["guide.html"] == "조정자 & 안내"       # html 은 <title>, 엔티티를 푼다
+    assert titles["b.md"] == "둘째 굵게 코드"            # md 는 첫 `# ` 줄, 꾸밈 글자를 뺀다
+    assert titles["a.md"] == "a.md"                       # 머리가 없으면 파일명
+
+
+def test_console_docs_missing_dir_is_empty_not_crash(hub):
+    assert docs_page.console_docs() == []                 # `hub` 픽스처는 폴더를 안 만든다
+
+
+def test_console_html_is_served_as_file(console_docs):
+    """html 은 브랜드 문서와 같은 꼴 — 콘솔이 복귀 줄과 문서 CSP 를 얹어 낸다."""
+    assert docs_page.fetch("console/guide.html") == (
+        "file", docs_page.HTML_TYPE, (console_docs / "guide.html").read_bytes())
+
+
+def test_console_md_is_rendered_in_console_shell(console_docs):
+    """md 는 글자 그대로가 아니라 렌더해서, 관제소 셸 안(문서 메뉴 활성)에 낸다."""
+    kind, html = docs_page.fetch("console/b.md")
+    assert kind == "page"
+    assert "<title>관제소 · 둘째 굵게 코드</title>" in html
+    assert "본문 <b>b</b>" in html
+    assert "<h3>둘째" not in html                         # 첫 머리는 페이지 제목과 겹친다
+    assert 'class="chip on" href="/docs"' in html
+    # 원문·이력은 코드 화면이 갖는다 — 거기로 잇는다.
+    assert 'href="/code/claude/main/blob/tools/watchdog/docs/b.md"' in html
+
+
+@pytest.mark.parametrize("self_repo, href", [
+    (("claude", "tools/watchdog"), "/code/claude/main/blob/tools/watchdog/docs/b.md"),
+    (("watchdog", ""), "/code/watchdog/main/blob/docs/b.md"),
+])
+def test_console_md_source_link_follows_self_repo(console_docs, monkeypatch, self_repo, href):
+    """원문 링크는 관제소가 든 저장소(`config.SELF_REPO`, 이슈 #2294 판 A)로 짓는다 — 지금 자리와 레포 뿌리 둘."""
+    import config
+    monkeypatch.setattr(config, "SELF_REPO", self_repo)
+    _kind, html = docs_page.fetch("console/b.md")
+    assert f'href="{href}"' in html and "원문·이력은 코드 화면" in html
+    assert docs_page.tree_href() == href.replace("/blob/", "/tree/").rsplit("/", 1)[0]
+    assert docs_page.src_key("b.md") == "f:" + href[len("/code/"):].replace("/main/blob/", ":", 1)
+
+
+def test_console_md_without_self_repo_has_no_source_link(console_docs, monkeypatch):
+    """관제소가 든 저장소를 못 찾았으면(`("", "")` — 등록에 없는 자리) 원문 링크를 빼고 그린다."""
+    import config
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""))
+    kind, html = docs_page.fetch("console/b.md")
+    assert kind == "page" and "본문 <b>b</b>" in html
+    assert "원문·이력은 코드 화면" not in html and "/code/" not in html
+    assert docs_page.src_href("b.md") == "" and docs_page.tree_href() == "" and docs_page.src_key("b.md") is None
+
+
+@pytest.mark.parametrize("rel", [
+    "console/nosuch.md", "console/notes.txt", "console/_draft.md",
+    "console/.hidden.md", "console/leak.md", "console/dir.md",
+    "console/sub/b.md", "console/../secret.md", "console/./b.md",
+    "console/b.md/", "console/guide.html/", "console/b.md\x00",
+    "console/b.md\r\nSet-Cookie: x",
+])
+def test_console_outside_the_list_is_404(rel, console_docs):
+    assert docs_page.fetch(rel) is None
+
+
+def test_console_open_does_not_follow_a_link_swapped_in(console_docs, monkeypatch):
+    """목록 판정과 여는 순간 사이에 파일이 링크로 바뀐 경우 — 여는 쪽(`O_NOFOLLOW`)이 막는다.
+    목록은 이미 심링크를 빼므로, 목록이 그 이름을 냈다고 치고 여는 갈래만 잰다."""
+    monkeypatch.setattr(docs_page, "console_docs", lambda: [
+        {"name": "leak.md", "kind": "md", "title": "leak.md"}])
+    assert docs_page.fetch("console/leak.md") is None
+
+
+def test_console_md_bom_does_not_hide_the_title(console_docs):
+    """BOM 이 붙은 md — 제목을 찾고, 그 머리가 본문에 글자로 남지 않는다."""
+    (console_docs / "bom.md").write_bytes("\ufeff# 비오엠 제목\n\n본문\n".encode("utf-8"))
+    assert {r["name"]: r["title"] for r in docs_page.console_docs()}["bom.md"] == "비오엠 제목"
+    kind, html = docs_page.fetch("console/bom.md")
+    assert kind == "page" and "<title>관제소 · 비오엠 제목</title>" in html
+    assert "# 비오엠" not in html
+
+
+def test_console_md_heading_past_8kb_stays_in_body(console_docs):
+    """제목은 앞 8KB 에서 찾는다 — 첫 머리가 그 뒤면 제목은 파일명이고, 그 머리는 본문에 남는다
+    (목록 제목으로 안 쓰인 머리를 지우면 그 절 이름만 소리 없이 사라진다)."""
+    (console_docs / "deep.md").write_text("본문 줄\n" * 2000 + "# 부록\n\n부록 본문\n",
+                                          encoding="utf-8")
+    assert {r["name"]: r["title"] for r in docs_page.console_docs()}["deep.md"] == "deep.md"
+    kind, html = docs_page.fetch("console/deep.md")
+    assert kind == "page" and '<h3 id="부록">부록</h3>' in html
+
+
+def test_coordinator_guide_keeps_the_console_contract():
+    """저장소의 안내 HTML 이 관제소와 맺은 계약 — 속성 없는 `<body>` 라야 복귀 줄이 붙고
+    (`adapt_html` 은 정확히 그 꼴을 찾는다, 못 찾으면 조용히 안 붙인다), 문서 CSP 가 외부
+    리소스를 막으니 외부 스크립트·스타일·글꼴·이미지를 싣지 않는다."""
+    path = os.path.join(os.path.dirname(os.path.abspath(docs_page.__file__)),
+                        "docs", "coordinator-guide.html")
+    if not os.path.exists(path) and not in_work_checkout():
+        pytest.skip("안내 HTML 이 없는 트리(발행본은 이 파일을 뺀다) — 작업 체크아웃에서 없으면 빨강")
+    with open(path, "rb") as f:
+        data = f.read()
+    assert docs_page._bar() in docs_page.adapt_html(data, docs_page.HTML_TYPE)
+    text = data.decode("utf-8")
+    assert text.count("<body") == 1 and "<body>" in text
+    assert not re.search(r"<(script|link|img|iframe|source|video|audio)\b[^>]*"
+                         r"\b(src|href)\s*=\s*[\"']?(https?:)?//", text, re.I)
+    assert "@import" not in text and not re.search(r"url\(\s*[\"']?(https?:)?//", text)
+
+
+@pytest.mark.parametrize("rel", ["console", "console/"])
+def test_console_bundle_root_goes_back_to_hub(rel, console_docs):
+    """묶음 목록은 허브 카드다 — 따로 목차 화면이 없다. Location 은 상수다(머리말 ②)."""
+    assert docs_page.fetch(rel) == ("redirect", "/docs")
+
+
+def test_console_card_says_where_it_looked_when_empty(hub):
+    """못 읽으면 숨기지 않고 어디를 봤는지 말한다 — 없는 카드는 장애로 안 보인다."""
+    html = docs_page.render_index()
+    assert 'id="console"' in html and docs_page.CONSOLE_DIR in html
+
+
+def test_live_console_bundle(console_docs):
+    """`do_GET` 분기를 지나가며 — html 은 문서 CSP·복귀 줄, md 는 콘솔 셸."""
+    import console
+    with LiveConsole() as c:
+        h = _headers(c.base, "/docs/console/guide.html")
+        assert h.get("Content-Security-Policy") == console.DOCS_CSP
+        st, body = c.get("/docs/console/guide.html")
+        assert st == 200 and "흐름도" in body and "문서 허브" in body
+        st, body = c.get("/docs/console/b.md")
+        assert st == 200 and "<title>관제소 · 둘째 굵게 코드</title>" in body
+        assert c.get("/docs/console/nosuch.md")[0] == 404
+        assert c.get("/docs/console/leak.md")[0] == 404
+        assert c.get("/docs/console/b.md%00")[0] == 404
+        st, loc, _b = c.get_raw("/docs/console")
+        assert st == 302 and loc == "/docs"

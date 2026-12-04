@@ -1,0 +1,216 @@
+"""관제소(8097)·미리보기(8100)가 함께 쓰는 TLS 서버 부품(이슈 #732).
+
+연결마다 **첫 바이트**로 TLS 와 평문을 가른다. TLS 면 핸드셰이크 뒤 원래
+핸들러를 돌리고, 평문이면 같은 포트에서 308 로 https 에 돌려보낸다 — 북마크·
+지난 알림·기록 문서 속 옛 `http://` 링크가 사는 유일한 길이다.
+
+**판별은 요청 스레드에서 한다**(`finish_request`). accept 루프(`get_request`)
+에서 핸드셰이크하면 느린 연결 하나가 accept 전체를 막는다. 리슨 소켓을 통째로
+`wrap_socket` 하는 방식(옛 `tests/live/dev-shell-stubs.py` — #748 에서 걷었다, Python 3.14 의
+`HTTPSServer`)은 그 이유와, 평문에 308 을 줄 수 없다는 이유로 못 쓴다.
+
+표준 라이브러리와 핵심 `sitecfg`(루프백 판정)만 쓴다. 인증서 발급·갱신은 docs/deploy.md 「인증서」.
+"""
+import os
+import socket
+import ssl
+import subprocess
+import sys
+from http.server import ThreadingHTTPServer
+
+import sitecfg
+
+_MAXLINE = 65536        # http.server 와 같은 한 줄 상한
+_MAXHEADERS = 100       # http.client 와 같은 헤더 줄 수 상한
+_DRAIN_MAX = 64 * 1024  # 이 이하의 평문 본문은 읽어 버리고 답한다
+
+
+def make_context(cert, key):
+    """서버 컨텍스트 — TLS 1.2 이상, ALPN `http/1.1`. 파일이 없거나 짝이 안
+    맞으면 `OSError`(`ssl.SSLError` 포함)를 그대로 올린다."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.load_cert_chain(cert, key)      # 짝이 안 맞으면 여기서 KEY_VALUES_MISMATCH
+    return ctx
+
+
+def load_context_or_exit(cert, key, who):
+    """`make_context` 가 실패하면 기동을 거부한다 — 토큰이 없을 때(`console.main`
+    첫 줄)와 같은 관례다. 조용한 평문 폴백은 두지 않는다: 링크·앱이 전부 https 를
+    가리키는데 평문으로 뜨면 '떠 있는데 아무도 못 닿는' 상태가 밖에서 안 보인다."""
+    try:
+        return make_context(cert, key)
+    except OSError as e:
+        sys.exit(f"{who}: TLS 인증서를 못 읽었다({e.__class__.__name__}: {e}) — "
+                 f"{cert} · {key} — docs/deploy.md 「인증서」")
+
+
+def plain_bind(host, cert):
+    """루프백 바인드이고 인증서 파일이 없는가 — 콘솔이 평문으로 뜨는 조건(`context_for_bind`)이자, 배포(`bin/deploy-console`)가
+    TLS 검사(인증서·옛 링크 308·미리보기 TLS)를 건너뛰는 조건이다. 두 곳이 한 줄을 읽어야 어긋나지 않는다."""
+    return sitecfg.is_loopback(host) and not os.path.exists(cert)
+
+
+def context_for_bind(host, cert, key, who):
+    """바인드 규칙(이슈 #1050) — 루프백 바인드이고 인증서 파일이 없으면 None(평문으로 뜬다).
+    그 밖은 `load_context_or_exit` 그대로다. 루프백이어도 인증서가 **있는데** 못 실으면 거부한다
+    (조용한 평문 폴백 금지, #732). 루프백 평문은 이 머신 안에서만 닿으니 「떠 있는데 아무도 못
+    닿는」 상태가 없다 — 팀 설치의 첫 기동이 인증서 없이 뜨는 길이다."""
+    if plain_bind(host, cert):
+        return None
+    return load_context_or_exit(cert, key, who)
+
+
+def cert_not_after(path):
+    """인증서 만료 시각(epoch 초) — 못 읽으면 None(이슈 #732).
+
+    `openssl x509 -enddate` 의 `notAfter=Dec 23 04:00:00 2028 GMT` 를 표준
+    라이브러리 `ssl.cert_time_to_seconds` 로 읽는다(그 함수가 이 형식의 정본이다).
+    배포 게이트(`cert_problem`)와 감시기의 tls_cert 점검이 함께 쓴다."""
+    try:
+        p = subprocess.run(["openssl", "x509", "-enddate", "-noout", "-in", path],
+                           capture_output=True, text=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    out = p.stdout.strip() if p.returncode == 0 else ""
+    if not out.startswith("notAfter="):
+        return None
+    try:
+        return ssl.cert_time_to_seconds(out[len("notAfter="):])
+    except ValueError:
+        return None
+
+
+def cert_problem(cert, key, now, min_valid_sec):
+    """배포 게이트용(`bin/deploy-console`) — 문제가 없으면 None, 있으면 한 줄 사유.
+
+    재는 것 셋(spec 3.8): 둘 다 읽히나 · 짝이 맞나(`load_cert_chain` 이 짝을
+    대조한다) · `min_valid_sec` 뒤에도 유효한가."""
+    try:
+        make_context(cert, key)
+    except OSError as e:
+        return f"인증서·키를 못 싣는다({e.__class__.__name__}: {e})"
+    not_after = cert_not_after(cert)
+    if not_after is None:
+        return f"만료일을 못 읽었다({cert})"
+    if not_after - now < min_valid_sec:
+        return f"{int(min_valid_sec // 3600)}시간 안에 만료된다({cert})"
+    return None
+
+
+def _has_ctl(b):
+    return any(c < 0x20 or c == 0x7F for c in b)
+
+
+class Server(ThreadingHTTPServer):
+    """`ssl_ctx=None` 이면 `ThreadingHTTPServer` 와 똑같다(테스트·로컬 실험).
+
+    `log(method, target, code)` 는 평문 요청에 답할 때마다 불린다 — console 은
+    ops.log 에 적는다. 옛 링크가 얼마나 쓰이는지 재는 유일한 자리다. 400 이면
+    검증 안 된 바이트를 로그로 넘기지 않게 `("?", "", 400)` 만 넘긴다."""
+    sniff_timeout = 10      # 첫 바이트·핸드셰이크·평문 요청 읽기의 제한 시간(초)
+
+    def __init__(self, addr, handler, ssl_ctx=None, log=None):
+        self.ssl_ctx = ssl_ctx
+        self.redirect_log = log
+        super().__init__(addr, handler)
+        # 목적지는 **바인드 주소**로 짓는다 — Host 헤더를 되울리면 그 값을 보낸
+        # 쪽이 목적지를 고른다. OPS_SVC_BASE 로 고정하면 여분 포트 워크트리
+        # 콘솔의 평문 요청이 운영 콘솔로 새어 간다.
+        host, port = self.server_address[:2]
+        self.https_origin = f"https://{host}:{port}".encode("ascii")
+
+    def finish_request(self, request, client_address):
+        if self.ssl_ctx is None:
+            return super().finish_request(request, client_address)
+        try:
+            # TLS 는 한 응답을 여러 기록으로 나눠 쓴다. Nagle 과 상대의 지연 ACK 가
+            # 겹치면 응답마다 첫 바이트가 약 40ms 멈춘다(이슈 #749 실측 40.7ms → 0.2ms).
+            request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass                    # 이미 끊긴 소켓 — 아래 recv 가 조용히 닫는다
+        request.settimeout(self.sniff_timeout)
+        try:
+            first = request.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return                  # 제한 시간 안에 아무것도 안 왔다 — 조용히 닫는다
+        if not first:
+            return                  # 보내기 전에 끊었다
+        if first != b"\x16":        # TLS 핸드셰이크 레코드가 아니면 평문이다
+            self._redirect(request)
+            return
+        try:
+            tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+        except OSError as e:        # ssl.SSLError 포함 — 모르는 CA·쓰레기 바이트
+            # 폰이 왜 안 붙는지 물을 때 답할 자리다(journal).
+            print(f"[tls] {client_address[0]} 핸드셰이크 실패"
+                  f"({e.__class__.__name__}): {e}", file=sys.stderr, flush=True)
+            return
+        # `wrap_socket` 은 원래 소켓을 detach 한다(CPython 3.13 ssl.py) — 뒤에서
+        # socketserver 가 닫는 것은 빈 껍데기라 TLS 소켓은 여기서 닫는다. 그냥
+        # 닫지 않고 `unwrap()`으로 닫는 이유는 RFC 8446 이다 — TLS 는 close_notify
+        # 로 닫아야 하는데 `SSLSocket.shutdown()`은 상속받은 raw 소켓 shutdown이라
+        # SSL 레코드가 아니라 TCP half-close 뿐이었다. curl 처럼 엄격한 클라이언트는
+        # Content-Length 없는 응답(console.py 의 302 다수가 이 모양이다)의 본문을
+        # 다 받고도 close_notify 가 없으면 "unexpected eof"로 실패한다(2026-09-23
+        # 실측: curl 8.14.1/OpenSSL 3.5.3 이 close_notify 없는 응답에서 rc 56 으로
+        # 끝났다). 상대가 답례 close_notify 를 안 보내도 요청 스레드가 기다리며
+        # 막히면 안 되니 짧은 timeout 안에서만 보낸다.
+        try:
+            tls.settimeout(None)    # 핸들러가 자기 timeout 을 가지면 setup() 이 다시 건다
+            super().finish_request(tls, client_address)
+        except (ConnectionError, ssl.SSLError):
+            # 요청 없이 끊는 연결(브라우저 예비 연결 등)은 TLS 에선 BrokenPipe·
+            # ConnectionReset·SSLEOFError 로 올라온다 — 평문이면 빈 읽기로 조용히 끝날
+            # 일이라 traceback 을 journal 에 남기지 않는다(2026-09-23 실측 20/20).
+            # 핸들러 자신의 버그(그 밖의 예외)는 그대로 handle_error 로 간다.
+            pass
+        finally:
+            try:
+                tls.settimeout(0.5)
+                tls.unwrap()         # close_notify 발신(+가능하면 상대 응답 대기)
+            except (OSError, ValueError):
+                # 이미 끊겼으면 OSError, `_sslobj`가 이미 비었으면(예: 중복 unwrap)
+                # ValueError(ssl.py `SSLSocket.unwrap`) — 어느 쪽이든 상대가 답례를
+                # 안 해도 조용히 넘어간다. 모든 TLS 연결이 이 finally 를 지난다.
+                pass
+            tls.close()
+
+    def _redirect(self, sock):
+        """평문 요청 하나에 308(또는 400)로 답한다. 핸들러는 돌지 않는다."""
+        try:
+            rf = sock.makefile("rb")
+            line = rf.readline(_MAXLINE + 1)
+            req = line.rstrip(b"\r\n")
+            parts = req.split(b" ")
+            code, target = 400, b""
+            # origin-form(`/…`)만 받는다 — absolute-form·`*`·제어 문자는 400.
+            if (len(line) <= _MAXLINE and len(parts) == 3 and not _has_ctl(req)
+                    and parts[1].startswith(b"/") and parts[2].startswith(b"HTTP/")):
+                code, target = 308, parts[1]
+            clen = 0
+            for _ in range(_MAXHEADERS):
+                h = rf.readline(_MAXLINE + 1)
+                if h in (b"\r\n", b"\n", b""):
+                    break
+                name, _, value = h.partition(b":")
+                if name.strip().lower() == b"content-length":
+                    try:
+                        clen = int(value.strip())
+                    except ValueError:
+                        clen = 0
+            # 안 읽고 닫으면 커널이 RST 를 보내 클라이언트가 308 을 못 볼 수 있다.
+            if 0 < clen <= _DRAIN_MAX:
+                rf.read(clen)
+            if code == 308:
+                head = (b"HTTP/1.1 308 Permanent Redirect\r\nLocation: "
+                        + self.https_origin + target + b"\r\n")
+            else:
+                head = b"HTTP/1.1 400 Bad Request\r\n"
+            sock.sendall(head + b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            if self.redirect_log is not None:
+                method = parts[0].decode("latin-1") if code == 308 else "?"
+                self.redirect_log(method, target.decode("latin-1"), code)
+        except OSError:
+            pass                    # 제한 시간·끊김 — 답할 상대가 없다

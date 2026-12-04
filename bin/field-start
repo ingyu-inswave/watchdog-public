@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""field-start — 외근 기술지원 세션을 한 번에 띄운다(이슈 #2022).
+
+    bin/field-start <사이트> [--date YYYY-MM-DD] [--json]
+
+관제소가 `[기술지원] <날짜> <사이트>` 이슈를 만들고(같은 제목의 열린 기술지원 이슈가 있으면 그 이슈), 지침을 본문에
+싣고, 조사만·opus·high·상한 90 으로 세션을 띄운 뒤 살려 둠을 켠다. 이미 산 세션이 있으면 새로 띄우지 않는다.
+날짜를 안 주면 관제소 머신의 오늘이다. 사이트 이름에 빈칸이 있으면 따옴표로 묶거나 낱말로 이어 적는다(이어 붙인다).
+화면에서는 `/issues` 머리의 「기술지원 시작」 단추가 같은 일을 한다. 마무리는 watchdog:field-wrapup 스킬이다.
+
+출력(한 줄):
+
+    launched #<번호> <URL> · 세션 <bg> · 살려 둠 켬
+    existing #<번호> <URL> · 세션 <bg> 이 살아 있다 — 새로 띄우지 않았다
+
+`--json` 은 관제소 응답 JSON 을 그대로 찍는다.
+
+종료코드: 0 떴다·이미 산 세션이 있다 · 1 거절·실패(사유는 stderr — 이슈를 만들었으면 번호도) · 2 인자 오류
+
+토큰·주소는 `config.cli_token`, 요청은 `config.cli_request`(출처 헤더 동봉)."""
+import json
+import os
+import re
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = "usage: field-start <사이트> [--date YYYY-MM-DD] [--json]"
+API = "/api/field/start"
+# 서버 최악 실측 약 65초(issue-launch 와 같은 발사 길 — 에이전트 조회·라이브 가드·run_claude·sid 해석).
+TIMEOUT = 90
+
+
+def parse_args(args):
+    """(site, date, as_json, err)."""
+    args = list(args)
+    words, date, as_json = [], "", False
+    while args:
+        a = args.pop(0)
+        if a == "--json":
+            as_json = True
+        elif a == "--date":
+            if not args or args[0].startswith("--"):
+                return "", "", as_json, "--date 뒤에 값이 없다"
+            date = args.pop(0)
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                return "", "", as_json, f"날짜는 YYYY-MM-DD 꼴이다: {date}"
+        elif a.startswith("--"):
+            return "", "", as_json, f"모르는 옵션이다: {a}"
+        else:
+            words.append(a)
+    site = " ".join(words).strip()
+    if not site:
+        return "", "", as_json, "사이트 이름이 없다"
+    return site, date, as_json, ""
+
+
+def post(site, date, src):
+    """(상태, 응답 사전)."""
+    data = {"site": site}
+    if date:
+        data["date"] = date
+    try:
+        with cli_request("field-start", API, data=data, method="POST", timeout=TIMEOUT, resolved=src) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 — 사유를 못 읽어도 상태로 말한다
+            raw = ""
+        try:
+            obj = json.loads(raw or "{}")
+        except ValueError:
+            obj = {"error": raw.strip()[:300]}
+        return e.code, obj if isinstance(obj, dict) else {"error": str(obj)}
+
+
+def line(obj, base):
+    """성공 응답 → 사람이 읽을 한 줄."""
+    iid = obj.get("issue")
+    url = f"{base}/issues/{iid}"
+    bg = obj.get("bg") or ""
+    if obj.get("existing"):
+        return f"existing #{iid} {url} · 세션 {bg} 이 살아 있다 — 새로 띄우지 않았다"
+    if bg and obj.get("kept"):
+        return f"launched #{iid} {url} · 세션 {bg} · 살려 둠 켬"
+    tail = f"세션 {bg} · " if bg else ""
+    return f"launched #{iid} {url} · {tail}{obj.get('note') or '살려 둠을 켜지 못했다'}"
+
+
+def run(site, date, as_json, src, out=None, err=None):
+    out, err = out or sys.stdout, err or sys.stderr
+    base = src[1].rstrip("/")
+    try:
+        status, obj = post(site, date, src)
+    except urllib.error.URLError as e:
+        print(f"관제소에 닿지 못했다({base}): {e.reason} — 아무것도 안 했다, 다시 보내도 된다", file=err)
+        return 1
+    except Exception as e:  # noqa: BLE001 — 보낸 뒤 끊김: 서버가 무엇을 했는지 모른다
+        print(f"응답을 못 받았다({e.__class__.__name__}: {e}) — 세션이 떴을 수 있다, 다시 보내지 말고 "
+              f"{base}/issues 에서 확인해라", file=err)
+        return 1
+    if as_json:
+        print(json.dumps(obj, ensure_ascii=False), file=out)
+    if status == 200 and obj.get("ok"):
+        if not as_json:
+            print(line(obj, base), file=out)
+        return 0
+    why = obj.get("error") or f"HTTP {status}"
+    where = f" — 이슈 #{obj['issue']} 는 남았다({base}/issues/{obj['issue']})" if obj.get("issue") else ""
+    if obj.get("maybe"):
+        print(f"발사를 확정하지 못했다({status}): {why}{where} — 세션이 떴을 수 있다, 다시 보내지 말고 확인해라",
+              file=err)
+    else:
+        print(f"띄우지 못했다({status}): {why}{where}", file=err)
+    return 1
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args):
+        print(__doc__.strip())
+        return 0
+    site, date, as_json, err = parse_args(args)
+    if err:
+        print(f"{err}\n{USAGE}", file=sys.stderr)
+        return 2
+    src = cli_token()
+    if not src[0]:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        return 1
+    return run(site, date, as_json, src)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

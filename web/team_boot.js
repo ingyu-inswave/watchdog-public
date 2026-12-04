@@ -1,0 +1,1 @@
+try{var h=document.documentElement;if(h.classList.contains('team')||h.classList.contains('mine')){h.classList.add('tjs');if(localStorage.getItem('wd.navtools')==='1')h.classList.add('navtools')}}catch(e){}

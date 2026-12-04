@@ -1,0 +1,55 @@
+"""행 → 판 공용 부품(이슈 #2308 판 2, 판단 4·5·13·14·16) — 목록 한 건은 누르는 자리 하나고, 동작은 판에서 한다.
+
+맡길 거리·할 일·비서·달력 폰 「일」 행이 쓰고, #2280 의 지금·이슈 화면이 같은 부품을 이어 쓴다. 서버는 행 하나를 이렇게 그린다.
+
+- 뿌리 `.rp-row`(`data-nav-item` — j/k 가 걷는 항목, `data-key` — 조각이 다시 끼워져도 같은 행을 다시 찾는 열쇠).
+- 보이는 것은 머리 아이콘(단추 꼴 없음) · 두 줄(제목 `.rp-t`, 꼬리 `.rp-tail`) · 끝 `chevron_right`(`--muted`, 누르는
+  자리가 아니다 — 행 전체가 누르는 자리다). 행 안에 보이는 단추·폼은 0 이다. 행 안 링크(메일 제목·할 일 글의 `#N`)는 링크로
+  남는다 — 링크 밖을 누르면 판이 열린다.
+- 동작은 숨은 `.rp-acts` 안에 둔다. 자식 하나가 판의 줄 하나다(`details.rowmenu` 는 그 안 `.rmenu` 항목을 줄로 편다).
+  주 동작 하나는 `data-rp-primary` 를 단 칸 안에 둔다 — 판 맨 아래 채운 단추 하나가 된다. 위험 동작은 `data-rp-danger`
+  (`--danger` 글자), 한 번 더 눌러야 실행하는 동작은 `data-rp-confirm="<두 번째 글>"`.
+- 판에만 보이는 덧정보(펼침에 있던 합격선·판정 같은 것)는 숨은 `.rp-info` 에 둔다.
+
+판을 여는 쪽은 `web/rowpanel.js` 다 — 폰 판정(`(max-width:1179px) and (pointer:coarse)`)이면 공통 밀기 엔진의 상세 시트
+(`web/swipe.js` `detail`, `web/sheet.js` 껍데기), 아니면 오른쪽 판. 판의 줄은 행 동작의 복제이고 누르면 행의 원래 단추·링크를
+누른다 — 화면 스크립트의 처리(맡기기 10초 유예, 했다 10초 유예)를 그대로 탄다."""
+import ui
+
+CUE = "chevron_right"
+# 행이 판을 연다는 표식(접근성) — 판(`aside#rp-panel`, web/rowpanel.js 가 짓는다)을 가리키고, 열린 행은 스크립트가 true 로 바꾼다.
+# `role="button"` 은 두지 않는다 — 행 안에 링크(메일 제목·`#N`)가 살아 있어 단추 안 링크(겹친 누름 요소)가 된다
+ARIA = ' aria-controls="rp-panel" aria-expanded="false"'
+
+
+def primary(html):
+    """주 동작 칸 — 판 맨 아래 채운 단추 하나가 된다. 행 하나에 하나만 둔다."""
+    return f'<div class="rp-p" data-rp-primary>{html}</div>'
+
+
+def acts(lines_html, primary_html):
+    """숨은 동작 묶음 — 줄들 다음에 주 동작(문서 순서가 판의 순서다)."""
+    return f'<div class="rp-acts" hidden>{lines_html}{primary(primary_html) if primary_html else ""}</div>'
+
+
+def info(html):
+    return f'<div class="rp-info" hidden>{html}</div>' if html else ""
+
+
+def row(*, key, icon, title_html, tail_html, acts_html, info_html="", cls="", attrs="", icon_html=None):
+    """두 줄 행 하나. `title_html`·`tail_html`·`acts_html` 은 이미 이스케이프된 HTML 이다.
+    `icon_html` 을 주면 그것이 머리 아이콘 자리에 선다(갈래 색을 품은 아이콘 등)."""
+    ic = icon_html if icon_html is not None else ui.icon(icon)
+    return (f'<div class="rp-row rp-2{(" " + cls) if cls else ""}" data-nav-item data-key="{ui.esc(key)}"{attrs}{ARIA}>'
+            f'<span class="rp-ic" aria-hidden="true">{ic}</span>'
+            f'<div class="rp-txt"><div class="rp-t">{title_html}</div><div class="rp-tail">{tail_html}</div></div>'
+            f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span>{acts_html}{info(info_html)}</div>')
+
+
+def hint(phone, desk):
+    """절 머리 아래 한 줄 안내 — 폰 글과 데스크톱 글을 함께 싣고 CSS 가 하나를 보인다."""
+    return (f'<p class="rp-hint"><span class="rp-hp">{ui.esc(phone)}</span>'
+            f'<span class="rp-hd">{ui.esc(desk)}</span></p>')
+
+
+DESK_HINT = "행을 누르면 오른쪽 판에 동작 · 판이 열린 동안 Enter 주 동작 · j·k 다음·앞 행 · Esc 닫기"

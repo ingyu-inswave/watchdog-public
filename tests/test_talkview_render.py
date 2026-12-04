@@ -1,0 +1,773 @@
+"""대화 면 흐름 그리기(`talkview`, 이슈 #2245 판단 6·9·12·13·23·29·44·45·58) — `talkflow.build` 결과를 손으로 지은 dict 로 넣어
+HTML 만 잰다. 이력 한 줄·이음매·묶음·앞 회차 줄·접힌 보관 회차·받는 세션 조각."""
+import re
+import time
+
+import sessionchat
+import talkflow
+import talkview
+import talk_data as tk
+import tracker
+import ui
+
+
+def _f(items, threads=()):
+    return {"items": items, "threads": list(threads), "window": {"start": tk.loc(0), "next": None, "first": True},
+            "cuts": {}, "relay": None, "views": {}}
+
+
+def _th(n, seam, **kw):
+    return dict({"n": n, "seam": seam, "sid8": f"{n:08x}", "sid": tk.sid_of(n), "at": tk.loc(n * 60),
+                 "ms": tk.ms(n * 60), "row": {"tmux": f"#9 {n}회", "model": "opus", "id": n}, "from_n": n - 1,
+                 "batch": False, "only": seam != "shared"}, **kw)
+
+
+def _hist(kind, sec, row=None, rows=(), rnd=None, key=None):
+    ev = {"kind": kind, "at": tk.loc(sec), "round": rnd, "row": row or {}, "rows": list(rows)}
+    return {"kind": "hist", "key": key or f"h:{kind}:{(row or {}).get('id', '')}", "ms": tk.ms(sec), "ev": ev}
+
+
+def _tool(i, start, end, name="Bash", cmd="ls"):
+    return {"t": "tool", "id": f"t{i}", "name": name, "input": {"command": cmd} if name == "Bash" else {"file_path": "/a"},
+            "ts": tk.z(start), "end_ts": tk.z(end), "error": False, "result": "ok"}
+
+
+def _line(e, fold=""):
+    k = f"t:{e['id']}"
+    html = sessionchat._tool_html(e, key=k, now_kind="", now_tool_id=None, card=True, gist=talkview.gist)
+    return sessionchat.Line(sessionchat._ms(e["ts"]), k, html, "tool", e)
+
+
+def _render(items, threads=(), **kw):
+    return "".join(talkview.render_items(9, _f(items, threads), token="t", **kw))
+
+
+def test_history_line_clips_at_110_and_times_are_hh_mm():
+    ev = {"kind": "log", "at": tk.loc(5), "round": None, "rows": [],
+          "row": {"id": 3, "text": "가" * 150, "at": tk.loc(5), "src_kind": "cli"}}
+    h = "".join(talkview.render_items(9, _f([{"kind": "hist", "key": "h:log:3", "ms": tk.ms(5), "ev": ev}]), token="t"))
+    assert "<summary>전문 펼치기</summary>" in h and ("가" * 110) in h
+    assert f'<time title="{tk.loc(5)[11:]}">{tk.loc(5)[11:16]}</time>' in h
+
+
+def test_short_one_line_log_has_no_fold_and_carries_kind_and_epoch():
+    h = _render([_hist("log", 7, {"id": 4, "text": "짧은 글", "at": tk.loc(7)})])
+    assert "전문 펼치기" not in h and "짧은 글" in h
+    assert 'class="ln hist"' in h and 'data-kind="log"' in h and f'data-at="{tk.ms(7)}"' in h
+
+
+def test_seams_by_kind():
+    items = [{"kind": "seam", "key": f"s:{n:08x}", "ms": tk.ms(n), "th": _th(n, k), "sub": "", "text_log": None,
+              "cut": None, "last_handoff": k == "handoff"} for n, k in ((1, "launch"), (2, "handoff"), (3, "shared"))]
+    h = "".join(talkview.render_items(9, _f(items), token="t"))
+    assert "1회차 · " in h and "새로 띄움 · opus" in h and 'id="s-00000001"' in h
+    assert "2회차 · 1회차에서 인계" in h and 'href="/issues/9/handoff"' in h
+    assert 'href="/issues/9/talk?session=00000003"' in h and "그 대화 보기" in h
+
+
+def test_handoff_seam_prefers_paired_remainder_log_then_says_it_is_gone():
+    log = {"id": 31713, "text": "[잔여 본문] 다음 회차는 이것을 한다", "at": tk.loc(1)}
+    a = {"kind": "seam", "key": "s:00000002", "ms": tk.ms(120), "th": _th(2, "handoff"), "sub": "", "text_log": log,
+         "cut": None, "last_handoff": True}
+    b = {"kind": "seam", "key": "s:00000003", "ms": tk.ms(180), "th": _th(3, "handoff", from_n=None), "sub": "",
+         "text_log": None, "cut": None, "last_handoff": False}
+    h = _render([a, b])
+    assert "<details" in h and "다음 회차는 이것을 한다" in h and "/handoff" not in h
+    assert "인계문은 그 워크트리에 있었다 — 지금 찾을 수 없다" in h
+    assert "3회차 · " in h and "None" not in h                       # 앞 회차를 모르는 인계(from_n None)도 선다
+
+
+def test_cut_seam_offers_loading_the_front_part():
+    cut = {"offset": 4096, "first_ms": tk.ms(400)}
+    s = {"kind": "seam", "key": "s:00000001", "ms": tk.ms(60), "th": _th(1, "launch"), "sub": "겹친 줄", "text_log": None,
+         "cut": cut, "last_handoff": False}
+    h = _render([s])
+    assert f"이 회차 앞부분({tk.loc(60)[11:16]}~{tk.loc(400)[11:16]})은 길어 접었다" in h
+    assert 'data-before="00000001:4096"' in h and "앞부분 불러오기" in h and "겹친 줄" in h
+
+
+def test_batch_seam_folds_and_its_lines_carry_data_fold():
+    th = _th(4, "commit", batch=True, row={"tmux": "batch-edge-push", "model": "", "id": 4})
+    s = {"kind": "seam", "key": "s:00000004", "ms": tk.ms(240), "th": th, "sub": "", "text_log": None, "cut": None,
+         "last_handoff": False, "fold": "00000004"}
+    ln = {"kind": "line", "key": "t:t1", "ms": tk.ms(250), "line": _line(_tool(1, 250, 251)), "sid8": "00000004",
+          "fold": "00000004"}
+    h = _render([s, ln])
+    assert 'class="seam sfold"' in h and 'role="button"' in h
+    assert (f"커밋 세션 00000004 · {tk.loc(240)[11:16]} batch-edge-push · 이 이슈에만 붙음 · 도구 1번 · 세션 글 0 · "
+            f"{tk.loc(250)[11:16]}~{tk.loc(250)[11:16]}") in h
+    assert re.search(r'data-k="t:t1"[^>]*data-fold="00000004"', h)
+
+
+def test_bundle_head_counts_and_wall_clock():
+    tools = [_tool(1, 10, 11), _tool(2, 20, 30, "Edit"), _tool(3, 40, 50), _tool(4, 60, 104)]
+    b = {"kind": "bundle", "key": "b:t1", "ms": tk.ms(10), "lines": [_line(e) for e in tools], "sid8": "00000001", "fold": ""}
+    h = _render([b])
+    assert "도구 4번 · Bash 3 · Edit 1 · 1분 34초" in h
+    assert 'class="tb"' in h and 'data-k="b:t1"' in h and 'aria-expanded="false"' in h
+    assert h.count('data-k="t:t') == 4                                   # 안쪽 도구 줄은 제 열쇠를 든다
+
+
+def test_session_line_times_become_hh_mm_with_seconds_in_title():
+    html = sessionchat._keyed("u1", "div", "ln say", f'<div>말</div><time>{tk.loc(9)[11:19]}</time>')
+    ln = {"kind": "line", "key": "u1", "ms": tk.ms(9), "line": sessionchat.Line(tk.ms(9), "u1", html, "say", None),
+          "sid8": "00000001", "fold": ""}
+    h = _render([ln])
+    assert f'<time title="{tk.loc(9)[11:19]}">{tk.loc(9)[11:16]}</time>' in h and "data-fold" not in h
+
+
+def test_gist_drops_cd_and_env_prefixes():
+    assert talkview.gist("Bash", {"command": "cd /a/b && X=1 && git status\nmore"}) == "git status"
+    assert talkview.gist is talkflow.gist
+
+
+def test_older_line_is_a_button_or_the_first_record_note():
+    nxt = {"kind": "older", "key": "older", "ms": None, "next": tk.loc(30), "first": False}
+    h = _render([nxt])
+    assert f'data-act="older" data-from="{tk.loc(30)}"' in h and "앞 회차 불러오기" in h and "expand_less" in h
+    first = {"kind": "older", "key": "older", "ms": None, "next": None, "first": True}
+    assert f"여기가 첫 기록이다 — {tk.loc(0)[5:10]}" in _render([first])
+
+
+def test_expired_rounds_fold_into_one_line():
+    ths = [_th(n, "expired") for n in (2, 3, 4)]
+    h = _render([{"kind": "fold", "key": "f:00000002", "ms": tk.ms(120), "threads": ths}])
+    assert "2~4회차 · 보관 기간이 지나 대화가 없다 · 3개" in h and h.count("<summary") == 1
+
+
+def test_history_kinds_link_where_the_info_face_does():
+    q = _hist("dec_q", 10, rows=[{"id": 77, "seq": 1, "title": "무엇을 고르나", "state": "open"}],
+              row={"id": 77}, key="h:dec_q:77")
+    a = _hist("dec_a", 20, row={"id": 78}, rows=[{"id": 78, "title": "첫째", "answer": "가", "state": "answered"},
+                                                {"id": 79, "title": "둘째", "answer": "나", "state": "answered"}])
+    r = _hist("report", 30, row={"id": 5, "title": "결과", "verdict": "통과", "created": tk.loc(30)})
+    e = _hist("round_end", 40, row={"id": 1, "created": tk.loc(0)}, rnd=1)
+    c = _hist("child", 50, row={"id": 12, "title": "후속 일", "state": "todo"})
+    h = _render([q, a, r, e, c])
+    assert "결정 필요 · 무엇을 고르나" in h and 'href="/issues/9#d77"' in h and "결정으로" in h
+    assert "결정 답함 · 첫째 → 가" in h and "결정 답함 · 둘째 → 나" in h
+    assert "결과 리포트 5 · 결과" in h and 'href="/issues/9/report/5"' in h and "통과" in h
+    assert "1회차 끝남 · " in h and 'href="/issues/12"' in h
+    for ic in ("priority_high", "check_circle", "description", "stop_circle", "label"):
+        assert f">{ic}</span>" in h
+
+
+def test_attach_line_names_size_and_links_the_file():
+    h = _render([{"kind": "attach", "key": "a:6", "ms": tk.ms(3),
+                  "row": {"id": 6, "name": "log.txt", "bytes": 2048, "created": tk.loc(3)}}])
+    assert '첨부 · <a href="/issues/9/file/6">log.txt</a> · 2KB' in h and 'data-kind="attach"' in h
+
+
+def test_history_keys_do_not_move_when_the_first_question_is_answered():
+    """1초 갱신의 열쇠 맞추기(`web/sessionchat.js` merge)가 펼침을 지키려면 열쇠가 갱신 사이에 그대로여야 한다 — 결정
+    물음 상자의 첫 물음이 답으로 빠져도(build 가 `row` 를 남은 첫 물음으로 바꾼다) 사건 시각이 같으면 같은 열쇠다."""
+    rows = [{"id": 1, "seq": 1, "title": "가", "state": "open"}, {"id": 2, "seq": 2, "title": "나", "state": "open"}]
+    before = _render([_hist("dec_q", 10, row=rows[0], rows=rows, key="h:dec_q:1")])
+    after = _render([_hist("dec_q", 10, row=rows[1], rows=rows[1:], key="h:dec_q:2")])
+    k = lambda h: re.search(r'data-k="([^"]+)"', h)[1]
+    assert k(before) == k(after)
+
+
+def test_keys_are_shared_with_the_dock_pieces():
+    keys = sessionchat._Keys()
+    talkview.render_items(9, _f([_hist("log", 1, {"id": 1, "text": "x", "at": tk.loc(1)})]), token="t", keys=keys)
+    assert keys("h:log:1") == "h:log:1~2"
+
+
+def test_tab_html_is_a_dot_for_live_kinds_and_a_word_for_the_link():
+    """#2291 — 대화 탭은 상태 글 없이 산 상태의 점 하나다. 색 갈래 `ok` 는 `st ok`(초록 점), `warn` 은 `st warn`(주황 점),
+    `idle`(쉬는 중·종료됨·상태 모름)은 점이 없다. 상태 낱말은 `data-word` 로만 실어 링크 이름이 된다."""
+    for kind, tone, word in (("busy", "ok", "작업 중"), ("waking", "ok", "깨우는 중"), ("relay", "ok", "다음 회차 뜨는 중"),
+                             ("card", "warn", "나를 기다림"), ("perm", "warn", "나를 기다림"), ("limit", "warn", "계정 한도")):
+        h = talkview.tab_html(kind)
+        assert h == (f'<span class="st {tone}" data-kind="{kind}" data-word="{word}">'
+                     '<i class="dot" aria-hidden="true"></i></span>'), kind
+    for kind, word in (("idle", "쉬는 중"), ("gone", "종료됨"), ("unknown", "상태 모름"), ("loading", "불러오는 중")):
+        h = talkview.tab_html(kind)
+        assert h == f'<span class="st idle" data-kind="{kind}" data-word="{word}"></span>', kind
+    assert 'class="msr"' not in talkview.tab_html("busy") and 'class="tx"' not in talkview.tab_html("busy")
+
+
+def test_faces_nav_names_the_talk_link_with_the_status_word():
+    """#2291 — 면 전환은 「정보」「대화」 두 글 탭이고 상태 낱말은 대화 링크의 `title`·`aria-label` 에만 있다. 탭 상태가
+    없으면(세션 없음) 이름은 「대화」."""
+    nav = talkview.faces_nav(5, [], {}, current="talk", tab=talkview.tab_html("gone"))
+    assert ('<a href="/issues/5/talk" aria-current="page" title="대화 — 종료됨" aria-label="대화 — 종료됨">대화'
+            '<span class="tk-tabslot"><span class="st idle"') in nav
+    assert '<a href="/issues/5">정보</a>' in nav and "종료됨</" not in nav
+    bare = talkview.faces_nav(5, [], {}, current="info")
+    assert 'title="대화" aria-label="대화">대화<span class="tk-tabslot"></span>' in bare
+
+
+def _view(conn, iid, sid, *, team=False, kind="idle"):
+    return {"team": team, "nl": {"kind": kind, "tool": None}, "prow": None, "term": "https://t:8098/?arg=x",
+            "late": None, "rows": [], "chats": [], "path": None, "pairs": [], "reg_rows": [], "mine_reg": {}}
+
+
+def test_dock_pieces_name_button_sheet_and_tab(monkeypatch):
+    monkeypatch.setattr(sessionchat, "_team", lambda: False)
+    conn = tracker.connect()
+    iid = tracker.create(conn, "받는 세션", size="S")
+    ths = [_th(1, "launch"), _th(2, "expired"), _th(3, "shared")]
+    keys = sessionchat._Keys()
+    h = talkview.render_dock_pieces(conn, _view(conn, iid, ths[0]["sid"]), iid=iid, threads=ths, recv=ths[0]["sid"],
+                                    lock="", relay=None, now=tk.T0, keys=keys)
+    assert 'class="sc-headx"' in h and 'class="sc-mid"' in h and 'class="sc-subx"' in h
+    assert 'class="sc-sheetx"' in h and 'class="sc-tabx"' in h
+    # 받는 세션 칩(#2291) — 지금 줄이 아니라 열쇠 줄 `.sc-whox` 로 실려 작성 줄 맨 앞으로 간다. 이름·sid8 은 `title`·`aria-label`
+    assert re.search(r'<span class="sc-whox" data-k="who" data-h="[0-9a-f]{10}"><button class="tk-who" type="button" '
+                     r'data-act="sheet" aria-haspopup="dialog" title="받는 세션 고르기 — 지금 1회차\(#9 1회 · 00000001\)" '
+                     r'aria-label="[^"]+"><span class="n">1회차</span><span class="msr"[^>]*>expand_more</span></button></span>', h)
+    mid = h[h.index('class="sc-mid"'):h.index('class="sc-subx"')]
+    assert "data-act=\"sheet\"" not in mid and "tk-who" not in mid and "who2" not in h
+    radios = re.findall(r'name="tk-sid" value="([^"]+)"( checked)?', h)
+    assert radios == [(ths[1]["sid"], ""), (ths[0]["sid"], " checked")]          # 최근이 위, 남과 나눈 실은 빠진다
+    assert "보관 지남" in h and "지금 열리지 않는다(404)" in h and 'href="https://t:8098/?arg=x"' in h
+    assert 'data-kind="idle"' in h
+
+
+def test_dock_pieces_in_team_mode_draw_a_read_only_sheet(monkeypatch):
+    monkeypatch.setattr(sessionchat, "_team", lambda: True)
+    conn = tracker.connect()
+    iid = tracker.create(conn, "팀", size="S")
+    ths = [_th(1, "launch")]
+    # 도는 세션(`busy`)이라야 [멈춤] 단추가 설 자리다 — 쉬는 세션이면 이 단언이 아무것도 안 지킨다(Task 7 리뷰)
+    h = talkview.render_dock_pieces(conn, _view(conn, iid, ths[0]["sid"], team=True, kind="busy"), iid=iid, threads=ths,
+                                    recv=ths[0]["sid"], lock="", relay=None, now=tk.T0, keys=sessionchat._Keys())
+    assert 'type="radio"' not in h and "#9 1회" in h and 'data-act="stop"' not in h
+    assert "sc-whox" not in h and "tk-who" not in h                 # 팀 모드는 받는 세션 칩(고르개)이 없다(#2291)
+    assert "8098" not in h and ">터미널<" not in h.replace(ui.icon("terminal"), "")   # 웹 터미널은 조작 자리라 팀 모드에 없다
+
+
+def test_dock_pieces_without_a_session_say_so():
+    conn = tracker.connect()
+    iid = tracker.create(conn, "빈", size="S")
+    h = talkview.render_dock_pieces(conn, None, iid=iid, threads=[], recv="", lock="none", relay=None, now=tk.T0,
+                                    keys=sessionchat._Keys())
+    assert "보낼 세션이 없다" in h and 'class="sc-mid"' in h and "tk-who" not in h
+    assert '<span class="sc-whox" data-k="who" data-h="' in h            # 빈 칩 줄 — 지난 칩을 걷는다
+
+
+def test_real_build_renders_every_item_once_with_unique_keys(tmp_path, monkeypatch):
+    """실제 `talkflow.build` 결과를 그대로 — 항목마다 한 줄, 조각 안 열쇠가 겹치지 않고, 같은 재료로 두 번 그리면 같다."""
+    import transcript_data as td
+    conn = tracker.connect()
+    iid = tracker.create(conn, "끝에서 끝", size="S")
+    s1, b1 = tk.session(conn, iid, 0, n=1)
+    s2, b2 = tk.session(conn, iid, 100, n=2, origin="inherit")
+    tracker.lease_add(conn, iid, "relay", b1, b2)
+    tk.log(conn, iid, 30, "보통 기록")
+    tk.log(conn, iid, 90, "[잔여 본문] 넘길 것", session=b1)
+    tracker.add_decision(conn, iid, title="무엇을", body="본문", at=tk.loc(40))
+    tracker.add_file(conn, iid, "로그.txt", 10)
+    rows = [td.turn_user("일", "p1", ts=tk.z(1))]
+    for i in (1, 2):
+        rows += [td.tool_use("Bash", f"t{i}", ts=tk.z(10 + i)), td.tool_result(f"t{i}", ts=tk.z(10 + i))]
+    tk.transcript(tmp_path, monkeypatch, s1, rows + [td.answer("일 말", ts=tk.z(20))])
+    tk.transcript(tmp_path, monkeypatch, s2, [td.answer("이 말", ts=tk.z(120))])
+    f = talkflow.build(conn, iid, frm=tk.loc(0))
+    out = talkview.render_items(iid, f, token="t")
+    assert len([h for h in out if 'class="ln day"' not in h]) == len(f["items"])   # 날짜 경계는 항목 밖이다(#2279)
+    ks = [re.match(r'<\w+ class="[^"]*" data-k="([^"]+)"', h)[1] for h in out]
+    assert len(ks) == len(set(ks))
+    h = "".join(out)
+    assert "결정 필요 · 무엇을" in h and "보통 기록" in h and "넘길 것" in h and 'class="tb"' in h
+    assert "".join(talkview.render_items(iid, talkflow.build(conn, iid, frm=tk.loc(0)), token="t")) == h
+
+
+def test_inner_folds_carry_a_key_from_their_line():
+    """Task 7 리뷰 넘김 3 — 줄 안 접이(「커밋 n건」·「전문 펼치기」·인계 지시문)에 그 줄 열쇠를 딴 열쇠가 있다. 줄 지문이
+    바뀌어 노드가 갈려도 `web/sessionchat.js` 의 `carry` 가 안쪽 열쇠 짝으로 펼침을 옮긴다(옮기기는 test_talk_js 가 잰다)."""
+    rows = [{"id": 1, "sha": "a" * 40, "subject": "하나"}, {"id": 2, "sha": "b" * 40, "subject": "둘"}]
+    h = _render([_hist("commits", 5, rows[0], rows=rows, key="h:commits:" + "a" * 40),
+                 _hist("log", 6, {"id": 3, "text": "줄\n여럿"})])
+    assert f'<details class="more" data-k="h:commits:{"a" * 40}:more"><summary>커밋 2건</summary>' in h
+    assert '<details class="more" data-k="h:log:3:more"><summary>전문 펼치기</summary>' in h
+    log = {"id": 31713, "text": "다음 회차는 이것을 한다", "at": tk.loc(1)}
+    s = _render([{"kind": "seam", "key": "s:00000002", "ms": tk.ms(120), "th": _th(2, "handoff"), "sub": "",
+                  "text_log": log, "cut": None, "last_handoff": True}])
+    assert '<details class="ho" data-k="s:00000002:ho">' in s
+
+
+def test_view_handles_are_icon_only_with_names_and_pressed_state():
+    """판단 4, #2291 — 넓은 창 세 칸은 아이콘만이고 이름은 `title`·`aria-label`, 지금 방식은 `aria-pressed`(처음은 묶음).
+    좁은 창 단추는 지금 방식 아이콘 하나 + 「도구 보기: 묶음」. 보이는 글이 없다. 고른 값은 페이지 JS 가 기기 값으로 다시 단다."""
+    h = talkview._views_html()
+    for v, name, ic in talkview.VIEWS:
+        on = "true" if v == "b" else "false"
+        assert (f'data-act="view-set" data-v="{v}" title="{name}" aria-label="{name}" aria-pressed="{on}">'
+                f'{ui.icon(ic)}</button>') in h
+    assert 'role="group" aria-label="도구 보기"' in h and "aria-checked" not in h and 'role="radio"' not in h
+    assert re.search(r'class="btn ghost tk-view1" data-act="view" title="도구 보기: 묶음" aria-label="도구 보기: 묶음">'
+                     + re.escape(ui.icon("unfold_less")) + "</button>", h)
+    assert re.sub(r"<[^>]+>", "", re.sub(r'<span class="msr"[^>]*>[a-z_]+</span>', "", h)) == ""   # 보이는 글이 없다
+
+
+def _ymd(sec):
+    return time.strftime("%Y-%m-%d", time.localtime(tk.ms(sec) / 1000))
+
+
+def test_day_break_goes_before_the_first_line_of_a_new_day_only():
+    """날짜 경계(#2279) — 앞 줄과 날이 다른 첫 줄 앞에만, 첫 줄 앞에는 없다. 열쇠는 `d:<날짜>`, `data-at` 이 없다."""
+    d2 = 86400 * 2
+    items = [_hist("log", s, {"id": n, "text": f"글{n}", "at": tk.loc(s)})
+             for n, s in enumerate((0, 60, d2, d2 + 60), 1)]
+    out = talkview.render_items(9, _f(items), token="t")
+    days = [h for h in out if 'class="ln day"' in h]
+    assert len(days) == len({_ymd(s) for s in (0, 60, d2, d2 + 60)}) - 1 >= 1
+    assert 'class="ln day"' not in out[0]
+    i = next(n for n, h in enumerate(out) if "글3" in h)
+    assert 'class="ln day"' in out[i - 1] and 'role="separator"' in out[i - 1] and "data-at" not in out[i - 1]
+    tm = time.localtime(tk.ms(d2) / 1000)
+    assert f"{tm.tm_mon}월 {tm.tm_mday}일 ({talkview.WEEKDAYS[tm.tm_wday]})" in out[i - 1]
+    assert f'data-k="d:{_ymd(d2)}"' in out[i - 1]
+    assert 'class="ln day"' not in out[i + 1]
+
+
+def test_day_label_names_the_year_only_for_other_years_and_older_line_has_no_break():
+    """올해가 아닌 날은 연도를 단다. 시각 없는 줄(앞 회차 줄)은 날을 넘기지 않는다."""
+    assert talkview._day_label("2001-02-03").startswith("2001년 2월 3일 (")
+    this = time.localtime().tm_year
+    assert talkview._day_label(f"{this}-01-01").startswith("1월 1일 (")
+    out = talkview.render_items(9, _f([{"kind": "older", "key": "older", "next": None}]), token="t")
+    assert not any('class="ln day"' in h for h in out)
+
+
+# ── 판 3 미디어(Task 4) ─────────────────────────────────────────────────────
+
+import base64  # noqa: E402
+import os  # noqa: E402
+
+import issue_file  # noqa: E402
+import issue_report  # noqa: E402
+import talkmedia  # noqa: E402
+import transcript_data as td  # noqa: E402
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
+PNG_B64 = base64.b64encode(PNG).decode()
+
+
+def _info_face_html():
+    """옛 조각(정보 면, `render_log`) — 그림 든 Read·그림 경로 든 Bash·그림 둘과 파일 하나를 실은 내 글. 시각·지문은 지운다."""
+    rows = [td.turn_user("일", "p1", ts=tk.z(1)),
+            td.tool_use("Read", "t1", {"file_path": "/srv/cache/a.png"}, tk.z(10)),
+            td.tool_result("t1", "", tk.z(11), images=[("image/png", PNG_B64), ("image/png", PNG_B64)]),
+            td.tool_use("Bash", "t2", {"command": "ls /srv/cache/a.png"}, tk.z(12)),
+            td.tool_result("t2", "/srv/cache/b.png", tk.z(13)),
+            td.answer("끝", ts=tk.z(14))]
+    c = {"id": 1, "mid": "c1a2b3c4d", "sid": td.SID, "mode": "socket", "created": tk.loc(5), "updated": tk.loc(5),
+         "state": "sent", "text": "사진", "fids": "1,2,3"}
+    files = {1: ("a.jpg", True), 2: ("b.jpg", True), 3: ("r.pdf", False)}
+    lad = {"st": "sent", "base": "", "recv": None, "read": None, "ans": None, "first": None, "branch": ""}
+    out, _k = sessionchat.render_log(rows, [c], {c["mid"]: lad}, iid=9, files=files, alive=True)
+    h = "\n".join(out)
+    h = re.sub(r"<time>[0-9:]+</time>", "<time>T</time>", h)
+    h = re.sub(r'data-h="[0-9a-f]+"', 'data-h=""', h)
+    return re.sub(r'data-k="s:[^"]*"', 'data-k="s:"', h)
+
+
+# 판 3 앞(977829db3) `_info_face_html()` 의 sha256 — 정보 면(옛 조각)은 판 3 밖이라 글자 하나 안 바뀐다(갈림길 4)
+INFO_FACE_SHA = "f9718c22d4780f9b1b399ab44a5ee1d6eed82338fc91658019f337044f330e45"
+
+
+def test_info_face_fragment_is_byte_identical():
+    import hashlib
+    h = _info_face_html()
+    assert "max-width:160px" in h and "tm-" not in h and "data-shot" not in h
+    assert hashlib.sha256(h.encode()).hexdigest() == INFO_FACE_SHA, "정보 면 출력이 판 3 앞과 다르다 — 앞부분:\n" + h[:1500]
+
+
+def _media_tool(e, sid="", sent=None, iid=9):
+    return sessionchat._tool_html(e, key=f"t:{e['id']}", now_kind="", now_tool_id=None, card=True, gist=talkview.gist,
+                                  sid=sid, iid=iid, sent=sent)
+
+
+def _read(tid, path, imgs, sec=10):
+    return {"t": "tool", "id": tid, "name": "Read", "input": {"file_path": path}, "ts": tk.z(sec), "end_ts": tk.z(sec + 1),
+            "error": False, "result": "", "imgs": imgs}
+
+
+def test_read_image_line_has_talk_img():
+    sid = tk.sid_of(1)
+    one = _media_tool(_read("toolu_a1", "/srv/cache/after.png", 1), sid=sid)
+    src = f"/issues/9/talk/img?sid={sid}&amp;tid=toolu_a1&amp;n=0"
+    assert (f'<a class="tm-shot" href="{src}" data-shot="{src}" target="_blank" rel="noopener">'
+            f'<img loading="lazy" src="{src}" alt="after.png"></a>') in one
+    assert "tm-shots" not in one                               # 한 장은 감싸지 않는다
+    two = _media_tool(_read("toolu_a2", "/srv/cache/x.png", 2), sid=sid)
+    assert '<div class="tm-shots">' in two and two.count('class="tm-shot"') == 2 and "&amp;n=1" in two
+    assert "tm-shot" not in _media_tool(_read("toolu_a3", "/srv/cache/x.png", 0), sid=sid)   # 그림 없는 Read
+    assert "tm-shot" not in _media_tool(_read("toolu_a4", "/srv/cache/x.png", 1), sid="")    # 기록 자리 없는 실
+    info = sessionchat._tool_html(_read("toolu_a5", "/srv/cache/x.png", 1), key="t:x", now_kind="", now_tool_id=None,
+                                  sid=sid, iid=9)
+    assert "tm-" not in info                                   # 정보 면 꼴(card=False)은 그대로
+
+
+def test_read_of_sent_file_is_one_line():
+    path = os.path.join(issue_file.FILES_DIR, "9", "41")
+    sent = {41: ("현장 사진.jpg", tk.loc(30), True), 42: ("로그 화면.png", None, False), 43: ("시각 없음.jpg", "", True)}
+    ln = _line(_read("toolu_s1", path, 1))
+    html = sessionchat._tool_html(ln.entry, key="t:toolu_s1", now_kind="", now_tool_id=None, card=True,
+                                  gist=talkview.gist, sid=tk.sid_of(1), iid=9, sent=sent)
+    assert "tm-shot" not in html and "/talk/img" not in html
+    h = _render([{"kind": "line", "key": "t:toolu_s1", "ms": tk.ms(10), "sid8": "00000001", "fold": "",
+                  "line": sessionchat.Line(ln.ms, "t:toolu_s1", html, "tool", ln.entry)}])
+    hms = tk.loc(30)[11:19]
+    assert f'읽은 그림: 현장 사진.jpg (<time title="{hms}">{hms[:5]}</time> 내 글)' in h
+    other = _media_tool(_read("toolu_s2", os.path.join(issue_file.FILES_DIR, "8", "41"), 1), sid=tk.sid_of(1), sent=sent)
+    assert "읽은 그림" not in other and "tm-shot" in other     # 다른 이슈 폴더는 보낸 파일이 아니다
+
+
+def test_read_of_issue_file_not_sent_is_an_attachment_line():
+    """대화로 안 보낸 이슈 첨부를 Read 하면 「읽은 그림: 이름 (첨부)」(controller 판정, Task 4 고침 1) — 첨부 줄에 이미 그림이 선다.
+    짝 표에 없는 fid(행이 지워진 첨부)도 그림을 다시 그리지 않는다. 보낸 글 시각이 비면 「(내 글)」."""
+    sid, f = tk.sid_of(1), issue_file.FILES_DIR
+    sent = {42: ("로그 화면.png", None, False), 43: ("시각 없음.jpg", "", True)}
+    att = _media_tool(_read("toolu_c1", os.path.join(f, "9", "42"), 1), sid=sid, sent=sent)
+    assert '<div class="tm-read">읽은 그림: 로그 화면.png (첨부)</div>' in att and "tm-shot" not in att
+    gone = _media_tool(_read("toolu_c2", os.path.join(f, "9", "77"), 1), sid=sid, sent=sent)
+    assert "읽은 그림: 첨부 77 (첨부)" in gone and "tm-shot" not in gone
+    no_at = _media_tool(_read("toolu_c3", os.path.join(f, "9", "43"), 1), sid=sid, sent=sent)
+    assert "읽은 그림: 시각 없음.jpg (내 글)" in no_at and "<time" not in no_at
+
+
+def test_bash_long_token_result_renders_fast():
+    """빈칸 없는 긴 `+/` 토큰이 든 Bash 결과도 그리기가 바로 끝난다 — 앞 `SCAN_MAX` 만 훑고, 훑기가 선형이다(Task 4 리뷰 Minor 1)."""
+    e = {"t": "tool", "id": "toolu_b9", "name": "Bash", "input": {"command": "cat blob"}, "ts": tk.z(1), "end_ts": tk.z(2),
+         "error": False, "result": "x+/" * 200000 + ".pngx", "imgs": 0}
+    t0 = time.monotonic()
+    h = sessionchat._tool_media(e, iid=9, sid="", sent=None)
+    assert time.monotonic() - t0 < 0.5 and h == ""
+
+
+def _places(monkeypatch, tmp_path):
+    import config
+    import textlinks
+    root = tmp_path / "place"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "a.png").write_bytes(PNG)
+    monkeypatch.setattr(config, "SEARCH_PLACES", {"p": str(root)})
+    monkeypatch.setattr(config, "MERGE_REPOS", {})
+    monkeypatch.setattr(config, "CODE_OPEN_REPOS", ())
+    textlinks.clear()
+    return root
+
+
+def test_bash_image_paths_inside_and_outside(monkeypatch, tmp_path):
+    import textlinks
+    root = _places(monkeypatch, tmp_path)
+    inside, outside = str(root / "sub" / "a.png"), "/srv/proof/after/1.png"
+    e = {"t": "tool", "id": "toolu_b1", "name": "Bash", "input": {"command": f"cp x {inside}"}, "ts": tk.z(1),
+         "end_ts": tk.z(2), "error": False, "result": f"wrote {inside}\nsaved {outside}", "imgs": 0}
+    try:
+        h = _media_tool(e)
+    finally:
+        textlinks.clear()
+    assert h.count('class="tm-shot"') == 1                                   # 명령·결과에 두 번 나와도 한 장
+    assert '<a class="tm-shot" href="/f/p/sub/a.png" data-shot="/f/p/sub/a.png"' in h and 'alt="a.png"' in h
+    assert "1.png" in h and "관제소가 열 수 있는 자리 밖이라 이름만" in h
+    assert 'href="/srv' not in h and 'src="/srv' not in h                    # 자리 밖은 링크가 없다
+    plain = dict(e, input={"command": "ls"}, result="ok")
+    assert "tm-" not in _media_tool(plain)
+
+
+def test_bash_same_image_names_carry_their_folder(monkeypatch, tmp_path):
+    """최종 리뷰 Minor 4 — 이름이 겹치는 그림(#2189 실기록 before/after 의 「1.png · 1.png」)은 부모 폴더 한 칸을 붙여 가른다.
+    겹치지 않는 이름은 그대로 이름만이다. 자리 안 그림(alt)도 같은 규칙이다."""
+    import textlinks
+    root = _places(monkeypatch, tmp_path)
+    (root / "before").mkdir()
+    (root / "before" / "a.png").write_bytes(PNG)
+    inside = [str(root / "sub" / "a.png"), str(root / "before" / "a.png")]
+    outside = ["/srv/proof/before/1.png", "/srv/proof/after/1.png", "/srv/proof/after/2.png"]
+    e = {"t": "tool", "id": "toolu_b3", "name": "Bash", "input": {"command": "ls"}, "ts": tk.z(1), "end_ts": tk.z(2),
+         "error": False, "result": "\n".join(inside + outside), "imgs": 0}
+    try:
+        h = _media_tool(e)
+    finally:
+        textlinks.clear()
+    names = h.split('class="tm-names"', 1)[1]
+    assert ">before/1.png<" in names and ">after/1.png<" in names and ">2.png<" in names and ">after/2.png<" not in names
+    assert 'alt="sub/a.png"' in h and 'alt="before/a.png"' in h
+
+
+def test_bash_image_paths_cap_at_twelve(monkeypatch, tmp_path):
+    import textlinks
+    _places(monkeypatch, tmp_path)
+    paths = [f"/srv/proof/{i}.png" for i in range(20)]
+    e = {"t": "tool", "id": "toolu_b2", "name": "Bash", "input": {"command": "ls " + " ".join(paths[:10])},
+         "ts": tk.z(1), "end_ts": tk.z(2), "error": False, "result": "\n".join(paths), "imgs": 0}
+    try:
+        h = _media_tool(e)
+    finally:
+        textlinks.clear()
+    names = h.split('<div class="tm-media">', 1)[1]
+    assert names.count("<span title=") == 12 and ">11.png<" in names and "12.png" not in names
+
+
+def _chat(fids):
+    return {"id": 1, "mid": "c1a2b3c4d", "sid": td.SID, "mode": "socket", "created": tk.loc(5), "updated": tk.loc(5),
+            "state": "sent", "text": "사진", "fids": fids}
+
+
+_LAD = {"st": "sent", "base": "", "recv": None, "read": None, "ans": None, "first": None, "branch": ""}
+
+
+def test_mine_bubble_card_images_two_columns():
+    files = {1: ("a.jpg", True), 2: ("b.jpg", True), 3: ("r.pdf", False)}
+    os.makedirs(os.path.dirname(issue_file.path_for(9, 3)), exist_ok=True)
+    with open(issue_file.path_for(9, 3), "wb") as fh:
+        fh.write(b"%PDF" + b"\0" * 2044)
+    card = sessionchat._mine_html(9, _chat("1,2,3"), _LAD, files, key="m:x", card=True)
+    assert ' r.pdf <span class="sub">2KB</span></a>' in card          # 말풍선 파일 칩도 첨부 줄 칩처럼 크기를 단다
+    assert "max-width:160px" not in card
+    grid = re.search(r'<div class="tm-shots">(.*?)</div>', card)[1]
+    assert grid.count('class="tm-shot"') == 2 and 'href="/issues/9/file/1/img" data-shot="/issues/9/file/1/img"' in grid
+    assert 'alt="a.jpg"' in grid and 'href="/issues/9/file/3" download' in card and "r.pdf" in card
+    one = sessionchat._mine_html(9, _chat("1"), _LAD, files, key="m:x", card=True)
+    assert "tm-shots" not in one and one.count('class="tm-shot"') == 1
+    info = sessionchat._mine_html(9, _chat("1,2,3"), _LAD, files, key="m:x")
+    assert info.count("max-width:160px") == 2 and "tm-" not in info
+
+
+def test_shots_carry_the_base_path(monkeypatch):
+    """접두(`config.BASE_PATH`)는 그림 칸 함수 하나가 `href`·`data-shot`·`src` 셋에 붙인다 — 부르는 쪽은 앱 경로만 넘긴다."""
+    import config
+    monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
+    h = sessionchat._mine_html(9, _chat("1"), _LAD, {1: ("a.jpg", True)}, key="m:x", card=True)
+    u = "/watchdog/issues/9/file/1/img"
+    assert f'href="{u}" data-shot="{u}"' in h and f'src="{u}"' in h
+    t = _media_tool(_read("toolu_p1", "/srv/cache/x.png", 1), sid=tk.sid_of(1))
+    assert 'data-shot="/watchdog/issues/9/talk/img?' in t and 'src="/watchdog/issues/9/talk/img?' in t
+
+
+def _put_file(conn, iid, name, data):
+    fid = tracker.add_file(conn, iid, name, len(data))
+    os.makedirs(os.path.dirname(issue_file.path_for(iid, fid)), exist_ok=True)
+    with open(issue_file.path_for(iid, fid), "wb") as f:
+        f.write(data)
+    return fid
+
+
+def test_attach_kinds():
+    conn = tracker.connect()
+    iid = tracker.create(conn, "첨부 꼴", size="S")
+    got = {}
+    for name, data in (("p.png", PNG), ("v.webm", b"\x1a\x45\xdf\xa3" + b"\0" * 40),
+                       ("s.mp3", b"ID3\x04" + b"\0" * 40), ("d.pdf", b"%PDF-1.7\n" + b"\0" * 40)):
+        fid = _put_file(conn, iid, name, data)
+        row = {"id": fid, "name": name, "bytes": len(data), "created": tk.loc(3)}
+        got[name] = (fid, "".join(talkview.render_items(iid, _f([{"kind": "attach", "key": f"a:{fid}", "ms": tk.ms(3),
+                                                                   "row": row}]), token="t")))
+    fid, h = got["p.png"]
+    img = f"/issues/{iid}/file/{fid}/img"
+    assert f'<a class="tm-shot" href="{img}" data-shot="{img}"' in h and 'alt="p.png"' in h
+    assert f'첨부 · <a href="/issues/{iid}/file/{fid}">p.png</a>' in h
+    fid, h = got["v.webm"]
+    assert (f'<div class="tm-video"><video preload="metadata" playsinline src="/issues/{iid}/file/{fid}/media"></video>'
+            '<button type="button" class="tm-play" aria-label="재생">') in h and '<span class="tm-dur">길이 모름</span>' in h
+    fid, h = got["s.mp3"]
+    assert f'<div class="tm-audio"><audio preload="metadata" src="/issues/{iid}/file/{fid}/media"></audio>' in h
+    assert '<progress class="tm-prog" max="1" value="0"></progress>' in h
+    assert '<span class="sub">s.mp3 · <span class="tm-dur">길이 모름</span> · ' in h
+    fid, h = got["d.pdf"]
+    assert f'href="/issues/{iid}/file/{fid}" download' in h and ">attach_file</span>" in h
+    assert "tm-shot" not in h and "/media" not in h and "/img" not in h
+    gone = "".join(talkview.render_items(iid, _f([{"kind": "attach", "key": "a:999", "ms": tk.ms(3),
+                                                   "row": {"id": 999, "name": "없음.png", "bytes": 1}}]), token="t"))
+    assert "tm-" not in gone and "없음.png" in gone            # 본문 파일이 없으면 첨부 줄 글만
+
+
+def _report_file(iid, rid, html):
+    os.makedirs(os.path.dirname(issue_report.path_for(iid, rid)), exist_ok=True)
+    with open(issue_report.path_for(iid, rid), "w", encoding="utf-8") as f:
+        f.write(html)
+
+
+def test_report_line_shot_or_none():
+    _report_file(9, 5, f'<div class="pv-shot"><img src="data:image/png;base64,{PNG_B64}"></div>')
+    _report_file(9, 6, "<p>그림 없는 리포트</p>")
+    with_shot = _render([_hist("report", 30, row={"id": 5, "title": "결과", "verdict": "통과", "created": tk.loc(30)})])
+    thumb = "/issues/9/report/5/thumb"
+    assert f'<a class="tm-shot" href="{thumb}" data-shot="{thumb}"' in with_shot
+    assert f'<img class="tm-rep" loading="lazy" src="{thumb}"' in with_shot and "캡처 없음" not in with_shot
+    none = _render([_hist("report", 30, row={"id": 6, "title": "결과", "verdict": "고침 끝", "created": tk.loc(30)})])
+    assert "고침 끝" in none and "캡처 없음" in none and "/thumb" not in none and "tm-rep" not in none
+
+
+def test_flow_render_reads_report_once(monkeypatch):
+    """1초 갱신이 같은 흐름을 다시 그려도 리포트 HTML·첨부 머리는 한 번만 연다(콘솔 메모리 메모, 갈림길 2)."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "메모", size="S")
+    fid = _put_file(conn, iid, "v.webm", b"\x1a\x45\xdf\xa3" + b"\0" * 40)
+    _report_file(iid, 7, f'<div class="pv-shot"><img src="data:image/png;base64,{PNG_B64}"></div>')
+    opened = []
+    real = open
+
+    def spy(path, *a, **kw):
+        opened.append(str(path))
+        return real(path, *a, **kw)
+    monkeypatch.setattr(talkmedia, "open", spy, raising=False)
+    items = [_hist("report", 30, row={"id": 7, "title": "결과", "verdict": "통과", "created": tk.loc(30)}),
+             {"kind": "attach", "key": f"a:{fid}", "ms": tk.ms(3),
+              "row": {"id": fid, "name": "v.webm", "bytes": 44, "created": tk.loc(3)}}]
+    a = "".join(talkview.render_items(iid, _f(items), token="t"))
+    b = "".join(talkview.render_items(iid, _f(items), token="t"))
+    assert a == b and "tm-rep" in a and "tm-video" in a
+    assert opened.count(issue_report.path_for(iid, 7)) == 1
+    assert opened.count(issue_file.path_for(iid, fid)) == 1
+
+
+def test_history_sub_lines_start_at_the_title_left_edge_and_keep_their_own_colour():
+    """이력 줄 부제(#2287) — 셸 `.sub{text-align:right}` 를 대화 면이 왼쪽으로 덮고, 본문 색은 판정 글에만 준다(「캡처 없음」은 흐린 색).
+    리포트 줄의 판정 글·「캡처 없음」은 `.tx` 바로 아래라 두 고르개가 그 둘을 잡는다."""
+    css = ui.TALK_CSS
+    left = re.search(r"#sessionchat\.talk \.ln\.hist \.sub\{([^}]*)\}", css)
+    assert left and "text-align:left" in left.group(1)
+    assert "color:" not in left.group(1)                                   # 흐린 색 규칙(.tm-none·.tm-audio .sub)을 누르지 않는다
+    assert "#sessionchat.talk .ln.hist .tx>.sub:not(.tm-none){color:var(--text)}" in css
+    assert re.search(r"#sessionchat\.talk \.tm-none\{color:var\(--muted\)", css)
+    conn = tracker.connect()
+    iid = tracker.create(conn, "부제", size="S")
+    item = _hist("report", 30, row={"id": 7, "title": "결과", "verdict": "통과", "created": tk.loc(30)})
+    html = "".join(talkview.render_items(iid, _f([item]), token="t"))
+    assert re.search(r'</a><div class="sub">통과</div><div class="sub tm-none">캡처 없음</div></div>', html)
+
+
+# ── #2291 대화 면 다듬기 — 종료됨 입력칸 안내 ─────────────────────────────────────────────────────────────────────
+
+def test_dock_ph_carries_the_ended_notice_only_when_ended():
+    """종료됨이면 지금 줄이 서지 않고(talk.css) 입력칸 안내가 「n회차는 HH:MM 에 꺼졌다 — 보내면 이어 띄운다 · …」를 진다.
+    보관 지난 회차 잠금은 「n회차는 보관 기간이 지나 이어 띄울 수 없다」. 그 밖(산 상태·인계 중·실 없음)은 빈 글."""
+    th = _th(3, "launch")
+    at = tk.ms(600)
+    hm = time.strftime("%H:%M", time.localtime(at / 1000))
+    gone = {"nl": {"kind": "gone", "at": at}}
+    assert talkview.dock_ph(gone, th, "", None) == f"3회차는 {hm} 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다"
+    assert talkview.dock_ph({"nl": {"kind": "gone"}}, th, "", None) == "3회차는 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다"
+    assert talkview.dock_ph(None, th, "expired", None) == "3회차는 보관 기간이 지나 이어 띄울 수 없다"
+    for v in ({"nl": {"kind": "busy"}}, {"nl": {"kind": "idle", "at": at}}, {"nl": {"kind": "waking"}}):
+        assert talkview.dock_ph(v, th, "", None) == ""
+    assert talkview.dock_ph(gone, th, "", {"n": 4}) == "" and talkview.dock_ph(gone, None, "", None) == ""
+    # 폰·좁은 창 짧은 글(`data-ph-n`) — 회차는 칩이 보인다
+    assert talkview.dock_ph(gone, th, "", None, short=True) == "보내면 이어 띄운다"
+    assert talkview.dock_ph(None, th, "expired", None, short=True) == "보관 기간이 지났다"
+    assert talkview.dock_ph({"nl": {"kind": "busy"}}, th, "", None, short=True) == ""
+
+
+# 390 폭 폰에서 칩·📎·보내기 옆 글 칸 안쪽은 173px(16px 글자, 사본 콘솔 실측) — 한글 16px 한 자가 16px 안팎이라 공백 포함 12자를
+# 넘는 안내는 감겨 두 줄이 된다(#2291 눈 확인). 글자 수로 지킨다
+PHONE_PH_MAX = 12
+
+
+def test_phone_placeholders_fit_one_line_and_an_empty_box_is_one_line():
+    """#2291 — 폰·좁은 창에 서는 안내(`PH` 의 둘째 글, 기본 안내, 조각의 짧은 글)는 390 폭 한 줄에 든다. 그리고 안내 글 높이로
+    빈 칸이 자라지 않게 빈 칸(`:placeholder-shown`)은 단추 높이(`--tap`)에 묶고 안내는 감지 않는다 — `field-sizing:content` 는
+    감긴 안내 높이로 빈 칸을 키웠다."""
+    js = ui.SESSIONCHAT_JS
+    body = js[js.index("var PH = {"):js.index("var HINT_CARD")]
+    short = [m[1] for m in re.finditer(r"\[\s*'[^']*',\s*'([^']*)'\s*\]", body)]
+    assert len(short) >= 5                                  # busy·gone·waking·card·relay
+    for t in short + [talkview.DOCK_PLACEHOLDER, talkview.PH_GONE_N, talkview.PH_EXPIRED_N]:
+        assert len(t) <= PHONE_PH_MAX, t
+    # 대화 면 폰 문턱이 짧은 글을 고른다
+    assert "matchMedia('(max-width:1179px) and (pointer:coarse),(max-width:767px)')" in js
+    css = ui.TALK_CSS
+    assert "#sessionchat.talk .sc-form textarea:placeholder-shown{height:var(--tap);overflow:hidden}" in css
+    assert "#sessionchat.talk .sc-form textarea::placeholder{white-space:nowrap;" in css
+
+
+def test_say_clip_only_off_the_talk_face():
+    """#2291 — 대화 면(`clip=False`)의 세션 글은 자르지 않는다(터미널처럼 전문). 정보 면 꼴(기본값)은 6줄·480자 자름 그대로다."""
+    text = "\n".join(f"줄 {i}" for i in range(1, 11))
+    e = {"text": text, "ts": tk.z(1)}
+    assert '<div class="md clip">' in sessionchat._say_html(e, "k")
+    full = sessionchat._say_html(e, "k", clip=False)
+    assert "md clip" not in full and "줄 10" in full
+    assert "md clip" not in sessionchat._say_html({"text": "짧은 글", "ts": tk.z(1)}, "k")
+
+
+def test_talk_flow_never_clips_a_long_session_message(tmp_path, monkeypatch):
+    """끝에서 끝 — `talkflow.build` 가 대화 면 꼴(`card=True`)로 그린 긴 세션 글에 `clip` 이 없다."""
+    import transcript_data as td
+    conn = tracker.connect()
+    iid = tracker.create(conn, "긴 보고", size="S")
+    s1, _b1 = tk.session(conn, iid, 0, n=1)
+    long = "\n".join(f"보고 {i}줄" for i in range(1, 21))
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer(long, ts=tk.z(20))])
+    h = "".join(talkview.render_items(iid, talkflow.build(conn, iid, frm=tk.loc(0)), token="t"))
+    assert "보고 20줄" in h and 'class="ln say"' in h and "md clip" not in h
+
+
+def test_flow_root_carries_both_input_notices(tmp_path, monkeypatch):
+    """#2291 리뷰 — 조각 뿌리가 입력칸 안내 두 벌(`data-ph`, 폰·좁은 창 `data-ph-n`)을 싣는다. 종료됨이면 지금 줄이 서지 않아
+    이 연결이 끊기면 꺼진 시각도, 보관 기간이 지났다는 것도 화면 어디에도 없다."""
+    import transcript_data as td
+    conn = tracker.connect()
+    iid = tracker.create(conn, "꺼진 회차", size="S")
+    s1, _b1 = tk.session(conn, iid, 0, n=1)                  # 기록 없음 — 보관 지난 회차
+    s2, _b2 = tk.session(conn, iid, 30, n=2)
+    tk.transcript(tmp_path, monkeypatch, s2, [td.turn_user("일", "p2", ts=tk.z(31)), td.answer("끝", ts=tk.z(35))])
+    code, h = talkview.render_flow(conn, iid, sid=s2, token="t", agents={}, registry=[])
+    assert code == 200 and 'data-block="gone"' in h and 'data-lock=""' in h
+    ph = re.search(r'data-ph="([^"]*)"', h)[1]
+    assert re.fullmatch(r"2회차는 (\d\d:\d\d 에 )?꺼졌다 — 보내면 이어 띄운다 · Ctrl\+Enter 로 보낸다", ph), ph
+    assert 'data-ph-n="보내면 이어 띄운다"' in h
+    code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert code == 200 and 'data-lock="expired"' in h
+    assert 'data-ph="1회차는 보관 기간이 지나 이어 띄울 수 없다"' in h and 'data-ph-n="보관 기간이 지났다"' in h
+
+
+def _page(iid, monkeypatch, **kw):
+    import commits
+    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
+    return talkview.render_page("tok", iid, agents={}, registry=None, ttyd="", **kw)
+
+
+def test_page_title_is_the_number_only_and_the_header_keeps_the_title(monkeypatch):
+    """#2291 — 앱 창 제목줄(`document.title`)에 이슈 제목이 두 번 서지 않게 대화 면 `<title>` 은 「#<id> 대화」다. 제목 전문은
+    머리 줄(`.tk-title`) 한 곳."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "아주 긴 이슈 제목이 머리 줄에만 선다", size="S")
+    conn.commit()
+    code, page = _page(iid, monkeypatch)
+    assert code == 200 and f"<title>{ui.brand()} · #{iid} 대화</title>" in page
+    assert page.count("<title>") == 1
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    assert '<span class="tk-title" title="아주 긴 이슈 제목이 머리 줄에만 선다">아주 긴 이슈 제목이 머리 줄에만 선다</span>' in head
+
+
+def test_page_puts_the_receiving_session_chip_in_the_form_before_the_text_box(monkeypatch):
+    """#2291 — 받는 세션 고르개는 지금 줄이 아니라 작성 줄 맨 앞 칩(「n회차」)이다. 처음 그린 칩은 흐름 조각의 칩 줄과 같은
+    열쇠(`who`)다. 지금 줄 자리(처음은 「불러오는 중」)에는 고르개가 없다."""
+    import sessionchat_data as sd
+    conn = tracker.connect()
+    iid = sd.issue_with_session(conn)
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    assert re.search(r'<span class="tk-whoslot"><span class="sc-whox" data-k="who" data-h="[0-9a-f]{10}">'
+                     r'<button class="tk-who" type="button" data-act="sheet" aria-haspopup="dialog"[^>]*>'
+                     r'<span class="n">\d+회차</span>', form)
+    assert form.index('class="tk-whoslot"') < form.index("<textarea")
+    mid = page[page.index('class="sc-midslot"'):page.index('class="sc-subslot"')]
+    assert 'data-act="sheet"' not in mid
+
+
+def test_now_line_is_hidden_only_when_ended():
+    """#2291 — 종료됨이면 지금 줄 자리가 서지 않고 그 밖 종류는 그대로 선다. 서버는 늘 `.now[data-kind]` 를 그리고(1초 갱신이
+    종류를 바꾸면 곧바로 다시 선다) CSS 한 규칙이 `gone` 만 숨긴다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    hides = [h.strip() for h in re.findall(r"([^{}]*)\{[^{}]*display:none", css) if ".now" in h or "sc-midslot" in h]
+    # 자판이 올라왔을 때 설명 줄만 숨기는 규칙(판단 39)은 그대로다 — 지금 줄 전체를 숨기는 것은 종료됨 하나
+    # 폼이 있을 때만 숨긴다 — 팀 모드는 보내기 칸이 없어 종료를 알릴 입력칸 안내가 없다(#2291 리뷰)
+    assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
+                     "#sessionchat.talk.kbd .now .d"]
+    conn = tracker.connect()
+    iid = tracker.create(conn, "지금 줄", size="S")
+    ths = [_th(1, "launch")]
+    for kind in ("busy", "wait", "limit", "idle", "waking", "unknown", "gone"):
+        v = dict(_view(conn, iid, ths[0]["sid"]), nl={"kind": kind, "tool": None})
+        h = talkview.render_dock_pieces(conn, v, iid=iid, threads=ths, recv=ths[0]["sid"], lock="", relay=None, now=tk.T0,
+                                        keys=sessionchat._Keys())
+        assert '<div class="now' in h and f'data-kind="{kind}"' in h, kind

@@ -1,0 +1,10 @@
+[Unit]
+Description=마감·약속 아침 digest 리마인더 — 매일 08:30(KST)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00
+Persistent=true
+Unit=issue-remind.service
+
+[Install]
+WantedBy=timers.target

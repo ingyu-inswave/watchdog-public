@@ -1,0 +1,12 @@
+{
+  "name": "watchdog",
+  "description": "관제소(watchdog)의 세션 쪽 자산 — 결과 리포트·인계 스킬, 독립 확인 에이전트, 세션 훅",
+  "owner": {"name": "watchdog"},
+  "plugins": [
+    {
+      "name": "watchdog",
+      "source": "./claude-plugin",
+      "description": "관제소가 띄운 세션이 쓰는 스킬·에이전트·훅·명령"
+    }
+  ]
+}

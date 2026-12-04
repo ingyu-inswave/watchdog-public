@@ -1,0 +1,559 @@
+"""팀 설치 `bin/install`(이슈 #1108, 5단계 판 D) — 임시 HOME 에서 실제로 돌린다.
+
+install 은 원본 트리(이 워크트리)를 그대로 원본으로 쓰고, 쓰는 자리는 모두 임시 HOME 아래다(`~/.watchdog`,
+배포 사본, `~/.local/bin`, `~/.config/systemd/user`). 바깥과 닿는 셋은 가짜로 막는다.
+
+- `claude` — PATH 앞의 가짜가 argv 를 로그에 적고 마켓·플러그인 목록을 상태 파일에서 답한다.
+- `systemctl` — PATH 앞의 가짜. 기본은 무엇이든 실패(불리면 안 되는 자리에서 불렸는지 드러난다),
+  systemd 시험에서는 상태를 파일에 들고 답한다.
+- Discord — 웹훅을 127.0.0.1 의 작은 HTTP 서버로 돌린다. 같은 서버가 관제소 주소(`WATCHDOG_OPS`)로도 서서
+  `/` → `/issues` 302 와 200 을 낸다.
+
+물려받은 `WATCHDOG_*`·`OPS_SVC_*` 는 지운다(루트 conftest 가 세운 값 포함) — install 이 쓴 site.toml 을 읽어야 한다.
+"""
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import threading
+
+import pytest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INSTALL = os.path.join(HERE, "bin", "install")
+DEPLOY = os.path.join(HERE, "bin", "deploy-console")
+DEPLOY_NAME = "watch" + "dog"          # 배포 사본 자리(초안의 deploy_dir) — 리터럴 그물 때문에 이어 짓는다
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ["FAKE_STATE"]
+args = sys.argv[1:]
+with open(os.path.join(state, "claude.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+mk = os.path.join(state, "marketplaces.json")
+pl = os.path.join(state, "plugins.json")
+def load(p):
+    return json.load(open(p)) if os.path.exists(p) else []
+def save(p, v):
+    json.dump(v, open(p, "w"))
+if args[:3] == ["plugin", "marketplace", "list"]:
+    print(json.dumps(load(mk)))
+elif args[:2] == ["plugin", "list"]:
+    print(json.dumps(load(pl)))
+elif args[:3] == ["plugin", "marketplace", "add"]:
+    save(mk, [{"name": "watchdog", "source": "directory", "path": args[3]}])
+elif args[:3] == ["plugin", "marketplace", "update"]:
+    pass
+elif args[:2] in (["plugin", "install"], ["plugin", "update"]):
+    root = load(mk)[0]["path"]
+    v = json.load(open(os.path.join(root, "claude-plugin", ".claude-plugin", "plugin.json")))["version"]
+    save(pl, [{"id": "watchdog@watchdog", "scope": "user", "version": v}])
+else:
+    sys.exit(3)
+'''
+
+# 기본 가짜 systemctl — 불리면 적고 실패한다. --no-systemd 실행에서 불렸으면 로그로 드러난다.
+FAKE_SYSTEMCTL_DEAD = r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_STATE/systemctl.log"
+[ "$2" = is-system-running ] && { echo offline; exit 1; }
+exit 1
+'''
+
+# 상태를 들고 답하는 가짜 systemctl(--user 만).
+FAKE_SYSTEMCTL_LIVE = r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_STATE/systemctl.log"
+[ "$1" = --user ] && shift
+st="$FAKE_STATE/units"; mkdir -p "$st"
+verb="$1"; shift
+case "$verb" in
+  is-system-running) echo running ;;
+  daemon-reload) ;;
+  is-enabled) if [ -e "$st/$1.enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  enable|reenable) touch "$st/$1.enabled" ;;
+  is-active) [ "$1" = --quiet ] && shift; [ -e "$st/$1.active" ] || exit 3 ;;
+  restart|start) for u in "$@"; do touch "$st/$u.active"; done ;;
+  *) echo "모르는 동사: $verb" >&2; exit 1 ;;
+esac
+'''
+
+
+class _Stub(http.server.BaseHTTPRequestHandler):
+    posts = []
+
+    def do_POST(self):  # noqa: N802 — 웹훅
+        n = int(self.headers.get("Content-Length") or 0)
+        type(self).posts.append(json.loads(self.rfile.read(n) or b"{}"))
+        self.send_response(204)
+        self.end_headers()
+
+    def do_GET(self):  # noqa: N802 — 관제소 흉내: google 을 끈 설치의 `/` → `/issues`
+        if self.path == "/":
+            self.send_response(302)
+            self.send_header("Location", "/issues")
+            self.end_headers()
+            return
+        self.send_response(200 if self.path == "/issues" else 404)
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture(scope="module")
+def stub():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def _path_without(name):
+    return os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                           if d and not os.access(os.path.join(d, name), os.X_OK))
+
+
+class World:
+    """임시 HOME 하나와 가짜 bin·상태 자리, 웹훅 파일(HOME 밖)."""
+
+    def __init__(self, root, stub, claude=True, systemctl=FAKE_SYSTEMCTL_DEAD):
+        self.root = root
+        self.home = root / "home"
+        self.home.mkdir()
+        self.state = root / "state"
+        self.state.mkdir()
+        fbin = root / "fakebin"
+        fbin.mkdir()
+        if claude:
+            (fbin / "claude").write_text(FAKE_CLAUDE, encoding="utf-8")
+            (fbin / "claude").chmod(0o755)
+        (fbin / "systemctl").write_text(systemctl, encoding="utf-8")
+        (fbin / "systemctl").chmod(0o755)
+        self.path = str(fbin) + os.pathsep + _path_without("claude")
+        self.hook_url = f"{stub}/api/webhooks/192.0.2.1/secret-{os.urandom(4).hex()}"
+        self.hook_file = root / "hook.txt"
+        self.hook_file.write_text(self.hook_url + "\n", encoding="utf-8")
+        self.stub = stub
+        self.outputs = []
+
+    @property
+    def dst(self):
+        return self.home / DEPLOY_NAME
+
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("WATCHDOG_", "OPS_SVC_", "XDG_", "CLAUDE_", "PLAYWRIGHT_"))}
+        env.update(HOME=str(self.home), PATH=self.path, FAKE_STATE=str(self.state))
+        env.update(extra)
+        return env
+
+    def run(self, *args, stdin="", env=None, install=INSTALL):
+        r = subprocess.run(["bash", str(install), *args], input=stdin, env=env or self.env(),
+                           cwd=str(self.root), capture_output=True, text=True, timeout=240)
+        self.outputs.append(r.stdout + r.stderr)
+        return r
+
+    def run_ok(self, *args, **kw):
+        r = self.run(*args, **kw)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return r
+
+    def log(self, name):
+        p = self.state / name
+        return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+BASIC = ("--no-systemd", "--yes", "--name", "시험", "--email", "t@example.com")
+
+
+def _snapshot(home, skip=re.compile(r"^\.watchdog/tracker\.db")):
+    """{상대경로: (종류, 권한, 내용 md5 또는 링크 대상)} — 디렉터리도 센다."""
+    out = {}
+    for d, dirs, files in os.walk(home):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            rel = os.path.relpath(p, home)
+            if skip and skip.match(rel):
+                continue
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ("link", None, os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ("dir", oct(st.st_mode & 0o777), None)
+            else:
+                with open(p, "rb") as f:
+                    out[rel] = ("file", oct(st.st_mode & 0o777), hashlib.md5(f.read()).hexdigest())
+    return out
+
+
+@pytest.fixture(scope="module")
+def installed(tmp_path_factory, stub):
+    """같은 HOME 에 두 번 깐다(--no-systemd --yes). 판정은 아래 테스트들이 나눠 한다."""
+    _Stub.posts.clear()
+    w = World(tmp_path_factory.mktemp("install"), stub)
+    w.first = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    w.snap1 = _snapshot(w.home)
+    w.posts1 = len(_Stub.posts)
+    w.second = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    w.snap2 = _snapshot(w.home)
+    w.posts2 = len(_Stub.posts)
+    return w
+
+
+# ── 계약의 일곱 ──────────────────────────────────────────────────────
+
+def test_install_twice_is_identical(installed):
+    w = installed
+    assert w.snap1 == w.snap2, sorted(set(w.snap1.items()) ^ set(w.snap2.items()))[:10]
+    out2 = w.second.stdout
+    assert "배포 사본" in out2 and "  이미 같다 — 건드리지 않았다" in out2
+    assert "이미 있다(600) — 그대로 둔다" in out2              # 토큰
+    assert "이미 있다(초안과 같다)" in out2                     # site.toml
+    assert "이미 같은 웹훅이다" in out2
+    # 시험 알림은 실행마다 한 건(원장에 한 줄 — 그래서 tracker.db 는 비교에서 뺐다)
+    assert (w.posts1, w.posts2) == (1, 2)
+    # 두 번째 실행은 등록을 다시 하지 않는다(목록 조회만)
+    calls = w.log("claude.log")
+    assert sum(c.startswith("plugin marketplace add") for c in calls) == 1
+    assert sum(c.startswith("plugin install") for c in calls) == 1
+    assert not any(c.startswith("plugin update") for c in calls)
+    assert w.log("systemctl.log") == [], "--no-systemd 인데 systemctl 을 불렀다"
+
+
+def test_install_copies_cli_bin(installed):
+    w = installed
+    dst = w.dst
+    for rel in ("bin/watchdog", "bin/issue-new", "bin/notify", "bin/units",
+                "diff-report/proof", "diff-report/capture", "diff-report/serve"):
+        assert os.access(dst / rel, os.X_OK), rel
+    for rel in ("diff-report/capture.mjs", "diff-report/proof.py", "console.py", "CLAUDE.md",
+                "claude-plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
+                "systemd/console.service.in", "web/shell.css", "docs/deploy.md", "prompts"):
+        assert (dst / rel).exists(), rel
+    # 저장소 트리를 원본으로 삼는 둘은 배포 사본에 가지 않는다. 개인 플러그인 사본·lib 도 없다.
+    for name in ("deploy-console", "install", "publish", "claude-test", "regen-msr-subset"):
+        assert not (dst / "bin" / name).exists(), name
+    assert not (w.home / (DEPLOY_NAME + "-personal")).exists() and not (dst / "lib").exists()
+    assert not list(dst.rglob("__pycache__")) and not (dst / "plugins" / "google" / "tests").exists()
+    # PATH 명령은 배포 사본을 가리키고, proof·url 이 배포 사본에서 풀린다
+    link = w.home / ".local" / "bin" / "watchdog"
+    assert os.readlink(link) == str(dst / "bin" / "watchdog")
+    env = w.env()
+    r = subprocess.run([str(link), "url"], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == "http://127.0.0.1:8097", r.stderr
+    r = subprocess.run([str(link), "proof", "--help"], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "usage" in r.stdout, r.stderr
+    # 세션 쪽 플러그인 마켓은 배포 사본 자리, 설치본 버전은 배포 사본의 찍힌 버전
+    mk = json.loads((w.state / "marketplaces.json").read_text())
+    assert mk[0]["path"] == str(dst)
+    ver = json.loads((dst / "claude-plugin" / ".claude-plugin" / "plugin.json").read_text())["version"]
+    assert ver.startswith("0.") and ver != "0.0.0-dev"
+    assert json.loads((w.state / "plugins.json").read_text())[0]["version"] == ver
+    # 초안 site.toml — 이름·메일, 플러그인 없음, discord, 배포 자리
+    import tomllib
+    site = tomllib.loads((w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8"))
+    assert site["me"] == {"name": "시험", "email": "t@example.com"}
+    assert site["plugins"]["enabled"] == [] and site["notify"]["sinks"] == ["discord"]
+    assert site["paths"]["deploy_dir"] == "~/" + DEPLOY_NAME
+    # [console] 은 주석으로만 싣는다 — 기본은 루프백. 주석을 풀면 그대로 맞는 설정이 된다(README 「다른 기기에서 열기」)
+    assert "console" not in site
+    text = (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8")
+    opened = re.sub(r"(?m)^# (\[console\]|bind =|port =|url =)", r"\1", text)
+    assert opened != text
+    on_path = w.home / "site-opened.toml"
+    on_path.write_text(opened, encoding="utf-8")
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); import config; "
+             "print(config.CONSOLE_BIND, config.CONSOLE_PORT, config.OPS_SVC_BASE, sep=chr(10))")
+    env = {k: v for k, v in os.environ.items() if k not in ("OPS_SVC_HOST", "OPS_SVC_PORT", "WATCHDOG_OPS")}
+    r = subprocess.run(["python3", "-c", probe, HERE], capture_output=True, text=True,
+                       env={**env, "HOME": str(w.home), "WATCHDOG_SITE": str(on_path)})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["0.0.0.0", "8097", "https://<이 머신의 주소>:8097"]
+
+
+def test_install_never_prints_token(installed):
+    w = installed
+    token = (w.home / ".watchdog" / "token").read_text().strip()
+    assert len(token) >= 32
+    for out in w.outputs:
+        assert token not in out
+        assert w.hook_url not in out and "secret-" not in out, "웹훅 URL 이 출력에 나왔다"
+    assert stat.S_IMODE(os.stat(w.home / ".watchdog").st_mode) == 0o700
+    for name in ("token", "site.toml", "discord-webhook"):
+        assert stat.S_IMODE(os.stat(w.home / ".watchdog" / name).st_mode) == 0o600, name
+    assert (w.home / ".watchdog" / "discord-webhook").read_text().strip() == w.hook_url
+
+
+def test_install_refuses_without_webhook(tmp_path, stub):
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    for args, stdin in ((BASIC, ""),                                  # --yes: 묻지 않는다
+                        (("--no-systemd", "--name", "x"), "\n")):     # 물었는데 빈 답
+        r = w.run(*args, stdin=stdin)
+        assert r.returncode != 0
+        assert "웹훅" in r.stderr and "--webhook-file" in r.stderr, r.stderr
+        assert not w.dst.exists(), "웹훅 없이 배포 사본을 깔았다"
+        assert not (w.home / ".local").exists()
+    assert w.log("claude.log") == [] and _Stub.posts == []
+
+
+def test_install_keeps_existing_site_toml(tmp_path, stub):
+    w = World(tmp_path, stub)
+    (w.home / ".watchdog").mkdir(mode=0o700)
+    mine = ('[me]\nname = "기존"\nemail = ""\n\n[plugins]\nenabled = []\n\n'
+            '[notify]\nsinks = ["discord"]\n\n[paths]\ndeploy_dir = "~/wd-deploy"\n')
+    site = w.home / ".watchdog" / "site.toml"
+    site.write_text(mine, encoding="utf-8")
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    assert site.read_text(encoding="utf-8") == mine
+    assert "덮지 않는다" in r.stdout and '+name = "시험"' in r.stdout and '-name = "기존"' in r.stdout
+    # 배포 자리는 있는 파일의 값을 따른다
+    assert (w.home / "wd-deploy" / "bin" / "watchdog").exists() and not w.dst.exists()
+
+
+def test_install_dry_run_writes_nothing(tmp_path, stub):
+    _Stub.posts.clear()
+    # 빈 HOME — 무엇을 할지만 찍는다
+    w = World(tmp_path, stub)
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert _snapshot(w.home, skip=None) == {}, "dry-run 이 HOME 에 썼다"
+    assert "(dry-run)" in r.stdout and "아무것도 쓰지 않았다" in r.stdout
+    assert "deploy_dir" in r.stdout                       # 초안을 보여 준다
+    assert w.log("claude.log") == [] and _Stub.posts == []
+    # 깐 HOME — 그대로다(tracker.db 포함)
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    (w.state / "claude.log").unlink()
+    posts = len(_Stub.posts)
+    before = _snapshot(w.home, skip=None)
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert _snapshot(w.home, skip=None) == before
+    assert w.log("claude.log") == [] and len(_Stub.posts) == posts
+    assert "  이미 같다 — 건드리지 않았다" in r.stdout
+
+
+def test_install_without_systemd_says_how(tmp_path, stub):
+    w = World(tmp_path, stub)
+    r = w.run("--yes", "--webhook-file", str(w.hook_file))
+    assert r.returncode != 0
+    for s in ("/etc/wsl.conf", "[boot]", "systemd=true", "--no-systemd"):
+        assert s in r.stderr, s
+    assert _snapshot(w.home, skip=None) == {}, "전제에서 멈췄는데 HOME 에 썼다"
+
+
+# ── 그 밖의 갈래 ─────────────────────────────────────────────────────
+
+def test_install_with_systemd_starts_console_and_asks(tmp_path, stub):
+    _Stub.posts.clear()
+    w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
+    env = w.env(WATCHDOG_OPS=stub)            # `watchdog url` → 흉내 관제소
+    args = ("--name", "시험", "--webhook-file", str(w.hook_file))
+    r = w.run(*args, stdin="y\n", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    unit_dir = w.home / ".config" / "systemd" / "user"
+    unit = (unit_dir / "console.service").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/python3 %h/" + DEPLOY_NAME + "/console.py" in unit
+    calls = w.log("systemctl.log")
+    assert "--user daemon-reload" in calls and "--user enable console.service" in calls
+    assert "--user restart console.service" in calls
+    assert any(c.startswith("--user start ") and c.endswith(".timer") for c in calls)
+    assert f"{stub}/ 200" in r.stdout and "도착 확인" in r.stdout and len(_Stub.posts) == 1
+    # 다시 — 바뀐 것이 없으니 재기동하지 않는다. 도착을 아니라고 답하면 0 이 아니다
+    n = len(calls)
+    r = w.run(*args, stdin="n\n", env=env)
+    assert r.returncode != 0 and "도착하지 않았다" in r.stderr
+    assert "재기동하지 않았다" in r.stdout
+    assert not any("restart" in c for c in w.log("systemctl.log")[n:])
+    # 답이 없으면(입력 끝) 역시 0 이 아니다
+    r = w.run(*args, stdin="", env=env)
+    assert r.returncode != 0
+
+
+def test_install_no_claude_plugin_copies_without_registering(tmp_path, stub):
+    w = World(tmp_path, stub, claude=False)
+    r = w.run(*BASIC, "--webhook-file", str(w.hook_file))
+    assert r.returncode != 0 and "--no-claude-plugin" in r.stderr     # claude 가 없으면 전제에서 멈춘다
+    r = w.run_ok(*BASIC, "--no-claude-plugin", "--webhook-file", str(w.hook_file))
+    assert (w.dst / "claude-plugin" / ".claude-plugin" / "plugin.json").exists()
+    assert "claude 명령이 없다" not in r.stdout + r.stderr           # 등록 갈래를 걷어 냈다
+
+
+def test_install_loads_existing_deploy_fences():
+    """install 이 싣는 울타리 이름마다 deploy-console 에 표식이 한 쌍 있다(이름이 바뀌면 여기서 선다)."""
+    src = open(INSTALL, encoding="utf-8").read()
+    names = set(re.findall(r"\b(?:load_fence|run_fence) ([a-z][a-z-]*)", src))
+    names |= set(re.findall(r"run_fence claude-plugin ([a-z-]+)", src))
+    assert {"deploy-files", "static-assets", "diff-report-list", "residue-scan", "web-swap", "plugins-copy",
+            "diff-report-copy", "core-copy", "residue-rm", "watchdog-link", "claude-plugin",
+            "plugin-register"} <= names
+    lines = [s.strip() for s in open(DEPLOY, encoding="utf-8").read().splitlines()]
+    for n in names:
+        for kind in (">>>", "<<<"):
+            hits = [s for s in lines if s == f"# {kind} {n}" or s.startswith(f"# {kind} {n} ")]
+            assert len(hits) == 1, (n, kind, hits)
+    # 사용자 전용 울타리는 싣지 않는다
+    for n in ("site-install", "deploy-dst", "unit-check", "unit-reload", "root-gate", "shell-assets-gate"):
+        assert n not in names
+
+
+# ── 리뷰 반영(머지 전 리뷰) ──────────────────────────────────────────
+
+# 발행 트리에서 테스트·계획·증적은 install 이 쓰지 않는다 — 클론 흉내에서 뺀다(복사 시간만 든다).
+_CLONE_SKIP = shutil.ignore_patterns("evidence", "plans", "specs", "tests", "__pycache__", ".pytest_cache",
+                                     "node_modules", "served", ".run")
+
+
+def test_install_clone_at_default_deploy_dir_drafts_elsewhere(tmp_path, stub):
+    """발행 레포 이름이 배포 자리 이름과 같다 — 홈에서 그냥 clone 하면 클론이 초안의 배포 자리다.
+    초안은 ~/.local/share/ 아래로 잡고 한 줄로 말하며, 클론은 그대로 남는다."""
+    w = World(tmp_path, stub)
+    clone = w.home / DEPLOY_NAME
+    shutil.copytree(HERE, clone, symlinks=True, ignore=_CLONE_SKIP)
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), install=clone / "bin" / "install")
+    alt = "~/.local/share/" + DEPLOY_NAME
+    assert f"이 클론({clone})과 겹쳐 {alt} 로 잡았다" in r.stdout, r.stdout
+    import tomllib
+    site = tomllib.loads((w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8"))
+    assert site["paths"]["deploy_dir"] == alt
+    dst = w.home / ".local" / "share" / DEPLOY_NAME
+    assert os.access(dst / "bin" / "watchdog", os.X_OK)
+    assert os.readlink(w.home / ".local" / "bin" / "watchdog") == str(dst / "bin" / "watchdog")
+    # 클론은 원본 그대로다(배포가 지우지 않았다)
+    assert (clone / "bin" / "install").exists() and (clone / "bin" / "deploy-console").exists()
+    # 다시 돌려도 같은 초안 — 덮지 않고 「초안과 같다」
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), install=clone / "bin" / "install")
+    assert "이미 있다(초안과 같다)" in r.stdout and "  이미 같다 — 건드리지 않았다" in r.stdout
+
+
+def test_install_refuses_colliding_site_deploy_dir_before_writing(tmp_path, stub):
+    """있는 site.toml 의 배포 자리가 클론 자체면 토큰·웹훅을 쓰기 전에 멈춘다(HOME 이 그대로다)."""
+    w = World(tmp_path, stub)
+    os.symlink(HERE, w.home / DEPLOY_NAME)          # 홈 아래 그 자리 = 이 원본(실제 자리로 잰다)
+    (w.home / ".watchdog").mkdir(mode=0o755)        # 권한도 고치지 않아야 한다
+    site = w.home / ".watchdog" / "site.toml"
+    site.write_text('[notify]\nsinks = ["discord"]\n\n[paths]\ndeploy_dir = "~/' + DEPLOY_NAME + '"\n',
+                    encoding="utf-8")
+    before = _snapshot(w.home, skip=None)
+    for extra in ((), ("--dry-run",)):
+        r = w.run(*extra, *BASIC, "--webhook-file", str(w.hook_file))
+        assert r.returncode != 0
+        assert "자체다" in r.stderr and "아무것도 쓰지 않았다" in r.stderr and "deploy_dir" in r.stderr, r.stderr
+        assert _snapshot(w.home, skip=None) == before
+    assert w.log("claude.log") == []
+
+
+def test_install_dry_run_without_webhook_prints_every_step(tmp_path, stub):
+    """빈 HOME·웹훅 없음 — dry-run 은 「여기서 묻거나 멈춘다」를 찍고 5~8단계를 이어 찍는다. 아무것도 안 쓴다."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    for args, says in ((("--dry-run", *BASIC), "--yes 라 묻지 않는다"),
+                       (("--dry-run", "--no-systemd", "--name", "x"), "URL 을 묻고")):
+        r = w.run_ok(*args)
+        assert "웹훅이 없다" in r.stdout and says in r.stdout, r.stdout
+        for step in ("5 배포 사본", "6 유닛", "7 watchdog 명령", "8 확인", "아무것도 쓰지 않았다"):
+            assert step in r.stdout, step
+        assert _snapshot(w.home, skip=None) == {}
+    assert w.log("claude.log") == [] and _Stub.posts == []
+
+
+def test_install_restarts_console_after_site_edit(tmp_path, stub):
+    """site.toml 만 고치고 다시 돌려도 콘솔을 다시 띄운다 — 플러그인·발송처는 콘솔이 뜰 때 읽는다."""
+    w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
+    env = w.env(WATCHDOG_OPS=stub)
+    args = ("--name", "시험", "--webhook-file", str(w.hook_file))
+    w.run_ok(*args, stdin="y\n", env=env)
+    site = w.home / ".watchdog" / "site.toml"
+    stamp = w.home / ".watchdog" / ".site.installed"
+    digest = lambda: hashlib.sha256(site.read_bytes()).hexdigest()   # noqa: E731
+    assert stamp.read_text() == digest() + "\n" and stat.S_IMODE(os.stat(stamp).st_mode) == 0o600
+    # 고치지 않고 다시 — 재기동하지 않는다
+    n = len(w.log("systemctl.log"))
+    r = w.run_ok(*args, stdin="y\n", env=env)
+    assert "재기동하지 않았다" in r.stdout and not any("restart" in c for c in w.log("systemctl.log")[n:])
+    # site.toml 만 고치고 다시 — 재기동한다, 기록은 새 해시로
+    with open(site, "a", encoding="utf-8") as f:
+        f.write("# 손으로 고쳤다\n")
+    n = len(w.log("systemctl.log"))
+    r = w.run_ok(*args, stdin="y\n", env=env)
+    assert "지난 설치가 남긴 기록과 다르다" in r.stdout
+    assert "--user restart console.service" in w.log("systemctl.log")[n:]
+    assert stamp.read_text() == digest() + "\n"
+
+
+def test_install_refuses_on_user_machine(tmp_path, stub):
+    """[paths] cli_bin 을 적은 site.toml 은 사용자 머신의 것이다 — 아무것도 쓰지 않고 deploy-console 로 보낸다."""
+    w = World(tmp_path, stub)
+    (w.home / ".watchdog").mkdir(mode=0o700)
+    (w.home / ".watchdog" / "site.toml").write_text(
+        '[paths]\ndeploy_dir = "~/wd-deploy"\ncli_bin = "~/somewhere/bin"\n', encoding="utf-8")
+    before = _snapshot(w.home, skip=None)
+    for extra in ((), ("--dry-run",)):
+        r = w.run(*extra, *BASIC, "--webhook-file", str(w.hook_file))
+        assert r.returncode != 0
+        assert "사용자 머신 — bin/deploy-console 을 써라" in r.stderr, r.stderr
+        assert _snapshot(w.home, skip=None) == before
+    assert w.log("claude.log") == []
+
+
+def test_install_rejects_malformed_existing_webhook_without_printing_it(tmp_path, stub):
+    """이미 있는 웹훅 파일도 --webhook-file·입력과 같은 꼴 검사를 거친다. 틀리면 멈추고 값을 찍지 않는다."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    (w.home / ".watchdog").mkdir(mode=0o700)
+    hook = w.home / ".watchdog" / "discord-webhook"
+    hook.write_text("discord.example/api/webhooks/1/SECRET-xyz\n", encoding="utf-8")
+    hook.chmod(0o600)
+    for extra in ((), ("--dry-run",)):
+        r = w.run(*extra, *BASIC)
+        assert r.returncode != 0 and "http(s) 주소가 아니다" in r.stderr, r.stderr
+        assert "SECRET-xyz" not in r.stdout + r.stderr
+    assert not w.dst.exists() and _Stub.posts == []
+
+
+def test_install_webhook_from_input(tmp_path, stub):
+    """입력으로 받은 웹훅 — 꼴이 틀리면 값을 찍지 않고 멈추고, 맞으면 「깔았다(600)」."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    args = ("--no-systemd", "--name", "시험")
+    r = w.run(*args, stdin="not-a-url-SECRET-abc\n")
+    assert r.returncode != 0 and "http(s) 주소 한 줄이 아니다(입력" in r.stderr, r.stderr
+    assert "SECRET-abc" not in r.stdout + r.stderr and not w.dst.exists()
+    r = w.run_ok(*args, stdin=w.hook_url + "\ny\n")
+    assert "  깔았다(600)" in r.stdout and "도착 확인" in r.stdout and len(_Stub.posts) == 1
+    assert (w.home / ".watchdog" / "discord-webhook").read_text().strip() == w.hook_url
+    assert w.hook_url not in r.stdout + r.stderr
+
+
+def test_install_warns_until_skip_permissions_accepted(tmp_path, stub):
+    """관제소는 세션을 `--dangerously-skip-permissions` 로 띄운다. 그 경고를 수락하지 않은 claude 는 발사를 거절해
+    배치가 10분마다 실패 알림을 냈다(#1123 파일럿 VM). 설치는 수락 여부를 1단계에서 보고 안내만 한다(대신 켜지 않는다)."""
+    w = World(tmp_path, stub)
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert "claude --dangerously-skip-permissions" in r.stdout
+    settings = w.home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert "claude --dangerously-skip-permissions" in r.stdout
+    settings.write_text(json.dumps({"skipDangerousModePermissionPrompt": True}), encoding="utf-8")
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert "dangerously-skip-permissions" not in r.stdout
+    assert json.loads(settings.read_text("utf-8")) == {"skipDangerousModePermissionPrompt": True}
+
+
+def test_install_points_launch_at_registered_repo(tmp_path, stub):
+    """세션은 등록한 저장소에서 뜬다(이슈 #1155 Task 10) — 설치는 폴백 폴더(옛 `dispatch.UNATTENDED_CWD`)를 재지 않고
+    등록·묶기 안내 한 줄만 낸다. 폴더 신뢰는 `watchdog executor repo <체크아웃>` 이 묶을 때 잰다(`repos.trusted`)."""
+    w = World(tmp_path, stub)
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    lines = [ln for ln in r.stdout.splitlines() if "세션은 등록한 저장소에서 뜬다" in ln]
+    assert len(lines) == 1, r.stdout
+    assert "watchdog repo add" in lines[0] and "watchdog executor repo <체크아웃>" in lines[0]
+    assert "폴더 신뢰" in lines[0]
+    assert "를 아직 신뢰하지 않는다" not in r.stdout and "가 없다 — 이대로는 세션 발사가" not in r.stdout
+    src = open(INSTALL, encoding="utf-8").read()
+    assert "dispatch.py" not in src and "UNATTENDED_CWD" not in src, "설치가 폴백 상수를 다시 읽는다"

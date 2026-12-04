@@ -1,0 +1,785 @@
+#!/usr/bin/env python3
+"""issue-new — 세션이 관제소 이슈를 새로 연다(이슈 #164).
+
+    bin/issue-new "<제목>" --size <S|M|L> [--body <텍스트> | --body-file <경로>]
+                  [--tags a,b] [--owner me|claude] [--dep 367,375] [--now]
+                  [--parent N] [--model <M>] [--effort <E>]
+                  [--req <N|none|new>] [--requester <사람>] [--recipient <사람>]
+                  [--repo <키>] [--attach]
+
+성공하면 **이슈 번호와 URL 한 줄**을 stdout 에 낸다(`#<번호> <URL>`) — 그
+값을 그대로 다음 단계에 넘기면 된다(`issue-log`·`issue-report` 의 인자,
+`phone-say --link` 의 URL).
+`--now` 없이 등록하면 stderr 에 띄우는 명령(`issue-launch <번호>`)을 한 줄 낸다(이슈 #1284).
+
+**이 세션이 직접 할 일이면 `--attach` 를 붙여라**(이슈 #2123). 이 명령은 남이 할 일을 등록하는 길이라
+기본으로는 부른 세션을 새 이슈에 붙이지 않는다. 그런데 이슈 상세·이어달리기 승계·자동 회수는 모두 붙은
+세션(issue_session)으로 이 이슈를 누가 하는지 안다 — 붙지 않은 채 일하면 상세 화면이 진행 중 세션을 못
+알아보고 「띄우기」 단추를 내고, 이어달리기 사슬 전체가 이슈 밖에 남는다. `--attach` 는 등록이 성공한 뒤
+부른 세션(`CLAUDE_CODE_SESSION_ID` 앞 8자)을 `bin/issue-attach` 와 같은 입구(`POST /issues/<번호>/attach`,
+출처 attach)로 붙인다. 붙였으면 띄우는 명령 줄은 내지 않는다. 세션 id 가 없으면 등록은 그대로 두고 그
+사실을 stderr 에 말하고 0 으로 끝난다. 관제소가 붙이기를 거절하거나 닿지 못하면 stderr 에 사유와 다시 걸
+명령(`issue-attach <번호>`)을 내고 1 로 끝난다 — 등록은 이미 사실이다(owner·dep 반영 실패와 같은 갈래).
+`--now`(새 세션이 띄울 일)·`--parent`(이슈 조정자가 띄울 조각)와는 같이 못 쓴다 — 등록 전에 거절한다.
+
+`--attach` 없이 등록했는데 부른 세션이 어느 이슈에도 안 붙어 있으면 stderr 에 한 줄을 더 낸다:
+「이 세션이 직접 할 일이면: issue-attach <번호>」. 세션 id 가 없거나(사람 터미널), 이미 어느 이슈에 붙어
+있거나, `--now`·`--parent` 등록이거나, 붙은 이슈를 못 읽었으면(관제소 불통) 내지 않는다. 안내일 뿐이라
+종료코드를 바꾸지 않는다. stdout 1행 형식은 어느 쪽에서도 그대로다.
+
+`issue-followup` 과 갈린다: 저건 **부모 이슈의 후속**을 다는 길이라 부모
+번호가 필요하고 계보·태그를 승계하며 자동 이어발사까지 탄다. 무인 배치가
+밤중에 처음 발견한 실패에는 부모가 없다 — 그걸 후속으로 달면 계보가
+거짓이 되고, 안 달면 세션이 이슈를 열 길이 아예 없어 curl 로 토큰을
+직접 조립하게 된다(그 조립이 곧 토큰을 명령줄에 흘리는 자리다).
+
+기존 `POST /issues/new` 폼 경로를 그대로 쓴다(라우트는 그대로고 출처 헤더만
+더 싣는다, 이슈 #619) — 폼 토큰을
+본문에 싣는다. 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는
+`WATCHDOG_OPS`(기본값은 config.OPS_SVC_BASE) — issue-log 와 같은 관례다.
+
+**302 를 따라가지 않는다.** 서버는 `<back>?added=<번호>` 로 리다이렉트하는데,
+번호가 실려 오는 자리가 그 `Location` 헤더다 — urllib 기본 opener 로 따라가면
+목록 화면 HTML 한 장을 더 받아 오고(무의미한 왕복) 최종 URL 에서 다시 번호를
+캐야 한다. 헤더에서 바로 읽는다.
+
+`--owner`·`--dep`(이슈 #703)는 **등록 라우트가 안 받는 값**이라 등록 뒤
+`bin/issue set` 과 같은 `/api/issues/<id>` 를 별도로 한 번 더 호출해 붙인다
+— 등록 자체는 이미 성공했으므로 이 두 번째 호출이 실패해도 종료코드는
+그대로다(등록 성공과 owner/dep 반영은 별개 사실이다, `issues.handle_handoff_api`
+의 등록-발사 분리와 같은 논거). `--owner claude` 는 이 CLI 가 **항상**
+web 이 아니므로 서버(`tracker.update`)가 결정적으로 제안(owner_hint)으로
+접는다 — 그 사실을 성공 출력 둘째 줄에 알린다.
+
+`--parent N`(이슈 #841 spec 11.4)은 이 이슈를 N 번 이슈 **밑에** 만든다 — 조정자가 조각을
+조정 이슈 밑에 달 때 쓰지만 누구나 쓸 수 있다. `#N` 도 받는다. 부모가 없거나 닫혔으면 등록하지
+않는다 — 이유를 먼저 말하려고 등록 전에 `GET /api/issues/<N>` 으로 미리 보고, 최종선은 서버
+(`handle_create`)다(`--size` 게이트와 같은 관례). 부모를 못 읽은 때(관제소 불통·토큰 불일치)도
+등록하지 않는다 — 부모를 모른 채 만들면 계보가 비어 나간다. 부모는 계보지 선행조건이 아니다 —
+선행은 `--dep` 이다(`--dep` 과 같이 줘도 된다). **`--now` 와는 같이 못 쓴다** — 조각은 `coord-launch`
+로만 띄운다(원장·의존 판정을 거친다). 즉시 발사는 그것을 건너뛰므로 등록 전에 usage 로 거절하고,
+서버(`handle_create`)도 폼의 `now=1` 과 `parent` 가 같이 오면 아무것도 만들기 전에 400 이다.
+
+`--model`·`--effort`(이슈 #1400)는 **판에 정한 발사 옵션**이다 — 자동 발사 길(머지·push·결정 재개, 닫기의 다음 판
+이어발사, 인계 후속, `--now` 의 판 밖 발사)이 조상 발사분 대신 이 값으로 띄운다. owner·dep 처럼 등록 뒤
+`/api/issues/<id>` 로 붙이고, `--now` 의 발사보다 먼저 붙인다. 값 목록은 `claude_run.MODELS`·`EFFORT_LEVELS` 다.
+
+`--repo <키>`(이슈 #1709)는 이 이슈가 속한 등록 저장소를 태그 `repo:<키>` 로 단다 — 세션 발사 자리와 `wait:push`
+깨움이 그 저장소를 따른다(`repos.repo_key_for`). 이 머신에 등록부가 있으면 모르는 키는 등록 전에 거절한다.
+cwd 로 추정하지는 않는다 — claude-home 브랜치를 EdgeSquare 로 보낸 머지 큐 오판별(큐 1426)과 같은 구멍이다.
+`--repo` 를 안 주면 서버(`repos.resolve_new_repo`, 이슈 #2005)가 잇는다: `--parent` 이슈에 `repo:` 태그가 있으면
+그것을, 없으면 이 세션이 묶인 이슈의 `repo:` 태그를 단다. 묶인 이슈들의 저장소가 갈리거나, 둘 다 없는데 저장소가
+둘 이상 등록돼 있으면 **등록하지 않고** 1 로 끝난다 — 거절문이 등록된 저장소 키를 알려 주니 `--repo <키>` 를 붙여
+다시 부른다. 세션 id 가 없는 사람 터미널과 이슈에 묶이지 않은 배치 세션은 묻지 않는다. `--now` 도 이 검사를 탄다.
+
+`--now`(이슈 #768)는 **판 밖 발견 즉시 발사**다 — 등록 뒤 `POST
+/issues/<번호>/spawn` 을 한 번 더 불러 관제소가 게이트(대상·재귀·동시
+상한)를 거쳐 세션을 띄우게 한다. S 가 아니거나 `--owner`·`--dep` 과 같이
+주면 등록 전에 usage 로 거절한다(최종선은 서버다). 발사 결과는 서버 평문을
+둘째 줄에 그대로 내고, 종료코드는 등록 기준이다 — 거절·대기·실패여도
+등록은 이미 사실이라 0 이다."""
+import html
+import http.client
+import json
+import os
+import re
+import socket
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import claude_run  # noqa: E402 — 발사 옵션 값 목록의 정본(CLI 계약)
+from config import CLI_BIN, cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = ('usage: issue-new "<제목>" --size <S|M|L> '
+         '[--body <텍스트> | --body-file <경로>] [--tags a,b] '
+         '[--owner me|claude] [--dep 367,375] [--now] [--parent N] '
+         '[--model <M>] [--effort <E>] [--req <N|none|new>] '
+         '[--requester <사람>] [--recipient <사람>] [--repo <키>] [--attach]')
+
+# 세션 id(8자) — `bin/issue-attach` 의 `BG_RE` 와 같은 꼴이다.
+BG_RE = re.compile(r"\A[0-9a-f]{8}\Z")
+ATTACH_REFUSE = ("--attach 는 --now·--parent 와 같이 못 쓴다 — 새 세션이 띄울 일·이슈 조정자가 띄울 조각은 "
+                 "이 세션이 붙을 일이 아니다. 등록하지 않았다")
+
+# `--parent` 와 `--now` 를 같이 줄 때의 사유 — 서버(`issues.PARENT_NOW_REASON`)와 같은 글이다
+# (bin 은 issues 를 임포트하지 않아 한 벌씩 가진다 — tests/test_issue_new_cli.py 가 같음을 잰다).
+PARENT_NOW_REASON = "조각 이슈는 coord-launch 로 띄운다 — --now 를 빼라"
+
+# 값을 받는 옵션 — `parse_args`·`split_now`·`split_parent` 가 같은 목록을 본다. 따로 두면
+# 한쪽에만 옵션이 늘어 값 자리의 「--now」·「--parent」를 플래그로 오인한다.
+VALUE_OPTS = ("--body", "--body-file", "--tags", "--size", "--owner", "--dep",
+              "--parent", "--model", "--effort", "--req", "--requester", "--recipient", "--repo")
+
+
+def parse_args(args, require_size=True):
+    """(제목, 본문, 태그, size, owner, deps, 오류). 오류면 앞 여섯은 의미 없다.
+
+    `--body` 와 `--body-file` 은 **함께 못 쓴다** — 둘 다 주면 어느 쪽이
+    이겼는지가 조용한 사실이 되고, 무인 호출에서 그건 본문이 통째로 빈
+    이슈로 나타난다.
+
+    `--size` 는 필수다(이슈 #703 크기 게이트) — 서버 게이트는 curl 우회를
+    막는 최종선이고, CLI 는 사람이 읽을 이유를 여기서 미리 말하는 자리다.
+    다만 `require_size=False`(`--req new`, 요건을 새로 여는 호출)면 비어도 통과하고 서버 기본값을 쓴다.
+
+    `--owner`(이슈 #703): me 만 실효가 있다. claude 를 보내면 서버가 제안으로
+    접는다(owner 불변식) — 파서는 그 사실을 말해 주되 거절하지는 않는다.
+
+    `--dep`: 쉼표로 여러 개, `#` 접두는 벗겨 받는다. 부모(parent_id)는
+    의존이 아니다 — 계보지 선행조건이 아니라서, 자동으로 넣으면 후속
+    37건이 한꺼번에 ⛔ 가 된다."""
+    title, body, tags, size, body_file = "", "", "", "", ""
+    owner, dep = "", ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in VALUE_OPTS:
+            if i + 1 >= len(args):
+                return "", "", "", "", "", [], f"{a} 에 값이 없다"
+            val = args[i + 1]
+            if a == "--body":
+                body = val
+            elif a == "--body-file":
+                body_file = val
+            elif a == "--size":
+                size = val
+            elif a == "--owner":
+                owner = val
+            elif a == "--dep":
+                dep = val
+            elif a == "--parent":
+                # main 이 `split_parent` 로 먼저 뗀다 — 여기 남았으면 호출 순서가 틀린 것이다.
+                # 아래 else(tags)로 흘리면 부모 번호가 태그로 말없이 박힌다.
+                return "", "", "", "", "", [], "--parent 는 split_parent 로 먼저 떼야 한다"
+            elif a in ("--model", "--effort"):
+                # `--parent` 와 같은 이유 — 아래 else(tags)로 흘리면 발사 옵션이 태그로 말없이 박힌다.
+                return "", "", "", "", "", [], f"{a} 는 split_launch 로 먼저 떼야 한다"
+            elif a in ("--req", "--requester", "--recipient"):
+                return "", "", "", "", "", [], f"{a} 는 split_req 로 먼저 떼야 한다"
+            elif a == "--repo":
+                return "", "", "", "", "", [], "--repo 는 split_repo 로 먼저 떼야 한다"
+            else:
+                tags = val
+            i += 2
+            continue
+        if a.startswith("--") or cli_option_shaped(a):
+            return "", "", "", "", "", [], f"모르는 옵션이다: {a}"
+        if title:
+            return "", "", "", "", "", [], f"제목이 둘이다: {title!r} / {a!r}"
+        title = a
+        i += 1
+    if not title.strip():
+        return "", "", "", "", "", [], "제목이 비었다"
+    if body and body_file:
+        return "", "", "", "", "", [], "--body 와 --body-file 은 같이 못 쓴다"
+    if body_file:
+        try:
+            with open(body_file, encoding="utf-8") as f:
+                body = f.read()
+        except OSError as e:
+            return "", "", "", "", "", [], f"본문 파일을 못 읽었다: {e}"
+    if size and size not in ("S", "M", "L"):
+        return "", "", "", "", "", [], f"--size 는 S·M·L 중 하나다: {size}"
+    if not size and require_size:
+        return "", "", "", "", "", [], (
+            "--size 가 필요하다 — S(반나절) · M(하루) · L(이틀+) 중 하나.\n"
+            "크기가 비면 판정 큐에서 이 이슈의 순서를 매길 수 없다.")
+    if owner and owner not in ("me", "claude"):
+        return "", "", "", "", "", [], f"--owner 는 me·claude 중 하나다: {owner}"
+    deps = []
+    for part in dep.split(","):
+        part = part.strip().lstrip("#")
+        if not part:
+            continue
+        if not part.isdigit():
+            return "", "", "", "", "", [], f"--dep 은 이슈 번호다: {part}"
+        deps.append(int(part))
+    return title.strip(), body, tags, size, owner, deps, ""
+
+
+def split_now(args):
+    """(`--now` 를 뗀 인자, --now 유무). 값 자리(`--body --now` 의 둘째)는 떼지
+    않는다 — 본문이 우연히 「--now」인 호출이 발사로 둔갑하면 안 된다.
+
+    `parse_args` 에 넣지 않고 따로 떼는 이유: 그 함수의 7-튜플 모양에 테스트
+    여럿이 매여 있다(착수 시점 37곳) — 모양을 늘리면 그 전부가 흔들린다."""
+    rest, now, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        if a == "--now":
+            now = True
+        else:
+            rest.append(a)
+        i += 1
+    return rest, now
+
+
+def split_attach(args):
+    """(`--attach` 를 뗀 인자, --attach 유무)(이슈 #2123) — `split_now` 와 같은 꼴이다. 값 자리(`--body --attach`
+    의 둘째)는 떼지 않는다 — 본문이 우연히 「--attach」인 호출이 붙이기로 둔갑하면 안 된다."""
+    rest, attach, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        if a == "--attach":
+            attach = True
+        else:
+            rest.append(a)
+        i += 1
+    return rest, attach
+
+
+def own_bg_id():
+    """부른 세션의 id(8자) — 못 구하면 ''. `bin/issue-attach` 의 `own_bg_id` 와 같은 관용구다."""
+    head = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()[:8].lower()
+    return head if BG_RE.match(head) else ""
+
+
+def _attach_cmd(iid):
+    return f"{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'issue-attach')} {iid}"
+
+
+def _attach_self(iid, src=None):
+    """부른 세션을 새 이슈에 붙인다(이슈 #2123) — 붙였으면 True, 세션 id 가 없으면 None, 거절·불통이면 False.
+
+    기록점은 `bin/issue-attach` 와 같은 `POST /issues/<번호>/attach?bg=<id8>&origin=attach` 다 — 새 기록점을 만들지
+    않는다(세션 확인·조각 거름·이름 고치기는 그 입구의 `_attach_core` 가 맡는다). 서버 평문은 stderr 로 낸다 —
+    stdout 은 `#<번호> <URL>` 1행만이다."""
+    bg = own_bg_id()
+    if not bg:
+        print(f"세션 id 를 못 구해 붙이지 않았다 — CLAUDE_CODE_SESSION_ID 가 없다. #{iid} 는 등록됐다 "
+              f"(다른 세션을 붙이려면: {_attach_cmd(iid)} --bg <id8>)", file=sys.stderr)
+        return None
+    q = urllib.parse.urlencode({"bg": bg, "origin": "attach"})
+    retry = _attach_cmd(iid)
+    try:
+        with cli_request("issue-new", f"/issues/{iid}/attach?{q}", data=b"", method="POST", timeout=30,
+                         resolved=src) as resp:
+            print(resp.read().decode("utf-8", "replace").strip(), file=sys.stderr)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = e.read().decode("utf-8", "replace").strip()[:300]
+        except Exception:  # noqa: BLE001 — 본문을 못 읽어도 상태 코드는 안다
+            msg = ""
+        print(f"붙이기 실패 — {msg or f'HTTP {e.code}'}\n#{iid} 는 등록됐지만 이 세션은 안 붙었다 — "
+              f"다시 걸어라: {retry}", file=sys.stderr)
+        return False
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        print(f"붙이기 실패 — 관제소에 닿지 못했다: {e}\n#{iid} 는 등록됐지만 이 세션은 안 붙었다 — "
+              f"다시 걸어라: {retry}", file=sys.stderr)
+        return False
+    return True
+
+
+def _hint_unbound(iid, src=None):
+    """`--attach` 없이 등록했고 부른 세션이 어느 이슈에도 안 붙어 있으면 안내 한 줄을 stderr 에 낸다(이슈 #2123).
+
+    붙은 이슈는 `bin/issue-attach` 가 「지금 붙은 이슈」에 쓰는 `GET /api/session/<id8>/issues` 로 읽는다. 안내일 뿐이라
+    못 읽으면 조용히 넘어간다 — 등록 결과도 종료코드도 바꾸지 않는다."""
+    bg = own_bg_id()
+    if not bg:
+        return
+    try:
+        with cli_request("issue-new", f"/api/session/{bg}/issues", method="GET", timeout=30,
+                         resolved=src) as resp:
+            obj = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — 안내는 등록 뒤의 덤이다, 무엇이 나든 종료코드를 안 흔든다
+        return
+    if isinstance(obj, dict) and obj.get("issues") == []:
+        print(f"이 세션이 직접 할 일이면: {_attach_cmd(iid)}", file=sys.stderr)
+
+
+def split_parent(args):
+    """(`--parent N` 을 뗀 인자, 부모 번호 또는 None, 오류) — 오류면 앞 둘은 의미 없다.
+
+    `split_now` 와 같은 이유로 `parse_args` 에 넣지 않고 따로 뗀다(7-튜플 모양에 테스트 여럿이
+    매여 있다). 값 자리(`--body --parent` 의 둘째)는 떼지 않는다 — 본문이 우연히 「--parent」인
+    호출이 부모 지정으로 둔갑하면 안 된다. 값은 `#` 하나를 벗기고 **아스키 숫자만**이다
+    (`isdigit` 는 `'²'` 를 숫자로 보는데 `int` 가 못 읽는다). 두 번 주면 오류다 — 어느 쪽이
+    이겼는지가 조용한 사실이 되면 조각이 엉뚱한 부모 밑에 달린다."""
+    rest, parent, i = [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--parent":
+            if i + 1 >= len(args):
+                return args, None, "--parent 에 값이 없다"
+            if parent is not None:
+                return args, None, "--parent 가 둘이다"
+            val = args[i + 1]
+            num = val[1:] if val.startswith("#") else val
+            if not re.fullmatch(r"[0-9]{1,9}", num):
+                return args, None, f"--parent 는 이슈 번호다: {val!r}"
+            parent = int(num)
+            i += 2
+            continue
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, parent, ""
+
+
+def split_launch(args):
+    """(`--model`·`--effort` 를 뗀 인자, model 또는 None, effort 또는 None, 오류) — 판에 정할 발사 옵션(이슈 #1400).
+
+    `split_now`·`split_parent` 와 같은 이유로 `parse_args` 의 7-튜플에 넣지 않는다. 값 자리(`--body --effort` 의
+    둘째)는 떼지 않는다. 값은 정본 목록 안이어야 한다 — 새 이슈라 지울 값이 없어 `-` 도 받지 않는다."""
+    rest, got, i = [], {"--model": None, "--effort": None}, 0
+    while i < len(args):
+        a = args[i]
+        if a in got:
+            if i + 1 >= len(args):
+                return args, None, None, f"{a} 에 값이 없다"
+            val = args[i + 1]
+            allowed = claude_run.MODELS if a == "--model" else claude_run.EFFORT_LEVELS
+            if val not in allowed:
+                return args, None, None, f"{a} 는 {'·'.join(allowed)} 중 하나다: {val}"
+            got[a] = val
+            i += 2
+            continue
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, got["--model"], got["--effort"], ""
+
+
+REQ_FIELDS = {"--req": "req", "--requester": "requester", "--recipient": "recipient"}
+
+
+def split_req(args):
+    """(`--req`·`--requester`·`--recipient` 를 뗀 인자, 값 사전, 오류) — 요건 줄(이슈 #1556).
+
+    `split_parent`·`split_launch` 와 같은 이유로 `parse_args` 의 7-튜플에 넣지 않고, 값 자리(`--body --req` 의
+    둘째)는 떼지 않는다. `--req` 는 요건 번호(`#` 하나는 벗긴다, 아스키 숫자만)·`none`·`new` 중 하나다 — 어느 요건에
+    달지 말없이 정해지는 일이 없도록 그 밖의 값은 거절한다. 같은 옵션을 두 번 주면 오류다(어느 쪽이 이겼는지가
+    조용한 사실이 되면 이슈가 엉뚱한 요건에 달린다). 값이 있는 옵션만 사전에 든다."""
+    rest, got, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        if a in REQ_FIELDS:
+            if i + 1 >= len(args):
+                return args, {}, f"{a} 에 값이 없다"
+            if REQ_FIELDS[a] in got:
+                return args, {}, f"{a} 가 둘이다"
+            val = args[i + 1].strip()
+            if a == "--req":
+                num = val[1:] if val.startswith("#") else val
+                if val in ("none", "new"):
+                    pass
+                elif re.fullmatch(r"[0-9]{1,9}", num):
+                    val = num
+                else:
+                    return args, {}, f"--req 는 요건 번호·none·new 중 하나다: {val!r}"
+            got[REQ_FIELDS[a]] = val
+            i += 2
+            continue
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, got, ""
+
+
+def split_repo(args):
+    """(`--repo <키>` 를 뗀 인자, 키 또는 None, 오류) — 이슈가 속한 저장소(이슈 #1709).
+
+    `split_launch`·`split_req` 와 같은 이유로 `parse_args` 의 7-튜플에 넣지 않고, 값 자리(`--body --repo` 의 둘째)는
+    떼지 않는다. 빈 값·두 번 주기는 오류다 — 어느 쪽이 이겼는지가 조용한 사실이 되면 세션이 엉뚱한 저장소에서 뜬다."""
+    rest, repo, i = [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--repo":
+            val = args[i + 1].strip() if i + 1 < len(args) else ""
+            # 플래그 꼴 값(`--repo --now`)도 빈 값이다 — 등록부 없는 머신에서 `repo:--now` 태그가 된다.
+            if not val or val.startswith("--"):
+                return args, None, "--repo 에 값이 없다"
+            if repo is not None:
+                return args, None, "--repo 가 둘이다"
+            repo = val
+            i += 2
+            continue
+        if a in VALUE_OPTS and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, repo, ""
+
+
+def repo_error(repo):
+    """모르는 저장소 키면 사유, 아니면 ''. 이 머신에 등록부가 없으면(팀 모드 실행기) 키는 서버 몫이라 ''
+    (`merge-request` 와 같은 갈래)."""
+    import config
+    known = list(config.MERGE_REPOS)
+    if repo is None or not known or repo in known:
+        return ""
+    return f"모르는 저장소다: {repo} — 키: {', '.join(known)}"
+
+
+def repo_tag_conflict(tags, repo):
+    """`--tags` 에 `--repo` 와 다른 `repo:` 태그가 있으면 사유, 아니면 ''. `repo_key_for` 는 첫 `repo:` 태그를 쓰니
+    둘을 합치면 명시한 `--repo` 가 조용히 진다 — 어느 쪽인지 사람이 하나로 정하게 등록 전에 막는다."""
+    if not repo:
+        return ""
+    other = [t.strip() for t in (tags or "").split(",")
+             if t.strip().startswith("repo:") and t.strip() != f"repo:{repo}"]
+    if not other:
+        return ""
+    return f"--tags 의 {', '.join(other)} 와 --repo {repo} 가 어긋난다 — 저장소는 하나만 줘라"
+
+
+def with_repo_tag(tags, repo):
+    """`--tags` 값에 `repo:<키>` 를 합친다 — 같은 태그가 이미 있으면 그대로 둔다."""
+    if not repo:
+        return tags
+    tag = f"repo:{repo}"
+    if tag in [t.strip() for t in (tags or "").split(",")]:
+        return tags
+    return f"{tags},{tag}" if (tags or "").strip() else tag
+
+
+def _apply_launch(iid, model, effort, src=None):
+    """판에 정할 발사 옵션을 `/api/issues/<id>` 로 붙인다(이슈 #1400) — owner·dep 과 같은 갈래(`_apply_owner_dep`):
+    등록은 이미 사실이라 실패는 표준에러와 False 로만 알린다."""
+    fields = {}
+    if model:
+        fields["launch_model"] = model
+    if effort:
+        fields["launch_effort"] = effort
+    if not fields:
+        return True
+    retry = f"{CLI_BIN}/issue set {iid}" + (f" --model {model}" if model else "") + (
+        f" --effort {effort}" if effort else "")
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    try:
+        with cli_request("issue-new", f"/api/issues/{iid}", data=data, method="POST", timeout=30,
+                         resolved=src):
+            pass
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace").strip()
+        try:
+            msg = json.loads(detail).get("error", detail)
+        except ValueError:
+            msg = detail[:300]
+        print(f"발사 옵션 반영 실패 — {msg}\n#{iid} 는 등록됐지만 발사 옵션은 안 붙었다 — 다시 걸어라: {retry}",
+              file=sys.stderr)
+        return False
+    except (urllib.error.URLError, OSError) as e:
+        print(f"발사 옵션 반영 실패 — 관제소에 닿지 못했다: {e}\n#{iid} 는 등록됐지만 발사 옵션은 안 붙었다 — "
+              f"다시 걸어라: {retry}", file=sys.stderr)
+        return False
+    return True
+
+
+def now_error(size, owner, deps, parent=None):
+    """`--now` 의 등록 전 거절 사유(이슈 #768 spec §5) — 없으면 ''.
+
+    CLI 는 이유를 먼저 말하는 자리이고 최종선은 서버다(`--size` 게이트와
+    같은 관례). `--owner` 는 사람(또는 판정)이 맡는다는 뜻이고 `--dep` 은
+    선행에 막혀 있다는 뜻이라, 둘 다 「지금 병렬로 띄운다」와 모순이다.
+
+    `parent`(이슈 #841)가 있으면 그 사유가 **맨 앞**이다 — 조각은 `coord-launch` 로만 띄운다.
+    size 가 S 가 아니라는 말부터 하면 사용자가 크기를 고쳐 다시 시도하는데, 그래도 안 된다.
+    최종선은 서버(`handle_create`)다 — 이 CLI 가 폼에 `now=1` 을 실어 알린다."""
+    if parent is not None:
+        return f"{PARENT_NOW_REASON}. 등록하지 않았다"
+    if size != "S":
+        return (f"--now 는 --size S 에만 쓴다(지금 {size}) — 판 밖 발사는 "
+                "반나절 이하만 띄운다. 등록하지 않았다. 지금 띄울 거면 --now 없이 등록한 뒤 "
+                "issue-launch <번호>")
+    if owner or deps:
+        return ("--now 는 --owner·--dep 과 같이 못 쓴다 — 사람 몫이거나 선행에 "
+                "막힌 일은 지금 띄울 일이 아니다. 등록하지 않았다")
+    return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_ADDED_RE = re.compile(r"[?&]added=(\d+)")
+
+
+def _apply_owner_dep(iid, owner, deps, src=None):
+    """등록 라우트가 안 받는 owner·dep 을 `bin/issue set` 과 같은
+    `/api/issues/<id>` PATCH 로 붙인다(이슈 #703). 등록 자체는 이미 끝난
+    사실이라(이슈 번호는 벌써 stdout 1행에 나갔다) 이 실패로 그 사실을
+    되돌리지 않지만, **침묵하지도 않는다**(독립 리뷰 Important, 수리
+    라운드 2) — 실패가 안 보이면 `--dep` 없는 이슈가 owner_hint 만 없는
+    깨끗한 행처럼 남아 triage chip 이 🟢 준비로 계산되고, Task 9 자동발사
+    큐가 선행이 안 끝난 일에 세션을 붙인다.
+
+    그래서 실패는 **표준에러**로 낸다(표준출력은 `#N URL` 한 줄만 유지 —
+    `iid=$(issue-new … | head -1)` 로 번호만 뽑아 쓰는 계약을 안 깬다.
+    `| head -1` 은 표준출력만 자르므로, 경고를 표준에러에 두면 파이프를
+    거쳐도 터미널에 그대로 보인다) 반환값으로도 알린다 — 실패하면 False,
+    반영됐거나(또는 애초에 반영할 게 없었으면) True. 호출자(`main`)는
+    False 를 종료코드 1로 옮긴다."""
+    if not owner and not deps:
+        return True
+    fields = {}
+    if owner:
+        fields["owner"] = owner
+    if deps:
+        fields["dep"] = ",".join(str(d) for d in deps)
+    # 재시도 명령 — 실패 메시지가 그대로 복붙해 쓸 수 있는 모양이어야 한다
+    # (이 코드베이스의 다른 거절 메시지와 같은 관례: 근거·되짚을 명령 둘 다).
+    retry = f"{CLI_BIN}/issue set {iid}"
+    if owner:
+        retry += f" --owner {owner}"
+    if deps:
+        retry += f" --dep {','.join(str(d) for d in deps)}"
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    try:
+        with cli_request("issue-new", f"/api/issues/{iid}", data=data, method="POST", timeout=30,
+                         resolved=src) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace").strip()
+        try:
+            msg = json.loads(detail).get("error", detail)
+        except ValueError:
+            msg = detail[:300]
+        print(f"owner/dep 반영 실패 — {msg}\n"
+              f"#{iid} 는 등록됐지만 owner/dep 은 일부 또는 전부 안 붙었을 "
+              f"수 있다 — 확인 뒤 다시 걸어라: {retry}", file=sys.stderr)
+        return False
+    except (urllib.error.URLError, OSError) as e:
+        print(f"owner/dep 반영 실패 — 관제소에 닿지 못했다: {e}\n"
+              f"#{iid} 는 등록됐지만 owner/dep 은 안 붙었다 — "
+              f"다시 걸어라: {retry}", file=sys.stderr)
+        return False
+    try:
+        note = json.loads(body or b"{}").get("note", "")
+    except (ValueError, AttributeError):
+        note = ""
+    if note:
+        # 서버가 반영하며 알게 된 사실(이슈 #1795 — 기다릴 머지가 이미 착지했다). 표준출력 1행 계약은
+        # 그대로 두고 표준에러로 낸다 — 더 머지할지 아는 세션이 이 줄을 보고 태그를 빼고 띄운다.
+        print(note, file=sys.stderr)
+    if owner == "claude":
+        # CLI 는 항상 web 이 아니다 — 서버가 결정적으로 접는다(이슈 #703
+        # 불변식). 응답을 다시 읽어 확인할 필요가 없는 이유가 그거다. 이건
+        # 실패가 아니라 반영 성공(그 값 그대로는 아니지만)이라 표준출력을
+        # 어지르지 않으려고 표준에러로 낸다 — 종료코드는 그대로 0.
+        print("--owner claude 는 제안으로 접혔다 — 목록의 판정 칸에서 확정해라.",
+              file=sys.stderr)
+    return True
+
+
+def _not_confirmed(iid, e):
+    """응답 불명 줄(spec §5·최종 리뷰 FR-M1) — 요청은 갔는데 결과를 모른다."""
+    return (f"not-confirmed: 관제소 응답을 못 받았다({e}) — #{iid} 는 등록됐고 "
+            f"세션이 떴을 수 있다, 관제소 이슈 #{iid} 에서 확인하라")
+
+
+def _spawn(iid, src=None):
+    """등록 뒤 `POST /issues/<번호>/spawn` — 서버 평문을 그대로 돌려준다(이슈
+    #768). 어떤 결과든 등록은 이미 사실이라 종료코드를 바꾸지 않는다 — 발사
+    실패를 비정상 종료로 내면 호출자가 등록까지 안 된 줄 알고 재등록한다.
+
+    timeout 은 90초다(접면 리뷰 F10) — 서버 최악 실측이 약 65초였다(에이전트
+    조회 15 + 라이브 가드 15 + run_claude 20 + sid 해석 15초), 옛 60초는
+    그보다 짧아 정상 발사도 타임아웃으로 오인했다.
+
+    결과는 **요청이 전달됐는지**로 두 갈래다(최종 리뷰 FR-M1, F10 의
+    URLError-타임아웃→not-confirmed 판단을 뒤집는다) — `urllib` 은 `h.
+    request()`(연결·송신) 단계 실패만 이유를 안 가리고 `URLError` 로 감싼다
+    (`AbstractHTTPHandler.do_open` — `h.getresponse()` 이후는 안 감싼다).
+    그래서 `URLError` 는 이유가 타임아웃이든 뭐든 **요청이 안 갔다**는
+    `not-launched`(관제소에 닿지 못했다, 재시도해도 된다)다. 요청을 보낸
+    **뒤**의 실패(bare `TimeoutError`/`socket.timeout`, `http.client.
+    HTTPException` — `RemoteDisconnected`·`IncompleteRead` 포함 —,
+    `ConnectionError`)는 서버가 실제로 뭘 했는지 모른 채 끝난 것이라
+    `not-confirmed`(떴을 수 있다, 재시도 비권장 — 중복 발사 위험)다. 마지막
+    `except Exception` 도 같은 쪽으로 접는다 — 등록 뒤에는 무엇이 나든
+    종료코드를 비정상으로 만들면 안 된다(spec §5)."""
+    try:
+        with cli_request("issue-new", f"/issues/{iid}/spawn", data=b"", method="POST", timeout=90,
+                         resolved=src) as resp:
+            return resp.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        # 본문 읽기 자체가 실패할 수 있다(재수리 — 최종 리뷰 재검토 Minor
+        # 2) — 연결이 답을 준 **뒤** 몸통을 읽다 끊기면(IncompleteRead 등)
+        # 그 예외가 이 except 절 밖으로 새고, `#<n>` 줄은 이미 찍힌 뒤라
+        # 크래시로 접으면 등록 성공이 종료코드에 안 반영된다. 상태 코드는
+        # 이미 있으니 본문 없이도 이유를 말할 수 있다.
+        try:
+            text = e.read().decode("utf-8", "replace").strip()[:300]
+        except Exception:  # noqa: BLE001 — 본문을 못 읽어도 상태 코드는 안다
+            text = ""
+        return text or f"not-launched: HTTP {e.code} — #{iid} 는 등록됐다"
+    except urllib.error.URLError as e:
+        return (f"not-launched: 관제소에 닿지 못했다({e}) — #{iid} 는 "
+                "등록됐다, 발사는 관제소에서")
+    except (TimeoutError, socket.timeout, http.client.HTTPException,
+            ConnectionError) as e:
+        return _not_confirmed(iid, e)
+    except Exception as e:  # noqa: BLE001 — 등록 뒤엔 무엇도 종료코드를 안 흔든다
+        return _not_confirmed(iid, e)
+
+
+def parent_error(parent, src=None):
+    """`--parent` 의 부모가 있고 열려 있는지 미리 본다(`GET /api/issues/<N>`) — 문제면 사유,
+    괜찮으면 ''.
+
+    이유를 먼저 말하는 자리이고 최종선은 서버(`handle_create`)다. 부모를 **못 읽은** 때도 사유로
+    돌려 등록하지 않는다 — 관제소 불통·토큰 불일치면 어차피 이어지는 등록도 못 가고, 부모를 모른
+    채 만든 조각은 계보가 비어 나간다. 요청은 다른 요청과 같은 도우미(`config.cli_request`)를 거쳐
+    토큰 헤더와 출처 헤더를 함께 싣는다 — 서버가 출처를 심는 자리는 POST 뿐이라 이 GET 에서는 쓰이지
+    않는다(`tests/test_cli_src_headers.py`). `src` 는 `main` 이 찾은 (토큰, 주소)다."""
+    try:
+        with cli_request("issue-new", f"/api/issues/{parent}", method="GET", timeout=30,
+                         resolved=src) as resp:
+            obj = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return f"부모 #{parent} 이 없다 — 등록하지 않았다"
+        return f"부모 #{parent} 를 못 읽었다(HTTP {e.code}) — 등록하지 않았다"
+    except (urllib.error.URLError, http.client.HTTPException, OSError,
+            ValueError) as e:
+        return f"부모 #{parent} 를 못 읽었다({e}) — 등록하지 않았다"
+    if not isinstance(obj, dict):
+        return f"부모 #{parent} 를 못 읽었다(JSON 이 아니다) — 등록하지 않았다"
+    if obj.get("state") == "done":
+        return (f"부모 #{parent} 은 닫혔다 — 닫힌 이슈 밑에 조각을 만들지 않는다. "
+                "등록하지 않았다")
+    return ""
+
+
+_ALERT_RE = re.compile(r'<div class="alert"><b>.*?</b>(.*?)</div>', re.S)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _reason_of(text):
+    """거절 응답에서 사람이 읽을 사유 — 서버가 HTML 쪽지(`ui.alert`)로 거절하면 그 글만 꺼내고
+    (문서 머리 300자는 사유가 아니다), 그 밖은 앞 300자 그대로다."""
+    text = text.strip()
+    m = _ALERT_RE.search(text)
+    if m:
+        inner = m.group(1).replace('<div class="why">', " — ")
+        return " ".join(html.unescape(_TAG_RE.sub("", inner)).split())
+    return text[:300]
+
+
+def main(argv):
+    if cli_wants_help(argv[1:]):
+        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return
+    rest, now = split_now(argv[1:])
+    rest, attach = split_attach(rest)
+    rest, parent, err = split_parent(rest)
+    if not err and attach and (now or parent is not None):
+        err = ATTACH_REFUSE
+    model = effort = None
+    if not err:
+        rest, model, effort, err = split_launch(rest)
+    reqf = {}
+    if not err:
+        rest, reqf, err = split_req(rest)
+    repo = None
+    if not err:
+        rest, repo, err = split_repo(rest)
+    if not err:
+        title, body, tags, size, owner, deps, err = parse_args(
+            rest, require_size=reqf.get("req") != "new")
+    if not err and now and reqf.get("req") == "new":
+        err = "--req new 는 --now 와 같이 못 쓴다 — 요건은 판 밖 즉시 발사 대상이 아니다"
+    if not err and now:
+        err = now_error(size, owner, deps, parent)
+    if err:
+        sys.exit(f"{err}\n{USAGE}")
+    why = repo_error(repo) or repo_tag_conflict(tags, repo)
+    if why:
+        sys.exit(why)
+    tags = with_repo_tag(tags, repo)
+    src = token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    if parent is not None:
+        why = parent_error(parent, src)
+        if why:
+            sys.exit(why)
+    fields = {"token": token, "title": title, "body": body,
+              "tags": tags, "size": size}
+    # 요건 줄(이슈 #1556) — 옛 서버는 모르는 폼 칸을 무시하므로 새 CLI + 옛 서버는 깨지지 않는다.
+    fields.update(reqf)
+    if parent is not None:
+        fields["parent"] = str(parent)
+    if now:
+        # 등록 뒤 발사(`_spawn`)가 이어진다는 사실을 서버에 알린다 — 서버가 최종선이다(`handle_create`
+        # 는 이 값으로 아무것도 발사하지 않고, `parent` 와 같이 오는 것만 거절한다).
+        fields["now"] = "1"
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    # 출처 헤더(이슈 #619) — 브라우저 폼과 **같은 라우트**라 서버가 인증으로는
+    # 못 가른다(토큰 하나를 같이 쓴다). 이 헤더 둘이 없으면 세션이 연 이슈가
+    # 화면에서 '빠른등록 폼'으로 보인다. 토큰과 달리 URL 에 실리지 않는다.
+    loc = ""
+    try:
+        with cli_request("issue-new", "/issues/new", data=data, method="POST", timeout=30,
+                         opener=_NoRedirect, resolved=src) as resp:
+            loc = resp.headers.get("Location", "")
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303, 307, 308):
+            loc = e.headers.get("Location", "")
+        else:
+            # 서버가 열린 요건을 ' ‖ ' 로 이어 보낸다 — 한 줄에 15개를 붙여 읽게 두지 않고 줄마다 나눈다.
+            reason = _reason_of(e.read().decode("utf-8", "replace")).replace("열린 요건: ", "열린 요건:\n  ").replace(" ‖ ", "\n  ")
+            sys.exit(f"열지 못했다 {e.code}: {reason}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    m = _ADDED_RE.search(loc or "")
+    if not m:
+        # 등록됐는지 **모른다** — 성공처럼 끝내면 부르는 쪽이 없는 번호로
+        # 다음 단계를 진행한다. 여기서 크게 실패시켜 사람이 목록을 보게 한다.
+        sys.exit(f"이슈 번호를 못 읽었다(Location={loc!r}) — {base}/issues 확인")
+    iid = int(m.group(1))
+    print(f"#{iid} {base}/issues/{iid}")
+    if not _apply_owner_dep(iid, owner, deps, src):
+        # 등록은 됐다(번호는 이미 위 stdout 1행에 나갔다) — 그래도 0 이 아닌
+        # 종료코드로 접는다. `set -e` 스크립트·`$?` 를 보는 호출자가 owner·
+        # dep 이 안 붙은 이슈를 다 됐다고 여기고 계속 진행하면 안 된다.
+        sys.exit(1)
+    # 판에 정한 발사 옵션(이슈 #1400) — `--now` 의 발사보다 먼저 붙인다(그 발사가 이 값을 쓴다).
+    if not _apply_launch(iid, model, effort, src):
+        sys.exit(1)
+    if now:
+        # 등록과 발사는 별개 사실이다 — 결과는 둘째 줄로만 말한다(spec §5).
+        print(_spawn(iid, src))
+        return
+    attached = _attach_self(iid, src) if attach else None
+    if attached is False:
+        sys.exit(1)
+    if attached:
+        # 이 세션이 맡은 일이다 — 띄우는 명령을 권하면 같은 이슈에 둘째 세션이 뜬다.
+        return
+    # 띄우는 길은 stderr 로만 알린다 — stdout 1행(`#<번호> <URL>`)을 그대로 읽는 호출자가 있다(이슈 #1284).
+    print(f"띄우려면: {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'issue-launch')} {iid}",
+          file=sys.stderr)
+    if not attach and parent is None:
+        _hint_unbound(iid, src)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

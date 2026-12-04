@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""issue-owner-hint — 분류 제안 세션이 위임 후보에 태그를 남긴다(이슈 #200).
+
+    bin/issue-owner-hint <이슈번호> "<이유 한 줄>"
+
+Claude 가 혼자 끝낼 수 있다고 판단한 처리 주체 미정(owner='') 이슈에
+owner_hint='claude' 를 얹는다 — **확정이 아니라 제안이다.** 사람이 상세
+화면의 제안 카드에서 [위임 확정]을 눌러야 실제 큐(owner='claude')에
+들어간다. 이유는 결정 로그에 `[위임 제안] <이유>` 로 남아 그 카드에 그대로
+보인다.
+
+거절(400, `tracker.set_owner_hint` 그대로): 없는 이슈 · 완료된 이슈 ·
+이미 처리 주체가 정해진 이슈.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — `bin/merge-request` 와 같은 계약(헤더
+토큰·쿼리 파라미터·본문 없음)."""
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = 'usage: issue-owner-hint <이슈번호> "<이유 한 줄>"'
+
+
+def parse_args(args):
+    """엄격 파싱 — 어긋나면 None. 자리·개수를 세는 옛 검사(merge-request 와
+    같은 관용)를 따른다: 딱 두 자리(이슈번호, 이유)만 받는다."""
+    if len(args) != 2 or not args[0].isdecimal():
+        return None
+    return int(args[0]), args[1]
+
+
+def main(argv):
+    if cli_wants_help(argv[1:]):
+        # 이유 자리에 온 `--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return
+    parsed = parse_args(argv[1:])
+    if parsed is None:
+        sys.exit(USAGE)
+    iid, why = parsed
+    if cli_option_shaped(why):
+        sys.exit(f"모르는 옵션이다: {why.strip()} — 이유로 보내지 않는다\n{USAGE}")
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    params = urllib.parse.urlencode({"why": why})
+    try:
+        with cli_request("issue-owner-hint", f"/issues/{iid}/owner-hint?{params}", data=b"", method="POST",
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"제안하지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:400]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

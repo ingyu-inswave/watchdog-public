@@ -1,0 +1,12 @@
+[Unit]
+Description=관제소 배치 — 10분마다 due 잡 확인(이슈 #68)
+
+[Timer]
+# 잡마다 유닛을 두지 않는다 — 무엇을 언제 돌릴지는 batch_job 표가 든다.
+# 10분 간격이라 잡의 예정 시각은 최대 10분 늦게 잡힌다(주기 업무엔 충분).
+OnCalendar=*:0/10
+Persistent=true
+Unit=batch.service
+
+[Install]
+WantedBy=timers.target

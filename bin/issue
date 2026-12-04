@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""issue — 관제소 이슈 필드를 셸에서 읽고 부분 갱신한다(이슈 #189 6항).
+
+    bin/issue show <이슈번호>              # 한 건 JSON(본문 포함)
+    bin/issue list [--state open] [--json] # 목록(기본: 한 줄 요약)
+    bin/issue set <이슈번호> --title "새 제목" [--body … | --body-file F]
+        [--tags a,b] [--prio high|normal|low] [--due YYYY-MM-DD]
+        [--promised YYYY-MM-DD] [--state open|doing|hold]
+        [--maint 0|1] [--support-url URL] [--size S|M|L]
+        [--owner me|claude] [--dep 367,375] [--model <M|->] [--effort <E|->]
+
+`set` 은 **준 필드만** 바꾼다(부분 갱신 — 서버 handle_api_update 가 계약).
+원 요건의 실례가 "제목 수정 불가"였다 — 화면 편집폼 없이 제목 하나를 고칠
+길이 이것이다. **닫기(`--state done`)는 이 길이 아니다** — 서버가 열린 이슈의
+done 전이를 400 으로 거절하고(이슈 #1488) 닫기 게이트(리포트·미응답 결정·
+종료 유형)를 거치는 `issue-close <N> "<요약>" --end <완료|절단|인계>` 를
+안내한다. 이미 done 인 이슈에 같은 값을 다시 보내는 것만 통과한다.
+
+`--owner claude`(이슈 #703)는 이 CLI 가 항상 web 이 아니므로 서버
+(`tracker.update`)가 결정적으로 제안(owner_hint)으로 접는다 — 거절이
+아니라 접힘이라 값은 그대로 보낸다. `--dep` 은 쉼표로 여러 개, `#` 접두는
+벗겨 보낸다 — 서버가 `tracker.add_dep` 으로 하나씩 풀며 순환·자기참조·
+done 을 거절한다(부모 parent_id 는 의존이 아니다).
+
+`--model`·`--effort`(이슈 #1400)는 **판에 정한 발사 옵션**이다 — 자동 발사 길(머지·push·결정 재개, 닫기의
+다음 판 이어발사, 인계 후속)이 조상 발사분 대신 이 값으로 띄운다. `-` 는 지우기다. 값 목록은 서버가
+거른다(`claude_run.MODELS`·`EFFORT_LEVELS`, 밖이면 400 과 이유 한 줄).
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(헤더 X-Watchdog-Token),
+주소는 `WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) — issue-log 와 같은 관례다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+
+def call(method, path, *, body=None, src=None):
+    src = src or cli_token()
+    base = src[1].rstrip("/")
+    try:
+        with cli_request("issue", path, data=body, method=method, timeout=30, resolved=src) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            msg = json.loads(raw).get("error", raw)
+        except ValueError:
+            msg = raw[:300]
+        sys.exit(f"실패 {e.code}: {msg}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+def line(row):
+    """목록 한 줄 — 눈으로 훑는 용도(파싱은 --json 으로). prio 는 문자열
+    도메인(high|normal|low)이라 'P' 접두로 숫자 체계를 암시하지 않는다."""
+    due = f' due={row["due"]}' if row.get("due") else ""
+    maint = " [유지보수]" if row.get("maint") else ""
+    return (f'#{row["id"]} [{row["state"]}/{row["prio"]}]'
+            f'{due}{maint} {row["title"]}')
+
+
+def launch_fields(model, effort):
+    """`--model`·`--effort` → 서버 칸 이름(`launch_model`·`launch_effort`). None 은 안 준 것이라 싣지 않는다 —
+    `-`(지우기)는 서버가 빈 값으로 바꾼다(`issues.launch_preset_fields`)."""
+    out = {}
+    if model is not None:
+        out["launch_model"] = model
+    if effort is not None:
+        out["launch_effort"] = effort
+    return out
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="issue", description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_show = sub.add_parser("show", help="이슈 한 건 JSON")
+    p_show.add_argument("id", type=int)
+    p_list = sub.add_parser("list", help="이슈 목록")
+    p_list.add_argument("--state", default="",
+                        help="open|doing|hold|done (기본: 전체)")
+    p_list.add_argument("--json", action="store_true", help="JSON 그대로 출력")
+    p_set = sub.add_parser("set", help="필드 부분 갱신(준 것만 바뀐다)")
+    p_set.add_argument("id", type=int)
+    p_set.add_argument("--title")
+    p_set.add_argument("--body")
+    p_set.add_argument("--body-file", help="본문을 파일에서 읽는다")
+    p_set.add_argument("--tags", help="콤마 구분. 빈 문자열이면 비운다")
+    p_set.add_argument("--prio", help="high|normal|low (서버 tracker.PRIOS)")
+    p_set.add_argument("--due", help="YYYY-MM-DD. 빈 문자열이면 해제")
+    p_set.add_argument("--promised", help="YYYY-MM-DD. 빈 문자열이면 해제")
+    p_set.add_argument("--state", help="open|doing|hold — 닫기(done)는 issue-close(이슈 #1488)")
+    p_set.add_argument("--maint", choices=["0", "1"])
+    p_set.add_argument("--support-url", dest="support_url",
+                       help="기술지원 등록 URL(https?://). 빈 문자열이면 해제")
+    p_set.add_argument("--size", choices=["S", "M", "L"],
+                       help="이슈 #703 크기 게이트")
+    p_set.add_argument("--owner", choices=["me", "claude"],
+                       help="claude 는 web 이 아니면 서버가 제안으로 접는다")
+    p_set.add_argument("--dep", help="선행 이슈 번호, 쉼표로 여러 개(#접두 가능)")
+    p_set.add_argument("--model", help="판에 정할 다음 발사 모델(opus|sonnet|fable), - 는 지우기(이슈 #1400)")
+    p_set.add_argument("--effort", help="판에 정할 다음 발사 effort(low…max), - 는 지우기(이슈 #1400)")
+    args = ap.parse_args(argv[1:])
+
+    src = cli_token()
+    if not src[0]:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+
+    if args.cmd == "show":
+        obj = call("GET", f"/api/issues/{args.id}", src=src)
+        print(json.dumps(obj, ensure_ascii=False, indent=2))
+        return
+    if args.cmd == "list":
+        qs = f"?state={urllib.parse.quote(args.state)}" if args.state else ""
+        obj = call("GET", f"/api/issues{qs}", src=src)
+        if args.json:
+            print(json.dumps(obj, ensure_ascii=False, indent=2))
+        else:
+            for row in obj:
+                print(line(row))
+        return
+    # set — 준 플래그만 싣는다(None 은 '안 준 것', "" 은 '비워라').
+    if args.body is not None and args.body_file:
+        sys.exit("--body 와 --body-file 은 함께 못 쓴다")
+    fields = {}
+    for key in ("title", "body", "tags", "prio", "due", "promised",
+                "state", "maint", "support_url", "size", "owner"):
+        v = getattr(args, key)
+        if v is not None:
+            fields[key] = v
+    if args.body_file:
+        try:
+            with open(args.body_file, encoding="utf-8") as f:
+                fields["body"] = f.read()
+        except OSError as e:
+            sys.exit(f"--body-file 을 못 읽었다: {e}")
+    fields.update(launch_fields(args.model, args.effort))
+    # --dep(이슈 #703) 은 issue 행 컬럼이 아니라 issue_dep 행이라 fields 와
+    # 따로 싣는다 — obj(갱신 후 행)에는 안 나오므로 changed 요약에도 안 낀다.
+    dep = args.dep
+    if not fields and dep is None:
+        sys.exit("바꿀 필드를 하나 이상 줘라(issue set --help)")
+    post_fields = dict(fields)
+    if dep is not None:
+        post_fields["dep"] = dep
+    body = urllib.parse.urlencode(post_fields).encode("utf-8")
+    obj = call("POST", f"/api/issues/{args.id}", body=body, src=src)
+    changed = " ".join(f"{k}={obj.get(k)!r}" for k in fields)
+    line_out = f'updated #{obj["id"]}' + (f" — {changed}" if changed else "")
+    print(line_out)
+    if dep is not None:
+        print(f"  dep {dep} 추가 — add_dep 이 순환·자기참조·done 을 거른다")
+    if fields.get("owner") == "claude" and obj.get("owner") != "claude":
+        # CLI 는 항상 web 이 아니다 — 서버가 결정적으로 접거나(미판정 행)
+        # 통째로 무시한다(이미 판정된 행, 수리 라운드 1 — 사람 판정을 지우면
+        # 안 된다). obj["owner"] 로 둘을 가른다: 빈 값이면 접힘, 그 외
+        # (예: "me")면 이미 그 값으로 판정돼 있어 이번 요청이 무시됐다는
+        # 뜻 — owner_hint 는 API 응답 계약 밖(`API_FIELDS`)이라 여기서 직접
+        # 못 보지만, "" 인지 아닌지만으로 두 경우가 서로 안 겹친다.
+        if obj.get("owner"):
+            print(f"  --owner claude 는 무시됐다 — 이미 {obj['owner']!r}로 "
+                  f"판정돼 있다(지우려면 상세에서 직접 바꿔라).")
+        else:
+            print("  --owner claude 는 제안으로 접혔다 — 목록의 판정 칸에서 확정해라.")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

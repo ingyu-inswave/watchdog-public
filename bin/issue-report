@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""issue-report — 결과 리포트 HTML 을 관제소 이슈에 붙인다(이슈 #24).
+
+    bin/issue-report <이슈번호> <파일.html> [제목] [--plain "<사유>"] [--assets <폴더>]
+                     [--commit <sha> [--repo <저장소>]] [--no-visible-change "<이유>"]
+
+성공하면 **리포트 URL 한 줄**을 stdout 에 낸다 — 그 값을 그대로 사용자에게
+건네고(phone-say --link), 이슈 상세의 '결과 리포트' 카드에도 같은 링크가 뜬다.
+
+**diff-report 산출물만 받는다**(이슈 #238) — 손으로 쓴 HTML 은 generator 마커가
+없어 거절된다. diff 가 없는 작업(조사·점검 등)도 `--proof` 로 diff-report 를 거쳐
+만들면 정상 경로로 올라간다. diff-report 를 거치지 않은 손글씨 HTML 만
+`--plain "<사유>"` 로 올리고, 그 사유는 제목에 붙어 이슈 카드에서 보인다.
+
+`--assets <폴더>` 는 리포트가 가리키는 시안 묶음(이슈 #1216)을 함께 넘긴다 — 관제소가
+리포트 옆에 보관해 `/issues/<id>/report/<rid>/a/<경로>` 로 낸다. 리포트 안 링크는
+diff-report `--live "라벨=bundle:proto.html"` 로 적는다. 잡 임시 폴더를 `http.server` 로
+띄운 링크는 잡이 지워지면 죽는다. 커밋한 시안이면 이것 대신 관제소 `/code/…/preview/`
+링크를 쓴다(그쪽이 원본이다).
+
+요건에 속한 이슈(이슈 #1556)의 리포트는 관제소가 관문을 세우고 셋 중 하나로 지난다(이슈 #1975). ① 그 이슈에
+`req-check record` 로 남긴 점검 기록이 있으면 `--commit <sha>` 로 이 회차 결과물의 커밋(다음 비교본의 기준)을 준다.
+② 배포 전에 뜬 세션의 옛 절차 — `--assets <폴더>` 뿌리에 점검 결과(`recipient-check.json`)를 두고 `--commit <sha>`.
+③ 보이는 변화가 없으면 `--no-visible-change "<이유>"` — 그 이유는 이슈 로그에 `[점검 생략]` 한 줄로 남는다.
+요건 밖 이슈는 그대로다.
+
+`--commit` 은 올리기 전에 저장소에서 찾아 40자로 풀어 보낸다(이슈 #1822) — 없는 sha 를 올리면 다음 회차
+`req-check base` 가 그 값을 내고 `req-compare` 가 거절한다. 찾는 자리는 `--repo <저장소>` 하나, 안 주면 지금
+자리·`--assets` 폴더·EdgeSquare 메인 체크아웃 순이다. 못 찾으면 고칠 명령을 찍고 아무것도 올리지 않는다.
+
+메일 첨부와 겹치지 않는다: 첨부는 나중에·외부로 보내는 사본이고, 이건 이슈에
+남는 정본이다. 메일만 보내면 받은편지함에서 섞여 어느 이슈의 결과인지 잃는다.
+
+토큰과 주소는 `config.cli_token` 이 찾는다 — `WATCHDOG_TOKEN`(주소는 `WATCHDOG_OPS`, 기본값
+config.OPS_SVC_BASE), 실행기가 띄운 세션이면 그 세션 토큰 파일(주소는 실행기 설정의 `console`),
+아니면 `~/.watchdog/token` — 타워 밖에서 쓸 때도 env 둘만 있으면 된다."""
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import issue_report  # noqa: E402
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: issue-report <이슈번호> <파일.html> [제목] "
+         '[--plain "<사유>"] [--assets <폴더>] [--commit <sha> [--repo <저장소>]] [--no-visible-change "<이유>"]')
+
+
+def _take(args, flag, hint):
+    """`flag 값` 한 쌍을 args 에서 빼 값을 낸다(없으면 빈 값). `flag=값` 꼴·빈 값·다음 옵션이 값 자리면 거절한다 —
+    등호 꼴은 위치 인자로 흘러 제목이 되고, 그러면 거절문이 원인을 반대로 짚는다(`--plain=` 과 같은 이유)."""
+    for a in args:
+        if a.startswith(flag + "="):
+            sys.exit(f"{flag} 는 등호가 아니라 띄어쓰기다: {flag} {hint}")
+    if flag not in args:
+        return ""
+    i = args.index(flag)
+    if i + 1 >= len(args) or not args[i + 1].strip() or args[i + 1].startswith("--"):
+        sys.exit(f"{flag} 에는 값이 필요하다: {flag} {hint}")
+    val = args[i + 1].strip()
+    del args[i:i + 2]
+    return val
+
+
+def main(argv):
+    args = list(argv[1:])
+    # --plain "<사유>": diff-report 산출물이 아닌 HTML 의 유일한 통과로(이슈
+    # #238). 사유 없는 --plain 은 여기서 거절 — 게이트에 빈 사유를 넘기면
+    # "마커 없음" 거절문이 떠서 원인을 반대로 짚게 된다.
+    plain = ""
+    # `--plain=사유` 등호 형식은 위치 인자로 흘러 제목이 되고, 파일이 손글씨면
+    # "마커 없음" 거절이 떠 원인을 반대로 짚게 된다 — 형식 자체를 여기서 잡는다.
+    for a in args:
+        if a.startswith("--plain="):
+            sys.exit('--plain 은 등호가 아니라 띄어쓰기다: --plain "<사유>"')
+    if "--plain" in args:
+        i = args.index("--plain")
+        if i + 1 >= len(args) or not args[i + 1].strip() \
+                or args[i + 1].startswith("--"):
+            sys.exit('--plain 에는 사유가 필요하다: --plain "<왜 도구 산출물이 아닌가>"')
+        plain = args[i + 1].strip()
+        del args[i:i + 2]
+    assets = ""
+    for a in args:
+        if a.startswith("--assets="):
+            sys.exit("--assets 는 등호가 아니라 띄어쓰기다: --assets <폴더>")
+    if "--assets" in args:
+        i = args.index("--assets")
+        if i + 1 >= len(args) or args[i + 1].startswith("--"):
+            sys.exit("--assets 에는 폴더가 필요하다: --assets <시안 폴더>")
+        assets = args[i + 1]
+        del args[i:i + 2]
+    # 요건 리포트 관문(이슈 #1556) — 판정은 서버가 한다. 옛 서버는 모르는 쿼리를 버리므로 그대로 올라간다.
+    commit = _take(args, "--commit", "<이 회차 결과물의 커밋 sha>")
+    repo = _take(args, "--repo", "<--commit 이 든 저장소>")
+    no_change = _take(args, "--no-visible-change", '"<보이는 변화가 없는 이유>"')
+    if repo and not commit:
+        sys.exit("--repo 는 --commit 과 함께 쓴다: --commit <sha> --repo <저장소>")
+    if commit:
+        # 없는 sha 는 다음 점검의 비교 기준을 깨뜨린다(이슈 #1822) — 네트워크 전에 재고 40자로 푼다.
+        full, _found, why = issue_report.resolve_commit(
+            commit, issue_report.commit_repos(repo, os.getcwd(), assets))
+        if why:
+            sys.exit(why)
+        commit = full
+    if len(args) < 2 or not args[0].isdecimal():
+        sys.exit(USAGE)
+    iid, path = args[0], args[1]
+    # 제목 기본값은 파일 이름이 아니라 '결과 리포트 — <파일명>' 이 아니다: 그냥
+    # 파일 이름이면 목록에서 report-foo.html 이 줄줄이 서서 무엇인지 안 보인다.
+    # 제목을 안 주면 서버가 '결과 리포트'로 채우고, 그건 부르는 쪽 실수의 신호다.
+    title = args[2] if len(args) > 2 else ""
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        sys.exit(f"파일을 못 읽었다: {e}")
+    if not data:
+        sys.exit(f"빈 파일이다: {path}")
+    # 손글씨 조각 게이트(이슈 #238) — 판정·문구는 issue_report 모듈이 SOT.
+    ok, title = issue_report.gate_handmade(data, plain, title)
+    if not ok:
+        sys.exit(title)
+    # 상한은 **보내기 전에** 잰다. 넘겨서 보내면 서버가 본문을 읽지 않고 413 뒤
+    # 연결을 닫는데(HTTP/1.0), 그때 클라이언트가 보는 것은 상한이 아니라
+    # `Broken pipe` 다 — "관제소에 닿지 못했다"로 읽혀 원인을 반대로 짚게 된다
+    # (실측).
+    #
+    # 여기서 읽는 값은 **저장소 사본**의 상수고 서버는 배포 사본
+    # 으로 돈다 — 상한을 고치고 `bin/deploy-console` 을 안 돌린 창에서는 이
+    # 검사를 통과한 파일이 서버에서 413 이 된다(그때는 위의 Broken pipe 가
+    # 그대로 재현된다). 상한을 바꿨으면 배포부터 해라.
+    if len(data) > issue_report.MAX_REPORT_BYTES:
+        sys.exit(f"파일이 상한을 넘는다: {len(data) // 1024}KB > "
+                 f"{issue_report.MAX_REPORT_BYTES // 1024}KB — "
+                 "리포트 범위를 좁혀라(diff 분량)")
+    # 시안 묶음(이슈 #1216) — 보내기 전에 다 잰다(형식·상한·리포트 링크와의 짝).
+    # 서버도 같은 함수로 다시 재지만, 여기서 걸러야 이유가 Broken pipe 로 둔갑하지 않는다.
+    files = {}
+    if assets:
+        try:
+            files = issue_report.collect_bundle(assets)
+        except ValueError as e:
+            sys.exit(f"--assets 거절: {e}")
+    why = issue_report.check_bundle_links(data, files)
+    if why:
+        sys.exit(why)
+    ctype = "text/html; charset=utf-8"
+    data_html = data
+    if files:
+        data = issue_report.pack_upload(data, files)
+        ctype = issue_report.TAR_CTYPE
+    base = base.rstrip("/")
+    path = f"/issues/{int(iid)}/report"
+    query = {k: v for k, v in (("title", title), ("commit", commit), ("no_change", no_change)) if v}
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    try:
+        with cli_request("issue-report", path, data=data, method="POST",
+                         headers={"Content-Type": ctype}, timeout=30,
+                         resolved=(token, base)) as resp:
+            out = resp.read().decode("utf-8", "replace").strip()
+            print(out)
+            if files:
+                # 묶음 주소를 함께 낸다 — 링크가 정말 열리는지 바로 curl 로 재 볼 자리.
+                # stdout 은 「리포트 URL 한 줄」 계약이라(phone-say --link "$(…)") stderr 로 낸다.
+                for rel in issue_report.bundle_links(data_html)[:5] or sorted(files)[:1]:
+                    print(f"{out}/a/{urllib.parse.quote(rel)}", file=sys.stderr)
+    except urllib.error.HTTPError as e:
+        # 서버 응답 본문이 곧 이유다(없는 이슈·토큰 불일치·상한 초과) — 삼키면
+        # 부르는 쪽이 무엇을 고쳐야 할지 모른다.
+        body = e.read().decode("utf-8", "replace").strip()
+        sys.exit(f"업로드 실패 {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

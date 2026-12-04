@@ -1,0 +1,35 @@
+"""session-issue-context.py — 이 세션은 붙어 있다 (SessionStart 주입).
+
+플러그인 원본(`claude-plugin/hooks/`)을 직접 싣는다 — `bin/claude-test` 의 `plugin-hooks` 레인이 이 파일을 스크립트로
+돌려 종료코드로 센다(이슈 #2294 판 A 작업 4 — claude-home `hooks/` 에서 옮겼다). 스크립트로 돌 때 아래 시험 둘을 부른다.
+
+수리 라운드 3(이슈 #703) — 재개·이어달리기 세션이 이 훅의 주입문 **하나만**
+보고 닫기를 칠 수 있다(원래 발사 프롬프트의 session_prompt 를 못 봤을 수
+있다). `TAIL` 이 `bin/issue-close` 를 --end 없이 가리키면 그 세션은 409 를
+맞는다."""
+import importlib.util
+import os
+
+_WD = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))     # 관제소 디렉터리
+_HOOK = os.path.join(_WD, "claude-plugin", "hooks", "session-issue-context.py")
+
+spec = importlib.util.spec_from_file_location("sic", _HOOK)
+sic = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sic)
+
+
+def test_tail_points_close_to_end_flag():
+    assert "--end <완료|절단|인계>" in sic.TAIL
+
+
+def test_build_context_carries_the_end_pointer():
+    """실제 주입문(HEAD+본문+TAIL)에도 살아서 붙는지 — 상수만 옳고 조립에서
+    빠지면 세션은 여전히 못 본다."""
+    ctx = sic.build_context("★ #703 [open] 종료 유형 (attach)\n")
+    assert "--end <완료|절단|인계>" in ctx
+
+
+if __name__ == "__main__":
+    test_tail_points_close_to_end_flag()
+    test_build_context_carries_the_end_pointer()
+    print("ok")

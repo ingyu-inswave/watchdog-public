@@ -1,0 +1,1234 @@
+"""테스트 공용 헬퍼."""
+import json
+import pathlib
+import re
+from urllib.parse import urlsplit
+
+
+# payload 안의 시각 문구를 찾는 한 벌(이슈 #146 D4, 독립 리뷰 W8). 옛 그물은
+# `09:00`·`18:00` **글자 두 개**만 봤다 — 야간 3종이 들어오며 `00:00`·`06:00`
+# 이 그 밖으로 떨어졌고, 앞으로 어떤 시각이 들어와도 같은 사각이 생긴다.
+# 그래서 `HH:MM` 이라는 **모양**으로 본다.
+#
+# 앞뒤 lookaround 는 숫자·점을 배제한다 — `192.0.2.8:8097` 같은 주소가
+# 시각으로 잡히면 그물이 거짓말을 시작하고, 거짓말하는 그물은 곧 지워진다.
+CLOCK_RE = re.compile(r"(?<![\d.])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d.])")
+
+
+def clocks_in(text):
+    """그 글에 든 시각 문구 전부(없으면 빈 목록)."""
+    return [m.group(0) for m in CLOCK_RE.finditer(text or "")]
+
+
+def css_rule(css, sel):
+    """CSS 에서 `sel{…}` 한 덩어리만 떼어 온다.
+
+    통짜 문자열 검사로는 **다른 규칙이 같은 글자를 들고 있으면 통과한다** —
+    실제로 `.glabel` 의 고정을 지운 변이가 `.seclab .sk` 의 같은 선언 덕에
+    초록이었다(2026-08-18 변이 주입 실측). 선행 개행으로 앞이 더 긴 선택자
+    (`.gscale .glabel`)도 배제한다."""
+    i = css.index("\n" + sel + "{")
+    return css[i:css.index("}", i)]
+
+
+def media_block(css, head):
+    """`head`(예: `"@media (min-width:1180px){"`)로 여는 블록의 **본문만** 괄호
+    짝을 맞춰 잘라 온다 — `css.split(head, 1)[1]` 처럼 "그 뒤부터 파일 끝까지"
+    로 자르면 "그 블록 **안**에 있다" 와 "그 블록이 열린 **뒤** 어딘가에 있다"
+    가 안 갈린다(이슈 #746 판 2 fix round 1, I4 — 켬 규칙을 그 블록 밖 CSS 끝
+    덩이로 옮기는 변이가 꼬리-비교 그물에서 초록이었다). test_keys.py 의
+    `test_rail_badge_rule_lives_in_the_1180_block` 과 test_codeview.py 의 P9
+    CSS 순서 그물이 함께 쓴다 — 복사본을 두지 않는다."""
+    i = css.index(head) + len(head)
+    depth, j = 1, i
+    while depth:
+        depth += {"{": 1, "}": -1}.get(css[j], 0)
+        j += 1
+    return css[i:j]
+
+
+# 셸 자산 참조 — `page()` 가 내는 두 형태(이슈 #356). 이름은 내용 해시라
+# 본문이 한 글자만 달라져도 같이 갈린다.
+_ASSET_REF_RE = re.compile(
+    r'<link rel="stylesheet" href="/assets/([^"]+)">'
+    r'|<script src="/assets/([^"]+)"></script>')
+
+
+def inline_assets(html):
+    """셸 자산 참조를 **본문으로 되돌린** HTML.
+
+    CSS·JS 가 `/assets/<해시>.<ext>` 로 빠지면서(이슈 #356) `X_JS in html` 로
+    재던 그물이 통째로 거짓 음성이 됐다 — 실리는데 글자가 없다. 그렇다고
+    단언을 "URL 이 있나"로 낮추면 **번들에서 조각이 빠져도 초록**이라 그물이
+    죽는다. 그래서 참조를 따라가 실제 본문을 제자리에 끼운다: 무엇이 실리는지도,
+    어떤 순서로 실리는지도 종전 그대로 잴 수 있다.
+
+    이름을 못 찾으면 참조를 **그대로 둔다** — 단언이 빨개지는 쪽이 맞다."""
+    import ui
+
+    def sub(m):
+        name = m.group(1) or m.group(2)
+        got = ui.shell_asset(name)
+        if got is None:
+            return m.group(0)
+        text = got[0].decode()
+        return (f"<style>{text}</style>" if m.group(1)
+                else f"<script>{text}</script>")
+
+    return _ASSET_REF_RE.sub(sub, html)
+
+
+# web/*.js — ui.py 에서 파일로 옮긴 셸 스크립트(이슈 #735). 소스 글자를 훑는 그물이
+# `*.py` 만 읽으면 옮겨 온 블록이 그 그물 밖으로 **조용히** 빠진다. 그물은 초록인
+# 채로 그 블록을 한 글자도 안 잰다. 그래서 목록을 한 곳에서 낸다.
+WEB_DIR = pathlib.Path(__file__).resolve().parent.parent / "web"
+
+
+_PLUGIN_ROOTS = (WEB_DIR.parent / "plugins",
+                 WEB_DIR.parent.parent / "watchdog-personal")
+
+
+def plugin_web_dirs(roots=_PLUGIN_ROOTS):
+    """플러그인 `<root>/<이름>/web/` 디렉터리 목록(팀 `plugins/`, 개인 `watchdog-personal/`).
+    아직 하나도 없어도 빈 목록이다 — 첫 `web/` 은 판 G 의 `caldrag.js`."""
+    return [d for r in roots for d in sorted(pathlib.Path(r).glob("*/web"))
+            if d.is_dir()]
+
+
+def web_js_files():
+    """`web/` 아래 .js 전부(플러그인 `web/` 포함), 이름순 `pathlib.Path` 목록.
+    루트 `web/` 의 메시지 이름은 `"web/" + p.name` 이다."""
+    return sorted(WEB_DIR.glob("*.js")) + [
+        p for d in plugin_web_dirs() for p in sorted(d.glob("*.js"))]
+
+
+def web_css_files():
+    """`web/` 아래 .css 전부(이슈 #738 — `ui.CSS` 가 `web/shell.css` 로 옮겨 왔다).
+    `*.py` 만 훑는 CSS 그물이 이 목록을 같이 봐야 공통 CSS 가 그물 밖으로 안 빠진다."""
+    return sorted(WEB_DIR.glob("*.css")) + [
+        p for d in plugin_web_dirs() for p in sorted(d.glob("*.css"))]
+
+
+class LiveConsole:
+    """콘솔을 진짜 소켓에 띄워 라우트를 **지나가며** 재는 그물.
+
+    렌더 함수를 직접 부르는 테스트는 `do_GET` 의 분기(경로 허용목록·쿼리
+    전달)를 한 줄도 안 지난다 — 라우트가 인자를 빠뜨려도 초록이다.
+    """
+
+    def __init__(self):
+        import http.server
+        import threading
+
+        import console
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
+                                                   console.Handler)
+        self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever,
+                                       kwargs={"poll_interval": 0.05},
+                                       daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join(timeout=5)
+
+    def get(self, path):
+        """(status, 본문 텍스트). 4xx/5xx 도 예외 없이 그대로 돌려준다."""
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+
+    def get_raw(self, path):
+        """(status, Location, 본문) — **302 를 따라가지 않는다.**
+
+        `get()` 은 urlopen 이 리다이렉트를 자동으로 따라가므로 "302 를 냈는지"
+        를 못 잰다. 상태를 바꾸고 돌려보내는 GET(알림함 읽음 링크 등)은 이걸 쓴다."""
+        import urllib.error
+        import urllib.request
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(self.base + path, timeout=10) as r:
+                return r.status, r.headers.get("Location", ""), \
+                    r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location", ""), \
+                e.read().decode("utf-8", "replace")
+
+    def post(self, path, fields, token=""):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        data = dict(fields)
+        if token:
+            data.setdefault("token", token)
+        req = urllib.request.Request(
+            self.base + path, method="POST",
+            data=urllib.parse.urlencode(data, doseq=True).encode())
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None                     # 302 를 그대로 보고 싶다
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(req, timeout=10) as r:
+                return r.status, r.headers.get("Location", ""), \
+                    r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location", ""), \
+                e.read().decode("utf-8", "replace")
+
+    def request(self, method, path, headers=None, body=b""):
+        """(status, 헤더 dict — 이름 소문자, 본문 텍스트). 리다이렉트를 안 따라간다.
+
+        `get`·`post` 는 urllib 라 헤더를 반만 돌려주고 본문을 폼으로 싸 버린다 —
+        라우트 표(이슈 #737)의 골든은 **아무 메서드·아무 본문·아무 헤더**로 찔러
+        상태·형식·Location 을 재야 한다. 그래서 http.client 를 직접 쓴다.
+        `Content-Length` 를 헤더로 주면 그 값이 이긴다(본문 없이 상한 초과를
+        선언해 413 을 재는 용도 — 서버는 본문을 안 읽고 끊는다)."""
+        import http.client
+        import urllib.parse
+        port = urllib.parse.urlparse(self.base).port
+        hdrs = dict(headers or {})
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            if any(k.lower() == "content-length" for k in hdrs):
+                conn.putrequest(method, path)
+                for k, v in hdrs.items():
+                    conn.putheader(k, v)
+                conn.endheaders()
+                if body:
+                    conn.send(body)
+            else:
+                conn.request(method, path, body=body if method != "GET" else None,
+                             headers=hdrs)
+            r = conn.getresponse()
+            data = r.read()
+            return (r.status, {k.lower(): v for k, v in r.getheaders()},
+                    data.decode("utf-8", "replace"))
+        finally:
+            conn.close()
+
+
+def issue_action_dispatch(action):
+    """동작 표(이슈 #737)가 `/issues/7/<action>` 폼 POST 를 어느 issues 핸들러로
+    보내는지 **실제로 불러** 잰다 — 부른 핸들러 이름 목록을 돌려준다.
+
+    옛 그물은 `elif action == "X":` 소스 글자를 쟀다. 표로 바뀐 뒤엔 글자가 없고,
+    글자가 있어도 배선이 맞다는 증거는 아니었다. 표의 핸들러를 전부 기록기로
+    바꿔 끼우고 `console.issue_form_action` 을 지나가게 한다 — handle_update 가
+    불리면 목록에 그 이름이 찍혀 "catch-all 로 샜다" 가 그대로 보인다."""
+    import console
+    import issues
+    called = []
+    saved = {}
+
+    def _rec(name):
+        def _f(iid, form):
+            called.append(name)
+            return 200, "", ""
+        return _f
+    try:
+        for name in set(console.ISSUE_FORM_ACTIONS.values()):
+            saved[name] = getattr(issues, name)
+            setattr(issues, name, _rec(name))
+        iid, act = console.parse_issue_path(f"/issues/7/{action}")
+        console.issue_form_action(iid, act, {})
+    finally:
+        for name, fn in saved.items():
+            setattr(issues, name, fn)
+    return called
+
+
+def issue_actions_after_token_check():
+    """`_do_post` 의 `/issues/` 버킷에서 동작 표 호출이 폼 토큰 검사 **뒤**에
+    있는지 — 앞이면 무토큰 요청이 동작을 실행한다. 주석 줄은 뺀다."""
+    import inspect
+    import re
+
+    import console
+    body = inspect.getsource(console).split("def do_POST", 1)[1]
+    blocks = re.split(r"\n            elif |\n            if ", body)
+    issue_blocks = [b for b in blocks if '"/issues/new"' in b]
+    assert len(issue_blocks) == 1, len(issue_blocks)
+    blk = "\n".join(l for l in issue_blocks[0].splitlines()
+                    if not l.strip().startswith("#"))
+    i_tok = blk.find("auth.form_ok(provided)")
+    i_call = blk.find("issue_form_action(")
+    return 0 <= i_tok < i_call
+
+
+DEVLS_HEADER = "구분  slot  포트  HZ    상태    PID  최종사용    소유        worktree"
+
+
+def fake_dev_ls(repo, *rows):
+    """임시 저장소에 `bin/dev-ls` 대역을 심는다 — 실제 표 형식 그대로 낸다.
+
+    `worktree_archive.safe_to_remove` 는 spec §4.2 대로 dev 슬롯을 확인하고,
+    확인이 안 되면 **거절**한다(fail-closed). 임시 저장소엔 `bin/dev-ls` 가
+    없어 제거 경로를 도는 테스트는 이 대역이 필요하다. 행 형식은 2026-08-21
+    실측 출력 그대로다(오른쪽부터 `상태 PID 최종사용 소유 worktree`):
+
+        fake_dev_ls(repo)                          # 슬롯 없음
+        fake_dev_ls(repo, "  0  8180  5800  실행중  1234  2026-08-21  -  wt")
+    """
+    import os
+    import stat
+
+    bin_dir = os.path.join(str(repo), "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    path = os.path.join(bin_dir, "dev-ls")
+    body = "\n".join(["[dev-ls] registry: fake", DEVLS_HEADER, *rows])
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\ncat <<'EOF'\n" + body + "\nEOF\n")
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP
+             | stat.S_IXOTH)
+    return path
+
+
+def dev_ls_row(worktree_path, state="실행중", owner="-", slot="0"):
+    """`bin/dev-ls` 한 줄 — worktree 칸은 실제 출력과 같게 basename 이다."""
+    import os
+
+    name = os.path.basename(os.path.normpath(str(worktree_path)))
+    return (f"      {slot}     8180  5800  {state}    4242  2026-08-21  "
+            f"{owner}           {name}")
+
+
+def fake_job(monkeypatch, key, item=None):
+    """`batch.CATALOG` 에 가짜 잡 한 줄을 넣는다(판 D, 결정 947.21) — 테스트가 끝나면 빠진다.
+
+    핵심 테스트가 「아무 session 잡이면 되는 자리」에 플러그인 잡 키(`edge-push` 등)를 쓰면
+    그 플러그인을 끈 설치에서 깨지고, 플러그인 잡의 내용이 바뀔 때 무관한 핵심 테스트가 따라
+    흔들린다. 기본 `item` 은 게이트·발사 후 훅이 없는 평범한 session 잡이다. 돌려주는 것은
+    넣은 `item` 이다."""
+    import batch
+    item = dict(item) if item is not None else {
+        "name": f"가짜 잡 {key}", "action": "session",
+        "seed": [("0,1,2,3,4", "09:00")], "payload": f"가짜 잡 {key} 의 지시문."}
+    monkeypatch.setitem(batch.CATALOG, key, item)
+    return item
+
+
+def mark_catalog_registered(conn):
+    """이 DB 에서 **카탈로그 등록을 이미 마쳤다**고 표시한다(이슈 #164).
+
+    `batch.ensure_catalog_jobs` 는 tick·화면 조회 양쪽에서 도는 자동 등록이라,
+    잡을 손으로 두 개만 만들어 두고 재는 테스트는 그 둘 옆에 카탈로그 전
+    항목이 함께 서 버린다 — 재려던 성질("고아 잡은 `_fire` 까지 안 간다",
+    "카드는 두 장이다")이 그 소음에 묻힌다.
+
+    단언을 느슨하게 푸는 대신 **전제를 명시**한다: 등록은 이미 끝났고 이
+    테스트가 만든 잡이 이 DB 의 전부다."""
+    import batch
+    import tracker
+    for key in batch.CATALOG:
+        tracker.setting_set(conn, batch.register_marker_key(key), "1")
+
+
+# ── 모듈 소스 훑기(이슈 #715 그물 공용) ────────────────────────────────
+#
+# `tests/test_link_refs.py` 와 `tests/test_issue_link_net.py` 가 같은 목록·같은
+# AST 훑기를 쓴다. 한 벌만 둔다 — 두 벌이면 한쪽만 넓히는 날 다른 쪽이 조용히
+# 옛 시야로 남는다.
+
+def module_sources():
+    """모듈 루트의 생산 코드 `*.py` 전부 — 최상위와 플러그인(`plugins/<이름>/*.py`, 이슈 #929), 개인 묶음
+    (`config.PERSONAL_SRC` 의 `<이름>/*.py` — 이슈 #2294 판 A, 지금 자리에서는 형제 `watchdog-personal` 이다).
+    `tests/` 는 밖이다(플러그인의 `plugins/<이름>/tests/` 도).
+
+    한 파일만 재는 그물은 **그 파일 밖의 호출부를 못 본다**. 목록을 여기 둬서
+    새 파일이 생기면 그물들이 함께 본다 — 플러그인으로 옮긴 모듈도."""
+    import glob
+    import os
+    import config
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    personal = glob.glob(os.path.join(config.PERSONAL_SRC, "*", "*.py")) if config.PERSONAL_SRC else []
+    return sorted([p for p in glob.glob(os.path.join(root, "*.py"))
+                   if os.path.basename(p) != "conftest.py"]
+                  + glob.glob(os.path.join(root, "plugins", "*", "*.py"))
+                  + personal)
+
+
+def calls_in(path, names, module=None, bare_ok=False):
+    """그 파일에서 `names` 를 부르는 자리 [(파일, 이름, 줄, 위치인자, 키워드)].
+
+    정규식이 아니라 AST 다 — 이 저장소는 함수 이름을 **주석**에 적는 일이
+    잦아, 글자로 세면 그물이 주석에 걸려 거짓 빨강을 낸다.
+
+    `module` 을 주면 `<module>.<이름>(…)` 꼴만 센다 — 이름만 같은 남의 함수를
+    빼기 위해서다(`codeview._commit_rows`·`calendar_page._head_card` 는 커밋
+    링크와 무관한 제 함수라, 안 좁히면 그 넷이 그대로 빨강이 된다). `bare_ok`
+    는 맨 이름 호출도 셀지 — 그 모듈 제 몸 안에서만 참이다.
+
+    `위치인자`·`키워드` 는 값까지 준다: `link_refs(글, None)` 처럼 **확인 결과
+    자리에 None 을 박은** 호출을 통과시키지 않으려면 값이 필요하다."""
+    import ast
+    import os
+
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Attribute):
+            if module is not None and getattr(f.value, "id", "") != module:
+                continue
+            name = f.attr
+        else:
+            name = getattr(f, "id", "")
+            if module is not None and not bare_ok:
+                continue
+        if name not in names:
+            continue
+        out.append((os.path.basename(path), name, node.lineno,
+                    list(node.args),
+                    {k.arg: k.value for k in node.keywords if k.arg}))
+    return out
+
+
+def is_none_literal(node):
+    """그 AST 노드가 글자 그대로의 `None` 인가 — `known_ids=None` 은 "확인
+    안 함" 이라 생산 경로에선 확인을 안 넘긴 것과 같다."""
+    import ast
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def make_test_pki(d):
+    """임시 디렉터리 `d` 에 CA·leaf·짝 안 맞는 키를 굽고 경로를 준다(이슈 #732).
+
+    mkcert 와 같은 모양(루트가 leaf 를 서명)이다. leaf 는 `-days 2` — 만료 점검
+    테스트가 '곧 만료'를 이 값으로 재므로 바꾸면 그쪽 기대도 같이 바뀐다."""
+    import subprocess
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+
+    def run(*args):
+        subprocess.run(["openssl", *args], cwd=d, check=True, capture_output=True)
+
+    run("req", "-x509", *ec, "-keyout", "ca.key", "-out", "ca.crt", "-days", "2",
+        "-subj", "/CN=i732-test-ca", "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    run("req", *ec, "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=127.0.0.1")
+    (d / "leaf.ext").write_text(
+        "subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\n"
+        "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
+        "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")
+    run("x509", "-req", "-in", "leaf.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+        "-set_serial", "1", "-out", "leaf.crt", "-days", "2", "-extfile", "leaf.ext")
+    run("req", *ec, "-keyout", "other.key", "-out", "other.csr", "-subj", "/CN=other")
+    return {"ca": str(d / "ca.crt"), "cert": str(d / "leaf.crt"),
+            "key": str(d / "leaf.key"), "other_key": str(d / "other.key")}
+
+
+# ── JS 함수 스코프(이슈 #738) ───────────────────────────────────────────
+# 중복 함수 이름 그물(test_keys)이 **블록 단위**로 세면, 한 파일에 즉시 실행 함수를
+# 여럿 둔 블록(web/blob.js 는 넷이다)에서 서로 다른 스코프의 같은 이름을 겹침으로
+# 센다. 겹침이 결함인 것은 같은 스코프 안에서뿐이다(호이스팅이 앞 선언을 덮는다).
+# 그래서 주석·문자열·정규식 글자를 지운 뒤 괄호를 맞춰 함수 본문의 범위를 잡는다.
+# 파서가 아니라 글자 걷기다 — 대신 괄호가 안 맞으면 `JsScanError` 를 던져, 걷기가
+# 틀린 채로 초록을 내지 않게 한다.
+
+class JsScanError(ValueError):
+    pass
+
+
+_REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
+_REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "delete")
+
+
+def _js_mask(js):
+    """주석·문자열·템플릿 글자·정규식 본문을 공백으로 바꾼 같은 길이의 글. 템플릿의
+    `${…}` 안은 코드라 남긴다."""
+    out = list(js)
+    n = len(js)
+    i = 0
+    tpl = []            # 템플릿 `${` 안에서 센 중괄호 깊이의 더미
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def prev_sig(k):
+        k -= 1
+        while k >= 0 and out[k] in " \t\r\n":
+            k -= 1
+        return k
+
+    def template(k):
+        """k 는 여는 backtick 다음. 닫는 backtick 다음 자리나, `${` 로 코드에 들어가면
+        그 `{` 다음 자리(더미에 0 을 얹는다)를 돌려준다."""
+        a = k
+        while k < n:
+            c = js[k]
+            if c == "\\":
+                k += 2
+                continue
+            if c == "`":
+                blank(a, k)
+                return k + 1
+            if c == "$" and k + 1 < n and js[k + 1] == "{":
+                blank(a, k)
+                tpl.append(0)
+                return k + 2
+            k += 1
+        raise JsScanError("닫히지 않은 템플릿 글자")
+
+    while i < n:
+        c = js[i]
+        if js.startswith("//", i):
+            j = js.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif js.startswith("/*", i):
+            j = js.find("*/", i + 2)
+            if j < 0:
+                raise JsScanError("닫히지 않은 주석")
+            blank(i, j + 2)
+            i = j + 2
+        elif c in "'\"":
+            j = i + 1
+            while j < n and js[j] != c:
+                if js[j] == "\n":
+                    raise JsScanError("줄을 넘는 문자열")
+                j += 2 if js[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+        elif c == "`":
+            i = template(i + 1)
+        elif c == "{" and tpl:
+            tpl[-1] += 1
+            i += 1
+        elif c == "}" and tpl and tpl[-1] == 0:
+            tpl.pop()
+            i = template(i + 1)
+        elif c == "}" and tpl:
+            tpl[-1] -= 1
+            i += 1
+        elif c == "/":
+            p = prev_sig(i)
+            word = re.search(r"(\w+)$", "".join(out[max(0, p - 8):p + 1])) if p >= 0 else None
+            # `i++/2`·`i--/2` 의 `/` 는 나눗셈이다 — `+`·`-` 한 글자는 정규식 앞자리지만
+            # 둘 겹친 후위 증감 뒤는 값이다.
+            postfix = p >= 1 and out[p] in "+-" and out[p - 1] == out[p]
+            if p < 0 or (out[p] in _REGEX_AFTER and not postfix) \
+                    or (word and word.group(1) in _REGEX_KEYWORDS):
+                j, cls = i + 1, False
+                while j < n:
+                    if js[j] == "\\":
+                        j += 2
+                        continue
+                    if js[j] == "\n":
+                        raise JsScanError("줄을 넘는 정규식")
+                    if js[j] == "[":
+                        cls = True
+                    elif js[j] == "]":
+                        cls = False
+                    elif js[j] == "/" and not cls:
+                        break
+                    j += 1
+                if j >= n:
+                    raise JsScanError("닫히지 않은 정규식")
+                blank(i + 1, j)
+                i = j + 1
+            else:
+                i += 1
+        else:
+            i += 1
+    if tpl:
+        raise JsScanError("닫히지 않은 템플릿 `${`")
+    return "".join(out)
+
+
+def js_function_decls(js):
+    """`function 이름(` 선언마다 (이름, 스코프) — 스코프는 그 선언을 감싼 가장 안쪽
+    함수 본문의 시작 자리(맨 바깥은 -1). 블록(`if{}`)은 스코프로 치지 않는다 —
+    느슨한 모드의 블록 안 함수 선언은 함수 스코프로 끌어올려진다."""
+    m = _js_mask(js)
+    close, stack = {}, []
+    for k, c in enumerate(m):
+        if c in "({[":
+            stack.append((c, k))
+        elif c in ")}]":
+            if not stack or "({[".index(stack[-1][0]) != ")}]".index(c):
+                raise JsScanError(f"괄호가 안 맞는다: {k}번째 글자 {c!r}")
+            close[stack.pop()[1]] = k
+    if stack:
+        raise JsScanError(f"안 닫힌 괄호 {len(stack)}개")
+    bodies, decls = [], []
+    for f in re.finditer(r"\bfunction\b\s*\*?\s*(\w*)\s*\(", m):
+        paren = f.end() - 1
+        body = m.index("{", close[paren])
+        bodies.append((body, close[body]))
+        if f.group(1):
+            decls.append((f.group(1), f.start()))
+    out = []
+    for name, at in decls:
+        inner = [b for b in bodies if b[0] < at < b[1]]
+        out.append((name, max(inner)[0] if inner else -1))
+    return out
+
+
+def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock=""):
+    """가짜 CLI 세션 레지스트리 파일(`<root>/<pid>.json`) — sessguard·coord 테스트용(이슈 #841).
+
+    산 판정은 `/proc` 를 읽으므로 테스트는 `sessguard.proc_start` 도 함께 바꾼다
+    (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`)."""
+    import json
+    import os
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, f"{pid}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"pid": pid, "sessionId": sid, "procStart": proc_start,
+                   "status": status, "kind": "bg", "jobId": sid[:8],
+                   "messagingSocketPath": sock}, f)
+    return path
+
+
+def age_coord_slot(conn):
+    """칸의 조정자를 오래전에 띄운 것으로 한다 — 방금 띄운 유예(`sessionchat.RESUME_GRACE_S`) 밖(이슈 #841).
+
+    칸을 쓰면(`tracker.coord_slot_set`) `since` 가 지금이라, 칸을 쓰고 곧바로 깨우기·새 세대를 기대하는
+    테스트는 `coord` 의 「방금 띄웠다」 유예에 걸린다(그 유예를 재는 테스트는 이 도우미를 안 부른다)."""
+    conn.execute("UPDATE coord_slot SET since=?", ("2026-01-01T00:00:00",))
+    conn.commit()
+
+
+def new_issue(conn, title, **kw):
+    """사람이 웹에서 클릭해 만든 이슈 한 건 — 담당 게이트가 `web` 출처는 통과시킨다."""
+    import tracker
+    tracker.set_src("web", "t")
+    try:
+        kw.setdefault("size", "S")
+        return tracker.create(conn, title, **kw)
+    finally:
+        tracker.clear_src()
+
+
+def open_round(conn, now, mode=None):
+    """관리인 회차 하나 — 잡 행(켜짐)을 세우고 `now` 에 실행권을 연다(이슈 #914)."""
+    import steward
+    import tracker
+    tracker.batch_job_create(conn, steward.JOB_KEY, steward.JOB_KEY, "이슈 정리")
+    if mode is not None:
+        tracker.setting_set(conn, "steward.mode", mode)
+    ok, line = steward.open_lease(conn, now)
+    if not ok:
+        raise AssertionError(line)
+    return conn
+
+
+def capture_notes(monkeypatch, ok=True):
+    """`notify._dispatch` 를 기록기로 바꾼다. 돌려준 목록에 note 가 쌓인다."""
+    import notify
+    sent = []
+    monkeypatch.setattr(notify, "_dispatch", lambda n: sent.append(n) or ok)
+    return sent
+
+
+def notices_to_phone():
+    """통지도 폰에 보내기로 둔다(`notify.phone_notice=send`) — 기본은 통지 보류라(이슈 #1231) 통지 종류 note 의
+    **내용**(제목·태그·단추)을 재는 테스트는 이것 없이는 note 를 못 받는다. 보류 자체를 재는 테스트는 부르지 마라."""
+    import tracker
+    c = tracker.connect()
+    try:
+        tracker.setting_set(c, "notify.phone_notice", "send")
+    finally:
+        c.close()
+
+
+OTHER_GH_SLUG = "example-org/other"
+OTHER_REPO_KEY = "other"
+
+
+def known_other_repo(monkeypatch):
+    """두 번째 **아는** 저장소 — `gitlog.GH_TO_KEY`/`KEY_TO_GH` 에 중립 슬러그 하나를 더한다(이슈 #1054).
+
+    「두 저장소가 섞였다」를 재는 테스트가 개인 플러그인의 머지 행(claude-home 슬러그)에 기대지
+    않게 한다. 슬러그를 **아는** 쪽으로 넣어야 결과가 「모르는 저장소」 갈래가 아니라 섞임 때문에
+    비는 것을 잰다. 돌려주는 값은 슬러그."""
+    import gitlog
+    monkeypatch.setitem(gitlog.GH_TO_KEY, OTHER_GH_SLUG, OTHER_REPO_KEY)
+    monkeypatch.setitem(gitlog.KEY_TO_GH, OTHER_REPO_KEY, OTHER_GH_SLUG)
+    return OTHER_GH_SLUG
+
+
+# ── 관제소 트리 밖 자리(4단계 판 A 이슈 #1084 · 이슈 #2294 판 A 작업 4, spec 3.4) ───────────────────
+# 관제소 시험 가운데 claude-home 자리(`notes/`, `settings.json`, 형제 도구 등)나 개인 묶음(`config.PERSONAL_SRC`)을
+# 재는 것이 있다. 공개 레포 클론에는 둘 다 없다. 판정은 `in_work_checkout()` 하나다 — **작업 체크아웃에서 그 자리가
+# 없으면 빨강**(옮기거나 이름을 바꾼 그물이 조용히 건너뛰기로 바뀌지 않게), 밖이면 건너뛴다. 경로는 자리 뿌리 기준
+# 조각으로 준다.
+WD_DIR = pathlib.Path(__file__).resolve().parents[1]
+
+
+def repo_root_of(wd):
+    """관제소 디렉터리 `wd` 가 든 저장소의 뿌리 — `wd` 가 git 뿌리(`.git` 이 있다 — 워크트리면 파일)면 그 자리, 아니면
+    두 단 위(1단계 꼴: claude-home 안 `tools/watchdog`)."""
+    wd = pathlib.Path(wd)
+    return wd if (wd / ".git").exists() else wd.parents[1]
+
+
+REPO_ROOT = repo_root_of(WD_DIR)
+_IN_WORK_CHECKOUT = []
+
+
+def is_work_checkout(wd):
+    """관제소 디렉터리 `wd` 가 작업 체크아웃(워크트리 포함)인가 — 셋 다 참이어야 한다.
+
+    ① `repo_root_of(wd)` 가 git 작업 트리의 **뿌리**다(`git rev-parse --show-toplevel`) — 관제소가 제 레포면 그 자리, 1단계
+    (claude-home 안)면 두 단 위다. 다른 저장소 안 엉뚱한 깊이에 푼 사본은 거짓이다. ② `config.py` 가 그 저장소에 추적된다 —
+    추적 안 된 채 놓인 사본은 거짓이다. ③ 관제소의 선언 `.watchdog/repo.toml` 이 있다 — 공개 레포 클론에는 없다
+    (`pubgate.PUBLISH_EXCLUDE`). git 이 없으면 거짓."""
+    import subprocess
+    wd = pathlib.Path(wd)
+    root = repo_root_of(wd)
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(wd),
+                             capture_output=True, text=True, timeout=30)
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "config.py"], cwd=str(wd),
+                                 capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (top.returncode == 0 and pathlib.Path(top.stdout.strip()).resolve() == root.resolve()
+            and tracked.returncode == 0 and (wd / ".watchdog" / "repo.toml").is_file())
+
+
+def in_work_checkout():
+    """이 관제소 트리가 작업 체크아웃인가(`is_work_checkout`) — 프로세스에서 한 번만 잰다."""
+    if not _IN_WORK_CHECKOUT:
+        _IN_WORK_CHECKOUT.append(is_work_checkout(WD_DIR))
+    return _IN_WORK_CHECKOUT[0]
+
+
+def claude_home_root():
+    """claude-home 자리 — 관제소가 저장소 뿌리가 아니면(1단계) 그 저장소(`REPO_ROOT`)가 claude-home 이다. 워크트리
+    게이트가 브랜치의 파일을 재야 해서다(`config.CLAUDE_HOME_PATH` 는 메인 체크아웃이다). 관제소가 제 레포면
+    `config.CLAUDE_HOME_PATH`."""
+    if REPO_ROOT != WD_DIR:
+        return REPO_ROOT
+    import os
+    import config
+    return pathlib.Path(os.path.expanduser(config.CLAUDE_HOME_PATH))
+
+
+def personal_root():
+    """개인 묶음 자리 — `config.PERSONAL_SRC`, 빈 값이면 None(개인 묶음이 없는 체크아웃)."""
+    import config
+    return pathlib.Path(config.PERSONAL_SRC) if config.PERSONAL_SRC else None
+
+
+def report_name(path):
+    """시험이 적는 파일 이름 — 관제소 트리 안은 그 상대경로, 개인 묶음(`personal_root()`) 안은
+    `watchdog-personal/<이름>/…`. 개인 묶음은 관제소의 형제가 아니다(이슈 #2294 판 A — claude-home 에 산다) —
+    관제소 부모 기준으로 `relative_to` 를 걸면 ValueError 로 스캔 전체가 죽는다."""
+    p = pathlib.Path(path)
+    root = pathlib.Path(WD_DIR)
+    if p.is_relative_to(root):
+        return p.relative_to(root).as_posix()
+    personal = personal_root()
+    if personal is not None and p.is_relative_to(personal):
+        return (pathlib.Path("watchdog-personal") / p.relative_to(personal)).as_posix()
+    return p.as_posix()
+
+
+def _require(base, parts, what):
+    """`base` 아래 `parts` 자리가 있으면 그 Path. 없으면(또는 `base` 가 None) 작업 체크아웃에서는 **실패**(옮기거나 이름을
+    바꾼 것이다 — 그물을 따라 고쳐라), 밖(공개 레포 클론 등)에서는 건너뛴다."""
+    import pytest
+    p = base.joinpath(*parts) if base is not None else None
+    if p is None or not p.exists():
+        where = "/".join(parts)
+        if in_work_checkout():
+            pytest.fail(f"작업 체크아웃인데 {what} 자리가 없다: {base if base is not None else '(빈 값)'} 아래 {where}"
+                        " — 옮겼거나 이름을 바꿨으면 이 그물의 경로를 함께 고쳐라", pytrace=False)
+        pytest.skip(f"{what} 자리가 없다(작업 체크아웃 밖 사본): {where}")
+    return p
+
+
+def skip_without_claude_home(*parts):
+    """claude-home 자리(`claude_home_root()`) 아래 `parts` — `_require` 규칙."""
+    return _require(claude_home_root(), parts, "claude-home")
+
+
+def skip_without_personal(*parts):
+    """개인 묶음 자리(`config.PERSONAL_SRC`) 아래 `parts` — `_require` 규칙."""
+    return _require(personal_root(), parts, "개인 묶음")
+
+
+def needs_claude_home(*parts):
+    """claude-home 자리 아래 `parts` 가 있어야 도는 테스트의 표지 — 모듈 `pytestmark` 나 데코레이터로 쓴다. 루트
+    conftest 의 `_needs_places` 가 테스트 직전에 `skip_without_claude_home(*parts)` 를 부른다."""
+    import pytest
+    return pytest.mark.needs_claude_home(*parts)
+
+
+def needs_personal(*parts):
+    """개인 묶음 자리 아래 `parts` 가 있어야 도는 테스트의 표지 — `needs_claude_home` 과 같은 꼴."""
+    import pytest
+    return pytest.mark.needs_personal(*parts)
+
+
+# ── 가짜 머지 저장소 행(4단계 판 A, 이슈 #1084) ──────────────────────────────
+# 머지 저장소 행은 등록 표에서만 온다(P2 #1155 Task 11 — 플러그인 `merge_repos.py` 퇴역). 테스트의 등록 표는
+# 빈 임시 DB 라 머지 큐·워커·코드 뷰어를 재는 테스트는 행이 0 이다. 루트 conftest 의 `_fake_merge_repos` 가
+# 테스트마다 아래 두 행만 세운다. 모양(키 셋·게이트 꼴·push 성질·deploy·remote)은 두 실제 저장소(EdgeSquare·
+# claude-home)의 선언(`.watchdog/repo.toml`)을 본떴지만 **값의 정본이 아니다** — 정본은 각 저장소에 커밋된
+# 선언이다. 경로는 conftest 가 없는 자리로 덮는다(`_isolate_merge_worker_repo_and_lock`).
+FAKE_MERGE_REPOS = {
+    "edge": {
+        "label": "EdgeSquare",
+        "path": "/nonexistent/fake-edge",
+        "github": "inswave/EdgeSquare",
+        "base": "develop",
+        "gate": ["bin/esq-test"],
+        # 원격 마감 1800 + 여유 30 + 로컬 몫 1560 = 게이트 예산 3390 (이슈 #1527, 실제 선언의 식은 EdgeSquare 쪽 테스트가 지킨다)
+        "remote": {"client": "bin/remote-run",
+                   "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "1800"],
+                   "local_share": 1560},
+        "gate_timeout": 3390,
+        "gate_cwd": "",
+        "gate_marks": ("test task : 실행됨", "jsTest task : 실행됨", "warInitBuild : 실행됨"),
+        "slots": True,
+        "push": {"how": "batch", "job": "edge-push", "window": True},
+    },
+    "claude": {
+        "label": "claude-home",
+        "path": "/nonexistent/fake-claude-home",
+        "github": "example-org/claude-home",
+        "base": "main",
+        "gate": ["bin/claude-test"],
+        "gate_cwd": "tools/watchdog",
+        "gate_marks": ("pytest : 실행됨", "hooks : 실행됨", "diff-report : 실행됨",
+                       "laptop-run : 실행됨", "plugin-edgesquare : 실행됨",
+                       "plugin-personal : 실행됨", "pubgate : 실행됨", "판정 : 초록"),
+        "remote": {"client": "tools/laptop-run/bin/laptop-run",
+                   "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"],
+                   "config": "~/.config/laptop-run/config.json",
+                   "off": "~/.config/laptop-run/off",
+                   "sem": "~/.local/state/laptop-run/local-merge.lock"},
+        "slots": False,
+        "push": {"how": "direct", "window": False, "after_merge": True},
+        "deploy": {"cmd": ["bin/deploy-console"], "cwd": "tools/watchdog", "timeout": 300},
+    },
+}
+FAKE_MERGE_REPO_DEFAULT = "edge"
+
+
+_IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+
+
+def stray_ipv4(argv, *allowed):
+    """argv 토큰 중 IPv4 글자를 든 것 — `allowed` 와 같은 토큰은 뺀다. 「설정한 대상 말고 다른
+    주소(옛 노트북 주소 같은)를 손으로 박지 않았다」를 특정 주소 글자 없이 재는 데 쓴다."""
+    return [a for a in argv if _IPV4_RE.search(str(a)) and str(a) not in allowed]
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def remote_guard_hosts(remote_run_config, laptop_configs=()):
+    """원격 실행기가 실제로 닿는 호스트 — 덮기 전의 진짜 설정 파일에서 읽는다(이슈 #1054).
+
+    `remote_run_config` 는 remote-run 설정(`{"hosts": [{"host": …}, …]}`, 옛 꼴은 최상위
+    `host` 하나), `laptop_configs` 는 laptop-run 설정 경로들(최상위 `host`). 없거나 깨진
+    파일은 건너뛴다 — 설정이 없는 머신에선 막을 주소도 없다."""
+    hosts = set()
+
+    def add(v):
+        if isinstance(v, str) and v.strip():
+            hosts.add(v.strip())
+
+    d = _read_json(remote_run_config) if remote_run_config else None
+    if isinstance(d, dict):
+        add(d.get("host"))
+        for h in d.get("hosts") or ():
+            if isinstance(h, dict):
+                add(h.get("host"))
+    for path in laptop_configs:
+        d = _read_json(path)
+        if isinstance(d, dict):
+            add(d.get("host"))
+    return frozenset(hosts)
+
+
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_HOSTNAME_RE = re.compile(_LABEL + r"(?:\." + _LABEL + r")*")
+
+
+def _host_like(value):
+    """팀 리터럴 하나에서 호스트를 꺼낸다 — URL 이면 그 호스트, IPv4·호스트명이면 그대로, 아니면
+    None(메일·캘린더 ID 처럼 `@` 가 든 값, 경로, 공백 든 값)."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if "://" in v:
+        v = urlsplit(v).hostname or ""
+    if not v or "@" in v or not _HOSTNAME_RE.fullmatch(v):
+        return None
+    return v
+
+
+def team_guard_hosts(root=None):
+    """관제소 트리 안 플러그인이 `TEAM_LITERALS` 로 선언한 팀 공용 값 중 호스트 꼴인 것(이슈 #1054).
+
+    선언을 읽는 것은 개인 리터럴 그물과 같은 AST 리더(`test_personal_literals.team_literals`)다 —
+    import 하지 않으니 플러그인 코드가 돌지 않는다. 설정 파일이 없는 머신에서도 플러그인 코드는 팀
+    서버로 가는 argv 를 만들 수 있으므로(edgesquare `dbconn.VIA_143` 같은), 가드는 이 값도 막는다."""
+    import test_personal_literals as net
+    lits = net.team_literals() if root is None else net.team_literals(root)
+    return frozenset(h for vals in lits.values() for h in map(_host_like, vals) if h)
+
+
+def _host_rx(hosts):
+    """토큰 경계에서만 호스트를 잡는 정규식 — 왼쪽은 글자 처음·`@`·`=`·공백·`//`(URL 의 `scheme://`),
+    오른쪽은 글자 끝·`:`·`/`·공백·따옴표·`,`·`;`·`]`. 그래서 `user@HOST`, `HOST:22`, `ssh://HOST/`,
+    `"ssh HOST true"` 는 잡고, 호스트 `dev` 가 `/dev/null`(왼쪽이 홑 `/`)이나 `develop`(오른쪽이 글자)은
+    안 잡는다. 점도 경계가 아니다 — `192.0.2.14` 가 `192.0.2.143` 안에서 잡히지 않는다."""
+    if not hosts:
+        return None
+    alts = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
+    return re.compile(r"(?:^|(?<=[@=\s])|(?<=//))(?:" + alts + r")(?=$|[:/\s'\",;\]])")
+
+
+def argv_hosts(argv, hosts):
+    """argv(목록이나 한 문자열) 안에서 토큰 경계로 잡힌 `hosts` 의 값들."""
+    rx = _host_rx(tuple(hosts))
+    if rx is None:
+        return []
+    items = argv if isinstance(argv, (list, tuple)) else [argv]
+    return [m.group(0) for x in items for m in rx.finditer(str(x))]
+
+
+def guard_popen(real_popen, hosts):
+    """`hosts` 중 하나라도 argv 에 토큰 경계로 든 Popen 을 막는 대역 — 루트 conftest 의
+    `_isolate_remote_run` 이 `subprocess.Popen` 자리에 꽂는다. 경계 규칙은 `_host_rx`.
+    `hosts` 가 비면 감싸지 않고 `real_popen` 을 그대로 돌려준다."""
+    hosts = tuple(hosts)
+    if not hosts:
+        return real_popen
+
+    def guarded(args, *a, **kw):
+        if argv_hosts(args, hosts):
+            raise AssertionError(f"테스트가 실제 원격 호스트에 닿으려 했다: {args!r}")
+        return real_popen(args, *a, **kw)
+
+    return guarded
+
+
+# ── 패치 전 진짜 구현(루트 conftest 에서 옮김, 판 B) ─────────────────────────
+import coord  # noqa: E402
+import dispatch  # noqa: E402
+import issue_summary  # noqa: E402
+import issue_triage  # noqa: E402
+import links  # noqa: E402
+import merge_worker  # noqa: E402
+import notify  # noqa: E402
+import repos  # noqa: E402
+
+# 패치 전 진짜 구현을 붙잡아 둔다 — dispatch.run_claude 자체를 검증하는
+# 파일(test_dispatch.py)이 아래 전역 스텁을 우회해 진짜 함수를 되돌릴 때 쓴다.
+_REAL_RUN_CLAUDE = dispatch.run_claude
+_REAL_RESUME_CLAUDE = dispatch.resume_claude
+_REAL_AGENTS = dispatch.agents
+_REAL_AGENTS_ALL = dispatch.agents_all
+_REAL_STOP_SESSION = dispatch.stop_session
+_REAL_TMUX_SESSIONS = dispatch.tmux_sessions
+# 요약설명(이슈 #552) 데몬 스레드 발사 — 진짜 스레드를 재는 테스트가 되돌릴 때 쓴다.
+_REAL_SUMMARY_SPAWN = issue_summary._spawn
+# 이슈 분류기(이슈 #703) 자식 프로세스 발사 — 진짜 setsid+Popen 모양을 재는
+# 테스트가 되돌릴 때 쓴다(위와 같은 이유 — autouse 가 이미 _spawn 을 스텁으로
+# 덮어써서 issue_triage._spawn 을 직접 부르면 그 스텁만 부른다).
+_REAL_ISSUE_TRIAGE_SPAWN = issue_triage._spawn
+# 화면 입구 빌더의 진짜 맵 조회(이슈 #715) — `_no_live_worktree_probe` 를
+# 자기 파일에서 되돌리는 테스트가 쓴다.
+_REAL_BRANCH_MAP_FOR = links.branch_map_for
+_REAL_WORKTREE_INDEX = links.worktree_index
+_REAL_FOLDER_MAP_FOR = links.folder_map_for
+# 머지 뒤 자동 push(이슈 #777)의 진짜 `git push` — 임시 원격으로 실제 밀어 보는
+# 테스트가 되돌릴 때 쓴다(autouse `_isolate_merge_push` 가 이미 덮어썼다).
+_REAL_RUN_PUSH = merge_worker.run_push
+# 타워 로컬 게이트의 낮은 우선순위 접두(이슈 #1527 C4) — autouse `_no_low_prio_prefix` 가 `[]` 로 덮었다.
+_REAL_LOW_PRIO_PREFIX = merge_worker._low_prio_prefix
+# 조정자(이슈 #841)가 운영 콘솔로 나가는 길 둘과 배달 스레드의 진짜 구현 — 그 함수 자체를 재는
+# 테스트가 되돌릴 때 쓴다(autouse 스텁이 이미 덮어썼다). 전송은 `urlopen=` 으로 주입한다.
+_REAL_COORD_POKE = coord.poke
+_REAL_COORD_CALL_VIA_CONSOLE = coord.call_via_console
+# 발사 자리(이슈 #1155 Task 10) — 등록 저장소를 못 풀면 거절하는 진짜 판정. autouse `_fake_launch_cwd` 가
+# 덮어쓴 것을 그 판정 자체·거절 갈래를 재는 테스트가 되돌릴 때 쓴다(`launch_from_registry`).
+_REAL_LAUNCH_CWD = repos.launch_cwd
+# autouse 대역이 돌려주는 발사 자리 — 없는 경로다(세션은 대역 `run_claude` 가 받는다).
+FAKE_LAUNCH_CWD = "/nonexistent/fake-launch-cwd"
+_REAL_COORD_DELIVER_ASYNC = coord.deliver_async
+# 콘솔이 뜰 때 띄우는 데몬 스레드 둘(이슈 #1159) — autouse `_no_console_threads` 가 덮었다. 고리를 재는 시험이 되돌린다.
+import console  # noqa: E402
+import executor_api  # noqa: E402
+_REAL_LOCAL_QUEUE = console._local_queue
+_REAL_SEARCH_INDEXER = console._search_indexer
+_REAL_GC_TUNE = console._gc_tune
+_REAL_START_SWEEPER = executor_api.start_sweeper
+# 알림 발송(`notify._dispatch`)의 진짜 구현(이슈 #949) — 켠 발송처 표를 도는 그 함수를 재는
+# 테스트가 되돌릴 때 쓴다(autouse `_isolate_sinks` 가 이미 덮어썼다).
+_REAL_DISPATCH = notify._dispatch
+# 경고 띠 판정(`notify.sink_health`, 이슈 #1108)의 진짜 구현 — autouse `_isolate_sinks` 가 「정상」으로 덮었다.
+_REAL_SINK_HEALTH = notify.sink_health
+
+
+class FakeSessions:
+    """세션 제공자(`sessionref` 계약) 대역 — 핵심 테스트가 플러그인 모듈(ai_sessions)을 import
+    하지 않고 세션 링크·대화 검색을 잰다. 플러그인을 끈 실행에서도 수집 오류가 안 난다.
+
+    refs  : 색인에 있는 전체 세션 id(`exists`·`resolve_ref(s)` 의 모집단). `rows` 의 id 도 든다.
+    rows  : 세션 행(dict, `session_id` 필수) — `by_id` 가 돌려준다.
+    hits  : `search` 가 돌려줄 행(dict) 또는 세션 id. id 면 `rows` 의 그 행(없으면 id 만 든 행).
+    seen  : `index_seen` 값.
+    `calls` 에 (메서드, 인자) 를 쌓는다 — 화면 한 장에 몇 번 묻는지 재는 테스트용."""
+
+    def __init__(self, refs=(), rows=(), hits=(), seen=""):
+        self.rows = {str(r["session_id"]): dict(r) for r in rows}
+        self.refs = list(dict.fromkeys([*refs, *self.rows]))
+        self.hits = list(hits)
+        self.seen = seen
+        self.calls = []
+
+    def href(self, sid):
+        import urllib.parse
+        return f"/ai/s/claude-code/{urllib.parse.quote(sid)}" if sid else ""
+
+    def _one(self, prefix):
+        found = [s for s in self.refs if prefix and s.startswith(prefix)]
+        return found[0] if len(found) == 1 else ""
+
+    def resolve_refs(self, prefixes):
+        prefixes = list(prefixes)
+        self.calls.append(("resolve_refs", prefixes))
+        return {p: self._one(p) for p in prefixes if self._one(p)}
+
+    def resolve_ref(self, prefix):
+        self.calls.append(("resolve_ref", prefix))
+        return self._one(prefix)
+
+    def exists(self, sid):
+        self.calls.append(("exists", sid))
+        return sid in self.refs
+
+    def search(self, text):
+        self.calls.append(("search", text))
+        return [dict(h) if isinstance(h, dict)
+                else dict(self.rows.get(h) or {"session_id": h}) for h in self.hits]
+
+    def by_id(self, ids):
+        ids = list(ids)
+        self.calls.append(("by_id", ids))
+        return {i: dict(self.rows[i]) for i in ids if i in self.rows}
+
+    def label(self, row):
+        if row.get("custom_title"):
+            return str(row["custom_title"])
+        proj = str(row.get("project") or "").rstrip("/")
+        return proj.rsplit("/", 1)[-1] if proj else str(row.get("session_id") or "")[:8]
+
+    def index_seen(self):
+        return self.seen
+
+
+def fake_sessions(monkeypatch, refs=(), rows=(), hits=(), seen=""):
+    """세션 제공자 자리에 `FakeSessions` 를 꽂고(테스트가 끝나면 되돌린다) 그 대역을 돌려준다."""
+    import plugin_registry
+    import sessionref
+    fake = FakeSessions(refs, rows, hits, seen)
+    monkeypatch.setitem(plugin_registry.PROVIDERS, sessionref.NAME, fake)
+    return fake
+
+
+def fake_infra(monkeypatch, snap=None):
+    """현황 제공자 자리(`PROVIDERS["infra"]`)에 대역을 꽂는다(4단계 판 A) — 실제 제공자는 개인 home 플러그인이라
+    관제소 레인에는 없다. 제공자가 있어야 서는 핵심 갈래(`/infra` 점검 카드, 첫 화면 점검 칸)를 재는 테스트가
+    쓴다. `snapshot()` 은 `snap` 을 돌려준다(화면 함수에 스냅숏을 직접 넘기는 테스트는 기본값 None 그대로)."""
+    import plugin_registry
+
+    class _Infra:
+        def snapshot(self):
+            return snap
+    provider = _Infra()
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "infra", provider)
+    return provider
+
+
+def fake_ops(monkeypatch):
+    """동작 목록(`ops.CATALOG`, ⑧)에 대역 넷을 넣는다(4단계 판 A). 실제 동작은 개인 플러그인(home 의 ntfy 재시작·
+    zombie-kill·slot-down, claude_accounts 의 claude-switch)이 넣어 관제소 레인에는 없다. 핵심의 확인 화면·
+    `/op` 갈래(티어, 파라미터 검증, 돌아갈 자리 `back`)를 재는 테스트가 쓴다 — 이름과 티어·파라미터 꼴은
+    그 실제 동작을 본떴고, 실행은 `argv` 를 띄우지 않는다(테스트는 `dispatch.run_op` 를 덮는다)."""
+    import ops
+    fake = {
+        "ntfy-restart": {"tier": "soft", "argv": ["true"]},
+        "zombie-kill": {"tier": "hard", "argv_fn": lambda pid: ["true", str(pid)],
+                        "params": {"pid": "pid"}},
+        "slot-down": {"tier": "hard", "argv_fn": lambda slot: ["true", str(slot)],
+                      "params": {"slot": "int"}, "back": "/infra"},
+        "claude-switch": {"tier": "hard", "argv_fn": lambda acct: ["true", acct],
+                          "params": {"acct": "track"}, "back": "/infra/claude"},
+    }
+    for name, spec in fake.items():
+        monkeypatch.setitem(ops.CATALOG, name, spec)
+    return fake
+
+
+def no_sessions(monkeypatch):
+    """세션 제공자 자리를 비운다(테스트가 끝나면 되돌린다) — 「제공자 없음」 갈래를 재는 테스트용."""
+    import plugin_registry
+    import sessionref
+    monkeypatch.delitem(plugin_registry.PROVIDERS, sessionref.NAME, raising=False)
+
+
+def write_job_state(bg, state):
+    """잡 폴더(`claude_run.JOBS_DIR/<bg>/state.json`)를 쓴다 — 오늘 화면 두 카드의 묶음이 agents `state`
+    가 아니라 잡 `tempo`·대화 기록으로 갈린 뒤(이슈 #1024 spec 5.3), 「입력 기다림」 근거를 세우는 시험용.
+    JOBS_DIR 은 conftest 가 임시 폴더로 돌린다."""
+    import json
+    import os
+    import claude_run
+    d = os.path.join(claude_run.JOBS_DIR, bg)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
+        json.dump(state, f)
+
+
+def launch_from_registry(monkeypatch, conn, path, key=FAKE_MERGE_REPO_DEFAULT):
+    """발사 자리를 진짜 판정(`repos.launch_cwd`)으로 되돌리고 기본 저장소 키를 등록해 이 실행기(`local`)에
+    `path` 를 묶는다 — 「등록·묶기를 세운 임시 DB」(이슈 #1155 Task 10). `path` 는 있는 디렉터리여야 한다."""
+    import repos as _repos
+    monkeypatch.setattr(_repos, "launch_cwd", _REAL_LAUNCH_CWD)
+    _repos.add(conn, key, github=f"example-org/{key}", base="develop")
+    _repos.bind(conn, key, "local", str(path))
+    return str(path)
+
+
+# ── 임시 origin 과 복제본 둘(이슈 #1374 결정 86) ───────────────────────────────
+# 원격 브랜치·받기·원격 보기 시험은 실제 저장소·네트워크를 건드리지 않는다 — bare `origin` 하나와
+# 그 복제본 둘(`mine` = 나, `mate` = 팀원)로 잰다. 작성자 이름이 팀원 판정(결정 28)의 입력이라
+# 커밋마다 이름을 env 로 못 박는다(사용자 전역 설정이 끼어들지 않게 전역·시스템 설정도 끈다).
+import collections as _collections  # noqa: E402
+import os as _os  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+
+RemotePair = _collections.namedtuple("RemotePair", "origin mine mate")
+
+
+def git(path, *args, author="나", when=None):
+    """`git -C <path> <args>` 의 stdout(앞뒤 공백 뺌). 작성자·커미터를 `author` 로, `when` 이 있으면
+    두 시각을 그 값으로. rc≠0 이면 예외(stderr 를 싣는다)."""
+    env = {**_os.environ, "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": "t@example.com",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    if when:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
+    p = _subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, env=env)
+    if p.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} rc={p.returncode}: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+def remote_pair(tmp_path, base="develop", me="나", mate="팀원"):
+    """bare `origin`(첫 커밋 `README` 하나가 든 `base`) + 복제본 `mine`(user.name=me)·`mate`(user.name=mate)."""
+    root = pathlib.Path(tmp_path)
+    origin, mine, mate_dir = root / "origin.git", root / "mine", root / "mate"
+    git(root, "init", "-q", "--bare", "-b", base, str(origin))
+    git(root, "clone", "-q", str(origin), str(mine))
+    git(mine, "config", "user.name", me)
+    git(mine, "config", "user.email", "me@example.com")
+    git(mine, "checkout", "-q", "-b", base)
+    (mine / "README").write_text("readme\n")
+    git(mine, "add", "README", author=me)
+    git(mine, "commit", "-q", "-m", "첫 커밋", author=me)
+    git(mine, "push", "-q", "-u", "origin", base, author=me)
+    git(root, "clone", "-q", str(origin), str(mate_dir))
+    git(mate_dir, "config", "user.name", mate)
+    git(mate_dir, "config", "user.email", "mate@example.com")
+    return RemotePair(origin, mine, mate_dir)
+
+
+def mate_push(pair, branch, files, msg, *, start="origin/develop", force=False):
+    """`mate` 에서 `branch` 를 세워(이미 있으면 그 위, origin 에만 있으면 그것에서) `files` 를 쓰고(`None` 은
+    지움) 커밋해 push 한 sha. 작성자는 `mate` 의 user.name."""
+    who = git(pair.mate, "config", "user.name")
+    git(pair.mate, "fetch", "-q", "origin", author=who)
+    local = git(pair.mate, "branch", "--list", branch)
+    if local:
+        git(pair.mate, "checkout", "-q", branch, author=who)
+    elif git(pair.mate, "branch", "-r", "--list", f"origin/{branch}"):
+        git(pair.mate, "checkout", "-q", "-b", branch, f"origin/{branch}", author=who)
+    else:
+        git(pair.mate, "checkout", "-q", "-b", branch, start, author=who)
+    for name, text in files.items():
+        p = pathlib.Path(pair.mate) / name
+        if text is None:
+            git(pair.mate, "rm", "-q", "--", name, author=who)
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(pair.mate, "add", "--", name, author=who)
+    git(pair.mate, "commit", "-q", "-m", msg, author=who)
+    git(pair.mate, "push", "-q", *(["--force"] if force else []), "origin", f"{branch}:{branch}", author=who)
+    return git(pair.mate, "rev-parse", "HEAD")
+
+
+def use_repo(monkeypatch, key, path, base="develop"):
+    """머지 저장소 행 `key` 의 `path`·`base` 를 바꾸고 code-server 저장소를 그 경로 하나로, 저장소 경로별
+    메모(`codeview._BRANCH_MAP_CACHE`·`remotebranch`)를 비운다."""
+    import codeview as _codeview
+    import config as _config
+    import remotebranch as _remotebranch
+    monkeypatch.setitem(_config.MERGE_REPOS[key], "path", str(path))
+    monkeypatch.setitem(_config.MERGE_REPOS[key], "base", base)
+    monkeypatch.setattr(_config, "CODE_OPEN_REPOS", (str(path),))
+    _codeview._BRANCH_MAP_CACHE.clear()
+    _remotebranch.invalidate()
+
+
+# ── 본문 색인(이슈 #1382) ─────────────────────────────────────────────────────
+import indexer as _indexer  # noqa: E402
+import textindex as _textindex  # noqa: E402
+
+
+def index_docs(rows, asof=True):
+    """시험이 색인기 기본 연산(`indexer.upsert_doc`)으로 문서를 넣는다. `rows` 원소는 `upsert_doc` 의 인자
+    사전(`kind`·`key` 필수). `asof` 면 넣은 종류의 원천에 「끝까지 돌았다」 를 찍는다 — 안 찍으면 그
+    원천은 「짓는 중」 이다."""
+    conn = _indexer.connect_rw()
+    try:
+        for r in rows:
+            _indexer.upsert_doc(conn, **r)
+        if asof:
+            for name in sorted({_textindex.source_of(r["kind"]) for r in rows}):
+                _indexer.mark_source(conn, name)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def sync_index(names=None):
+    """색인기 한 회차(`indexer.sync_once`) — 원천(tracker·리포트·플러그인)에 넣은 뒤 부른다."""
+    return _indexer.sync_once(names)

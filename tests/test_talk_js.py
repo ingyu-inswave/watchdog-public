@@ -1,0 +1,941 @@
+"""대화 면(`#sessionchat.talk`, 이슈 #2245 Task 10)에서 web/sessionchat.js 의 행동 — 흐름 받기 주소·앞 회차 커서·처음 자리·
+새 줄 칩·끊김·받는 세션 시트·잠금·자판·면을 오갈 때 남기기.
+
+옛 뿌리(`.talk` 아님) 행동은 test_sessionchat_js.py 가 그물이다. 하네스(가짜 DOM·fetch·타이머)는 그 파일 것을 가져다 쓰고,
+뿌리 class 에 `talk` 가 있고 `data-flow` 가 흐름 주소인 변형(`bootTalk`)만 여기 둔다. node 가 없으면 건너뛴다.
+"""
+import json
+
+import sessionchat_data as sd
+import ui
+from test_sessionchat_js import _HARNESS, _PAINT, _node
+
+_TALK = _HARNESS + r"""
+function bootTalk(src, opts){
+  opts = opts || {};
+  var w = boot(src, Object.assign({noRoot: true}, opts)), o = w.mk('7', SID), cls = {};
+  o.cls = cls;
+  o.root.classList = {contains: function(c){ return c === 'talk' || !!cls[c]; },
+                      add: function(c){ cls[c] = 1; }, remove: function(c){ delete cls[c]; }};
+  o.root.dataset.flow = '/issues/7/talk/flow';
+  o.root.sel['[name=sid]'] = o.sel;
+  o.mid = new El('DIV'); o.root.sel['.sc-midslot'] = o.mid;
+  o.pend = new El('DIV'); o.root.sel['.tk-pend'] = o.pend;
+  w.doc.getElementById = function(id){ return id === 'sessionchat' ? o.root : null; };
+  if (opts.pre) opts.pre(o);                         // 묶기 전에 자리를 더 둔다(시트 등)
+  w.win.scBind(o.root);
+  w.one = o;
+  /* 올리는 중·실패 말풍선 — `.tk-pend` 의 자식 수, 첫 말풍선의 손잡이 누르기(`data-p` 가 그 말풍선 차례) */
+  w.pendCount = function(){ return o.pend.children.length; };
+  w.clickPend = function(act){
+    var p = (o.pend.children[0].dataset.k || '').replace(/^p:/, '');
+    return press(w, {'data-act': act, 'data-p': p});
+  };
+  return w;
+}
+function tfrag(stamp, from, lock){ return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="idle" data-live="1"'
+  + ' data-asked="1" data-wait="1" data-sent="1000000" data-from="' + (from || '') + '" data-lock="' + (lock || '')
+  + '"><div class="sc-log"></div></div>'; }
+/* 누른 것처럼 — `closest` 가 그 단추를 돌려주는 대상 */
+function press(w, attrs){
+  var b = {getAttribute: function(a){ return a in attrs ? attrs[a] : null; }};
+  return w.emit(w.one.root, 'click', {target: {closest: function(){ return b; }}});
+}
+"""
+
+_PANE = _PAINT + r"""
+/* 열쇠 맞추기가 도는 대화 면 한 벌 — 흐름 상자(`.sc-body`)가 굴리는 자리다. 높이는 1000 + 흐름 줄마다 100(+ `body.extra` — 늦게
+   커지는 내용), 보이는 칸 500 */
+function talkPane(opts){
+  opts = opts || {};
+  var w = boot(SRC, Object.assign({noRoot: true}, opts)), a = w.mk('7', SID), s = {};
+  a.root.classList = {contains: function(c){ return c === 'talk'; }, add: function(){}, remove: function(){}};
+  a.root.dataset.flow = '/issues/7/talk/flow';
+  ['sc-headslot', 'sc-midslot', 'sc-subslot', 'sc-body', 'tk-tabslot'].forEach(function(c){ s[c] = slotOf(c); a.root.sel['.' + c] = s[c]; });
+  var chip = new E('button', {'class': 'sc-newc'});
+  chip.hidden = true; chip.addEventListener = function(){}; a.root.sel['.sc-newc'] = chip;
+  var body = s['sc-body'];
+  Object.defineProperty(body, 'scrollHeight', {get: function(){
+    var l = body.querySelector('.sc-log'); return 1000 + (l ? l.children.length : 0) * 100 + (body.extra || 0); }});
+  body.clientHeight = 500; body.scrollTop = 0;
+  w.doc.createElement = function(t){
+    if (t !== 'template') { var e = new E(t, {}); e.style = {}; return e; }
+    var tp = {content: new E('div', {})};
+    Object.defineProperty(tp, 'innerHTML', {set: function(h){ tp.content.innerHTML = h; }}); return tp;
+  };
+  if (opts.pre) opts.pre(a);
+  w.win.scBind(a.root);
+  return {w: w, a: a, body: body, chip: chip, tab: s['tk-tabslot']};
+}
+function tflow(stamp, keys){
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="idle" data-live="1" data-asked="1" data-wait="0"'
+    + ' data-sent="1000000" data-from=""><div class="sc-tabx" data-k="tab" data-h="' + stamp + '"></div><div class="sc-log" role="log">'
+    + keys.map(function(k){ return '<div class="ln" data-k="' + k + '" data-h="1"></div>'; }).join('') + '</div></div>';
+}
+"""
+
+
+def _run(scenario, extra=""):
+    return _node(f"var SRC = {json.dumps(ui.SESSIONCHAT_JS)};\nvar SID = {json.dumps(sd.SID)}, SID2 = {json.dumps(sd.SID2)};\n"
+                 + _TALK + extra + "(async function(){\n" + scenario + "\n})().then(function(r){ console.log(JSON.stringify(r)); },"
+                 " function(e){ console.error(e && e.stack || e); process.exit(3); });")
+
+
+def test_talk_root_fetches_the_flow_url_and_waits():
+    r = _run("""var w = bootTalk(SRC); var u1 = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      return {u1: u1, u2: w.lastLoad().url};""")
+    assert r["u1"].startswith("/issues/7/talk/flow?sid=") and "&wait=1" not in r["u1"]
+    assert "stamp=s1" in r["u2"] and r["u2"].endswith("&wait=1")
+
+
+def test_lost_says_since_the_last_200_and_keeps_send_open():
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      var d = new globalThis.Date(1000000), p = function(n){ return (n < 10 ? '0' : '') + n; };
+      var want = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+      w.tick(5000); w.reply(w.lastLoad(), 304, ''); await flush();
+      w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
+      return {has: w.one.mid.innerHTML.indexOf(want + ' 뒤로 새 줄을 못 받았다') >= 0, btn: w.one.btn.disabled};""")
+    assert r == {"has": True, "btn": False}
+
+
+def test_lost_line_has_a_reload_button_and_no_alert_box_over_the_flow():
+    """판단 40 — 끊기면 지금 줄에 [다시 받기](`data-act="reload"`, `refresh`)가 서고, 대화 면은 기록 위 알림 상자를 안 띄운다.
+    대화 탭도 「상태 모름」(점 없이 대화 링크 이름 「대화 — 상태 모름」, #2291), 다시 닿으면 되돌린다. 5초 뒤 기다림 없는 받기
+    한 번은 옛 꼴 그대로다."""
+    r = _run("""var link = new E('a', {}), p = talkPane({pre: function(a){ a.root.sel['.tk-tabslot'].parentNode = link; }}), w = p.w, o = {};
+      w.reply(w.lastLoad(), 200, tflow('s1', ['a'])); await flush();
+      o.first = [link.getAttribute('aria-label'), link.getAttribute('title')];
+      w.fire(); w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
+      var mid = p.a.root.sel['.sc-midslot'], btn = mid.querySelector('[data-act=reload]');
+      o.off = [!!btn, btn && btn.textContent, mid.querySelector('.now').getAttribute('data-kind'), !!p.body.querySelector('[role=alert]'),
+               p.tab.textContent, p.tab.querySelector('[data-word]').getAttribute('data-word'), link.getAttribute('aria-label'),
+               link.getAttribute('title'), w.armed()];
+      var n = w.loads().length;
+      w.emit(p.a.root, 'click', {target: {closest: function(){ return btn; }}});
+      o.reload = [w.loads().length - n, w.lastLoad().url.indexOf('wait=1') < 0];
+      w.reply(w.lastLoad(), 200, tflow('s2', ['a'])); await flush();
+      o.back = [p.tab.textContent, !!mid.querySelector('[data-act=reload]'), link.getAttribute('aria-label')];
+      return o;""", _PANE)
+    assert r["first"] == ["대화", "대화"]
+    assert r["off"] == [True, "refresh다시 받기", "unknown", False, "", "상태 모름", "대화 — 상태 모름", "대화 — 상태 모름", [5000]]
+    assert r["reload"] == [1, True]
+    assert r["back"] == ["", False, "대화"]
+
+
+def test_receiving_chip_follows_the_fragment_and_ended_placeholder_comes_from_data_ph():
+    """#2291 — 조각의 받는 세션 칩 줄(`.sc-whox`)은 작성 줄 자리(`.tk-whoslot`)로 가고, 받는 세션이 바뀌어 지문이 바뀌면 칩도
+    바뀐다. 종료됨 조각의 `data-ph` 가 입력칸 안내가 되고, 깨워서 종류가 바뀌면(`data-ph` 빈 글) 그 종류의 안내로 돌아간다."""
+    r = _run("""var p = talkPane({pre: function(a){ a.form.sel['.tk-whoslot'] = slotOf('tk-whoslot'); }}), w = p.w, o = {};
+      var who = p.a.form.sel['.tk-whoslot'], ta = p.a.ta;
+      function fr(stamp, block, ph, n){
+        return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="' + block + '" data-live="1" data-asked="1"'
+          + ' data-wait="0" data-sent="1000000" data-from="" data-lock="" data-ph="' + ph + '"'
+          + ' data-ph-n="' + (ph ? '보내면 이어 띄운다' : '') + '">'
+          + '<span class="sc-whox" data-k="who" data-h="w' + n + '"><button class="tk-who" data-act="sheet"><span class="n">'
+          + n + '회차</span></button></span><div class="sc-log" role="log"></div></div>';
+      }
+      w.reply(w.lastLoad(), 200, fr('s1', 'gone', '2회차는 10:48 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다', 2)); await flush();
+      o.gone = [who.textContent, ta.placeholder, !!p.body.querySelector('.sc-whox')];
+      w.fire(); w.reply(w.lastLoad(), 200, fr('s2', 'waking', '', 3)); await flush();
+      o.wake = [who.textContent, ta.placeholder, !!p.body.querySelector('.sc-whox')];
+      /* 폰(판단 32 문턱)은 글쇠 꼬리를 뗀 짧은 안내 */
+      var q = talkPane({win: {matchMedia: function(m){ return {matches: m.indexOf('pointer:coarse') >= 0}; }}});
+      q.w.reply(q.w.lastLoad(), 200, fr('s1', 'gone', '2회차는 10:48 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다', 2));
+      await flush();
+      o.phone = q.a.ta.placeholder;
+      /* 보관 지난 회차 잠금 — 잠겨도 조각의 안내가 이긴다. 지금 줄이 서지 않으니 이 안내만 남는다(#2291 리뷰) */
+      var lk = '<div class="sc-frag" data-stamp="s3" data-block="gone" data-live="0" data-asked="1" data-wait="0"'
+        + ' data-sent="1000000" data-from="" data-lock="expired" data-ph="1회차는 보관 기간이 지나 이어 띄울 수 없다"'
+        + ' data-ph-n="보관 기간이 지났다"><span class="sc-whox" data-k="who" data-h="w1"><button class="tk-who"'
+        + ' data-act="sheet"><span class="n">1회차</span></button></span><div class="sc-log" role="log"></div></div>';
+      w.fire(); w.reply(w.lastLoad(), 200, lk); await flush();
+      o.lock = ta.placeholder;
+      q.w.fire(); q.w.reply(q.w.lastLoad(), 200, lk); await flush();
+      o.lockPhone = q.a.ta.placeholder;
+      return o;""", _PANE)
+    assert r["gone"] == ["2회차", "2회차는 10:48 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다", False]
+    assert r["wake"] == ["3회차", "지금 보내면 관제소가 들고 있다가 앞 글 다음에 넘긴다", False]
+    assert r["phone"] == "보내면 이어 띄운다"
+    assert r["lock"] == "1회차는 보관 기간이 지나 이어 띄울 수 없다" and r["lockPhone"] == "보관 기간이 지났다"
+
+
+def test_older_button_sets_from_and_drops_stamp():
+    """앞 회차 줄 — 누르면 `from` 이 그 단추의 `data-from` 이 되고, 기다리던 요청을 끊고 stamp 없이 곧바로 받는다.
+    그 뒤 받기에도 `from` 은 남는다."""
+    r = _run("""var aborted = 0, w = bootTalk(SRC, {win: {AbortController: function(){ this.signal = {};
+        this.abort = function(){ aborted++; }; }}});
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      press(w, {'data-act': 'older', 'data-from': '2026-12-01T10:00:00'});
+      var u = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      return {u: u, aborted: aborted, next: w.lastLoad().url};""")
+    assert "from=2026-12-01T10%3A00%3A00" in r["u"] and "stamp=" not in r["u"] and "wait=1" not in r["u"]
+    assert r["aborted"] == 1
+    assert "from=2026-12-01T10%3A00%3A00" in r["next"] and "stamp=s2" in r["next"]
+
+
+def test_before_button_keeps_the_smaller_offset_per_session():
+    """잘린 앞부분 단추(`data-before="<sid8>:<위치>"`) — sid8 마다 작은 값만 남겨 `before` 로 싣고 stamp 없이 받는다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      press(w, {'data-act': 'before', 'data-before': 'abcd1234:500'});
+      var u1 = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      press(w, {'data-act': 'before', 'data-before': 'abcd1234:900'});
+      var same = w.lastLoad().url;
+      press(w, {'data-act': 'before', 'data-before': 'abcd1234:100'});
+      return {u1: u1, same: same, u2: w.lastLoad().url};""")
+    assert "before=abcd1234%3A500" in r["u1"] and "stamp=" not in r["u1"]
+    assert "before=abcd1234%3A500" in r["same"]
+    assert "before=abcd1234%3A100" in r["u2"] and "stamp=" not in r["u2"]
+
+
+def test_sheet_switch_keeps_the_flow():
+    """받는 세션 시트(판단 23) — 라디오를 고르면 `[name=sid]` 값을 바꾸고 stamp 없이 곧바로 받는다. 흐름은 비우지 않는다."""
+    r = _run("""var dlg = {open: false, shown: 0, closed: 0, textContent: '', appendChild: function(){},
+        showModal: function(){ this.shown++; this.open = true; }, close: function(){ this.closed++; this.open = false; }};
+      var w = bootTalk(SRC, {pre: function(o){ o.root.sel['.tk-sheet'] = dlg; }});
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      press(w, {'data-act': 'sheet'});
+      w.emit(w.one.root, 'change', {target: {name: 'tk-sid', value: SID2, getAttribute: function(){ return null; }}});
+      return {sid: w.one.sel.value, url: w.lastLoad().url, kept: w.one.body._html.indexOf('sc-frag') >= 0,
+              shown: dlg.shown, closed: dlg.closed};""")
+    assert r["sid"] == sd.SID2 and r["url"] == f"/issues/7/talk/flow?sid={sd.SID2}"
+    assert r["kept"] is True and r["shown"] == 1 and r["closed"] == 1
+
+
+def test_goto_session_on_the_talk_face_keeps_the_flow_too():
+    """판정 C17 — 머리 칸의 [그 세션 보기](`goto-session`)도 시트와 같은 길이다(흐름을 안 비운다)."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      press(w, {'data-act': 'goto-session', 'data-sid': SID2});
+      return {sid: w.one.sel.value, url: w.lastLoad().url, kept: w.one.body._html.indexOf('sc-frag') >= 0};""")
+    assert r == {"sid": sd.SID2, "url": f"/issues/7/talk/flow?sid={sd.SID2}", "kept": True}
+
+
+def test_new_lines_chip_counts_flow_lines():
+    """16절 16 — 맨 아래 48px 안이면 따라 내려가고, 위로 올려 두었으면 「새 줄 n」 칩(n = 새로 선 흐름 줄 수)."""
+    r = _run("""var p = talkPane(), w = p.w, o = {};
+      w.reply(w.lastLoad(), 200, tflow('s1', ['a', 'b'])); await flush();
+      o.first = p.body.scrollTop;
+      p.body.scrollTop = 0;
+      w.fire(); w.reply(w.lastLoad(), 200, tflow('s2', ['a', 'b', 'c', 'd', 'e'])); await flush();
+      o.chip = [p.chip.hidden, p.chip.textContent];
+      p.body.scrollTop = 1000;
+      w.fire(); w.reply(w.lastLoad(), 200, tflow('s3', ['a', 'b', 'c', 'd', 'e', 'f'])); await flush();
+      o.follow = [p.body.scrollTop, p.chip.hidden];
+      o.tab = p.tab.children.length === 1 && p.tab.children[0].getAttribute('data-h');
+      return o;""", _PANE)
+    assert r["first"] == 700                      # 처음 자리는 맨 아래(해시 없음)
+    assert r["chip"][0] is False and r["chip"][1].endswith("새 줄 3") and "arrow_downward" in r["chip"][1]
+    assert r["follow"] == [1100, True]
+    assert r["tab"] == "s3"                       # 조각의 탭 상태(`.sc-tabx`)가 머리 `.tk-tabslot` 으로 간다
+
+
+def test_late_growth_keeps_the_bottom_until_a_hand_touches_the_flow():
+    """이슈 #2293 — 맨 아래에 선 뒤 흐름이 늦게 커지면(썸네일·글꼴) 크기 관찰이 맨 아래로 다시 굴린다. 흐름 위의 손(휠)이
+    붙듦을 풀어 그 뒤로는 끌어내리지 않고, 손으로 맨 아래까지 내리면 다시 붙는다."""
+    r = _run("""var ros = [];
+      function RO(cb){ this.cb = cb; this.on = []; ros.push(this); }
+      RO.prototype.observe = function(el){ this.on.push(el); };
+      RO.prototype.unobserve = function(el){ this.on = this.on.filter(function(x){ return x !== el; }); };
+      RO.prototype.disconnect = function(){ this.on = []; };
+      function hands(a){ var b = a.root.sel['.sc-body']; b.listeners = {};
+        b.addEventListener = function(t, f){ (b.listeners[t] = b.listeners[t] || []).push(f); }; }
+      var p = talkPane({win: {ResizeObserver: RO}, pre: hands}), w = p.w, o = {};
+      w.reply(w.lastLoad(), 200, tflow('s1', ['a', 'b'])); await flush();
+      o.first = p.body.scrollTop;
+      o.watched = ros.length === 1 && ros[0].on.length === 2 && ros[0].on[0] === p.body;
+      p.body.extra = 300; ros[0].cb();
+      o.grown = p.body.scrollTop;
+      w.emit(p.body, 'wheel'); p.body.scrollTop = 600; w.emit(p.body, 'scroll');
+      p.body.extra = 600; ros[0].cb();
+      o.handUp = p.body.scrollTop;
+      p.body.scrollTop = 1300; w.emit(p.body, 'scroll');
+      p.body.extra = 900; ros[0].cb();
+      o.back = p.body.scrollTop;
+      return o;""", _PANE)
+    assert r["first"] == 700                      # 처음 자리는 맨 아래(1200 - 500)
+    assert r["watched"] is True                   # 흐름 상자와 그 안 조각을 본다
+    assert r["grown"] == 1000                     # 300 커지면 따라 내려간다
+    assert r["handUp"] == 600                     # 손으로 올렸으면 커져도 그대로
+    assert r["back"] == 1600                      # 손으로 맨 아래까지 내리면 다시 붙는다
+
+
+def test_older_lines_on_top_keep_the_line_in_view():
+    """앞 회차를 받으면 위에 붙은 줄 높이만큼 내려 보던 줄을 그대로 둔다 — 새 줄 칩은 세지 않는다."""
+    r = _run("""var p = talkPane(), w = p.w;
+      w.reply(w.lastLoad(), 200, tflow('s1', ['a', 'b'])); await flush();
+      p.body.scrollTop = 0;
+      w.emit(p.a.root, 'click', {target: {closest: function(){ return {getAttribute: function(x){
+        return {'data-act': 'older', 'data-from': '2026-12-01T10:00:00'}[x] || null; }}; }}});
+      w.reply(w.lastLoad(), 200, tflow('s2', ['o1', 'o2', 'a', 'b'])); await flush();
+      return {top: p.body.scrollTop, chip: p.chip.hidden};""", _PANE)
+    assert r == {"top": 200, "chip": True}
+
+
+def test_hash_session_anchor_asks_from_s():
+    """판단 30 — 주소 해시가 `#s-<sid8>` 인데 첫 조각에 그 이음매가 없으면 `from=s:<sid8>` 로 한 번 더 받는다(stamp 없이)."""
+    r = _run("""var w = bootTalk(SRC, {win: {location: {hash: '#s-abcd1234'}}});
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      return {url: w.lastLoad().url, n: w.loads().length};""")
+    assert "from=s%3Aabcd1234" in r["url"] and "stamp=" not in r["url"] and r["n"] == 2
+
+
+def test_lock_swaps_send_for_launch_link_and_back():
+    """잠금(판단 26) — 조각의 `data-lock` 이 바뀌면 글 칸·클립을 막고 보내기 단추 대신 띄우기 링크를 보인다. 풀리면 되돌린다.
+    인계 중(`data-block="relay"`)이면 안내는 「다음 회차에 보낼 글」이다."""
+    r = _run("""var w = bootTalk(SRC), o = {};
+      w.reply(w.lastLoad(), 200, tfrag('s1', '', 'none')); await flush();
+      var link = w.one.form.children.filter(function(c){ return c.tagName === 'A'; })[0];
+      o.locked = [w.one.ta.disabled, w.one.pick.disabled, w.one.btn.hidden, !!link && !link.hidden,
+                  link && link.href, link && link.innerHTML.indexOf('세션 띄우기') >= 0];
+      w.one.ta.value = '글'; w.emit(w.one.form, 'submit'); o.posts = w.posts().length + w.xhrs.length;
+      w.reply(w.lastLoad(), 200, tfrag('s2').replace('data-block="idle"', 'data-block="relay"')); await flush();
+      o.open = [w.one.ta.disabled, w.one.pick.disabled, w.one.btn.hidden, link.hidden, w.one.ta.placeholder];
+      return o;""")
+    assert r["locked"] == [True, True, True, True, "/issues/7#launch", True] and r["posts"] == 0
+    assert r["open"] == [False, False, False, True, "다음 회차에 보낼 글"]
+
+
+def test_keyboard_fits_the_root_to_the_visual_viewport():
+    """판단 39 — `visualViewport` 의 높이·위치에 뿌리를 맞추고, 자판 몫(`innerHeight - vv.height`)이 120 을 넘으면 `kbd`."""
+    r = _run("""var ls = {}, vv = {height: 500, offsetTop: 30, addEventListener: function(t, f){ ls[t] = f; }};
+      var w = bootTalk(SRC, {win: {visualViewport: vv, innerHeight: 844}}), o = {};
+      o.open = [w.one.root.style.height, w.one.root.style.transform, !!w.one.cls.kbd];
+      vv.height = 800; vv.offsetTop = 0; ls.resize();
+      o.shut = [w.one.root.style.height, w.one.root.style.transform, !!w.one.cls.kbd, typeof ls.scroll];
+      return o;""")
+    assert r["open"] == ["500px", "translateY(30px)", True]
+    assert r["shut"] == ["800px", "", False, "function"]
+
+
+def test_scroll_place_is_saved_on_pagehide_and_its_window_comes_back():
+    """16절 29 — `pagehide` 때 `talk:<iid>` 에 흐름 자리(맨 아래인가·맨 위 줄 열쇠)와 편 줄 열쇠, 커서를 쓴다. 다시 열면 그
+    커서로 받는다. sessionStorage 가 던져도 넘어지지 않는다."""
+    r = _run("""var store = {}, ls = {};
+      var ss = {getItem: function(k){ return k in store ? store[k] : null; }, setItem: function(k, v){ store[k] = v; }};
+      var win = {sessionStorage: ss, addEventListener: function(t, f){ ls[t] = f; }};
+      var w = bootTalk(SRC, {win: win});
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      press(w, {'data-act': 'older', 'data-from': '2026-12-01T10:00:00'});
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      ls.pagehide();
+      var saved = JSON.parse(store['talk:7']);
+      var again = bootTalk(SRC, {win: {sessionStorage: ss}});
+      var bad = bootTalk(SRC, {win: {get sessionStorage(){ throw new Error('막힘'); }, addEventListener: function(t, f){ ls[t] = f; }}});
+      bad.reply(bad.lastLoad(), 200, tfrag('s1')); await flush(); ls.pagehide();
+      return {from: saved.from, open: saved.open, url: again.lastLoad().url, bad: bad.loads().length};""")
+    assert r["from"] == "2026-12-01T10:00:00" and r["open"] == []
+    assert "from=2026-12-01T10%3A00%3A00" in r["url"]
+    assert r["bad"] == 2
+
+
+def test_team_talk_face_without_a_form_still_loads_the_flow():
+    """팀 모드 대화 면은 폼도 숨은 `sid` 칸도 없다(보기만, 판정 C18) — 그래도 묶여 흐름을 받고(빈 sid 면 서버가 기본 받는
+    세션을 고른다), 끊기면 지금 줄이 「상태 모름」이 된다."""
+    r = _run("""var w = bootTalk(SRC, {pre: function(o){ delete o.root.sel['form.sc-form']; delete o.root.sel['[name=sid]']; }});
+      var u1 = w.lastLoad() && w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      var u2 = w.lastLoad().url;
+      w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
+      return {u1: u1, u2: u2, off: w.one.mid.innerHTML.indexOf('상태 모름') > 0};""")
+    assert r["u1"] == "/issues/7/talk/flow?sid=" and "stamp=s1" in r["u2"] and r["off"] is True
+
+
+def test_saved_open_lines_come_back_after_the_first_fragment():
+    """16절 29 — 다시 연 면의 첫 조각 뒤 남긴 편 줄(`details`)을 다시 펴고 남긴 자리(맨 아래)로 간다. 다른 `?session=` 꼴로
+    남긴 자리는 안 쓴다."""
+    r = _run("""var store = {'talk:7': JSON.stringify({session: '', bottom: true, open: ['d1'], from: '', before: {}})};
+      var ss = {getItem: function(k){ return k in store ? store[k] : null; }, setItem: function(k, v){ store[k] = v; }};
+      var p = talkPane({win: {sessionStorage: ss}}), w = p.w;
+      var html = tflow('s1', ['a']).replace('</div></div>', '</div><details class="ln fold" data-k="d1" data-h="1"></details></div>');
+      w.reply(w.lastLoad(), 200, html); await flush();
+      var d = p.body.querySelector('[data-k=d1]');
+      store['talk:7'] = JSON.stringify({session: 'abcd1234', open: ['d1']});
+      var q = talkPane({win: {sessionStorage: ss}});
+      q.w.reply(q.w.lastLoad(), 200, html); await flush();
+      return {open: d.open, top: p.body.scrollTop, other: q.body.querySelector('[data-k=d1]').open};""", _PANE)
+    assert r == {"open": True, "top": 700, "other": False}
+
+
+# ── 도구 보기 세 방식·묶음·배치 세션 펼침·글쇠 o(Task 11, 판단 4·8·47·57·58) ───────────────────────────────────────
+
+_VIEW = r"""
+/* 머리 손잡이 가짜 — 세 칸(`[data-act=view-set]`)과 좁은 창 단추(`.tk-view1` 의 아이콘 `.msr`) */
+function attrEl(tag, at){ var x = new El(tag); x.at = at || {};
+  x.getAttribute = function(a){ return a in this.at ? this.at[a] : null; };
+  x.setAttribute = function(a, v){ this.at[a] = String(v); }; return x; }
+function heads(o){
+  o.segs = ['b', 'l', 'a'].map(function(v){ return attrEl('BUTTON', {'data-act': 'view-set', 'data-v': v}); });
+  o.one = attrEl('BUTTON', {'data-act': 'view'}); o.ic = new El('SPAN'); o.one.sel['.msr'] = o.ic;
+  o.root.sel['.tk-view1'] = o.one;
+  o.root.querySelectorAll = function(s){ return s === '[data-act=view-set]' ? o.segs : []; };
+}
+function mem(init){ var store = init || {};
+  return {store: store, ls: {getItem: function(k){ return k in store ? store[k] : null; }, setItem: function(k, v){ store[k] = v; }}}; }
+function tvs(o){ return Object.keys(o.cls).filter(function(c){ return c.indexOf('tv-') === 0; }).sort(); }
+function shot(o){ return [tvs(o), o.segs.map(function(s){ return s.getAttribute('aria-pressed'); }), o.ic.textContent, o.one.title,
+  o.one.getAttribute('aria-label')]; }
+"""
+
+
+def test_view_cycle_persists_per_device():
+    r = _run("""var store = {}, w = bootTalk(SRC, {win: {localStorage: {getItem: function(k){ return store[k] || null; },
+        setItem: function(k, v){ store[k] = v; }}}});
+      w.win.talkView.cycle(); w.win.talkView.cycle(); return {v: store['talk:view']};""")
+    assert r == {"v": "a"}
+
+
+def test_view_set_marks_the_root_and_both_handles():
+    """판단 4·47·57 — 기기에 남긴 값(`talk:view`)으로 시작해 뿌리 class 하나(`tv-b`·`tv-l`·`tv-a`)를 단다. 세 칸은
+    `aria-pressed`, 좁은 창 단추는 지금 방식 아이콘 하나 + `title`·`aria-label` 「도구 보기: X」(#2291). 칸을 누르면 그 값,
+    단추는 다음."""
+    r = _run("""var m = mem({'talk:view': 'a'}), w = bootTalk(SRC, {win: {localStorage: m.ls}, pre: heads}), o = w.one, r = {};
+      r.boot = shot(o);
+      press(w, {'data-act': 'view-set', 'data-v': 'l'}); r.set = shot(o).concat([m.store['talk:view']]);
+      press(w, {'data-act': 'view'}); r.cyc = shot(o).concat([m.store['talk:view']]);
+      w.win.talkView.set('zz'); r.bad = tvs(o);
+      w.win.talkView.set('b'); r.api = [tvs(o), m.store['talk:view']];
+      return r;""", _VIEW)
+    assert r["boot"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침", "도구 보기: 전부 펼침"]
+    assert r["set"] == [["tv-l"], ["false", "true", "false"], "format_list_bulleted", "도구 보기: 줄마다", "도구 보기: 줄마다", "l"]
+    assert r["cyc"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침", "도구 보기: 전부 펼침", "a"]
+    assert r["bad"] == ["tv-a"]
+    assert r["api"] == [["tv-b"], "b"]
+
+
+def test_view_defaults_to_bundle_when_storage_is_empty_bad_or_blocked():
+    """저장소가 없거나 모르는 값이거나 던져도 묶음(`b`)으로 시작하고, 돌리기도 넘어지지 않는다."""
+    r = _run("""var a = bootTalk(SRC, {pre: heads}), b = bootTalk(SRC, {win: {localStorage: mem({'talk:view': 'zz'}).ls}, pre: heads});
+      var c = bootTalk(SRC, {win: {get localStorage(){ throw new Error('막힘'); }}, pre: heads});
+      var o = [tvs(a.one), tvs(b.one), tvs(c.one)];
+      c.win.talkView.cycle(); o.push(tvs(c.one));
+      return o;""", _VIEW)
+    assert r == [["tv-b"], ["tv-b"], ["tv-b"], ["tv-l"]]
+
+
+_BUNDLE = r"""
+/* 묶음 한 벌 — `.tb` 와 그 머리 `.tg`(열쇠 없음, `aria-expanded` 는 머리가 든다) */
+function bundle(k, h, cls){ var tb = new D(k, h, cls), tg = new D('', '', ['tg']);
+  tg.parentNode = tb; tb.tg = tg; tb.querySelector = function(s){ return s === '.tg' ? tg : null; }; return tb; }
+"""
+
+
+def test_bundle_open_survives_merge():
+    """Task 7 리뷰 넘김 1 — 편 묶음(`.tb.open`)은 줄이 더 붙어 지문이 바뀌어도(노드가 갈려도) 편 채다. 머리 `.tg` 의
+    `aria-expanded` 도 따른다. 접힌 묶음은 접힌 채다."""
+    from test_sessionchat_js import _DIV, _TREE
+    r = _run(_TREE + _DIV + _BUNDLE + """var w = boot(SRC), old = new N('root'), neu = new N('root');
+      old.insertBefore(bundle('b:t1', '1', ['tb', 'open']), null); old.insertBefore(bundle('b:t2', '1', ['tb']), null);
+      neu.insertBefore(bundle('b:t1', '2', ['tb']), null); neu.insertBefore(bundle('b:t2', '2', ['tb']), null);
+      w.win.scMerge(old, neu);
+      return old.children.map(function(c){ return [c.k, c.h, c.cls(), c.tg.getAttribute('aria-expanded')]; });""")
+    assert r == [["b:t1", "2", "open tb", "true"], ["b:t2", "2", "tb", "false"]]
+
+
+def test_bundle_head_toggles_only_that_bundle_and_remembers_nothing():
+    """판단 8 — 묶음 머리 누름·Enter·Space 는 그 묶음의 `open` 만 바꾼다(`aria-expanded` 는 머리). 보기 방식은 그대로, 기기에
+    남기지 않는다."""
+    from test_sessionchat_js import _DIV, _TREE
+    r = _run(_TREE + _DIV + _BUNDLE + """var m = mem(), w = bootTalk(SRC, {win: {localStorage: m.ls}}), tb = bundle('b:t1', '1', ['tb']), o = {};
+      w.emit(w.one.root, 'click', {target: {closest: function(){ return tb.tg; }}});
+      o.click = [tb.cls(), tb.tg.getAttribute('aria-expanded')];
+      var e1 = w.emit(w.one.root, 'keydown', {key: 'Enter', target: tb.tg});
+      o.enter = [tb.cls(), tb.tg.getAttribute('aria-expanded'), e1.defaultPrevented];
+      var e2 = w.emit(w.one.root, 'keydown', {key: ' ', target: tb.tg});
+      o.space = [tb.cls(), e2.defaultPrevented];
+      o.view = [tvs(w.one), Object.keys(m.store)];
+      return o;""", _VIEW)
+    assert r["click"] == ["open tb", "true"]
+    assert r["enter"] == ["tb", "false", True]
+    assert r["space"] == ["open tb", True]
+    assert r["view"] == [["tv-b"], []]
+
+
+_SFOLD = r"""
+/* 배치 세션 이음매 하나와 그 세션 줄 하나 — 이음매 지문 `h` 가 바뀌면(살아 있는 셈) 노드가 갈린다 */
+function sfoldFrag(stamp, h){
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="idle" data-live="1" data-asked="1" data-wait="0"'
+    + ' data-sent="1000000" data-from=""><div class="sc-log" role="log">'
+    + '<div class="seam sfold" data-k="s:0000000a" data-h="' + h + '" role="button" tabindex="0" aria-expanded="false"></div>'
+    + '<div class="ln tool" data-k="t:1" data-h="1" data-fold="0000000a"></div></div></div>';
+}
+function unfoldStyle(p){ return p.a.root.children.filter(function(c){ return c.id === 'tk-unfold'; })[0]; }
+"""
+
+_HIDE = ".talk.tv-b#sessionchat .sc-log>[data-fold]"
+
+
+def test_batch_session_unfold_rewrites_one_style_and_survives_the_repaint():
+    """판단 58 — 묶음 보기는 배치 세션 줄(`[data-fold]`)을 숨기고, 접힌 이음매를 누르면 그 sid8 만 `<style id="tk-unfold">` 규칙
+    에서 뺀다(줄 노드는 안 건드린다). 이음매 셈이 바뀌어 노드가 갈려도 편 채(`aria-expanded`), 다시 누르면 접는다. 줄마다
+    보기에서는 접지 않고 누름도 아무 일 없다. 펼침은 면을 떠날 때 남기지 않는다(기억 안 함)."""
+    r = _run("""var store = {}, ls = {}, o = {};
+      var ss = {getItem: function(k){ return k in store ? store[k] : null; }, setItem: function(k, v){ store[k] = v; }};
+      var p = talkPane({win: {sessionStorage: ss, addEventListener: function(t, f){ ls[t] = f; }}}), w = p.w;
+      w.reply(w.lastLoad(), 200, sfoldFrag('s1', '1')); await flush();
+      var st = unfoldStyle(p), seam = p.body.querySelector('.seam'), line = p.body.querySelector('[data-k="t:1"]');
+      function hit(x){ w.emit(p.a.root, 'click', {target: {closest: function(){ return x; }}}); }
+      o.first = [st.textContent, seam.getAttribute('aria-expanded')];
+      hit(seam); o.open = [st.textContent, seam.getAttribute('aria-expanded')];
+      w.fire(); w.reply(w.lastLoad(), 200, sfoldFrag('s2', '2')); await flush();
+      var seam2 = p.body.querySelector('.seam');
+      o.repaint = [seam2 !== seam, seam2.getAttribute('aria-expanded'), st.textContent, p.body.querySelector('[data-k="t:1"]') === line,
+                   Object.keys(line.at).sort()];
+      ls.pagehide(); o.saved = JSON.parse(store['talk:7']).open;
+      hit(seam2); o.shut = [st.textContent, seam2.getAttribute('aria-expanded')];
+      w.win.talkView.set('l'); o.line = [seam2.getAttribute('aria-expanded')];
+      hit(seam2); o.line.push(st.textContent);
+      o.styles = p.a.root.children.filter(function(c){ return c.id === 'tk-unfold'; }).length;
+      return o;""", _PANE + _SFOLD)
+    assert r["first"] == [_HIDE + "{display:none}", "false"]
+    assert r["open"] == [_HIDE + ':not([data-fold="0000000a"]){display:none}', "true"]
+    assert r["repaint"] == [True, "true", _HIDE + ':not([data-fold="0000000a"]){display:none}', True,
+                            ["class", "data-fold", "data-h", "data-k"]]
+    assert r["saved"] == []
+    assert r["shut"] == [_HIDE + "{display:none}", "false"]
+    assert r["line"] == ["true", _HIDE + "{display:none}"]
+    assert r["styles"] == 1
+
+
+def test_o_key_cycles_the_tool_view_and_is_listed():
+    """글쇠 `o` — 대화 면(`window.talkView` 가 있을 때)만 막고 돌린다(코드 화면의 `o` 는 그대로 annot.js 몫). 도움말 겹침은
+    대화 면 뿌리(`.sc.talk`, 판정 C14)가 있을 때만, /keys 표에 한 행."""
+    import keys_page
+    src = ui.KEYS_JS
+    assert "case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;" in src
+    assert "if(q('.sc.talk'))out.push(['o','도구 보기 바꾸기 — 묶음·줄마다·전부 펼침']);" in src
+    assert "#sessionchat.talk" not in src
+    assert ("<kbd>o</kbd> 대화 면", "대화 면의 도구 보기를 묶음 → 줄마다 → 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만") \
+        in keys_page.FIXED
+
+
+def test_inner_fold_stays_open_when_its_line_is_replaced():
+    """Task 7 리뷰 넘김 3 — 「커밋 n건」 줄에 커밋이 붙어 지문이 바뀌어도 안쪽 접이(줄 열쇠를 딴 `data-k`)는 편 채다."""
+    from test_sessionchat_js import _MINI
+    r = _run(_MINI + """var w = boot(SRC);
+      function line(h){ return new E('div', {'class': 'ln hist', 'data-k': 'h:commits:a', 'data-h': h},
+        [new E('details', {'class': 'more', 'data-k': 'h:commits:a:more'})]); }
+      var old = new E('div', {}, [line('1')]); old.children[0].children[0].open = true;
+      w.win.scMerge(old, new E('div', {}, [line('2')]));
+      return [old.children[0].getAttribute('data-h'), old.children[0].children[0].open];""")
+    assert r == ["2", True]
+
+
+_IO = r"""
+/* 가짜 관찰자 — 지켜보는 줄을 적어 두고, 시험이 `ioFire()` 로 「보인다」를 알린다 */
+var IOS = [];
+function FakeIO(cb){ this.cb = cb; this.on = []; IOS.push(this); }
+FakeIO.prototype.observe = function(el){ this.on.push(el); };
+FakeIO.prototype.unobserve = function(el){ this.on = this.on.filter(function(x){ return x !== el; }); };
+FakeIO.prototype.disconnect = function(){ this.on = []; };
+function watched(){ return IOS.reduce(function(n, o){ return n + o.on.length; }, 0); }
+function ioFire(){ IOS.forEach(function(o){ o.cb(o.on.map(function(el){ return {target: el, isIntersecting: true}; })); }); }
+/* 이음매 자리 — `data-top` 이 상자 위 끝에서 그 줄 머리까지(흐름 상자는 0) */
+E.prototype.getBoundingClientRect = function(){ var t = +(this.at['data-top'] || 0); return {top: t, bottom: t + 10, height: 10}; };
+function olderLine(f){ return '<div class="older" data-k="older" data-h="' + f + '"><button class="btn ghost" type="button"'
+  + ' data-act="older" data-from="' + f + '">앞</button></div>'; }
+"""
+
+
+def test_hash_anchor_lands_on_the_seam_before_older_lines_load_by_themselves():
+    """리뷰 Important 1 — 해시 이음매를 찾는 받기(`from=s:<sid8>`) 동안은 흐름이 맨 위라 앞 회차 줄이 보인다. 관찰자를 그 전에
+    켜면 그 줄이 커서를 바꿔 이음매 조각을 버리고 맨 아래로 간다. 처음 자리를 잡은 뒤에만 그 줄을 지켜본다."""
+    r = _run("""var p = talkPane({win: {location: {hash: '#s-abcd1234'}, IntersectionObserver: FakeIO}}), w = p.w, o = {};
+      w.reply(w.lastLoad(), 200, tflow('s1', ['a']).replace('<div class="sc-log" role="log">',
+        '<div class="sc-log" role="log">' + olderLine('2026-12-01T10:00:00'))); await flush();
+      var c = w.lastLoad();
+      o.anchor = [c.url.indexOf('from=s%3Aabcd1234') > 0, watched()];
+      ioFire();
+      o.still = w.lastLoad() === c;
+      w.reply(c, 200, tflow('s2', ['a']).replace('<div class="sc-log" role="log">', '<div class="sc-log" role="log">'
+        + olderLine('2026-11-30T10:00:00') + '<div class="seam" id="s-abcd1234" data-k="s:abcd1234" data-h="1" data-top="300"></div>'));
+      await flush();
+      o.after = [p.body.scrollTop, watched()];
+      return o;""", _PANE + _IO)
+    assert r["anchor"] == [True, 0]                 # 이음매를 찾는 동안은 앞 회차 줄을 안 지켜본다
+    assert r["still"] is True                       # 그래서 이음매 받기가 그대로 산다
+    assert r["after"] == [300, 1]                   # 이음매로 가고, 그 뒤에야 지켜본다
+
+
+def test_open_sheet_is_not_replaced_by_the_one_second_update():
+    """리뷰 Minor 2(controller 가 Important 로 — GC 「열린 시트」) — 시트가 열린 동안 상태 글이 바뀐 조각이 와도 시트 몸통 노드를
+    그대로 둔다(고르던 라디오의 초점이 안 빠진다). 몸통은 흐름에도 남지 않는다. 닫은 뒤 오는 조각은 바꾼다."""
+    r = _run("""var dlg = new E('dialog', {}), o = {};
+      dlg.showModal = function(){ this.open = true; }; dlg.close = function(){ this.open = false; };
+      var p = talkPane({pre: function(a){ a.root.sel['.tk-sheet'] = dlg; }}), w = p.w;
+      function sh(stamp, word){ return tflow(stamp, ['a']).replace('<div class="sc-log"', '<div class="sc-sheetx" data-k="sheet" data-h="'
+        + word + '"><label class="r"><input type="radio" name="tk-sid" value="x"><span class="stw">' + word + '</span></label></div>'
+        + '<div class="sc-log"'); }
+      w.reply(w.lastLoad(), 200, sh('s1', '쉬는 중')); await flush();
+      var first = dlg.children[0];
+      w.emit(p.a.root, 'click', {target: {closest: function(){ return {getAttribute: function(x){ return x === 'data-act' ? 'sheet' : null; }}; }}});
+      w.fire(); w.reply(w.lastLoad(), 200, sh('s2', '작업 중')); await flush();
+      o.open = [dlg.open, dlg.children[0] === first, dlg.children.length, !!p.body.querySelector('.sc-sheetx')];
+      dlg.close();
+      w.fire(); w.reply(w.lastLoad(), 200, sh('s3', '쉬는 중 ')); await flush();
+      o.shut = [dlg.children[0] !== first, dlg.children[0].getAttribute('data-h')];
+      return o;""", _PANE + _IO)
+    assert r["open"] == [True, True, 1, False]
+    assert r["shut"] == [True, "쉬는 중 "]
+
+
+def test_pending_bubble_survives_repaint_and_leaves_when_the_server_line_lands():
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '사진 간다'; w.emit(w.one.form, 'submit');
+      var x = w.xhrs[0], before = w.pendCount();
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      var still = w.pendCount();
+      x.respond(200, JSON.stringify({ok: true, mid: 'c0000000e', state: 'sent'})); await flush();
+      w.reply(w.lastLoad(), 200, tfrag('s3').replace('<div class="sc-log">',
+        '<div class="sc-log"><div class="ln mine" data-k="m:c0000000e" data-h="1"></div>')); await flush();
+      return {ta: w.one.ta.value, before: before, still: still, after: w.pendCount()};""")
+    assert r == {"ta": "", "before": 1, "still": 1, "after": 0}
+
+
+def test_withdraw_puts_text_back():
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '돌아올 글'; w.emit(w.one.form, 'submit'); w.xhrs[0].fail(); await flush();
+      w.clickPend('pend-withdraw'); return {ta: w.one.ta.value, n: w.pendCount()};""")
+    assert r == {"ta": "돌아올 글", "n": 0}
+
+
+
+_FILES = r"""
+var MB = 1048576;
+function pics(){ return [{name: 'a.jpg', type: 'image/jpeg', size: 3.5 * MB}, {name: 'b.jpg', type: 'image/jpeg', size: 3.5 * MB}]; }
+function pickFiles(w, list){ w.one.pick.files = list; w.emit(w.one.pick, 'change'); }
+/* 가짜 sessionStorage·IndexedDB — 쓴 것을 `ss`·`db` 에 남긴다 */
+function store(ss){ return {getItem: function(k){ return k in ss ? ss[k] : null; }, setItem: function(k, v){ ss[k] = String(v); },
+  removeItem: function(k){ delete ss[k]; }}; }
+function idb(db){
+  return {open: function(){
+    var rq = {}, conn = {createObjectStore: function(){}, close: function(){}, transaction: function(){
+      var t = {objectStore: function(){ return {put: function(v, k){ db[k] = v; }, 'delete': function(k){ delete db[k]; },
+        get: function(k){ var q = {}; setImmediate(function(){ q.result = db[k]; if (q.onsuccess) q.onsuccess(); }); return q; }}; }};
+      return t; }};
+    rq.result = conn; setImmediate(function(){ if (rq.onsuccess) rq.onsuccess(); }); return rq;
+  }};
+}
+"""
+
+
+def test_chips_show_preview_or_size_with_a_remove_button_and_a_total():
+    """판단 35 — 고른 파일마다 칩(그림은 미리보기, 그 밖은 `description` + 크기, [빼기] 숨은 글 「빼기」) + 끝에 「n개 · 합계 x.xMB」.
+    [빼기]를 누르면 그 파일만 빠진다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      pickFiles(w, [{name: 'a.jpg', type: 'image/jpeg', size: 3.5 * MB}, {name: 'r.pdf', type: 'application/pdf', size: MB}]);
+      var kids = w.one.prev.children, o = {};
+      o.n = kids.length;
+      o.img = kids[0].children[0].tagName;
+      o.doc = kids[1].children[0].innerHTML;
+      o.x = [kids[0].children[1].title, kids[0].children[1].innerHTML.indexOf('빼기') >= 0];
+      o.sum = kids[2].textContent;
+      kids[0].children[1].onclick();
+      o.left = [w.one.prev.children.length, w.one.prev.children[1].textContent];
+      return o;""", _FILES)
+    assert r["n"] == 3 and r["img"] == "IMG"
+    assert "description" in r["doc"] and "1.0MB" in r["doc"]
+    assert r["x"] == ["빼기", True]
+    assert r["sum"] == "2개 · 합계 4.5MB"
+    assert r["left"] == [2, "1개 · 합계 1.0MB"]
+
+
+def test_send_posts_by_xhr_and_shows_the_upload_bubble_at_once():
+    """판단 36 — 보내기는 XMLHttpRequest 로 같은 POST(`Accept: application/json`). 누르는 즉시 `.tk-pend` 에 말풍선(열쇠 `p:<n>`,
+    「올리는 중 0.0MB / 7.0MB」, 그림마다 막대, [올리기 그만]), 입력칸과 칩은 곧바로 빈다. fetch POST 는 없다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '오류 화면'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
+      var x = w.xhrs[0], b = w.one.pend.children[0];
+      var o = {req: [x.method, x.url, x.headers.Accept], parts: x.body.parts.map(function(p){ return p[0] + '=' + p[1]; }),
+               posts: w.posts().length, ta: w.one.ta.value, prev: w.one.prev.children.length, k: b.dataset.k, cls: b.className,
+               up: b.innerHTML.indexOf('올리는 중 <span class="tk-upn">0.0MB</span> / 7.0MB') >= 0,
+               bars: b.innerHTML.split('class="bar"').length - 1, abort: b.innerHTML.indexOf('data-act="pend-abort"') >= 0,
+               txt: b.innerHTML.indexOf('오류 화면') >= 0};
+      x.progress(4 * MB, 7 * MB + 1000);
+      x.respond(200, JSON.stringify({ok: true, mid: 'c1', state: 'sent'})); await flush();
+      o.sent = [w.pendCount(), b.innerHTML.indexOf('7.0MB</span> / 7.0MB') >= 0, b.innerHTML.indexOf('pend-abort') < 0,
+                b.innerHTML.split('width:100%').length - 1];
+      return o;""", _FILES)
+    assert r["req"] == ["POST", "/issues/7/sessionchat", "application/json"]
+    assert r["parts"] == ["token=tok", f"sid={sd.SID}", "text=오류 화면", "img=a.jpg", "img=b.jpg"]
+    assert r["posts"] == 0 and r["ta"] == "" and r["prev"] == 0
+    assert r["k"] == "p:1" and r["cls"] == "ln mine pend"
+    assert r["up"] and r["bars"] == 2 and r["abort"] and r["txt"]
+    assert r["sent"] == [1, True, True, 2]
+
+
+def test_failure_without_mid_offers_resend_with_the_same_form_and_withdraw():
+    """판단 37 — mid 없는 실패(4xx·5xx·네트워크)는 그 말풍선이 「전달 안 됨 · {까닭}」 + [다시 보내기]·[거두기](테두리 `--danger` 는
+    `bad`). 다시 보내기는 같은 FormData 를 새 요청으로 올린다. 1초 갱신이 와도 말풍선은 남는다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '글'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(400, JSON.stringify({error: '파일이 너무 크다'})); await flush();
+      var b = w.one.pend.children[0], o = {};
+      o.bad = [b.className, b.innerHTML.indexOf('전달 안 됨 · <span class="why">파일이 너무 크다</span>') >= 0,
+               b.innerHTML.indexOf('data-act="pend-resend"') >= 0, b.innerHTML.indexOf('data-act="pend-withdraw"') >= 0,
+               b.innerHTML.indexOf('class="bar"') < 0];
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      o.kept = w.pendCount();
+      w.xhrs[0].fail();
+      w.clickPend('pend-resend');
+      o.again = [w.xhrs.length, w.xhrs[1].body === w.xhrs[0].body, b.className, b.innerHTML.indexOf('pend-abort') >= 0];
+      w.xhrs[1].fail(); await flush();
+      o.net = b.innerHTML.indexOf('전달 안 됨 · <span class="why">관제소에 닿지 못했다</span>') >= 0;
+      return o;""", _FILES)
+    assert r["bad"] == ["ln mine pend bad", True, True, True, True]
+    assert r["kept"] == 1
+    assert r["again"] == [2, True, "ln mine pend", True]
+    assert r["net"] is True
+
+
+def test_abort_returns_text_and_files_in_front_of_what_was_typed_since():
+    """올리기 그만 — 요청을 끊고 말풍선을 걷고 글·파일을 입력칸으로 되돌린다. 그 사이 쓴 글이 있으면 되돌린 글 뒤에 줄바꿈으로
+    붙는다. 끊은 요청의 늦은 응답은 무시한다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '먼저 글'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
+      w.one.ta.value = '새 글';
+      w.clickPend('pend-abort');
+      var o = {aborted: w.xhrs[0].aborted, n: w.pendCount(), ta: w.one.ta.value, chips: w.one.prev.children.length};
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c2'})); await flush();
+      o.late = w.pendCount();
+      return o;""", _FILES)
+    assert r == {"aborted": True, "n": 0, "ta": "먼저 글\n새 글", "chips": 3, "late": 0}
+
+
+def test_failed_with_mid_waits_for_the_server_line_and_retarget_goes_to_the_note_line():
+    """502 `state:"failed"` 도 mid 가 있으면 그 글은 기록에 섰다 — 말풍선은 「전달 안 됨」(`bad`)으로 섰다가 그 줄이 설 때 걷힌다
+    (「전달 안 됨」을 두 번 안 그린다). `retarget` 이 있으면 알림 줄에 그 `note`."""
+    r = _run("""var ns; var w = bootTalk(SRC, {pre: function(o){ ns = new El('DIV'); o.root.sel['.sc-noteslot'] = ns; }});
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '다음 회차에'; w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(502, JSON.stringify({error: '다음 회차가 아직 안 떴다', mid: 'c3', state: 'failed'})); await flush();
+      var o = {bad: w.one.pend.children[0].className, n: w.pendCount()};
+      w.one.ta.value = '둘째'; w.emit(w.one.form, 'submit');
+      w.xhrs[1].respond(200, JSON.stringify({ok: true, mid: 'c4', retarget: {sid: SID2, note: '3회차로 보냈다'}})); await flush();
+      o.note = ns.innerHTML.indexOf('3회차로 보냈다') >= 0;
+      w.reply(w.lastLoad(), 200, tfrag('s3').replace('<div class="sc-log">',
+        '<div class="sc-log"><div class="ln mine" data-k="m:c3" data-h="1"></div><div class="ln mine" data-k="m:c4" data-h="1"></div>'));
+      await flush();
+      o.after = w.pendCount();
+      return o;""", _FILES)
+    assert r == {"bad": "ln mine pend bad", "n": 1, "note": True, "after": 0}
+
+
+def test_unlanded_bubble_leaves_after_the_linger_window():
+    """mid 를 받고도 그 줄이 흐름에 안 서는 보기(`?session=` 에서 다른 세션으로 넘긴 글)는 30초 뒤 걷는다."""
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '글'; w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c5'})); await flush();
+      w.tick(29000); w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      var before = w.pendCount();
+      w.tick(2000); w.reply(w.lastLoad(), 200, tfrag('s3')); await flush();
+      return [before, w.pendCount()];""", _FILES)
+    assert r == [1, 0]
+
+
+def test_draft_text_and_files_survive_leaving_the_face_and_clear_on_send():
+    """16절 29 — 글은 `sessionStorage` `talk:draft:<iid>`(입력마다), 고른 파일은 IndexedDB(`File` 배열, 열쇠 iid). 다시 열면 둘 다
+    돌아오고, 보내면 둘 다 지운다."""
+    r = _run("""var ss = {'talk:draft:7': '쓰던 글'}, db = {'7': pics()};
+      var w = bootTalk(SRC, {win: {sessionStorage: store(ss), indexedDB: idb(db)}}); await flush(); await flush();
+      var o = {ta: w.one.ta.value, chips: w.one.prev.children.length};
+      w.one.ta.value = '쓰던 글 더'; w.emit(w.one.ta, 'input');
+      o.saved = ss['talk:draft:7'];
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.emit(w.one.form, 'submit'); await flush(); await flush();
+      o.cleared = ['talk:draft:7' in ss, '7' in db];
+      return o;""", _FILES)
+    assert r == {"ta": "쓰던 글", "chips": 3, "saved": "쓰던 글 더", "cleared": [False, False]}
+
+
+_SIDF = r"""
+/* 받는 세션을 싣는 흐름 조각 — 서버가 고른 받는 세션(`data-sid`) */
+function sfrag(stamp, s, lock){ return tfrag(stamp, '', lock).replace(' data-lock=', ' data-sid="' + s + '" data-lock='); }
+function sentSid(x){ return x.body.parts.filter(function(p){ return p[0] === 'sid'; })[0][1]; }
+"""
+
+
+def test_unpicked_target_follows_the_fragment_when_a_session_appears():
+    """최종 리뷰 I1 장면 A — 세션 없이 연 면(숨은 칸 `sid=""`)에 세션이 뜨면 1초 갱신 조각의 `data-sid` 를 따른다. 보내기와
+    조작(멈춤)이 그 세션으로 간다(400 「세션 ID 꼴이 아니다」가 아니다). 고른 적이 없으니 흐름은 빈 sid 로 받는다(서버가 고른다)."""
+    r = _run("""var w = bootTalk(SRC, {sid: ''}), o = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', '', 'none')); await flush();
+      o.u1 = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, sfrag('s2', SID2, '')); await flush();
+      o.sel = w.one.sel.value;
+      o.u2 = w.lastLoad().url;
+      w.one.ta.value = '새 세션에'; w.emit(w.one.form, 'submit');
+      o.sent = sentSid(w.xhrs[0]);
+      press(w, {'data-act': 'stop'});
+      o.stop = w.posts()[0].o.body.split('&').filter(function(x){ return /^sid=/.test(x); })[0];
+      return o;""", _SIDF)
+    assert r["u1"].startswith("/issues/7/talk/flow?sid=&") and r["u2"].startswith("/issues/7/talk/flow?sid=&")
+    assert r["sel"] == sd.SID2 and r["sent"] == sd.SID2 and r["stop"] == f"sid={sd.SID2}"
+
+
+def test_retarget_moves_the_target_to_the_new_generation():
+    """최종 리뷰 I1 장면 B — 인계 중 보낸 글의 응답이 `retarget.sid` 를 주면 받는 세션을 그 세션으로 바꾼다(설계 6.7). 다음 글은
+    새 세대로 간다. 알림 줄의 `note` 는 바꾼 뒤에도 남는다."""
+    r = _run("""var ns; var w = bootTalk(SRC, {pre: function(o){ ns = new El('DIV'); o.root.sel['.sc-noteslot'] = ns; }}), o = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', SID, '')); await flush();
+      w.one.ta.value = '첫 글'; w.emit(w.one.form, 'submit');
+      o.first = sentSid(w.xhrs[0]);
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c7', state: 'sent',
+                                             retarget: {sid: SID2, note: '인계 중 — 2회차로 보낸다'}})); await flush();
+      o.sel = w.one.sel.value;
+      o.note = ns.innerHTML.indexOf('2회차로 보낸다') >= 0;
+      w.one.ta.value = '둘째 글'; w.emit(w.one.form, 'submit');
+      o.second = sentSid(w.xhrs[1]);
+      return o;""", _SIDF)
+    assert r == {"first": sd.SID, "sel": sd.SID2, "note": True, "second": sd.SID2}
+
+
+def test_sheet_pick_wins_over_the_fragment_sid():
+    """고친 뒤 양 상태 — 사람이 시트로 고른 받는 세션(옛 세대도)은 1초 갱신 조각의 `data-sid` 가 바꾸지 않는다. 흐름도 그 sid 로
+    받는다. 지금 받는 세션을 그대로 골라도 고른 것이 된다."""
+    r = _run("""var dlg = {open: false, textContent: '', appendChild: function(){},
+        showModal: function(){ this.open = true; }, close: function(){ this.open = false; }}, o = {};
+      var w = bootTalk(SRC, {pre: function(o){ o.root.sel['.tk-sheet'] = dlg; }});
+      w.reply(w.lastLoad(), 200, sfrag('s1', SID, '')); await flush();
+      w.emit(w.one.root, 'change', {target: {name: 'tk-sid', value: SID, getAttribute: function(){ return null; }}});
+      o.same = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, sfrag('s2', SID2, '')); await flush();
+      o.kept = [w.one.sel.value, w.lastLoad().url.indexOf('?sid=' + SID + '&') >= 0];
+      w.one.ta.value = '옛 세대에'; w.emit(w.one.form, 'submit');
+      o.sent = sentSid(w.xhrs[0]);
+      return o;""", _SIDF)
+    assert r["same"] == f"/issues/7/talk/flow?sid={sd.SID}"
+    assert r["kept"] == [sd.SID, True] and r["sent"] == sd.SID
+
+
+def test_failed_with_mid_turns_red_stays_and_resends_by_mid():
+    """최종 리뷰 I3 — 502 `failed` + mid(인계 중 새 세대 소켓 없음)는 곧바로 「전달 안 됨 · 까닭」 + [다시 보내기]·[거두기]. 그 실이
+    대화를 안 그려 서버 줄이 안 서도 30초 뒤에 걷히지 않는다. [다시 보내기]는 같은 FormData 를 다시 올리지 않고 #2112 `resend`
+    (그 글을 쓴 sid·mid)로 보낸다. 다시 보낸 글이 받히면 그 새 mid 의 줄이 설 때 걷힌다."""
+    r = _run("""var w = bootTalk(SRC), o = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', SID, '')); await flush();
+      w.one.ta.value = '다음 회차에'; w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(502, JSON.stringify({error: '다음 회차가 아직 안 떴다', mid: 'c3', state: 'failed'})); await flush();
+      var b = w.one.pend.children[0];
+      o.bad = [b.className, b.innerHTML.indexOf('전달 안 됨 · <span class="why">다음 회차가 아직 안 떴다</span>') >= 0,
+               b.innerHTML.indexOf('data-act="pend-resend"') >= 0, b.innerHTML.indexOf('data-act="pend-withdraw"') >= 0];
+      w.tick(31000); w.reply(w.lastLoad(), 200, sfrag('s2', SID, '')); await flush();
+      o.kept = w.pendCount();
+      w.clickPend('pend-resend');
+      var post = w.posts()[w.posts().length - 1];
+      o.resend = [post.o.method, post.url, post.o.body.indexOf('sid=' + SID) >= 0, post.o.body.indexOf('mid=c3') >= 0,
+                  w.xhrs.length, b.className, b.innerHTML.indexOf('pend-abort') < 0];
+      w.reply(post, 200, JSON.stringify({ok: true, state: 'sent', mid: 'c8'})); await flush();
+      o.sent = [w.pendCount(), b.className];
+      w.reply(w.lastLoad(), 200, sfrag('s3', SID, '').replace('<div class="sc-log">',
+        '<div class="sc-log"><div class="ln mine" data-k="m:c8" data-h="1"></div>')); await flush();
+      o.after = w.pendCount();
+      return o;""", _SIDF)
+    assert r["bad"] == ["ln mine pend bad", True, True, True]
+    assert r["kept"] == 1
+    assert r["resend"] == ["POST", "/issues/7/sessionchat/resend", True, True, 1, "ln mine pend", True]
+    assert r["sent"] == [1, "ln mine pend"]
+    assert r["after"] == 0
+
+
+def test_failed_bubble_resends_to_the_sid_the_server_wrote_the_row_under():
+    """인계 중 소켓 보내기 실패는 행을 새 세대 sid 로 쓰고 응답 `sid` 로 알린다 — [다시 보내기]는 보낸 sid 가 아니라 그 sid 로
+    `resend` 한다(보낸 sid 로는 「그 글이 없다」 409)."""
+    r = _run("""var w = bootTalk(SRC);
+      w.reply(w.lastLoad(), 200, sfrag('s1', SID, '')); await flush();
+      w.one.ta.value = '인계 중'; w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(502, JSON.stringify({error: '세션에 못 보냈다: 끊김', mid: 'c9', state: 'failed', sid: SID2})); await flush();
+      w.clickPend('pend-resend');
+      var post = w.posts()[w.posts().length - 1];
+      return {url: post.url, sid: post.o.body.split('&').filter(function(x){ return /^sid=/.test(x); })[0],
+              mid: post.o.body.indexOf('mid=c9') >= 0, recv: w.one.sel.value};""", _SIDF)
+    assert r == {"url": "/issues/7/sessionchat/resend", "sid": f"sid={sd.SID2}", "mid": True, "recv": sd.SID}
+
+
+def test_tool_all_fetches_the_tool_url_from_data_flow():
+    """[다 보기](설계 6.5) — 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/tool` 로 바꾸고 `data-call` 을 첫 `:` 에서 갈라 싣는다."""
+    r = _run("""var w = bootTalk(SRC);
+      press(w, {'data-act': 'tool-all', 'data-call': SID + ':toolu_1'});
+      return {url: w.lastLoad().url, want: '/issues/7/talk/tool?sid=' + encodeURIComponent(SID) + '&tid=toolu_1'};""")
+    assert r["url"] == r["want"]
+
+
+_ALL = r"""
+/* 가짜 노드의 class 달기를 적는다(사전 점검 P6) — 공용 `_MINI` 의 `classList.add/remove` 는 빈 함수라 이 시험에서만 덮는다.
+   생성자의 `this.classList = …` 대입은 원형의 setter 가 받아 버린다 */
+Object.defineProperty(E.prototype, 'classList', {configurable: true, set: function(){}, get: function(){
+  var s = this;
+  function list(){ return (s.at['class'] || '').split(/\s+/).filter(Boolean); }
+  return {contains: function(c){ return list().indexOf(c) >= 0; },
+          add: function(c){ var l = list(); if (l.indexOf(c) < 0) l.push(c); s.at['class'] = l.join(' '); },
+          remove: function(c){ s.at['class'] = list().filter(function(x){ return x !== c; }).join(' '); }};
+}});
+/* 결과가 200줄을 넘는 도구 줄 하나 — 지문 `h` 가 바뀌면(도장이 바뀐 갱신) 줄 노드가 갈린다 */
+function allFrag(stamp, h, call){
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="idle" data-live="1" data-asked="1" data-wait="0"'
+    + ' data-sent="1000000" data-from=""><div class="sc-log" role="log">'
+    + '<div class="ln tool" data-k="t:toolu_1" data-h="' + h + '" role="button" aria-expanded="false"><div class="out">'
+    + '<div class="blk res"><span class="lb2">결과</span><pre class="hl rows">a</pre><pre class="hl rows x200">b</pre>'
+    + '<span class="meta more200">나머지 1줄 · <button type="button" class="btn sm ghost" data-act="tool-all" data-call="'
+    + (call === undefined ? SID + ':toolu_1' : call) + '">다 보기</button></span></div></div></div></div></div>';
+}
+function allState(p){
+  var ln = p.body.querySelector('[data-k="t:toolu_1"]'), res = ln.querySelector('.blk.res'), box = res.querySelectorAll('.tk-all');
+  return {ln: ln, res: res.classList.contains('all'), n: box.length, text: box.length ? box[0].textContent : null,
+          pre: box.length ? box[0].querySelectorAll('pre').length : 0,
+          fail: ln.querySelectorAll('.more200').map(function(m){ return m.querySelectorAll('.meta').length; })[0]};
+}
+"""
+
+
+def test_tool_all_survives_line_replacement():
+    """판 2 Review Focus 4 — [다 보기]로 받은 전문은 그 줄 `.blk.res` 에 class `all` 과 `.tk-all` 하나로 서고, 같은 열쇠·다른 지문의
+    조각이 줄 노드를 갈아도 다시 선다. 단추 누름은 도구 줄을 접고 펴지 않는다(단추가 `.ln.tool[role=button]` 안이다). 받기에
+    실패하면 단추 옆 「전문을 못 받았다」가 하나만 서고, 다시 누르면 또 받는다. 받는 동안 다시 눌러도 한 번만 받는다."""
+    r = _run("""var p = talkPane(), w = p.w, o = {};
+      w.reply(w.lastLoad(), 200, allFrag('s1', '1')); await flush();
+      var s = allState(p), btn = s.ln.querySelector('[data-act=tool-all]');
+      function hit(){ w.emit(p.a.root, 'click', {target: btn}); }
+      hit(); o.url = w.lastLoad().url;
+      o.row = [s.ln.classList.contains('open'), s.ln.getAttribute('aria-expanded')];
+      w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
+      hit(); w.reply(w.lastLoad(), 500, 'boom'); await flush();
+      s = allState(p); o.failed = [s.fail, s.res, s.n];
+      hit(); var n = w.loads().length;
+      hit(); o.busy = w.loads().length - n;
+      w.reply(w.lastLoad(), 200, '<pre class="hl rows all">X</pre>'); await flush();
+      s = allState(p); o.first = [s.res, s.n, s.text, s.pre];
+      var ln1 = s.ln;
+      w.fire(); w.reply(w.lastLoad(), 200, allFrag('s2', '2')); await flush();
+      s = allState(p); o.after = [s.ln !== ln1, s.res, s.n, s.text, s.pre];
+      w.fire(); w.reply(w.lastLoad(), 200, allFrag('s3', '2')); await flush();
+      s = allState(p); o.same = [s.res, s.n, s.text];
+      return o;""", _PANE + _ALL)
+    assert r["url"] == "/issues/7/talk/tool?sid=" + sd.SID + "&tid=toolu_1"
+    assert r["row"] == [False, "false"]
+    assert r["failed"] == [1, False, 0]
+    assert r["busy"] == 0
+    assert r["first"] == [True, 1, "X", 1]
+    assert r["after"] == [True, True, 1, "X", 1]
+    assert r["same"] == [True, 1, "X"]
+
+
+def test_tool_all_without_a_sid_or_flow_url_says_it_failed():
+    """Task 6 고침 1 — `data-call` 에 sid 가 없거나(`:` 앞이 빔·`:` 없음) 뿌리 `data-flow` 가 `/flow` 로 끝나지 않으면 받지 않고
+    실패 글 「전문을 못 받았다」 하나를 세운다(조용히 아무 일 없지 않게)."""
+    r = _run("""var o = {};
+      async function one(call, flow){
+        var p = talkPane(), w = p.w;
+        w.reply(w.lastLoad(), 200, allFrag('s1', '1', call)); await flush();
+        if (flow !== undefined) p.a.root.dataset.flow = flow;
+        var s = allState(p), btn = s.ln.querySelector('[data-act=tool-all]'), n = w.loads().length;
+        w.emit(p.a.root, 'click', {target: btn}); w.emit(p.a.root, 'click', {target: btn}); await flush();
+        s = allState(p);
+        return [w.loads().length - n, s.fail, s.res];
+      }
+      o.colon = await one(':toolu_1');
+      o.bare = await one('toolu_1');
+      o.flow = await one(undefined, '/issues/7/talk/state');
+      return o;""", _PANE + _ALL)
+    assert r == {"colon": [0, 1, False], "bare": [0, 1, False], "flow": [0, 1, False]}

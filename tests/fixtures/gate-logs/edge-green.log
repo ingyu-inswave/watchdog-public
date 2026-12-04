@@ -1,0 +1,125 @@
+
+> Configure project :webapp-manager
+[brand] appId=inswave, brand.id=<미지정> → 산출물 이름 'edgesquare'
+[docs-dist] appId=inswave, brand.id=<미지정> → WAR 동봉 문서 edgesquare
+
+> Task :webapp-manager:appIdOverlayReset
+
+> Task :webapp-manager:docsBuildAll
+docs-build: 117개 파일 작성
+  build/docs/edgesquare/guides/admin/admin-settings.html
+  build/docs/edgesquare/guides/admin/ai-crash-analysis.html
+  build/docs/edgesquare/guides/admin/backup-recovery.html
+> Task :webapp-manager:precompressWebsquare
+precompressWebsquare: 1318개 파일 .br/.gz 생성 (병렬) → /srv/u/git/EdgeSquare/.worktrees/_gate-x/webapp-manager/src/main/resources/ui/WebContent/websquare/_websquare_
+
+> Task :webapp-manager:verifyMaterialSymbolsCoverage
+verifyMaterialSymbolsCoverage: 543개 아이콘 일치 ✓
+
+> Task :webapp-manager:processResources
+> Task :webapp-manager:bootBuildInfo
+> Task :nitrite-shaded:compileJava NO-SOURCE
+> Task :nitrite-shaded:processResources NO-SOURCE
+> Task :nitrite-shaded:classes UP-TO-DATE
+> Task :nitrite-shaded:jar
+
+> Task :nitrite-shaded:shadowJar
+The FileTreeElement.getMode() method has been deprecated. This is scheduled to be removed in Gradle 9.0. Please use the getPermissions() method instead. Consult the upgrading guide for further information: https://docs.gradle.org/8.14/userguide/upgrading_version_8.html#unix_file_permissions_deprecated
+
+> Task :webapp-manager:compileJava
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: Some input files use or override a deprecated API that is marked for removal.
+Note: Recompile with -Xlint:removal for details.
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :webapp-manager:classes
+
+> Task :webapp-manager:compileTestJava
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :webapp-manager:profileProbeCheck
+profileProbeCheck: 픽스처 16건 + 실 번들 3건 판정 일치
+
+> Task :webapp-manager:processTestResources
+> Task :webapp-manager:testClasses
+
+> Task :webapp-manager:warInitBuild
+Copying common files : file-mappings.json
+Copying agent-config : agent-cfg.ps1
+Copying agent-config : agent-cfg.cmd
+Copying agent-config : README.md
+Copying inswave files : application-ai.yml
+Copying inswave files : js/organization/sync.inswave.js
+Copying inswave files : js/organization/after.verify.js
+Copying inswave files : license/license_EdgeSquare(monitor)
+Copying inswave files : license/license_EdgeSquare(monitor_deployer)
+Copying inswave files : license/license_manager(test)
+Copying inswave files : license/license_EdgeSquare(deployer)
+Copying inswave files : license/license_EdgeSquare(manager_deployer)
+Copying inswave files : license/license_EdgeSquare(manager_monitor)
+Copying inswave files : license/license_EdgeSquare(manager_monitor_deployer)
+Copying inswave files : license/license_EdgeSquare(manager)
+Copying inswave files : license/license_EdgeSquareDemo
+Copying inswave files : logback-spring.xml
+Copying inswave files : hazelcast.yaml
+Copying inswave files : application.yml
+Copying inswave files : ui/WebContent/_wpack_/index.js
+Copying inswave files : ui/WebContent/websquare/websquare.html
+Copying inswave files : ui/WebContent/index.xml
+warInitBuild: -Pai 미포함 → config_runtime.js 에서 AI earlyImport 제거
+warInitBuild: config_runtime.js 빌드 생성 완료 (@cache=cache)
+
+> Task :webapp-manager:test
+The automatic loading of test framework implementation dependencies has been deprecated. This is scheduled to be removed in Gradle 9.0. Declare the desired test framework directly on the test suite or explicitly declare the test framework implementation dependencies on the test's runtime classpath. Consult the upgrading guide for further information: https://docs.gradle.org/8.14/userguide/upgrading_version_8.html#test_framework_implementation_dependencies
+
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+
+> Task :webapp-manager:npmInstallForTests
+npm WARN deprecated whatwg-encoding@3.1.1: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+
+added 110 packages in 558ms
+
+> Task :webapp-manager:jsTest
+
+> webapp-manager-test@1.0.0 test
+> vitest run && node --test src/test/js/webagent-session-status/*.test.js src/test/js/install-report/*.test.js src/test/js/edge-log-parser/*.test.js src/test/js/*.test.js src/test/js/wsq-perf/*.test.mjs
+
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 /srv/u/git/EdgeSquare/.worktrees/_gate-x/webapp-manager
+
+stderr | test/agent-web/edgesquare_web_pull_schedule.test.js > 저장형 pull 예약 > [C-1] 로그아웃 중 온 알림이 예약을 잠그지 않는다 — 재로그인 후 pull 이 돈다
+[4:12:39 PM][ESQ.ERR] $esqw.api.pull : login 후 다시 시도하십시오.
+
+stderr | test/agent-web/edgesquare_web_pull_schedule.test.js > 저장형 pull 예약 > [C-1] 드레인 도중 로그아웃돼도 예약이 잠기지 않는다 — 재로그인 후 재개된다
+[4:12:39 PM][ESQ.ERR] $esqw.api.pull : login 후 다시 시도하십시오.
+1..194
+# tests 194
+# suites 0
+# pass 194
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 212.981152
+
+[Incubating] Problems report is available at: file:///srv/u/git/EdgeSquare/.worktrees/_gate-x/build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 9m 55s
+16 actionable tasks: 16 executed
+
+────────── esq-test 요약 ──────────
+  실행 위치 : 로컬(ESQ_TEST_LOCAL=1)
+  JAVA_HOME : /srv/u/.jdks/jdk-17.0.20+8
+  명령      : ./gradlew :webapp-manager:test :webapp-manager:jsTest -PrunTests -PappId=inswave 
+  종료코드  : 0
+  test task : 실행됨
+  warInitBuild : 실행됨 (appId overlay 가 classpath 에 실렸다)
+  jsTest task : 실행됨
+  JS 테스트 : Tests  4836 passed (4836) · node --test pass 194 / fail 0
+───────────────────────────────────

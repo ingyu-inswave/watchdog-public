@@ -1,0 +1,1646 @@
+"""머지 큐(이슈 #107 6항) — 등록 검증·실 git 머지·안전 확인.
+
+그물의 축: ① 등록 게이트(green 필수·브랜치 형식·중복 대기) ② 실행이 진짜
+--no-ff 머지를 만드는가(임시 저장소) ③ 충돌·더러운 트리·엉뚱한 브랜치에서
+메인 체크아웃을 다치게 하지 않는가(abort·거절).
+"""
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pytest
+from helpers import _REAL_WORKTREE_INDEX
+
+import config
+import gatelog  # noqa: E402
+import gitlog  # noqa: E402
+import issues
+import links
+import livediff
+import merge_queue
+import merge_worker
+from helpers import capture_notes
+import tracker
+
+
+@pytest.fixture
+def conn():
+    c = tracker.connect()
+    yield c
+    c.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_lock(tmp_path, monkeypatch):
+    """merge_queue.run 이 round 2 부터 merge_worker.acquire_lock() 을
+    쥔다 — 격리 안 하면 이 파일의 모든 run() 호출이 실 `~/.watchdog/
+    merge-worker.lock` 을 열고 닫는다. 라이브 watchdog 이 그 순간 drain
+    을 돌리고 있으면 테스트가 엉뚱하게 "다른 머지가 진행 중이다"로
+    실패할 수 있다(외부 상태 의존 — CLAUDE.md 공리 2)."""
+    monkeypatch.setattr(merge_worker, "LOCK_PATH", str(tmp_path / "w.lock"))
+
+
+def _sh(repo, *args):
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                       text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """develop + feature 브랜치가 있는 임시 저장소 — edge spec 의 경로를
+    여기로 돌린다.
+
+    머지 코드는 merge_worker.process 하나뿐이라(merge_queue.run 은 위임만
+    한다) 패치 대상도 워커가 경로를 얻는 곳, 즉 `config.MERGE_REPOS` 다
+    (이슈 #170 전엔 `merge_worker.REPO` 상수였다). 여기를 놓치면 이 파일의
+    테스트가 조용히 실 EdgeSquare 체크아웃을 건드린다(태스크 브리프 경고)."""
+    r = tmp_path / "repo"
+    r.mkdir()
+    _sh(r, "init", "-b", "develop")
+    _sh(r, "config", "user.email", "t@t")
+    _sh(r, "config", "user.name", "t")
+    (r / "a.txt").write_text("base\n")
+    _sh(r, "add", "."); _sh(r, "commit", "-m", "base")
+    _sh(r, "checkout", "-b", "feature")
+    (r / "b.txt").write_text("feature\n")
+    _sh(r, "add", "."); _sh(r, "commit", "-m", "feature work")
+    _sh(r, "checkout", "develop")
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(r))
+    return r
+
+
+# ── tracker: 등록 게이트 ────────────────────────────────────────────────
+
+def test_merge_req_create_requires_green_and_valid_branch(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    assert tracker.merge_req_create(conn, iid, "feature", "") is None
+    assert tracker.merge_req_create(conn, iid, "-rf", "초록") is None
+    assert tracker.merge_req_create(conn, iid, "a b", "초록") is None
+    assert tracker.merge_req_create(conn, iid, "develop", "초록") is None
+    rid = tracker.merge_req_create(conn, iid, "feature", "esq-test 초록")
+    assert rid is not None
+    # 같은 브랜치의 waiting 중복은 거절, 종결 후엔 재등록 가능
+    assert tracker.merge_req_create(conn, iid, "feature", "초록") is None
+    tracker.merge_req_mark(conn, rid, "merged", "abc")
+    assert tracker.merge_req_create(conn, iid, "feature", "초록") is not None
+    assert tracker.merge_req_mark(conn, rid, "정체불명") is False
+
+
+# ── merge_queue.run: 실 머지 ────────────────────────────────────────────
+
+def test_run_merges_no_ff_and_logs(conn, repo):
+    """merge_queue.run 이 merge_worker.process 로 위임한 뒤에도 사람 버튼의
+    핵심 계약(--no-ff 머지·커밋 제목·완료 로그·merged 상태)이 그대로인지
+    보는 회귀 확인. 등록 직후 상태는 waiting 이라 — approved 로 올려야
+    process() 의 입구 문턱을 통과한다(Task 5 라운드 1 수리: process 는
+    approved/running 만 받는다)."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature",
+                                   "bin/esq-test 초록 · 독립 리뷰 반영")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    ok, detail = merge_queue.run(rid)
+    assert ok, detail
+    # --no-ff — HEAD 가 부모 둘인 머지 커밋이다
+    parents = _sh(repo, "rev-list", "--parents", "-1", "HEAD").split()
+    assert len(parents) == 3
+    subject = _sh(repo, "log", "-1", "--format=%s")
+    assert subject.startswith(f"[#{iid}] 머지: feature")
+    assert (repo / "b.txt").exists()
+    row = tracker.merge_req(conn, rid)
+    assert row["state"] == "merged"
+    assert any("[머지 완료]" in e["text"] for e in tracker.logs(conn, iid))
+    # 재실행 거절 — 독립 리뷰 Important round 1 로 되살아난 단언. 라운드 1
+    # 이전엔 process() 가 상태를 안 가려 두 번째 호출이 실제로 다시
+    # 머지를 시도했다(재현: base_is_merged 가 머지 후엔 거꾸로 False 를
+    # 내 게이트를 다시 돌리려 하고, run_gate 를 안 막으면 실 bin/esq-test
+    # 호출로 죽었다 — task-5-report.md round-1 참조). 이제 process() 는
+    # merged/failed/canceled 를 입구에서 거절하므로 git 을 아예 안 만진다.
+    head_after_merge = _sh(repo, "rev-parse", "HEAD")
+    ok2, detail2 = merge_queue.run(rid)
+    assert not ok2
+    assert "이미" in detail2 and "merged" in detail2,         "거절 사유가 어떤 종결 상태인지 밝혀야 사람이 헷갈리지 않는다"
+    assert _sh(repo, "rev-parse", "HEAD") == head_after_merge,         "재실행 거절은 git 을 전혀 건드리지 않아야 한다"
+    assert tracker.merge_req(conn, rid)["state"] == "merged",         "거절 경로는 이미 종결된 상태를 다시 안 건드린다"
+
+
+def test_run_conflict_aborts_and_leaves_clean(conn, repo):
+    (repo / "a.txt").write_text("develop side\n")
+    _sh(repo, "add", "."); _sh(repo, "commit", "-m", "develop change")
+    _sh(repo, "checkout", "feature")
+    (repo / "a.txt").write_text("feature side\n")
+    _sh(repo, "add", "."); _sh(repo, "commit", "-m", "conflicting")
+    _sh(repo, "checkout", "develop")
+    head_before = _sh(repo, "rev-parse", "HEAD")
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    ok, detail = merge_queue.run(rid)
+    assert not ok
+    assert _sh(repo, "status", "--porcelain") == ""     # abort 로 원복
+    assert _sh(repo, "rev-parse", "HEAD") == head_before
+    assert tracker.merge_req(conn, rid)["state"] == "failed"
+    assert any("[머지 실패]" in e["text"] for e in tracker.logs(conn, iid))
+
+
+def test_run_holds_when_dirty_overlaps_merge_and_marks_approved(conn, repo):
+    """옛 이름은 `_keeps_waiting` 이었고 아무 미커밋 파일이나 있으면
+    거절했다(merge_queue._precheck 의 `git status --porcelain` 전체 검사).
+    Task 3~4 리뷰로 merge_worker.precheck 는 **머지 대상과 겹치는** 미커밋만
+    거절하도록 좁혀졌다(dev-menus.json 이 상시 수정 상태라 전체 거절이면
+    자동 처리가 영영 안 돈다 — merge_worker.py `precheck` 주석). 그래서
+    a.txt(머지가 안 건드리는 파일)로는 더 이상 거절되지 않는다 — b.txt(머지가
+    건드리는 파일)로 겹침을 만들어야 hold 가 재현된다. hold 로 간 항목은
+    "approved" 로 돌아간다(merge_worker.process — 사람이 정리하면 다음
+    tick 이 다시 집도록, 옛 "waiting" 이 아니다). 등록 상태 자체가 waiting
+    이라 process() 입구 문턱을 넘기려면 먼저 approved 로 올려야 한다."""
+    (repo / "b.txt").write_text("uncommitted\n")
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    ok, detail = merge_queue.run(rid)
+    assert not ok and "미커밋" in detail
+    row = tracker.merge_req(conn, rid)
+    assert row["state"] == "approved" and "미커밋" in row["detail"]
+
+
+def test_run_refuses_wrong_head_and_missing_branch(conn, repo):
+    """precheck 거절은 held 로 떨어져 "approved" 로 돌아간다 — 옛 "waiting"
+    유지가 아니다(merge_worker.process, Task 5). 등록 상태가 waiting 이라
+    각 rid 를 먼저 approved 로 올려야 process() 입구 문턱을 지나 precheck
+    까지 도달한다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "ghost-branch", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    ok, detail = merge_queue.run(rid)
+    assert not ok and "브랜치가 없다" in detail
+    _sh(repo, "checkout", "feature")
+    rid2 = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid2, "approved", "")
+    ok2, detail2 = merge_queue.run(rid2)
+    assert not ok2 and "feature 에 있다" in detail2
+    assert tracker.merge_req(conn, rid2)["state"] == "approved"
+
+
+def test_run_refuses_waiting_state_and_points_to_approve_button(conn, repo):
+    """독립 리뷰 Important round 1 — process() 입구 문턱: waiting 은
+    approved/running 이 아니라 거절해야 한다. 여기서 승격시키면 승인
+    게이트(Task 10 이 만드는 승인 버튼)가 무의미해진다. 상태는 절대
+    건드리지 않는다 — waiting 그대로 남아야 사람이 승인 버튼으로 다시
+    올릴 수 있다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    assert tracker.merge_req(conn, rid)["state"] == "waiting"
+    ok, detail = merge_queue.run(rid)
+    assert not ok
+    assert "승인" in detail and "waiting" in detail,         "사람이 승인 버튼으로 올려야 한다는 안내가 있어야 한다"
+    assert tracker.merge_req(conn, rid)["state"] == "waiting",         "거절 경로가 승인 대기 상태를 임의로 승격시키면 안 된다"
+
+
+# ── 등록 API·경로 파서 ──────────────────────────────────────────────────
+
+def test_handle_request_api_registers_and_notifies(conn, monkeypatch):
+    iid = tracker.create(conn, "이슈", size="M")
+    sent = capture_notes(monkeypatch)
+    code, text = merge_queue.handle_request_api(iid, "esq-fix", "esq-test 초록")
+    assert code == 200 and "/merge" in text
+    assert any("[머지 대기]" in e["text"] for e in tracker.logs(conn, iid))
+    # 「머지 대기」 는 통지(`merge`)라 폰엔 안 가고 원장에 보류(`notice`)로 한 건 남는다(이슈 #1231)
+    assert sent == []
+    assert [tuple(r) for r in conn.execute(
+        "SELECT kind, gate FROM notification WHERE issue_id=? AND title LIKE '%머지 대기%'", (iid,))] \
+        == [("merge", "notice")]
+    assert merge_queue.handle_request_api(iid, "esq-fix", "중복")[0] == 400
+    assert merge_queue.handle_request_api(iid, "x", "")[0] == 400
+    assert merge_queue.handle_request_api(999999, "x", "y")[0] == 404
+
+
+def test_parse_merge_path():
+    assert merge_queue.parse_merge_path("/merge/3/run") == (3, "run")
+    assert merge_queue.parse_merge_path("/merge/3") == (None, "")
+    assert merge_queue.parse_merge_path("/merge/x/run") == (None, "")
+    big = "9" * 5000
+    assert merge_queue.parse_merge_path(f"/merge/{big}/run")[1] in ("run", "")
+
+
+def test_render_page_lists_requests(conn):
+    """이슈 #113 Task 10 — waiting 카드의 실행 버튼은 '머지 실행'(#107 시절
+    사람이 직접 git 머지)에서 '승인'(워커에게 큐를 맡기는 버튼)으로 바뀌었다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "feature", "초록 증적")
+    html = merge_queue.render_page("T")
+    assert "feature" in html and "초록 증적" in html and "승인" in html
+    assert "머지 실행" not in html
+
+
+def test_card_shows_queue_id_and_reserves_hash_for_issues(conn):
+    """요청 id 는 `큐 N`, `#` 은 이슈 번호 전용(2026-09-14) — 그 전엔 카드 어디에도
+    요청 id 가 없어 사람이 "372" 를 찾을 곳이 없었다. 양 상태로 잰다: 큐 id 가
+    이슈 번호와 다른 값이어야 `#` 뒤에 붙은 숫자가 이슈뿐인지 가려진다."""
+    for _ in range(3):
+        tracker.create(conn, "자리 채우기", size="M")
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록 증적")
+    assert rid != iid
+    html = merge_queue.render_page("T")
+    # 첫 카드는 자동 처리 모드 카드다 — 요청 카드는 브랜치 이름으로 고른다
+    card = [c for c in html.split('<div class="card"') if "feature" in c][0]
+    assert f"큐 {rid} · " in card
+    assert f"큐 #{rid}" not in card and f"#{rid}" not in card
+    assert set(re.findall(r"#(\d+)", card)) == {str(iid)}
+
+
+# ── run(): 락 획득(독립 리뷰 round 2 — 진짜 동시 제출 방어) ──────────────
+
+def test_run_refuses_when_lock_held_by_another(conn, repo):
+    """동일 프로세스 안에서 fd 를 따로 열어 락을 쥔다 — Linux flock 은
+    같은 프로세스라도 파일서술자가 다르면 서로 독립으로 경합한다는 걸
+    별도 스크립트로 실측했다(task-5-report.md round-2: 두 번째 fd 의
+    LOCK_NB 시도가 항상 OSError 로 거절됨). `test_lock_is_exclusive`
+    (test_merge_worker.py) 도 이미 같은 방식을 쓰고 있어 일관성을 위해
+    동일 방식을 택했다 — 별도 서브프로세스로 쥘 필요가 없다. 락은 그 행 저장소의 것이다(이슈 #1538)."""
+    lock = merge_worker.acquire_lock("edge")
+    assert lock is not None
+    try:
+        iid = tracker.create(conn, "이슈", size="M")
+        rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+        tracker.merge_req_mark(conn, rid, "approved", "")
+        ok, detail = merge_queue.run(rid)
+        assert not ok
+        assert "진행" in detail
+        row = tracker.merge_req(conn, rid)
+        assert row["state"] == "approved", \
+            "락을 못 잡으면 git 은 물론 상태도 안 건드려야 한다"
+    finally:
+        lock.close()
+
+
+def test_run_marks_row_running_before_git_merge_in_fast_path(conn, repo,
+                                                              monkeypatch):
+    """독립 리뷰 round 2 가 정확히 짚은 지점 — base 가 이미 merged 인
+    빠른 경로는 게이트를 안 타 entry guard 통과 직후부터 실 `git merge
+    --no-ff` 호출까지 상태 변화가 없었다. round 2 수리로 entry guard
+    직후 running 을 찍으므로, 실 merge 호출 시점엔 이미 running 이어야
+    한다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+
+    real_git = merge_worker._git
+    seen = []
+
+    def spy_git(*args):
+        # 첫 인자는 저장소 경로다(이슈 #170) — 인자 창이 한 칸 밀렸다.
+        if args[1:2] == ("merge",) and "--no-ff" in args:
+            c2 = tracker.connect()
+            seen.append(tracker.merge_req(c2, rid)["state"])
+            c2.close()
+        return real_git(*args)
+
+    monkeypatch.setattr(merge_worker, "_git", spy_git)
+    ok, detail = merge_queue.run(rid)
+    assert ok, detail
+    assert seen == ["running"], \
+        "빠른 경로에서도 실 merge 직전엔 running 이어야 동시 두 번째 호출이 approved 를 못 본다"
+
+
+def test_run_marks_row_running_during_gate_call(conn, repo, monkeypatch):
+    """base 가 움직인 느린 경로 — 게이트가 도는 동안(process 가 git 작업을
+    하는 동안) 행이 running 인지 확인한다."""
+    _sh(repo, "checkout", "develop")
+    (repo / "c.txt").write_text("base 전진\n")
+    _sh(repo, "add", "."); _sh(repo, "commit", "-m", "base moves")
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    seen = []
+
+    def fake_gate(spec, b, base, _rid=None, _msg=None):
+        c2 = tracker.connect()
+        seen.append(tracker.merge_req(c2, rid)["state"])
+        c2.close()
+        return True, "초록"
+
+    monkeypatch.setattr(merge_worker, "run_gate", fake_gate)
+    ok, detail = merge_queue.run(rid)
+    assert ok, detail
+    assert seen == ["running"]
+
+
+# ── failed 행을 큐에서 내리는 경로(이슈 #165 사각 2) ──────────────────────
+#
+# failed 행이 달던 버튼은 "재시도" 하나뿐이었다. 이미 다른 요청으로 해소된
+# 실패 이력도 살아있는 항목처럼 서 있고, 내리려면 코드 경로를 타야 했다.
+# 실사례가 큐 28 — 같은 브랜치가 재등록돼 이미 머지됐는데 failed 로 남아
+# "재시도" 버튼을 달고 있었고, 그 버튼은 워커를 깨워 빈 머지 커밋을 만든다.
+
+def test_dismiss_moves_failed_to_canceled(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    # handle_* 는 (200, "", loc) 을 내고 302 는 console 이 만든다 — 승인·재시도와
+    # 같은 계약이다(작성 중 302 로 잘못 단언했다가 실측으로 바로잡았다).
+    code, _body, loc = merge_queue.handle_dismiss(rid, {})
+    assert code == 200 and loc == "/merge"
+    assert tracker.merge_req(conn, rid)["state"] == "canceled"
+
+
+def test_dismiss_rejects_non_failed_state(conn):
+    """approved 를 내리는 건 '취소' 의 몫이다 — 두 경로가 같은 상태를
+    건드리면 어느 버튼이 무엇을 했는지 이력에서 갈리지 않는다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    code, body, loc = merge_queue.handle_dismiss(rid, {})
+    assert code == 200 and loc == ""
+    assert "실패 상태가 아니다" in body
+    assert tracker.merge_req(conn, rid)["state"] == "approved"
+
+
+def test_dismiss_does_not_wake_worker(conn, monkeypatch):
+    """내리기는 큐를 진행시키지 않는다 — 재시도(`_transition`)가
+    `spawn_worker()` 로 워커를 깨우는 것과 정반대 방향의 행동이다."""
+    woke = []
+    monkeypatch.setattr(merge_queue, "spawn_worker", lambda repo=None: woke.append(1))
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    merge_queue.handle_dismiss(rid, {})
+    assert woke == [], "내린 항목 때문에 워커를 깨울 이유가 없다"
+
+
+def test_dismiss_records_who_did_it(conn):
+    """detail 이 '사람이 취소'(approved 취소)와 갈려야 이력에서 구분된다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    merge_queue.handle_dismiss(rid, {})
+    assert "내림" in tracker.merge_req(conn, rid)["detail"]
+
+
+def test_parse_merge_path_routes_dismiss():
+    assert merge_queue.parse_merge_path("/merge/7/dismiss") == (7, "dismiss")
+
+
+def test_failed_card_offers_dismiss_next_to_retry(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "gone-branch", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "브랜치가 없다")
+    html = merge_queue.render_page("T")
+    assert f"/merge/{rid}/dismiss" in html, "failed 행을 내릴 길이 화면에 없다"
+    assert f"/merge/{rid}/retry" in html, "재시도는 그대로 남는다"
+
+
+def test_superseded_failed_hides_retry(conn):
+    """이슈 #189 7항 — 같은 (저장소·브랜치·base) 의 뒤 요청이 머지됐으면 앞의
+    failed 는 '실패(해소됨)' 로 내리고 재시도 버튼을 안 그린다(누르면 빈
+    --no-ff 커밋뿐이다). 내리기는 남는다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    old = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, old, "failed", "충돌")
+    new = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, new, "merged", "머지됨")
+    html = merge_queue.render_page("T")
+    assert f"/merge/{old}/retry" not in html, "해소된 실패에 재시도가 남았다"
+    assert f"/merge/{old}/dismiss" in html, "해소된 실패를 내릴 길이 없다"
+    assert "실패(해소됨)" in html
+
+
+def test_superseded_needs_later_merge_not_earlier(conn):
+    """앞선 머지는 해소 근거가 아니다 — 머지 뒤에 새로 등록해 실패한 건은
+    재시도가 살아 있어야 한다(선후를 id 로 가른다)."""
+    iid = tracker.create(conn, "이슈", size="M")
+    first = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, first, "merged", "머지됨")
+    late = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, late, "failed", "충돌")
+    html = merge_queue.render_page("T")
+    assert f"/merge/{late}/retry" in html
+
+
+def test_retry_button_warns_before_waking_worker(conn):
+    """오탭 방지 — 재시도는 워커를 즉시 깨우고, 브랜치가 이미 base 에
+    담겨 있으면 빈 --no-ff 머지 커밋을 만든다(큐 28 실사례)."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    html = merge_queue.render_page("T")
+    # **폼 태그 안을 본다** — 페이지 전체에서 "confirm" 을 찾으면 waiting 행의
+    # 승인 버튼이 대신 통과시켜 준다(작성 중 실제로 거짓 통과했다).
+    form = html.split(f"/merge/{rid}/retry")[1].split(">")[0]
+    assert "onsubmit" in form, "재시도 버튼에 확인 문구가 없다"
+    # **실질을 잰다**(독립 리뷰 Minor): `onsubmit="return true"` 로 바꿔도
+    # 위 단언은 통과한다. 경고의 핵심어까지 봐야 그물이 무엇을 지키는지 안다.
+    assert "빈 머지 커밋" in form, "무엇이 위험한지 말하지 않는 확인은 소용없다"
+    dismiss = html.split(f"/merge/{rid}/dismiss")[1].split(">")[0]
+    assert "onsubmit" not in dismiss,         "내리기는 waiting 행의 '취소' 와 같은 등급이다 — 거기 없는 확인을 여기만 붙이면 어긋난다"
+
+
+# ── 라이브 라우팅(do_POST 실제 통과) ────────────────────────────────────
+#
+# 독립 리뷰 I1 — 핸들러 단위 테스트(`handle_dismiss`)와 파서 테스트
+# (`parse_merge_path`)는 **둘을 잇는 문자열**을 안 잰다. 리뷰어가 실측했다:
+# `console.py` 의 `elif action == "dismiss":` 3줄을 지워도 그물 전체가
+# 초록이고 버튼은 404 로 떨어진다. 같은 지적을 이미 한 번 받은 선례가
+# `tests/test_projects.py` 의 `test_live_milestone_person_roundtrip` 이다.
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    import threading
+
+    import console
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    monkeypatch.setattr(console, "OPS_LOG", str(tmp_path / "ops.log"))
+    srv = console.ThreadingHTTPServer(("127.0.0.1", 0), console.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def _post(base, path, **fields):
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    data = urllib.parse.urlencode({"token": "tok", **fields}).encode()
+    req = urllib.request.Request(f"{base}{path}", data=data, method="POST")
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **kw):
+            return None                     # 302 를 그대로 보고 싶다
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_live_dismiss_route_is_wired(live, conn):
+    """버튼이 실제로 핸들러에 닿는다 — 배선 문자열이 그물 안에 든다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    assert _post(live, f"/merge/{rid}/dismiss") == 302
+    assert tracker.merge_req(conn, rid)["state"] == "canceled", \
+        "라우팅이 빠지면 404 로 떨어지고 상태는 그대로다"
+
+
+def test_live_dismiss_requires_token(live, conn):
+    """토큰 검사는 do_POST 안에 있어 핸들러 단위 테스트가 못 본다."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌")
+    req = urllib.request.Request(
+        f"{live}/merge/{rid}/dismiss", method="POST",
+        data=urllib.parse.urlencode({}).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            code = r.status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    assert code == 403
+    assert tracker.merge_req(conn, rid)["state"] == "failed", \
+        "무토큰 요청이 큐를 바꾸면 안 된다"
+
+
+def test_confirm_text_survives_a_quote_in_the_branch_name(conn, monkeypatch):
+    """확인 문구의 안전이 **값에 의존하지 않는다**(독립 리뷰 Minor).
+
+    지금은 `tracker._BRANCH_RE` 가 브랜치명의 `'` 를 막아 이 경로가 도달
+    불가다 — 그래서 등록 게이트를 우회해 행을 직접 만든다. 정규식이 나중에
+    넓어져도 확인 창이 조용히 사라지지 않는지를 재는 것이 목적이다.
+    """
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    conn.execute("UPDATE merge_request SET branch=?, state='failed' WHERE id=?",
+                 ("it's-a-branch", rid))
+    conn.commit()
+    html_out = merge_queue.render_page("T")
+    form = html_out.split(f"/merge/{rid}/retry")[1].split(">")[0]
+    # JS 리터럴이 `'` 에서 끊기면 confirm(...) 인자가 깨져 브라우저가 확인
+    # 창을 못 띄운다. json.dumps 로 만든 큰따옴표 리터럴은 안 끊긴다.
+    assert "onsubmit" in form and "confirm(&quot;" in form, \
+        "작은따옴표 리터럴로 끼워 넣으면 확인 창이 조용히 사라진다"
+
+
+def test_dismiss_loses_race_when_worker_already_took_the_row(conn, monkeypatch):
+    """조건부 쓰기 — 읽은 뒤 워커가 그 행을 집어 머지까지 갔다면, 내리기는
+    그 위를 덮으면 안 된다(독립 리뷰 Minor: `handle_cancel` 이 최종 리뷰 C7
+    로 이미 고친 것과 같은 부류). 무조건 UPDATE 로 되돌리면 "내렸다고
+    적혔는데 머지는 됐다" 가 된다.
+
+    경합 재현: `_transition` 입구의 **첫 읽기만** failed 로 속이고 DB 는
+    merged 로 둔다 — 워커가 그 사이 끝낸 상태다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "merged", "이미 머지됐다")
+    real = tracker.merge_req
+    seen = []
+
+    def fake_merge_req(c, r):
+        row = real(c, r)
+        if not seen and row is not None:
+            seen.append(1)
+            faked = dict(row)
+            faked["state"] = "failed"
+            return faked
+        return row
+
+    monkeypatch.setattr(tracker, "merge_req", fake_merge_req)
+    code, body, loc = merge_queue.handle_dismiss(rid, {})
+    assert code == 200 and loc == "", "경합에 졌으면 성공으로 돌려보내면 안 된다"
+    assert "상태가 바뀌었다" in body
+    assert real(conn, rid)["state"] == "merged", \
+        "머지된 행을 canceled 로 덮으면 이력이 거짓이 된다"
+
+
+def test_dismiss_logs_to_issue_so_the_trail_closes(conn):
+    """독립 리뷰 I3 — 종결 실패는 이슈에 `[머지 실패]` 를 박는다. 그걸 닫는
+    쪽이 조용하면 이슈만 보는 사람에겐 영구 미해결로 읽힌다 — #165 가
+    없애려는 "해소됐는데 해소된 줄 모르는 상태" 그 자체다. `handle_cancel`
+    이 이미 로그를 남기므로 비대칭이기도 했다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "gone-branch", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "브랜치가 없다")
+    merge_queue.handle_dismiss(rid, {})
+    texts = [e["text"] for e in tracker.logs(conn, iid)]
+    assert any("[머지 취소]" in t and "gone-branch" in t for t in texts), \
+        "큐에서 내린 사실이 이슈에 안 남으면 추적이 끊긴다"
+
+
+def test_dismiss_keeps_the_failure_reason_visible(conn):
+    """독립 리뷰 Minor — detail 을 덮어쓰면 행은 화면에 영구히 남는데
+    (`merge_reqs` 는 종결 행도 다 낸다) 왜 실패했는지가 사라진다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: a.txt")
+    merge_queue.handle_dismiss(rid, {})
+    detail = tracker.merge_req(conn, rid)["detail"]
+    assert "내림" in detail and "충돌: a.txt" in detail
+
+
+# ── 저장소 1급화(이슈 #170) ────────────────────────────────────────────
+#
+# 그전엔 큐가 EdgeSquare 하나만 알아서, claude-home 브랜치를 등록하면 워커가
+# 남의 저장소에서 그 브랜치를 찾다 **항상** 실패로 내렸다(큐 37). 세션은 손
+# 머지로 우회했고 그 대가가 워크트리 백업 누락이다.
+
+def test_register_rejects_unknown_repo_and_names_the_valid_keys(conn):
+    """거절만 하고 무엇이 유효한지 안 알려주면, 키를 틀린 세션은 같은 값으로
+    다시 물어본다 — #170 은 그 왕복조차 없이 손 머지로 새어 나간 사고다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    code, text = merge_queue.handle_request_api(iid, "feature", "초록",
+                                                repo="EdgeSquare")
+    assert code == 400
+    assert "EdgeSquare" in text, "무엇을 거절했는지 말해야 한다"
+    for key in config.MERGE_REPOS:
+        assert key in text, f"유효한 키 {key} 가 거절 문구에 없다"
+    assert not tracker.merge_reqs(conn), \
+        "거절한 등록이 행을 남기면 fail-closed 가 아니다"
+
+
+def test_register_threads_the_repo_through_to_the_row(conn):
+    """등록 API 가 repo 를 삼키면 claude-home 브랜치가 `edge` 행으로 앉고,
+    워커는 EdgeSquare 에서 그 브랜치를 찾다 실패한다 — #170 그 자체다.
+
+    base 까지 본다: 저장소가 실렸다면 base 는 그 저장소 것(main)이라, 이 한
+    줄이 "repo 는 실렸는데 아래로 안 내려갔다" 를 가른다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    code, _text = merge_queue.handle_request_api(iid, "i170-x", "pytest 초록",
+                                                 repo="claude")
+    assert code == 200
+    row = tracker.merge_reqs(conn)[0]
+    assert row["repo"] == "claude"
+    assert row["base"] == "main", "base 가 develop 이면 저장소가 안 실린 것이다"
+
+
+def test_register_names_the_repo_in_the_response_and_the_log(conn):
+    """등록 결과가 **어느 저장소로 갔는지** 응답과 이슈 로그 둘 다에 남는다
+    (독립 리뷰 I3).
+
+    repo 는 이제 `bin/merge-request` 가 cwd 에서 자동으로 정한다 — 세션이 그
+    값을 못 보면 오판별은 워커가 남의 저장소 동명 브랜치를 머지한 뒤에야
+    드러난다. 카드엔 알약이 있지만 이슈 로그엔 브랜치 이름뿐이었고, 동명
+    브랜치가 저장소마다 따로 사는 지금 그 한 줄로는 두 저장소가 안 갈린다.
+
+    양 상태로 잰다 — **같은 이름**을 두 저장소에 등록해 두 자리가 다 말을
+    바꾸는지 본다. 한쪽만 재면 문구를 상수로 박아도 통과한다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    code, text = merge_queue.handle_request_api(iid, "same-name", "초록",
+                                                repo="claude")
+    assert code == 200 and "저장소: claude-home" in text
+    assert "등록 — 큐 " in text, "등록 응답 첫 줄이 요청 id 를 말해야 한다"
+    code2, text2 = merge_queue.handle_request_api(iid, "same-name", "초록",
+                                                  repo="edge")
+    assert code2 == 200 and "저장소: EdgeSquare" in text2
+    assert "claude-home" not in text2, "응답이 제 저장소를 말해야 한다"
+    lines = [e["text"] for e in tracker.logs(conn, iid)
+             if "[머지 대기]" in e["text"]]
+    assert len(lines) == 2
+    assert any("claude-home" in ln and "same-name" in ln for ln in lines)
+    assert any("EdgeSquare" in ln and "same-name" in ln for ln in lines)
+
+
+def test_cards_always_name_the_repo(conn):
+    """저장소 알약은 **양쪽 다** 뜬다. 기본값일 때만 숨기면 "알약이 없으면
+    EdgeSquare" 라는 암묵 규칙이 생기고, 옛 행과 새 행이 화면에서 구분되지
+    않는다. 브랜치 이름은 저장소를 못 가른다 — 같은 이름이 두 곳에 산다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "edge-side", "초록", repo="edge")
+    tracker.merge_req_create(conn, iid, "claude-side", "초록", repo="claude")
+    html = merge_queue.render_page("T")
+    # **카드 머리 안을 본다** — 페이지 전체에서 이름을 찾으면 다른 카드가
+    # 대신 통과시켜 준다(`test_retry_button_warns_before_waking_worker` 이
+    # 같은 이유로 폼 태그 안만 본다).
+    edge_head = html.split("edge-side")[1].split("</div>")[0]
+    claude_head = html.split("claude-side")[1].split("</div>")[0]
+    assert "EdgeSquare" in edge_head, "기본 저장소 행에 알약이 없다"
+    assert "claude-home" in claude_head
+    assert "claude-home" not in edge_head, "카드마다 제 저장소를 말해야 한다"
+
+
+def test_halting_one_repo_does_not_speak_for_the_other(conn):
+    """정지는 저장소별이다(이 판이 일부러 안 만든 결합) — claude-home 이
+    섰다고 EdgeSquare 행의 승인 버튼이 "정지 상태라 안 민다" 고 말하면,
+    사람은 멀쩡히 도는 큐를 세워 둔 줄 알고 손을 뗀다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "edge-side", "초록", repo="edge")
+    tracker.setting_set(conn, merge_worker.halt_key("claude"),
+                        "2026-08-25T00:00:00 · #1 c 게이트 red — 종료코드 1")
+    form = merge_queue.render_page("T").split(
+        f"/merge/{rid}/approve")[1].split(">")[0]
+    assert "순서대로 민다" in form, "안 선 저장소의 행은 평상시 문구여야 한다"
+    assert "정지" not in form
+    # 양 상태 — 그 저장소를 세우면 같은 버튼이 말을 바꾼다.
+    tracker.setting_set(conn, merge_worker.halt_key("edge"),
+                        "2026-08-25T00:00:00 · #1 e 게이트 red — 종료코드 1")
+    form2 = merge_queue.render_page("T").split(
+        f"/merge/{rid}/approve")[1].split(">")[0]
+    assert "정지" in form2 and "순서대로 민다" not in form2
+
+
+def test_register_reads_the_halt_of_its_own_repo(conn):
+    """등록 응답의 "곧 처리한다"/"정지 상태다" 는 세션이 손을 뗄지 정하는
+    근거다 — 남의 저장소 정지를 읽으면 둘 중 하나가 반드시 거짓말이 된다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.setting_set(conn, merge_worker.halt_key("claude"), "claude 정지")
+    code, text = merge_queue.handle_request_api(iid, "edge-side", "초록")
+    assert code == 200 and "곧 처리한다" in text, \
+        "남의 저장소 정지로 오지 않을 사람을 기다리게 하면 안 된다"
+    code2, text2 = merge_queue.handle_request_api(iid, "claude-side", "초록",
+                                                  repo="claude")
+    assert code2 == 200 and "정지" in text2 and "곧 처리한다" not in text2
+
+
+def test_register_response_always_carries_the_closeout_tail(conn):
+    """등록 응답은 세션이 손을 떼기 직전 읽는 마지막 문장이다 — 남은 절차를
+    여기서 말하지 않으면 세션은 닫기를 건너뛴다(#198 실사고: 등록 직후 세션이
+    턴을 닫아 이슈 닫기가 사용자 지적 전까지 방치됐다 → #204). 2026-08-28
+    사용자 확정으로 절차가 뒤집혔다: 등록이 곧 인계 — [머지 완료] 대기 금지,
+    닫기(issue-report → issue-close)는 등록 직후 그 자리에서. 꼬리는 이제
+    "기다리지 마라 + 지금 닫아라" 둘 다 말해야 한다. 모드가 갈려도 남은
+    절차는 같다 — 자동·정지·승인대기 세 변형 전부에 꼬리가 실려야 한다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    cases = [
+        ("b-auto", lambda: None),
+        ("b-halt", lambda: tracker.setting_set(
+            conn, merge_worker.halt_key("edge"), "edge 정지")),
+        ("b-wait", lambda: tracker.setting_set(conn, "merge.auto", "0")),
+    ]
+    for branch, prep in cases:
+        prep()
+        code, text = merge_queue.handle_request_api(iid, branch, "초록")
+        assert code == 200, branch
+        assert "등록이 곧 인계다" in text, f"{branch} 변형에 꼬리가 없다"
+        assert "기다리지 마라" in text, \
+            f"{branch} 변형이 대기 금지를 말하지 않는다"
+        assert "issue-close" in text and "issue-report" in text, \
+            f"{branch} 변형이 남은 절차를 절차 이름으로 말하지 않는다"
+        assert "--end <완료|절단|인계>" in text, \
+            f"{branch} 변형이 종료 유형(이슈 #703)을 안 말한다 — 게이트가 문다"
+        # 수리 라운드 2 — 등록 시점엔 이 세션이 후속을 붙일지 아직 모른다
+        # (followup_block 은 등록 *뒤*에 붙이라고 가르친다, 순서를 뒤집으면
+        # "이미 머지됨" 오판이 난다) — 그래서 완료를 못 박지 않고 두 값을
+        # 가르는 기준을 문장으로 준다.
+        #
+        # 수리 라운드 3 — 기준은 **어떤 후속이든**(plain·--wait-push·
+        # --wait-merge 가리지 않는다, followup_block:1121 "후속 등록이 곧
+        # 인계다") 이어야 한다. "붙였으면 인계"만 재면 "--wait-merge 후속을
+        # 안 붙였으면 완료"(좁은 오독 — plain/--wait-push 후속을 붙이고도
+        # 완료로 잘못 닫게 만든다)로 되돌려도 여전히 통과한다 — 두 문구
+        # 모두 그 부분문자열을 담기 때문이다. 좁은 오독에서만 끼어드는
+        # "--wait-merge" 토큰의 부재를 직접 재야 회귀를 잡는다.
+        assert "붙였으면 인계" in text, \
+            f"{branch} 변형이 완료/인계를 가르는 기준을 안 준다"
+        # 이슈 #883 — 「후속을 안 붙였으면 완료」는 후속을 못 붙이는 조각에 거짓이다(남은 일을 발견으로 넘기고 닫으면 절단이다).
+        # 그래서 후속 유무가 아니라 상태로 가른다: 후속을 붙였으면 인계, 합격선 안을 다 닫았으면 완료, 남은 일을 두고
+        # 그만두면 절단 — 일반 이슈에도 같은 정의다(`session_prompt` 지침·닫기 게이트 409 의 세 줄).
+        assert ("후속을 붙였으면 인계, 합격선 안을 다 닫았으면 완료, 남은 일을 두고 그만두면 절단이다"
+                in text), f"{branch} 변형이 완료·절단·인계를 상태로 가르지 않는다"
+        assert "안 붙였으면 완료" not in text, \
+            f"{branch} 변형에 조각에 거짓인 옛 기준(후속을 안 붙였으면 완료)이 남아 있다"
+        assert "--wait-merge" not in text, \
+            (f"{branch} 변형이 '어떤 후속이든 인계' 대신 --wait-merge 후속만"
+             " 인계로 좁혀 말한다 — plain/--wait-push 후속을 완료로 오분류시킨다")
+        # 리포트 절차 포인터(이슈 #238) — CLI 이름만 말하면 세션이 손글씨
+        # 조각으로 게이트만 통과시킨다(08-28~30 실측). 도구·머지 후 범위까지
+        # 꼬리가 말해야 한다.
+        assert "diff-report" in text and "session-report" in text, \
+            f"{branch} 변형이 리포트 절차(도구·스킬)를 말하지 않는다"
+        # 등록 직후(=머지 전)에도 실행 가능한 범위가 먼저 와야 한다 — 머지커밋
+        # 범위만 말하면 그 시점엔 존재하지 않는 명령이다(#238 리뷰 Important 1).
+        assert "..<브랜치>" in text, \
+            f"{branch} 변형이 등록 직후 실행 가능한 범위를 말하지 않는다"
+        assert "^..<" in text, \
+            f"{branch} 변형이 머지 후 리포트 범위를 말하지 않는다"
+        assert "등록은 종료가 아니다" not in text, \
+            f"{branch} 변형에 옛 꼬리(대기 요구)가 남아 있다"
+
+
+def test_unhalt_rejects_an_unknown_repo_instead_of_clearing_something(conn):
+    """모르는 키를 받고 아무거나 지우면 화면엔 아무 변화가 없고 원인을 본
+    저장소의 정지는 그대로 남는다 — "풀었는데 안 돈다" 가 된다."""
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "edge 정지")
+    code, body, loc = merge_queue.handle_resume({}, "nope")
+    assert code == 400 and loc == ""
+    assert "모르는 저장소" in body
+    for key in config.MERGE_REPOS:
+        assert key in body, "여기서도 유효한 키를 말해야 사람이 고칠 수 있다"
+    assert tracker.setting_get(conn, merge_worker.halt_key("edge"), "") == \
+        "edge 정지", "엉뚱한 정지를 지우면 안 된다"
+
+
+def test_live_resume_route_scopes_to_the_repo(live, conn):
+    """핸들러와 경로를 **잇는 문자열**을 잰다(독립 리뷰 I1 과 같은 이유) —
+    라우트가 `?repo=` 를 안 넘기면 claude 해제 버튼이 edge 정지를 푼다."""
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "edge 정지")
+    tracker.setting_set(conn, merge_worker.halt_key("claude"), "claude 정지")
+    assert _post(live, "/merge/resume?repo=claude") == 302
+    assert tracker.setting_get(conn, merge_worker.halt_key("claude"), "") == "", \
+        "지목한 저장소의 정지가 안 풀렸다"
+    assert tracker.setting_get(conn, merge_worker.halt_key("edge"), "") == \
+        "edge 정지", "한 버튼이 전부를 풀면 안 본 저장소의 정지까지 사라진다"
+
+
+def test_halt_banner_is_per_repo(conn):
+    """배너도 해제 버튼도 그 저장소 것이다 — 한 장으로 뭉치면 사람이 어느
+    저장소의 게이트 red 를 푸는지 모른 채 누른다."""
+    tracker.setting_set(conn, merge_worker.halt_key("claude"),
+                        "2026-08-25T00:00:00 · #1 c 게이트 red — 종료코드 1")
+    html = merge_queue.render_page("T")
+    assert "claude-home 머지 큐가 정지했다" in html
+    assert "/merge/resume?repo=claude" in html, "해제가 그 저장소를 지목해야 한다"
+    assert "/merge/resume?repo=edge" not in html, \
+        "안 선 저장소의 해제 버튼이 뜨면 안 누를 것을 누르게 된다"
+    assert "EdgeSquare 머지 큐가 정지했다" not in html
+
+
+def test_live_merge_request_route_carries_the_repo(live, conn):
+    """CLI 가 `repo=` 를 붙여도 **라우트가 안 읽으면** 그대로 버려진다 —
+    `bin/merge-request` 쪽 그물은 urlopen 을 스텁해 요청 URL 까지만 재고,
+    등록 API 단위 테스트는 라우트를 한 줄도 안 지난다(독립 리뷰 I1 과 같은
+    사각). 그 둘을 잇는 문자열이 여기 든다."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    iid = tracker.create(conn, "이슈", size="M")
+    q = urllib.parse.urlencode({"branch": "i170-live", "green": "pytest 초록",
+                                "repo": "claude"})
+    req = urllib.request.Request(
+        f"{live}/issues/{iid}/merge-request?{q}", data=b"", method="POST",
+        headers={"X-Watchdog-Token": "tok"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            code = r.status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    assert code == 200
+    row = tracker.merge_reqs(conn)[0]
+    assert row["repo"] == "claude" and row["base"] == "main", \
+        "라우트가 repo 를 안 넘기면 claude-home 브랜치가 edge 행으로 앉는다"
+
+
+def test_live_merge_request_route_carries_the_mode(live, conn):
+    """`mode=` 도 라우트가 넘겨야 한다(이슈 #1539) — 안 넘기면 `--check` 가 조용히 등록이 된다."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    iid = tracker.create(conn, "이슈", size="M")
+
+    def _post(mode):
+        q = urllib.parse.urlencode({"branch": "i1539-live", "green": "초록", "repo": "claude", "mode": mode})
+        req = urllib.request.Request(f"{live}/issues/{iid}/merge-request?{q}", data=b"", method="POST",
+                                     headers={"X-Watchdog-Token": "tok"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8")
+    code, text = _post("check")
+    assert code == 200 and text.startswith("충돌 예측") and tracker.merge_reqs(conn) == []
+    assert _post("force")[0] == 400 and tracker.merge_reqs(conn) == []
+
+
+def test_waiting_card_links_range_diff(conn):
+    """spec 1-4 — 머지 **전** 카드에도 무엇을 승인하는지 볼 diff 링크가 있다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "feature", "초록")
+    html = merge_queue.render_page("T")
+    assert 'href="/git/edge/develop..feature"' in html
+    assert gitlog.REV_RE.match("develop..feature"), "gitlog 가 이 rev 문법을 받아야 링크가 산다"
+
+
+def test_merged_card_has_sha_link_not_range(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    tracker.merge_req_mark(conn, rid, "merged", f"{sha} 머지됨")
+    html = merge_queue.render_page("T")
+    assert "develop..feature" not in html
+    assert f'href="/git/edge/{sha}"' in html
+
+
+def test_range_link_escapes_and_targets_row_repo():
+    html = merge_queue._range_link({"state": "failed", "base": "main",
+                                    "branch": "i1-x", "repo": "claude"})
+    assert 'href="/git/claude/main..i1-x"' in html
+
+
+def test_card_links_gate_log_only_when_file_exists(conn):
+    """spec 4-2 — 로그 파일이 있는 카드마다(초록 포함) 링크. 없으면(이 기능 전의 행·정리로
+    지워진 행) 링크도 없다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    assert f"/merge/{rid}/gate" not in merge_queue.render_page("T")
+    gatelog.write(rid, "FAILED: 이유\n")
+    assert f'href="/merge/{rid}/gate"' in merge_queue.render_page("T")     # 게이트 로그 보기(이슈 #1328 결정 20)
+
+
+def test_merge_page_auto_refreshes_and_has_no_text_inputs(conn):
+    """spec 4-3 — meta refresh 는 `<textarea>`·텍스트 입력을 죽인다(ui.page 독스트링). `/merge`
+    엔 그런 입력이 없다는 것이 refresh=30 의 전제다(실측 hidden 3개뿐) — 누가 텍스트 입력을
+    더하면 이 테스트가 먼저 빨개져야 한다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "feature", "초록")
+    html = merge_queue.render_page("T")
+    assert '<meta http-equiv="refresh" content="30">' in html
+    assert "<textarea" not in html
+    assert not re.search(r'<input[^>]*type="(text|search|email|url)"', html)
+
+
+def test_pushed_or_raced_banner_page_does_not_auto_refresh():
+    """?pushed=1·?raced=1 화면이 30초마다 같은 URL 로 돌아오면 배너가 영구 재출현한다."""
+    assert 'http-equiv="refresh"' in merge_queue.render_page("T")
+    assert 'http-equiv="refresh"' not in merge_queue.render_page("T", pushed=True)
+    assert 'http-equiv="refresh"' not in merge_queue.render_page("T", raced=True)
+
+
+def test_live_gate_log_route(live, conn):
+    """GET /merge/<id>/log — 평문·nosniff 로 파일 그대로. 없는 id 는 404 평문."""
+    import urllib.error
+    import urllib.request
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    gatelog.write(rid, "BUILD FAILED\n<b>not html</b>\n")
+    with urllib.request.urlopen(f"{live}/merge/{rid}/log", timeout=10) as r:
+        assert r.status == 200
+        assert r.headers["Content-Type"].startswith("text/plain")
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.read().decode() == "BUILD FAILED\n<b>not html</b>\n"
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(f"{live}/merge/{rid + 1}/log", timeout=10)
+    assert e.value.code == 404
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(f"{live}/merge/abc/log", timeout=10)
+    assert e.value.code == 404
+
+
+# ── 카드의 이슈 참조 링크(이슈 #715 작업 6) ──────────────────────────────
+#
+# 「초록」 증적과 detail 은 세션이 손으로 쓴 자유 문장이라 `#N` 이 흔하다 —
+# 글자로만 남으면 그 이슈로 가려고 목록을 다시 뒤져야 한다.
+
+def test_card_links_existing_refs_in_green_and_detail(conn):
+    own = tracker.create(conn, "이 카드의 이슈", size="M")
+    other = tracker.create(conn, "본문이 가리키는 이슈", size="M")
+    gone = other + 9999
+    rid = tracker.merge_req_create(
+        conn, own, "i1-x", f"esq-test 초록 · [#{other}] 확인 · #{gone} 보류")
+    tracker.merge_req_mark(conn, rid, "merged",
+                           f"cafef00dcafe 머지 — #{other} 후속")
+    conn.commit()
+    html = merge_queue.render_page("tok", show_all=True)
+    assert html.count(f'<a href="/issues/{other}">#{other}</a>') == 2
+    assert f"/issues/{gone}" not in html
+    assert f"#{gone}" in html
+
+
+def test_card_ref_query_runs_once_per_page(conn, monkeypatch):
+    iid = tracker.create(conn, "기준", size="M")
+    for i in range(3):
+        tracker.merge_req_create(conn, iid, f"i1-x{i}", f"초록 #{iid}")
+    conn.commit()
+    calls = []
+    real = tracker.issue_meta_map
+    monkeypatch.setattr(tracker, "issue_meta_map",
+                        lambda c, ids: (calls.append(1), real(c, ids))[1])
+    merge_queue.render_page("tok", show_all=True)
+    assert len(calls) == 1
+
+
+# ── 화면 입구(이슈 #715·#1119) — 행에서 코드·code-server·관전으로 ────────────────────
+
+@pytest.fixture
+def edge_root(tmp_path, monkeypatch):
+    """edge 저장소 루트를 임시 디렉터리로 — 관전 판정이 realpath 비교라
+    머신의 실제 체크아웃에 안 매이게 한다(test_links 의 `edge` 와 같은 계약)."""
+    root = tmp_path / "edge"
+    root.mkdir()
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(root))
+    return root
+
+
+def _hold(monkeypatch, branch, *wts):
+    """그 브랜치를 워크트리들이 잡고 있는 상태 — 맵과 허용목록을 함께 돌린다.
+    conftest 의 `_no_live_worktree_probe` 가 둘 다 빈 값으로 쥐고 있어 **둘 다**
+    되돌려야 관전 항목이 선다."""
+    monkeypatch.setattr(links, "branch_map_for",
+                        lambda repo: {branch: [w.path for w in wts]})
+    monkeypatch.setattr(links, "worktree_index",
+                        lambda: {w.slug: w for w in wts})
+
+
+def test_row_links_to_the_change_view(conn):
+    """행마다 「코드」 — 커밋·로그 링크 옆에서 무엇이 바뀌는지로 간다. 아이콘은 묶음이 낸 `difference` 다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "i715-work", "초록")
+    html = merge_queue.render_page("T")
+    assert ('<a href="/code/edge/i715-work/changes?base=develop">'
+            '<span class="msr" aria-hidden="true">difference</span> 코드</a>') in html
+
+
+def test_row_links_to_the_watch_screen_when_one_worktree_holds_it(
+        conn, edge_root, monkeypatch):
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "i715-work", "초록")
+    wt = livediff.WT("i715-work", str(edge_root / ".worktrees" / "i715-work"),
+                     str(edge_root), "develop")
+    _hold(monkeypatch, "i715-work", wt)
+    assert "/live/i715-work" in merge_queue.render_page("T")
+
+
+def test_row_has_no_watch_link_for_zero_or_two_worktrees(
+        conn, edge_root, monkeypatch):
+    """대상이 하나로 안 정해지면 안 찍는다 — 양 상태로 잰다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "i715-work", "초록")
+    assert "/live/" not in merge_queue.render_page("T")     # 0개(conftest 스텁)
+    a = livediff.WT("wa", str(edge_root / ".worktrees" / "wa"),
+                    str(edge_root), "develop")
+    b = livediff.WT("wb", str(edge_root / ".worktrees" / "wb"),
+                    str(edge_root), "develop")
+    _hold(monkeypatch, "i715-work", a, b)
+    assert "/live/" not in merge_queue.render_page("T")
+
+
+def test_merged_row_keeps_the_commit_link_and_drops_the_change_view(
+        conn, edge_root, monkeypatch):
+    """머지된 행의 `base..branch` 는 비어 있다 — `_range_link` 가 같은 이유로
+    안 내는 자리다. 남는 입구는 `_detail_parts` 의 머지 커밋 링크다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i715-work", "초록")
+    tracker.merge_req_mark(conn, rid, "merged", "a" * 12 + " 머지 완료")
+    wt = livediff.WT("i715-work", str(edge_root / ".worktrees" / "i715-work"),
+                     str(edge_root), "develop")
+    _hold(monkeypatch, "i715-work", wt)
+    html = merge_queue.render_page("T")
+    assert "/code/edge/i715-work/changes" not in html
+    assert f'/git/edge/{"a" * 12}' in html
+    # 「코드」는 머지 커밋으로 간다(이슈 #1119, spec 1113 §4.7) — 범위 diff 는 빈 화면이다
+    assert (f'<a href="/git/edge/{"a" * 12}"><span class="msr" aria-hidden="true">difference</span>'
+            ' 코드</a>') in html
+    # **관전은 남는다**: 슬롯이 떠 못 지운 워크트리(이슈 #280)를 보는 자리가
+    # 거기다 — 머지됐다고 같이 걷으면 그 상태를 볼 입구가 통째로 사라진다.
+    assert "/live/i715-work" in html
+
+
+def test_card_code_server_row_has_the_edit_icon(conn, edge_root, monkeypatch, code_server_base):
+    """카드의 code-server 줄 아이콘은 `edit` 다(spec 1113 §7 판 4) — 아이콘은 묶음(`links.ICON`)이 낸다. 옛 라벨→
+    아이콘 표였다면 표에 없는 이 줄은 문서 아이콘(`description`)으로 섰다. 관전은 메뉴와 같은 `remove_red_eye`."""
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_create(conn, iid, "i715-work", "초록")
+    wt = livediff.WT("i715-work", str(edge_root / ".worktrees" / "i715-work"),
+                     str(edge_root), "develop")
+    _hold(monkeypatch, "i715-work", wt)
+    html = merge_queue.render_page("T")
+    assert ('<a href="/o/i715-work" target="_blank" rel="noopener">'
+            '<span class="msr" aria-hidden="true">edit</span> code-server</a>') in html
+    assert ('<a href="/live/i715-work"><span class="msr" aria-hidden="true">remove_red_eye</span>'
+            ' 관전</a>') in html
+    assert "visibility</span> 관전" not in html
+
+
+def test_branch_map_is_built_once_per_page(conn, monkeypatch):
+    """행마다 부르면 행 수만큼 `git worktree list` 가 뜬다 — 저장소당 한 번이다."""
+    calls = []
+    monkeypatch.setattr(links, "branch_map_for",
+                        lambda repo: (calls.append(repo), {})[1])
+    iid = tracker.create(conn, "이슈", size="M")
+    for n in range(3):
+        tracker.merge_req_create(conn, iid, f"i715-w{n}", "초록")
+    merge_queue.render_page("T")
+    assert calls == ["edge"]
+
+
+def test_worktree_listing_runs_once_per_page(conn, edge_root, monkeypatch):
+    """허용목록도 **화면 한 장에 한 번**(리뷰 1차 Important). 행마다 풀면
+    `git worktree list --porcelain` 이 저장소 수 × 행 수만큼 뜬다 — 실측
+    `/merge?all=1` 12행에서 24회였다."""
+    listings = []
+    wts = {}
+    iid = tracker.create(conn, "이슈", size="M")
+    for n in range(3):
+        branch = f"i715-w{n}"
+        tracker.merge_req_create(conn, iid, branch, "초록")
+        wts[branch] = livediff.WT(branch, str(edge_root / ".worktrees" / branch),
+                                  str(edge_root), "develop")
+    monkeypatch.setattr(links, "branch_map_for",
+                        lambda repo: {b: [w.path] for b, w in wts.items()})
+    # 계수기는 **진짜 git 을 치는 자리**(`livediff.worktrees`)에 건다 — conftest
+    # 스텁을 걷어 `worktree_index` 가 그리로 내려가게 한 뒤다.
+    monkeypatch.setattr(links, "worktree_index", _REAL_WORKTREE_INDEX)
+    monkeypatch.setattr(links.livediff, "worktrees",
+                        lambda: (listings.append(1),
+                                 {w.slug: w for w in wts.values()})[1])
+    html = merge_queue.render_page("T")
+    # 세 행 모두 관전 링크가 섰는데도(= 판정이 실제로 돌았는데도) 조회는 한 번이다
+    for b in wts:
+        assert f"/live/{b}" in html
+    assert listings == [1]
+
+
+def test_register_response_names_the_push_route_per_repo(conn):
+    """등록 응답의 push 안내도 저장소 축이다(이슈 #777) — claude-home 은 머지 뒤
+    워커가 곧장 민다. 양 상태로 잰다: 한쪽만 재면 문구를 상수로 박아도 통과한다.
+    승인 대기 모드도 같은 안내를 해야 한다(응답 갈래가 둘이다)."""
+    iid = tracker.create(conn, "이슈", size="M")
+    _c, claude = merge_queue.handle_request_api(iid, "i777-note", "초록",
+                                                repo="claude")
+    _c, edge = merge_queue.handle_request_api(iid, "i777-note", "초록",
+                                              repo="edge")
+    assert "push 는 머지 뒤 워커가 곧장 origin 으로 한다" in claude
+    assert "배치 규칙 그대로" not in claude
+    assert "push 는 배치 규칙 그대로다" in edge
+    tracker.setting_set(conn, "merge.auto", "0")
+    _c, waiting = merge_queue.handle_request_api(iid, "i777-note-2", "초록",
+                                                 repo="claude")
+    assert "승인 대기 모드다" in waiting
+    assert "push 는 머지 뒤 워커가 곧장 origin 으로 한다" in waiting
+
+
+# ── 머지 안 받음(이슈 #1165 A6) ────────────────────────────────────────
+
+def test_redirect_rejects_merge_request(conn, monkeypatch):
+    """등록 행에 「머지 안 받음」 주소가 있으면 등록하지 않고 그 주소를 알려 준다 — 행·알림·로그가 남지 않는다."""
+    import repos
+    repos.add(conn, "edge", github="o/edge", base="develop")
+    repos.set_merge_redirect(conn, "edge", "https://team.example/watchdog")
+    iid = tracker.create(conn, "이슈", size="M")
+    sent = capture_notes(monkeypatch)
+    code, text = merge_queue.handle_request_api(iid, "esq-fix", "esq-test 초록", repo="edge")
+    assert code == 409
+    assert "이 저장소의 머지는 https://team.example/watchdog 에서 받는다" in text
+    assert not tracker.merge_reqs(conn)
+    assert not any("[머지 대기]" in e["text"] for e in tracker.logs(conn, iid))
+    assert sent == []
+    # 다른 저장소는 그대로 받는다.
+    assert merge_queue.handle_request_api(iid, "i1-x", "초록", repo="claude")[0] == 200
+
+
+def test_no_redirect_unchanged(conn):
+    """칸이 비어 있으면(등록 행이 있든 없든) 지금과 같이 등록한다."""
+    import repos
+    iid = tracker.create(conn, "이슈", size="M")
+    assert merge_queue.handle_request_api(iid, "a-1", "초록", repo="edge")[0] == 200
+    repos.add(conn, "edge", github="o/edge", base="develop")
+    assert merge_queue.handle_request_api(iid, "a-2", "초록", repo="edge")[0] == 200
+    repos.set_merge_redirect(conn, "edge", "https://team.example/")
+    repos.set_merge_redirect(conn, "edge", "")
+    assert merge_queue.handle_request_api(iid, "a-3", "초록", repo="edge")[0] == 200
+    assert sorted(r["branch"] for r in tracker.merge_reqs(conn)) == ["a-1", "a-2", "a-3"]
+
+
+# ── 이슈 #1217 마크 1: 실패 알약의 수리 상태 ─────────────────────────────────
+#
+# 실패하면 수리 세션이 뜨는데 화면은 빨간 「실패」뿐이라 큐가 멈춘 것처럼 읽혔다(큐 1272 — 같은 브랜치가 이미 큐 1280
+# 으로 다시 서 있었다). 판정은 `repair_state` 하나이고, 수리 세션은 이름 `merge-{큐 번호}-…`(옛 행은 `subexec-{큐 번호}-…`, 이슈 #1994)
+# 로 그 요청에 잇는다.
+
+import datetime as _dt1217  # noqa: E402
+
+import sessguard  # noqa: E402
+from helpers import write_session  # noqa: E402
+
+NOW_1217 = _dt1217.datetime(2026, 11, 6, 13, 30, 0)
+BG_1217 = "732bcc45"
+
+
+def _mr(rid, state, branch="b", repo="edge", issue=7, updated="2026-11-06T12:48:38"):
+    return {"id": rid, "issue_id": issue, "repo": repo, "branch": branch, "base": "develop", "state": state,
+            "detail": "", "green": "초록", "created": "2026-11-06T12:00:00", "updated": updated}
+
+
+def _rs(rid, bg=BG_1217, issue=7, origin="repair", created="2026-11-06T13:00:00", sid=""):
+    return {"id": rid * 10, "issue_id": issue, "tmux": f"subexec-{rid}-i1524-admin-account", "bg_id": bg,
+            "claude_sid": sid, "origin": origin, "created": created}
+
+
+def _live(status, bg=BG_1217, sid="", at=None):
+    return {"bg": bg, "sid": sid, "status": status,
+            "status_at": int(at.timestamp() * 1000) if at else 0, "pid": 1, "sock": ""}
+
+
+def test_repair_state_priority_six_branches():
+    st = merge_queue.repair_state
+    # ① 뒤 요청이 이미 머지됐다 — 해소됨
+    rows = [_mr(2, "merged"), _mr(1, "failed")]
+    assert st(rows[1], rows) == {"key": "superseded"}
+    # ② 같은 (저장소·브랜치·base) 뒤 요청이 큐에 살아 있다 — 산 수리 세션이 있어도 재등록이 앞선다
+    for later_state in ("waiting", "approved", "running"):
+        rows = [_mr(5, later_state), _mr(1, "failed")]
+        assert st(rows[1], rows, [_rs(1)], [_live("busy")], now=NOW_1217) == {"key": "reregistered", "later": 5}
+    # 뒤 요청도 실패한 사슬 — 앞 행은 재등록됨(그 일은 뒤 요청이 이어받았다), 뒤 행이 제 수리 상태를 말한다
+    rows = [_mr(5, "failed"), _mr(1, "failed")]
+    assert st(rows[1], rows, now=NOW_1217) == {"key": "reregistered", "later": 5}
+    assert st(rows[0], rows, now=NOW_1217) == {"key": "failed"}
+    # 뒤 요청이 취소면, 다른 저장소·다른 base 의 같은 이름이면 재등록이 아니다
+    for other in (_mr(5, "canceled"), _mr(5, "approved", repo="claude"),
+                  dict(_mr(5, "approved"), base="main")):
+        rows = [other, _mr(1, "failed")]
+        assert st(rows[1], rows, now=NOW_1217)["key"] == "failed"
+    rows = [_mr(1, "failed")]
+    # ③ 이 요청의 수리 세션이 산 채로 일한다 — 시작부터 30분
+    assert st(rows[0], rows, [_rs(1)], [_live("busy")], now=NOW_1217) == {
+        "key": "repairing", "bg": BG_1217, "issue": 7, "mins": 30}
+    # sid 로도 잇는다(`live_bound` 규칙) — 등록부 bg 가 달라도
+    assert st(rows[0], rows, [_rs(1, sid="S1")], [_live("busy", bg="zzzzzzzz", sid="S1")],
+              now=NOW_1217)["key"] == "repairing"
+    # ④ 살아 있지만 쉬는 중 — 쉰 지 10분
+    idle = _live("idle", at=NOW_1217 - _dt1217.timedelta(minutes=10))
+    assert st(rows[0], rows, [_rs(1)], [idle], now=NOW_1217) == {
+        "key": "repair_idle", "bg": BG_1217, "issue": 7, "mins": 10}
+    # ⑤ 산 세션이 없고 보류 줄이 있다
+    assert st(rows[0], rows, [_rs(1)], [], frozenset({1}), now=NOW_1217) == {"key": "repair_held"}
+    # 산 세션이 보류보다 앞선다(보류 뒤 재개된 수리 세션이 일하는 중)
+    assert st(rows[0], rows, [_rs(1)], [_live("busy")], frozenset({1}), now=NOW_1217)["key"] == "repairing"
+    # ⑥ 그 밖 — 실패
+    assert st(rows[0], rows, [_rs(1)], [], now=NOW_1217) == {"key": "failed"}
+    # failed 가 아니면 판정이 없다
+    assert st(_mr(3, "approved"), [_mr(3, "approved")]) is None
+
+
+def test_repair_state_matches_only_this_requests_repair_session():
+    st = merge_queue.repair_state
+    rows = [_mr(1, "failed")]
+    live = [_live("busy")]
+    # 다른 요청(큐 12 — `subexec-1-` 의 접두가 아니다)·다른 이슈·발사 세션은 이 요청의 수리가 아니다
+    for s in (_rs(12), _rs(1, issue=8), _rs(1, origin="launch")):
+        assert st(rows[0], rows, [s], live, now=NOW_1217)["key"] == "failed", s
+    # 레지스트리를 못 읽었으면(None) ③④를 건너뛴다 — 보류 줄은 그대로 본다
+    assert st(rows[0], rows, [_rs(1)], None, now=NOW_1217)["key"] == "failed"
+    assert st(rows[0], rows, [_rs(1)], None, frozenset({1}), now=NOW_1217)["key"] == "repair_held"
+    # 수리가 둘이면(보류 뒤 다시 띄움) 산 쪽을 본다
+    old = _rs(1, bg="deadbeef", created="2026-11-06T12:49:00")
+    assert st(rows[0], rows, [_rs(1), old], [_live("busy", bg="deadbeef")], now=NOW_1217)["bg"] == "deadbeef"
+
+
+def _card(html, rid):
+    """요청 카드 하나 — 다음 카드(`<div class="card"` 정확히, `card-head` 는 카드 안이다)까지."""
+    card = html[html.index(f'id="mq{rid}"'):]
+    nxt = card.find('<div class="card"', 10)
+    return card[:nxt] if nxt > 0 else card
+
+
+def test_reregistered_failure_links_the_new_request_and_hides_retry(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
+    later = tracker.merge_req_create(conn, iid, "i7-fix", "초록 2")
+    tracker.merge_req_mark(conn, later, "approved", "자동 처리 대기")
+    card = _card(merge_queue.render_page("T"), rid)
+    assert '<span class="pill idle">재등록됨</span>' in card
+    assert f'<a href="#mq{later}">큐 {later}</a>' in card
+    assert f"/merge/{rid}/retry" not in card and f"/merge/{rid}/dismiss" in card
+    assert ">실패<" not in card
+
+
+def test_failure_chain_counts_once_and_front_row_points_at_the_later_one(conn):
+    """수리 세션이 다시 등록한 요청도 실패한 사슬(이슈 #1217 리뷰) — 앞 행은 재등록됨(→ 뒤 큐), 실패는 한 건으로 센다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    first = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, first, "failed", "충돌: 선병합 실패")
+    second = tracker.merge_req_create(conn, iid, "i7-fix", "초록 2")
+    tracker.merge_req_mark(conn, second, "failed", "충돌: 선병합 실패")
+    html = merge_queue.render_page("T")
+    front = _card(html, first)
+    assert '<span class="pill idle">재등록됨</span>' in front and f'<a href="#mq{second}">큐 {second}</a>' in front
+    assert f"/merge/{first}/retry" not in front
+    assert f"/merge/{second}/retry" in _card(html, second)
+    text = re.sub(r"<[^>]+>", "", html)
+    assert "실패 1건" in text and "실패 2건" not in text
+
+
+def test_repairing_failure_pill_names_the_live_session(conn, monkeypatch):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
+    sid = "aaaaaaaa-1111-4222-8333-944455556666"
+    tracker.add_session(conn, iid, f"subexec-{rid}-i7-fix", sid, BG_1217, origin="repair")
+    monkeypatch.setattr(sessguard, "proc_start", {11: "100"}.get)
+    write_session(sessguard.root(), sid, pid=11, status="busy")
+    html = merge_queue.render_page("T")
+    card = _card(html, rid)
+    assert ('<span class="pill warn"><span class="msr" aria-hidden="true">progress_activity</span> 수리 중</span>'
+            in card)
+    assert re.search(r'수리 세션 \d+분째 · <a href="/issues/%d">세션 %s</a>' % (iid, BG_1217), card)
+    # 재시도·내리기는 그대로 — 수리 세션이 고쳐 다시 등록하기 전까지 사람이 고를 수 있다
+    assert f"/merge/{rid}/retry" in card
+    # 쉬면 「수리 멈춤」
+    write_session(sessguard.root(), sid, pid=11, status="idle")
+    card = _card(merge_queue.render_page("T"), rid)
+    assert "수리 멈춤</span>" in card and "수리 세션이 답을 기다린다" in card
+    # 레지스트리를 못 읽으면 덜 말하는 쪽 — 그냥 「실패」
+    monkeypatch.setattr(sessguard, "registry_rows",
+                        lambda *a, **k: (_ for _ in ()).throw(sessguard.RegistryError("x")))
+    card = _card(merge_queue.render_page("T"), rid)
+    assert '<span class="pill bad">실패</span>' in card and "mq-repair" not in card
+
+
+def test_held_failure_pill_reads_the_held_log_line(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
+    tracker.add_log(conn, iid, f"[머지 수리 보류] i7-fix (큐 {rid} · 머지 충돌) — 산 세션 있음")
+    card = _card(merge_queue.render_page("T"), rid)
+    assert "수리 보류</span>" in card and "산 세션이 있어 수리 발사를 보류했다" in card
+    # 재개 줄이 뒤에 오면 보류가 풀린다
+    tracker.add_log(conn, iid, f"[머지 수리 재개] i7-fix (큐 {rid})")
+    card = _card(merge_queue.render_page("T"), rid)
+    assert '<span class="pill bad">실패</span>' in card
+
+
+# ── 이슈 #1217 마크 2: 맨 위 「큐 요약」 카드 ────────────────────────────────
+
+def _summary(html):
+    i = html.index('data-mpk="queue"')
+    i = html.rindex("<div", 0, i)
+    return html[i:html.index('<div class="card mq-status">')]
+
+
+def test_summary_card_sits_between_halt_banner_and_status_card_with_the_band_script(conn, monkeypatch):
+    import ui
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda: False)
+    html = merge_queue.render_page("T")
+    s = html.index('class="mp-slot" data-mpk="queue"')
+    assert s < html.index('<div class="card mq-status">')
+    assert html.count(ui.MERGE_BAND_JS) == 1, "요약 자리를 다시 받는 스크립트가 /merge 에 실린다"
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red")
+    html = merge_queue.render_page("T")
+    assert html.index("머지 큐가 정지했다") < html.index('data-mpk="queue"'), "「위 배너에서 해제」의 배너는 위다"
+
+
+def test_summary_empty_queue_says_nothing_to_do_with_dim_zeros(conn):
+    h = merge_queue.queue_summary_html(conn, NOW_1217, alive=False)
+    assert 'data-mpk="queue" data-mppoll="30"' in h
+    assert "처리할 머지 없음" in h
+    assert '<b>남은 차례</b> <span class="num zero">0</span>건' in h
+    assert '<b>오늘 머지</b> <span class="num zero">0</span>건' in h
+
+
+def test_summary_queued_without_worker_offers_the_kick(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    a = tracker.merge_req_create(conn, iid, "i7-a", "초록")
+    tracker.merge_req_mark(conn, a, "approved", "자동 처리 대기")
+    b = tracker.merge_req_create(conn, iid, "i7-b", "초록")
+    tracker.merge_req_mark(conn, b, "approved", "자동 처리 대기")
+    tracker.merge_req_create(conn, iid, "i7-c", "초록")                  # 승인 대기
+    h = merge_queue.queue_summary_html(conn, NOW_1217, token="T", alive=False)
+    assert ('<b>남은 차례</b> <span class="num">3</span>건(진행 <span class="num zero">0</span> · '
+            '자동 <span class="num">2</span> · 승인 대기 <span class="num">1</span>)') in h
+    assert f'지금 처리 없음 — 다음은 <a href="#mq{a}">큐 {a}</a> · 워커가 안 떠 있음 — 5분 안에 타이머가 집는다' in h
+    assert f'action="/merge/{a}/kick"' in h
+    # 워커가 떠 있으면 깨우기가 없다
+    h = merge_queue.queue_summary_html(conn, NOW_1217, token="T", alive=True)
+    assert "워커가 도는 중 — 곧 집는다" in h and "/kick" not in h
+
+
+def test_summary_halted_points_at_the_banner(conn):
+    iid = tracker.create(conn, "이슈", size="M")
+    a = tracker.merge_req_create(conn, iid, "i7-a", "초록")
+    tracker.merge_req_mark(conn, a, "approved", "자동 처리 대기")
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red")
+    h = merge_queue.queue_summary_html(conn, NOW_1217, alive=False)
+    label = merge_queue._repo_label("edge")
+    assert f"⛔ {label} 정지 · " in h
+    assert "큐가 정지해 아무것도 안 민다 — 위 배너에서 해제해야 돈다" in h and "/kick" not in h
+
+
+def test_summary_counts_failures_by_repair_state_and_todays_merges(conn):
+    rows = [_mr(9, "merged", updated="2026-11-06T09:00:00"), _mr(8, "merged", updated="2026-11-05T23:59:00"),
+            _mr(4, "failed", branch="x"), _mr(3, "failed", branch="y"), _mr(2, "approved", branch="y2")]
+    repairs = {4: {"key": "repairing", "bg": BG_1217, "issue": 7, "mins": 3}, 3: {"key": "failed"}}
+    h = merge_queue.queue_summary_html(conn, NOW_1217, rows=rows, halts={}, repairs=repairs, alive=True)
+    assert '<b>실패</b> <span class="num">2</span>건(수리 중 <span class="num">1</span>)' in h
+    assert '<b>오늘 머지</b> <span class="num">1</span>건' in h
+    # 재등록됨·해소됨은 실패로 안 센다 — 그 일은 이미 다른 요청이 맡았다
+    repairs = {4: {"key": "reregistered", "later": 5}, 3: {"key": "superseded"}}
+    h = merge_queue.queue_summary_html(conn, NOW_1217, rows=rows, halts={}, repairs=repairs, alive=True)
+    assert '<b>실패</b> <span class="num zero">0</span>건 · ' in h
+
+
+# ── 이슈 #1217 마크 3: 행 목록 감싸개 안 카드의 폭 상한 ───────────────────────
+
+def test_rows_wrapper_children_get_the_column_cap_in_the_desktop_block():
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "shell.css"),
+               encoding="utf-8").read()
+    rule = 'body > [data-rows][style*="display:contents"] > *{max-width:var(--colcap);margin-left:auto;margin-right:auto;}'
+    assert css.count(rule) == 1
+    # 같은 데스크톱 블록 — 직계 상한 규칙과 `/code` 예외 규칙 사이
+    cap = css.index("body > *:not(nav):not(aside)")
+    code = css.index("body:has(.coderail) > *")
+    assert cap < css.index(rule) < code
+    # 감싸개 HTML 은 그대로다(단축키 그물이 이 글자를 본다)
+    src = open(merge_queue.__file__, encoding="utf-8").read()
+    assert '<div data-rows style="display:contents">' in src
+
+
+_LEDGER_BODY = ("본문\n\n<!-- 이정표:시작 -->\n### 판 1/2 — 글\n상태: 진행\n\n"
+                "### 판 2/2 — 검사\n<!-- 이정표:끝 -->\n")
+
+
+_LAST_PAN_BODY = "본문\n\n<!-- 이정표:시작 -->\n### 판 1/1 — 하나\n상태: 진행\n<!-- 이정표:끝 -->\n"
+
+
+@pytest.mark.parametrize("body", [_LEDGER_BODY, _LAST_PAN_BODY], ids=["middle-pan", "last-pan"])
+def test_register_tail_on_ledger_issue_says_followup_not_close(conn, body):
+    """판 장부 이슈의 등록 꼬리는 이 회차에 닫으라 하지 않는다(이슈 #2006) — 판의 끝남은 착지 때 적혀서,
+    마지막 판이라도 등록 직후 닫으면 닫기 게이트가 409 다(리뷰 I1 실측). 남은 판이든 마지막 판이든
+    `issue-followup --wait-merge` 로 같은 이슈의 다음 회차에 넘긴다(session-report ⑥ 박스 1)."""
+    iid = tracker.create(conn, "장부", size="M", body=body)
+    code, text = merge_queue.handle_request_api(iid, "b-ledger", "초록", pan="1")
+    assert code == 200, text
+    assert "판 장부 이슈라 이 회차는 닫지 않는다" in text
+    assert f"issue-followup {iid} " in text and "--wait-merge" in text
+    assert "issue-close" not in text and "닫은 뒤 세션을 정리하라" not in text
+    assert "diff-report" in text and "session-report" in text
+    assert "워크트리를 지운다" in text
+
+
+def test_register_tail_on_scope_only_issue_offers_both_ways(conn):
+    """판 장부 없이 합격선만 있는 이슈도 같은 이슈 트랙이다(`issues.same_issue_track`, 리뷰 I2) — 옛 꼬리대로
+    `issue-followup --wait-merge` 뒤에 `issue-close --end 인계` 하면 이어 둔 트랙이 조용히 끝났다. 그래서 꼬리는
+    「합격선을 다 닫았으면 닫고, 남았으면 같은 이슈로 넘기고 닫지 마라」를 함께 말한다."""
+    iid = tracker.create(conn, "합격선", size="M", body=issues.apply_scope("본문", "A 를 한다\n- 밖: B"))
+    code, text = merge_queue.handle_request_api(iid, "b-scope", "초록")
+    assert code == 200, text
+    assert "합격선 이슈다" in text
+    assert f"issue-followup {iid} " in text and "--wait-merge" in text
+    assert "그때는 닫지 마라" in text and "issue-close" in text and "--keep-session" in text
+    assert "이 등록 뒤에 후속을 붙였으면 인계" not in text
+
+
+def test_register_tail_on_scoped_fragment_keeps_plain_tail(conn):
+    """조각은 합격선을 달고 뜨는 것이 정상 모양인데(`coord-launch`) `issue-followup` 이 갈래 가리지 않고 409 다
+    (#863). 그래서 조각과 조정 이슈는 같은 이슈 잇기를 권하지 않고 보통 꼬리를 받는다(리뷰 I2 의 반대 방향 회귀)."""
+    cid = tracker.create(conn, "큰 일", size="L", tags="조정")
+    scoped = issues.apply_scope("본문", "A 를 한다\n- 밖: B")
+    frag = tracker.create(conn, "조각", body=scoped, size="S", parent_id=cid)
+    for target in (frag, cid):
+        if target == cid:
+            tracker.update(conn, cid, body=scoped)
+        code, text = merge_queue.handle_request_api(target, f"b-coord-{target}", "초록")
+        assert code == 200, text
+        assert "issue-followup" not in text, target
+        assert "이 등록 뒤에 후속을 붙였으면 인계" in text, target
+
+
+def test_register_tail_on_plain_issue_names_keep_session_and_worktree_removal(conn):
+    """보통 이슈 꼬리는 닫기를 시키되 두 가지를 더 말한다(이슈 #2006) — issue-close 가 부른 세션을 정리하니
+    본업이 남은 세션은 `--keep-session`(메모리 #1366 실측), 워커가 워크트리를 지우고 백업이 git 무시 파일을
+    안 담으니 등록 뒤 그 워크트리에서 빌드하지 말 것(#123·#841 실측)."""
+    iid = tracker.create(conn, "보통", size="M")
+    code, text = merge_queue.handle_request_api(iid, "b-plain", "초록")
+    assert code == 200, text
+    assert "--keep-session" in text
+    assert "워크트리를 지운다" in text and "git 무시 파일" in text
+    assert "판 장부 이슈라" not in text
+
+
+# ── 배포 표(이슈 #2298) — 머지 카드 알약 · 상태 카드 행 · 머리 부제 ────────────────────────
+
+import json as _json  # noqa: E402
+
+import deploymark  # noqa: E402
+
+
+@pytest.fixture
+def deployed(tmp_path, monkeypatch):
+    """claude 저장소를 임시 git 저장소(main 에 c1 → c2 → c3)로, 배포 자리를 임시 디렉터리로 돌린다.
+    `write(sha, dirty=)` 가 배포 표를 쓴다 — 쓰지 않으면 표가 없는 상태다."""
+    deploymark.reset_for_tests()
+    r = tmp_path / "claude-repo"
+    r.mkdir()
+    _sh(r, "init", "-b", "main")
+    _sh(r, "config", "user.email", "t@t")
+    _sh(r, "config", "user.name", "t")
+    shas = []
+    for i in range(3):
+        (r / "f.txt").write_text(f"{i}\n")
+        _sh(r, "add", ".")
+        _sh(r, "commit", "-m", f"c{i + 1}")
+        shas.append(_sh(r, "rev-parse", "HEAD"))
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "path", str(r))
+    dst = tmp_path / "deploy"
+    dst.mkdir()
+    monkeypatch.setattr(config, "DEPLOY_DIR", str(dst))
+
+    def write(sha, dirty=False, at="2026-12-03T14:20:05+09:00"):
+        (dst / "DEPLOYED_FROM").write_text(_json.dumps({"sha": sha, "at": at, "dirty": dirty}), encoding="utf-8")
+
+    yield shas, write, dst
+    deploymark.reset_for_tests()
+
+
+def _merged(conn, repo, sha, branch):
+    iid = tracker.create(conn, f"이슈 {branch}", size="M")
+    rid = tracker.merge_req_create(conn, iid, branch, "초록", repo=repo,
+                                   base="main" if repo == "claude" else None)
+    tracker.merge_req_mark(conn, rid, "merged", f"{sha[:9]} 머지됨")
+    return rid, iid
+
+
+def _head_of(html, branch):
+    """그 브랜치 카드의 머리(card-head) — 알약은 여기에만 선다."""
+    i = html.index(f'<span class="card-title">{branch} → ')
+    return html[i:html.index("</div>", i)]
+
+
+def _deploy_srow(html):
+    i = html.index('data-role="deploy"')
+    return html[html.rindex("<div", 0, i):html.index("</div>", i)]
+
+
+def _sub(html):
+    i = html.index('<p class="sub">')
+    return re.sub(r"<[^>]+>", "", html[i:html.index("</p>", i)])
+
+
+def test_deploy_pills_on_claude_cards_status_row_and_subtitle(conn, deployed):
+    (c1, c2, c3), write, _dst = deployed
+    r1, i1 = _merged(conn, "claude", c1, "cl-one")
+    r2, i2 = _merged(conn, "claude", c2, "cl-two")
+    r3, _i3 = _merged(conn, "claude", c3, "cl-three")
+    write(c2)
+    html = merge_queue.render_page("T")
+    for b in ("cl-one", "cl-two"):
+        head = _head_of(html, b)
+        assert "배포됨" in head and "배포 전" not in head, head
+    head3 = _head_of(html, "cl-three")
+    assert "배포 전" in head3 and "배포됨" not in head3
+    row = _deploy_srow(html)
+    assert 'data-repo="claude"' in row
+    text = re.sub(r"<[^>]+>", "", row)
+    assert f"claude-home 배포 — 큐 {r2}(#{i2}) 까지" in text, text
+    assert "배포 전 1건" in text and "최신" not in text and "커밋 안 된 변경" not in text
+    assert "deploy-console" in row                       # 손 배포 명령은 툴팁
+    assert f"/issues/{i2}" in row
+    sub = _sub(html)
+    assert f"claude-home 배포 큐 {r2} 까지" in sub and "배포 전 1건" in sub, sub
+    # 양 상태: 표가 c3 으로 오면 셋 다 배포됨 · 「최신」 · 부제에 배포 전 없음
+    write(c3)
+    html = merge_queue.render_page("T")
+    assert all("배포됨" in _head_of(html, b) for b in ("cl-one", "cl-two", "cl-three"))
+    text = re.sub(r"<[^>]+>", "", _deploy_srow(html))
+    assert f"큐 {r3}(" in text and "최신" in text and "배포 전" not in text
+    assert "배포 전" not in _sub(html) and f"배포 큐 {r3} 까지" in _sub(html)
+
+
+def test_deploy_status_row_shows_time_and_dirty(conn, deployed):
+    (c1, _c2, _c3), write, _dst = deployed
+    _merged(conn, "claude", c1, "cl-one")
+    write(c1, dirty=True, at="2026-12-03T14:20:05")
+    text = re.sub(r"<[^>]+>", "", _deploy_srow(merge_queue.render_page("T")))
+    assert "12-03 14:20" in text and "커밋 안 된 변경 포함" in text
+
+
+def test_no_deploy_pill_on_edgesquare_cards(conn, deployed):
+    """배포는 배포하는 저장소(`deploy_spec`)만 — EdgeSquare 카드엔 같은 sha 라도 알약이 없고 상태 행도 없다."""
+    (c1, c2, _c3), write, _dst = deployed
+    _merged(conn, "edge", c1, "edge-one")
+    _merged(conn, "claude", c1, "cl-one")
+    write(c2)
+    html = merge_queue.render_page("T")
+    head = _head_of(html, "edge-one")
+    assert "배포됨" not in head and "배포 전" not in head
+    assert "배포됨" in _head_of(html, "cl-one")
+    assert html.count('data-role="deploy"') == 1 and 'data-repo="edge" data-role="deploy"' not in html
+
+
+@pytest.mark.parametrize("how", ["missing", "broken", "foreign"])
+def test_no_record_draws_no_pills(conn, deployed, how):
+    """표가 없다 · 깨졌다 — 「배포 기록 없음」. 표는 있는데 그 sha 가 이 저장소에 없다 — 「못 쟀다」(기록 없음은 거짓이다).
+    어느 쪽이든 알약 없이 한 줄이고 부제엔 아무것도 안 붙는다."""
+    (c1, _c2, _c3), write, dst = deployed
+    _merged(conn, "claude", c1, "cl-one")
+    if how == "broken":
+        (dst / "DEPLOYED_FROM").write_text("{not json", encoding="utf-8")
+    elif how == "foreign":
+        write("dead" * 10)
+    html = merge_queue.render_page("T")
+    head = _head_of(html, "cl-one")
+    assert "배포됨" not in head and "배포 전" not in head
+    row = _deploy_srow(html)
+    want, other = ((merge_queue.DEPLOY_ERR_TEXT, merge_queue.DEPLOY_NONE_TEXT) if how == "foreign"
+                   else (merge_queue.DEPLOY_NONE_TEXT, merge_queue.DEPLOY_ERR_TEXT))
+    assert want in row and other not in row and 'class="pill' not in row
+    assert "배포" not in _sub(html)
+
+
+def test_foreign_mark_with_no_judgeable_merge_is_not_latest(conn, deployed):
+    """판정할 머지가 하나도 없고(저장소에 없는 sha 뿐) 표 sha 도 이 저장소에 없다 — 빈 판정을 「최신」으로 그리면 안 된다."""
+    (_c1, _c2, _c3), write, _dst = deployed
+    _merged(conn, "claude", "beef" * 10, "cl-ghost")
+    write("dead" * 10)
+    html = merge_queue.render_page("T")
+    row = _deploy_srow(html)
+    assert "최신" not in row and merge_queue.DEPLOY_ERR_TEXT in row
+    assert "배포" not in _sub(html)
+
+
+def test_transient_judging_failure_does_not_stick(conn, deployed, monkeypatch):
+    """git 이 한 번 시한을 넘겨도 그 실패가 기억되지 않는다 — 다음 갱신은 판정을 그린다."""
+    (c1, c2, _c3), write, _dst = deployed
+    _merged(conn, "claude", c1, "cl-one")
+    write(c2)
+    real = deploymark._git
+    fail = {"left": 1}
+
+    def flaky(*a, **kw):
+        if fail["left"]:
+            fail["left"] -= 1
+            raise subprocess.TimeoutExpired("git", 10)
+        return real(*a, **kw)
+    monkeypatch.setattr(deploymark, "_git", flaky)
+    assert merge_queue.DEPLOY_ERR_TEXT in _deploy_srow(merge_queue.render_page("T"))
+    html = merge_queue.render_page("T")
+    assert "배포됨" in _head_of(html, "cl-one") and "최신" in _deploy_srow(html)
+
+
+def test_status_row_counts_undeployed_merge_outside_shown_cards(conn, deployed):
+    """상태 행의 k·N 은 그리는 카드만이 아니라 그 저장소의 최근 머지(`DEPLOY_PROBE`)로 잰다 — 다른 저장소의 종결 카드가
+    `CLOSED_SHOWN` 장을 채워 claude 카드가 화면 밖으로 밀려도 「배포 전」은 세어진다."""
+    (c1, c2, c3), write, _dst = deployed
+    r1, i1 = _merged(conn, "claude", c1, "cl-one")
+    _merged(conn, "claude", c3, "cl-three")
+    for n in range(merge_queue.CLOSED_SHOWN):
+        _merged(conn, "edge", f"{n:040x}", f"edge-{n}")
+    write(c2)
+    html = merge_queue.render_page("T")
+    assert "cl-three" not in html and "cl-one" not in html          # 둘 다 화면 밖이다
+    text = re.sub(r"<[^>]+>", "", _deploy_srow(html))
+    assert f"큐 {r1}(#{i1}) 까지" in text and "배포 전 1건" in text and "최신" not in text, text
+    assert "배포 전 1건" in _sub(html)
+
+
+def test_unknown_merge_sha_gets_no_pill_but_others_do(conn, deployed):
+    """저장소에 없는 머지 sha 하나가 rev-list 를 통째로 죽여 나머지 판정까지 지우면 안 된다."""
+    (c1, c2, _c3), write, _dst = deployed
+    _merged(conn, "claude", "dead" * 10, "cl-ghost")
+    _merged(conn, "claude", c1, "cl-one")
+    write(c2)
+    html = merge_queue.render_page("T")
+    ghost = _head_of(html, "cl-ghost")
+    assert "배포됨" not in ghost and "배포 전" not in ghost
+    assert "배포됨" in _head_of(html, "cl-one")
+
+
+def test_deploy_judgment_runs_git_once_per_key(conn, deployed, monkeypatch):
+    """30초 자동 갱신이 같은 판정으로 git 을 다시 띄우지 않는다 — 같은 표·같은 sha 묶음이면 기억한 답."""
+    (c1, c2, _c3), write, _dst = deployed
+    _merged(conn, "claude", c1, "cl-one")
+    write(c2)
+    calls = []
+    real = deploymark._git
+    monkeypatch.setattr(deploymark, "_git", lambda *a, **kw: calls.append(a[1]) or real(*a, **kw))
+    merge_queue.render_page("T")
+    n = len(calls)
+    assert n == 2
+    merge_queue.render_page("T")
+    assert len(calls) == n

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# google 플러그인 venv 만들기(이슈 #1021 판 F) — gapi 의 gcal·gchat·gtasks 가 도는 실행기.
+#
+# 여러 번 돌려도 같다: venv 가 없으면 만들고, 있으면 그 venv 에 같은 고정 판을 다시 맞춘다.
+# 자리는 WATCHDOG_GOOGLE_VENV(기본 ~/.watchdog/google/venv). 콘솔·유닛은 그 안의 bin/python 을
+# 부른다(google_gapi.GOOGLE_PY, systemd/gtasks-sync.service). 다른 자리에 만들었으면
+# WATCHDOG_GOOGLE_PY 로 알려라. 비밀값(토큰·자격증명)은 여기서 다루지 않는다 — gapi/gpaths.py.
+#
+#   plugins/google/bin/setup-venv
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REQ="$HERE/../gapi/requirements.txt"
+VENV="${WATCHDOG_GOOGLE_VENV:-$HOME/.watchdog/google/venv}"
+PY="${PYTHON:-python3}"
+
+[ -f "$REQ" ] || { echo "실패: 고정 목록이 없다 — $REQ" >&2; exit 1; }
+
+# 상위 디렉터리는 토큰이 사는 자리라 0700 으로 만든다(이미 있으면 권한을 건드리지 않는다).
+parent="$(dirname "$VENV")"
+[ -d "$parent" ] || install -d -m 700 "$parent"
+
+if [ ! -x "$VENV/bin/python" ]; then
+    echo "venv 만들기: $VENV"
+    "$PY" -m venv "$VENV"
+fi
+"$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -r "$REQ"
+"$VENV/bin/python" -c 'import googleapiclient, google_auth_oauthlib, google.oauth2.credentials' \
+    || { echo "실패: venv 에서 구글 라이브러리를 못 읽는다 — $VENV" >&2; exit 1; }
+echo "준비됨: $VENV/bin/python"

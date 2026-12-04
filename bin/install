@@ -1,0 +1,628 @@
+#!/usr/bin/env bash
+# install — 팀원 머신에 관제소를 까는 한 명령(이슈 #1108, 5단계 판 D, spec 8절).
+#
+#   bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일>]
+#               [--no-systemd] [--no-claude-plugin] [--dry-run]
+#
+# 발행본을 `git clone` 한 자리에서 돌린다(트리 뿌리 = 관제소 디렉터리). 갱신은 `git pull` 뒤 다시 돌린다.
+# 단계마다 「이미 됐으면 건드리지 않고 그렇다고 말한다」 — 몇 번을 돌려도 결과가 같다.
+#
+#   1 전제      python3>=3.11 · git · claude(PATH, 없으면 홈 아래 .local/bin/claude) · systemd user
+#               node·Playwright 가 없으면 「캡처 없이 리포트」 안내만 찍고 이어 간다
+#   2 ~/.watchdog  권한 700
+#   3 토큰      ~/.watchdog/token 이 없을 때만 만든다(600). 값은 어디에도 찍지 않는다
+#   4 site.toml 없을 때만 초안을 쓴다. 있으면 초안과의 차이만 보인다(덮지 않는다). 지난 설치 뒤 바뀌었으면
+#               8단계에서 콘솔을 다시 띄운다(~/.watchdog/.site.installed 에 지난 설치의 해시만 둔다)
+#               웹훅 ~/.watchdog/discord-webhook(600) — --webhook-file 이나 입력으로. 없으면 여기서 멈춘다
+#   5 배포 사본 site.toml [paths] deploy_dir 로(초안 값은 홈 아래 watchdog, 클론이 바로 그 자리면
+#               ~/.local/share/ 아래) — deploy-console 의 복사 울타리를 함께 쓰고, bin/ 실행 파일·
+#               diff-report 의 proof·capture·serve·systemd 템플릿을 더 옮긴다(울타리 cli-copy, 결정 1103.12)
+#   6 유닛      배포 사본의 bin/units render·check·install --yes(켠 플러그인 몫)
+#   7 PATH      ~/.local/bin/watchdog 심링크 · 세션 쪽 플러그인 watchdog@watchdog(user 범위) 복사·등록
+#   8 확인      콘솔 (재)기동 → `watchdog url` 200 → `watchdog notify --test` → 「Discord 에 도착했나요? [y/N]」
+#
+# 플래그
+#   --yes               묻지 않는다. 웹훅 입력을 받지 않고(파일이나 --webhook-file 이 있어야 한다), 8단계의 도착
+#                       질문을 「예」로 친다 — 시험 알림 발송 성공(종료코드 0)까지만 재고, 도착은 사람이 본다.
+#   --no-systemd        6단계와 8단계의 콘솔 기동·200 확인을 건너뛴다(systemd 를 못 쓰는 자리, 테스트).
+#                       시험 알림과 도착 질문은 그대로 한다 — 알림은 콘솔 없이 이 프로세스에서 나간다.
+#   --no-claude-plugin  claude 가 없어도 멈추지 않고, 세션 쪽 플러그인은 배포 사본에 복사만 한다(등록 안 함).
+#   --dry-run           아무 데도 쓰지 않고 할 일만 찍는다. 시험 알림도 보내지 않는다.
+#
+# deploy-console 과 겹치는 단계는 그 스크립트의 울타리(`# >>> 이름` … `# <<< 이름`)를 이름으로 떼어 싣는다 —
+# 테스트가 떼는 방식과 같다. 사용자 머신 전용 단계(개인 site.toml 설치, cli_bin 필수 검사, launcher ~/bin 대조,
+# 유닛 드리프트 실패, 인증서 게이트, 308·미리보기 게이트)는 deploy-console 에만 있다. 사용자 머신의 정본은
+# 여전히 deploy-console 이다 — 이 명령은 사용자 머신에서 돌리지 않는다. 있는 site.toml 이 [paths] cli_bin 을
+# 적었으면(사용자 머신의 표시 — 팀 초안은 비워 둔다) 아무것도 쓰기 전에 거절한다.
+#
+# 배포 자리 검사(원본·홈·~/.watchdog 과 겹치는지)도 아무것도 쓰기 전에 한다 — 토큰·초안·웹훅을 깐 뒤
+# 5단계에서 멈추면 반쯤 깐 HOME 이 남는다.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+DEPLOY_SCRIPT="$SRC/bin/deploy-console"
+# 소스 트리와 배포 사본에 __pycache__ 를 남기지 않는다 — --dry-run 이 아무것도 안 쓰려면 import 도 조용해야 한다.
+export PYTHONDONTWRITEBYTECODE=1
+
+YES=0 DRY=0 NO_SYSTEMD=0 NO_PLUGIN=0
+WEBHOOK_FILE="" ME_NAME="" ME_EMAIL="" NAME_SET=0 EMAIL_SET=0
+usage() { sed -n '4,5p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,3\}//'; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --yes) YES=1 ;;
+        --dry-run) DRY=1 ;;
+        --no-systemd) NO_SYSTEMD=1 ;;
+        --no-claude-plugin) NO_PLUGIN=1 ;;
+        --webhook-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; WEBHOOK_FILE="$2"; shift ;;
+        --name) [ $# -ge 2 ] || { usage >&2; exit 2; }; ME_NAME="$2"; NAME_SET=1; shift ;;
+        --email) [ $# -ge 2 ] || { usage >&2; exit 2; }; ME_EMAIL="$2"; EMAIL_SET=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "install: 모르는 인자: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+WD_HOME="$HOME/.watchdog"
+TOKEN="$WD_HOME/token"
+SITE="$WD_HOME/site.toml"
+WEBHOOK="$WD_HOME/discord-webhook"
+# 이 명령이 부르는 관제소 코드(config·units·notify)가 방금 쓴 사이트 설정을 읽게 한다.
+if [ -n "${WATCHDOG_SITE:-}" ] && [ "$WATCHDOG_SITE" != "$SITE" ]; then
+    echo "주의: 환경변수 WATCHDOG_SITE($WATCHDOG_SITE)를 무시하고 $SITE 를 쓴다" >&2
+fi
+export WATCHDOG_SITE="$SITE"
+
+say() { echo "$*"; }
+plan() { echo "  (dry-run) $*"; }
+die() { echo "실패: $*" >&2; exit 1; }
+
+# 울타리 출력 — 실행 중 실패하면 EXIT 트랩이 그때까지의 출력을 보여 준다(아래 run_fence).
+LOG=""
+LOG_LIVE=0
+_on_exit() {
+    local rc=$?
+    if [ "$rc" -ne 0 ] && [ "$LOG_LIVE" -eq 1 ] && [ -s "$LOG" ]; then sed 's/^/  /' "$LOG" >&2; fi
+    [ -z "$LOG" ] || rm -f -- "$LOG"
+}
+trap _on_exit EXIT
+
+# deploy-console 의 울타리 하나(표식 줄 빼고). 이름 뒤가 끝이거나 빈칸이어야 같은 이름이다
+# (`claude-plugin` 이 `claude-plugin-x` 를 집지 않게). 표식은 한 쌍이어야 한다. $2 가 있으면 그 안쪽 울타리를 걷는다.
+fence() {
+    local out
+    out="$(awk -v name="$1" -v drop="${2:-}" '
+        function mark(line, kind, n,   s, h) {
+            s = line; sub(/^[ \t]+/, "", s); h = "# " kind " " n
+            return index(s, h) == 1 && (length(s) == length(h) || substr(s, length(h) + 1, 1) == " ")
+        }
+        mark($0, ">>>", name) { on = 1; b++; next }
+        mark($0, "<<<", name) { on = 0; e++; next }
+        on && drop != "" && mark($0, ">>>", drop) { skip = 1; db++; next }
+        on && drop != "" && mark($0, "<<<", drop) { skip = 0; de++; next }
+        on && !skip { print }
+        END { if (b != 1 || e != 1 || (drop != "" && (db != 1 || de != 1))) exit 3 }' "$DEPLOY_SCRIPT")" \
+        || die "deploy-console 에서 울타리 '$1' 를 못 찾았다(표식 한 쌍) — $DEPLOY_SCRIPT"
+    printf '%s\n' "$out"
+}
+
+# 울타리를 이 셸에서 싣는다(변수·함수가 남는다). `eval "$(fence …)"` 로 쓰지 않는다 — 명령 치환의 실패가
+# eval 의 종료코드에 안 실려 「울타리를 못 찾았다」 뒤에도 이어 간다.
+load_fence() {
+    local body
+    body="$(fence "$@")"
+    eval "$body"
+}
+
+# 울타리를 이 셸에서 돌리고 출력을 들여 찍는다. 출력이 없으면 「이미 같다」를 찍는다.
+run_fence() {   # $1 이름 [$2 걷을 안쪽 울타리]
+    local body
+    body="$(fence "$@")"
+    : >"$LOG"
+    LOG_LIVE=1
+    { eval "$body"; } >"$LOG" 2>&1
+    LOG_LIVE=0
+    if [ -s "$LOG" ]; then sed 's/^/  /' "$LOG"; else echo "  이미 같다 — 건드리지 않았다"; fi
+}
+
+site_ok() {   # $1 경로 — TOML 꼴과 값의 꼴(config 가 실을 때 내는 SiteError)
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sitecfg; sitecfg.load(sys.argv[2])' "$SRC" "$1" \
+        && WATCHDOG_SITE="$1" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config' "$SRC"
+}
+
+# 배포 사본 자리 검사 — 아래 복사가 그 안을 지우고 바꿔 끼운다(deploy-console 의 deploy-dst 와 같은 까닭).
+_unsafe_dst() {
+    local p top x
+    case "$1" in /*) ;; *) echo "절대 경로가 아니다"; return 0 ;; esac
+    p="$(realpath -m -- "$1")"
+    top="$(git -C "$SRC" rev-parse --show-toplevel 2>/dev/null || true)"
+    top="$(realpath -m -- "${top:-$SRC}")"
+    for x in / "$(realpath -m -- "$HOME")" "$(realpath -m -- "$WD_HOME")" "$SRC" "$(dirname -- "$SRC")" "$top"; do
+        [ "$p" = "$x" ] && { echo "$x 자체다"; return 0; }
+    done
+    for x in "$SRC" "$top" "$(realpath -m -- "$WD_HOME")"; do
+        case "$p" in "${x%/}"/*) echo "$x 안이다"; return 0 ;; esac
+    done
+    # 원본을 품는 자리(원본의 조상) — 클론을 배포 자리 아래에 둔 경우다.
+    case "$SRC" in "${p%/}"/*) echo "원본($SRC)을 품는 자리다"; return 0 ;; esac
+    return 1
+}
+
+if [ "$DRY" -eq 1 ]; then say "dry-run — 아무 데도 쓰지 않고 할 일만 찍는다"; else LOG="$(mktemp)"; fi
+
+# ── 1 전제 ────────────────────────────────────────────────────────────
+say "1 전제"
+command -v python3 >/dev/null 2>&1 || die "python3 가 없다 — Python 3.11 이상을 깔아라"
+pyver="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+    || die "python3 $pyver — 3.11 이상이어야 한다(tomllib)"
+command -v git >/dev/null 2>&1 || die "git 이 없다"
+claude_bin="$(command -v claude 2>/dev/null || true)"
+[ -n "$claude_bin" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude_bin="$HOME/.local/bin/claude"
+if [ -z "$claude_bin" ]; then
+    [ "$NO_PLUGIN" -eq 1 ] \
+        || die "claude 명령이 없다(PATH, $HOME/.local/bin/claude) — Claude Code 를 깔거나 --no-claude-plugin 으로 돌려라"
+    claude_say="없음(--no-claude-plugin)"
+else
+    claude_say="$claude_bin"
+fi
+if [ "$NO_SYSTEMD" -eq 1 ]; then
+    sd_say="건너뜀(--no-systemd)"
+else
+    sd_state="$(systemctl --user is-system-running 2>/dev/null || true)"
+    case "$sd_state" in
+        running|degraded|starting|initializing|maintenance) sd_say="systemd user $sd_state" ;;
+        *)
+            echo "실패: systemd 사용자 서비스를 쓸 수 없다(systemctl --user is-system-running: ${sd_state:-응답 없음})." >&2
+            echo "      WSL2 라면 /etc/wsl.conf 에 아래 두 줄을 넣고, Windows 쪽에서 \`wsl --shutdown\` 뒤 다시 열어라:" >&2
+            echo "          [boot]" >&2
+            echo "          systemd=true" >&2
+            echo "      그다음 \`systemctl --user is-system-running\` 이 running(또는 degraded)이면 bin/install 을 다시 돌린다." >&2
+            echo "      systemd 없이 파일만 깔려면 --no-systemd(콘솔은 손으로 띄운다)." >&2
+            exit 1 ;;
+    esac
+fi
+say "  python3 $pyver · git · claude $claude_say · $sd_say"
+# 관제소의 무인 발사(세션 발사·이슈 정리 배치)는 `--bg --dangerously-skip-permissions` 다. 그 경고를 한 번도 수락하지
+# 않은 claude 는 발사를 rc=1 로 거절하고 배치가 10분마다 실패 알림을 낸다(#1123 파일럿 VM 실측). 수락은 사람의
+# 동의라 설치가 대신 켜지 않고 안내만 한다.
+if [ -n "$claude_bin" ] && ! python3 - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" <<'PY' 2>/dev/null
+import json, sys
+sys.exit(0 if json.load(open(sys.argv[1])).get("skipDangerousModePermissionPrompt") is True else 1)
+PY
+then
+    say "  주의: claude 의 권한 확인 생략 경고를 아직 수락하지 않았다 — 이대로는 관제소의 세션 발사가 거절된다."
+    say "        터미널에서 \`claude --dangerously-skip-permissions\` 를 한 번 열어 경고를 수락하고 나온다"
+fi
+# 세션은 등록한 저장소의 묶인 경로에서 뜬다(이슈 #1155) — 폴백 폴더가 없으니 설치가 잴 자리도 없다. 폴더 신뢰는
+# `bin/executor` 가 묶을 때 `repos.trusted` 로 잰다(하위 설계 3 의 7절).
+say "  안내: 세션은 등록한 저장소에서 뜬다 — \`watchdog repo add …\` 뒤 \`watchdog executor repo <체크아웃>\` 이 그 자리의 폴더 신뢰까지 잰다"
+if ! command -v node >/dev/null 2>&1 \
+    || ! { [ -d "${PLAYWRIGHT_MODULE:-}" ] || node -e 'require.resolve("playwright")' >/dev/null 2>&1; }; then
+    say "  안내: node·Playwright 가 없다 — 화면 캡처(watchdog capture shot) 없이 리포트를 쓴다."
+    say "        캡처가 필요하면 node 와 playwright 를 깔고 PLAYWRIGHT_MODULE 에 그 모듈 자리를 적어라"
+fi
+
+# ── 쓰기 전 검사: 사용자 머신 · 배포 자리 ────────────────────────────
+# 여기까지는 읽기만 했다. 아래 둘 중 하나라도 걸리면 아무것도 쓰지 않고 멈춘다.
+#
+# 초안의 배포 자리는 홈 아래 watchdog 이다. 발행 레포 이름이 같아 홈에서 그냥 `git clone` 하면 클론이 바로 그
+# 자리가 되고, 배포가 원본을 지우게 된다 — 그 자리가 원본 자체·그 안·그 위면 초안은 ~/.local/share/ 아래로 잡는다.
+# 글자는 이어 붙여 짓는다(아래 draft 머리말의 리터럴 그물).
+WD_NAME="watch""dog"
+DRAFT_DEPLOY="~/$WD_NAME"
+DRAFT_MOVED=0
+if _unsafe_dst "$HOME/$WD_NAME" >/dev/null; then
+    DRAFT_DEPLOY="~/.local/share/$WD_NAME"
+    DRAFT_MOVED=1
+fi
+if [ -f "$SITE" ]; then
+    # 사용자 머신의 site.toml(deploy-console 의 site-install 이 깐다)은 [paths] cli_bin 을 적는다 — 팀 초안은 비운다.
+    site_cli_bin="$(python3 -c 'import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        paths = tomllib.load(f).get("paths") or {}
+    print("1" if isinstance(paths, dict) and paths.get("cli_bin") else "")
+except Exception:
+    print("")' "$SITE")"
+    [ -z "$site_cli_bin" ] \
+        || die "사용자 머신 — bin/deploy-console 을 써라($SITE 가 [paths] cli_bin 을 적었다. 팀 설치 초안은 비워 둔다). 아무것도 쓰지 않았다"
+    site_ok "$SITE" || die "사이트 설정이 깨졌다($SITE) — 고친 뒤 다시 돌려라"
+    DST="$(WATCHDOG_SITE="$SITE" python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import config
+d = config.DEPLOY_DIR
+print(os.path.normpath(os.path.expanduser(d)) if d else "")' "$SRC")" || die "배포 자리를 못 읽었다(config 를 못 실었다)"
+    [ -n "$DST" ] || die "배포 자리가 없다 — $SITE 의 [paths] deploy_dir 를 적어라"
+    if why="$(_unsafe_dst "$DST")"; then
+        die "배포 자리($DST)가 $why — 배포가 그 안을 지운다. 아무것도 쓰지 않았다. $SITE 의 [paths] deploy_dir 를 클론 밖 전용 자리(예: ~/.local/share/$WD_NAME)로 고친 뒤 다시 돌려라"
+    fi
+else
+    DST="$(python3 -c 'import os, sys; print(os.path.normpath(os.path.expanduser(sys.argv[1])))' "$DRAFT_DEPLOY")"
+    if why="$(_unsafe_dst "$DST")"; then
+        die "초안의 배포 자리($DST)가 $why — 클론을 홈 아래 다른 자리로 옮긴 뒤 다시 돌려라. 아무것도 쓰지 않았다"
+    fi
+fi
+
+# ── 2 ~/.watchdog ─────────────────────────────────────────────────────
+say "2 $WD_HOME"
+if [ -d "$WD_HOME" ]; then
+    mode="$(stat -c %a -- "$WD_HOME")"
+    if [ "$mode" = "700" ]; then
+        say "  이미 있다(700)"
+    elif [ "$DRY" -eq 1 ]; then
+        plan "권한 $mode → 700"
+    else
+        chmod 700 -- "$WD_HOME"
+        say "  권한을 700 으로 고쳤다(전: $mode)"
+    fi
+elif [ "$DRY" -eq 1 ]; then
+    plan "만든다(700)"
+else
+    install -d -m 700 -- "$WD_HOME"
+    say "  만들었다(700)"
+fi
+
+# ── 3 토큰 ────────────────────────────────────────────────────────────
+# 값은 셸 변수에도 싣지 않는다 — python 이 만들어 바로 600 파일에 쓴다.
+say "3 토큰 $TOKEN"
+restart=0
+if [ -f "$TOKEN" ]; then
+    mode="$(stat -c %a -- "$TOKEN")"
+    if [ "$mode" = "600" ]; then
+        say "  이미 있다(600) — 그대로 둔다"
+    elif [ "$DRY" -eq 1 ]; then
+        plan "권한 $mode → 600"
+    else
+        chmod 600 -- "$TOKEN"
+        say "  이미 있다 — 권한을 600 으로 고쳤다(전: $mode)"
+    fi
+elif [ "$DRY" -eq 1 ]; then
+    plan "새로 만든다(secrets.token_urlsafe(24), 600, 값은 찍지 않는다)"
+else
+    python3 - "$TOKEN" <<'PY'
+import os, secrets, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write(secrets.token_urlsafe(24) + "\n")
+PY
+    say "  만들었다(600, 값은 찍지 않는다)"
+    restart=1
+fi
+
+# ── 4 site.toml 과 웹훅 ───────────────────────────────────────────────
+say "4 사이트 설정 $SITE"
+[ "$NAME_SET" -eq 1 ] || ME_NAME="$(git config --global user.name 2>/dev/null || true)"
+[ "$EMAIL_SET" -eq 1 ] || ME_EMAIL="$(git config --global user.email 2>/dev/null || true)"
+# 초안 — site.example.toml 이 적은 절과 키만 쓴다. 배포 자리 글자(DRAFT_DEPLOY)는 위 쓰기 전 검사가 이어 붙여
+# 지었다(리터럴 그물이 홈 아래 배포 자리 글자를 잡는다 — 발행 트리 안 코드는 그 자리를 적지 않는다).
+draft() {
+    python3 - "$ME_NAME" "$ME_EMAIL" "$DRAFT_DEPLOY" <<'PY'
+import json, sys
+name, email, deploy_dir = sys.argv[1:4]
+q = lambda s: json.dumps(s, ensure_ascii=False)   # JSON 문자열은 TOML 기본 문자열로도 맞다
+print(f"""# 관제소 사이트 설정 — bin/install 이 쓴 초안이다. 절과 키의 설명은 관제소 디렉터리의 site.example.toml 에 있다.
+# 비밀값(토큰, 웹훅 URL)은 여기 넣지 않는다 — 같은 디렉터리의 token, discord-webhook 이 따로 든다(600).
+
+[me]
+name = {q(name)}
+email = {q(email)}
+
+[plugins]
+# 켤 플러그인. 초안은 비워 둔다(핵심만 뜬다) — google·meetings·ntfy 는 저마다 자격증명이나 서버가 있어야 돌고,
+# 켠 채 설정이 없으면 그 유닛이 실패를 되풀이한다. 켜려면 이름을 더하고 bin/install 을 다시 돌린다.
+enabled = []
+
+[notify]
+# 알림 발송처. Discord 웹훅 URL 은 이 파일이 아니라 discord-webhook 파일에 둔다.
+sinks = ["discord"]
+
+[paths]
+# 상주 배포 사본 자리 — bin/install 이 여기로 옮기고 유닛이 여기서 돈다.
+deploy_dir = {q(deploy_dir)}
+
+# [console]
+# 기본은 이 머신에서만 열린다(http://127.0.0.1:8097). 알림 링크를 다른 기기(폰 등)에서 열려면 아래 주석을 풀어
+# 고치고 bin/install 을 다시 돌린다 — README 「다른 기기에서 열기」.
+# bind = "0.0.0.0"                       # 루프백이 아니면 [tls] 인증서가 있어야 뜬다
+# port = 8097
+# url = "https://<이 머신의 주소>:8097"  # 알림과 링크에 적히는 주소""")
+PY
+}
+moved_say() {   # 초안의 배포 자리를 옮겼으면 한 줄로 말한다
+    [ "$DRAFT_MOVED" -eq 0 ] \
+        || say "  배포 자리: 홈 아래 $WD_NAME 이 이 클론($SRC)과 겹쳐 $DRAFT_DEPLOY 로 잡았다"
+}
+# 콘솔은 플러그인·발송처를 뜰 때 읽는다 — site.toml 만 고치고 다시 돌려도 재기동해야 반영된다. 지난 설치가 끝날
+# 때 그 site.toml 의 해시만 SITE_STAMP 에 남기고(600), 지금 파일과 다르면 8단계에서 콘솔을 다시 띄운다.
+SITE_STAMP="$WD_HOME/.site.installed"
+site_hash() { sha256sum < "$SITE" | cut -d' ' -f1; }
+if [ -f "$SITE" ]; then
+    if cmp -s -- "$SITE" <(draft); then
+        say "  이미 있다(초안과 같다)"
+    else
+        say "  이미 있다 — 덮지 않는다. 초안과의 차이(- 지금 파일, + 초안):"
+        diff -u --label "$SITE" --label "초안" -- "$SITE" <(draft) | sed 's/^/    /' || true
+    fi
+    if [ ! -f "$SITE_STAMP" ] || [ "$(cat -- "$SITE_STAMP")" != "$(site_hash)" ]; then
+        if [ "$DRY" -eq 1 ]; then
+            plan "지난 설치가 남긴 기록과 다르다 — 8단계에서 콘솔을 다시 띄운다"
+        else
+            say "  지난 설치가 남긴 기록과 다르다 — 8단계에서 콘솔을 다시 띄운다(플러그인·발송처는 뜰 때 읽는다)"
+        fi
+        restart=1
+    fi
+elif [ "$DRY" -eq 1 ]; then
+    plan "초안을 쓴다(600):"
+    draft | sed 's/^/      /'
+    moved_say
+else
+    tmp_site="$WD_HOME/.site.toml.new.$$"
+    ( umask 077; draft >"$tmp_site" )
+    site_ok "$tmp_site" || { rm -f -- "$tmp_site"; die "초안이 깨졌다 — --name·--email 값을 확인해라"; }
+    mv -T -- "$tmp_site" "$SITE"
+    say "  초안을 썼다(600) — 이름 '${ME_NAME}', 메일 '${ME_EMAIL}', 플러그인 없음, 발송처 discord"
+    moved_say
+    restart=1
+fi
+
+say "4 웹훅 $WEBHOOK"
+# URL 은 찍지 않는다(비밀값). 넘길 때도 argv 가 아니라 stdin 으로 — ps 에 안 보이게.
+# 스크립트는 -c 로 넘긴다 — stdin 은 URL 몫이다. argv: <놓을 자리 | --check> <실패 때 가리킬 출처>.
+# 꼴 검사는 셋(--webhook-file · 입력 · 이미 있는 파일)이 이 한 곳을 쓴다. 실패 글에 값은 싣지 않는다.
+PUT_WEBHOOK_PY="$(cat <<'PY'
+import os, re, sys
+dst, where = sys.argv[1:3]
+url = sys.stdin.readline().strip()
+if not re.fullmatch(r"https?://\S+", url):
+    print(f"실패: 웹훅이 http(s) 주소 한 줄이 아니다({where}, 값은 찍지 않는다)", file=sys.stderr)
+    sys.exit(2)
+if dst == "--check":
+    sys.exit(0)
+try:
+    with open(dst, encoding="utf-8") as f:
+        if f.readline().strip() == url:
+            os.chmod(dst, 0o600)
+            sys.exit(1)
+except OSError:
+    pass
+tmp = f"{dst}.new.{os.getpid()}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(url + "\n")
+os.replace(tmp, dst)
+PY
+)"
+put_webhook() {   # $1 출처 · stdin 첫 줄 → $WEBHOOK(600). 같으면 1, 꼴이 틀리면 2 를 돌려준다
+    python3 -c "$PUT_WEBHOOK_PY" "$WEBHOOK" "$1"
+}
+check_webhook() {   # $1 출처 · stdin 첫 줄의 꼴만 잰다(쓰지 않는다)
+    python3 -c "$PUT_WEBHOOK_PY" --check "$1"
+}
+put_said() {   # $1 put_webhook 종료코드, $2 깔았을 때의 글
+    case "$1" in
+        0) say "  $2" ;;
+        1) say "  이미 같은 웹훅이다 — 그대로 둔다" ;;
+        *) exit 1 ;;
+    esac
+}
+if [ -n "$WEBHOOK_FILE" ]; then
+    [ -r "$WEBHOOK_FILE" ] || die "--webhook-file 을 못 읽는다: $WEBHOOK_FILE"
+    if [ "$DRY" -eq 1 ]; then
+        check_webhook "--webhook-file" <"$WEBHOOK_FILE" || exit 1
+        plan "--webhook-file 의 첫 줄을 $WEBHOOK 에 둔다(600, 값은 찍지 않는다)"
+    else
+        rc=0
+        put_webhook "--webhook-file" <"$WEBHOOK_FILE" || rc=$?
+        put_said "$rc" "--webhook-file 에서 깔았다(600)"
+    fi
+elif [ -s "$WEBHOOK" ]; then
+    check_webhook "$WEBHOOK" <"$WEBHOOK" \
+        || die "있는 웹훅 파일($WEBHOOK)의 첫 줄이 http(s) 주소가 아니다 — 고치거나 --webhook-file <경로> 로 다시 넣어라"
+    mode="$(stat -c %a -- "$WEBHOOK")"
+    if [ "$mode" = "600" ]; then
+        say "  이미 있다(600)"
+    elif [ "$DRY" -eq 1 ]; then
+        plan "권한 $mode → 600"
+    else
+        chmod 600 -- "$WEBHOOK"
+        say "  이미 있다 — 권한을 600 으로 고쳤다(전: $mode)"
+    fi
+elif [ "$DRY" -eq 1 ]; then
+    # 실제 실행이면 여기서 묻거나 멈춘다 — dry-run 은 그렇다고만 찍고 뒤 단계의 할 일을 이어 보인다.
+    if [ "$YES" -eq 1 ]; then
+        plan "웹훅이 없다 — 실제 실행은 여기서 멈춘다(--yes 라 묻지 않는다). --webhook-file <경로> 로 돌려라"
+    else
+        plan "웹훅이 없다 — 실제 실행은 URL 을 묻고(화면에 안 보인다), 받지 못하면 여기서 멈춘다"
+    fi
+elif [ "$YES" -eq 0 ]; then
+    echo "  알림은 Discord 웹훅으로 나간다(필수). 채널 설정 → 연동 → 웹후크에서 만든 URL 을 붙여 넣어라(화면에 안 보인다)."
+    read -r -s -p "  Discord 웹훅 URL: " hook || hook=""
+    echo
+    [ -n "$hook" ] || die "웹훅을 받지 못했다 — 알림이 필수라 여기서 멈춘다. --webhook-file <경로> 로 다시 돌려라"
+    rc=0
+    printf '%s\n' "$hook" | put_webhook "입력" || rc=$?
+    hook=""
+    put_said "$rc" "깔았다(600)"
+else
+    die "웹훅이 없다($WEBHOOK) — 알림이 필수라 배포 사본을 깔기 전에 멈춘다. --webhook-file <경로> 로 다시 돌려라"
+fi
+
+# ── 5 배포 사본 ───────────────────────────────────────────────────────
+# 자리(DST)는 위 쓰기 전 검사가 정하고 쟀다.
+say "5 배포 사본 $DST"
+cd "$SRC"
+# deploy-console 과 같은 목록(울타리). 개인 플러그인은 없다(발행 트리에는 개인 묶음이 없다).
+PERSONAL_SRC=""
+PERSONAL_DST=""
+changed=0
+load_fence deploy-files
+load_fence static-assets
+load_fence diff-report-list
+# diff-report 의 실행 파일 셋과 capture 가 싣는 capture.mjs — deploy-console 은 옮기지 않는다(사용자 머신은 저장소
+# 트리에서 부른다). `watchdog proof|capture|serve` 가 배포 사본에서 풀리려면 있어야 한다.
+dr_tools=(diff-report/proof diff-report/capture diff-report/serve diff-report/capture.mjs)
+# bin/ 에서 빼는 것 — 저장소 트리에서만 뜻이 있는 다섯. 배포 사본에서 돌면 엉뚱한 자리를 원본으로 삼는다:
+# deploy-console·install(원본 = 스크립트 자리), publish(원본 저장소 main 을 뜬다), claude-test(저장소 루트의
+# 테스트·훅을 돈다 — 배포 사본엔 tests 가 없다), regen-msr-subset(원본 트리의 assets·web 을 고쳐 쓴다).
+bin_skip=(deploy-console install publish claude-test regen-msr-subset)
+
+# 바뀐 자리 — 아래 복사 울타리가 옮기는 것과 같은 집합을 읽기만 하며 잰다.
+drift() {
+    local f d xs=() n
+    for f in "${files[@]}" "${top_files[@]}" "${static_assets[@]}" "${drfiles[@]}" "${dr_tools[@]}"; do
+        cmp -s -- "$f" "$DST/$f" || echo "$f"
+    done
+    for d in docs prompts web systemd; do
+        diff -rq -- "$d" "$DST/$d" >/dev/null 2>&1 || echo "$d/"
+    done
+    diff -rq -x __pycache__ -x tests -- plugins "$DST/plugins" >/dev/null 2>&1 || echo "plugins/"
+    for n in "${bin_skip[@]}"; do xs+=(-x "$n"); done
+    diff -rq -x __pycache__ -x tests "${xs[@]}" -- bin "$DST/bin" >/dev/null 2>&1 || echo "bin/"
+}
+mapfile -t drifted < <(drift)
+# 잔재(저장소가 지운 파일) — deploy-console 의 residue-scan 울타리. 읽기만 하고 `residues` 와 `changed` 를 세운다.
+residues=()
+if [ -d "$DST" ]; then load_fence residue-scan; fi
+
+# 울타리 cli-copy — install 몫 복사(결정 1103.12). deploy-console 의 swap_dir 로 bin/·systemd/ 를 통째로 바꿔
+# 끼우고(저장소가 지운 명령은 사라진다), diff-report 실행 파일을 놓는다.
+# >>> cli-copy
+cli_copy() {
+    swap_dir bin "$DST/bin" "${bin_skip[@]}"
+    swap_dir systemd "$DST/systemd"
+    mkdir -p "$DST/diff-report"
+    cp -- "${dr_tools[@]}" "$DST/diff-report/"
+}
+# <<< cli-copy
+
+if [ "${#drifted[@]}" -eq 0 ] && [ "${#residues[@]}" -eq 0 ]; then
+    say "  이미 같다 — 건드리지 않았다"
+elif [ "$DRY" -eq 1 ]; then
+    plan "옮길 자리 ${#drifted[@]}곳: ${drifted[*]:0:12}$([ "${#drifted[@]}" -le 12 ] || echo " …")"
+    [ "${#residues[@]}" -eq 0 ] || plan "치울 잔재 ${#residues[@]}건"
+else
+    if [ -d "$DST" ]; then
+        say "  바뀐 자리 ${#drifted[@]}곳: ${drifted[*]:0:12}$([ "${#drifted[@]}" -le 12 ] || echo " …")"
+    else
+        say "  처음 깐다"
+    fi
+    mkdir -p -- "$DST"
+    run_fence web-swap >/dev/null
+    run_fence plugins-copy >/dev/null
+    run_fence diff-report-copy >/dev/null
+    run_fence core-copy >/dev/null
+    cli_copy
+    load_fence residue-rm
+    rm -rf -- "$DST/__pycache__" "$DST/diff-report/__pycache__"
+    say "  옮겼다"
+    restart=1
+fi
+
+# ── 6 유닛 ────────────────────────────────────────────────────────────
+UNITS="$DST/bin/units"
+timers=()
+if [ "$NO_SYSTEMD" -eq 1 ]; then
+    say "6 유닛 — 건너뜀(--no-systemd)"
+elif [ "$DRY" -eq 1 ]; then
+    say "6 유닛"
+    plan "$UNITS render · check — 다르면 install --yes(daemon-reload, timer 켜기)"
+else
+    say "6 유닛"
+    units_out="$("$UNITS" render)" || die "유닛 렌더 실패 — 확인: $UNITS render"
+    while IFS=$'\t' read -r _owner unit_name; do
+        case "$unit_name" in *.timer) timers+=("$unit_name") ;; esac
+    done <<< "$units_out"
+    if "$UNITS" check >/dev/null 2>&1; then
+        say "  이미 같다($(grep -c . <<< "$units_out")개) — 건드리지 않았다"
+    else
+        "$UNITS" install --yes | sed 's/^/  /'
+        "$UNITS" check | sed 's/^/  /'
+        restart=1
+    fi
+fi
+
+# ── 7 PATH 와 세션 쪽 플러그인 ────────────────────────────────────────
+cli_bin="$DST/bin"
+say "7 watchdog 명령 $HOME/.local/bin/watchdog"
+if [ "$DRY" -eq 1 ]; then
+    if [ -L "$HOME/.local/bin/watchdog" ] && [ "$(readlink -- "$HOME/.local/bin/watchdog")" = "$cli_bin/watchdog" ]; then
+        say "  이미 있다"
+    else
+        plan "$cli_bin/watchdog 를 가리키는 심링크"
+    fi
+else
+    run_fence watchdog-link
+fi
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) say "  안내: PATH 에 $HOME/.local/bin 이 없다 — 로그인을 다시 하거나 셸 설정에 더해야 \`watchdog\` 이 불린다" ;;
+esac
+if [ "$NO_PLUGIN" -eq 1 ]; then
+    say "7 세션 쪽 플러그인 — 복사만 한다(--no-claude-plugin, 등록 안 함)"
+else
+    say "7 세션 쪽 플러그인 watchdog@watchdog"
+fi
+if [ "$DRY" -eq 1 ]; then
+    plan "claude-plugin/ 과 .claude-plugin/ 을 $DST 에 놓고$([ "$NO_PLUGIN" -eq 1 ] || echo ", 디렉터리 마켓 $DST 를 등록해 user 범위로 설치·갱신")"
+elif [ "$NO_PLUGIN" -eq 1 ]; then
+    run_fence claude-plugin plugin-register
+else
+    run_fence claude-plugin
+fi
+
+# ── 8 확인 ────────────────────────────────────────────────────────────
+WD="$DST/bin/watchdog"
+if [ "$DRY" -eq 1 ]; then
+    say "8 확인"
+    [ "$NO_SYSTEMD" -eq 1 ] || plan "console.service 를 켜고 (재)기동, \`watchdog url\` 이 200 인지 본다"
+    plan "watchdog notify --test 로 시험 알림 1건 → 「Discord 에 도착했나요? [y/N]」$([ "$YES" -eq 0 ] || echo "(--yes: 묻지 않는다)")"
+    say "dry-run 끝 — 아무것도 쓰지 않았다"
+    exit 0
+fi
+say "8 확인"
+if [ "$NO_SYSTEMD" -eq 1 ]; then
+    say "  콘솔 기동은 건너뜀(--no-systemd) — 띄우려면: python3 $DST/console.py"
+else
+    if [ "$(systemctl --user is-enabled console.service 2>/dev/null || true)" != "enabled" ]; then
+        systemctl --user enable console.service >/dev/null
+        say "  console.service 를 켰다(enable)"
+    fi
+    if [ "$restart" -eq 1 ] || ! systemctl --user is-active --quiet console.service; then
+        systemctl --user restart console.service
+        say "  console.service 를 (재)기동했다"
+    else
+        say "  console.service 가 이미 떠 있고 바뀐 것이 없다 — 재기동하지 않았다"
+    fi
+    for t in "${timers[@]}"; do
+        systemctl --user is-active --quiet "$t" || { systemctl --user start "$t"; say "  $t 를 시작했다"; }
+    done
+    base="$("$WD" url)"
+    code=""
+    for _ in $(seq 1 30); do
+        code="$(curl -s -o /dev/null -L --max-redirs 3 -w '%{http_code}' --max-time 5 "$base/" || true)"
+        [ "$code" = "200" ] && break
+        sleep 1
+    done
+    [ "$code" = "200" ] || die "관제소가 200 으로 답하지 않는다($base/ → ${code:-응답 없음}) — journalctl --user -u console"
+    say "  $base/ 200"
+    if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
+        say "  안내: 로그아웃 뒤에도 돌게 하려면 한 번: loginctl enable-linger $(id -un)"
+    fi
+fi
+"$WD" notify --test || die "시험 알림을 못 보냈다(위 사유) — $WEBHOOK 와 site.toml [notify] sinks 를 확인하고 다시 돌려라"
+say "  시험 알림을 보냈다"
+if [ "$YES" -eq 1 ]; then
+    say "  --yes — 도착 질문은 건너뛴다. Discord 채널에 「시험 알림」이 왔는지 직접 확인해라"
+else
+    ans=""
+    read -r -p "  Discord 에 도착했나요? [y/N] " ans || ans=""
+    echo
+    case "$ans" in
+        y|Y|yes|Yes|YES|예|네) say "  도착 확인" ;;
+        *) die "도착하지 않았다고 답했다 — 웹훅($WEBHOOK)이 그 채널의 것인지 확인하고 다시 돌려라" ;;
+    esac
+fi
+# 이번 설치가 띄운 site.toml 의 해시(4단계 머리말). 같으면 건드리지 않는다 — 두 번 돌린 HOME 이 같아야 한다.
+if [ ! -f "$SITE_STAMP" ] || [ "$(cat -- "$SITE_STAMP")" != "$(site_hash)" ]; then
+    ( umask 077; site_hash >"$SITE_STAMP.new.$$" )
+    mv -T -- "$SITE_STAMP.new.$$" "$SITE_STAMP"
+fi
+say "설치 끝 — 갱신은 git pull 뒤 bin/install 을 다시 돌린다"

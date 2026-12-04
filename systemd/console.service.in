@@ -1,0 +1,21 @@
+[Unit]
+Description=watchdog console — 현황 대시보드 + 제어(wg0:8097)
+After=network-online.target
+Wants=network-online.target
+[Service]
+@PATH_ENV@
+# WATCHDOG_RELAY_SSH: relay 는 콘솔과 같은 머신(사무실타워)에 있지만 ssh 경계는
+# 일부러 남긴다. 답변 텍스트의 shlex.quote 와 로그 리다이렉션 절(`>>`·`2>&1`)이
+# 전부 '원격 셸이 이어붙인 문자열을 해석한다'는 전제 위에 서 있어(전체 리뷰 C1·C4),
+# ssh 를 빼면 답이 따옴표째 들어가고 로그가 안 남는다. 루프백 홉 하나가 훨씬 싸다.
+Environment=WATCHDOG_RELAY_SSH=localhost
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050).
+# /work 페이지 Jira 수집용. SOT 는 ~/.claude/.env(export 형식, 머신별 수기 작성) —
+# systemd 는 export 를 못 읽어 ~/.watchdog/jira-cred 에 KEY=VALUE 사본을 둔다(600).
+# `-` 접두: 파일이 없어도 콘솔은 뜬다(Jira 카드만 수집 실패로 접힘).
+EnvironmentFile=-%h/.watchdog/jira-cred
+ExecStart=@PYTHON@ @DEPLOY_DIR@/console.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

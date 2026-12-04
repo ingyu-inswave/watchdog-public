@@ -1,0 +1,278 @@
+"""깨우기 일(이슈 #2112 설계 5.8) — 이어 띄우기 → 등록 확인 뒤 sent · 실패 행 · 받아 둔 글 넘기기."""
+import json
+
+import sessionchat
+import sessionchat_data as sd
+import sessionwake
+import tracker
+import transcript_data as td
+from transcript_data import T
+
+
+class Clock:
+    t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def _job(conn, iid, state="waking"):
+    cid = tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "resume", "글", [], state=state)
+    return {"iid": iid, "sid": sd.SID, "chat_id": cid, "mid": "c1a2b3c4d", "body": "본문", "cwd": "/tmp", "path": "",
+            "on_done": lambda: None}
+
+
+def _run(conn, job, *, regs, job_state=lambda id8: None, sizes=(0,), resume=lambda *a: (True, "woke")):
+    c, it_r, it_s = Clock(), iter(regs), iter(sizes)
+    sessionwake.run(job, resume=resume, registry=lambda: next(it_r, regs[-1]), size_of=lambda p: next(it_s, sizes[-1]),
+                    job_state=job_state, read_rows=lambda p: [], lookup=lambda s: None, post=None,
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    return tracker.session_chats(conn, job["iid"], sd.SID)[0]
+
+
+def test_wake_marks_sent_only_after_the_registry_shows_the_session(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    row = _run(conn, _job(conn, iid), regs=[[], [], [sd.reg(status="busy")]])
+    assert row["state"] == "sent" and row["updated"] and not sessionwake.running(sd.SID)
+
+
+def test_wake_marks_sent_when_the_transcript_grows(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    row = _run(conn, _job(conn, iid), regs=[[]], sizes=(10, 10, 12))
+    assert row["state"] == "sent"
+    assert sessionchat.waking(sd.SID)                                      # 성공은 자리를 유예로 잡아 둔다
+
+
+def test_wake_marks_failed_when_the_job_stops_unregistered(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    row = _run(conn, _job(conn, iid), regs=[[]], job_state=lambda id8: {"state": "stopped", "updatedAt": 9e12})
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄운 세션이 뜨지 못하고 멈췄다")
+    assert not sessionchat.waking(sd.SID)                                  # 실패는 자리를 곧바로 놓는다
+
+
+def test_an_old_stopped_job_state_is_not_an_event_and_the_cap_leaves_the_row(conn, monkeypatch):
+    """깨우기 전에 멈춘 잡(updatedAt 이 깨우기 앞)은 사건이 아니다 — 시간 상한에 닿으면 행을 그대로 두고 끝난다."""
+    monkeypatch.setattr(sessionwake, "WAKE_CAP_S", 3)
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    seen = []
+    row = _run(conn, _job(conn, iid), regs=[[]],
+               job_state=lambda id8: seen.append(id8) or {"state": "stopped", "updatedAt": 1.0})
+    assert row["state"] == "waking" and seen and seen[0] == sd.SID[:8]
+    assert not sessionchat.waking(sd.SID) and not sessionwake.running(sd.SID)
+
+
+def test_registry_read_failure_is_no_event(conn, monkeypatch):
+    """레지스트리를 못 읽은 회차는 「없다」가 아니다 — 잡이 멈췄어도 실패로 쓰지 않는다."""
+    import sessguard
+    monkeypatch.setattr(sessionwake, "WAKE_CAP_S", 2)
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    c = Clock()
+
+    def registry():
+        raise sessguard.RegistryError("x")
+    sessionwake.run(job, resume=lambda *a: (True, "woke"), registry=registry, size_of=lambda p: 0,
+                    job_state=lambda id8: {"state": "stopped", "updatedAt": 9e12}, read_rows=lambda p: [],
+                    lookup=lambda s: None, post=None, connect=tracker.connect, sleep=c.sleep, clock=c)
+    assert tracker.session_chats(conn, iid, sd.SID)[0]["state"] == "waking"
+
+
+def test_resume_failure_keeps_the_row_with_the_reason(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    row = _run(conn, _job(conn, iid), regs=[[]], resume=lambda *a: (False, "rc=1"))
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄우기 실패 — rc=1")
+
+
+def test_resume_exception_is_a_failure_too(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+
+    def boom(*a):
+        raise RuntimeError("터짐")
+    row = _run(conn, _job(conn, iid), regs=[[]], resume=boom)
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄우기 실패 — 터짐")
+    assert not sessionchat.waking(sd.SID)
+
+
+def test_resume_gets_the_job_args_as_they_are_and_on_done_runs_once(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job, calls, done = _job(conn, iid), [], []
+    job["on_done"] = lambda: done.append(1)
+    _run(conn, job, regs=[[sd.reg()]], resume=lambda *a: calls.append(a) or (True, "woke"))
+    assert calls == [(sd.SID, "본문", "/tmp")] and done == [1]
+
+
+M1 = "[관제소 이슈 #7 대화 c1a2b3c4d · 사용자가 보냄 · 2026-09-30 11:30]\n글"
+
+
+def test_held_goes_after_the_first_read_and_withdraw_wins_the_race(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)                           # 메모리에만 올린다(스레드 없음)
+    assert sessionwake.running(sd.SID)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    b = tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "socket", "나", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가") and sessionwake.hold(sd.SID, b, "본문 나")
+    assert tracker.set_session_chat_state(conn, a, "withdrawn", only_from="held") == 1      # 거두기가 먼저 쳤다
+    reads = iter([[]])                                                      # 둘째 회차부터 첫 글을 읽은 행
+    posted, c = [], Clock()
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: [sd.reg()], size_of=lambda p: 0,
+                    job_state=lambda id8: None, read_rows=lambda p: next(reads, [td.peer_turn(M1, "p1", 1, T(2))]),
+                    lookup=lambda s: {"sock": "/s.sock"}, post=lambda sock, body: posted.append((sock, body)),
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    assert posted == [("/s.sock", "본문 나")]
+    st = {r["id"]: r["state"] for r in tracker.session_chats(conn, iid, sd.SID)}
+    assert st == {job["chat_id"]: "sent", a: "withdrawn", b: "sent"}
+    assert not sessionwake.running(sd.SID) and not sessionwake.hold(sd.SID, a, "늦음")
+
+
+def test_held_rows_go_in_the_order_they_were_sent(conn):
+    """최종 리뷰 I2 — 받아 둔 글 둘은 보낸 차례(행 id 오름차순)로 넘긴다(설계 5.8 「held 행을 차례로」). 줄에 선 차례가 뒤바뀌어
+    있어도 id 차례다 — 세션이 둘째·셋째 글을 거꾸로 읽으면 안 된다."""
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    b = tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "socket", "나", [], state="held")
+    c3 = tracker.add_session_chat(conn, iid, sd.SID, "c00000003", "socket", "다", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가") and sessionwake.hold(sd.SID, c3, "본문 다")
+    assert sessionwake.hold(sd.SID, b, "본문 나")
+    posted, c = [], Clock()
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: [sd.reg()], size_of=lambda p: 0,
+                    job_state=lambda id8: None, read_rows=lambda p: [td.peer_turn(M1, "p1", 1, T(2))],
+                    lookup=lambda s: {"sock": "/s.sock"}, post=lambda sock, body: posted.append(body),
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    assert posted == ["본문 가", "본문 나", "본문 다"]
+
+
+def test_held_rows_fail_when_the_session_seen_only_by_transcript_growth_stops(conn):
+    """최종 리뷰 T6 분류 — 기록이 자라 `sent` 가 됐는데 등록부엔 끝내 안 보이고 잡이 멈췄으면(`job_state` stopped, 깨우기 뒤)
+    넘기기 단계도 사라짐으로 끝난다. 등록부만 보면 `seen` 이 안 서 30분(`FORWARD_CAP_S`) 동안 held·깨우기 자리가 잡혀 있었다."""
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가")
+    c, sizes = Clock(), iter([0, 10])
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: [], size_of=lambda p: next(sizes, 10),
+                    job_state=lambda id8: {"state": "stopped", "updatedAt": 9e12}, read_rows=lambda p: [],
+                    lookup=lambda s: None, post=lambda *x: (_ for _ in ()).throw(AssertionError("보내면 안 된다")),
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    st = {r["id"]: (r["state"], r["reason"]) for r in tracker.session_chats(conn, iid, sd.SID)}
+    assert st[job["chat_id"]][0] == "sent" and st[a] == ("failed", "이어 띄운 세션이 사라졌다")
+    assert c.t < 60 and not sessionwake.running(sd.SID)
+
+
+def test_held_rows_fail_when_the_woken_session_disappears(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가")
+    c, regs = Clock(), iter([[sd.reg()], [sd.reg()]])
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: next(regs, []), size_of=lambda p: 0,
+                    job_state=lambda id8: None, read_rows=lambda p: [], lookup=lambda s: None,
+                    post=lambda *x: (_ for _ in ()).throw(AssertionError("보내면 안 된다")),
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    row = next(r for r in tracker.session_chats(conn, iid, sd.SID) if r["id"] == a)
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄운 세션이 사라졌다")
+
+
+def test_held_socket_failure_marks_that_row_failed(conn):
+    import peersock
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가")
+
+    def post(sock, body):
+        raise peersock.PeerError("refused")
+    c = Clock()
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: [sd.reg()], size_of=lambda p: 0,
+                    job_state=lambda id8: None, read_rows=lambda p: [td.peer_turn(M1, "p1", 1, T(2))],
+                    lookup=lambda s: {"sock": "/s.sock"}, post=post, connect=tracker.connect, sleep=c.sleep, clock=c)
+    row = next(r for r in tracker.session_chats(conn, iid, sd.SID) if r["id"] == a)
+    assert (row["state"], row["reason"]) == ("failed", "세션 소켓에 못 붙었다: refused")
+
+
+def test_wake_failure_fails_the_held_rows_with_the_same_reason(conn):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가")
+    _run(conn, job, regs=[[]], resume=lambda *x: (False, "rc=1"))
+    row = next(r for r in tracker.session_chats(conn, iid, sd.SID) if r["id"] == a)
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄우기 실패 — rc=1")
+
+
+def test_start_runs_the_job_through_spawn_and_version_moves(conn, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    job, fns, seen = _job(conn, iid), [], []
+    monkeypatch.setattr(sessionwake, "run", lambda j, **kw: seen.append((j, sorted(kw))))
+    v0 = sessionwake.version()
+    sessionwake.start(job, spawn=fns.append)
+    assert sessionwake.version() == v0 + 1 and sessionwake.running(sd.SID) and seen == []
+    fns[0]()
+    assert seen == [(job, ["connect", "job_state", "lookup", "post", "read_rows", "registry", "resume", "size_of"])]
+
+
+def test_connect_failure_still_drops_the_job_and_releases_the_slot(conn):
+    """일의 DB 연결이 던져도(바쁜 DB) 일은 메모리에서 내리고 깨우기 자리를 놓는다 — 안 그러면 그 세션은 콘솔 재시작까지
+    모든 보내기가 held, 다른 길은 WAKING_BUSY 다. 이어 띄우기는 부르지 않는다."""
+    import sqlite3
+
+    import pytest
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    resumed = []
+
+    def connect():
+        raise sqlite3.OperationalError("database is locked")
+    with pytest.raises(sqlite3.OperationalError):
+        sessionwake.run(job, resume=lambda *a: resumed.append(a) or (True, "woke"), registry=lambda: [],
+                        size_of=lambda p: 0, job_state=lambda id8: None, read_rows=lambda p: [], lookup=lambda s: None,
+                        post=None, connect=connect, sleep=Clock().sleep, clock=Clock())
+    assert not sessionwake.running(sd.SID) and not sessionchat.waking(sd.SID) and resumed == []
+    assert sessionwake.hold(sd.SID, job["chat_id"], "늦음") is False
+
+
+def test_job_state_reads_the_job_folder(tmp_path, monkeypatch):
+    """잡 state.json → {state, updatedAt(epoch 초)} — 문서 밖 계약이라 못 읽으면 None(사건 없음)."""
+    import claude_run
+    monkeypatch.setattr(claude_run, "jobs_dir", lambda: str(tmp_path))
+    assert sessionwake.job_state("abcd1234") is None
+    (tmp_path / "abcd1234").mkdir()
+    f = tmp_path / "abcd1234" / "state.json"
+    f.write_text(json.dumps({"state": "stopped", "updatedAt": "2026-09-30T08:30:04.000Z"}))
+    assert sessionwake.job_state("abcd1234") == {"state": "stopped", "updatedAt": 1790757004.0}
+    for bad in ("{", "[]", json.dumps({"state": "done", "updatedAt": "어제"})):
+        f.write_text(bad)
+        assert sessionwake.job_state("abcd1234") is None
+
+
+def test_conftest_spawn_records_without_running(conn, _isolate_sessionwake, monkeypatch):
+    """F3 — 시험 사이에 진짜 데몬 스레드가 남지 않는다: 기본 spawn 은 conftest 가 기록만 하는 가짜로 바꿨다."""
+    monkeypatch.setattr(sessionwake, "run", lambda j, **kw: (_ for _ in ()).throw(AssertionError("돌면 안 된다")))
+    iid = sd.issue_with_session(conn)
+    sessionwake.start(_job(conn, iid))
+    assert len(_isolate_sessionwake) == 1 and sessionwake.running(sd.SID)

@@ -1,0 +1,10 @@
+[Unit]
+Description=폰 녹음 자동 인제스트 주기(5분 — 녹음 종료 3분 대기와 합쳐 최대 ~8분 지연)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=stt-audio-ingest.service
+
+[Install]
+WantedBy=timers.target

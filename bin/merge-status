@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""merge-status — 머지 큐를 셸에서 읽는다(이슈 #362). 쓰기는 `merge-request`.
+
+    merge-status [--state S] [--issue N] [--repo K] [--all] [--json]
+    merge-status show <요청번호>     # 한 건 JSON
+    merge-status log <요청번호>      # 게이트 로그 평문(빌드 출력) — 도는 중이면 받은 부분까지,
+                                      # 오류 출력에 「아직 도는 중 — 부분」 한 줄(이슈 #1328)
+
+목록 기본은 `/merge` 화면과 같은 묶음이다 — 활성 전부 + 종결 최근 15건.
+`--all` 은 종결도 전부, `--state open` 은 큐가 아직 놓지 않은 셋
+(waiting·approved·running)이다. 「해소」는 같은 브랜치의 더 늦은 요청이
+머지돼 지나간 실패라는 뜻이다(화면의 종결 카드와 같은 판정).
+
+**왜 있나**: `merge-request` 는 등록 전용이라 큐를 볼 때마다 세션이
+`curl …/merge | tr '<' '\\n' | grep` 을 매번 다른 패턴으로 즉석 작성했고,
+화면 표기가 바뀌면 조용히 깨졌다. 이 CLI 는 `GET /api/merge`(JSON 계약)를
+읽는다 — 파싱은 `--json` 으로 하고, 한 줄 요약은 눈으로 훑는 용도다.
+
+종료코드: 0 정상 · 1 서버 거절(400·404 등) 또는 접속 실패 · 2 인자 오류.
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값 config.OPS_SVC_BASE) — `bin/issue` 와 같은 관례다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+# 화면 알약(`merge_queue._STATE_PILL`)과 같은 말 — 화면과 CLI 가 다른 말을 하면
+# 사람이 둘을 대조할 때 헷갈린다. 「해소」는 화면의 종결 카드 표기다.
+STATE_LABEL = {"waiting": "승인 대기", "approved": "등록, 자동 차례",
+               "running": "진행 중", "merged": "머지됨", "failed": "실패",
+               "canceled": "취소"}
+
+
+def base_url(src=None):
+    return (src or cli_token())[1].rstrip("/")
+
+
+# 평문 게이트 로그가 도는 중의 부분이라는 서버 표지(`merge_queue.GATE_RUNNING_HEADER`) — CLI 는 관제소 모듈을 안 싣는다.
+GATE_RUNNING_HEADER = "X-Gate-Running"
+PARTIAL_NOTE = "아직 도는 중 — 부분"
+
+
+def fetch(path, *, raw=False, src=None, headers=None):
+    """GET → 파싱한 JSON(raw 면 본문 글). 실패는 메시지를 내고 exit 1. `src` 는 `main` 이 찾은
+    `cli_token()` 의 (토큰, 주소)다 — 한 실행 한 출처. `headers` 에 사전을 주면 응답 헤더를 소문자 이름으로 담는다."""
+    try:
+        with cli_request("merge-status", path, timeout=30, resolved=src) as r:
+            text = r.read().decode("utf-8", "replace")
+            if headers is not None:
+                headers.update({k.lower(): v for k, v in r.headers.items()})
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        try:
+            msg = json.loads(body).get("error", body)
+        except ValueError:
+            msg = body[:300]
+        sys.exit(f"실패 {e.code}: {msg}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base_url(src)}): {e}")
+    return text if raw else json.loads(text)
+
+
+def _req_id(text):
+    text = text.lstrip("#")
+    if not (text.isdecimal() and len(text) <= 9):
+        raise argparse.ArgumentTypeError(f"요청번호는 숫자다: {text!r}")
+    return int(text)
+
+
+def label(row):
+    if row.get("superseded"):
+        return "해소"
+    return STATE_LABEL.get(row["state"], row["state"])
+
+
+def line(row):
+    """한 줄 요약 — 눈으로 훑는 용도(파싱은 --json). detail 은 첫 줄 앞부분만."""
+    detail = " ".join((row.get("detail") or "").split())
+    if len(detail) > 90:
+        detail = detail[:89] + "…"
+    log = " [로그]" if row.get("log") else ""
+    return (f'#{row["id"]} [{label(row)}] {row["repo"]}:{row["branch"]}'
+            f' → {row["base"]} (이슈 #{row["issue_id"]}) {row["updated"]}'
+            + log + (f" — {detail}" if detail else ""))
+
+
+def head(obj):
+    c = obj.get("counts") or {}
+    out = (f'{"자동" if obj.get("auto") else "승인"} 처리 · 승인 대기 '
+           f'{c.get("waiting", 0)} · 등록, 자동 차례 {c.get("approved", 0)} · '
+           f'진행 중 {c.get("running", 0)}')
+    halts = obj.get("halts") or {}
+    if halts:
+        out = "⛔ 정지: " + ", ".join(f"{k}({v})" for k, v in halts.items()) \
+            + "\n" + out
+    return out
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="merge-status", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", nargs="?", choices=["list", "show", "log"],
+                    default="list")
+    ap.add_argument("id", nargs="?", type=_req_id,
+                    help="show·log 의 요청번호(# 접두 허용 — --issue 와 같다)")
+    ap.add_argument("--state", default="",
+                    help="waiting|approved|running|merged|failed|canceled|open")
+    ap.add_argument("--issue", default="", help="이슈 번호로 거른다")
+    ap.add_argument("--repo", default="", help="저장소 키(edge·claude 등)")
+    ap.add_argument("--all", action="store_true", help="종결도 전부")
+    ap.add_argument("--json", action="store_true", help="JSON 그대로 출력")
+    args = ap.parse_args(argv[1:])
+    if args.cmd in ("show", "log") and args.id is None:
+        ap.error(f"{args.cmd} 는 요청번호가 필요하다")
+    if args.cmd == "list" and args.id is not None:
+        ap.error("목록에는 번호를 안 받는다 — show <번호> 를 써라")
+
+    src = cli_token()
+    if not src[0]:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+
+    if args.cmd == "show":
+        print(json.dumps(fetch(f"/api/merge/{args.id}", src=src),
+                         ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "log":
+        got = {}
+        sys.stdout.write(fetch(f"/merge/{args.id}/log", raw=True, src=src, headers=got))
+        if got.get(GATE_RUNNING_HEADER.lower()) == "1":
+            print(PARTIAL_NOTE, file=sys.stderr)
+        return 0
+    qs = urllib.parse.urlencode([(k, v) for k, v in (
+        ("state", args.state), ("issue", args.issue.lstrip("#")),
+        ("repo", args.repo), ("all", "1" if args.all else "")) if v])
+    obj = fetch("/api/merge" + (f"?{qs}" if qs else ""), src=src)
+    if args.json:
+        print(json.dumps(obj, ensure_ascii=False, indent=2))
+        return 0
+    print(head(obj))
+    for row in obj["rows"]:
+        print(line(row))
+    if not obj["rows"]:
+        print("(해당하는 머지 요청이 없다)")
+    if obj.get("hidden"):
+        print(f'… 종결 {obj["hidden"]}건 더 — --all 로 전부 본다')
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

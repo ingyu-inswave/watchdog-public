@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""req-check — 받는 사람 점검의 입력을 만들고 결과를 관제소에 남긴다(이슈 #1556, 합격선 전으로 #1975).
+
+    bin/req-check prepare <이슈> --out <새 폴더> [--plan <파일>] [--manual <폴더>] [--captions <파일>]
+                                 [--frames <폴더>] [--demo-url <주소>] [--changes <파일>]
+    bin/req-check record <이슈> <결과 파일>
+    bin/req-check validate <결과 파일>
+    bin/req-check base <이슈>
+
+점검은 합격선을 제안하기 전에 받는다. `prepare` 는 그 이슈가 달린 요건의 맥락(`GET /api/issues/<이슈>/req-context`)을
+읽어 `<폴더>/input/` 에 `request.json`(요건 한 줄·받는 사람·있으면 고객사 브리프와 데모 주소), 주어진 결과물
+(`plan.md`(받는 사람 쪽에서 본 이 판 계획)·`manual/`·`captions.tsv`·`frames/`·`changes.txt`), 그 요건에서 앞서 답한
+물음이 있으면 `answered.txt`(한 줄에 하나 — 점검이 같은 것을 다시 묻지 않게), 끝으로 `files.txt`(입력 파일 전부의
+이름)를 만든다. 그리고 에이전트 `watchdog:recipient-checker` 에 그대로 넘길 글을 stdout 에 찍는다 — 그 글이 입력
+폴더와 결과 파일(`<폴더>/recipient-check.json`)을 가리킨다. 끝나면 `record` 로 남기라는 안내는 stderr 다(proof prompt
+와 같은 갈래).
+
+일한 세션의 판정과 증거는 입력에 넣지 않는다 — 그런 인자가 없다. 받는 사람이 비었으면 멈추고 `issue-req set`
+을 안내한다(칸을 채우는 쪽은 대화 맥락을 아는 세션이다). 받는 사람이 읽을 것(계획·매뉴얼·대본·캡처)이 하나도 없어도
+멈춘다. 에이전트는 Bash 가 없어 데모 주소를 열지 못한다 — 주소만으로는 점검이 아무것도 못 본다.
+
+`prepare` 는 꼬리를 물지 않게 판정한다(이슈 #1819·#1975). 그 이슈가 점검을 이미 상한(`CHECK_ROUND_CAP`)만큼 했으면
+입력을 만들지 않고 멈춰 점검 없이 리포트를 올리는 명령을 찍는다. 띄울 때는 이 회차 물음의 처리 규칙을 stderr 끝 줄에
+찍는다 — 갈래는 넷이고 점검 출신 → 합격선 승인 뒤 → 마지막 회차 → 그 밖 순으로 가른다. 기능 물음을 합격선 승인
+결정의 갈림길로 싣는 것은 그 밖(합격선 전 첫 점검)뿐이다. 서버가 회차·합격선·앞서 답한 물음 칸을 모르면 멈춘다.
+
+`record` 는 결과 파일을 `POST /issues/<이슈>/req-check` 로 보낸다. 관제소가 형식을 보고(`requirement.check_result`)
+이슈 첨부로 남긴 뒤 요건 로그 한 줄을 남기고, 그 응답 줄을 stdout 에 찍는다. 리포트 묶음에 복사하지 않는다.
+
+`validate` 는 손으로 형식만 볼 때 쓴다. `requirement.check_result` 를 돌려 문제없으면 0(물음 갈래별 개수 한 줄),
+아니면 1(이유 한 줄)이다.
+
+`base` 는 같은 요건 맥락의 `last_commit`(그 요건 리포트의 최신 커밋 — 비교본의 기준) 한 줄만 찍는다. 비었으면(첫
+회차) 빈 줄이고 종료코드는 0 이다. 세션이 토큰 파일을 읽어 API 를 직접 치지 않게 둔 길이다(팀 모드는 토큰 자리가
+다르고, `config.cli_token` 이 그 갈래를 안다).
+
+토큰과 주소는 `config.cli_token` 이 찾는다 — req-digest 와 같은 관례다. 옛 서버는 req-context 와 req-check 를 몰라
+404 를 낸다."""
+import json
+import os
+import shutil
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import requirement  # noqa: E402
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: req-check prepare <이슈> --out <새 폴더> [--plan <파일>] [--manual <폴더>] [--captions <파일>]\n"
+         "                         [--frames <폴더>] [--demo-url <주소>] [--changes <파일>]\n"
+         "       req-check record <이슈> <결과 파일>\n"
+         "       req-check validate <결과 파일>\n"
+         "       req-check base <이슈>")
+
+AGENT = "watchdog:recipient-checker"
+# 옵션 → (입력 안 이름, 폴더인가). 받는 사람이 읽는 것은 이 넷이다 — 합격선 전에는 계획이 주 입력이다.
+MATERIAL = {"--plan": ("plan.md", False), "--manual": ("manual", True), "--captions": ("captions.tsv", False),
+            "--frames": ("frames", True)}
+# 서버가 이 칸을 모르면 회차 상한·합격선 갈래·앞서 답한 물음이 말없이 꺼진다.
+CONTEXT_KEYS = ("check_rounds", "scoped", "answered")
+OTHER = {"--changes": ("changes.txt", False)}
+VALUE_OPTS = ("--out", "--demo-url", *MATERIAL, *OTHER)
+
+
+def parse_issue(raw_arg):
+    """이슈 번호 글(`#` 허용) → (번호, 오류)."""
+    raw = raw_arg[1:] if raw_arg.startswith("#") else raw_arg
+    if not (raw.isdecimal() and len(raw) <= 9):
+        return None, f"이슈 번호가 아니다: {raw_arg!r}"
+    return int(raw), ""
+
+
+def parse_prepare(argv):
+    """(이슈 번호, 옵션 dict, 오류). 오류가 비면 앞을 쓸 수 있다."""
+    opts, pos, i = {}, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in VALUE_OPTS:
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                return None, {}, f"{a} 에 값이 없다"
+            opts[a] = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("-"):
+            return None, {}, f"모르는 옵션이다: {a}\n{USAGE}"
+        pos.append(a)
+        i += 1
+    if len(pos) != 1 or "--out" not in opts:
+        return None, {}, USAGE
+    iid, err = parse_issue(pos[0])
+    if err:
+        return None, {}, err
+    return iid, opts, ""
+
+
+def check_paths(opts):
+    """주어진 결과물 경로와 출력 폴더 → 오류 한 줄(문제없으면 빈 글)."""
+    for opt, (_name, is_dir) in {**MATERIAL, **OTHER}.items():
+        p = opts.get(opt)
+        if p is None:
+            continue
+        if is_dir and not os.path.isdir(p):
+            return f"{opt} 폴더가 없다: {p}"
+        if not is_dir and not os.path.isfile(p):
+            return f"{opt} 파일이 없다: {p}"
+    out = opts["--out"]
+    if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        return (f"--out 은 새 폴더(없거나 빈 폴더)여야 한다: {out} — 앞 회차 입력이나 결과가 섞이지 않게"
+                " 회차마다 새 폴더를 준다")
+    return ""
+
+
+def not_in_requirement(iid):
+    """요건에 안 달린 이슈를 받았을 때의 한 줄 — req-context 와 req-check 가 같은 말을 낸다."""
+    return (f"#{iid} 은 요건에 달리지 않았다 — 받는 사람 점검은 요건에 달린 이슈만 한다"
+            f"(달려면 issue-req attach {iid} <요건>)")
+
+
+def fetch_context(iid):
+    """`GET /api/issues/<iid>/req-context` → (맥락 dict, 오류 한 줄)."""
+    resolved = cli_token()
+    if not resolved[0]:
+        return None, "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token"
+    base = resolved[1].rstrip("/")
+    try:
+        with cli_request("req-check", f"/api/issues/{iid}/req-context", timeout=15, resolved=resolved) as r:
+            return json.loads(r.read().decode("utf-8", "replace")), ""
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        try:
+            msg = json.loads(text).get("error", "")
+        except (ValueError, AttributeError):
+            msg = ""
+        if e.code == 404 and "요건에 속하지" in msg:
+            return None, not_in_requirement(iid)
+        if e.code == 404:
+            return None, f"이 관제소({base})는 req-context 를 모른다 — 서버를 새 코드로 올려야 한다"
+        return None, f"실패 {e.code}: {(msg or text).strip()[:300]}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, f"관제소에서 요건 맥락을 못 읽었다({base}): {e}"
+
+
+def build_input(inp, ctx, opts):
+    """`inp` 폴더를 만들고 채운다 — request.json, 결과물 사본, 앞서 답한 물음이 있으면 answered.txt, 마지막에 files.txt."""
+    os.makedirs(inp)
+    req = {"requirement": ctx.get("title", ""), "recipient": ctx["recipient"]}
+    if (ctx.get("brief") or "").strip():
+        req["brief"] = ctx["brief"]
+    if opts.get("--demo-url"):
+        req["demo_url"] = opts["--demo-url"]
+    with open(os.path.join(inp, "request.json"), "w", encoding="utf-8") as f:
+        json.dump(req, f, ensure_ascii=False, indent=1)
+    for opt, (name, is_dir) in {**MATERIAL, **OTHER}.items():
+        src = opts.get(opt)
+        if src is None:
+            continue
+        dst = os.path.join(inp, name)
+        if is_dir:
+            shutil.copytree(src, dst)
+        else:
+            shutil.copyfile(src, dst)
+    if ctx["answered"]:
+        with open(os.path.join(inp, "answered.txt"), "w", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in ctx["answered"]))
+    names = []
+    for root, dirs, files in os.walk(inp):
+        dirs.sort()
+        for n in sorted(files):
+            names.append(os.path.relpath(os.path.join(root, n), inp).replace(os.sep, "/"))
+    with open(os.path.join(inp, "files.txt"), "w", encoding="utf-8") as f:
+        f.write("".join(n + "\n" for n in names))
+
+
+def agent_prompt(iid, req_id, inp, result):
+    """에이전트에 넘길 글 — 입력 폴더와 결과 파일만 가리킨다(요건 내용은 입력 파일에 있다)."""
+    return "\n".join([
+        f"Recipient check for issue #{iid} (requirement #{req_id}). Follow your agent definition.",
+        f"Input directory: {inp}",
+        f"Output file (write it with the Write tool): {result}",
+    ])
+
+
+def prepare(argv):
+    iid, opts, err = parse_prepare(argv)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    err = check_paths(opts)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    if not any(opt in opts for opt in MATERIAL):
+        print("받는 사람이 읽을 결과물이 없다 — --plan(받는 사람 쪽에서 본 이 판 계획), --manual(구운 매뉴얼 폴더),"
+              " --captions(데모 대본),"
+              " --frames(대본 줄마다 캡처) 중 하나는 준다. 데모 주소와 변경 목록만으로는 점검이 볼 것이 없다",
+              file=sys.stderr)
+        return 1
+    ctx, err = fetch_context(iid)
+    if err:
+        print(err, file=sys.stderr)
+        return 1
+    if not (ctx.get("recipient") or "").strip():
+        print(f"요건 #{ctx['req_id']} 에 받는 사람이 비었다 — 점검은 그 사람 눈으로 읽는다. 대화 맥락에서 누구인지"
+              f" 정해 채운 뒤 다시 돌린다: issue-req set {ctx['req_id']} --recipient \"<누구, 어떤 일을 하는 사람>\"",
+              file=sys.stderr)
+        return 1
+    missing = [k for k in CONTEXT_KEYS if k not in ctx]
+    if missing:
+        print(f"이 관제소는 점검 칸을 모른다(req-context 에 {', '.join(missing)} 가 없다) — 서버를 새 코드로 올려야 한다."
+              " 옛 서버로 돌리면 회차 상한·합격선 갈래·앞서 답한 물음이 말없이 꺼진다", file=sys.stderr)
+        return 1
+    rounds = int(ctx.get("check_rounds") or 0)
+    cap = int(ctx.get("check_round_cap") or requirement.CHECK_ROUND_CAP)
+    if rounds >= cap:
+        print(f"#{iid} 은 받는 사람 점검을 이미 {rounds}회 했다(상한 {cap}회) — 더 점검하지 않는다."
+              f" 리포트는 점검 없이 올린다: issue-report {iid} <파일> --commit \"$(git -C <워크트리> rev-parse HEAD)\"",
+              file=sys.stderr)
+        return 1
+    out = os.path.realpath(opts["--out"])
+    inp = os.path.join(out, "input")
+    result = os.path.join(out, requirement.CHECK_FILE)
+    build_input(inp, ctx, opts)
+    print(agent_prompt(iid, ctx["req_id"], inp, result))
+    print(f"위 글을 한 글자도 고치지 말고 Agent 도구 prompt 로 넘겨라 — subagent_type: {AGENT}\n"
+          f"결과 파일: {result}\n"
+          f"끝나면 `req-check record {iid} <결과 파일>` 로 관제소에 남긴다(형식 보기·이슈 첨부·요건 로그 한 줄을"
+          f" 한 번에 한다). 리포트 묶음에 복사하지 않는다.",
+          file=sys.stderr)
+    print(feature_rule(rounds + 1, cap, bool(ctx.get("from_check")), bool(ctx["scoped"])), file=sys.stderr)
+    return 0
+
+
+def feature_rule(round_no, cap, from_check, scoped):
+    """이 회차 물음을 어떻게 처리하나 — 한 줄. 점검 출신 → 합격선 승인 뒤 → 마지막 회차 → 그 밖 순으로 가르고,
+    기능 물음을 합격선 승인 결정의 갈림길로 싣는 것은 그 밖(합격선 전 첫 점검)뿐이다."""
+    head = f"점검 {round_no}/{cap}회차 · "
+    if from_check:
+        why = "이 이슈는 점검 지적에서 태어났다 — 여기서 갈림길을 만들면 연쇄가 대를 잇는다"
+    elif scoped:
+        why = "합격선이 이미 승인됐다 — 승인 뒤에는 점검에서 결정이 나오지 않는다"
+    elif round_no >= cap:
+        why = "마지막 점검이다 — 갈림길을 새로 만들지 않는다"
+    else:
+        return (head + "문서·납품물 물음은 합격선 할 일로 넣는다. 기능 물음은 고칠 만한 것(요건 한 줄의 기대 결과를"
+                " 막는 것)만 합격선 승인 결정의 갈림길로 넷까지 싣고, 나머지는 승인 결정 바로 앞에 한 줄로 남긴다 —"
+                " issue-log <이슈번호> '[받는 사람 점검 — 그대로 둠] <요지>; <요지>'")
+    tail = "이 판에서 반영한다" if scoped else "합격선 할 일로 넣는다"
+    return (head + f"기능 물음은 결정으로 올리지 않는다({why}). 요지만 요건 로그 한 줄로 남긴다 —"
+            " issue-log <요건번호> '[받는 사람 점검 기능 지적 — 결정 안 올림] <요지>; <요지>'."
+            f" 문서·납품물 물음은 {tail}")
+
+
+def record(argv):
+    """결과 파일을 `POST /issues/<iid>/req-check` 로 남긴다 — 형식 보기·첨부·요건 로그 한 줄은 관제소가 한다."""
+    if len(argv) != 2:
+        print(USAGE, file=sys.stderr)
+        return 2
+    iid, err = parse_issue(argv[0])
+    if err:
+        print(f"{err}\n{USAGE}", file=sys.stderr)
+        return 2
+    try:
+        with open(argv[1], "rb") as f:
+            data = f.read()
+    except OSError as e:
+        print(f"결과 파일을 못 읽었다: {e}", file=sys.stderr)
+        return 1
+    resolved = cli_token()
+    if not resolved[0]:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        return 1
+    base = resolved[1].rstrip("/")
+    try:
+        with cli_request("req-check", f"/issues/{iid}/req-check", data=data, method="POST",
+                         headers={"Content-Type": "application/json"}, resolved=resolved) as r:
+            print(r.read().decode("utf-8", "replace").rstrip("\n"))
+        return 0
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace").strip()
+        if e.code == 404 and "요건에 속하지" in text:
+            print(not_in_requirement(iid), file=sys.stderr)
+        elif e.code == 404:
+            print(f"이 관제소({base})는 req-check 기록을 모른다 — 서버를 새 코드로 올려야 한다", file=sys.stderr)
+        elif e.code in (400, 413):
+            print(text, file=sys.stderr)
+        else:
+            print(f"실패 {e.code}: {text[:300]}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"관제소에 점검을 못 남겼다({base}): {e}", file=sys.stderr)
+        return 1
+
+
+def validate(argv):
+    if len(argv) != 1:
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        with open(argv[0], "rb") as f:
+            data = f.read()
+    except OSError as e:
+        print(f"결과 파일을 못 읽었다: {e}", file=sys.stderr)
+        return 1
+    reason = requirement.check_result(data)
+    if reason:
+        print(reason, file=sys.stderr)
+        return 1
+    qs = json.loads(data.decode("utf-8"))["questions"]
+    counts = ", ".join(f"{k} {sum(1 for q in qs if q['kind'] == k)}" for k in requirement.CHECK_KINDS)
+    print(f"형식 맞음 — 물음 {len(qs)}개({counts})")
+    return 0
+
+
+def base(argv):
+    """요건 맥락의 `last_commit` 한 줄 — 비었으면 빈 줄."""
+    raw = argv[0].removeprefix("#") if len(argv) == 1 else ""
+    if not (raw.isdecimal() and len(raw) <= 9):
+        print(USAGE, file=sys.stderr)
+        return 2
+    ctx, err = fetch_context(int(raw))
+    if err:
+        print(err, file=sys.stderr)
+        return 1
+    print(ctx.get("last_commit") or "")
+    return 0
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):      # 도움말을 물은 것은 실패가 아니다
+        print(USAGE)
+        return 0
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if argv[0] == "prepare":
+        return prepare(argv[1:])
+    if argv[0] == "record":
+        return record(argv[1:])
+    if argv[0] == "validate":
+        return validate(argv[1:])
+    if argv[0] == "base":
+        return base(argv[1:])
+    print(f"모르는 동작이다: {argv[0]}\n{USAGE}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

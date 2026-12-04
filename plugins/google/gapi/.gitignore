@@ -1,0 +1,8 @@
+# 비밀값과 상태는 ~/.watchdog/google(gpaths.py)에 둔다. 혹시 이 자리에 생겨도 추적하지 않는다 —
+# tools/gmail/.gitignore 의 비밀값 패턴을 그대로 옮겼다(판 F).
+config.json
+credentials.json
+gcal_credentials.json
+*_token.json
+gchat_names.json
+__pycache__/

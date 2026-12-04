@@ -1,0 +1,226 @@
+"""bin/subexec-claude-run 실행 계약 — 스크립트를 실제로 돌려서 잰다.
+
+argv 빌드는 test_claude_run/test_dispatch 가 재지만, wrapper 자체를 실행하는
+그물은 없었다 — 그래서 once 로그 정리 파이프라인이 glob 불일치(once-*.log 0개)로
+rc=2 를 내고 `set -euo pipefail` 이 claude 발사 전에 스크립트를 죽이는 결함이
+라이브에서만 드러났다(2026-08-15, 회의록 2건 '처리중' 고착). 한 번 로그가 비면
+새 로그도 영영 안 생기는 자기지속 실패라 테스트는 반드시 '로그 0개' 상태를 잰다.
+"""
+import os
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+WRAPPER = Path(__file__).resolve().parents[1] / "bin" / "subexec-claude-run"
+ACCEPT = '--settings {"crossSessionInbound":"accept"}'
+
+
+def _b64(s):
+    import base64
+    return base64.b64encode(s.encode()).decode()
+
+
+def _run_once(home, label, extra=()):
+    """임시 HOME 에서 once 모드 발사. claude 는 마커를 남기는 stub 으로 대체.
+    extra: 7·8번째 위치 인자(effort·perms, 이슈 #45) — 생략하면 옛 6인자 호출
+    그대로라, 옛 호출자 하위 호환도 이 헬퍼를 지나는 테스트 전부가 잰다."""
+    stub = home / "claude-stub"
+    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub))
+    return subprocess.run(
+        [str(WRAPPER), label, _b64("hello"), str(home), "-", "once", "-",
+         *extra],
+        env=env, capture_output=True, text=True, timeout=10)
+
+
+def _wait_for(path, timeout=3.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return path.exists()
+
+
+def test_once_launches_when_no_prior_logs(tmp_path):
+    """once 로그가 하나도 없어도(첫 발사·전부 정리된 뒤) 발사가 죽으면 안 된다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_once(tmp_path, "t-empty")
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert "once ·" in p.stdout
+    # setsid 로 뗀 자식이 stub 을 실제 실행했는지 — 발사 전에 죽었다면 마커가 없다
+    assert _wait_for(tmp_path / "stub-ran"), "claude stub 이 실행되지 않았다"
+    assert (tmp_path / ".watchdog" / "once-t-empty.log").exists()
+
+
+def test_once_trims_old_logs_to_twenty(tmp_path):
+    """정리 파이프라인 관대화(|| true)가 트림 자체를 죽이지 않았는지 — 양 상태."""
+    wd = tmp_path / ".watchdog"
+    wd.mkdir()
+    for i in range(25):
+        f = wd / f"once-old{i:02d}.log"
+        f.write_text("x")
+        past = time.time() - 1000 + i
+        os.utime(f, (past, past))
+    p = _run_once(tmp_path, "t-trim")
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert _wait_for(tmp_path / "stub-ran")
+    remaining = sorted(f.name for f in wd.glob("once-old*.log"))
+    assert len(remaining) == 20, remaining
+    # 가장 오래된 5개(old00~old04)가 지워졌어야 한다
+    assert remaining[0] == "once-old05.log"
+
+
+def test_effort_and_skip_perms_flags_reach_claude(tmp_path):
+    """7·8번째 인자(effort·perms, 이슈 #45)가 claude 플래그로 번역되는지 —
+    wrapper 가 안 읽으면 카드에서 고른 값이 조용히 무시된다(옛 wrapper 잔재가
+    정확히 이 모양의 실패다)."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_once(tmp_path, "t-flags", extra=("max", "skip"))
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert _wait_for(tmp_path / "stub-ran")
+    args = (tmp_path / "stub-ran").read_text()
+    assert "--effort max" in args
+    assert "--dangerously-skip-permissions" in args
+
+
+def test_plan_perms_token_becomes_permission_mode_flag(tmp_path):
+    """perms 슬롯의 `plan`(이슈 #197)은 `--permission-mode plan` 이고 위험
+    플래그는 안 붙는다 — 슬롯 하나를 둘이 나눠 쓰므로 양쪽을 함께 본다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_once(tmp_path, "t-plan", extra=("-", "plan"))
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert _wait_for(tmp_path / "stub-ran")
+    args = (tmp_path / "stub-ran").read_text()
+    assert "--permission-mode plan" in args
+    assert "--dangerously-skip-permissions" not in args
+
+
+def test_default_args_add_no_effort_or_perms_flags(tmp_path):
+    """양 상태 — '-'·생략은 플래그를 안 붙인다. 위험 플래그가 기본으로 켜지면
+    그게 사고다(명시 'skip' 토큰만 켠다)."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_once(tmp_path, "t-noflags", extra=("-", "-"))
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    assert _wait_for(tmp_path / "stub-ran")
+    args = (tmp_path / "stub-ran").read_text()
+    assert "--effort" not in args
+    assert "--dangerously-skip-permissions" not in args
+
+
+def _run_bg(home, label, model="-", disp="-", effort="-", perms="-", resume="-",
+           prompt="PUMA 이어 띄우기"):
+    """bg 모드 실행(9번째 인자=resume, 이슈 #746 P23). bg 는 wrapper 가 `exec`
+    로 스텁을 그대로 이어받는다(once 처럼 setsid 로 안 뗀다) — `subprocess.run`
+    이 돌아오면 스텁도 이미 끝나 있다."""
+    stub = home / "claude-stub"
+    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub))
+    return subprocess.run(
+        [str(WRAPPER), label, _b64(prompt), str(home), model, "bg", disp, effort, perms, resume],
+        env=env, capture_output=True, text=True, timeout=10)
+
+
+def test_resume_execs_only_bg_resume_and_the_prompt(tmp_path):
+    """이슈 #746 P23 — 스파이크 실측: model·effort·perms·name 을 하나라도 더
+    주면 저장된 옵션 대신 그 값이 이겨 새 id 의 사본이 뜬다. resume 슬롯이
+    있으면 다른 슬롯이 뭐든 채워져 있어도 전부 무시하고
+    `--bg --resume <id> <prompt>` 만 나가야 한다."""
+    (tmp_path / ".watchdog").mkdir()
+    sid = "0f0e0d0c-1111-4222-8333-944455556666"
+    p = _run_bg(tmp_path, "t-resume", model="opus", effort="max", perms="skip",
+               disp=_b64("사본 이름"), resume=sid)
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    args = (tmp_path / "stub-ran").read_text()
+    assert args.strip() == f"--bg --resume {sid} PUMA 이어 띄우기"
+
+
+def test_no_resume_slot_keeps_the_normal_bg_flags(tmp_path):
+    """양 상태 — resume 슬롯이 '-'(기본)면 이어 띄우기 갈래를 안 타고 여느 bg
+    발사처럼 flags 를 그대로 붙인다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_bg(tmp_path, "t-normal", model="opus", effort="max", perms="skip")
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    args = (tmp_path / "stub-ran").read_text()
+    assert "--resume" not in args
+    assert "--model opus" in args and "--effort max" in args
+    assert "--dangerously-skip-permissions" in args
+
+
+def test_eight_slot_call_still_works(tmp_path):
+    """옛 콘솔(9번째 인자 없는 8칸 호출)도 그대로 받는다 — 머지와 배포 사이
+    틈(판정 P23)."""
+    stub = tmp_path / "claude-stub"
+    stub.write_text("#!/bin/sh\necho \"$@\" > \"$HOME/stub-ran\"\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, HOME=str(tmp_path), SUBEXEC_CLAUDE=str(stub))
+    (tmp_path / ".watchdog").mkdir()
+    p = subprocess.run(
+        [str(WRAPPER), "t-8slot", _b64("안녕"), str(tmp_path), "-", "bg", "-", "-", "-"],
+        env=env, capture_output=True, text=True, timeout=10)
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    args = (tmp_path / "stub-ran").read_text()
+    assert args.strip() == f"--bg --name t-8slot {ACCEPT} 안녕"
+
+
+def test_resume_rejects_a_short_bg_id(tmp_path):
+    """짧은 8자 id 로 --resume 하면 대화형 선택 창에서 영영 멈춘다(스파이크
+    실측) — wrapper 가 UUID 꼴이 아닌 값을 거절해 그 상태로 못 들어가게 막는다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_bg(tmp_path, "t-badresume", resume="abcd1234")
+    assert p.returncode == 2, f"rc={p.returncode} err={p.stderr!r}"
+    assert "resume" in p.stderr
+    assert not (tmp_path / "stub-ran").exists()
+
+
+def test_resume_rejects_shell_metacharacters(tmp_path):
+    """resume 도 ssh 경계를 넘는 문자열이다 — UUID 꼴이 아닌 값은 부수효과
+    (claude 발사) 전에 끊는다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_bg(tmp_path, "t-badresume2",
+               resume="0f0e0d0c-1111-4222-8333-944455556666; rm -rf ~")
+    assert p.returncode == 2, f"rc={p.returncode} err={p.stderr!r}"
+    assert not (tmp_path / "stub-ran").exists()
+
+
+def test_perms_near_miss_tokens_fail_loudly(tmp_path):
+    """근접 오답("1"·"SKIP"·"true"·"bypass")은 위험 플래그를 켜지도, 조용히
+    플래그 없이 띄우지도 않는다 — exit 2 로 끊고 claude 는 안 뜬다(이슈 #267).
+    종전 계약("조용히 off")은 오타를 auto 모드 세션으로 바꿔 무인 발사가
+    분류기에 막혀 서는 길이었다. 정확한 토큰은 skip·plan·- 셋뿐이다."""
+    for i, tok in enumerate(("1", "SKIP", "true", "bypass")):
+        home = tmp_path / f"h{i}"
+        home.mkdir()
+        (home / ".watchdog").mkdir()
+        p = _run_once(home, f"t-near{i}", extra=("-", tok))
+        assert p.returncode == 2, f"{tok!r}: rc={p.returncode} err={p.stderr!r}"
+        assert "perms" in p.stderr
+        assert not _wait_for(home / "stub-ran", timeout=0.5), \
+            f"{tok!r}: 오답 토큰으로 claude 가 떴다"
+
+
+def test_bg_launch_accepts_cross_session_messages(tmp_path):
+    """이슈 #807 spec 6.4 — bg 세션은 콘솔 소켓 글을 붙들지 않게 accept 로 뜬다."""
+    (tmp_path / ".watchdog").mkdir()
+    p = _run_bg(tmp_path, "t-accept", perms="skip")
+    assert p.returncode == 0, f"rc={p.returncode} err={p.stderr!r}"
+    args = (tmp_path / "stub-ran").read_text()
+    assert ACCEPT in args and args.index("--bg") < args.index("--settings")
+
+
+def test_resume_and_once_do_not_get_the_accept_flag(tmp_path):
+    """양 상태 — resume 은 저장 옵션으로 깨므로(F8) 플래그 0, once 는 사람이 말 걸 일이 없다."""
+    (tmp_path / ".watchdog").mkdir()
+    sid = "0f0e0d0c-1111-4222-8333-944455556666"
+    p = _run_bg(tmp_path, "t-resume-noacc", resume=sid)
+    assert p.returncode == 0, p.stderr
+    assert "--settings" not in (tmp_path / "stub-ran").read_text()
+    home = tmp_path / "once"
+    home.mkdir()
+    (home / ".watchdog").mkdir()
+    _run_once(home, "t-once-noacc")
+    assert _wait_for(home / "stub-ran")
+    assert "--settings" not in (home / "stub-ran").read_text()

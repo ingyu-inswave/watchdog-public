@@ -1,0 +1,215 @@
+"""web/decide.js 의 행동(이슈 #1326 결정 8·25·28, 구현 계약) — 「모두 제안대로」 유예·되돌리기·beacon.
+
+node 위에서 가짜 DOM·fetch·타이머로 스크립트를 실제로 돌린다(test_sessionchat_js.py 와 같은 방식).
+가짜 원소는 스크립트가 쓰는 선택자만 사전(`sel`·`all`·`up`)으로 답한다. node 가 없으면 건너뛴다."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+import ui
+
+
+def _node(js):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — decide.js 동작 검사를 건너뛴다")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+_HARNESS = r"""
+function CL(){ this.s = {}; }
+CL.prototype.add = function(c){ this.s[c] = 1; };
+CL.prototype.remove = function(c){ delete this.s[c]; };
+CL.prototype.contains = function(c){ return !!this.s[c]; };
+CL.prototype.toggle = function(c, on){ if (on) this.add(c); else this.remove(c); };
+function El(tag, attrs){
+  this.tagName = tag; this.attrs = attrs || {}; this.classList = new CL(); this.children = [];
+  this.listeners = {}; this.sel = {}; this.all = {}; this.up = {}; this.is = {};
+  this.hidden = false; this.disabled = false; this.parentNode = null; this._html = ''; this._text = '';
+}
+El.prototype.getAttribute = function(k){ return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.setAttribute = function(k, v){ this.attrs[k] = String(v); };
+El.prototype.hasAttribute = function(k){ return k in this.attrs; };
+El.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
+El.prototype.querySelector = function(s){ return this.sel[s] || null; };
+El.prototype.querySelectorAll = function(s){ return this.all[s] || []; };
+El.prototype.closest = function(s){ return this.up[s] || null; };
+El.prototype.matches = function(s){ return !!this.is[s]; };
+El.prototype.appendChild = function(c){ this.children.push(c); c.parentNode = this; return c; };
+El.prototype.removeChild = function(c){ this.children = this.children.filter(function(x){ return x !== c; }); c.parentNode = null; };
+El.prototype.insertBefore = function(c){ this.children.push(c); c.parentNode = this; return c; };
+El.prototype.remove = function(){ if (this.parentNode) this.parentNode.removeChild(this); };
+El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
+El.prototype.submit = function(){ W.nativeSubmits.push(this.action); };
+Object.defineProperty(El.prototype, 'innerHTML', {get: function(){ return this._html; }, set: function(v){ this._html = String(v); }});
+Object.defineProperty(El.prototype, 'textContent', {get: function(){ return this._text; }, set: function(v){ this._text = String(v); }});
+var W = {timers: [], tid: 0, calls: [], beacons: [], reloads: 0, store: {}, nativeSubmits: []};
+function boot(src, opts){
+  opts = opts || {};
+  var card = new El('DIV', {'data-iid': '7', 'data-grace': opts.grace || '10', 'data-wait': '0'});
+  var bulk = new El('DIV'), form = new El('FORM'), btn = new El('BUTTON'), meta = new El('SPAN');
+  form.action = '/issues/7/decisions/accept-proposals'; form.is['form.bulkf'] = true; form.up['.dz'] = card;
+  form.sel['button[type=submit]'] = btn; meta.sel['.bn'] = new El('SPAN'); meta.sel['.bx'] = new El('SPAN');
+  var rows = [], ins = [];
+  ['11', '13'].forEach(function(did, i){
+    var r = new El('DIV', {'data-did': did, 'data-addr': '7.' + (i + 1), id: 'd' + did});
+    r.sel['.qs'] = new El('SPAN'); r.sel['.dec-t'] = new El('H3');
+    var hd = new El('DIV'); r.appendChild(hd); r.sel['.dec-h'] = hd;
+    var inp = new El('INPUT', {'data-did': did, name: 'd'});
+    card.sel['.drow[data-did="' + did + '"]'] = r; rows.push(r); ins.push(inp);
+  });
+  card.all['form.bulkf input[name=d]'] = ins;
+  card.sel['form.bulkf'] = form; card.sel['.bulk'] = bulk; card.sel['.bulkm'] = meta; card.sel['.resbox'] = new El('DIV');
+  bulk.sel['.bulkm'] = meta;
+  var single = new El('FORM'); single.action = '/decisions/12/answer'; single.up['.dz'] = card;
+  var body = new El('BODY');
+  var doc = {hidden: false, readyState: 'complete', listeners: {}, body: body,
+    addEventListener: El.prototype.addEventListener,
+    createElement: function(t){ return new El(t.toUpperCase()); },
+    querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
+    getElementById: function(){ return null; }};
+  var win = {listeners: {}, addEventListener: El.prototype.addEventListener};
+  function st(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, ms: ms, live: true, rep: false}); return W.tid; }
+  function si(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, ms: ms, live: true, rep: true}); return W.tid; }
+  function ct(id){ W.timers.forEach(function(t){ if (t.id === id) t.live = false; }); }
+  function fetch(url, o){ return new Promise(function(res, rej){ W.calls.push({url: url, o: o, res: res, rej: rej}); }); }
+  function FD(f){ this.form = f; }
+  function USP(fd){ this.fd = fd; }
+  var nav = {sendBeacon: function(url, fd){ W.beacons.push({url: url, form: fd.form === form}); return !opts.beaconFails; },
+             vibrate: function(){}};
+  var loc = {hash: '', reload: function(){ W.reloads++; }};
+  var ss = {getItem: function(k){ return W.store[k] || null; }, setItem: function(k, v){ W.store[k] = v; },
+            removeItem: function(k){ delete W.store[k]; }};
+  new Function('window', 'document', 'navigator', 'location', 'sessionStorage', 'setTimeout', 'clearTimeout',
+               'setInterval', 'clearInterval', 'fetch', 'FormData', 'URLSearchParams', src)(
+    win, doc, nav, loc, ss, st, ct, si, ct, fetch, FD, USP);
+  W.doc = doc; W.win = win; W.card = card; W.form = form; W.rows = rows; W.single = single;
+  W.emit = function(el, type, ev){
+    ev = ev || {}; ev.defaultPrevented = false; ev.preventDefault = function(){ ev.defaultPrevented = true; };
+    (el.listeners[type] || []).forEach(function(f){ f(ev); }); return ev;
+  };
+  W.submit = function(f){ return W.emit(doc, 'submit', {target: f}); };
+  W.undoBtn = function(){ var b = new El('BUTTON'); b.up['[data-undo]'] = b; return b; };
+  W.armed = function(){ return W.timers.filter(function(t){ return t.live && !t.rep; }).map(function(t){ return t.ms; }); };
+  W.fire = function(){ W.timers.filter(function(t){ return t.live && !t.rep; }).forEach(function(t){ t.live = false; t.fn(); }); };
+  W.bulk = bulk; W.body = body;
+  /* 화면에 남은 「되돌리기」 — 실제 DOM 의 querySelectorAll('[data-undo]') 자리. 가짜는 innerHTML 글을 센다 */
+  W.undoCount = function(){
+    var n = 0;
+    function walk(e){ if ((e._html || '').indexOf('data-undo') >= 0) n++; e.children.forEach(walk); }
+    walk(bulk); walk(body); return n;
+  };
+  W.posts = function(){ return W.calls.filter(function(c){ return c.o && c.o.method === 'POST'; }); };
+  return W;
+}
+function flush(){ return new Promise(function(r){ setImmediate(r); }).then(function(){ return new Promise(function(r){ setImmediate(r); }); }); }
+"""
+
+
+def _run(scenario):
+    return _node(f"var SRC = {json.dumps(ui.DECIDE_JS)};\n" + _HARNESS
+                 + "(async function(){\n" + scenario + "\n})().then(function(r){"
+                   "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });")
+
+
+def test_bulk_waits_grace_then_posts_once_and_reloads():
+    """결정 8 — 일괄 단추는 바로 보내지 않는다. 유예(카드 data-grace 초)가 끝나면 같은 폼을 JSON 으로 한 번 보낸다."""
+    r = _run("""
+      var w = boot(SRC);
+      var ev = w.submit(w.form);
+      var before = {prevented: ev.defaultPrevented, posts: w.posts().length, armed: w.armed(),
+                    pend: w.rows.map(function(x){ return x.classList.contains('pend'); })};
+      w.fire();
+      var c = w.posts()[0];
+      c.res({ok: true, status: 200, json: function(){ return Promise.resolve({ok: [11, 13], fail: [], open_left: 1, resume: ''}); }});
+      await flush();
+      return {before: before, n: w.posts().length, url: c.url, accept: c.o.headers.Accept, reloads: w.reloads,
+              stored: JSON.parse(w.store['wd.decres']).ok};""")
+    assert r["before"] == {"prevented": True, "posts": 0, "armed": [10000], "pend": [True, True]}
+    assert r["n"] == 1 and r["url"] == "/issues/7/decisions/accept-proposals"
+    assert r["accept"] == "application/json"
+    assert r["reloads"] == 1 and r["stored"] == ["7.1", "7.2"]
+
+
+def test_grace_comes_from_card_attribute():
+    r = _run("var w = boot(SRC, {grace: '3'}); w.submit(w.form); return {armed: w.armed()};")
+    assert r["armed"] == [3000]
+
+
+def test_undo_cancels_without_sending():
+    """결정 25 — 「되돌리기」(줄·토스트 같은 동작)는 보류를 거두고 아무것도 보내지 않는다."""
+    r = _run("""
+      var w = boot(SRC); w.submit(w.form);
+      w.emit(w.doc, 'click', {target: w.undoBtn()});
+      w.fire();
+      return {posts: w.posts().length, beacons: w.beacons.length, armed: w.armed(),
+              pend: w.rows.map(function(x){ return x.classList.contains('pend'); }), hidden: w.form.hidden};""")
+    assert r == {"posts": 0, "beacons": 0, "armed": [], "pend": [False, False], "hidden": False}
+
+
+def test_page_hide_sends_beacon_with_form_body():
+    """구현 계약 — 유예 중 화면이 가려지면 sendBeacon(FormData — 토큰은 본문)으로 바로 보낸다."""
+    r = _run("""
+      var w = boot(SRC); w.submit(w.form);
+      w.doc.hidden = true; w.emit(w.doc, 'visibilitychange');
+      w.fire();
+      return {beacons: w.beacons, posts: w.posts().length};""")
+    assert r == {"beacons": [{"url": "/issues/7/decisions/accept-proposals", "form": True}], "posts": 0}
+
+
+def test_single_answer_during_grace_beacons_pending_first():
+    """결정 28 — 유예 중 단건 답이 나가면 보류분을 beacon 으로 먼저 보내고, 단건 전체 POST 는 막지 않는다."""
+    r = _run("""
+      var w = boot(SRC); w.submit(w.form);
+      var ev = w.submit(w.single);
+      w.fire();
+      return {beacons: w.beacons.length, prevented: ev.defaultPrevented, posts: w.posts().length};""")
+    assert r == {"beacons": 1, "prevented": False, "posts": 0}
+
+
+def test_single_answer_without_pending_is_untouched():
+    """단건 답은 종전 전체 POST 다 — 유예가 없으면 아무것도 하지 않는다(구현 계약)."""
+    r = _run("var w = boot(SRC); var ev = w.submit(w.single); return {p: ev.defaultPrevented, b: w.beacons.length, a: w.armed()};")
+    assert r == {"p": False, "b": 0, "a": []}
+
+
+def test_after_beacon_no_undo_handle_remains():
+    """리뷰 지적 2 — beacon 으로 이미 보냈으면 「되돌리기」가 남으면 안 된다(눌러도 아무 일 없이 답·세션 발사는 이미 나갔다).
+    줄은 「N건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」」로 바뀐다."""
+    r = _run("""
+      var w = boot(SRC); w.submit(w.form);
+      var before = w.undoCount();
+      w.doc.hidden = true; w.emit(w.doc, 'visibilitychange');
+      var line = w.bulk.children.filter(function(c){ return c.className === 'pendbar'; })[0];
+      return {before: before, after: w.undoCount(), beacons: w.beacons.length, line: line && line.innerHTML};""")
+    assert r["before"] >= 1 and r["after"] == 0 and r["beacons"] == 1
+    assert "2건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」" in r["line"]
+
+
+def test_beacon_refused_falls_back_to_keepalive_fetch_not_form_submit():
+    """리뷰 minor — beacon 이 못 실리면 폼을 submit() 하지 않는다(단건 답 제출과 부딪혀 보류분이 사라질 수 있다).
+    keepalive fetch 로 보낸다."""
+    r = _run("""
+      var w = boot(SRC, {beaconFails: true}); w.submit(w.form);
+      var ev = w.submit(w.single);
+      var c = w.posts()[0];
+      return {native: w.nativeSubmits.length, posts: w.posts().length, keepalive: !!(c && c.o.keepalive),
+              url: c && c.url, prevented: ev.defaultPrevented};""")
+    assert r == {"native": 0, "posts": 1, "keepalive": True,
+                 "url": "/issues/7/decisions/accept-proposals", "prevented": False}
+
+
+def test_server_error_reason_is_shown_not_connection_lost():
+    """리뷰 minor — 403·413 은 「연결이 끊겼다」가 아니라 서버가 준 이유를 보인다."""
+    r = _run("""
+      var w = boot(SRC); w.submit(w.form); w.fire();
+      var c = w.posts()[0];
+      c.res({ok: false, status: 403, json: function(){ return Promise.resolve({error: '토큰 불일치'}); }});
+      await flush();
+      var err = w.rows[0].children.filter(function(x){ return x.className === 'err'; })[0];
+      return {err: err && err.innerHTML, reloads: w.reloads};""")
+    assert "토큰 불일치" in r["err"] and "연결이 끊겼다" not in r["err"] and r["reloads"] == 0

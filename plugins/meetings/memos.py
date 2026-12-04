@@ -1,0 +1,443 @@
+"""음성 메모 트랙 — 측면버튼 녹음 → 자동 정리 → 열람 (spec: specs/2026-08-14-voice-memo-track-design.md).
+
+회의록(meetings.py)의 경량 자매 트랙: 같은 저장 구조(MEMOS_DIR/<id>/{raw.txt,
+notes.md, meta.json})·같은 정리 세션 발사(dispatch.run_claude)·같은 액션→이슈
+카드를 쓰되 화자 식별·메일 공유·확인 상태가 없다. 주 인입은 audio_ingest 의
+파일명 분기(끝 단어 '메모'), 부 인입은 목록 화면의 텍스트 폼이다. 성숙한
+meetings 모듈에 kind 분기를 섞지 않으려고 모듈을 갈랐다 — 동일성 키
+(source_key)·액션 파서는 meetings 가 의미 SOT 라 import 한다."""
+import json
+import os
+import re
+import shutil
+import sqlite3
+import time
+
+import dispatch
+import meetings
+import prompt_pieces
+import repos
+import tracker
+import ui
+from mdrender import md_html
+from config import OPS_SVC_BASE
+
+MEMOS_DIR = os.environ.get(
+    "WATCHDOG_MEMOS_DIR", os.path.expanduser("~/.watchdog/memos"))
+ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}(-[a-z0-9-]+)?\Z")
+
+
+def _meta_path(mid):
+    return os.path.join(MEMOS_DIR, mid, "meta.json")
+
+
+def _write_meta(mid, meta):
+    tmp = _meta_path(mid) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, _meta_path(mid))
+
+
+def create_memo(text, title, source, orig_name="", orig_encoding=""):
+    ts = time.localtime()
+    base = time.strftime("%Y%m%d-%H%M%S", ts)
+    slug = meetings._slug(title)
+    mid = f"{base}-{slug}" if slug else base
+    # 같은 초 재업로드가 조용히 덮어쓰지 않게 suffix 를 단다(meetings 와 동일)
+    cand, n = mid, 2
+    while os.path.exists(os.path.join(MEMOS_DIR, cand)):
+        cand, n = f"{mid}-{n}", n + 1
+    mid = cand
+    d = os.path.join(MEMOS_DIR, mid)
+    os.makedirs(d)
+    with open(os.path.join(d, "raw.txt"), "w", encoding="utf-8") as f:
+        f.write(text)
+    _write_meta(mid, {
+        "title": title.strip() or "음성 메모",
+        "created": time.strftime("%Y-%m-%d %H:%M", ts),
+        "source": source, "orig_name": orig_name, "orig_encoding": orig_encoding,
+        "source_key": meetings.source_key(orig_name, title), "status": "처리중"})
+    return mid
+
+
+def load_meta(mid):
+    if not mid or not ID_RE.match(str(mid)):
+        return None
+    try:
+        with open(_meta_path(mid), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def list_memos():
+    try:
+        ids = sorted(os.listdir(MEMOS_DIR), reverse=True)
+    except OSError:
+        return []
+    out = []
+    for mid in ids:
+        meta = load_meta(mid)
+        if meta is not None:
+            out.append({"id": mid, **meta})
+    return out
+
+
+def read_text(mid, name):
+    if not mid or not ID_RE.match(str(mid)) or name not in ("raw.txt", "notes.md"):
+        return None
+    try:
+        with open(os.path.join(MEMOS_DIR, mid, name), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def find_by_source(key):
+    """source_key 가 같은 기존 메모 id — 없으면 None. 인제스트 업로드 실패
+    재시도가 중복 메모를 만들지 않게(meetings 리뷰 2R I5 와 같은 이유)."""
+    if not key:
+        return None
+    for m in list_memos():
+        if m.get("source_key") == key:
+            return m["id"]
+    return None
+
+
+# 발사 프롬프트 — behavior-shaping 이라 영어(글로벌 언어 정책). 출력물(notes.md)은
+# 한국어다. 알림 줄은 `launch` 가 프롬프트 조각(`prompt_pieces.notify_cmd`, 결정 947.31)으로
+# 채운다 — 조각이 내는 줄은 절대경로다(세션 비로그인 셸엔 ~/.local/bin 이 PATH 에 없다,
+# meetings 실측). 알림 문구는 title(`음성 021` — 무의미)이 아니라
+# 세션이 방금 만든 subject 를 싣는다.
+PROMPT = """Read {d}/raw.txt — a Korean STT transcript of a short personal voice
+memo (single speaker: the user) titled "{title}".
+
+1. Write the cleaned-up memo to {d}/notes.md, in Korean:
+   - Fix STT misrecognitions from context. Also read ~/.watchdog/stt-glossary.tsv
+     if it exists (tab-separated "오인식<TAB>교정" pairs, user-confirmed) and
+     apply those corrections with priority — they override guesses.
+   - Remove fillers (음, 어, 그니까…), false starts and repetitions; polish into
+     complete written sentences. PRESERVE every distinct point the memo makes —
+     this is cleanup, not summarization.
+   - Start with a single `# <제목>` heading line (short topic), then the body.
+     Use bullet lists where the content is naturally itemized; otherwise short
+     paragraphs.
+   - If the memo contains explicit to-dos, add a `## 액션 아이템` section with
+     `- [ ] 내용` lines (same format as meeting notes; omit the section when
+     there are none).
+   - Speech from other people accidentally captured around the recording is
+     noise — drop it silently.
+2. Update {d}/meta.json: set "status" to "완료" and set "subject" to a one-line
+   Korean topic of THIS memo (max 30 chars, content-specific — never a generic
+   word like "메모"), keep every other field intact.
+3. Run: {notify_done}
+   — substitute <subject> with the subject you just wrote in step 2, with any
+   double quotes removed.
+"""
+
+
+def launch(mid):
+    """정리 세션 발사. (name, rc, out) — id 불량·meta 부재면 None."""
+    meta = load_meta(mid)
+    if meta is None:
+        return None
+    d = os.path.join(MEMOS_DIR, mid)
+    # 제목의 쌍따옴표는 프롬프트 인용을 깨뜨린다 — 제거한다
+    title = meta.get("title", "음성 메모").replace('"', "")
+    # 제목은 사람 글이다 — 실행기의 채우기가 그 속 `{wd_…}` 를 바꾸지 않게 감싼다(이슈 #1153)
+    title = prompt_pieces.protect(title)
+    prompt = PROMPT.format(d=d, title=title, notify_done=prompt_pieces.notify_cmd(
+        "메모 정리: <subject>", url=f"{OPS_SVC_BASE}/memos/{mid}"))
+    # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(meetings 실측)
+    # — 등록 저장소 자리에서 띄우고 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
+    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). opus 지정(기본 Fable 회피,
+    # 사용자 지시)·once(잔류 tmux 세션 누적 방지) 도 meetings 와 같은 판단.
+    try:
+        cwd, eid = dispatch.launch_place_open(kind="oneshot")
+    except repos.NoLaunchRepo as e:
+        return ("", 1, str(e))
+    return dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+                               **({"executor": eid} if eid else {}))
+
+
+def handle_upload(form):
+    """POST /memos/upload (토큰 검증은 console 몫). (code, html, location)."""
+    text = (form.get("text") or [""])[0]
+    if not text.strip():
+        return 400, ui.page("메모", ui.alert(
+            "본문이 비어 있다", "전사 텍스트를 붙여넣은 뒤 제출하라"),
+            active="/memos"), None
+    key = meetings.source_key(
+        (form.get("orig_name") or [""])[0], (form.get("title") or [""])[0])
+    dup = find_by_source(key)
+    if dup:
+        return 302, "", f"/memos/{dup}?dup=1"
+    # cross-track dedup — 재시도 사이 ffprobe 결과가 뒤집히면(1차 timeout→회의록,
+    # 2차 성공→메모) 같은 녹음이 두 트랙에 하나씩 생긴다(독립 리뷰 Important).
+    # 자기 트랙 먼저, 그다음 상대 트랙 — 순서를 바꾸면 기존 dup 회신 경로가 변한다.
+    dup = meetings.find_by_source(key)
+    if dup:
+        return 302, "", f"/meetings/{dup}?dup=1"
+    mid = create_memo(
+        text, (form.get("title") or [""])[0],
+        (form.get("source") or ["paste"])[0],
+        orig_name=(form.get("orig_name") or [""])[0],
+        orig_encoding=(form.get("orig_encoding") or [""])[0])
+    # 발사 실패여도 302 — 메모는 이미 저장됐고 상세의 🔁 재정리가 복구 수단이다
+    try:
+        launch(mid)
+    except Exception:
+        pass
+    return 302, "", f"/memos/{mid}"
+
+
+def handle_rerun(mid):
+    """POST /memos/<id>/rerun. status 되돌린 뒤 재발사. (code, html, location)."""
+    meta = load_meta(mid)
+    if meta is None:
+        return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos"), None
+    meta["status"] = "처리중"
+    _write_meta(mid, meta)
+    try:
+        launch(mid)
+    except Exception:
+        pass
+    return 302, "", f"/memos/{mid}"
+
+
+def handle_delete(mid):
+    """POST /memos/<id>/delete. 디렉터리째 제거 후 목록으로.
+
+    ID_RE 검증을 통과한 서버 생성 슬러그만 지우므로 경로 조작 불가. 원본 녹음은
+    폰에 남아 있어 손실 반경이 정리본뿐이다(meetings.handle_delete 와 동일)."""
+    if load_meta(mid) is None:
+        return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos"), None
+    shutil.rmtree(os.path.join(MEMOS_DIR, mid))
+    return 302, "", "/memos"
+
+
+def _taken_idx_map(conn, mid):
+    """이미 이슈로 담긴 액션 idx → 이슈 id — 단건('#3')과 묶음('#0,3')을 idx
+    단위로 전개(meetings._taken_idx_map 과 같은 이유, prefix 만 memo:)."""
+    out = {}
+    for src, iid in tracker.by_source_prefix(conn, f"memo:{mid}#").items():
+        for part in src.rsplit("#", 1)[1].split(","):
+            if part:
+                out[part] = iid
+    return out
+
+
+def _to_issue_card(mid, token):
+    """액션 아이템 → 이슈 카드. 실패 격리는 meetings 와 같은 이유 — DB 예외가
+    새면 메모 본문까지 통째로 500 이 된다."""
+    try:
+        return _to_issue_card_inner(mid, token)
+    except Exception as e:  # noqa: BLE001 — 이 카드 하나만 접는다
+        return ui.alert("액션 아이템 카드를 그리지 못했다",
+                        str(e) or e.__class__.__name__,
+                        "메모 본문은 이 실패와 무관하다.")
+
+
+def _to_issue_card_inner(mid, token):
+    items = meetings.parse_action_items(read_text(mid, "notes.md") or "")
+    if not items:
+        # 메모엔 액션이 없는 게 보통이다 — 회의록과 달리 빈 카드를 그리지 않는다
+        # (읽기 실패는 위 격리가 alert 로 드러내므로 '없음'과 섞이지 않는다)
+        return ""
+    conn = tracker.connect()
+    try:
+        taken = _taken_idx_map(conn, mid)
+    finally:
+        conn.close()
+    rows, pending = "", 0
+    for it in items:
+        key = str(it["idx"])
+        owner = f'{ui.esc(it["owner"])} · ' if it["owner"] else ""
+        if key in taken:
+            tag, mark = "div", f'<a href="{ui.base()}/issues/{taken[key]}">#{taken[key]}</a>'
+        else:
+            tag, pending = "label", pending + 1
+            mark = f'<input type="checkbox" name="pick" value="{it["idx"]}">'
+        rows += (f'<{tag} class="row"><div class="row-main">'
+                 f'<div class="row-name">{ui.esc(it["text"])}</div>'
+                 f'<div class="row-detail">{owner}'
+                 f'{"메모에 완료 표시" if it["done"] else "미완"}</div></div>'
+                 f'{mark}</{tag}>')
+    # 단추 꼴은 회의록 액션 카드와 같다(`meetings._to_issue_card_inner` 주석).
+    one = ('<button type="submit" name="mode" value="one" class="btn sm ghost" '
+           'data-pickmin="2">한 건으로 묶어 담기</button>') if pending >= 2 else ""
+    btn = ('<div class="btns end" data-pickbar>'
+           '<button type="submit" name="mode" value="each" class="btn sm" '
+           'data-pickmin="1"><span>선택 <span data-pickn>0</span>건 담기</span></button>'
+           f'{one}</div>{meetings._PICK_JS}') if pending else ""
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템 → 이슈</span>'
+            f'{ui.pill("idle", f"{len(items)}건")}</div>'
+            f'<form action="{ui.base()}/memos/{mid}/to-issues" method="post">'
+            f'{ui.hidden("token", token)}'
+            f'<div class="rows">{rows}</div>{btn}</form></div>')
+
+
+def handle_to_issues(mid, form):
+    """POST /memos/<id>/to-issues — meetings.handle_to_issues 와 같은 계약
+    (each/one 모드·taken 전개로 겹침 차단·DB 실패는 화면으로·본문에 메모
+    제목·일시 박제 — 메모 🗑 삭제로 출처가 끊겨도 맥락 유지)."""
+    items = {str(i["idx"]): i for i in
+             meetings.parse_action_items(read_text(mid, "notes.md") or "")}
+    mode = (form.get("mode") or ["each"])[0]
+    meta = load_meta(mid)
+    line = (f'메모: {meta.get("title", "")} · {meta.get("created", "")}'
+            if meta else "")
+    try:
+        conn = tracker.connect()
+        try:
+            taken = _taken_idx_map(conn, mid)
+            picks = [p for p in (form.get("pick") or [])
+                     if p in items and p not in taken]
+            if mode == "one" and len(picks) >= 2:
+                picks.sort(key=int)
+                base = ((_subject_of(mid, meta) or meta.get("title", ""))
+                        if meta else "").strip() or "메모"
+                body = ([line, ""] if line else [])
+                for p in picks:
+                    it = items[p]
+                    owner = f'({it["owner"]}) ' if it["owner"] else ""
+                    body.append(f'- {owner}{it["text"]}')
+                tracker.create(conn, f"{base} — 액션 {len(picks)}건",
+                               body="\n".join(body) + "\n", tags="메모",
+                               channel="메모", size="M",
+                               source=f'memo:{mid}#{",".join(picks)}',
+                               source_url=f"/memos/{mid}",
+                               # 출처(이슈 #619 A2) — 메모에서 딴 이슈다.
+                               src=("ingest", f"메모 #{mid}"))
+            else:
+                for p in picks:
+                    it = items[p]
+                    body = (line + "\n" if line else "")
+                    if it["owner"]:
+                        body += f"담당: {it['owner']}\n"
+                    tracker.create(conn, it["text"], body=body, tags="메모",
+                                   channel="메모", size="S",
+                                   source=f"memo:{mid}#{it['idx']}",
+                                   source_url=f"/memos/{mid}",
+                                   src=("ingest", f"메모 #{mid}"))
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 200, ui.page("메모", ui.alert(
+            "이슈로 담지 못했다", str(e) or e.__class__.__name__,
+            "다시 시도해라 — 아무것도 담기지 않았다.")
+            + f'<p class="meta"><a href="{ui.base()}/memos/{ui.esc(str(mid))}">← 메모로</a></p>',
+            active="/memos"), None
+    return 200, "", f"/memos/{mid}"
+
+
+def _status_pill(meta):
+    return (ui.pill("ok", "완료", ic="check_circle")
+            if meta.get("status") == "완료"
+            else ui.pill("warn", "처리중", ic="hourglass_top"))
+
+
+def _subject_of(mid, meta):
+    """목록 제목 줄 — meta.subject, 없으면 notes.md 첫 헤딩(구 데이터 폴백)."""
+    s = (meta.get("subject") or "").strip()
+    if s:
+        return s
+    notes = read_text(mid, "notes.md") or ""
+    for line in notes.splitlines():
+        t = line.lstrip("#").strip()
+        if line.startswith("#") and t:
+            return t[:40]
+    return ""
+
+
+def render_list_page(token):
+    items = list_memos()
+    # 폼은 접어둔다 — 주 인입은 자동(음성 인제스트)이라 이 화면의 1차 용도는
+    # 열람이다. 메모가 하나도 없으면 다음 행동이 붙여넣기뿐이라 그때만 펼친다.
+    form = (
+        f'<details class="card"{"" if items else " open"}>'
+        f'<summary>{ui.icon("edit_note")} 텍스트로 메모 등록</summary>'
+        f'<form action="{ui.base()}/memos/upload" method="post">'
+        f'{ui.hidden("token", token)}'
+        '<input type="hidden" name="source" value="paste">'
+        '<input type="text" name="title" placeholder="제목 (비우면 음성 메모)">'
+        '<textarea name="text" rows="6" placeholder="STT 전사 텍스트를 붙여넣어라 '
+        '— 폰 녹음은 자동으로 들어온다"></textarea>'
+        '<div class="btns"><button type="submit" class="btn wide">'
+        f'{ui.icon("note_add")} 등록 → 자동 정리</button></div></form></details>')
+    if items:
+        rows = ""
+        for m in items:
+            subject = _subject_of(m["id"], m)
+            name = subject or m.get("title")
+            detail = ui.ts(m.get("created"))
+            if subject:
+                detail += f' · {ui.esc(m.get("title"))}'
+            rows += (f'<a class="row" href="{ui.base()}/memos/{m["id"]}">'
+                     f'<div class="row-main"><div class="row-name">{ui.esc(name)}'
+                     f'</div><div class="row-detail">{detail}</div></div>'
+                     f'{_status_pill(m)}</a>')
+        listing = ('<div class="card"><div class="card-head">'
+                   f'<span class="card-title">메모 {len(items)}</span></div>'
+                   f'<div class="rows">{rows}</div></div>')
+    else:
+        listing = f'<div class="card">{ui.empty("아직 메모가 없다 — 폰에서 측면버튼 두 번이면 녹음이 시작된다")}</div>'
+    return ui.page("메모", form + listing, active="/memos")
+
+
+def _home(meta):
+    """메모 상세가 켤 그룹과 되돌아갈 곳 — (경로, 이름)(#760 G1-19).
+
+    `/memos` 는 GROUP 밖이라(목록은 `/inbox` 로 302 — console `ABSORBED`) 그 값을
+    `active` 로 넘기면 하단 탭·레일·서브탭이 아무것도 안 켜지고 돌아갈 길도 없었다.
+    갈래는 `ABSORBED` 주석이 정한 대로다: 음성 메모(인제스트가 `source="audio"` 로
+    싣는다)는 `/meetings`(기록)가 계속 받고, 텍스트 메모는 조각이라 `/inbox` 다."""
+    if meta.get("source") == "audio":
+        return "/meetings", "기록"
+    return "/inbox", "인박스"
+
+
+def render_detail_page(mid, token):
+    meta = load_meta(mid)
+    if meta is None:
+        return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos")
+    home, home_label = _home(meta)
+    back = f'<p class="meta"><a href="{ui.addr(home)}">← {home_label}</a></p>'
+    subj = _subject_of(mid, meta)
+    subj_part = (f'<p class="meta">{ui.icon("push_pin")} {ui.esc(subj)}</p>'
+                 if subj else "")
+    # 단추 꼴은 회의록 머리 카드와 같다 — 제목 줄 오른쪽에 재정리(ghost sm) · 삭제(danger sm).
+    head = ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.esc(meta.get("title"))}</span>'
+            f'{_status_pill(meta)}'
+            '<div class="card-acts">'
+            f'<form action="{ui.base()}/memos/{mid}/rerun" method="post">'
+            f'{ui.hidden("token", token)}'
+            f'<button type="submit" class="btn sm ghost">{ui.icon("refresh")} 재정리</button></form>'
+            f'<form action="{ui.base()}/memos/{mid}/delete" method="post" '
+            "onsubmit=\"return confirm('이 메모를 삭제할까요? 되돌릴 수 없습니다')\">"
+            f'{ui.hidden("token", token)}'
+            f'<button type="submit" class="btn sm danger">{ui.icon("delete")} 삭제</button></form>'
+            '</div></div>'
+            f'{subj_part}'
+            f'<p class="meta">{ui.ts(meta.get("created"))} · '
+            f'{ui.esc(meta.get("source"))}</p></div>')
+    notes = read_text(mid, "notes.md")
+    notes_html = (f'<div class="card">{md_html(notes)}</div>'
+                  if notes else
+                  f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
+    raw = read_text(mid, "raw.txt") or ""
+    raw_html = (f'<div class="card"><details><summary>원문 보기 ({len(raw)}자)'
+                f'</summary><div class="q">{ui.esc(raw)}</div></details></div>')
+    done = meta.get("status") == "완료"
+    # 자동 갱신은 notes 없는 초기 처리에만 — 재정리 중엔 폼이 떠 있어 갱신이
+    # 입력을 날린다(meetings 리뷰 I2 와 같은 이유).
+    refreshing = not done and not notes
+    # 액션 카드는 본문보다 위 — 메모를 열고 하는 일은 '할 일을 담는 것'이다
+    # (meetings 와 같은 배치 판단)
+    return 200, ui.page("메모", back + head + _to_issue_card(mid, token)
+                        + notes_html + raw_html,
+                        active=home,
+                        refresh=30 if refreshing else None,
+                        subtitle="30초 갱신" if refreshing else "")

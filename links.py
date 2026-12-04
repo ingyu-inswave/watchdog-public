@@ -1,0 +1,372 @@
+"""화면 입구 빌더 — 브랜치 하나를 「지금 볼 수 있는 화면」 목록으로 바꾼다(이슈 #715, 바로가기 묶음 #1119).
+
+**왜 따로 있나**: `ui.py` 는 tracker 를 모르고 `codeview.py` 는 `/code` 전용인데,
+이 빌더는 넷을 동시에 알아야 한다 — tracker(어느 브랜치인가) · `codeopen.branch_map`
+(그 브랜치를 잡은 워크트리가 살아 있나) · `codeview.url`(「코드」 URL 의 정본) ·
+`codeopen.url`(code-server 열기 URL 의 정본) · `livediff.url`(관전 URL 의 정본). 이슈 #1119 부터는
+바로가기 셋(코드 · code-server · 관전)의 라벨과 아이콘도 여기 한 벌이다(spec 1113 §4.7).
+URL 조립 규칙을 여기 베끼지 않는 이유는 베끼면 조용히 갈리기 때문이다(`commits.py` 가 브랜치 링크를 걸 때 적어 둔 것과 같은 판단).
+
+**계약은 하나다 — 없는 곳으로 보내는 링크는 만들지 않는다.** 저장소 키가 등록
+목록(`config.MERGE_REPOS`) 밖이거나, 브랜치가 `/code` 가 받는 ref 형식 밖이거나,
+관전할 워크트리가 하나로 안 정해지면 그 항목은 아예 안 나온다. 죽은 링크는
+없느니만 못하다 — 누른 사람이 "기능이 고장났다" 로 읽는다.
+
+읽기 전용이다. 이 모듈은 문자열만 만들고 아무것도 안 바꾼다.
+"""
+import collections
+import os
+
+import codeopen
+import codeview
+import config
+import gitlog
+import livediff
+import tracker
+import workledger
+
+
+def _ref(raw):
+    """단일 ref 만 통과(아니면 빈 문자열). `codeview._single_ref` 와 같은 판정이다
+    — 거기가 `/code` 가 실제로 받는 문턱이라, 여기서 더 넓게 잡으면 그만큼이
+    404 링크가 된다. 범위(`a..b`)도 밖이다: `changes` 는 ref 하나를 받는다."""
+    raw = (raw or "").strip()
+    if not raw or not gitlog.REV_RE.match(raw) or gitlog.split_range(raw):
+        return ""
+    return raw
+
+
+def worktree_index():
+    """슬러그 → `livediff.WT` 허용목록. **화면이 페이지당 한 번 불러**
+    `branch_entries(..., worktrees=)` 로 넘기는 자리다(리뷰 1차 Important).
+
+    `livediff.worktrees()` 는 캐시가 없고 `config.CODE_OPEN_REPOS` 수만큼
+    `git worktree list --porcelain` 을 띄운다. 행마다 풀면 그 수에 행 수가
+    곱해진다 — 실측 `/merge?all=1` 12행에서 24회였고, `branch_map` 캐시가
+    더운 동안엔 그게 `/merge` 렌더의 **유일한** git 이었다(이 배선 전 `/merge`
+    는 git 을 아예 안 쳤다).
+
+    조회 실패는 빈 목록이다 — 관전 항목이 안 나올 뿐 화면은 선다."""
+    try:
+        return livediff.worktrees()
+    except OSError:
+        return {}
+
+
+def _watch_slug(spec, branch, branch_map, worktrees=None):
+    """(저장소, 브랜치)를 잡은 워크트리가 **정확히 하나**일 때 그 슬러그, 아니면 "".
+
+    슬러그를 `os.path.basename` 으로 지어 내지 않는다 — `livediff.worktrees()` 는
+    저장소 간 이름이 겹친 슬러그를 통째로 빼므로(fail-closed), 지어 낸 이름은 그
+    경우 404 다. `codeview._live_wt` 가 같은 자리에서 같은 판단을 한다.
+
+    **저장소는 `WT.repo` 로 가른다.** 호출부가 저장소 횡단 branch_map 을 한 번만
+    만들어 넘길 수 있는데(페이지당 git 1회), 같은 이름 브랜치는 두 저장소에
+    동시에 산다 — 걸러내지 않으면 edge 의 머지 요청이 claude-home 워크트리
+    관전으로 이어진다. 허용목록 밖(슬러그 겹침)이라 `WT` 를 못 찾은 경로도
+    저장소 안이면 「하나인가」 판정엔 센다: 링크는 못 걸어도 그 브랜치를 둘이
+    잡고 있다는 사실은 그대로다.
+    """
+    paths = [p for p in (branch_map.get(branch) or []) if p]
+    if not paths:
+        return ""
+    root = os.path.realpath(spec.get("path") or "")
+    if worktrees is None:
+        worktrees = worktree_index()
+    try:
+        known = {os.path.realpath(wt.path): wt for wt in worktrees.values()}
+    except OSError:
+        return ""
+    held, hit = 0, None
+    for p in paths:
+        real = os.path.realpath(p)
+        wt = known.get(real)
+        if wt is not None:
+            if os.path.realpath(wt.repo) == root:
+                held += 1
+                hit = wt
+        elif real == root or real.startswith(root + os.sep):
+            held += 1
+    return hit.slug if held == 1 and hit is not None else ""
+
+
+# 바로가기 셋의 라벨과 아이콘(이슈 #1119, spec 1113 §4.7) — 화면에 보이는 이름과 그림은 **여기 한 벌**이다.
+# 호출부에 문자열을 베끼면 이름을 고치는 날 그 자리만 옛 이름으로 남는다. 「코드」는 메뉴 「코드」(`/code`)와
+# 같은 이름·같은 아이콘이고, 관전도 메뉴 「관전」과 같은 아이콘이다(§4.5 규칙 4 — 아이콘 하나는 뜻 하나).
+CHANGES_LABEL = "코드"
+EDIT_LABEL = "code-server"
+WATCH_LABEL = "관전"
+ICON = {CHANGES_LABEL: "difference",       # 브랜치 diff(머지 전 범위 · 머지 뒤 머지 커밋)
+        EDIT_LABEL: "edit",                # `/code` 의 「편집↗」과 같은 아이콘
+        WATCH_LABEL: "remove_red_eye"}
+
+
+def new_tab(label):
+    """바로가기 링크에 붙일 새 탭 속성 — code-server 는 관제소 밖 앱이라 새 탭으로 연다(편집↗ 과 같은 판단)."""
+    return ' target="_blank" rel="noopener"' if label == EDIT_LABEL else ""
+
+
+def merge_sha_of(req):
+    """머지 요청 행 → 머지 커밋 sha, 아니면 "". merged 행 `detail` 의 첫 토큰이 머지 커밋 sha 다(`merge_worker`
+    archive 갈래와 `merge_queue._detail_parts` 이 같은 규약을 읽는다). sha 꼴이 아니면(타임아웃 사유가 앞에 온 옛 행) 없다."""
+    if not req or (req.get("state") or "") != "merged":
+        return ""
+    first = (req.get("detail") or "").partition(" ")[0]
+    return first if gitlog.SHA_RE.fullmatch(first) else ""
+
+
+def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
+                   branch_map=None, worktrees=None):
+    """브랜치 바로가기 묶음 [(라벨, href, 아이콘), ...](이슈 #715 → #1119). **그 순간 열리는 것만** 낸다 —
+    대상이 하나로 안 정해지는 항목은 빠지고, 저장소·브랜치 자체가 형식 밖이면 빈 list 다.
+
+    - 「코드」(`difference`) — 머지 전엔 `/code/<repo>/<ref>/changes[?base=]`(base 가 없거나 형식 밖이면 `?base=`
+      없이 — 화면이 그 저장소 기본 base 로 연다). 머지 뒤(`state == "merged"`)엔 `base..branch` 가 비어 빈 화면이라
+      머지 커밋 `/git/<repo>/<merge_sha>`(브랜치 전체 diff)로 간다. 머지됐는데 sha 를 모르면 없다.
+    - 「code-server」(`edit`) — `/o/<슬러그>`. 그 브랜치를 이 저장소 워크트리가 정확히 하나 잡고 있고 code-server
+      주소(`config.CODE_SERVER_BASE`)가 있을 때만. 주소가 비면 `/o/` 가 404 다(이슈 #1050). 팀 모드는 보는 사람의
+      실행기 목록과 그 사람 주소로 정한다(`_edit_slug`, 이슈 #1246).
+    - 「관전」(`remove_red_eye`) — `/live/<슬러그>`. 같은 워크트리 조건.
+
+    워크트리 두 항목은 머지 뒤에도 그 워크트리가 살아 있으면 남는다 — 머지 큐가 지우면 맵에서 빠져 저절로
+    없어지고, 슬롯이 떠 못 지운 워크트리(이슈 #280)는 그 자리가 정확히 관전 거리다(spec 1113 §12).
+
+    **기준선 브랜치엔 입구가 하나도 없다** — 아래 주석 참조.
+
+    `branch_map` 과 `worktrees` 는 호출부가 페이지당 git 을 한 번으로 끊는 자리다(행마다 부르면 행 수만큼
+    `git worktree list` 가 뜬다 — `Probe` 가 그 한 벌이다). 둘 다 안 주면 이 함수가 스스로 묻되 **이 저장소만**
+    묻는다 — 무인자 기본값(`codeopen.branch_map()`)은 저장소를 섞어 주므로, 여기서 저장소를 한 번 더 좁히는
+    편이 호출부 실수에 안전하다.
+    """
+    spec = config.merge_repo(repo)
+    ref = _ref(branch)
+    if spec is None or not ref:
+        return []
+    base_ref = _ref(base)
+    # **기준선 브랜치엔 입구가 없다** — 저장소 기본 브랜치(`develop`·`main`)거나
+    # 받은 base 와 같은 브랜치다.
+    #
+    # 「코드」가 없는 이유: `base..branch` 가 비어 빈 diff 화면이 열린다
+    # (머지된 행에서 같은 링크를 머지 커밋으로 바꾼 것과 한 규칙이다 — 없는 곳으로
+    # 보내는 링크는 없느니만 못하다). `branch_of_issue` 의 `issue_commit.branch`
+    # 폴백이 실제로 닿는 자리다: 줄기에 바로 박은 커밋 하나면 `main` 이 그대로 온다.
+    #
+    # 「관전」·「code-server」가 없는 이유: 줄기 브랜치는 **루트 체크아웃이 늘 쥐고
+    # 있고**, 거기에 상시 줄기 워크트리(`.worktrees/latest-develop` 같은 영구 슬롯)가
+    # 겹친다 — 즉 이 브랜치는 어느 한 작업 워크트리의 것이 아니다. 두 화면이 답하는
+    # 물음("이 워크트리가 지금 무엇을 바꾸고 있나")에 대상이 없다.
+    if ref in ((spec.get("base") or "").strip(), base_ref):
+        return []
+    out = []
+    if (state or "").strip() == "merged" or merge_sha:
+        sha = merge_sha if gitlog.SHA_RE.fullmatch(merge_sha or "") else ""
+        if sha:
+            out.append((CHANGES_LABEL, f"/git/{repo}/{sha}", ICON[CHANGES_LABEL]))
+    else:
+        out.append((CHANGES_LABEL,
+                    codeview.url(repo, ref, "changes", base=base_ref or None),
+                    ICON[CHANGES_LABEL]))
+    if branch_map is None:
+        branch_map = codeopen.branch_map([spec["path"]])
+    slug = _watch_slug(spec, ref, branch_map, worktrees)
+    edit = _edit_slug(repo, ref, slug)
+    if edit:
+        out.append((EDIT_LABEL, codeopen.url(edit), ICON[EDIT_LABEL]))
+    if slug:
+        out.append((WATCH_LABEL, livediff.url(slug), ICON[WATCH_LABEL]))
+    return out
+
+
+def _edit_slug(repo, ref, slug):
+    """「code-server」 바로가기의 슬러그, 없으면 "".
+
+    개인 모드는 관전과 같은 워크트리(`slug`)를 `local_base()` 가 있을 때만 연다. **팀 모드는 콘솔 장비의 워크트리를
+    보지 않는다**(이슈 #1246) — 그 브랜치를 잡은 워크트리가 **보는 사람의** 실행기 목록에 정확히 하나 있을 때만이다
+    (`codeopen.team_edit_slug`). 남의 워크트리는 그 사람 PC 에 있어 내 code-server 로 못 여니 링크를 그리지 않는다."""
+    if config.is_team():
+        return codeopen.team_edit_slug(repo, ref, codeopen.viewer())
+    return slug if slug and codeopen.local_base() else ""
+
+
+def branch_map_for(repo):
+    """저장소 키 → 브랜치 맵(`branch_entries` 의 `branch_map=` 에 넘길 값).
+
+    화면은 이걸 **페이지당 한 번** 부른다 — 행마다 부르면 행 수만큼
+    `git worktree list` 가 뜬다(머지 큐는 한 판에 수십 행이다).
+
+    캐시를 여기서 새로 만들지 않고 `codeview._branch_map` 의 30초 캐시를 그대로
+    쓴다: 같은 맵을 `/code` 가 이미 재고 있어, 한 벌 더 두면 두 캐시가 서로 다른
+    시점을 본다(같은 워크트리가 한 화면엔 있고 다른 화면엔 없는 상태). 사설
+    이름을 쓰는 값은 그 결속이다.
+
+    등록 목록 밖 키는 물어볼 저장소가 없으니 빈 맵이다 — git 도 안 친다.
+    """
+    spec = config.merge_repo(repo)
+    return codeview._branch_map(spec["path"]) if spec else {}
+
+
+def folder_map_for(repo):
+    """저장소 키 → 슬러그(폴더 이름) → 워크트리 경로 목록. detached 워크트리도 든다(`branch_map` 은 빠뜨린다).
+    `branch_of_issue` 의 폴더 근거가 「폴더가 하나인가」를 세는 재료다 — #893 은 브랜치 워크트리 하나와 detached
+    하나(`i893-before`)를 함께 가져, 브랜치 맵만 보면 하나로 잘못 센다.
+
+    `codeview._worktree_map` 의 30초 캐시를 그대로 쓴다(`branch_map_for` 와 같은 결속). 등록 목록 밖 키는 빈 맵이다."""
+    spec = config.merge_repo(repo)
+    return codeview._worktree_map(spec["path"]) if spec else {}
+
+
+class Probe:
+    """화면 한 장의 워크트리 조회 한 벌(이슈 #1119). git 을 치는 세 조회 — 브랜치 맵(`branch_map_for`), 폴더 맵
+    (`folder_map_for`), 관전 허용목록(`worktree_index`) — 를 **페이지당 한 번씩만** 부르고 기억한다. 화면은 하나를
+    만들어 `branch_of_issue(probe=)` 와 `shortcuts(…, probe)` 에 같이 넘긴다. 행마다 새로 만들면 행 수만큼 git 이 뜬다.
+
+    조회는 모듈 속성으로 부른다 — 테스트(conftest `_no_live_worktree_probe`)가 그 자리를 덮는다."""
+
+    def __init__(self, worktrees=None):
+        self._maps, self._folders, self._wts, self._by_issue = {}, {}, worktrees, None
+
+    def branch_map(self, repo):
+        if repo not in self._maps:
+            self._maps[repo] = branch_map_for(repo)
+        return self._maps[repo]
+
+    def folders(self, repo):
+        if repo not in self._folders:
+            self._folders[repo] = folder_map_for(repo)
+        return self._folders[repo]
+
+    def worktrees(self):
+        if self._wts is None:
+            self._wts = worktree_index()
+        return self._wts
+
+    def issue_folders(self, iid):
+        """이슈 번호 → [(저장소 키, 워크트리 경로)] — 폴더 이름 규칙(`workledger.issue_of_folder`)으로 저장소 횡단."""
+        if self._by_issue is None:
+            idx = {}
+            for key in config.MERGE_REPOS:
+                for slug, paths in (self.folders(key) or {}).items():
+                    n = workledger.issue_of_folder(slug)
+                    if n is not None:
+                        idx.setdefault(n, []).extend((key, p) for p in paths if p)
+            self._by_issue = idx
+        return self._by_issue.get(int(iid), [])
+
+
+# 이슈 하나가 가리키는 브랜치. `state` 는 **그 브랜치를 연 머지 요청의 상태**다(요청이 아니라 커밋·폴더에서
+# 찾았으면 빈 문자열) — 머지된 요청이면 「코드」가 머지 커밋으로 간다. 뒤 두 칸(이슈 #1119)은 워크트리 경로(그
+# 브랜치를 잡은 워크트리가 하나일 때)와 머지 커밋 sha(머지된 요청일 때)이고 기본값이 빈 문자열이다 — 앞 넷의 자리
+# 순서는 그대로라 인덱스로 읽거나 넷만 넘겨 만드는 자리는 안 움직인다. **워크트리 칸은 `branch_of_issue` 만
+# 채운다** — 요청 행에서 바로 만드는 `of_request`(흐름 행)는 비워 둔다. 바로가기 묶음은 이 칸이 아니라 브랜치 맵으로
+# 워크트리를 다시 재므로(`_watch_slug`) 칸이 비어도 링크는 같다.
+BranchOf = collections.namedtuple("BranchOf", "repo branch base state worktree merge_sha",
+                                  defaults=("", ""))
+
+
+def of_request(row):
+    """머지 요청 행 → `BranchOf`(워크트리 칸 빼고), 저장소·브랜치가 형식 밖이면 None. 흐름 행처럼 요청을 이미
+    손에 든 화면이 `branch_of_issue` 를 다시 묻지 않고 같은 꼴을 얻는 자리다."""
+    if not row:
+        return None
+    # 빈 저장소 칸은 기본 저장소다 — `repo` 컬럼 전 행은 전부 그 저장소였다(`merge_queue._repo_of` 와 같은 규칙,
+    # 그 모듈이 이 모듈을 부르므로 여기서 다시 적는다)
+    repo = (row.get("repo") or config.MERGE_REPO_DEFAULT or "").strip()
+    branch = _ref(row.get("branch"))
+    if not branch or config.merge_repo(repo) is None:
+        return None
+    return BranchOf(repo, branch, _ref(row.get("base")) or None,
+                    (row.get("state") or "").strip(), "", merge_sha_of(row))
+
+
+def _held_by(probe, repo, branch):
+    paths = [p for p in (probe.branch_map(repo).get(branch) or []) if p]
+    return paths[0] if len(paths) == 1 else ""
+
+
+def _from_folder(probe, iid):
+    """폴더 근거 — 이슈 번호 폴더가 **정확히 하나**일 때 그 워크트리의 브랜치. 둘 이상이면(#893) 이 근거를 버린다.
+    detached 폴더는 브랜치가 없어 `/code` 를 못 가리키므로 근거가 못 된다(세기에는 든다)."""
+    hits = probe.issue_folders(iid)
+    if len(hits) != 1:
+        return None
+    repo, path = hits[0]
+    real = os.path.realpath(path)
+    names = [b for b, paths in probe.branch_map(repo).items()
+             if any(os.path.realpath(p) == real for p in paths or [])]
+    branch = _ref(names[0]) if len(names) == 1 else ""
+    if not branch:
+        return None
+    return BranchOf(repo, branch, None, "", path, "")
+
+
+def folder_watch(probe, iid):
+    """이슈 번호 폴더가 저장소 횡단 **정확히 하나**일 때 그 워크트리의 관전 주소, 아니면 ""(이슈 #1119 리뷰 반영).
+
+    세션 목록 조용한 회차의 관전 링크만 쓰는 보충 길이다. 그 회차가 지금 일하는 곳은 이슈 폴더인데, 브랜치 찾기
+    (`branch_of_issue`)는 머지 요청을 먼저 보므로 가장 늦은 요청의 브랜치가 이미 머지돼 워크트리가 없으면(#1123 —
+    claude 요청은 머지, EdgeSquare `i1123-…` 폴더는 산다) 묶음에 관전이 없다. 폴더가 둘 이상이면(#893) 아무것도 안
+    낸다 — 폴더 근거와 같은 규칙이다. detached 폴더도 관전은 열린다(브랜치가 필요 없다). 슬러그는 허용목록
+    (`probe.worktrees()`)에서 경로로 되찾는다 — 저장소 간 이름이 겹친 슬러그는 목록에 없어 "" 다."""
+    hits = probe.issue_folders(iid)
+    if len(hits) != 1:
+        return ""
+    real = os.path.realpath(hits[0][1])
+    try:
+        for wt in probe.worktrees().values():
+            if os.path.realpath(wt.path) == real:
+                return livediff.url(wt.slug)
+    except OSError:
+        return ""
+    return ""
+
+
+def branch_of_issue(conn, iid, *, probe=None):
+    """이슈의 브랜치 → `BranchOf(저장소 키, 브랜치, base, 요청 상태, 워크트리, 머지 sha)` 또는 None.
+
+    근거는 셋이고 이 순서다(이슈 #1119, spec 1113 §4.7).
+
+    1. **머지 요청** — 저장소·브랜치·base 셋을 등록 게이트가 이미 검증해 담아 둔 유일한 자리다.
+       `merge_reqs_for` 는 등록 순(id 오름차순)이라 **가장 최근은 마지막 행**이다. 상태와 머지 sha 를 함께 낸다
+       — 머지된 요청의 범위 diff 는 빈 화면이라 「코드」가 머지 커밋으로 가야 한다(이슈 #715 최종 리뷰).
+    2. **커밋 기록 한 쌍** — `issue_commit.branch` 가 정확히 하나일 때만. 그 표엔 저장소 키가 없어 GitHub 슬러그를
+       `gitlog.GH_TO_KEY` 로 되접는다(커밋 카드가 브랜치 링크를 만드는 길과 같다). 한 이슈에 두 저장소의 커밋이
+       섞이는 것이 이 표의 기본이라 저장소를 모르는 행은 기본값으로 눕히지 않는다 — 남의 저장소에서 브랜치를
+       찾게 하느니 링크가 없는 편이 낫다.
+    3. **워크트리 폴더 이름** — `i<이슈>…` 규칙(`workledger.issue_of_folder`, 세션 목록과 같은 규칙)으로 찾은
+       폴더가 저장소 횡단 **정확히 하나**일 때만. 머지 요청도 커밋도 없는 진행 중 이슈가 여기 닿는다. 세션의
+       cwd 는 발사 폴더라 근거가 못 된다(`workledger` 머리 주석).
+
+    `probe` 는 화면 한 장의 워크트리 조회 한 벌(`Probe`)이다. 안 주면 새로 만든다 — 목록 화면은 꼭 하나를 만들어
+    행마다 넘긴다. 1·2 로 찾았을 때 워크트리 칸은 그 브랜치를 잡은 워크트리가 하나일 때 채운다.
+    """
+    probe = probe if probe is not None else Probe()
+    reqs = tracker.merge_reqs_for(conn, iid)
+    if reqs:
+        got = of_request(reqs[-1])
+        if got is None:
+            return None
+    else:
+        pairs = set()
+        for c in tracker.commits_for(conn, iid):
+            branch = _ref(c.get("branch"))
+            if branch:
+                pairs.add((gitlog.GH_TO_KEY.get((c.get("gh_repo") or "").strip(), ""),
+                           branch))
+        if len(pairs) > 1:
+            return None
+        if pairs:
+            repo, branch = pairs.pop()
+            if not repo:
+                return None
+            got = BranchOf(repo, branch, None, "")
+        else:
+            return _from_folder(probe, iid)
+    return got._replace(worktree=_held_by(probe, got.repo, got.branch))
+
+
+def shortcuts(b, probe):
+    """`BranchOf`(또는 None) → 바로가기 묶음 [(라벨, href, 아이콘)]. 화면 한 장의 `probe` 로 맵과 허용목록을 묻는다."""
+    if b is None:
+        return []
+    return branch_entries(b.repo, b.branch, b.base, state=b.state, merge_sha=b.merge_sha,
+                          branch_map=probe.branch_map(b.repo), worktrees=probe.worktrees())

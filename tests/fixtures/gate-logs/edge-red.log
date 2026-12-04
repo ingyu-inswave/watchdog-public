@@ -1,0 +1,105 @@
+
+> Configure project :webapp-manager
+[brand] appId=inswave, brand.id=<미지정> → 산출물 이름 'edgesquare'
+[docs-dist] appId=inswave, brand.id=<미지정> → WAR 동봉 문서 edgesquare
+
+> Task :webapp-manager:appIdOverlayReset
+
+> Task :webapp-manager:docsBuildAll
+profileProbeCheck: 픽스처 16건 + 실 번들 3건 판정 일치
+
+> Task :webapp-manager:processTestResources
+> Task :webapp-manager:testClasses
+
+> Task :webapp-manager:warInitBuild
+Copying common files : file-mappings.json
+Copying agent-config : agent-cfg.ps1
+Copying agent-config : README.md
+Copying agent-config : agent-cfg.cmd
+Copying inswave files : license/license_EdgeSquare(manager_monitor_deployer)
+Copying inswave files : license/license_EdgeSquare(manager)
+Copying inswave files : license/license_EdgeSquare(monitor_deployer)
+Copying inswave files : license/license_EdgeSquare(manager_monitor)
+Copying inswave files : license/license_manager(test)
+Copying inswave files : license/license_EdgeSquare(deployer)
+Copying inswave files : license/license_EdgeSquare(monitor)
+Copying inswave files : license/license_EdgeSquare(manager_deployer)
+Copying inswave files : license/license_EdgeSquareDemo
+Copying inswave files : application.yml
+Copying inswave files : ui/WebContent/_wpack_/index.js
+Copying inswave files : ui/WebContent/websquare/websquare.html
+Copying inswave files : ui/WebContent/index.xml
+Copying inswave files : hazelcast.yaml
+Copying inswave files : application-ai.yml
+Copying inswave files : logback-spring.xml
+Copying inswave files : js/organization/after.verify.js
+Copying inswave files : js/organization/sync.inswave.js
+warInitBuild: -Pai 미포함 → config_runtime.js 에서 AI earlyImport 제거
+warInitBuild: config_runtime.js 빌드 생성 완료 (@cache=cache)
+
+> Task :webapp-manager:test
+The automatic loading of test framework implementation dependencies has been deprecated. This is scheduled to be removed in Gradle 9.0. Declare the desired test framework directly on the test suite or explicitly declare the test framework implementation dependencies on the test's runtime classpath. Consult the upgrading guide for further information: https://docs.gradle.org/8.14/userguide/upgrading_version_8.html#test_framework_implementation_dependencies
+
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+
+> Task :webapp-manager:test
+
+공지사항 수신 대상 역조회 (ESQ-719) > 한 공지의 대상 전량 조회(저장 replace-all·상세 조립 공용) FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+공지사항 수신 대상 역조회 (ESQ-719) > 유형+값 목록으로 공지사항 id 를 돌려준다 — 질의가 실제로 실행된다 FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+공지사항 수신 대상 역조회 (ESQ-719) > 같은 공지가 여러 대상 행을 가져도 id 는 한 번만 나온다(distinct) FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+공지사항 수신 대상 역조회 (ESQ-719) > IP_LIKE 후보 전량 조회도 실제로 실행된다 — prefix 매칭은 호출부가 한다 FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+공지사항 수신 대상 역조회 (ESQ-719) > 🔴 다른 테넌트(appId)의 대상은 안 걸린다 FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+공지사항 수신 대상 역조회 (ESQ-719) > 유형이 다르면 안 걸린다 — 축을 섞으면 남의 공지가 보인다 FAILED
+    java.lang.IllegalStateException at DefaultCacheAwareContextLoaderDelegate.java:143
+        Caused by: java.lang.IllegalStateException at LoggingApplicationListener.java:347
+            Caused by: java.lang.IllegalStateException at LogbackLoggingSystem.java:275
+
+6944 tests completed, 6 failed, 2 skipped
+
+> Task :webapp-manager:test FAILED
+
+[Incubating] Problems report is available at: file:///srv/u/git/EdgeSquare/.worktrees/_gate-x/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':webapp-manager:test'.
+> There were failing tests. See the report at: file:///srv/u/git/EdgeSquare/.worktrees/_gate-x/webapp-manager/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 6m 29s
+14 actionable tasks: 14 executed
+
+────────── esq-test 요약 ──────────
+  실행 위치 : 로컬(ESQ_TEST_LOCAL=1)
+  JAVA_HOME : /srv/u/.jdks/jdk-17.0.20+8
+  명령      : ./gradlew :webapp-manager:test :webapp-manager:jsTest -PrunTests -PappId=inswave 
+  종료코드  : 1
+  test task : 실행됨
+  warInitBuild : 실행됨 (appId overlay 가 classpath 에 실렸다)
+  테스트    : 6944 tests completed, 6 failed, 2 skipped
+  jsTest task : 미실행
+  FAILED 행 : 6
+───────────────────────────────────

@@ -1,0 +1,79 @@
+"""메뉴 골든(이슈 #929) — DB 조회를 플러그인으로 옮겨도 서브탭과 단축키 공장값이 한 칸도 안 바뀐다.
+
+값은 옮기기 전 ui.py 그대로다(2026-10-06). 콘솔을 import 하면 켜진 플러그인이 메뉴를 등록한다.
+일부러 메뉴를 바꾸면 여기 값도 같이 고친다.
+
+**관제소 몫만 잰다**(4단계 판 A, 결정 1083.12). 값은 관제소 레인의 꼴 — 일반 팀 플러그인만 켜고 바깥
+경로가 없는 콘솔이다. 그 꼴을 이 프로세스의 플러그인 상태와 무관하게 세우려고 자식 프로세스에서 잰다
+(켤 목록·바깥 경로·사이트 설정을 이 테스트가 정한다). 프로젝트 플러그인의 메뉴 행(`/db`)은 그 플러그인
+테스트가, 개인 플러그인의 행(`/infra/claude`)은 개인 쪽 테스트가 잰다.
+"""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from pubgate import PROJECT_PLUGINS
+
+WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+SUBNAV = {
+    '/': (('/', '지금', 'radar'), ('/delegate', '맡길 거리', 'outbox'), ('/today', '오늘', 'today')),
+    '/issues': (('/issues', '이슈', 'sync'), ('/calendar', '달력', 'event'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/roadmap', '로드맵', 'area_chart'), ('/projects', '프로젝트', 'label_outline'), ('/recent', '최근 처리', 'check_circle')),
+    '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
+    '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/chat', '채팅', 'chat'), ('/todos', '할 일', 'assignment')),
+    '/infra': (('/infra', '현황', 'monitoring'), ('/batch', '배치', 'play_circle'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
+}
+
+HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/calendar': 'c', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/roadmap': 'r', '/projects': 'o', '/recent': 'a', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/chat': 'z', '/infra': 'f', '/batch': 'b', '/settings': ',', '/keys': 'y'}
+# code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
+# 세션은 서브탭에서 빠져 드로어에만 선다(이슈 #1420) — 그룹은 작업 그대로라 하단 탭이 켜진다.
+DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}
+EXT_HOTKEY_DEFAULTS = {'ext:code': 'k'}
+_CODE_LINK = '[[links]]\nid = "code"\nlabel = "code-server"\nurl = "/o"\nhotkey = "k"\n'
+
+_CODE = (
+    "import json, console, hotkeys, ui\n"
+    "print(json.dumps({'subnav': {g: [list(i) for i in items] for g, items in ui.SUBNAV.items()},"
+    " 'nav': [p for p, _l, _i in ui.NAV], 'group': ui.GROUP, 'hotkeys': ui.HOTKEY_DEFAULTS,"
+    " 'ext': ui.EXT_HOTKEY_DEFAULTS, 'factory': hotkeys.factory()}))\n")
+
+
+def _console_lane_plugins():
+    root = os.path.join(WD, "plugins")
+    return [n for n in sorted(os.listdir(root))
+            if os.path.isfile(os.path.join(root, n, "plugin.py")) and n not in PROJECT_PLUGINS]
+
+
+@pytest.fixture(scope="module")
+def menus(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("menu-golden")
+    site = tmp / "site.toml"
+    site.write_text(_CODE_LINK, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "PYTEST_"))}
+    env.update(HOME=str(tmp), WATCHDOG_SITE=str(site), WATCHDOG_PLUGIN_PATH="",
+               WATCHDOG_PLUGINS=",".join(_console_lane_plugins()),
+               WATCHDOG_TRACKER_DB=str(tmp / "t.db"))
+    p = subprocess.run([sys.executable, "-c", _CODE], cwd=WD, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_subnav_is_unchanged(menus):
+    assert {g: tuple(tuple(i) for i in items) for g, items in menus["subnav"].items()} == SUBNAV
+
+
+def test_hotkey_defaults_are_unchanged(menus):
+    assert menus["hotkeys"] == HOTKEY_DEFAULTS
+    assert menus["ext"] == EXT_HOTKEY_DEFAULTS
+    assert menus["factory"] == {**HOTKEY_DEFAULTS, **EXT_HOTKEY_DEFAULTS}
+
+
+def test_group_is_nav_plus_subnav(menus):
+    want = {p: p for p in menus["nav"]}
+    for table in (SUBNAV, DRAWER_EXTRA):
+        want.update({p: g for g, items in table.items() for p, _l, _i in items})
+    assert menus["group"] == want

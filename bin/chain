@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""chain — 이슈 사슬의 상태를 셸에서 읽는다(이슈 #1947). 읽기 전용이다.
+
+    bin/chain              # 열린 사슬 목록 — 한 사슬 한 줄, 줄 머리가 갈래 낱말(끊김·결정 기다림·쉬는 중 …)
+    bin/chain <이슈번호>    # 그 이슈가 속한 사슬 — 구성원, 열린 구성원마다 왜·막힌 줄·다시·다음
+    bin/chain --json [N]   # 서버 JSON 그대로
+
+종료 코드: 0 정상, 1 없는 이슈(stderr 한 줄)·토큰 없음, 2 관제소에 닿지 못함·응답 이상(그 밖의 404 포함)·용법 오류.
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(헤더 X-Watchdog-Token), 주소는 `WATCHDOG_OPS` — bin/issue 와 같은 관례다.
+글 꼴은 `chain_cli`(서버 없이 시험한다), 판정은 서버의 `chain_state` 다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+import chain_cli  # noqa: E402
+
+NO_ISSUE_PREFIX = "없는 이슈"          # 서버 404 본문(`issues.handle_api_chain`) — 이것만 「없는 이슈」다
+EXIT_NO_ISSUE = 1
+EXIT_UNREACHABLE = 2
+
+
+def fetch(path):
+    """GET → (코드, 파싱한 JSON). 연결 실패는 종료 코드 2 로 끝낸다."""
+    src = cli_token()
+    if not src[0]:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")      # bin/issue 와 같은 글·같은 코드
+    base = src[1].rstrip("/")
+    try:
+        with cli_request("chain", path, method="GET", timeout=30, resolved=src) as r:
+            try:
+                return r.status, json.loads(r.read().decode("utf-8"))
+            except ValueError:                      # 200 인데 JSON 이 아니다 — 앞단 프록시·옛 콘솔 응답
+                print(f"관제소 응답이 JSON 이 아니다({base})", file=sys.stderr)
+                sys.exit(EXIT_UNREACHABLE)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"error": raw[:300]}
+    except (urllib.error.URLError, OSError) as e:
+        print(f"관제소에 닿지 못했다({base}): {e}", file=sys.stderr)
+        sys.exit(EXIT_UNREACHABLE)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="chain", description="이슈 사슬 상태 — 번호 없이 부르면 열린 사슬 목록")
+    ap.add_argument("number", nargs="?", type=int, help="이슈 번호")
+    ap.add_argument("--json", action="store_true", help="서버 JSON 그대로")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:                       # argparse 용법 오류(2) — 연결 실패와 같은 코드라 한 칸으로 모은다
+        sys.exit(EXIT_UNREACHABLE if e.code else 0)
+    code, body = fetch(f"/api/issues/{args.number}/chain" if args.number is not None else "/api/chains")
+    if code != 200:
+        msg = body.get("error") or f"실패 {code}"
+        if code == 404 and msg.startswith(NO_ISSUE_PREFIX):
+            print(msg, file=sys.stderr)
+            sys.exit(EXIT_NO_ISSUE)
+        hint = " — 이 관제소가 사슬 길을 모르는 옛 판일 수 있다" if code == 404 else ""
+        print(f"{msg}{hint}", file=sys.stderr)
+        sys.exit(EXIT_UNREACHABLE)
+    if args.json:
+        print(json.dumps(body, ensure_ascii=False, indent=2))
+    elif args.number is not None:
+        print(chain_cli.format_chain(body))
+    else:
+        print(chain_cli.format_list(body["chains"]))
+
+
+if __name__ == "__main__":
+    main()

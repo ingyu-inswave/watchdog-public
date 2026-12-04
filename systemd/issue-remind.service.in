@@ -1,0 +1,13 @@
+[Unit]
+Description=관제소 마감·약속 아침 digest 리마인더(매일 08:30, 폰 1건)
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+WorkingDirectory=@DEPLOY_DIR@
+ExecStart=@DEPLOY_DIR@/remind.py
+TimeoutStartSec=3min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

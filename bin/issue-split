@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""issue-split — 새 분할은 만들지 않는다(이슈 #1779 D10). 관제소의 거절 글을 찍고 1 로 끝낸다.
+
+    bin/issue-split <이슈번호> [옛 인자 …]
+
+예전에는 승인된 계획서의 판 목록을 순차 사슬(판마다 새 이슈)로 등록했다(이슈 #1016). 판을 새 이슈로
+쪼개면 판이 조용히 사라지는 길이 생겨, 이제 한 트랙은 한 이슈이고 판은 그 이슈 본문의 판 장부로 잇는다.
+규칙 글만 바꾸면 옛 문서를 읽은 세션이 습관대로 부르므로 코드로 막는다 — 서버 분할 처리(`handle_split`)가
+어느 이슈든 거절하고, 이 명령은 그 거절 화면(「분할을 실행할 수 없다」) 글을 그대로 찍는다. 갈 길은 그
+글에 있다: 장부 등록은 `issue-milestone <N> --file <장부.md>`, 판 상태는 `issue-pan <N> <판> <상태>`.
+
+보내는 것은 분할 실행 요청(`POST /issues/<N>/split` confirm=1) 하나뿐이다. 구획 쓰기(`/milestone`)와 머지 큐
+조회는 하지 않는다 — 거절될 명령이 판 장부를 대신 써 두면(구획 꼴이 장부와 같다) 거절이라 해 놓고 이슈를
+바꾼 셈이다. 옛 인자(`--file`·`--plan`·`--dry-run`)는 읽지 않고 받아 넘긴다 — 옛 명령 줄도 usage 가 아니라
+거절 글을 보게. 이미 도는 사슬(#1016 으로 만든 판 이슈들)은 옛 장치(닫을 때 다음 판 안내·이어발사)로 끝까지
+간다(D10). 왜·결정은 `specs/2026-11-15-one-line-track-design.md`.
+
+302 는 따라가지 않는다 — 거절하는 관제소는 302 를 내지 않으니 302 는 분할이 실행됐을 수 있다는 뜻이고,
+관제소에서 확인하라고 알리고 1 로 끝낸다. 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는
+`WATCHDOG_OPS`(기본값은 config.OPS_SVC_BASE) — issue-milestone 과 같은 관례다."""
+import html
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = "usage: issue-split <이슈번호>  (새 분할은 거절된다 — 판 장부: issue-milestone · issue-pan)"
+REFUSAL_HEAD = "분할을 실행할 수 없다"     # 서버 `issues._split_error` 의 화면 제목
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """302 를 따라가지 않는다 — Location 이 곧 결과다(`HTTPError` 302 로 올라온다)."""
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def _page_text(raw):
+    """오류 화면 HTML 에서 읽을 글자만(태그 걷고 공백 접기)."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).split())
+
+
+def post_split(base, iid, src):
+    """분할 실행 요청 — 돌아오지 않는다. 200 거절 화면이면 그 글을, 그 밖이면 실패를 찍고 끝낸다."""
+    try:
+        with cli_request("issue-split", f"/issues/{iid}/split", opener=_NoRedirect, resolved=src,
+                         data=urllib.parse.urlencode([("token", src[0]), ("confirm", "1")]).encode(),
+                         method="POST", headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         timeout=30) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (302, 303):
+            loc = e.headers.get("Location", "") if e.headers else ""
+            sys.exit(f"분할 요청에 관제소가 거절 대신 {e.code}(Location: {loc})로 답했다 — 거절을 모르는 옛 "
+                     f"관제소면 분할이 실행됐을 수 있다. {base}/issues/{iid} 에서 확인해라")
+        sys.exit(f"분할 요청이 실패했다 {e.code}: "
+                 f'{_page_text((e.read() or b"").decode("utf-8", "replace"))[:300]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    text = _page_text(raw)
+    at = text.find(REFUSAL_HEAD)
+    sys.exit(text[at:at + 600] if at >= 0 else f"분할 요청에 뜻밖의 화면이 왔다: {text[:300]}")
+
+
+def main(argv):
+    args = argv[1:]
+    if not args or not args[0].isdecimal():
+        sys.exit(USAGE)
+    iid = int(args[0])
+    src = token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    post_split(base.rstrip("/"), iid, src)
+    return 1        # post_split 은 돌아오지 않는다
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

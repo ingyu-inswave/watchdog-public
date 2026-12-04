@@ -1,0 +1,197 @@
+"""hotkeys — `g` 코드 화면 이동 글자의 공장값·검증·저장·읽기(이슈 #349).
+
+설정 레지스트리(defaults.SPECS)에 안 올린다 — "23칸이 서로 겹치면 안 된다"는
+교차 검증을 키 단위 스칼라 표가 표현할 수 없고, /settings/save 부분 POST 가
+두 번째 쓰기 경로가 되어 중복 검사를 우회한다(스펙 D4). 저장은 setting 표
+두 행(hk.map JSON · hk.enabled), 읽기는 ui 의 프로세스 캐시(스펙 D5) —
+콘솔 기동과 /keys/save 직후 warm() 이 캐시를 갈아 끼운다.
+
+**단축키는 사람 설정이다**(팀 모드, 이슈 #1157 P3) — `hk.map`·`hk.enabled` 를 `people.pref_*` 로 읽고 쓴다.
+개인 모드는 같은 `setting` 표 두 행 그대로다. 팀 모드의 프로세스 캐시는 공장값이고, 요청마다
+`bind_request` 가 그 사람 몫을 요청 스레드에 덮는다(`ui.bind_request_hotkeys`).
+
+저장은 엄격(validate 가 하나라도 걸리면 한 행도 안 쓴다), 적재는 관대
+(깨진 JSON 은 공장값, 모르는 경로는 버리고, 허용 밖 글자는 미배정 "",
+새 화면은 공장값 — 이미 쓰인 글자면 미배정). 저장은 지금 칸 밖의 저장 글자(꺼진 플러그인 화면)를
+지우지 않고 지금 칸 뒤에 그대로 싣는다 — 다시 켜면 그 글자를 되찾는다(이슈 #2171)."""
+import json
+import sqlite3
+
+import auth
+import config
+import people
+import tracker
+import ui
+
+# 영문 소문자(g 제외)·숫자·, . ; 한 글자. `g` 는 코드의 첫 키라 뺀다. 정본은 `ui.HK_RE` 다 —
+# ui 가 import 때 site.toml 바로가기 글자를 재는데(이슈 #1051), 그때 hotkeys 를 실으면 순환이다.
+HK_RE = ui.HK_RE
+KEY_MAP = "hk.map"
+KEY_ON = "hk.enabled"
+
+
+def screens():
+    """드로어와 같은 순서의 (path, label, group_label).
+
+    서브탭 없는 그룹(오늘)은 그룹 자신이 한 줄, 있으면 서브탭 항목들(첫 항목이
+    그룹 대표 경로다). /search 는 드로어 말미 단독이라 안 든다 — 그 키는 `/`.
+
+    **모집단은 `ui.drawer_items()` 다 — SUBNAV 만 돌면 안 된다**(이슈 #412 M4).
+    드로어 전용 화면(`ui.DRAWER_EXTRA`)이 레일에는 서는데 여기 없으면, `/keys`
+    의 칸 목록에서 빠지고 `g` 배지가 그 한 줄만 빈다."""
+    out = []
+    for gpath, glabel, _ic in ui.NAV:
+        items = ui.drawer_items(gpath, glabel, _ic)
+        if not items:
+            out.append((gpath, glabel, glabel))
+            continue
+        out.extend((p, label, glabel) for p, label, _i in items)
+    return out
+
+
+def slots():
+    """글자를 받는 칸 전부 = screens() + 드로어 바로가기(이슈 #1015). 바로가기 칸의 키는
+    `ui.ext_key(id)`, 그룹 라벨은 「바로가기」.
+
+    **screens() 를 넓히지 않고 따로 두는 이유**: 팔레트(`palette.items`)가 screens() 를
+    돌아 같은 탭으로 연다 — 바로가기가 거기 섞이면 code-server·143 링크가 관제소 탭을
+    갈아 치운다. 겹침 검사·저장·`/keys` 표는 이쪽을 돈다(한 글자가 화면과 바로가기에
+    동시에 잡히면 chord 가 어느 쪽으로 갈지 DOM 순서가 정한다)."""
+    return screens() + [(ui.ext_key(lid), label, "바로가기")
+                        for lid, label, _url in ui.EXT_LINKS]
+
+
+def factory():
+    fac = {**ui.HOTKEY_DEFAULTS, **ui.EXT_HOTKEY_DEFAULTS}
+    return {p: fac.get(p, "") for p, _l, _g in slots()}
+
+
+def validate(mapping, keep_empty=()):
+    """[(path, 이유)] — 비면 통과. mapping 은 path→글자(빈 문자열은 미배정).
+    slots() 밖의 경로는 안 본다. 중복은 **양쪽** 경로가 오류에 실린다.
+    `keep_empty` 의 경로는 빈 글자를 받는다 — 적재가 비워 둔 칸(load 의 「선점됐으면 미배정」)이다.
+    그 칸까지 미배정으로 거절하면 화면이 늘어난 사람은 켬/끔조차 저장 못 한다(#1434)."""
+    label = {p: l for p, l, _g in slots()}
+    holders = {}
+    for p, _l, _g in slots():
+        ch = mapping.get(p, "")
+        if ch:
+            holders.setdefault(ch, []).append(p)
+    errors = []
+    for p, _l, _g in slots():
+        ch = mapping.get(p, "")
+        if ch == "":
+            if p not in keep_empty:
+                errors.append((p, "미배정"))
+            continue
+        if not HK_RE.match(ch):
+            errors.append((p, f"허용 밖 글자 '{ch}' — 영문 소문자(g 제외)·숫자·, . ; 한 글자"))
+            continue
+        others = [q for q in holders.get(ch, []) if q != p]
+        if others:
+            errors.append((p, f"'{ch}' 가 {'·'.join(label[q] for q in others)} 와 겹친다"))
+    return errors
+
+
+def form_name(path):
+    """폼 필드명 — `/`·`:`→`_` (`/`→`hk_`, `/infra/claude`→`hk_infra_claude`,
+    바로가기 `ext:code`→`hkext_code`)."""
+    return "hk" + path.replace("/", "_").replace(":", "_")
+
+
+def _stored(conn, user):
+    """저장 행(hk.map)의 path→글자, 저장된 순서 그대로. 깨진 JSON·문자열 아닌 칸은 버린다."""
+    raw = people.pref_get(conn, KEY_MAP, user, "")
+    if not raw:
+        return {}
+    try:
+        got = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    return {k: v for k, v in got.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def load(conn, user=None):
+    """(mapping, enabled). 행이 없으면 공장값·켬. 적재는 관대하다(머리말). `user` 는 팀 모드의 사람.
+
+    저장된 글자는 **저장 행의 순서대로** 자리를 잡고, 앞 칸이 이미 쓴 글자는 미배정이다. 저장이 그때의
+    칸을 앞에, 꺼진 플러그인 화면을 뒤에 실으므로(save), 다시 켜진 화면의 글자를 그 사이 다른 칸이
+    가져갔으면 다시 켜진 쪽이 미배정이 된다 — 새 칸의 「선점됐으면 미배정」과 같은 규칙(이슈 #2171)."""
+    stored = _stored(conn, user)
+    order = [p for p, _l, _g in slots()]
+    known = set(order)
+    fac = factory()
+    got, used = {}, set()
+    for p, v in stored.items():                 # 저장된 글자가 먼저 자리를 잡는다
+        if p not in known:
+            continue
+        ch = v if HK_RE.match(v) and v not in used else ""
+        got[p] = ch
+        if ch:
+            used.add(ch)
+    for p in order:                             # 새 칸은 공장값 — 선점됐으면 미배정
+        if p not in got:
+            ch = fac[p] if fac[p] not in used else ""
+            got[p] = ch
+            if ch:
+                used.add(ch)
+    mapping = {p: got[p] for p in order}
+    enabled = people.pref_get(conn, KEY_ON, user, "") != "0"
+    return mapping, enabled
+
+
+def save(conn, mapping, enabled, user=None, keep_empty=()):
+    """validate 실패면 ValueError(errors) 이고 **한 행도 안 쓴다**(스펙 D6).
+    성공이면 두 행을 쓰고 캐시를 갈아 끼운다(팀 모드는 사람 몫이라 프로세스 캐시를 건드리지 않는다).
+    `keep_empty` 는 validate 로 넘긴다 — 저장 직전 적재 표에서 이미 비어 있던 칸.
+
+    저장 행은 slots() 칸이 그 순서로 앞에, 지금 칸 밖의 저장 글자(꺼진 플러그인 화면)가 저장돼 있던
+    순서로 뒤에 선다 — 칸 밖 글자는 검증하지 않고 그대로 싣는다(이슈 #2171). 순서가 load 의 자리 잡기
+    우선순위다."""
+    errors = validate(mapping, keep_empty)
+    if errors:
+        raise ValueError(errors)
+    order = [p for p, _l, _g in slots()]
+    known = set(order)
+    ordered = {p: mapping[p] for p in order}
+    ordered.update((p, ch) for p, ch in _stored(conn, user).items() if p not in known)
+    people.pref_set(conn, KEY_MAP, user, json.dumps(ordered, ensure_ascii=False))
+    people.pref_set(conn, KEY_ON, user, "1" if enabled else "0")
+    if not config.is_team():
+        warm(conn)
+
+
+def bind_request(user):
+    """팀 모드: 이 요청 스레드가 볼 단축키를 `user` 의 몫으로 덮는다. 읽기 실패는 삼킨다 — 공장값으로 그린다.
+    개인 모드·사람 없음은 아무것도 안 한다(프로세스 캐시 그대로)."""
+    if not config.is_team() or user is None:
+        return
+    try:
+        conn = auth.light_connect()
+        try:
+            mapping, enabled = load(conn, user)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return
+    ui.bind_request_hotkeys(mapping, enabled)
+
+
+def warm(conn=None):
+    """DB → ui 캐시. DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정
+    하나 때문에 서지 않는다). 성공이면 True."""
+    own = conn is None
+    try:
+        if own:
+            conn = tracker.connect()
+        try:
+            mapping, enabled = load(conn)
+        finally:
+            if own:
+                conn.close()
+    except sqlite3.Error:
+        return False
+    ui.set_hotkeys(mapping, enabled)
+    return True

@@ -1,0 +1,87 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>관제소 · 머지 큐</title><meta http-equiv="refresh" content="30"><link rel="manifest" href="/assets/manifest.__H__.webmanifest"><link rel="icon" href="/assets/console-icon.svg"><meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#0f1216" media="(prefers-color-scheme:dark)"><script src="/assets/navfold.__H__.js"></script><link rel="stylesheet" href="/assets/shell.__H__.css"><body><input type="checkbox" id="mtog" class="mtog" aria-label="메뉴" autocomplete="off"><input type="checkbox" id="fabtog" class="fabtog" aria-label="빠른 액션" autocomplete="off"><label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기"></label><div class="fab"><div class="fabacts"><span class="fabhead" aria-hidden="true">빠른 액션</span><a class="fabact" href="/issues?view=list#new"><span class="msr" aria-hidden="true">note_add</span> 새 이슈</a><a class="fabact" href="/inbox"><span class="msr" aria-hidden="true">inbox</span> 인박스에 던지기</a><hr class="fabsep" aria-hidden="true"><a class="fabact fabtop" href="#"><span class="msr" aria-hidden="true">vertical_align_top</span> 맨위로</a></div><label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션"><span class="msr" aria-hidden="true">add</span><span class="fablbl" aria-hidden="true">빠른 액션</span></label></div><label class="scrim" for="mtog" aria-label="메뉴 닫기"></label><aside class="drawer"><div class="dhead"><b>관제소</b><button class="dfold" type="button" aria-label="메뉴 접기" title="메뉴 접기·펼치기 (이 브라우저에 기억)"><span class="msr" aria-hidden="true">arrow_back</span><span class="msr" aria-hidden="true">menu</span></button><label class="dclose" for="mtog" aria-label="메뉴 닫기"><span class="msr" aria-hidden="true">close</span></label></div><div class="dsect" data-g="/"><span class="msr" aria-hidden="true">radar</span> 지금</div><a class="ditem sub" href="/" data-hk="h"><span class="msr" aria-hidden="true">radar</span> 지금</a><a class="ditem sub" href="/delegate" data-hk="2"><span class="msr" aria-hidden="true">outbox</span> 맡길 거리</a><div class="dsect" data-g="/issues"><span class="msr" aria-hidden="true">folder_open</span> 작업</div><a class="ditem sub" href="/issues" data-hk="i"><span class="msr" aria-hidden="true">sync</span> 이슈</a><a class="ditem sub" href="/plan" data-hk="p"><span class="msr" aria-hidden="true">schedule</span> 일정</a><a class="ditem sub" href="/decisions" data-hk="u"><span class="msr" aria-hidden="true">call_split</span> 결정</a><a class="ditem sub on" href="/merge" data-hk="m"><span class="msr" aria-hidden="true">account_tree</span> 머지 큐</a><a class="ditem sub" href="/code" data-hk="v"><span class="msr" aria-hidden="true">difference</span> 코드</a><a class="ditem sub" href="/live" data-hk="w"><span class="msr" aria-hidden="true">remove_red_eye</span> 관전</a><a class="ditem sub" href="/roadmap" data-hk="r"><span class="msr" aria-hidden="true">area_chart</span> 로드맵</a><a class="ditem sub" href="/projects" data-hk="o"><span class="msr" aria-hidden="true">label_outline</span> 프로젝트</a><a class="ditem sub" href="/recent" data-hk="a"><span class="msr" aria-hidden="true">check_circle</span> 최근 처리</a><a class="ditem sub" href="/sessions" data-hk="."><span class="msr" aria-hidden="true">hourglass_top</span> 세션</a><div class="dsect" data-g="/docs"><span class="msr" aria-hidden="true">mic</span> 기록</div><a class="ditem sub" href="/docs" data-hk="d"><span class="msr" aria-hidden="true">description</span> 문서</a><div class="dsect" data-g="/inbox"><span class="msr" aria-hidden="true">inbox</span> 인박스</div><a class="ditem sub" href="/inbox" data-hk="n"><span class="msr" aria-hidden="true">inbox</span> 인박스</a><a class="ditem sub" href="/notifications" data-hk="l"><span class="msr" aria-hidden="true">notifications</span> 알림</a><a class="ditem sub" href="/todos" data-hk="3"><span class="msr" aria-hidden="true">assignment</span> 할 일</a><div class="dsect" data-g="/infra"><span class="msr" aria-hidden="true">monitoring</span> 시스템</div><a class="ditem sub" href="/infra" data-hk="f"><span class="msr" aria-hidden="true">monitoring</span> 현황</a><a class="ditem sub" href="/batch" data-hk="b"><span class="msr" aria-hidden="true">play_circle</span> 배치</a><a class="ditem sub" href="/settings" data-hk=","><span class="msr" aria-hidden="true">build</span> 설정</a><a class="ditem sub" href="/keys" data-hk="y"><span class="msr" aria-hidden="true">keyboard</span> 단축키</a><a class="ditem" href="/search"><span class="msr" aria-hidden="true">search</span> 검색</a></aside><div class="top"><label class="topmenu" for="mtog" aria-label="메뉴"><span class="msr" aria-hidden="true">menu</span></label><h1>머지 큐</h1><p class="sub"><span class="subseg">자동 처리 ·</span> <span class="subseg">승인 대기 0건 ·</span> <span class="subseg">등록, 자동 차례 0건 ·</span> <span class="subseg">진행 중 0건</span></p><button type="button" class="topmark tipdown" aria-label="화면 마킹" aria-pressed="false" data-tip="화면 마킹 — 고칠 자리를 찍는다 (m)" title="화면 마킹 — 고칠 자리를 찍는다 (m)"><span class="msr" aria-hidden="true">ads_click</span></button><a class="topsearch tipdown" href="/search" data-swopen aria-label="검색" data-tip="파일·코드 이름·이슈·대화를 한 칸에서 찾는다 (/ · Shift 두 번)" title="파일·코드 이름·이슈·대화를 한 칸에서 찾는다 (/ · Shift 두 번)"><span class="msr" aria-hidden="true">search</span><span class="tslbl">검색</span><kbd>/</kbd></a></div><div class="chips" data-subnav="/issues"><a class="chip" href="/issues">이슈</a><a class="chip" href="/plan">일정</a><a class="chip" href="/decisions">결정</a><a class="chip on" href="/merge" aria-current="page">머지 큐</a><a class="chip" href="/code">코드</a><a class="chip" href="/live">관전</a><a class="chip" href="/roadmap">로드맵</a><a class="chip" href="/projects">프로젝트</a><a class="chip" href="/recent">최근 처리</a></div><div class="mp-slot" data-mpk="queue" data-mppoll="30" data-mpnow="__T__" data-mpsrc="/merge/bands"><div class="card mq-sum"><p class="mq-sum-n"><b>남은 차례</b> <span class="num zero">0</span>건(진행 <span class="num zero">0</span> · 자동 <span class="num zero">0</span> · 승인 대기 <span class="num zero">0</span>) · <b>실패</b> <span class="num zero">0</span>건 · <b>오늘 머지</b> <span class="num zero">0</span>건</p><div class="mq-sum-idle meta mq-wait"><span>처리할 머지 없음</span></div></div></div><div class="card mq-status"><div class="mq-srow"><span class="mq-sl"><b>머지 큐</b> 자동 처리 켜짐 — 등록되면 큐가 순서대로 민다</span><span class="mq-sr"><span class="pill ok">자동</span><form action="/merge/auto" method="post"><input type="hidden" name="token" value="__T__"><input type="hidden" name="to" value="0"><button type="submit" class="btn ghost sm" data-tip="등록이 곧 승인이던 것을 사람 승인으로 바꾼다" title="등록이 곧 승인이던 것을 사람 승인으로 바꾼다">승인 대기로</button></form></span></div><div class="mq-srow" data-repo="edge"><span class="mq-sl"><b>EdgeSquare push</b> · <span>대기 커밋 확인 못 함 — fetch 실패: stubbed — 테스트는 git 을 안 탄다</span></span><span class="mq-sr"><span class="pill warn"><span class="msr" aria-hidden="true">schedule</span> 창 밖 — 주말</span><form action="/merge/push" method="post"><input type="hidden" name="token" value="__T__"><input type="hidden" name="repo" value="edge"><button type="submit" class="btn ghost sm" data-tip="배치 push 세션을 당긴다 — 확인 화면에서 근무 창을 본다" title="배치 push 세션을 당긴다 — 확인 화면에서 근무 창을 본다"><span class="msr" aria-hidden="true">upload</span> 지금 push</button></form></span></div><div class="mq-srow" data-repo="claude"><span class="mq-sl"><b>claude-home push</b> · <span>대기 커밋 확인 못 함 — fetch 실패: stubbed — 테스트는 git 을 안 탄다</span></span><span class="mq-sr"><span class="pill idle"><span class="msr" aria-hidden="true">upload</span> 콘솔이 직접 push</span><form action="/merge/push" method="post"><input type="hidden" name="token" value="__T__"><input type="hidden" name="repo" value="claude"><button type="submit" class="btn ghost sm" data-tip="콘솔이 직접 민다 — 확인 한 번" title="콘솔이 직접 민다 — 확인 한 번"><span class="msr" aria-hidden="true">upload</span> 지금 push</button></form></span></div><div class="mq-srow" data-repo="claude" data-role="deploy"><span class="mq-sl"><span data-tip="손 배포: 메인 체크아웃의 tools/watchdog 에서 bin/deploy-console — 머지 워커가 머지 뒤 자동으로 치고, 실패 알림이 오면 사람이 친다" title="손 배포: 메인 체크아웃의 tools/watchdog 에서 bin/deploy-console — 머지 워커가 머지 뒤 자동으로 치고, 실패 알림이 오면 사람이 친다"><b>claude-home 배포</b> · 배포 기록 없음 — 다음 배포부터 보인다</span></span><span class="mq-sr"></span></div></div><div class="card"><p class="empty">머지 대기가 없다</p></div><div class="card"><p class="meta">워크트리 세션이 <code>bin/merge-request</code> 로 등록하면 여기 쌓인다. 자동 처리가 켜져 있으면 등록이 곧 승인이고, 워커가 순서대로 <code>--no-ff</code> 머지까지 한다 — 사람은 승인·취소·재시도만 한다. EdgeSquare 자동 push 는 지금 안 돈다(잡이나 스케줄이 꺼졌다 — <a href="/batch">배치 화면</a>) — 밀 때는 「지금 push」이고, 누를 때마다 팀 Discord 알림이 1회 간다. claude-home 은 개인 저장소라 콘솔이 그 카드에서 바로 민다(근무 창 없음).</p></div><script>(function(){
+  /* 머지 진행 띠(이슈 #1328 라운드 1) — 쪽에 보이는 띠 자리(.mp-slot[data-mpk])를 한 받기로 묶어 새로 받는다.
+     살아 있는 요청이 있으면 4초, 없으면 30초(data-mppoll). 창이 안 보이면 받지 않는다. 경과(data-mpel)는 1초마다
+     화면이 센다. 받기가 2번 잇달아 실패하면 살아 있는 띠([data-mplive])에 is-stale 를 달아 갱신 끊김 꼴로 얼린다.
+     자리는 매 틱 문서에서 다시 찾는다 — 작업 흐름 패널은 flow.js 가 통째로 바꿔 끼운다.
+     data-frag 는 frag.js 의 이름이라 쓰지 않는다(console-screens.md 폴링과 지문). */
+  if(window._mpBand)return;window._mpBand=1;
+  var FAIL_MAX=2,fails=0,busy=false,last=Date.now(),seen=Date.now();
+  function slots(){return Array.prototype.slice.call(document.querySelectorAll('.mp-slot[data-mpk]'))}
+  function dur(s){
+    s=Math.max(0,Math.round(s));var m=Math.floor(s/60),r=s%60;
+    if(m>=60)return Math.floor(m/60)+'시간 '+(m%60)+'분';
+    return m?(r?m+'분 '+r+'초':m+'분'):r+'초';
+  }
+  function pad(n){return (n<10?'0':'')+n}
+  function hms(t){var d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())}
+  /* 서버 시계와의 틈 — 자리가 처음 보일 때 data-mpnow(서버가 그린 때)로 한 번 잰다 */
+  function gap(sl){
+    if(sl._mpgap===undefined){var n=parseFloat(sl.getAttribute('data-mpnow'));sl._mpgap=isNaN(n)?0:n-Date.now()/1000}
+    return sl._mpgap;
+  }
+  function tick(){
+    slots().forEach(function(sl){
+      var now=Date.now()/1000+gap(sl);
+      sl.querySelectorAll('[data-mpel]').forEach(function(el){
+        if(el.closest('.is-stale'))return;
+        var t=parseFloat(el.getAttribute('data-mpel'));
+        if(!isNaN(t))el.textContent=dur(now-t)+'째';
+      });
+    });
+  }
+  function period(){
+    var p=0;
+    slots().forEach(function(sl){var v=parseFloat(sl.getAttribute('data-mppoll'));if(v>0&&(!p||v<p))p=v});
+    return p;
+  }
+  function freeze(){
+    slots().forEach(function(sl){
+      sl.querySelectorAll('[data-mplive]').forEach(function(b){
+        b.classList.add('is-stale');
+        b.querySelectorAll('.mp-seen').forEach(function(e){e.textContent=hms(seen)});
+      });
+    });
+  }
+  function swap(h){
+    var t=document.createElement('template');t.innerHTML=h;
+    var fresh=Array.prototype.slice.call(t.content.querySelectorAll('.mp-slot[data-mpk]'));
+    slots().forEach(function(old){
+      var k=old.getAttribute('data-mpk');
+      /* 단추에 포커스가 있으면 그 자리는 이번에 안 바꾼다 — 다음 받기가 바꾼다 */
+      if(old.contains(document.activeElement))return;
+      for(var i=0;i<fresh.length;i++){
+        if(fresh[i].getAttribute('data-mpk')===k){old.replaceWith(fresh[i].cloneNode(true));return}
+      }
+    });
+  }
+  function pull(){
+    var keys=[],src='';
+    slots().forEach(function(sl){
+      var k=sl.getAttribute('data-mpk');if(keys.indexOf(k)<0)keys.push(k);
+      src=src||sl.getAttribute('data-mpsrc');
+    });
+    if(!keys.length||!src)return;
+    busy=true;last=Date.now();
+    var q=keys.map(function(k){return 'k='+encodeURIComponent(k)}).join('&');
+    fetch(src+'?'+q,{cache:'no-store',credentials:'same-origin'}).then(function(r){
+      if(!r.ok)throw new Error(r.status);
+      return r.text();
+    }).then(function(h){
+      busy=false;fails=0;seen=Date.now();swap(h);tick();
+    }).catch(function(){
+      busy=false;fails++;
+      if(fails>=FAIL_MAX)freeze();
+    });
+  }
+  function loop(){
+    tick();
+    var p=period();
+    if(!p||busy||document.visibilityState!=='visible')return;
+    if(Date.now()-last>=p*1000)pull();
+  }
+  setInterval(loop,1000);
+  document.addEventListener('visibilitychange',function(){
+    if(document.visibilityState==='visible'){last=0;loop()}
+  });
+})();
+</script><nav><a href="/" class=""><span class="ic msr">radar</span>지금</a><a href="/issues" class="on"><span class="ic msr">folder_open</span>작업</a><a href="/docs" class=""><span class="ic msr">mic</span>기록</a><a href="/inbox" class=""><span class="ic msr">inbox</span>인박스</a><a href="/infra" class=""><span class="ic msr">monitoring</span>시스템</a></nav><div class="sheetscrim" aria-hidden="true"></div><div class="sheet" role="dialog" aria-label="화면 이동"></div><div class="edgeband" aria-hidden="true"></div><div class="ptr" aria-hidden="true"><span class="msr" aria-hidden="true">refresh</span></div><script src="/assets/shell.__H__.js"></script><script src="/assets/sheet.__H__.js"></script><script src="/assets/keys.__H__.js"></script></body></html>

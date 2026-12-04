@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""issue-commit — 세션이 커밋을 이슈에 박는다(이슈 #139).
+
+    bin/issue-commit <이슈번호> [<git log 리비전 인자>…]
+                     [--repo <경로>] [--branch <이름>]
+
+머지 큐를 타는 브랜치는 워커가 알아서 박는다(`merge_worker.branch_commits`).
+이 명령은 **큐를 안 타는 커밋**용이다 — 다른 저장소(`~/.claude` 등)에 직접
+커밋했거나, 큐가 걷은 범위 밖의 커밋을 뒤늦게 붙일 때.
+
+리비전 인자를 안 주면 `-1 HEAD`(직전 커밋 한 건)다. 범위를 주면 그대로
+`git log` 에 넘어간다:
+
+    bin/issue-commit 139 main..i139-issue-commits   # 브랜치 전체
+    bin/issue-commit 139 -3                         # 최근 3건
+
+같은 커밋을 다시 등록하는 것은 무해하다(멱등) — 다만 GitHub 슬러그가 비어
+있던 옛 행은 그때 채워진다(이슈 #139 후속). 링크가 안 걸린 커밋이 보이면
+같은 명령을 한 번 더 돌려라.
+
+**서버가 남의 저장소를 열지 않는다** — 워크트리는 세션마다 다른 경로에 있고
+관제소가 그 경로를 알 이유가 없다. 그래서 git 은 여기서 돌리고, 본문으로
+`git log` 출력을 그대로 보낸다. 파싱은 서버(`commits.parse_log`) 한 벌이다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — merge-request 와 같은 관례다."""
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import commits  # noqa: E402
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: issue-commit <이슈번호> [<git log 리비전 인자>…] "
+         "[--repo <경로>] [--branch <이름>]")
+
+
+def parse_args(args):
+    """→ (이슈번호, 리비전 인자들, repo, branch) 또는 None.
+
+    `--repo`·`--branch` 만 여기서 걷고 **나머지는 손대지 않고** git 에
+    넘긴다 — `-3`·`--since=…` 처럼 플래그 모양인 리비전 인자를 우리가
+    해석하려 들면 git 이 아는 문법을 우리가 다시 구현하게 된다."""
+    if not args or not args[0].isdecimal():
+        return None
+    iid, rest = int(args[0]), args[1:]
+    repo = branch = ""
+    revs = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--repo", "--branch"):
+            if i + 1 >= len(rest):
+                return None
+            if a == "--repo":
+                repo = rest[i + 1]
+            else:
+                branch = rest[i + 1]
+            i += 2
+            continue
+        revs.append(a)
+        i += 1
+    return iid, (revs or ["-1", "HEAD"]), repo or ".", branch
+
+
+def git(repo, *args):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True,
+                       text=True, timeout=30)
+    return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
+
+
+def main(argv):
+    parsed = parse_args(argv[1:])
+    if parsed is None:
+        sys.exit(USAGE)
+    iid, revs, repo, branch = parsed
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    rc, out, err = git(repo, *commits.log_argv(revs))
+    if rc != 0:
+        sys.exit(f"git log 실패(rc={rc}): {err or out or '원인 불명'}")
+    if not out.strip():
+        # **빈 출력을 성공으로 넘기지 않는다** — 범위를 잘못 준 것이 대부분인데
+        # (`A..B` 를 거꾸로 쓴 경우가 단골) 서버까지 갔다 오면 400 의 사유가
+        # '형식이 틀렸다' 로 뭉개져 진짜 원인을 가린다.
+        sys.exit(f"커밋이 0건이다({' '.join(revs)}) — 범위를 확인해라")
+    if not branch:
+        rc2, cur, _e = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        # detached HEAD 면 'HEAD' 가 나온다 — 브랜치 이름이 아니므로 비워 둔다.
+        branch = cur if (rc2 == 0 and cur != "HEAD") else ""
+    # 커밋 카드의 GitHub 링크 근거 — **원격 URL 원문을 그대로** 보낸다.
+    # 슬러그로 접는 게이트는 서버 한 곳이다(`commits.gh_slug`, fail-closed).
+    # 원격이 없거나 조회에 실패하면 빈 값이고, 그러면 링크 없이 글자만 나온다.
+    rc3, origin, _e3 = git(repo, "config", "--get", "remote.origin.url")
+    origin = origin if rc3 == 0 else ""
+    base = base.rstrip("/")
+    params = urllib.parse.urlencode({"branch": branch, "source": "cli",
+                                     "gh": origin})
+    try:
+        with cli_request("issue-commit", f"/issues/{iid}/commits?{params}", data=out.encode("utf-8"),
+                         method="POST", headers={"Content-Type": "text/plain; charset=utf-8"},
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"등록하지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:400]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

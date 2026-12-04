@@ -1,0 +1,408 @@
+"""유닛 템플릿 렌더 엔진 `units.py` 와 `bin/units`(이슈 #1053, 3단계 판 D).
+
+임시 트리에서 잰다 — `tmp_path` 에 핵심 자리(`config.WD_DIR` 를 monkeypatch)와 `plugins/<이름>/plugin.py`·
+`systemd/*.in` 을 짓고 `plugins_dir=` 와 env 로 고른다. 진짜 `~/.config/systemd/user` 와 진짜 systemctl 에
+닿지 않는다 — 설치 쪽은 `unit_dir=` 에 임시 디렉터리를, systemctl 자리에 받은 인자를 적는 가짜 함수를 준다.
+`config` 의 상수(`CLI_ROOT`, `DEPLOY_DIR`, `TLS_*`, `CONSOLE_BIND`)는 import 때 정해지므로 값 쪽은 자식
+프로세스에서 임시 site 와 임시 HOME 으로 싣는다(`test_site.py` 와 같은 꼴).
+
+테스트 값의 IP 는 문서용 대역 192.0.2.0/24, 홈 경로는 `tmp_path` 만 쓴다."""
+import glob
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+import config
+import units
+
+WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(WD, "bin", "units")
+SCRUB_PREFIXES = ("WATCHDOG_", "OPS_SVC_", "ESQ_CS_", "PYTEST_")
+
+
+def _clean_env(**extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(SCRUB_PREFIXES)}
+    env.update(extra)
+    return env
+
+
+def _child_values(tmp_path, site_text):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    site = tmp_path / "site.toml"
+    site.write_text(site_text, encoding="utf-8")
+    code = "import json, units; print(json.dumps(units.values()))"
+    p = subprocess.run([sys.executable, "-c", code], cwd=WD, capture_output=True, text=True, timeout=120,
+                       env=_clean_env(HOME=str(home), WATCHDOG_SITE=str(site), WATCHDOG_PLUGIN_PATH=""))
+    assert p.returncode == 0, p.stderr
+    return home, json.loads(p.stdout)
+
+
+def _plugin(root, name, unit_files):
+    d = root / name
+    (d / "systemd").mkdir(parents=True)
+    (d / "plugin.py").write_text("def register(reg):\n    pass\n", encoding="utf-8")
+    for fn, text in unit_files.items():
+        (d / "systemd" / fn).write_text(text, encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """핵심 자리 하나, 플러그인 둘(alpha, beta). 바깥 플러그인 경로는 없다."""
+    core = tmp_path / "core"
+    (core / "systemd").mkdir(parents=True)
+    (core / "systemd" / "tick.service.in").write_text("ExecStart=@WD_DIR@/tick.py\n", encoding="utf-8")
+    (core / "systemd" / "tick.timer.in").write_text("[Timer]\nOnCalendar=*:0/5\n", encoding="utf-8")
+    (core / "systemd" / "README").write_text("템플릿이 아니다\n", encoding="utf-8")
+    monkeypatch.setattr(config, "WD_DIR", str(core))
+    plugins = tmp_path / "plugins"
+    _plugin(plugins, "alpha", {"alpha-sync.service.in": "ExecStart=@DEPLOY_DIR@/a.py\n",
+                               "alpha-sync.timer.in": "[Timer]\n"})
+    _plugin(plugins, "beta", {"beta.service.in": "ExecStart=/usr/bin/true\n"})
+    return {"core": core, "plugins": str(plugins), "env": {"WATCHDOG_PLUGIN_PATH": ""}}
+
+
+# ── 값과 %h 꼴 ──────────────────────────────────────────────────────────────
+
+def test_render_fills_placeholders(tmp_path):
+    home = tmp_path / "home"
+    site = (f'[paths]\ncli_bin = "{home}/src/wd/bin"\ndeploy_dir = "~/dep/"\n'
+            f'[tls]\ncert = "~/.watchdog/tls/a.crt"\nkey = "{home}/k.key"\n'
+            '[console]\nbind = "192.0.2.10"\n')
+    _home, vals = _child_values(tmp_path, site)
+    assert vals == {"WD_DIR": "%h/src/wd", "DEPLOY_DIR": "%h/dep",
+                    "TLS_CERT": "%h/.watchdog/tls/a.crt", "TLS_KEY": "%h/k.key",
+                    "CONSOLE_BIND": "192.0.2.10", "PYTHON": "/usr/bin/python3", "PATH_ENV": ""}
+    assert set(vals) == set(units.NAMES)
+    text = ("A=@WD_DIR@ B=@DEPLOY_DIR@-personal C=@TLS_CERT@ D=@TLS_KEY@ E=@CONSOLE_BIND@ F=@PYTHON@"
+            " f=user@example.com\n")
+    assert units.render_text(text, vals) == (
+        "A=%h/src/wd B=%h/dep-personal C=%h/.watchdog/tls/a.crt D=%h/k.key E=192.0.2.10 F=/usr/bin/python3"
+        " f=user@example.com\n")
+
+
+def test_home_paths_render_as_percent_h(tmp_path):
+    home = str(tmp_path / "u")
+    assert units.home_form(home, home) == "%h"
+    assert units.home_form(home + "/", home) == "%h"
+    assert units.home_form(home + "/a/b/", home) == "%h/a/b"
+    assert units.home_form(home + "/a", home + "/") == "%h/a"
+    assert units.home_form("~/x/y", home) == "%h/x/y"
+    assert units.home_form("~", home) == "%h"
+    # 글자 접두가 아니라 경로 조각 — 홈 `<tmp>/u` 에 대해 `<tmp>/ux` 는 홈 밖이다.
+    other = str(tmp_path / "ux" / "a")
+    assert units.home_form(other, home) == other
+    assert units.home_form("/usr/bin/python3", home) == "/usr/bin/python3"
+
+
+def test_deploy_dir_falls_back_to_wd_dir(tmp_path):
+    home = tmp_path / "home"
+    _h, vals = _child_values(tmp_path, f'[paths]\ncli_bin = "{home}/src/wd/bin"\n')
+    assert vals["DEPLOY_DIR"] == vals["WD_DIR"] == "%h/src/wd"
+    # 사이트 설정이 없으면 둘 다 이 관제소 디렉터리 자체다.
+    _h, vals = _child_values(tmp_path, "")
+    assert vals["DEPLOY_DIR"] == vals["WD_DIR"] == units.home_form(WD, str(home))
+    assert vals["DEPLOY_DIR"]
+
+
+# ── 유닛 Python 경로(이슈 #1165, 팀 콘솔 P7 A1) ──────────────────────────────
+
+PATH_LINE = "Environment=PATH=%h/.local/bin:/usr/bin:/bin"
+
+
+def _child_render_real(tmp_path, site_text):
+    """진짜 핵심 템플릿을 임시 site 로 렌더 → {유닛 이름: 글}. 개인 플러그인 경로는 비운다."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    site = tmp_path / "site.toml"
+    site.write_text(site_text, encoding="utf-8")
+    code = "import json, units; print(json.dumps({n: t for n, (_o, t) in units.render().items()}))"
+    p = subprocess.run([sys.executable, "-c", code], cwd=WD, capture_output=True, text=True, timeout=120,
+                       env=_clean_env(HOME=str(home), WATCHDOG_SITE=str(site), WATCHDOG_PLUGIN_PATH=""))
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+OLD_RENDER_COMMIT = "68a497878"      # A1 이전 — 템플릿에 `/usr/bin/python3` 가 글자로 있던 마지막 판
+
+# 그 판 뒤에 줄을 **더하기만** 한 템플릿 — 옛 렌더의 줄이 새 렌더에 같은 순서로 다 있어야 한다.
+GREW_SINCE_OLD = {
+    "systemd/talk-index.service.in": "이슈 #1382 — 본문 색인 타이머 백업 `ExecStart=-… indexer.py once`",
+    "systemd/talk-index.timer.in": "이슈 #1382 — 그 백업을 적은 주석 한 줄",
+    "systemd/merge-worker.service.in": "이슈 #1456 — 저장소별 게이트 시한과 drain 상한을 적은 주석 세 줄",
+}
+
+
+def _is_subsequence(old, new):
+    it = iter(new)
+    return all(line in it for line in old)
+
+
+def _old_template(rel):
+    p = subprocess.run(["git", "show", f"{OLD_RENDER_COMMIT}:tools/watchdog/{rel}"], cwd=WD,
+                       capture_output=True, text=True, encoding="utf-8")
+    if p.returncode != 0:
+        pytest.skip(f"옛 판 {OLD_RENDER_COMMIT} 을 읽을 수 없다(얕은 복제?): {p.stderr.strip()}")
+    return p.stdout
+
+
+def test_units_python_default_is_usr_bin_python3(tmp_path):
+    """site 에 값이 없으면 그린 유닛은 옛 렌더와 글자 그대로 같다(PATH 줄도 없다) — 개인 모드는 안 바뀐다."""
+    home, vals = _child_values(tmp_path, "")
+    got = _child_render_real(tmp_path, "")
+    assert vals["PYTHON"] == "/usr/bin/python3" and vals["PATH_ENV"] == ""
+    checked = 0
+    for fn in sorted(glob.glob(os.path.join(WD, "systemd", "*.in")) + glob.glob(os.path.join(WD, "plugins", "*", "systemd", "*.in"))):
+        rel = os.path.relpath(fn, WD)
+        name = os.path.basename(fn)[:-len(units.SUFFIX)]
+        assert name in got, name
+        want = units.render_text(_old_template(rel), vals)
+        if rel in GREW_SINCE_OLD:
+            assert _is_subsequence(want.splitlines(), got[name].splitlines()), name
+        else:
+            assert got[name] == want, name
+        assert "PATH=" not in got[name] and "@" not in got[name].replace("user@", ""), name
+        checked += 1
+    assert checked >= 13
+    assert "ExecStart=/usr/bin/python3 " in got["console.service"]
+
+
+@pytest.mark.parametrize("body", ['python = ""\n', 'python = "   "\n', 'python = "/usr/bin/python3"\n'])
+def test_units_python_blank_or_default_value_is_default(tmp_path, body):
+    got = _child_render_real(tmp_path, "[console]\n" + body)
+    assert "ExecStart=/usr/bin/python3 " in got["console.service"]
+    assert not [n for n, t in got.items() if "PATH=" in t]
+
+
+def test_units_python_from_site(tmp_path):
+    got = _child_render_real(tmp_path, '[console]\npython = "/usr/bin/python3.11"\n')
+    seen = []
+    for n, t in got.items():
+        for ln in t.splitlines():
+            if ln.startswith("ExecStart=") and "python" in ln.split()[0]:
+                seen.append((n, ln))
+                # `-` 는 실패를 유닛 실패로 올리지 않는 systemd 접두(talk-index 의 색인 백업)
+                assert ln.replace("ExecStart=-", "ExecStart=", 1).startswith("ExecStart=/usr/bin/python3.11 "), (n, ln)
+    assert {n for n, _ in seen} >= {"console.service", "watchdog.service", "talk-index.service",
+                                    "merge-worker.service", "calsync.service"}
+    assert not [n for n, t in got.items() if "ExecStart=/usr/bin/python3 " in t]
+    # 기본이 아니면 서비스 유닛마다 PATH 줄이 한 번(주석과 함께) 실리고, timer 에는 없다.
+    for n, t in got.items():
+        assert t.count(PATH_LINE + "\n") == (1 if n.endswith(".service") else 0), n
+    assert units.PATH_ENV_TEXT.splitlines()[0] in got["merge-worker.service"]
+
+
+def test_units_python_home_path_renders_percent_h(tmp_path):
+    home = tmp_path / "home"
+    got = _child_render_real(tmp_path, f'[console]\npython = "{home}/.local/bin/python3.11"\n')
+    assert "ExecStart=%h/.local/bin/python3.11 " in got["console.service"]
+
+
+# ── 렌더 ─────────────────────────────────────────────────────────────────────
+
+def test_render_drops_sole_empty_placeholder_line():
+    vals = {"PATH_ENV": "", "X": "x"}
+    assert units.render_text("[Service]\n@PATH_ENV@\nA=@X@\n", vals) == "[Service]\nA=x\n"
+    assert units.render_text("[Service]\n@PATH_ENV@\nA=@X@\n", {"PATH_ENV": "P=1", "X": "x"}) == \
+        "[Service]\nP=1\nA=x\n"
+    # 줄 안의 빈 값은 줄을 지우지 않는다.
+    assert units.render_text("A=@PATH_ENV@\n", vals) == "A=\n"
+
+
+def test_render_rejects_unknown_placeholder(tmp_path, tree):
+    vals = dict.fromkeys(units.NAMES, "v")
+    with pytest.raises(units.UnitError) as e:
+        units.render_text("[Service]\nExecStart=@NOPE@ x.py\n", vals, where="x.service.in")
+    assert "x.service.in:2" in str(e.value) and "@NOPE@" in str(e.value)
+    # 소문자·메일 꼴은 자리표시자가 아니다.
+    assert units.render_text("a@b@c user@example.com\n", vals) == "a@b@c user@example.com\n"
+    (tree["core"] / "systemd" / "bad.service.in").write_text("X=1\nY=@NOPE@\n", encoding="utf-8")
+    with pytest.raises(units.UnitError) as e:
+        units.render(env=tree["env"], plugins_dir=tree["plugins"])
+    assert "bad.service.in:2" in str(e.value) and "@NOPE@" in str(e.value)
+
+
+def test_units_follow_enabled_plugins(tree):
+    allp = units.render(env=tree["env"], plugins_dir=tree["plugins"])
+    assert [(n, o) for n, (o, _t) in allp.items()] == [
+        ("alpha-sync.service", "alpha"), ("alpha-sync.timer", "alpha"), ("beta.service", "beta"),
+        ("tick.service", "core"), ("tick.timer", "core")]
+    off = units.render(env={**tree["env"], "WATCHDOG_PLUGINS": "beta"}, plugins_dir=tree["plugins"])
+    assert sorted(off) == ["beta.service", "tick.service", "tick.timer"]
+    none = units.templates(env={**tree["env"], "WATCHDOG_PLUGINS": ""}, plugins_dir=tree["plugins"])
+    assert [(o, n) for o, n, _p in none] == [("core", "tick.service"), ("core", "tick.timer")]
+
+
+def test_unit_name_clash_refuses(tree):
+    (tree["core"] / "systemd" / "beta.service.in").write_text("[Service]\n", encoding="utf-8")
+    with pytest.raises(units.UnitError) as e:
+        units.templates(env=tree["env"], plugins_dir=tree["plugins"])
+    assert "beta.service" in str(e.value) and "core" in str(e.value)
+    # 겹치는 플러그인을 끄면 풀린다.
+    got = units.templates(env={**tree["env"], "WATCHDOG_PLUGINS": "alpha"}, plugins_dir=tree["plugins"])
+    assert ("core", "beta.service") in [(o, n) for o, n, _p in got]
+
+
+# ── 대조와 설치 ─────────────────────────────────────────────────────────────
+
+class FakeSystemctl:
+    def __init__(self, enabled=(), active=()):
+        self.calls = []
+        self.enabled = set(enabled)
+        self.active = set(active)
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        if args[0] == "is-enabled":
+            return (0, "enabled\n") if args[1] in self.enabled else (1, "disabled\n")
+        if args[0] == "is-active":
+            return (0, "active\n") if args[1] in self.active else (3, "inactive\n")
+        if args[0] in ("enable", "reenable"):
+            self.enabled.add(args[1])
+        if args[0] == "start":
+            self.active.add(args[1])
+        return 0, ""
+
+
+def test_check_reports_missing_changed_symlink_and_disabled_timer(tmp_path):
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    rendered = {n: ("core", f"[Unit]\nDescription={n}\n") for n in
+                ("a.service", "b.service", "c.service", "d.timer", "e.service", "f.timer")}
+    (unit_dir / "b.service").write_text("[Unit]\nDescription=old\n", encoding="utf-8")
+    outside = tmp_path / "repo" / "c.service"
+    outside.parent.mkdir()
+    outside.write_text(rendered["c.service"][1], encoding="utf-8")   # 내용은 같다 — 그래도 심링크는 실패
+    (unit_dir / "c.service").symlink_to(outside)
+    for n in ("d.timer", "e.service", "f.timer"):
+        (unit_dir / n).write_text(rendered[n][1], encoding="utf-8")
+    fake = FakeSystemctl(enabled={"f.timer"})
+    fails = units.check(rendered, unit_dir=str(unit_dir), systemctl=fake)
+    assert len(fails) == 4, fails
+    assert "a.service" in fails[0] and "없다" in fails[0]
+    assert "b.service" in fails[1] and "다르다" in fails[1]
+    assert "c.service" in fails[2] and "심링크" in fails[2]
+    assert "d.timer" in fails[3] and "enable" in fails[3]
+    assert all(c[0] == "is-enabled" for c in fake.calls)            # 읽기 동사만
+    fake.enabled.add("d.timer")
+    (unit_dir / "a.service").write_text(rendered["a.service"][1], encoding="utf-8")
+    (unit_dir / "b.service").write_text(rendered["b.service"][1], encoding="utf-8")
+    (unit_dir / "c.service").unlink()
+    (unit_dir / "c.service").write_text(rendered["c.service"][1], encoding="utf-8")
+    assert units.check(rendered, unit_dir=str(unit_dir), systemctl=fake) == []
+
+
+def test_install_replaces_symlink_reenables_and_reloads(tmp_path):
+    unit_dir = tmp_path / "user"
+    wants = unit_dir / "timers.target.wants"
+    wants.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "sync.timer").write_text("[Timer]\nOnCalendar=daily\n", encoding="utf-8")
+    (unit_dir / "sync.timer").symlink_to(repo / "sync.timer")
+    (wants / "sync.timer").symlink_to(repo / "sync.timer")              # 밖을 가리키는 wants 링크
+    (unit_dir / "keep.timer").write_text("[Timer]\n", encoding="utf-8")
+    (wants / "keep.timer").symlink_to(unit_dir / "keep.timer")          # 안을 가리킨다 — 그대로
+    rendered = {"sync.timer": ("alpha", "[Timer]\nOnCalendar=daily\n"),
+                "sync.service": ("alpha", "[Service]\nExecStart=/usr/bin/true\n"),
+                "keep.timer": ("core", "[Timer]\n"),
+                "new.timer": ("core", "[Timer]\nOnBootSec=1min\n")}
+    plan = units.plan_install(rendered, unit_dir=str(unit_dir))
+    assert [(n, k) for n, k, _d in plan] == [("new.timer", "new"), ("sync.service", "new"),
+                                             ("sync.timer", "symlink")]
+    fake = FakeSystemctl(enabled={"keep.timer"}, active={"keep.timer", "sync.timer"})
+    done = units.install(rendered, unit_dir=str(unit_dir), systemctl=fake)
+    assert fake.calls.count(["daemon-reload"]) == 1
+    assert ["reenable", "sync.timer"] in fake.calls
+    assert ["enable", "new.timer"] in fake.calls
+    assert not any(c[0] in ("reenable", "enable") and c[1] == "keep.timer" for c in fake.calls)
+    assert [c for c in fake.calls if c[0] in ("restart", "start")] == [["start", "new.timer"]]
+    assert fake.calls.index(["daemon-reload"]) < fake.calls.index(["reenable", "sync.timer"])
+    assert not (unit_dir / "sync.timer").is_symlink()
+    assert (unit_dir / "sync.timer").read_text(encoding="utf-8") == rendered["sync.timer"][1]
+    assert (repo / "sync.timer").read_text(encoding="utf-8") == rendered["sync.timer"][1]
+    assert (unit_dir / "new.timer").read_text(encoding="utf-8") == rendered["new.timer"][1]
+    assert "reenable sync.timer" in done and "daemon-reload" in done
+    assert not [p for p in os.listdir(unit_dir) if p.startswith(".")]   # 임시 파일이 안 남는다
+    assert units.plan_install(rendered, unit_dir=str(unit_dir)) == []
+
+
+def test_install_starts_timers_that_are_not_running(tmp_path):
+    """`enable` 은 다음 부팅의 timers.target 에 걸 뿐이라 새 설치의 timer 가 재부팅 전까지 inactive 였다(#1262).
+    새로 켠 timer, 켜져 있지만 멈춘 timer 는 `start` 하고, 이미 도는 timer 와 service 는 건드리지 않는다."""
+    unit_dir = tmp_path / "user"
+    rendered = {"fresh.timer": ("core", "[Timer]\nOnBootSec=2min\n"),
+                "fresh.service": ("core", "[Service]\nExecStart=/usr/bin/true\n"),
+                "stopped.timer": ("core", "[Timer]\nOnCalendar=daily\n"),
+                "running.timer": ("core", "[Timer]\nOnCalendar=*:0/10\n")}
+    fake = FakeSystemctl(enabled={"stopped.timer", "running.timer"}, active={"running.timer"})
+    done = units.install(rendered, unit_dir=str(unit_dir), systemctl=fake)
+    starts = [c for c in fake.calls if c[0] in ("start", "restart")]
+    assert starts == [["start", "fresh.timer"], ["start", "stopped.timer"]]
+    assert fake.calls.index(["enable", "fresh.timer"]) < fake.calls.index(["start", "fresh.timer"])
+    assert "start fresh.timer" in done and "start stopped.timer" in done
+    assert fake.active == {"fresh.timer", "stopped.timer", "running.timer"}
+    fake.calls.clear()
+    units.install(rendered, unit_dir=str(unit_dir), systemctl=fake)       # 다시 쳐도 아무것도 안 켠다
+    assert not [c for c in fake.calls if c[0] in ("enable", "reenable", "start", "restart")]
+
+
+def test_install_stops_when_start_fails(tmp_path):
+    class Failing(FakeSystemctl):
+        def __call__(self, args):
+            rc, out = super().__call__(args)
+            return (1, "") if args[0] == "start" else (rc, out)
+
+    with pytest.raises(units.UnitError, match="start fresh.timer"):
+        units.install({"fresh.timer": ("core", "[Timer]\nOnBootSec=2min\n")},
+                      unit_dir=str(tmp_path / "user"), systemctl=Failing())
+
+
+# ── CLI ─────────────────────────────────────────────────────────────────────
+
+def _cli(tmp_path, *args, home=None):
+    """임시 HOME, 사이트 설정 없음, 바깥 플러그인 경로에 임시 플러그인 `unitprobe` 하나."""
+    home = home or tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    extra = tmp_path / "extra"
+    if not extra.exists():
+        _plugin(extra, "unitprobe", {"unitprobe.service.in": "ExecStart=@WD_DIR@/probe.py\n"})
+    env = _clean_env(HOME=str(home), WATCHDOG_SITE=str(tmp_path / "nosite.toml"),
+                     WATCHDOG_PLUGIN_PATH=str(extra))
+    return subprocess.run([sys.executable, BIN, *args], cwd=WD, env=env, capture_output=True, text=True,
+                          timeout=120)
+
+
+def test_install_without_yes_writes_nothing(tmp_path):
+    home = tmp_path / "home"
+    p = _cli(tmp_path, "install", home=home)
+    assert p.returncode == 0, p.stderr
+    assert "new\tunitprobe.service" in p.stdout
+    assert "--yes" in p.stdout
+    assert not (home / ".config").exists()
+    r = _cli(tmp_path, "render", home=home)
+    assert r.returncode == 0, r.stderr
+    assert "unitprobe\tunitprobe.service" in r.stdout.splitlines()
+    c = _cli(tmp_path, "check", home=home)
+    assert c.returncode == 1
+    assert "unitprobe.service" in c.stderr and "install --yes" in c.stderr
+    assert not (home / ".config").exists()
+
+
+def test_render_out_refuses_nonempty_dir(tmp_path):
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "keep.txt").write_text("x\n", encoding="utf-8")
+    p = _cli(tmp_path, "render", "--out", str(full))
+    assert p.returncode == 1 and "비어 있지 않다" in p.stderr
+    assert os.listdir(full) == ["keep.txt"]
+    out = tmp_path / "out"
+    p = _cli(tmp_path, "render", "--out", str(out))
+    assert p.returncode == 0, p.stderr
+    # 임시 HOME 밖의 관제소 디렉터리라 `%h` 꼴이 아니라 절대 경로 그대로다.
+    assert (out / "unitprobe.service").read_text(encoding="utf-8") == f"ExecStart={WD}/probe.py\n"
+    assert "unitprobe.service" in os.listdir(out) and "유닛" in p.stdout

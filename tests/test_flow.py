@@ -1,0 +1,683 @@
+"""작업 흐름 행 모델(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 3). `flow.rows` 는 순수 함수라 재료를 손으로 심는다.
+
+상태 견본마다 한 행 — 묶음, 다섯 조각, 네 호, 가운데 표식, 앞선 실패 수, 사슬 접기, 이슈 없는 세션, 최근 끝남 상한
+(이슈 #1116 — 옛 「끝남(오늘)」 경계), 행 동작, 상태 글 앞머리."""
+import datetime as dt
+
+import pytest
+
+import flow
+import tracker
+
+NOW = dt.datetime(2026, 10, 14, 15, 0, 0)
+TODAY = "2026-10-14"
+
+
+def _issue(iid, state="open", *, title=None, members=None, tags="", done_at=None, rep=None):
+    r = {"id": iid, "title": title or f"이슈 {iid}", "state": state, "tags": tags, "done_at": done_at,
+         "_rep_state": rep or state}
+    if members is not None:
+        r["_members"] = members
+    return r
+
+
+def _phases(**states):
+    """큰 단계 여섯 — 지정 안 한 단계는 `u`. 칸(steps)은 없다(근거만 있는 단계)."""
+    return {"phases": [{"name": n, "state": states.get(n, "u"), "steps": []} for n in tracker.STEPS]}
+
+
+def _sess(iid, group, kind, *, steps=None, bg="aaaaaaaa11112222", wait_min=None, start="2026-10-14T09:00:00",
+          status="", title="", ended=None, last_state="", job="", job_at="", detail="", last_at=""):
+    live = group in ("wait", "work") and kind != "relaunch"
+    if ended is None:
+        ended = "cut" if kind == "relaunch" else ""
+    return {"key": bg[:8], "bg": bg, "sid": "s", "iid": iid, "title": title, "n": 1, "gen": 1, "group": group,
+            "kind": kind, "status": status, "cost": "$1.0", "run": "1시간", "bar": [], "start": start,
+            "ended_at": "", "live": live, "wait_min": wait_min,
+            "steps": steps if steps is not None else _phases(), "g": group,
+            "ended": ended, "last_state": last_state, "job": job, "job_at": job_at, "detail": detail,
+            "last_at": last_at, "flow_only": False}
+
+
+def _ago_iso(**kw):
+    return (NOW - dt.timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _done_round(iid, bg="d0ne0000", **kw):
+    """정상 종료한 다음 회차 후보(세션 목록 판정 ended/next, 잡 state done)."""
+    kw.setdefault("job_at", _ago_iso(hours=2))
+    return _sess(iid, "ended", "next", bg=bg, ended="done", job="done", **kw)
+
+
+def _stopped_round(iid, bg="5t0p0000", last_state="working", **kw):
+    kw.setdefault("job_at", _ago_iso(days=4, hours=20))
+    return _sess(iid, "ended", "stopped", bg=bg, ended="stopped", job="stopped", last_state=last_state, **kw)
+
+
+def _turn_done(iid, bg="7d0e0000", **kw):
+    """턴이 끝나 조용히 기다리는 산 세션(세션 목록 판정 work/quiet, 잡 state done) — R2."""
+    kw.setdefault("job_at", _ago_iso(hours=1))
+    kw.setdefault("status", "조용함 1시간째")
+    return _sess(iid, "work", "quiet", bg=bg, job="done", **kw)
+
+
+def _req(rid, iid, state, *, branch="b", updated="2026-10-14T14:30:00"):
+    return {"id": rid, "issue_id": iid, "repo": "", "branch": branch, "base": "develop", "state": state,
+            "created": "2026-10-14T14:00:00", "updated": updated}
+
+
+def _rows(issues, sess=(), merges=(), dcounts=None, **kw):
+    return flow.rows(list(issues), list(sess), list(merges), dcounts or {}, today=TODAY, now=NOW, **kw)
+
+
+def _one(*a, **kw):
+    (r,) = _rows(*a, **kw)
+    return r
+
+
+def _st(cells):
+    return [c["state"] for c in cells]
+
+
+# ── 묶음 ────────────────────────────────────────────────────────────────────
+
+def test_buckets_order_and_membership():
+    issues = [_issue(1), _issue(2), _issue(3), _issue(4, "done", done_at=TODAY + "T10:00:00"), _issue(5)]
+    sess = [_sess(1, "work", "working", steps=_phases(설계="c")),
+            _sess(2, "wait", "decision", steps=_phases(설계="w"), bg="bbbbbbbb")]
+    got = _rows(issues, sess)
+    # 최근 끝남은 진행 중 다음, 대기 위다(이슈 #1116, spec 1113 §4.4)
+    assert [(r["iid"], r["bucket"]) for r in got] == [(2, "me"), (1, "run"), (4, "done"), (3, "wait"), (5, "wait")]
+    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "done", "wait"]
+    assert dict((b, n) for b, n, _m in flow.BUCKETS)["done"] == "최근 끝남"
+
+
+@pytest.mark.parametrize("state,bucket,act", [
+    ("waiting", "me", "approve"), ("failed", "me", "retry"),
+    ("approved", "run", "log"), ("running", "run", "log"),
+])
+def test_merge_state_decides_bucket_and_action(state, bucket, act):
+    r = _one([_issue(7, "done", done_at="2026-10-13T10:00:00")], merges=[_req(70, 7, state)])
+    assert (r["bucket"], r["action"]["kind"], r["action"]["rid"]) == (bucket, act, 70)
+
+
+def test_open_decision_without_session_is_my_turn_answer():
+    r = _one([_issue(8)], dcounts={8: 2})
+    assert r["bucket"] == "me" and r["action"]["kind"] == "answer" and r["center"] == "w"
+    assert r["status"].startswith("대기 · ") and "결정 2건" in r["status"]
+
+
+def test_working_session_beats_open_decision_from_old_round():
+    r = _one([_issue(8)], [_sess(8, "work", "working", steps=_phases(구현="c"), status="일하는 중")], dcounts={8: 1})
+    assert r["bucket"] == "run" and r["action"]["kind"] == "terminal" and r["action"]["label"] == "터미널"
+
+
+def test_unknown_session_is_running_with_unknown_text():
+    r = _one([_issue(9)], [_sess(9, "unknown", "registry", steps=_phases(계획="c"), status="상태 모름 — x")])
+    assert r["bucket"] == "run" and r["status"] == "계획 · 상태 모름"
+
+
+# ── 다섯 조각 ───────────────────────────────────────────────────────────────
+
+def test_slices_skip_before_last_evidence_and_dotted_after():
+    r = _one([_issue(1)], [_sess(1, "work", "working", steps=_phases(계획="d", 리뷰="c"))])
+    assert _st(r["slices"]) == ["k", "d", "k", "c", "u"]
+    assert [c["word"] for c in r["slices"]][:2] == ["건너뜀", "끝남"]
+    assert r["status"].startswith("리뷰")
+
+
+def test_slices_without_session_are_all_dotted():
+    assert _st(_one([_issue(1)])["slices"]) == ["u"] * 5
+
+
+def test_slices_fold_dotted_to_skipped_once_request_exists():
+    # 접는 규칙 2 — 머지 요청이 생기면 남은 아직은 건너뜀
+    r = _one([_issue(1)], [_sess(1, "ended", "done", steps=_phases(구현="d"))], [_req(10, 1, "approved")])
+    assert _st(r["slices"]) == ["k", "k", "d", "k", "k"]
+
+
+def test_relaunch_marks_wait_bar_cell_as_relaunch():
+    # 근거만 있는 끝난 단계(칸 없음) — wait_bar 가 마지막 근거 단계의 마지막 칸을 「띄우기」로 세운다
+    r = _one([_issue(1)], [_sess(1, "wait", "relaunch", steps=_phases(설계="d", 계획="d"), wait_min=20)])
+    assert _st(r["slices"]) == ["d", "h", "u", "u", "u"]
+    assert r["slices"][1]["word"] == "내 차례, 띄우기"
+    assert r["action"]["kind"] == "relaunch" and r["action"]["label"] == "다시 띄우기"
+    assert r["status"] == "계획 · 끊김 20분"                # 내 차례의 다시 띄우기는 끊긴 회차뿐이다(#1117)
+
+
+def test_decision_wait_keeps_existing_w_cell():
+    r = _one([_issue(1)], [_sess(1, "wait", "decision", steps=_phases(설계="d", 계획="w"), wait_min=5)])
+    assert _st(r["slices"]) == ["d", "w", "u", "u", "u"]
+    assert r["action"]["kind"] == "answer" and r["status"] == "계획 · 결정 답 기다림 5분"
+
+
+def test_wait_without_any_evidence_draws_empty_slices():
+    # 근거가 하나도 없는 내 차례 행 — 조각을 비우고 가운데 ! 만(wait_bar 와 같다)
+    r = _one([_issue(1)], [_sess(1, "wait", "relaunch", wait_min=3)])
+    assert _st(r["slices"]) == ["u"] * 5 and r["center"] == "w"
+
+
+# ── 네 호와 가운데 표식 ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("state,arcs,center", [
+    ("waiting", ["d", "w", "u", "u"], "w"),
+    ("approved", ["d", "r", "u", "u"], ""),
+    ("running", ["d", "d", "c", "u"], ""),
+    ("merged", ["d", "d", "d", "ok"], "ok"),
+    ("failed", ["d", "d", "f", "u"], "f"),
+    ("canceled", ["d", "x", "u", "u"], ""),
+])
+def test_four_arcs_and_center(state, arcs, center):
+    r = _one([_issue(3, "done", done_at=TODAY + "T12:00:00")], merges=[_req(30, 3, state)])
+    assert _st(r["arcs"]) == arcs and r["center"] == center
+
+
+def test_arc_words():
+    r = _one([_issue(3)], merges=[_req(30, 3, "waiting")])
+    assert [c["word"] for c in r["arcs"]] == ["끝남", "승인 대기", "아직", "아직"]
+    r = _one([_issue(3)], merges=[_req(30, 3, "approved")])
+    assert r["arcs"][1]["word"] == "자동 차례" and r["status"] == "등록 · 자동 차례"
+
+
+def test_no_request_open_issue_waits_before_request():
+    r = _one([_issue(3)])
+    assert _st(r["arcs"]) == ["q", "u", "u", "u"] and r["arcs"][0]["word"] == "머지 요청 전"
+
+
+def test_closed_without_request_has_no_merge_axis():
+    r = _one([_issue(3, "done", done_at=TODAY + "T08:00:00")])
+    assert r["arcs"] is None and r["arcs_none"] == flow.NO_MERGE_CLOSED and r["center"] == ""
+
+
+# ── 앞선 실패 수(접는 규칙 1)·해소(규칙 3) ──────────────────────────────────
+
+def test_prior_failures_counted_on_latest_merged_and_resolved():
+    # #1024 꼴 — 793, 795 가 선병합 충돌로 실패한 뒤 796 이 머지됐다
+    reqs = [_req(793, 4, "failed"), _req(795, 4, "failed"), _req(796, 4, "merged")]
+    r = _one([_issue(4, "done", done_at=TODAY + "T14:39:00")], merges=reqs)
+    assert r["prior_fails"] == 2 and r["req_n"] == 3 and r["req"]["id"] == 796
+    assert r["bucket"] == "done" and r["fail_rid"] is None and r["center"] == "ok"
+    # 상태 글은 정렬과 같은 닫힌 시각(14:39)이다 — 머지 나이(요청 갱신 14:30, 「머지됨 30분 전」)가 아니다(#1116)
+    assert r["status"] == "닫힘 · 21분 전"
+
+
+def test_unresolved_failure_on_other_branch_stays_my_turn():
+    reqs = [_req(80, 4, "failed", branch="a"), _req(81, 4, "canceled", branch="b")]
+    r = _one([_issue(4)], merges=reqs)
+    assert r["bucket"] == "me" and r["action"]["kind"] == "retry" and r["action"]["rid"] == 80
+    assert r["prior_fails"] == 1 and r["status"] == "진행 · 실패한 요청 #80"
+
+
+def test_latest_failure_is_retry_with_cross_center():
+    r = _one([_issue(4)], merges=[_req(90, 4, "failed")])
+    assert r["center"] == "f" and r["status"] == "진행 · 실패" and r["fail_rid"] == 90
+
+
+# ── 사슬 접기 ───────────────────────────────────────────────────────────────
+
+def test_chain_members_fold_sessions_requests_and_decisions_into_rep():
+    members = [{"id": 10, "state": "done", "done_at": "2026-10-10T10:00:00"},
+               {"id": 11, "state": "open", "done_at": None}]
+    rep = _issue(11, members=members)
+    rep["_root_id"] = 10
+    sess = [_sess(10, "ended", "done", steps=_phases(설계="d"), bg="cccccccc", start="2026-10-10T09:00:00"),
+            _sess(11, "work", "working", steps=_phases(구현="c"), bg="dddddddd", start="2026-10-14T09:00:00")]
+    got = _rows([rep], sess, [_req(5, 10, "merged")], {10: 1})
+    assert len(got) == 1
+    r = got[0]
+    assert r["key"] == "issue-11" and r["root_id"] == 10 and r["session"]["bg"] == "dddddddd"
+    assert r["req_n"] == 1 and r["decisions"] == 1 and r["bucket"] == "run"
+
+
+def test_sessions_of_unlisted_issues_are_dropped():
+    got = _rows([_issue(1)], [_sess(99, "work", "working")])     # 목록 밖(보관 등) 이슈의 세션은 서지 않는다
+    assert [r["iid"] for r in got] == [1] and got[0]["session"] is None
+
+
+def test_blockers_from_own_chain_are_not_waits():
+    members = [{"id": 1, "state": "open", "done_at": None}, {"id": 2, "state": "open", "done_at": None}]
+    r = _one([_issue(1, members=members)], blockers={1: [2], 2: [77]})
+    assert r["status"] == "대기 · 선행 #77 기다림"
+
+
+# ── 이슈 없는 산 세션 ───────────────────────────────────────────────────────
+
+def test_issueless_live_session_row():
+    s = _sess(None, "work", "sub", bg="eeeeeeee99998888", title="merge-push-gate-latency",
+              status="하위 작업 기다림 3분째 · 남은 8")
+    r = _one([], [s])
+    assert r["key"] == "bg-eeeeeeee" and r["free"] and r["iid"] is None
+    assert _st(r["slices"]) == ["g"] * 5 and r["arcs"] is None and r["arcs_none"] == flow.NO_MERGE_FREE
+    assert r["bucket"] == "run" and r["action"]["kind"] == "terminal" and r["action"]["bg"] == s["bg"]
+    assert r["status"] == "단계 모름 · 하위 작업 3분 · 남은 8"
+
+
+def test_issueless_waiting_session_is_my_turn_sorted_by_wait():
+    s = _sess(None, "wait", "perm", bg="ffffffff", wait_min=4)
+    got = _rows([_issue(1)], [s, _sess(1, "wait", "decision", steps=_phases(설계="w"), wait_min=1)])
+    assert [r["key"] for r in got] == ["bg-ffffffff", "issue-1"]          # 오래 기다린 것 먼저
+    assert got[0]["center"] == "w" and got[0]["status"] == "단계 모름 · 권한 창 4분"
+
+
+def test_issueless_working_session_sorts_after_issue_rows():
+    got = _rows([_issue(1)], [_sess(None, "work", "working", bg="ffffffff"),
+                              _sess(1, "work", "working", bg="11111111")])
+    assert [r["key"] for r in got] == ["issue-1", "bg-ffffffff"]
+
+
+# ── 최근 끝남(이슈 #1116 — 옛 「끝남(오늘)」 경계) ───────────────────────────
+
+@pytest.mark.parametrize("done_at", ["2026-10-13T23:59:59", "2026-10-14T00:00:00", "2026-09-01T10:00:00"])
+def test_recent_done_is_not_cut_by_day(done_at):
+    # 옛 「끝남(오늘)」은 어제 닫힌 것을 버려 아침마다 구획이 비었다 — 이제 날짜로 자르지 않는다
+    got = _rows([_issue(5, "done", done_at=done_at)])
+    assert len(got) == 1 and got[0]["bucket"] == "done" and got[0]["closed_more"] == 0
+
+
+def test_recent_done_keeps_latest_cap_and_counts_the_rest():
+    issues = [_issue(i, "done", done_at=f"2026-10-{i:02d}T10:00:00") for i in range(1, 9)]
+    got = _rows(issues + [_issue(20)])
+    done = [r for r in got if r["bucket"] == "done"]
+    assert [r["iid"] for r in done] == [8, 7, 6, 5, 4] and len(done) == flow.DONE_CAP
+    assert {r["closed_more"] for r in done} == {3}
+    assert [r["iid"] for r in got if r["bucket"] == "wait"] == [20]        # 상한은 최근 끝남에만 건다
+
+
+def test_recent_done_status_uses_the_close_time_it_sorts_by():
+    got = _rows([_issue(1, "done", done_at=TODAY + "T14:23:00"), _issue(2, "done", done_at="2026-10-12T15:00:00")],
+                merges=[_req(7, 2, "merged", updated=TODAY + "T14:50:00")])
+    assert [(r["iid"], r["status"]) for r in got] == [(1, "닫힘 · 37분 전"), (2, "닫힘 · 2일 전")]
+
+
+def test_recent_done_uses_latest_chain_member_close():
+    members = [{"id": 1, "state": "done", "done_at": "2026-10-01T10:00:00"},
+               {"id": 2, "state": "done", "done_at": TODAY + "T09:00:00"}]
+    r = _one([_issue(1, "done", members=members)])
+    assert r["bucket"] == "done" and r["done_at"] == TODAY + "T09:00:00" and r["status"] == "닫힘 · 6시간 전"
+
+
+def test_done_row_action_is_latest_report_else_open():
+    i = _issue(5, "done", done_at=TODAY + "T09:00:00")
+    assert _one([i], reports={5: 42})["action"] == {"kind": "report", "label": "리포트", "iid": 5, "bg": "",
+                                                     "rid": None, "report": 42, "report_iid": 5, "dec_iid": None}
+    r = _one([i])
+    assert r["action"]["kind"] == "open" and r["status"] == "닫힘 · 6시간 전"
+
+
+# ── 행 동작과 상태 글 ───────────────────────────────────────────────────────
+
+# 질문 카드·권한 창·물음·글 승인은 터미널에 붙어 답한다(reply, 「답하기」), 멈춘 회차는 「다시 띄우기」(#1116)
+@pytest.mark.parametrize("kind,act", [("decision", "answer"), ("card", "reply"), ("perm", "reply"),
+                                      ("ask", "reply"), ("held", "reply"), ("relaunch", "relaunch"),
+                                      ("blocked", "open")])
+def test_my_turn_session_actions(kind, act):
+    r = _one([_issue(1)], [_sess(1, "wait", kind, steps=_phases(구현="c"), wait_min=7)])
+    assert r["bucket"] == "me" and r["action"]["kind"] == act and r["action"]["label"] == flow.ACTION_LABEL[act]
+
+
+def test_wait_bucket_launch_and_hold_and_tag_text():
+    assert _one([_issue(1)])["action"]["kind"] == "launch"
+    assert _one([_issue(1)])["status"] == "대기"
+    assert _one([_issue(1, "hold")])["status"] == "대기 · 보류"
+    assert _one([_issue(1, tags="x,wait:push")])["status"] == "대기 · push 기다림"
+
+
+def test_status_head_is_current_step_name():
+    cases = [
+        (_rows([_issue(1)], [_sess(1, "work", "working", steps=_phases(설계="d", 구현="c"), status="일하는 중")]),
+         "구현"),
+        (_rows([_issue(1)], merges=[_req(1, 1, "running")]), "진행"),
+        (_rows([_issue(1)], merges=[_req(1, 1, "waiting")]), "등록"),
+        (_rows([_issue(1)], [_sess(1, "work", "working", steps=_phases(머지="c"))]), "머지"),
+    ]
+    for got, head in cases:
+        assert got[0]["step"] == head and got[0]["status"].split(" · ")[0] == head
+
+
+def test_work_text_drops_still_suffix():
+    r = _one([_issue(1)], [_sess(1, "work", "quiet", steps=_phases(구현="c"), status="조용함 1시간 5분째")])
+    assert r["status"] == "구현 · 조용함 1시간 5분"
+
+
+def test_old_cut_round_flag_for_list_fold():
+    r = _one([_issue(1)], [_sess(1, "wait", "relaunch", steps=_phases(설계="d"), wait_min=1441)])
+    assert r["old_relaunch"] is True
+
+
+def test_my_turn_sort_answers_first_then_recent_cut_round():
+    issues = [_issue(1), _issue(2), _issue(3)]
+    sess = [_sess(1, "wait", "relaunch", wait_min=100, bg="11111111"),
+            _sess(2, "wait", "decision", wait_min=5, bg="22222222"),
+            _sess(3, "wait", "card", wait_min=50, bg="33333333")]
+    assert [r["iid"] for r in _rows(issues, sess)] == [3, 2, 1]
+
+
+# ── 재료 모으기(DB) ─────────────────────────────────────────────────────────
+
+def test_collect_and_build_from_db(monkeypatch):
+    import sessionlist as sl
+    from helpers import new_issue
+    conn = tracker.connect()
+    try:
+        root = new_issue(conn, "뿌리")
+        child = new_issue(conn, "후속")
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (root, child))
+        conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", ("2026-10-01T10:00:00", root))
+        conn.execute("INSERT INTO merge_request(issue_id,repo,branch,base,green,state,detail,created,updated)"
+                     " VALUES (?,?,?,?,?,?,?,?,?)",
+                     (root, "edge", "b", "develop", "", "waiting", "", "2026-10-14T10:00:00", "2026-10-14T10:00:00"))
+        conn.commit()
+        monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
+        got, notes, stale = flow.build(conn, now=NOW)
+        mine = [r for r in got if r["iid"] in (root, child)]
+        assert len(mine) == 1 and mine[0]["iid"] == child and mine[0]["root_id"] == root
+        assert mine[0]["bucket"] == "me" and mine[0]["action"]["kind"] == "approve"
+        assert (notes, stale) == ([], "")
+    finally:
+        conn.close()
+
+
+def test_chain_index_matches_chain_root_id():
+    from helpers import new_issue
+    conn = tracker.connect()
+    try:
+        a, b, c = (new_issue(conn, t) for t in "abc")
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (b, c))
+        conn.commit()
+        idx = tracker.chain_index(conn)
+        for i in (a, b, c):
+            assert idx[i][0] == tracker.chain_root_id(conn, i) == a
+    finally:
+        conn.close()
+
+
+# ── 회차보다 앞선 요청(#1085·#1082 「완료 · 하위 작업 12분」) ─────────────────
+
+def _req_at(rid, iid, state, created, *, branch="b"):
+    r = _req(rid, iid, state, branch=branch)
+    r["created"] = created
+    return r
+
+
+def test_request_older_than_latest_round_does_not_drive_merge_axis():
+    # 사슬 앞 구성원이 머지된 뒤 새 회차가 일하는 중 — 머지 축은 「대기」(지금 일의 요청은 아직 없다)
+    members = [{"id": 10, "state": "done", "done_at": "2026-10-13T18:00:00"},
+               {"id": 11, "state": "open", "done_at": None}]
+    rep = _issue(11, members=members)
+    sess = [_sess(11, "work", "sub", steps=_phases(), status="하위 작업 기다림 12분째",
+                  start="2026-10-14T13:00:00")]
+    r = _one([rep], sess, [_req_at(5, 10, "merged", "2026-10-13T17:00:00")])
+    assert _st(r["arcs"]) == ["q", "u", "u", "u"] and r["center"] == ""
+    assert r["req"] is None and r["req_n"] == 1
+    assert r["bucket"] == "run" and r["step"] != "완료" and not r["status"].startswith("완료")
+    assert _st(r["slices"]) == ["u"] * 5                  # 요청이 없으니 아직을 건너뜀으로 접지 않는다
+
+
+def test_request_made_during_latest_round_still_drives_merge_axis():
+    sess = [_sess(1, "work", "working", steps=_phases(구현="d"), start="2026-10-14T09:00:00")]
+    r = _one([_issue(1)], sess, [_req_at(7, 1, "running", "2026-10-14T09:00:00")])
+    assert _st(r["arcs"]) == ["d", "d", "c", "u"] and r["step"] == "진행" and r["req"]["id"] == 7
+
+
+def test_stale_request_rule_keeps_unresolved_failure_visible():
+    # 앞선 실패는 해소 전까지 내 차례 — 새 회차가 시작했다고 실패를 숨기지 않는다
+    sess = [_sess(1, "ended", "done", steps=_phases(구현="d"), start="2026-10-14T13:00:00")]
+    r = _one([_issue(1)], sess, [_req_at(7, 1, "failed", "2026-10-14T10:00:00")])
+    assert _st(r["arcs"]) == ["q", "u", "u", "u"]
+    assert r["bucket"] == "me" and r["action"]["kind"] == "retry" and r["fail_rid"] == 7
+
+
+def test_closed_row_keeps_its_merge_history_even_after_a_later_round():
+    sess = [_sess(1, "ended", "done", steps=_phases(리포트="d"), start="2026-10-14T13:00:00")]
+    r = _one([_issue(1, "done", done_at=TODAY + "T14:00:00")], sess,
+             [_req_at(7, 1, "merged", "2026-10-14T10:00:00")])
+    assert _st(r["arcs"]) == ["d", "d", "d", "ok"] and r["bucket"] == "done"
+
+
+# ── 「오래 끊긴 회차」 접이에는 다시 띄우기만(이슈 #1117 — 옛 「오래 멈춘 회차」) ───────────────
+
+@pytest.mark.parametrize("extra,act", [
+    ({"merges": [_req(9, 1, "waiting")]}, "approve"),
+    ({"merges": [_req(9, 1, "failed")]}, "retry"),
+    ({"dcounts": {1: 1}}, "answer"),
+])
+def test_old_cut_round_with_human_work_is_not_folded_and_acts_on_that_work(extra, act):
+    sess = [_sess(1, "wait", "relaunch", steps=_phases(설계="d"), wait_min=5000, start="2026-10-10T09:00:00")]
+    merges = [dict(m, created="2026-10-14T10:00:00") for m in extra.get("merges", [])]
+    r = _one([_issue(1)], sess, merges, extra.get("dcounts"))
+    assert r["bucket"] == "me" and r["old_relaunch"] is False
+    assert r["action"]["kind"] == act
+
+
+def test_old_cut_round_alone_is_folded():
+    sess = [_sess(1, "wait", "relaunch", steps=_phases(설계="d"), wait_min=5000)]
+    r = _one([_issue(1)], sess)
+    assert r["old_relaunch"] is True and r["action"]["kind"] == "relaunch"
+
+
+def test_collect_does_not_wait_for_a_cold_session_list(monkeypatch):
+    """세션 목록 캐시가 아예 없으면(첫 기동) `flow.collect` 는 조립을 기다리지 않는다 — 빈 세션 행과 「모으는 중」
+    알림(`data-pending`, flow.js 가 5초 뒤 다시 받는다)으로 그리고 조립은 백그라운드에 건다(태스크 10 실측: 맨
+    `/issues` 첫 요청 4.7초)."""
+    import cache
+    import sessionlist as sl
+    kicked = []
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch: kicked.append(name))
+    monkeypatch.setattr(sl, "list_rows_with_hidden",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("동기 조립을 불렀다")))
+    conn = tracker.connect()
+    try:
+        got = flow.collect(conn)
+        assert got["sess_rows"] == [] and got["stale"] == sl.PENDING and "data-pending" in sl.PENDING
+        assert kicked == ["sl-list-0"]
+        # 세션 목록 화면은 그대로 기다린다(그 화면은 세션 행이 본문 전부다)
+        with pytest.raises(AssertionError):
+            sl._assembled(False, None)
+    finally:
+        conn.close()
+
+
+def test_flow_js_chases_a_pending_list():
+    import ui
+    js = ui.FLOW_JS
+    assert "[data-pending]" in js and "chased >= 6" in js and "5000" in js
+
+
+# ── 리뷰 반영(#1082) — 회차 앞 진행 중 요청, 뒤가 진행 중인 실패, 답할 구성원, 끝남 정렬 ─────────
+
+def test_in_flight_request_of_earlier_member_survives_the_round_filter():
+    # 앞 구성원 A 의 승인 대기 요청은 뒤 구성원 B 의 회차가 시작했어도 사람 몫이다 — 「승인」이 사라지면 안 된다
+    members = [{"id": 10, "state": "done", "done_at": "2026-10-13T18:00:00"},
+               {"id": 11, "state": "open", "done_at": None}]
+    rep = _issue(11, members=members)
+    sess = [_sess(11, "work", "working", steps=_phases(설계="c"), start="2026-10-14T13:00:00")]
+    r = _one([rep], sess, [_req_at(5, 10, "waiting", "2026-10-13T17:00:00")])
+    assert r["bucket"] == "me" and r["action"]["kind"] == "approve" and r["action"]["rid"] == 5
+    assert r["req"]["id"] == 5 and _st(r["arcs"]) == ["d", "w", "u", "u"]
+
+
+def test_failure_followed_by_running_request_on_same_branch_is_not_retry():
+    # 793 실패 뒤 같은 브랜치 796 이 도는 중 — 재시도를 내면 같은 브랜치 요청이 하나 더 선다
+    reqs = [_req(793, 4, "failed"), _req(796, 4, "running")]
+    r = _one([_issue(4)], merges=reqs)
+    assert r["bucket"] == "run" and r["action"]["kind"] == "log" and r["action"]["rid"] == 796
+    assert r["prior_fails"] == 1 and r["fail_rid"] is None
+
+
+def test_failure_followed_by_another_failure_retries_the_later_one():
+    reqs = [_req(793, 4, "failed"), _req(796, 4, "failed")]
+    r = _one([_issue(4)], merges=reqs)
+    assert r["bucket"] == "me" and r["action"]["kind"] == "retry" and r["action"]["rid"] == 796
+    assert r["prior_fails"] == 1 and r["fail_rid"] == 796
+
+
+def test_answer_action_carries_the_member_that_owns_the_open_decision():
+    members = [{"id": 10, "state": "done", "done_at": "2026-10-13T18:00:00"},
+               {"id": 11, "state": "open", "done_at": None}]
+    r = _one([_issue(11, members=members)], dcounts={10: 1})
+    assert r["action"]["kind"] == "answer" and r["action"]["dec_iid"] == 10
+
+
+def test_done_bucket_sorts_by_latest_member_close_not_request_update():
+    a = _issue(1, "done", done_at=TODAY + "T09:00:00")
+    b = _issue(2, "done", done_at=TODAY + "T12:00:00")
+    # 일찍 닫힌 1 의 요청이 늦게 갱신됐다 — 정렬은 닫힌 시각(늦게 닫힌 2 가 먼저)
+    got = _rows([a, b], merges=[_req(7, 1, "merged", updated=TODAY + "T14:00:00"),
+                                _req(8, 2, "merged", updated=TODAY + "T11:00:00")])
+    assert [r["iid"] for r in got] == [2, 1]
+
+
+def test_cold_list_says_collection_failed_after_repeated_background_failures(monkeypatch, tmp_path):
+    import cache
+    import sessionlist as sl
+    monkeypatch.setattr(cache, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cache, "_FAILS", {})
+
+    def boom():
+        raise RuntimeError("조립 실패")
+    for _ in range(2):
+        cache._refresh_async("k-boom", boom)
+        for t in __import__("threading").enumerate():
+            if t.name == "cache-swr-k-boom":
+                t.join(5)
+    assert cache.fail_info("k-boom") == (2, "조립 실패")
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch: None)
+    monkeypatch.setattr(cache, "_FAILS", {"sl-list-0": (2, "조립 실패")})
+    (_rows_, stale) = sl._assembled(False, None, wait=False)
+    assert stale != sl.PENDING and "data-pending" not in stale and "모으지 못했다" in stale and "조립 실패" in stale
+    monkeypatch.setattr(cache, "_FAILS", {"sl-list-0": (1, "조립 실패")})
+    assert sl._assembled(False, None, wait=False)[1] == sl.PENDING     # 한 번 실패는 아직 모으는 중
+
+
+# ── 이슈 #1117 — 끝난 모양으로 구획을 다시 가른다(spec 1113 §4.1 「구획 규칙」, §4.4 두 층) ──────────────
+
+def test_normal_done_round_goes_to_recent_done_upper_layer():
+    r = _one([_issue(1)], [_done_round(1, detail="판 2 머지 등록")])
+    assert (r["bucket"], r["layer"]) == ("done", "round")
+    assert r["status"] == "회차 끝 · 2시간 전 · 판 2 머지 등록"
+    assert r["action"]["kind"] == "open" and r["hot"] is False and r["center"] == ""
+    assert _one([_issue(1)], [_done_round(1)], reports={1: 9})["action"]["kind"] == "report"
+    assert r["next_bg"] == "d0ne0000"                      # ⋯ 메뉴 「다음 회차 띄우기」의 회차
+
+
+def test_normal_done_round_six_days_ago_still_stands_in_upper_layer():
+    """6일 전 정상 종료한 열린 이슈 회차 — 세션 목록 3일 창 예외(f1)로 실린 행이 위층에 선다."""
+    r = _one([_issue(1)], [_done_round(1, job_at=_ago_iso(days=6, hours=18))])
+    assert (r["bucket"], r["layer"]) == ("done", "round") and r["status"].startswith("회차 끝 · 6일 18시간 전")
+
+
+@pytest.mark.parametrize("age,bucket", [(dict(days=7, minutes=-1), "done"), (dict(days=7), "done"),
+                                        (dict(days=7, minutes=1), "wait")])
+def test_round_end_window_is_seven_times_twenty_four_hours_from_job_update(age, bucket):
+    r = _one([_issue(1)], [_done_round(1, job_at=_ago_iso(**age))])
+    assert r["bucket"] == bucket
+
+
+def test_normal_done_round_older_than_seven_days_waits():
+    r = _one([_issue(1)], [_done_round(1, job_at=_ago_iso(days=8, hours=3), steps=_phases(구현="d"))])
+    assert r["bucket"] == "wait" and r["status"] == "구현 · 회차 끝 8일"
+    assert r["action"]["kind"] == "launch" and r["next_bg"] == "d0ne0000"
+
+
+def test_many_closed_chains_do_not_push_round_end_rows_out():
+    closed = [_issue(i, "done", done_at=_ago_iso(minutes=i)) for i in range(10, 18)]
+    opens = [_issue(1), _issue(2)]
+    got = _rows(opens + closed, [_done_round(1, bg="d0ne0001", job_at=_ago_iso(days=3)),
+                                 _done_round(2, bg="d0ne0002", job_at=_ago_iso(hours=1))])
+    done = [r for r in got if r["bucket"] == "done"]
+    # 위층(회차 끝)은 늦게 끝난 순으로 모두, 아래층(닫힘)은 늦게 닫힌 5개 — 위층이 먼저다
+    assert [(r["iid"], r["layer"]) for r in done] == [(2, "round"), (1, "round")] + \
+        [(i, "closed") for i in (10, 11, 12, 13, 14)]
+    assert {r["closed_more"] for r in done if r["layer"] == "closed"} == {3}
+    assert not [r for r in got if r["bucket"] == "wait"]
+
+
+def test_stopped_round_waiting_on_a_question_is_my_turn():
+    r = _one([_issue(1)], [_stopped_round(1, last_state="blocked", steps=_phases(계획="d"))])
+    assert r["bucket"] == "me" and r["status"] == "계획 · 물음 · 세움 4일"
+    assert r["action"]["kind"] == "reply" and r["action"]["label"] == "답하기" and r["center"] == "w"
+
+
+def test_stopped_round_waits_with_launch():
+    r = _one([_issue(1)], [_stopped_round(1, steps=_phases(설계="d"))])
+    assert r["bucket"] == "wait" and r["status"] == "설계 · 세움 4일"
+    assert r["action"]["kind"] == "launch" and r["next_bg"] is None
+    young = _one([_issue(1)], [_stopped_round(1, job_at=_ago_iso(hours=3, minutes=5))])
+    assert young["status"].endswith("세움 3시간 5분")
+
+
+@pytest.mark.parametrize("srow", [_done_round(1), _stopped_round(1), _sess(1, "wait", "relaunch", wait_min=30)])
+@pytest.mark.parametrize("state", ["approved", "running"])
+def test_approved_or_running_merge_beats_an_ended_round(srow, state):
+    """승인됐거나 도는 머지는 끝난 회차 위에서도 진행 중이다 — 옛 판정은 멈춘 회차가 이겨 「띄우기」를 냈다."""
+    r = _one([_issue(1)], [srow], [_req(5, 1, state, updated=_ago_iso(minutes=5))])
+    assert r["bucket"] == "run" and r["action"]["kind"] == "log"
+
+
+def test_waiting_merge_and_open_decision_still_win_over_an_ended_round():
+    assert _one([_issue(1)], [_done_round(1)], [_req(5, 1, "waiting")])["action"]["kind"] == "approve"
+    assert _one([_issue(1)], [_done_round(1)], dcounts={1: 1})["action"]["kind"] == "answer"
+    assert _one([_issue(1)], [_stopped_round(1)], [_req(5, 1, "failed")])["action"]["kind"] == "retry"
+
+
+def test_live_session_whose_turn_ended_goes_to_upper_layer():
+    r = _one([_issue(1)], [_turn_done(1, detail="다음 지시 기다림")])
+    assert (r["bucket"], r["layer"]) == ("done", "round")
+    assert r["status"] == "회차 끝 · 1시간 전 · 다음 지시 기다림"
+    assert r["action"]["kind"] == "open" and r["next_bg"] is None    # 산 세션이라 다음 회차를 띄울 수 없다
+
+
+def test_quiet_live_session_still_working_stays_running():
+    r = _one([_issue(1)], [_sess(1, "work", "quiet", job="working", status="조용함 20분째")])
+    assert r["bucket"] == "run" and r["action"]["kind"] == "terminal"
+
+
+def test_turn_ended_live_session_of_a_closed_issue_is_in_the_closed_layer():
+    r = _one([_issue(1, "done", done_at=_ago_iso(minutes=10))], [_turn_done(1)])
+    assert (r["bucket"], r["layer"]) == ("done", "closed") and r["status"] == "닫힘 · 10분 전"
+
+
+def test_turn_ended_live_session_older_than_seven_days_waits_with_terminal():
+    r = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(days=9))])
+    assert r["bucket"] == "wait" and r["status"].endswith("회차 끝 9일") and r["action"]["kind"] == "terminal"
+
+
+def test_issueless_rows_keep_todays_rule():
+    """이슈 없는 bg 행은 이 규칙 밖이다 — 턴이 끝나도 진행 중, 물음이면 내 차례(닫을 이슈가 없다)."""
+    got = _rows([], [_turn_done(None, bg="ffff0001"), _sess(None, "wait", "ask", bg="ffff0002", wait_min=3)])
+    assert {r["key"]: r["bucket"] for r in got} == {"bg-ffff0001": "run", "bg-ffff0002": "me"}
+
+
+def test_cut_round_is_my_turn_relaunch():
+    r = _one([_issue(1)], [_sess(1, "wait", "relaunch", wait_min=30)])
+    assert r["bucket"] == "me" and r["action"]["kind"] == "relaunch" and r["next_bg"] is None
+
+
+# ── 리뷰 반영(#1117) — 나이 모름, 산 세션의 회차 끝 시각, 진행 중으로 간 끊긴 회차의 칸 ─────────────────
+
+# 끝난 시각을 모르면 7일 창 안인지 모른다 — 위층에 못 서고 대기로 간다. 나이 자리는 비우되 빈칸을 남기지 않는다
+@pytest.mark.parametrize("srow,want", [
+    (_done_round(1, job_at="", detail="판 끝"), "대기 · 회차 끝"),
+    (_done_round(1, job_at=""), "대기 · 회차 끝"),
+    (_stopped_round(1, job_at=""), "세움"),
+    (_stopped_round(1, job_at="", last_state="blocked"), "물음 · 세움"),
+])
+def test_unknown_end_time_drops_the_age_cleanly(srow, want):
+    r = _one([_issue(1)], [srow])
+    assert r["status"].endswith(want) and not r["status"].endswith(" ") and "  " not in r["status"]
+
+
+def test_live_turn_end_age_uses_the_timeline_time_of_the_quiet_judgement():
+    """산 세션의 회차 끝 시각은 조용함 판정과 같은 타임라인 마지막 줄 시각이다 — 잡 updatedAt 은 타임라인 없이도 간다."""
+    r = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(minutes=5), last_at=_ago_iso(hours=3))])
+    assert r["status"].startswith("회차 끝 · 3시간 전") and r["end_at"] == _ago_iso(hours=3)
+    old = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(minutes=5), last_at=_ago_iso(days=8))])
+    assert old["bucket"] == "wait"
+
+
+def test_cut_round_moved_to_running_by_a_merge_draws_no_my_turn_cell():
+    sess = [_sess(1, "wait", "relaunch", steps=_phases(설계="d", 계획="d"), wait_min=30)]
+    r = _one([_issue(1)], sess, [_req(5, 1, "running", updated=_ago_iso(minutes=5))])
+    assert r["bucket"] == "run" and not {"h", "w"} & set(_st(r["slices"]))
+    assert r["center"] != "w"

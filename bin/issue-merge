@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""issue-merge — 병합 세션이 재작성한 이슈를 등록한다(이슈 #70 3항).
+
+    bin/issue-merge <id1,id2,...> "<병합 제목>" [--body <텍스트> | --body-file <경로>]
+
+서버(관제소)가 이 한 번의 호출로 ① 병합 이슈를 만들고(태그·프로젝트 연결
+합집합 승계) ② 원본들을 완료 처리하고 ③ 롤백용으로 원본의 이전 상태를
+박제한다. 원본을 따로 issue-close 로 닫지 마라 — 이 명령이 이미 닫는다.
+
+토큰과 주소는 `config.cli_token` 이 찾는다 — `WATCHDOG_TOKEN`(주소는 `WATCHDOG_OPS`, 기본값
+config.OPS_SVC_BASE), 실행기가 띄운 세션이면 그 세션 토큰 파일(주소는 실행기 설정의 `console`),
+아니면 `~/.watchdog/token` — issue-followup 과 같은 관례다."""
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = ('usage: issue-merge <id1,id2,...> "<병합 제목>" '
+         '[--body <텍스트> | --body-file <경로>]')
+
+
+def parse_args(argv):
+    """(srcs, title, body). 형식이 어긋나면 usage 로 죽는다 — issue-followup
+    과 같은 판단(조용한 오해석보다 시끄러운 실패)."""
+    args = argv[1:]
+    body = ""
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--body", "--body-file"):
+            if i + 1 >= len(args):
+                sys.exit(USAGE)
+            if a == "--body":
+                body = args[i + 1]
+            else:
+                try:
+                    with open(args[i + 1], encoding="utf-8") as f:
+                        body = f.read()
+                except OSError as e:
+                    sys.exit(f"본문 파일을 못 읽었다: {e}")
+            i += 1
+        elif a.startswith("--") or cli_option_shaped(a):
+            sys.exit(USAGE)
+        else:
+            rest.append(a)
+        i += 1
+    if len(rest) != 2 or not rest[1].strip():
+        sys.exit(USAGE)
+    ids = [s for s in rest[0].split(",") if s]
+    if len(ids) < 2 or not all(s.isdecimal() for s in ids):
+        sys.exit("병합은 이슈 번호 2개 이상 콤마 목록이다 — " + USAGE)
+    return rest[0], rest[1].strip(), body
+
+
+def main(argv):
+    if cli_wants_help(argv[1:]):
+        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return
+    srcs, title, body = parse_args(argv)
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    path = "/issues/merge?" + urllib.parse.urlencode(
+        {"srcs": srcs, "title": title})
+    # 출처 헤더(이슈 #619) — issue-followup 과 같은 관례.
+    try:
+        with cli_request("issue-merge", path, data=body.encode("utf-8"), method="POST",
+                         timeout=30, resolved=(token, base)) as resp:
+            text = resp.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace").strip()
+        sys.exit(f"등록하지 못했다 {e.code}: {detail[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    print(text)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

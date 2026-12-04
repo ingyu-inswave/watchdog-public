@@ -1,0 +1,107 @@
+/* Ctrl+K — 검색 창의 「동작」(이슈 #1409 T11, UX 결정 3). 옛 팔레트 창(#780)은 걷었다. 여기 남은 것은 동작의 재료다:
+   포커스한 행의 동작(「이 행」)과 이 화면의 버튼(「이 화면」)을 모으고(collect), 고른 동작을 마우스로 누를 때와
+   똑같이 누른다(run). 관제소 화면·새 이슈는 창이 0층 자료(/search/layer0 — 팔레트 자료와 같은 화면 목록·번호 문법)로
+   그리고, 이슈는 기록 종류가 맡는다(결정 3 — 옮기지 않는다). 옛 팔레트 조건의 새 자리는
+   tests/test_palette.py 의 `test_palette_conditions_moved` 가 이름으로 대응한다. */
+(function(){
+  var ka=window._keyActs;
+  if(window._palette||!ka)return;
+  var ACT='button, summary, label.btn, a.btn, input[type=submit], input[type=button]';
+
+  /* 버튼꼴 요소 모으기. 보임 판정은 keys.js 의 행 모집단과 같은 규칙에 visibility 를 더한다 — 그려진 상자가 있고(getClientRects)
+     접힌 details·숨김 조상 안이 아니며(checkVisibility) visibility:hidden 도 아니다(옵션 — 닫힌 뒤에도 내용을 품은 채
+     숨는 하단 시트 같은 것을 거른다. 앞 이름은 새 엔진, 뒤 이름은 옛 엔진이 읽는다). 이 크로뮴은 닫힌 details 안 요소에도
+     상자를 남기므로 둘 다 본다(판정 T12-o). 예외는 포커스한 행의 닫힌 행 메뉴 몸통 하나다(inClosedMenu). */
+  function visible(el){
+    return el.getClientRects().length>0&&
+      (!el.checkVisibility||el.checkVisibility({visibilityProperty:true,checkVisibilityCSS:true}));
+  }
+  function label(el){
+    var c=el.cloneNode(true);
+    Array.prototype.forEach.call(c.querySelectorAll('.msr'),function(x){x.remove();});
+    var t=(c.textContent||'').replace(/\s+/g,' ').trim();
+    if(!t&&el.tagName==='INPUT')t=(el.value||'').trim();
+    if(!t)t=el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('data-tip')||'';
+    return t.replace(/\s+/g,' ').trim();
+  }
+  function dest(el){
+    if(el.tagName==='A')return 'a:'+(el.getAttribute('href')||'');
+    var f=el.form||(el.closest&&el.closest('form'));
+    return f?'f:'+(f.getAttribute('action')||''):'';
+  }
+  function risky(el){
+    if(el.matches('.stop,.danger'))return true;
+    var f=el.form||el.closest('form');
+    return !!(f&&/confirm\(/.test(f.getAttribute('onsubmit')||''));
+  }
+  function keyOf(el){
+    var ks=ka.keys||[];
+    for(var i=0;i<ks.length;i++)if(el.matches(ks[i][0]))return ks[i][1];
+    return '';
+  }
+  function inClosedMenu(el){
+    var d=el.closest('details.rowmenu');
+    return !!d&&!d.open&&!!el.closest('.rmenu');
+  }
+  function rowCtx(r){
+    var a=ka.linkOf(r);
+    var m=a&&/\/issues\/(\d+)/.exec(a.getAttribute('href')||'');
+    if(m)return '#'+m[1];
+    /* 타일은 이름 칸(.bt-name)이 있다 — 통째로 읽으면 아이콘 리거처 글자(play_circle)가 섞인다(#1078 리뷰) */
+    return ((r.querySelector('.row-name, .bt-name')||r).textContent||'').replace(/\s+/g,' ').trim().slice(0,20);
+  }
+  /* 창을 여는 순간 포커스가 있던 요소(back)의 행 동작이 먼저, 그다음 문서의 버튼 — 같은 이름·같은 목적지는 한 번(앞의 것).
+     행은 창의 행 꼴(kind 'act', `_act` 에 요소, `_grp` 에 「이 행」·「이 화면」)이다. */
+  function collect(back){
+    var out=[],seen={},backRow=back?ka.rowOf(back):null;
+    function add(el,ctx,grp){
+      var n=label(el);if(!n)return;
+      var k=n+'\n'+dest(el);if(seen[k])return;seen[k]=1;
+      var hint=keyOf(el);
+      out.push({kind:'act',key:'p:'+location.pathname+'\n'+n,title:ctx?n+' ('+ctx+')':n,_act:el,_grp:grp,
+                danger:risky(el),tail:hint?'단축키 '+hint:null});
+    }
+    if(backRow&&document.contains(backRow)){
+      var ctx=rowCtx(backRow);
+      /* 옮기기 버튼의 구획 경계 disabled 는 메뉴가 열릴 때 rowmenu.js 가 맞춘다 — 닫힌 메뉴를 모으기 전에 같은 계산을
+         부른다(spec 3b: disabled 는 뺀다). */
+      var rm=backRow.querySelector('details.rowmenu');
+      if(rm&&!rm.open&&window._reorder&&window._reorder.sync)window._reorder.sync(rm);
+      Array.prototype.forEach.call(backRow.querySelectorAll(ACT),function(el){
+        if(el.disabled)return;
+        if(!visible(el)&&!inClosedMenu(el))return;
+        add(el,ctx,'이 행');
+      });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll(ACT),function(el){
+      if(el.disabled||!visible(el))return;
+      if(el.closest('nav,.drawer,.sw-layer,.sw-sheet,[data-swpage]'))return;
+      if(ka.rowOf(el))return;
+      add(el,'','이 화면');
+    });
+    return out;
+  }
+  /* 창이 닫히고 기억한 자리로 포커스가 돌아간 뒤 부른다 — 확인 창과 연타 가드는 마우스로 누를 때와 똑같이 탄다(spec 3b
+     실행). 닫힌 행 메뉴 몸통 안 요소면 메뉴를 먼저 연다. 접기·행 메뉴의 summary 는 열지 않는다(곧이은 click 이 기본 동작으로
+     다시 닫는다) — 포커스를 준 채 눌러야 행 메뉴 스크립트가 열림에서 첫 활성 항목으로 포커스를 옮긴다(spec 3i, 판정 T12-a). */
+  function run(el){
+    if(!el||!document.contains(el))return;
+    var d=el.closest('.rmenu')&&el.closest('details.rowmenu');
+    if(d&&!d.open)d.open=true;
+    if(el.matches('summary'))el.focus({preventScroll:true});
+    el.click();
+  }
+  window._palette={collect:collect,run:run};
+
+  /* 캡처 단계에서 받는다 — 입력칸 안에서도 Ctrl+K(맥 Cmd+K). 글자 판정은 keys.js 의 ch() 를 그대로 쓴다:
+     한글 자판이면 물리 키 코드로 읽고, key 가 출력 가능한 ASCII 면 그 글자다(판정 T12-k). 창이 「동작」으로 열려 있으면
+     닫고, 다른 종류로 열려 있으면 「동작」으로 바꾼다. */
+  document.addEventListener('keydown',function(e){
+    if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&ka.ch(e)==='k'){
+      var sw=window._sw;if(!sw)return;
+      e.preventDefault();e.stopPropagation();
+      if(e.repeat)return;
+      if(sw.isOpen()&&sw.tab()==='act')sw.close();else sw.open('act');
+    }
+  },true);
+})();

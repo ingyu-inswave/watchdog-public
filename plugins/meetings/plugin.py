@@ -1,0 +1,103 @@
+"""meetings 팀 플러그인(이슈 #947 판 E) — 회의록, 메모, 회의록 메일 공유, STT 인제스트.
+
+라우트는 정확 셋(목록, 업로드 둘), 접두 둘(상세·녹음 조각, 메모 상세), 술어 둘(회의록·메모 동작)이다.
+검색 갈래 둘, 번호 점프 제공자, 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
+
+동작 술어는 옛 콘솔 사슬의 허용 목록 그대로다 — 목록 밖 꼬리(`…/rerun/`)는 표가 모르는 주소라
+토큰 검사 전에 404 다(라우트 골든). 동작 이름은 꼬리로 가른다(옛 사슬과 같이 `endswith`) — 앞을
+`/` 로 쪼개면 id 자리에 `/` 가 든 주소가 500 이 된다. 토큰 검사는 콘솔의 플러그인 POST 어댑터가 한다."""
+import meetings
+import memos
+import share
+import ui
+
+# (꼬리, 처리) — 옛 사슬의 갈래 순서 그대로다. 꼬리끼리 겹치지 않는다. 처리 함수는 부를 때 모듈에서
+# 찾는다(옛 사슬처럼) — 테스트가 `meetings.handle_*` 를 갈아 끼우면 라우트도 따라간다.
+_M = (("/rerun", lambda mid, form: meetings.handle_rerun(mid)),
+      ("/speakers/name", lambda mid, form: meetings.handle_name_speaker(mid, form)),
+      ("/terms/add", lambda mid, form: meetings.handle_add_term(mid, form)),
+      ("/to-issues", lambda mid, form: meetings.handle_to_issues(mid, form)),
+      ("/reviewed", lambda mid, form: meetings.handle_reviewed(mid, form)),
+      ("/share", lambda mid, form: share.handle_share(mid, form)),
+      ("/delete", lambda mid, form: meetings.handle_delete(mid)))
+_N = (("/rerun", lambda mid, form: memos.handle_rerun(mid)),
+      ("/to-issues", lambda mid, form: memos.handle_to_issues(mid, form)),
+      ("/delete", lambda mid, form: memos.handle_delete(mid)))
+
+
+def _pred(prefix, acts):
+    tails = tuple(t for t, _fn in acts)
+    upload = prefix + "upload"
+    return lambda path: path.startswith(prefix) and path != upload and path.endswith(tails)
+
+
+def _action(prefix, acts):
+    def run(path, form):
+        for tail, fn in acts:
+            if path.endswith(tail):
+                return fn(path[len(prefix):-len(tail)], form)
+        raise LookupError(path)          # 술어가 거른 주소만 온다
+    return run
+
+
+def _wrap(fn):
+    """`(code, body, loc)` 핸들러 → 플러그인 POST 응답. loc 이 있으면 302(PRG)."""
+    def page(path, form, token=""):
+        code, body, loc = fn(path, form)
+        return (302, loc, "redirect") if loc else (code, body, None)
+    return page
+
+
+def _list(path, q, token=""):
+    return 200, meetings.render_list_page(token), None
+
+
+def _meeting_get(path, q, token=""):
+    rest = path[len("/meetings/"):]
+    if "/clip/" in rest:
+        mid, _, clip = rest.partition("/clip/")
+        data = meetings.read_clip(mid, clip)
+        if data is None:
+            return 404, ui.not_found_page(path), None
+        return 200, data, "audio/wav"
+    code, body = meetings.render_detail_page(rest, token)
+    return code, body, None
+
+
+def _memo_get(path, q, token=""):
+    code, body = memos.render_detail_page(path[len("/memos/"):], token)
+    return code, body, None
+
+
+class _Jump:
+    """번호 점프의 회의록 갈래(`M<n>`) — 핵심 `jump` 가 `PROVIDERS["meeting_jump"]` 로 부른다."""
+
+    @staticmethod
+    def find(n):
+        mid = meetings.find_by_no(n)
+        meta = meetings.load_meta(mid) if mid else None
+        if meta is None:
+            return None
+        title = meetings._subject_of(mid, meta) or meta.get("title") or "회의록"
+        return (title, "회의록 · " + str(meta.get("created") or ""), f"/meetings/{mid}")
+
+
+def register(reg):
+    reg.get("/meetings", _list)
+    reg.prefix("/meetings/", _meeting_get)
+    reg.prefix("/memos/", _memo_get)
+    reg.post("/meetings/upload", _wrap(lambda p, f: meetings.handle_upload(f)),
+             max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
+    reg.post("/memos/upload", _wrap(lambda p, f: memos.handle_upload(f)))
+    reg.post_match(_pred("/meetings/", _M), _wrap(_action("/meetings/", _M)),
+                   label="/meetings/<id>/rerun")
+    reg.post_match(_pred("/memos/", _N), _wrap(_action("/memos/", _N)),
+                   label="/memos/<id>/rerun")
+    reg.menu("/docs", "/meetings", "회의록", "mic", after=None, hotkey="t")
+    reg.provider("meeting_jump", _Jump)
+    reg.search_source("회의록", meetings.list_meetings,
+                      lambda mid: meetings.read_text(mid, "notes.md"), "/meetings")
+    reg.search_source("메모", memos.list_memos,
+                      lambda mid: memos.read_text(mid, "notes.md"), "/memos")
+    reg.backup("tree", "meetings", lambda: meetings.MEETINGS_DIR)
+    reg.backup("tree", "memos", lambda: memos.MEMOS_DIR)

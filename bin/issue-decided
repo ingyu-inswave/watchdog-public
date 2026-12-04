@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""issue-decided — 세션이 스스로 정한 갈림길을 관제소에 남긴다(이슈 #457).
+
+    bin/issue-decided <이슈> "<갈림길>" --chose "<고른 길>" [--over "<안 고른 길>"]... [--why "<근거>"]
+        [--step <설계|계획|구현|리뷰|리포트|머지>]
+
+`issue-answer --via-session` 과 헷갈리지 마라. 그건 **사용자가 대화로 답한 것**을
+세션이 옮겨 적는 자리다. 이건 **세션이 스스로 정하고 지나간 것**이라 물음이 없다 —
+출처가 `session-decided` 로 박제되고, 결과 리포트의 결정 흐름도에서 남색으로 갈린다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값 config.OPS_SVC_BASE) — issue-answer 와 같은 관례다. **토큰을 명령줄
+인자로 주지 마라** — 셸 이력·프로세스 목록에 남는다."""
+import collections
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+from tracker import STEPS  # noqa: E402 — tracker import 는 DB 를 열지 않는다
+
+USAGE = ('usage: issue-decided <이슈> "<갈림길>" --chose "<고른 길>" '
+         '[--over "<안 고른 길>"]... [--why "<근거>"] '
+         '[--step <설계|계획|구현|리뷰|리포트|머지>]')
+
+Args = collections.namedtuple("Args", "iid title chose over why step err")
+
+
+def parse_args(argv):
+    """위치 인자 둘 + 반복 옵션. argparse 를 안 쓰는 이유는 issue-answer 와 같다 —
+    제목·선택지가 `-` 로 시작하면 argparse 가 옵션으로 오인한다."""
+    iid, title, chose, why, step, over = None, "", "", "", "", []
+    rest = list(argv)
+    pos = []
+    while rest:
+        a = rest.pop(0)
+        if a in ("--chose", "--over", "--why", "--step"):
+            if not rest:
+                return Args(0, "", "", [], "", "", f"{a} 에 값이 없다")
+            v = rest.pop(0)
+            if a == "--chose":
+                chose = v
+            elif a == "--over":
+                over.append(v)
+            elif a == "--step":
+                step = v
+            else:
+                why = v
+        elif cli_option_shaped(a):
+            return Args(0, "", "", [], "", "", f"모르는 옵션이다: {a}\n{USAGE}")
+        else:
+            pos.append(a)
+    if len(pos) != 2:
+        return Args(0, "", "", [], "", "", USAGE)
+    if not pos[0].isdecimal():
+        return Args(0, "", "", [], "", "", f"이슈 번호가 아니다: {pos[0]!r}")
+    iid, title = int(pos[0]), pos[1]
+    if not chose:
+        return Args(iid, title, "", over, why, step, "--chose 가 없다 — 고른 길을 적어라")
+    if step and step not in STEPS:
+        return Args(iid, title, chose, over, why, step,
+                    f"--step 은 {'·'.join(STEPS)} 중 하나다: {step!r}")
+    return Args(iid, title, chose, over, why, step, "")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None                     # 302 를 그대로 보고 싶다(issue-answer 와 같다)
+
+
+def main(argv):
+    if cli_wants_help(argv):
+        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return 0
+    a = parse_args(argv)
+    if a.err:
+        print(a.err, file=sys.stderr)
+        return 2
+    token, base = cli_token()                  # 한 실행 한 출처 — 본문·헤더 토큰과 출력 주소
+    base = base.rstrip("/")
+    fields = {"token": token, "title": a.title, "chose": a.chose,
+              "why": a.why, "step": a.step}
+    body = urllib.parse.urlencode(
+        [(k, v) for k, v in fields.items() if v] +
+        [("over", o) for o in a.over]).encode()
+    # 성공은 302 다. 따라가면 화면 HTML 한 장을 더 받아 오는 무의미한 왕복이라
+    # 리다이렉트를 끊고 그 자체를 성공으로 읽는다(`bin/issue-answer._post_form`
+    # 과 같은 계약).
+    try:
+        with cli_request("issue-decided", f"/issues/{a.iid}/decided", data=body, method="POST",
+                         headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         timeout=15, opener=_NoRedirect, resolved=(token, base)):
+            pass
+    except urllib.error.HTTPError as e:
+        # 307·308 은 뺀다 — 콘솔 핸들러는 302 만 내므로(이슈 #732), 308 은
+        # https 콘솔이 평문 포트로 잘못 갔다는 신호지 성공이 아니다.
+        if e.code not in (301, 302, 303):
+            print(f"실패: {e.code} {e.read().decode('utf-8', 'replace')[:200]}",
+                  file=sys.stderr)
+            return 1
+    except urllib.error.URLError as e:
+        print(f"관제소에 못 닿았다: {e}", file=sys.stderr)
+        return 1
+    print(f"기록했다 #{a.iid} — {a.title} → {a.chose}  {base}/issues/{a.iid}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

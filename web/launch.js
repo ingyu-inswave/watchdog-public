@@ -1,0 +1,178 @@
+(function(){
+  /* 이슈 상세 머리 줄 띄우기(이슈 #1487) — 이슈 상세 끝 인라인.
+     ① 쉬는 세션 확인 창(결정 7·12): `form[data-stop-first]` 제출을 가로채 창을 거친 뒤에만 보낸다. 데스크톱은 가운데 창,
+        폰(700px 이하)은 아래 시트 꼴(`web/sheet.js` 와 같은 아래 붙음·위 모서리·아래서 올라옴). 첫 초점은 「그대로 두기」.
+        폼에 달린 네이티브 확인(`onsubmit="return confirm(…)"`)은 스크립트가 안 돌 때의 그물이다 — 여기서는 잡기 단계에서
+        멈춰 그 확인에 닿지 않게 하고, 확정하면 그 속성을 걷은 뒤 다시 제출한다.
+     ② 띄우기를 누르면 진동 한 번, 띄운 뒤(`.toast.lt`, 서버가 최신 세션 행과 맞을 때만 싣는다) 토스트를 잠깐 보인다(결정 10).
+     ③ `#launch` 로 왔는데 산 세션이 없으면 머리 줄로 스크롤하고 초점(결정 9). 산 세션 판단은 머리 면 전환의
+        `nav.faces[data-live]`(이슈 #2245)다.
+     ④ 「다시 재기」는 조각을 받아 줄을 제자리에서 바꾼다(결정 28). 줄이 바뀌면(조각·다시 받기) 접이의 `pf_seen` 을 맞춘다.
+     누른 단추와 머리 줄 「띄우는 중」 글은 셸의 submit_guard.js 몫이다. */
+  if(window._lnch)return;window._lnch=1;
+  var TOAST_MS=4000;   /* 토스트 보이는 시간(손맛 값 표 — M3 Snackbar short) */
+  var BUZZ_MS=10;      /* 띄우기를 누를 때 진동(손맛 값 표) — iOS Safari 에는 없다, 머리 줄 글 바뀜이 주 신호다 */
+  function still(){return !!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);}
+  function dur(){
+    if(still())return 0;
+    var v=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--t-med'));
+    return isNaN(v)?300:v;
+  }
+  function buzz(){try{if(navigator.vibrate)navigator.vibrate(BUZZ_MS);}catch(e){}}
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  var RISK='권한 확인 생략';
+  function optHtml(t){
+    var h=esc(t),r=esc(RISK);
+    return h.split(r).join('<b class="danger">'+r+'</b>');
+  }
+  function line(){return document.getElementById('launch');}
+
+  /* ── ① 확인 창 ─────────────────────────────────────────────────────── */
+  var MODE={design:'설계까지',probe:'조사만'};
+  /* 접이 칸의 값으로 옵션 줄 글 — 서버 `next_view.opt_words` 와 같은 낱말·같은 차례 */
+  function foldWords(f){
+    function el(n){return f.elements?f.elements[n]:null;}
+    function v(n){var e=el(n);return e?String(e.value||''):'';}
+    function on(n){var e=el(n);return !!(e&&e.checked);}
+    var p=[v('model')==='-'?'기본 모델':v('model'),v('effort')==='-'?'effort 기본':v('effort'),'컨텍스트 '+v('ctx_max')+'%'];
+    var pm=v('perm_mode');if(pm&&pm!=='-')p.push('권한 모드 '+pm);
+    if(MODE[v('mode')])p.push(MODE[v('mode')]);
+    if(on('notify'))p.push('폰 알림');
+    if(on('skip_perms'))p.push(RISK);
+    return p.join(' · ');
+  }
+  function words(f){
+    var rnd=f.getAttribute('data-round')||'';
+    if(f.classList&&f.classList.contains('lform'))return rnd+'회차: '+foldWords(f)+' — 접이에서 고친 값';
+    return f.getAttribute('data-next-opts')||'';
+  }
+  function texts(f){
+    var cur=parseInt(f.getAttribute('data-cur-round')||'0',10),bg=f.getAttribute('data-bg8')||'';
+    var who=(cur?cur+'회차 세션':'세션')+(bg?'('+bg+')':'');
+    var rnd=f.getAttribute('data-round')||'';
+    var first=f.getAttribute('data-first')||(f.getAttribute('data-nolaunch')==='1'?'이 세션은 남은 일을 넘기고 쉬는 중이다.':'지금 쉬는 중이고 남긴 물음이 없다.');
+    return {title:who+'을 멈추고 '+rnd+'회차를 띄울까?',
+      why:first+' 멈춰도 대화 기록은 남는다. 누르는 사이 일을 다시 시작하면 멈추지 않고 아무것도 띄우지 않는다.',
+      opt:words(f)};
+  }
+  var dlg=null,pend=null,closing=0;
+  function build(){
+    if(dlg)return dlg;
+    dlg=document.createElement('dialog');
+    dlg.className='lconfirm';dlg.setAttribute('aria-labelledby','lc-t');dlg.setAttribute('aria-describedby','lc-why');
+    dlg.innerHTML='<div class="lc-in"><h2 id="lc-t"></h2><p id="lc-why" class="lc-why"></p><p class="lc-opt"></p>'
+      +'<div class="lc-acts"><button type="button" class="btn sm ghost nx-b sec lc-keep" data-keep>그대로 두기</button>'
+      +'<button type="button" class="btn sm stop lc-go" data-go><span class="msr" aria-hidden="true">restart_alt</span>'
+      +' 멈추고 다시 띄우기</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.querySelector('[data-keep]').addEventListener('click',function(){shut();});
+    dlg.querySelector('[data-go]').addEventListener('click',go);
+    /* Esc — 창이 저절로 닫히는 대신 같은 움직임으로 닫는다 */
+    dlg.addEventListener('cancel',function(e){e.preventDefault();shut();});
+    /* 막 위를 누르면 닫힌다(창 안 여백은 `.lc-in` 이 차지해 막으로 안 읽힌다) */
+    dlg.addEventListener('click',function(e){if(e.target===dlg)shut();});
+    /* 어떤 길로 닫혔든(Esc 두 번에 브라우저가 바로 닫는 경우 포함) 다음 열림이 처음부터 들어오게 */
+    dlg.addEventListener('close',function(){dlg.classList.remove('on');});
+    return dlg;
+  }
+  function open(f,sub){
+    var d=build(),t=texts(f);
+    d.querySelector('#lc-t').textContent=t.title;
+    d.querySelector('.lc-why').textContent=t.why;
+    d.querySelector('.lc-opt').innerHTML=optHtml(t.opt);
+    pend={f:f,sub:sub||null};
+    clearTimeout(closing);
+    if(!d.open){if(d.showModal)d.showModal();else d.setAttribute('open','');}
+    d.querySelector('[data-keep]').focus();
+    /* 막 보이게 된 창의 처음 꼴을 한 번 재게 한 뒤 켜야 들어오는 전환이 돈다 */
+    void d.offsetWidth;d.classList.add('on');
+  }
+  function shut(after){
+    var d=dlg;if(!d)return;
+    d.classList.remove('on');
+    var fin=function(){if(d.open){if(d.close)d.close();else d.removeAttribute('open');}if(after)after();};
+    var ms=after?0:dur();
+    clearTimeout(closing);
+    if(ms)closing=setTimeout(fin,ms);else fin();
+  }
+  function go(){
+    var p=pend;pend=null;if(!p)return;
+    shut(function(){
+      var f=p.f;
+      f.dataset.lcOk='1';
+      f.removeAttribute('onsubmit');f.onsubmit=null;     /* 네이티브 확인은 창이 이미 받았다 */
+      if(f.requestSubmit)f.requestSubmit(p.sub&&p.sub.form===f?p.sub:undefined);
+      else{buzz();f.submit();}
+    });
+  }
+  /* 잡기 단계 — 폼의 onsubmit(네이티브 확인)과 셸 제출 가드보다 먼저 받는다 */
+  document.addEventListener('submit',function(e){
+    var f=e.target;
+    if(!f||!f.matches||!f.matches('form[data-stop-first="1"]'))return;
+    if(f.dataset.lcOk){delete f.dataset.lcOk;return;}
+    e.preventDefault();e.stopPropagation();
+    open(f,e.submitter);
+  },true);
+
+  /* ── ② 진동·토스트 ─────────────────────────────────────────────────── */
+  document.addEventListener('submit',function(e){
+    var f=e.target;
+    if(e.defaultPrevented||!f||!f.matches||!f.matches('form[data-launch]'))return;
+    buzz();
+  });
+  function toast(){
+    var t=document.querySelector('.toast.lt[data-launched]');if(!t)return;
+    t.hidden=false;void t.offsetWidth;t.classList.add('on');
+    setTimeout(function(){t.classList.remove('on');setTimeout(function(){t.remove();},dur());},TOAST_MS);
+    var ln=line();if(ln){try{ln.focus({preventScroll:true});}catch(e){ln.focus();}}
+  }
+
+  /* ── ③ 도착 ────────────────────────────────────────────────────────── */
+  function noLive(){return !document.querySelector('nav.faces[data-live="1"]');}
+  function arrive(){
+    if(location.hash.slice(1)!=='launch')return false;
+    var ln=line();if(!ln||!noLive())return false;
+    try{ln.scrollIntoView({block:'center'});}catch(e){}
+    try{ln.focus({preventScroll:true});}catch(e){ln.focus();}
+    return true;
+  }
+
+  /* ── ④ 다시 재기·접이 pf_seen ──────────────────────────────────────── */
+  function syncFold(){
+    var ln=line(),fold=document.querySelector('.id-head form.lform[data-launch]');
+    var lf=ln&&ln.querySelector('form[data-launch]');
+    if(!lf||!fold)return;
+    var v=lf.getAttribute('data-pf-seen')||'';
+    fold.setAttribute('data-pf-seen',v);
+    var h=fold.querySelector('input[name=pf_seen]');if(h)h.value=v;
+  }
+  document.addEventListener('click',function(e){
+    var a=e.target.closest&&e.target.closest('a[data-remeasure]');if(!a||!window.fetch)return;
+    if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    var ln=a.closest('.nx-line');if(!ln)return;
+    e.preventDefault();
+    if(a.getAttribute('aria-disabled')==='true')return;
+    a.setAttribute('aria-disabled','true');
+    var w=ln.querySelector('.warnrow');
+    var p=document.createElement('p');p.className='pend';p.textContent='본문 자원 다시 재는 중';
+    if(w)w.replaceWith(p);else{var what=ln.querySelector('.what');if(what)what.appendChild(p);}
+    fetch(a.getAttribute('data-remeasure'),{credentials:'same-origin',cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error(r.status);return r.text();
+    }).then(function(h){
+      var t=document.createElement('template');t.innerHTML=h;
+      var n=t.content.firstElementChild;if(!n)throw new Error('empty');
+      if(ln.isConnected)ln.replaceWith(n);
+      syncFold();
+    }).catch(function(){location.href=a.href;});
+  });
+  var head=document.querySelector('.id-head');
+  if(head&&window.MutationObserver){
+    new MutationObserver(function(){syncFold();}).observe(head,{childList:true});
+  }
+
+  syncFold();
+  toast();
+  /* 문서 끝에서 한 번, load 뒤 한 번 더 — 브라우저의 조각 스크롤이 늦게 오면 그 뒤에 다시 맞춘다 */
+  if(arrive())window.addEventListener('load',function(){setTimeout(arrive,0);},{once:true});
+  window.addEventListener('hashchange',arrive);
+})();

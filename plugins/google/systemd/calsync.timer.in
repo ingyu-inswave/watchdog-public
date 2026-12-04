@@ -1,0 +1,10 @@
+[Unit]
+Description=관제소 달력 미러 주기(5분 — gtasks 미러와 같은 간격)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+Unit=calsync.service
+
+[Install]
+WantedBy=timers.target

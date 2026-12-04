@@ -1,0 +1,104 @@
+/* 할 일 한 화면(`/todos`, 이슈 #2145) — 이 화면 범위만. 시안 specs/2026-11-27-todos-hub-2145-mockups/index.html 의
+   <style> 에서 이 화면 몫을 `.td-` 접두로 옮겼다(시안 6절 토큰 계획 · 13절 점검표). 색은 web/shell.css 토큰만 쓴다.
+   글자 14px/1.5 · 행 48 · 띠 48 · 단추 마우스 32 · 터치 44 는 `.td` 안에만 건다(제품 본문 15px/1.45 는 그대로). */
+.td{--td-row:48px;--td-ctl:32px;font-size:14px;line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.td{--td-ctl:44px}}
+.td .msr{font-size:20px}
+.td .num{font-variant-numeric:tabular-nums}
+.td .k-todo,.td .k-mine{color:var(--muted)}
+.td-at{margin:0 0 4px;font-size:12px;color:var(--muted)}
+
+/* 갈래 띠 — 툴바(높이 = 행 높이). 남은 갈래 칩을 갈래 순서대로 먼저, 0건 한 덩어리, 접어 둔 것은 끝(판단 17) */
+.td-band{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--border)}
+.td-band>ul{display:flex;align-items:center;gap:0 8px;height:calc(var(--td-row) - 1px);margin:0;padding:0 4px;list-style:none;
+  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+.td-band>ul::-webkit-scrollbar{display:none}
+.td-band li{flex:none;display:flex;align-items:center}
+.td-band a.td-chip{display:flex;align-items:center;gap:4px;height:32px;padding:0 12px 0 8px;border:1px solid var(--control-border);
+  border-radius:16px;color:var(--text);text-decoration:none;white-space:nowrap;background:var(--surface)}
+.td-band a.td-chip:hover{background:var(--surface-2)}
+.td-band a.td-chip b{font-weight:600}
+.td-band .td-unk{display:flex;align-items:center;gap:4px;height:32px;padding:0 8px;white-space:nowrap;color:var(--muted)}
+.td-band .td-zero,.td-band .td-fold{display:flex;align-items:center;gap:4px;height:32px;padding:0 4px;white-space:nowrap;
+  color:var(--muted);font-size:12px}
+.td-band .td-fold a{color:var(--muted)}
+.td-band .td-sep{width:1px;height:24px;background:var(--border)}
+
+/* 갈래 묶음 — 면 하나, 안은 납작한 행(카드 안 카드 없음) */
+.td-sec{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;scroll-margin-top:56px}
+.td-sec.td-err{background:none;border:0}
+.td-sec.td-err>.alert{margin:0}
+.td-gh{display:flex;align-items:center;gap:8px;min-height:var(--td-row);padding:0 16px}
+.td-gh h2{margin:0;font-size:14px;font-weight:600;line-height:1.5}
+.td-gh .td-n{font-weight:600}
+.td-gh .td-gd{flex:1 1 auto;margin:0;font-size:12px;color:var(--muted);text-align:right}
+
+/* 행 — 공용 행 → 판 부품(`.rp-row`·`.rp-2`, web/shell.css, 이슈 #2308 판단 4·5). 행 안에 보이는 단추는 없다 — 동작은 판에서.
+   데스크톱(701px+)은 한 줄 40px(갈래 아이콘 · 제목 · 꼬리 · 화살표), 700px 이하는 두 줄 64px. 줄 사이는 위 선 */
+.td .td-row.rp-2{box-shadow:none;border-top:1px solid var(--border);touch-action:pan-y}
+.td .td-row.rp-2.rp-sel{box-shadow:inset 4px 0 0 var(--accent)}
+.td-row[hidden]{display:none}
+.td-row .rp-t b{font-weight:600}
+@media (min-width:701px){
+  .td .td-row.rp-2{min-height:40px;padding:0 16px}
+  .td-row .rp-txt{display:flex;align-items:center;gap:16px}
+  .td-row .rp-t{flex:1 1 auto;min-width:0}
+  .td-row .rp-tail{flex:none}           /* 꼬리 끝 낱말(주소 없음)이 잘리지 않게 — 줄이는 쪽은 제목 */
+}
+/* 처리 자리 주소 없음(이슈 #2308 판단 7) — 알약 대신 꼬리 끝 낱말(`--muted`, 꼬리 색 그대로)과 묶음 머리 아래 한 줄 */
+.td-npl{margin:0;padding:0 16px 8px;font-size:12px;color:var(--muted)}
+.td .td-hint{margin:0;padding:0 16px 8px}
+/* 처리 자리 링크 표지(이슈 #2154) — 긴 주소 대신 짧은 이름, 글 앞에 서서 자름에 안 묻힌다 */
+.td-go{display:inline-flex;align-items:center;gap:2px;margin-right:2px;padding:0 6px;border:1px solid var(--border);border-radius:4px;color:var(--accent);font-size:12px;line-height:18px;white-space:nowrap;vertical-align:1px;text-decoration:none}
+.td-go .msr{font-size:14px}
+.td-go:hover{background:var(--surface-2)}
+.td-iss{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)}
+.td-iss a{color:var(--muted)}
+.td-drow form{margin:0}
+/* 단추 — 맨 오른쪽 테두리 단추가 주 동작, 그 왼쪽 글자 단추가 보조(판단 11). 조각 행의 `nx-b` 단추도 같은 꼴로 선다 */
+.td .btn.sm.ghost{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;width:auto;
+  min-height:var(--td-ctl);min-width:var(--td-ctl);padding:0 8px;border:1px solid var(--control-border);border-radius:4px;
+  background:var(--surface);color:var(--text);font-size:14px;font-weight:400;line-height:1.5;white-space:nowrap;text-decoration:none}
+.td .btn.sm.ghost:hover{background:var(--surface-2)}
+.td .btn.sm.ghost.sec{border-color:transparent;background:transparent;color:var(--accent)}
+.td .btn.sm.ghost.sec:hover{background:var(--surface-2)}
+
+/* 빈 화면(판단 20) — 한 문장 + 접어 둔 것 + 다음 행동 하나. 펴져 있는 동안 리포트 할 일 묶음은 머리 없이 끝낸 할 일 접이만 남는다
+   (접이도 없으면 묶음째 숨는다) */
+.td-empty{margin-top:16px;padding:24px 16px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.td-empty[hidden]{display:none}
+.td-empty p{margin:0 0 12px}
+.td-is-empty #td-todo .td-gh{display:none}
+.td-is-empty #td-todo .td-done{border-top:0}
+.td-is-empty #td-todo:not(:has(.td-done)){display:none}
+
+/* 묶음 끝 줄(접는 줄)·조각 자리·끝낸 할 일 접이 */
+.td-gfoot{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;min-height:var(--td-row);padding:0 16px;
+  border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.td-fw{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.td-wait{display:flex;align-items:center;gap:8px;min-height:var(--td-row);margin:0;padding:0 16px;color:var(--muted)}
+details.td-done{border-top:1px solid var(--border)}
+details.td-done>summary{display:flex;align-items:center;gap:8px;height:var(--td-row);padding:0 16px;cursor:pointer;
+  color:var(--muted);list-style:none}
+details.td-done>summary::-webkit-details-marker{display:none}
+details.td-done>summary .td-chev{display:inline-flex;transition:transform var(--t-med) var(--ease-std)}
+details.td-done[open]>summary .td-chev{transform:rotate(180deg)}
+.td-drow{display:grid;grid-template-columns:minmax(0,1fr) 160px auto;gap:0 16px;align-items:center;min-height:var(--td-row);
+  padding:0 16px;border-top:1px solid var(--border);color:var(--muted)}
+.td-drow .td-dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 밀기(web/swipe.js `bind`) — 엔진이 행 앞에 형제로 까는 배경 띠(`.sw-bg`)의 위치 기준은 행 묶음이다. 밀려 나가는 행이
+   화면 가로 넘침을 만들지 않게 가로만 자른다 */
+.td-rows{position:relative;overflow-x:clip}
+
+/* 폰 배치(제품 700px 갈래): 행은 두 줄(제목 · 꼬리), 동작은 시트로 */
+@media (max-width:700px){
+  .td-band a.td-chip{height:44px;border-radius:22px;padding:0 12px}
+  .td-band a.td-chip .td-lbl{display:none}
+  .td-gh .td-gd{display:none}
+  .td-drow{grid-template-columns:minmax(0,1fr) auto}
+  .td-drow .td-iss{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  details.td-done>summary .td-chev{transition:none}
+}

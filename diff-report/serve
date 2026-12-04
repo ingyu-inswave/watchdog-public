@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# 변경 리포트를 로컬 정적 서버로 서빙하고, 폰에서 열 수 있는 URL 을 출력한다.
+#
+# 리포트는 자체 완결 HTML 이라 파일을 열기만 하면 되지만, 사용자가 폰·다른 기기에서 보려면
+# URL 이 필요하다. 이 스크립트는 서빙 디렉터리 하나를 잡고 그 위에 서버를 띄운 뒤
+# **VPN 에서 닿는 호스트**로 URL 을 만든다(localhost 로 주면 폰에서 못 연다).
+#
+#   serve <리포트파일> [--port N]      리포트를 서빙 디렉터리로 옮기고 URL 출력
+#   serve --stop [--port N]            우리가 띄운 서버 종료
+#
+# 포트 점유 판정: 우리 pidfile 이 살아 있으면 재사용, 남이 쓰고 있으면 다음 포트로 비켜간다
+# (남의 리스너를 뺏지 않는다 — 관제소 ttyd 가 8098·8099 를 쓰는 것을 실제로 만났다).
+#
+# 서빙 자리와 pidfile 은 관제소 상태 자리(~/.watchdog/diff-report/) 아래다(결정 1103.15, 이슈 #1106) —
+# 코드 트리 밖이라 배포 사본·플러그인 캐시와 무관하게 남는다.
+#
+# 옛 자리(홈 아래 .claude/tools/diff-report 의 served/·.run/)에서 넘어오는 길(이슈 #1106 리뷰): 자리를 옮겨도
+# 리포트 주소의 포트와 지난 리포트 링크는 그대로여야 한다. 그래서 ① 옛 served/ 의 파일을 새 자리로 한 번
+# 덮지 않고 복사하고(표식 `.run/old-migrated`), ② 옛 pidfile 의 살아 있는 http.server 도 우리 것으로 본다 —
+# 첫 `serve` 가 그 서버를 끄고 같은 포트에서 새 자리로 다시 띄우고, `--stop` 도 그것을 끈다. 옛 디렉터리는
+# 지우지 않는다.
+set -euo pipefail
+
+ROOT="${DIFF_REPORT_ROOT:-$HOME/.watchdog/diff-report/served}"
+PORT="${DIFF_REPORT_PORT:-8120}"
+PIDDIR="$HOME/.watchdog/diff-report/.run"
+OLD_HOME="$HOME/.claude/tools/diff-report"
+OLD_ROOT="$OLD_HOME/served"
+OLD_PIDDIR="$OLD_HOME/.run"
+STOP=0
+FILE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --port) PORT="$2"; shift 2 ;;
+        --stop) STOP=1; shift ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) FILE="$1"; shift ;;
+    esac
+done
+
+mkdir -p "$ROOT" "$PIDDIR"
+
+pidfile() { echo "$PIDDIR/$1.pid"; }
+
+# 옛 서빙 자리의 리포트를 새 자리로 한 번 옮겨 싣는다 — 덮어쓰지 않고, 옛 것은 지우지 않는다.
+# DIFF_REPORT_ROOT 를 준 설치는 옛 스크립트도 같은 자리를 썼으므로 옮길 것이 없다.
+if [ -z "${DIFF_REPORT_ROOT:-}" ] && [ -d "$OLD_ROOT" ] && [ ! -e "$PIDDIR/old-migrated" ]; then
+    cp -rn -- "$OLD_ROOT"/. "$ROOT"/ 2>/dev/null || true
+    : > "$PIDDIR/old-migrated"
+fi
+
+is_ours() {  # is_ours <port> — 우리가 띄운 서버가 그 포트에 살아 있나
+    local p f pid
+    p="$1"; f="$(pidfile "$p")"
+    [ -f "$f" ] || return 1
+    pid="$(cat "$f" 2>/dev/null || true)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+port_taken() { ss -tln 2>/dev/null | grep -q ":$1 "; }
+
+old_pid() {  # old_pid <port> — 옛 pidfile 이 가리키는, 그 포트를 서빙하는 살아 있는 http.server pid
+    local f pid
+    f="$OLD_PIDDIR/$1.pid"
+    [ -f "$f" ] || return 1
+    pid="$(cat "$f" 2>/dev/null || true)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+    # pid 가 재사용됐을 수 있다 — 명령줄이 그 포트의 http.server 일 때만 우리 것이다.
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "http.server $1 " || return 1
+    echo "$pid"
+}
+
+retire_old() {  # retire_old <port> — 옛 서버를 끄고 그 포트가 빌 때까지(최대 5초) 기다린다. pid 를 찍는다
+    local pid i
+    pid="$(old_pid "$1")" || return 1
+    kill "$pid" 2>/dev/null || true
+    rm -f "$OLD_PIDDIR/$1.pid"
+    # 프로세스가 사라지고 포트가 빌 때까지 — ss 가 없는 머신에서도 프로세스 쪽으로 잰다(좀비는 사라진 것).
+    for i in $(seq 50); do
+        { kill -0 "$pid" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status"; } \
+            || port_taken "$1" || break
+        sleep 0.1
+    done
+    echo "$pid"
+}
+
+if [ "$STOP" = "1" ]; then
+    if is_ours "$PORT"; then
+        pid="$(cat "$(pidfile "$PORT")")"
+        kill "$pid" 2>/dev/null || true
+        rm -f "$(pidfile "$PORT")"
+        echo "STOP diff-report port=$PORT pid=$pid"
+    elif pid="$(retire_old "$PORT")"; then
+        echo "STOP diff-report port=$PORT pid=$pid (옛 자리 서버)"
+    else
+        echo "우리가 띄운 서버가 $PORT 에 없다 — 아무것도 하지 않는다"
+    fi
+    exit 0
+fi
+
+[ -n "$FILE" ] || { echo "리포트 파일 경로가 필요하다" >&2; exit 2; }
+[ -f "$FILE" ] || { echo "파일 없음: $FILE" >&2; exit 2; }
+
+NAME="$(basename "$FILE")"
+cp "$FILE" "$ROOT/$NAME"
+
+# 이미 우리 서버가 있으면 재사용, 아니면 빈 포트를 찾아 띄운다. 옛 자리 서버가 그 포트에 있으면 끄고
+# 같은 포트에서 새 자리를 띄운다(지난 리포트는 위에서 옮겨 실었다).
+if ! is_ours "$PORT"; then
+    retire_old "$PORT" >/dev/null || true
+    tries=0
+    while port_taken "$PORT" && [ $tries -lt 20 ]; do
+        PORT=$((PORT + 1)); tries=$((tries + 1))
+    done
+    [ $tries -lt 20 ] || { echo "빈 포트를 못 찾았다" >&2; exit 1; }
+    setsid python3 -m http.server "$PORT" --directory "$ROOT" >/dev/null 2>&1 &
+    echo $! > "$(pidfile "$PORT")"
+    sleep 1
+fi
+
+# 호스트 해석 — 프로젝트에 dev-host 가 있으면 그 판정을 따르고(원격/VPN/로컬 규칙의 SOT),
+# 없으면 wg0 주소, 그것도 없으면 localhost. dev-host 는 도달 슬롯이 없으면 폴백값(localhost)을 찍고
+# 0 이 아닌 코드(3)로 끝나므로, 0 으로 끝났을 때만 그 출력을 채택한다(#1372).
+HOST=""
+if [ -x "./bin/dev-host" ] && DEV_HOST_OUT="$(./bin/dev-host --for view --host 0 2>/dev/null)"; then
+    HOST="$(printf '%s\n' "$DEV_HOST_OUT" | tail -1)"
+fi
+if [ -z "$HOST" ]; then
+    HOST="$(ip -4 addr show wg0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1 || true)"
+fi
+[ -n "$HOST" ] || HOST="localhost"
+
+echo "READY diff-report $ROOT $PORT"
+echo "URL:  http://$HOST:$PORT/$NAME"

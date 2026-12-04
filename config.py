@@ -1,0 +1,1345 @@
+"""watchdog 점검 대상·임계·env 상수. Task 0 검증 결과를 여기 반영한다."""
+import collections.abc
+import copy
+import glob
+import importlib.util
+import os
+import re
+import shlex
+import ssl
+import sys
+import threading
+import time
+import tomllib
+import urllib.parse
+import urllib.request
+
+_WD = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_sitecfg():
+    """같은 디렉터리의 `sitecfg` 를 경로로 싣는다 — diff-report 가 이 파일을 sys.path 없이 싣는다
+    (`diff_report.load_repo_specs`). 그 길에서 `import sitecfg` 는 `ModuleNotFoundError` 다.
+    이미 실린 `sitecfg` 가 이 디렉터리의 것이면 그것을 쓴다(캐시가 한 벌이어야 reset 이 먹는다)."""
+    path = os.path.join(_WD, "sitecfg.py")
+    mod = sys.modules.get("sitecfg")
+    if mod is not None and os.path.realpath(getattr(mod, "__file__", "") or "") == os.path.realpath(path):
+        return mod
+    spec = importlib.util.spec_from_file_location("sitecfg", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # 다른 디렉터리의 sitecfg 가 이미 실렸으면(배포 사본과 워크트리를 한 프로세스가 섞을 때) 덮지 않는다.
+    sys.modules.setdefault("sitecfg", mod)
+    return mod
+
+
+# 사이트 설정(이슈 #1050, spec 5절). 상수는 「환경변수 → site.toml → 중립 기본값」 순으로 받는다.
+sitecfg = _load_sitecfg()
+# 깨진 site.toml 은 여기서 기동 거부다(`sitecfg.SiteError`) — 어느 상수가 읽기 전에 한 번 연다.
+sitecfg.get("console")
+
+
+def _site(dotted, default):
+    """site.toml 값, 없거나 빈 값(`None`, `""`, `[]`)이면 default."""
+    v = sitecfg.get(dotted)
+    return default if v in (None, "", []) else v
+
+
+def _site_list(dotted):
+    """site.toml 목록 키. 목록이면 그대로, 문자열 하나면 원소 하나짜리 목록, 없으면 빈 목록(이슈 #1051).
+    그 밖의 형(숫자, 표)은 `SiteError` — 문자열을 그대로 돌면 글자로 쪼개지고, 조용히 빈 목록으로
+    눕히면 적은 값이 사라진 것이 밖에서 안 보인다."""
+    v = sitecfg.get(dotted)
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [v] if v else []
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
+        return list(v)
+    raise sitecfg.SiteError(f"site.toml 의 {dotted} 는 문자열 목록이어야 한다 — {sitecfg.site_path()}: {v!r}")
+
+
+def _site_str(dotted, default):
+    """site.toml 문자열 키. 없거나 빈 값이면 default, 문자열이 아니면 `SiteError`."""
+    v = sitecfg.get(dotted)
+    if v is None or v == "":
+        return default
+    if not isinstance(v, str):
+        raise sitecfg.SiteError(f"site.toml 의 {dotted} 는 문자열이어야 한다 — {sitecfg.site_path()}: {v!r}")
+    return v
+
+
+# 위치(이슈 #1052, 3단계 판 C, 결정 1049.6). 코드는 자기 자리를 `__file__` 에서 계산한다.
+# - `WD_DIR`: 이 파일의 디렉터리 — 저장소든 배포 사본이든 자기 자리.
+# - `CLI_BIN`: 세션 프롬프트에 적는 관제소 CLI 디렉터리. site `[paths] cli_bin` 을 펴지 않은 글자
+#   그대로(`~` 포함, 발사문에 그대로 나간다, 끝의 `/` 만 뗀다), 없으면 `WD_DIR/bin`. 발사문에 따옴표 없이
+#   박히므로 빈칸이 든 값과 `~` 를 편 뒤에도 상대 경로인 값은 `SiteError` 다(세션 cwd 따라 다른 곳이 된다).
+# - `CLI_ROOT`: `CLI_BIN` 의 부모 — 세션이 부를 관제소 트리(프롬프트·안내문의 플러그인 스크립트 경로).
+# - `DEPLOY_DIR`: 상주 배포 사본 자리. site `[paths] deploy_dir` 글자 그대로, 없으면 빈 값(배포 사본
+#   없이 제자리에서 돈다). 환경변수는 두지 않는다(새 이름을 계약으로 만들지 않는다).
+# - `CTX_CMD`: 세션이 컨텍스트 사용량을 잴 명령 — 발사문에 글자 그대로 나간다(자리표시자 `{wd_ctx}`).
+#   site `[paths] ctx_cmd`, 없으면 `ctx --json`(세션 쪽 플러그인 `watchdog` 의 bin/ 이라 세션 PATH 에 있다,
+#   5단계 판 B 이슈 #1106).
+WD_DIR = _WD
+
+
+def _site_cli_bin():
+    v = _site_str("paths.cli_bin", "")
+    if not v:
+        return ""
+    if any(c.isspace() for c in v) or not os.path.isabs(os.path.expanduser(v)):
+        raise sitecfg.SiteError(f"site.toml 의 paths.cli_bin 은 빈칸 없는 절대 경로(~ 로 시작해도 된다)여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return v.rstrip("/") or "/"
+
+
+CLI_BIN = _site_cli_bin() or os.path.join(WD_DIR, "bin")
+CLI_ROOT = os.path.dirname(CLI_BIN.rstrip("/"))
+DEPLOY_DIR = _site_str("paths.deploy_dir", "")
+CTX_CMD = _site_str("paths.ctx_cmd", "ctx --json")
+
+
+def personal_src(wd_dir=None):
+    """개인 묶음 자리(이슈 #2294 판 A, spec 3.3) — env `WATCHDOG_PERSONAL_SRC` → site `[paths] personal_src`
+    (둘 다 `~` 를 편다) → `wd_dir`(기본 `WD_DIR`)의 형제 `watchdog-personal`(디렉터리가 있을 때만) → 빈 값.
+    빈 값이면 개인 묶음이 없는 체크아웃이다 — 배포는 개인 쪽을 건너뛴다. `wd_dir` 인자는 다른 자리의 관제소
+    트리(배포 스크립트의 원본)를 같은 규칙으로 잴 때 쓴다. 규칙의 정본은 `sitecfg.personal_src` 다(배포가 config 를
+    싣지 않고 같은 규칙을 쓴다)."""
+    return sitecfg.personal_src(wd_dir or WD_DIR)
+
+
+PERSONAL_SRC = personal_src()
+
+
+# 이 관제소를 쓰는 사람(site.toml `[me]`) — 브리핑의 작성자 필터, 회의록 메일의 참조처럼 「나」를
+# 가리키는 값이 이것을 읽는다. 비어 있어도 뜬다.
+ME_NAME = _site_str("me.name", "")
+ME_EMAIL = _site_str("me.email", "")
+
+
+# 드로어 바로가기(이슈 #1051, 결정 1049.11) — 칸 (id, 라벨, URL, 글자). site.toml `[[links]]` 가 먼저
+# 서고 플러그인이 `reg.link` 로 낸 것이 뒤에 붙는다(`ui.add_ext_links`). 두 길이 같은 꼴 검사를 쓴다.
+LINK_ID_RE = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def link_problem(link_id, label, url, hotkey):
+    """바로가기 한 줄의 꼴 문제(문자열) — 없으면 빈 값. 글자 겹침은 `ui` 가 잰다."""
+    if not (isinstance(link_id, str) and LINK_ID_RE.fullmatch(link_id)):
+        return f"id 는 [a-z][a-z0-9_-]* 꼴이어야 한다: {link_id!r}"
+    if not (isinstance(label, str) and label.strip()):
+        return f"{link_id}: 라벨이 비었다"
+    if not (isinstance(url, str) and url.startswith(("http://", "https://", "/"))):
+        return f"{link_id}: URL 은 http://, https:// 또는 / 로 시작해야 한다: {url!r}"
+    if not (isinstance(hotkey, str) and len(hotkey) <= 1):
+        return f"{link_id}: hotkey 는 빈 값이거나 한 글자여야 한다: {hotkey!r}"
+    return ""
+
+
+def _site_links():
+    rows = sitecfg.get("links")
+    if rows is None:
+        return ()
+    if not (isinstance(rows, list) and all(isinstance(r, dict) for r in rows)):
+        raise sitecfg.SiteError(f"site.toml 의 links 는 [[links]] 표 목록이어야 한다 — "
+                                f"{sitecfg.site_path()}: {rows!r}")
+    out = []
+    for r in rows:
+        row = (r.get("id"), r.get("label"), r.get("url"), r.get("hotkey", ""))
+        why = link_problem(*row)
+        if why:
+            raise sitecfg.SiteError(f"site.toml 의 [[links]] — {sitecfg.site_path()}: {why}")
+        out.append(row)
+    return tuple(out)
+
+
+SITE_LINKS = _site_links()
+
+
+# 콘솔 바인드 주소와 포트(이슈 #1050) — env `OPS_SVC_HOST`·`OPS_SVC_PORT` → site.toml `[console]`
+# → 루프백 8097. `console.HOST`·`console.PORT`·`preview.HOST` 가 이 값을 읽는다(정본은 여기 한 곳).
+CONSOLE_BIND = os.environ.get("OPS_SVC_HOST") or _site("console.bind", "127.0.0.1")
+CONSOLE_PORT = int(os.environ.get("OPS_SVC_PORT") or _site("console.port", 8097))
+# 유닛이 파이썬 스크립트를 부르는 인터프리터(이슈 #1165, 팀 콘솔 P7) — site.toml `[console] python`. 기본 `DEFAULT_PYTHON`
+# 이라 값이 없으면 그린 유닛이 옛 파일과 글자 그대로 같다. 시스템 파이썬이 3.9 인 머신(Rocky)은 3.11 을 가리킨다.
+# `units.values()` 의 `@PYTHON@` 가 읽는다. 값이 기본과 다를 때만 유닛이 PATH 줄을 싣는다(`units.path_env`).
+# 빈 값·공백뿐인 값은 기본으로 떨어진다(`_site` 가 빈 값을 거르고, 공백은 아래서 뗀다).
+DEFAULT_PYTHON = "/usr/bin/python3"
+CONSOLE_PYTHON = str(_site("console.python", DEFAULT_PYTHON)).strip() or DEFAULT_PYTHON
+
+# 콘솔 모드와 경로 접두(이슈 #1157, 팀 콘솔 P3). 모드는 env `WATCHDOG_MODE`(테스트용) → site.toml
+# `[console] mode` → `personal`. 값이 `personal`·`team` 이 아니면 콘솔이 안 뜬다(`validate_console`
+# 이 `main()` 첫머리에서 거절 — import 때는 던지지 않아 CLI 가 이 모듈을 그대로 읽는다).
+# `BASE_PATH` 는 역프록시가 붙이는 접두(`/watchdog`) — 빈 값이거나 `/` 로 시작하고 `/` 로 안 끝난다.
+# `COOKIE_SECURE` 는 요청 헤더가 아니라 설정이 정한다: 기본 팀 모드 True·개인 모드 False.
+# site.toml 이 `team` 이라 적었는데 env 가 다른 값을 대면 `validate_console` 이 거절한다 — 로그인 없는
+# 개인 모드로 조용히 내려앉지 않게(내리는 쪽만 막는다. 사이트에 mode 가 없을 때 env 로 team 을 켜는 시험 길은 그대로).
+SITE_CONSOLE_MODE = _site("console.mode", None)
+CONSOLE_MODE = os.environ.get("WATCHDOG_MODE") or SITE_CONSOLE_MODE or "personal"
+BASE_PATH = _site("console.base_path", "")
+
+
+def _site_cookie_secure():
+    v = sitecfg.get("console.cookie_secure")
+    if v is None:
+        return CONSOLE_MODE == "team"
+    if not isinstance(v, bool):
+        raise sitecfg.SiteError(f"site.toml 의 console.cookie_secure 는 true/false 여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return v
+
+
+COOKIE_SECURE = _site_cookie_secure()
+# 팀 모드 GitHub 로그인(OAuth 앱). 비밀값은 site.toml 이 아니라 0600 파일에 둔다.
+GITHUB_LOGIN = {
+    "client_id": _site_str("auth.github.client_id", ""),
+    "secret_file": os.path.expanduser(
+        _site_str("auth.github.secret_file", os.path.join("~", ".watchdog", "github-login-secret"))),
+}
+CONSOLE_MODES = ("personal", "team")
+
+
+def is_team():
+    """팀 모드인가 — 부를 때 읽는다(테스트가 `CONSOLE_MODE` 를 덮는다)."""
+    return CONSOLE_MODE == "team"
+
+
+def issue_id_ceiling():
+    """이슈 번호 상한(이슈 #1165 A7, spec 2026-10-16-team-migration Z1) — site `[issue] id_ceiling`. 0 이면 없다(기본).
+    팀 콘솔은 20000 이다: 옮긴 이슈가 번호를 그대로 쓰고 개인 콘솔 새 이슈가 20001 부터라, 팀 콘솔이 그 위로
+    번호를 내면 두 콘솔의 같은 번호가 다른 이슈가 된다. 부를 때 읽는다(`sitecfg` 캐시 — 테스트가 site 를 바꾼다).
+    0 이상의 정수가 아니면 `SiteError` — 조용히 0(상한 없음)으로 눕히면 적은 상한이 사라진 것이 안 보인다."""
+    v = sitecfg.get("issue.id_ceiling")
+    if v is None:
+        return 0
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise sitecfg.SiteError(f"site.toml 의 issue.id_ceiling 은 0 이상의 정수여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return v
+
+
+def base_path_problem(value):
+    """`BASE_PATH` 값의 꼴 문제(문자열) — 없으면 빈 값."""
+    if not isinstance(value, str):
+        return f"문자열이어야 한다: {value!r}"
+    if value == "":
+        return ""
+    if not value.startswith("/") or value.endswith("/") or value.startswith("//"):
+        return f"비었거나 / 로 시작하고 / 로 끝나지 않아야 한다(예: /watchdog): {value!r}"
+    if any(c.isspace() or c in "?#" for c in value):
+        return f"빈칸·?·# 은 못 쓴다: {value!r}"
+    return ""
+
+
+def github_fake_on():
+    """시험용 가짜 GitHub 로그인 스위치(`WATCHDOG_GITHUB_FAKE=1`)가 켜졌는가 — 부를 때 읽는다.
+    켜졌다고 곧 쓰이는 것은 아니다: `github_fake_problem()` 이 빈 값일 때만 `auth.github_exchange` 가 고정 응답을 낸다."""
+    return os.environ.get("WATCHDOG_GITHUB_FAKE") == "1"
+
+
+def github_fake_problem():
+    """가짜 GitHub 로그인을 켜면 안 되는 사유(문자열) — 괜찮으면 빈 값. 이 스위치는 로그인 확인을 통째로 건너뛰므로
+    **아래 다섯을 모두 만족할 때만** 허용한다(스위치가 꺼져 있으면 빈 값):
+    ① 바인드가 루프백 ② 관제소 공개 주소(`OPS_SVC_BASE`, site `[console] url`)의 호스트가 루프백 ③ 로그인 쿠키에
+    `Secure` 를 붙이지 않는 설정(`COOKIE_SECURE` 가 거짓) ④ 운영 DB(`~/.watchdog/tracker.db`)가 아님 ⑤ 운영 사이트 설정
+    (`~/.watchdog/site.toml`)이 아님. ②③ 이 역프록시 뒤 실배포를 가른다 — 그런 설치는 공개 주소와 `Secure` 쿠키를 쓴다.
+    다섯은 **그 설정이 사본 콘솔처럼 보이는지**만 재고, 운영인지 아닌지를 증명하지는 않는다."""
+    if not github_fake_on():
+        return ""
+    import urllib.parse
+    live = os.path.realpath(os.path.expanduser("~/.watchdog"))
+    if not sitecfg.is_loopback(CONSOLE_BIND):
+        return f"루프백이 아닌 곳({CONSOLE_BIND!r})에 바인드했다"
+    host = urllib.parse.urlsplit(OPS_SVC_BASE).hostname or ""
+    if not sitecfg.is_loopback(host):
+        return f"관제소 공개 주소({OPS_SVC_BASE!r})의 호스트가 루프백이 아니다(site.toml [console] url / WATCHDOG_OPS)"
+    if COOKIE_SECURE:
+        return "로그인 쿠키에 Secure 를 붙이는 설정이다(site.toml [console] cookie_secure 를 false 로)"
+    db = os.environ.get("WATCHDOG_TRACKER_DB", os.path.join(live, "tracker.db"))
+    if os.path.realpath(db) == os.path.join(live, "tracker.db"):
+        return "운영 DB 를 쓴다(WATCHDOG_TRACKER_DB 를 사본으로)"
+    if os.path.realpath(sitecfg.site_path()) == os.path.join(live, "site.toml"):
+        return "운영 site.toml 을 읽는다(WATCHDOG_SITE 를 사본으로)"
+    return ""
+
+
+def validate_console():
+    """콘솔 시작 검사 — 모드·경로 접두 꼴이 어긋나거나 가짜 로그인이 사본 콘솔 꼴이 아닌 설정에서 켜지면 `SystemExit`(콘솔 `main()` 첫머리)."""
+    if CONSOLE_MODE not in CONSOLE_MODES:
+        raise SystemExit(f"console: mode 는 {'·'.join(CONSOLE_MODES)} 중 하나여야 한다 — "
+                         f"{CONSOLE_MODE!r} (site.toml [console] mode / WATCHDOG_MODE)")
+    if SITE_CONSOLE_MODE == "team" and CONSOLE_MODE != "team":
+        raise SystemExit(f"console: site.toml [console] mode 는 team 인데 환경변수 WATCHDOG_MODE={CONSOLE_MODE!r} 가 "
+                         f"덮고 있다 — 팀 모드를 로그인 없는 모드로 내릴 수 없다. WATCHDOG_MODE 를 지워라")
+    why = base_path_problem(BASE_PATH)
+    if why:
+        raise SystemExit(f"console: base_path {why} (site.toml [console] base_path)")
+    fake = github_fake_problem()
+    if fake:
+        raise SystemExit(f"console: WATCHDOG_GITHUB_FAKE 는 시험용 사본 콘솔에서만 켠다 — {fake}")
+
+
+# 관제소(8097)·미리보기(8100)·ttyd 가 함께 싣는 TLS 인증서(이슈 #732). **키는 저장소 밖이다** —
+# 폰·데스크톱이 믿는 CA 가 서명한 키라, 새면 그 신뢰가 통째로 샌다. 발급·갱신 명령은 docs/deploy.md
+# 「인증서」. 자리는 env `WATCHDOG_TLS_CERT`·`_KEY` → site.toml `[tls]` → 홈 아래 `<REL>`.
+# REL 은 중립 기본값이다 — 사용자 관제소는 site.toml 로 자기 인증서 자리를 적는다.
+TLS_CERT_REL = ".watchdog/tls/console.crt"
+TLS_KEY_REL = ".watchdog/tls/console.key"
+TLS_CERT = os.environ.get("WATCHDOG_TLS_CERT") or os.path.expanduser(
+    _site("tls.cert", os.path.join("~", TLS_CERT_REL)))
+TLS_KEY = os.environ.get("WATCHDOG_TLS_KEY") or os.path.expanduser(
+    _site("tls.key", os.path.join("~", TLS_KEY_REL)))
+
+
+def _default_base():
+    """바인드 주소로 짓는 관제소 주소. 루프백이고 인증서 파일이 없으면 평문(`tlsserve.context_for_bind`
+    가 그때 평문으로 띄운다), 아니면 https — 평문은 같은 포트에서 308 로 https 에 돌려보낸다."""
+    scheme = "http" if (sitecfg.is_loopback(CONSOLE_BIND)
+                        and not os.path.isfile(TLS_CERT)) else "https"
+    host = CONSOLE_BIND.strip("[]")
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}:{CONSOLE_PORT}"
+
+
+# 관제소 주소 — 링크·알림·세션 CLI 가 이 값으로 콘솔을 부른다. env `WATCHDOG_OPS` → site.toml
+# `console.url` → 바인드에서 짓기. **https 가 원칙이다**(이슈 #732) — 폰 Chrome 이 발급한 설치형
+# 앱(WebAPK)은 범위를 https 로 받아 http 링크를 못 잡는다. 루프백 평문은 혼자 쓰는 기본값이다.
+OPS_SVC_BASE = os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or _default_base()
+# 옮기기 전 관제소 origin(site.toml `console.legacy_urls`) — DB·알림·브리핑에 쌓인 URL 이 이 모양으로
+# 남는다. 허용목록(`notifications._safe_loc`·`briefing._clip_suggestions`)이 판정 전에
+# `upgrade_console_url` 로 접는다. 옛 주소가 필요한 테스트도 이 상수에서 짓는다.
+LEGACY_OPS_BASES = tuple(_site_list("console.legacy_urls"))
+
+# 켤 플러그인(이슈 #929). None 이면 plugins/ 와 바깥 경로(`plugin_path`) 아래 전부다.
+# 환경변수 WATCHDOG_PLUGINS(쉼표 목록)가 있으면 그것이 이긴다 — 읽는 곳은
+# plugin_registry.load_all 이다(호출 시점). 없으면 site.toml `plugins.enabled`(이슈 #1050) —
+# 목록을 주면 빈 목록도 그대로다(「아무것도 안 켠다」, env 의 빈 값과 같은 뜻).
+_enabled = sitecfg.get("plugins.enabled")
+PLUGINS_ENABLED = ([s.strip() for s in _enabled.split(",") if s.strip()]
+                   if isinstance(_enabled, str) else
+                   (list(_enabled) if _enabled is not None else None))
+
+
+def upgrade_console_url(url):
+    """옛 관제소 URL 이면 현재 `OPS_SVC_BASE` 로 접고, 아니면 그대로 돌려준다.
+
+    origin 자신 또는 그 아래(`/`·`?`·`#` 경계)만 접는다 — 접두 비교만 하면
+    `:8097` 이 `:80971` 같은 남의 포트를 삼켜 관제소 주소로 둔갑시킨다."""
+    if not isinstance(url, str):
+        return url
+    for old in LEGACY_OPS_BASES:
+        if url == old or (url.startswith(old) and url[len(old)] in "/?#"):
+            return OPS_SVC_BASE.rstrip("/") + url[len(old):]
+    return url
+
+
+# code-server 열기 링크(`/o/<슬러그>` → 302). env `ESQ_CS_BASE` → site.toml `code.server_url`.
+# **비면 링크를 안 그린다**(`codeopen.url_for` 가 None — 빈 base 로 상대 URL 을 짓지 않는다).
+# **스킴은 https 가 계약이다** — 평문 http 로 주면 브라우저가 그 오리진을 보안 컨텍스트로 안 봐서
+# webview 가 통째로 죽는다(마크다운 미리보기·mermaid 가 빈 화면, "crypto.subtle is not available").
+# 편집만 멀쩡해서 링크가 멀쩡해 보이는 게 함정 — `bin/esq-open` 의 같은 흉터다.
+CODE_SERVER_BASE = os.environ.get("ESQ_CS_BASE") or _site("code.server_url", "")
+# 슬러그를 푸는 저장소. **이 목록이 곧 허용목록이다** — 여기 없는 저장소의
+# 워크트리는 URL 로 안 열린다(경로를 입력에서 받지 않으려면 출처가 유한해야 한다).
+# env `ESQ_CS_REPOS`(`:` 목록) → site.toml `code.repos`(목록) → 빈 목록.
+_cs_repos = os.environ.get("ESQ_CS_REPOS")
+CODE_OPEN_REPOS = tuple(
+    os.path.expanduser(p)
+    for p in (_cs_repos.split(":") if _cs_repos else _site_list("code.repos")) if p)
+
+# 코드 탐색 `/code`(이슈 #341) — ref 스냅샷 캐시. **키는 ref 가 아니라 sha** 다:
+# 브랜치가 앞으로 가면 sha 가 바뀌어 새 스냅샷이 생기고 옛것은 evict 대상이
+# 된다. `git grep <ref>` 는 저장소 전체 0.9초라 타이핑마다 못 부르고,
+# 스냅샷+rg 는 6~51ms 다(2026-09-04 실측). 스냅샷은 저장소 내용의 사본이라
+# ~/.watchdog 밖으로 안 나가고 백업 대상도 아니다(재생성 1.3초).
+CODE_CACHE_ROOT = os.environ.get("WATCHDOG_CODE_CACHE",
+                                 os.path.expanduser("~/.watchdog/code-cache"))
+# 통합검색 코드 본문 갈래(이슈 #1381 ③) — 로컬 `develop` 을 상시 따라가는 EdgeSquare 워크트리.
+# 돋보기는 정확 SHA 스냅샷 대신 여기를 rg 로 훑는다(스냅샷은 `/code` 전용으로 남는다).
+# env `WATCHDOG_CODE_LATEST` → site.toml `code.latest_worktree` → 빈 값. 빈 값이면 돋보기가 `edge` 저장소
+# 자리 아래 `.worktrees/latest-develop`(`esq-latest.service` 가 유지하는 자리)으로 읽는다. 없으면 화면이 그렇게 말한다.
+CODE_LATEST_WORKTREE = os.path.expanduser(
+    os.environ.get("WATCHDOG_CODE_LATEST") or _site_str("code.latest_worktree", ""))
+# 통합검색 본문 색인(이슈 #1382) — `search.db`(색인 파일)·`.lock`(색인기 단일 쓰기)·`symbols/`. 원천에서 다시
+# 짓는 파생물이라 백업 대상이 아니다(`state_backup.sources()` 에 안 적는다) — 지우면 색인기가 다시 짓는다.
+SEARCH_DIR = os.path.expanduser(os.environ.get("WATCHDOG_SEARCH_DIR") or "~/.watchdog/search")
+
+
+def _site_places():
+    """site.toml `[search.places]`(이름 = 경로) — 없으면 None. 표가 아니거나 값이 문자열이 아니면 `SiteError`."""
+    v = sitecfg.get("search.places")
+    if v is None:
+        return None
+    if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(p, str) and p
+                                          for k, p in v.items()):
+        raise sitecfg.SiteError(f"site.toml 의 search.places 는 「이름 = \"경로\"」 표여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return dict(v)
+
+
+# 통합검색 저장소 밖 허용 자리(이슈 #1409, 설계 4.2) — 자리 이름 → 경로. `/f/<자리>/<경로>`(`fileview`)와 이름 색인의
+# 밖 자리 원천이 **이 표 하나**를 읽는다. `@edge/` 로 시작하는 값은 edge 저장소 자리 아래다 — 등록 표에서 읽으니
+# import 때 풀지 않는다(`fileview.places()` 가 부를 때 푼다). site.toml `[search.places]` 가 있으면 통째로 바꾼다.
+# 팀 모드는 이 표를 쓰지 않는다(설계 4.7 — 자리를 등록하지 않는다).
+SEARCH_PLACES = _site_places() or {
+    "watchdog": "~/.watchdog",
+    "documents": "~/Documents",
+    "downloads": "~/Downloads",
+    "esq-qa": "~/esq-qa",
+    "evidence": "@edge/evidence",
+    "sp-evidence": "@edge/docs/superpowers/evidence",
+    "kit": "@edge/webapp-manager/build/customizing-kit",
+    "built-docs": "@edge/webapp-manager/build/docs",
+}
+# 스냅샷에서 빼는 것 — 검색 대상이 아닌 이진. **뺀 파일도 열 수는 있다**
+# (뷰어가 `git show` 로 낸다). 713MB → 340MB, 2.6초 → 1.3초(실측).
+CODE_SNAPSHOT_EXCLUDE = ("*.png", "*.gif", "*.jpg", "*.jpeg", "*.ico", "*.woff",
+                         "*.woff2", "*.dll", "*.exe", "*.jar", "*.zip", "*.pdf",
+                         "*.docx", "*.pptx", "*.xlsx")
+# 저장소별 제외 디렉터리 — EdgeSquare 의 agent-win 은 C# 이라 Java 탐색과 무관.
+# claude-home 은 코드보다 기록이 크다(2026-09-04 실측 `git archive` 1.78GB):
+# `projects/` 세션 전사 jsonl 1,621MB(코드 아님 — 빼지 않으면 내보내기가 60초
+# 타임아웃에 걸리고 타이핑마다 1.6GB 를 훑는다) · `.local/evolving-ui-backups`
+# UI 사본 더미 17MB·647 파일(검색 300줄 예산을 먹는다). 뺀 뒤 65MB·0.2초.
+CODE_SNAPSHOT_EXCLUDE_DIRS = {"edge": ("agent-win",),
+                              "claude": ("projects", ".local/evolving-ui-backups")}
+# 워크트리 변경분 모으기(이슈 #1722 D4)가 빼는 **추적 안 된** 빌드 산출물 자리 — 경로 어느 조각이든
+# `CHANGES_BUILD_DIRS` 면, 첫 조각이 아닌 조각이 `CHANGES_NESTED_BUILD_DIRS` 면(모듈 밑 `bin/` 은 IDE 산출물,
+# 저장소 루트 `bin/` 은 도구 소스라 남긴다) 뺀다.
+CHANGES_BUILD_DIRS = ("build", "out", "target")
+CHANGES_NESTED_BUILD_DIRS = ("bin",)
+# 상한이 **저장소 합산**이면 횡단 검색이 두 저장소를 번갈아 만지며 서로를
+# 축출한다 — 질의마다 1.3초짜리 재생성이 돈다(실측 2026-09-07: 이미 edge 5 +
+# claude 5 로 합산 10 에 붙어 있었다). 그래서 **저장소마다** 센다.
+# 디스크는 edge 360MB·claude 71MB 각각 × 6 ≈ 2.6GB 이고 여유는 519GB 다.
+CODE_SNAPSHOT_MAX_PER_REPO = 6   # 저장소마다, 마지막 접근 오래된 것부터 지운다
+CODE_SNAPSHOT_TTL_SEC = 7 * 86400
+CODE_LOCK_STALE_SEC = 600        # 죽은 프로세스의 lock — 이보다 오래면 지우고 다시
+CODE_PENDING_DEADLINE_SEC = 30   # 「스냅샷 준비 중」 화면이 새로고침을 이어 가는 시한 — 넘으면
+                                 # 멈추고 탈출 길을 낸다(이슈 #1329). 첫 생성은 1~3초다
+
+# 화면 미리보기 서버(이슈 #380 배치 B) — 콘솔과 **다른 포트**. WebSquare 엔진이
+# `sessionStorage` 를 만져 `allow-same-origin` 이 필수인데, 그걸 콘솔과 같은
+# 오리진에서 주면 `codeview` 주석의 사슬(`window.open('/notifications')` → CSP 없는
+# 콘솔 DOM → 토큰 hidden → 상태 변경 POST)이 그대로 열린다. 포트를 가르면
+# "same origin" 이 `:8100` 을 가리켜 콘솔에 닿지 않는다(실측: 같은 CSP 를 같은
+# 오리진에서 돌린 대조군은 parent.document·localStorage 가 전부 뚫렸다).
+# **환경변수로 못 바꾼다.** 이 상수가 격리의 유일한 원인이라, 밖에서 `8097` 로
+# 돌릴 수 있으면 그 한 줄로 격리가 통째로 무너진다. 8095·8097(콘솔)·8098·
+# 8099(ttyd)는 이미 차 있다(실측).
+PREVIEW_PORT = 8100
+# 미리보기가 여는 **유일한** 디렉터리. 넓히면 리포 전체 11,157 파일이 무인증으로
+# 나가고, 그 안에 `config/<고객사>` 의 `application*.yml`·`env.sh` 11개가
+# `password:`/`secret:` 을 담는다(실측). 이 포트엔 토큰 검사가 없다.
+PREVIEW_DOC_ROOT = "webapp-manager/src/main/resources/ui/WebContent"
+# 재생성한 wpack 모듈을 두는 자리. **스냅샷 밖이어야 한다** — 스냅샷은 `git archive`
+# 산출물이라 한 번 오염되면 그 sha 의 트리가 더는 그 sha 가 아니다(shim·config_runtime
+# 을 메모리에서 만들어 내는 것과 같은 계약). 키는 스냅샷과 같은 `<저장소>/<sha>` 라
+# `codecache.evict` 가 스냅샷을 지울 때 같은 칸을 함께 지운다.
+CODE_PREVIEW_ROOT = os.environ.get("WATCHDOG_CODE_PREVIEW",
+                                   os.path.expanduser("~/.watchdog/code-preview"))
+
+# EdgeSquare 문서 산출 자리(`DOCS_REPO`·`DOCS_ROOT`)는 문서 제공자 `plugins/edgesquare/esq_docs.py` 가
+# 갖는다(판 D #998) — 환경변수 이름(`WATCHDOG_DOCS_REPO`·`WATCHDOG_DOCS_ROOT`)은 그대로다.
+
+# 감시 주기와 "낡음" 문턱 — **한 출처**(이슈 #558). console(/infra 배너)과
+# today(첫 화면 점검 타일)가 같은 `snapshot.json` 을 보는데 문턱을 따로 적어
+# 두면 601~720초 창에서 한 화면은 "낡음", 다른 화면은 초록이 된다(리뷰 I1 실측).
+# 같은 함정을 edgesquare `latest_slot_card` docstring 이 이미 적어 뒀다: 신선도 규칙이
+# 두 벌이 되면 죽은 루프가 낡은 값을 계속 보고하는 걸 잡는 장치가 무너진다.
+# today 가 console 을 import 하면 순환이라 공용 자리는 여기다.
+WATCH_PERIOD_SEC = int(os.environ.get("WATCHDOG_PERIOD_SEC", "300"))
+SNAPSHOT_STALE_SEC = WATCH_PERIOD_SEC * 2   # 두 주기를 놓치면 낡음
+
+def env_seconds(name, default):
+    """env `name` 의 양의 정수 초, 없거나 꼴이 아니면 `default`. 운영은 비워 두고, 끝에서 끝 시험
+    (`tests/live/executor-e2e.sh`)이 실행기 꺼짐 문턱·세션 토큰 유예를 줄이는 자리다."""
+    raw = (os.environ.get(name) or "").strip()
+    return int(raw) if raw.isdecimal() and int(raw) > 0 else default
+
+
+TOKEN_PATH = os.environ.get("WATCHDOG_TOKEN_FILE", os.path.expanduser("~/.watchdog/token"))
+
+# 실행기(이슈 #1159, 하위 설계 2). 실행기 설정은 `~/.watchdog/executor.toml`(0600) 하나다 — 키는 `console`·`token`·
+# `ca`·`max_sessions`·`allow_skip_perms`·`wd_bin`·`wd_dir`·`ctx_cmd`·`plugins`·`[repos]`·
+# `[gate]`(P5 — 팀 머지 게이트)·`slots_cmd`(P5 — 공용 실행기만, 맥박 `slots` 를 잴 명령). 실행기가 띄운 세션의
+# 토큰은 `SESSION_TOKEN_DIR/<id8>`(0600, 토큰 한 줄)에 두고, 실행기는 발사하는 동안 같은 디렉터리에
+# `.pending-<work>` 표식을 둔다. 세션 CLI 는 그 표식이 있을 때만 제 토큰 파일을 기다린다 — 개인 콘솔과
+# 실행기가 한 머신에 있을 때 개인 세션의 CLI 가 오지 않을 파일을 기다리지 않게 하려는 것이다.
+EXECUTOR_CONF_PATH = os.path.expanduser("~/.watchdog/executor.toml")
+SESSION_TOKEN_DIR = os.path.expanduser("~/.watchdog/executor/session-tokens")
+LAUNCH_PENDING_GLOB = ".pending-*"
+SESSION_TOKEN_WAIT_SEC = 5.0
+SESSION_TOKEN_POLL_SEC = 0.5
+_EXECUTOR_DEFAULTS = {"ca": "", "python": DEFAULT_PYTHON, "max_sessions": 2, "allow_skip_perms": False, "wd_bin": "", "wd_dir": "",
+                      "ctx_cmd": "", "plugins": "", "repos": {},
+                      # 맥박 `slots` 를 잴 명령(공용 실행기만 적는다, 하위 설계 4 의 9.4). 비우면 빈 목록을 보낸다.
+                      "slots_cmd": "",
+                      # 팀 머지 게이트(P5). `where` 는 local·remote, `remote` 의 세 칸은 원격 실행 클라이언트의
+                      # 덮기(선언의 `[gate.remote]` 가 못 정하는 머신별 값 — 파일 자리라 `~` 를 편다).
+                      "gate": {"where": "local", "max_parallel": 1,
+                               "remote": {"config": "", "sem": "", "off": ""}}}
+# `~` 를 펴는 키 — 파일·디렉터리 자리만. `console`(주소)·`ctx_cmd`(명령 글자)는 그대로 둔다.
+_EXECUTOR_PATH_KEYS = ("ca", "wd_bin", "wd_dir", "plugins", "python")
+
+
+def _executor_gate(default, given, p):
+    """`[gate]`·`[gate.remote]` 를 기본값 위에 **키마다** 얹는다(최상위 칸을 통째로 덮으면 `where` 만 적은 파일이
+    `max_parallel`·`remote` 기본값을 지운다). 모르는 키·틀린 값은 `ValueError`."""
+    def bad(msg):
+        return ValueError(f"실행기 설정이 깨졌다 — {p}: {msg}")
+    out = copy.deepcopy(default)
+    if given is None:
+        return out
+    if not isinstance(given, dict):
+        raise bad("gate 는 표여야 한다")
+    for k, v in given.items():
+        if k not in out:
+            raise bad(f"gate.{k} 는 모르는 키다")
+        if k == "remote":
+            if not isinstance(v, dict):
+                raise bad("gate.remote 는 표여야 한다")
+            for rk, rv in v.items():
+                if rk not in out["remote"]:
+                    raise bad(f"gate.remote.{rk} 는 모르는 키다")
+                if not isinstance(rv, str):
+                    raise bad(f"gate.remote.{rk} 는 문자열이어야 한다")
+                out["remote"][rk] = os.path.expanduser(rv) if rv else rv
+        elif k == "where":
+            if v not in ("local", "remote"):
+                raise bad("gate.where 는 local·remote 중 하나여야 한다")
+            out[k] = v
+        else:  # max_parallel
+            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                raise bad("gate.max_parallel 은 1 이상의 정수여야 한다")
+            out[k] = v
+    return out
+
+
+def executor_conf(path=None, *, text=None):
+    """실행기 설정(`EXECUTOR_CONF_PATH`, 부를 때 읽는다). 파일이 없으면 `{}` — 실행기가 없는 머신이다.
+    있으면 기본값 위에 얹고 경로 키와 `[repos]` 값의 `~` 를 편다. 깨진 파일은 `ValueError`(조용히 개인
+    모드로 떨어지지 않는다 — 실행기 세션의 CLI 가 엉뚱한 콘솔로 가는 것보다 낫다). `text` 를 주면 파일 대신
+    그 글을 읽는다(설치가 쓰기 전에 새 값으로 판정할 때 — `path` 는 오류 문구의 자리)."""
+    p = path or EXECUTOR_CONF_PATH
+    try:
+        if text is None:
+            with open(p, "rb") as f:
+                raw = tomllib.load(f)
+        else:
+            raw = tomllib.loads(text)
+    except FileNotFoundError:
+        return {}
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ValueError(f"실행기 설정이 깨졌다 — {p}: {e}") from e
+    conf = copy.deepcopy(_EXECUTOR_DEFAULTS)
+    gate = _executor_gate(conf["gate"], raw.pop("gate", None), p)
+    conf.update(raw)
+    conf["gate"] = gate
+    for k in _EXECUTOR_PATH_KEYS:
+        if isinstance(conf.get(k), str) and conf[k]:
+            conf[k] = os.path.expanduser(conf[k])
+    if not (isinstance(conf.get("python"), str) and conf["python"].strip()):     # 빈 값은 기본으로
+        conf["python"] = DEFAULT_PYTHON
+    repos = conf.get("repos")
+    if isinstance(repos, dict):
+        conf["repos"] = {k: os.path.expanduser(v) if isinstance(v, str) else v for k, v in repos.items()}
+    return conf
+
+
+def _ops_base():
+    """개인 콘솔 주소 — env `WATCHDOG_OPS` 를 부를 때 다시 본다(지금 세션 CLI 들의 관례)."""
+    return os.environ.get("WATCHDOG_OPS") or OPS_SVC_BASE
+
+
+def _read_line(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _launch_pending():
+    return bool(glob.glob(os.path.join(glob.escape(SESSION_TOKEN_DIR), LAUNCH_PENDING_GLOB)))
+
+
+def _session_token():
+    """`CLAUDE_JOB_DIR` 의 마지막 이름(id8)으로 세션 토큰 파일을 읽는다. 없고 실행기가 발사 중(표식)이면
+    `SESSION_TOKEN_POLL_SEC` 간격으로 `SESSION_TOKEN_WAIT_SEC` 까지 기다린다. 못 찾으면 ''."""
+    id8 = os.path.basename(os.environ.get("CLAUDE_JOB_DIR", "").strip().rstrip("/"))
+    if not id8 or id8 in (".", ".."):
+        return ""
+    path = os.path.join(SESSION_TOKEN_DIR, id8)
+    deadline = time.monotonic() + SESSION_TOKEN_WAIT_SEC
+    while True:
+        tok = _read_line(path)
+        if tok:
+            return tok
+        if not _launch_pending():
+            # 파일을 본 뒤 표식을 보기 전에 실행기가 파일을 쓰고 표식을 지웠을 수 있다 — 한 번 더 읽는다.
+            return _read_line(path)
+        if time.monotonic() >= deadline:
+            return ""
+        time.sleep(SESSION_TOKEN_POLL_SEC)
+
+
+def cli_token():
+    """세션 CLI 의 (토큰, 콘솔 주소). 찾는 순서(하위 설계 2 의 5.2):
+    ① env `WATCHDOG_TOKEN` — 주소는 env `WATCHDOG_OPS` 또는 `OPS_SVC_BASE`
+    ② 실행기가 띄운 세션의 토큰 파일 — 주소는 실행기 설정의 `console`
+    ③ 실행기 설정의 실행기 토큰(`wde_`)은 쓰지 않는다 — 세션이 실행기 권한을 갖지 않게
+    ④ 개인 토큰 `TOKEN_PATH` — 주소는 개인 콘솔. 아무것도 없으면 토큰은 ''."""
+    tok = os.environ.get("WATCHDOG_TOKEN", "").strip()
+    if tok:
+        return tok, _ops_base()
+    tok = _session_token()
+    if tok:
+        return tok, executor_conf().get("console", "")
+    return _read_line(TOKEN_PATH), _ops_base()
+
+
+CLI_HELP_FLAGS = ("-h", "--help")
+_OPTION_SHAPED = re.compile(r"-{1,2}[A-Za-z][\w-]*(?:=\S*)?")
+
+
+def cli_wants_help(args):
+    """세션 CLI 인자에 `-h`·`--help` 가 낱말로 있나(이슈 #1734). 자유 글 위치 인자를 그대로 보내는 명령은
+    이 물음을 먼저 해야 한다 — 안 하면 `issue-log 1728 --help` 가 「--help」 를 결정 로그 한 줄로 올린다."""
+    return any(a in CLI_HELP_FLAGS for a in args)
+
+
+def cli_option_shaped(text):
+    """자유 글 위치 인자가 옵션 꼴(`--x`·`-x`·`--x=1` 한 낱말)인가(이슈 #1734). 띄어 쓴 글, `- 목록`, `-5` 처럼
+    글자 아닌 것이 뒤따르는 글은 아니다 — 본문이 `-` 로 시작하는 것만으로 막으면 목록 글을 못 올린다."""
+    return bool(_OPTION_SHAPED.fullmatch(text.strip()))
+
+
+def console_url(base, path):
+    """콘솔 주소(경로를 품을 수 있다, `https://h/watchdog`) 뒤에 끝점 경로를 잇는다 — 뿌리로 갈아 끼우지 않는다."""
+    return base.rstrip("/") + "/" + path.lstrip("/")
+
+
+def _under(url, base):
+    """`url` 이 `base` 자신이거나 그 아래(`/`·`?`·`#` 경계)인가 — 접두만 보면 `/watchdogX` 가 끼어든다."""
+    base = base.rstrip("/")
+    return bool(base) and (url.rstrip("/") == base or (url.startswith(base) and url[len(base)] in "/?#"))
+
+
+def executor_ca(console, conf=None):
+    """그 콘솔 주소에 쓸 `ca` 파일 — `https` 이고 대상이 실행기 설정의 `console`(또는 그 아래)일 때만 그 설정의
+    `ca`, 아니면 ''(시스템 CA). `conf` 를 주면 디스크 설정 대신 그것을 본다(실행기 클라이언트가 제 설정으로)."""
+    if urllib.parse.urlsplit(console).scheme.lower() != "https":
+        return ""
+    conf = executor_conf() if conf is None else conf
+    return (conf.get("ca") or "") if _under(console, conf.get("console", "") or "") else ""
+
+
+def ssl_context(console, conf=None):
+    """콘솔 주소에 맞는 TLS 문맥. `https` 가 아니면 None. 대상이 실행기 설정의 `console`(또는 그 아래)이고
+    `ca` 가 있으면 그 파일만 믿고, 아니면 시스템 CA 다(개인 모드 그대로). 토큰이 어느 길로 왔는지는 보지
+    않는다(preflight F12) — 팀 발사 세션의 CLI 는 env 길로도 실행기 콘솔에 간다. `conf` 는 `executor_ca` 와 같다.
+    `ca` 파일이 없거나 PEM 이 아니면 `OSError`(`ssl.SSLError` 포함)."""
+    if urllib.parse.urlsplit(console).scheme.lower() != "https":
+        return None
+    ca = executor_ca(console, conf)
+    return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+
+
+def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None):
+    """세션 CLI 의 콘솔 요청 한 자리. `cli_token` 의 토큰을 `X-Watchdog-Token` 에, `cli_src_headers(name)` 를
+    싣고, 그 주소에 맞는 TLS 문맥으로 연다. `dict` 데이터는 폼 인코딩한다. `opener` 는 `.open` 을 가진
+    opener(그대로 쓴다 — TLS 는 만든 쪽 몫) 또는 처리기 클래스·인스턴스(예: 리다이렉트를 안 따라가는
+    처리기 — 도우미가 TLS 처리기와 함께 묶는다)다. HTTP 오류는 `urllib.error.HTTPError` 그대로 올라간다.
+
+    `resolved` 는 스크립트가 이미 찾은 `cli_token()` 의 `(토큰, 주소)` 다 — 주면 다시 찾지 않는다. 한 실행 안의
+    폼 본문 토큰·헤더 토큰·출력 주소가 한 출처에서 오고, 실행기 발사 중 표식 기다림도 한 번뿐이다."""
+    token, base = resolved if resolved is not None else cli_token()
+    if isinstance(data, dict):
+        data = urllib.parse.urlencode(data).encode("utf-8")
+    h = dict(cli_src_headers(name))
+    if token:
+        h["X-Watchdog-Token"] = token
+    h.update(headers or {})
+    req = urllib.request.Request(console_url(base, path), data=data, method=method, headers=h)
+    ctx = ssl_context(base)
+    if opener is None:
+        # 평문 주소(문맥 None)는 지금까지 세션 CLI 들이 부르던 꼴 그대로 부른다 — `context=None` 과 같은 뜻이다.
+        if ctx is None:
+            return urllib.request.urlopen(req, timeout=timeout)
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+    if not hasattr(opener, "open"):
+        extra = (urllib.request.HTTPSHandler(context=ctx),) if ctx is not None else ()
+        opener = urllib.request.build_opener(opener, *extra)
+    return opener.open(req, timeout=timeout)
+# 인프라 감시의 상수(전이 상태·스냅숏 경로, 디스크·WG·백업·TLS 문턱, 노트북 ssh, ntfy 점검 주소)는
+# home 플러그인(개인 디렉터리)의 `homeconf.py` 가 갖는다. 환경변수 이름은 그대로다.
+
+# claude-run(새 세션)을 띄울 곳. 2026-08-05 노트북 → 사무실타워로 옮겼다 — 타워가
+# 개발 본체라 소스·빌드·슬롯이 다 여기 있고, 세션을 노트북에 띄우면 정작 일할 것이
+# 없는 데서 뜬다. 콘솔은 systemd 유닛이라 로그인 셸 env(PATH·LANG·키체인)가 없고, 그 env 로
+# 세션을 띄우면 사람이 손으로 띄운 세션과 환경이 갈린다(relay 와 같은 판단). 그래서 두 길이다.
+# - `"local"`(기본): ssh 없이 이 머신의 로그인 셸(`bash -lc`)로 띄운다. 팀 설치는 localhost ssh
+#   (sshd·키·known_hosts)를 갖추지 않는다(5단계 판 F 파일럿 실측: 「Host key verification failed」).
+# - 그 밖의 값: 그 ssh 대상으로 간다(사용자 머신은 site.toml 에 `"localhost"` 를 적는다).
+CLAUDE_RUN_SSH = os.environ.get("WATCHDOG_CLAUDE_RUN_SSH") or _site("claude.run_ssh", "local")
+CLAUDE_RUN_LOCAL = CLAUDE_RUN_SSH == "local"
+
+# 발사 wrapper(`bin/subexec-claude-run`) 자리. ssh 대상이면 그 머신의 `~/bin/`(사람이 깐다,
+# docs/deploy.md 「launcher 설치」), 로컬이면 `CLI_BIN` 의 사본이다 — 팀 설치(`bin/install`)는
+# 배포 사본에 `bin/` 을 놓지만 `~/bin/` 은 건드리지 않는다. 셸 커맨드로 join 되므로 로컬 기본값은 따옴표를 친다.
+CLAUDE_WRAPPER = (os.environ.get("WATCHDOG_CLAUDE_WRAPPER") or _site("claude.wrapper", "")
+                  or (shlex.quote(os.path.join(os.path.expanduser(CLI_BIN), "subexec-claude-run")) if CLAUDE_RUN_LOCAL
+                      else "~/bin/subexec-claude-run"))
+
+# 대상 머신의 claude CLI 경로. **비대화 ssh 의 PATH 엔 ~/.local/bin 이 없다**
+# (2026-08-14 실측: `ssh localhost command -v claude` 가 빈 출력) — 그래서
+# 이름만 부르면 조용히 "command not found" 로 떨어진다. `~` 는 ssh 가 argv 를
+# 원격 셸 커맨드로 join 할 때 확장된다(WRAPPER 와 같은 관례).
+CLAUDE_BIN = os.environ.get("WATCHDOG_CLAUDE_BIN") or _site("claude.bin", "~/.local/bin/claude")
+
+# blocked·종료 전이 감지(tick.check_agents, 스펙 2026-08-17 D·이슈 #134)가 직전 주기의
+# {bg_id: state} 스냅샷을 저장하는 자리. state.json·snapshot.json 과 같은
+# ~/.watchdog/ 아래 — 감시기가 쓰는 모든 로컬 파일의 공통 위치.
+AGENTS_STATE_PATH = os.path.expanduser("~/.watchdog/agents-state.json")
+
+# 핵심 자체 점검(`selfcheck`, 이슈 #1051 — 백업 신선도와 TLS 만료)의 전이 상태와 마지막 결과. home 인프라
+# 감시의 `state.json`·`snapshot.json` 과 따로 둔다 — 그쪽 tick 이 자기 파일을 통째로 load→save 한다.
+SELFCHECK_STATE_PATH = os.environ.get("WATCHDOG_SELFCHECK_STATE",
+                                      os.path.expanduser("~/.watchdog/selfcheck-state.json"))
+SELFCHECK_SNAPSHOT_PATH = os.environ.get("WATCHDOG_SELFCHECK_SNAPSHOT",
+                                         os.path.expanduser("~/.watchdog/selfcheck.json"))
+
+# push 재개(이슈 #107 7항, batch.resume_on_push) — 직전 tick 의 origin/develop tip
+# 박제 자리. 저장소의 push 는 이 머신의 배치 push 뿐이라 remote-tracking ref 변화가
+# 곧 push 신호다(네트워크 불요). 감시 대상 저장소는 머지 저장소 기본 행의 path 다
+# (`MERGE_REPO_DEFAULT` — 행은 등록 표에서만 온다).
+PUSH_STATE_PATH = os.path.expanduser("~/.watchdog/push-state.json")
+
+# 관제소·스킬·훅이 사는 저장소. 머지 큐가 저장소를 1급으로 다루기 전엔 워커가
+# EdgeSquare 하나만 알아서, claude-home 브랜치를 등록하면 EdgeSquare 에서 그
+# 브랜치를 찾다 못 찾고 **항상** "브랜치가 없다"로 내려갔다(큐 37
+# `i167-console-rail`, 2026-08-25 12:01 등록 → 즉시 실패 알림 → 12:05 손 머지).
+# 그 우회의 대가가 백업 누락이다 — 손 머지는 `archive_after_merge` 를 안 탄다.
+CLAUDE_HOME_PATH = os.environ.get("WATCHDOG_CLAUDE_HOME",
+                                  os.path.expanduser("~/.claude"))
+
+# 머지 큐가 다루는 저장소 명세의 모양(`repos.spec_of` 가 선언에서 이 모양으로 조립한다).
+# **key 는 merge_request 행에 그대로 저장되는 값**이라
+# 바꾸면 옛 행이 등록 목록 밖으로 떨어져 워커가 통째로 거절한다(fail-closed).
+#   gate_marks: 게이트 출력에 **전부** 있어야 초록이다. 빈 튜플이면 종료코드만
+#               본다. `edge` 의 test·warInitBuild 두 줄은 옛 gate_verdict 판정 그대로고
+#               (저장소를 1급화하는 판에서 초록의 뜻까지 바꾸지 않았다), jsTest 줄은
+#               2026-09-03 에 얹었다(아래 주석).
+#   github:     GitHub 슬러그(`org/repo`, 선택). 커밋 카드의 GitHub 링크와 관제소 뷰 되접기
+#               (`gitlog.GH_TO_KEY`)가 이 값으로 짓는다. 없으면 그 저장소는 링크가 없다(이슈 #1051).
+#   slots:      `bin/dev-ls` 로 재는 dev 슬롯이 있는 저장소인가.
+#               `worktree_archive.safe_to_remove` 가 이 값을 그대로 받는다.
+#   push:       「지금 push」의 성질(이슈 #477 6항). **키가 없으면 `/merge` 는 그
+#               저장소의 push 카드를 안 그리고 `handle_push` 는 fail-closed 로
+#               거절한다** — push 는 되돌리기 어려운 바깥 행동이라, 성질을 안
+#               적은 저장소를 기본값으로 눕히면 오타 하나가 남의 저장소를 민다.
+#                 how    "batch"  배치 잡을 수동으로 당긴다(콘솔은 git 을 안 친다)
+#                        "direct" 콘솔이 직접 `git push origin <base>` 를 친다
+#                 job    how="batch" 일 때 당길 배치 카탈로그 키
+#                 window `merge_queue.push_window()` 근무 창 판정을 볼 것인가
+# **행은 등록 표에서만 온다**(아래 「머지 저장소 행」). 플러그인이 행을 내던 선언 파일(`merge_repos.py`)은
+# 퇴역했다(하위 설계 5 의 5절 6단계 — `test_layer_boundary.py::test_plugins_ship_no_merge_repos`).
+
+
+# `plugin_registry.NAME_RE` 를 그대로 옮겨 적는다 — 이 파일은 표준 라이브러리만 쓴다(아래 머리말).
+_PLUGIN_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def plugin_path(env=None):
+    """바깥 플러그인 경로(이슈 #1050, 결정 1049.f2). env 에 `WATCHDOG_PLUGIN_PATH` 키가 **있으면**
+    빈 값이어도 그것이 이긴다(루트 conftest 의 `WATCHDOG_TEST_PLUGIN_PATH=""` 가 「바깥 경로 없음」으로
+    쓴다). 없으면 site.toml `plugins.path`(문자열 목록, 각각 `~` 를 푼다). `plugin_registry._find_enabled`
+    도 이 함수를 쓴다 — 머지 워커처럼 그 env 를 받지 않는 유닛도 같은 바깥 플러그인을 본다."""
+    env = os.environ if env is None else env
+    if "WATCHDOG_PLUGIN_PATH" in env:
+        return [p for p in env["WATCHDOG_PLUGIN_PATH"].split(os.pathsep) if p]
+    raw = sitecfg.get("plugins.path")
+    if isinstance(raw, str):
+        raw = [raw]
+    return [os.path.expanduser(p) for p in (raw or ()) if isinstance(p, str) and p]
+
+
+def enabled_plugin_dirs(env=None, plugins_dir=None):
+    """켤 플러그인 {이름: 디렉터리} — 규칙은 `plugin_registry._find_enabled` 와 같다(같음은
+    `test_plugin_slots_d.py::test_config_and_registry_agree_on_enabled_dirs*` 가 잰다 — 이름이
+    `[a-z][a-z0-9_]*` 가 아닌 디렉터리는 등록부 `discover` 처럼 버린다).
+    **표준 라이브러리만 쓴다** — diff-report 가 이 파일을 경로로 싣는다(sys.path 없이)."""
+    env = os.environ if env is None else env
+    roots = [plugins_dir or os.path.join(_WD, "plugins")]
+    roots += plugin_path(env)
+    found = {}
+    for root in roots:
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for e in entries:
+            d = os.path.join(root, e)
+            if (_PLUGIN_NAME_RE.fullmatch(e) and e not in found
+                    and os.path.isfile(os.path.join(d, "plugin.py"))):
+                found[e] = d
+    raw = env.get("WATCHDOG_PLUGINS")
+    if raw is not None:
+        want = {s.strip() for s in raw.split(",") if s.strip()}
+    elif PLUGINS_ENABLED is None:
+        want = set(found)
+    else:
+        want = set(PLUGINS_ENABLED)
+    return {n: found[n] for n in sorted(want) if n in found}
+
+
+# ── 머지 저장소 행: 등록 표(팀 콘솔 P1 이슈 #1153 Task 3, 플러그인 행 퇴역 P2 #1155 Task 11) ──────────
+#
+# 행은 등록 표(`repo`·`executor_repo`, `repos.py`)에서만 온다 — base 에 머지된 선언(`.watchdog/repo.toml`)을
+# `repos.spec_of` 로 명세 모양으로 조립한다. 등록 행의 선언이 깨졌거나 꺼졌으면 그 키는 사전에 없고
+# 사유는 `repo_problem(key)` 가 준다(결정 R6: 막힌 저장소는 막힌다).
+#
+# **읽기는 읽기 전용이다**(`mode=ro`). 이 모듈은 화면·CLI·훅이 모두 import 하고 첫 접근이 import 때
+# (`gitlog.GH_TO_KEY`·`merge_queue.PUSH_REPO`) 일어난다 — 그때 DB 를 만들거나 스키마를 돌리면 DB 없는 도구가
+# 빈 DB 를 낳고, 테스트 수집이 라이브 DB 에 쓴다. 파일이나 표가 없으면 등록 0 이다. 쓰는 길은 `fresh=True`
+# 하나뿐이다(`repos.probe`).
+#
+# `tracker`·`repos` 는 함수 안에서만 싣는다 — `tracker` 가 모듈 머리에서 이 파일을 import 한다(순환).
+
+# 개인 모드의 실행기 id(전역 제약 — `work.LOCAL_EXECUTOR` 와 같은 값). 실행기 표는 P3 이다.
+_LOCAL_EXECUTOR = "local"
+# 등록 행 가운데 사전에 못 넣은 것의 사유 — `repos()` 가 조립할 때마다 새로 쓴다.
+_PROBLEMS = {}
+# 마지막 조립 때 등록 표에 있던 키(꺼진 것·깨진 것 포함) — `fresh=True` 가 탐침할 키다.
+_REG_KEYS = set()
+# 마지막 조립이 등록 표를 못 읽은 채(빈 사전으로) 만들어졌나 — `_ReposView` 가 그 조립은 꽂지 않는다.
+_DEGRADED = False
+
+
+def _registry_db_path():
+    """등록 표가 사는 DB 자리. `tracker` 가 이미 실렸으면 그 값(테스트의 monkeypatch 를 따른다), 아니면
+    `tracker.DB_PATH` 와 같은 규칙. `tracker` 를 여기서 import 하지 않는 이유: `tracker` 가 import 되는
+    도중(이 모듈을 머리에서 부른 때)에 `MERGE_REPO_DEFAULT` 가 이 함수를 부를 수 있다."""
+    t = sys.modules.get("tracker")
+    p = getattr(t, "DB_PATH", None) if t is not None else None
+    return p or os.environ.get("WATCHDOG_TRACKER_DB", os.path.expanduser("~/.watchdog/tracker.db"))
+
+
+def _registry_ro(*, safe=False):
+    """등록 DB 의 읽기 전용 연결 또는 None(파일 없음). DB 도, 곁 파일도 만들지 않는다.
+
+    WAL DB 를 `mode=ro` 로 열면 sqlite 가 없는 `-wal`·`-shm` 을 만들고 닫을 때 남긴다(실측: `bin/install
+    --dry-run` 이 HOME 에 두 파일을 남겼다). `-wal` 이 없다는 것은 연 쓰기 연결이 없고 내용이 본 파일에 다
+    있다는 뜻이라 그때는 `immutable=1`(잠금·곁 파일 없이 본 파일만)로 읽는다. 연 연결이 있으면(`-wal` 이 있다)
+    곁 파일도 이미 있으니 `mode=ro` 가 아무것도 만들지 않는다.
+
+    `immutable=1` 은 쓰는 쪽이 도중에 있으면 찢어진 페이지를 읽을 수 있다(`database disk image is
+    malformed`). `safe=True` 는 `-wal` 이 없어도 `mode=ro`(잠금을 지킨다)로 연다 — 재시도·단건 질의용이다."""
+    import sqlite3
+    import urllib.parse
+    path = _registry_db_path()
+    if not os.path.isfile(path):
+        return None
+    flags = "mode=ro" if safe or os.path.exists(path + "-wal") else "mode=ro&immutable=1"
+    conn = sqlite3.connect("file:" + urllib.parse.quote(os.path.abspath(path)) + "?" + flags,
+                           uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _read_registry(safe):
+    """`[(repo 행, executor_repo 행 또는 None)]`, 표가 없거나 파일이 없으면 `[]`. sqlite 오류는 올린다."""
+    import sqlite3
+    conn = _registry_ro(safe=safe)
+    if conn is None:
+        return []
+    try:
+        reg = [dict(r) for r in conn.execute("SELECT * FROM repo ORDER BY rowid")]
+        out = []
+        for r in reg:
+            er = conn.execute("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
+                              (_LOCAL_EXECUTOR, r["key"])).fetchone()
+            out.append((r, dict(er) if er else None))
+        return out
+    except sqlite3.Error as e:
+        if "no such table" in str(e):              # 이관 전 DB 는 조용히 등록 0
+            return []
+        raise
+    finally:
+        conn.close()
+
+
+def _registry_rows():
+    """`[(repo 행, 개인 실행기의 executor_repo 행 또는 None)]` — 등록 순. 표가 없으면 빈 목록, **못 읽으면 None**.
+
+    `immutable=1` 읽기가 쓰는 쪽과 겹쳐 찢어지면(`sqlite3.Error`) `mode=ro` 로 한 번 더 읽는다. 그래도
+    실패면 None — 호출부가 「등록 0」과 가른다(빈 조립을 등록 0 으로 믿고 캐시하면 쓰기가 끝난 뒤에도 남는다)."""
+    import sqlite3
+    try:
+        return _read_registry(False)
+    except sqlite3.Error as e:
+        print(f"[config] 등록 표 읽기가 어긋나 한 번 더 읽는다 — {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        return _read_registry(True)
+    except sqlite3.Error as e:
+        print(f"[config] 등록 표를 못 읽었다 — {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
+def _registry_has(key):
+    """등록 표에 `key` 행이 있나(읽기 전용, 없거나 못 읽으면 False)."""
+    import sqlite3
+    try:
+        conn = _registry_ro(safe=True)
+        if conn is None:
+            return False
+        try:
+            return conn.execute("SELECT 1 FROM repo WHERE key=?", (key,)).fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def _repo_overrides(key):
+    """site.toml `[repos.<키>]` — 머신마다 다른 값의 덮기(`repos.spec_of` 가 받는 칸만 통과시킨다)."""
+    tbl = _site("repos", {})
+    return tbl.get(key) if isinstance(tbl, dict) else tbl
+
+
+def _repos_mod():
+    """`repos` 모듈. 경로로 실린 config(diff-report `load_repo_specs` — sys.path 없이 이 파일만 싣는다)는
+    이웃 모듈을 못 찾으니 그때만 이 트리를 잠깐 sys.path 에 꽂아 싣는다."""
+    try:
+        import repos as m
+    except ImportError:
+        sys.path.insert(0, _WD)
+        try:
+            import repos as m
+        finally:
+            sys.path.remove(_WD)
+    return m
+
+
+def repos():
+    """머지 저장소 행을 새로 조립한 사본 — `_assemble()` 의 사전만 돌려준다(공개 반환은 사전 그대로)."""
+    return _assemble()[0]
+
+
+def _assemble():
+    """`(사전, degraded)` — 머지 저장소 행을 새로 조립한 사본과 「등록 표를 못 읽었나」.
+
+    `_ReposView._data()` 는 이 반환값의 `degraded` 로 꽂을지 정한다 — 모듈 깃발 `_DEGRADED` 는 거울일 뿐이다
+    (반환 뒤 읽으면 다른 스레드의 조립이 깃발을 뒤집어 놓았을 수 있다).
+
+    사전은 등록 행만이다(등록 순). 등록 행 가운데 `spec_of` 가 None 인 것(선언 오류·경로 없음·꺼짐)은
+    넣지 않고 `_PROBLEMS[key]` 에 사유를 둔다. git 도 DB 쓰기도 없다(저장된 선언 사본만 다시 검증한다).
+    등록 행이 0 이면 `repos` 모듈도 싣지 않는다.
+
+    등록 표를 못 읽었으면(`_registry_rows()` 가 None) 빈 사전을 주고 `_DEGRADED = True` 로 알린다.
+    `_REG_KEYS` 는 앞 값을 둔다 — 비우면 `fresh=True` 가 등록 키를 탐침하지 않고 지나간다."""
+    global _PROBLEMS, _REG_KEYS, _DEGRADED
+    out = {}
+    problems, keys = {}, set()
+    reg = _registry_rows()
+    if reg is None:
+        _PROBLEMS = problems
+        _DEGRADED = True
+        return out, True
+    _DEGRADED = False
+    _rp = _repos_mod() if reg else None
+    for row, er in reg:
+        key = row["key"]
+        keys.add(key)
+        spec, why = _rp.spec_of(row, er, _repo_overrides(key))
+        if spec is None:
+            problems[key] = why
+        else:
+            out[key] = spec
+    # 한 번에 갈아 끼운다 — clear() 뒤 update() 전 틈에 다른 스레드(콘솔은 ThreadingHTTPServer)의
+    # `merge_repo(k, fresh=True)` 가 빈 `_REG_KEYS` 를 보고 탐침 없이 사본을 돌려준다(리뷰 Important 1b).
+    _PROBLEMS = problems
+    _REG_KEYS = keys
+    return out, False
+
+
+class _ReposView(collections.abc.MutableMapping):
+    """`MERGE_REPOS` 의 지연 사전. 첫 접근에 `repos()` 로 채우고 그 뒤로는 그 사전을 쓴다.
+
+    쓰기(`monkeypatch.setitem/delitem`)도 채운 사전에 간다 — `repos_reload()` 가 버리기 전까지 남는다.
+    지연인 이유: import 때 DB 를 읽으면 `config` 를 싣는 모든 도구가 등록 표를 읽는다 — 실제로 쓰는
+    자리(`gitlog.GH_TO_KEY` 등)가 처음 닿을 때 한 번이면 된다."""
+
+    def __init__(self):
+        self._d = None
+        self._gen = 0
+        self._lock = threading.Lock()
+
+    def _data(self):
+        """채운 사전. 조립은 잠금 밖에서 하고, 조립하는 동안 `reload()` 가 끼어들었으면(세대가 바뀌었으면)
+        그 결과를 이번 호출에만 쓰고 꽂지 않는다 — 꽂으면 등록 쓰기 직전 판이 다음 reload 까지 남아
+        「다음 접근 때 다시 조립한다」가 깨진다(스레드 A 조립 중 B 가 커밋+reload, 리뷰 Important 1a)."""
+        d = self._d
+        if d is not None:
+            return d
+        with self._lock:
+            gen = self._gen
+        d, degraded = _assemble()                 # 등록 표를 못 읽은 조립은 꽂지 않는다 — 다음 접근이 다시 한다
+        # (깃발은 반환값에서 받는다 — 모듈 `_DEGRADED` 를 반환 뒤에 읽으면 다른 스레드의 조립이 뒤집어 놓는다)
+        with self._lock:
+            if degraded:
+                pass
+            elif self._gen == gen and self._d is None:
+                self._d = d
+            elif self._gen == gen:
+                d = self._d                       # 다른 스레드가 같은 세대로 먼저 꽂았다
+        return d
+
+    def reload(self):
+        with self._lock:
+            self._gen += 1
+            self._d = None
+
+    def __getitem__(self, key):
+        return self._data()[key]
+
+    def __setitem__(self, key, value):
+        self._data()[key] = value
+
+    def __delitem__(self, key):
+        del self._data()[key]
+
+    def __iter__(self):
+        return iter(self._data())
+
+    def __len__(self):
+        return len(self._data())
+
+    def __repr__(self):
+        return f"_ReposView({self._data()!r})"
+
+
+# 등록 순이다 — `/code` 첫 화면 카드와 `merge-request` 의 키 목록 순서가 이 순서를 따른다.
+MERGE_REPOS = _ReposView()
+
+
+def repos_reload():
+    """채운 사전을 버린다 — 다음 접근 때 다시 조립한다. 등록 쓰기 경로와 `repo_probe` 처리기가 부른다.
+    `MERGE_REPOS` 를 통째로 바꿔 둔 테스트(평범한 사전)에는 할 일이 없다.
+
+    기본 저장소 키(`MERGE_REPO_DEFAULT`)가 비었고 site `merge.default_repo` 도 없으면 켜진 등록 행의 첫 키로 다시
+    채운다 — import 때 한 번 정해지는 값이라 등록 0 으로 뜬 콘솔은 첫 등록 뒤에도 재시작까지 빈 값이었다(이슈 #1267 T3).
+    이미 정해진 키는 바꾸지 않는다(등록 순서가 바뀌어도 기본이 옮겨 가지 않게).
+
+    꽂힌 `SELF_REPO` 도 버린다 — 등록이 바뀌면 관제소가 든 저장소의 키도 바뀔 수 있다(다음 읽기가 다시 잰다)."""
+    global MERGE_REPO_DEFAULT
+    if isinstance(MERGE_REPOS, _ReposView):
+        MERGE_REPOS.reload()
+    globals().pop("SELF_REPO", None)
+    if not MERGE_REPO_DEFAULT and not _site("merge.default_repo", None):
+        MERGE_REPO_DEFAULT = _first_registry_key()
+
+
+def repo_problem(key):
+    """등록 저장소가 막힌 이유(사전에 없는 까닭) — 없으면 ""."""
+    if isinstance(MERGE_REPOS, _ReposView):
+        MERGE_REPOS._data()
+    return _PROBLEMS.get(key, "")
+
+
+def _first_registry_key():
+    """켜진 등록 행의 첫 키 — site 값이 없을 때의 기본 저장소. 순수 sqlite 로 읽는다(`repos`·`tracker`
+    를 싣지 않는다 — `tracker` import 도중에 불릴 수 있다). 선언이 깨진 저장소라도 첫 키면 그 키다:
+    깨졌다고 둘째 저장소로 눕히면 무인자 등록이 남의 저장소로 간다 — `merge_repo` 가 None 을 주는 쪽이 맞다.
+
+    `immutable=1` 읽기가 쓰는 쪽과 겹쳐 찢어지면 `mode=ro`(`safe=True`)로 한 번 더 읽는다(`_registry_rows` 와
+    같은 재시도) — import 때 한 번 정해지는 `MERGE_REPO_DEFAULT` 가 일시 오류 하나로 재시작까지 빈 값에 묶이지
+    않게. 두 번 다 실패하면(표가 없는 옛 DB 포함) ""."""
+    import sqlite3
+    for safe in (False, True):
+        try:
+            conn = _registry_ro(safe=safe)
+            if conn is None:
+                return ""
+            try:
+                r = conn.execute("SELECT key FROM repo WHERE enabled=1 ORDER BY rowid LIMIT 1").fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        return r["key"] if r else ""
+    return ""
+
+
+# 무인자 등록의 기본 저장소 — site.toml `merge.default_repo` → 켜진 등록 행의 첫 키(등록 순). 둘 다 없으면
+# 빈 값이고 `merge_repo("")` 가 None 이라 fail-closed 다.
+# **사용자 값은 `edge` 그대로여야 한다** — `merge_worker.halt_key` 가 기본 저장소면 접미 없는 키를 쓴다.
+MERGE_REPO_DEFAULT = _site("merge.default_repo", None) or _first_registry_key()
+
+
+# 관제소 트리가 든 저장소(이슈 #2294 판 A, spec 3.3) — `SELF_REPO = (저장소 키, 레포 뿌리에서 관제소 디렉터리까지의
+# 접두)`, 끝 `/` 없음. 지금 자리는 `("claude", "tools/watchdog")`, 전환 뒤에는 `("watchdog", "")` 다. 못 찾으면
+# `("", "")` 이고 그것을 쓰는 화면은 링크를 빼고 그린다. 잣대는 `CLI_ROOT`(세션이 부를 원본 트리)다 — 배포 사본에서
+# 돌아도 원본을 가리킨다. 저장소 키·접두 글자를 코드에 박지 말고 이 값을 쓴다.
+# 물려받은 git 위치 변수 — 훅 안에서 불리면 `GIT_DIR` 등이 `-C` 자리를 덮는다. 잴 때는 뗀다.
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_rev_parse(path, *args):
+    """`git -C <path> rev-parse --path-format=absolute <args>` 의 줄 목록, 실패면 None(조용히)."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        p = subprocess.run(["git", "-C", os.path.expanduser(path), "rev-parse", "--path-format=absolute", *args],
+                           env=env, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    return p.stdout.split("\n")
+
+
+def self_repo(cli_root, repos):
+    """`(키, 접두)` — `cli_root` 의 git 공통 디렉터리를 등록 행 체크아웃의 공통 디렉터리와 대어 키를 정하고,
+    접두는 `cli_root` 의 `--show-prefix`. 공통 디렉터리로 대므로 워크트리(`.claude/worktrees/<이름>/…`)에서
+    돌아도 등록된 메인 체크아웃과 같은 저장소다. `repos` 는 `MERGE_REPOS` 꼴(키 → 명세, `path` 칸)이나
+    `{"key", "path"}` 행 목록이다. 등록 순으로 처음 맞는 키. git 이 없거나 못 찾으면 `("", "")`."""
+    if not cli_root:
+        return ("", "")
+    out = _git_rev_parse(cli_root, "--git-common-dir", "--show-prefix")
+    if not out or len(out) < 2 or not out[0]:
+        return ("", "")
+    common = os.path.realpath(out[0])
+    prefix = out[1].rstrip("/")
+    if isinstance(repos, collections.abc.Mapping):
+        rows = [(k, (v or {}).get("path")) for k, v in repos.items()]
+    else:
+        rows = [(r.get("key"), r.get("path")) for r in repos]
+    for key, path in rows:
+        if not key or not path:
+            continue
+        o = _git_rev_parse(path, "--git-common-dir")
+        if o and o[0] and os.path.realpath(o[0]) == common:
+            return (key, prefix)
+    return ("", "")
+
+
+def _measure_self_repo():
+    """지금 `CLI_ROOT` 와 등록 행으로 잰 `SELF_REPO`. 어떤 실패든 조용히 `("", "")`."""
+    try:
+        return self_repo(CLI_ROOT, MERGE_REPOS)
+    except Exception:
+        return ("", "")
+
+
+def __getattr__(name):
+    """`SELF_REPO` 는 처음 읽을 때 한 번 재고 모듈 값으로 꽂는다(그 뒤로는 보통 속성이다).
+
+    import 때 재지 않는 이유: 재려면 등록 행(`MERGE_REPOS`)을 채워야 하는데, 그 조립은 `repos`(→ `tracker`)를
+    싣는다 — `tracker` 가 모듈 머리에서 이 파일을 import 하므로 import 도중에 채우면 순환이고, `config` 를 싣는
+    모든 도구가 등록 표와 git 을 읽게 된다(`_ReposView` 를 지연 사전으로 둔 이유와 같다). 등록 표를 못 읽은
+    조립으로 잰 값은 꽂지 않는다 — 다음 읽기가 다시 잰다. 그 판정은 모듈 깃발 `_DEGRADED` 가 아니라(다른 스레드의
+    조립이 뒤집는다) 지연 사전이 그 조립을 꽂았나로 한다 — 못 읽은 조립은 꽂히지 않는다(`_ReposView._data`).
+    빈 결과(`("", "")` — 맞는 행 없음·git 실패)도 꽂지 않는다: 꽂으면 재시작까지 포털 마크가 `repo:` 태그를 잃고
+    `/docs` 원문 링크가 빠진다. 그 대가로 등록 밖 자리(발행 트리)는 읽을 때마다 git 을 한 번(빠른 실패) 부른다.
+    꽂힌 값은 `repos_reload()` 가 버린다."""
+    if name == "SELF_REPO":
+        repos_view = MERGE_REPOS
+        v = _measure_self_repo()
+        if v[0] and not (isinstance(repos_view, _ReposView) and repos_view._d is None):
+            globals()["SELF_REPO"] = v
+        return v
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _er_snapshot(er):
+    if not er:
+        return None
+    return tuple(er.get(k) for k in ("local_path", "trusted", "manifest_sha", "manifest_ok",
+                                     "manifest_text", "manifest_error"))
+
+
+def _merge_repo_fresh(key):
+    """등록 행을 실행 직전에 다시 잰다(하위 설계 3 의 4.1 「쓰기 직전에 읽는다」). `repos.probe` 가
+    `origin/<base>` sha 를 다시 재고 바뀌었으면 선언을 다시 읽는다. 판정이 지연 사전과 달라졌으면
+    `repos_reload()`. 깨졌으면 None 이고 사유는 `repo_problem(key)`."""
+    import sqlite3
+
+    _rp = _repos_mod()
+    import tracker
+    try:
+        conn = tracker.connect(tracker.DB_PATH)
+        try:
+            row = _rp.get(conn, key)
+            if row is not None:
+                before = conn.execute(
+                    "SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
+                    (_LOCAL_EXECUTOR, key)).fetchone()
+                before = dict(before) if before else None
+                er = _rp.probe(conn, key, _LOCAL_EXECUTOR)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        _PROBLEMS[key] = f"등록 표를 못 읽었다 — {type(e).__name__}: {e}"
+        return None
+    if row is None:                                   # 행을 지우지 않는 규칙이라 사실상 없다 — 다시 조립
+        repos_reload()
+        spec = MERGE_REPOS.get(key)
+        return copy.deepcopy(spec) if spec is not None else None
+    spec, why = _rp.spec_of(row, er, _repo_overrides(key))
+    cached = MERGE_REPOS.get(key) if isinstance(MERGE_REPOS, _ReposView) else None
+    if _er_snapshot(before) != _er_snapshot(er) or cached != spec:
+        repos_reload()
+    if spec is None:
+        _PROBLEMS[key] = why
+        return None
+    _PROBLEMS.pop(key, None)
+    return copy.deepcopy(spec)
+
+
+def merge_repo(key, *, fresh=False):
+    """등록된 저장소 spec 또는 None(fail-closed).
+
+    **모르는 키를 기본값으로 눕히지 않는다.** 눕히면 오타 하나가 claude-home
+    브랜치를 EdgeSquare `develop` 로 밀어 넣는다 — 큐에서 되돌릴 수 없는 쪽이
+    정확히 그 방향이다. 모르면 호출부가 terminal 실패로 내리는 게 맞다.
+
+    **사본을 준다**: spec 은 모듈 전역이고 워커는 한 프로세스에서 여러 행을
+    연달아 처리한다. 호출부가 한 번 손대면(예: `spec["gate"]` 에 인자를 덧붙임)
+    그 뒤 모든 행이 오염된 채 돈다. deepcopy 한 겹이면 `gate` 리스트까지
+    갈라진다 — 행 하나당 한 번 부르는 자리라 비용은 따질 값이 아니다.
+
+    **`fresh=True` 는 실행 경로만 쓴다**(머지 워커의 게이트·머지·배포·push, 화면의 `push_direct`).
+    등록 행이면 반환 직전에 `repos.probe` 로 base 를 다시 재 바뀐 선언을 읽는다 — git 과 DB 쓰기가
+    붙는다. 기본(`fresh=False`)은 조립해 둔 사본이다: 부르는 자리 대부분이 화면·라벨·경로 읽기라
+    매번 재면 화면마다 git 과 DB 쓰기가 붙는다. 테스트가 `setitem` 으로 세운 등록 밖 행은 `fresh` 와 무관하다.
+    """
+    if not key:
+        return None
+    if fresh and isinstance(MERGE_REPOS, _ReposView):
+        MERGE_REPOS._data()
+        # 사전을 채운 뒤 다른 프로세스(CLI)가 등록한 키도, 빈 조립(`_REG_KEYS` 가 비었다)으로 가려진 등록 키도
+        # 실행 경로는 본다 — 키를 고를 때는 사전을 다시 조립하지 않고 등록 표만 한 번 물어본다(읽기 전용
+        # 질의 하나가 실행 경로에 더 붙는다). 다만 탐침 판정이 채운 사전과 다르면 `_merge_repo_fresh` 가
+        # `repos_reload()` 하므로, 그때는 `setitem` 으로 세운 행도 다음 접근의 재조립과 함께 사라진다.
+        if key in _REG_KEYS or _registry_has(key):
+            return _merge_repo_fresh(key)
+    spec = MERGE_REPOS.get(key)
+    return copy.deepcopy(spec) if spec is not None else None
+
+
+def _self_executor_id():
+    """팀 모드에서 이 머신의 실행기 id — `executor.toml` 토큰이 가리키는 실행기 행(폐기·주인 꺼짐은 빼고).
+    설정이 없거나 깨졌거나 토큰이 어느 행에도 안 맞으면 ''. 읽기 전용이다(토큰은 해시로만 대조한다)."""
+    import sqlite3
+    try:
+        token = executor_conf().get("token") or ""
+    except ValueError:
+        return ""
+    if not token:
+        return ""
+    try:
+        conn = _registry_ro(safe=True)
+        if conn is None:
+            return ""
+        try:
+            import people
+            row = people.executor_by_token(conn, token)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+    return row["id"] if row is not None else ""
+
+
+def code_repo(key):
+    """코드 읽기 갈래(통합검색의 심볼·파일·코드 본문과 그 색인기)가 읽을 저장소 명세 사본 또는 None.
+
+    개인 모드는 `merge_repo(key)` 그대로다. 팀 모드 콘솔은 등록 행을 `local` 실행기로만 묶어 `MERGE_REPOS` 가
+    비고(이슈 #1419), 그 사전을 채우면 머지 워커의 남은 워크트리 정리·batch 의 push 감지·`/merge/strip` 의 fetch·
+    `POST /merge/push` 가 공용 체크아웃 위에서 새로 켜진다(전수 결과). 그래서 팀 모드는 그 사전을 건드리지 않고
+    같은 머신의 실행기(`executor.toml` 토큰의 행)에 묶인 경로로 명세를 따로 조립한다. 탐침·DB 쓰기·git 은 없다."""
+    if not is_team():
+        return merge_repo(key)
+    import sqlite3
+    eid = _self_executor_id()
+    if not key or not eid:
+        return None
+    try:
+        conn = _registry_ro(safe=True)
+        if conn is None:
+            return None
+        try:
+            row = conn.execute("SELECT * FROM repo WHERE key=?", (key,)).fetchone()
+            er = conn.execute("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
+                              (eid, key)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    spec, _why = _repos_mod().spec_of(row, er, _repo_overrides(key))
+    return spec
+
+# 끝난 세션 자동 정리(batch.sweep_finished) — 직전 tick 에서 done 이던 bg id 를
+# 박제하는 자리. **유예 1틱이 이 파일 하나로 산다**: 두 tick 연속 done 인 것만
+# 정리하므로, 막 끝난 세션에 사람이 `터미널` 로 붙어 후속을 지시할 10~20분이
+# 남는다. 파일이 없으면(첫 가동·손으로 지움) 그 tick 은 기준선만 잡고 아무것도
+# 안 멈춘다 — 옛 done 을 소급해 쓸어가지 않는다.
+SWEEP_STATE_PATH = os.path.expanduser("~/.watchdog/sweep-state.json")
+# `bin/issue-close --keep-session` 이 "이 세션은 살려 둬" 를 남기는 자리(빈 파일
+# `<id8>`). **사람이 명시한 opt-out 은 무인 정리가 덮으면 안 된다** — 그 플래그의
+# 계약이 "정리를 아예 안 한다" 이기 때문이다. 세션이 사라지면 표식도 함께 지운다
+# (sweep 이 매 tick 청소한다 — 안 그러면 id 재사용 때 엉뚱한 세션이 불사가 된다).
+#
+# **소비자가 둘이다**(이슈 #692): 배치 tick 의 자동 정리(`batch.sweep_finished`)와,
+# `issue-close` 가 setsid 로 떼어 낸 120초 정지 예약. 예약은 `claude stop` 을 치기
+# 직전에 이 파일을 한 번 더 읽고 있으면 그만둔다 — 그 전에는 한 번 걸린 예약을
+# 끄는 길이 아예 없어서, 뒤늦게 `--keep-session` 을 불러도 세션이 조용히 죽었다.
+SWEEP_KEEP_DIR = os.path.expanduser("~/.watchdog/sweep-keep")
+# 그 정지 예약이 발화·취소된 시각을 적는 자리. **이 로그가 없으면 "세션이 왜
+# 멈췄나"를 사후에 가릴 수 없다** — 예약은 떼어 낸 프로세스라 부모 출력에 아무
+# 흔적도 안 남고, 사람 눈에는 "조용히 꺼졌다"와 "일이 끝났다"가 같은 그림이다
+# (이슈 #692 증상 3항).
+STOP_LOG_PATH = os.path.expanduser("~/.watchdog/issue-close-stop.log")
+
+# 최신 develop 상시 슬롯의 상태 파일·낡음 문턱·알림 상태 자리(`LATEST_SLOT_*` 셋)는 edgesquare 플러그인
+# `plugins/edgesquare/latest_slot.py` 가 갖는다(판 D #998) — 환경변수 이름은 그대로다.
+
+
+# 발사 전 확인(`issues._preflight_page`)의 카드 제목 — 화면과 세션 CLI(`bin/console`·`bin/issue-launch`)가
+# 이 글로 카드를 가른다(이슈 #1283·#1284). 권고 카드는 세션이 판단할 것이 없어 CLI 가 넘기고, 닿지 않는
+# 자원은 넘기면 세션이 같은 벽에서 인계문을 쓴다. 제목을 바꾸면 화면과 CLI 가 같이 바뀐다.
+PREFLIGHT_ADVICE = "판 짜기가 안 됐다"
+PREFLIGHT_UNREACHABLE = "도달성 검사 실패"
+
+
+def cli_src_headers(name):
+    """`bin/issue-*` 가 POST 에 실을 출처 헤더 둘(이슈 #619).
+
+    CLI 와 브라우저 폼은 **같은 라우트에 같은 토큰**으로 들어온다 — 서버는
+    인증으로 둘을 못 가른다. 이 헤더가 없으면 세션이 남긴 로그·이슈가 화면에서
+    '사람이 폼에서 친 것' 으로 보인다(그 구분이 이 판의 목적이다).
+
+    한 자리에 둔 이유: 헤더를 스크립트마다 손으로 적으면 새 CLI 가 늘 때
+    조용히 빠진다 — 실측(2026-09-16, `git grep` 대조): `bin/issue-*` 15개와
+    `bin/merge-request`·`bin/issue` 까지 **어느 것도** 이 헤더를 안 보내고
+    있었다. 계획서가 센 셋(`issue-new`·`issue-followup`·`issue-merge`)이
+    괜찮아 보였던 것은 헤더 때문이 아니라 `issues.py` 가 그 라우트만
+    서버에서 보정하고 있었기 때문이다(`set_src("cli", "issue-merge")`).
+    그물은 `tests/test_cli_src_headers.py` — 파일이 아니라 **POST 를 치는
+    함수마다** 센다(헤더를 GET 에만 붙인 꼴이 파일 단위 그물을 통과했다).
+
+    토큰과 달리 URL 에 안 실린다."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    return {"X-Watchdog-Src": f"cli:{name}", "X-Watchdog-Session": sid[:8]}
+
+
+# 알림 발송처(spec 5절) — 쉼표 목록(문자열 계약). env `WATCHDOG_NOTIFY_SINKS` → site.toml `notify.sinks`
+# (목록, 문자열이면 그대로) → discord. 유닛 env 가 없는 세션 셸 CLI(`bin/notify`)도 site.toml 로 같은
+# 발송처를 받는다(이슈 #1050). `notify.enabled_sinks` 가 env 를 먼저 보고 없으면 이 값을 쓴다.
+# 문자열 하나는 원소 하나로 받아 그대로 잇는다 — 쉼표 목록 글자(`"ntfy, discord"`)도 그대로 산다.
+NOTIFY_SINKS = os.environ.get("WATCHDOG_NOTIFY_SINKS") or (
+    ",".join(_site_list("notify.sinks")) or "discord")

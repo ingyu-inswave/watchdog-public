@@ -1,0 +1,26 @@
+[Unit]
+Description=관제소 상태 저장소 백업 — tracker.db·첨부·gtasks 매핑 스냅샷 1장
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# **배포 사본(@DEPLOY_DIR@)이 아니라 저장소에서 돈다.** `bin/deploy-console` 은
+# 최상위 *.py 만 옮기고 bin/* 은 일부러 안 옮기므로(그 스크립트 머리말) 진입점은
+# 저장소에만 있다 — mangru-pull.service 와 같은 자리다.
+WorkingDirectory=@WD_DIR@
+ExecStart=@WD_DIR@/bin/backup-state
+# **목적지는 사이트 설정 `[backup] dir` 이다**(홈 밖, 원본과 다른 물리 디스크).
+# 디스크를 가르는 것이 이 백업의 목적 자체라 유닛에 경로를
+# 박지 않고 `state_backup.BACKUP_DIR` 하나만 SOT 로 둔다. 샌드박스 지시어
+# (`ProtectSystem=`·`ReadWritePaths=`)는 일부러 안 쓴다 — 붙이는 순간 %h 밖
+# 쓰기를 막아야 할 자리가 하나 더 생긴다.
+#
+# 디렉토리가 없을 때 **건너뛰지 않고 실패한다**(`ConditionPathIsDirectory=` 를
+# 안 붙인 이유다): condition 실패는 systemd 가 성공으로 세는 '건너뜀'이라,
+# 목적지가 사라진 날 백업이 조용히 0건이 되고 타이머는 계속 초록이다.
+# hang 이 유닛을 activating 에 가두면 타이머가 다시 발화하지 못한다
+# (calsync·gtasks-sync 와 같은 함정). 실측 한 번이 수 초라 10분이면 과하게 넉넉하다.
+TimeoutStartSec=10min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

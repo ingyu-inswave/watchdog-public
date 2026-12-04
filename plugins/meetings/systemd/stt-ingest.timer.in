@@ -1,0 +1,10 @@
+[Unit]
+Description=stt-ingest 주기 백업(path unit 이 서비스 실행 중 도착을 놓칠 때(race). 1분 주기 회수)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=stt-ingest.service
+
+[Install]
+WantedBy=timers.target

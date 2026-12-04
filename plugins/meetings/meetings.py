@@ -1,0 +1,1356 @@
+"""회의록 트랙 — 폰 STT 업로드 → 자동 정리 → 열람 (spec: specs/2026-08-10-meetings-track-design.md).
+
+저장: MEETINGS_DIR/<id>/{raw.txt, notes.md, meta.json}. 인코딩은 브라우저 JS가
+UTF-8 로 정규화해 보내므로 서버는 디코드하지 않는다. 정리는 dispatch.run_claude
+재사용 — 완료 알림은 정리 세션 몫이다(폴링 구조 회피, spec ADR). 알림 줄은 프롬프트 조각
+(`prompt_pieces.notify_cmd`, 결정 947.31)이 고른다 — 기본 `bin/notify`, home 은 phone-say."""
+import bisect
+import fcntl
+import json
+import os
+import re
+import shutil
+import sqlite3
+import time
+import traceback
+
+import dispatch
+import prompt_pieces
+import repos
+import share
+import tracker
+import ui
+from mdrender import md_html
+from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_ROOT, OPS_SVC_BASE
+
+MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
+                              os.path.expanduser("~/.watchdog/meetings"))
+# 업로드 POST 상한(판 E 에서 console.UPLOAD_MAX_POST_BYTES 를 옮겼다) — percent-encoding 이 한글
+# UTF-8 을 약 3배 부풀리므로 2MB 의 실효 원문은 ~650KB(spec §5). 다른 라우트는 콘솔 기본 64KB
+# 그대로(긴 메모 절단 사고 ESQD-141). 라우트 행의 `max_bytes` 가 이 값을 부를 때 읽는다.
+UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}(-[a-z0-9-]+)?\Z")
+
+
+def _slug(title):
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", title or "").strip("-").lower()
+    return s[:20].strip("-")
+
+
+def _meta_path(mid):
+    return os.path.join(MEETINGS_DIR, mid, "meta.json")
+
+
+def _write_meta(mid, meta):
+    tmp = _meta_path(mid) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, _meta_path(mid))
+
+
+# 일련번호(이슈 #835) — 화면 표기는 `M<no>`. 값은 MEETINGS_DIR/.seq 한 줄이다.
+# 이름이 ID_RE 에 안 맞아 list_meetings 와 삭제 경로가 건드리지 않는다.
+SEQ_NAME = ".seq"
+
+
+def _max_no():
+    return max((m["no"] for m in list_meetings() if isinstance(m.get("no"), int)),
+               default=0)
+
+
+def _next_no():
+    """다음 번호. 「파일에 적힌 값」과 「지금 메타들의 최대 no」 중 큰 쪽 + 1.
+
+    지운 회의록의 번호는 되쓰지 않는다 — 어딘가 적어 둔 `M48` 이 다른 회의를
+    가리키게 되면 안 된다. 잠금은 flock 이라 스레드와 프로세스를 모두 세운다
+    (호출마다 새로 연 fd 라 같은 프로세스 안에서도 서로 막는다)."""
+    os.makedirs(MEETINGS_DIR, exist_ok=True)
+    fd = os.open(os.path.join(MEETINGS_DIR, SEQ_NAME), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        raw = os.read(fd, 32).decode("ascii", "replace").strip()
+        n = max(int(raw) if raw.isdigit() else 0, _max_no()) + 1
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, str(n).encode("ascii"))
+        return n
+    finally:
+        os.close(fd)
+
+
+def find_by_no(n):
+    """일련번호 → 회의록 id. 없으면 None."""
+    for m in list_meetings():
+        if m.get("no") == n:
+            return m["id"]
+    return None
+
+
+_MARK = "✅"
+_ORIG_SUFFIX = re.compile(r"_original\d*$")
+
+
+def source_key(orig_name, title):
+    """같은 녹음의 동일성 키 — 인입 경로마다 이름이 갈려도 한 회의로 모은다.
+
+    음성 경로(`음성 X ✅.m4a`)와 txt 백업 경로(`음성 X_original2.txt`)가 같은
+    녹음에서 나오는데 서로 다른 이름을 쓴다 — 그래서 같은 회의가 두 건 생겼다
+    (리뷰 I3, 운영 2쌍 실측). 접두·확장자·마커·`_originalN` 을 벗겨 비교한다.
+
+    **`orig_name` 이 없으면 빈 키(=dedup 없음)** — 붙여넣기 업로드는 원본 파일이
+    없어 제목이 곧 키가 되는데, 그러면 같은 제목의 주간 회의 두 번째 본문이
+    조용히 버려진다(리뷰 2R C2). 붙여넣기는 사람이 그때그때 올리는 것이라
+    중복 방지보다 본문 보존이 우선이다(create_meeting 의 `-2` 접미가 처리)."""
+    s = os.path.splitext(os.path.basename(orig_name or ""))[0]
+    if not s:
+        return ""
+    s = s.replace(_MARK, "")
+    s = _ORIG_SUFFIX.sub("", s.strip())
+    if s.startswith("음성 "):
+        s = s[len("음성 "):]
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def find_by_source(key):
+    """source_key 가 같은 기존 회의 id — 없으면 None."""
+    if not key:
+        return None
+    for m in list_meetings():
+        if m.get("source_key") == key:
+            return m["id"]
+    return None
+
+
+def create_meeting(text, title, source, orig_name="", orig_encoding=""):
+    # 발번은 디렉터리를 만들기 전에 한다. 발번이 실패해도(.seq 를 못 열거나 못 잠금)
+    # 녹취는 번호보다 중요하니 번호 없이 저장한다. 원인이 풀린 뒤의 기동 소급이 매긴다.
+    try:
+        no = _next_no()
+    except OSError:
+        traceback.print_exc()
+        no = None
+    ts = time.localtime()
+    base = time.strftime("%Y%m%d-%H%M%S", ts)
+    slug = _slug(title)
+    mid = f"{base}-{slug}" if slug else base
+    # 같은 초 재업로드가 조용히 덮어쓰지 않게 suffix 를 단다
+    cand, n = mid, 2
+    while os.path.exists(os.path.join(MEETINGS_DIR, cand)):
+        cand, n = f"{mid}-{n}", n + 1
+    mid = cand
+    d = os.path.join(MEETINGS_DIR, mid)
+    os.makedirs(d)
+    with open(os.path.join(d, "raw.txt"), "w", encoding="utf-8") as f:
+        f.write(text)
+    meta = {
+        "title": title.strip() or "회의록", "created": time.strftime("%Y-%m-%d %H:%M", ts),
+        "source": source, "orig_name": orig_name, "orig_encoding": orig_encoding,
+        "source_key": source_key(orig_name, title), "status": "처리중"}
+    if no is not None:              # 번호가 없으면 키도 없다 — "no": null 을 쓰지 않는다
+        meta["no"] = no
+    _write_meta(mid, meta)
+    return mid
+
+
+def load_meta(mid):
+    if not mid or not ID_RE.match(str(mid)):
+        return None
+    try:
+        with open(_meta_path(mid), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def list_meetings():
+    try:
+        ids = sorted(os.listdir(MEETINGS_DIR), reverse=True)
+    except OSError:
+        return []
+    out = []
+    for mid in ids:
+        meta = load_meta(mid)
+        if meta is not None:
+            out.append({"id": mid, **meta})
+    return out
+
+
+def read_text(mid, name):
+    if not mid or not ID_RE.match(str(mid)) or name not in ("raw.txt", "notes.md"):
+        return None
+    try:
+        with open(os.path.join(MEETINGS_DIR, mid, name), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+CLIP_RE = re.compile(r"^spkclip\d+_\d\.wav\Z")
+
+
+def read_clip(mid, name):
+    """익명 화자 청취 클립 바이트 — id·이름 패턴 검증 통과분만."""
+    if not mid or not ID_RE.match(str(mid)) or not CLIP_RE.match(str(name or "")):
+        return None
+    try:
+        with open(os.path.join(MEETINGS_DIR, mid, name), "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+# 발사 프롬프트 — behavior-shaping 이라 영어(글로벌 언어 정책). 출력물(notes.md)은
+# 한국어다. 알림 줄은 `launch` 가 프롬프트 조각(`prompt_pieces.notify_cmd`)으로 채운다 —
+# 조각이 내는 줄은 절대경로다(세션 비로그인 셸엔 ~/.local/bin 이 PATH 에 없다, 2026-08-10 실측).
+PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}".
+
+0. Run: {spk_identify} {mid}
+   (speaker identification from the meeting audio; may take several minutes and
+   always exits 0). Then read {d}/speakers.json. If its status is "ok", each
+   cluster has "name" (real name, or null = unidentified), "turns" (start/end
+   seconds of that speaker), and "suspect_merge". Cross-reference turns with
+   raw.txt timestamps to know who said what. Call unidentified clusters
+   익명 화자1, 익명 화자2… in cluster order. If status is not "ok", silently
+   skip everything speaker-related.
+1. Write structured Korean meeting notes to {d}/notes.md following
+   "정리 코어" of ~/.claude/commands/meeting-notes.md — read that file
+   first and apply it in its 자동 모드 (unattended: never block on questions).
+   Apply its "STT 오인식 보정" rules with the 사내 용어집 to fix
+   out-of-context misrecognized words. Also read ~/.watchdog/stt-glossary.tsv
+   if it exists (tab-separated "오인식<TAB>교정" pairs, user-confirmed via the
+   console) and apply those corrections with priority — they override guesses. When speaker info is available, add one 참석자 line near the top
+   (real names + count of 익명 화자) and attribute decisions/action items to
+   speakers only where the turn mapping is clear — never guess names beyond
+   speakers.json. In the 액션 아이템 section, end each item with a source
+   marker " [⏱ MM:SS]" — copy the raw.txt timestamp line of the utterance
+   where that action was raised (verbatim, e.g. " [⏱ 12:34]" or
+   " [⏱ 1:02:34]"); the console links each item to that spot in the
+   transcript. If no single utterance clearly matches, omit the marker.
+   Do NOT send, draft, or prepare any mail — that step is out of
+   scope here.
+2. Update {d}/meta.json: set "status" to "완료" and set "subject" to a one-line
+   Korean topic of THIS meeting (max 30 chars, content-specific — e.g.
+   "덤프 분석 자동화 대응 방안", never a generic word like "회의"), keep every
+   other field intact — in particular leave the integer field "no" (the
+   meeting's serial number) exactly as it is: never remove it, renumber it,
+   or turn it into a string.
+3. Run: {notify_done}
+   — but if speakers.json has N>0 clusters with name null and suspect_merge
+   false, run this instead (replace N with that actual count):
+   {notify_anon}
+"""
+
+
+def prompt_text(d, title, mid, notify_done, notify_anon):
+    """정리 세션 발사문. 0단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
+    (이슈 #1052 판 C — 사용자 site 로는 판 전과 같은 글자)."""
+    return PROMPT.format(d=d, title=title, mid=mid, notify_done=notify_done, notify_anon=notify_anon,
+                         spk_identify=os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "spk-identify"))
+
+
+def launch(mid):
+    """정리 세션 발사. (name, rc, out) — id 불량·meta 부재면 None."""
+    meta = load_meta(mid)
+    if meta is None:
+        return None
+    d = os.path.join(MEETINGS_DIR, mid)
+    # 제목의 쌍따옴표는 알림 명령줄 쿼팅을 깨뜨린다 — 제거한다(조각의 줄도 쌍따옴표로 감싼다)
+    title = meta.get("title", "회의록").replace('"', "")
+    # 제목은 사람 글이다 — 실행기의 채우기가 그 속 `{wd_…}` 를 바꾸지 않게 감싼다(이슈 #1153)
+    title = prompt_pieces.protect(title)
+    url = f"{OPS_SVC_BASE}/meetings/{mid}"
+    done = f"회의록 정리 완료: {title}"
+    prompt = prompt_text(d=d, title=title, mid=mid,
+                         notify_done=prompt_pieces.notify_cmd(done, url=url),
+                         notify_anon=prompt_pieces.notify_cmd(
+                             f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
+    # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(2026-08-10 실측)
+    # — 등록 저장소 자리에서 띄우고 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
+    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 정리 세션은 opus 로(기본
+    # Fable 회피, 사용자 지시) 띄우고 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
+    try:
+        cwd, eid = dispatch.launch_place_open(kind="oneshot")
+    except repos.NoLaunchRepo as e:
+        res = ("", 1, str(e))
+    else:
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+                                   **({"executor": eid} if eid else {}))
+    _record_run(mid, res)
+    return res
+
+
+# once 발사 로그 자리 — subexec-claude-run(once)이 `$HOME/.watchdog/once-<label>.log` 에
+# 쓴다. 발사 대상이 이 머신(localhost)일 때만 읽힌다.
+ONCE_LOG_DIR = os.path.expanduser("~/.watchdog")
+# 발사 직후 /proc 에 프로세스가 보이기 전 틈을 「끝났다」로 읽지 않게 두는 유예.
+RUN_GRACE_S = 20
+
+
+def _record_run(mid, res):
+    """발사 결과를 meta.run 에 남긴다(이슈 #801). 세션이 meta 를 못 고치고 끝나도
+    관제소가 「끝났는데 완료가 아님」을 가를 근거는 세션이 아니라 여기 있어야 한다
+    (2026-09-29: 권한 판정 서버 오류로 세션의 쓰기가 전부 막혀 「처리중」에 머물렀다)."""
+    name, rc, _ = res
+    meta = load_meta(mid)                 # 다시 읽는다 — 그 사이 세션이 썼을 수 있다
+    if meta is None:
+        return
+    meta["run"] = {"label": name, "at": int(time.time()), "rc": rc}
+    _write_meta(mid, meta)
+
+
+def _live_run_labels():
+    """이 머신에 떠 있는 프로세스들의 `--name` 값. 발사 대상이 원격이면 None(모른다)."""
+    if not (CLAUDE_RUN_LOCAL or CLAUDE_RUN_SSH in ("localhost", "127.0.0.1")):
+        return None
+    out = set()
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:
+            continue
+        for i, a in enumerate(args[:-1]):
+            if a == b"--name":
+                out.add(args[i + 1].decode("utf-8", "replace"))
+    return out
+
+
+def run_failed(meta, live):
+    """「처리중」인데 발사한 정리 세션이 이미 끝났는가(이슈 #801). live 는
+    `_live_run_labels()` 값 — None 이면 생사를 모르니 발사 실패(rc≠0)만 실패로 본다.
+    run 이 없는 옛 회의는 판정하지 않는다(종전대로 「처리중」)."""
+    if meta.get("status") == "완료":
+        return False
+    run = meta.get("run")
+    if not isinstance(run, dict) or not run.get("label"):
+        return False
+    if run.get("rc") not in (0, None):
+        return True
+    if live is None or time.time() - (run.get("at") or 0) < RUN_GRACE_S:
+        return False
+    return run["label"] not in live
+
+
+def run_log_tail(meta, lines=15):
+    """정리 세션의 마지막 말(once 로그 끝). `-p` 는 결과 본문을 끝날 때 한 번에 쓴다.
+    앞머리의 설정 경고(Permission allow rule …)는 걸러 낸다. 없으면 빈 문자열."""
+    label = (meta.get("run") or {}).get("label") or ""
+    if not label or "/" in label:
+        return ""
+    try:
+        with open(os.path.join(ONCE_LOG_DIR, f"once-{label}.log"),
+                  encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    keep = [ln for ln in text.splitlines() if not ln.startswith("Permission allow rule")]
+    return "\n".join(keep[-lines:]).strip()
+
+
+def handle_upload(form):
+    """POST /meetings/upload (토큰 검증은 console 몫). (code, html, location)."""
+    text = (form.get("text") or [""])[0]
+    if not text.strip():
+        return 400, ui.page("회의록", ui.alert(
+            "본문이 비어 있다", "파일을 고르거나 붙여넣은 뒤 제출하라")), None
+    # 같은 녹음이 두 경로(음성·txt)로 들어와도 회의는 하나다(리뷰 I3).
+    # dup=1 을 붙여 호출자가 '합쳐졌음'을 구별할 수 있게 한다(리뷰 2R I5 —
+    # 인제스트가 302 를 성공과 똑같이 읽어 ✅ 를 찍던 문제).
+    key = source_key((form.get("orig_name") or [""])[0],
+                     (form.get("title") or [""])[0])
+    dup = find_by_source(key)
+    if dup:
+        return 302, "", f"/meetings/{dup}?dup=1"
+    # cross-track dedup — 재시도 사이 ffprobe 결과가 뒤집히면(1차 성공→메모,
+    # 2차 timeout→회의록) 같은 녹음이 두 트랙에 하나씩 생긴다(음성 메모 트랙
+    # 독립 리뷰 Important). import 는 함수 안 — memos 가 이 모듈을 import 한다
+    # (source_key 의미 SOT), 최상위 상호 import 는 순환이다.
+    import memos
+    dup = memos.find_by_source(key)
+    if dup:
+        return 302, "", f"/memos/{dup}?dup=1"
+    mid = create_meeting(
+        text, (form.get("title") or [""])[0],
+        (form.get("source") or ["paste"])[0],
+        orig_name=(form.get("orig_name") or [""])[0],
+        orig_encoding=(form.get("orig_encoding") or [""])[0])
+    # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도).
+    # dispatch.run_claude 가 timeout 등으로 예외를 발사해도 회의록은 이미 저장돼
+    # 사용자가 재정리로 복구할 수 있으므로 여기서 삼킨다.
+    try:
+        launch(mid)
+    except Exception:
+        pass
+    return 302, "", f"/meetings/{mid}"
+
+
+def handle_rerun(mid):
+    """POST /meetings/<id>/rerun. status 되돌린 뒤 재발사. (code, html, location)."""
+    meta = load_meta(mid)
+    if meta is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    meta["status"] = "처리중"
+    _write_meta(mid, meta)
+    # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도)
+    try:
+        launch(mid)
+    except Exception:
+        pass
+    return 302, "", f"/meetings/{mid}"
+
+
+SPEAKER_GALLERY = os.path.expanduser("~/.watchdog/speaker-gallery.json")
+GLOSSARY = os.path.expanduser("~/.watchdog/stt-glossary.tsv")
+
+
+def _one_line(s, limit=60):
+    """사용자 입력을 한 줄로 접는다(개행·탭·연속 공백 → 공백 1칸)."""
+    return re.sub(r"\s+", " ", str(s or "")).strip()[:limit]
+
+
+def load_glossary():
+    """[(오인식, 교정)] — 사용자 확정 교정 쌍. 정리 세션 프롬프트가 이 파일을 읽는다."""
+    try:
+        with open(GLOSSARY, encoding="utf-8") as f:
+            out = []
+            for line in f:
+                wrong, _, right = line.rstrip("\n").partition("\t")
+                if wrong and right:
+                    out.append((wrong, right))
+            return out
+    except OSError:
+        return []
+
+
+def handle_add_term(mid, form):
+    """POST /meetings/<id>/terms/add — 오인식→교정 쌍을 용어집(tsv)에 축적.
+
+    회의록 자체는 건드리지 않는다 — 반영은 🔁 재정리(이번 회의) 또는 다음 회의부터
+    자동. 화자 명명과 같은 '읽던 자리에서 등록' 패턴(2026-08-11 사용자 요구)."""
+    if load_meta(mid) is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    # 개행·탭까지 접는다 — 안 접으면 한 줄이 두 쌍으로 갈려 엉뚱한 교정이
+    # 이후 모든 회의록에 적용된다(리뷰 I9)
+    wrong = _one_line((form.get("wrong") or [""])[0])
+    right = _one_line((form.get("right") or [""])[0])
+    if not wrong or not right:
+        return 400, ui.page("회의록", ui.alert(
+            "등록 실패", "오인식·교정 둘 다 입력하라")), None
+    pairs = load_glossary()
+    if (wrong, right) not in pairs:
+        with open(GLOSSARY, "a", encoding="utf-8") as f:
+            f.write(f"{wrong}\t{right}\n")
+    return 302, "", f"/meetings/{mid}"
+
+
+_UNCERTAIN = re.compile(r"([가-힣A-Za-z0-9·\- ]{1,20}?)\s*\(\?\)")
+
+
+def _terms_card(mid, token):
+    """용어 교정 카드 — 회의록의 (?) 항목 힌트 + 교정 쌍 등록 폼."""
+    notes = read_text(mid, "notes.md")
+    if not notes:
+        return ""
+    marks = []
+    for m in _UNCERTAIN.findall(notes):
+        t = m.strip()
+        if t and t not in marks:
+            marks.append(t)
+    hints = ""
+    if marks:
+        chips = " · ".join(ui.esc(t) for t in marks[:10])
+        hints = f'<div class="row-detail">확인 필요(?): {chips}</div>'
+    n = len(load_glossary())
+    return (
+        '<div class="card"><div class="card-head">'
+        f'<span class="card-title">{ui.icon("label")} 용어 교정</span>'
+        f'<span class="meta">누적 {n}쌍</span></div>'
+        f'{hints}'
+        f'<form action="{ui.base()}/meetings/{mid}/terms/add" method="post" '
+        'style="display:flex;gap:6px;margin-top:6px">'
+        f'{ui.hidden("token", token)}'
+        '<input type="text" name="wrong" placeholder="잘못된 표기" '
+        'style="flex:1;min-width:0">'
+        '<input type="text" name="right" placeholder="맞는 표기" '
+        'style="flex:1;min-width:0">'
+        '<button type="submit" class="btn sm">등록</button></form>'
+        '<p class="meta">등록하면 다음 회의부터 자동 교정 — 이 회의록에 반영하려면 '
+        '재정리 버튼</p></div>')
+
+
+def load_speakers(mid):
+    if not mid or not ID_RE.match(str(mid)):
+        return None
+    try:
+        with open(os.path.join(MEETINGS_DIR, mid, "speakers.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _gallery_add(name, emb):
+    """갤러리 등록(회의 수 가중 평균) — 의미는 spk/identify.register 가 SOT.
+    콘솔 프로세스는 표준 라이브러리만 쓰므로(모듈 원칙) numpy 없는 사본을 둔다."""
+    try:
+        with open(SPEAKER_GALLERY, encoding="utf-8") as f:
+            g = json.load(f)
+    except (OSError, ValueError):
+        g = {}
+    rec = g.get(name)
+    if rec:
+        n = rec["n"]
+        rec["emb"] = [(o * n + e) / (n + 1) for o, e in zip(rec["emb"], emb)]
+        rec["n"] = n + 1
+    else:
+        g[name] = {"emb": list(emb), "n": 1}
+    tmp = SPEAKER_GALLERY + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(g, f, ensure_ascii=False)
+    os.replace(tmp, SPEAKER_GALLERY)
+
+
+def _gallery_remove(name, emb, log=None):
+    """수동 등록 취소 — 가중평균 역산으로 기여분을 뺀다(기여 1건뿐이면 인물 삭제)."""
+    try:
+        with open(SPEAKER_GALLERY, encoding="utf-8") as f:
+            g = json.load(f)
+    except (OSError, ValueError):
+        return
+    rec = g.get(name)
+    if not rec:
+        return
+    n = rec["n"]
+    if n <= 1:
+        del g[name]
+    else:
+        rec["emb"] = [(o * n - e) / (n - 1) for o, e in zip(rec["emb"], emb)]
+        rec["n"] = n - 1
+    tmp = SPEAKER_GALLERY + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(g, f, ensure_ascii=False)
+    os.replace(tmp, SPEAKER_GALLERY)
+
+
+def handle_name_speaker(mid, form):
+    """POST /meetings/<id>/speakers/name — 명명·정정 겸용.
+
+    - 빈 이름 제출 = 익명 전환(이름 있는 클러스터만).
+    - 이 폼으로 **수동 등록**한 기여(registered)만 정정 시 갤러리에서 뺀다 —
+      자동 매칭·파일럿 시드는 갤러리를 바꾼 적이 없거나(전자) 검증된 값(후자)이라
+      빼지 않는다.
+    - 병합 의심(suspect_merge) 클러스터는 등록 거부 — 오염된 임베딩이 갤러리에
+      들어가면 이후 회의 전부의 매칭을 흐린다(파일럿 완화책)."""
+    sp = load_speakers(mid)
+    if sp is None or sp.get("status") != "ok":
+        return 404, ui.page("회의록", ui.empty("화자 정보가 없다")), None
+    name = _one_line((form.get("name") or [""])[0], limit=40)
+    try:
+        cid = int((form.get("cid") or ["x"])[0])
+    except ValueError:
+        cid = None
+    cluster = next((c for c in sp.get("clusters", []) if c.get("cid") == cid), None)
+    if cluster is None or (not name and not cluster.get("name")):
+        return 400, ui.page("회의록", ui.alert(
+            "명명 실패", "이름이 비었거나 화자를 찾지 못했다")), None
+    if cluster.get("suspect_merge"):
+        return 400, ui.page("회의록", ui.alert(
+            "등록 거부", "복수 인물 의심 클러스터는 갤러리에 넣지 않는다")), None
+    if cluster.get("name") and cluster.get("registered"):
+        # 감산은 **갤러리에 실제로 더한 벡터**로 — 재식별로 emb 가 표류하면
+        # 엉뚱한 벡터를 빼 평균이 어긋난다(리뷰 2R C3)
+        _gallery_remove(cluster["name"],
+                        cluster.get("gallery_emb") or cluster["emb"])
+    if name:
+        _gallery_add(name, cluster["emb"])
+        cluster["gallery_emb"] = list(cluster["emb"])
+        # 이름이 붙었으면 청취 클립은 소임을 다했다 — 생체정보 발췌를 남기지 않는다
+        for fn in cluster.get("clips", []):
+            if CLIP_RE.match(fn):
+                try:
+                    os.unlink(os.path.join(MEETINGS_DIR, mid, fn))
+                except OSError:
+                    pass
+        cluster["clips"] = []
+    cluster["name"] = name or None
+    cluster["registered"] = bool(name)
+    if name:
+        cluster.pop("anon_no", None)
+    else:
+        cluster.pop("gallery_emb", None)
+        # 익명 전환도 번호를 받아야 한다 — 없으면 표시 폴백이 남의 번호와 겹친다
+        used = {c["anon_no"] for c in sp.get("clusters", [])
+                if not c.get("name") and isinstance(c.get("anon_no"), int)}
+        n = 1
+        while n in used:
+            n += 1
+        cluster["anon_no"] = n
+    tmp = os.path.join(MEETINGS_DIR, mid, "speakers.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sp, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, os.path.join(MEETINGS_DIR, mid, "speakers.json"))
+    return 302, "", f"/meetings/{mid}"
+
+
+def handle_delete(mid):
+    """POST /meetings/<id>/delete. 디렉터리째 제거 후 목록으로. (code, html, location).
+
+    Termux 자동 업로드가 가비지를 만들 수 있어 달았다(2026-08-10 사용자 요구).
+    ID_RE 검증을 통과한 서버 생성 슬러그만 지우므로 경로 조작으로 다른 디렉터리를
+    지울 수 없다. 확인은 상세 페이지 폼의 confirm() 한 겹 — 원본 녹음은 폰에
+    남아 있어 손실 반경이 회의록 정리본뿐이다."""
+    if load_meta(mid) is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    shutil.rmtree(os.path.join(MEETINGS_DIR, mid))
+    return 302, "", "/meetings"
+
+
+def handle_reviewed(mid, form):
+    """POST /meetings/<id>/reviewed — mode=set 은 확인 마킹, clear 는 해제.
+
+    '확인'은 사람이 회의록을 읽고 처리를 끝냈다는 표시다. 이슈 추출로도 같은
+    상태가 유도되지만(_extracted_mids) 그건 트래커 DB 에서 매번 파생하고, 이
+    핸들러는 **손 마킹만** meta.json 에 쓴다 — 파생 상태를 파일에 복제하면
+    이슈 삭제 시 두 곳이 어긋난다."""
+    meta = load_meta(mid)
+    if meta is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
+    mode = (form.get("mode") or ["set"])[0]
+    if mode == "clear":
+        meta.pop("reviewed", None)
+    else:
+        meta["reviewed"] = {"at": time.strftime("%Y-%m-%d %H:%M")}
+    _write_meta(mid, meta)
+    # next 는 키워드 매핑만 — 폼 값으로 URL 을 받으면 open redirect 가 된다.
+    # 목록의 알약 버튼은 next=list 로 제자리 복귀한다(상세로 튕기면 왕복 2탭 손해).
+    nxt = (form.get("next") or [""])[0]
+    return 302, "", "/meetings" if nxt == "list" else f"/meetings/{mid}"
+
+
+def _extracted_mids():
+    """이슈로 담긴 적 있는 mid 집합 — '이슈를 추출했다 = 확인했다' 파생용.
+
+    트래커 장애 시 None(모름) — 그때는 손 마킹만으로 판정한다. 목록 한 번에
+    쿼리 한 번이다(회의별로 열면 N 커넥션). OSError 까지 잡는 이유: DB 파일
+    열기는 OS 레이어에서도 죽고, 이 헬퍼는 목록·상세 머리에서 불려 카드 단위
+    실패 격리 밖이다 — 새면 화면 전체가 500 이 된다(기존 생존 테스트가 강제)."""
+    try:
+        conn = tracker.connect()
+        try:
+            srcs = tracker.by_source_prefix(conn, "meeting:")
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return None
+    return {s[len("meeting:"):].rsplit("#", 1)[0] for s in srcs}
+
+
+def _reviewed_how(mid, meta, extracted):
+    """확인 상태 — 'manual'(손 마킹)·'issues'(이슈 담음)·None(미확인)."""
+    if meta.get("reviewed"):
+        return "manual"
+    if extracted and mid in extracted:
+        return "issues"
+    return None
+
+
+# 업로드 폼 JS — 파일을 ArrayBuffer 로 읽어 브라우저에서 디코드한다(BOM → utf-8
+# fatal 시도 → euc-kr 폴백). 결과를 textarea 에 채워 **제출 전에 눈으로 확인**시키는
+# 것이 목적이다(깨진 원문 유입 차단, spec §2). 서버는 UTF-8 폼 텍스트만 받는다.
+# 즉시 실행 함수로 감싼다(이슈 #735 발견 9) — 감싸기 전엔 var 여덟과 함수 둘이
+# 전역에 샜다. 인라인 핸들러는 그 이름을 하나도 안 부르므로 계약이 아니라 누수였다.
+_UPLOAD_JS = """
+<script>
+(function(){
+var stt=document.getElementById('stt'),txt=document.getElementById('txt'),
+    enc=document.getElementById('enc'),oenc=document.getElementById('oenc'),
+    oname=document.getElementById('oname'),src=document.getElementById('src'),
+    ttl=document.getElementById('ttl');
+var buf=null;
+function sniff(b){var u=new Uint8Array(b);
+  if(u[0]===0xEF&&u[1]===0xBB&&u[2]===0xBF)return 'utf-8';
+  if(u[0]===0xFF&&u[1]===0xFE)return 'utf-16le';
+  if(u[0]===0xFE&&u[1]===0xFF)return 'utf-16be';
+  try{new TextDecoder('utf-8',{fatal:true}).decode(b);return 'utf-8';}
+  catch(e){return 'euc-kr';}}
+function show(){if(!buf)return;
+  var e=enc.value==='auto'?sniff(buf):enc.value;
+  txt.value=new TextDecoder(e).decode(buf);oenc.value=e;}
+stt.addEventListener('change',function(){var f=stt.files[0];if(!f)return;
+  f.arrayBuffer().then(function(b){buf=b;src.value='file';oname.value=f.name;
+    if(!ttl.value)ttl.value=f.name.replace(/\\.[^.]*$/,'');show();});});
+enc.addEventListener('change',show);
+})();
+</script>"""
+
+_ENC_CHOICES = (("auto", "인코딩 자동"), ("utf-8", "utf-8"), ("euc-kr", "euc-kr"),
+                ("utf-16le", "utf-16le"), ("utf-16be", "utf-16be"))
+
+
+def _status_pill(meta, failed=False):
+    if meta.get("status") == "완료":
+        return ui.pill("ok", "완료", ic="check_circle")
+    return (ui.pill("bad", "실패", ic="warning") if failed
+            else ui.pill("warn", "처리중", ic="hourglass_top"))
+
+
+def _subject_of(mid, meta):
+    """회의 구분 마킹 1축 — meta.subject, 없으면(구 회의) notes.md 첫 제목."""
+    s = (meta.get("subject") or "").strip()
+    if s:
+        return s
+    notes = read_text(mid, "notes.md") or ""
+    for line in notes.splitlines():
+        t = line.lstrip("#").strip()
+        if line.startswith("#") and t:
+            return t[:40]
+    return ""
+
+
+def _attendee_names(mid):
+    """식별된 실명(등장순)과 익명 수 — 표시(_attendees_of)와 메일 공유 제안이
+    같은 목록을 쓴다."""
+    sp = load_speakers(mid)
+    if not sp or sp.get("status") != "ok":
+        return [], 0
+    names, anon = [], 0
+    for c in sp.get("clusters", []):
+        if c.get("suspect_merge"):
+            continue          # 복수 인물 의심은 참석자로 계상하지 않는다(2R I2)
+        if c.get("name"):
+            if c["name"] not in names:
+                names.append(c["name"])
+        else:
+            anon += 1
+    return names, anon
+
+
+def _attendees_of(mid):
+    """회의 구분 마킹 2축 — 식별된 실명(등장순) + 익명 수."""
+    names, anon = _attendee_names(mid)
+    if not names and not anon:
+        return ""
+    parts = " · ".join(names)
+    if anon:
+        parts = f"{parts} (+익명{anon})" if parts else f"익명 {anon}명"
+    return parts
+
+
+def render_list_page(token):
+    opts = "".join(f'<option value="{v}">{ui.esc(t)}</option>' for v, t in _ENC_CHOICES)
+    items = list_meetings()
+    # 업로드 폼은 접어둔다 — 이 화면의 1차 용도는 열람이고, 폼을 펼쳐두면
+    # 첫 화면을 통째로 먹는다(2026-08-13 사용자 피드백). 단 회의록이 하나도
+    # 없으면 다음 행동이 업로드뿐이라 그때만 펼친 채로 시작한다.
+    form = (
+        f'<details class="card"{"" if items else " open"}>'
+        f'<summary>{ui.icon("mic")} STT 업로드</summary>'
+        f'<form action="{ui.base()}/meetings/upload" method="post">'
+        f'{ui.hidden("token", token)}'
+        '<input type="hidden" name="source" id="src" value="paste">'
+        '<input type="hidden" name="orig_name" id="oname" value="">'
+        '<input type="hidden" name="orig_encoding" id="oenc" value="">'
+        '<input type="text" name="title" id="ttl" placeholder="회의명 (비우면 파일명)"'
+        ' style="margin-bottom:8px">'
+        '<input type="file" id="stt" accept=".txt,text/plain" style="margin-bottom:8px;'
+        'width:100%;font:inherit;color:var(--muted)">'
+        # 모양은 `ui.CSS` 의 공통 select 규칙에 맡긴다(#760 G5-9 handoff) — 여기
+        # 인라인 `background:` shorthand 가 셰브런(F1-e 의 background-image)을 지워
+        # 이 select 만 입력칸처럼 보였다. 인라인엔 간격만 둔다.
+        '<select id="enc" style="margin-bottom:8px">'
+        f'{opts}</select>'
+        '<textarea name="text" id="txt" rows="8" placeholder="파일을 고르면 여기에 '
+        '미리보기가 뜬다 — 깨져 보이면 위에서 인코딩을 바꿔라. 직접 붙여넣어도 된다">'
+        '</textarea>'
+        '<div class="btns"><button type="submit" class="btn wide">'
+        f'{ui.icon("mic")} 업로드 → 자동 정리</button></div></form></details>' + _UPLOAD_JS)
+    if items:
+        rows = ""
+        extracted = _extracted_mids()
+        live = False                           # 아직 안 셌다 — None(모른다)과 구분
+        for m in items:
+            subject = _subject_of(m["id"], m)
+            attendees = _attendees_of(m["id"])
+            # 제목 줄은 사람용 이름(주제)이 먼저다 — 파일명 슬러그는 기계용
+            # 식별자라 일시 옆으로 강등한다(2026-08-13 사용자 결정, 목록만).
+            # 주제가 비면(처리중·notes 없는 구 회의) 파일명이 제목 줄로 온다.
+            name = subject or m.get("title")
+            detail = ui.ts(m.get("created"))
+            if isinstance(m.get("no"), int):
+                detail = f'M{m["no"]} · ' + detail
+            if subject:
+                detail += f' · {ui.esc(m.get("title"))}'
+            marks = ""
+            if attendees:
+                marks += (f'<div class="row-detail">{ui.icon("group")} '
+                          f'{ui.esc(attendees)}</div>')
+            sh = m.get("shared") or []
+            if sh:
+                marks += (f'<div class="row-detail">{ui.icon("mail")} '
+                          f'{ui.ts(str(sh[-1].get("at", "")))} 공유</div>')
+            # 알약은 '내가 뭘 해야 하나'를 말한다 — 정리 완료 여부(기계 상태)보다
+            # 확인 여부(사람 상태)가 목록에서 필요한 구분이다(2026-08-13 사용자
+            # 피드백: "어느 건이 확인해야 하는 건인지 구분이 안 된다").
+            how = _reviewed_how(m["id"], m, extracted)
+            main = (f'<div class="row-name">{ui.esc(name)}</div>'
+                    f'<div class="row-detail">{detail}</div>{marks}')
+            # 확인 필요·손 마킹 확인 알약은 그 자리에서 누르는 토글 버튼이다
+            # (2026-08-13 사용자 요청: 목록에서 확인 처리 + 되돌리기). 폼은 <a>
+            # 안에 못 들어가니 그 행만 div 로 바꾸고 본문만 상세 링크로 남긴다.
+            # 이슈 파생 확인은 담긴 이슈가 증거라 버튼이 아니다(해제 불가).
+            #
+            # 두 「확인」을 글과 툴팁으로 가른다(#760 G6-26) — 누르는 버튼(손 확인)과
+            # 못 누르는 알약(이슈 파생)이 라벨·설명 없이 같은 「확인」이라, 왜 모양이
+            # 다른지 몰랐고 버튼 쪽은 상태를 말하는 라벨이라 한 번 더 누르면 확인이
+            # 풀렸다. 버튼은 누르면 무엇이 되는지를, 알약은 왜 못 푸는지를 말한다.
+            toggle = None                      # (알약류, 라벨, mode, 툴팁)
+            if m.get("status") != "완료":
+                if live is False:
+                    live = _live_run_labels()      # 처리중이 있을 때만, 한 화면에 한 번
+                pill = _status_pill(m, run_failed(m, live))
+            elif how == "manual":
+                toggle = ("ok", f'{ui.icon("check_circle")} 확인', "clear",
+                          "누르면 확인 취소")
+            elif how == "issues":
+                pill = (f'<span class="pill ok" tabindex="0"'
+                        f'{ui.tip("이슈로 담아 확인됐다 — 담긴 이슈가 증거라 여기서 못 푼다")}>'
+                        f'{ui.icon("check_circle")} 이슈로 확인</span>')
+            else:
+                toggle = ("warn", f'{ui.icon("visibility")} 확인 필요', "set",
+                          "누르면 확인으로 표시한다")
+            if toggle:
+                kind, label, mode, tip = toggle
+                rows += (
+                    '<div class="row">'
+                    f'<a class="row-main" href="{ui.base()}/meetings/{m["id"]}">{main}</a>'
+                    f'<form action="{ui.base()}/meetings/{m["id"]}/reviewed" method="post">'
+                    f'{ui.hidden("token", token)}{ui.hidden("next", "list")}'
+                    f'{ui.hidden("mode", mode)}'
+                    f'<button type="submit" class="pill {kind}"{ui.tip(tip)}>{label}'
+                    '</button></form></div>')
+            else:
+                rows += (
+                    f'<a class="row" href="{ui.base()}/meetings/{m["id"]}">'
+                    f'<div class="row-main">{main}</div>{pill}</a>')
+        listing = ('<div class="card"><div class="card-head">'
+                   f'<span class="card-title">회의록 {len(items)}</span></div>'
+                   f'<div class="rows">{rows}</div></div>')
+    else:
+        listing = f'<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
+    return ui.page("회의록", form + listing, active="/meetings")
+
+
+def _fmt_ts(sec):
+    return f"{int(sec) // 60:02d}:{int(sec) % 60:02d}"
+
+
+_TS_RE = re.compile(r"^(?:(\d+):)?(\d+):(\d\d)\s*$")
+
+
+def _raw_blocks(raw):
+    """STT 원문 → [(초, 텍스트)] — 타임스탬프 줄 다음 줄들이 본문."""
+    blocks, cur = [], None
+    for line in raw.splitlines():
+        m = _TS_RE.match(line.strip())
+        if m:
+            h, mm, ss = m.groups()
+            cur = [int(h or 0) * 3600 + int(mm) * 60 + int(ss), []]
+            blocks.append(cur)
+        elif cur is not None and line.strip():
+            cur[1].append(line.strip())
+    return [(t, " ".join(ls)) for t, ls in blocks]
+
+
+def _display_names(sp):
+    """클러스터별 표시 이름 — 실명 또는 '익명 화자N'.
+
+    N 은 **저장된 `anon_no`** 를 쓴다. 매 렌더에서 다시 세면 화자 하나를 명명하는
+    순간 나머지 번호가 밀려, 이미 작성된 회의록의 "익명 화자2"가 화면에서
+    "익명 화자1"로 보인다(리뷰 I7). `anon_no` 없는 구 데이터만 순번 폴백."""
+    clusters = [c for c in sp.get("clusters", []) if not c.get("suspect_merge")]
+    used = {c["anon_no"] for c in clusters
+            if not c.get("name") and isinstance(c.get("anon_no"), int)}
+    disp, nxt = {}, 1
+    for c in clusters:
+        if c.get("name"):
+            disp[c["cid"]] = c["name"]
+            continue
+        no = c.get("anon_no")
+        if not isinstance(no, int):        # 구 데이터 — 쓰이지 않은 번호를 발급
+            while nxt in used:
+                nxt += 1
+            no, used = nxt, used | {nxt}
+        disp[c["cid"]] = f"익명 화자{no}"
+    return disp
+
+
+def _attributed_raw_html(mid):
+    """원문에 화자 이름 입힌 HTML — 블록과 화자 turn 의 시간 겹침 최대 매칭.
+    speakers 없거나 매칭 불가면 None(평문 원문으로 폴백)."""
+    sp = load_speakers(mid)
+    raw = read_text(mid, "raw.txt")
+    if not raw or not sp or sp.get("status") != "ok" or not sp.get("clusters"):
+        return None
+    blocks = _raw_blocks(raw)
+    if not blocks:
+        return None
+    disp = _display_names(sp)
+    turns = {c["cid"]: c.get("turns", [])
+             for c in sp["clusters"] if c["cid"] in disp}
+    if not turns:
+        return None
+    out = []
+    last_end = max((en for ts in turns.values() for _st, en in ts), default=0)
+    for i, (t, txt) in enumerate(blocks):
+        # 마지막 블록의 끝은 알 수 없다 — 화자 turn 의 최종 시각까지 열어 둔다
+        # (고정 상수를 쓰면 마지막 발언이 길 때 귀속이 끊긴다)
+        nxt = blocks[i + 1][0] if i + 1 < len(blocks) else max(t + 30, last_end)
+        best, ov_best = None, 0.0
+        for cid, ts in turns.items():
+            ov = sum(max(0.0, min(en, nxt) - max(st, t)) for st, en in ts)
+            if ov > ov_best:
+                best, ov_best = cid, ov
+        name = (f'<b>{ui.esc(disp[best])}</b> ' if best is not None else "")
+        # id 는 액션 ⏱ 링크의 착지점. 같은 시각 블록이 겹치면 첫 앵커가 이긴다(무해)
+        out.append(f'<p id="t{t}">{name}<span class="meta">{_fmt_ts(t)}</span><br>'
+                   f'{ui.esc(txt)}</p>')
+    return "".join(out)
+
+
+def _plain_raw_html(raw):
+    """평문 원문 — 타임스탬프 줄에만 앵커 id 를 단다(화자 매칭 실패 폴백에서도
+    액션 ⏱ 링크가 착지하도록). 나머지 줄은 esc 만 하고 원형 유지."""
+    out = []
+    for line in raw.splitlines():
+        sec = _ts_secs(line.strip())
+        if sec is not None:
+            out.append(f'<span id="t{sec}">{ui.esc(line)}</span>')
+        else:
+            out.append(ui.esc(line))
+    return "\n".join(out)
+
+
+# 앵커 착지 JS — ⏱ 링크의 목적지가 접힌 <details> 안이라, 브라우저 기본 앵커
+# 스크롤이 조용히 실패한다(Chrome 은 자동 펼침이 있지만 iOS Safari 는 버전에
+# 따라 없다). 해시가 가리키는 조상 details 를 열고 가운데로 스크롤한다.
+# `_UPLOAD_JS` 와 같은 이유로 즉시 실행 함수로 감싼다(`_jmp` 가 전역에 샜다).
+_JUMP_JS = """
+<script>
+(function(){
+function _jmp(){if(location.hash.length<2)return;
+  var el=document.getElementById(location.hash.slice(1));if(!el)return;
+  var d=el.closest('details');if(d&&!d.open)d.open=true;
+  el.scrollIntoView({block:'center'});}
+addEventListener('hashchange',_jmp);_jmp();
+})();
+</script>"""
+
+
+def _speakers_card(mid, token):
+    sp = load_speakers(mid)
+    if sp is None:
+        return ""
+    if sp.get("status") == "no-audio":
+        return (f'<div class="card"><p class="meta">{ui.icon("person_search")} 화자 식별 생략 — '
+                '회의 음성 파일이 없다</p></div>')
+    if sp.get("status") != "ok":
+        return (f'<div class="card"><p class="meta">{ui.icon("person_search")} 화자 식별 실패 — '
+                'spk-identify 로그 참조</p></div>')
+    disp = _display_names(sp)
+    rows = []
+    for c in sp.get("clusters", []):
+        mins = f'{c.get("minutes", 0)}분'
+        if c.get("suspect_merge"):
+            rows.append('<div class="row"><div class="row-main">'
+                        f'<div class="row-name">{ui.icon("warning")} 복수 인물 의심</div>'
+                        f'<div class="row-detail">{mins} — 명명·등록 보류</div>'
+                        '</div></div>')
+            continue
+        if c.get("name"):
+            how = "수동 등록" if c.get("registered") else f'유사도 {c.get("score", 0)}'
+            # 접이는 카드 안 접이 관용구(details.fold-inline)다(#760 G6-9) — 맨
+            # summary 는 flex 가 아니라, 터치의 `details>summary{min-height:44px}`
+            # 가 글을 44px 상자 위에 붙이고 아래 26px 을 빈 띠로 남겼다. 전역으로
+            # 맨 summary 에 flex 를 주면 기본 마커가 사라져 그 길은 안 쓴다.
+            fix = (
+                f'<details class="fold-inline" style="margin-top:4px">'
+                f'<summary>{ui.icon("edit")} 정정</summary>'
+                f'<form action="{ui.base()}/meetings/{mid}/speakers/name" method="post" '
+                'style="display:flex;gap:6px;margin-top:6px">'
+                f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
+                '<input type="text" name="name" '
+                'placeholder="맞는 이름 (비우고 반영하면 익명 전환)" '
+                'style="flex:1;min-width:0">'
+                '<button type="submit" class="btn sm">반영</button></form></details>')
+            rows.append('<div class="row"><div class="row-main">'
+                        f'<div class="row-name">{ui.esc(c["name"])}</div>'
+                        f'<div class="row-detail">{mins} · {how}</div>{fix}'
+                        '</div>' + ui.pill("ok", "식별", ic="check_circle") + '</div>')
+            continue
+        quotes = "".join(
+            f'<div class="row-detail">{_fmt_ts(s)} “{ui.esc(t)}”</div>'
+            for s, t in c.get("quotes", []))
+        clips = "".join(
+            f'<audio controls preload="none" src="{ui.base()}/meetings/{mid}/clip/{f}" '
+            'style="width:100%;margin-top:4px"></audio>'
+            for f in c.get("clips", []) if CLIP_RE.match(f))
+        rows.append(
+            '<div class="row"><div class="row-main">'
+            f'<div class="row-name">{ui.esc(disp.get(c["cid"], "익명 화자"))}</div>'
+            f'<div class="row-detail">{mins}</div>{quotes}{clips}'
+            f'<form action="{ui.base()}/meetings/{mid}/speakers/name" method="post" '
+            'style="display:flex;gap:6px;margin-top:6px">'
+            f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
+            '<input type="text" name="name" placeholder="이름 (듣고 입력)" '
+            'style="flex:1;min-width:0">'
+            '<button type="submit" class="btn sm">등록</button></form>'
+            '</div></div>')
+    if not rows:
+        return ""
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("person_search")} 화자 {len(rows)}</span></div>'
+            f'<div class="rows">{"".join(rows)}</div></div>')
+
+
+_ACTION_HEAD = re.compile(r"^##\s*(?:\d+\.\s*)?액션\s*아이템\s*$")
+_ACTION_ITEM = re.compile(r"^-\s*\[([ xX])\]\s*(?:\((.+?)\)\s*)?(.+?)\s*$")
+# 정리 세션은 액션 본문에 **강조**·`코드`를 섞어 쓴다. 이 텍스트는 이슈 **제목**이
+# 되는데, 제목은 markdown 을 렌더하지 않고 esc 만 하므로 별표가 그대로 노출된다
+# (2026-08-11 화면 확인: "**CORS 정책 적용 범위**"). 파서에서 벗겨 둔다.
+_MD_EMPHASIS = re.compile(r"\*\*(.+?)\*\*|\*(.+?)\*|`(.+?)`")
+# 액션 끝의 원문 출처 마커 " [⏱ MM:SS]" — 정리 PROMPT 가 붙이라고 지시한다.
+# 이 마커는 화면에선 링크가 되고, 이슈 제목엔 실리면 안 되므로 파서가 벗긴다.
+_ACTION_SRC = re.compile(r"\s*\[⏱\s*((?:\d+:)?\d+:\d\d)\]\s*$")
+
+
+def strip_emphasis(text):
+    """'**A** 와 `b`' → 'A 와 b'. 마크업만 벗기고 내용은 그대로 둔다."""
+    return _MD_EMPHASIS.sub(lambda m: m.group(1) or m.group(2) or m.group(3),
+                            text or "")
+
+
+def _ts_secs(ts):
+    """'12:34'·'1:02:34' → 초. _TS_RE 가 못 읽는 형태면 None."""
+    m = _TS_RE.match(ts or "")
+    if not m:
+        return None
+    h, mm, ss = m.groups()
+    return int(h or 0) * 3600 + int(mm) * 60 + int(ss)
+
+
+def parse_action_items(notes_md):
+    """'## [N.] 액션 아이템' 섹션의 '- [ ] (담당) 내용' → [{idx,owner,text,done,src}].
+
+    다음 '## ' 헤더에서 끊는다 — 안 끊으면 바로 뒤의 '미결·확인 필요' 글머리표가
+    액션으로 딸려온다(실측 회의록 6건 중 4건이 그 순서다). 헤더 번호(`8.`)는 정리
+    세션이 매길 때도 안 매길 때도 있어 선택으로 둔다.
+
+    src 는 출처 발화의 raw.txt 타임스탬프(초) — 마커 없는 구 회의록은 None.
+    마커는 text 에서 벗긴다(이슈 제목으로 가는 텍스트다)."""
+    out, inside, idx = [], False, 0
+    for line in (notes_md or "").splitlines():
+        if line.startswith("## "):
+            inside = bool(_ACTION_HEAD.match(line.strip()))
+            continue
+        if not inside:
+            continue
+        m = _ACTION_ITEM.match(line.strip())
+        if m:
+            text, src = m.group(3).strip(), None
+            sm = _ACTION_SRC.search(text)
+            if sm:
+                src = _ts_secs(sm.group(1))
+                text = text[:sm.start()].rstrip()
+            out.append({"idx": idx, "done": m.group(1).lower() == "x",
+                        "owner": strip_emphasis((m.group(2) or "").strip()),
+                        "text": strip_emphasis(text), "src": src})
+            idx += 1
+    return out
+
+
+def _to_issue_card(mid, token):
+    """액션 아이템 → 이슈 카드. 트래커 장애를 이 카드 안에서 끝낸다.
+
+    **선택식**인 이유: 실측 6건에서 담당이 내가 아닌 항목이 다수였다(본부장·타 프로).
+    전량 자동 등록은 남의 할 일로 내 트래커를 오염시킨다.
+
+    실패 격리가 필수인 이유: 이 카드가 DB 를 여는데, 디스크가 차거나(감시 대상에
+    85% 임계가 있다) 파일 권한이 틀어지면 `connect()` 가 예외를 던진다. 감싸지
+    않으면 화자·용어·정리본까지 통째로 500 이 되어, DB 와 아무 상관 없는 STT 결과를
+    못 보게 된다(리뷰 I2)."""
+    try:
+        return _to_issue_card_inner(mid, token)
+    except Exception as e:  # noqa: BLE001 — 이 카드 하나만 접는다
+        return ui.alert("액션 아이템 카드를 그리지 못했다",
+                        str(e) or e.__class__.__name__,
+                        "회의록 본문·화자·용어는 이 실패와 무관하다.")
+
+
+def _taken_idx_map(conn, mid):
+    """이미 이슈로 담긴 액션 idx → 이슈 id.
+
+    source 는 단건('…#3')과 묶음('…#0,3') 두 형태가 있다 — 접미를 펴서 idx 단위로
+    돌려줘야 카드가 묶음에 든 항목도 '담김'으로 표시하고, 핸들러가 겹침 등록을
+    거를 수 있다."""
+    out = {}
+    for src, iid in tracker.by_source_prefix(conn, f"meeting:{mid}#").items():
+        for part in src.rsplit("#", 1)[1].split(","):
+            if part:
+                out[part] = iid
+    return out
+
+
+# 액션 아이템 고른 수 — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
+# 돌아오면 브라우저가 체크를 되살리므로 처음과 pageshow 에서 센다. 즉시 실행 함수 — `_UPLOAD_JS` 와 같은 이유.
+_PICK_JS = """
+<script>
+(function(){
+  var bar = document.currentScript.previousElementSibling, f = bar && bar.closest('form');
+  if (!f) return;
+  function upd(){
+    var n = f.querySelectorAll('input[name=pick]:checked').length;
+    bar.querySelectorAll('[data-pickn]').forEach(function(e){ e.textContent = n; });
+    bar.querySelectorAll('[data-pickmin]').forEach(function(b){ b.disabled = n < +b.dataset.pickmin; });
+  }
+  // 뒤로 가기: 브라우저가 체크를 `</form>` 파싱 때 되살리고 change 를 안 쏴서, form 안에서 도는
+  // 이 스크립트의 첫 upd() 는 0건으로 잠근다 — pageshow 에서 다시 센다(#1180 리뷰 실측).
+  f.addEventListener('change', upd); window.addEventListener('pageshow', upd); upd();
+})();
+</script>"""
+
+
+def _to_issue_card_inner(mid, token):
+    items = parse_action_items(read_text(mid, "notes.md") or "")
+    if not items:
+        # 조용히 빈 카드를 그리면 '액션이 없다'와 '못 읽었다'가 구분되지 않는다.
+        return ('<div class="card"><div class="card-head">'
+                f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템</span></div>'
+                + ui.empty("액션 아이템 섹션이 없다 — 정리 중이거나 형식이 다르다")
+                + '</div>')
+    conn = tracker.connect()
+    try:
+        taken = _taken_idx_map(conn, mid)
+    finally:
+        conn.close()
+    # ⏱ 링크의 착지 앵커는 원문 블록 타임스탬프다. 마커의 시각이 블록 줄과 정확히
+    # 같지 않아도(정리 세션이 어긋나게 적어도) 그 발화가 시작된 블록(≤ src 최대)에
+    # 착지하게 스냅한다 — 죽은 앵커로 아무 데도 못 가는 것보다 낫다.
+    block_secs = sorted({t for t, _ in _raw_blocks(read_text(mid, "raw.txt") or "")})
+
+    def src_link(sec):
+        if sec is None or not block_secs:
+            return ""
+        i = bisect.bisect_right(block_secs, sec) - 1
+        tgt = block_secs[i] if i >= 0 else block_secs[0]
+        return (f' · <a href="#t{tgt}">{ui.icon("schedule")} '
+                f'{_fmt_ts(sec)} 원문</a>')
+
+    rows, pending = "", 0
+    for it in items:
+        key = str(it["idx"])
+        owner = f'{ui.esc(it["owner"])} · ' if it["owner"] else ""
+        # 미담김 행은 label 로 감싼다 — 체크박스만 노리게 하면 폰에서 탭 타깃이
+        # 너무 작다(2026-08-13 사용자 피드백). 행 안의 <a>(⏱·이슈 링크)는 label
+        # 활성화에서 제외되는 interactive content 라 링크 클릭이 체크를 안 건드린다.
+        if key in taken:
+            tag, mark = "div", f'<a href="{ui.base()}/issues/{taken[key]}">#{taken[key]}</a>'
+        else:
+            tag, pending = "label", pending + 1
+            mark = (f'<input type="checkbox" name="pick" value="{it["idx"]}">')
+        rows += (f'<{tag} class="row"><div class="row-main">'
+                 f'<div class="row-name">{ui.esc(it["text"])}</div>'
+                 f'<div class="row-detail">{owner}'
+                 f'{"회의록에 완료 표시" if it["done"] else "미완"}'
+                 f'{src_link(it["src"])}</div></div>'
+                 f'{mark}</{tag}>')
+    # '한 건으로'는 2건 이상일 때만 — 1건 묶음은 각각 담기와 같아 버튼만 는다.
+    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 카드 끝 오른쪽에 sm 둘, 채운 것은
+    # 주 동작 하나. 고른 수를 라벨에 싣고 0건이면 잠근다 — 서버를 다녀와서야 「고른
+    # 것이 없다」를 알던 자리다. 잠금은 스크립트가 건다(스크립트가 없으면 종전대로 눌린다).
+    one = ('<button type="submit" name="mode" value="one" class="btn sm ghost" '
+           'data-pickmin="2">한 건으로 묶어 담기</button>') if pending >= 2 else ""
+    btn = ('<div class="btns end" data-pickbar>'
+           '<button type="submit" name="mode" value="each" class="btn sm" '
+           'data-pickmin="1"><span>선택 <span data-pickn>0</span>건 담기</span></button>'
+           f'{one}</div>{_PICK_JS}') if pending else ""
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템 → 이슈</span>'
+            f'{ui.pill("idle", f"{len(items)}건")}</div>'
+            f'<form action="{ui.base()}/meetings/{mid}/to-issues" method="post">'
+            f'{ui.hidden("token", token)}'
+            f'<div class="rows">{rows}</div>{btn}</form></div>')
+
+
+def handle_to_issues(mid, form):
+    """선택 항목을 이슈로 — mode=each(기본)는 항목당 1건, mode=one 은 묶어 1건.
+
+    이미 담긴 항목은 두 모드 모두 건너뛴다. 같은 source 문자열끼리는 DB 유니크가
+    막지만, 묶음('#0,3')과 단건('#0')은 문자열이 달라 제약이 서로를 못 막는다 —
+    그래서 앱에서 taken 을 idx 단위로 펴서 거른다(같은 선택의 동시 제출은 정렬로
+    문자열이 같아져 여전히 DB 가 막는다).
+
+    본문에 회의명·일시를 박제하는 이유: 회의록은 🗑 로 지워질 수 있어 출처 링크가
+    끊길 수 있다 — 이슈만 봐도 어느 회의 몫인지 알아야 한다. 전문 복사는 안 한다
+    (원문은 링크 너머가 SOT, 이슈는 할 일이지 사본이 아니다)."""
+    items = {str(i["idx"]): i for i in
+             parse_action_items(read_text(mid, "notes.md") or "")}
+    mode = (form.get("mode") or ["each"])[0]
+    meta = load_meta(mid)
+    line = (f'회의록: {meta.get("title", "")} · {meta.get("created", "")}'
+            if meta else "")
+    # DB 실패를 화면으로 낸다 — 안 잡으면 do_POST blanket 이 500 으로 접어 폰에서
+    # 고른 선택이 소리 없이 사라진다(issues.handle_* 과 같은 이유, 리뷰 I3).
+    try:
+        conn = tracker.connect()
+        try:
+            taken = _taken_idx_map(conn, mid)
+            picks = [p for p in (form.get("pick") or [])
+                     if p in items and p not in taken]
+            if mode == "one" and len(picks) >= 2:
+                picks.sort(key=int)
+                base = (_subject_of(mid, meta) or meta.get("title", "")
+                        if meta else "").strip() or "회의"
+                body = ([line, ""] if line else [])
+                for p in picks:
+                    it = items[p]
+                    owner = f'({it["owner"]}) ' if it["owner"] else ""
+                    body.append(f'- {owner}{it["text"]}')
+                tracker.create(conn, f"{base} — 액션 {len(picks)}건",
+                               body="\n".join(body) + "\n", tags="회의",
+                               channel="회의", size="M",
+                               source=f'meeting:{mid}#{",".join(picks)}',
+                               source_url=f"/meetings/{mid}",
+                               # 출처(이슈 #619 A2) — 회의록에서 딴 이슈다.
+                               src=("ingest", f"회의록 #{mid}"))
+            else:
+                for p in picks:
+                    it = items[p]
+                    body = (line + "\n" if line else "")
+                    if it["owner"]:
+                        body += f"담당: {it['owner']}\n"
+                    tracker.create(conn, it["text"], body=body, tags="회의",
+                                   channel="회의", size="S",
+                                   source=f"meeting:{mid}#{it['idx']}",
+                                   source_url=f"/meetings/{mid}",
+                                   src=("ingest", f"회의록 #{mid}"))
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 200, ui.page("회의록", ui.alert(
+            "이슈로 담지 못했다", str(e) or e.__class__.__name__,
+            "다시 시도해라 — 아무것도 담기지 않았다.")
+            + f'<p class="meta"><a href="{ui.base()}/meetings/{ui.esc(str(mid))}">← 회의록으로</a></p>',
+            active="/meetings"), None
+    return 200, "", f"/meetings/{mid}"
+
+
+def render_detail_page(mid, token):
+    meta = load_meta(mid)
+    if meta is None:
+        return 404, ui.page("회의록", ui.empty("없는 회의록이다"), active="/meetings")
+    enc_part = f' · {ui.esc(meta["orig_encoding"])}' if meta.get("orig_encoding") else ""
+    subj = _subject_of(mid, meta)
+    # 제목 줄은 목록과 같은 규칙이다(#760 G6-27) — 사람용 이름(주제)이 제목이고
+    # 파일명 슬러그는 일시 옆으로 내린다. 2026-08-13 결정이 목록만 바꿔, 목록에서
+    # 누른 제목과 상세 제목이 달라 같은 회의가 맞는지 한 번 더 확인하게 했다.
+    # 주제가 비면(처리중·notes 없는 구 회의) 종전대로 슬러그가 제목이다.
+    title = subj or meta.get("title")
+    slug_part = f' · {ui.esc(meta.get("title"))}' if subj else ""
+    failed = meta.get("status") != "완료" and run_failed(meta, _live_run_labels())
+    # 확인 상태 — 손 마킹(meta.reviewed) 또는 이슈 추출 파생. 미확인이면 확인
+    # 버튼을 머리 단추 무리의 첫 채운 단추로 둔다(이 화면에서 가장 잦은 마무리 행동).
+    # 이슈 파생 확인은 해제 버튼이 없다 — 담긴 이슈가 증거라 마킹만 걷어낼 수 없다.
+    how = _reviewed_how(mid, meta, _extracted_mids())
+    if how == "manual":
+        at = ui.ts((meta.get("reviewed") or {}).get("at", ""))
+        # p 는 phrasing content 만 담는다 — 안에 form 을 넣으면 파서가 p 를 먼저
+        # 닫아 버튼이 밖으로 떨어진다. div 에 meta 클래스만 빌린다.
+        reviewed_part = (
+            f'<div class="meta">{ui.icon("check_circle")} {at} 확인함 · '
+            f'<form action="{ui.base()}/meetings/{mid}/reviewed" method="post" '
+            'style="display:inline">'
+            f'{ui.hidden("token", token)}{ui.hidden("mode", "clear")}'
+            '<button type="submit" class="chip" '
+            'style="font-family:inherit;cursor:pointer">해제</button></form></div>')
+        review_btn = ""
+    elif how == "issues":
+        reviewed_part = (f'<p class="meta">{ui.icon("check_circle")} '
+                         '확인함 — 이슈로 담음</p>')
+        review_btn = ""
+    else:
+        reviewed_part = ""
+        review_btn = (
+            f'<form action="{ui.base()}/meetings/{mid}/reviewed" method="post">'
+            f'{ui.hidden("token", token)}'
+            f'<button type="submit" class="btn sm">{ui.icon("visibility")} 확인 처리</button></form>')
+    # `wrap`(여러 줄) — 주제는 종전 부제 자리에선 줄바꿈해 전문이 보였다. 한 줄
+    # 말줄임 제목으로 올리면 긴 주제가 폰에서 잘려 그만큼 잃는다.
+    no_part = f'M{meta["no"]} · ' if isinstance(meta.get("no"), int) else ""
+    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 제목 줄 오른쪽에 sm 셋 — 확인 처리(채움,
+    # 주 동작) · 재정리(ghost) · 삭제(danger, 맨 끝). form 에 flex:1 을 주지 마라 — 둘이 카드
+    # 폭을 반씩 먹고 데스크톱에서 단추가 각 form 왼쪽에 붙어 「삭제」가 카드 가운데 떴다(#1139 마크 11).
+    head = ('<div class="card"><div class="card-head">'
+            f'<span class="card-title wrap">{ui.esc(title)}</span>'
+            f'{_status_pill(meta, failed)}'
+            f'<div class="card-acts">{review_btn}'
+            f'<form action="{ui.base()}/meetings/{mid}/rerun" method="post">'
+            f'{ui.hidden("token", token)}'
+            f'<button type="submit" class="btn sm ghost">{ui.icon("refresh")} 재정리</button></form>'
+            f'<form action="{ui.base()}/meetings/{mid}/delete" method="post" '
+            "onsubmit=\"return confirm('이 회의록을 삭제할까요? 되돌릴 수 없습니다')\">"
+            f'{ui.hidden("token", token)}'
+            f'<button type="submit" class="btn sm danger">{ui.icon("delete")} 삭제</button></form>'
+            '</div></div>'
+            f'<p class="meta">{no_part}{ui.ts(meta.get("created"))}{slug_part} · '
+            f'{ui.esc(meta.get("source"))}{enc_part}</p>'
+            f'{reviewed_part}</div>')
+    speakers_html = _speakers_card(mid, token)
+    terms_html = _terms_card(mid, token)
+    notes = read_text(mid, "notes.md")
+    notes_html = (f'<div class="card">{md_html(notes)}</div>'
+                  if notes else
+                  "" if failed else
+                  f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
+    if failed:
+        # 세션이 스스로 남긴 마지막 말이 곧 실패 사유다(이슈 #801) — 관제소가 지어내지 않는다.
+        # 마지막 말은 Markdown 여러 줄이라 alert 의 why(한 줄 글) 대신 회의록과 같은 렌더로.
+        last = run_log_tail(meta)
+        notes_html = (ui.alert("정리 세션이 완료 표시 없이 끝났다",
+                               " 재정리로 다시 돌린다.",
+                               why=("아래가 세션의 마지막 말이다." if last
+                                    else "세션 로그가 남아 있지 않다(최근 20개만 보관)."))
+                      + (f'<div class="card">{md_html(last)}</div>' if last else "")
+                      + notes_html)
+    # 공유 카드는 보낼 정리본이 있을 때만 — 빈 회의록을 팀에 쏘는 실수를 UI 에서 막는다
+    share_html = (share.render_card(mid, meta, _attendee_names(mid)[0], token)
+                  if notes and notes.strip() else "")
+    raw = read_text(mid, "raw.txt") or ""
+    attributed = _attributed_raw_html(mid)
+    # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
+    # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이(오른쪽 ▶)와 달랐다.
+    if attributed:
+        raw_html = ('<details class="card"><summary>원문 보기 — 화자 매칭 '
+                    f'({len(raw)}자)</summary>'
+                    f'<div class="q">{attributed}</div></details>')
+    else:
+        raw_html = (f'<details class="card"><summary>원문 보기 ({len(raw)}자)</summary>'
+                    f'<div class="q">{_plain_raw_html(raw)}</div></details>')
+    raw_html += _JUMP_JS
+    done = meta.get("status") == "완료"
+    # 자동 갱신은 '타이핑할 폼이 없는' 초기 처리(=notes 없음)에만 건다. 재정리
+    # 중엔 notes 와 함께 공유·화자·용어 폼이 떠 있어 30초 갱신이 입력 중인
+    # 텍스트를 날린다(리뷰 I2) — 그때는 수동 새로고침으로 결과를 본다.
+    refreshing = not done and not notes and not failed
+    # 액션 카드는 화자·용어보다 **위**에 둔다. 화자·용어는 정정용 보조 카드고,
+    # 회의록을 열고 실제로 하는 일은 '내 몫을 담는 것'이다 — 아래로 밀면 스크롤
+    # 끝에 있어 안 쓰게 된다(2026-08-11 폰 폭 캡처에서 확인).
+    return 200, ui.page("회의록",
+                        head + _to_issue_card(mid, token) + share_html
+                        + speakers_html + terms_html + notes_html + raw_html,
+                        active="/meetings",
+                        refresh=30 if refreshing else None,
+                        subtitle="30초 갱신" if refreshing else "")

@@ -1,0 +1,271 @@
+/* 작업 흐름(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 7·8) — 상세 패널 바꿔 끼우기와 30초 조각 갱신.
+   목록·패널·머지 띠는 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`·`/merge/strip`) — 여기서는 갈아 끼우기만 한다.
+   - 1180px 이상: 고른 행(포커스, 또는 150ms 머문 올려 놓기)의 패널을 `[data-pane=detail]` 에 끼우고 행에 `.sel` 을 단다.
+     행의 「답하기」(`…#idec`)는 상세로 가지 않고 패널의 결정 행에 포커스를 준다 — 숫자·d·u 키가 거기서 답한다.
+   - 더 좁으면 패널은 숨은 채고 행 Enter 가 상세로 간다.
+   - 30초마다(탭이 보일 때만) 목록과 머지 띠를 다시 받는다. 글을 쓰는 중이거나 접이·행 메뉴가 열려 있으면 건너뛴다.
+     패널 작성칸에 안 낸 글이 남아 있으면 패널만 그대로 둔다. 패널에는 세션 대화가 없다(대화 면, 이슈 #2245).
+   - 패널 뿌리는 `data-panel`(이슈 번호, 또는 이슈 없는 행의 열쇠)을 단다 — keys.js 의 → 가 그것으로 고른 행의 패널인지 본다.
+     포커스와 `.sel`, 패널은 `_focusKeep`(scroll_keep.js)과 열쇠(data-key)로 지킨다. meta refresh 는 쓰지 않는다.
+   클래스 이름에 기대지 않는다 — 자리는 data 속성(data-pane, data-key, data-slot)으로 찾는다. */
+(function(){
+  if (window._wf) return;
+  window._wf = 1;
+  var WIDE = window.matchMedia('(min-width:1180px)');
+  var EDIT = 'input,textarea,select,[contenteditable]';
+  function list(){ return document.querySelector('[data-pane=list]'); }
+  function pane(){ return document.querySelector('[data-pane=detail]'); }
+  if (!list() || !pane()) return;
+
+  /* 목록 행 — 접이 손잡이(fold-…)는 행이 아니다 */
+  function rowOf(el){
+    var r = el && el.closest ? el.closest('[data-nav-item][data-key]') : null, l = list();
+    return r && l && l.contains(r) && /^(issue|bg)-/.test(r.getAttribute('data-key')) ? r : null;
+  }
+  function selRow(){ var l = list(); return l ? l.querySelector('.sel[data-key]') : null; }
+  function firstRow(){
+    var l = list(), rs = l ? l.querySelectorAll('[data-nav-item][data-key]') : [];
+    for (var i = 0; i < rs.length; i++) if (rowOf(rs[i]) && rs[i].offsetParent !== null) return rs[i];
+    return null;
+  }
+  function setSel(r){
+    var l = list();
+    if (l) l.querySelectorAll('.sel').forEach(function(x){ if (x !== r) x.classList.remove('sel'); });
+    if (r) r.classList.add('sel');
+  }
+  function show(on){
+    var p = pane();
+    p.hidden = !on;
+    if (on) p.parentElement.setAttribute('data-two', '');
+    else p.parentElement.removeAttribute('data-two');
+  }
+  function esc(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+  var loaded = '', seq = 0;
+  /* 패널을 행 r 의 것으로. 이미 그 행이면 다시 받지 않는다(force 면 받는다). then 은 패널이 선 뒤에 부른다. */
+  function load(r, then, force){
+    if (!WIDE.matches || !r) return;
+    var key = r.getAttribute('data-key'), p = pane(), n = ++seq;
+    setSel(r);
+    if (key === loaded && !force) { show(true); if (then) then(); return; }
+    if (key.indexOf('issue-') !== 0) {
+      p.innerHTML = '<div class="card" data-panel="' + esc(key) + '"><p class="meta">이슈 없는 세션이라 상세가 없다 — <a href="/sessions?s='
+        + encodeURIComponent(key.slice(3)) + '">세션 목록에서 보기</a></p></div>';
+      loaded = key; show(true); return;
+    }
+    var id = key.slice(6);
+    fetch('/issues/' + encodeURIComponent(id) + '/panel', {credentials: 'same-origin'})
+      .then(function(res){ return res.text(); })        /* 404 도 경고 상자 조각을 싣고 온다 */
+      .then(function(t){
+        if (n !== seq) return;                            /* 그 사이 다른 행을 골랐다 */
+        /* 30초 갱신(force, 같은 행)은 요청을 낸 뒤 사람이 패널에 들어와 쓰기 시작했거나 이미지를 골랐으면 갈지 않는다 —
+           갈기 전 검사(refreshList)와 응답 사이에 패널 조회가 수 초 걸릴 수 있다(이슈 #1181 리뷰) */
+        if (force && key === loaded && (p.contains(document.activeElement) || dirty())) return;
+        /* 같은 행을 다시 받을 때(30초 갱신)는 사람이 고른 작성칸 탭을 되살린다 — 안 하면 「기록」으로 옮긴 탭이
+           산 세션 기본(「세션에 보내기」)으로 튄다(이슈 #1181). 작성칸 탭은 자리(ptab<id>-N)가 아니라 종류(pane 의
+           cp-send·cp-log)로 되살린다 — 갱신 사이에 세션이 죽으면 탭 순서가 바뀌어 자리로는 다른 탭이 골라진다.
+           작성칸 밖 라디오는 종전대로 id 로. */
+        var kinds = [], ids = [];
+        if (key === loaded) Array.prototype.forEach.call(p.querySelectorAll('input[type=radio][id]:checked'), function(x){
+          var pn = /(^| )ctab( |$)/.test(x.className) ? p.querySelector('.cpane[data-tab="' + x.id + '"]') : null;
+          var m = pn && /(?:^| )(cp-[a-z]+)(?: |$)/.exec(pn.className);
+          if (m) kinds.push(m[1]); else ids.push(x.id);
+        });
+        p.innerHTML = t; loaded = key; show(true);
+        ids.forEach(function(id){ var x = document.getElementById(id); if (x && p.contains(x)) x.checked = true; });
+        kinds.forEach(function(k){
+          var pn = p.querySelector('.cpane.' + k), x = pn && document.getElementById(pn.getAttribute('data-tab'));
+          if (x && p.contains(x)) x.checked = true;
+        });
+        if (then) then();
+      })
+      .catch(function(){
+        if (n !== seq) return;
+        p.innerHTML = '<div class="alert" data-panel="' + esc(id) + '"><b>상세를 불러오지 못했다</b> <a href="/issues/' + esc(id) + '">전체 화면</a></div>';
+        loaded = ''; show(true);
+      });
+  }
+  function focusIn(el){
+    if (!el) return false;
+    if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+    el.focus({preventScroll: true});
+    el.scrollIntoView({block: 'nearest'});
+    return true;
+  }
+  /* 패널의 결정 행 — 없으면(그새 답했다) 패널 첫 항목 */
+  function focusDecision(){
+    var p = pane();
+    focusIn(p.querySelector('.drow') || p.querySelector('[data-nav-item]'));
+  }
+
+  var ft = null, ht = null;
+  document.addEventListener('focusin', function(e){
+    var r = rowOf(e.target);
+    if (!r || !WIDE.matches) return;
+    clearTimeout(ht); clearTimeout(ft);
+    ft = setTimeout(function(){ if (r.isConnected) load(r); }, 80);
+  });
+  /* 올려 놓기 — 150ms 머물러야 바꾼다(패널로 가는 길에 스치는 행이 패널을 갈아 치우지 않게). 패널 안에 포커스가 있으면
+     (결정에 답하는 중) 마우스가 목록을 지나가도 안 바꾼다. */
+  document.addEventListener('mouseover', function(e){
+    if (!WIDE.matches) return;
+    var r = rowOf(e.target);
+    clearTimeout(ht);
+    if (!r || r.classList.contains('sel')) return;
+    ht = setTimeout(function(){
+      if (!r.isConnected || pane().contains(document.activeElement)) return;
+      load(r);
+    }, 150);
+  });
+
+  /* 「답하기」 가로채기 — 넓은 화면에서는 상세로 가지 않고 패널의 결정 행으로 */
+  document.addEventListener('click', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('a[href$="#idec"]') : null;
+    if (!a || !WIDE.matches || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    var r = rowOf(a);
+    if (!r) return;
+    e.preventDefault();
+    load(r, focusDecision);
+  });
+
+  /* 좁은 화면의 행 Enter 는 상세로 — 키 층(keys.js)보다 먼저 받는다(capture) */
+  window.addEventListener('keydown', function(e){
+    if (e.key !== 'Enter' || WIDE.matches || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing) return;
+    var r = rowOf(document.activeElement);
+    if (!r || r !== document.activeElement) return;
+    var a = r.querySelector('a[href^="/issues/"]');
+    e.preventDefault();
+    location.href = a ? a.getAttribute('href') : '/sessions?s=' + encodeURIComponent(r.getAttribute('data-key').slice(3));
+  }, true);
+
+  /* 패널 안 폼(결정 답, 로그, 행 동작)을 내면 다음 화면에서 고른 목록 행으로 돌아온다 — scroll_keep 의 기록(capture)을
+     고른 행의 열쇠로 덮어쓴다. 확인 창에서 취소한 제출(defaultPrevented)은 그대로 둔다. */
+  document.addEventListener('submit', function(e){
+    if (e.defaultPrevented || !pane().contains(e.target)) return;
+    var r = selRow();
+    if (r && window._focusKeep && window._focusKeep.save) window._focusKeep.save(r);
+  });
+
+  /* 30초 조각 갱신 */
+  function busy(){
+    var a = document.activeElement, el = a && a.closest ? a.closest(EDIT) : null;
+    if (el && !(el.tagName === 'INPUT' && /^(checkbox|radio|hidden)$/i.test(el.type || ''))) return true;
+    return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open],'
+      + ' [data-slot=merge-strip] details[open], details.rowmenu[open], dialog[open]');
+  }
+  /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
+     뿌리에 `data-unsent="1"` 이 선 것(파일을 JS 가 쥐고 있어 입력값에 안 보이는 칸)과 바꿔 둔 고르기도 안 낸 것으로
+     친다(이슈 #1181). 패널에는 세션 대화가 없다 — 대화 면(이슈 #2245)이 맡는다 */
+  function dirty(){
+    var p = pane(), fs = p.querySelectorAll('textarea, input:not([type=hidden]):not([type=checkbox]):not([type=radio])'
+      + ':not([type=submit]):not([type=button]):not([type=file])');
+    for (var i = 0; i < fs.length; i++) if (fs[i].value !== fs[i].defaultValue) return true;
+    if (p.querySelector('[data-unsent="1"]')) return true;
+    var ss = p.querySelectorAll('select');
+    for (var j = 0; j < ss.length; j++) {               /* 처음 고른 칸 — selected 가 없으면 첫 칸 */
+      var d = 0, os = ss[j].options;
+      for (var k = 0; k < os.length; k++) if (os[k].defaultSelected) { d = k; break; }
+      if (os.length && ss[j].selectedIndex !== d) return true;
+    }
+    return false;
+  }
+  var stale = null;
+  function setStale(on){
+    var l = list();
+    if (on && !stale && l) {
+      stale = document.createElement('p');
+      stale.className = 'meta';
+      stale.setAttribute('role', 'status');
+      stale.textContent = '목록을 새로 받지 못했다 — 30초 뒤 다시 받는다';
+      l.parentElement.parentElement.insertBefore(stale, l.parentElement);
+    } else if (!on && stale) { stale.remove(); stale = null; }
+  }
+  function setSub(text){
+    var sub = document.querySelector('p.sub');
+    if (!sub || !text) return;
+    var parts = text.split(' · ');
+    sub.textContent = '';
+    parts.forEach(function(p, i){
+      var s = document.createElement('span');
+      s.className = 'subseg';
+      s.textContent = p + (i < parts.length - 1 ? ' ·' : '');
+      sub.appendChild(s);
+      if (i < parts.length - 1) sub.appendChild(document.createTextNode(' '));
+    });
+  }
+  function frag(url){
+    return fetch(url, {credentials: 'same-origin'}).then(function(res){
+      if (!res.ok) throw new Error(res.status);
+      return res.text();
+    }).then(function(h){
+      var t = document.createElement('template');
+      t.innerHTML = h;
+      return t.content.firstElementChild;
+    });
+  }
+  function refreshList(){
+    return frag('/issues/flow').then(function(node){
+      if (busy()) return;                                  /* 받는 사이 글을 쓰기 시작했다 */
+      if (!node || !node.matches('[data-pane=list]')) { setStale(true); return; }
+      var old = list(), fk = window._focusKeep && window._focusKeep.key(old), sel = selRow();
+      var sk = sel && sel.getAttribute('data-key');
+      old.replaceWith(node);
+      if (sk) {
+        var twin = null;
+        node.querySelectorAll('[data-key]').forEach(function(x){ if (!twin && x.getAttribute('data-key') === sk) twin = x; });
+        if (twin) twin.classList.add('sel');
+      }
+      if (fk) window._focusKeep.restore(node, fk);
+      setSub(node.getAttribute('data-sub'));
+      setStale(false);
+      /* 패널도 새로 — 그 안에 포커스가 있거나 안 낸 글이 있으면 두고 */
+      var s2 = selRow();
+      if (s2 && WIDE.matches && !pane().contains(document.activeElement) && !dirty()) load(s2, null, true);
+      chase();
+    }).catch(function(){ setStale(true); });
+  }
+  /* 세션 목록을 아직 못 모았다(서버 첫 기동 — 목록 안 `[data-pending]` 알림): 30초를 기다리지 않고 5초 뒤 다시 받는다.
+     조립은 서버가 백그라운드로 하고 있다. 여섯 번(30초)까지만 — 그 뒤는 평소 30초 갱신이 맡는다. */
+  var chased = 0;
+  function chase(){
+    var l = list();
+    if (!l || !l.querySelector('[data-pending]') || chased >= 6) return;
+    chased++;
+    setTimeout(function(){ if (!busy()) refreshList(); else chase(); }, 5000);
+  }
+  function refreshStrip(){
+    var cur = document.querySelector('[data-slot=merge-strip]');
+    if (!cur || cur.contains(document.activeElement)) return;
+    frag('/merge/strip').then(function(node){
+      var now = document.querySelector('[data-slot=merge-strip]');
+      if (!node || !now || !node.matches('[data-slot=merge-strip]') || now.contains(document.activeElement)) return;
+      now.replaceWith(node);
+    }).catch(function(){});
+  }
+  setInterval(function(){
+    if (document.visibilityState !== 'visible' || busy()) return;
+    refreshList();
+    refreshStrip();
+  }, 30000);
+
+  /* 폭이 넘나들면 패널을 열고 닫는다 */
+  WIDE.addEventListener('change', function(){
+    if (WIDE.matches) { loaded = ''; load(selRow() || rowOf(document.activeElement) || firstRow()); }
+    else { show(false); setSel(null); }
+  });
+  /* 주소 해시 `#sel=issue-<번호>` 가 가리키는 행(이슈 #1181 리뷰) — 화면 마킹이 패널 안 자리를 찍을 때 싣는다. 새로 연
+     화면(세션의 capture shot, 서버 캡처)이 첫 행이 아니라 그 이슈의 패널을 열게 한다. 접이 안에 숨은 행도 받는다.
+     쿼리가 아니라 해시다 — 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 옛 목록을 그린다. */
+  function wanted(){
+    var m = /^#sel=(issue-\d+)$/.exec(location.hash || ''), l = list();
+    return m && l ? rowOf(l.querySelector('[data-key="' + m[1] + '"]')) : null;
+  }
+  /* 처음 — 넓은 화면이면 주소가 고른 행, 포커스가 돌아온 행(scroll_keep), 아니면 첫 행의 패널을 연다 */
+  function init(){
+    if (!WIDE.matches || selRow()) return;
+    load(wanted() || rowOf(document.activeElement) || firstRow());
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(init, 0); });
+  else setTimeout(init, 0);
+  chase();
+})();

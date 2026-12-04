@@ -1,0 +1,15 @@
+[Unit]
+Description=code-server for watchdog executor — 팀 콘솔의 열기 링크가 이 머신의 워크트리를 연다(이슈 #1246)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# 이 유닛도 `bin/executor install`(7단계)만 깐다 — 개인 콘솔 설치(`bin/units`)는 `systemd/executor/` 를 안 본다.
+# 설정은 사람이 쓰던 `config.yaml` 이 아니라 설치가 쓴 `watchdog.yaml` 이다(바인드·비밀번호 인증·https 여부).
+ExecStart=@CODE_SERVER_BIN@ --config %h/.config/code-server/watchdog.yaml
+Restart=on-failure
+# 기본 100ms 면 시작 한도(10초에 5번)에 걸려 유닛이 아예 멈춘다(포트를 다른 프로세스가 쥔 경우).
+RestartSec=10
+
+[Install]
+WantedBy=default.target

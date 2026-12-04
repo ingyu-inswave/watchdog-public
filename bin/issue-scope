@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""issue-scope — 착수 세션이 승인받은 이번 판 합격선을 이슈에 박는다(이슈 #487).
+
+    bin/issue-scope <이슈번호> "<합격선 한 줄>" [--out "<밖 경계>"]
+                    [--run "<고객 실행 조건>"] [--avoid "<피하고 싶은 방식>"]
+
+이슈 본문의 마커 구획(`<!-- 합격선:시작 -->` … `<!-- 합격선:끝 -->`)을 넣거나
+교체한다 — 마커 밖 본문은 건드리지 않는다. 합격선 글에 표지 줄을 넣지 않는다 — 맨 앞·맨 끝
+한 쌍은 서버가 벗기고, 그 밖에 남은 표지 줄은 400 으로 거절한다(이슈 #2173). 이 구획이 있으면 `issue-followup`
+이 합격선 안 잔여를 **새 번호 없이** 같은 이슈에 이어붙인다.
+
+`--out` 은 "~는 밖" 부정형 경계다. 없어도 등록되지만 서버가 경고를 낸다 —
+종료를 만드는 것은 할 일 목록이 아니라 안 할 일 선언이라서다.
+
+`--run` 은 고객 실행 조건(결과를 어느 에이전트·SDK·환경에서 쓰나), `--avoid` 는
+피하고 싶은 방식이다(이슈 #1477). 고객 문서·고객 샘플·설계 판의 합격선이 두 칸을
+함께 승인받으면 같이 박는다 — 구획에 실려 다음 회차 세션도 같은 조건을 본다.
+규칙은 `~/.claude/notes/task-boundary.md` 「합격선은 착수 시 닫는다」.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — issue-milestone 과 같은 관례다."""
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = ('usage: issue-scope <이슈번호> "<합격선>" [--out "<밖 경계>"]'
+         ' [--run "<고객 실행 조건>"] [--avoid "<피하고 싶은 방식>"]')
+
+
+def parse_args(argv):
+    """(iid, text). 형식이 어긋나면 usage 로 죽는다 — 조용한 오해석보다
+    시끄러운 실패가 낫다(issue-followup 과 같은 판단)."""
+    args = argv[1:]
+    # 칸 이름은 구획에 실리는 줄머리다 — 순서가 곧 구획의 줄 순서다.
+    fields = {"--out": "밖", "--run": "고객 실행 조건", "--avoid": "피하고 싶은 방식"}
+    vals = {}
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in fields:
+            if i + 1 >= len(args):
+                sys.exit(USAGE)
+            vals[a] = args[i + 1]
+            i += 1
+        elif a.startswith("--") or cli_option_shaped(a):
+            sys.exit(USAGE)
+        else:
+            rest.append(a)
+        i += 1
+    if len(rest) != 2 or not rest[0].isdecimal() or not rest[1].strip():
+        sys.exit(USAGE)
+    text = rest[1].strip()
+    for flag, head in fields.items():
+        v = vals.get(flag, "").strip()
+        if v:
+            text += f"\n- {head}: {v}"
+    return int(rest[0]), text
+
+
+def main(argv):
+    if cli_wants_help(argv[1:]):
+        # 자유 글 자리에 온 `-h`·`--help` 를 보내지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
+        print(__doc__.strip())
+        return
+    iid, text = parse_args(argv)
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        with cli_request("issue-scope", f"/issues/{iid}/scope", data=text.encode("utf-8"), method="POST",
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"기록하지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:300]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

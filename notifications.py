@@ -1,0 +1,822 @@
+"""알림함 화면 — 놓친 알림을 되찾고, 왜 안 왔는지를 보여 주고, 게이트를 고친다.
+
+폰 ntfy 가 1차 전달이고 여기는 **되찾는 자리**다. 그래서 막힌 알림도 숨기지
+않는다 — "왜 폰이 안 울렸나"의 답이 화면에 있어야 사람이 설정을 고친다.
+"""
+import re
+import sqlite3
+
+import auth
+import config
+import flow
+import next_action as na
+import next_view
+import notify
+import people
+import textlinks
+import tracker
+import ui
+from config import OPS_SVC_BASE, upgrade_console_url
+
+# 게이트 사유 → 사람 말. '' 는 통과라 꼬리 낱말을 안 낸다. 막힌 알림은 꼬리 끝에 회색(`--muted`) 낱말로 사유를 말한다 —
+# 「왜 폰이 안 울렸나」의 답이다(이슈 #2308 판 3 판단 7, 옛 색 알약은 걷었다).
+GATE_LABEL = {"quiet": "조용시간", "mute": "음소거",
+              "minprio": "중요도 미달", "dedup": "중복",
+              "superseded": "완주 알림 대체",
+              "notice": "낮 묶음", "burst": "몰림 묶음",
+              "backoff": "간격 늘림"}
+# 게이트를 지났는데 못 보낸 알림의 꼬리 낱말(`--danger`) — 보낸 알림(옛 「발송」 알약)에는 아무것도 안 단다.
+SEND_FAIL_WORD = "못 보냄"
+
+KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
+              "session_end": "세션 종료", "chain_done": "완주",
+              "next_round": "다음 판", "launch_blocked": "발사 차단",
+              "plan_ready": "판 짜기", "decision": "결정", "remind": "마감",
+              "merge": "머지", "batch": "배치", "push_resume": "push", "merge_resume": "머지재개",
+              "decision_resume": "결정재개",
+              "cal_soon": "일정", "nightly": "야간", "docs_stale": "문서 낡음",
+              "ci": "CI", "dep_unblocked": "선행 해제", "briefing": "브리핑",
+              "mail_draft": "초안 체류", "license": "라이선스",
+              "ddl_drift": "DDL 사본",
+              "hz_advisory": "Hazelcast 권고",
+              "spawn": "판 밖 발사",
+              "coord": "이슈 조정자",
+              "pan_check": "판 장부 점검",
+              "steward": "이슈 정리자",
+              "dispose": "위임 처분",
+              "perm_ask": "권한 창",
+              "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
+              "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
+              "quiet_digest": "밤사이", "other": "기타"}
+
+
+def _safe_loc(url):
+    """302 Location 으로 내보낼 값만 통과시킨다.
+
+    지금 `notification.url` 은 전부 내부 생성값이라 실해가 없지만, 값이
+    **DB 를 거쳐** Location 으로 나가는 구조라 한 번이라도 외부 URL 이
+    들어오면 그대로 열린 리다이렉트가 된다. `//host` 는 슬래시로 시작해도
+    사이트 밖이라 따로 막는다. `/\\host` 도 같은 이유 — 브라우저가 `//host` 로
+    정규화한다. 옛 http 관제소 URL 은 판정 전에 `config.upgrade_console_url` 로
+    접는다(#732)."""
+    url = upgrade_console_url(url)   # 전환 전 알림의 옛 http 관제소 URL(#732)
+    if not url:
+        return "/notifications"
+    if url.startswith("//") or url.startswith("/\\"):
+        return "/notifications"
+    if url.startswith("/"):
+        return url
+    if url.startswith(OPS_SVC_BASE.rstrip("/") + "/") or url == OPS_SVC_BASE:
+        return url
+    return "/notifications"
+
+
+def _label(kind):
+    return KIND_LABEL.get(kind, kind)
+
+
+# 갈래(이슈 #2308 판 3 판단 8·9) — 종류 33개를 사람이 눈으로 가르는 여섯 갈래로 접는다. 행 머리 아이콘(`--muted`, 단추 꼴
+# 없음)이 갈래이고, 꼬리 줄의 종류 이름이 같은 말을 글로 한다(상태 = 색 + 아이콘 + 글). 아이콘은 #2280 판단 74 의 갈래 아이콘과
+# 같다. 결정·리포트·막힘은 거르기 칩과 **같은 종류 묶음**이다 — 아이콘이 결정인데 「결정」 칩에서 안 보이는 행이 없게.
+# 실패는 칩(「머지 실패」 = merge_fail)보다 넓다: 감시 실패·실행기 꺼짐(watch_fail)과 CI 빨강(ci)도 사람이 살려야 하는 고장이다.
+# 배치(batch)는 실패와 발사 소식이 섞여 「그 밖」에 둔다. 표에 없는 종류는 「그 밖」이다 — 새 종류가 아무 갈래에도 안 잡혀도
+# 화면에서 사라지지 않는다(`notify.NOTICE_KINDS` 의 화이트리스트와 같은 방향).
+BRANCHES = {"decision": ("결정", "call_split"), "blocked": ("막힘", "pause_circle"),
+            "fail": ("실패", "warning"), "report": ("리포트", "description"),
+            "sched": ("일정", "event"), "other": ("그 밖", "notifications")}
+BRANCH_OF = {"decision": "decision", "decision_resume": "decision",
+             "blocked": "blocked", "launch_blocked": "blocked",
+             "merge_fail": "fail", "watch_fail": "fail", "ci": "fail",
+             "report_done": "report", "report_ask": "report",
+             "cal_soon": "sched", "remind": "sched"}
+
+
+def branch_of(kind):
+    """종류 → 갈래 열쇠(`BRANCHES`). 표에 없으면 「그 밖」."""
+    return BRANCH_OF.get(kind, "other")
+
+
+# 거르기 칩(판단 9·17) — 「모두」 뒤의 넷. 사람이 답하거나 살려야 하는 갈래가 앞이다. 칩에 수를 달지 않는다(누계는 아무것도
+# 정하지 않고, 폰에서 「머지 실패 151」이 「15」로 잘렸다). 나머지 종류는 「갈래 더」 체크 목록에 모두 남는다.
+CHIPS = (("결정", ("decision", "decision_resume")),
+         ("리포트", ("report_done", "report_ask")),
+         ("막힘", ("blocked", "launch_blocked")),
+         ("머지 실패", ("merge_fail",)))
+CHIP_KINDS = frozenset(k for _name, ks in CHIPS for k in ks)
+
+
+def more_kinds():
+    """「갈래 더」 체크 목록의 종류 — 칩 넷이 안 덮는 나머지 전부(`notify.KINDS` 순서)."""
+    return [k for k in notify.KINDS if k not in CHIP_KINDS]
+
+
+def parse_kinds(raw):
+    """`?kind=` 값들(반복·쉼표) → 아는 종류만, 순서는 `notify.KINDS`.
+
+    옛 즐겨찾기(판 3 전 칩 하나 = 종류 하나)의 `?kind=decision` 처럼 **칩 종류 하나만** 오면 그 종류가 든 칩 묶음으로 접는다
+    (decision → 결정 칩 = decision·decision_resume). 접지 않으면 「갈래 더」가 켜지는데 그 목록엔 칩 종류 칸이 없어 아무것도
+    체크돼 있지 않고, 같은 갈래의 짝(decision_resume)이 빠진다. 칩 밖 종류 하나(`?kind=merge`)는 그대로다 — 「갈래 더」 목록에서
+    그 칸이 체크돼 있고 필터 줄이 종류 이름을 말한다."""
+    if isinstance(raw, str):
+        raw = [raw]
+    got = {k for v in (raw or ()) for k in str(v).split(",") if k}
+    kinds = tuple(k for k in notify.KINDS if k in got)
+    if len(kinds) == 1 and kinds[0] in CHIP_KINDS:
+        chip = next(ks for _name, ks in CHIPS if kinds[0] in ks)
+        kinds = tuple(k for k in notify.KINDS if k in chip)
+    return kinds
+
+
+# 제목 머리 이모지(판단 8) — **화면에서만** 뗀다. 원장 글과 ntfy 로 나가는 글은 그대로다. 머리의 그림 글자 덩이와 뒤 공백을
+# 걷는다: 이모지·그림 기호 판(U+1F000–1FAFF), 기타 기호·딩뱃(U+2600–27BF), 기타 기술 기호(⏸⏫, U+2300–23FF), 도형(■▶,
+# U+25A0–25FF), 기타 기호·화살표(⬆⭐, U+2B00–2BFF)와 모양 고르기(U+FE0E·FE0F)·ZWJ(U+200D)·키캡(U+20E3)·태그(U+E0020–E007F).
+# 2026-12 사본 실측 머리 글자: ■ 🧭 🔀 🏁 ⏸ 🔴 ✅ ▶ 🚀 ⛔ 🕒 🗺 🗂 ⏫ — 모두 이 범위다. 「 · # · [ 같은 글 머리는 남는다.
+_EMOJI_HEAD = re.compile(
+    "^(?:(?:[\u2300-\u23ff\u25a0-\u25ff\u2600-\u27bf\u2b00-\u2bff\ufe0e\ufe0f\u200d\u20e3"
+    "\U0001f000-\U0001faff\U000e0020-\U000e007f]|[0-9#*]\ufe0f?\u20e3)+\\s*)+")
+
+
+def strip_emoji(title):
+    """제목 머리의 이모지 덩이와 뒤 공백을 뗀 글. 떼고 나면 빈 글이면 원문 그대로(그림만 있는 제목을 지우지 않는다)."""
+    title = title or ""
+    m = _EMOJI_HEAD.match(title)
+    if not m or m.end() >= len(title):
+        return title
+    return title[m.end():]
+
+
+# 한 화면에 그리는 행 수(이슈 #240 E3-18). 스윕 실측 — 200건을 한 번에 그려
+# 폰 20,666px 이었다. `?n=` 으로 50씩 늘린다(오프셋이 아니라 **상한**이다 —
+# 새 알림이 끼어들어도 "다음 50" 이 같은 행을 두 번 보이거나 건너뛰지 않는다).
+PAGE = 50
+MAX_N = 1000
+
+
+def parse_n(raw):
+    """`?n=` → 행 상한. 비정수·0 이하는 기본 PAGE, 위는 MAX_N 에서 자른다."""
+    try:
+        n = int(raw or "")
+    except ValueError:
+        return PAGE
+    return PAGE if n <= 0 else min(n, MAX_N)
+
+
+# 알림 행 `.nrow` — **이 화면 전용 격자**(이슈 #715 리뷰 2차, 이슈 #2308 판 3).
+#
+# 왜 격자인가: 상세 줄의 `#N` 을 이슈로 이으려면 그 줄이 앵커 밖이어야 하는데
+# (`a.row-main` 안에 넣으면 겹친 앵커가 된다), `.row` 는 `display:flex` 에
+# `flex-wrap` 이 없어 형제로 내놓으면 제목과 본문 120자가 **가로로 나란히**
+# 서고 제목이 짓눌린다. 다른 화면은 전부 `.row-detail` 을 앵커 **안**에 넣어
+# 이 문제가 없다 — 이 모양은 이 화면에만 있으므로 CSS 도 여기만 건다.
+#
+# 격자는 1열이 갈래 아이콘(두 행에 걸쳐 가운데, `--muted` — 누르는 자리가 아니다), 2열이 내용(제목 행 + 상세 행)이다.
+# 옛 오른쪽 상태 알약 열은 걷었다(판단 7) — 상태는 상세 줄의 꼬리 낱말이다. `minmax(0,1fr)` 이라야 긴 본문이 열을 밀어내지
+# 않는다. 세로 간격은 0 이다 — `.row` 의 `gap:10px` 을 그대로 두면 제목과 상세 사이가 10px 벌어진다.
+#
+# **규칙 순서는 계약이다**: 전역 규칙이 먼저, `@media` 가 맨 뒤다. 그래야 이
+# 문자열이 `}}</style>` 로 끝나고 `test_row_css_adds_no_layout_rule_outside_
+# the_phone_query` 가 "폰 규칙이 전역으로 새지 않았나"를 계속 잴 수 있다
+# (리뷰 1차 Important 2 가 정확히 그 누수였다).
+#
+# 칩 줄은 폭과 무관하게 **감싼다**(판단 17) — 칩이 여섯이라 폰 390 에서 두 줄이고 잘리는 칩이 없다. 옛 폰 가로 스크롤 한
+# 줄(이슈 #240 E3-18, 칩 21~33개)은 칩이 줄어 걷었다. 「갈래 더」의 체크 목록은 칩 줄 아래에 뜨는 판이다(칩 줄을 기준으로
+# 펼쳐 목록을 밀지 않는다).
+#
+# 폰 블록(터치 가로 ≤1023px 포함, #760 G1-10)에는 `a.row-main` 아래 넘침 끊기와 체크 목록 줄 44px 만 남는다 — 끊을 대상인
+# web/shell.css 의 `a.row-main{margin:-8px 0;padding:8px 0}` 가 `(pointer:coarse)` 블록이라 터치 가로에도 이미 걸려 있다.
+_CSS = ('<style>'
+        '.row.nrow{display:grid;grid-template-columns:auto minmax(0,1fr);'
+        'align-items:start;gap:0 12px}'
+        '.row.nrow>.nic{grid-area:1/1/3/2;align-self:center;display:inline-flex;color:var(--muted)}'
+        '.row.nrow>.nic .msr{font-size:20px;line-height:1}'
+        '.row.nrow>a.row-main{grid-area:1/2}'
+        '.row.nrow>.row-detail{grid-area:2/2}'
+        '.row-detail .nst{color:var(--muted)}'
+        '.row-detail .nst.bad{color:var(--danger);font-weight:600}'
+        '.nchips{position:relative;flex-wrap:wrap}'
+        '.nchips .chip{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;'
+        'background:var(--surface);color:var(--text);border-color:var(--control-border)}'
+        '.nchips .chip.on{background:var(--sel-bg);color:var(--text);border-color:var(--accent)}'
+        '.nchips .chip .msr{font-size:16px;line-height:1}'
+        '.nmore{display:contents}'
+        '.nmore>summary{list-style:none;cursor:pointer}'
+        '.nmore>summary::-webkit-details-marker{display:none}'
+        '.nmore-list{position:absolute;left:0;right:0;top:100%;z-index:30;margin-top:4px;padding:12px 16px;'
+        'background:var(--surface);border:1px solid var(--border);border-radius:8px;'
+        'box-shadow:var(--pop-shadow)}'
+        '.nmore-list .nmore-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;'
+        'margin:0 0 12px;padding:0;border:0}'
+        '.nmore-list label{display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;margin:0}'
+        '.nmore-list input{margin:0;width:auto}'
+        '.nmore-list .btns{justify-content:flex-end;gap:8px}'
+        '.nmore-list .btn{flex:none;width:auto;padding:0 16px}'
+        '@media (max-width:700px),(max-width:1023px) and (pointer:coarse){'
+        # web/shell.css 의 a.row-main{...} 중 `margin:-8px 0;padding:8px 0` 은 앵커가
+        # **내용 열 전체**일 때를 전제한다 — 여기서는 제목 한 줄뿐이라 아래쪽
+        # 8px 이 그대로 상세 줄을 덮어, 행 링크가 `#N` 링크의 탭을 가로챈다.
+        # 위쪽만 남겨 행의 윗 여백은 종전대로 누를 수 있게 하고 아래는 끊는다.
+        # 행 44px 계약은 web/shell.css 의 `.row:has(>a.row-main)` 가 그대로 잰다(선택자로
+        # 인용 — 줄 번호는 ui.py 가 바뀔 때마다 밀린다).
+        '.nmore-list label{min-height:44px}'
+        '.row.nrow>a.row-main{margin:-8px 0 0;padding:8px 0 0}}'
+        '</style>')
+
+
+def _qs(kinds):
+    """고른 종류 → 쿼리 조각(`kind=a&kind=b`). 비면 빈 글(「모두」)."""
+    return "&".join(f"kind={k}" for k in kinds)
+
+
+def _chips(kinds):
+    """「모두」 + 칩 넷 + 「갈래 더」(판단 9·17). 처음 열면 「모두」다(결정 2308.1 답 3 — 모든 갈래가 섞여 보인다).
+    켜진 칩은 `check` 아이콘 + `--sel-bg`. 칩에 수를 달지 않는다. 고른 종류 묶음이 칩 하나와 같을 때 그 칩이 켜지고,
+    그 밖의 고름(체크 목록에서 고른 것, 칩 밖 종류 하나의 옛 즐겨찾기 `?kind=merge`)은 「갈래 더」가 켜진다 — 칩 종류 하나의 옛
+    즐겨찾기는 `parse_kinds` 가 이미 그 칩 묶음으로 접었다."""
+    sel = set(kinds)
+    out = [_chip("모두", (), not sel)]
+    on_chip = False
+    for name, ks in CHIPS:
+        on = bool(sel) and sel == set(ks)
+        on_chip = on_chip or on
+        out.append(_chip(name, ks, on))
+    out.append(_more_box(kinds, bool(sel) and not on_chip))
+    return f'<div class="chips nchips">{"".join(out)}</div>'
+
+
+def _chip(label, kinds, on):
+    href = "/notifications" + (f"?{_qs(kinds)}" if kinds else "")
+    mark = ui.icon("check") if on else ""
+    cur = ' aria-current="true"' if on else ""
+    return (f'<a class="chip{" on" if on else ""}"{cur} href="{ui.addr(ui.esc(href))}">'
+            f"{mark}{ui.esc(label)}</a>")
+
+
+def _more_box(kinds, on):
+    """「갈래 더」 단추(`filter_list`) — 누르면 칩 넷이 안 덮는 종류 전부의 체크 목록이 뜬다(GET 폼, `?kind=` 반복). 고른
+    종류 가운데 목록 쪽 것은 미리 체크돼 있다. 폼은 고른 칩 종류를 싣지 않는다 — 체크 목록은 「이 종류들만 보기」다."""
+    sel = set(kinds)
+    boxes = "".join(
+        f'<label><input type="checkbox" name="kind" value="{ui.esc(k)}"{" checked" if k in sel else ""}>'
+        f'{ui.esc(_label(k))}</label>' for k in more_kinds())
+    head = f'{ui.icon("check") if on else ""}{ui.icon("filter_list")}갈래 더'
+    return (f'<details class="nmore"><summary class="chip{" on" if on else ""}">{head}</summary>'
+            f'<form class="nmore-list" method="get" action="{ui.base()}/notifications">'
+            f'<fieldset class="nmore-g" aria-label="더 볼 갈래">{boxes}</fieldset>'
+            f'<div class="btns"><a class="btn ghost" href="{ui.base()}/notifications">모두 보기</a>'
+            '<button type="submit" class="btn ghost">고른 갈래 보기</button></div></form></details>')
+
+
+def _filter_name(kinds):
+    """고른 종류를 사람 말로 — 칩 묶음과 같으면 칩 이름, 아니면 종류 이름들."""
+    for name, ks in CHIPS:
+        if set(kinds) == set(ks):
+            return name
+    return "·".join(_label(k) for k in kinds)
+
+
+def _filter_line(kinds):
+    """켜진 거르기와 해제 링크 한 줄(#760 G1-9·G1-12). 필터가 걸렸다는 말은 이 줄 하나가 한다(머리 부제는 이슈 #2308 에서
+    걷었다) — 칩 줄 바로 앞이라 필터를 말하는 자리와 바꾸는 자리가 붙는다. 「모두」에선 안 그린다."""
+    if not kinds:
+        return ""
+    return (f'<p class="meta">{ui.esc(_filter_name(kinds))} 알림만 보는 중 · '
+            f'<a href="{ui.base()}/notifications">해제</a></p>')
+
+
+def _more_link(kinds, n):
+    href = f"/notifications?n={n + PAGE}" + (f"&{_qs(kinds)}" if kinds else "")
+    return ('<div class="btns"><a class="btn ghost wide" '
+            f'href="{ui.addr(ui.esc(href))}">더 보기(다음 {PAGE})</a></div>')
+
+
+# 본문 미리보기 길이. **후보를 뽑는 자리와 화면에 내는 자리가 같은 글이라야
+# 한다** — 전체 본문에서 번호를 뽑아 놓고 잘린 조각에 링크를 걸면, 잘린 자리의
+# `#123` 이 `#12` 로 보이면서 엉뚱한 이슈로 간다.
+BODY_CHARS = 120
+
+# 자른 끝에 걸린 참조 — `#` 과 그 뒤 숫자를 통째로 걷는다. 컷이 번호 한가운데를
+# 지났을 때만 쓴다(아래 `_body_text`).
+_CUT_REF_RE = re.compile(r"#\d*$")
+
+
+def _body_text(r):
+    """화면에 낼 본문 조각 — **잘린 끝의 참조는 걷는다**(최종 리뷰 Important).
+
+    컷이 `#1234` 한가운데를 지나면 남는 조각은 `#123` 이다. 그건 못 가는 링크가
+    아니라 **다른 실존 이슈로 가는 링크**라, 실존 확인을 통과하고도 엉뚱한 곳을
+    연다 — 이 그물이 막는 것 중 제일 나쁜 꼴이다.
+
+    걷는 조건은 **컷이 삼킨 첫 글자가 숫자일 때**다. 그때만 번호가 잘린 것이고,
+    온전한 번호 바로 뒤에서 끊긴 조각(`… #45|` 다음이 공백)은 그대로 산다 —
+    조건 없이 걷으면 멀쩡한 링크를 매번 하나씩 잃는다.
+
+    `[#90,#92]` 가 `[#90,#9` 로 잘린 꼴도 같은 규칙에 맞는다: 끝의 `#9` 만
+    걷히고 앞의 `#90` 은 남아 종전대로 링크된다.
+
+    잘랐으면 끝에 `…` 를 단다(#760 G1-11) — 참조를 걷은 **뒤**다. 안 달면 잘린
+    것인지 원문이 그런 것인지 모르고, 잘린 URL 을 그대로 옮기면 틀린 주소다.
+    `…` 는 숫자가 아니라 번호 판정(`ui.issue_refs`)에 안 섞인다."""
+    body = r["body"] or ""
+    if len(body) <= BODY_CHARS:
+        return body
+    cut = body[:BODY_CHARS]
+    if body[BODY_CHARS].isdigit():
+        cut = _CUT_REF_RE.sub("", cut)
+    return cut.rstrip() + "…"
+
+
+def _body_html(r):
+    """`_body_text` 를 이스케이프하고 맨 URL·실재 경로를 새 창 링크로(이슈 #1638). **잘린 본문의 끝 낱말은 글자로 둔다** —
+    컷이 주소 한가운데를 지나면 `…` 까지 주소로 읽혀(`…` 는 주소 글자다) 틀린 곳으로 가고, 잘린 경로는 엉뚱한 폴더가
+    실재할 수 있다. 끝 낱말 앞까지만 링크한다."""
+    text = _body_text(r)
+    if len(r["body"] or "") <= BODY_CHARS:
+        return textlinks.esc(text)
+    i = max(text.rfind(" "), text.rfind("\n"))
+    return textlinks.esc(text[:i]) + ui.esc(text[i:]) if i >= 0 else ui.esc(text)
+
+
+def known_refs(conn, rows):
+    return set(issue_meta(conn, rows))
+
+
+def issue_meta(conn, rows):
+    """행들이 가리키는 이슈 중 **실존하는 것만**(이슈 #715).
+
+    후보는 두 갈래다. 1차는 `notification.issue_id` 컬럼 — 결정·머지·발사 차단
+    알림이 이 칸을 채운다. 보조는 본문 자유 텍스트의 `#N` 이다. 제목에도 번호가
+    자주 박히지만 제목은 행 링크 안이라 앵커를 겹쳐 넣을 수 없어, 그 번호는
+    상세 줄의 이슈 링크(`_issue_link`)가 대신 연다.
+
+    쿼리는 **화면 한 장에 한 번**이다(행마다 부르면 목록이 길수록 N+1). 조회가
+    실패해도 화면은 살린다 — 못 물어봤으면 아무것도 링크하지 않는다.
+
+    반환은 `{iid: {"title", "end_kind"}}`(`tracker.issue_meta_map`) — 실존 번호 집합(`known_refs`)과 이슈별 묶음
+    머리의 제목(이슈 #1327 2라운드)이 같은 한 번의 조회를 나눠 쓴다."""
+    ids = set()
+    for r in rows:
+        if r.get("issue_id"):
+            ids.add(int(r["issue_id"]))
+        ids |= ui.issue_refs(_body_text(r))
+    if not ids:
+        return {}
+    try:
+        return dict(tracker.issue_meta_map(conn, ids))
+    except Exception:  # noqa: BLE001 — 링크 하나 때문에 알림함을 죽이지 않는다
+        return {}
+
+
+def _issue_link(iid, known):
+    """상세 줄에 서는 이슈 링크(`· #12`). 실존하는 번호에만 선다.
+
+    **`a.pill` 로 두지 마라.** `.row-detail` 안에서는 web/shell.css 의
+    `.row-detail a{padding:4px 0}` 가 같은 특이도(0,1,1)에 뒤 순서라 알약
+    패딩을 덮어, 테두리만 남은 납작한 알약이 된다. 맨 링크가 이 줄의 제
+    모양이고, 폰 탭 영역은 web/shell.css 의
+    `.row-detail a{display:inline-block;padding:6px 3px;margin:-4px -3px}` 이
+    이미 키운다(선택자로 인용 — 줄 번호는 ui.py 가 바뀔 때마다 밀린다)."""
+    if not iid or int(iid) not in known:
+        return ""
+    iid = int(iid)
+    return f' · <a href="{ui.base()}/issues/{iid}?back=/notifications">#{iid}</a>'
+
+
+def status_word(r):
+    """꼬리 줄 상태 낱말(판단 7) — 폰이 안 울린 까닭만 말한다. 보낸 알림은 빈 글이다(옛 초록 「발송」 알약은 걷었다).
+
+    - 게이트에 막힌 알림(`gate`): 그 사유를 회색(`--muted`) 낱말로 — 「낮 묶음」(통지·낮 묶음 받는 방식, 묶음 시각에 건수로
+      한 번 알린다)·「중복」(같은 사건을 이미 알렸다)과 조용시간·음소거·중요도 미달·몰림 묶음·간격 늘림·완주 알림 대체.
+    - 게이트를 지났는데 못 보낸 알림(`sent=0`): 「못 보냄」(`--danger`). 사유(`send_error`)는 화면 머리 경고 띠
+      (`notify.sink_health`)가 말한다. 팀 모드는 실제로 보내다 못 보낸 묶음(`notify.SEND_FAILED`)이 있을 때만이다 — 웹훅이
+      없는 사람은 사람의 사정이고 `who` 줄이 말한다(`sink_health` 와 같은 판정)."""
+    gate = r.get("gate") or ""
+    if gate:
+        return f'<span class="nst">{ui.esc(GATE_LABEL.get(gate, gate))}</span>'
+    if r.get("sent"):
+        return ""
+    if config.is_team() and notify.SEND_FAILED not in (r.get("send_error") or ""):
+        return ""
+    return f'<span class="nst bad">{SEND_FAIL_WORD}</span>'
+
+
+def _row(r, known=frozenset(), *, grouped=False):
+    """갈래 아이콘 왼쪽(두 줄에 걸쳐), 제목 위, 상세 줄 아래(이슈 #2308 판 3 — 판단 7·8).
+
+    상세 줄이 `a.row-main` **밖**에 산다. 본문의 `#N` 과
+    이슈 링크가 앵커인데 행 링크 안에 넣으면 겹친 앵커가 되어 브라우저가 바깥
+    링크를 거기서 끊기 때문이다. 그러니 행 전체를 `<a>` 로 감싸던 모양으로
+    되돌리지 마라.
+
+    **그 형제 배치를 세우는 것이 `.nrow` 격자다**(`_CSS`). 이 저장소의
+    다른 화면은 전부 `.row-detail` 을 앵커 안에 넣으므로(`codeview.py:902`)
+    형제 모양을 받아 주는 공용 CSS 가 **없다** — 클래스를 빼면 `.row` 의
+    `display:flex` 가 제목과 본문 120자를 가로로 나란히 세운다(리뷰 2차).
+
+    제목은 머리 이모지를 뗀 글이다(`strip_emoji` — 화면에서만). 상세 줄의 내용은 한 줄이다:
+    `시각 · 종류 · 상태 낱말 · #N · 본문`. 본문에 제 줄을 주지 마라(리뷰 1차 Important 2). 이슈별 묶음
+    안(`grouped`)에서는 `#N` 을 뺀다 — 묶음 머리가 이미 그 이슈다."""
+    br = branch_of(r["kind"])
+    name, icon = BRANCHES[br]
+    unread = "" if r.get("is_read") else " unread"
+    body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
+    st = status_word(r)
+    # 팀 모드: 사람별 발송 사정(웹훅 없음·조용시간 등)을 한 줄로 — 목록은 모두의 것이라 받은 사람이 갈린다(R22).
+    who = f' · {ui.esc(r["send_error"])}' if config.is_team() and r.get("send_error") else ""
+    return (f'<div class="row nrow{unread}" data-branch="{br}">'
+            f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
+            f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
+            f'<div class="row-name">{ui.esc(strip_emoji(r["title"]))}{_fold_badge(r)}</div></a>'
+            f'<div class="row-detail">{ui.ts(r["at"])} · '
+            f'{ui.esc(_label(r["kind"]))}'
+            f'{" · " + st if st else ""}'
+            f'{"" if grouped else _issue_link(r.get("issue_id"), known)}'
+            f'{" · " + body if body else ""}{who}</div></div>')
+
+
+def _fold_badge(r):
+    """접힌 줄의 횟수 배지(이슈 #1321) — 같은 날 같은 제목이 몇 번 왔나. 한 번이면 안 단다. 시각은 가장 최근
+    것이고, 누르면 접힌 행이 모두 읽힌다(`handle_read`)."""
+    n = r.get("fold_n") or 1
+    if n < 2:
+        return ""
+    return f' <span class="badge" title="오늘 같은 알림 {n}번">×{n}</span>'
+
+
+# 이슈별 묶음(이슈 #1327 2라운드, 시안 `specs/2026-10-27-next-action-mockups/decisions.md` 「2라운드로 넘길 말」).
+#
+# 화면마다 가장 잦은 다음 행동이 「알림 누르기」였다 — 알림 하나하나가 아니라 **그 이슈에서 지금 할 일**을 찾으러 온다.
+# 그래서 같은 이슈의 알림을 한 묶음으로 모으고, 묶음 머리에 「지금」 다음 할 일 카드와 **같은 판정**(`next_action.decide`)
+# 과 같은 행(`next_view.row_html`)을 세운다. 머리 동작은 알림 내용이 아니라 **지금 상태**로 정한다 — 알림이 말하던 일이
+# 이미 끝났으면(사본: 오늘 세션 종료 알림 대부분이 닫힌 이슈) 그 묶음은 흐린 한 줄로 접힌다.
+#
+# 묶는 열쇠는 `notification.issue_id` 칸뿐이다. 본문의 `#N` 은 묶지 않는다 — 배치 머지 실패처럼 여러 이슈를 말하는 알림이
+# 한 이슈에 끌려가면 안 된다. 칸이 빈 알림과 지워진 이슈의 알림은 종전 행 그대로 제자리에 선다. 묶음의 자리는 그 이슈의
+# 가장 새 알림 자리다(목록의 새것 먼저 순서를 지킨다).
+#
+# 묶음 머리 행은 「지금」 카드와 같은 `.nx` 꼴이라 단추·폰 꼴 CSS 를 그대로 받는다. `next.js` 는 싣지 않는다 — 「봤음」·
+# 재시도는 보통 폼으로 가서 `back=notif`(`flow.NOTIF_BACK`)로 이 화면에 돌아오고, 그때 묶음이 새 상태로 다시 그려진다.
+
+def next_by_issue(conn):
+    """이슈 → 다음 할 일 — `{"next": {iid: decide 결과}, "sess"}`. 「지금」 카드와 같은 재료(`next_action.collect`)를
+    한 번 모은다. 모으다 실패하면 None — 알림함은 묶음 머리 없이도 산다."""
+    try:
+        facts = na.collect(conn, **next_view.flow_viewer())
+    except Exception:  # noqa: BLE001 — 머리 동작 하나 때문에 알림함을 죽이지 않는다
+        return None
+    out = {}
+    for iid, hs in facts["hits"].items():
+        d = na.decide(hs)
+        if d is not None:
+            d["iid"] = iid
+            out[int(iid)] = d
+    return {"next": out, "sess": facts["sess"]}
+
+
+def grouped(rows, known):
+    """행 → 화면 조각 순서 — `("one", 행)` 또는 `("grp", iid, [행…])`. 묶음은 그 이슈의 가장 새 알림 자리에 선다."""
+    out, at = [], {}
+    for r in rows:
+        iid = int(r["issue_id"]) if r.get("issue_id") else None
+        if iid is None or iid not in known:
+            out.append(("one", r))
+        elif iid in at:
+            out[at[iid]][2].append(r)
+        else:
+            at[iid] = len(out)
+            out.append(("grp", iid, [r]))
+    return out
+
+
+def _count_text(rows):
+    unread = sum(1 for r in rows if not r.get("is_read"))
+    return f"알림 {len(rows)}건" + (f" · 안 읽음 {unread}" if unread else "")
+
+
+def _group(iid, rows, nx, titles, known, *, token, ttyd_base=""):
+    """이슈 하나의 묶음. 할 일이 있으면 머리 행(「지금」 행과 같은 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
+    세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다."""
+    title = f"#{iid} {titles.get(iid) or ''}".rstrip()
+    href = f"/issues/{iid}?back=/notifications"
+    items = "".join(_row(r, known, grouped=True) for r in rows)
+    count = ui.esc(_count_text(rows))
+    d = nx["next"].get(iid) if nx else None
+    if d is not None:
+        # j/k 한 걸음은 묶음 하나다(묶음 뿌리가 `[data-rows] > *`) — 머리 행이 제 걸음(`data-nav-item`)을 또 가지면
+        # 같은 묶음에서 두 번 선다.
+        head = next_view.row_html(d, token=token, ttyd_base=ttyd_base,
+                                  back=flow.NOTIF_BACK).replace(" data-nav-item", "", 1)
+        return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}">{head}'
+                f'<p class="ngrp-n meta">{count}</p>{items}</div>')
+    if nx is None:
+        why = "지금 할 일을 읽지 못했다"
+    elif nx["sess"] != "ok":
+        why = "지금 할 일 확인 중 — 세션 상태를 모으는 중"
+    else:
+        why = None
+    if why:
+        return (f'<div class="nx ngrp none" data-iid="{iid}"><div class="ngrp-s">'
+                f'<a class="nx-t" href="{ui.addr(href)}">{ui.esc(title)}</a>'
+                f'<span class="meta">{ui.esc(why)} · {count}</span></div>{items}</div>')
+    # 접힌 묶음도 제목은 이슈로 가는 링크다 — j/k 가 접힌 묶음에서 숨은 알림 행 링크를 집지 않게 summary 안에 둔다.
+    return (f'<details class="nx ngrp none" data-iid="{iid}"><summary class="ngrp-s">'
+            f'<a class="nx-t" href="{ui.addr(href)}">{ui.esc(title)}</a>'
+            f'<span class="meta">지금 할 일 없음 · {count}</span></summary>{items}</details>')
+
+
+def _list_html(rows, known, nx, titles, *, token, ttyd_base=""):
+    return "".join(_row(p[1], known) if p[0] == "one"
+                   else _group(p[1], p[2], nx, titles, known, token=token, ttyd_base=ttyd_base)
+                   for p in grouped(rows, known))
+
+
+def _titles(rows, meta):
+    """묶일 이슈(`issue_id` 칸이 실존 이슈인 행)의 제목 — 묶을 것이 없으면 빈 dict."""
+    return {int(r["issue_id"]): (meta[int(r["issue_id"])] or {}).get("title") or ""
+            for r in rows if r.get("issue_id") and int(r["issue_id"]) in meta}
+
+
+EMPTY_ALL = "알림이 없다 — 30일이 지난 알림은 지워진다"
+EMPTY_FILTER = "고른 갈래에 알림이 없다 — 「모두」를 누르면 모든 갈래를 본다"
+LOAD_FAIL = "알림을 읽지 못했다"
+
+
+def _load_fail(kinds, err):
+    """적재 실패 한 줄(이슈 #2308 판 3, 구현자 몫 「알림 적재 실패」) — 칩 줄은 살리고(어디를 보던 중인지 남는다) 목록
+    자리에 사유 한 줄과 다시 읽을 길을 둔다. 설정 폼은 설정도 못 읽었으니 안 그린다."""
+    why = str(err) or err.__class__.__name__
+    href = "/notifications" + (f"?{_qs(kinds)}" if kinds else "")
+    return ui.page("알림", "".join([
+        _CSS, _filter_line(kinds), _chips(kinds),
+        f'<p class="meta nfail" role="alert">{ui.icon("warning")} {LOAD_FAIL} — {ui.esc(why)} · '
+        f'<a href="{ui.addr(ui.esc(href))}">다시 읽기</a></p>']), active="/notifications")
+
+
+def render_page(token, *, kind="", n=PAGE, ttyd_base=""):
+    """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다). 비면 「모두」 — 처음 열면 모든 갈래가 섞여
+    보인다(결정 2308.1 답 3). 옛 기본 목록(요구만 + 아래 접힌 통지 묶음, 이슈 #534)은 이 답으로 걷었다 — 「모두」가 통지까지
+    한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다."""
+    kinds = parse_kinds(kind)
+    me = auth.acting_user()          # 팀 모드의 로그인한 사람(개인 모드는 None — 개인 사람 하나)
+    try:
+        conn = tracker.connect()
+        try:
+            # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
+            # 같은 날 같은 제목은 한 줄로 접는다(이슈 #1321) — 목록과 미확인 수가 같은 줄 단위다.
+            rows = notify.recent(conn, kind=kinds, limit=n + 1, notice=None, user=me, fold=True)
+            pref = notify.load_pref(conn, me)
+            unread = notify.unread_count(conn, user=me, fold=True)
+            more = len(rows) > n
+            rows = rows[:n]
+            # 이슈 참조 확인은 **conn 을 쥔 채 한 번**(이슈 #715).
+            meta = issue_meta(conn, rows)
+            known = set(meta)
+            # 묶음 머리(이슈 #1327 2라운드) — 묶을 이슈가 있을 때만 판정을 모은다(세션 목록·대화 기록을 읽는 일이다).
+            titles = _titles(rows, meta)
+            nx = next_by_issue(conn) if titles else None
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _load_fail(kinds, e)
+    # 「모두 읽음」은 **머리**에 있다(이슈 #240 E3-17) — 200건 아래 y=20,533
+    # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
+    body = [_CSS, _head(token, unread), _filter_line(kinds), _chips(kinds)]
+    if rows:
+        # 알림 행은 .rows 밖에 서서 j/k 모집단에 못 들었다 — 자식 하나하나가 행인
+        # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
+        # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
+        body.append('<div data-rows style="display:contents">'
+                    + _list_html(rows, known, nx, titles, token=token, ttyd_base=ttyd_base) + '</div>')
+        if more:
+            body.append(_more_link(kinds, n))
+    else:
+        # 빈 상태 한 줄 — 무엇을 보던 중이고 무엇을 하면 되는지(구현자 몫).
+        body.append(ui.empty(EMPTY_FILTER if kinds else EMPTY_ALL))
+    body.append(_warn_if_restrictive(pref))
+    body.append(_pref_form(token, pref))
+    # 머리에는 제목만 선다(이슈 #2308 판단 1·2). 켜진 종류는 칩 줄 앞 `_filter_line`(「결정 알림만 보는 중 · 해제」)이
+    # 말한다 — 옛 부제 「결정만」은 같은 말을 머리에 한 번 더 세웠다(#760 G1-12 가 부제로 옮긴 뒤 G1-9 가 본문 줄을 더했다).
+    # 수는 머리 카드 한 자리가 말한다.
+    return ui.page("알림", "".join(body), active="/notifications")
+
+
+def _warn_if_restrictive(pref):
+    """설정이 알림을 크게 줄이고 있으면 화면이 그 사실을 말한다.
+
+    안 말하면 사람이 "알림이 안 온다"를 장애로 오해한다 — 이 화면은 원래
+    "왜 안 왔나"에 답하려고 있다."""
+    why = []
+    if int(pref["min_prio"]) >= 4:
+        why.append(f'최소 중요도 {pref["min_prio"]}')
+    # 끈 종류는 옛 음소거(`mute_kinds`)와 받는 방식 「끔」을 함께 센다 — 개인 모드에선 저장이 음소거를 「끔」으로 옮긴다.
+    off = sum(1 for k in notify.KINDS if notify.deliver_of(k, pref) == "off")
+    if off >= 3:
+        why.append(f'끈 종류 {off}')
+    if not why:
+        return ""
+    return ui.alert("거의 모든 알림이 막혀 있다", " · ".join(why),
+                    "아래 설정에서 되돌릴 수 있다")
+
+
+def _head(token, unread):
+    """머리 카드 — 「미확인 요구 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전
+    `/notifications/read` + `all=1` 그대로다(`handle_read`).
+
+    "미확인"이 아니라 "미확인 요구"인 이유: 이제 이 수는 통지를 안 센다
+    (이슈 #534). 옛 문구를 그대로 두면 화면이 596건을 304건이라 말하게 된다.
+    「모두 읽음」이 미는 범위는 종전대로 **전부**다 — 읽음 처리는 사람이
+    누르는 조작이라 갈래와 무관하다.
+
+    제목 옆 알약은 뺐다(#760 G1-12) — 제목과 같은 수를 한 번 더 말할 뿐이었다."""
+    if not unread:
+        return ""
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">미확인 요구 {unread}건</span></div>'
+            + _read_all_form(token) + '</div>')
+
+
+def _read_all_form(token):
+    return (f'<form method="post" action="{ui.base()}/notifications/read" '
+            'style="margin:0">'
+            f'{ui.hidden("token", token)}{ui.hidden("all", "1")}'
+            # 높이는 공용 `.btn` 이 정한다 — 터치 44px 하한은 shell.css 의 coarse 블록이, 마우스 32px 은
+            # #1077 크기 토큰이 준다(인라인 44px 은 데스크톱에서 혼자 큰 버튼이 됐다)
+            '<button type="submit" class="btn ghost wide">'
+            f'{ui.icon("check")} 모두 읽음</button>'
+            "</form>")
+
+
+# 종류별 받는 방식(이슈 #1236) — 값 → 사람 말. 빈 값은 「기본」(설정 안 함)이다. 저장은 `notify.DELIVER_MODES`
+# 만 받는다(`handle_pref`).
+DELIVER_CHOICES = (("", "기본"), ("banner", "배너"), ("sound", "소리"), ("digest", "낮 묶음"), ("off", "끔"))
+_MODE_WORD = dict(DELIVER_CHOICES[1:])
+
+# 호출부가 늘 같은 중요도로 내는 종류(2026-10-21 emit 호출부 전수 — `notify.emit("<종류>", …, prio=)`). 표의
+# 「기본」 칸이 「중요도대로」 대신 실제로 어떻게 울리는지를 말하게 한다. 호출부마다 중요도가 갈리는 종류
+# (`blocked`·`batch`·`spawn`·`watch_fail`·`license`·`other` 등)와 지금 내는 곳이 없는 종류는 넣지 않는다 —
+# 틀린 한 단어보다 「중요도대로」가 낫다. 호출부의 중요도를 바꾸면 이 표도 같이 고친다.
+KNOWN_PRIO = {
+    "decision": 4, "launch_blocked": 4, "coord": 4, "ci": 4, "merge_fail": 4,
+    "next_round": 3, "plan_ready": 3, "dep_unblocked": 3, "remind": 3, "cal_soon": 3,
+    "mail_draft": 3, "ddl_drift": 3, "hz_advisory": 3, "steward": 3, "briefing": 3, "pan_check": 3,
+    "dispose": 3,
+    "perm_ask": 4,
+    "report_done": 3, "report_ask": 3,
+    "merge": 3, "session_end": 3, "chain_done": 3,
+    "push_resume": 3, "merge_resume": 3, "decision_resume": 3,
+}
+
+
+def _default_word(kind, pref):
+    """「기본」을 고르면 이 종류가 어떻게 오나. 옛 음소거는 빼고 잰다 — 이 폼을 저장하면 음소거가 「끔」으로
+    옮겨 가므로(`handle_pref`), 그 뒤의 「기본」에는 음소거가 없다."""
+    mode = notify.deliver_of(kind, dict(pref, deliver={}, mute_kinds=()))
+    if mode:
+        return _MODE_WORD[mode]
+    prio = KNOWN_PRIO.get(kind)
+    if prio is None:
+        return "중요도대로"
+    return "배너" if prio >= 4 else "소리" if prio == 3 else "무음"
+
+
+def _deliver_row(kind, pref):
+    """종류 한 줄 — 종류 · 기본 · 받는 방식. 미리 고른 값은 명시한 설정이고, 없으면 옛 음소거를 「끔」으로
+    보인다 — 그래야 처음 저장할 때 옛 음소거가 「기본」으로 풀리지 않는다."""
+    cur = pref["deliver"].get(kind) or ("off" if kind in pref["mute_kinds"] else "")
+    opts = "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{ui.esc(t)}</option>'
+                   for v, t in DELIVER_CHOICES)
+    label = _label(kind)
+    return (f'<tr><td>{ui.esc(label)}</td><td class="meta">{ui.esc(_default_word(kind, pref))}</td>'
+            f'<td><select name="dl_{ui.esc(kind)}" aria-label="{ui.esc(label)} 받는 방식">{opts}</select></td></tr>')
+
+
+# 받는 방식 표 — 폰 390px 에서도 가로로 안 넘치게 고정 폭 세 열이다(`table-layout:fixed` 라 긴 종류 이름은 줄을
+# 바꾼다). select 의 폭 100% 는 web/shell.css 공통 규칙이 이미 준다 — 여기서는 셀 안 여백만 정한다.
+_DLV_CSS = ('<style>'
+            '.dlv-t{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:6px}'
+            '.dlv-t col.c-kind{width:42%}.dlv-t col.c-def{width:24%}'
+            '.dlv-t th,.dlv-t td{padding:4px 6px 4px 0;text-align:left;vertical-align:middle;'
+            'overflow-wrap:anywhere;word-break:keep-all}'
+            '.dlv-t thead th{font-size:12px;font-weight:600;color:var(--muted)}'
+            '.dlv-t tr.dlv-g th{padding-top:12px;font-size:12px;font-weight:600;color:var(--muted);'
+            'box-shadow:inset 0 -1px 0 var(--border)}'
+            '.dlv-t select{margin-top:0}'
+            '</style>')
+
+
+def _deliver_table(pref):
+    """종류별 받는 방식 표(개인 모드만) — 할 일(요구)과 통지를 작은 머리로 가른다(`notify.is_notice`). 묶음 알림
+    자신(`notify.DIGEST_SELF`)은 줄이 없다. `other`(세션이 보내는 그 밖 알림)도 이제 고를 수 있다."""
+    kinds = [k for k in notify.KINDS if k not in notify.DIGEST_SELF]
+    body = []
+    for head, notice in (("할 일(요구)", False), ("통지", True)):
+        rows = [_deliver_row(k, pref) for k in kinds if notify.is_notice(k) is notice]
+        body.append(f'<tr class="dlv-g"><th colspan="3" scope="colgroup">{head}</th></tr>' + "".join(rows))
+    return (_DLV_CSS + '<fieldset class="dlv"><legend>종류별 받는 방식</legend>'
+            '<p class="meta">배너는 화면 위에 뜨고 소리는 울리기만 한다. 낮 묶음은 폰에 안 보내고 묶음 시각에'
+            ' 건수로 한 번 알린다. 끔은 알림함에만 남는다.</p>'
+            + ui.hidden("deliver_form", "1")
+            + '<table class="dlv-t"><colgroup><col class="c-kind"><col class="c-def"><col></colgroup>'
+            '<thead><tr><th scope="col">종류</th><th scope="col">기본</th><th scope="col">받는 방식</th></tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></fieldset>')
+
+
+def _pref_form(token, pref):
+    # 개인 모드는 종류별 받는 방식 표(이슈 #1236)가 음소거와 통지 폰 발송 칸을 대신한다 — 끄기는 「끔」, 통지 보류는
+    # 「낮 묶음」이 그 뜻을 맡는다. 팀 모드는 음소거 상자 그대로다 — 팀 발송(`notify._emit_team`)은 받는 방식을 안
+    # 본다. 묶음 시각 칸도 개인 모드만이다(`tick.check_notice_digest` 가 팀 모드에선 안 돈다). 칸이 없으면 저장도
+    # 안 바뀐다(「안 실린 칸은 안 바꾼다」).
+    if config.is_team():
+        checks = "".join(
+            f'<label><input type="checkbox" name="mute" value="{ui.esc(k)}"'
+            f'{" checked" if k in pref["mute_kinds"] else ""}> '
+            f"{ui.esc(_label(k))}</label>"
+            for k in notify.KINDS if k != "other")
+        kind_fields = f"<fieldset><legend>음소거</legend>{checks}</fieldset>"
+    else:
+        kind_fields = (
+            '<label>낮 묶음 시각 <input type="text" name="digest_at"'
+            f' value="{ui.esc(",".join(pref["digest_at"]))}" placeholder="12:00,18:00"'
+            ' autocomplete="off"> <span class="meta">쉼표로 여러 칸, 비우면 묶음 끔</span></label>'
+            + _deliver_table(pref))
+    return (
+        "<details><summary>알림 설정</summary>"
+        f'<form method="post" action="{ui.base()}/notifications/pref">'
+        f'{ui.hidden("token", token)}'
+        '<label>조용시간 <input type="time" name="quiet_from"'
+        f' value="{ui.esc(pref["quiet_from"])}"> ~ '
+        '<input type="time" name="quiet_to"'
+        f' value="{ui.esc(pref["quiet_to"])}"></label>'
+        '<label>최소 중요도 <input type="number" name="min_prio" min="1"'
+        f' max="5" value="{int(pref["min_prio"])}"></label>'
+        f"{kind_fields}"
+        f'<button type="submit">{ui.icon("save")} 저장</button>'
+        "</form></details>")
+
+
+def handle_read(form):
+    conn = tracker.connect()
+    me = auth.acting_user()
+    try:
+        if (form.get("all") or [""])[0] == "1":
+            notify.mark_all_read(conn, me)
+            return 200, "", "/notifications"
+        raw = (form.get("id") or [""])[0]
+        if not raw.isdecimal():
+            return 200, "", "/notifications"
+        nid = int(raw)
+        row = conn.execute("SELECT url FROM notification WHERE id=?",
+                           (nid,)).fetchone()
+        notify.mark_read(conn, nid, me, fold=True)   # 접힌 줄이라 같은 날 같은 제목을 함께(이슈 #1321)
+        # 링크 없는 알림(digest 등)은 목록으로 돌린다 — 빈 Location 은 302 를 깬다.
+        return 200, "", _safe_loc(row["url"] if row else "")
+    finally:
+        conn.close()
+
+
+def handle_pref(form):
+    def _f(key):
+        return (form.get(key) or [""])[0].strip()
+
+    conn = tracker.connect()
+    me = auth.acting_user()          # 알림 거르기는 사람 설정이다 — 개인 모드는 같은 `setting` 표(`people.pref_set`)
+    try:
+        for key in ("quiet_from", "quiet_to"):
+            v = _f(key)
+            # **나쁜 값만 버리고 나머지는 저장한다.** 전부-또는-전무로 거절하면
+            # 사람이 한 칸 잘못 쳤을 때 옳게 친 칸까지 사라진다(이슈 트래커
+            # 1R 리뷰가 잡았던 '제목 비우면 소실'과 같은 갈래).
+            if v and notify._hm(v, -1) >= 0:
+                people.pref_set(conn, f"notify.{key}", me, v)
+        raw = _f("min_prio")
+        if raw.isdecimal() and 1 <= int(raw) <= 5:
+            people.pref_set(conn, "notify.min_prio", me, raw)
+        # 통지 보류·낮 묶음(이슈 #1231)은 **폼에 칸이 있을 때만** 쓴다 — 조용시간만 보내는 옛 탭·
+        # `bin/console post` 가 저장값을 기본으로 되돌리면 안 된다. 묶음 시각은 `load_pref` 와 같은
+        # 파서로 걸러 정규화해 두고, 빈 값은 「묶음 끔」으로 그대로 저장한다(없음=기본 두 칸과 다르다).
+        # 쳤는데 한 칸도 못 살리면(`bad`) 안 쓴다 — 오타가 묶음을 끄면 위 조용시간과 같은 갈래의 소실이다.
+        if "phone_notice" in form and _f("phone_notice") in ("hold", "send"):
+            people.pref_set(conn, "notify.phone_notice", me, _f("phone_notice"))
+        if "digest_at" in form:
+            slots = notify.parse_digest_at(_f("digest_at"))
+            if slots or not _f("digest_at"):
+                people.pref_set(conn, "notify.digest_at", me, ",".join(slots))
+        if not config.is_team() and "deliver_form" in form:
+            # 종류별 받는 방식 표(이슈 #1236, 개인 모드) — 「기본」이 아닌 줄만 적는다. 값은 줄마다 거른다(이어 붙인
+            # 뒤 파싱하면 `off,merge=banner` 같은 값이 남의 줄을 만든다). 옛 음소거는 비운다 — 표가 음소거 종류를
+            # 「끔」으로 미리 골라 보냈으므로 그 뜻은 이제 `notify.deliver` 에 있다.
+            picks = [(k, _f(f"dl_{k}")) for k in notify.KINDS if k not in notify.DIGEST_SELF]
+            people.pref_set(conn, "notify.deliver", me,
+                            ",".join(f"{k}={m}" for k, m in picks if m in notify.DELIVER_MODES))
+            # 묶음 알림 자신(`DIGEST_SELF`)은 표에 줄이 없어 그 음소거만은 옛 키에 남긴다 — 비우면 옛 폼에서 끈
+            # 「밤사이 N건」이 저장 한 번에 다시 울리고, 화면에서 다시 끌 길도 없다.
+            kept = [k for k in notify.load_pref(conn)["mute_kinds"]
+                    if k in notify.DIGEST_SELF]
+            people.pref_set(conn, "notify.mute_kinds", me, ",".join(kept))
+        else:
+            # 음소거는 **항상 쓴다** — 체크를 전부 풀면 폼이 키 자체를 안 보내므로,
+            # "안 보내면 안 바꾼다"로 두면 마지막 하나를 영영 못 푼다.
+            muted = [k for k in (form.get("mute") or []) if k in notify.KINDS]
+            people.pref_set(conn, "notify.mute_kinds", me, ",".join(muted))
+    finally:
+        conn.close()
+    return 200, "", "/notifications"

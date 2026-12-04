@@ -1,0 +1,395 @@
+"""설정 레지스트리 `defaults`(이슈 #240 C) — 공장값=오늘 동작 · 주인 판정 동치 ·
+독자 grep 그물 · 발사/등록 배선."""
+import inspect
+import os
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from helpers import launch_from_registry, module_sources  # noqa: E402
+import claude_run  # noqa: E402
+import defaults  # noqa: E402
+import issues  # noqa: E402
+import tracker  # noqa: E402
+
+WD = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _set(**kv):
+    conn = tracker.connect()
+    for k, v in kv.items():
+        tracker.setting_set(conn, k, v)
+    conn.close()
+
+
+# ---- 공장값 = 오늘 동작 -------------------------------------------------------
+
+def test_factory_launch_equals_todays_literals():
+    """행이 없을 때 발사 폼·run_claude 가 받던 리터럴 그대로다(바이트 동일)."""
+    assert defaults.factory("launch") == {
+        "launch.mode": "do",
+        "launch.model": "opus", "launch.effort": "-", "launch.perm_mode": "-",
+        "launch.ctx_max": 70,
+        "launch.skip_perms": False, "launch.notify": False,
+        # 판 밖 발사(이슈 #768) — 새 경로라 오늘 동작과 겹치지 않는다.
+        "launch.spawn_model": "opus", "launch.spawn_effort": "medium",
+        "launch.spawn_ctx_max": 40, "launch.spawn_cap": 2,
+        # 승인 대기열(이슈 #914) — 하루 한 번 2건 발사를 대신하는 동시 상한이라 오늘 동작과 겹치지 않는다.
+        "launch.queue_cap": 3}
+
+
+def test_factory_issue_equals_tracker_create_signature():
+    """빠른등록 공장값은 `tracker.create` 시그니처 기본값과 같다 — size 만
+    예외다(create 가 빈 size 를 거절해 공장값이 ''면 빠른등록이 막히므로
+    'M', 이슈 #703 크기 게이트)."""
+    sig = inspect.signature(tracker.create).parameters
+    f = defaults.factory("issue")
+    for k in ("prio", "kind", "owner", "channel", "tags"):
+        assert f[f"issue.{k}"] == sig[k].default, k
+    assert f["issue.size"] == "M"
+
+
+def test_factory_ui_equals_owner_defaults():
+    """달력 칸(cal.*)은 google 플러그인 설정이라 `plugins/google/tests/test_cal_settings.py` 가 잰다(판 G)."""
+    f = defaults.factory()
+    assert f["merge.auto"] is True
+
+
+def test_load_without_rows_is_factory():
+    conn = tracker.connect()
+    try:
+        assert defaults.load(conn) == defaults.factory()
+    finally:
+        conn.close()
+
+
+# ---- coerce 계약 ----------------------------------------------------------------
+
+def test_select_outside_list_falls_back_to_configured_default():
+    assert defaults.coerce("launch.model", "gpt-9") == "opus"
+    assert defaults.coerce("issue.prio", "urgent") == "normal"
+    assert defaults.coerce("launch.ctx_max", "55") == 70
+    assert defaults.coerce("launch.ctx_max", "50") == 50
+    # 저장된 오염 값도 독자에겐 공장값이다(CLI·옛 행이 남긴 값을 안 믿는다)
+    _set(**{"issue.prio": "urgent", "issue.tags": "a\nb"})
+    conn = tracker.connect()
+    try:
+        assert defaults.get(conn, "issue.prio") == "normal"
+        assert defaults.get(conn, "issue.tags") == ""
+    finally:
+        conn.close()
+
+
+def test_bool_truthiness_contract():
+    """일반 bool 은 "1" 만 켬. overlay 만 '명시 "0" 이어야 꺼짐'."""
+    for raw in ("", "0", "1", "yes"):
+        assert defaults.coerce("merge.auto", raw) is (raw == "1")
+        assert defaults.coerce("launch.skip_perms", raw) is (raw == "1")
+    # overlay('명시 "0" 이어야 꺼짐')는 google 플러그인 설정이다 — test_cal_settings 가 잰다(판 G).
+
+
+def test_legacy_merge_auto_matches_owner_judgement():
+    """기존 키 merge.auto — 주인 판정(merge_queue 인라인)과 raw ∈ {"","0","1"} 전수 동치.
+    달력 둘(cal.view·cal.overlay_personal)은 google 플러그인 설정이라 test_cal_settings 가 잰다(판 G)."""
+    for raw in ("", "0", "1"):
+        _set(**{"merge.auto": raw})
+        conn = tracker.connect()
+        try:
+            # merge_queue.py 의 판정 문자 그대로(`setting_get(...,"1") == "1"`)
+            assert defaults.get(conn, "merge.auto") is (
+                tracker.setting_get(conn, "merge.auto", "1") == "1"), raw
+        finally:
+            conn.close()
+
+
+def test_accepts_gate():
+    assert defaults.accepts("issue.tags", "a, b")
+    assert not defaults.accepts("issue.tags", "a\nb")
+    assert defaults.accepts("launch.ctx_max", "60")
+    assert not defaults.accepts("launch.ctx_max", "")
+    # 이슈 #703 크기 게이트 재검토 — '' 는 더 이상 유효한 값이 아니다(고를 수
+    # 없는 값을 보이는 폼은 정직하지 않다). XL 은 원래도 밖이다.
+    assert not defaults.accepts("issue.size", "") and not defaults.accepts(
+        "issue.size", "XL")
+
+
+def test_form_name_maps_dot_to_underscore():
+    assert defaults.form_name("launch.skip_perms") == "launch_skip_perms"
+    names = [defaults.form_name(k) for k in defaults.keys()]
+    assert len(set(names)) == len(names)
+
+
+# ---- SOT 정합 · 독자 그물 ---------------------------------------------------
+
+def test_options_equal_their_sot():
+    assert defaults.choices("launch.effort") == ("-",) + claude_run.EFFORT_LEVELS
+    assert defaults.choices("launch.perm_mode") == ("-",) + claude_run.PERM_MODES
+    assert defaults.choices("issue.channel") == tracker.CHANNELS
+    assert defaults.choices("issue.prio") == tracker.PRIOS
+    # 'idea'(인박스 조각, 이슈 #354)는 이슈 등록 기본값 선택지에 없다 — 화면
+    # 선택지의 SOT 는 KINDS 전체가 아니라 TASK_KINDS(조각 제외)다.
+    assert defaults.choices("issue.kind") == tracker.TASK_KINDS
+    assert defaults.choices("issue.owner") == tracker.OWNERS
+    assert defaults.choices("issue.size") == tracker.SIZES
+    assert defaults.choices("launch.ctx_max") == defaults.CTX_CHOICES
+
+
+def test_issues_reexports_are_the_same_objects():
+    for name in ("SESSION_MODEL_OPTIONS", "SESSION_MODELS",
+                 "SESSION_EFFORT_OPTIONS", "SESSION_EFFORTS",
+                 "SESSION_PERM_OPTIONS", "SESSION_PERM_MODES",
+                 "CTX_CHOICES", "CTX_DEFAULT", "parse_ctx"):
+        assert getattr(issues, name) is getattr(defaults, name), name
+    assert issues.parse_ctx("55", default=50) == 50
+
+
+def test_ctx_max_25_survives_as_saved_default():
+    """설정 기본 25(2026-09-15)는 목록 밖이면 저장돼도 조용히 공장값 70 이 된다 —
+    저장 게이트와 독자 판정 양쪽에서 25 가 25 로 읽혀야 한다."""
+    assert defaults.accepts("launch.ctx_max", "25")
+    assert defaults.coerce("launch.ctx_max", "25") == 25
+    assert issues.parse_ctx("25") == 25
+
+
+def test_int_setting_is_judged_by_its_own_choices():
+    """int 칸의 독자 판정은 그 키의 선택지를 본다(이슈 #768). 컨텍스트 목록
+    (25~90)으로 재면 동시 상한 3 을 저장해도 공장값 2 로 접힌다 — 계획 작성
+    중 실측한 결함이다."""
+    assert defaults.SPAWN_CAP_CHOICES == (1, 2, 3, 4)
+    assert defaults.choices("launch.spawn_cap") == (1, 2, 3, 4)
+    assert defaults.coerce("launch.spawn_cap", "3") == 3
+    assert defaults.coerce("launch.spawn_cap", "1") == 1
+    assert defaults.coerce("launch.spawn_cap", "9") == 2
+    assert defaults.coerce("launch.spawn_cap", "40") == 2
+    assert defaults.coerce("launch.spawn_cap", "x") == 2
+    assert defaults.coerce("launch.spawn_cap", None) == 2
+    assert defaults.accepts("launch.spawn_cap", "4")
+    assert not defaults.accepts("launch.spawn_cap", "40")
+    # 컨텍스트 칸은 종전 판정 그대로(parse_ctx 와 같은 결과)
+    assert defaults.coerce("launch.spawn_ctx_max", "60") == 60
+    assert defaults.coerce("launch.spawn_ctx_max", "55") == 40
+    assert defaults.coerce("launch.ctx_max", "55") == 70
+    assert defaults.coerce("launch.ctx_max", "25") == 25
+
+
+def test_queue_cap_is_zero_to_five_and_zero_means_off():
+    """승인 대기열 동시 상한(이슈 #914) — 0 은 「끔」이라 거절되는 값이 아니다.
+    선택지 밖으로 읽혀 공장값 3 으로 접히면 끈 사람의 자동 발사가 다시 켜진다."""
+    assert defaults.choices("launch.queue_cap") == defaults.QUEUE_CAP_CHOICES == (0, 1, 2, 3, 4, 5)
+    assert defaults.coerce("launch.queue_cap", "0") == 0
+    assert defaults.coerce("launch.queue_cap", "5") == 5
+    assert defaults.coerce("launch.queue_cap", "6") == 3
+    assert defaults.coerce("launch.queue_cap", None) == 3
+    assert defaults.accepts("launch.queue_cap", "0")
+    assert not defaults.accepts("launch.queue_cap", "6")
+
+
+def test_spawn_selects_share_the_launch_option_lists():
+    assert defaults.choices("launch.spawn_model") == defaults.SESSION_MODELS
+    assert defaults.choices("launch.spawn_effort") == defaults.SESSION_EFFORTS
+    assert defaults.choices("launch.spawn_ctx_max") == defaults.CTX_CHOICES
+
+
+def test_spawn_opts_read_the_spawn_settings_not_the_launch_ones():
+    """판 밖 발사 고정 옵션은 발사 기본값(launch.model·ctx_max)이 아니라 판 밖
+    발사 값을 읽는다 — 발사 기본 컨텍스트 25% 로 뜨면 S 한 건도 빠듯하다."""
+    _set(**{"launch.model": "sonnet", "launch.ctx_max": "25"})
+    conn = tracker.connect()
+    try:
+        assert issues._spawn_opts(conn) == {
+            "model": "opus", "effort": "medium", "ctx_max": 40, "notify": 1}
+        assert issues._spawn_cap(conn) == 2
+        tracker.setting_set(conn, "launch.spawn_ctx_max", "60")
+        tracker.setting_set(conn, "launch.spawn_effort", "high")
+        tracker.setting_set(conn, "launch.spawn_cap", "3")
+        opts = issues._spawn_opts(conn)
+        assert (opts["ctx_max"], opts["effort"]) == (60, "high")
+        assert issues._spawn_cap(conn) == 3
+    finally:
+        conn.close()
+
+
+def test_defaults_imports_stay_light():
+    """issues·calendar_page·dispatch 를 끌어오면 순환·무게다(달력 뷰 목록은 판 G 가
+    google 플러그인 설정으로 옮겼다)."""
+    src = (WD / "defaults.py").read_text(encoding="utf-8")
+    for mod in ("issues", "calendar_page", "dispatch", "calsync",
+                "merge_queue", "publish", "notify"):
+        assert not re.search(rf"^(import|from) {mod}\b", src, re.M), mod
+
+
+def test_every_key_has_a_reader_outside_registry():
+    """설정 키마다 독자가 있다 — 화면에만 있고 아무도 안 읽는 키는 사용자를
+    속이는 스위치다. 소스 grep(레지스트리·설정 화면·테스트 제외)."""
+    skip = {"defaults.py", "settings_page.py"}
+    sources = [p for p in map(pathlib.Path, module_sources()) if p.name not in skip]
+    for key in defaults.keys():
+        needle = f'"{key}"'
+        hits = [p.name for p in sources
+                if needle in p.read_text(encoding="utf-8")]
+        assert hits, f"독자 없는 설정 키: {key}"
+
+
+# ---- 배선: 발사 폼 렌더·파싱 · 자동 이어발사 · 빠른등록 --------------------
+
+def test_launch_card_renders_settings_as_selected_and_checked():
+    _set(**{"launch.model": "sonnet", "launch.ctx_max": "50",
+            "launch.notify": "1", "launch.effort": "high"})
+    conn = tracker.connect()
+    iid = tracker.create(conn, "제목", size="M")
+    conn.close()
+    _code, html = issues.render_issue_detail("TOK", iid)
+    assert '<option value="sonnet" selected>' in html
+    assert '<option value="50" selected>' in html
+    assert '<option value="high" selected>' in html
+    assert 'name="notify" value="1" checked>' in html
+    assert 'name="skip_perms" value="1">' in html        # 설정 안 함 → 해제
+
+
+def test_launch_card_without_rows_is_todays_form():
+    conn = tracker.connect()
+    iid = tracker.create(conn, "제목", size="M")
+    conn.close()
+    _code, html = issues.render_issue_detail("TOK", iid)
+    assert '<option value="opus" selected>' in html
+    assert f'<option value="{issues.CTX_DEFAULT}" selected>' in html
+    for name in ("skip_perms", "notify"):
+        assert f'name="{name}" value="1">' in html, name
+    assert 'name="auto_next"' not in html      # 칸을 걷었다(이슈 #1481)
+
+
+def _capture(monkeypatch, captured):
+    def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
+                        display="", effort=None, skip_perms=False,
+                        perm_mode=None):
+        captured.update(prompt=prompt, cwd=cwd, model=model, effort=effort,
+                        skip_perms=skip_perms, perm_mode=perm_mode)
+        return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
+    monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
+    monkeypatch.setattr(issues, "_launch_agents", lambda: [])
+
+
+def test_launch_parse_out_of_list_falls_back_to_settings(monkeypatch, tmp_path):
+    """목록 밖 model·ctx 제출 → 설정 기본. cwd 는 폼 필드가 아니라 등록 저장소 자리.
+    위험 플래그는 설정이 켜져 있어도 제출에 "1" 이 없으면 꺼진다."""
+    _set(**{"launch.model": "sonnet", "launch.ctx_max": "50",
+            "launch.skip_perms": "1"})
+    conn = tracker.connect()
+    cwd = launch_from_registry(monkeypatch, conn, tmp_path)
+    iid = tracker.create(conn, "제목", size="M")
+    conn.close()
+    captured = {}
+    _capture(monkeypatch, captured)
+    code, _b, loc = issues.handle_session_launch(iid, {
+        "token": ["t"], "model": ["gpt-9"], "ctx_max": ["55"],
+        "pf_force": ["1"]})
+    assert code == 200 and loc, loc
+    assert captured["model"] == "sonnet"
+    assert captured["cwd"] == cwd
+    assert "50%" in captured["prompt"]
+    assert captured["skip_perms"] is False
+    conn = tracker.connect()
+    sess = tracker.sessions_for(conn, iid)[0]
+    conn.close()
+    assert (sess["model"], sess["ctx_max"]) == ("sonnet", 50)
+
+
+def test_launch_parse_without_rows_is_todays_kwargs(monkeypatch, tmp_path):
+    conn = tracker.connect()
+    cwd = launch_from_registry(monkeypatch, conn, tmp_path)
+    iid = tracker.create(conn, "제목", size="M")
+    conn.close()
+    captured = {}
+    _capture(monkeypatch, captured)
+    issues.handle_session_launch(iid, {"token": ["t"], "pf_force": ["1"]})
+    assert (captured["cwd"], captured["model"], captured["effort"],
+            captured["skip_perms"], captured["perm_mode"]) == (
+        cwd, "opus", None, False, None)
+    assert "70%" in captured["prompt"]
+
+
+def test_auto_launch_last_wins_settings_fill_only_blanks(monkeypatch, tmp_path):
+    """부모 세션 값이 이긴다 — 설정은 빈칸(옛 행·목록 밖)만 채운다. auto_next·
+    skip_perms·notify 는 설정을 안 본다(사슬 중간 위험 플래그 켜짐 방지)."""
+    _set(**{"launch.model": "sonnet", "launch.ctx_max": "40",
+            "launch.effort": "high",
+            "launch.skip_perms": "1", "launch.notify": "1"})
+    conn = tracker.connect()
+    cwd = launch_from_registry(monkeypatch, conn, tmp_path)
+    iid = tracker.create(conn, "제목", size="M")
+    conn.close()
+    captured = {}
+    _capture(monkeypatch, captured)
+    conn = tracker.connect()
+    line = issues._auto_launch(conn, iid, {
+        "ctx_max": 60, "model": "fable", "effort": "low",
+        "skip_perms": 0, "notify": 0}, auto_next=False)
+    row = tracker.sessions_for(conn, iid)[0]
+    conn.close()
+    assert line.startswith("launched"), line
+    assert (captured["model"], captured["effort"]) == ("fable", "low")
+    assert "60%" in captured["prompt"]
+    assert captured["cwd"] == cwd                      # 세션 행엔 없는 값 — 등록 저장소 자리
+    assert captured["skip_perms"] is False             # 설정 "1" 이어도 last 승계
+    assert (row["skip_perms"], row["notify"]) == (0, 0)
+    # 빈칸(옛 행)만 설정이 채운다
+    captured = {}
+    _capture(monkeypatch, captured)
+    conn = tracker.connect()
+    line = issues._auto_launch(conn, iid, {"ctx_max": None, "model": "",
+                                          "effort": "", "skip_perms": 0,
+                                          "notify": 0}, auto_next=False)
+    conn.close()
+    assert line.startswith("launched"), line
+    assert (captured["model"], captured["effort"]) == ("sonnet", "high")
+    assert "40%" in captured["prompt"]
+
+
+def test_handle_create_uses_issue_defaults_and_button_wins(monkeypatch):
+    _set(**{"issue.prio": "high", "issue.kind": "dated", "issue.owner": "me",
+            "issue.size": "M", "issue.tags": "a, b", "issue.channel": "메일"})
+    # 「클로드에게」 버튼은 브라우저 폼에서만 나온다 — owner 게이트(이슈 #703)가
+    # web 출처를 요구하므로, 실제 console.do_POST 가 심을 값을 여기서 흉내낸다.
+    tracker.set_src("web", "빠른등록 폼")
+    try:
+        issues.handle_create({"title": ["기본값"], "back": ["/"]})
+        issues.handle_create({"title": ["버튼"], "back": ["/"], "to_claude": ["1"],
+                              "tags": ["x"]})
+    finally:
+        tracker.clear_src()
+    conn = tracker.connect()
+    a = conn.execute("SELECT * FROM issue WHERE title='기본값'").fetchone()
+    b = conn.execute("SELECT * FROM issue WHERE title='버튼'").fetchone()
+    conn.close()
+    assert (a["prio"], a["kind"], a["owner"], a["size"], a["channel"]) == (
+        "high", "dated", "me", "M", "메일")
+    assert a["tags"] == tracker.norm_tags("a, b")
+    assert b["owner"] == "claude" and b["tags"] == tracker.norm_tags("x")
+
+
+def test_handle_create_without_rows_matches_signature_defaults():
+    """size 만 예외다 — 공장값 'M' 이 create 시그니처 기본값 None 과 다르다
+    (이슈 #703 크기 게이트, 공장값이 ''면 빠른등록이 막힌다)."""
+    issues.handle_create({"title": ["공장"], "back": ["/"]})
+    conn = tracker.connect()
+    a = conn.execute("SELECT * FROM issue WHERE title='공장'").fetchone()
+    conn.close()
+    sig = inspect.signature(tracker.create).parameters
+    assert (a["prio"], a["kind"], a["owner"], a["channel"],
+            a["tags"]) == tuple(sig[k].default for k in (
+                "prio", "kind", "owner", "channel", "tags"))
+    assert a["size"] == "M"
+
+
+def test_edit_form_channel_select_comes_from_tracker_channels():
+    conn = tracker.connect()
+    iid = tracker.create(conn, "제목", channel="전화", size="M")
+    conn.close()
+    _code, html = issues.render_issue_detail("TOK", iid)
+    assert '<option value="" selected>' not in html.split('name="channel"')[1][:60]
+    assert '<option value="전화" selected>' in html
+    for c in tracker.CHANNELS[1:]:
+        assert f'<option value="{c}">' in html or \
+            f'<option value="{c}" selected>' in html, c

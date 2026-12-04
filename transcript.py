@@ -1,0 +1,1094 @@
+"""transcript — 세션 기록 파일(`~/.claude/projects/<슬러그>/<sid>.jsonl`) 꼬리를 읽어 이슈 화면
+세션 대화의 항목과 막힘 종류를 판정한다(이슈 #807 spec 7절).
+
+mangru 를 거치지 않는다 — 엔진은 한 시간마다 모으고 턴 수가 바뀔 때만 이벤트를 내서 답이
+늦었다(#769 F11·F12). 파일은 세션이 쓰는 즉시 바뀌므로 5초 주기면 문단 단위로 따라간다.
+
+**끝에서 `TAIL_BYTES` 만 읽는다.** 기록은 수 MB 까지 자라고 화면은 마지막 8건만 그린다.
+꼬리를 자른 첫 줄은 잘린 JSON 이라 버린다. 부속 세션(`isSidechain`)과 모르는 행 종류는
+건너뛴다. `talk.texts` 의 발화 규칙(문자열 content, 리스트의 text 블록, toolUseResult 행
+제외)을 따르되 줄바꿈은 살린다(답을 그대로 보여야 한다).
+
+행 모양은 spec 4절 실측(2026-09-30, CLI 2.1.285)이고 표본은 `tests/transcript_data.py`."""
+import datetime
+import glob
+import html
+import json
+import os
+import re
+import time
+
+import claudedirs
+
+TAIL_BYTES = 512 * 1024
+DEFAULT_PROJECTS = "~/.claude/projects"
+MARK_RE = re.compile(r"\[관제소 이슈 #\d+ (?:대화|기록) (c[0-9a-f]{8}) ")
+# 다른 세션이 보낸 글은 CLI 가 머리 줄과 꼬리 문단으로 두른다(실측 2026-09-30, 이슈 #807)
+PEER_HEAD = "Another Claude session sent a message:"
+PEER_TAIL = "This came from another Claude session"
+# 패널 글 본문에서 머리 줄 다음에 오는 안내 문단(`sessionchat.NOTE`)의 머리 — 안 읽은 글 한 줄 요약이 이 줄을 건너뛴다.
+# sessionchat 이 transcript 를 import 하므로 거꾸로 가져오지 않고 머리만 둔다(시험이 두 값의 머리를 맞춘다).
+MARK_NOTE_HEAD = "관제소 이슈 화면에서 사용자가 이 세션에 보낸 글이다."
+# 큐에 든 소켓 글·서브에이전트 보고는 이 태그로 둘린다(실측 2026-11-27 — `<cross-session-message from=… from-name=…>`).
+_WRAP_RE = re.compile(r"\A\s*<(cross-session-message|agent-message)\b([^>]*)>(.*?)(?:</\1>\s*)?\Z", re.S)
+_FROM_NAME_RE = re.compile(r'\bfrom-name="([^"]*)"')
+UNREAD_MAX = 40
+INTERRUPT_HEAD = "[Request interrupted by user"   # 터미널 Esc 가 쓰는 글 행 머리(` for tool use]` 같은 꼬리가 붙기도 한다)
+ASK_TOOL = "AskUserQuestion"
+HELD_HEAD = "Held peer message"
+PLAN_TOOL = "ExitPlanMode"
+# 계획 승인 결과 머리(실측 2026-11-06, #1217 설계 회차) — 거절은 `is_error` 가 서고 다른 글이다(이슈 #1537)
+PLAN_APPROVED_HEAD = "User has approved your plan"
+RELEASED_HEAD = "Released "
+SKILL_TOOL = "Skill"
+AGENT_TOOL = "Agent"
+WRITE_TOOL = "Write"
+# 계정 사용 한도에 닿으면 CLI 가 assistant 행(`isApiErrorMessage`)으로 이 글 하나를 남기고 멈춘다 — 실측
+# 2026-10-03: `You've hit your session limit · resets 7:20pm (Asia/Seoul)`, `You've hit your weekly limit ·
+# resets Oct 5, 2pm (Asia/Seoul)`. 재설정 글은 시각 형식이 두 가지라 해석하지 않고 그대로 싣는다.
+LIMIT_RE = re.compile(r"^You've hit your (session|weekly) limit · resets (.+)$")
+
+
+def projects_root():
+    return os.path.expanduser(os.environ.get("WATCHDOG_CLAUDE_PROJECTS")
+                              or claudedirs.sub("projects") or DEFAULT_PROJECTS)
+
+
+_PATH_MEMO = {}                    # (projects 루트, sid) → 찾은 기록 파일. 없음은 담지 않는다.
+_PATH_MEMO_MAX = 4096
+
+
+def path_for(sid):
+    """기록 파일 자리. 찾은 자리는 기억하고 파일이 그대로 있는지만 확인한다 — 세션 목록이 회차마다 물어
+    프로젝트 폴더 230여 개를 훑던 glob(2.3ms)이 목록 한 번에 0.15초였다(#1024 spec 6.4).
+    못 찾은 것은 기억하지 않는다(곧 생길 수 있다). 파일이 옮겨졌으면 다시 훑는다."""
+    key = (projects_root(), sid)
+    hit = _PATH_MEMO.get(key)
+    if hit is not None and os.path.isfile(hit):
+        return hit
+    hits = sorted(glob.glob(os.path.join(key[0], "*", f"{sid}.jsonl")))
+    if not hits:
+        _PATH_MEMO.pop(key, None)
+        return None
+    if len(_PATH_MEMO) >= _PATH_MEMO_MAX:
+        _PATH_MEMO.clear()
+    _PATH_MEMO[key] = hits[0]
+    return hits[0]
+
+
+def stamp(path, status):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return f"0:0:{status or ''}"
+    return f"{st.st_mtime_ns}:{st.st_size}:{status or ''}"
+
+
+def tail_rows(path, limit=TAIL_BYTES):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            cut = size > limit
+            if cut:
+                f.seek(size - limit)
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    if cut:
+        lines = lines[1:]                 # 잘린 첫 줄
+    return _rows(lines)
+
+
+def mirror(sid):
+    """팀 모드 세션 기록 거울(`transcript_mirror`, 맥박이 올린 마지막 512KB) — `(본문 글, 끝 offset, gap)`, 없으면
+    None. 콘솔 DB 를 읽는다(지연 import — 이 모듈은 실행기 맥박도 쓴다)."""
+    import tracker
+    try:
+        conn = tracker.connect()
+        try:
+            r = conn.execute("SELECT data, end_offset, gap FROM transcript_mirror WHERE sid=?", (sid,)).fetchone()
+        finally:
+            conn.close()
+    except Exception:                          # noqa: BLE001 — 읽기 실패는 「거울 없음」과 같이 그린다
+        return None
+    return None if r is None else (r[0] or "", r[1] or 0, r[2] or 0)
+
+
+def rows_for(sid):
+    """세션 기록 줄 — 이 머신에 기록 파일이 있으면 지금처럼 그 꼬리(`tail_rows`), 없고 팀 모드면 거울의 줄. 거울의 첫
+    글자는 줄의 시작이다(`executor_api.mirror`). 판독(`block`·`items`·`scan`)은 같은 줄을 받는다(이슈 #1159)."""
+    path = path_for(sid) if sid else None
+    if path:
+        return tail_rows(path)
+    import config
+    if not sid or not config.is_team():
+        return []
+    m = mirror(sid)
+    return _rows(m[0].encode("utf-8").split(b"\n")) if m else []
+
+
+def _rows(lines):
+    out = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def _content(row):
+    return (row.get("message") or {}).get("content")
+
+
+SYNTHETIC = "<synthetic>"          # CLI 가 모델 없이 쓴 assistant 행의 `message.model`(실측 — 이어 띄울 때의 「No response requested.」)
+
+
+def _content_model(row):
+    m = row.get("message")
+    return str(m.get("model") or "") if isinstance(m, dict) else ""
+
+
+def _texts(row):
+    c = _content(row)
+    if isinstance(c, str):
+        return [c]
+    if isinstance(c, list):
+        return [b.get("text") for b in c if isinstance(b, dict) and b.get("type") == "text"
+                and isinstance(b.get("text"), str)]
+    return []
+
+
+def _blocks(row, kind):
+    c = _content(row)
+    return [b for b in (c if isinstance(c, list) else []) if isinstance(b, dict) and b.get("type") == kind]
+
+
+def _mark_of(text):
+    if not isinstance(text, str):
+        return ""
+    m = MARK_RE.search(text)
+    return m.group(1) if m else ""
+
+
+def _wanted(row):
+    return isinstance(row, dict) and not row.get("isSidechain") and row.get("type") in (
+        "user", "assistant", "attachment", "system")
+
+
+def first_ts(rows):
+    for r in rows:
+        if _wanted(r) and r.get("timestamp"):
+            return str(r["timestamp"])
+    return ""
+
+
+def items(rows):
+    """파일 순서 그대로. mine 은 표지 id 로 한 번만(전달 행과 queued_command 첨부가 둘 다 있을 수 있다).
+    표지 없는 사람 글(isMeta 가 아닌 user 행)은 모두 prompt 다 — 첫 행은 발사 프롬프트이고, 그 뒤는
+    발사 뒤 터미널에서 친 글이다."""
+    out, seen, tools = [], set(), None
+
+    def flush():
+        nonlocal tools
+        if tools:
+            out.append(tools)
+            tools = None
+    for r in rows:
+        if not _wanted(r):
+            continue
+        ts = str(r.get("timestamp") or "")
+        t = r.get("type")
+        if t == "attachment":
+            a = r.get("attachment") or {}
+            mid = _mark_of(a.get("prompt")) if a.get("type") == "queued_command" else ""
+            if mid and mid not in seen:
+                flush()
+                seen.add(mid)
+                out.append({"kind": "mine", "mid": mid, "ts": ts})
+            continue
+        if t == "user":
+            if r.get("toolUseResult") is not None or _blocks(r, "tool_result"):
+                continue
+            text = "\n".join(_texts(r)).strip()
+            mid = _mark_of(text)
+            if mid:
+                if mid not in seen:
+                    flush()
+                    seen.add(mid)
+                    out.append({"kind": "mine", "mid": mid, "ts": ts})
+            elif text and not r.get("isMeta"):
+                flush()
+                out.append({"kind": "prompt", "text": text, "ts": ts})
+            continue
+        if t == "assistant":
+            names = [str(b.get("name") or "?") for b in _blocks(r, "tool_use")]
+            if names:
+                if tools is None:
+                    tools = {"kind": "tools", "names": [], "ts": ts}
+                tools["names"].extend(names)
+            text = "\n".join(x for x in _texts(r) if x.strip()).strip()
+            if text:
+                flush()
+                out.append({"kind": "answer", "text": text, "ts": ts})
+    flush()
+    return out
+
+
+def _open_tool(rows):
+    """결과가 없는 마지막 tool_use → (이름, input) 또는 None."""
+    done, last = set(), None
+    for r in rows:
+        if not _wanted(r):
+            continue
+        for b in _blocks(r, "tool_result"):
+            done.add(b.get("tool_use_id"))
+        for b in _blocks(r, "tool_use"):
+            last = (b.get("id"), str(b.get("name") or ""), b.get("input") or {})
+    if last and last[0] not in done:
+        return last[1], last[2]
+    return None
+
+
+def open_tool_at(rows, sidechain=False):
+    """`_open_tool` 의 짝짓기에 시각을 더한다 — 결과 없는 마지막 tool_use 의 `{id, name, input, ts}` 또는 None.
+    서브에이전트 기록은 모든 행이 `isSidechain` 이라 `sidechain=True` 면 부속 행도 본다(`_wanted` 대신 user·assistant).
+    프로세스 끝 행(`PROCESS_END`) 앞에서 열린 tool_use 는 끊긴 도구다 — 이어 띄운 세션은 첫 글을 읽을 때에야 그 도구의 가짜
+    결과를 쓰므로, 그 사이 등록부에 다시 선 세션의 지금 줄에 끈 도구가 되살아나면 안 된다(D7, R13 과 같은 규칙)."""
+    done, last = set(), None
+    for r in rows:
+        if not sidechain and isinstance(r, dict) and r.get("type") == PROCESS_END:
+            last = None
+            continue
+        if sidechain:
+            if not (isinstance(r, dict) and r.get("type") in ("user", "assistant")):
+                continue
+        elif not _wanted(r):
+            continue
+        for b in _blocks(r, "tool_result"):
+            done.add(b.get("tool_use_id"))
+        for b in _blocks(r, "tool_use"):
+            last = {"id": b.get("id"), "name": str(b.get("name") or ""), "input": b.get("input") or {},
+                    "ts": str(r.get("timestamp") or "")}
+    return last if last and last["id"] not in done else None
+
+
+GIST_MAX = 300
+_PATH_TOOLS = ("Read", "Edit", "Write", "NotebookEdit")
+
+
+def tool_gist(name, inp):
+    """도구 호출의 명령 요지 한 줄 — Bash 는 `command` 첫 줄, 파일 도구는 `file_path`, 그 밖은 첫 문자열 값의 첫 줄."""
+    if not isinstance(inp, dict):
+        return ""
+    if name == "Bash":
+        v = inp.get("command")
+    elif name in _PATH_TOOLS:
+        v = inp.get("file_path")
+    else:
+        v = None
+    if not isinstance(v, str):
+        v = next((x for x in inp.values() if isinstance(x, str)), "")
+    return (v.strip().splitlines() or [""])[0][:GIST_MAX]
+
+
+def queue_ops(rows):
+    """`queue-operation` 행만 파일 순서로 → `{op, ts, content, reason, mid}`(없으면 `""`). `_wanted` 를 거치지 않는다 —
+    이 행은 `type` 이 달라 `_wanted` 가 버린다. `mid` 는 content 의 관제소 표지."""
+    return [_queue_op(r) for r in rows if isinstance(r, dict) and r.get("type") == "queue-operation"]
+
+
+def _queue_op(r):
+    content = r.get("content")
+    content = content if isinstance(content, str) else ""
+    return {"op": str(r.get("operation") or ""), "ts": str(r.get("timestamp") or ""), "content": content,
+            "reason": str(r.get("reason") or ""), "mid": _mark_of(content)}
+
+
+# 세션 프로세스가 끝날 때 CLI 가 쓰는 행(실측 2026-11-27: 끄기마다 둘. 닷새치 기록 444개·이 행 1024개에서 이 행 앞에 들어간 큐 글이
+# 뒤에서 소비된 적이 없다 — FIFO 가 뒤에서 앞 글을 뺀 5건은 모두 끈 세션의 짝 없는 글을 잘못 뺀 것). 문서 밖 계약이다
+PROCESS_END = "cost-state"
+
+
+def hook_stops(rows):
+    """훅이 세운 턴의 표 — `_wanted` 행 가운데 `attachment.type == "hook_stopped_continuation"` 의 `{msg, ts}`(파일 순서).
+    관제소 멈춤 문은 `stopReason` 머리 「[관제소 멈춤 <요청 id>]」를 남긴다(설계 5.7). 행 꼴은 실측(`attachment.message`)."""
+    out = []
+    for r in rows:
+        if not (_wanted(r) and r.get("type") == "attachment"):
+            continue
+        a = r.get("attachment") or {}
+        if isinstance(a, dict) and a.get("type") == "hook_stopped_continuation":
+            msg = a.get("message")
+            out.append({"msg": msg if isinstance(msg, str) else "", "ts": str(r.get("timestamp") or "")})
+    return out
+
+
+def _unread_line(content, mid):
+    """안 읽은 글 한 줄 → (보낸 쪽 이름, 앞 40자). 표지 글이면 머리 줄 다음(안내 문단은 건너뛴다) 첫 줄, 아니면 둘린
+    태그(`from-name` 이 이름)·다른 세션 머리 꼬리를 벗긴 첫 줄."""
+    if mid:
+        lines = content.split("\n")
+        at = next((i for i, x in enumerate(lines) if _mark_of(x) == mid), -1)
+        body = [x.strip() for x in lines[at + 1:] if x.strip() and not x.strip().startswith(MARK_NOTE_HEAD)]
+        return "", (body[0] if body else "")[:UNREAD_MAX]
+    who, text = "", content
+    m = _WRAP_RE.match(content)
+    if m:
+        n = _FROM_NAME_RE.search(m.group(2))
+        who, text = (html.unescape(n.group(1)) if n else ""), m.group(3)
+    return who, (strip_peer(text).split("\n") or [""])[0].strip()[:UNREAD_MAX]
+
+
+def unread_queue(rows):
+    """아직 세션이 안 읽은 큐 글 — 설계 5.7 FIFO. `enqueue` 를 차례로 쌓고 `dequeue`·`remove`(사유 무관 —
+    `absorbed_mid_turn`·`delivered_to_agent`)는 앞에서 하나 뺀다(`remove` 는 표지가 맞는 것을 먼저, 없으면 앞).
+    `popAll` 은 모두 뺀다 → `[{mid, who, text, ts}]`. `who` 는 보낸 쪽 이름(없으면 빈 값, F16), `text` 는 앞 40자.
+    프로세스 끝 행(`PROCESS_END`)에서 큐를 비운다 — 끈 세션의 못 읽은 글은 그 프로세스와 함께 사라졌고, 남겨 두면 이어 띄운
+    세션의 dequeue 가 그 글을 빼 읽은 글이 안 읽은 글로 남는다(합격 측정 D4 — 기록은 이어 띄워도 한 파일이다)."""
+    q = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == PROCESS_END:
+            q.clear()
+            continue
+        if r.get("type") != "queue-operation":
+            continue
+        op = _queue_op(r)
+        kind = op["op"]
+        if kind == "enqueue":
+            who, text = _unread_line(op["content"], op["mid"])
+            q.append({"mid": op["mid"], "who": who, "text": text, "ts": op["ts"]})
+        elif kind in ("dequeue", "remove") and q:
+            i = next((k for k, e in enumerate(q) if op["mid"] and e["mid"] == op["mid"]), 0) if kind == "remove" else 0
+            q.pop(i)
+        elif kind == "popAll":
+            q.clear()
+    return q
+
+
+def _result_text(b):
+    c = b.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(x.get("text") for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
+    return ""
+
+
+def _result_images(b):
+    """도구 결과 블록 안의 그림 블록 수 — `content` 가 목록일 때 `type == "image"` 인 것."""
+    c = b.get("content")
+    return sum(1 for x in c if isinstance(x, dict) and x.get("type") == "image") if isinstance(c, list) else 0
+
+
+def strip_peer(text):
+    """다른 세션 글을 두른 머리 줄과 꼬리 문단을 떼고 strip 한다. 두르지 않은 글은 strip 만."""
+    s = text if isinstance(text, str) else ""
+    s = s.strip()
+    if s.startswith(PEER_HEAD):
+        s = s[len(PEER_HEAD):]
+    i = s.rfind(PEER_TAIL)
+    if i >= 0 and (i == 0 or s[i - 1] == "\n"):
+        s = s[:i]
+    return s.strip()
+
+
+def _kind_of(row, key="origin"):
+    o = row.get(key)
+    return str(o.get("kind") or "") if isinstance(o, dict) else ""
+
+
+def turns(rows):
+    """파일 순서 한 번 훑기로 턴 묶음 → `[{key, start, origin, entries, end, tools, last_say, superseded, hook_stop}]`.
+    `hook_stop` 은 그 턴 안 `hook_stopped_continuation` 첨부 `{msg, ts}`(`hook_stops` 와 같은 행, 없으면 None) — 턴 끝 줄의
+    「턴 멈춤」이 읽는다(설계 5.5).
+    새 턴은 도구 결과가 아닌 `user` 행이 열고(턴이 없거나 닫혔거나 그 행 `turnPromptId` 가 있고 지금 key 와 다를 때 — 필드
+    없는 옛 기록은 닫히기 전까지 한 묶음), 열린 턴 없이 assistant·첨부가 오면 `"tail"` 이 연다. `system turn_duration` 이 닫는다
+    (`end` = `{ts, ms, uuid}`). 터미널 Esc 의 글 행(`INTERRUPT_HEAD` 로 시작, 도구 결과 아님)은 항목이 아니라 열린 턴의 끝이다
+    (`end` = `{ts, ms: None, uuid, why: "interrupt"}` — R29, 설계 5.3·5.5 「끊긴 턴」). 끝 행 없는 턴 뒤에 다른 프롬프트가
+    새 턴을 열면 — 새 턴을 연 행과 지금 턴을 연 행이 둘 다 `promptId` 를 달고 그 값이 다르면 — 앞 턴에 `superseded` 를
+    단다(R31). CLI 는 세션마다 한 프롬프트씩 돌아 다른 프롬프트가 열렸다는 것이 앞 턴이 끝났다는 사건이다. 같은
+    `promptId` 로 갈린 두 턴(`!` 명령의 `<bash-input>`·`<bash-stdout>`, isMeta 머리 행)과 어느 한쪽에 값이 없는 턴은 아니다.
+    항목 꼴과 글 가르기는 이슈 #2112 설계 5.4·5.5. `queue-operation` 은 `_wanted` 를 거치지 않고 `absorbed_mid_turn` 제거
+    한 가지만 `mine` 으로 읽는다(그 밖의 큐 행은 항목도 턴도 만들지 않는다)."""
+    out, seen, by_id, dead = [], set(), {}, set()
+    cur, cur_prompt = None, ""             # 지금 턴과 그 턴을 연 행의 `promptId`(꼬리 턴·값 없는 행은 "")
+
+    def open_turn(key, start, origin, prompt=""):
+        nonlocal cur, cur_prompt
+        if cur is not None and cur["end"] is None and cur_prompt and prompt and prompt != cur_prompt:
+            cur["superseded"] = True
+        cur, cur_prompt = {"key": key, "start": start, "origin": origin, "entries": [], "end": None, "tools": 0,
+                           "last_say": "", "superseded": False, "hook_stop": None, "proc_end": False}, prompt
+        out.append(cur)
+        return cur
+
+    def live(ts):
+        """항목을 담을 열린 턴 — 없거나 닫혔으면 꼬리 턴."""
+        if cur is None or cur["end"] is not None:
+            return open_turn("tail", ts, "")
+        return cur
+
+    def mine(mid, ts, via):
+        if mid and mid not in seen:
+            seen.add(mid)
+            live(ts)["entries"].append({"t": "mine", "mid": mid, "ts": ts, "via": via})
+
+    for r in rows:
+        if isinstance(r, dict) and r.get("type") == PROCESS_END:
+            # 열린 턴을 끝난 프로세스가 끊었다(D7) — 결과 없는 도구는 끊긴 채로 둔다. 이어 띄운 세션이 첫 글을 읽을 때 쓰는
+            # 가짜 결과(「Tool call interrupted」)와 `<synthetic>` 답은 이 턴에 붙이지 않는다(아래 `dead`)
+            if cur is not None and cur["end"] is None:
+                cur["proc_end"] = True
+                dead.update(e["id"] for e in cur["entries"] if e["t"] == "tool" and not e["end_ts"])
+            continue
+        if isinstance(r, dict) and r.get("type") == "queue-operation":
+            c = r.get("content")
+            if r.get("operation") == "remove" and r.get("reason") == "absorbed_mid_turn":
+                mine(_mark_of(c), str(r.get("timestamp") or ""), "absorbed")
+            continue
+        if not _wanted(r):
+            continue
+        ts = str(r.get("timestamp") or "")
+        uid = str(r.get("uuid") or "")
+        t = r.get("type")
+        if t == "system":
+            if r.get("subtype") == "turn_duration" and cur is not None and cur["end"] is None:
+                cur["end"] = {"ts": ts, "ms": r.get("durationMs"), "uuid": uid}
+        elif t == "attachment":
+            a = r.get("attachment") or {}
+            if a.get("type") == "hook_stopped_continuation":
+                # 훅이 세운 턴(`hook_stops` 와 같은 행) — 실측은 그 턴의 `turn_duration` 바로 앞이다. 열린 턴에만 단다
+                if cur is not None and cur["end"] is None:
+                    msg = a.get("message")
+                    cur["hook_stop"] = {"msg": msg if isinstance(msg, str) else "", "ts": ts}
+                continue
+            if a.get("type") != "queued_command" or not isinstance(a.get("prompt"), str):
+                continue
+            mid = _mark_of(a["prompt"])
+            if mid:
+                mine(mid, ts, "queued")
+                continue
+            kind = _kind_of(a)
+            if kind in ("human", "peer"):
+                who = kind
+                text = (strip_peer(a["prompt"]) if kind == "peer" else a["prompt"].strip())
+                if text:
+                    live(ts)["entries"].append({"t": "other", "who": who, "text": text, "ts": ts, "uuid": uid,
+                                                "origin": dict(a.get("origin") or {})})
+        elif t == "user":
+            blocks = _blocks(r, "tool_result")
+            if r.get("toolUseResult") is not None or blocks:
+                for b in blocks:
+                    e = by_id.get(b.get("tool_use_id"))
+                    if e is not None and b.get("tool_use_id") not in dead:
+                        e["end_ts"], e["error"], e["result"] = ts, bool(b.get("is_error")), _result_text(b)
+                        e["imgs"] = _result_images(b)
+                continue
+            text = "\n".join(_texts(r)).strip()
+            if text.startswith(INTERRUPT_HEAD) and not r.get("origin"):    # 실데이터 Esc 행 64/64 는 origin 이 없다 — 있으면 사람 글
+                if cur is not None and cur["end"] is None:
+                    cur["end"] = {"ts": ts, "ms": None, "uuid": uid, "why": "interrupt"}
+                continue
+            pid = r.get("turnPromptId")
+            if cur is None or cur["end"] is not None or (pid and pid != cur["key"]):
+                open_turn(str(pid or uid or f"i{len(out)}"), ts, _kind_of(r), str(r.get("promptId") or ""))
+            mid = _mark_of(text)
+            if mid:
+                mine(mid, ts, "user")
+                continue
+            kind = _kind_of(r)
+            origin = r.get("origin") if isinstance(r.get("origin"), dict) else {}
+            if kind == "human":
+                human_first = r.get("turnPosition") == {"promptIndex": 1, "turnIndex": 1}
+                e = {"t": "prompt" if human_first else "other", "text": text, "ts": ts, "uuid": uid}
+                if not human_first:
+                    e.update(who="human", origin=dict(origin))
+            elif kind == "peer":
+                e = {"t": "other", "who": "handback" if origin.get("handback") else "peer",
+                     "text": strip_peer(text), "ts": ts, "uuid": uid, "origin": dict(origin)}
+            elif not kind and not r.get("isMeta"):
+                e = {"t": "prompt", "text": text, "ts": ts, "uuid": uid}
+            else:
+                continue                       # task-notification 등: 항목 없이 턴 `origin` 만
+            if e["text"]:
+                cur["entries"].append(e)
+        elif t == "assistant":
+            if cur is not None and cur["proc_end"] and cur["end"] is None and _content_model(r) == SYNTHETIC:
+                continue                       # 끊긴 턴 뒤 이어 띄운 세션의 가짜 답 「No response requested.」
+            c = _content(r)
+            for b in (c if isinstance(c, list) else []):
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
+                    live(ts)["entries"].append({"t": "say", "text": b["text"].strip(), "ts": ts, "uuid": uid})
+                elif b.get("type") == "tool_use":
+                    e = {"t": "tool", "id": b.get("id"), "name": str(b.get("name") or ""),
+                         "input": b.get("input") or {}, "ts": ts, "end_ts": "", "error": False, "result": "", "imgs": 0}
+                    live(ts)["entries"].append(e)
+                    by_id[b.get("id")] = e
+    for tn in out:
+        tn["tools"] = sum(1 for e in tn["entries"] if e["t"] == "tool")
+        tn["last_say"] = next((e["text"] for e in reversed(tn["entries"]) if e["t"] == "say"), "")
+    return out
+
+
+def _epoch(ts):
+    """기록의 UTC 시각 글(`…Z`) → 초. 못 읽으면 None."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _local_epoch(s):
+    """채팅 행의 로컬 `%Y-%m-%dT%H:%M:%S` → 초. 못 읽으면 None."""
+    try:
+        return time.mktime(time.strptime(str(s), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def _utc_iso(epoch):
+    """초 → 기록 모양 UTC 글(`YYYY-MM-DDTHH:MM:SS.mmmZ`)."""
+    d = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    return d.strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
+
+
+def read_mids(rows):
+    """세션이 읽은 내 글의 표지 → set — `turns` 의 `mine` 항목(표지 든 user 행·queued 첨부·absorbed 제거). 깨우기 일이 첫
+    글이 읽혔는지 보는 자리다(설계 5.8)."""
+    return {e["mid"] for tn in turns(rows) for e in tn["entries"] if e["t"] == "mine"}
+
+
+WHY_HELD_LOST = "받아 둔 글을 못 넘겼다 — 관제소가 다시 떴다"
+WHY_WAKE_LOST = "이어 띄운 세션이 이 글을 읽기 전에 사라졌다"
+
+
+def _ended_after_enqueue(rows):
+    """받음(`enqueue`) 뒤에 프로세스 끝 행(`PROCESS_END`)이 온 표지 → 그 끝 시각(로컬 `HH:MM:SS`, 모르면 "").
+    끝 행에는 timestamp 가 없어 `startTime + totalDuration`(ms)으로 잰다. 파일 순서만 본다 — 읽었는지는 부르는 쪽이 먼저 가른다."""
+    pending, out = [], {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == "queue-operation":
+            op = _queue_op(r)
+            if op["op"] == "enqueue" and op["mid"]:
+                pending.append(op["mid"])
+        elif r.get("type") == PROCESS_END and pending:
+            st, dur = r.get("startTime"), r.get("totalDuration")
+            ok = isinstance(st, (int, float)) and isinstance(dur, (int, float))
+            hms = time.strftime("%H:%M:%S", time.localtime((st + dur) / 1000)) if ok else ""
+            for m in pending:
+                out.setdefault(m, hms)
+            pending = []
+    return out
+
+
+def _killed_at(kills, mid):
+    """그 표지를 안 읽은 글로 적은 kill 행의 만든 시각(로컬 `HH:MM:SS`) — 없으면 None. detail 을 못 풀면 그 행은 건너뛴다."""
+    for k in kills or ():
+        try:
+            unread = (json.loads(k.get("detail") or "{}") or {}).get("unread") or []
+        except (ValueError, AttributeError):
+            continue
+        if mid in unread:
+            return str(k.get("created") or "")[11:19]
+    return None
+
+
+def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
+    """보낸 글마다 사다리(보냄 → 받음 → 읽음 → 답) 또는 「전달 안 됨」을 기록에서 계산한다(이슈 #2112 설계 5.3).
+    저장하지 않는다 — 그릴 때마다 `turns`·`queue_ops` 를 한 번씩 읽는다. `chats` 는 `issue_session_chat` 행
+    (`id`·`mid`·`mode`·`created`·`updated`(로컬 시각)·`state`·`reason`·`resend_of`), `alive` 는 True(산 행) / False(없음) /
+    None(못 읽음). `waking`·`forwarding` 은 이 세션의 깨우기 일이 콘솔 메모리에 있나(`sessionwake.running`), `kills` 는
+    `session_ctl` kill 행 dict 목록(detail JSON 의 `unread` 표지).
+    → `{mid: {st, recv, read, ans, first, branch, why, turn, base, ctx, resent}}`. 시각은 UTC `…Z`, 없으면 None.
+    `st` 는 sent·recv·read·ans·old·lost 에 거둔 글 `drop` 이 더해진다. `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held`
+    받아 둠 · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
+    꼬리 첫 행보다 먼저 만든 withdrawn·failed·held(일 없음) 행은 다른 글처럼 `old` 다 — 도는 일의 held·waking 은 아니다.
+    행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
+    없으면 lost(콘솔이 다시 떴다 — 메모리 사건이라 `alive` 를 보지 않는다) · waking 은 일이 있을 때만 깨우는 중이고, 일이
+    없는 waking 은 판 1 판정으로 떨어진다.
+    받음은 첫 `enqueue`(깨우기 글은 행 시각), 읽음은 `turns` 의 첫 `mine` 이다 — `popAll`·`delivered_to_agent` 는 읽음이 아니다.
+    `base` 는 「+초」 기준인 그 글의 첫 `enqueue`(ms)다 — 없으면(깨우기 글·꼬리 밖) None 이고 그리는 쪽이 `created` 로
+    떨어진다(R28). `created` 는 초 단위로 잘리고 행은 `post()` 뒤에 쓰여 기준이 되면 최대 1초 부풀거나 숫자가 빈다."""
+    tns = turns(rows)
+    ops = queue_ops(rows)
+    reads = {}                                  # mid → (턴, mine 항목 자리)
+    for tn in tns:
+        for i, e in enumerate(tn["entries"]):
+            if e["t"] == "mine":
+                reads.setdefault(e["mid"], (tn, i))
+    enq = {}
+    for o in ops:
+        if o["op"] == "enqueue" and o["mid"]:
+            enq.setdefault(o["mid"], o["ts"])
+    ended = _ended_after_enqueue(rows)
+    stamps = [str(r["timestamp"]) for r in rows if isinstance(r, dict) and r.get("timestamp")]
+    first_e = _epoch(first_ts(rows))
+    last_row = _epoch(stamps[-1]) if stamps else None
+    resent = {c.get("resend_of") for c in chats if c.get("resend_of") is not None}
+    out = {}
+    for c in chats:
+        mid = c.get("mid")
+        if not mid:
+            continue
+        mode = c.get("mode")
+        created_e = _local_epoch(c.get("created"))
+        recv_e = _local_epoch(c.get("updated") or c.get("created")) if mode == "resume" else None
+        recv = _utc_iso(recv_e) if recv_e is not None else (enq.get(mid) or None)
+        lad = {"st": "sent", "recv": recv, "read": None, "ans": None, "first": None, "branch": "", "why": "",
+               "turn": None, "base": enq.get(mid) or None, "ctx": "",
+               "resent": c.get("id") is not None and c.get("id") in resent}
+        state = c.get("state") or "sent"
+        aged = created_e is not None and first_e is not None and created_e < first_e
+        live_job = (state == "held" and forwarding) or (state == "waking" and waking)
+        if aged and state in ("withdrawn", "failed", "held") and not live_job:
+            lad["st"] = "old"                   # 꼬리 밖 행 상태 글도 개수로 접는다 — 끝 턴 뒤에 영영 남지 않게(9a 리뷰 I2)
+        elif state == "withdrawn":
+            lad["st"], lad["recv"] = "drop", None
+        elif state == "failed":
+            lad["st"], lad["recv"], lad["why"] = "lost", None, str(c.get("reason") or "")
+        elif state == "held":
+            if forwarding:
+                lad["recv"], lad["ctx"] = None, "held"
+            else:
+                lad["st"], lad["recv"], lad["why"] = "lost", None, WHY_HELD_LOST
+        elif state == "waking" and waking:
+            lad["recv"], lad["ctx"] = None, "waking"
+        elif mid in reads:
+            tn, at = reads[mid]
+            lad["read"], lad["turn"] = tn["entries"][at]["ts"], tn["key"]
+            after = tn["entries"][at + 1:]
+            if tn["end"] and tn["end"].get("why") != "interrupt":
+                lad["st"], lad["ans"] = "ans", tn["end"]["ts"]
+            elif tn["end"] or alive is False or tn["superseded"] or tn["proc_end"]:
+                # 끊긴 턴 — 터미널 Esc 행이 닫았거나(R29) 끝 행 없이 세션이 사라졌거나 다른 프롬프트가 다음 턴을 열었다(R31)
+                # 거나 끝 행 없이 프로세스가 끝났다(D7 — 깨운 세션이 다시 살아도 그 턴은 끊겼다).
+                # 꺼진 세션은 카드에 답할 수 없다 — 카드보다 끊김이 먼저다(R17)
+                lad["st"], lad["branch"] = "read", "cut"
+                lad["first"] = next((e["ts"] for e in after if e["t"] == "say"), None)
+            elif any(e["t"] == "tool" and e["name"] == ASK_TOOL and not e["end_ts"] for e in after):
+                lad["st"], lad["branch"] = "read", "card"
+            else:
+                lad["st"] = "read"
+                lad["first"] = next((e["ts"] for e in after if e["t"] == "say"), None)
+        elif created_e is not None and first_e is not None and created_e < first_e:
+            lad["st"] = "old"                   # 꼬리 밖 — 개수로 접는다
+        elif recv and alive is not False and mode != "resume" and mid in ended:
+            # 받은 뒤 그 프로세스가 끝났다(D4 규칙 — 끝난 프로세스의 큐 글은 뒤에서 안 읽힌다). 깨워 세션이 다시 살아도
+            # 「받음 · 큐에 있다」로 되돌리지 않는다 — 되돌리면 「다시 보내기」 옛 글이 제 사본 앞으로 못 옮겨 간다
+            at = _killed_at(kills, mid)
+            lad["st"], lad["why"] = "lost", (f"관제소가 세션을 껐다({at})" if at is not None
+                                             else f"세션이 이 글을 읽기 전에 멈췄다({ended[mid]})")
+        elif alive is None:
+            lad["st"] = "recv" if recv else "sent"
+        elif mode == "resume":
+            # #2030(계획 P1) — 깨우기 일은 레지스트리에서 그 sid 를 보거나 기록이 자란 뒤에만 `sent` 를 쓴다. 그래서 `sent` 인
+            # resume 행은 이미 등록을 지났고 「읽음 없음 + 산 행 없음」이 사건이다(기록 행 비교를 걷었다)
+            if alive is False:
+                lad["st"], lad["why"] = "lost", WHY_WAKE_LOST
+            else:
+                # 등록부에 다시 섰어도 이 글을 읽기 전이면, 깨우기 일이 도는 동안은 「깨우는 중」이다(D7 — 이어 띄운 세션은
+                # 등록 뒤 30초쯤 지나야 읽는다. 큐 글이 아니라 「지금 도구가 끝나면」이 틀린 말이다)
+                lad["st"], lad["ctx"] = "recv", ("waking" if waking else "")
+        elif recv and alive is False:
+            at = _killed_at(kills, mid)
+            if at is not None:
+                lad["st"], lad["why"] = "lost", f"관제소가 세션을 껐다({at})"
+            else:
+                hms = time.strftime("%H:%M:%S", time.localtime(last_row)) if last_row is not None else ""
+                lad["st"], lad["why"] = "lost", f"세션이 이 글을 읽기 전에 멈췄다({hms})"
+        else:
+            lad["st"] = "recv" if recv else "sent"
+        out[mid] = lad
+    return out
+
+
+def plan_approved(rows):
+    """마지막 `ExitPlanMode` 가 승인됐고 그 뒤로 도구를 부르지 않았나(이슈 #1537) — 「승인 → 마지막 글」만 참이다.
+    승인 결과가 「You can now start coding」이라 세션이 구현을 시작하거나 질문 카드·권한 창을 열 수 있는데, 그 회차는
+    설계 끝이 아니다(머지 전 리뷰 Important 1). 답이 아직 없거나(승인 대기) 거절됐거나 호출이 꼬리에 없으면 거짓이다.
+    턴이 끝났는지는 여기서 보지 않는다."""
+    last = None
+    for r in rows:
+        if not _wanted(r):
+            continue
+        for b in _blocks(r, "tool_use"):
+            if b.get("name") == PLAN_TOOL:
+                last = (b.get("id"), None)
+            elif last is not None and last[1]:
+                last = (last[0], False)             # 승인 뒤 다른 도구를 불렀다 — 설계 끝이 아니다
+        if last is None:
+            continue
+        for b in _blocks(r, "tool_result"):
+            if b.get("tool_use_id") == last[0]:
+                last = (last[0], not b.get("is_error") and _result_text(b).lstrip().startswith(PLAN_APPROVED_HEAD))
+    return bool(last and last[1])
+
+
+def _held(rows):
+    state = False
+    for r in rows:
+        if _wanted(r) and r.get("type") == "system" and r.get("subtype") == "informational":
+            c = str(r.get("content") or "")
+            if c.startswith(HELD_HEAD):
+                state = True
+            elif c.startswith(RELEASED_HEAD):
+                state = False
+    return state
+
+
+# 보낸 글 한 통의 운명(이슈 #2132) — 소켓 쓰기가 성공해도 받는 세션이 `crossSessionInbound: accept` 없이 떴으면 CLI 가
+# 그 글을 승인 창에 붙든다. 실측(2026-11-27): 받은 글은 곧바로 `queue-operation`(`enqueue`, `content` 가 보낸 글 그대로)
+# 행으로 남고, 붙든 글은 `Held peer message — …; preview: «<글 앞머리>» …` informational 행이 먼저 서며 사람이 승인한
+# 뒤에야(`Released …`) enqueue 행이 붙는다. 미리보기는 CLI 가 괄호·대시 같은 글자를 걷어 낸 꼴이라 글자·숫자만 남겨
+# 앞머리를 맞춘다 — 시각이 아니라 그 글 자체가 표지다.
+DELIVERY_WAIT_S = 2.0
+DELIVERY_STEP_S = 0.1
+_PREVIEW_RE = re.compile(r"preview: «(.*?)»", re.S)
+_DELIVERY_KEY = 40               # 맞출 앞머리 길이(글자·숫자만 센 글자 수)
+_DELIVERY_KEY_MIN = 8            # 이보다 짧으면 맞추지 않는다 — 우연히 같은 앞머리가 흔하다
+
+
+def _key(text):
+    return re.sub(r"\W+", "", text or "")
+
+
+def _delivery_key(text):
+    """보낸 글의 표지 — 자리표시(`{wd_bin}` 등)는 실행기가 채운 뒤 나가므로 그 앞까지만 쓴다."""
+    return _key((text or "").split("{", 1)[0])[:_DELIVERY_KEY]
+
+
+def _strings(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _strings(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _strings(v)
+
+
+def delivery(rows, text):
+    """보낸 뒤 붙은 기록 줄 `rows` 에서 글 `text` 의 운명 — `"held"`(승인 창에 걸렸다)·`"recv"`(세션이 받았다)·
+    `""`(아직 모른다). 붙든 행 뒤에 승인(`Released`)이 오면 다시 모름으로 돌아가 뒤따르는 enqueue 를 기다린다."""
+    key = _delivery_key(text)
+    if len(key) < _DELIVERY_KEY_MIN:
+        return ""
+    st = ""
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == "system" and r.get("subtype") == "informational":
+            c = str(r.get("content") or "")
+            if c.startswith(HELD_HEAD):
+                m = _PREVIEW_RE.search(c)
+                p = _key(m.group(1)) if m else ""
+                n = min(len(p), len(key))
+                if n >= _DELIVERY_KEY_MIN and p[:n] == key[:n]:
+                    st = "held"
+            elif c.startswith(RELEASED_HEAD) and st == "held":
+                st = ""
+            continue
+        if any(key in _key(s) for s in _strings(r)):
+            return "recv"
+    return st
+
+
+def delivery_mark(sid):
+    """보내기 직전 받는 세션 기록의 끝 — `(경로, 크기)`, 기록 파일을 못 찾으면 None(판정하지 않는다)."""
+    path = path_for(sid) if sid else None
+    if not path:
+        return None
+    try:
+        return path, os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def _rows_after(path, offset):
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except OSError:
+        return []
+    return _rows(data.split(b"\n")[:-1])       # 마지막 조각은 빈 글이거나 아직 덜 쓴 줄이다
+
+
+def watch_delivery(mark, text, *, wait=None, step=DELIVERY_STEP_S, sleep=time.sleep, clock=time.monotonic):
+    """보낸 글이 받혔나 붙들렸나를 `wait` 초까지 본다 — `delivery` 의 값. `mark` 가 None 이면 바로 `""`.
+    받거나 붙든 행이 서면 곧바로 돌아간다 — 받는 세션은 수 밀리초 안에 enqueue 행을 쓰니 보통 첫 몇 번에 끝난다."""
+    if not mark:
+        return ""
+    path, offset = mark
+    end = clock() + (DELIVERY_WAIT_S if wait is None else wait)   # 부를 때 읽는다 — 시험이 상수를 줄인다
+    while True:
+        st = delivery(_rows_after(path, offset), text)
+        if st or clock() >= end:
+            return st
+        sleep(step)
+
+
+def limit_hit(rows):
+    """마지막 assistant 줄이 계정 한도 안내면 `{"window": "session"|"weekly", "resets": "<글 그대로>"}`, 아니면 None.
+    `isApiErrorMessage` 가 서 있는 줄만 본다 — 사람·모델이 쓴 글에 같은 낱말이 있어도 한도가 아니다.
+    그 뒤에 assistant 답이 이어졌으면(사람이 다시 말을 걸어 풀렸다) 마지막 줄이 아니라 None 이다. 세션이 끝난
+    뒤에도 판정이 남아야 해서 `block` 과 따로 부른다(`block` 은 끝난 세션에 `gone` 을 먼저 낸다)."""
+    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") == "assistant"), None)
+    if last is None or last.get("isApiErrorMessage") is not True:
+        return None
+    m = LIMIT_RE.match("\n".join(_texts(last)).strip())
+    return {"window": m.group(1), "resets": m.group(2)} if m else None
+
+
+def _spoken_after_limit(rows):
+    """한도 글(마지막 assistant 줄) 뒤에 user 줄이 이어졌나 — 사람이 다시 말을 걸어 세션이 도는 중이다."""
+    i = max((n for n, r in enumerate(rows) if _wanted(r) and r.get("type") == "assistant"), default=-1)
+    return any(_wanted(r) and r.get("type") == "user" for r in rows[i + 1:])
+
+
+def card_question(rows):
+    t = _open_tool(rows)
+    if not t or t[0] != ASK_TOOL:
+        return ""
+    qs = (t[1] or {}).get("questions") or []
+    q = str((qs[0] or {}).get("question") or "") if qs and isinstance(qs[0], dict) else ""
+    return next((x.strip() for x in q.splitlines() if x.strip()), "")
+
+
+def block(rows, *, live, status, state, asked):
+    """spec 7.3. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만."""
+    if asked and not live:
+        return "gone"
+    if _held(rows):
+        return "held"
+    if limit_hit(rows) and not (status == "busy" and _spoken_after_limit(rows)):
+        return "limit"
+    t = _open_tool(rows)
+    if t and t[0] == ASK_TOOL:
+        return "card"
+    if not asked:
+        return "idle"
+    if status == "busy":
+        return "busy"
+    if t and status == "waiting":
+        return "perm"
+    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
+    if state == "blocked" and last is not None and last.get("type") == "assistant" and _texts(last):
+        return "ask"
+    return "idle"
+
+
+def _ms(iso):
+    """기록의 UTC 시각 글 → epoch 밀리초(int). 못 읽으면 None."""
+    sec = _epoch(iso)
+    return None if sec is None else int(round(sec * 1000))
+
+
+def _last_ts(rows, pred=None):
+    for r in reversed(rows):
+        if isinstance(r, dict) and r.get("timestamp") and (pred is None or pred(r)):
+            return r["timestamp"]
+    return None
+
+
+def _ends_with_say(rows):
+    """user·assistant 행만 놓고 마지막이 글(비지 않은 text 블록)을 단 assistant 행인가."""
+    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
+    return bool(last and last.get("type") == "assistant" and any(t.strip() for t in _texts(last)))
+
+
+def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, pending=False, waking_t0=None, stop=False,
+             killing=False):
+    """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). 위에서부터 먼저 맞는 것이 이긴다.
+    `reg` 는 그 세션 레지스트리 행(`status`·`status_at`), `{}` 는 산 행 없음, None 은 못 읽음. `waking_t0` 는 이 세션의
+    깨우기 일이 도는 동안 그 `waking` 행의 만든 시각(epoch ms) — 산 행이 없어도, 등록된 뒤 일이 `sent` 를 쓰기까지도
+    「깨우는 중」이다. `stop` 은 멈춤 표식이 있나, `killing` 은 끄기 요청 뒤 산 행이 아직 있나(`sessionctl.killing`).
+    → `{kind, tool, turn_t0, at, pending, limit, sub}` — 시각은 모두 epoch 밀리초 또는 None, `tool` 은 `open_tool_at` 꼴.
+    `sub` 는 busy 의 「멈추는 중」(`stop`)·「끄는 중」(`kill`), idle 의 「멈춤」(`stopped`), 그 밖 `""`. 설계 표 차례대로
+    「멈추는 중」(busy + 표식)이 「끄는 중」 위다(F10). 「끄는 중」은 busy 가 아니어도(쉬는 세션을 끄는 중) 선다."""
+    def K(kind, **kw):
+        return {"kind": kind, "tool": None, "turn_t0": None, "at": None, "pending": False, "limit": None, "sub": "",
+                **kw}
+
+    def busy(sub):
+        tn = (turns(rows) or [None])[-1]
+        t0 = _ms(tn["start"]) if tn and tn["end"] is None and tn["key"] != "tail" and not tn["proc_end"] else None
+        return K("busy", tool=t, turn_t0=t0 if t0 is not None else (reg.get("status_at") or None), sub=sub)
+
+    if reg is None:
+        return K("unknown")
+    if not reg:
+        if waking_t0 is not None:
+            return K("waking", at=waking_t0)
+        return K("gone", at=_ms(_last_ts(rows))) if has_file else K("new")
+    if waking_t0 is not None:
+        return K("waking", at=waking_t0)
+    t, st = open_tool_at(rows), reg.get("status") or ""
+    if t and t["name"] == ASK_TOOL:
+        return K("card", tool=t)
+    if st == "waiting":
+        return K("perm" if perm_pending else "perm_term", tool=t) if t else K("wait")
+    if st == "idle" and ask_state == "blocked" and _ends_with_say(rows):
+        return K("ask")
+    if _held(rows):
+        return K("held")
+    lim = limit_hit(rows)
+    if lim and not (st == "busy" and _spoken_after_limit(rows)):
+        return K("limit", limit=lim)
+    if st == "busy" and stop:
+        return busy("stop")
+    if killing:
+        return busy("kill")
+    if st == "busy":
+        return busy("")
+    if st == "idle":
+        # 마지막 턴이 닫혔을 때만(turn_duration 또는 Esc 행) 그 끝 시각 — 끝 행이 아직 안 쓰였으면(등록부가 먼저 idle)
+        # 앞 턴의 끝 시각이 아니라 시각 없음이다(R29·Task 11 (b)). 끝 행이 오면 기록 stat 이 도장을 움직여 다시 그린다.
+        tn = (turns(rows) or [None])[-1]
+        return K("idle", at=_ms(tn["end"]["ts"]) if tn and tn["end"] else None, pending=pending,
+                 sub="stopped" if stop else "")
+    return K("shell" if st == "shell" else "unknown")
+
+
+SUB_TAIL_BYTES = 64 * 1024
+_META_MEMO = {}                    # (meta 경로, mtime_ns) → meta dict. 끝난 meta 는 안 바뀐다.
+_META_MEMO_MAX = 4096
+
+
+def _meta_of(path):
+    """서브에이전트 meta.json → dict, 못 읽으면 None. 읽기만 한다."""
+    try:
+        mt = os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+    hit = _META_MEMO.get((path, mt))
+    if hit is None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                hit = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(hit, dict):
+            return None
+        if len(_META_MEMO) >= _META_MEMO_MAX:
+            _META_MEMO.clear()
+        _META_MEMO[(path, mt)] = hit
+    return hit
+
+
+def _unfinished(path):
+    """기록 파일 옆 `<세션>/subagents/` 의 끝나지 않은 서브에이전트 → [(id, meta, jsonl 경로)]."""
+    base = glob.escape(os.path.splitext(path)[0])
+    out = []
+    for mp in sorted(glob.glob(base + "/subagents/agent-*.meta.json")):
+        meta = _meta_of(mp)
+        if meta is None or meta.get("finished") is True:
+            continue
+        name = os.path.basename(mp)
+        out.append((name[len("agent-"):-len(".meta.json")], meta, mp[:-len(".meta.json")] + ".jsonl"))
+    return out
+
+
+def subagents(path):
+    """세션이 띄워 아직 안 끝난 배경 서브에이전트 → `[{id, desc, tool, mtime}]`, 짝 기록 mtime 새것부터.
+    `tool` 은 그 기록 꼬리(`SUB_TAIL_BYTES`)의 도는 도구(`open_tool_at`)이고 없으면 None. 읽기만 한다."""
+    out = []
+    for aid, meta, jp in _unfinished(path):
+        desc = str(meta.get("description") or meta.get("agentType") or "")
+        try:
+            mt = os.stat(jp).st_mtime
+        except OSError:
+            # 짝 기록이 아직 없는 막 뜬 서브에이전트 — 「생각하는 중」으로 싣는다(meta mtime)
+            try:
+                mt = os.stat(jp[:-len(".jsonl")] + ".meta.json").st_mtime
+            except OSError:
+                continue
+            out.append({"id": aid, "desc": desc, "tool": None, "mtime": mt})
+            continue
+        out.append({"id": aid, "desc": desc,
+                    "tool": open_tool_at(tail_rows(jp, SUB_TAIL_BYTES), sidechain=True), "mtime": mt})
+    return sorted(out, key=lambda s: s["mtime"], reverse=True)
+
+
+def subagent_stamp(path):
+    """끝나지 않은 서브에이전트마다 `(id, 기록 mtime_ns, 크기)` — 조각 변경 stamp 에 든다."""
+    out = []
+    for aid, _meta, jp in _unfinished(path):
+        try:
+            st = os.stat(jp)
+        except OSError:
+            out.append((aid, 0, 0))             # 짝 기록 전 — 생기면 도장이 움직인다
+            continue
+        out.append((aid, st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def scan(path):
+    """대화 기록 **전체**를 한 번 읽어 지난 질문 카드·Skill 호출·Agent 발사·Write 경로를 짝짓는다
+    (이슈 #1024 spec 5.4 — 시안 v6 자료 스크립트 `transcript()` 를 옮겼다). 꼬리가 아니라 통째인
+    이유: 회차의 첫 단계(설계 스킬 등)는 512KB 꼬리 밖에 있다. 통째 훑기 실측 p90 15ms·최대 54ms.
+
+    카드는 assistant `tool_use`(AskUserQuestion)가 열고, 같은 id 의 `tool_result` 가 닫는다. 결과가
+    `is_error` 거나 `toolUseResult` 가 dict 가 아니면 사람이 답을 고르지 않고 닫은 것(되물음)이다.
+    → dict, 파일이 없거나 못 읽으면 None(「없다」가 아니라 「못 읽었다」)."""
+    try:
+        f = open(path, encoding="utf-8", errors="replace")
+    except (OSError, TypeError):
+        return None
+    cards, opened, skills, agents, writes = [], {}, [], [], []
+    first = last = ""
+    with f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not _wanted(r):
+                continue
+            ts = str(r.get("timestamp") or "")
+            if ts:
+                first = first or ts
+                last = ts
+            for b in _blocks(r, "tool_use"):
+                name, inp = str(b.get("name") or ""), b.get("input") or {}
+                if name == ASK_TOOL and b.get("id") and b["id"] not in opened \
+                        and all(c["id"] != b["id"] for c in cards):
+                    opened[b["id"]] = {"id": b["id"], "open": ts, "close": "", "input": inp,
+                                       "answers": None, "rejected": False}
+                elif name == SKILL_TOOL:
+                    skills.append({"at": ts, "name": str(inp.get("skill") or "")})
+                elif name == AGENT_TOOL:
+                    agents.append({"at": ts, "type": str(inp.get("subagent_type") or ""),
+                                   "bg": bool(inp.get("run_in_background"))})
+                elif name == WRITE_TOOL and inp.get("file_path"):
+                    writes.append({"at": ts, "path": str(inp["file_path"])})
+            for b in _blocks(r, "tool_result"):
+                c = opened.pop(b.get("tool_use_id"), None)
+                if c is None:
+                    continue
+                c["close"] = ts
+                tur = r.get("toolUseResult")
+                if b.get("is_error") or not isinstance(tur, dict):
+                    c["rejected"] = True
+                else:
+                    c["answers"] = tur.get("answers") or {}
+                cards.append(c)
+    cards.extend(opened.values())
+    cards.sort(key=lambda c: c["open"])
+    return {"cards": cards, "skills": skills, "agents": agents, "writes": writes,
+            "first": first, "last": last}

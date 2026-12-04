@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""merge-request — 워크트리 세션이 브랜치를 머지 대기에 등록한다(이슈 #107).
+큐 상태를 읽는 짝은 `merge-status` 다(이슈 #362) — 화면 HTML 을 긁지 마라.
+
+    bin/merge-request <이슈번호> <브랜치> --green "<무엇이 초록인지>" [--repo <키>] [--check|--wait|--anyway] [--pan <판>]
+
+워크트리 격리 세션은 메인 체크아웃의 git 을 못 건드려 develop 머지를 로그로만
+남기고 넘겨 왔다(#81·#82·#85 — 같은 벽 3회). 이 명령은 등록만 한다 — **실행은
+워커다**(이슈 #113, 2026-08-20): 등록은 기본으로 바로 `approved` 로 들어가고
+`merge_worker` 가 순서대로(FIFO) `--no-ff` 머지를 메인 체크아웃에서 실제로
+돌린다. **세션은 사람이 버튼을 눌러줄 때까지 기다릴 필요가 없다** — 그런
+사람은 오지 않는다. 승인 필수 모드(`merge.auto` 설정 끔)일 때만 관제소
+`/merge` 화면에서 사람 승인이 낀다. push 는 워커도 하지 않는다 — 배치
+규칙(점심·퇴근) 그대로다.
+
+`--green` 은 필수다: 독립 리뷰 여부·돌린 시험(바꾼 곳의 표적 시험이든 전체
+시험이든)·전체 레인 등 **이 브랜치가 왜 초록인지**를 적는다. 전체 시험을
+세션이 꼭 돌릴 필요는 없다 — 시험 기록을 쓰는 저장소(EdgeSquare)는 큐가 머지
+트리에서 전체 시험을 한 번 돌고, 세션이 같은 트리를 원격으로 돌려 둔 초록은
+큐가 다시 돌지 않고 쓴다. 리뷰를 안 거친 브랜치가 큐를 타고 조용히
+들어가면 머지 큐가 오히려 게이트를 무너뜨린다.
+
+저장소는 **CLI 가 자동으로 정한다**(이슈 #170) — claude-home 세션이
+`i167-console-rail` 을 등록한 2026-08-25, 워커가 EdgeSquare 만 보던 탓에 큐는
+"브랜치가 없다"로 내렸고 세션은 *저장소를 말해야 한다는 사실 자체*를 알 길이
+없었다. `--repo` 는 그 판별을 사람이 덮는 수단이지 필수 입력이 아니다.
+
+판별의 근거는 **cwd 가 아니라 브랜치가 있는 등록 저장소**다(이슈 #1709) — 이슈 세션은 EdgeSquare 에서 발사되고
+작업 폴더 밖으로 간 `cd` 는 매 호출 되돌아가, cwd 판별은 claude-home 브랜치를 6번 `edge` 로 보냈다. 판별 표
+(`MERGE_REPOS`, 실행기 머신이면 실행기 설정 `[repos]`)의 체크아웃마다 브랜치를 재서 「있다」가 하나면 그 키다.
+둘 이상에 있거나 어디에도 없으면 거절하고, 어디서도 「있다」 없이 잴 수 없는 곳이 끼면 cwd 판별로 보낸다(서버가
+등록 전에 다시 잰다). **등록 안 된 git 저장소 안에서 부르면 여전히 거절한다**(독립 리뷰 I3) — 기본값으로
+눕히면 그 세션이 EdgeSquare 의 동명 브랜치를 머지시킨다.
+
+**등록한 뒤로는 이 워크트리의 git 상태를 건드리지 마라.** 선병합이 충돌하면
+워커는 자기 임시 워크트리(`.worktrees/_gate-<브랜치>`)에서 abort 하지만, 관제소는
+그 다음 *충돌 수리 세션*을 **이 브랜치의 라이브 워크트리 안으로** 발사한다("수리는
+이 브랜치의 워크트리 안에서만 하라"가 그 세션이 받는 계약이다). 그러니 등록 뒤에
+`MERGE_HEAD` 가 보이면 그건 네 것이 아니라 **남의 진행 중 머지**다 — `merge --abort`
+나 `reset` 을 치면 그 세션의 작업을 지운다. 읽기만 하고 기다려라(2026-09-06 이슈
+#367 실측: 등록 3분 뒤 다른 세션이 같은 워크트리에서 `CLAUDE.md` 충돌을 수리해
+커밋했고, 워커가 그걸 게이트에 태워 머지했다).
+
+**등록 전에 대기열 충돌을 예측한다**(이슈 #1539) — 서버가 같은 저장소에 먼저 줄 선 요청을 큐 순서로 쌓고 그 위에
+이 브랜치를 얹어 본다(`git merge-tree`). 충돌이 예측되면 등록하지 않고 상대(큐 번호·이슈)와 파일을 알려 준다(409,
+종료코드 1). 고를 길은 셋이다:
+
+* `--wait`(권장) — 상대 이슈의 요청이 머지된 뒤 이 이슈 세션을 다시 띄우게 걸고 등록은 안 한다. 그때 base 를
+  브랜치에 머지해 충돌을 한 번만 풀고 다시 등록한다. 상대가 이 이슈 자신의 요청이면 기다릴 수 없다. 그 저장소
+  큐를 이 이슈가 세운 정지 아래서도 거절한다(이슈 #1860) — 상대는 그 정지 때문에 안 밀리고 정지는 이 이슈의 초록
+  머지로만 풀리니, 기다리지 말고 `--anyway` 로 지금 올려라(정지 중엔 이 이슈의 요청만 집는다).
+* `--anyway` — 예측과 무관하게 등록한다.
+* `--check` — 예측만 한다. 등록·로그·알림 어느 것도 안 남긴다(수리 세션이 풀기 전에 부른다).
+
+`--check`·`--wait` 는 그 저장소 큐가 서 있으면 정지 사유와 정지를 건 이슈를 끝에 한 줄 더한다(`⛔ 큐 정지 중 — …`).
+
+예측이 실패하거나 시간을 넘기면 막지 않고 예전처럼 등록한다(응답에 한 줄로 밝힌다).
+
+`--pan <판>` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779) — 착지하면 관제소가 그 판 상태 줄에 `끝남 <sha>` 를
+적는다. 1 이상 정수만 받고, 이슈 본문 장부에 그 판이 없으면 서버가 거절한다(409). 설계서·계획서·중간 저장 머지엔
+달지 않는다. 실패한 요청을 `--pan` 없이 다시 올리면 서버가 그 요청의 판 번호를 물려받는다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`
+(기본값은 config.OPS_SVC_BASE) — issue-close 와 같은 관례다."""
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import (MERGE_REPO_DEFAULT, MERGE_REPOS,  # noqa: E402
+                    cli_request, cli_token)
+
+USAGE = ('usage: merge-request <이슈번호> <브랜치> --green "<무엇이 초록인지>"'
+         " [--repo <키>] [--check|--wait|--anyway] [--pan <판>]\n"
+         f'  --repo 를 안 주면 브랜치가 있는 등록 저장소로 정한다. 키: {", ".join(MERGE_REPOS)}\n'
+         "  --check 예측만 · --wait 충돌이면 상대 머지 뒤 재개 · --anyway 예측과 무관하게 등록\n"
+         "  --pan <판> 이 머지가 끝내는 판 장부의 판 번호(1 이상) — 착지하면 그 판에 끝남이 적힌다")
+# 충돌 예측 갈래(이슈 #1539) — 플래그 → 서버 `mode` 값. 하나만 받는다.
+MODE_FLAGS = {"--check": "check", "--wait": "wait", "--anyway": "anyway"}
+# 서버 거절 글을 이만큼까지 보인다 — 충돌 예측 409 는 상대·파일 목록과 고를 명령까지 실어 400자로는 잘린다.
+ERROR_SHOWN = 4000
+
+
+def parse_args(args):
+    """엄격 파싱 — 어긋나면 None. → (이슈, 브랜치, green, repo, mode, pan).
+
+    `--repo <키>`·예측 플래그(`--check`·`--wait`·`--anyway` 중 하나)·`--pan <판>`(1 이상 정수 글자, 이슈 #1779)은
+    **뒤에만** 붙는 선택 인자다 — 순서는 자유지만 각각 한 번뿐이다. 자리·개수를 세는 옛 검사를 그대로 남긴다: 인자 이름이 자유로워지면 오타난
+    플래그가 `--green` 문구로 흘러들어 큐에 근거 없는 초록이 실린다."""
+    repo, mode, pan, rest = None, None, None, list(args[4:])
+    while rest:
+        if rest[0] == "--repo" and repo is None and len(rest) >= 2:
+            repo, rest = rest[1].strip(), rest[2:]
+            if not repo:
+                return None
+        elif rest[0] == "--pan" and pan is None and len(rest) >= 2:
+            pan, rest = rest[1].strip(), rest[2:]
+            # 자리 상한(6)을 int() 보다 먼저 — 수천 자리 글자는 int() 가 ValueError 로 터진다(서버 `PAN_RE` 와 같다).
+            if not (pan.isascii() and pan.isdecimal() and len(pan) <= 6 and int(pan) >= 1):
+                return None
+        elif rest[0] in MODE_FLAGS and mode is None:
+            mode, rest = MODE_FLAGS[rest[0]], rest[1:]
+        else:
+            return None
+    args = args[:4]
+    if (len(args) != 4 or not args[0].isdecimal() or args[2] != "--green"
+            or not args[1].strip() or not args[3].strip()):
+        return None
+    if args[3] in MODE_FLAGS or args[3] in ("--repo", "--pan"):
+        # `--green` 값을 빼먹고 플래그를 바로 붙이면 그 플래그 이름이 초록 근거로 앉는다 — 오타 플래그와 같은 구멍이다.
+        return None
+    return int(args[0]), args[1].strip(), args[3].strip(), repo or "", mode or "", pan or ""
+
+
+def git_common_dir(cwd=None):
+    """cwd 가 속한 **메인 체크아웃의** `.git` 절대경로. 못 정하면 빈 문자열.
+
+    워크트리의 `.git` 은 파일이라 `--git-dir` 은 `<메인>/.git/worktrees/<이름>`
+    을 내놓는다 — 저장소 자체를 가리키는 건 `--git-common-dir` 뿐이다."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=cwd or None, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def detect_repo(cwd=None, repos=None):
+    """`(키, 저장소 루트)` — 판별 못 한 두 상황을 **갈라서** 돌려준다.
+
+    * git 저장소가 아니다 → `(MERGE_REPO_DEFAULT, "")`. 잴 게 없으니 기본값이
+      맞다. 여기서 막으면 임의 디렉토리에서 부른 세션이 등록 자체를 못 하고
+      손 머지로 새어 나간다(#170 이 고치려던 방향과 정반대다).
+    * git 저장소인데 등록 목록에 없다 → `("", 루트)`. **이쪽을 기본값으로
+      눕히면 안 된다**(독립 리뷰 I3): 이 판이 중복 검사를 (repo, branch) 로
+      바꿔 *같은 이름의 브랜치가 저장소마다 따로 사는 것*을 합법으로 만들었다.
+      그러니 `~/git/남의프로젝트` 에서 `feature/x` 를 등록하면 워커는
+      EdgeSquare 의 동명 `feature/x` 를 develop 에 머지하고 게이트를 돌리고
+      **그 워크트리를 백업·제거**한다. 호출부가 루트를 이름 대며 거절하라.
+
+    양쪽을 `realpath` 로 눕혀 비교한다 — `~/.claude` 는 심링크를 타고 오는
+    경로가 흔해 문자열 그대로면 같은 저장소가 안 맞는다."""
+    common = git_common_dir(cwd)
+    if not common:
+        return MERGE_REPO_DEFAULT, ""
+    root = os.path.realpath(os.path.dirname(common.rstrip("/")))
+    for key, spec in (repos if repos is not None else MERGE_REPOS).items():
+        if os.path.realpath(os.path.expanduser(spec["path"])) == root:
+            return key, root
+    return "", root
+
+
+def branch_state(path, branch):
+    """`path` 체크아웃에 `branch` 가 있나 → `present` · `absent` · `unknown`(이슈 #1709).
+
+    서버 `merge_predict.branch_state` 와 같은 rc 규칙이다 — `rev-parse --verify --quiet` 의 rc 1 만 「없다」, 경로
+    없음·시간 초과·OSError·그 밖의 rc 는 「못 쟀다」. 그 모듈을 싣지 않는 까닭은 CLI 가 가벼워야 해서다."""
+    path = os.path.expanduser(path or "")
+    if not path or not os.path.isdir(path):
+        return "unknown"
+    try:
+        out = subprocess.run(
+            ["git", "-C", path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if out.returncode == 0 and out.stdout.strip():
+        return "present"
+    return "absent" if out.returncode == 1 else "unknown"
+
+
+def pick_repo(branch, known, cwd_key, cwd_root):
+    """`--repo` 없는 등록의 저장소 키 — 판별 표 `known` 의 각 체크아웃에서 브랜치를 잰다(이슈 #1709).
+
+    「있다」가 하나면 그 키, 둘 이상이거나 모두 「없다」면 거절(종료), 「있다」 없이 「못 쟀다」가 끼면 판정하지 않고
+    cwd 판별 `cwd_key` 로 보낸다 — 서버가 다시 잰다. 표가 비었으면 잴 것이 없어 역시 `cwd_key` 다."""
+    states = {key: branch_state((spec or {}).get("path"), branch) for key, spec in known.items()}
+    present = [k for k, st in states.items() if st == "present"]
+    if len(present) == 1:
+        key = present[0]
+        if cwd_root and key != cwd_key:
+            print(f"cwd 는 {cwd_key} 지만 브랜치 {branch} 가 {key} 에 있어 {key} 로 등록한다", file=sys.stderr)
+        return key
+    if len(present) > 1:
+        sys.exit(f"브랜치 {branch} 가 등록 저장소 여럿({', '.join(present)})에 있다 — 어느 쪽인지 "
+                 "`--repo <키>` 로 직접 줘라")
+    if states and all(st == "absent" for st in states.values()):
+        sys.exit(f"어느 등록 저장소에도 브랜치 {branch} 가 없다 — 키: {', '.join(known)}\n"
+                 "  브랜치 이름이 맞는지, 커밋했는지 확인해라. 저장소를 알면 `--repo <키>` 로 직접 줘라")
+    return cwd_key
+
+
+def executor_repos():
+    """실행기 머신의 판별 표 `{키: {"path": 체크아웃}}` — 실행기 설정 `[repos]`(`executor repo` 가 적는다).
+    그 머신에는 콘솔 DB 가 없어 `MERGE_REPOS` 가 비어 있다(이슈 #1161 룰링 T17b). 설정이 없거나 깨졌으면 빈 표."""
+    import config
+    try:
+        found = config.executor_conf().get("repos") or {}
+    except (OSError, ValueError):
+        return {}
+    return {k: {"path": v} for k, v in found.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def main(argv):
+    parsed = parse_args(argv[1:])
+    if parsed is None:
+        sys.exit(USAGE)
+    iid, branch, green, repo, mode, pan = parsed
+    # 이 머신에 콘솔 등록부가 있으면(개인 콘솔 머신) 모르는 키를 보내기 전에 막는다. 없으면(팀 모드 실행기
+    # 머신) 키는 서버가 잰다 — 팀 콘솔은 제 등록 표로 400 을 낸다(룰링 T17b).
+    local = bool(MERGE_REPOS)
+    if repo and local and repo not in MERGE_REPOS:
+        sys.exit(f"모르는 저장소다: {repo} — 키: {', '.join(MERGE_REPOS)}")
+    if not repo:
+        known = MERGE_REPOS if local else executor_repos()
+        cwd_key, root = detect_repo() if local else detect_repo(repos=known)
+        if not cwd_key:
+            # 여기는 등록된 저장소가 아니다 — 기본값으로 넘기면 워커가 **다른
+            # 저장소의 동명 브랜치**를 머지·게이트·워크트리 제거까지 한다.
+            sys.exit(f"여기가 어느 등록 저장소인지 모르겠다: {root}\n"
+                     f"  등록된 키: {', '.join(known)}\n"
+                     "  맞는 키를 `--repo <키>` 로 직접 줘라 — 기본값으로 "
+                     "눕히면 남의 저장소 동명 브랜치가 머지된다")
+        repo = pick_repo(branch, known, cwd_key, root)
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    query = {"branch": branch, "green": green, "repo": repo}
+    if mode:
+        query["mode"] = mode
+    if pan:
+        query["pan"] = pan
+    params = urllib.parse.urlencode(query)
+    try:
+        with cli_request("merge-request", f"/issues/{iid}/merge-request?{params}", data=b"",
+                         method="POST", timeout=30, resolved=(token, base)) as resp:
+            body = resp.read().decode("utf-8", "replace").strip()
+            print(body)
+            if mode and body.startswith("merge-request 등록") and mode != "anyway":
+                # 옛 콘솔은 mode 칸을 모른 채 등록한다(CLI 는 머지 즉시 새것, 콘솔은 배포 뒤 — 이슈 #1539 리뷰).
+                # 「예측만」 이 등록이 된 것을 조용히 넘기면 세션은 큐에 안 섰다고 믿는다.
+                print(f"⚠ 콘솔이 --{mode} 를 모른다(배포 전 옛 콘솔) — 예측 없이 위처럼 등록됐다", file=sys.stderr)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"등록하지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:ERROR_SHOWN]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

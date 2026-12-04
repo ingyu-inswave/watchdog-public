@@ -1,0 +1,87 @@
+/* 게이트 로그 보기(이슈 #1328 라운드 2) — merge_gate_view.render_page 가 그 화면에만 인라인으로 싣는다.
+   결정 정본: specs/2026-10-27-merge-progress-mockups/decisions.md 결정 21~23, 토큰 계획 표.
+   새 색 값은 없다. 파생 값만 :root 안에서 셸 토큰끼리 섞는다(이름은 gl- 로 가둔다). */
+:root{
+  --gl-mark-bg:color-mix(in srgb,var(--accent) 10%,var(--surface));
+  --gl-fs-s:13px;
+  --gl-row:40px;--gl-tap:32px;
+  --gl-dur:300ms;--gl-ease:cubic-bezier(0.2,0,0,1);
+  --gl-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (pointer:coarse){:root{--gl-row:48px;--gl-tap:44px}}
+.gl{line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.gl .num{font-variant-numeric:tabular-nums}
+.gl-back{margin:0 0 8px;color:var(--muted);font-size:var(--gl-fs-s)}
+.gl-back code{font-family:var(--gl-mono);font-size:var(--gl-fs-s);word-break:break-all}
+
+/* 머리 띠 — 공용 띠(.mp, web/shell.css 「머지 진행 띠」)를 쓴다. 로그 보기 안에서만 위아래 여백을 맞춘다 */
+.gl [data-gl-band]>.mp{margin:0 0 12px}
+
+/* 단계 목록 + 로그 — 1180px 이상은 왼쪽 240px 목록, 그보다 좁으면 도구 줄 메뉴(결정 22) */
+.gl-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.gl-idx{display:none}
+.gl-row{display:flex;align-items:center;gap:8px;min-height:var(--gl-row);padding:0 8px;border-radius:8px;
+  color:var(--text);text-decoration:none;font-size:var(--gl-fs-s)}
+.gl-row[aria-current=true]{background:var(--gl-mark-bg);font-weight:600}
+.gl-row .gl-d{margin-left:auto;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.gl-row.st-done .msr,.gl-row.st-todo .msr,.gl-row.st-close .msr,.gl-row.st-verdict .msr{color:var(--muted)}
+.gl-row.st-run .msr{color:var(--accent)}
+.gl-row.st-fail .msr{color:var(--danger)}
+.gl-sep{margin:4px 0 0;padding:8px 8px 0;font-size:var(--gl-fs-s);color:var(--muted);border-top:1px solid var(--border)}
+@media (min-width:1180px){
+  .gl-grid{grid-template-columns:240px minmax(0,1fr)}
+  .gl-grid.no-idx{grid-template-columns:minmax(0,1fr)}
+  .gl-idx{display:grid;position:sticky;top:8px;background:var(--surface);border:1px solid var(--border);
+    border-radius:12px;padding:4px}
+  .gl-pick{display:none}
+}
+.gl-main{position:relative;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  overflow:hidden}
+.gl-bar{display:flex;align-items:center;gap:8px;min-height:var(--gl-row);padding:0 8px;background:var(--surface);
+  border-bottom:1px solid var(--border);font-size:var(--gl-fs-s)}
+.gl-sp{flex:1}
+.gl-pick{position:relative;min-width:0}
+.gl-pick>summary{list-style:none;white-space:nowrap;min-height:var(--gl-tap);padding:0 12px;font-size:var(--gl-fs-s);
+  display:inline-flex;align-items:center;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.gl-pick>summary::-webkit-details-marker{display:none}
+.gl-menu{position:absolute;left:0;top:calc(100% + 4px);z-index:3;width:min(280px,calc(100vw - 48px));display:grid;
+  background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:4px;box-shadow:var(--shadow)}
+.gl-endw{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
+.gl[data-gl-state=merged] .gl-endw .msr{color:var(--ok)}
+.gl[data-gl-state=failed] .gl-endw .msr{color:var(--danger)}
+
+/* 새 줄 따라가기 스위치(상태) — 동작은 떠 있는 「맨 아래로」가 따로 맡는다(결정 23·M3) */
+.gl-sw{display:inline-flex;align-items:center;gap:8px;min-height:var(--gl-tap);cursor:pointer;font-weight:600;
+  color:var(--text);white-space:nowrap}
+.gl-sw input{appearance:none;-webkit-appearance:none;width:36px;height:20px;border-radius:12px;
+  border:1px solid var(--control-border);background:var(--surface);position:relative;margin:0;cursor:pointer;
+  transition:background-color var(--gl-dur) var(--gl-ease)}
+.gl-sw input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;
+  background:var(--control-border);transition:transform var(--gl-dur) var(--gl-ease)}
+.gl-sw input:checked{background:var(--accent);border-color:var(--accent)}
+.gl-sw input:checked::after{transform:translateX(16px);background:var(--accent-ink)}
+.gl-sw input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 로그 본문 — 블록마다 접이 머리. 당겨서 새로고침은 넣지 않는다(폰 손짓 검토) */
+.gl-body{height:max(240px,calc(100dvh - 320px));overflow:auto;overscroll-behavior-y:contain}
+.gl-body:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.gl-note{margin:0;padding:12px;font-size:var(--gl-fs-s);color:var(--muted)}
+.gl-s>summary{display:flex;align-items:center;gap:8px;min-height:var(--gl-row);padding:0 12px;background:var(--surface-2);
+  border-top:1px solid var(--border);cursor:pointer;list-style:none;font-size:var(--gl-fs-s);position:sticky;top:0}
+.gl-s:first-of-type>summary{border-top:0}
+.gl-s>summary::-webkit-details-marker{display:none}
+.gl-s>summary b{font-weight:600}
+.gl-s>summary .gl-d{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.gl-s.run>summary{color:var(--accent)}
+.gl-s.fail>summary{color:var(--danger)}
+.gl-s.todo>summary,.gl-s.close>summary{color:var(--muted)}
+.gl-s>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.gl-pre{margin:0;padding:8px 12px;font:400 var(--gl-fs-s)/1.5 var(--gl-mono);white-space:pre-wrap;word-break:normal;
+  overflow-wrap:anywhere;color:var(--text)}
+.gl-tail{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--border);
+  font-size:var(--gl-fs-s);color:var(--muted)}
+/* 「맨 아래로」 — 화면의 유일한 채운 단추(셸 .btn 바탕 = --accent) */
+.gl-fab{position:absolute;right:16px;bottom:52px;z-index:2;flex:none;width:auto;min-height:var(--gl-tap);
+  padding:0 16px;font-size:var(--gl-fs-s);box-shadow:var(--shadow)}
+.gl-fab[hidden],.gl-endw[hidden],.gl-pre[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){.gl *,.gl{transition:none!important;animation:none!important}}

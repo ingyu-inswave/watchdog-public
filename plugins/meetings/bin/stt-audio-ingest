@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# stt-audio-ingest — 폰 녹음 폴더의 새 m4a 발견 → pull(✅ 마킹) → turbo 전사
+# → 관제소 /meetings/upload. systemd timer(5분)가 부른다. 폰 미접속이면 조용히 끝.
+# (음성 자동 인제스트 트랙, 2026-08-11 — spk/audio_ingest.py 가 본체)
+set -u
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 0
+PYTHONPATH=. exec "$HOME/.watchdog/spk-venv/bin/python" -m spk.audio_ingest

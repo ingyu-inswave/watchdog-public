@@ -1,0 +1,171 @@
+"""루트 conftest 승격(판 B)의 계약 — conftest 는 import 되는 모듈이 아니다."""
+import pathlib
+import re
+
+WD = pathlib.Path(__file__).resolve().parent.parent
+_FROM = re.compile(r'^\s*from conftest import|__import__\("conftest"\)|^\s*import conftest\b', re.M)
+
+
+def test_no_conftest_import_left():
+    files = (sorted(WD.glob("tests/*.py")) + sorted(WD.glob("plugins/*/tests/*.py"))
+             + sorted(WD.parent.glob("watchdog-personal/*/tests/*.py")))
+    hits = [str(p.relative_to(WD.parent)) for p in files
+            if _FROM.search(p.read_text(encoding="utf-8"))]
+    assert hits == [], f"conftest 를 모듈로 import 한다 — tests/helpers.py 로: {hits}"
+
+
+def test_conftest_lives_at_rootdir_only():
+    assert (WD / "conftest.py").is_file() and not (WD / "tests" / "conftest.py").exists()
+
+
+def test_root_conftest_imports_no_plugin_module():
+    """플러그인 격리는 플러그인의 `tests/isolate.py` 가 갖는다(루트 `_plugin_isolation` 이 부른다).
+    루트 conftest 가 플러그인 모듈을 import 하면 그 플러그인을 끈 실행에서 conftest 째 죽고(판 B 이사 때
+    `import ai_sessions` 가 그랬다), 핵심이 플러그인 이름을 다시 알게 된다."""
+    import ast
+    plugin_mods = {p.stem for p in [*WD.glob("plugins/*/*.py"),
+                                    *WD.parent.glob("watchdog-personal/*/*.py")]
+                   if p.name != "plugin.py"}
+    names = set()
+    for node in ast.walk(ast.parse((WD / "conftest.py").read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    assert not (names & plugin_mods), f"루트 conftest 가 플러그인 모듈을 import 한다: {sorted(names & plugin_mods)}"
+
+
+# ── 플러그인 환경 고정(판 B 머지 전 리뷰 Critical) ─────────────────────────
+# 배포 뒤 콘솔 프로세스는 `WATCHDOG_PLUGIN_PATH`(개인 플러그인 배포 사본)를 갖고, 머지 워커와 게이트가
+# 그 값을 물려받는다. 루트 conftest 가 그 값을 존중하면 스위트는 배포 사본(tests/ 없음 → isolate.py
+# 없음)을 싣는다 — 격리 훅이 빈손이 되고 mangru 테스트가 브랜치 대신 배포본을 잰다.
+_PLUGIN_ENV = ("WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS",
+               "WATCHDOG_TEST_PLUGIN_PATH", "WATCHDOG_TEST_PLUGINS")
+
+
+def _clean_env(tmp_path, **extra):
+    import os
+    env = {k: v for k, v in os.environ.items()
+           if k not in _PLUGIN_ENV and not k.startswith("PYTEST_")}
+    env["WATCHDOG_TRACKER_DB"] = str(tmp_path / "t.db")
+    env.update(extra)
+    return env
+
+
+def _deployed_copy(tmp_path):
+    """배포 사본 꼴 — `bin/deploy-console` 이 하듯 tests/·__pycache__·conftest.py 를 뺀 mangru."""
+    import shutil
+    from helpers import skip_without_personal
+    ext = tmp_path / "deployed"
+    shutil.copytree(skip_without_personal("mangru"), ext / "mangru",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__", "conftest.py"))
+    assert not (ext / "mangru" / "tests").exists()
+    return str(ext)
+
+
+def _probe_run(tmp_path, **extra):
+    """개인 mangru 의 프로브를 자식 pytest 로 돌린다. 개인 묶음(`config.PERSONAL_SRC`)이 없는 사본(공개 레포)에서는 잴
+    것이 없어 건너뛴다 — 프로브가 개인 쪽에 산다(4단계 판 A · 이슈 #2294 판 A, `helpers.needs_personal` 규칙)."""
+    import subprocess
+    import sys
+    from helpers import skip_without_personal
+    probe = skip_without_personal("mangru", "tests", "test_mangru_probe_isolation.py")
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--color=no", str(probe)],
+                          cwd=WD, env=_clean_env(tmp_path, **extra),
+                          capture_output=True, text=True, timeout=300)
+
+
+def test_inherited_plugin_path_does_not_reach_the_suite(tmp_path):
+    """pytest 가 뜨기 전에 환경에 배포 사본 경로가 있어도 개인 프로브는 초록이다."""
+    from helpers import skip_without_personal
+    skip_without_personal("mangru")
+    p = _probe_run(tmp_path, WATCHDOG_PLUGIN_PATH=_deployed_copy(tmp_path))
+    assert p.returncode == 0 and "2 passed" in p.stdout, p.stdout[-3000:] + p.stderr[-2000:]
+
+
+def test_inherited_enable_list_does_not_reach_the_suite(tmp_path):
+    """켤 목록(`WATCHDOG_PLUGINS`)이 물려 들어와 mangru 를 꺼도 스위트는 기본값(찾은 것 전부)으로 돈다."""
+    p = _probe_run(tmp_path, WATCHDOG_PLUGINS="ntfy")
+    assert p.returncode == 0 and "2 passed" in p.stdout, p.stdout[-3000:] + p.stderr[-2000:]
+
+
+def _conftest_env(tmp_path, **extra):
+    """자식에서 루트 conftest 를 실은 뒤의 (WATCHDOG_PLUGIN_PATH, WATCHDOG_PLUGINS)."""
+    import json
+    import subprocess
+    import sys
+    code = ("import json, os, conftest\n"
+            "print(json.dumps([os.environ.get('WATCHDOG_PLUGIN_PATH'),"
+            " os.environ.get('WATCHDOG_PLUGINS')]))\n")
+    p = subprocess.run([sys.executable, "-c", code], cwd=WD, env=_clean_env(tmp_path, **extra),
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_conftest_pins_plugin_env_and_honours_only_the_test_opt_ins(tmp_path):
+    assert _conftest_env(tmp_path) == ["", None]
+    assert _conftest_env(tmp_path, WATCHDOG_PLUGIN_PATH="/elsewhere",
+                         WATCHDOG_PLUGINS="ntfy") == ["", None]
+    # 다른 값으로 돌리고 싶으면 이름이 다른 변수로 명시한다.
+    assert _conftest_env(tmp_path, WATCHDOG_PLUGIN_PATH="/elsewhere",
+                         WATCHDOG_TEST_PLUGIN_PATH="/other",
+                         WATCHDOG_TEST_PLUGINS="ntfy") == ["/other", "ntfy"]
+
+
+def test_core_suite_needs_no_external_plugin(tmp_path):
+    """관제소 스위트의 바깥 플러그인 경로 기본값은 **빈 값**이다(4단계 판 A, 결정 1083.12) — 발행본에는 형제
+    개인 디렉터리가 없고, 핵심 테스트는 개인 플러그인 없이 초록이어야 한다. 루트 conftest 의 코드(독스트링·
+    주석 밖)에는 개인 디렉터리 이름이 없다 — 개인 쪽은 제 conftest 가 켠다."""
+    import ast
+    assert _conftest_env(tmp_path)[0] == ""
+    tree = ast.parse((WD / "conftest.py").read_text(encoding="utf-8"))
+    docs = {id(n.body[0].value) for n in ast.walk(tree)
+            if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+            and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+    lits = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+            and isinstance(n.value, str) and id(n) not in docs]
+    assert not [v for v in lits if "watchdog-personal" in v], "루트 conftest 가 개인 디렉터리를 가리킨다"
+
+
+def test_personal_conftest_turns_on_its_own_path():
+    """개인 쪽 conftest 는 루트 conftest 를 싣기 **전에** 제 디렉터리를 바깥 경로로 켠다 — 안 켜면 개인
+    테스트가 제 플러그인 없는 콘솔을 잰다. 부르는 쪽이 명시한 값이 이긴다(`setdefault`)."""
+    from helpers import skip_without_personal
+    src = skip_without_personal("conftest.py").read_text(encoding="utf-8")
+    assert 'os.environ.setdefault("WATCHDOG_TEST_PLUGIN_PATH", _HERE)' in src
+    assert src.index("WATCHDOG_TEST_PLUGIN_PATH") < src.index("exec_module(_root)")
+
+
+# ── 사이트 설정 고정(이슈 #1050, 3단계 판 A) ───────────────────────────────
+# `config` 의 상수는 import 때 site.toml 에서 값을 받는다. 스위트가 사용자의 `~/.watchdog/site.toml`
+# 이나 물려받은 `WATCHDOG_SITE` 를 읽으면 기본값 테스트가 머신마다 갈린다 — 그래서 없는 파일로 고정한다.
+
+def _conftest_site(tmp_path, **extra):
+    import json
+    import subprocess
+    import sys
+    code = ("import json, os, conftest\n"
+            "print(json.dumps(os.environ.get('WATCHDOG_SITE')))\n")
+    env = _clean_env(tmp_path, **extra)
+    for k in ("WATCHDOG_SITE", "WATCHDOG_TEST_SITE"):
+        if k not in extra:
+            env.pop(k, None)
+    p = subprocess.run([sys.executable, "-c", code], cwd=WD, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_root_conftest_pins_site_to_missing_file(tmp_path):
+    import os
+    real = tmp_path / "inherited-site.toml"
+    real.write_text('[console]\nbind = "192.0.2.1"\n', encoding="utf-8")
+    for extra in ({}, {"WATCHDOG_SITE": str(real)}):
+        got = _conftest_site(tmp_path, **extra)
+        assert got and got != str(real), got           # 물려받은 값은 안 쓴다
+        assert not os.path.exists(got), got             # 없는 파일 — 사이트 설정 없음
+    # 다른 값으로 돌리고 싶으면 이름이 다른 변수로 명시한다.
+    assert _conftest_site(tmp_path, WATCHDOG_SITE="/elsewhere",
+                          WATCHDOG_TEST_SITE=str(real)) == str(real)

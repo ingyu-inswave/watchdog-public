@@ -1,0 +1,10 @@
+[Unit]
+Description=주간 현황 초안 — 매주 목 08:20(KST)
+
+[Timer]
+OnCalendar=Thu *-*-* 08:20:00
+Persistent=true
+Unit=weekly-report.service
+
+[Install]
+WantedBy=timers.target

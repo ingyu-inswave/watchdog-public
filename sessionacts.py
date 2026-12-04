@@ -1,0 +1,295 @@
+"""sessionacts — 이슈 화면 세션 대화 패널의 조작 몸통(이슈 #2112 판 2, 설계 5.6·5.7·5.8·5.13).
+
+라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 일곱 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
+카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기. 글을 넣는 갈래는 모두
+`sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
+
+- 카드 답 꼴(설계 5.6-4)은 서버가 짓는다(`card_answers`, 계획 P7) — 화면은 고른 라벨·차례·「다른 답」 글만 보낸다.
+- 카드 행 찾기는 한 규칙 `permask.card_of`(F8) — 붙박이 그리기도 같은 것을 쓴다.
+- 등록부를 못 읽었으면(`registry` None) 멈춤·끄기는 판정하지 않는다(F7, `sessionctl` 이 502). 끄고 답 보내기의 사라짐 확인은
+  부를 수 있는 등록부(`sessguard.registry_rows`)를 0.5초마다 다시 읽는다.
+- 팀 모드는 조작이 없다 — 404(설계 5.13). 이 모듈은 GET 에서 부르지 않는다. 오류 꼴은 `sessionchat` 보내기와 같은
+  `(코드, {"error": 글})` 이다(R2).
+"""
+import datetime
+import json
+import threading
+
+import dispatch
+import peersock
+import permask
+import sessguard
+import sessionchat
+import sessionctl
+import sessionwake
+import tracker
+import transcript
+
+OPS = ("stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw")
+TEAM_OFF = "팀 모드에선 패널 조작이 없다"
+NO_OP = "없는 조작이다"
+NOHOOK = "이 세션은 관제소 답을 바로 못 받는다 — 「끄고 답 보내기」를 쓴다"
+NO_CARD = "답할 질문 카드가 없다 — 세션이 이미 카드를 넘겼다"
+CARD_MISSING = "그 카드 요청을 못 찾았다 — 화면을 다시 그려 본다"
+BAD_PICKS = "답 꼴이 맞지 않는다"
+NOT_GONE = "못 보냈다 — 세션이 아직 꺼지지 않았다"
+NO_CHAT = "그 글을 못 찾았다"
+ONLY_LOST = "전달 안 됨인 글만 다시 보낸다"
+NONE_TEXT = "(하나도 안 고름)"
+
+_resend_lock = threading.Lock()        # 다시 보내기 확인과 새 행 쓰기를 한 콘솔 안에서 한 번에 — 두 번 눌러도 새 행은 하나
+
+
+# ── 카드 답 꼴(설계 5.6-4·5) ──────────────────────────────────────────────────
+
+def _labels(q):
+    return [o.get("label") for o in (q.get("options") or []) if isinstance(o, dict) and isinstance(o.get("label"), str)]
+
+
+def card_answers(questions, picks):
+    """고른 것 → CLI 꼴 답 dict `{물음 글: 답}`(늘 dict). `picks = {"<qi>": {"labels": [...], "other": str, "none": bool}}`.
+    하나 고름은 원래 라벨 하나 또는 「다른 답」 글 하나, 여러 개 고름은 고른 차례대로 「, 」로 잇고 「다른 답」 글을 끝에,
+    「하나도 안 고름」(여러 개 고름만)은 `""`. 물음마다 답이 없거나, 보기에 없는(또는 겹친) 라벨이거나, 「다른 답」 글이
+    비었거나, 하나 고름에 둘 이상이거나, 「하나도 안 고름」과 고름이 함께면 `ValueError`. 「다른 답」을 안 골랐으면 `other`
+    키를 싣지 않는다(빈 글은 「빈 다른 답」이다)."""
+    if not isinstance(questions, list) or not questions:
+        raise ValueError("물음이 없다")
+    if not isinstance(picks, dict):
+        raise ValueError("고른 것이 객체가 아니다")
+    out = {}
+    for i, q in enumerate(questions):
+        if not isinstance(q, dict) or not isinstance(q.get("question"), str):
+            raise ValueError(f"물음 {i} 꼴이 아니다")
+        p = picks.get(str(i))
+        if not isinstance(p, dict):
+            raise ValueError(f"물음 {i} 에 답이 없다")
+        labels = p.get("labels") or []
+        if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+            raise ValueError(f"물음 {i} 의 라벨 꼴이 아니다")
+        known = _labels(q)
+        if any(x not in known for x in labels) or len(set(labels)) != len(labels):
+            raise ValueError(f"물음 {i} 에 보기에 없거나 겹친 라벨이 있다")
+        other = p.get("other")
+        if other is not None:
+            if not isinstance(other, str) or not other.strip():
+                raise ValueError(f"물음 {i} 의 「다른 답」 글이 비었다")
+            other = other.strip()
+        none = p.get("none") is True
+        picked = labels + ([other] if other is not None else [])
+        if q.get("multiSelect") is True:
+            if none and picked:
+                raise ValueError(f"물음 {i} 에 「하나도 안 고름」과 고른 것이 함께 있다")
+            if not none and not picked:
+                raise ValueError(f"물음 {i} 에 답이 없다")
+            out[q["question"]] = ", ".join(picked)
+        else:
+            if none or len(picked) != 1:
+                raise ValueError(f"물음 {i} 는 하나만 고른다")
+            out[q["question"]] = picked[0]
+    return out
+
+
+def card_text(questions, answers):
+    """마감 뒤 답·끄고 답 보내기의 새 글 본문(설계 5.6-5) — 「질문 카드 「<첫 물음 header>」에 대한 사용자 답:」 + 물음마다
+    `\\n- <물음> → <답 또는 (하나도 안 고름)>`. 표지 머리와 `NOTE` 는 `sessionchat.send`(`chat_body`)가 단다."""
+    head = str((questions[0] if questions and isinstance(questions[0], dict) else {}).get("header") or "").strip()
+    out = f"질문 카드 「{head}」에 대한 사용자 답:" if head else "질문 카드에 대한 사용자 답:"
+    for q in questions:
+        a = answers.get(q["question"], "")
+        out += f"\n- {q['question']} → {a if a else NONE_TEXT}"
+    return out
+
+
+# ── 조작 ──────────────────────────────────────────────────────────────────────
+
+def _one(fields, key):
+    return sessionchat._one(fields, key)
+
+
+def _hms(stamp):
+    """로컬 `%Y-%m-%dT%H:%M:%S` 글 → `HH:MM:SS`(없으면 "")."""
+    return str(stamp or "")[11:19]
+
+
+_QUEUE_TYPES = ("queue-operation", transcript.PROCESS_END)
+
+
+def _queue_rows(path):
+    """기록 파일 전체의 큐 행과 프로세스 끝 행(`transcript.PROCESS_END`, D4)(파일 순서) — 못 읽으면 None. 그 줄만 JSON 으로
+    푼다(끄기 한 번의 비용)."""
+    out = []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                if b"queue-operation" not in line and transcript.PROCESS_END.encode() not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("type") in _QUEUE_TYPES:
+                    out.append(r)
+    except OSError:
+        return None
+    return out
+
+
+def _kill_rows(path, rows):
+    """끄기가 넘길 행 — 큐 행은 기록 전체에서, 그 밖은 꼬리에서. 안 읽은 글 FIFO(`transcript.unread_queue`)는 꼬리만 받으면
+    꼬리 앞 enqueue 의 짝 dequeue 가 꼬리 안의 엉뚱한 글을 뺀다(Task 5 넘김). 큐 행을 앞에 두어도 지금 턴(`turns` 의 마지막
+    턴)은 꼬리 행이 정한다. 프로세스 끝 행도 큐 행과 함께 전체에서 읽고 꼬리의 같은 행은 뺀다 — 뒤에 다시 붙으면 큐를 또 비운다.
+    전체를 못 읽으면 꼬리 그대로."""
+    q = _queue_rows(path) if path else None
+    if q is None:
+        return rows
+    return q + [r for r in rows if not (isinstance(r, dict) and r.get("type") in _QUEUE_TYPES)]
+
+
+def _picks(fields):
+    raw = _one(fields, "picks")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ValueError("고른 것이 JSON 이 아니다") from None
+
+
+def _bad(e):
+    return 400, {"error": f"{BAD_PICKS} — {e}"}
+
+
+def _chat_row(conn, iid, sid, mid):
+    if not mid:
+        return None
+    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=? ORDER BY id DESC LIMIT 1",
+                     (int(iid), sid, mid)).fetchone()
+    return dict(r) if r is not None else None
+
+
+def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resume, lookup=peersock.lookup,
+        post=dispatch.post_chat, stop_session=None, on_woke=None, path_for=transcript.path_for,
+        tail=transcript.tail_rows, wait_gone=sessionctl.wait_gone, guard=None, now=None):
+    """패널 조작 한 번 → `(HTTP 코드, 응답 dict)`. `op` ∈ `OPS`, `fields` 는 urlencoded 폼(`sid`, `card`·`kill-answer` 은
+    `picks`(JSON), `resend`·`withdraw` 는 `mid`). `registry` 는 등록부 행 목록(못 읽었으면 None), `guard` 는 콘솔의 산 세션
+    하나 가드(`send` 에 넘긴다, F6). `stop_session` 이 None 이면 `sessionctl.kill` 이 부를 때 `dispatch.stop_session` 을
+    찾는다. `now` 는 epoch 초."""
+    if sessionchat._team():
+        return 404, {"error": TEAM_OFF}
+    if op not in OPS:
+        return 404, {"error": NO_OP}
+    sid = _one(fields, "sid")
+    mine, err = sessionchat._check_sid(conn, iid, sid, agents, agents_err)
+    if err:
+        return err
+    at = None if now is None else datetime.datetime.fromtimestamp(now)
+    bg0 = mine[sid].get("bg_id") or ""
+    reg_row = sessionchat._reg_of(registry, sid, bg0)
+    bg = bg0 or (reg_row or {}).get("bg") or sid[:8]
+    path = path_for(sid) or ""
+    rows = tail(path) if path else []
+
+    def send(text, **kw):
+        return sessionchat.send(conn, iid, {"sid": [sid], "text": [text]}, [], agents=agents, agents_err=agents_err,
+                                agents_all=agents_all, resume=resume, lookup=lookup, post=post, now=now, guard=guard,
+                                on_woke=on_woke, **kw)
+
+    def kill():
+        held = [c for c in tracker.session_chats(conn, iid, sid) if c.get("state") == "held"]
+        code, obj = sessionctl.kill(conn, iid, sid, bg, reg_row=reg_row, rows=_kill_rows(path, rows), held=held,
+                                    stop_session=stop_session)
+        if code == 200 and obj.get("ok"):
+            sessionchat.end_grace(sid)         # 끈 세션 — 깨우기 성공 뒤 유예가 다음 깨우기를 막지 않는다(D5)
+        return code, obj
+
+    def card():
+        """→ (오류 | None, 질문들, 카드 행 | None). 질문 꼴은 `card_answers` 가 잰다."""
+        got = permask.card_of(conn, sid, rows, now=at)
+        if got is None:
+            return (409, {"error": NO_CARD}), None, None
+        tool, row = got
+        inp = tool.get("input")
+        return None, (inp.get("questions") if isinstance(inp, dict) else None), row
+
+    if op == "stop":
+        return sessionctl.stop(conn, iid, sid, reg_row=reg_row, rows=rows, path=path)
+    if op == "stop/cancel":
+        return sessionctl.cancel(conn, iid, sid, rows=rows)
+    if op == "kill":
+        return kill()
+    def late_answered(rid, why):
+        got = permask.get(conn, rid) or {}
+        return 200, {"late": "answered", "by": "terminal" if why == "terminal" else "panel",
+                     "at": _hms(got.get("answered_at"))}
+
+    def answer_row(row, qs, answers):
+        """훅 행이 있는 카드에 답한다 — 한 문장 답, 먼저 답함은 늦음, 마감 지남은 행을 잡은 쪽만 새 글(R6)."""
+        ok, why = permask.answer_card(conn, row["id"], answers, now=at)
+        if ok:
+            return 200, {"ok": True, "state": "answered"}
+        if why in ("answered", "terminal"):
+            return late_answered(row["id"], why)
+        if why != "expired":
+            return 409, {"error": CARD_MISSING}
+        # 마감 지남 — 훅이 deny 로 턴을 끝냈다. 답을 새 글로(설계 5.6-5). 두 번 누름·두 패널은 잡기 한 문장이 가른다
+        before = (permask.get(conn, row["id"]) or {}).get("answered_at")
+        if not permask.claim_late(conn, row["id"], answers, now=at):
+            return late_answered(row["id"], "answered")
+        code, obj = send(card_text(qs, answers))
+        if code != 200 and not obj.get("mid"):          # 글도 행도 안 남았다 — 다시 누를 수 있게 놓는다
+            permask.unclaim_late(conn, row["id"], before)
+        return code, {**obj, "as": "message"}
+
+    if op in ("card", "kill-answer"):
+        err, qs, row = card()
+        if err:
+            return err
+        if op == "card" and row is None:
+            return 409, {"error": NOHOOK, "nohook": True}
+        try:
+            answers = card_answers(qs, _picks(fields))
+        except ValueError as e:
+            return _bad(e)
+        if row is not None:                    # 훅 행이 있으면 끄지 않는다 — 끄고 답 보내기는 훅 없는 카드만(설계 5.6-6)
+            return answer_row(row, qs, answers)
+        text = card_text(qs, answers)
+        # 끄기는 되돌릴 수 없다 — 끈 뒤의 이어 띄우기를 가드가 막을 길이면 끄지 않고 거절한다(카드가 그대로 남는다, 최종 리뷰 I1).
+        # 가드는 대상 세션 자신을 「다른 산 세션」으로 세지 않는다(`sessguard.check_start` 의 caller)
+        if guard is not None:
+            why = guard(conn, sessionchat._who(mine[sid], sid), True)
+            if why:
+                return 409, {"error": why}
+        code, obj = kill()
+        if code != 200:
+            return code, obj
+        if obj.get("late") != "gone" and not wait_gone(sid, registry=sessguard.registry_rows):
+            return 409, {"error": NOT_GONE, "keep": text}
+        code, obj = send(text)
+        if code != 200 and not obj.get("mid"):          # 끈 뒤 보내기가 거절됐다 — 카드는 내려갔으니 답 글을 돌려준다
+            return code, {**obj, "keep": text}
+        return code, obj
+    if op == "resend":
+        with _resend_lock:
+            old = _chat_row(conn, iid, sid, _one(fields, "mid"))
+            if old is None:
+                return 409, {"error": NO_CHAT}
+            chats = tracker.session_chats(conn, iid, sid)
+            if any(c.get("resend_of") == old["id"] for c in chats):
+                return 200, {"late": "resent"}
+            running = sessionwake.running(sid)
+            kills = [k for k in tracker.session_ctls(conn, sid) if k.get("kind") == "kill"]
+            lad = transcript.ladders(rows, chats, alive=None if reg_row is None else bool(reg_row), waking=running,
+                                     forwarding=running, kills=kills).get(old["mid"]) or {}
+            if lad.get("st") != "lost":
+                return 409, {"error": ONLY_LOST}
+            return send(old.get("text") or "", fids=old.get("fids") or "", resend_of=old["id"])
+    # withdraw — 넘기기 일과의 경합은 held 조건 한 문장(`set_session_chat_state` only_from)이 가른다(결정 48·59)
+    old = _chat_row(conn, iid, sid, _one(fields, "mid"))
+    if old is None:
+        return 409, {"error": NO_CHAT}
+    if tracker.set_session_chat_state(conn, old["id"], "withdrawn", only_from="held") == 1:
+        return 200, {"ok": True, "state": "withdrawn"}
+    now_row = _chat_row(conn, iid, sid, old["mid"]) or old
+    if now_row.get("state") == "withdrawn":
+        return 200, {"ok": True, "state": "withdrawn"}
+    if now_row.get("state") == "failed":
+        return 200, {"late": "failed", "at": _hms(now_row.get("updated"))}
+    return 200, {"late": "delivered", "at": _hms(now_row.get("updated"))}

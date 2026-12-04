@@ -1,0 +1,8 @@
+[Unit]
+Description=STT inbox → 관제소 업로드(Syncthing 수신분 인제스트)
+After=console.service
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+ExecStart=@WD_DIR@/plugins/meetings/bin/stt-ingest

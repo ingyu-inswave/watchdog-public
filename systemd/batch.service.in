@@ -1,0 +1,23 @@
+[Unit]
+Description=관제소 배치 실행 — due 잡의 세션을 띄운다
+
+[Service]
+@PATH_ENV@
+# 출처(이슈 #619) — 이 유닛이 남기는 이슈 로그를 `batch` 로 세운다. 안 세우면
+# `tracker._src_now()` 가 `direct` 로 떨어져 **정상 경로마다 「⚠ 직접」 경고
+# 글리프**가 붙는다(설계가 피하려던 바로 그 거짓 양성). **유닛 파일 밖에서는
+# 절대 세우지 마라** — 세션이 export 하면 그 세션의 모든 이슈·로그가 batch 로
+# 둔갑한다(`_src_now` 가 세션 id 보다 이 env 를 먼저 본다).
+Environment=WATCHDOG_BATCH_JOB=batch
+Type=oneshot
+WorkingDirectory=@DEPLOY_DIR@
+Environment=WATCHDOG_RELAY_SSH=localhost
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+EnvironmentFile=-%h/.watchdog/jira-cred
+# console.service 와 **같은 env**(`WATCHDOG_RELAY_SSH`, jira-cred)를 준다 — 한쪽에만 설정하면
+# 두 front-door 가 다른 ssh 대상을 보게 된다(독립 리뷰 Minor).
+ExecStart=@DEPLOY_DIR@/batch.py
+TimeoutStartSec=3min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

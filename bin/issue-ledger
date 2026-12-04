@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""issue-ledger — 조정자가 계획 원장을 조정 이슈 본문에 쓴다(이슈 #841).
+
+    bin/issue-ledger <이슈번호> --file <원장.md>
+
+원장은 조정 이슈(태그 「조정」) 본문의 마커 구획(`<!-- 계획원장:시작 -->` …
+`<!-- 계획원장:끝 -->`)이다 — 구획을 넣거나 통째로 교체하고 마커 밖 본문은 건드리지 않는다.
+파일에는 **표만** 적는다(`## 계획 원장` 머리는 맨 앞에 한 줄 있어도 되고, 마커는 싣지 않는다).
+빈 줄과 그 머리 말고는 모든 줄이 반각 `|` 로 시작해야 한다 — 설명 글·코드 펜스·다른 구획의 마커 줄이나
+앞 파이프가 빠진 행·전각 `｜` 행은 「표 밖 줄이다」 로 거절한다(말없이 건너뛰면 행이 사라진다).
+오류의 줄 번호는 이 파일의 줄 번호다:
+
+    | 조각 | 합격선 요약 | 의존 | 파일 영역 | 모델 | 상태 |
+    |---|---|---|---|---|---|
+    | #901 | 원장 헬퍼와 CLI | — | claude-home:tools/watchdog/issues.py | opus·high | 머지 |
+    | #902 | 발사 가드 | #901 | claude-home:tools/watchdog/sessionchat.py | opus·max | 발사 |
+
+- 조각 칸은 `#번호`, 이슈를 만들기 전(상태 「계획」)에는 `안번호`. 의존 칸은 `—` 또는 `#a, #b`.
+- 모델 칸은 `모델·effort`(모델 opus·sonnet·fable, effort low·medium·high·xhigh·max) — 「기본」은 없다.
+- 상태는 계획·대기·발사·닫힘·머지·막힘·버림. 파일 영역은 `저장소:상대경로` — 저장소 안 상대 경로만
+  받는다(`~/…`·`/home/…` 같은 절대 경로와 `..` 구간은 거절한다).
+- 40행·6,000자까지(본문은 발사문마다 붙는다).
+
+형식이 어긋나면 서버가 행 번호와 사유를 담아 거절하고 아무것도 쓰지 않는다. 관제소는 원장을
+고치지 않는다 — 조정자 혼자 쓴다(두 쪽이 같은 표를 고치면 서로 덮어써 갱신을 잃는다).
+재호출은 구획을 덮어쓴다 — 표를 통째로 다시 보낸다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS`(기본값은
+config.OPS_SVC_BASE) — issue-scope 와 같은 관례다."""
+import os
+import re
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+USAGE = "usage: issue-ledger <이슈번호> --file <원장.md>"
+# 서버의 거절 사유(첫 줄 + 오류 줄 20줄까지)를 다 보여 준다 — 300자에서 자르면 고칠 곳이 둘쯤만
+# 보여 왕복이 늘고, 본문은 서버가 줄 수를 묶은 평문이라 길이가 갇혀 있다.
+MAX_REASON_CHARS = 4000
+
+
+def parse_args(argv):
+    """(이슈번호, 파일 경로). 꼴이 어긋나면 usage 로 죽는다 — 조용한 오해석보다 시끄러운 실패가
+    낫다(issue-scope 와 같은 판단). 번호는 아스키 숫자만 받는다(`isdecimal` 함정 — 긴 숫자에서
+    `int()` 가 던진다)."""
+    args = argv[1:]
+    if (len(args) != 3 or args[1] != "--file"
+            or not re.fullmatch(r"[0-9]{1,9}", args[0])):
+        sys.exit(USAGE)
+    return int(args[0]), args[2]
+
+
+def main(argv):
+    iid, path = parse_args(argv)
+    try:
+        # utf-8-sig — BOM 이 붙은 파일(윈도 편집기)의 첫 줄이 `\ufeff## 계획 원장` 이면 서버가 엉뚱한
+        # 사유로 거절한다. BOM 이 없으면 utf-8 과 같다.
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except (OSError, ValueError) as e:
+        sys.exit(f"원장 파일을 못 읽었다: {e}")
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        with cli_request("issue-ledger", f"/issues/{iid}/ledger", data=text.encode("utf-8"), method="POST",
+                         timeout=30, resolved=(token, base)) as resp:
+            print(resp.read().decode("utf-8", "replace").strip())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"기록하지 못했다 {e.code}: "
+                 f'{e.read().decode("utf-8", "replace").strip()[:MAX_REASON_CHARS]}')
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

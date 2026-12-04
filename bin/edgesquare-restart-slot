@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# edgesquare-restart-slot <slot> [--force]
+# hung 슬롯(JVM 생존 + 포트 무응답) 재기동. watchdog 콘솔 버튼이 부른다
+# (home 플러그인 `home_ops` 의 `edgesquare-restart-slot`, SLOT_SSH 호스트의 ~/bin 에 배포).
+#
+# 안전 가드 — 순서대로 전부 통과해야 재기동이 시작된다:
+#  1. registry 에 등록된 슬롯만. 워크트리 경로도 실재해야 한다.
+#  2. 이 머신에 그 워크트리의 JVM 이 실제로 있어야 한다 — 탐지 호스트와 실행
+#     호스트는 같아야 하고(2026-08-05 리뷰 C-2), 없는 것을 재기동하면 꺼진 슬롯을
+#     멋대로 켜는 버튼이 된다.
+#  3. 포트가 응답하면 hung 이 아니다 — 거부(--force 로만 우회). ntfy 액션은 만료
+#     없이 폰에 남으므로(2026-08-06 재리뷰 N-1), 몇 시간 뒤 탭했을 때 이미 회복된
+#     슬롯을 죽이는 것을 여기서 막는다.
+#  4. down 후 JVM 소멸을 확인한 뒤에만 up — H2/Nitrite 파일 잠금이 살아있는 채
+#     재기동하면 두 번째 부팅이 잠금 경합으로 죽는다(dev-up 주석의 race).
+#
+# 콘솔 dispatch.run_op 은 timeout 60초로 ssh 를 끊는다 — 재기동 본체(--execute)는
+# setsid 로 떼어 즉시 반환하고, 진행은 ~/.watchdog/restart-slot-<N>.log 에 남긴다.
+# 실패해도 알림을 따로 쏘지 않는다: watch.timer 가 5분 주기로 같은 hung 을 다시
+# 잡아 알리므로 폐루프가 이미 있다.
+set -euo pipefail
+
+REG="$HOME/.claude/project-configs/EdgeSquare/devhome/registry.json"
+MAIN_REPO="$HOME/git/EdgeSquare"
+LOG_DIR="$HOME/.watchdog"
+
+usage() { echo "사용법: edgesquare-restart-slot <slot 0-9> [--force]" >&2; exit 2; }
+
+SLOT="" ; FORCE=0 ; EXECUTE=0
+for arg in "$@"; do
+  case "$arg" in
+    --force) FORCE=1 ;;
+    --execute) EXECUTE=1 ;;
+    -h|--help) usage ;;
+    *) [[ "$arg" =~ ^[0-9]$ ]] || usage; SLOT="$arg" ;;
+  esac
+done
+[[ -n "$SLOT" ]] || usage
+
+# registry 에서 worktree·base_port 해석 (jq 의존 회피 — python3 는 항상 있다)
+read -r WORKTREE PORT < <(python3 - "$REG" "$SLOT" <<'EOF'
+import json, sys
+try:
+    reg = json.load(open(sys.argv[1]))
+except (OSError, json.JSONDecodeError):
+    sys.exit(3)
+s = reg.get("slots", {}).get(sys.argv[2])
+if not s or not s.get("worktree") or not s.get("base_port"):
+    sys.exit(3)
+print(s["worktree"], s["base_port"])
+EOF
+) || { echo "⚠️ 거부: 슬롯 $SLOT 은 registry 에 없다 ($REG)" >&2; exit 1; }
+
+[[ -d "$WORKTREE" ]] || { echo "⚠️ 거부: 워크트리가 없다 — $WORKTREE" >&2; exit 1; }
+
+# 이 머신에서 그 워크트리로 도는 JVM (collectors.HOST_PROBE 와 같은 판별식).
+# comm 확인이 필수다 — cmdline 문자열 매칭만으로는 같은 문자열을 품은 무관 프로세스
+# (예: 이 판별식을 인용한 진단 셸)가 슬롯 JVM 으로 잡힌다. 2026-08-08 첫 실행에서
+# 실측: 검증 셸 자신(pgrep…grep WEBSQUARE_HOME 을 cmdline 에 담은 bash)이 pids 에
+# 섞였다. 존재 판정 오탐은 무해하지만 --execute 의 소멸 확인이 그 프로세스를
+# 기다리다 up 을 거부할 수 있다. 글로벌 교훈 "탐지는 스캔 자신의 파이프라인을
+# 잡는다"의 재현 — 실행 파일 이름(comm)이 java 인 것만 슬롯 JVM 으로 인정한다.
+slot_jvm_pids() {
+  pgrep -af java 2>/dev/null | grep -F "WEBSQUARE_HOME=$WORKTREE/" | awk '{print $1}' |
+  while read -r p; do
+    [[ "$(cat "/proc/$p/comm" 2>/dev/null)" == "java" ]] && echo "$p"
+  done
+  return 0
+}
+
+if [[ "$EXECUTE" -eq 0 ]]; then
+  pids="$(slot_jvm_pids || true)"
+  if [[ -z "$pids" ]]; then
+    echo "⚠️ 거부: 이 머신에 슬롯 $SLOT ($WORKTREE) JVM 이 없다 — 재기동할 대상이 없다" >&2
+    exit 1
+  fi
+  if [[ "$FORCE" -eq 0 ]] && curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/"; then
+    echo "⚠️ 거부: 포트 $PORT 가 응답한다 — hung 이 아니다 (--force 로만 우회)" >&2
+    exit 1
+  fi
+  mkdir -p "$LOG_DIR"
+  LOG="$LOG_DIR/restart-slot-$SLOT.log"
+  setsid -f "$0" "$SLOT" --execute >> "$LOG" 2>&1 < /dev/null
+  echo "✅ 슬롯 $SLOT 재기동 시작 (JVM $(echo "$pids" | tr '\n' ' ')→ down→up). 로그: $LOG"
+  exit 0
+fi
+
+# ── --execute: down → 소멸 확인 → up ─────────────────────────────────────────
+echo "── $(date '+%F %T') 슬롯 $SLOT 재기동 시작 (worktree $WORKTREE, port $PORT)"
+# 마킹 세션(_mark_observe.js)은 재기동을 견디는 것이 계약이다 — 사용자가 라운드 안에서
+# 승인해 여기까지 온다(EdgeSquare tools/mark/CLAUDE.md 백엔드 재기동). 여기서 창을 닫으면
+# 사용자의 미제출 배치·status 배지가 사라진다. 종료(관제소 /infra 종료 버튼·bin/dev-down
+# 직접)는 플래그 없이 그대로 내린다 — 그쪽은 재기동이 아니라 종결이다.
+DEV_DOWN_KEEP_MARK=1 "$MAIN_REPO/bin/dev-down" "$SLOT" || echo "dev-down rc=$? — 아래 소멸 확인이 판정한다"
+
+for _ in $(seq 1 30); do
+  [[ -z "$(slot_jvm_pids || true)" ]] && break
+  sleep 1
+done
+remain="$(slot_jvm_pids || true)"
+if [[ -n "$remain" ]]; then
+  echo "❌ 실패: dev-down 후 30초가 지나도 JVM 이 남아 있다 (pid: $remain) — up 하지 않는다"
+  exit 1
+fi
+echo "JVM 소멸 확인 — dev-up 시작"
+cd "$WORKTREE" && bin/dev-up
+echo "── $(date '+%F %T') dev-up 반환 (detached — 부팅 로그는 devhome/slot-$SLOT)"

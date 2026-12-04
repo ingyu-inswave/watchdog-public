@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""steward — 이슈 정리 세션의 CLI(이슈 #914). 정책 검사는 관제소가 한다.
+
+    steward sheet [--json]
+    steward launch <번호> --why "<근거>" [--deps keep|drop] [--prio high]
+    steward close <번호> --kind dup|done|void [--ref <#N 또는 커밋>] --why "<근거>"
+    steward merge <번호,번호,...> --title "<제목>" --body-file <경로> --why "<근거>"
+    steward dep <번호> --on <먼저 할 번호> --why "<근거>"
+    steward defer <번호> --why "<메모의 어느 줄>"
+    steward human <번호> --hint claude|me|drop --why "<이유>"
+    steward size <번호> S|M|L
+    steward done
+
+여기서는 인자의 꼴만 본다 — 실행권·후보·크기·하루 상한 같은 정책은 전부 관제소(`steward.check`)가
+재고, 이 스크립트는 폼으로 실어 보내고 답을 종료 코드로 옮길 뿐이다. 토큰은 `WATCHDOG_TOKEN` 또는
+`~/.watchdog/token`, 주소는 `WATCHDOG_OPS`(기본값은 config.OPS_SVC_BASE) — `bin/issue-*` 와 같은
+계약이다. 출처 헤더는 `cli:steward` 다 — 관제소가 실행권·정책 검사를 통과시킨 뒤에만 출처를
+`steward` 로 바꾼다.
+
+종료 코드:
+  0 받아들임(HTTP 200). stdout 에 관제소가 준 한 줄(`sheet` 는 sheet 본문, `--json` 이면 JSON).
+  1 거절(관제소가 4xx 로 답했다 — 정책·실행권·하루 상한·토큰). stdout 에 사유 한 줄.
+  2 사용법 — 보내기 전에 끝난다(인자 꼴·토큰 없음·본문 파일을 못 읽음). 사유는 stderr.
+  3 쓸 만한 답을 못 받았다 — 못 닿음·시간 초과·답이 끊김·5xx·JSON 이 아닌 답(이 라우트가 없는 옛
+    관제소). 사유는 stderr. 보낸 행동이 반영됐을 수도 있으니 `sheet` 로 확인한 뒤 다시 부른다
+    (같은 이슈에 두 번 효과가 나지 않게 관제소가 행동마다 후보를 다시 확인한다).
+  관제소의 오류 답(5xx)을 「거절」로 적지 않는다 — 정책이 답한 것이 아니다(`bin/coord-launch` 와 같다)."""
+import argparse
+import http.client
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+# 폼으로 실리는 인자 이름 — 관제소(`steward.check`)가 읽는 이름과 같다. 병합 본문(`body`)은 파일에서 읽는다.
+FIELDS = ("iid", "why", "deps", "prio", "kind", "ref", "ids", "title", "on", "hint", "size")
+# 발사는 관제소가 `claude agents` 조회와 세션 띄우기까지 한 요청 안에서 한다.
+TIMEOUT_SEC = 120
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="steward", description="이슈 정리 세션 CLI(이슈 #914)")
+    sub = p.add_subparsers(dest="action", required=True)
+    s = sub.add_parser("sheet")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("launch")
+    s.add_argument("iid")
+    s.add_argument("--why", required=True)
+    s.add_argument("--deps", choices=("keep", "drop"))
+    s.add_argument("--prio", choices=("high",))
+    s = sub.add_parser("close")
+    s.add_argument("iid")
+    s.add_argument("--kind", required=True, choices=("dup", "done", "void"))
+    s.add_argument("--ref", default="")
+    s.add_argument("--why", required=True)
+    s = sub.add_parser("merge")
+    s.add_argument("ids")
+    s.add_argument("--title", required=True)
+    s.add_argument("--body-file", required=True)
+    s.add_argument("--why", required=True)
+    s = sub.add_parser("dep")
+    s.add_argument("iid")
+    s.add_argument("--on", required=True)
+    s.add_argument("--why", required=True)
+    s = sub.add_parser("defer")
+    s.add_argument("iid")
+    s.add_argument("--why", required=True)
+    s = sub.add_parser("human")
+    s.add_argument("iid")
+    s.add_argument("--hint", required=True, choices=("claude", "me", "drop"))
+    s.add_argument("--why", required=True)
+    s = sub.add_parser("size")
+    s.add_argument("iid")
+    s.add_argument("size", choices=("S", "M", "L"))
+    sub.add_parser("done")
+    return p
+
+
+def form_of(ns):
+    """argparse 결과 → 관제소에 보낼 폼. 빈 값은 싣지 않는다. 병합은 본문 파일을 읽어 싣는다."""
+    form = {k: str(getattr(ns, k)) for k in FIELDS if getattr(ns, k, None)}
+    if ns.action == "merge":
+        with open(ns.body_file, encoding="utf-8") as f:
+            form["body"] = f.read()
+    return form
+
+
+def post(action, form, src=None):
+    """(HTTP 코드, 본문 글) — 4xx·5xx 도 본문을 읽어 돌려준다. 못 닿았거나 본문이 끊기면 예외를 올린다
+    (오류 응답의 본문을 읽다 끊기는 것도 — 부르는 쪽이 한 자리에서 3 으로 접는다)."""
+    try:
+        with cli_request("steward", f"/api/steward/{action}",
+                         data=urllib.parse.urlencode(form).encode("utf-8"), method="POST",
+                         headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         timeout=TIMEOUT_SEC, resolved=src) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+
+
+def reason(obj):
+    """관제소 답의 사유 한 줄 — `msg`(이 라우트) 또는 `error`(라우트 표의 403·413). 둘 다 없으면 JSON 그대로."""
+    return " ".join(str(obj.get("msg") or obj.get("error")
+                        or json.dumps(obj, ensure_ascii=False)).split())
+
+
+def fail(code, why):
+    print(why, file=sys.stderr)
+    return code
+
+
+def main(argv):
+    ns = build_parser().parse_args(argv[1:])     # 사용법 오류는 argparse 가 2 로 끝낸다
+    token, base = cli_token()
+    if not token:
+        return fail(2, "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    try:
+        form = form_of(ns)
+    except (OSError, UnicodeDecodeError) as e:
+        return fail(2, f"본문 파일을 못 읽었다: {e}")
+    base = base.rstrip("/")
+    try:
+        code, text = post(ns.action, form, (token, base))
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+        return fail(3, f"관제소에 닿지 못했다({base}): {e}")
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if not isinstance(obj, dict):
+        return fail(3, f"관제소 답이 JSON 이 아니다(HTTP {code}): {text.strip()[:200]}")
+    if code == 200:
+        if ns.action == "sheet":
+            print(json.dumps(obj.get("sheet"), ensure_ascii=False, indent=1)
+                  if ns.json else obj.get("text", ""))
+        else:
+            print(reason(obj))
+        return 0
+    if 400 <= code < 500:
+        print(reason(obj))
+        return 1
+    return fail(3, f"관제소 오류 {code}: {reason(obj)}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""지워진 워크트리에 남은 프로세스를 찾아 거둔다(이슈 #1635).
+
+**왜 있나**(2026-11-10 hp 실측 19개·372MB): 워크트리를 지워도 그 폴더를 cwd 로 띄운
+프로세스는 같이 죽지 않는다. 남은 것은 짐작과 달리 시험 프로세스가 아니었다 — 문서 미리보기
+서버(`tools/mark/adapters/docs-preview.js`) 11개, `python3 -m http.server` 4개, 증거판 사본 콘솔
+3개, Bash 도구가 남긴 루프 셸 1개, code-server 터미널 셸 1개였다. 대부분 부모가 이미 죽어
+init(1)·사용자 systemd 로 넘어간 고아였고, 지워진 파일을 서빙하느라 쓸모도 없이 포트와
+메모리를 쥐고 있었다.
+
+**무엇을 거두나** — 같은 사용자의 프로세스 중 cwd 가 `… (deleted)` 로 끝나고 경로에
+워크트리 마디(`/.worktrees/`·`/worktrees/`)가 든 것에서, 다음을 모두 만족하는 것만:
+
+1. 주인이 없다 — 부모가 init(1)이나 `systemd`(사용자 매니저, 고아를 받는 서브리퍼)다.
+   주인이 거둔 고아의 자손도 함께 거둔다(루프 셸이 띄운 `sleep` 등).
+2. Claude 세션 자체가 아니다 — 세션은 systemd-run 으로 떠서 부모가 `systemd` 다. 머지 큐가
+   세션이 아직 도는 워크트리를 지우는 일이 있어(머지 큐가 워크트리를 지운다), 이 조건이
+   없으면 살아 있는 세션을 죽인다.
+3. 명령줄이 가리키는 **바깥 디렉터리**가 없다 — `watchdog serve` 가 띄운
+   `http.server --directory ~/.watchdog/diff-report/served` 는 cwd 가 지워진 워크트리여도
+   살아 있는 디렉터리를 서빙한다. 그런 것은 쓸모가 남았을 수 있어 남긴다.
+
+거두지 않은 것은 사유와 함께 돌려준다 — 부르는 쪽이 이슈 로그·CLI 로 알린다.
+
+**pid 재사용을 막는다** — 훑을 때 적은 시작 시각(`/proc/<pid>/stat` 22번째 칸)이 신호를
+보내기 직전에도 같을 때만 보낸다(포트·pid 는 신원이 아니다).
+"""
+import os
+import re
+import signal
+import time
+
+DELETED = " (deleted)"
+WORKTREE_SEGMENTS = ("/.worktrees/", "/worktrees/")
+# 고아를 받는 부모 — init 과 사용자 systemd(서브리퍼). 이 둘 밑이면 주인이 없다.
+REAPER_COMMS = ("systemd", "init")
+# 거두지 않는 프로세스 이름 — 살아 있는 세션.
+KEEP_COMMS = ("claude",)
+# 바깥 디렉터리로 치지 않는 자리 — 인터프리터·라이브러리 자리는 쓸모의 증거가 아니다.
+SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/lib", "/etc/", "/opt/", "/proc/",
+                   "/sys/", "/dev/", "/snap/", "/var/lib/")
+TERM_GRACE_SEC = 3.0
+# 훑는 자리 — 시험은 이 값을 없는 경로로 돌려 이 머신의 진짜 프로세스를 거두지 않는다(conftest). 부를 때 읽는다.
+PROC_ENV = "WATCHDOG_PROC_ROOT"
+
+
+def proc_root():
+    return os.environ.get(PROC_ENV) or "/proc"
+_PATH_RE = re.compile(r"/[^\s'\":;,=]+")
+
+
+def _read(path, binary=False):
+    try:
+        with open(path, "rb" if binary else "r") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _stat_fields(proc, pid):
+    """(comm, ppid, starttime) — 못 읽으면 None. comm 에 공백·괄호가 들 수 있어 마지막 ')' 로 자른다."""
+    raw = _read(os.path.join(proc, str(pid), "stat"))
+    if not raw or ")" not in raw:
+        return None
+    head, _, tail = raw.rpartition(")")
+    comm = head.partition("(")[2]
+    rest = tail.split()
+    try:
+        return comm, int(rest[1]), rest[19]
+    except (IndexError, ValueError):
+        return None
+
+
+def worktree_of(path):
+    """워크트리 마디가 든 경로 → (워크트리 뿌리, 이름). 없으면 (None, None)."""
+    for seg in WORKTREE_SEGMENTS:
+        i = path.find(seg)
+        if i < 0:
+            continue
+        name = path[i + len(seg):].split("/", 1)[0]
+        if name:
+            return path[:i + len(seg)] + name, name
+    return None, None
+
+
+def _outside_dirs(argv):
+    """명령줄(argv[0] 제외)이 가리키는 살아 있는 바깥 디렉터리들."""
+    found = []
+    for arg in argv[1:]:
+        for m in _PATH_RE.findall(arg):
+            p = m.rstrip("/") or "/"
+            if p.startswith(SYSTEM_PREFIXES) or worktree_of(p + "/")[0]:
+                continue
+            if os.path.isdir(p):
+                found.append(p)
+    return found
+
+
+def scan(proc=None, under=None, uid=None):
+    """지워진 워크트리를 cwd 로 둔 프로세스 목록(pid 순).
+
+    `under` 를 주면 그 워크트리 경로(뿌리) 아래만 본다 — 머지 큐가 방금 지운 워크트리.
+    각 항목: pid·ppid·comm·start·cwd·worktree·name·rss_kb·argv·parent_comm."""
+    proc = proc or proc_root()
+    uid = os.getuid() if uid is None else uid
+    under = os.path.normpath(under) if under else None
+    out = []
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit():
+            continue
+        base = os.path.join(proc, n)
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            cwd = os.readlink(os.path.join(base, "cwd"))
+        except OSError:
+            continue
+        if not cwd.endswith(DELETED):
+            continue
+        live = cwd[:-len(DELETED)]
+        root, name = worktree_of(live + "/")
+        if root is None:
+            continue
+        if under and not (live == under or live.startswith(under + "/")):
+            continue
+        st = _stat_fields(proc, n)
+        if st is None:
+            continue
+        comm, ppid, start = st
+        rss = 0
+        for line in (_read(os.path.join(base, "status")) or "").splitlines():
+            if line.startswith("VmRSS:"):
+                try:
+                    rss = int(line.split()[1])
+                except (IndexError, ValueError):
+                    pass
+        raw = _read(os.path.join(base, "cmdline"), binary=True) or b""
+        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        pst = _stat_fields(proc, ppid) if ppid > 0 else None
+        out.append({"pid": int(n), "ppid": ppid, "comm": comm, "start": start,
+                    "cwd": live, "worktree": root, "name": name, "rss_kb": rss,
+                    "argv": argv, "parent_comm": pst[0] if pst else ""})
+    out.sort(key=lambda p: p["pid"])
+    return out
+
+
+def classify(procs):
+    """(거둘 것, 남길 것) — 남길 것에는 `reason` 이 붙는다. 순서는 입력 순서."""
+    by_pid = {p["pid"]: p for p in procs}
+    verdict = {}
+
+    def judge(p, depth=0):
+        if p["pid"] in verdict:
+            return verdict[p["pid"]]
+        if p["comm"] in KEEP_COMMS:
+            r = "Claude 세션이다"
+        elif (outside := _outside_dirs(p["argv"])):
+            r = f"바깥 디렉터리를 쓴다({outside[0]})"
+        elif p["ppid"] <= 1 or p["parent_comm"] in REAPER_COMMS:
+            r = None
+        elif p["ppid"] in by_pid and depth < 64:
+            r = judge(by_pid[p["ppid"]], depth + 1)
+            r = None if r is None else f"부모({p['ppid']})를 남긴다"
+        else:
+            r = f"주인이 있다({p['parent_comm'] or '?'} {p['ppid']})"
+        verdict[p["pid"]] = r
+        return r
+
+    reap, keep = [], []
+    for p in procs:
+        r = judge(p)
+        if r is None:
+            reap.append(p)
+        else:
+            keep.append(dict(p, reason=r))
+    return reap, keep
+
+
+def _same(proc, p):
+    st = _stat_fields(proc, p["pid"])
+    return st is not None and st[2] == p["start"]
+
+
+def reap(procs, proc=None, grace=TERM_GRACE_SEC):
+    """SIGTERM → `grace` 초 → 남으면 SIGKILL. 거둔 pid 목록(이미 없어진 것 포함)."""
+    proc = proc or proc_root()
+    sent = []
+    for p in procs:
+        if not _same(proc, p):
+            continue  # 이미 없거나 pid 가 다른 프로세스로 넘어갔다
+        try:
+            os.kill(p["pid"], signal.SIGTERM)
+            sent.append(p)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+    deadline = time.monotonic() + grace
+    while sent and time.monotonic() < deadline:
+        if not any(_same(proc, p) for p in sent):
+            break
+        time.sleep(0.1)
+    for p in sent:
+        if _same(proc, p):
+            try:
+                os.kill(p["pid"], signal.SIGKILL)
+            except OSError:
+                pass
+    return [p["pid"] for p in sent]
+
+
+def sweep(proc=None, under=None, dry_run=False):
+    """훑고 → 가르고 → 거둔다. {reaped, kept, reaped_kb} — 항목은 scan 꼴(kept 는 reason 포함).
+    `dry_run` 이면 거두지 않고 거둘 것을 `reaped` 에 싣는다."""
+    proc = proc or proc_root()
+    procs = scan(proc, under=under)
+    to_reap, keep = classify(procs)
+    if dry_run:
+        reaped = to_reap
+    else:
+        done = set(reap(to_reap, proc=proc))
+        reaped = [p for p in to_reap if p["pid"] in done]
+    return {"reaped": reaped, "kept": keep,
+            "reaped_kb": sum(p["rss_kb"] for p in reaped)}
+
+
+def brief(p, width=70):
+    """한 줄 꼴 — `<pid> <이름> <명령>`."""
+    cmd = " ".join(p["argv"])[:width] or p["comm"]
+    return f"{p['pid']} {p['name']} {cmd}"
+
+
+def summary_line(result):
+    """이슈 로그·tick 보고용 한 줄. 아무것도 없으면 빈 글."""
+    r, k = result["reaped"], result["kept"]
+    if not r and not k:
+        return ""
+    parts = []
+    if r:
+        names = sorted({p["name"] for p in r})
+        parts.append(f"거둠 {len(r)}개({result['reaped_kb'] // 1024}MB · {', '.join(names)[:120]})")
+    if k:
+        parts.append("남김 " + "; ".join(f"{p['pid']} {p['comm']}: {p['reason']}"
+                                       for p in k[:5])
+                     + (f" 외 {len(k) - 5}개" if len(k) > 5 else ""))
+    return " · ".join(parts)

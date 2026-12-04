@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""issue-launch — 관제소 이슈에 세션을 지금 띄운다(화면 「발사」와 같은 발사, 이슈 #1284).
+
+    bin/issue-launch <이슈번호> [--model opus] [--effort high] [--force]
+                     [--no-skip-perms] [--no-notify] [--dry-run]
+
+크기(S·M·L)와 상관없이 쓴다. `issue-new --now` 는 판 밖 S 건을 등록과 함께 띄우는 길이고, 이 명령은
+**이미 있는 이슈**를 띄운다. 숨은 칸을 외울 필요가 없게 화면 단추가 싣는 값을 이 명령이 싣는다:
+
+- 권한 생략·알림은 켜서 보낸다 — 화면 발사 카드의 초기 체크(`/settings` 의 `launch.skip_perms`·
+  `launch.notify`, 둘 다 1)와 같다. 발사 핸들러는 명시 `1` 만 켜므로(이슈 #45) 이 명령이 명시로 싣는다.
+  끄려면 `--no-skip-perms`·`--no-notify`.
+- 모델·effort 는 안 주면 `/settings` 의 `launch.model`·`launch.effort` 가 정한다(서버 폴백).
+- 「판 짜기가 안 됐다」 카드만 돌아오면 권고라서 스스로 `pf_force=1` 로 한 번 다시 보낸다. 판 짜기를
+  안 했어도 이번 판 합격선은 발사된 세션이 착수 때 정한다(#1216·#1270·#1282 가 이 권고에 멈춰 되물었다).
+- 그 밖의 경고(닿지 않는 자원·선행 미완·분할안 미실행)는 멈추고 화면 글을 낸다. 확인하고 그래도
+  띄울 거면 `--force`. 이미 도는 세션·옮기는 중 같은 거절은 `--force` 로도 못 넘는다(서버 규칙).
+
+종료코드:
+
+    0  떴다(302) — stdout 한 줄 `launched #<번호> <URL>`
+    1  거절·실패 — 사유를 stderr 에. 「떴을 수도 있다」(500·응답 끊김)는 그 말을 그대로 내고 다시 보내지 않는다
+    3  경고에 멈췄다(안 떴다) — 화면 글과 `--force` 안내를 stderr 에
+
+토큰·주소는 `config.cli_token`(issue-log 와 같은 관례), 요청은 `config.cli_request`(출처 헤더 동봉)."""
+import html
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import PREFLIGHT_ADVICE, cli_request, cli_token  # noqa: E402
+
+USAGE = ("usage: issue-launch <이슈번호> [--model opus] [--effort high] [--force] "
+         "[--no-skip-perms] [--no-notify] [--dry-run]")
+NOT_LAUNCHED = 3
+# 서버 최악 실측 약 65초(issue-new `_spawn` 머리말 — 에이전트 조회·라이브 가드·run_claude·sid 해석).
+TIMEOUT = 90
+
+
+def parse_args(argv):
+    """(iid, fields, force, dry, err). fields 는 발사 폼 칸(토큰 빼고)."""
+    args = list(argv)
+    force = dry = False
+    skip, notify = True, True
+    model = effort = ""
+    iid = None
+    while args:
+        a = args.pop(0)
+        if a == "--force":
+            force = True
+        elif a == "--dry-run":
+            dry = True
+        elif a == "--no-skip-perms":
+            skip = False
+        elif a == "--no-notify":
+            notify = False
+        elif a in ("--model", "--effort"):
+            if not args or args[0].startswith("--"):
+                return None, {}, force, dry, f"{a} 뒤에 값이 없다"
+            v = args.pop(0)
+            if a == "--model":
+                model = v
+            else:
+                effort = v
+        elif a.startswith("--"):
+            return None, {}, force, dry, f"모르는 옵션이다: {a}"
+        elif iid is None and re.fullmatch(r"#?\d+", a):
+            iid = int(a.lstrip("#"))
+        else:
+            return None, {}, force, dry, f"알 수 없는 인자다: {a!r}"
+    if iid is None:
+        return None, {}, force, dry, "이슈 번호가 없다"
+    fields = {}
+    if skip:
+        fields["skip_perms"] = "1"
+    if notify:
+        fields["notify"] = "1"
+    if model:
+        fields["model"] = model
+    if effort:
+        fields["effort"] = effort
+    return iid, fields, force, dry, ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """302 를 따라가지 않는다 — 발사 성공의 뜻이 곧 302 다(`HTTPError` 302 로 올라온다)."""
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def _text(fragment):
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def _strip_icons(body):
+    return re.sub(r'<span class="msr"[^>]*>.*?</span>', "", body, flags=re.S)
+
+
+def card_titles(body):
+    return [_text(t) for t in re.findall(r'<span class="card-title">(.*?)</span>',
+                                         _strip_icons(body), re.S)]
+
+
+def page_reason(body):
+    """화면에서 사람이 읽을 사유 한 줄 — 경고 상자, 없으면 카드 제목들과 첫 설명."""
+    body = _strip_icons(body)
+    m = re.search(r'<div class="alert"><b>(.*?)</b>(.*?)(?:<div class="why">(.*?)</div>)?</div>',
+                  body, re.S)
+    if m:
+        return " — ".join(_text(g) for g in m.groups() if g and _text(g))
+    titles = card_titles(body)
+    m = re.search(r'<p class="meta">(.*?)</p>', body, re.S)
+    meta = _text(m.group(1)) if m else ""
+    return " · ".join(titles) + (f" — {meta}" if meta else "")
+
+
+def post(iid, fields, src):
+    """(상태, 본문) — 302 는 (302, '')."""
+    data = dict(fields, token=src[0])
+    try:
+        with cli_request("issue-launch", f"/issues/{iid}/session", data=data, method="POST",
+                         timeout=TIMEOUT, opener=_NoRedirect, resolved=src) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303):
+            return e.code, ""
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 — 사유를 못 읽어도 상태로 말한다
+            body = ""
+        return e.code, body
+
+
+def launch(iid, fields, force, src, err=None):
+    """종료코드. 판 짜기 권고만 돌아오면 pf_force 로 한 번 더 보낸다(요청이 안 떴다는 것이 확실하다 —
+    프리플라이트는 발사 앞이다)."""
+    err = err or sys.stderr
+    base = src[1].rstrip("/")
+    first = dict(fields, pf_force="1") if force else fields
+    try:
+        status, body = post(iid, first, src)
+        if status == 200 and not force:
+            titles = card_titles(body)
+            if titles and all(t == PREFLIGHT_ADVICE for t in titles):
+                print("판 짜기 권고만 떠서 넘긴다(합격선은 발사된 세션이 착수 때 정한다)", file=err)
+                status, body = post(iid, dict(fields, pf_force="1"), src)
+    except urllib.error.URLError as e:
+        # urllib 은 연결·송신 단계 실패만 URLError 로 감싼다 — 요청이 안 갔다(issue-new `_spawn` 과 같은 판정).
+        print(f"관제소에 닿지 못했다({base}): {e.reason} — 안 떴다, 다시 보내도 된다", file=err)
+        return 1
+    except Exception as e:  # noqa: BLE001 — 보낸 뒤 끊김: 서버가 무엇을 했는지 모른다
+        print(f"응답을 못 받았다({e.__class__.__name__}: {e}) — 세션이 떴을 수 있다, 다시 보내지 말고 "
+              f"{base}/issues/{iid} 에서 확인해라", file=err)
+        return 1
+    if status in (301, 302, 303):
+        print(f"launched #{iid} {base}/issues/{iid}")
+        return 0
+    if status == 200:
+        print(f"안 떴다 — 발사 전 확인에 멈췄다: {page_reason(body)}", file=err)
+        print(f"  확인하고 그래도 띄울 거면: issue-launch {iid} --force", file=err)
+        return NOT_LAUNCHED
+    reason = page_reason(body) or body.strip()[:300]
+    if status == 500:
+        print(f"발사를 확정하지 못했다(500): {reason} — 세션이 떴을 수 있다, 다시 보내지 말고 "
+              f"{base}/issues/{iid} 에서 확인해라", file=err)
+    else:
+        print(f"발사하지 못했다({status}): {reason}", file=err)
+    return 1
+
+
+def main(argv):
+    iid, fields, force, dry, err = parse_args(argv[1:])
+    if err:
+        print(f"{err}\n{USAGE}", file=sys.stderr)
+        return 2
+    src = cli_token()
+    if dry:
+        shown = urllib.parse.urlencode(dict(fields, **({"pf_force": "1"} if force else {})))
+        print(f"POST {src[1].rstrip('/')}/issues/{iid}/session\n  token=***&{shown}")
+        return 0
+    if not src[0]:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        return 1
+    return launch(iid, fields, force, src)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

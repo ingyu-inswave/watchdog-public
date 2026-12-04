@@ -1,0 +1,246 @@
+"""sessionwake — 이슈 화면 세션 대화의 깨우기 일(이슈 #2112 설계 5.8).
+
+멈춘 세션에 보낸 글은 POST 가 행을 `waking` 으로 쓰고 곧바로 답한다. 이어 띄우기(`dispatch.resume_claude` — 인자 그대로,
+플래그 없음)는 이 모듈의 일이 콘솔 스레드에서 돈다. 일은 세션마다 하나이고 콘솔 메모리(`_jobs`)에만 있다.
+
+- 깨우기: 레지스트리에 그 sid 가 보이거나 기록 파일이 자란 뒤에만 행을 `sent` 로 쓴다(#2030, 계획 P1 — `_resume_now` 는 등록을
+  기다리지 않고 돌아온다). 이어 띄우기가 실패하거나, 잡 `state.json` 이 깨우기 뒤에 `stopped`·`done` 으로 바뀌었는데 레지스트리에
+  없으면 `failed` + 까닭이다(계획 P2). 잡 파일은 문서 밖 계약이라 못 읽으면 사건이 없는 것으로 친다.
+- 넘기기: 깨운 뒤 첫 글이 읽힐 때까지(`transcript.read_mids`) 그 세션에 온 글은 `held` 로 받아 이 일의 줄에 선다(`hold`). 첫 글이
+  읽히면 줄을 차례로 소켓에 넘긴다 — 행마다 `held → sent` 전이가 1행일 때만 보낸다(거두기와의 경합은 그 한 문장이 가른다).
+  첫 글이 읽히기 전에 세션이 레지스트리에서 사라지면(기록 성장으로만 확인돼 등록부엔 안 보였으면 잡이 깨우기 뒤 멈춘 것으로) 남은
+  줄은 `failed`(「이어 띄운 세션이 사라졌다」)다.
+- 상한(`WAKE_CAP_S`·`FORWARD_CAP_S`)은 스레드 누수 막이일 뿐 판정이 아니다. 닿으면 행을 그대로 두고 끝난다 — 렌더가 「일이 없는
+  waking·held」로 가른다(결정 24, 전달 안 됨은 사건으로만).
+
+깨우기 자리(`sessionchat._claim_wake`)는 보내는 쪽이 잡고, 이 일이 끝날 때 `_release_wake(sid, 받음 여부)` 로 놓는다.
+부수효과(이어 띄우기·레지스트리·기록·소켓·DB 연결)는 `run` 이 인자로 받는다 — 시험이 가짜 시계와 함께 같은 스레드에서 돈다.
+"""
+import json
+import os
+import threading
+import time
+
+import claude_run
+import dispatch
+import peersock
+import sessguard
+import sessionchat
+import tracker
+import transcript
+
+WAKE_EVERY_S = 0.5
+WAKE_CAP_S = 1800                  # 스레드 누수 막이 — 판정이 아니다(설계 5.8)
+FORWARD_CAP_S = 1800               # 넘기기 일의 같은 막이
+WHY_RESUME_FAIL = "이어 띄우기 실패 — {msg}"
+WHY_NOT_UP = "이어 띄운 세션이 뜨지 못하고 멈췄다"
+WHY_GONE = "이어 띄운 세션이 사라졌다"
+_STOPPED = ("stopped", "done")
+
+_jobs = {}                         # sid → {"job": job, "held": [(chat_id, 본문)]}
+_lock = threading.Lock()
+_version = 0
+
+
+def _thread(fn):
+    threading.Thread(target=fn, name="sessionwake", daemon=True).start()
+
+
+_spawn = _thread                   # 기본 spawn — 시험은 conftest 가 기록만 하는 가짜로 바꾼다(F3)
+
+
+def _bump():
+    global _version
+    _version += 1
+
+
+def running(sid):
+    """그 세션의 깨우기·넘기기 일이 콘솔 메모리에 있나 — 읽기만 한다."""
+    with _lock:
+        return sid in _jobs
+
+
+def version():
+    """일 목록이 바뀔 때마다(올림·내림) 1 오르는 메모리 판 번호 — 조각 도장이 읽는다."""
+    with _lock:
+        return _version
+
+
+def hold(sid, chat_id, body):
+    """도는 일의 줄에 받아 둔 글 하나를 세운다 → 섰으면 True. 일이 이미 내려갔으면 False(보내는 쪽이 보통 길로 간다, F13)."""
+    with _lock:
+        entry = _jobs.get(sid)
+        if entry is None:
+            return False
+        entry["held"].append((chat_id, body))
+        return True
+
+
+def _take(sid, entry, *, drop):
+    """줄에 선 글을 모두 꺼낸다. `drop` 이고 꺼낼 것이 없으면 그 자리에서 메모리에서 내린다 — 확인과 내림이 한 잠금 안이라
+    내린 뒤에 선 글은 없다(그 뒤의 `hold` 는 False)."""
+    with _lock:
+        if _jobs.get(sid) is not entry:
+            return [], True
+        items, entry["held"] = entry["held"], []
+        if drop and not items:
+            del _jobs[sid]
+            _bump()
+            return [], True
+        return items, False
+
+
+def start(job, *, spawn=None):
+    """이 세션의 일을 메모리에 올리고 `spawn(fn)`(기본 데몬 스레드)으로 `run` 을 돈다. `job` 은 {iid, sid, chat_id, mid, body,
+    cwd, path, on_done} 이고, 보내는 쪽이 주입받은 `resume`·`lookup`·`post` 를 실으면 그것이 기본값을 이긴다. spawn 이 실패하면
+    메모리에서 내리고 예외를 올린다(행과 자리는 보내는 쪽이 정리한다)."""
+    sid = job["sid"]
+    entry = {"job": job, "held": []}
+    with _lock:
+        _jobs[sid] = entry
+        _bump()
+
+    def go():
+        run(job, resume=job.get("resume") or dispatch.resume_claude, registry=sessguard.registry_rows,
+            size_of=_size, job_state=job_state, read_rows=transcript.tail_rows,
+            lookup=job.get("lookup") or peersock.lookup, post=job.get("post") or dispatch.post_chat,
+            connect=tracker.connect)
+    try:
+        (spawn or _spawn)(go)
+    except BaseException:
+        with _lock:
+            if _jobs.get(sid) is entry:
+                del _jobs[sid]
+                _bump()
+        raise
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path) if path else 0
+    except OSError:
+        return 0
+
+
+def job_state(id8):
+    """잡 `<jobs>/<id8>/state.json` → {"state", "updatedAt"(epoch 초)} — 문서 밖 계약이라 못 읽거나 꼴이 다르면 None(사건 없음).
+    보관 자리로 옮긴 잡도 읽는다(`claude_run.job_path`, 이슈 #2134)."""
+    path = claude_run.job_path(id8, "state.json")
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    at = transcript._epoch(d.get("updatedAt"))
+    if at is None:
+        return None
+    return {"state": str(d.get("state") or ""), "updatedAt": at}
+
+
+def _registered(registry, sid):
+    """레지스트리에 그 sid 의 산 행이 있나 — True/False, 못 읽었으면 None(모름 — 사건이 아니다)."""
+    try:
+        return any(r.get("sid") == sid for r in registry())
+    except (sessguard.RegistryError, peersock.RegistryError, OSError):
+        return None
+
+
+def _forward(db, sid, items, lookup, post):
+    """받아 둔 글을 id 차례로 소켓에 넘긴다. `held → sent` 가 1행일 때만 보낸다(거두기가 먼저 쳤으면 0행 — 안 보낸다)."""
+    for cid, body in sorted(items, key=lambda x: x[0]):
+        if tracker.set_session_chat_state(db, cid, "sent", only_from="held") != 1:
+            continue
+        try:
+            row = lookup(sid)
+            if row is None:
+                raise peersock.PeerError("레지스트리에 그 세션이 없다")
+            post(row["sock"], body)
+        except Exception as e:  # noqa: BLE001 — 한 글의 실패를 행에 남기고 다음 글로 간다
+            tracker.set_session_chat_state(db, cid, "failed", reason=f"{sessionchat.SOCKET_FAIL}: {e}",
+                                           only_from="sent")
+
+
+def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, connect,
+        sleep=time.sleep, clock=time.monotonic):
+    """깨우기 일 하나의 몸통 — 이어 띄우기 → 등록 확인(sent·failed·상한) → `on_done` → 첫 글 읽힘 기다려 넘기기 → 자리 놓기.
+    행을 바꾸는 문장은 모두 `tracker.set_session_chat_state(..., only_from=)`(F11) 이고 제 DB 연결(`connect()`)을 쓴다."""
+    sid, cid, path = job["sid"], job["chat_id"], job.get("path") or ""
+    with _lock:
+        entry = _jobs.get(sid)
+    got, fail, db = False, None, None
+    try:
+        # 연결도 try 안이다 — `tracker.connect()` 는 스키마·이전을 쓰다 바쁜 DB 에서 던질 수 있고, 그때도 아래 finally 가 일을
+        # 메모리에서 내리고 깨우기 자리를 놓아야 한다(안 그러면 그 세션은 콘솔 재시작까지 영영 held·WAKING_BUSY). 행은 그대로
+        # 두어 렌더가 일 없는 waking 으로 가른다.
+        db = connect()
+        size0 = size_of(path)
+        t_start = time.time()
+        ok, msg = sessionchat._call_resume(resume, sid, job["body"], job["cwd"])
+        if not ok:
+            fail = WHY_RESUME_FAIL.format(msg=msg)
+        else:
+            t0, seen = clock(), False
+            while True:
+                reg = _registered(registry, sid)
+                if reg or size_of(path) > size0:
+                    seen = bool(reg)
+                    tracker.set_session_chat_state(db, cid, "sent", only_from="waking")
+                    got = True
+                    break
+                st = job_state(sid[:8]) if reg is False else None
+                if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
+                    fail = WHY_NOT_UP
+                    break
+                if clock() - t0 >= WAKE_CAP_S:
+                    break                       # 행을 그대로 둔다 — 렌더가 일 없는 waking 으로 가른다
+                sleep(WAKE_EVERY_S)
+        if fail:
+            tracker.set_session_chat_state(db, cid, "failed", reason=fail, only_from="waking")
+        on_done = job.get("on_done")
+        if on_done:
+            on_done()
+        if got and entry is not None:
+            t1, first_read = clock(), False
+            while True:
+                if not first_read:
+                    first_read = job["mid"] in transcript.read_mids(read_rows(path))
+                if first_read:
+                    items, gone = _take(sid, entry, drop=True)
+                    if gone:
+                        break
+                    _forward(db, sid, items, lookup, post)
+                    continue
+                reg = _registered(registry, sid)
+                seen = seen or bool(reg)
+                if reg is False and seen:
+                    fail = WHY_GONE         # 첫 글이 읽히기 전에 사라졌다 — 남은 줄은 아래 끝에서 failed
+                    break
+                if reg is False:            # 기록 성장으로만 확인된 세션 — 등록부엔 안 보였어도 잡이 멈췄으면 사라졌다(T6)
+                    st = job_state(sid[:8])
+                    if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
+                        fail = WHY_GONE
+                        break
+                if clock() - t1 >= FORWARD_CAP_S:
+                    break                   # 줄을 그대로 둔다 — 렌더가 일 없는 held 로 가른다
+                sleep(WAKE_EVERY_S)
+    finally:
+        try:
+            left = []
+            if entry is not None:
+                with _lock:
+                    if _jobs.get(sid) is entry:
+                        left = entry["held"]
+                        del _jobs[sid]
+                        _bump()
+            # 사라짐으로 끝난 일(끄기 포함)은 유예 없이 놓는다 — 산 프로세스가 없어 두 번째 --resume 을 막을 까닭이 없다(재리뷰 N1)
+            sessionchat._release_wake(sid, got and fail != WHY_GONE)
+            for held_id, _body in left:
+                if fail and db is not None:
+                    tracker.set_session_chat_state(db, held_id, "failed", reason=fail, only_from="held")
+        finally:
+            if db is not None:
+                db.close()

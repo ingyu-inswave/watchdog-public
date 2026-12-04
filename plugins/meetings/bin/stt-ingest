@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# stt-ingest — 타워 로컬. Syncthing 이 폰에서 받아온 ~/stt-inbox 의 새 STT .txt 를
+# 관제소(/meetings)로 업로드한다. systemd path unit(stt-ingest.path)이 폴더 변경 시
+# 부르고, timer 로도 주기 백업 호출한다. (관제소 회의록 트랙 — Syncthing 경로, 2026-08-10)
+#
+# receiveonly 폴더라 파일을 지우거나 옮기지 않는다(그러면 Syncthing 이 out-of-sync
+# 로 보고 되돌린다). 대신 처리한 파일 경로를 이력에 남겨 중복 업로드만 막는다.
+set -u
+INBOX="$HOME/stt-inbox"
+SEEN="$HOME/.watchdog/stt-ingest-seen"
+TOKEN_FILE="$HOME/.watchdog/token"
+LOG="$HOME/.watchdog/stt-ingest.log"
+mkdir -p "$HOME/.watchdog"; touch "$SEEN"
+log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
+
+# 업로드할 관제소 주소 — env 가 없으면 관제소 config 의 OPS_SVC_BASE(site.toml [console] url,
+# 이슈 #1051). 관제소 디렉터리는 이 스크립트(plugins/meetings/bin)에서 세 단계 위다.
+WD="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+CONSOLE="${WATCHDOG_OPS:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.OPS_SVC_BASE)' "$WD" 2>>"$LOG")}"
+[ -n "$CONSOLE" ] || { log "관제소 주소 없음(config 적재 실패)"; exit 1; }
+
+[ -d "$INBOX" ] || { log "inbox 없음: $INBOX"; exit 0; }
+TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null)"
+[ -n "$TOKEN" ] || { log "토큰 없음"; exit 1; }
+
+# find -print0 로 공백 파일명 안전 처리. .st* 메타는 -name '*.txt' 로 자연 배제.
+while IFS= read -r -d '' F; do
+  grep -qxF "$F" "$SEEN" && continue
+  TMP="$(mktemp)"
+  BOM="$(od -An -tx1 -N3 "$F" | tr -d ' \n')"
+  if   [ "${BOM:0:6}" = "efbbbf" ]; then ENC="utf-8";    tail -c +4 "$F" > "$TMP"
+  elif [ "${BOM:0:4}" = "fffe"   ]; then ENC="utf-16le"; iconv -f UTF-16LE -t UTF-8 "$F" > "$TMP"
+  elif [ "${BOM:0:4}" = "feff"   ]; then ENC="utf-16be"; iconv -f UTF-16BE -t UTF-8 "$F" > "$TMP"
+  elif iconv -f UTF-8  -t UTF-8 "$F" >/dev/null 2>&1; then ENC="utf-8"; cat "$F" > "$TMP"
+  elif iconv -f CP949  -t UTF-8 "$F" > "$TMP" 2>/dev/null; then ENC="euc-kr"
+  else ENC="utf-16le"; iconv -f UTF-16LE -t UTF-8 "$F" > "$TMP" 2>/dev/null || { rm -f "$TMP"; log "인코딩 실패: $F"; continue; }
+  fi
+  B="$(basename "$F")"; T="${B%.txt}"; T="${T%.TXT}"; T="${T%_original}"; T="${T#음성 }"
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 30 \
+    --data-urlencode "token=$TOKEN" --data-urlencode "title=$T" \
+    --data-urlencode "source=file" --data-urlencode "orig_name=$B" \
+    --data-urlencode "orig_encoding=$ENC" --data-urlencode "text@$TMP" \
+    "$CONSOLE/meetings/upload")
+  rm -f "$TMP"
+  if [ "$CODE" = "302" ]; then printf '%s\n' "$F" >> "$SEEN"; log "업로드($ENC): $T"
+  else log "업로드 실패 HTTP $CODE: $T"; fi
+done < <(find "$INBOX" -maxdepth 1 -type f -name '*.txt' -print0 2>/dev/null)

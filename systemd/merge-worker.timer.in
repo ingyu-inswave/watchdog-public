@@ -1,0 +1,12 @@
+[Unit]
+Description=머지 큐 안전망 — 즉시 발사가 놓친 항목을 회수한다
+
+[Timer]
+# 등록 API 가 setsid 로 즉시 띄우므로 이 timer 는 안전망이다 — 발사가
+# 실패했거나 워커가 도중에 죽은 경우를 5분 안에 회수한다. flock 이 있어
+# 즉시 발사와 겹쳐도 하나만 돈다(다른 쪽은 lock 을 못 잡고 즉시 반환).
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

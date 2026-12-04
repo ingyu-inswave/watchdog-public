@@ -1,0 +1,282 @@
+"""마크다운 미니 렌더러 — 이슈 본문·리포트·회의록·세션 턴이 같이 쓰는 핵심 부품.
+
+`ai_sessions`(mangru 플러그인)에 있던 것을 2단계 판 B 가 올렸다. 핵심 모듈 아홉과
+플러그인 셋이 이 한 벌을 쓴다."""
+import re
+
+import textlinks
+import ui
+
+
+# ── markdown — escape-first 미니 렌더러 ────────────────────────────────────
+# 외부 라이브러리를 안 쓰는 이유는 ui.py 와 같다(VPN 안 오프라인 동작·표준 lib 만).
+# 원격 유래 텍스트이므로 **모든 경로가 ui.esc 를 먼저** 지나고, 그 뒤에 우리가
+# 만든 태그만 끼워 넣는다 — 이스케이프가 곧 토큰 방어선이라는 원칙 그대로다.
+
+_MD_CODE_RE = re.compile(r"`([^`\n]+)`")
+_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_MD_ITAL_RE = re.compile(r"\*([^*\n]+)\*")
+# http(s) 만 링크로 — javascript: 등은 규칙상 애초에 안 잡힌다
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+# 문서 화면만 켜는 같은 문서 안 닻 링크(`[글](#닻)`, 이슈 #1619) — `anchors` 를 줄 때만 건다. 이스케이프를 지난
+# 글자 위에서 맞추므로 닻 안의 `"`·`<` 는 이미 실체참조다. 새 탭이 아니다(같은 문서 안 이동).
+_MD_ANCHOR_RE = re.compile(r"\[([^\]]+)\]\((#[^)\s]+)\)")
+# 머리글 줄(줄 앞뒤 공백을 걷은 뒤 본다). 공개 이름 — 절 가르기(`docsections.md_headings`)가 같은 판정을 쓴다.
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
+# 줄 전체가 주석 **하나**인 줄(#760 G2-4) — `<!-- a --> 글 <!-- b -->` 처럼 사이에
+# 글이 있으면 주석 줄이 아니다(그 글은 보여야 한다). 여러 줄에 걸친 주석은 안 다룬다.
+_MD_COMMENT_LINE_RE = re.compile(r"^<!--(?:(?!-->).)*-->$")
+
+
+def _md_inline(escaped, email=False, local=False):
+    escaped = _MD_CODE_RE.sub(r"<code>\1</code>", escaped)
+    escaped = _MD_BOLD_RE.sub(r"<b>\1</b>", escaped)
+    escaped = _MD_ITAL_RE.sub(r"<i>\1</i>", escaped)
+    escaped = _MD_LINK_RE.sub(
+        r'<a href="\2" target="_blank" rel="noopener">\1</a>', escaped)
+    if local:
+        # 인라인 코드 안의 `[글](#닻)` 은 예시 글자라 링크로 걸지 않는다(#1619 리뷰 Minor 2).
+        escaped = "".join(part if part.startswith("<code>") else
+                          _MD_ANCHOR_RE.sub(r'<a href="\2">\1</a>', part)
+                          for part in _CODE_SPAN_SPLIT_RE.split(escaped))
+    # 맨 URL·실재 경로를 새 창 링크로(이슈 #1638) — `[글](주소)`·`[글](#닻)` 앵커 안은 건드리지 않는다. 메일엔 걸지 않는다:
+    # 경로 링크는 콘솔 안 상대 주소라 메일에선 갈 곳이 없고, 메일 본문은 종전과 글자 하나까지 같아야 한다.
+    return escaped if email else textlinks.html(escaped)
+
+
+_CODE_SPAN_SPLIT_RE = re.compile(r"(<code>.*?</code>)")
+
+# 표 렌더(이슈 #371). **콘솔은 클래스, 메일은 인라인 스타일**로 갈라 낸다 —
+# 콘솔은 다크가 1급이라 색을 박으면 밤에 깨지고(`var(--border)` 가 정본,
+# `table.csv` 와 같은 관용구), 메일엔 콘솔 CSS 가 아예 없어 클래스만 주면
+# 테두리 없는 표가 간다(`share.build_mail_html` 의 "콘솔 CSS 는 메일에 없다").
+_MD_TSEP_RE = re.compile(r"^:?-{1,}:?$")
+_MD_PIPE_SPLIT_RE = re.compile(r"(?<!\\)\|")
+# 표 본문은 **다른 블록이 시작되면 끊는다**(GFM). 안 끊으면 표 바로 뒤의
+# 헤딩·목록·인용이 파이프를 품고 있을 때 셀로 삼켜져 절 제목이 오류 없이
+# 표 안으로 사라진다(`## 소계 | 비고` → `<td>## 소계</td>`, #371 재리뷰).
+# 여기 나열한 꼴은 md_html 본문의 블록 처리기와 **같은 것**을 가리킨다 —
+# 한쪽만 고치면 같은 줄이 위치에 따라 다르게 읽힌다. 수평선은 파이프가
+# 없어 `"|" not in s` 가 이미 잡으므로 뺀다.
+_MD_BLOCK_START_RE = re.compile(r"^(?:#{1,6}\s|[-*]\s|\d{1,3}[.)]\s|>)")
+_MD_MAIL_STYLE = {
+    "table": "border-collapse:collapse;margin:6px 0;font-size:13px",
+    "th": "border:1px solid #bbb;padding:4px 8px;background:#f4f4f4",
+    "td": "border:1px solid #bbb;padding:4px 8px",
+}
+
+
+def _md_cells(raw):
+    """`| a | b |` → ['a','b']. 양끝 파이프는 선택이고 `\\|` 는 셀 구분이 아니다."""
+    s = raw.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [c.strip().replace("\\|", "|") for c in _MD_PIPE_SPLIT_RE.split(s)]
+
+
+def _md_align(cell):
+    c = cell.strip()
+    if c.startswith(":") and c.endswith(":"):
+        return "center"
+    if c.endswith(":"):
+        return "right"
+    return ""
+
+
+def _md_is_sep(raw):
+    """구분행인가 — 셀이 하나라도 있고 전부 `---`/`:-:` 꼴이어야 한다.
+
+    파이프가 든 평범한 문장이 표로 오인되는 걸 막는 유일한 관문이다."""
+    if "|" not in raw:
+        return False
+    cells = _md_cells(raw)
+    return bool(cells) and all(_MD_TSEP_RE.match(c) for c in cells if c != "") \
+        and any(c for c in cells)
+
+
+# 공개 이름(이슈 #1024) — 세션 목록이 인계 문서 태스크 표를 같은 규칙으로 가른다(workledger).
+md_cells = _md_cells
+md_is_sep = _md_is_sep
+
+
+def _md_table(lines, i, email, local=False):
+    """lines[i] 가 머리행, lines[i+1] 이 구분행. (html, 다음 인덱스) 를 낸다."""
+    head = _md_cells(lines[i])
+    aligns = [_md_align(c) for c in _md_cells(lines[i + 1])]
+    j = i + 2
+    body = []
+    while j < len(lines):
+        s = lines[j].strip()
+        if (not s or "|" not in s or s.startswith("```")
+                or _MD_BLOCK_START_RE.match(s)):
+            break
+        body.append(_md_cells(lines[j]))
+        j += 1
+
+    def cell(tag, text, idx):
+        # 열 수가 어긋나도 표는 낸다 — 머리행 기준으로 자르고 채운다(GFM).
+        al = aligns[idx] if idx < len(aligns) else ""
+        sty = _MD_MAIL_STYLE[tag] if email else ""
+        if al:
+            sty = f"{sty};text-align:{al}" if sty else f"text-align:{al}"
+        attr = f' style="{sty}"' if sty else ""
+        return f"<{tag}{attr}>{_md_inline(ui.esc(text), email, local)}</{tag}>"
+
+    n = len(head)
+    tsty = f' style="{_MD_MAIL_STYLE["table"]}"' if email else ""
+    html = [f"<table{tsty}><thead><tr>"]
+    html += [cell("th", head[k], k) for k in range(n)]
+    html.append("</tr></thead><tbody>")
+    for row in body:
+        html.append("<tr>")
+        html += [cell("td", row[k] if k < len(row) else "", k) for k in range(n)]
+        html.append("</tr>")
+    html.append("</tbody></table>")
+    # 폰 폭에서 표는 넘친다 — 페이지를 가로로 밀지 말고 표만 스크롤시킨다.
+    # 메일엔 그 CSS 가 없으니 감싸도 소용없어 감싸지 않는다.
+    inner = "".join(html)
+    return (inner if email else f'<div class="mdt">{inner}</div>'), j
+
+
+def md_html(text, email=False, anchors=None, fence=None):
+    """markdown 부분집합 — 펜스·헤딩·목록·인용·수평선·표·인라인. 줄 전체가
+    HTML 주석인 줄은 안 그린다(펜스 안은 그대로 글자다).
+
+    중첩 목록은 평문으로 남긴다. 인라인 규칙의 사소한 과잉 매칭(곱셈 별표
+    등)은 개인 뷰어 수준에서 수용.
+
+    `email=True` 는 콘솔 CSS 가 닿지 않는 산출(메일 본문)용 — 표에 인라인
+    스타일을 박고 스크롤 래퍼를 뺀다. 그 밖엔 산출이 같다.
+
+    `anchors` 는 관제소 문서 화면(`docs_page._render_md`)만 켜는 선택 인자다(이슈 #1619) — 머리글의 원래
+    글자(`#` 뒤)를 받아 id 를 내는 함수(`docsections.Slugger` 와 `plain_heading`)를 주면 머리글마다 `id` 를
+    달고 같은 문서 안 닻 링크 `[글](#닻)` 을 링크로 건다. 이슈 본문·리포트·회의록·메일은 이 인자를 안 주므로
+    산출이 글자 하나까지 그대로다(`tests/test_docsections.py` 가 그 출력을 고정한다).
+
+    `fence(lang, code) -> str | None` 는 코드 울타리 고리다(이슈 #2245 판 2 — 이슈 대화 면만 준다). `lang` 은 여는 줄
+    ```` ``` ```` 뒤 첫 낱말(없으면 `""`), `code` 는 **escape 하지 않은** 원문 줄을 `\\n` 으로 이은 글이다. 돌려준 HTML 이
+    `<pre><code>…</code></pre>` 자리에 그대로 들어가고, None 이면 그 꼴 그대로다. 닫히지 않은 울타리도 같다. 안 주면
+    산출이 글자 하나까지 그대로다.
+    """
+    local = anchors is not None
+    lines = str(text or "").split("\n")
+    out, stack, para = [], [], []
+    in_code, code_buf = False, []
+    code_raw, code_lang = [], ""      # fence 고리용 — escape 하지 않은 원문 줄(escape 한 줄을 되돌리지 않는다)
+
+    def flush_code():
+        got = fence(code_lang, "\n".join(code_raw)) if fence is not None else None
+        out.append(got if got is not None else "<pre><code>%s</code></pre>" % "\n".join(code_buf))
+    gap = False  # 직전 줄이 빈 줄인가(목록이 열린 채) — 아래 빈 줄 처리 주석
+
+    def flush_para():
+        # 인라인 규칙은 문단을 **합친 뒤 한 번** 건다(#760 G3-6·G6-6) — 줄마다 따로
+        # 걸면 줄을 넘는 `**굵게**` 의 짝이 어긋나 별표째 보이고, 엉뚱한 구간(다음
+        # 줄의 닫는 별표 ~ 여는 별표 사이)이 굵어졌다. 굵게는 줄바꿈을 건너지만
+        # 코드·기울임은 `[^…\n]` 라 여전히 한 줄 안이다. 문단 안 줄바꿈은 종전대로
+        # <br> 이다 — 폼으로 쓴 이슈 본문은 한 줄 개행을 줄바꿈으로 쓴다(소프트
+        # 줄바꿈 처리는 G4-2·G6-7 이 따로 다룬다).
+        if para:
+            out.append("<p>%s</p>"
+                       % _md_inline("\n".join(para), email, local).replace("\n", "<br>"))
+            para.clear()
+
+    def close_lists():
+        while stack:
+            out.append(f"</{stack.pop()}>")
+
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        i += 1
+        if raw.strip().startswith("```"):
+            if in_code:
+                flush_code()
+                code_buf, code_raw, in_code = [], [], False
+            else:
+                flush_para()
+                close_lists()
+                in_code = True
+                words = raw.strip()[3:].split()
+                code_lang = words[0] if words else ""
+            continue
+        if in_code:
+            code_buf.append(ui.esc(raw))
+            code_raw.append(raw)
+            continue
+        s = raw.strip()
+        if not s:
+            flush_para()
+            # 빈 줄은 목록을 **아직** 안 닫는다(이슈 #695 D) — 항목 사이를 빈
+            # 줄로 띄운 번호 목록이 `<ol>` 둘로 갈려 화면에 전부 `1.` 로 떴다
+            # (`"1. a\n\n2. b"` 재현 — CRLF 와 무관). 같은 종류 항목이 이어지면
+            # 한 목록이고, 다른 블록이 오면 그 분기가(문단은 아래에서) 닫는다.
+            gap = bool(stack)
+            continue
+        if _MD_COMMENT_LINE_RE.match(s):
+            # 줄 전체가 HTML 주석이면 안 그린다(#760 G2-4·F4-c) — 이슈 본문의 구획
+            # 표지(`<!-- 합격선:시작 -->`, issues.SCOPE_BEGIN 등)가 기계용인데 사람이
+            # 읽는 본문 한가운데 글자로 박혔다. 문단은 여기서 끊는다: 표지는 구획
+            # 경계라 양옆 글이 한 문단으로 붙으면 안 된다. `gap` 은 안 건드린다 —
+            # 없는 줄로 친다(빈 줄 뒤 주석 뒤 문단이 목록을 닫는 판정이 그대로 선다).
+            flush_para()
+            continue
+        was_gap, gap = gap, False
+        # 표는 머리행 하나로 판정하지 않는다 — 바로 다음 줄이 구분행일 때만.
+        if "|" in s and i < len(lines) and _md_is_sep(lines[i]):
+            flush_para()
+            close_lists()
+            tbl, i = _md_table(lines, i - 1, email, local)
+            out.append(tbl)
+            continue
+        m = HEADING_RE.match(s)
+        if m:
+            flush_para()
+            close_lists()
+            lvl = min(len(m.group(1)) + 2, 6)  # h3부터 — 페이지 h1 과 층이 안 겹치게
+            hid = anchors(m.group(2)) if local else ""
+            ida = f' id="{ui.esc(hid)}"' if hid else ""
+            out.append(f"<h{lvl}{ida}>{_md_inline(ui.esc(m.group(2)), email, local)}</h{lvl}>")
+            continue
+        if re.match(r"^(-{3,}|\*{3,})$", s):
+            flush_para()
+            close_lists()
+            out.append("<hr>")
+            continue
+        m = re.match(r"^[-*]\s+(.*)", s)
+        if m:
+            flush_para()
+            if not stack or stack[-1] != "ul":
+                close_lists()
+                out.append("<ul>")
+                stack.append("ul")
+            out.append(f"<li>{_md_inline(ui.esc(m.group(1)), email, local)}</li>")
+            continue
+        m = re.match(r"^(\d{1,3})[.)]\s+(.*)", s)
+        if m:
+            flush_para()
+            if not stack or stack[-1] != "ol":
+                close_lists()
+                # 1 이 아닌 번호로 시작하면 그 번호부터 — 문단이 끼어 목록이
+                # 갈린 경우에도 글쓴이의 번호가 산다(이슈 #695 D).
+                n = int(m.group(1))
+                out.append(f'<ol start="{n}">' if n != 1 else "<ol>")
+                stack.append("ol")
+            out.append(f"<li>{_md_inline(ui.esc(m.group(2)), email, local)}</li>")
+            continue
+        if s.startswith(">"):
+            flush_para()
+            close_lists()
+            quoted = ui.esc(s[1:].lstrip())
+            out.append(f"<blockquote>{_md_inline(quoted, email, local)}</blockquote>")
+            continue
+        if was_gap:
+            close_lists()  # 빈 줄 뒤 문단 — 여기서 목록이 끝난다
+        para.append(ui.esc(s))   # 인라인 규칙은 flush_para 가 문단째 건다(G3-6)
+    if in_code:  # 닫는 펜스가 없는 잘린 본문 — 있는 만큼은 코드로 보여준다
+        flush_code()
+    flush_para()
+    close_lists()
+    return '<div class="md">%s</div>' % "".join(out)

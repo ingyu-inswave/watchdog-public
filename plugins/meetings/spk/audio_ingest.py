@@ -1,0 +1,771 @@
+"""음성 자동 인제스트 — 폰 녹음 폴더의 새 m4a 를 발견·pull·전사·업로드.
+
+폰에서 녹음만 하면 회의록이 생기게 하는 트랙(2026-08-11 사용자 결정 — 삼성 STT
+추출·공유 수작업 제거가 목적). systemd timer 가 주기 호출:
+  ssh 폰 녹음 폴더 목록 → 후보 판정 → scp pull(+✅ 마킹, identify 재사용)
+  → turbo 전사(transcribe.py) → 관제소 /meetings/upload POST → 기존 파이프라인.
+
+후보 판정 4중 가드:
+  - ✅ 마킹된 파일 제외(이미 처리)
+  - mtime 3분 미만 제외 — 녹음이 끝나지 않았을 수 있다
+  - mtime 이틀 초과 제외 — 과거 녹음 소급 금지(판 밖, 첫 가동 시 폭주 방지)
+  - 자동 생성 파일명 그대로인 파일 제외 — 사용자 접미사가 있어야 대상(is_named)
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+import urllib.parse
+import urllib.request
+
+from spk import identify
+
+# 업로드할 관제소 주소 — 관제소 config 의 `OPS_SVC_BASE`(site.toml `[console] url`, 이슈 #1051).
+CONSOLE = os.environ.get("SPK_CONSOLE") or identify._wd_config().OPS_SVC_BASE
+TOKEN_FILE = os.path.expanduser("~/.watchdog/token")
+LOG = os.path.expanduser("~/.watchdog/stt-audio-ingest.log")
+# 처리 완료 이력 — **업로드 성공만** 이 재시도를 닫는다. inbox 파일 존재로 닫으면
+# pull 후 실패한 녹음이 영구 유실된다(stt-ingest 의 SEEN 패턴과 같은 이유).
+SEEN_FILE = os.path.expanduser("~/.watchdog/stt-audio-seen")
+# 제외하고 넘긴 녹음 — **로그 중복 제거 전용**이지 처리 게이트가 아니다.
+# 5분 timer 가 같은 줄을 하루 288번 쌓지 않게만 쓴다. 나중에 이름을 붙이면
+# stem 이 달라져 이 집합에 안 걸리므로(그리고 소급 상한 안이면) 바로 수거된다.
+SKIPPED_FILE = os.path.expanduser("~/.watchdog/stt-audio-skipped")
+# 폴더별 마지막 목록 결과 — 전이가 있을 때만 로그를 남기기 위한 상태(로그 전용).
+DIR_STATE_FILE = os.path.expanduser("~/.watchdog/stt-audio-dirs.json")
+# pull 이 실패한 녹음 — 알림 중복 제거 전용(처리 게이트 아님).
+PULL_FAIL_FILE = os.path.expanduser("~/.watchdog/stt-audio-pullfail")
+# 전사 시도 횟수(stem → 횟수). 처리 게이트가 아니라 **순서와 알림**에만 쓴다 —
+# 되풀이 실패는 뒤로 밀고(앞 건이 죽어 뒤가 통째로 막히는 걸 끊는다), 문턱에서
+# 한 번 알린다. 게이트로 쓰면 되살릴 수 없는 회의가 조용히 버려진다.
+ATTEMPT_FILE = os.path.expanduser("~/.watchdog/stt-audio-attempts.json")
+# 이 횟수째 시도에서 '되풀이 실패' 를 한 번 알린다. 2026-09-17 실측으로는 45분
+# 타임아웃 루프가 21시간(28주기) 동안 알림 없이 돌았다.
+#
+# 값은 **타임아웃과 함께** 봐야 한다 — 알림까지 걸리는 시간은 문턱 x 주기이고,
+# 주기는 타임아웃이 정한다. 상한이 3h 가 됐으므로 3 이면 첫 알림이 6시간 뒤다.
+# 2 면 첫 실패 직후(약 3시간)에 오고, "한 번 실패는 일시 장애일 수 있다" 는
+# 여유도 남는다. 타임아웃을 다시 만지면 이 값도 같이 재라.
+ATTEMPT_ALERT_AT = 2
+MIN_AGE = 180             # 초 — 녹음 완료 대기
+MAX_AGE = 2 * 86400       # 초 — 소급 상한
+# 파일명 분기 — stem 끝 단어가 이 키워드면 개인 음성 메모(/memos), 그 외는
+# 회의(/meetings). 길이(ffprobe) 분기를 파일명으로 교체한 사용자 결정
+# (2026-08-14 — 명시적 지정이 길이 추정보다 낫고, 정지 시 어차피 잠금 해제가
+# 필요해 저장할 때 이름 뒤에 '메모'를 붙이는 마찰이 작다). 끝 단어 정확 일치 —
+# 포함 검사는 "메모리 누수 논의" 같은 회의를 메모로 오분류한다.
+MEMO_KEYWORD = os.environ.get("SPK_MEMO_KEYWORD", "메모")
+# 보존 기간(일) — 회의록이 완료되고 업로드한 지 이만큼 지난 회의의 원본 음성·전사 txt·변환
+# 캐시를 수거기가 스스로 지운다(이슈 #1946). 원본은 생체정보라 오래 들고 있을 이유가 없고,
+# 원본이 필요한 경우는 🔁 재정리(0단계 spk-identify)뿐인데 ops.log 의 재정리 39회는 모두
+# 업로드 뒤 하루 안이었다(가장 늦은 것 22.7시간). 0 이하면 정리를 끈다.
+# 우선순위: env `SPK_AUDIO_RETENTION_DAYS` > site.toml `[plugins.meetings] audio_retention_days` > 7.
+def _retention_days(default=7.0):
+    raw = (os.environ.get("SPK_AUDIO_RETENTION_DAYS")
+           or identify._wd_config().sitecfg.section("meetings").get("audio_retention_days"))
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        # 잘못 적은 값이 수거기 전체(import)를 세우면 안 된다 — 기본값으로 돈다.
+        return default
+
+
+RETENTION_DAYS = _retention_days()
+MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
+                              os.path.expanduser("~/.watchdog/meetings"))
+INBOX_DIR = identify.AUDIO_DIRS[1]
+CACHE_DIR = os.path.expanduser("~/.watchdog/spk-cache")
+DONE_STATUS = "완료"
+# 녹음기·통화 녹음이 파일명에 박는 자동 생성 시각. 앞뒤 숫자 경계(lookaround)가
+# 없으면 전화번호 꼬리를 시각으로 오인한다 — 예(번호는 가짜) `통화 녹음 01000000000_260528_100622`
+# 는 경계 없이는 `000000_260528` 을 집어 남은 `_100622` 를 '사용자 접미사'로 착각한다.
+# 날짜는 6자리(`YYMMDD`)와 8자리(`YYYYMMDD`) 둘 다 받는다 — 녹음 앱에 따라 형식이
+# 다르고 한 폰에 섞여 있다(2026-09-17 실측: `음성 20260916_160338_…` 와
+# `음성 260917_150355` 가 공존). 8자리를 모르면 그 파일명은 '자동 패턴 아님' 이 되고,
+# 그러면 `is_named` 가 파일명 전체를 사용자 이름으로 읽어 **이름을 안 붙인 실수
+# 녹음까지 통과시킨다**(이슈 #644). 발신번호가 8자리인 통화 녹음에서 번호를 날짜로
+# 오인하지 않는 건 교대 순서가 아니라 `user_suffix` 의 '마지막 매치 채택' 이다 —
+# 뒤에 오는 진짜 시각이 이긴다(교대 순서는 무의미하다: 8자리 런은 7번째 문자가
+# 숫자라 `\d{6}_` 에 애초에 안 걸린다. fuzz 30만 건에서 두 순서의 차이 0건).
+AUTO_TS = re.compile(r"(?<!\d)(?:\d{8}|\d{6})_\d{6}(?!\d)")
+# 접미사가 이것뿐이면 사람이 지은 이름이 아니다 — 복사본 꼬리(`(1)`·`-2`).
+NON_NAME = re.compile(r"[\d\s()\[\]._-]+")
+# 구분자 — 접미사 경계에서도, 접미사 안 단어 나누기에서도 같은 세 가지를 쓴다.
+# 둘이 어긋나면 `본부회의-메모` 만 메모로 안 가는 식의 설명 못 할 구멍이 난다.
+SEPARATORS = re.compile(r"[_\s-]+")
+
+
+def _log(msg):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%F %T')} {msg}\n")
+    except OSError:
+        pass
+
+
+def _log_dir_state(rec_dir, state):
+    """폴더별 목록 결과 — **바뀔 때만** 로그. 5분 주기라 매 주기 찍으면 하루
+    288줄이 쌓여 아무도 안 보게 된다(SKIPPED_FILE 의 'stem 당 한 줄'과 같은
+    취지). 정상('ok')도 기록해야 ok→실패 전이가 한 줄로 드러난다."""
+    try:
+        with open(DIR_STATE_FILE, encoding="utf-8") as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    if prev.get(rec_dir) == state:
+        return
+    prev[rec_dir] = state
+    try:
+        with open(DIR_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(prev, f, ensure_ascii=False)
+    except OSError:
+        pass
+    if state != "ok":
+        _log(f"녹음 폴더 {state}: {rec_dir}")
+    else:
+        _log(f"녹음 폴더 복구(목록 정상): {rec_dir}")
+
+
+def _load_stems(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return set()
+
+
+def _append_stem(path, name):
+    """새로 적었으면 True — 호출자가 '이번이 처음'을 구별해 쓴다."""
+    stem = identify._stem(name)
+    if not stem or stem in _load_stems(path):
+        return False
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(stem + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def load_seen():
+    """처리 완료 stem 집합."""
+    return _load_stems(SEEN_FILE)
+
+
+def mark_seen(name):
+    _append_stem(SEEN_FILE, name)
+    # 끝난 녹음의 시도 기록은 지운다 — 남기면 같은 이름의 새 녹음이 처음부터
+    # '실패 이력 있음' 으로 뒤로 밀린다. 여기가 유일한 정리 지점이라 소급 상한을
+    # 넘겨 후보에서 빠졌거나 폰에서 이름이 바뀐 녹음의 항목은 고아로 남는다 —
+    # SEEN·SKIPPED 도 같은 성질이고 한 줄짜리라 가지치기는 두지 않는다.
+    clear_attempt(name)
+
+
+def load_attempts():
+    """stem → 전사 시도 횟수. 파일이 깨졌으면 빈 값으로 — 순서·알림용 보조
+    상태라, 읽기 실패로 인제스트를 멈출 이유가 없다."""
+    try:
+        with open(ATTEMPT_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        # `isinstance(True, int)` 가 참이라 bool 을 따로 뺀다 — JSON `true` 가
+        # 조용히 1회로 세어지면 알림 문턱이 어긋난다.
+        return {k: v for k, v in data.items()
+                if isinstance(v, int) and not isinstance(v, bool)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _save_attempts(counts):
+    """tmp 에 쓰고 `os.replace` 로 갈아 끼운다 — 제자리 덮어쓰기는 쓰는 도중
+    죽으면 파일을 통째로 비우고, 그러면 시도 이력이 사라져 알림이 영영 안 뜬다."""
+    tmp = ATTEMPT_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(counts, f, ensure_ascii=False)
+        os.replace(tmp, ATTEMPT_FILE)
+    except OSError as e:  # noqa: BLE001 — 보조 상태라 실패해도 인제스트는 계속
+        _log(f"시도 횟수 저장 실패: {e}")
+
+
+def bump_attempt(name):
+    """전사를 **시작하기 전에** 올린다 — 프로세스가 통째로 죽는 실패(systemd
+    타임아웃 SIGTERM)는 사후에 셀 수 없다. 올린 뒤 횟수를 돌려준다."""
+    counts = load_attempts()
+    stem = identify._stem(name)
+    counts[stem] = counts.get(stem, 0) + 1
+    _save_attempts(counts)
+    return counts[stem]
+
+
+def clear_attempt(name):
+    counts = load_attempts()
+    if counts.pop(identify._stem(name), None) is not None:
+        _save_attempts(counts)
+
+
+def user_suffix(name):
+    """자동 생성부 뒤에 사용자가 붙인 접미사. 자동 패턴이 아니면 None.
+
+    자동 생성부는 `[통화|음성 ]…YYMMDD_HHMMSS` 다(상대 이름·번호가 시각 앞에
+    끼는 통화 녹음 포함). 그 뒤 구분자(`_`·공백·`-`)를 털고 남는 글자가 곧
+    사용자가 붙인 이름이다. None 은 '자동 생성 파일명이 아니다'(= 전부 사용자
+    이름) 라서 빈 문자열('이름을 안 붙였다')과 구별해야 한다.
+
+    시각은 **마지막** 매치를 쓴다. `search`(첫 매치)는 발신번호가 6자리인 통화
+    녹음에서 뒤집힌다 — `통화 녹음 123456_260528_100622` 의 `123456_260528` 을
+    시각으로 집어 남은 `100622` 를 사용자 이름으로 착각한다(독립 리뷰 I2).
+    겹치는 후보까지 봐야 하므로 `finditer` 가 아니라 위치를 밀며 `match` 한다.
+    `_stem` 이 먼저 `_original` 접미(편집 원본)를 떼는 점도 알고 있어야 한다."""
+    stem = identify._stem(name)
+    m = None
+    for i in range(len(stem)):
+        cur = AUTO_TS.match(stem, i)
+        if cur:
+            m = cur
+    if m is None:
+        return None
+    return stem[m.end():].strip(" _-")
+
+
+def is_named(name):
+    """동기화 대상인가 — 사용자가 이름을 붙인 녹음만 True.
+
+    이름을 안 바꾼 녹음은 실수 녹음이거나 개인 기록이라 회의록이 될 수 없다
+    (2026-08-15 사용자 결정). 실측 근거: `음성 260814_101239.m4a` 는 31분을
+    전사해 제목이 `260814_101239` 인 회의록을 만들었고, `음성 260814_081918.m4a`
+    는 무음이라 5분마다 알림만 반복했다.
+
+    이름으로 안 쳐 주는 것 둘:
+    - 짧은 숫자만 남는 옛 자동 형식(`음성 021`). 네 자리까지만 — 안 자르면
+      사용자가 날짜로 붙인 `250814` 까지 제외된다.
+    - 숫자·괄호뿐인 접미(`음성 260814_101239 (1)` 복사본, `…-1`). 파일 관리자가
+      붙인 꼬리지 사람이 지은 이름이 아니다."""
+    stem = identify._stem(name)
+    if stem.isdigit() and len(stem) <= 4:
+        return False
+    suffix = user_suffix(name)
+    if suffix is None:
+        return True
+    return bool(suffix) and not NON_NAME.fullmatch(suffix)
+
+
+def cached_transcript(audio_path):
+    """이전 주기의 전사 결과 — 있으면 재전사(수십 분)를 건너뛴다."""
+    try:
+        with open(os.path.splitext(audio_path)[0] + ".txt", encoding="utf-8") as f:
+            t = f.read()
+        return t if t.strip() else None
+    except OSError:
+        return None
+
+
+def candidates(listing, now, min_age=MIN_AGE, max_age=MAX_AGE, known_stems=(),
+               skipped=None, attempts=None):
+    """[(파일명, mtime)] → 인제스트 대상 파일명 목록.
+
+    빈 리스트를 `skipped` 로 주면 제외분을 `(파일명, 사유)` 로 담아 준다(로그용).
+    담는 건 **사람이 손쓸 수 있는 두 사유**뿐이다 — 이름 없음, 소급 상한 초과.
+    처리됨(✅·SEEN)·녹음 직후는 안 담는다(전자는 정상, 후자는 곧 다시 본다).
+
+    소급 상한도 사유로 남기는 건 독립 리뷰 I1 대응이다: 폰에서 이름을 고쳐 붙여도
+    `mv` 는 mtime 을 보존하니 이틀이 지난 녹음은 되살아나지 않는데, 로그마저 없으면
+    "왜 안 올라왔지"에 답할 근거가 없다. 상한 자체는 그대로 둔다 — 풀면 폰에 쌓인
+    이름 있는 과거 녹음(실측 28건, 몇 시간짜리 포함)이 한 주기에 쏟아진다.
+
+    `attempts`(stem → 전사 시도 횟수)를 주면 **실패를 되풀이한 녹음을 뒤로 민다**.
+    `run()` 은 목록을 순서대로 도는데 전사가 프로세스째 죽으면(systemd 타임아웃)
+    뒤 파일은 후보 판정조차 못 받는다 — 2026-09-17 실측: 2시간 33분 녹음이 도는
+    21시간 동안 그 뒤 10분짜리 회의가 로그 한 줄 없이 사라졌다(이슈 #644).
+
+    같은 횟수끼리는 **mtime 순**인데, 이건 옛 동작과 다르다. 정렬이 없던 시절엔
+    `phone_listing` 이 준 순서, 즉 `stat *` 의 glob 순(폴더별 사전순)이 그대로
+    나갔다. 날짜 형식이 6자리와 8자리로 섞이면서 사전순과 시간순이 어긋나므로
+    (`음성 20260907_…` 이 `음성 260709_…` 보다 앞선다) 시간순으로 바꾼 것이다 —
+    오래된 녹음부터 처리하는 쪽이 회의록 순서로도 맞다."""
+    out = []
+    for name, mtime in listing:
+        if not name.lower().endswith(identify.AUDIO_EXTS):
+            continue
+        if identify.PULL_MARK and identify.PULL_MARK in name:
+            continue
+        if identify._stem(name) in known_stems:
+            continue
+        if now - mtime < min_age:
+            continue
+        if not is_named(name):
+            reason = "이름 없음(자동 생성 파일명 그대로)"
+        elif now - mtime > max_age:
+            reason = f"소급 상한({max_age // 86400}일) 초과 — 이름은 붙었지만 늦음"
+        else:
+            out.append((name, mtime))
+            continue
+        if skipped is not None:
+            skipped.append((name, reason))
+    tries = attempts or {}
+    out.sort(key=lambda nm: (tries.get(identify._stem(nm[0]), 0), nm[1]))
+    return [name for name, _mtime in out]
+
+
+def phone_listing(runner=subprocess.run, rec_dirs=None):
+    """[(파일명, mtime, 폴더)] — 폴더 전부 실패해야 None(= 폰 미접속).
+
+    폴더가 여럿인 건 갤럭시가 통화 녹음을 음성 녹음과 다른 폴더에 쓰기 때문이다
+    (`identify.PHONE_REC_DIRS`). 폴더 하나가 없거나(기종 차이) 비어 있어도
+    (`stat *` 가 glob 불일치로 rc≠0) 나머지 폴더는 계속 훑는다 — 한 폴더의
+    실패를 '폰 미접속'으로 올리면 멀쩡한 녹음이 통째로 안 올라온다."""
+    opts = ["-p", identify.PHONE_PORT, "-o", "ConnectTimeout=5",
+            "-o", "BatchMode=yes"]
+    out, reached = [], False
+    for d in (identify.PHONE_REC_DIRS if rec_dirs is None else rec_dirs):
+        cmd = f'cd {shlex.quote(d)} && stat -c "%Y|%n" *'
+        try:
+            r = runner(["ssh", *opts, identify.PHONE_SSH, cmd],
+                       capture_output=True, text=True, timeout=20)
+        except Exception:  # noqa: BLE001 — timeout·OSError 는 '폰 미접속'
+            _log_dir_state(d, "ssh-예외")
+            continue
+        # rc 255 는 ssh 레벨 실패(폰 꺼짐·인증)라 '도달'로 치지 않는다. 원격
+        # 셸까지 갔으면 rc≠0 이어도 폰에는 닿은 것이다 — 빈 폴더는 `stat *` 의
+        # glob 불일치로, 없는 폴더는 `cd` 로 rc≠0 이 되는데(실측 rc=1) 그걸
+        # 미접속으로 올리면 "녹음이 없다"가 "폰이 죽었다"로 오진된다.
+        if r.returncode == 255:
+            _log_dir_state(d, "ssh 실패(rc=255)")
+            continue
+        reached = True
+        if r.returncode != 0:
+            # 폴더 부재·빈 폴더. 조용히 넘기면 지금 고친 결함(폴더가 안 읽혀
+            # 통화 녹음이 통째로 누락)이 로그 한 줄 없이 그대로 재발한다.
+            _log_dir_state(d, f"목록 실패(rc={r.returncode}) — 폴더 부재/빈 폴더")
+            continue
+        _log_dir_state(d, "ok")
+        for line in r.stdout.splitlines():
+            mtime, _, name = line.partition("|")
+            if name and mtime.isdigit():
+                out.append((name, int(mtime), d))
+    return out if reached else None
+
+
+def route_for_name(name, keyword=None):
+    """파일명 → 업로드 트랙("memos"|"meetings").
+
+    자동 생성부를 뗀 **사용자 접미사**의 끝 단어가 키워드와 정확히 같을 때만
+    메모다 — 기본은 회의록. 접미사를 먼저 떼야 밑줄로 붙인 이름이 한 덩어리로
+    뭉쳐 새지 않는다(2026-08-14 실측: `음성 260814_201819_메모.m4a` 가 stem
+    통째로 한 단어가 되는 바람에 메모가 아니라 회의록으로 올라갔다).
+
+    자동 패턴이 아닌 이름(전부 사용자 이름)도 같은 구분자로 나눈다 — 그래서
+    `팀회의_메모.m4a` 는 이제 메모다(옛 동작은 회의록). 두 갈래의 단어 나누기가
+    달라지면 설명할 수 없는 예외가 생기므로 일부러 한 벌로 뒀다(리뷰 I3)."""
+    if keyword is None:
+        keyword = MEMO_KEYWORD
+    suffix = user_suffix(name)
+    text = identify._stem(name) if suffix is None else suffix
+    words = [w for w in SEPARATORS.split(text) if w]
+    return "memos" if words and words[-1] == keyword else "meetings"
+
+
+def upload(title, text, orig_name, route="meetings"):
+    """업로드 → (HTTP 상태, dedup 여부). urlopen 이 302 를 따라가 200 이 되므로
+    2xx 면 성공이고, 서버가 붙인 `?dup=1` 로 '기존 건에 합쳐짐'을 구별한다
+    (구별 못 하면 낭비된 전사를 성공으로 착각한다 — 리뷰 2R I5)."""
+    data = urllib.parse.urlencode({
+        "token": open(TOKEN_FILE).read().strip(),
+        "title": title, "text": text, "source": "audio",
+        "orig_name": orig_name, "orig_encoding": "utf-8"}).encode()
+    req = urllib.request.Request(f"{CONSOLE}/{route}/upload", data=data)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.status, "dup=1" in (resp.url or "")
+
+
+def _notify(msg):
+    """무인 실패를 사람에게 알린다 — 로그만 남기면 아무도 안 본다(리뷰 I4).
+
+    관제소 `bin/notify`(이 파일에서 세 단계 위 관제소 디렉터리의 것, `identify._WD_DIR`)로 보낸다(결정 947.31) — 발송처는 env `WATCHDOG_NOTIFY_SINKS`
+    나 사이트 설정 `[notify] sinks` 가 정한다(둘 다 없으면 discord 기본으로 가서 폰에 안 닿는다). 경보라 `--prio 4`. `bin/notify`
+    는 늘 0 으로 끝나지만 rc 확인은 남긴다 — 실행 자체가 실패하면 로그로 드러난다."""
+    try:
+        r = subprocess.run(
+            [os.path.join(identify._WD_DIR, "bin", "notify"),
+             "--prio", "4", msg], capture_output=True, timeout=20)
+        if r.returncode != 0:
+            _log(f"알림 실패(rc={r.returncode}): {msg}")
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 인제스트를 막지 않는다
+        _log(f"알림 실패({e.__class__.__name__}): {msg}")
+
+
+# --- 보존 기간 정리(이슈 #1946) ---------------------------------------------------
+#
+# 지우는 것은 넷이다. 기준 시각은 **회의 업로드 시각(mid 앞부분)** 이다 — 폰 파일 mtime 은
+# 녹음 시각이고(`mv` 로 ✅ 를 붙여도 보존), inbox 파일 mtime 은 pull 시각이라 회의와는 어긋난다.
+#   ① inbox 음성·txt — 짝 회의가 모두 완료이고 가장 늦은 업로드가 보존 기간을 넘겼다
+#   ② 변환 캐시 `spk-cache/<mid>.wav` — 그 회의가 완료+보존 기간 경과, 또는 회의가 지워졌다
+#   ③ 짝 회의가 없는 inbox 파일(음성 메모·지운 회의) — **처리 완료(SEEN)일 때만**, pull 시각
+#      (inbox mtime — scp 는 -p 없이 받아 받은 시각이 박힌다)이 보존 기간을 넘겼다.
+#      SEEN 에 없는 것은 미처리 녹음이라 절대 안 지운다(유실 방지)
+#   ④ 폰의 ✅ 원본 — ①과 같은 기준. 짝이 없으면 SEEN 이고 녹음 시각이 보존 기간 + 소급
+#      상한(MAX_AGE)을 넘겼을 때만(녹음 뒤 MAX_AGE 안에 올라가므로 업로드 기준보다 늦게 지운다).
+#      ✅ 없는 폰 파일은 수거기가 손대지 않은 녹음이라 대상이 아니다
+# 회의 디렉터리 안의 임베딩(`speakers.json` emb)·청취 클립은 지우지 않는다 — 화면·명명·교정이
+# 그것만 쓴다. 원본이 지워진 뒤 재정리가 오면 identify.run 이 기존 speakers.json 을 지킨다.
+
+_MID_TS = re.compile(r"^(\d{8}-\d{6})")
+
+
+def upload_time(mid):
+    """mid 앞부분(`YYYYMMDD-HHMMSS`, 업로드 시각 — 로컬 시각) → epoch. 못 읽으면 None."""
+    m = _MID_TS.match(mid or "")
+    if not m:
+        return None
+    try:
+        return time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _log_on_change(key, state, msg):
+    """상태가 **바뀔 때만** 한 줄 — `_log_dir_state` 와 같은 상태 파일·같은 취지(5분 주기 소음 억제).
+    키는 `prune:` 으로 시작해 녹음 폴더 키와 겹치지 않는다. 바뀌었으면 True."""
+    try:
+        with open(DIR_STATE_FILE, encoding="utf-8") as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    old = prev.get(key)
+    if old == state:
+        return False
+    prev[key] = state
+    try:
+        with open(DIR_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(prev, f, ensure_ascii=False)
+    except OSError:
+        pass
+    # 처음 보는 정상(ok)은 조용히 적는다 — '복구' 줄은 막혔다가 풀렸을 때만 뜻이 있다.
+    if msg and not (old is None and state == "ok"):
+        _log(msg)
+    return True
+
+
+def meeting_index(meetings_dir):
+    """(stem → [(mid, 완료 여부, 업로드 시각)], mid → (완료 여부, 업로드 시각), 메타를 못 읽은 회의 수).
+
+    짝은 meta 의 `orig_name`·`title` stem 으로 맺는다(resolve_audio 와 같은 열쇠). 메타를 못 읽는
+    회의도 '완료 아님' 으로 둘째 사전에 넣는다 — 그 회의의 캐시를 '지운 회의' 로 오인해 지우지
+    않게. 그런 회의는 stem 을 몰라 그 음성이 '짝 없음' 으로 보이므로, 셋째 값이 0 이 아니면 호출자가
+    짝 없는 쪽 정리를 끈다(`unpaired_allowed`). 회의 목록 자체를 못 읽으면 (None, None, 0)."""
+    by_stem, meetings, broken = {}, {}, 0
+    try:
+        names = os.listdir(meetings_dir)
+    except OSError:
+        return None, None, 0
+    for mid in names:
+        d = os.path.join(meetings_dir, mid)
+        if mid.startswith(".") or not os.path.isdir(d):
+            continue
+        try:
+            with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = None
+        if not isinstance(meta, dict):
+            meetings[mid] = (False, upload_time(mid))
+            broken += 1
+            continue
+        row = (mid, meta.get("status") == DONE_STATUS, upload_time(mid))
+        meetings[mid] = row[1:]
+        for key in {identify._stem(meta.get("orig_name", "")),
+                    identify._stem(meta.get("title", ""))}:
+            if key:
+                by_stem.setdefault(key, []).append(row)
+    return by_stem, meetings, broken
+
+
+def unpaired_allowed(meetings, broken, seen):
+    """짝 없는 파일을 지워도 되나 → (가부, 막는 사유). 짝 판정을 믿을 수 없을 때 끈다.
+
+    - 메타를 못 읽은 회의가 있다 — 그 회의의 음성이 '짝 없음' 으로 새어 완료 여부와 무관하게 지워진다
+    - 회의가 0건인데 처리 완료 기록은 있다 — 회의 폴더 경로가 어긋났을 가능성이 크다(모든 음성이 짝 없음이 된다)"""
+    if broken:
+        return False, f"회의 메타 {broken}건을 못 읽음"
+    if not meetings and seen:
+        return False, "회의 0건인데 처리 완료 기록이 있음 — 회의 폴더 경로 확인"
+    return True, ""
+
+
+def _paired_expired(rows, now, days):
+    """짝 회의가 **모두** 완료이고 가장 늦은 업로드가 보존 기간을 넘겼나. 업로드 시각을 못 읽는
+    회의가 하나라도 있으면 남긴다(모르면 안 지운다)."""
+    if not rows or not all(done for _mid, done, _ts in rows):
+        return False
+    stamps = [ts for _mid, _done, ts in rows]
+    if any(ts is None for ts in stamps):
+        return False
+    return now - max(stamps) >= days * 86400
+
+
+def plan_local_prune(index, meetings, seen, now, days=None, inbox_dir=None, cache_dir=None,
+                     unpaired=False):
+    """지울 타워 로컬 파일 [(경로, 사유)] — 판정만 하고 지우지 않는다. 짝 없는 inbox 파일은
+    unpaired=True(`unpaired_allowed` 가 허락)일 때만 판정한다. 기본이 False 인 것은 모르면 안 지우는
+    쪽이어서다 — 호출에서 인자 하나가 빠져도 깨진 회의의 음성이 새지 않는다."""
+    days = RETENTION_DAYS if days is None else days
+    if days <= 0 or index is None:
+        return []
+    inbox_dir = inbox_dir or INBOX_DIR
+    cache_dir = cache_dir or CACHE_DIR
+    out = []
+    try:
+        inbox = sorted(os.listdir(inbox_dir))
+    except OSError:
+        inbox = []
+    for name in inbox:
+        path = os.path.join(inbox_dir, name)
+        if not os.path.isfile(path):
+            continue
+        stem = identify._stem(name)
+        if not stem:
+            continue
+        rows = index.get(stem)
+        if rows:
+            if _paired_expired(rows, now, days):
+                out.append((path, f"완료·업로드 {days:g}일 경과"))
+            continue
+        if not unpaired or stem not in seen:
+            continue      # 짝 판정을 못 믿거나 미처리 녹음 — 유실 방지
+        try:
+            pulled = os.path.getmtime(path)
+        except OSError:
+            continue
+        if now - pulled >= days * 86400:
+            out.append((path, f"회의 없음·처리 완료·{days:g}일 경과"))
+    try:
+        cache = sorted(os.listdir(cache_dir))
+    except OSError:
+        cache = []
+    for name in cache:
+        mid, ext = os.path.splitext(name)
+        path = os.path.join(cache_dir, name)
+        if ext != ".wav" or not os.path.isfile(path):
+            continue
+        if mid not in meetings:
+            out.append((path, "캐시·회의 삭제됨"))
+        elif _paired_expired([(mid, *meetings[mid])], now, days):
+            out.append((path, f"캐시·완료·{days:g}일 경과"))
+    return out
+
+
+def plan_phone_prune(listing, index, seen, now, days=None, unpaired=False):
+    """지울 폰 ✅ 원본 [(파일명, 폴더, 사유)] — 판정만. listing 은 phone_listing 의 [(이름, mtime, 폴더)].
+    짝 없는 ✅ 파일은 unpaired=True 일 때만 판정한다(기본 False — plan_local_prune 과 같은 이유)."""
+    days = RETENTION_DAYS if days is None else days
+    if days <= 0 or index is None or not identify.PULL_MARK:
+        return []
+    out = []
+    for name, mtime, rec_dir in listing:
+        if identify.PULL_MARK not in name or not name.lower().endswith(identify.AUDIO_EXTS):
+            continue
+        stem = identify._stem(name)
+        rows = index.get(stem)
+        if rows:
+            if _paired_expired(rows, now, days):
+                out.append((name, rec_dir, f"완료·업로드 {days:g}일 경과"))
+        elif unpaired and stem in seen and now - mtime >= days * 86400 + MAX_AGE:
+            out.append((name, rec_dir, f"회의 없음·처리 완료·녹음 {days + MAX_AGE / 86400:g}일 경과"))
+    return out
+
+
+def _prune_context():
+    """(index, meetings, seen, 짝 없는 정리 허용) — 두 정리가 같은 판단을 쓴다. 막힘·풀림은 바뀔 때만 로그."""
+    index, meetings, broken = meeting_index(MEETINGS_DIR)
+    if index is None:
+        _log_on_change("prune:meetings-dir", "unreadable",
+                       f"보존 정리 건너뜀 — 회의 목록을 못 읽었다: {MEETINGS_DIR}")
+        return None, None, set(), False
+    _log_on_change("prune:meetings-dir", "ok", "보존 정리 — 회의 목록을 다시 읽는다")
+    seen = load_seen()
+    ok, why = unpaired_allowed(meetings, broken, seen)
+    _log_on_change("prune:unpaired", why or "ok",
+                   f"보존 정리 — 짝 없는 파일은 남긴다: {why}" if why
+                   else "보존 정리 — 짝 없는 파일 정리 다시 켬")
+    return index, meetings, seen, ok
+
+
+def prune_local(now=None):
+    """보존 기간이 지난 inbox·캐시 파일을 지우고 지운 것을 로그로 남긴다. 지운 수를 돌려준다."""
+    now = time.time() if now is None else now
+    index, meetings, seen, unpaired = _prune_context()
+    if index is None:
+        return 0
+    n = 0
+    for path, reason in plan_local_prune(index, meetings, seen, now, unpaired=unpaired):
+        try:
+            os.remove(path)
+        except OSError as e:
+            _log(f"보존 정리 실패: {path} — {e}")
+            continue
+        n += 1
+        _log(f"보존 정리({reason}): {path}")
+    return n
+
+
+def prune_phone(listing, now=None, runner=None):
+    """보존 기간이 지난 폰 ✅ 원본을 폴더별로 ssh 한 번에 지운다. 지운 수를 돌려준다.
+
+    원격 셸이 지운 파일 이름을 한 줄씩 되돌려 주고, 그 이름만 '지움' 으로 적는다 — 묶어 지우다
+    하나가 실패해도 나머지의 기록이 사라지지 않게. 못 지운 것은 다음 주기에 다시 판정된다."""
+    runner = runner or subprocess.run      # 호출 때 읽는다 — 기본 인자로 묶으면 대역을 비켜 간다
+    now = time.time() if now is None else now
+    index, _meetings, seen, unpaired = _prune_context()
+    if index is None:
+        return 0
+    plan = plan_phone_prune(listing, index, seen, now, unpaired=unpaired)
+    by_dir = {}
+    for name, rec_dir, reason in plan:
+        by_dir.setdefault(rec_dir, []).append((name, reason))
+    n = 0
+    for rec_dir, rows in by_dir.items():
+        files = " ".join(shlex.quote(name) for name, _r in rows)
+        cmd = (f"cd {shlex.quote(rec_dir)} || exit 1; "
+               f"for f in {files}; do [ -e \"$f\" ] && rm -- \"$f\" && printf '%s\\n' \"$f\"; done")
+        try:
+            r = runner(["ssh", "-p", identify.PHONE_PORT, "-o", "ConnectTimeout=5",
+                        "-o", "BatchMode=yes", identify.PHONE_SSH, cmd],
+                       capture_output=True, text=True, timeout=60)
+        except Exception as e:  # noqa: BLE001 — 폰 정리 실패는 다음 주기에 다시 판정한다
+            _log(f"폰 보존 정리 실패({e.__class__.__name__}): {rec_dir}")
+            continue
+        # `splitlines` 는 \n 밖의 문자(\x0c·U+2028 …)에서도 끊어 그런 이름을 '못 지움' 으로 센다
+        done = set((getattr(r, "stdout", "") or "").split("\n"))
+        for name, reason in rows:
+            if name in done:
+                n += 1
+                _log(f"폰 보존 정리({reason}): {rec_dir}/{name}")
+        missed = len(rows) - len([1 for name, _r in rows if name in done])
+        if missed:
+            _log(f"폰 보존 정리 실패(rc={r.returncode}, {missed}건 못 지움): {rec_dir}")
+    return n
+
+
+def run():
+    # 보존 정리는 폰 접속과 무관하게 먼저 돈다 — 폰이 며칠 꺼져 있어도 타워 쪽은 정리된다.
+    # 정리가 어떤 이유로 터져도 수거를 막지 않는다.
+    try:
+        prune_local()
+    except Exception as e:  # noqa: BLE001
+        _log(f"보존 정리 예외: {e.__class__.__name__}: {e}")
+    if not identify.PHONE_SSH:
+        _log("폰 주소 없음 — site.toml [plugins.meetings] phone_ssh 가 비었다, 건너뜀")
+        return
+    listing = phone_listing()
+    if listing is None:
+        _log("폰 접속 실패 — 건너뜀")
+        return
+    try:
+        prune_phone(listing)
+    except Exception as e:  # noqa: BLE001
+        _log(f"폰 보존 정리 예외: {e.__class__.__name__}: {e}")
+    # 파일명 → 그 파일이 있던 폴더. pull·✅마킹이 폴더를 따라가야 통화 녹음이
+    # 음성 녹음 폴더에서 헛짚지 않는다. 후보 판정 자체는 폴더와 무관하다.
+    # 같은 파일명이 두 폴더에 있으면 **먼저 본 폴더가 이긴다** — 뒤가 덮으면
+    # 앞 폴더 원본이 SEEN 에 잠긴 채 영영 처리되지 않는다. 로컬 inbox 는 평평해
+    # 파일도 서로 덮으므로, 사람이 알아야 할 상황이라 로그를 남긴다.
+    rec_of = {}
+    for name, _mtime, d in listing:
+        if name in rec_of:
+            _log(f"파일명 중복(앞 폴더 우선): {name} — {rec_of[name]} vs {d}")
+            continue
+        rec_of[name] = d
+    skipped = []
+    todo = candidates([(name, mtime) for name, mtime, _d in listing],
+                      now=time.time(), known_stems=load_seen(),
+                      skipped=skipped, attempts=load_attempts())
+    todo = list(dict.fromkeys(todo))      # 폴더 간 동명 파일이 두 번 돌지 않게
+    for name, reason in skipped:
+        # 제외는 조용히 넘긴다(알림 없음 — 실수 녹음까지 폰을 울리는 게 애초에
+        # 제거하려던 소음이다). 다만 "왜 안 올라왔지" 를 뒤에서 확인할 수 있게
+        # stem 당 한 줄만 남긴다.
+        if _append_stem(SKIPPED_FILE, name):
+            _log(f"동기화 제외({reason}): {name}")
+    if not todo:
+        return
+    from spk import transcribe
+    for name in todo:
+        # 정확한 파일명으로 pull — stem 재해석은 ✅ 붙은 동명 파일을 집는다(I2).
+        # ✅ 마킹은 업로드까지 성공한 뒤에(I4) — 조기 마킹은 실패를 영구화한다.
+        rec_dir = rec_of.get(name)
+        path = identify.pull_phone_audio("", "", exact_name=name, mark=False,
+                                         rec_dir=rec_dir)
+        if path is None:
+            _log(f"pull 실패: {name}")
+            # 전사·업로드 실패는 알리면서 pull 만 무음이면, 새로 열린 폴더의
+            # 권한·경로 문제가 5분마다 288회/일 조용히 반복되다 소급 상한으로
+            # 사라진다. stem 당 한 번만 알린다(SKIPPED 와 같은 dedup).
+            if _append_stem(PULL_FAIL_FILE, name):
+                _notify(f"pull 실패: {identify._stem(name)} — 폰 녹음 폴더 확인")
+            continue
+        _log(f"pull: {name}")
+        text = cached_transcript(path)      # 지난 주기 실패분은 재전사하지 않는다
+        if text:
+            _log(f"전사 캐시 재사용: {name}")
+        else:
+            # 시도 기록은 전사 **전에** — systemd 타임아웃은 프로세스를 통째로
+            # 죽이므로(SIGTERM) 사후에 셀 수 없다. 시작 로그도 같은 이유다:
+            # 2026-09-17 에는 로그에 `pull:` 만 찍혀 있어 어디서 멈췄는지
+            # journalctl 을 봐야 알 수 있었다(이슈 #644).
+            tries = bump_attempt(name)
+            _log(f"전사 시작(시도 {tries}회째): {name}")
+            if tries == ATTEMPT_ALERT_AT:
+                _notify(f"전사 {tries}회째 시도(실패 {tries - 1}회):"
+                        f" {identify._stem(name)}"
+                        f" — 녹음이 길면 타임아웃일 수 있다, 로그 확인")
+            t0 = time.time()
+            try:
+                text = transcribe.transcribe(path)
+            except Exception as e:  # noqa: BLE001 — 원인 기록 + 사람에게 알림
+                _log(f"전사 실패: {name} — {e}")
+                # 알림은 첫 시도의 실패만 — 되풀이는 위 문턱 경고(`ATTEMPT_ALERT_AT`)가 한 번 맡는다.
+                # 매번 내면 같은 녹음 하나로 폰이 주기마다 울린다(이슈 #1231). 로그는 매번 남긴다.
+                if tries == 1:
+                    _notify(f"전사 실패: {identify._stem(name)} — 로그 확인")
+                continue
+            _log(f"전사 {time.time() - t0:.0f}s: {name}")
+        if not text.strip():
+            # 빈 전사는 무음 녹음(VAD 가 전부 걸러낸 파일)이다 — 열어 두면 매
+            # 주기 재전사 + 같은 폰 알림이 반복된다(2026-08-14 실측: 5분마다
+            # 3회 연속 발송). 처리 완료로 닫는다 — 재시도해도 결과가 같은
+            # 입력이라 '업로드 성공만이 닫는다' 원칙의 예외가 맞다.
+            _log(f"전사 결과 빈 텍스트 — 무음 녹음으로 보고 처리 종료: {name}")
+            _notify(f"빈 녹음이라 건너뜀: {identify._stem(name)}")
+            mark_seen(name)
+            if not identify.mark_phone_file(name, rec_dir=rec_dir):
+                _log(f"✅ 마킹 실패(폰 표시만 누락 — 재처리는 SEEN 이 막는다): {name}")
+            continue
+        # 전사 결과를 먼저 디스크에 남긴다 — 업로드가 실패해도 28분 연산이 안 버려진다
+        try:
+            with open(os.path.splitext(path)[0] + ".txt", "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as e:
+            _log(f"전사 텍스트 저장 실패: {name} — {e}")
+        title = identify._stem(name)
+        route = route_for_name(name)
+        label = "메모" if route == "memos" else "회의록"
+        _log(f"파일명 분기 → {label}: {name}")
+        try:
+            code, dup = upload(title, text, orig_name=name, route=route)
+        except Exception as e:  # noqa: BLE001 — 4xx/5xx 도 여기로 온다(HTTPError)
+            _log(f"업로드 실패: {title} — {e}")
+            _notify(f"{label} 업로드 실패: {title} — 재시도 필요")
+            continue
+        _log(f"업로드({label}) HTTP {code}"
+             f"{' (기존 건에 합쳐짐)' if dup else ''}: {title}")
+        # dedup 도 '이 녹음은 이미 회의가 됐다'는 뜻이라 처리 완료로 닫는다
+        mark_seen(name)
+        if not identify.mark_phone_file(name, rec_dir=rec_dir):
+            _log(f"✅ 마킹 실패(폰 표시만 누락 — 재처리는 SEEN 이 막는다): {name}")
+
+
+if __name__ == "__main__":
+    run()

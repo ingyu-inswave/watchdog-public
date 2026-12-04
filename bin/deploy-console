@@ -1,0 +1,985 @@
+#!/usr/bin/env bash
+# watchdog 배포 — 저장소의 관제소 디렉터리(이 스크립트의 부모) → 배포 자리(site.toml `[paths] deploy_dir`) 동기화.
+#
+# 왜 스크립트인가(ESQD-140): 상주 서비스는 배포 사본에서 돈다(유닛의 `ExecStart` 가 배포 자리를 가리킨다).
+# 손 cp 로 일부 파일만 옮기면 모듈 최상단 import 실패로 콘솔 전체가 죽고
+# Restart=always 재시작 루프에 빠진다. 배포 집합은 최상위 *.py 전부 +
+# docs/ + web/ + prompts/ + plugins/ + diff-report/*.py(테스트 빼고) + 최상위 고정 파일(CLAUDE.md, 발행 트리면
+# release.json) + 아래 고정 자산 목록(최상위 conftest.py 는 테스트 전용이라 뺀다)이고, 따로 개인 묶음(`config.PERSONAL_SRC` — env·site
+# `[paths] personal_src`·형제 `watchdog-personal` 순, 없으면 건너뜀)이 배포 자리 옆 `<배포 자리>-personal` 로 간다.
+# SOT 는 **이 스크립트**다(어느 한 glob 이 아니다) — '부분 배포'는 이 여덟을 한 커밋·한 실행으로 옮겨야 없어진다.
+#
+# bin/* 은 배포 사본으로 옮기지 않는다 — launcher 류(subexec-claude-run·
+# edgesquare-restart-slot)는 타깃 머신 ~/bin/ 에 설치되는 별도 경로다(docs/deploy.md). 발사 타깃이
+# 이 머신이면 발사 wrapper 둘(subexec-claude-run·hub-term)만은 아래 `launcher-install` 이 같이 깐다(이슈 #1129).
+# 사용자 머신은 세션이 저장소 트리의 bin/ 을 부른다(site.toml [paths] cli_bin).
+# 팀 설치(`bin/install`, 이슈 #1108)는 아래 울타리(`# >>> 이름` … `# <<< 이름`)를 이름으로 떼어 같이 쓰고,
+# 배포 사본에 bin/ 실행 파일·diff-report 의 proof·capture·serve·systemd 템플릿을 더 옮긴다(결정 1103.12).
+# 울타리 안을 고치면 install 도 같이 바뀐다 — tests/test_install.py 가 그 길을 돌린다.
+#
+# 인자(이슈 #1165, 팀 콘솔 P7) — 없으면 위 그대로다(사용자 머신, 머지 큐의 자동 배포도 이 길이다).
+#   --site <site.toml>       발행 트리(팀 콘솔 머신)에서 돈다. 그 파일을 `~/.watchdog/site.toml` 로 깔고(같으면 그대로),
+#                            개인 묶음을 찾지 않는다(발행 트리에는 없다 — `bin/install` 과 같은 꼴).
+#   --published-sha <sha>    배포 사본에 `PUBLISHED_SHA`(한 줄)를 쓴다 — 어느 발행 커밋의 트리가 놓였는지의 표.
+# 이와 별개로 **사이트 설정이 정하는 두 갈래**가 있다. ① 루프백 바인드이고 인증서 파일이 없으면(콘솔이 평문으로 뜨는 조건,
+# `tlsserve.plain_bind`) TLS 검사 셋(인증서·옛 링크 308·미리보기 TLS)을 건너뛰고 확인 요청을 `http://<바인드>:<포트>` 로
+# 보낸다 — 역프록시 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. ② `[console] mode = "team"` 이면 `/infra`·`/` 대신
+# `/login` 200 과 로그인 화면 표식을 본다(팀 모드는 GET 도 로그인을 요구해 `/infra` 가 로그인 화면으로 넘어간다).
+set -euo pipefail
+
+SITE_ARG=""; PUBLISHED_SHA=""; site_given=0; sha_given=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --site|--published-sha)
+            [ $# -ge 2 ] || { echo "실패: $1 에 값이 없다" >&2; exit 2; }
+            if [ "$1" = "--site" ]; then SITE_ARG="$2"; site_given=1; else PUBLISHED_SHA="$2"; sha_given=1; fi
+            shift 2 ;;
+        --site=*) SITE_ARG="${1#--site=}"; site_given=1; shift ;;
+        --published-sha=*) PUBLISHED_SHA="${1#--published-sha=}"; sha_given=1; shift ;;
+        *) echo "실패: 모르는 인자 '$1' — 쓰는 법: bin/deploy-console [--site <site.toml>] [--published-sha <sha>]" >&2; exit 2 ;;
+    esac
+done
+# 인자 값은 아무것도 쓰기 전에 거른다. sha 는 한 줄로 쓰이므로 공백·줄바꿈이 든 값은 받지 않는다.
+if [ "$site_given" -eq 1 ] && [ -z "$SITE_ARG" ]; then
+    echo "실패: --site 의 값이 비었다" >&2; exit 2
+fi
+if [ "$sha_given" -eq 1 ] && [[ ! "$PUBLISHED_SHA" =~ ^[0-9A-Za-z._-]+$ ]]; then
+    echo "실패: --published-sha 는 공백 없는 한 토큰(발행 sha)이어야 한다 — '$PUBLISHED_SHA'" >&2; exit 2
+fi
+if [ "$site_given" -eq 1 ] && [ ! -f "$SITE_ARG" ]; then
+    echo "실패: --site 파일이 없다 — $SITE_ARG" >&2; exit 1
+fi
+[ "$site_given" -eq 0 ] || SITE_ARG="$(realpath -- "$SITE_ARG")"   # 아래 `cd "$SRC"` 가 상대 경로를 깬다
+
+# 원본은 이 스크립트의 자리다(이슈 #1052) — 심링크로 불려도 실제 자리의 부모. 배포 자리(`DST`)는 아래
+# site-install 뒤에 site.toml 에서 읽는다(깐 사이트 설정의 값을 읽어야 하므로).
+SRC="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+# 워크트리 가드 — 원본을 자기 자리에서 계산하므로 워크트리에서 부른 배포는 머지 전 코드를 내보낸다.
+# 배포는 메인 체크아웃(머지 워커가 치는 저장소 사본)에서만 한다. git 밖의 설치는 지나간다.
+git_dir="$(git -C "$SRC" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+git_common="$(git -C "$SRC" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [ "$git_dir" != "$git_common" ]; then
+    echo "실패: 워크트리에서는 배포하지 않는다 — 메인 체크아웃의 bin/deploy-console 을 써라($SRC)" >&2
+    exit 1
+fi
+# 상주 서비스만 재시작 — 감시 tick(tick.py)은 timer oneshot 이라 다음 주기에 새 코드로 돈다.
+# subexec 는 켠 소유자의 유닛에 있을 때만 남는다(아래 unit-names).
+SERVICES=(console.service subexec.service)
+# 개인 플러그인(결정 947.8) — 개인 묶음 자리가 상주 사본 `<배포 자리>-personal` 로 간다(`PERSONAL_DST` 는 아래
+# deploy-dst 블록이 정한다). 콘솔은 사이트 설정 [plugins] path(이슈 #1050)로, 다른 유닛 몇은 env WATCHDOG_PLUGIN_PATH 로
+# 그 아래를 찾아 켠다. 자리는 `config.personal_src` 규칙(env `WATCHDOG_PERSONAL_SRC` → 깔린 site `[paths] personal_src`
+# → 원본의 형제 `watchdog-personal`, 있을 때만, 이슈 #2294 판 A)을 **이 원본(`$SRC`)** 에 대어 잰다. 빈 값이면 개인 묶음이
+# 없는 체크아웃이다 — 개인 쪽(사이트 설정 깔기·개인 사본·개인 유닛 템플릿)을 건너뛰고 그 줄을 찍는다.
+# `--site` 는 발행 트리에서 도는 팀 배포다 — 개인 묶음을 찾지 않는다(비운 값이 아래 검사·복사를 건너뛰게 한다).
+# **config 를 싣지 않는다** — 아래 site-install 은 깔린 설정이 config 의 값 검사에 걸려도(옛 꼴 값) 개인 쪽 성한 설정으로
+# 덮고 가는 길인데, 여기서 config 를 실으면 그 전에 멈춘다(리뷰 Important 1). 같은 규칙의 정본 `sitecfg.personal_src` 는
+# `paths.personal_src` 하나만 읽고, 깔린 설정이 TOML 부터 깨졌으면 그 값 없이(env·형제) 찾는다.
+PERSONAL_SRC=""
+if [ "$site_given" -eq 0 ]; then
+    PERSONAL_SRC="$(cd "$SRC" && python3 -c 'import sys, sitecfg
+try:
+    print(sitecfg.personal_src(sys.argv[1]))
+except sitecfg.SiteError as e:
+    print(f"주의: 깔린 사이트 설정을 못 읽어 개인 묶음을 env·형제로 찾는다(아래 사이트 설정 깔기가 덮는다) — {e}", file=sys.stderr)
+    print(sitecfg.personal_src(sys.argv[1], use_site=False))' "$SRC")" \
+        || { echo "실패: 개인 묶음 자리를 못 읽었다 — python3 와 $SRC/sitecfg.py 를 확인해라" >&2; exit 1; }
+    [ -n "$PERSONAL_SRC" ] || echo "건너뜀: 개인 묶음 — 자리가 없다(env WATCHDOG_PERSONAL_SRC·site [paths] personal_src·형제 watchdog-personal 모두 없음). 개인 플러그인·개인 사이트 설정은 배포하지 않는다"
+fi
+
+# 배포 표(이슈 #2298) — 어느 원본 커밋을 놓았는지 배포 사본의 `DEPLOYED_FROM` 에 적어 머지 큐 화면이 「배포됨·배포 전」을
+# 가른다(`deploymark.py`). 값은 **지금**(복사 전) 잡는다 — 배포 도중 원본이 움직여도 놓은 것은 이 시점의 트리다. 적는 것은
+# 배포가 끝까지 지난 두 곳(「변경 없음」 종료·「배포 완료」 직전)뿐이고 헬스체크 실패면 안 적는다 — 화면은 옛 sha 쪽으로
+# 틀린다. 복사·재시작 뒤 멈춘 배포는 `DEPLOYED_FROM.pending` 표식을 남겨, 다음 배포가 파일이 같아도 「변경 없음」으로 빠지지
+# 않고 재시작·확인을 다시 탄다(아래 「변경 없음」 앞). git 밖 설치(rev-parse 실패)는 안 적는다. dirty 는 배포 집합의 원본 자리(관제소 디렉터리·개인 쪽)에
+# 커밋 안 된 변경이나 추적 안 된 파일이 있나다 — pathspec 은 `-C "$SRC"` 기준이다. 개인 쪽은 같은 저장소 안일 때만
+# 센다(다른 저장소의 개인 묶음은 이 원본 커밋의 표에 속하지 않는다 — 넣으면 status 가 「저장소 밖」으로 실패해 표가 빠진다).
+deploy_head="$(git -C "$SRC" rev-parse --verify -q HEAD 2>/dev/null || true)"
+deploy_dirty=false
+if [ -n "$deploy_head" ]; then
+    dirty_specs=(.)
+    if [ -n "$PERSONAL_SRC" ]; then
+        src_top="$(git -C "$SRC" rev-parse --show-toplevel 2>/dev/null || true)"
+        psrc_abs="$(realpath -m -- "$PERSONAL_SRC")"
+        case "$psrc_abs/" in "$(realpath -m -- "${src_top:-/nonexistent}")"/*) dirty_specs+=("$psrc_abs") ;; esac
+    fi
+    # --no-optional-locks: 읽기만 하는 status 가 index.lock 을 잡아 auto-sync 같은 동시 git 과 부딪치지 않게.
+    # --untracked-files=normal: 사용자 설정 status.showUntrackedFiles=no 여도 추적 안 된 파일을 센다.
+    if dirty_out="$(git --no-optional-locks -C "$SRC" status --porcelain --untracked-files=normal \
+            -- "${dirty_specs[@]}" 2>/dev/null)"; then
+        [ -z "$dirty_out" ] || deploy_dirty=true
+    else
+        deploy_head=""      # 트리를 못 쟀으면 표를 안 적는다 — 깨끗하다고 단정하지 않는다
+    fi
+fi
+
+cd "$SRC"
+
+# 사이트 설정(이슈 #1050, 3단계 판 A) — 사용자 값의 정본은 개인 쪽 `$PERSONAL_SRC/site.toml` 이고 여기서
+# `~/.watchdog/site.toml` 로 깐다. 아래 인증서 게이트와 헬스체크가 `config` 를 싣는데 그 값이 이 파일에서
+# 오므로 맨 앞에 둔다. ① 먼저 검사한다 — 깨진 파일을 깔면 콘솔이 기동 거부로 재시작 고리에 빠진다
+# ② 없으면 깐다 ③ 다르면 덮기 전에 `diff -u` 를 찍는다 ④ 같으면 말없이 지난다. 깔거나 덮으면 재시작이
+# 따라오게 `site_dirty` 를 세우고 아래 `changed` 셈이 받는다. 개인 쪽에 site.toml 이 없으면(팀 설치)
+# 아무것도 안 한다. `--site <파일>` 이면 그 파일이 원본이다(발행 트리의 팀 배포 — 같은 검사·같은 깔기). 비밀값은 이 파일에 없다(토큰·웹훅은 따로 둔 파일).
+# >>> site-install — tests/test_deploy_site.py 가 이 줄부터 `<<< site-install` 까지를 떼어 임시 HOME 에서 돌린다
+site_dirty=0
+site_src="${SITE_ARG:-${PERSONAL_SRC:+$PERSONAL_SRC/site.toml}}"
+site_dst="$HOME/.watchdog/site.toml"
+if [ -f "$site_src" ]; then
+    # TOML 꼴(sitecfg)에 더해 값의 꼴(config 가 실을 때 내는 SiteError — 예: `[paths] cli_bin`)까지 잰다.
+    { python3 -c 'import sitecfg, sys; sitecfg.load(sys.argv[1])' "$site_src" \
+        && WATCHDOG_SITE="$site_src" python3 -c 'import config'; } \
+        || { echo "실패: 사이트 설정이 깨졌다($site_src) — 고친 뒤 다시 배포해라. $site_dst 와 배포 사본은 그대로다" >&2; exit 1; }
+    if [ ! -f "$site_dst" ]; then
+        install -D -m 600 -- "$site_src" "$site_dst"
+        echo "깔았다: $site_dst"
+        site_dirty=1
+    elif ! cmp -s -- "$site_src" "$site_dst"; then
+        echo "갱신: $site_dst — 덮기 전 차이:"
+        diff -u -- "$site_dst" "$site_src" || true
+        install -m 600 -- "$site_src" "$site_dst"
+        site_dirty=1
+    fi
+fi
+# <<< site-install
+# 배포 자리(이슈 #1052) — 방금 깐 site.toml 의 `[paths] deploy_dir` 를 편 자리, 개인 사본은 그 옆
+# `-personal`. 비면 배포 사본 없이 제자리에서 도는 설치라 거절한다. 두 자리 모두 **위험한 자리면 거절한다**
+# (머지 전 리뷰): 뒤의 `rm -rf "$DST/docs"`·`rm -rf "$DST/prompts"`·`swap_dir … "$PERSONAL_DST"` 가
+# 대상 안을 지우므로, 대상이 원본·그 부모·저장소·홈·뿌리·개인 쪽 원본이거나 원본·저장소 안이면 저장소의
+# docs/·개인 쪽 tests 나 홈을 지운다. 상대 경로는 cwd 따라 그 어느 것이든 될 수 있어 받지 않는다.
+# `cli_bin` 은 **site 값을 직접 읽는다** — `config.CLI_BIN` 의 기본값은 자기 자리의 `bin/` 이라 여기(원본)서
+# 재면 늘 있지만, 배포 사본에는 `bin/` 이 없어(배포 집합 밖) 배포 사본의 콘솔이 적는 발사문은 없는
+# `<대상>/bin` 을 가리킨다. 그래서 비면 거절하고, 적힌 자리에 `issue-new` 가 없으면 경고만 한다.
+# >>> deploy-dst — tests/test_deploy_paths.py 가 첫 줄부터 `<<< deploy-dst` 까지를 떼어 임시 저장소 사본에서 돌린다
+DST="$(python3 -c 'import os, config
+d = config.DEPLOY_DIR
+print(os.path.normpath(os.path.expanduser(d)) if d else "")')" \
+    || { echo "실패: 배포 자리를 못 읽었다(config 를 못 실었다)" >&2; exit 1; }
+[ -n "$DST" ] || { echo "실패: 배포 자리가 없다 — site.toml [paths] deploy_dir" >&2; exit 1; }
+PERSONAL_DST="${DST}-personal"
+_unsafe_dst() {   # $1=자리 — 지워선 안 되는 자리면 그 까닭을 찍고 0, 괜찮으면 1
+    local p top x psrc=""
+    case "$1" in /*) ;; *) echo "절대 경로가 아니다"; return 0 ;; esac
+    p="$(realpath -m -- "$1")"
+    top="$(git -C "$SRC" rev-parse --show-toplevel 2>/dev/null || true)"
+    top="$(realpath -m -- "${top:-$SRC}")"
+    [ -z "$PERSONAL_SRC" ] || psrc="$(realpath -m -- "$PERSONAL_SRC")"    # 발행 트리(--site)에는 개인 쪽 원본이 없다
+    for x in / "$(realpath -m -- "$HOME")" "$SRC" "$(dirname -- "$SRC")" "$top" "$psrc"; do
+        [ "$p" = "$x" ] && { echo "$x 자체다"; return 0; }
+    done
+    for x in "$SRC" "$top"; do
+        case "$p" in "${x%/}"/*) echo "$x 안이다"; return 0 ;; esac
+    done
+    return 1
+}
+if why="$(_unsafe_dst "$DST")"; then
+    echo "실패: 배포 자리($DST)가 $why — 배포가 그 안을 지운다. site.toml [paths] deploy_dir 를 저장소 밖 전용 자리(절대 경로)로 고쳐라" >&2
+    exit 1
+fi
+if why="$(_unsafe_dst "$PERSONAL_DST")"; then
+    echo "실패: 개인 사본 자리($PERSONAL_DST)가 $why — 배포가 그 안을 지운다. site.toml [paths] deploy_dir 를 고쳐라" >&2
+    exit 1
+fi
+cli_bin="$(python3 -c 'import os, config
+print(os.path.expanduser(config.CLI_BIN) if config.sitecfg.get("paths.cli_bin") else "")')" \
+    || { echo "실패: CLI 자리를 못 읽었다(config 를 못 실었다)" >&2; exit 1; }
+[ -n "$cli_bin" ] || {
+    echo "실패: site.toml [paths] cli_bin 이 없다 — 배포 사본에는 bin/ 이 없어 배포 사본의 콘솔이 적는 세션 발사문이 $DST/bin 을 가리킨다." >&2
+    echo "      고치기: [paths] cli_bin 에 저장소의 관제소 bin 자리를 적어라(예: $SRC/bin, ~ 로 시작해도 된다)" >&2
+    exit 1
+}
+[ -x "$cli_bin/issue-new" ] \
+    || echo "주의: $cli_bin/issue-new 가 없다 — 세션 발사문이 없는 경로를 가리킨다(site.toml [paths] cli_bin)" >&2
+# <<< deploy-dst
+# 첫 배포(팀 콘솔 머신)에는 배포 자리가 아직 없다 — 아래 세션 쪽 플러그인 단계가 그 안에 복사한다. 위 검사가 지나간 자리라 만들어도 안전하다.
+mkdir -p -- "$DST"
+# `watchdog` 명령(이슈 #1105, 결정 1103.15) — 사람·훅·세션이 관제소를 부르는 한 이름. `~/.local/bin/watchdog` 를
+# 세션 발사문과 같은 `cli_bin` 의 `bin/watchdog` 로 잇는다. `changed` 셈과 「변경 없음」 종료보다 앞이라 코드가
+# 안 바뀐 배포에서도 깔린다. 배포를 실패시키지 않는다: 심링크가 아닌 파일은 사람이 둔 것이라 덮지 않고 주의만
+# 찍는다. PATH 는 재지 않는다 — 머지 워커가 치는 배포의 PATH 는 사용자 셸과 달라 매번 거짓 주의가 된다.
+# >>> watchdog-link — tests/test_watchdog_cmd.py 가 이 줄부터 `<<< watchdog-link` 까지를 떼어 임시 HOME 에서 돌린다
+wd_link="$HOME/.local/bin/watchdog"
+wd_target="$cli_bin/watchdog"
+if [ ! -x "$wd_target" ]; then
+    echo "주의: $wd_target 가 없다 — watchdog 명령을 깔지 않았다(site.toml [paths] cli_bin)" >&2
+elif [ -L "$wd_link" ] && [ "$(readlink -- "$wd_link")" = "$wd_target" ]; then
+    :
+elif [ -e "$wd_link" ] && [ ! -L "$wd_link" ]; then
+    echo "주의: $wd_link 가 심링크가 아닌 파일이다 — 덮지 않았다. 치우고 다시 배포하면 깐다" >&2
+elif mkdir -p -- "$(dirname -- "$wd_link")" && ln -sfn -- "$wd_target" "$wd_link"; then
+    echo "깔았다: $wd_link → $wd_target"
+else
+    echo "주의: $wd_link 를 못 깔았다(디렉터리나 권한) — 배포는 이어 간다" >&2
+fi
+# <<< watchdog-link
+# 세션 쪽 플러그인 `watchdog`(이슈 #1107, 결정 1103.3·1103.4·1103.12) — `claude-plugin/` 과 마켓 파일
+# `.claude-plugin/` 을 배포 사본에 놓고, 그 자리를 디렉터리 마켓으로 등록해 user 범위로 설치한다. Claude Code 는
+# 설치 때 플러그인을 캐시로 복사하고 `plugin.json` 의 version 이 같으면 갱신하지 않으므로(5단계 측정 요약),
+# 내용이 바뀐 배포에서만 `0.<YYYYMMDD>.<커밋 수>` 를 찍는다. 원본 버전이 `0.0.0-dev` 가 아니면(발행본 클론 —
+# 팀원 `bin/install`) `bin/publish` 가 찍은 그 버전을 그대로 쓰고, 버전이 다르면 내용이 같아도 놓는다 — 팀원이
+# 보는 버전이 발행 버전과 같다(판 E #1109 리뷰). 등록은 설치본 버전과 배포 사본 버전을 견줘
+# 다를 때만 update 한다 — 앞 배포가 등록에서 실패했어도 다음 배포가 따라잡는다. 콘솔은 이 트리를 읽지 않으니
+# `changed` 셈에 넣지 않고(재시작 불요) 「변경 없음」 종료보다 앞에 둔다. 배포를 실패시키지 않는다: claude 가
+# 없거나 등록이 실패하면 주의만 찍는다(머지 워커의 배포 PATH 에는 홈 아래 .local/bin 이 없을 수 있어 그 자리도 본다).
+# claude 호출은 저마다 `timeout 60` 으로 감싼다 — 매달린 CLI(로그인·네트워크)가 배포를 붙잡지 않고 주의로 끝난다.
+# >>> claude-plugin — tests/test_deploy_claude_plugin.py 가 이 줄부터 `<<< claude-plugin` 까지를 떼어 임시 HOME·가짜 claude 로 돌린다
+cp_dst="$DST/claude-plugin"
+cp_new="$DST/claude-plugin.new.$$"
+_plugin_ver() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$1" 2>/dev/null || true; }
+cp_src_ver="$(_plugin_ver claude-plugin/.claude-plugin/plugin.json)"
+[ "$cp_src_ver" != "0.0.0-dev" ] || cp_src_ver=""     # 개발 표식이면 아래에서 날짜·커밋 수로 찍는다
+_plugin_same() {   # $1 새 트리 $2 놓인 트리 — version 칸만 빼고 같으면 0. 놓인 트리엔 실행 중 __pycache__ 가 생긴다(#1984)
+    [ -d "$2" ] || return 1
+    diff -rq -x plugin.json -x __pycache__ -x tests "$1" "$2" >/dev/null 2>&1 || return 1
+    python3 - "$1/.claude-plugin/plugin.json" "$2/.claude-plugin/plugin.json" <<'PY' 2>/dev/null
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+a.pop("version", None); b.pop("version", None)
+sys.exit(0 if a == b else 1)
+PY
+}
+if [ ! -f claude-plugin/.claude-plugin/plugin.json ] || [ ! -f .claude-plugin/marketplace.json ]; then
+    echo "주의: claude-plugin/ 이나 .claude-plugin/marketplace.json 이 없다 — 세션 쪽 플러그인을 건너뛴다" >&2
+else
+    rm -rf -- "$cp_new"
+    cp -r -- claude-plugin "$cp_new"
+    find "$cp_new" -depth \( -name tests -o -name __pycache__ \) -exec rm -rf -- {} +
+    mkdir -p "$DST/.claude-plugin"
+    cmp -s .claude-plugin/marketplace.json "$DST/.claude-plugin/marketplace.json" \
+        || { cp -- .claude-plugin/marketplace.json "$DST/.claude-plugin/marketplace.json"; echo "갱신: .claude-plugin/marketplace.json"; }
+    if _plugin_same "$cp_new" "$cp_dst" \
+        && { [ -z "$cp_src_ver" ] || [ "$cp_src_ver" = "$(_plugin_ver "$cp_dst/.claude-plugin/plugin.json")" ]; }; then
+        rm -rf -- "$cp_new"
+    else
+        if [ -n "$cp_src_ver" ]; then
+            cp_ver="$cp_src_ver"                          # 발행본 — bin/publish 가 찍은 버전
+        else
+            cp_ver="0.$(date +%Y%m%d).$(git -C "$SRC" rev-list --count HEAD 2>/dev/null || echo 0)"
+        fi
+        [ "$cp_ver" != "$(_plugin_ver "$cp_dst/.claude-plugin/plugin.json")" ] \
+            || echo "주의: 플러그인 내용이 바뀌었는데 버전($cp_ver)이 앞 배포와 같다 — 설치본이 갱신되지 않는다" >&2
+        python3 - "$cp_new/.claude-plugin/plugin.json" "$cp_ver" <<'PY'
+import json, sys
+p, v = sys.argv[1:3]
+d = json.load(open(p))
+d["version"] = v
+with open(p, "w") as f:
+    json.dump(d, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+PY
+        rm -rf -- "$cp_dst.old.$$"
+        [ ! -e "$cp_dst" ] || mv -T -- "$cp_dst" "$cp_dst.old.$$"
+        mv -T -- "$cp_new" "$cp_dst"
+        rm -rf -- "$cp_dst.old.$$"
+        echo "갱신: claude-plugin/ (버전 $cp_ver)"
+    fi
+    # >>> plugin-register — bin/install --no-claude-plugin 이 이 안쪽 울타리를 걷어 복사만 한다
+    claude_bin="$(command -v claude 2>/dev/null || true)"
+    [ -n "$claude_bin" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude_bin="$HOME/.local/bin/claude"
+    if [ -z "$claude_bin" ]; then
+        echo "주의: claude 명령이 없다 — 세션 쪽 플러그인을 등록하지 않았다(배포 사본: $cp_dst)" >&2
+    else
+        # 제어 터미널 없는 새 세션(setsid -w)에서, stdin 은 /dev/null 로 돌린다. timeout 이 claude 를 백그라운드
+        # 프로세스 그룹에 두므로 install 을 터미널에서 돌리면 claude 가 터미널을 건드리는 순간 SIGTTIN 으로 멈춰
+        # 배포가 그 자리에 매달렸다(#1123 VM 실측). uutils timeout 은 그 신호에 자기도 멈춰 -k 가 안 듣는다 —
+        # 시한은 터미널이 없을 때만 상한이 되므로 터미널을 떼는 쪽이 방어선이다.
+        _claude() { setsid -w timeout -k 5 60 "$claude_bin" "$@" </dev/null; }
+        mk_path="$(_claude plugin marketplace list --json 2>/dev/null | python3 -c '
+import json, sys
+for m in json.load(sys.stdin):
+    if m.get("name") == "watchdog":
+        print(m.get("path") or m.get("installLocation") or "?")' 2>/dev/null || true)"
+        want_ver="$(_plugin_ver "$cp_dst/.claude-plugin/plugin.json")"
+        have_ver="$(_claude plugin list --json 2>/dev/null | python3 -c '
+import json, sys
+for p in json.load(sys.stdin):
+    if p.get("id") == "watchdog@watchdog" and p.get("scope") == "user":
+        print(p.get("version", ""))' 2>/dev/null || true)"
+        if [ -n "$mk_path" ] && [ "$(readlink -f -- "$mk_path")" != "$(readlink -f -- "$DST")" ]; then
+            echo "주의: 마켓 watchdog 이 다른 자리($mk_path)를 가리킨다 — 손대지 않았다." >&2
+            echo "      고치기: claude plugin marketplace remove watchdog 뒤 다시 배포" >&2
+        elif [ -z "$mk_path" ] && ! _claude plugin marketplace add "$DST" >/dev/null 2>&1; then
+            echo "주의: 마켓 등록 실패 — 확인: claude plugin marketplace add $DST" >&2
+        elif [ -z "$have_ver" ]; then
+            if _claude plugin install watchdog@watchdog --scope user >/dev/null 2>&1; then
+                echo "깔았다: 세션 쪽 플러그인 watchdog@watchdog $want_ver(새 세션부터 실린다)"
+            else
+                echo "주의: 플러그인 설치 실패 — 확인: claude plugin install watchdog@watchdog --scope user" >&2
+            fi
+        elif [ "$have_ver" != "$want_ver" ]; then
+            if _claude plugin marketplace update watchdog >/dev/null 2>&1 \
+                && _claude plugin update watchdog@watchdog --scope user >/dev/null 2>&1; then
+                echo "갱신: 세션 쪽 플러그인 $have_ver → $want_ver(새 세션부터 실린다)"
+            else
+                echo "주의: 플러그인 갱신 실패 — 확인: claude plugin update watchdog@watchdog --scope user" >&2
+            fi
+        fi
+    fi
+    # <<< plugin-register
+fi
+# <<< claude-plugin
+# conftest.py 는 테스트 전용이다(#961 Task 1 이 tests/ 에서 승격) — 배포 사본에 가지 않는다.
+# 이미 간 사본이 있으면 아래 잔재 검사가 치운다.
+# >>> deploy-files — bin/install 이 이 줄부터 `<<< deploy-files` 까지를 떼어 같은 목록을 쓴다
+mapfile -t files < <(ls -- *.py | grep -vx -- conftest.py)
+[ "${#files[@]}" -gt 0 ] || { echo "배포할 .py 가 없다 — SRC 확인: $SRC" >&2; exit 1; }
+# 최상위 고정 파일 — CLAUDE.md 와, 발행 트리에만 있는 발행 번호 파일 release.json(이슈 #2294 판 A spec 3.7 —
+# `release.number` 가 배포 사본에서 읽는다). 원본 트리에는 release.json 이 없어 있을 때만 싣는다.
+top_files=(CLAUDE.md)
+[ ! -f release.json ] || top_files+=(release.json)
+# <<< deploy-files
+
+# diff-report/ — 콘솔의 `/code`·`/git` 이 diff 를 그리는 렌더 함수다(`codeview`·`gitlog` 가 관제소 디렉터리의
+# `diff-report/` 에서 싣는다, 이슈 #1052). **없는 것을 실패로 센다** — 빠진 채 배포하면 배포
+# 사본의 diff 화면이 「diff-report 모듈을 못 찾았다」 다. 테스트(`test_*.py`)와 실행 파일(`proof`, `capture`,
+# `serve` — 세션이 저장소 자리에서 부른다)은 배포 집합 밖이다.
+# >>> diff-report-list — tests/test_diff_report_home.py 가 이 블록과 `diff-report-copy` 를 떼어 임시 SRC·DST 에서 돌린다
+mapfile -t drfiles < <(ls -- diff-report/*.py | grep -v '^diff-report/test_')
+[ "${#drfiles[@]}" -gt 0 ] || { echo "배포할 diff-report/*.py 가 없다 — 확인: $SRC/diff-report" >&2; exit 1; }
+# <<< diff-report-list
+
+# web/ — ui.py 가 import 때 읽는 셸 스크립트·공통 CSS 본문이다(이슈 #735·#738). diff-report 와 같은 급으로
+# **없는 것을 실패로 센다**: 빠진 채 배포하면 배포 사본의 `import ui` 가 죽고
+# console.service 는 Restart=always 재시작 루프에 빠진다.
+mapfile -t webfiles < <(ls -- web/*.js)
+[ "${#webfiles[@]}" -gt 0 ] || { echo "배포할 web/*.js 가 없다 — 확인: $SRC/web" >&2; exit 1; }
+# 공통 CSS 도 import 때 읽는다(#738) — 위 목록은 .js 만 세서 이 파일이 빠져도 통과한다.
+[ -f web/shell.css ] || { echo "배포할 web/shell.css 가 없다 — 확인: $SRC/web" >&2; exit 1; }
+
+# plugins/ — 콘솔이 기동 때 `plugins/<이름>/plugin.py` 를 읽어 화면을 등록한다(이슈 #934). web 과
+# 같은 급으로 **없는 것을 실패로 센다**: 빠진 채 배포하면 배포 사본의 콘솔에서 DB 화면(`/db`)이
+# 404 이고, 아래 잔재 검사는 옛 최상위 DB 모듈을 지운다.
+mapfile -t pluginfiles < <(ls -- plugins/*/plugin.py)
+[ "${#pluginfiles[@]}" -gt 0 ] || { echo "배포할 플러그인이 없다 — 확인: $SRC/plugins/*/plugin.py" >&2; exit 1; }
+
+# 개인 플러그인 디렉터리 — 플러그인이 아직 하나도 없어도(conftest.py 뿐) 디렉터리는 있어야 한다.
+# 비어 있는 채 배포되는 것은 정상이다(콘솔이 켤 것 0 으로 뜬다). 디렉터리가 없는 것은 실패다.
+[ -z "$PERSONAL_SRC" ] || [ -d "$PERSONAL_SRC" ] \
+    || { echo "배포할 개인 플러그인 디렉터리가 없다 — 확인: $PERSONAL_SRC" >&2; exit 1; }
+
+# /assets 로 나가는 **고정 이름** 파일들(내용주소 셸 자산과 달리 이름이 그대로다).
+# 한 곳에만 적는다 — 아래 드리프트 검사와 복사가 같은 배열을 읽는다.
+# >>> static-assets — bin/install 이 이 줄부터 `<<< static-assets` 까지를 떼어 같은 목록을 쓴다
+static_assets=(assets/msr.woff2 assets/msr-icons.txt assets/LICENSE
+               assets/d2coding.woff2 assets/d2coding-bold.woff2
+               assets/console-icon.svg assets/console-icon-192.png
+               assets/console-icon-512.png assets/console-icon-team.svg
+               assets/console-icon-team-192.png assets/console-icon-team-512.png)
+# <<< static-assets
+
+mkdir -p "$DST"
+
+# 덮기 전 드리프트 표시(durable 함정: 배포 사본 자체 수정 유무를 보고 덮는다).
+# assets/(MSR 아이콘 폰트 등 정적 파일)도 함께 본다 — 콘솔이 /assets 를 배포
+# 사본에서 서빙하므로(console._asset_bytes) *.py 만 옮기면 아이콘이 빈다.
+changed=0
+# 사이트 설정을 깔거나 덮었으면 재시작이 따라와야 한다(위 site-install).
+[ "$site_dirty" -eq 0 ] || changed=1
+for f in "${files[@]}" "${top_files[@]}" "${static_assets[@]}"; do
+    if [ ! -f "$DST/$f" ] || ! cmp -s -- "$f" "$DST/$f"; then
+        echo "갱신: $f"
+        changed=1
+    fi
+done
+for f in "${drfiles[@]}"; do
+    if [ ! -f "$DST/$f" ] || ! cmp -s -- "$f" "$DST/$f"; then
+        echo "갱신: $f"
+        changed=1
+    fi
+done
+# docs/ — CLAUDE.md 를 옮기는 이상 그 링크가 가리키는 SOT 도 함께 옮긴다(2026-08-15
+# 분리). 안 옮기면 배포 사본의 CLAUDE.md 가 전부 깨진 링크가 된다.
+if ! diff -rq docs "$DST/docs" >/dev/null 2>&1; then
+    echo "갱신: docs/"
+    changed=1
+fi
+# prompts/ — 역할 지시문 둘이다. 조정자(이슈 #841): 콘솔이 조정자를 띄울 때마다 배포 사본에서
+# 읽는다(`coord.PROMPT_PATH`) — 안 옮기면 운영 콘솔이 지시문을 못 읽어 조정자를 못 띄운다.
+# 관리인(이슈 #914): 배치 잡 `issue-steward` 의 발사문이 배포본 경로(`{wd_dir}/prompts/
+# steward.md`)에서 읽으라고 한다 — 안 옮기면 관리인 세션이 지시문 없이 뜬다. docs/ 와 같이
+# 드리프트를 재고 통째로 바꾼다(지시문만 고친 머지도 배포다).
+if ! diff -rq prompts "$DST/prompts" >/dev/null 2>&1; then
+    echo "갱신: prompts/"
+    changed=1
+fi
+# plugins/ — 플러그인만 고친 머지도 배포로 센다(이슈 #934). 플러그인의 tests/ 와 __pycache__ 는
+# 배포 사본에 안 가는 것이라 비교에서 뺀다 — 안 빼면 항상 달라 매 배포가 「갱신」이 된다.
+if ! diff -rq -x __pycache__ -x tests plugins "$DST/plugins" >/dev/null 2>&1; then
+    echo "갱신: plugins/"
+    changed=1
+fi
+# 개인 플러그인 — 같은 방식으로 센다. 테스트 전용 conftest.py(어느 깊이든)도 배포 사본에 안 가는 것이라 뺀다.
+# 대상이 아직 없으면(첫 배포) diff 가 실패해 「갱신」이 된다.
+if [ -n "$PERSONAL_SRC" ]; then      # 발행 트리(`--site`)에는 개인 쪽 원본이 없다
+    if ! diff -rq -x __pycache__ -x tests -x conftest.py -x site.toml "$PERSONAL_SRC" "$PERSONAL_DST" >/dev/null 2>&1; then
+        echo "갱신: watchdog-personal/"
+        changed=1
+    fi
+fi
+# web/ — JS 만 고친 머지도 배포로 센다(이슈 #735). 이 검사가 없으면 `*.py` 가 그대로라
+# changed=0 → "변경 없음" 으로 끝나고, 머지 워커가 친 배포가 새 JS 를 영영 안 싣는다.
+if ! diff -rq web "$DST/web" >/dev/null 2>&1; then
+    echo "갱신: web/"
+    changed=1
+fi
+# 잔재(이슈 #765) — 위 복사는 덮어쓰기만 해서, 저장소가 지운 파일이 배포 사본에
+# 남는다(실측: #748 이 지운 devshell.py). 남은 모듈은 그 이름을 부르는 옛 코드를
+# 조용히 옛 구현으로 돌린다. 배포가 관리하는 세 자리만 본다 — 최상위 *.py(원본
+# $SRC), assets/(원본은 위 static_assets 배열), diff-report/*.py(원본은 $SRC/diff-report, 테스트는
+# 배포 집합이 아니라 잔재다). 그 밖(batch.py.bak-*, bin/)은 배포가 만든 적 없는 파일이라 손대지 않는다.
+# 옛 `lib/` 는 디렉터리째 잔재다(이슈 #2294 판 A — 형제 tools/lib 를 배포 집합에서 뺐다. 그 유일한 파일
+# html2text.py 는 google 플러그인 gapi/ 에 있다). 이력을 묻지 않고 한 번 통째로 지운다.
+# **git 이력에 있던 파일만 지운다** — 저장소가 지운 것이라 내용이 이력에 남는다.
+# 이력에 없는 파일은 누가 손으로 넣은 것이라 지우면 되살릴 곳이 없다: 알리기만 한다.
+# 잔재가 있으면 changed=1 — 잔재 하나뿐인 배포가 "변경 없음"으로 끝나면 영영 안 치워진다.
+# >>> residue-scan — tests/test_deploy_residue.py 가 이 줄부터 `<<< residue-scan` 까지를 떼어 돌린다
+residues=()
+_residue() {   # $1=배포 사본 안 상대 경로, $2=이력을 물을 git 디렉터리, $3=그 안 상대 경로
+    if [ -n "$(git -C "$2" log -1 --format=%h -- "$3" 2>/dev/null || true)" ]; then
+        echo "치울 잔재: $1 (저장소에서 지웠거나 배포 집합에서 뺀 파일)"
+        residues+=("$1")
+        changed=1
+    else
+        echo "주의: 배포 사본에만 있음(git 이력에도 없다 — 손으로 넣은 파일?) — $1, 지우지 않는다" >&2
+    fi
+}
+for g in "$DST"/*.py; do
+    [ -f "$g" ] || continue
+    b="$(basename -- "$g")"
+    # conftest.py 는 원본이 있어도 배포 집합이 아니다 — 배포 사본에 있으면 잔재다.
+    if [ ! -f "$SRC/$b" ] || [ "$b" = conftest.py ]; then _residue "$b" "$SRC" "$b"; fi
+done
+for g in "$DST"/assets/*; do
+    [ -f "$g" ] || continue
+    b="$(basename -- "$g")"
+    keep=0
+    for a in "${static_assets[@]}"; do [ "$a" = "assets/$b" ] && keep=1; done
+    [ "$keep" -eq 1 ] || _residue "assets/$b" "$SRC" "assets/$b"
+done
+lib_residue=0
+if [ -e "$DST/lib" ]; then
+    echo "치울 잔재: lib/ (배포 집합에서 뺐다 — html2text 는 google 플러그인의 gapi/ 에 있다)"
+    lib_residue=1
+    changed=1
+fi
+for g in "$DST"/diff-report/*.py; do
+    [ -f "$g" ] || continue
+    b="$(basename -- "$g")"
+    case "$b" in test_*) _residue "diff-report/$b" "$SRC" "diff-report/$b"; continue ;; esac
+    [ -f "$SRC/diff-report/$b" ] || _residue "diff-report/$b" "$SRC" "diff-report/$b"
+done
+# <<< residue-scan
+
+# launcher 드리프트 — **콘솔은 그 wrapper 의 출력 형식에 기대어 산다**: 발사 응답의
+# `backgrounded · <id8>` 을 읽어야 세션을 조작할 수 있다(2026-08-14, 이슈 #25).
+# 옛 wrapper 가 깔린 채로 새 콘솔을 올리면 발사마다 "세션 id 를 못 읽었다"가 뜬다.
+# 발사 타깃이 이 머신이면 다르거나 없는 wrapper 를 여기서 모으고 아래 `launcher-install` 이
+# 콘솔과 **같은 배포에서** 깐다. 멈추기만 하면 사람이 `cp` 를 잊는 순간 이후 배포가 전부
+# 서고, 주석 한 줄 차이로도 그렇게 된다(이슈 #1129 — #1110 의 주석 변경 하나로 자동 배포 다섯 번이
+# rc=1). 원격 타깃은 여기서 볼 수 있는 파일이 아니라 잴 수 없다고 말하고 넘어간다(없는 파일을
+# 근거로 false red 를 내지 않는다) — 그 머신의 ~/bin/ 은 거기서 깐다.
+# >>> launcher-scan — tests/test_deploy_launcher.py 가 이 줄부터 `<<< launcher-scan` 까지를 떼어 임시 HOME 에서 돌린다
+run_ssh="$(python3 -c 'from config import CLAUDE_RUN_SSH; print(CLAUDE_RUN_SSH)')"
+stale_launchers=()
+if [ "$run_ssh" = "local" ] || [ "$run_ssh" = "localhost" ] || [ "$run_ssh" = "127.0.0.1" ]; then
+    # 로컬 길(`run_ssh = "local"`)의 발사 wrapper 는 ~/bin 이 아니라 cli_bin 사본이다(config CLAUDE_WRAPPER).
+    launchers="subexec-claude-run hub-term"
+    [ "$run_ssh" = "local" ] && launchers="hub-term"
+    for w in $launchers; do
+        if ! cmp -s -- "bin/$w" "$HOME/bin/$w"; then
+            stale_launchers+=("$w")
+            echo "갱신: ~/bin/$w (저장소와 다르거나 없다 — 콘솔과 같이 깐다)"
+            changed=1
+        fi
+    done
+else
+    echo "주의: 발사 타깃이 원격($run_ssh) — launcher 드리프트를 여기서 못 잰다" >&2
+fi
+# <<< launcher-scan
+
+# 켠 소유자의 유닛(이슈 #1053, 3단계 판 D) — 유닛은 핵심 `systemd/*.in` 과 켠 플러그인의
+# `<플러그인>/systemd/*.in` 템플릿에서 렌더된다(`bin/units render`). 아래 드리프트 검사와 `NeedDaemonReload`
+# 대상이 이 이름 목록에서 온다. **개인 템플릿은 저장소의 개인 디렉터리(`$PERSONAL_SRC`)에서 읽는다** — site 의
+# `plugins.path` 는 배포 사본이고 이 검사는 복사보다 앞이라, 그대로 두면 머지된 템플릿이 아니라 옛 사본을
+# 읽는다. 자리표시자 값은 템플릿이 놓인 자리와 무관하므로 결과 글자는 같다. 렌더는 발사 타깃과 무관하게
+# 한다 — 재시작(`SERVICES`)은 늘 이 머신이다. home 을 끈 설치에는 `subexec.service` 가 없으므로 렌더에
+# 있을 때만 재시작 대상에 남긴다(없는 유닛을 재시작하다 배포가 죽지 않게).
+# >>> unit-names — tests/test_deploy_units.py 가 이 줄부터 `<<< unit-names` 까지를 떼어 가짜 bin/units 로 돌린다
+units_out="$(WATCHDOG_PLUGIN_PATH="$PERSONAL_SRC" python3 bin/units render)" \
+    || { echo "실패: 유닛 렌더 실패 — 확인: WATCHDOG_PLUGIN_PATH=$PERSONAL_SRC python3 $SRC/bin/units render" >&2; exit 1; }
+unit_names=()
+while IFS=$'\t' read -r _owner unit_name; do
+    [ -n "$unit_name" ] && unit_names+=("$unit_name")
+done <<< "$units_out"
+if [[ " ${unit_names[*]} " != *" subexec.service "* ]]; then
+    keep=()
+    for svc in "${SERVICES[@]}"; do [ "$svc" = "subexec.service" ] || keep+=("$svc"); done
+    SERVICES=("${keep[@]}")
+fi
+# <<< unit-names
+
+# systemd 유닛 드리프트 — 유닛도 여기서 옮기지 않지만(설치 위치는 `~/.config/systemd/user/`
+# 소유다), **없는 것도 실패로 센다**. 2026-08-19 실측: `batch.{timer,service}` 가 처음부터
+# 미설치라 배치가 한 번도 자동으로 돈 적이 없었는데 배포는 매번 초록이었다 — 유닛을 안 재는
+# 배포는 "코드를 옮겼다"까지만 말하고 "그 코드가 돈다"는 말하지 않는다. 깔려만 있고 안 켜진
+# timer 도 같은 구멍이라 enable 까지 본다(batch 는 복사조차 안 돼 있었지만, 다음 사람이 복사만
+# 하고 멈추는 것이 더 흔한 실수다). 대조는 렌더 결과로 한다 — `bin/units check` 가 켠 소유자 몫의
+# 렌더 결과와 설치본을 글자로 대조하고(없음, 다름, 심링크, 안 켜진 timer 가 실패), 읽기만 한다.
+# 설치는 사람이 한다(결정 1049.7).
+# >>> unit-check — tests/test_deploy_units.py 가 이 줄부터 `<<< unit-check` 까지를 떼어 가짜 bin/units 로 돌린다
+if [ "$run_ssh" = "local" ] || [ "$run_ssh" = "localhost" ] || [ "$run_ssh" = "127.0.0.1" ]; then
+    WATCHDOG_PLUGIN_PATH="$PERSONAL_SRC" python3 bin/units check || {
+        echo "      고치기: WATCHDOG_PLUGIN_PATH=$PERSONAL_SRC python3 $SRC/bin/units install(계획) → 같은 명령에 --yes" >&2
+        exit 1
+    }
+fi
+# <<< unit-check
+
+# daemon-reload 누락 — 위 `bin/units check` 는 **파일**만 잰다. 유닛 파일을 복사하고 `daemon-reload` 를
+# 빠뜨리면 파일은 같은데 systemd 는 옛 정의를 쥐고 있어, 아래 restart 가 옛 정의로 뜬다(판 B 머지 전
+# 리뷰: 콘솔이 `WATCHDOG_PLUGIN_PATH` 없이 떠 개인 플러그인이 「플러그인 꺼짐」도 없이 조용히 빠진다).
+# 그래서 재시작 전에 systemd 에게 직접 묻는다 — `NeedDaemonReload` 가 `no` 가 아니면 멈춘다.
+# 재시작 대상(SERVICES)은 발사 타깃과 무관하게 늘 이 머신이라 늘 재고, 켠 소유자의 유닛(위 `unit_names`)은
+# 드리프트 검사와 같은 조건(발사 타깃이 이 머신)에서만 잰다. 못 물으면(사용자 버스 없음 등) 그것도
+# 실패다 — 못 잰 것을 통과로 세면 이 게이트가 조용히 사라진다.
+# >>> unit-reload — tests/test_deploy_unit_reload.py 가 이 줄부터 `<<< unit-reload` 까지를 떼어 가짜 systemctl 로 돌린다
+reload_units=("${SERVICES[@]}")
+if [ "$run_ssh" = "local" ] || [ "$run_ssh" = "localhost" ] || [ "$run_ssh" = "127.0.0.1" ]; then
+    reload_units+=("${unit_names[@]}")
+fi
+for n in "${reload_units[@]}"; do
+    need="$(systemctl --user show -p NeedDaemonReload --value "$n")" \
+        || { echo "실패: $n 의 NeedDaemonReload 를 못 읽었다 — systemctl --user 가 되는지 확인해라" >&2; exit 1; }
+    [ "$need" = "no" ] && continue
+    echo "실패: $n 유닛 파일이 바뀌었는데 systemd 가 아직 옛 정의를 쥐고 있다(NeedDaemonReload=$need)." >&2
+    echo "      고치기: systemctl --user daemon-reload" >&2
+    exit 1
+done
+# <<< unit-reload
+
+# 인증서 게이트(이슈 #732 spec 3.8) — 복사·재시작 전에 인증서·키가 읽히고 짝이
+# 맞고 하루 이상 남았는지 잰다(tlsserve.cert_problem). **재시작 전에 두는 이유**:
+# 인증서가 망가진 채로 새 콘솔을 올리면 `tlsserve.load_context_or_exit`가 기동을
+# 거부하고 systemd 가 5초마다 재시작을 반복한다 — 복사·재시작을 아예 안 타게
+# 여기서 먼저 멈추면 그 재시작 고리 대신 옛 콘솔이 계속 산다. **`run_ssh` 조건
+# 밖·최상위에 두는 이유(D-1)**: 위 유닛 드리프트 게이트가 `run_ssh` 로 갈리는
+# 것은 발사 타깃의 `~/.config/systemd/user`를 이 머신에서 잴 수 있느냐 때문인데,
+# 콘솔 재시작(`systemctl --user restart console`)은 발사 타깃과 무관하게 늘 이
+# 머신에서 일어난다 — 그래서 인증서는 늘 잰다. 명령 치환 실패와 빈 값을 따로
+# 세는 것은 아래 ④ 의 교훈 그대로다: python 이 자체로 죽으면(import 오류 등)
+# `|| { ...; exit 1; }` 가 그 실패를 잡고, python 이 살아서 빈 사유를 내면 그건
+# 정상(문제 없음)이다.
+# 루프백 평문 바인드(인증서 파일 없음 — 콘솔이 평문으로 뜨는 조건, `tlsserve.plain_bind`)면 잴 인증서가 없다. 아래 헬스체크의
+# 308·미리보기 TLS 와 같이 한 번 판정한 `loopback_plain` 이 건너뜀을 가른다.
+loopback_plain="$(python3 -c 'import config, tlsserve; print(1 if tlsserve.plain_bind(config.CONSOLE_BIND, config.TLS_CERT) else 0)')" \
+    || { echo "실패: 평문 바인드 여부를 못 읽었다(config·tlsserve)" >&2; exit 1; }
+team="$(python3 -c 'import config; print(1 if config.CONSOLE_MODE == "team" else 0)')" \
+    || { echo "실패: 콘솔 모드를 못 읽었다(config)" >&2; exit 1; }
+[ "$loopback_plain" -eq 0 ] || echo "건너뜀: TLS 인증서 검사 — 루프백 평문 바인드(인증서 파일 없음)"
+reason="$(python3 -c 'import time, config, tlsserve; print("" if tlsserve.plain_bind(config.CONSOLE_BIND, config.TLS_CERT) else (tlsserve.cert_problem(config.TLS_CERT, config.TLS_KEY, time.time(), 86400) or ""))')" \
+    || { echo "실패: 인증서 게이트를 못 돌렸다" >&2; exit 1; }
+if [ -n "$reason" ]; then
+    echo "실패: TLS 인증서 — $reason" >&2
+    echo "고치기: docs/deploy.md 「인증서」" >&2
+    exit 1
+fi
+
+# 배포 사본에 놓인 트리가 어느 발행 커밋의 것인지 한 줄로 적는다(`--published-sha`). 바뀐 것이 없어도 값이 다르면 갱신한다 —
+# 같은 트리를 다른 sha 로 다시 발행했을 수 있고, 재시작할 일은 아니다. 파일은 옆자리에 쓴 뒤 이름을 바꿔 끼운다.
+write_published_sha() {
+    [ "$sha_given" -eq 1 ] || return 0
+    if [ -f "$DST/PUBLISHED_SHA" ] && [ "$(cat -- "$DST/PUBLISHED_SHA")" = "$PUBLISHED_SHA" ]; then return 0; fi
+    local tmp_sha="$DST/PUBLISHED_SHA.new.$$"
+    if printf '%s\n' "$PUBLISHED_SHA" > "$tmp_sha" && mv -f -T -- "$tmp_sha" "$DST/PUBLISHED_SHA"; then
+        echo "기록: $DST/PUBLISHED_SHA ($PUBLISHED_SHA)"
+    else
+        rm -f -- "$tmp_sha"
+        echo "실패: $DST/PUBLISHED_SHA 를 못 썼다" >&2
+        exit 1
+    fi
+}
+
+# 배포 표(이슈 #2298, 위 `deploy_head`) — 같은 꼴로 옆자리에 쓰고 이름을 바꿔 끼운다. 이 함수를 부르는 두 곳은 배포가
+# 이미 끝까지 지난 뒤라 못 써도 배포를 실패로 돌리지 않는다(주의만) — 화면이 옛 표를 읽어 「배포 전」 쪽으로 틀릴 뿐이다.
+# 끝까지 지났으니 미완 표식(아래 `deploy_pending`)도 여기서 걷는다 — git 밖 설치도 걷는다(표는 안 써도 표식은 그 배포 몫이다).
+deploy_pending="$DST/DEPLOYED_FROM.pending"
+write_deployed_from() {
+    rm -f -- "$deploy_pending" \
+        || echo "주의: $deploy_pending 를 못 지웠다 — 다음 배포가 재시작·확인을 한 번 더 탄다" >&2
+    [ -n "$deploy_head" ] || return 0
+    local tmp_mark="$DST/DEPLOYED_FROM.new.$$" note=""
+    [ "$deploy_dirty" = false ] || note=" · 커밋 안 된 변경 포함"
+    if printf '{"sha": "%s", "at": "%s", "dirty": %s}\n' "$deploy_head" "$(date -Iseconds)" "$deploy_dirty" > "$tmp_mark" \
+        && mv -f -T -- "$tmp_mark" "$DST/DEPLOYED_FROM"; then
+        echo "기록: $DST/DEPLOYED_FROM (${deploy_head:0:9}${note})"
+    else
+        rm -f -- "$tmp_mark"
+        echo "주의: $DST/DEPLOYED_FROM 를 못 썼다 — 머지 큐 화면의 배포 표가 옛 배포를 가리킨다" >&2
+    fi
+}
+
+# 미완 표식이 있으면 앞 배포가 복사·재시작 뒤에 멈췄다(헬스체크 실패·재시작 실패·중단) — 파일은 같아도 상주 프로세스는
+# 옛 코드일 수 있다. 「변경 없음」으로 빠지면 재시작·확인 없이 표만 「배포됨」이 되므로 끝까지 다시 탄다.
+if [ "$changed" -eq 0 ] && [ -e "$deploy_pending" ]; then
+    echo "다시: 앞 배포가 끝까지 못 갔다($deploy_pending) — 파일이 같아도 재시작·확인을 다시 한다"
+    changed=1
+fi
+
+if [ "$changed" -eq 0 ]; then
+    write_published_sha
+    write_deployed_from
+    echo "변경 없음 — 복사·재시작 생략"
+    exit 0
+fi
+
+# 여기부터 복사·재시작이다 — 끝까지 지나면 `write_deployed_from` 이 걷는 미완 표식을 먼저 놓는다(위 「변경 없음」 앞이 읽는다).
+# 못 놓으면 배포 자리에 쓸 수 없는 것이라 아무것도 옮기기 전에 멈춘다.
+: > "$deploy_pending" \
+    || { echo "실패: $deploy_pending 를 못 놓았다 — 배포 자리에 쓸 수 있는지 확인해라. 아무것도 옮기지 않았다" >&2; exit 1; }
+
+# launcher 를 콘솔보다 먼저 깐다 — 새 wrapper 는 옛 호출에 하위 호환이고 옛 wrapper 는 새 인자를
+# 조용히 버리므로 순서가 뒤집히면 고른 옵션만 소리 없이 떨어진다(docs/deploy.md 「순서: wrapper 를
+# 먼저」, #45). 게이트를 모두 지난 뒤라 여기서 멈춰도 콘솔 사본은 손대지 않은 상태다. 제자리 `cp` 로
+# 덮지 않고 옆 이름에 쓴 뒤 `mv` 로 바꿔 끼운다 — 도는 중인 bash 스크립트는 파일을 조금씩 읽어 제자리
+# 덮기에 깨지고, 이름 바꾸기는 도는 쪽이 쥔 옛 inode 를 그대로 둔다.
+# >>> launcher-install — tests/test_deploy_launcher.py 가 이 줄부터 `<<< launcher-install` 까지를 떼어 임시 HOME 에서 돌린다
+for w in "${stale_launchers[@]}"; do
+    tmp_w="$HOME/bin/.$w.new.$$"
+    if mkdir -p -- "$HOME/bin" && cp -- "bin/$w" "$tmp_w" && chmod +x -- "$tmp_w" \
+        && mv -f -T -- "$tmp_w" "$HOME/bin/$w"; then
+        echo "설치: ~/bin/$w"
+    else
+        rm -f -- "$tmp_w"
+        echo "실패: ~/bin/$w 를 못 깔았다 — 콘솔 사본은 그대로다. 고치기: cp $SRC/bin/$w ~/bin/$w 뒤 다시 배포" >&2
+        exit 1
+    fi
+done
+# <<< launcher-install
+
+# $DST 가 비면 rm -rf 가 홈을 지운다. 위의 deploy-dst 블록이 먼저 거절해 도달 불가지만,
+# 이 배치를 옮기는 사람이 방어를 잃지 않게 여기서도 명시한다.
+[ -n "$DST" ] || { echo "실패: DST 가 비었다" >&2; exit 1; }
+# web/ 을 *.py 보다 먼저 옮긴다 — 둘 사이에서 스크립트가 멈추면(set -e 든 아래 실패든)
+# 새 ui.py 가 web/ 없이 남으면 절대 안 된다. 옛 ui.py + 새 web/ 은 첫 배포에서도,
+# 파일이 늘기만 하는 배포에서도 무해하다 — 옛 ui.py 가 모르는 새 이름은 아무도 안
+# 부른다. 남는 위험 창은 web/ 파일 이름이 바뀌거나 지워지는 배포다: 그때는 옛 ui.py 가
+# 지워진 이름을 여전히 부를 수 있어 이 창 안에서 import 가 죽는다.
+#
+# web/ 교체 자체는 반쯤 바뀐 채로 끝나지 않는다(이슈 #754). 첫 #735 배포 뒤로는 배포
+# 사본의 ui.py 도 import 때 web/ 를 읽어, web/ 가 반쯤 바뀌면 배포 사본에서 새로
+# `import ui` 하는 머지 워커·batch·watch 가 사람이 다시 배포할 때까지 죽는다. 그래서
+# 지우고 복사하지 않고 옆자리에 만든 뒤 이름을 바꿔 끼운다.
+#   ① 새 web/ 를 옆자리 `web.new.<pid>` 에 통째로 복사한다. 실패하면 옆자리를 지우고
+#      멈춘다 — `$DST/web` 은 아직 손대지 않았다.
+#   ② 옛 web/ 를 이름만 바꿔 `web.old.<pid>` 로 비킨다. 실패하면 옆자리를 지우고 멈춘다.
+#   ③ 옆자리를 `web` 으로 이름 바꾼다. 실패하면 비켜 둔 옛 web/ 를 되돌리고 멈춘다.
+#   ④ 비켜 둔 옛 트리를 지운다. 교체 **뒤**라 못 지우는 항목이 있어도 교체를 막지
+#      못한다 — 실패는 경고만 하고 배포를 잇는다(잔재는 손으로 지운다).
+# 멈추는 갈래는 모두 *.py 복사·재시작 앞이라 상주 서비스는 옛 코드 그대로 돈다. 이름
+# 바꾸기는 같은 디렉터리 안이라 한 번에 된다. `mv -T`(GNU coreutils)는 대상이 이미 있는
+# 디렉터리여도 그 안으로 넣지 않는다. 같은 번호의 잔재(강제 종료된 옛 배포)가 있으면
+# `cp -r` 이 그 안으로 복사하므로 손대기 전에 멈춘다.
+# >>> web-swap — tests/test_web_assets.py 가 이 줄부터 `<<< web-swap` 까지를 떼어 임시 DST 에서 돌린다
+new="$DST/web.new.$$"
+old="$DST/web.old.$$"
+[ ! -e "$new" ] && [ ! -e "$old" ] \
+    || { echo "실패: 옛 배포 잔재가 있다($new 또는 $old) — 지우고 다시 배포해라" >&2; exit 1; }
+cp -r -- web "$new" \
+    || { echo "실패: web/ 를 못 옮겼다(복사) — 배포 사본의 web/ 는 그대로다" >&2; rm -rf -- "$new"; exit 1; }
+if [ -e "$DST/web" ]; then
+    mv -T -- "$DST/web" "$old" \
+        || { echo "실패: 옛 web/ 를 못 비켰다 — 배포 사본의 web/ 는 그대로다" >&2; rm -rf -- "$new"; exit 1; }
+fi
+if ! mv -T -- "$new" "$DST/web"; then
+    echo "실패: 새 web/ 를 제자리에 못 놓았다 — 옛 web/ 를 되돌린다" >&2
+    if [ -e "$old" ]; then
+        mv -T -- "$old" "$DST/web" \
+            || echo "실패: 옛 web/ 도 못 되돌렸다 — $old 에 있다, $DST/web 으로 손으로 옮겨라" >&2
+    fi
+    rm -rf -- "$new"
+    exit 1
+fi
+rm -rf -- "$old" \
+    || echo "주의: 옛 web/ 를 다 못 지웠다 — 새 web/ 는 제자리다, $old 는 손으로 지워라" >&2
+# <<< web-swap
+
+# plugins/ 와 개인 플러그인 디렉터리도 *.py 보다 먼저 옮긴다 — 새 console.py 가 올라올 때 그것이 읽을
+# 플러그인이 이미 있어야 한다. web/ 와 같은 방식으로 지우고 복사하지 않고 옆자리에 만든 뒤 이름을 바꿔
+# 끼운다(`swap_dir <원본> <대상> [걷을 이름…]` — 대상 이름이 `plugins` 면 옆자리는 `plugins.new.<pid>`):
+#   ① 새 트리를 옆자리 `<대상>.new.<pid>` 에 복사하고, tests/ 와 __pycache__(와 주어진 이름)를 거기서
+#      걷어낸다(배포 사본에는 소스만 간다). 어느 쪽이든 실패하면 옆자리를 지우고 멈춘다.
+#   ② 옛 대상이 있으면(첫 배포에는 없다) 이름만 바꿔 `<대상>.old.<pid>` 로 비킨다.
+#      실패하면 옆자리를 지우고 멈춘다.
+#   ③ 옆자리를 대상 이름으로 바꾼다. 실패하면 비켜 둔 옛 트리를 되돌리고 멈춘다.
+#   ④ 비켜 둔 옛 트리를 지운다. 교체 뒤라 실패는 경고만 하고 배포를 잇는다.
+# 멈추는 갈래는 모두 *.py 복사·재시작 앞이고 대상은 옛 그대로이거나(첫 배포면 없는 그대로)
+# 되돌려진 상태라, 새로 뜨는 머지 워커·콘솔이 반쯤 찬 디렉터리를 읽지 않는다.
+# 개인 쪽은 conftest.py 도 걷는다(테스트 전용). 플러그인이 하나도 없어 conftest.py 뿐이어도 성공하고
+# 빈 디렉터리가 대상이 된다. 두 번 부르는 사이에서 둘째가 멈추면 첫째는 이미 바뀐 상태로 남는다 —
+# 둘 다 *.py 복사 앞이라 상주 콘솔은 옛 코드 그대로이고, 다시 배포하면 이어진다.
+# >>> plugins-copy — tests/test_deploy_plugins.py 가 이 줄부터 `<<< plugins-copy` 까지를 떼어 임시 DST 에서 돌린다
+swap_dir() {   # $1=원본 $2=대상 $3…=tests·__pycache__ 말고 더 걷을 이름
+    local src="$1" dst="$2" label newp oldp
+    shift 2
+    label="$(basename -- "$dst")/"
+    newp="$dst.new.$$"
+    oldp="$dst.old.$$"
+    local strip=(-name tests -o -name __pycache__) n
+    for n in "$@"; do strip+=(-o -name "$n"); done
+    [ ! -e "$newp" ] && [ ! -e "$oldp" ] \
+        || { echo "실패: 옛 배포 잔재가 있다($newp 또는 $oldp) — 지우고 다시 배포해라" >&2; exit 1; }
+    cp -r -- "$src" "$newp" \
+        || { echo "실패: $label 를 못 옮겼다(복사) — 배포 사본의 $label 는 그대로다" >&2; rm -rf -- "$newp"; exit 1; }
+    find "$newp" -depth \( "${strip[@]}" \) -exec rm -rf -- {} + \
+        || { echo "실패: $label 에서 tests·__pycache__ 를 못 걷어냈다 — 배포 사본의 $label 는 그대로다" >&2; rm -rf -- "$newp"; exit 1; }
+    if [ -e "$dst" ]; then
+        mv -T -- "$dst" "$oldp" \
+            || { echo "실패: 옛 $label 를 못 비켰다 — 배포 사본의 $label 는 그대로다" >&2; rm -rf -- "$newp"; exit 1; }
+    fi
+    if ! mv -T -- "$newp" "$dst"; then
+        echo "실패: 새 $label 를 제자리에 못 놓았다 — 옛 $label 를 되돌린다" >&2
+        if [ -e "$oldp" ]; then
+            mv -T -- "$oldp" "$dst" \
+                || echo "실패: 옛 $label 도 못 되돌렸다 — $oldp 에 있다, $dst 로 손으로 옮겨라" >&2
+        fi
+        rm -rf -- "$newp"
+        exit 1
+    fi
+    rm -rf -- "$oldp" \
+        || echo "주의: 옛 $label 를 다 못 지웠다 — 새 $label 는 제자리다, $oldp 는 손으로 지워라" >&2
+}
+swap_dir plugins "$DST/plugins"
+# 개인 플러그인은 개인 디렉터리가 있을 때만 — 팀 설치(`bin/install`)는 `PERSONAL_SRC=""` 로 이 울타리를 싣는다
+# (발행 트리에는 개인 디렉터리가 없다). 이 스크립트에서는 위 「개인 플러그인 디렉터리가 없다」 검사가 먼저
+# 멈추므로 이 가드는 늘 참이다 — 동작이 같다.
+if [ -n "$PERSONAL_SRC" ] && [ -d "$PERSONAL_SRC" ]; then
+    swap_dir "$PERSONAL_SRC" "$PERSONAL_DST" conftest.py site.toml
+fi
+# <<< plugins-copy
+
+# diff-report/ 도 *.py 보다 먼저 옮긴다 — 새 `codeview`·`gitlog` 가 올라올 때 그것이 실을 렌더 함수가 이미 새것이어야
+# 한다. 옛 콘솔 + 새 diff-report 는 이 사이에서 멈춰도 무해하다(옛 코드가 모르는 새 이름은 아무도 안 부른다).
+# >>> diff-report-copy
+mkdir -p "$DST/diff-report"
+cp -- "${drfiles[@]}" "$DST/diff-report/"
+# <<< diff-report-copy
+# >>> core-copy — bin/install 이 이 줄부터 `<<< core-copy` 까지를 떼어 같이 쓴다(최상위 *.py·고정 파일·assets·docs·prompts)
+cp -- "${files[@]}" "${top_files[@]}" "$DST/"
+mkdir -p "$DST/assets"
+cp -- "${static_assets[@]}" "$DST/assets/"
+rm -rf "$DST/docs" && cp -r -- docs "$DST/docs"
+rm -rf "$DST/prompts" && cp -r -- prompts "$DST/prompts"
+# <<< core-copy
+# 잔재는 새 *.py 를 놓은 **뒤에** 지운다 — 먼저 지우면 옛 코드가 도는 창 안에서
+# 그 이름을 부르는 import 가 죽는다. 못 지워도 배포를 멈추지 않는다: 여기서
+# 멈추면 파일은 새것인데 서비스는 재시작 전 옛 코드인 반쯤 된 상태가 남는다.
+# >>> residue-rm
+for r in "${residues[@]}"; do
+    rm -f -- "$DST/$r" && echo "치움: $r" \
+        || echo "주의: 잔재를 못 지웠다 — $DST/$r 는 손으로 지워라" >&2
+done
+if [ "${lib_residue:-0}" -eq 1 ]; then
+    rm -rf -- "$DST/lib" && echo "치움: lib/" \
+        || echo "주의: 잔재를 못 지웠다 — $DST/lib 는 손으로 지워라" >&2
+fi
+# <<< residue-rm
+rm -rf "$DST/__pycache__" "$DST/diff-report/__pycache__"
+write_published_sha
+systemctl --user restart "${SERVICES[@]}"
+
+sleep 1
+for s in "${SERVICES[@]}"; do
+    systemctl --user is-active --quiet "$s" \
+        || { echo "실패: $s 가 뜨지 않았다 — journalctl --user -u $s" >&2; exit 1; }
+done
+# 콘솔 도달까지 확인해야 배포다 — is-active 는 재시작 루프 중에도 순간 초록일 수 있다.
+#
+# 게이트는 두 단계다. **상태코드만 재면 이제 아무것도 못 잰다**(2026-08-11 리뷰 I1):
+#   ① 화면 핸들러들이 예외를 200 + "조회 실패" 페이지로 접으므로, 화면이 통째로
+#      죽어도 `curl -sf` 는 통과한다 → 본문 마커까지 확인해야 한다.
+#   ② `/` 는 fragment 화(2026-08-14) 이후 gcal·gmail 을 동기로 부르지 않아
+#      골격은 즉시 뜬다 — 그래도 상한을 넉넉히 둔다(느린 배포 직후 재기동 등).
+# 도달 판정은 외부 의존이 없는 `/infra`(로컬 snapshot 읽기)로 한다.
+base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')"
+# 루프백 평문이면 이 머신 안에서 `http://<바인드>:<포트>` 로 본다 — 공개 주소(`[console] url`)는 역프록시 도메인과 접두를 품을 수
+# 있고, 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. 도메인으로 닿는지는 이 스크립트 밖(타워)에서 본다.
+if [ "$loopback_plain" -eq 1 ]; then
+    base="$(python3 -c 'import config; h = config.CONSOLE_BIND.strip("[]"); print("http://%s:%d" % ("[" + h + "]" if ":" in h else h, config.CONSOLE_PORT))')" \
+        || { echo "실패: 루프백 확인 주소를 못 지었다(config)" >&2; exit 1; }
+fi
+tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
+
+# ① 도달: /infra 는 로컬 snapshot 만 읽어 빠르고, 렌더가 죽으면 실제로 500 이
+#    난다(이 라우트엔 inner try 가 없다) — 여기선 상태코드가 실측이다.
+#    '워크스페이스'는 스냅샷 유무와 무관하게 대시보드 두 경로 모두에 나오고,
+#    접힌 에러 페이지(_page)에는 없다. `<nav>` 는 **모든** 페이지에 있어 아무것도
+#    재지 못했다(2026-08-11 리뷰 2R I-3).
+#    팀 모드는 GET 도 로그인을 요구해 `/infra` 가 로그인 화면으로 넘어간다 — 로그인 없이 답하는 `/login` 이 200 이고
+#    로그인 화면의 고정 글(`ui.login_page` 의 단추)이 있는지로 갈음한다. 화면 핸들러가 예외를 200 으로 접는 일은 이 화면에 없다.
+# >>> reach-gate — tests/test_console.py 가 이 줄부터 `<<< reach-gate` 까지를 떼어 가짜 curl 로 돌린다
+LOGIN_MARKER='GitHub 로 로그인'
+reach_path=/infra
+[ "$team" -eq 1 ] && reach_path=/login
+# 재시작 직후에는 콘솔이 아직 포트를 안 열었을 수 있다 — 143 은 Started 뒤 14초 넘게 연결 거부였다(#1561).
+# `curl --retry` 는 연결 거부(rc=7)를 다시 하지 않고, `set -e` 아래 `code="$(curl …)"` 는 curl 이 0 아닌
+# 코드로 끝나면 **에러 줄 없이** 스크립트를 끝낸다. 그래서 대입은 `|| true` 로 받고(-w 는 실패해도 000 을
+# 찍는다) 000 인 동안 상한까지 다시 묻는다. 역프록시 뒤 주소(`OPS_SVC_BASE`)면 기동 중 답이 502·503·504 라
+# 그것도 기다린다(옛 `--retry` 가 다시 하던 코드다). 다른 답이 오면(500 등) 더 기다리지 않고 아래 판정을 탄다.
+up_tries="${DEPLOY_UP_TRIES:-60}"
+code=000
+for ((i = 1; i <= up_tries; i++)); do
+    code="$(curl -s -o "$tmp_body" -w '%{http_code}' --connect-timeout 2 --max-time 10 \
+            "$base$reach_path")" || true
+    case "$code" in 000|502|503|504) ;; *) break ;; esac
+    [ "$i" -lt "$up_tries" ] && sleep 1
+done
+if [ "$team" -eq 1 ]; then
+    [ "$code" = "200" ] \
+        || { echo "실패: /login 이 $code — $base/login (${up_tries}회 시도)" >&2; exit 1; }
+    grep -q "$LOGIN_MARKER" "$tmp_body" \
+        || { echo "실패: /login 이 로그인 화면을 못 그렸다('$LOGIN_MARKER' 없음) — $base/login" >&2; exit 1; }
+else
+    [ "$code" = "200" ] \
+        || { echo "실패: /infra 가 $code — $base/infra (${up_tries}회 시도)" >&2; exit 1; }
+    grep -q '워크스페이스' "$tmp_body" \
+        || { echo "실패: /infra 가 대시보드를 못 그렸다 — $base/infra" >&2; exit 1; }
+    grep -q 'snapshot 없음' "$tmp_body" \
+        && echo "주의: 감시 스냅샷이 없다(watch.timer 확인) — 배포와는 별개다" >&2
+fi
+# <<< reach-gate
+
+# ② 오늘 화면: fragment 화(2026-08-14) 이후 골격만이라 즉시 떠야 정상이다.
+#    **지연만 관용하고 5xx·본문 결여는 실패로 센다** — 이전 판은
+#    `|| today_html=""` 로 5xx 까지 경고로 강등해, 고치려던 false red 대신
+#    false green 을 만들었다(리뷰 2R I-4).
+#    오늘 화면(홈)은 google 플러그인이 그린다(판 G). 그것을 끈 설치(팀 설치)의 `/` 는
+#    302 → `/issues` 다 — **그 한 갈래만** 「홈 플러그인 없음」으로 통과한다(사용자 머신은
+#    늘 200 이다). 다른 곳으로 도는 302·다른 3xx 는 홈이 없는 게 아니라 고장이라 실패다.
+#    `%{redirect_url}` 은 curl 이 Location 을 `$base` 기준 절대 URL 로 푼 값이다.
+if [ "$team" -eq 1 ]; then
+    echo "건너뜀: / 확인 — 팀 모드의 /는 로그인 화면으로 넘어가 위 /login 확인이 대신한다"
+else
+# >>> root-gate — tests/test_console.py 가 이 줄부터 `<<< root-gate` 까지를 떼어 가짜 curl 로 돌린다
+x="$(curl -s -o "$tmp_body" -w '%{http_code} %{redirect_url}' --max-time 15 "$base/")" || true
+code="${x%% *}"; loc="${x#* }"
+case "$code" in
+    200)
+        # 빠른등록 placeholder — triage 재편(요청 접수 3/11) 이후로는 '오늘 할 일'이
+        # today 섹션이 빌 때(정상 상태) 화면에서 통째로 빠지므로 못 쓴다. 이건
+        # DB 상태와 무관하게 render_today_page 가 완주해야만 나온다.
+        grep -q '할 일 한 줄' "$tmp_body" || {
+            echo "실패: / 가 오늘 화면을 못 그렸다 — $base/" >&2
+            grep -o '조회 실패[^<]*' "$tmp_body" | head -1 >&2
+            exit 1; }
+        ;;
+    302)
+        [ "$loc" = "$base/issues" ] || {
+            echo "실패: / 가 302 인데 '$loc' 로 간다(홈이 없으면 $base/issues 여야 한다) — $base/" >&2
+            exit 1; }
+        echo "홈 플러그인 없음 — / 가 /issues 로 간다(google 끔), 오늘 화면 마커는 건너뛴다"
+        ;;
+    000) echo "주의: / 시간 초과(외부 API 지연 가능) — 눈으로 확인해라" >&2 ;;
+    *)   echo "실패: / 가 $code — $base/" >&2; exit 1 ;;
+esac
+# <<< root-gate
+fi
+
+# ③ 아이콘 폰트(/assets): *.py 만 옮기던 시절의 회귀 방지 — 폰트가 404 면 전
+#    화면의 아이콘 자리가 빈다(ligature 텍스트 노출은 font-display:block 이 막아
+#    아예 공백이라, 눈으로도 놓치기 쉽다).
+#    목록은 **console.py 에 물어본다** — 손으로 적으면 자산을 하나 늘린 날 여기가
+#    낡고, 낡은 게이트는 곧 지워진다(④ 와 같은 논거). 건수에 하한을 두는 이유는
+#    목록이 통째로 비면 for 가 0회 돌고 "배포 완료" 가 그대로 찍히기 때문이다.
+names="$(python3 -c 'import console; print(*console.ASSET_STATIC)')" \
+    || { echo "실패: console.py 에서 고정 자산 목록을 못 읽었다" >&2; exit 1; }
+n=0
+for a in $names; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base/assets/$a")" || true
+    [ "$code" = "200" ] \
+        || { echo "실패: 고정 자산이 $code — $base/assets/$a" >&2; exit 1; }
+    n=$((n + 1))
+done
+[ "$n" -ge 9 ] \
+    || { echo "실패: 고정 자산을 9건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
+
+# ④ 셸 자산(이슈 #356): CSS·JS 가 인라인에서 `/assets/<내용해시>` 로 빠졌다.
+#    이게 404 면 **글자만 있는 백지**가 뜨는데 ①②의 본문 마커 grep 은 그대로
+#    통과한다(마커는 HTML 에 있고 스타일이 없을 뿐이다) — ③ 과 같은 논거다.
+#    URL 은 **저장소 사본(`$SRC`)의 ui.py 에 직접 물어본다** — 위의
+#    `cd "$SRC"` 한 채라 이 `import ui` 가 읽는 건 방금 옮긴 원본이다. 그게 맞는
+#    방향이다: 원본이 든 해시를 **서버가 답하는 것과 맞춰 보는** 것이 이 게이트의
+#    일이라, 배포 사본에 물으면 사본끼리 대조가 되어 "옮기다 만 셸"이 통과한다.
+#    손으로 적지 않는 이유도 같다 — 셸을 고칠 때마다 여기가 낡고, 낡은 게이트는
+#    곧 지워진다.
+#
+#    **명령 치환은 `for` 목록 안에서 죽지 않는다.** `set -e` 여도 `for a in $(…)`
+#    의 python 이 실패하면 목록이 빌 뿐이라 루프가 0회 돌고 스크립트는 그대로
+#    "배포 완료 … 셸 자산 확인" 을 찍는다(실측: `import ui` 를 깨뜨리면 종료코드
+#    0). 게이트가 조용히 사라지는 것이라 위의 `files` 와 같은 급의
+#    false green 이다 — 그래서 같은 처방(먼저 변수에 받고, 실패·빈 값을 센다)을 쓴다.
+#
+#    **비었나가 아니라 몇 건을 확인했나를 센다.** `[ -n "$assets" ]` 는 공백만
+#    있는 값을 통과시킨다(실측: `print("", "")` → `assets=" "` → `-n` 통과 →
+#    `for` 가 0회 → "배포 완료"). 센 건수를 기대치와 맞추면 그 틈이 닫히고,
+#    자산을 하나 더 외부화한 날 여기가 같이 빨개진다 — 세는 쪽이 언제나 비었는지
+#    재는 쪽보다 강하다.
+#
+#    **플러그인의 전 화면 스크립트도 셸 자산이다**(판 G — `ui.PAGE_SCRIPT_URLS`, 오늘은 google
+#    의 달력 드래그). 404 면 그 동작이 모든 화면에서 조용히 빠진다. 플러그인은 console import
+#    가 싣으므로 `import console` 뒤의 ui 에 묻는다. 건수가 설치(켠 플러그인)마다 달라 기대
+#    건수는 리터럴이 아니라 **같은 python 이 앞머리에 찍은 개수**다 — 그래도 URL 을 센 건수와
+#    맞추므로 빈 URL 하나가 섞이면 빨개진다. 고정 셋(CSS·JS·manifest) 미만이면 실패다.
+# >>> shell-assets-gate — tests/test_console.py 가 이 줄부터 `<<< shell-assets-gate` 까지를 떼어 가짜 python3·curl 로 돌린다
+assets="$(python3 -c 'import console, ui; u = [ui.SHELL_CSS_URL, ui.SHELL_JS_URL, ui.MANIFEST_URL, *ui.PAGE_SCRIPT_URLS]; print(len(u), *u)')" \
+    || { echo "실패: ui.py 에서 셸 자산 URL 을 못 읽었다" >&2; exit 1; }
+want="${assets%% *}"
+case "$want" in
+    ''|*[!0-9]*) echo "실패: 셸 자산 건수를 못 읽었다 — '$assets'" >&2; exit 1 ;;
+esac
+[ "$want" -ge 3 ] \
+    || { echo "실패: 셸 자산이 3건(CSS·JS·manifest) 미만이다(${want}건) — ui.py 의 URL 확인" >&2; exit 1; }
+n=0
+for a in ${assets#"$want"}; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base$a")" || true
+    [ "$code" = "200" ] \
+        || { echo "실패: 셸 자산이 $code — $base$a" >&2; exit 1; }
+    n=$((n + 1))
+done
+[ "$n" -eq "$want" ] \
+    || { echo "실패: 셸 자산을 ${want}건(CSS·JS·manifest·플러그인 스크립트) 확인해야 하는데 ${n}건이다 — ui.py 의 URL 이 비었나" >&2; exit 1; }
+# <<< shell-assets-gate
+
+# ⑤ 옛 링크(이슈 #732): 평문 `:8097/infra`가 https 로 308 돌아오는지 — 북마크·
+#    지난 알림·기록 문서 속 옛 `http://` 링크가 사는 유일한 길이다. `curl`이
+#    타임아웃·연결거부로 죽어도 `-w` 값(예: `000`)은 낸다 — `set -e` 가 그
+#    실패로 스크립트를 먼저 죽이면 무엇을 받았는지 말할 수 없으니 `|| true` 로
+#    받은 뒤 판정한다(④ 와 같은 "먼저 변수에 받고 판정" 원칙, 실패 모드만 다르다).
+if [ "$loopback_plain" -eq 1 ]; then
+    echo "건너뜀: 옛 링크 308 확인 — 루프백 평문 바인드(https 로 돌릴 곳이 없다)"
+    echo "건너뜀: 미리보기 TLS 확인 — 루프백 평문 바인드(인증서 파일 없음)"
+else
+    case "$base" in
+        https://*) ;;
+        *) echo "실패: OPS_SVC_BASE 가 https 가 아니다 — $base" >&2; exit 1 ;;
+    esac
+    plain="http://${base#https://}/infra"
+    x="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 "$plain" || true)"
+    [ "$x" = "308 $base/infra" ] \
+        || { echo "실패: 평문 /infra 가 \"$x\" — 기대값 \"308 $base/infra\" — $plain" >&2; exit 1; }
+
+    # ⑥ 미리보기 TLS(이슈 #732): 관제소와 같은 인증서를 싣는 미리보기(`:8100`)가
+    #    TLS 로 답하는지. `/p/` 밖은 404 가 정상이라(PREVIEW_DOC_ROOT 밖은 안 연다)
+    #    404 자체가 "TLS 로 붙었다"의 증거다. 포트는 **config.PREVIEW_PORT 에서
+    #    읽는다** — 손으로 8100 을 적으면 그 상수를 옮기는 날 여기가 조용히 낡는다.
+    host="${base#https://}"; host="${host%%:*}"
+    preview_port="$(python3 -c 'import config; print(config.PREVIEW_PORT)')" \
+        || { echo "실패: config.py 에서 PREVIEW_PORT 를 못 읽었다" >&2; exit 1; }
+    x="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$host:$preview_port/" || true)"
+    [ "$x" = "404" ] \
+        || { echo "실패: 미리보기(:$preview_port)가 TLS 로 안 답한다($x) — journalctl --user -u console" >&2; exit 1; }
+
+fi
+
+screen_note="화면 마커"; [ "$team" -eq 0 ] || screen_note="로그인 화면 표식"
+tls_note=" · 옛 링크 308 · 미리보기 TLS"; [ "$loopback_plain" -eq 0 ] || tls_note=" · TLS 확인 생략(루프백 평문)"
+write_deployed_from
+echo "배포 완료 — 모듈 ${#files[@]}개+assets, ${SERVICES[*]} 재시작·${screen_note}·고정 자산·셸 자산 확인${tls_note}"

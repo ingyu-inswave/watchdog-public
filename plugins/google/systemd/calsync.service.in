@@ -1,0 +1,17 @@
+[Unit]
+Description=관제소 전용 캘린더 ↔ 로컬 미러 조정(1사이클)
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
+# 판 G(#1022): calsync 는 google 플러그인 안에 산다. 스크립트가 머리에서 관제소 루트를 sys.path 에 얹고
+# `sync` 갈래가 플러그인 표(cal_event)를 싣는다(`load_headless(("schema",))`).
+WorkingDirectory=@WD_DIR@/plugins/google
+ExecStart=@PYTHON@ @WD_DIR@/plugins/google/calsync.py sync
+# hang 이 유닛을 activating 에 가두면 타이머가 다시 발화하지 못한다
+# (gtasks-sync·stt-audio-ingest 와 같은 함정). 1사이클은 수 초면 끝난다.
+TimeoutStartSec=3min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

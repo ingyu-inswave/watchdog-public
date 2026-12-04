@@ -1,0 +1,1218 @@
+"""proof 그물 — `python3 -m pytest tools/watchdog/diff-report/` 로 돈다(이슈 #731)."""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+import proof as P  # noqa: E402
+
+PNG = b'\x89PNG\r\n\x1a\n'   # 검증은 확장자와 존재만 본다 — 디코드는 diff_report 몫
+
+
+def _pdir(tmp_path):
+    d = tmp_path / 'proof'
+    (d / 'before').mkdir(parents=True)
+    (d / 'after').mkdir()
+    return d
+
+
+def _file(d, rel, data=PNG):
+    p = d / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    return rel
+
+
+def _run(d, rel, output='ok\n', exit_=0, head='a' * 40):
+    rec = {'cmd': 'echo ok', 'cwd': '/tmp', 'exit': exit_, 'output': output,
+           'at': '2026-09-23T10:00:00+09:00', 'head': head}
+    return _file(d, rel, json.dumps(rec).encode())
+
+
+def _screen(d, iid=1, verdict='done', **over):
+    it = {'id': iid, 'ask': '목록에서 판정 한 줄이 보인다', 'kind': 'screen',
+          'where': 'http://h:8123/issues', 'verdict': verdict,
+          'before': {'files': [_file(d, f'before/{iid}.png')], 'ref': '8097'},
+          'after': {'files': [_file(d, f'after/{iid}.png')], 'ref': 'abc1234'}}
+    it.update(over)
+    return it
+
+
+def _doc(items, **extra):
+    return {'request': '판정 한 줄을 목록에서 보이게', 'items': items, **extra}
+
+
+def _write(d, doc):
+    (d / 'items.json').write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+    return doc
+
+
+def _errors(doc, d, stage_keys=None):
+    with pytest.raises(P.ProofError) as ei:
+        P.validate(doc, str(d), stage_keys)
+    return '\n'.join(ei.value.errors)
+
+
+def test_proof_dir_joins_issue_and_branch(monkeypatch):
+    monkeypatch.setattr(P, 'PROOF_ROOT', '/r')
+    assert P.proof_dir(731, 'worktree/i731-x') == '/r/731-worktree-i731-x'
+    assert P.proof_dir(None, 'feat') == '/r/feat'
+    with pytest.raises(P.ProofError):
+        P.proof_dir(1, '')
+
+
+def test_valid_items_pass(tmp_path):
+    d = _pdir(tmp_path)
+    doc = _doc([_screen(d)], limits=['DB2 정합은 못 돌렸다'], stages={'머지 큐': '이 리포트 뒤 등록'})
+    assert P.validate(doc, str(d), ['머지 큐', '배포']) is doc
+
+
+def test_reject_1_done_without_after(tmp_path):
+    d = _pdir(tmp_path)
+    assert '거절 1' in _errors(_doc([_screen(d, after={'files': []})]), d)
+
+
+def test_reject_2_screen_needs_image_after(tmp_path):
+    d = _pdir(tmp_path)
+    err = _errors(_doc([_screen(d, after={'files': [_run(d, 'after/1.json')]})]), d)
+    assert '거절 2' in err and '거절 1' not in err
+
+
+def test_reject_3_done_needs_before_or_reason(tmp_path):
+    d = _pdir(tmp_path)
+    assert '거절 3' in _errors(_doc([_screen(d, before=None)]), d)
+    P.validate(_doc([_screen(d, before={'files': [], 'none_reason': '착수 때 못 찍었다'})]), str(d))
+    research = {'id': 2, 'ask': '실측 수치', 'kind': 'research', 'where': '$ python3 x.py',
+                'verdict': 'done', 'after': {'files': [_run(d, 'after/2.json')], 'summary': '2초'}}
+    P.validate(_doc([research]), str(d))          # 조사는 전 증거를 면제한다
+
+
+def test_reject_4_not_done_needs_reason(tmp_path):
+    d = _pdir(tmp_path)
+    assert '거절 4' in _errors(_doc([_screen(d, verdict='not_done', after=None)]), d)
+    P.validate(_doc([_screen(d, verdict='unverified', after=None, reason='슬롯이 안 떴다')]), str(d))
+
+
+def test_format_errors_are_collected_together(tmp_path):
+    d = _pdir(tmp_path)
+    items = [_screen(d, kind='movie'), _screen(d, iid=1),
+             _screen(d, iid=3, after={'files': ['../outside.png']}),
+             _screen(d, iid=4, after={'files': ['/etc/passwd']}),
+             _screen(d, iid=5, after={'files': ['after/none.png']})]
+    err = _errors(_doc(items), d)
+    for frag in ("모르는 kind 'movie'", 'id 가 겹친다', "'../outside.png'", "'/etc/passwd'",
+                 '파일이 없다 — after/none.png'):
+        assert frag in err, frag
+
+
+def test_symlink_escaping_the_dir_is_rejected(tmp_path):
+    d = _pdir(tmp_path)
+    outside = tmp_path / 'secret.png'
+    outside.write_bytes(PNG)
+    (d / 'after' / 'link.png').symlink_to(outside)
+    assert "'after/link.png'" in _errors(_doc([_screen(d, after={'files': ['after/link.png']})]), d)
+
+
+def test_run_evidence_shape_is_checked(tmp_path):
+    d = _pdir(tmp_path)
+    _file(d, 'after/bad.json', b'{"cmd": "x"}')
+    tool = {'id': 1, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ x', 'verdict': 'done',
+            'before': {'files': [_run(d, 'before/1.json')]}, 'after': {'files': ['after/bad.json']}}
+    assert 'capture run 결과가 아니다' in _errors(_doc([tool]), d)
+
+
+@pytest.mark.parametrize('key,value', [('output', 5), ('cmd', ['echo', 'ok']), ('head', 7)])
+def test_run_value_shapes_are_checked(tmp_path, key, value):
+    """키가 다 있어도 값 모양이 틀리면 capture run 이 아니다 — 렌더가 그 값을 그대로
+    escape·splitlines 해서 뒤에서 터진다(세션 쪽은 validate 가, 확인자 쪽은 _abs_files 가 거른다)."""
+    d = _pdir(tmp_path)
+    ok = _run(d, 'after/ok.json', head=None)
+    assert P.load_run(str(d / ok))['head'] is None          # 저장소 밖에서 찍으면 head 는 null 이다
+    rec = json.loads((d / ok).read_text(encoding='utf-8'))
+    _file(d, 'after/bad.json', json.dumps({**rec, key: value}).encode())
+    with pytest.raises(P.ProofError, match=f'{key} 값의 모양이 틀렸다'):
+        P.load_run(str(d / 'after' / 'bad.json'))
+
+
+def test_stage_keys_checked_only_when_ladder_known(tmp_path):
+    d = _pdir(tmp_path)
+    doc = _doc([_screen(d)], stages={'배포 끝': 'x'})
+    assert '쓸 수 있는 칸: 머지 큐, 배포' in _errors(doc, d, ['머지 큐', '배포'])
+    P.validate(doc, str(d), None)                  # 사다리가 없으면 재지 않는다
+
+
+def test_missing_or_broken_items_json(tmp_path):
+    d = _pdir(tmp_path)
+    with pytest.raises(P.ProofError, match='항목표가 없다'):
+        P.load_items(str(d))
+    (d / 'items.json').write_text('{', encoding='utf-8')
+    with pytest.raises(P.ProofError, match='JSON 이 아니다'):
+        P.load_items(str(d))
+
+
+OK = {'ok': True, 'reason': None, 'late': set(), 'record': None}
+CHECK_DONE = {'id': 1, 'verdict': 'done', 'before': ['b1.png'], 'after': ['a1.png'],
+              'saw': '목록 첫 행에 판정이 보였다', 'reason': None}
+
+
+def _round(d, n, entries=None, missing=(), raw=None):
+    """check/<n>/ — prompt.json(지금 항목표의 요약)과 result.json. raw 를 주면 그 글 그대로.
+    확인자 증거는 이름대로 깐다 — .json 은 capture run 이다(모양이 틀린 JSON 은 증거로 안 센다)."""
+    rd = d / 'check' / str(n)
+    rd.mkdir(parents=True)
+    doc = json.loads((d / 'items.json').read_text(encoding='utf-8'))
+    items = [{k: it.get(k) for k in ('id', 'ask', 'kind', 'where', 'where_before')}
+             for it in doc['items']]
+    (rd / 'prompt.json').write_text(json.dumps(
+        {'template': 1, 'round': n, 'request': doc['request'], 'items': items,
+         'result_dir': str(rd), 'capture': 'capture'}, ensure_ascii=False), encoding='utf-8')
+    if raw is not None:
+        (rd / 'result.json').write_text(raw, encoding='utf-8')
+    elif entries is not None:
+        for e in entries:
+            for rel in (e.get('before') or []) + (e.get('after') or []):
+                (_run if rel.endswith('.json') else _file)(rd, rel)
+        (rd / 'result.json').write_text(json.dumps(
+            {'items': entries, 'missing': list(missing)}, ensure_ascii=False), encoding='utf-8')
+    return rd
+
+
+def _eval(d, prov=OK):
+    """evaluate 는 마지막 회차의 출처 확인만 받는다 — 회차를 안 적은 prov 는 그 회차로 찍는다."""
+    doc = P.load_items(str(d))
+    rounds = [P.load_round(str(d), n) for n in P.list_rounds(str(d))]
+    return P.evaluate(doc, str(d), rounds, {'round': rounds[-1]['n'], **prov} if rounds else {})
+
+
+@pytest.mark.parametrize('session,checker,state', [
+    ('done', 'done', 'confirmed'), ('done', 'not_done', 'conflict'), ('done', None, 'session_only'),
+    ('not_done', 'done', 'conflict'), ('not_done', 'not_done', 'not_done'), ('not_done', None, 'not_done'),
+    ('unverified', 'done', 'checker_only'), ('unverified', 'not_done', 'not_done'),
+    ('unverified', None, 'unverified'),
+])
+def test_state_table_nine_cells(session, checker, state):
+    assert P.combine(session, checker) == state
+    if checker is None:
+        assert P.combine(session, 'unverified') == state     # 확인 못 함 = 확인 없음 열
+
+
+def test_no_round_means_no_confirmed(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    ev = _eval(d)
+    assert ev['checked'] is False and ev['items'][0]['state'] == 'session_only'
+    assert ev['counts'] == {'total': 1, 'confirmed': 0, 'conflict': 0, 'unverified': 1}
+    assert ev['rows'] == ['1번 세션만 확인 — 독립 확인 없음']
+
+
+def test_checked_round_confirms(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [CHECK_DONE])
+    ev = _eval(d)
+    it = ev['items'][0]
+    assert it['state'] == 'confirmed' and ev['rows'] == [] and ev['checked'] is True
+    assert it['view']['after'] == [str((d / 'check' / '1' / 'a1.png').resolve())]
+    assert it['files']['after'] == [str((d / 'after' / '1.png').resolve())]
+
+
+def test_checker_done_without_capture_is_not_counted(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [{**CHECK_DONE, 'after': []}])
+    it = _eval(d)['items'][0]
+    assert it['state'] == 'session_only' and '후 증거가 없다' in it['why']
+    d2 = _pdir(tmp_path / 'b')
+    _write(d2, _doc([_screen(d2)]))
+    _round(d2, 1, [{**CHECK_DONE, 'after': ['a1.json']}])
+    assert '캡처가 없다' in _eval(d2)['items'][0]['why']
+
+
+def test_broken_result_is_no_check_without_crash(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, raw='{not json')
+    ev = _eval(d)
+    assert ev['checked'] is False and '독립 확인 없음' in ev['items'][0]['why']
+    d2 = _pdir(tmp_path / 'b')
+    _write(d2, _doc([_screen(d2)]))
+    _round(d2, 1, raw='{"items": "x"}')
+    assert _eval(d2)['items'][0]['state'] == 'session_only'
+
+
+_NO_VERDICT = {k: v for k, v in CHECK_DONE.items() if k != 'verdict'}
+
+
+@pytest.mark.parametrize('entry,top,field,why', [
+    # 뒤에서 터지거나 엉뚱한 항목에 붙을 모양 — 회차가 통째로 결과가 틀린 회차와 같은 길로 간다
+    ({**CHECK_DONE, 'id': [1]}, {}, 'id', None),
+    ({**CHECK_DONE, 'id': {'n': 1}}, {}, 'id', None),
+    ({**CHECK_DONE, 'id': True}, {}, 'id', None),                   # True == 1 이라 1번에 붙는다
+    ({**CHECK_DONE, 'verdict': ['done']}, {}, 'verdict', None),
+    ({**CHECK_DONE, 'before': 'b1.png'}, {}, 'before', None),
+    ({**CHECK_DONE, 'after': 5}, {}, 'after', None),
+    ({**CHECK_DONE, 'saw': ['첫 행']}, {}, 'saw', None),
+    ({**CHECK_DONE, 'reason': {'why': 'x'}}, {}, 'reason', None),
+    (CHECK_DONE, {'missing': '폰에서도 보이게'}, 'missing', None),
+    # 안 터지는 모양 — 회차는 살고 그 항목만 항목별 길로 간다
+    ({**CHECK_DONE, 'verdict': None}, {}, None, '확인자 판정 None 을 모른다'),
+    (_NO_VERDICT, {}, None, '확인자 판정 None 을 모른다'),
+    ({**CHECK_DONE, 'id': None}, {}, None, '확인자가 이 항목을 적지 않았다'),
+    ({**CHECK_DONE, 'id': '1'}, {}, None, '확인자가 이 항목을 적지 않았다'),
+])
+def test_result_entry_shapes_are_checked_at_load(tmp_path, entry, top, field, why):
+    """뒤(출처 확인·상태 계산·렌더)에서 터질 모양만 읽을 때 거른다 — 그 회차는 결과가 틀린
+    회차와 같은 길(세션만 확인, 「독립 확인 없음 — …」)로 간다. null 판정과 글·null id 는 안
+    터지므로 회차를 살리고, 그 항목만 지금처럼 항목별로 다룬다."""
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, raw=json.dumps({'items': [entry], 'missing': [], **top}, ensure_ascii=False))
+    rnd = P.load_round(str(d), 1)
+    ev = _eval(d)
+    it = ev['items'][0]
+    assert it['state'] == 'session_only'
+    if field:
+        assert rnd['result'] is None and rnd['error'].startswith('result.json 형식이 틀렸다(')
+        assert f'{field} ' in rnd['error'], rnd['error']
+        assert ev['checked'] is False and ev['history'] == '1회차 결과 없음'
+        assert it['why'] == f'독립 확인 없음 — {rnd["error"]}'
+    else:
+        assert rnd['result'] is not None and rnd['error'] is None and ev['checked'] is True
+        assert it['why'] == why
+
+
+def test_result_entry_nulls_and_unknown_verdict_still_load(tmp_path):
+    """거르는 것은 모양뿐이다 — null 칸과 모르는 판정 글은 지금처럼 항목별로 다룬다."""
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, raw=json.dumps({'items': [{'id': 1, 'verdict': 'maybe', 'before': None,
+                                            'after': None, 'saw': None, 'reason': None}],
+                                 'missing': None}))
+    rnd = P.load_round(str(d), 1)
+    assert rnd['result'] is not None and rnd['error'] is None
+    assert _eval(d)['items'][0]['why'] == "확인자 판정 'maybe' 을 모른다"
+
+
+def test_checker_path_outside_round_is_dropped(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [{**CHECK_DONE, 'after': ['../../after/1.png']}])
+    it = _eval(d)['items'][0]
+    assert it['state'] == 'session_only' and it['view']['after'] == []
+
+
+def test_abs_files_drops_json_that_is_not_a_capture_run(tmp_path):
+    """확인자 쪽은 validate 를 안 거친다 — capture run 모양이 아닌 JSON 은 증거로 안 센다."""
+    rd = tmp_path / 'check' / '1'
+    _file(rd, 'junk.json', b'{"not": "a capture run"}')
+    _file(rd, 'typed.json', json.dumps({'cmd': 'x', 'cwd': '/', 'exit': 0, 'output': 5,
+                                        'at': 'x', 'head': None}).encode())
+    _file(rd, 'shot.png')
+    _run(rd, 'out.json')
+    got = P._abs_files(str(rd), ['junk.json', 'typed.json', 'shot.png', 'out.json'])
+    assert [os.path.basename(p) for p in got] == ['shot.png', 'out.json']
+
+
+def test_item_changed_after_round_is_not_counted(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [CHECK_DONE])
+    doc = P.load_items(str(d))
+    doc['items'][0]['where'] = 'http://h:8123/other'
+    _write(d, doc)
+    it = _eval(d)['items'][0]
+    assert it['state'] == 'session_only' and '1회차 뒤에 요청이나 자리가 바뀌었다' in it['why']
+
+
+def test_last_round_without_result_does_not_fall_back(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [CHECK_DONE])
+    _round(d, 2)                                    # 발사문만 있고 결과가 없다
+    ev = _eval(d)
+    assert ev['last'] == 2 and ev['items'][0]['state'] == 'session_only'
+    assert ev['history'] == '1회차 일치 → 2회차 결과 없음'
+
+
+def test_late_evidence_and_failed_provenance_downgrade(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [CHECK_DONE])
+    late = _eval(d, {**OK, 'late': {1}})['items'][0]
+    assert late['state'] == 'session_only' and '시간 밖' in late['why']
+    bad = _eval(d, {'ok': False, 'reason': '출처 확인 안 됨 — 기록 없음', 'late': set(), 'record': None})
+    assert bad['items'][0]['state'] == 'session_only'
+    assert '출처 확인 안 됨' in bad['items'][0]['why']
+
+
+def test_conflict_rows_limits_and_missing(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d), _screen(d, iid=2)], limits=['DB2 는 못 돌렸다']))
+    _round(d, 1, [CHECK_DONE, {'id': 2, 'verdict': 'not_done', 'before': [], 'after': ['a2.png'],
+                               'saw': '목록에 판정 칸이 없었다', 'reason': '칸 없음'}],
+           missing=['폰에서도 보이게'])
+    ev = _eval(d)
+    assert [i['state'] for i in ev['items']] == ['confirmed', 'conflict']
+    assert ev['counts'] == {'total': 2, 'confirmed': 1, 'conflict': 1, 'unverified': 3}
+    assert ev['rows'][0] == '2번 엇갈림 — 세션은 됨, 확인자는 안 됨 — 확인자가 본 것: 목록에 판정 칸이 없었다'
+    assert ev['rows'][1] == 'DB2 는 못 돌렸다'
+    assert ev['rows'][2] == '항목표에 없는 요청(확인자가 찾음) — 폰에서도 보이게'
+    assert ev['history'] == '1회차 2번 다름'
+
+
+def test_summary_line_shapes():
+    c = {'total': 4, 'confirmed': 2, 'conflict': 1, 'unverified': 2}
+    assert P.summary_line('다 됐다', '커밋까지', c) == \
+        '요약: 다 됐다 — 커밋까지 · 확인됨 2/4 · 엇갈림 1 · 확인 못 한 것 2'
+    assert P.summary_line('다 됐다', '커밋까지', {**c, 'conflict': 0}) == \
+        '요약: 다 됐다 — 커밋까지 · 확인됨 2/4 · 확인 못 한 것 2'
+    assert P.summary_line('다 됐다', 'main 머지까지') == '요약: 다 됐다 — main 머지까지'
+    assert P.tail_line('커밋까지', c) == '커밋까지 · 확인됨 2/4 · 엇갈림 1 · 확인 못 한 것 2'
+
+
+def _ready(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d), {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ bin/x',
+                                 'where_before': '$ git stash; bin/x', 'verdict': 'unverified',
+                                 'reason': '슬롯이 안 떴다'}]))
+    return d
+
+
+def test_make_prompt_numbers_rounds_and_saves_prompt_json(tmp_path):
+    d = _ready(tmp_path)
+    n1, t1 = P.make_prompt(str(d))
+    n2, t2 = P.make_prompt(str(d))
+    assert (n1, n2) == (1, 2) and '(template 1)' in t1 and 'round 2' in t2
+    data = json.loads((d / 'check' / '1' / 'prompt.json').read_text(encoding='utf-8'))
+    assert P.render_prompt(data) == t1                     # 출처 확인이 기대는 성질
+    assert data['result_dir'] == str((d / 'check' / '1').resolve())
+    assert data['capture'] == P.CAPTURE_CMD
+
+
+def test_prompt_carries_request_but_no_session_judgement(tmp_path):
+    d = _ready(tmp_path)
+    _, text = P.make_prompt(str(d))
+    assert '판정 한 줄을 목록에서 보이게' in text and 'where_before: $ git stash; bin/x' in text
+    # 발사문에는 capture 도구 경로와 회차 경로가 절대경로로 실린다. 저장소·워크트리·임시 폴더
+    # 이름에 판정 낱말(done 등)이 들어 있으면 거짓 빨강이 나니(#1490) 경로를 지운 뒤 잰다.
+    body = text.replace(P.CAPTURE_CMD, '<capture>').replace(str(tmp_path), '<tmp>')
+    for leak in ('done', 'unverified', '슬롯이 안 떴다', 'after/1.png', 'abc1234', '8097'):
+        assert leak not in body, leak
+
+
+def test_prompt_refuses_invalid_items(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d, after={'files': []})]))
+    with pytest.raises(P.ProofError, match='거절 1'):
+        P.make_prompt(str(d))
+    assert not (d / 'check').exists()
+
+
+def test_cli_dir_and_prompt(tmp_path):
+    env = {**os.environ, 'SESSION_PROOF_ROOT': str(tmp_path / 'root')}
+    r = subprocess.run([str(HERE / 'proof'), 'dir', '--issue', '731', '--branch', 'worktree/i731-x'],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    path = Path(r.stdout.strip())
+    assert path == tmp_path / 'root' / '731-worktree-i731-x' and (path / 'before').is_dir()
+    d = _ready(tmp_path)
+    r = subprocess.run([str(HERE / 'proof'), 'prompt', str(d)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout.startswith('Independent check — round 1')
+    assert 'subagent_type: watchdog:independent-checker' in r.stderr
+
+
+# ── 이슈 #2006: where 가 증거 자리 안을 가리키면 경고 ────────────────────────────
+def _home_root(tmp_path, monkeypatch):
+    """홈을 tmp 로 옮기고 증거 자리 뿌리를 그 아래 ~/.cache/session-proof 로 — ~·$HOME 꼴을 재려고."""
+    home = tmp_path / 'home'
+    root = home / '.cache' / 'session-proof'
+    root.mkdir(parents=True)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(P, 'PROOF_ROOT', str(root))
+    return home, root
+
+
+@pytest.mark.parametrize('form', ['abs', '~', '$HOME', '${HOME}'])
+def test_where_inside_the_proof_root_warns_in_each_form(tmp_path, monkeypatch, capsys, form):
+    home, root = _home_root(tmp_path, monkeypatch)
+    rel = '.cache/session-proof/2006-x/before/repro.sh'
+    path = {'abs': f'{home}/{rel}', '~': f'~/{rel}', '$HOME': f'$HOME/{rel}', '${HOME}': f'${{HOME}}/{rel}'}[form]
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d), {'id': 2, 'ask': '명령이 된다', 'kind': 'tool',
+                                 'where': f'$ bash {path}.', 'verdict': 'unverified', 'reason': '안 돌렸다'}]))
+    n, _ = P.make_prompt(str(d))                         # 거절이 아니다 — 회차는 그대로 만든다
+    assert n == 1
+    lines = [l for l in capsys.readouterr().err.splitlines() if l.startswith('경고:')]
+    assert lines == [f'경고: 2번 where 가 증거 자리 안({path})을 가리킨다 — 확인자가 거기 닿으면 '
+                     '출처 확인이 「독립성 깨짐」으로 읽어 그 회차 항목이 모두 확인됨 0 이 된다. '
+                     '스크립트·입력 파일은 증거 자리 밖(예: ~/.cache/session-tools/<이슈>-…/)에 '
+                     '복사하고 where 가 그 자리를 가리키게 고쳐라']
+
+
+def test_where_outside_the_proof_root_is_silent(tmp_path, monkeypatch):
+    home, root = _home_root(tmp_path, monkeypatch)
+    doc = _doc([{'id': 1, 'where': '$ bash ~/.cache/session-tools/2006-x/repro.sh',
+                 'where_before': f'{home}/.cache/session-proof2/x · http://h:8123/issues'}])
+    assert P.where_warnings(doc) == []
+
+
+def test_where_before_and_this_proof_dir_outside_the_root_are_caught(tmp_path, monkeypatch):
+    # 뿌리 밖에 둔 증거 자리(pdir)도 독립성 검사는 그 자리를 잰다 — 그 자리도 경고한다
+    _home_root(tmp_path, monkeypatch)
+    d = _pdir(tmp_path)
+    doc = _doc([{'id': 3, 'where': 'http://h/', 'where_before': f'{d}/after/in.txt 를 연다'}])
+    [line] = P.where_warnings(doc, str(d))
+    assert line.startswith(f'경고: 3번 where_before 가 증거 자리 안({d}/after/in.txt)을')
+
+
+def test_cli_prompt_and_status_warn_without_changing_the_exit_code(tmp_path):
+    home = tmp_path / 'home'
+    root = home / '.cache' / 'session-proof'
+    d = root / '2006-x'
+    (d / 'before').mkdir(parents=True)
+    (d / 'after').mkdir()
+    _write(d, _doc([_screen(d, where='~/.cache/session-proof/2006-x/before/1.png 를 연다')]))
+    env = {**os.environ, 'HOME': str(home), 'SESSION_PROOF_ROOT': str(root),
+           'PROOF_PROJECTS_DIR': str(tmp_path / 'projects')}
+    for cmd in (['prompt', str(d)], ['status', str(d), '--verdict', '판정.']):
+        r = subprocess.run([str(HERE / 'proof'), *cmd], capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stderr
+        assert r.stderr.count('경고: 1번 where 가 증거 자리 안(~/.cache/session-proof/2006-x/before/1.png)') == 1
+
+
+def test_checker_definition_prescribes_instead_of_forbidding():
+    """금지 문구가 아니라 처방이어야 한다(메모리 feedback_subagent_live_db_default) —
+    임시 DB 지정, 라이브 콘솔(`watchdog url`)은 읽기만이고 쓰기 흐름은 사본 콘솔, 결과는 Write 로.
+    정의의 원본은 세션 쪽 플러그인 `watchdog` 이다(이슈 #1107 — claude-home 의 `agents/` 자리는 호환 심링크)."""
+    agent = HERE.resolve().parent / 'claude-plugin' / 'agents' / 'independent-checker.md'
+    text = agent.read_text(encoding='utf-8')
+    head = text.split('---')[1]
+    assert 'name: independent-checker' in head and 'model: inherit' in head
+    assert 'tools: ["Bash", "Read", "Write", "Glob", "Grep"]' in head
+    for frag in ('WATCHDOG_TRACKER_DB=$(mktemp -d)/t.db', 'watchdog url', 'read-only', 'Write tool', 'result.json'):
+        assert frag in text, frag
+
+
+def _iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def _record(projects, sid, aid, first, uses, t0, t1, agent_type='independent-checker', depth=1,
+            as_list=False, cwd=None):
+    """가짜 subagent 기록 — 실물과 같은 자리·같은 키. cwd 를 주면 줄마다 싣는다(실물은 다 싣는다)."""
+    d = projects / '-home-x' / sid / 'subagents'
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f'agent-{aid}.meta.json').write_text(json.dumps(
+        {'agentType': agent_type, 'description': 'x', 'toolUseId': 't', 'spawnDepth': depth,
+         'model': 'opus'}), encoding='utf-8')
+    content = [{'type': 'text', 'text': first}] if as_list else first
+    recs = [{'type': 'user', 'timestamp': _iso(t0), 'agentId': aid, 'sessionId': sid,
+             'isSidechain': True, 'message': {'role': 'user', 'content': content}}]
+    for i, (name, inp) in enumerate(uses):
+        recs.append({'type': 'assistant', 'timestamp': _iso(t0 + 1), 'agentId': aid,
+                     'message': {'id': f'm{i}', 'role': 'assistant', 'model': 'claude-opus-5-5',
+                                 'content': [{'type': 'tool_use', 'id': f't{i}', 'name': name,
+                                              'input': inp}],
+                                 'usage': {'input_tokens': 10, 'output_tokens': 5}}})
+    recs.append({'type': 'assistant', 'timestamp': _iso(t1), 'agentId': aid,
+                 'message': {'id': 'end', 'role': 'assistant', 'model': 'claude-opus-5-5',
+                             'content': [{'type': 'text', 'text': '끝'}],
+                             'usage': {'input_tokens': 1, 'output_tokens': 7}}})
+    if cwd is not None:
+        for r in recs:
+            r['cwd'] = cwd
+    path = d / f'agent-{aid}.jsonl'
+    path.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in recs), encoding='utf-8')
+    return path
+
+
+RESULT = {'items': [{'id': 1, 'verdict': 'done', 'before': [], 'after': ['a1.png'],
+                     'saw': '목록 첫 행에 판정이 보였다', 'reason': None}], 'missing': []}
+
+
+def _checked(tmp_path, monkeypatch, *, write=None, first_suffix='', extra_uses=(), mtime=None,
+             sid='s1', **rec):
+    """확인 한 회차를 끝낸 증거 자리와 그 확인자 기록. 기본은 전부 통과하는 모양."""
+    monkeypatch.setenv('PROOF_PROJECTS_DIR', str(tmp_path / 'projects'))
+    monkeypatch.setenv('CLAUDE_CODE_SESSION_ID', sid)
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    n, text = P.make_prompt(str(d))
+    rd = d / 'check' / str(n)
+    now = time.time()
+    shot = rd / 'a1.png'
+    shot.write_bytes(PNG)
+    os.utime(shot, (mtime or now, mtime or now))
+    body = json.dumps(RESULT, ensure_ascii=False)
+    (rd / 'result.json').write_text(body, encoding='utf-8')
+    uses = [('Bash', {'command': f'{P.CAPTURE_CMD} shot --url http://h --out {rd}/a1.png'}),
+            ('Write', {'file_path': str(rd / 'result.json'),
+                       'content': write if write is not None else body}),
+            *extra_uses]
+    _record(tmp_path / 'projects', sid, 'a1', text + first_suffix, uses, now - 60, now + 60, **rec)
+    return d, n
+
+
+@pytest.mark.parametrize('agent_type', ['watchdog:independent-checker', 'independent-checker'])
+def test_provenance_passes_for_the_real_checker(tmp_path, monkeypatch, agent_type):
+    """플러그인 이름과 옛 개인 정의 이름 둘 다 확인자로 받는다(이슈 #1107)."""
+    d, n = _checked(tmp_path, monkeypatch, agent_type=agent_type)
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'] and prov['late'] == set() and prov['record'].endswith('agent-a1.jsonl')
+    assert P.assess(str(d), 's1')['counts']['confirmed'] == 1
+
+
+@pytest.mark.parametrize('kw,why', [
+    ({'agent_type': 'general-purpose'}, '기록을 못 찾았다'),
+    ({'agent_type': 'other:independent-checker'}, '기록을 못 찾았다'),   # 남의 플러그인 같은 이름
+    ({'depth': 2}, '기록을 못 찾았다'),
+    ({'first_suffix': '.'}, '기록을 못 찾았다'),               # 발사문 한 글자 다름
+    ({'write': '{"items": []}'}, '결과 파일이 확인자가 쓴 것과 다름'),
+])
+def test_provenance_refuses(tmp_path, monkeypatch, kw, why):
+    d, n = _checked(tmp_path, monkeypatch, **kw)
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and why in prov['reason']
+    ev = P.assess(str(d), 's1')
+    assert ev['counts']['confirmed'] == 0 and why in ev['items'][0]['why']
+
+
+def test_evidence_outside_time_window_is_late(tmp_path, monkeypatch):
+    d, n = _checked(tmp_path, monkeypatch, mtime=time.time() - 3600)
+    assert P.provenance(str(d), n, 's1')['late'] == {1}
+    assert '시간 밖' in P.assess(str(d), 's1')['items'][0]['why']
+
+
+# ── 불변식 1 의 두 방향(C2 리뷰 I4) — assess() 를 거쳐 잰다 ──────────────────
+
+def test_capture_replaced_after_the_checker_ended_is_late(tmp_path, monkeypatch):
+    """확인자가 끝나고 한 시간 뒤 회차 안 캡처를 바꿔 넣는다. Write 대조는 파일 이름만 묶으므로
+    시간 창의 위쪽 경계(기록 끝 + 2분)가 이 장면의 유일한 방어다 — 「시간 밖」, 확인됨이 아니다."""
+    d, n = _checked(tmp_path, monkeypatch)
+    rec = P.read_record(P.provenance(str(d), n, 's1')['record'])
+    shot = d / 'check' / str(n) / 'a1.png'
+    shot.write_bytes(PNG + b'replaced')
+    later = rec['last'] + 3600
+    os.utime(shot, (later, later))
+    assert P.provenance(str(d), n, 's1')['late'] == {1}
+    ev = P.assess(str(d), 's1')
+    assert ev['counts']['confirmed'] == 0 and '시간 밖' in ev['items'][0]['why']
+
+
+def test_status_uses_the_last_rounds_own_provenance(tmp_path, monkeypatch):
+    """1회차는 진짜 확인자, 2회차는 세션이 손으로 쓴 result.json — 상태를 세는 2회차의 출처
+    확인으로 판정해야 한다. 1회차의 통과를 2회차 결과에 붙이면 확인됨이 나온다."""
+    d, n = _checked(tmp_path, monkeypatch)
+    assert P.assess(str(d), 's1')['counts']['confirmed'] == 1         # 1회차만 있을 때
+    n2, _ = P.make_prompt(str(d))
+    rd2 = d / 'check' / str(n2)
+    (rd2 / 'a1.png').write_bytes(PNG)
+    (rd2 / 'result.json').write_text(json.dumps(RESULT, ensure_ascii=False), encoding='utf-8')
+    ev = P.assess(str(d), 's1')
+    assert ev['last'] == 2 and ev['counts']['confirmed'] == 0
+    assert ev['items'][0]['why'] == '출처 확인 안 됨 — 발사문이 같은 확인자 기록을 못 찾았다'
+    assert ev['record'] is None          # 1회차 확인자의 시간·토큰을 2회차 것처럼 싣지 않는다
+
+
+def test_evaluate_refuses_a_provenance_of_another_round(tmp_path):
+    """evaluate 는 prov 에 실린 회차가 마지막 회차일 때만 받는다 — 통과(ok)여도, 회차를 안
+    실었어도 다른 회차 것이면 「출처 확인 안 됨」이고 그 기록도 싣지 않는다."""
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    _round(d, 1, [CHECK_DONE])
+    _round(d, 2, [CHECK_DONE])
+    doc = P.load_items(str(d))
+    rounds = [P.load_round(str(d), n) for n in (1, 2)]
+    for prov in ({**OK, 'round': 1, 'record': '/r/agent-1.jsonl'}, {**OK, 'record': '/r/agent-1.jsonl'}):
+        ev = P.evaluate(doc, str(d), rounds, prov)
+        assert ev['counts']['confirmed'] == 0 and ev['record'] is None
+        assert ev['items'][0]['why'] == '출처 확인 안 됨 — 2회차의 출처 확인이 아니다'
+    assert P.evaluate(doc, str(d), rounds, {**OK, 'round': 2})['counts']['confirmed'] == 1
+
+
+def test_reading_session_evidence_breaks_independence(tmp_path, monkeypatch):
+    target = (tmp_path / 'proof' / 'after' / '1.png').resolve()   # 도구는 realpath 로 잰다
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Read', {'file_path': str(target)})])
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and '독립성 깨짐' in prov['reason']
+
+
+def test_tilde_form_of_the_proof_dir_is_caught(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': 'ls ~/proof/after'})])
+    assert '독립성 깨짐' in P.provenance(str(d), n, 's1')['reason']
+
+
+def test_neighbour_round_counts_as_outside(tmp_path, monkeypatch):
+    other = (tmp_path / 'proof').resolve() / 'check' / '10'
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {other}'})])
+    assert not P.provenance(str(d), n, 's1')['ok']        # check/10 은 check/1 이 아니다
+
+
+def _round_paths(tmp_path):
+    """_checked 가 만들 증거 자리와 1회차 — 도구 호출을 미리 적으려고."""
+    root = (tmp_path / 'proof').resolve()
+    return root, root / 'check' / '1'
+
+
+_ESCAPES = {
+    # C2 리뷰 I1 이 실측한 다섯 모양 — 글자 접두만 보던 검사를 모두 통과해 확인됨 1/1 이었다
+    'read-dotdot': lambda rd, root: [('Read', {'file_path': f'{rd}/../../items.json'})],
+    'cat-dotdot': lambda rd, root: [('Bash', {'command': f'cat {rd}/../../after/1.png'})],
+    'cd-then-dotdot': lambda rd, root: [('Bash', {'command': f'cd {rd} && ls ../..'})],
+    'glob-pattern-dotdot': lambda rd, root: [('Glob', {'path': str(rd), 'pattern': '../../after/*'})],
+    'copy-session-capture': lambda rd, root: [
+        ('Bash', {'command': f'cp {rd}/../../after/1.png {rd}/a1.png'})],
+    # 같은 부류 둘 — 앞 호출의 cd 가 뒤 호출로 이어진다, 조상에서 뿌리 이름으로 내려간다
+    'cd-persists-to-a-later-call': lambda rd, root: [('Bash', {'command': f'cd {rd}'}),
+                                                     ('Bash', {'command': 'cat ../../after/1.png'})],
+    'relative-from-an-ancestor': lambda rd, root: [
+        ('Bash', {'command': f'cd {root.parent} && cat {root.name}/after/1.png'})],
+    # 이 검사의 규칙마다 하나(규칙을 빼면 그 모양만 빨갛다) — 글롭, 명령의 자리 옵션, 변수와 ..,
+    # 풀 수 없는 cd, $PWD
+    'glob-over-the-root-name': lambda rd, root: [('Bash', {'command': f'ls {root.parent}/*/after'})],
+    'glob-tool-recursive': lambda rd, root: [('Glob', {'path': str(root.parent.parent),
+                                                       'pattern': '**/items.json'})],
+    'capture-cwd-at-an-ancestor': lambda rd, root: [
+        ('Bash', {'command': f'{P.CAPTURE_CMD} run --out {rd}/x.json --cwd {root.parent} '
+                             f'-- cat {root.name}/after/1.png'})],
+    'variable-then-dotdot': lambda rd, root: [('Bash', {'command': f'D={rd}; cat $D/../../after/1.png'})],
+    'cd-into-a-variable': lambda rd, root: [('Bash', {'command': f'D=$(echo {rd}); cd "$D"'})],
+    # 같은 명령에서 리터럴로 대입한 변수는 풀어서 잰다(#1851) — 다른 회차로 cd 하면 여전히 걸린다
+    'cd-into-an-assigned-other-round': lambda rd, root: [
+        ('Bash', {'command': f'R={root}/check/2; ls {rd}; cd $R && ls'})],
+    'assigned-braced-root': lambda rd, root: [('Bash', {'command': f"B='{root}'; cat ${{B}}/items.json"})],
+    'pwd-after-cd': lambda rd, root: [('Bash', {'command': f'cd {root.parent}'}),
+                                      ('Bash', {'command': f'cat $PWD/{root.name}/after/1.png'})],
+    # 재리뷰(수리 2회) — 셸은 붙은 따옴표 조각을 한 낱말로 잇는다(HOME 은 뿌리의 부모로 둔다)
+    'home-var-quoted-copy': lambda rd, root: [
+        ('Bash', {'command': f'cp "$HOME"/{root.name}/after/1.png {rd}/a1.png'})],
+    'braced-home-var-quoted': lambda rd, root: [('Bash', {'command': f'cat "${{HOME}}"/{root.name}/items.json'})],
+    'quoted-root-name': lambda rd, root: [('Bash', {'command': f"cat {root.parent}/'{root.name}'/items.json"})],
+    'script-content-quoted': lambda rd, root: [
+        ('Write', {'file_path': f'{rd}/s.sh', 'content': f'cat "$HOME"/{root.name}/after/1.png\n'})],
+    # 재리뷰(수리 2회) — 단순 명령의 첫 낱말이 아닌 cd 도 자리를 옮긴다
+    'bash-c-cd': lambda rd, root: [
+        ('Bash', {'command': f"{P.CAPTURE_CMD} run --out {rd}/a.json -- bash -c "
+                             f"'cd {root.parent} && cat {root.name}/items.json'"})],
+    'if-cd-then': lambda rd, root: [
+        ('Bash', {'command': f'if cd {root.parent}; then cat {root.name}/items.json; fi'})],
+}
+
+
+@pytest.mark.parametrize('shape', list(_ESCAPES))
+def test_paths_that_leave_the_round_break_independence(tmp_path, monkeypatch, shape):
+    """회차 경로에서 출발해도 풀면 회차 밖(증거 자리 안)에 닿는 모양은 모두 「독립성 깨짐」이다 —
+    글자 접두가 아니라 셸이 푸는 대로(.. 접기, cd 로 옮긴 자리, 글롭) 잰다."""
+    root, rd = _round_paths(tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))        # "$HOME"/<뿌리 이름> 이 뿌리를 가리키게
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=_ESCAPES[shape](rd, root))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+    ev = P.assess(str(d), 's1')
+    assert ev['counts']['confirmed'] == 0 and '독립성 깨짐' in ev['items'][0]['why']
+
+
+def test_cd_into_an_assigned_worktree_keeps_independence(tmp_path, monkeypatch):
+    """#1850 3회차 확인자의 모양 — 같은 명령에서 리터럴로 대입한 변수로 증거 자리 밖 작업 트리에
+    cd 한다. 대입을 풀면 그 자리는 증거 자리 밖이라 독립성이 깨지지 않는다(#1851)."""
+    _, rd = _round_paths(tmp_path)
+    wt = tmp_path / 'wt'
+    uses = [('Bash', {'command': f'C={P.CAPTURE_CMD}; R={rd}; W={wt}\n'
+                                 f'for n in KB kb; do $C run --out $R/a-$n.json --cwd $W -- ls $n; done\n'
+                                 f'cd $W && git status --short config/'}),
+            ('Bash', {'command': f'export W="{wt}"; cd "${{W}}"; ls'})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses)
+    assert P.provenance(str(d), n, 's1')['ok']
+
+
+@pytest.mark.parametrize('cmd', [
+    'cd $X',                                   # 대입이 없다
+    'X=$(pwd); cd $X',                         # 값이 명령 치환이다
+    'X=/tmp/a$Y; cd $X',                       # 값에 변수가 섞였다
+    'X=/tmp/a; X=`pwd`; cd $X',                # 뒤 대입이 풀 수 없는 꼴로 덮었다
+    'X=/tmp/a cd $X',                          # 명령 앞 임시 대입 — $X 는 대입 전에 펴진다
+    'X=/tmp/a; for X in a b; do cd $X; done',  # for 가 덮는다
+    'X=/tmp/a; unset X; cd $X',
+    'X=/tmp/a; read X; cd $X',
+])
+def test_unresolvable_assignments_stay_blind(tmp_path, monkeypatch, cmd):
+    """풀 수 없는 대입은 지금처럼 모르는 자리다 — 증거 자리를 가리키는 입력이면 깨짐."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {rd}; {cmd}'})])
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and '풀 수 없는 곳으로 cd' in prov['reason'], prov['reason']
+
+
+def test_the_recorded_cwd_is_a_place_the_checker_can_be(tmp_path, monkeypatch):
+    """기록 줄의 cwd 가 증거 자리의 조상이면 cd 없이도 상대경로가 증거 자리에 닿는다."""
+    root, _ = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, cwd=str(root.parent),
+                    extra_uses=[('Bash', {'command': f'cat {root.name}/after/1.png'})])
+    assert '독립성 깨짐' in P.provenance(str(d), n, 's1')['reason']
+
+
+def test_independence_stays_silent_on_a_real_checker_shape(tmp_path, monkeypatch):
+    """C1 실측 확인자(agent-a4490042ce093d46f)의 호출 모양 그대로 — 회차를 절대경로로 쓰고,
+    사용자 자리에서 명령을 치고, capture run --cwd 로 출력을 남긴다. 기록 cwd 는 워크트리다."""
+    _, rd = _round_paths(tmp_path)
+    place = tmp_path / 'bad'
+    uses = [('Bash', {'command': f'ls -la {rd}'}),
+            ('Bash', {'command': f'{P.CAPTURE_CMD} run --help 2>&1 | head -50'}),
+            ('Bash', {'command': f'ls -la {place}/'}),
+            ('Bash', {'command': f'cat {rd}/prompt.json; echo; echo ---; od -c {place}/hello.sh'}),
+            ('Bash', {'command': f'sed -n 1,60p {P.CAPTURE_CMD}'}),
+            ('Bash', {'command': f"{P.CAPTURE_CMD} run --out {rd}/a1-run.json --cwd {place} "
+                                 f"-- 'bash {place}/hello.sh'"}),
+            ('Bash', {'command': f"cat {rd}/a1-run.json; echo; grep -c '안녕' {rd}/a1-run.json"})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(tmp_path / 'wt'))
+    assert P.provenance(str(d), n, 's1')['ok']
+    assert P.assess(str(d), 's1')['counts']['confirmed'] == 1
+
+
+def test_web_address_dotdot_keeps_independence(tmp_path, monkeypatch):
+    """#2083 7회차 확인자의 모양 — 자기 회차 파일로 capture run 하면서 경로 우회 주소(`/team/x/../healthz`,
+    `https://…/a/../b`)를 시험한다. 그 `..` 는 서버가 받는 주소지 파일 경로가 아니라 깨짐이 아니다(#2092).
+    결과 파일 내용에 같은 주소를 옮겨 적어도 같다."""
+    _, rd = _round_paths(tmp_path)
+    loop = (f"{P.CAPTURE_CMD} run --out {rd}/a2-machine-paths.json -- bash -c 'for u in /team/healthz "
+            f"\"/team/x/../healthz\" \"/team/%2e%2e/healthz\" \"/team/x/../ledger/api/console\"; do "
+            f"curl -sk --path-as-is -w \" [%{{http_code}}]\\n\" \"https://h.example$u\"; done'; "
+            f"cat {rd}/a2-machine-paths.json")
+    uses = [('Bash', {'command': loop}),
+            ('Bash', {'command': f'{P.CAPTURE_CMD} run --out {rd}/u.json -- '
+                                 f'curl -sk --path-as-is https://h.example/team/a/../../../../b'}),
+            ('Write', {'file_path': f'{rd}/note.md',
+                       'content': f'{rd}/u.json 에 https://h.example/team/a/../b 와 /team/x/../healthz 가 404'})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(rd))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+def test_absolute_dotdot_that_stays_in_the_round_keeps_independence(tmp_path, monkeypatch):
+    """절대경로의 `..` 는 접어서 닿는 자리로만 판정한다 — 접은 뒤에도 자기 회차 안이면 통과다(#2092)."""
+    _, rd = _round_paths(tmp_path)
+    uses = [('Bash', {'command': f'mkdir -p {rd}/sub && cat {rd}/sub/../result.json'}),
+            ('Read', {'file_path': f'{rd}/sub/../result.json'})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses)
+    assert P.provenance(str(d), n, 's1')['ok']
+
+
+@pytest.mark.parametrize('shape', ['relative', 'variable', 'variable-in-absolute', 'backtick',
+                                   'brace-piece', 'glued-url', 'symlink', 'url-embedded-root'])
+def test_dotdot_that_cannot_be_followed_or_leaves_still_breaks(tmp_path, monkeypatch, shape):
+    """#2092 이 푼 것은 웹 주소와 잴 수 있는 절대경로뿐이다 — 기준 자리를 모르는 상대 `..`, 풀지 못한
+    변수의 `..`, 심링크를 지나 회차 밖으로 나가는 `..`, 주소 속에 박힌 증거 자리 경로는 그대로 깨짐이다."""
+    root, rd = _round_paths(tmp_path)
+    link = tmp_path / 'lnk'
+    cmds = {
+        'relative': f'ls {rd}; cat sub/../../2/result.json',
+        'variable': f'ls {rd}; cat $(pwd)/../../after/1.png',     # 낱말은 끊기지만 셸은 잇는다
+        'variable-in-absolute': f'ls {rd}; D=$(echo {rd}); cat /$D/../../after/1.png',
+        'backtick': f'ls {rd}; cat `pwd`/../../after/1.png',
+        'brace-piece': f'cat {rd}/{{result.json,/../../after/1.png}}',
+        'glued-url': f'ls {rd}; cat x,https://h/../../../after/1.png',
+        'symlink': f'ls {rd}; cat {link}/../after/1.png',        # 링크가 check 를 가리킨다 → 뿌리/after
+        'url-embedded-root': f'ls {rd}; curl http://h{root}/after/1.png',
+    }
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmds[shape]})],
+                    cwd=str(tmp_path / 'wt'))
+    link.symlink_to(root / 'check', target_is_directory=True)
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+def test_xpath_selector_dotdot_keeps_independence(tmp_path, monkeypatch):
+    """#2125 2회차 확인자의 모양 — 회차 밖 /tmp 에 Playwright 스크립트를 heredoc 으로 쓰고 같은 호출에서
+    자기 회차로 capture run 한다. 선택자 `xpath=..` 의 `..` 는 DOM 의 부모 요소고 CSS 속성 선택자
+    `[href^="../"]` 의 값은 맞춰 볼 글자라 파일 경로가 아니다(#2227). 따옴표 글 맨 앞이나 `>>` 다음에 선
+    XPath 선택자면 모양(부모 겹침, 술어, 이스케이프 따옴표, 템플릿 글자)을 가리지 않고, 회차 경로를 품은
+    파일 내용(Write)에 써도 같다."""
+    _, rd = _round_paths(tmp_path)
+    js = ("const row = page.locator('a', { hasText: '판별 목록' }).first().locator('xpath=..');\n"
+          "await page.locator(\"xpath=//div[contains(@class,\\\"x\\\")]/../..\").click();\n"
+          "await page.locator(`css=main >> xpath=../following-sibling::p`).count();\n"
+          "await page.locator('section >> xpath=..').first().click();\n"
+          "await page.locator('a[href$=\".html\"]:not([href^=\"../\"])').count();\n"
+          "document.querySelectorAll(\"a[href*='../x' i], a[data-p ~= '../..']\");\n")
+    script = (f"cat > /tmp/chk/list.mjs <<'EOF'\n{js}EOF\n"
+              f"C={P.CAPTURE_CMD}\n"
+              f"$C run --out {rd}/a2-list.json -- node /tmp/chk/list.mjs {rd}\n"
+              f"python3 -c \"import json;print(json.load(open('{rd}/a2-list.json'))['output'])\"")
+    uses = [('Bash', {'command': script}),
+            ('Write', {'file_path': '/tmp/chk/b.py',
+                       'content': f"OUT = '{rd}'\nrow = page.locator(\"xpath=../..\")\n"})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    "cat 'sub/../../2/result.json'",                  # 따옴표 안 상대경로 — 선택자가 아니다
+    'cat xpath=../../after/1.png',                    # 따옴표 밖 — 셸 낱말이다
+    "cat 'x' xpath=../../after/1.png 'y'",            # 앞 글의 닫는 따옴표와 짝지어 읽으면 안 된다
+    'xpath=../../after; cat $xpath/1.png',            # 셸 대입은 펴서 잰다
+    'if [ "$a" = "../" ]; then cat ../../after/1.png; fi',  # 셸 시험은 속성 선택자가 아니다
+    "cat \"a xpath=..\"/../../after/1.png",           # 선택자 글 뒤에 붙은 경로 조각
+    "cat \"xpath=..\"/../../after/1.png",             # 닫는 따옴표에 경로가 붙었다 — 셸은 한 낱말로 잇는다
+])
+def test_dotdot_beside_an_xpath_word_still_breaks(tmp_path, monkeypatch, cmd):
+    """#2227 이 푼 것은 따옴표 글 맨 앞이나 `>>` 다음의 XPath 선택자와 CSS 속성 선택자의 따옴표 값뿐이다 —
+    그 밖의 `..` 는 그대로 깨짐이다."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {rd}; cd {rd}; {cmd}'})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+def test_git_ranges_are_not_path_segments(tmp_path, monkeypatch):
+    """A..B · HEAD~3..HEAD · main...x · @{u}.. · 'main'..'HEAD' 는 `..` 경로 조각이 아니다 — 회차
+    경로와 한 입력에 있어도, 회차 안으로 cd 한 뒤여도 걸리지 않는다(`@{u}..` 를 중괄호에서 쪼개면
+    `..` 낱말이 생긴다 — 재리뷰 Minor 1)."""
+    _, rd = _round_paths(tmp_path)
+    repo = tmp_path / 'repo'
+    uses = [('Bash', {'command': f'{P.CAPTURE_CMD} run --out {rd}/g.json --cwd {repo} '
+                                 f'-- git log --oneline HEAD~3..HEAD'}),
+            ('Bash', {'command': f'git -C {repo} diff A..B main...x'}),
+            ('Bash', {'command': f"{P.CAPTURE_CMD} run --out {rd}/u.json --cwd {repo} "
+                                 f"-- git log --oneline @{{u}}.. 'main'..'HEAD'"}),
+            ('Bash', {'command': f'cd {rd} && git -C {repo} log main..HEAD~3 ..HEAD HEAD..'}),
+            ('Bash', {'command': f'git -C {repo} log --oneline @{{u}}.. HEAD@{{1}}..HEAD'})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses)
+    assert P.provenance(str(d), n, 's1')['ok']
+
+
+def test_tilde_user_form_is_expanded():
+    """`~<사용자>/…` 도 셸처럼 그 사용자의 홈으로 편다(os.path.expanduser). 뿌리는 글자로만
+    쓴다 — 홈 아래에 아무것도 만들지 않는다."""
+    import pwd
+    me = pwd.getpwuid(os.getuid())
+    root = os.path.join(me.pw_dir, '.cache', 'session-proof', f'no-such-{os.getpid()}')
+    rec = {'uses': [('Bash', {'command': f'cat ~{me.pw_name}{root[len(me.pw_dir):]}/items.json'}, None)]}
+    assert P._touches_outside(rec, root, 1)
+    assert not os.path.exists(root)
+
+
+def test_prose_is_not_read_as_a_path(tmp_path):
+    """실행되지 않는 글(설명, result.json 내용)의 상대 낱말은 경로로 안 읽는다 — 확인자가 본
+    명령을 saw 에 옮겨 적어도(`python3 ../x.py`) 걸리지 않는다."""
+    root, rd = _round_paths(tmp_path)
+    body = json.dumps({'items': [{'id': 1, 'saw': 'python3 ../x.py 를 돌리니 .. 끝에 안녕'}]},
+                      ensure_ascii=False)
+    rec = {'uses': [('Bash', {'command': f'ls {rd}', 'description': 'List .. and the round'}, None),
+                    ('Write', {'file_path': f'{rd}/result.json', 'content': body}, None)]}
+    assert P._touches_outside(rec, str(root), 1) is None
+
+
+def test_trailing_punctuation_in_prose_is_not_part_of_the_path(tmp_path):
+    """보고문이 자기 회차 경로 뒤에 문장부호를 붙여도(「Everything is in …/check/1:」) 회차 밖으로
+    읽지 않는다 — #833 3차 회차의 SubagentHandback 이 이 모양으로 확인됨 둘을 깨짐으로 만들었다(#844).
+    옆 회차는 문장부호가 붙어도 여전히 밖이다."""
+    root, rd = _round_paths(tmp_path)
+    rec = {'uses': [('SubagentHandback', {'message': f'Everything is in {rd}:'}, None),
+                    ('Write', {'file_path': f'{rd}/result.json',
+                               'content': f'{{"saw": "출력은 {rd}. 끝; {rd}/a.json!"}}'}, None)]}
+    assert P._touches_outside(rec, str(root), 1) is None
+    other = root / 'check' / '2'
+    rec = {'uses': [('SubagentHandback', {'message': f'Also looked at {other}:'}, None)]}
+    assert P._touches_outside(rec, str(root), 1)
+
+
+def test_double_star_outside_the_glob_tool_is_one_segment(tmp_path):
+    """bash 는 globstar 가 꺼져 있어 `**` 를 한 조각으로 편다 — 코드의 `/**` 주석이나 마크다운
+    `**` 가 모든 경로에 맞는 글롭으로 읽히면 안 된다(실제 기록 400개에서 31건이 그렇게 걸렸다).
+    여러 조각에 맞는 것은 Glob 도구뿐이다(위 glob-tool-recursive)."""
+    root, _ = _round_paths(tmp_path)
+    rec = {'uses': [('Write', {'file_path': '/repo/a.js', 'content': '/**\n * 문서 주석\n */'}, None),
+                    ('Bash', {'command': "grep -c '/**' /repo/a.js; echo '**굵게**' /**"},
+                     str(tmp_path))]}
+    assert P._touches_outside(rec, str(root), 1) is None
+
+
+def test_list_shaped_first_message_still_matches(tmp_path, monkeypatch):
+    d, n = _checked(tmp_path, monkeypatch, as_list=True)
+    assert P.provenance(str(d), n, 's1')['ok']
+
+
+def test_latest_passing_record_wins(tmp_path, monkeypatch):
+    d, n = _checked(tmp_path, monkeypatch)
+    rd = d / 'check' / str(n)
+    text = P.render_prompt(json.loads((rd / 'prompt.json').read_text(encoding='utf-8')))
+    body = (rd / 'result.json').read_text(encoding='utf-8')
+    now = time.time()
+    later = _record(tmp_path / 'projects', 's1', 'a2', text,
+                    [('Write', {'file_path': str(rd / 'result.json'), 'content': body})],
+                    now - 30, now + 90)
+    assert P.provenance(str(d), n, 's1')['record'] == str(later)
+
+
+def test_records_of_an_earlier_generation_are_found(tmp_path, monkeypatch):
+    d, n = _checked(tmp_path, monkeypatch, sid='older-generation')
+    assert P.provenance(str(d), n, 'this-generation')['ok']
+
+
+def test_cli_status_prints_rows_and_summary(tmp_path, monkeypatch):
+    d, _ = _checked(tmp_path, monkeypatch)
+    r = subprocess.run([str(HERE / 'proof'), 'status', str(d), '--verdict', '판정.'],
+                       capture_output=True, text=True, env={**os.environ})
+    assert r.returncode == 0, r.stderr
+    assert '1번 확인됨' in r.stdout and '확인자 · ' in r.stdout
+    assert r.stdout.rstrip().endswith('요약: 판정. — 코드 변경 없음 · 확인됨 1/1 · 확인 못 한 것 0')
+
+
+def test_cli_status_with_range_uses_the_ladder(tmp_path, monkeypatch):
+    d, _ = _checked(tmp_path, monkeypatch)
+    repo = tmp_path / 'r'
+    repo.mkdir()
+    env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+           'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+    for args in (['init', '-q', '-b', 'main'], ['commit', '-q', '--allow-empty', '-m', 'c0'],
+                 ['commit', '-q', '--allow-empty', '-m', 'c1']):
+        subprocess.run(['git', '-C', str(repo), *args], check=True, env=env)
+    r = subprocess.run([str(HERE / 'proof'), 'status', str(d), '--verdict', '판정.',
+                        '--repo', str(repo), '--range', 'HEAD~1..HEAD'],
+                       capture_output=True, text=True, env={**os.environ})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.rstrip().endswith('요약: 판정. — 커밋까지 · 확인됨 1/1 · 확인 못 한 것 0')
+
+
+# ── 이슈 #1063: 거절 5(저장소 원문 읽기) · kind text · diff 칸 ──────────────────
+@pytest.fixture()
+def src_repo(tmp_path):
+    """추적 파일(docs/a.md, sub/x.py), 추적 안 하는 로그, 추적했다가 지운 파일이 있는 저장소."""
+    repo = tmp_path / 'src'
+    (repo / 'docs').mkdir(parents=True)
+    (repo / 'sub').mkdir()
+    (repo / 'docs' / 'a.md').write_text('문구\n')
+    (repo / 'sub' / 'x.py').write_text('X = 1\n')
+    (repo / 'gone.md').write_text('곧 지운다\n')
+    env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+           'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+    for args in (['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-qm', 'c0']):
+        subprocess.run(['git', '-C', str(repo), *args], check=True, env=env, capture_output=True)
+    (repo / 'gone.md').unlink()
+    (repo / 'run.log').write_text('ERROR x\n')
+    return repo
+
+
+@pytest.mark.parametrize('cmd', [
+    'git show abc:x.md | grep y',
+    'git -C /r grep foo',
+    'git --no-pager log -p -1',
+    'git log -L 1,3:sub/x.py',
+    'git blame sub/x.py',
+    'grep -n X sub/x.py',
+    'cat docs/a.md',
+    'sed -n 1,3p docs/*.md',
+    "bash -c 'cd sub && grep -c X x.py'",
+    "bash -lc 'git show HEAD:docs/a.md'",
+    'cd docs; head -1 a.md',
+    'grep -rn 문구 docs',
+    'LC_ALL=C sudo grep X sub/x.py 2>/dev/null',
+    'pytest -q; tail -3 sub/x.py',
+    'git cat-file -p HEAD:docs/a.md',
+    'grep -e X sub/x.py',                    # -e 가 패턴을 주면 첫 비옵션 낱말이 경로다
+    'sed -e p docs/a.md',
+    'awk -f prog.awk sub/x.py',
+    'rg -A 2 X sub/x.py',                    # 값 받는 옵션의 값은 패턴으로 세지 않는다
+    'diff <(git show HEAD:docs/a.md) run.log',
+    'grep -rn 문구',                          # 경로 없는 재귀 검색 — 지금 자리 아래
+    'rg 문구',
+    'timeout 5 grep X sub/x.py',
+    'timeout -s KILL 5 cat docs/a.md',
+    'echo HEAD | xargs git show',
+    "zsh -c 'cat docs/a.md'",
+    'git show --stat -p HEAD',               # -p 가 있으면 통계 예외가 안 선다
+    'git show --stat HEAD:docs/a.md',        # <rev>:<path> 는 blob 원문
+])
+def test_reads_repo_source_catches_file_reads(src_repo, cmd):
+    assert P.reads_repo_source({'cmd': cmd, 'cwd': str(src_repo)})
+
+
+@pytest.mark.parametrize('cmd', [
+    'grep ERROR run.log',
+    'cat /proc/meminfo',
+    'git log --oneline -3',
+    'git diff --stat HEAD~1 HEAD',
+    'git show -s --format=%H HEAD',
+    'pytest -q',
+    'cat gone.md',                     # 지워진 추적 파일 — 지금 없으니 판정하지 않는다
+    'echo docs/a.md',
+    'curl -s http://h/x | grep ok',
+    "grep -c X 'unterminated",         # 따옴표가 안 닫혀도 터지지 않는다
+    'git cat-file -e HEAD:docs/a.md',
+    'git cat-file -t HEAD',
+    'git cat-file -s HEAD:docs/a.md',
+    'grep -c docs/a.md run.log',            # 첫 비옵션 낱말은 패턴이다
+    'awk sub/x.py run.log',
+    'sed docs/a.md run.log',
+    'cat <(echo docs/a.md)',                # 프로세스 치환 안은 바깥 명령의 인자가 아니다
+    'cat run.log | rg ERROR',               # 파이프 뒤 rg 는 표준 입력을 읽는다
+    'git ls-files | xargs grep -l X',       # xargs 뒤 인자는 표준 입력에서 온다
+    'timeout 5 pytest -q',
+])
+def test_reads_repo_source_leaves_behaviour_alone(src_repo, cmd):
+    assert P.reads_repo_source({'cmd': cmd, 'cwd': str(src_repo)}) is None
+
+
+def test_recursive_search_outside_a_repo_is_fine(tmp_path):
+    plain = tmp_path / 'plain'
+    plain.mkdir()
+    (plain / 'a.log').write_text('x\n')
+    for cmd in ('grep -rn x', 'rg x'):
+        assert P.reads_repo_source({'cmd': cmd, 'cwd': str(plain)}) is None
+
+
+def test_reads_repo_source_absolute_path_outside_cwd(src_repo, tmp_path):
+    run = {'cmd': f'grep -n X {src_repo}/sub/x.py', 'cwd': str(tmp_path)}
+    assert P.reads_repo_source(run)
+
+
+def _src_run(d, rel, cmd, cwd):
+    rec = {'cmd': cmd, 'cwd': str(cwd), 'exit': 0, 'output': 'x\n',
+           'at': '2026-10-14T10:00:00+09:00', 'head': 'a' * 40}
+    return _file(d, rel, json.dumps(rec).encode())
+
+
+def _tool(d, iid=1, **over):
+    it = {'id': iid, 'ask': '명령이 새 경고를 낸다', 'kind': 'tool', 'where': 'bin/x',
+          'verdict': 'done',
+          'before': {'files': [_run(d, f'before/{iid}.json')], 'summary': '경고 없음'},
+          'after': {'files': [_run(d, f'after/{iid}.json')], 'summary': '경고 한 줄'}}
+    it.update(over)
+    return it
+
+
+def test_reject_5_session_evidence_reading_repo_file(tmp_path, src_repo):
+    d = _pdir(tmp_path)
+    it = _tool(d, after={'files': [_src_run(d, 'after/src.json', 'grep -n X sub/x.py', src_repo)]},
+               before={'files': [_src_run(d, 'before/src.json', 'git show HEAD:docs/a.md', src_repo)]})
+    err = _errors(_doc([it]), d)
+    assert err.count('거절 5') == 2
+    assert '1번: 후 증거 after/src.json 이 저장소 파일 원문을 읽는다(`grep -n X sub/x.py`)' in err
+    assert '전 증거 before/src.json' in err and '「변경 내용」' in err
+    assert '동작(화면, 명령 실행 결과)을 찍어라' in err and '이 리포트 범위 안의 문서 문구 변경이면' in err
+
+
+def test_reject_5_spares_research(tmp_path, src_repo):
+    """조사 결과는 코드 grep 출력일 수 있다 — 거절 5 는 전후 비교에 대한 것이다."""
+    d = _pdir(tmp_path)
+    run = _src_run(d, 'after/r.json', 'grep -rn X sub', src_repo)
+    it = {'id': 1, 'ask': 'X 가 어디서 쓰이나', 'kind': 'research', 'where': 'sub/',
+          'verdict': 'done', 'after': {'files': [run], 'summary': '쓰는 곳 두 군데'}}
+    assert P.validate(_doc([it]), str(d))
+    assert '거절 5' in _errors(_doc([{**it, 'kind': 'tool', 'before': {'none_reason': '새 도구'}}]), d)
+
+
+def test_reject_5_lets_behaviour_evidence_through(tmp_path, src_repo):
+    d = _pdir(tmp_path)
+    it = _tool(d, after={'files': [_src_run(d, 'after/log.json', 'grep ERROR run.log', src_repo)],
+                         'summary': '오류 한 줄'})
+    assert P.validate(_doc([it]), str(d))
+
+
+def test_text_kind_needs_only_a_diff_link(tmp_path):
+    d = _pdir(tmp_path)
+    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'where': 'docs/a.md',
+          'verdict': 'done', 'diff': ['docs/a.md', 'notes/b.MARKDOWN']}
+    assert P.validate(_doc([it]), str(d))
+
+
+@pytest.mark.parametrize('diff, why', [
+    (None, 'diff 칸이 비었다'),
+    ([], 'diff 칸이 비었다'),
+    (['docs/a.md', 'tools/x.py'], 'tools/x.py 는 코드다'),
+])
+def test_text_kind_rejected_without_doc_diff(tmp_path, diff, why):
+    d = _pdir(tmp_path)
+    it = {'id': 1, 'ask': '설명서가 새 규칙을 적는다', 'kind': 'text', 'where': 'docs/a.md',
+          'verdict': 'done'}
+    if diff is not None:
+        it['diff'] = diff
+    err = _errors(_doc([it]), d)
+    assert why in err and '거절 1' not in err and '거절 3' not in err
+
+
+def test_other_kinds_with_diff_keep_rejections_1_to_4(tmp_path):
+    d = _pdir(tmp_path)
+    items = [_screen(d, 1, after={'files': []}, diff=['a.md']),                 # 1 과 2
+             _screen(d, 2, before=None, diff=['a.py']),                         # 3
+             _screen(d, 3, verdict='not_done', diff=['a.py'])]                  # 4
+    err = _errors(_doc(items), d)
+    for n in ('거절 1', '거절 2', '거절 3', '거절 4'):
+        assert n in err
+
+
+@pytest.mark.parametrize('diff', ['a.md', [''], ['/abs/a.md'], ['docs/../a.md'], [3]])
+def test_bad_diff_format_rejected(tmp_path, diff):
+    d = _pdir(tmp_path)
+    assert 'diff' in _errors(_doc([_screen(d, diff=diff)]), d)
+
+
+def test_text_is_a_listed_kind():
+    assert P.KINDS['text'] == '문서 문구' and 'text' not in P.IMAGE_KINDS
+
+
+# ── 이슈 #1070: 전후 칸 요약 한 줄 · 거절 6 ───────────────────────────────────
+def test_reject_6_run_side_needs_a_summary(tmp_path):
+    d = _pdir(tmp_path)
+    it = _tool(d)
+    del it['before']['summary']
+    err = _errors(_doc([it]), d)
+    assert '1번: 전 증거에 명령 출력이 있는데 요약 한 줄(before.summary)이 없다' in err
+    assert err.count('거절 6') == 1
+
+
+def test_reject_6_applies_to_research_too(tmp_path):
+    d = _pdir(tmp_path)
+    it = {'id': 1, 'ask': '실측 수치', 'kind': 'research', 'where': '$ x', 'verdict': 'done',
+          'after': {'files': [_run(d, 'after/1.json')]}}
+    assert '(after.summary)' in _errors(_doc([it]), d)
+
+
+def test_image_only_sides_and_text_items_need_no_summary(tmp_path):
+    d = _pdir(tmp_path)
+    text = {'id': 2, 'ask': '설명서 문구', 'kind': 'text', 'where': 'a.md', 'verdict': 'done',
+            'diff': ['a.md']}
+    assert P.validate(_doc([_screen(d), text]), str(d))
+
+
+def test_summary_on_image_side_is_accepted(tmp_path):
+    d = _pdir(tmp_path)
+    it = _screen(d)
+    it['after']['summary'] = '판정 한 줄이 보인다'
+    assert P.validate(_doc([it]), str(d))
+
+
+@pytest.mark.parametrize('summary', ['', '   ', '두 줄\n요약', 'x' * 121, 3, ['a'],
+                                     'a\vb', 'a\fb', 'a\x1cb', 'a\x1eb', 'a\x85b', 'a\u2028b', 'a\u2029b',
+                                     '  ' + 'x' * 121 + '  '])
+def test_bad_summary_format_is_rejected(tmp_path, summary):
+    d = _pdir(tmp_path)
+    it = _tool(d)
+    it['after']['summary'] = summary
+    err = _errors(_doc([it]), d)
+    assert 'after.summary 는 한 줄(120자 이하' in err and '거절 6' not in err
+
+
+def test_summary_of_120_chars_is_fine(tmp_path):
+    d = _pdir(tmp_path)
+    it = _tool(d)
+    it['after']['summary'] = '가' * 120
+    assert P.validate(_doc([it]), str(d))
+
+
+
+def test_summary_length_is_measured_after_strip(tmp_path):
+    d = _pdir(tmp_path)
+    it = _tool(d)
+    it['after']['summary'] = '   ' + '가' * 120 + '  \n'
+    assert P.validate(_doc([it]), str(d))

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 증거 자리 명령 — 본체는 같은 디렉터리의 proof.py(리포트의 --proof 와 같은 계산).
+exec python3 "$(dirname "$(readlink -f "$0")")/proof.py" "$@"

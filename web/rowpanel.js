@@ -1,0 +1,253 @@
+(function(){
+  /* 행 → 판(이슈 #2308 판 2, 판단 4·5·13·14·16) — 서버 부품 `rowpanel.py` 가 그린 `.rp-row` 를 누르면 그 행의 동작이 판에 선다.
+     행은 누르는 자리 하나다: 머리 아이콘 · 두 줄 · 끝 화살표, 행 안에 보이는 단추·폼은 없다. 행 안 링크는 링크로 남는다 —
+     링크·단추·폼 밖을 누를 때만 판이 열린다.
+     - 폰 판정(`(max-width:1179px) and (pointer:coarse)`, web/sheet.js 와 같은 질의)이면 공통 밀기 엔진의 상세 시트다
+       (`esqSwipe.detail` — 탭·길게 누르기 모두 같은 시트). 이 파일은 그 시트를 「꼬리·덧줄 → 글 줄 → 맨 아래 채운 주 단추」로
+       짓게 알릴 뿐이다(`primary`·`lines`). 시트를 따로 만들지 않는다.
+     - 그 밖(데스크톱·마우스 창)은 오른쪽 판(`aside.rp-panel`)이다. 고른 행은 왼쪽 4px 막대 + `--sel-bg`. 판은 꼬리 · 제목(16/600) ·
+       덧줄 · 동작 줄 · 맨 아래 채운 주 단추 하나. Esc 로 닫는다. 판이 열린 동안 Enter 는 주 동작(맡기기의 10초 유예는 화면 스크립트가
+       그대로 탄다), j/k 는 보이는 다음·앞 행으로 옮기고 판이 따라간다(결정 2308.1). 판이 닫혀 있으면 j/k 는 셸 단축키(web/keys.js)의
+       행 이동 그대로이고, 행에 포커스가 있을 때 Enter 가 판을 연다. 키는 문서 잡기 단계에서 받고 처리하면 막는다 — keys.js 는
+       `defaultPrevented` 를 보고 비킨다(옛 KEYS_JS `go` 충돌처럼 두 처리가 한 키를 나눠 먹지 않게).
+       판 키는 포커스가 판 안·고른 행·body 일 때만 받고, 겹창(도움말 dialog·검색 창·시트)이 떠 있으면 쉰다 — 토스트 「되돌리기」의
+       Enter 가 주 동작(맡기기)으로 뒤집히던 리뷰 C1. 반복 키는 받지 않고, 주 동작은 한 행에 한 번(접히는 행·`data-rp-ran`·1초
+       안 연타는 거른다, 리뷰 C2). 판을 열면 포커스가 판으로 가고(줄로 바로 Tab), 닫으면 행으로 돌아온다. 행은 `aria-expanded`.
+     판의 줄은 행 동작(`.rp-acts` 의 자식, ⋯ 메뉴는 그 항목)의 복제다. 누르면 판을 닫고 행의 원래 단추·링크를 누른다 — 화면
+     스크립트의 처리(맡기기·했다 10초 유예, 나중에)를 그대로 타게. 판 안 누름은 복제본을 보내지 않는다: 목록이 다시 그려졌으면
+     같은 `data-key` 의 새 행에서 누르고, 행이 없어졌으면 판을 닫는다(리뷰 I1 — 낡은 복제 폼이 유예 없이 나가던 길). 판이 쥔 행이
+     문서에서 떨어지면 MutationObserver 가 같은 일을 미리 한다. 고를 칸이 있는 폼이면 복제한 폼이 제 값으로 보낸다.
+     `data-rp-confirm` 줄은 첫 누름에 글이 그 값(「한 번 더 누르면 지운다」)으로 바뀌고 두 번째 누름에 실행한다(판과 시트 모두). */
+  if(window.esqRowPanel)return;
+  var PHONE='(max-width:1179px) and (pointer:coarse)';
+  var CTL='a,button,form,summary,input,select,textarea,label,details,[contenteditable]';
+  var UNITS='.rp-acts > :not(details), .rp-acts details.rowmenu .rmenu > *';
+  var HIT='button,a,input[type=submit]';
+  /* 판 키를 쉬게 하는 겹창 — 도움말(keys.js `?` dialog)·검색 창(`html.sw-open`)·메뉴·상세 시트(`.sheet.on`) */
+  var MODAL='dialog[open],[aria-modal=true],.sheet.on';
+  var GUARD_MS=1000;      /* 같은 행의 주 동작을 다시 받지 않는 시간 — 접힘(300ms)이 끝나기 전에 오는 연타·반복 */
+  function phone(){return !!(window.matchMedia&&matchMedia(PHONE).matches);}
+  function sheetMode(){return phone()&&!!window.esqSwipe&&!!window.esqSheet;}
+  function shown(el){return !!el&&el.getClientRects().length>0;}
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function units(row){return [].slice.call(row.querySelectorAll(UNITS));}
+  function hits(el){return [el].concat([].slice.call(el.querySelectorAll(HIT))).filter(function(x){return x.matches(HIT);});}
+  function strip(el){   /* 복제본에서 행 몫 표식을 뗀다 — 같은 id·밀기 폼 표식·행 Enter 표적이 둘 생기지 않게 */
+    [el].concat([].slice.call(el.querySelectorAll('*'))).forEach(function(x){
+      ['id','data-sw','data-nav-main','data-nav-item','draggable'].forEach(function(a){x.removeAttribute(a);});
+    });
+    return el;
+  }
+  function editable(t){return !!(t&&t.closest&&t.closest('input,textarea,select,[contenteditable]'));}
+  function hasInputs(k){return !!k.querySelector('select,textarea,input:not([type=hidden]):not([type=submit]):not([type=button])');}
+  /* 보이는 겹창만 센다 — 검색 창 층은 처음 열 때 지어져 닫힌 뒤에도 `hidden` + `aria-modal` 로 DOM 에 남는다(재리뷰 Important) */
+  function modal(){return [].some.call(document.querySelectorAll(MODAL),shown)||document.documentElement.classList.contains('sw-open');}
+  /* 행이 지금 동작을 받을 수 있나 — 접히는 중·접힌 행(엔진 `fold` 가 높이 0 을 단다), 문서에서 떨어진 행, 방금 주 동작을 받은
+     행(GUARD_MS 안)은 아니다. 되돌리기·거절로 되살아난 행은 엔진이 style 을 접기 전 글로 돌리므로 다시 받는다 */
+  function busy(row){
+    if(!row||!row.isConnected||!shown(row))return true;
+    var st=row.style;if(st.height==='0px'||st.display==='none')return true;
+    var at=+(row.getAttribute('data-rp-ran')||0);
+    return !!at&&Date.now()-at<GUARD_MS;
+  }
+  function keyOf(row){return row&&row.getAttribute('data-key');}
+  /* 조각이 다시 끼워져 행이 바뀌었으면 같은 `data-key` 의 보이는 새 행 — 없으면 null */
+  function refind(row){
+    if(row&&row.isConnected)return row;
+    var k=keyOf(row);if(!k)return null;
+    var n=document.querySelector('.rp-row[data-key="'+(window.CSS&&CSS.escape?CSS.escape(k):k)+'"]');
+    return n&&shown(n)&&!n.closest('.rp-panel')?n:null;
+  }
+
+  /* 확인 한 번(판단 6) — 첫 누름은 글만 바꾼다. 아이콘은 그대로 */
+  function arm(k,hit){
+    k.classList.add('rp-armed');
+    var ic=hit.querySelector('.msr');
+    hit.innerHTML=(ic?ic.outerHTML:'')+esc(k.getAttribute('data-rp-confirm')||'한 번 더 누르면 실행한다');
+    try{hit.focus();}catch(x){}
+  }
+
+  /* ── 오른쪽 판 ── */
+  var P=null,cur=null,lastRun=0;   /* lastRun: 마지막 주 동작 시각 — 그 뒤 GUARD_MS 동안 Enter 는 판을 열지도 주 동작을 하지도 않는다 */
+  function ensure(){
+    if(P)return P;
+    var el=document.createElement('aside');el.className='rp-panel';el.id='rp-panel';el.hidden=true;el.tabIndex=-1;
+    el.setAttribute('aria-label','고른 행의 동작');
+    el.innerHTML='<div class="rp-ph"><p class="rp-ptail"></p><button type="button" class="rp-x" aria-label="판 닫기 (Esc)" title="판 닫기 (Esc)">'
+      +'<span class="msr" aria-hidden="true">close</span></button></div><h2 class="rp-ptitle"></h2><div class="rp-pinfo"></div>'
+      +'<div class="rp-lines"></div><div class="rp-pfoot"></div>';
+    document.body.appendChild(el);
+    P={el:el,tail:el.querySelector('.rp-ptail'),title:el.querySelector('.rp-ptitle'),info:el.querySelector('.rp-pinfo'),
+       lines:el.querySelector('.rp-lines'),foot:el.querySelector('.rp-pfoot')};
+    el.addEventListener('click',onPanelClick);
+    return P;
+  }
+  function fill(row){
+    var us=units(row),t=row.querySelector('.rp-t'),tl=row.querySelector('.rp-tail'),inf=row.querySelector('.rp-info');
+    P.tail.innerHTML=tl?tl.innerHTML:'';
+    P.title.innerHTML='';if(t)P.title.appendChild(strip(t.cloneNode(true)));
+    P.info.innerHTML='';
+    if(inf){var ki=strip(inf.cloneNode(true));ki.hidden=false;P.info.appendChild(ki);}
+    P.lines.innerHTML='';P.foot.innerHTML='';
+    us.forEach(function(u,i){
+      var k=strip(u.cloneNode(true)),pri=u.matches('[data-rp-primary]');
+      k.setAttribute('data-rp-i',String(i));k.hidden=false;
+      hits(k).forEach(function(x){x.className=pri?'rp-pri':'rp-line';});
+      if(u.matches('[data-rp-danger]'))k.classList.add('rp-danger');
+      (pri?P.foot:P.lines).appendChild(k);
+    });
+    P.foot.hidden=!P.foot.firstChild;P.lines.hidden=!P.lines.firstChild;P.info.hidden=!P.info.firstChild;
+    cur={row:row,units:us,key:keyOf(row)};
+  }
+  function isOpen(){return !!(P&&!P.el.hidden&&cur);}
+  function focusRow(row){
+    if(!row||!row.isConnected)return;
+    if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');
+    try{row.focus({preventScroll:true});}catch(x){}
+  }
+  function mark(row,on){if(row){row.classList.toggle('rp-sel',on);row.setAttribute('aria-expanded',on?'true':'false');}}
+  /* 판을 연다 — 포커스는 판으로 옮긴다(줄로 Tab 이 바로 간다). 판이 닫히면 행으로 돌아온다 */
+  function open(row,keep){
+    if(busy(row))return false;
+    ensure();
+    if(cur&&cur.row!==row)mark(cur.row,false);
+    mark(row,true);
+    fill(row);
+    P.el.hidden=false;document.body.classList.add('rp-on');
+    row.scrollIntoView({block:'nearest'});
+    if(!keep)try{P.el.focus({preventScroll:true});}catch(x){}
+    return true;
+  }
+  function close(back){
+    if(!P)return;
+    var row=cur&&cur.row;cur=null;
+    var had=P.el.contains(document.activeElement);
+    P.el.hidden=true;document.body.classList.remove('rp-on');
+    if(row){mark(row,false);if(back||had)focusRow(row);}
+  }
+  /* 목록이 다시 그려지면(조각 교체·SWR) 판이 쥔 행을 같은 열쇠의 새 행으로 바꾸고, 없으면 판을 닫는다 */
+  function resync(){
+    if(!isOpen()||cur.row.isConnected)return true;
+    var n=refind(cur.row);
+    if(n&&!busy(n)){open(n,true);return true;}
+    close(false);return false;
+  }
+  if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();})
+    .observe(document.documentElement,{childList:true,subtree:true});
+  function visibleRows(){return [].filter.call(document.querySelectorAll('.rp-row'),function(r){return shown(r)&&!r.closest('.rp-panel');});}
+  function neighbour(row,d){var rs=visibleRows(),i=rs.indexOf(row);return i<0?null:(rs[i+d]||null);}
+  function step(d){
+    if(!cur)return;
+    var n=neighbour(cur.row,d);
+    while(n&&busy(n))n=neighbour(n,d);
+    if(n)open(n);
+  }
+  /* 행의 원래 단추·링크를 누른다 — 판을 먼저 닫는다. 주 동작이면 그 행에 한 번만(`data-rp-ran`). 동작이 행을 접었으면 포커스를
+     다음 행(없으면 앞 행)으로, 행이 남았으면 그 행으로 넘겨 j/k·Enter 를 잇게 한다 */
+  function run(row,to,pri){
+    var next=neighbour(row,1)||neighbour(row,-1);
+    if(pri){row.setAttribute('data-rp-ran',String(Date.now()));lastRun=Date.now();}
+    close(false);
+    to.click();
+    if(busy(row)&&next)focusRow(next);
+    else setTimeout(function(){
+      var a=document.activeElement;if(a&&a!==document.body&&!row.contains(a))return;   /* 동작이 포커스를 옮겼다 */
+      if(row.isConnected&&shown(row))focusRow(row);else if(next)focusRow(next);
+    },360);
+  }
+  function primary(){
+    if(!resync())return false;
+    var row=cur.row;if(busy(row))return false;
+    var u=null;cur.units.forEach(function(x){if(!u&&x.matches('[data-rp-primary]'))u=x;});
+    if(!u||!u.isConnected)return false;
+    var to=hits(u)[0];if(!to)return false;
+    run(row,to,true);return true;
+  }
+  /* 판 안 누름은 복제본을 보내지 않는다(언제나 막는다) — 행의 원래 단추를 누른다. 행이 다시 그려졌으면 새 행에서, 없어졌으면
+     판을 닫는다(낡은 복제 폼이 유예 없이 나가는 길을 막는다). 고를 칸이 있는 폼만 복제본이 제 값으로 보낸다 */
+  function onPanelClick(e){
+    var t=e.target;if(!t||!t.closest)return;
+    if(t.closest('.rp-x')){close(true);return;}
+    var k=t.closest('[data-rp-i]');if(!k||!cur)return;
+    var hit=t.closest(HIT);if(!hit||!k.contains(hit))return;
+    if(k.hasAttribute('data-rp-confirm')&&!k.classList.contains('rp-armed')){e.preventDefault();arm(k,hit);return;}
+    var idx=+k.getAttribute('data-rp-i'),pri=k.matches('[data-rp-primary]'),inputs=hasInputs(k);
+    if(!inputs)e.preventDefault();
+    if(!resync()){if(inputs)e.preventDefault();return;}
+    var row=cur.row;
+    if(pri&&busy(row)){e.preventDefault();return;}
+    if(inputs)return;
+    var u=units(row)[idx];if(!u)return;
+    var to=hits(u)[hits(k).indexOf(hit)];if(!to)return;
+    run(row,to,pri);
+  }
+
+  /* 행 누름 — 링크·단추·폼 밖. 폰 판정이면 엔진이 시트를 연다 */
+  document.addEventListener('click',function(e){
+    if(e.defaultPrevented||e.button)return;
+    var t=e.target;if(!t||!t.closest)return;
+    var row=t.closest('.rp-row');if(!row||row.closest('.rp-panel'))return;
+    var c=t.closest(CTL);if(c&&row.contains(c))return;
+    if(sheetMode())return;
+    try{if(String(getSelection())!=='')return;}catch(x){}   /* 글을 고르던 끌기는 누름이 아니다 */
+    open(row);
+  });
+  /* 시트·판의 확인 한 번 — 엔진의 시트 누름 처리(문서 거품)보다 먼저 잡는다 */
+  document.addEventListener('click',function(e){
+    var t=e.target;if(!t||!t.closest)return;
+    var k=t.closest('.sheet [data-sd][data-rp-confirm]');
+    if(!k||k.classList.contains('rp-armed'))return;
+    var hit=t.closest(HIT);if(!hit||!k.contains(hit))return;
+    e.preventDefault();e.stopPropagation();arm(k,hit);
+  },true);
+  function letter(e){
+    var k=e.key||'';
+    if(k.length===1)return k.toLowerCase();
+    var code=e.code||'';
+    return code.indexOf('Key')===0&&code.length===4?code.charAt(3).toLowerCase():'';
+  }
+  /* 판 키(결정 2308.1) — 판이 열린 동안 Enter 주 동작·j/k 다음·앞 행·Esc 닫기. 받는 것은 포커스가 판 안이거나, 고른 행이거나,
+     아무 데도 없을(body) 때뿐이다 — 판 밖 단추·링크(토스트 「되돌리기」·「새로고침」)의 Enter 는 그 단추 몫이고, 겹창(도움말·검색
+     창·시트)이 떠 있으면 Esc 까지 그 창 몫이다. 길게 눌러 오는 반복 키는 받지 않는다(주 동작 한 번) */
+  document.addEventListener('keydown',function(e){
+    if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
+    var t=e.target;if(editable(t)||modal())return;
+    var body=!t||t===document.body||t===document.documentElement;
+    if(isOpen()){
+      if(!resync())return;
+      var inPanel=!!(t&&t.closest&&t.closest('.rp-panel')),onRow=t===cur.row;
+      if(!inPanel&&!onRow&&!body)return;
+      if(e.repeat){if(e.key==='Enter'||/^[jk]$/.test(letter(e)))e.preventDefault();return;}
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}
+      if(e.key==='Enter'){
+        if(inPanel&&t.closest(HIT))return;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick) */
+        e.preventDefault();e.stopPropagation();if(Date.now()-lastRun>=GUARD_MS)primary();return;
+      }
+      if(e.shiftKey)return;
+      var c=letter(e);
+      if(c==='j'||c==='k'){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}
+      return;
+    }
+    if(e.key==='Enter'&&!e.shiftKey&&t&&t.matches&&t.matches('.rp-row')&&!sheetMode()){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat&&Date.now()-lastRun>=GUARD_MS)open(t);
+    }
+  },true);
+
+  /* 판단 16 — 폰 안내 줄(「…왼쪽으로 밀면 …」)은 첫 밀기 뒤 감춘다. 화면마다 기억한다(localStorage `rp-swiped:<경로>`) —
+     왼쪽 밀기의 뜻이 화면마다 달라서(맡길 거리 = 나중에, 할 일 = 했다) 한 화면에서 민 것이 다른 화면 안내를 지우면 안 된다 */
+  var SWKEY='rp-swiped:'+location.pathname;
+  function swiped(){
+    try{localStorage.setItem(SWKEY,'1');}catch(x){}
+    document.documentElement.classList.add('rp-swiped');
+  }
+  try{if(localStorage.getItem(SWKEY))document.documentElement.classList.add('rp-swiped');}catch(x){}
+
+  /* 폰 — 엔진의 상세 시트에 행 → 판 꼴을 알린다(탭·길게 누르기 모두). 이전·다음 넘김은 같은 절·카드 안 */
+  var S=window.esqSwipe;
+  if(S&&S.detail)S.detail('body','.rp-row',{title:'.rp-t',meta:'.rp-tail',extra:'.rp-info',acts:'',menu:UNITS,
+                                            primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key'});
+
+  window.esqRowPanel={open:function(row){return open(row);},close:function(){close(false);},isOpen:isOpen,primary:primary,
+                      swiped:swiped};
+})();

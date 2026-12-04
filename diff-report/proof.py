@@ -1,0 +1,1468 @@
+"""세션 증거와 독립 확인을 합쳐 요청별 상태를 계산한다(이슈 #731).
+
+리포트(`diff_report.py --proof`)와 `proof status` 가 이 모듈 하나로 계산한다 —
+미리 본 결과와 리포트가 달라지지 않게 하려는 것이다(spec §5.3). 렌더는 diff_report
+몫이고, 여기는 항목표 검증, 상태 표, 발사문 틀, 출처 확인만 둔다.
+
+증거 자리(spec §2.1):
+  ~/.cache/session-proof/<이슈번호>-<브랜치>/
+    items.json          세션이 쓰는 요청 항목표
+    before/  after/     세션 증거
+    check/<회차>/        독립 확인자 몫 — prompt.json, result.json, 증거
+
+이 모듈은 모듈 머리에서 diff_report 를 import 하지 않는다 — diff_report 가 build()
+안에서 이 모듈을 싣기 때문에 순환이 된다. 사다리와 세션 집계가 필요한 `proof
+status` 만 함수 안에서 diff_report 를 부른다.
+"""
+import argparse
+import fnmatch
+import glob
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from datetime import datetime
+
+# 테스트가 홈을 안 건드리게 뿌리를 환경변수로 옮길 수 있다.
+PROOF_ROOT = os.environ.get('SESSION_PROOF_ROOT') or os.path.join(
+    os.path.expanduser('~'), '.cache', 'session-proof')
+KINDS = {'screen': '화면', 'guide': '고객 가이드', 'tool': '도구·스크립트',
+         'bugfix': '버그 수리', 'ops': '운영 조치', 'research': '조사', 'text': '문서 문구'}
+VERDICTS = {'done': '됨', 'not_done': '안 됨', 'unverified': '확인 못 함'}
+# 거절 2 — 후 증거에 이미지가 있어야 하는 종류. 09-21 "게이트 3종 통과" 보고 뒤
+# 사용자가 "내보내기 버튼 동작안함" 을 찾은 일을 막는 규칙이다.
+IMAGE_KINDS = ('screen', 'guide')
+# kind text — 돌려 볼 동작이 없는 문서 문구 변경. 하단 「변경 내용」 링크(diff 칸)가 전후 증거를
+# 대신하므로 이 확장자만 받는다 — 코드는 동작으로 보여야 한다(#1063).
+TEXT_SUFFIXES = ('.md', '.markdown', '.txt', '.rst', '.adoc')
+# diff_report.IMAGE_SUFFIXES 와 같다(순환을 피하려고 복사했다) — 바꾸면 함께.
+IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
+# 전후 칸 요약 한 줄(#1070) — 리포트가 칸 맨 위에 크게 그린다
+SUMMARY_MAX = 120
+RUN_KEYS = ('cmd', 'cwd', 'exit', 'output', 'at', 'head')
+# capture run 이 쓰는 값의 모양. 렌더가 이 값을 그대로 escape·splitlines 하므로 모양이 틀린
+# 파일은 읽을 때 거절한다 — 뒤에서 traceback 으로 터지지 않게. head 는 저장소 밖이면 null 이다.
+RUN_TYPES = {'cmd': str, 'cwd': str, 'exit': int, 'output': str, 'at': str,
+             'head': (str, type(None)), 'truncated': bool}
+
+
+class ProofError(Exception):
+    """리포트를 만들지 않는 거절. `errors` 는 사람이 읽을 줄 목록이다 — 걸린 것을
+    한 번에 다 알려 준다(하나씩 알려 주면 세션이 고칠 때마다 다시 돈다)."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        super().__init__('\n'.join(self.errors))
+
+
+def proof_dir(issue, branch):
+    """증거 자리 경로. 이슈가 없으면 브랜치만 쓰고, 브랜치의 / 는 - 로 바꾼다."""
+    b = (branch or '').replace('/', '-').strip('-')
+    if not b:
+        raise ProofError(['브랜치 이름이 비었다 — 증거 자리를 정할 수 없다'])
+    return os.path.join(PROOF_ROOT, f'{issue}-{b}' if issue else b)
+
+
+def inside(base, rel):
+    """base 기준 상대 경로를 절대경로로. 밖을 가리키면(.., 절대경로, 밖으로 가는
+    심링크) None — realpath 로 재야 심링크 탈출도 잡힌다."""
+    if not isinstance(rel, str) or not rel.strip() or os.path.isabs(rel):
+        return None
+    root = os.path.realpath(base)
+    full = os.path.realpath(os.path.join(root, rel))
+    return full if full.startswith(root + os.sep) else None
+
+
+def evidence_type(path):
+    """'image', 'run'(capture run 이 남긴 JSON), 그 밖은 None."""
+    low = path.lower()
+    if low.endswith(IMAGE_SUFFIXES):
+        return 'image'
+    return 'run' if low.endswith('.json') else None
+
+
+def load_run(path):
+    """capture run 결과를 읽는다. JSON 이 아니거나 키가 모자라거나 값 모양이 틀리면 ProofError."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError) as ex:
+        raise ProofError([f'{path}: capture run 결과를 못 읽었다({ex})'])
+    if not isinstance(d, dict) or any(k not in d for k in RUN_KEYS):
+        raise ProofError([f'{path}: capture run 결과가 아니다 — 키 {", ".join(RUN_KEYS)} 가 모두 있어야 한다'])
+    bad = [k for k, t in RUN_TYPES.items() if k in d and not isinstance(d[k], t)]
+    if bad:
+        raise ProofError([f'{path}: capture run 결과가 아니다 — {", ".join(bad)} 값의 모양이 틀렸다'])
+    return d
+
+
+def load_items(pdir):
+    path = os.path.join(pdir, 'items.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        raise ProofError([f'항목표가 없다 — {path}'])
+    except ValueError as ex:
+        raise ProofError([f'항목표가 JSON 이 아니다 — {path}: {ex}'])
+    if not isinstance(doc, dict):
+        raise ProofError([f'항목표 맨 바깥은 객체여야 한다 — {path}'])
+    return doc
+
+
+def _text(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _side_files(pdir, it, side, tag, errs):
+    """before/after 칸의 증거 → [(상대 경로, 종류)]. 틀린 것은 errs 에 적고 뺀다."""
+    val = it.get(side)
+    if val is None:
+        return []
+    if not isinstance(val, dict):
+        errs.append(f'{tag}: {side} 는 객체여야 한다')
+        return []
+    # 찍은 판(ref)과 전 상태가 없는 이유(none_reason)는 도장과 「전 상태 없음 — …」이 글로 읽는다
+    if val.get('ref') is not None and not isinstance(val['ref'], str):
+        errs.append(f'{tag}: {side}.ref 는 문자열이어야 한다')
+    if val.get('none_reason') is not None and not isinstance(val['none_reason'], str):
+        errs.append(f'{tag}: {side}.none_reason 은 문자열이어야 한다')
+    summ = val.get('summary')
+    # 렌더가 앞뒤 공백을 뗀 글을 그리므로 같은 글로 잰다. 줄 경계는 splitlines 가 보는 것 전부
+    # (\v \f \x1c-\x1e \x85 \u2028 \u2029 포함)로 센다.
+    if summ is not None and not (_text(summ) and len(summ.strip().splitlines()) == 1
+                                 and len(summ.strip()) <= SUMMARY_MAX):
+        errs.append(f'{tag}: {side}.summary 는 한 줄({SUMMARY_MAX}자 이하, 줄바꿈 없음)의 비지 않은 글이어야 한다')
+    files = val.get('files', [])
+    if not isinstance(files, list):
+        errs.append(f'{tag}: {side}.files 는 목록이어야 한다')
+        return []
+    out = []
+    for rel in files:
+        full = inside(pdir, rel)
+        if full is None:
+            errs.append(f'{tag}: {side} 증거 {rel!r} — 증거 자리 안의 상대 경로여야 한다')
+            continue
+        if not os.path.isfile(full):
+            errs.append(f'{tag}: {side} 증거 파일이 없다 — {rel}')
+            continue
+        typ = evidence_type(full)
+        if typ is None:
+            errs.append(f'{tag}: {side} 증거 {rel} — 이미지나 capture run JSON 만 받는다')
+            continue
+        if typ == 'run':
+            try:
+                load_run(full)
+            except ProofError as ex:
+                errs.extend(f'{tag}: {e}' for e in ex.errors)
+                continue
+        out.append((rel, typ))
+    return out
+
+
+# 거절 5 — 세션 전후 증거가 저장소 파일 원문을 읽는 명령이면 거절한다(#1063). 「상수 순서가
+# 32~36 으로 바뀌었다」처럼 항목을 코드 모양으로 쓰면 증거가 바뀐 파일의 grep 이 되고, 사용자는
+# 전후 칸에서 무엇이 바뀌었는지 못 읽는다. 원문은 하단 「변경 내용」 몫이다.
+_GIT_READS = ('show', 'grep', 'diff', 'blame', 'cat-file')
+# show·diff 가 내용 없이 이름·통계만 내는 모양 — 원문을 안 보여 주니 걸지 않는다. 단 -p·-u 가
+# 같이 있으면 본문도 나오고, show 의 <rev>:<path> 는 blob 원문을 늘 찍는다.
+_GIT_NO_BODY = ('--stat', '--shortstat', '--numstat', '--name-only', '--name-status',
+                '--quiet', '-s', '--no-patch')
+_GIT_PATCH = ('-p', '-u', '--patch')
+_CAT_FILE_META = ('-e', '-t', '-s')                  # 있나·종류·크기만 — 원문이 아니다
+_GIT_VALUE_OPTS = ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path')
+_FILE_READERS = ('cat', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'head', 'tail', 'nl',
+                 'less', 'more', 'diff', 'bat')
+_GREPS = ('grep', 'egrep', 'fgrep', 'rg')            # 디렉터리를 주면 그 아래 원문을 읽는다
+# 첫 비옵션 낱말이 경로가 아니라 패턴·스크립트인 명령 — 그 낱말을 주는 옵션과, 값을 받는 옵션
+_PATTERN_FIRST = {
+    'grep': (('-e', '--regexp', '-f', '--file'),
+             ('-A', '-B', '-C', '-m', '-d', '-D', '--max-count', '--context', '--after-context',
+              '--before-context', '--label', '--include', '--exclude', '--exclude-dir')),
+    'rg': (('-e', '--regexp', '-f', '--file'),
+           ('-A', '-B', '-C', '-m', '-g', '-t', '-T', '-j', '-M', '-r', '-E', '-d', '--max-count',
+            '--glob', '--iglob', '--type', '--type-not', '--threads', '--max-columns', '--replace',
+            '--encoding', '--context', '--after-context', '--before-context', '--max-depth')),
+    'sed': (('-e', '--expression', '-f', '--file'), ('-l', '--line-length')),
+    'awk': (('-f', '--file'), ('-v', '-F', '--assign', '--field-separator')),
+}
+_PATTERN_FIRST['egrep'] = _PATTERN_FIRST['fgrep'] = _PATTERN_FIRST['grep']
+_WRAPPERS = ('sudo', 'env', 'command', 'time', 'nice', 'nohup', 'exec', 'timeout', 'xargs')
+_WRAPPER_VALUE_OPTS = {'nice': ('-n',), 'sudo': ('-u', '-g'), 'timeout': ('-s', '-k'),
+                       'xargs': ('-I', '-n', '-P', '-d', '-L', '-s', '-E', '-a')}
+_SHELLS = ('bash', 'sh', 'zsh')
+_KEYWORDS = ('if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}')
+_ASSIGN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+_PUNCT = '();<>|&\n'
+_REDIRS = ('&>>', '<<<', '&>', '>>', '>&', '<&', '>|', '<>', '<<', '>', '<')
+_SEPS = ('||', '&&', '|&', '|', '&', ';', '\n')
+
+
+def _shell_words(cmd):
+    """셸 한 줄 → 낱말 목록(연산자는 따로 낱말). 따옴표가 안 닫혀 shlex 가 못 읽으면 공백과
+    연산자로만 가른다."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=_PUNCT)
+        lex.whitespace = ' \t\r'
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return [w for w in re.split(r'[ \t\r]+|(\|\||&&|<\(|>\(|[;|&\n()<>])', cmd) if w]
+
+
+def _atoms(tok):
+    """연산자 낱말(shlex 는 붙은 연산자를 한 낱말로 묶는다, `)|`) → 낱개 연산자들."""
+    out, i = [], 0
+    while i < len(tok):
+        if tok[i:i + 2] in ('<(', '>('):
+            out.append('(')                    # 프로세스 치환 — 안은 따로 도는 명령이다
+            i += 2
+            continue
+        if tok[i] in '()':
+            out.append(tok[i])
+            i += 1
+            continue
+        op = next(o for o in _REDIRS + _SEPS + (tok[i],) if tok.startswith(o, i))
+        out.append(op)
+        i += len(op)
+    return out
+
+
+def _segments(cmd):
+    """단순 명령 단위 → [(낱말 목록, 파이프 뒤인가)]. 연산자(| || && ; & 줄바꿈)에서 끊고, 괄호
+    (서브셸, $( ), <( ), >( ))의 안은 따로 단순 명령으로 뺀 뒤 바깥 명령을 이어 간다. 리다이렉트는
+    대상과 함께 떼되, 입력 리다이렉트(`< 파일`)의 대상은 읽는 파일이라 낱말로 남긴다."""
+    segs, stack, cur, piped, skip = [], [], [], False, False
+
+    def flush():
+        if cur:
+            segs.append((list(cur), piped))
+        cur.clear()
+
+    for w in _shell_words(cmd):
+        if skip:
+            skip = False
+            continue
+        if not (w and all(c in _PUNCT for c in w)):
+            cur.append(w)
+            continue
+        for op in _atoms(w):
+            if op == '(':
+                stack.append((list(cur), piped))
+                cur.clear()
+                piped = False
+            elif op == ')':
+                flush()
+                if stack:
+                    outer, piped = stack.pop()
+                    cur.extend(outer)
+            elif op in ('<', '<>'):
+                pass                           # `< 파일` — 파일 낱말은 남긴다
+            elif op in _REDIRS:
+                if cur and cur[-1].isdigit() and '>' in op:
+                    cur.pop()                  # 2>&1 의 2
+                skip = True                    # 출력 대상, here-doc 구분자
+            else:
+                flush()
+                piped = op in ('|', '|&')
+    flush()
+    return segs
+
+
+def _strip_head(words):
+    """앞쪽 VAR=값, 감싸는 명령(sudo, env, timeout, xargs …), 셸 예약어를 떼고 (남은 낱말,
+    xargs 를 거쳤나). xargs 뒤 명령의 인자는 표준 입력에서 오므로 부르는 쪽이 파일 인자를 안 잰다."""
+    i, n, via_xargs = 0, len(words), False
+    while i < n:
+        w = words[i]
+        name = os.path.basename(w)
+        if _ASSIGN.match(w) or w in _KEYWORDS:
+            i += 1
+        elif name in _WRAPPERS:
+            i += 1
+            vals = _WRAPPER_VALUE_OPTS.get(name, ())
+            while i < n and (words[i].startswith('-') or (name == 'env' and _ASSIGN.match(words[i]))):
+                i += 2 if words[i] in vals else 1
+            if name == 'timeout' and i < n:
+                i += 1                         # 시간 값
+            via_xargs = via_xargs or name == 'xargs'
+        else:
+            break
+    return words[i:], via_xargs
+
+
+def _git_reads(args):
+    """git 다음 낱말들 → 원문을 읽는 하위 명령인가."""
+    i = 0
+    while i < len(args) and args[i].startswith('-'):
+        i += 2 if args[i] in _GIT_VALUE_OPTS else 1
+    if i >= len(args):
+        return False
+    sub, rest = args[i], args[i + 1:]
+    if sub == 'cat-file' and any(a in _CAT_FILE_META for a in rest):
+        return False
+    if sub in ('show', 'diff') and any(a in _GIT_NO_BODY for a in rest) \
+            and not any(a in _GIT_PATCH for a in rest) \
+            and not (sub == 'show' and any(':' in a for a in rest if not a.startswith('-'))):
+        return False
+    if sub in _GIT_READS:
+        return True
+    return sub == 'log' and any(a in _GIT_PATCH or a.startswith('-L') for a in rest)
+
+
+def _git_tracks(path, tree=False):
+    """git 이 이 파일(tree 면 이 디렉터리 아래 무엇이든)을 추적하나. git 이 없거나 저장소
+    밖이면 False — 판정할 수 없는 것은 거절하지 않는다."""
+    try:
+        if tree:
+            r = subprocess.run(['git', '-C', path, 'ls-files', '--', '.'],
+                               capture_output=True, text=True, timeout=20)
+            return r.returncode == 0 and bool(r.stdout.strip())
+        r = subprocess.run(['git', '-C', os.path.dirname(path) or '.', 'ls-files',
+                            '--error-unmatch', '--', os.path.basename(path)],
+                           capture_output=True, text=True, timeout=20)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _operands(verb, args):
+    """읽기 명령의 인자 → 경로일 수 있는 낱말들. 패턴·스크립트가 첫 비옵션 낱말인 명령(grep·rg·
+    sed·awk)은 -e·-f 가 그것을 주지 않았으면 첫 비옵션 낱말을 뺀다. 값을 받는 옵션의 값도 뺀다."""
+    supply, valued = _PATTERN_FIRST.get(verb, ((), ()))
+    out, i, given = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a == '--':
+            out.extend(args[i + 1:])
+            break
+        if a.startswith('-') and len(a) > 1:
+            key = a.split('=', 1)[0]
+            short = key[:2] if not key.startswith('--') else key
+            if short in supply or key in supply:
+                given = True
+            if (key in supply or key in valued) and '=' not in a and len(a) == len(key):
+                i += 2                         # 값이 다음 낱말
+                continue
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    if supply and not given and out:
+        out = out[1:]
+    return out
+
+
+def _recursive(verb, args):
+    if verb == 'rg':
+        return True
+    return any(a in ('-r', '-R', '--recursive', '--dereference-recursive')
+               or re.fullmatch(r'-[a-zA-Z]*[rR][a-zA-Z]*', a) for a in args)
+
+
+def _reads_tracked(verb, args, base, piped):
+    paths = _operands(verb, args)
+    if verb in _GREPS and not paths and base and _recursive(verb, args) \
+            and not (verb == 'rg' and piped):
+        return _git_tracks(base, tree=True)    # 경로 없는 재귀 검색 — 지금 자리 아래를 읽는다
+    for a in paths:
+        if not a or a.startswith('-') or '$' in a or '`' in a:
+            continue
+        p = os.path.expanduser(a)
+        if not os.path.isabs(p):
+            if base is None:
+                continue
+            p = os.path.join(base, p)
+        cands = glob.glob(p)[:20] if re.search(r'[*?[]', p) else [p]
+        for c in cands:
+            if os.path.isfile(c) and _git_tracks(c):
+                return True
+            if verb in _GREPS and os.path.isdir(c) and _git_tracks(c, tree=True):
+                return True
+    return False
+
+
+def reads_repo_source(run, _depth=0):
+    """capture run 결과(cmd, cwd) → 저장소 파일 원문을 읽는 단순 명령 글, 아니면 None.
+
+    거는 것: git show·grep·diff·blame·cat-file 과 -p·-L 이 붙은 git log(이름·통계만 내는 모양과
+    cat-file -e·-t·-s 는 뺀다), 그리고 cat·grep·sed·awk·head·tail 같은 읽기 명령이 git 이 추적하는
+    파일(grep·rg 는 추적 파일이 든 디렉터리도, 경로 없는 재귀 검색이면 지금 자리도)을 읽는 것.
+    상대 인자는 run 의 cwd 와 같은 줄 앞의 cd 로 푼다. bash·sh·zsh -c '…' 와 괄호·프로세스 치환
+    안은 따로 잰다. 파일이 지금 없거나 git 이 못 재면 걸지 않는다 — 로그·증거 파일·/proc 같은
+    추적 밖 파일을 읽는 것은 정상 증거다."""
+    cmd = run.get('cmd') if isinstance(run, dict) else None
+    if not isinstance(cmd, str) or _depth > 3:
+        return None
+    cwd = run.get('cwd')
+    base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    for seg, piped in _segments(cmd):
+        words, via_xargs = _strip_head(seg)
+        if not words:
+            continue
+        verb, args = os.path.basename(words[0]), words[1:]
+        if verb == 'cd':
+            dest = next((a for a in args if not a.startswith('-')), '~')
+            if '$' in dest or '`' in dest:
+                base = None
+            else:
+                dest = os.path.expanduser(dest)
+                if os.path.isabs(dest):
+                    base = os.path.normpath(dest)
+                elif base is not None:
+                    base = os.path.normpath(os.path.join(base, dest))
+            continue
+        if verb in _SHELLS:
+            # bash -c · -lc · -ec '<명령>' — 안 명령을 다시 잰다
+            k = next((i for i, a in enumerate(args) if re.fullmatch(r'-[a-z]*c[a-z]*', a)), None)
+            if k is not None and k + 1 < len(args):
+                hit = reads_repo_source({'cmd': args[k + 1], 'cwd': base or ''}, _depth + 1)
+                if hit:
+                    return hit
+            continue
+        if verb == 'git' and _git_reads(args):
+            return ' '.join(words)
+        if verb in _FILE_READERS and not via_xargs and _reads_tracked(verb, args, base, piped):
+            return ' '.join(words)
+    return None
+
+
+def _diff_paths(it, tag, errs):
+    """diff 칸(하단 「변경 내용」 으로 가는 저장소 상대 경로 목록) → 목록. 틀리면 errs 에 적고 []."""
+    val = it.get('diff')
+    if val is None:
+        return []
+    if not isinstance(val, list) or not all(_text(p) for p in val):
+        errs.append(f'{tag}: diff 는 저장소 상대 경로(비지 않은 글)의 목록이어야 한다')
+        return []
+    bad = [p for p in val if p.startswith('/') or '..' in p.replace('\\', '/').split('/')]
+    if bad:
+        errs.append(f'{tag}: diff 경로는 저장소 상대 경로여야 한다(/ 로 시작하거나 .. 조각 불가) — '
+                    + ', '.join(bad))
+        return []
+    return val
+
+
+# 거절 5 의 처방 — capture run 의 경고도 같은 말을 쓴다
+SOURCE_READ_ADVICE = ('원문 비교로는 무엇이 바뀌었는지 안 보인다. 동작(화면, 명령 실행 결과)을 찍어라. '
+                      '이 리포트 범위 안의 문서 문구 변경이면 kind "text" 와 diff 칸으로 하단 「변경 내용」에 '
+                      '링크한다')
+
+
+def _head(s, width=60):
+    s = ' '.join(s.split())
+    return s if len(s) <= width else s[:width] + '…'
+
+
+def _source_reads(pdir, it, tag, errs):
+    """거절 5 — 세션 전후 증거(capture run)가 저장소 파일 원문을 읽으면 errs 에 적는다.
+    조사(research)는 뺀다 — 조사 결과는 코드 grep 출력일 수 있고, 피드백은 전후 비교에 대한 것이다."""
+    if it.get('kind') == 'research':
+        return
+    for side, label in (('before', '전'), ('after', '후')):
+        val = it.get(side)
+        files = val.get('files') if isinstance(val, dict) else None
+        for rel in files if isinstance(files, list) else []:
+            full = inside(pdir, rel)
+            if not full or not os.path.isfile(full) or evidence_type(full) != 'run':
+                continue
+            try:
+                hit = reads_repo_source(load_run(full))
+            except ProofError:
+                continue                       # 모양 오류는 _side_files 가 이미 적었다
+            if hit:
+                errs.append(f'{tag}: {label} 증거 {rel} 이 저장소 파일 원문을 읽는다(`{_head(hit)}`) — '
+                            + SOURCE_READ_ADVICE + '(거절 5)')
+
+
+def validate(doc, pdir, stage_keys=None):
+    """형식 오류와 거절 여섯(spec §2.4)을 모아 한 번에 거절한다(ProofError).
+
+    `stage_keys` 는 이 저장소 사다리에서 세션이 적는 칸 이름들이다. None 이면
+    (사다리가 없거나 줄어든 리포트) stages 키를 재지 않는다."""
+    errs = []
+    if not _text(doc.get('request')):
+        errs.append('request: 사용자 원문이 비었다')
+    items = doc.get('items')
+    if not isinstance(items, list) or not items:
+        errs.append('items: 항목이 하나도 없다')
+        items = []
+    seen = set()
+    for pos, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            errs.append(f'items[{pos}]: 객체가 아니다')
+            continue
+        iid = it.get('id')
+        if not isinstance(iid, int) or isinstance(iid, bool):
+            tag = f'items[{pos}]'
+            errs.append(f'{tag}: id 는 정수여야 한다')
+        else:
+            tag = f'{iid}번'
+            if iid in seen:
+                errs.append(f'{tag}: id 가 겹친다')
+            seen.add(iid)
+        for key in ('ask', 'where'):
+            if not _text(it.get(key)):
+                errs.append(f'{tag}: {key} 가 비었다')
+        wb = it.get('where_before')
+        if wb is not None and not _text(wb):
+            errs.append(f'{tag}: where_before 는 비울 거면 null 로 둬라')
+        kind, verdict = it.get('kind'), it.get('verdict')
+        if kind not in KINDS:
+            errs.append(f'{tag}: 모르는 kind {kind!r} — {", ".join(KINDS)} 중 하나')
+        if verdict not in VERDICTS:
+            errs.append(f'{tag}: 모르는 verdict {verdict!r} — {", ".join(VERDICTS)} 중 하나')
+        before = _side_files(pdir, it, 'before', tag, errs)
+        after = _side_files(pdir, it, 'after', tag, errs)
+        bval = it.get('before') if isinstance(it.get('before'), dict) else {}
+        diff = _diff_paths(it, tag, errs)
+        _source_reads(pdir, it, tag, errs)
+        if kind == 'text':
+            # 문서 문구 — 하단 「변경 내용」 링크가 전후 증거를 대신한다(거절 1·3 대신 이 규칙)
+            if it.get('diff') in (None, []):
+                errs.append(f'{tag}: 문서 문구 항목인데 diff 칸이 비었다 — 바뀐 문서 경로를 적어라')
+            code = [p for p in diff if not p.lower().endswith(TEXT_SUFFIXES)]
+            if code:
+                errs.append(f'{tag}: kind "text" 는 문서 문구 변경에만 쓴다({", ".join(TEXT_SUFFIXES)}) — '
+                            f'{", ".join(code)} 는 코드다. 코드 변경은 동작으로 보여라')
+        elif verdict == 'done' and not after:
+            errs.append(f'{tag}: 됨인데 후 증거 파일이 없다(거절 1)')
+        if kind in IMAGE_KINDS and (verdict == 'done' or after) \
+                and not any(t == 'image' for _, t in after):
+            errs.append(f'{tag}: {KINDS[kind]} 항목인데 후 증거에 이미지가 없다(거절 2)')
+        if verdict == 'done' and kind not in ('research', 'text') and not before \
+                and not _text(bval.get('none_reason')):
+            errs.append(f'{tag}: 됨인데 전 증거도, 없는 이유(before.none_reason)도 없다(거절 3)')
+        if verdict in ('not_done', 'unverified') and not _text(it.get('reason')):
+            errs.append(f'{tag}: {VERDICTS[verdict]}인데 이유(reason)가 없다(거절 4)')
+        for side, label, got in (('before', '전', before), ('after', '후', after)):
+            sval = it.get(side) if isinstance(it.get(side), dict) else {}
+            if any(t == 'run' for _, t in got) and sval.get('summary') is None:
+                errs.append(f'{tag}: {label} 증거에 명령 출력이 있는데 요약 한 줄({side}.summary)이 없다 — '
+                            f'읽는 사람이 무엇을 봐야 하는지 사용자 말로 적어라(예: 「실패 표식 3개」)(거절 6)')
+    limits = doc.get('limits', [])
+    if not isinstance(limits, list) or not all(_text(x) for x in limits):
+        errs.append('limits: 비지 않은 문자열 목록이어야 한다')
+    stages = doc.get('stages', {})
+    if not isinstance(stages, dict) or not all(_text(v) for v in stages.values()):
+        errs.append('stages: {칸 이름: 적을 말} 객체여야 한다')
+    elif stage_keys is not None:
+        bad = [k for k in stages if k not in stage_keys]
+        if bad:
+            errs.append(f'stages: 이 저장소 사다리에서 세션이 적는 칸이 아니다 — {", ".join(bad)}'
+                        f' (쓸 수 있는 칸: {", ".join(stage_keys) or "없음"})')
+    if errs:
+        raise ProofError(errs)
+    return doc
+
+
+STATE_LABEL = {'confirmed': '확인됨', 'conflict': '엇갈림', 'session_only': '세션만 확인',
+               'checker_only': '독립 확인만', 'not_done': '안 됨', 'unverified': '확인 못 함'}
+# 행 = 세션 판정, 열 = 확인자 판정(spec §2.3). 확인자의 '확인 못 함'과 '확인 없음'
+# (None)은 같은 열이다.
+_TABLE = {'done': {'done': 'confirmed', 'not_done': 'conflict', None: 'session_only'},
+          'not_done': {'done': 'conflict', 'not_done': 'not_done', None: 'not_done'},
+          'unverified': {'done': 'checker_only', 'not_done': 'not_done', None: 'unverified'}}
+_ITEM_KEYS = ('id', 'ask', 'kind', 'where', 'where_before')
+
+
+def combine(session, checker):
+    return _TABLE[session][checker if checker in ('done', 'not_done') else None]
+
+
+def list_rounds(pdir):
+    base = os.path.join(pdir, 'check')
+    if not os.path.isdir(base):
+        return []
+    return sorted(int(n) for n in os.listdir(base)
+                  if n.isdigit() and os.path.isdir(os.path.join(base, n)))
+
+
+def _read_json(path):
+    """(값, 오류 글). 파일이 없으면 (None, None)."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as ex:
+        return None, f'{os.path.basename(path)} 를 못 읽었다({ex})'
+
+
+# result.json 항목의 값 모양. 뒤(출처 확인·상태 계산·렌더)는 이 모양을 믿고 쓰므로 읽을 때
+# 한 번에 거른다 — 모르는 판정 글은 모양이 맞으니 여기서 안 걸리고 항목별로 다룬다.
+_RESULT_FIELDS = (('before', list, 'before 가 목록이 아니다'), ('after', list, 'after 가 목록이 아니다'),
+                  ('saw', str, 'saw 가 글이 아니다'), ('reason', str, 'reason 이 글이 아니다'))
+
+
+def _result_error(result):
+    """result.json 모양의 첫 위반을 사람 말로 — 없으면 None. null 칸은 없는 칸과 같다.
+
+    id 는 참거짓(True == 1 이라 1번에 붙는다)과 목록·객체(해시가 안 돼 뒤에서 터진다)만 거른다.
+    글이나 null id 는 아무 항목에도 안 붙을 뿐이고, null 판정은 항목별 「을 모른다」로 간다."""
+    for pos, e in enumerate(result['items'], 1):
+        iid = e.get('id')
+        if isinstance(iid, (bool, list, dict)):
+            return f'items[{pos}] id 가 정수가 아니다'
+        tag = f'{iid}번' if isinstance(iid, int) else f'items[{pos}]'
+        if e.get('verdict') is not None and not isinstance(e['verdict'], str):
+            return f'{tag} verdict 가 글이 아니다'
+        for key, typ, what in _RESULT_FIELDS:
+            if e.get(key) is not None and not isinstance(e[key], typ):
+                return f'{tag} {what}'
+    if result.get('missing') is not None and not isinstance(result['missing'], list):
+        return 'missing 이 목록이 아니다'
+    return None
+
+
+def load_round(pdir, n):
+    d = os.path.join(pdir, 'check', str(n))
+    prompt, perr = _read_json(os.path.join(d, 'prompt.json'))
+    result, rerr = _read_json(os.path.join(d, 'result.json'))
+    if result is not None and not (isinstance(result, dict) and isinstance(result.get('items'), list)
+                                   and all(isinstance(e, dict) for e in result['items'])):
+        result, rerr = None, 'result.json 형식이 틀렸다(items 목록이 없다)'
+    bad = _result_error(result) if result is not None else None
+    if bad:
+        result, rerr = None, f'result.json 형식이 틀렸다({bad})'
+    if prompt is not None and not isinstance(prompt, dict):
+        prompt, perr = None, 'prompt.json 형식이 틀렸다'
+    return {'n': n, 'dir': d, 'prompt': prompt, 'result': result, 'error': rerr or perr}
+
+
+def _abs_files(base, rels):
+    """상대 경로 목록 → base 안에 실제로 있는 증거 파일의 절대경로. 밖은 버리고, capture run
+    모양이 아닌 JSON 도 버린다 — 확인자 쪽은 validate 를 안 거치니 그런 파일을 증거로 세거나
+    렌더가 읽다 터지지 않게 여기서 거른다(세션 쪽은 validate 가 이미 거절했다)."""
+    out = []
+    for rel in rels or []:
+        full = inside(base, rel)
+        typ = evidence_type(full) if full and os.path.isfile(full) else None
+        if typ is None:
+            continue
+        if typ == 'run':
+            try:
+                load_run(full)
+            except ProofError:
+                continue
+        out.append(full)
+    return out
+
+
+def _checker_view(it, rnd, prov):
+    """이 항목에 대한 확인자 판정(유효분)과 보여 줄 칸.
+
+    판정은 'done', 'not_done', 'unverified', None(확인 없음). 확인자 증거가 규칙을
+    못 채우거나(spec §2.3) 출처 확인에 걸리면(§3.6) 'unverified' 로 센다 — 어느
+    쪽이든 「확인됨」은 안 나온다."""
+    view = {'raw': None, 'saw': None, 'reason': None, 'why': None,
+            'before': [], 'after': [], 'round': rnd['n'] if rnd else None}
+    if rnd is None or rnd['result'] is None:
+        view['why'] = '독립 확인 없음' + (f' — {rnd["error"]}' if rnd and rnd['error'] else '')
+        return None, view
+    if not prov.get('ok'):
+        view['why'] = prov.get('reason') or '출처 확인 안 됨'
+        return 'unverified', view
+    asked = {p.get('id'): p for p in (rnd['prompt'] or {}).get('items') or []
+             if isinstance(p, dict)}
+    if any(asked.get(it['id'], {}).get(k) != it.get(k) for k in _ITEM_KEYS):
+        view['why'] = f'{rnd["n"]}회차 뒤에 요청이나 자리가 바뀌었다'
+        return 'unverified', view
+    entry = next((e for e in rnd['result']['items'] if e.get('id') == it['id']), None)
+    if entry is None:
+        view['why'] = '확인자가 이 항목을 적지 않았다'
+        return 'unverified', view
+    raw = entry.get('verdict')
+    view.update(raw=raw, saw=entry.get('saw'), reason=entry.get('reason'),
+                before=_abs_files(rnd['dir'], entry.get('before')),
+                after=_abs_files(rnd['dir'], entry.get('after')))
+    if raw not in VERDICTS:
+        view['why'] = f'확인자 판정 {raw!r} 을 모른다'
+        return 'unverified', view
+    if raw == 'done':
+        if not view['after']:
+            view['why'] = '확인자가 됨이라 했지만 후 증거가 없다'
+            return 'unverified', view
+        if it['kind'] in IMAGE_KINDS and not any(evidence_type(p) == 'image' for p in view['after']):
+            view['why'] = '확인자가 됨이라 했지만 캡처가 없다'
+            return 'unverified', view
+    if it['id'] in prov.get('late', set()):
+        view['why'] = '확인자 증거가 확인 시간 밖에 생겼다(시간 밖)'
+        return 'unverified', view
+    return raw, view
+
+
+def _why(it, state, view):
+    """「확인 못 한 것」 칸에 올릴 이유 한 줄."""
+    saw = f' — 확인자가 본 것: {view["saw"]}' if view.get('saw') else ''
+    if state == 'conflict':
+        who = '세션은 됨, 확인자는 안 됨' if it['verdict'] == 'done' else '세션은 안 됨, 확인자는 됨'
+        return who + saw
+    if state == 'session_only':
+        return view.get('why') or f'독립 확인 못 함 — {view.get("reason") or "이유 없음"}'
+    if state == 'checker_only':
+        return f'세션은 확인 못 함({it.get("reason")}), 확인자는 됨' + saw
+    if state == 'not_done' and it['verdict'] == 'unverified':
+        return f'세션은 확인 못 함({it.get("reason")}), 확인자는 안 됨' + saw
+    return it.get('reason') or view.get('why') or '이유 없음'
+
+
+def round_history(doc, rounds):
+    """'1회차 3번 다름 → 2회차 일치' — 회차마다 확인자 판정을 지금 세션 판정에 댄다."""
+    mine = {it['id']: it['verdict'] for it in doc['items']}
+    parts = []
+    for r in rounds:
+        if r['result'] is None:
+            parts.append(f'{r["n"]}회차 결과 없음')
+            continue
+        diff = [e.get('id') for e in r['result']['items']
+                if e.get('id') in mine and e.get('verdict') in ('done', 'not_done')
+                and e.get('verdict') != mine[e['id']]]
+        parts.append(f'{r["n"]}회차 ' + (', '.join(f'{i}번' for i in diff) + ' 다름' if diff else '일치'))
+    return ' → '.join(parts) or None
+
+
+def evaluate(doc, pdir, rounds, prov):
+    """항목별 상태와 「확인 못 한 것」 줄. 출처 확인 결과(prov)는 받아 쓴다 — 기록을
+    읽는 일은 provenance() 몫이다.
+
+    상태는 마지막 회차로 센다(spec §3.5). 마지막 회차가 결과를 못 남겼으면 앞
+    회차로 내려가지 않는다 — 앞 회차는 수리 전 상태를 본 것일 수 있다.
+
+    prov 는 그 마지막 회차의 출처 확인이어야 한다(prov['round']). 다른 회차 것이면
+    받지 않고 「출처 확인 안 됨」으로 센다 — 1회차 진짜 확인자의 통과를 2회차에 손으로
+    쓴 result.json 에 붙이면 확인됨이 나온다(C2 리뷰 I4, 불변식 1)."""
+    prov = prov or {}
+    last = rounds[-1] if rounds else None
+    if last is not None and prov.get('round') != last['n']:
+        prov = {'ok': False, 'late': set(), 'record': None, 'round': last['n'],
+                'reason': f'출처 확인 안 됨 — {last["n"]}회차의 출처 확인이 아니다'}
+    items, rows = [], []
+    for it in doc['items']:
+        c, view = _checker_view(it, last, prov)
+        state = combine(it['verdict'], c)
+        why = None if state == 'confirmed' else _why(it, state, view)
+        files = {side: _abs_files(pdir, (it.get(side) or {}).get('files'))
+                 for side in ('before', 'after')}
+        items.append({**it, 'state': state, 'checker': c, 'view': view, 'why': why, 'files': files})
+        if why:
+            rows.append(f'{it["id"]}번 {STATE_LABEL[state]} — {why}')
+    rows += list(doc.get('limits') or [])
+    missing = []
+    if last and last['result'] is not None and prov.get('ok'):
+        missing = [m for m in last['result'].get('missing') or [] if _text(m)]
+        rows += [f'항목표에 없는 요청(확인자가 찾음) — {m}' for m in missing]
+    counts = {'total': len(items),
+              'confirmed': sum(i['state'] == 'confirmed' for i in items),
+              'conflict': sum(i['state'] == 'conflict' for i in items),
+              'unverified': len(rows)}
+    return {'items': items, 'rows': rows, 'missing': missing,
+            'checked': bool(last and last['result'] is not None),
+            'last': last['n'] if last else None, 'history': round_history(doc, rounds),
+            'record': prov.get('record'), 'counts': counts}
+
+
+def tail_line(stage, counts=None):
+    """카드에서 판정 아래 붙는 줄 — 공통 한 줄에서 '요약: <판정> — ' 을 뺀 부분."""
+    if counts is None:
+        return stage
+    bits = [stage, f'확인됨 {counts["confirmed"]}/{counts["total"]}']
+    if counts['conflict']:
+        bits.append(f'엇갈림 {counts["conflict"]}')
+    bits.append(f'확인 못 한 것 {counts["unverified"]}')
+    return ' · '.join(bits)
+
+
+def summary_line(verdict, stage, counts=None):
+    """공통 한 줄(spec §4.3) — 리포트 stdout, 대화 마무리, 폰 알림이 같은 줄을 쓴다.
+    counts 가 None 이면 옛 호출(항목표 없음)이라 개수를 붙이지 않는다."""
+    return f'요약: {verdict} — {tail_line(stage, counts)}'
+
+
+# 확인자 에이전트 이름(이슈 #1107) — 플러그인 `watchdog` 이 싣는 이름이 정본이고 안내는 그것을 찍는다.
+# 기록 대조는 옛 개인 정의(`agents/independent-checker.md`)로 띄운 회차도 받는다.
+CHECKER_TYPE = 'watchdog:independent-checker'
+CHECKER_TYPES = (CHECKER_TYPE, 'independent-checker')
+PROMPT_TEMPLATE_VERSION = 1
+CAPTURE_CMD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture')
+
+
+def prompt_data(doc, pdir, n):
+    """발사문을 다시 그릴 재료. capture 경로까지 담는다 — 리포트를 머지 뒤 다른
+    자리의 도구로 다시 만들어도 같은 글이 나와야 출처 확인이 선다."""
+    return {'template': PROMPT_TEMPLATE_VERSION, 'round': n, 'request': doc['request'],
+            'items': [{k: it.get(k) for k in _ITEM_KEYS} for it in doc['items']],
+            'result_dir': os.path.join(os.path.realpath(pdir), 'check', str(n)),
+            'capture': CAPTURE_CMD}
+
+
+def render_prompt(data):
+    """발사문. prompt.json 만으로 다시 그릴 수 있어야 한다 — 출처 확인이 기록의 첫
+    메시지와 글자 그대로 댄다(spec §3.6). 세션 판정, 증거, diff 는 싣지 않는다(§3.2)."""
+    rd = data['result_dir']
+    lines = [f'Independent check — round {data["round"]} (template {data["template"]}).',
+             'Follow your agent definition. Check every item below the way the user would, '
+             'at the place it names, and record what you saw.',
+             '',
+             "The user's request, verbatim:",
+             '<<<', data['request'], '>>>',
+             '',
+             'Items:']
+    for it in data['items']:
+        lines.append(f'{it["id"]}. [{it["kind"]}] {it["ask"]}')
+        lines.append(f'   where: {it["where"]}')
+        if it.get('where_before'):
+            lines.append(f'   where_before: {it["where_before"]}')
+    lines += ['',
+              f'Round directory (keep every file you make inside it): {rd}',
+              f'Captures: {data["capture"]} shot --url URL --out {rd}/<name>.png '
+              '[--width 1280] [--selector CSS] [--wait-for CSS] [--full-page]',
+              f'Command output: {data["capture"]} run --out {rd}/<name>.json [--cwd DIR] -- <command>',
+              f'Verdicts: write {rd}/result.json with the Write tool.']
+    return '\n'.join(lines)
+
+
+# 항목표 where 가 증거 자리 안을 가리키는지(#2006). 확인자는 where 대로 밟으므로 그 경로에 닿고,
+# 출처 확인(_touches_outside)은 자기 회차 밖의 증거 자리에 닿은 호출을 where 가 시킨 것이어도
+# 「독립성 깨짐」으로 센다 — 한 번 닿으면 그 회차 항목이 모두 확인됨 0 이다. 거절하지 않고 경고만 한다.
+_WHERE_KEYS = ('where', 'where_before')
+
+
+def _root_forms(pdir=None):
+    """증거 자리 뿌리(PROOF_ROOT)와 이 증거 자리(pdir — 뿌리 밖에 둔 자리도 독립성 검사는 이 자리를
+    잰다)를 글에 적을 수 있는 모양들 — 절대경로(받은 모양·실경로), 홈 아래면 `~`·`$HOME`·`${HOME}` 꼴."""
+    roots = {f(r) for r in (PROOF_ROOT, pdir) if r for f in (os.path.abspath, os.path.realpath)}
+    forms = set(roots)
+    home = os.path.expanduser('~')
+    for h in {home, os.path.realpath(home)}:
+        for r in roots:
+            if r.startswith(h + os.sep):
+                rest = r[len(h):]
+                forms |= {'~' + rest, '$HOME' + rest, '${HOME}' + rest}
+    return forms
+
+
+def where_warnings(doc, pdir=None):
+    """항목표 → 경고 줄 목록. 항목의 where·where_before 글에서 증거 자리 안 경로를 찾아 걸린
+    경로마다 한 줄. 모양이 틀린 항목표는 건너뛴다(그 거절은 validate 몫이다)."""
+    forms = sorted(_root_forms(pdir), key=len, reverse=True)
+    pat = re.compile('(?:' + '|'.join(map(re.escape, forms))
+                     + f')(?=$|[{_SEP}/])[^{_SEP}]*')
+    items = doc.get('items') if isinstance(doc, dict) else None
+    out = []
+    for pos, it in enumerate(items if isinstance(items, list) else [], 1):
+        if not isinstance(it, dict):
+            continue
+        iid = it.get('id')
+        tag = f'{iid}번' if isinstance(iid, int) and not isinstance(iid, bool) else f'items[{pos}]'
+        for key in _WHERE_KEYS:
+            text = it.get(key)
+            if not isinstance(text, str):
+                continue
+            seen = []
+            for m in pat.finditer(text):
+                path = _TRAIL_PUNCT.sub('', m.group())
+                if path in seen:
+                    continue
+                seen.append(path)
+                out.append(f'경고: {tag} {key} 가 증거 자리 안({path})을 가리킨다 — 확인자가 거기 닿으면 '
+                           f'출처 확인이 「독립성 깨짐」으로 읽어 그 회차 항목이 모두 확인됨 0 이 된다. '
+                           f'스크립트·입력 파일은 증거 자리 밖(예: ~/.cache/session-tools/<이슈>-…/)에 '
+                           f'복사하고 {key} 가 그 자리를 가리키게 고쳐라')
+    return out
+
+
+def _warn_where(doc, pdir):
+    for line in where_warnings(doc, pdir):
+        print(line, file=sys.stderr)
+
+
+def make_prompt(pdir):
+    """다음 회차 check/<N>/ 를 만들고 prompt.json 을 남긴 뒤 (N, 발사문)을 돌려준다.
+    틀린 항목표로는 확인자를 부르지 않는다 — 먼저 검증한다. where 가 증거 자리 안을
+    가리키면 검증 전에 stderr 로 경고한다(거절은 아니다)."""
+    doc = load_items(pdir)
+    _warn_where(doc, pdir)
+    doc = validate(doc, pdir)
+    rounds = list_rounds(pdir)
+    n = rounds[-1] + 1 if rounds else 1
+    d = os.path.join(pdir, 'check', str(n))
+    os.makedirs(d)
+    data = prompt_data(doc, pdir, n)
+    with open(os.path.join(d, 'prompt.json'), 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return n, render_prompt(data)
+
+
+def _current_branch():
+    r = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True, text=True)
+    b = r.stdout.strip()
+    if r.returncode != 0 or not b or b == 'HEAD':
+        raise ProofError(['지금 브랜치를 모른다(저장소 밖이거나 detached) — --branch 로 줘라'])
+    return b
+
+
+TIME_SLACK = 120   # 초 — 기록 끝에 두는 여유(spec §3.6 4)
+
+
+def projects_dir():
+    return os.environ.get('PROOF_PROJECTS_DIR') or os.path.join(
+        os.path.expanduser('~'), '.claude', 'projects')
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def read_record(jsonl):
+    """subagent 기록 → 첫 메시지 글, 첫/끝 시각(epoch), 도구 호출 [(이름, 입력, cwd)].
+
+    cwd 는 그 호출을 담은 줄에 기록이 적은 작업 자리다 — 상대경로를 풀 때 쓴다(없으면 None)."""
+    rec = {'path': jsonl, 'first_text': None, 'first': None, 'last': None, 'uses': []}
+    with open(jsonl, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            t = _epoch(d.get('timestamp'))
+            if t is not None:
+                rec['first'] = t if rec['first'] is None else rec['first']
+                rec['last'] = t
+            msg = d.get('message')
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get('content')
+            if rec['first_text'] is None and d.get('type') == 'user':
+                if isinstance(content, str):
+                    rec['first_text'] = content
+                elif isinstance(content, list):
+                    rec['first_text'] = '\n'.join(
+                        c.get('text', '') for c in content
+                        if isinstance(c, dict) and c.get('type') == 'text')
+            if d.get('type') == 'assistant' and isinstance(content, list):
+                rec['uses'] += [(c.get('name'), c.get('input') or {}, d.get('cwd')) for c in content
+                                if isinstance(c, dict) and c.get('type') == 'tool_use']
+    return rec
+
+
+def find_records(prompt_text, session_id=None):
+    """발사문과 첫 메시지가 같은 전용 정의 기록들 — 늦은 것부터.
+
+    지금 세션의 기록부터 보고, 없으면 전부 본다(이어달리기에서 앞 세대가 확인한
+    경우 — spec §3.6 1)."""
+    want = prompt_text.strip()
+    base = projects_dir()
+    pats = ([os.path.join(base, '*', session_id, 'subagents', 'agent-*.meta.json')]
+            if session_id else [])
+    pats.append(os.path.join(base, '*', '*', 'subagents', 'agent-*.meta.json'))
+    for pat in pats:
+        hits = []
+        for meta in glob.glob(pat):
+            try:
+                with open(meta, encoding='utf-8') as f:
+                    m = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(m, dict) or m.get('agentType') not in CHECKER_TYPES \
+                    or m.get('spawnDepth') != 1:
+                continue
+            jsonl = meta[:-len('.meta.json')] + '.jsonl'
+            if not os.path.isfile(jsonl):
+                continue
+            rec = read_record(jsonl)
+            if (rec['first_text'] or '').strip() == want:
+                hits.append(rec)
+        if hits:
+            return sorted(hits, key=lambda r: r['last'] or 0, reverse=True)
+    return []
+
+
+def _written(rec, result_path):
+    """기록 속 Write 호출 가운데 result.json 을 쓴 마지막 호출의 content. 없으면 None."""
+    want = os.path.realpath(result_path)
+    content = None
+    for name, inp, _ in rec['uses']:
+        if name == 'Write' and isinstance(inp.get('file_path'), str) \
+                and os.path.realpath(inp['file_path']) == want:
+            content = inp.get('content')
+    return content
+
+
+# ── 독립성(spec §3.6 3) ──────────────────────────────────────────────────
+# 글자 접두만 보면 `<회차>/../../after/1.png` 가 회차 안으로 읽힌다(C2 리뷰 I1). 그래서 입력의
+# 경로 낱말을 셸처럼 풀어 어디에 닿는지 재고, 풀 수 없는 모양은 실패로 닫는다.
+
+# 낱말 경계 — 공백·셸 연산자와 = , { } (`..` 조각과 증거 자리 이름의 앞뒤를 가를 때 쓴다).
+_SEP = r'''\s'"`;&|()<>{}=,'''
+# 낱말 가르기는 중괄호에서 끊지 않는다 — `@{u}..`·`HEAD@{1}` 를 쪼개면 `..` 낱말이 생겨 회차
+# 안에서 친 git 범위가 회차 밖으로 읽힌다. `{a,b}` 는 , 에서 끊겨 앞머리(`<자리>/{a`)가 재진다.
+# 따옴표는 가르기 전에 뗀다(_unquote) — 셸이 붙은 따옴표 조각을 한 낱말로 잇기 때문이다.
+_WORDS = re.compile(r'''[\s'"`;&|()<>=,]+''')
+# 단순 명령 가르기 — cd 가 뒤 낱말의 기준 자리를 바꾸는 단위다. 따옴표 안까지는 안 가린다.
+_SIMPLE = re.compile(r'\|\||&&|[;|&\n()]')
+# `..` 경로 조각. A..B · HEAD~3..HEAD · main...x · @{u}.. 같은 git 범위는 조각이 아니라 안 걸린다
+# (그래서 앞 글자 모음에서만 } 를 뺀다 — `}..` 는 @{u} 같은 git 이름의 끝이다).
+_DOTDOT = re.compile(f'(?:^|[{_SEP.replace("}", "")}/])\\.\\.(?=$|[{_SEP}/])')
+# 웹 주소 낱말 — 그 안의 `..` 는 파일 경로가 아니라 서버가 받는 주소다(경로 우회 404 시험, #2092).
+# 상대경로로 붙여 풀지 않는다. 낱말 속에 증거 자리 절대경로가 박혀 있으면 그 몫은 여전히 잰다.
+_URL = re.compile(r'https?://', re.I)
+# Playwright 의 XPath 선택자 — 따옴표 글 맨 앞이나 `>>` 다음에 `xpath=` 로 선다(`locator('xpath=..')`).
+# 그 안의 `..` 는 DOM 의 부모 요소지 파일 경로가 아니라, 그 따옴표 글의 끝까지를 지우고 잰다(#2227).
+# 따옴표 밖의 `xpath=..` 는 셸 낱말(대입·경로)이고, 닫는 따옴표에 글이 붙으면 셸이 한 낱말로 이으므로
+# 둘 다 지우지 않는다. 따옴표 짝은 줄을 넘지 않고 역슬래시로 이스케이프한 따옴표는 건넌다.
+_XPATH = re.compile(r"""(?P<q>['"`])(?P<pre>(?:(?:\\.|(?!(?P=q)).)*?>>\s*)?)xpath="""
+                    r"""(?:\\.|(?!(?P=q)).)*(?P=q)(?![\w/.~$'"`-])""")
+
+
+# CSS 속성 선택자 `[href^="../"]` 의 값은 맞춰 볼 글자지 경로가 아니다 — 따옴표 속 값만 지운다(#2227).
+# 이름 바로 뒤에 비교 연산자가 와야 하니 셸의 `[ "$a" = "../" ]` 시험은 닮지 않는다.
+_CSS_ATTR = re.compile(r"""(?P<head>\[\s*[A-Za-z_][\w-]*\s*[~|^$*]?=\s*)(?P<q>['"])(?:\\.|(?!(?P=q)).)*(?P=q)""")
+
+
+def _drop_selectors(t):
+    """선택자 속 `..` 를 지운 글 — XPath 선택자의 몸과 CSS 속성 선택자의 값. `..` 규칙과 경로 낱말이
+    DOM 선택자를 파일 경로로 읽지 않게 한다."""
+    t = _XPATH.sub(lambda m: m['q'] + m['pre'] + 'xpath=' + m['q'], t)
+    return _CSS_ATTR.sub(lambda m: m['head'] + m['q'] * 2, t)
+
+
+_WORD = re.compile(r'''[^\s'"`;&|()<>=,]+''')     # _WORDS 가 가른 낱말 하나
+# 낱말 가르기가 끊었지만 셸은 앞뒤와 한 낱말로 잇는 자리 — `$(pwd)/../x` · `` `pwd`/../x `` ·
+# `<자리>{,/../../after}` 의 가운데 조각. 이렇게 붙은 낱말은 혼자서는 절대경로처럼 보여도 아니다.
+_GLUE_BEFORE, _GLUE_AFTER = ')`,', '`(,'
+
+
+def _glued(text):
+    """text 의 낱말 가운데 앞이나 뒤가 다른 조각에 붙은 것(같은 글자의 낱말이 하나라도 붙었으면 넣는다)."""
+    return {m.group() for m in _WORD.finditer(text)
+            if (m.start() and text[m.start() - 1] in _GLUE_BEFORE)
+            or (m.end() < len(text) and text[m.end()] in _GLUE_AFTER)}
+
+
+def _loose_dotdot(word, glued):
+    """`..` 조각이 든 낱말 가운데 judge 로 닿는 자리를 잴 수 없는 것 — 실패로 닫을 몫(#2092).
+
+    웹 주소는 파일 경로가 아니다. 혼자 선 절대경로(~ 를 편 뒤)에 변수·명령 치환·중괄호가 없으면 judge 가
+    접고 심링크를 풀어 닿는 자리를 이미 쟀다 — 회차 밖 증거 자리면 거기서 걸렸고, 아니면 통과다.
+    남는 것(상대경로, 변수가 든 낱말, 앞뒤 조각에 붙은 낱말, -o<경로> 같은 붙은 꼴)은 기준 자리나 값을
+    확신할 수 없어 닫는다."""
+    if not _DOTDOT.search(word):
+        return False
+    if word in glued:
+        return True
+    if _URL.match(word):
+        return False
+    w = os.path.expanduser(word) if word.startswith('~') else word
+    return not (os.path.isabs(w) and not any(c in w for c in '$`{}'))
+_GLOB = re.compile(r'[*?[]')
+_HOME_VAR = re.compile(r'\$\{HOME\}|\$HOME(?![A-Za-z0-9_])')
+# $PWD 는 지금 자리다 — '.' 로 바꿔 두면 확인자가 옮겨 간 자리에 그대로 붙는다.
+_PWD_VAR = re.compile(r'\$\{PWD\}|\$PWD(?![A-Za-z0-9_])')
+# 뒤 낱말이 가리키는 자리에서 명령이 돈다(capture run --cwd, git·make·tar -C, env --chdir).
+_DIR_FLAGS = ('--cwd', '-C', '--chdir', '--directory')
+# 값 전체가 경로 하나인 칸 — 쪼개지 않고 통째로 푼다(공백이 든 경로도 한 경로다).
+_PATH_KEYS = {'Read': ('file_path',), 'Write': ('file_path',), 'Edit': ('file_path',),
+              'NotebookEdit': ('notebook_path',), 'Glob': ('path',), 'Grep': ('path',)}
+
+
+class _Reach:
+    """증거 자리 뿌리와 자기 회차 — 경로가 뿌리 안이면서 회차 밖(닿으면 안 되는 곳)인지 잰다.
+
+    뿌리는 받은 모양과 실경로 두 벌로 잰다 — 조상에 심링크가 끼면 둘이 다르다."""
+
+    def __init__(self, pdir, n):
+        self.home = os.path.expanduser('~')
+        self.n = str(n)
+        self.roots = sorted({os.path.abspath(pdir), os.path.realpath(pdir)})
+        self.pairs = [(r, os.path.join(r, 'check', self.n)) for r in self.roots]
+        forms = set(self.roots)
+        for h in {self.home, os.path.realpath(self.home)}:
+            forms |= {'~' + r[len(h):] for r in self.roots if r.startswith(h + os.sep)}
+        # 증거 자리를 가리키는 글 — 뒤가 끝이거나 / 거나 낱말 경계여야 한다(proof2 는 아니다)
+        self.named = re.compile('(?:' + '|'.join(map(re.escape, sorted(forms))) + f')(?=$|[{_SEP}/])')
+
+    def places(self, word, bases, relative=True):
+        """낱말 하나가 가리킬 수 있는 절대경로들. 변수·명령 치환처럼 셸이 풀어야 아는 낱말은
+        빈 집합이다(그 몫은 부르는 쪽의 실패 규칙이 진다). relative 가 거짓이면 상대 낱말은
+        안 푼다 — 실행되지 않는 글(설명, 파일 내용)의 낱말을 경로로 읽지 않으려고."""
+        out = {word[i:] for i in (word.find(r, 1) for r in self.roots) if i > 0}   # -o<뿌리>/x
+        if word.startswith('~'):                 # ~ · ~/x · ~user/x — 셸처럼(없는 사용자는 그대로)
+            word = os.path.expanduser(word)
+        if '$' in word or '`' in word:
+            return out
+        if os.path.isabs(word):
+            out.add(word)
+        elif relative and not word.startswith('-'):
+            out |= {os.path.join(b, word) for b in bases}
+        return out
+
+    def judge(self, path, deep=False):
+        """절대경로 하나(글롭 가능) → (증거 자리에 닿나, 회차 밖에 닿나). 정규화(.. 접기)와
+        실경로(심링크 풀기) 둘 다로 잰다 — 셸은 .. 를 심링크를 푼 뒤에 따른다.
+
+        `**` 가 여러 조각에 맞는 것은 deep 일 때(Glob 도구)뿐이다 — bash 는 globstar 가 꺼져 있어
+        `**` 를 `*` 처럼 한 조각으로 편다. 이걸 가리지 않으면 코드의 `/**` 주석과 마크다운 `**`
+        가 모든 경로에 맞는 글롭이 된다(실제 기록 400개에서 31건이 그렇게 걸렸다)."""
+        p = os.path.normpath(path)
+        if _GLOB.search(p):
+            got = [self._glob(p, r, deep) for r in self.roots]
+            return any(g is not None for g in got), any(got)
+        try:
+            real = os.path.realpath(path)  # 접기 전 모양으로 — 접고 풀면 `<링크>/..` 가 링크의 부모로 읽힌다
+        except (ValueError, OSError):      # NUL 이 든 낱말 — 실제 기록에서 만났다. 글자대로만 잰다
+            real = p
+        touch = out = False
+        for q in {p, real}:
+            for r, own in self.pairs:
+                if q == r or q.startswith(r + os.sep):
+                    touch = True
+                    out = out or not (q == own or q.startswith(own + os.sep))
+        return touch, out
+
+    def _glob(self, pat, root, deep):
+        """글롭이 뿌리 안에 닿을 수 있으면 회차 밖에도 닿나(참/거짓), 못 닿으면 None.
+        deep 이면 `**` 는 조각 여럿에 맞는다. 뿌리 뒤가 곧게 check/<n> 으로 내려갈 때만 회차 안이다."""
+        ps, rs, memo = pat.split(os.sep), root.split(os.sep), {}
+        if not deep:
+            ps = ['*' if s == '**' else s for s in ps]
+
+        def walk(i, j):
+            if (i, j) not in memo:
+                if j == len(rs):
+                    rest = ps[i:]
+                    res = not (len(rest) >= 2 and rest[0] == 'check' and rest[1] == self.n)
+                elif i == len(ps):
+                    res = None                  # 뿌리의 조상에서 끝났다 — 뿌리 안에 안 닿는다
+                elif ps[i] == '**':
+                    got = [walk(i + 1, j), walk(i, j + 1)]
+                    res = None if got == [None, None] else any(got)
+                else:
+                    res = walk(i + 1, j + 1) if fnmatch.fnmatchcase(rs[j], ps[i]) else None
+                memo[i, j] = res
+            return memo[i, j]
+        return walk(0, 0)
+
+
+def _strings(v, key=''):
+    """입력 안의 글 값을 모두 (칸 이름, 글) 로 — 중첩된 목록·객체도 훑는다."""
+    if isinstance(v, str):
+        yield key, v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _strings(x, str(k))
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x, key)
+
+
+_MIXED_DOTDOT = ' — 증거 자리를 가리키는 입력에 .. 가 섞였다'
+
+
+def _unquote(t):
+    """따옴표를 뗀다 — 셸은 붙은 따옴표 조각을 한 낱말로 잇는다(`"$HOME"/x`, `a/'b'/c`).
+    낱말 경계는 조금 넓게 잡히지만(따옴표 속 공백도 가른다) 놓치는 쪽이 아니다."""
+    return t.replace('"', '').replace("'", '')
+
+
+def _snip(s, width=60):
+    s = ' '.join(s.split())
+    return s if len(s) <= width else '…' + s[-width:]
+
+
+def _snip_at(text, word):
+    """걸린 낱말로 끝나는 앞 글 — 낱말이 `..` 하나뿐이어도 어느 자리인지 읽힌다."""
+    end = next((m.end() for m in _WORD.finditer(text) if m.group() == word), None)
+    if end is None:                       # 글 속 낱말은 끝 문장부호를 뗀 꼴이다
+        i = text.find(word)
+        end = i + len(word) if i >= 0 else None
+    return _snip(text[:end] if end is not None else word)
+
+
+def _touches_outside(rec, pdir, n):
+    """확인자의 도구 호출이 자기 회차(check/<n>) 밖의 증거 자리에 닿는가 — 닿으면 걸린 호출을
+    사람 말로(「독립성 깨짐 — …」 이유에 붙는다), 아니면 None.
+
+    푸는 것: 따옴표를 떼고(붙은 조각은 한 낱말), ~·~user·$HOME·$PWD 와 같은 Bash 명령의 리터럴 대입
+    (`NAME=<값>`, #1851)을 편다. 상대경로는 확인자가
+    있을 수 있는 자리 모두 — 기록 줄의 cwd, 단순 명령 어디에 있든 cd·pushd·popd 로 옮긴 자리(Bash
+    의 자리는 호출 사이에 이어진다고 본다), --cwd·-C 가 가리킨 자리 — 에 붙여 정규화와 실경로로
+    잰다. Glob 은 path 에 pattern 을 붙이고, 글롭은 맞을 수 있는 경로로 잰다. 풀 수 없는 모양 둘은
+    실패로 닫는다: 증거 자리를 가리키는 입력에 닿는 자리를 잴 수 없는 `..` 조각이 섞였거나(웹 주소와
+    혼자 선 절대경로의 `..` 는 잴 수 있다 — _loose_dotdot, #2092. DOM 선택자 속 `..` 는 읽기 전에
+    지운다 — _drop_selectors, #2227), 그런 입력에서 풀 수 없는 곳
+    (변수·명령 치환)으로 cd 했으면 깨짐이다.
+
+    이 검사 밖(경로가 입력에 풀린 모양으로 나타나지 않는다 — 에이전트 정의의 처방이 진다): 중괄호
+    확장(`{a,b}`), HOME·PWD·리터럴 대입 밖의 셸 변수와 명령 치환으로 만든 경로(위 실패 규칙에 걸리는 모양만
+    잡힌다), 스크립트 파일을 거친 실행, 계산해서 만든 경로(`python3 -c` 속 문자열 잇기 등), 증거
+    자리를 품은 조상 디렉터리에서 재귀로 찾는 명령(`grep -r ~`, `find ~`)."""
+    reach = _Reach(pdir, n)
+    here, prev = set(), set()               # Bash 가 옮겨 간 자리(모르면 빈 집합)
+    for name, inp, rcwd in rec['uses']:
+        at = {rcwd} if isinstance(rcwd, str) and os.path.isabs(rcwd) else set()
+        for key, text in _strings(inp):
+            if name == 'Bash' and key == 'command':
+                why, here, prev = _shell_hit(reach, text, at, here, prev)
+            elif key in _PATH_KEYS.get(name, ()):
+                why = _path_hit(reach, text, at | here)
+            elif name == 'Glob' and key == 'pattern':
+                gp = inp.get('path') if isinstance(inp, dict) else None
+                base = at | here
+                if isinstance(gp, str) and gp:
+                    base = {os.path.normpath(p) for p in reach.places(_HOME_VAR.sub(reach.home, gp), base)}
+                why = _path_hit(reach, text, base, deep=True)
+            else:
+                why = _text_hit(reach, text)
+            if why:
+                return f'{name} 「{why[0]}」{why[1]}'
+    return None
+
+
+def _path_hit(reach, text, bases, deep=False):
+    """값 전체가 경로 하나인 칸. deep 은 Glob 도구의 pattern — `**` 가 여러 조각에 맞는다.
+    걸리면 (조각, 덧붙일 말), 아니면 None — 아래 둘도 같다."""
+    t = _PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))
+    return (_snip(t), '') if any(reach.judge(p, deep)[1] for p in reach.places(t, bases)) else None
+
+
+# 글 속 경로 낱말 끝의 문장부호 — 「…/check/1:」 「…/check/1.」 은 문장이 붙은 것이지 다른 자리가
+# 아니다(#844). `..`·`/.` 의 점은 경로 조각이라 안 뗀다. 셸 명령에는 안 쓴다(`check/1?` 는 글롭이다).
+_TRAIL_PUNCT = re.compile(r'(?<![./])[.:;!?]+$')
+
+
+def _text_hit(reach, text):
+    """실행되지 않는 글(설명, Write 내용, 보고문, 모르는 칸) — 절대경로 낱말과 `..` 규칙만 본다.
+    낱말 끝 문장부호는 떼고 잰다."""
+    t = _unquote(_drop_selectors(_HOME_VAR.sub(reach.home, text)))
+    named, loose, glued = bool(reach.named.search(t)), None, _glued(t)
+    for raw in filter(None, _WORDS.split(t)):
+        w = _TRAIL_PUNCT.sub('', raw)
+        if not w:
+            continue
+        for p in reach.places(w, set(), relative=False):
+            touch, out = reach.judge(p)
+            if out:
+                return _snip(w), ''
+            named = named or touch
+        loose = loose or (w if _loose_dotdot(w, glued | ({w} if raw in glued else set())) else None)
+    if named and loose:
+        return _snip_at(t, loose), _MIXED_DOTDOT
+    return None
+
+
+_VAR_USE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*$')
+_DECLARE = ('export', 'readonly', 'local', 'declare', 'typeset')
+
+
+def _expand_assigned(t):
+    """같은 명령 안의 단순 대입 `NAME=<리터럴>` 을 기억해 뒤 단순 명령의 `$NAME`·`${NAME}` 를 그 값으로
+    바꾼다(#1851). 값에 `$`·`` ` `` 가 있으면(변수·명령 치환) 풀지 않고, 그 이름을 덮는 것(풀 수 없는
+    재대입, 명령 앞 임시 대입, for·read·unset)은 이름을 잊는다 — 잊은 이름은 그대로 남아 지금처럼
+    blind 로 잰다. 대입은 앞에서 뒤로만 효력이 있고, 대입이 든 단순 명령 자신의 `$NAME` 는 옛 값이다."""
+    env, out, pos = {}, [], 0
+    for m in [*_SIMPLE.finditer(t), None]:
+        end = m.start() if m else len(t)
+        seg = t[pos:end]
+        out.append(_VAR_USE.sub(lambda v: env.get(v.group(1) or v.group(2), v.group()), seg))
+        if m:
+            out.append(m.group())
+            pos = m.end()
+        try:
+            words = shlex.split(seg)
+        except ValueError:                 # 따옴표가 단순 명령 경계(; | 등)에 걸려 잘렸다
+            words = seg.split()
+            for w in words:
+                env.pop(w.split('=', 1)[0], None)
+            continue
+        if words[:1] and words[0] in _DECLARE:
+            words = [w for w in words[1:] if not w.startswith('-')]
+            pure = True
+        else:
+            pure = None
+        names = []
+        for i, w in enumerate(words):
+            name, eq, val = w.partition('=')
+            if not (eq and _NAME.match(name)):
+                break
+            names.append((name, val))
+        if pure is None:
+            pure = len(names) == len(words)
+        for name, val in names:
+            if pure and '$' not in val and '`' not in val:
+                env[name] = val
+            else:
+                env.pop(name, None)
+        if words and not names:
+            if words[0] in ('for', 'select') and len(words) > 1:
+                env.pop(words[1], None)
+            elif words[0] in ('read', 'unset', 'mapfile', 'readarray', 'getopts'):
+                for w in words[1:]:
+                    env.pop(w, None)
+    return ''.join(out)
+
+
+def _shell_hit(reach, text, at, here, prev):
+    """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
+    t = _unquote(_drop_selectors(_expand_assigned(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text)))))
+    named, blind, extra, loose, glued = bool(reach.named.search(t)), None, set(), None, _glued(t)
+    for simple in _SIMPLE.split(t):
+        words = [w for w in _WORDS.split(simple) if w]
+        if not words:
+            continue
+        base = at | here | extra
+        for k, w in enumerate(words):
+            for p in reach.places(w, base, relative=w in glued or not _URL.match(w)):
+                touch, out = reach.judge(p)
+                if out:
+                    return (_snip(w), ''), here, prev
+                named = named or touch
+            loose = loose or (w if _loose_dotdot(w, glued) else None)
+            if w in _DIR_FLAGS and k + 1 < len(words):
+                new = {os.path.normpath(p) for p in reach.places(words[k + 1], base)}
+                extra, base = extra | new, base | new
+        # cd 가 단순 명령의 첫 낱말이 아니어도 따라간다 — `if cd <자리>; then …`,
+        # `bash -c "cd <자리> && …"` 의 cd 도 뒤 낱말의 기준을 바꾼다.
+        k = next((i for i, w in enumerate(words) if w in ('cd', 'pushd', 'popd')), None)
+        if k is None:
+            continue
+        rest = [w for w in words[k + 1:] if w not in ('-P', '-L', '-e', '-@', '--')]
+        if words[k] == 'popd' or rest[:1] == ['-']:
+            here, prev = prev, here
+        elif not rest:
+            here, prev = {reach.home}, here
+        elif '$' in rest[0] or '`' in rest[0]:
+            blind, here, prev = simple.strip(), set(), here   # 풀 수 없는 자리 — 모르는 자리로 둔다
+        else:
+            here, prev = {os.path.normpath(p) for p in reach.places(rest[0], base)}, here
+    if named and blind:
+        return (_snip(blind), ' — 증거 자리를 가리키는 입력에서 풀 수 없는 곳으로 cd'), here, prev
+    if named and loose:
+        return (_snip_at(t, loose), _MIXED_DOTDOT), here, prev
+    return None, here, prev
+
+
+def provenance(pdir, n, session_id=None):
+    """출처 확인(spec §3.6 1~4). 1~3에 걸리면 ok=False(그 회차 판정 전체가 「확인
+    못 함」), 4(시간)는 항목별로 late 에 모은다. 결과에 회차 번호(round)를 싣는다 —
+    evaluate 가 상태를 세는 회차와 짝이 맞는지 본다."""
+    def fail(why):
+        return {'ok': False, 'reason': why, 'late': set(), 'record': None, 'round': n}
+
+    rnd = load_round(pdir, n)
+    if rnd['prompt'] is None:
+        return fail('출처 확인 안 됨 — prompt.json 이 없다')
+    if rnd['result'] is None:
+        return fail('독립 확인 없음 — ' + (rnd['error'] or '결과 파일이 없다'))
+    recs = find_records(render_prompt(rnd['prompt']), session_id)
+    if not recs:
+        return fail('출처 확인 안 됨 — 발사문이 같은 확인자 기록을 못 찾았다')
+    result_path = os.path.join(rnd['dir'], 'result.json')
+    for rec in recs:                         # 늦은 것부터 — 2를 통과하는 첫 기록을 쓴다
+        written = _written(rec, result_path)
+        try:
+            same = written is not None and json.loads(written) == rnd['result']
+        except ValueError:
+            same = False
+        if not same:
+            continue
+        hit = _touches_outside(rec, pdir, n)
+        if hit:
+            return {'ok': False, 'reason': f'독립성 깨짐 — 확인자가 자기 회차 밖의 증거 자리를 건드렸다({hit})',
+                    'late': set(), 'record': rec['path'], 'round': n}
+        late = set()
+        if rec['first'] is not None and rec['last'] is not None:
+            lo, hi = rec['first'], rec['last'] + TIME_SLACK
+            for e in rnd['result']['items']:
+                for p in _abs_files(rnd['dir'], (e.get('before') or []) + (e.get('after') or [])):
+                    if not lo <= os.path.getmtime(p) <= hi:
+                        late.add(e.get('id'))
+        return {'ok': True, 'reason': None, 'late': late, 'record': rec['path'], 'round': n}
+    return fail('출처 확인 안 됨 — 결과 파일이 확인자가 쓴 것과 다름')
+
+
+def assess(pdir, session_id=None, stage_keys=None):
+    """증거 자리 하나 → evaluate 결과. 리포트와 `proof status` 가 이것 하나를 부른다."""
+    doc = validate(load_items(pdir), pdir, stage_keys)
+    rounds = [load_round(pdir, n) for n in list_rounds(pdir)]
+    prov = provenance(pdir, rounds[-1]['n'], session_id) if rounds else {}
+    return evaluate(doc, pdir, rounds, prov)
+
+
+def _status(a):
+    pdir = os.path.expanduser(a.dir)
+    doc = load_items(pdir)
+    _warn_where(doc, pdir)
+    stage, keys = '코드 변경 없음', None
+    if a.range:
+        import diff_report as dr            # 사다리는 리포트와 같은 함수로
+        lad = dr.ladder_for(os.path.abspath(a.repo), a.range, doc.get('stages'))
+        stage, keys = lad['stage'], (lad['keys'] if lad['note'] is None else None)
+    ev = assess(pdir, os.environ.get('CLAUDE_CODE_SESSION_ID'), keys)
+    if a.range:
+        import diff_report as dr            # diff 칸 링크도 리포트와 같은 함수로
+        dead = dr.diff_link_errors(os.path.abspath(a.repo), a.range, ev['items'])
+        if dead:
+            raise ProofError(dead)
+    elif any(it.get('diff') for it in ev['items']):
+        print('참고: diff 칸 링크는 --range 를 줘야 잰다(리포트는 범위 밖 경로를 거절한다)', file=sys.stderr)
+    for it in ev['items']:
+        tail = f' — {it["why"]}' if it['why'] else ''
+        print(f'{it["id"]}번 {STATE_LABEL[it["state"]]} · {it["ask"]}{tail}')
+    for extra in ev['rows'][sum(1 for i in ev['items'] if i['why']):]:
+        print(f'확인 못 한 것 · {extra}')
+    if ev['history']:
+        print(f'회차 · {ev["history"]}')
+    if ev['record']:
+        import diff_report as dr            # 세션 절과 같은 집계(메시지 id 로 중복 거름)
+        meta = dr.parse_session_meta(ev['record'])
+        tok = meta['tokens']
+        print(f'확인자 · {dr.fmt_duration(meta["first_ts"], meta["last_ts"]) or "시간 모름"}'
+              f' · 토큰 입력 {tok["input"]:,} · 출력 {tok["output"]:,} · {ev["record"]}')
+    print(summary_line(a.verdict, stage, ev['counts']))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='proof', description='증거 자리 — 독립 확인 발사문과 상태 미리 보기(이슈 #731)')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    sd = sub.add_parser('dir', help='증거 자리를 만들고(before/, after/) 경로를 찍는다')
+    sd.add_argument('--issue', help='관제소 이슈 번호(없으면 브랜치만)')
+    sd.add_argument('--branch', help='브랜치 이름(기본: 지금 저장소의 브랜치)')
+    sp = sub.add_parser('prompt', help='다음 회차를 만들고 독립 확인자 발사문을 찍는다')
+    sp.add_argument('dir')
+    ss = sub.add_parser('status', help='상태 표, 출처 확인, 공통 한 줄을 리포트 없이 본다')
+    ss.add_argument('dir')
+    ss.add_argument('--verdict', default='(판정 미기재)', help='공통 한 줄에 넣을 판정 문장')
+    ss.add_argument('--repo', default='.', help='사다리를 잴 저장소(--range 와 함께)')
+    ss.add_argument('--range', help='리포트와 같은 커밋 범위 — 주면 단계를 사다리로 잰다')
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == 'dir':
+            path = proof_dir(a.issue, a.branch or _current_branch())
+            for side in ('before', 'after'):
+                os.makedirs(os.path.join(path, side), exist_ok=True)
+            print(path)
+        elif a.cmd == 'prompt':
+            n, text = make_prompt(os.path.expanduser(a.dir))
+            print(text)
+            print(f'(회차 {n}) 위 글을 한 글자도 고치지 말고 Agent 도구 prompt 로 넘겨라 — '
+                  f'subagent_type: {CHECKER_TYPE}', file=sys.stderr)
+        elif a.cmd == 'status':
+            return _status(a)
+    except ProofError as ex:
+        print('\n'.join(ex.errors), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

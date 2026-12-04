@@ -1,0 +1,162 @@
+{
+ "commits": [
+  {
+   "branch": "ok-gate",
+   "issue": 1,
+   "source": "merge",
+   "subject": "ok-gate.txt"
+  },
+  {
+   "branch": "ok-skip",
+   "issue": 1,
+   "source": "merge",
+   "subject": "ok-skip.txt"
+  }
+ ],
+ "halts": {
+  "merge.halted": "<t> · 큐 5 #1 red 게이트 red — 게이트 red — 실패 2건",
+  "merge.halted.meta": "{\"issue\": 1, \"row\": 5, \"branch\": \"red\", \"reds\": 1}"
+ },
+ "logs": [
+  "[머지 완료] ok-skip → develop --no-ff (<sha>) — push 는 배치 규칙대로",
+  "[커밋 기록] 1건",
+  "[머지 완료] ok-gate → develop --no-ff (<sha>) — push 는 배치 규칙대로",
+  "[커밋 기록] 1건",
+  "[머지 확인] 게이트 트리 ≠ 머지 트리(<sha>) — 그 사이 develop 가 움직였다. 빠진 커밋의 영향을 확인해라",
+  "[결정 필요] 게이트 트리 ≠ 머지 트리(<sha>) — 그 사이 develop 가 움직였는데 이어받을 wait:merge 후속이 없다. 머지된 develop 에서 빠진 커밋의 영향을 확인하고 결과를 답해라",
+  "[머지 실패] conflict — 충돌: 선병합 실패",
+  "[머지 실패] red — 게이트 red — 실패 2건"
+ ],
+ "notes": [
+  "merge_fail | 머지 보류: #1 held | 미커밋 변경이 머지 대상과 겹친다(held.txt) — 정리한 뒤 다시 집는다",
+  "merge_fail | 머지 충돌: #1 conflict | 충돌: 선병합 실패 / 워크트리 없음 — 수리 세션 미발사, 직접 봐야 한다",
+  "merge_fail | 머지 게이트 red: #1 red | 게이트 red — 실패 2건 / 워크트리 없음 — 수리 세션 미발사, 직접 봐야 한다"
+ ],
+ "requests": [
+  {
+   "branch": "ok-skip",
+   "detail": "<sha>",
+   "has_work": true,
+   "state": "merged"
+  },
+  {
+   "branch": "ok-gate",
+   "detail": "<sha>",
+   "has_work": true,
+   "state": "merged"
+  },
+  {
+   "branch": "held",
+   "detail": "미커밋 변경이 머지 대상과 겹친다(held.txt) — 정리한 뒤 다시 집는다",
+   "has_work": true,
+   "state": "approved"
+  },
+  {
+   "branch": "conflict",
+   "detail": "충돌: 선병합 실패",
+   "has_work": true,
+   "state": "failed"
+  },
+  {
+   "branch": "red",
+   "detail": "게이트 red — 실패 2건",
+   "has_work": true,
+   "state": "failed"
+  }
+ ],
+ "values": {
+  "conflict": [
+   false,
+   "충돌: 선병합 실패",
+   "conflict"
+  ],
+  "held": [
+   false,
+   "미커밋 변경이 머지 대상과 겹친다(held.txt) — 정리한 뒤 다시 집는다",
+   "held"
+  ],
+  "ok-gate": [
+   true,
+   "ok-gate → develop 머지 완료(<sha>)",
+   "ok"
+  ],
+  "ok-skip": [
+   true,
+   "ok-skip → develop 머지 완료(<sha>)",
+   "ok"
+  ],
+  "red": [
+   false,
+   "게이트 red — 실패 2건",
+   "gate_red"
+  ]
+ },
+ "work": [
+  {
+   "issue": 1,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "request": 1,
+    "sha": "<sha>",
+    "summary": "ok-skip → develop 머지 완료(<sha>)",
+    "verdict": "ok"
+   },
+   "state": "done"
+  },
+  {
+   "issue": 1,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "request": 2,
+    "sha": "<sha>",
+    "summary": "ok-gate → develop 머지 완료(<sha>)",
+    "verdict": "ok"
+   },
+   "state": "done"
+  },
+  {
+   "issue": 1,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "request": 3,
+    "summary": "미커밋 변경이 머지 대상과 겹친다(held.txt) — 정리한 뒤 다시 집는다",
+    "verdict": "held"
+   },
+   "state": "done"
+  },
+  {
+   "issue": 1,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "request": 4,
+    "summary": "충돌: 선병합 실패",
+    "verdict": "conflict"
+   },
+   "state": "failed"
+  },
+  {
+   "issue": 1,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "request": 5,
+    "summary": "게이트 red — 실패 2건",
+    "verdict": "gate_red"
+   },
+   "state": "failed"
+  },
+  {
+   "issue": null,
+   "kind": "merge_local",
+   "requested_by": "merge-queue",
+   "result": {
+    "reason": "머지 요청 3 의 branch 가 일과 다르다: 'other' ≠ 'held'"
+   },
+   "state": "refused"
+  }
+ ]
+}

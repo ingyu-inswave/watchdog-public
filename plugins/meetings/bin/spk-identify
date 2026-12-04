@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# spk-identify <meeting-id> — 회의 음성 화자 식별 → <dir>/speakers.json.
+# 정리 세션 step 0 에서 부른다. 회의록 정리를 절대 막지 않는다 — 어떤 실패에도
+# exit 0 (실패는 speakers.json status 와 로그로만 남긴다).
+set -u
+MID="${1:-}"
+LOG="$HOME/.watchdog/spk-identify.log"
+VENV_PY="$HOME/.watchdog/spk-venv/bin/python"
+log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
+
+[ -n "$MID" ] || { log "인자 없음"; exit 0; }
+[ -x "$VENV_PY" ] || { log "venv 없음: $VENV_PY"; exit 0; }
+
+cd "$(dirname "$(readlink -f "$0")")/.." || { log "작업 디렉토리 이동 실패"; exit 0; }
+if PYTHONPATH=. "$VENV_PY" -c "
+import sys, json, os, traceback
+from spk import identify
+mid = sys.argv[1]
+try:
+    identify.run(mid)
+except Exception:
+    d = os.path.join(os.path.expanduser('~/.watchdog/meetings'), mid)
+    if os.path.isdir(d):
+        # 다른 쓰기와 같이 원자적으로 — 부분 기록된 speakers.json 을 남기지 않는다
+        p = os.path.join(d, 'speakers.json')
+        with open(p + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump({'status': 'error', 'error': traceback.format_exc()[-400:]}, f,
+                      ensure_ascii=False)
+        os.replace(p + '.tmp', p)
+    raise
+" "$MID" >> "$LOG" 2>&1; then
+  log "완료: $MID"
+else
+  log "실패: $MID (speakers.json status 참조)"
+fi
+exit 0
