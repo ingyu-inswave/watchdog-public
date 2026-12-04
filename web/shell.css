@@ -2928,6 +2928,12 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   /* 단추 둘(「멈추는 중」 — 멈춤 취소·세션 끄기)이면 첫 줄에 초 칸 자리가 안 남아 초 글이 이름 위로 넘쳤다(합격 측정 D6) — 초는 제 줄로 */
   #sessionchat .now.two{grid-template-areas:"k . acts" "sec sec sec" "d d d";grid-template-rows:var(--row) auto auto}
   #sessionchat .now.two .sec{justify-self:start}
+  /* 폰 바닥 칸이 화면 1/4 을 먹었다(이슈 #2333) — 지금 줄 글자는 보조 글 크기(단추는 `.btn` 제 크기 그대로)이고, 단추가 없는 상태
+     (쉬는 중·꺼짐 등)는 누를 것이 없으니 터치 줄 높이(48px)도 두 줄 쪼개기도 버리고 이름·설명·초를 한 줄에 둔다. 설명이 길면 그 칸
+     안에서 줄을 바꾼다 — 자르지 않는다. 단추가 있는 상태(작업 중 [멈춤] 등)는 위 두 줄 꼴과 누름 높이를 그대로 쓴다 */
+  #sessionchat .now{font-size:var(--fs-meta)}
+  #sessionchat .now:not(:has(.acts)){grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"k d sec";grid-template-rows:auto;
+    min-height:0;padding-bottom:0;align-items:baseline}
 }
 /* 배경 서브에이전트 줄(결정 47) — 지금 줄 바로 아래 */
 #sessionchat .sc-subslot{display:contents}

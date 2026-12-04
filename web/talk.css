@@ -13,6 +13,18 @@
 #sessionchat.talk .ln.mine .lad{justify-content:flex-end}
 #sessionchat.talk .ln.say{margin:calc(var(--zk,1px) * 4) 0;font-size:var(--fs-body)}
 #sessionchat.talk .ln.say .who{display:block;font-size:var(--fs-meta);font-weight:400;color:var(--muted)}
+/* 좁은 창(#2335) — 세션 글·패널 밖 글(터미널 글·다른 세션 글·접힌 글 몸)은 아이콘·이름표·시각을 한 줄에 두고 본문은 그 아래
+   전체 폭이다. 세 칸 격자는 그대로 두고 가운데 `<div>` 를 `display:contents` 로 풀어 이름표만 가운데 칸에, 나머지(본문)는
+   세 칸을 다 쓴다 — 폰 390 에서 아이콘 열 40px·시각 열 약 60px 를 본문이 돌려받는다(본문 295→358px, 실측). 도구 줄·묶음 머리·
+   내 말풍선·넓은 창은 그대로다 */
+@media (max-width:767px){
+  #sessionchat.talk .ln.say,#sessionchat.talk .ln.other{grid-template-areas:"ic who tm"}
+  #sessionchat.talk .ln.say>div,#sessionchat.talk .ln.other>div{display:contents}
+  #sessionchat.talk .ln.say>:first-child,#sessionchat.talk .ln.other>:first-child{grid-area:ic}
+  #sessionchat.talk .ln.say .who,#sessionchat.talk .ln.other .who{grid-area:who;min-width:0}
+  #sessionchat.talk .ln.say>time,#sessionchat.talk .ln.other>time{grid-area:tm}
+  #sessionchat.talk .ln.say>div>:not(.who),#sessionchat.talk .ln.other>div>:not(.who){grid-column:1/-1;min-width:0}
+}
 
 #sessionchat.talk .ln.hist{color:var(--muted);font-size:var(--fs-code)}
 #sessionchat.talk .ln.hist .tx{min-width:0;overflow-wrap:anywhere}

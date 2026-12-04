@@ -125,3 +125,18 @@ def test_phone_stopping_line_puts_the_seconds_on_their_own_row():
     assert "sec" not in first and "k" in first and "acts" in first and any("sec" in r for r in rest)
     assert ('\n#sessionchat .now{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;'
             'grid-template-areas:"k d sec acts";') in ui.CSS
+
+
+def test_phone_now_line_without_buttons_is_one_short_row():
+    """이슈 #2333 — 폰 바닥 칸의 지금 줄이 「쉬는 중」 / 「HH:MM:SS 턴 끝 — …」 두 줄에 첫 줄 48px(터치 `--row`)을 써서 바닥 칸이
+    화면 1/4 을 먹었다. 폰에서 지금 줄 글자는 보조 글 크기이고, 단추가 없는 지금 줄은 이름·설명·초 한 줄(높이는 글 높이)이다.
+    단추가 있는 줄(`.now` 기본 폰 규칙)은 첫 줄 `var(--row)` 누름 높이를 그대로 둔다."""
+    body = _phone_now_block()
+    assert "#sessionchat .now{font-size:var(--fs-meta)}" in body
+    rule = body[body.index("#sessionchat .now:not(:has(.acts)){"):]
+    rule = rule[:rule.index("}")]
+    rows = re.findall(r'"([^"]*)"', re.search(r'grid-template-areas:((?:"[^"]*"\s*)+)', rule).group(1))
+    assert rows == ["k d sec"]
+    assert "grid-template-rows:auto" in rule and "min-height:0" in rule
+    base = body[body.index("#sessionchat .now{grid-template-columns"):]
+    assert "grid-template-rows:var(--row) auto" in base[:base.index("}")]
