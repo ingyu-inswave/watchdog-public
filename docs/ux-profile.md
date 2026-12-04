@@ -24,6 +24,7 @@
 
   2026-10-20 에 돌린 값은 `/infra/claude` 30일, `/`·`/issues`·`/issues/N` 28일, `/merge`·`/decisions` 25일, `/code` 21일, `/search` 19일이었다.
 - 고치기 화면(`/settings/menu`)이 보이는 「30일 연 날」의 정본은 `menu_days.open_days` 다(이슈 #1647 설계 6.7) — 위 awk 는 상태·토큰·headless 를 거르지 않는 탐색용이라 그 수와 다를 수 있다.
+- 키 사용 날(이슈 #2346): `<관제소>/bin/key-days` 가 최근 30일 키별로 쓴 날 수를 낸다(`--days N`, `--json`). 세는 키는 `g`+간 곳(`g → /issues`), `;` 표지, `r` 글 칸, `?` 이 화면 키, 결정 숫자 답이다. 위 화면 연 날과 같은 까닭으로 누름 횟수는 적지 않는다. 기록은 2026-12-04 판부터라 그 앞은 0 이고, `;`·`r` 은 키보드 층(#2345)이 그 키를 만든 날부터 센다. 라이브 트래커에 읽기 전용으로 붙으니 사본을 뜨지 않고 돌려도 된다.
 - `~/.watchdog/tracker.db`: 이슈·회차·결정·로그. 라이브 파일에는 읽기 전용 연결로 사본을 뜰 때만 붙는다: `sqlite3 "file:$HOME/.watchdog/tracker.db?mode=ro" ".backup <출력 자리>/data.db"`. 시안과 질의는 사본에서 한다.
 - `~/.watchdog/reports/<이슈>/` 의 결과 리포트 HTML(읽기만).
 - 이 저장소의 `specs/`·`docs/`·코드.

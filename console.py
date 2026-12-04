@@ -108,6 +108,7 @@ import hotkeys  # noqa: E402
 import mymenu  # noqa: E402
 import mymenu_page  # noqa: E402 — 내 메뉴 고치기 화면·저장·셈 JSON(이슈 #1647)
 import keys_page  # noqa: E402
+import keyuse  # noqa: E402 — 키 사용 날 기록(이슈 #2346)
 import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
 import tracker  # noqa: E402
@@ -2391,6 +2392,10 @@ POST_ROUTES = routes.Registry([
     # urlencoded 로 보낸다. 세 표를 한 거래로 쓰고 `{"ok": true}`. 사람 칸은 `auth.acting_user()`(개인 모드 NULL).
     routes.Route("POST", "exact", "/search/open", "_post_search_open",
                  auth="field", body="form", resp="json", max_bytes=16 * 1024, name="/search/open"),
+    # 키 사용 날(이슈 #2346) — `keys.js` 가 sendBeacon(FormData)으로 키 이름 하나를 보낸다. 사람·날·키마다 한 행
+    # (`keyuse.record`, 같은 날 두 번째부터는 아무 일 없음). 사람 칸은 `auth.acting_user()`(개인 모드 0).
+    routes.Route("POST", "exact", "/keys/used", "_post_keys_used",
+                 auth="field", body="form", resp="json", max_bytes=4 * 1024, name="/keys/used"),
     # 「지금 받기」(이슈 #1374 — spec 5.3) — 받기가 끝날 때까지 기다린 뒤 303 으로 `back` + `fetched=`. 팀 모드는 404.
     routes.Route("POST", "exact", "/code/fetch", "_post_code_fetch",
                  auth="field", body="form", resp="html", name="/code/fetch"),
@@ -5664,6 +5669,31 @@ class Handler(BaseHTTPRequestHandler):
                 searchrecent.record_open(auth.acting_user(), row, one("q"), one("rank"), sid=one("sid"),
                                          act=one("act") or "open")
                 code, obj = 200, {"ok": True}
+            except ValueError as e:
+                code, obj = 400, {"error": f"기록하지 않았다: {e}"}
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_keys_used(self, u, length):
+        """POST /keys/used — 키 사용 날 한 줄(이슈 #2346). 토큰은 본문 필드다. 본문은 multipart(`sendBeacon(FormData)`)
+        또는 urlencoded. 응답 JSON 은 beacon 이 읽지 않는다 — 대체 길(fetch)과 시험이 읽는다."""
+        data = self.rfile.read(length) if length else b""
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.startswith("multipart/form-data"):
+            form, _files = issue_file.parse_multipart(data, ctype)
+            form = form or {}
+        else:
+            form = urllib.parse.parse_qs(data.decode("utf-8", "replace"))
+
+        def one(k):
+            return (form.get(k) or [""])[0]
+        if not auth.form_ok(one("token")):
+            code, obj = 403, {"error": "토큰 불일치"}
+        else:
+            try:
+                new = keyuse.record(auth.acting_user(), one("key"))
+                code, obj = 200, {"ok": True, "new": new}
             except ValueError as e:
                 code, obj = 400, {"error": f"기록하지 않았다: {e}"}
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",

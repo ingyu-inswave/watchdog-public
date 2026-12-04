@@ -183,7 +183,7 @@
     /* 보이는 버튼만(이슈 #1077 숫자 키 가드) — 행 안의 접힌 단계 패널(/sessions)에 든 결정 버튼도
        선택자에 걸린다. 첫 일치를 그냥 누르면 사람이 보지 않은 결정에 답이 간다. */
     var bs=r.row.querySelectorAll(sel);
-    for(var i=0;i<bs.length;i++)if(shown(bs[i])){submitForm(bs[i]);return;}
+    for(var i=0;i<bs.length;i++)if(shown(bs[i])){submitForm(bs[i]);return true;}
   }
   /* ↑↓←→(이슈 #1077) — 처리했으면 true, 아니면 false 를 돌려 브라우저 기본(스크롤)에 맡긴다.
      포커스가 본문이나 항목·탭 줄 안일 때만 걷는다. 메뉴가 열렸거나 방향키를 제 것으로 쓰는 부품이
@@ -443,12 +443,39 @@
   function chord(c){
     var a=document.querySelector('a.ditem[data-hk="'+c+'"]');
     if(!a)return;
+    used(goKey(a));
     /* 드로어 바로가기(target=_blank, 이슈 #1015)는 새 탭 — 관제소 탭을 갈아 치우지 않는다.
        keydown 은 사용자 동작이라 팝업 차단에 안 걸린다. */
     if(a.target==='_blank')window.open(a.href,'_blank','noopener');
     else location.href=a.href;
   }
   function go(u){location.href=window.__off?window.__off(u):u;}
+  /* 키 사용 날(이슈 #2346) — 세는 키(`g`+간 곳·`;`·`r`·`?`·숫자 답)를 쓴 날에 한 번 POST /keys/used. 지표는 쓴 날
+     수라(ux 프로필 2절) 같은 날 같은 키는 이 브라우저가 한 번만 보낸다(localStorage wd.keyuse). 서버도 같은 날 두 번째는
+     버린다(keyuse.record). 보내기가 실패해도 키 동작은 그대로다 — 다만 그날 그 키는 다시 보내지 않아 하루가 빠질 수 있다
+     (가벼운 기록이라 받아들인다). 같은 날 표시는 브라우저 하나에 하나라 한 브라우저를 두 사람이 쓰면 둘째 사람의 그날이 빠진다. */
+  function today(){var d=new Date();return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);}
+  function goKey(a){
+    var u;try{u=new URL(a.href,location.href);}catch(e){return '';}
+    if(u.origin!==location.origin)return 'g:'+u.origin+u.pathname;   /* 드로어 바깥 바로가기(#1015) */
+    var p=u.pathname;if(WDB&&(p===WDB||p.indexOf(WDB+'/')===0))p=p.slice(WDB.length)||'/';
+    return 'g:'+p;
+  }
+  function used(k){
+    if(!k)return;
+    try{
+      var day=today(),m=null;
+      try{m=JSON.parse(localStorage.getItem('wd.keyuse')||'null');}catch(e){m=null;}
+      if(!m||m.d!==day)m={d:day,k:{}};
+      if(m.k[k])return;
+      var t=document.querySelector('[data-token]'),f=new FormData();
+      f.append('token',t?t.getAttribute('data-token'):'');f.append('key',k);
+      var url=WDB+'/keys/used',ok=false;
+      try{ok=navigator.sendBeacon&&navigator.sendBeacon(url,f);}catch(e){ok=false;}
+      if(!ok){try{fetch(url,{method:'POST',body:f,credentials:'same-origin',keepalive:true});}catch(e){}}
+      m.k[k]=1;try{localStorage.setItem('wd.keyuse',JSON.stringify(m));}catch(e){}
+    }catch(e){}
+  }
   /* 검색 창(#1409, window._sw — 셸 번들의 searchwin.js). 창이 없는 화면(셸 밖)이면 /search 로 간다 */
   function openSearch(){if(window._sw)window._sw.open();else go(WDB+'/search');}
   function disarm(){pend=0;document.body.classList.remove('hk-g');if(timer){clearTimeout(timer);timer=null;}}
@@ -521,7 +548,7 @@
         case 'z':e.preventDefault();zen(!zenOn());break;   /* 집중 보기(#1179) — Esc 로도 푼다 */
         /* 대화 면 도구 보기 돌리기(#2245 판단 4) — 대화 면이 아니면 막지 않는다(코드 화면의 o 는 annot.js 몫). 한글 ㅐ 도 ch() 가 KeyO 로 */
         case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;
-        case '?':e.preventDefault();showHelp();break;   /* 이 화면의 키 겹침(#1077) — 전체는 그 안의 /keys 링크 */
+        case '?':e.preventDefault();showHelp();used('?');break;   /* 이 화면의 키 겹침(#1077) — 전체는 그 안의 /keys 링크 */
         case '[':e.preventDefault();subtab(-1);break;
         case ']':e.preventDefault();subtab(1);break;
         /* 결정 행 답(이슈 #404 R14) — d 는 form.def(기본값), u 는 form.rev
@@ -531,8 +558,11 @@
         case 'u':e.preventDefault();answerRow('form.rev button[type=submit]');break;
         /* 「현 상태 유지」(.sq)는 번호가 없다(이슈 #1326 결정 12) — 숫자 키가 그 단추를 누르지 않는다 */
         case '1':case '2':case '3':case '4':case '5':case '6':case '7':case '8':case '9':
-          e.preventDefault();answerRow('button[name=opt][value="'+c+'"]:not(.sq)');break;
+          e.preventDefault();if(answerRow('button[name=opt][value="'+c+'"]:not(.sq)'))used('num');break;
       }
+      /* `;` 표지·`r` 글 칸(키보드 층 #2345 가 만든다) — 이 switch 가 받아 막은 키면 쓴 날로 센다(#2346). 그 키가
+         여기 말고 다른 자리에서 처리되면 그 자리가 window._keyActs.used(';') 를 부른다. */
+      if(e.defaultPrevented&&(c===';'||c==='r'))used(c);
     }catch(err){if(window.console)console.warn('keys',err);}
   });
   /* Shift 두 번(#1409 결정 2·23) — 창이 닫혀 있으면 검색 창을 열고, 열려 있으면 「사본까지」를 켜고 끈다. 판정(350ms·사이에
@@ -556,7 +586,8 @@
     rowOf:rowHolding,
     linkOf:linkOf,
     ch:ch,
-    newIssue:newIssue
+    newIssue:newIssue,
+    used:used   /* 키 사용 날(#2346) — 키 이름 ';'·'r'·'?'·'num'·'g:<간 곳>' */
   };
   /* n 으로 넘어온 /issues#new — 도착 즉시 제목 입력에 포커스하고 해시를
      지운다(새로고침마다 다시 포커스되지 않게 — TOAST_URL_JS 와 같은 논거). */

@@ -166,3 +166,93 @@ def test_other_repo_judged_against_its_origin_base(conn, repo, tmp_path,
     batch.resume_on_push(tip=repo["c2"])
     assert launched == [a]
     assert tracker.get(conn, b)["tags"] == "wait:push"
+
+
+# ── 이슈 #2248 — 자기 머지 기록이 없으면 확인 대상(선행·조상)의 머지로 판정한다 ──
+# #2246 은 #2244 의 후속(parent_id)으로 `wait:push` 에 걸렸는데 머지는 #2244 이름으로 올라가, 자기 기록만 보던
+# 판정이 「기록 없음 → 깨운다」로 흘러 #2244 머지가 없는 push 두 번(배치·팀원)에 빈 회차가 떴다.
+
+def test_child_waits_for_parent_merge(conn, repo, launched):
+    parent = tracker.create(conn, "머지한 판", size="M")
+    _merged(conn, parent, repo["c3"])
+    child = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+                           parent_id=parent)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])             # 부모 머지 없는 push
+    assert n == 0 and launched == []
+    assert tracker.get(conn, child)["tags"] == "wait:push"
+    waits = [e["text"] for e in tracker.logs(conn, child)
+             if e["text"].startswith("[push 재개 대기]")]
+    assert len(waits) == 1
+    assert repo["c3"][:10] in waits[0] and f"#{parent}" in waits[0]
+
+
+def test_child_wakes_when_parent_merge_pushed(conn, repo, launched):
+    parent = tracker.create(conn, "머지한 판", size="M")
+    _merged(conn, parent, repo["c2"])
+    child = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+                           parent_id=parent)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [child]
+
+
+def test_nearest_merged_ancestor_decides(conn, repo, launched):
+    """머지 없는 중간 후속을 건너 가장 가까운 「머지한 조상」을 본다 — 더 먼 조상의 옛 머지(c1, 이미 push)가 아니다."""
+    root = tracker.create(conn, "옛 판", size="M")
+    _merged(conn, root, repo["c1"])
+    mid = tracker.create(conn, "머지한 판", size="M", parent_id=root)
+    _merged(conn, mid, repo["c3"])
+    hop = tracker.create(conn, "머지 없는 후속", size="M", parent_id=mid)
+    leaf = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+                          parent_id=hop)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and tracker.get(conn, leaf)["tags"] == "wait:push"
+
+
+def test_own_merge_beats_parent(conn, repo, launched):
+    """자기 머지가 있으면 그것이 확인 대상이다 — 부모의 안 실린 머지로 막지 않는다."""
+    parent = tracker.create(conn, "부모", size="M")
+    _merged(conn, parent, repo["c3"])
+    child = tracker.create(conn, "자기 판", tags="wait:push", size="M",
+                           parent_id=parent)
+    _merged(conn, child, repo["c2"])
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [child]
+
+
+def test_dep_merge_decides(conn, repo, launched):
+    """부모 없이 확정 선행으로 건 확인 이슈 — 선행의 머지가 실린 push 에만 깬다."""
+    target = tracker.create(conn, "머지할 판", size="M")
+    _merged(conn, target, repo["c3"])
+    iid = tracker.create(conn, "라이브 확인", tags="wait:push", size="M")
+    assert tracker.add_dep(conn, iid, target) is None
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and tracker.get(conn, iid)["tags"] == "wait:push"
+    assert any(f"#{target}" in e["text"] for e in tracker.logs(conn, iid)
+               if e["text"].startswith("[push 재개 대기]"))
+
+
+def test_proposed_dep_is_not_a_target(conn, repo, launched):
+    """제안 선행(proposed=1)은 아직 사람이 확정하지 않은 줄이라 확인 대상이 아니다 — 머지 재개와 같은 선."""
+    target = tracker.create(conn, "제안만 된 선행", size="M")
+    _merged(conn, target, repo["c3"])
+    iid = tracker.create(conn, "CI 만 본다", tags="wait:push", size="M")
+    conn.execute("INSERT INTO issue_dep(issue_id, dep_id, created, proposed) "
+                 "VALUES (?,?,?,1)", (iid, target, tracker._now()))
+    conn.commit()
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [iid]
+
+
+def test_parent_without_merge_wakes_as_before(conn, repo, launched):
+    parent = tracker.create(conn, "머지 없는 부모", size="M")
+    child = tracker.create(conn, "CI 만 본다", tags="wait:push", size="M",
+                           parent_id=parent)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [child]

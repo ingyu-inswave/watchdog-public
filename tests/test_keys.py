@@ -305,8 +305,8 @@ def test_keys_js_contract_strings():
             "('form.rev button[type=submit]');break;") in js
     assert ("case '1':case '2':case '3':case '4':case '5':case '6':"
             "case '7':case '8':case '9':\n"
-            "          e.preventDefault();answerRow"
-            "('button[name=opt][value=\"'+c+'\"]:not(.sq)');break;") in js
+            "          e.preventDefault();if(answerRow"
+            "('button[name=opt][value=\"'+c+'\"]:not(.sq)'))used('num');break;") in js   # 답이 나갔을 때만 센다(#2346)
 
 
 def test_keys_js_two_pane_rules():

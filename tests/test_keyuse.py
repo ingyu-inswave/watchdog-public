@@ -1,0 +1,310 @@
+"""관제소 키 사용 날 기록(이슈 #2346) — `keyuse.py`·`POST /keys/used`·`bin/key-days`·`web/keys.js` 의 보내기.
+
+지표는 원시 누름 횟수가 아니라 키별 「쓴 날 수」다(ux 프로필 2절). 그래서 그물은 셋을 잰다 — 같은 날 같은 키는
+한 행(서버)·한 번 보냄(브라우저), 날이 바뀌면 다시 센다, 세는 키 말고는 표에 쌓이지 않는다. 날짜는 늘 오늘에서 잰
+상대 날이다(고정 날짜를 박지 않는다).
+"""
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+
+import pytest
+
+import console
+import keyuse
+import tracker
+from helpers import LiveConsole
+
+TOKEN = "keyuse-token"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TODAY = datetime.date.today()
+
+
+def _d(n):
+    return (TODAY - datetime.timedelta(days=n)).isoformat()
+
+
+def _rows():
+    c = tracker.connect()
+    try:
+        return [tuple(r) for r in c.execute("SELECT user_id, day, key FROM key_use ORDER BY day, key")]
+    finally:
+        c.close()
+
+
+# ── 키 이름 ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("k", [";", "r", "?", "num", "g:/issues", "g:/issues/N", "g:https://example.org/x"])
+def test_counted_keys_are_accepted(k):
+    assert keyuse.norm_key(k) == k
+
+
+@pytest.mark.parametrize("k", ["", "j", "x", "g", "g:", "g:/a b", "num2", "<script>", "g:" + "a" * 301])
+def test_other_names_are_refused(k):
+    with pytest.raises(ValueError):
+        keyuse.norm_key(k)
+
+
+def test_labels_read_as_the_key_and_where_it_went():
+    assert keyuse.label("g:/issues") == "g → /issues"
+    assert keyuse.label("num") == "숫자 답"
+    assert keyuse.label(";") == "; 표지"
+
+
+# ── 쓰기: 사람·날·키마다 한 행 ───────────────────────────────────────────────
+
+def test_same_day_same_key_is_one_row_and_new_day_is_another():
+    assert keyuse.record(None, "?", _d(1)) is True
+    assert keyuse.record(None, "?", _d(1)) is False
+    assert keyuse.record(None, "?", _d(0)) is True
+    assert keyuse.record(None, "g:/issues", _d(0)) is True
+    assert _rows() == [(0, _d(1), "?"), (0, _d(0), "?"), (0, _d(0), "g:/issues")]
+
+
+def test_default_day_is_today_and_people_are_kept_apart():
+    keyuse.record(None, "num")
+    keyuse.record(7, "num")
+    keyuse.record(7, "num")
+    assert sorted(_rows()) == [(0, _d(0), "num"), (7, _d(0), "num")]
+
+
+def test_bad_key_writes_nothing():
+    with pytest.raises(ValueError):
+        keyuse.record(None, "j")
+    tracker.connect().close()
+    assert _rows() == []
+
+
+# ── 읽기: 창 안의 쓴 날 수 ───────────────────────────────────────────────────
+
+def test_day_counts_count_days_not_presses_and_keep_fixed_keys_at_zero():
+    for n in (0, 1, 2, 40):                      # 40일 전은 30일 창 밖
+        keyuse.record(None, "g:/issues", _d(n))
+    keyuse.record(None, "g:/issues", _d(0))      # 같은 날 두 번째 — 날 수는 그대로
+    keyuse.record(3, "g:/issues", _d(1))         # 다른 사람이 같은 날 — 사람을 가리지 않으면 날은 하나
+    keyuse.record(3, "?", _d(5))
+    lo, hi = keyuse.window(TODAY)
+    c = tracker.connect()
+    try:
+        all_ = keyuse.day_counts(c, lo, hi)
+        one = keyuse.day_counts(c, lo, hi, user_id=3)
+    finally:
+        c.close()
+    assert all_ == {";": 0, "r": 0, "?": 1, "num": 0, "g:/issues": 3}
+    assert one == {";": 0, "r": 0, "?": 1, "num": 0, "g:/issues": 1}
+    assert keyuse.rows_sorted(all_)[:2] == [(3, "g:/issues"), (1, "?")]
+
+
+def test_window_includes_today():
+    lo, hi = keyuse.window(TODAY, 30)
+    assert hi == _d(0) and lo == _d(29)
+
+
+def test_day_counts_without_table_is_zeros(tmp_path):
+    p = tmp_path / "old.db"
+    sqlite3.connect(p).close()
+    c = keyuse.connect_ro(str(p))
+    try:
+        assert keyuse.day_counts(c, _d(29), _d(0)) == {";": 0, "r": 0, "?": 0, "num": 0}
+    finally:
+        c.close()
+
+
+# ── POST /keys/used ─────────────────────────────────────────────────────────
+
+def test_endpoint_needs_token_refuses_other_keys_and_takes_beacon_multipart(monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    with LiveConsole() as lc:
+        assert lc.get("/keys/used")[0] == 404
+        assert lc.post("/keys/used", {"key": "?"}, token="wrong")[0] == 403
+        assert lc.post("/keys/used", {"key": "j"}, token=TOKEN)[0] == 400
+        status, _loc, body = lc.post("/keys/used", {"key": "?"}, token=TOKEN)
+        assert status == 200 and json.loads(body) == {"ok": True, "new": True}
+        status, _loc, body = lc.post("/keys/used", {"key": "?"}, token=TOKEN)
+        assert status == 200 and json.loads(body) == {"ok": True, "new": False}
+        b = "beaconboundary"
+        parts = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
+                        for k, v in {"token": TOKEN, "key": "g:/decisions"}.items())
+        status, _h, _body = lc.request("POST", "/keys/used",
+                                       {"Content-Type": f"multipart/form-data; boundary={b}"},
+                                       (parts + f"--{b}--\r\n").encode())
+        assert status == 200
+    assert _rows() == [(0, _d(0), "?"), (0, _d(0), "g:/decisions")]
+
+
+# ── bin/key-days ────────────────────────────────────────────────────────────
+
+def _cli():
+    path = os.path.join(ROOT, "bin", "key-days")
+    loader = importlib.machinery.SourceFileLoader("key_days_cli", path)
+    spec = importlib.util.spec_from_loader("key_days_cli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_cli_prints_days_per_key_and_json(capsys):
+    keyuse.record(None, "g:/issues", _d(0))
+    keyuse.record(None, "g:/issues", _d(3))
+    keyuse.record(None, "num", _d(2))
+    cli = _cli()
+    assert cli.main(["--db", tracker.DB_PATH]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == f"{_d(29)} ~ {_d(0)}(30일) 가운데 그 키를 쓴 날 수"
+    assert [ln.split(None, 1) for ln in out[1:3]] == [["2", "g → /issues"], ["1", "숫자 답"]]
+    assert {ln.split(None, 1)[1] for ln in out[3:]} == {"; 표지", "r 글 칸", "? 이 화면 키"}
+    assert cli.main(["--db", tracker.DB_PATH, "--days", "2", "--json"]) == 0
+    j = json.loads(capsys.readouterr().out)
+    assert (j["lo"], j["hi"]) == (_d(1), _d(0))
+    assert j["keys"][0] == {"key": "g:/issues", "label": "g → /issues", "days": 1}
+    assert {k["key"]: k["days"] for k in j["keys"]}["num"] == 0
+
+
+def test_cli_does_not_create_the_db(tmp_path, capsys):
+    missing = tmp_path / "none.db"
+    assert _cli().main(["--db", str(missing)]) == 2
+    assert not missing.exists()
+
+
+# ── web/keys.js — 보내기 ────────────────────────────────────────────────────
+
+# keys.js 가 만지는 것만 가짜로: 문서(keydown 등록·질의), localStorage, sendBeacon, 날짜. 보낸 것은 W.sent 에 쌓인다.
+_HARNESS = r"""
+var SRC = __SRC__;
+function boot(o){
+  o = o || {};
+  var W = {sent: [], handlers: [], store: o.store || {}, day: o.day || [2026, 0, 5]};
+  var body = {classList: {add: function(){}, remove: function(){}}, appendChild: function(){}};
+  var dialog = {setAttribute: function(){}, addEventListener: function(){}, showModal: function(){ this.open = true; },
+                close: function(){ this.open = false; }, open: false};
+  var links = o.links || {};
+  var doc = {
+    body: body, activeElement: null,
+    contains: function(){ return true; },
+    createElement: function(){ return dialog; },
+    querySelectorAll: function(){ return []; },
+    querySelector: function(s){
+      if (s === '[data-token]') return {getAttribute: function(){ return 'tok'; }};
+      var m = /^a\.ditem\[data-hk="(.)"\]$/.exec(s);
+      if (m && links[m[1]]) return {href: links[m[1]], target: ''};
+      return null;
+    },
+    addEventListener: function(t, f){ if (t === 'keydown') W.handlers.push(f); }
+  };
+  var loc = {href: 'https://h/wd/issues', origin: 'https://h', hash: '', pathname: '/wd/issues', search: ''};
+  var win = {WD_BASE: '/wd'};
+  function FD(){ this.p = {}; }
+  FD.prototype.append = function(k, v){ this.p[k] = v; };
+  var nav = {sendBeacon: function(u, f){ W.sent.push([u, f.p.key, f.p.token]); return true; }};
+  var ls = {getItem: function(k){ return k in W.store ? W.store[k] : null; },
+            setItem: function(k, v){ W.store[k] = String(v); }};
+  function D(){ return {getFullYear: function(){ return W.day[0]; }, getMonth: function(){ return W.day[1]; },
+                        getDate: function(){ return W.day[2]; }, now: function(){ return 0; }}; }
+  D.now = function(){ return 1000; };   // arm() 은 pend=Date.now() 를 참으로 읽는다
+  new Function('window', 'document', 'location', 'localStorage', 'navigator', 'FormData', 'Date', 'URL',
+               'setTimeout', 'clearTimeout', SRC)(win, doc, loc, ls, nav, FD, D, URL,
+               function(){ return 1; }, function(){});
+  W.win = win;
+  W.key = function(k){
+    var e = {key: k, code: '', defaultPrevented: false, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,
+             target: {closest: function(){ return null; }}, preventDefault: function(){ this.defaultPrevented = true; }};
+    W.handlers.forEach(function(f){ f(e); });
+    return e;
+  };
+  return W;
+}
+"""
+
+
+def _node(body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — keys.js 보내기 동작 검사를 건너뛴다")
+    with open(os.path.join(ROOT, "web", "keys.js"), encoding="utf-8") as f:
+        src = f.read()
+    js = _HARNESS.replace("__SRC__", json.dumps(src)) + body
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_js_g_chord_sends_where_it_went_once_a_day():
+    got = _node(r"""
+var W = boot({links: {i: 'https://h/wd/issues?view=list', x: 'https://ext.example/a/b?q=1'}});
+W.key('g'); W.key('i');
+W.key('g'); W.key('i');           // 같은 날 두 번째 — 보내지 않는다
+W.key('g'); W.key('x');           // 드로어 바깥 바로가기
+W.key('g'); W.key('z');           // 글자 없는 칸 — 보낼 것이 없다
+var a = W.sent.slice();
+W.day = [2026, 0, 6];              // 다음 날 — 다시 센다
+W.key('g'); W.key('i');
+console.log(JSON.stringify({a: a, b: W.sent.slice(a.length)}));
+""")
+    assert got["a"] == [["/wd/keys/used", "g:/issues", "tok"],
+                        ["/wd/keys/used", "g:https://ext.example/a/b", "tok"]]
+    assert got["b"] == [["/wd/keys/used", "g:/issues", "tok"]]
+
+
+def test_js_help_key_counts_and_unbound_semicolon_r_digit_do_not():
+    got = _node(r"""
+var W = boot();
+// `?` 가 띄운 겹침은 열린 동안 뒤 화면 키를 쉬게 한다 — 그래서 `?` 를 맨 뒤에 누른다
+var e1 = W.key(';'), e2 = W.key('r');   // 아직 키가 없다(#2345) — 막지 않았으니 세지 않는다
+var e3 = W.key('2');               // 결정 행이 없는 화면 — 답이 안 나갔으니 세지 않는다
+W.win._keyActs.used(';');          // 다른 자리가 처리한 키는 이 길로 센다
+W.key('?');
+W.win._keyActs.used('?');          // 같은 날 — 다시 안 보낸다
+console.log(JSON.stringify({sent: W.sent.map(function(s){ return s[1]; }),
+                            seen: [e1.defaultPrevented, e2.defaultPrevented, e3.defaultPrevented]}));
+""")
+    assert got == {"sent": [";", "?"], "seen": [False, False, True]}
+
+
+def test_js_day_store_is_replaced_not_grown():
+    got = _node(r"""
+var W = boot({store: {'wd.keyuse': JSON.stringify({d: '2026-01-04', k: {'?': 1, 'num': 1}})}});
+W.key('?');
+console.log(JSON.stringify({sent: W.sent.length, store: JSON.parse(W.store['wd.keyuse'])}));
+""")
+    assert got == {"sent": 1, "store": {"d": "2026-01-05", "k": {"?": 1}}}
+
+
+def test_team_endpoint_records_the_logged_in_person(monkeypatch):
+    import socket
+    import urllib.parse
+
+    import auth
+    import config
+    import people
+    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+
+    def _no_proc(*a, **kw):
+        raise OSError("자식 프로세스 금지")
+    monkeypatch.setattr(subprocess, "Popen", _no_proc)
+    lc = LiveConsole()
+    port = lc.srv.server_address[1]
+    real = socket.create_connection
+
+    def _only_self(address, *a, **kw):
+        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
+            return real(address, *a, **kw)
+        raise OSError(f"외부 연결 금지 {address}")
+    monkeypatch.setattr(socket, "create_connection", _only_self)
+    c = tracker.connect()
+    uid = people.add(c, "alice", role="member")
+    cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
+    c.close()
+    body = urllib.parse.urlencode({"token": csrf, "key": "num"}).encode()
+    hdr = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": f"{auth.COOKIE}={cookie}"}
+    with lc:
+        assert lc.request("POST", "/keys/used", hdr, body)[0] == 200
+        assert lc.request("POST", "/keys/used", {"Content-Type": hdr["Content-Type"]}, body)[0] == 401
+    assert _rows() == [(uid, _d(0), "num")]

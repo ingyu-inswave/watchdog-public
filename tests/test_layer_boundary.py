@@ -58,7 +58,7 @@ CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
     "config", "sitecfg", "ui", "tlsserve", "routes",
     "cache", "defaults", "settings_page",
-    "hotkeys", "keys_page", "palette", "jump",
+    "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "menu_counts",                       # 팀 메뉴의 아이디 줄·내 몫 개수(이슈 #1346)
     "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2

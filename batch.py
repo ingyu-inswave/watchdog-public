@@ -2567,26 +2567,59 @@ def scan_pushes(now=None):
 PUSH_WAIT_LOG = "[push 재개 대기]"
 
 
+def _latest_merge(conn, iid):
+    """그 이슈의 가장 최근 머지 행(`state='merged'`, detail 첫 토큰이 sha) — 없으면 None."""
+    rows = [r for r in tracker.merge_reqs_for(conn, iid)
+            if r["state"] == "merged" and (r["detail"] or "").strip()]
+    return rows[-1] if rows else None
+
+
+def _push_targets(conn, iid):
+    """`wait:push` 이슈가 확인하려는 머지 — [(머지 행의 이슈 id, 머지 행)] (이슈 #944 → #2248).
+
+    ① 자기 머지가 있으면 그 가장 최근 하나다. ② 없으면 확정 선행(issue_dep, proposed=0)마다 가장 최근 머지다 —
+    사람이 「이 판을 기다린다」고 손으로 건 줄이라 계보보다 앞선다. ③ 그것도 없으면 부모 사슬에서 머지한 가장
+    가까운 조상의 가장 최근 머지다 — 후속 인계(`issue-followup --wait-push`)는 부모만 달고, 확인 대상 머지는 부모
+    이름으로 올라간다(#2246 이 #2244 머지 없는 push 두 번에 깬 원인). 머지 재개(`merge_waiters`)가 대기자를 고르는
+    두 줄(자식·확정 선행)과 같은 줄이다. 셋 다 없으면 빈 목록 — 확인 대상이 없는 대기(CI 결과만 보는 류)다."""
+    own = _latest_merge(conn, iid)
+    if own:
+        return [(iid, own)]
+    deps = [d[0] for d in conn.execute(
+        "SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0 ORDER BY dep_id", (iid,))]
+    found = [(d, m) for d in deps if (m := _latest_merge(conn, d))]
+    if found:
+        return found
+    for a in tracker.ancestor_ids(conn, iid):
+        m = _latest_merge(conn, a)
+        if m:
+            return [(a, m)]
+    return []
+
+
 def _push_carries_merge(conn, iid, tip):
-    """이 push 가 그 이슈의 가장 최근 머지 커밋을 담았나(이슈 #944).
+    """이 push 가 그 이슈가 확인하려는 머지 커밋을 담았나(이슈 #944, 확인 대상 #2248).
 
     origin/develop 은 팀 공용이라 배치 push 사이에 남의 push 가 낀다 — tip
-    변화만 보고 깨우면 확인할 게 없는 빈 회차가 뜬다. 머지 기록은 큐 행
+    변화만 보고 깨우면 확인할 게 없는 빈 회차가 뜬다. 확인 대상은
+    `_push_targets`(자기 머지 → 확정 선행의 머지 → 머지한 가장 가까운 조상의
+    머지)이고, 대상이 여럿(선행 여럿)이면 모두 실려야 깨운다. 머지 기록은 큐 행
     (`state='merged'`, detail 첫 토큰이 sha — `[머지 완료] … (sha)` 줄과 같은
     값)이고, 조상 판정은 그 행의 저장소에서 한다: EdgeSquare 는 새 tip,
     다른 저장소는 그 저장소의 `origin/<base>`(EdgeSquare tip 은 거기 없는
     객체다).
 
-    · 머지 기록 없음 → 참(CI 결과만 보는 류 — 종전대로 깨운다).
+    · 확인 대상 없음 → 참(CI 결과만 보는 류 — 종전대로 깨운다).
     · 조상 아님(rc 1) → 거짓. 로그는 머지 sha 하나당 한 번만 남긴다.
-    · 그 밖(저장소·sha 를 못 찾음, git 실패) → 참. 판정 못 하는 이슈를
-      영영 재우는 것보다 빈 회차 하나가 싸다."""
+    · 그 밖(저장소·sha 를 못 찾음, git 실패) → 그 대상은 실린 것으로 친다.
+      판정 못 하는 이슈를 영영 재우는 것보다 빈 회차 하나가 싸다."""
+    return all(_push_carries_one(conn, iid, src, row, tip)
+               for src, row in _push_targets(conn, iid))
+
+
+def _push_carries_one(conn, iid, src, row, tip):
+    """머지 행 하나가 이 push 에 실렸나 — `_push_carries_merge` 의 대상 하나 몫. src 는 머지 행의 이슈다."""
     import merge_queue  # 지연 import — 저장소 판별을 한 벌로 둔다
-    rows = [r for r in tracker.merge_reqs_for(conn, iid)
-            if r["state"] == "merged" and (r["detail"] or "").strip()]
-    if not rows:
-        return True
-    row = rows[-1]
     sha = row["detail"].split()[0]
     key = merge_queue._repo_of(row)
     spec = config.merge_repo(key)
@@ -2608,8 +2641,9 @@ def _push_carries_merge(conn, iid, tip):
         "SELECT 1 FROM issue_log WHERE issue_id=? AND text LIKE ? LIMIT 1",
         (iid, f"{PUSH_WAIT_LOG}%{sha}%")).fetchone()
     if not already:
+        whose = "" if src == iid else f"#{src} 의 "
         tracker.add_log(conn, iid,
-                        f"{PUSH_WAIT_LOG} 머지 커밋 {sha} 가 아직 "
+                        f"{PUSH_WAIT_LOG} {whose}머지 커밋 {sha} 가 아직 "
                         f"{spec['label']} {ref}"
                         " 에 없다 — 그 커밋이 든 push 까지 깨우지 않는다(태그 유지)")
     return False

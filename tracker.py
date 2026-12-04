@@ -694,6 +694,17 @@ CREATE TABLE IF NOT EXISTS search_click (
   rank INTEGER,
   at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_search_click_user ON search_click(user_id, at);
+-- 관제소 키 사용 날(이슈 #2346) — 사람·날·키마다 한 행만. 지표가 원시 누름 횟수가 아니라 「쓴 날 수」라서
+-- (ux 프로필 2절 — 하루 2만 건 날이 섞인다) 같은 날 같은 키는 몇 번 눌러도 한 행이다. 쓰는 쪽은 `POST /keys/used`
+-- 한 곳(`keyuse.record`, `INSERT OR IGNORE`), 읽는 쪽은 `bin/key-days`. `user_id` 는 팀 모드의 로그인한 사람이고
+-- 개인 모드는 0 이다 — NULL 이면 기본 키에서 서로 다른 값이라 같은 날 겹침을 못 막는다(위 `search_query` 주석).
+-- `day` 는 콘솔 지역 날짜 `YYYY-MM-DD`. `keys.js` 가 보내는 이름은 고정 넷과 메뉴 칸 수만큼의 `g:` 라 행이 하루 수십 줄로
+-- 묶여 보존 정리를 두지 않는다(토큰을 쥔 쪽이 손으로 보내는 `g:` 이름은 이 셈 밖이다).
+CREATE TABLE IF NOT EXISTS key_use (
+  user_id INTEGER NOT NULL DEFAULT 0,
+  day TEXT NOT NULL,
+  key TEXT NOT NULL,
+  PRIMARY KEY (user_id, day, key));
 -- 이슈 화면 세션 대화(이슈 #769) — 사용자가 이슈 상세 패널에서 발사 세션에 보낸 글.
 -- 이름이 issue_chat 이 아닌 까닭: 그 이름은 구글 채팅 전달(이슈 #596, google 플러그인 표)이 먼저 쓴다.
 -- 우편함(codeinbox)은 전달 7일 뒤 우편을 지우므로 내 글의 정본은 여기다. 전달 상태는
