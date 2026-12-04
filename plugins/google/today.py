@@ -450,12 +450,12 @@ def _tile_cal(cal, today=None, pending=True):
     고친 바로 그 거짓말이다(재리뷰 Imp 4)."""
     label = f'{ui.icon("event")} 일정'
     if cal is None:
-        return (_tile("/calendar", label, "…", "확인 중") if pending
-                else _tile("/calendar", label, "—", "못 물어봄"))
+        return (_tile("/plan", label, "…", "확인 중") if pending
+                else _tile("/plan", label, "—", "못 물어봄"))
     rows, age = cal
     key = (today or _dt.date.today()).isoformat()
     n = sum(1 for r in rows if (r.get("when") or "")[:10] == key)
-    return _tile("/calendar", label, n,
+    return _tile("/plan", label, n,
                  "오늘 일정" if n else "오늘은 없다", "")
 
 

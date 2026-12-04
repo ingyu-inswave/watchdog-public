@@ -14,7 +14,7 @@
 - `form(handler)` — 폼 POST. `handler(form) -> (code, body, loc)` 를 판 E 의 리다이렉트 응답
   `(302, loc, "redirect")` 나 `(code, body, None)` 으로 바꾼다. 토큰 검사는 콘솔의 POST 어댑터가 한다.
 
-달력 화면 함수의 이름 `calendar_page` 는 모듈 이름과 같다 — 모듈은 함수 안에서 `cp` 로 부른다.
+달력 모듈 `calendar_page` 는 함수 안에서 `cp` 로 부른다(옛 `/calendar` 화면 함수는 #2348 판 3 으로 걷었다).
 
 홈(`/`)과 홈 조각은 콘솔 프로세스 상태(세션 조회 캐시·현황 스냅숏·요청 Host)를 읽는다. console 을 import
 하지 못하므로 콘솔 문맥 `plugin_registry.CONSOLE_CTX` 로 받는다(아래 `_peek_agents` 등). 콘솔 밖이나 가짜
@@ -68,21 +68,8 @@ def assist_chat_page(path, q, token=""):
         return 200, ui.message_page(f"채팅 화면 조회 실패: {e}", title="채팅", active="/assist"), None
 
 
-def calendar_page(path, q, token=""):
-    """`/calendar` — 월·주·일 달력(이슈 #148). 실패는 옛 사슬처럼 안내 화면으로 접는다."""
-    import calendar_page as cp
-    try:
-        return 200, cp.render_page(
-            token, view_raw=(q.get("view") or [""])[0],
-            off_raw=(q.get("off") or [""])[0],
-            src_raw=(q.get("src") or [""])[0],
-            remember_raw=(q.get("remember") or [""])[0]), None
-    except Exception as e:  # noqa: BLE001
-        return 200, ui.message_page(f"달력 조회 실패: {e}", title="달력", active="/calendar"), None
-
-
 def _no_path():
-    return 404, ui.message_page("없는 경로", active="/calendar"), None
+    return 404, ui.message_page("없는 경로", active="/plan"), None
 
 
 def calendar_event(path, q, token=""):
@@ -95,7 +82,7 @@ def calendar_event(path, q, token=""):
     try:
         return 200, cp.render_event_page(eid, token, back=(q.get("back") or [""])[0]), None
     except Exception as e:  # noqa: BLE001
-        return 200, ui.message_page(f"일정 조회 실패: {e}", title="일정", active="/calendar"), None
+        return 200, ui.message_page(f"일정 조회 실패: {e}", title="일정", active="/plan"), None
 
 
 def is_calendar_event_post(path):

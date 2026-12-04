@@ -181,7 +181,6 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     finally:
         conn.close()
 
-    import roadmap
     import keys_page
     import delegate_view
     pages = [issues.render_issues_page("tok"),
@@ -190,7 +189,6 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
              console.all_screens_fold(),
              memos.render_list_page("tok"),
              meetings.render_list_page("tok"),
-             roadmap.render_page("0"),
              keys_page.render_page("t"),
              delegate_view.render_page("tok"),          # 맡길 거리(이슈 #1228) — outbox·snooze 를 처음 쓴다
              ui.page("제목", "본문", active="/")]
@@ -267,13 +265,9 @@ def test_issues_today_pages_have_no_emoji(monkeypatch, tmp_path):
                            requester="김책임", channel="메일", size="M")
     finally:
         conn.close()
-    import roadmap
     import keys_page
     pages = [issues.render_issues_page("tok"),
              today.render_today_page("tok", added=1),
-             # /roadmap(이슈 #35) — ◆●○◀▶ 는 U+25xx 기하 도형이라 EMOJI
-             # 범위 밖(의도된 텍스트 마커), 여기 넣어 두면 이모지 유입만 잡힌다
-             roadmap.render_page("0"),
              keys_page.render_page("t")]
     for html in pages:
         m = EMOJI.search(html)

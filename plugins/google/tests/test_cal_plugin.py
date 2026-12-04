@@ -156,24 +156,25 @@ sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
 import console, tick, ui
 from helpers import LiveConsole
 with LiveConsole() as lc:
-    cal = lc.get("/calendar")[0]
+    cal = lc.get_raw("/calendar?view=week&off=2")[:2]
     ev = lc.get("/calendar/event/e1")[0]
-    frag = lc.get("/fragment/roadmap-cal?off=0")[0]
     post = lc.post("/calendar/issue/new", {"x": "1"})[0]
     settings = lc.get("/settings")[1]
     issues_html = lc.get("/issues")[1]
-    roadmap = lc.get("/roadmap")[1]
+    plan = lc.get("/plan")[1]
+    planwk = lc.get("/plan?view=week")[1]
 print(json.dumps({
     "plugins": sorted([r.name, r.state] for r in console.PLUGINS),
-    "cal": cal, "ev": ev, "frag": frag, "post": post,
+    "cal": cal, "ev": ev, "post": post,
     "drawer": "/calendar" in ui.drawer("/"), "group": "/calendar" in ui.GROUP,
     "key": "/calendar" in ui.HOTKEY_DEFAULTS,
     "settings_cal": bool(re.search(r'name="cal_', settings)),
     "settings_group": "달력·동기화" in settings,
     "script": "google-caldrag" in issues_html,
-    "roadmap_slot": "/fragment/roadmap-cal" in roadmap,
-    "roadmap_ok": "rmnav" in roadmap,
     "tick": "calendar" in [n for n, _ in tick.TICKS],
+    "plan_seg": "data-seg=" in plan + planwk,
+    "plan_cal": "calnav" in plan + planwk,
+    "plan_scan": "/plan?tab=scan" in plan,
 }))
 '''
 
@@ -194,14 +195,15 @@ def off_state(tmp_path_factory):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-def test_calendar_off_leaves_no_route_menu_setting_tick_or_script(off_state):
+def test_calendar_off_leaves_gantt_only_plan(off_state):
     st = off_state
     assert ["google", "off"] in st["plugins"]
-    assert (st["cal"], st["ev"], st["frag"], st["post"]) == (404, 404, 404, 404)
+    assert tuple(st["cal"]) == (302, "/plan")
+    assert (st["ev"], st["post"]) == (404, 404)
+    assert (st["plan_seg"], st["plan_cal"], st["plan_scan"]) == (False, False, True)
     assert (st["drawer"], st["group"], st["key"]) == (False, False, False)
     assert (st["settings_cal"], st["settings_group"]) == (False, False)
     assert st["script"] is False
-    assert st["roadmap_ok"] is True and st["roadmap_slot"] is False
     assert st["tick"] is False
 
 

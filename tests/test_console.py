@@ -804,6 +804,9 @@ ABSORBED_EXPECTED = {
     "/recent": "/issues?view=made&order=done",   # 최근 처리 → 만든 순 「처리된 순」(#2348 판 2)
     # 채팅 → 비서(#2348 판 2). 방을 가리키는 질의는 `absorbed_dest` 가 방 화면 `/assist/chat` 으로 옮긴다
     "/chat": "/assist",
+    # 달력 → 일정 보기(#2348 판 3). 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
+    "/calendar": "/plan",
+    "/roadmap": "/issues",   # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
 }
 
 
@@ -853,7 +856,8 @@ def test_live_get_absorbed_paths_redirect(monkeypatch):
     ("/chat", "space=spaces/A&label=%EC%8B%9C&msg=spaces/A/messages/1&at=2026-12-04T10%3A00%3A00%2B09%3A00",
      "/assist/chat?space=spaces/A&label=%EC%8B%9C&msg=spaces/A/messages/1&at=2026-12-04T10%3A00%3A00%2B09%3A00"),
     ("/recent", "p=30&n=100", "/issues?view=made&order=done"),
-    ("/ai", "q=x", "/issues")])
+    ("/ai", "q=x", "/issues"),
+    ("/roadmap", "off=4", "/issues")])
 def test_absorbed_dest(path, query, want):
     """방을 가리키는 옛 채팅 주소는 질의를 한 글자도 안 바꾸고 방 화면으로 간다 — 다시 인코딩하면
     KST 오프셋의 `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`). 그 밖은 표 값 그대로다."""
@@ -1057,3 +1061,21 @@ def test_dev_routes_are_gone():
             s, body = c.get(path)
             assert s == 404, (path, s)
             assert "없는 주소다" in body, path     # 콘솔 404 문구(#760 G1-21)
+
+
+@pytest.mark.parametrize("query,want", [
+    ("", "/plan"),
+    ("view=week&off=2", "/plan?view=week&off=2"),
+    ("view=day&off=-3&src=issue%2Cdone&remember=1&d=2026-12-01", "/plan?view=day&off=-3&src=issue%2Cdone"),
+    ("remember=1", "/plan")])
+def test_absorbed_calendar_carries_view_off_src(monkeypatch, query, want):
+    """옛 달력 주소는 일정에 보기가 등록돼 있으면 `view`·`off`·`src` 만 원문 그대로 옮긴다 — 플러그인 없이도 같은 결과여야
+    하므로 보기를 가짜로 꽂는다(핵심 시험은 플러그인을 켰든 껐든 같다)."""
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS",
+                        {"/plan": [plugin_registry.View("t", "week", "주", lambda *a, **k: "")]})
+    assert console.absorbed_dest("/calendar", query) == want
+
+
+def test_absorbed_calendar_drops_query_without_plan_views(monkeypatch):
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS", {"/plan": []})
+    assert console.absorbed_dest("/calendar", "view=week&off=2") == "/plan"

@@ -28,6 +28,9 @@
 더한다. spec 의 계약은 `retention.make_place` 다. 측정은 콘솔 밖(배치가 띄우는 `retention.py measure`)에서도 돌므로
 `load_headless` 의 `"retention"` 종류다.
 
+화면 보기(`reg.view`, 이슈 #2348 판 3): 코어 화면 하나(지금은 `/plan`)의 나눔 단추에 보기 칸을 더한다. 코어 보기
+이름(`RESERVED_VIEWS`)은 못 쓰고, key 가 겹치면 그 플러그인을 끈다. 계약은 `plan.render_page` 머리말.
+
 라우트 접두(`reg.prefix`, 판 B Task 7): mangru 의 `/ai/s/` 처럼 경로 한 갈래를 통째로 받는 GET 행이다. 페이지
 함수 계약은 `reg.get` 과 같고 콘솔 라우트 표의 접두 행으로 든다. 핵심 접두와 겹치면 표 검사
 (`routes.Registry.add` 의 접두 겹침 거절)가 그 플러그인을 끈다. 접두는 `/` 로 끝나는 두 글자 이상이다 —
@@ -71,6 +74,7 @@ stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 �
 조회 캐시·현황 스냅숏·요청 Host)를 읽는 화면은 콘솔이 `Host(context=...)` 로 넘긴 함수를 여기서 부른다.
 콘솔 밖이나 가짜 Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
 """
+import collections
 import dataclasses
 import importlib.util
 import os
@@ -115,7 +119,6 @@ FRAGMENT_SLOTS = ("home.tile", "infra.row",
                   # 판 G: 이슈 상세 채팅 카드 — fn(token, iid) -> (html, 빈 카드 이름). 이름이 비지
                   # 않으면 이슈 상세의 빈 카드 묶음으로 간다. 값이 글이 아니라 `fragment_results` 로 읽는다.
                   "issue.chat_card",
-                  "roadmap.calendar",  # 판 G: 로드맵의 외부 일정 줄 — fn(off, fresh) -> html
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
                   "now.tokens",        # 이슈 #1214: 지금 화면 토큰 — fn(place) -> html, place 는 "head"(머리 칩 줄)·"card"(폰 토큰 카드). 빈 글이면 그 자리가 통째로 빠진다
                   "now.tiles",         # 이슈 #1214 결정 1214.2: 지금 머리의 신호 띠(오늘 화면 여섯 칸) — fn() -> html. 빈 글이면 띠 줄이 없다
@@ -125,6 +128,18 @@ FRAGMENT_SLOTS = ("home.tile", "infra.row",
                   # 읽는다(`next_action.account_hits`). 빈 목록이면 갈래 수 0
                   "now.next")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
+# 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
+# `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:
+# `render(token, q, today=None) -> str` — 화면 본문 HTML 조각(`ui.page` 로 감싸지 않는다), `q` 는 `parse_qs` 꼴.
+VIEW_SCREENS = ("/plan",)
+RESERVED_VIEWS = {"/plan": ("gantt",)}
+View = collections.namedtuple("View", "plugin key label render")
+SCREEN_VIEWS = {s: [] for s in VIEW_SCREENS}
+
+
+def screen_views(screen):
+    """화면 `screen` 의 보기 목록(나눔 단추 순서) — 없는 화면이면 빈 목록. 부를 때 모듈 전역을 읽는다."""
+    return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
 HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "resolvers")
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
@@ -217,6 +232,7 @@ class Reg:
         self.search_sources = []  # [(갈래, list_fn, read_fn, 접두)] — ⑦ 검색 출처(판 E)
         self.backups = []       # [("tree", 이름, path_fn)] — ⑥ 백업 대상(판 E)
         self.retentions = []    # [(키, spec)] — 보관 대장 자리(이슈 #2325)
+        self.views = []         # [(화면, key, label, render, after)] — 화면 보기(이슈 #2348 판 3)
         self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
         self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
@@ -375,6 +391,26 @@ class Reg:
         if not callable(fn):
             raise ValueError(f"{slot}: 조각 함수가 아니다: {fn!r}")
         self.fragments.append((slot, fn))
+
+    def view(self, screen, key, label, render, after=None):
+        """화면 보기(이슈 #2348 판 3). `screen` 은 `VIEW_SCREENS` 중 하나, `key` 는 `[a-z][a-z0-9_]*` 이고 코어 보기 이름
+        (`RESERVED_VIEWS`)이 아니다. `render(token, q, today=None) -> str` 은 본문 조각이다. `after` 는 그 보기 뒤에 끼울
+        key(None 이면 끝) — 다른 플러그인 key 와의 겹침·모르는 `after` 는 싣을 때(`_views_check`) 잰다."""
+        if screen not in VIEW_SCREENS:
+            raise ValueError(f"모르는 보기 화면: {screen!r} — {VIEW_SCREENS}")
+        if not (isinstance(key, str) and NAME_RE.fullmatch(key)):
+            raise ValueError(f"보기 key 는 [a-z][a-z0-9_]* 여야 한다: {key!r}")
+        if key in RESERVED_VIEWS.get(screen, ()):
+            raise ValueError(f"{screen}: 코어 보기 이름이다: {key}")
+        if not (isinstance(label, str) and label.strip()):
+            raise ValueError(f"{screen}/{key}: 라벨이 빈 글이다: {label!r}")
+        if not callable(render):
+            raise ValueError(f"{screen}/{key}: 보기 함수가 아니다: {render!r}")
+        if after is not None and not (isinstance(after, str) and NAME_RE.fullmatch(after)):
+            raise ValueError(f"{screen}/{key}: after 는 보기 key 여야 한다: {after!r}")
+        if any(s == screen and k == key for s, k, *_ in self.views):
+            raise ValueError(f"{screen}: 보기 key 가 겹친다: {key}")
+        self.views.append((screen, key, label, render, after))
 
     def op(self, name, spec):
         """동작 한 줄(⑧). spec 계약은 `ops.check` — 여기서는 같은 플러그인 안의 이름 겹침만 거절한다."""
@@ -552,6 +588,27 @@ def _retention_check(entries, taken=None):
             raise ValueError(f"보관 대장 키를 이미 누가 쓴다: {key}")
 
 
+def _views_check(plugin, entries, taken):
+    """보기 key 가 이미 실린 다른 플러그인 key 와 겹치거나 `after` 가 모르는 key 면 거절한다. `after` 는 이미 실린
+    보기나 이 플러그인이 앞서 등록한 보기만 가리킨다."""
+    mine = {}
+    for screen, key, _label, _render, after in entries:
+        have = {v.key for v in taken.get(screen, ())} | mine.setdefault(screen, set())
+        if key in have:
+            raise ValueError(f"{screen}: 보기 key 를 이미 누가 쓴다: {key}")
+        if after is not None and after not in have:
+            raise ValueError(f"{screen}/{key}: after 가 모르는 보기다: {after}")
+        mine[screen].add(key)
+
+
+def _views_add(plugin, entries, taken):
+    """검사를 통과한 보기를 `after` 자리 바로 뒤에 끼운다(None 은 끝)."""
+    for screen, key, label, render, after in entries:
+        lst = taken.setdefault(screen, [])
+        at = len(lst) if after is None else 1 + next(i for i, v in enumerate(lst) if v.key == after)
+        lst.insert(at, View(plugin, key, label, render))
+
+
 def _page(method, path, fn, resp, kind="exact", max_bytes=None):
     if not (isinstance(path, str) and path.startswith("/")):
         raise ValueError(f"경로는 / 로 시작하는 글자여야 한다: {path!r}")
@@ -612,6 +669,7 @@ class Host:
     search_sources : 갈래 → (플러그인, list_fn, read_fn, 접두) 딕셔너리 — 기본은 모듈의 `SEARCH_SOURCES`(판 E).
     backups : [(플러그인, "tree", 이름, path_fn)] — 기본은 모듈의 `BACKUPS`(판 E).
     retentions : [(플러그인, 키, spec)] — 기본은 모듈의 `RETENTIONS`(보관 대장, 이슈 #2325).
+    views : 화면 → [View] 딕셔너리 — 기본은 모듈의 `SCREEN_VIEWS`(화면 보기, 이슈 #2348 판 3).
     check_schema(entries) · add_schema(entries) : 표 묶음(④, `[(플러그인, sql, on_issue_delete)]`)을
         검사 / 넣는다(판 G — `tracker.check_plugin_schema`·`add_plugin_schema`).
     check_settings(entries) · add_settings(entries) : 설정 항목 묶음(⑥, `[(spec, group)]`)을 검사 /
@@ -641,6 +699,7 @@ class Host:
     search_sources: dict = dataclasses.field(default_factory=lambda: SEARCH_SOURCES)
     backups: list = dataclasses.field(default_factory=lambda: BACKUPS)
     retentions: list = dataclasses.field(default_factory=lambda: RETENTIONS)
+    views: dict = dataclasses.field(default_factory=lambda: SCREEN_VIEWS)
     check_schema: object = _schema_check
     add_schema: object = _schema_add
     check_settings: object = _settings_check
@@ -890,6 +949,7 @@ def _load_one(host, name, d):
         _search_check(reg.search_sources, host.search_sources)
         _backups_check(reg.backups, host.backups)
         _retention_check(reg.retentions, host.retentions)
+        _views_check(name, reg.views, host.views)
         schemas = [(name, sql, hook) for sql, hook in reg.schemas]
         host.check_schema(schemas)
         host.check_settings(reg.settings)
@@ -922,6 +982,7 @@ def _load_one(host, name, d):
         host.search_sources[kind] = (name, list_fn, read_fn, prefix)
     host.backups.extend((name, *b) for b in reg.backups)
     host.retentions.extend((name, *r) for r in reg.retentions)
+    _views_add(name, reg.views, host.views)
     host.add_schema(schemas)
     host.add_settings(reg.settings)
     host.add_scripts(scripts)

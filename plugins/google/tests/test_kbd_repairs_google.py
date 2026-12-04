@@ -83,18 +83,18 @@ def test_move_rejects_reverse_foreign_and_allday():
     assert _ev() == before
 
 
-def test_move_and_delete_back_is_folded_to_calendar():
+def test_move_and_delete_back_is_folded_to_plan():
     _cal()
     code, _b, loc = calendar_page.handle_event_move(
-        _f(id="e1", day="2026-08-25", back="/calendar?view=week&off=1",
+        _f(id="e1", day="2026-08-25", back="/plan?view=week&off=1",
            **{"from": "13:00", "to": "14:00"}))
-    assert (code, loc) == (200, "/calendar?view=week&off=1")
+    assert (code, loc) == (200, "/plan?view=week&off=1")
     code, _b, loc = calendar_page.handle_event_move(
         _f(id="e1", day="2026-08-25", back="https://evil.example/",
            **{"from": "13:00", "to": "14:00"}))
-    assert loc == "/calendar"
-    code, body, loc = calendar_page.handle_event_delete("e1", _f(back="/calendar"))
-    assert (code, loc) == (200, "/calendar") and _ev()["deleted"] == 1
+    assert loc == "/plan"
+    code, body, loc = calendar_page.handle_event_delete("e1", _f(back="/plan"))
+    assert (code, loc) == (200, "/plan") and _ev()["deleted"] == 1
 
 
 def test_delete_without_back_stays_plain_ok():
@@ -104,10 +104,10 @@ def test_delete_without_back_stays_plain_ok():
 
 def test_detail_page_form_only_for_my_same_day_timed_event():
     _cal()
-    html = calendar_page.render_event_page("e1", "T", back="/calendar?view=week")
+    html = calendar_page.render_event_page("e1", "T", back="/plan?view=week")
     assert 'action="/calendar/event/move"' in html
     assert 'name="day" value="2026-08-24"' in html and 'name="from" value="09:00"' in html
-    assert 'name="back" value="/calendar?view=week"' in html and ">달력으로</a>" in html
+    assert 'name="back" value="/plan?view=week"' in html and ">달력으로</a>" in html
     _cal(owned=0)
     assert 'action="/calendar/event/move"' not in calendar_page.render_event_page("e1", "T")
     _cal(allday=1, start="2026-08-24", end="2026-08-25")
@@ -126,8 +126,8 @@ def test_plugin_calendar_post_honours_loc(monkeypatch):
     with LiveConsole() as lc:
         code, where, _b = lc.post("/calendar/event/move",
                                   {"id": "e1", "day": "2026-08-25", "from": "13:00",
-                                   "to": "14:00", "back": "/calendar"}, token="T")
-    assert (code, where) == (302, "/calendar")
+                                   "to": "14:00", "back": "/plan"}, token="T")
+    assert (code, where) == (302, "/plan")
 
 
 def test_render_event_page_rejects_javascript_back_scheme():
@@ -138,22 +138,23 @@ def test_render_event_page_rejects_javascript_back_scheme():
     _cal()
     html = calendar_page.render_event_page("e1", "T", back="javascript:alert(1)")
     assert "javascript:" not in html
-    assert '<p><a href="/calendar">달력으로</a></p>' in html
-    assert html.count('name="back" value="/calendar"') == 2  # 시각 폼 + 삭제 폼
+    assert '<p><a href="/plan">달력으로</a></p>' in html
+    assert html.count('name="back" value="/plan"') == 2  # 시각 폼 + 삭제 폼
 
 
 @pytest.mark.parametrize("raw", [
     "https://evil.example/",
     "//evil.example",
-    "/calendarx",
-    "/calendar\r\nX: y",
+    "/planx",
+    "/plan\r\nX: y",
+    "/calendar?view=week",              # 옛 달력 주소는 판 3 부터 받지 않는다 — 일정 화면으로 접힌다
 ])
 def test_cal_back_rejects_open_redirect_and_header_injection(raw):
     """리뷰 Minor 3b — 열린 리다이렉트(`https://…`·`//…`), fullmatch 우회
-    시도(`/calendarx`), Location 헤더 injection(`\\r\\n`) 넷 다 `/calendar`로
+    시도(`/planx`), Location 헤더 injection(`\\r\\n`), 옛 `/calendar` 다섯 다 `/plan`으로
     접힌다. `//evil.example`은 `urlparse`가 host로 읽지만 `_cal_back`은 문자
     그대로 비교하므로 프로토콜-상대 URL도 그대로 걸린다."""
-    assert calendar_page._cal_back(raw) == "/calendar"
+    assert calendar_page._cal_back(raw) == "/plan"
 
 
 # ---- 비서 일정 행(판 G 이사 커밋 3) -------------------------------------------

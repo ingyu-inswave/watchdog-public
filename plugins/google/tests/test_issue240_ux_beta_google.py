@@ -17,27 +17,27 @@ from test_issue240_ux_beta import _block  # noqa: E402
 # ── E3-2 달력 머리 버튼 세 묶음 ─────────────────────────────────────────────
 
 def test_e3_2_head_card_role_groups_in_mockup_order():
-    """조작 줄(이슈 #2308 판 3 판단 10·18, 시안 `A/index.html#cal`) — 이동(앞 · 오늘 · 뒤) · 범위 제목 · 보기(월|주|일) ·
-    칸 크기(좁히기·넓히기·되돌리기) 한 줄, 다음 줄에 보일 것(업무·개인·이슈·완료) 칩과 건수 꼬리."""
+    """조작 줄(이슈 #2308 판 3 판단 10·18, 시안 `A/index.html#cal`) — 이동(앞 · 오늘 · 뒤) · 범위 제목 ·
+    칸 크기(좁히기·넓히기·되돌리기) 한 줄, 다음 줄에 보일 것(업무·개인·이슈·완료) 칩과 건수 꼬리.
+    보기 나눔(월|주|일|간트)은 화면 머리 줄로 옮겼다(#2348 판 3 — `plan.view_bar`)."""
     html = calendar_page.render_page(view_raw="month", today="2026-08-24")
     nav = html[html.index('class="card calnav"'):html.index('class="calkey"')]
     groups = re.findall(r'role="group" aria-label="([^"]+)"', nav)
-    assert groups == ["이동", "보기", "칸 크기", "보일 것"]
-    mv = nav[nav.index('aria-label="이동"'):nav.index('aria-label="보기"')]
+    assert groups == ["이동", "칸 크기", "보일 것"]
+    mv = nav[nav.index('aria-label="이동"'):nav.index('aria-label="칸 크기"')]
     assert mv.index("chevron_left") < mv.index(">오늘</a>") < mv.index("chevron_right")
     assert 'aria-label="앞 달"' in mv and 'aria-label="다음 달"' in mv
-    seg = nav[nav.index('aria-label="보기"'):nav.index('aria-label="칸 크기"')]
-    assert [t for t in ("월", "주", "일") if f">{t}</a>" in seg] == ["월", "주", "일"]
-    assert nav.index('class="crange"') < nav.index('aria-label="보기"')
+    assert nav.index('class="crange"') < nav.index('aria-label="칸 크기"')
     chips = nav[nav.index('aria-label="보일 것"'):]
     for lab in ("업무", "개인", "이슈", "완료"):
         assert f"{lab}</a>" in chips
     assert '<span class="ctail">0건</span>' in chips
 
 
-def test_e3_2_css_segment_does_not_shrink_and_rows_wrap():
+def test_e3_2_css_rows_wrap():
+    """조작 줄과 거르기 칩 줄은 줄바꿈을 한다(나눔 폭은 셸 `.wf-seg` 몫이라 `.cseg` CSS 는 걷었다)."""
     css = calendar_page._CSS
-    assert "flex:none" in _block(css, ".calnav .cseg{")
+    assert ".cseg" not in css
     assert "flex-wrap:wrap" in _block(css, ".calnav .ctool{")
     assert "flex-wrap:wrap" in _block(css, ".calnav .fchips{")
 

@@ -47,10 +47,10 @@ def test_assist_swr_mark_stays_on_the_underline_row():
 
 
 def test_frag_card_default_keeps_the_old_footer():
-    """무리 밖 화면(로드맵 달력 카드)은 종전 밑줄 그대로다."""
-    card = assist.frag_card("일정", 3, "<p>x</p>", 180, "/roadmap")
+    """무리 밖 화면은 종전 밑줄 그대로다."""
+    card = assist.frag_card("일정", 3, "<p>x</p>", 180, "/plan")
     assert 'class="ctail"' not in card
-    assert '<p class="meta">3분 전 수집 · <a href="/roadmap?fresh=1">새로고침</a></p>' in card
+    assert '<p class="meta">3분 전 수집 · <a href="/plan?fresh=1">새로고침</a></p>' in card
 
 
 def test_today_freshness_note_sits_on_the_first_list_after_quick_add():

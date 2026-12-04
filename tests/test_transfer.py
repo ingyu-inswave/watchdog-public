@@ -147,8 +147,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
         assert part in js
     # 조각이 조용히 빠지면 빨개진다(14번째 NAVFOLD_JS #717 · 판 G 가 CALDRAG_JS 를 google 플러그인으로 내 13
     # · 화면 마킹 MARK_JS #1120 으로 14 · 검색 창 SEARCH_JS·SEARCHWIN_JS #1409 로 16 · 늘 실리는 키 바탕 KBDBASE_JS #2345 로 17
-    # · 끔에서도 사는 Ctrl+K PALETTE_JS 가 키 자산에서 옮겨 와 18 — #2345 판단 28)
-    assert len(ui.SHELL_JS_PARTS) == 18
+    # · 끔에서도 사는 Ctrl+K PALETTE_JS 가 키 자산에서 옮겨 와 18 — #2345 판단 28
+    # · 로드맵 끌기 TRACKDRAG_JS 가 로드맵과 함께 걷혀 17 — #2348 판 3)
+    assert len(ui.SHELL_JS_PARTS) == 17
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

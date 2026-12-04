@@ -229,7 +229,7 @@ async function runCore(page, tag, dayIso, ids, {touch, cdp} = {}) {
     ? (pt, min) => touchDragToMinute(cdp, page, pt, min)
     : (pt, min) => mouseDragToMinute(page, pt, min);
 
-  await page.goto(BASE + `/calendar?view=day&off=${dayIso === TODAY ? 0 : 1}`,
+  await page.goto(BASE + `/plan?view=day&off=${dayIso === TODAY ? 0 : 1}`,
                   {waitUntil: 'domcontentloaded'});
   check(`[${tag}] 시간 그리드가 뜬다`,
         await page.locator('[data-slotgrid]').count() === 1);
@@ -485,7 +485,7 @@ async function runDesktopOnly(page) {
       await page.unroute('**/calendar/event/move');
     }
   }
-  await page.goto(BASE + '/calendar?view=day&off=0', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=day&off=0', {waitUntil: 'domcontentloaded'});
 }
 
 // ── 폰(터치) 전용: 12 ──────────────────────────────────────────────────

@@ -18,9 +18,9 @@ def test_talk_right_after_issues():
     assert [p for p, *_ in items].count("/sessions") == 1
 
 
-def test_calendar_after_talk_with_google():
+def test_plan_right_after_talk():
     paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
-    assert paths[:4] == ["/issues", "/sessions", "/calendar", "/plan"]
+    assert paths[:3] == ["/issues", "/sessions", "/plan"]
 
 
 def test_hotkey_dot_kept():

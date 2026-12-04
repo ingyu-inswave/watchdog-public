@@ -57,7 +57,7 @@ const NEED = 9;                            // 이 하네스가 쓰는 미래 칸
 const VOFF = process.env.I148_VOFF ? +process.env.I148_VOFF
   : (gridFuture(0).length >= NEED ? 0 : 1);
 const FUT = gridFuture(VOFF);
-const MONTH = '/calendar?view=month' + (VOFF ? `&off=${VOFF}` : '');
+const MONTH = '/plan?view=month' + (VOFF ? `&off=${VOFF}` : '');
 /* 다음 달 그리드의 첫 주는 이번 달 마지막 주와 겹치는 일이 많아, 달 말엔 오늘 칸이 다음 달
    화면에도 선다(서버 `_cell` 은 달 밖 칸에도 today 를 붙인다). 화면 번호가 아니라 그리드로 잰다. */
 const TODAY_SHOWN = gridAll(VOFF).includes(ymd(TODAY));
@@ -226,7 +226,7 @@ for (const dev of [
      `iso(n)` 이 요일에 따라 창 밖으로 나간다 — **목표 칸은 계산하지 말고 화면에서
      고른다**(달력 게이트가 도달일에만 빨개지는 그 함정). */
   const openWeek = async () => {
-    await page.goto(BASE + '/calendar?view=week', {waitUntil: 'domcontentloaded'});
+    await page.goto(BASE + '/plan?view=week', {waitUntil: 'domcontentloaded'});
     return await page.locator('.alllane>div[data-cell]')
       .evaluateAll((els) => els.map((e) => e.dataset.cell));
   };
@@ -381,14 +381,14 @@ for (const dev of [
 
   // 6d) **달력으로 돌아온다**(독립 리뷰 I2) — 허용목록에 없으면 저장 뒤
   //     /issues 로 튄다. URL 문자열이 아니라 **실제 착지점**을 잰다.
-  await page.goto(BASE + `/issues/${TAPI}?back=/calendar`,
+  await page.goto(BASE + `/issues/${TAPI}?back=/plan`,
                   {waitUntil: 'domcontentloaded'});
   const landed = await page.evaluate(() => {
     const f = document.querySelector('form input[name="back"]');
     return f ? f.value : null;
   });
   check(`[${dev.name}] 이슈 상세가 달력을 복귀지로 들고 있다`,
-        landed === '/calendar', `back=${landed}`);
+        landed === '/plan', `back=${landed}`);
 
   // 6e) **블록을 트레이로 끌어 내리면 마감이 빠진다**(이슈 #240 D — 해제 경로 ②).
   //     같은 `data-url` 에 절대 날짜 대신 `clear=1` 이 간다. 트레이가 서 있도록
@@ -492,7 +492,7 @@ for (const dev of [
     await un.click();
     await page.waitForTimeout(900);
     check(`[${dev.name}] ⊘ 한 탭으로 마감이 빠지고 달력으로 돌아온다`,
-          due(DUEI) === '' && new URL(page.url()).pathname === '/calendar',
+          due(DUEI) === '' && new URL(page.url()).pathname === '/plan',
           `due='${due(DUEI)}' url=${page.url()}`);
     /* 월 뷰엔 트레이가 없으므로(2026-09-02) 여기선 **칸에서 사라졌는지**로
        잰다 — "트레이에 선다" 는 6e 가 주 뷰에서 이미 잰다. */
@@ -505,7 +505,7 @@ for (const dev of [
   //    쓰는 날엔 reseed 가 탭 블록을 다음 달 칸에 두므로 여기서 오늘로 되돌린다(#784).
   reseed();
   execFileSync('sqlite3', [DB, `UPDATE issue SET due='${iso(0)}' WHERE id=${TAPI};`]);
-  await page.goto(BASE + '/calendar?view=week', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=week', {waitUntil: 'domcontentloaded'});
   const wcells = await page.locator('[data-cell]').count();
   check(`[${dev.name}] 주 뷰는 일곱 칸이다`, wcells === 7, `칸 ${wcells}`);
   const wsel = `[data-caldrag][data-url="/issues/${TAPI}/date"]`;
@@ -584,10 +584,10 @@ for (const dev of [
      없어 30초 타임아웃으로 죽었다(#168, 날짜 의존). 목표는 오늘이 그리드 앞쪽이면
      마지막 칸(아래로 자동 스크롤), 뒤쪽이면 첫 칸(위로) — 어느 날짜에 돌려도
      "출발이 화면 안 · 목표가 화면 밖" 을 유지한다(자동 스크롤은 양방향이다). */
-  await page.goto(BASE + '/calendar?view=month', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=month', {waitUntil: 'domcontentloaded'});
   execFileSync('sqlite3', [DB,
     `UPDATE issue SET due='${iso(0)}' WHERE id=${TAPI};`]);
-  await page.goto(BASE + '/calendar?view=month', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=month', {waitUntil: 'domcontentloaded'});
   const cellDates = await page.locator('[data-cell]').evaluateAll(
     (els) => els.map((e) => e.getAttribute('data-cell')));
   const todayIdx = cellDates.indexOf(iso(0));
@@ -629,7 +629,7 @@ for (const dev of [
     {env: {...process.env, WATCHDOG_TRACKER_DB: DB}});
   const ctx = await browser.newContext({viewport: {width: 1280, height: 900}});
   const page = await ctx.newPage();
-  await page.goto(BASE + '/calendar?view=week', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=week', {waitUntil: 'domcontentloaded'});
   const vis = () => page.locator('.caltray .ev:visible').count();
   const all = await page.locator('.caltray .ev').count();
   const total = +(await page.locator('details.caltray').getAttribute('data-tray-total'));

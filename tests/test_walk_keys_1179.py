@@ -20,7 +20,10 @@ def test_view_chip_rows_carry_data_tabs():
     import search
 
     assert "data-tabs" in flow_view.toolbar("turn")
-    assert "data-tabs" in plan._tab_head("gantt")
+    import plugin_registry
+
+    assert "data-tabs" in plan.view_bar("gantt", [plugin_registry.View("t", "week", "주", lambda *a, **k: "")])
+    assert "data-tabs" not in plan.view_bar("gantt", [])      # 보기가 없으면 나눔 자체가 없다
     assert "data-tabs" in search._tabs("x", "issues")
     assert "data-tabs" in livediff._view_chips("s", livediff.VIEWS[0][0])
     # 여섯째였던 `/db` 는 이슈 #2190 에서 탭을 걷고 한 화면 두 칸이 되어 data-tabs 를 달지 않는다 — 그 계약은 프로젝트

@@ -85,7 +85,7 @@ CORE_MODULES = frozenset({
     "hold_review",                       # 보류 재고 — 오래된 보류를 결정으로 묻고 답을 옮긴다(#1325)
     "projects", "project_file", "inbox",
     "teammarks",                         # 팀 포털 화면 마크를 인박스 묶음으로 불러오기(#2182)
-    "verdict", "recent", "plan", "roadmap",
+    "verdict", "recent", "plan",
     "timeline",                          # 이슈 상세 시간순 기록(#1081)
     "issue_docs",                        # 이슈 상세 「이 판의 문서」 칸(#1331)
     "requirement",                       # 요건 줄 — 새 이슈를 어느 요건에 달지 정한다(#1556)

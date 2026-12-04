@@ -1,5 +1,6 @@
 """달력 저장 라우트 — 평문 계약·소유권 게이트·경로 파싱."""
 import os
+import re
 import sys
 
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
@@ -267,9 +268,10 @@ def test_없는_일정은_빈_화면이_아니라_사유를_낸다():
 
 
 def test_back_목적지가_등재돼_있다():
-    # 빠지면 `?back=` 이 조용히 버려진다(spec 함정).
+    # 빠지면 `?back=` 이 조용히 버려진다(spec 함정) — 달력 블록 링크는 일정 보기(`/plan?view=…`)로 돌아온다(#2348 판 3).
     import issues
-    assert "/calendar" in issues.BACKS
+    assert issues.safe_back("/plan?view=week&off=1") == "/plan?view=week&off=1"
+    assert issues.safe_back("/plan?view=month") == "/plan?view=month"
 
 
 def test_이슈_링크는_인코딩된다():
@@ -280,7 +282,7 @@ def test_이슈_링크는_인코딩된다():
     conn.execute("UPDATE cal_event SET issue_id=42 WHERE id='e1'")
     conn.commit()
     html = calendar_page.render_event_page("e1")
-    assert "/issues/42?back=/calendar" in html
+    assert "/issues/42?back=/plan" in html
 
 
 def test_폴백_페이지_삭제_폼은_확인을_받는다():
@@ -463,25 +465,6 @@ def test_뷰_전환에_일이_있다():
     assert "view=day" in html
 
 
-def test_일정_로드맵_입구가_머리_카드_밖에_선다():
-    """이슈 #354 Task 10 — /plan·/roadmap 진단(자리가 안 보여서 죽었다)의
-    개선. `_head_card` 안이 아니라 밖이어야 한다 — 안에 넣으면 그 카드의
-    199px 높이 예산이 자란다(위 반응형 테스트가 재는 값과는 다른 축)."""
-    html = calendar_page.render_page(view_raw="month", today="2026-08-24")
-    assert 'class="calsee"' in html
-    assert 'href="/plan"' in html and 'href="/roadmap"' in html
-    # 순서: 머리 카드가 먼저, 입구 줄이 그 다음, 그리드(.cal)가 그 다음.
-    # `_CSS` 안 셀렉터 문자열(`.calnav`·`.calsee`)과 헷갈리지 않게 실제
-    # 엘리먼트 여는 태그로 짚는다 — 느슨한 부분일치는 스타일시트 쪽 정의를
-    # 먼저 집어 순서를 검증하지 못한 채로도 통과한다.
-    assert (html.index('<div class="card calnav"')
-            < html.index('<p class="calsee">')
-            < html.index('<div class="cal" data-token'))
-    for v in ("week", "day"):
-        h = calendar_page.render_page(view_raw=v, today="2026-08-24")
-        assert 'class="calsee"' in h
-
-
 def test_반응형_2단_규약이_CSS_에_있다():
     """문턱을 **규칙 문자열**로 잰다 — `"1600px" in css` 로 재면 주석이
     통과시킨다. 실제로 그랬다: 문턱을 1100→1600 으로 옮긴 커밋에서 옛 주석에
@@ -613,12 +596,15 @@ def test_GET_calendar_event_라우트가_플러그인에_있다():
 # ------------------------------------------- 이슈 #189 8항 — 달력 개선
 
 
-def test_뷰_탭이_세그먼트로_묶이고_오늘은_상시다():
-    """버튼 정렬(8항) — 월|주|일은 나눔 단추 무리(`.cseg`, 이슈 #2308 판 3), `오늘` 은 off=0 에도
-    선다(조건부로 사라지면 버튼 줄이 뷰마다 접혔다 펴진다). 제자리에선
-    앞·뒤 clamp 와 같은 흐린 꼴(`dead`)로 '눌러도 그대로'를 말한다."""
+def test_뷰_나눔은_머리_줄에_묶이고_오늘은_상시다():
+    """버튼 정렬(8항) — 월|주|일|간트는 화면 머리 줄의 나눔 단추 무리(`plan.view_bar` 의 `wf-seg`, #2348 판 3)이고
+    조작 줄에는 나눔이 없다. `오늘` 은 off=0 에도 선다(조건부로 사라지면 버튼 줄이 뷰마다 접혔다 펴진다).
+    제자리에선 앞·뒤 clamp 와 같은 흐린 꼴(`dead`)로 '눌러도 그대로'를 말한다."""
     html = calendar_page.render_page(view_raw="month", today="2026-08-24")
-    assert '<span class="cseg" role="group" aria-label="보기">' in html
+    seg = html[html.index('class="chips wf-seg"'):]
+    seg = seg[:seg.index("</div>")]
+    assert re.findall(r'data-seg="([^"]+)"', seg) == ["month", "week", "day", "gantt"]
+    assert 'class="cseg"' not in html
     assert '>오늘</a>' in html
     today_a = [a for a in html.split("<a ") if ">오늘</a>" in "<a " + a][0]
     assert "dead" in today_a.split(">")[0]
@@ -630,30 +616,48 @@ def test_뷰_탭이_세그먼트로_묶이고_오늘은_상시다():
 
 
 def test_빈_view_는_마지막_뷰를_기억한다():
-    """주/월 선택 유지(8항) — 탭(`remember=1`)의 `view=` 만 `cal.view` 로
-    저장되고, 빈 값은 그 설정으로 열린다. 사이드바에서 /calendar 맨 링크로
-    들어와도 주 뷰로 쓰던 사람이 월로 떨어지지 않는다."""
-    calendar_page.render_page(view_raw="week", remember_raw="1",
+    """주/월 선택 유지(8항) — 나눔 단추(`remember=1`)의 `view=` 만 `plan.view` 로
+    저장되고, 빈 값은 그 설정으로 열린다. 사이드바에서 /plan 맨 링크로
+    들어와도 월로 쓰던 사람이 기본 보기로 떨어지지 않는다(판 3 — 옛 `cal.view`, 기억이 없을 때 기본은 「주」)."""
+    import plan
+    calendar_page.render_page(view_raw="month", remember_raw="1",
                               today="2026-08-24")
     conn = tracker.connect()
-    assert tracker.setting_get(conn, "cal.view", "") == "week"
+    assert tracker.setting_get(conn, plan.VIEW_KEY, "") == "month"
     conn.close()
     html = calendar_page.render_page(view_raw="", today="2026-08-24")
-    assert 'data-view="week"' in html
-    # 탭 링크 자신이 표식을 실어 나른다 — 빠지면 저장 경로가 통째로 죽는다
+    assert 'data-view="month"' in html
+    # 나눔 단추 자신이 표식을 실어 나른다 — 빠지면 저장 경로가 통째로 죽는다
     assert "remember=1" in html
+
+
+def test_기억이_없으면_주_보기로_열리고_옛_cal_view_는_읽는다():
+    """기억이 없을 때 빈 `view` 의 기본은 「주」다(옛 「월」 — 판단 16). 옛 `cal.view` 저장값은 읽기만 한다 —
+    데스크톱 기억이 이어진다. 새 열쇠(`plan.view`)가 있으면 그쪽이 이긴다."""
+    import plan
+    html = calendar_page.render_page(view_raw="", today="2026-08-24")
+    assert 'data-view="week"' in html
+    conn = tracker.connect()
+    tracker.setting_set(conn, plan.LEGACY_VIEW_KEY, "day")
+    conn.close()
+    assert 'data-view="day"' in calendar_page.render_page(view_raw="", today="2026-08-24")
+    conn = tracker.connect()
+    tracker.setting_set(conn, plan.VIEW_KEY, "month")
+    conn.close()
+    assert 'data-view="month"' in calendar_page.render_page(view_raw="", today="2026-08-24")
 
 
 def test_드릴인은_뷰_선호를_덮지_않는다():
     """독립 리뷰 Important 1 — 날짜 숫자("하루 보기")·미니 달력의 view=day 는
     remember 표식이 없어 저장하지 않는다. 넘친 칸을 잠깐 편 것이 기본 뷰를
     day 로 덮으면 8항 목표(뷰 유지)의 정반대 회귀다."""
+    import plan
     conn = tracker.connect()
-    tracker.setting_set(conn, "cal.view", "week")
+    tracker.setting_set(conn, plan.VIEW_KEY, "week")
     conn.close()
     calendar_page.render_page(view_raw="day", today="2026-08-24")
     conn = tracker.connect()
-    assert tracker.setting_get(conn, "cal.view", "") == "week"
+    assert tracker.setting_get(conn, plan.VIEW_KEY, "") == "week"
     conn.close()
 
 
@@ -668,7 +672,7 @@ def test_이슈_블록_옆에_완료_토글이_선다():
     assert '<div class="evwrap">' in html
     assert f'action="/issues/{iid}/state"' in html
     assert 'name="state" value="done"' in html
-    assert 'name="back" value="/calendar?view=month&amp;off=0"' in html
+    assert 'name="back" value="/plan?view=month&amp;off=0"' in html
 
 
 def test_완료_블록은_재개_토글을_단다():
@@ -698,7 +702,7 @@ def test_마일스톤_블록엔_토글이_없다():
     it = {"kind": "ms", "date": "2026-08-24", "short": "출시", "num": 0,
           "title": "출시", "text": "", "href": "", "url": "", "field": "due",
           "mid": "1"}
-    html = calendar_page._ev(it, token="T", back="/calendar?view=month&off=0")
+    html = calendar_page._ev(it, token="T", back="/plan?view=month&off=0")
     assert "evtog" not in html
 
 

@@ -44,11 +44,11 @@ const BASELINE = JSON.parse(readFileSync(new URL(
    재면 그 낙차가 안 보인다(#167 의 `.calshell` 문턱이 같은 자리다). */
 /* 칸 기본 높이 — **서버가 정본이다**(`calendar_page.CELL_MIN_PX`). 여기 숫자를
    따로 박으면 상수를 올릴 때 이 게이트만 옛 값을 붙들어 거짓 빨강을 낸다. */
-const CELL_MIN = +(await (await fetch(BASE + '/calendar?view=month')).text())
+const CELL_MIN = +(await (await fetch(BASE + '/plan?view=month')).text())
   .match(/min-height:calc\(var\(--cz,1\)\*(\d+)px\)/)[1];
 const WIDTHS = [390, 560, 700, 768, 1023, 1180, 1279, 1280, 1399, 1400,
                 1599, 1600, 1699, 1920, 2560];
-/* 월도 명시한다 — 빈 `view=` 는 설정 `cal.view`(마지막 뷰)로 열리므로, 라이브
+/* 월도 명시한다 — 빈 `view=` 는 설정 `plan.view`(마지막 뷰)로 열리므로, 라이브
    DB 사본(주 뷰를 쓰는 사람)에 붙이면 '월' 행이 주 뷰를 잰다. `remember=1`
    이 없어 저장은 안 한다. */
 const VIEWS = [['월', '?view=month'], ['주', '?view=week'], ['일', '?view=day']];
@@ -74,7 +74,7 @@ for (const w of WIDTHS) {
   const ctx = await browser.newContext({ viewport: { width: w, height: 1000 } });
   const page = await ctx.newPage();
   for (const [label, q] of VIEWS) {
-    await page.goto(BASE + '/calendar' + q, { waitUntil: 'networkidle' });
+    await page.goto(BASE + '/plan' + q, { waitUntil: 'networkidle' });
     await page.waitForTimeout(150);
     const m = await page.evaluate(() => {
       const de = document.documentElement;
@@ -133,7 +133,7 @@ for (const w of WIDTHS) {
        이 결함이 104px 라 어차피 안 준다. */
     check(`[${w}] ${label} 뷰 가로 넘침이 없다`, m.over <= 0, `넘침 ${m.over}px`);
     /* **넘침 0 은 화면이 그려졌다는 뜻이 아니다.** 월 뷰는 종일 줄이 없어 아래
-       네 행을 통째로 건너뛰므로(`continue`), 이 행이 없으면 `/calendar` 가 깨져도
+       네 행을 통째로 건너뛰므로(`continue`), 이 행이 없으면 `/plan` 이 깨져도
        월 뷰 15행이 전부 PASS 로 찍힌다 — 이 저장소가 이미 못 박은 "증거 없음은
        통과가 아니다". 그리고 이 판이 고친 불변식은 넘침이 아니라 **항목이 트랙에
        드는가**다: 수리 뒤 실패 모드가 '페이지가 넘친다'(보임)에서 '본판 안에서

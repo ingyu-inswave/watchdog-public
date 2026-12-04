@@ -10,9 +10,9 @@
 - **행이 없으면 공장값이 오늘 동작과 바이트 동일**하다(발사 프롬프트·
   `run_claude` kwargs 불변) — `tests/test_defaults.py` 가 `inspect.signature(
   tracker.create)` 와 대조한다.
-- **기존 키의 주인 판정은 안 건드린다** — merge.auto 는 merge_queue 가, cal 둘
-  (cal.view·cal.overlay_personal)은 google 플러그인이 판정한다(판 G 가 그 칸을
-  플러그인 설정 자리로 옮겼다). 여기 `coerce` 는 그 판정과 **동치**여야 하고(raw ∈
+- **기존 키의 주인 판정은 안 건드린다** — merge.auto 는 merge_queue 가, cal 키
+  (cal.overlay_personal)는 google 플러그인이 판정한다(판 G 가 그 칸을 플러그인 설정
+  자리로 옮겼다. `cal.view` 는 판 3 에서 걷혔다 — 첫 보기 기억은 `plan.view`). 여기 `coerce` 는 그 판정과 **동치**여야 하고(raw ∈
   {"","0","1"} 전수), 어긋나면 같은 테스트가 잡는다. overlay 의 '명시 "0" 이어야
   꺼짐'(tracker.setting_get 주석)이 bool 판정을 키마다 갈라 둔 이유다.
 - import 는 `tracker`·`claude_run`·`people` 까지(셋 다 `config` 와 `tracker` 만 끌어온다) —
@@ -144,7 +144,7 @@ def _labeled(values, labels):
 
 
 SPECS = (
-    # ---- 화면·동작 ---- (「달력 기본 뷰」 cal.view 는 google 플러그인이 이 그룹 끝에 붙인다)
+    # ---- 화면·동작 ---- (`cal.view` 「달력 기본 뷰」는 판 3 에서 걷혔다 — 첫 보기 기억은 `plan.view`)
     Spec("merge.auto", "ui", "머지 큐 자동 실행",
          "끄면 등록이 waiting 으로 서고 사람이 /merge 에서 승인한다",
          "bool", (), "1", _is_one),

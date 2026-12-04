@@ -7055,46 +7055,19 @@ def milestone_delete(conn, pid, mid):
     return cur.rowcount > 0
 
 
-MAX_SHIFT = 3650   # 드래그 한 번의 상한(10년) — 아래 shift_iso 주석
-
-
-def shift_iso(date_str, delta):
-    """ISO 날짜를 delta 일만큼 민다 → ISO 문자열. 못 밀면 None.
-
-    간트 드래그(이슈 #37)의 서버쪽 계약 전부다. 화면은 **절대 좌표가 아니라
-    상대 이동량**을 보낸다 — 잡은 픽셀의 반올림 오차가 원리적으로 없고(0px
-    이동 = 0일), 창(off)을 서버가 재구성할 필요도 없다(spec 참조).
-
-    상한을 두는 이유는 `roadmap.off_int` 의 clamp 와 같다: 극단값이 date 연산
-    OverflowError 로 터지면 마커 하나의 실수가 화면 전체를 오류로 접는다.
-    여기선 접는 대신 **거절**한다(쓰기 경로라 '못 했다'가 정직한 답이다)."""
-    try:
-        delta = int(delta)
-    except (TypeError, ValueError):
-        return None
-    if abs(delta) > MAX_SHIFT:
-        return None
-    try:
-        d = _dt.date.fromisoformat((date_str or "").strip())
-        return (d + _dt.timedelta(days=delta)).isoformat()
-    except (ValueError, AttributeError, OverflowError):
-        return None
-
-
 MIN_YEAR, MAX_YEAR = 2000, 2100   # 절대 날짜 갈래의 상한 — 아래 주석
 
 
 def norm_iso_date(s):
     """'YYYY-MM-DD' 정규화 — 형식 밖·빈 값·달력 밖·연도 범위 밖은 None.
 
-    간트 **마감 놓기**(이슈 #141)의 서버쪽 계약. `shift_iso` 가 상대 이동량을
-    받는 자리라면 여기는 화면이 트랙 좌표에서 뽑은 **절대 날짜**를 받는다 —
-    값이 없는 마감을 새로 놓는 동작은 delta 로 표현할 수 없기 때문이다.
+    간트 **마감 놓기**(이슈 #141)·달력 끌기·날짜 폼의 서버쪽 계약 — 화면이 고른
+    **절대 날짜**를 받는다(상대 이동량 delta 계약은 로드맵과 함께 걷혔다, #2348 판 3).
     `date.fromisoformat` 은 '2026-02-30' 같은 달력 밖 날짜도 거절하므로
     형식 검사와 실재 검사가 한 번에 끝난다.
 
-    연도 상한을 두는 이유는 `shift_iso` 의 `MAX_SHIFT` 와 같다: 이 엔드포인트는
-    fetch 계약이라 **화면 밖에서 오는 POST 를 이미 전제한다**. '9999-12-31' 이
+    연도 상한을 두는 이유: 이 엔드포인트는
+    fetch 계약이라 **화면 밖에서 오는 POST 를 전제한다**. '9999-12-31' 이
     들어가면 그대로 저장돼 이후 D-day·좌표 계산으로 흘러간다(독립 리뷰 I5)."""
     try:
         d = _dt.date.fromisoformat((s or "").strip())
@@ -7103,78 +7076,20 @@ def norm_iso_date(s):
     return d.isoformat() if MIN_YEAR <= d.year <= MAX_YEAR else None
 
 
-def milestone_shift(conn, pid, mid, field, delta):
-    """마일스톤 날짜를 delta 일 민다(간트 드래그). field: due|span.
-
-    - `due` = 마감만 민다(막대가 있으면 **길이가 바뀐다** = 리사이즈).
-      `start` 이하로 내려가면 거절 — `milestone_add` 가 `start < due` 를
-      요구하므로 드래그만 그 불변식을 깰 수는 없다.
-    - `span` = start·due 를 함께 민다(길이 보존 = 이동). start 가 없으면
-      due 만 밀리고, 이때 due 이동과 결과가 같다.
-
-    소유권은 `project_id` 로 검사하고, **어긋난 제출은 아무것도 안 건드린다** —
-    `milestone_delete` 의 C1(가드 뒤 무조건 쓰기)에서 배운 자리다.
-    delta 0 은 쓰기 없이 True(멱등)."""
-    if field not in ("due", "span"):
-        return False
-    try:
-        delta = int(delta)
-    except (TypeError, ValueError):
-        return False
-    if abs(delta) > MAX_SHIFT:
-        return False
-    row = conn.execute(
-        "SELECT * FROM project_milestone WHERE id=? AND project_id=?",
-        (mid, pid)).fetchone()
-    if row is None:
-        return False
-    if delta == 0:
-        return True
-    due = shift_iso(row["due"], delta)
-    if due is None:
-        return False
-    start = row["start"]
-    if field == "span":
-        if start:
-            start = shift_iso(start, delta)
-            if start is None:
-                return False
-    elif start and start >= due:
-        return False
-    # **소유하는 컬럼만, WHERE 에도 project_id 를 건다.** due 갈래가 start 를
-    # 되쓰면 안 건드릴 값을 건드리는 것이고, WHERE 에서 소유권을 빼면 위 SELECT
-    # 를 옮기는 순간 C1(가드 뒤 무조건 쓰기)이 되살아난다. 가드를 두 겹으로
-    # 두는 값이 이것이다 — 한 겹은 리팩터링에 밀려 사라질 수 있다.
-    #
-    # read-then-write 는 트랜잭션 밖이다(sqlite3 기본 isolation_level=''). 같은
-    # 마일스톤을 동시에 두 번 끄는 경우에만 lost update 가 나고, 그때도 화면은
-    # reload 로 서버 값을 다시 그린다 — 개인 도구라 수용한다.
-    if field == "span":
-        conn.execute("UPDATE project_milestone SET start=?, due=?"
-                     " WHERE id=? AND project_id=?",
-                     (start or None, due, row["id"], pid))
-    else:
-        conn.execute("UPDATE project_milestone SET due=?"
-                     " WHERE id=? AND project_id=?", (due, row["id"], pid))
-    conn.commit()
-    return True
-
-
 def milestone_set_date(conn, pid, mid, field, date_raw):
     """마일스톤 마감을 **절대 날짜**로 저장(이슈 #148 달력 드래그).
 
-    `milestone_shift` 가 상대 이동량을 받는 자리라면 여기는 화면이 드롭한
-    **칸의 날짜**를 그대로 받는다 — 달력은 칸이 곧 날짜라 뺄 좌표가 없다.
+    화면이 드롭한 **칸의 날짜**를 그대로 받는다 — 달력은 칸이 곧 날짜라 뺄 좌표가 없다.
     `issues.handle_date` 의 date 갈래와 같은 태도이고, 검사도 같은 자
     (`norm_iso_date`)를 쓴다.
 
-    **`due` 만 받는다.** `span`(막대 통째 이동)은 delta 로만 산다 — 달력은
-    마일스톤을 마감 ◆ 한 칸으로만 그리므로 '막대를 옮긴다'는 뜻을 화면에서
-    표현할 수가 없고, 표현 못 하는 동작을 서버에만 열어 두면 그 갈래는
-    아무도 안 밟는 채로 낡는다(로드맵이 그 자리다).
+    **`due` 만 받는다.** `span`(막대 통째 이동)은 옛 로드맵의 delta 갈래에만 있었고
+    그 계약째 걷혔다(#2348 판 3) — 달력은 마일스톤을 마감 ◆ 한 칸으로만 그리므로
+    '막대를 옮긴다'는 뜻을 화면에서 표현할 수가 없고, 표현 못 하는 동작을 서버에만
+    열어 두면 그 갈래는 아무도 안 밟는 채로 낡는다.
 
     소유권은 `project_id` 로 검사하고 SELECT·UPDATE 두 겹에 건다 —
-    `milestone_shift` 의 C1(가드 뒤 무조건 쓰기)에서 배운 자리다. 값이 같으면
+    `milestone_delete` 의 C1(가드 뒤 무조건 쓰기)에서 배운 자리다. 값이 같으면
     쓰기 없이 True(멱등)."""
     if field != "due":
         return False
@@ -7189,7 +7104,7 @@ def milestone_set_date(conn, pid, mid, field, date_raw):
     if row["due"] == due:
         return True
     # `milestone_add` 가 요구하는 `start < due` 불변식은 드래그도 못 깬다
-    # (shift 갈래와 같은 규칙 — 두 경로가 다른 답을 내면 안 된다).
+    # (추가 경로와 같은 규칙 — 두 경로가 다른 답을 내면 안 된다).
     if row["start"] and row["start"] >= due:
         return False
     conn.execute("UPDATE project_milestone SET due=? WHERE id=? AND project_id=?",
@@ -7205,7 +7120,7 @@ MS_ORDER_ERR = "시작일은 마감일보다 앞이어야 한다"
 def milestone_dates_error(start, due):
     """마일스톤 날짜 짝의 검증 — 통과면 "", 아니면 사람이 읽는 이유(이슈 #780 spec 3e).
 
-    `milestone_set_date`·`milestone_shift` 가 지키는 `start < due` 불변식을 추가 경로와
+    `milestone_set_date` 가 지키는 `start < due` 불변식을 추가 경로와
     동시 설정 경로도 같은 자로 잰다. 같은 날은 거절한다. 시작일은 비어도 된다."""
     d = norm_iso_date(due)
     if d is None:
@@ -7247,12 +7162,11 @@ def milestones(conn, pid):
 
 def milestones_in_window(conn, start, end):
     """창 안(반열림 [start, end))에 마감이 있는 마일스톤 — **active 프로젝트만**
-    (이슈 #148 달력). 로드맵 레인 규칙과 같다: 닫힌 프로젝트의 일정을 달력에
+    (이슈 #148 달력). 닫힌 프로젝트의 일정을 달력에
     세우면 지난 계획이 앞을 가린다.
 
     ISO 문자열은 사전순이 곧 날짜순이라 문자열 비교로 자른다. 빈 값은
-    NULLIF 로 뺀다(폼 경유 값이 '' 로 남는 경로 방어 — `unassigned_dated_issues`
-    와 같은 자리). **이 NULLIF 는 변이 주입이 못 재는 방어다**: 빈 문자열은
+    NULLIF 로 뺀다(폼 경유 값이 '' 로 남는 경로 방어). **이 NULLIF 는 변이 주입이 못 재는 방어다**: 빈 문자열은
     `m.due>=start` 비교에서 이미 떨어지므로 지워도 결과가 같다. 겹쳐 두는
     이유는 창의 한쪽 끝이 열린 호출이 나중에 생겼을 때 조용히 빈 값을 통과시키지
     않기 위해서다 — 재지 못하는 방어라는 사실을 여기 적어 둔다(2026-08-21 실측)."""
@@ -7278,9 +7192,9 @@ def milestone_open_counts(conn, pid, *, exclude_archived=False):
     보인다).
 
     `exclude_archived` 는 **호출자마다 다르다**(이슈 #712 · 3라운드 리뷰).
-    로드맵은 레인 목록에서 보관분을 이미 뺐으므로 이 숫자도 같이 빼야
-    한다 — 안 그러면 한 카드가 「미완 1건 / 잔여 2건」이라고 두 말을 하고,
-    사람은 `/roadmap` 어디에도 없는 한 건을 찾아 헤맨다. 프로젝트 상세는
+    목록에서 보관분을 이미 뺀 화면은 이 숫자도 같이 빼야 한다(옛 로드맵이 그랬다 —
+    #2348 판 3 로 걷혔다) — 안 그러면 한 카드가 「미완 1건 / 잔여 2건」이라고 두 말을 하고,
+    사람은 화면 어디에도 없는 한 건을 찾아 헤맨다. 프로젝트 상세는
     목록을 안 거르므로 기본값(안 뺀다) 그대로다: **숫자는 그 화면의 목록과
     같은 기준이어야 하고, 기준은 화면마다 다를 수 있다.**
 
@@ -7419,13 +7333,12 @@ def make_next(conn, iid):
     """[다음으로](이슈 #35) — 전역 rank 최상위(MIN-1, 아무도 없으면 1)를 부여해
     정본 정렬(_ORDER)의 맨 앞에 세운다. 음수 허용 — 다음 드래그 저장(reorder)이
     1..N 으로 정규화한다(사슬 자식·done 시작점은 드래그 대상 밖이라 음수가
-    남을 수 있는데, 무해 잔류로 수용). done·hold·부재는 False: 도출
-    (roadmap.next_issue)이 건너뛰는 상태에 지정을 허용하면 "눌렀는데 안
-    바뀌는" 화면이 된다(spec).
+    남을 수 있는데, 무해 잔류로 수용). done·hold·부재는 False: 「다음」 도출이
+    건너뛰는 상태에 지정을 허용하면 "눌렀는데 안 바뀌는" 화면이 된다(spec).
 
     사슬 자식이면 **같은 rank 를 시작점(root)에도 부여**한다(독립 리뷰 I1) —
     /issues 접힌 목록은 root 의 rank 로 정렬(collapse_chains)이라 자식에만
-    주면 /roadmap 의 "다음"만 바뀌고 /issues 순서는 그대로인 어긋남이 된다.
+    주면 「다음」만 바뀌고 /issues 순서는 그대로인 어긋남이 된다(옛 로드맵에서 났다).
     비접힘 정렬(_ORDER)의 동순위 tie 는 id DESC 라 자식이 root 보다 앞선다.
     `updated` 는 건드리지 않는다 — reorder 와 같은 이유(4주+ 정체 판정 오염)."""
     row = conn.execute("SELECT state FROM issue WHERE id=?", (iid,)).fetchone()
@@ -7443,7 +7356,7 @@ def make_next(conn, iid):
 def dated_issues_between(conn, start, end):
     """창 안에 마감 또는 약속이 있는 **미완료** 이슈(이슈 #148 달력).
 
-    로드맵은 프로젝트 레인별로 읽지만 달력엔 레인이 없다 — 프로젝트에 안 매인
+    달력엔 프로젝트 레인이 없다 — 프로젝트에 안 매인
     이슈까지 한 번에 걷어야 한다. 한 이슈가 두 날짜(약속·마감)를 가질 수 있고
     그중 하나만 창 안일 수 있으므로 OR 로 고른다(칸에 놓는 쪽이 다시 거른다).
 
@@ -7538,21 +7451,6 @@ def undated_open_count(conn):
         "SELECT COUNT(*) AS n FROM issue_task WHERE state<>'done'"
         " AND NULLIF(due,'') IS NULL"
         + _arch_clause(), (today_str(),)).fetchone()["n"]
-
-
-def unassigned_dated_issues(conn):
-    """어느 프로젝트에도 연결 안 된, 날짜(due 또는 promised) 있는 미완료 이슈 —
-    /roadmap "(프로젝트 없음)" 레인 몫(이슈 #35). 빈 문자열 날짜는 날짜가
-    아니다(NULLIF — 폼 경유 값이 '' 로 남는 경로 방어)."""
-    return [dict(r) for r in conn.execute(
-        "SELECT t.* FROM issue_task t"
-        " LEFT JOIN issue_project ip ON ip.issue_id=t.id"
-        " WHERE ip.issue_id IS NULL AND t.state<>'done'"
-        " AND (NULLIF(t.due,'') IS NOT NULL"
-        "  OR NULLIF(t.promised,'') IS NOT NULL)"
-        # 보관분 제외(이슈 #712) — 위 달력 세 자리와 같은 기준이다.
-        # 별칭이 붙은 표라 절의 `archived_until` 도 `t` 로만 풀린다.
-        + _arch_clause() + _ORDER, (today_str(),))]
 
 
 # ── 인계 잠금·조정자(이슈 #841) ─────────────────────────────────────────

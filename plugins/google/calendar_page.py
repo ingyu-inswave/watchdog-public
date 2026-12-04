@@ -1,23 +1,24 @@
-"""'/calendar' 월·주 달력 — **날짜의 정본**(이슈 #148).
+"""일정 화면(`/plan`)의 달력 보기 셋(월·주·일) — **날짜의 정본**(이슈 #148, 합침은 #2348 판 3).
 
-같은 데이터를 세 화면이 그린다. 무엇의 정본인지 갈리지 않게 못 박는다
+같은 데이터를 한 화면의 두 보기가 그린다. 무엇의 정본인지 갈리지 않게 못 박는다
 (이슈 #148 착수 결정, `bin/issue-log` 로 박제):
 
-    /plan     간트      = **순서와 기간**의 정본(rank·plan_days·예측 캐스케이드)
-    /roadmap  8주 타임라인 = **프로젝트 조망**의 정본(레인 비교·마일스톤 막대)
-    /calendar 이 화면    = **날짜 그 자체**의 정본 — 어느 날인지 보고, 놓고, 옮긴다
+    /plan 간트    = **순서와 기간**의 정본(rank·plan_days·예측 캐스케이드)
+    /plan 달력    = **날짜 그 자체**의 정본 — 어느 날인지 보고, 놓고, 옮긴다(이 모듈)
+
+옛 `/calendar` 화면은 `/plan` 의 보기 셋(월·주·일)이 됐다 — `plan_views()` 가 `reg.view("/plan", …)` 로 등록하고,
+나눔 단추(월·주·일·간트)와 첫 보기 기억은 코어 `plan.py` 의 머리 줄이 맡는다. 이 모듈은 본문(`render_view`)만 낸다.
 
 **저장 계약은 절대 날짜 하나다.** 칸이 곧 날짜라 delta("N일 민다")를 얹을 자리가
 없다 — 드롭한 칸의 `data-cell` 이 좌표 환산 없이 그대로 값이다(그래서 이 화면엔
-`/plan` 의 `dayAt` 같은 좌표→날짜 산술이 아예 없다). 로드맵의 delta 계약
-(`ui.TRACKDRAG_JS` → `tracker.shift_iso`)은 **그대로 둔다**: "N일 밀기"와 "그
-날짜다"는 다른 동작이고, 도는 화면을 갈아엎는 값이 이 판보다 크지 않다.
+`/plan` 의 `dayAt` 같은 좌표→날짜 산술이 아예 없다). 간트의 날짜 끌기는 `days=` 로 따로 간다.
+delta 계약은 로드맵과 함께 걷혔다(#2348 판 3).
 
 모듈 이름이 `calendar.py` 가 아닌 이유: sys.path 가 저장소 루트라 그 이름은
 표준 라이브러리 `calendar` 를 통째로 가린다(이 저장소는 표준 라이브러리만 쓴다).
 
-이 화면이 **안 그리는 것**: 완료된 이슈(로드맵과 같은 규칙 — 지난 마감으로
-달력을 채우면 앞을 못 본다) · 외부 일정(gcal, 로드맵의 공용 시간자 몫) · 여러
+이 화면이 **안 그리는 것**: 완료된 이슈(지난 마감으로
+달력을 채우면 앞을 못 본다) · 외부 일정(gcal) · 여러
 날에 걸친 기간 막대(마일스톤은 마감 ◆ 한 칸으로만 선다).
 """
 import datetime
@@ -30,6 +31,7 @@ import urllib.parse
 import cal_grid
 import cal_source
 import calsync
+import plugin_registry
 
 # `datetime.fromisoformat` 의 bare `Z`·임의 오프셋 파싱은 Python 3.11 부터다(#162 3번).
 # 그 아래에서는 `_parse_ts` 가 `Z` 를 거절해 화면 저장이 조용히 실패한다 — 적재에서 막는다
@@ -41,7 +43,7 @@ import tracker
 import ui
 
 VIEWS = ("month", "week", "day")
-MAX_OFF = 600          # 월 뷰 기준 ±50년. `roadmap.off_int` 와 같은 이유의 clamp
+MAX_OFF = 600          # 월 뷰 기준 ±50년. 극단값 clamp — `off_int` 독스트링
 WD = ("월", "화", "수", "목", "금", "토", "일")
 
 # 종류별 표기. 순서는 **읽는 순서** — 프로젝트 일정(◆)이 먼저, 그 다음 사람에게
@@ -70,8 +72,8 @@ def view_of(raw):
 
 
 def off_int(raw):
-    """창 오프셋 정수화 — 비정수는 0, 범위 밖은 clamp(`roadmap.off_int` 와 같은
-    이유: 극단값이 date 연산 OverflowError 로 화면 전체를 오류 카드로 접는다)."""
+    """창 오프셋 정수화 — 비정수는 0, 범위 밖은 clamp(극단값이 date 연산
+    OverflowError 로 화면 전체를 오류 카드로 접는다)."""
     try:
         off = int(raw)
     except (TypeError, ValueError):
@@ -150,11 +152,12 @@ def _in_window(date_str, start, end):
     return d if start <= d < end else None
 
 
-def issue_items(rows, start, end):
+def issue_items(rows, start, end, back="/plan"):
     """미완료 이슈의 약속(●)·마감(○) → 항목 목록.
 
     한 이슈가 두 항목을 낼 수 있다(약속과 마감이 다른 날). 완료는 뺀다 —
-    로드맵과 같은 규칙이고, 지난 마감이 칸을 채우면 앞을 못 본다."""
+    로드맵과 같은 규칙이고, 지난 마감이 칸을 채우면 앞을 못 본다. `back` 은 이슈 링크가 돌아올 지금 보기다
+    (`cal_source.issue_href`)."""
     out = []
     for r in rows:
         if r["state"] == "done":
@@ -171,7 +174,7 @@ def issue_items(rows, start, end):
                 "short": f'#{r["id"]}', "num": r["id"],
                 "title": f'#{r["id"]} {r["title"]}',
                 "text": r["title"],
-                "href": f'/issues/{r["id"]}?back=/calendar',
+                "href": cal_source.issue_href(r["id"], back),
                 "url": f'/issues/{r["id"]}/date', "field": field, "mid": "",
             })
     return out
@@ -281,7 +284,7 @@ CELL_SHOW = int((CELL_MIN_PX - CELL_CHROME_PX) // BLOCK_PX)
 # 미리 그린 채 숨기고, 칩을 누르면 그 칸만 제자리에서 펴진다.
 
 
-def tray_items(rows):
+def tray_items(rows, back="/plan"):
     """'미지정' 트레이 항목 — 날짜가 **없는** 이슈다. 저장 계약은 칸에 선
     블록과 같다(절대 날짜). 다른 것은 출발값뿐이다: `date` 가 빈 문자열이라
     **어느 칸에 놓아도 값이 바뀐다**(제자리 드롭이라는 개념이 없다).
@@ -292,7 +295,7 @@ def tray_items(rows):
     return [{
         "kind": "due", "date": "", "short": f'#{r["id"]}', "num": r["id"],
         "title": f'#{r["id"]} {r["title"]}', "text": r["title"],
-        "href": f'/issues/{r["id"]}?back=/calendar',
+        "href": cal_source.issue_href(r["id"], back),
         "url": f'/issues/{r["id"]}/date', "field": "due", "mid": "",
     } for r in rows]
 
@@ -382,7 +385,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
    이게 빠지면 `elementFromPoint` 가 늘 사본을 집어 드롭 칸이 안 잡힌다. */
 .calghost{position:fixed;pointer-events:none;z-index:98;opacity:.92;
   box-shadow:0 3px 10px rgba(0,0,0,.3);background:var(--surface)}
-/* 목표 날짜 칩 — 뷰포트에 띄운다(/plan·/roadmap 과 같은 부품). */
+/* 목표 날짜 칩 — 뷰포트에 띄운다(간트와 같은 부품). */
 .dragtip{position:fixed;transform:translateX(-50%);pointer-events:none;
   background:var(--accent);color:var(--accent-ink);font-size:.68rem;
   padding:2px 7px;border-radius:4px;white-space:nowrap;z-index:99;
@@ -492,13 +495,13 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .caltray.drop{outline:2px dashed var(--warn);background:var(--warn-bg)}
 .evtog .tg.un:hover{color:var(--warn)}
 /* 조작 줄(이슈 #2308 판 3 판단 10·18, 시안 `A/index.html#cal`) — **채운 단추 0**. 역할마다 꼴이 다르다:
-   앞·뒤·오늘·칸 크기 = 테두리 단추(`.ob`, 아이콘만이면 `.ib`), 보기 = 나눔 단추(`.cseg`, 고른 칸 `--sel-bg`),
+   앞·뒤·오늘·칸 크기 = 테두리 단추(`.ob`, 아이콘만이면 `.ib`), 보기 나눔은 화면 머리 줄(`plan.view_bar`, #2348 판 3),
    업무·개인·이슈·완료 = 거르기 칩(`.fc`, 켜짐 = `check` + `--sel-bg`). 옛 줄은 단추 10개가 모두 꽉 찬 강조색이라
    무엇이 켜졌는지 갈리지 않았다(실측 채운 단추 10). 마우스 32px · 손가락 44px(`(pointer:coarse)`) — `.btn`·`.chip` 이
    아니라 셸의 coarse 44px 블록이 안 잡으므로 여기서 준다. 색은 의미 토큰만. */
 .calnav .ctool{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
 .calnav .grp{display:inline-flex;gap:4px;align-items:center}
-/* 범위 제목은 줄지 않는다(`flex:1 0 auto`) — 폰 390 에서 앞·오늘·뒤와 제목이 한 줄을 채우면 보기·칸 크기가 다음 줄로 감긴다.
+/* 범위 제목은 줄지 않는다(`flex:1 0 auto`) — 폰 390 에서 앞·오늘·뒤와 제목이 한 줄을 채우면 칸 크기가 다음 줄로 감긴다.
    줄게 두면(옛 `min-width:0`) 「2026.12.04 (금)」이 「2026.1」로 잘렸다(판 3 사본 실측). */
 .calnav .crange{flex:1 0 auto;font-size:16px;font-weight:600;white-space:nowrap}
 .calnav .ob{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;min-width:32px;
@@ -507,13 +510,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .calnav .ob.ib{width:32px;padding:0}
 .calnav .ob .msr{font-size:20px;line-height:1}
 .calnav .ob.dead{color:var(--muted);border-color:var(--border)}
-@media (hover:hover){.calnav .ob:hover,.calnav .cseg a:hover,.calnav .fc:hover{background:var(--surface-2)}}
-.calnav .cseg{display:inline-flex;flex:none;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
-.calnav .cseg a{display:inline-flex;align-items:center;justify-content:center;min-height:30px;min-width:40px;
-  padding:0 12px;border-left:1px solid var(--control-border);background:var(--surface);color:var(--text);
-  font-size:14px;text-decoration:none}
-.calnav .cseg a:first-child{border-left:0}
-.calnav .cseg a.on{background:var(--sel-bg);font-weight:600}
+@media (hover:hover){.calnav .ob:hover,.calnav .fc:hover{background:var(--surface-2)}}
 .calnav .ztools{display:inline-flex;gap:4px;align-items:center}
 .calnav .zlab{margin-right:4px;font-size:12px;color:var(--muted);white-space:nowrap}
 .calnav .fchips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
@@ -526,7 +523,6 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 @media (pointer:coarse){
   .calnav .ob,.calnav .fc{min-height:44px;min-width:44px}
   .calnav .ob.ib{width:44px}
-  .calnav .cseg a{min-height:44px;min-width:44px}
 }
 /* 완료/재개 토글(이슈 #189 8항) — 블록(<a>) 옆 형제 폼. 래퍼가 flex 한 줄을
    만들고 블록이 남는 폭을 다 가진다(min-width:0 이 말줄임을 지킨다). */
@@ -577,11 +573,6 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
   .calnav[data-v=day] .calkey .khint-p{display:inline-flex}
   .caldate input[type=date]{min-height:44px}
 }
-/* 이슈 #354 Task 10 — `_head_card` 밖에 둔다(카드 안에 줄을 더하면 그 카드의
-   높이 예산이 자란다, 위 "머리 카드는 세 묶음" 참고). `.calkey` 와 같은
-   자·색이라 눈에는 그 카드의 연장처럼 보이되 실제로는 별도 한 줄이다. */
-.calsee{margin:2px 0 8px;font-size:.72rem;color:var(--muted)}
-.calsee a{color:var(--accent)}
 /* 반응형 2단(spec §반응형 규약, #240 D 가 3단→2단) — ≥1600px 2열(미니 달력·본판)
    · <1600px 1열(미니는 숨는다). 트레이는 어느 폭에서든 그리드 아래 행이다.
    2열 문턱은 1100 이었다(이슈 #167 가 올렸다 — 아래 `.calshell` 주석이 그 근거의
@@ -642,13 +633,12 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 _CSS = _CSS.replace("__CELL_MIN__", str(CELL_MIN_PX))
 
 
-# 드래그 하네스. `ui.TRACKDRAG_JS`(delta)·`plan._JS`(트랙 좌표→날짜)와 **다른
-# 속성 이름**(`data-caldrag`)을 쓴다 — 두 JS 모두 모든 페이지에 실리고 각자
-# `[data-drag]`·`.hnd[data-plan]` 로 자기 것을 찾으므로, 이름이 겹치면 한 번의
+# 드래그 하네스. `plan._JS`(트랙 좌표→날짜)와 **다른 속성 이름**(`data-caldrag`)을
+# 쓴다 — 간트 하네스는 `.hnd[data-plan]` 로 자기 것을 찾으므로, 이름이 겹치면 한 번의
 # 누름을 두 하네스가 함께 집는다.
 #
 # 이 화면의 저장 계약은 **드롭한 칸**이다. 좌표에서 날짜를 뽑는 산술이 없고
-# (`/plan` 의 `dayAt`), 이동량을 세는 자도 없다(`ui.TRACKDRAG_JS` 의 delta).
+# (`/plan` 의 `dayAt`), 이동량을 세는 자도 없다(옛 로드맵 끌기의 delta — #2348 판 3 로 걷힘).
 # 그래서 줌 배율·스크롤 위치·창 폭 중 무엇이 바뀌어도 저장값이 안 흔들린다.
 _JS = """
 (function(){
@@ -989,10 +979,10 @@ def _cell(d, items, anchor, view, today_iso, sources, token="", back=""):
     # 떨어진다). **src= 를 함께 실어 나른다** — 안 그러면 개인 소스를 끄고 칸을
     # 눌렀을 때 일 뷰가 다시 전부 켜진 기본값으로 열린다(#148 리뷰).
     off = (d - _today(today_iso)).days
-    num_html = (f'<a class="dnum" href="{ui.base()}/calendar?view=day&off={off}'
+    num_html = (f'<a class="dnum" href="{ui.base()}/plan?view=day&off={off}'
                 f'{_src_qs(sources)}" title="{d.isoformat()} 하루 보기">'
                 f'{num}</a>')
-    # 줄 상한(이슈 #288) — 월 칸만(주·일 레인은 `render_page` 가 같은 `_cap` 을
+    # 줄 상한(이슈 #288) — 월 칸만(주·일 레인은 `render_view` 가 같은 `_cap` 을
     # 쓴다). 정확히 CELL_SHOW(=4)줄이면 칩 없이 다 내고,
     # 넘치면 CELL_SHOW-1(=3)줄 + 칩(칩도 한 줄을 먹는다). 남길 것을 새로 고르지
     # 않는다 — `by_day` 의 순서(◆→●→↷→○→✓, 같은 종류 안은 핀·우선순위)가 곧
@@ -1067,7 +1057,7 @@ def _src_toggle(view, off, sources):
         qs = "&src=" + urllib.parse.quote(",".join(nxt)) if nxt else "&src=,"
         return (f'<a class="fc{" on" if on else ""}"'
                 f' title="{SRC_LABEL[s]} {"켜짐 — 누르면 끈다" if on else "꺼짐 — 누르면 켠다"}"'
-                f' href="{ui.base()}/calendar?view={view}&off={off}{qs}">'
+                f' href="{ui.base()}/plan?view={view}&off={off}{qs}">'
                 f'{ui.icon("check") if on else ""}{SRC_LABEL[s]}</a>')
     return "".join(chip(s) for s in SOURCE_ALL)
 
@@ -1087,7 +1077,7 @@ def _mini(anchor_date, today_iso, sources):
             cls += " today"
         if (d.year, d.month) != (anchor_date.year, anchor_date.month):
             cls += " out"
-        body.append(f'<a class="{cls}" href="{ui.base()}/calendar?view=day&off={off}'
+        body.append(f'<a class="{cls}" href="{ui.base()}/plan?view=day&off={off}'
                     f'{src_qs}">{d.day}</a>')
     return (f'<div class="card calmini"><b>{anchor_date:%Y.%m}</b>'
             f'<div class="minihead">{head}</div>'
@@ -1102,28 +1092,8 @@ def _head_card(view, off, start, end, anchor, n, sources):
     title = (f'{anchor:%Y.%m}' if view == "month"
              else f'{start:%Y.%m.%d} ({WD[start.weekday()]})' if view == "day"
              else f'{start:%m.%d} – {last:%m.%d}')
-    step = f'/calendar?view={view}&off='
+    step = f'/plan?view={view}&off='
     src_qs = _src_qs(sources)
-
-    def tab(v, label):
-        # 나눔 단추(이슈 #2308 판 3 판단 10) — 고른 칸은 `--sel-bg` + 굵은 글(`aria-current`), 나머지는 테두리 안 글.
-        # 채운 강조 단추가 아니다(켜짐과 동작이 꼴로 갈린다).
-        on = v == view
-        # **뷰를 바꾸면 off 를 0 으로 되돌린다** — 월 오프셋과 주 오프셋은 단위가
-        # 다르다(월 뷰 off=3 은 석 달 뒤, 주 뷰 off=3 은 3주 뒤). 그대로 실어
-        # 나르면 "월 3칸 앞"을 누른 사람이 3주 앞 주로 떨어진다.
-        # remember=1 은 **탭에만** 싣는다 — cal.view 저장 표식(독립 리뷰
-        # Important 1): 날짜 숫자 드릴인("하루 보기")까지 저장하면 넘친 칸을
-        # 잠깐 편 것만으로 기본 뷰가 day 로 덮여, 8항의 목표(뷰 유지)와
-        # 정반대 회귀가 된다. 탭만이 "이 뷰로 보겠다"는 선언이다. 폰은 이 표식을 떼고 기기에 따로 기억한다
-        # (`_PHONE_VIEW_JS` — 폰에서 고른 보기가 데스크톱 기본을 덮지 않게).
-        cur = ' class="on" aria-current="true"' if on else ""
-        # 폰 주소(`data-phone-href`)는 서버가 짓는다 — `remember=1` 이 없는 같은 주소다. 폰 스크립트는 그 값으로 바꿔 끼울 뿐
-        # 이라(`_PHONE_VIEW_JS`) 「폰은 서버 기억을 안 덮는다」가 서버 글자에서 잰다.
-        return (f'<a data-seg="{v}"{cur}'
-                f' href="{ui.base()}/calendar?view={v}&off=0&remember=1{src_qs}"'
-                f' data-phone-href="{ui.base()}/calendar?view={v}&off=0{src_qs}"'
-                f'>{label}</a>')
 
     unit = {"month": "달", "week": "주", "day": "날"}[view]
 
@@ -1138,21 +1108,18 @@ def _head_card(view, off, start, end, anchor, n, sources):
     # `오늘` 은 off=0 에도 상시다(이슈 #189 8항) — 조건부로 사라지면 단추
     # 줄이 뷰마다 접혔다 펴져 손이 기억한 자리가 어긋난다. 제자리에서는
     # 앞·뒤 clamp 와 같은 흐린 꼴로 "눌러도 그대로"를 말한다.
-    # 조작 줄(이슈 #2308 판 3 판단 10·18, 시안 `A/index.html#cal`): 앞 · 오늘 · 뒤 · 범위 제목 · 보기 나눔 단추 · 「칸 크기」 무리,
-    # 다음 줄에 거르기 칩 넷과 건수 꼬리. **채운 단추는 0 이다** — 앞·뒤·오늘·칸 크기는 테두리 단추, 보기는 나눔 단추, 업무·
+    # 조작 줄(이슈 #2308 판 3 판단 10·18, 시안 `A/index.html#cal`): 앞 · 오늘 · 뒤 · 범위 제목 · 「칸 크기」 무리(보기 나눔은 화면 머리 줄 — #2348 판 3),
+    # 다음 줄에 거르기 칩 넷과 건수 꼬리. **채운 단추는 0 이다** — 앞·뒤·오늘·칸 크기는 테두리 단추, 업무·
     # 개인·이슈·완료는 거르기 칩. 칸 크기 셋은 「칸 크기」 글 이름표가 붙은 무리라 FAB 의 `add` 와 뜻이 섞이지 않는다(판단 18).
     # 단축키는 이 줄에 걸린 것이 없다(셸 단축키 그대로).
     return (f'<div class="card calnav" data-v="{view}"><div class="ctool">'
             '<span class="grp" role="group" aria-label="이동">'
             + arrow(-1, ui.icon("chevron_left"), "앞")
             + (f'<a class="ob{"" if off else " dead"}"'
-               f' href="{ui.base()}/calendar?view={view}&off=0{src_qs}">오늘</a>')
+               f' href="{ui.base()}/plan?view={view}&off=0{src_qs}">오늘</a>')
             + arrow(1, ui.icon("chevron_right"), "다음")
             + '</span>'
             + f'<b class="crange">{title}</b>'
-            '<span class="cseg" role="group" aria-label="보기">'
-            + tab("month", "월") + tab("week", "주") + tab("day", "일")
-            + '</span>'
             + ui.zoom_tools("cal", zvar="--cz", wrap=".calwrap",
                             zmin=1, zmax=3, zdef=1, wheel="ctrl", label="칸 크기")
             + '</div><div class="fchips" role="group" aria-label="보일 것">'
@@ -1165,31 +1132,14 @@ def _head_card(view, off, start, end, anchor, n, sources):
             '<span class="khint-p">행을 누르면 판에서 날짜를 고른다</span></p></div>')
 
 
-# 이슈 #354 Task 10 진단 — 입구 한 줄(자리가 안 보여서 죽었다 쪽).
-# `~/.watchdog/ops.log` 실측: /plan·/roadmap 은 2026-08-25/26 을 기점으로
-# 하루 수백 건 → 한 자리 수로 주저앉아 그 뒤 열흘 넘게 그대로였다. 같은
-# 기간 /calendar 는 계속 하루 수십~수백 건이었다 — 세 화면이 죽은 게
-# 아니라 이 그룹 안에서 **여기만** 안 죽었다. 그런데 이 모듈 docstring이
-# 못박듯 세 화면은 서로 다른 것의 정본이라(날짜=calendar, 순서·기간=plan,
-# 프로젝트 조망=roadmap) 기능은 안 겹친다 — /calendar 가 두 화면의 일을
-# 대신하게 된 게 아니라 그냥 이 그룹에서 사람 눈에 가장 먼저 띄는 자리를
-# 차지했을 뿐이다. 그래서 고치는 것도 "가려진 기능을 앞으로 빼는" 쪽이
-# 아니라 "가장 많이 보는 화면에서 입구를 놓는" 쪽 하나다(투입 절단 —
-# 화면당 개선 1회, 증적 tools/watchdog/evidence/2026-09-05-plan-roadmap-revive/).
-def _see_also():
-    return ('<p class="calsee">다른 정본 — '
-            f'<a href="{ui.base()}/plan">일정</a>(순서·기간) · '
-            f'<a href="{ui.base()}/roadmap">로드맵</a>(프로젝트 조망)</p>')
-
-
-# 빈 창 한 줄(#760 G3-12, 쓰는 자리는 `render_page`) — 설정 링크는 동기화가
+# 빈 창 한 줄(#760 G3-12, 쓰는 자리는 `render_view`) — 설정 링크는 동기화가
 # 개인 캘린더를 미러할지 정하는 스위치다(`cal.overlay_personal`).
 def _empty_line():
     return ('<p class="meta">이 창엔 일정이 없다 — 이슈에 마감을 달면 그 날 '
             f'칸에 선다 · <a href="{ui.base()}/settings">개인 캘린더 겹쳐보기 설정</a></p>')
 
 
-def _tray_card(rows, total):
+def _tray_card(rows, total, back="/plan"):
     """칸 밖 한 줄. **비면 카드를 아예 안 그린다** — "미지정 0건"을 늘 띄우면
     그 줄이 곧 배경이 되어, 정말 쌓였을 때도 눈에 안 들어온다."""
     if not rows:
@@ -1216,7 +1166,7 @@ def _tray_card(rows, total):
     # (라이브 실측 — 줄만 타깃이면 데스크톱 레인이 놓을 자리를 못 찾았다).
     # `data-tray-total` 은 라이브 게이트가 데이터 지문으로 읽는다
     # (evidence/2026-09-02-cal-tray).
-    items = tray_items(rows)
+    items = tray_items(rows, back)
     chips = "".join(
         _ev(it, more=(i >= TRAY_SHOW)) for i, it in enumerate(items))
     more = (f'<button type="button" data-tray-more>'
@@ -1285,7 +1235,7 @@ def _day_event_row(e):
 
 
 def _day_tray_row(r, token, back):
-    lines = _date_form(r["id"], "due", "", token, back) + _open_line(f'/issues/{r["id"]}?back=/calendar', "이슈 열기")
+    lines = _date_form(r["id"], "due", "", token, back) + _open_line(cal_source.issue_href(r["id"], back), "이슈 열기")
     return rowpanel.row(key=f'cal-undated-{r["id"]}', icon=KINDS["due"]["ic"],
                         title_html=ui.esc(f'#{r["id"]} {r["title"]}'), tail_html=ui.esc(DAY_UNDATED_TAIL),
                         acts_html=rowpanel.acts(lines, ""))
@@ -1316,62 +1266,20 @@ def _day_rows(day_iso, lane, timed, tray, tray_n, token, back, show_tray):
     return "".join(out)
 
 
-# 폰에서 고른 보기를 기기마다 기억한다(판단 12, 이슈 #2308 판 3). 폰 판정(`web/sheet.js`·rowpanel 과 같은 질의)이면:
-#   - 주소에 `view=` 가 없을 때 기억한 보기(localStorage `cal-view-phone`)로, 없으면 「일」로 바꿔 연다(`location.replace` —
-#     뒤로 가기에 빈 주소가 남지 않는다). 주소에 `view=` 가 있으면(비서의 「달력에서 열기」, 날짜 숫자, 나눔 단추) 그대로다.
-#   - 나눔 단추를 누르면 그 보기를 기억하고, 링크를 서버가 지은 폰 주소(`data-phone-href` — `remember=1` 없음)로
-#     바꾼다 — 서버 설정 `cal.view` 는 기기 구분이 없어, 폰에서 고른 「일」이 데스크톱의 기본 보기를 덮으면 안 된다. 데스크톱은 종전대로 `cal.view`(`_view_pref`)가 기억한다.
-# 본문 맨 앞에 싣는다 — 바꿔 열 때 옛 보기가 그려지는 시간을 줄인다.
-PHONE_VIEW_KEY = "cal-view-phone"
-_PHONE_VIEW_JS = """(function(){
-  var PHONE='(max-width:1179px) and (pointer:coarse)',K='%KEY%',CUR='%CUR%';
-  if(!(window.matchMedia&&matchMedia(PHONE).matches))return;
-  document.addEventListener('click',function(e){
-    var a=e.target&&e.target.closest?e.target.closest('.calnav .cseg a[data-seg]'):null;
-    if(!a)return;
-    try{localStorage.setItem(K,a.getAttribute('data-seg'));}catch(x){}
-    a.setAttribute('href',a.getAttribute('data-phone-href'));
-  },true);
-  var q=new URLSearchParams(location.search);
-  if(q.has('view'))return;
-  var v=null;try{v=localStorage.getItem(K);}catch(x){}
-  if(v!=='month'&&v!=='week'&&v!=='day')v='day';
-  if(v===CUR)return;
-  q.set('view',v);q.delete('off');q.delete('remember');
-  location.replace(location.pathname+'?'+q.toString());
-})();"""
+# 보기 고르기·폰 기억은 코어 `plan.py` 가 맡는다(`plan.view_pref`·`plan._phone_view_js`, #2348 판 3) — 이 모듈은 본문만 낸다.
+LABELS = {"month": "월", "week": "주", "day": "일"}
 
 
-def _phone_view_js(view):
-    return "<script>" + _PHONE_VIEW_JS.replace("%KEY%", PHONE_VIEW_KEY).replace("%CUR%", view) + "</script>"
+def render_view(token, view, q, today=None):
+    """달력 보기 하나의 **본문 조각**(`ui.page` 로 안 감싼다 — 감쌈·나눔 단추·폰 기억은 `plan.render_page` 몫).
 
-
-def _view_pref(view_raw, remember=False):
-    """뷰 결정 — 빈 `view=` 는 마지막으로 쓰던 뷰(설정 `cal.view`)로 연다
-    (이슈 #189 8항: 주 뷰로 쓰는 사람이 매번 월로 떨어지지 않게). 저장은
-    `remember=1` 이 실린 명시 값(탭 링크)만 한다 — GET 쓰기지만 같은 값
-    재저장이 전부라 멱등이고, 탭이 "이 뷰로 보겠다"는 선언이다. 날짜 숫자
-    드릴인·미니 달력의 view=day 는 표식이 없어 저장하지 않는다(독립 리뷰
-    Important 1 — 칸 하나 펴 본 것이 기본 뷰를 덮으면 역회귀다). DB 오류는
-    URL 값(없으면 월)으로 접는다 — 뷰 선호가 화면을 볼모로 잡지 않는다."""
-    try:
-        conn = tracker.connect()
-        try:
-            if view_raw in VIEWS:
-                if (remember and
-                        tracker.setting_get(conn, "cal.view", "") != view_raw):
-                    tracker.setting_set(conn, "cal.view", view_raw)
-                return view_raw
-            return view_of(tracker.setting_get(conn, "cal.view", "month"))
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return view_of(view_raw)
-
-
-def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
-                remember_raw=""):
-    view = _view_pref(view_raw, remember=(remember_raw == "1"))
+    `view` 는 `VIEWS` 안이어야 한다(밖이면 `ValueError` — 코어가 유효 key 만 넘긴다). `off`·`src` 는 `q`(콘솔의
+    `parse_qs` 사전)에서 읽는다. 조회가 `sqlite3.Error` 로 떨어지면 `조회 실패` 카드를 돌려준다."""
+    if view not in VIEWS:
+        raise ValueError(f"달력 보기가 아니다: {view!r}")
+    q = q or {}
+    off_raw = (q.get("off") or [""])[0]
+    src_raw = (q.get("src") or [""])[0]
     off = off_int(off_raw)
     start, end, anchor = window(view, off_raw, today)
     today_iso = (today or tracker.today_str())
@@ -1402,8 +1310,7 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return ui.page("달력", ui.alert("조회 실패", str(e), ""),
-                       active="/calendar")
+        return ui.alert("조회 실패", str(e), "")
     # 롤오버 배선의 핵심 — `cal_source.issue_marks` 로 마감·롤오버·완료를
     # 뽑는다. **약속(●)만은 예외다**: `issue_marks` 는 그 kind 를 안 내므로
     # (spec §날짜 셋은 due/today_on/done_at 만 다룬다), 기존
@@ -1417,12 +1324,16 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
     # 알약 스타일만 바뀌고 화면은 그대로 — "고장났다"로 읽히는 자리). `done`
     # 은 별도 토글이다: `issue` 가 켜진 채로도 완료 표시만 끌 수 있어야
     # 한다(spec §완료 고정 — 기본은 켜짐).
+    # 완료/재개 토글·이슈 링크가 돌아올 자리 — 지금 창·뷰·소스 그대로(issues.safe_back
+    # 이 이 꼴의 querystring 을 통과시킨다). 이슈 링크도 이 값을 싣는다(판 3 최종 리뷰 Important 1c — 맨 `/plan` 은
+    # 기억한 보기라, 기억이 간트면 「일」에서 연 이슈가 간트로 돌아왔다).
+    back = f'/plan?view={view}&off={off}{_src_qs(sources)}'
     if "issue" in sources:
         marks = cal_source.issue_marks(rows, today_iso, start.isoformat(),
-                                       end.isoformat())
+                                       end.isoformat(), back)
         if "done" not in sources:
             marks = [m for m in marks if m["kind"] != "done"]
-        promised = [it for it in issue_items(rows, start, end)
+        promised = [it for it in issue_items(rows, start, end, back)
                     if it["kind"] == "promised"]
         ms_items = milestone_items(ms, start, end)
     else:
@@ -1440,9 +1351,6 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
     in_window = [it for it in items
                 if start.isoformat() <= it["date"] < end.isoformat()]
 
-    # 완료/재개 토글이 돌아올 자리 — 지금 창·뷰·소스 그대로(issues.safe_back
-    # 이 이 꼴의 querystring 을 통과시킨다).
-    back = f'/calendar?view={view}&off={off}{_src_qs(sources)}'
     # 종일 레인 = 배치판 승계분(마감 ○·약속 ●·마일스톤 ◆·밀린 것 ↷·완료 ✓)
     # + 종일 일정. 월 뷰는 지금 그대로 칸에 그리고(배치판을 지우지 않는다),
     # 주·일 뷰는 레인 + 시간 그리드로 간다.
@@ -1522,8 +1430,8 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
     empty = (_empty_line() if not in_window and not evs else "")
     # 「일」 보기는 `.calday` 로 감싼다 — 폰 판정이면 그 안의 행 목록(`.calrows`)이 서고 격자·트레이가 숨는다.
     day = view == "day"
-    body = (_phone_view_js(view) + _CSS + _head_card(view, off, start, end, anchor, n, sources)
-            + empty + _see_also()
+    return (_CSS + _head_card(view, off, start, end, anchor, n, sources)
+            + empty
             + ('<div class="calday">' + day_rows if day else "")
             + f'<div class="cal" data-token="{ui.esc(token)}"'
             f' data-view="{view}"><div class="calshell">'
@@ -1538,7 +1446,7 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
             # 경로(#130 이 트레이를 만든 이유)가 월 뷰에서 사라진다 — 주·일 뷰엔
             # 그대로 남으므로 기능 자체가 없어지지는 않는다. 되돌리려면 이
             # `view != "month"` 하나를 빼면 된다.
-            + (_tray_card(tray, tray_n)
+            + (_tray_card(tray, tray_n, back)
                if "issue" in sources and view != "month" else "")
             + '</div></div>'
             + ("</div>" if day else "")
@@ -1548,9 +1456,23 @@ def render_page(token="", view_raw="", off_raw="", today=None, src_raw="",
             + f'<script>{_TRAY_JS}</script>'
             # 행 → 판(폰 「일」 행의 시트·데스크톱 판) — 엔진이 먼저(`ui.ROWPANEL_JS` 주석)
             + (f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>" if day else ""))
-    # 머리에는 제목만 선다(이슈 #2308 판단 1·2) — 옛 부제 「칸이 곧 날짜 — 끌어서 옮긴다」는 머리 카드 범례 줄
-    # 「블록을 다른 날 칸으로 끌면 그 날짜로 저장」이 이미 말한다.
-    return ui.page("달력", body, active="/calendar")
+    # 머리 제목·부제는 합친 일정 화면이 정한다(`plan.render_page`, 부제 없음 — #2308 무리 A). 옛 부제 「칸이 곧 날짜 —
+    # 끌어서 옮긴다」는 머리 카드 범례 줄 「블록을 다른 날 칸으로 끌면 그 날짜로 저장」이 이미 말한다.
+
+
+def plan_views():
+    """`/plan` 에 등록할 보기 셋(월·주·일, 순서는 `VIEWS`). 람다가 모듈 전역 `render_view` 를 부를 때 찾으므로 시험의
+    monkeypatch 가 먹는다(`plugin.py` 머리말의 판 E 관례)."""
+    return [plugin_registry.View("google", k, LABELS[k],
+                                 lambda token, q, today=None, _k=k: render_view(token, _k, q, today))
+            for k in VIEWS]
+
+
+def render_page(token="", view_raw="", off_raw="", today=None, src_raw="", remember_raw=""):
+    """합친 일정 화면을 달력 보기로 연다 — 시험의 입구. 콘솔은 `/plan` 이 직접 부른다(`plan.render_page`)."""
+    import plan
+    return plan.render_page(token, today=today, view_raw=view_raw, remember_raw=remember_raw,
+                            q={"off": [off_raw], "src": [src_raw]}, views=plan_views())
 
 
 # 트레이 「N건 더 보기」(이슈 #240 D) — 숨긴 칩(`.more`)은 이미 그려져 있다.
@@ -1731,11 +1653,11 @@ def _parse_ts(s):
 
 
 def _cal_back(raw):
-    """달력으로 돌아갈 주소 — `/calendar` 와 그 쿼리만 받는다(열린 리다이렉트 금지).
+    """일정 화면으로 돌아갈 주소 — `/plan` 과 그 쿼리만 받는다(열린 리다이렉트 금지). 옛 `/calendar` 는 받지 않는다.
     쿼리 문자 집합은 issues.safe_back 과 같다(이슈 #780)."""
-    if re.fullmatch(r"/calendar(\?[A-Za-z0-9=&,%._-]*)?", raw or ""):
+    if re.fullmatch(r"/plan(\?[A-Za-z0-9=&,%._-]*)?", raw or ""):
         return raw
-    return "/calendar"
+    return "/plan"
 
 
 def _hm_iso(day, hm):
@@ -1935,7 +1857,7 @@ def render_event_page(eid, token="", back=""):
         conn.close()
     if row is None:
         return ui.page("일정", ui.alert("없는 일정", "지워졌거나 창 밖이다", ""),
-                       active="/calendar")
+                       active="/plan")
     when = _event_when(row)
     move = ""
     if row["owned"] and not row["allday"]:
@@ -1979,8 +1901,8 @@ def render_event_page(eid, token="", back=""):
             # id 는 오늘 INTEGER 라 안전하지만, 자매 삭제 링크가
             # encodeURIComponent 를 쓰는 것과 짝을 맞춘다(리뷰 지적).
             + (f'<p><a href="{ui.base()}/issues/{urllib.parse.quote(str(row["issue_id"]))}'
-               f'?back=/calendar">이슈로</a></p>' if row["issue_id"] else "")
+               f'?back={ui.esc(urllib.parse.quote(back, safe="/"))}">이슈로</a></p>' if row["issue_id"] else "")
             # 삭제는 주 동작(시각 저장)과 떨어진 카드 끝 오른쪽에 둔다(단추 꼴 규칙 4, #1180)
             + move + (f'<div class="btns end">{act}</div>' if act else "")
             + f'<p><a href="{ui.addr(ui.esc(back))}">달력으로</a></p>' + '</div>')
-    return ui.page("일정", body, active="/calendar")
+    return ui.page("일정", body, active="/plan")

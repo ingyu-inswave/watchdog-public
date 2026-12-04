@@ -407,7 +407,7 @@ def test_calendar_delete_is_a_panel_line_with_one_confirm():
     assert 'action="/assist/event/delete"' in form and 'value="abc123"' in form and 'value="TOK"' in form
     assert "data-rp-danger" in form and f'data-rp-confirm="{assist.CAL_DELETE_CONFIRM}"' in form
     assert "delete_outline" in form and "일정 지우기" in form and "onsubmit" not in form   # 브라우저 confirm 창은 두지 않는다
-    assert 'href="/calendar?view=day&off=2"' in acts and "달력에서 열기" in acts
+    assert 'href="/plan?view=day&off=2"' in acts and "달력에서 열기" in acts
     assert "data-rp-primary" not in html                     # 지우기는 주 동작이 아니다 — 채운 단추 없음
     assert '<div class="rp-tail">2026-08-20 12:00 ~ 13:00 · 본사</div>' in html
 

@@ -524,3 +524,50 @@ def test_prepare_paths_adds_enabled_plugin_dirs(tmp_path):
     got = plugin_registry.prepare_paths(env={"WATCHDOG_PLUGINS": "p1"},
                                         plugins_dir=str(tmp_path))
     assert got == [str(tmp_path / "p1")] and sys.path[-1] == got[0]
+
+
+_VIEW_BODY = (
+    "def r(token, q, today=None):\n    return 'x'\n"
+    "def register(reg):\n")
+
+
+def test_view_registration_lands_in_after_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS", {"/plan": []})
+    _plugin(tmp_path / "plugins", "cal", _VIEW_BODY + (
+        "    reg.view('/plan', 'week', '주', r)\n"
+        "    reg.view('/plan', 'month', '월', r)\n"
+        "    reg.view('/plan', 'day', '일', r, after='week')\n"))
+    res, _sent = _load(FakeHost(), tmp_path)
+    assert res["cal"].state == "loaded"
+    got = plugin_registry.screen_views("/plan")
+    assert [(v.plugin, v.key, v.label) for v in got] == [("cal", "week", "주"), ("cal", "day", "일"), ("cal", "month", "월")]
+    assert plugin_registry.screen_views("/nope") == []
+
+
+def test_view_rejects_bad_screen_reserved_key_and_non_function():
+    reg = plugin_registry.Reg("x")
+    ok = lambda token, q, today=None: ""
+    for args in (("/nope", "week", "주", ok), ("/plan", "gantt", "간트", ok),
+                 ("/plan", "Week", "주", ok), ("/plan", "week", "", ok), ("/plan", "week", "주", "notfn")):
+        with pytest.raises(ValueError):
+            reg.view(*args)
+    reg.view("/plan", "week", "주", ok)
+    with pytest.raises(ValueError):
+        reg.view("/plan", "week", "주2", ok)          # 같은 플러그인 안 겹침
+
+
+def test_view_key_clash_fails_only_the_second_plugin(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS", {"/plan": []})
+    _plugin(tmp_path / "plugins", "a1", _VIEW_BODY + "    reg.view('/plan', 'week', '주', r)\n")
+    _plugin(tmp_path / "plugins", "b2", _VIEW_BODY + (
+        "    reg.view('/plan', 'day', '일', r)\n    reg.view('/plan', 'week', '주', r)\n"))
+    res, _sent = _load(FakeHost(), tmp_path)
+    assert (res["a1"].state, res["b2"].state) == ("loaded", "failed")
+    assert [v.key for v in plugin_registry.screen_views("/plan")] == ["week"]   # b2 의 day 도 안 든다
+
+
+def test_view_after_unknown_key_fails_the_plugin(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS", {"/plan": []})
+    _plugin(tmp_path / "plugins", "c3", _VIEW_BODY + "    reg.view('/plan', 'day', '일', r, after='week')\n")
+    res, _sent = _load(FakeHost(), tmp_path)
+    assert res["c3"].state == "failed" and plugin_registry.screen_views("/plan") == []

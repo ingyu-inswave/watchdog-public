@@ -145,6 +145,12 @@ ALLOW["GET /chat [anon]"] = ("#2348 판 2 — 채팅은 비서로", {"status": 3
 ALLOW["GET /assist/chat [anon]"] = ("#2348 판 2 — 채팅 방 화면 이사",
                                     {"status": 200, "ctype": "text/html", "marker": "관제소 · 채팅"})
 
+# ── 이슈 #2348 판 3: 달력은 일정의 보기로 — 옛 `/calendar` 는 302 (`/calendar/`·`/calendar/event/…` 는 그대로) ──
+ALLOW["GET /calendar [anon]"] = ("#2348 판 3 — 달력은 일정의 보기로", {"status": 302, "location": "/plan"})
+
+# ── 이슈 #2348 판 3: 로드맵을 걷고 옛 `/roadmap` 은 이슈로 302(질의는 버린다) ──
+ALLOW["GET /roadmap [anon]"] = ("#2348 판 3 — 로드맵 폐기", {"status": 302, "location": "/issues"})
+
 # ── 이슈 #1214: 루트는 코어 지금 화면 — 오늘 화면은 google 의 `/today` 로 옮겼다 ──
 ALLOW["GET / [anon]"] = ("#1214 — 루트는 코어 지금 화면",
                          {"status": 200, "ctype": "text/html", "marker": "관제소 · 지금"})

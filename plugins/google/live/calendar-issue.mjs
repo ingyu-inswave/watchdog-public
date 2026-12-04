@@ -33,7 +33,7 @@ const browser = await chromium.launch();
 {
   const ctx = await browser.newContext({viewport: {width: 1280, height: 900}});
   const page = await ctx.newPage();
-  await page.goto(BASE + '/calendar', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan', {waitUntil: 'domcontentloaded'});
   /* 대상 칸은 하드코딩 오프셋이 아니라 DOM 의 실제 [data-cell] 에서 고른다 —
      달이 일요일로 끝나는 달 말엔 오늘+3 칸이 창에 없다(독립 리뷰 I4).
      마지막 칸은 항상 존재하고 달 말미라 일정 블록도 대개 비어 있다. */
@@ -68,7 +68,7 @@ const browser = await chromium.launch();
     {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true,
      deviceScaleFactor: 2});
   const page = await ctx.newPage();
-  await page.goto(BASE + '/calendar?view=week', {waitUntil: 'domcontentloaded'});
+  await page.goto(BASE + '/plan?view=week', {waitUntil: 'domcontentloaded'});
   const day = kst(0);
   const col = page.locator(`[data-day="${day}"]`).first();
   await col.evaluate((el) => el.scrollIntoView({block: 'center'}));

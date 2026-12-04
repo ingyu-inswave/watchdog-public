@@ -42,7 +42,6 @@ BASELINE = {
     "plugins/meetings/share.py": (1, 1),
     "project_file.py": (1, 1),
     "projects.py": (6, 6),
-    "roadmap.py": (2, 0),
     "search.py": (1, 0),
     # 이슈 #2112 판 2 — 질문 카드의 「답 보내기」(.pri). 승인 시안(specs/…-2112-mockups `cardAct`)이 카드의 유일한 채운 단추로
     # 그린 주 동작이다. 멈춤·다시 보내기·거두기는 ghost, 끄기는 danger 로 셌다

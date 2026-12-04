@@ -41,8 +41,7 @@
 | 프로젝트와 이슈를 잇는 규칙, 브리프 길이 검사를 본다 | 「`projects.py`」 |
 | `/plan` 막대 표시와 기간, 마감 드래그를 고친다 | 「`plan.py`」 |
 | 구글 캘린더 미러의 동기 규칙을 바꾸거나 일정이 사라진 원인을 찾는다 | 「`plugins/google/calsync.py`」 |
-| `/calendar` 블록 드래그, 날짜 미지정 트레이, 칸 줄 상한을 고친다 | 「`plugins/google/calendar_page.py`」 |
-| `/roadmap` 간트 드래그와 가로 확대를 손본다 | 「`roadmap.py`」 |
+| 일정 달력 보기의 블록 드래그, 날짜 미지정 트레이, 칸 줄 상한을 고친다 | 「`plugins/google/calendar_page.py`」 |
 | 이슈 첨부를 내주는 방식을 바꾼다 | 「`issue_file.py`」 |
 | 이슈 화면에서 세션에 글을 보내는 순서, 답 조각, 지금 줄·붙박이를 고친다 | 「`sessionchat.py`」 |
 | 프로젝트 첨부의 저장 위치와 삭제를 본다 | 「`project_file.py`」 |
@@ -108,7 +107,7 @@
 | `site.example.toml` | 사이트 설정의 절과 키, 중립 기본값의 정본 예시(이슈 #1050)다. 개인 값이 없다(`test_site_example_parses_and_has_no_personal_value`). 사용자 관제소의 값은 claude-home 의 `tools/watchdog-personal/site.toml` 이고 `bin/deploy-console` 이 깐다. | [`deploy.md`](deploy.md) 「사이트 설정」 |
 | `auth.py` | **요청의 「누구」와 쓰기 토큰 검사**다. 콘솔이 요청마다 `bind_request` 로 주체(`Principal`)를 심고 `clear` 로 지운다. 주체는 늘 개인 사람(관리자)이고 쓰기는 공유 토큰(`header_ok`·`form_ok`)이 막는다. 출처 주소로는 권한을 주지 않는다. 팀 모드의 쿠키 세션·실행기·세션·서비스 토큰 갈래는 이슈 #2294 에서 걷었고, 쿠키 세션과 GitHub 로그인은 서버 모듈 `server/webauth.py` 로 옮겼다. | `auth.py`·`people.py` 절 |
 | `people.py` | **사람 행과 사람 설정**이다. 표 `user` 의 행을 읽고 쓰는 함수(`add`·`by_login`·`bind_github`·`set_role`·`set_disabled`·`list_people`, 마지막 관리자 보호 `LastAdminError`)와 개인 사람 설정(`pref_get`·`pref_set`·`pref_clear`, 받는 키 `PERSON_KEYS`)을 가진다. 사람 행 함수는 서버 모듈(`server/people_srv.py`·`server/webauth.py`)도 부른다. 권한 표·실행기 토큰·사람별 설정 표(`user_setting`) 쓰기는 이슈 #2294 에서 걷었다. `auth` 를 import 하지 않는다. | `auth.py`·`people.py` 절 |
-| `defaults.py` | 설정 레지스트리다. **설정 가능한 기본값의 SOT 는 `SPECS` 하나**다(이슈 #240 C). `Spec=(key, group, label, help, kind, options, default, validate)` 이고 kind 는 select, int, bool, text 중 하나다.<br>발사 옵션 상수(`SESSION_*`, `CTX_CHOICES`, `CTX_DEFAULT`, `parse_ctx(raw, default=)`)가 여기 살고, `issues` 의 같은 이름은 재수출이다. 달력 칸 셋(`cal.view`, `cal.overlay_personal`, `cal.work_id`)은 판 G 부터 google 플러그인이 설정 자리(`reg.setting`)로 낸다.<br>판 밖 발사 넷(이슈 #768)도 여기 산다. `launch.spawn_model`, `spawn_effort`, `spawn_ctx_max`, `spawn_cap` 이고 기본은 opus, medium, 40, 2 다. 상한 선택지는 `SPAWN_CAP_CHOICES = (1, 2, 3, 4)` 다. 승인 대기열 동시 상한(이슈 #914, `launch.queue_cap`, 기본 3, 0 은 끔)과 이슈 정리자 셋(`steward.mode`, `steward.daily_cap`, `steward.focus`, 기본은 제안, 30건, 빈칸)도 여기 있다. | `defaults.py` 절 |
+| `defaults.py` | 설정 레지스트리다. **설정 가능한 기본값의 SOT 는 `SPECS` 하나**다(이슈 #240 C). `Spec=(key, group, label, help, kind, options, default, validate)` 이고 kind 는 select, int, bool, text 중 하나다.<br>발사 옵션 상수(`SESSION_*`, `CTX_CHOICES`, `CTX_DEFAULT`, `parse_ctx(raw, default=)`)가 여기 살고, `issues` 의 같은 이름은 재수출이다. 달력 칸 둘(`cal.overlay_personal`, `cal.work_id`)은 판 G 부터 google 플러그인이 설정 자리(`reg.setting`)로 낸다(`cal.view` 는 판 3 에서 걷혔다).<br>판 밖 발사 넷(이슈 #768)도 여기 산다. `launch.spawn_model`, `spawn_effort`, `spawn_ctx_max`, `spawn_cap` 이고 기본은 opus, medium, 40, 2 다. 상한 선택지는 `SPAWN_CAP_CHOICES = (1, 2, 3, 4)` 다. 승인 대기열 동시 상한(이슈 #914, `launch.queue_cap`, 기본 3, 0 은 끔)과 이슈 정리자 셋(`steward.mode`, `steward.daily_cap`, `steward.focus`, 기본은 제안, 30건, 빈칸)도 여기 있다. | `defaults.py` 절 |
 | `settings_page.py` | `/settings` 화면이다. `defaults.SPECS` 를 그룹 순서로 순회해 렌더하고 저장만 한다(이슈 #189 3항 → #240 C3). 플러그인이 낸 칸은 핵심 칸 뒤에 붙는다. | `settings_page.py` 절 |
 | `state.py` | 상태 파일 입출력과 상태 전이 판정(순수 함수). 판 C 부터 핵심이다. 감시기, 핵심 tick, 배치, 플러그인(`latest_slot`)이 같은 `load`, `save` 를 쓴다. | 아래 「공유 데이터 형태」 |
 | `tlsserve.py` | **TLS 서버 부품**(이슈 #732)이다. 관제소(8097)와 미리보기(8100)가 같이 쓴다. 연결마다 첫 바이트로 TLS 와 평문을 가르는데, 이 판정을 요청 스레드에서 하므로 accept 를 막지 않는다. 평문은 같은 포트에서 308 로 https 에 돌려보낸다. 목적지는 바인드 주소이고 Host 를 되울리지 않는다. 인증서가 없으면 기동을 거부한다(`load_context_or_exit`). 단 루프백 바인드이고 인증서 파일이 없으면 `context_for_bind` 가 None 을 돌려 평문으로 뜬다(이슈 #1050). 루프백이어도 인증서가 있는데 못 실으면 거부한다. | [`deploy.md`](deploy.md) 「사이트 설정」 |
@@ -138,7 +137,7 @@
 
 | 파일 | 책임 | 상세 |
 |---|---|---|
-| `plugin_registry.py` | **플러그인 등록부**(이슈 #929)다. 핵심 밖 기능을 디렉터리 하나로 붙이는 자리다. 찾는 곳은 `plugins/` 와 바깥 경로(`config.plugin_path`. env `WATCHDOG_PLUGIN_PATH` 키가 있으면 그 값, 없으면 site.toml `plugins.path`, 이슈 #1050)이고, 켤 목록은 `WATCHDOG_PLUGINS` → `config.PLUGINS_ENABLED` 순으로 읽는다. 둘 다 없으면 찾은 것을 전부 켠다(바깥 경로도 포함, 결정 947.14). 실패한 플러그인만 끄고(등록은 한꺼번에 넣는다), 켜진 디렉터리는 sys.path 끝에 얹힌다. 알림함 기록은 import 가 아니라 `console.main` 의 `report` 가 한다.<br>플러그인이 받는 창구 `Reg` 에는 `sink(이름, 함수)` 가 있어 알림 발송처를 등록한다(이름은 `[a-z][a-z0-9_]*`, 겹치면 거절). `load_sinks()` 는 켠 플러그인의 발송처만 싣고 라우트와 메뉴는 버린다. 콘솔 밖 프로세스가 `notify._dispatch` 를 통해 부른다. `prepare_paths()` 는 등록 없이 켠 플러그인 디렉터리만 `sys.path` 에 올린다.<br>`provider(자리, 객체)` 는 핵심이 묻기만 하는 자리에 답을 꽂는다(⑦, 이슈 #961). 자리 이름과 요구 메서드는 `PROVIDER_SLOTS` 가 정하고(`sessions`, `docs`, `infra`, `meeting_jump`, 그리고 이슈 #1051 의 `terminal` — `base()` 가 ttyd 주소), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.<br>`fragment(자리, 함수)` 의 자리는 `FRAGMENT_SLOTS` 가 연다. 이슈 #1051 이 둘을 더했다. `infra.hub` 는 `/infra` 화면 타일 바로 뒤 카드(home 의 워크스페이스 ttyd 타일)이고, `batch.footer` 는 배치 화면 맨 아래 줄(edgesquare 의 143 야간 봇 문단)이다. 이슈 #1214 가 `now.tokens`(지금 화면 토큰 칩, `place` 는 `"head"`·`"card"`, Claude 계정 플러그인이 채운다)와 `now.tiles`(지금 머리의 신호 띠, google 이 채운다)를 더했다.<br>`link(id, 라벨, URL, hotkey=)` 는 드로어 「바로가기」 한 줄이다(이슈 #1051, 결정 1049.11). site.toml `[[links]]` 가 먼저 서고 플러그인 등록 순으로 뒤에 붙는다. 꼴과 글자 겹침은 메뉴와 같은 자리(`ui.add_ext_links`)에서 재고, 걸리면 그 플러그인을 끈다. 링크가 하나도 없으면 드로어는 「바로가기」 머리를 그리지 않는다.<br>`prefix(접두, 함수)` 는 경로 한 갈래를 통째로 받는 GET 접두 행이다(판 B Task 7). 함수 계약은 `get` 과 같고, 접두는 `/` 로 시작하고 `/` 로 끝나는 두 글자 이상이다. 끝 `/` 를 요구하는 까닭은 접두 행이 옛 사슬보다 먼저 맞아 사슬의 맨 경로(`/ai` 흡수 리다이렉트)까지 삼키기 때문이다. 페이지 함수의 body 가 바이트 조각 이터레이터면 콘솔(`_plugin_stream`)이 헤더 뒤 조각마다 write 와 flush 를 한다. 헤더가 나간 뒤의 예외는 500 으로 돌리지 않으며, 끝에 이터레이터의 `close()` 를 늘 부른다. | 없음 |
+| `plugin_registry.py` | **플러그인 등록부**(이슈 #929)다. 핵심 밖 기능을 디렉터리 하나로 붙이는 자리다. 찾는 곳은 `plugins/` 와 바깥 경로(`config.plugin_path`. env `WATCHDOG_PLUGIN_PATH` 키가 있으면 그 값, 없으면 site.toml `plugins.path`, 이슈 #1050)이고, 켤 목록은 `WATCHDOG_PLUGINS` → `config.PLUGINS_ENABLED` 순으로 읽는다. 둘 다 없으면 찾은 것을 전부 켠다(바깥 경로도 포함, 결정 947.14). 실패한 플러그인만 끄고(등록은 한꺼번에 넣는다), 켜진 디렉터리는 sys.path 끝에 얹힌다. 알림함 기록은 import 가 아니라 `console.main` 의 `report` 가 한다.<br>플러그인이 받는 창구 `Reg` 에는 `sink(이름, 함수)` 가 있어 알림 발송처를 등록한다(이름은 `[a-z][a-z0-9_]*`, 겹치면 거절). `load_sinks()` 는 켠 플러그인의 발송처만 싣고 라우트와 메뉴는 버린다. 콘솔 밖 프로세스가 `notify._dispatch` 를 통해 부른다. `prepare_paths()` 는 등록 없이 켠 플러그인 디렉터리만 `sys.path` 에 올린다.<br>`provider(자리, 객체)` 는 핵심이 묻기만 하는 자리에 답을 꽂는다(⑦, 이슈 #961). 자리 이름과 요구 메서드는 `PROVIDER_SLOTS` 가 정하고(`sessions`, `docs`, `infra`, `meeting_jump`, 그리고 이슈 #1051 의 `terminal` — `base()` 가 ttyd 주소), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.<br>`fragment(자리, 함수)` 의 자리는 `FRAGMENT_SLOTS` 가 연다. 이슈 #1051 이 둘을 더했다. `infra.hub` 는 `/infra` 화면 타일 바로 뒤 카드(home 의 워크스페이스 ttyd 타일)이고, `batch.footer` 는 배치 화면 맨 아래 줄(edgesquare 의 143 야간 봇 문단)이다. 이슈 #1214 가 `now.tokens`(지금 화면 토큰 칩, `place` 는 `"head"`·`"card"`, Claude 계정 플러그인이 채운다)와 `now.tiles`(지금 머리의 신호 띠, google 이 채운다)를 더했다.<br>`link(id, 라벨, URL, hotkey=)` 는 드로어 「바로가기」 한 줄이다(이슈 #1051, 결정 1049.11). site.toml `[[links]]` 가 먼저 서고 플러그인 등록 순으로 뒤에 붙는다. 꼴과 글자 겹침은 메뉴와 같은 자리(`ui.add_ext_links`)에서 재고, 걸리면 그 플러그인을 끈다. 링크가 하나도 없으면 드로어는 「바로가기」 머리를 그리지 않는다.<br>`prefix(접두, 함수)` 는 경로 한 갈래를 통째로 받는 GET 접두 행이다(판 B Task 7). 함수 계약은 `get` 과 같고, 접두는 `/` 로 시작하고 `/` 로 끝나는 두 글자 이상이다. 끝 `/` 를 요구하는 까닭은 접두 행이 옛 사슬보다 먼저 맞아 사슬의 맨 경로(`/ai` 흡수 리다이렉트)까지 삼키기 때문이다. 페이지 함수의 body 가 바이트 조각 이터레이터면 콘솔(`_plugin_stream`)이 헤더 뒤 조각마다 write 와 flush 를 한다. 헤더가 나간 뒤의 예외는 500 으로 돌리지 않으며, 끝에 이터레이터의 `close()` 를 늘 부른다.<br>`view(화면, key, 라벨, 함수, after=None)` 은 코어 화면 하나(지금은 `/plan`, `VIEW_SCREENS`)의 나눔 단추에 보기 칸을 더한다(이슈 #2348 판 3). 함수는 `render(token, q, today=None) -> 본문 HTML 조각`이고, 코어 보기 이름(`RESERVED_VIEWS`, `/plan` 은 `gantt`)·다른 플러그인 key 와 겹치거나 모르는 `after` 면 그 플러그인을 끈다. 화면 쪽은 `screen_views(화면)` 으로 읽는다. | 없음 |
 | `tick.py` | **주기 작업 자리(⑤)와 핵심 tick 러너**(판 D, 판 C)다. 감시 timer 의 진입점이다(유닛 `watchdog.service`, `WATCHDOG_PLUGIN_PATH` 로 개인 플러그인을 찾는다). 플러그인은 `reg.tick(이름, fn)` 으로 일을 건다. `tick.main()` 은 켠 플러그인의 화면 밖 자리(일, 발송처, 동작 목록, 알림 해소 판정 — 이슈 #2355)를 싣고, 등록된 일을 한 번씩 돈 뒤 핵심 점검 일곱을 하나씩 가둬 돈다. 첫째가 자체 점검(`selfcheck.run`, 이슈 #1051)이다. 상시 슬롯 실패 알림 #421 이 이 길이다(상세 [`monitoring.md`](monitoring.md)).<br>세션 막힘과 종료 감지(`check_agents`, 스펙 D)는 `claude agents --json` 스냅샷을 비교해(`~/.watchdog/agents-state.json`, `config.AGENTS_STATE_PATH`) notify=1 세션만 알린다. `check_agents` 바로 뒤에는 해소된 폰 알림 거두기(`retract.sweep`, 이슈 #2354 — 「`notify.py`」 절)가 돈다. 조용시간 해제 digest(`check_quiet_release`), 낮 통지 묶음(`check_notice_digest`, 이슈 #1231)과 인계 잠금 정리(`sessguard.resolve_leases`)도 여기서 돈다.<br>멈춘 조각 감시(이슈 #883)는 인계 잠금 정리 뒤, `poke_coord_mail` 앞에서 `coord.check_stalled` 를 부른다. 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면 이슈 조정자 우편에 멈춤 사건(`stall`) 한 건과 사람 알림 한 건을 남긴다. 우편만 쓰고, 보내기는 찌르기가 콘솔에 맡긴다. | [`coordinator.md`](coordinator.md) 4절 |
 | `ops.py` | **동작 목록 자리(⑧, 판 C)**다. 이름 → (티어, 실행) 허용 목록이다. 핵심 동작은 relay 셋이고 플러그인은 `reg.op(name, spec)` 으로 더한다(spec 계약은 모듈 머리말). 파라미터 검증(`int`, `pid`, `track`, `text`, 검증 함수)도 여기 하나다. `dispatch.resolve` 가 묻는 유일한 표다. KeyError 는 미등록뿐이고, 동작 함수 안에서 난 KeyError 는 RuntimeError 로 올린다. 플러그인 동작 이름이 핵심이나 다른 플러그인 이름과 겹치면 `check` 가 그 묶음을 거절한다. | 없음 |
 | `prompt_pieces.py` | **프롬프트 조각 자리(⑨, 판 C)**다. 발사 프롬프트의 「사람에게 알려라」 셸 한 줄(`notify_cmd`)을 낸다. 기본은 `bin/notify` 이고 플러그인은 `reg.prompt_piece` 로 바꿔 낀다. 정적 글의 표식은 `fill` 이 바꾼다.<br>기계 자리표시 셋(`MACHINE`, 이슈 #1052·#1153)은 두 번에 나눠 채운다. 발사문·대화 글은 f-string 이든 정적 글이든 `{wd_bin}`(`config.CLI_BIN`)·`{wd_dir}`(`DEPLOY_DIR or WD_DIR`)·`{wd_ctx}`(`CTX_CMD`)를 쓰고, 콘솔 쪽 `fill` 은 이 셋을 남긴다. 실행기(`dispatch` 의 launch·resume·chat 처리기)가 실행 직전 `fill_machine` 으로 채우고, 채운 뒤 홑중괄호 `{wd_…}` 가 남으면 그 일은 `refused` 다. 사람 글(이슈 제목·본문·로그·합격선·원장·대화 글)을 끼우는 자리는 `protect` 가 겹중괄호로 감싸 글자 그대로 남긴다. 화면·CLI 출력·HTTP 응답으로만 나가는 안내는 `config.CLI_BIN` 을 바로 잇는다. | [`deploy.md`](deploy.md) 「관제소 디렉터리와 배포 자리」 |
@@ -251,8 +250,7 @@
 | `projects.py` | `/projects` 프로젝트 맥락관리(이슈 #26)다. **브리프가 프로젝트 맥락의 정본(SOT)**이다. 판본(project_rev)은 append-only 이고 diff 와 되돌리기가 있다. | `projects.py` 절 |
 | `bin/project-brief` | 브리프 CLI(`show/set/list`)다. 발사 세션이 마무리 때 `set <key> <파일>` 로 바로 반영한다. 전문을 다시 쓰고, 타임라인 덧붙이기는 금지다(이력은 판본이 남긴다). set 만 헤더 토큰을 쓴다. | 없음 |
 | `project_file.py` | **프로젝트 첨부**(이슈 #240 1항)다. `issue_file` 의 project_id 축 미러다. 파서, 헤더, 크기표기, 셸 이스케이프는 import 해서 다시 쓰고, 새로 드는 것은 표 `project_file`, 라우트 `/projects/<key>/file[/<fid>[/delete|/note]]`(설명 고치기 `/note` 는 이슈 #1288), 카드뿐이다. | `project_file.py` 절 |
-| `plan.py` | `/plan` 일정(이슈 #49)이다. 생애주기 큐 간트로 ○접수(created), ┈대기, ▬착수~완료를 그린다. 실적은 started_at~done_at 실측이고, 예측은 순서×크기×용량 캐스케이드를 계산하는 `forecast` 순수 함수가 주말을 빼고 낸다.<br>조작은 다섯이다. 순서 드래그(rank 재사용), 막대 손잡이로 기간(`plan_days`), 일정제외(`sched`), **마감 놓기 ○**(이슈 #141), 확대(`ui.ZOOM_JS`, CSS `--z`)다. 마감 놓기는 이 화면만 `date=<ISO>` 절대 계약이다. 로드맵의 delta 로는 빈 마감을 새로 못 놓기 때문이다. | `plan.py` 절 |
-| `roadmap.py` | `/roadmap` 8주 타임라인(이슈 #35)이다. 레인은 active 프로젝트이고, 마커는 마일스톤 ◆/막대와 이슈 ●(약속)/○(마감)이다. | `roadmap.py` 절 |
+| `plan.py` | `/plan` 일정(이슈 #49)이다. 생애주기 큐 간트로 ○접수(created), ┈대기, ▬착수~완료를 그린다. 실적은 started_at~done_at 실측이고, 예측은 순서×크기×용량 캐스케이드를 계산하는 `forecast` 순수 함수가 주말을 빼고 낸다.<br>조작은 다섯이다. 순서 드래그(rank 재사용), 막대 손잡이로 기간(`plan_days`), 일정제외(`sched`), **마감 놓기 ○**(이슈 #141), 확대(`ui.ZOOM_JS`, CSS `--z`)다. 마감 놓기는 `date=<ISO>` 절대 계약이다. 달력 보기와 같은 절대 날짜 계약이다.<br>보기 나눔(월·주·일은 google 의 `reg.view`, 간트는 코어, 보기가 없으면 나눔 없이 간트 — #2348 판 3)이다. `view_pref`·`view_bar`·`_phone_view_js`·`render_page` 가 맡고 계약은 `render_page` 머리말이다. 나눔 단추의 기억 표식은 `remember_loc` 이 적고 주소에서 뺀다(콘솔 302). 간트 폼·링크가 돌아올 주소는 `gantt_back` 이다. | `plan.py` 절 |
 
 #### 이슈 조정자와 이슈 정리자
 
@@ -438,12 +436,12 @@ bin/merge-status [--state S|open] [--issue N] [--repo K] [--all] [--json]
 | `plugins/google/mail_drafts.py` | **회신 초안 체류 알림**(이슈 #363)이다. 임시보관함에서 문턱을 최근 넘은(24시간~7일) 회신 초안만 이름을 불러 하루 1건 알린다. 더 오랜 것은 재고로 건수만 세고 월요일에 한 번 부른다. 체류시간은 Date 헤더가 아니라 INTERNALDATE 로 잰다(초안엔 Date 가 없다). 발송은 하지 않는다. | `plugins/google/mail_drafts.py` 절(사람 기억에 걸린 트리거) |
 | `plugins/google/draft_prune.py` | **임시보관함 오래된 초안 정리**(이슈 #2138)다. 매주 월요일 저장한 지 30일 넘은 초안을 `gmail.py prune-drafts --yes` 로 휴지통에 옮기고, 옮긴 건수가 0 이 아니면 한 줄 알린다. 나이는 INTERNALDATE 이고 이동은 UID 로만(전후 대조) 한다. 체류 알림(월 08:20)보다 먼저 돌아 월요일 재고 셈에 치울 초안이 섞이지 않는다. 영구 삭제는 하지 않는다. | `plugins/google/mail_drafts.py` 절(사람 기억에 걸린 트리거) |
 | `plugins/google/today.py` | `/`(오늘) 화면을 조립한다. 빠른등록, 오늘 다룰 이슈(카드 제목 — 이슈 #2153 전엔 「오늘 할 일」), **일정**(오늘, 내일, 모레를 날짜 소제목으로 나누고 캐시 키는 `/assist` 와 공유), 메일 요약이 있다. 판 G(이슈 #1022)부터 google 플러그인이 이 화면을 낸다. | `plugins/google/today.py` 절 |
-| `plugins/google/calendar_page.py` | `/calendar` 월, 주 달력(이슈 #148)이다. **날짜의 정본**이다. `/plan` 은 순서와 기간, `/roadmap` 은 프로젝트 조망으로 갈라 둔 자리다. | `plugins/google/calendar_page.py` 절 |
+| `plugins/google/calendar_page.py` | `/plan` 의 달력 보기 셋(`render_view`, `reg.view` 로 등록 — 이슈 #148, 합침은 #2348 판 3)이다. **날짜의 정본**이다. 간트는 순서와 기간, 달력은 날짜로 갈라 둔 자리다. | `plugins/google/calendar_page.py` 절 |
 | `plugins/google/calsync.py` | **달력 미러**(이슈 #148 후속)다. 전용 구글 캘린더 ↔ 로컬 `cal_event`. | `plugins/google/calsync.py` 절 |
 | `plugins/google/briefing.py` | **일일 브리핑**(이슈 #559, #602)이다. 평일 «개시»와 «마감»이 있다(시각은 배치 화면이 정본). `collect`(집계, 코드) → 세션이 쓰는 `note.json`(판단) → `publish`(렌더와 발행, 코드)의 3단이다. 경로 상수는 `briefing_paths.py` 가 SOT 이고, 배치 등록은 `gjobs.py` 의 `day-open`/`day-close`, 라우트는 `gscreens.py` 의 `/briefing/<날짜>/<슬롯>` 이다. | `plugins/google/briefing.py` 절 |
 | `plugins/google/gapi/gtasks{,_core}.py` | 트래커 → Google Tasks 5분 단방향 미러다(`gtasks-sync.timer`). 폰에서 체크해도 되돌아간다. spec `specs/2026-08-13-gtasks-push-design.md`. | 없음 |
 | `plugins/google/gapi/`, `plugins/google/google_gapi.py` | **구글 도구 자리**(판 F, 이슈 #1021)다. 관제소가 subprocess 로 부르는 `gcal.py`, `gmail.py`, `gchat.py`, `gtasks.py` 와 순수 로직(`gcal_core`, `gtasks_core`), `html2text` 가 여기 산다. 옛 자리(`tools/gmail/*.py`, `tools/lib/html2text.py`)는 심링크다. 비밀값과 토큰은 `gpaths.py` 가 정하는 `~/.watchdog/google`(없으면 옛 `tools/gmail` 폴백)에 있고, 구글 라이브러리는 `~/.watchdog/google/venv`(`plugins/google/bin/setup-venv`)에 있다. `google_gapi.py` 는 판 G 에서 호출자 다섯(`assist`, `calsync`, `chat`, `mail_drafts`, `weekly_report`)과 함께 플러그인 안으로 옮겼고, 그들에게 `GAPI_DIR`(모듈 상대, `<제 위치>/gapi`)와 `GOOGLE_PY` 를 준다. | 없음 |
-| `plugins/google/plugin.py` | **google 플러그인 등록**(판 G, 이슈 #1022)이다. 오늘 화면(홈), 비서와 메일 초안, 채팅, 달력과 동기화, 브리핑, 주간 현황이 이 디렉터리에 산다. 표 자리(`reg.schema`)로 채팅 표 둘과 `cal_event` 를 내고, 이슈를 지울 때 그 행을 함께 지우는 훅을 건다.<br>그 밖에 화면과 조각, 폼 POST, 이슈 상세 채팅 카드와 로드맵 외부 일정 조각, 발사 프롬프트 조각 `issue_chat`, 전 화면 스크립트 `web/caldrag.js`, 일정 임박 tick, 달력 설정 셋, 배치 잡 다섯(`gjobs.py` — 다섯째는 임시보관함 오래된 초안 정리 `draft_prune.py`, 이슈 #2138), 메뉴 둘(달력, 비서)을 등록한다. 채팅 방 화면은 메뉴 칸 없이 비서 아래 `/assist/chat` 이다(#2348 판 2 — 옛 `/chat` 은 코어 흡수 표가 302 로 보낸다). 화면 어댑터는 `gscreens.py`, 로드맵 일정 줄은 `roadmap_cal.py`, 임박 tick 은 `cal_soon.py` 다.<br>끄면 콘솔은 그대로 뜨고 `/` 는 `/issues` 로 302 한다. 그 화면과 메뉴, 잡, tick, 설정 칸, 채팅 카드, 로드맵 일정 줄이 함께 사라지고 표와 데이터는 남는다. 주간 현황(`weekly_report.py`)은 등록이 아니라 유닛 `weekly-report.service` 가 부르는 스크립트다. | `plugins/google/calsync.py` 절(끈 설치의 `cal_event`) |
+| `plugins/google/plugin.py` | **google 플러그인 등록**(판 G, 이슈 #1022)이다. 오늘 화면(홈), 비서와 메일 초안, 채팅, 달력과 동기화, 브리핑, 주간 현황이 이 디렉터리에 산다. 표 자리(`reg.schema`)로 채팅 표 둘과 `cal_event` 를 내고, 이슈를 지울 때 그 행을 함께 지우는 훅을 건다.<br>그 밖에 화면과 조각, 폼 POST, 이슈 상세 채팅 카드, 발사 프롬프트 조각 `issue_chat`, 전 화면 스크립트 `web/caldrag.js`, 일정 임박 tick, 달력 설정 둘, `/plan` 의 보기 셋(`reg.view` 월·주·일, #2348 판 3), 배치 잡 다섯(`gjobs.py` — 다섯째는 임시보관함 오래된 초안 정리 `draft_prune.py`, 이슈 #2138), 메뉴 칸 하나(비서)를 등록한다. 달력은 메뉴 칸도 `/calendar` 화면도 없다 — 일정 `/plan` 의 월·주·일 보기이고 옛 `/calendar` 는 코어 흡수 표(`console.ABSORBED`)가 `view`·`off`·`src` 를 옮겨 302 한다(#2348 판 3, 일정 상세 `/calendar/event/<id>` 와 폼 POST 는 그대로). 채팅 방 화면은 메뉴 칸 없이 비서 아래 `/assist/chat` 이다(#2348 판 2 — 옛 `/chat` 은 코어 흡수 표가 302 로 보낸다). 화면 어댑터는 `gscreens.py`, 임박 tick 은 `cal_soon.py` 다(옛 로드맵 일정 줄 `roadmap_cal.py` 는 #2348 판 3 로 걷혔다).<br>끄면 콘솔은 그대로 뜨고 `/` 는 `/issues` 로 302 한다. 그 화면과 메뉴, 잡, tick, 설정 칸, 채팅 카드가 함께 사라지고 표와 데이터는 남는다. 주간 현황(`weekly_report.py`)은 등록이 아니라 유닛 `weekly-report.service` 가 부르는 스크립트다. | `plugins/google/calsync.py` 절(끈 설치의 `cal_event`) |
 
 #### meetings
 
@@ -640,7 +638,7 @@ bin/merge-status [--state S|open] [--issue N] [--repo K] [--all] [--json]
 
 플러그인의 전 화면 스크립트(`reg.page_script`, 판 G)는 셸 묶음에 들지 않는다. 플러그인 `web/` 의 파일이 따로
 내용주소 자산이 되고, `ui.page` 가 셸 스크립트 다음에 붙인다(`ui.PAGE_SCRIPT_URLS`). 지금은 google 의
-`plugins/google/web/caldrag.js` 하나다. 옛 `ui.CALDRAG_JS` 는 셸 안에서 TRACKDRAG 뒤, PEEK 앞에 섰다.
+`plugins/google/web/caldrag.js` 하나다. 옛 `ui.CALDRAG_JS` 는 셸 안에서 옛 TRACKDRAG(로드맵 끌기, #2348 판 3 로 걷힘) 뒤, PEEK 앞에 섰다.
 
 ### 실측
 
@@ -1224,7 +1222,7 @@ owner 축(이슈 #200)은 화면 세 곳에 보인다.
 
 설정 행이 없으면 공장값이 오늘 동작과 바이트 단위로 같아야 한다. 대상은 발사 프롬프트와 `run_claude` kwargs 이고, `tests/test_defaults.py` 가 `inspect.signature(tracker.create)` 와 대조해 지킨다.
 
-기존 3키(cal.view, merge.auto, cal.overlay_personal)는 원래 주인이 계속 판정한다. merge.auto 는 merge_queue 가, cal 둘은 google 플러그인(calendar_page, calsync)이 판정한다. 판 G 부터 cal 둘의 칸도 그 플러그인이 설정 자리로 낸다. `coerce` 와는 동치 테스트로만 묶인다. 셋 가운데 overlay 만 명시적인 "0" 이어야 꺼진다.
+기존 키(merge.auto, cal.overlay_personal)는 원래 주인이 계속 판정한다. merge.auto 는 merge_queue 가, cal.overlay_personal 은 google 플러그인(calsync)이 판정한다. 판 G 부터 cal 칸도 그 플러그인이 설정 자리로 낸다. `cal.view` 는 판 3(#2348)에서 걷혔다. `coerce` 와는 동치 테스트로만 묶인다. 둘 가운데 overlay 만 명시적인 "0" 이어야 꺼진다.
 
 ### import 경계
 
@@ -1260,9 +1258,8 @@ int 칸의 `coerce` 는 그 키의 `choices(key)` 로 값을 잰다. 예전엔 i
 - 전체 폼과 부분 POST 는 `_form=settings` 표식으로 가른다. 표식이 있는 화면 폼만 "안 실린 bool 은 0" 규칙을 쓴다. 표식이 없는 `bin/console post /settings/save launch_model=sonnet` 은 보낸 키만 쓴다. 둘을 가르지 않으면 CLI 한 줄이 merge.auto, overlay, work_id 를 지운다(리뷰 실측).
 - 알림 게이트(notify.*)는 /notifications 폼이 정본이라, 이 화면엔 그리로 가는 링크 카드만 둔다.
 
-플러그인이 낸 칸(`reg.setting`, 판 G)은 핵심 칸 뒤에 붙는다. 그래서 google 을 켠 설치에서 「달력 기본 뷰」는
-「화면·동작」 그룹 끝, 「머지 큐 자동 실행」 뒤에 서고 「달력·동기화」 카드는 「이슈 정리」 뒤에 선다. 판 G 전에는
-「달력 기본 뷰」가 그 그룹 맨 앞이었고 「달력·동기화」 카드는 「이슈 정리」 앞이었다.
+플러그인이 낸 칸(`reg.setting`, 판 G)은 핵심 칸 뒤에 붙는다. 그래서 google 을 켠 설치에서 「달력·동기화」 카드는 「이슈 정리」 뒤에 선다.
+「달력 기본 뷰」는 판 3(#2348)에서 걷혔다 — 첫 보기는 `plan.view` 가 기억한다(일정 화면 나눔 단추, 옛 `cal.view` 는 읽기만).
 
 ## `hotkeys.py`
 
@@ -1367,13 +1364,13 @@ DB 의 표와 데이터는 그대로 남는다. 설계상 받아들인 동작이
 
 ## `plugins/google/calendar_page.py`
 
-`calendar_page.py` 는 `/calendar` 달력 화면이고 날짜의 정본이다. 블록 드래그, 날짜 미지정 트레이, 칸 줄 상한, 머리 카드를 고칠 때 이 절을 읽는다.
+`calendar_page.py` 는 `/plan` 일정 화면의 달력 보기 셋(월·주·일)이고 날짜의 정본이다. `render_view(token, view, q, today)` 가 본문 조각을 내고(`ui.page` 로 안 감싼다), `plan_views()` 가 `reg.view("/plan", …)` 용 보기 셋을 만들며(`plugin.py` 가 등록), `render_page` 는 합친 일정 화면을 달력 보기로 여는 시험의 입구다. 나눔 단추·첫 보기 기억·폰 기억은 코어 `plan.py` 몫이다. 블록 드래그, 날짜 미지정 트레이, 칸 줄 상한, 머리 카드를 고칠 때 이 절을 읽는다.
 
 조작 줄(채운 단추 0 — 테두리 단추·나눔 단추·거르기 칩)·MSR 범례·폰 「일」 행과 판의 날짜 칸·폰 보기 기억(이슈 #2308 판 3)은 [`console-screens.md`](console-screens.md) 「조작 줄·범례·폰 「일」 보기」가 정본이다.
 
 ### 저장 계약은 절대 날짜 하나다
 
-칸이 곧 날짜라서 절대 날짜 하나가 저장 계약이다. 로드맵의 delta 방식은 그대로 둔다. 이 화면엔 좌표를 날짜로 바꾸는 산술도, 이동량을 세는 자도 없다.
+칸이 곧 날짜라서 절대 날짜 하나가 저장 계약이다. 로드맵의 delta 방식은 로드맵과 함께 걷혔다(#2348 판 3). 이 화면엔 좌표를 날짜로 바꾸는 산술도, 이동량을 세는 자도 없다.
 
 ### 블록과 드래그 배선
 
@@ -1385,7 +1382,7 @@ DB 의 표와 데이터는 그대로 남는다. 설계상 받아들인 동작이
 
 - 증상은 손을 뗀 적 없는 드래그가 마지막 칸을 저장하는 것이다. 원인은 `pointercancel` 을 저장 경로(`drop`)에 묶은 것이었다(독립 리뷰 C1 실측). `pointercancel` 은 취소로만 다룬다.
 - 증상은 폰에서 저장이 통째로 죽는 것이다. 원인은 터치의 암묵 캡처 때문에 `lostpointercapture` 가 드래그 시작 신호가 되는 데 있다. `lostpointercapture` 를 종료 신호로 쓰려면 타깃이 우리가 잡은 노드인지 거른다.
-- 같은 배선이 네 곳에 있었고 이슈 #149 가 모두 닫았다(`ui.TRACKDRAG_JS`, `ui.REORDER_JS`, `plan._JS` 둘. 넷째는 전역 grep 이 찾았다).
+- 같은 배선이 네 곳에 있었고 이슈 #149 가 모두 닫았다(옛 `ui.TRACKDRAG_JS` — #2348 판 3 로 걷힘, `ui.REORDER_JS`, `plan._JS` 둘. 넷째는 전역 grep 이 찾았다).
 - 새 화면의 `issues.BACKS` 등재는 「새 화면을 메뉴에 올리기」 5단계다. 빠지면 `?back=` 이 조용히 버려진다.
 
 ### 날짜 미지정 트레이
@@ -1395,7 +1392,7 @@ DB 의 표와 데이터는 그대로 남는다. 설계상 받아들인 동작이
 - 트레이는 `.cal` 안에 있어야 한다. 포인터를 거는 안정 노드이기 때문이다. 트레이가 비면 카드를 그리지 않는다.
 - 월 뷰엔 트레이를 아예 그리지 않는다(2026-09-02 사용자 요청, 월 뷰는 달력만). 그 166px 를 그리드가 돌려받아 칸이 84 → 116px 가 됐다. 그래서 마감 미지정 이슈를 칸으로 끌어 날짜를 주는 경로는 월 뷰에 없고, 주 뷰와 일 뷰엔 그대로 있다.
 - 라이브 하네스의 트레이 절도 그래서 주 뷰에서 돈다. 목표 칸은 계산하지 말고 화면에서 고른다. 주 창은 7칸이라 `iso(n)` 이 요일에 따라 창 밖으로 나간다.
-- 트레이는 그리드 아래의 접이 카드이자 마감 해제 경로다(이슈 #240 D). 해제 계약은 `POST /issues/<id>/date` 의 `field=due&clear=1` 이다. `date`, `delta`, `clear` 중 정확히 하나만 보낸다. 빈 `date=` 는 `parse_qs` 가 버리므로 그걸로 해제를 표현하지 않는다. 블록 옆 ⊘ 폼과 트레이 드롭(`[data-tray-drop]` 은 카드 전체)이 같은 주소에 닿는다.
+- 트레이는 그리드 아래의 접이 카드이자 마감 해제 경로다(이슈 #240 D). 해제 계약은 `POST /issues/<id>/date` 의 `field=due&clear=1` 이다. `date`, `clear` 중 정확히 하나만 보낸다(`delta` 는 #2348 판 3 로 걷혀 읽지 않는다). 빈 `date=` 는 `parse_qs` 가 버리므로 그걸로 해제를 표현하지 않는다. 블록 옆 ⊘ 폼과 트레이 드롭(`[data-tray-drop]` 은 카드 전체)이 같은 주소에 닿는다.
 - 칩은 6건만 보이고 나머지는 미리 그린 채 숨긴다. 스크롤 컨테이너를 만들지 않는다. `edge()` 는 window 스크롤만 안다.
 
 ### 칸 줄 상한 (이슈 #288)
@@ -1426,15 +1423,6 @@ DB 의 표와 데이터는 그대로 남는다. 설계상 받아들인 동작이
 블록 제목 `.ev .t` 는 `nowrap` 이다(E3-3). 잘림은 `.ev` 의 말줄임이, 전문은 `title` 이 낸다.
 
 함정 전문은 [`docs/console-screens.md`](console-screens.md) 에 있고, 손으로 돌리는 게이트는 `plugins/google/live/calendar-drag.mjs` 다.
-
-## `roadmap.py`
-
-`roadmap.py` 는 `/roadmap` 8주 타임라인이다. 간트 드래그나 가로 확대를 손볼 때 이 절을 읽는다.
-
-- 간트 드래그(이슈 #37)는 절대 좌표가 아니라 delta 일을 보낸다(`ui.TRACKDRAG_JS` → `tracker.shift_iso`, `milestone_shift`).
-- 외부 일정(gcal)은 레인이 아니라 머리 밑의 공용 시간자 한 줄로 그린다(`/fragment/roadmap-cal?off=N`). 이 조각은 SWR 로 캐시하고, 캐시 키에 창을 포함한다. 판 G 부터 이 줄은 google 플러그인이 조각 자리 `roadmap.calendar` 와 `/fragment/roadmap-cal` 로 낸다(`plugins/google/roadmap_cal.py`). 끈 설치의 로드맵에는 이 줄이 없다.
-- 가로 확대(이슈 #141)는 `ui.ZOOM_JS` 와 주 날짜 눈금 한 줄로 한다. 배율은 `--rz` 이고 `data-zsync=1` 로 레인 스크롤을 동기한다. 그전엔 줌도 날짜 라벨도 없었다.
-- 함정 4종은 [`docs/console-screens.md`](console-screens.md) 에 있다. 허용목록과 동작 표 두 곳, fragment 앞 `<style>` 금지, `.lane` 스코프, 칩의 뷰포트 고정이다.
 
 ## `issue_file.py`
 
@@ -2913,7 +2901,7 @@ pytest 가 줍지 않는 손 게이트다. 브라우저가 있어야 잴 수 있
 
 - `drag-buckets.mjs`: 순서와 구획
 - `calendar-drag.mjs`: 달력 칸
-- `track-drag.mjs`: 로드맵과 간트 취소(이슈 #149, 38건)
+- `track-drag.mjs`: 간트 취소(이슈 #149 — 로드맵 절은 #2348 판 3 로 화면이 걷혀 죽었다)
 - `calendar-grid.mjs`: 주/일 시간 그리드
 - `calendar-width.mjs`: 달력 세 뷰 × 15폭의 가로 넘침(256행). 이슈 #169 가 세웠고 #172 가 기준선을 절대 0으로 되돌렸다.
 

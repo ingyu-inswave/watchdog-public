@@ -252,22 +252,19 @@ def test_routes_pass_through_live_console(monkeypatch):
 # ── ④ 메뉴 순서 ────────────────────────────────────────────────────────
 
 def test_subnav_frequency_order_with_pairs():
-    """빈도 실측 순서(2026-08-27 ops.log) — 단 연관쌍(달력·일정)은 붙어
-    있어야 한다. 첫 칸은 그룹 대표(NAV 경로).
+    """빈도 실측 순서(2026-08-27 ops.log) — 달력은 일정의 보기가 됐다(#2348 판 3) — 인접 계약은 풀렸다.
+    첫 칸은 그룹 대표(NAV 경로).
 
     머지 큐·워크트리 인접 계약은 이슈 #354 에서 깨졌다 — `/work` 를 접으며
     사라졌다. 뒤이은 짝(머지 큐·판정)도 판정을 되접으며 사라졌다 — 지금
     머지 큐 뒤는 코드다(test_codeview 가 그 계약을 진다)."""
     paths = [p for p, _l, _ic in ui.SUBNAV["/issues"]]
     assert paths[0] == "/issues"
-    # 달력(62회/일)이 일정(23)·로드맵(22)·프로젝트(8)보다 앞
-    assert paths.index("/calendar") < paths.index("/roadmap")
+    assert "/calendar" not in paths      # 달력은 일정의 보기다(이슈 #2348 판 3)
     assert "/projects" not in paths      # 프로젝트는 메뉴 칸이 없다(이슈 #2348 판 2)
-    # 연관쌍은 인접
-    assert paths.index("/plan") - paths.index("/calendar") == 1
+    assert paths.index("/plan") == 2
     # 머지 큐·판정 짝은 판정을 되접으며 풀렸다 — 지금 짝은 머지 큐·코드다.
-    # 머지 큐(43회/일)가 로드맵(22)·프로젝트(8)보다 앞
-    assert paths.index("/merge") < paths.index("/roadmap")
+    assert "/roadmap" not in paths       # 로드맵은 걷혔다(이슈 #2348 판 3)
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수되며 빠졌고,
     # 그 판정마저 접혀 지금 AI 세션 목록은 이슈로 간다.
     m = [p for p, _l, _ic in ui.SUBNAV["/docs"]]

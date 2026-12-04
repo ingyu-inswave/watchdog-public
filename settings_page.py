@@ -6,7 +6,7 @@
 있어야 한다 — `tests/test_defaults.py` 의 grep 그물).
 
 기존 키의 **판정은 원래 주인이 한다** — `merge.auto` 는 merge_queue, 달력 칸
-(`cal.view`·`cal.overlay_personal`)은 google 플러그인(판 G 의 설정 자리).
+(`cal.overlay_personal`·`cal.work_id`)은 google 플러그인(판 G 의 설정 자리, `cal.view` 는 판 3 에서 걷혔다).
 `defaults.coerce` 는 그 판정과 동치일 뿐 대신하지 않는다(overlay 의 '명시 "0"
 이어야 꺼짐' 이 그 예 — tracker.setting_get 주석이 SOT). 알림 게이트(notify.*)
 는 /notifications 폼이 정본이라 링크 카드만 둔다.

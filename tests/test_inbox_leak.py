@@ -45,7 +45,6 @@ def test_idea_hidden_from_every_list(conn):
         ("undated_open_issues", lambda: tracker.undated_open_issues(conn)),
         ("dated_issues_between",
          lambda: tracker.dated_issues_between(conn, "2000-01-01", "2999-12-31")),
-        ("unassigned_dated_issues", lambda: tracker.unassigned_dated_issues(conn)),
     ]
     for name, fn in calls:
         ids = [r["id"] for r in fn()]

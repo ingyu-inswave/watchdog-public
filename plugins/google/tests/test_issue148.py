@@ -6,8 +6,8 @@
 이 판이 지켜야 하는 계약 셋:
   1. 달력이 보내는 것은 **절대 날짜**다 — `delta` 를 보내는 순간 "값 없는 마감을
      새로 놓는" 동작이 표현 불가가 된다(#141 이 그 자리를 이미 지불했다).
-  2. 로드맵의 delta 계약은 **살아 있다** — 한 화면을 고치다 다른 화면을
-     죽이지 않는다.
+  2. (옛 「로드맵의 delta 계약은 살아 있다」는 로드맵과 함께 걷혔다 — #2348 판 3.
+     서버는 이제 `delta` 키를 읽지 않는다.)
   3. `touch-action:none` 은 **끄는 블록에만** — 조상에 걸면 두 손가락을
      브라우저에서 뺏는다(#145 가 되돌린 자리).
 """
@@ -279,10 +279,6 @@ class TestRender:
         '값 없는 마감을 새로 놓기'가 표현 불가가 된다(#141 이 지불한 값)."""
         assert "&delta=" not in C._JS and "delta" not in C._JS
 
-    def test_roadmap_delta_contract_still_lives(self):
-        """한 화면을 고치다 다른 화면을 죽이지 않는다 — 로드맵은 여전히 delta."""
-        assert "&delta=" in ui.TRACKDRAG_JS
-
     def test_token_rides_on_the_calendar_root(self):
         _ids, html = self._render()
         assert 'class="cal" data-token="TOK"' in html
@@ -293,16 +289,16 @@ class TestRender:
         conn = tracker.connect()
         conn.close()
         html = C.render_page("TOK", view_raw="month", off_raw="3", today=TODAY)
-        # remember=1 은 탭만의 cal.view 저장 표식(이슈 #189 8항)
-        assert 'href="/calendar?view=week&off=0&remember=1"' in html
+        # 나눔 단추는 화면 머리 줄(`plan.view_bar`, 판 3)이 짓는다 — `off` 를 아예 안 실어(옛 `off=0`) 보기를 바꾸면 0 으로
+        # 되돌아간다. `remember=1` 은 탭만의 `plan.view` 저장 표식(이슈 #189 8항 → #2348 판 3)
+        assert ('<a class="chip" href="/plan?view=week&amp;remember=1" data-seg="week"'
+                ' data-phone-href="/plan?view=week">주</a>') in html
         # 나눔 단추(이슈 #2308 판 3) — 고른 칸만 `on`(`--sel-bg`)·`aria-current`, 채운 강조 단추가 아니다
-        assert ('<a data-seg="month" class="on" aria-current="true"'
-                ' href="/calendar?view=month&off=0&remember=1"') in html
-        assert ('<a data-seg="week"'
-                ' href="/calendar?view=week&off=0&remember=1"') in html
+        assert ('<a class="chip on" href="/plan?view=month&amp;remember=1" data-seg="month"'
+                ' data-phone-href="/plan?view=month" aria-current="page">월</a>') in html
         # 같은 뷰의 ◀▶ 는 off 를 이어 간다
-        assert 'href="/calendar?view=month&off=4"' in html
-        assert 'href="/calendar?view=month&off=2"' in html
+        assert 'href="/plan?view=month&off=4"' in html
+        assert 'href="/plan?view=month&off=2"' in html
 
     def test_주_뷰는_시간_그리드로_이관되고_흡수된_마커가_보인다(self):
         """스테이지 2 계약 교체(이 태스크가 명시적으로 결정) — 주 뷰는 더
@@ -359,9 +355,9 @@ class TestRender:
     def test_arrows_die_at_the_clamp(self):
         """clamp 에 닿으면 ◀▶ 는 같은 페이지를 낸다 — 살아 보이는 버튼이
         아무 일도 안 하면 "안 눌린다"로 읽힌다."""
-        html = C.render_page("TOK", off_raw=str(C.MAX_OFF), today=TODAY)
-        assert f'<a class="ob ib dead" href="/calendar?view=month&off={C.MAX_OFF + 1}"' in html
-        assert f'<a class="ob ib" href="/calendar?view=month&off={C.MAX_OFF - 1}"' in html
+        html = C.render_page("TOK", view_raw="month", off_raw=str(C.MAX_OFF), today=TODAY)
+        assert f'<a class="ob ib dead" href="/plan?view=month&off={C.MAX_OFF + 1}"' in html
+        assert f'<a class="ob ib" href="/plan?view=month&off={C.MAX_OFF - 1}"' in html
 
     def test_saturday_color_matches_head_and_cell(self):
         """머리(`.calhead b.sat`)와 칸이 갈리면 토요일이 머리에서만 파랗다."""
@@ -464,11 +460,12 @@ class TestTray:
         month = C.render_page("TOK", view_raw="month", off_raw="0", today=TODAY)
         assert f'data-url="/issues/{pid}/date" data-field="promised"' in month
 
-    def test_back_to_calendar_survives_the_allowlist(self):
-        """**독립 리뷰 I2.** 블록 링크는 전부 `?back=/calendar` 를 싣는데
+    def test_back_to_plan_view_survives_the_allowlist(self):
+        """**독립 리뷰 I2.** 블록 링크는 전부 `?back=/plan?view=…` 를 싣는데(판 3 — 옛 `/calendar`)
         허용목록에 없으면 서버가 조용히 버리고 저장 뒤 `/issues` 로 튄다 —
-        보고 있던 달을 잃는다. 라이브 게이트는 URL 문자열만 보므로 초록이다."""
-        assert issues.safe_back("/calendar") == "/calendar"
+        보고 있던 달을 잃는다. 라이브 게이트는 URL 문자열만 보므로 초록이다. 옛 `/calendar` 는 BACKS 밖이라 접힌다."""
+        assert issues.safe_back("/plan?view=week&off=1") == "/plan?view=week&off=1"
+        assert issues.safe_back("/calendar") == "/issues"      # 옛 주소는 BACKS 에서 빠졌다(#2348 판 3)
 
     def test_milestone_tip_says_it_has_a_bar(self):
         """**독립 리뷰 I4.** 달력은 마일스톤을 마감 한 칸으로만 그린다 — ◆ 를
@@ -535,11 +532,10 @@ class TestTraps:
         assert C._CSS.count("/*") == C._CSS.count("*/")
 
     def test_drag_harness_does_not_collide_with_the_other_two(self):
-        """`ui.TRACKDRAG_JS`·`plan._JS` 는 모든 페이지에 실린다 — 속성 이름이
-        겹치면 한 번의 누름을 두 하네스가 함께 집는다."""
+        """`plan._JS` 는 일정 화면에 실린다 — 속성 이름이
+        겹치면 한 번의 누름을 두 하네스가 함께 집는다(옛 `ui.TRACKDRAG_JS` 는 #2348 판 3 로 걷혔다)."""
         import plan
         assert "[data-caldrag]" in C._JS
-        assert "data-caldrag" not in ui.TRACKDRAG_JS
         assert "data-caldrag" not in plan._JS
         assert "[data-drag]" not in C._JS
 
@@ -641,29 +637,22 @@ class TestServer:
         assert self._post(mid, field="due", date="2026-08-27")[:2] == (200, "ok")
         assert self._due(mid) == "2026-08-27"
 
-    def test_delta_still_saves(self):
+    def test_stray_delta_does_not_block_the_date(self):
+        """delta 계약은 걷혔다(#2348 판 3) — `delta` 는 모르는 폼 키라 `date` 가 그대로 저장된다."""
         mid = self._ms()
-        assert self._post(mid, field="due", delta="3")[:2] == (200, "ok")
-        assert self._due(mid) == "2026-08-25"
-
-    def test_both_branches_at_once_is_refused(self):
-        mid = self._ms()
-        code, body, _ = self._post(mid, field="due", date="2026-08-27",
-                                   delta="3")
-        assert code == 400 and self._due(mid) == "2026-08-22"
+        assert self._post(mid, field="due", date="2026-08-27", delta="3")[:2] == (200, "ok")
+        assert self._due(mid) == "2026-08-27"
 
     def test_neither_branch_is_refused(self):
         mid = self._ms()
         assert self._post(mid, field="due")[0] == 400
 
-    def test_span_is_delta_only(self):
+    def test_span_is_refused(self):
         """달력은 마일스톤을 마감 한 칸으로만 그린다 — 화면이 표현 못 하는
         동작을 서버에만 열어 두면 그 갈래는 아무도 안 밟는 채 낡는다."""
         mid = self._ms(due="2026-08-22", start="2026-08-10")
         code, _b, _l = self._post(mid, field="span", date="2026-08-27")
         assert code == 400 and self._due(mid) == "2026-08-22"
-        # 로드맵의 span delta 는 그대로 산다
-        assert self._post(mid, field="span", delta="2")[:2] == (200, "ok")
 
     def test_absolute_cannot_break_start_before_due(self):
         mid = self._ms(due="2026-08-22", start="2026-08-10")
@@ -786,32 +775,30 @@ class TestQueries:
 
 class TestWiring:
     def test_calendar_has_a_door(self):
-        """화면을 만들고 탭에 안 넣으면 URL 로만 닿는다(머지큐가 그랬다)."""
-        assert ("/calendar", "달력") in [(p, l) for p, l, _ic
-                                          in ui.SUBNAV["/issues"]]
-        assert ui.GROUP["/calendar"] == "/issues"
+        """달력 칸은 없고 일정 칸이 있다 — 달력은 일정의 보기가 됐다(#2348 판 3). 일정 칸이 문이다."""
+        assert ("/plan", "일정") in [(p, l) for p, l, _ic in ui.SUBNAV["/issues"]]
+        assert "/calendar" not in ui.GROUP
 
-    def test_route_passes_view_and_off(self, monkeypatch):
-        """`/calendar` 페이지 함수(google `gscreens.calendar_page`)가 쿼리의 view·off 를 넘긴다."""
-        got = {}
-        monkeypatch.setattr(C, "render_page", lambda token="", **kw: got.update(kw) or "x")
-        fn = ghelpers.page_fn("GET", "/calendar")
-        assert fn("/calendar", {"view": ["week"], "off": ["2"]})[:2] == (200, "x")
-        assert (got["view_raw"], got["off_raw"]) == ("week", "2")
+    def test_route_passes_view_and_off(self):
+        """콘솔 `/plan` 이 쿼리의 view·off 를 보기에 넘긴다 — 주 보기의 첫 칸이 `off=2` 주의 월요일이다."""
+        with LiveConsole() as c:
+            code, html = c.get("/plan?view=week&off=2")
+        start = C.week_window("2")[0]
+        assert code == 200 and re.findall(r'data-day="([^"]+)"', html)[0] == start.isoformat()
 
     def test_live_get_renders_grid(self):
         conn = tracker.connect()
         tracker.create(conn, "라이브 마감", due=tracker.today_str(), size="M")
         conn.close()
         with LiveConsole() as c:
-            code, html = c.get("/calendar")
+            code, html = c.get("/plan?view=month")
             assert code == 200 and "data-cell=" in html and "라이브 마감" in html
             # 스테이지 2 — 주 뷰는 시간 그리드(일곱 data-day 칸 + 종일 레인)로
             # 이관됐다(월 뷰는 옛 배치판 그대로). off=1(다음 주)이면 오늘
             # 마감이 그 창 밖으로 빠지므로 off=0 으로 물어 같은 주 안에서
             # 확인한다 — 칸 구조만 재면 마커 없이 빈 주가 렌더돼도 초록이라,
             # 실제로 만든 마감이 레인에 보이는지까지 함께 잰다.
-            code, wk = c.get("/calendar?view=week&off=0")
+            code, wk = c.get("/plan?view=week&off=0")
             # round 2 리뷰 — data-cell= 은 이제 레인 칸에도 붙어 주/월을
             # 못 가른다. calgrid(배치판 컨테이너)의 부재로 다시 잰다.
             assert (code == 200 and 'class="calgrid' not in wk

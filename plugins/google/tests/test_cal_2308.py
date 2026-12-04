@@ -1,11 +1,10 @@
 """달력 판 3(이슈 #2308, 시안 `specs/2026-12-03-console-all-screens-mockups/A/decisions.md` 판단 10·11·12·18).
 
-- 조작 줄에 채운 단추가 없다 — 앞·뒤·오늘·칸 크기는 테두리 단추, 월·주·일은 나눔 단추, 업무·개인·이슈·완료는 거르기 칩.
+- 조작 줄에 채운 단추가 없다 — 앞·뒤·오늘·칸 크기는 테두리 단추, 업무·개인·이슈·완료는 거르기 칩(월·주·일 나눔은 화면 머리 줄로 옮겼다).
 - 범례·칸 안 블록의 표지는 MSR 아이콘이다(`flag` 는 폰트 재생성으로 들어왔다).
 - 폰 「일」 보기는 그날 항목을 두 줄 행으로, 날짜 옮기기는 판의 날짜 칸이다(칸 끌기와 같은 서버 길).
-- 폰에서 고른 보기는 기기에 기억한다(`cal.view` 서버 설정은 데스크톱 몫).
+- 폰·데스크톱의 보기 기억은 코어 `/plan` 머리 줄로 옮겼다(`tests/test_plan_views.py` 가 잰다, #2348 판 3).
 """
-import os
 import re
 
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
@@ -33,7 +32,6 @@ def test_control_row_has_no_filled_button_in_any_view():
         assert _filled(nav) == [], view
         assert 'class="btn' not in nav, view                    # 셸 단추 꼴을 아예 안 쓴다
         assert nav.count('class="ob ib') == 2 + 3                # 앞·뒤 + 칸 크기 셋(아이콘 테두리 단추)
-        assert '<span class="cseg" role="group" aria-label="보기">' in nav
 
 
 def test_zoom_group_is_labelled_and_each_button_named():
@@ -60,7 +58,7 @@ def test_source_chips_on_carry_check_and_sel_bg():
     assert on == ["업무", "이슈"] and off == ["개인", "완료"]
     css = calendar_page._CSS
     assert ".calnav .fc.on{background:var(--sel-bg)" in css
-    assert ".calnav .cseg a.on{background:var(--sel-bg)" in css
+    assert ".cseg" not in css                                # 나눔은 화면 머리 줄(`plan.view_bar`)로 옮겼다(#2348 판 3)
 
 
 def test_legend_uses_msr_icons_and_no_glyphs():
@@ -111,7 +109,7 @@ def test_day_view_renders_two_line_rows_with_a_date_input_in_the_panel():
     acts = row[row.index('<div class="rp-acts" hidden>'):]
     assert f'<form class="caldate" method="post" action="/issues/{a}/date">' in acts
     assert '<input type="date" name="date" value="2026-08-24" required>' in acts
-    assert 'name="field" value="due"' in acts and 'name="back" value="/calendar?view=day&amp;off=0"' in acts
+    assert 'name="field" value="due"' in acts and 'name="back" value="/plan?view=day&amp;off=0"' in acts
     assert "data-rp-primary" not in rows                     # 달력 판엔 채운 주 단추가 없다(점검표 8)
 
 
@@ -170,8 +168,8 @@ def test_day_rows_date_move_uses_the_existing_write_path_and_saves():
     import issues
     a, _b, _html = _day()
     code, _body, loc = issues.handle_date(a, {"field": ["due"], "date": ["2026-08-27"], "token": ["T"],
-                                             "back": ["/calendar?view=day&off=0"]})
-    assert code == 302 and loc == "/calendar?view=day&off=0"
+                                             "back": ["/plan?view=day&off=0"]})
+    assert code == 302 and loc == "/plan?view=day&off=0"
     conn = tracker.connect()
     assert tracker.get(conn, a)["due"] == "2026-08-27"
     conn.close()
@@ -188,35 +186,3 @@ def test_google_events_have_no_date_move_line():
     row = rows[rows.index('data-key="cal-ev-ev1"'):]
     assert '<div class="rp-tail">10:00~11:00' in row
     assert "caldate" not in row and "일정 열기" in row
-
-
-def test_phone_view_memory_script_is_first_and_swaps_to_the_server_built_phone_href():
-    html = calendar_page.render_page("T", view_raw="week", today=TODAY)
-    js = calendar_page._phone_view_js("week")
-    assert js in html and html.index(js) < html.index('<div class="card calnav"')
-    assert "(max-width:1179px) and (pointer:coarse)" in js          # 폰 판정은 web/sheet.js·rowpanel 과 같은 질의
-    assert calendar_page.PHONE_VIEW_KEY in js and "CUR='week'" in js
-    assert "v='day'" in js                                          # 기억이 없으면 「일」
-    assert "q.has('view')" in js                                    # 주소에 보기가 있으면 그대로
-    # 폰은 서버 기억(cal.view)을 안 덮는다 — 나눔 단추를 누르면 서버가 지은 폰 주소로 바꿔 낀다(리뷰 Important 2)
-    assert "a.setAttribute('href',a.getAttribute('data-phone-href'));" in js
-    sheet = open(os.path.join(os.path.dirname(calendar_page.__file__), "..", "..", "web", "sheet.js"),
-                 encoding="utf-8").read()
-    assert "(max-width:1179px) and (pointer:coarse)" in sheet
-
-
-def test_segment_phone_href_is_the_same_view_without_remember():
-    """나눔 단추의 폰 주소는 데스크톱 주소에서 `remember=1` 만 뺀 것이다 — 폰에서 고른 보기가 서버 `cal.view` 로 저장되지 않는다."""
-    html = calendar_page.render_page("T", view_raw="month", today=TODAY, src_raw="work,issue")
-    segs = re.findall(r'<a data-seg="(\w+)"[^>]* href="([^"]+)" data-phone-href="([^"]+)"', html)
-    assert [v for v, _h, _p in segs] == ["month", "week", "day"]
-    for v, desk, phone in segs:
-        assert "remember=1" in desk and "remember=1" not in phone, v
-        assert desk.replace("&remember=1", "") == phone, v
-    # 폰 주소로 연 화면은 서버 설정을 바꾸지 않는다(데스크톱 주소는 바꾼다)
-    phone_view = segs[1][2]
-    q = dict(kv.split("=", 1) for kv in phone_view.split("?", 1)[1].split("&"))
-    calendar_page.render_page("T", view_raw=q["view"], today=TODAY, remember_raw=q.get("remember", ""))
-    conn = tracker.connect()
-    assert tracker.setting_get(conn, "cal.view", "") == ""
-    conn.close()

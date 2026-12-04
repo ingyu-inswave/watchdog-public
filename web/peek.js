@@ -64,7 +64,8 @@
       };row.appendChild(del);
     }
     if(d.issue_id){var i=document.createElement('a');
-      i.href=WDB+'/issues/'+encodeURIComponent(d.issue_id)+'?back=/calendar';
+      /* 지금 보기로 돌아온다(위 일정 상세 링크와 같은 값) — 맨 `/plan` 은 기억한 보기라 간트로 떨어질 수 있다(#2348 판 3) */
+      i.href=WDB+'/issues/'+encodeURIComponent(d.issue_id)+'?back='+encodeURIComponent(ap(location.pathname)+location.search);
       i.textContent=' 이슈로';
       row.appendChild(i)}
     pop.appendChild(row);

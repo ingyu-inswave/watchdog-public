@@ -53,19 +53,13 @@ TIMEOUT = 20   # 캘린더 API 왕복이 /work 의 수집보다 느리다
 CAL3_FRAG = "assist-cal3"          # 3일치 일정(/assist)
 MAIL_RECENT_FRAG = "mail-recent"   # 최근 20통(/assist)
 MAIL_UNREAD_FRAG = "mail-unread"   # 안읽음 10통(/ 건수 카드)
-# 로드맵의 창별 캘린더 캐시(`roadmap-cal-<창 시작일>`, google 플러그인 `roadmap_cal.cal_frag_key`).
-# **키가 파라미터를 담아 열거가 안 되므로 prefix 로 지운다** — 이름 정본이
-# 여기 있는 이유와 같다: 일정을 바꾼 쪽이 캘린더 캐시 **전부**를 비워야 한다.
-CAL_ROADMAP_PREFIX = "roadmap-cal-"
 
 
 def invalidate_calendars():
     """일정 원본을 바꾼 쪽이 부르는 단일 창구. 캘린더 캐시가 늘 때 호출처
-    (생성·삭제 두 자리)를 고치는 게 아니라 여기만 고치면 되게 모았다 —
-    로드맵 창별 키(이슈 #37)가 늘었을 때 두 자리가 그대로여서 지운 일정이
-    로드맵에 TTL 동안 남았다(독립 리뷰 I2)."""
+    (생성·삭제 두 자리)를 고치는 게 아니라 여기만 고치면 되게 모았다(사연인 옛 로드맵
+    창별 키는 #2348 판 3 로 걷혔다)."""
     cache.invalidate(CAL3_FRAG)
-    cache.invalidate_prefix(CAL_ROADMAP_PREFIX)
 
 
 # ── 순수 파서 ──────────────────────────────────────────────────────────────
@@ -440,7 +434,7 @@ def _cal_day_href(when, today=None):
     except ValueError:
         return ""
     base = today or datetime.date.fromisoformat(tracker.today_str())
-    return f"/calendar?view=day&off={(day - base).days}"
+    return f"/plan?view=day&off={(day - base).days}"
 
 
 def _calendar_rows_with_delete(rows, token, today=None, end_row=""):

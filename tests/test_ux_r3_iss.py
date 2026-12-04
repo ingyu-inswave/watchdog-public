@@ -23,7 +23,6 @@ import issues              # noqa: E402
 import merge_queue         # noqa: E402
 import plan                # noqa: E402
 import projects            # noqa: E402
-import roadmap             # noqa: E402
 import tracker             # noqa: E402
 import ui                  # noqa: E402
 import verdict             # noqa: E402
@@ -605,14 +604,8 @@ def test_g3_14_dismissed_pairs_stay_reachable_in_the_one_line_card():
     assert "무시 기억 1쌍" in html and "dismiss-clear" in html
 
 
-# ── G3-13 /roadmap ───────────────────────────────────────────────────────
-# 달력 건(G3-1·12·21·22·24)과 로드맵 외부 일정 마커(G3-28)는 판 G 가 google 플러그인으로
-# 옮겼다 — `plugins/google/tests/test_ux_r3_iss_google.py`.
-
-def test_g3_13_empty_roadmap_points_at_projects():
-    card = _empty_card(roadmap.render_page(token="tok"))
-    assert "진행 중 프로젝트가 없다" in card
-    assert 'href="/projects"' in card
+# 달력 건(G3-1·12·21·22·24)은 판 G 가 google 플러그인으로 옮겼다 — `plugins/google/tests/test_ux_r3_iss_google.py`.
+# G3-13(빈 로드맵)과 로드맵 외부 일정 마커(G3-28)는 로드맵과 함께 걷혔다(#2348 판 3).
 
 
 # ── G3-15·25·29 /projects ───────────────────────────────────────────────

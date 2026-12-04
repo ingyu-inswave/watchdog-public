@@ -530,8 +530,8 @@ def test_prg_redirects_to_card_with_toast_code(conn):
         _new(conn, f"자식{n}", parent_id=top)
     code, body, loc = _post(top, op="promote", back="/issues")
     assert (code, body) == (200, "") and loc == f"/issues/{top}?rq=promote.2#req"
-    code, _b, loc = _post(top, op="demote", back="/roadmap")
-    assert loc == f"/issues/{top}?back=/roadmap&rq=demote.2#req"
+    code, _b, loc = _post(top, op="demote", back="/plan")
+    assert loc == f"/issues/{top}?back=/plan&rq=demote.2#req"
     assert tracker.get(conn, top)["is_req"] == 0
 
 

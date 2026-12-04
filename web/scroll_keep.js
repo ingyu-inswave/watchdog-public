@@ -40,7 +40,7 @@
    포커스를 되돌린다. 조각 교체(frag.js)와 목록 재구성(sessions.js)은 key()/restore() 를 직접 부른다. */
 (function(){
   var FK='esq:fk',SELF='.tilegrid > *, [data-nav-item]',
-      /* 열쇠를 갖는 것은 목록 항목뿐이다 — 로드맵·계획 막대도 data-key 를 쓰지만(trackdrag.js, 같은 값 여럿) 항목이 아니다 */
+      /* 열쇠를 갖는 것은 목록 항목뿐이다 — 계획 막대도 data-key 를 쓰지만(같은 값 여럿) 항목이 아니다 */
       ITEM='.row[data-key], .sl-item[data-key], [data-nav-item][data-key], .tilegrid > [data-key]';
   function here(){return location.pathname+location.search}
   function keyOf(el){

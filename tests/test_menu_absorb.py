@@ -50,3 +50,43 @@ def test_project_detail_head_links_all_projects():
     conn.close()
     html = projects.render_project_detail("tok", "pj")
     assert 'href="/projects">' in html and "모든 프로젝트" in html
+
+
+def test_menu_drops_calendar_and_keeps_plan_third():
+    paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
+    assert "/calendar" not in paths and paths[:3] == ["/issues", "/sessions", "/plan"]
+    assert ui.HOTKEY_DEFAULTS["/plan"] == "p" and "c" not in hotkeys.factory().values()
+
+
+def test_saved_calendar_slot_and_letter_load_quietly(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", ("/calendar", "/plan"))
+    assert [p for p, *_ in ui._mine_first()] == ["/plan"]
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/calendar": "c"}))
+        m, _on = hotkeys.load(conn)
+    finally:
+        conn.close()
+    assert "/calendar" not in m and "c" not in m.values()
+
+
+def test_roadmap_is_gone_everywhere():
+    import importlib.util
+    import plugin_registry
+    assert importlib.util.find_spec("roadmap") is None and importlib.util.find_spec("roadmap_cal") is None
+    assert "/roadmap" not in ui.GROUP and "/roadmap" not in ui.HOTKEY_DEFAULTS
+    assert "r" not in hotkeys.factory().values()
+    assert not hasattr(ui, "TRACKDRAG_JS") and "roadmap.calendar" not in plugin_registry.FRAGMENT_SLOTS
+    assert not os.path.exists(os.path.join(os.path.dirname(ui.__file__), "web", "trackdrag.js"))
+
+
+def test_saved_roadmap_slot_and_letter_load_quietly(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", ("/roadmap", "/issues"))
+    assert [p for p, *_ in ui._mine_first()] == ["/issues"]
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/roadmap": "r"}))
+        m, _on = hotkeys.load(conn)
+    finally:
+        conn.close()
+    assert "/roadmap" not in m and "r" not in m.values()

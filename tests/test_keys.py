@@ -64,10 +64,10 @@ def test_validate_rejects_bad_chars(bad):
 
 def test_validate_reports_both_sides_of_a_duplicate():
     m = hotkeys.factory()
-    m["/issues"] = m["/calendar"]
+    m["/issues"] = m["/decisions"]
     errs = dict(hotkeys.validate(m))
-    assert set(errs) == {"/issues", "/calendar"}
-    assert "달력" in errs["/issues"] and "이슈" in errs["/calendar"]
+    assert set(errs) == {"/issues", "/decisions"}
+    assert "결정" in errs["/issues"] and "이슈" in errs["/decisions"]
 
 
 def test_validate_flags_missing_screen_and_ignores_unknown_paths():
@@ -109,7 +109,7 @@ def test_load_is_lenient_broken_json_unknown_paths_bad_chars():
     assert m["/issues"] == "z"
     assert "/nowhere" not in m
     assert m["/plan"] == ""                       # 허용 밖 글자는 미배정으로 적재
-    assert m["/calendar"] == hotkeys.factory()["/calendar"]
+    assert m["/decisions"] == hotkeys.factory()["/decisions"]
     conn.close()
 
 
@@ -138,10 +138,10 @@ def test_enabled_flag_only_off_on_explicit_zero():
 def test_save_rejects_without_writing_a_row():
     conn = tracker.connect()
     m = hotkeys.factory()
-    m["/issues"] = m["/calendar"]
+    m["/issues"] = m["/decisions"]
     with pytest.raises(ValueError) as ei:
         hotkeys.save(conn, m, True)
-    assert set(dict(ei.value.args[0])) == {"/issues", "/calendar"}
+    assert set(dict(ei.value.args[0])) == {"/issues", "/decisions"}
     assert tracker.setting_get(conn, hotkeys.KEY_MAP, "") == ""
     assert tracker.setting_get(conn, hotkeys.KEY_ON, "") == ""
     assert ui.hotkeys() == hotkeys.factory()
@@ -270,7 +270,7 @@ def test_drawer_links_carry_data_hk_from_cache():
     ui.set_hotkeys({"/issues": "z"}, True)
     html = ui.drawer("/")
     assert 'href="/issues" data-hk="z"' in html
-    assert 'href="/calendar" data-hk' not in html       # 캐시에 없는 경로는 배지 없음
+    assert 'href="/decisions" data-hk' not in html       # 캐시에 없는 경로는 배지 없음
 
 
 def test_page_loads_keys_js_last_only_when_on():
@@ -677,7 +677,7 @@ def test_save_full_form_missing_field_means_unassigned_and_is_rejected():
 
 
 def test_save_duplicate_rejected_keeps_submitted_values_in_form():
-    dup = hotkeys.factory()["/calendar"]
+    dup = hotkeys.factory()["/decisions"]
     code, body, loc = keys_page.handle_save(_full(hk_issues=dup))
     assert (code, loc) == (400, "")
     assert "겹친다" in body
@@ -733,9 +733,9 @@ def test_save_still_rejects_a_slot_the_person_cleared():
     """사람이 지운 칸(저장 직전 표에 글자가 있던 칸)은 종전대로 미배정 거절이다(D6)."""
     conn = tracker.connect()
     m = _store_with_new_slot_unassigned(conn)
-    code, body, loc = keys_page.handle_save(_full(hk_issues=m["/issues"], hk_plan="", hk_calendar=""))
+    code, body, loc = keys_page.handle_save(_full(hk_issues=m["/issues"], hk_plan="", hk_decisions=""))
     assert (code, loc) == (400, "")
-    assert "달력: 미배정" in body and "일정: 미배정" not in body
+    assert "결정: 미배정" in body and "일정: 미배정" not in body
     conn.close()
 
 
@@ -1089,13 +1089,13 @@ def test_reject_text_for_duplicate():
 
 
 def test_reject_page_marks_the_pair():
-    dup = hotkeys.factory()["/calendar"]
+    dup = hotkeys.factory()["/decisions"]
     code, body, loc = keys_page.handle_save(_full(hk_issues=dup))
     assert (code, loc) == (400, "")
     assert "저장 안 됨 — 저장된 글자는 그대로다" in body
     assert '<a class="kjump" href="#hk_issues">겹친 칸으로</a>' in body       # 사람이 고친 칸이 이슈다
     assert 'id="hk_issues"' in body
-    assert f"「{dup}」 가 달력과 겹친다" in body and f"「{dup}」 가 이슈와 겹친다" in body
+    assert f"「{dup}」 가 결정과 겹친다" in body and f"「{dup}」 가 이슈와 겹친다" in body
     assert "report_problem" in body
 
 
@@ -1191,3 +1191,8 @@ def test_keys_page_answers_the_recipient_questions():
         assert sum(needle in ln for ln in keys_page.NOTES) == 1, needle
     joined = " ".join(keys_page.NOTES)
     assert "Ctrl Enter" in joined and "s a d f j k l e w c m p g h" in joined
+
+
+def test_freed_calendar_letter_is_not_reassigned():
+    """달력 칸을 걷으며 놓은 글자 `c`(#2348 판 3)는 다른 칸에 다시 주지 않는다."""
+    assert "c" not in hotkeys.factory().values()

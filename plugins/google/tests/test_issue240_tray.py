@@ -235,12 +235,9 @@ class TestHandleDateClear:
         row = self._get(iid)
         assert row["promised"] is None and row["due"] == "2026-09-10"
 
-    def test_exactly_one_of_date_delta_clear(self):
+    def test_exactly_one_of_date_clear(self):
         iid = self._issue(due="2026-09-10")
         for form in ({"field": ["due"], "clear": ["1"], "date": ["2026-09-12"]},
-                     {"field": ["due"], "clear": ["1"], "delta": ["1"]},
-                     {"field": ["due"], "clear": ["1"], "date": ["2026-09-12"],
-                      "delta": ["1"]},
                      {"field": ["due"]}):
             code, body, _ = issues.handle_date(iid, form)
             assert code == 400, form
@@ -263,13 +260,13 @@ class TestHandleDateClear:
         row = self._get(iid)
         assert (row["title"], row["body"], row["state"]) == ("일감", "본문", "doing")
 
-    def test_form_with_back_redirects_to_the_calendar(self):
+    def test_form_with_back_redirects_to_the_plan_screen(self):
         """⊘ 미니 폼은 fetch 가 아니라 form 이라 화면으로 돌아가야 한다 —
         `handle_sched` 행 버튼과 같은 이중 계약. `back` 은 허용목록으로 접는다."""
         iid = self._issue(due="2026-09-10")
         assert issues.handle_date(
-            iid, {"field": ["due"], "clear": ["1"], "back": ["/calendar"]}
-        ) == (302, "", "/calendar")
+            iid, {"field": ["due"], "clear": ["1"], "back": ["/plan?view=week&off=0"]}
+        ) == (302, "", "/plan?view=week&off=0")
         assert self._get(iid)["due"] is None
         iid2 = self._issue(due="2026-09-10")
         code, _b, loc = issues.handle_date(

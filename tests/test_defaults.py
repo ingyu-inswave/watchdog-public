@@ -92,7 +92,7 @@ def test_bool_truthiness_contract():
 
 def test_legacy_merge_auto_matches_owner_judgement():
     """기존 키 merge.auto — 주인 판정(merge_queue 인라인)과 raw ∈ {"","0","1"} 전수 동치.
-    달력 둘(cal.view·cal.overlay_personal)은 google 플러그인 설정이라 test_cal_settings 가 잰다(판 G)."""
+    달력 키(cal.overlay_personal)는 google 플러그인 설정이라 test_cal_settings 가 잰다(판 G — `cal.view` 는 판 3 에서 걷혔다)."""
     for raw in ("", "0", "1"):
         _set(**{"merge.auto": raw})
         conn = tracker.connect()

@@ -4,14 +4,23 @@
 SQLite 속도다 — 구글 동기 왕복은 `/`·`/assist` 에서 6.8~10.3초였다(`cache.py`
 실측). 어디서 왔는지는 `src` 한 필드로 표시하고, 소비자는 그리기만 한다.
 """
+import urllib.parse
+
 import tracker
+
+
+def issue_href(num, back="/plan"):
+    """달력 블록의 이슈 링크 — 상세가 돌아올 `back`(지금 보기의 `/plan?view=…&off=…&src=…`)을 질의 값으로 인코딩해
+    싣는다(판 3 최종 리뷰 Important 1c). 맨값이면 `back` 안의 `&off=` 가 상세 주소의 최상위 질의로 쪼개진다
+    (`issues.detail_loc` 과 같은 이유)."""
+    return f"/issues/{num}?back={urllib.parse.quote(back, safe='/')}"
 
 # **`done` 은 캘린더가 아니라 완료 표시를 켜고 끄는 네 번째 토글이다**(spec
 # §완료 고정 규칙, 독립 리뷰 I4) — `work`/`personal`/`issue` 는 "이 캘린더를
 # 그리나"를 정하지만, `done` 은 "이미 그리기로 한 이슈 중 완료된 것도 그
 # 날 칸에 남기나"를 정한다. `cal_source.events_in` 은 이 값을 안 본다(그
 # 함수의 `src` 는 work/personal 만 나오므로 멤버십 확인에 영향이 없다) —
-# 소비하는 자리는 `calendar_page.render_page` 하나(완료 마크 필터링)다.
+# 소비하는 자리는 `calendar_page.render_view` 하나(완료 마크 필터링)다.
 # **기본은 켜짐**(§완료 고정 — "완료가 그 날에 남는 것이 이 판의 감각").
 SOURCES = ("work", "personal", "issue", "done")
 
@@ -85,7 +94,7 @@ def _days_between(a, b):
         return 0
 
 
-def issue_marks(rows, today_iso, start_iso, end_iso):
+def issue_marks(rows, today_iso, start_iso, end_iso, back="/plan"):
     """이슈 → 칸별 항목. spec §날짜 셋(사용자 승인 2026-08-24)이 정본이다.
 
     **`due` 를 절대 안 고친다.** 따라오는 것은 *표시*이지 데이터가 아니다 —
@@ -98,7 +107,9 @@ def issue_marks(rows, today_iso, start_iso, end_iso):
 
     **완료를 배제하지 않는다** — 현행 `calendar_page.py:119` 의
     `if r["state"] == "done": continue` 를 뒤집는 자리다. 끄는 것은 소스 토글의
-    몫이고 기본은 켜짐이다(완료가 그 날에 남는 것이 이 판의 감각 자체다)."""
+    몫이고 기본은 켜짐이다(완료가 그 날에 남는 것이 이 판의 감각 자체다).
+
+    `back` 은 이슈 링크가 돌아올 지금 보기다(`issue_href`)."""
     out = []
     for r in rows:
         num = r["id"]
@@ -109,7 +120,7 @@ def issue_marks(rows, today_iso, start_iso, end_iso):
                 "due": due, "today_on": today_on, "state": state,
                 "overdue": 0,
                 "url": f"/issues/{num}/date",
-                "href": f"/issues/{num}?back=/calendar",
+                "href": issue_href(num, back),
                 "field": "due"}
         if state == "done":
             done_at = (r.get("done_at") or "").strip()

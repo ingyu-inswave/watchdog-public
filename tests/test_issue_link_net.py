@@ -54,7 +54,6 @@ import notifications  # noqa: E402
 import notify  # noqa: E402
 import plan  # noqa: E402
 import projects  # noqa: E402
-import roadmap  # noqa: E402
 import tracker  # noqa: E402
 from helpers import (calls_in, is_none_literal,  # noqa: E402
                      module_sources)
@@ -71,7 +70,8 @@ _ISSUE_HREF_RE = re.compile(r"^(?:https?://[^/]+)?/issues/(\d+)(?:[/?#]|$)")
 
 # 생산 경로의 `ui.link_refs` 호출 수(실측). 가드를 실측값에 붙여 둬야
 # 파일 하나가 목록에서 조용히 빠지는 날 이 줄이 먼저 걸린다.
-_LINK_REFS_CALLS = 14
+# 14 → 12: 로드맵(`roadmap.py` 의 두 호출)이 걷혔다(#2348 판 3).
+_LINK_REFS_CALLS = 12
 
 # 긁는 자리 수(실측 — `briefing._memory_pending_entry` · `verdict.handle_verdict`).
 # `assert sites` 만으로는 목록이 둘에서 하나로 줄어도 초록이라, 실측값에 붙인다.
@@ -277,10 +277,8 @@ SCREENS = {
         lambda s, t, m: projects.render_project_detail("tok", s.pkey),
         "live", True),
     "/plan": Screen(lambda s, t, m: plan.render_page("tok"), "live", True),
-    "/roadmap": Screen(
-        lambda s, t, m: roadmap.render_page(token="tok"), "live", True),
     # 격자는 마감 이슈를 레인으로 건다 — 일정 제목의 `#N` 은 상세에서 링크된다.
-    "/calendar": Screen(
+    "/plan 달력 보기": Screen(
         lambda s, t, m: calendar_page.render_page("tok"), "mate", True),
     "/calendar/event": Screen(
         lambda s, t, m: calendar_page.render_event_page(s.eid, "tok"),

@@ -225,7 +225,8 @@ def test_plan_queue_row_has_menu_period_form_and_reload_marker():
     c.commit()
     c.close()
     with LiveConsole() as lc:
-        code, html = lc.get("/plan")
+        # 달력 보기가 등록되면 맨 `/plan` 은 「주」로 연다(#2348 판 3) — 간트 행 시험은 간트 보기를 연다
+        code, html = lc.get("/plan?view=gantt")
     assert code == 200
     assert 'data-reorder-reload="1"' in html
     # action 단언은 form class="pdays" 로 좁힌다(#780 T7-h, 리뷰 Minor 7) —
@@ -236,10 +237,11 @@ def test_plan_queue_row_has_menu_period_form_and_reload_marker():
     assert f'aria-label="계획 기간(일) #{iid}"' in html
     assert f'aria-label="순서 옮기기 #{iid}"' in html   # T7-g — ⋯ 도 행 번호를 싣는다
     assert 'data-mv="up"' in html and "window._rowmenu" in html
-    # 기간 폼이 back=/plan 을 싣는다(spec 4.1, 최종 리뷰 m3) — 없으면 저장이 302 /plan 대신 평문으로 끝난다.
+    # 기간 폼이 간트 주소 back 을 싣는다(spec 4.1, 최종 리뷰 m3) — 없으면 저장이 302 대신 평문으로 끝난다. 맨 `/plan` 은
+    # 판 3 부터 기억한 보기라 `view=gantt` 를 싣는다(#2348 판 3 최종 리뷰 Important 1).
     # 「제외」·「✋해제」 폼도 같은 hidden 을 가지므로 form.pdays 안으로 좁혀 잰다.
     pdays = re.search(rf'<form class="pdays" method="post" action="/issues/{iid}/sched">(.*?)</form>', html, re.S)
-    assert pdays and '<input type="hidden" name="back" value="/plan">' in pdays.group(1)
+    assert pdays and '<input type="hidden" name="back" value="/plan?view=gantt">' in pdays.group(1)
 
 
 def test_plan_days_input_prefill_value_or_placeholder():
@@ -251,7 +253,7 @@ def test_plan_days_input_prefill_value_or_placeholder():
     assert tracker.set_plan_days(c, manual_id, 3.0)
     c.close()
     with LiveConsole() as lc:
-        code, html = lc.get("/plan")
+        code, html = lc.get("/plan?view=gantt")
     assert code == 200
     manual_tag = re.search(
         rf'<input[^>]*aria-label="계획 기간\(일\) #{manual_id}"[^>]*>', html)
@@ -271,9 +273,9 @@ def test_plan_off_row_has_no_period_form_or_menu():
     assert tracker.update(c, iid, state="hold")
     c.close()
     with LiveConsole() as lc:
-        code, html = lc.get("/plan")
+        code, html = lc.get("/plan?view=gantt")
     assert code == 200
-    idx = html.index(f'/issues/{iid}?back=/plan')
+    idx = html.index(f'/issues/{iid}?back=/plan%3Fview%3Dgantt')
     row_html = html[idx:idx + 800]
     assert 'class="pdays"' not in row_html
     assert 'class="rowmenu"' not in row_html
@@ -673,7 +675,7 @@ def test_plan_marks_the_three_row_groups_in_screen_order():
     c.commit()
     c.close()
     with LiveConsole() as lc:
-        code, html = lc.get("/plan")
+        code, html = lc.get("/plan?view=gantt")
     assert code == 200
     found = _marked(html)
     assert [(t, "data-reorder" in a, a.get("style"), "open" in a) for t, a, _k in found] == [

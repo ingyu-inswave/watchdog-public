@@ -941,7 +941,7 @@ def _isolate_batch_tables(monkeypatch):
     `_APPLIED`·`_FAILED`·`HEADLESS_FAILED` 는 사본으로 덮어 테스트가 더한 것만 버린다.
 
     tick(`tick.TICKS`)과 화면 조각(`plugin_registry.FRAGMENTS`)도 같은 이유로 사본으로 덮는다(판 D
-    Task 5). 기준은 핵심 빈 표가 아니라 **콘솔이 실은 그대로**다 — 홈과 `/infra` 가 조각 경유로
+    Task 5). 화면 보기(`SCREEN_VIEWS`)도 같다(이슈 #2348 판 3). 기준은 핵심 빈 표가 아니라 **콘솔이 실은 그대로**다 — 홈과 `/infra` 가 조각 경유로
     그리는 카드를 재는 테스트가 그 등록을 전제하고, 조각을 비운 화면은 테스트가 스스로 비운다.
     테스트가 더하거나 비운 것은 다음 테스트로 새지 않는다. 동작 목록(`ops.CATALOG`, ⑧)과 프롬프트
     조각(`prompt_pieces.PIECES`, ⑨)도 같은 꼴로 덮는다(판 C). 검색 출처(`SEARCH_SOURCES`)와 백업
@@ -963,6 +963,8 @@ def _isolate_batch_tables(monkeypatch):
     monkeypatch.setattr(tick, "TICKS", list(tick.TICKS))
     monkeypatch.setattr(plugin_registry, "FRAGMENTS",
                         {k: list(v) for k, v in plugin_registry.FRAGMENTS.items()})
+    monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS",
+                        {k: list(v) for k, v in plugin_registry.SCREEN_VIEWS.items()})
     import ops
     import prompt_pieces
     monkeypatch.setattr(ops, "CATALOG", dict(ops.CATALOG))

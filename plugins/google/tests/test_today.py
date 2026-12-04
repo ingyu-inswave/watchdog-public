@@ -379,7 +379,7 @@ def test_signal_strip_has_six_tiles_each_linking_to_its_screen(monkeypatch):
     fake_infra(monkeypatch)   # 현황 제공자 대역 — 관제소 레인엔 개인 home 이 없다
     html = today_mod.dash_tiles(snap=_snap())
     for href in ("/decisions", "/issues", "/infra", "/merge", "/live",
-                 "/calendar"):
+                 "/plan"):
         assert f'href="{href}"' in html, href
     assert html.count('class="tile"') == 6
 
@@ -475,13 +475,13 @@ def test_last_round_stops_pretending_to_check():
     (재리뷰 Imp 4)."""
     mid = today_mod.dash_tiles(snap=_snap(), agents={}, cal=None,
                                fragment=True, round_no=1)
-    assert "확인 중" in _tile_of(mid, "/calendar")
+    assert "확인 중" in _tile_of(mid, "/plan")
     assert "data-refetch" in mid
 
     last = today_mod.dash_tiles(snap=_snap(), agents={}, cal=None,
                                 fragment=True,
                                 round_no=today_mod._REFETCH_MAX)
-    assert "못 물어봄" in _tile_of(last, "/calendar")
+    assert "못 물어봄" in _tile_of(last, "/plan")
     assert "확인 중" not in last
     assert "data-refetch" not in last, "더 안 올 건데 또 부르면 안 된다"
 
@@ -722,7 +722,7 @@ def test_unknown_agents_is_not_zero_sessions():
     # 일정은 **아는 값**을 준다 — 그래야 모르는 칸이 세션 하나로 좁혀진다.
     html = today_mod.dash_tiles(snap=_snap(), agents=None, cal=([], 10))
     assert "…" in _tile_of(html, "/live")
-    assert "…" not in _tile_of(html, "/calendar")
+    assert "…" not in _tile_of(html, "/plan")
     known = today_mod.dash_tiles(snap=_snap(), agents={}, cal=([], 10))
     assert "…" not in _tile_of(known, "/live")
     assert "0" in _tile_of(known, "/live")
@@ -812,12 +812,12 @@ def test_skeleton_with_cold_calendar_says_checking_not_failed():
     불변식 자체를 여기서 고정한다."""
     html = today_mod.render_today_page("TOK")
     assert f'data-frag="{today_mod._DASH_FRAG}"' in html
-    assert "확인 중" in _tile_of(html, "/calendar")
+    assert "확인 중" in _tile_of(html, "/plan")
     assert "못 물어봄" not in html
     # **불변식에 기대지 않고 기본값 자체를 잰다.** 위 단언은 골격이 `frag` 를
     # 달아 주는 덕에 통과하므로, 그 줄을 정리하는 커밋은 못 잡는다.
     bare = today_mod.dash_tiles(snap=_snap(), agents={}, cal=None)
-    assert "확인 중" in _tile_of(bare, "/calendar")
+    assert "확인 중" in _tile_of(bare, "/plan")
     assert "못 물어봄" not in bare
 
 
@@ -971,5 +971,5 @@ def test_today_share_tile_plain_and_empty_and_calendar_word():
                                 cal=([{"when": f"{today} 10:00", "title": "회의"}], 5))
     plain = _tile_of(html, "/issues")
     assert '<div class="v">1</div>' in plain and '<div class="s">오늘 볼 이슈</div>' in plain
-    cal = _tile_of(html, "/calendar")
+    cal = _tile_of(html, "/plan")
     assert "오늘 일정" in cal and "오늘 몫" not in cal

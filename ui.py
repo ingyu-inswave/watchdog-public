@@ -485,9 +485,8 @@ ROWMENU_JS = _web("rowmenu.js")
 
 # 행 메뉴의 옮기기 넷(이슈 #780 spec 3d, WCAG 2.5.7) — 끌기 없이 순서를 바꾸는 길.
 # /issues(필터 없음)와 /plan 이 같이 쓴다. 클릭은 REORDER_JS 가 받고, 구획 끝에서의
-# disabled 는 메뉴가 열릴 때 계산한다. 표식이 data-mv 인 이유: data-move 는 로드맵
-# 끌기가 「같이 움직일 key 목록」으로 이미 쓴다(web/trackdrag.js). 화살표 아이콘은
-# 폰트 subset 에 없어 글자로 쓴다.
+# disabled 는 메뉴가 열릴 때 계산한다. 표식이 data-mv 인 이유: `data-move` 는 옛 로드맵 끌기가 쓰던 이름이라 피했다.
+# 화살표 아이콘은 폰트 subset 에 없어 글자로 쓴다.
 MOVE_ITEMS = ('<button type="button" class="mi" data-mv="up">↑ 위로</button>'
               '<button type="button" class="mi" data-mv="down">↓ 아래로</button>'
               '<button type="button" class="mi" data-mv="top">↑ 맨 위로</button>'
@@ -534,34 +533,17 @@ MOVE_ITEMS = ('<button type="button" class="mi" data-mv="up">↑ 위로</button>
 # 손가락이 멈춰 있으면 pointermove 가 안 오기 때문이다.
 REORDER_JS = _web("reorder.js")
 
-# 로드맵 간트 드래그(이슈 #37) — [data-drag] 마커가 있는 화면(/roadmap)에서만
-# 발화한다. REORDER_JS 와 같은 pointer events 다(HTML5 DnD 는 터치에서 안 뜬다).
-#
-# **보내는 것은 목표 날짜가 아니라 상대 이동량(delta 일)** 이다. 잡은 픽셀에서의
-# 차이만 쓰므로 0px 이동 = 0일이 보장되고(절대 좌표는 하루 폭 ≈11px 의 절반만
-# 어긋나도 누르자마자 하루가 밀린다), 서버가 창(off)을 재구성할 필요도 없다.
-# data-start·data-days 는 **드래그 중 목표 날짜 칩**을 띄우는 용도일 뿐 저장
-# 계산에 안 쓴다 — 저장 계약은 delta 하나다(spec).
-#
-# 같이 움직이는 요소는 data-move(key 목록) → data-key 로 찾는다. 막대를 끌면
-# due 도 밀리므로 ◆·라벨이 함께 따라가야 화면이 거짓말을 안 한다.
-#
-# 성공하면 reload 한다: 드래그 한 번이 레인 정렬(다음 마일스톤 due 순)·D-day
-# 알약·"다음 일정" 줄까지 바꾼다. 마커만 옮겨 두면 나머지가 낡은 채 남는다.
-# 성공 판정은 상태코드 + 본문 'ok' 두 개 — 이 앱은 오류도 200 HTML 로 낸다.
-# capture 는 마커가 아니라 track(안정 노드)에 걸고 drop 은 window 에도 건다,
-# pointerId 로 두 번째 손가락을 막는다 — 셋 다 REORDER_JS 주석이 정본인 함정.
 # ── 시간축 가로 확대(이슈 #141) ─────────────────────────────────────────────
-# 간트 화면 두 벌(`/plan`·`/roadmap`)이 **같은 줌 엔진**을 쓴다. 화면마다
+# 시간축 화면(간트 `/plan`·달력 보기)이 **같은 줌 엔진**을 쓴다. 화면마다
 # 배율 로직을 따로 두면 "이 화면은 되는데 저 화면은 안 되는" 식으로 갈린다 —
-# 실제로 `/plan` 은 휠·버튼만 있었고 `/roadmap` 은 확대가 아예 없었다(이 이슈의
-# 신고 내용, 390px 실측). **폰엔 휠이 없으므로 폰의 확대는 버튼이 전부다** —
+# 실제로 옛 로드맵은 확대가 아예 없었다(이 이슈의 신고 내용, 390px 실측 —
+# 로드맵은 #2348 판 3 로 걷혔다). **폰엔 휠이 없으므로 폰의 확대는 버튼이 전부다** —
 # 핀치도 한 번 얹었다가 뺐다(이슈 #145, 아래 핀치 절).
 #
 # 설정은 DOM 이 싣는다(`ui.zoom_tools()` 가 그리는 `[data-zoomer]`):
 #   data-zoomer 저장키 · data-zvar CSS 변수 · data-zwrap 스크롤 상자 선택자
 #   data-zmin/zmax/zdef 배율 범위 · data-zsync "1" 이면 상자들 가로 스크롤 동기
-# 배율은 **문서 루트**에 꽂는다(`:root`) — 상자가 여럿이거나(로드맵 레인)
+# 배율은 **문서 루트**에 꽂는다(`:root`) — 상자가 여럿이거나(옛 로드맵 레인)
 # 나중에 붙는 fragment(외부 일정 트랙)여도 같은 자를 상속받는다. 특정 요소에
 # 꽂으면 늦게 온 트랙만 배율 1 로 남아 두 줄이 어긋난다.
 #
@@ -582,7 +564,7 @@ def zoom_tools(name, *, zvar="--z", wrap=".gwrap", zmin=1.0, zmax=6.0,
 
     `label` 을 주면 테두리 아이콘 단추(`remove`·`add`·`restart_alt`) 셋을 그 글 이름표가 붙은 무리로 낸다 — 달력 「칸 크기」
     (이슈 #2308 판 3 판단 10·18: 채운 단추 0, 단추마다 `aria-label`·`title`). 단추 이름은 「<이름표> 좁히기·넓히기·되돌리기」다.
-    없으면 종전 글리프 단추 그대로다(로드맵·간트)."""
+    없으면 종전 글리프 단추 그대로다(간트)."""
     head = (f'<span class="ztools" data-zoomer="{esc(name)}"'
             f' data-zvar="{esc(zvar)}" data-zwrap="{esc(wrap)}"'
             f' data-zmin="{zmin:g}" data-zmax="{zmax:g}" data-zdef="{zdef:g}"'
@@ -602,8 +584,6 @@ def zoom_tools(name, *, zvar="--z", wrap=".gwrap", zmin=1.0, zmax=6.0,
             '<a class="btn" href="#" data-zoom="reset" title="배율 초기화">'
             '⟲</a></span>')
 
-
-TRACKDRAG_JS = _web("trackdrag.js")
 
 # peek 팝오버. **더블클릭을 안 쓴다** — 폰에 그 제스처가 없다(spec 대응표).
 # 드래그가 살아 있는 동안엔 안 연다: 손짓이 끝나고 나서야 카드가 뜬다.
@@ -691,8 +671,8 @@ SUBNAV = {
     # 재설계이고, 워크트리는 머지 큐가 이미 본다.
     # /verdict(판정)도 접었다 — 세워 두고 회차 204건에 판정 클릭이 1건이었다.
     # 회차는 이슈 상세의 시간순 기록에 산다(timeline.py, 이슈 #1081).
-    # 달력(`/calendar`)은 google 플러그인 메뉴로 이슈 뒤에 든다(판 G) — 일정과의 인접 계약(#142)이
-    # 그 자리다. 플러그인을 끈 설치에서는 이슈 바로 뒤가 일정이다.
+    # 달력(`/calendar`)은 일정의 월·주·일 보기가 됐다(#2348 판 3) — 메뉴 칸이 없고 옛 주소는 `/plan` 으로 302 한다.
+    # 일정은 대화 바로 뒤 셋째 칸이다.
     # 첫 칸은 이슈다 — 맨 `/issues`(차례별), `?view=list`(상태별), `?view=chains`(사슬, 이슈 #1956)가 한 화면의 세 보기다(spec 1113 §4.6, D4).
     # 아이콘 `sync` 는 차례별 보기가 맨 주소일 때(이슈 #1082) 붙은 것을 그대로 둔다. 머지 큐(`/merge`) 항목은
     # 남긴다 — 보기 칩에서 뺀 것이 데스크톱에서 가는 길이고, g 묶음 키와 test_keys 의 화면 전수 대조가 건다.
@@ -704,14 +684,13 @@ SUBNAV = {
                 # /decisions(결정)는 일정 뒤·머지 큐 앞이다(이슈 #404) — 결정은
                 # 사람이 답해야 다음이 있는 **입구**다. 짝이 된 출구(판정
                 # `/verdict`)는 이슈 #442 로 접혔지만 이 자리는 안 옮긴다 —
-                # 남은 인접 계약 둘(plan-calendar·merge-code)이 그대로다.
+                # 남은 인접 계약(merge-code)이 그대로다.
                 ("/decisions", "결정", "call_split"),
                 ("/merge", "머지 큐", "account_tree"),
-                # 관전(`/live`)은 **코드 바로 뒤**다. 인접 계약 둘이 이미 자리를
-                # 정해 둔다 — 달력·일정(#142), 머지 큐·코드(판정이 접히며
-                # 머지 큐의 짝이 코드로 옮겨졌다, test_codeview). 관전은 코드를
-                # 읽는 화면이라 그 옆이 맞고, 앞의 두 쌍 사이에 끼우면 그
-                # 계약들이 깨진다.
+                # 관전(`/live`)은 **코드 바로 뒤**다. 인접 계약이 이미 자리를
+                # 정해 둔다 — 머지 큐·코드(판정이 접히며 머지 큐의 짝이 코드로
+                # 옮겨졌다, test_codeview). 관전은 코드를 읽는 화면이라 그 옆이
+                # 맞고, 그 쌍 사이에 끼우면 계약이 깨진다.
                 # 아이콘 `difference` — 행 동작 「터미널」의 `terminal` 과 갈랐다. 브랜치 바로가기 「코드」와 같은
                 # 아이콘이다(이슈 #1119, spec 1113 §4.5 규칙 4·§4.7 4 — 아이콘 하나는 뜻 하나).
                 ("/code", "코드", "difference"),
@@ -719,7 +698,8 @@ SUBNAV = {
                 # DB 플러그인은 `after="/live"` 로 관전 뒤에 든다.
                 # 프로젝트(`/projects`)는 메뉴 칸이 없다(이슈 #2348 판 2) — 검색 창과 상세 머리로 들어간다. 주소는 살고
                 # 켜짐 묶음은 아래 `GROUP` 이 따로 쥔다. 최근 처리(`/recent`)는 처리된 순으로 흡수됐다(`console.ABSORBED`).
-                ("/roadmap", "로드맵", "area_chart")),
+                # 로드맵(`/roadmap`)은 걷혔다(#2348 판 3, U1) — 옛 주소는 `/issues` 로 302 한다.
+                ),
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수됐다. 회의록(`/meetings`)은
     # 플러그인 메뉴로 맨 앞에 든다(판 E) — 끈 설치에서는 하단 탭 「기록」이 `/docs` 로 간다.
     "/docs": (("/docs", "문서", "description"),),
@@ -776,7 +756,7 @@ HOTKEY_DEFAULTS = {
     # 세션 목록(#1024)은 `.` — 소문자는 다 찼다(EXT_HOTKEY_DEFAULTS 가 j·k·x, 플러그인이 e·q·t).
     "/sessions": ".",
     # 프로젝트·최근 처리가 메뉴에서 빠지며 놓은 `o`·`a` 는 다른 칸에 다시 주지 않는다(이슈 #2348 판 2).
-    "/roadmap": "r",
+    # 달력·로드맵이 빠지며 놓은 `c`·`r` 도 그렇다(이슈 #2348 판 3).
     "/docs": "d",
     # 할 일(#1478)은 `3` — 소문자는 다 찼다(사이트 바로가기가 k 를 쓴다). 인박스 묶음의 셋째 칸이다.
     "/inbox": "n", "/notifications": "l", "/todos": "3",
@@ -1632,7 +1612,7 @@ SCROLL_KEEP_JS = _web("scroll_keep.js")
 KBDBASE_JS = _web("kbdbase.js")
 
 SHELL_JS_PARTS = (SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
-                  REORDER_JS, TRACKDRAG_JS, PEEK_JS, ZOOM_JS,
+                  REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS)
 
@@ -2217,8 +2197,8 @@ def _collected_text(age, refreshing=False):
 
 
 def _refresh_link(page):
-    # page 에 이미 쿼리가 있으면 & 로 잇는다 — /roadmap?off=4 처럼 **창을 든
-    # 경로**가 생겼고(이슈 #37), 무조건 '?' 를 붙이면 `?off=4?fresh=1` 이 돼
+    # page 에 이미 쿼리가 있으면 & 로 잇는다 — /plan?view=week&off=4 처럼 **창을 든
+    # 경로**가 있고(이슈 #37), 무조건 '?' 를 붙이면 `?off=4?fresh=1` 이 돼
     # off 가 통째로 무시된 0 번 창으로 튄다(새로고침이 화면을 바꿔 버린다).
     sep = "&" if "?" in page else "?"
     return f'<a href="{esc(addr(page + sep + "fresh=1"))}">새로고침</a>'

@@ -6,14 +6,13 @@
 
 라이브 실측(390px)이 이 판의 출발점이었다:
   /plan    42일·트랙 362px, 줌은 있으나 **휠뿐** — 폰엔 휠이 없다
-  /roadmap 56일·트랙 640px 고정, 줌 없음, **주 날짜 라벨이 아예 없음**
+  (옛 /roadmap 의 줌 이식은 로드맵과 함께 걷혔다 — #2348 판 3)
 """
 import datetime
 import re
 
 import issues
 import plan
-import roadmap
 import tracker
 import ui
 from helpers import inline_assets
@@ -115,19 +114,17 @@ class TestZoomJs:
     def test_boxes_hand_the_pinch_gesture_back(self):
         """`touch-action:pan-x pan-y` 는 핀치를 우리 것으로 채 오는 선언이다.
         핀치를 뺀 뒤에도 남겨 두면 두 손가락이 **아무 일도 안 하는** 상태가
-        된다 — 트랙이 화면 대부분을 덮는 `/roadmap` 에선 그게 '핀치가 죽었다'
+        된다 — 트랙이 화면 대부분을 덮는 화면에선 그게 '핀치가 죽었다'
         는 새 신고다. 떼서 브라우저에 돌려준다. 단언은 **주석을 걷어낸 선언**
         에 건다(`_decls`)."""
         assert "touch-action:pan-x pan-y" not in _decls(plan._CSS)
-        assert "touch-action:pan-x pan-y" not in _decls(roadmap._CSS)
         # 상자 자체가 사라진 걸 통과로 읽지 않는다 — 규칙은 있고 그 안에만
         # touch-action 이 없어야 한다(규칙 전문을 박으면 무해한 서식 변경에도
         # 빨개진다)
-        for css, sel in ((plan._CSS, ".gwrap"), (roadmap._CSS, ".lane .trackwrap")):
-            box = [r for r in _decls(css).split("}") if _sel(r) == sel]
-            assert len(box) == 1, sel
-            assert "overflow-x:auto" in box[0], box[0]
-            assert "touch-action" not in box[0], box[0]
+        box = [r for r in _decls(plan._CSS).split("}") if _sel(r) == ".gwrap"]
+        assert len(box) == 1, ".gwrap"
+        assert "overflow-x:auto" in box[0], box[0]
+        assert "touch-action" not in box[0], box[0]
 
     def test_every_draggable_keeps_its_own_touch_action(self):
         """단, 끄는 것의 `touch-action` 은 **한 손가락 드래그 계약**이라 남는다
@@ -145,7 +142,7 @@ class TestZoomJs:
         전건 초록을 실증했다. 세 계약(마감·기간·순서)을 다 덮어야 한다."""
         MARKS = ("[data-drag]", "[data-duedrag]", ".hnd", ".drag-h")
         seen = []
-        for css in (plan._CSS, roadmap._CSS, ui.CSS):
+        for css in (plan._CSS, ui.CSS):
             for rule in _decls(css).split("}"):
                 sel = rule.split("{")[0]
                 if not any(k in sel for k in MARKS):
@@ -157,32 +154,17 @@ class TestZoomJs:
                 assert "touch-action:none" in rule or "touch-action:pan-y" in rule, \
                     sel.strip()[:90]
                 seen.append(sel.strip())
-        # 마감·기간·순서 + 로드맵 마커 + msbar 띠
-        assert len(seen) >= 5, seen
+        # 마감·기간·순서(로드맵 마커·msbar 띠는 로드맵과 함께 걷혔다 — #2348 판 3)
+        assert len(seen) >= 3, seen
         assert any(".drag-h" in s for s in seen), "순서 드래그가 안 걷혔다"
-
-    def test_the_wide_period_band_lets_the_page_scroll(self):
-        """로드맵 기간 띠(`.msbar`)는 **점이 아니라 띠**다 — 폭이
-        `(span[1]-span[0])/days` 라 트랙 폭의 대부분을 덮을 수 있는데 높이는
-        52px 트랙 안의 10px 다. 거기에 `touch-action:none` 이 걸리면 그 줄
-        위에 손가락을 얹는 순간 **세로 페이지 스크롤이 죽는다**.
-
-        이 규칙은 #141 의 주석 사고로 파서가 버려 온 탓에 여태 실효된 적이
-        없었고, 이 판이 주석을 고치며 **처음으로 걸린다**(독립 리뷰 I2). 끄는
-        방향은 가로뿐이므로 세로는 브라우저에 준다."""
-        band = [r for r in _decls(roadmap._CSS).split("}")
-                if ".msbar[data-drag]" in r.split("{")[0]]
-        assert len(band) == 1, band
-        assert "touch-action:pan-y" in band[0], band[0]
 
     def test_buttons_are_the_phone_zoom_interface(self):
         """폰엔 휠이 없고 핀치도 이제 없다 — **버튼이 폰의 유일한 확대
-        수단**이다. 두 화면 모두에서 실제로 그려져야 한다(엔진에만 있고
+        수단**이다. 화면에서 실제로 그려져야 한다(엔진에만 있고
         화면이 안 부르면 폰에선 확대 수단이 0 이 된다)."""
-        for html in (_plan_with_one_issue(),
-                     roadmap.render_page(token="tok")):
-            for k in ("in", "out", "reset"):
-                assert f'data-zoom="{k}"' in html, k
+        html = _plan_with_one_issue()
+        for k in ("in", "out", "reset"):
+            assert f'data-zoom="{k}"' in html, k
 
     def test_zoom_keeps_grabbed_point(self):
         """잡은 지점을 붙든 채 커진다 — 가운데 기준이면 보던 주가 매번 튄다."""
@@ -249,17 +231,13 @@ class TestPlanZoom:
         (독립 리뷰 h-3)."""
         z = _zoomer(_plan_with_one_issue())
         assert (z["data-zmin"], z["data-zmax"], z["data-zdef"]) == ("1", "8", "1.5")
-        z = _zoomer(roadmap.render_page(token="tok"))
-        assert (z["data-zmin"], z["data-zmax"], z["data-zdef"]) == ("1", "8", "1")
-        assert z["data-zsync"] == "1"
 
     def test_plain_wheel_zoom_stays_on_plan_only(self):
         """맨 휠 확대는 그 상자 위에서 페이지 세로 스크롤을 막는다. `/plan` 은
-        상자가 카드 하나라 종전 계약(맨 휠)을 지키고, `/roadmap` 은 레인이
-        화면 세로를 거의 다 덮으므로 Ctrl 을 요구한다(독립 리뷰 C2)."""
+        상자가 카드 하나라 종전 계약(맨 휠)을 지킨다(Ctrl 을 요구하던 옛 로드맵은
+        #2348 판 3 로 걷혔다, 독립 리뷰 C2)."""
         assert _zoomer(_plan_with_one_issue())["data-zwheel"] \
             == "always"
-        assert _zoomer(roadmap.render_page(token="tok"))["data-zwheel"] == "ctrl"
 
     def test_engine_actually_honours_the_wheel_gate(self):
         """설정만 있고 엔진이 안 보면 아무것도 안 막는다."""
@@ -335,22 +313,20 @@ class TestPlanDueMark:
         """절대배치 + translateX(-50%) 요소의 박스 중심은 `left + margin-left`
         다. 탭 영역을 넓히려고 가로 음수 마진을 걸면 마커가 제 날짜에서 그만큼
         왼쪽으로 밀린다 — 실측으로 `/plan` 마감 ○ 는 day 0.50 자리에서 day
-        −0.31 에, `/roadmap` 의 ◆·●·○ 는 전부 0.53일 왼쪽에 서 있었다.
+        −0.31 에, 옛 `/roadmap` 의 ◆·●·○ 는 전부 0.53일 왼쪽에 서 있었다.
         padding 은 중심 기준으로 양쪽을 키우므로 안 민다."""
-        for css, sels in ((plan._CSS, (".gmark[data-duedrag]",
-                                       ".gmark.ghost[data-duedrag]")),
-                          (roadmap._CSS, (".track [data-drag]",))):
-            for sel in sels:
-                i = css.index(sel + "{")
-                rule = css[i:css.index("}", i)]
-                m = re.search(r"margin:\s*(-?[\d.]+px)\s+(-?[\d.]+px)", rule)
-                if m:
-                    assert not m.group(2).startswith("-"), \
-                        f"{sel} 의 가로 마진이 음수다 — 마커가 날짜에서 밀린다"
-                m = re.search(r"margin-left:\s*(-?[\d.]+px)", rule)
-                if m:
-                    assert not m.group(1).startswith("-"), \
-                        f"{sel} 의 margin-left 가 음수다"
+        css = plan._CSS
+        for sel in (".gmark[data-duedrag]", ".gmark.ghost[data-duedrag]"):
+            i = css.index(sel + "{")
+            rule = css[i:css.index("}", i)]
+            m = re.search(r"margin:\s*(-?[\d.]+px)\s+(-?[\d.]+px)", rule)
+            if m:
+                assert not m.group(2).startswith("-"), \
+                    f"{sel} 의 가로 마진이 음수다 — 마커가 날짜에서 밀린다"
+            m = re.search(r"margin-left:\s*(-?[\d.]+px)", rule)
+            if m:
+                assert not m.group(1).startswith("-"), \
+                    f"{sel} 의 margin-left 가 음수다"
 
     def test_ghost_offset_is_pixels_so_zoom_cannot_close_it(self):
         """`left` 가 순수 % 면 배율이 간격을 먹는다 — calc(% + px) 여야 한다."""
@@ -369,7 +345,7 @@ class TestPlanDueMark:
 
     def test_due_label_follows_the_marker_while_dragging(self):
         """○ 는 8/30 위, 글자는 8/20 위 — 화면이 두 날짜를 동시에 말하면 안
-        된다(독립 리뷰 I1). 로드맵 TRACKDRAG 의 data-move 와 같은 태도."""
+        된다(독립 리뷰 I1)."""
         conn = _conn()
         a = _mk(conn, "마감 있는 일", due="2026-08-20")
         conn.close()
@@ -381,7 +357,7 @@ class TestPlanDueMark:
 
     def test_tap_in_place_neither_saves_nor_reloads(self):
         """폰에서 ○ 를 눌러 title 을 읽으려던 손가락이 페이지를 새로 고치게
-        두지 않는다(독립 리뷰 M4) — TRACKDRAG 의 `if(!s.delta)return` 과 같다."""
+        두지 않는다(독립 리뷰 M4)."""
         assert "s.day===s.day0" in plan._JS
         conn = _conn()
         a = _mk(conn, "마감 있는 일", due="2026-08-20")
@@ -433,13 +409,13 @@ class TestPlanDueDragJs:
         """마커를 창 밖으로 끌면 blur 가 오는 브라우저가 있다 — 390px 폰
         뷰포트에서 창 오른쪽 끝을 넘기는 순간 드래그가 조용히 취소돼 저장이
         안 됐다(라이브 실측). 포인터를 아직 잡고 있으면 살아 있는 드래그다.
-        두 화면 다 같은 백스톱을 들고 있으므로 같은 가드를 건다."""
-        for js in (plan._JS, ui.TRACKDRAG_JS):
-            assert "hasPointerCapture(s.pid)" in js
-            # 가드는 상태를 지우기 **전에** 서야 한다 — 뒤에 서면 이미 늦다
-            i = js.index("function abort()")
-            body = js[i:js.index("}", js.index("s.tip.remove();", i))]
-            assert body.index("hasPointerCapture") < body.index("g=null")
+        백스톱을 든 하네스는 같은 가드를 건다."""
+        js = plan._JS
+        assert "hasPointerCapture(s.pid)" in js
+        # 가드는 상태를 지우기 **전에** 서야 한다 — 뒤에 서면 이미 늦다
+        i = js.index("function abort()")
+        body = js[i:js.index("}", js.index("s.tip.remove();", i))]
+        assert body.index("hasPointerCapture") < body.index("g=null")
 
     def test_tip_is_removed_on_every_exit(self):
         """칩을 남기면 화면에 붙박이 딱지가 쌓인다 — drop·cancel·abort 세 갈래.
@@ -467,7 +443,7 @@ class TestNormIsoDate:
     def test_rejects_absurd_years(self):
         """이 엔드포인트는 fetch 계약이라 화면 밖에서 오는 POST 를 전제한다 —
         '9999-12-31' 이 그대로 저장되면 이후 D-day·좌표 계산으로 흘러간다
-        (독립 리뷰 I5). `shift_iso` 의 MAX_SHIFT 와 같은 자리."""
+        (독립 리뷰 I5)."""
         assert tracker.norm_iso_date("9999-12-31") is None
         assert tracker.norm_iso_date("1900-01-01") is None
         assert tracker.norm_iso_date(f"{tracker.MIN_YEAR}-01-01") is not None
@@ -508,42 +484,23 @@ class TestHandleDateAbsolute:
             a, {"field": ["due"], "date": ["오늘쯤"]})
         assert code == 400
 
-    def test_rejects_both_contracts_at_once(self):
-        """어느 쪽 의도인지는 서버가 고를 일이 아니다."""
+    def test_a_stray_delta_key_does_not_block_the_date(self):
+        """delta 계약은 걷혔다(#2348 판 3) — `delta` 는 모르는 폼 키라 `date` 가 그대로 저장된다."""
         conn = _conn()
         a = _mk(conn, "t", due="2026-08-20")
         conn.close()
         code, _, _ = issues.handle_date(
             a, {"field": ["due"], "date": ["2026-08-25"], "delta": ["3"]})
-        assert code == 400
+        assert code == 200
         conn = _conn()
-        assert tracker.get(conn, a)["due"] == "2026-08-20"   # 안 건드린다
+        assert tracker.get(conn, a)["due"] == "2026-08-25"
         conn.close()
 
     def test_rejects_neither(self):
         conn = _conn()
         a = _mk(conn, "t")
         conn.close()
-        assert issues.handle_date(a, {"field": ["due"]})[0] == 400
-
-    def test_delta_contract_still_refuses_an_empty_field(self):
-        """옛 trip-wire 유지 — 빈 값에 delta 를 더하면 화면에 없던 마커가 생긴다."""
-        conn = _conn()
-        a = _mk(conn, "마감 없음")
-        conn.close()
-        code, _, _ = issues.handle_date(
-            a, {"field": ["due"], "delta": ["3"]})
-        assert code == 400
-
-    def test_delta_contract_still_shifts(self):
-        conn = _conn()
-        a = _mk(conn, "t", due="2026-08-20")
-        conn.close()
-        assert issues.handle_date(
-            a, {"field": ["due"], "delta": ["3"]})[0] == 200
-        conn = _conn()
-        assert tracker.get(conn, a)["due"] == "2026-08-23"
-        conn.close()
+        assert issues.handle_date(a, {"field": ["due"]}) == (400, "date·clear 중 하나가 필요하다", "")
 
     def test_unknown_field_is_refused_before_anything_else(self):
         conn = _conn()
@@ -555,66 +512,3 @@ class TestHandleDateAbsolute:
     def test_missing_issue_is_404(self):
         assert issues.handle_date(
             999999, {"field": ["due"], "date": ["2026-08-25"]})[0] == 404
-
-
-# ── ④ /roadmap — 줌 이식 + 날짜 눈금 ──────────────────────────────────────
-
-class TestRoadmapZoom:
-    def test_tools_are_present_with_sync(self):
-        html = roadmap.render_page(token="tok")
-        assert 'data-zoomer="roadmap"' in html
-        assert 'data-zvar="--rz"' in html
-        assert 'data-zsync="1"' in html          # 레인들이 함께 움직인다
-        assert 'data-zwrap=".lane .trackwrap"' in html
-
-    def test_track_width_scales_with_the_variable(self):
-        """배율 1 이 종전 폭 그대로여야 한다 — max(640px,100%) 가 그 자리."""
-        assert "min-width:calc(var(--rz,1)*max(640px,100%))" in roadmap._CSS
-
-    def test_week_labels_exist(self):
-        """눈금선만 있고 날짜가 없어 마커가 언제인지 못 읽었다(390px 실측)."""
-        html = roadmap.render_page(token="tok")
-        assert 'class="track rscale"' in html
-        assert html.count('class="rwk"') >= roadmap.WEEKS
-
-    def test_scale_labels_match_the_window(self):
-        start, end = roadmap.window("")
-        h = roadmap._scale_track(start, end)
-        assert h.count('class="rwk"') == roadmap.WEEKS
-        assert f'{start:%-m/%-d}' in h
-        last = start + datetime.timedelta(weeks=roadmap.WEEKS - 1)
-        assert f'{last:%-m/%-d}' in h
-
-    def test_scale_labels_sit_on_the_week_ticks(self):
-        """라벨의 **문자열**만 보면 `7*k` → `7*k+1` 변이가 통과한다 — 눈금선에서
-        어긋난 채 초록이다(독립 리뷰 h-7). 좌표를 재라."""
-        start, end = roadmap.window("")
-        days = (end - start).days
-        h = roadmap._scale_track(start, end)
-        lefts = [float(x) for x in re.findall(r'class="rwk" style="left:([\d.]+)%"', h)]
-        assert len(lefts) == roadmap.WEEKS
-        for k, got in enumerate(lefts):
-            assert abs(got - (7 * k) * 100.0 / days) < 0.01
-
-    def test_scale_is_wrapped_in_a_lane(self):
-        """트랙 CSS 가 전부 `.lane .track` 하위 선택자라 이 클래스가 없으면
-        position 이 안 걸려 라벨이 왼쪽에 줄줄이 붙는다(_cal_track 과 같은 함정)."""
-        h = roadmap._scale_track(*roadmap.window(""))
-        assert h.startswith('<div class="lane">')
-
-    def test_zoom_buttons_win_by_specificity_not_by_order(self):
-        """확대 버튼은 ◀▶ 보다 작아야 한다(라이브 캡처에서 커진 상태를 실측).
-        이기는 근거는 **클래스 수**다 — `.rmnav .ztools .btn` 은 3개(0,3,0)로
-        `.rmnav .btn`(0,2,0)를 이긴다. 순서에 기대면 규칙이 위로 옮겨지는
-        순간 조용히 진다(그 전 판의 주석·테스트가 순서를 근거로 삼았던 것이
-        틀렸다 — 독립 리뷰 M1)."""
-        css = roadmap._CSS
-        assert ".rmnav .ztools .btn{" in css
-        def spec(sel):
-            return sel.count(".")
-        assert spec(".rmnav .ztools .btn") > spec(".rmnav .btn")
-
-    def test_scale_rides_the_same_scroll_box(self):
-        """눈금이 레인과 다른 상자면 확대할수록 어긋난다."""
-        h = roadmap._scale_track(*roadmap.window(""))
-        assert 'class="trackwrap"' in h

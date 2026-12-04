@@ -23,7 +23,7 @@ def test_하네스_이름이_기존_셋과_안_겹친다():
     # 두 JS 가 모든 페이지에 실린다 — 겹치면 한 번의 누름을 둘이 함께 집는다.
     mine = set(re.findall(r"data-[a-z]+", CALDRAG_JS))
     others = set()
-    for src in (ui.TRACKDRAG_JS, ui.REORDER_JS, calendar_page._JS, plan._JS):
+    for src in (ui.REORDER_JS, calendar_page._JS, plan._JS):   # 옛 TRACKDRAG_JS 는 #2348 판 3 로 걷혔다
         others |= set(re.findall(r"data-[a-z]+", src))
     assert mine & {"data-slot", "data-slotgrid", "data-slotcell"}
     assert not ({"data-slot", "data-slotgrid", "data-slotcell"} & others)

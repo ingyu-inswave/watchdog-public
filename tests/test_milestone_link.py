@@ -13,7 +13,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import issues  # noqa: E402
 import projects  # noqa: E402
-import roadmap  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -322,47 +321,13 @@ class TestScreens:
         assert "프로젝트 · 일정 연결은 저장하지 못했다" in body
 
 
-class TestRoadmapReuse:
-    def test_lane_shows_remaining_pill(self):
-        conn = tracker.connect()
-        pid, _m1, _m2, iid = _fixture(conn)
-        near = tracker.milestone_add(conn, pid, "임박", tracker.today_str())
-        assert tracker.set_issue_milestones(conn, iid, [near]) is True
-        conn.close()
-        html = roadmap.render_page("0")
-        # 두 자리를 **따로** 단언한다 — `'잔여 1건' in html` 하나로는 마커
-        # title(`· 잔여 1건`)에 포함돼, 알약을 통째로 지워도 통과하는 vacuous
-        # 단언이 된다(리뷰 I4, 변이로 확인).
-        assert '<span class="pill idle">잔여 1건</span>' in html   # 알약
-        assert '· 잔여 1건' in html                                # 마커 title
-        assert "잔여 0건" not in html  # 창 밖 일정은 연결 0건 — 아무것도 안 붙음
-
-    def test_next_link_carries_back(self):
-        conn = tracker.connect()
-        _fixture(conn)
-        conn.close()
-        assert "?back=/roadmap" in roadmap.render_page("0")
-
-    def test_milestones_read_once_per_lane(self, monkeypatch):
-        """레인당 milestones() 2회 조회 회수(이슈 #36 소소) — 회귀 방지."""
-        conn = tracker.connect()
-        _fixture(conn)
-        conn.close()
-        calls = []
-        real = tracker.milestones
-        monkeypatch.setattr(tracker, "milestones",
-                            lambda c, p: (calls.append(p), real(c, p))[1])
-        roadmap.render_page("0")
-        assert len(calls) == 1
-
-
 class TestBackParam:
     def test_detail_forms_use_given_back(self):
         conn = tracker.connect()
         iid = tracker.create(conn, "일감", size="M")
         conn.close()
-        _code, html = issues.render_issue_detail("t", iid, back="/roadmap")
-        assert 'value="/roadmap"' in html and 'value="/issues"' not in html
+        _code, html = issues.render_issue_detail("t", iid, back="/plan")
+        assert 'value="/plan"' in html and 'value="/issues"' not in html
 
     def test_unknown_back_folds_to_issues(self):
         conn = tracker.connect()
@@ -379,8 +344,8 @@ class TestBackParam:
         iid = tracker.create(conn, "일감", size="M")
         conn.close()
         _c, _b, loc = issues.handle_log(iid, {"text": ["결정"],
-                                              "back": ["/roadmap"]})
-        assert loc == f"/issues/{iid}?back=/roadmap"
+                                              "back": ["/plan"]})
+        assert loc == f"/issues/{iid}?back=/plan"
         # 기본값(/issues)일 땐 군더더기를 안 붙인다
         _c, _b, loc = issues.handle_log(iid, {"text": ["결정2"]})
         assert loc == f"/issues/{iid}"

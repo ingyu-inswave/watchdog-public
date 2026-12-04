@@ -97,7 +97,7 @@ def test_collected_tail_and_refresh_line_split_the_old_footer():
                                              '<a href="/assist?fresh=1">새로고침</a></p>')
     assert ui.collected_tail(120) == '<span class="ctail" title="2분 전 수집">2분 전 수집</span>'
     assert ui.collected_tail(7200) == '<span class="ctail" title="2시간 전 수집">2시간 전 수집</span>'
-    assert ui.refresh_line("/roadmap?off=4") == '<p class="meta"><a href="/roadmap?off=4&amp;fresh=1">새로고침</a></p>'
+    assert ui.refresh_line("/plan?view=week&off=4") == '<p class="meta"><a href="/plan?view=week&amp;off=4&amp;fresh=1">새로고침</a></p>'
     # SWR 표식은 밑줄에 선다(리뷰 Minor 2) — 폰 꼬리 폭에서 잘리던 「갱신 중…」·「갱신 지연」 실토가 감싸는 줄에서 다 읽힌다
     assert ui.refresh_line("/assist", refreshing=True) == ('<p class="meta"><a href="/assist?fresh=1">새로고침</a>'
                                                           '<span class="busy"> · 갱신 중…</span></p>')

@@ -193,7 +193,7 @@ def test_항목은_저장_주소와_열기_주소와_필드를_들고_다닌다(
     assert len(got) == 1
     m = got[0]
     assert m["url"] == "/issues/7/date"               # 드래그 저장 POST
-    assert m["href"] == "/issues/7?back=/calendar"    # 탭으로 열기
+    assert m["href"] == "/issues/7?back=/plan"    # 탭으로 열기
     assert m["field"] == "due"
 
 

@@ -249,7 +249,7 @@ def test_setting_slot_adds_plugin_group_after_core(tmp_path, clean):
 
 
 def test_fragment_results_returns_values_and_isolates_failure(capsys):
-    assert {"issue.chat_card", "roadmap.calendar"} <= set(plugin_registry.FRAGMENT_SLOTS)
+    assert {"issue.chat_card"} <= set(plugin_registry.FRAGMENT_SLOTS)
     plugin_registry.FRAGMENTS["issue.chat_card"][:] = [
         ("a", lambda token, iid: (f"<i>{token}{iid}</i>", "")),
         ("b", lambda token, iid: 1 / 0),
@@ -258,8 +258,6 @@ def test_fragment_results_returns_values_and_isolates_failure(capsys):
     assert plugin_registry.fragment_results("issue.chat_card", token="T", iid=3) == [
         ("<i>T3</i>", ""), ("", "채팅 전달 0")]
     assert "조각 실패: b issue.chat_card" in capsys.readouterr().err
-    plugin_registry.FRAGMENTS["roadmap.calendar"][:] = [("a", lambda off, fresh: f"<p>{off}</p>")]
-    assert plugin_registry.render_fragments("roadmap.calendar", off=2, fresh=False) == "<p>2</p>"
 
 
 def _detail(iid):

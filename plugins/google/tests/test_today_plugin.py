@@ -227,7 +227,7 @@ c.commit()
 c.close()
 with LiveConsole() as lc:
     root = lc.get_raw("/")
-    pages = {p: lc.get(p) for p in ("/issues", "/roadmap", "/settings", f"/issues/{iid}")}
+    pages = {p: lc.get(p) for p in ("/issues", "/plan", "/settings", f"/issues/{iid}")}
     gone = {p: lc.get(p)[0] for p in ("/assist", "/assist/mail/1", "/briefing",
                                        "/briefing/2026-10-01/open", "/fragment/dash-tiles",
                                        "/fragment/today-cal", "/fragment/mail-body?uid=1")}

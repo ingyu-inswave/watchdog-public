@@ -689,7 +689,7 @@ def test_row_number_is_a_link():
     conn.commit()
     conn.close()
     html = plan.render_page("tok", today="2026-08-16")
-    assert f'href="/issues/{iid}?back=/plan">#{iid}</a>' in html
+    assert f'href="/issues/{iid}?back=/plan%3Fview%3Dgantt">#{iid}</a>' in html   # 간트로 돌아온다(#2348 판 3)
 
 
 def test_milestone_label_links_existing_refs_only():

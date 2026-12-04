@@ -26,15 +26,17 @@ def test_safe_back_allows_only_known_paths():
 def test_safe_back_calendar_query_keeps_window():
     """이슈 #189 8항 — 달력 완료/재개 토글이 창(view·off·src)을 유지한 채
     돌아온다. 쿼리는 경로가 BACKS 그대로일 때만, 문자 집합 안에서만 산다."""
-    assert (issues.safe_back("/calendar?view=week&off=2")
-            == "/calendar?view=week&off=2")
-    assert (issues.safe_back("/calendar?view=day&off=-3&src=issue%2Cdone")
-            == "/calendar?view=day&off=-3&src=issue%2Cdone")
+    assert (issues.safe_back("/plan?view=week&off=2")
+            == "/plan?view=week&off=2")
+    assert (issues.safe_back("/plan?view=day&off=-3&src=issue%2Cdone")
+            == "/plan?view=day&off=-3&src=issue%2Cdone")
+    # 옛 달력 주소는 BACKS 에서 빠졌다(#2348 판 3) — 접힌 곳이라 이슈 목록으로 접힌다
+    assert issues.safe_back("/calendar?view=week") == "/issues"
     # 경로가 BACKS 밖이면 쿼리가 있어도 접힌다
     assert issues.safe_back("/evil?x=1") == "/issues"
     # 문자 집합 밖(마크업·슬래시)은 접힌다 — 값 주입이 링크로 살지 못하게
-    assert issues.safe_back('/calendar?view="><script>') == "/issues"
-    assert issues.safe_back("/calendar?back=//evil.example") == "/issues"
+    assert issues.safe_back('/plan?view="><script>') == "/issues"
+    assert issues.safe_back("/plan?back=//evil.example") == "/issues"
 
 
 def test_create_then_listed():

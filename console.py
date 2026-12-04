@@ -88,7 +88,6 @@ import prompt_pieces  # noqa: E402
 import repos  # noqa: E402
 import fieldstart  # noqa: E402 — 기술지원 시작(이슈 #2022)
 import remoteview  # noqa: E402 — 원격 보기 진행 작업(이슈 #1374)
-import roadmap  # noqa: E402
 import routes  # noqa: E402
 import search  # noqa: E402
 import searchpreview  # noqa: E402 — 검색 창 미리보기 몸통(이슈 #1409 T11)
@@ -183,15 +182,27 @@ ABSORBED = {
     # 채팅 방 화면은 비서 아래 `/assist/chat` 으로 옮겼다(#2348 판 2, 판단 10) — 방을 가리키는 옛 주소는
     # `absorbed_dest` 가 질의째 그리로, 그 밖은 비서로 보낸다
     "/chat": "/assist",
+    # 달력은 일정의 보기로 합쳤다(#2348 판 3, 판단 10·56) — 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
+    "/calendar": "/plan",
+    "/roadmap": "/issues",     # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
 }
+
+# 옛 `/calendar?…` 질의 가운데 일정 보기(`/plan?view=…`)가 그대로 받는 이름 — `remember`·`d` 는 버린다
+CALENDAR_CARRY = ("view", "off", "src")
 
 
 def absorbed_dest(path, query):
-    """흡수된 `path`(`ABSORBED` 의 키)가 보낼 주소. 질의를 옮기는 흡수는 `/chat` 하나다 — 질의에 빈 값이 아닌
-    `space` 가 있으면 방 화면 `/assist/chat?` 뒤에 질의를 **원문 그대로** 붙인다. 다시 인코딩하면 KST 오프셋의
-    `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`). 그 밖은 표 값이다(질의는 버린다)."""
+    """흡수된 `path`(`ABSORBED` 의 키)가 보낼 주소. 질의를 옮기는 흡수는 `/chat`·`/calendar` 둘이다.
+    `/chat` — 질의에 빈 값이 아닌 `space` 가 있으면 방 화면 `/assist/chat?` 뒤에 질의를 **원문 그대로** 붙인다.
+    다시 인코딩하면 KST 오프셋의 `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`).
+    `/calendar` — 일정 화면에 보기가 등록돼 있으면 `CALENDAR_CARRY` 이름의 조각만 원문 그대로 `/plan?` 뒤에 잇는다
+    (남은 것이 없거나 보기가 없으면 `/plan`). 그 밖은 표 값이다(질의는 버린다)."""
     if path == "/chat" and (urllib.parse.parse_qs(query).get("space") or [""])[0]:
         return "/assist/chat?" + query
+    if path == "/calendar" and plugin_registry.screen_views("/plan"):
+        keep = [c for c in query.split("&") if c.partition("=")[0] in CALENDAR_CARRY]
+        if keep:
+            return "/plan?" + "&".join(keep)
     return ABSORBED[path]
 
 
@@ -2651,7 +2662,7 @@ ISSUE_FORM_ACTIONS = {
     "state": "handle_state",
     "set": "handle_set",                      # 사이드바 한 칸 저장(이슈 #1080)
     "next": "handle_next",                    # 이슈 #35
-    "date": "handle_date",                    # 로드맵 간트 드래그(이슈 #37)
+    "date": "handle_date",                    # 달력 보기 끌기·날짜 폼
     "sched": "handle_sched",                  # 일정 편성(이슈 #49)
     "archive": "handle_archive",              # 기한부 보관(이슈 #712)
     "unarchive": "handle_unarchive",
@@ -3082,10 +3093,8 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(u.query)
             # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.
             ui.set_chrome((q.get("chrome") or [""])[0] != "0")
-            # fresh: 카드의 '새로고침' 링크 — fragment 가 캐시를 건너뛰게 한다.
             # added: 빠른등록 302 가 싣는 방금 담긴 이슈 id(토스트용). 숫자만
             # 통과시킨다 — 임의 문자열이 토스트로 화면에 오르면 안 된다.
-            fresh = (q.get("fresh") or [""])[0] == "1"
             added_raw = (q.get("added") or [""])[0]
             added = int(added_raw) if added_raw.isdecimal() else None
             # renamed: 붙이기 302 가 싣는 '이름은 못 고쳤다' 표식(이슈 #378).
@@ -3169,18 +3178,19 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = 200, render_dashboard(
                     _load_snapshot(), tracks, tracks_error,
                     host=self.headers.get("Host", ""))
-            elif u.path == "/roadmap":
-                try:
-                    code, body = 200, roadmap.render_page(
-                        (q.get("off") or [""])[0], auth.page_token(), fresh)
-                except Exception as e:
-                    code, body = 200, _page(f"로드맵 조회 실패: {e}",
-                                            title="로드맵", active="/roadmap")
             elif u.path == "/plan":
+                views = plugin_registry.screen_views("/plan")
+                # 나눔 단추의 `remember=1` 은 적고 주소에서 뺀다(판 3 최종 리뷰 Important 1b — `plan.remember_loc`)
+                loc = plan.remember_loc(u.query, tuple(v.key for v in views))
+                if loc:
+                    self._redirect(loc)
+                    return
                 try:
                     code, body = 200, plan.render_page(
                         auth.page_token(), tab=(q.get("tab") or [""])[0],
-                        cap_raw=(q.get("cap") or [""])[0])
+                        cap_raw=(q.get("cap") or [""])[0],
+                        view_raw=(q.get("view") or [""])[0],
+                        q=q, views=views)
                 except Exception as e:
                     code, body = 200, _page(f"일정 조회 실패: {e}",
                                             title="일정", active="/plan")
@@ -4346,7 +4356,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path in ABSORBED:
                 # 흡수·접기(이슈 #354) — 정확 일치(`in ABSORBED`)다. `/ai/s/xxx`(mangru
                 # 플러그인의 접두 행)는 표가 사슬보다 먼저 받으므로 여기 오지 않는다.
-                # 질의를 옮기는 흡수는 `/chat` 하나 — `absorbed_dest`.
+                # 질의를 옮기는 흡수는 `/chat`·`/calendar` 둘 — `absorbed_dest`.
                 self.send_response(302)
                 self.send_header("Location", absorbed_dest(u.path, u.query))
                 self.end_headers()
@@ -6144,7 +6154,7 @@ class Handler(BaseHTTPRequestHandler):
                             code, body, loc = projects.handle_milestone_delete(
                                 key, form)
                         elif action == "milestone/date":
-                            # 로드맵 간트 드래그(이슈 #37). fetch 전용이라 302
+                            # 달력 보기 끌기·날짜 폼. fetch 전용이라 302
                             # 없이 평문 'ok'/사유를 그대로 낸다. 이쪽 else 는
                             # 404 라 /issues 쪽 같은 덮어쓰기 사고는 없지만,
                             # 배선 자체는 테스트로 고정한다.
@@ -6277,7 +6287,7 @@ def main():
     # 인증서 없이 평문으로 뜬다(이슈 #1050 — tlsserve.context_for_bind).
     ctx = tlsserve.context_for_bind(HOST, config.TLS_CERT, config.TLS_KEY, "console")
     cache.sweep_tmp()   # save 도중 죽은 프로세스의 고아 .tmp 청소
-    cache.sweep_old()   # 창별 키(roadmap-cal-<날짜>)가 무한정 쌓이지 않게
+    cache.sweep_old()   # 파라미터를 담는 캐시 키가 무한정 쌓이지 않게
     hotkeys.warm()      # 단축키 저장값 → ui 캐시(스펙 D5). 실패해도 공장값으로 뜬다.
     mymenu.warm()   # 내 메뉴 저장값 → ui 캐시(#1647 설계 6.3). 플러그인을 실은 뒤라 모집단이 다 있다. 실패해도 지금 메뉴로 뜬다.
     plugin_registry.report(PLUGINS)   # import 때 꺼진 플러그인을 알림함에(이슈 #929)

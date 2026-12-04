@@ -25,7 +25,7 @@ WEB = os.path.join(HERE, "web")
 # TREE·ANNOT·NAVFOLD 둘 포함)을 옮겼다. ui.py 에 남은 인라인 JS 본문은 없다.
 # CALDRAG 는 판 G 가 google 플러그인의 전 화면 스크립트(`plugins/google/web/caldrag.js`)로 옮겼다.
 MOVED = ("SUBMIT_GUARD_JS", "SCROLL_KEEP_JS", "FRAG_JS", "CODE_JS",
-         "TOAST_URL_JS", "RECENT_JS", "REORDER_JS", "TRACKDRAG_JS",
+         "TOAST_URL_JS", "RECENT_JS", "REORDER_JS",
          "PEEK_JS", "ZOOM_JS", "FAB_JS", "TIP_JS",
          "SHEET_JS", "PANEL_JS", "ROWMENU_JS", "KEYS_JS",
          "BLOB_JS", "BLAME_JS", "SCREENPREV_JS", "TREE_JS", "ANNOT_JS",

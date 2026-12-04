@@ -219,14 +219,6 @@ def test_undated_tray_list_and_count_agree(conn):
     assert tracker.undated_open_count(conn) == len(ids)
 
 
-def test_roadmap_unassigned_skips_archived(conn):
-    keep = _mk(conn, title="미배정치움", due=_day(3))
-    live = _mk(conn, title="미배정진짜", due=_day(3))
-    assert tracker.archive(conn, keep, _day(30))
-    ids = [r["id"] for r in tracker.unassigned_dated_issues(conn)]
-    assert live in ids and keep not in ids
-
-
 # ── ⑨ 수리가 만든 반대 방향 회귀(재리뷰 N1·N2·N3) ─────────────────
 
 def test_archived_next_pan_does_not_nag_the_phone(conn, monkeypatch):
@@ -244,21 +236,6 @@ def test_archived_next_pan_does_not_nag_the_phone(conn, monkeypatch):
     assert notes, "다음 판 알림이 아예 안 나갔다"
     assert "발사해라" not in notes[-1]
     assert "보관" in notes[-1]
-
-
-def test_roadmap_lane_and_unassigned_answer_the_same(conn):
-    """같은 화면의 두 절이 같은 사실에 반대로 답하면 안 된다 — 더 나쁜 것은
-    레인의 「다음 할 일」이 치워 둔 이슈를 지목하는 것이다."""
-    import roadmap
-    pid = tracker.project_create(conn, "lane", "레인프로젝트")
-    keep = _mk(conn, title="레인치움", due=_day(3))
-    live = _mk(conn, title="레인진짜", due=_day(3))
-    for i in (keep, live):
-        tracker.set_issue_projects(conn, i, [pid])
-    assert tracker.archive(conn, keep, _day(30))
-    html = roadmap.render_page("tok")
-    assert "레인진짜" in html
-    assert "레인치움" not in html
 
 
 def test_handoff_continue_does_not_launch_an_archived_issue(conn, monkeypatch):
@@ -328,11 +305,12 @@ def test_collapsed_chain_still_shows_its_unarchived_member(conn):
 
 # ── ⑪ 화면 안 숫자 정합(3라운드 리뷰 Important 1) ────────────────
 
-def test_roadmap_lane_count_and_milestone_left_agree(conn):
+def test_milestone_open_counts_with_and_without_archived(conn):
     """한 카드가 「미완 1건 / 잔여 2건」이라고 두 말을 하면, 사람은
-    `/roadmap` 어디에도 없는 한 건을 찾아 헤맨다. **숫자는 그 화면의 목록과
-    같은 기준이어야 한다.** 프로젝트 상세는 목록을 안 거르므로 기본값이
-    그대로여야 하고, 그것도 같이 잰다."""
+    화면 어디에도 없는 한 건을 찾아 헤맨다. **숫자는 그 화면의 목록과
+    같은 기준이어야 한다.** 보관분을 빼는 인자(`exclude_archived`)는 옛 로드맵이 썼고
+    (로드맵 화면 몫은 #2348 판 3 로 걷혔다), 프로젝트 상세는 목록을 안 거르므로 기본값이
+    그대로여야 한다 — 둘 다 잰다."""
     pid = tracker.project_create(conn, "msproj", "마일스톤프로젝트")
     mid = tracker.milestone_add(conn, pid, "M1", _day(20))
     keep = _mk(conn, title="M1치움")
@@ -341,13 +319,6 @@ def test_roadmap_lane_count_and_milestone_left_agree(conn):
         tracker.set_issue_projects(conn, i, [pid])
         tracker.set_issue_milestones(conn, i, [mid])
     assert tracker.archive(conn, keep, _day(30))
-    # **화면 층에서 잰다.** tracker 함수만 직접 재면 로드맵이 그 인자를
-    # 안 넘기는 배선 결함을 못 잡는다(3라운드 변이 L 이 살아남아 드러났다).
-    import roadmap
-    html = roadmap.render_page("tok")
-    assert "미완 1건" in html
-    assert "잔여 2건" not in html
-    assert "잔여 1건" in html
     # 프로젝트 상세는 목록을 안 거르니 숫자도 안 거른다 — 그 화면 안에서는
     # 둘이 여전히 같다. 기준은 화면마다 다를 수 있고, 같아야 하는 것은
     # **한 화면 안의 목록과 숫자**다.

@@ -1,12 +1,12 @@
 """'/plan' 일정 — 생애주기 큐 간트 (이슈 #49).
 
 spec: specs/2026-08-16-plan-screen-design.md. 시안 3라운드(E2)의 구현.
-로컬 SQLite 만 읽는 동기 렌더(로드맵과 같은 이유 — 외부 I/O 없음).
+로컬 SQLite 만 읽는 동기 렌더(외부 I/O 없음).
 
 막대는 손으로 긋는 게 아니라 **순서×크기×용량으로 계산**된다(예측 엔진
 `forecast`, 순수 함수). 착수·완료는 상태 전이의 실측(started_at·done_at)이고,
 완료 행은 실측 막대로 굳는다. 좌표는 창 기준 % — 저장 조작은 좌표가 아니라
-값(ids 순서·days)으로 보낸다(로드맵 delta 계약과 같은 태도).
+값(ids 순서·days)으로 보낸다.
 
 ## 결정 이력 — 실행 단계 deviation (이슈 #141, 2026-08-21)
 
@@ -21,16 +21,23 @@ spec: specs/2026-08-16-plan-screen-design.md. 시안 3라운드(E2)의 구현.
   (390px 캡처 실측).
 - `.gmark[data-duedrag]` 의 **가로 음수 마진 제거** — 탭 영역을 넓히려고
   `margin:… -7px …` 을 걸었더니 마커가 제 날짜에서 7px 왼쪽에 섰다(실측:
-  day 0.50 자리가 day −0.31). 같은 결함이 로드맵 `.track [data-drag]` 에도
-  2026-08-15 부터 있었고 그 주석은 반대로 적혀 있었다 — 함께 고쳤다.
-- `/roadmap` 은 맨 휠로 확대하지 않는다(Ctrl+휠) — 레인 트랙이 화면 세로를
-  거의 다 덮어, 맨 휠 확대가 **페이지 스크롤을 막는 회귀**를 냈다(리뷰 C2).
+  day 0.50 자리가 day −0.31). 같은 결함이 옛 로드맵 마커에도
+  2026-08-15 부터 있었고 그 주석은 반대로 적혀 있었다 — 함께 고쳤다(로드맵은 #2348 판 3 로 걷혔다).
+
+## 보기(이슈 #2348 판 3)
+
+이 화면은 일정(간트)과 달력을 합친 한 쪽이다. 나눔 단추는 등록부 보기(`reg.view` — google 플러그인의 월·주·일)에
+코어 「간트」를 맨 끝에 붙인 것이고(`view_bar`), 등록 보기가 없으면 나눔 없이 간트만 선다. 첫 보기는 주소의 `view=`,
+없으면 서버 기억 `plan.view`(옛 달력의 `cal.view` 는 읽기만), 그것도 없으면 「주」다(`view_pref`). 폰은 기기마다
+localStorage `cal-view-phone` 이 기억한다(`_phone_view_js`). 보기 계약은 `render_page` 머리말.
 """
 import datetime
 import itertools
+import json
 import math
 import re
 import sqlite3
+import urllib.parse
 
 import tracker
 import ui
@@ -57,6 +64,21 @@ GHOST_OFFSET_PX = 18.0    # 막대 오른쪽 끝 → 유령 중심. 아래 불�
 # 유령의 탭 영역 왼쪽 끝(offset − pad)이 손잡이 탭 영역 오른쪽 끝(+outside)보다
 # 뒤에 서야 한다. 여유 7px — 손가락 하나가 두 조작 사이에서 흔들리지 않을 만큼.
 assert GHOST_OFFSET_PX - GHOST_PAD_PX - HND_OUTSIDE_PX >= 7.0
+
+
+# 간트 행의 폼·이슈 링크가 돌아올 자리(이슈 #2348 판 3 최종 리뷰 Important 1). 맨 `/plan` 은 판 3 부터 기억한 보기(없으면
+# 데스크톱 「주」)라 `back=/plan` 이면 간트에서 「제외」를 누르고 달력으로 떨어진다 — 폰은 서버가 「주」를 그린 뒤 폰 기억
+# 스크립트가 다시 바꿔 열어 두 번 그리고, 스크롤 열쇠(`web/scroll_keep.js`, 경로+질의)가 어긋나 자리를 잃는다. 그래서 간트는
+# `view=gantt` 를 싣는다. 플러그인을 끈 설치에서도 `gantt` 는 늘 유효한 보기다(`view_pref`).
+GANTT_BACK = "/plan?view=gantt"
+
+
+def gantt_back(src="", cap_raw=""):
+    """간트로 돌아올 주소 — `GANTT_BACK` 에 나눔 단추 꼬리(`view_bar` 의 `keep`: `src`·`cap` 순)를 같은 순서로 잇는다.
+    나눔 단추로 들어온 주소(`remember` 302 뒤)와 글자가 같아야 스크롤 열쇠가 맞는다. 값은 인코딩한다 — `issues.safe_back`
+    의 문자 집합(`[A-Za-z0-9=&,%._-]`)을 지나야 한다."""
+    return (GANTT_BACK + (f"&src={urllib.parse.quote(src)}" if src else "")
+            + (f"&cap={urllib.parse.quote(cap_raw, safe='')}" if cap_raw else ""))
 
 
 def cap_float(raw):
@@ -457,8 +479,8 @@ def _scale(start, days, line_labels=""):
 
 
 def _line_marks(start, end, today, milestones, known=frozenset()):
-    """세로선(오늘선·마일스톤 ◆) — **트랙마다 반복**해 꽂는다(로드맵 _grid 와
-    같은 이유: 행마다 같은 자를 쓰면 오버레이 정렬 문제가 아예 없다).
+    """세로선(오늘선·마일스톤 ◆) — **트랙마다 반복**해 꽂는다(행마다 같은 자를
+    쓰면 오버레이 정렬 문제가 아예 없다).
     반환 (per-track 선, 스케일 라벨)."""
     days = (end - start).days
     marks, labels = "", ""
@@ -568,8 +590,7 @@ def _lifecycle_marks(row, start, days, bar_l, bar_r, cls, extra="",
         if d is None or not (start <= d < end_d):
             continue
         left = ((d - start).days + 0.5) / days * 100
-        # data-lab 은 **함께 움직일 날짜 글자**의 key(로드맵 TRACKDRAG 의
-        # data-move 와 같은 태도) — 안 달면 ○ 는 8/30 위에, 글자는 8/20 위에
+        # data-lab 은 **함께 움직일 날짜 글자**의 key — 안 달면 ○ 는 8/30 위에, 글자는 8/20 위에
         # 서서 화면이 두 날짜를 동시에 말한다(독립 리뷰 I1).
         drag = (f' data-duedrag="1" data-rid="{row["id"]}"'
                 f' data-lab="due{row["id"]}" data-day="{(d - start).days}"'
@@ -598,10 +619,12 @@ def _lifecycle_marks(row, start, days, bar_l, bar_r, cls, extra="",
 
 
 def _row(row, track_inner, *, rid=None, drag=False, act=None, num="",
-         row_cls="", tag=""):
+         row_cls="", tag="", back=GANTT_BACK):
     """한 행. row_cls 는 행 상태(done|doing) — 라벨 열 왼쪽 색 막대가 여기서
     나온다. tag 는 라벨 안 상태 표식(이슈 #64 5항): 막대 색만으로 말하면
-    창 밖으로 밀려 막대가 안 보이는 행이 상태를 잃는다."""
+    창 밖으로 밀려 막대가 안 보이는 행이 상태를 잃는다. `back` 은 이슈 링크가
+    돌아올 간트 주소(`gantt_back`) — 상세 주소의 질의 값이라 인코딩해 싣는다."""
+    back_q = ui.esc(urllib.parse.quote(back, safe="/"))
     n = f'{num} · ' if num != "" else ""
     handle = (f'<span class="drag-h">{ui.icon("drag_indicator")}</span>'
               if drag else "")
@@ -624,15 +647,15 @@ def _row(row, track_inner, *, rid=None, drag=False, act=None, num="",
             # 번호도 링크다(이슈 #715) — 전엔 제목만 링크라 번호를 눌러도
             # 아무 일이 없었다. 제목 링크와 **형제**로 둔다(겹친 앵커 금지).
             f'<span class="id">{ui.esc(n)}'
-            f'<a href="{ui.base()}/issues/{row["id"]}?back=/plan">#{row["id"]}</a>'
+            f'<a href="{ui.base()}/issues/{row["id"]}?back={back_q}">#{row["id"]}</a>'
             f'{tag}{manual}</span>'
-            f'<a class="nm" href="{ui.base()}/issues/{row["id"]}?back=/plan">'
+            f'<a class="nm" href="{ui.base()}/issues/{row["id"]}?back={back_q}">'
             f'{ui.esc(row["title"])}</a></span></div>'
             f'<div class="gtrack">{track_inner}</div>{act}</div>')
 
 
 # 화면 전용 JS — 막대 오른쪽 손잡이 드래그(기간 조정)와 마감(○) 놓기.
-# REORDER_JS·TRACKDRAG_JS 처럼 pointer events 다(HTML5 DnD 는 터치에서 안 뜬다).
+# REORDER_JS 처럼 pointer events 다(HTML5 DnD 는 터치에서 안 뜬다).
 # 저장 계약: 손잡이 드래그는 좌표가 아니라 **결과 일수**(0.5 단위 반올림)를
 # 보낸다 — 서버가 창을 재구성할 필요가 없고 픽셀 반올림 오차가 값에 안 남는다.
 # **줌은 여기 없다** — 이슈 #141 에서 `ui.ZOOM_JS`(휠·버튼)로 옮겼다.
@@ -652,7 +675,7 @@ _JS = ui.BasedJS("""
     /* 저장 기준은 화면 폭이 아니라 data-dur(서버가 아는 근무일수)다 —
        폭 역산은 doing 앵커·창 클리핑·5/7 근사를 저장값에 흘린다(리뷰 C2).
        보내는 값은 dur + Δ(0.5일 단위) 하나: Δ=0 이면 저장하지 않는다
-       (TRACKDRAG 의 "0px = 0일" 계약과 같은 태도). */
+       ("0px = 0일" 계약). */
     g={bar:bar,row:row,track:track,pid:e.pointerId,x0:e.clientX,
        w0:parseFloat(bar.style.width),dur:parseFloat(bar.dataset.dur),
        days:days,dayw:track.getBoundingClientRect().width/days,
@@ -701,18 +724,16 @@ _JS = ui.BasedJS("""
   window.addEventListener('pointerup',drop);
   window.addEventListener('pointercancel',cancel);
   /* 우리가 잡은 노드(track)에서 잃은 것만 종료로 친다 — 근거·실측(드래그가
-     살아 있는 동안 0건)은 `ui.TRACKDRAG_JS` 의 같은 자리 주석이 정본. */
+     살아 있는 동안 0건)은 `web/reorder.js` 의 같은 자리 주석이 정본. */
   window.addEventListener('lostpointercapture',function(e){
     if(g&&e.target===g.track)cancel(e);
   });
 })();
 /* 마감(○) 놓기 — 이슈 #141. **여기만 절대 날짜 계약이다.**
 
-   로드맵의 TRACKDRAG 는 delta(상대 이동량)를 보낸다. 그 계약은 "이미 있는
-   날짜를 민다"는 뜻이라, 값이 **없는** 마감을 새로 놓는 동작을 원리적으로
-   표현하지 못한다(서버 `issues.handle_date` 가 빈 값 + delta 를 거절하는 게
-   그 계약의 trip-wire 다 — 빈 값에 delta 를 더하면 화면에 없던 마커를
-   지어낸다). 놓기는 "여기다"가 곧 값이므로 트랙 위 좌표에서 날짜를 뽑아
+   옛 로드맵 끌기는 delta(상대 이동량)를 보냈다(#2348 판 3 로 계약째 걷혔다). 그 계약은
+   "이미 있는 날짜를 민다"는 뜻이라, 값이 **없는** 마감을 새로 놓는 동작을 원리적으로
+   표현하지 못했다. 놓기는 "여기다"가 곧 값이므로 트랙 위 좌표에서 날짜를 뽑아
    그대로 보낸다. 반올림 오차 걱정이 없는 것도 같은 이유다: 제자리 탭이
    '이동 0' 이 아니라 '그 날짜로 지정'이고, 날짜는 하루 칸 단위라 픽셀
    반올림이 값에 남을 자리가 없다.
@@ -778,8 +799,7 @@ _JS = ui.BasedJS("""
     s.tip.remove();
     var date=iso(s.gantt.dataset.start,s.day);
     /* 제자리 탭 — 값이 안 바뀌면 저장도 reload 도 안 한다. 폰에서 ○ 를 눌러
-       title 을 읽으려던 손가락이 페이지를 새로 고치게 두지 않는다(리뷰 M4).
-       TRACKDRAG 의 `if(!s.delta)return` 과 같은 계약이다. */
+       title 을 읽으려던 손가락이 페이지를 새로 고치게 두지 않는다(리뷰 M4). */
     if(!date||s.day===s.day0){restore(s);return}
     fetch('/issues/'+s.el.dataset.rid+'/date',{method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
@@ -810,12 +830,12 @@ _JS = ui.BasedJS("""
   window.addEventListener('pointerup',drop);
   window.addEventListener('pointercancel',cancel);
   /* 우리가 잡은 노드(track)에서 잃은 것만 종료로 친다(근거·실측은
-     `ui.TRACKDRAG_JS` 의 같은 자리 주석이 정본). */
+     `web/reorder.js` 의 같은 자리 주석이 정본). */
   window.addEventListener('lostpointercapture',function(e){
     if(g&&e.target===g.track)cancel(e);
   });
   /* 백스톱 — pointerup 이 삼켜지는 경로(컨텍스트 메뉴·포커스 탈취)가 남으면
-     상태(g)가 영구히 남아 드래그가 통째로 막힌다(TRACKDRAG_JS 와 같은 자리). */
+     상태(g)가 영구히 남아 드래그가 통째로 막힌다. */
   function restore(s){
     s.el.style.left=s.left0;
     if(s.lab){s.lab.style.left=s.labLeft0;s.lab.textContent=s.lab0}
@@ -843,29 +863,29 @@ _JS = ui.BasedJS("""
      ("fetch('/issues/'+s.el.dataset.rid+'/date'", "fetch(@B@+'/issues/'+s.el.dataset.rid+'/date'")))
 
 
-def _sched_btn(row, token, mode, label):
+def _sched_btn(row, token, mode, label, back=GANTT_BACK):
     return (f'<form method="post" action="{ui.base()}/issues/{row["id"]}/sched">'
             f'{ui.hidden("token", token)}{ui.hidden("mode", mode)}'
-            f'{ui.hidden("back", "/plan")}'
+            f'{ui.hidden("back", back)}'
             f'<button type="submit" title="{ui.esc(label)}">{ui.esc(label)}'
             '</button></form>')
 
 
-def _clear_days_btn(row, token):
+def _clear_days_btn(row, token, back=GANTT_BACK):
     # days=0 이 해제 토큰이다 — "" 는 parse_qs(빈 값 버림)가 키째 지워 400 이
     # 된다(spec·console-screens.md, 독립 리뷰 C1 실측). parse_qs 쪽을 고치면
     # 콘솔 전 폼의 빈 optional 필드 의미가 바뀌니 절대 그쪽으로 수리하지 마라.
     return (f'<form method="post" action="{ui.base()}/issues/{row["id"]}/sched">'
             f'{ui.hidden("token", token)}{ui.hidden("days", "0")}'
-            f'{ui.hidden("back", "/plan")}'
+            f'{ui.hidden("back", back)}'
             '<button type="submit" title="수동 기간 해제(자동 계산 복귀)">'
             '✋해제</button></form>')
 
 
-def _days_form(row, token, auto_days):
+def _days_form(row, token, auto_days, back=GANTT_BACK):
     """계획 기간 입력칸(이슈 #780 spec 3e) — 막대 손잡이 끌기의 키보드 대체.
 
-    Enter 로 제출하면 302 로 /plan 에 돌아온다. 0 은 자동으로 되돌리고 0.25~30 밖은
+    Enter 로 제출하면 302 로 간트 주소(`back`, `gantt_back`)에 돌아온다. 0 은 자동으로 되돌리고 0.25~30 밖은
     서버가 400 이다 — 브라우저도 min·max·step 으로 먼저 막는다. 수동 기간이 없으면
     비워 두고 placeholder 에 지금 자동 기간을 보인다. `required`(#780 T7-d, 리뷰
     Important 2) — 없으면 빈 칸에서 Enter 가 `days=`(빈 문자열) 로 제출되고
@@ -876,7 +896,7 @@ def _days_form(row, token, auto_days):
     manual = row.get("plan_days")
     val = f' value="{float(manual):g}"' if manual else ""
     return (f'<form class="pdays" method="post" action="{ui.base()}/issues/{row["id"]}/sched">'
-            f'{ui.hidden("token", token)}{ui.hidden("back", "/plan")}'
+            f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
             f'<input type="number" name="days" min="0" max="30" step="0.25"'
             f' inputmode="decimal"{val} placeholder="{float(auto_days):g}" required'
             f' aria-label="계획 기간(일) #{row["id"]}"></form>')
@@ -894,22 +914,116 @@ def _move_menu(row):
             f'<div class="rmenu">{ui.MOVE_ITEMS}</div></details>')
 
 
-def _tab_head(tab, cap_raw=""):
-    # ?cap= 을 탭 링크에 싣는다 — 안 실으면 탭 전환이 용량을 기본값으로
-    # 조용히 리셋한다(독립 리뷰 Minor).
-    q = f"&cap={ui.esc(cap_raw)}" if cap_raw else ""
-    q1 = f"?cap={ui.esc(cap_raw)}" if cap_raw else ""
-
-    def chip(href, label, on):
-        return (f'<a class="chip{" on" if on else ""}" href="{ui.addr(href)}">'
-                f'{label}</a>')
-    # data-tabs — 본문 포커스의 ← → 가 간트·진단을 오간다(keys.js viewTab, #1179)
-    return ('<div class="chips" data-tabs style="margin-bottom:8px">'
-            + chip(f"/plan{q1}", "간트", tab != "scan")
-            + chip(f"/plan?tab=scan{q}", "진단", tab == "scan") + '</div>')
+GANTT = "gantt"                      # 코어 보기 — 등록부 보기와 키가 겹치지 못한다(`plugin_registry.RESERVED_VIEWS`)
+VIEW_KEY = "plan.view"               # 서버 기억: 데스크톱에서 나눔 단추로 고른 마지막 보기
+LEGACY_VIEW_KEY = "cal.view"         # 옛 달력(`/calendar`)의 기억 — 읽기만 한다
+PHONE_VIEW_KEY = "cal-view-phone"    # 폰 localStorage 열쇠 — 옛 달력 것과 같은 이름이라 폰 기억이 이어진다
 
 
-def render_gantt(conn, token, cap, today=None):
+def view_pref(view_raw, keys, remember=False):
+    """보기 결정 — 유효 집합은 `keys + (GANTT,)`. 주소의 `view=` 가 유효하면 그것이고, `remember` 면 서버 설정
+    `plan.view` 에 적는다(저장은 `remember=1` 이 실린 나눔 단추만 — GET 쓰기지만 같은 값 재저장이 전부라 멱등이다.
+    날짜 숫자·미니 달력의 `view=day` 는 표식이 없어 기억을 덮지 않는다). 아니면 `plan.view` 저장값, 비었으면 옛
+    `cal.view` 저장값이 유효할 때 그것. 그 밖은 「주」(없으면 간트). DB 오류는 같은 기본값으로 접는다 — 보기 선호가
+    화면을 볼모로 잡지 않는다."""
+    valid = tuple(keys) + (GANTT,)
+    default = "week" if "week" in keys else GANTT
+    try:
+        conn = tracker.connect()
+        try:
+            if view_raw in valid:
+                if remember and tracker.setting_get(conn, VIEW_KEY, "") != view_raw:
+                    tracker.setting_set(conn, VIEW_KEY, view_raw)
+                return view_raw
+            for k in (VIEW_KEY, LEGACY_VIEW_KEY):
+                v = tracker.setting_get(conn, k, "")
+                if v in valid:
+                    return v
+            return default
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return view_raw if view_raw in valid else default
+
+
+def remember_loc(query, keys):
+    """나눔 단추의 기억 표식(`remember`)을 주소에서 걷는다(판 3 최종 리뷰 Important 1b) — 질의 원문 `query` 에
+    `remember` 조각이 없으면 "" 이고, 있으면 `remember=1` 일 때 보기를 적은 뒤(`view_pref`, 진단 `tab=scan` 은 안 적는다)
+    표식만 뺀 같은 주소를 낸다. 콘솔 `/plan` 이 이 주소로 302 한다. 나머지 조각은 원문 그대로·순서 그대로다 — 다시
+    인코딩하면 `src` 의 `%2C` 가 바뀌고, 글자가 하나라도 다르면 스크롤 열쇠(`web/scroll_keep.js`)와 `gantt_back` 이 어긋난다.
+    표식이 주소에 남으면 그 주소를 북마크·새로고침할 때마다 기억을 다시 덮고, 폼이 돌아올 주소(`gantt_back`)와도 다르다."""
+    parts = [c for c in (query or "").split("&") if c]
+    keep = [c for c in parts if c.partition("=")[0] != "remember"]
+    if len(keep) == len(parts):
+        return ""
+    q = urllib.parse.parse_qs(query)
+    if (q.get("remember") or [""])[0] == "1" and (q.get("tab") or [""])[0] != "scan":
+        view_pref((q.get("view") or [""])[0], keys, remember=True)
+    return "/plan" + ("?" + "&".join(keep) if keep else "")
+
+
+def view_bar(view, views, *, scan=False, keep="", cap=""):
+    """머리 줄 `.wf-bar` — 보기 나눔 단추(월·주·일은 등록부 보기, 마지막이 코어 「간트」)와 ⋯.
+
+    `keep` 은 칸 주소에 이어 싣는 꼬리(이미 이스케이프한 `&amp;src=…&amp;cap=…`)다 — 안 실으면 칸 전환이 거르기·용량을
+    기본값으로 조용히 리셋한다(옛 `_tab_head` 의 「?cap= 을 탭 링크에 싣는다」, 독립 리뷰 Minor). `cap` 은 ⋯ 진단
+    주소에 싣는 `&amp;cap=…` 꼬리 하나다. 켜진 칸은 `view`(진단 화면이면 간트). 데스크톱 주소는 `remember=1` 로 첫
+    보기를 기억하고, `data-phone-href` 는 그 표식이 없는 주소다 — 폰 기억은 기기마다라 서버 기억을 덮으면 안 된다
+    (`_phone_view_js`). ⋯ 는 간트 보기에서만 선다(진단은 거기서 간다). 등록 보기가 없으면 나눔 없이 ⋯ 만 선다."""
+    out = ""
+    if views:
+        on_key = GANTT if scan else view
+        segs = ""
+        for key, label in [(v.key, v.label) for v in views] + [(GANTT, "간트")]:
+            on = key == on_key
+            segs += (f'<a class="chip{" on" if on else ""}"'
+                     f' href="{ui.base()}/plan?view={ui.esc(key)}&amp;remember=1{keep}"'
+                     f' data-seg="{ui.esc(key)}" data-phone-href="{ui.base()}/plan?view={ui.esc(key)}{keep}"'
+                     + (' aria-current="page"' if on else "") + f'>{ui.esc(label)}</a>')
+        # data-tabs — 본문 포커스의 ← → 가 보기를 오간다(keys.js viewTab, #1179)
+        out += f'<div class="chips wf-seg" data-tabs role="navigation" aria-label="보기">{segs}</div>'
+    if not scan and view == GANTT:
+        out += ('<details class="rowmenu wf-tools"><summary aria-label="보기 더"' + ui.tip("진단 — 비슷한 이슈·정체")
+                + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
+                f'<a class="mi" href="{ui.base()}/plan?tab=scan{cap}">진단 — 비슷한 이슈·정체</a></div></details>')
+    return f'<div class="wf-bar">{out}</div>'
+
+
+# 폰에서 고른 보기를 기기마다 기억한다(이슈 #2308 판단 12 → #2348 판 3 에서 `/plan` 으로 옮김). 폰 판정(`web/sheet.js`·
+# rowpanel 과 같은 질의)이면:
+#   - 주소에 `view=`·`tab=` 이 없을 때 기억한 보기(localStorage `cal-view-phone`)로, 없으면 「일」(없으면 간트)로 바꿔 연다
+#     (`location.replace` — 뒤로 가기에 빈 주소가 남지 않는다). `view=` 가 있으면(비서의 「달력에서 열기」, 날짜 숫자,
+#     나눔 단추) 그대로고, `tab=scan` 이면 진단이라 건드리지 않는다.
+#   - 나눔 단추를 누르면 그 보기를 기억하고, 링크를 서버가 지은 폰 주소(`data-phone-href` — `remember=1` 없음)로 바꾼다 —
+#     서버 설정 `plan.view` 는 기기 구분이 없어, 폰에서 고른 「일」이 데스크톱의 기본 보기를 덮으면 안 된다.
+# 본문 맨 앞에 싣는다 — 바꿔 열 때 옛 보기가 그려지는 시간을 줄인다.
+_PHONE_VIEW_JS = """(function(){
+  var PHONE='(max-width:1179px) and (pointer:coarse)',K='%KEY%',CUR='%CUR%',OK=%OK%;
+  if(!(window.matchMedia&&matchMedia(PHONE).matches))return;
+  document.addEventListener('click',function(e){
+    var a=e.target&&e.target.closest?e.target.closest('.wf-seg a[data-seg]'):null;
+    if(!a)return;
+    try{localStorage.setItem(K,a.getAttribute('data-seg'));}catch(x){}
+    a.setAttribute('href',a.getAttribute('data-phone-href'));
+  },true);
+  var q=new URLSearchParams(location.search);
+  if(q.has('view')||q.has('tab'))return;
+  var v=null;try{v=localStorage.getItem(K);}catch(x){}
+  if(OK.indexOf(v)<0)v='%DEF%';
+  if(v===CUR)return;
+  q.set('view',v);q.delete('off');q.delete('remember');
+  location.replace(location.pathname+'?'+q.toString());
+})();"""
+
+
+def _phone_view_js(view, keys):
+    """폰 기억 스크립트 한 덩이(`<script>`). `view` 는 지금 그려진 보기, `keys` 는 등록 보기 키들 — 유효 값은 `keys + 간트`."""
+    ok = json.dumps(list(keys) + [GANTT]).replace("</", "<\\/")
+    return ("<script>" + _PHONE_VIEW_JS.replace("%KEY%", PHONE_VIEW_KEY).replace("%CUR%", view)
+            .replace("%OK%", ok).replace("%DEF%", "day" if "day" in keys else GANTT) + "</script>")
+
+
+def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
     t = (datetime.date.fromisoformat(today) if today
          else datetime.date.today())
     start, end = window(today)
@@ -946,7 +1060,7 @@ def render_gantt(conn, token, cap, today=None):
         bar_r = (d_end - start).days + 0.9
         inner = _lifecycle_marks(r, start, days, bar_l, bar_r, "done") + marks
         done_rows += _row(r, inner, num="✓", row_cls="done",
-                          tag='<span class="gtag ok">완료</span>')
+                          tag='<span class="gtag ok">완료</span>', back=back)
         done_n += 1
     # 실적이 길면 기본 접힘 — 이 화면의 본체는 예측 큐인데 실적 19행이 위에
     # 서면 큐가 화면 밖으로 밀린다(배포 직후 라이브 실측).
@@ -999,13 +1113,13 @@ def render_gantt(conn, token, cap, today=None):
         # 기간 칸을 .rabtns 앞에 낸다(#780 T7-e, 리뷰 Minor 1) — CSS 가 칸을
         # 열 왼쪽(트랙 쪽)에 겹쳐 띄우므로(.pdays{right:100%}) 화면에 보이는
         # 왼→오른 순서(기간 칸 → 제외·✋해제 → ⋯)와 Tab 순서를 맞춘다.
-        act = ('<div class="rowact">' + _days_form(r, token, f["dur"])
+        act = ('<div class="rowact">' + _days_form(r, token, f["dur"], back)
                + '<div class="rabtns">'
-               + _sched_btn(r, token, "off", "제외")
-               + (_clear_days_btn(r, token) if r.get("plan_days") else "")
+               + _sched_btn(r, token, "off", "제외", back)
+               + (_clear_days_btn(r, token, back) if r.get("plan_days") else "")
                + '</div>' + _move_menu(r)
                + '</div>')
-        q_rows += _row(r, inner, rid=r["id"], drag=True, act=act, num=n,
+        q_rows += _row(r, inner, rid=r["id"], drag=True, act=act, num=n, back=back,
                        row_cls="doing" if doing else "",
                        tag=('<span class="gtag on">진행중</span>'
                             if doing else ""))
@@ -1027,11 +1141,11 @@ def render_gantt(conn, token, cap, today=None):
                                  due_drag=True,
                                  ghost_at=(t - start).days + 0.5) + marks
         act = ('<div class="rowact"><div class="rabtns">'
-               + (_sched_btn(r, token, "auto", "복귀")
+               + (_sched_btn(r, token, "auto", "복귀", back)
                   if r["state"] != "hold" else "")
                + '</div></div>')
         off_rows += _row(r, inner, act=act,
-                         num=why)
+                         num=why, back=back)
     rows.append(f'<div class="seclab"><span class="sk">일정 미지정 '
                 f'{len(off)}건 — 용량을 먹지 않는다</span></div>'
                 '<div data-rows style="display:contents">' + off_rows + '</div>')
@@ -1374,17 +1488,43 @@ def handle_scan_act(form):
     return 302, "", back
 
 
-def render_page(token, tab="", cap_raw="", today=None):
+def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_raw="", q=None, views=()):
+    """`/plan` 한 쪽 — 머리 줄(나눔 단추) + 고른 보기의 몸.
+
+    보기는 코어 「간트」와 등록부 보기(`views`, `plugin_registry.screen_views("/plan")` — 월·주·일)다. 등록 보기가
+    없으면(기본값) 나눔 없이 간트다. `tab=scan` 은 간트 쪽 진단이고 보기 기억을 건드리지 않는다.
+
+    보기 계약(`plugin_registry.View.render`, `reg.view`) — `render(token: str, q: dict[str, list[str]],
+    today: str | None = None) -> str`. 본문 HTML 조각을 낸다(`ui.page` 로 감싸지 않는다 — 감싸기·머리 줄·폰 스크립트는
+    여기 몫). `q` 는 콘솔의 `parse_qs` 사전 그대로(`off`·`src`·날짜 등 그 보기만의 질의를 거기서 읽는다). 던지면 코어가
+    「보기 조회 실패」 상자로 접는다 — 한 보기의 실패가 나눔 단추를 못 쓰게 만들지 않는다."""
     cap = cap_float(cap_raw)
-    try:
-        conn = tracker.connect()
+    q = q or {}
+    keys = tuple(v.key for v in views)
+    cap_tail = f"&amp;cap={ui.esc(cap_raw)}" if cap_raw else ""
+    src = (q.get("src") or [""])[0]
+    keep = (f"&amp;src={urllib.parse.quote(src)}" if src else "") + cap_tail
+    scan = tab == "scan"
+    view = GANTT if scan else view_pref(view_raw, keys, remember=(remember_raw == "1"))
+    if scan or view == GANTT:
         try:
-            inner = (render_scan(conn, token) if tab == "scan"
-                     else render_gantt(conn, token, cap, today))
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return ui.page("일정", ui.alert("조회 실패", str(e), ""), active="/plan")
-    body = _CSS + _tab_head(tab, cap_raw) + inner
-    return ui.page("일정", body, active="/plan",
-                   subtitle="순서가 곧 계획 — 예측 막대와 생애주기")
+            conn = tracker.connect()
+            try:
+                inner = (render_scan(conn, token) if scan
+                         else render_gantt(conn, token, cap, today, back=gantt_back(src, cap_raw)))
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            return ui.page("일정", ui.alert("조회 실패", str(e), ""), active="/plan")
+        if scan:
+            inner = f'<p class="meta"><a href="{ui.base()}/plan?view=gantt{cap_tail}">← 간트로</a></p>' + inner
+        lead = _CSS
+    else:
+        try:
+            inner = next(v for v in views if v.key == view).render(token, q, today)
+        except Exception as e:  # 한 보기의 실패를 접는다 — 나눔 단추는 남아 다른 보기로 갈 수 있다
+            inner = ui.alert("보기 조회 실패", str(e), "")
+        lead = ""
+    phone = _phone_view_js(view, keys) if views and not scan else ""
+    body = phone + lead + view_bar(view, views, scan=scan, keep=keep, cap=cap_tail) + inner
+    return ui.page("일정", body, active="/plan")

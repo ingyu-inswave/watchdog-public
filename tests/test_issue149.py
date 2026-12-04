@@ -27,14 +27,14 @@ import plan
 import ui
 from helpers import web_js_files
 
-# ── 재는 대상 넷 ──────────────────────────────────────────────────────────
+# ── 재는 대상 셋 ──────────────────────────────────────────────────────────
 # plan._JS 는 IIFE 둘이 한 문자열이다 — 계약이 달라(기간=days, 마감=절대 날짜)
 # 따로 잰다. 가르는 자리는 두 번째 IIFE 앞의 주석 머리다.
 _PLAN_SPLIT = plan._JS.index("/* 마감(○) 놓기")
 PLAN_DAYS = plan._JS[:_PLAN_SPLIT]
 PLAN_DUE = plan._JS[_PLAN_SPLIT:]
 
-# 위치 기반 복원 — 네 곳 전부 style.left/width 로 자리를 되돌리거나
+# 위치 기반 복원 — 아래 세 곳 전부 style.left/width 로 자리를 되돌리거나
 # insertBefore 로 순서를 되돌린다(REORDER_JS).
 _RESTORE_POS = ("style.left=", "style.width=", "insertBefore(")
 
@@ -45,8 +45,6 @@ _RESTORE_POS = ("style.left=", "style.width=", "insertBefore(")
 #  옮기지 않고 `.dragging` 클래스로 흐리게만 표시하므로, 복원은 위치가 아니라
 #  그 클래스를 벗기는 것이다. 그래서 이 표현이 하네스마다 다르다.)
 BLOCKS = [
-    ("ui.TRACKDRAG_JS", ui.TRACKDRAG_JS, "track.setPointerCapture",
-     "e.target===g.track", _RESTORE_POS),
     ("ui.REORDER_JS", ui.REORDER_JS, "list.setPointerCapture",
      "e.target===list", _RESTORE_POS),
     ("plan._JS(기간 손잡이)", PLAN_DAYS, "track.setPointerCapture",
@@ -198,8 +196,9 @@ class TestNoScreenSlipsBack:
                 + web_js_files())
 
     def test_the_web_scripts_are_actually_swept(self):
-        """web/ 쪽이 살아 있는지 센다. 옮겨 온 다섯(TIP, REORDER, TRACKDRAG, CALDRAG,
-        SHEET)이 pointercancel 을 하나씩 건다 — 0 이면 아래 두 검사가 그 다섯을 못 본다."""
+        """web/ 쪽이 살아 있는지 센다. 옮겨 온 넷(TIP, REORDER, CALDRAG,
+        SHEET)이 pointercancel 을 하나씩 건다 — 0 이면 아래 두 검사가 그 넷을 못 본다
+        (TRACKDRAG 는 로드맵과 함께 걷혔다 — #2348 판 3. 문턱 5 는 남은 `web/*.js` 의 수로 넘는다)."""
         web = [f for f in self._sources() if f.parent.name == "web"]
         known = sum(len(self.BIND.findall(f.read_text(encoding="utf-8")))
                     for f in web)

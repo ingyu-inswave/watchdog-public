@@ -189,8 +189,8 @@ def _dday_pill(due):
 
 def next_milestone_of(ms, today=None):
     """이미 읽어 둔 마일스톤 목록(due 오름차순)에서 임박 일정 1건 — 순수 함수.
-    이미 목록을 들고 있는 호출자(/roadmap 레인)가 같은 조회를 한 번 더 하지
-    않게 분리했다(이슈 #36 소소)."""
+    이미 목록을 들고 있는 호출자가 같은 조회를 한 번 더 하지
+    않게 분리했다(이슈 #36 소소 — 그때 호출자는 옛 로드맵 레인)."""
     t0 = today or tracker.today_str()
     for m in ms:
         if m["due"] >= t0:
@@ -384,7 +384,8 @@ def _row_delete(action, token, field, value, confirm):
 
 
 def _ms_date_form(token, key, m):
-    """마일스톤 날짜 입력칸(이슈 #780 spec 3e) — 로드맵 막대·◆ 끌기의 키보드 대체."""
+    """마일스톤 날짜 입력칸(이슈 #780 spec 3e) — 달력 보기 ◆ 끌기의 키보드 대체이자,
+    달력 플러그인을 끈 설치의 날짜 길."""
     return ('<details class="msdate"><summary>날짜</summary>'
             f'<form method="post" action="{ui.base()}/projects/{ui.esc(key)}/milestone/date">'
             f'{ui.hidden("token", token)}{ui.hidden("mid", m["id"])}'
@@ -879,7 +880,7 @@ def _txn(key, fn):
 
 
 def handle_milestone_date(key, form):
-    """간트 드래그로 옮긴 마일스톤 날짜 저장(이슈 #37) + 「날짜」 접기 입력칸(이슈
+    """끌기로 옮긴 마일스톤 날짜 저장(이슈 #37) + 「날짜」 접기 입력칸(이슈
     #780 spec 3e) — 마우스 없이 시작·마감을 한 번에 놓는 키보드 대체.
 
     `_with_project` 를 안 타는 이유: 그 골격은 실패를 **HTML 페이지**로 접는데
@@ -887,27 +888,26 @@ def handle_milestone_date(key, form):
     (`issues.handle_reorder` 와 같은 평문 계약 — 성공 본문은 정확히 'ok').
     없는 프로젝트·어긋난 짝은 짧은 사유를 낸다.
 
-    갈래가 셋이다.
+    갈래가 둘이다 — `due`(입력칸 폼)와 `date`(달력 끌기).
+    상대 이동량(delta) 갈래는 로드맵과 함께 걷혔다(#2348 판 3) — `delta` 키는 읽지 않는다.
 
     - `due`(입력칸 폼, spec 3e) — 시작·마감을 **한 번에** 절대 날짜로. 시작이
       비면 NULL. 성공 뒤 `back` 이 오면(값은 안 믿는다 — 이 프로젝트 화면 하나로
       302) 302, 없으면 fetch 계약대로 평문 'ok'.
-    - `delta`(로드맵 간트 이동) — 상대 이동량. 창·배율과 무관하고 반올림
-      오차가 값에 안 남는다.
     - `date`(달력 드래그) — 드롭한 **칸의 절대 날짜**. 달력은 칸이 곧 날짜라
       좌표에서 뺄 것이 없다. `due` 만 받는다(`tracker.milestone_set_date`).
 
-    `due` 와 `date`·`delta` 를 함께 보내면 거절한다(어느 쪽 의도인지 서버가 고를
-    일이 아니다) — `date`·`delta` 를 함께 보내는 것도 여전히 거절한다."""
+    `due` 와 `date` 를 함께 보내면 거절한다(어느 쪽 의도인지 서버가 고를
+    일이 아니다)."""
     mid = _f(form, "mid")
     if not mid.isdecimal():
         return 400, "일정 번호가 잘못됐다", ""
     due_raw = _f(form, "due", None)
     if due_raw is not None:
         # 입력칸 폼(이슈 #780 spec 3e) — 시작·마감을 한 번에. 빈 시작은 parse_qs 가 키째
-        # 지우므로 None 으로 온다 = 시작일 없음. 끌기 꼴(field·date|delta)과 섞이면 거절.
-        if _f(form, "date", None) is not None or _f(form, "delta", None) is not None:
-            return 400, "due 와 date·delta 를 함께 보낼 수 없다", ""
+        # 지우므로 None 으로 온다 = 시작일 없음. 끌기 꼴(field·date)과 섞이면 거절.
+        if _f(form, "date", None) is not None:
+            return 400, "due 와 date 를 함께 보낼 수 없다", ""
         start_raw = _f(form, "start", None) or ""
         why = tracker.milestone_dates_error(start_raw, due_raw)
         if why:
@@ -923,17 +923,12 @@ def handle_milestone_date(key, form):
                     else (200, "ok", ""))
         return _txn(key, go_dates)
     date_raw = _f(form, "date", None)
-    delta_raw = _f(form, "delta", None)
-    if (date_raw is None) == (delta_raw is None):
-        return 400, "delta 또는 date 중 하나가 필요하다", ""
+    if date_raw is None:
+        return 400, "date 가 필요하다", ""
 
     def go_drag(conn, row):
-        if date_raw is not None:
-            ok = tracker.milestone_set_date(conn, row["id"], int(mid),
-                                            _f(form, "field"), date_raw)
-        else:
-            ok = tracker.milestone_shift(conn, row["id"], int(mid),
-                                         _f(form, "field"), delta_raw)
+        ok = tracker.milestone_set_date(conn, row["id"], int(mid),
+                                        _f(form, "field"), date_raw)
         return (200, "ok", "") if ok else (
             400, "저장되지 않았다 — 시작일보다 앞당길 수 없거나, 날짜 형식이 아니거나"
                  "(달력은 마감만 옮긴다), 대상이 없다", "")

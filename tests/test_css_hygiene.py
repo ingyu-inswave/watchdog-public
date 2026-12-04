@@ -32,7 +32,7 @@ ASSIGN = re.compile(r"(\w+)\s*=\s*$")
 # `web/shell.css` 는 전 화면이 상속하는 공통 CSS(`ui.CSS`)다 — #738 이 ui.py 에서
 # 옮겼다. 옛 표본 "ui.py" 를 그대로 두면 ui.py 에 남은 CSS 가 없어 빨개지고, 지우기만
 # 하면 가장 큰 본문이 그물 밖으로 조용히 빠진다.
-MUST = {"web/shell.css", "plan.py", "roadmap.py", "web/sheet.js"}
+MUST = {"web/shell.css", "plan.py", "web/sheet.js"}
 
 
 def _name(f):

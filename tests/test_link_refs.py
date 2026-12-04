@@ -202,7 +202,6 @@ def _screen(name):
     import notifications
     import plan
     import projects
-    import roadmap
     return {
         "/notifications": lambda: notifications.render_page("tok"),
         "/batch": lambda: batch.render_page("tok"),
@@ -210,13 +209,11 @@ def _screen(name):
         "/projects/<key>": lambda: projects.render_project_detail("tok",
                                                                   "proj-a"),
         "/plan": lambda: plan.render_page("tok"),
-        "/roadmap": lambda: roadmap.render_page(token="tok"),
     }[name]
 
 
 @pytest.mark.parametrize("path", [
-    "/notifications", "/batch", "/merge", "/projects/<key>", "/plan",
-    "/roadmap"])
+    "/notifications", "/batch", "/merge", "/projects/<key>", "/plan"])
 def test_linked_screens_have_no_nested_anchors(path):
     _seed_everything()
     html = _CODE_BLOCK_RE.sub("", _screen(path)())

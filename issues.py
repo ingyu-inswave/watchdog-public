@@ -72,8 +72,8 @@ KIND_ICON = {"urgent": "priority_high", "dated": "event",
 # 튄다 — 흡수처를 최종 목적지로 직행시킨 이 저장소의 관례를 허용목록 한 줄이
 # 뒤집는 꼴이다. `/verdict` 가 접히며 실제로 그렇게 남았고(리뷰 I1),
 # `test_backs_holds_no_folded_path` 가 다음 접기 때 같은 자리를 다시 잡는다.
-BACKS = ("/", "/issues", "/roadmap", "/plan", "/plan?tab=scan",
-         "/calendar", "/inbox",
+BACKS = ("/", "/issues", "/plan", "/plan?tab=scan",
+         "/inbox",
          # 1층 배선(spec 1-2, 2026-09-06) — 이 화면에서 이슈로 들어갔다 돌아올 때 조용히
          # /issues 로 접히던 넷. `/code` 는 루트만: 깊은 경로(`/code/<repo>/<ref>/...`)의
          # 복귀는 셸(spec §2)이 패널로 해결한다 — 접두 허용을 만들면 정확 일치 보장이 사라진다.
@@ -103,7 +103,7 @@ def safe_back(raw):
     """`back` 접기 — BACKS 밖은 오픈 리다이렉트라 목록으로 접는다.
 
     querystring 은 **경로가 BACKS 그대로일 때만** 허용한다(이슈 #189 8항 —
-    달력 완료/재개 토글이 `/calendar?view=week&off=2` 로 돌아와야 창이
+    달력 완료/재개 토글이 `/plan?view=week&off=2` 로 돌아와야 창이
     유지된다). 경로가 통째로 BACKS 안이면 상대 경로가 보장되고("//host" 는
     경로 자체가 달라 안 통과), 쿼리는 문자 집합으로 조인다 — 값의 뜻은
     받는 화면이 어차피 정규화한다(view_of·off_int·sources_of)."""
@@ -4046,7 +4046,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
                         rq="", upfail=False):
     """back: 이 상세를 연 화면(`?back=`) — 폼의 복귀 경로다(이슈 #36 소소).
-    /roadmap 에서 들어와 [다음으로]를 눌렀는데 /issues 로 떨어지면, 방금 본
+    /plan 에서 들어와 [다음으로]를 눌렀는데 /issues 로 떨어지면, 방금 본
     타임라인이 어떻게 바뀌었는지 확인할 자리를 잃는다. 허용 목록은
     `safe_back`(BACKS) — 임의 경로는 /issues 로 접힌다.
 
@@ -4174,13 +4174,13 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
             f'{projects._dday_pill(m["due"])}' for m in linked_ms) + '</p>')
     next_btn = ""
     if row["state"] in ("open", "doing"):
-        # [다음으로](이슈 #35) — 전역 rank 최상위. done·hold 는 도출
-        # (roadmap.next_issue)이 건너뛰는 상태라 버튼도 안 낸다.
+        # [다음으로](이슈 #35) — 전역 rank 최상위. done·hold 는 「다음」 도출이
+        # 건너뛰는 상태라 버튼도 안 낸다(`tracker.make_next` 도 거절한다).
         next_btn = (f'<form action="{ui.base()}/issues/{row["id"]}/next" method="post" '
                     'style="display:inline">'
                     f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
                     f'<button type="submit" class="btn ghost sm"'
-                    + ui.tip("전역 순서 맨 앞으로 올린다 — 일정·로드맵이 이 이슈를 다음 차례로 잡는다")
+                    + ui.tip("전역 순서 맨 앞으로 올린다 — 일정이 이 이슈를 다음 차례로 잡는다")
                     + f'>{ui.icon("arrow_right_alt")} 다음으로</button></form>')
     # PIN 토글(이슈 #70 8항) — [다음으로]와 달리 상태 무관이라 항상 낸다.
     # 미루는 중이지만 까먹으면 안 되는 이슈가 대상이라, done·hold 도 꽂힌다.
@@ -4991,26 +4991,19 @@ def _bucket_commit(conn, sid, plan):
 
 
 def handle_date(iid, form):
-    """간트 드래그로 옮긴 이슈 날짜 저장(이슈 #37) — `handle_reorder` 와 같은
+    """끌기로 옮긴 이슈 날짜 저장(이슈 #37) — `handle_reorder` 와 같은
     평문 계약('ok' 또는 짧은 사유, fetch 전용).
 
-    갈래가 둘이다.
+    갈래가 둘이다 — `date`(절대 날짜)와 `clear=1`.
+    상대 이동량(delta) 갈래는 로드맵과 함께 걷혔다(#2348 판 3) — `delta` 키는 읽지 않는다.
 
-    - `delta`(로드맵 마커 **이동**) — 화면이 보내는 것은 목표 날짜가 아니라
-      **상대 이동량(일)** 이다(spec: 잡은 픽셀의 반올림 오차 제거 + 창 무관).
-      그래서 현재 값을 읽어 밀어야 하고, **날짜가 비어 있으면 거절**한다 —
-      마커가 없는 이슈는 정상 경로로는 못 끌지만 직접 POST 는 온다. 빈 값에
-      delta 를 더해 '오늘 기준' 같은 날짜를 지어내면 화면에 없던 마커가
-      생긴다.
-    - `date`(일정 간트 **마감 놓기**, 이슈 #141) — **절대 날짜**를 받는다.
-      값이 없는 마감을 새로 정하는 동작은 delta 로 표현할 수 없다(위 거절이
-      바로 그 이유다). 여기선 "여기다"가 곧 값이라 현재 값을 안 읽는다.
-      범위는 `tracker.norm_iso_date` 가 접는다(연도 2000~2100).
+    - `date`(간트 **마감 놓기**, 이슈 #141 · 달력 보기 끌기) — **절대 날짜**를 받는다.
+      값이 없는 마감을 새로 정하는 동작도 같은 갈래다. 여기선 "여기다"가 곧 값이라
+      현재 값을 안 읽는다. 범위는 `tracker.norm_iso_date` 가 접는다(연도 2000~2100).
 
     **"끝난 이슈의 마감은 못 건드린다"는 규칙은 서버가 아니라 렌더 측에 산다**
-    (`plan._lifecycle_marks(due_drag=…)` 가 실적 행에 손잡이를 안 준다). delta
-    갈래도 마찬가지였고 화면 밖에서 오는 POST 는 둘 다 통과시킨다 — 문서가
-    서버 계약인 것처럼 읽히지 않게 여기 적어 둔다(독립 리뷰 I5).
+    (`plan._lifecycle_marks(due_drag=…)` 가 실적 행에 손잡이를 안 준다). 화면 밖에서
+    오는 POST 는 통과시킨다 — 문서가 서버 계약인 것처럼 읽히지 않게 여기 적어 둔다(독립 리뷰 I5).
 
     - `clear=1`(달력 **마감 해제**, 이슈 #240 D) — 값을 NULL 로 접는다
       (`tracker.update` 가 due/promised 의 빈 값을 NULL 로 만든다). 빈 `date=`
@@ -5018,18 +5011,17 @@ def handle_date(iid, form):
       사라지고, 그걸 살리면 다른 폼의 의미가 바뀐다. 화면은 두 길로 온다 —
       트레이 드롭(fetch, 평문 'ok')과 블록 옆 ⊘ 폼(`back` 을 실어 302).
 
-    셋 중 **정확히 하나**만 받는다 — 둘 이상 오면 어느 쪽 의도인지 서버가
+    둘 중 **정확히 하나**만 받는다 — 둘 다 오면 어느 쪽 의도인지 서버가
     고를 일이 아니라 거절한다."""
     field = _f(form, "field")
     if field not in ("due", "promised"):
         return 400, "옮길 수 없는 필드다", ""
     date_raw = _f(form, "date", None)
-    delta_raw = _f(form, "delta", None)
     # 계약은 `clear=1` 이다 — 키의 존재가 아니라 값을 본다(`clear=0` 은 아무
     # 동작도 아니라 400, 독립 리뷰 Minor 5).
     clear = _f(form, "clear", None) == "1"
-    if (date_raw is not None) + (delta_raw is not None) + clear != 1:
-        return 400, "delta·date·clear 중 하나가 필요하다", ""
+    if (date_raw is not None) + clear != 1:
+        return 400, "date·clear 중 하나가 필요하다", ""
     back = safe_back(_f(form, "back")) if _f(form, "back") else ""
     try:
         conn = tracker.connect()
@@ -5039,14 +5031,10 @@ def handle_date(iid, form):
                 return 404, "없는 이슈다", ""
             if clear:
                 new = None
-            elif date_raw is not None:
+            else:
                 new = tracker.norm_iso_date(date_raw)
                 if new is None:
                     return 400, "날짜 형식이 아니다", ""
-            else:
-                new = tracker.shift_iso(row[field] or "", delta_raw)
-                if new is None:
-                    return 400, "옮길 날짜가 없거나 이동량이 범위 밖이다", ""
             saved = tracker.update(conn, iid, **{field: new})
         finally:
             conn.close()
