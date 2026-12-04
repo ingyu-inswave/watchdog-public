@@ -22,6 +22,7 @@ import auth
 import codeview
 import console
 import issue_report
+import issue_report_view
 import tracker
 from helpers import LiveConsole
 
@@ -130,7 +131,7 @@ def test_cli_refuses_link_missing_from_bundle(conn, tmp_path, monkeypatch):
 
 def test_server_refuses_bundle_link_without_bundle(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    code, text = issue_report.handle_upload(iid, "t", REPORT)
+    code, text = issue_report_view.handle_upload(iid, "t", REPORT)
     assert code == 400 and "proto.html" in text
     assert tracker.reports_for(conn, iid) == []
 
@@ -160,7 +161,7 @@ def _tar_with(names):
 def test_server_refuses_unsafe_tar_members(conn, member):
     iid = tracker.create(conn, "이슈", size="M")
     body = _tar_with([("report.html", b"<html></html>", "reg"), member])
-    code, _text = issue_report.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
+    code, _text = issue_report_view.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
     assert code == 400
     assert tracker.reports_for(conn, iid) == []
     assert not os.path.exists(issue_report._dir(iid)) or os.listdir(issue_report._dir(iid)) == []
@@ -170,7 +171,7 @@ def test_bundle_size_cap(conn, monkeypatch):
     monkeypatch.setattr(issue_report, "MAX_BUNDLE_BYTES", 10)
     iid = tracker.create(conn, "이슈", size="M")
     body = issue_report.pack_upload(b"<html></html>", {"a.html": b"x" * 11})
-    code, text = issue_report.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
+    code, text = issue_report_view.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
     assert code == 400 and "상한" in text
 
 
@@ -218,7 +219,7 @@ def test_bundle_write_failure_rolls_back_report(conn, monkeypatch):
 def test_plain_upload_keeps_report_limit(conn):
     """라우트 문턱은 묶음 몫까지 넉넉하지만 평문 리포트 상한은 그대로다(리뷰 Critical)."""
     iid = tracker.create(conn, "이슈", size="M")
-    code, _ = issue_report.handle_upload(iid, "t", b"x" * (issue_report.MAX_REPORT_BYTES + 1))
+    code, _ = issue_report_view.handle_upload(iid, "t", b"x" * (issue_report.MAX_REPORT_BYTES + 1))
     assert code == 413
     assert tracker.reports_for(conn, iid) == []
 
@@ -227,7 +228,7 @@ def test_file_dir_name_clash_is_400(conn):
     iid = tracker.create(conn, "이슈", size="M")
     body = _tar_with([("report.html", b"<html></html>", "reg"), ("a/x.html", b"1", "reg"),
                       ("a/x.html/y.css", b"2", "reg")])
-    code, _ = issue_report.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
+    code, _ = issue_report_view.handle_upload(iid, "t", body, issue_report.TAR_CTYPE)
     assert code == 400
 
 
@@ -245,7 +246,7 @@ def test_rewrite_keeps_console_prefix(monkeypatch):
     """팀 콘솔처럼 접두(`/watchdog`)가 있으면 묶음 주소에도 붙는다."""
     import ui
     monkeypatch.setattr(ui, "base", lambda: "/watchdog")
-    out = issue_report.with_bundle_links(3, 5, b'<a href="bundle:a b/&amp;x.html">')
+    out = issue_report_view.with_bundle_links(3, 5, b'<a href="bundle:a b/&amp;x.html">')
     assert out == b'<a href="/watchdog/issues/3/report/5/a/a%20b/%26x.html">'
 
 
@@ -329,7 +330,7 @@ def _with_check(check=GOOD_CHECK):
 
 def test_unattached_issue_passes_as_before(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    code, text = issue_report.handle_upload(iid, "t", PLAIN)
+    code, text = issue_report_view.handle_upload(iid, "t", PLAIN)
     assert code == 200, text
     [rep] = tracker.reports_for(conn, iid)
     assert rep["commit_sha"] == "" and rep["no_change_reason"] == ""
@@ -337,7 +338,7 @@ def test_unattached_issue_passes_as_before(conn):
 
 def test_gate_rejects_attached_without_result(conn):
     _r, c = _req_pair(conn)
-    code, text = issue_report.handle_upload(c, "t", PLAIN)
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN)
     assert code == 400
     assert "--no-visible-change" in text and "--commit" in text and "req-check record" in text
     assert tracker.reports_for(conn, c) == []
@@ -346,7 +347,7 @@ def test_gate_rejects_attached_without_result(conn):
 @pytest.mark.parametrize("check", [b"{broken", b'{"questions": []}'])
 def test_gate_rejects_broken_result(conn, check):
     _r, c = _req_pair(conn)
-    code, text = issue_report.handle_upload(c, "t", _with_check(check), issue_report.TAR_CTYPE,
+    code, text = issue_report_view.handle_upload(c, "t", _with_check(check), issue_report.TAR_CTYPE,
                                             commit="abc1234")
     assert code == 400 and requirement.CHECK_FILE in text
     assert tracker.reports_for(conn, c) == []
@@ -354,7 +355,7 @@ def test_gate_rejects_broken_result(conn, check):
 
 def test_gate_rejects_blank_reason(conn):
     _r, c = _req_pair(conn)
-    code, _text = issue_report.handle_upload(c, "t", PLAIN, no_change="   ")
+    code, _text = issue_report_view.handle_upload(c, "t", PLAIN, no_change="   ")
     assert code == 400
     assert tracker.reports_for(conn, c) == []
 
@@ -362,14 +363,14 @@ def test_gate_rejects_blank_reason(conn):
 @pytest.mark.parametrize("commit", ["", "abc12", "ABC1234", "abc1234 ", "g" * 7, "a" * 41])
 def test_gate_rejects_result_without_commit(conn, commit):
     _r, c = _req_pair(conn)
-    code, text = issue_report.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE, commit=commit)
+    code, text = issue_report_view.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE, commit=commit)
     assert code == 400 and "--commit" in text
     assert tracker.reports_for(conn, c) == []
 
 
 def test_gate_accepts_result_with_commit(conn):
     _r, c = _req_pair(conn)
-    code, text = issue_report.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE,
+    code, text = issue_report_view.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE,
                                             commit="0123456789abcdef0123456789abcdef01234567")
     assert code == 200, text
     [rep] = tracker.reports_for(conn, c)
@@ -382,7 +383,7 @@ def test_gate_accepts_result_with_commit(conn):
 
 def test_gate_accepts_reason_and_logs(conn):
     _r, c = _req_pair(conn)
-    code, text = issue_report.handle_upload(c, "t", PLAIN, no_change="  설정 문서만 고쳤다 ")
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN, no_change="  설정 문서만 고쳤다 ")
     assert code == 200, text
     [rep] = tracker.reports_for(conn, c)
     assert rep["no_change_reason"] == "설정 문서만 고쳤다" and rep["commit_sha"] == ""
@@ -397,7 +398,7 @@ def test_gate_reason_log_failure_keeps_200_and_one_report(conn, monkeypatch, cap
     def boom(*_a, **_k):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(tracker, "add_log", boom)
-    code, text = issue_report.handle_upload(c, "t", PLAIN, no_change="문서만")
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN, no_change="문서만")
     assert code == 200 and f"/issues/{c}/report/" in text, text
     assert len(tracker.reports_for(conn, c)) == 1
     assert "[점검 생략] 로그 실패" in capsys.readouterr().err
@@ -405,10 +406,10 @@ def test_gate_reason_log_failure_keeps_200_and_one_report(conn, monkeypatch, cap
 
 def test_requirement_itself_is_gated(conn):
     r, _c = _req_pair(conn)
-    code, _text = issue_report.handle_upload(r, "t", PLAIN)
+    code, _text = issue_report_view.handle_upload(r, "t", PLAIN)
     assert code == 400
     assert tracker.reports_for(conn, r) == []
-    code, _text = issue_report.handle_upload(r, "t", _with_check(), issue_report.TAR_CTYPE, commit="abc1234")
+    code, _text = issue_report_view.handle_upload(r, "t", _with_check(), issue_report.TAR_CTYPE, commit="abc1234")
     assert code == 200
 
 
@@ -417,13 +418,13 @@ def test_last_commit_across_attached_issues(conn):
     c2 = tracker.create(conn, "둘째 달린 이슈", size="M", req_id=r)
     other_r = tracker.create(conn, "다른 요건", size="M", is_req=1)
     assert requirement.last_commit(conn, r) == ""
-    assert issue_report.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE, commit="aaaaaaa")[0] == 200
-    assert issue_report.handle_upload(r, "t", _with_check(), issue_report.TAR_CTYPE, commit="bbbbbbb")[0] == 200
-    assert issue_report.handle_upload(c2, "t", PLAIN, no_change="문서만")[0] == 200      # 커밋 빈 리포트는 안 센다
-    assert issue_report.handle_upload(other_r, "t", _with_check(), issue_report.TAR_CTYPE,
+    assert issue_report_view.handle_upload(c, "t", _with_check(), issue_report.TAR_CTYPE, commit="aaaaaaa")[0] == 200
+    assert issue_report_view.handle_upload(r, "t", _with_check(), issue_report.TAR_CTYPE, commit="bbbbbbb")[0] == 200
+    assert issue_report_view.handle_upload(c2, "t", PLAIN, no_change="문서만")[0] == 200      # 커밋 빈 리포트는 안 센다
+    assert issue_report_view.handle_upload(other_r, "t", _with_check(), issue_report.TAR_CTYPE,
                                       commit="ccccccc")[0] == 200                     # 남의 요건
     assert requirement.last_commit(conn, r) == "bbbbbbb"
-    assert issue_report.handle_upload(c2, "t", _with_check(), issue_report.TAR_CTYPE, commit="ddddddd")[0] == 200
+    assert issue_report_view.handle_upload(c2, "t", _with_check(), issue_report.TAR_CTYPE, commit="ddddddd")[0] == 200
     assert requirement.last_commit(conn, r) == "ddddddd"
     assert requirement.context(conn, c)["last_commit"] == "ddddddd"
     assert requirement.last_commit(conn, other_r) == "ccccccc"
@@ -438,7 +439,7 @@ def test_refusal_within_300_chars(conn):
              ((_with_check(), issue_report.TAR_CTYPE), {"commit": "z" * 5000}),
              ((PLAIN,), {"no_change": " \t "})]
     for args, kw in cases:
-        code, text = issue_report.handle_upload(c, "t", *args, **kw)
+        code, text = issue_report_view.handle_upload(c, "t", *args, **kw)
         assert code == 400 and len(text) <= 300 and "\n" not in text, (len(text), text)
         assert "--no-visible-change" in text and "--commit" in text
 
@@ -452,25 +453,25 @@ def _record(conn, iid):
 def test_gate_passes_commit_after_recorded_check(conn):
     _r, c = _req_pair(conn)
     _record(conn, c)
-    code, text = issue_report.handle_upload(c, "t", PLAIN, commit="abc1234")
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN, commit="abc1234")
     assert code == 200, text
     [rep] = tracker.reports_for(conn, c)
     assert rep["commit_sha"] == "abc1234" and rep["no_change_reason"] == ""
-    code, text = issue_report.handle_upload(c, "t", PLAIN)
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN)
     assert code == 400 and "--commit" in text and "req-check record" not in text
 
 
 def test_gate_refuses_again_after_record_deleted(conn):
     _r, c = _req_pair(conn)
     issue_file.delete(conn, c, _record(conn, c))
-    code, text = issue_report.handle_upload(c, "t", PLAIN, commit="abc1234")
+    code, text = issue_report_view.handle_upload(c, "t", PLAIN, commit="abc1234")
     assert code == 400 and "req-check record" in text
     assert tracker.reports_for(conn, c) == []
 
 
 def test_gate_refusal_names_record_before_skip(conn):
     _r, c = _req_pair(conn)
-    _code, text = issue_report.handle_upload(c, "t", PLAIN)
+    _code, text = issue_report_view.handle_upload(c, "t", PLAIN)
     assert text.index("req-check record") < text.index("--no-visible-change")
 
 def test_cli_passes_commit_and_reason(conn, tmp_path, monkeypatch):

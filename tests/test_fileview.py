@@ -5,16 +5,11 @@
 """
 import os
 import socket
-import subprocess
 
 import pytest
 
-import auth
 import config
-import console
 import fileview
-import people
-import tracker
 from helpers import LiveConsole
 
 
@@ -96,55 +91,6 @@ def test_fifo_is_not_opened(place):
     """정규 파일이 아니면 열지 않는다 — FIFO 를 열면 요청 스레드가 영영 선다."""
     os.mkfifo(place / "pipe")
     assert fileview.resolve("p", "pipe")[0] == 404
-
-
-@pytest.fixture
-def team_console(monkeypatch):
-    """팀 모드 콘솔(`test_team_gate.py` 와 같은 꼴) — 밖으로 나가는 길을 막는다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: "team-token")
-
-    def _no_proc(*a, **kw):
-        raise OSError("자식 프로세스 금지")
-    monkeypatch.setattr(subprocess, "Popen", _no_proc)
-    lc = LiveConsole()
-    port = lc.srv.server_address[1]
-    real = socket.create_connection
-
-    def _only_self(address, *a, **kw):
-        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
-            return real(address, *a, **kw)
-        raise OSError(f"외부 연결 금지 {address}")
-    monkeypatch.setattr(socket, "create_connection", _only_self)
-    tracker.connect().close()
-    with lc:
-        yield lc
-
-
-def _member_cookie():
-    c = tracker.connect()
-    try:
-        uid = people.add(c, "alice", role="member")
-        cookie, _csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    return {"Cookie": f"{auth.COOKIE}={cookie}"}
-
-
-def test_requires_login_in_team(place, team_console):
-    status, headers, body = team_console.request("GET", "/f/p/note.md")
-    assert status == 302 and headers["location"].startswith("/login?next="), (status, headers)
-    assert "제목" not in body
-
-
-def test_team_mode_404(place, team_console):
-    """팀 모드는 자리를 등록하지 않는다(설계 4.7) — 로그인한 팀원에게도 표에 있는 자리가 404 다."""
-    assert fileview.places() == {}
-    status, _h, body = team_console.request("GET", "/f/p/note.md", _member_cookie())
-    assert status == 404
-    assert "제목" not in body
 
 
 # ── 200: 글은 뷰어, 그 밖은 내려받기 ──────────────────────────────────────────

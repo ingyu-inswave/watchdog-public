@@ -85,7 +85,6 @@ def test_mark_button_title_names_what_it_does(monkeypatch):
 
 def test_group_a_core_screens_carry_no_header_subtitle():
     """무리 A 머리 부제(신선도·기간·거르기·질의)는 걷었다 — 같은 말을 본문이 이미 한다."""
-    assert '<p class="sub">' not in recent.render_page({})
     assert '<p class="sub">' not in notifications.render_page("tok", kind="decision")
     assert '<p class="sub">' not in search.render_page("배치")
     # 무리 밖 화면의 부제는 그대로다
@@ -197,7 +196,6 @@ def test_subtab_aria_current_through_the_routes():
 
 @pytest.fixture
 def mine(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
     return ui.set_mine
@@ -246,7 +244,6 @@ needs_browser = pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node
 
 # 드로어 바로가기 둘 — 콘솔 안 code-server 선택 창(`/o`, 새 탭)과 바깥 주소. 바깥 주소는 브라우저가 나가지 않게 막는다.
 EXT = [("code", "code-server", "/o"), ("build", "빌드", "https://esq.invalid/team/build")]
-TEAM_MENU = {"login": "ada", "role": "admin", "csrf": "C5RF", "at": "15:14", "counts": {}}
 
 _SHELL_JS = r"""
 import { chromium } from '__PW__';
@@ -312,15 +309,6 @@ try {
     await page.tap('body > nav .nmenu'); await settle(page);
     out.mine = await page.evaluate(sides);
     await ctx.close(); }
-  /* 팀 — 「메뉴」 칸, 시트 바닥 로그아웃을 눌러 진짜로 POST 가 나가는가 */
-  { const { ctx, page, posts } = await open('team', PHONE);
-    await page.tap('body > nav .nmenu'); await settle(page);
-    out.team = await page.evaluate(sides);
-    out.teamPopup = await popup(page, '.sheet a[target=_blank][href="/o"]');
-    if (await page.$('.sheet .dmeout button'))
-      await Promise.all([page.waitForURL(ORIGIN + '/logout'), page.tap('.sheet .dmeout button')]);
-    out.teamPosts = posts;
-    await ctx.close(); }
   /* Minor 1 — 최근 칩: 700px 마우스 창은 남고, 폰(터치)은 걷는다(시트 맨 위 「최근」 줄이 대신한다) */
   const seed = () => { try { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1');
     localStorage.setItem('wd.recent', JSON.stringify([{ p: '/issues', t: '이슈' }, { p: '/merge', t: '머지 큐' }])); } } catch (e) {} };
@@ -352,17 +340,12 @@ def _render_modes(monkeypatch):
     monkeypatch.setattr(ui, "EXT_LINKS", list(EXT))
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     ui.set_mine(())
     pages = {"personal": ui.page("인박스", "<p>x</p>", active="/inbox")}
     ui.set_mine(("/", "/issues", "/decisions", "/merge", "/infra", "/inbox"))
     pages["mine"] = ui.page("인박스", "<p>x</p>", active="/inbox")
     ui.set_mine(())
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(ui, "_MENU_SOURCE", lambda: TEAM_MENU)
-    pages["team"] = ui.page("인박스", "<p>x</p>", active="/inbox")
-    assert 'class="mine"' in pages["mine"] and 'class="team"' in pages["team"]
-    assert 'class="dme"' in pages["team"] and 'class="dme"' not in pages["personal"]
+    assert 'class="mine"' in pages["mine"]
     return {k: inline_assets(v) for k, v in pages.items()}
 
 
@@ -395,7 +378,7 @@ def _unreached(run):
 
 
 @needs_browser
-@pytest.mark.parametrize("mode", ["personal", "mine", "team"])
+@pytest.mark.parametrize("mode", ["personal", "mine"])
 def test_every_drawer_link_and_form_is_reachable_from_the_phone_sheet(browser_run, mode):
     """폰(터치, 390)에서는 햄버거가 없고 하단 탭이 드로어 대신 메뉴 시트를 연다 — 그러니 드로어의 모든 링크와 폼이 시트(또는
     하단 탭)에서 닿아야 한다(리뷰 Important). 바깥 바로가기는 드로어처럼 새 탭(`rel=noopener`)으로 연다."""
@@ -410,15 +393,8 @@ def test_every_drawer_link_and_form_is_reachable_from_the_phone_sheet(browser_ru
 
 
 @needs_browser
-def test_team_logout_form_is_in_the_drawer_and_works_from_the_sheet(browser_run):
-    run = browser_run["team"]
-    assert [f["action"] for f in run["drawer"]["forms"]] == ["/logout"]
-    assert browser_run["teamPosts"] == [{"path": "/logout", "body": "token=C5RF"}]
-
-
-@needs_browser
 def test_sheet_shortcut_opens_a_new_tab_and_keeps_the_page(browser_run):
-    assert browser_run["personalPopup"] == "https://wd.test/o" and browser_run["teamPopup"] == "https://wd.test/o"
+    assert browser_run["personalPopup"] == "https://wd.test/o"
     assert browser_run["personalStayed"] == "https://wd.test/inbox"
 
 

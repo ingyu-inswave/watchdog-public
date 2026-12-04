@@ -4,8 +4,6 @@
 (`merge-push-pending-<키>`, 60초 SWR)를 함께 쓴다. 받기 한 번은 늘 `merge_queue.push_pending` 의 fetch
 한 줄을 지나 여기 `fetch` 로 온다 — 그래서 `push_pending_cached`(/merge 화면)·`push_pending_peek`(지금 화면·
 열 때 받기)·`handle_push`(push 단추, 캐시 없음)·`fetch_now`(「지금 받기」)가 모두 **한 수열**로 센다.
-팀 머지 큐 실행기의 받기(`team_merge_exec._fetch`)는 다른 프로세스라 세지 않는다 — 그 받기가 옮긴 ref 는
-다음 콘솔 받기의 「이번 받기로」에 안 든다(앞 ref 를 콘솔 받기 직전에 뜨므로).
 
 기록은 메모리에만 둔다(저장소마다 번호·성공 시각·시도 시각·실패 한 줄·마지막 받기 하나의 결과). 이력은
 남기지 않는다 — 콘솔이 다시 켜지면 번호가 0 부터라 옛 `fetched=` 문장은 서지 않는다(결정 17).
@@ -194,10 +192,7 @@ def age_sec(repo_key, path):
 
 
 def kick(repo_key):
-    """열 때 받기(결정 16) — 캐시가 60초보다 낡았거나 없으면 뒤에서 받는다. GET 을 붙잡지 않는다.
-    팀 모드에서는 아무것도 안 한다(5.13)."""
-    if config.is_team():
-        return
+    """열 때 받기(결정 16) — 캐시가 60초보다 낡았거나 없으면 뒤에서 받는다. GET 을 붙잡지 않는다."""
     import merge_queue
     merge_queue.push_pending_peek(repo_key)
 

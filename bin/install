@@ -194,8 +194,8 @@ then
     say "        터미널에서 \`claude --dangerously-skip-permissions\` 를 한 번 열어 경고를 수락하고 나온다"
 fi
 # 세션은 등록한 저장소의 묶인 경로에서 뜬다(이슈 #1155) — 폴백 폴더가 없으니 설치가 잴 자리도 없다. 폴더 신뢰는
-# `bin/executor` 가 묶을 때 `repos.trusted` 로 잰다(하위 설계 3 의 7절).
-say "  안내: 세션은 등록한 저장소에서 뜬다 — \`watchdog repo add …\` 뒤 \`watchdog executor repo <체크아웃>\` 이 그 자리의 폴더 신뢰까지 잰다"
+# `bin/repo bind` 가 묶을 때 `repos.trusted` 로 잰다(하위 설계 3 의 7절).
+say "  안내: 세션은 등록한 저장소에서 뜬다 — \`watchdog repo add …\` 뒤 \`watchdog repo bind <체크아웃>\` 이 그 자리의 폴더 신뢰까지 잰다"
 if ! command -v node >/dev/null 2>&1 \
     || ! { [ -d "${PLAYWRIGHT_MODULE:-}" ] || node -e 'require.resolve("playwright")' >/dev/null 2>&1; }; then
     say "  안내: node·Playwright 가 없다 — 화면 캡처(watchdog capture shot) 없이 리포트를 쓴다."

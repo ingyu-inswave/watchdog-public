@@ -320,6 +320,31 @@ def test_validate_on_push_after_default():
     assert m is None and "after" in err
 
 
+def test_validate_detach_only_on_merge_command():
+    """`detach` 는 `on.merge` 의 `command` 작업에만, 참·거짓으로, `lock = true` 없이 쓴다(이슈 #2380). 어기면 선언 오류다."""
+    import repo_jobs
+    ok = MINIMAL + ('[[on.merge]]\nkey = "pub"\naction = "command"\nrun = ["x"]\ndetach = true\n'
+                    '[[on.push]]\nkey = "ci"\naction = "command"\nrun = ["y"]\n')
+    m, err = repos.validate_manifest(ok, base="develop")
+    assert err == "" and m["on"]["merge"][0]["detach"] is True
+    assert repo_jobs.find(m, "merge", "pub").detach is True
+    assert repo_jobs.find(m, "push", "ci").detach is False
+    plain = MINIMAL + '[[on.merge]]\nkey = "pub"\naction = "command"\nrun = ["x"]\n'
+    assert repo_jobs.find(repos.validate_manifest(plain, base="develop")[0], "merge", "pub").detach is False
+    cases = (
+        ('[[jobs]]\nkey = "pub"\naction = "command"\nrun = ["x"]\ndetach = true\n', "jobs[0].detach"),
+        ('[[on.push]]\nkey = "pub"\naction = "command"\nrun = ["x"]\ndetach = true\n', "on.push[0].detach"),
+        ('[[on.merge]]\nkey = "pub"\naction = "session"\nprompt = "p"\ndetach = true\n', "on.merge[0].detach"),
+        ('[[on.merge]]\nkey = "pub"\naction = "plugin"\nrun = "p.j"\ndetach = true\n', "on.merge[0].detach"),
+        ('[[on.merge]]\nkey = "pub"\naction = "command"\nrun = ["x"]\ndetach = true\nlock = true\n',
+         "on.merge[0].detach"),
+        ('[[on.merge]]\nkey = "pub"\naction = "command"\nrun = ["x"]\ndetach = "yes"\n', "on.merge[0].detach"),
+    )
+    for tail, needle in cases:
+        m, err = repos.validate_manifest(MINIMAL + tail, base="develop")
+        assert m is None and needle in err, (tail, err)
+
+
 def test_bad_when_blocks_manifest():
     """`when` 의 요일·시각이 꼴 밖이면 그 작업만 빠지는 것이 아니라 선언 오류로 저장소를 막는다(R6)."""
     job = '[[jobs]]\nkey = "nightly"\naction = "command"\nrun = ["x"]\nwhen = [{when}]\n'
@@ -588,7 +613,7 @@ def test_spec_of_shapes():
     spec, err = repos.spec_of(repo_row, None, {})
     assert spec is None and "경로가 없다" in err
     spec, err = repos.spec_of(*_rows(path=""), {})
-    assert spec is None and "watchdog executor repo" in err
+    assert spec is None and "watchdog repo bind" in err
     # 선언 오류
     spec, err = repos.spec_of(*_rows(ok=0, err="TOML 오류: x"), {})
     assert (spec, err) == (None, "선언 오류: TOML 오류: x")

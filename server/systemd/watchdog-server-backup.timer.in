@@ -1,0 +1,11 @@
+[Unit]
+Description=watchdog 팀 서버 DB 백업 — 매일 04:30, 놓치면 다음 부팅 후 보충
+
+[Timer]
+# 04:30 — 같은 호스트에 콘솔 백업(backup-state.timer, 04:00)이 있어도 겹치지 않는 자리(이슈 #2294 판 B 3.12).
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+Unit=watchdog-server-backup.service
+
+[Install]
+WantedBy=timers.target

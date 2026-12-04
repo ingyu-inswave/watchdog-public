@@ -3,8 +3,7 @@
 그물의 축: ① 정지가 그 정지를 건 이슈를 구조로 남긴다(`halt_meta_key` 의 JSON) ② 정지 중에도 그 이슈의 행만 집고,
 다른 이슈의 행은 상태도 사유도 안 건드린 채 기다린다 ③ 그 행이 게이트 초록으로(또는 같은 트리 기록 재사용으로) 머지되면
 정지와 meta 가 풀리고 같은 패스의 나머지 행이 이어서 돈다 ④ 그 행이 다시 빨강이면 정지는 그대로고 연속 빨강을 세며,
-`REPAIR_RED_LIMIT` 째부터는 수리 세션을 띄우지 않고 사람을 부른다 ⑤ 사람의 「정지 해제」가 meta 도 비운다 ⑥ 팀 모드는
-그대로다(meta 를 안 쓰고 수리 안내도 옛 문안).
+`REPAIR_RED_LIMIT` 째부터는 수리 세션을 띄우지 않고 사람을 부른다 ⑤ 사람의 「정지 해제」가 meta 도 비운다 ⑥ 수리 안내.
 """
 import json
 import os
@@ -272,20 +271,7 @@ def test_register_reply_says_own_halt_row_is_picked(conn):
     assert "해제해야 밀린다" in text
 
 
-# ── ⑥ 팀 모드는 그대로 · 수리 안내 ──────────────────────────────────────────────
-
-def test_team_mode_unchanged(conn, monkeypatch):
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    iid = tracker.create(conn, "이슈", size="M")
-    rid = _row(conn, iid, "b-red", state="failed")
-    row = dict(tracker.merge_req(conn, rid), executor="ex1")
-    assert merge_worker._set_halt(conn, row, RED) is None, "팀 모드는 연속 빨강을 세지 않는다"
-    assert tracker.setting_get(conn, merge_worker.halt_key("edge", "ex1"), "")
-    for key in (merge_worker.halt_meta_key("edge", "ex1"), merge_worker.halt_meta_key("edge")):
-        assert tracker.setting_get(conn, key, "") == "", f"팀 모드는 meta 를 쓰지 않는다: {key}"
-    assert merge_worker._halt_issue(conn, "edge") is None
-    prompt = merge_worker.repair_prompt(row, "gate_red", RED)
-    assert "재등록만으로는 큐가 다시 돌지 않는다" in prompt, "팀 모드 수리 안내는 옛 문안이다"
+# ── ⑥ 수리 안내 ──────────────────────────────────────────────
 
 
 def test_repair_prompt_mentions_auto_release(conn):

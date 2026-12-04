@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import docs_page          # noqa: E402
 import hotkeys            # noqa: E402
 import issue_report       # noqa: E402
+import issue_report_view       # noqa: E402
 import keys_page          # noqa: E402
 import tracker            # noqa: E402
 import ui                 # noqa: E402
@@ -39,7 +40,7 @@ def _save_report():
 # ── 리포트 열람: nonce CSP ───────────────────────────────────────────────
 
 def test_report_view_headers_open_only_the_nonce():
-    hdrs = dict(issue_report.report_view_headers("N0nce"))
+    hdrs = dict(issue_report_view.report_view_headers("N0nce"))
     assert hdrs["X-Content-Type-Options"] == "nosniff"
     csp = hdrs["Content-Security-Policy"]
     assert csp.startswith(issue_report.REPORT_CSP)
@@ -87,8 +88,8 @@ def test_with_view_bar_without_nonce_adds_no_toggle():
     iid, rid = _save_report()
     conn = tracker.connect()
     try:
-        out = issue_report.with_view_bar(conn, iid, rid, REPORT_BODY).decode("utf-8")
-        withn = issue_report.with_view_bar(conn, iid, rid, REPORT_BODY, "abc").decode("utf-8")
+        out = issue_report_view.with_view_bar(conn, iid, rid, REPORT_BODY).decode("utf-8")
+        withn = issue_report_view.with_view_bar(conn, iid, rid, REPORT_BODY, "abc").decode("utf-8")
     finally:
         conn.close()
     assert "data-issue-bar" in out and "markfloat" not in out and "<script nonce" not in out
@@ -184,7 +185,7 @@ def test_shell_page_toggle_has_no_mkey():
 def test_float_layers_sit_above_the_sticky_report_bar():
     """리포트 열람 복귀 바는 sticky·높은 z-index 다 — 마킹 띠가 그 밑에 깔리면 「화면 전체」·「끄기」를 못
     누른다(#1132 리뷰 실측: 띠 중앙 elementFromPoint 가 바였다). 숫자로 비교한다."""
-    bar_z = int(re.search(r"z-index:(\d+)", issue_report._BAR_STYLE).group(1))
+    bar_z = int(re.search(r"z-index:(\d+)", issue_report_view._BAR_STYLE).group(1))
     css = ui.MARK_FLOAT_CSS
     z = {c: int(re.search(r"\." + c + r"\{[^}]*?z-index:(\d+)", css).group(1))
          for c in ("markfloat", "markpill", "markhl", "markbar", "markbox")}

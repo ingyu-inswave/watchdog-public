@@ -18,7 +18,6 @@ ITEM_KEY = "a:/settings/menu"
 
 @pytest.fixture
 def personal(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
@@ -43,11 +42,6 @@ def test_card_link_prefixed(personal, monkeypatch):
     assert '<a href="/wd/settings/menu">' in settings_page._my_menu_card()
 
 
-def test_no_card_in_team_mode(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert settings_page._my_menu_card() == ""
-
-
 @pytest.mark.parametrize("mine", [(), ("/issues", "/")])
 def test_name_index_item_in_personal(personal, mine):
     personal(mine)
@@ -61,8 +55,3 @@ def test_name_index_item_in_personal(personal, mine):
     finally:
         conn.close()
     assert all(s.get("path") != mymenu_page.PATH for s in screens)   # 팔레트 화면 목록(개인 골든)에는 없다
-
-
-def test_no_name_index_item_in_team(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert ITEM_KEY not in {it.key for it in namesrc.screen_items()}

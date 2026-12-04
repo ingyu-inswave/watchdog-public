@@ -23,7 +23,6 @@ import peersock  # noqa: E402
 import plugin_registry  # noqa: E402
 import repo_jobs  # noqa: E402
 import repos  # noqa: E402
-import sesstoken  # noqa: E402
 import tracker  # noqa: E402
 import work  # noqa: E402
 from helpers import _REAL_RESUME_CLAUDE, _REAL_RUN_CLAUDE  # noqa: E402
@@ -216,49 +215,6 @@ def test_records_skip_refused_and_failed(conn):
     assert _bg_rows(conn) == []
 
 
-def test_team_report_binds_token_and_issue_session(conn, monkeypatch):
-    """팀 모드에서 원격 실행기의 `done` 보고가 오면 기록 몫이 원장·토큰 id8·세션 행의 실행기를 잇는다(F5, I1)."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    iid = tracker.create(conn, "발사 이슈", body="b", size="S")
-    wid = work.enqueue(conn, "launch", {"prompt": "p", "seq": f"i{iid}x1"}, executor_id="ex-a",
-                       issue_id=iid, requested_by="1")
-    work.lease(conn, "ex-a", free=1)
-    sesstoken.issue(conn, work_id=wid, issue_id=iid, user_id=1, executor_id="ex-a")
-    tracker.add_session(conn, iid, "라벨", "", "abcd1234")
-    other = tracker.add_session(conn, iid, "다른 세션", "", "99999999")
-    # 다른 이슈의 같은 id8 행, 이미 다른 실행기가 적힌 행은 건드리지 않는다(실행기가 보낸 id8 을 믿지 않는다).
-    iid2 = tracker.create(conn, "남의 이슈", body="b", size="S")
-    foreign = tracker.add_session(conn, iid2, "남의 세션", "", "abcd1234")
-    owned = tracker.add_session(conn, iid, "이미 적힌 세션", "", "abcd1234")
-    conn.execute("UPDATE issue_session SET executor_id='ex-b' WHERE id=?", (owned,))
-    conn.commit()
-    work.report(conn, "ex-a", wid, "done", {"rc": 0, "out": "backgrounded · abcd1234 · x",
-                                            "id8": "abcd1234", "via": f"subexec-i{iid}x1-p"})
-    assert _bg_rows(conn) == [("abcd1234", f"subexec-i{iid}x1-p")]
-    assert conn.execute("SELECT id8 FROM session_token WHERE work_id=?", (wid,)).fetchone()[0] == "abcd1234"
-    rows = dict(conn.execute("SELECT id, executor_id FROM issue_session").fetchall())
-    assert rows.pop(other) == rows.pop(foreign) == work.LOCAL_EXECUTOR
-    assert rows.pop(owned) == "ex-b"
-    assert list(rows.values()) == ["ex-a"]
-    # 꼴 밖 id8 은 토큰에도 묶지 않는다.
-    wid2 = work.enqueue(conn, "launch", {"prompt": "p", "seq": 1}, executor_id="ex-a", issue_id=iid)
-    work.lease(conn, "ex-a", free=1)
-    sesstoken.issue(conn, work_id=wid2, issue_id=iid, user_id=1, executor_id="ex-a")
-    work.report(conn, "ex-a", wid2, "done", {"rc": 0, "out": "", "id8": "../x", "via": "n"})
-    assert conn.execute("SELECT id8 FROM session_token WHERE work_id=?", (wid2,)).fetchone()[0] == ""
-
-
-def test_team_resume_stray_recorded_from_failed_report(conn, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    wid = work.enqueue(conn, "resume", {"session_id": SID, "prompt": "p", "cwd": RESUME_CWD},
-                       executor_id="ex-a")
-    work.lease(conn, "ex-a", free=1)
-    sesstoken.issue(conn, work_id=wid, issue_id=None, user_id=1, executor_id="ex-a")
-    work.report(conn, "ex-a", wid, "failed", {"ok": False, "out": "x", "id8": "", "stray": "aaaaaaaa"})
-    assert _bg_rows(conn) == [("aaaaaaaa", "resume-stray")]
-    assert conn.execute("SELECT id8 FROM session_token WHERE work_id=?", (wid,)).fetchone()[0] == ""
-
-
 # ── repo_probe: 재기와 쓰기 ──────────────────────────────────────────────────
 
 def test_repo_probe_record_stores_measured_for_its_executor(conn, tmp_path, monkeypatch):
@@ -357,26 +313,6 @@ def test_personal_plugin_item_runs_through_work(conn, zz_plugin):
     assert json.loads(r["payload"]) == {"plugin": "zz", "job": "zz-x", "commit": ""}
 
 
-def test_team_plugin_item_is_enqueued(conn, monkeypatch, zz_plugin):
-    """팀 모드: 플러그인 command 항목은 콘솔에서 돌지 않고 유지관리(공용) 실행기에 `plugin_job` 으로 쌓인다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    conn.execute("INSERT INTO executor(id, user_id, name, unattended, created) VALUES('pub', 1, 'p', 1, 't')")
-    conn.commit()
-    ok, detail, consume = batch._launch({"id": 1, "key": "zz-x", "catalog_key": "zz-x"}, {"at": "00:00"})
-    [r] = conn.execute("SELECT id, kind, state, executor_id, payload FROM work").fetchall()
-    assert (ok, detail, consume) == (True, f"queued #{r['id']}", True)
-    assert (r["kind"], r["state"], r["executor_id"]) == ("plugin_job", "queued", "pub")
-    # 기록 몫이 어느 배치 잡·슬롯의 결과인지 알도록 잡 id·슬롯·스케줄·트리거를 싣는다(Ruling A).
-    # 차례 아닌 발사(선점 없음)는 슬롯·스케줄이 빈다 — 동기 길의 `batch_mark_run(…, None, "")` 과 같다.
-    assert json.loads(r["payload"]) == {"plugin": "zz", "job": "zz-x", "commit": "", "batch_job": 1,
-                                        "slot": "", "sched_id": None, "trigger": "schedule"}
-    batch._launch({"id": 1, "key": "zz-x", "catalog_key": "zz-x"}, {"id": 7, "at": "00:00"},
-                  claim=("2026-10-20 00:00", None))
-    p = json.loads(conn.execute("SELECT payload FROM work ORDER BY id DESC LIMIT 1").fetchone()[0])
-    assert (p["batch_job"], p["slot"], p["sched_id"]) == (1, "2026-10-20 00:00", 7)
-    assert zz_plugin == []                                                  # 콘솔에서 안 돌았다
-
-
 def test_missing_runner_does_not_consume_slot(conn, monkeypatch):
     """러너를 못 찾으면 아무것도 안 돌았으니 슬롯을 안 태운다 — 핵심 항목·플러그인 항목 둘 다(전과 같다)."""
     monkeypatch.setitem(batch.CATALOG, "core-x", {"name": "c", "action": "command", "run": "없는이름"})
@@ -385,16 +321,6 @@ def test_missing_runner_does_not_consume_slot(conn, monkeypatch):
     for key in ("core-x", "zz-y"):
         assert batch._launch({"id": 1, "key": key, "catalog_key": key}, {"at": "00:00"}) == \
             (False, "카탈로그가 없는 실행 이름을 가리킨다: 없는이름", False)
-
-
-def test_core_command_item_stays_on_console_in_team(conn, monkeypatch):
-    """플러그인이 아닌 핵심 command 항목(콘솔 DB 를 읽는 일)은 팀 모드에서도 콘솔에서 바로 돈다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setitem(batch.CATALOG, "core-x", {"name": "c", "action": "command", "run": "core_run"})
-    monkeypatch.setitem(batch.RUNNERS, "core_run", lambda: (True, "핵심 돌았다"))
-    assert batch._launch({"id": 1, "key": "core-x", "catalog_key": "core-x"}, {"at": "00:00"}) == \
-        (True, "핵심 돌았다", True)
-    assert conn.execute("SELECT COUNT(*) FROM work").fetchone()[0] == 0
 
 
 # ── diff ─────────────────────────────────────────────────────────────────────
@@ -471,16 +397,9 @@ def test_handlers_and_records_registered():
         is dispatch._rec_launch
     assert work._RECORDS["resume"] is dispatch._rec_resume
     assert work._RECORDS["repo_probe"] is dispatch._rec_repo_probe
-    assert work._RECORDS["plugin_job"] is work._RECORDS["command"] is batch._rec_batch_work
 
 
-# ── 고침 회차 1: 원격 plugin_job·command 결과를 배치 기록에(Ruling A) ─────────────────
-
-def _executor(conn, eid, unattended=0):
-    conn.execute("INSERT INTO executor(id, user_id, name, unattended, created) VALUES(?, 1, ?, ?, 't')",
-                 (eid, eid, unattended))
-    conn.commit()
-
+# ── 개인 모드 배치 기록 ────────────────────────────────────────────────────
 
 def _emits(monkeypatch):
     seen = []
@@ -493,33 +412,6 @@ def _runs(conn, jid):
             for r in conn.execute("SELECT * FROM batch_run WHERE job_id=? ORDER BY id", (jid,))]
 
 
-def test_team_plugin_job_report_records_batch_run_and_alerts(conn, monkeypatch, zz_plugin):
-    """팀 모드 플러그인 잡의 결과가 오면 기록 몫이 그 잡·슬롯의 `batch_run` 한 줄과, 실패면 개인 모드와 같은
-    「배치 실패」 알림을 낸다 — 콘솔에서 보이던 실패가 팀 모드에서 조용히 사라지면 안 된다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    _executor(conn, "pub", unattended=1)
-    jid = tracker.batch_job_create(conn, "zz-x", "zz-x", "zz 잡")
-    sid = tracker.batch_sched_add(conn, jid, "*", "00:00")
-    emits = _emits(monkeypatch)
-    job = tracker.batch_job(conn, jid)
-    for state, result in (("done", {"ok": True, "detail": "zz 돌았다", "commit": ""}),
-                          ("failed", {"ok": False, "detail": "zz 빨강", "commit": ""}),
-                          ("refused", {"reason": "플러그인 러너를 못 찾았다: zz.zz-x"})):
-        ok, detail, _c = batch._launch(job, {"id": sid, "at": "00:00"}, claim=("2026-10-20 00:00", None))
-        wid = int(detail.split("#")[1])
-        work.lease(conn, "pub", free=0)
-        work.report(conn, "pub", wid, state, result)
-    assert _runs(conn, jid) == [
-        (sid, "2026-10-20 00:00", 1, "zz 돌았다"),
-        (sid, "2026-10-20 00:00", 0, "zz 빨강"),
-        (sid, "2026-10-20 00:00", 0, "플러그인 러너를 못 찾았다: zz.zz-x")]
-    assert [(a[:2], kw["body"]) for a, kw in emits] == [
-        (("batch", "배치 실패"), "zz 잡: zz 빨강"),
-        (("batch", "배치 실패"), "zz 잡: 플러그인 러너를 못 찾았다: zz.zz-x")]
-    assert tracker.batch_job(conn, jid)["last_status"] == "플러그인 러너를 못 찾았다: zz.zz-x"
-    assert zz_plugin == []
-
-
 def test_personal_plugin_job_records_once(conn, monkeypatch):
     """개인 모드는 `_fire` 가 `_launch` 반환값으로 이미 적는다 — 기록 몫이 한 번 더 적지 않는다."""
     monkeypatch.setitem(batch.CATALOG, "zz-x", {"name": "zz", "action": "command", "run": "zz_run",
@@ -530,110 +422,6 @@ def test_personal_plugin_job_records_once(conn, monkeypatch):
     assert batch.run_one(jid)[0] is False
     assert [r[2:] for r in _runs(conn, jid)] == [(0, "[수동] zz 빨강")]
     assert emits == []                                  # 수동 실행의 알림은 원래 없다(run_due 만 알린다)
-    # 로컬 행을 직접 줘도 기록 몫은 아무것도 안 한다.
-    row = {"id": 9, "executor_id": "local", "kind": "plugin_job", "issue_id": None,
-           "payload": {"plugin": "zz", "job": "zz-x", "commit": "", "batch_job": jid, "slot": "",
-                       "sched_id": None, "trigger": "schedule"}}
-    batch._rec_batch_work(conn, row, "failed", {"ok": False, "detail": "x", "commit": ""})
-    assert len(_runs(conn, jid)) == 1 and emits == []
-
-
-def test_team_merge_hook_plugin_failure_alert_title(conn, monkeypatch):
-    """머지 뒤 플러그인 훅(트리거 `merge`)의 원격 실패는 동기 길과 같은 「머지 훅 실패」 제목으로 알린다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    jid = tracker.batch_job_create(conn, "repo.rk.hook", "", "훅", repo_key="rk", trigger="merge")
-    emits = _emits(monkeypatch)
-    row = {"id": 9, "executor_id": "ex-m", "kind": "plugin_job", "issue_id": None,
-           "payload": {"plugin": "zz", "job": "zz-x", "commit": "", "batch_job": jid, "slot": "",
-                       "sched_id": None, "trigger": "merge"}}
-    batch._rec_batch_work(conn, row, "failed", {"error": "RuntimeError: 터짐"})
-    assert [r[2:] for r in _runs(conn, jid)] == [(0, "RuntimeError: 터짐")]
-    assert [(a[:2], kw["body"]) for a, kw in emits] == [(("batch", "머지 훅 실패"), "훅: RuntimeError: 터짐")]
-
-
-# ── 고침 회차 1: 팀 모드 저장소 command 를 일로(Ruling B 좁힘) ──────────────────────
-
-LOCKED = MANIFEST.replace('timeout = 45\n', 'timeout = 45\nlock = true\n')
-
-
-def _team_repo(conn, monkeypatch, text=MANIFEST):
-    """팀 콘솔 — 저장소 `rk` 는 유지관리 실행기 `ex-m` 에만 있다(콘솔 머신의 `local` 행은 경로가 없다).
-    `ex-m` 의 선언 사본은 실행기가 잰 값으로 적어 둔다. 공용 실행기 `pub` 도 있다(고르면 안 된다)."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    _executor(conn, "pub", unattended=1)
-    _executor(conn, "ex-m")
-    repos.add(conn, "rk", github="o/rk", base="develop")
-    repos.bind(conn, "rk", "ex-m", "/srv/ex-m/rk")
-    repos.store_probe(conn, "ex-m", "rk", {"sha": "f" * 40, "text": text, "error": ""})
-    conn.execute("UPDATE repo SET maint_executor='ex-m' WHERE key='rk'")
-    conn.commit()
-    config.repos_reload()
-    return tracker.batch_job_create(conn, "repo.rk.nightly", "", "야간", repo_key="rk")
-
-
-def test_team_repo_job_enqueues_command_on_maint_executor(conn, monkeypatch, _isolate_repo_job_spawn):
-    jid = _team_repo(conn, monkeypatch)
-    sid = tracker.batch_sched_add(conn, jid, "*", "02:00")
-    # 콘솔 머신에는 그 저장소가 없다 — 그래도 tick 은 거절하지 않고 분리 실행을 띄운다.
-    ok, detail, consume = batch._launch(tracker.batch_job(conn, jid), {"id": sid, "at": "02:00"},
-                                        claim=("2026-10-20 02:00", None))
-    assert (ok, consume) == (True, True) and [c[1:] for c in _isolate_repo_job_spawn] == \
-        [("2026-10-20 02:00", sid)]
-    ok, detail = batch.run_repo_job(jid, "2026-10-20 02:00", sid)
-    [r] = conn.execute("SELECT * FROM work").fetchall()
-    assert (ok, detail) == (True, f"queued #{r['id']}")
-    assert (r["kind"], r["state"], r["executor_id"]) == ("command", "queued", "ex-m")
-    assert json.loads(r["payload"]) == {
-        "repo": "rk", "task": "nightly", "trigger": "schedule",
-        "command": ["sh", "-c", "echo ran > ran.txt"], "timeout": 45, "commit": "f" * 40,
-        "batch_job": jid, "slot": "2026-10-20 02:00", "sched_id": sid}
-    assert _runs(conn, jid) == [(sid, "2026-10-20 02:00", 1, f"queued #{r['id']}")]
-
-
-def test_team_command_report_records_batch_run_and_alerts(conn, monkeypatch):
-    jid = _team_repo(conn, monkeypatch)
-    emits = _emits(monkeypatch)
-    for state, result in (("done", {"rc": 0, "tail": "ran"}),
-                          ("failed", {"rc": 1, "tail": "boom-out"}),
-                          ("failed", {"error": "제한 시간 45초를 넘겨 멈췄다", "tail": ""}),
-                          ("refused", {"reason": "저장소를 쓸 수 없다: rk — 이 실행기의 [repos] 에 없다"})):
-        ok, detail = batch.run_repo_job(jid, "")
-        wid = int(detail.split("#")[1])
-        work.lease(conn, "ex-m", free=0)
-        work.report(conn, "ex-m", wid, state, result)
-    assert [r[2:] for r in _runs(conn, jid)][1::2] == [
-        (1, "ran"), (0, "종료 1 — boom-out"), (0, "제한 시간 45초를 넘겨 멈췄다"),
-        (0, "Refused: 저장소를 쓸 수 없다: rk — 이 실행기의 [repos] 에 없다")]
-    assert [(a[:2], kw["body"]) for a, kw in emits] == [
-        (("batch", "배치 실패"), "야간: 종료 1 — boom-out"),
-        (("batch", "배치 실패"), "야간: 제한 시간 45초를 넘겨 멈췄다"),
-        (("batch", "배치 실패"), "야간: Refused: 저장소를 쓸 수 없다: rk — 이 실행기의 [repos] 에 없다")]
-
-
-def test_team_repo_job_does_not_probe_console_machine(conn, monkeypatch):
-    """팀 모드의 일 넣기는 콘솔 머신을 탐침하지 않는다 — 그 실행기의 저장된 선언을 쓴다."""
-    jid = _team_repo(conn, monkeypatch)
-    real = config.merge_repo
-
-    def no_fresh(key, fresh=False):
-        assert not fresh, "팀 모드 일 넣기가 콘솔 머신을 탐침했다"
-        return real(key)
-    monkeypatch.setattr(config, "merge_repo", no_fresh)
-    assert batch.run_repo_job(jid, "")[0] is True
-    p = repo_jobs.payload_for(conn, "rk", "nightly", "schedule", executor_id="ex-m")
-    assert (p["command"], p["commit"]) == (["sh", "-c", "echo ran > ran.txt"], "f" * 40)
-    with pytest.raises(work.Refused, match="저장소를 쓸 수 없다"):
-        repo_jobs.payload_for(conn, "rk", "nightly", "schedule", executor_id="pub")
-
-
-def test_team_locked_repo_job_stays_on_console(conn, monkeypatch):
-    """`lock = true` 작업은 지금 길(콘솔 머신·머지 락) 그대로다(P5 몫) — 일로 넣지 않는다."""
-    jid = _team_repo(conn, monkeypatch, text=LOCKED)
-    emits = _emits(monkeypatch)
-    ok, detail = batch.run_repo_job(jid, "")
-    assert ok is False and "저장소 선언을 쓸 수 없다" in detail          # 콘솔 머신에 저장소가 없다(지금과 같다)
-    assert conn.execute("SELECT COUNT(*) FROM work WHERE state='queued'").fetchone()[0] == 0
-    assert len(emits) == 1
 
 
 def test_personal_command_not_recorded_twice(conn, tmp_path, monkeypatch):
@@ -651,20 +439,6 @@ def test_personal_command_not_recorded_twice(conn, tmp_path, monkeypatch):
 
 # ── 고침 회차 1: 리뷰 Minor ─────────────────────────────────────────────────
 
-def test_team_resume_done_binds_token_and_session(conn, monkeypatch):
-    """m1 — 팀 모드 resume `done` 보고가 토큰 id8 을 묶고 세션 행의 실행기 칸을 고친다(F5, I1)."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    iid = tracker.create(conn, "재개 이슈", body="b", size="S")
-    sess = tracker.add_session(conn, iid, "라벨", "", "0f0e0d0c")
-    wid = work.enqueue(conn, "resume", {"session_id": SID, "prompt": "p", "cwd": RESUME_CWD},
-                       executor_id="ex-a", issue_id=iid)
-    work.lease(conn, "ex-a", free=1)
-    sesstoken.issue(conn, work_id=wid, issue_id=iid, user_id=1, executor_id="ex-a")
-    work.report(conn, "ex-a", wid, "done", {"ok": True, "out": "woke", "id8": "0f0e0d0c", "stray": ""})
-    assert _bg_rows(conn) == [("0f0e0d0c", "resume")]
-    assert conn.execute("SELECT id8 FROM session_token WHERE work_id=?", (wid,)).fetchone()[0] == "0f0e0d0c"
-    assert conn.execute("SELECT executor_id FROM issue_session WHERE id=?", (sess,)).fetchone()[0] == "ex-a"
-
 
 PLUGIN_HOOK = MANIFEST + textwrap.dedent("""
     [[jobs]]
@@ -672,26 +446,6 @@ PLUGIN_HOOK = MANIFEST + textwrap.dedent("""
     action = "plugin"
     run = "zz.zz-x"
     """)
-
-
-def test_repo_plugin_hook_routes_to_maint_executor(conn, tmp_path, monkeypatch, zz_plugin):
-    """m2 — 저장소 `action="plugin"` 훅은 팀 모드에서 그 저장소의 `maint_executor` 로 간다(공용 실행기 아님)."""
-    clone = _clone_with_manifest(tmp_path, text=PLUGIN_HOOK)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    _executor(conn, "pub", unattended=1)
-    _executor(conn, "ex-m")
-    repos.add(conn, "rk", github="o/rk", base="develop")
-    repos.bind(conn, "rk", "local", str(clone))
-    conn.execute("UPDATE repo SET maint_executor='ex-m' WHERE key='rk'")
-    conn.commit()
-    config.repos_reload()
-    jid = tracker.batch_job_create(conn, "repo.rk.zzh", "", "훅", repo_key="rk")
-    ok, detail, _c = batch._launch(tracker.batch_job(conn, jid), {"at": "00:00"})
-    [r] = conn.execute("SELECT * FROM work").fetchall()
-    assert (ok, detail) == (True, f"queued #{r['id']}")
-    assert (r["kind"], r["executor_id"]) == ("plugin_job", "ex-m")
-    assert json.loads(r["payload"])["batch_job"] == jid
-    assert zz_plugin == []
 
 
 def test_repo_check_logs_when_record_fails(conn, tmp_path, monkeypatch, capsys):

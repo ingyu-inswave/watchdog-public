@@ -82,13 +82,11 @@ def _sync():
     return res
 
 
-def test_symbols_source_runs_in_both_modes_every_15s(monkeypatch):
+def test_symbols_source_runs_every_15s():
     src = {s.name: s for s in indexer.sources()}["symbols"]
-    assert (src.kinds, src.interval_sec, src.personal_only) == ((), 15, False)
+    assert (src.kinds, src.interval_sec) == ((), 15)
     # 이름 색인(#1409)만 그 뒤다 — 그 원천이 이 회차에 지은 심볼 파일을 같은 회차에 읽는다
     assert [s.name for s in indexer.sources()][-2:] == ["symbols", "names"]
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert "symbols" in [s.name for s in indexer.sources()]
 
 
 def test_symbols_are_built_from_develop_without_a_worktree_and_write_nothing_there(wt):

@@ -13,8 +13,6 @@
 디렉터리**가 링크로 바뀌면 `open` 이 그 링크를 따라간다(조각마다 `openat` 으로 걷지 않는다). 자리 안에 쓸 수 있는 사람이
 나뿐이라는 전제의 그물이다. 비밀 그물(`is_secret`, 아래)은 조각마다 재고 걸리면 404 다.
 
-팀 모드는 자리가 없다(404, 설계 4.7). 로그인 게이트는 콘솔 진입(`console._team_gate`)이 이 경로에도 똑같이 건다.
-
 글 파일(UTF-8 로 읽히고 NUL 이 없고 `TEXT_MAX_BYTES` 이하)은 `/code` 와 같은 줄 번호 뷰어(`codeview.code_lines`),
 그 밖은 내려받기다. 영상·비트맵 그림은 inline 으로 보인다. SVG 는 같은 오리진에서 스크립트를 돌리므로 그림이어도
 inline 으로 내지 않는다.
@@ -105,9 +103,7 @@ class Resp:
 
 
 def places():
-    """자리 이름 → 절대 경로. 팀 모드는 빈 표다(설계 4.7). `@edge/…` 는 edge 저장소 자리가 등록돼 있을 때만 선다."""
-    if config.is_team():
-        return {}
+    """자리 이름 → 절대 경로. `@edge/…` 는 edge 저장소 자리가 등록돼 있을 때만 선다."""
     out = {}
     edge = None
     for name, raw in dict(config.SEARCH_PLACES).items():

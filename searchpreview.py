@@ -13,14 +13,10 @@
 - 관제소 화면(`a:<경로>`): 경로.
 - 문서(`doc:…`, 이슈 #2203 판단 기록 결정 16): 관제소 문서 행은 절 목록(줄마다 그 절 링크, 자르지 않는다) → 한 줄 설명 →
   고친 날(값이 있을 때만) → 「원문은 코드 화면」. 절 행은 맞은 낱말 둘레의 절 글이 먼저이고 그다음 같은 꼴이다. 매뉴얼 행
-  (`doc:m:`)은 맞은 낱말 둘레 글과 브랜드별 열기 링크다. 글은 본문 색인에서 읽는다. 팀 모드에도 낸다(팀 `/docs` 가 같은
-  문서를 보인다).
+  (`doc:m:`)은 맞은 낱말 둘레 글과 브랜드별 열기 링크다. 글은 본문 색인에서 읽는다.
 - 워크트리 자리(이슈 #1722 D10): 창이 `dir`(워크트리 디렉터리 이름)·`path`(저장소 경로)를 함께 넘기면 그 워크트리의
   작업 사본을 워크트리 화면(`/live/<dir>/f/<경로>`)과 같은 경로 풀이로 읽는다 — `href` 의 커밋본은 행 글자와 어긋난다.
   허용 범위는 변경분 목록의 그 워크트리 슬롯 `files` 이고 그 밖은 빈 몸통이다. 심링크는 따라가지 않고 그 글자를 낸다.
-
-**팀 모드(설계 4.7, 계획 결정 15).** edge 저장소와 이슈만 읽는다 — 다른 저장소·밖 자리는 등록되지 않은 것처럼 빈 몸통이다
-(`fileview.places()` 가 팀 모드에서 빈 표라 밖 자리는 그 자체로 막힌다).
 
 검색 경로다 — 색인을 짓거나 갱신하지 않는다(그물 `tests/test_talk.py`). 읽기만 한다.
 """
@@ -114,8 +110,6 @@ def _git(path, *args):
 
 
 def _repo_file(repo, ref, path, line, q):
-    if config.is_team() and repo != "edge":
-        return ""
     spec = config.merge_repo(repo)
     if spec is None or not _REF.match(ref):
         return ""
@@ -331,7 +325,7 @@ def render(params):
     if key.startswith(textindex.DOC_KIND_PREFIX):
         return _doc(key, one("kind"), q)
     if one("dir"):
-        return "" if config.is_team() else _worktree_file(one("dir"), one("path"), line, q)
+        return _worktree_file(one("dir"), one("path"), line, q)
     m = _CODE.match(href)
     if m:
         repo, ref, path, hl = m.groups()

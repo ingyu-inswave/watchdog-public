@@ -12,7 +12,6 @@ import sqlite3
 import sys
 import time
 
-import config
 import defaults
 import flow
 import gatelog
@@ -350,7 +349,6 @@ LOOK_TEXT = {
     "lease": "앞 세대에서 다음 세대로 넘기는 중이라 띄우지 않았다 — 넘김이 끝나면 다시 누른다",
     "regerr": "세션이 살았는지 못 물어봐 띄우지 않았다",
     "stopfail": "쉬는 세션을 멈추지 못해 띄우지 않았다",
-    "queued": "이 이슈의 발사 일이 이미 실행기에 있어 띄우지 않았다",
 }
 
 
@@ -535,7 +533,7 @@ def _fail_entry(logs, since):
 
 def _branch(ctx, got):
     """머리 줄 갈래 하나 — #1327 갈래 순서(답 기다림 → 머지 실패 → 멈춤 → 계정 → 안 본 리포트 → 없음) 안에서 「없음」을
-    넓히고(builder check 2) 산 세션은 등록부로 가른다(결정 7, 팀 모드는 builder check 5)."""
+    넓히고(builder check 2) 산 세션은 등록부로 가른다(결정 7)."""
     d, sess = got.get("next"), got.get("sess")
     k = d["kind"] if d else ""
     live, state = ctx["live"], ctx["state"]
@@ -551,7 +549,7 @@ def _branch(ctx, got):
     if k and k != "stall":
         return "other"
     if live is not None:
-        return "team" if live["team"] else ("idle" if live["idle"] else "busy")
+        return "idle" if live["idle"] else "busy"
     if ctx["reg_err"]:
         return "regerr"
     if k == "stall":
@@ -572,7 +570,7 @@ def _branch(ctx, got):
 def _blank_ctx(got, *, look=""):
     row = got["issue"]
     tags = [t for t in (row.get("tags") or "").split(",") if t]
-    return {"iid": int(row["id"]), "team": False, "coord": False, "look": look if look in issues.LOOKS else "",
+    return {"iid": int(row["id"]), "coord": False, "look": look if look in issues.LOOKS else "",
             "state": row.get("state") or "", "tags": tags, "mark": tracker.NO_LAUNCH_TAG in tags, "rounds": [],
             "fresh": False, "live": None, "reg_err": "", "opts": None, "pf": None, "show_pf": False, "pf_seen": "",
             "fail": None, "reason": "", "look_tail": "", "branch": "", "fold": True, "fold_stop": False,
@@ -594,48 +592,40 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
     srows = list(reversed(tracker.sessions_for(conn, iid)))    # 오래된 것부터 — 회차 순
     ctx["rounds"] = [{"n": i + 1, "bg": (s.get("bg_id") or "")[:8], "sid": s.get("claude_sid") or "",
                       "created": s.get("created") or ""} for i, s in enumerate(srows)]
-    ctx["team"] = config.is_team()
     ctx["coord"] = coord.is_coord(row)
-    reg_rows = None                   # 산 세션 등록부 행 — 팀 모드·못 읽음은 None(사슬 끊김을 판정하지 않는다)
+    reg_rows = None                   # 산 세션 등록부 행 — 못 읽음은 None(사슬 끊김을 판정하지 않는다)
     if ctx["coord"]:
         ctx["branch"] = "coord"
         ctx["dflt"] = defaults.load(conn, "launch")
         return ctx
-    if ctx["team"]:
-        run = got.get("run")
-        if run is not None:
-            bg8 = run.get("bg8") or ""
-            ctx["live"] = {"team": True, "bg8": bg8, "n": _round_of(ctx["rounds"], bg8) or run.get("n"),
-                           "idle": False, "min": None, "status": ""}
+    rows, err = registry if registry is not None else issues._registry_once()
+    reg_rows = rows
+    if rows is None:
+        ctx["reg_err"] = err or "등록부를 못 읽었다"
     else:
-        rows, err = registry if registry is not None else issues._registry_once()
-        reg_rows = rows
-        if rows is None:
-            ctx["reg_err"] = err or "등록부를 못 읽었다"
-        else:
-            lb = sessguard.live_bound(conn, iid, rows)
-            if lb:
-                s0 = lb[0]
-                reg = issues.reg_status(rows, s0["bg"], s0["sid"]) or {}
-                at = int(reg.get("status_at") or 0)
-                now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-                ctx["live"] = {"team": False, "bg8": (s0["bg"] or "")[:8],
-                               "n": _round_of(ctx["rounds"], s0["bg"], s0["sid"]),
-                               "idle": s0["status"] == "idle", "status": s0["status"],
-                               "min": max(0, (now_ms - at) // 60000) if at else None,
-                               "design": issues.design_round_done(conn, iid, s0)}
+        lb = sessguard.live_bound(conn, iid, rows)
+        if lb:
+            s0 = lb[0]
+            reg = issues.reg_status(rows, s0["bg"], s0["sid"]) or {}
+            at = int(reg.get("status_at") or 0)
+            now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+            ctx["live"] = {"bg8": (s0["bg"] or "")[:8],
+                           "n": _round_of(ctx["rounds"], s0["bg"], s0["sid"]),
+                           "idle": s0["status"] == "idle", "status": s0["status"],
+                           "min": max(0, (now_ms - at) // 60000) if at else None,
+                           "design": issues.design_round_done(conn, iid, s0)}
     br = _branch(ctx, got)
     if br == "wait" and reg_rows is not None and _chain_kind(conn, row, reg_rows) == "broken":
         # 대기 꼬리표가 남았어도 사슬 판정이 끊김(발사 실패 뒤 아무도 안 띄움)이면 저절로 이어 뜨지 않는다 — 계보 카드와 같은
         # 판정을 읽어 띄우기 갈래로 보낸다(이슈 #1969). 까닭 줄은 그 갈래의 `_miss_reason`(자동 길이 띄우지 못한 로그)이다
         br = "ended" if ctx["rounds"] else "first"
     ctx["branch"] = br
-    # 접이 — 산 세션이 일하는 중이면(팀 모드는 상태를 모르니 산 세션이면) 없다: 띄우면 거절된다. 쉬는 중이면 「멈추고 이
+    # 접이 — 산 세션이 일하는 중이면 없다: 띄우면 거절된다. 쉬는 중이면 「멈추고 이
     # 옵션으로 띄우기」다(#1327 갈래 아래에서도 같다, spec 「상태별 머리 줄」)
     lv = ctx["live"]
     rest = lv is not None and (lv["idle"] or lv.get("design"))     # 쉬는 중, 또는 승인 뒤 멈춘 설계 회차(#1537)
     ctx["fold"] = not (lv is not None and not rest) and ctx["look"] != "busy"
-    ctx["fold_stop"] = bool(rest) and not ctx["team"]
+    ctx["fold_stop"] = bool(rest)
     ctx["opts"] = issues.manual_launch_opts(conn, iid, row)
     since = ctx["rounds"][-1]["created"] if ctx["rounds"] else ""
     flow_row = got.get("row") or {}
@@ -829,13 +819,8 @@ def _fail_row(ctx):
     if f["maybe"]:
         html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>에서 먼저 본다')
     elif f["text"].startswith(issues.NO_PLACE_REASON):
-        # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)이 말하던 고칠 자리를 잇는다. 팀 모드는 `/setup` 링크,
-        # 개인 모드는 그 화면이 없어 저장소 등록 안내 글이다
-        if ctx.get("team"):
-            html += (f'. <a href="{ui.addr("/setup")}">{ui.icon("arrow_right_alt")} 발사 준비 화면</a>에서 고친 뒤 다시 '
-                     '띄운다')
-        else:
-            html += ". 저장소를 등록한 뒤 다시 띄운다"
+        # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)이 말하던 고칠 자리를 잇는다(저장소 등록 안내 글)
+        html += ". 저장소를 등록한 뒤 다시 띄운다"
     return _err_row("실패", html)
 
 
@@ -900,12 +885,10 @@ def _launch_line(got, ctx, *, token, fr):
 
 
 def _live_line(ctx, *, token, fr):
-    """산 세션 갈래(결정 7·21) — 등록부 `status` 로 「일하는 중」·「쉬는 중」, 팀 모드는 「돌고 있다」(builder check 5)."""
+    """산 세션 갈래(결정 7·21) — 등록부 `status` 로 「일하는 중」·「쉬는 중」."""
     lv, iid, o = ctx["live"], ctx["iid"], ctx.get("opts") or {}
     name = sess_name(lv["n"], lv["bg8"])
     go = _talk(iid)
-    if ctx["branch"] == "team":
-        return _root(ctx, "run", f"<p>{ui.esc(name)}이 돌고 있다</p>{_look_row(ctx)}", go, fr, none=True)
     if ctx["branch"] == "busy":
         age = "방금 다시 시작" if ctx.get("look") == "busy" else _age_min(lv["min"])
         inner = f'<p>{ui.esc(name + "이 일하는 중" + (" · " + age if age else ""))}</p>{_look_row(ctx)}'
@@ -998,7 +981,7 @@ def render_line(got, *, token, ttyd_base="", frag=""):
         return _coord_line(got, token=token, ttyd_base=ttyd_base, fr=fr)
     if br in ("first", "ended", "stall"):
         return _launch_line(got, ctx, token=token, fr=fr)
-    if br in ("idle", "busy", "team"):
+    if br in ("idle", "busy"):
         return _live_line(ctx, token=token, fr=fr)
     if br == "design":
         return _design_line(ctx, token=token, fr=fr)
@@ -1171,9 +1154,8 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
         rows, err = registry
     if row.get("state") == "done" or _chain_kind(conn, row, rows) not in issues.CHAIN_ACT_KINDS:
         return ""
-    # 머리 줄과 같은 등록부 읽기 — 팀 모드는 세션이 실행기 머신에 있어 콘솔 등록부로 가르지 않는다(`issues._registry_once`)
-    reg = (None, "") if config.is_team() else (rows, err)
-    got, _frag = _prep(conn, iid, now=now, measure=True, registry=reg, force_pf=True)
+    # 머리 줄과 같은 등록부 읽기(`issues._registry_once`)
+    got, _frag = _prep(conn, iid, now=now, measure=True, registry=(rows, err), force_pf=True)
     if got is None:
         return None
     ctx = got["launch"]

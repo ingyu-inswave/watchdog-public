@@ -5,7 +5,7 @@
 넣는 화면이라 시험 자식 프로세스엔 없다 — 바깥 경로 가짜 플러그인 `zz_acct` 가 같은 자리·글자로 세운다(계획 「설계와
 코드 어긋남」 1). `/db` 는 프로젝트 플러그인 `edgesquare` 화면이고 관제소 레인에서 꺼져 있어 어느 입구에도 서지 않는다.
 
-짜임은 `test_team_menu_golden.py` 와 같다(자식 프로세스, 자산 해시 정규화). 대상은 개인 골든 목록에
+짜임은 `test_fold_menu.py` 와 같다(자식 프로세스, 자산 해시 정규화). 대상은 개인 골든 목록에
 `page /settings/menu chrome=on` 하나를 더한 것이다. `namesrc.screen_items()` 는 넣지 않는다 — 판 3 이 「내 메뉴」 항목을
 더하는 자리다. 메뉴를 **일부러** 바꾸는 판만 다시 뜬다:
 
@@ -34,7 +34,6 @@ import json, re, sys
 import console, hotkeys, keys_page, mymenu, palette, tracker, ui, config
 
 SEED = json.loads(sys.argv[1])
-assert not config.is_team()
 c = tracker.connect()
 try:
     tracker.setting_set(c, mymenu.KEY, json.dumps(SEED))
@@ -58,8 +57,8 @@ for p in paths:
         out[key] = norm(ui.page("제목", "<p>본문</p>", active=p, chrome=chrome))
 out["page /settings/menu chrome=on"] = norm(ui.page("제목", "<p>본문</p>", active="/settings/menu"))
 out["page brand title /"] = norm(ui.page(ui.BRAND, "<p>본문</p>", active="/"))
-out["manifest base=''"] = json.dumps(ui.manifest("", False), ensure_ascii=False, sort_keys=True)
-out["manifest base=/wd"] = json.dumps(ui.manifest("/wd", False), ensure_ascii=False, sort_keys=True)
+out["manifest base=''"] = json.dumps(ui.manifest(""), ensure_ascii=False, sort_keys=True)
+out["manifest base=/wd"] = json.dumps(ui.manifest("/wd"), ensure_ascii=False, sort_keys=True)
 out["hotkeys.screens"] = json.dumps(hotkeys.screens(), ensure_ascii=False)
 out["hotkeys.slots"] = json.dumps(hotkeys.slots(), ensure_ascii=False)
 conn = tracker.connect()
@@ -84,7 +83,7 @@ def render(tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "PYTEST_"))}
     env.update(HOME=str(tmp), WATCHDOG_SITE=str(site), WATCHDOG_PLUGIN_PATH=str(tmp / "ext"),
                WATCHDOG_PLUGINS=",".join(_console_lane_plugins() + ["zz_acct"]),
-               WATCHDOG_TRACKER_DB=str(tmp / "t.db"), WATCHDOG_MODE="personal")
+               WATCHDOG_TRACKER_DB=str(tmp / "t.db"))
     p = subprocess.run([sys.executable, "-c", _CODE, json.dumps(SEED)], cwd=WD, env=env,
                        capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr[-3000:]

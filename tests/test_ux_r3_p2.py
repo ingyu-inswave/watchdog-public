@@ -18,6 +18,7 @@ import decision_graph   # noqa: E402
 import defaults         # noqa: E402
 import docs_page        # noqa: E402
 import issue_report     # noqa: E402
+import issue_report_view     # noqa: E402
 import keys_page        # noqa: E402
 import settings_page    # noqa: E402
 import tracker          # noqa: E402
@@ -228,7 +229,7 @@ def test_g3_6_paragraph_lines_still_break_and_code_does_not_span():
 # ── G2-15 · F4-e 리포트 열람 바 ─────────────────────────────────────────────
 
 def test_g2_15_view_bar_goes_one_line_on_phones_and_hides_duplicate_back():
-    bar = issue_report.view_bar(7, "아주 긴 이슈 제목 " * 5, "회차 제목")
+    bar = issue_report_view.view_bar(7, "아주 긴 이슈 제목 " * 5, "회차 제목")
     style = re.search(r"<style>(.*?)</style>", bar, re.S).group(1)
     # 숨기는 것은 바와 목적지가 같은 복귀 링크뿐이다(리뷰 1라운드 Minor) — 저장
     # 리포트 407장 중 8장은 다른 이슈로 돌아가고(2026-09-25 실측), 업로드된 남의
@@ -254,7 +255,7 @@ def test_f4_f_open_is_a_row_button_not_a_detail_line_link():
     try:
         iid = tracker.create(conn, "이슈", size="M")
         rid = issue_report.save(conn, iid, "회차", b"x")
-        html = issue_report.render_card("T", iid, tracker.reports_for(conn, iid))
+        html = issue_report_view.render_card("T", iid, tracker.reports_for(conn, iid))
     finally:
         conn.close()
     m = re.search(r'<a class="btn ghost" href="/issues/%d/report/%d" '
@@ -273,7 +274,7 @@ _VP = b'name="viewport"'
 
 def test_g6_1_old_stored_file_gets_the_phone_rule_with_its_viewport():
     # viewport 만 끼우면 옛 파일의 표가 폰 폭 밖으로 넘친다(A/B 스윕: 낡음 0 → 310px).
-    body = issue_report.inject_viewport(_OLD)
+    body = issue_report_view.inject_viewport(_OLD)
     assert body.count(_VP) == 1
     style = re.search(rb"<style>(@media \(max-width:40rem\)\{.*?\})</style>", body)
     assert style and b"overflow-wrap:anywhere" in style.group(1), body[:300]
@@ -284,7 +285,7 @@ def test_g6_1_old_stored_file_gets_the_phone_rule_with_its_viewport():
 def test_g6_1_file_with_viewport_gets_nothing_extra():
     new = _OLD.replace(b"\n<title>", b'\n<meta name="viewport" content="width=device-width,'
                        b'initial-scale=1">\n<title>')
-    assert issue_report.inject_viewport(new) == new
+    assert issue_report_view.inject_viewport(new) == new
 
 
 # 브리핑 라우트의 viewport·복귀 줄(G6-1·G6-2)은 google 플러그인 `tests/test_ux_r3_p2_google.py` 로
@@ -292,11 +293,11 @@ def test_g6_1_file_with_viewport_gets_nothing_extra():
 
 
 def test_g6_2_inject_bar_without_body_tag_lands_after_the_head():
-    out = issue_report.inject_bar(_OLD, b"<div>B</div>")
+    out = issue_report_view.inject_bar(_OLD, b"<div>B</div>")
     assert out.index(b"</style>") < out.index(b"<div>B</div>") < out.index(b"<h1>")
     assert out.replace(b"<div>B</div>", b"", 1) == _OLD
     # 머리가 없는 조각은 종전대로 맨 앞(E3-5 계약).
-    assert issue_report.inject_bar(b"plain", "B") == b"Bplain"
+    assert issue_report_view.inject_bar(b"plain", "B") == b"Bplain"
 
 
 @pytest.mark.parametrize("lead,mid", [
@@ -310,14 +311,14 @@ def test_g6_1_g6_2_head_run_skips_bom_comments_and_scripts(lead, mid):
     viewport 와 바가 doctype 앞(quirks 모드)이나 머리 가운데로 들어가고, 뒤에 선
     viewport 를 못 봐 하나를 더 끼운다(리뷰 1라운드 Minor)."""
     doc = lead + _OLD.replace(b"\n<title>", b"\n" + mid + b"<title>")
-    body = issue_report.inject_viewport(doc)
+    body = issue_report_view.inject_viewport(doc)
     assert body.index(b"<!doctype") < body.index(_VP) < body.index(b"<h1>")
     assert body.index(b"</style>") < body.index(_VP)                  # 머리 뒤다
-    out = issue_report.inject_bar(doc, b"<div>B</div>")
+    out = issue_report_view.inject_bar(doc, b"<div>B</div>")
     assert out.index(b"</style>") < out.index(b"<div>B</div>") < out.index(b"<h1>")
     has = doc.replace(b"\n<title>", b'\n<meta name="viewport" content="width=device-width,'
                       b'initial-scale=1">\n<title>')
-    assert issue_report.inject_viewport(has) == has                   # 있는 것은 한 벌 그대로
+    assert issue_report_view.inject_viewport(has) == has                   # 있는 것은 한 벌 그대로
 
 
 # ── G6-9·G6-25·G6-26·G6-27 회의록 상세·목록 — meetings 플러그인 `tests/test_meetings_ux.py` 로 옮겼다(판 E)

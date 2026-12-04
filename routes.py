@@ -15,8 +15,6 @@ HTML 로 갈리는 식의 어긋남이 조용히 쌓였다(#737 발견 7). 그�
 되어 옛 사슬의 결함을 그대로 옮겨 온다)."""
 import dataclasses
 
-import people
-
 KINDS = ("exact", "prefix", "pred")
 # auth — 코드가 실제로 하는 그대로다. header: `X-Watchdog-Token` 헤더(CLI·fetch,
 # `auth.header_ok`) — 표가 핸들러 **앞에서** 잰다. field: 폼·multipart
@@ -39,11 +37,7 @@ class Route:
     `max_bytes` 가 None 이면 콘솔 기본 상한(`console.MAX_POST_BYTES`)이다. 인자 없는
     함수도 받는다 — 값의 SOT 가 다른 모듈 상수(`issue_report.MAX_REPORT_BYTES` 등)면
     import 시점에 얼려 두지 말고 **조회 시점에** 읽어야 테스트·운영이 그 상수를 바꿨을
-    때 413 문턱이 따라간다. 읽는 쪽은 늘 `limit()` 을 거친다.
-
-    `perm` 은 이 라우트를 부르려면 있어야 하는 권한 동작이다(`people.PERMS` 의 키). 콘솔은 요청 진입의
-    한 자리(`console.post_perm` → `auth.require`)에서 이 칸을 읽고, 못 하면 403 이다. 라우트마다 역할
-    문자열을 비교하지 않는다. 옛 사슬에 남은 라우트의 권한은 `console.ADMIN_CHAIN` 이 같은 일을 한다."""
+    때 413 문턱이 따라간다. 읽는 쪽은 늘 `limit()` 을 거친다."""
     method: str
     kind: str
     pattern: object
@@ -53,7 +47,6 @@ class Route:
     max_bytes: object = None      # int · None · 인자 없는 함수(→ int)
     resp: str = "html"
     name: str = ""
-    perm: str = ""                # 비면 로그인한 누구나. 값이면 `people.PERMS` 의 동작 이름(관리자 전용 등)
 
     def __post_init__(self):
         if self.method not in ("GET", "POST"):
@@ -75,8 +68,6 @@ class Route:
                 isinstance(self.max_bytes, bool)
                 or not isinstance(self.max_bytes, int) or self.max_bytes <= 0):
             raise ValueError(f"max_bytes: {self.max_bytes!r}")
-        if self.perm and self.perm not in people.PERMS:
-            raise ValueError(f"perm: {self.perm!r}")
         if not (isinstance(self.handler, str) or callable(self.handler)):
             raise ValueError(f"handler: {self.handler!r}")
 

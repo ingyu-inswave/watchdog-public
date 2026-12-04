@@ -262,7 +262,7 @@ def test_subnav_frequency_order_with_pairs():
     assert paths[0] == "/issues"
     # 달력(62회/일)이 일정(23)·로드맵(22)·프로젝트(8)보다 앞
     assert paths.index("/calendar") < paths.index("/roadmap")
-    assert paths.index("/calendar") < paths.index("/projects")
+    assert "/projects" not in paths      # 프로젝트는 메뉴 칸이 없다(이슈 #2348 판 2)
     # 연관쌍은 인접
     assert paths.index("/plan") - paths.index("/calendar") == 1
     # 머지 큐·판정 짝은 판정을 되접으며 풀렸다 — 지금 짝은 머지 큐·코드다.

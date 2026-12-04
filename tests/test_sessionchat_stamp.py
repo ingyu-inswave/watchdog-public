@@ -36,19 +36,18 @@ def test_stamp_moves_on_each_source_and_keeps_still_otherwise(conn, tmp_path):
     assert len({a, b, c, d, e}) == 5
 
 
-def test_stamp_reads_only_and_team_mirror_replaces_the_file_part(conn, tmp_path, monkeypatch):
+def test_stamp_reads_only_and_follows_the_file(conn, tmp_path, monkeypatch):
     iid = sd.issue_with_session(conn)
     path = sd.rows_file(tmp_path, monkeypatch, [td.answer("x")])
     before = conn.total_changes
 
-    def st(**kw):
-        return sessionchat.fragment_stamp(conn, iid, sd.SID, path=str(path), sids=[sd.SID],
-                                          reg=[sd.reg()], **kw)
-    m1, m2 = st(mirror=(10, 0)), st(mirror=(10, 1))
-    assert m1 == st(mirror=(10, 0)) and m1 != m2
-    with open(path, "a") as f:     # 팀 모드는 파일이 아니라 거울 값만 본다
+    def st():
+        return sessionchat.fragment_stamp(conn, iid, sd.SID, path=str(path), sids=[sd.SID], reg=[sd.reg()])
+    m1 = st()
+    assert st() == m1
+    with open(path, "a") as f:
         f.write(td.lines([td.answer("y")]))
-    assert st(mirror=(10, 0)) == m1 and st() != m1
+    assert st() != m1
     assert conn.total_changes == before
 
 

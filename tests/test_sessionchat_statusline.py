@@ -123,13 +123,12 @@ def test_both_stamps_move_with_shown_values_but_not_with_the_wall_clock(tmp_path
     assert c[0] != b[0] and c[1] != b[1]
 
 
-def _view(kind="idle", team=False):
-    return {"team": team, "nl": {"kind": kind, "tool": None}, "prow": None, "term": "", "late": None, "rows": [],
+def _view(kind="idle"):
+    return {"nl": {"kind": kind, "tool": None}, "prow": None, "term": "", "late": None, "rows": [],
             "chats": [], "path": None, "pairs": [], "reg_rows": [], "mine_reg": {}}
 
 
-def _dock(view, monkeypatch):
-    monkeypatch.setattr(sessionchat, "_team", lambda: view["team"])
+def _dock(view):
     conn = tracker.connect()
     iid = tracker.create(conn, "statusline", size="S")
     th = {"n": 1, "seam": "launch", "sid8": SID[:8], "sid": SID, "at": tk.loc(60), "ms": tk.ms(60),
@@ -141,12 +140,11 @@ def _dock(view, monkeypatch):
 
 def test_talk_dock_carries_the_line_in_the_sub_slot(monkeypatch):
     _put(FULL)
-    sub = _dock(_view("busy"), monkeypatch)
+    sub = _dock(_view("busy"))
     assert '<div class="sc-sl">' in sub and "컨텍스트 42%" in sub
 
 
-def test_talk_dock_has_no_line_for_a_gone_session_team_mode_or_no_file(monkeypatch):
-    assert "sc-sl" not in _dock(_view("idle"), monkeypatch)                # 파일 없음(다른 머신 세션)
+def test_talk_dock_has_no_line_for_a_gone_session_or_no_file():
+    assert "sc-sl" not in _dock(_view("idle"))                # 파일 없음(다른 머신 세션)
     _put(FULL)
-    assert "sc-sl" not in _dock(_view("gone"), monkeypatch)
-    assert "sc-sl" not in _dock(_view("busy", team=True), monkeypatch)
+    assert "sc-sl" not in _dock(_view("gone"))

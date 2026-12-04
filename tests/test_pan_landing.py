@@ -108,20 +108,6 @@ def test_pan_length_is_capped_before_int(conn):
     assert tracker.merge_reqs_for(conn, iid) == []
 
 
-def test_team_console_passes_pan_through(conn, monkeypatch):
-    """팀 모드도 판 번호를 받는다(이슈 #2078) — 형식 검사는 같은 자리에서 하고, 판 번호는 팀 등록 경로로 넘긴다.
-    끝에서 끝(등록 → 실행기 머지 → 판 끝남·같은 이슈 깨우기)은 `test_merge_local_team.py` 가 잰다."""
-    iid = _ledgered(conn)
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    seen = []
-    monkeypatch.setattr(merge_queue, "_handle_request_team", lambda *a: seen.append(a) or (200, "팀 등록"))
-    assert merge_queue.handle_request_api(iid, "i1-team", "초록", pan="2") == (200, "팀 등록")
-    assert merge_queue.handle_request_api(iid, "i1-team", "초록") == (200, "팀 등록")
-    assert seen == [(iid, "i1-team", "초록", None, "2"), (iid, "i1-team", "초록", None, "")]
-    assert merge_queue.handle_request_api(iid, "i1-team", "초록", pan="0")[0] == 400   # 형식 거절은 팀 경로 전
-    assert len(seen) == 2
-
-
 def test_pan_not_in_ledger_refused(conn):
     iid = _ledgered(conn)
     code, text = merge_queue.handle_request_api(iid, "i1-nine", "초록", pan="9")
@@ -250,28 +236,6 @@ def test_landing_is_written_before_resume(conn, monkeypatch):
     monkeypatch.setattr(batch, "resume_on_merge", _resume)
     merge_worker._resume_waiters(conn, _row(conn, rid), "dddddddddd")
     assert seen == [("끝남", "dddddddddd", "dddddddddd")]
-
-
-def test_landing_is_collected_not_written_on_an_executor(conn, no_resume):
-    """수집 모드(실행기)에선 아무것도 쓰지 않는다 — 콘솔이 `_replay` 로 같은 함수를 다시 부른다."""
-    iid = _ledgered(conn)
-    before = tracker.get(conn, iid)["body"]
-    rid = _merged(conn, iid, 2)
-
-    class _Col:
-        def __init__(self):
-            self.steps = []
-
-        def add(self, *a):
-            self.steps.append(a)
-    col = _Col()
-    tok = merge_worker._COLLECT.set(col)
-    try:
-        merge_worker._resume_waiters(conn, _row(conn, rid), "dddddddddd")
-    finally:
-        merge_worker._COLLECT.reset(tok)
-    assert col.steps == [("resume", "dddddddddd")]
-    assert tracker.get(conn, iid)["body"] == before and no_resume == []
 
 
 # ── 수리 안내 ─────────────────────────────────────────────────────────

@@ -268,7 +268,7 @@ def render_cards(m, *, token, ttyd_base=""):
 
 DONE_PATH = "/now/done"
 DONE_SHOW = 5               # 처음 보이는 행 — 그 뒤는 `hidden`(손댈 것 이슈를 빼고 앞에서 다섯, `web/now.js` `nwDone`)
-DONE_MORE = "/recent?p=1"   # 「오늘 처리 전부」 — 최근 처리 24시간(문항 21)
+DONE_MORE = "/issues?view=made&order=done"   # 「오늘 처리 전부」 — 만든 순 「처리된 순」(#2348 판단 28·79 — 글자는 그대로, 가는 곳만)
 _DONE_WORD = {"close": "닫힘", "merge": "머지", "report": "리포트"}
 
 
@@ -307,7 +307,7 @@ def render_done(groups, counts, titles, reports, *, more_href=DONE_MORE):
     rows = "".join(_done_row(g, titles, reports, i >= DONE_SHOW) for i, g in enumerate(groups)
                    if g.get("issue_id") is not None)
     c = {k: int((counts or {}).get(k) or 0) for k in _DONE_WORD}
-    link = (f'<a class="nw-link" href="{ui.addr(more_href)}">{ui.icon("format_list_bulleted")} '
+    link = (f'<a class="nw-link" href="{ui.esc(ui.addr(more_href))}">{ui.icon("format_list_bulleted")} '
             f'오늘 처리 전부 — 닫힘 {c["close"]} · 머지 {c["merge"]} · 리포트 {c["report"]}</a>')
     if not rows:
         rows = '<p class="nw-empty">오늘 끝난 일이 아직 없다. 어제까지는 최근 처리에 있다</p>'
@@ -317,7 +317,7 @@ def render_done(groups, counts, titles, reports, *, more_href=DONE_MORE):
 def render_done_fragment(token, now=None):
     """오늘 끝남 조각(`GET /now/done`) — 오늘 00:00 뒤 사건 → `today_done`·`today_counts` → `render_done`. 무엇이 터져도
     조각 뿌리는 서고 `data-refetch` 로 다시 받는다."""
-    import recent       # 함수 안 — recent 가 merge_queue 사슬을 끈다(이 모듈은 merge_band 가 부른다)
+    import recent       # 함수 안 — 조각을 그릴 때만 싣는다(#2348 판 2 부터 recent 는 merge_queue 를 끌지 않는다)
     try:
         conn = tracker.connect()
         try:

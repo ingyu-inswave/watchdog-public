@@ -80,7 +80,7 @@ def test_session_view_light_shape_skips_now_line_and_keeps_rows_given(conn, tmp_
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "글", [])
     rows = [td.answer("주어진 행")]
     v = _view(conn, iid, rows=rows, full=False, tail=_no_read)
-    assert v["rows"] is rows and v["team"] is False and v["files"] == {} and v["reg_rows"] == [sd.reg(status="idle")]
+    assert v["rows"] is rows and v["files"] == {} and v["reg_rows"] == [sd.reg(status="idle")]
     assert [c["mid"] for c in v["chats"]] == ["c1a2b3c4d"] and "c1a2b3c4d" in v["lads"]
     assert not {"st", "nl", "prow", "term", "late"} & set(v)
     assert sessionchat.session_view(conn, iid + 1, sd.SID, agents=None, registry=[]) is None

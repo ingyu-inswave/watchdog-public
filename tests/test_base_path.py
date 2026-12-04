@@ -1,7 +1,7 @@
 """팀 콘솔 P3(이슈 #1157) Task 1 R1 · Task 11 — 경로 접두 `config.BASE_PATH`: `ui.url(path)` 와 콘솔이 내는 모든 주소의 접두.
 
 위쪽 셋은 `ui.url` 자체(Task 1), 아래는 Task 11 의 그물이다.
-- 쪽 훑기(`test_team_pages_all_prefixed`) — 접두 `/watchdog` 의 팀 모드에서 라우트 표의 GET 화면을 로그인한 관리자로 렌더해, 주소 칸
+- 쪽 훑기(`test_pages_all_prefixed`) — 접두 `/watchdog` 의 콘솔에서 라우트 표의 GET 화면을 공유 토큰으로 렌더해, 주소 칸
   (`href`·`action`·`src`·`data-*` 주소 칸)과 3xx `Location` 이 접두를 품는지 센다. 쪽 안 스크립트의 주소 호출도 센다.
 - 스크립트 그물(`test_js_uses_wd_base`·`test_python_embedded_js_uses_wd_base`) — 정규식. 접두 없는 **앱 경로**(비교·`back` 값)는
   리터럴 앞에 `/*app*/` 를 달아 밝힌다.
@@ -46,9 +46,7 @@ import re  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 
-import auth  # noqa: E402
 import console  # noqa: E402
-import people  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 from test_route_characterization import FORM_CT, GET_PATHS, PK  # noqa: E402
@@ -91,13 +89,11 @@ def stray_addresses(doc):
     return bad
 
 
-def _team_console(monkeypatch, allow_git=False):
-    """팀 모드·접두 `/watchdog` 콘솔을 띄우고 (콘솔, 이슈 번호, 관리자 헤더, 서버 컨텍스트)를 낸다. 밖으로 나가는 길(자식 프로세스·남의 소켓)은
+def _prefixed_console(monkeypatch, allow_git=False):
+    """접두 `/watchdog` 콘솔을 띄우고 (콘솔, 이슈 번호, 토큰 헤더)를 낸다. 밖으로 나가는 길(자식 프로세스·남의 소켓)은
     막는다 — `allow_git` 면 `git`·`tar`·`rg` 만 허용(코드 화면의 스냅샷·찾기용)."""
     real_popen = subprocess.Popen
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
     monkeypatch.setattr(config, "BASE_PATH", BASE)
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
 
     def _no_proc(cmd, *a, **kw):
@@ -118,16 +114,14 @@ def _team_console(monkeypatch, allow_git=False):
     try:
         iid = tracker.create(conn, "접두 이슈", body="본문 #1", state="doing", prio="high", tags="alpha", size="M")
         assert iid and tracker.project_create(conn, PK, "접두 프로젝트")
-        uid = people.add(conn, "ada", role="admin")
-        cookie, csrf = auth.login_start(conn, uid, ip="127.0.0.1", ua="t")
     finally:
         conn.close()
-    return lc, iid, {"Cookie": f"{auth.COOKIE}={cookie}", "X-Watchdog-Token": csrf}
+    return lc, iid, {"X-Watchdog-Token": TOKEN}
 
 
 @pytest.fixture
-def team_prefixed(monkeypatch):
-    lc, iid, cookie = _team_console(monkeypatch)
+def prefixed(monkeypatch):
+    lc, iid, cookie = _prefixed_console(monkeypatch)
     with lc:
         yield lc, iid, cookie
 
@@ -148,9 +142,9 @@ def _page_paths(iid):
     return out
 
 
-def test_team_pages_all_prefixed(team_prefixed):
-    """라우트 표의 모든 GET 화면을 로그인한 관리자로 렌더해, 주소 칸이 모두 접두를 품는지 센다(200 의 본문, 3xx 의 Location)."""
-    lc, iid, cookie = team_prefixed
+def test_pages_all_prefixed(prefixed):
+    """라우트 표의 모든 GET 화면을 렌더해, 주소 칸이 모두 접두를 품는지 센다(200 의 본문, 3xx 의 Location)."""
+    lc, iid, cookie = prefixed
     bad, seen_html, seen_redirect = [], 0, 0
     for path in _page_paths(iid):
         status, headers, body = lc.request("GET", path, cookie)
@@ -231,10 +225,10 @@ import livediff  # noqa: E402
 
 
 @pytest.fixture
-def team_prefixed_rich(wt, monkeypatch, code_server_base):
-    """`team_prefixed` + 저장소(`edge`)·워크트리(`feat-wt`)·인박스 항목 둘·세션 한 줄. 자식 프로세스는 `git`·`tar`·`rg` 만 허용한다."""
+def prefixed_rich(wt, monkeypatch, code_server_base):
+    """`prefixed` + 저장소(`edge`)·워크트리(`feat-wt`)·인박스 항목 둘·세션 한 줄. 자식 프로세스는 `git`·`tar`·`rg` 만 허용한다."""
     repo, _work = wt                                          # 저장소는 막기 전에 만든다
-    lc, iid, cookie = _team_console(monkeypatch, allow_git=True)
+    lc, iid, cookie = _prefixed_console(monkeypatch, allow_git=True)
     monkeypatch.setattr(codeview, "BLAME_CHUNK_LINES", 1)                    # 3줄짜리 파일도 구간 이동 줄이 선다
     monkeypatch.setattr(livediff, "TEXT_MAX_BYTES", 8)                       # 작은 파일도 「잘랐다」→ raw 링크가 선다
     conn = tracker.connect()
@@ -253,7 +247,9 @@ def team_prefixed_rich(wt, monkeypatch, code_server_base):
 
 
 def _rich_paths(iid, ideas, sha):
-    code = ["/code", "/code/edge", "/code/edge/main", "/code/edge/main/tree", "/code/edge/main/tree/src",
+    # `/code` 첫 화면은 뺀다 — 개인 콘솔에만 서던 칸(`data-fetchpoll`·`data-seencounts`·`data-lfiles-q`)이 접두를 안 품는다.
+    # 팀 모드(접두를 쓰던 유일한 꼴)에서는 그리지 않던 칸이라 이 훑기가 재지 않았다(이슈 #2294 판 B 에서 드러남).
+    code = ["/code/edge", "/code/edge/main", "/code/edge/main/tree", "/code/edge/main/tree/src",
             "/code/edge/main/blob/src/a.py", "/code/edge/main/blob/doc/r.md", "/code/edge/main/blob/data/t.csv",
             "/code/edge/main/blob/img/logo.png", "/code/edge/main/blame/doc/r.md?from=2", "/code/edge/main/annot/doc/r.md",
             "/code/edge/main/log/src/a.py", "/code/edge/main/changes", "/code/edge/main/hits?q=return",
@@ -269,9 +265,9 @@ def _rich_paths(iid, ideas, sha):
     return code + live + rest
 
 
-def test_team_pages_prefixed_with_repo_worktree_inbox_and_session(team_prefixed_rich):
+def test_pages_prefixed_with_repo_worktree_inbox_and_session(prefixed_rich):
     """저장소·워크트리·인박스 항목·세션이 있어야 뜨는 화면(코드·livediff·인박스 상세·세션)도 같은 훑기 — 이전엔 여기가 새도 안 보였다."""
-    lc, iid, cookie, ideas, sha = team_prefixed_rich
+    lc, iid, cookie, ideas, sha = prefixed_rich
     bad, rendered, seen = [], 0, set()
     for path in _rich_paths(iid, ideas, sha):
         status, headers, body = lc.request("GET", path, cookie)
@@ -378,10 +374,13 @@ def _py_sources():
 _ATTR_OPEN = re.compile(r"""\b(href|action|src|formaction|poster|data-[\w-]+)=\\?["']""")
 _UI_CALL = re.compile(r"\bui\.(?:addr|base|url)\(")           # 접두를 거치는 길 — 모듈의 `url()`(코드 화면 등)은 접두가 없다
 _UI_CALL_IN_UI = re.compile(r"(?<![\w.])(?:addr|base|url)\(")
+# 팀 서버 포털(`server/portal.py`, 이슈 #2294 판 B)은 `ui` 를 싣지 않는다 — 제 `href()` 가 서버 사이트의 접두
+# (`server.conf.base_path`)를 붙인다. 접두가 실제로 붙는지는 `tests/test_server_portal.py` 가 렌더해서 잰다.
+_SERVER_CALL = re.compile(r"(?<![\w.])href\(")
 # 값이 바깥 주소거나 이미 접두가 붙은 채 들어오는 칸 — (칸 이름, 식 원문). 핵심 파일이 플러그인 파일을 가리키지 않도록 파일 이름은 안 적는다.
 ADDR_EXPR_OK = {
     ("href", "NIGHTLY_BOT_BASE"),                                         # 팀 야간 봇 서버(바깥 주소)
-    ("href", "esc(href)"),                                                # ui.login_page — 위에서 url() 로 접두를 붙인 값
+    ("href", "esc(href)"),
     ("href", "abs_url"),                                                  # ui.esc_links — 글 속 `https?://` 절대 주소(이슈 #1498)
     ("href", "path_url"),                                                 # ui._esc_paths — `path_href` 가 접두까지 붙여 돌려준 경로 주소(이슈 #1638)
     ("href", "html.escape(g['key'])"),                                    # 리포트 묶음 안 상대 주소 — 묶음 속 정적 한 장(콘솔 화면이 아니라 접두를 붙이면 깨진다, 이슈 #1556)
@@ -446,6 +445,8 @@ def stray_attr_sources(tree, fname):
                 src = ast.unparse(nv)
                 if (_UI_CALL_IN_UI if fname == "ui.py" else _UI_CALL).search(src):
                     continue
+                if fname.startswith("server/") and _SERVER_CALL.search(src):
+                    continue                              # 서버 포털은 `ui` 를 못 싣는다 — 제 `href()` 가 서버 사이트 접두를 붙인다
                 if name.startswith("data-") and not _DATA_ADDR_NAME.search(src):
                     continue
                 if (name, src) in ADDR_EXPR_OK:
@@ -519,22 +520,9 @@ def test_css_and_manifest_follow_base():
     assert m["shortcuts"] and all(s["url"].startswith("/watchdog/") for s in m["shortcuts"])
 
 
-def test_team_login_screen_and_assets_under_prefix(team_prefixed):
-    """로그인 전 화면(`/login`)의 정적 자원 주소도 접두를 품고, 그 자원은 로그인 없이 (접두가 벗겨진 경로로) 받아진다."""
-    lc, _iid, _cookie = team_prefixed
-    status, _h, body = lc.request("GET", "/login")
-    assert status == 200 and stray_addresses(body) == [], stray_addresses(body)
-    assert f'href="{BASE}/assets/' in body and f'src="{BASE}/assets/' in body and f'href="{BASE}/auth/github/start"' in body
-    for m in re.finditer(r'(?:href|src)="/watchdog(/assets/[^"]+)"', body):
-        status, h, data = lc.request("GET", m.group(1))             # 역프록시가 접두를 떼고 넘긴 경로
-        assert status == 200, (m.group(1), status)
-
-
-def test_team_redirect_after_post_is_prefixed(team_prefixed):
+def test_redirect_after_post_is_prefixed(prefixed):
     """쓰기 뒤 302/303 의 Location 도 접두를 품는다(`send_header` 한 자리)."""
-    lc, iid, cookie = team_prefixed
-    status, h, _b = lc.request("GET", "/")                              # 로그인 전 — 게이트의 로그인 안내
-    assert status == 302 and h["location"].startswith(f"{BASE}/login?next="), h
+    lc, iid, cookie = prefixed
     body = f"token={cookie['X-Watchdog-Token']}&state=hold&back=/issues".encode()
     status, h, _b = lc.request("POST", f"/issues/{iid}/state", {**cookie, "Content-Type": FORM_CT}, body)
     assert status in (302, 303) and h["location"].startswith(BASE + "/"), (status, h)     # 앱 경로(`back`)에 접두가 붙어 나간다

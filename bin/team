@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""team — 이 콘솔과 팀 서버의 연결(이슈 #2294 판 B 2.5).
+
+    watchdog team check      # 서버 <주소>, 나 <아이디>, 세대 <epoch>, 순번 <head>
+
+주소는 사이트 설정 `[team] url`, 토큰은 `[team] token_file`(기본 `~/.watchdog/team-token`, 첫 줄, 600)이다. 실패하면
+무엇을 고칠지 한 줄로 말한다. 종료코드: 0 연결됨 · 1 고칠 것이 있다 · 2 인자 오류. 로직은 `teamapi.check` 가 든다."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sitecfg  # noqa: E402
+import teamapi  # noqa: E402
+
+
+def _check(_a):
+    try:
+        rc, lines = teamapi.check()
+    except sitecfg.SiteError as e:
+        print(f"사이트 설정을 못 읽는다 — {e}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(line, file=sys.stdout if rc == 0 else sys.stderr)
+    return rc
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="watchdog team", description="이 콘솔과 팀 서버의 연결.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check", help="서버에 닿아 나·세대·순번을 본다").set_defaults(fn=_check)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

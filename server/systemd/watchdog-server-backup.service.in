@@ -1,0 +1,19 @@
+[Unit]
+Description=watchdog 팀 서버 DB 백업 — tracker.db·reports·files 스냅숏 1장
+
+[Service]
+@PATH_ENV@
+Type=oneshot
+# 서버 자리를 심는다(watchdog-server.service 와 같은 넷) — `bin/backup-state --server` 가 이 셋만 담고,
+# 스냅숏 옆 RESTORE.md 에는 서버 유닛과 서버 DB 자리를 적는다(이슈 #2294 판 B 3.12).
+# 목적지는 서버 사이트 `[backup] dir`, 비면 ~/.watchdog-server-backup 이다.
+Environment=WATCHDOG_SITE=%h/.watchdog-server/site.toml
+Environment=WATCHDOG_TRACKER_DB=%h/.watchdog-server/tracker.db
+Environment=WATCHDOG_REPORTS_DIR=%h/.watchdog-server/reports
+Environment=WATCHDOG_FILES_DIR=%h/.watchdog-server/files
+WorkingDirectory=@WD_DIR@
+ExecStart=@PYTHON@ @WD_DIR@/bin/backup-state --server
+TimeoutStartSec=10min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=idle

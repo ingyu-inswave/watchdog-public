@@ -124,8 +124,7 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
       없이 — 화면이 그 저장소 기본 base 로 연다). 머지 뒤(`state == "merged"`)엔 `base..branch` 가 비어 빈 화면이라
       머지 커밋 `/git/<repo>/<merge_sha>`(브랜치 전체 diff)로 간다. 머지됐는데 sha 를 모르면 없다.
     - 「code-server」(`edit`) — `/o/<슬러그>`. 그 브랜치를 이 저장소 워크트리가 정확히 하나 잡고 있고 code-server
-      주소(`config.CODE_SERVER_BASE`)가 있을 때만. 주소가 비면 `/o/` 가 404 다(이슈 #1050). 팀 모드는 보는 사람의
-      실행기 목록과 그 사람 주소로 정한다(`_edit_slug`, 이슈 #1246).
+      주소(`config.CODE_SERVER_BASE`)가 있을 때만. 주소가 비면 `/o/` 가 404 다(이슈 #1050).
     - 「관전」(`remove_red_eye`) — `/live/<슬러그>`. 같은 워크트리 조건.
 
     워크트리 두 항목은 머지 뒤에도 그 워크트리가 살아 있으면 남는다 — 머지 큐가 지우면 맵에서 빠져 저절로
@@ -180,11 +179,7 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
 def _edit_slug(repo, ref, slug):
     """「code-server」 바로가기의 슬러그, 없으면 "".
 
-    개인 모드는 관전과 같은 워크트리(`slug`)를 `local_base()` 가 있을 때만 연다. **팀 모드는 콘솔 장비의 워크트리를
-    보지 않는다**(이슈 #1246) — 그 브랜치를 잡은 워크트리가 **보는 사람의** 실행기 목록에 정확히 하나 있을 때만이다
-    (`codeopen.team_edit_slug`). 남의 워크트리는 그 사람 PC 에 있어 내 code-server 로 못 여니 링크를 그리지 않는다."""
-    if config.is_team():
-        return codeopen.team_edit_slug(repo, ref, codeopen.viewer())
+    관전과 같은 워크트리(`slug`)를 `local_base()` 가 있을 때만 연다."""
     return slug if slug and codeopen.local_base() else ""
 
 

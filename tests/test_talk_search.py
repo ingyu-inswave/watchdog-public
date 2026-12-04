@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import search
 import searchq
 import codecache
-import config
 import talk
 import textindex
 import tracker
@@ -319,20 +318,6 @@ def test_talk_tab_says_the_index_is_building(_cache, monkeypatch):
     assert [h["title"] for h in out["talk"]] == ["2층 세션"] and out["talk"][0]["lines"] == []
     assert out["notice"]["talk"] == search.INDEX_BUILDING_NOTICE
     assert "대화 색인을 짓는 중" in search._talk_note()
-
-
-def test_team_console_does_not_search_talk(_cache, monkeypatch):
-    """팀 콘솔은 대화를 찾지 않는다(설계 4.7) — 색인에 대화 문서가 있어도, 세션 제공자가 있어도."""
-    root, fake = _cache
-    _talkfile(root, f"esq/{SID}.txt", [("2026-09-16T08:00:00Z", "user", "팀범위시험어")])
-    _session(fake, SID)
-    _fts(fake, SID)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    out = search.find_all(searchq.parse("~팀범위시험어"), "talk")
-    assert out["talk"] == [] and out["notice"]["talk"] == search.TEAM_TALK_NOTICE
-    assert not any(c[0] == "search" for c in fake.calls), fake.calls
-    html = search.render_hits("~팀범위시험어", "talk")
-    assert search.TEAM_TALK_NOTICE in html and "대화 색인" not in html
 
 
 # ── 제공자 없음 ─────────────────────────────────────────────────────────

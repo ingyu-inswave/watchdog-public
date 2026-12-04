@@ -5,17 +5,13 @@
 """
 import json
 import math
-import socket
 import sqlite3
-import subprocess
 import time
 
 import pytest
 
 import auth
-import config
 import console
-import people
 import searchrecent
 import searchstream
 import tracker
@@ -78,7 +74,6 @@ def test_bad_act_and_href_are_refused():
 
 
 def test_personal_mode_user_id_null():
-    assert config.is_team() is False
     _open(auth.acting_user(), "a.java", "abc", "w1", NOW)
     c = tracker.connect()
     for t in ("search_open", "search_query", "search_click"):
@@ -161,9 +156,8 @@ def test_recent_is_latest_first_and_one_row_per_key():
     assert searchrecent.recent_queries(None, now=NOW) == ["aa", "bb"]
 
 
-def test_seed_from_code_recent_personal_only(monkeypatch):
-    """개인 모드는 옛 `code_recent`·`code_query_recent` 를 씨앗으로 합쳐 읽는다. 팀 모드는 읽지 않는다(사람 열이
-    없다 — 9.3 팀 범위의 씨앗 몫)."""
+def test_seed_from_code_recent():
+    """사람 없는 기록은 옛 `code_recent`·`code_query_recent` 를 씨앗으로 합쳐 읽는다."""
     c = tracker.connect()
     c.execute("INSERT INTO code_recent(repo, path, at) VALUES('edge', 'src/Old.java', ?)",
               (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - 5 * DAY)),))
@@ -177,11 +171,6 @@ def test_seed_from_code_recent_personal_only(monkeypatch):
     assert got[1]["href"] == "/code/edge/develop/blob/src/Old.java"
     assert searchrecent.recent_queries(None, now=NOW) == ["new", "OldQuery"]
     assert searchrecent.mru_for(None, ["f:edge:src/Old.java"], now=NOW)["f:edge:src/Old.java"] > 0
-
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert searchrecent.recent(3, now=NOW) == []
-    assert searchrecent.recent_queries(3, now=NOW) == []
-    assert searchrecent.mru_for(3, ["f:edge:src/Old.java"], now=NOW) == {}
 
 
 # ── mru(최근성 + frecency) ──────────────────────────────────────────────────────
@@ -310,7 +299,7 @@ def test_mru_and_picked_read_once_per_query(monkeypatch):
     def rows(*keys):
         return lambda ctx: ([searchstream.row(kind="file", key=k, title=k) for k in keys], None, None)
     monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(
-        searchstream.Contributor(n, 1000, False, rows("a", "b")) for n in ("jump", "text", "code")))
+        searchstream.Contributor(n, 1000, rows("a", "b")) for n in ("jump", "text", "code")))
     monkeypatch.setattr(searchstream, "select", lambda query, tab, drop=(), scope=None: {"jump", "text", "code"})
     lines = [json.loads(b) for b in searchstream.response("foo")]
     assert len(lines) == 3 and calls == [(None, "foo")]
@@ -354,44 +343,3 @@ def test_open_endpoint_needs_token_and_is_post_only(monkeypatch):
     c.close()
     assert [tuple(r) for r in got] == [(None, "w1", "b", "f:edge:a/B.java", "file", "open", 2),
                                        (None, "w2", "b", "f:edge:a/B.java", "file", "open", 2)]
-
-
-@pytest.fixture
-def team_console(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
-
-    def _no_proc(*a, **kw):
-        raise OSError("자식 프로세스 금지")
-    monkeypatch.setattr(subprocess, "Popen", _no_proc)
-    lc = LiveConsole()
-    port = lc.srv.server_address[1]
-    real = socket.create_connection
-
-    def _only_self(address, *a, **kw):
-        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
-            return real(address, *a, **kw)
-        raise OSError(f"외부 연결 금지 {address}")
-    monkeypatch.setattr(socket, "create_connection", _only_self)
-    tracker.connect().close()
-    with lc:
-        yield lc
-
-
-def test_team_open_endpoint_records_the_logged_in_person(team_console):
-    c = tracker.connect()
-    uid = people.add(c, "alice", role="member")
-    cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    c.close()
-    import urllib.parse
-    body = urllib.parse.urlencode(_form(token=csrf)).encode()
-    hdr = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": f"{auth.COOKIE}={cookie}"}
-    assert team_console.request("POST", "/search/open", hdr, body)[0] == 200
-    # 로그인 없이는 게이트가 막는다
-    assert team_console.request("POST", "/search/open", {"Content-Type": hdr["Content-Type"]}, body)[0] == 401
-    c = tracker.connect()
-    for t in ("search_open", "search_query", "search_click"):
-        assert [tuple(r) for r in c.execute(f"SELECT user_id FROM {t}")] == [(uid,)], t
-    c.close()

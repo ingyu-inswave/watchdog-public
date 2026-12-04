@@ -15,7 +15,6 @@ import config  # noqa: E402
 import console  # noqa: E402
 import mymenu  # noqa: E402
 import people  # noqa: E402
-import sesstoken  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
@@ -23,7 +22,6 @@ from helpers import LiveConsole  # noqa: E402
 
 @pytest.fixture
 def live(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
@@ -118,29 +116,3 @@ def test_page_route_renders(live):
     assert code == 200 and '<section class="mm"' in html and 'data-days-url="/settings/menu/days"' in html
 
 
-def test_team_mode_three_404(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: "t")
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-
-    def no(*a, **kw):
-        raise AssertionError("팀 모드가 내 메뉴를 건드렸다")
-    monkeypatch.setattr(mymenu, "save", no)
-    c = tracker.connect()
-    try:
-        uid = people.add(c, "mia", role="admin")
-        cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    hdr = {"Cookie": f"{auth.COOKIE}={cookie}"}
-    try:
-        with LiveConsole() as lc:
-            assert lc.request("GET", "/settings/menu", hdr)[0] == 404
-            assert lc.request("GET", "/settings/menu/days", hdr)[0] == 404
-            body = f"token={csrf}&n=1&p=%2Fissues".encode()
-            assert lc.request("POST", "/settings/menu/save",
-                              {**hdr, "Content-Type": "application/x-www-form-urlencoded"}, body)[0] == 404
-    finally:
-        auth.clear()

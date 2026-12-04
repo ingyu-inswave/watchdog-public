@@ -1,0 +1,52 @@
+"""이슈 #2348 판 2 — 메뉴 층. 메뉴에서 「최근 처리」·「프로젝트」가 빠진다.
+
+두 칸은 `ui.SUBNAV` 에 없어 드로어·레일·서브탭·`hotkeys.screens()` 에 서지 않는다. 최근 처리(`/recent`)는 처리된 순으로
+302 하고(`console.ABSORBED`), 프로젝트(`/projects`)는 주소가 산다 — 검색 창의 화면 행과 프로젝트 상세 머리의
+「모든 프로젝트」 줄로 들어간다. 놓은 글자 `a`·`o` 는 다른 칸에 다시 주지 않는다(`test_keys`).
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import console  # noqa: E402 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다
+import hotkeys  # noqa: E402
+import namesrc  # noqa: E402
+import projects  # noqa: E402
+import tracker  # noqa: E402
+import ui  # noqa: E402
+
+
+def test_menu_drops_recent_and_projects():
+    paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
+    assert "/recent" not in paths and "/projects" not in paths
+    assert not {"/recent", "/projects"} & {p for p, _l, _g in hotkeys.screens()}
+    sub = ui.subnav("/issues")
+    assert 'href="/recent"' not in sub and 'href="/projects"' not in sub
+
+
+def test_saved_menu_and_keys_with_removed_screens_load_quietly(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", ("/recent", "/projects", "/chat", "/issues"))
+    assert [p for p, *_ in ui._mine_first()] == ["/issues"]
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/recent": "a", "/projects": "o", "/chat": "z"}))
+        m, _on = hotkeys.load(conn)
+    finally:
+        conn.close()
+    assert "/recent" not in m and "/projects" not in m and "/chat" not in m
+    assert not ({"a", "o", "z"} & set(m.values()))
+
+
+def test_projects_reachable_from_search_window():
+    it = {i.key: i for i in namesrc.screen_items()}["a:/projects"]
+    assert (it.name, it.href, it.loc) == ("프로젝트", "/projects", "작업")
+
+
+def test_project_detail_head_links_all_projects():
+    conn = tracker.connect()
+    tracker.project_create(conn, "pj", "프젝")          # tests/test_issue124.py:43 꼴
+    conn.close()
+    html = projects.render_project_detail("tok", "pj")
+    assert 'href="/projects">' in html and "모든 프로젝트" in html

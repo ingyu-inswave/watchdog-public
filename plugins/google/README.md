@@ -12,7 +12,7 @@ google 플러그인은 오늘 화면(홈), 캘린더와 Tasks, Chat, 메일 초�
 2. 「API 및 서비스」의 「라이브러리」에서 아래 API 를 하나씩 찾아 「사용」을 누른다.
    - Google Calendar API(캘린더, 오늘 화면, 브리핑)
    - Google Tasks API(Tasks)
-   - Google Chat API 와 People API(채팅 화면. 채팅을 안 쓰면 건너뛴다)
+   - Google Chat API 와 People API(비서의 채팅 절과 방 화면 `/assist/chat`. 채팅을 안 쓰면 건너뛴다)
 3. 채팅을 쓰면 Google Chat API 의 「구성」 탭에서 앱 이름, 아바타 URL, 설명을 채워 저장한다. 이것이 없으면 동의는 되지만
    API 호출이 거절된다.
 

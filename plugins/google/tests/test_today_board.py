@@ -659,7 +659,7 @@ def test_recent_card_shows_five_distinct_issues(conn):
     html = today_mod.recent_card(conn)
     assert html.count('<div class="row"') == 5
     assert "일감 6" in html and "일감 0" not in html
-    assert 'href="/recent"' in html
+    assert 'href="/issues?view=made&amp;order=done"' in html
 
 
 def test_recent_card_folds_activities_into_one_line_per_issue(conn):
@@ -740,7 +740,7 @@ def test_overflow_marker_says_more_issues(conn):
 
 
 def test_recent_card_reuses_the_recent_module_rules(conn):
-    """삭제된 이슈엔 앵커를 안 건다 — `/recent` 와 **같은 규칙**이라야 한다
+    """삭제된 이슈엔 앵커를 안 건다 — `recent._name` 과 **같은 규칙**이라야 한다
     (같은 사실을 두 벌로 적으면 갈리는 날 어느 쪽이 참인지 모른다)."""
     _event(conn, "close", _ago(1), 4242)        # 없는 이슈
     html = today_mod.recent_card(conn)
@@ -750,7 +750,7 @@ def test_recent_card_reuses_the_recent_module_rules(conn):
 
 def test_recent_card_escapes_titles_and_details(conn):
     """접힌 줄의 이슈 제목과 사유는 사람이 적은 글자다 — escape 가 방어선이다.
-    `folded_row_html` 은 `/recent` 의 행 부품을 나눠 쓰지만 제 자리에서 사유를
+    `folded_row_html` 은 `recent` 의 행 부품을 나눠 쓰지만 제 자리에서 사유를
     다시 조립하므로, 한쪽 그물로 다른 쪽을 대신 못 잰다."""
     iid = tracker.create(conn, "<script>x</script> & 제목", size="M")
     _event(conn, "close", _ago(1), iid, detail="<b>굵게</b> & 사유")
@@ -1332,14 +1332,3 @@ def test_capped_issueless_only_window_does_not_say_the_window_has_no_issues(
     html = today_mod.recent_card(conn)
     assert "안에 이슈에 묶인 처리는 없다.</p>" not in html
     assert "최근 4건 안에 이슈에 묶인 처리는 없다 — " in html
-
-
-def test_recent_page_still_lists_issueless_rows(conn):
-    """홈 카드가 이슈 없는 행을 줄에서 뺀 것은 **그 카드의 표현** 결정이다.
-    `/recent` 는 전체 장부라 한 행도 빼면 안 된다 — 라우트를 지나가며 잰다."""
-    for kind in ("close", "close", "report"):
-        _event(conn, kind, _today_at(30), None)
-    with LiveConsole() as c:
-        code, body = c.get("/recent")
-    assert code == 200
-    assert body.count("(이슈 없음)") == 3

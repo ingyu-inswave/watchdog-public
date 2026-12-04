@@ -19,7 +19,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 import coord
-import sesstoken
 from helpers import _REAL_COORD_POKE
 from test_session_cli_db import SESSION_CLIS
 
@@ -81,7 +80,7 @@ def _bare_net_calls(path):
 def test_there_are_scripts_to_check():
     """대상이 0건이면 아래 전수 검사가 조용히 통과한다(fail-open)."""
     assert len(_python_scripts()) >= 30
-    assert len(SESSION_CLIS) == 31          # `merge-bump`(이슈 #2362)으로 31
+    assert len(SESSION_CLIS) == 29          # 판 B(#2294)가 `executor`·`submit` 을 걷고 `merge-bump`(이슈 #2362)로 29
 
 
 def test_no_private_token_reader():
@@ -156,26 +155,6 @@ def _run(monkeypatch, name, argv):
     return None
 
 
-def test_executor_session_cli_goes_to_executor_console(stub_console, monkeypatch, tmp_path, capsys):
-    base, seen = stub_console
-    for k in ("WATCHDOG_TOKEN", "WATCHDOG_OPS", "CLAUDE_CODE_SESSION_ID"):
-        monkeypatch.delenv(k, raising=False)
-    conf = tmp_path / "executor.toml"
-    conf.write_text(f'console = "{base}/watchdog"\ntoken = "wde_executor"\n', encoding="utf-8")
-    tokdir = tmp_path / "session-tokens"
-    tokdir.mkdir()
-    (tokdir / "ab12cd34").write_text("wdt_session\n", encoding="utf-8")
-    personal = tmp_path / "token"
-    personal.write_text("personal\n", encoding="utf-8")
-    monkeypatch.setattr(config, "EXECUTOR_CONF_PATH", str(conf))
-    monkeypatch.setattr(config, "SESSION_TOKEN_DIR", str(tokdir))
-    monkeypatch.setattr(config, "TOKEN_PATH", str(personal))
-    monkeypatch.setenv("CLAUDE_JOB_DIR", str(tmp_path / "jobs" / "ab12cd34"))
-    assert _run(monkeypatch, "issue-decisions", ["7"]) in (None, 0)
-    (req,) = seen
-    assert req["path"] == "/watchdog/api/decisions?issue=7" and req["token"] == "wdt_session"
-
-
 def test_personal_session_cli_keeps_form_token_and_address(stub_console, monkeypatch, tmp_path, capsys):
     """개인 모드: 주소는 `WATCHDOG_OPS`, 토큰은 개인 토큰 — 폼 본문의 `token` 칸도 지금처럼 싣는다."""
     base, seen = stub_console
@@ -204,25 +183,6 @@ class _Resp:
 
     def __exit__(self, *exc):
         return False
-
-
-def test_coord_uses_service_token_in_team(monkeypatch, tmp_path):
-    personal = tmp_path / "token"
-    personal.write_text("personal\n", encoding="utf-8")
-    monkeypatch.setattr(config, "TOKEN_PATH", str(personal))
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-    sent = []
-
-    def urlopen(req, timeout):
-        sent.append(req.get_header("X-watchdog-token"))
-        return _Resp()
-    assert _REAL_COORD_POKE(urlopen=urlopen) is True
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert _REAL_COORD_POKE(urlopen=urlopen) is False                 # 서비스 토큰이 아직 없다
-    svc = sesstoken.service_token(create=True)
-    assert _REAL_COORD_POKE(urlopen=urlopen) is True
-    assert sent == ["personal", svc] and svc.startswith("wdv_")
-    assert coord._console_token() == svc
 
 
 # ── 한 실행 한 출처 — 스크립트가 찾은 (토큰, 주소)를 요청마다 넘긴다(Task 11 고침 M2) ─────────────────

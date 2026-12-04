@@ -2,8 +2,8 @@
 
 그물의 축: ① 게이트 출력의 flaky 줄을 읽고 초록 요약에 그 수를 붙인다(머리는 그대로) ② 초록 게이트 하나에 한 번씩
 적는다 — 같은 요청의 재게이트는 두 번 세지 않는다 ③ 한 테스트가 30일 안에 3번이면 이슈를 정확히 한 번 올린다
-④ 기록이 터져도 머지는 그대로 간다 ⑤ 팀 모드 실행기는 걸음으로 모으고 콘솔이 다시 쓴다
-⑥ 화면 표는 글을 이스케이프하고 큐 번호를 게이트 로그로 잇는다.
+④ 기록이 터져도 머지는 그대로 간다
+⑤ 화면 표는 글을 이스케이프하고 큐 번호를 게이트 로그로 잇는다.
 """
 import os
 import subprocess
@@ -192,23 +192,6 @@ def test_other_repo_counts_separately(conn, monkeypatch):
     for i in range(2):
         tracker.merge_flaky_add(conn, 8000 + i, "claude", "pytest", test)
     assert merge_worker._record_flaky(conn, _req(conn), [("pytest", test)]) == []
-
-
-# ── 팀 모드: 실행기는 모으고 콘솔이 다시 쓴다 ───────────────────────────
-
-def test_collect_mode_adds_a_step_and_replay_writes_it(conn):
-    row = _req(conn)
-    col = merge_worker._Collect()
-    token = merge_worker._COLLECT.set(col)
-    try:
-        merge_worker._record_flaky(None, row, [("pytest", "tests/t.py::a")])
-    finally:
-        merge_worker._COLLECT.reset(token)
-    assert col.effects == [["flaky", [["pytest", "tests/t.py::a"]]]]
-    assert _count(conn) == 0
-    merge_worker._replay(conn, row, col.effects + [["flaky", "꼴 밖"]], {})
-    assert [tuple(r) for r in conn.execute("SELECT mr_id, lane, test FROM merge_flaky")] == [
-        (row["id"], "pytest", "tests/t.py::a")]
 
 
 # ── /merge 화면 ──────────────────────────────────────────────────────

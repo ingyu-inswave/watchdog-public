@@ -13,7 +13,6 @@ from typing import NamedTuple
 
 import cache
 import claude_run
-import config
 import sessguard
 import tracker
 import transcript
@@ -269,124 +268,6 @@ def _block_of(sid, *, status, tempo, now):
     return kind, _mins(now, utc_to_kst(last))
 
 
-# 보고 뒤 첫 맥박 전의 창(M1) — 팀 모드 세션 행은 발사 보고가 닿을 때 지어지고, 맥박은 15초마다이며 sessionId 를
-# 아직 못 읽은 세션은 맥박에서 빠진다(`executor_beat.collect`). 실행기 자신이 「발사 뒤 이 안에서는 끝났다고 보지
-# 않는다」로 쓰는 창(`executor_beat.FINISH_GRACE_SEC`)과 같은 60초다 — 그 안에서 맥박에 없는 세션은 「끝남」이 아니라
-# 「상태 모름」이다. executor_beat 가 이 모듈을 import 하므로 값을 따로 둔다 — 한쪽을 바꾸면 다른 쪽도 보라.
-FIRST_BEAT_GRACE_SEC = 60
-
-
-def young_row(conn, *, sid="", bg=""):
-    """첫 맥박 전의 팀 모드 세션 행 — 원격 실행기 칸이 적혔고 `FIRST_BEAT_GRACE_SEC` 안에 지어졌으며 `session_status`
-    에 아직 없는 행(sessionId 가 그 행에 있으면 그것, 없으면 bg id 로 잇는다). 없으면 None."""
-    if not (sid or bg):
-        return None
-    since = (dt.datetime.fromisoformat(tracker._now())
-             - dt.timedelta(seconds=FIRST_BEAT_GRACE_SEC)).isoformat(timespec="seconds")
-    r = conn.execute(
-        "SELECT * FROM issue_session WHERE executor_id NOT IN ('', 'local') AND created>=?"
-        " AND ((? <> '' AND claude_sid=?) OR (? <> '' AND bg_id=?)) ORDER BY id DESC LIMIT 1",
-        (since, sid, sid, bg, bg)).fetchone()
-    if r is None:
-        return None
-    seen = conn.execute("SELECT 1 FROM session_status WHERE (? <> '' AND sid=?) OR id8=?",
-                        (r["claude_sid"] or "", r["claude_sid"] or "", r["bg_id"] or "")).fetchone()
-    return None if seen is not None else dict(r)
-
-
-def sessview(conn, sid, *, bg=""):
-    """세션 하나의 상태를 읽는 한 자리(열린 결정 3, 이슈 #1159) — 모드로 가른다.
-
-    - 개인 모드: 지금처럼 이 머신의 파일을 직접 읽는다 — 등록부(`sessguard.registry_rows`, 못 읽으면 `live` None)와
-      잡 `state.json`. `{"source": "local", "state": "local", "data": {...}, "received": "", "last_report": ""}`.
-    - 팀 모드: 맥박이 올린 `session_status.data` 와 `received`(콘솔이 받은 시각). `state` 는 그 실행기의 꺼짐 판정
-      (`online`·`suspect`), 꺼졌으면(`offline`·폐기) `"unknown"` 이고 `last_report` 가 마지막 보고 시각이다 — 꺼진
-      실행기의 세션은 「끝남」이 아니라 「상태 모름」이다. 맥박에 없는 세션은 `"gone"`(실행기가 끝남을 확인하고
-      마지막 증분을 올린 뒤 빼는 자리다, `executor_beat.collect`) — 단 첫 맥박 전(`young_row`)은 `"unknown"`.
-    `data.live` 는 true·false·null(null = 상태 모름 — 「끝남」으로 그리지 않는다)."""
-    if not config.is_team():
-        try:
-            rows = sessguard.registry_rows()
-            reg = next((r for r in rows if (bg and r["bg"] == bg) or (sid and r["sid"] == sid)), None)
-            live = reg is not None
-        except sessguard.RegistryError:
-            reg, live = None, None
-        b = bg or (reg or {}).get("bg") or (sid[:8] if sid else "")
-        job = job_state(b) if b else None
-        jd = job if isinstance(job, dict) else {}
-        data = {"sid": sid, "id8": b, "live": live, "status": str((reg or {}).get("status") or ""),
-                "state": JOB_BROKEN if job == JOB_BROKEN else str(jd.get("state") or ""),
-                "tempo": JOB_BROKEN if job == JOB_BROKEN else str(jd.get("tempo") or ""),
-                "detail": str(jd.get("detail") or ""), "cwd": str(jd.get("cwd") or "")}
-        return {"source": "local", "state": "local", "data": data, "received": "", "last_report": ""}
-    import executor_api                 # 늦은 import — 팀 모드에서만
-    import sessowner
-    # 그 세션의 귀속 실행기(`sessowner` — id8 을 처음 보고한 실행기)의 행만 — 다른 실행기가 같은 id8·sid 를 실은 행은
-    # 고르지 않는다(머지 전 리뷰 2회차 R2-I1, `dispatch._session_target` 과 같은 자리). sid 가 맞는 행이 먼저다.
-    owner = sessowner.owner(conn, bg or sessowner.of_sid(sid))
-    r = conn.execute(
-        "SELECT s.sid, s.id8, s.executor_id, s.data, s.received, e.last_beat, e.bye_at, e.revoked_at"
-        " FROM session_status s LEFT JOIN executor e ON e.id = s.executor_id"
-        " WHERE ((? <> '' AND s.sid=?) OR (? <> '' AND s.id8=?)) AND ? <> '' AND s.executor_id=?"
-        " ORDER BY (? <> '' AND s.sid=?) DESC, s.received DESC LIMIT 1",
-        (sid or "", sid or "", bg or "", bg or "", owner, owner, sid or "", sid or "")).fetchone()
-    if r is None:
-        if young_row(conn, sid=sid or "", bg=bg or (sid[:8] if sid else "")) is not None:
-            return {"source": "beat", "state": "unknown", "data": {}, "received": "", "last_report": ""}
-        return {"source": "beat", "state": "gone", "data": {}, "received": "", "last_report": ""}
-    try:
-        data = json.loads(r["data"] or "{}")
-    except ValueError:
-        data = {}
-    data = data if isinstance(data, dict) else {}
-    if r["last_beat"] is None or r["revoked_at"]:
-        ex_state = "offline"
-    else:
-        ex_state = executor_api.state_of(r, tracker._now())
-    state = "unknown" if ex_state == "offline" else ex_state
-    return {"source": "beat", "state": state, "data": data, "received": r["received"] or "",
-            "last_report": r["received"] or "", "executor_id": r["executor_id"] or ""}
-
-
-def _collect_team(conn, rnd, *, now, issue, issue_live, latest, assume_live=False):
-    """팀 모드 `collect` — 같은 판정 재료를 맥박의 세션 칸(`sessview`)에서 읽는다. 실행기가 꺼졌으면 `live` 는 None
-    (상태 모름, `verdict` 의 unknown), 맥박에서 빠진 세션은 끝남(정상 종료로 둔다 — 실행기는 끝남을 확인한 뒤에만 뺀다)."""
-    v = sessview(conn, rnd.sid, bg=rnd.bg)
-    d = v["data"]
-    if v["state"] == "gone":
-        live = False
-    elif v["state"] == "unknown":
-        live = None
-    else:
-        live = d.get("live")
-        live = live if live in (True, False) else None
-    if assume_live:
-        live = True
-    open_dec = ()
-    if rnd.iid is not None:
-        open_dec = tuple((x["id"], x["created"]) for x in tracker.decisions(conn, rnd.iid, state="open")
-                         if rnd.start <= x["created"] and (not rnd.end or x["created"] < rnd.end))
-    tempo, detail = str(d.get("tempo") or ""), str(d.get("detail") or "")
-    block, block_min = "", None
-    if live:
-        block, block_min = d.get("block"), d.get("block_min")
-    jst = str(d.get("state") or "")
-    if live is False:
-        ended = ENDED_DONE if v["state"] == "gone" else ended_shape({"state": jst})
-    else:
-        ended = ""
-    quiet = d.get("quiet_min") if live else None
-    upd = d.get("updated") or ""
-    job_at = utc_to_kst(upd) if upd else None
-    tags = [t for t in ((issue or {}).get("tags") or "").split(",") if t]
-    machine = next((t for t in tags if t in WAIT_TAGS), "")
-    relaunch = bool(live is False and latest and issue and issue.get("state") in OPEN_STATES
-                    and not issue_live and (not machine or chain_broken(conn, issue)))
-    return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, bool(d.get("sub")), quiet,
-                   machine, ended, str(d.get("last_state") or ""), jst, job_at, None,
-                   str(d.get("limit_resets") or ""))
-
-
 def chain_broken(conn, issue):
     """대기 꼬리표(`WAIT_TAGS`)가 남은 이슈라도 사슬 판정(`chain_state.kind_of`)이 끊김이면 참 — 다음 회차 후보로 친다(이슈
     #1969). 사슬 판정은 발사 실패 뒤 재발사 없음(B1)을 대기 꼬리표보다 먼저 보므로, 꼬리표만 보고 「기계가 이어 띄운다」고
@@ -397,9 +278,6 @@ def chain_broken(conn, issue):
 
 
 def collect(conn, rnd, *, registry, now, issue, issue_live, latest, assume_live=False):
-    if config.is_team():
-        return _collect_team(conn, rnd, now=now, issue=issue, issue_live=issue_live, latest=latest,
-                             assume_live=assume_live)
     reg = None
     if registry is not None:
         reg = next((r for r in registry if (rnd.bg and r["bg"] == rnd.bg)
@@ -438,18 +316,18 @@ _BUCKET_MEMO_MAX = 512
 
 
 def forget_verdicts():
-    """묶음 판정 기억을 비운다 — 사람이 답하거나 띄운 직후 오늘 화면·`/recent` 가 최대 10초 옛 묶음을 내지 않게
+    """묶음 판정 기억을 비운다 — 사람이 답하거나 띄운 직후 오늘 화면이 최대 10초 옛 묶음을 내지 않게
     (리뷰 Minor). 결정 답·되돌림(`decisions.handle_answer`·`handle_reopen`)과 띄우기(`handle_launch`) 성공 경로가
     부른다."""
     _BUCKET_MEMO.clear()
 
 
 def bucket_bgs(conn, sids, *, now=None):
-    """오늘 화면 관제 카드·`/recent` 「지금 진행」 카드용(spec 5.3·2.1-4). **어느 세션을 보일지는 카드가
+    """오늘 화면 관제 카드·「나를 기다리는 것」 카드용(spec 5.3·2.1-4). **어느 세션을 보일지는 카드가
     agents 로 이미 정했다** — 그래서 산 여부는 그 목록을 믿고(assume_live), 묶음만 여기서 정한다. 레지스트리는
     상태(busy·waiting) 글자만 빌린다 — 못 읽으면 빈 목록으로 두고 대화 기록·잡 폴더만으로 가른다.
 
-    판정은 bg 마다 10초 기억한다(이슈 #1031 — `/recent` 가 세션 7개에 41ms 를 여기서 썼다: 대화 기록 꼬리
+    판정은 bg 마다 10초 기억한다(이슈 #1031 — 옛 「지금 진행」 카드가 세션 7개에 41ms 를 여기서 썼다: 대화 기록 꼬리
     읽기 3~4.5ms·회차 셈 0.2~3.4ms). `now` 를 준 호출(시험)은 기억을 건너뛴다. 스레드 서버라도 dict 한 번
     읽기·쓰기는 GIL 안이라 잠금을 두지 않는다(I/O 를 잠금 안에 두지 않는다)."""
     memo = now is None
@@ -653,8 +531,6 @@ def _neg(s):
 
 
 def _registry(notes):
-    if config.is_team():
-        return []                        # 팀 모드 — 세션은 실행기 머신에 있다(판정은 `sessview`, 이슈 #1159)
     try:
         return sessguard.registry_rows()
     except sessguard.RegistryError as e:

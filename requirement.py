@@ -686,6 +686,7 @@ def card_data(conn, iid):
     - `suggest_count`·`suggest_skip`·`suggest`: 제안 줄 재료(요건·달린 이슈에서는 후보를 훑지 않고 0·0·빈 목록)."""
     import issue_file
     import issue_report
+    import issue_report_view
     row = tracker.get(conn, iid)
     if row is None:
         return None
@@ -704,7 +705,7 @@ def card_data(conn, iid):
     rounds, bundle = [], None
     for r in reports:
         rounds.append({"issue": r["issue_id"], "report": r["id"], "title": r["title"], "at": r["created"],
-                       "compare": (issue_report.asset_url(r["issue_id"], r["id"], COMPARE_FILE)
+                       "compare": (issue_report_view.asset_url(r["issue_id"], r["id"], COMPARE_FILE)
                                    if _bundle_has(r["issue_id"], r["id"], COMPARE_FILE) else None),
                        "no_change": r["no_change_reason"] or ""})
         if bundle is None and _bundle_has(r["issue_id"], r["id"], CHECK_FILE):

@@ -26,7 +26,6 @@ import helpers  # noqa: E402
 import merge_queue  # noqa: E402
 import people  # noqa: E402
 import remotebranch  # noqa: E402
-import sesstoken  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
@@ -333,14 +332,11 @@ def test_gone_true_only_when_ls_remote_answers_empty(pair):
 
 # ── 열 때 받기 ──────────────────────────────────────────────────────────────
 
-def test_kick_never_blocks_get_and_is_off_in_team_mode(monkeypatch):
+def test_kick_never_blocks_get(monkeypatch):
     peeks = []
     monkeypatch.setattr(merge_queue, "push_pending_peek", lambda repo: peeks.append(repo) or (None, ""))
     monkeypatch.setattr(merge_queue, "push_pending",
                         lambda *a, **k: pytest.fail("열 때 받기가 GET 에서 동기로 받았다"))
-    fetchstate.kick("edge")
-    assert peeks == ["edge"]
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
     fetchstate.kick("edge")
     assert peeks == ["edge"]
 
@@ -412,32 +408,3 @@ def test_post_code_fetch_rejects_bad_token_and_foreign_back(monkeypatch):
         assert (code, loc) == (303, "/o")                                     # 모르는 저장소 — 받기 0회
 
 
-@pytest.fixture
-def team_mia(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-    c = tracker.connect()
-    try:
-        uid = people.add(c, "mia", role="admin")
-        cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    yield {"Cookie": f"{auth.COOKIE}={cookie}"}, csrf
-    auth.clear()
-
-
-def test_fetch_routes_404_in_team_mode(team_mia, monkeypatch):
-    calls = []
-    monkeypatch.setattr(merge_queue, "_git", _fake_git(calls))
-    cookie, csrf = team_mia
-    with LiveConsole() as c:
-        code, _h, _b = c.request("GET", "/code/fetch-state?repo=edge&screen=o&since=0", dict(cookie))
-        assert code == 404
-        body = urllib.parse.urlencode({"token": csrf, "repo": "edge", "back": "/o"}).encode()
-        code, _h, _b = c.request("POST", "/code/fetch", {
-            **cookie, "Content-Type": "application/x-www-form-urlencoded"}, body)
-        assert code == 404
-    assert calls == [] and fetchstate.state("edge")["fetch_no"] == 0

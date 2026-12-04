@@ -443,9 +443,7 @@ def counts_json(q):
     "commits", "files", "own_files"}`. 본 기록 맨 끝 sha 와 지금 `origin/<b>` 로 센다. 캐시에 있는 것을 먼저
     모두 싣고, 없는 것은 예산(`COUNTS_BUDGET_SEC`, 단조 시계) 안에서 차례로 센다 — 센 뒤 예산을 넘겼으면 그
     브랜치는 빼고(값은 캐시에 남아 다음 물음에 실린다) 남은 것은 세지 않는다. 목록에 없는 원격 이름·본 기록이
-    없는 브랜치·끝이나 본 커밋을 못 찾는 브랜치는 늘 빠진다. 모르는 저장소 404, 팀 모드 404."""
-    if config.is_team():
-        return 404, {"error": "없는 주소"}
+    없는 브랜치·끝이나 본 커밋을 못 찾는 브랜치는 늘 빠진다. 모르는 저장소 404."""
     key = _first(q, "repo")
     spec = config.merge_repo(key)
     if spec is None:
@@ -500,7 +498,7 @@ def handle_post(action, form):
     칸: `repo`·`branch`(`origin/<x>`)·`to`(40자 sha)·`back`(+ undo 는 `row` = 그 브랜치 맨 끝 이력 줄 id). 모르는 저장소
     404, 칸 꼴이 틀리면 400. `back` 은 `auth.safe_next` 를 그대로 지나는 값만이고, 아니면 그 브랜치 변경 화면이다.
     undo 의 줄이 맨 끝이 아니거나 sha 가 `to` 가 아니면 아무것도 안 바꾸고 그대로 303 이다(다른 탭이 먼저 바꿨다).
-    팀 모드 판정은 부르는 쪽(console) 몫이다. 토큰도 부르는 쪽이 잰다."""
+    토큰은 부르는 쪽(console)이 잰다."""
     import urllib.parse
 
     import auth

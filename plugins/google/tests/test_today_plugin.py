@@ -227,7 +227,7 @@ c.commit()
 c.close()
 with LiveConsole() as lc:
     root = lc.get_raw("/")
-    pages = {p: lc.get(p) for p in ("/issues", "/recent", "/roadmap", "/settings", f"/issues/{iid}")}
+    pages = {p: lc.get(p) for p in ("/issues", "/roadmap", "/settings", f"/issues/{iid}")}
     gone = {p: lc.get(p)[0] for p in ("/assist", "/assist/mail/1", "/briefing",
                                        "/briefing/2026-10-01/open", "/fragment/dash-tiles",
                                        "/fragment/today-cal", "/fragment/mail-body?uid=1")}
@@ -236,7 +236,6 @@ print(json.dumps({
     "plugins": sorted([r.name, r.state] for r in console.PLUGINS),
     "root": [root[0], root[1]],
     "codes": {p: v[0] for p, v in pages.items()},
-    "now_card": "지금 진행" in pages["/recent"][1],
     "detail_title": "채팅 전달이 있던 이슈" in pages[f"/issues/{iid}"][1],
     "gone": gone, "memo": memo,
     "menu": ["/assist" in ui.GROUP, "/assist" in ui.HOTKEY_DEFAULTS, "/assist" in ui.drawer("/issues")],
@@ -270,11 +269,10 @@ def test_root_is_core_now_when_no_home_plugin(off_console):
 
 
 def test_google_off_leaves_core_screens_whole(off_console):
-    """핵심 화면은 google 없이 선다 — 「지금 진행」 카드는 `/recent` 에 그대로(핵심 recent 로 올렸다),
-    채팅 전달분이 남은 이슈 상세도 200 이다. google 의 화면·조각·POST·메뉴·잡은 함께 없다."""
+    """핵심 화면은 google 없이 선다 — 채팅 전달분이 남은 이슈 상세도 200 이다. google 의 화면·조각·POST·메뉴·잡은 함께 없다."""
     st, err = off_console
     assert st["codes"] == {p: 200 for p in st["codes"]}
-    assert st["now_card"] is True and st["detail_title"] is True
+    assert st["detail_title"] is True
     assert st["gone"] == {p: 404 for p in st["gone"]}
     assert st["memo"] == 404
     assert st["menu"] == [False, False, False]

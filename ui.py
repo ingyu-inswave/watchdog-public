@@ -454,8 +454,9 @@ def _page_token():
         return ""
 
 
-# 팀 모드 머리 띠(이슈 #1267 T5 — 발사 준비) — 콘솔이 `setup_check.band` 를 꽂는다(ui 는 그 모듈을 import 하지
-# 않는다, 토큰 원천과 같은 꼴). 개인 모드에서는 부르지도 않는다 — `page()` 출력이 글자 하나까지 같아야 한다.
+# 머리 띠 자리(이슈 #1267 T5 — 발사 준비에서 시작) — 콘솔이 원천을 꽂는다(ui 는 그 모듈을 import 하지 않는다,
+# 토큰 원천과 같은 꼴). 자리는 모드를 보지 않는다(이슈 #2294 판 B 2.5): 원천이 꽂혀 있고 크롬 화면이면 부른다.
+# 지금은 원천이 비어 있어 개인 `page()` 출력은 글자 하나까지 같다. 판 D 의 판 비교 띠(`teamver.band`)가 이 자리를 쓴다.
 _BAND_SOURCE = None
 
 
@@ -464,7 +465,7 @@ def set_band_source(fn):
     _BAND_SOURCE = fn
 
 
-def _team_band(active):
+def _band(active):
     """띠 HTML — 원천이 없거나 실패하면 빈 값(띠 때문에 화면이 깨지지 않는다)."""
     if _BAND_SOURCE is None:
         return ""
@@ -647,15 +648,12 @@ SHEET_JS = _web("sheet.js")
 
 
 BRAND = "관제소"
-# 팀 모드 이름(이슈 #1263) — 두 콘솔이 탭·작업 표시줄에서 같은 이름이라 구분이 안 됐다.
-# 「팀」을 **앞에** 붙인다: 탭이 좁아지면 뒤부터 잘린다. 개인 이름은 손에 익은 그대로 둔다.
-TEAM_BRAND = "팀 관제소"
 
 
 def brand():
-    """화면에 내는 이름 — 모드로 갈린다. `BRAND` 상수는 「탭에 화면 이름을 안 붙인다」는
+    """화면에 내는 이름. `BRAND` 상수는 「탭에 화면 이름을 안 붙인다」는
     표식으로도 쓰인다(`page(BRAND, …)`)."""
-    return TEAM_BRAND if config.is_team() else BRAND
+    return BRAND
 
 # "대기함" 탭은 2026-08-07 트랙 카드로 통합돼 뺐다 — 트랙이 "답변 대기"라고 말하는
 # 화면과 답을 넣는 화면이 갈라져 있으면, 카드가 소비된 뒤 "needs_input 인데 대기함이
@@ -698,9 +696,8 @@ SUBNAV = {
     # 첫 칸은 이슈다 — 맨 `/issues`(차례별), `?view=list`(상태별), `?view=chains`(사슬, 이슈 #1956)가 한 화면의 세 보기다(spec 1113 §4.6, D4).
     # 아이콘 `sync` 는 차례별 보기가 맨 주소일 때(이슈 #1082) 붙은 것을 그대로 둔다. 머지 큐(`/merge`) 항목은
     # 남긴다 — 보기 칩에서 뺀 것이 데스크톱에서 가는 길이고, g 묶음 키와 test_keys 의 화면 전수 대조가 건다.
-    # 대화(`/sessions`, 이슈 #2348)는 개인 모드에서 이슈 바로 뒤 둘째 칸이다 — 세션 목록이 대화 목록이 됐고(옛 이름 「세션」),
-    # 이슈 바로 옆이 사람이 대화를 이어 가는 자리다. 팀 모드는 이 칸을 서브탭에서 빼고 드로어 꼬리에 옛 「세션」으로만 둔다
-    # (`_mode_items`·`DRAWER_EXTRA`) — 팀 메뉴는 이 판이 건드리지 않는다.
+    # 대화(`/sessions`, 이슈 #2348)는 이슈 바로 뒤 둘째 칸이다 — 세션 목록이 대화 목록이 됐고(옛 이름 「세션」),
+    # 이슈 바로 옆이 사람이 대화를 이어 가는 자리다.
     "/issues": (("/issues", "이슈", "sync"),
                 ("/sessions", "대화", "forum"),
                 ("/plan", "일정", "schedule"),
@@ -720,19 +717,14 @@ SUBNAV = {
                 ("/code", "코드", "difference"),
                 ("/live", "관전", "remove_red_eye"),
                 # DB 플러그인은 `after="/live"` 로 관전 뒤에 든다.
-                ("/roadmap", "로드맵", "area_chart"),
-                ("/projects", "프로젝트", "label_outline"),
-                # 최근 처리(`/recent`, 이슈 #477 4항)는 **줄 끝**이다. 위 주석
-                # 셋이 말하는 인접 계약(달력-일정 #142 · 머지 큐-코드 · 코드-관전)
-                # 이 전부 이 줄 안에 있어서, 가운데 끼우면 그중 하나가 깨진다.
-                # 끝이면 아무 짝도 안 가른다 — 그리고 이 화면은 "다 끝난 것을
-                # 훑는" 화면이라 줄 끝이 뜻으로도 맞다.
-                ("/recent", "최근 처리", "check_circle")),
+                # 프로젝트(`/projects`)는 메뉴 칸이 없다(이슈 #2348 판 2) — 검색 창과 상세 머리로 들어간다. 주소는 살고
+                # 켜짐 묶음은 아래 `GROUP` 이 따로 쥔다. 최근 처리(`/recent`)는 처리된 순으로 흡수됐다(`console.ABSORBED`).
+                ("/roadmap", "로드맵", "area_chart")),
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수됐다. 회의록(`/meetings`)은
     # 플러그인 메뉴로 맨 앞에 든다(판 E) — 끈 설치에서는 하단 탭 「기록」이 `/docs` 로 간다.
     "/docs": (("/docs", "문서", "description"),),
-    # 인박스 그룹 — 알림·비서가 그 밑으로 온다(비서는 하단탭에서 내려왔다). 비서(`/assist`)와
-    # 채팅(`/chat`)은 google 플러그인 메뉴로 알림 뒤에 그 순서로 든다(판 G).
+    # 인박스 그룹 — 알림·비서가 그 밑으로 온다(비서는 하단탭에서 내려왔다). 비서(`/assist`)는
+    # google 플러그인 메뉴로 알림 뒤에 든다(판 G). 채팅 칸은 없다 — 방 화면은 비서 아래 `/assist/chat` 이다(#2348).
     # 할 일(`/todos`, 이슈 #1478)은 리포트 「당신이 할 일」이 쌓이는 사람 몫 목록이다 — 알림이 지나가는 것이라면
     # 이쪽은 「했다」를 누를 때까지 남는다.
     "/inbox": (("/inbox", "인박스", "inbox"),
@@ -752,18 +744,6 @@ SUBNAV = {
 # 보고 지우게 된다.
 PERSONAL_ONLY = frozenset({"/todos"})
 
-
-def _mode_items(items):
-    """팀 모드면 개인 전용 화면과 드로어 꼬리 화면(`DRAWER_EXTRA`)을 뺀 항목, 개인 모드면 그대로.
-
-    꼬리 화면을 빼는 것은 `/sessions` 가 개인 모드에서만 서브탭 둘째 칸(「대화」)이기 때문이다 — 팀 모드는 그 칸이 서브탭에
-    없고 `drawer_items` 가 끝에 「세션」으로 붙인다(이슈 #2348)."""
-    if not config.is_team():
-        return list(items)
-    tail = {p for extra in DRAWER_EXTRA.values() for p, _l, _i in extra}
-    return [x for x in items if x[0] not in PERSONAL_ONLY and x[0] not in tail]
-
-
 # 하위 경로 → 상위 탭. 페이지는 자기 그룹을 알 필요가 없다(active 만 넘긴다).
 # **DRAWER_EXTRA 도 여기 든다**(이슈 #412 M4) — 안 들면 그 화면의 `active` 가
 # GROUP 밖이라 하단 탭이 아무것도 안 켜지고(test_gitlog·test_ai_sessions 가
@@ -773,6 +753,8 @@ def _mode_items(items):
 GROUP = {path: path for path, _l, _i in NAV}
 GROUP.update({path: group for group, items in SUBNAV.items()
               for path, _label, _ic in items})
+# 메뉴 칸이 없는 화면의 켜짐 묶음(이슈 #2348 판 2) — 프로젝트 화면은 이슈 묶음을 켠다.
+GROUP["/projects"] = "/issues"
 
 # `g` 코드 화면 이동 글자의 공장값(이슈 #349) — 경로는 `drawer_items()` 가 내는
 # 것(NAV·SUBNAV·**DRAWER_EXTRA**)이고, **레일에 서는 화면을 늘리면 여기 글자도
@@ -793,7 +775,8 @@ HOTKEY_DEFAULTS = {
     "/code": "v", "/live": "w",
     # 세션 목록(#1024)은 `.` — 소문자는 다 찼다(EXT_HOTKEY_DEFAULTS 가 j·k·x, 플러그인이 e·q·t).
     "/sessions": ".",
-    "/roadmap": "r", "/projects": "o", "/recent": "a",
+    # 프로젝트·최근 처리가 메뉴에서 빠지며 놓은 `o`·`a` 는 다른 칸에 다시 주지 않는다(이슈 #2348 판 2).
+    "/roadmap": "r",
     "/docs": "d",
     # 할 일(#1478)은 `3` — 소문자는 다 찼다(사이트 바로가기가 k 를 쓴다). 인박스 묶음의 셋째 칸이다.
     "/inbox": "n", "/notifications": "l", "/todos": "3",
@@ -810,7 +793,7 @@ _HK = {"map": dict(HOTKEY_DEFAULTS), "on": True, "promo": True}
 
 
 def hotkeys():
-    """경로→글자. 없는 경로는 배지·코드 대상이 아니다. 팀 모드는 요청의 사람 몫이 먼저다(`bind_request_hotkeys`)."""
+    """경로→글자. 없는 경로는 배지·코드 대상이 아니다. 요청의 사람 몫이 덮여 있으면 그것이 먼저다(`bind_request_hotkeys`)."""
     mine = getattr(_REQ, "hk", None)
     return mine["map"] if mine else _HK["map"]
 
@@ -1097,11 +1080,11 @@ def group_root(gpath):
     return items[0][0] if items else gpath
 
 
-def nav(active, menu=None):
-    """하단 탭. 하위 경로(/ai 등)를 보고 있어도 그 그룹 탭(기록)이 켜진다. 팀 모드와 개인 접힌 메뉴는 `_team_nav`
+def nav(active):
+    """하단 탭. 하위 경로(/ai 등)를 보고 있어도 그 그룹 탭(기록)이 켜진다. 개인 접힌 메뉴는 `_team_nav`
     (이슈 #1346·#1647)."""
     if folded():
-        return _team_nav(active, menu)
+        return _team_nav(active)
     cur = GROUP.get(active, active)
     items = "".join(
         f'<a href="{esc(addr(group_root(path)))}" class="{"on" if path == cur else ""}">'
@@ -1127,12 +1110,12 @@ def _subchip(path, label, active):
 
 
 def subnav(active):
-    """현재 경로가 속한 그룹의 2단 탭. 그룹이 없거나 서브탭이 없으면 빈 문자열. 팀 모드와 개인 접힌 메뉴는
+    """현재 경로가 속한 그룹의 2단 탭. 그룹이 없거나 서브탭이 없으면 빈 문자열. 개인 접힌 메뉴는
     `_team_subnav`(이슈 #1346·#1647)."""
     if folded():
         return _team_subnav(active)
     group = GROUP.get(active)
-    items = SUBNAV.get(group)
+    items = SUBNAV.get(group, ())
     if not items:
         return ""
     # 아이콘 열은 안 그린다 — 칩 띠는 글자만으로 서는 좁은 줄이고, 아이콘이
@@ -1145,12 +1128,10 @@ def subnav(active):
 
 # 드로어 꼬리에 싣는 추가 화면(이슈 #140) — 하단 탭·서브탭엔 없지만 드로어의 "전 화면" 계약엔 들어야 하는 경로.
 #
-# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 개인 모드에서는 이 화면이 `SUBNAV["/issues"]` 의 둘째 칸 「대화」로 서고
-# (이슈 #2348), 여기 한 줄은 **팀 모드에서만** 선다(개인 모드에선 `drawer_items` 의 dedupe 가 접는다) — 팀 서브탭엔 그 칸이 없고(`_mode_items` 가 뺀다) `drawer_items` 가
-# 그룹 절 끝에 옛 라벨 「세션」으로 붙인다. 주소·`?s=` 찾기·단축키 `g .`·`/sessions/launch` 는 두 모드 같고, 폰 메뉴
-# 시트는 드로어 DOM 을 읽으니 거기도 남는다. 팀 메뉴가 글자 그대로 같다는 약속은 `test_team_menu_golden` 이 진다.
+# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 이 화면은 `SUBNAV["/issues"]` 의 둘째 칸 「대화」로 서고(이슈 #2348),
+# 여기 한 줄은 `drawer_items` 의 dedupe 가 접는다(팀 모드에서 꼬리 「세션」으로 서던 자리 — 팀 모드는 이슈 #2294 판 B 가 걷었다).
 #
-# 서브탭에 있는 경로를 여기 겹쳐 두지 마라(팀 모드의 `_mode_items` 가 겹침을 빼 주는 `/sessions` 만 예외다) — 한 경로에
+# 서브탭에 있는 경로를 여기 겹쳐 두지 마라(위 `/sessions` 만 예외다) — 한 경로에
 # 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다
 # (SUBNAV "머지큐" vs 여기 "머지 큐", #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
 DRAWER_EXTRA = {"/issues": (("/sessions", "세션", "hourglass_top"),)}
@@ -1324,7 +1305,7 @@ def drawer_items(gpath, glabel, gic=""):
 
     `gic` 는 서브탭 없는 그룹의 대표 항목이 쓸 아이콘이다(이슈 #522) — 안 주면
     빈 문자열이라 `_ditem` 이 아이콘 없이 그린다(종전과 같은 출력)."""
-    items = _mode_items(SUBNAV.get(gpath, ()))
+    items = list(SUBNAV.get(gpath, ()))
     if not items and DRAWER_EXTRA.get(gpath):
         # 서브탭 없는 그룹에 추가 화면이 붙으면 그룹 대표도 절 안에 선다 —
         # extra 를 여기서 안 합치면 "전 화면 수록" 계약 함수가 항목을
@@ -1334,7 +1315,7 @@ def drawer_items(gpath, glabel, gic=""):
     return items + [x for x in DRAWER_EXTRA.get(gpath, ()) if x[0] not in seen]
 
 
-def drawer(active, menu=None):
+def drawer(active):
     """전 화면 드로어(이슈 #140) — 좌상단 메뉴가 여는 본체.
 
     항목은 NAV·SUBNAV 를 **그대로 순회**해 만든다(+DRAWER_EXTRA). 별도 목록을
@@ -1342,11 +1323,10 @@ def drawer(active, menu=None):
     재발한다 — 새 화면을 SUBNAV 에 올리면 드로어에는 저절로 실린다. 검색은
     어느 그룹에도 안 속하므로(이슈 #68 1항) 맨 끝에 홀로 선다.
 
-    팀 모드는 `_team_drawer` 가 그린다(이슈 #1346) — 같은 모집단을 첫 단계 표로 접는다. `menu` 는 팀 모드의
-    아이디·내 몫 개수(`_team_menu`)이고 개인 모드에서는 읽지 않는다. 개인 모드에서 내 메뉴에 서는 칸이 있으면
-    (`folded()`, 이슈 #1647) 같은 `_team_drawer` 가 개인 값으로 그린다."""
+    내 메뉴에 서는 칸이 있으면(`folded()`, 이슈 #1647) `_team_drawer` 가 같은 모집단을 첫 단계로 접어 그린다
+    (이름은 이 그림을 처음 지은 팀 메뉴 이슈 #1346 에서 왔다)."""
     if folded():
-        return _team_drawer(active, menu)
+        return _team_drawer(active)
     out = []
     for gpath, glabel, gic in NAV:
         items = drawer_items(gpath, glabel, gic)
@@ -1427,17 +1407,15 @@ def compose_hint(verb, own_send=False):
             f'<span class="ch-in">{send}<kbd>Esc</kbd> 칸에서 나가기</span></span>')
 
 
-# ── 팀 모드 메뉴(이슈 #1346 설계, 구현 #1350) ──────────────────────────────────────
-# 「모드별 첫 단계 경로 목록」 — 표는 이것 하나다(결정 1·12·16). 팀 모드 메뉴의 모든 입구(하단 탭·레일·드로어·서브탭·
-# 앱 바로가기·`/keys`·팔레트 빈 입력·`/infra` 화면 카드)가 이 표와 기존 모집단(`NAV`·`SUBNAV`·`DRAWER_EXTRA`·`GROUP`)
-# 에서 파생된다. 표의 개인 값은 비어 있다 — 개인 값은 표가 아니라 내 메뉴 캐시(`_MINE`, #1647)에서 온다.
-# `NAV` 를 이 넷으로 바꾸지 않는 까닭: `hotkeys.screens()`·팔레트·g 배지가 `NAV` 의 묶음마다 `drawer_items()` 를
-# 돌아서, 바꾸면 그 모집단이 무너진다(#412 M4). 첫 단계 표가 바꾸는 것은 순서와 머리뿐이다.
-FIRST_TIER = {"team": ("/", "/issues", "/decisions", "/merge"), "personal": ()}
+# ── 접힌 메뉴(이슈 #1346 설계, 구현 #1350 — 개인 내 메뉴 #1647 가 물려받았다) ─────────────────────
+# 접힌 메뉴의 모든 입구(하단 탭·레일·드로어·서브탭·앱 바로가기·`/keys`·팔레트 빈 입력·`/infra` 화면 카드)가 내 메뉴 캐시
+# (`_MINE`)와 기존 모집단(`NAV`·`SUBNAV`·`DRAWER_EXTRA`·`GROUP`)에서 파생된다.
+# `NAV` 를 첫 단으로 바꾸지 않는 까닭: `hotkeys.screens()`·팔레트·g 배지가 `NAV` 의 묶음마다 `drawer_items()` 를
+# 돌아서, 바꾸면 그 모집단이 무너진다(#412 M4). 첫 단이 바꾸는 것은 순서와 머리뿐이다.
 
 # 개인 모드 「내 메뉴」(이슈 #1647 설계 6.3) — 고른 화면 경로 튜플. DB 를 안 여는 `page()` 가 읽는 프로세스 캐시이고,
 # 정본은 `setting` 표의 `menu.mine` 한 행이다(`mymenu.py` 가 기동·저장 때 `set_mine` 으로 갈아 끼운다).
-# 튜플을 한 번에 대입하므로 여러 스레드가 읽어도 반쯤 바뀐 값이 없다. `FIRST_TIER["personal"]` 표는 빈 값 그대로다.
+# 튜플을 한 번에 대입하므로 여러 스레드가 읽어도 반쯤 바뀐 값이 없다.
 _MINE = ()
 
 
@@ -1447,14 +1425,13 @@ def set_mine(paths):
     않는다 — 이미 그린 화면과 배포 게이트(`bin/deploy-console`)가 옛 주소를 두드린다."""
     global _MINE, MANIFEST, MANIFEST_URL
     _MINE = tuple(dict.fromkeys(p for p in paths if isinstance(p, str)))
-    MANIFEST = manifest(config.BASE_PATH, config.is_team())
+    MANIFEST = manifest(config.BASE_PATH)
     MANIFEST_URL = _register_manifest(MANIFEST)
 
 
 def first_tier():
-    """지금 모드의 첫 단계 경로 — 부를 때 모드를 읽는다(`config.is_team()`). 팀은 표, 개인은 내 메뉴 캐시(`_MINE`,
-    이슈 #1647 — 빈 튜플이면 지금 메뉴와 같다)."""
-    return FIRST_TIER["team"] if config.is_team() else _MINE
+    """첫 단계 경로 — 내 메뉴 캐시(`_MINE`, 이슈 #1647 — 빈 튜플이면 지금 메뉴와 같다)."""
+    return _MINE
 
 
 def _fold_rows():
@@ -1483,9 +1460,8 @@ def _mine_first():
 
 
 def folded():
-    """메뉴가 접힌 꼴(첫 단 + 「도구 모두」)인가 — 팀 모드이거나, 개인 모드이면서 내 메뉴에 서는 칸이 하나 이상일 때
-    (이슈 #1647 설계 6.1). 고른 칸이 모두 꺼진 화면이면 거짓이고 메뉴는 지금 모양이다."""
-    return config.is_team() or bool(_mine_first())
+    """메뉴가 접힌 꼴(첫 단 + 「도구 모두」)인가 — 내 메뉴에 서는 칸이 하나 이상일 때(이슈 #1647 설계 6.1). 고른 칸이 모두 꺼진 화면이면 거짓이고 메뉴는 지금 모양이다."""
+    return bool(_mine_first())
 
 
 def fold_layout():
@@ -1493,24 +1469,19 @@ def fold_layout():
     팔레트 꼬리가 이 함수를 같이 쓴다.
 
     - 첫 단계: [(경로, 라벨, 아이콘)] 첫 단계 표 순서. 라벨·아이콘은 모집단(`drawer_items`)의 그 화면 값이다.
-    - 머리 없는 칸: 지금 묶음 순서에서 첫 단계 화면을 뺀 뒤, 머리 이름이 첫 단계 줄 이름과 같은 묶음(팀 모드에서는
-      「지금」)에 남은 칸 — 그 머리는 빼고 칸만 맨 앞에 선다(맡길 거리). 팀 모드에서만 모인다 — 개인 접힌 메뉴는
-      첫 단 줄과 이름이 같은 묶음 머리도 남기므로 늘 빈 값이다(이슈 #1647 판단 21).
+    - 머리 없는 칸: 늘 빈 목록이다. 첫 단 줄과 이름이 같은 묶음의 머리를 떼던 규칙은 팀 메뉴 몫이었고, 개인 접힌
+      메뉴는 그 머리도 남긴다(이슈 #1647 판단 21). 부르는 쪽의 꼴을 지키려고 자리만 남겼다.
     - 묶음: [(그룹 경로, 그룹 라벨, 그룹 아이콘, [칸…])] 지금 묶음 이름·순서 그대로, 첫 단계 화면을 뺀 칸. 칸이 다 빠진
       묶음은 없다."""
     tier = first_tier()
     rows, by_path = _fold_rows()
     first = [by_path[p] for p in tier if p in by_path]
-    names = {lb for _p, lb, _i in first}
     loose, groups = [], []
     for gpath, glabel, gic, items in rows:
         rest = [x for x in items if x[0] not in tier]
         if not rest:
             continue
-        if glabel in names and config.is_team():
-            loose.extend(rest)
-        else:
-            groups.append((gpath, glabel, gic, rest))
+        groups.append((gpath, glabel, gic, rest))
     return first, loose, groups
 
 
@@ -1520,62 +1491,6 @@ def fold_screens():
     first, loose, groups = fold_layout()
     return ([(p, lb, "", True) for p, lb, _i in first] + [(p, lb, "", False) for p, lb, _i in loose]
             + [(p, lb, glabel, False) for _g, glabel, _gi, items in groups for p, lb, _i in items])
-
-
-# 팀 모드 메뉴의 사람 몫(결정 8·24·29~48) — 콘솔이 원천을 꽂는다(`set_band_source` 와 같은 꼴, ui 는 DB 를 열지
-# 않는다). 원천은 `{"login","role","csrf","at","counts":{"/decisions":{...},"/merge":{...}}}` 나 None(쿠키로 로그인한
-# 사람이 아니면 — 그리지 않는다)을 낸다. 셈 실패는 칸마다 `{"n": None}` 이다.
-_MENU_SOURCE = None
-ROLE_LABEL = {"admin": "관리자", "member": "멤버"}
-COUNT_PATHS = ("/decisions", "/merge")
-
-
-def set_menu_source(fn):
-    global _MENU_SOURCE
-    _MENU_SOURCE = fn
-
-
-def _team_menu():
-    """원천의 값 — 원천이 없거나 실패하면 None(메뉴 때문에 화면이 깨지지 않는다)."""
-    if _MENU_SOURCE is None:
-        return None
-    try:
-        return _MENU_SOURCE()
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _count_text(n):
-    return "99+" if n >= 100 else str(n)
-
-
-def _count_tail(path, menu):
-    """첫 단계 칸 끝의 내 몫 개수(결정 31~38·43·48) — 숨은 글 + `aria-hidden` 알약. 0·원천 없음은 빈 값.
-    결정·머지 큐 두 칸에만 선다(결정 24·32·49 — 「지금」·이슈 칸에는 달지 않는다)."""
-    if path not in COUNT_PATHS:
-        return ""
-    c = ((menu or {}).get("counts") or {}).get(path)
-    if not c:
-        return ""
-    at = (menu or {}).get("at", "")
-    what = "결정" if path == "/decisions" else "머지"
-    screen = "결정 화면" if path == "/decisions" else "머지 큐 화면"
-    n = c.get("n")
-    if n is None:
-        title = f"내 몫 {what}{'을' if what == '결정' else '를'} 못 셌다 · {at} 기준 — {screen}에서 직접 본다"
-        return (f'<span class="srlive"> — 내 몫을 못 셌다</span>'
-                f'<span class="badge mcnt" aria-hidden="true" title="{esc(title)}">—</span>')
-    if not n:
-        return ""
-    if path == "/merge":
-        parts = f"실패 {c.get('fail', 0)} · 승인 대기 {c.get('wait', 0)}"
-        if c.get("team") is not None:
-            parts += f" · 팀 큐 승인 {c['team']}"
-        title = f"내 몫 머지 {n}건({parts}) · {at} 기준"
-    else:
-        title = f"내 몫 결정 {n}건 · {at} 기준"
-    return (f'<span class="srlive"> — 내 몫 {n}건</span>'
-            f'<span class="badge mcnt" aria-hidden="true" title="{esc(title)}">{_count_text(n)}</span>')
 
 
 def _tditem(path, label, active, ic="", *, sub=False, tool=False, quick=False, tail="", edit=False):
@@ -1592,35 +1507,21 @@ def _tditem(path, label, active, ic="", *, sub=False, tool=False, quick=False, t
     return f'<a class="{cls}{on}" href="{esc(addr(path))}"{attrs}>{ic_html}{esc(label)}{tail}</a>'
 
 
-def _team_me(menu):
-    """아이디 · 역할 줄과 로그아웃(결정 8) — 쿠키로 로그인한 사람에게만. 못 읽었으면 빈 값."""
-    if not menu or not menu.get("login"):
-        return ""
-    role = ROLE_LABEL.get(menu.get("role", ""), "")
-    who = f'<b>{esc(menu["login"])}</b>' + (f" · {esc(role)}" if role else "")
-    return (f'<div class="dme"><span class="dmeid">{who}</span>'
-            f'<form method="post" action="{base()}/logout" class="dmeout">'
-            f'{hidden("token", menu.get("csrf", ""))}'
-            '<button type="submit">로그아웃</button></form></div>')
-
-
-def _team_drawer(active, menu):
-    """팀 레일·드로어(결정 2·3·8·17·44·46) — 첫 단계 넷과 개수, 「도구 모두」, 그 안의 맡길 거리·묶음·검색·바로가기,
-    맨 아래 아이디 줄. 「도구 모두」 안의 줄과 묶음 머리는 `aside.drawer` 의 **직계 자식**이다 — 폰 시트의
+def _team_drawer(active):
+    """접힌 레일·드로어(이슈 #1346 결정 2·3·17·46) — 첫 단, 「도구 모두」, 그 안의 묶음·검색·바로가기와 끝 줄
+    「내 메뉴 고치기」. 「도구 모두」 안의 줄과 묶음 머리는 `aside.drawer` 의 **직계 자식**이다 — 폰 시트의
     `readMenu` 가 직계 자식만 돈다(관문 2회차 답 7). 펼침 단추(1180px 이상)와 묶음 머리 글(1180px 미만 드로어)을
     같은 HTML 에 두고 CSS 가 하나만 보인다.
 
-    개인 접힌 메뉴(이슈 #1647 설계 6.4)도 이 함수가 그린다 — 첫 단은 내 메뉴, 묶음 머리 글은 「~ 묶음」, 바로가기 뒤에
-    끝 줄 「내 메뉴 고치기」(`/settings/menu`)가 선다. 개수 꼬리와 아이디 줄은 개인에 원천이 없어 빈 값이다."""
-    team = config.is_team()
+    첫 단은 내 메뉴(이슈 #1647 설계 6.4), 묶음 머리 글은 「~ 묶음」이다."""
     first, loose, groups = fold_layout()
-    out = [_tditem(p, lb, active, ic, tail=_count_tail(p, menu)) for p, lb, ic in first]
+    out = [_tditem(p, lb, active, ic) for p, lb, ic in first]
     out.append('<button class="dtools" type="button" aria-expanded="false">'
                f'{icon("expand_more")} 도구 모두</button><div class="dtoolsh">도구 모두</div>')
     out.extend(_tditem(p, lb, active, ic, sub=True, tool=True, quick=True) for p, lb, ic in loose)
     for gpath, glabel, _gic, items in groups:
         # 접힘 안의 묶음 머리는 글자만(시안 3 토큰 계획 — 「기록」 mic 은 회의록 몫인데 팀 모드엔 회의록이 없다).
-        head = glabel if team else f"{glabel} 묶음"
+        head = f"{glabel} 묶음"
         out.append(f'<div class="dsect tfold" data-g="{esc(addr(gpath))}">{esc(head)}</div>')
         out.extend(_tditem(p, lb, active, ic, sub=True, tool=True) for p, lb, ic in items)
     out.append(_tditem("/search", "검색", active, "search", sub=True, tool=True, quick=True))
@@ -1632,13 +1533,11 @@ def _team_drawer(active, menu):
         hk_attr = f' data-hk="{esc(ch)}"' if ch else ""
         out.append(f'<a class="ditem sub tfold" href="{esc(addr(url))}" target="_blank" '
                    f'rel="noopener"{hk_attr}>{esc(label)}</a>')
-    if not team:
-        out.append(_tditem("/settings/menu", "내 메뉴 고치기", active, "edit", sub=True, tool=True, edit=True))
-    out.append(_team_me(menu))
+    out.append(_tditem("/settings/menu", "내 메뉴 고치기", active, "edit", sub=True, tool=True, edit=True))
     return _drawer_wrap(out)
 
 
-def _team_nav(active, menu):
+def _team_nav(active):
     """팀 하단 탭(결정 5·21·31) — 첫 단계 넷과 주소 없는 「메뉴」 칸. 「메뉴」는 드로어 토글의 label 이라 스크립트
     없이도 드로어를 연다(폰에서는 시트 스크립트가 가로채 메뉴 시트를 연다). 접힌 화면(메뉴 안, 첫 단계 밖)에서는
     「메뉴」가 켜지고, 메뉴 밖 주소에서는 아무것도 켜지지 않는다.
@@ -1646,16 +1545,12 @@ def _team_nav(active, menu):
     개인 접힌 메뉴(이슈 #1647 판단 26·68)는 서는 고른 칸의 앞 넷만 싣고, 다섯째부터의 고른 화면과 `/settings/menu` 에서도
     「메뉴」가 켜진다."""
     first, _loose, _groups = fold_layout()
-    if config.is_team():
-        tier = {p for p, _l, _i in first}
-        menu_on = active not in tier and (active in GROUP or active == "/search")
-    else:
-        first = first[:4]
-        tier = {p for p, _l, _i in first}
-        menu_on = active not in tier and (active in GROUP or active in ("/search", "/settings/menu"))
+    first = first[:4]
+    tier = {p for p, _l, _i in first}
+    menu_on = active not in tier and (active in GROUP or active in ("/search", "/settings/menu"))
     cells = "".join(
         f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}">'
-        f'<span class="ic msr">{esc(ic)}</span>{esc(lb)}{_count_tail(p, menu)}</a>'
+        f'<span class="ic msr">{esc(ic)}</span>{esc(lb)}</a>'
         for p, lb, ic in first)
     cells += (f'<label class="nmenu{" on" if menu_on else ""}" for="mtog">'
               '<span class="ic msr">menu</span>메뉴</label>')
@@ -1667,7 +1562,7 @@ def _team_subnav(active):
     tier = set(first_tier())
     if active in tier:
         return ""
-    items = [x for x in _mode_items(SUBNAV.get(GROUP.get(active), ())) if x[0] not in tier]
+    items = [x for x in SUBNAV.get(GROUP.get(active), ()) if x[0] not in tier]
     if len(items) < 2:
         return ""
     out = "".join(_subchip(path, label, active) for path, label, _ic in items)
@@ -1759,9 +1654,9 @@ NAVFOLD_BOOT_URL = _register_asset("navfold", "js", _JS_CTYPE, NAVFOLD_BOOT_JS)
 # 키 표 하나(이슈 #2345 판단 18) — 겹침·툴팁이 읽는 표를 키 스크립트 앞에 싣는다. 내용주소 자산이라 표가 바뀌면 주소도 바뀐다.
 KEYS_JS_URL = _register_asset("keys", "js", _JS_CTYPE,
                               "window._WDKEYS=" + keytable.as_json() + ";\n;\n" + KEYS_JS)
-# 팀 모드 메뉴 자산(이슈 #1346 결정 12 — 스펙 5.2 (나)) — 팀 모드 화면(크롬 켬)에만 싣는다. 개인 화면은 이 셋을 안
-# 부르므로 개인 HTML 이 그대로다. 팀 전용 규칙은 모두 `html.team` 아래다.
-#   TEAM_CSS     — 「도구 모두」 접기·내 몫 개수·아이디 줄·하단 탭 「메뉴」 칸의 모양.
+# 접힌 메뉴 자산(이슈 #1346 결정 12 — 이름은 팀 메뉴에서 왔다) — 내 메뉴가 접힌 화면(크롬 켬, `html.mine`)에만 싣는다.
+# 접히지 않은 개인 화면은 이 셋을 안 부르므로 HTML 이 그대로다.
+#   TEAM_CSS     — 「도구 모두」 접기·하단 탭 「메뉴」 칸의 모양.
 #   TEAM_BOOT_JS — 펼침 기억(`wd.navtools`)을 첫 그리기 전에 `html.navtools` 로 붙인다(NAVFOLD_BOOT_JS 와 같은 자리).
 #   TEAM_MENU_JS — 「도구 모두」 단추(펼침·접힌 레일에서 레일을 펴며 펼침), `/keys` 「도구 모두」 의 주소 조각 펼침.
 TEAM_CSS = _web("team.css")
@@ -1802,35 +1697,25 @@ def add_page_script(stem, text):
 ICON_PNG_192 = "/assets/console-icon-192.png"
 ICON_PNG_512 = "/assets/console-icon-512.png"
 ICON_SVG = "/assets/console-icon.svg"
-# 팀 모드 아이콘(이슈 #1263) — 같은 레이더를 청록 바탕에 얹었다. 개인 콘솔과 가르는 일은
-# **바탕색**이 한다: 「팀」 배지를 붙인 시안은 16px 탭 아이콘에서 글자가 점 하나로 뭉갰다.
-TEAM_ICON_PNG_192 = "/assets/console-icon-team-192.png"
-TEAM_ICON_PNG_512 = "/assets/console-icon-team-512.png"
-TEAM_ICON_SVG = "/assets/console-icon-team.svg"
-# 앱 창 제목줄 색(head 의 theme-color) — (라이트, 다크). 팀은 아이콘과 같은 청록 계열이라
-# 창 띠만 봐도 어느 콘솔인지 갈린다.
+# 앱 창 제목줄 색(head 의 theme-color) — (라이트, 다크).
 THEME_COLORS = ("#f6f7f9", "#0f1216")
-TEAM_THEME_COLORS = ("#ccfbf1", "#134e4a")
 
 
-def icons(team):
-    """(svg, png192, png512) — 모드별 앱 아이콘 경로."""
-    if team:
-        return TEAM_ICON_SVG, TEAM_ICON_PNG_192, TEAM_ICON_PNG_512
+def icons():
+    """(svg, png192, png512) — 앱 아이콘 경로."""
     return ICON_SVG, ICON_PNG_192, ICON_PNG_512
 
 
-def manifest(base, team=False):
+def manifest(base):
     """앱 설치 정보(PWA manifest) — 시작 주소·범위·아이콘·바로가기 주소에 경로 접두 `base` 를 붙인다(`base` 가 비면
-    종전 글자 그대로). manifest 는 내용주소 자산이라 import 때 한 번 정해진다(`css_with_base` 와 같은 사정).
-    `team` 이면 이름·아이콘·창 색이 팀 것이다(이슈 #1263) — 설치 앱이 작업 표시줄·Alt-Tab 에서 갈린다."""
-    svg, png192, png512 = icons(team)
-    name = TEAM_BRAND if team else BRAND
+    종전 글자 그대로). manifest 는 내용주소 자산이라 import 때 한 번 정해진다(`css_with_base` 와 같은 사정)."""
+    svg, png192, png512 = icons()
+    name = BRAND
     return {
         "id": base + "/",
         "name": name,
         "short_name": name,
-        "description": "이슈·머지 큐·배치·세션을 한 창에서 보는 " + ("팀 허브" if team else "개인 허브"),
+        "description": "이슈·머지 큐·배치·세션을 한 창에서 보는 개인 허브",
         "lang": "ko",
         "start_url": base + "/",
         "scope": base + "/",
@@ -1840,7 +1725,7 @@ def manifest(base, team=False):
         # 실제 테마로 보정한다), 화면이 다크 1급인데다 쓰는 두 머신 다 prefer-dark 라
         # (2026-09-21 실측) 다크 쪽을 고른다.
         "background_color": "#0f1216",
-        "theme_color": (TEAM_THEME_COLORS if team else THEME_COLORS)[1],
+        "theme_color": THEME_COLORS[1],
         "launch_handler": {"client_mode": "navigate-new"},
         "icons": [
             {"src": base + png192, "sizes": "192x192", "type": "image/png"},
@@ -1850,7 +1735,7 @@ def manifest(base, team=False):
         # 앱 아이콘을 우클릭(런처·작업 표시줄)했을 때의 바로가기. **NAV 에서 파생한다** —
         # 같은 목록을 두 곳에 손으로 나열하면 갈린다(ESQD-141). 첫 칸(`/`)은 start_url
         # 과 같은 자리라 뺀다. 개인 접힌 메뉴는 서는 고른 칸에서 `/` 를 뺀 앞 넷이다(이슈 #1647 설계 6.5).
-        "shortcuts": _team_shortcuts(base) if team else _personal_shortcuts(base),
+        "shortcuts": _personal_shortcuts(base),
     }
 
 
@@ -1863,12 +1748,6 @@ def _personal_shortcuts(base):
     return [{"name": label, "url": base + path} for path, label, _ic in NAV if path != "/"]
 
 
-def _team_shortcuts(base):
-    """팀 앱 바로가기(결정 27) — 첫 단계 표에서 `/`(start_url 자리)를 뺀 이슈·결정·머지 큐. 개수는 싣지 않는다."""
-    label = {p: lb for items in SUBNAV.values() for p, lb, _i in items}
-    return [{"name": label.get(p, p), "url": base + p} for p in FIRST_TIER["team"] if p != "/"]
-
-
 def _register_manifest(m):
     """manifest 한 벌을 내용주소 자산으로 등록하고 URL 을 돌려준다 — import 때와 `set_mine` 이 같이 쓴다. JSON 꼴이
     여기 한 곳에만 있어야 0칸 manifest 의 해시가 import 때 것과 같다."""
@@ -1876,7 +1755,7 @@ def _register_manifest(m):
                            json.dumps(m, ensure_ascii=False, indent=1))
 
 
-MANIFEST = manifest(config.BASE_PATH, config.is_team())
+MANIFEST = manifest(config.BASE_PATH)
 
 MANIFEST_URL = _register_manifest(MANIFEST)
 
@@ -1936,8 +1815,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 탭·북마크 이름은 브랜드로 고정하고(폰에서 이걸로 찾는다), 화면 안 제목은
     # 지금 보고 있는 섹션을 말한다. 둘을 같게 두면 북마크가 "판단 대기함"이 된다.
     tab = brand() if title == BRAND else f"{brand()} · {title}"
-    team = config.is_team()
-    light, dark = TEAM_THEME_COLORS if team else THEME_COLORS
+    light, dark = THEME_COLORS
     # 키보드 층(이슈 #349) — 꺼져 있으면 스크립트 자체를 안 싣는다(스펙 3e 2항).
     # 익히기 알림 끔(#2345 판단 49)은 키 스크립트의 `data-promo="0"` 으로 알린다 — 켬이 기본이라 끔일 때만 단다.
     promo = "" if hotkeys_promo() else ' data-promo="0"'
@@ -2002,34 +1880,28 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).
     top_attr = f' data-recent="{esc(recent)}"' if recent else ""
     # 발사 준비 띠(이슈 #1267 T5)는 서브탭 **뒤**에 선다 — `body > .top + .chips` 인접 계약(서브탭 숨김·폰 칩 띠)을
-    # 안 깨려고 `.top` 바로 뒤가 아니다. 팀 모드에서만 부른다.
-    band = _team_band(active) if team and chrome else ""
-    # 팀 모드 메뉴(이슈 #1346) — `<html>` 의 `team` 이 팀 표식이다(스펙 5.2 끝 문단: 부트가 `<body>` 전에 읽는다).
-    # 사람 몫(아이디·개수)은 크롬을 그릴 때 한 번 읽어 드로어와 하단 탭이 같이 쓴다(결정 34 — 요청마다, 캐시 없음).
-    # 개인 모드는 이 줄들이 모두 빈 값이라 출력이 글자 하나까지 같다.
-    menu = _team_menu() if team and chrome else None
-    # 개인 접힌 메뉴(이슈 #1647 설계 6.1)는 `mine` 표식을 달고 팀 메뉴 자산 셋을 함께 싣는다 — 띠·사람 몫·색·아이콘 같은
-    # 팀 정체성은 따라오지 않는다. 내 메뉴에 서는 칸이 없으면 표식도 자산도 없어 출력이 지금과 같다.
-    mine_mark = not team and folded()
+    # 안 깨려고 `.top` 바로 뒤가 아니다. 모드를 보지 않는다 — 원천이 꽂혀 있고 크롬 화면이면 부른다(이슈 #2294).
+    band = _band(active) if chrome else ""
+    # 개인 접힌 메뉴(이슈 #1647 설계 6.1)는 `mine` 표식을 달고 접힌 메뉴 자산 셋(`TEAM_*`)을 함께 싣는다.
+    # 내 메뉴에 서는 칸이 없으면 표식도 자산도 없어 출력이 지금과 같다.
+    mine_mark = folded()
     # 셸 CSS 는 `.top` 바로 뒤 `.chips` 를 서브탭으로 걷고 칠한다(web/shell.css:850-866·1692) — 서브탭 없는 고른 화면에서는
     # 본문 첫 칩 줄(`/issues` 보기 칩·`/decisions` 거르기)이 대신 걷혔다. 빈 자리 표지로 그 자리를 채운다.
-    # 팀 모드는 같은 꼴이지만 결정 5 로 그대로 둔다(이슈 #1647 판 3).
     sub_html = subnav(active) if chrome else ""
     if mine_mark and chrome and not sub_html:
         sub_html = NOSUB
-    html_tag = ('<html lang="ko" class="team">' if team
-                else '<html lang="ko" class="mine">' if mine_mark else '<html lang="ko">')
+    html_tag = '<html lang="ko" class="mine">' if mine_mark else '<html lang="ko">'
     # 머리 검색 단추의 단축키 안내 — 찾기 칸이 선 화면은 `/` 가 그 칸으로 가므로 Shift 두 번만 적는다(결정 31).
     sw_keys = ((" (Shift 두 번)" if findbox else " (/ · Shift 두 번)") if hotkeys_on() else "")
-    team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if (team or mine_mark) and chrome else ""
-    team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if (team or mine_mark) and chrome else ""
-    team_js = f'<script src="{addr(TEAM_MENU_JS_URL)}"></script>' if (team or mine_mark) and chrome else ""
+    team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if mine_mark and chrome else ""
+    team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if mine_mark and chrome else ""
+    team_js = f'<script src="{addr(TEAM_MENU_JS_URL)}"></script>' if mine_mark and chrome else ""
     return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,'
             'viewport-fit=cover">'
             f'{base_head()}<title>{esc(tab)}</title>{meta_refresh}'
             f'<link rel="manifest" href="{addr(MANIFEST_URL)}">'
-            f'<link rel="icon" href="{addr(icons(team)[0])}">'
+            f'<link rel="icon" href="{addr(icons()[0])}">'
             f'<meta name="theme-color" content="{light}"'
             ' media="(prefers-color-scheme:light)">'
             f'<meta name="theme-color" content="{dark}"'
@@ -2048,7 +1920,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 전체를 지나 맨 끝에서야 탭에 잡힌다(실측: Tab 80회 안에 도달조차 못 했다).
             # `~` 계약은 그대로다 — 토글 두 개가 여전히 앞에 있고, `body > .top + .chips`
             # (서브탭)도 인접이 안 깨진다.
-            f'{drawer(active, menu) if chrome else ""}'
+            f'{drawer(active) if chrome else ""}'
             f'<div class="top"{top_attr}>'
             f'{topmenu}'
             f'<h1>{esc(title)}</h1>{sub}'
@@ -2068,7 +1940,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'{tip("파일·코드 이름·이슈·대화를 한 칸에서 찾는다" + sw_keys)}>'
             f'{icon("search")}<span class="tslbl">검색</span>'
             f'{"<kbd>/</kbd>" if hotkeys_on() and not findbox else ""}</a></div>'
-            f'{sub_html}{band}{body}{nav(active, menu) if chrome else ""}'
+            f'{sub_html}{band}{body}{nav(active) if chrome else ""}'
             f'{sheet}'
             # 모든 페이지에 싣는다 — 가드는 폼 있는 화면 전부의 연타 방어고,
             # 로더·토스트 정리는 해당 요소 없는 화면에선 no-op 이다.
@@ -2148,31 +2020,6 @@ def message_page(msg, *, title=BRAND, active=""):
     import 할 수 없는 플러그인도 같은 화면을 낸다(판 B — mangru 이벤트 스트림의 502)."""
     body = f'<div class="card">{esc(msg).replace(chr(10), "<br>")}</div>'
     return page(title, body, active=active)
-
-
-LOGIN_ERROR_TEXT = {
-    "not-allowed": "이 GitHub 계정은 허용 목록에 없다 — 관리자에게 등록을 요청하라.",
-    "github": "GitHub 로그인에 실패했다 — 잠시 뒤 다시 시도하라.",
-}
-
-
-SETUP_HINT = ("아직 로그인할 수 있는 관리자가 없다 — 이 콘솔이 도는 머신의 셸에서 "
-              "<code>watchdog user add &lt;GitHub 아이디&gt; --admin</code> 으로 첫 관리자를 만들어라.")
-
-
-def login_page(err="", next_path="/issues", setup=False):
-    """팀 모드 로그인 화면 — 단추 하나와 사유 한 줄. `next_path` 는 부르는 쪽이 `auth.safe_next` 로 거른
-    앱 경로다(기본 `/issues` 면 쿼리에 싣지 않는다). 사유는 표의 문구만 낸다 — 모르는 값은 글로 안 찍는다."""
-    href = url("/auth/github/start")
-    if next_path and next_path != "/issues":
-        href += "?next=" + urllib.parse.quote(next_path, safe="")
-    msg = LOGIN_ERROR_TEXT.get(err, "")
-    note = f'<p class="meta">{esc(msg)}</p>' if msg else ""
-    if setup:             # 사람이 0 인 팀 콘솔 — 첫 관리자를 만드는 길(상수 문구라 이스케이프하지 않는다)
-        note += f'<p class="meta">{SETUP_HINT}</p>'
-    body = ('<div class="card"><h1>로그인</h1>'
-            f'{note}<p><a class="btn sm" href="{esc(href)}">GitHub 로 로그인</a></p></div>')
-    return page("로그인", body, chrome=False)
 
 
 def not_found_page(path):

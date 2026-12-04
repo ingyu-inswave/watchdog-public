@@ -306,7 +306,7 @@ def _keep(key, ver, rows, cut, nread):
 Pair = collections.namedtuple("Pair", "name match")
 
 PAIR_WINDOW = 5                     # 결정 답·현장 전달 짝의 시각 허용(초)
-# 그 mid 를 든 `[대화]` 로그(`sessionchat._log_line` 꼬리 — held·socket·resume, 팀 모드 `queued #{wid}`). 짝 1 과 짝 5 가
+# 그 mid 를 든 `[대화]` 로그(`sessionchat._log_line` 꼬리 — held·socket·resume, 옛 기록의 `queued #{wid}`). 짝 1 과 짝 5 가
 # 같은 열쇠를 본다.
 _CHAT_LOG_RE = re.compile(r"^\[대화\] .*\((c[0-9a-f]{8}), (socket|resume|held|queued #\d+)\)$")
 _MERGE_WAIT_RE = re.compile(r"^\[머지 대기\] 큐 (\d+) ")
@@ -549,8 +549,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     항목(`items`)은 `{"key", "ms", "kind", …}` — `older`(맨 앞, `next`·`first`) · `fold`(창 앞 보관 지난 실들, `threads`) ·
     `hist`(`ev`) · `attach`(`row`) · `seam`(`th`·`sub`·`text_log`·`cut`·`last_handoff`·`fold`) · `line`(`line`·`sid8`·`fold`) ·
     `bundle`(`lines`·`sid8`·`fold`). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
-    이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3). 팀 모드에서 기록 자리가 없는 실은
-    `session_view` 의 거울 행을 쓴다(판정 C18). `ttyd` 는 받는 세션 지금 줄의 [답하기]·[터미널] 주소(`issues.resume_href`)가 쓴다.
+    이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3). `ttyd` 는 받는 세션 지금 줄의 [답하기]·[터미널] 주소(`issues.resume_href`)가 쓴다.
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
     「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26)."""
     import fieldstart              # 늦은 import — fieldstart 가 issues 를 import 한다
@@ -605,7 +604,6 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     # 실 — 창 안 실마다 이음매와 세션 줄
     logs_by_id = {lg["id"]: lg for lg in logs}
     last_handoff = next((t for t in reversed(ths) if t["seam"] == "handoff"), None)
-    team = sessionchat._team()
     views, cuts, drawn, seams, last_line, shown = {}, {}, set(), [], {}, set()
 
     def mine_who(c):
@@ -618,25 +616,22 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     for t in win["in"]:
         fold = t["sid8"] if t["seam"] == "commit" and t["batch"] else ""
         cut, lines, sid = None, [], t["sid"]
-        if sid and sid not in drawn and (t["only"] or session) and (t["path"] or team):
+        if sid and sid not in drawn and (t["only"] or session) and t["path"]:
             drawn.add(sid)
-            rows = None
-            if t["path"]:
-                rows, cut = read_rows(t["path"], since_ms=since, full=t is last, start=cursors.get(t["sid8"]))
+            rows, cut = read_rows(t["path"], since_ms=since, full=t is last, start=cursors.get(t["sid8"]))
             v = view(sid, rows, sid == recv)
             if v is not None:
                 views[sid] = v
-                if rows is not None or v.get("mirror"):
+                if rows is not None:
                     nl = v.get("nl") or {}
                     relaying = relay is not None and bool(t["bg"]) and t["bg"] == relay["lease"]["new_bg"]
                     ctx = sessionchat.LogCtx(
                         iid=iid, chats=v["chats"], lads=v["lads"], files=v["files"], alive=v["alive"], keys=keys,
                         now_kind="relay" if relaying else nl.get("kind") or "", relay_n=relay["n"] if relaying else None,
                         now_tool_id=(nl.get("tool") or {}).get("id"), reg=v["reg_rows"],
-                        names=v["names"], is_console=v["is_console"], ctls=v["ctls"], team=v["team"],
+                        names=v["names"], is_console=v["is_console"], ctls=v["ctls"],
                         say_who=SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
-                        # [다 보기]는 기록 자리가 있는 실에만 — 팀 거울로만 그린 실은 `talk/tool` 이 늘 404 다(Task 6 고침 1)
-                        sid=sid if t["path"] else "", sent=reads)
+                        sid=sid, sent=reads)
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
         if cut is not None:

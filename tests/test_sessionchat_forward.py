@@ -5,9 +5,9 @@
 """
 import pytest
 
-import config
 import dispatch
 import issue_file
+import issue_file_view
 import issues
 import peersock
 import sessionchat
@@ -93,13 +93,6 @@ def test_forward_skips_when_socket_file_is_missing(conn):
     res, _ = sessionchat.forward(conn, iid, text="x", lookup=lambda s: _reg(), post=post,
                                  sock_exists=lambda p: False, registry=lambda: [], now=sd.NOW)
     assert res == "skip" and got == []
-
-
-def test_forward_skips_in_team_mode(conn, monkeypatch):
-    iid = _field_issue(conn)
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    got, post = _posts()
-    assert _fwd(conn, iid, post, text="x")[0] == "skip" and got == []
 
 
 def test_forward_socket_failure_logs_one_line(conn):
@@ -191,7 +184,7 @@ def test_handle_log_on_plain_issue_sends_nothing(conn, live_sock):
 def test_upload_forwards_saved_files_from_web_only(conn, live_sock):
     iid = _field_issue(conn)
     tracker.set_src("web", "t")
-    code, _body, loc = issue_file.handle_upload(
+    code, _body, loc = issue_file_view.handle_upload(
         iid, {"note": ["어제 것"]}, [{"filename": "a.log", "data": b"ERR\n"}, {"filename": "e.bin", "data": b""}])
     assert code == 200
     assert len(live_sock) == 1, _logs(conn, iid)
@@ -199,5 +192,5 @@ def test_upload_forwards_saved_files_from_web_only(conn, live_sock):
     fid = tracker.files_for(conn, iid)[0]["id"]
     assert f"- a.log → {issue_file.path_for(iid, fid)}" in body and "e.bin" not in body
     tracker.set_src("cli", "issue-attach")
-    issue_file.handle_upload(iid, {}, [{"filename": "b.log", "data": b"x"}])
+    issue_file_view.handle_upload(iid, {}, [{"filename": "b.log", "data": b"x"}])
     assert len(live_sock) == 1

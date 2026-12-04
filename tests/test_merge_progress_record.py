@@ -3,7 +3,7 @@
 그물의 축: ① 옛 DB 에 두 표가 생긴다(옛 행은 그대로) ② 진짜 `_run_gate_cmd` 로 가짜 게이트를 돌리는 동안 로그 파일·
 단계 사건·평문 `/merge/<id>/log`(부분 표지)가 보이고, 끝나면 최종 파일이 stdout+stderr 이음으로 덮이며 단계 위치가 최종
 파일 기준이다 ③ 시각은 집음 → 게이트 시작 → 게이트 끝 → 끝남 순이고 게이트 시간은 명령이 걸린 만큼이다
-④ 건너뜀·빨강·시한 초과·원격(끝에 한꺼번에) 갈래 ⑤ 팀 모드 실행기(`_COLLECT`)는 쓰지 않는다.
+④ 건너뜀·빨강·시한 초과·원격(끝에 한꺼번에) 갈래.
 """
 import json
 import os
@@ -319,18 +319,6 @@ def test_remote_gate_parses_stages_after_the_fact(conn, claude_gate, monkeypatch
     assert st["pytest"]["result"] == "done" and st["pytest"]["started_at"] is None, "원격은 시각을 모른다"
     assert st["diff-report"]["log_offset"] is not None
     assert _prog(rid)["gate_where"] == "remote"
-
-
-def test_team_executor_collect_writes_nothing(conn, monkeypatch):
-    iid = tracker.create(conn, "이슈", size="M")
-    rid = tracker.merge_req_create(conn, iid, "feature", "초록", repo="edge")
-    token = merge_worker._COLLECT.set(merge_worker._Collect())
-    try:
-        merge_worker._progress_pick(None, rid)
-        merge_worker._progress_gate_start(rid, "edge", "local")
-    finally:
-        merge_worker._COLLECT.reset(token)
-    assert tracker.merge_progress_map(conn, [rid]) == {}
 
 
 def test_gate_env_streams_python_gates():

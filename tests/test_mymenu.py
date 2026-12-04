@@ -9,7 +9,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
-import config
 import console
 import mymenu
 import people
@@ -22,7 +21,6 @@ OFF = "/zz-off"
 
 @pytest.fixture
 def conn(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(ui, "_MINE", ui._MINE)
     monkeypatch.setattr(mymenu, "_PREV", None)
     c = tracker.connect()
@@ -113,18 +111,6 @@ def test_warm_reads_the_row_and_swallows_db_errors(conn, monkeypatch):
         raise sqlite3.OperationalError("db gone")
     monkeypatch.setattr(tracker, "connect", boom)
     assert mymenu.warm() is False and ui._MINE == ()
-
-
-def test_team_mode_never_reads_or_writes(conn, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-
-    def no_pref(*a, **kw):
-        raise AssertionError("팀 모드가 menu.mine 을 읽었다")
-    monkeypatch.setattr(people, "pref_get", no_pref)
-    monkeypatch.setattr(people, "pref_set", no_pref)
-    assert mymenu.warm(conn) is False and ui._MINE == ()
-    with pytest.raises(ValueError):
-        mymenu.save(conn, ["/issues"])
 
 
 def test_set_mine_keeps_strings_once_in_order():

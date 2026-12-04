@@ -233,17 +233,6 @@ def test_card_handoff_head_of_restart_is_the_only_link():
     assert '<span class="cs-k">인계</span>' not in html
 
 
-def test_card_handoff_plain_text_in_team_mode(monkeypatch):
-    """팀 모드는 HANDOFF 화면이 404 라 낱말을 링크 없는 글로 둔다(판단 20)."""
-    import config
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    a, b = _pair()
-    st = _state_for(a, b, kind="idle")
-    st["open"][0]["handoff"] = "/tmp/wt/HANDOFF.md"
-    html = _render(a, b, st)
-    assert "/handoff" not in html and '<span class="cs-k">인계</span> HANDOFF.md</p>' in html
-
-
 def test_card_live_unknown_never_says_broken_and_shows_why_as_is():
     a, b = _pair()
     st = _state_for(a, b, kind="idle")
@@ -664,7 +653,6 @@ def test_handoff_page_renders_md_with_back_link(handoff_repo):
 
 
 def test_handoff_page_status_codes(handoff_repo, monkeypatch):
-    import config
     import fileview
     conn = tracker.connect()
     a = _mk(conn, "없음")
@@ -689,8 +677,6 @@ def test_handoff_page_status_codes(handoff_repo, monkeypatch):
     _handoff(handoff_repo, d, b"\xff\xfe\x00bin")
     code, html = issues.render_handoff(d)
     assert code == 200 and "HANDOFF.md 가 글 파일이 아니라 그리지 않는다" in html
-    monkeypatch.setattr(config, "is_team", lambda: True)                    # 팀 모드는 주소가 없다
-    assert issues.render_handoff(c)[0] == 404
 
 
 _real_find = chain_state.find_handoff

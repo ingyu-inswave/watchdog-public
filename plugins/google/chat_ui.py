@@ -1,4 +1,4 @@
-"""관제소 채팅방 보기(이슈 #605) — `/chat` 화면 전용 CSS·JS.
+"""관제소 채팅방 보기(이슈 #605) — 채팅 방 화면(`/assist/chat`, 옛 `/chat`) 전용 CSS·JS.
 
 `chat.render_page` 가 화면 본문에 `CHAT_CSS`(style 태그 통째)와 `<script>{CHAT_JS}</script>` 를
 싣는다. 셸 번들(`ui.SHELL_JS_PARTS`)에 넣지 않는 이유는 모든 화면이 이 짐을 지고 가기

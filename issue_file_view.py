@@ -1,0 +1,362 @@
+"""issue_file_view — 이슈 첨부의 화면 몫(이슈 #2294 판 B 3.1, 조정자 판단 F3).
+
+`issue_file` 에서 옮겼다. 저장 몫(`save`·`read`·`delete`·`parse_multipart`·상수)은 그 모듈에 남고, 화면(`ui`)을
+쓰는 것 — 카드·행·설명 폼, 업로드·설명 라우트, 결과 화면, 내려받기 헤더, 발사 프롬프트 조각 — 만 여기 둔다.
+팀 서버(`server/`)는 저장 몫만 import 하고 이 모듈은 건너서도 싣지 않는다(`tests/test_server_boundary.py`).
+
+옮긴 함수는 저장 몫을 `issue_file.<이름>` 으로 부른다 — 시험이 그 모듈의 함수를 갈아 끼우면 여기도 따라간다."""
+import re
+import sqlite3
+import urllib.parse
+
+import issue_file
+import prompt_pieces
+import tracker
+import ui
+from config import OPS_SVC_BASE
+
+
+def handle_upload(iid, form_fields, form_files):
+    """POST /issues/<id>/file (multipart) — (code, body, location).
+    폼 핸들러 계약(issues.handle_* 와 같음). 토큰 검증은 console 몫(다른 폼과
+    같은 자리에서 하도록 필드만 넘겨받는다).
+
+    **여러 파일을 한 번에 받는다**(이슈 #477 5항). 부분 실패 정책은
+    **파일별 최선 저장 + 결과 화면**이다 — 전부 취소(all-or-nothing)로 접지
+    않는다. 근거 둘: ① 본문은 이 지점에 오기 전에 이미 통째로 메모리에 올라와
+    있어, 되돌린다고 아끼는 자원이 없다 ② 폰에서 사진 열 장을 골라 올렸는데 한
+    장이 상한을 넘었다고 열 장을 다시 고르게 하는 쪽이 훨씬 비싸다.
+    대신 **조용히 빠지는 파일은 없다** — 한 건이라도 거절되면 302 로 돌려보내지
+    않고 파일마다 저장/거절과 사유를 적은 결과 화면(`_result_page`)을 낸다.
+    전부 성공하면 종전과 같이 이슈 상세로 302(화면의 첨부 목록이 결과다).
+
+    `evidence=1` 체크박스(이슈 #354)는 **이번 제출에 저장된 전부**에 걸린다 —
+    한 벌의 검증 산출물을 한 번에 올리는 것이 이 칸의 쓰임새다.
+    `save()` 자체는 손대지 않는다(증적 표식은 판정 화면의 관심사이지 저장
+    성패와는 무관한 축이라 실패 처리를 갈라 둘 이유가 없다).
+
+    설명(`note`, 이슈 #1288)은 `upload_notes` 가 파일마다 짝짓는다.
+
+    기술지원 이슈(태그 `기술지원`, 이슈 #2022)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
+    파일들을 그 이슈의 산 세션에 넘긴다(`sessionchat.forward` — 이름·경로·설명). 넘기기 실패는 저장을 막지 않는다."""
+    kind, got = _upload(iid, form_fields, form_files)
+    if kind == "none":
+        return 200, ui.page(
+            "이슈", ui.alert("올릴 파일이 없다", "파일을 고르고 다시 눌러라.")
+            + _back(iid), active="/issues"), ""
+    if kind == "db":
+        return 200, ui.page(
+            "이슈", ui.alert("저장하지 못했다", got,
+                           "다시 시도해라 — 아무것도 바뀌지 않았다.")
+            + _back(iid), active="/issues"), ""
+    if kind == "missing":
+        return 404, ui.page("이슈", ui.empty("없는 이슈다"),
+                            active="/issues"), ""
+    if all(ok for _n, ok, _why in got):
+        return 200, "", f"/issues/{int(iid)}"
+    return 200, _result_page(iid, got), ""
+
+
+def handle_upload_json(iid, form_fields, form_files):
+    """POST /issues/<id>/file 에 `fmt=json` 이 실린 제출 → (code, 답 사전). 새 이슈 판의 「다시 올리기」(이슈 #2344 판 3,
+    r1 점검 문항 7)가 판이 들고 있던 실패 파일만 다시 보낸다 — 화면은 HTML 결과 쪽이 아니라 파일마다의 성패가 필요하다.
+    답은 `{ok, uploaded:[이름], failed:[{name, why}]}` 이고 `ok` 는 모두 올랐나다. 저장 규칙은 HTML 길과 같은
+    `issue_file.store_files` 다(종전 HTML·302 길은 그대로)."""
+    kind, got = _upload(iid, form_fields, form_files)
+    if kind == "none":
+        return 400, {"ok": False, "uploaded": [], "failed": [], "why": "올릴 파일이 없다"}
+    if kind == "db":
+        return 500, {"ok": False, "uploaded": [], "failed": [], "why": f"저장하지 못했다 — {got}"}
+    if kind == "missing":
+        return 404, {"ok": False, "uploaded": [], "failed": [], "why": "없는 이슈다"}
+    return 200, issue_file.upload_answer(got)
+
+
+def _upload(iid, form_fields, form_files):
+    """첨부 카드 제출 한 건의 알맹이 → (갈래, 값). 갈래 `none`(파일 없음)·`db`(연결 실패, 값은 사유)·`missing`(없는 이슈)·
+    `ok`(값은 `store_files` 의 results). HTML 길(`handle_upload`)과 JSON 길(`handle_upload_json`)이 같이 부른다."""
+    if not form_files:
+        return "none", None
+    evidence = (form_fields.get("evidence") or [""])[0] == "1"
+    notes = issue_file.upload_notes(form_fields, len(form_files))
+    try:
+        conn = tracker.connect()
+    except sqlite3.Error as e:
+        return "db", str(e) or e.__class__.__name__
+    try:
+        if tracker.get(conn, iid) is None:
+            return "missing", None
+        results, saved = issue_file.store_files(conn, iid, form_files, notes, evidence=evidence)
+        if saved and tracker.src_kind_now() == "web":
+            # 기술지원 이슈(이슈 #2022) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
+            # 늦은 import — sessionchat 이 이 모듈을 싣는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
+            import sessionchat
+            sessionchat.forward(conn, iid, files=saved)
+    finally:
+        conn.close()
+    return "ok", results
+
+
+def handle_note(iid, fid, form):
+    """POST /issues/<id>/file/<fid>/note — 첨부 설명 고치기(이슈 #1288). 빈 값은
+    설명 지우기다(이름만 보이던 예전 모양으로 돌아간다). 없는 fid 는 조용히
+    상세로 — 삭제와 같은 계약(이미 지워진 첨부를 다른 탭에서 고친 경우)."""
+    note = (form.get("note") or [""])[0]
+    try:
+        conn = tracker.connect()
+        try:
+            tracker.set_file_note(conn, iid, fid, note)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 200, ui.page(
+            "이슈", ui.alert("저장하지 못했다", str(e) or e.__class__.__name__,
+                           "다시 시도해라 — 아무것도 바뀌지 않았다.")
+            + _back(iid), active="/issues"), ""
+    return 200, "", f"/issues/{int(iid)}#file{int(fid)}"
+
+
+def _result_page(iid, results):
+    """부분 실패 결과 화면 — results 는 [(이름, 저장됨?, 사유)].
+
+    **한 줄에 파일 하나씩** 낸다. 합계만 내면 "5개 중 3개"까지는 보이는데 *어느*
+    둘이 빠졌는지는 안 보여, 사람이 목록을 눈으로 대조해야 조용한 누락을 안
+    만든다(이 화면이 존재하는 이유)."""
+    ok = [r for r in results if r[1]]
+    bad = [r for r in results if not r[1]]
+    head = ui.alert(
+        "일부 파일이 저장되지 않았다" if ok else "저장된 파일이 없다",
+        f"{len(results)}개 중 {len(ok)}개 저장 · {len(bad)}개 거절",
+        "거절된 파일만 다시 고르면 된다 — 저장된 파일은 그대로 남아 있다.")
+    items = "".join(
+        '<div class="row"><div class="row-main"><div class="row-name">'
+        f'{ui.icon("check_circle") if saved else ui.icon("warning")} '
+        f'{ui.esc(name)}'
+        + (ui.pill("ok", "저장됨") if saved else ui.pill("bad", "거절")) +
+        f'</div><div class="row-detail">{ui.esc(why)}</div></div></div>'
+        for name, saved, why in results)
+    card = ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("upload")} 업로드 결과</span>'
+            f'</div><div class="rows">{items}</div></div>')
+    return ui.page("이슈", head + card + _back(iid), active="/issues")
+
+
+def _back(iid):
+    return (f'<p class="meta"><a href="{ui.base()}/issues/{int(iid)}">← 이 이슈로 돌아가기'
+            '</a></p>')
+
+
+def download_headers(row, fid):
+    """내려받기 헤더 목록. ASCII 폴백 filename(원본 확장자만 살린다 — RFC 6266
+    은 latin-1 이라 한글 이름이 깨진다) + `filename*`(UTF-8 원본 이름, 현대
+    브라우저가 우선한다). nosniff 는 필수 — octet-stream 을 무시하고 냄새 맡는
+    브라우저가 HTML 을 렌더하면 인라인 금지가 무너진다."""
+    name = row["name"]
+    ext = ""
+    if "." in name:
+        tail = name.rsplit(".", 1)[1]
+        if re.fullmatch(r"[A-Za-z0-9]{1,10}", tail):
+            ext = "." + tail.lower()
+    fallback = f"file{int(fid)}{ext}"
+    # safe="" — 기본값(safe="/")이면 '/' 가 비인코딩으로 남아 RFC 5987 위반
+    # (업로드 경로는 슬래시를 걷어내지만 tracker.add_file 직접 유입은 아니다).
+    quoted = urllib.parse.quote(name, safe="")
+    return [
+        ("Content-Type", "application/octet-stream"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Disposition",
+         f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quoted}'),
+    ]
+
+def prompt_label(r):
+    """발사 프롬프트 첨부 줄의 머리(이슈 #1288) — 설명이 있으면 `설명 — 이름`,
+    없으면 이름만(종전 바이트 그대로). 설명은 사람 글이라 `protect` 로 감싼다 —
+    그 속 `{wd_…}` 를 실행기가 채우면 안 된다(CLAUDE.md 「배포」)."""
+    note = (r.get("note") or "").strip()
+    if not note:
+        return r["name"]
+    return f"{prompt_pieces.protect(note)} — {r['name']}"
+
+
+def prompt_block(iid, rows):
+    """발사 프롬프트의 첨부 절('' 또는 '\\n첨부 파일…\\n'). 첨부 없는 이슈는
+    빈 문자열 — 종전 프롬프트와 바이트 동일(전문 등가 테스트가 고정)."""
+    if not rows:
+        return ""
+    lines = "\n".join(
+        f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → "
+        f"curl -s -o {issue_file._sq(r['name'])} "
+        f"'{OPS_SVC_BASE}/issues/{int(iid)}/file/{r['id']}'"
+        for r in rows)
+    return f'\n첨부 파일(참고자료 — 내려받아 확인하라):\n{lines}\n'
+
+
+# 업로드 진행률(이슈 #477 5항) — **점진적 향상**이다.
+#
+# 계약 셋을 지킨다.
+# ① JS 가 없거나 이 스크립트가 던지면 **평범한 폼 제출**이 그대로 간다 —
+#    위험한 준비(FormData·XHR 생성)를 `preventDefault()` **앞**에서 끝내고,
+#    하나라도 어긋나면 가로채지 않고 물러난다. preventDefault 뒤에 실패하면
+#    되돌릴 수가 없어 업로드가 통째로 증발한다.
+# ② 착지점이 같다 — 302 면 XHR 이 따라간 최종 주소로 이동하고(주소창까지 맞다),
+#    200(결과 화면)이면 그 HTML 로 문서를 바꿔 쓴다. 둘 다 폼 제출과 같은 화면.
+# ③ 카드가 한 화면에 둘 이상 뜰 수 있다(이슈 상세의 첨부 카드 + 판정 회차의
+#    증적 카드) — 그래서 **위임 한 벌**만 걸고 창 표식으로 중복 등록을 막는다.
+#    id 를 안 쓰는 이유도 같다(같은 id 가 둘이면 막대가 엉뚱한 폼에서 움직인다).
+# ui.SUBMIT_GUARD_JS 와는 충돌하지 않는다 — 그쪽은 `defaultPrevented` 면 비켜선다.
+UPLOAD_JS = """
+(function(){
+  if(window.__esqUploadHooked)return;
+  if(!window.FormData||!window.XMLHttpRequest)return;
+  window.__esqUploadHooked=1;
+  function mb(n){return Math.round(n/1048576*10)/10;}
+  document.addEventListener('submit',function(e){
+    var f=e.target;
+    if(!f||!f.classList||!f.classList.contains('upload-form'))return;
+    var bar=f.querySelector('progress.upbar'),note=f.querySelector('.upnote');
+    if(!bar||!note)return;
+    var fd,x;
+    try{fd=new FormData(f);x=new XMLHttpRequest();}catch(err){return;}
+    if(!x.upload)return;
+    e.preventDefault();
+    var btn=f.querySelector('button[type=submit]');
+    if(btn)btn.disabled=true;
+    bar.hidden=false;bar.value=0;note.textContent='올리는 중… 0%';
+    x.upload.onprogress=function(ev){
+      if(!ev.lengthComputable){note.textContent='올리는 중…';return;}
+      var pct=Math.round(ev.loaded*100/ev.total);
+      bar.value=pct;
+      note.textContent='올리는 중… '+pct+'% ('+mb(ev.loaded)+'/'+mb(ev.total)+'MB)';
+    };
+    x.onload=function(){
+      if(x.responseURL&&x.responseURL!==f.action){location.href=x.responseURL;return;}
+      try{document.open();document.write(x.responseText);document.close();}
+      catch(err){location.href=f.action;}
+    };
+    x.onerror=x.onabort=function(){
+      bar.hidden=true;
+      if(btn)btn.disabled=false;
+      note.textContent='올리지 못했다 — 연결이 끊겼다. 다시 눌러라.';
+    };
+    x.open('POST',f.action);
+    x.send(fd);
+  });
+})();
+"""
+
+
+# 여러 파일 설명 칸(이슈 #1288) — **점진적 향상**이다. 파일을 둘 이상 고르면 한 칸짜리
+# 설명(`.fnote-one`)을 끄고 파일마다 칸을 세운다(`.fnote-each`). 끈 칸은 `disabled` 라
+# 제출에 안 실리므로 서버(`upload_notes`)는 파일 수와 같은 개수의 값을 받는다. JS 가
+# 없으면 한 칸이 그대로 실려 이번 제출 전부에 붙는다. 프로젝트 첨부는 한 파일씩이라
+# 이 스크립트가 없다. UPLOAD_JS 와 같은 위임 한 벌·창 표식 규칙이다.
+NOTE_JS = """
+(function(){
+  if(window.__esqNoteHooked)return;
+  window.__esqNoteHooked=1;
+  document.addEventListener('change',function(e){
+    var i=e.target;
+    if(!i||i.type!=='file'||!i.form||!i.form.classList.contains('upload-form'))return;
+    var one=i.form.querySelector('input.fnote-one'),box=i.form.querySelector('.fnote-each');
+    if(!one||!box)return;
+    box.textContent='';
+    var n=i.files?i.files.length:0;
+    one.hidden=one.disabled=n>1;
+    if(n<2)return;
+    for(var k=0;k<n;k++){
+      var t=document.createElement('input');
+      t.type='text';t.name='note';t.maxLength=one.maxLength;
+      t.placeholder=i.files[k].name+' — 설명 (선택)';
+      t.value=one.value;
+      box.appendChild(t);
+    }
+  });
+})();
+"""
+
+
+def note_form(action, token, note):
+    """첨부 설명 고치기 접이(이슈 #1288) — 행 아랫줄(`row-detail`) 끝에 작은 손잡이로
+    붙는다. 행마다 한 줄을 따로 쓰면 첨부 목록 높이가 두 배가 된다(6행 실측). 열면 폼이
+    그 줄 아래로 펼쳐진다(`web/shell.css` 의 `details.fnote`). 빈 저장은 설명 지우기다.
+    `action` 은 접두 없는 앱 경로다(접두는 여기서 붙인다)."""
+    label = "설명 고치기" if note else "설명 달기"
+    return ('<details class="fold-inline fnote">'
+            f'<summary aria-label="{label}"{ui.tip(label)}>{ui.icon("edit_note")} 설명</summary>'
+            f'<form action="{ui.url(action)}" method="post">' + ui.hidden("token", token)
+            + f'<input type="text" name="note" value="{ui.esc(note)}" '
+            f'maxlength="{tracker.FILE_NOTE_MAX}" '
+            'placeholder="무슨 파일인지 한 줄 — 비우면 파일 이름만 보인다">'
+            + '<div class="btns end"><button type="submit" class="btn sm"'
+            + ui.tip("이 첨부의 설명을 저장한다") + '>저장</button></div></form></details>')
+
+
+def row_main(r, href, *, evidence=False, note_action="", token=""):
+    """첨부 한 행의 본문(`row-main`) — 이슈 첨부 카드·회차 증적 상자·프로젝트 첨부
+    카드가 한 벌을 쓴다(이슈 #1288). 설명이 있으면 설명이 행 이름이 되고 원본
+    파일명은 아래 줄 맨 앞으로 간다 — 내려받으면 그 이름으로 저장되니 숨기지는
+    않는다. `note_action` 이 있으면 설명 고치기 접이를 단다(증적 상자는 목록만이다).
+    `href`·`note_action` 은 접두 없는 앱 경로다 — 접두는 여기서 한 번 붙인다."""
+    note = (r.get("note") or "").strip()
+    detail = ((f'{ui.esc(r["name"])} · ' if note else "")
+              + f'{ui.ts(r["created"])} · {ui.esc(issue_file._size_label(r["bytes"]))} · '
+              f'<a href="{ui.url(href)}" download>{ui.icon("download")} 내려받기</a>'
+              + (" · " + note_form(note_action, token, note) if note_action else ""))
+    return ('<div class="row-main"><div class="row-name">'
+            f'{ui.icon("attach_file")} {ui.esc(note or r["name"])}'
+            + (ui.pill("ok", "증적") if evidence else "") + '</div>'
+            f'<div class="row-detail">{detail}</div></div>')
+
+
+def render_card(token, iid, rows):
+    """이슈 상세의 첨부 카드. 리포트 카드와 달리 **폼이 있다** — 첨부는 사람이
+    폰·PC 브라우저에서 올리는 것이라 화면이 입구다. 파일이 없으면 카드는
+    접힌 업로드 폼만 남는다(빈 목록 절을 그리지 않는다).
+
+    **증적 표식**(이슈 #354) — `evidence=1` 인 행은 이름 옆에 알약을 단다.
+    검증 산출물(테스트·빌드 출력·캡처)과 참고자료를 가르는 유일한 시각
+    표식이라, 회차 상자가 이 알약이 없는 행은 아예 안 보여준다
+    (verdict.round_parts — 이슈 상세 타임라인의 회차 시작 상자)."""
+    items = "".join(
+        f'<div class="row" id="file{int(r["id"])}">'
+        + row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',
+                   evidence=bool(r.get("evidence")), token=token,
+                   note_action=f'/issues/{int(iid)}/file/{r["id"]}/note')
+        + f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
+        'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '
+        '되돌릴 수 없습니다\')">'
+        f'{ui.hidden("token", token)}'
+        f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
+        f'{ui.icon("delete")}</button>'
+        '</form></div>' for r in rows)
+    rows_html = f'<div class="rows">{items}</div>' if rows else ""
+    form = ('<details class="fold-inline">'
+            f'<summary>{ui.icon("add")} 파일 올리기</summary>'
+            f'<form class="upload-form" action="{ui.base()}/issues/{int(iid)}/file" '
+            'method="post" enctype="multipart/form-data">'
+            f'{ui.hidden("token", token)}'
+            '<input type="file" name="file" multiple>'
+            f'<input type="text" name="note" class="fnote-one" maxlength="{tracker.FILE_NOTE_MAX}" '
+            'placeholder="설명 (선택) — 무슨 파일인지 한 줄, 예: 회의 화이트보드 사진">'
+            '<div class="fnote-each"></div>'
+            '<label style="display:block;margin:6px 0">'
+            '<input type="checkbox" name="evidence" value="1"> '
+            '증적(검증 산출물 — 테스트·빌드 출력·캡처) — 참고자료면 비워 둔다'
+            '</label>'
+            # 진행률 막대는 **hidden 으로 태어난다** — JS 가 없으면 영영 안
+            # 보이고(죽은 막대를 안 보여 준다), 가로채기가 실제로 걸린 뒤에만
+            # 스크립트가 걷는다.
+            '<progress class="upbar" max="100" value="0" hidden '
+            'style="width:100%;margin:4px 0"></progress>'
+            '<div class="upnote row-detail"></div>'
+            '<div class="btns"><button type="submit" class="btn wide"'
+            + ui.tip("이 이슈의 참고자료로 붙인다 — 발사되는 세션의 프롬프트에 내려받기 명령이 실린다")
+            + f'>{ui.icon("upload")} 올리기</button></div></form>'
+            '<div class="row-detail">여러 개 고를 수 있다 — 파일 하나 '
+            f'{issue_file._size_label(issue_file.MAX_FILE_BYTES)}, 한 번에 {issue_file.MAX_UPLOAD_FILES}개·총 '
+            f'{issue_file._size_label(issue_file.MAX_UPLOAD_BYTES)}까지</div>'
+            f'</details><script>{UPLOAD_JS}{NOTE_JS}</script>')
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("attach_file")} 첨부 파일</span>'
+            + (ui.pill("idle", str(len(rows))) if rows else "")
+            + f'</div>{rows_html}{form}</div>')

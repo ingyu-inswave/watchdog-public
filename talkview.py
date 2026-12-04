@@ -546,9 +546,9 @@ def dock_ph(view, th, lock, relay, short=False):
     return PH_GONE.format(n=int(th["n"]), at=(time.strftime("%H:%M", time.localtime(at / 1000)) + " 에 ") if at else "")
 
 
-def _sheet(view, threads, recv, team):
-    """받는 세션 시트 몸통(판단 23, 16절 19) — 흐름에 대화가 실리는 실(이 이슈에만 붙은 실)을 최근이 위로. 팀 모드는
-    읽기 목록(라디오도 터미널도 없음, 판정 C18). 아래는 고른 세션 열기 — 터미널과 잠근 「전체 기록」."""
+def _sheet(view, threads, recv):
+    """받는 세션 시트 몸통(판단 23, 16절 19) — 흐름에 대화가 실리는 실(이 이슈에만 붙은 실)을 최근이 위로. 아래는 고른
+    세션 열기 — 터미널과 잠근 「전체 기록」."""
     reg = (view or {}).get("reg_rows")
     seen, rows = set(), []
     for t in reversed(threads or []):
@@ -557,21 +557,15 @@ def _sheet(view, threads, recv, team):
         seen.add(t["sid"])
         if t.get("seam") == "expired":
             word = SHEET_EXPIRED
-        elif team:
-            word = "상태 모름"
         else:
             word = sessionchat._status_word(sessionchat._reg_of(reg, t["sid"], t.get("bg") or ""))
         nm = f'{ui.esc(_name(t))} · {int(t["n"])}회차'
         tail = f'<span class="stw">{ui.esc(word)}</span>'
         off = " off" if t.get("seam") == "expired" else ""
-        if team:
-            rows.append(f'<div class="r{off}"><span></span><span class="nm">{nm}</span>{tail}</div>')
-        else:
-            on = t["sid"] == recv
-            rows.append(f'<label class="r{off}"><input type="radio" name="tk-sid" value="{ui.esc(t["sid"])}"'
-                        f'{" checked" if on else ""}><span class="nm">{nm}</span>{tail}</label>')
-    # 웹 터미널은 글을 칠 수 있는 조작 자리라 팀 모드(보기만, 설계 5.13)에는 두지 않는다
-    term = "" if team else (view or {}).get("term") or ""
+        on = t["sid"] == recv
+        rows.append(f'<label class="r{off}"><input type="radio" name="tk-sid" value="{ui.esc(t["sid"])}"'
+                    f'{" checked" if on else ""}><span class="nm">{nm}</span>{tail}</label>')
+    term = (view or {}).get("term") or ""
     tbtn = (f'<a class="btn ghost" href="{ui.addr(ui.esc(term))}" target="_blank" rel="noopener">'
             f'{ui.icon("terminal")}터미널</a>' if term else "")
     full = (f'<span class="btn ghost" aria-disabled="true">{ui.icon("description")}전체 기록</span>'
@@ -582,13 +576,11 @@ def _sheet(view, threads, recv, team):
 
 def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys):
     """받는 세션 쪽 바닥 조각(판정 C4) — 머리 칸(`.sc-headx`)·지금 줄 자리(`.sc-mid`)·서브에이전트 줄(`.sc-subx`)·받는 세션
-    칩(`.sc-whox`, 팀 모드는 없다 — #2291)·시트 몸통(`.sc-sheetx`)·탭 상태(`.sc-tabx`). 패널 JS 가 각 자리로 옮긴다.
+    칩(`.sc-whox`, #2291)·시트 몸통(`.sc-sheetx`)·탭 상태(`.sc-tabx`). 패널 JS 가 각 자리로 옮긴다.
 
     `view` 는 받는 세션의 `sessionchat.session_view(full=True)` 값(없으면 None), `threads` 는 `build` 의 실, `recv` 는 받는
     세션 sid, `lock` 은 `""`·`"none"`(받을 세션 없음)·`"expired"`(보관 지난 회차를 고름 — 판단 26), `relay` 는 인계 중
-    지금 줄 값(`{"n": …}`, Task 9) 또는 None, `keys` 는 `render_items` 와 나눠 쓰는 `_Keys`. 팀 모드는 조작·라디오가
-    없다(설계 5.13). 아무것도 쓰지 않는다."""
-    team = view["team"] if view else sessionchat._team()
+    지금 줄 값(`{"n": …}`, Task 9) 또는 None, `keys` 는 `render_items` 와 나눠 쓰는 `_Keys`. 아무것도 쓰지 않는다."""
     th = next((t for t in reversed(threads or []) if recv and t.get("sid") == recv), None)
     if view is None or lock in LOCK_NOW:
         head = sessionchat.render_head("", "", keys)
@@ -599,21 +591,20 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         nl = dict(view["nl"])
         if relay:
             nl = dict(relay, kind="relay")
-        owait = "" if team else sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
+        owait = sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
         head = sessionchat.render_head("", owait, keys)
         mid = sessionchat.render_mid(
             conn, nl, prow=view.get("prow"), term=view.get("term") or "", now=now, keys=keys,
-            every=sessionchat.TEAM_EVERY_S if team else 0,
-            killdata=None if team else sessionchat.kill_data(view.get("rows") or [], view.get("chats") or [], nl,
-                                                             sessionctl.has_gate(recv)),
-            late=view.get("late"), team=team)
+            killdata=sessionchat.kill_data(view.get("rows") or [], view.get("chats") or [], nl,
+                                           sessionctl.has_gate(recv)),
+            late=view.get("late"))
         path = view.get("path")
         on = nl["kind"] != "gone"
         sub = sessionchat.render_sub(transcript.subagents(path) if path and on else [], keys,
-                                     sl=sessionchat.statusline_of(recv) if on and not team else None)
+                                     sl=sessionchat.statusline_of(recv) if on else None)
         kind = nl["kind"]
-    who = "" if team else _who_piece(th, keys)
-    sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv, team))
+    who = _who_piece(th, keys)
+    sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
     tab = _keyed(keys("tab"), "div", "sc-tabx", tab_html(kind) if kind else "")
     return head + mid + sub + who + sheet + tab
 
@@ -873,8 +864,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     keys = sessionchat._Keys()
     items = render_items(iid, f, token=token, keys=keys)
     view = f["views"].get(recv) if recv else None
-    team = view["team"] if view else sessionchat._team()
-    if registry is None and not team:
+    if registry is None:
         raw = f' title="원문: {ui.esc(reg_err)}"' if reg_err else ""
         items.insert(0, _keyed(keys("alert"), "div", "sc-alert info",
                                f'<div class="h">{ui.icon("priority_high")}{sessionchat.ASK_FAIL[0]}</div>'
@@ -891,7 +881,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     since = int(now - sent.timestamp()) if sent else 10 ** 6
     live = int(bool(view and view["live"]))
     asked = int(bool(view["asked"])) if view else int(registry is not None)
-    wait = int(bool(can_wait and not team))
+    wait = int(bool(can_wait))
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
                  f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}">'
@@ -1204,7 +1194,7 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
     """GET /issues/<id>/talk → (코드, 페이지). 머리 줄(번호·제목·면 전환·도구 보기 손잡이·흐름 글자 크기) · `?session=` 칩 · 빈 흐름 틀(처음
     조각은 페이지 JS 가 `data-flow` 로 받는다 — `data-frag` 는 전 화면 `ui.FRAG_JS` 가 처음에 받아 갈아 끼우는 이름이다)
     · 올리는 중 말풍선 자리(`.tk-pend`) · 바닥 칸(옛 정보 면 패널의 붙박이를
-    옮김) · 받는 세션 시트 자리. 팀 모드는 보기만이라 폼이 없다(판정 C18). 없는 이슈나 이 이슈 실이 아닌 `session` 은 404.
+    옮김) · 받는 세션 시트 자리. 없는 이슈나 이 이슈 실이 아닌 `session` 은 404.
 
     정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아(`commits.discover`) 흐름 조각이 읽을 메모를 채운다 — 흐름 조각 GET 은
     찾지 않는다. `ttyd` 는 페이지 계약 자리다(터미널 주소는 흐름 조각이 싣는다)."""
@@ -1231,14 +1221,13 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
     first = next((t for t in reversed(ths) if recv and t.get("sid") == recv), None)
     found, _note = commits.discover(iid)
     commits.remember(iid, found)
-    team = sessionchat._team()
     title = str(issue.get("title") or "")
     faces = faces_nav(iid, rows, agents, current="talk")
     head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
-            f'{ui.esc(title)}</span>{faces}{"" if team else _tl_html(iid)}{_views_html()}{_theme_html()}{_zoom_html()}</header>')
-    # 대화 목록 펼침 판 — 개인 전용(팀 메뉴는 이 판에서 바뀌지 않는다). 뿌리(`#sessionchat.talk`)가 자리 기준이다
-    tl_panel = "" if team else _tl_panel()
-    tl_js = "" if team else f"<script>{ui.TALKLIST_JS}</script>"
+            f'{ui.esc(title)}</span>{faces}{_tl_html(iid)}{_views_html()}{_theme_html()}{_zoom_html()}</header>')
+    # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
+    tl_panel = _tl_panel()
+    tl_js = f"<script>{ui.TALKLIST_JS}</script>"
     chip = (f'<div class="tk-chip">{ui.esc(SESSION_CHIP.format(sid8=session))} · '
             f'<a href="{ui.base()}/issues/{iid}/talk">{ALL_FLOW}</a></div>' if session else "")
     dock = ('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'
@@ -1247,8 +1236,8 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
             '<div class="sc-headslot"></div>'
             f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"}, term="")}</div>'
             '<div class="sc-subslot"></div>'
-            + ("" if team else '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
-               + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys())))
+            + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
+            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()))
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
     # 테마 칠하기는 셸 `hl_css` 뒤(같은 특이도라 순서로 이긴다), 대화 면 CSS 앞. 대화 면 CSS 는 인라인이라 셸 CSS 처럼 글꼴 주소에

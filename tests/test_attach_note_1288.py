@@ -10,6 +10,7 @@ import urllib.error
 
 import console
 import issue_file
+import issue_file_view
 import issue_summary
 import project_file
 import tracker
@@ -81,7 +82,7 @@ def test_handle_upload_stores_each_note():
     iid = _issue()
     files = [{"name": "file", "filename": "20260916_114747.jpg", "data": b"x"},
              {"name": "file", "filename": "report.md", "data": b"y"}]
-    code, _body, loc = issue_file.handle_upload(
+    code, _body, loc = issue_file_view.handle_upload(
         iid, {"note": ["화이트보드 사진", "1차 조사 메모"]}, files)
     assert (code, loc) == (200, f"/issues/{iid}")
     got = {r["name"]: r["note"] for r in _files(iid)}
@@ -89,12 +90,12 @@ def test_handle_upload_stores_each_note():
 
 
 def test_upload_form_has_note_field_and_per_file_script():
-    html = issue_file.render_card("tok", 7, [])
+    html = issue_file_view.render_card("tok", 7, [])
     form = html[html.index('<form class="upload-form"'):html.index("</form>")]
     assert re.search(r'<input type="text" name="note" class="fnote-one"', form)
     assert '<div class="fnote-each"></div>' in form
     # 여러 파일이면 한 칸을 끄고(disabled 라 안 실린다) 파일마다 칸을 세운다
-    assert "one.disabled" in issue_file.NOTE_JS and "t.name='note'" in issue_file.NOTE_JS
+    assert "one.disabled" in issue_file_view.NOTE_JS and "t.name='note'" in issue_file_view.NOTE_JS
 
 
 # ── 화면 ──────────────────────────────────────────────────────────────────
@@ -105,7 +106,7 @@ def _row(note=""):
 
 
 def test_card_shows_note_as_title_and_name_below():
-    html = issue_file.render_card("tok", 7, [_row("화이트보드 사진")])
+    html = issue_file_view.render_card("tok", 7, [_row("화이트보드 사진")])
     name = re.search(r'<div class="row-name">(.*?)</div>', html).group(1)
     detail = re.search(r'<div class="row-detail">(.*?)</div>', html).group(1)
     assert "화이트보드 사진" in name and "20260916_114747.jpg" not in name
@@ -116,14 +117,14 @@ def test_card_shows_note_as_title_and_name_below():
 
 
 def test_card_without_note_keeps_name_as_title():
-    html = issue_file.render_card("tok", 7, [_row()])
+    html = issue_file_view.render_card("tok", 7, [_row()])
     name = re.search(r'<div class="row-name">(.*?)</div>', html).group(1)
     assert "20260916_114747.jpg" in name
     assert "설명 달기" in html
 
 
 def test_note_is_escaped():
-    html = issue_file.render_card("tok", 7, [_row('<b>"x"</b>')])
+    html = issue_file_view.render_card("tok", 7, [_row('<b>"x"</b>')])
     assert "<b>" not in html.split('class="row-name">', 1)[1].split("</div>", 1)[0]
 
 
@@ -142,18 +143,18 @@ def test_summary_line_carries_note():
 
 def test_prompt_without_note_is_byte_identical():
     r = _row()
-    out = issue_file.prompt_block(7, [r])
+    out = issue_file_view.prompt_block(7, [r])
     assert "\n- 20260916_114747.jpg (2KB) → curl -s -o '20260916_114747.jpg' " in out
 
 
 def test_prompt_with_note_leads_with_it():
-    out = issue_file.prompt_block(7, [_row("화이트보드 사진")])
+    out = issue_file_view.prompt_block(7, [_row("화이트보드 사진")])
     assert "\n- 화이트보드 사진 — 20260916_114747.jpg (2KB) → curl -s -o '20260916_114747.jpg' " in out
 
 
 def test_prompt_note_placeholder_is_protected():
     """설명은 사람 글이다 — 그 속 `{wd_bin}` 을 실행기가 채우면 안 된다."""
-    out = issue_file.prompt_block(7, [_row("{wd_bin} 경로 캡처")])
+    out = issue_file_view.prompt_block(7, [_row("{wd_bin} 경로 캡처")])
     assert "{{wd_bin}} 경로 캡처 — " in out
 
 

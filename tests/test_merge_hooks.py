@@ -363,3 +363,239 @@ def test_session_hook_launches_in_repo_path(conn, monkeypatch, tmp_path):
     assert run["ok"] == 1 and "abcdef12" in run["detail"]
     # 세션 작업은 띄운 것까지만 안다 — 「성공」이 아니라 「발사함」(이슈 #2006)
     assert out["hooks"]["rk"][0].startswith("repo.rk.review: 발사함")
+
+
+# ------------------------------------------------------------------ ⑥ 락 밖 분리 실행(`detach = true`, 이슈 #2380)
+
+DETACH = 'detach = true'
+
+
+def _detach_repo(conn, tmp_path, run='["sh", "-c", "echo ran >> hook.txt"]'):
+    """`detach = true` 머지 훅 저장소를 등록·동기화하고 행을 켠다 → (클론, 행 id)."""
+    clone = _register(conn, tmp_path, _manifest(_hook(run=run, extra=DETACH)))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    _enable(conn, "repo.rk.after-merge")
+    return clone, _job(conn, "repo.rk.after-merge")["id"]
+
+
+def _spawns(monkeypatch):
+    """`_spawn_repo_job` 대역 — 띄운 순간 저장소 머지 락이 비었는지까지 적는다."""
+    seen = []
+
+    def fake(job, slot, sched_id, tip="", **kw):
+        free = merge_worker.acquire_lock(job["repo_key"])
+        seen.append({"key": job["key"], "slot": slot, "sched": sched_id, "issues": list(kw.get("issues") or ()),
+                     "timeout": kw.get("timeout"), "lock_free": free is not None})
+        if free is not None:
+            free.close()
+        return True
+
+    monkeypatch.setattr(batch, "_spawn_repo_job", fake)
+    return seen
+
+
+def _hold_run_lock(jid):
+    held = merge_worker._try_flock(batch._merge_hook_lock_path(jid))
+    assert held is not None
+    return held
+
+
+def test_detach_hook_runs_outside_merge_lock(conn, monkeypatch, tmp_path):
+    """`detach = true` 훅은 락 안에서 돌지 않는다 — 락 안에서는 대기만 세우고, drain 이 락을 놓은 뒤 분리 유닛으로
+    한 번 띄운다. 띄우는 순간 저장소 머지 락은 비어 있다(다음 머지가 25분을 기다리지 않는다)."""
+    clone, jid = _detach_repo(conn, tmp_path)
+    iid, _ = _approve(conn, "i2380-a", "rk")
+    _stub_ok_process(monkeypatch)
+    real_run = batch.work.run
+
+    def no_command(kind, *a, **k):
+        if kind == "command":
+            pytest.fail("락 안에서 명령을 돌렸다")
+        return real_run(kind, *a, **k)
+
+    monkeypatch.setattr(batch.work, "run", no_command)
+    spawned = _spawns(monkeypatch)
+    sent = _emits(monkeypatch)
+    out = merge_worker.drain(repo="rk")
+    assert out["merged"] == 1 and "hook_error" not in out
+    assert out["hooks"]["rk"] == ["repo.rk.after-merge: 대기 — 머지 줄 락 밖에서 돈다"]
+    assert spawned == [{"key": "repo.rk.after-merge", "slot": "", "sched": None, "issues": [iid],
+                        "timeout": 600, "lock_free": True}]
+    assert not (clone / "hook.txt").exists()
+    j = _job(conn, "repo.rk.after-merge")
+    assert j["hook_due"] is None and j["hook_issues"] == "", "띄우며 대기를 비웠다"
+    assert _runs(conn, "repo.rk.after-merge") == [], "이력은 자식이 적는다"
+    assert sent == []
+
+
+def test_detach_arms_coalesce_while_run_in_progress(conn, monkeypatch, tmp_path):
+    """앞 실행이 도는 동안(작업 실행 락이 잡힘) 들어온 머지 여럿은 대기 하나로 묶인다 — 이슈 번호를 합친다. 앞 실행이
+    끝나면 tick 길(`_fire_merge_hook`)이 한 번만 띄운다."""
+    _clone, jid = _detach_repo(conn, tmp_path)
+    _stub_ok_process(monkeypatch)
+    spawned = _spawns(monkeypatch)
+    held = _hold_run_lock(jid)
+    try:
+        i1, _ = _approve(conn, "i2380-b", "rk")
+        assert merge_worker.drain(repo="rk")["merged"] == 1
+        i2, _ = _approve(conn, "i2380-c", "rk")
+        assert merge_worker.drain(repo="rk")["merged"] == 1
+        assert spawned == [], "앞 실행이 도는 동안은 띄우지 않는다"
+        j = _job(conn, "repo.rk.after-merge")
+        assert j["hook_due"] and j["hook_issues"] == f"{i1},{i2}"
+        assert batch._fire_merge_hook(conn, j) == (None, "앞 실행이 돌고 있다")
+    finally:
+        held.close()
+    ok, _detail = batch._fire_merge_hook(conn, _job(conn, "repo.rk.after-merge"))
+    assert ok is True
+    assert [s["issues"] for s in spawned] == [[i1, i2]], "묶인 대기는 한 번에 돈다"
+    assert _job(conn, "repo.rk.after-merge")["hook_due"] is None
+    # 대기가 비었으면 다시 안 띄운다.
+    assert batch.fire_merge_hooks("rk") == []
+    assert len(spawned) == 1
+
+
+def test_detach_child_defers_when_previous_run_holds_lock(conn, monkeypatch, tmp_path):
+    """겹쳐 돌지 않는다 — 자식이 작업 실행 락을 못 잡으면 명령을 안 돌리고 대기를 되살리고 미룸을 적는다."""
+    clone, jid = _detach_repo(conn, tmp_path)
+    iid = tracker.create(conn, "이슈", size="M")
+    sent = _emits(monkeypatch)
+    held = _hold_run_lock(jid)
+    try:
+        ok, detail = batch.run_repo_job(jid, "", issues=[iid])
+    finally:
+        held.close()
+    assert ok is None and "앞 실행" in detail
+    assert not (clone / "hook.txt").exists()
+    j = _job(conn, "repo.rk.after-merge")
+    assert j["hook_due"] and j["hook_issues"] == str(iid), "대기를 되살렸다"
+    (run,) = _runs(conn, "repo.rk.after-merge")
+    assert run["ok"] == 1 and "미뤘다" in run["detail"]
+    assert conn.execute("SELECT COUNT(*) FROM work WHERE kind='command'").fetchone()[0] == 0
+    assert sent == []
+
+
+def test_detach_child_success_is_quiet(conn, monkeypatch, tmp_path):
+    clone, jid = _detach_repo(conn, tmp_path)
+    iid = tracker.create(conn, "이슈", size="M")
+    sent = _emits(monkeypatch)
+    ok, detail = batch.run_repo_job(jid, "", issues=[iid])
+    assert ok is True, detail
+    assert (clone / "hook.txt").read_text() == "ran\n"
+    assert [r["ok"] for r in _runs(conn, "repo.rk.after-merge")] == [1]
+    assert sent == []
+    assert not any(r["text"].startswith("[머지 훅") for r in tracker.logs(conn, iid))
+    held = _hold_run_lock(jid)       # 끝나면 작업 실행 락을 놓았다
+    held.close()
+    row = conn.execute("SELECT requested_by, state FROM work WHERE kind='command'").fetchone()
+    assert (row["requested_by"], row["state"]) == ("merge-hook:repo.rk.after-merge", "done")
+
+
+def test_detach_child_failure_reports_like_inline_hook(conn, monkeypatch, tmp_path):
+    """분리 실행의 실패도 락 안 훅과 같은 신호다 — 「머지 훅 실패」 알림 한 건(「배치 실패」는 없다), 이슈마다 로그 한 줄."""
+    _clone, jid = _detach_repo(conn, tmp_path, run='["sh", "-c", "echo 깨졌다; exit 1"]')
+    i1 = tracker.create(conn, "이슈", size="M")
+    i2 = tracker.create(conn, "이슈", size="M")
+    sent = _emits(monkeypatch)
+    ok, detail = batch.run_repo_job(jid, "", issues=[i1, i2])
+    assert ok is False and "깨졌다" in detail
+    assert [(k, t) for k, t, _kw in sent] == [("batch", "머지 훅 실패")]
+    body = sent[0][2]["body"]
+    assert "rk" in body and f"#{i1}" in body and f"#{i2}" in body and "종료 1" in body
+    for iid in (i1, i2):
+        lines = [r["text"] for r in tracker.logs(conn, iid)]
+        assert any(t.startswith("[머지 훅 실패] after-merge — 종료 1") for t in lines), lines
+    (run,) = _runs(conn, "repo.rk.after-merge")
+    assert run["ok"] == 0 and "깨졌다" in run["detail"]
+
+
+def test_run_due_fires_armed_merge_hook(conn, monkeypatch, tmp_path):
+    """tick 이 남은 대기를 줍는다 — 앞 실행이 도는 동안은 대기를 그대로 두고, 끝나면 한 번 띄운다."""
+    _clone, jid = _detach_repo(conn, tmp_path)
+    iid = tracker.create(conn, "이슈", size="M")
+    assert batch.run_merge_hooks(conn, "rk", [{"issue_id": iid}]) == [
+        "repo.rk.after-merge: 대기 — 머지 줄 락 밖에서 돈다"]
+    spawned = _spawns(monkeypatch)
+    sent = _emits(monkeypatch)
+    held = _hold_run_lock(jid)
+    try:
+        assert batch.run_due("2099-01-01T00:00:00") == (0, 0)
+    finally:
+        held.close()
+    assert spawned == [] and _job(conn, "repo.rk.after-merge")["hook_due"], "대기를 남겼다"
+    assert batch.run_due("2099-01-01T00:10:00") == (1, 0)
+    assert [s["issues"] for s in spawned] == [[iid]]
+    assert _job(conn, "repo.rk.after-merge")["hook_due"] is None
+    assert sent == []
+
+
+def test_spawn_repo_job_passes_issues(monkeypatch):
+    """묶인 이슈 번호는 `--issues 1,2` 로 자식에게 간다 — 없으면 인자를 안 붙인다(옛 argv 그대로)."""
+    from test_repo_jobs import _REAL_SPAWN_REPO_JOB
+    seen = []
+
+    class _Done:
+        returncode = 0
+        stdout = stderr = ""
+
+    monkeypatch.setattr(batch.subprocess, "run", lambda argv, **kw: seen.append(argv) or _Done())
+    job = {"id": 9, "key": "repo.rk.after-merge"}
+    assert _REAL_SPAWN_REPO_JOB(job, "", None, timeout=3600, issues=[12, 34]) is True
+    assert _REAL_SPAWN_REPO_JOB(job, "", None) is True
+    with_ids, without = (a[a.index("--") + 1:] for a in seen)
+    assert with_ids[2:] == ["--repo-job", "9", "--slot", "", "--issues", "12,34"]
+    assert without[2:] == ["--repo-job", "9", "--slot", ""]
+
+
+def test_detach_spawn_failure_reports_once(conn, monkeypatch, tmp_path):
+    """분리 유닛을 못 띄우면 실패 이력과 「머지 훅 실패」 알림 한 건 — 대기는 되살리지 않는다(tick 마다 같은 실패가 난다)."""
+    _clone, _jid = _detach_repo(conn, tmp_path)
+    iid = tracker.create(conn, "이슈", size="M")
+    batch.run_merge_hooks(conn, "rk", [{"issue_id": iid}])
+    monkeypatch.setattr(batch, "_spawn_repo_job", lambda *a, **k: False)
+    sent = _emits(monkeypatch)
+    ok, _detail = batch._fire_merge_hook(conn, _job(conn, "repo.rk.after-merge"))
+    assert ok is False
+    assert [(k, t) for k, t, _kw in sent] == [("batch", "머지 훅 실패")]
+    (run,) = _runs(conn, "repo.rk.after-merge")
+    assert run["ok"] == 0
+    assert _job(conn, "repo.rk.after-merge")["hook_due"] is None
+
+
+def test_detach_child_fires_coalesced_arm_after_run(conn, monkeypatch, tmp_path):
+    """앞 실행이 도는 동안 묶인 대기는 그 실행이 실행 락을 놓자마자 뜬다 — tick(최대 10분)을 기다리지 않는다(리뷰 반영)."""
+    clone, jid = _detach_repo(conn, tmp_path)
+    i1 = tracker.create(conn, "이슈", size="M")
+    i2 = tracker.create(conn, "이슈", size="M")
+    assert batch._arm_merge_hook(conn, jid, [i2], tracker._now())
+    seen = _spawns(monkeypatch)
+    ok, detail = batch.run_repo_job(jid, "", issues=[i1])
+    assert ok is True, detail
+    assert (clone / "hook.txt").read_text() == "ran\n"
+    assert [s["issues"] for s in seen] == [[i2]], "묶인 대기가 한 번 떴다"
+    assert not batch.tracker.batch_job(conn, jid)["hook_due"]
+
+
+def test_manual_merge_run_without_issues_keeps_batch_signal(conn, monkeypatch, tmp_path):
+    """묶인 이슈 없이 손으로 돌린 머지 뒤 작업은 종전 갈래다 — 실패 알림은 「배치 실패」, 요청자는 batch: 다
+    (팀 모드에서도 종전처럼 실행기 갈래를 탄다 — 락 밖 발사만 이 머신에 묶는다)."""
+    _clone, jid = _detach_repo(conn, tmp_path, run='["sh", "-c", "echo 깨졌다; exit 1"]')
+    sent = _emits(monkeypatch)
+    ok, _detail = batch.run_repo_job(jid, "")
+    assert ok is False
+    assert [(k, t) for k, t, _kw in sent] == [("batch", "배치 실패")]
+    row = conn.execute("SELECT requested_by FROM work WHERE kind='command'").fetchone()
+    assert row["requested_by"] == "batch:repo.rk.after-merge"
+
+
+def test_fire_drops_arm_when_detach_removed(conn, monkeypatch, tmp_path):
+    """대기가 선 뒤 선언에서 `detach` 가 빠지면 분리 실행으로 띄우지 않는다 — 이제 락 안 작업이다(리뷰 반영)."""
+    clone, jid = _detach_repo(conn, tmp_path)
+    iid = tracker.create(conn, "이슈", size="M")
+    assert batch._arm_merge_hook(conn, jid, [iid], tracker._now())
+    _push_change(clone, _manifest(_hook()))
+    batch.sync_repo_jobs(conn, "2026-10-16T02:00:00")
+    seen = _spawns(monkeypatch)
+    ok, detail = batch._fire_merge_hook(conn, tracker.batch_job(conn, jid))
+    assert ok is None and "detach" in detail
+    assert seen == [] and not tracker.batch_job(conn, jid)["hook_due"]

@@ -58,14 +58,12 @@ import claude_run  # noqa: E402
 import config  # noqa: E402
 import coord  # noqa: E402
 import dispatch  # noqa: E402
-import executor  # noqa: E402
 import gatelog  # noqa: E402
 import issue_file  # noqa: E402
 import issue_report  # noqa: E402
 import issue_summary  # noqa: E402
 import issue_triage  # noqa: E402
 import links  # noqa: E402
-import merge_bundles  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import notify  # noqa: E402
@@ -74,10 +72,8 @@ import repos  # noqa: E402
 import sitecfg  # noqa: E402
 import sessionchat  # noqa: E402
 import sessionwake  # noqa: E402
-import sesstoken  # noqa: E402
 import state_backup  # noqa: E402
 import talk  # noqa: E402
-import team_merge_exec  # noqa: E402
 import tracker  # noqa: E402
 import worktree_archive  # noqa: E402
 
@@ -249,26 +245,6 @@ def _isolate_cli_token_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TOKEN_PATH", str(d / "token"))
     monkeypatch.setattr(config, "EXECUTOR_CONF_PATH", str(d / "executor.toml"))
     monkeypatch.setattr(config, "SESSION_TOKEN_DIR", str(d / "session-tokens"))
-
-
-@pytest.fixture(autouse=True)
-def _isolate_service_token(tmp_path, monkeypatch):
-    """콘솔 머신 서비스 토큰 자리(`sesstoken.SERVICE_TOKEN_PATH`, 이슈 #1159 열린 결정 1)를 테스트마다 없는 임시 경로로
-    돌린다. 팀 모드 콘솔은 뜰 때(`console.main()` → `_team_service_token`) 그 파일을 없으면 만든다 — 이 대역이 없으면
-    팀 모드로 `main()` 을 부르는 테스트가 진짜 `~/.watchdog/service-token` 을 만든다(Task 14 D2 실측). 그 파일은
-    같은 머신의 팀 콘솔이 읽는 값이라 테스트가 만들거나 바꾸면 안 된다. 자리를 재는 테스트는 제 몸에서 다시 setattr 한다."""
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token-sources" / "service-token"))
-
-
-@pytest.fixture(autouse=True)
-def _isolate_executor_journal(tmp_path, monkeypatch):
-    """실행기 데몬의 장부·마지막 맥박 자리(`executor.JOURNAL`·`LAST_BEAT`, import 때 HOME 으로 정해진다)를 테스트마다
-    없는 임시 경로로 돌린다. 데몬 잠금 파일(`daemon.lock`)은 장부 옆이라(`executor.lock_path`) 함께 옮겨 간다. 이 머신이
-    실행기 머신이면 진짜 장부는 돌고 있는 데몬의 것이다 — 시험이 줄을 더하거나 잠금을 잡으면 그 데몬이 같은 일을 두 번
-    돌리거나 뜨지 못한다(Task 14 M6). 자리를 재는 테스트는 제 몸에서 다시 setattr 한다."""
-    d = tmp_path / "executor-journal"
-    monkeypatch.setattr(executor, "JOURNAL", str(d / "journal.jsonl"))
-    monkeypatch.setattr(executor, "LAST_BEAT", str(d / "last-beat"))
 
 
 @pytest.fixture(autouse=True)
@@ -463,20 +439,6 @@ def _isolate_files_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(issue_file, "FILES_DIR", str(tmp_path / "files-test"))
     monkeypatch.setattr(project_file, "FILES_DIR",
                         str(tmp_path / "project-files-test"))
-
-
-@pytest.fixture(autouse=True)
-def _isolate_merge_bundles_dir(tmp_path, monkeypatch):
-    # 팀 머지 큐 bundle 자리(팀 콘솔 P5, #1161) — 같은 이유. 격리 없인 올리기 시험이 라이브
-    # ~/.watchdog/merge-bundles 에 쓰고, 1분 검사(`executor_api.sweep`)의 정리가 그 자리를 지운다.
-    monkeypatch.setattr(merge_bundles, "BUNDLE_DIR", str(tmp_path / "merge-bundles-test"))
-
-
-@pytest.fixture(autouse=True)
-def _isolate_team_merge_lock(tmp_path, monkeypatch):
-    # 머지 실행기의 팀 락 flock(`~/.watchdog/merge-team.lock`, 팀 콘솔 P5 #1161) — 격리 없인 준비·착지 시험이 라이브
-    # 자리에 락 파일을 만들고, 같은 머신의 머지 실행기와 flock 을 다툰다.
-    monkeypatch.setattr(team_merge_exec, "TEAM_LOCK_PATH", str(tmp_path / "merge-team-test.lock"))
 
 
 @pytest.fixture(autouse=True)
@@ -1205,30 +1167,20 @@ def _no_coord_deliver_thread(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_console_threads(monkeypatch):
-    """콘솔이 뜰 때 띄우는 데몬 스레드 셋 — 개인 모드 대기 일 고리(`console._local_queue`, 15초), 팀 모드 실행기 1분
-    검사(`executor_api.start_sweeper`), 두 모드의 본문 색인기(`console._search_indexer`, 이슈 #1382) — 를 띄우지 않고
+    """콘솔이 뜰 때 띄우는 데몬 스레드 둘 — 대기 일 고리(`console._local_queue`, 15초)와 본문 색인기
+    (`console._search_indexer`, 이슈 #1382) — 를 띄우지 않고
     부른 이름만 센다(이슈 #1159). `console.main()` 을 부르는 시험이
     진짜 스레드를 띄우면 그 시험이 끝난 뒤에도 남아 뒤 시험의 임시 DB 를 처리한다(때 지난 `stop` 일이면 진짜
-    `claude stop` 까지 간다). 고리를 재는 시험은 `helpers._REAL_LOCAL_QUEUE`·`_REAL_START_SWEEPER` 로 되돌린다."""
+    `claude stop` 까지 간다). 고리를 재는 시험은 `helpers._REAL_LOCAL_QUEUE` 로 되돌린다."""
     import console
-    import executor_api
     started = []
     monkeypatch.setattr(console, "_local_queue", lambda: started.append("local-queue"))
     # 본문 색인기(이슈 #1382) — 두 모드 모두 뜬다. 진짜 스레드가 남으면 뒤 시험의 임시 색인 자리를 짓는다.
     monkeypatch.setattr(console, "_search_indexer", lambda: started.append("search-indexer"))
-    monkeypatch.setattr(executor_api, "start_sweeper", lambda: started.append("executor-sweep"))
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를
     # 통째로 얼린다. 부른 이름만 센다.
     monkeypatch.setattr(console, "_gc_tune", lambda: started.append("gc-tune"))
     return started
-
-
-@pytest.fixture(autouse=True)
-def _no_real_tmux_list(monkeypatch):
-    """실행기 맥박의 붙음 칸(`executor_beat.tmux_attached`)이 이 머신의 진짜 tmux 를 묻지 않게 — 「tmux 서버 없음」
-    (rc 1, 붙은 창구 없음)으로 둔다. 판정은 `tmux_attached(run=)` 로 따로 잰다."""
-    import executor_beat
-    monkeypatch.setattr(executor_beat, "_tmux_ls", lambda: (1, ""))
 
 
 @pytest.fixture(autouse=True)

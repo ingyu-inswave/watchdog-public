@@ -66,8 +66,7 @@ def test_shortcuts_follow_the_nav_instead_of_a_second_hand_written_list():
 def test_icons_are_served_and_are_the_size_they_claim():
     """선언한 크기와 실제 파일이 어긋나면 설치가 거부되거나 흐린 아이콘이
     깔린다. 파일을 열어 **픽셀을 직접 읽는다** — 이름은 거짓말할 수 있다."""
-    for team in (False, True):
-        _assert_icons_match(ui.manifest("", team)["icons"])
+    _assert_icons_match(ui.manifest("")["icons"])
 
 
 def _assert_icons_match(icons):
@@ -91,7 +90,7 @@ def test_icons_answer_over_http_too():
     """ASSET_STATIC 에 이름만 올리고 파일을 안 옮기면 404 다 — manifest 는
     멀쩡히 열리고 아이콘만 빈다."""
     with LiveConsole() as c:
-        for i in ui.manifest("", False)["icons"] + ui.manifest("", True)["icons"]:
+        for i in ui.manifest("")["icons"]:
             code, headers, body = _get(c, i["src"])
             assert code == 200 and len(body) > 0, i["src"]
             assert headers["Content-Type"] == i["type"], i["src"]
@@ -112,21 +111,9 @@ def test_theme_color_is_declared_for_both_schemes():
     assert 'media="(prefers-color-scheme:dark)"' in html
 
 
-# ── 팀·개인 구분(이슈 #1263) ─────────────────────────────────────────────
-# 두 콘솔의 탭 제목·아이콘·설치 앱 이름·창 색이 같아 구분이 안 됐다. 팀 모드만 바꾸고
-# 개인 모드는 글자 하나까지 그대로다 — 아래는 양쪽을 같이 잰다(한쪽만 재면 반대쪽 회귀를 못 본다).
+# ── 개인 콘솔의 이름·아이콘·창 색(이슈 #1263 — 팀 모드 갈래는 #2294 에서 걷었다) ─────────────
 
-def test_team_page_carries_its_own_name_icon_and_window_color(monkeypatch):
-    monkeypatch.setattr(ui.config, "CONSOLE_MODE", "team")
-    html = ui.page("지금", "<p>x</p>")
-    assert "<title>팀 관제소 · 지금</title>" in html        # 「팀」이 앞 — 좁은 탭은 뒤부터 잘린다
-    assert f'<link rel="icon" href="{ui.TEAM_ICON_SVG}">' in html
-    assert f'content="{ui.TEAM_THEME_COLORS[0]}"' in html and f'content="{ui.TEAM_THEME_COLORS[1]}"' in html
-    assert "<title>팀 관제소</title>" in ui.page(ui.BRAND, "<p>x</p>")
-
-
-def test_personal_page_is_unchanged(monkeypatch):
-    monkeypatch.setattr(ui.config, "CONSOLE_MODE", "personal")
+def test_personal_page_is_unchanged():
     html = ui.page("지금", "<p>x</p>")
     assert "<title>관제소 · 지금</title>" in html
     assert f'<link rel="icon" href="{ui.ICON_SVG}">' in html
@@ -134,14 +121,11 @@ def test_personal_page_is_unchanged(monkeypatch):
     assert "팀 관제소" not in html
 
 
-def test_team_manifest_names_the_installed_app_apart():
+def test_manifest_names_the_installed_app():
     """설치 앱은 작업 표시줄·Alt-Tab 에서 manifest 이름과 아이콘으로만 보인다."""
-    team, mine = ui.manifest("", True), ui.manifest("", False)
-    assert (team["name"], team["short_name"]) == ("팀 관제소", "팀 관제소")
+    mine = ui.manifest("")
     assert (mine["name"], mine["short_name"]) == ("관제소", "관제소")
-    assert {i["src"] for i in team["icons"]}.isdisjoint({i["src"] for i in mine["icons"]})
-    assert team["theme_color"] != mine["theme_color"]
-    assert team["id"] == mine["id"] == "/"        # 정체성은 모드로 안 갈린다(origin 이 이미 다르다)
+    assert mine["id"] == "/"
 
 
 def test_policy_script_writes_the_field_names_chrome_actually_reads():

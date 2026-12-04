@@ -22,7 +22,7 @@ import datetime as _dt
 import commits
 import gatelog
 import gitlog
-import issue_report
+import issue_report_view
 import sessionlist
 import sessionref
 import tracker
@@ -482,7 +482,7 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=()):
                     f'<div class="tcard"><div class="tcard-h"><b>결과 리포트 {int(r["id"])}</b>'
                     + (f' <span>· {_rnd(e)}</span>' if e.get("round") else "") + when(e["at"])
                     + f'</div><div class="tcard-b"><div class="rows">'
-                    f'{issue_report.render_row(token, iid, r)}</div></div></div>',
+                    f'{issue_report_view.render_row(token, iid, r)}</div></div></div>',
                     tone="ok", cls="boxed")
     if k in ("merge", "merged"):
         return _merge_line(e)

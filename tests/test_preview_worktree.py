@@ -14,7 +14,6 @@ import subprocess
 import pytest
 
 import branchsearch
-import config
 import console
 import searchpreview
 import searchrecent
@@ -136,9 +135,3 @@ def test_preview_worktree_never_calls_git(tmp_path, monkeypatch):
     assert not [c for c in calls if "status" in c or "cat-file" in c], calls
 
 
-def test_preview_worktree_is_empty_in_team_mode(tmp_path, monkeypatch):
-    """팀 콘솔에는 브랜치 기여자가 없고 미리보기는 edge 저장소·이슈만 읽는다 — 워크트리 자리 갈래도 빈 몸통."""
-    _edge(tmp_path, monkeypatch)
-    assert "wtOnly" in _render()                                           # 대비 — 개인 모드는 읽는다
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert _render() == ""

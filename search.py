@@ -772,7 +772,6 @@ def _text_hits(query, limit, root, spec, opts=None, ref=None, note="", head=None
 # 대화 갈래 1층이 색인에서 받는 대화 문서 상한(계획 T5). 문서 하나가 발화 하나라 세션으로 모으면 줄어든다 —
 # 탭 상한(50행) × 세션당 줄(2) 의 두 배다. 넘으면 색인이 `cut` 을 세우고 화면이 「다 못 봤다」 를 말한다.
 TALK_DOCS_MAX = TAB_CAP * TALK_SNIP_LINES * 2
-TEAM_TALK_NOTICE = "대화는 개인 콘솔에서만 찾는다"
 
 
 def _talk_snip(text):
@@ -1055,10 +1054,6 @@ def find_all(query, tab="all", opts=None):
             _NOTES.reset(token)
     _check_cancel()
     if "talk" in want:
-        if config.is_team():
-            # 대화는 주인만의 원천이다(설계 4.7) — 팀 콘솔은 색인하지도 찾지도 않는다
-            out["notice"]["talk"] = TEAM_TALK_NOTICE
-            return out
         # 갈래 하나가 죽어도 나머지는 낸다 — mangru DB 가 없는 머신에서도
         # /search 가 통째로 "검색 실패" 가 되면 안 된다(`search_all` 과 같은 계약).
         try:
@@ -1238,9 +1233,7 @@ def _talk_note():
     주기가 다르다. 대화 문서는 본문 색인기가 talk 캐시(관제소 timer 가 10분마다 짓는다)의 늘어난
     꼬리를 30초마다 들이지만 mangru FTS 는 agmon 엔진이 쥐고 있어(관제소의 `mangru-pull.timer` 는
     월요일 10:00 의 vendor 소스 갱신이지 색인이 아니다) 몇 시간씩 뒤처진다. 갈라 적어야 "오늘 세션이
-    발화로만 잡히는" 정상 현상이 버그로 안 보인다. 팀 콘솔은 대화를 찾지 않으니 빈 글이다."""
-    if config.is_team():
-        return ""
+    발화로만 잡히는" 정상 현상이 버그로 안 보인다."""
     try:
         st = textindex.status()
     except Exception:                                   # noqa: BLE001

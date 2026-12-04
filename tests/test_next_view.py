@@ -729,21 +729,6 @@ def test_look_busy_says_restarted_and_the_cannot_row(conn, alive):
             '않았다</span></span></p>') in line and fold == ""
 
 
-def test_team_mode_says_running_without_minutes_or_stop(conn, alive, monkeypatch):
-    """builder check 5 — 팀 모드는 등록부로 못 가르니 「N회차 세션(bg)이 돌고 있다」, 분 없음, 멈추고 다시 띄우기 없음."""
-    got = _got(None, run={"n": 2, "run": "5분째", "bg8": "abcd1234"})
-    h = nv.render_line(_lctx(got, team=True, rounds=[_rnd(1, "x0000001"), _rnd(2, "abcd1234")], opts=OPTS,
-                             live={"team": True, "bg8": "abcd1234", "n": 2, "idle": False, "min": None, "status": ""}),
-                       token="T")
-    assert "2회차 세션(abcd1234)이 돌고 있다<" in h and "분째" not in h and "대화 보기" in h and "<form" not in h
-    # 팀 모드 산 세션 없음 — 띄우기·접이는 있고, 등록부를 읽지 않는다
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: pytest.fail("팀 모드는 콘솔 등록부를 안 읽는다"))
-    a = tracker.create(conn, "팀 이슈", size="M")
-    line, fold = _head(conn, a)
-    assert "1회차를 띄울 차례" in line and "> 띄우기</button>" in line and "멈추고" not in fold and fold
-
-
 def test_registry_failure_says_unknown_with_the_fold(conn, alive):
     a = tracker.create(conn, "등록부 못 읽음", size="M")
     line, fold = _head(conn, a, registry=(None, "/x: 없음"))
@@ -779,7 +764,6 @@ def test_fail_line_disappears_after_a_newer_session_row(conn, alive):
 @pytest.mark.parametrize("look,text", [
     ("notnext", "다른 화면에서 누른 띄우기는 이 판이 그 자리에서 띄울 판이 아니라 띄우지 않았다 — 아래 단추로 띄운다"),
     ("lease", "앞 세대에서 다음 세대로 넘기는 중이라 띄우지 않았다 — 넘김이 끝나면 다시 누른다"),
-    ("queued", "이 이슈의 발사 일이 이미 실행기에 있어 띄우지 않았다"),
     ("pf", "아래 경고를 먼저 보이려고 띄우지 않았다 — 보고 다시 누른다"),
     ("live", "이 이슈에 산 세션이 있어 띄우지 않았다"),
     ("stopfail", "쉬는 세션을 멈추지 못해 띄우지 않았다"),

@@ -243,7 +243,7 @@ def handle_answer(did, form):
         except Exception as e:  # noqa: BLE001
             print(f"[decisions] 결정 재개 실패 #{row['issue_id']}: {e}",
                   file=sys.stderr, flush=True)
-        import sessionlist  # 지연 import — 답한 결정이 오늘 화면·/recent 묶음에 바로 보이게
+        import sessionlist  # 지연 import — 답한 결정이 오늘 화면 묶음에 바로 보이게
         sessionlist.forget_verdicts()
         return 200, "", _back(form, did, row["issue_id"])
     finally:
@@ -329,7 +329,7 @@ def handle_accept_proposals(iid, form):
                 resume, _line = bmod.resume_on_decision(conn, iid, by="user", source="answer")
             except Exception as e:  # noqa: BLE001 — 답은 이미 저장됐다(handle_answer 와 같은 판단)
                 print(f"[decisions] 결정 재개 실패 #{iid}: {e}", file=sys.stderr, flush=True)
-            import sessionlist  # 지연 import — 답한 결정이 오늘 화면·/recent 묶음에 바로 보이게
+            import sessionlist  # 지연 import — 답한 결정이 오늘 화면 묶음에 바로 보이게
             sessionlist.forget_verdicts()
         left = len(tracker.unanswered_decisions(conn, iid))
     finally:
@@ -572,7 +572,7 @@ def handle_reopen(did, form):
         tracker.reopen_decision(conn, did)
         tracker.add_log(conn, row["issue_id"],
                         f'[결정 되돌림] {row["title"]} — 다시 열림')
-        import sessionlist  # 지연 import — 다시 열린 결정이 오늘 화면·/recent 묶음에 바로 보이게
+        import sessionlist  # 지연 import — 다시 열린 결정이 오늘 화면 묶음에 바로 보이게
         sessionlist.forget_verdicts()
         # 이슈 상세 타임라인의 「다시 열기」(이슈 #1326 결정 25)는 `back=issue` 를 실어 그 상세로 돌아온다 — 답과 같은 복귀
         return 200, "", _back(form, did, row["issue_id"])

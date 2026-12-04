@@ -276,38 +276,3 @@ console.log(JSON.stringify({sent: W.sent.length, store: JSON.parse(W.store['wd.k
 """)
     assert got == {"sent": 1, "store": {"d": "2026-01-05", "k": {"?": 1}}}
 
-
-def test_team_endpoint_records_the_logged_in_person(monkeypatch):
-    import socket
-    import urllib.parse
-
-    import auth
-    import config
-    import people
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
-
-    def _no_proc(*a, **kw):
-        raise OSError("자식 프로세스 금지")
-    monkeypatch.setattr(subprocess, "Popen", _no_proc)
-    lc = LiveConsole()
-    port = lc.srv.server_address[1]
-    real = socket.create_connection
-
-    def _only_self(address, *a, **kw):
-        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
-            return real(address, *a, **kw)
-        raise OSError(f"외부 연결 금지 {address}")
-    monkeypatch.setattr(socket, "create_connection", _only_self)
-    c = tracker.connect()
-    uid = people.add(c, "alice", role="member")
-    cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    c.close()
-    body = urllib.parse.urlencode({"token": csrf, "key": "num"}).encode()
-    hdr = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": f"{auth.COOKIE}={cookie}"}
-    with lc:
-        assert lc.request("POST", "/keys/used", hdr, body)[0] == 200
-        assert lc.request("POST", "/keys/used", {"Content-Type": hdr["Content-Type"]}, body)[0] == 401
-    assert _rows() == [(uid, _d(0), "num")]

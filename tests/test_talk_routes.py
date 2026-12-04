@@ -7,9 +7,7 @@ import re
 import pytest
 
 import commits
-import config
 import console
-import sessionchat
 import sessionchat_data as sd
 import talk_data as tk
 import talkflow
@@ -113,17 +111,6 @@ def test_session_view_chip_and_page_without_sessions_locks_the_form(env, tmp_pat
     assert 'data-lock="none"' in none and "보낼 세션이 없다" in none and "세션 띄우기" in none
     assert f'href="/issues/{empty}#launch"' in none and re.search(r"<textarea[^>]*disabled", none)
     assert 'type="submit"' not in none
-
-
-def test_team_mode_page_draws_no_form(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    conn = tracker.connect()
-    iid = _issue(conn)
-    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
-    h = talkview.render_page("tok", iid, agents=None, registry=None, ttyd="")[1]
-    assert 'id="sessionchat" class="sc talk"' in h
-    assert "<form" not in h and "<textarea" not in h and "attach_file" not in h
 
 
 def test_wait_answers_when_a_history_line_lands(env, tmp_path, monkeypatch):

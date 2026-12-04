@@ -301,7 +301,7 @@ def conflict_text(res, issue_id, branch, repo="", pan=0):
     target = wait_target(res, issue_id)
     if target is not None:
         text += (f'권장: {cmd} --wait\n'
-                 f'  → #{target["issue_id"]} 의 요청(큐 {target["rid"]} {target["branch"]})이 머지된 뒤 이 이슈 세션을 다시 띄운다. 그때 '
+                 f'  → #{target["issue_id"]} 의 요청(큐 {target["rid"]} {target["branch"]})이 머지된 뒤 이 이슈를 깨운다(이 세션이 살아 있으면 이 세션에 글이 오고, 없으면 새 세션이 뜬다). 그때 '
                  "base 를 브랜치에 머지해 충돌을 한 번만 풀고 등록한다\n")
     else:
         text += ("상대가 모두 이 이슈 자신의 요청이라 --wait 로 기다릴 수 없다(머지 재개는 머지된 이슈 자신을 "
@@ -333,13 +333,13 @@ def conflict_log(res, branch):
 def wait_log(res, branch, target, pan=0):
     """`--wait` 로 멈출 때 이슈 로그 한 줄 — 머지 재개로 다시 뜬 세션이 할 일을 이 줄에서 읽는다."""
     return (f'[머지 충돌 예측 — 대기] {branch} 는 {_rival(target)} 와 {_files(target["files"])} 에서 충돌한다 — '
-            f'#{target["issue_id"]} 머지 뒤 이 이슈 세션이 다시 뜬다. 다시 뜨면 base 를 브랜치에 머지해 충돌을 한 번만 '
+            f'#{target["issue_id"]} 머지 뒤 이 이슈를 깨운다(산 세션이면 그 세션에 글, 없으면 새 세션). 깨면 base 를 브랜치에 머지해 충돌을 한 번만 '
             f"풀고 {_again(pan)} 로 다시 등록해라")[:500]
 
 
 def wait_text(res, target, pan=0):
     """`--wait` 200 응답 — 세션이 지금 멈춰야 한다는 것이 첫 줄이다."""
-    return (f'대기 걸었다 — #{target["issue_id"]} 의 요청(큐 {target["rid"]} {target["branch"]})이 머지되면 이 이슈 세션을 다시 띄운다\n'
+    return (f'대기 걸었다 — #{target["issue_id"]} 의 요청(큐 {target["rid"]} {target["branch"]})이 머지되면 이 이슈를 깨운다 — 이 세션이 살아 있으면 이 세션에 글이 오고, 없으면 새 세션이 뜬다\n'
             + detail_text(res)
-            + "지금 멈춰라. 이 이슈는 닫지 마라(닫으면 머지 재개가 깨우지 않는다). 다시 뜨면 base 를 브랜치에 "
+            + "지금 멈춰라. 이 이슈는 닫지 마라(닫으면 머지 재개가 깨우지 않는다). 깨면 base 를 브랜치에 "
               f"머지해 충돌을 한 번만 풀고 {_again(pan)} 로 다시 등록한다.\n")

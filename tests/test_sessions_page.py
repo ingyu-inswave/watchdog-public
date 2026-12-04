@@ -241,7 +241,7 @@ def test_tracker_session_bgs_since(conn):
 
 
 def test_today_cards_link_to_sessions(monkeypatch):
-    """오늘 화면 두 카드(나를 기다리는 것·지금 진행)에서 세션 목록으로 간다(spec 4.1)."""
+    """오늘 화면 「나를 기다리는 것」 카드에서 세션 목록으로 간다(spec 4.1)."""
     import recent
     import today
     monkeypatch.setattr(recent, "blocked_session_rows", lambda c, a, part=None: [("aaaaaaaa", None, "손 세션")])
@@ -249,7 +249,6 @@ def test_today_cards_link_to_sessions(monkeypatch):
         {"bg": "bbbbbbbb", "iid": None, "title": "", "name": "도는 세션", "gen": 0, "started": ""}])
     link = '<a href="/sessions?view=rounds">세션 전체 →</a>'
     assert today.waiting_card({}).count(link) == 1
-    assert recent.now_card({}).count(link) == 1
 
 
 def _served(monkeypatch, age, err=None):

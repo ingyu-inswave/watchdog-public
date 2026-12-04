@@ -17,6 +17,7 @@ import urllib.request
 
 import console
 import issue_file
+import issue_file_view
 import tracker
 from helpers import LiveConsole
 
@@ -87,7 +88,7 @@ def _mk(title="첨부 이슈"):
 def test_form_offers_multiple_selection():
     """`multiple` 이 없으면 브라우저 고르기 창이 한 개만 받는다 — 서버가 여러
     파트를 받아도 사람은 한 번에 하나밖에 못 올린다."""
-    html = issue_file.render_card("tok", 7, [])
+    html = issue_file_view.render_card("tok", 7, [])
     m = re.search(r'<input type="file"[^>]*>', html)
     assert m, "파일 입력이 없다"
     assert " multiple" in m.group(0), m.group(0)
@@ -96,7 +97,7 @@ def test_form_offers_multiple_selection():
 def test_plain_form_still_posts_without_javascript():
     """점진적 향상의 바닥 — 스크립트를 통째로 걷어내도 남는 마크업이 그대로
     업로드 폼이어야 한다(action·method·enctype·토큰·파일칸)."""
-    html = issue_file.render_card("tok", 7, [])
+    html = issue_file_view.render_card("tok", 7, [])
     chrome = re.sub(r"<script>.*?</script>", "", html, flags=re.S)
     form = chrome[chrome.index('<form class="upload-form"'):
                   chrome.index("</form>")]
@@ -110,17 +111,17 @@ def test_plain_form_still_posts_without_javascript():
 def test_progress_bar_is_hidden_until_js_takes_over():
     """JS 가 없으면 막대는 영영 0% 에 서 있다 — 죽은 손잡이를 보여 주면
     사람이 '멈췄다'고 읽는다. 그래서 hidden 으로 태어난다."""
-    html = issue_file.render_card("tok", 7, [])
+    html = issue_file_view.render_card("tok", 7, [])
     bar = re.search(r"<progress[^>]*>", html).group(0)
     assert " hidden" in bar, bar
-    assert "bar.hidden=false" in issue_file.UPLOAD_JS   # 걷는 쪽도 있어야 짝이다
+    assert "bar.hidden=false" in issue_file_view.UPLOAD_JS   # 걷는 쪽도 있어야 짝이다
 
 
 def test_script_only_intercepts_after_setup_succeeded():
     """`preventDefault()` 는 **위험한 준비가 끝난 뒤**에만 불려야 한다.
     먼저 부르고 나서 FormData·XHR 생성이 던지면 되돌릴 길이 없어 업로드가
     통째로 증발한다(점진적 향상이 무너지는 정확한 지점)."""
-    js = issue_file.UPLOAD_JS
+    js = issue_file_view.UPLOAD_JS
     setup = js.index("new XMLHttpRequest()")
     guard = js.index("catch(err){return;}")
     stop = js.index("e.preventDefault()")
@@ -132,12 +133,12 @@ def test_script_only_intercepts_after_setup_succeeded():
 def test_script_registers_its_listener_only_once():
     """카드가 한 화면에 둘 이상 뜬다(이슈 상세 첨부 카드 + 판정 회차 증적 카드).
     표식이 없으면 같은 위임이 두 번 걸려 XHR 이 두 번 나간다."""
-    js = issue_file.UPLOAD_JS
+    js = issue_file_view.UPLOAD_JS
     assert "window.__esqUploadHooked" in js
     assert js.index("if(window.__esqUploadHooked)return;") \
         < js.index("document.addEventListener('submit'")
     # id 를 쓰면 카드 둘이 같은 id 를 갖는다 — 막대가 엉뚱한 폼에서 움직인다
-    html = issue_file.render_card("tok", 7, [])
+    html = issue_file_view.render_card("tok", 7, [])
     form = html[html.index('<form class="upload-form"'):html.index("</form>")]
     assert 'id="' not in form, form
     assert "querySelector('progress.upbar')" in js   # 폼 기준 상대 탐색
@@ -147,7 +148,7 @@ def test_script_registers_its_listener_only_once():
 
 def test_every_file_in_one_submit_lands():
     iid = _mk()
-    code, body, loc = issue_file.handle_upload(
+    code, body, loc = issue_file_view.handle_upload(
         iid, {"token": ["t"]},
         [{"name": "file", "filename": "a.txt", "data": b"AAA"},
          {"name": "file", "filename": "b.txt", "data": b"BB"},
@@ -168,7 +169,7 @@ def test_evidence_checkbox_marks_every_saved_file():
     """한 벌의 검증 산출물을 한 번에 올리는 것이 이 칸의 쓰임새다 — 첫 파일만
     증적이 되면 나머지는 판정 카드에서 아예 안 보인다."""
     iid = _mk()
-    issue_file.handle_upload(
+    issue_file_view.handle_upload(
         iid, {"evidence": ["1"]},
         [{"name": "file", "filename": "t1.log", "data": b"1"},
          {"name": "file", "filename": "t2.log", "data": b"2"}])
@@ -180,7 +181,7 @@ def test_evidence_checkbox_marks_every_saved_file():
 def test_oversize_file_is_rejected_and_named_while_others_land(monkeypatch):
     monkeypatch.setattr(issue_file, "MAX_FILE_BYTES", 10)
     iid = _mk()
-    code, body, loc = issue_file.handle_upload(
+    code, body, loc = issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": "작은.txt", "data": b"ok"},
                   {"name": "file", "filename": "큰파일.bin", "data": b"x" * 11},
                   {"name": "file", "filename": "또작은.txt", "data": b"ok2"}])
@@ -195,7 +196,7 @@ def test_total_cap_rejects_only_the_overflowing_file(monkeypatch):
     거절하고 이미 통과한 것은 살린다(전부 취소는 폰에서 다시 고르게 만든다)."""
     monkeypatch.setattr(issue_file, "MAX_UPLOAD_BYTES", 10)
     iid = _mk()
-    _code, body, _loc = issue_file.handle_upload(
+    _code, body, _loc = issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": "a", "data": b"x" * 6},
                   {"name": "file", "filename": "b", "data": b"x" * 6}])
     assert [r["name"] for r in _files(iid)] == ["a"]
@@ -206,7 +207,7 @@ def test_file_count_cap_names_the_dropped_files(monkeypatch):
     """총량만으로는 600B 짜리 10만 개를 못 막는다 — 개수 상한이 따로 산다."""
     monkeypatch.setattr(issue_file, "MAX_UPLOAD_FILES", 2)
     iid = _mk()
-    _code, body, _loc = issue_file.handle_upload(
+    _code, body, _loc = issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": f"f{i}.txt", "data": b"x"}
                   for i in range(3)])
     assert [r["name"] for r in _files(iid)] == ["f1.txt", "f0.txt"]
@@ -215,7 +216,7 @@ def test_file_count_cap_names_the_dropped_files(monkeypatch):
 
 def test_zero_byte_file_is_reported_not_silently_dropped():
     iid = _mk()
-    _code, body, loc = issue_file.handle_upload(
+    _code, body, loc = issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": "빈.txt", "data": b""},
                   {"name": "file", "filename": "찬.txt", "data": b"x"}])
     assert loc == "" and [r["name"] for r in _files(iid)] == ["찬.txt"]
@@ -225,7 +226,7 @@ def test_zero_byte_file_is_reported_not_silently_dropped():
 def test_result_page_does_not_claim_nothing_changed():
     """부분 저장인데 '아무것도 바뀌지 않았다'로 접으면 거짓이다(리뷰 I3 계열)."""
     iid = _mk()
-    _code, body, _loc = issue_file.handle_upload(
+    _code, body, _loc = issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": "빈.txt", "data": b""},
                   {"name": "file", "filename": "찬.txt", "data": b"x"}])
     assert "아무것도 바뀌지 않았다" not in body

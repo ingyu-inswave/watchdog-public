@@ -1,9 +1,9 @@
 """머지 큐 당기기의 화면·API·CLI(이슈 #2362 판 3·4).
 
 그물의 축: ① 당기면 당긴 쪽·밀린 쪽 이슈에 한 줄씩(같은 이슈면 한 번), 못 당기거나 이미 다음 차례면 로그 없음
-② 화면 경로 `POST /merge/<id>/bump` — 성공 302, 거절은 알림 화면, 팀 모드는 409 ③ API 경로
+② 화면 경로 `POST /merge/<id>/bump` — 성공 302, 거절은 알림 화면 ③ API 경로
 `POST /api/merge/<id>/bump` — JSON 계약·404·409·헤더 토큰, 「누가」는 CLI 출처 헤더 ④ `/merge` 행의 단추·「줄 n째」·
-「당김」 표지 ⑤ `GET /api/merge` 의 `lane_pos`·`held`·`lane_counts`(필터 전, 팀 모드는 None) ⑥ `bin/merge-bump` 출력·종료코드
+「당김」 표지 ⑤ `GET /api/merge` 의 `lane_pos`·`held`·`lane_counts`(필터 전) ⑥ `bin/merge-bump` 출력·종료코드
 ⑦ `bin/merge-status` 의 줄별 묶음.
 """
 import datetime
@@ -14,7 +14,6 @@ import os
 
 import pytest
 
-import config
 import merge_queue
 import tracker
 from helpers import LiveConsole
@@ -105,20 +104,6 @@ def test_screen_handler_redirects_and_refuses(conn):
     assert loc == "" and "당기지 못했다" in body
 
 
-def test_screen_handler_refuses_team_mode(conn, monkeypatch):
-    _req(conn, "edge", "e1")
-    e2 = _req(conn, "edge", "e2")
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    code, body, loc = merge_queue.handle_bump(e2, {})
-    assert code == 409 and loc == "" and "팀 모드 당기기는 아직 없다" in body
-    assert tracker.merge_req(conn, e2)["bump"] == 0
-
-
-def test_team_request_permission_map_does_not_trip_on_bump():
-    assert "bump" not in merge_queue._REQUEST_QUEUE_ACTION
-    assert merge_queue.request_action_allowed("/merge/1/bump", object()) is True
-
-
 # ── ③ API 경로 ──────────────────────────────────────────────────────────────────
 
 def test_api_handler_contract(conn, monkeypatch):
@@ -138,9 +123,6 @@ def test_api_handler_contract(conn, monkeypatch):
     code, text = merge_queue.handle_bump_api(w)
     obj = json.loads(text)
     assert code == 409 and obj["ok"] is False and obj["state"] == "waiting" and obj["error"]
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    code, text = merge_queue.handle_bump_api(e1)
-    assert code == 409 and json.loads(text)["error"] == "팀 모드 당기기는 아직 없다"
 
 
 @pytest.fixture
@@ -214,13 +196,6 @@ def test_rows_show_lane_position_button_and_bumped_mark(conn, monkeypatch):
     assert "줄 2째" in second and f'action="/merge/{e1}/bump"' in second and "당김" not in second.split("초록:")[0]
 
 
-def test_team_page_has_no_bump_button(conn, monkeypatch):
-    """팀 모드의 요청 카드(`_mine_card`)는 lane 재료를 안 받는다 — 단추가 안 선다."""
-    r = {"id": 5, "issue_id": 1, "repo": "edge", "branch": "b", "base": "develop", "state": "approved",
-         "detail": "자동 처리 대기", "green": "초록", "created": "2026-12-04T10:00:00", "updated": "2026-12-04T10:00:00"}
-    assert "/bump" not in merge_queue._req_card("T", r)
-
-
 # ── ⑤ GET /api/merge ────────────────────────────────────────────────────────────
 
 def test_api_list_lane_pos_and_counts_before_filters(conn):
@@ -245,18 +220,6 @@ def test_api_list_lane_pos_and_counts_before_filters(conn):
     assert allrows[w]["lane_pos"] is None and allrows[c1]["lane_pos"] is None and allrows[m]["lane_pos"] is None
     assert allrows[c2]["lane_pos"] == 1
     assert json.loads(merge_queue.handle_api_show(e1)[1])["lane_pos"] == 2
-
-
-def test_api_team_mode_has_no_lane_order(conn, monkeypatch):
-    """팀 모드의 줄은 저장소가 아니라 실행기다 — 저장소 줄 차례를 지어내지 않는다(`lane_pos`·`lane_counts` 는 None)."""
-    e1 = _req(conn, "edge", "e1")
-    e2 = _req(conn, "edge", "e2")
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    monkeypatch.setattr(merge_queue, "_viewer_queue_keys", lambda c: (True, {}))
-    obj = json.loads(merge_queue.handle_api_list({})[1])
-    assert obj["lane_counts"] is None
-    assert {r["id"]: r["lane_pos"] for r in obj["rows"]} == {e1: None, e2: None}
-    assert json.loads(merge_queue.handle_api_show(e2)[1])["lane_pos"] is None
 
 
 # ── ⑥ bin/merge-bump ────────────────────────────────────────────────────────────
@@ -336,7 +299,7 @@ def test_merge_status_groups_open_rows_by_lane(conn, live, capsys):
 
 
 def test_merge_status_held_row_keeps_its_number():
-    """보류 행도 워커 차례가 있다 — `보류` 표지와 함께 번호를 적는다. 번호 없는 행(팀 모드)은 `차례 ?`."""
+    """보류 행도 워커 차례가 있다 — `보류` 표지와 함께 번호를 적는다. 번호 없는 행(옛 서버)은 `차례 ?`."""
     mod = _load("merge-status")
     base = {"repo": "edge", "branch": "b", "base": "develop", "issue_id": 1, "updated": "u", "detail": ""}
     rows = [dict(base, id=1, state="approved", lane_pos=1, held=True, detail="보류(1/3): 경합"),

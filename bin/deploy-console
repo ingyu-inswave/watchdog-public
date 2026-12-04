@@ -21,10 +21,10 @@
 #   --site <site.toml>       발행 트리(팀 콘솔 머신)에서 돈다. 그 파일을 `~/.watchdog/site.toml` 로 깔고(같으면 그대로),
 #                            개인 묶음을 찾지 않는다(발행 트리에는 없다 — `bin/install` 과 같은 꼴).
 #   --published-sha <sha>    배포 사본에 `PUBLISHED_SHA`(한 줄)를 쓴다 — 어느 발행 커밋의 트리가 놓였는지의 표.
-# 이와 별개로 **사이트 설정이 정하는 두 갈래**가 있다. ① 루프백 바인드이고 인증서 파일이 없으면(콘솔이 평문으로 뜨는 조건,
+# 이와 별개로 **사이트 설정이 정하는 갈래**가 있다. 루프백 바인드이고 인증서 파일이 없으면(콘솔이 평문으로 뜨는 조건,
 # `tlsserve.plain_bind`) TLS 검사 셋(인증서·옛 링크 308·미리보기 TLS)을 건너뛰고 확인 요청을 `http://<바인드>:<포트>` 로
-# 보낸다 — 역프록시 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. ② `[console] mode = "team"` 이면 `/infra`·`/` 대신
-# `/login` 200 과 로그인 화면 표식을 본다(팀 모드는 GET 도 로그인을 요구해 `/infra` 가 로그인 화면으로 넘어간다).
+# 보낸다 — 역프록시 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. (팀 모드의 `/login` 확인 갈래는 팀 모드와 함께
+# 걷었다, 이슈 #2294 — 사이트가 `mode = "team"` 이면 콘솔이 뜨지 않으므로 아래 도달 확인이 실패로 알린다.)
 set -euo pipefail
 
 SITE_ARG=""; PUBLISHED_SHA=""; site_given=0; sha_given=0
@@ -572,8 +572,6 @@ done
 # 308·미리보기 TLS 와 같이 한 번 판정한 `loopback_plain` 이 건너뜀을 가른다.
 loopback_plain="$(python3 -c 'import config, tlsserve; print(1 if tlsserve.plain_bind(config.CONSOLE_BIND, config.TLS_CERT) else 0)')" \
     || { echo "실패: 평문 바인드 여부를 못 읽었다(config·tlsserve)" >&2; exit 1; }
-team="$(python3 -c 'import config; print(1 if config.CONSOLE_MODE == "team" else 0)')" \
-    || { echo "실패: 콘솔 모드를 못 읽었다(config)" >&2; exit 1; }
 [ "$loopback_plain" -eq 0 ] || echo "건너뜀: TLS 인증서 검사 — 루프백 평문 바인드(인증서 파일 없음)"
 reason="$(python3 -c 'import time, config, tlsserve; print("" if tlsserve.plain_bind(config.CONSOLE_BIND, config.TLS_CERT) else (tlsserve.cert_problem(config.TLS_CERT, config.TLS_KEY, time.time(), 86400) or ""))')" \
     || { echo "실패: 인증서 게이트를 못 돌렸다" >&2; exit 1; }
@@ -813,12 +811,8 @@ tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
 #    '워크스페이스'는 스냅샷 유무와 무관하게 대시보드 두 경로 모두에 나오고,
 #    접힌 에러 페이지(_page)에는 없다. `<nav>` 는 **모든** 페이지에 있어 아무것도
 #    재지 못했다(2026-08-11 리뷰 2R I-3).
-#    팀 모드는 GET 도 로그인을 요구해 `/infra` 가 로그인 화면으로 넘어간다 — 로그인 없이 답하는 `/login` 이 200 이고
-#    로그인 화면의 고정 글(`ui.login_page` 의 단추)이 있는지로 갈음한다. 화면 핸들러가 예외를 200 으로 접는 일은 이 화면에 없다.
 # >>> reach-gate — tests/test_console.py 가 이 줄부터 `<<< reach-gate` 까지를 떼어 가짜 curl 로 돌린다
-LOGIN_MARKER='GitHub 로 로그인'
 reach_path=/infra
-[ "$team" -eq 1 ] && reach_path=/login
 # 재시작 직후에는 콘솔이 아직 포트를 안 열었을 수 있다 — 143 은 Started 뒤 14초 넘게 연결 거부였다(#1561).
 # `curl --retry` 는 연결 거부(rc=7)를 다시 하지 않고, `set -e` 아래 `code="$(curl …)"` 는 curl 이 0 아닌
 # 코드로 끝나면 **에러 줄 없이** 스크립트를 끝낸다. 그래서 대입은 `|| true` 로 받고(-w 는 실패해도 000 을
@@ -832,19 +826,12 @@ for ((i = 1; i <= up_tries; i++)); do
     case "$code" in 000|502|503|504) ;; *) break ;; esac
     [ "$i" -lt "$up_tries" ] && sleep 1
 done
-if [ "$team" -eq 1 ]; then
-    [ "$code" = "200" ] \
-        || { echo "실패: /login 이 $code — $base/login (${up_tries}회 시도)" >&2; exit 1; }
-    grep -q "$LOGIN_MARKER" "$tmp_body" \
-        || { echo "실패: /login 이 로그인 화면을 못 그렸다('$LOGIN_MARKER' 없음) — $base/login" >&2; exit 1; }
-else
-    [ "$code" = "200" ] \
-        || { echo "실패: /infra 가 $code — $base/infra (${up_tries}회 시도)" >&2; exit 1; }
-    grep -q '워크스페이스' "$tmp_body" \
-        || { echo "실패: /infra 가 대시보드를 못 그렸다 — $base/infra" >&2; exit 1; }
-    grep -q 'snapshot 없음' "$tmp_body" \
-        && echo "주의: 감시 스냅샷이 없다(watch.timer 확인) — 배포와는 별개다" >&2
-fi
+[ "$code" = "200" ] \
+    || { echo "실패: /infra 가 $code — $base/infra (${up_tries}회 시도)" >&2; exit 1; }
+grep -q '워크스페이스' "$tmp_body" \
+    || { echo "실패: /infra 가 대시보드를 못 그렸다 — $base/infra" >&2; exit 1; }
+grep -q 'snapshot 없음' "$tmp_body" \
+    && echo "주의: 감시 스냅샷이 없다(watch.timer 확인) — 배포와는 별개다" >&2
 # <<< reach-gate
 
 # ② 오늘 화면: fragment 화(2026-08-14) 이후 골격만이라 즉시 떠야 정상이다.
@@ -855,9 +842,6 @@ fi
 #    302 → `/issues` 다 — **그 한 갈래만** 「홈 플러그인 없음」으로 통과한다(사용자 머신은
 #    늘 200 이다). 다른 곳으로 도는 302·다른 3xx 는 홈이 없는 게 아니라 고장이라 실패다.
 #    `%{redirect_url}` 은 curl 이 Location 을 `$base` 기준 절대 URL 로 푼 값이다.
-if [ "$team" -eq 1 ]; then
-    echo "건너뜀: / 확인 — 팀 모드의 /는 로그인 화면으로 넘어가 위 /login 확인이 대신한다"
-else
 # >>> root-gate — tests/test_console.py 가 이 줄부터 `<<< root-gate` 까지를 떼어 가짜 curl 로 돌린다
 x="$(curl -s -o "$tmp_body" -w '%{http_code} %{redirect_url}' --max-time 15 "$base/")" || true
 code="${x%% *}"; loc="${x#* }"
@@ -881,7 +865,6 @@ case "$code" in
     *)   echo "실패: / 가 $code — $base/" >&2; exit 1 ;;
 esac
 # <<< root-gate
-fi
 
 # ③ 아이콘 폰트(/assets): *.py 만 옮기던 시절의 회귀 방지 — 폰트가 404 면 전
 #    화면의 아이콘 자리가 빈다(ligature 텍스트 노출은 font-display:block 이 막아
@@ -979,7 +962,7 @@ else
 
 fi
 
-screen_note="화면 마커"; [ "$team" -eq 0 ] || screen_note="로그인 화면 표식"
+screen_note="화면 마커"
 tls_note=" · 옛 링크 308 · 미리보기 TLS"; [ "$loopback_plain" -eq 0 ] || tls_note=" · TLS 확인 생략(루프백 평문)"
 write_deployed_from
 echo "배포 완료 — 모듈 ${#files[@]}개+assets, ${SERVICES[*]} 재시작·${screen_note}·고정 자산·셸 자산 확인${tls_note}"

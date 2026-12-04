@@ -9,6 +9,7 @@ import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests �
 import briefing  # noqa: E402
 import briefing_paths  # noqa: E402
 import issue_report  # noqa: E402
+import issue_report_view  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
 _OLD = (b'<!doctype html><meta charset="utf-8">\n<title>t</title>\n'
@@ -28,10 +29,10 @@ def _block(css, head):
 
 
 def test_g6_1_briefing_template_carries_the_injected_phone_rule():
-    """옛 저장본에 끼우는 폰 규칙(`issue_report.inject_viewport`)은 새 템플릿이 가진 규칙과 같은 것이다 —
+    """옛 저장본에 끼우는 폰 규칙(`issue_report_view.inject_viewport`)은 새 템플릿이 가진 규칙과 같은 것이다 —
     한쪽만 바꾸면 옛 파일과 새 파일이 갈린다. 남은 생성기는 브리핑이다(야간·낡음 생성기는 143 으로 옮겨
     #742 에서 걷었다)."""
-    body = issue_report.inject_viewport(_OLD)
+    body = issue_report_view.inject_viewport(_OLD)
     style = re.search(rb"<style>(@media \(max-width:40rem\)\{.*?\})</style>", body)
     assert style and b"overflow-wrap:anywhere" in style.group(1)
     assert b"overflow-wrap:anywhere" in _block(

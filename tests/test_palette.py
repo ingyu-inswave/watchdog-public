@@ -306,10 +306,9 @@ def test_layer0_has_recent_and_queries_of_this_person():
     json.dumps(got, ensure_ascii=False)                                  # 그대로 JSON 이 된다
 
 
-def test_team_layer0_has_only_this_persons_recent(monkeypatch):
-    """9.3 팀 범위(0층 몫) — 팀 콘솔에서 사람 A 의 0층에는 A 의 연 것·찾은 말·고름만 있다. 남(B)의 기록,
-    주인의 사람 없는 기록(홈 폴더 자리 `x:`·claude-home `f:claude:`), 옛 `code_recent`·`code_query_recent` 씨앗은
-    0행이다. 대비로 개인 모드는 그 씨앗과 사람 없는 기록을 낸다(빈 목록이 아무것도 뜻하지 않는 일을 막는다)."""
+def test_layer0_has_owner_records_and_old_seeds(monkeypatch):
+    """0층은 사람 없는 기록(홈 폴더 자리 `x:`·claude-home `f:claude:`)과 옛 `code_recent`·`code_query_recent` 씨앗을 낸다
+    (팀 범위 갈래는 이슈 #2294 에서 걷었다)."""
     import time as _t
     now = _t.time()
     _seed_owner_only_sources(now)
@@ -326,39 +325,18 @@ def test_team_layer0_has_only_this_persons_recent(monkeypatch):
     assert {"x:documents:secret.xlsx", "f:claude:tools/watchdog/ui.py", "f:claude:tools/watchdog/console.py"} <= pkeys
     assert "ownerq" in personal["queries"]
 
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    c = tracker.connect()
-    try:
-        got = palette.layer0(c, 1, now=now)
-        nobody = palette.layer0(c, 3, now=now)
-    finally:
-        c.close()
-    assert [r["key"] for r in got["recent"]] == ["f:edge:src/Alice.java"]
-    assert got["queries"] == ["alice"]
-    assert [(p["q"], p["key"], len(p["sids"])) for p in got["picks"]] == [("alice", "f:edge:src/Alice.java", 3)]
-    blob = json.dumps(got, ensure_ascii=False)
-    for leak in ("x:documents", "f:claude:", "secret.xlsx", "Bob.java", "Owner", "ownerq"):
-        assert leak not in blob, leak
-    assert (nobody["recent"], nobody["queries"], nobody["picks"]) == ([], [], [])
 
-
-def test_layer0_screens_follow_mode(monkeypatch):
-    """화면 목록은 모드를 따른다 — 개인은 `hotkeys.screens()`, 팀은 `ui.fold_screens()`(첫 단계 표시 `first`)."""
+def test_layer0_screens_are_the_hotkey_screens(monkeypatch):
+    """화면 목록은 `hotkeys.screens()` 다(내 메뉴가 접혔을 때 `ui.fold_screens()` 갈래는 `palette` 가 가른다)."""
     monkeypatch.setattr(ui, "_HK", {"map": dict(ui.HOTKEY_DEFAULTS), "on": True})
     c = tracker.connect()
     try:
         personal = palette.layer0(c, None)
-        # 개인 모드의 모집단은 모드를 바꾸기 전에 잰다 — 개인 전용 화면(`ui.PERSONAL_ONLY`, 이슈 #1478)은 팀 모드
-        # 모집단에서 빠진다
-        personal_screens = [p for p, _l, _g in hotkeys.screens()]
-        monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-        team = palette.layer0(c, 1)
     finally:
         c.close()
+    personal_screens = [p for p, _l, _g in hotkeys.screens()]
     assert [s["path"] for s in personal["screens"]] == personal_screens
-    assert [s["path"] for s in team["screens"]] == [p for p, _l, _g, _f in ui.fold_screens()]
-    assert any(s.get("first") for s in team["screens"])
-    assert "/todos" in personal_screens and all(s["path"] != "/todos" for s in team["screens"])
+    assert "/todos" in personal_screens
 
 
 def test_layer0_route_no_store_json_and_no_writes():
@@ -378,51 +356,6 @@ def test_layer0_route_no_store_json_and_no_writes():
     assert [x["key"] for x in body["recent"]] == ["f:edge:src/R.java"]
     assert watch.execute("PRAGMA data_version").fetchone()[0] == v0
     watch.close()
-
-
-def test_team_layer0_route_is_the_logged_in_persons(monkeypatch):
-    """팀 콘솔의 라우트 — 로그인한 사람 몫만, 로그인 없이는 게이트가 막는다."""
-    import socket
-    import subprocess
-    import time as _t
-
-    import auth
-    import console
-    import people
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: "layer0-token")
-
-    def _no_proc(*a, **kw):
-        raise OSError("자식 프로세스 금지")
-    monkeypatch.setattr(subprocess, "Popen", _no_proc)
-    c = tracker.connect()
-    alice = people.add(c, "alice", role="member")
-    bob = people.add(c, "bob", role="member")
-    cookie, _csrf = auth.login_start(c, alice, ip="127.0.0.1", ua="t")
-    c.close()
-    now = _t.time()
-    _open(alice, "f:edge:src/Alice.java", "alice", "a1", now - 10)
-    _open(bob, "f:edge:src/Bob.java", "bob", "b1", now - 5)
-    _open(None, "x:documents:secret.xlsx", "own", "o1", now - 1)
-    lc = LiveConsole()
-    port = lc.srv.server_address[1]
-    real = socket.create_connection
-
-    def _only_self(address, *a, **kw):
-        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
-            return real(address, *a, **kw)
-        raise OSError(f"외부 연결 금지 {address}")
-    monkeypatch.setattr(socket, "create_connection", _only_self)
-    with lc:
-        st, hdr, text = lc.request("GET", "/search/layer0", {"Cookie": f"{auth.COOKIE}={cookie}"})
-        anon = lc.request("GET", "/search/layer0")[0]
-    assert st == 200 and hdr["cache-control"] == "no-store"
-    body = json.loads(text)
-    assert [r["key"] for r in body["recent"]] == ["f:edge:src/Alice.java"]
-    assert body["queries"] == ["alice"]
-    assert anon in (302, 303, 401), anon
 
 
 class _BIt:

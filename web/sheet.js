@@ -582,7 +582,11 @@
       ptrEl.style.transform = 'translateY(10px) scale(1)';
     }
     haptic(10);
-    location.reload();
+    /* 화면이 `[data-ptr-go]` 를 두면 그 주소로 간다(비서는 `?fresh=1` — 조각이 SWR 캐시를 건너뛰고 새로 받는다, 이슈 #2348
+       판단 32). 주소는 화면이 DOM 에 둔다 — 이 스크립트는 화면 경로를 들지 않는다 */
+    var go = document.querySelector('[data-ptr-go]');
+    if (go && go.getAttribute('data-ptr-go')) location.href = go.getAttribute('data-ptr-go');
+    else location.reload();
   }
 
   /* ── 시트 어디서나 좌우 쓸기 → 옆 그룹 ────────────────────────────────

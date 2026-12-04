@@ -1,5 +1,5 @@
-"""bin/deploy-console 의 팀 모드 인자(이슈 #1165, 팀 콘솔 P7 A2) — `--site`·`--published-sha`, 루프백 평문의 TLS 검사 생략,
-팀 모드의 `/login` 확인.
+"""bin/deploy-console 의 발행 트리 인자(이슈 #1165, 팀 콘솔 P7 A2) — `--site`·`--published-sha`, 루프백 평문의 TLS 검사 생략.
+(팀 모드의 `/login` 확인 갈래는 팀 모드와 함께 걷었다, 이슈 #2294.)
 
 다른 deploy 시험은 표식 사이 블록을 떼어 돌리지만, 이 시험은 **스크립트 전체를 샌드박스에서 끝까지 돌린다**: 단계 목록이 곧 시험 대상이기
 때문이다. 샌드박스는 임시 HOME 과 임시 트리 사본이고, `PATH` 맨 앞의 가짜 `systemctl`·`curl`·`claude` 가 부른 인자를 기록하고
@@ -21,8 +21,6 @@ SCRIPT = os.path.join(HERE, "bin", "deploy-console")
 with open(SCRIPT, encoding="utf-8") as _f:
     SCRIPT_TEXT = _f.read()
 
-# 로그인 화면(`ui.login_page`)의 고정 글 하나 — 단추 글이라 사유·초기 설정 안내와 무관하게 늘 나온다.
-LOGIN_MARKER = "GitHub 로 로그인"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 FAKE_CURL = r'''#!/usr/bin/env python3
@@ -120,8 +118,7 @@ class Box:
 
     def rules(self, base, *, plain=False):
         """건강한 콘솔이 낼 답 표(주소 → [코드, 본문, 리다이렉트])."""
-        r = {f"{base}/login": [200, f"<h1>로그인</h1>{LOGIN_MARKER}", ""],
-             f"{base}/infra": [200, "워크스페이스", ""],
+        r = {f"{base}/infra": [200, "워크스페이스", ""],
              f"{base}/": [200, "할 일 한 줄", ""]}
         if not plain:
             host = base.split("://", 1)[1]
@@ -243,7 +240,7 @@ GOLDEN = {
 TEAM_BASE = "http://127.0.0.1:8097"
 
 
-def _team_box(tmp_path, wd_template, *, mode="team", bind="127.0.0.1", decoys=False):
+def _team_box(tmp_path, wd_template, *, mode=None, bind="127.0.0.1", decoys=False):
     """발행 트리 꼴 샌드박스 + 트리 밖의 팀 site 파일. 배포 자리는 아직 없다(첫 배포)."""
     box = Box(tmp_path, wd_template, "published", dst_exists=False)
     if decoys:      # 형제 자리가 있어도 `--site` 면 찾지 않는다 — 깨진 site.toml 과 빈 lib
@@ -258,13 +255,6 @@ def _team_box(tmp_path, wd_template, *, mode="team", bind="127.0.0.1", decoys=Fa
 def _team_run(box, *extra, rules=None, site=True):
     argv = (["--site", str(box.site_file)] if site else []) + list(extra)
     return box.run(*argv, rules=box.rules(TEAM_BASE, plain=True) if rules is None else rules)
-
-
-def test_login_marker_is_the_login_page_text():
-    import ui
-    assert LOGIN_MARKER in ui.login_page()
-    assert LOGIN_MARKER in ui.login_page(err="github", setup=True)
-    assert f"LOGIN_MARKER='{LOGIN_MARKER}'" in SCRIPT_TEXT
 
 
 def test_site_arg_skips_personal_and_lib(tmp_path, wd_template):
@@ -318,7 +308,8 @@ def test_loopback_plain_skips_tls_checks(tmp_path, wd_template):
         assert sum(1 for ln in lines if ln.startswith("건너뜀:") and what in ln) == 1, (what, r.stdout)
     calls = box.calls()
     assert all(c.startswith(("systemctl", f"curl {TEAM_BASE}/")) for c in calls), calls    # 평문 루프백 한 곳만 부른다
-    assert not any(":8100" in c or "/infra" in c for c in calls), calls
+    assert not any(":8100" in c for c in calls), calls
+    assert sum(1 for c in calls if c.endswith("/infra")) == 1, calls   # 도달 확인 한 번뿐 — 옛 링크 308 확인은 건너뛴다
 
 
 def test_loopback_with_cert_still_checks_tls(tmp_path, wd_template, tls_pki):
@@ -338,38 +329,6 @@ def test_non_loopback_without_cert_still_fails_the_cert_gate(tmp_path, wd_templa
     r = box.run(rules={})
     assert r.returncode == 1 and "실패: TLS 인증서" in r.stderr, r.stderr
     assert box.calls() == [] or not any("restart" in c for c in box.calls())
-
-
-def test_team_mode_checks_login_not_infra(tmp_path, wd_template):
-    box = _team_box(tmp_path, wd_template)
-    r = _team_run(box)
-    assert r.returncode == 0, r.stderr
-    calls = box.calls()
-    assert f"curl {TEAM_BASE}/login" in calls and f"curl {TEAM_BASE}/infra" not in calls, calls
-    assert "로그인 화면 표식" in r.stdout.splitlines()[-1]
-
-
-def test_team_mode_login_failures_fail_the_deploy(tmp_path, wd_template):
-    box = _team_box(tmp_path, wd_template)
-    rules = box.rules(TEAM_BASE, plain=True)
-    rules[f"{TEAM_BASE}/login"] = [500, "조회 실패", ""]
-    r = _team_run(box, rules=rules)
-    assert r.returncode == 1 and "/login 이 500" in r.stderr, r.stderr
-    box = _team_box(tmp_path / "b", wd_template)
-    rules[f"{TEAM_BASE}/login"] = [200, "<h1>다른 화면</h1>", ""]
-    r = _team_run(box, rules=rules)
-    assert r.returncode == 1 and "로그인 화면" in r.stderr, r.stderr
-
-
-def test_team_mode_skips_root_gate(tmp_path, wd_template):
-    """개인 모드의 `/` 확인은 `/issues` 로 넘어가는 것만 받는다 — 팀 모드의 `/` 는 `/login` 으로 넘어가 그 확인이 맞지 않는다."""
-    box = _team_box(tmp_path, wd_template)
-    rules = box.rules(TEAM_BASE, plain=True)
-    rules[f"{TEAM_BASE}/"] = [302, "", f"{TEAM_BASE}/login"]
-    r = _team_run(box, rules=rules)
-    assert r.returncode == 0, r.stderr
-    assert f"curl {TEAM_BASE}/" not in box.calls()
-    assert any(ln.startswith("건너뜀:") and "/ 확인" in ln for ln in r.stdout.splitlines()), r.stdout
 
 
 def test_site_arg_without_team_mode_still_checks_infra(tmp_path, wd_template):

@@ -87,7 +87,6 @@ def test_seed_runs_twice_without_growing(tmp_path):
 
 
 def test_personal_seed_rows(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     c = tracker.connect(_db(tmp_path))
     me = c.execute("SELECT * FROM user WHERE kind='person'").fetchone()
     assert me["name"] == "나" and me["role"] == "admin" and me["disabled"] == 0
@@ -95,15 +94,6 @@ def test_personal_seed_rows(tmp_path, monkeypatch):
     assert cl["name"] == "클로드" and cl["role"] == "member"
     ex = c.execute("SELECT * FROM executor").fetchone()
     assert ex["id"] == "local" and ex["user_id"] == me["id"] and ex["token_hash"] == ""
-
-
-def test_team_seed_disables_personal_person(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    c = tracker.connect(_db(tmp_path))
-    me = c.execute("SELECT * FROM user WHERE kind='person'").fetchone()
-    assert me["role"] == "admin" and me["disabled"] == 1
-    assert c.execute("SELECT COUNT(*) FROM user").fetchone()[0] == 2
-    assert c.execute("SELECT COUNT(*) FROM executor").fetchone()[0] == 1
 
 
 def test_seed_skipped_when_a_person_row_exists(tmp_path):

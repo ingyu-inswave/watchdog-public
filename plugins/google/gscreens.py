@@ -25,6 +25,7 @@ import re
 
 import briefing_paths
 import issue_report
+import issue_report_view
 import plugin_registry
 import ui
 
@@ -57,13 +58,14 @@ def form(handler):
     return page
 
 
-def chat_page(path, q, token=""):
-    """`/chat` — 채팅 화면(이슈 #596·#605). 실패는 옛 사슬처럼 안내 화면으로 접는다."""
+def assist_chat_page(path, q, token=""):
+    """`/assist/chat` — 채팅 방 화면(이슈 #596·#605, 옛 `/chat` — #2348 판 2 로 비서 아래). 실패는 옛 사슬처럼 안내
+    화면으로 접는다."""
     import chat
     try:
         return 200, chat.render_page(token, q, fresh=_fresh(q)), None
     except Exception as e:  # noqa: BLE001
-        return 200, ui.message_page(f"채팅 화면 조회 실패: {e}", title="채팅", active="/chat"), None
+        return 200, ui.message_page(f"채팅 화면 조회 실패: {e}", title="채팅", active="/assist"), None
 
 
 def calendar_page(path, q, token=""):
@@ -245,6 +247,12 @@ def _assist_mail(q, fresh, token):
     return assist.render_mail_fragment(token, fresh)
 
 
+def _assist_chat(q, fresh):
+    """비서 「채팅」 절(#2348 판 2) — 링크뿐이라 토큰이 필요 없다."""
+    import chat
+    return chat.render_assist_chat_fragment(fresh)
+
+
 def _mail_body(path, q, token=""):
     """`/fragment/mail-body?uid=` — uid 는 IMAP 시퀀스 번호라 숫자만. 그 밖은 옛 사슬처럼 없는 주소 404."""
     uid = (q.get("uid") or [""])[0]
@@ -257,7 +265,7 @@ def _mail_body(path, q, token=""):
     return frag_tok(body)(path, q, token)
 
 
-# 화면 조각 아홉(옛 `console.fragment_response` 의 google 갈래, 같은 순서) — 이름 → 페이지 함수.
+# 화면 조각 열(옛 `console.fragment_response` 의 google 갈래 아홉, 같은 순서 + 비서 「채팅」 절 #2348) — 이름 → 페이지 함수.
 # gcal·gmail 수집이 페이지 렌더를 막던 6.8~10.3초(2026-08-14 실측)를 조각으로 옮겨 온 자리다.
 FRAG_ROUTES = {
     "today-cal": frag(_today_cal),
@@ -268,6 +276,7 @@ FRAG_ROUTES = {
     "today-sessions": frag(_today_sessions),
     "assist-cal": frag_tok(_assist_cal),
     "assist-mail": frag_tok(_assist_mail),
+    "assist-chat": frag(_assist_chat),
     "mail-body": _mail_body,
 }
 
@@ -396,5 +405,5 @@ def briefing_view(path, q, token=""):
     if data is None:
         return 404, ui.message_page("없는 브리핑 — 그 날짜·슬롯의 브리핑이 없다",
                                     active="/batch"), None
-    return (200, issue_report.with_stored_view(data, STORED_BACK["briefing"]),
+    return (200, issue_report_view.with_stored_view(data, STORED_BACK["briefing"]),
             "text/html; charset=utf-8", issue_report.REPORT_VIEW_HEADERS)

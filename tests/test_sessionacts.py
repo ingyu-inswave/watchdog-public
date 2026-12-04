@@ -362,15 +362,6 @@ def test_act_passes_the_guard_to_send(conn, tmp_path, monkeypatch):
     assert (code, obj, seen) == (409, {"error": "막음"}, [sd.BG]) and env.posts == []
 
 
-def test_team_mode_has_no_panel_ops(conn, tmp_path, monkeypatch):
-    iid = sd.issue_with_session(conn)
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    env = _Env(tmp_path)
-    for op in ("stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw"):
-        assert _act(env, conn, iid, op, {}) == (404, {"error": "팀 모드에선 패널 조작이 없다"})
-    assert env.stops == [] and env.posts == []
-
-
 def test_sid_check_is_sessionchats(conn, tmp_path):
     iid = sd.issue_with_session(conn)
     env = _Env(tmp_path)

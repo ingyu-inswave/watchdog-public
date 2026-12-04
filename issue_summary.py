@@ -236,7 +236,7 @@ def stale_axes(old, cur):
 
 def _file_label(f):
     """첨부 한 줄 — 설명이 있으면 `설명 — 이름`(이슈 #1288). 발사 프롬프트 줄
-    (`issue_file.prompt_label`)과 같은 모양이고, 요약문은 실행기가 채우지 않는
+    (`issue_file_view.prompt_label`)과 같은 모양이고, 요약문은 실행기가 채우지 않는
     글이라 자리표시자 감싸기만 없다."""
     note = (f.get("note") or "").strip()
     return f"{note} — {f['name']}" if note else f["name"]

@@ -132,10 +132,10 @@ def test_sessions_fragment_recent_done():
     tracker.update(conn, a, state="done")      # close 이벤트
     html = today.render_sessions_fragment({})
     # 이슈 #558: 행이 아니라 수만 낸다(여덟 행이 폰에서 600px 를 먹었다).
-    # 목록은 /recent 가 기간 칩·페이징과 함께 낸다.
+    # 목록은 만든 순 「처리된 순」이 낸다(옛 /recent, #2348 판 2).
     assert "최근 끝남 1건" in html
     assert "끝난작업" not in html
-    assert 'href="/recent"' in html
+    assert 'href="/issues?view=made&amp;order=done"' in html
 
 
 def test_sessions_fragment_empty_is_blank():
@@ -176,7 +176,7 @@ def test_sessions_fragment_keeps_rows_regardless_of_kind():
 # `test_sessions_fragment_deleted_issue_has_no_link` 는 이슈 #558 에서 지웠다 —
 # 관제 카드가 끝난 이슈를 행으로 안 그리므로(수만 낸다) 여기엔 잴 것이 없다.
 # **계약 자체는 살아 있고 자리만 옮겼다**: `tests/test_recent.py` 의
-# `#{gone}(삭제됨)` 단언이 /recent 에서 같은 것을 잰다.
+# `#{gone}(삭제됨)` 단언이 `recent._name` 에서 같은 것을 잰다.
 
 
 def test_sessions_fragment_chain_generation():

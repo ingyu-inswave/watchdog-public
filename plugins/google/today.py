@@ -26,7 +26,7 @@ import tracker
 import ui
 
 
-# 카드 틀은 `recent.card` 다(판 G — `/recent` 「지금 진행」 카드와 함께 핵심으로 올렸다).
+# 카드 틀은 `recent.card` 다(판 G 에 핵심으로 올렸다).
 _card = recent.card
 
 # 이 화면의 신선도 주석(이슈 #2308 판단 1·2) — 예전엔 머리 부제였다. 지금은 빠른등록 뒤 첫 목록 절(「나를 기다리는 것」)
@@ -817,8 +817,7 @@ def render_sessions_fragment(agents, agents_error=""):
     try:
         conn = tracker.connect()
         try:
-            # 행 재료는 `working_session_rows` 가 낸다 — `/recent` 「지금 진행」
-            # 카드(이슈 #770)가 같은 함수를 부른다. **「내 차례」(blocked)는
+            # 행 재료는 `working_session_rows` 가 낸다. **「내 차례」(blocked)는
             # 여기서 안 그린다** — 「나를 기다리는 것」 카드로 옮겼다(이슈 #558,
             # `blocked_session_rows`). 두 자리에서 따로 세면 갈리는 날 어느
             # 쪽이 참인지 알 방법이 없다.
@@ -836,10 +835,10 @@ def render_sessions_fragment(agents, agents_error=""):
                 rows_w.append(line)
             since = (_dt.datetime.now() - _dt.timedelta(hours=24)
                      ).strftime("%Y-%m-%dT%H:%M:%S")
-            # **수만 센다** — 행은 /recent 몫이다(이슈 #558). 여덟 행이 폰에서
+            # **수만 센다** — 행은 만든 순 「처리된 순」 몫이다(이슈 #558). 여덟 행이 폰에서
             # 600px 를 먹고 오늘 할 일을 화면 밖으로 밀던 자리다. 이벤트마다
             # 이슈를 다시 읽어 링크를 짓던 일도 통째로 사라진다(삭제된 이슈에
-            # 링크를 안 거는 계약은 이제 /recent 가 갖는다 — test_recent.py).
+            # 링크를 안 거는 계약은 `recent._name` 이 갖는다 — test_recent.py).
             #
             # 상한을 8에서 올린 이유: 수를 낼 거면 8은 열두 건 끝난 날에
             # "8건"이라고 거짓말을 한다. 상한에 닿으면 `+` 로 잘렸음을 말한다.
@@ -871,8 +870,8 @@ def render_sessions_fragment(agents, agents_error=""):
     #
     # 네 번째 열(`more`)은 그 절의 **전체 보기 링크**다(이슈 #477 4항). 「최근
     # 끝남」만 갖는다 — 여긴 24시간·8건 상한이라 라이브에서 실제로 절반이
-    # 잘렸고("목록이 너무 짧다"), 그 전체는 `/recent` 가 기간 칩과 페이징으로
-    # 낸다. 앞 두 절은 지금 도는 세션이라 잘릴 꼬리가 없다.
+    # 잘렸고("목록이 너무 짧다"), 그 전체는 만든 순 「처리된 순」이 낸다
+    # (#2348 판 2). 앞 두 절은 지금 도는 세션이라 잘릴 꼬리가 없다.
     if rows_w:
         secs += (f'<p class="meta">{ui.icon("play_circle")} 돌고 있음 '
                  f'{len(rows_w)}건</p>'
@@ -885,7 +884,7 @@ def render_sessions_fragment(agents, agents_error=""):
         more = "+" if done_cut else ""
         secs += (f'<p class="meta">{ui.icon("check_circle")} 최근 끝남 '
                  f'{done_n}{more}건 · '
-                 f'<a href="{ui.base()}/recent">전체 보기 →</a></p>')
+                 f'<a href="{ui.base()}/issues?view=made&amp;order=done">전체 보기 →</a></p>')
     if not secs:
         return ""
     return (f'<div class="card"><div class="card-head"><span class="card-title">'
@@ -912,9 +911,8 @@ def render_sessions_fragment(agents, agents_error=""):
 # 더해, 스냅샷이 가진 severity 가 화면에서 증발하지 않게 **낱말로** 가른다.
 _CHECK_FAIL_WORD = {"urgent": "긴급 실패", "high": "실패"}
 # 「최근 처리」가 홈에 싣는 **이슈** 수(행이 아니다 — `recent.fold_by_issue`).
-# 그 위는 `/recent` 몫이고, 거기서는 사건 하나가 한 행 그대로다.
 _RECENT_ISSUES = 5
-# 일별 처리 막대의 칸 수. `/recent` 의 기본 칩(7일)과 같은 창이라, 두 카드가
+# 일별 처리 막대의 칸 수. `recent.DEFAULT_PERIOD`(7일)과 같은 창이라, 두 카드가
 # 같은 기간을 말한다.
 _BARS_DAYS = 7
 
@@ -1234,10 +1232,10 @@ def recent_card(conn=None, limit=_RECENT_ISSUES):
 
     **창 전체를 읽고 접는다.** 이슈 다섯을 채우는 데 행이 몇 개 필요한지는 미리
     모른다 — 한 이슈가 열 줄을 먹을 수도 있어서 `limit + 1` 로는 못 센다.
-    `/recent` 와 같은 상한(`MAX_N`)까지 읽고 접은 뒤 다섯을 자른다.
+    `recent.MAX_N` 상한까지 읽고 접은 뒤 다섯을 자른다.
 
     상한에 닿으면 `이슈 5+` 다 — 그냥 `5` 면 "그 창에 이슈 다섯뿐"이라는
-    거짓말이고, `/recent` 가 생긴 이유가 정확히 그 거짓말이었다. 알약이 단위를
+    거짓말이다. 알약이 단위를
     글자로 말하는 이유는 옆 카드(일별 처리)가 **행**을 세기 때문이다: 5 와 53 이
     같은 종류의 수로 읽히면 안 된다."""
     label = recent.period_label(recent.DEFAULT_PERIOD)
@@ -1258,8 +1256,7 @@ def recent_card(conn=None, limit=_RECENT_ISSUES):
             # `recent.fold_by_issue` 는 손실 없는 묶기로 둔다 — None 행을 행마다
             # 제 묶음으로 두는 규칙(무관한 N 건을 가짜 한 줄로 합치지 않는다)이
             # 거기서 그대로 참이다. 수는 묶음이 아니라 `rows` 에서 센다: 묶기가
-            # None 을 어떻게 다루든 꼬리 수가 흔들리지 않는다. `/recent` 는 묶기도
-            # 이 카드도 안 부르므로 여기서 거른 것이 전체 장부로 번질 길이 없다.
+            # None 을 어떻게 다루든 꼬리 수가 흔들리지 않는다.
             issueless = sum(1 for r in rows if r["issue_id"] is None)
             issues = [g for g in recent.fold_by_issue(rows)
                       if g["issue_id"] is not None]
@@ -1298,7 +1295,7 @@ def recent_card(conn=None, limit=_RECENT_ISSUES):
     # 와 같은 규칙이다(라이브 7일 창이 상한의 77% 다, 2026-09-15 리뷰).
     tail = (f'이슈 없는 처리 {issueless}{"+" if capped else ""}건 — '
             if issueless else '')
-    inner += f'<p class="meta">{tail}<a href="{ui.base()}/recent">전체 보기 →</a></p>'
+    inner += f'<p class="meta">{tail}<a href="{ui.base()}/issues?view=made&amp;order=done">전체 보기 →</a></p>'
     count = f"{len(issues)}+" if more else str(len(issues))
     return _card(f'{ui.icon("access_time")} 최근 처리', inner, "",
                  count=f"이슈 {count}")

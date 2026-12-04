@@ -88,7 +88,6 @@ def test_reject_reason_only_from_plain_text():
 
 @pytest.fixture
 def page(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))

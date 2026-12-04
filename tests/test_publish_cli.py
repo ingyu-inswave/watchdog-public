@@ -201,10 +201,9 @@ def test_publish_gate_allows_general_plugins(tmp_path, env):
     assert "게이트 비밀 0 · 게이트 리터럴 0 · 게이트 고객사 0 · 초록" in out
 
 
-def test_team_mode_enables_only_team_plugins_from_publish_tree(tmp_path, monkeypatch):
-    """실제 발행 트리(원본 HEAD 에서 뜬 것)의 `plugins/*` 이름을 팀 모드 `enabled_names` 에 넣으면 허용 목록
-    (`plugin_registry.TEAM_PLUGINS`)만 남고 나머지는 거절 사유가 남는다. 목록 상수도 여기서 못 박는다."""
-    import config
+def test_publish_tree_plugins_all_enable(tmp_path):
+    """실제 발행 트리(원본 HEAD 에서 뜬 것)의 `plugins/*` 이름은 허용 목록(`plugin_registry.TEAM_PLUGINS`) 밖이고,
+    `enabled_names` 는 그 이름을 다 켠다. 목록 상수도 여기서 못 박는다."""
     import plugin_registry
     src = _source_layout()
     if src is not None:
@@ -219,13 +218,7 @@ def test_team_mode_enables_only_team_plugins_from_publish_tree(tmp_path, monkeyp
                    if os.path.isfile(os.path.join(root, "plugins", n, "plugin.py")))
     assert names and PROJ not in names      # 프로젝트 플러그인은 발행 트리에 없다(143 에는 따로 간다)
     assert pubgate.plugin_dirs_outside_team(root) == names
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(plugin_registry, "HEADLESS_FAILED", {})
     assert plugin_registry.TEAM_PLUGINS == (PROJ,)
-    got = plugin_registry.enabled_names({"WATCHDOG_PLUGINS": ",".join(names + [PROJ])}, None, [])
-    assert got == [PROJ]
-    assert set(plugin_registry.HEADLESS_FAILED) == {(n, "team") for n in names}
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")     # 개인 모드는 그대로 다 켠다
     assert plugin_registry.enabled_names({"WATCHDOG_PLUGINS": ",".join(names + [PROJ])}, None, []) == sorted(names + [PROJ])
 
 

@@ -227,7 +227,6 @@ def test_card_open_agents_working_waits_on_today_and_recent(conn, tmp_path, monk
     agents = {BG: {"id": BG, "state": "working", "name": "x", "sid": SID, "startedAt": ""}}
     assert [b for b, _i, _t in recent.blocked_session_rows(conn, agents)] == [BG]
     assert recent.working_session_rows(conn, agents) == []
-    assert "입력 기다림 1건" in recent.now_card(agents, conn=conn)
     assert "카드 열린 이슈" in today.waiting_card(agents, conn=conn)
 
 
@@ -262,7 +261,7 @@ def test_ended_at_falls_back_to_round_end_without_any_time(tmp_path, monkeypatch
 
 def test_unreadable_transcript_is_tagged_not_working_on_today(conn):
     """spec 7 두 상태 — 도는 세션의 대화 기록을 못 읽으면 「대화 기록 못 읽음」 꼬리표를 달고, 「일하는 중」으로
-    단정하지 않는다. 오늘 화면 관제 카드·`/recent` 「지금 진행」 카드의 행 고르기는 그대로다."""
+    단정하지 않는다. 오늘 화면 관제 카드의 행 고르기는 그대로다."""
     import recent
     import today
     iid = tracker.create(conn, "기록 못 읽는 이슈", size="M")
@@ -274,9 +273,7 @@ def test_unreadable_transcript_is_tagged_not_working_on_today(conn):
     rows = recent.working_session_rows(conn, agents)
     assert [(s["bg"], s["unread"]) for s in rows] == [(BG, True), ("ffffffff", False)]
     frag = today.render_sessions_fragment(agents)
-    now = recent.now_card(agents, conn=conn)
-    for html in (frag, now):
-        assert html.count("대화 기록 못 읽음") == 1
+    assert frag.count("대화 기록 못 읽음") == 1
 
 
 def test_unreadable_transcript_is_unknown_on_sessions_list(conn, tmp_path, monkeypatch):
@@ -288,17 +285,6 @@ def test_unreadable_transcript_is_unknown_on_sessions_list(conn, tmp_path, monke
     assert (r["group"], r["status"]) == ("unknown", "대화 기록 못 읽음")
     html = sl.render_list(rows, more_hidden=0)
     assert "상태 모름 <b>1</b>" in html and "sl-pulse" not in html and "일하는 중" not in html
-
-
-def test_now_card_buckets_sessions_once(conn, monkeypatch):
-    """`/recent` 「지금 진행」 카드는 도는 세션 묶음 판정을 한 번만 한다 — 두 행 목록이 나눠 쓴다."""
-    import recent
-    calls = []
-    real = sl.bucket_bgs
-    monkeypatch.setattr(sl, "bucket_bgs", lambda *a, **k: calls.append(1) or real(*a, **k))
-    agents = {BG: {"id": BG, "state": "working", "name": "x", "sid": SID, "startedAt": ""}}
-    recent.now_card(agents, conn=conn)
-    assert len(calls) == 1
 
 
 def test_decision_at_next_round_start_belongs_to_next_round(conn):
@@ -421,7 +407,7 @@ def test_attach_row_first_does_not_steal_primary_issue(conn):
     assert rnd.iid == made and issue["id"] == made
 
 
-# ── 이슈 #1031 — `/recent` 속도: 묶음 판정은 10초 기억 ──
+# ── 이슈 #1031 — 묶음 판정 속도: 10초 기억 ──
 def test_bucket_bgs_memoizes_verdict_for_ten_seconds(conn, monkeypatch):
     iid = tracker.create(conn, "기억", size="M")
     _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)

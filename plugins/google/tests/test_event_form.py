@@ -57,8 +57,8 @@ def test_missing_title_or_date_returns_none():
     assert assist.build_event_argv(_f(title="회의")) is None
 
 
-def test_event_card_uses_pickers_with_today_default():
-    html = assist._event_card("TOK")
+def test_event_form_uses_pickers_with_today_default():
+    html = assist._event_form("TOK")   # 옛 따로 선 카드의 폼 — #2348 판단 62 로 「일정 추가」 끝 줄의 판 안에 선다
     assert 'type="date"' in html and 'type="time"' in html
     assert 'name="date" value="' in html     # 서버가 오늘 날짜를 프리필
     assert 'placeholder="시작 2026' not in html   # 옛 자유 텍스트 입력은 없다

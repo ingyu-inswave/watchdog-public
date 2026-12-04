@@ -718,6 +718,9 @@ def test_work_repo_declaration_validates(gate):
     assert m["gate"]["cmd"] == ["bin/claude-test"] and m["gate"]["cwd"] == ""
     assert m["gate"]["skip_check"]["cmd"] == ["bin/claude-test", "--only", "pubgate"]
     assert [h["key"] for h in m["on"]["merge"]] == ["public-publish"]     # 143 반영 훅은 옮기지 않는다(spec 3.7)
+    # 25분 걸리는 발행이 머지 줄 락을 쥐지 않는다(이슈 #2380) — 락 밖 분리 실행으로 돈다
+    import repo_jobs
+    assert repo_jobs.find(m, "merge", "public-publish").detach is True
     assert "remote" not in m["gate"]
 
 

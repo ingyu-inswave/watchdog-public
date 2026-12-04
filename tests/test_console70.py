@@ -7,6 +7,7 @@ import io
 import urllib.request
 
 import issue_file
+import issue_file_view
 import issues
 import search
 import tracker
@@ -471,7 +472,7 @@ def test_file_save_read_delete_roundtrip():
 def test_file_download_headers_never_inline():
     """인라인 렌더 금지 — 업로드 HTML 이 콘솔 오리진에서 열리면 리포트 CSP 가
     막은 표면(토큰 탈취)이 다시 열린다."""
-    hs = dict(issue_file.download_headers({"name": "한글 이름.pdf"}, 3))
+    hs = dict(issue_file_view.download_headers({"name": "한글 이름.pdf"}, 3))
     assert hs["Content-Type"] == "application/octet-stream"
     assert hs["X-Content-Type-Options"] == "nosniff"
     cd = hs["Content-Disposition"]
@@ -689,7 +690,7 @@ def test_upload_partial_save_is_reported_honestly(monkeypatch):
     conn = _conn()
     iid = _mk(conn)
     conn.close()
-    code, body, loc = issue_file.handle_upload(
+    code, body, loc = issue_file_view.handle_upload(
         iid, {"token": ["t"]}, [{"name": "file", "filename": "x.txt",
                                  "data": b"X"}])
     assert code == 200 and not loc
@@ -701,13 +702,13 @@ def test_prompt_block_escapes_single_quote_in_name():
     conn = _conn()
     iid = _mk(conn)
     conn.close()
-    out = issue_file.prompt_block(iid, [{"id": 1, "name": "John's log.txt",
+    out = issue_file_view.prompt_block(iid, [{"id": 1, "name": "John's log.txt",
                                          "bytes": 10}])
     assert "curl -s -o 'John'\\''s log.txt'" in out
 
 
 def test_download_headers_encode_slash_in_rfc5987():
-    hs = dict(issue_file.download_headers({"name": "a/b.txt"}, 1))
+    hs = dict(issue_file_view.download_headers({"name": "a/b.txt"}, 1))
     assert "filename*=UTF-8''a%2Fb.txt" in hs["Content-Disposition"]
 
 

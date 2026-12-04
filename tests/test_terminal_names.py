@@ -41,9 +41,9 @@ def test_issue_detail_session_row_unknown_agents_is_terminal():
 
 
 def test_session_chat_status_hints_say_terminal():
-    # 이슈 #2112: 승인 대기는 터미널 길이고, 팀 모드 질문 카드는 관제소 답을 못 받아 터미널에서 답한다(판 2 — 개인 모드는 대화 면 답)
-    for s in (sessionchat.NOW_TEXT["held"], sessionchat.CARD_NOTE_TERM):
-        assert "터미널에서" in s and WORD not in s, s
+    # 이슈 #2112: 승인 대기는 터미널 길이다(질문 카드는 대화 면 답)
+    s = sessionchat.NOW_TEXT["held"]
+    assert "터미널에서" in s and WORD not in s, s
     assert "대화 면에서 답합니다" in sessionsteps.CARD_NOTE and WORD not in sessionsteps.CARD_NOTE
 
 

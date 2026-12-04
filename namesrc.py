@@ -12,7 +12,7 @@
   ddl           develop 의 postgreSQL DDL 의 `CREATE TABLE`                                           develop SHA
   config        develop 의 `application*.yml` 점 경로 키와 `ConfigKey.java` 의 `"edgesquare.…"` 줄      develop SHA
   issues        이슈 번호·제목(보관 중인 것은 뺀다 — 팔레트와 같은 절)                                 tracker 바뀜 일지의 이슈 줄·오늘
-  screens       관제소 화면(개인 `hotkeys.screens()`, 팀 `ui.fold_screens()`)                            매 회차
+  screens       관제소 화면(`hotkeys.screens()`)                                                         매 회차
   docs          관제소 문서 제목(`docs_page.console_docs`, 묶음은 목록표 — 절 머리는 안 싣는다, 이슈 #2203)    파일·목록표 서명
   <키>-files    등록 저장소(`edge` 말고 — claude-home·관제소 저장소 …)의 추적 파일(세션 전사 `projects/` 빼고,
                 백업 자리는 사본 자리 `backup`)                                                          HEAD
@@ -22,10 +22,6 @@
   places        저장소 밖 허용 자리(`config.SEARCH_PLACES`)의 파일 이름, 자리마다 `PLACE_CAP`             `PLACE_EVERY_SEC`
                 (바뀐 디렉터리만 다시 읽는다 — `walk_place` 의 `dirs`, 이슈 #2147)
   edge-changes  브랜치·워크트리에서 새로 생긴 파일 가운데 develop 에 없는 경로(#1722 D8, 변경분 목록)    (경로, 자리) 서명
-
-**팀 모드는 위 넷째 줄까지와 이슈·화면·관제소 문서만 등록한다**(설계 4.7, 계획 결정 15) — claude-home·관제소 자료·홈
-폴더 원천은 `parts()` 에 없다. 걸러 내지 않고 등록하지 않는 것으로 지킨다. 관제소 문서는 핵심 종류라 팀에도 싣는다(문서
-설계 6.4 — 팀 `/docs` 가 같은 문서를 이미 보인다).
 """
 import collections
 import hashlib
@@ -50,7 +46,6 @@ import nameindex
 import symbols
 import textindex
 import tracker
-import ui
 
 Item = nameindex.Item
 
@@ -99,7 +94,6 @@ REPO_FILES_SLOT = "<repo>-files"
 REPO_DEFS_SLOT = "<repo>-defs"
 PERSONAL_PARTS = ("edge-files", "edge-symbols", "ddl", "config", "issues", "screens", "docs",
                   REPO_FILES_SLOT, REPO_DEFS_SLOT, "places", "edge-changes")
-TEAM_PARTS = ("edge-files", "edge-symbols", "ddl", "config", "issues", "screens", "docs")
 
 Part = collections.namedtuple("Part", "version items error ms note")
 
@@ -119,9 +113,7 @@ def repo_part(name):
 
 
 def parts():
-    """이 모드가 등록하는 이름 원천(계획 결정 15). 개인 모드의 저장소 갈래는 등록 표의 키마다 펼친다."""
-    if config.is_team():
-        return TEAM_PARTS
+    """등록하는 이름 원천(계획 결정 15). 저장소 갈래는 등록 표의 키마다 펼친다."""
     keys = repo_keys()
     out = []
     for p in PERSONAL_PARTS:
@@ -349,21 +341,22 @@ def issue_items(conn, day=None):
 
 
 def screen_items():
-    """관제소 화면 항목(키 `a:<경로>`, 종류 act). 팀 모드는 팀 메뉴의 모집단(`ui.fold_screens`)이다. 개인 모드는 고치기 화면
-    「내 메뉴」 항목 하나를 끝에 더한다(이슈 #1647 설계 6.4 끝 — 0칸에서도. 팔레트 화면 목록에는 넣지 않는다)."""
-    if config.is_team():
-        rows = [(p, label, group) for p, label, group, _first in ui.fold_screens()]
-    else:
-        rows = hotkeys.screens()
+    """관제소 화면 항목(키 `a:<경로>`, 종류 act). 메뉴 밖 화면 「프로젝트」(이슈 #2348 판 2 — 메뉴에서 빠져 검색 창이
+    입구다)와 고치기 화면 「내 메뉴」 항목을 끝에 더한다(이슈 #1647 설계 6.4 끝 — 0칸에서도. 팔레트 화면 목록에는
+    넣지 않는다)."""
+    rows = hotkeys.screens()
     out, seen = [], set()
     for p, label, group in rows:
         if p in seen:
             continue
         seen.add(p)
         out.append(Item(f"a:{p}", "act", "screen", label, p, group or "", p))
-    if not config.is_team():
-        # 경로 글자는 `mymenu_page.PATH` 와 같다 — 이 모듈이 화면 모듈을 import 하지 않도록 글자로 적고 시험이 같은지 잰다.
-        out.append(Item("a:/settings/menu", "act", "screen", "내 메뉴", "/settings/menu", "설정", "/settings/menu"))
+    # 프로젝트는 메뉴에 서지 않는다(이슈 #2348 판 2) — 입구는 이 행과 상세 머리 「모든 프로젝트」 줄이다. 화면 모듈
+    # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
+    if "/projects" not in seen:
+        out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", "작업", "/projects"))
+    # 경로 글자는 `mymenu_page.PATH` 와 같다 — 이 모듈이 화면 모듈을 import 하지 않도록 글자로 적고 시험이 같은지 잰다.
+    out.append(Item("a:/settings/menu", "act", "screen", "내 메뉴", "/settings/menu", "설정", "/settings/menu"))
     return out
 
 

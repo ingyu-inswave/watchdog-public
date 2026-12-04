@@ -405,27 +405,6 @@ def test_live_routes_page_json_and_404(live, conn):
     assert code == 200 and hdr["X-Gate-Running"] == "1" and text.startswith("> Task :compileJava")
 
 
-def test_team_mode_gate_page_needs_login_like_plain_log(live, conn, monkeypatch):
-    """인증은 평문 로그와 같다 — 팀 모드에서 로그인 없는 GET 은 둘 다 같은 답(로그인으로 302)."""
-    import config
-    rid = _edge_running(conn)
-    monkeypatch.setattr(config, "is_team", lambda: True)
-
-    class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *a, **kw):
-            return None
-    opener = urllib.request.build_opener(_NoRedirect)
-    got = {}
-    for path in (f"/merge/{rid}/log", f"/merge/{rid}/gate", f"/merge/{rid}/gate.json"):
-        try:
-            with opener.open(live + path, timeout=10) as r:
-                got[path] = (r.status, r.headers.get("Location"))
-        except urllib.error.HTTPError as e:
-            got[path] = (e.code, (e.headers.get("Location") or "").split("?")[0])
-    assert len({v for v in got.values()}) == 1, got
-    assert got[f"/merge/{rid}/gate"][0] in (302, 401), got
-
-
 # ── 링크 ────────────────────────────────────────────────────────────────────
 
 def test_screen_links_point_at_the_gate_page_api_keeps_plain():

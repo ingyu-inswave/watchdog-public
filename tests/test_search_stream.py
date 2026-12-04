@@ -17,7 +17,6 @@ import pytest
 import codecache
 import config
 import indexer
-import plugin_registry
 import search
 import searchq
 import searchstream
@@ -75,8 +74,8 @@ def _roomy_deadlines(monkeypatch):
                         tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
 
-def _fake(name, fn, deadline_ms=1000, personal_only=False):
-    return searchstream.Contributor(name, deadline_ms, personal_only, fn)
+def _fake(name, fn, deadline_ms=1000):
+    return searchstream.Contributor(name, deadline_ms, fn)
 
 
 def _rows(*titles):
@@ -346,36 +345,6 @@ def test_stale_symbol_rows_carry_ref_and_stale(corpus):
     assert row["stale"] is True and row["ref"] == old and row["line"] == 3
     assert row["href"].startswith(f"/code/edge/{old}/blob/") and old[:8] in row["tail"]
     assert row["kind"] == "type"
-
-
-def test_team_stream_has_no_owner_only_rows(monkeypatch, tmp_path):
-    """9.3 팀 범위(본문 몫) — 대화 캐시·플러그인 원천·세션 제공자가 있어도 팀 콘솔의 흘려보내기에는 talk·
-    session 조각이 없고 그 종류의 행이 0이다."""
-    root = tmp_path / "talk"
-    (root / "esq").mkdir(parents=True)
-    (root / "esq" / "s1.txt").write_text("2026-10-30T00:00:00Z\tassistant\t팀범위낱말 발화\n", encoding="utf-8")
-    monkeypatch.setattr(talk, "TALK_DIR", str(root))
-    monkeypatch.setitem(plugin_registry.SEARCH_SOURCES, "가짜록",
-                        ("fake", lambda: [{"id": "a", "title": "팀범위낱말 회의"}], lambda _i: "", "/fake"))
-    fake = fake_sessions(monkeypatch, rows=[{"session_id": "s1", "custom_title": "팀범위낱말"}], hits=["s1"])
-    c = tracker.connect()
-    tracker.create(c, "팀범위낱말 이슈", size="M")
-    c.close()
-    sync_index()                                              # 개인 모드로 다 들였다 — 색인에 남아 있다
-    with LiveConsole() as lc:
-        _s, personal = _stream(lc, _url("팀범위낱말"))
-    kinds = {it["kind"] for _t, ch in personal for it in ch["items"]}
-    assert {"talk", "session", "plugin:가짜록", "issue"} <= kinds   # 대비 — 개인 콘솔은 낸다
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert {c.name for c in searchstream.contributors()} == {"jump", "name", "text", "doc", "code"}
-    fake.calls.clear()
-    with LiveConsole() as lc:
-        for q in ("팀범위낱말", "~팀범위낱말"):
-            _s, got = _stream(lc, _url(q))
-            assert not {"talk", "session"} & {ch["contrib"] for _t, ch in got}, q
-            kinds = {it["kind"] for _t, ch in got for it in ch["items"]}
-            assert kinds <= {"issue", "jump"}, (q, kinds)
-    assert not any(c[0] == "search" for c in fake.calls)
 
 
 # ── 그물: 흘려보내기는 아무것도 짓지 않는다(설계 9.2) ─────────────────────────────

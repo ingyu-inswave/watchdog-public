@@ -237,6 +237,15 @@ def test_sheet_sits_above_the_drawer():
     assert z("nav") < drawer
 
 
+def test_pull_to_refresh_follows_the_screens_go_address():
+    """당겨서 새로고침(이슈 #2348 판단 32) — 화면이 `[data-ptr-go]` 를 두면 그 주소로 가고(비서는 `?fresh=1` 로 조각을 새로
+    받는다), 없으면 종전처럼 다시 읽는다. 주소는 화면이 DOM 에 두므로 시트 스크립트는 경로를 들지 않는다."""
+    assert "[data-ptr-go]" in ui.SHEET_JS and "location.reload()" in ui.SHEET_JS
+    fire = ui.SHEET_JS[ui.SHEET_JS.index("function ptrFire"):]
+    fire = fire[:fire.index("\n  }\n")]
+    assert fire.index("[data-ptr-go]") < fire.index("location.reload()")
+
+
 # ── 패널(chrome=False)에서는 통째로 빠진다 ───────────────────────────────
 
 SHEET_MARKS = ('class="sheetscrim"', 'class="sheet"', 'class="edgeband"',

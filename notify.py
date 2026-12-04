@@ -81,7 +81,7 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
 #
 # **경계 — gate_of 는 여전히 갈래를 모른다.** 보류는 emit_detail 개인 갈래 한
 # 자리이고(설정 `notify.phone_notice=send` 로 되돌린다 — 종류별 받는 방식 `notify.deliver`
-# 가 있으면 그것이 이긴다, 이슈 #1236 `deliver_of`), 팀 모드·gate_of 는 한
+# 가 있으면 그것이 이긴다, 이슈 #1236 `deliver_of`), gate_of 는 한
 # 줄도 안 바뀐다(tests/test_notify.py::test_gate_of_is_blind_to_the_notice_class
 # 가 그 경계의 파수꾼이다). 통지 행도 원장엔 그대로 쌓인다 — 지우면 낮 묶음이
 # 셀 것도, 이 결정을 되돌릴 증거도 없어진다.
@@ -212,13 +212,7 @@ def issue_from_title(title):
 
 
 def cli_target(kind_key, issue, title):
-    """세션 CLI 알림(`bin/notify`·`/api/notify`)의 (종류, 이슈) — 갈래 키는 `CLI_KINDS` 로 이미 거른 값이다.
-
-    **팀 모드는 예전 그대로 (`other`, 이슈 없음)이다.** 팀 모드는 받는 사람을 종류·이슈로 고르므로(`recipients`)
-    이슈를 실으면 리포트가 「관리자 전원」 대신 그 이슈 담당에게만 간다 — #1236 은 개인 모드 판이라 팀 경로의
-    동작을 바꾸지 않는다."""
-    if config.is_team():
-        return "other", None
+    """세션 CLI 알림(`bin/notify`·`/api/notify`)의 (종류, 이슈) — 갈래 키는 `CLI_KINDS` 로 이미 거른 값이다."""
     return CLI_KINDS[kind_key], (issue if issue else issue_from_title(title))
 
 
@@ -233,8 +227,7 @@ def in_quiet(minutes, start, end):
 
 def load_pref(conn, user=None):
     """알림 거르기 설정(조용한 시간·최소 중요도·음소거·통지 보류·낮 묶음 시각). `user` 는 사람 설정의 사람이다 —
-    개인 모드는 사람을 가리지 않고(None = 개인 모드의 그 사람) 지금처럼 `setting` 표를 읽고, 팀 모드는 그 사람의
-    `user_setting` 이다.
+    None 이면 개인 사람이고 `setting` 표를 읽는다(`people.pref_get`).
 
     `digest_at` 만은 **없음과 빈 값을 가른다** — 없으면 기본 두 칸, 빈 문자열이면 사람이 묶음을 끈 것(빈 튜플)이다.
     `phone_notice` 는 `send` 일 때만 통지를 폰에 보내고, 그 밖 값은 전부 `hold` 로 읽는다. `deliver` 는 종류별
@@ -279,19 +272,12 @@ def gate_of(kind, prio, hhmm, pref):
     return "quiet" if in_quiet(_hm(hhmm, 0), start, end) else ""
 
 
-def _store(conn, at, kind, title, body, url, prio, issue_id, dedup, gate, user_id=None, refs=""):
-    """원장 한 행. `user_id` 는 받는 사람이 정확히 한 명일 때의 그 사람(팀 모드) — 개인 모드는 늘 NULL 이고
-    칸 이름도 안 적는다(옛 SQL 그대로). `refs` 는 해소 판정 근거의 JSON 글(`_refs_text`, 이슈 #2355)."""
-    if user_id is None:
-        cur = conn.execute(
-            "INSERT INTO notification(at,kind,title,body,url,prio,issue_id,dedup,"
-            "gate,refs) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (at, kind, title, body, url, prio, issue_id, dedup, gate, refs))
-    else:
-        cur = conn.execute(
-            "INSERT INTO notification(at,kind,title,body,url,prio,issue_id,dedup,"
-            "gate,user_id,refs) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (at, kind, title, body, url, prio, issue_id, dedup, gate, user_id, refs))
+def _store(conn, at, kind, title, body, url, prio, issue_id, dedup, gate, refs=""):
+    """원장 한 행. `user_id` 칸은 적지 않는다(NULL). `refs` 는 해소 판정 근거의 JSON 글(`_refs_text`, 이슈 #2355)."""
+    cur = conn.execute(
+        "INSERT INTO notification(at,kind,title,body,url,prio,issue_id,dedup,"
+        "gate,refs) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (at, kind, title, body, url, prio, issue_id, dedup, gate, refs))
     conn.commit()
     return cur.lastrowid
 
@@ -323,10 +309,6 @@ def _seen(conn, dedup, at, *, sent_only=False):
     # 도착'으로 치면 안 된다(G1 I-2, briefing._cmd_publish 만 켠다).
     if sent_only:
         cond = "sent=1"
-    elif config.is_team():
-        # 팀 모드: 웹훅이 없는 것은 고장이 아니라 지원되는 상태라(알림함에만 남는다) 기록된 사건이면 이미 알렸다.
-        # 다시 보내야 하는 것은 웹훅이 있는데 못 보낸 행(`발송 실패` 묶음, 아무도 못 받음)뿐이다.
-        cond = f"NOT (sent=0 AND gate='' AND send_error LIKE '%{SEND_FAILED}%')"
     else:
         cond = "(sent=1 OR gate<>'')"
     # 거둔 행(`cleared_at`, 이슈 #2354)은 세지 않는다 — 해소돼 폰에서 치운 알림이다. 세면 30일 dedup(`blocked:<bg>`)이
@@ -609,7 +591,7 @@ def emit(kind, title, **kw):
 
 def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 dedup="", tags=None, actions=None, suppress="",
-                now=None, conn=None, dedup_sent_only=False, to=None, burst=True,
+                now=None, conn=None, dedup_sent_only=False, burst=True,
                 backoff=True, refs=None):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
@@ -651,13 +633,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     거두기(`retract.resolved`)가 읽는다. 발송 note 에는 안 실린다.
 
     `conn=` 을 넘길 땐 **열린 트랜잭션이 없어야 한다.** 적재가 그 연결에
-    commit 을 치므로, 부르는 쪽이 쓰다 만 트랜잭션이 함께 커밋된다.
-
-    **팀 모드**(이슈 #1157 P3, 룰링 R22)는 알림 한 건이 원장 한 행이다(목록은 모두가 공유하고 읽음만 사람마다
-    갈린다). 받는 사람은 **발송만** 가른다 — 사람마다 그 사람 설정으로 거르고(조용한 시간·음소거·최소 중요도)
-    그 사람 웹훅으로 보내며, 사람별 결과는 그 한 행의 `sent`·`gate`·`send_error` 에 접어 적는다(`_emit_team`).
-    받는 사람은 `recipients` 가 팀 설정 `notify.route` 로 정하고, `to=` 가 있으면(사람 id 목록) 그 사람들에게만 간다.
-    개인 모드는 `to` 를 무시하고 아래 길 그대로다."""
+    commit 을 치므로, 부르는 쪽이 쓰다 만 트랜잭션이 함께 커밋된다."""
     at = now or _now()
     if kind not in KINDS:
         print(f"[notify] 모르는 종류 {kind!r} — other 로 강등", file=sys.stderr)
@@ -666,9 +642,6 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
         print(f"[notify] 모르는 억제 사유 {suppress!r} — 무시", file=sys.stderr)
         suppress = ""
     refs = _refs_text(refs)
-    if config.is_team():
-        return _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions,
-                          suppress, conn, dedup_sent_only, to, refs)
     gate, nid, mode = "", None, ""
     try:
         own = conn is None
@@ -706,147 +679,6 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     if actions is not None:
         note["actions"] = list(actions)
     return _send_row(conn, nid, note), ""
-
-
-# ── 팀 모드: 받는 사람·사람별 발송(이슈 #1157 P3) ─────────────────────────────
-NO_WEBHOOK = "발송처 없음"            # 그 사람이 웹훅을 안 정했다 — 알림함에만 남는다
-SEND_FAILED = "발송 실패"             # 웹훅은 있는데 못 보냈다
-NO_RECIPIENT = "받는 사람이 없다"
-_GATE_WORD = {"quiet": "조용시간", "mute": "음소거", "minprio": "중요도 미달", "superseded": "완주 알림 대체"}
-
-
-def recipients(conn, issue_id=None):
-    """팀 모드 알림을 받을 사람 id 목록(꺼지지 않은 사람만). 규칙은 팀 설정 `notify.route` 가 정한다.
-
-    - `all`: 꺼지지 않은 모든 사람.
-    - `routed`(기본): 이슈에 걸린 알림은 ① 그 이슈의 마지막 세션을 시킨 사람 ② 없으면 담당 사람(`owner_user`)
-      ③ 둘 다 없으면 관리자 전원. 이슈 없는 알림(배치·유지관리)은 관리자 전원.
-    그 사람이 꺼졌으면 「없다」로 보고 다음 규칙으로 내려간다."""
-    live = {r["id"]: r for r in people.list_people(conn, include_disabled=False)}
-    if tracker.setting_get(conn, "notify.route", "routed") == "all":
-        return list(live)
-    admins = [uid for uid, r in live.items() if people.is_admin(r)]
-    if issue_id is None:
-        return admins
-    r = conn.execute("SELECT user_id FROM issue_session WHERE issue_id=? ORDER BY id DESC LIMIT 1",
-                     (issue_id,)).fetchone()
-    if r and r["user_id"] in live:
-        return [r["user_id"]]
-    r = conn.execute("SELECT owner_user FROM issue WHERE id=?", (issue_id,)).fetchone()
-    if r and r["owner_user"] in live:
-        return [r["owner_user"]]
-    return admins
-
-
-def _dispatch_person(note, webhook):
-    """한 사람의 웹훅으로 보낸다. 팀 채널은 없다(결정 U5) — `enabled_sinks` 도 안 본다(ntfy 는 개인 모드 전용).
-    테스트는 이 함수나 `sinks.discord_send` 를 바꾼다."""
-    try:
-        return bool(sinks.discord_send(note, webhook=webhook))
-    except Exception as e:  # noqa: BLE001 — 발송 실패가 본업을 막으면 안 된다
-        print(f"[notify] 발송 실패 — {_clip(f'discord: {type(e).__name__}: {e}')}", file=sys.stderr)
-        return False
-
-
-def _fold_outcomes(failed, no_hook, gated):
-    """사람별 못 받은 사정을 `send_error` 한 줄로 접는다 — `사유: 이름, 이름; 사유: 이름`. 이름은 GitHub 아이디라
-    쉼표·세미콜론이 안 든다(`held_for` 가 되읽는다). 사유가 `발송 실패` 인 묶음이 있어야 화면 띠가 서고
-    (`sink_health`), 웹훅이 없거나 조용한 시간이라 안 간 것은 띠를 세우지 않는다."""
-    groups = []
-    if failed:
-        groups.append(f"{SEND_FAILED}: " + ", ".join(failed))
-    if no_hook:
-        groups.append(f"{NO_WEBHOOK}: " + ", ".join(no_hook))
-    for word, names in gated.items():
-        groups.append(f"{word}: " + ", ".join(names))
-    return "; ".join(groups)
-
-
-def held_for(conn, uid, word, since):
-    """`since` 이후 원장에서 이 사람이 `word`(예: 조용시간) 사유로 못 받은 알림 수 — `send_error` 의 묶음을 되읽는다.
-    조용한 시간 묶음(`tick.check_quiet_release`)이 쓴다."""
-    row = people.get(conn, uid)
-    if row is None or not row["github_login"]:
-        return 0
-    n = 0
-    for (err,) in conn.execute("SELECT send_error FROM notification WHERE at>=? AND send_error LIKE ?",
-                               (since, f"%{word}%")):
-        for group in err.split("; "):
-            label, _, who = group.partition(": ")
-            if label == word and row["github_login"] in who.split(", "):
-                n += 1
-                break
-    return n
-
-
-def _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions, suppress,
-               conn, dedup_sent_only, to, refs=""):
-    """알림 한 건 = 원장 한 행(R22). 받는 사람마다 (거르기 → 웹훅 발송)을 하고 결과를 그 행에 접는다.
-
-    - `gate`: 받는 사람 **모두** 거르면 첫 사람의 사유, 팀 전체 dedup 이면 `dedup`, 그 밖은 빈 값.
-    - `sent`: 한 사람이라도 보냈으면 1.
-    - `send_error`: 못 받은 사람의 사정(`_fold_outcomes`) — 거른 사람·웹훅 없는 사람·못 보낸 사람.
-    - `user_id`: 받는 사람이 정확히 한 명일 때 그 사람, 아니면 NULL.
-    돌려주는 값은 `emit_detail` 과 같은 `(알렸나, 게이트 사유)` — 팀 모드의 「알렸나」는 **사건이 공유 목록에 기록됐고
-    웹훅 발송이 실패하지 않았다**는 뜻이다. 웹훅이 없는 사람뿐이어서 아무도 push 를 못 받은 것(알림함에만 남음)도
-    True 다 — 주기 호출부(묵은 결정 깨우기 등)가 그것을 「알렸다」로 보아 `notified_at` 을 찍고 틱마다 다시 내지
-    않는다. False 는 전원 거름(게이트)·팀 전체 dedup·웹훅이 있는데 아무도 못 받음(다시 시도할 일)뿐이다.
-    dedup 은 사람이 아니라 사건 단위고, 같은 사건의 두 번째부터는 행을 더 만들지 않는다."""
-    nid, plan, gate = None, [], ""
-    try:
-        own = conn is None
-        c = conn or tracker.connect()
-        try:
-            uids = list(to) if to is not None else recipients(c, issue_id)
-            for uid in uids:
-                g = suppress or gate_of(kind, prio, at[11:16], load_pref(c, uid))
-                row = people.get(c, uid)
-                name = (row["github_login"] if row else "") or f"#{uid}"
-                hook = "" if g else people.pref_get(c, "notify.discord_webhook", uid, "")
-                plan.append((uid, name, g, hook))
-            if uids and all(p[2] for p in plan):
-                gate = plan[0][2]
-            elif _seen(c, dedup, at, sent_only=dedup_sent_only):
-                gate = "dedup"
-            gated = {}
-            for _uid, name, g, _h in plan:
-                if g and gate != "dedup":
-                    gated.setdefault(_GATE_WORD.get(g, g), []).append(name)
-            err = NO_RECIPIENT if not uids else _fold_outcomes([], [], gated)
-            if gate != "dedup":                  # 같은 사건의 행이 이미 있다 — 틱마다 한 행씩 쌓지 않는다
-                nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup, gate,
-                             user_id=uids[0] if len(uids) == 1 else None, refs=refs)
-                if err:
-                    c.execute("UPDATE notification SET send_error=? WHERE id=?", (err, nid))
-                    c.commit()
-        finally:
-            if own:
-                c.close()
-    except Exception as e:  # noqa: BLE001 — 원장 실패가 알림을 끊으면 안 된다
-        print(f"[notify] 원장 적재 실패(발송은 계속): {e}", file=sys.stderr)
-    if gate:
-        return False, gate
-    note = {"kind": kind, "title": title, "body": body, "url": url,
-            "prio": prio, "tags": list(tags or [])}
-    if actions is not None:
-        note["actions"] = list(actions)
-    failed, no_hook, gated, sent_any = [], [], {}, False
-    for _uid, name, g, hook in plan:
-        if g:
-            gated.setdefault(_GATE_WORD.get(g, g), []).append(name)
-        elif not hook:
-            no_hook.append(name)
-        elif _dispatch_person(dict(note), hook):
-            sent_any = True
-        else:
-            failed.append(name)
-    if sent_any:
-        _mark_sent(conn, nid)
-    if not plan:
-        return True, ""                  # 받을 사람이 없어도 사건은 공유 목록에 기록됐다
-    _update_row(conn, nid, "UPDATE notification SET send_error=? WHERE id=?",
-                (_fold_outcomes(failed, no_hook, gated),), "발송 결과 기록")
-    return sent_any or not failed, ""
 
 
 def _send_row(conn, nid, note):
@@ -925,8 +757,6 @@ def working_sinks():
 
     「동작한다」는 보낼 길이 있다는 뜻이지 보내 봤다는 뜻이 아니다 — 실제로 닿는지는
     `send_test` 가 잰다. 플러그인 발송처 지연 등록은 `_dispatch` 와 같은 길로 탄다."""
-    if config.is_team():
-        return ["discord"], []         # 팀 모드는 사람마다 웹훅이다 — 파일 하나의 유무로 잴 수 없다
     names = enabled_sinks()
     if any(n not in _SINKS for n in names) and not _SINKS_LOADED:
         _load_plugin_sinks()
@@ -960,26 +790,21 @@ def sink_health(conn, now=None):
         since = (datetime.datetime.fromisoformat(at)
                  - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
         cond, args = "FROM notification WHERE at>=? AND sent=0 AND gate=''", (since,)
-        if config.is_team():
-            # 팀 모드: 웹훅이 없거나 조용한 시간이라 안 간 것은 사람의 사정이지 고장이 아니다 — 실제로 보내다 못 보낸
-            # 묶음(`발송 실패`)이 있는 행만 센다(`_fold_outcomes`).
-            cond += f" AND send_error LIKE '%{SEND_FAILED}%'"
         n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
         if not n:
             return None
-        if not config.is_team():
-            # 회복한 실패는 세지 않는다(이슈 #2378) — 그 뒤에 한 건이라도 나갔으면 발송 길은 산 것이다. 이 띠는 「지금
-            # 알림이 안 나간다」를 알리는 자리라, 일시 실패 한 건(배포 중 판 엇갈림)이 하루 내내 화면 머리에 서면 안 된다.
-            # 못 나간 그 행은 알림함·`/notifications` 원장에 남는다. 팀 모드는 사람마다 발송처라 한 사람의 성공이 다른
-            # 사람의 회복이 아니다 — 거기는 그대로 센다. 실패가 있을 때만 묻는다 — 정상 화면은 질의 하나 그대로다.
-            ok_row = conn.execute("SELECT at, id FROM notification WHERE at>=? AND sent=1 "
-                                  "ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
-            if ok_row:
-                cond += " AND (at>? OR (at=? AND id>?))"
-                args += (ok_row[0], ok_row[0], ok_row[1])
-                n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
-                if not n:
-                    return None
+        # 회복한 실패는 세지 않는다(이슈 #2378) — 그 뒤에 한 건이라도 나갔으면 발송 길은 산 것이다. 이 띠는 「지금
+        # 알림이 안 나간다」를 알리는 자리라, 일시 실패 한 건(배포 중 판 엇갈림)이 하루 내내 화면 머리에 서면 안 된다.
+        # 못 나간 그 행은 알림함·`/notifications` 원장에 남는다.
+        # 실패가 있을 때만 묻는다 — 정상 화면은 질의 하나 그대로다.
+        ok_row = conn.execute("SELECT at, id FROM notification WHERE at>=? AND sent=1 "
+                              "ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
+        if ok_row:
+            cond += " AND (at>? OR (at=? AND id>?))"
+            args += (ok_row[0], ok_row[0], ok_row[1])
+            n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
+            if not n:
+                return None
         # 「가장 최근」은 시각 순이다 — `ORDER BY id` 면 플래너가 rowid 를 거꾸로 훑어 창 밖까지 읽는다.
         r = conn.execute(f"SELECT send_error {cond} ORDER BY at DESC, id DESC LIMIT 1", args).fetchone()
         return {"why": "send_failed", "count": int(n), "first": (r and r[0]) or NO_REASON}
@@ -1020,10 +845,8 @@ def _class_where(notice):
 
 
 def _reader(conn, user):
-    """읽음을 세는 사람 id. 개인 모드는 개인 사람 하나(`user` 는 무시), 팀 모드는 `user`(id 나 `.user_id` 를 가진
-    주체) — 사람이 없으면 None."""
-    if config.is_team():
-        return getattr(user, "user_id", user)
+    """읽음을 세는 사람 id — 개인 사람 하나(`user` 는 무시), 사람이 없으면 None."""
+    del user
     me = people.personal_user(conn)
     return me["id"] if me else None
 

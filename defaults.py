@@ -39,18 +39,16 @@ import claude_run
 import people
 import tracker
 
-# `scope` — 「team」은 모두가 같은 값(`setting` 표), 「person」은 사람마다(`people.pref_*`; 개인 모드는 같은 `setting` 표).
-# `team_only` — 팀 모드에서만 뜻이 있는 칸(개인 모드엔 화면에도 저장에도 없다 — 개인 모드 응답이 그대로여야 한다).
-Spec = namedtuple("Spec", "key group label help kind options default validate scope team_only",
-                  defaults=("team", False))
+# `scope` — 「team」은 모두가 같은 값(`setting` 표), 「person」은 사람마다(`people.pref_*`; 개인 콘솔은 같은 `setting` 표).
+Spec = namedtuple("Spec", "key group label help kind options default validate scope",
+                  defaults=("team",))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("ui", "화면·동작"),
           ("launch", "세션 발사 기본값"),
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
-          ("dispose", "위임 처분"),
-          ("notify", "알림"))
+          ("dispose", "위임 처분"))
 # 「달력·동기화」(cal) 그룹은 google 플러그인이 설정 자리로 낸다(판 G) — 핵심 그룹 뒤에 선다.
 
 # ---- 발사 옵션 상수(이슈 #240 C2 로 issues.py 에서 이사 — issues 는 재수출) ----
@@ -141,16 +139,6 @@ def _is_one(raw):
     return raw == "1"
 
 
-# 제출 시각 글의 꼴 — 독자 `team_queue.parse_schedule` 이 받는 꼴과 같다(룰링 T2a, 시험이 둘을 대조한다): 요일(이름·범위·
-# 쉼표 목록) 하나와 쉼표로 나눈 HH:MM, 묶음 여럿은 `;`. 한 줄, 200자까지. 화면이 받은 값을 독자가 못 읽으면 주기 제출이
-# 소리 없이 멈춘다.
-_DAY = r"(?:mon|tue|wed|thu|fri|sat|sun)"
-_DAYS = rf"{_DAY}(?:-{_DAY})?(?:[ \t]*,[ \t]*{_DAY}(?:-{_DAY})?)*"
-_HM = r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"
-_SCHEDULE_PART = rf"[ \t]*{_DAYS}[ \t]+{_HM}(?:[ \t]*,[ \t]*{_HM})*[ \t]*"
-_SUBMIT_SCHEDULE_RE = re.compile(rf"(?i)(?=.{{1,200}}\Z){_SCHEDULE_PART}(?:;{_SCHEDULE_PART})*")
-
-
 def _labeled(values, labels):
     return tuple((v, labels.get(v, v)) for v in values)
 
@@ -160,19 +148,6 @@ SPECS = (
     Spec("merge.auto", "ui", "머지 큐 자동 실행",
          "끄면 등록이 waiting 으로 서고 사람이 /merge 에서 승인한다",
          "bool", (), "1", _is_one),
-    # 팀 머지 큐(P5)의 팀 설정 셋 — 팀 모드에만 뜻이 있다(개인 모드엔 화면도 저장도 없다).
-    Spec("team_merge.auto", "ui", "팀 큐 자동 승인",
-         "끄면 제출이 waiting 으로 서고 관리자가 /merge 에서 손으로 승인한다",
-         "bool", (), "1", _is_one, "team", True),
-    Spec("merge.submit_mode_default", "ui", "기본 제출 방법",
-         "사람이 제 제출 방법을 고르지 않았을 때 쓰는 값. 주기는 정한 시각에, 즉시는 개인 큐 머지가 끝날 때마다, "
-         "손으로만은 자동 제출 없이 「지금 제출」로만 올린다",
-         "select", (("schedule", "주기"), ("immediate", "즉시"), ("manual", "손으로만")), "schedule", None,
-         "team", True),
-    Spec("merge.submit_schedule_default", "ui", "기본 제출 시각",
-         "제출 방법이 주기인데 사람이 시각을 따로 안 적었을 때 쓰는 시각. 요일 범위와 쉼표로 나눈 HH:MM "
-         "(예: mon-fri 07:30,12:00,18:00). 한 줄, 200자까지",
-         "text", (), "mon-fri 07:30,12:00,18:00", _SUBMIT_SCHEDULE_RE, "team", True),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 분석 계열(설계까지·조사만)은 리포트만 "
@@ -273,25 +248,6 @@ SPECS = (
          "주 1회 지난주 위임 처분 가운데 이 수만큼 무작위로 골라 맞았는지 결정으로 묻는다(위임 처분 표본 대조). "
          "0 이면 묻지 않는다",
          "int", tuple((n, f"{n}건") for n in DISPOSE_SAMPLE_K_CHOICES), 3, None),
-    # ---- 알림(팀 모드만 — 개인 모드의 알림 설정은 /notifications 폼이, 발송처는 플러그인이 정본이다) ----
-    Spec("notify.route", "notify", "알림 받는 사람",
-         "이슈에 걸린 알림을 그 이슈의 마지막 세션을 시킨 사람(없으면 담당 사람, 둘 다 없으면 관리자 전원)에게만 "
-         "보낼지, 꺼지지 않은 모든 사람에게 보낼지. 이슈 없는 알림은 앞쪽이면 관리자 전원이다",
-         "select", (("routed", "이슈 담당자에게"), ("all", "모든 사람에게")), "routed", None,
-         "team", True),
-    Spec("notify.discord_webhook", "notify", "내 Discord 웹훅",
-         "내 알림을 받을 Discord 웹훅 주소. 비밀값이라 저장하면 다시 보이지 않고 끝 4자만 보인다. 비워서 저장하면 그대로 둔다. "
-         "없으면 알림이 알림함에만 남는다",
-         "secret", (), "", re.compile(r"^https://(?:discord|discordapp)\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$"),
-         "person", True),
-    # 내 code-server 주소(이슈 #1246) — 손으로 적는 덮어쓰기다. 열기 링크는 보통 그 워크트리를 실은 실행기의 주소(맥박이
-    # 올린 `executor.code_server_url`)로 열리고, 이 값은 그 사람의 폐기 안 된 실행기가 하나뿐일 때만 그 주소 대신 쓴다
-    # (`codeopen.team_view`) — 둘 이상이면 어느 PC 의 주소인지 모른다. 꼴은 `people.CODE_URL_RE` 하나다 — 그대로 링크가 된다.
-    Spec("code.server_url", "ui", "내 code-server 주소",
-         "보통은 비워 둔다 — 열기 링크는 실행기 설치가 정한 주소로 열린다. 실행기가 하나뿐이고 VPN 이나 리버스 프록시로 "
-         "다른 주소를 거쳐야 하면 여기 적는다(http(s)://호스트[:포트][/경로]). 실행기가 둘 이상이면 쓰지 않는다",
-         "text", (), "", re.compile(r"(?:" + people.CODE_URL_RE.pattern + r")?"),
-         "person", True),
 )
 
 _BY_KEY = {s.key: s for s in SPECS}

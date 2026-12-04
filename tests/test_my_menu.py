@@ -2,7 +2,7 @@
 하단 탭·서브탭, 그리고 메뉴에서 파생한 입구(`/keys`·`/infra` 화면 카드·검색 창 빈 입력·앱 바로가기).
 
 캐시 `ui._MINE` 은 `ui.set_mine` 으로 심고 시험이 끝나면 되돌린다(픽스처 `mine`). 고른 것이 없거나 팀 모드일 때 출력이
-그대로인지는 골든 둘(`test_personal_menu_golden.py`·`test_team_menu_golden.py`)이 글자로 잰다.
+그대로인지는 골든 둘(`test_personal_menu_golden.py`·`test_fold_menu.py`)이 글자로 잰다.
 """
 import json
 import os
@@ -22,7 +22,7 @@ import mymenu  # noqa: E402
 import palette  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
-from test_team_menu import _drawer_children  # noqa: E402
+from test_fold_menu import _drawer_children  # noqa: E402
 
 OFF = "/zz-off"                                                     # 꺼진 플러그인 화면 대역(모집단 밖)
 SIX = ("/", "/issues", "/decisions", "/infra", "/merge", "/batch")  # 코어 화면만 — 플러그인 상태와 무관
@@ -31,7 +31,6 @@ TEN = SIX + ("/plan", "/code", "/notifications", "/settings")
 
 @pytest.fixture
 def mine(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))          # 끝나면 되돌린다(set_mine 이 바꾸는 셋)
@@ -84,23 +83,13 @@ def test_folded_marks_mine_and_loads_team_assets(mine):
     assert i_boot < i_shell < i_team
     assert ui.TEAM_MENU_JS_URL in html
     # 개인 정체성은 그대로다
-    assert ui.TEAM_THEME_COLORS[0] not in html
+    assert 'content="#f6f7f9"' in html
     assert "<title>관제소 · 이슈</title>" in html
     assert f'<link rel="icon" href="{ui.ICON_SVG}">' in html
     bare = ui.page("이슈", "<p>b</p>", active="/issues", chrome=False)
     assert bare.startswith('<!doctype html><html lang="ko" class="mine">')
     assert "<aside" not in bare
     assert not any(u in bare for u in _team_asset_urls())
-
-
-def test_team_mode_ignores_mine(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(ui, "_MINE", ("/plan",))
-    assert ui.first_tier() == ("/", "/issues", "/decisions", "/merge")
-    html = ui.page("이슈", "<p>b</p>", active="/issues")
-    assert '<html lang="ko" class="team">' in html
-    assert 'class="mine"' not in html
 
 
 # ── 「도구 모두」 순서와 레일·드로어 ────────────────────────────────────────────
@@ -284,23 +273,23 @@ def _shortcut_urls(m):
 
 def test_manifest_mine(mine):
     mine(SIX)
-    m = ui.manifest("", False)
+    m = ui.manifest("")
     assert _shortcut_urls(m) == ["/issues", "/decisions", "/infra", "/merge"]
     assert [s["name"] for s in m["shortcuts"]] == ["이슈", "결정", "현황", "머지 큐"]
     mine((OFF, "/plan"))
-    assert _shortcut_urls(ui.manifest("", False)) == ["/plan"]
+    assert _shortcut_urls(ui.manifest("")) == ["/plan"]
     mine(())
-    assert _shortcut_urls(ui.manifest("", False)) == ["/issues", "/docs", "/inbox", "/infra"]
+    assert _shortcut_urls(ui.manifest("")) == ["/issues", "/docs", "/inbox", "/infra"]
 
 
 def test_manifest_mine_with_base(mine):
     mine(SIX)
-    assert ui.manifest("/wd", False)["shortcuts"][0]["url"] == "/wd/issues"
+    assert ui.manifest("/wd")["shortcuts"][0]["url"] == "/wd/issues"
 
 
 def test_only_root_chosen(mine):
     mine(("/",))
-    assert ui.manifest("", False)["shortcuts"] == []
+    assert ui.manifest("")["shortcuts"] == []
     html = ui.nav("/")
     assert _tab_hrefs(html) == ["/"]
     assert html.endswith('<span class="ic msr">menu</span>메뉴</label></nav>')

@@ -3,8 +3,8 @@
 표 셋은 `tracker.SCHEMA` 의 `search_open`(연 것)·`search_query`(결과를 연 질의)·`search_click`(순위용 클릭)이다.
 쓰는 길은 `record_open` 하나(`POST /search/open`, 세 표를 한 거래로)이고, 지우는 길은 `sweep(now)` 하나다.
 
-**사람.** `user_id` 는 팀 모드의 로그인한 사람(`auth.acting_user()`), 개인 모드는 NULL 이다. 읽기는 늘 `user_id IS ?`
-로 자기 행만 본다 — 남의 행을 걸러 내는 것이 아니라 처음부터 묻지 않는다(설계 4.7). 개인 모드만 옛 `code_recent`·
+**사람.** `user_id` 는 `auth.acting_user()` 이고 개인 콘솔에서는 NULL 이다. 읽기는 늘 `user_id IS ?`
+로 자기 행만 본다 — 남의 행을 걸러 내는 것이 아니라 처음부터 묻지 않는다(설계 4.7). 사람 없는 기록만 옛 `code_recent`·
 `code_query_recent` 를 씨앗으로 합친다(두 표는 키에 사람이 없다).
 
 **고른 항목(UX 판단 threshold-1409 결정 1~13).** 같은 질의 q(정규화 뒤 2자 이상)가 지난 고름의 말 q′ 의 앞머리이고,
@@ -156,8 +156,8 @@ def _select(sql, args=()):
 
 
 def _seeding(user_id):
-    """옛 두 표를 씨앗으로 읽는가 — 개인 모드의 사람 없는 기록만(설계 4.4)."""
-    return user_id is None and not config.is_team()
+    """옛 두 표를 씨앗으로 읽는가 — 사람 없는 기록만(설계 4.4)."""
+    return user_id is None
 
 
 def _seed_opens(limit):

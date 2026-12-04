@@ -18,7 +18,6 @@ import issues
 import sessguard
 import tracker
 from helpers import LiveConsole, write_session
-from test_session_cli_team_forms import _issue as _team_issue, _session_token, team_console  # noqa: F401
 
 SID_A = "aaaaaaaa-1111-4222-8333-944455556666"
 SID_B = "bbbbbbbb-1111-4222-8333-944455556666"
@@ -557,22 +556,6 @@ def test_relay_facts_route_has_the_same_token_rule_as_the_issue(conn, monkeypatc
         assert get("/api/issues/abc/relay-facts", "t0ken")[0] == 404
         assert get("/api/issues/" + "9" * 5000 + "/relay-facts", "t0ken")[0] == 404
         assert get(f"/api/issues/{iid}/relay-factsx", "t0ken")[0] == 404
-
-
-def test_a_session_token_reads_relay_facts_in_team_mode(team_console):
-    """팀 모드 — 실행기가 띄운 세션의 토큰은 GET /api/issues/<N> 처럼 relay-facts 도 읽는다(이어달리기 이름)."""
-    import urllib.request
-    root = _team_issue("설계")
-    kid = _team_issue("구현", parent_id=root)
-    tok = _session_token(kid)
-    facts = {"title": "구현", "pos": [2, 2], "root": root, "pan": None}     # next_name 은 이슈 #1994 — 꼴만 잰다
-    for path, want in ((f"/api/issues/{kid}", None), (f"/api/issues/{kid}/relay-facts", facts)):
-        req = urllib.request.Request(team_console.base + path, headers={"X-Watchdog-Token": tok})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            assert r.status == 200
-            if want is not None:
-                got = json.loads(r.read())
-                assert got.pop("next_name").startswith(f"#{kid} {root}-2/2 ") and got == want
 
 
 @pytest.fixture

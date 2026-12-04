@@ -27,7 +27,7 @@
 
 판별의 근거는 **cwd 가 아니라 브랜치가 있는 등록 저장소**다(이슈 #1709) — 이슈 세션은 EdgeSquare 에서 발사되고
 작업 폴더 밖으로 간 `cd` 는 매 호출 되돌아가, cwd 판별은 claude-home 브랜치를 6번 `edge` 로 보냈다. 판별 표
-(`MERGE_REPOS`, 실행기 머신이면 실행기 설정 `[repos]`)의 체크아웃마다 브랜치를 재서 「있다」가 하나면 그 키다.
+(`MERGE_REPOS`)의 체크아웃마다 브랜치를 재서 「있다」가 하나면 그 키다.
 둘 이상에 있거나 어디에도 없으면 거절하고, 어디서도 「있다」 없이 잴 수 없는 곳이 끼면 cwd 판별로 보낸다(서버가
 등록 전에 다시 잰다). **등록 안 된 git 저장소 안에서 부르면 여전히 거절한다**(독립 리뷰 I3) — 기본값으로
 눕히면 그 세션이 EdgeSquare 의 동명 브랜치를 머지시킨다.
@@ -193,30 +193,18 @@ def pick_repo(branch, known, cwd_key, cwd_root):
     return cwd_key
 
 
-def executor_repos():
-    """실행기 머신의 판별 표 `{키: {"path": 체크아웃}}` — 실행기 설정 `[repos]`(`executor repo` 가 적는다).
-    그 머신에는 콘솔 DB 가 없어 `MERGE_REPOS` 가 비어 있다(이슈 #1161 룰링 T17b). 설정이 없거나 깨졌으면 빈 표."""
-    import config
-    try:
-        found = config.executor_conf().get("repos") or {}
-    except (OSError, ValueError):
-        return {}
-    return {k: {"path": v} for k, v in found.items() if isinstance(k, str) and isinstance(v, str) and v}
-
-
 def main(argv):
     parsed = parse_args(argv[1:])
     if parsed is None:
         sys.exit(USAGE)
     iid, branch, green, repo, mode, pan = parsed
-    # 이 머신에 콘솔 등록부가 있으면(개인 콘솔 머신) 모르는 키를 보내기 전에 막는다. 없으면(팀 모드 실행기
-    # 머신) 키는 서버가 잰다 — 팀 콘솔은 제 등록 표로 400 을 낸다(룰링 T17b).
+    # 이 머신에 콘솔 등록부가 있으면 모르는 키를 보내기 전에 막는다. 없으면 키는 콘솔이 잰다(400).
     local = bool(MERGE_REPOS)
     if repo and local and repo not in MERGE_REPOS:
         sys.exit(f"모르는 저장소다: {repo} — 키: {', '.join(MERGE_REPOS)}")
     if not repo:
-        known = MERGE_REPOS if local else executor_repos()
-        cwd_key, root = detect_repo() if local else detect_repo(repos=known)
+        known = MERGE_REPOS
+        cwd_key, root = detect_repo()
         if not cwd_key:
             # 여기는 등록된 저장소가 아니다 — 기본값으로 넘기면 워커가 **다른
             # 저장소의 동명 브랜치**를 머지·게이트·워크트리 제거까지 한다.

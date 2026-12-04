@@ -9,7 +9,6 @@ import urllib.parse
 
 import pytest
 
-import config
 import console
 import notify
 import permask
@@ -161,17 +160,3 @@ def test_key_never_reaches_the_ops_log(live):
     with open(console.OPS_LOG, encoding="utf-8") as f:
         log = f.read()
     assert obj["key"] not in log and "/perm/<key>/answer" in log
-
-
-def test_team_mode_closes_all_four(live, monkeypatch):
-    lc, _sent = live
-    obj = _create(lc)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    for method, path in (("POST", "/api/perm"), ("GET", f"/api/perm/{obj['id']}"),
-                         ("POST", f"/api/perm/{obj['id']}/expire"),
-                         ("POST", f"/api/perm/{obj['id']}/terminal"), ("GET", f"/perm/{obj['key']}"),
-                         ("POST", f"/perm/{obj['key']}/answer")):
-        s, _h, _p = lc.request(method, path, _tok(FORM), b"decision=allow" if method == "POST" else b"")
-        assert s == 404, (method, path)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
-    assert _state(lc, obj["id"])[1]["state"] == "pending"

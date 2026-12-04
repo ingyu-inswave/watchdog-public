@@ -20,8 +20,8 @@ rowid 범위로 대화 행을 건너뛴다(대화가 문서의 9할이다). 작�
 `git archive` 에서 `SEARCH_DIR/symbols/` 로, 결정 10·결정 이력 31) 순서다. 원천마다
 끝까지 돌아야 `source_state.asof` 가 선다 — 그 전의 갈래는 「짓는 중」 이고, 한 원천의 실패는 `error` 에 남을 뿐
 다른 원천을 막지 않는다. 스레드의 회차는 원천마다 예산(`SLICE_SEC`)이 있다 — 긴 원천(첫 talk 들이기 150초, 첫
-리포트 30초)은 들인 데까지 남기고 「더 있다」 를 내고 다음 틱에 이어 간다. 그 사이 tracker 가 제 주기에 돈다. 팀 모드는 주인만의 원천을 **등록하지 않는다**(설계 4.7 — 걸러 낼 것이 색인에 없으니
-새는 길도 없다). 콘솔 프로세스의 데몬 스레드(`start_thread`)가 주체이고 `python3 indexer.py once` 가 타이머
+리포트 30초)은 들인 데까지 남기고 「더 있다」 를 내고 다음 틱에 이어 간다. 그 사이 tracker 가 제 주기에 돈다.
+콘솔 프로세스의 데몬 스레드(`start_thread`)가 주체이고 `python3 indexer.py once` 가 타이머
 백업이다. 둘은 `SEARCH_DIR/.lock` flock 하나로 갈린다 — 못 잡은 쪽은 조용히 건넌다.
 
 **짝 tracker(#2152).** 색인 파일은 처음 쓴 tracker DB 와 그때 검색 폴더의 실제 경로를 `pair` 표에 적고, 같은
@@ -304,20 +304,20 @@ def source_sig(conn, name):
 
 # ── 원천(T2) ───────────────────────────────────────────────────────────────────
 
-# 원천 하나 — 이름, 채우는 문서 종류, 주기(초), 개인 모드만인가. 실행 함수는 `_sync_<이름>(conn)` 이고 부를 때
+# 원천 하나 — 이름, 채우는 문서 종류, 주기(초). 실행 함수는 `_sync_<이름>(conn)` 이고 부를 때
 # 이름으로 찾는다(시험이 바꿔 끼운다). 결과 사전의 `sig`·`note` 는 `source_state` 에 남고, `error` 가 있으면
 # 쓴 데까지 남긴 채 실패로 친다.
-Source = collections.namedtuple("Source", "name kinds interval_sec personal_only")
+Source = collections.namedtuple("Source", "name kinds interval_sec")
 _SOURCES = (
-    Source("tracker", (textindex.KIND_ISSUE, textindex.KIND_LOG, textindex.KIND_PROJECT), 3, False),
-    Source("reports", (textindex.KIND_REPORT,), 10, False),
-    Source("docs", (), 60, False),            # 종류는 `doc:<묶음>` — 목록표(`docs/index.toml`)가 정한다(#2203)
-    Source("manual", (), 60, False),          # 종류는 `doc:manual` — 문서 제공자의 `search_sections`(#2203)
-    Source("plugins", (), 60, True),          # 종류는 `plugin:<갈래>` — 켠 플러그인이 정한다
-    Source("talk", (textindex.KIND_TALK,), 30, True),
-    Source("changes", (), 60, True),          # 문서가 아니라 SEARCH_DIR/changes/ 슬롯과 목록을 짓는다(#1722)
-    Source("symbols", (), 15, False),         # 문서가 아니라 `SEARCH_DIR/symbols/<sha>.symbols` 를 짓는다
-    Source("names", (), 5, False),            # 문서가 아니라 메모리 이름 색인(`nameindex`)을 짓고 내건다(#1409)
+    Source("tracker", (textindex.KIND_ISSUE, textindex.KIND_LOG, textindex.KIND_PROJECT), 3),
+    Source("reports", (textindex.KIND_REPORT,), 10),
+    Source("docs", (), 60),            # 종류는 `doc:<묶음>` — 목록표(`docs/index.toml`)가 정한다(#2203)
+    Source("manual", (), 60),          # 종류는 `doc:manual` — 문서 제공자의 `search_sections`(#2203)
+    Source("plugins", (), 60),         # 종류는 `plugin:<갈래>` — 켠 플러그인이 정한다
+    Source("talk", (textindex.KIND_TALK,), 30),
+    Source("changes", (), 60),         # 문서가 아니라 SEARCH_DIR/changes/ 슬롯과 목록을 짓는다(#1722)
+    Source("symbols", (), 15),         # 문서가 아니라 `SEARCH_DIR/symbols/<sha>.symbols` 를 짓는다
+    Source("names", (), 5),            # 문서가 아니라 메모리 이름 색인(`nameindex`)을 짓고 내건다(#1409)
 )
 # 콘솔 프로세스에서만 도는 원천. `plugin_registry.SEARCH_SOURCES` 는 콘솔이 플러그인을 실을 때만 차므로, 1회 실행
 # (`indexer.py once`)이 이 원천을 돌면 빈 목록을 보고 문서를 다 지운다. 이름 색인은 콘솔 프로세스 메모리라 밖에서
@@ -343,9 +343,8 @@ def _slice_over():
 
 
 def sources():
-    """이 모드가 도는 원천, 정한 순서대로(결정 3·13)."""
-    team = config.is_team()
-    return [s for s in _SOURCES if not (team and s.personal_only)]
+    """도는 원천, 정한 순서대로(결정 3·13)."""
+    return list(_SOURCES)
 
 
 class _Batch:
@@ -1176,7 +1175,7 @@ def _prune_trees(root):
 
 # ── 이름 색인(두 모드, #1409 T4) ─────────────────────────────────────────────────
 #
-# 원천(`namesrc.parts()` — 팀 모드는 edge·이슈·화면만)마다 버전을 보고 바뀐 원천만 항목을 다시 만든다. 항목이 실제로
+# 원천(`namesrc.parts()`)마다 버전을 보고 바뀐 원천만 항목을 다시 만든다. 항목이 실제로
 # 바뀌었거나 아직 내건 색인이 없으면 새 `NameIndex` 를 짓고 게으른 표까지 채운 뒤 참조 하나를 바꿔 끼운다
 # (`nameindex.publish`). 검색 경로는 `nameindex.current()` 로 읽기만 한다(설계 9.2). 디스크에 남기지 않는다 — 재기동
 # 때 첫 회차가 다시 짓는다(설계 4.6). 회차 끝에 사람별 최근 기록의 보존 기간 지우기(`searchrecent.sweep`, 계획 결정 8)를

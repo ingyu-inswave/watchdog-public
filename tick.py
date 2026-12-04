@@ -25,7 +25,6 @@ if _WD not in sys.path:
 import claude_run  # noqa: E402
 import config  # noqa: E402
 import notify  # noqa: E402
-import people  # noqa: E402
 import plugin_registry  # noqa: E402
 import state  # noqa: E402
 import tracker  # noqa: E402
@@ -185,8 +184,6 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다."""
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
-    if config.is_team():
-        return _check_quiet_release_team(conn, at, emit)
     pref = notify.load_pref(conn)
     start = notify._hm(pref["quiet_from"], 0)
     end = notify._hm(pref["quiet_to"], 0)
@@ -217,7 +214,7 @@ def check_quiet_release(conn, now=None, emit_fn=None):
 
 def check_notice_digest(conn, now=None, emit_fn=None):
     """폰에 안 보내고 쌓아 둔 알림(이슈 #1231 — 받는 방식이 낮 묶음인 종류, 이슈 #1236)을 낮 정해진 시각에 무음
-    1건으로 묶어 낸다. 개인 모드만. 기본으로 묶이는 것은 통지 종류고(`notify.deliver_of`), 사람이 요구 종류도 낮
+    1건으로 묶어 낸다. 기본으로 묶이는 것은 통지 종류고(`notify.deliver_of`), 사람이 요구 종류도 낮
     묶음으로 돌릴 수 있다 — 묶음에 요구가 하나라도 섞이면 제목이 「통지」가 아니라 「알림」이다.
 
     칸은 설정 `notify.digest_at`(`load_pref`)이고, 오늘의 칸 가운데 지금 이하인 가장 늦은 칸을 본다.
@@ -232,8 +229,6 @@ def check_notice_digest(conn, now=None, emit_fn=None):
     남은 할 일(이슈 #1478, `human_todo`)이 있으면 묶음 본문 첫 줄에 「리포트 할 일 N건」을 붙이고, 쌓인 알림이 0건이어도
     할 일이 있으면 그날 첫 칸에만 그 줄로 묶음 한 건(링크 `/todos`)을 낸다. 묶음이 쉬는 동안은 이 줄도 쉰다.
     이 갈래는 tick 마다 설정 한 칸을 쓴다."""
-    if config.is_team():
-        return
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
     pref = notify.load_pref(conn)
@@ -291,30 +286,6 @@ def _todo_digest_line(conn, at):
         print(f"[watch] 남은 할 일 세기 실패: {e}", file=sys.stderr)
         return 0, ""
     return n, f"리포트 할 일 {n}건" + (f"(하루 넘은 {old})" if old else "")
-
-
-def _check_quiet_release_team(conn, at, emit):
-    """팀 모드: 사람마다 그 사람의 조용한 시간 전이를 본다(`notify.quiet_last` 도 사람 설정). 전이한 사람에게만,
-    그 사람이 조용한 시간 때문에 못 받은 건수(원장 `send_error` 의 「조용시간」 묶음, `notify.held_for`)를 그 사람에게만
-    묶음으로 낸다 — 한 사람의 아침이 남의 알림을 깨우지 않는다. 묶음 알림 자체는 목록에 한 행(받는 사람 그 사람)으로 선다."""
-    since = (datetime.datetime.fromisoformat(at)
-             - datetime.timedelta(days=1)).isoformat(timespec="seconds")
-    for person in people.list_people(conn, include_disabled=False):
-        uid = person["id"]
-        pref = notify.load_pref(conn, uid)
-        quiet_now = notify.in_quiet(notify._hm(at[11:16], 0), notify._hm(pref["quiet_from"], 0),
-                                    notify._hm(pref["quiet_to"], 0))
-        was = people.pref_get(conn, "notify.quiet_last", uid, "0") == "1"
-        if quiet_now != was:
-            people.pref_set(conn, "notify.quiet_last", uid, "1" if quiet_now else "0")
-        if quiet_now or not was:
-            continue
-        n = notify.held_for(conn, uid, "조용시간", since)
-        if not n:
-            continue
-        emit(kind="quiet_digest", title=f"밤사이 {n}건",
-             body="조용시간에 막힌 알림이 있다",
-             url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"], to=[uid])
 
 
 def poke_coord_mail(conn):

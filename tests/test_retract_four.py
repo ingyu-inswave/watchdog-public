@@ -88,12 +88,6 @@ def test_emit_stores_refs_on_gated_rows(conn):
     assert all(json.loads(r["refs"]) == {"merge_request": 7} for r in rows)
 
 
-def test_team_mode_emit_stores_refs(conn, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    notify.emit_detail("merge_fail", "팀", refs={"merge_request": 9}, conn=conn, now=AT)
-    assert json.loads(conn.execute("SELECT refs FROM notification").fetchone()["refs"]) == {"merge_request": 9}
-
-
 # ── Task 2: ③ 묶음 결정 알림 — url /decisions + refs.decisions ─────────────────────
 
 def _decision(conn, iid, state="open"):
@@ -352,9 +346,8 @@ def test_merge_worker_notify_carries_the_request_id(conn, monkeypatch):
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     mr = tracker.merge_req(conn, rid)
     merge_worker._notify(mr, "push 실패", "x", kind="blocked")
-    merge_worker._replay(conn, mr, [["notify", "배포 실패", "x", "blocked", ""]], {})   # 팀 실행기 걸음도 같은 값
     merge_worker._notify({"issue_id": iid, "branch": "feature"}, "머지 확인 불가", "x")   # id 없는 행은 근거 없음
-    assert seen == [{"merge_request": rid}, {"merge_request": rid}, None]
+    assert seen == [{"merge_request": rid}, None]
 
 
 # ── Task 5: ① 플러그인이 등록한 해소 판정 — `notify.resolver_for` 를 먼저 탄다 ───────────────────

@@ -331,22 +331,6 @@ def test_fetched_param_draws_sentence_once(pair):
     assert codepick.render().count('class="fsres"') == 0
 
 
-def test_team_mode_o_has_field_only(pair, monkeypatch):
-    """결정 76 · 5.13 — 팀 모드는 찾기 칸과 워크트리 줄만. 원격 부품의 클래스와 문구가 없다."""
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    rows = [{"slug": "mine", "branch": "develop", "ts": 0, "kind": "main", "url": "https://cs.example.test/?folder=x"},
-            {"slug": "i13-feat", "branch": "i13-feat", "ts": 0, "kind": "branch", "url": "https://cs.example.test/?f=y"}]
-    full = codepick.render(tab_list=[("EdgeSquare", rows)], team=True)
-    assert ui.FETCHPOLL_JS not in full and "pkstate" not in full and "pkremote" not in full   # 원격 꼴도 안 싣는다
-    html = _markup(full)
-    assert 'class="pkfind"' in html and 'name="q"' in html and 'data-g="wt"' in html
-    for gone in ("pkstate", "pkremote", "pkview", "pksum", "data-fetchpoll", "data-seencounts", "지금 받기",
-                 "마지막 받기", "원격 브랜치 목록", "원격 보기", "팀원 브랜치", "/code/fetch", "FETCHPOLL",
-                 "data-fs-slot", "브랜치는 변경 화면"):
-        assert gone not in html, gone
-    assert "워크트리 이름 어디에도 없다" in html
-
-
 def test_fetch_fragment_keys(pair):
     fetchstate.fetch_now([KEY])
     frag = codepick.fetch_fragment(KEY, {})

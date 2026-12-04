@@ -11,7 +11,7 @@
   `executor_repo.manifest_text` 에는 깨진 원문을 그대로 남긴다.
 - 해제는 `enabled = 0` 이다. 행을 지우지 않는다(머지 기록·이슈 로그가 키를 가리킨다).
 - 덮기는 머신마다 다른 값만 받는다(`gate.remote` 의 `config`·`off`·`sem`). 선언 속 명령은 덮지 못한다.
-- `trusted` 는 DB 를 열지 않는다 — DB 없이 도는 CLI(`bin/executor`)도 부른다.
+- `trusted` 는 DB 를 열지 않는다 — DB 없이 도는 CLI(`bin/repo bind`)도 부른다.
 - 이 파일에는 특정 저장소 키나 개인 경로를 적지 않는다(새 핵심 파일 그물).
 """
 import copy
@@ -36,7 +36,7 @@ _BASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 # `action = "plugin"` 의 `run` — `<플러그인>.<잡 키>`. 플러그인 이름은 `plugin_registry.NAME_RE` 꼴.
 _PLUGIN_RUN_RE = re.compile(r"^[a-z][a-z0-9_]*\.[A-Za-z0-9][A-Za-z0-9_-]*$")
 
-NO_PATH = "이 실행기에 경로가 없다 — watchdog executor repo <경로>"
+NO_PATH = "이 실행기에 경로가 없다 — watchdog repo bind <경로>"
 
 
 # ------------------------------------------------------------------ 등록부
@@ -181,7 +181,7 @@ def store_probe(conn, executor_id, repo_key, measured, *, commit=True):
     적는다. 셋이 다 비었으면 「재지 않았다」로 막는다(sha 가 있으면 빈 원문도 잰 값이다 — 판정이 거절한다).
     원문은 콘솔이 지금 규칙(`validate_manifest`)으로 판정한다 — 실행기의 판정을 믿지 않는다. 깨진 원문도
     그대로 남긴다(R6). 행이 없으면(묶기 전) ValueError. `commit=False` 면 커밋하지 않는다 — 부른 쪽이 연 트랜잭션
-    안에 남긴다(팀 게이트 결과가 실은 선언으로 사본을 갈아 끼우는 `team_queue`)."""
+    안에 남긴다."""
     repo = get(conn, repo_key)
     if not repo:
         raise ValueError(f"등록되지 않은 저장소: {repo_key}")
@@ -416,12 +416,7 @@ class NoLaunchRepo(RuntimeError):
     """세션을 띄울 저장소를 못 풀었다 — 글이 곧 사람에게 보일 사유다(발사 자리의 `except` 가 그대로 낸다)."""
 
 
-_REGISTER = "watchdog repo add … 뒤 watchdog executor repo <경로>"
-
-
-def _team_setup():
-    """팀 모드 거절 글이 가리킬 고칠 자리 — 그 콘솔의 `/setup`(이슈 #1267 T2)."""
-    return f"{config.OPS_SVC_BASE}/setup"
+_REGISTER = "watchdog repo add … 뒤 watchdog repo bind <경로>"
 
 
 def launch_cwd(conn, issue_id=None, *, executor_id="local"):
@@ -430,12 +425,8 @@ def launch_cwd(conn, issue_id=None, *, executor_id="local"):
     키는 `repo_key_for`. 그 키가 등록돼 있고 켜져 있고(`enabled=1`) 이 실행기에 경로가 묶여 있어야 한다
     (하위 설계 3 의 6절 3·4). 실행기가 `local` 이면 묶인 경로가 지금 있는 디렉터리인지도 잰다 — 없는
     자리에서 띄우면 세션이 홈으로 떨어지거나 신뢰 프롬프트에 선다(P1 잔여 ②). 돌려주는 값은 묶인 글자
-    그대로다(`~` 는 대상 셸이 확장한다). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다.
-
-    팀 모드의 거절 글은 고칠 사람과 자리를 말한다 — 등록은 관리자가 `/setup` 에서, 경로 묶기는 그 실행기
-    머신에서(이슈 #1267 T2). 개인 모드 글자는 그대로다."""
-    team = config.is_team()
-    register = f"관리자가 {_team_setup()} 에서 저장소를 등록해야 한다" if team else _REGISTER
+    그대로다(`~` 는 대상 셸이 확장한다). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다."""
+    register = _REGISTER
     key = repo_key_for(conn, issue_id)
     repo = get(conn, key) if key else None
     if repo is None:
@@ -447,12 +438,9 @@ def launch_cwd(conn, issue_id=None, *, executor_id="local"):
     er = _er(conn, key, executor_id)
     path = ((er or {}).get("local_path") or "").strip()
     if not path:
-        if team:
-            raise NoLaunchRepo(f"실행기 {executor_id} 에 {key} 저장소 경로가 묶여 있지 않다 — 그 실행기 머신에서 "
-                               "watchdog executor repo <체크아웃 경로> 를 쳐라")
-        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog executor repo <경로>")
+        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog repo bind <경로>")
     if executor_id == "local" and not os.path.isdir(os.path.expanduser(path)):
-        raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog executor repo {path} 로 다시 묶어라")
+        raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라")
     return path
 
 
@@ -561,6 +549,14 @@ def _tasks(items, where, *, extra=()):
                         raise _Bad(f"형식 오류: {ww}.dow — {e}") from None
         if "after" in t:
             _type(_is_int(t["after"]) and t["after"] >= 0, f"{w}.after", "0 이상의 정수")
+        if "detach" in t:
+            # 머지 줄 락 밖 분리 실행(이슈 #2380) — `on.merge` 만 받는다(`extra`). 락 안 실행이 필요한 `lock = true` 와는
+            # 뜻이 반대이고, 분리 유닛은 `command` 만 돈다.
+            _type(isinstance(t["detach"], bool), f"{w}.detach", "참·거짓")
+            if t["detach"] and action != "command":
+                raise _Bad(f"형식 오류: {w}.detach 는 action=command 에만 쓴다")
+            if t["detach"] and t.get("lock"):
+                raise _Bad(f"형식 오류: {w}.detach 와 lock = true 는 함께 쓰지 않는다")
 
 
 def _check(m, base):
@@ -657,7 +653,7 @@ def _check(m, base):
     if "on" in m:
         _keys(m["on"], "on", ("merge", "push"))
         if "merge" in m["on"]:
-            _tasks(m["on"]["merge"], "on.merge")
+            _tasks(m["on"]["merge"], "on.merge", extra=("detach",))
         if "push" in m["on"]:
             _tasks(m["on"]["push"], "on.push", extra=("after",))
     # 작업 행의 키(`repo.<저장소>.<작업>`)에 트리거가 없다 — 절이 달라도 같은 키면 행 하나를 두 작업이 다툰다.

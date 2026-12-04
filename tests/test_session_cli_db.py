@@ -14,15 +14,14 @@ import pytest
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 세션에서 칠 수 있는 CLI 전부(이슈 #1159 Task 11) — 콘솔에는 `config.cli_request` 로만 닿는다
-# (`tests/test_cli_helper_net.py`). `bin/executor` 는 실행기 머신 명령이지만 `repo` 길이 같은 규칙을 탄다.
+# (`tests/test_cli_helper_net.py`).
 SESSION_CLIS = tuple(f"bin/{n}" for n in (
     "issue", "issue-answer", "issue-attach", "issue-close", "issue-commit", "issue-decided", "issue-decisions",
     "issue-followup", "issue-ledger", "issue-log", "issue-merge", "issue-milestone", "issue-new",
     "issue-owner-hint", "issue-report", "issue-scope", "issue-split", "issue-wait-decision",
     "coord-launch", "coord-handover", "console", "merge-request", "merge-status", "merge-bump", "relay-guard",
-    "project-brief", "steward", "repo", "notify", "executor", "submit"))
+    "project-brief", "steward", "repo", "notify"))
 FALLBACK = "_emit_local"
-ADMIN_SHELL = {"bin/executor": ("cmd_token", "cmd_default")}      # 콘솔 머신 셸 전용(Task 10)
 DB_CALLS = {("tracker", "connect"), ("sqlite3", "connect")}
 
 
@@ -47,7 +46,7 @@ def _db_calls_outside_fallback(path, allowed=()):
 
 @pytest.mark.parametrize("rel", SESSION_CLIS)
 def test_session_cli_does_not_open_db(rel):
-    assert _db_calls_outside_fallback(os.path.join(WD, rel), ADMIN_SHELL.get(rel, ())) == []
+    assert _db_calls_outside_fallback(os.path.join(WD, rel)) == []
 
 
 def test_the_net_catches_a_call_outside_the_fallback(tmp_path):
@@ -57,14 +56,3 @@ def test_the_net_catches_a_call_outside_the_fallback(tmp_path):
                  "def _emit_local():\n    tracker.connect()\n"
                  "def main():\n    tracker.connect()\n", encoding="utf-8")
     assert _db_calls_outside_fallback(str(p)) == [5]
-
-
-def test_the_admin_shell_allowance_is_narrow(tmp_path):
-    """허용은 이름 둘뿐이다 — 같은 파일의 다른 함수 호출은 여전히 잡는다."""
-    p = tmp_path / "cli"
-    p.write_text("import tracker\n"
-                 "def cmd_token():\n    tracker.connect()\n"
-                 "def cmd_repo():\n    tracker.connect()\n", encoding="utf-8")
-    assert _db_calls_outside_fallback(str(p), ADMIN_SHELL["bin/executor"]) == [5]
-    src = open(os.path.join(WD, "bin", "executor"), encoding="utf-8").read()
-    assert "def cmd_repo" in src and "tracker.connect" not in src.split("def cmd_token")[0]     # repo 길은 DB 0

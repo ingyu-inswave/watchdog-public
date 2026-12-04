@@ -8,7 +8,7 @@
 - 카드 행 찾기는 한 규칙 `permask.card_of`(F8) — 붙박이 그리기도 같은 것을 쓴다.
 - 등록부를 못 읽었으면(`registry` None) 멈춤·끄기는 판정하지 않는다(F7, `sessionctl` 이 502). 끄고 답 보내기의 사라짐 확인은
   부를 수 있는 등록부(`sessguard.registry_rows`)를 0.5초마다 다시 읽는다.
-- 팀 모드는 조작이 없다 — 404(설계 5.13). 이 모듈은 GET 에서 부르지 않는다. 오류 꼴은 `sessionchat` 보내기와 같은
+- 이 모듈은 GET 에서 부르지 않는다. 오류 꼴은 `sessionchat` 보내기와 같은
   `(코드, {"error": 글})` 이다(R2).
 """
 import datetime
@@ -26,7 +26,6 @@ import tracker
 import transcript
 
 OPS = ("stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw")
-TEAM_OFF = "팀 모드에선 패널 조작이 없다"
 NO_OP = "없는 조작이다"
 NOHOOK = "이 세션은 관제소 답을 바로 못 받는다 — 「끄고 답 보내기」를 쓴다"
 NO_CARD = "답할 질문 카드가 없다 — 세션이 이미 카드를 넘겼다"
@@ -172,8 +171,6 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
     `picks`(JSON), `resend`·`withdraw` 는 `mid`). `registry` 는 등록부 행 목록(못 읽었으면 None), `guard` 는 콘솔의 산 세션
     하나 가드(`send` 에 넘긴다, F6). `stop_session` 이 None 이면 `sessionctl.kill` 이 부를 때 `dispatch.stop_session` 을
     찾는다. `now` 는 epoch 초."""
-    if sessionchat._team():
-        return 404, {"error": TEAM_OFF}
     if op not in OPS:
         return 404, {"error": NO_OP}
     sid = _one(fields, "sid")

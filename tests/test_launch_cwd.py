@@ -153,7 +153,7 @@ def test_unknown_repo_tag_refuses_launch(conn, monkeypatch, tmp_path):
 def test_no_registry_refuses(conn):
     msg = _refused(repos.launch_cwd, conn)
     assert "등록된 저장소가 없다" in msg and "watchdog repo add" in msg
-    assert "watchdog executor repo" in msg
+    assert "watchdog repo bind" in msg
     assert "watchdog repo add" in _refused(repos.launch_cwd, conn, _issue(conn))
 
 
@@ -185,11 +185,11 @@ def test_unbound_executor_refuses(conn, monkeypatch, tmp_path):
     tracker.project_create(conn, "proj-b", "B")
     repos.set_default(conn, "proj-b", "unbound")
     msg = _refused(repos.launch_cwd, conn, _issue(conn, "proj-b"))
-    assert msg == "이 실행기에 unbound 저장소가 없다 — watchdog executor repo <경로>"
+    assert msg == "이 실행기에 unbound 저장소가 없다 — watchdog repo bind <경로>"
     _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
     msg = _refused(repos.launch_cwd, conn, executor_id="other")    # 다른 실행기엔 묶지 않았다
-    assert msg == "이 실행기에 sitekey 저장소가 없다 — watchdog executor repo <경로>"
+    assert msg == "이 실행기에 sitekey 저장소가 없다 — watchdog repo bind <경로>"
 
 
 def test_blank_local_path_refuses(conn, monkeypatch):
@@ -206,7 +206,7 @@ def test_launch_refused_when_bound_path_missing(conn, monkeypatch, tmp_path):
     assert repos.launch_cwd(conn) == path
     os.rmdir(path)
     msg = _refused(repos.launch_cwd, conn)
-    assert msg == f"묶인 경로가 없다: {path} — watchdog executor repo {path} 로 다시 묶어라"
+    assert msg == f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라"
 
 
 def test_other_executor_path_is_not_checked_locally(conn, monkeypatch):

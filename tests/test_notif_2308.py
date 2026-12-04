@@ -8,7 +8,6 @@
 import re
 import sqlite3
 
-import config
 import notifications
 import notify
 import tracker
@@ -194,18 +193,6 @@ def test_no_sent_pill_and_send_fail_word_only_on_failed_rows():
     assert ".row-detail .nst{color:var(--muted)}" in css
     assert "box-shadow:var(--pop-shadow)" in css and "rgba(" not in css        # 그림자는 토큰(리뷰 Minor 6)
     assert ".row-detail .nst.bad{color:var(--danger)" in css
-
-
-def test_team_mode_send_fail_word_only_on_real_send_failures(monkeypatch):
-    """팀 모드는 사람별 사정(웹훅 없음·조용시간)이 `send_error` 에 접혀 `sent=0` 이어도 고장이 아니다 — 실제로 보내다 못 보낸
-    묶음(`notify.SEND_FAILED`)이 있을 때만 「못 보냄」이다(`notify.sink_health` 와 같은 판정, 리뷰 Minor 3)."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    no_hook = {"sent": 0, "gate": "", "send_error": f"{notify.NO_WEBHOOK}: ann"}
-    failed = {"sent": 0, "gate": "", "send_error": f"{notify.SEND_FAILED}: bob; {notify.NO_WEBHOOK}: ann"}
-    assert notifications.status_word(no_hook) == ""
-    assert notifications.status_word(failed) == '<span class="nst bad">못 보냄</span>'
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")             # 개인 모드는 게이트 통과 + 미발송이면 못 보냄
-    assert notifications.status_word(no_hook) == '<span class="nst bad">못 보냄</span>'
 
 
 # ── 빈·적재 실패 ────────────────────────────────────────────────────────────

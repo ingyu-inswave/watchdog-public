@@ -43,26 +43,6 @@ def test_window_icons_are_existing_names_only():
         assert f"icon('{name}')" not in ui.SEARCHWIN_JS
 
 
-def test_team_mode_has_no_branch_chip_or_group_in_the_source():
-    """팀 콘솔에는 브랜치 기여자가 없다(B27) — 거르기 칸을 빼는 자리와 묶음을 끄는 자리가 원문에 있다. 실제 화면은 아래
-    브라우저 시험이 팀 콘솔로 띄워 잰다."""
-    w = ui.SEARCHWIN_JS
-    assert "function isTeam(){ return document.documentElement.classList.contains('team'); }" in w
-    assert "return rows.filter(function(x){ return x[0] !== 'branch' && x[0] !== 'all:branch'; });" in w
-    assert "var brOn = !isTeam() && " in w
-    assert "branch" not in [c.name for c in _team_contributors()]
-
-
-def _team_contributors():
-    import config
-    old = config.CONSOLE_MODE
-    try:
-        config.CONSOLE_MODE = "team"
-        return searchstream.contributors()
-    finally:
-        config.CONSOLE_MODE = old
-
-
 # ── 진짜 브라우저 ────────────────────────────────────────────────────────────────
 
 _BRANCH_JS = r"""
@@ -297,18 +277,6 @@ def test_branch_state_lines_in_a_real_browser(tmp_path, monkeypatch):
     assert [s for s, _t in out["state"]] == ["stale"], out
     assert out["state"][0][1].startswith("브랜치·워크트리 결과는 ") and " 에 모은 것이다 — 그 뒤 모으기가 실패했다." in out["state"][0][1]
     assert out["retry"] == 0
-
-
-@pytest.mark.skipif(not _HAS_PW, reason="Playwright·node 없음")
-def test_team_console_shows_no_branch_chip_or_group(tmp_path, monkeypatch):
-    """controller 가 넘긴 ⚠(Task 5 리뷰) — 팀 콘솔은 「브랜치·워크트리」 거르기 칸도 묶음도 없다(기여자가 등록되지 않는다)."""
-    import config
-    _edge(tmp_path, monkeypatch)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    out = _run(tmp_path, _STATE_JS, "state_team.mjs", "shared")
-    assert out["team"] is True, out
-    assert out["filt"] and "branch" not in out["groups"] and out["state"] == [], out      # 대비(개인 콘솔)는 위 시험이 잰다
-    assert not [f for f in out["filt"] if "branch" in f], out
 
 
 def test_filter_passes_branch_rows_by_places():

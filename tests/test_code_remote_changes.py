@@ -260,39 +260,6 @@ def test_post_seen_bad_token_and_team_mode(rc):
         assert _hist() == []
 
 
-@pytest.fixture
-def team_mia(monkeypatch, tmp_path):
-    import auth
-    import people
-    import sesstoken
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-    c = tracker.connect()
-    try:
-        uid = people.add(c, "mia", role="admin")
-        cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    yield {"Cookie": f"{auth.COOKIE}={cookie}"}, csrf
-    auth.clear()
-
-
-def test_post_seen_is_404_in_team_mode(rc, team_mia):
-    a1 = git(rc.mine, "rev-parse", "origin/develop")
-    rid = _record(a1)
-    cookie, csrf = team_mia
-    with LiveConsole() as c:
-        for action in ("/code/seen/undo", "/code/seen/mark"):
-            body = urllib.parse.urlencode({"token": csrf, "repo": "edge", "branch": B, "row": str(rid), "to": a1,
-                                           "back": "/code"}).encode()
-            code, _h, _b = c.request("POST", action, {**cookie, "Content-Type": "application/x-www-form-urlencoded"},
-                                     body)
-            assert code == 404, action
-    assert [h.sha for h in _hist()] == [a1]
-
-
 # ── 범위 나누기 ──────────────────────────────────────────────────────────────
 
 def test_forced_warning_and_missing_commits(rc):
@@ -529,19 +496,6 @@ def test_changes_for_branch_deleted_on_origin_is_404_not_500(rc):
     r = codeview.handle(codeview.url("edge", B, "changes"), {"to": [a1], "mode": ["since"]})
     assert r.code == 404
     assert fetchstate.SCREENS["changes"]("edge", {"b": [B], "to": [a1]}) == {"ahead": 0, "head_state_html": ""}
-
-
-def test_team_mode_changes_has_no_seen_parts_and_writes_nothing(rc, monkeypatch):
-    _push(rc, {"src/a.txt": "1\n"})
-    kicked = []
-    monkeypatch.setattr(fetchstate, "kick", lambda key: kicked.append(key))
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    body = _get()
-    for part in ('class="seg"', "본 것으로", "되돌리기", "data-fetchpoll", "data-lfilt", "원격 보기 바꿔 열기",
-                 "/code/seen/", "data-rangeurl"):
-        assert part not in body, part
-    assert 'class="basebar"' in body and "chsect" in body
-    assert _hist() == [] and kicked == []
 
 
 def test_head_has_switch_button_chips_and_fetch_slot(rc):

@@ -141,10 +141,7 @@ def source_of(kind):
 
 
 def console_kinds():
-    """관제소 갈래 종류 — 이슈·로그·프로젝트·리포트, 개인 모드면 켠 플러그인의 파일 갈래도.
-    팀 모드는 주인만의 원천을 내지 않는다(설계 4.7, 결정 13 — 색인에 남은 것이 있어도 안 나간다)."""
-    if config.is_team():
-        return CONSOLE_KINDS
+    """관제소 갈래 종류 — 이슈·로그·프로젝트·리포트와 켠 플러그인의 파일 갈래."""
     return CONSOLE_KINDS + tuple(plugin_kind(b) for b in plugin_registry.SEARCH_SOURCES)
 
 

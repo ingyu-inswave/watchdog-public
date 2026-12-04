@@ -443,11 +443,12 @@ def _cal_day_href(when, today=None):
     return f"/calendar?view=day&off={(day - base).days}"
 
 
-def _calendar_rows_with_delete(rows, token, today=None):
+def _calendar_rows_with_delete(rows, token, today=None, end_row=""):
     """일정 행 — 공용 행 → 판 부품(이슈 #2308 판단 4·6). 행은 제목 · 시각과 장소 꼬리 · 화살표뿐이고, 판의 줄은 「달력에서
     열기」(관제소 달력의 그날 「일」 보기)와 「일정 지우기」(`--danger` 글자, 확인 한 번 — 첫 누름은 글이 「한 번 더 누르면
     지운다」로 바뀌고 두 번째 누름에 보낸다)다. 아이콘만 있는 빨간 단추는 없앴다. id 를 못 받은 행에는 지우기 줄을 안
-    그린다 — 눌러도 아무 일이 안 나는 줄은 고장으로 읽힌다. 채운 주 단추는 없다(지우기는 주 동작이 아니다)."""
+    그린다 — 눌러도 아무 일이 안 나는 줄은 고장으로 읽힌다. 채운 주 단추는 없다(지우기는 주 동작이 아니다).
+    `end_row` 는 같은 목록의 끝 행이다 — 비서는 「일정 추가」(`_event_add_row`, 이슈 #2348 판단 62)를 둔다."""
     out = ""
     for i, r in enumerate(rows):
         place = f' · {ui.esc(r["place"])}' if r.get("place") else ""
@@ -463,7 +464,7 @@ def _calendar_rows_with_delete(rows, token, today=None):
                       f'<button type="submit" class="mi">{ui.icon("delete_outline")}일정 지우기</button></form>')
         out += rowpanel.row(key=f'cal-{r.get("id") or i}', icon="event", title_html=ui.esc(r["title"]),
                             tail_html=f'{ui.esc(r["when"])}{place}', acts_html=rowpanel.acts(lines, ""))
-    return f'<div class="rp-list">{out}</div>'
+    return f'<div class="rp-list">{out}{end_row}</div>'
 
 
 # 폰 폭에선 날짜 칸이 한 줄을 통째로 쓰고 시각 둘은 다음 줄에서 반반이다(#760 G1-3).
@@ -475,8 +476,9 @@ _EVENT_CSS = ('<style>@media (max-width:700px){'
               '.formrow.evwhen>input[type=date]{flex-basis:100%}}</style>')
 
 
-def _event_card(token):
-    """일정 만들기 — date/time picker 폼.
+def _event_form(token):
+    """일정 추가 폼 — date/time picker. 「다가오는 일정」 끝 줄 「일정 추가」의 판(폰은 상세 시트) 안에 선다(이슈 #2348
+    판단 62 — 옛 따로 선 카드 「일정 만들기」의 폼 그대로).
 
     "2026-08-20 14:00" 손타이핑은 폰에서 실사용 마찰이었다(2026-08-14 피드백).
     네이티브 picker 는 형식 오류 자체가 불가능하고 iOS/안드로이드가 휠 UI 를
@@ -484,10 +486,9 @@ def _event_card(token):
     시각을 비우면 종일로 등록된다(build_event_argv 의 규칙, 라벨에도 적는다).
 
     종일 칸은 체크박스 줄 관용구 `label.cbline` 이다(#760 G1-3) — 인라인 `label.meta`
-    에선 20px 상자와 12px 글자의 기준선이 ~5px 어긋났다."""
-    return (_EVENT_CSS + '<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("event")} 일정 만들기</span></div>'
-            f'<form action="{ui.base()}/assist/event" method="post">'
+    에선 20px 상자와 12px 글자의 기준선이 ~5px 어긋났다. 폰 폭 날짜 줄 규칙(`_EVENT_CSS`)은 비서 화면이 싣는다 — 판·시트로
+    복제된 폼도 같은 `.formrow.evwhen` 이라 같이 먹는다."""
+    return (f'<form action="{ui.base()}/assist/event" method="post">'
             f'{ui.hidden("token", token)}'
             '<input type="text" name="title" placeholder="일정 제목">'
             '<div class="formrow evwhen">'
@@ -499,7 +500,17 @@ def _event_card(token):
             '<label class="cbline meta"><input type="checkbox" name="allday" value="1">'
             ' 종일 — 시각을 비워도 종일로 잡힌다</label>'
             '<div class="btns"><button type="submit" class="btn wide">추가</button>'
-            '</div></form></div>')
+            '</div></form>')
+
+
+def _event_add_row(token):
+    """「다가오는 일정」 목록의 끝 행 「일정 추가」(이슈 #2348 판단 62) — 누르면 판(폰은 상세 시트)에 일정 추가 폼이 선다.
+    폼 전체가 주 동작 칸이다. 입력칸이 있는 폼이라 판·시트의 복제본이 제 값으로 보낸다(`web/rowpanel.js` `onPanelClick`,
+    `web/swipe.js` 시트 누름). 판이 열린 동안 입력칸 밖 Enter 는 행의 원래(빈) 폼을 누르는데, 제목이 없어 일정은 안 생긴다
+    (`build_event_argv`). `KEEP` 은 조각이 SWR 로 다시 끼워져도 판에 친 값을 지우지 않게 한다(`rowpanel.py`)."""
+    return rowpanel.row(key="cal-add", icon="add", title_html="일정 추가",
+                        tail_html="제목 · 날짜 · 시각 — 시각을 비우면 종일",
+                        acts_html=rowpanel.acts("", _event_form(token)), attrs=rowpanel.KEEP)
 
 
 def read_memo():
@@ -548,13 +559,21 @@ def frag_card(title, count, body, age, page, err=None, refetch=None, tail=False)
 
 
 def render_cal_fragment(token, fresh=False):
-    """📅 다가오는 일정(3일) fragment. 예외는 console 의 fragment 라우트가
-    alert 카드로 접는다 — 동기 페이지 시절의 카드별 실패 격리와 같은 얼굴이
-    fragment 단위로 옮겨 온 것이다(스테일이 있으면 cached 가 그걸 먼저 낸다)."""
-    rows, age, err, refreshing = cache.cached(CAL3_FRAG, fetch_calendar, fresh)
-    body = (_calendar_rows_with_delete(rows, token) if rows
-            else '<p class="meta">일정이 없다.</p>')
-    return frag_card(f'{ui.icon("event")} 다가오는 일정(3일)', len(rows), body, age, "/assist",
+    """📅 다가오는 일정(3일) fragment. 목록의 끝 행은 늘 「일정 추가」다(이슈 #2348 판단 62 — 일정 0건이면 「일정이 없다.」
+    다음 목록에 그 행 하나). 일정 수집이 실패하면(스테일도 없으면 `cache.cached` 가 던진다) 같은 카드 틀에 경고와 그 행을
+    그린다 — 옛 일정 만들기 카드는 조각 밖이라 수집이 죽어도 섰다. `gscreens.frag` 의 일반 경고로 떨어지면 일정을 못 넣는다
+    (채팅 절 `chat.render_assist_chat_fragment` 와 같은 꼴). 렌더 결함은 이 try 밖이라 여전히 `gscreens.frag` 로 간다."""
+    title = f'{ui.icon("event")} 다가오는 일정(3일)'
+    try:
+        rows, age, err, refreshing = cache.cached(CAL3_FRAG, fetch_calendar, fresh)
+    except Exception as e:  # noqa: BLE001 — 수집 실패만 이 카드에 접는다
+        return (f'<div class="card"><div class="card-head"><span class="card-title">{title}</span></div>'
+                + ui.alert("일정을 못 가져왔다", str(e) or e.__class__.__name__, "gcal.py auth 상태를 확인한다")
+                + f'<div class="rp-list">{_event_add_row(token)}</div>' + ui.refresh_line("/assist") + "</div>")
+    add = _event_add_row(token)
+    body = (_calendar_rows_with_delete(rows, token, end_row=add) if rows
+            else f'<p class="meta">일정이 없다.</p><div class="rp-list">{add}</div>')
+    return frag_card(title, len(rows), body, age, "/assist",
                      err, "/fragment/assist-cal" if refreshing else None, tail=True)
 
 
@@ -589,7 +608,10 @@ def _mail_rows(rows, srcs, token):
     """최근 메일 행 — 공용 행 → 판 부품(이슈 #2308 판단 4). 제목은 본문 상세(/assist/mail/<uid>)로 가는 링크로 남는다 —
     제목만 보고 이슈로 담을지 판단이 안 되는 메일(2026-08-14 실사용)을 열어 보고 담게 한다. 링크 밖을 누르면 판이 열린다.
     꼬리는 보낸 사람 · 시각 · 안 읽음(상태 낱말) · 등록됐으면 `#N` 이슈 링크. 판의 주 단추는 「이슈로 만들기」(옛 「+」,
-    `POST /assist/mail-to-issue`), 이미 등록된 메일은 「이슈 #N 열기」. 줄은 「메일 열기」.
+    `POST /assist/mail-to-issue`), 이미 등록된 메일은 「이슈 #N 열기」. 줄은 「메일 열기」와 Message-ID 가 있으면 「Gmail 에서
+    열기」(이슈 #2348 판단 63, 새 탭). 판단 63 의 「본문 앞 20줄」은 넣지 않았다 — 본문 조회가 곧 Gmail 읽음 처리라
+    (`render_mail_body_fragment`) 목록을 그릴 때 받으면 모든 메일이 읽음이 되고, 행 → 판 부품에는 판을 열 때 받는 길이 없다.
+    그래서 줄 이름도 「본문 전부」가 아니라 「메일 열기」 그대로다.
 
     srcs 는 `tracker.by_source_prefix(conn, "mail")` — `mail:`·`mailuid:` 두
     source 형식이 모두 이 접두로 걸린다(호출자 책임)."""
@@ -604,6 +626,9 @@ def _mail_rows(rows, srcs, token):
             subject = f'<a href="{ui.base()}/assist/mail/{uid}">{subject}</a>'
             lines = (f'<a class="mi" href="{ui.base()}/assist/mail/{uid}"{ui.tip("본문을 연다")}>'
                      f'{ui.icon("mail")}메일 열기</a>')
+        if r.get("msgid"):
+            lines += (f'<a class="mi" href="{ui.addr(ui.esc(gmail_link(r["msgid"])))}" target="_blank" rel="noopener"'
+                      f'{ui.tip("Gmail 에서 원문을 연다 — 답장은 거기서")}>{ui.icon("open_in_new")}Gmail 에서 열기</a>')
         source = _mail_source(r)
         iid = srcs.get(source) if source else None
         # 시각은 화면 표기로(#760 G1-2) — 아래 폼의 숨은 `when` 은 원문 그대로 둔다(`_mail_ts` docstring 과 같은 계약).
@@ -727,15 +752,22 @@ def _memo_card(token):
 
 
 def render_assist_page(token, fresh=False):
-    """골격 즉시 — 일정·메일은 fragment 가 채운다(동기 수집 시절 실측 10.3초).
+    """골격 즉시 — 일정·메일·채팅은 fragment 가 채운다(동기 수집 시절 실측 10.3초).
     fresh 는 '새로고침' 링크(?fresh=1)에서 온다 — fragment 경로에 그대로 실어
-    캐시를 건너뛰게 한다."""
+    캐시를 건너뛰게 한다. 절 순서는 일정 → 메일 → 채팅 → 브리핑 → 메모다(#2348 판단 31)."""
     q = "?fresh=1" if fresh else ""
     body = ui.frag(f"/fragment/assist-cal{q}", "다가오는 일정(3일)", ic="event")
     body += ui.frag(f"/fragment/assist-mail{q}", "최근 메일", ic="inbox")
-    body += _event_card(token)
+    body += ui.frag(f"/fragment/assist-chat{q}", "채팅", ic="chat")
+    # 판 4 — 브리핑 줄이 여기 선다(판단 31)
     body += _memo_card(token)
-    # 일정·메일 행은 공용 행 → 판 부품이다(이슈 #2308) — 폰 시트는 밀기 엔진의 상세 시트라 엔진을 먼저 싣는다. 행은 조각으로
+    # 일정 추가 폼은 「다가오는 일정」 끝 줄의 판 안이다(판단 62) — 폰 폭 날짜 줄 규칙은 조각이 늦게 와도 판·시트 복제본까지
+    # 먹도록 화면에 싣는다
+    body += _EVENT_CSS
+    # 당겨서 새로고침(판단 32) — 공용 당김(web/sheet.js `ptrFire`)이 이 주소로 간다. `fresh=1` 이라 일정·메일·채팅 조각이
+    # SWR 캐시를 건너뛰고 새로 받는다(그냥 reload 면 낡은 조각이 다시 뜬다)
+    body += f'<div data-ptr-go="{ui.addr("/assist?fresh=1")}" hidden></div>'
+    # 일정·메일·채팅 행은 공용 행 → 판 부품이다(이슈 #2308) — 폰 시트는 밀기 엔진의 상세 시트라 엔진을 먼저 싣는다. 행은 조각으로
     # 늦게 와도 두 스크립트가 문서 위임 이벤트로 받는다
     body += f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
     # 자동 갱신 없음 — 메모 textarea 입력을 meta refresh 가 날리면 안 된다(/relay 규칙).

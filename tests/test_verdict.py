@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
 import gitlog  # noqa: E402
 import issue_file  # noqa: E402
+import issue_file_view  # noqa: E402
 import issue_report  # noqa: E402
 import tracker  # noqa: E402
 import verdict  # noqa: E402
@@ -706,7 +707,7 @@ def test_migrate_adds_issue_file_evidence_column(conn):
 
 def test_upload_marks_evidence_when_checked(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    code, _body, loc = issue_file.handle_upload(
+    code, _body, loc = issue_file_view.handle_upload(
         iid, {"evidence": ["1"]},
         [{"name": "file", "filename": "a.png", "data": b"x"}])
     assert code == 200 and loc == f"/issues/{iid}"
@@ -715,17 +716,17 @@ def test_upload_marks_evidence_when_checked(conn):
 
 def test_upload_without_checkbox_is_not_evidence(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    issue_file.handle_upload(
+    issue_file_view.handle_upload(
         iid, {}, [{"name": "file", "filename": "ref.txt", "data": b"x"}])
     assert tracker.files_for(conn, iid)[0]["evidence"] == 0
 
 
 def test_render_card_marks_evidence_files(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    issue_file.handle_upload(
+    issue_file_view.handle_upload(
         iid, {"evidence": ["1"]},
         [{"name": "file", "filename": "proof.png", "data": b"x"}])
-    html = issue_file.render_card("tok", iid, tracker.files_for(conn, iid))
+    html = issue_file_view.render_card("tok", iid, tracker.files_for(conn, iid))
     assert "증적" in html
 
 

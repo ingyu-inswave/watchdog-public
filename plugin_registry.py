@@ -144,7 +144,8 @@ _FAILED = set()     # `load_all` 이 끈 이름 — 지연 등록이 다시 싣�
 # 지연 등록에서 켰는데 못 넣은 자리 {(이름, 종류): 사유} — 실패는 stderr 한 줄로 삼키므로, 빠진 것이
 # 「안 켬」인지 「깨짐」인지는 여기서만 가린다. 백업(`state_backup.plugin_failures`)이 이것으로 퇴화를 낸다.
 HEADLESS_FAILED = {}
-# 팀 모드(이슈 #1157)가 허용하는 플러그인 — 나머지(개인 층·ntfy·meetings·google)는 `enabled_names` 가 거절한다.
+# 팀 허용 플러그인 목록(이슈 #1157) — 콘솔은 더 읽지 않는다(팀 모드는 이슈 #2294 판 B 가 걷었다). 발행 트리 도우미
+# `pubgate.team_plugin_names` 가 이 선언을 AST 로 읽는다.
 TEAM_PLUGINS = ("edgesquare",)
 
 
@@ -665,12 +666,6 @@ def enabled_names(env, configured, internal):
         names = list(internal)
     else:
         names = list(configured)
-    if config.is_team():
-        # 거절 사유는 `HEADLESS_FAILED` 에 (이름, "team") 으로 남긴다 — 종류가 `HEADLESS_KINDS` 밖이라
-        # 백업의 「켰는데 깨짐」(`k == "backups"`)에는 안 섞인다.
-        for n in sorted(set(names) - set(TEAM_PLUGINS)):
-            HEADLESS_FAILED[(n, "team")] = "팀 모드에서 허용 안 함"
-        names = [n for n in names if n in TEAM_PLUGINS]
     return sorted(set(names))
 
 

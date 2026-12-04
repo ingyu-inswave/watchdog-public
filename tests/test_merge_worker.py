@@ -1198,34 +1198,6 @@ def test_notify_merge_fail_is_banner_and_merge_notice_is_default_prio(conn, monk
     assert seen == [("merge_fail", 4), ("merge", 3)]
 
 
-def test_replayed_notify_step_follows_kind_for_prio(conn, monkeypatch):
-    """팀 실행기 걸음의 notify 도 `_notify` 를 지나므로 우선순위가 종류를 따른다."""
-    seen = []
-    monkeypatch.setattr(notify, "emit",
-                        lambda kind, title, **kw: seen.append((kind, kw.get("prio", 3))) or True)
-    iid = tracker.create(conn, "이슈", size="M")
-    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
-    mr = tracker.merge_req(conn, rid)
-    merge_worker._replay(conn, mr, [["notify", "머지 실패", "x", "merge_fail", ""],
-                                    ["notify", "머지 완료", "x", "merge", ""]], {})
-    assert seen == [("merge_fail", 4), ("merge", 3)]
-
-
-def test_replayed_notify_step_requirement_kinds_are_banners(conn, monkeypatch):
-    """요구 둘(`merge_fail`·`blocked`)은 실행기 걸음으로 와도 prio 4 배너다 — 꼴 밖 종류는 `merge_fail` 로 떨어진다
-    (최종 리뷰 M1). `blocked` 만 기본 3 이면 보류·경합이 소리만 난다."""
-    seen = []
-    monkeypatch.setattr(notify, "emit",
-                        lambda kind, title, **kw: seen.append((kind, kw.get("prio", 3))) or True)
-    iid = tracker.create(conn, "이슈", size="M")
-    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
-    mr = tracker.merge_req(conn, rid)
-    merge_worker._replay(conn, mr, [["notify", "머지 실패", "x", "merge_fail", ""],
-                                    ["notify", "이상한 종류", "x", "bogus", ""],
-                                    ["notify", "머지 보류", "x", "blocked", ""]], {})
-    assert seen == [("merge_fail", 4), ("merge_fail", 4), ("blocked", 4)]
-
-
 def test_process_conflict_path_launches_repair_via_stub(conn, repo,
                                                          monkeypatch):
     """end-to-end: process() 가 conflict verdict 를 낼 때 launch_repair 가

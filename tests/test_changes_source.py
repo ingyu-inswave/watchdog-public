@@ -42,14 +42,12 @@ def _advance(e, branch, push=True):
         e.run("push", "-q", "origin", branch)
 
 
-def test_changes_source_is_personal_60s_before_symbols(monkeypatch):
+def test_changes_source_is_60s_before_symbols():
     src = {s.name: s for s in indexer.sources()}["changes"]
-    assert (src.kinds, src.interval_sec, src.personal_only) == ((), 60, True)
+    assert (src.kinds, src.interval_sec) == ((), 60)
     names = [s.name for s in indexer.sources()]
     assert names.index("changes") < names.index("symbols") and names[-2:] == ["symbols", "names"]
     assert "changes" not in indexer.CONSOLE_ONLY
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert "changes" not in [s.name for s in indexer.sources()]
 
 
 def test_one_round_writes_manifest(tmp_path, monkeypatch):

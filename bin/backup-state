@@ -5,6 +5,7 @@
     bin/backup-state --no-prune       # 뜨기만 한다(아무것도 안 지운다)
     bin/backup-state --keep-days 30   # 이번 정리만 다른 기간으로
     bin/backup-state --dir /tmp/bk    # 다른 자리에 담는다(손 검증용)
+    bin/backup-state --server         # 팀 서버 몫 — tracker.db·reports·files 셋만(이슈 #2294 판 B 3.12)
 
 `systemd/backup-state.timer.in` 이 매일 04:00 에 부른다. **oneshot 이라 사람이 보는
 창구는 journal 뿐이므로** 담은 것을 한 줄로 찍고, 검증에 실패하면 0 이 아닌 코드로
@@ -28,6 +29,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import state_backup  # noqa: E402
 
+SERVER_BACKUP_DIR = "~/.watchdog-server-backup"
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
@@ -39,10 +42,16 @@ def main(argv=None):
                     help="만료분 정리를 건너뛴다 — 아무것도 지우지 않는다")
     ap.add_argument("--dir", default=None,
                     help=f"담을 자리(기본 site.toml [backup] dir — 지금 {state_backup.BACKUP_DIR or '비었다'})")
+    ap.add_argument("--server", action="store_true",
+                    help="팀 서버 몫만 담는다(tracker.db·reports·files) — 서버 유닛 watchdog-server-backup 이 부른다."
+                         f" 자리가 비면 {SERVER_BACKUP_DIR}")
     a = ap.parse_args(argv)
 
     if a.dir:
         state_backup.BACKUP_DIR = os.path.abspath(os.path.expanduser(a.dir))
+    elif a.server and not state_backup.BACKUP_DIR:
+        # 서버 사이트의 `[backup] dir` 기본(판 B 3.12) — 서버는 백업을 끄지 않는다. 팀 이슈의 원본이 서버에만 있다.
+        state_backup.BACKUP_DIR = os.path.expanduser(SERVER_BACKUP_DIR)
     if not state_backup.BACKUP_DIR:
         # 자리를 안 정한 설치(이슈 #1051, 결정 1049.8) — 실패가 아니라 꺼진 것이다. 타이머가 매일 부르므로
         # 0 으로 끝낸다(1 이면 매일 밤 실패 유닛이 된다).
@@ -50,7 +59,10 @@ def main(argv=None):
         return 0
 
     try:
-        out = state_backup.backup()
+        if a.server:
+            out = state_backup.backup(targets=state_backup.server_sources(), restore=state_backup.SERVER_RESTORE)
+        else:
+            out = state_backup.backup()
     except Exception as e:
         # 실패는 크게 낸다. 반쯤 담긴 디렉토리는 backup() 이 이미 치웠다.
         print(f"백업 실패: {e.__class__.__name__}: {e}", file=sys.stderr)

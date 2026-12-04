@@ -192,6 +192,55 @@ def _core_sources():
     ]
 
 
+# 팀 서버(이슈 #2294 판 B 3.12)가 담는 것 — DB 와 그 DB 가 가리키는 본문 두 트리뿐이다. `_core_sources` 의 나머지
+# (`gtasks-map.db`·`nightly`·`docs-stale` 는 `~/.watchdog` 아래로 박혀 있고, `project-files` 도 그 아래가 기본이다)와
+# 플러그인 몫은 서버에 없는 자리라 담지 않는다. `bin/backup-state --server` 가 `backup(targets=server_sources())` 로 부른다.
+# 대조 표에 `team_change`(서버 변경 일지)를 넣는다 — 서버의 쓰기는 모두 그 표에 한 행을 남기므로 빈 일지가 곧 껍데기다.
+SERVER_VERIFY_TABLES = ("issue", "issue_log", "issue_report", "team_change")
+
+
+def server_sources():
+    """팀 서버가 담을 것 — `tracker.db`·`reports`·`files` 셋. 경로는 `sources()` 와 같이 부를 때 읽는다(서버 유닛이
+    `WATCHDOG_TRACKER_DB`·`WATCHDOG_REPORTS_DIR`·`WATCHDOG_FILES_DIR` 을 서버 상태 디렉터리 아래로 심는다)."""
+    return [
+        ("db", "tracker.db", tracker.DB_PATH, SERVER_VERIFY_TABLES),
+        ("tree", "reports", issue_report.REPORTS_DIR, ()),
+        ("tree", "files", issue_file.FILES_DIR, ()),
+    ]
+
+
+# 복원 차례 글(`_restore_md`)에 적는 운영 글자 — 멈추고 다시 띄울 유닛, 되돌릴 DB 자리, 담지 않은 것. 기본은 관제소
+# 콘솔 몫이고(옛 글자 그대로), 팀 서버는 `SERVER_RESTORE` 를 넘긴다(이슈 #2294 판 B 3.12). `db` 가 None 이면 그 스냅샷이
+# 담은 DB 의 원본 경로(`meta`)를 쓴다.
+CONSOLE_RESTORE = {
+    "title": "관제소 상태 저장소",
+    "stop": ("console.service subexec.service", "batch.timer gtasks-sync.timer"),
+    "db": "~/.watchdog/tracker.db",
+    "after_copy": (),
+    "skipped": (
+        "- **캐시 전부** — `code-cache`·`spk-*`·`cache`. 재생성된다.",
+        "  `nightly`·`docs-stale` 는 캐시가 아니라 위에서 되살린다 — 143 컷오버 뒤",
+        "  타워에서는 재생성되지 않는 이력이다.",
+        "- `token`·`jira-cred`·`iptime_pw` 등 자격증명 — 일부러 뺐다.",
+    ),
+}
+SERVER_RESTORE = {
+    "title": "팀 서버 DB",
+    "stop": ("watchdog-server.service", "watchdog-server-backup.timer"),
+    "db": None,
+    # 되돌리면 순번이 뒤로 간다 — 세대를 바꿔야 콘솔이 그 뒤의 변경을 받는다(판 B 3.4).
+    "after_copy": (
+        "",
+        "# 세대를 바꾼다 — 안 바꾸면 콘솔이 이미 지난 순번이라 되돌린 뒤의 변경을 못 받는다",
+        "watchdog-server new-epoch",
+    ),
+    "skipped": (
+        "- 사이트 설정(`site.toml`)과 GitHub 앱 비밀값 파일 — 자격증명은 일부러 뺐다.",
+        "- 로그인 세션은 DB 에 들어 있어 함께 되살아난다(만료 규칙은 그대로다).",
+    ),
+}
+
+
 def _plugin_sources():
     """켠 플러그인의 백업 대상(판 E, `reg.backup`) — 콘솔 밖(`bin/backup-state`)이면 여기서 싣는다.
     경로 함수도 부를 때 읽는다(위 `sources()` 와 같은 이유)."""
@@ -390,7 +439,7 @@ def _copy_tree(src_dir, dst_dir):
             "ok": not mismatch}
 
 
-def _restore_md(day, out, meta):
+def _restore_md(day, out, meta, restore=None):
     """복원 레시피 — `worktree_archive` 와 같은 계약: **담지 못한 것을 말한다.**
 
     백업 디렉토리를 여는 사람은 대개 사고 직후라 문서를 찾을 여유가 없다.
@@ -399,13 +448,19 @@ def _restore_md(day, out, meta):
     **본문 트리 명령은 `meta` 에서 뽑아 쓴다 — 손으로 나열하지 않는다.**
     나열하면 `sources()` 에 트리를 하나 더 넣은 날 그 트리만 레시피에서 빠지고,
     복원한 사람은 그게 빠졌다는 사실조차 모른다(이번 판이 잡으려는 실패 모양이
-    정확히 그것이다). 원본 경로도 `meta` 가 든 값을 쓴다."""
+    정확히 그것이다). 원본 경로도 `meta` 가 든 값을 쓴다.
+
+    멈출 유닛·DB 자리·담지 않은 것은 `restore`(기본 `CONSOLE_RESTORE`)가 정한다 — 팀 서버는 `SERVER_RESTORE` 를
+    넘긴다(이슈 #2294 판 B 3.12). 글자를 여기 박으면 서버 스냅숏 옆에 콘솔 유닛을 멈추라는 글이 선다."""
+    restore = restore or CONSOLE_RESTORE
     src = meta["sources"]
     dbs = [(n, r) for n, r in src.items() if r and "rows" in r]
     trees = [(n, r) for n, r in src.items() if r and "files" in r]
 
+    db_dst = restore["db"] or next((r["source"] for n, r in dbs if n == "tracker.db"), "tracker.db")
+    stop_units, stop_timers = restore["stop"]
     lines = [
-        f"# 복원 — 관제소 상태 저장소 ({day})",
+        f"# 복원 — {restore['title']} ({day})",
         "",
         f"뜬 시각: `{meta['backed_up_at']}` · 보존 {KEEP_DAYS}일 · "
         f"목적지 `{meta.get('dest_root', out)}`",
@@ -416,12 +471,12 @@ def _restore_md(day, out, meta):
         "새 파일에 쓴다.",
         "",
         "```bash",
-        "systemctl --user stop console.service subexec.service",
-        "systemctl --user stop batch.timer gtasks-sync.timer",
+        f"systemctl --user stop {stop_units}",
+        f"systemctl --user stop {stop_timers}",
         "",
         "# 지금 것을 먼저 옆으로 치운다(덮어쓰기 전 되돌릴 자리를 만든다)",
-        "mv ~/.watchdog/tracker.db ~/.watchdog/tracker.db.before-restore",
-        "rm -f ~/.watchdog/tracker.db-wal ~/.watchdog/tracker.db-shm",
+        f"mv {db_dst} {db_dst}.before-restore",
+        f"rm -f {db_dst}-wal {db_dst}-shm",
         "",
     ]
     for name, r in dbs:
@@ -436,10 +491,11 @@ def _restore_md(day, out, meta):
             lines.append(
                 f"cp -rn {os.path.join(out, name)}/. {r['source']}/"
                 f"    # {r['files']}개 {r['bytes']:,}B")
+    lines += list(restore["after_copy"])
     lines += [
         "",
-        "systemctl --user start console.service subexec.service",
-        "systemctl --user start batch.timer gtasks-sync.timer",
+        f"systemctl --user start {stop_units}",
+        f"systemctl --user start {stop_timers}",
         "```",
         "",
         "`tracker.db` 는 한 파일로 닫혀 있다(`journal_mode=DELETE`) — `-wal`·`-shm`",
@@ -447,10 +503,7 @@ def _restore_md(day, out, meta):
         "",
         "## 담지 않은 것",
         "",
-        "- **캐시 전부** — `code-cache`·`spk-*`·`cache`. 재생성된다.",
-        "  `nightly`·`docs-stale` 는 캐시가 아니라 위에서 되살린다 — 143 컷오버 뒤",
-        "  타워에서는 재생성되지 않는 이력이다.",
-        "- `token`·`jira-cred`·`iptime_pw` 등 자격증명 — 일부러 뺐다.",
+        *restore["skipped"],
     ]
     same = meta.get("same_device_as_source")
     if same is True:
@@ -637,13 +690,18 @@ def degradations(out, root=None):
     return _judge_degradation(meta_of(out), _baseline(root or BACKUP_DIR, out))
 
 
-def backup(now=None):
+def backup(now=None, *, targets=None, restore=None):
     """스냅샷 1장. 만든 디렉토리 경로 반환. 검증에 실패하면 예외.
 
     `os.makedirs(out)` 이후를 통째로 감싸는 것은 `worktree_archive.archive` 와
     같은 규칙이다 — 이 디렉토리를 만든 게 이 함수이니 담다가 죽어도 이 함수가
     치운다. **반쯤 담긴 스냅샷을 남기는 것이 최악**이다: 목록에는 백업이 있는
-    것처럼 보이는데 정작 열면 없다. 지운 뒤 원래 예외를 그대로 다시 던진다."""
+    것처럼 보이는데 정작 열면 없다. 지운 뒤 원래 예외를 그대로 다시 던진다.
+
+    `targets` 는 담을 목록(`sources()` 꼴)이고 기본은 `sources()` 다. 팀 서버는 `targets=server_sources()` 와 복원 글
+    재료 `restore=SERVER_RESTORE` 를 넘긴다(이슈 #2294 판 B 3.12). 목록을 넘기면 플러그인 몫을 싣지 않으므로
+    `plugin_failed` 도 비어 있다."""
+    explicit = targets is not None
     if not BACKUP_DIR:
         # 빈 자리로 `_alloc_dir` 를 지으면 상대 경로라 현재 디렉터리에 스냅샷이 떨어진다.
         raise RuntimeError("백업 꺼짐 — site.toml [backup] dir 가 비었다")
@@ -652,7 +710,7 @@ def backup(now=None):
     os.makedirs(out)
     try:
         report = {}
-        for kind, name, path, tables in sources():
+        for kind, name, path, tables in (targets if explicit else sources()):
             dst = os.path.join(out, name)
             if kind == "db":
                 report[name] = _copy_db(path, dst, tables)
@@ -675,7 +733,7 @@ def backup(now=None):
                 "same_device_as_source": _same_device(out, tracker.DB_PATH),
                 "sources": report,
                 # 켰는데 못 실은 플러그인 — 그 트리는 위 `sources` 에 아예 없다(`plugin_failures`).
-                "plugin_failed": plugin_failures()}
+                "plugin_failed": {} if explicit else plugin_failures()}
         # 퇴화 판정은 **검증(`ok`/`bad`) 밖**이다: 퇴화는 방금 뜬 스냅샷을 버릴
         # 이유가 아니라(담은 것은 담은 것이다) 떠들고 정리를 멈출 이유다. 판정을
         # 여기서 meta 에 박아 두는 건 그래야 스냅샷 자신이 자기 상태를 말하기
@@ -686,7 +744,7 @@ def backup(now=None):
         with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
         with open(os.path.join(out, "RESTORE.md"), "w", encoding="utf-8") as f:
-            f.write(_restore_md(stamp.date().isoformat(), out, meta))
+            f.write(_restore_md(stamp.date().isoformat(), out, meta, restore))
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)
         raise

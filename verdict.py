@@ -51,8 +51,9 @@ import urllib.parse
 
 import commits
 import gitlog
-import issue_file
+import issue_file_view
 import issue_report
+import issue_report_view
 import tracker
 import ui
 
@@ -263,16 +264,16 @@ def _compare_html(claimed, committed):
 def _evidence_html(iid, rows):
     """회차 증적 목록(#760 G2-6) — **행이 있을 때만**, 올리기 폼 없이.
 
-    예전엔 `issue_file.render_card` 를 그대로 불러, 증적이 없는 회차마다 빈
+    예전엔 `issue_file_view.render_card` 를 그대로 불러, 증적이 없는 회차마다 빈
     「첨부 파일 · 파일 올리기」 접이가 섰다(#717 은 회차 9개 전부, 폰 약
     800px). 그 폼이 올리는 곳은 **이슈**라 이슈 첨부 카드와 같은 입구다 —
     올리기·지우기는 그 카드 한 곳에 두고 여기는 목록만 낸다. 행 모양은
-    `issue_file.row_main` 한 벌이고 지우기 폼·설명 고치기만 없다(이슈 #1288)."""
+    `issue_file_view.row_main` 한 벌이고 지우기 폼·설명 고치기만 없다(이슈 #1288)."""
     if not rows:
         return ""
     items = "".join(
         '<div class="row">'
-        + issue_file.row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',
+        + issue_file_view.row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',
                               evidence=True)
         + '</div>' for r in rows)
     return ('<div class="card"><div class="card-head">'
@@ -336,7 +337,7 @@ def _orphan_html(token, iid, orphan_reports, orphan_commits):
     return ('<div class="card"><h3>회차 이전 기록</h3>'
             '<p class="meta">이 이슈에 세션이 뜨기 전에 남은 기록이다 — '
             '어느 회차의 성과도 아니다.</p>'
-            + issue_report.render_card(token, iid, orphan_reports)
+            + issue_report_view.render_card(token, iid, orphan_reports)
             + commits.render_card(orphan_commits) + '</div>')
 
 
@@ -440,7 +441,7 @@ def render_session_cards(token, iid):
             evid_rows = [r for r in file_buckets.get(s["id"], []) if r.get("evidence")]
             parts = round_parts(conn, iid, s, commit_rows, rep_rows, evid_rows)
             title = f'{len(sess) - n + 1}회차 {ui.ts(s["created"])}'
-            report_html = issue_report.render_card(token, iid, rep_rows)
+            report_html = issue_report_view.render_card(token, iid, rep_rows)
             if parts["diff"]:
                 diff = parts["diff"]
             elif commit_rows:

@@ -32,6 +32,7 @@ import codeinbox
 import codeopen
 import codetrace
 import config
+import pathrule
 import fetchstate
 import gitlog
 import remotebranch
@@ -91,9 +92,9 @@ LANDING_OPEN_ROWS = remotebranch.OPEN_ROWS   # 랜딩에서 워크트리 밖 브
                                 # 범위가 먼저 끝난다.
 TABS_MAX = 8                    # 동시에 열어 두는 파일 수 상한(spec §4.4)
 TABS_URL_BUDGET = 1800          # `t=` 들이 차지할 수 있는 인코딩 길이. 넘으면 앞에서부터 떨군다.
-IMAGE_TYPES = {"png": "image/png", "gif": "image/gif", "jpg": "image/jpeg",
-               "jpeg": "image/jpeg", "svg": "image/svg+xml", "ico": "image/x-icon",
-               "webp": "image/webp"}
+# 경로 규칙(`norm_path`·`NotFound`·`_ext`)과 타입 표(`IMAGE_TYPES`·`PREVIEW_TYPES`)는 화면이 없는 `pathrule` 에
+# 있다(이슈 #2294 판 B 3.1 — 리포트 묶음과 팀 서버가 `ui` 없이 같은 규칙을 쓴다). 여기서는 다시 내보낸다.
+IMAGE_TYPES = pathrule.IMAGE_TYPES
 # 스냅샷에서 이미 뺀 확장자(config.CODE_SNAPSHOT_EXCLUDE) 중 이미지가 아닌 것 —
 # 이 확장자는 뷰어가 내용을 열지 않고 곧장 raw 링크를 낸다.
 def _binary_ext(patterns):
@@ -105,22 +106,7 @@ def _binary_ext(patterns):
 
 BINARY_EXT = _binary_ext(config.CODE_SNAPSHOT_EXCLUDE)
 
-# 미리보기(`…/preview/<path>`, 이슈 #368)가 내는 content-type. HTML 본체만이 아니라
-# **그 문서가 부르는 옆 파일**(css·js·폰트·이미지)도 같은 라우트로 나가므로 여기
-# 한 표로 모은다 — **표에 없으면 미리보기 자체를 안 낸다**(`render_preview` 가 404).
-# 표 안이라도 `nosniff` 가 함께 나가 타입 추측을 막는다.
-PREVIEW_TYPES = dict(IMAGE_TYPES,
-                     html="text/html; charset=utf-8", htm="text/html; charset=utf-8",
-                     css="text/css; charset=utf-8",
-                     js="text/javascript; charset=utf-8",
-                     mjs="text/javascript; charset=utf-8",
-                     json="application/json; charset=utf-8",
-                     map="application/json; charset=utf-8",
-                     xml="application/xml; charset=utf-8",
-                     txt="text/plain; charset=utf-8",
-                     csv="text/csv; charset=utf-8",
-                     woff="font/woff", woff2="font/woff2",
-                     ttf="font/ttf", otf="font/otf", eot="application/vnd.ms-fontobject")
+PREVIEW_TYPES = pathrule.PREVIEW_TYPES
 
 # **미리보기는 언제나 sandbox 다.** `/docs`(console.DOCS_CSP)는 sandbox 를 빼고
 # same-origin 으로 나가는데, 그 결정이 선 근거는 「거기 실리는 HTML 이 `docs-build`
@@ -1174,20 +1160,7 @@ def render_diff(spec, ref, sha, snap, path, q):
 
 # ── 경로 검증 ────────────────────────────────────────────────────────────
 
-def norm_path(sub):
-    """`a/./b`·`a//b`·`./a` 처럼 정규화하면 달라지는 경로는 **일부러 404** 다
-    (fail-closed, 위생 9) — 받아서 고쳐 주면 같은 파일에 URL 이 여럿 생기고 그
-    다름이 검증을 우회하는 길이 된다. 뷰어 링크는 전부 `url()` 이 만드니 정규형이다.
-    끝 `/` 하나만은 받아 준다(`rstrip("/")` 비교) — 디렉터리 링크 관행이라 우회 길이 아니다."""
-    sub = sub or ""
-    if not sub:
-        return ""
-    if "\0" in sub or sub.startswith("/"):
-        raise NotFound("허용되지 않는 경로")
-    p = posixpath.normpath(sub)
-    if p != sub.rstrip("/") or p == ".." or p.startswith("../") or p == ".":
-        raise NotFound("허용되지 않는 경로: " + sub[:60])
-    return p
+norm_path = pathrule.norm_path
 
 
 def check_file(snap, sub):
@@ -1235,9 +1208,7 @@ def read_blob(spec, snap, sha, path, limit=None):
 
 # ── 뷰어 ────────────────────────────────────────────────────────────────
 
-def _ext(path):
-    base = path.rsplit("/", 1)[-1]
-    return base.rsplit(".", 1)[-1].lower() if "." in base else ""
+_ext = pathrule._ext
 
 
 def viewer_kind(path, head):
@@ -1292,8 +1263,6 @@ def screen_preview(spec, sha, path, text, *, is_new=False, unc=False):
     없어(서버가 404) 단추 자체를 안 낸다. `unc`(미커밋 수정)면 단추는 그대로 두되
     "커밋본 기준" 이름표를 단다 — 코드 카드는 지금 디스크인데 미리보기가 옛
     커밋본이면 둘이 달라 보인다."""
-    if config.is_team():     # 팀 모드는 미리보기 서버(:8100)를 안 띄운다 — 죽은 단추를 내지 않는다(최종 리뷰 I3)
-        return ""
     if _ext(path) != "xml" or not path.startswith(PREVIEW_DOC_PREFIX):
         return ""
     if symbols._SCREEN_FILE not in text:
@@ -1691,7 +1660,7 @@ def _folder_rows(key, ref, paths, st, num, nodiff, mb, sha, *, keep=None, filt=F
 
 
 # 변경 화면 두 갈래(지금 화면·원격 브랜치 화면)가 함께 싣는 꼴 — 폴더 소제목 줄바꿈(결정 37)과 증감 수·파일 이름이
-# 잘리지 않게. 팀 모드에도 그대로 선다(5.13 끝 — 두 모드가 같은 코드로 그리는 부품).
+# 잘리지 않게.
 _CHANGES_STYLE = ('<style>'
                   '.rows .sect.chsect{flex-wrap:wrap;padding-top:8px}'
                   '.chsect>.p{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:18px}'
@@ -1831,10 +1800,9 @@ def render_changes(spec, ref, sha, q):
     ref 가 base 자신이거나 그 뒤에 있으면(mb == sha) 「바뀐 파일 없음」이 아니라
     「갈라진 커밋이 없다」 다 — 앞 말은 "다 머지됐다" 로 읽히는 거짓이다.
 
-    같은 이름 로컬이 없는 원격 브랜치(기준 자신 빼고)는 개인 모드에서 원격 브랜치 변경 화면(`_remote_changes`)이다
-    (이슈 #1374 결정 73). 팀 모드는 이 화면 그대로다(5.13)."""
-    if (not config.is_team() and ref != f'origin/{spec["base"]}'
-            and remotebranch.is_remote_only(spec, ref)):
+    같은 이름 로컬이 없는 원격 브랜치(기준 자신 빼고)는 원격 브랜치 변경 화면(`_remote_changes`)이다
+    (이슈 #1374 결정 73)."""
+    if ref != f'origin/{spec["base"]}' and remotebranch.is_remote_only(spec, ref):
         return _remote_changes(spec, ref, sha, q)
     key = spec["key"]
     base_raw = _first(q, "base").strip() or spec["base"]
@@ -2376,7 +2344,7 @@ def _remote_changes(spec, ref, sha, q):
 #
 # 원격 브랜치 변경 화면이 정한 범위(`from`·`to`·`mode`)와 들어온 목록(`grp`·`lq`)을 트리·파일·diff 가 주소로 받아
 # 칩·트리 줄·레일·앞·다음 링크로 잇는다. 목록은 캐시하지 않고 주소의 두 sha 로 git 에서 다시 세운다 — 두 sha 가 고정이라
-# 다시 세도 같은 목록이다(결정 85). 개인 모드의 원격 브랜치(`_is_remote_screen`)만이고 팀 모드는 이 칸을 읽지 않는다(5.13).
+# 다시 세도 같은 목록이다(결정 85). 원격 브랜치(`_is_remote_screen`)만 이 칸을 읽는다.
 
 # 파일·diff 위 띠를 본문과 함께 그리는 범위의 커밋 수 상한 — 넘으면 띠만 조각(`frag=band`)으로 늦게 채운다(결정 85 의
 # 「큰 범위」). 시작값이다(spec 9 (바)).
@@ -2401,9 +2369,8 @@ class _RangeCtx:
 
 
 def _is_remote_screen(spec, ref):
-    """원격 브랜치 변경 화면(`_remote_changes`)이 받는 ref 인가 — 개인 모드 · 기준 자신 밖 · 같은 이름 로컬 없음(결정 73)."""
-    return (not config.is_team() and ref != f'origin/{spec["base"]}'
-            and remotebranch.is_remote_only(spec, ref))
+    """원격 브랜치 변경 화면(`_remote_changes`)이 받는 ref 인가 — 기준 자신 밖 · 같은 이름 로컬 없음(결정 73)."""
+    return ref != f'origin/{spec["base"]}' and remotebranch.is_remote_only(spec, ref)
 
 
 def _range_of(spec, ref, q):
@@ -2829,8 +2796,7 @@ def extra_actions(spec, ref, sha, path):
     없으면 링크도 안내도 없다(뷰어가 이미 읽는다). sha 로 연 뷰엔 항상 없다."""
     base = codeopen.local_base()
     if dr is None or codecache.SHA40.match(ref) or not base:
-        # code-server 주소가 없으면 링크를 안 그린다(이슈 #1050). 팀 모드는 늘 없다 — 이 경로는 콘솔 장비의
-        # 워크트리라 보는 사람의 것이 아니다(이슈 #1246, `codeopen.local_base`).
+        # code-server 주소가 없으면 링크를 안 그린다(이슈 #1050).
         return []
     paths = _branch_map(spec["path"]).get(ref) or []
     if len(paths) != 1:
@@ -3885,23 +3851,21 @@ def render_landing(q):
         key, target = got
         target = _open_ref(dict(config.MERGE_REPOS[key], key=key), target)
         return Resp(302, "", headers=(("Location", url(key, target, "changes")),))
-    team = config.is_team()
-    fetched = {} if team else fetchstate.parse_fetched(_first(q, "fetched")[:400])
+    fetched = fetchstate.parse_fetched(_first(q, "fetched")[:400])
     qv = _first(q, "q")[:200]
     repos = [(key, dict(spec, key=key)) for key, spec in config.MERGE_REPOS.items()]
-    cards = [_landing_card(spec, team=team, fetched_no=fetched.get(key)) for key, spec in repos]
-    body = (_landing_find(qv, team=team) + _landing_empty(repos, team=team)
+    cards = [_landing_card(spec, fetched_no=fetched.get(key)) for key, spec in repos]
+    body = (_landing_find(qv) + _landing_empty(repos)
             + f'<div class="cardgrid wide" id="lgrid" data-lgrid aria-live="polite">{"".join(cards)}</div>'
             f'<p class="meta" id="lkeys">찾기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
             f'칸 밖에서: / 찾기 칸</p>')
     page = (f'<div data-land data-files-min="{remotebranch.FILE_FIND_MIN}" '
             f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}">{body}</div>'
-            + _LANDING_STYLE + ("" if team else _landing_remote_style())
-            + ("" if team else f'<script>{ui.FETCHPOLL_JS}</script>')
+            + _LANDING_STYLE + _landing_remote_style()
+            + f'<script>{ui.FETCHPOLL_JS}</script>'
             + f'<script>{ui.CODEFIND_JS}</script>')
     # 저장소 카드는 넓은 칸 격자에 나란히(#1078) — 안의 브랜치 행이 키 층의 항목이라 .tilegrid 가 아니다.
-    sub = (f"브랜치 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다" if team
-           else f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다")
+    sub = f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다"
     # 보이는 찾기 칸(`data-wd-find`)이 서는 화면 — 머리 검색 단추의 `/` 표식을 뗀다(이슈 #1619, #1611 결정 31).
     return Resp(200, ui.page("코드", page, active="/code", subtitle=sub, findbox=True))
 
@@ -3923,12 +3887,11 @@ def _landing_remote_style():
     return codepick._STYLE_REMOTE
 
 
-def _landing_find(q, *, team):
+def _landing_find(q):
     """카드 위 칸 하나(결정 58) — GET `/code`, `name=ref`, 숨은 `go=1`·`pick`, 「열기」 하나. `/` 는 `data-wd-find` 로
     이 칸에 온다(keys.js `focusSearch`). 자동 포커스하지 않는다."""
     first = next(iter(config.MERGE_REPOS.values()), None) or {}
-    ph = (f"브랜치 이름 일부, sha — {_repos_word()}에서" if team
-          else f"브랜치·파일 이름 일부, 작성자, 커밋 제목, sha — {_repos_word()}에서")
+    ph = f"브랜치·파일 이름 일부, 작성자, 커밋 제목, sha — {_repos_word()}에서"
     tip = f'비우고 Enter 면 {first.get("label", "")} 의 {first.get("base", "")}'
     return (f'<div class="card lfindcard"><form method="get" action="{ui.base()}/code" class="lfind" data-lform>'
             f'<label for="lq">찾기</label>'
@@ -3939,11 +3902,8 @@ def _landing_find(q, *, team):
             f'<button type="submit" class="btn">열기</button></form></div>')
 
 
-def _landing_empty(repos, *, team):
+def _landing_empty(repos):
     """두 저장소 모두 걸린 것이 없을 때 카드 위 하나(결정 44 r6) — 「지금 받기」 하나가 두 저장소를 받는다."""
-    if team:
-        return ('<div class="card lempty" data-lempty hidden role="status">'
-                f'<p>「<span data-fq></span>」 — {_repos_word(len(repos))}의 브랜치 이름 어디에도 없다.</p></div>')
     import codepick                 # 순환 회피
     stamps = " · ".join(f'{ui.esc(spec["label"])} {fetchstate.status_html(key, notes=False)}' for key, spec in repos)
     return ('<div class="card lempty" data-lempty hidden role="status">'
@@ -3986,7 +3946,7 @@ def landing_fragment(key, q):
 fetchstate.SCREENS["landing"] = landing_fragment
 
 
-def _landing_card(spec, *, team=False, fetched_no=None):
+def _landing_card(spec, *, fetched_no=None):
     """저장소 카드 하나 — 머리(이름·키·칠 때 「N개 걸림」) + 기준 → 팀원 → (내) 워크트리 → 다른 브랜치 → 최근 연
     스냅샷 → (칠 때) 파일(결정 24). git 실패는 **이 카드 안의 경고**로 접는다 — 다른 저장소 카드와 찾기 칸은 산다
     (랜딩이 통째로 "조회 실패" 가 되면 타이핑으로 들어갈 길까지 막힌다)."""
@@ -4001,7 +3961,7 @@ def _landing_card(spec, *, team=False, fetched_no=None):
         meta = _commit_meta(spec, recent)
     except gitlog.GitError as e:
         note = ui.alert("브랜치 목록 실패", str(e))
-    rm = codepick._Remote(key, fetched_no=fetched_no) if refs and not team else None
+    rm = codepick._Remote(key, fetched_no=fetched_no) if refs else None
     mates = {r.name for r in rm.mates} if rm else set()
     base_rows = [r for r in refs if not r.remote and r.name == base]
     held_rows = [r for r in refs if not r.remote and held.get(r.name) and r.name != base]
@@ -4018,7 +3978,7 @@ def _landing_card(spec, *, team=False, fetched_no=None):
         parts.append(f'<div data-fs-slot="group_html">{_landing_mates(spec, rm, remoteview.view_state(key))}</div>')
     if held_rows:
         rows = [_branch_row(key, lead, r, held.get(r.name) or [], probes) for r in held_rows]
-        title = "워크트리" if team else "내 워크트리"
+        title = "내 워크트리"
         parts.append(codepick._group("held", title, rows, sub="브랜치를 잡은 것만", sub_tip=_HELD_TIP, kind="local",
                                      open_n=remotebranch.OPEN_ROWS, find_open=remotebranch.FIND_OPEN_ROWS, label=title))
     if other:
@@ -4034,17 +3994,15 @@ def _landing_card(spec, *, team=False, fetched_no=None):
                      f'</div>{srows}</div>')
     lines = ('<p class="meta lnone" data-lnone hidden role="status">「<span data-fq></span>」 — 이 저장소에는 걸린 것이 '
              '없다.</p>')
-    attrs = ""
-    if not team:
-        lines += ('<p class="meta" data-lwait hidden>파일 이름을 찾는 중…</p>'
-                  f'<p class="meta" data-lshort hidden>파일 이름은 {remotebranch.FILE_FIND_MIN}자부터 찾는다.</p>')
-        parts.append('<div class="lfiles" data-lfiles hidden></div>')
-        attrs = f' data-lfiles-q="{ui.esc(f"/code/files?repo={key}")}"'
-        if rm:
-            attrs += (f' data-fetchpoll="{ui.esc(poll)}" data-since="{int(fetchstate.state(key)["fetch_no"])}" '
-                      f'data-poll-ms="{remotebranch.POLL_MS}" data-err-max="{remotebranch.POLL_ERR_MAX}" '
-                      f'data-seencounts="{ui.esc(f"/code/seen-counts?repo={key}")}" '
-                      f'data-retry-ms="{remotebranch.SEEN_RETRY_MS}" data-retry-max="{remotebranch.SEEN_RETRY_MAX}"')
+    lines += ('<p class="meta" data-lwait hidden>파일 이름을 찾는 중…</p>'
+              f'<p class="meta" data-lshort hidden>파일 이름은 {remotebranch.FILE_FIND_MIN}자부터 찾는다.</p>')
+    parts.append('<div class="lfiles" data-lfiles hidden></div>')
+    attrs = f' data-lfiles-q="{ui.esc(f"/code/files?repo={key}")}"'
+    if rm:
+        attrs += (f' data-fetchpoll="{ui.esc(poll)}" data-since="{int(fetchstate.state(key)["fetch_no"])}" '
+                  f'data-poll-ms="{remotebranch.POLL_MS}" data-err-max="{remotebranch.POLL_ERR_MAX}" '
+                  f'data-seencounts="{ui.esc(f"/code/seen-counts?repo={key}")}" '
+                  f'data-retry-ms="{remotebranch.SEEN_RETRY_MS}" data-retry-max="{remotebranch.SEEN_RETRY_MAX}"')
     return (f'<div class="card" data-lcard="{ui.esc(key)}"{attrs}><div class="card-head"><span class="card-title">'
             f'{ui.esc(label)}</span>{ui.pill("idle", key)}<span class="grow"></span>'
             f'<span class="meta" data-lhit hidden>0개 걸림</span></div>{note}'
@@ -4200,9 +4158,7 @@ def render_files(q):
     """GET `/code/files` — 랜딩 파일 찾기 조각(결정 27). `repo`·`q`(공백 뺀 2자 밑이면 빈 조각). 그 저장소 기준
     브랜치 sha 의 스냅샷 경로에서 `remotebranch.FILE_FIND_ROWS` 줄과 「트리에서 N개 모두 보기」(→ 트리 `?q=`)를 내고,
     머리 `X-Total` 이 걸린 수다. 스냅샷을 다른 요청이 만드는 중이면 「파일 목록 준비 중」 한 줄과 `X-Pending: 1`.
-    줄은 기준 브랜치의 지금 파일 화면이다. 팀 모드에서는 없는 주소다(spec 5.13)."""
-    if config.is_team():
-        return Resp(404, "없는 주소", ctype="text/plain; charset=utf-8")
+    줄은 기준 브랜치의 지금 파일 화면이다."""
     key = _first(q, "repo")
     spec = config.merge_repo(key)
     if spec is None:

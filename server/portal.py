@@ -1,0 +1,606 @@
+"""관제소 포털 — 관리 다섯 화면과 로그인(이슈 #2294 판 B 3.8).
+
+포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 다섯이고 뿌리 `/` 가 그리로 가는 목록과 서버 판·
+세대·순번을 보인다.
+
+| 화면 | 하는 일 | 일지 |
+|---|---|---|
+| 팀 레포 `/repos` | 목록, 더하기(키·이름표·GitHub `owner/name`·base·묶을 팀 프로젝트), 켜고 끄기 | `repo` `upsert` |
+| 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
+| 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
+| 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 끄고 켜기(마지막 사람 보호) | `person` `upsert` |
+| 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기 | 없음 |
+
+- **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
+  POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
+- **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
+  `tx()` 에 넣는다. 바뀐 것이 없으면 아무것도 쓰지 않는다. 설정은 키마다 제 폼이 있다(한 번에 한 키).
+- **로그인**은 지금 팀 콘솔의 길(`/login`, `/auth/github/start`, `/auth/github/callback`, `/logout`)을 옮겼다. 사람 목록에
+  없는 GitHub 계정은 `/login?err=not-allowed` 다. 첫 사람은 셸에서 `watchdog-server user add <아이디>`.
+- **판 F 의 자리.** 토큰 줄마다 「사외 길 허용」·「거두기」 단추가 설 칸(`relay_cell`)을 비워 둔다 — 단추와 그 POST 는
+  판 F 가 짓는다.
+
+화면 HTML 은 이 모듈이 스스로 짓는다 — 서버는 콘솔의 `ui` 를 싣지 않는다(`tests/test_server_boundary.py`). 꼴은 콘솔의
+카드·알약·`meta` 글 관례를 작게 따른다."""
+import html
+import re
+import sys
+import urllib.parse
+
+import people
+import repos
+import tracker
+
+from server import app, conf, conntoken, db, journal, people_srv, settings, webauth
+from server.app import Response, Route
+
+CSRF_FIELD = "token"
+VIA = "web"
+# GitHub `owner/name` — 원격 주소를 붙여 넣으면 `repos.github_of` 가 접는다.
+OWNER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+BASE_DEFAULT = "main"
+
+SCREENS = (
+    ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
+    ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
+    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 사외 길 스위치"),
+    ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 끄고 켜기"),
+    ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
+)
+
+LOGIN_ERROR_TEXT = {
+    "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 포털을 쓰는 사람에게 아이디를 넣어 달라고 하라"
+                   "(첫 사람은 서버 머신의 셸에서 watchdog-server user add <아이디>).",
+    "github": "GitHub 로그인에 실패했다 — 잠시 뒤 다시 시도하라.",
+}
+
+STATE_LABEL = {"active": "진행", "paused": "멈춤", "done": "끝남", "moved": "옮김"}
+
+
+# ── HTML 조각 ─────────────────────────────────────────────────────────
+
+def esc(v):
+    return html.escape("" if v is None else str(v), quote=True)
+
+
+def href(path):
+    """앱 경로 → 화면에 싣는 주소(역프록시 접두를 붙인다)."""
+    return conf.base_path() + path
+
+
+def hidden(name, value):
+    return f'<input type="hidden" name="{esc(name)}" value="{esc(value)}">'
+
+
+def pill(kind, text):
+    return f'<span class="pill {kind}">{esc(text)}</span>'
+
+
+def form(action, sess, inner, *, cls="inline"):
+    return (f'<form class="{cls}" method="post" action="{esc(href(action))}">{hidden(CSRF_FIELD, sess.csrf)}'
+            f'{inner}</form>')
+
+
+def field(label, inner):
+    return f'<label class="field"><span class="flabel">{esc(label)}</span>{inner}</label>'
+
+
+_CSS = """
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--muted:#5b6470;--line:#d9dde3;--accent:#2457c5;
+--ok:#1f7a3a;--okbg:#e3f4e8;--idle:#5b6470;--idlebg:#eceff3;--bad:#a3271d;--badbg:#fbe6e4}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#14171b;--card:#1c2026;--fg:#e6e9ee;
+--muted:#9aa3ae;--line:#323842;--accent:#7aa2ff;--ok:#7fd49a;--okbg:#1d3325;--idle:#9aa3ae;--idlebg:#2a2f37;
+--bad:#ff9b91;--badbg:#3a2220}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:15px/1.5 system-ui,-apple-system,"Noto Sans KR",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);
+background:var(--card)}header .brand{font-weight:600}header nav{display:flex;flex-wrap:wrap;gap:4px 12px}
+header nav a.on{font-weight:600;text-decoration:underline}header .who{margin-left:auto;display:flex;gap:8px;align-items:center}
+main{max-width:960px;margin:0 auto;padding:16px}a{color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:0 0 14px}
+h1{font-size:20px;margin:0 0 10px}h2{font-size:16px;margin:0 0 8px}.meta{color:var(--muted);font-size:13px;margin:4px 0}
+.row{border-top:1px solid var(--line);padding:10px 0}.row:first-child{border-top:0}
+.pill{display:inline-block;padding:0 8px;border-radius:10px;font-size:12px;margin-left:6px}
+.pill.ok{color:var(--ok);background:var(--okbg)}.pill.idle{color:var(--idle);background:var(--idlebg)}
+.pill.bad{color:var(--bad);background:var(--badbg)}
+form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:6px 0}
+form.stack{display:grid;gap:8px;margin:6px 0}
+.field{display:flex;flex-direction:column;gap:2px;min-width:0}.flabel{font-size:12px;color:var(--muted)}
+input,select,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;
+padding:4px 8px;max-width:100%}textarea{width:100%;min-height:80px}
+button{font:inherit;padding:4px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);
+cursor:pointer}a.btn{display:inline-block;text-decoration:none;padding:4px 12px;border-radius:6px;
+border:1px solid var(--line)}button.primary,a.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.err{border-color:var(--bad);color:var(--bad)}.secret{font-family:ui-monospace,monospace;word-break:break-all;
+background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
+code{font-family:ui-monospace,monospace;font-size:13px}
+"""
+
+
+def page(conn, title, body, *, sess=None, active=""):
+    """한 화면의 HTML — 머리(팀 이름표·다섯 화면·로그인한 사람과 로그아웃)와 본문."""
+    label = settings.get(conn, "team.label")
+    head = f'<a class="brand" href="{esc(href("/"))}">{esc(label)} 관제소 서버</a>'
+    if sess is not None:
+        nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}</a>'
+                      for p, n, _d in SCREENS)
+        who = (f'<span class="who"><span>{esc(sess.login)}</span>'
+               + form("/logout", sess, '<button type="submit">로그아웃</button>') + '</span>')
+        head += f"<nav>{nav}</nav>{who}"
+    return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)} · {esc(label)}</title><style>{_CSS}</style></head>'
+            f'<body><header>{head}</header><main>{body}</main></body></html>')
+
+
+# 포털 응답은 남의 페이지 틀에 실리지 않는다(클릭재킹 — 로그인한 사람의 폼 단추를 겹친 틀로 누르게 하는 것).
+NO_FRAME = (("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'"))
+
+
+def html_response(code, text, headers=()):
+    return Response(code, text.encode("utf-8"), "text/html; charset=utf-8",
+                    (("Cache-Control", "no-store"),) + NO_FRAME + tuple(headers))
+
+
+def redirect(location, *, code=303, cookies=()):
+    """`Location` 이 앱 경로면 처리기가 접두를 붙인다."""
+    return Response(code, b"", "text/plain; charset=utf-8",
+                    (("Location", location), ("Cache-Control", "no-store")) + NO_FRAME
+                    + tuple(("Set-Cookie", c) for c in cookies))
+
+
+def error_card(message):
+    return f'<div class="card err"><p>{esc(message)}</p></div>' if message else ""
+
+
+# ── 문지기 ────────────────────────────────────────────────────────────
+
+class Refused(Exception):
+    """폼 처리의 거절 — 그 화면을 오류 한 줄과 함께 `code` 로 다시 그린다."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def _form(req):
+    raw = req.body().decode("utf-8", "replace")
+    return urllib.parse.parse_qs(raw, keep_blank_values=True)
+
+
+def first(form_, key):
+    return ((form_.get(key) or [""])[0] or "").strip()
+
+
+def screen(render, active):
+    """GET 화면 — 세션이 없으면 로그인으로. `render(conn, sess, req)` → (본문, 제목)."""
+    def handler(req):
+        conn = db.connect()
+        try:
+            sess = webauth.session(conn, req.headers)
+            if sess is None:
+                return redirect("/login?next=" + urllib.parse.quote(req.path, safe=""), code=302)
+            body, title = render(conn, sess, req, "")
+            return html_response(200, page(conn, title, body, sess=sess, active=active))
+        finally:
+            conn.close()
+    handler.__name__ = f"screen_{getattr(render, '__name__', 'page')}"
+    return handler
+
+
+def action(work, render, active, *, back):
+    """POST 폼 — 세션과 CSRF 를 대조한 뒤 `work(conn, sess, form)` 을 부른다. 그것이 `Response` 를 내면 그대로,
+    None 이면 `back` 화면으로 303. `Refused` 는 그 화면을 오류와 함께 다시 그린다."""
+    def handler(req):
+        conn = db.connect()
+        try:
+            sess = webauth.session(conn, req.headers)
+            form_ = _form(req)
+            if not webauth.form_ok(sess, first(form_, CSRF_FIELD)):
+                return html_response(403, page(conn, "거절", error_card(
+                    "폼 확인값이 맞지 않는다 — 화면을 새로 열고 다시 보내라(로그인이 끝났으면 다시 로그인)."), sess=sess))
+            try:
+                out = work(conn, sess, form_)
+            except Refused as e:
+                body, title = render(conn, sess, req, e.message)
+                return html_response(e.code, page(conn, title, body, sess=sess, active=active))
+            return out if isinstance(out, Response) else redirect(back)
+        finally:
+            conn.close()
+    handler.__name__ = f"action_{getattr(work, '__name__', 'form')}"
+    return handler
+
+
+def _journal(conn, sess):
+    return journal.Journal(conn, user_id=sess.user_id, login=sess.login, via=VIA)
+
+
+# ── 뿌리 ──────────────────────────────────────────────────────────────
+
+def render_root(conn, sess, req, error):
+    items = "".join(f'<div class="row"><a href="{esc(href(p))}"><b>{esc(n)}</b></a><p class="meta">{esc(d)}</p></div>'
+                    for p, n, d in SCREENS)
+    facts = (f'서버 판 <code>{esc(app.version())}</code> · 세대 <code>{esc(db.epoch(conn) or "(없음)")}</code>'
+             f' · 순번 <code>{journal.head(conn)}</code>')
+    return (f'<div class="card"><h1>관제소 서버</h1><p class="meta">{facts}</p>'
+            '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p></div>'
+            f'{error_card(error)}<div class="card">{items}</div>'), "관제소 서버"
+
+
+# ── 팀 레포 ───────────────────────────────────────────────────────────
+
+def _project_options(conn, selected=""):
+    opts = ['<option value="">(묶지 않음)</option>']
+    for r in conn.execute("SELECT key, name FROM project ORDER BY key"):
+        sel = " selected" if r["key"] == selected else ""
+        opts.append(f'<option value="{esc(r["key"])}"{sel}>{esc(r["key"])} — {esc(r["name"])}</option>')
+    return "".join(opts)
+
+
+def render_repos(conn, sess, req, error):
+    rows = []
+    for key in [r[0] for r in conn.execute("SELECT key FROM repo ORDER BY rowid")]:
+        r = journal.repo_row(conn, key)
+        on = pill("ok", "켜짐") if r["enabled"] else pill("idle", "꺼짐")
+        bits = [f"GitHub {r['github'] or '—'}", f"base {r['base']}",
+                f"프로젝트 {r['project']}" if r["project"] else "프로젝트 없음"]
+        toggle = form("/repos/toggle", sess, hidden("key", r["key"]) + hidden("on", "0" if r["enabled"] else "1")
+                      + f'<button type="submit">{"끄기" if r["enabled"] else "켜기"}</button>')
+        rows.append(f'<div class="row"><b>{esc(r["key"])}</b> {esc(r["label"])}{on}'
+                    f'<p class="meta">{esc(" · ".join(bits))}</p>{toggle}</div>')
+    listing = "".join(rows) or '<p class="meta">아직 팀 레포가 없다 — 아래에서 더한다.</p>'
+    add = form("/repos/add", sess,
+               field("키", '<input type="text" name="key" placeholder="edge" required>')
+               + field("이름표", '<input type="text" name="label" placeholder="EdgeSquare">')
+               + field("GitHub (owner/name)", '<input type="text" name="github" placeholder="inswave/EdgeSquare" required>')
+               + field("base 브랜치", f'<input type="text" name="base" value="{BASE_DEFAULT}" required>')
+               + field("팀 프로젝트", f'<select name="project">{_project_options(conn)}</select>')
+               + '<button type="submit" class="primary">레포 더하기</button>')
+    return (f'<div class="card"><h1>팀 레포</h1>'
+            '<p class="meta">태그 <code>repo:&lt;키&gt;</code> 가 켜진 팀 레포를 가리키는 이슈는 팀 이슈다. '
+            '끈 레포는 새 팀 이슈의 조건이 되지 않는다(이미 팀인 이슈는 그대로).</p>'
+            f'{error_card(error)}{listing}</div>'
+            f'<div class="card"><h2>더하기</h2>{add}'
+            '<p class="meta">키는 영문·숫자·하이픈 2~32자다. 실행기·선언 파일 칸은 각자의 콘솔이 정한다.</p></div>'), "팀 레포"
+
+
+def _github(raw):
+    raw = (raw or "").strip()
+    return repos.github_of(raw) or (raw.lower() if OWNER_NAME.match(raw) else "")
+
+
+def repo_add(conn, sess, form_):
+    key = first(form_, "key")
+    gh = _github(first(form_, "github"))
+    if not gh:
+        raise Refused(400, "GitHub 칸은 owner/name 꼴이다(예 inswave/EdgeSquare)")
+    if not repos.KEY_RE.match(key):
+        raise Refused(400, f"키 꼴이 아니다: {key!r} — 영문·숫자·하이픈 2~32자, 영문·숫자로 시작")
+    try:
+        with db.tx(conn):
+            repos.add(conn, key, github=gh, base=first(form_, "base"), label=first(form_, "label"),
+                      project_key=first(form_, "project"))
+            conn.execute("UPDATE repo SET team=1 WHERE key=?", (key,))
+            _journal(conn, sess).add("repo", "upsert", key, fields=["key", "label", "github", "base", "project", "enabled"],
+                                     data=journal.repo_row(conn, key))
+    except ValueError as e:
+        raise Refused(400, str(e)) from None
+    return None
+
+
+def repo_toggle(conn, sess, form_):
+    key, on = first(form_, "key"), first(form_, "on") == "1"
+    with db.tx(conn):
+        row = repos.get(conn, key)
+        if row is None:
+            raise Refused(404, f"없는 레포다: {key}")
+        if bool(row["enabled"]) == on:
+            return None
+        repos.set_enabled(conn, key, on)
+        _journal(conn, sess).add("repo", "upsert", key, fields=["enabled"], data=journal.repo_row(conn, key))
+    return None
+
+
+# ── 팀 프로젝트 ───────────────────────────────────────────────────────
+
+def render_projects(conn, sess, req, error):
+    rows = []
+    for r in conn.execute("SELECT key, name, state, brief FROM project ORDER BY (state='active') DESC, key"):
+        states = "".join(f'<option value="{s}"{" selected" if s == r["state"] else ""}>{esc(STATE_LABEL.get(s, s))}</option>'
+                         for s in tracker.PROJECT_STATES)
+        edit = form("/projects/edit", sess,
+                    hidden("key", r["key"])
+                    + field("이름", f'<input type="text" name="name" value="{esc(r["name"])}" required>')
+                    + field("상태", f'<select name="state">{states}</select>')
+                    + field("브리프", f'<textarea name="brief" maxlength="{tracker.MAX_BRIEF_CHARS}">'
+                                     f'{esc(r["brief"])}</textarea>')
+                    + '<button type="submit">고치기</button>', cls="stack")
+        how = (f'이 프로젝트에 이슈를 올리는 법 — 콘솔 새 이슈 폼의 프로젝트 칸에서 「팀」 묶음의 「{r["name"]}」 고르기, '
+               f'또는 셸에서 watchdog issue-new --project {r["key"]} "<제목>"')
+        st = pill("ok" if r["state"] == "active" else "idle", STATE_LABEL.get(r["state"], r["state"]))
+        rows.append(f'<div class="row"><b>{esc(r["key"])}</b> {esc(r["name"])}{st}'
+                    f'<p class="meta">{esc(how)}</p><details><summary>고치기</summary>{edit}</details></div>')
+    listing = "".join(rows) or '<p class="meta">아직 팀 프로젝트가 없다 — 아래에서 더한다.</p>'
+    add = form("/projects/add", sess,
+               field("키", '<input type="text" name="key" placeholder="watchdog" required>')
+               + field("이름", '<input type="text" name="name" placeholder="관제소" required>')
+               + '<button type="submit" class="primary">프로젝트 더하기</button>')
+    return (f'<div class="card"><h1>팀 프로젝트</h1>'
+            '<p class="meta">팀 프로젝트에 묶인 이슈는 팀 이슈다. 지우기는 없다 — 끝난 프로젝트는 상태를 「끝남」으로 둔다.</p>'
+            f'{error_card(error)}{listing}</div>'
+            f'<div class="card"><h2>더하기</h2>{add}<p class="meta">키는 영문·숫자·하이픈 2~32자다.</p></div>'), "팀 프로젝트"
+
+
+def project_add(conn, sess, form_):
+    key, name = first(form_, "key"), first(form_, "name")
+    if not tracker.PROJECT_KEY_RE.match(key):
+        raise Refused(400, f"키 꼴이 아니다: {key!r} — 영문·숫자·하이픈 2~32자, 영문·숫자로 시작")
+    if not name:
+        raise Refused(400, "이름이 비었다")
+    with db.tx(conn):
+        if tracker.project_get(conn, key) is not None:
+            raise Refused(400, f"이미 있는 프로젝트 키다: {key}")
+        db.need(tracker.project_create(conn, key, name), "프로젝트 만들기")
+        conn.execute("UPDATE project SET team=1 WHERE key=?", (key,))
+        _journal(conn, sess).add("project", "upsert", key, fields=["key", "name", "state", "brief"],
+                                 data=journal.project_row(conn, key))
+    return None
+
+
+def project_edit(conn, sess, form_):
+    key = first(form_, "key")
+    name = first(form_, "name")
+    state = first(form_, "state")
+    brief = ((form_.get("brief") or [""])[0] or "").replace("\r\n", "\n").strip()
+    if not name:
+        raise Refused(400, "이름이 비었다")
+    if state not in tracker.PROJECT_STATES:
+        raise Refused(400, f"상태는 {'·'.join(tracker.PROJECT_STATES)} 가운데 하나다")
+    if len(brief) > tracker.MAX_BRIEF_CHARS:
+        raise Refused(400, f"브리프는 {tracker.MAX_BRIEF_CHARS}자까지다")
+    with db.tx(conn):
+        before = tracker.project_get(conn, key)
+        if before is None:
+            raise Refused(404, f"없는 프로젝트다: {key}")
+        changed = [k for k, v in (("name", name), ("state", state), ("brief", brief)) if before[k] != v]
+        if not changed:
+            return None
+        if "name" in changed or "state" in changed:
+            db.need(tracker.project_update(conn, before["id"], name=name, state=state), "프로젝트 고치기")
+        if "brief" in changed:
+            # `tracker.brief_set` 은 판본 표(project_rev)를 쌓는다 — 서버에는 그 표의 쓰임이 없어 칸만 바꾼다(2.4).
+            conn.execute("UPDATE project SET brief=?, updated=? WHERE id=?", (brief, tracker._now(), before["id"]))
+        _journal(conn, sess).add("project", "upsert", key, fields=changed, data=journal.project_row(conn, key))
+    return None
+
+
+# ── 팀 설정 ───────────────────────────────────────────────────────────
+
+def _setting_input(s, value):
+    if s.kind == "bool":
+        return ('<select name="value">'
+                f'<option value="1"{" selected" if value == "1" else ""}>켬</option>'
+                f'<option value="0"{" selected" if value != "1" else ""}>끔</option></select>')
+    if s.kind == "int":
+        return f'<input type="number" name="value" min="{s.lo}" max="{s.hi}" value="{esc(value)}" required>'
+    return f'<input type="text" name="value" maxlength="{s.max_len or 200}" value="{esc(value)}" required>'
+
+
+def render_settings(conn, sess, req, error):
+    rows = []
+    for s in settings.KEYS:
+        value = settings.text(conn, s.key)
+        shown = ("켬" if value == "1" else "끔") if s.kind == "bool" else value
+        f_ = form("/settings", sess, hidden("key", s.key) + field("값", _setting_input(s, value))
+                  + '<button type="submit">저장</button>')
+        rows.append(f'<div class="row"><b>{esc(s.label)}</b> <code>{esc(s.key)}</code>'
+                    f'<p class="meta">{esc(s.help)} 지금 값: {esc(shown)}</p>{f_}</div>')
+    return (f'<div class="card"><h1>팀 설정</h1>'
+            '<p class="meta">서버가 스스로 읽는 값만 둔다. 세션 발사 기본값 같은 값은 각자의 콘솔 설정이다.</p>'
+            f'{error_card(error)}{"".join(rows)}</div>'), "팀 설정"
+
+
+def setting_save(conn, sess, form_):
+    key = first(form_, "key")
+    if key not in settings.BY_KEY:
+        raise Refused(400, f"팀 설정 키가 아니다: {key!r}")
+    try:
+        with db.tx(conn):
+            settings.put(conn, key, first(form_, "value"), _journal(conn, sess))
+    except ValueError as e:
+        raise Refused(400, str(e)) from None
+    return None
+
+
+# ── 사람 ──────────────────────────────────────────────────────────────
+
+def render_people(conn, sess, req, error):
+    rows = []
+    for p in people_srv.list_people(conn):
+        on = pill("idle", "꺼짐") if p["disabled"] else pill("ok", "켜짐")
+        me = " (나)" if p["id"] == sess.user_id else ""
+        last = p["last_login"] or "로그인한 적 없음"
+        toggle = form("/people/toggle", sess, hidden("id", p["id"]) + hidden("off", "0" if p["disabled"] else "1")
+                      + f'<button type="submit">{"켜기" if p["disabled"] else "끄기"}</button>')
+        rows.append(f'<div class="row"><b>{esc(p["login"])}</b>{esc(me)} {esc(p["name"])}{on}'
+                    f'<p class="meta">넣은 때 {esc(p["created"])} · 마지막 로그인 {esc(last)}</p>{toggle}</div>')
+    add = form("/people/add", sess,
+               field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
+               + field("이름(선택)", '<input type="text" name="name">')
+               + '<button type="submit" class="primary">사람 넣기</button>')
+    return (f'<div class="card"><h1>사람</h1>'
+            '<p class="meta">끈 사람은 포털에 못 들어오고 그 사람의 연결 토큰도 곧바로 닫힌다. '
+            '켜진 사람이 하나뿐이면 끌 수 없다.</p>'
+            f'{error_card(error)}{"".join(rows)}</div>'
+            f'<div class="card"><h2>넣기</h2>{add}'
+            '<p class="meta">숫자 GitHub id 는 그 사람의 첫 로그인이 묶는다.</p></div>'), "사람"
+
+
+def _person_journal(conn, sess, fields):
+    def also(c, row):
+        _journal(c, sess).add("person", "upsert", row["login"], fields=fields,
+                              data=journal.person_row(c, row["login"]))
+    return also
+
+
+def person_add(conn, sess, form_):
+    try:
+        people_srv.add(conn, first(form_, "login"), name=first(form_, "name"),
+                       also=_person_journal(conn, sess, ["login", "name", "disabled"]))
+    except people.DuplicateError as e:
+        raise Refused(400, str(e)) from None
+    except ValueError as e:
+        raise Refused(400, f"{e} — GitHub 아이디는 영문·숫자·하이픈 39자까지다") from None
+    return None
+
+
+def person_toggle(conn, sess, form_):
+    raw = first(form_, "id")
+    if not raw.isdecimal():
+        raise Refused(400, "사람 번호가 아니다")
+    try:
+        people_srv.set_disabled(conn, int(raw), first(form_, "off") == "1",
+                                also=_person_journal(conn, sess, ["disabled"]))
+    except people_srv.LastPersonError as e:
+        raise Refused(409, str(e)) from None
+    except people_srv.NotFound as e:
+        raise Refused(404, str(e)) from None
+    return None
+
+
+# ── 내 연결 토큰 ──────────────────────────────────────────────────────
+
+def relay_cell(conn, sess, tok):
+    """토큰 줄의 「사외 길 허용」·「거두기」 단추 자리 — 판 F 가 채운다(한 사람 한 토큰, `relay_grant`)."""
+    return ""
+
+
+def render_token(conn, sess, req, error, *, issued=None):
+    rows = []
+    for t in conntoken.list_for(conn, sess.user_id):
+        used = t["last_used"] or "아직 안 씀"
+        ver = t["last_version"] or "—"
+        revoke = form("/token/revoke", sess, hidden("id", t["id"]) + '<button type="submit">폐기</button>')
+        rows.append(f'<div class="row"><b>{esc(t["label"])}</b>'
+                    f'<p class="meta">만든 때 {esc(t["created"])} · 마지막 사용 {esc(used)} · 마지막 콘솔 판 {esc(ver)}</p>'
+                    f'{relay_cell(conn, sess, t)}{revoke}</div>')
+    listing = "".join(rows) or '<p class="meta">살아 있는 연결 토큰이 없다.</p>'
+    fresh = ""
+    if issued is not None:
+        label, token = issued
+        url = conf.public_url()
+        fresh = ('<div class="card"><h2>새 연결 토큰 — 지금 한 번만 보인다</h2>'
+                 f'<p class="meta">이름표 {esc(label)}. 이 화면을 닫으면 다시 볼 수 없다(잃으면 폐기하고 새로 받는다).</p>'
+                 f'<p class="secret">{esc(token)}</p>'
+                 '<p>이 토큰을 쓸 PC 에서:</p><ol>'
+                 '<li>토큰을 <code>~/.watchdog/team-token</code> 첫 줄에 두고 권한을 600 으로 —'
+                 f' <code>(umask 077; printf \'%s\\n\' \'{esc(token)}\' &gt; ~/.watchdog/team-token)</code></li>'
+                 '<li>그 PC 의 사이트 설정 <code>~/.watchdog/site.toml</code> 에 —'
+                 f' <code>[team]</code> 절과 <code>url = "{esc(url)}"</code></li>'
+                 '<li>확인 — <code>watchdog team check</code></li></ol></div>')
+    new = form("/token/new", sess,
+               field("이름표(이 토큰을 쓸 PC)", f'<input type="text" name="label" placeholder="타워" '
+                                         f'maxlength="{conntoken.LABEL_MAX}" required>')
+               + '<button type="submit" class="primary">발급</button>')
+    return (f'{fresh}<div class="card"><h1>내 연결 토큰</h1>'
+            f'<p class="meta">PC 마다 하나씩, 살아 있는 것은 {conntoken.MAX_PER_PERSON}개까지다. '
+            '폐기하면 그 PC 의 콘솔은 곧바로 서버에 못 닿는다.</p>'
+            f'{error_card(error)}{listing}</div>'
+            f'<div class="card"><h2>발급</h2>{new}</div>'), "내 연결 토큰"
+
+
+def token_new(conn, sess, form_):
+    label = first(form_, "label")
+    try:
+        _tid, token = conntoken.issue(conn, sess.user_id, label)
+    except ValueError as e:
+        raise Refused(400, str(e)) from None
+    body, title = render_token(conn, sess, None, "", issued=(" ".join(label.split()), token))
+    return html_response(200, page(conn, title, body, sess=sess, active="/token"))
+
+
+def token_revoke(conn, sess, form_):
+    raw = first(form_, "id")
+    if not raw.isdecimal() or not conntoken.revoke(conn, sess.user_id, int(raw)):
+        raise Refused(404, "거둘 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것)")
+    return None
+
+
+# ── 로그인 ────────────────────────────────────────────────────────────
+
+def login_page(req):
+    conn = db.connect()
+    try:
+        err = req.arg("err")
+        nxt = webauth.safe_next(req.arg("next") or "/")
+        start = "/auth/github/start" + ("?next=" + urllib.parse.quote(nxt, safe="") if nxt != "/" else "")
+        msg = LOGIN_ERROR_TEXT.get(err, "")
+        body = ('<div class="card"><h1>로그인</h1>'
+                + (f'<p class="meta">{esc(msg)}</p>' if msg else "")
+                + f'<p><a class="btn sm primary" href="{esc(href(start))}">GitHub 로 로그인</a></p>'
+                '</div>')
+        return html_response(200, page(conn, "로그인", body))
+    finally:
+        conn.close()
+
+
+def github_start(req):
+    try:
+        location, cookie = webauth.oauth_begin(req.arg("next"))
+    except webauth.GithubError:
+        return redirect("/login?err=github", code=302)
+    return redirect(location, code=302, cookies=(cookie,))
+
+
+def github_callback(req):
+    conn = db.connect()
+    try:
+        res = webauth.oauth_finish(
+            conn, code=req.arg("code"), state=req.arg("state"),
+            oauth_cookie=webauth.cookie_get(req.headers, webauth.OAUTH_COOKIE),
+            ip=webauth.audit_ip(req.headers, req.client), ua=req.headers.get("User-Agent", ""))
+        if res.rejected_login:          # 누가 시도했는지 아이디만 — 코드·state·토큰은 안 적는다
+            print(f"[portal] login-rejected login={res.rejected_login}", file=sys.stderr, flush=True)
+        if res.status != 302:
+            body = error_card("로그인 확인에 실패했다 — 처음부터 다시 시도하라.")
+            return html_response(res.status, page(conn, "로그인 실패", body),
+                                 tuple(("Set-Cookie", c) for c in res.cookies))
+        return redirect(res.location, code=302, cookies=res.cookies)
+    finally:
+        conn.close()
+
+
+def logout(req):
+    conn = db.connect()
+    try:
+        sess = webauth.session(conn, req.headers)
+        if not webauth.form_ok(sess, first(_form(req), CSRF_FIELD)):
+            return html_response(403, page(conn, "거절", error_card("폼 확인값이 맞지 않는다 — 화면을 새로 열고 다시 보내라.")))
+        webauth.logout(conn, webauth.cookie_get(req.headers, webauth.COOKIE))
+    finally:
+        conn.close()
+    return redirect("/login", cookies=(webauth.set_cookie_header("", clear=True),))
+
+
+# ── 라우트 ────────────────────────────────────────────────────────────
+
+def routes():
+    """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다."""
+    def pair(path, render, posts):
+        out = [Route("GET", path, screen(render, path), name=f"portal{path.replace('/', '-')}")]
+        for sub, work in posts:
+            out.append(Route("POST", path + sub, action(work, render, path, back=path),
+                             name=f"portal{(path + sub).replace('/', '-')}"))
+        return out
+    return [
+        Route("GET", "/", screen(render_root, "/"), name="portal-root"),
+        *pair("/repos", render_repos, (("/add", repo_add), ("/toggle", repo_toggle))),
+        *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
+        *pair("/settings", render_settings, (("", setting_save),)),
+        *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle))),
+        *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke))),
+        Route("GET", "/login", login_page, name="login"),
+        Route("GET", "/auth/github/start", github_start, name="github-start"),
+        Route("GET", "/auth/github/callback", github_callback, name="github-callback"),
+        Route("POST", "/logout", logout, name="logout"),
+    ]

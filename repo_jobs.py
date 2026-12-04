@@ -34,7 +34,8 @@ TRIGGERS = ("schedule", "merge", "push")
 class Task(NamedTuple):
     """선언 작업 하나. `run` 은 `command` 면 문자열 목록, `plugin` 이면 `<플러그인>.<잡 키>`, `session` 이면
     None. `when` 은 `((요일 쉼표 목록, "HH:MM"), …)` — 요일은 `parse_dow` 를 거친 꼴이다. `after` 는
-    `on.push` 가 적었을 때만 정수다(빠지면 None — plugin 동작은 카탈로그 항목의 값을 쓴다, 결정 6)."""
+    `on.push` 가 적었을 때만 정수다(빠지면 None — plugin 동작은 카탈로그 항목의 값을 쓴다, 결정 6). `detach` 는
+    `on.merge` 만 참일 수 있다 — 머지 줄 락 밖 분리 실행(이슈 #2380, `batch.run_merge_hooks`)."""
     trigger: str
     key: str
     name: str
@@ -45,6 +46,7 @@ class Task(NamedTuple):
     timeout: int
     lock: bool
     after: object
+    detach: bool = False
 
 
 def parse_dow(s):
@@ -92,7 +94,8 @@ def _task(trigger, t):
     return Task(trigger=trigger, key=t["key"], name=t.get("name") or t["key"], action=t["action"],
                 run=t.get("run"), prompt=t.get("prompt", ""), when=when,
                 timeout=t.get("timeout", DEFAULT_TIMEOUT), lock=bool(t.get("lock", False)),
-                after=t.get("after") if trigger == "push" else None)
+                after=t.get("after") if trigger == "push" else None,
+                detach=bool(t.get("detach", False)) if trigger == "merge" else False)
 
 
 def tasks_of(manifest):
@@ -148,7 +151,7 @@ def payload_for(conn, repo, task, trigger, *, executor_id=None):
 
 def detail_of(state, result):
     """`command` 일의 끝 상태·결과 → 한 줄. `run_command` 가 돌려주는 값의 둘째와 같은 글이다 — 원격 결과를
-    배치 이력에 적는 기록 몫(`batch._rec_batch_work`)이 같은 글을 쓰게 한 자리에 둔다. 거절은 동기 길의
+    배치 이력에 적는 기록 몫이 같은 글을 쓰게 한 자리에 둔다. 거절은 동기 길의
     `except` 가 적는 꼴(`Refused: <사유>`)이다."""
     r = result or {}
     if state == "refused":

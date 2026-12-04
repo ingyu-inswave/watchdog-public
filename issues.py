@@ -20,7 +20,7 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
-import auth       # 팀 모드의 요청 사람(「직접」 칩 = 내 것) — auth 는 issues 를 안 부른다
+import auth       # 요청의 사람·쓰기 토큰 — auth 는 issues 를 안 부른다
 import chain_state  # 사슬 상태 판정(이슈 #1947) — chain_state 는 issues 를 안 부른다(읽기만)
 import claude_run
 import commits    # 이 판의 문서 칸이 커밋 합본·발견 스캔을 쓴다(이슈 #1331) — commits 는 issues 를 안 부른다
@@ -32,6 +32,7 @@ import disposition  # 위임대기 판의 띄움 막기(이슈 #1963) — dispos
 import inbox      # 화면 마킹 머리말(이슈 #1120) — inbox 는 issues 를 함수 안에서만 부른다(순환 없음)
 import issue_docs  # 「이 판의 문서」 칸(이슈 #1331)
 import issue_file
+import issue_file_view
 import issue_report
 import issue_summary
 import ledger
@@ -84,9 +85,6 @@ BACKS = ("/", "/issues", "/roadmap", "/plan", "/plan?tab=scan",
          # 것은 **다음에 그 링크가 생겼을 때 조용히 /issues 로 접히지 않게** 하는
          # 선등재다(허용목록 한 줄이고, 정확 일치라 표면을 안 넓힌다).
          "/live",
-         # `/chat`(채팅, 이슈 #596) — 이슈 상세의 채팅 카드 「채팅 화면」 링크가
-         # `?issue=` 를 실어 그 공간으로 바로 간다. 위 넷과 같은 이유.
-         "/chat",
          # 오늘 화면(이슈 #1214) — 옛 루트의 폼이 돌아오는 자리. 루트는 코어 지금 화면이 됐다.
          "/today",
          # 맡길 거리(이슈 #1228) — 정리하러·나중에·열기가 돌아오는 자리
@@ -1199,7 +1197,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         rows = tracker.list_issues(conn, state=state, tag=tag, q=q, kind=kind,
                                    project=project, owner=owner,
                                    archived=True if archived else None,
-                                   owner_user=auth.acting_user(),   # 팀 모드 「직접」 칩 = 내 것만
+                                   owner_user=auth.acting_user(),
                                    req_only=req_only)
         # 보관함은 사슬을 안 접는다 — 상태 필터와 같은 이유다. 접으면 대표 행이
         # **보관되지 않은** 구성원일 수 있어, 보관함이 보관 아닌 것을 보여 준다.
@@ -1780,8 +1778,7 @@ def _frag_no_continue(iid, cid, bin_=None):
     먼저 사라진다(번호가 6자리이고 `CLI_BIN` 이 120자여도 안에 드는지 테스트가 잰다). 명령은 이 파일의 다른 세션
     안내처럼 `config.CLI_BIN` 전체 경로로 적는다 — 세션의 PATH 에 bin 이 없다. 그 접두어가 세 번 들어가므로
     사이트 설정 없는 설치(절대경로)에서는 300자를 넘는다 — 자르는 길이를 2000 으로 둔 까닭이다(이슈 #1052).
-    서버 409 는 출력이라 기본값은 `cli_bin_for(요청 주체)`(세션 토큰이면 그 실행기의 `wd_bin`, 아니면
-    `config.CLI_BIN`)를 쓰고, 발사문 꼬리는 `bin_="{wd_bin}"` 을 넘겨 실행기가 채우게 한다(이슈 #1153·#1159)."""
+    서버 409 는 출력이라 기본값은 `cli_bin_for(요청 주체)`(`config.CLI_BIN`)를 쓰고, 발사문 꼬리는 `bin_="{wd_bin}"` 을 넘겨 실행기가 채우게 한다(이슈 #1153·#1159)."""
     bin_ = cli_bin_for(auth.current()) if bin_ is None else bin_
     return ('조각은 이어가지 않는다 — 조각은 닫아라. 남은 일은 '
             f'`{bin_}/issue-log {cid} "[조각 #{iid} 발견] <요지>"` 로 남기면 이슈 조정자가 새 조각으로 띄운다'
@@ -2399,8 +2396,8 @@ def _session_close_refusal(iid, route):
 
     사람 완료 길(상태 폼·사이드바·편집 폼·후속 등록의 원 이슈 완료·판정 칸 「안 함」)은 리포트 없이 닫을 수
     있어야 해서 닫기 게이트(리포트 0건·미응답 결정·종료 유형·판 밖 등록 물음) 밖이다. 그 길을 세션이
-    `bin/console post` 로 부르면 게이트를 통째로 건너뛰었다. 세션 판별은 `auth.session_caller()` — 팀 모드는
-    세션 토큰, 개인 모드는 `bin/console` 이 붙이는 호출자 표식이다. #1488(API 부분 갱신의 done 400)과 같은
+    `bin/console post` 로 부르면 게이트를 통째로 건너뛰었다. 세션 판별은 `auth.session_caller()` —
+    `bin/console` 이 붙이는 호출자 표식이다. #1488(API 부분 갱신의 done 400)과 같은
     이유로 게이트를 한 벌 더 두지 않고 거절해 정본 길 하나(`issue-close`)로 보낸다. 아무것도 쓰기 전에 부른다."""
     if not auth.session_caller():
         return None
@@ -2470,7 +2467,7 @@ def _files_block(iid):
             conn.close()
     except sqlite3.Error:
         return ""
-    return issue_file.prompt_block(iid, rows)
+    return issue_file_view.prompt_block(iid, rows)
 
 
 def _req_check_instr(row):
@@ -3463,14 +3460,12 @@ def chain_known_deps(conn, state):
     return {int(b) for bs in tracker.open_blockers_map(conn, ids).values() for b in bs}
 
 
-def _handoff_word(iid, team):
-    """「HANDOFF.md」 낱말 — 개인 모드는 HANDOFF 화면(`/issues/N/handoff`) 링크, 팀 모드는 링크 없는 글(판단 19·20)."""
-    if team:
-        return HANDOFF_NAME
+def _handoff_word(iid):
+    """「HANDOFF.md」 낱말 — HANDOFF 화면(`/issues/N/handoff`) 링크(판단 19·20)."""
     return f'<a href="{ui.base()}/issues/{int(iid)}/handoff">{HANDOFF_NAME}</a>'
 
 
-def _restart_html(o, team, known=None):
+def _restart_html(o, known=None):
     """다시 줄 본문(판단 2·14·19) — (HTML, 터미널 명령 title 글, HANDOFF 낱말을 실었나). 끝의 `(issue-launch N)` 괄호는 걷어
     title 로 옮기고, HANDOFF 머리의 낱말·ask 의 「결정에 답하기」·dep 의 「#N」만 링크다."""
     text = o.get("restart") or ""
@@ -3480,7 +3475,7 @@ def _restart_html(o, team, known=None):
     head = ""
     with_handoff = text.startswith(chain_state.HANDOFF_READ)
     if with_handoff:
-        head = _handoff_word(o["id"], team) + ui.esc(chain_state.HANDOFF_READ[len(HANDOFF_NAME):])
+        head = _handoff_word(o["id"]) + ui.esc(chain_state.HANDOFF_READ[len(HANDOFF_NAME):])
         text = text[len(chain_state.HANDOFF_READ):]
     dep = CHAIN_DEP_TEXT.fullmatch(text) if o.get("kind") == "dep" else None
     if o.get("kind") == "ask" and text == CHAIN_ASK_TEXT:
@@ -3514,7 +3509,7 @@ def _chain_act_slot(iid):
             f'<p class="cs-pend">{CHAIN_ACT_PEND}</p><noscript><p class="cs-pend">{fail}</p></noscript></div>')
 
 
-def _chain_state_lines(state, *, iid=None, raw=None, team=False, err="", act=True, known=None):
+def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=None):
     """계보 카드의 사슬 상태 블록(spec 5.5, 이슈 #1964) — `chain_state.build` 결과의 열린 구성원마다 한 줄(꼬리 먼저, 중간
     다음 — `state["open"]` 순서 그대로). 판정·갈래·글은 CLI(`chain_cli.format_chain`)와 같고, 그리는 꼴만 카드 몫이다.
 
@@ -3551,11 +3546,11 @@ def _chain_state_lines(state, *, iid=None, raw=None, team=False, err="", act=Tru
             out += f'<p class="cs-sub"><span class="cs-k">기록 원문</span> {_chain_raw_html(o, raw)}</p>'
         with_handoff = False
         if o.get("restart"):
-            body, title, with_handoff = _restart_html(o, team, known)
+            body, title, with_handoff = _restart_html(o, known)
             tip = f' title="{ui.esc("터미널: " + title)}"' if title else ""
             out += f'<p class="cs-sub"{tip}><span class="cs-k">다시</span> {body}</p>'
         if o.get("handoff") and not with_handoff:
-            out += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"], team)}</p>'
+            out += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"])}</p>'
         if mine and o["kind"] == "run":
             out += f'<p class="cs-sub"><a href="#sessions">{CHAIN_SESS_LINK}</a></p>'
         elif mine and act and o["kind"] in CHAIN_ACT_KINDS and not state.get("live_unknown"):
@@ -3591,15 +3586,13 @@ def render_handoff(iid):
 
     경로는 `chain_state.find_handoff(N)` 값뿐이다 — 요청에서 경로를 받지 않는다. 머리 「HANDOFF.md — #N 제목」, 메타 줄
     「#N 계보로 돌아가기」 · 고친 때 · 바이트, 그 아래 절대 경로 한 줄, 본문은 이슈 본문과 같은 `md_html`. 응답 꼴:
-    비밀 그물에 걸리면 403 + 상자, `fileview.TEXT_MAX_BYTES` 를 넘거나 UTF-8 이 아니면 200 + 상자, 파일·이슈가 없으면 404,
-    팀 모드는 404(워크트리는 팀원 PC 에 있고 콘솔 장비 경로는 보는 사람의 것이 아니다). (code, html)."""
+    비밀 그물에 걸리면 403 + 상자, `fileview.TEXT_MAX_BYTES` 를 넘거나 UTF-8 이 아니면 200 + 상자, 파일·이슈가 없으면 404.
+    (code, html)."""
     import fileview
 
     def page(body, title="HANDOFF.md"):
         return ui.page(title, body, active="/issues")
 
-    if config.is_team():
-        return 404, page(ui.empty("없는 경로"))
     conn = tracker.connect()
     try:
         row = tracker.get(conn, iid)
@@ -3725,7 +3718,7 @@ def _lineage_card(token, row, chain, pcands=None, followup=True, req_entry="", s
     return ('<div class="card" id="lineage"><div class="card-head">'
             f'<span class="card-title">{ui.icon("account_tree")} 계보</span>'
             f'{depth}</div>'
-            + _chain_state_lines(state, iid=row["id"], raw=raw, team=config.is_team(), err=state_err,
+            + _chain_state_lines(state, iid=row["id"], raw=raw, err=state_err,
                                  act=not coord.is_coord(row), known=known)
             + f'{rows_html}{form}{parent_form}{reint_form}{req_entry}</div>')
 
@@ -4029,48 +4022,8 @@ def _composer(token, row, back, talk_line=""):
     return talk_line + composer_tabs(f"ctab{iid}", tabs)
 
 
-def _failed_launch(conn, iid):
-    """그 이슈의 가장 최근 `launch` 일이 `failed`·`refused` 이고 그 일 뒤로 뜬 세션 행이 없으면 그 일 행, 아니면 None
-    (이슈 #1267 T9). 팀 모드 몫이다 — 개인 모드 발사는 그 자리에서 결과를 받는다."""
-    r = conn.execute("SELECT id, executor_id, state, result, created, updated FROM work"
-                     " WHERE issue_id=? AND kind='launch' ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
-    if r is None or r["state"] not in ("failed", "refused"):
-        return None
-    if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>=?",
-                    (iid, r["created"])).fetchone():
-        return None
-    return dict(r)
-
-
-def _unattended_off_alert(eid):
-    """권한 확인 생략 발사를 그 실행기가 안 받을 때의 거절 상자(이슈 #1315) — 일은 넣지 않았다."""
-    return ui.alert("이 실행기는 권한 확인 생략 발사를 받지 않는다",
-                    f"실행기 {eid} 의 설정이 allow_skip_perms = false 다(팀원 실행기 기본값) — 실행기에 넣지 않았다",
-                    "「권한 확인 생략」 체크를 풀고 다시 발사하거나, 그 실행기 머신 ~/.watchdog/executor.toml 에 "
-                    "allow_skip_perms = true 를 넣고 실행기를 다시 띄운 뒤"
-                    f"({dispatch.EXECUTOR_RESTART_CMD}) 다시 발사해라")
-
-
-def _failed_launch_card(w):
-    """`_failed_launch` 행의 경고 카드 — 실패 시각·실행기·사유(`dispatch.launch_failure_reason`, 거절 코드는 사람 말과
-    고칠 길)·「다시 발사」 안내. 없으면 빈 값."""
-    if not w:
-        return ""
-    try:
-        result = json.loads(w["result"] or "{}")
-    except (TypeError, ValueError):
-        result = {}
-    return ui.alert("발사를 실행기가 거절했다" if w["state"] == "refused" else "발사가 실패했다",
-                    f"{w['updated']} · 실행기 {w['executor_id']} · 일 #{w['id']} — "
-                    f"{dispatch.launch_failure_reason(result)}",
-                    "세션은 뜨지 않았다 — 위 사유대로 고친 뒤 이 화면에서 다시 발사해라")
-
-
 def _registry_once():
-    """이슈 상세가 한 번 읽는 세션 등록부 — `(산 세션 행들, 못 읽은 사유)`. 팀 모드는 세션이 실행기 머신에 있어 콘솔의
-    등록부로 가를 수 없으니 `(None, "")` 이다(이슈 #1487 builder check 5). 못 읽으면 `(None, 사유)`."""
-    if config.is_team():
-        return None, ""
+    """이슈 상세가 한 번 읽는 세션 등록부 — `(산 세션 행들, 못 읽은 사유)`. 못 읽으면 `(None, 사유)`."""
     try:
         return sessguard.registry_rows(), ""
     except sessguard.RegistryError as e:
@@ -4195,8 +4148,6 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
         # 팀 콘솔로 옮긴 안내 행·옮겨 오지 않은 부모(이슈 #1165 A10) — 대응표가 없는 DB 는 둘 다 None 이다.
         moved_url = migrate.sealed_link(conn, iid) if row else None
         left_parent = migrate.unmoved_parent(conn, row) if row else None
-        # 실패한 팀 발사 일(이슈 #1267 T9) — 일만 넣고 「queued」 로 돌아온 발사가 실행기에서 실패해도 보이게.
-        launch_fail = _failed_launch(conn, iid) if row and config.is_team() else None
         # 머지 진행 띠(이슈 #1328 결정 3) — 머리 카드 브랜치 줄 아래. 요청이 없어도 빈 자리는 선다(30초마다 새 요청을
         # 보고 생기면 띠를 끼운다, `web/merge_band.js`). 못 읽어도 「머지 진행을 못 읽었다」 띠 하나로 접힌다.
         merge_slot = merge_band.issue_slot(conn, iid, place="head", token=token) if row else ""
@@ -4270,7 +4221,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
         next_line = ('<div class="nx-line none" id="launch" tabindex="-1" role="status"><p class="what">'
                      + ui.esc(f"지금 할 일을 읽지 못했다 — {type(e).__name__}") + '</p><div class="go"></div></div>')
     # 두 면 전환(이슈 #2245) — 머리 줄에 정보·대화 링크, 대화 쪽에 탭 상태 한 칸(`talkview.tab_state`, 기본 받는 세션의 지금
-    # 줄 종류). 등록부는 위에서 한 번 읽은 것을 그대로 넘긴다(못 읽었거나 팀 모드면 None). 30초마다 바꾸는 일은
+    # 줄 종류). 등록부는 위에서 한 번 읽은 것을 그대로 넘긴다(못 읽었으면 None). 30초마다 바꾸는 일은
     # `web/facetab.js`. 탭 상태 하나가 터져도 상세는 선다 — 칸만 비운다.
     import talkview                     # 늦은 import — talkview 가 issues 를 함수 안에서 부른다
     tab = ""
@@ -4553,7 +4504,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 첨부 카드(이슈 #70 4항) — 참고자료는 리포트(결과) 다음. 회차 카드 유무와
     # 무관하게 늘 그린다 — 첨부는 회차 소속이 아니라 이슈 전체의 참고자료라
     # 판정 화면(아래) 유무로 숨거나 나타나면 안 된다.
-    file_card = issue_file.render_card(token, row["id"], files)
+    file_card = issue_file_view.render_card(token, row["id"], files)
     # 채팅 카드(이슈 #596) — 전달분·구독 목록. google 플러그인의 조각(`issue.chat_card`, 판 G)이
     # `(카드, 빈 카드 이름)` 을 낸다. 이름이 있으면 아래 빈 카드 묶음으로 간다. 조각이 없으면(google
     # 을 끈 설치) 카드도 묶음 칸도 없다.
@@ -4622,7 +4573,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
             + _side_settings(token, row, back, projs, linked) + propose_card
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
-                        band + _failed_launch_card(launch_fail) + moved_note + head
+                        band + moved_note + head
                         + _chip_row(row, lead=req_card.chip(req_data))
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
@@ -5496,33 +5447,19 @@ def _record_finding_events(conn, iid, text):
         _record_coord_event(conn, n, "finding", lambda g=gist: g)
 
 
-def _token_owns_session(conn, me, id8):
-    """세션 토큰 주체가 그 세션을 만져도 되나 — 그 id8 의 귀속 실행기(`sessowner`)가 토큰의 실행기다(머지 전 리뷰 2회차
-    R2-C1, 정본 13절 실행기 사이 경계). 토큰의 id8 묶음(`dispatch._bind_session`)과 겹치는 심층 방어다."""
-    import sessowner
-    eid = getattr(me, "executor_id", "") or ""
-    return bool(eid) and sessowner.owner(conn, id8) == eid
-
-
 def handle_keep_session_api(iid, bg):
     """POST /api/issues/<N>/keep-session?bg=<id8> — 살려 둠(열린 결정 4, 하위 설계 2 의 6절). (코드, 응답 사전).
 
     그 이슈에 기록된 세션 행의 `keep` 칸을 켠다 — 자동 정리(`batch.sweep_finished`)가 이 칸을 보고 비켜 간다. 앞서
     닫기가 넣어 둔 늦춘 멈춤(`stop` 일, 아직 `queued`)도 `cancelled` 로 돌린다 — 옛 표식 파일이 이미 걸린 정지
-    예약을 끄던 것(이슈 #692)과 같은 약속이다. 기록에 없는 세션이면 409(아무것도 안 바꾼다). 세션 토큰은 제 세션만
-    살려 둔다(403) — 닫기의 `stop=`(M10)·이어달리기와 같은 선이다(머지 전 리뷰 Minor)."""
+    예약을 끄던 것(이슈 #692)과 같은 약속이다. 기록에 없는 세션이면 409(아무것도 안 바꾼다)."""
     if not claude_run.is_bg_id(bg):
         return 400, {"error": "bg id 꼴이 아니다"}
-    me = auth.current()
-    if getattr(me, "via", "") == "session" and bg != (getattr(me, "id8", "") or ""):
-        return 403, {"error": f"세션 토큰은 제 세션만 살려 둔다 — {bg} 은 이 토큰의 세션이 아니다"}
     try:
         conn = tracker.connect()
         try:
             if tracker.get(conn, iid) is None:
                 return 404, {"error": f"없는 이슈다: #{iid}"}
-            if getattr(me, "via", "") == "session" and not _token_owns_session(conn, me, bg):
-                return 403, {"error": f"세션 토큰은 제 실행기의 세션만 살려 둔다 — {bg} 은 다른 실행기의 세션이다"}
             kept, cancelled = _keep_session(conn, iid, bg)
             if not kept:
                 return 409, {"error": f"세션 {bg} 은 #{iid} 에 기록돼 있지 않다 — 살려 둠을 켜지 않았다"}
@@ -5673,8 +5610,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     **늦춘 멈춤(열린 결정 4, 이슈 #1159):** `stop=<id8>` 이 이 이슈에 기록된 세션이면 그 세션의 살려 둠 칸
     (`issue_session.keep`)을 끄고 `stop` 일을 `not_before=지금+120초` 로 넣어 응답에 `stop-work: #<일> <id8>` 한 줄을
     싣는다(못 넣으면 `stop-failed: <id8> <사유>`). 기록에 없는 세션이면 아무것도 넣지 않는다(#494 B6 — 대리·시험
-    닫기). 세션 토큰으로 온 닫기는 `stop` 이 그 토큰의 id8 일 때만 넣는다(형제 세션을 못 멈추게). 팀 모드는 닫힘마다 그 이슈의 세션 토큰을 10분 뒤에 죽인다(`sesstoken.closing`). 거절문의 CLI 경로는
-    `cli_bin_for` 다(세션 토큰이면 그 실행기의 `wd_bin`)."""
+    닫기). 거절문의 CLI 경로는 `cli_bin_for` 다."""
     bin_ = cli_bin_for(auth.current())
     try:
         conn = tracker.connect()
@@ -5939,10 +5875,6 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
             bgs = [r["bg_id"] for r in tracker.sessions_for(conn, iid)
                    if r["bg_id"]]
             stop_line = ""
-            me = auth.current()
-            if getattr(me, "via", "") == "session" and (stop != (getattr(me, "id8", "") or "")
-                                                         or not _token_owns_session(conn, me, stop)):
-                stop = ""               # 세션 토큰은 제 실행기의 제 세션만 멈춘다 — 형제 세션은 못 멈춘다(M10, R2-C1)
             if stop and claude_run.is_bg_id(stop) and stop in bgs:
                 # 옛 「살려 둬」를 먼저 걷는다 — 칸이 래치라 안 걷으면 자동 정리가 이 세션을 계속 비켜 간다.
                 conn.execute("UPDATE issue_session SET keep=0 WHERE issue_id=? AND bg_id=?", (iid, stop))
@@ -5951,9 +5883,6 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                     stop_line = f"\nstop-work: #{dispatch.schedule_stop(conn, stop, issue_id=iid)} {stop}"
                 except LookupError as e:
                     stop_line = f"\nstop-failed: {stop} {e}"
-            if config.is_team():
-                import sesstoken
-                sesstoken.closing(conn, iid)
             # 착지 안 한 머지 요청(이슈 #2006 판 2) — 닫힌 뒤에 되비추는 경고다. 거절 갈래는 위에서 이미 끝났다.
             # 이미 닫혔으니 경고를 못 만들어도 닫힘 응답(200)을 깨지 않는다 — 바깥 `except` 의 500 은 「저장 못 했다」다.
             try:
@@ -6306,10 +6235,10 @@ def _launch_reinterpret(conn, row):
     except sqlite3.Error:
         pass  # 가드 조회 실패로 발사를 막지 않는다 — 중복은 사람이 지울 수 있다
     try:
-        cwd, eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
+        cwd, _eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             reinterpret_prompt(row), f"i{iid}re{int(time.time())}",
-            cwd=cwd, model="opus", once=True, **({"executor": eid} if eid else {}))
+            cwd=cwd, model="opus", once=True)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -6430,10 +6359,10 @@ def _launch_milestone(conn, row):
     except sqlite3.Error:
         pass  # 가드 조회 실패로 발사를 막지 않는다(reinterpret 와 같은 판단)
     try:
-        cwd, eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
+        cwd, _eid = dispatch.launch_place(conn, row["id"], kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             milestone_prompt(row), f"i{iid}ms{int(time.time())}",
-            cwd=cwd, model=MILESTONE_MODEL, once=True, **({"executor": eid} if eid else {}))
+            cwd=cwd, model=MILESTONE_MODEL, once=True)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -7359,10 +7288,10 @@ def _launch_merge(conn, rows):
         pass  # 가드 조회 실패로 발사를 막지 않는다(재해석과 같은 판단)
     names = " ".join(f'#{r["id"]}' for r in rows)
     try:
-        cwd, eid = dispatch.launch_place(conn, None, kind="oneshot")
+        cwd, _eid = dispatch.launch_place(conn, None, kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             merge_prompt(rows), f"imrg{int(time.time())}",
-            cwd=cwd, model="opus", once=True, **({"executor": eid} if eid else {}))
+            cwd=cwd, model="opus", once=True)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -7505,10 +7434,10 @@ def _launch_owner_propose(conn, rows):
     except sqlite3.Error:
         pass  # 가드 조회 실패로 발사를 막지 않는다(재해석과 같은 판단)
     try:
-        cwd, eid = dispatch.launch_place(conn, None, kind="oneshot")
+        cwd, _eid = dispatch.launch_place(conn, None, kind="oneshot")
         _name, rc, out = dispatch.run_claude(
             owner_propose_prompt(rows), f"ownp{int(time.time())}",
-            cwd=cwd, model="opus", once=True, **({"executor": eid} if eid else {}))
+            cwd=cwd, model="opus", once=True)
     except Exception as e:  # noqa: BLE001 — ssh 경계, 원인 불문 화면으로 낸다
         return f"발사하지 못했다: {e or e.__class__.__name__}"
     if rc != 0:
@@ -8441,19 +8370,14 @@ def _row_user(row):
         return None
 
 
-# 사람 발사 자리 거절의 꼬리 안내 — 개인 모드 글자다. 팀 모드는 갈 실행기를 못 고른 거절(기본 실행기 없음)도 같은 자리로
-# 오는데(Task 14 M5), 거절 글이 빠진 것 하나를 말하므로 꼬리는 「뜨지 않았다」와 고칠 자리 `/setup` 링크다(이슈 #1267 T2).
+# 사람 발사 자리 거절의 꼬리 안내.
 _NO_PLACE_HINT = "세션은 뜨지 않았다 — 저장소를 등록한 뒤 다시 발사해라"
 
 
 def _no_place_alert(e):
-    """발사 자리 거절(`repos.NoLaunchRepo`) 카드. 개인 모드는 종전 그대로, 팀 모드는 고칠 자리 링크를 단다."""
+    """발사 자리 거절(`repos.NoLaunchRepo`) 카드."""
     reason = str(e) or e.__class__.__name__
-    if not config.is_team():
-        return ui.alert("발사를 거절했다", reason, _NO_PLACE_HINT)
-    return (ui.alert("발사를 거절했다", reason, "세션은 뜨지 않았다 — 고친 뒤 다시 발사해라")
-            + f'<p class="meta"><a href="{ui.base()}/setup">{ui.icon("arrow_right_alt")}'
-            ' 발사 준비 화면에서 고치기</a></p>')
+    return ui.alert("발사를 거절했다", reason, _NO_PLACE_HINT)
 
 
 def _migrate_hold_line(row):
@@ -8470,100 +8394,9 @@ def _migrate_hold_line(row):
     return ""
 
 
-def launch_blocked(conn, issue_id, caller=""):
-    """팀 모드 3.4 의 1겹(하위 설계 2) — 이 이슈에 새 `launch` 를 넣으면 안 되는 이유, 넣어도 되면 None.
-
-    ① 같은 이슈의 `launch` 일이 `queued`·`leased`·`started`·`uncertain` 이다(확인 불가는 「확인 불가 풀기」로
-    `cancelled` 가 돼야 풀린다). ② 맥박이 이 이슈의 산 세션을 보고하고 있다 — `live` 가 `false` 가 아닌 행
-    (`null` 「상태 모름」도 산 것으로 친다, 닫히는 쪽으로 틀린다). 그 세션의 실행기가 폐기됐거나 꺼짐(`offline`)
-    이면 그 행은 세지 않는다 — 꺼진 실행기의 낡은 행이 이슈를 영영 막지 않게(Task 6 carry). `caller`(인계를 부른
-    세션)는 세지 않는다. 판정은 콘솔 DB 만 본다 — 2겹은 실행기가 제 머신 등록부로 한다(`executor.check`)."""
-    r = conn.execute("SELECT id, state FROM work WHERE issue_id=? AND kind='launch'"
-                     " AND state IN ('queued','leased','started','uncertain') ORDER BY id DESC LIMIT 1",
-                     (issue_id,)).fetchone()
-    if r is not None:
-        what = "확인 불가(결과를 모른다 — 화면에서 「확인 불가 풀기」 뒤에 다시)" if r["state"] == "uncertain" \
-            else r["state"]
-        return f"이 이슈의 발사 일 #{r['id']} 이 {what} 다 — 같은 이슈에 발사를 둘 넣지 않는다"
-    import executor_api                 # 늦은 import — 팀 모드 판정에서만 쓴다
-    # 맥박 행의 이슈·id8 은 그 실행기가 보고한 일로 확인된 값뿐이다(`executor_api._verified_claim`). 그 위에 그 id8 의
-    # 귀속 실행기(`sessowner` — 처음 보고한 실행기)의 행만 센다 — 남의 실행기가 이 이슈의 id8 을 제 일의 결과로 적어
-    # 보내도, 옛 행이 남아 있어도 이 이슈의 발사를 막지 못한다(머지 전 리뷰 C1, 2회차 R2-C1).
-    now = tracker._now()
-    for s in conn.execute(
-            "SELECT s.id8, s.executor_id, s.data, e.last_beat, e.bye_at FROM session_status s"
-            " JOIN executor e ON e.id = s.executor_id"
-            " JOIN session_owner o ON o.id8 = s.id8 AND o.executor_id = s.executor_id"
-            " WHERE e.revoked_at='' AND s.id8<>'' AND (s.issue_id=? OR EXISTS("
-            "SELECT 1 FROM issue_session i WHERE i.issue_id=? AND i.bg_id=s.id8"
-            " AND i.executor_id IN ('', 'local', s.executor_id))) ORDER BY s.received DESC",
-            (issue_id, issue_id)).fetchall():
-        if caller and s["id8"] == caller:
-            continue
-        try:
-            data = json.loads(s["data"] or "{}")
-        except ValueError:
-            data = {}
-        if isinstance(data, dict) and data.get("live") is False:
-            continue
-        if executor_api.state_of(s, now) == "offline":
-            continue
-        return f"이 이슈에 산 세션이 있다 — {s['id8'] or '?'}(실행기 {s['executor_id']})"
-    return None
-
-
 def cli_bin_for(principal):
-    """서버 응답 글에 적을 CLI 경로 — 세션 토큰 요청이면 그 세션을 띄운 실행기가 `hello` 로 알린 `wd_bin`(팀원
-    머신 세션에 콘솔 머신 경로를 안내하지 않게, 이슈 #1159), 아니면 지금처럼 `config.CLI_BIN`."""
-    eid = getattr(principal, "executor_id", "") if getattr(principal, "via", "") == "session" else ""
-    if eid:
-        try:
-            conn = tracker.connect()
-            try:
-                r = conn.execute("SELECT hello FROM executor WHERE id=?", (eid,)).fetchone()
-            finally:
-                conn.close()
-            hello = json.loads((r["hello"] if r is not None else "") or "{}")
-        except (sqlite3.Error, ValueError):
-            hello = {}
-        wd_bin = hello.get("wd_bin") if isinstance(hello, dict) else ""
-        if isinstance(wd_bin, str) and wd_bin.strip():
-            return wd_bin.rstrip("/")
+    """서버 응답 글에 적을 CLI 경로 — `config.CLI_BIN`. `principal` 은 부르는 쪽 꼴을 지키려고 받기만 한다."""
     return config.CLI_BIN
-
-
-def _team_session_row(*, auto_next, ctx_max, model, effort, skip_perms, perm_mode, notify_flag, auto,
-                      user, lease_kind="", caller=""):
-    """팀 모드 발사의 `session_row`(`dispatch.run_claude`) — 보고가 닿은 뒤 `record_team_launch` 가 세션 행을 지을
-    값. 개인 모드에서 발사 직후 `tracker.add_session` 에 넘기던 그 값들이다."""
-    return {"auto_next": 1 if auto_next else 0, "ctx_max": int(ctx_max), "model": model or "",
-            "effort": effort or "", "skip_perms": 1 if skip_perms else 0, "perm_mode": perm_mode or "",
-            "notify": 1 if notify_flag else 0, "auto": bool(auto), "user": user,
-            "lease_kind": lease_kind or "", "caller": caller or ""}
-
-
-def record_team_launch(conn, row, id8, name):
-    """팀 모드 발사가 떴다는 보고가 콘솔에 닿았을 때(`dispatch._rec_launch`) — 개인 모드에서 발사 직후 하던 일을 한다:
-    이슈를 「진행」으로(`_mark_doing`), 세션 행(`tracker.add_session`, 실행기 칸은 그 일의 실행기), 인계 잠금
-    (`session_row` 에 인계가 실렸으면). 같은 (이슈, id8) 행이 이미 있으면 아무것도 안 한다(정산이 두 번 와도 행은
-    하나). 세션 id(sessionId)는 아직 모른다 — 맥박이 그 세션을 올리면 채운다(`executor_api._store_sessions`)."""
-    iid = row.get("issue_id")
-    meta = (row.get("payload") or {}).get("session_row") or {}
-    if iid is None or not isinstance(meta, dict):
-        return
-    if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=?", (iid, id8)).fetchone():
-        return
-    _mark_doing(conn, iid, auto=bool(meta.get("auto")))
-    user = meta.get("user")
-    tracker.add_session(conn, iid, name, "", id8,
-                        auto_next=meta.get("auto_next") or 0, ctx_max=meta.get("ctx_max") or 70,
-                        model=meta.get("model") or "", effort=meta.get("effort") or "",
-                        skip_perms=meta.get("skip_perms") or 0, perm_mode=meta.get("perm_mode") or "",
-                        notify=meta.get("notify") or 0, auto=bool(meta.get("auto")),
-                        user=user if isinstance(user, int) and not isinstance(user, bool) else None,
-                        executor_id=row["executor_id"])
-    if meta.get("lease_kind") and meta.get("caller"):
-        sessguard.open_lease(conn, iid, meta["lease_kind"], meta["caller"], id8)
 
 
 def _inherited_skip_perms(last, d):
@@ -8618,7 +8451,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     C5). ctx_max·model·effort 는 부모 세션 행(판에 정한 값이 없는 칸)에 값이 없거나(옛 행) 목록 밖일
     때만 `defaults.load(conn, "launch")` 로 떨어지고, auto_next 는 설정을 **안 본다**(last 승계뿐 — 사슬 중간에서
     설정 변경만으로 자동 사슬이 조용히 켜지는 경로를 만들지 않는다). cwd 는 세션 행에 없어 등록 저장소
-    자리다(`dispatch.launch_place` — 팀 모드는 고른 실행기의 묶음).
+    자리다(`dispatch.launch_place`).
 
     **skip_perms 는 발사분이 고른 값만 승계하고, 없으면 설정 `launch.skip_perms` 다**(이슈 #1892,
     `_inherited_skip_perms`). 발사분은 사람이 띄울 때 고른 행(`origin='launch'`)이나 그 값을 담은 옵션
@@ -8710,13 +8543,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 실패를 통과시켜 쉬는 세션 위로 둘째 세션이 떴다, #691).
     # 결과를 `why` 로 받지 않는다 — 이 함수의 인자 `why`(발사 사유)가 아래 반환 줄에
     # 쓰여, 덮으면 「launched · … ()」로 사유가 사라진다.
-    # 팀 모드는 콘솔 머신의 등록부를 보지 않는다 — 세션은 실행기 머신에 있다. 1겹 판정은 콘솔 DB 의 일·맥박
-    # (`launch_blocked`), 2겹은 실행기가 발사 직전 제 등록부로 한다(하위 설계 2 의 3.4).
-    if config.is_team():
-        blocked_by = launch_blocked(conn, new_id, caller=caller) or ""
-        cleared = not blocked_by
-    else:
-        cleared, blocked_by = sessguard.clear_for_launch(conn, new_id, caller)
+    cleared, blocked_by = sessguard.clear_for_launch(conn, new_id, caller)
     if not cleared:
         try:
             tracker.add_log(conn, new_id, f"[재발사 차단] {blocked_by[:180]}")
@@ -8726,8 +8553,6 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         # 태그를 유지한 채 tick 마다 다시 시도하므로, dedup 이 없으면 같은 막힘이 풀릴 때까지 폰이 되풀이 울린다.
         # 그 1건은 **폰에 닿은 것**이다(`dedup_sent_only`) — 개인 모드 기본은 게이트에 막힌 행도 「알렸다」로 쳐서,
         # 01:00 조용시간에 막힌 시도가 그날 아침 배너까지 먹는다. 원장엔 닿은 뒤의 것부터 `dedup` 으로 남는다.
-        # 팀 모드는 제 규칙(웹훅 없는 사람의 행도 「알렸다」)을 그대로 쓴다 — 닿은 것만 세면 웹훅 없는 사람 몫으로
-        # tick 마다 알림함 행이 하나씩 는다.
         try:
             notify.emit("launch_blocked",
                         f"⛔ 재발사 차단: #{new_id} {new_row['title']}",
@@ -8735,7 +8560,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                         url=f"{OPS_SVC_BASE}/issues/{new_id}", prio=4,
                         issue_id=new_id, tags=["no_entry"],
                         dedup=f"relaunch_block:{new_id}:{tracker._now()[:10]}",
-                        dedup_sent_only=not config.is_team())
+                        dedup_sent_only=True)
         except Exception:  # noqa: BLE001
             pass
         return f"launch-blocked: {blocked_by[:160]} (발사는 관제소에서)"
@@ -8772,7 +8597,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                         url=f"{OPS_SVC_BASE}/issues/{new_id}", prio=4,
                         issue_id=new_id, tags=["no_entry"],
                         dedup=f"preflight_block:{new_id}:{tracker._now()[:10]}",
-                        dedup_sent_only=not config.is_team())
+                        dedup_sent_only=True)
         except Exception:  # noqa: BLE001
             pass
         return (f"launch-blocked: 프리플라이트 실패 — {pf_fail[:160]} "
@@ -8837,7 +8662,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 아래 `except` 로 흘리면 「세션은 떠 있을 수도 있다」고 거짓말한다. 알림은 재발사·프리플라이트 차단과 같은 자리
     # (`launch_blocked`) — 그 줄을 받은 `_spawn_notify` 는 다시 안 보낸다.
     try:
-        launch_dir, launch_eid = dispatch.launch_place(conn, new_id)
+        launch_dir, _eid = dispatch.launch_place(conn, new_id)
     except repos.NoLaunchRepo as e:
         reason = str(e) or e.__class__.__name__
         try:
@@ -8851,7 +8676,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                         url=f"{OPS_SVC_BASE}/issues/{new_id}", prio=4,
                         issue_id=new_id, tags=["no_entry"],
                         dedup=f"launch_place_block:{new_id}:{tracker._now()[:10]}",
-                        dedup_sent_only=not config.is_team())
+                        dedup_sent_only=True)
         except Exception:  # noqa: BLE001
             pass
         return f"launch-blocked: {reason[:160]} (저장소를 등록한 뒤 발사는 관제소에서)"
@@ -8867,14 +8692,6 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         display = _session_display(conn, new_id, new_row["title"])
     except sqlite3.Error as e:
         return f"launch-failed: 세션 이름을 못 지었다 — {e} (발사 안 함)"
-    # 팀 모드는 보고가 닿은 뒤 세션 행을 짓는다(`record_team_launch`) — 그때 쓸 값을 실어 보낸다.
-    team_row = None
-    if config.is_team():
-        team_row = _team_session_row(
-            auto_next=auto_next, ctx_max=ctx, model=model, effort=effort, skip_perms=skip_perms,
-            perm_mode=perm_mode, notify_flag=notify_flag, auto=True,
-            user=prev_user if prev_user is not None else tracker.src_user_now(),
-            lease_kind=lease_kind if caller else "", caller=caller)
     try:
         with tracker.src_user_scope(prev_user):
             name, rc, launch_out = dispatch.run_claude(
@@ -8883,16 +8700,10 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                 model=None if model == "-" else model, once=False,
                 display=display,
                 effort=None if effort == "-" else effort,
-                skip_perms=bool(skip_perms), perm_mode=perm_mode or None,
-                **({"session_row": team_row} if team_row else {}),
-                **({"executor": launch_eid} if launch_eid else {}))
+                skip_perms=bool(skip_perms), perm_mode=perm_mode or None)
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
         return (f"launch-failed: {e or e.__class__.__name__} — 후속 이슈는 "
                 "등록됐다, 세션은 떠 있을 수도 있다(시스템 탭 확인)")
-    if rc == 0 and dispatch.is_queued(launch_out):
-        # 팀 모드 — 실행기에 넣었다(하위 설계 2 의 3.7). 「진행」 전이·세션 행·인계 잠금은 떴다는 보고가 닿을 때다.
-        _log_preset_launch(conn, new_id, ptail)
-        return f"launched · {launch_out} ({why}){ptail}{wtail}"
     bg_id = claude_run.parse_bg_id(launch_out) if rc == 0 else ""
     if not bg_id:
         return (f"launch-failed: rc={rc} {(launch_out or '').strip()}"
@@ -9678,9 +9489,7 @@ def handle_spawn_api(iid, caller_sid):
                 _spawn_record(conn, row, line)
                 return 200, line
             cap = _spawn_cap(conn)
-            # 팀 모드는 상한에 그 실행기의 빈 자리도 본다(하위 설계 2 의 3.7 — 실행기마다 센다).
-            if (_spawn_live_count(conn, _launch_agents()) >= cap
-                    or (config.is_team() and team_slot_full(conn, iid))):
+            if _spawn_live_count(conn, _launch_agents()) >= cap:
                 tracker.add_issue_tag(conn, iid, SPAWN_TAG)
                 tracker.add_issue_tag(conn, iid, tracker.WAIT_SLOT_TAG)
                 line = (f"wait:slot — 판 밖 발사 동시 상한 {cap} — 자리가 "
@@ -9948,54 +9757,11 @@ def _launch_agents():
     어떻게 다룰지는 부르는 쪽이 정한다. 승인 대기열 발사(`_live_claude_active_count`
     → `launch_ready_now`·`batch.fill_launch_queue`, 이슈 #914)는 세션 수를 모르면
     안 띄운다(fail-closed). 판 밖 발사의 동시 상한(`_spawn_live_count`)만 모르면
-    띄운다(fail-open).
-
-    팀 모드(이슈 #1159)는 콘솔 머신에 세션이 없다 — 맥박이 올린 산 세션(`_team_agents`)을 같은 꼴로 돌려준다."""
-    if config.is_team():
-        return _team_agents()
+    띄운다(fail-open)."""
     try:
         return {a["id"]: a for a in dispatch.agents()}
     except Exception:  # noqa: BLE001 — 검사가 발사를 죽이면 본말전도
         return None
-
-
-def _team_agents():
-    """팀 모드의 `_launch_agents` — {id8: {"id","sid","state"}}. 맥박이 끝남(`live: false`)을 확인하지 않은 세션은 모두
-    산 것으로 센다 — `live: null`(상태 모름)과 꺼진 실행기의 세션도 든다(`_live_claude_active_count` 의 「모르면 센 척하지
-    않는다」, fail-closed — 꺼진 실행기의 세션은 그 머신에서 아직 돌 수 있다). 폐기된 실행기의 행은 안 센다(폐기가
-    그 자리를 푸는 길이다). `state` 는 막힘이면 `blocked`, 아니면 `working`(`_LIVE_RANK` 의 두 값). 콘솔 DB 를 못 읽으면
-    None(모름)."""
-    try:
-        conn = tracker.connect()
-        try:
-            rows = conn.execute("SELECT s.sid, s.id8, s.data FROM session_status s"
-                                " JOIN executor e ON e.id = s.executor_id WHERE e.revoked_at=''").fetchall()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    out = {}
-    for r in rows:
-        try:
-            d = json.loads(r["data"] or "{}")
-        except ValueError:
-            d = {}
-        d = d if isinstance(d, dict) else {}
-        if d.get("live") is False or not r["id8"]:
-            continue
-        out[r["id8"]] = {"id": r["id8"], "sid": r["sid"],
-                         "state": "blocked" if d.get("tempo") == "blocked" else "working"}
-    return out
-
-
-def team_slot_full(conn, iid):
-    """팀 모드 `wait:slot` 판정(하위 설계 2 의 3.7) — 이 이슈의 발사가 갈 실행기에 빈 자리가 없나(`work.executor_full`).
-    갈 실행기를 못 고르면 False — 발사가 그 사유로 거절된다(자리를 기다려도 풀리지 않는다)."""
-    try:
-        eid = work.route(conn, "launch", issue_id=iid, principal=auth.current())
-    except (LookupError, PermissionError):
-        return False
-    return work.executor_full(conn, eid)
 
 
 def live_sessions_of(conn, iid, agents):
@@ -10330,7 +10096,7 @@ def _guard_page(iid, row, form, v, origin=None, note=""):
     elif v.lease:
         cards += card("인계 중", f'<p class="meta">{ui.esc(v.reason)}</p>')
     elif v.reason:
-        # 팀 모드 1겹(`launch_blocked`) — 사유 한 줄뿐이다(개인 모드 `check_start` 의 거절은 위 셋 가운데 하나다).
+        # 위 셋에 들지 않는 거절 — 사유 한 줄뿐이다.
         cards += card("띄우기를 막았다 — 아무것도 띄우지 않았다", f'<p class="meta">{ui.esc(v.reason)}</p>')
     cards += _back_card(iid, back_href, back_label)
     return ui.page(f"{noun} #{iid} 발사 거절", cards, active=active)
@@ -10343,21 +10109,18 @@ LAUNCH_MAYBE_TAIL = " · 떠 있을 수도 있다"
 # 발사 자리 거절(`repos.NoLaunchRepo`)의 실패 줄 머리 — 머리 줄 실패 줄이 이 머리로 고칠 자리 안내를 붙인다
 NO_PLACE_REASON = "띄울 자리가 없다"
 # 한 번 누름이 머리 줄로 실어 보내는 까닭 값(`look=`) — 렌더 한 번에만 쓰는 쿼리이고 저장하지 않는다.
-LOOKS = ("live", "busy", "pf", "notnext", "lease", "regerr", "stopfail", "queued")
-# 팀 모드 1겹(`launch_blocked`)의 거절 가운데 발사 일 대기·진행 갈래의 머리 — 나머지(산 세션)와 `look=` 이 갈린다.
-_TEAM_WORK_BLOCK = "이 이슈의 발사 일"
+LOOKS = ("live", "busy", "pf", "notnext", "lease", "regerr", "stopfail")
 _PF_WORDS = {"unreach": "닿지 않는 자원", "blocked": "선행 미완"}
 
 
 class LaunchResult(NamedTuple):
-    """`_launch_core` 의 답 — `kind` 는 `ok`(떴다·실행기에 넣었다), `fail`(시도했는데 실패), `refuse`(띄우기 앞에서
+    """`_launch_core` 의 답 — `kind` 는 `ok`(떴다), `fail`(시도했는데 실패), `refuse`(띄우기 앞에서
     거절, 아무것도 안 떴다) 셋이다. `_quick_launch` 만 넷째 `confirm`(접이 제출이 그려지지 않은 경고를 만나 띄우지
-    않았다 — `html` 은 고친 값을 되싣는 발사 전 확인 화면)을 낸다. `bg` 는 뜬 세션 id8(팀 모드에서 넣기만 했으면 빈 값이고 `queued`), `code` 는 옛
+    않았다 — `html` 은 고친 값을 되싣는 발사 전 확인 화면)을 낸다. `bg` 는 뜬 세션 id8, `code` 는 옛
     화면 길의 상태 코드, `reason` 은 로그 한 줄에 실을 사유, `maybe` 는 세션이 떠 있을 수도 있는 실패, `html` 은
     옛 화면 길이 `_back_card` 앞에 놓는 알림 상자다."""
     kind: str
     bg: str = ""
-    queued: bool = False
     code: int = 200
     reason: str = ""
     maybe: bool = False
@@ -10409,23 +10172,12 @@ def _launch_core(conn, iid, row, opts, prompt):
     seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
     # 발사 자리 거절은 `run_claude` 앞이다 — 아무것도 안 떴다. 「떠 있을 수도 있다」로 흘리지 않는다.
     try:
-        launch_dir, launch_eid = dispatch.launch_place(conn, iid)
+        launch_dir, _eid = dispatch.launch_place(conn, iid)
     except repos.NoLaunchRepo as e:
         return LaunchResult("refuse", code=409, html=_no_place_alert(e),
                             reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
-    # 무인 발사를 안 받는 실행기에 권한 확인 생략을 넣으면 실행기가 `unattended-off` 로 거절한다 — 콘솔이 그 실행기
-    # hello 로 같은 값을 알고 있으니 넣기 전에 사람 말로 먼저 거절한다(이슈 #1315).
-    if launch_eid and skip_perms and not dispatch.executor_allows_unattended(conn, launch_eid):
-        return LaunchResult("refuse", code=409, html=_unattended_off_alert(launch_eid),
-                            reason=f"실행기 {launch_eid} 가 권한 확인 생략 세션을 받지 않는다")
     # 이름은 발사 `try` 앞에서 짓는다 — DB 조회 실패를 「떠 있을 수도 있다」로 흘리지 않는다.
     display = _session_display(conn, iid, row["title"])
-    team_row = None
-    if config.is_team():
-        team_row = _team_session_row(
-            auto_next=auto_next, ctx_max=ctx_max, model=model, effort=effort,
-            skip_perms=skip_perms, perm_mode=perm_mode, notify_flag=notify_flag,
-            auto=False, user=tracker.src_user_now())
     try:
         name, rc, out = dispatch.run_claude(
             prompt, seq,
@@ -10433,9 +10185,7 @@ def _launch_core(conn, iid, row, opts, prompt):
             model=None if model == "-" else model, once=False,
             display=display,
             effort=None if effort == "-" else effort,
-            skip_perms=bool(skip_perms), perm_mode=perm_mode or None,
-            **({"session_row": team_row} if team_row else {}),
-            **({"executor": launch_eid} if launch_eid else {}))
+            skip_perms=bool(skip_perms), perm_mode=perm_mode or None)
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
         detail = str(e) or e.__class__.__name__
         return LaunchResult("fail", code=500, maybe=True,
@@ -10446,10 +10196,6 @@ def _launch_core(conn, iid, row, opts, prompt):
         return LaunchResult("fail", code=502,
                             reason=f"띄우지 못했다(rc={rc}) — {_one_line(out) or '출력 없음'}",
                             html=ui.alert("발사 실패", out or f"rc={rc}", "ssh·wrapper 상태를 확인해라"))
-    if dispatch.is_queued(out):
-        # 팀 모드(하위 설계 2 의 3.7) — 실행기에 넣었다. 「진행」 전이와 세션 행은 떴다는 보고가 콘솔에 닿을 때
-        # 기록 몫이 한다(`record_team_launch`). 화면은 상세로 — 대기 일은 상세의 일 줄이 보여 준다.
-        return LaunchResult("ok", queued=True)
     bg_id = claude_run.parse_bg_id(out)
     if not bg_id:
         return LaunchResult("fail", code=502, maybe=True,
@@ -10506,14 +10252,14 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
     다음 회차 판정 뒤)가 같이 부른다. 옮기는 중·조정 이슈·조각 거절은 부르는 쪽 몫이다.
 
     - 지금 상태를 보면 아는 까닭은 띄우지 않고 머리 줄로 302 한다(`look=`, 결정 19 첫째). 산 세션은 `live`(「멈추고」
-      사이 일을 다시 시작했으면 `busy`), 인계 잠금 `lease`, 등록부 조회 실패 `regerr`, 정지 실패 `stopfail`, 팀 모드
-      발사 일 대기·진행 `queued`(맥박의 산 세션은 `live`), 그려지지 않은 경고 `pf`.
+      사이 일을 다시 시작했으면 `busy`), 인계 잠금 `lease`, 등록부 조회 실패 `regerr`, 정지 실패 `stopfail`,
+      그려지지 않은 경고 `pf`.
     - 경고는 닿지 않는 자원·선행 미완 둘만 보고(판 짜기 권함은 안 본다), `pf_seen`(쉼표 목록)에
       없는 종류가 서면 `pf` 다. `pf_force` 는 경고를 건너뛴다(산 세션 가드는 못 건너뛴다).
     - `stop_first` 면 정지 **앞에서** 경고를 한 번 잰다(builder check 3) — 그려지지 않은 경고가 있으면 멈추지 않는다.
       정지한 뒤에는 띄우기 직전에 다시 재고, 거기서 새 경고가 서면 실패 길이다(세션은 이미 멈췄다).
     - 띄우다 실패하면 `[띄우기 실패]` 로그를 남기고 머리 줄(`#launch`)로 302 한다(결정 19 둘째).
-    - 성공은 `detail_loc` 에 `launched=<bg8>`, 팀 모드에서 실행기에 넣기만 했으면 `detail_loc` 그대로다.
+    - 성공은 `detail_loc` 에 `launched=<bg8>` 다.
 
     - `fold_form`: 「옵션 바꿔 띄우기」 접이에서 온 제출의 폼(`fold=1`). 띄우기 앞에서 그려지지 않은 경고를 만나면
       머리 줄 302 대신 그 폼 값을 되싣는 발사 전 확인 화면을 `LaunchResult("confirm", html=…)` 로 돌려준다 — 302 로
@@ -10544,26 +10290,20 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
                                          html=_preflight_page(iid, row, fold_form, pf=got, quick=True))
         return look("pf", 200)
 
-    team = config.is_team()
     pf = None
     did_stop = False
-    if stop_first and not team and not pf_force:
+    if stop_first and not pf_force:
         pf = measure()
         if any(k not in seen for k in preflight_shown(pf)):
             return unseen_warning(pf)
-    if team:
-        why = launch_blocked(conn, iid)
-        if why:
-            return look("queued" if why.startswith(_TEAM_WORK_BLOCK) else "live")
-    else:
-        if stop_first:
-            stopped, _why, kind = _stop_with_look(conn, iid)
-            if not stopped:
-                return look(kind)
-            did_stop = kind == "stopped"
-        guard = sessguard.check_start(conn, iid)
-        if not guard.ok:
-            return look(_guard_look(guard, stop_first))
+    if stop_first:
+        stopped, _why, kind = _stop_with_look(conn, iid)
+        if not stopped:
+            return look(kind)
+        did_stop = kind == "stopped"
+    guard = sessguard.check_start(conn, iid)
+    if not guard.ok:
+        return look(_guard_look(guard, stop_first))
     if not pf_force:
         if pf is None or did_stop:
             pf = measure()
@@ -10582,7 +10322,7 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
 
 
 class NewLaunch(NamedTuple):
-    """`launch_new` 의 답 — `launched` 떴나(팀 모드에서 실행기에 넣었으면 참), `loc` 은 사람이 갈 자리(떴으면 대화 면
+    """`launch_new` 의 답 — `launched` 떴나, `loc` 은 사람이 갈 자리(떴으면 대화 면
     `/issues/<N>/talk`, 아니면 그 이슈 머리 줄 — `look=` 을 싣는다), `why` 는 띄우지 않은 까닭 한 줄, `bg` 는 뜬 세션 id8."""
     launched: bool
     loc: str
@@ -10678,7 +10418,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
     공장값 opus·'-'·'-'·70)으로 떨어진다. skip_perms·notify 는
     설정과 무관하게 명시 체크("1")만 켠다(이슈 #45) — 설정은 폼의 초기 체크
     상태만 정한다. 「자동 이어발사」 칸은 없다(이슈 #1481) — 넘기는 세 길이 그 값을
-    안 보므로 발사 행의 `auto_next` 는 0 으로 박힌다(컬럼은 남는다). cwd 는 폼 필드가 아니라 등록 저장소 자리다(`dispatch.launch_place` — 팀 모드는 고른 실행기의 묶음).
+    안 보므로 발사 행의 `auto_next` 는 0 으로 박힌다(컬럼은 남는다). cwd 는 폼 필드가 아니라 등록 저장소 자리다(`dispatch.launch_place`).
     seq=`i<iid>x<회차>`(회차 = 그 이슈의
     기존 issue_session 행 수 + 1 — 재발사도 라벨이 안 겹친다) ·
     display=`#N [R-k/n ]K회 <이슈 제목>`(R=사슬 출발 번호, #1225)(`_session_display`, 최종 이름 40자, claude --name —
@@ -10860,15 +10600,9 @@ def handle_session_launch(iid, form, preflight_origin=None):
                     return 200, res.html, ""
                 return code, "", loc
             stopped, note = True, ""
-            if config.is_team():
-                # 팀 모드 — 세션은 실행기 머신에 있다. 1겹은 콘솔 DB(일·맥박), 2겹은 실행기의 등록부(3.4).
-                # 「멈추고 다시 띄우기」 단추는 산 세션 행(`live`)이 있을 때만 그려지므로 여기서는 나오지 않는다.
-                why = launch_blocked(conn, iid)
-                guard = sessguard.Verdict(not why, why or "")
-            else:
-                if _f(form, "stop_first") == "1":
-                    stopped, note = _stop_for_manual(conn, iid)
-                guard = sessguard.check_start(conn, iid)
+            if _f(form, "stop_first") == "1":
+                stopped, note = _stop_for_manual(conn, iid)
+            guard = sessguard.check_start(conn, iid)
             if not stopped or not guard.ok:
                 return 409, _guard_page(iid, row, form, guard,
                                         origin=preflight_origin, note=note), ""
@@ -10887,8 +10621,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
     except sqlite3.Error as e:
         return _db_fail(e)
     # 성공 확인은 상세의 새 세션 행이 한다. back 은 상세 URL 에 실어(spec 1-5) 거기서
-    # [다음으로]·저장이 원래 목록(필터 포함)으로 돌아가게 한다 — 없으면 종전과 같다. 팀 모드에서 실행기에
-    # 넣은 성공(`dispatch.is_queued`)도 같다 — 대기 일은 상세의 일 줄이 보여 준다.
+    # [다음으로]·저장이 원래 목록(필터 포함)으로 돌아가게 한다 — 없으면 종전과 같다.
     return 200, "", detail_loc(iid, safe_back(_f(form, "back")))
 
 
@@ -11615,8 +11348,8 @@ def handle_relay_api(phase, caller, new=""):
       남긴다 — 옛 세대가 멎을 때까지 그 이슈의 다른 시작·깨움이 거절된다. 정지 확인과 잠금 닫기는
       `sessguard.resolve_leases`(tick.py 5분 점검·`check_start`) 몫이다.
 
-    `permit` 의 200 답은 `issues`(묶인 이슈 — 주 이슈 먼저, `tracker.issues_of_session` 순서)와 `team`(팀 모드인가)도
-    싣는다 — handoff-relay 는 DB 를 열지 않으므로(이슈 #1159 Task 12) 이 답으로 주 이슈와 모드를 안다.
+    `permit` 의 200 답은 `issues`(묶인 이슈 — 주 이슈 먼저, `tracker.issues_of_session` 순서)와 `team`(늘 거짓 — 팀 모드는
+    걷혔고 handoff-relay 가 bool 을 기다린다)도 싣는다 — handoff-relay 는 DB 를 열지 않으므로(이슈 #1159 Task 12) 이 답으로 주 이슈를 안다.
 
     단계를 모르거나 id 가 bg 꼴(`claude_run.is_bg_id`)이 아니면 400, DB 오류는 500 이다."""
     if phase not in ("permit", "lease"):
@@ -11639,7 +11372,7 @@ def handle_relay_api(phase, caller, new=""):
                         or any(coord.is_coord(tracker.get(conn, i)) for i in iids)):
                     return 409, {"ok": False, "msg": "refused: 이슈 조정자는 coord-handover 로 "
                                                      "넘긴다 — handoff-relay 는 쓰지 않는다"}
-                seen = {"issues": iids, "team": config.is_team()}
+                seen = {"issues": iids, "team": False}      # 옛 handoff-relay 가 bool 을 기다린다 — 팀 모드는 없다
                 if not iids:
                     return 200, {"ok": True, "msg": "ok: 묶인 이슈 없음", **seen}
                 for iid in iids:
@@ -11721,102 +11454,8 @@ def relay_inherit(conn, old, new):
 RELAY_DELAY_MAX = 3600      # 늦춘 정지 상한(초) — relay `--delay` 는 사람이 친다
 
 
-def _relay_options(conn, iid, old, *, model="", effort=""):
-    """팀 모드 이어달리기의 발사 옵션 — 옛 세대의 세션 행에서 물려받는다(옛 relay 가 `respawnFlags` 로 모델·권한
-    모드를 이었던 것과 같은 뜻). 손 지정(`model`·`effort`)이 목록 안이면 그것이 이긴다. 행이 없거나 붙인 행(옵션
-    없음)이면 `/settings` 의 `launch.*` 기본값이다. 권한 모드(plan)·권한 생략은 같은 이슈의 연속이라 잇는다."""
-    d = defaults.load(conn, "launch")
-    last = None
-    if iid:
-        last = conn.execute("SELECT * FROM issue_session WHERE issue_id=? AND bg_id=? ORDER BY id DESC LIMIT 1",
-                            (iid, old)).fetchone()
-    last = dict(last) if last is not None else {}
-    model = model if model in SESSION_MODELS else (last.get("model") or d["launch.model"])
-    if model not in SESSION_MODELS:
-        model = d["launch.model"]
-    effort = effort if effort in SESSION_EFFORTS else (last.get("effort") or d["launch.effort"])
-    if effort not in SESSION_EFFORTS:
-        effort = d["launch.effort"]
-    perm = last.get("perm_mode") if last.get("perm_mode") in claude_run.PERM_MODES else ""
-    user = last.get("user_id")
-    return {"ctx_max": parse_ctx(last.get("ctx_max"), default=d["launch.ctx_max"]), "model": model,
-            "effort": effort, "skip_perms": 0 if perm else (1 if last.get("skip_perms") else 0), "perm_mode": perm,
-            "notify": 1 if last.get("notify", d["launch.notify"]) else 0,
-            "auto_next": 1 if last.get("auto_next") else 0,
-            "user": user if isinstance(user, int) and not isinstance(user, bool) else None}
-
-
-def _relay_executor(conn, old):
-    """팀 모드 이어달리기가 갈 실행기 — 옛 세대의 실행기(brief 「옛 세션의 실행기」). 새 세대 `launch` 와 늦춘 `stop`
-    이 둘 다 여기로 간다(`stop` 은 발사가 간 실행기에 넣는다, `record_relay_launch`). 맥박·세션 행이 먼저
-    (`dispatch._session_target`)이고, 모르면 부른 세션 토큰의 실행기다(토큰은 제 세대만 잇는다 — 그 토큰의 실행기가
-    곧 옛 세대의 실행기다. 첫 맥박 전의 세대). 사람이 불렀으면 그 실행기를 그 사람이 쓸 수 있어야 한다(Ruling I2,
-    `work._usable_by` — 아니면 `PermissionError`). 세션 토큰이 제 세션을 잇는 길(`handle_relay_issue_api` 가 제 세대만
-    통과시킨다)은 그 검사를 건너뛴다 — 그 세션은 이미 그 실행기에서 돌고 있어 새 권한이 아니다(배치 세션처럼 토큰 주인이
-    클로드 행이어도 이어달린다, Task 12 Ruling). 끝내 모르면 `LookupError` — 사람의 기본 실행기로 가면 다른 머신에서
-    새 세대가 뜨고 stop 은 옛 세대에 닿지 못한다."""
-    me = auth.current()
-    try:
-        eid, _issue = dispatch._session_target(conn, id8=old)
-    except LookupError:
-        eid = work._live_executor(conn, getattr(me, "executor_id", "")) if getattr(me, "via", "") == "session" else ""
-        if not eid:
-            raise
-    if getattr(me, "via", "") == "session":
-        # 「그 세션은 이미 그 실행기에서 돈다」를 글자 그대로 — 옛 세대의 귀속 실행기가 토큰의 실행기일 때만(R2-C1)
-        if eid != getattr(me, "executor_id", ""):
-            raise PermissionError(f"세션 토큰은 제 실행기의 세션만 잇는다 — {old} 는 실행기 {eid} 의 세션이다")
-        return eid
-    return work._usable_by(conn, me, "launch", eid)
-
-
-def _relay_enqueue(conn, iid, old, bound, f, *, stop, delay):
-    """팀 모드 — 옛 세대의 실행기(`_relay_executor`)에 새 세대 `launch` 를 넣는다(하위 설계 2 의 8절·3.5 「이어달리기」).
-    `cwd` 는 옛 워크트리(실행기가 3.1 의 등록 저장소 규칙으로 잰다), 발사 옵션은 옛 세대에서 물려받는다
-    (`_relay_options`). 1겹 중복 방지(`launch_blocked`, 부른 세대는 빼고)는 `dispatch.run_claude` 가 한다 — 갈 실행기는
-    `work.route` 가 아니라 여기서 고정한다(사람의 기본 실행기로 새지 않게).
-    다른 묶인 이슈 잇기·잠금·늦춘 정지는 떴다는 보고가 닿을 때다(`record_relay_launch`) — 새 세대가 안 뜨면 옛 세대를
-    멈추지 않는다. (code, dict)."""
-    cwd, prompt, name = f("cwd"), f("prompt", strip=False), f("name")[:40].strip()
-    if not cwd.startswith("/"):
-        return 400, {"ok": False, "msg": f"bad: cwd 는 절대 경로다 — {cwd[:80]!r}"}
-    if not prompt.strip():
-        return 400, {"ok": False, "msg": "bad: 프롬프트가 없다(팀 모드는 관제소가 새 세대를 넣는다)"}
-    try:
-        eid = _relay_executor(conn, old)
-    except LookupError as e:
-        return 409, {"ok": False, "msg": f"refused: {e}"}
-    except PermissionError as e:
-        return 403, {"ok": False, "msg": f"refused: {e}"}
-    o = _relay_options(conn, iid, old, model=f("model"), effort=f("effort"))
-    seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}" if iid else str(int(time.time()))
-    row = _team_session_row(auto_next=o["auto_next"], ctx_max=o["ctx_max"], model=o["model"], effort=o["effort"],
-                            skip_perms=o["skip_perms"], perm_mode=o["perm_mode"], notify_flag=o["notify"],
-                            auto=True, user=o["user"], lease_kind="relay" if iid else "", caller=old)
-    row["relay"] = {"old": old, "also": bound[1:], "stop": stop, "delay": delay}
-    _label, rc, out = dispatch.run_claude(
-        prompt_pieces.protect(prompt), seq, cwd=cwd, model=None if o["model"] == "-" else o["model"], once=False,
-        display=name, effort=None if o["effort"] == "-" else o["effort"], skip_perms=bool(o["skip_perms"]),
-        perm_mode=o["perm_mode"] or None, session_row=row, executor=eid)
-    if rc != 0 or not dispatch.is_queued(out):
-        return 409, {"ok": False, "msg": " ".join(str(out or f"rc={rc}").split())[:200]}
-    also = ", ".join(f"#{i}" for i in bound[1:])
-    if iid:
-        inherit = f"#{iid} 는 발사 보고 때 세션 행" + (f", {also} 는 inherit 로 잇는다" if also else "")
-    else:
-        inherit = "앞 세션이 묶인 열린 이슈 없음"
-    lines = [f"발사    {out} — 실행기가 띄우면 새 세션 id 가 관제소 이슈 화면에 보인다",
-             f"원장    발사 보고 때 등재({out})",
-             f"승계    {inherit}",
-             "잠금    " + (f"발사 보고 때 {len(bound)}건 남김" if bound else "해당 없음")]
-    if stop:
-        lines.append(f"정지    새 세대가 떴다는 보고가 오면 그때부터 {delay}초 뒤 옛 세션 {old} 자동 정지(새 세션이 "
-                     "살아 있을 때만) — 그 전에 보고를 끝내라")
-    return 200, {"ok": True, "lines": lines, "work": int(out[len(dispatch.QUEUED):])}
-
-
 def _relay_record(conn, iid, old, new, bound, *, stop, delay):
-    """개인 모드 — relay 가 이 머신에서 띄운 새 세대를 기록한다. 원장 → 승계 → 인계 잠금 → 늦춘 정지 순(옛 relay
+    """relay 가 이 머신에서 띄운 새 세대를 기록한다. 원장 → 승계 → 인계 잠금 → 늦춘 정지 순(옛 relay
     순서 그대로). 늦춘 정지는 내장 실행기의 `stop` 일(`not_before`)이고 콘솔의 대기 일 고리가 돈다 — 새 세대가 살아
     있을 때만 멈춘다(`if_alive`). 줄 목록."""
     lines = [f"원장    {_relay_ledger(conn, old, new)}", f"승계    {relay_inherit(conn, old, new)[1]}"]
@@ -11838,17 +11477,15 @@ def _relay_record(conn, iid, old, new, bound, *, stop, delay):
 
 
 def handle_relay_issue_api(iid, form):
-    """`POST /api/issues/<N>/relay` — handoff-relay 의 이어달리기(이슈 #1159 Task 12, 열린 결정 5 — 두 모드 모두).
+    """`POST /api/issues/<N>/relay` — handoff-relay 의 이어달리기(이슈 #1159 Task 12, 열린 결정 5).
     relay 는 DB 를 열지 않는다(하위 설계 2 의 8절) — 옛 relay 가 직접 하던 원장 적기·이슈 이어받기·묶인 이슈 찾기를
     여기서 한다. `bin/relay-guard relay` 가 부른다. (code, dict) — 200 이면 `lines`(relay 가 그대로 찍는 줄)다.
 
-    폼: `old_id8`(필수) · `old_sid`(있으면 앞 여덟 자가 `old_id8`) · `new_id8`(개인 모드 필수 — relay 가 띄운 새 세대,
-    팀 모드는 싣지 않는다) · `cwd`·`prompt`·`name`·`model`·`effort`(팀 모드 발사) · `delay`(늦춘 정지 초) · `stop`(1 이면
+    폼: `old_id8`(필수) · `old_sid`(있으면 앞 여덟 자가 `old_id8`) · `new_id8`(필수 — relay 가 띄운 새 세대) · `delay`(늦춘 정지 초) · `stop`(1 이면
     옛 세대를 늦춰 멈춘다 — relay 가 bg 세션일 때만 싣는다).
 
     `N` 은 옛 세대의 주 이슈다(묶인 이슈가 없으면 0) — 허가 답(`handle_relay_api` 의 `issues`)이 준 값이다. 그 사이
-    묶음이 바뀌었으면 409 다(남의 이슈에 새 세대를 넣지 않는다). 개인 모드는 relay 가 이미 띄웠다
-    (`_relay_record`), 팀 모드는 여기서 넣는다(`_relay_enqueue`)."""
+    묶음이 바뀌었으면 409 다(남의 이슈에 새 세대를 넣지 않는다). relay 가 이미 띄웠다(`_relay_record`)."""
     def f(key, strip=True):
         v = (form.get(key) or [""])[0]
         return v.strip() if strip else v
@@ -11860,20 +11497,12 @@ def handle_relay_issue_api(iid, form):
         return 400, {"ok": False, "msg": f"bad: 새 세대 id 가 bg 꼴이 아니다 — {new[:40]!r}"}
     if sid and sid[:8] != old:
         return 400, {"ok": False, "msg": "bad: old_sid 의 앞 여덟 자가 old_id8 과 다르다"}
-    me = auth.current()
-    if getattr(me, "via", "") == "session" and old != (getattr(me, "id8", "") or ""):
-        # 세션 토큰은 제 세대만 잇는다 — 이어달리기는 그 세대를 멈추는 길이라 M10(제 세션만 멈춘다)과 같은 선이다.
-        # 발사 기록 전이라 id8 이 빈 토큰은 이을 세대가 없다. 사람(쿠키·개인 토큰)은 이슈의 세션을 지금처럼 잇는다.
-        return 403, {"ok": False, "msg": f"forbidden: 세션 토큰은 제 세션만 잇는다 — {old} 는 이 토큰의 세션이 아니다"}
     if raw_delay and not (raw_delay.isascii() and raw_delay.isdigit() and len(raw_delay) <= 9):
         return 400, {"ok": False, "msg": f"bad: delay 는 0 이상 정수(초)다 — {raw_delay[:20]!r}"}
     # 상한은 접는다 — relay `--delay` 는 사람이 친 값이라, 거절하면 이미 뜬 새 세대의 원장·승계까지 잃는다.
     delay = min(int(raw_delay), RELAY_DELAY_MAX) if raw_delay else dispatch.STOP_DELAY_SEC
     stop = f("stop") == "1"
-    team = config.is_team()
-    if team and new:
-        return 400, {"ok": False, "msg": "bad: 팀 모드는 관제소가 새 세대를 넣는다 — new_id8 을 싣지 않는다"}
-    if not team and not new:
+    if not new:
         return 400, {"ok": False, "msg": "bad: 개인 모드는 relay 가 띄운 새 세대 id(new_id8)를 싣는다"}
     try:
         conn = tracker.connect()
@@ -11884,47 +11513,11 @@ def handle_relay_issue_api(iid, form):
                 why = (f"이 이어달리기의 주 이슈는 #{want} 다(받은 #{iid})" if want
                        else f"옛 세대 {old} 는 묶인 열린 이슈가 없다 — 0 으로 부른다(받은 #{iid})")
                 return 409, {"ok": False, "msg": f"refused: {why}"}
-            if team:
-                return _relay_enqueue(conn, iid, old, bound, f, stop=stop, delay=delay)
             return 200, {"ok": True, "lines": _relay_record(conn, iid, old, new, bound, stop=stop, delay=delay)}
         finally:
             conn.close()
     except sqlite3.Error as e:
         return 500, {"ok": False, "msg": f"저장소 오류: {e}"}
-
-
-def record_relay_launch(conn, row, id8, name):
-    """팀 모드 이어달리기의 새 세대가 떴다는 보고가 닿았을 때(`dispatch._rec_launch`, `record_team_launch` 뒤) — 주 이슈
-    밖의 묶인 이슈를 `inherit` 로 잇고 인계 잠금을 남기고, 정지를 시켰으면 옛 세대의 늦춘 `stop` 을 그 실행기에 넣는다
-    (`not_before` = 지금 + delay, 새 세대가 살아 있을 때만). 이어달리기 일이 아니면 아무것도 안 한다. 같은 보고가 두 번
-    와도 정지는 하나다."""
-    meta = ((row.get("payload") or {}).get("session_row") or {}).get("relay")
-    if not isinstance(meta, dict):
-        return
-    old = meta.get("old") or ""
-    if not claude_run.is_bg_id(old):
-        return
-    for iid in meta.get("also") or []:
-        if not (isinstance(iid, int) and not isinstance(iid, bool)):
-            continue
-        if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=?", (iid, id8)).fetchone():
-            continue
-        if tracker.attach_session(conn, iid, id8, {"name": name or id8, "sid": ""}, origin="inherit") is not None:
-            sessguard.open_lease(conn, iid, "relay", old, id8)
-    if not meta.get("stop"):
-        return
-    for r in conn.execute("SELECT payload FROM work WHERE kind='stop' AND executor_id=?", (row["executor_id"],)):
-        try:
-            p = json.loads(r["payload"] or "{}")
-        except ValueError:
-            continue
-        if isinstance(p, dict) and p.get("bg_id") == old and p.get("if_alive") == id8:
-            return
-    delay = meta.get("delay")
-    delay = delay if isinstance(delay, int) and not isinstance(delay, bool) and 0 <= delay <= RELAY_DELAY_MAX \
-        else dispatch.STOP_DELAY_SEC
-    dispatch.schedule_stop(conn, old, issue_id=row.get("issue_id"), delay=delay, if_alive=id8,
-                           executor_id=row["executor_id"])
 
 
 def handle_decisions_api(q):

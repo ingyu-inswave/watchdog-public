@@ -378,22 +378,6 @@ def test_quick_no_launch_place_is_a_plain_failure(conn, alive, monkeypatch):
     assert _logs(conn, iid, "[띄우기 실패]") == ["[띄우기 실패] 띄울 자리가 없다 — 등록된 저장소가 없다"]
 
 
-def test_quick_team_mode_refusals_and_queued_success(conn, monkeypatch):
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    iid = tracker.create(conn, "팀", size="M")
-    monkeypatch.setattr(preflight, "check_body", lambda b: ([], ""))
-    monkeypatch.setattr(issues, "launch_blocked",
-                        lambda c, i, caller="": "이 이슈의 발사 일 #3 이 queued 다 — 같은 이슈에 발사를 둘 넣지 않는다")
-    _no_launch(monkeypatch)
-    assert issues.handle_session_launch(iid, _qform())[2] == f"/issues/{iid}?look=queued#launch"
-    monkeypatch.setattr(issues, "launch_blocked", lambda c, i, caller="": "이 이슈에 산 세션이 있다 — aaaaaaaa(실행기 e1)")
-    assert issues.handle_session_launch(iid, _qform())[2] == f"/issues/{iid}?look=live#launch"
-    monkeypatch.setattr(issues, "launch_blocked", lambda c, i, caller="": None)
-    monkeypatch.setattr(dispatch, "launch_place", lambda c, i: ("/tmp", ""))
-    monkeypatch.setattr(dispatch, "run_claude", lambda *a, **k: ("nm", 0, dispatch.QUEUED + " 일 #4"))
-    assert issues.handle_session_launch(iid, _qform())[2] == f"/issues/{iid}"
-
-
 def test_quick_keeps_the_doors_that_refuse_before_the_guard(conn, alive, monkeypatch):
     """옮기는 중 태그·조각은 지금 그대로다(서버 갈래 1)."""
     _no_launch(monkeypatch)
@@ -881,7 +865,7 @@ def test_sessions_launch_logs_the_preset_values(conn, alive, launches):
 
 
 def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypatch):
-    """발사 자리 거절 실패 줄은 고칠 자리를 잇는다 — 팀 모드는 `/setup` 링크, 개인 모드는 저장소 등록 안내(옛 거절 화면)."""
+    """발사 자리 거절 실패 줄은 고칠 자리를 잇는다 — 저장소 등록 안내(옛 거절 화면)."""
     import repos
 
     def nowhere(conn, iid):
@@ -892,8 +876,3 @@ def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypa
     issues.handle_session_launch(iid, _qform())
     line, _fold = nv.render_head_for(conn, iid, token="T")
     assert "띄울 자리가 없다 — 등록된 저장소가 없다. 저장소를 등록한 뒤 다시 띄운다" in line
-    f = {"text": "띄울 자리가 없다 — 기본 실행기가 없다", "maybe": False, "at": ""}
-    row = nv._fail_row({"fail": f, "team": True})
-    assert 'href="/setup"' in row and "발사 준비 화면</a>에서 고친 뒤 다시 띄운다" in row
-    other = nv._fail_row({"fail": dict(f, text="띄우지 못했다(rc=1) — x"), "team": True})
-    assert "/setup" not in other and "저장소를 등록" not in other

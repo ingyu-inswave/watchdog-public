@@ -10,7 +10,7 @@
 캐시한다 — 커밋은 바뀌지 않으니 같은 묶음이면 값도 같고, 새 커밋이 오면 키가 바뀐다. 그래서 무효화가
 필요 없다. 머지 여부와 회차는 바뀌는 값이라 캐시에 넣지 않고 렌더 때 붙인다.
 
-결과 리포트 카드(#1297)는 이 칸에 흡수됐다 — 첫 묶음이 「결과 리포트 N」이고 행은 `issue_report.render_row`
+결과 리포트 카드(#1297)는 이 칸에 흡수됐다 — 첫 묶음이 「결과 리포트 N」이고 행은 `issue_report_view.render_row`
 를 고치지 않고 쓴다. 회차 상자의 「이 회차가 만진 파일」 줄은 검증용이라 그대로 둔다(결정 18)."""
 import datetime as _dt
 import hashlib
@@ -23,7 +23,7 @@ import codeview
 import commits
 import config
 import gitlog
-import issue_report
+import issue_report_view
 import timeline   # 회차 경계·시각 정규화(`norm`·`_round_of`)를 타임라인과 한 벌로 — timeline 은 이 모듈을 안 부른다
 import ui
 
@@ -383,7 +383,7 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs):
     """「이 판의 문서」 칸. 리포트 0 · 문서 0 · 사유 없음이면 ""(결정 11 — 누를 것 없는 상자를 맨 위에 두지 않는다).
 
     묶음은 둘이다(결정 6). ① 「결과 리포트 N」 — 최신 1행만 펴고 나머지는 「이전 결과 리포트 N건」(#802 규칙
-    그대로, 행은 `issue_report.render_row`: 열기 단추는 새 탭, 내려받기는 `?dl=1`, 지우기는 확인 창). 리포트가
+    그대로, 행은 `issue_report_view.render_row`: 열기 단추는 새 탭, 내려받기는 `?dl=1`, 지우기는 확인 창). 리포트가
     대개 회차 끝에 나와 가장 최근이라 위에 선다. ② 「커밋된 문서 N」 — N 은 증적을 뺀 문서 행 수(결정 23),
     소제목에 저장소마다 머지 조각(「EdgeSquare develop 머지 전」, 결정 13). 문서는 `SHOWN_DOCS` 행만 펴고
     「문서 N건 더」, 증적 폴더는 늘 「증적 폴더 N개」로 접는다(30일에 3일만 열렸다).
@@ -408,12 +408,12 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs):
             cur.clear()
     if reports:
         cur.append(f'<div class="sect">결과 리포트 {len(reports)}</div>'
-                   + issue_report.render_row(token, iid, reports[0]))
+                   + issue_report_view.render_row(token, iid, reports[0]))
         if len(reports) > 1:
             flush()
             parts.append('<details class="fold-inline"><summary>'
                          f'이전 결과 리포트 {len(reports) - 1}건</summary><div class="rows">'
-                         + "".join(issue_report.render_row(token, iid, r) for r in reports[1:])
+                         + "".join(issue_report_view.render_row(token, iid, r) for r in reports[1:])
                          + '</div></details>')
     if not (docs or note):
         flush()

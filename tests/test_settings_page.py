@@ -41,11 +41,8 @@ def test_서브탭과_라우트가_배선돼_있다():
 def test_모든_키에_입력이_있고_폼은_하나다():
     import defaults
     html = settings_page.render_page("T")
-    # 개인 모드에 화면이 없는 칸(`team_only` — 알림 받는 사람·내 웹훅)은 빼고 센다(팀 모드는 test_settings_scope)
-    for k in (s.key for s in defaults.SPECS if not s.team_only):
+    for k in (s.key for s in defaults.SPECS):
         assert f'name="{defaults.form_name(k)}"' in html, k
-    for k in (s.key for s in defaults.SPECS if s.team_only):
-        assert f'name="{defaults.form_name(k)}"' not in html, k
     # 폼이 하나 — 카드별로 쪼개면 bool "항상 쓴다" 규칙이 다른 카드를 "0" 으로 덮는다
     assert html.count('action="/settings/save"') == 1
 
@@ -176,7 +173,7 @@ def test_field_labels_are_wired_to_their_controls():
 
     fors = re.findall(r'<label class="flabel" for="([^"]+)"', form)
     ids = re.findall(r'\sid="([^"]+)"', form)
-    shown = [s for s in defaults.SPECS if not s.team_only]       # 개인 모드에 칸이 있는 것
+    shown = list(defaults.SPECS)
     n_spec = len(shown)
     n_bool = sum(1 for s in shown if s.kind == "bool")
 

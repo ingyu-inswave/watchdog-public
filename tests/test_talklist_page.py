@@ -73,19 +73,15 @@ def _text(html):
 
 # ── 어느 보기로 서나 ──
 
-def test_bare_sessions_personal_is_talk():
-    assert talklist.view_of({}, team=False) == "talk"
-
-
-def test_bare_sessions_team_is_rounds():
-    assert talklist.view_of({}, team=True) == "rounds"
+def test_bare_sessions_is_talk():
+    assert talklist.view_of({}) == "talk"
 
 
 def test_old_query_goes_rounds():                   # 결정 답 뒤 돌아오는 길(`decisions.py`·`sessionlist.handle_launch`)
     for q in ({"s": ["abcd1234"]}, {"more": ["1"]}, {"view": ["rounds"]}, {"step": ["0"]}):
-        assert talklist.view_of(q, team=False) == "rounds"
-    assert talklist.view_of({"view": ["talk"]}, team=True) == "talk"
-    assert talklist.view_of({"more": [""]}, team=False) == "talk"
+        assert talklist.view_of(q) == "rounds"
+    assert talklist.view_of({"view": ["talk"]}) == "talk"
+    assert talklist.view_of({"more": [""]}) == "talk"
 
 
 # ── 행·묶음 ──
@@ -273,13 +269,6 @@ def test_console_routes(monkeypatch):
         assert code == 200 and 'id="sl"' in body
         code, body = lc.get("/sessions/talk?top=3")
         assert code == 200 and "<html" not in body and "대화 모두 보기" in body
-
-
-def test_console_decides_view_by_mode():
-    """팀 콘솔은 로그인 문 뒤라 라이브로 못 잰다 — 가름이 `config.is_team()` 에서 오는지만 글로 짚는다(보기 가름 자체는 `view_of`)."""
-    import pathlib
-    src = pathlib.Path(console.__file__).read_text(encoding="utf-8")
-    assert 'talklist.view_of(q, team=config.is_team()) == "talk"' in src
 
 
 # ── 스크립트 계약(동작은 눈 게이트가 잰다) ──

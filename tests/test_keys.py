@@ -25,11 +25,17 @@ def test_screens_follow_drawer_order_and_skip_search():
     paths = [p for p, _l, _g in hotkeys.screens()]
     assert paths[0] == "/"
     head = len(ui.SUBNAV.get("/", ("/",)))     # google 이 「지금」 그룹에 오늘을 더하면 둘(이슈 #1214)
-    assert paths[head:head + len(ui.SUBNAV["/issues"])] == [
-        p for p, _l, _ic in ui.SUBNAV["/issues"]]
+    want = [p for p, _l, _ic in ui.SUBNAV["/issues"]]
+    assert paths[head:head + len(want)] == want
     assert "/search" not in paths
     assert paths[-1] == "/keys"
     assert len(paths) == len(set(paths))
+
+
+def test_freed_letters_are_not_reassigned():
+    """메뉴에서 빠진 칸(프로젝트·최근 처리)의 글자 `a`·`o` 와 채팅 칸이 비서로 옮기며 놓은 `z` 는 다른 칸에 다시
+    주지 않는다(이슈 #2348 판 2 판단 11)."""
+    assert not {"a", "o", "z"} & set(hotkeys.factory().values())
 
 
 def test_factory_covers_every_screen_with_a_unique_allowed_char():
@@ -145,7 +151,7 @@ def test_save_rejects_without_writing_a_row():
 def test_save_writes_two_rows_in_screen_order_and_warms_cache():
     conn = tracker.connect()
     m = hotkeys.factory()
-    # "z" 는 이슈 #596 부터 /chat 의 공장값이라 겹친다 — 아직 아무 화면도
+    # "z" 는 #2348 판 2 로 풀렸다 — 다시 주지 않는다. 아직 아무 화면도
     # 안 쓰는 "7" 로 이 테스트의 임의 글자를 바꾼다(j 는 #1015 부터 바로가기).
     m["/issues"] = "7"
     tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/nowhere": "q"}))   # 지금 칸 밖의 저장 글자
@@ -161,7 +167,7 @@ def test_save_writes_two_rows_in_screen_order_and_warms_cache():
     conn.close()
 
 
-def _plugin_off(monkeypatch, path="/chat"):
+def _plugin_off(monkeypatch, path="/assist"):
     """플러그인이 꺼진 동안 — 그 화면이 slots() 에서 빠진다. 되돌린 slots 를 돌려준다."""
     full = hotkeys.slots
     assert path in [p for p, _l, _g in full()]
@@ -178,16 +184,16 @@ def test_save_while_plugin_off_keeps_its_letter_and_reenable_restores_it(monkeyp
     """#2171 — 켬 → 고쳐 저장 → 끔 → 그대로 저장 → 다시 켬 이 고친 글자를 되찾는다."""
     conn = tracker.connect()
     m, on = hotkeys.load(conn)
-    m["/chat"] = "8"
+    m["/assist"] = "8"
     hotkeys.save(conn, m, on)
     full = _plugin_off(monkeypatch)
     off, on = hotkeys.load(conn)
-    assert "/chat" not in off
+    assert "/assist" not in off
     hotkeys.save(conn, off, False)                 # 켬·끔만 바꾸려는 저장도 같다
-    assert json.loads(tracker.setting_get(conn, hotkeys.KEY_MAP, ""))["/chat"] == "8"
+    assert json.loads(tracker.setting_get(conn, hotkeys.KEY_MAP, ""))["/assist"] == "8"
     monkeypatch.setattr(hotkeys, "slots", full)
     back, on = hotkeys.load(conn)
-    assert back["/chat"] == "8" and on is False
+    assert back["/assist"] == "8" and on is False
     assert list(back) == [p for p, _l, _g in hotkeys.slots()]
     conn.close()
 
@@ -197,7 +203,7 @@ def test_reenabled_screen_whose_letter_was_taken_meanwhile_is_unassigned(monkeyp
     같은 글자가 두 칸에 서지 않고, 그 칸은 빈 채로 다시 저장된다(#1434)."""
     conn = tracker.connect()
     m, on = hotkeys.load(conn)
-    m["/chat"] = "8"
+    m["/assist"] = "8"
     hotkeys.save(conn, m, on)
     full = _plugin_off(monkeypatch)
     off, on = hotkeys.load(conn)
@@ -205,11 +211,11 @@ def test_reenabled_screen_whose_letter_was_taken_meanwhile_is_unassigned(monkeyp
     hotkeys.save(conn, off, on)
     monkeypatch.setattr(hotkeys, "slots", full)
     back, on = hotkeys.load(conn)
-    assert back["/issues"] == "8" and back["/chat"] == ""
+    assert back["/issues"] == "8" and back["/assist"] == ""
     assert _no_duplicate_letters(back)
     keep = frozenset(p for p, ch in back.items() if ch == "")
     hotkeys.save(conn, back, on, keep_empty=keep)
-    assert hotkeys.load(conn)[0]["/chat"] == ""
+    assert hotkeys.load(conn)[0]["/assist"] == ""
     conn.close()
 
 
@@ -226,6 +232,9 @@ def test_load_never_puts_one_stored_letter_on_two_slots():
 def test_warm_swallows_db_failure_and_keeps_cache(monkeypatch):
     def boom(path=None):
         raise sqlite3.OperationalError("잠김")
+    # 캐시를 먼저 공장값으로 둔다 — 첫 시험으로 돌면 캐시는 모듈 초기값(`ui.HOTKEY_DEFAULTS`)이라 공장값과
+    # 다를 수 있다(-n 4 분배 실측)
+    monkeypatch.setattr(ui, "_HK", {"map": hotkeys.factory(), "on": True, "promo": True})
     monkeypatch.setattr(tracker, "connect", boom)
     assert hotkeys.warm() is False
     assert ui.hotkeys() == hotkeys.factory()
@@ -537,12 +546,10 @@ def test_rail_badge_rule_lives_in_the_1180_block():
 
 
 def _rail_foot_cases(monkeypatch):
-    """(모드 이름, 드로어 HTML) — 개인 드로어와 팀 드로어(`config.is_team` 참) 둘 다."""
+    """(모드 이름, 드로어 HTML) — 드로어는 개인 모드 하나다(팀 모드는 #2294 판 B 가 걷었다)."""
     import config
     monkeypatch.setattr(config, "BASE_PATH", "")
     yield "personal", ui.drawer("/")
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    yield "team", ui.drawer("/")
 
 
 def test_rail_foot_on_and_off(monkeypatch):
@@ -648,7 +655,7 @@ def test_keys_page_marks_unassigned():
 
 
 def test_save_full_form_semantics():
-    # "z" 는 이슈 #596 부터 /chat, "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
+    # "z" 는 #2348 판 2 로 풀렸다 — 다시 주지 않는다. "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
     code, body, loc = keys_page.handle_save(_full(hk_issues="7", hk_enabled=""))
     assert (code, body) == (200, "") and loc.startswith("/keys?saved=")   # 판단 42 — 저장한 뒤 한 줄의 쿼리
     conn = tracker.connect()
@@ -680,7 +687,7 @@ def test_save_duplicate_rejected_keeps_submitted_values_in_form():
 
 
 def test_partial_post_changes_only_sent_fields():
-    # "z" 는 이슈 #596 부터 /chat, "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
+    # "z" 는 #2348 판 2 로 풀렸다 — 다시 주지 않는다. "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
     code, _b, loc = keys_page.handle_save(_f(token="T", hk_issues="7"))
     assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
     conn = tracker.connect()
@@ -761,7 +768,7 @@ def test_routes_are_wired_in_source():
 
 
 def test_live_routes_get_and_post(monkeypatch):
-    # "z" 는 이슈 #596 부터 /chat, "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
+    # "z" 는 #2348 판 2 로 풀렸다 — 다시 주지 않는다. "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     with LiveConsole() as live:
         code, html = live.get("/keys")

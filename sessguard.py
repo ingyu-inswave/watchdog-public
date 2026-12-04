@@ -23,7 +23,6 @@ import time
 from typing import NamedTuple
 
 import claudedirs
-import config
 import dispatch
 import notify
 import tracker
@@ -425,21 +424,12 @@ def check_wake(conn, bg, *, resume, skip=()):
     그 세션이 묶인 열린 이슈마다 본다. 깨울 때만 `check_start(caller=bg, wake=True)` 를 탄다 —
     글 넣기는 새 세션을 만들지 않으므로 이 층에서는 늘 통과다. `wake=True` 라서 인계 잠금이
     열린 동안에도 새 세대를 이어 깨우는 것은 통과한다(spec 9.3). skip 의 이슈 번호는 건너뛴다 —
-    위층(`coord.check_wake`)이 따로 판정한다.
-
-    팀 모드(이슈 #1159)는 세션이 실행기 머신에 있어 이 머신의 등록부(`check_start`)로 가르지 않는다 — 깨우기 판정은
-    콘솔 DB 의 3.4 1겹(`issues.launch_blocked(caller=bg)`: 그 이슈의 도는 발사 일·맥박의 다른 산 세션)이다."""
-    team = config.is_team()
+    위층(`coord.check_wake`)이 따로 판정한다."""
     for r in tracker.issues_of_session(conn, bg):
         if (r["origin"] not in BOUND_ORIGINS or r["state"] == "done"
                 or r["issue_id"] in skip):
             continue
-        if resume and team:
-            import issues                   # 늦은 import — issues 가 이 모듈을 쓴다
-            why = issues.launch_blocked(conn, r["issue_id"], caller=bg)
-            if why:
-                return f"#{r['issue_id']}: {why}"
-        elif resume:
+        if resume:
             v = check_start(conn, r["issue_id"], caller=bg, wake=True)
             if not v.ok:
                 return f"#{r['issue_id']}: {v.reason}"

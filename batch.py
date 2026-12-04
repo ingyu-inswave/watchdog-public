@@ -941,67 +941,21 @@ def run_plugin_job(payload, *, plugins_dir=None):
             {"ok": ok, "detail": detail[:200], "commit": payload.get("commit") or ""})
 
 
-def _batch_ref(job, slot="", sched_id=None):
-    """원격으로 보내는 배치 일의 페이로드에 덧붙이는 칸 — 결과가 돌아왔을 때 기록 몫(`_rec_batch_work`)이 어느
-    잡·슬롯의 이력으로 적을지 안다. 동기 길이 `batch_mark_run` 에 넘기는 잡 id·스케줄·슬롯과 같은 값이다."""
-    return {"batch_job": job["id"], "slot": slot or "", "sched_id": sched_id}
+work.register("plugin_job", run_plugin_job)
+work.register("command", repo_jobs.run_command)
 
 
-def _rec_batch_work(conn, row, state, result):
-    """`plugin_job`·`command` 의 기록 몫 — 원격 실행기가 보고한 배치 일의 결과를 그 잡의 `batch_run` 한 줄로
-    적고, 실패(거절 포함)면 동기 길과 같은 알림(「배치 실패」, 머지 뒤 작업은 「머지 훅 실패」)을 낸다.
-
-    개인 모드(`local` 행)는 아무것도 안 한다 — `_fire`·`run_repo_job` 이 처리기의 반환값으로 이미 적으므로
-    여기서 또 적으면 두 줄이 된다. 배치가 넣지 않은 일(페이로드에 `batch_job` 이 없다)도 건너뛴다. 확인 불가
-    (`uncertain`)로 내린 일은 `work` 가 이것을 부르지 않는다 — 정산(`settle`)되면 그때 불린다."""
-    if (row.get("executor_id") or work.LOCAL_EXECUTOR) == work.LOCAL_EXECUTOR:
-        return
-    p = row.get("payload") or {}
-    jid = p.get("batch_job")
-    job = tracker.batch_job(conn, jid) if jid else None
-    if job is None:
-        return
-    r = result or {}
-    if row["kind"] == "command":
-        detail = repo_jobs.detail_of(state, r)
-    else:
-        detail = str(r.get("detail") or r.get("error") or r.get("reason") or state)
-    ok = state == "done"
-    tracker.batch_mark_run(conn, jid, p.get("sched_id"), p.get("slot") or "", ok, detail)
-    if not ok:
-        title = "머지 훅 실패" if p.get("trigger") == "merge" else "배치 실패"
-        notify.emit("batch", title, body=f'{job["name"]}: {detail}'[:400],
-                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
-
-
-# 처리기만 다시 등록해도(실행기 데몬의 `partial`) 기록 몫은 남는다(`work.register` 의 `record` 기본값).
-work.register("plugin_job", run_plugin_job, record=_rec_batch_work)
-work.register("command", repo_jobs.run_command, record=_rec_batch_work)
-
-
-def _command_item(job, item, slot="", sched_id=None):
+def _command_item(job, item):
     """카탈로그 `command` 항목 한 번 → `(ok, 한 줄)`. 플러그인 항목(저장소 `action = "plugin"` 훅 포함)은
-    `plugin_job` 일이다 — 개인 모드는 내장 실행기(`work.run`)로 지금처럼 이 머신에서 돌고, 팀 모드는 그
-    저장소의 유지관리(없으면 공용) 실행기에 쌓는다(하위 설계 5 의 3.1, 결과는 실행기가 보고하고 기록 몫
-    `_rec_batch_work` 가 이 잡·슬롯(`slot`·`sched_id`)의 이력에 적는다). 핵심 항목(콘솔 DB 를 읽는 일)은 두
-    모드 모두 여기서 바로 돈다."""
+    `plugin_job` 일이다 — 내장 실행기(`work.run`)로 이 머신에서 돈다. 핵심 항목(콘솔 DB 를 읽는 일)은
+    여기서 바로 돈다."""
     key = job.get("catalog_key") or ""
     # 끝 커밋은 push 뒤 작업이 그 대기의 끝(`hook_tip`)을 든다 — 주기 잡에는 없다.
     tip = (job.get("hook_tip") or "") if job.get("trigger") == "push" else ""
     payload = {"plugin": item.get("plugin") or "", "job": key, "commit": tip}
     if not payload["plugin"]:
         return run_plugin_job(payload)[0]
-    if not config.is_team():
-        return work.run("plugin_job", payload, requested_by=f"batch:{key}")
-    payload.update(_batch_ref(job, slot, sched_id), trigger=job.get("trigger") or "schedule")
-    conn = tracker.connect()
-    try:
-        eid = work.route(conn, "plugin_job", repo=job.get("plugin_repo") or "")
-        wid = work.enqueue(conn, "plugin_job", payload, executor_id=eid,
-                           requested_by=work.owner_of(conn, "plugin_job"))
-    finally:
-        conn.close()
-    return True, f"queued #{wid}"
+    return work.run("plugin_job", payload, requested_by=f"batch:{key}")
 
 
 def _launch(job, sched, prefix=None, manual=False, *, claim=None):
@@ -1034,7 +988,7 @@ def _launch(job, sched, prefix=None, manual=False, *, claim=None):
     # 오래 붙들면 그 tick 의 뒤 잡이 밀린다. 무거운 일은 던져 놓고 즉시 돌아온다.
     if action == "command":
         try:
-            ok, detail = _command_item(job, item, *((claim[0], sched.get("id")) if claim else ()))
+            ok, detail = _command_item(job, item)
         except work.Refused as e:
             # 러너를 못 찾았다 — 아무것도 안 돌았으니 슬롯을 안 태운다(공리 2 경계).
             return False, str(e)[:200], False
@@ -1080,17 +1034,16 @@ def _launch(job, sched, prefix=None, manual=False, *, claim=None):
     # 콘솔 `load_all`(「지금 실행」)이 실었다.
     payload = prompt_pieces.fill(f'{line}\n\n{item["payload"]}')
     try:
-        cwd, eid = dispatch.launch_place_open(kind="session")
+        cwd, _eid = dispatch.launch_place_open(kind="session")
     except repos.NoLaunchRepo as e:
         # 띄우기 전이다 — 슬롯을 태우지 않는다(정의가 깨진 잡과 같은 계약). 사유가 곧 실패 줄이다.
         return False, str(e)[:200], False
-    return _launch_session(job, item, payload, cwd, model, effort, executor=eid)
+    return _launch_session(job, item, payload, cwd, model, effort)
 
 
-def _launch_session(job, item, payload, cwd, model, effort, executor=""):
+def _launch_session(job, item, payload, cwd, model, effort):
     """세션 발사의 꼬리 — 카탈로그 session 갈래와 저장소 `session` 작업이 같이 쓴다. `_launch` 와 같은
-    `(ok, 한 줄, 소진할까)`. `item` 은 발사 후 표식(`after_launch`)을 찾는 카탈로그 항목이다(저장소 작업은 {}).
-    `executor` 는 팀 모드에서 발사 자리(`dispatch.launch_place_open`)가 고른 실행기다 — 넣기에서 다시 고르지 않는다."""
+    `(ok, 한 줄, 소진할까)`. `item` 은 발사 후 표식(`after_launch`)을 찾는 카탈로그 항목이다(저장소 작업은 {})."""
     # 무인 발사다 — 권한은 명시 bypass(`skip_perms=True`), cwd 는 등록 저장소 자리(`repos.launch_cwd`).
     # 둘 다 안 주면 세션이 홈에서 auto 모드로 떠 분류기가 `git status`·
     # `bin/esq-test` 같은 일상 명령까지 막고(2026-09-02 실측, 이슈 #267),
@@ -1099,7 +1052,7 @@ def _launch_session(job, item, payload, cwd, model, effort, executor=""):
         _label, rc, out = dispatch.run_claude(
             payload, seq=job["id"], cwd=cwd,
             display=f'batch-{job["key"]}', skip_perms=True,
-            model=model, effort=effort, kind="session", **({"executor": executor} if executor else {}))
+            model=model, effort=effort, kind="session")
     except subprocess.TimeoutExpired:
         # **여기서도 표식을 찍는다**(리뷰 I2). 타임아웃은 rc 를 아예 못 받는 제3의
         # 상태라 "세션이 떴을 수도 안 떴을 수도" 인데, 슬롯이 여럿이 된 지금 안 찍으면
@@ -1308,11 +1261,16 @@ def run_merge_hooks(conn, repo, rows):
     8.2·8.3). `rows` 는 이번 패스에 그 저장소로 머지된 요청 행들이다. 돌려주는 것은 작업마다 한 줄이다.
 
     그 저장소의 켜진 `merge` 행을 차례로 돈다. 선언은 탐침한 `origin/<base>` 커밋본에서 다시 찾는다.
-    - `command` 는 **이 프로세스 안에서** `work` 의 `command` 일로 돈다. 워커는 이미 분리 유닛이고 머지 락 안이다.
-      분리 실행(`_spawn_repo_job` → `run_repo_job`)을 타면 `lock = true` 작업이 그 락을 다시 잡으려다 늘 못 잡는다.
+    - `command` 는 기본이 **이 프로세스 안에서** `work` 의 `command` 일로 돈다. 워커는 이미 분리 유닛이고 머지 락
+      안이다. 분리 실행(`_spawn_repo_job` → `run_repo_job`)을 타면 `lock = true` 작업이 그 락을 다시 잡으려다 늘 못
+      잡는다. 락 안에서 도는 동안 그 저장소의 다음 머지는 기다린다 — 짧은 작업과 머지 줄을 막아야 하는 작업 몫이다.
+    - `detach = true` 인 `command`(이슈 #2380)는 여기서 돌지 않고 대기만 세운다(`_arm_merge_hook` — `hook_due` 를
+      지금으로, 머지된 이슈 번호를 `hook_issues` 에 더한다). 워커가 락을 놓은 **뒤** `fire_merge_hooks` 가 분리
+      유닛으로 띄운다 — 25분 걸리는 발행이 머지 줄을 붙들지 않게. 이 행의 이력은 자식(`run_repo_job`)이 적는다.
     - `session`·`plugin` 은 `_launch` 의 저장소 갈래다. 첫 줄은 「<저장소> 에 머지 N건(#…)이 들어갔다」다.
-    행마다 `batch_run` 한 줄(스케줄 없음)을 남긴다. 실패가 하나라도 있으면 알림 한 건과, 머지된 이슈마다 실패한
-    작업당 로그 한 줄 `[머지 훅 실패] <작업> — …` 을 남긴다. 큐는 세우지 않는다 — 머지는 이미 끝난 사실이다.
+    돈 행마다 `batch_run` 한 줄(스케줄 없음)을 남긴다. 실패가 하나라도 있으면 알림 한 건과, 머지된 이슈마다 실패한
+    작업당 로그 한 줄 `[머지 훅 실패] <작업> — …` 을 남긴다(`_report_merge_hook_failures` — 분리 실행의 실패도 같은
+    꼴이다). 큐는 세우지 않는다 — 머지는 이미 끝난 사실이다.
 
     선언을 못 쓰는 저장소(꺼짐·경로 없음·선언 오류, R6)는 돌리지 않고 건너뜀 한 줄만 돌려준다. 실패로 세면 사람이
     선언을 고치기 전까지 그 저장소의 머지마다 알림이 난다. 선언에서 사라진 작업의 켜진 행도 건너뛴다(다음 동기화가 끈다)."""
@@ -1333,6 +1291,15 @@ def run_merge_hooks(conn, repo, rows):
         if task is None:
             out.append(f"{job['key']}: 건너뛰었다 — 선언에 없는 작업이다")
             continue
+        if task.action == "command" and task.detach:
+            if _arm_merge_hook(conn, job["id"], [r["issue_id"] for r in rows], tracker._now()):
+                out.append(f"{job['key']}: 대기 — 머지 줄 락 밖에서 돈다")
+                continue
+            detail = "대기를 못 세웠다 — 다른 쓰기와 세 번 겹쳤다"
+            tracker.batch_mark_run(conn, job["id"], None, "", False, detail)
+            out.append(f"{job['key']}: 실패 — {detail}")
+            failed.append((job["name"], detail))
+            continue
         try:
             if task.action == "command":
                 ok, detail = work.run(
@@ -1350,19 +1317,136 @@ def run_merge_hooks(conn, repo, rows):
         if ok is False:
             failed.append((job["name"], detail))
     if failed:
-        for iid in dict.fromkeys(r["issue_id"] for r in rows):
-            for name, detail in failed:
-                try:
-                    tracker.add_log(conn, iid, repo_jobs.fail_line(name, detail))
-                except Exception:                           # noqa: BLE001 — 로그 실패가 알림을 막으면 안 된다
-                    pass
-        # 실패 이유는 출력 끝에 선다 — 작업마다 꼬리를 남겨 줄인다(머리부터 자르면 진행 줄만 남는다, 이슈 #2379)
-        what = "; ".join(f"{name}: {repo_jobs.brief(detail, 300 // len(failed))}" for name, detail in failed)
-        notify.emit("batch", "머지 훅 실패",
-                    body=(f"{repo} 머지 {len(rows)}건({refs}) 뒤 작업 {len(failed)}건이 실패했다 — "
-                          f"큐는 안 세웠다. {what}")[:400],
-                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+        _report_merge_hook_failures(conn, repo, rows, failed)
     return out
+
+
+def _report_merge_hook_failures(conn, repo, rows, failed):
+    """머지 뒤 작업 실패의 신호 — 머지된 이슈마다 실패한 작업당 로그 한 줄(`repo_jobs.fail_line`)과 알림 한 건
+    「머지 훅 실패」. `rows` 는 `issue_id` 를 든 행들, `failed` 는 `[(작업 이름, detail)]` 이다. 락 안 훅
+    (`run_merge_hooks`)과 락 밖 분리 실행(`run_repo_job`·`_fire_merge_hook`, 이슈 #2380)이 같이 쓴다 — 어느 길로
+    돌았든 사람이 받는 신호가 같아야 한다."""
+    import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
+    refs = merge_worker._merged_issue_refs(rows)
+    for iid in dict.fromkeys(r["issue_id"] for r in rows):
+        for name, detail in failed:
+            try:
+                tracker.add_log(conn, iid, repo_jobs.fail_line(name, detail))
+            except Exception:                               # noqa: BLE001 — 로그 실패가 알림을 막으면 안 된다
+                pass
+    # 실패 이유는 출력 끝에 선다 — 작업마다 꼬리를 남겨 줄인다(머리부터 자르면 진행 줄만 남는다, 이슈 #2379)
+    what = "; ".join(f"{name}: {repo_jobs.brief(detail, 300 // len(failed))}" for name, detail in failed)
+    # 묶인 이슈가 없는 실행(손으로 돌린 머지 뒤 작업)은 「머지 0건()」 대신 저장소만 든다
+    merges = f"머지 {len(rows)}건({refs})" if rows else "머지"
+    notify.emit("batch", "머지 훅 실패",
+                body=(f"{repo} {merges} 뒤 작업 {len(failed)}건이 실패했다 — "
+                      f"큐는 안 세웠다. {what}")[:400],
+                url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+
+
+# ------------------------------------------------------------------ 락 밖 머지 훅(`detach = true`, 이슈 #2380)
+
+def _merge_hook_lock_path(jid):
+    """락 밖 머지 훅 행 `jid` 의 실행 락 자리 — `LOCK_DIR/repo-job.<jid>.lock`. 자식(`run_repo_job`)이 도는 내내
+    쥐고, 띄우는 쪽(`_fire_merge_hook`)은 잡아 보고 곧 놓는다 — 같은 작업이 겹쳐 돌지 않게 하는 자리다."""
+    import merge_worker  # 지연 import — 시험이 `LOCK_DIR` 을 옮긴다
+    return os.path.join(merge_worker.LOCK_DIR, f"repo-job.{int(jid)}.lock")
+
+
+def _issue_ids(text):
+    """`hook_issues`·`--issues` 의 쉼표 목록 → 이슈 번호 목록(순서 유지, 숫자 아닌 조각은 버린다)."""
+    return [int(x) for x in str(text or "").split(",") if x.strip().isdigit()]
+
+
+def _arm_merge_hook(conn, jid, ids, now):
+    """락 밖 머지 훅의 대기를 세운다 — `hook_due = now`, `hook_issues` 는 지금 목록과 `ids` 의 합(중복 없이, 순서
+    유지). 이미 대기 중이면 묶인다: 앞 실행이 도는 동안 들어온 머지 여럿이 다음 한 번으로 돈다. 쓰기는 조건부라
+    (지금 시각·목록일 때만) 선점·다른 세우기와 겹치면 다시 읽고 세 번까지 한다. 세웠으면 True."""
+    for _ in range(3):
+        cur = tracker.batch_job(conn, jid)
+        if cur is None:
+            return False
+        have = cur.get("hook_issues") or ""
+        merged = list(dict.fromkeys(_issue_ids(have) + [int(i) for i in ids]))
+        if tracker.batch_job_set_merge_hook(conn, jid, now, ",".join(str(i) for i in merged),
+                                            prev_due=cur["hook_due"], prev_issues=have):
+            return True
+    return False
+
+
+def _fire_merge_hook(conn, job):
+    """대기 중인 락 밖 머지 훅 한 번 — `(ok, 한 줄)`. 머지 워커가 락을 놓은 뒤(`fire_merge_hooks`)와 tick
+    (`run_due`)이 부른다.
+
+    앞 실행이 돌고 있으면(실행 락이 잡힘) 대기를 그대로 두고 `(None, "앞 실행이 돌고 있다")` — 그동안 들어온 머지는
+    대기에 묶이고, 앞 실행이 끝난 뒤의 tick 이 그때의 `origin/<base>` 로 한 번 돈다. 아니면 대기를 조건부로 비워
+    선점하고(진 쪽은 `(None, "")`) 묶인 이슈 번호와 함께 `_spawn_repo_job` 으로 띄운다. 이력은 자식이 적는다.
+    선언에서 작업을 못 찾거나 띄우지 못하면 실패 이력과 「머지 훅 실패」 신호를 남기고 대기는 되살리지 않는다
+    (되살리면 사람이 고치기 전까지 tick 마다 같은 실패와 알림이 난다 — `_fire_push_hook` 과 같은 근거)."""
+    import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
+    due, issues = job.get("hook_due"), job.get("hook_issues") or ""
+    if not due:
+        return None, ""
+    probe = merge_worker._try_flock(_merge_hook_lock_path(job["id"]))
+    if probe is None:
+        return None, "앞 실행이 돌고 있다"
+    probe.close()
+    if not tracker.batch_job_set_merge_hook(conn, job["id"], None, "", prev_due=due, prev_issues=issues):
+        return None, ""
+    ids = _issue_ids(issues)
+    try:
+        task, _path, err = _repo_task(job)
+    except Exception as e:                                  # noqa: BLE001
+        task, err = None, f"{e.__class__.__name__}: {e}"[:200]
+    if task is not None and not task.detach:
+        # 대기가 선 뒤 선언에서 `detach` 가 빠졌다 — 이제 락 안에서 도는 작업이라 분리 실행으로 띄우지 않는다.
+        return None, "선언에서 detach 가 빠져 대기를 버렸다 — 다음 머지부터 락 안에서 돈다"
+    if task is not None and task.action != "command":
+        task, err = None, f"command 작업이 아니다({task.action})"
+    if task is None:
+        detail = err
+    elif not _spawn_repo_job(job, "", None, timeout=task.timeout, issues=ids):
+        detail = "저장소 작업을 못 띄웠다(systemd-run 실패 — 저널을 보라)"
+    else:
+        return True, "저장소 작업을 띄웠다(분리 실행)"
+    tracker.batch_mark_run(conn, job["id"], None, "", False, detail)
+    _report_merge_hook_failures(conn, job["repo_key"], [{"issue_id": i} for i in ids], [(job["name"], detail)])
+    return False, detail
+
+
+def fire_merge_hooks(repo):
+    """그 저장소의 대기 중인 락 밖 머지 훅을 띄운다 — 머지 워커가 **락을 놓은 뒤** 부른다(`merge_worker.drain`).
+    돌려주는 것은 띄움·미룸·실패마다 한 줄이다. 제 접속을 열고 **예외를 내지 않는다**(drain 의 계약) — 사고는
+    stderr 와 돌려줄 한 줄로 남기고, 남은 대기는 tick(`run_due`)이 줍는다."""
+    out = []
+    try:
+        conn = tracker.connect()
+        try:
+            for job in merge_hook_jobs(conn, repo):
+                if not job.get("hook_due"):
+                    continue
+                ok, detail = _fire_merge_hook(conn, job)
+                if ok is None and not detail:
+                    continue
+                label = "대기 유지" if ok is None else run_label(job, ok, detail)
+                out.append(f"{job['key']}: {label} — {detail}"[:300])
+        finally:
+            conn.close()
+    except Exception as e:                                  # noqa: BLE001 — 워커 보고를 먹으면 안 된다
+        why = f"{e.__class__.__name__}: {e}"[:200]
+        print(f"[batch] 락 밖 머지 훅 발사 실패({repo}): {why}", file=sys.stderr, flush=True)
+        out.append(f"{repo}: 락 밖 머지 훅을 못 띄웠다 — {why} (tick 이 다시 줍는다)"[:300])
+    return out
+
+
+def _merge_hooks_due(conn, jobs, now):
+    """`run_due` 가 이 tick 에 띄울 락 밖 머지 훅 행 — 켜졌고 대기가 섰고 저장소가 막히지 않은 것. 워커가 락을 놓은
+    뒤 못 띄운 대기(앞 실행이 돌고 있었다·워커가 그 사이 죽었다)를 줍는 그물이다."""
+    now_s = _parse_now(now).strftime(_ISO)
+    due = [j for j in jobs
+           if j.get("repo_key") and (j.get("trigger") or "schedule") == "merge"
+           and j.get("enabled") and j.get("hook_due") and j["hook_due"] <= now_s]
+    return _repo_rows_firable(conn, due) if due else []
 
 
 def _repo_task(job):
@@ -1385,39 +1469,6 @@ def _repo_task(job):
     return task, spec["path"], ""
 
 
-def _team_command_task(conn, job):
-    """팀 모드에서 일로 보낼 저장소 `command` 작업 — `(실행기 id, Task)`, 해당이 아니면 None.
-
-    `work.route(conn, "command", repo=…)` 로 그 저장소의 유지관리(없으면 공용) 실행기를 먼저 고르고, 그
-    실행기의 저장된 선언 사본에서 작업을 찾는다(콘솔 머신을 재지 않는다 — 팀 콘솔 머신에는 그 저장소가 없을
-    수 있다). 개인 모드, 갈 실행기가 없음, 그 실행기에 선언 사본이 없음, 작업이 없거나 `command` 가 아님,
-    `lock = true` 면 None — 부른 쪽은 지금 길(콘솔 머신, 머지 락)을 탄다. `lock = true` 작업과 머지 뒤 작업을
-    실행기로 옮기는 것은 팀 머지 큐·락과 함께 P5 몫이다."""
-    if not config.is_team():
-        return None
-    rk = job["repo_key"]
-    try:
-        eid = work.route(conn, "command", repo=rk)
-    except LookupError:
-        return None
-    task = repo_jobs.find(repos.manifest(conn, rk, executor_id=eid), job.get("trigger") or "schedule",
-                          repo_jobs.task_key_of(rk, job["key"]))
-    if task is None or task.action != "command" or task.lock:
-        return None
-    return eid, task
-
-
-def _team_command_task_open(job):
-    """`_team_command_task` 를 제 접속으로(팀 모드가 아니면 접속을 열지 않는다)."""
-    if not config.is_team():
-        return None
-    conn = tracker.connect()
-    try:
-        return _team_command_task(conn, job)
-    finally:
-        conn.close()
-
-
 def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     """`_launch` 의 저장소 갈래 — 같은 `(ok, 한 줄, 소진할까)`.
 
@@ -1426,10 +1477,7 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     카탈로그 session 갈래와 같은 길이되 cwd 가 그 저장소 경로다. `plugin` 은 그 플러그인이 등록한 카탈로그
     항목으로 지금 `_launch` 를 다시 부른다 — 항목이 없거나 다른 플러그인 것이면 거절한다."""
     try:
-        # 팀 모드의 `lock = false` command 는 실행기의 선언으로 고른다 — 콘솔 머신에 저장소가 없어도 띄운다
-        # (분리 실행의 `run_repo_job` 이 일로 넣는다).
-        team = _team_command_task_open(job)
-        task, path, err = (team[1], "", "") if team else _repo_task(job)
+        task, path, err = _repo_task(job)
     except Exception as e:                                  # noqa: BLE001
         return False, f"{e.__class__.__name__}: {e}"[:200], False
     if task is None:
@@ -1439,9 +1487,8 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
         item = CATALOG.get(ref)
         if item is None or item.get("plugin") != plugin:
             return False, f"플러그인 러너를 못 찾았다: {task.run}", False
-        # 저장소 표지를 지운 사본 — 남기면 이 갈래로 다시 들어온다. 저장소 키는 `plugin_repo` 로 넘긴다 —
-        # 팀 모드에서 `plugin_job` 을 그 저장소의 유지관리 실행기로 보낸다(`_command_item`).
-        return _launch(dict(job, catalog_key=ref, repo_key="", plugin_repo=job["repo_key"]), sched,
+        # 저장소 표지를 지운 사본 — 남기면 이 갈래로 다시 들어온다.
+        return _launch(dict(job, catalog_key=ref, repo_key=""), sched,
                        prefix=prefix, manual=manual, claim=claim)
     if task.action == "session":
         model, effort, opt_err = job_launch_opts(job)
@@ -1459,13 +1506,14 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     return True, "저장소 작업을 띄웠다(분리 실행)", True
 
 
-def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs.DEFAULT_TIMEOUT):
+def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs.DEFAULT_TIMEOUT, issues=()):
     """저장소 `command` 작업을 **자기 transient 유닛**으로 띄운다 — `merge_queue.spawn_worker` 와 같은 꼴
     (`systemd-run --user --collect`, `_SPAWN_ENV_PREFIXES` 환경, 실패는 stderr 한 줄과 False). 기다리지
     않는다. 결과는 자식(`run_repo_job`)이 `batch_run` 에 적는다. `RuntimeMaxSec` 은 작업 제한 시간 + 120초 —
     처리기의 제한 시간이 먼저 끊고, 이 값은 그 밖에서 걸린 것을 거두는 안전망이다.
 
-    `prev` 는 `slot` 을 선점하기 전의 `last_run` — 자식이 머지 락을 못 잡으면 슬롯을 그 값으로 되돌린다."""
+    `prev` 는 `slot` 을 선점하기 전의 `last_run` — 자식이 머지 락을 못 잡으면 슬롯을 그 값으로 되돌린다.
+    `issues` 는 락 밖 머지 훅(이슈 #2380)에 묶인 머지 이슈 번호 — 자식이 실패를 그 이슈들에 적고 미루면 되살린다."""
     import merge_queue  # 지연 import — merge_queue 가 batch 를 import 한다
     workdir = os.path.dirname(os.path.abspath(__file__))
     argv = ["systemd-run", "--user", "--collect", f"--working-directory={workdir}",
@@ -1481,6 +1529,8 @@ def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs
         argv += ["--prev", prev]
     if tip:
         argv += ["--tip", tip]
+    if issues:
+        argv += ["--issues", ",".join(str(int(i)) for i in issues)]
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
@@ -1494,48 +1544,48 @@ def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs
     return True
 
 
-def _enqueue_repo_command(conn, job, eid, task, slot, sched_id):
-    """팀 모드 `lock = false` 저장소 command — `work.route` 가 고른 실행기 `eid` 에 `command` 일로 넣는다.
-    `(True, "queued #<id>")`, 넣지 못하면 `(False, 사유)`. 페이로드는 그 실행기의 저장된 선언에서 짓고
-    (`payload_for(executor_id=)`), 이 잡·슬롯을 덧붙여 결과를 기록 몫(`_rec_batch_work`)이 이력에 잇게 한다."""
-    try:
-        payload = repo_jobs.payload_for(conn, job["repo_key"], task.key, task.trigger, executor_id=eid)
-        payload.update(_batch_ref(job, slot, sched_id))
-        wid = work.enqueue(conn, "command", payload, executor_id=eid,
-                           requested_by=work.owner_of(conn, "command"))
-    except Exception as e:                                  # noqa: BLE001 — Refused 포함
-        return False, f"{e.__class__.__name__}: {e}"[:300]
-    return True, f"queued #{wid}"
-
-
-def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None):
+def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=()):
     """분리 유닛의 진입점(`batch.py --repo-job`) — 저장소 `command` 작업 한 번. `(ok, 한 줄)`. `ok` 가 None 이면
     미뤘다(실패가 아니다 — 유닛도 초록으로 끝난다).
+
+    머지 뒤 작업(`trigger = "merge"`, 락 밖 `detach = true` — 이슈 #2380)은 `issues`(묶인 머지 이슈 번호)를 받는다.
+    늘 이 머신에서 돈다(락 안 머지 훅과 같은 자리). 작업 실행 락(`_merge_hook_lock_path`)을 도는
+    내내 쥔다 — 못 잡으면 앞 실행이 아직 도는 것이라 명령을 안 돌리고 대기를 되살려(`_arm_merge_hook`) 미룬다.
+    실패는 락 안 훅과 같은 신호(`_report_merge_hook_failures` — 「머지 훅 실패」 한 건과 이슈마다 로그 한 줄)이고
+    「배치 실패」는 따로 내지 않는다.
 
     작업이 `lock = true` 면 그 작업 저장소의 개인 락(`merge_worker.acquire_lock(repo_key)`, 그 저장소 머지 워커와
     같은 flock — 이슈 #1538 부터 저장소마다)을 한 번 잡아 본다. 다른 저장소의 머지는 이 작업을 미루지 않는다.
     못 잡으면 돌지 않고 미룬다: `schedule` 은 선점한 슬롯을 `prev` 로 되돌려(지금 값이 그 슬롯일 때만)
     다음 tick 이 다시 하고, `push` 는 훅 대기를 지금 시각으로 되살린다(그사이 새 대기가 섰으면 그쪽이 이긴다).
     슬롯을 선점하지 않은 수동 실행은 되돌릴 것이 없어 실패로 적는다. 잡았거나 필요 없으면 `work` 의
-    `command` 일로 돌리고 결과를 `batch_run` 에 적는다. 실패면 폰으로 알린다.
-
-    팀 모드의 `lock = false` 작업은 여기서 돌지 않고 저장소의 유지관리 실행기에 일로 넣는다
-    (`_team_command_task` → `_enqueue_repo_command`, `(True, "queued #<id>")`)."""
+    `command` 일로 돌리고 결과를 `batch_run` 에 적는다. 실패면 폰으로 알린다."""
     now = tracker._now()
     conn = tracker.connect()
-    lock = None
+    lock = run_lock = None
+    ran_merge = detached = False
     try:
         job = tracker.batch_job(conn, jid)
         if job is None or not job.get("repo_key"):
             return False, "저장소 작업 행이 아니다"
+        trig = job.get("trigger") or "schedule"
+        detached = trig == "merge" and bool(issues)
         try:
-            # 팀 모드의 `lock = false` command 는 그 실행기의 선언으로 고르고 일로 넣는다(개인 모드는 None).
-            team = _team_command_task(conn, job)
-            task, _path, err = (team[1], "", "") if team else _repo_task(job)
+            task, _path, err = _repo_task(job)
         except Exception as e:                              # noqa: BLE001
-            team, task, err = None, None, f"{e.__class__.__name__}: {e}"[:200]
+            task, err = None, f"{e.__class__.__name__}: {e}"[:200]
         if task is not None and task.action != "command":
             task, err = None, f"command 작업이 아니다({task.action})"
+        if task is not None and trig == "merge":
+            import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
+            run_lock = merge_worker._try_flock(_merge_hook_lock_path(jid))
+            if run_lock is None:
+                if _arm_merge_hook(conn, jid, issues, now):
+                    detail = "앞 실행이 돌고 있어 미뤘다 — 다음 tick 에 다시 한다"
+                    tracker.batch_mark_run(conn, jid, None, "", True, detail)
+                    return None, detail
+                # 대기를 못 되살리면 묶인 이슈의 실행이 조용히 사라진다 — 실패로 남겨 알린다.
+                task, err = None, "앞 실행이 돌고 있는데 대기를 다시 세우지 못했다 — 이번 실행은 빠졌다"
         if task is not None and task.lock:
             import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
             try:
@@ -1546,7 +1596,6 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None):
             if bad_key:
                 task, err = None, bad_key
             elif lock is None:
-                trig = job.get("trigger") or "schedule"
                 if trig == "schedule" and sched_id and slot:
                     tracker.batch_sched_claim(conn, sched_id, slot, prev)
                     detail = "머지 락이 잡혀 있어 미뤘다 — 다음 tick 에 다시 한다"
@@ -1560,23 +1609,32 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None):
                 task, err = None, "머지 락이 잡혀 있어 돌지 않았다"
         if task is None:
             ok, detail = False, err
-        elif team:
-            ok, detail = _enqueue_repo_command(conn, job, team[0], task, slot, sched_id)
         else:
+            who = f"merge-hook:{job['key']}" if detached else f"batch:{job['key']}"
             try:
                 ok, detail = work.run(
                     "command", repo_jobs.payload_for(conn, job["repo_key"], task.key, task.trigger),
-                    requested_by=f"batch:{job['key']}", lease_sec=task.timeout + 120)
+                    requested_by=who, lease_sec=task.timeout + 120)
             except Exception as e:                          # noqa: BLE001 — Refused 포함
                 ok, detail = False, f"{e.__class__.__name__}: {e}"[:300]
         tracker.batch_mark_run(conn, jid, sched_id, slot or "", ok, str(detail))
+        if not ok and detached:
+            # 락 안 훅과 같은 신호 하나 — 아래 「배치 실패」는 내지 않는다(실패 하나에 알림 하나).
+            _report_merge_hook_failures(conn, job["repo_key"], [{"issue_id": i} for i in issues],
+                                        [(job["name"], str(detail))])
     finally:
         if lock is not None:
             lock.close()
+        if run_lock is not None:
+            run_lock.close()
+            ran_merge = True
         conn.close()
-    if not ok:
+    if not ok and not detached:
         notify.emit("batch", "배치 실패", body=f'{job["name"]}: {detail}'[:400],
                     url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+    if ran_merge:
+        # 실행 락을 놓은 뒤 그사이 묶인 대기를 바로 띄운다 — tick(최대 10분)을 기다리지 않는다. 예외를 내지 않는다.
+        fire_merge_hooks(job["repo_key"])
     return ok, detail
 
 
@@ -1780,6 +1838,17 @@ def run_due(now=None):
                 failed.append(f'{job["name"]}: {detail}')
             print(f'[batch] {job["key"]}: {run_label(job, ok, detail)} — {detail}',
                   file=sys.stderr, flush=True)
+        # 락 밖 머지 훅(이슈 #2380) — 머지 워커가 락을 놓은 뒤 못 띄운 대기(앞 실행이 돌고 있었다·워커가 그 사이
+        # 죽었다)를 줍는다. 앞 실행이 아직 돌면 대기는 그대로 남는다. 실패는 `_fire_merge_hook` 가 「머지 훅 실패」로
+        # 이미 알렸다 — 「배치 실패」에 다시 싣지 않는다(실패 하나에 알림 하나).
+        for job in _merge_hooks_due(conn, all_jobs, now):
+            ok, detail = _fire_merge_hook(conn, job)
+            if ok is None:
+                continue
+            if ok:
+                launched += 1
+            print(f'[batch] {job["key"]}: {run_label(job, ok, detail)} — {detail}',
+                  file=sys.stderr, flush=True)
     finally:
         conn.close()
     if failed:
@@ -1931,21 +2000,6 @@ def _decision_is_backfilled(conn, row):
     return (made - logged) >= _dt.timedelta(seconds=60)
 
 
-def _all_asleep(conn, issue_id, hhmm):
-    """팀 모드: 이 이슈의 알림을 받을 사람이 **모두** 조용한 시간인가. 모두 조용할 때 밀면 quiet 행이 남아 같은 날짜
-    키의 다음 시도를 dedup 으로 막으므로(`wake_quiet_decisions` 머리말) 미룬다. 한 사람이라도 깨어 있으면 받을 사람
-    전원에게 낸다 — 조용한 사람은 그 한 행에 「조용시간」으로 적혀 그 사람의 밤사이 묶음에 잡힌다(R22)."""
-    uids = notify.recipients(conn, issue_id)
-    if not uids:
-        return False
-    for uid in uids:
-        pref = notify.load_pref(conn, uid)
-        if not notify.in_quiet(notify._hm(hhmm, 0), notify._hm(pref["quiet_from"], 0),
-                               notify._hm(pref["quiet_to"], 0)):
-            return False
-    return True
-
-
 def wake_quiet_decisions(now=None, emit_fn=None):
     """조용시간에 막혀 `notified_at` 이 비어 있는 열린 결정을 다시 민다.
     실제로 폰까지 간 수를 반환.
@@ -1969,15 +2023,12 @@ def wake_quiet_decisions(now=None, emit_fn=None):
         # quiet 행이 원장에 남아 **같은 날짜 키의 다음 시도를 dedup 으로
         # 막는다**(독립 리뷰 I1 이 잡은 그 자리다). 조용시간이 끝난 뒤 첫
         # tick 이 그날의 첫 시도가 되게 미룬다.
-        # 팀 모드는 받을 사람마다 그 사람의 조용한 시간으로 판정한다(아래 결정마다) — 여기서 한 번에 못 가른다.
-        team = config.is_team()
         hhmm = now_dt.strftime("%H:%M")
-        if not team:
-            pref = notify.load_pref(conn)
-            if notify.in_quiet(notify._hm(hhmm, 0),
-                               notify._hm(pref["quiet_from"], 0),
-                               notify._hm(pref["quiet_to"], 0)):
-                return 0
+        pref = notify.load_pref(conn)
+        if notify.in_quiet(notify._hm(hhmm, 0),
+                           notify._hm(pref["quiet_from"], 0),
+                           notify._hm(pref["quiet_to"], 0)):
+            return 0
         # 오늘 이미 깨운 묵은 결정 수 — 별도 원장을 만들지 않는다.
         # `notified_at` 은 푸시 성공 시에만 찍히므로 그 자체가 정확한 계수기다.
         rows_today = conn.execute(
@@ -1993,8 +2044,6 @@ def wake_quiet_decisions(now=None, emit_fn=None):
                 continue
             if not _decision_issue_live(conn, row):
                 continue
-            if team and _all_asleep(conn, row["issue_id"], hhmm):
-                continue                # 받을 사람이 모두 조용한 시간이다 — 끝난 뒤 첫 tick 이 첫 시도
             issue = tracker.get(conn, row["issue_id"])
             rnd = _decision_notify_round(conn, row["id"])
             pushed, _gate = emit(
@@ -2795,8 +2844,6 @@ def resume_on_slot(now=None):
         if room <= 0:
             return 0, ""
         for row in slot_waiters(conn)[:room]:
-            if config.is_team() and issues.team_slot_full(conn, row["id"]):
-                continue                   # 팀 모드 — 그 실행기에 자리가 아직 없다(하위 설계 2 의 3.7)
             if not tracker.claim_issue_tag(conn, row["id"],
                                            tracker.WAIT_SLOT_TAG):
                 continue                   # 다른 tick 이 먼저 집었다
@@ -2951,11 +2998,13 @@ class MergeResume(tuple):
     """`resume_on_merge` 의 답 — (대기 후속 발사 수, 대기 후속 요약) 두 칸 튜플에 같은 이슈 깨우기 결과 `.own` 을 얹었다
     (이슈 #1779 D2-2). `.own` 은 `_wake_same_issue` 의 outcome(같은 착지를 다시 밀었으면 `SELF_RESUME_SKIP`), 대상이
     아니면 "". 두 칸 그대로라 `n, summary = …` 와
-    `== (0, "")` 가 종전대로 맞고, 두 칸 튜플을 돌려주는 대역은 `getattr(r, "own", "")` 로 "" 가 된다."""
+    `== (0, "")` 가 종전대로 맞고, 두 칸 튜플을 돌려주는 대역은 `getattr(r, "own", "")` 로 "" 가 된다.
+    `.delivered` 는 띄우는 대신 산 세션에 깨우기 글을 넣은 대기 후속 수다(이슈 #2371) — 발사 수에 섞지 않는다."""
 
-    def __new__(cls, launched, summary, own=""):
+    def __new__(cls, launched, summary, own="", delivered=0):
         r = super().__new__(cls, (launched, summary))
         r.own = own
+        r.delivered = delivered
         return r
 
 
@@ -2974,6 +3023,9 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     `merge_waiters` 가 자신을 빼는 까닭(등록 세션이 아직 살아 있다)은 넘긴 세션을 가드에서 빼는 것으로 푼다.
     발사 수·요약은 대기 후속만 담고, 같은 이슈 결과는 `.own`(outcome)으로 따로 돌려준다 — 그 줄은 `_resume_self` 가 이미
     이슈 로그에 남겼으니 부르는 쪽(머지 워커)은 머리를 고르고 짧은 꼬리만 붙인다. 알림 본문에는 한 칸으로 싣는다.
+    대기 후속에 산 세션이 있으면 띄우지 않고 그 세션에 깨우기 글을 넣는다(이슈 #2371, `_wake_waiter_live`) — `--wait` 를
+    건 세션은 살아 있어 발사가 늘 `launch-blocked` 로 끝났다. 넣었으면 태그를 떼고 `.delivered` 로 센다. 못 넣었으면 태그를
+    두고 `[머지 재개 실패]` 를 남긴다(승인 창에 걸렸으면 사람 알림 한 통 더).
     `pan`(머지 요청의 판 번호, 없으면 0)·`base`(머지 기준 브랜치)는 그 앞머리 글에만 쓴다. `rid` 는 착지한 머지 요청
     번호다(0 이면 모른다) — 자기 대기는 기다리기로 한 그 요청의 착지에만 깬다(`_resume_self`).
 
@@ -2981,7 +3033,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
     own = conn is None
     conn = conn or tracker.connect()
-    launched, lines = 0, []
+    launched, delivered, lines = 0, 0, []
     where = f"#{issue_id} {branch}".strip()
     try:
         waiting, held = merge_waiters(conn, issue_id)
@@ -2996,10 +3048,28 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
             # 옵션 출처는 위 `resume_on_push` 와 같은 순서·같은 모양이다(이슈
             # #378·#1016) — 분할 사슬의 다음 판이 이 길로 처음 뜬다. 발사분이
             # 없는 독립 대기자는 머지된 이슈의 발사분을 빌린다(이슈 #1795).
+            # 산 세션이 있으면 띄우지 않고 그 세션을 깨운다(이슈 #2371) — `--wait` 를 건 세션은 턴을 끝내도 살아 있어
+            # 발사는 늘 `launch-blocked` 였고 다시 깨울 이벤트가 없었다.
+            how, why_text, caller = _wake_waiter_live(conn, iid, _waiter_live_text(iid, issue_id, sha[:10]))
+            if how == "delivered":
+                delivered += 1
+                lines.append(f"#{iid} delivered — {why_text}")
+                tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+                tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — {why_text}")
+                continue
+            if how:
+                lines.append(f"#{iid} {how} — {why_text}")
+                tracker.add_log(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why_text}"
+                                           " (태그 유지, 그 세션에서 이어라)")
+                if how == "held":
+                    _held_notify(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why_text}")
+                continue
             opts = _merge_resume_opts(conn, iid, issue_id)
             line = issues._auto_launch(conn, iid, opts,
                                        auto_next=bool(opts.get("auto_next")),
-                                       why="머지 재개")
+                                       why="머지 재개",
+                                       # 곧 멈출 세션 하나뿐이면 그 세션을 가드에서 빼고 인계 잠금으로 띄운다 — 없으면 종전 호출 그대로
+                                       **({"caller": caller, "lease_kind": "continue"} if caller else {}))
             lines.append(f"#{iid} {line}")
             if line.startswith("launched"):
                 launched += 1
@@ -3037,7 +3107,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                     body=" · ".join(notes)[:400],
                     url=f"{OPS_SVC_BASE}/issues",
                     tags=["arrows_clockwise"])
-    return MergeResume(launched, " · ".join(lines), self_outcome)
+    return MergeResume(launched, " · ".join(lines), self_outcome, delivered)
 
 
 # 착지 때 같은 이슈 깨우기(이슈 #1779 D2-2)의 로그 머리 — 판 3 의 매일 점검이 이 글자로 센다.
@@ -3126,6 +3196,65 @@ def _restore_line(branch, base):
             "장부와 아래 인계로 잇는다.")
 
 
+def _post_to_live(conn, iid: int, others: list, text: str) -> tuple[str, str, str]:
+    """이 이슈의 산 세션(`others` — `sessguard.live_bound` 행 가운데 글을 받을 세션들)에 글 한 통 — (how, bg, err).
+
+    how 는 `delivered`·`held`(넣었지만 받는 세션의 승인 창에 걸렸다, 이슈 #2132)·`failed` 다. 받을 소켓은 결정 재개와 같은
+    `_decision_live_session` 이 고르고, 그 세션이 `others` 가운데 하나일 때만 넣는다 — 다른 세션(이 이슈 뒤 다른 이슈로
+    옮긴 세션, 곧 멈출 세션)을 가리키면 `failed`(「그 세션의 소켓을 못 찾았다」)다. `bg` 는 로그에 적을 세션이다.
+    착지 깨우기(`_wake_same_issue`)와 머지 대기자 깨우기(`_wake_waiter_live`, 이슈 #2371)가 같이 쓴다."""
+    bg = others[0]["bg"]
+    target = _decision_live_session(conn, iid)
+    keys = {s["bg"] for s in others} | {s["sid"] for s in others if s.get("sid")}
+    if not target or not target.get("sock") or not ({target["bg"], target.get("sid")} & keys):
+        return "failed", bg, "그 세션의 소켓을 못 찾았다"
+    try:
+        held = _post_live(target, text)
+    except (peersock.PeerError, LookupError) as e:
+        return "failed", target["bg"], str(e)[:120]
+    return ("held" if held else "delivered"), target["bg"], ""
+
+
+def _waiter_live_text(iid: int, merged_id: int, sha: str) -> str:
+    """머지 대기자의 산 세션에 전하는 깨우기 글(이슈 #2371) — 새 세션은 뜨지 않으니 그 세션이 제 워크트리에서 잇는다."""
+    return (f"[관제소] 이 이슈(#{iid})가 기다리던 #{merged_id} 의 머지가 착지했다({sha}). 관제소는 새 세션을 띄우지 "
+            "않는다 — 지금 자리에서 이어라. `merge-request --wait` 로 충돌 대기를 걸었으면 base 를 브랜치에 머지해 충돌을 "
+            f"한 번만 풀고 `{{wd_bin}}/merge-request {iid} <브랜치> --green \"<증적>\"` 로 다시 등록한다.")
+
+
+def _wake_waiter_live(conn, iid: int, text: str) -> tuple[str, str, str]:
+    """머지 대기자(`merge_waiters`)에 산 세션이 있으면 띄우는 대신 그 세션을 깨운다(이슈 #2371) — (outcome, 사유, caller).
+
+    `merge-request --wait` 를 건 bg 세션은 턴을 끝내도 살아 있어, 그대로 `issues._auto_launch` 를 부르면 「산 세션 하나」
+    가드가 `launch-blocked` 를 내고 다시 깨울 이벤트가 없다(12-04 #2348 실측 50분). 그 세션은 충돌을 풀 브랜치와
+    워크트리를 쥐고 있으니 새 세션보다 그 세션이 잇는 것이 맞다 — 결정 답(이슈 #2098)·착지 깨우기와 같은 산 세션 전달이다.
+
+    outcome 은 넷이다. `""` — 깨울 산 세션이 없다(부르는 쪽이 종전대로 띄운다, `caller` 가 차 있으면 그 세션을 가드에서
+    빼고 인계 잠금으로 띄운다). `delivered` — 글을 넣었다. `held` — 넣었지만 승인 창에 걸렸다(사람 알림 한 통).
+    `failed` — 소켓을 못 찾았거나 넣기가 실패했다. 사유는 로그 꼬리다.
+
+    정지가 큐에 선 세션은 곧 멈추니 글을 받을 곳이 아니다 — 그런 세션 **하나만** 살아 있으면 그 세션을 `caller` 로 돌려준다
+    (`_wake_same_issue` 의 넘긴 세션과 같은 처리). 레지스트리를 못 읽으면 `""` 이다 — 발사 가드가 같은 조회로 fail-closed
+    거절하고 그 줄을 남긴다."""
+    try:
+        rows = sessguard.registry_rows()
+    except sessguard.RegistryError:
+        return "", "", ""
+    live = sessguard.live_bound(conn, iid, rows)
+    if not live:
+        return "", "", ""
+    stopping = _queued_stop_bgs(conn, iid)
+    others = [s for s in live if s["bg"] not in stopping]
+    if not others:
+        return "", "", (live[0]["bg"] if len(live) == 1 else "")
+    how, bg, err = _post_to_live(conn, iid, others, text)
+    if how == "failed":
+        return "failed", f"산 세션 {bg} 전달 실패: {err}", ""
+    if how == "held":
+        return "held", f"산 세션 {bg} 에 깨우기 글을 보냈지만 {HELD_NOTE}", ""
+    return "delivered", f"산 세션 {bg} 에 깨우기 글을 전했다 — 새 세션은 띄우지 않는다", ""
+
+
 def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = "",
                      unknown_head: str = SELF_RESUME_TAG) -> tuple[str, str]:
     """머지가 착지한 이슈 자신을 깨운다(이슈 #1779 D2-2) — (outcome, 줄).
@@ -3157,21 +3286,15 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = ""
     handed = handed_off_bgs(conn, iid)
     others = [s for s in live if s["bg"] not in handed]
     if others:
-        bg = others[0]["bg"]
-        target = _decision_live_session(conn, iid)
-        keys = {s["bg"] for s in others} | {s["sid"] for s in others if s.get("sid")}
-        if not target or not target.get("sock") or not ({target["bg"], target.get("sid")} & keys):
-            return "blocked", log(f"{SELF_RESUME_TAG} 산 세션 {bg} 전달 실패: 그 세션의 소켓을 못 찾았다")
-        try:
-            held = _post_live(target, live_text or head)
-        except (peersock.PeerError, LookupError) as e:
-            return "blocked", log(f"{SELF_RESUME_TAG} 산 세션 {target['bg']} 전달 실패: {str(e)[:120]}")
-        if held:
+        how, bg, err = _post_to_live(conn, iid, others, live_text or head)
+        if how == "failed":
+            return "blocked", log(f"{SELF_RESUME_TAG} 산 세션 {bg} 전달 실패: {err}")
+        if how == "held":
             # 승인 창에 걸린 글은 전한 것이 아니다(이슈 #2132) — 사람이 그 세션에서 승인해야 받는다.
-            line = log(f"{SELF_RESUME_TAG} 산 세션 {target['bg']} 에 보냈지만 {HELD_NOTE}")
+            line = log(f"{SELF_RESUME_TAG} 산 세션 {bg} 에 보냈지만 {HELD_NOTE}")
             _held_notify(conn, iid, line)
             return "blocked", line
-        return "delivered", log(f"{SELF_RESUME_TAG} 산 세션 {target['bg']} 에 전했다")
+        return "delivered", log(f"{SELF_RESUME_TAG} 산 세션 {bg} 에 전했다")
     rounds = issues.rounds_since_landing(conn, iid)
     if rounds >= issues.MAX_AUTO_CHAIN:
         return "backstop", issues.backstop_skip(conn, iid, rounds)
@@ -3469,12 +3592,7 @@ def _decision_live_session(conn, iid):
     행처럼 비었으면 `created`)이고 같으면 id 가 큰 쪽이 나중이다.
 
     레지스트리를 못 읽으면(`RegistryError`) 「못 찾음」으로 접는다 — 재발사 가드와 달리 여기서
-    틀린 결과는 알림 한 통이라 닫힌 쪽으로 틀릴 이유가 없다.
-
-    팀 모드(이슈 #1159)는 콘솔 머신 등록부가 아니라 맥박이 올린 `session_status` 를 본다 — 그 행에는 `team` 이 참이고
-    `sock` 이 비었다(전달은 `chat` 일, 하위 설계 2 의 4.3)."""
-    if config.is_team():
-        return _decision_live_session_team(conn, iid)
+    틀린 결과는 알림 한 통이라 닫힌 쪽으로 틀릴 이유가 없다."""
     when = "COALESCE(NULLIF(attached_at,''), created)"
     rows = conn.execute(
         f"SELECT id, bg_id, claude_sid, {when} w FROM issue_session"
@@ -3501,28 +3619,6 @@ def _decision_live_session(conn, iid):
     return None
 
 
-def _decision_live_session_team(conn, iid):
-    """팀 모드 — 이 이슈의 세션 가운데 맥박이 `live: true` 로 올리고 그 실행기가 꺼지지 않은 첫 세션(최근 받은 것부터).
-    `live` 가 `null`(상태 모름)이면 고르지 않는다 — 산 세션에 넣는 길이고, 되살리기는 이 길의 몫이 아니다."""
-    import executor_api
-    now = tracker._now()
-    for r in conn.execute(
-            "SELECT s.sid, s.id8, s.data, e.last_beat, e.bye_at FROM session_status s"
-            " JOIN executor e ON e.id = s.executor_id WHERE e.revoked_at='' AND s.issue_id=?"
-            " ORDER BY s.received DESC", (iid,)).fetchall():
-        try:
-            data = json.loads(r["data"] or "{}")
-        except ValueError:
-            continue
-        if not isinstance(data, dict) or data.get("live") is not True:
-            continue
-        if executor_api.state_of(r, now) == "offline":
-            continue
-        return {"bg": r["id8"] or r["sid"][:8], "sid": r["sid"], "sock": "",
-                "status": str(data.get("status") or ""), "team": True}
-    return None
-
-
 def _decision_answer_text(conn, iid, left=0):
     """산 세션에 넣을 한 메시지(설계서 4.3) — 결정 원문은 다시 싣지 않고 번호·답만 싣는다.
     `issue-decisions <N>` 전체를 가리키는 이유: `--pending` 은 답한 결정을 숨긴다(#817).
@@ -3538,13 +3634,10 @@ def _decision_answer_text(conn, iid, left=0):
 
 
 def _post_decision_answer(conn, iid, live, left=0):
-    """산 세션 `live` 에 답 글 한 통 — (how, err, held). 개인 모드는 세션 소켓(`_post_live` — 넣은 뒤 승인 창에 걸렸나를
-    본다, 이슈 #2132), 팀 모드는 그 세션의 실행기에 `chat` 일(하위 설계 2 의 4.3 「결정 답도 같은 길」, `how` 가 일
-    번호 — 보류는 보지 않는다). 못 넣으면 `err` 가 찬다."""
+    """산 세션 `live` 에 답 글 한 통 — (how, err, held). 세션 소켓(`_post_live` — 넣은 뒤 승인 창에 걸렸나를
+    본다, 이슈 #2132)으로 넣는다. 못 넣으면 `err` 가 찬다."""
     text = _decision_answer_text(conn, iid, left)
     try:
-        if live.get("team"):
-            return f"(일 #{dispatch.chat_work(conn, live['sid'], text, issue_id=iid)})", "", False
         held = _post_live(live, text)
     except (peersock.PeerError, LookupError) as e:
         return "", str(e)[:120] or e.__class__.__name__, False
@@ -3852,13 +3945,7 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
 #
 # 세션이 스스로 예약하는 정리(`bin/issue-close` 가 콘솔에 넣는 120초 뒤 `stop` 일)와 겹치지 않는다 —
 # 이미 멈춘 세션은 목록에서 사라져 대상이 안 된다. `--keep-session` 은 칸 하나로 두 경로를 함께 막는다.
-# 멈춤 자체는 `dispatch.stop_session` 이다 — 팀 모드에서는 그 세션의 실행기에 `stop` 일을 넣는다.
-#
-# **팀 모드(이슈 #1159)는 대상을 실행기 맥박에서 찾는다**(`_team_sweep_inputs`) — 세션이 콘솔 머신에 없어
-# `dispatch.agents`·tmux 를 보면 팀 세션은 대상이 안 된다. 재료는 `session_status` 의 세션 칸이다: 맥박이 산 세션
-# (`live: true`)이고 잡 상태가 done 이며 그 실행기가 online 인 것. ② attach 가드는 세션 칸의 `attached`(실행기가 그 머신의
-# `cc-<id8>` 창구로 잰 값, 개인 모드와 같은 판정)다 — **명시적으로 false 일 때만 멈춘다.** true·없음·null(옛 실행기·tmux
-# 를 못 물어봄)은 붙어 있는 것으로 친다: 틀리면 팀 정리가 덜 정리할 뿐이고, 반대로 틀리면 사람이 보던 세션이 끊긴다.
+# 멈춤 자체는 `dispatch.stop_session` 이다.
 
 # 처음 done 으로 본 뒤 이만큼 지나야 멈춘다. tick 이 10분이라 실제 유예는
 # 15~25분 — 끝난 결과를 폰으로 열어 읽고 후속을 정하기에 필요한 시간으로 잡았다.
@@ -3933,45 +4020,6 @@ def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
     return targets, keep_out
 
 
-def _team_sweep_inputs():
-    """팀 모드 자동 정리의 재료 — (행, 붙어 있을 수 있는 id, 발사 이력 id, 살려 둔 id, 맥박에 있는 id) 또는 실패 한 줄.
-
-    행은 `claude_run.finished` 가 읽는 꼴(`id`·`kind`·`state`)이고, 맥박이 산 세션(`live: true`)이라 하며 실행기가
-    online 인 세션만 싣는다(suspect·offline 의 낡은 칸으로 멈추지 않는다 — 빠지면 유예가 처음부터다). 붙음은 `attached`
-    가 false 가 아니면 붙은 것으로 친다(fail-safe). 맥박에 있는 id 는 옛 표식 파일 정리(`_sweep_keep_prune`)의 산 목록 —
-    폐기 안 된 실행기의 모든 세션 칸이다. DB 를 못 읽으면 fail-closed(정리를 접는다)."""
-    import executor_api                     # 늦은 import — 팀 모드에서만
-    try:
-        conn = tracker.connect()
-        try:
-            now = tracker._now()
-            rows, attached, live_ids = [], set(), set()
-            for r in conn.execute("SELECT s.id8, s.data, e.last_beat, e.bye_at FROM session_status s"
-                                  " JOIN executor e ON e.id = s.executor_id WHERE e.revoked_at=''").fetchall():
-                id8 = r["id8"] or ""
-                if not claude_run.is_bg_id(id8):
-                    continue
-                live_ids.add(id8)
-                try:
-                    d = json.loads(r["data"] or "{}")
-                except ValueError:
-                    continue
-                if not isinstance(d, dict) or d.get("live") is not True:
-                    continue
-                if executor_api.state_of(r, now) != "online":
-                    continue
-                rows.append({"id": id8, "kind": claude_run.BG_KIND, "state": str(d.get("state") or "")})
-                if d.get("attached") is not False:
-                    attached.add(id8)
-            owned = tracker.owned_bg_ids(conn)
-            kept = _sweep_kept_ids(conn)
-        finally:
-            conn.close()
-    except Exception as e:                                  # noqa: BLE001
-        return f"맥박 세션·발사 이력 조회 실패 — 정리 건너뜀: {e}"[:200]
-    return rows, attached, owned, kept, live_ids
-
-
 def sweep_finished(now=None):
     """끝난 세션 자동 정리. (멈춘 수, 한 줄 요약) 반환.
 
@@ -3983,35 +4031,27 @@ def sweep_finished(now=None):
     쪽이 사람이 보고 있던 세션을 죽이는 것보다 싸다. 다음 tick 이 재시도한다.
 
     한 건의 종료 실패가 나머지를 막지 않는다. 실패분은 박제에 남아 다음 tick 이
-    다시 시도한다 — 재시도가 공짜인 자리다.
-
-    팀 모드는 대상·attach 가드 재료를 실행기 맥박에서 읽는다(`_team_sweep_inputs`, 위 머리말)."""
-    if config.is_team():
-        got = _team_sweep_inputs()
-        if isinstance(got, str):
-            return 0, got
-        rows, attached, owned, kept, live_ids = got
-    else:
+    다시 시도한다 — 재시도가 공짜인 자리다."""
+    try:
+        rows = dispatch.agents()
+    except Exception as e:                                  # noqa: BLE001
+        return 0, f"세션 조회 실패 — 정리 건너뜀: {e}"[:200]
+    try:
+        attached = claude_run.attached_ids(dispatch.tmux_sessions())
+    except Exception as e:                                  # noqa: BLE001
+        return 0, f"tmux 조회 실패 — 정리 건너뜀: {e}"[:200]
+    try:
+        conn = tracker.connect()
         try:
-            rows = dispatch.agents()
-        except Exception as e:                                  # noqa: BLE001
-            return 0, f"세션 조회 실패 — 정리 건너뜀: {e}"[:200]
-        try:
-            attached = claude_run.attached_ids(dispatch.tmux_sessions())
-        except Exception as e:                                  # noqa: BLE001
-            return 0, f"tmux 조회 실패 — 정리 건너뜀: {e}"[:200]
-        try:
-            conn = tracker.connect()
-            try:
-                owned = tracker.owned_bg_ids(conn)
-                kept = _sweep_kept_ids(conn)
-            finally:
-                conn.close()
-        except Exception as e:                                  # noqa: BLE001
-            # 화이트리스트를 못 읽으면 '우리 것' 을 가릴 수 없다 — 그 상태로 도는
-            # 것은 범위를 조용히 전역으로 넓히는 것과 같다(fail-closed).
-            return 0, f"발사 이력 조회 실패 — 정리 건너뜀: {e}"[:200]
-        live_ids = {a["id"] for a in rows}
+            owned = tracker.owned_bg_ids(conn)
+            kept = _sweep_kept_ids(conn)
+        finally:
+            conn.close()
+    except Exception as e:                                  # noqa: BLE001
+        # 화이트리스트를 못 읽으면 '우리 것' 을 가릴 수 없다 — 그 상태로 도는
+        # 것은 범위를 조용히 전역으로 넓히는 것과 같다(fail-closed).
+        return 0, f"발사 이력 조회 실패 — 정리 건너뜀: {e}"[:200]
+    live_ids = {a["id"] for a in rows}
     _sweep_keep_prune(live_ids)
     prev = state.load(SWEEP_STATE_PATH)
     prev = prev.get("seen", {}) if isinstance(prev, dict) else {}
@@ -4807,8 +4847,10 @@ if __name__ == "__main__":
         _ap.add_argument("--sched", type=int, default=None)
         _ap.add_argument("--prev", default=None)
         _ap.add_argument("--tip", default="")
+        _ap.add_argument("--issues", default="")      # 락 밖 머지 훅에 묶인 머지 이슈 번호(이슈 #2380)
         _a = _ap.parse_args()
-        _ok, _detail = run_repo_job(_a.repo_job, _a.slot, _a.sched, _a.tip, prev=_a.prev)
+        _ok, _detail = run_repo_job(_a.repo_job, _a.slot, _a.sched, _a.tip, prev=_a.prev,
+                                    issues=_issue_ids(_a.issues))
         print(f"[batch] 저장소 작업 {_a.repo_job}: {_detail}", file=sys.stderr, flush=True)
         sys.exit(1 if _ok is False else 0)
     _now_arg = sys.argv[1] if len(sys.argv) > 1 else None

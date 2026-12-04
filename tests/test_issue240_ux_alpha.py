@@ -14,7 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import console            # noqa: E402
 import issue_file         # noqa: E402
+import issue_file_view         # noqa: E402
 import issue_report       # noqa: E402
+import issue_report_view       # noqa: E402
 import project_file       # noqa: E402
 import tracker            # noqa: E402
 import ui                 # noqa: E402
@@ -68,7 +70,7 @@ def test_e3_4_drawer_html_has_group_heads_and_sub_items():
 def test_e3_5_view_bar_names_issue_round_and_way_back(conn):
     iid = tracker.create(conn, "설정 <레지스트리>", size="M")
     rid = issue_report.save(conn, iid, "2회차 & 결과", b"<html><body>R</body></html>")
-    out = issue_report.with_view_bar(conn, iid, rid,
+    out = issue_report_view.with_view_bar(conn, iid, rid,
                                      issue_report.read(conn, iid, rid))
     text = out.decode("utf-8")
     assert f"#{iid} 설정 &lt;레지스트리&gt;" in text
@@ -86,8 +88,8 @@ def test_e3_5_bar_is_inline_style_only_and_leaves_stored_bytes_intact(conn):
     rid = issue_report.save(conn, iid, "회차", body)
     stored = open(issue_report.path_for(iid, rid), "rb").read()
     assert stored == body
-    out = issue_report.with_view_bar(conn, iid, rid, stored)
-    bar = issue_report.view_bar(iid, "이슈", "회차").encode("utf-8")
+    out = issue_report_view.with_view_bar(conn, iid, rid, stored)
+    bar = issue_report_view.view_bar(iid, "이슈", "회차").encode("utf-8")
     assert out.replace(bar, b"", 1) == stored
     assert "<script" not in bar.decode() and 'class="' not in bar.decode()
     assert bar.decode().count("<") == bar.decode().count(">")
@@ -101,13 +103,13 @@ def test_e3_5_route_injects_bar_on_view_but_not_download():
     blk = src.split('elif u.path.startswith("/issues/") and "/report/" in u.path:', 1)[1]
     blk = blk.split("\n            elif ", 1)[0]
     blk = "\n".join(l for l in blk.splitlines() if not l.lstrip().startswith("#"))
-    assert "issue_report.with_view_bar(" in blk
+    assert "issue_report_view.with_view_bar(" in blk
     assert "not want_dl" in blk
     assert 'want_dl = (q.get("dl") or [""])[0] == "1"' in blk
 
 
 def test_e3_5_bar_prepends_when_no_body_tag():
-    assert issue_report.inject_bar(b"plain", "B") == b"Bplain"
+    assert issue_report_view.inject_bar(b"plain", "B") == b"Bplain"
 
 
 # ── E3-6 최근 화면 칩 ─────────────────────────────────────────────────────
@@ -191,7 +193,7 @@ def test_e3_9_report_card_title_is_text_links_are_tokens(conn):
     iid = tracker.create(conn, "이슈", size="M")
     title = "아주 긴 리포트 제목 — 설정 레지스트리 C1~C7 결과"
     issue_report.save(conn, iid, title, b"x")
-    html = issue_report.render_card("T", iid, tracker.reports_for(conn, iid))
+    html = issue_report_view.render_card("T", iid, tracker.reports_for(conn, iid))
     assert title in html
     for t in _anchor_texts(html):
         assert title not in t, t
@@ -202,7 +204,7 @@ def test_e3_9_report_card_title_is_text_links_are_tokens(conn):
 def test_e3_9_file_cards_title_is_text(conn):
     row = {"id": 1, "name": "첨부 파일 이름이 길다 — 설계서 v3 최종본.pdf",
            "bytes": 2048, "created": "2026-09-02T10:00:00+09:00"}
-    for html in (issue_file.render_card("T", 1, [row]),
+    for html in (issue_file_view.render_card("T", 1, [row]),
                  project_file.render_card("T", "pj", [row])):
         assert row["name"] in html
         for t in _anchor_texts(html):

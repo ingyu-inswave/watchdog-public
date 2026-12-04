@@ -464,15 +464,6 @@ def test_sweep_caps_clear_attempts(conn, clears, monkeypatch):
     assert _cleared(conn, rows[2]["id"]) == NOW
 
 
-def test_sweep_does_nothing_in_team_mode(conn, clears, monkeypatch):
-    """팀 모드 행은 ntfy 를 안 타 표지가 없다."""
-    import config
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    _answered_decision(conn)
-    assert retract.sweep(conn, now=NOW, agents_state={}) == []
-    assert tracker.setting_get(conn, retract.FROM_KEY, "") == ""
-
-
 # ── 거둔 행은 dedup 에 안 센다(notify._seen) ────────────────────────────────────
 
 def test_cleared_row_does_not_dedup_the_next_emit(conn, monkeypatch):
@@ -499,14 +490,11 @@ def test_uncleared_row_still_dedups(conn, monkeypatch):
     assert (ok, gate) == (False, "dedup") and len(sent) == 1
 
 
-def test_cleared_row_is_ignored_by_every_seen_branch(conn, monkeypatch):
-    """`_seen` 의 세 갈래(sent_only·팀·개인) 모두 거둔 행을 안 센다."""
-    import config
+def test_cleared_row_is_ignored_by_every_seen_branch(conn):
+    """`_seen` 의 두 갈래(sent_only·기본) 모두 거둔 행을 안 센다."""
     _note(conn, "blocked", "x", dedup="d:1", at="2026-12-04T10:00:00")
     conn.execute("UPDATE notification SET cleared_at=? WHERE dedup='d:1'", (NOW,))
     conn.commit()
     at = "2026-12-04T11:00:00"
     assert notify._seen(conn, "d:1", at) is False
     assert notify._seen(conn, "d:1", at, sent_only=True) is False
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    assert notify._seen(conn, "d:1", at) is False

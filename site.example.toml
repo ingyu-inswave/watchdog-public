@@ -19,13 +19,12 @@ port = 8097
 url = ""
 # 옛 관제소 주소(옮기기 전 origin) — DB 와 알림에 남은 링크를 지금 주소로 접는다.
 legacy_urls = []
-# 모드. "personal"(기본)은 혼자 쓰는 관제소이고, "team" 은 GitHub 로그인과 사람별 권한을 켠다. 그 밖의 값이면 기동을 거부한다.
-mode = "personal"
-# 역프록시가 붙이는 경로 접두(예: "/watchdog"). 비우거나 / 로 시작하고 / 로 끝나지 않는 값. 팀 모드에서 `url` 은 이 접두를 품은 공개 주소다.
+# 모드 키(`mode`)는 팀 모드와 함께 걷었다(이슈 #2294). 적지 않는다 — "personal" 밖의 값이면 기동을 거부한다(팀 쪽은 `watchdog-server`).
+# 역프록시가 붙이는 경로 접두(예: "/watchdog"). 비우거나 / 로 시작하고 / 로 끝나지 않는 값. `url` 은 이 접두를 품은 공개 주소다.
 base_path = ""
 # 유닛이 파이썬 스크립트를 부르는 인터프리터(`@PYTHON@`). 시스템 파이썬이 3.11 보다 낡은 머신(Rocky 3.9)은 3.11 경로를 적는다.
 # python = "/usr/bin/python3"
-# 로그인 쿠키에 Secure 를 붙일지. 적지 않으면 팀 모드는 true, 개인 모드는 false 다.
+# 로그인 쿠키에 Secure 를 붙일지. 적지 않으면 false 다(모드와 상관없다).
 # cookie_secure = true
 
 [auth.github]
@@ -146,6 +145,13 @@ id_ceiling = 0
 # link_token_file 은 승격한 이슈 번호를 마크에 되적는 쓰기 토큰 파일(이슈 #2184, 용도 「마크 되적기」, 첫 줄 esqlw_)이다.
 # 빼면 아래 값이고, 파일이 없으면 되적기는 미뤄 두었다가 토큰이 생긴 뒤 다음 불러오기 때 적는다.
 # link_token_file = "~/.config/esq/ledger-mark-link-token"
+
+# 팀 서버(이슈 #2294 판 B 2.5) — 콘솔이 팀 이슈를 주고받는 서버. url 은 서버 사이트의 뿌리(끝점은 그 아래
+# /api/v1/)이고 비우면 팀 서버를 쓰지 않는다. token_file 은 포털의 「내 연결 토큰」에서 받은 연결 토큰 파일(첫 줄,
+# wdc_ 로 시작, 권한 600)이고 빼면 아래 값이다. 토큰 자체는 여기 적지 않는다.
+# [team]
+# url = "https://team.example.com/watchdog"
+# token_file = "~/.watchdog/team-token"
 
 [field]
 # 기술지원 시작(이슈 #2022 — `/field`·`watchdog field-start`)이 만드는 이슈에 `기술지원` 태그 말고 더 붙일 태그(쉼표 목록).

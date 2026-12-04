@@ -39,7 +39,7 @@
 
 | 플러그인 | 담는 것 | 켜기 전에 필요한 것 |
 |---|---|---|
-| `google` | 오늘 화면(홈), 캘린더와 Tasks, 메일 초안, Chat, 브리핑, 주간 현황 | 각자의 Google OAuth 클라이언트([`plugins/google/README.md`](../plugins/google/README.md)) |
+| `google` | 오늘 화면(홈), 캘린더와 Tasks, 메일 초안, Chat(비서의 채팅 절과 방 화면 `/assist/chat`), 브리핑, 주간 현황 | 각자의 Google OAuth 클라이언트([`plugins/google/README.md`](../plugins/google/README.md)) |
 | `meetings` | 회의록, 메모, STT | 음성 인식 도구와 녹음 자리 |
 | `ntfy` | ntfy 로 폰 알림 보내기 | 닿을 수 있는 ntfy 서버 |
 | `edgesquare` | EdgeSquare 머지 저장소 명세, CI 잡, 개발 슬롯 정보, DB 조회(`/db`), 매뉴얼 화면 | EdgeSquare 체크아웃 |

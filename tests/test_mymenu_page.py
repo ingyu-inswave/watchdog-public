@@ -24,7 +24,6 @@ ROW = r'<li class="mm-row[^"]*" data-p="([^"]+)"'
 
 @pytest.fixture
 def page(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))

@@ -130,11 +130,20 @@ ALLOW.update({
 })
 
 # ── 이슈 #1024: 세션 목록 `/sessions` 되살림 — 302 대신 화면 ──
-# 이슈 #2348 — 개인 모드의 맨 `/sessions` 는 「대화」 보기라 제목이 「대화」다(팀 모드·`?view=rounds`·옛 주소는 「세션」 그대로).
+# 이슈 #2348 — 맨 `/sessions` 는 「대화」 보기라 제목이 「대화」다(`?view=rounds`·옛 주소는 「세션」 그대로).
 ALLOW["GET /sessions [anon]"] = ("#1024 — /sessions 되살림 · #2348 — 개인 모드 기본 보기는 대화",
                                  {"status": 200, "ctype": "text/html", "marker": "관제소 · 대화"})
 # 이슈 #2348 — 대화 목록 조각 신설: 들이기 전엔 404 였다. 조각은 `<title>` 이 없어 표식을 안 잰다.
 ALLOW["GET /sessions/talk [anon]"] = ("#2348 — 대화 목록 조각", {"status": 200, "ctype": "text/html"})
+
+# ── 이슈 #2348 판 2: 최근 처리 화면을 걷고 옛 주소는 만든 순 「처리된 순」으로 302 ──
+ALLOW["GET /recent [anon]"] = ("#2348 판 2 — 처리된 순으로 흡수", {"status": 302, "location": "/issues?view=made&order=done"})
+
+# ── 이슈 #2348 판 2: 채팅 방 화면은 비서 아래 `/assist/chat` 으로 — 옛 `/chat` 은 302(방을 가리키면 질의째 방 화면으로) ──
+ALLOW["GET /chat [anon]"] = ("#2348 판 2 — 채팅은 비서로", {"status": 302, "location": "/assist"})
+# 들이기 전 값(404 — 코어에 없는 경로)은 바탕 코드(Task 2 까지)에서 떠 골든에 손으로 넣었다(판 1 의 `/sessions/talk` 선례).
+ALLOW["GET /assist/chat [anon]"] = ("#2348 판 2 — 채팅 방 화면 이사",
+                                    {"status": 200, "ctype": "text/html", "marker": "관제소 · 채팅"})
 
 # ── 이슈 #1214: 루트는 코어 지금 화면 — 오늘 화면은 google 의 `/today` 로 옮겼다 ──
 ALLOW["GET / [anon]"] = ("#1214 — 루트는 코어 지금 화면",
@@ -196,7 +205,7 @@ GET_PATHS = [
     "/briefing/2026-01-01/open", "/briefing/x", "/live", "/live/x",
     "/palette/items", "/code-inbox/targets", "/code-inbox/status", "/code",
     "/code/x", "/git/x", "/inbox", "/inbox/", "/inbox/1", "/decisions",
-    "/recent", "/chat", "/assist", "/api/issues", "/api/issues/",
+    "/recent", "/chat", "/assist", "/assist/chat", "/api/issues", "/api/issues/",
     "/api/issues/{id}", "/api/issues/{id}/decision-graph", "/api/issues/abc",
     "/api/decisions", "/api/session/abcdef12/issues", "/settings", "/keys",
     "/notifications", "/notifications/read", "/assist/mail/x", "/favicon.ico",

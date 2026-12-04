@@ -1,20 +1,16 @@
-"""팀 콘솔 P3 Task 8 — 사람 칸 채우기와 「내 것」 거르기(이슈 #1157).
+"""팀 콘솔 P3 Task 8 — 사람 칸과 「내 것」 거르기(이슈 #1157). 팀 모드 요청의 사람 칸 채우기는 이슈 #2294 판 B 가 걷었다.
 
-- 팀 모드 요청은 만든 사람·담당 사람·답한 사람·로그를 남긴 사람·발사를 시킨 사람을 새 정수 칸에 적는다.
-- 개인 모드는 새 칸이 모두 NULL 이고 기존 칸(`owner`·`requester`·`answered_by`)의 값은 지금과 같다.
+- 콘솔은 새 칸이 모두 NULL 이고 기존 칸(`owner`·`requester`·`answered_by`)의 값은 지금과 같다.
 - 「내 것」 거르기는 팀 모드에서 `owner_user` 까지 본다. 흐름 판 「내 차례」는 마지막 세션을 시킨 사람이나
   `owner_user` 가 보는 사람인 행만 `me` 에 담는다(`test_team_my_turn_bucket`).
 """
 import os
-import socket
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 import auth
-import config
 import console
 import flow
 import issues
@@ -24,65 +20,18 @@ import work
 from helpers import LiveConsole, launch_from_registry
 
 TOKEN = "people-columns-shared-token"
-FORM_CT = "application/x-www-form-urlencoded"
 
 
-# ── 팀 모드 콘솔 ────────────────────────────────────────────────────────────
-
-def _team_console(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
-
-    def _no_proc(*a, **kw):
-        raise OSError("people columns: 자식 프로세스 금지")
-    monkeypatch.setattr(subprocess, "Popen", _no_proc)
-    lc = LiveConsole()
-    port = lc.srv.server_address[1]
-    real = socket.create_connection
-
-    def _only_self(address, *a, **kw):
-        if address[0] in ("127.0.0.1", "localhost") and address[1] == port:
-            return real(address, *a, **kw)
-        raise OSError(f"people columns: 외부 연결 금지 {address}")
-    monkeypatch.setattr(socket, "create_connection", _only_self)
-    c = tracker.connect()
-    c.close()
-    return lc
-
-
-@pytest.fixture
-def team_console(monkeypatch):
-    with _team_console(monkeypatch) as lc:
-        yield lc
-
+# ── 콘솔 ────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
 def personal_console(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     lc = LiveConsole()
     c = tracker.connect()
     c.close()
     with lc:
         yield lc
-
-
-def _login(name, role="member"):
-    c = tracker.connect()
-    try:
-        uid = people.add(c, name, role=role)
-        cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    return {"Cookie": f"{auth.COOKIE}={cookie}"}, csrf, uid
-
-
-def _post(lc, path, who, **fields):
-    headers, csrf, _uid = who
-    body = "&".join(f"{k}={v}" for k, v in {"token": csrf, **fields}.items()).encode()
-    return lc.request("POST", path, {**headers, "Content-Type": FORM_CT}, body)
 
 
 def _row(sql, *args):
@@ -109,112 +58,7 @@ def _decision(iid):
         c.close()
 
 
-# ── 팀 모드: 칸이 사람으로 찬다 ─────────────────────────────────────────────
-
-def test_team_create_stamps_created_by(team_console):
-    alice = _login("alice")
-    status, _h, _b = _post(team_console, "/issues/new", alice, title="팀에서 만든 이슈", size="M")
-    assert status in (200, 302)
-    row = _row("SELECT * FROM issue WHERE title=?", "팀에서 만든 이슈")
-    assert row["created_by"] == alice[2]
-    assert row["owner_user"] is None                    # 담당을 안 정했다
-    assert row["owner"] == "" and row["requester"] == ""   # 기존 칸은 그대로
-
-
-def test_team_direct_owner_stamps_owner_user(team_console):
-    alice = _login("alice")
-    iid = _new_issue()
-    status, _h, _b = _post(team_console, f"/issues/{iid}/owner", alice, owner="me")
-    assert status in (200, 302)
-    row = _row("SELECT owner, owner_user FROM issue WHERE id=?", iid)
-    assert (row["owner"], row["owner_user"]) == ("me", alice[2])
-
-
-def test_team_owner_claude_leaves_owner_user_null(team_console):
-    alice = _login("alice")
-    iid = _new_issue()
-    _post(team_console, f"/issues/{iid}/owner", alice, owner="claude")
-    row = _row("SELECT owner, owner_user FROM issue WHERE id=?", iid)
-    assert (row["owner"], row["owner_user"]) == ("claude", None)
-
-
-def test_team_owner_resave_by_other_person_keeps_owner_user(team_console):
-    """같은 담당 값을 남이 다시 저장해도(편집 폼은 현재 값을 그대로 보낸다) 담당 사람은 안 뒤바뀐다."""
-    alice, bob = _login("alice"), _login("bob")
-    iid = _new_issue()
-    _post(team_console, f"/issues/{iid}/owner", alice, owner="me")
-    c = tracker.connect()
-    try:
-        tracker.set_src("web", "t", user=bob[2])
-        tracker.update(c, iid, owner="me", title="제목만 고침")
-    finally:
-        tracker.clear_src()
-        c.close()
-    row = _row("SELECT owner, owner_user, title FROM issue WHERE id=?", iid)
-    assert (row["owner"], row["owner_user"], row["title"]) == ("me", alice[2], "제목만 고침")
-
-
-def test_team_decision_answer_stamps_answered_user(team_console):
-    alice = _login("alice")
-    iid = _new_issue()
-    did = _decision(iid)
-    status, _h, _b = _post(team_console, f"/decisions/{did}/answer", alice, opt="1")
-    assert status in (200, 302)
-    row = _row("SELECT * FROM issue_decision WHERE id=?", did)
-    assert row["answered_by"] == "user"                 # 출처 값은 그대로
-    assert row["answered_user"] == alice[2]
-
-
-def test_team_decision_via_session_keeps_origin_value(team_console):
-    bob = _login("bob")
-    iid = _new_issue()
-    did = _decision(iid)
-    _post(team_console, f"/decisions/{did}/answer", bob, opt="2", via="session")
-    row = _row("SELECT answered_by, answered_user FROM issue_decision WHERE id=?", did)
-    assert row["answered_by"] == "user-via-session" and row["answered_user"] == bob[2]
-
-
-def test_team_reopen_decision_clears_answered_user(team_console):
-    alice = _login("alice")
-    iid = _new_issue()
-    did = _decision(iid)
-    _post(team_console, f"/decisions/{did}/answer", alice, opt="1")
-    c = tracker.connect()
-    try:
-        tracker.reopen_decision(c, did)
-    finally:
-        c.close()
-    row = _row("SELECT answered_by, answered_user FROM issue_decision WHERE id=?", did)
-    assert row["answered_by"] is None and row["answered_user"] is None
-
-
-def test_team_log_stamps_src_user(team_console):
-    alice = _login("alice")
-    iid = _new_issue()
-    status, _h, _b = _post(team_console, f"/issues/{iid}/log", alice, text="사람이 남긴 줄")
-    assert status in (200, 302)
-    row = _row("SELECT * FROM issue_log WHERE issue_id=? AND text=?", iid, "사람이 남긴 줄")
-    assert row["src_user"] == alice[2]
-    assert row["src_kind"] == "web"                     # 출처 값은 그대로
-
-
-def test_team_batch_issue_is_created_by_the_claude_row(monkeypatch):
-    """사람이 없는 경로(배치)가 팀 모드에서 만든 이슈는 `claude` 행이 만든 것이다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    c = tracker.connect()
-    try:
-        claude = people.claude_user(c)
-        tracker.set_src("batch", "점검")
-        a = tracker.create(c, "배치가 만듦", size="S")
-        tracker.clear_src()
-        tracker.set_src("web", "폼")            # 사람 없는 웹 경로(시험 직접 호출)는 NULL 이다
-        b = tracker.create(c, "사람 없는 웹", size="S")
-        tracker.clear_src()
-        assert tracker.get(c, a)["created_by"] == claude["id"]
-        assert tracker.get(c, b)["created_by"] is None
-    finally:
-        tracker.clear_src()
-        c.close()
+# ── 사람 칸 ─────────────────────────────────────────────────────────────────
 
 
 def test_src_user_is_inherited_by_overrides_and_cleared(monkeypatch):
@@ -253,7 +97,6 @@ def test_personal_mode_leaves_every_new_column_null(personal_console):
 
 
 def test_personal_batch_issue_has_no_created_by(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     c = tracker.connect()
     try:
         tracker.set_src("batch", "점검")
@@ -289,28 +132,7 @@ def _launch_fake(monkeypatch, tmp_path):
     return seen
 
 
-def test_team_manual_launch_stamps_session_user_and_executor(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    seen = _launch_fake(monkeypatch, tmp_path)
-    iid = _new_issue()
-    c = tracker.connect()
-    try:
-        alice = people.add(c, "alice", role="member")
-    finally:
-        c.close()
-    tracker.set_src("web", "t", user=alice)
-    try:
-        issues.handle_session_launch(iid, {"token": ["t"], "pf_force": ["1"]})
-    finally:
-        tracker.clear_src()
-    row = _row("SELECT * FROM issue_session WHERE issue_id=?", iid)
-    assert row["user_id"] == alice
-    assert row["executor_id"] == work.LOCAL_EXECUTOR
-    assert seen["requested_by"] == str(alice)
-
-
 def test_personal_launch_leaves_user_null(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     seen = _launch_fake(monkeypatch, tmp_path)
     iid = _new_issue()
     issues.handle_session_launch(iid, {"token": ["t"], "pf_force": ["1"]})
@@ -327,50 +149,6 @@ def test_explicit_requested_by_is_not_overwritten(monkeypatch):
     finally:
         tracker.clear_src()
     assert work.requested_by_default() == ""
-
-
-def test_auto_continue_inherits_previous_session_user(monkeypatch, tmp_path):
-    """자동 이어발사(`_auto_launch`)는 요청 없는 스레드에서도 앞 세션의 사람을 이어받는다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    seen = _launch_fake(monkeypatch, tmp_path)
-    iid = _new_issue()
-    c = tracker.connect()
-    try:
-        alice = people.add(c, "alice", role="member")
-        line = issues._auto_launch(c, iid, {"ctx_max": 60, "model": "fable", "effort": "low",
-                                            "skip_perms": 0, "notify": 0, "user_id": alice},
-                                   auto_next=False)
-    finally:
-        c.close()
-    assert line.startswith("launched"), line
-    row = _row("SELECT * FROM issue_session WHERE issue_id=?", iid)
-    assert row["user_id"] == alice and row["executor_id"] == work.LOCAL_EXECUTOR
-    assert seen["requested_by"] == str(alice)
-    assert tracker.src_user_now() is None                # 범위가 끝나면 스레드에 안 남는다
-
-
-def test_auto_launch_request_person_beats_previous_session_person(monkeypatch, tmp_path):
-    """사람이 누른 발사(요청 사람 B)는 앞 세션의 사람 A 가 아니라 B 로 적힌다 — 앞 세션의 사람은 요청 사람이 없을 때의 대체값이다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    seen = _launch_fake(monkeypatch, tmp_path)
-    iid = _new_issue()
-    c = tracker.connect()
-    try:
-        a = people.add(c, "alice", role="member")
-        b = people.add(c, "bob", role="member")
-        last = {"ctx_max": 60, "model": "fable", "effort": "low", "skip_perms": 0, "notify": 0, "user_id": a}
-        tracker.set_src("web", "t", user=b)
-        try:
-            line = issues._auto_launch(c, iid, last, auto_next=False)
-            assert tracker.src_user_now() == b           # 범위가 요청 사람을 지우지 않는다
-        finally:
-            tracker.clear_src()
-    finally:
-        c.close()
-    assert line.startswith("launched"), line
-    row = _row("SELECT * FROM issue_session WHERE issue_id=?", iid)
-    assert row["user_id"] == b
-    assert seen["requested_by"] == str(b)
 
 
 # ── 「내 것」 거르기 ────────────────────────────────────────────────────────
@@ -390,13 +168,6 @@ def _owned_pair():
         return a, b, out
     finally:
         c.close()
-
-
-def test_create_with_owner_me_stamps_owner_user(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    a, b, (ia, ib) = _owned_pair()
-    assert _row("SELECT owner_user FROM issue WHERE id=?", ia)["owner_user"] == a
-    assert _row("SELECT owner_user FROM issue WHERE id=?", ib)["owner_user"] == b
 
 
 def test_list_issues_owner_me_filters_by_person():
@@ -424,24 +195,6 @@ def test_team_owner_me_null_owner_user_belongs_to_the_personal_person():
         assert tracker.list_issues(c, owner="me", owner_user=other) == []
     finally:
         c.close()
-
-
-def test_team_owner_me_chip_hides_other_peoples_issues(team_console):
-    alice = _login("alice")
-    c = tracker.connect()
-    try:
-        bob = people.add(c, "bob", role="member")
-        tracker.set_src("web", "t", user=alice[2])
-        tracker.create(c, "앨리스의 직접 이슈", size="M", owner="me")
-        tracker.set_src("web", "t", user=bob)
-        tracker.create(c, "밥의 직접 이슈", size="M", owner="me")
-    finally:
-        tracker.clear_src()
-        c.close()
-    status, _h, body = team_console.request("GET", "/issues?owner=me", alice[0])
-    assert status == 200
-    assert "앨리스의 직접 이슈" in body
-    assert "밥의 직접 이슈" not in body
 
 
 def test_personal_owner_me_chip_shows_every_direct_issue(personal_console):

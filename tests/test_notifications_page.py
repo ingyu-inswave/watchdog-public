@@ -185,20 +185,6 @@ def test_pref_form_has_digest_at_and_no_phone_notice():
     assert 'value="12:00,18:00"' in html    # 기본 두 칸이 칸 값으로 보인다(자리표시 글자로는 안 된다)
 
 
-def test_pref_form_hides_notice_fields_in_team_mode(monkeypatch):
-    """팀 모드엔 통지 보류·낮 묶음이 없다(`_emit_team`·`check_notice_digest` 가 안 본다) — 효과 없는 칸을 세우면
-    사람이 바꾸고 기다린다(최종 리뷰 M2). 저장 쪽(`handle_pref`)은 그대로다."""
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    conn = tracker.connect()
-    try:
-        pref = notify.load_pref(conn)
-    finally:
-        conn.close()
-    html = notifications._pref_form("tok", pref)
-    assert 'name="phone_notice"' not in html and 'name="digest_at"' not in html
-    assert 'name="quiet_from"' in html and 'name="min_prio"' in html
-
-
 def test_pref_absent_fields_keep_values():
     """폼에 없는 칸은 저장값을 덮지 않는다 — 옛 탭·`bin/console post` 가 조용시간만 보내도 통지 설정이 안 날아간다."""
     conn = tracker.connect()
@@ -913,17 +899,6 @@ def test_deliver_table_is_phone_safe_markup():
     assert "min-width" not in css and "nowrap" not in css and "overflow-x" not in css
     assert '<col class="c-kind"><col class="c-def"><col>' in html
     assert 'aria-label="결정 받는 방식"' in html
-
-
-def test_team_form_keeps_mute_checkboxes(monkeypatch):
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    conn = tracker.connect()
-    try:
-        pref = notify.load_pref(conn)
-    finally:
-        conn.close()
-    html = notifications._pref_form("tok", pref)
-    assert 'name="mute"' in html and 'name="dl_' not in html and "deliver_form" not in html
 
 
 def test_handle_pref_writes_deliver_and_clears_mutes():

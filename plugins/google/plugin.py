@@ -2,13 +2,13 @@
 
 이사는 세 커밋이다(채팅 → 달력 → 오늘·비서·브리핑). 셋 다 들었다.
 
-- 채팅: 표 둘과 이슈 삭제 정리 훅, 화면 하나, 조각 둘, 폼 POST 셋, 이슈 상세 채팅 카드 조각, 발사
-  프롬프트 조각, 메뉴 한 줄(「인박스」 그룹의 비서 뒤, 단축키 `z`).
+- 채팅: 표 둘과 이슈 삭제 정리 훅, 방 화면 하나(`/assist/chat` — 비서 아래, 메뉴 칸·단축키 없음, #2348 판 2),
+  조각 둘, 폼 POST 셋, 이슈 상세 채팅 카드 조각, 발사 프롬프트 조각.
 - 달력: 표 하나(`cal_event`)와 이슈 삭제 정리 훅, 화면 둘(`/calendar`, 일정 상세), 폼 POST 둘(이슈 등록,
   일정 이동·새로·삭제), 로드맵 외부 일정 조각(카드 자리와 `/fragment/roadmap-cal`), 전 화면 스크립트
   (`web/caldrag.js`), 일정 임박 tick, 설정 셋, 메뉴 한 줄(「이슈」 그룹의 이슈 뒤, 단축키 `c` — 일정
   `/plan` 과의 인접 계약 #142 이 그 자리다).
-- 오늘·비서·브리핑: 오늘 화면(`/today`, 이슈 #1214 — 루트는 코어 지금 화면), 화면 조각 아홉, 비서 화면과
+- 오늘·비서·브리핑: 오늘 화면(`/today`, 이슈 #1214 — 루트는 코어 지금 화면), 화면 조각 열, 비서 화면과
   메일 상세(접두), 브리핑 목록과 보기(접두 — 리포트 바이트는 `REPORT_VIEW_HEADERS` 머리로), 폼 POST 넷
   (메모, 비서 일정 둘, 메일→이슈), 배치 잡 다섯(`gjobs.py`), 메뉴 두 줄(「인박스」 그룹의 알림 뒤 비서, 단축키 `s` ·
   「지금」 그룹의 지금 뒤 오늘, 단축키 `;`).
@@ -71,7 +71,9 @@ CAL_WORK_ID = defaults.Spec(
 def register(reg):
     # ── 채팅(이사 커밋 1) ──
     reg.schema(chat.SCHEMA, on_issue_delete=lambda conn, iid: chat.purge_issue(conn, iid))
-    reg.get("/chat", gscreens.chat_page)
+    # 방 화면은 비서 아래다(#2348 판 2). 옛 `/chat` 은 코어 흡수 표가 302 로 받는다 — 여기 다시 등록하면
+    # 플러그인 표가 사슬보다 먼저 받아 그 302 가 죽는다. POST·조각 주소는 그대로다.
+    reg.get("/assist/chat", gscreens.assist_chat_page)
     reg.get("/fragment/chat-spaces", gscreens.frag(
         lambda q, fresh: chat.render_spaces_fragment(fresh, (q.get("selected") or [""])[0])))
     # 채팅방 「이전 50건 더 보기」(이슈 #605). 카드가 아니라 대화 창에 끼울 조각이라 실패도 조각
@@ -108,7 +110,7 @@ def register(reg):
     # ── 오늘·비서·브리핑(이사 커밋 3) ──
     reg.get("/today", gscreens.home)                     # 오늘 화면(이슈 #1214 — 루트는 코어 지금 화면)
     reg.fragment("now.tiles", lambda: gscreens.now_tiles())  # 지금 머리의 신호 띠(결정 1214.2) — 오늘 화면과 같은 띠
-    for name, fn in gscreens.FRAG_ROUTES.items():       # 조각 아홉 — 이름 → 페이지 함수 표
+    for name, fn in gscreens.FRAG_ROUTES.items():       # 조각 열 — 이름 → 페이지 함수 표
         reg.get(f"/fragment/{name}", fn)
     reg.get("/assist", gscreens.assist_page)
     reg.prefix("/assist/mail/", gscreens.assist_mail)
@@ -121,11 +123,9 @@ def register(reg):
     # 배치 잡(③). 콘솔은 `load_all` 이, 배치 timer 는 `batch.run_due` 의 지연 등록이 넣는다.
     for key, item, fns in gjobs.JOBS:
         reg.batch(key, item, **fns)
-    # 메뉴 — 달력은 이슈·대화 바로 뒤다(이슈 #2348, `after="/sessions"`). 팀 모드는 `/sessions` 가 서브탭에 없어 이슈 바로 뒤에 선다.
-    # 비서가 채팅보다 먼저다(`after="/assist"` 가 같은 묶음 안에서 앞 줄을 본다, `ui._menu_plan`)
+    # 메뉴 — 달력은 이슈·대화 바로 뒤다(이슈 #2348, `after="/sessions"`).
     reg.menu("/issues", "/calendar", "달력", "event", after="/sessions", hotkey="c")
     reg.menu("/inbox", "/assist", "비서", "support_agent", after="/notifications", hotkey="s")
-    reg.menu("/inbox", "/chat", "채팅", "chat", after="/assist", hotkey="z")
     # 「지금」 그룹 셋째 칸에 오늘 화면 — 코어 서브탭 「지금 · 맡길 거리」 뒤다(이슈 #1228, 결정 61).
     # 영문 소문자는 다 찼다(이슈 #1214 D14).
     reg.menu("/", "/today", "오늘", "today", after="/delegate", hotkey=";")

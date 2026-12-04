@@ -117,21 +117,15 @@ def test_landing_one_field_above_cards_name_ref_and_go(land):
     assert '<div class="cardgrid wide" id="lgrid"' in html                    # 카드 격자 그대로(대응표 17)
 
 
-@pytest.mark.parametrize("team", [False, True])
-def test_landing_wording_follows_repo_count(land, monkeypatch, team):
+def test_landing_wording_follows_repo_count(land, monkeypatch):
     """라이브 측정 — 저장소가 하나만 등록돼도 「두 저장소」·「두 카드」라고 말하지 않는다(부제·칸 안내·빈 상태·키 안내)."""
-    monkeypatch.setattr(config, "is_team", lambda: team)
     monkeypatch.delitem(config.MERGE_REPOS, "claude")
     html = _markup(_body())
     assert html.count("data-lcard=") == 1
     for gone in ("두 저장소", "두 카드"):
         assert gone not in html, gone
-    if team:
-        assert "브랜치 이름 일부를 치면 저장소에서 바로 걸러진다" in html and "sha — 저장소에서" in html
-        assert "「<span data-fq></span>」 — 저장소의 브랜치 이름 어디에도 없다" in html
-    else:
-        assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in html
-        assert "「<span data-fq></span>」 — 저장소의 브랜치·파일 이름, 작성자, 커밋 제목 어디에도 없다" in html
+    assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in html
+    assert "「<span data-fq></span>」 — 저장소의 브랜치·파일 이름, 작성자, 커밋 제목 어디에도 없다" in html
     assert "위·아래 화살표 줄 고르기" in html
 
 
@@ -365,23 +359,6 @@ def test_landing_empty_states_and_fetch_forms(land):
 
 
 # ── 팀 모드(5.13) ─────────────────────────────────────────────────────────
-
-def test_team_mode_landing_has_field_but_no_files_or_fetch(land, monkeypatch):
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    full = _body()
-    html = _markup(full)
-    assert "data-wd-find" in html and 'name="ref"' in html
-    assert "브랜치 이름 일부를 치면 두 저장소에서 바로 걸러진다" in html and "파일 이름" not in html
-    for gone in ("팀원 브랜치", "data-fetchpoll", "data-seencounts", "지금 받기", "마지막 받기", "data-lfiles",
-                 "/code/fetch", "원격 보기", "내 워크트리", "pkstate", "data-lshort"):
-        assert gone not in html, gone
-    assert ui.FETCHPOLL_JS not in full and ">워크트리<" in _card(full, "edge")
-    assert "origin/for-meritz" in _grp(_card(full, "edge"), "other")             # 원격은 「다른 브랜치」에
-    assert "브랜치 이름, 작성자, 커밋 제목" not in html and "두 저장소의 브랜치 이름 어디에도 없다" in html
-    assert codeview.render_files({"repo": ["edge"], "q": ["application"]}).code == 404
-    # Enter 의 서버 판정은 팀 모드에도 선다
-    assert _loc(codeview.handle("/code", {"go": ["1"]})) == "/code/edge/develop/changes"
-
 
 # ── 키·JS(「어긋남」 1, 결정 20·16) ─────────────────────────────────────────
 

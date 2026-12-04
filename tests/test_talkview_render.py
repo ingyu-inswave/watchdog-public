@@ -231,8 +231,7 @@ def _view(conn, iid, sid, *, team=False, kind="idle"):
             "late": None, "rows": [], "chats": [], "path": None, "pairs": [], "reg_rows": [], "mine_reg": {}}
 
 
-def test_dock_pieces_name_button_sheet_and_tab(monkeypatch):
-    monkeypatch.setattr(sessionchat, "_team", lambda: False)
+def test_dock_pieces_name_button_sheet_and_tab():
     conn = tracker.connect()
     iid = tracker.create(conn, "받는 세션", size="S")
     ths = [_th(1, "launch"), _th(2, "expired"), _th(3, "shared")]
@@ -251,19 +250,6 @@ def test_dock_pieces_name_button_sheet_and_tab(monkeypatch):
     assert radios == [(ths[1]["sid"], ""), (ths[0]["sid"], " checked")]          # 최근이 위, 남과 나눈 실은 빠진다
     assert "보관 지남" in h and "지금 열리지 않는다(404)" in h and 'href="https://t:8098/?arg=x"' in h
     assert 'data-kind="idle"' in h
-
-
-def test_dock_pieces_in_team_mode_draw_a_read_only_sheet(monkeypatch):
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    conn = tracker.connect()
-    iid = tracker.create(conn, "팀", size="S")
-    ths = [_th(1, "launch")]
-    # 도는 세션(`busy`)이라야 [멈춤] 단추가 설 자리다 — 쉬는 세션이면 이 단언이 아무것도 안 지킨다(Task 7 리뷰)
-    h = talkview.render_dock_pieces(conn, _view(conn, iid, ths[0]["sid"], team=True, kind="busy"), iid=iid, threads=ths,
-                                    recv=ths[0]["sid"], lock="", relay=None, now=tk.T0, keys=sessionchat._Keys())
-    assert 'type="radio"' not in h and "#9 1회" in h and 'data-act="stop"' not in h
-    assert "sc-whox" not in h and "tk-who" not in h                 # 팀 모드는 받는 세션 칩(고르개)이 없다(#2291)
-    assert "8098" not in h and ">터미널<" not in h.replace(ui.icon("terminal"), "")   # 웹 터미널은 조작 자리라 팀 모드에 없다
 
 
 def test_dock_pieces_without_a_session_say_so():

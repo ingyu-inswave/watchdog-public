@@ -20,6 +20,7 @@ import sys
 import threading
 
 import config
+import pathrule
 import ui
 
 # 리포트 렌더 함수는 관제소 트리 안 `diff-report/` 에서 싣는다(이슈 #1052) — 배포 사본도 그 자리를 함께 옮긴다.
@@ -59,8 +60,8 @@ class GitError(Exception):
     """git 이 비0으로 끝났거나 시간 안에 안 끝났다 — 화면엔 사유 그대로."""
 
 
-class NotFound(Exception):
-    """repo 키·rev 가 해석되지 않는다 — 404 갈래."""
+# repo 키·rev 가 해석되지 않는다 — 404 갈래. 클래스는 `pathrule` 에 있다(이슈 #2294 판 B — 경로 규칙과 한 클래스).
+NotFound = pathrule.NotFound
 
 
 def _run(repo_path, *args, timeout=None):

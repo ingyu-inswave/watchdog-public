@@ -336,20 +336,6 @@ console.log(JSON.stringify({withv:run('a.txt'),empty:run('')}));
 
 # ── 팀 모드(5.13) ───────────────────────────────────────────────────────────
 
-def test_team_mode_ignores_range_params(rc, monkeypatch):
-    a1 = _push(rc, {"src/a.txt": "1\n"})
-    rng = dict(_base_range(rc, a1), grp="")
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    for action, sub in (("blob", "src/a.txt"), ("tree", ""), ("diff", "src/a.txt")):
-        body = _get(action, sub, rng)
-        for part in ('class="fileband"', "data-band", "/o/remote-view/", "원격 보기 바꿔"):
-            assert part not in body, (action, part)
-        if action == "tree":
-            assert "from=" not in _chips(body)["트리"][0]
-    r = codeview.handle(codeview.url("edge", B, "blob", "src/a.txt"), {"frag": ["band"], **{k: [v] for k, v in rng.items()}})
-    assert "번째" not in str(r.body)
-
-
 def test_range_links_are_shas_not_names(rc):
     """C32·C35 — 범위 링크의 diff a·b 는 늘 sha 다(괄호 든 이름이 그 자리에 오지 않는다)."""
     a1 = _push(rc, {"src/a.txt": "1\n", "src/b.txt": "1\n"})

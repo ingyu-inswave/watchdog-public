@@ -25,12 +25,13 @@ def test_g1_2_mail_list_row_shows_console_time_but_form_keeps_raw():
     assert f'name="when" value="{raw}"' in html
 
 
-# ── G1-3 /assist 일정 만들기 폼 ─────────────────────────────────────────
+# ── G1-3 /assist 일정 추가 폼(#2348 판단 62 로 「다가오는 일정」 끝 줄의 판 안) ─────────────
 
 def test_g1_3_event_form_gives_the_date_its_own_row_on_phones():
-    html = assist._event_card("TOK")
-    assert '<div class="formrow evwhen">' in html
-    css = html[html.index("<style>"):html.index("</style>")]
+    assert '<div class="formrow evwhen">' in assist._event_form("TOK")
+    html = assist.render_assist_page("TOK")                    # 규칙은 화면이 싣는다 — 판·시트로 복제된 폼도 먹는다
+    css = html[html.index("<style>@media (max-width:700px){.formrow.evwhen"):]
+    css = css[:css.index("</style>")]
     phone = css[css.index("@media (max-width:700px)"):]
     assert ".formrow.evwhen{flex-wrap:wrap}" in phone
     assert ".formrow.evwhen>input[type=date]{flex-basis:100%}" in phone
@@ -39,7 +40,7 @@ def test_g1_3_event_form_gives_the_date_its_own_row_on_phones():
 
 
 def test_g1_3_allday_checkbox_uses_the_checkbox_line_idiom():
-    html = assist._event_card("TOK")
+    html = assist._event_form("TOK")
     assert re.search(r'<label class="cbline[^"]*"><input type="checkbox" '
                      r'name="allday"', html)
     assert '<label class="meta"><input type="checkbox" name="allday"' not in html

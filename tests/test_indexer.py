@@ -389,21 +389,6 @@ def test_plugin_list_failure_keeps_old_docs_and_records_the_error(monkeypatch):
     assert "디렉터리 없음" in _state()["plugins"]["error"]
 
 
-def test_team_mode_registers_no_owner_only_sources(monkeypatch):
-    """9.3 팀 범위(본문 몫) — 팀 콘솔은 주인만의 원천(플러그인 파일 갈래)을 아예 색인하지 않는다."""
-    _memo_source(monkeypatch, [{"id": "m1", "title": "팀에 새면 안 될 메모"}])
-    assert "plugins" in [s.name for s in indexer.sources()]
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    names = [s.name for s in indexer.sources()]
-    assert "plugins" not in names and names[:2] == ["tracker", "reports"]
-    assert not any(s.personal_only for s in indexer.sources())
-    _issue("팀 이슈")
-    sync_index()
-    assert not any(k.startswith("m:") for k in _docs())
-    assert "plugins" not in _state()
-    assert textindex.console_kinds() == textindex.CONSOLE_KINDS
-
-
 # ── 잠금·판·실패 격리 ────────────────────────────────────────────────────────────
 
 def test_lock_held_skips_sync():
@@ -723,13 +708,11 @@ def test_start_thread_is_a_named_daemon(monkeypatch):
     assert th.name == "search-indexer" and th.daemon and ran.is_set()
 
 
-def _run_main(monkeypatch, mode):
+def _run_main(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     monkeypatch.setattr(console.cache, "sweep_tmp", lambda: None)
     monkeypatch.setattr(console.cache, "sweep_old", lambda: None)
     monkeypatch.setattr(console.hotkeys, "warm", lambda: None)
-    monkeypatch.setattr(console.config, "CONSOLE_MODE", mode)
-    monkeypatch.setattr(console, "_team_setup_hint", lambda: None)
     monkeypatch.setattr(console, "HOST", "192.0.2.1")
     monkeypatch.setattr(console.tlsserve, "load_context_or_exit", lambda cert, key, who: object())
     monkeypatch.setattr(console, "start_preview", lambda ssl_ctx=None: None)
@@ -744,16 +727,14 @@ def _run_main(monkeypatch, mode):
     console.main()
 
 
-@pytest.mark.parametrize("mode", ["personal", "team"])
-def test_console_main_starts_the_indexer_thread(monkeypatch, _no_console_threads, mode):
-    _run_main(monkeypatch, mode)
+def test_console_main_starts_the_indexer_thread(monkeypatch, _no_console_threads):
+    _run_main(monkeypatch)
     assert "search-indexer" in _no_console_threads
 
 
-@pytest.mark.parametrize("mode", ["personal", "team"])
-def test_console_main_applies_gc_tune_after_indexer_start(monkeypatch, _no_console_threads, mode):
+def test_console_main_applies_gc_tune_after_indexer_start(monkeypatch, _no_console_threads):
     """기동 뒤 GC 조정(결정 이력 50) — 색인기 스레드를 띄운 다음에 부른다."""
-    _run_main(monkeypatch, mode)
+    _run_main(monkeypatch)
     assert "gc-tune" in _no_console_threads
     assert _no_console_threads.index("gc-tune") > _no_console_threads.index("search-indexer")
 

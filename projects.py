@@ -250,7 +250,9 @@ def render_project_detail(token, key, rev=None):
     except sqlite3.Error as e:
         return ui.page("프로젝트", ui.alert("조회 실패", str(e), ""),
                        active="/projects")
-    body = _brief_card(token, row, known)
+    # 머리 「모든 프로젝트」 줄(이슈 #2348 판 2 판단 22) — 개인 메뉴에서 프로젝트 칸이 빠져 목록으로 돌아가는 길이 여기다.
+    body = (f'<p class="meta"><a href="{ui.base()}/projects">{ui.icon("format_list_bulleted")} 모든 프로젝트</a></p>'
+            + _brief_card(token, row, known))
     body += _milestones_card(token, row, ms, ms_counts)
     body += _persons_card(token, row, ppl, name_pool)
     body += project_file.render_card(token, row["key"], files)   # 이슈 #240 1항

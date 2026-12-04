@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import console
 import issue_report
+import issue_report_view
 import issues
 import tracker
 
@@ -125,7 +126,7 @@ def test_path_for_refuses_non_numeric_parts():
 
 def test_handle_upload_returns_url(conn):
     iid = _issue(conn)
-    code, text = issue_report.handle_upload(iid, "결과", b"<html>ok</html>")
+    code, text = issue_report_view.handle_upload(iid, "결과", b"<html>ok</html>")
     assert code == 200
     assert text.endswith(f"/issues/{iid}/report/1")
     assert text.startswith("http")
@@ -133,32 +134,32 @@ def test_handle_upload_returns_url(conn):
 
 def test_handle_upload_rejects_empty_body(conn):
     iid = _issue(conn)
-    code, text = issue_report.handle_upload(iid, "빈 것", b"")
+    code, text = issue_report_view.handle_upload(iid, "빈 것", b"")
     assert code == 400
     assert tracker.reports_for(conn, iid) == []
 
 
 def test_handle_upload_unknown_issue_is_404():
-    code, text = issue_report.handle_upload(4242, "없는 이슈", b"x")
+    code, text = issue_report_view.handle_upload(4242, "없는 이슈", b"x")
     assert code == 404 and "4242" in text
 
 
 def test_upload_title_defaults_when_missing(conn):
     iid = _issue(conn)
-    issue_report.handle_upload(iid, "", b"x")
+    issue_report_view.handle_upload(iid, "", b"x")
     assert tracker.reports_for(conn, iid)[0]["title"] == "결과 리포트"
 
 
 def test_card_hidden_when_no_reports():
     """리포트가 없으면 카드 자체가 없다 — 빈 상자가 상세 맨 위를 차지하면
     본문이 한 화면 밀린다."""
-    assert issue_report.render_card("TOK", 1, []) == ""
+    assert issue_report_view.render_card("TOK", 1, []) == ""
 
 
 def test_card_escapes_title_and_links_to_report(conn):
     iid = _issue(conn)
     rid = issue_report.save(conn, iid, "<script>x</script> 결과", b"x" * 2048)
-    html = issue_report.render_card("TOK", iid, tracker.reports_for(conn, iid))
+    html = issue_report_view.render_card("TOK", iid, tracker.reports_for(conn, iid))
     assert "<script>x</script>" not in html
     assert "&lt;script&gt;" in html
     assert f'href="/issues/{iid}/report/{rid}"' in html
@@ -171,7 +172,7 @@ def test_card_offers_download_link(conn):
     받아 버리면 안 되므로 두 동작이 다른 자리에 있어야 한다."""
     iid = _issue(conn)
     rid = issue_report.save(conn, iid, "받을 것", b"x")
-    html = issue_report.render_card("TOK", iid, tracker.reports_for(conn, iid))
+    html = issue_report_view.render_card("TOK", iid, tracker.reports_for(conn, iid))
     assert f'href="/issues/{iid}/report/{rid}?dl=1" download' in html
     assert f'href="/issues/{iid}/report/{rid}" target="_blank"' in html
 
@@ -231,9 +232,9 @@ def test_detail_page_shows_report_card(conn):
 
 
 def test_size_label_units():
-    assert issue_report._size_label(512) == "512B"
-    assert issue_report._size_label(2048) == "2KB"
-    assert issue_report._size_label(3 * 1024 * 1024) == "3.0MB"
+    assert issue_report_view._size_label(512) == "512B"
+    assert issue_report_view._size_label(2048) == "2KB"
+    assert issue_report_view._size_label(3 * 1024 * 1024) == "3.0MB"
 
 
 # ── 라우팅 ────────────────────────────────────────────────────────────────
@@ -310,7 +311,7 @@ def test_card_carries_csrf_token_on_delete_form():
     try:
         iid = _issue(conn)
         issue_report.save(conn, iid, "지울 것", b"x")
-        html = issue_report.render_card("TOK123", iid, tracker.reports_for(conn, iid))
+        html = issue_report_view.render_card("TOK123", iid, tracker.reports_for(conn, iid))
     finally:
         conn.close()
     assert 'name="token"' in html and "TOK123" in html

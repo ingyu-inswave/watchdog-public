@@ -263,7 +263,7 @@ def test_chat_page_and_pick_roundtrip(monkeypatch):
         conn.close()
     token = console._read_token()
     with LiveConsole() as c:
-        status, body = c.get("/chat?space=spaces/A")
+        status, body = c.get("/assist/chat?space=spaces/A")
         assert status == 200 and "메시지 1" in body and 'name="msg"' in body
         status, body = c.get("/fragment/chat-spaces")
         assert status == 200 and "시험 공간" in body
@@ -273,7 +273,7 @@ def test_chat_page_and_pick_roundtrip(monkeypatch):
                   "at": [_at(0), _at(0)], "sender": ["홍길동", "홍길동"],
                   "text": ["메시지 1", "메시지 2"]}
         status, loc, _ = c.post("/chat/pick", fields, token=token)
-        assert status == 302 and loc.startswith("/chat?space=spaces/A") and "picked=2" in loc
+        assert status == 302 and loc.startswith("/assist/chat?space=spaces/A") and "picked=2" in loc
         status, loc, _ = c.post("/chat/pick", fields, token=token)
         assert status == 302 and "picked=0" in loc and "dup=2" in loc
         status, _, _ = c.post("/chat/pick", fields, token="")
@@ -355,7 +355,7 @@ def test_pick_preserves_blank_text_field_alignment(monkeypatch):
         conn.close()
     token = console._read_token()
     with LiveConsole() as c:
-        status, body = c.get("/chat?space=spaces/A")
+        status, body = c.get("/assist/chat?space=spaces/A")
         assert status == 200
         # 화면이 실제로 내는 hidden 필드를 그대로 파싱해 폼을 짠다(픽스처 조립이 아니라
         # 렌더 결과를 그대로 재사용해야 parse_qs 의 빈 값 드롭을 실제로 재현한다).
@@ -455,10 +455,12 @@ def test_subscribe_accepts_doing_and_hold_issues(monkeypatch):
             conn.close()
 
 
-def test_chat_in_subnav_and_backs():
+def test_chat_left_the_menu_and_lives_under_assist():
+    """채팅 방 화면은 비서 아래(`/assist/chat`)로 옮겼다 — 메뉴 칸·단축키 `z`·되돌아가기 표에서 빠진다(#2348 판 2)."""
     import ui
-    assert any(p == "/chat" for p, _l, _i in ui.SUBNAV["/inbox"])
-    assert "/chat" in issues.BACKS
+    assert all(p != "/chat" for items in ui.SUBNAV.values() for p, _l, _i in items)
+    assert "/chat" not in issues.BACKS and "/chat" not in ui.HOTKEY_DEFAULTS
+    assert ghelpers.page_fn("GET", "/assist/chat") is not None
 
 
 # --- 채팅방 보기(이슈 #605) — 계약: specs/2026-09-15-chat-room-view.md ---------
@@ -540,12 +542,12 @@ def test_spaces_fragment_sorted_by_last_active_with_filter(monkeypatch):
         {"name": "spaces/NEW", "type": "DIRECT_MESSAGE", "label": "DM: Kim", "last_active": _at(0)},
         {"name": "spaces/MID", "type": "SPACE", "label": "어제 공간", "last_active": _at(1)}]))
     body = chat.render_spaces_fragment(selected="spaces/MID", now=now)
-    assert re.findall(r'href="/chat\?space=([^&"]*)', body) == [
+    assert re.findall(r'href="/assist/chat\?space=([^&"]*)', body) == [
         "spaces/NEW", "spaces/MID", "spaces/OLD", "spaces/NONE"]
     assert '<input type="search" class="chat-spacefilter"' in body
     assert '<div class="rows chat-spaces">' in body
     assert '<p class="meta chat-spaces-none" hidden>' in body
-    assert re.findall(r'class="row chat-space sel" href="/chat\?space=([^&"]*)', body) == ["spaces/MID"]
+    assert re.findall(r'class="row chat-space sel" href="/assist/chat\?space=([^&"]*)', body) == ["spaces/MID"]
     assert 'data-label="dm: kim"' in body                  # 거르기는 소문자로 대조한다
     assert '<span class="chat-space-type">DM</span>' in body
     assert '<span class="chat-space-type">그룹</span>' in body
@@ -660,7 +662,7 @@ def test_jump_mode_loads_context_around_target(monkeypatch):
         "spaces/A/messages/20", target, "spaces/A/messages/40"]
     assert f'<div class="chat-log" data-space="spaces/A" data-label="시험 공간" data-chat-target="{target}">' in body
     assert '<div class="chat-ctx row-detail">' in body and "원문을 이 범위에서 찾지 못했다" not in body
-    latest = "/chat?space=spaces/A&label=" + urllib.parse.quote("시험 공간") + "&issue=7"
+    latest = "/assist/chat?space=spaces/A&label=" + urllib.parse.quote("시험 공간") + "&issue=7"
     bar = re.search(r'<div class="chat-newer-bar"><a href="([^"]*)"', body)
     assert bar and _html.unescape(bar.group(1)) == latest
     ctx = re.search(r'<div class="chat-ctx row-detail">.*?<a href="([^"]*)"', body)
@@ -778,9 +780,9 @@ def test_issue_chat_card_rows_jump_to_room():
     hrefs = [_html.unescape(h) for h in re.findall(r'<a class="row" href="([^"]*)"', card)]
     assert len(hrefs) == 1
     u = urllib.parse.urlsplit(hrefs[0])
-    assert u.path == "/chat"
+    assert u.path == "/assist/chat"
     # parse_qs 왕복이 at 의 `+09:00` 을 지키는지까지 잰다(인코딩이 빠지면 공백이 된다)
     assert urllib.parse.parse_qs(u.query) == {
         "space": ["spaces/A"], "label": ["시험 공간"], "issue": ["12"],
         "msg": ["spaces/A/messages/1"], "at": [_at(0, "10:46:12")]}
-    assert 'href="/chat?issue=12"' in card                 # 채팅 화면 버튼은 그대로
+    assert 'href="/assist/chat?issue=12"' in card          # 채팅 화면 버튼은 그대로(주소만 비서 아래로, #2348 판 2)

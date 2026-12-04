@@ -3,7 +3,7 @@
 
 골든은 팀 메뉴 판의 **첫 커밋**에서, `ui.py`·`web/`·`assets/` 를 고치기 전 코드로 떴다. 대상은 스펙 5.2 측정 1 의
 목록 그대로다: 같은 본문으로 그린 `ui.page()`(메뉴 경로마다, `""`, 메뉴 밖 경로 하나, 크롬 켬·끔),
-`ui.manifest(base, False)`, `hotkeys.screens()`·`hotkeys.slots()`, `palette.items()` 의 `screens`,
+`ui.manifest(base)`, `hotkeys.screens()`·`hotkeys.slots()`, `palette.items()` 의 `screens`,
 `console.screen_tiles()`, `/keys` 본문. 서버 HTML 은 창 폭과 무관해 골든에 폭이 없다 — 폭과 손짓은 라이브 하네스
 (`tests/live/phone-sheet.mjs`·`keys.mjs`·`layout.mjs`)가 잰다.
 
@@ -33,7 +33,6 @@ _CODE = r'''
 import json, re
 import console, hotkeys, keys_page, palette, tracker, ui, config
 
-assert not config.is_team()
 ASSET = re.compile(r"/assets/([A-Za-z0-9_-]+)\.[0-9a-f]{12}\.([a-z]+)")
 
 
@@ -48,8 +47,8 @@ for p in paths:
         key = f"page {p or '(empty)'} chrome={'on' if chrome else 'off'}"
         out[key] = norm(ui.page("제목", "<p>본문</p>", active=p, chrome=chrome))
 out["page brand title /"] = norm(ui.page(ui.BRAND, "<p>본문</p>", active="/"))
-out["manifest base=''"] = json.dumps(ui.manifest("", False), ensure_ascii=False, sort_keys=True)
-out["manifest base=/wd"] = json.dumps(ui.manifest("/wd", False), ensure_ascii=False, sort_keys=True)
+out["manifest base=''"] = json.dumps(ui.manifest(""), ensure_ascii=False, sort_keys=True)
+out["manifest base=/wd"] = json.dumps(ui.manifest("/wd"), ensure_ascii=False, sort_keys=True)
 out["hotkeys.screens"] = json.dumps(hotkeys.screens(), ensure_ascii=False)
 out["hotkeys.slots"] = json.dumps(hotkeys.slots(), ensure_ascii=False)
 conn = tracker.connect()
@@ -77,7 +76,7 @@ def render(tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "PYTEST_"))}
     env.update(HOME=str(tmp), WATCHDOG_SITE=str(site), WATCHDOG_PLUGIN_PATH="",
                WATCHDOG_PLUGINS=",".join(_console_lane_plugins()),
-               WATCHDOG_TRACKER_DB=str(tmp / "t.db"), WATCHDOG_MODE="personal")
+               WATCHDOG_TRACKER_DB=str(tmp / "t.db"))
     p = subprocess.run([sys.executable, "-c", _CODE], cwd=WD, env=env,
                        capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr[-3000:]

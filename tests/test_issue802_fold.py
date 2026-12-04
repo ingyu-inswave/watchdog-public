@@ -7,6 +7,7 @@ import re
 import commits
 from test_sessionchat_js import _run
 import issue_report
+import issue_report_view
 import issues
 import sessionchat
 import sessionchat_data as sd
@@ -139,11 +140,11 @@ def test_continue_body_still_folds_with_its_markdown_summary():
 def test_report_card_opens_only_the_newest():
     rows = [{"id": i, "title": f"리포트 {i}", "created": "2026-09-29 10:00:00",
              "bytes": 10} for i in (3, 2, 1)]
-    card = issue_report.render_card("tok", 1, rows)
+    card = issue_report_view.render_card("tok", 1, rows)
     head, fold = card.split("<details", 1)
     assert "리포트 3" in head and "리포트 2" not in head
     assert "이전 결과 리포트 2" in fold and "리포트 2" in fold and "리포트 1" in fold
-    assert "<details" not in issue_report.render_card("tok", 1, rows[:1])
+    assert "<details" not in issue_report_view.render_card("tok", 1, rows[:1])
 
 
 def test_commit_card_folds_after_five_rows():

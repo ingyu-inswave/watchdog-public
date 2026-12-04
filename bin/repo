@@ -9,6 +9,7 @@
     repo disable K
     repo set-default --project P K
     repo redirect K <주소> | --clear
+    repo bind <체크아웃 경로>
 
 HTTP 로만 쓴다 — `POST /api/repos/<동작>` 하나를 부르고 DB 를 열지 않는다(팀 모드에서는 이 장비에
 개인 DB 가 없다. `tests/test_session_cli_db.py` 가 잰다). 토큰은 env `WATCHDOG_TOKEN` →
@@ -17,10 +18,16 @@ HTTP 로만 쓴다 — `POST /api/repos/<동작>` 하나를 부르고 DB 를 열
 그 저장소의 머지 요청만 `이 저장소의 머지는 <주소> 에서 받는다` 로 거절하고, 열람·잡·경로는 그대로다. `--clear` 로 푼다.
 
 종료 코드: 0 성공 · 1 실패(관제소가 거절했거나 닿지 못했다) · `check` 는 선언이 정상이 아니어도 1 ·
-2 인자 오류. 경로를 이 저장소 체크아웃에 묶는 일은 `watchdog executor repo <경로>` 가 한다."""
+2 인자 오류.
+
+`bind` 는 체크아웃을 이 머신(실행기 `local`)에 묶는다. 체크아웃의 `origin` 주소를 `owner/name` 으로 줄여
+`repo list` 의 `github` 와 맞추고(켜진 행만), 맞는 저장소 키에 그 체크아웃의 뿌리를 묶는다. 폴더 신뢰는 로컬에서
+재 함께 올리고(`repos.trusted` — `~/.claude.json`), 이어 `check` 로 선언 상태를 찍는다. 주소가 어느 등록과도
+안 맞거나 여럿과 맞으면 1 이다. 선언이 깨졌어도 묶기는 끝난 것이라 0 이다(판정은 `repo check K` 가 한다)."""
 import argparse
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -67,6 +74,64 @@ def lines_of(r):
     return [f"{head}\t{r['base']}\t{state_of(ex)}\t{ex.get('local_path') or '-'}" for ex in exs]
 
 
+BIND_EXECUTOR = "local"
+
+
+def _git(path, *args):
+    r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=15)
+    return r.returncode, r.stdout.strip(), (r.stderr.strip().splitlines() or [""])[0]
+
+
+def _origin(path):
+    """체크아웃 → (저장소 뿌리, origin 주소). 체크아웃이 아니거나 origin 이 없으면 ValueError(사람 말 한 줄)."""
+    try:
+        rc, top, err = _git(path, "rev-parse", "--show-toplevel")
+        if rc != 0 or not top:
+            raise ValueError(f"git 체크아웃이 아니다: {path}" + (f" ({err})" if err else ""))
+        rc, url, err = _git(top, "remote", "get-url", "origin")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"git 을 못 돌렸다: {e}") from None
+    if rc != 0 or not url:
+        raise ValueError(f"origin 원격이 없다: {top}" + (f" ({err})" if err else ""))
+    return top, url
+
+
+def cmd_bind(path):
+    """체크아웃을 이 머신(`local`)에 묶고 선언을 잰다. 종료 코드를 돌려준다."""
+    import repos  # DB 를 열지 않는 `github_of`·`trusted` 만 쓴다
+    try:
+        top, url = _origin(path)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    gh = repos.github_of(url)
+    code, obj = call("list", {})
+    if code != 200:
+        return _fail({"error": obj.get("error", "저장소 목록을 못 읽었다")})
+    matched = [r for r in obj["repos"] if gh and (r.get("github") or "").strip().lower() == gh]
+    hits = [r for r in matched if r.get("enabled")]      # 꺼진 저장소는 맞추지 않는다(등록 해제는 enabled=0)
+    if matched and not hits:
+        return _fail({"error": f"등록은 있으나 꺼진 저장소다 — watchdog repo enable {matched[0]['key']}"
+                               f"  (origin: {url})"})
+    if not hits:
+        return _fail({"error": f"등록된 저장소가 아니다 — watchdog repo add --key <키> --github "
+                               f"{gh or '<owner/name>'} --base <브랜치>  (origin: {url})"})
+    if len(hits) > 1:
+        return _fail({"error": f"같은 주소({gh})로 등록된 저장소가 여럿이다: " + ", ".join(r["key"] for r in hits)})
+    key = hits[0]["key"]
+    code, obj = call("bind", {"key": key, "executor_id": BIND_EXECUTOR, "local_path": top,
+                              "trusted": "1" if repos.trusted(top, None) else "0"})
+    if code != 200:
+        return _fail({"error": obj.get("error", "묶지 못했다")})
+    print(f"묶었다: {key} → {top}")
+    code, obj = call("check", {"key": key})
+    if code != 200:
+        return _fail({"error": obj.get("error", "선언을 못 쟀다")})
+    print(check_line(key, obj))
+    return 0
+
+
 def _fail(obj):
     print(obj.get("error", "실패"), file=sys.stderr)
     return 1
@@ -92,17 +157,20 @@ def main(argv):
     rd.add_argument("key")
     rd.add_argument("url", nargs="?", default="", help="머지를 받는 곳(http(s) 주소)")
     rd.add_argument("--clear", action="store_true", help="「머지 안 받음」을 푼다")
+    sub.add_parser("bind").add_argument("path", help="묶을 체크아웃(하위 폴더여도 뿌리가 묶인다)")
     n = p.parse_args(argv[1:])
     if n.cmd == "redirect" and bool(n.url) == n.clear:
         rd.error("주소 하나 또는 --clear 하나를 준다")
 
+    if n.cmd == "bind":
+        return cmd_bind(n.path)
     if n.cmd == "add":
         code, obj = call("add", {"key": n.key, "github": n.github, "base": n.base, "label": n.label,
                                  "project": n.project, "manifest_path": n.manifest_path})
         if code != 200:
             return _fail(obj)
         print(f"등록했다: {n.key} ({n.github}, base {n.base}) — 경로는 "
-              f"`watchdog executor repo <체크아웃 경로>` 로 묶는다")
+              f"`watchdog repo bind <체크아웃 경로>` 로 묶는다")
         return 0
     if n.cmd == "list":
         code, obj = call("list", {})
@@ -156,9 +224,9 @@ def main(argv):
 
 
 def check_line(key, obj):
-    """check 결과 한 줄 — `bin/executor` 가 이 파일을 싣고 같은 함수를 쓴다."""
+    """check 결과 한 줄 — `check`·`bind` 가 함께 쓴다."""
     if not obj.get("local_path"):
-        return f"{key}: 이 실행기에 경로가 없다 — watchdog executor repo <경로>"
+        return f"{key}: 이 실행기에 경로가 없다 — watchdog repo bind <경로>"
     trust = "신뢰 예" if obj.get("trusted") else "신뢰 아니오"
     if obj.get("manifest_ok"):
         return f"{key}: 선언 정상 · {trust}"

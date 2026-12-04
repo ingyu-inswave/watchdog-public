@@ -263,19 +263,6 @@ def test_base_prefix(world, monkeypatch):
     assert textlinks.path_href("~/Documents/sub/note.txt") == "/wd/f/documents/sub/note.txt"
 
 
-def test_team_mode_has_no_links(world, monkeypatch):
-    """팀 모드: `MERGE_REPOS` 가 비고(이슈 #1419) 자리 표가 비면 링크도 없다 — 따로 분기하지 않는다.
-    실제 팀 모드의 `config.code_repo` 는 실행기 행으로 명세를 조립해 None 이 아니다 — 그 꼴 그대로 둔다."""
-    specs = {k: dict(v) for k, v in config.MERGE_REPOS.items()}
-    for key in list(config.MERGE_REPOS):
-        monkeypatch.delitem(config.MERGE_REPOS, key)
-    monkeypatch.setattr(config, "code_repo", lambda key: specs.get(key))
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    textlinks.clear()
-    assert textlinks.path_href("docs/only1.md") is None
-    assert textlinks.path_href("~/Documents/sub/note.txt") is None
-
-
 def test_git_failure_is_none(world, monkeypatch):
     def boom(*a, **k):
         raise gitlog.GitError("x")

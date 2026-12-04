@@ -60,7 +60,6 @@ CORE_MODULES = frozenset({
     "cache", "defaults", "settings_page",
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
-    "menu_counts",                       # 팀 메뉴의 아이디 줄·내 몫 개수(이슈 #1346)
     "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
@@ -74,16 +73,14 @@ CORE_MODULES = frozenset({
     "permask",                           # 권한 창 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
     "tracker", "issues", "decisions",
-    "auth",                              # 요청의 「누구」·로그인 세션·CSRF·실행기 토큰(팀 콘솔 P3, #1157)
+    "teamrange",                         # 팀 번호대 상한의 유일한 자리 — 서버와 콘솔이 함께 싣는다(#2294)
+    "teamapi",                           # 팀 서버를 부르는 콘솔 쪽 얇은 클라이언트 — `watchdog team check`(#2294 판 B 2.5)
+    "auth",                             # 요청의 「누구」·로그인 세션·CSRF·실행기 토큰(팀 콘솔 P3, #1157)
     "people",                            # 사람·실행기·권한 표·사람 설정(팀 콘솔 P3, #1157)
-    "people_api",                        # 사람·실행기 관리 API(팀 콘솔 P3, #1157)
     "migrate",                           # 업무 이슈를 팀 콘솔로 옮기기 — 타워 plan·export, 143 import(#1165)
-    "sessowner",                         # 세션 id8 의 귀속 — 처음 보고한 실행기(팀 콘솔 P4, #1159)
-    "sesstoken",                         # 세션 토큰·콘솔 머신 서비스 토큰(팀 콘솔 P4, #1159)
-    "executor_api",                      # 실행기 끝점 hello·끌어오기·보고·bye·저장소 묶기(팀 콘솔 P4, #1159)
-    "executor",                          # 실행기 데몬 — 끌어오기·장부·발사 몫·거절 규칙(팀 콘솔 P4, #1159)
-    "executor_beat",                     # 맥박 모으기 — 세션 칸·세션 기록 증분(팀 콘솔 P4, #1159)
     "decision_graph", "issue_report", "issue_file",
+    "issue_report_view", "issue_file_view",   # 리포트·첨부의 화면 몫 — 저장 몫과 갈랐다(#2294 판 B 3.1)
+    "pathrule",                          # 경로 정규형·내어 줄 타입 표 — codeview 에서 내렸다(#2294 판 B 3.1)
     "issue_summary", "issue_triage", "commits",
     "hold_review",                       # 보류 재고 — 오래된 보류를 결정으로 묻고 답을 옮긴다(#1325)
     "projects", "project_file", "inbox",
@@ -112,9 +109,6 @@ CORE_MODULES = frozenset({
     "repos",                             # 저장소 등록부·선언·신뢰(팀 콘솔 P1, #1153)
     "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)
     "repo_jobs",                         # 저장소 선언 작업 해석·command 일(팀 콘솔 P2, #1155)
-    "team_queue",                        # 팀 머지 큐 상태 기계 — 받기·고르기·결과 기록(팀 콘솔 P5, #1161)
-    "merge_bundles",                     # 팀 머지 큐 bundle 자리·상한·정리·끝점(팀 콘솔 P5, #1161)
-    "team_merge_exec",                   # 팀 머지 큐의 실행기 몫 git 일 — 제출·따라잡기(팀 콘솔 P5, #1161)
     # 핵심 — 세션 발사·조정자·한 세션 가드
     "claude_run", "dispatch", "sessguard",
     "sessionchat", "peersock", "transcript",
@@ -129,9 +123,6 @@ CORE_MODULES = frozenset({
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
     "oauthusage",                        # 사용량 읽기·읽기용 사슬 갱신 — 개인 /infra/claude 와 공용 실행기 계정 풀이 함께(무인 계정 풀, #1163)
-    "pool",                              # 무인 계정 풀의 계정 디렉터리 — 심링크·두 사슬·등록·제거(#1163)
-    "pool_page",                         # 팀 콘솔 /infra/claude — 무인 계정 풀 화면(#1163)
-    "setup_check", "setup_page",         # 팀 콘솔 발사 준비 판정·머리 띠와 /setup 화면(#1267)
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
@@ -430,10 +421,9 @@ def test_boundary_net_catches_the_three_shapes():
 
 # 새 핵심 파일(팀 콘솔 P1, #1153)은 저장소 키 리터럴과 개인 경로를 적지 않는다. 기존 파일의 리터럴은
 # 이 그물 밖이다(하위 설계 3 의 9절) — 등록부가 채우기 전까지 지금 값을 지키는 자리라서다.
-# 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`·`people_api.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
+# 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
 # `test_auth_nets.py::test_new_core_no_repo_literals`(문자열 값 전체로 잰다)가 지킨다.
-_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "sesstoken.py", "sessowner.py", "executor_api.py", "executor.py",
-                   "executor_beat.py", "team_queue.py", "merge_bundles.py", "team_merge_exec.py")
+_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py")
 _REPO_LITERAL_RES = (
     re.compile(r"""["'](edge|claude)["']"""),
     re.compile(r"~/git/"),

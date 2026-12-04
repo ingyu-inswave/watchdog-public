@@ -15,11 +15,8 @@
 안 실리므로 "0" 으로 쓴다 — 안 쓰면 영영 못 끈다)이 다른 카드의 체크박스를
 전부 "0" 으로 덮는다.
 
-**팀 모드의 저장은 칸의 `scope` 가 가른다**(이슈 #1157 P3, 룰링 R21). 사람 설정(`scope="person"`)은 누구든
-`people.pref_set` 으로 자기 몫에 쓰고, 팀 설정(`scope="team"`)은 **저장값과 다른 값이 실린 칸이 있을 때만**
-`settings.team`(관리자)을 요구한다 — 전체 폼은 모든 칸을 싣기 때문에 멤버의 평범한 저장이 막히지 않게
-「바뀐 칸」만 본다. 못 하면 `auth.Forbidden`(403)이고 **아무것도 쓰지 않는다**. 개인 모드는 이 길을 안 탄다 —
-모든 칸이 `setting` 표 그대로다. `team_only` 칸(알림 받는 사람·내 웹훅)은 개인 모드에 화면도 저장도 없다.
+**저장은 칸의 `scope` 가 가른다**(이슈 #1157 P3). 사람 설정(`scope="person"`)은 `people.pref_set` 으로,
+나머지는 `setting` 표에 쓴다 — 개인 콘솔에서는 둘 다 같은 `setting` 표다.
 
 **전체 폼과 부분 POST 를 표식으로 가른다.** 화면 폼은 `_form=settings`
 (`FORM_MARKER`)를 싣고, 그 표식이 있을 때만 "안 실린 bool = 0" 규칙이 돈다.
@@ -34,7 +31,6 @@ import re
 import sqlite3
 
 import auth
-import config
 import defaults
 import people
 import tracker
@@ -111,16 +107,9 @@ def _field(s, val):
             f'value="{ui.esc(val)}" autocomplete="off">{help_}</div>')
 
 
-def _shown(s):
-    """이 칸이 이 모드에서 뜻이 있나 — `team_only` 칸은 팀 모드에만 있다."""
-    return config.is_team() or not s.team_only
-
-
 def _my_menu_card():
     """「내 메뉴」 입구 카드(이슈 #1647 판단 9 ①, 설계 6.8) — 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다.
-    팀 모드엔 없다(고치기 화면이 404 다). 설명은 서는 고른 칸(`ui.fold_layout()[0]`)의 이름이고 0칸이면 기본 모양 안내다."""
-    if config.is_team():
-        return ""
+    설명은 서는 고른 칸(`ui.fold_layout()[0]`)의 이름이고 0칸이면 기본 모양 안내다."""
     standing = ui.fold_layout()[0]
     if standing:
         desc = f'고른 화면 {len(standing)}칸 — {" · ".join(ui.esc(lb) for _p, lb, _i in standing)}'
@@ -145,9 +134,9 @@ def render_page(token):
     cards = ""
     for gid, title in defaults.GROUPS:
         fields = "".join(_field(defaults.spec(k), vals[k])
-                         for k in defaults.keys(gid) if _shown(defaults.spec(k)))
+                         for k in defaults.keys(gid))
         if not fields:
-            continue               # 개인 모드에서 팀 전용 칸뿐인 그룹은 카드째 없다
+            continue               # 칸이 없는 그룹은 카드째 없다
         cards += ('<div class="card"><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span></div>'
                   f'{fields}</div>')
@@ -178,13 +167,6 @@ def render_page(token):
                    subtitle="판정은 각 화면, 저장은 여기서도")
 
 
-def _differs(s, value, current):
-    """보낸 값이 지금 값과 다른가 — bool 은 「1」/「0」 으로 접어 대조하고, 그 밖은 글자 대조."""
-    if s.kind == "bool":
-        return value != ("1" if current else "0")
-    return value != str(current)
-
-
 def handle_save(form):
     """레지스트리 순회 저장. 두 의미다(모듈 머리말) —
 
@@ -194,24 +176,17 @@ def handle_save(form):
 
     둘 다 select 밖·int 밖·text 부적합은 **버리고 옛 값을 유지**한다 — 저장
     실패로 화면을 막지 않는다(발사 폼의 값 폴백과 같은 계약). 비밀값(secret)은
-    빈 제출이면 그대로 둔다.
-
-    팀 모드: 사람 설정은 `people.pref_set` 으로 자기 몫에, 팀 설정은 **바뀐 칸만** 쓴다. 바뀐 팀 설정
-    칸이 있는데 `settings.team` 이 없으면 `auth.Forbidden`(403) — 쓰기 전에 가르므로 아무것도 안 쓴다.
-    `Forbidden` 은 이 함수가 삼키지 않는다(받는 `except` 는 `sqlite3.Error` 뿐)."""
+    빈 제출이면 그대로 둔다."""
     def _f(key):
         return (form.get(key) or [""])[0].strip()
 
     full = _f(FORM_MARKER[0]) == FORM_MARKER[1]
-    team = config.is_team()
     viewer = auth.acting_user()
     try:
         conn = tracker.connect()
         try:
             plan = []
             for s in defaults.SPECS:
-                if s.team_only and not team:
-                    continue
                 name = defaults.form_name(s.key)
                 if not full and not form.get(name):
                     continue
@@ -224,12 +199,6 @@ def handle_save(form):
                         plan.append((s, raw))
                 elif defaults.accepts(s.key, raw):
                     plan.append((s, raw))
-            if team:
-                cur = defaults.load(conn, user=viewer)
-                plan = [(s, v) for s, v in plan
-                        if s.scope == "person" or _differs(s, v, cur[s.key])]
-                if any(s.scope == "team" for s, _v in plan):
-                    auth.require("settings.team")
             for s, v in plan:
                 if s.scope == "person":
                     people.pref_set(conn, s.key, viewer, v)

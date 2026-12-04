@@ -1,7 +1,7 @@
 """CLI 공용 도우미 — 토큰 찾기, 경로를 품은 콘솔 주소, TLS(이슈 #1159 Task 2).
 
-세션 CLI 가 부를 한 자리(`config.cli_token`·`cli_request`·`ssl_context`·`console_url`)와 실행기
-설정 읽기(`config.executor_conf`)를 잰다. 홈 아래 경로는 상수라 모듈 속성을 tmp 로 갈아 끼운다.
+세션 CLI 가 부를 한 자리(`config.cli_token`·`cli_request`·`ssl_context`·`console_url`)를 잰다.
+홈 아래 경로는 상수라 모듈 속성을 tmp 로 갈아 끼운다.
 """
 import os
 import ssl
@@ -55,46 +55,6 @@ def test_env_token_wins(home, tmp_path, monkeypatch):
     assert config.cli_token() == ("t1", "https://h/watchdog")
 
 
-def test_team_session_goes_to_executor_console(home, tmp_path, monkeypatch):
-    _write(home / "token", "personal\n")
-    _write(home / "executor.toml", 'console = "https://h/watchdog"\ntoken = "wde_secret"\n')
-    _write(home / "executor" / "session-tokens" / "abcd1234", "wdt_x\n")
-    _job(monkeypatch, tmp_path, "abcd1234")
-    assert config.cli_token() == ("wdt_x", "https://h/watchdog")
-
-
-def test_waits_for_token_while_launch_pending(home, tmp_path, monkeypatch):
-    _write(home / "executor.toml", 'console = "https://h/watchdog"\n')
-    _write(home / "executor" / "session-tokens" / ".pending-7", "")
-    _job(monkeypatch, tmp_path, "abcd1234")
-
-    def later():
-        time.sleep(1.0)
-        _write(home / "executor" / "session-tokens" / "abcd1234", "wdt_late\n")
-    t = threading.Thread(target=later)
-    t.start()
-    t0 = time.monotonic()
-    try:
-        got = config.cli_token()
-    finally:
-        t.join()
-    took = time.monotonic() - t0
-    assert got == ("wdt_late", "https://h/watchdog")
-    assert took < 2.0, took
-
-
-def test_wait_gives_up_after_limit(home, tmp_path, monkeypatch):
-    """표식이 남아 있어도 기다림은 상한까지다 — 그 뒤엔 개인 토큰으로 떨어진다(상한은 줄여 잰다)."""
-    monkeypatch.setattr(config, "SESSION_TOKEN_WAIT_SEC", 0.6)
-    monkeypatch.setattr(config, "SESSION_TOKEN_POLL_SEC", 0.1)
-    _write(home / "token", "personal\n")
-    _write(home / "executor" / "session-tokens" / ".pending-9", "")
-    _job(monkeypatch, tmp_path, "abcd1234")
-    t0 = time.monotonic()
-    assert config.cli_token() == ("personal", PERSONAL_BASE)
-    assert 0.5 <= time.monotonic() - t0 < 1.5
-
-
 def test_personal_session_on_executor_machine_no_wait(home, tmp_path, monkeypatch):
     _write(home / "token", "personal\n")
     _write(home / "executor.toml", 'console = "https://h/watchdog"\ntoken = "wde_secret"\n')
@@ -112,36 +72,6 @@ def test_executor_token_never_used(home, tmp_path, monkeypatch):
     assert tok == ""
     monkeypatch.delenv("CLAUDE_JOB_DIR")
     assert config.cli_token()[0] == ""
-
-
-# ── 실행기 설정 ──────────────────────────────────────────────────────────────
-
-def test_executor_conf_missing_is_empty(home):
-    assert config.executor_conf() == {}
-
-
-def test_executor_conf_defaults_and_tilde(home, tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    _write(home / "executor.toml",
-           'console = "https://h/watchdog"\ntoken = "wde_a"\nca = "~/.watchdog/team-ca.pem"\n'
-           'wd_bin = "~/.local/share/x/bin"\n[repos]\nr1 = "~/src/E"\n')
-    c = config.executor_conf()
-    assert c["console"] == "https://h/watchdog" and c["token"] == "wde_a"
-    assert c["ca"] == str(tmp_path / ".watchdog" / "team-ca.pem")
-    assert c["wd_bin"] == str(tmp_path / ".local" / "share" / "x" / "bin")
-    assert c["repos"] == {"r1": str(tmp_path / "src" / "E")}
-    assert (c["max_sessions"], c["allow_skip_perms"]) == (2, False)
-    assert (c["wd_dir"], c["ctx_cmd"], c["plugins"]) == ("", "", "")
-    # 경로를 직접 주면 그 파일을 읽는다
-    other = tmp_path / "other.toml"
-    _write(other, "max_sessions = 5\n")
-    assert config.executor_conf(str(other))["max_sessions"] == 5
-
-
-def test_executor_conf_broken_raises(home):
-    _write(home / "executor.toml", "console = \n")
-    with pytest.raises(ValueError, match="executor.toml"):
-        config.executor_conf()
 
 
 # ── 주소·TLS ─────────────────────────────────────────────────────────────────
@@ -163,28 +93,14 @@ def fake_ctx(monkeypatch):
     return calls
 
 
-def test_ssl_context_ca_empty_is_system(home, fake_ctx):
+def test_ssl_context_is_system_ca(home, fake_ctx):
+    """평문 주소는 None, https 는 시스템 CA 문맥이다 — 옛 실행기 설정(`executor.toml`)이 있어도 읽지 않는다."""
     assert config.ssl_context("http://127.0.0.1:8097") is None
     assert fake_ctx == []
-    _write(home / "executor.toml", 'console = "https://h/watchdog"\nca = ""\n')
+    _write(home / "executor.toml", 'console = "https://h/watchdog"\nca = "/x.pem"\n')
     ctx = config.ssl_context("https://h/watchdog")
     assert ctx.verify_mode == ssl.CERT_REQUIRED
     assert fake_ctx == [{}]
-    _write(home / "executor.toml", 'console = "https://h/watchdog"\nca = "/x.pem"\n')
-    config.ssl_context("https://h/watchdog")
-    assert fake_ctx[-1] == {"cafile": "/x.pem"}
-
-
-def test_ssl_context_ca_follows_console_not_token_source(home, fake_ctx):
-    """`ca` 는 대상 주소가 실행기 설정의 콘솔(또는 그 아래)일 때 쓴다 — 토큰이 env 로 왔든 파일로 왔든
-    같다(preflight F12). 다른 주소(개인 콘솔)는 시스템 CA 다."""
-    _write(home / "executor.toml", 'console = "https://h/watchdog/"\nca = "/x.pem"\n')
-    config.ssl_context("https://h/watchdog")
-    config.ssl_context("https://h/watchdog/api/notify")
-    assert fake_ctx == [{"cafile": "/x.pem"}, {"cafile": "/x.pem"}]
-    config.ssl_context("https://h/watchdogX")
-    config.ssl_context(PERSONAL_BASE)
-    assert fake_ctx[2:] == [{}, {}]
 
 
 # ── 요청 ─────────────────────────────────────────────────────────────────────
@@ -199,9 +115,8 @@ class _FakeOpener:
 
 
 def test_cli_request_headers(home, tmp_path, monkeypatch):
-    _write(home / "executor.toml", 'console = "https://h/watchdog"\n')
-    _write(home / "executor" / "session-tokens" / "abcd1234", "wdt_x\n")
-    _job(monkeypatch, tmp_path, "abcd1234")
+    monkeypatch.setenv("WATCHDOG_TOKEN", "wdt_x")
+    monkeypatch.setenv("WATCHDOG_OPS", "https://h/watchdog")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abcd1234-0000-0000-0000-000000000000")
     op = _FakeOpener()
     got = config.cli_request("issue-log", "/issues/7/log", data={"text": "가 b"},

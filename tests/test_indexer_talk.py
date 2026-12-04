@@ -8,7 +8,6 @@ import sqlite3
 
 import pytest
 
-import config
 import indexer
 import talk
 import textindex
@@ -319,18 +318,7 @@ def test_talk_source_order_and_interval():
     names = [s.name for s in indexer.sources()]
     assert names.index("plugins") < names.index("talk")
     src = {s.name: s for s in indexer.sources()}["talk"]
-    assert (src.kinds, src.interval_sec, src.personal_only) == ((TALK,), 30, True)
-
-
-def test_team_mode_does_not_ingest_talk(tdir, monkeypatch):
-    """9.3 팀 범위 — 팀 콘솔은 대화 캐시가 있어도 talk 원천을 등록하지 않는다."""
-    _write(tdir, os.path.join("proj", "s1.txt"), [("2026-10-30T01:00:00Z", "user", "팀에 새면 안 될 말")])
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert "talk" not in [s.name for s in indexer.sources()]
-    sync_index()
-    assert _talk_docs() == {}
-    assert _q("SELECT * FROM talk_ingest") == [] and _q("SELECT * FROM talk_occ") == []
-    assert _q("SELECT * FROM source_state WHERE name = 'talk'") == []
+    assert (src.kinds, src.interval_sec) == ((TALK,), 30)
 
 
 def test_indexer_never_calls_talk_refresh(tdir, monkeypatch):

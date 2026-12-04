@@ -18,7 +18,6 @@
 import datetime as dt
 import re
 
-import config
 import flow
 import merge_queue
 import now_model
@@ -112,10 +111,7 @@ def age_text(m):
 
 
 def reader(conn, user=None):
-    """열람을 적고 세는 사람 id — 개인 모드는 개인 사람 하나, 팀 모드는 `user`(로그인한 사람 id) — 없으면 None.
-    알림 읽음(`notify._reader`)과 같은 규칙이다(B3)."""
-    if config.is_team():
-        return getattr(user, "user_id", user)
+    """열람을 적고 세는 사람 id — 개인 사람 하나, 없으면 None. 알림 읽음(`notify._reader`)과 같은 규칙이다(B3)."""
     import people
     me = people.personal_user(conn)
     return me["id"] if me else None
@@ -136,8 +132,6 @@ def _transcript_rows(sid):
     path = transcript.path_for(sid)
     if path:
         return transcript.tail_rows(path)
-    if config.is_team():
-        return transcript.rows_for(sid) or []
     return []
 
 

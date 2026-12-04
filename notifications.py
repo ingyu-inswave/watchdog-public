@@ -7,7 +7,6 @@ import re
 import sqlite3
 
 import auth
-import config
 import flow
 import next_action as na
 import next_view
@@ -387,14 +386,11 @@ def status_word(r):
     - 게이트에 막힌 알림(`gate`): 그 사유를 회색(`--muted`) 낱말로 — 「낮 묶음」(통지·낮 묶음 받는 방식, 묶음 시각에 건수로
       한 번 알린다)·「중복」(같은 사건을 이미 알렸다)과 조용시간·음소거·중요도 미달·몰림 묶음·간격 늘림·완주 알림 대체.
     - 게이트를 지났는데 못 보낸 알림(`sent=0`): 「못 보냄」(`--danger`). 사유(`send_error`)는 화면 머리 경고 띠
-      (`notify.sink_health`)가 말한다. 팀 모드는 실제로 보내다 못 보낸 묶음(`notify.SEND_FAILED`)이 있을 때만이다 — 웹훅이
-      없는 사람은 사람의 사정이고 `who` 줄이 말한다(`sink_health` 와 같은 판정)."""
+      (`notify.sink_health`)가 말한다."""
     gate = r.get("gate") or ""
     if gate:
         return f'<span class="nst">{ui.esc(GATE_LABEL.get(gate, gate))}</span>'
     if r.get("sent"):
-        return ""
-    if config.is_team() and notify.SEND_FAILED not in (r.get("send_error") or ""):
         return ""
     return f'<span class="nst bad">{SEND_FAIL_WORD}</span>'
 
@@ -420,8 +416,6 @@ def _row(r, known=frozenset(), *, grouped=False):
     unread = "" if r.get("is_read") else " unread"
     body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
     st = status_word(r)
-    # 팀 모드: 사람별 발송 사정(웹훅 없음·조용시간 등)을 한 줄로 — 목록은 모두의 것이라 받은 사람이 갈린다(R22).
-    who = f' · {ui.esc(r["send_error"])}' if config.is_team() and r.get("send_error") else ""
     return (f'<div class="row nrow{unread}" data-branch="{br}">'
             f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
             f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
@@ -430,7 +424,7 @@ def _row(r, known=frozenset(), *, grouped=False):
             f'{ui.esc(_label(r["kind"]))}'
             f'{" · " + st if st else ""}'
             f'{"" if grouped else _issue_link(r.get("issue_id"), known)}'
-            f'{" · " + body if body else ""}{who}</div></div>')
+            f'{" · " + body if body else ""}</div></div>')
 
 
 def _fold_badge(r):
@@ -556,7 +550,7 @@ def render_page(token, *, kind="", n=PAGE, ttyd_base=""):
     보인다(결정 2308.1 답 3). 옛 기본 목록(요구만 + 아래 접힌 통지 묶음, 이슈 #534)은 이 답으로 걷었다 — 「모두」가 통지까지
     한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다."""
     kinds = parse_kinds(kind)
-    me = auth.acting_user()          # 팀 모드의 로그인한 사람(개인 모드는 None — 개인 사람 하나)
+    me = auth.acting_user()          # 개인 콘솔은 None — 개인 사람 하나
     try:
         conn = tracker.connect()
         try:
@@ -722,22 +716,12 @@ def _deliver_table(pref):
 
 def _pref_form(token, pref):
     # 개인 모드는 종류별 받는 방식 표(이슈 #1236)가 음소거와 통지 폰 발송 칸을 대신한다 — 끄기는 「끔」, 통지 보류는
-    # 「낮 묶음」이 그 뜻을 맡는다. 팀 모드는 음소거 상자 그대로다 — 팀 발송(`notify._emit_team`)은 받는 방식을 안
-    # 본다. 묶음 시각 칸도 개인 모드만이다(`tick.check_notice_digest` 가 팀 모드에선 안 돈다). 칸이 없으면 저장도
-    # 안 바뀐다(「안 실린 칸은 안 바꾼다」).
-    if config.is_team():
-        checks = "".join(
-            f'<label><input type="checkbox" name="mute" value="{ui.esc(k)}"'
-            f'{" checked" if k in pref["mute_kinds"] else ""}> '
-            f"{ui.esc(_label(k))}</label>"
-            for k in notify.KINDS if k != "other")
-        kind_fields = f"<fieldset><legend>음소거</legend>{checks}</fieldset>"
-    else:
-        kind_fields = (
-            '<label>낮 묶음 시각 <input type="text" name="digest_at"'
-            f' value="{ui.esc(",".join(pref["digest_at"]))}" placeholder="12:00,18:00"'
-            ' autocomplete="off"> <span class="meta">쉼표로 여러 칸, 비우면 묶음 끔</span></label>'
-            + _deliver_table(pref))
+    # 「낮 묶음」이 그 뜻을 맡는다. 칸이 없으면 저장도 안 바뀐다(「안 실린 칸은 안 바꾼다」).
+    kind_fields = (
+        '<label>낮 묶음 시각 <input type="text" name="digest_at"'
+        f' value="{ui.esc(",".join(pref["digest_at"]))}" placeholder="12:00,18:00"'
+        ' autocomplete="off"> <span class="meta">쉼표로 여러 칸, 비우면 묶음 끔</span></label>'
+        + _deliver_table(pref))
     return (
         "<details><summary>알림 설정</summary>"
         f'<form method="post" action="{ui.base()}/notifications/pref">'
@@ -800,7 +784,7 @@ def handle_pref(form):
             slots = notify.parse_digest_at(_f("digest_at"))
             if slots or not _f("digest_at"):
                 people.pref_set(conn, "notify.digest_at", me, ",".join(slots))
-        if not config.is_team() and "deliver_form" in form:
+        if "deliver_form" in form:
             # 종류별 받는 방식 표(이슈 #1236, 개인 모드) — 「기본」이 아닌 줄만 적는다. 값은 줄마다 거른다(이어 붙인
             # 뒤 파싱하면 `off,merge=banner` 같은 값이 남의 줄을 만든다). 옛 음소거는 비운다 — 표가 음소거 종류를
             # 「끔」으로 미리 골라 보냈으므로 그 뜻은 이제 `notify.deliver` 에 있다.

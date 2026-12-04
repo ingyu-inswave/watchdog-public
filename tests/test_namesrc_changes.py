@@ -11,7 +11,6 @@ import os
 import time
 
 import branchsearch
-import config
 import nameindex
 import namesrc
 import searchstream
@@ -152,8 +151,5 @@ def test_develop_file_rows_have_no_places(tmp_path, monkeypatch):
     assert keep and all(r["places"] is None for r in keep) and all(r["key"].startswith("f:edge:") for r in keep)
 
 
-def test_team_mode_has_no_edge_changes_part(monkeypatch):
+def test_edge_changes_part_is_registered():
     assert "edge-changes" in namesrc.parts() and namesrc.PERSONAL_PARTS[-1] == "edge-changes"
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert "edge-changes" not in namesrc.parts()
-    assert "edge-changes" not in namesrc.TEAM_PARTS

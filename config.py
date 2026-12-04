@@ -1,7 +1,6 @@
 """watchdog 점검 대상·임계·env 상수. Task 0 검증 결과를 여기 반영한다."""
 import collections.abc
 import copy
-import glob
 import importlib.util
 import os
 import re
@@ -9,8 +8,6 @@ import shlex
 import ssl
 import sys
 import threading
-import time
-import tomllib
 import urllib.parse
 import urllib.request
 
@@ -166,22 +163,18 @@ CONSOLE_PORT = int(os.environ.get("OPS_SVC_PORT") or _site("console.port", 8097)
 DEFAULT_PYTHON = "/usr/bin/python3"
 CONSOLE_PYTHON = str(_site("console.python", DEFAULT_PYTHON)).strip() or DEFAULT_PYTHON
 
-# 콘솔 모드와 경로 접두(이슈 #1157, 팀 콘솔 P3). 모드는 env `WATCHDOG_MODE`(테스트용) → site.toml
-# `[console] mode` → `personal`. 값이 `personal`·`team` 이 아니면 콘솔이 안 뜬다(`validate_console`
-# 이 `main()` 첫머리에서 거절 — import 때는 던지지 않아 CLI 가 이 모듈을 그대로 읽는다).
-# `BASE_PATH` 는 역프록시가 붙이는 접두(`/watchdog`) — 빈 값이거나 `/` 로 시작하고 `/` 로 안 끝난다.
-# `COOKIE_SECURE` 는 요청 헤더가 아니라 설정이 정한다: 기본 팀 모드 True·개인 모드 False.
-# site.toml 이 `team` 이라 적었는데 env 가 다른 값을 대면 `validate_console` 이 거절한다 — 로그인 없는
-# 개인 모드로 조용히 내려앉지 않게(내리는 쪽만 막는다. 사이트에 mode 가 없을 때 env 로 team 을 켜는 시험 길은 그대로).
-SITE_CONSOLE_MODE = _site("console.mode", None)
-CONSOLE_MODE = os.environ.get("WATCHDOG_MODE") or SITE_CONSOLE_MODE or "personal"
+# 경로 접두(이슈 #1157, 팀 콘솔 P3). `BASE_PATH` 는 역프록시가 붙이는 접두(`/watchdog`) — 빈 값이거나 `/` 로 시작하고
+# `/` 로 안 끝난다. 꼴이 어긋나면 콘솔이 안 뜬다(`validate_console` 이 `main()` 첫머리에서 거절 — import 때는 던지지 않아
+# CLI 가 이 모듈을 그대로 읽는다). 콘솔 모드(`[console] mode`)는 팀 모드와 함께 걷었다(이슈 #2294) — 사이트가 `team` 을
+# 적었으면 `validate_console` 이 거절한다. `COOKIE_SECURE` 는 요청 헤더가 아니라 설정이 정하고 기본은 False 다(판 B 3.1 —
+# 콘솔 몫의 기본이고, 팀 서버의 기본 True 는 `server/app.py` 가 사이트에 그 키가 없을 때 정한다).
 BASE_PATH = _site("console.base_path", "")
 
 
 def _site_cookie_secure():
     v = sitecfg.get("console.cookie_secure")
     if v is None:
-        return CONSOLE_MODE == "team"
+        return False
     if not isinstance(v, bool):
         raise sitecfg.SiteError(f"site.toml 의 console.cookie_secure 는 true/false 여야 한다 — "
                                 f"{sitecfg.site_path()}: {v!r}")
@@ -189,18 +182,12 @@ def _site_cookie_secure():
 
 
 COOKIE_SECURE = _site_cookie_secure()
-# 팀 모드 GitHub 로그인(OAuth 앱). 비밀값은 site.toml 이 아니라 0600 파일에 둔다.
+# GitHub 로그인(OAuth 앱) — 서버 모듈의 포털 로그인과 파일 보기의 비밀 자리가 읽는다. 비밀값은 site.toml 이 아니라 0600 파일에 둔다.
 GITHUB_LOGIN = {
     "client_id": _site_str("auth.github.client_id", ""),
     "secret_file": os.path.expanduser(
         _site_str("auth.github.secret_file", os.path.join("~", ".watchdog", "github-login-secret"))),
 }
-CONSOLE_MODES = ("personal", "team")
-
-
-def is_team():
-    """팀 모드인가 — 부를 때 읽는다(테스트가 `CONSOLE_MODE` 를 덮는다)."""
-    return CONSOLE_MODE == "team"
 
 
 def issue_id_ceiling():
@@ -232,7 +219,7 @@ def base_path_problem(value):
 
 def github_fake_on():
     """시험용 가짜 GitHub 로그인 스위치(`WATCHDOG_GITHUB_FAKE=1`)가 켜졌는가 — 부를 때 읽는다.
-    켜졌다고 곧 쓰이는 것은 아니다: `github_fake_problem()` 이 빈 값일 때만 `auth.github_exchange` 가 고정 응답을 낸다."""
+    켜졌다고 곧 쓰이는 것은 아니다: `github_fake_problem()` 이 빈 값일 때만 서버 모듈의 `server/webauth.py` 가 고정 응답을 낸다."""
     return os.environ.get("WATCHDOG_GITHUB_FAKE") == "1"
 
 
@@ -240,8 +227,8 @@ def github_fake_problem():
     """가짜 GitHub 로그인을 켜면 안 되는 사유(문자열) — 괜찮으면 빈 값. 이 스위치는 로그인 확인을 통째로 건너뛰므로
     **아래 다섯을 모두 만족할 때만** 허용한다(스위치가 꺼져 있으면 빈 값):
     ① 바인드가 루프백 ② 관제소 공개 주소(`OPS_SVC_BASE`, site `[console] url`)의 호스트가 루프백 ③ 로그인 쿠키에
-    `Secure` 를 붙이지 않는 설정(`COOKIE_SECURE` 가 거짓) ④ 운영 DB(`~/.watchdog/tracker.db`)가 아님 ⑤ 운영 사이트 설정
-    (`~/.watchdog/site.toml`)이 아님. ②③ 이 역프록시 뒤 실배포를 가른다 — 그런 설치는 공개 주소와 `Secure` 쿠키를 쓴다.
+    `Secure` 를 붙이지 않는 설정(`COOKIE_SECURE` 가 거짓) ④ 운영 DB(`~/.watchdog/tracker.db`, 팀 서버의
+    `~/.watchdog-server/tracker.db`)가 아님 ⑤ 운영 사이트 설정(`~/.watchdog/site.toml`, `~/.watchdog-server/site.toml`)이 아님. ②③ 이 역프록시 뒤 실배포를 가른다 — 그런 설치는 공개 주소와 `Secure` 쿠키를 쓴다.
     다섯은 **그 설정이 사본 콘솔처럼 보이는지**만 재고, 운영인지 아닌지를 증명하지는 않는다."""
     if not github_fake_on():
         return ""
@@ -259,17 +246,32 @@ def github_fake_problem():
         return "운영 DB 를 쓴다(WATCHDOG_TRACKER_DB 를 사본으로)"
     if os.path.realpath(sitecfg.site_path()) == os.path.join(live, "site.toml"):
         return "운영 site.toml 을 읽는다(WATCHDOG_SITE 를 사본으로)"
+    # 팀 서버의 운영 자리(이슈 #2294 판 B 3.1) — 서버는 `~/.watchdog-server/` 의 DB 와 사이트 파일을 쓴다.
+    srv = os.path.realpath(os.path.expanduser("~/.watchdog-server"))
+    if os.path.realpath(db) == os.path.join(srv, "tracker.db"):
+        return "서버 운영 DB 를 쓴다(WATCHDOG_TRACKER_DB 를 사본으로)"
+    if os.path.realpath(sitecfg.site_path()) == os.path.join(srv, "site.toml"):
+        return "서버 운영 site.toml 을 읽는다(WATCHDOG_SITE 를 사본으로)"
     return ""
 
 
+def team_mode_problem():
+    """사이트 설정이 없어진 팀 모드를 적었으면 그 거절 글, 아니면 빈 값 — 부를 때 읽는다. `[console] mode` 는 팀 모드와 함께
+    걷었다(이슈 #2294). `personal` 이나 키 없음은 통과하고, 그 밖의 값(곧 `team`)은 콘솔을 띄우지 않는다 — 팀 쪽 몫은
+    서버 모듈이 맡으므로 팀 사이트 설정으로 개인 콘솔이 조용히 뜨면 어느 쪽도 아닌 콘솔이 선다."""
+    mode = sitecfg.get("console.mode")
+    if mode is None or mode == "personal":
+        return ""
+    return (f"팀 모드는 없어졌다 — 서버 모듈은 `watchdog-server` 로 깐다(bin/watchdog-server init·serve, docs/deploy.md). "
+            f"개인 콘솔로 띄우려면 {sitecfg.site_path()} 의 [console] mode = {mode!r} 줄을 지워라")
+
+
 def validate_console():
-    """콘솔 시작 검사 — 모드·경로 접두 꼴이 어긋나거나 가짜 로그인이 사본 콘솔 꼴이 아닌 설정에서 켜지면 `SystemExit`(콘솔 `main()` 첫머리)."""
-    if CONSOLE_MODE not in CONSOLE_MODES:
-        raise SystemExit(f"console: mode 는 {'·'.join(CONSOLE_MODES)} 중 하나여야 한다 — "
-                         f"{CONSOLE_MODE!r} (site.toml [console] mode / WATCHDOG_MODE)")
-    if SITE_CONSOLE_MODE == "team" and CONSOLE_MODE != "team":
-        raise SystemExit(f"console: site.toml [console] mode 는 team 인데 환경변수 WATCHDOG_MODE={CONSOLE_MODE!r} 가 "
-                         f"덮고 있다 — 팀 모드를 로그인 없는 모드로 내릴 수 없다. WATCHDOG_MODE 를 지워라")
+    """콘솔 시작 검사 — 사이트가 팀 모드를 적었거나 경로 접두 꼴이 어긋나거나 가짜 로그인이 사본 콘솔 꼴이 아닌 설정에서
+    켜지면 `SystemExit`(콘솔 `main()` 첫머리)."""
+    team = team_mode_problem()
+    if team:
+        raise SystemExit(f"console: {team}")
     why = base_path_problem(BASE_PATH)
     if why:
         raise SystemExit(f"console: base_path {why} (site.toml [console] base_path)")
@@ -450,101 +452,12 @@ CODE_PREVIEW_ROOT = os.environ.get("WATCHDOG_CODE_PREVIEW",
 WATCH_PERIOD_SEC = int(os.environ.get("WATCHDOG_PERIOD_SEC", "300"))
 SNAPSHOT_STALE_SEC = WATCH_PERIOD_SEC * 2   # 두 주기를 놓치면 낡음
 
-def env_seconds(name, default):
-    """env `name` 의 양의 정수 초, 없거나 꼴이 아니면 `default`. 운영은 비워 두고, 끝에서 끝 시험
-    (`tests/live/executor-e2e.sh`)이 실행기 꺼짐 문턱·세션 토큰 유예를 줄이는 자리다."""
-    raw = (os.environ.get(name) or "").strip()
-    return int(raw) if raw.isdecimal() and int(raw) > 0 else default
-
-
 TOKEN_PATH = os.environ.get("WATCHDOG_TOKEN_FILE", os.path.expanduser("~/.watchdog/token"))
 
-# 실행기(이슈 #1159, 하위 설계 2). 실행기 설정은 `~/.watchdog/executor.toml`(0600) 하나다 — 키는 `console`·`token`·
-# `ca`·`max_sessions`·`allow_skip_perms`·`wd_bin`·`wd_dir`·`ctx_cmd`·`plugins`·`[repos]`·
-# `[gate]`(P5 — 팀 머지 게이트)·`slots_cmd`(P5 — 공용 실행기만, 맥박 `slots` 를 잴 명령). 실행기가 띄운 세션의
-# 토큰은 `SESSION_TOKEN_DIR/<id8>`(0600, 토큰 한 줄)에 두고, 실행기는 발사하는 동안 같은 디렉터리에
-# `.pending-<work>` 표식을 둔다. 세션 CLI 는 그 표식이 있을 때만 제 토큰 파일을 기다린다 — 개인 콘솔과
-# 실행기가 한 머신에 있을 때 개인 세션의 CLI 가 오지 않을 파일을 기다리지 않게 하려는 것이다.
+# 옛 실행기 자리(이슈 #1159 — 팀 모드와 함께 걷었다, #2294). 디스크에 옛 파일이 남아 있을 수 있어 파일 보기
+# (`fileview`)가 비밀 자리로 가리는 데만 쓴다. 읽는 코드는 없다.
 EXECUTOR_CONF_PATH = os.path.expanduser("~/.watchdog/executor.toml")
 SESSION_TOKEN_DIR = os.path.expanduser("~/.watchdog/executor/session-tokens")
-LAUNCH_PENDING_GLOB = ".pending-*"
-SESSION_TOKEN_WAIT_SEC = 5.0
-SESSION_TOKEN_POLL_SEC = 0.5
-_EXECUTOR_DEFAULTS = {"ca": "", "python": DEFAULT_PYTHON, "max_sessions": 2, "allow_skip_perms": False, "wd_bin": "", "wd_dir": "",
-                      "ctx_cmd": "", "plugins": "", "repos": {},
-                      # 맥박 `slots` 를 잴 명령(공용 실행기만 적는다, 하위 설계 4 의 9.4). 비우면 빈 목록을 보낸다.
-                      "slots_cmd": "",
-                      # 팀 머지 게이트(P5). `where` 는 local·remote, `remote` 의 세 칸은 원격 실행 클라이언트의
-                      # 덮기(선언의 `[gate.remote]` 가 못 정하는 머신별 값 — 파일 자리라 `~` 를 편다).
-                      "gate": {"where": "local", "max_parallel": 1,
-                               "remote": {"config": "", "sem": "", "off": ""}}}
-# `~` 를 펴는 키 — 파일·디렉터리 자리만. `console`(주소)·`ctx_cmd`(명령 글자)는 그대로 둔다.
-_EXECUTOR_PATH_KEYS = ("ca", "wd_bin", "wd_dir", "plugins", "python")
-
-
-def _executor_gate(default, given, p):
-    """`[gate]`·`[gate.remote]` 를 기본값 위에 **키마다** 얹는다(최상위 칸을 통째로 덮으면 `where` 만 적은 파일이
-    `max_parallel`·`remote` 기본값을 지운다). 모르는 키·틀린 값은 `ValueError`."""
-    def bad(msg):
-        return ValueError(f"실행기 설정이 깨졌다 — {p}: {msg}")
-    out = copy.deepcopy(default)
-    if given is None:
-        return out
-    if not isinstance(given, dict):
-        raise bad("gate 는 표여야 한다")
-    for k, v in given.items():
-        if k not in out:
-            raise bad(f"gate.{k} 는 모르는 키다")
-        if k == "remote":
-            if not isinstance(v, dict):
-                raise bad("gate.remote 는 표여야 한다")
-            for rk, rv in v.items():
-                if rk not in out["remote"]:
-                    raise bad(f"gate.remote.{rk} 는 모르는 키다")
-                if not isinstance(rv, str):
-                    raise bad(f"gate.remote.{rk} 는 문자열이어야 한다")
-                out["remote"][rk] = os.path.expanduser(rv) if rv else rv
-        elif k == "where":
-            if v not in ("local", "remote"):
-                raise bad("gate.where 는 local·remote 중 하나여야 한다")
-            out[k] = v
-        else:  # max_parallel
-            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-                raise bad("gate.max_parallel 은 1 이상의 정수여야 한다")
-            out[k] = v
-    return out
-
-
-def executor_conf(path=None, *, text=None):
-    """실행기 설정(`EXECUTOR_CONF_PATH`, 부를 때 읽는다). 파일이 없으면 `{}` — 실행기가 없는 머신이다.
-    있으면 기본값 위에 얹고 경로 키와 `[repos]` 값의 `~` 를 편다. 깨진 파일은 `ValueError`(조용히 개인
-    모드로 떨어지지 않는다 — 실행기 세션의 CLI 가 엉뚱한 콘솔로 가는 것보다 낫다). `text` 를 주면 파일 대신
-    그 글을 읽는다(설치가 쓰기 전에 새 값으로 판정할 때 — `path` 는 오류 문구의 자리)."""
-    p = path or EXECUTOR_CONF_PATH
-    try:
-        if text is None:
-            with open(p, "rb") as f:
-                raw = tomllib.load(f)
-        else:
-            raw = tomllib.loads(text)
-    except FileNotFoundError:
-        return {}
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
-        raise ValueError(f"실행기 설정이 깨졌다 — {p}: {e}") from e
-    conf = copy.deepcopy(_EXECUTOR_DEFAULTS)
-    gate = _executor_gate(conf["gate"], raw.pop("gate", None), p)
-    conf.update(raw)
-    conf["gate"] = gate
-    for k in _EXECUTOR_PATH_KEYS:
-        if isinstance(conf.get(k), str) and conf[k]:
-            conf[k] = os.path.expanduser(conf[k])
-    if not (isinstance(conf.get("python"), str) and conf["python"].strip()):     # 빈 값은 기본으로
-        conf["python"] = DEFAULT_PYTHON
-    repos = conf.get("repos")
-    if isinstance(repos, dict):
-        conf["repos"] = {k: os.path.expanduser(v) if isinstance(v, str) else v for k, v in repos.items()}
-    return conf
-
 
 def _ops_base():
     """개인 콘솔 주소 — env `WATCHDOG_OPS` 를 부를 때 다시 본다(지금 세션 CLI 들의 관례)."""
@@ -559,42 +472,13 @@ def _read_line(path):
         return ""
 
 
-def _launch_pending():
-    return bool(glob.glob(os.path.join(glob.escape(SESSION_TOKEN_DIR), LAUNCH_PENDING_GLOB)))
-
-
-def _session_token():
-    """`CLAUDE_JOB_DIR` 의 마지막 이름(id8)으로 세션 토큰 파일을 읽는다. 없고 실행기가 발사 중(표식)이면
-    `SESSION_TOKEN_POLL_SEC` 간격으로 `SESSION_TOKEN_WAIT_SEC` 까지 기다린다. 못 찾으면 ''."""
-    id8 = os.path.basename(os.environ.get("CLAUDE_JOB_DIR", "").strip().rstrip("/"))
-    if not id8 or id8 in (".", ".."):
-        return ""
-    path = os.path.join(SESSION_TOKEN_DIR, id8)
-    deadline = time.monotonic() + SESSION_TOKEN_WAIT_SEC
-    while True:
-        tok = _read_line(path)
-        if tok:
-            return tok
-        if not _launch_pending():
-            # 파일을 본 뒤 표식을 보기 전에 실행기가 파일을 쓰고 표식을 지웠을 수 있다 — 한 번 더 읽는다.
-            return _read_line(path)
-        if time.monotonic() >= deadline:
-            return ""
-        time.sleep(SESSION_TOKEN_POLL_SEC)
-
-
 def cli_token():
-    """세션 CLI 의 (토큰, 콘솔 주소). 찾는 순서(하위 설계 2 의 5.2):
+    """세션 CLI 의 (토큰, 콘솔 주소). 찾는 순서:
     ① env `WATCHDOG_TOKEN` — 주소는 env `WATCHDOG_OPS` 또는 `OPS_SVC_BASE`
-    ② 실행기가 띄운 세션의 토큰 파일 — 주소는 실행기 설정의 `console`
-    ③ 실행기 설정의 실행기 토큰(`wde_`)은 쓰지 않는다 — 세션이 실행기 권한을 갖지 않게
-    ④ 개인 토큰 `TOKEN_PATH` — 주소는 개인 콘솔. 아무것도 없으면 토큰은 ''."""
+    ② 개인 토큰 `TOKEN_PATH` — 주소는 개인 콘솔. 아무것도 없으면 토큰은 ''."""
     tok = os.environ.get("WATCHDOG_TOKEN", "").strip()
     if tok:
         return tok, _ops_base()
-    tok = _session_token()
-    if tok:
-        return tok, executor_conf().get("console", "")
     return _read_line(TOKEN_PATH), _ops_base()
 
 
@@ -619,30 +503,11 @@ def console_url(base, path):
     return base.rstrip("/") + "/" + path.lstrip("/")
 
 
-def _under(url, base):
-    """`url` 이 `base` 자신이거나 그 아래(`/`·`?`·`#` 경계)인가 — 접두만 보면 `/watchdogX` 가 끼어든다."""
-    base = base.rstrip("/")
-    return bool(base) and (url.rstrip("/") == base or (url.startswith(base) and url[len(base)] in "/?#"))
-
-
-def executor_ca(console, conf=None):
-    """그 콘솔 주소에 쓸 `ca` 파일 — `https` 이고 대상이 실행기 설정의 `console`(또는 그 아래)일 때만 그 설정의
-    `ca`, 아니면 ''(시스템 CA). `conf` 를 주면 디스크 설정 대신 그것을 본다(실행기 클라이언트가 제 설정으로)."""
-    if urllib.parse.urlsplit(console).scheme.lower() != "https":
-        return ""
-    conf = executor_conf() if conf is None else conf
-    return (conf.get("ca") or "") if _under(console, conf.get("console", "") or "") else ""
-
-
-def ssl_context(console, conf=None):
-    """콘솔 주소에 맞는 TLS 문맥. `https` 가 아니면 None. 대상이 실행기 설정의 `console`(또는 그 아래)이고
-    `ca` 가 있으면 그 파일만 믿고, 아니면 시스템 CA 다(개인 모드 그대로). 토큰이 어느 길로 왔는지는 보지
-    않는다(preflight F12) — 팀 발사 세션의 CLI 는 env 길로도 실행기 콘솔에 간다. `conf` 는 `executor_ca` 와 같다.
-    `ca` 파일이 없거나 PEM 이 아니면 `OSError`(`ssl.SSLError` 포함)."""
+def ssl_context(console):
+    """콘솔 주소에 맞는 TLS 문맥. `https` 가 아니면 None, 아니면 시스템 CA 다."""
     if urllib.parse.urlsplit(console).scheme.lower() != "https":
         return None
-    ca = executor_ca(console, conf)
-    return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    return ssl.create_default_context()
 
 
 def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None):
@@ -1237,59 +1102,9 @@ def merge_repo(key, *, fresh=False):
     return copy.deepcopy(spec) if spec is not None else None
 
 
-def _self_executor_id():
-    """팀 모드에서 이 머신의 실행기 id — `executor.toml` 토큰이 가리키는 실행기 행(폐기·주인 꺼짐은 빼고).
-    설정이 없거나 깨졌거나 토큰이 어느 행에도 안 맞으면 ''. 읽기 전용이다(토큰은 해시로만 대조한다)."""
-    import sqlite3
-    try:
-        token = executor_conf().get("token") or ""
-    except ValueError:
-        return ""
-    if not token:
-        return ""
-    try:
-        conn = _registry_ro(safe=True)
-        if conn is None:
-            return ""
-        try:
-            import people
-            row = people.executor_by_token(conn, token)
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return ""
-    return row["id"] if row is not None else ""
-
-
 def code_repo(key):
-    """코드 읽기 갈래(통합검색의 심볼·파일·코드 본문과 그 색인기)가 읽을 저장소 명세 사본 또는 None.
-
-    개인 모드는 `merge_repo(key)` 그대로다. 팀 모드 콘솔은 등록 행을 `local` 실행기로만 묶어 `MERGE_REPOS` 가
-    비고(이슈 #1419), 그 사전을 채우면 머지 워커의 남은 워크트리 정리·batch 의 push 감지·`/merge/strip` 의 fetch·
-    `POST /merge/push` 가 공용 체크아웃 위에서 새로 켜진다(전수 결과). 그래서 팀 모드는 그 사전을 건드리지 않고
-    같은 머신의 실행기(`executor.toml` 토큰의 행)에 묶인 경로로 명세를 따로 조립한다. 탐침·DB 쓰기·git 은 없다."""
-    if not is_team():
-        return merge_repo(key)
-    import sqlite3
-    eid = _self_executor_id()
-    if not key or not eid:
-        return None
-    try:
-        conn = _registry_ro(safe=True)
-        if conn is None:
-            return None
-        try:
-            row = conn.execute("SELECT * FROM repo WHERE key=?", (key,)).fetchone()
-            er = conn.execute("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
-                              (eid, key)).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    spec, _why = _repos_mod().spec_of(row, er, _repo_overrides(key))
-    return spec
+    """코드 읽기 갈래(통합검색의 심볼·파일·코드 본문과 그 색인기)가 읽을 저장소 명세 사본 또는 None — `merge_repo(key)` 그대로다."""
+    return merge_repo(key)
 
 # 끝난 세션 자동 정리(batch.sweep_finished) — 직전 tick 에서 done 이던 bg id 를
 # 박제하는 자리. **유예 1틱이 이 파일 하나로 산다**: 두 tick 연속 done 인 것만
@@ -1315,7 +1130,6 @@ STOP_LOG_PATH = os.path.expanduser("~/.watchdog/issue-close-stop.log")
 
 # 최신 develop 상시 슬롯의 상태 파일·낡음 문턱·알림 상태 자리(`LATEST_SLOT_*` 셋)는 edgesquare 플러그인
 # `plugins/edgesquare/latest_slot.py` 가 갖는다(판 D #998) — 환경변수 이름은 그대로다.
-
 
 # 발사 전 확인(`issues._preflight_page`)의 카드 제목 — 화면과 세션 CLI(`bin/console`·`bin/issue-launch`)가
 # 이 글로 카드를 가른다(이슈 #1283·#1284). 권고 카드는 세션이 판단할 것이 없어 CLI 가 넘기고, 닿지 않는

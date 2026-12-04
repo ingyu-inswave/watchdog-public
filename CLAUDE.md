@@ -25,14 +25,14 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 |---|---|
 | [`docs/components.md`](docs/components.md) | `## 구성요소` 표에서 분리한 파일별 노하우(2026-09-06, `ui.py` 행이 3천자를 넘겨 200줄을 다시 넘겼다) |
 | [`docs/monitoring.md`](docs/monitoring.md) | 점검 세트 v1(ntfy·wg_tunnel·edgesquare_dev·disk) · 상태 전이 알림(소음 억제) |
-| [`docs/console-screens.md`](docs/console-screens.md) | 웹 콘솔 화면별 노하우 — 이슈 트래커·결과 리포트·홈 타일·인박스·회차 카드·`/assist`·`/chat`·fragment 비동기+SWR 캐시·배포 사본. **`/work`·AI 세션(`/ai`)·판정(`/verdict`)은 접혔다**(`/work`→`/merge`, 나머지는 `/issues` 로 302 — `/ai/s/<id>` 상세는 산다) · 세션 목록 `/sessions`(이슈 #1024). 판정은 이슈 #354(2026-09-05)로 세웠다가 **회차 204건에 판정 클릭 1건**으로 2026-09-08 되접었다 — 회차 카드는 이슈 상세에 산다 |
+| [`docs/console-screens.md`](docs/console-screens.md) | 웹 콘솔 화면별 노하우 — 이슈 트래커·결과 리포트·홈 타일·인박스·회차 카드·`/assist`·`/assist/chat`·fragment 비동기+SWR 캐시·배포 사본. **`/work`·AI 세션(`/ai`)·판정(`/verdict`)은 접혔다**(`/work`→`/merge`, 나머지는 `/issues` 로 302 — `/ai/s/<id>` 상세는 산다) · 세션 목록 `/sessions`(이슈 #1024). 판정은 이슈 #354(2026-09-05)로 세웠다가 **회차 204건에 판정 클릭 1건**으로 2026-09-08 되접었다 — 회차 카드는 이슈 상세에 산다 |
 | [`docs/sessions.md`](docs/sessions.md) | `claude --bg` 세션 CLI 계약 — 발사 출력 id8·`stop` rc 함정·`agents --json` 캐시·정리 화이트리스트·env 2종 |
 | [`docs/coordinator.md`](docs/coordinator.md) | 이슈 조정자(이슈 #841) — 관제소에 하나뿐인 이슈 조정자가 계획 원장으로 조각 이슈를 쪼개 띄우고 조각 사건을 받는다. 모든 이슈에 「산 세션은 하나」 가드(`sessguard`)와 인계 잠금 |
 | [`docs/ntfy-channel.md`](docs/ntfy-channel.md) | ntfy 명령 채널 wire 포맷·hard 2-메시지 confirm · 토픽 관리(캐시 익명 열람 함정) · 대체 경로는 **없다** |
 | [`docs/install-app.md`](docs/install-app.md) | 설치형 앱(이슈 #716, https 전환은 #732) — manifest 두 필드(standalone·navigate-new, 창 정책은 #776)·Chrome 정책·아이콘 재생성. 관제소가 mkcert leaf 한 장으로 https 라 origin 이 바뀌어 데스크톱은 재설치 + xdg `http`·`https` 핸들러(옛 http 링크는 고쳐 앱으로), 폰은 WebAPK 재설치 + 지원되는 링크 승인(이슈 #729 실측)으로 링크가 앱 창 하나에 모인다. 알려진 결과(옛 http 링크·localStorage 초기화 등)도 이 문서에 있다 |
 | [`docs/icons.md`](docs/icons.md) | 아이콘 폰트 self-host subset — 없는 이름은 글자로 노출, 재생성·2겹 그물(이슈 #34) |
 | [`docs/ux-profile.md`](docs/ux-profile.md) | 관제소 UX 프로필 — `ui-ux-expert` 에이전트가 읽는 제품 사실(사용자·기기, 사용 기록 읽는 법, 목표 그림, 아이콘, 크기·토큰, 손맛 상수, 사용자 반응). 발사 절차는 `~/.claude/notes/ux-agent.md`(이슈 #1215) |
-| [`docs/deploy.md`](docs/deploy.md) | 배포(사무실타워 상주) — `bin/deploy-console`·ntfy 컨테이너·부팅 순서·systemd 유닛 |
+| [`docs/deploy.md`](docs/deploy.md) | 배포(사무실타워 상주) — `bin/deploy-console`·ntfy 컨테이너·부팅 순서·systemd 유닛 · 팀 서버(「서버 모듈」) |
 | [`plugins/meetings/MEETINGS.md`](plugins/meetings/MEETINGS.md) | 회의록·화자 식별 트랙(meetings 플러그인) |
 | [`docs/mangru.md`](docs/mangru.md) | mangru 엔진(AI 세션 백엔드, 화면 없음 — 화면은 개인 플러그인 `../watchdog-personal/mangru/`) |
 
@@ -62,7 +62,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 - 화면별 노하우(이슈 트래커·결과 리포트·홈 타일·`/work`·`/assist`·fragment 캐시·
   배포 사본) → [`docs/console-screens.md`](docs/console-screens.md) SOT.
 - 세션(`claude --bg`) CLI 계약 → [`docs/sessions.md`](docs/sessions.md) SOT.
-- **이슈 출처는 `/issues` 에서 보인다**(이슈 #619) — `src_kind` 9종을
+- **이슈 출처는 `/issues` 에서 보인다**(이슈 #619) — `src_kind` 10종을
   `tracker.create`/`add_log` 목구멍 하나에서 잡아 상세 머리 카드와 로그 줄에
   낸다. CLI 를 새로 만들면 `config.cli_src_headers()` 를 POST 마다 실어라 —
   안 실으면 서버가 사람이 폼에서 친 것으로 기록한다(그물
@@ -107,17 +107,13 @@ hard 2-메시지 confirm·claude-run·토픽 관리·대체 경로(없다)
 따를 note 작성 지침은 `briefing.py guide --slot <슬롯> --day <날짜>` 가 정본이다. 노하우 →
 [`docs/components.md`](docs/components.md) `plugins/google/briefing.py` 절 SOT.
 
-## 팀 머지 큐
+## 팀 서버(서버 모듈)
 
-팀 모드에서 개인 develop 묶음을 제출해 `origin/<base>` 에 착지시키는 길(이슈 #1161). 모듈은
-[`docs/components.md`](docs/components.md) 「팀 머지 큐」, 운영(제출 방법·머지 실행기·남는 제약)은
-[`docs/deploy.md`](docs/deploy.md) 「팀 머지 큐(이슈 #1161)」, 끝에서 끝은 `tests/live/team-merge-e2e.sh` 다.
-
-## 계정 풀
-
-공용 실행기가 무인 실행용 Claude 계정 여러 개 가운데 사용량 여유가 가장 큰 계정으로 세션을 띄우는 길(이슈 #1163).
-모듈은 [`docs/components.md`](docs/components.md) 「실행기」, 운영(계정 넣고 빼기·고르기·풀 소진)은
-[`docs/deploy.md`](docs/deploy.md) 「공용 실행기의 계정 풀(이슈 #1163)」, 끝에서 끝은 `tests/live/pool-e2e.sh` 다.
+팀 이슈의 원본은 팀 서버(`server/`, `bin/watchdog-server`)가 든다 — 이슈 API·변경 일지·리포트와 첨부·포털·연결 토큰(이슈 #2294).
+콘솔 모듈과 플러그인을 import 하지 않는다(`tests/test_server_boundary.py`). 콘솔에서는 `teamapi.py` 와
+`watchdog team check` 로 닿는다. 팀 모드(실행기·팀 머지 큐·계정 풀)는 걷었고 되살리지 않는다(그물 `tests/test_no_team_mode.py`).
+설치·사이트 키·유닛·nginx·백업과 되돌리기는 [`docs/deploy.md`](docs/deploy.md) 「서버 모듈」, 계약은
+`specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4.
 
 ## 테스트
 

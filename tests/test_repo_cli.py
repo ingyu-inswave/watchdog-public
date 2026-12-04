@@ -1,4 +1,4 @@
-"""등록 CLI `bin/repo`·`bin/executor` 와 `POST /api/repos/<동작>`(이슈 #1153 Task 9).
+"""등록 CLI `bin/repo`(묶기 `bind` 포함) 와 `POST /api/repos/<동작>`(이슈 #1153 Task 9).
 
 콘솔은 `LiveConsole`(진짜 소켓)로 띄우고 CLI 는 자식 프로세스로 돌린다 — 라이브 콘솔(8097)·진짜 토큰·
 진짜 `~/.claude.json` 에 닿지 않도록 주소·토큰·HOME 을 임시 값으로 세운다."""
@@ -22,7 +22,6 @@ from test_repos import MINIMAL, _git, _remote_with_manifest  # noqa: E402
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN_REPO = os.path.join(WD, "bin", "repo")
-BIN_EXECUTOR = os.path.join(WD, "bin", "executor")
 
 
 @pytest.fixture
@@ -186,11 +185,11 @@ def test_bin_repo_without_token_or_console_fails_cleanly(tmp_path):
     assert r.returncode == 1 and "닿지 못했다" in r.stderr
 
 
-# ------------------------------------------------------------------ bin/executor
+# ------------------------------------------------------------------ bin/repo bind
 
-def _executor():
+def _repo_mod():
     spec = importlib.util.spec_from_loader(
-        "executor_cli", importlib.machinery.SourceFileLoader("executor_cli", BIN_EXECUTOR))
+        "repo_cli", importlib.machinery.SourceFileLoader("repo_cli", BIN_REPO))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -200,18 +199,18 @@ def _executor():
     "git@github.com:Org/Name.git", "https://github.com/Org/Name.git",
     "https://github.com/Org/Name", "ssh://git@github.com/Org/Name.git",
     "https://github.com/Org/Name.git/"])
-def test_executor_github_of_forms(url):
+def test_bind_github_of_forms(url):
     assert repos.github_of(url) == "org/name"
 
 
-def test_executor_github_of_unknown():
-    """`bin/executor` 는 사본을 두지 않고 `repos.github_of` 를 쓴다(이슈 #1159 Task 11)."""
-    assert not hasattr(_executor(), "github_of")
+def test_bind_github_of_unknown():
+    """`bin/repo` 는 사본을 두지 않고 `repos.github_of` 를 쓴다(이슈 #1159 Task 11)."""
+    assert not hasattr(_repo_mod(), "github_of")
     for url in ("", "/srv/git/x.git", "https://gitlab.com/o/n.git", "git@github.com:onlyone"):
         assert repos.github_of(url) == ""
 
 
-def test_executor_repo_matches_origin(live, tmp_path):
+def test_repo_bind_matches_origin(live, tmp_path):
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     sub = clone / "deep" / "dir"
     sub.mkdir(parents=True)
@@ -221,7 +220,7 @@ def test_executor_repo_matches_origin(live, tmp_path):
     for url in ("git@github.com:o/n.git", "https://github.com/o/n.git", "https://github.com/o/n"):
         _git(clone, "remote", "set-url", "origin", url)
         # 하위 폴더에서 불러도 체크아웃 루트가 묶인다. 선언은 로컬 원격 추적 ref 에서 읽으니 url 이 가짜여도 된다.
-        r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(sub))
+        r = _cli(live, tmp_path, BIN_REPO, "bind", str(sub))
         assert r.returncode == 0, (url, r.stderr)
         assert "r1" in r.stdout and "선언 정상" in r.stdout and "신뢰 예" in r.stdout
     ex = _api(live, "show", {"key": "r1"})[1]["repo"]["executors"]
@@ -229,55 +228,55 @@ def test_executor_repo_matches_origin(live, tmp_path):
         ("local", str(clone), 1, 1)]
 
 
-def test_executor_repo_reports_untrusted(live, tmp_path):
+def test_repo_bind_reports_untrusted(live, tmp_path):
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     assert _api(live, "add", {"key": "r1", "github": "o/n", "base": "develop"})[0] == 200
     _git(clone, "remote", "set-url", "origin", "git@github.com:o/n.git")
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(clone))   # .claude.json 이 없다
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))   # .claude.json 이 없다
     assert r.returncode == 0, r.stderr
     assert "신뢰 아니오" in r.stdout
     assert _api(live, "show", {"key": "r1"})[1]["repo"]["executors"][0]["trusted"] == 0
 
 
-def test_executor_repo_unknown_remote_exits_1(live, tmp_path):
+def test_repo_bind_unknown_remote_exits_1(live, tmp_path):
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     assert _api(live, "add", {"key": "r1", "github": "o/n", "base": "develop"})[0] == 200
     _git(clone, "remote", "set-url", "origin", "git@github.com:other/thing.git")
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(clone))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
     assert r.returncode == 1 and "등록된 저장소가 아니다" in r.stderr and "watchdog repo add" in r.stderr
     assert _api(live, "show", {"key": "r1"})[1]["repo"]["executors"] == []   # 아무것도 묶지 않았다
 
 
-def test_executor_repo_not_a_checkout_and_usage(live, tmp_path):
+def test_repo_bind_not_a_checkout_and_usage(live, tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(plain))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(plain))
     assert r.returncode == 1 and "체크아웃이 아니다" in r.stderr
-    assert _cli(live, tmp_path, BIN_EXECUTOR).returncode == 2
+    assert _cli(live, tmp_path, BIN_REPO, "bind").returncode == 2
 
 
-def test_executor_repo_ambiguous_github_exits_1(live, tmp_path):
+def test_repo_bind_ambiguous_github_exits_1(live, tmp_path):
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     assert _api(live, "add", {"key": "ra", "github": "o/n", "base": "develop"})[0] == 200
     assert _api(live, "add", {"key": "rb", "github": "O/N", "base": "develop"})[0] == 200
     _git(clone, "remote", "set-url", "origin", "git@github.com:o/n.git")
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(clone))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
     assert r.returncode == 1 and "여럿" in r.stderr
 
 
-def test_executor_ignores_disabled_repo(live, tmp_path):
+def test_repo_bind_ignores_disabled_repo(live, tmp_path):
     """같은 github 로 꺼진 행과 켜진 행이 있으면 켜진 쪽에 묶인다. 꺼진 행만이면 켜라고 안내하고 1."""
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     _git(clone, "remote", "set-url", "origin", "git@github.com:o/n.git")
     assert _api(live, "add", {"key": "old", "github": "o/n", "base": "develop"})[0] == 200
     assert _api(live, "add", {"key": "new", "github": "o/n", "base": "develop"})[0] == 200
     assert _api(live, "disable", {"key": "old"})[0] == 200
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(clone))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
     assert r.returncode == 0, r.stderr
     assert "묶었다: new" in r.stdout
     assert _api(live, "show", {"key": "old"})[1]["repo"]["executors"] == []
     assert _api(live, "disable", {"key": "new"})[0] == 200
-    r = _cli(live, tmp_path, BIN_EXECUTOR, "repo", str(clone))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
     assert r.returncode == 1 and "repo enable" in r.stderr and "여럿" not in r.stderr
 
 

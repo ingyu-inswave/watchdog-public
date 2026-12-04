@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ui  # noqa: E402
 from test_my_menu import TEN, mine  # noqa: E402,F401 — mine 은 픽스처다
-from test_team_menu import _selectors  # noqa: E402
+from test_fold_menu import _selectors  # noqa: E402
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

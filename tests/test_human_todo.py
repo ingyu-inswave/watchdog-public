@@ -456,29 +456,6 @@ def test_back_loc_todos():
     assert flow.back_loc({"back": ["todos"]}, toast=False) == "/todos"
 
 
-def test_todos_paths_team_404(live, monkeypatch):
-    import config
-    assert "/todos/next" in todos.PATHS and "/todos/undone" in todos.PATHS
-    assert todos.owns("/todos/next") and todos.owns("/todos/undone")
-    c = tracker.connect()
-    try:
-        iid = _issue(c)
-        issue_report.save(c, iid, "리포트", _report([["", "누를 일"]]))
-        tid = tracker.open_todos(c)[0]["id"]
-        tracker.todo_done(c, tid)
-    finally:
-        c.close()
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert live.post("/todos/undone", {"id": str(tid)}, token="tok")[0] == 404
-    assert live.get_raw("/todos/next")[0] == 404
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
-    c = tracker.connect()
-    try:
-        assert c.execute("SELECT done_at FROM human_todo").fetchone()[0] is not None
-    finally:
-        c.close()
-
-
 def test_undone_post_restores_json_and_bad_token_is_403(live):
     c = tracker.connect()
     try:
@@ -497,43 +474,3 @@ def test_undone_post_restores_json_and_bad_token_is_403(live):
     code, loc, body = live.post("/todos/undone", {"id": str(tid), "fmt": "json"}, token="tok")
     assert code == 200 and json.loads(body) == {"ok": True}
     assert "누를 일" in live.get("/todos")[1].split('id="td-done"')[0]
-
-
-# ── 팀 모드 — 「내 할 일」은 개인 허브 기능 ───────────────────────────────
-
-def test_team_mode_hides_todos_from_menus_and_keys(monkeypatch):
-    import config
-    import hotkeys
-    import ui
-    assert any(p == "/todos" for p, _l, _g in hotkeys.screens())
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert config.is_team()
-    assert all(p != "/todos" for p, _l, _i in ui.drawer_items("/inbox", "인박스"))
-    assert "/todos" not in hotkeys.factory()
-    assert all(p != "/todos" for p, _l, _g in hotkeys.screens())
-    assert 'href="/todos"' not in ui.subnav("/notifications")
-
-
-def test_team_mode_closes_todos_routes(live, monkeypatch):
-    import config
-    c = tracker.connect()
-    try:
-        iid = _issue(c)
-        issue_report.save(c, iid, "리포트", _report([["", "누를 일"]]))
-        tid = tracker.open_todos(c)[0]["id"]
-    finally:
-        c.close()
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert live.get_raw("/todos")[0] == 404
-    assert live.post("/todos/done", {"id": str(tid)}, token="tok")[0] == 404
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
-    assert tracker.connect().execute("SELECT done_at FROM human_todo").fetchone()[0] is None
-
-
-def test_team_mode_save_inserts_no_todos(conn, monkeypatch):
-    import config
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    iid = _issue(conn)
-    issue_report.save(conn, iid, "리포트", _report([["", "할 일"]], verdict="판정"))
-    assert tracker.open_todo_count(conn) == 0
-    assert todos.card_lines(conn, iid) == "판정: 판정"

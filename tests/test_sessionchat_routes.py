@@ -485,13 +485,6 @@ def test_unknown_op_is_a_json_404_of_the_same_route(env, monkeypatch):
     assert console.sessionchat_op(f"/issues/{iid}/sessionchat/mark") is None           # 마킹 라우트 몫(술어 겹침 금지)
 
 
-def test_op_routes_are_closed_in_team_mode(env, monkeypatch):
-    iid = _issue()
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)          # act 가 보는 판정 하나(콘솔 전체를 팀으로 돌리지 않는다)
-    with LiveConsole() as c:
-        assert _post_form(c.base, f"/issues/{iid}/sessionchat/stop", {"token": "tok", "sid": sd.SID})[0] == 404
-
-
 def test_op_route_passes_the_console_wiring_to_act(env, monkeypatch):
     """배선 — 같은 가드(`_wake_guard`)·깨우기 뒤 캐시 비우기·등록부 행(튜플의 [0])·폼 필드가 act 에 닿는다(F6·F7)."""
     iid = _issue()

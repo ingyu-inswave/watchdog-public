@@ -6,7 +6,6 @@ import pytest
 
 import batch
 import decisions as dmod
-import menu_counts
 import tracker
 from helpers import capture_notes
 
@@ -83,16 +82,6 @@ def test_all_view_keeps_single_list_and_no_defer_button(conn):
     tracker.defer_decision(conn, old_d, True)
     html = dmod.render_page("tok", {"f": ["all"]})
     assert 'class="dfr"' not in html and "/defer" not in html and "미룰 결정" in html
-
-
-def test_defer_counts_exclude_badge_and_totals_but_not_per_issue(conn):
-    old_i, old_d, _new_i, _new_d = _two(conn)
-    before = menu_counts.decision_count(conn, 1)
-    tracker.defer_decision(conn, old_d, True)
-    assert menu_counts.decision_count(conn, 1) == before - 1
-    assert tracker.pending_decision_total(conn) == 1
-    assert tracker.open_decision_counts(conn)[old_i] == 1              # 이슈의 열린 물음은 그대로다
-    assert len(tracker.unanswered_decisions(conn, old_i)) == 1         # 닫기 게이트도 그대로 본다
 
 
 def test_wake_skips_parked_decision(conn, monkeypatch):

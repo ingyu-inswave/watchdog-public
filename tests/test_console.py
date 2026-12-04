@@ -64,6 +64,8 @@ def test_hub_tiles_follow_subnav_order_and_keep_ttyd():
     tiles = console.all_screens_fold()           # 현황 맨 아래 접힌 「모든 화면」(이슈 #2350)
     assert len(ui.GROUP) > 20                    # 모집단이 비면 이 단언은 공허하다
     for path in ui.GROUP:
+        if path == "/projects":                  # 메뉴 칸 없는 화면(이슈 #2348 판 2, test_menu_absorb)
+            continue
         assert f'href="{path}"' in tiles, path
     # 외부(ttyd) 진입 타일은 home 플러그인 조각이다(이슈 #1051) — home tests 가 잰다.
 
@@ -675,34 +677,30 @@ def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
     count = tmp_path / "n"
     body = tmp_path / "body"
 
-    def run(refuse, team, answer="200", tries=None):
+    def run(refuse, answer="200", tries=None):
         count.write_text("0")
-        marker = "GitHub 로 로그인" if team else "워크스페이스"
         curl = (f'local n=$(( $(cat {str(count)!r}) + 1 )); echo $n > {str(count)!r}; '
                 f'if [ {shlex.quote(str(refuse))} = always ] || [ $n -le {0 if refuse == "always" else refuse} ]; '
                 f"then printf 000; return 7; fi; "
-                f"printf '%s' {shlex.quote(marker)} > {str(body)!r}; printf '%s' {answer}")
-        pre = f"team={1 if team else 0}; "
-        if tries is not None:
-            pre += f"DEPLOY_UP_TRIES={tries}; "
+                f"printf '%s' {shlex.quote('워크스페이스')} > {str(body)!r}; printf '%s' {answer}")
+        pre = f"DEPLOY_UP_TRIES={tries}; " if tries is not None else ""
         return _run_gate("reach-gate", {"curl": curl, "sleep": ":",
                                         "__pre": pre}, tmp_path)
 
-    for team in (True, False):
-        r = run(3, team)
-        assert r.returncode == 0 and "GATE-PASSED" in r.stdout, r.stderr
-        assert count.read_text().strip() == "4"
-        r = run("always", team, tries=5)
-        assert r.returncode == 1 and "GATE-PASSED" not in r.stdout
-        assert "실패: " + ("/login 이" if team else "/infra 가") + " 000" in r.stderr, r.stderr
-        assert count.read_text().strip() == "5"
+    r = run(3)
+    assert r.returncode == 0 and "GATE-PASSED" in r.stdout, r.stderr
+    assert count.read_text().strip() == "4"
+    r = run("always", tries=5)
+    assert r.returncode == 1 and "GATE-PASSED" not in r.stdout
+    assert "실패: /infra 가 000" in r.stderr, r.stderr
+    assert count.read_text().strip() == "5"
     # 역프록시가 기동 중에 내는 502·503·504 도 기다린다 — 끝까지면 그 코드로 실패한다.
-    r = run(0, True, answer="503", tries=4)
-    assert r.returncode == 1 and "/login 이 503" in r.stderr
+    r = run(0, answer="503", tries=4)
+    assert r.returncode == 1 and "/infra 가 503" in r.stderr
     assert count.read_text().strip() == "4"
     # 그 밖의 답은 200 이 아니어도 더 기다리지 않고 그 코드로 실패한다(500 을 60번 두드리지 않는다).
-    r = run(0, True, answer="500")
-    assert r.returncode == 1 and "/login 이 500" in r.stderr
+    r = run(0, answer="500")
+    assert r.returncode == 1 and "/infra 가 500" in r.stderr
     assert count.read_text().strip() == "1"
 
 
@@ -803,6 +801,9 @@ ABSORBED_EXPECTED = {
     "/relay": "/issues", "/ai": "/issues",
     # `/sessions` 는 #1024 로 되살림(세션 목록) — 표에서 빠졌다.
     "/work": "/merge",
+    "/recent": "/issues?view=made&order=done",   # 최근 처리 → 만든 순 「처리된 순」(#2348 판 2)
+    # 채팅 → 비서(#2348 판 2). 방을 가리키는 질의는 `absorbed_dest` 가 방 화면 `/assist/chat` 으로 옮긴다
+    "/chat": "/assist",
 }
 
 
@@ -816,7 +817,7 @@ def test_absorbed_targets_are_live_screens():
     """보내는 곳이 살아 있어야 한다 — 접힌 화면으로 보내면 302 사슬이 된다."""
     for dst in set(console.ABSORBED.values()):
         assert dst not in console.ABSORBED, f"{dst} 는 그 자신이 접힌 화면이다"
-        assert dst in ui.HOTKEY_DEFAULTS, f"{dst} 가 등재된 화면이 아니다"
+        assert dst.partition("?")[0] in ui.HOTKEY_DEFAULTS, f"{dst} 가 등재된 화면이 아니다"
 
 
 def test_absorbed_screens_left_no_subnav_entry():
@@ -843,6 +844,28 @@ def test_live_get_absorbed_paths_redirect(monkeypatch):
         for src, dst in ABSORBED_EXPECTED.items():
             code, loc, _b = live.get_raw(src)
             assert (code, loc) == (302, dst), src
+
+
+@pytest.mark.parametrize("path,query,want", [
+    ("/chat", "", "/assist"),
+    ("/chat", "issue=5", "/assist"),
+    ("/chat", "space=", "/assist"),
+    ("/chat", "space=spaces/A&label=%EC%8B%9C&msg=spaces/A/messages/1&at=2026-12-04T10%3A00%3A00%2B09%3A00",
+     "/assist/chat?space=spaces/A&label=%EC%8B%9C&msg=spaces/A/messages/1&at=2026-12-04T10%3A00%3A00%2B09%3A00"),
+    ("/recent", "p=30&n=100", "/issues?view=made&order=done"),
+    ("/ai", "q=x", "/issues")])
+def test_absorbed_dest(path, query, want):
+    """방을 가리키는 옛 채팅 주소는 질의를 한 글자도 안 바꾸고 방 화면으로 간다 — 다시 인코딩하면
+    KST 오프셋의 `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`). 그 밖은 표 값 그대로다."""
+    assert console.absorbed_dest(path, query) == want
+
+
+def test_live_old_chat_room_address_keeps_its_query(monkeypatch):
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    with LiveConsole() as live:
+        assert live.get_raw("/chat?space=spaces/A&label=x")[:2] == (302, "/assist/chat?space=spaces/A&label=x")
+        assert live.get_raw("/chat")[:2] == (302, "/assist")
 
 
 def test_live_ai_session_detail_not_redirected(monkeypatch):
@@ -978,10 +1001,8 @@ def test_main_serves_console_and_preview_with_one_context(monkeypatch, tmp_path)
     assert "GET /issues/732 hdr_token=N -> 308" in (tmp_path / "ops.log").read_text()
 
 
-def _run_main_with_fake_server(monkeypatch, mode):
+def _run_main_with_fake_server(monkeypatch):
     _quiet_main(monkeypatch)
-    monkeypatch.setattr(console.config, "CONSOLE_MODE", mode)
-    monkeypatch.setattr(console, "_team_setup_hint", lambda: None)
     monkeypatch.setattr(console, "HOST", "192.0.2.1")
     monkeypatch.setattr(console.tlsserve, "load_context_or_exit", lambda cert, key, who: object())
     started = []
@@ -999,12 +1020,10 @@ def _run_main_with_fake_server(monkeypatch, mode):
     return started
 
 
-def test_main_starts_preview_in_personal_mode_only(monkeypatch, capsys):
-    """:8100 미리보기는 토큰 검사가 없어 로그인 게이트 밖이다 — 팀 모드에서는 띄우지 않는다(최종 리뷰 I3, R30)."""
-    assert _run_main_with_fake_server(monkeypatch, "personal") == [1]
+def test_main_starts_preview(monkeypatch, capsys):
+    """콘솔 기동은 :8100 미리보기를 함께 띄운다."""
+    assert _run_main_with_fake_server(monkeypatch) == [1]
     assert "미리보기 서버" not in capsys.readouterr().out
-    assert _run_main_with_fake_server(monkeypatch, "team") == []
-    assert "미리보기 서버(:8100)를 띄우지 않는다" in capsys.readouterr().out
 
 
 def test_post_500_leaves_traceback_in_journal(monkeypatch, capfd, tmp_path):

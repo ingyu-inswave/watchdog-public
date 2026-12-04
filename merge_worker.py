@@ -48,7 +48,6 @@ import queue
 import re
 import shutil
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -129,8 +128,7 @@ _clock = time.monotonic
 # 원격 클라이언트의 인프라 끝 줄(EdgeSquare `tools/remote-run/lines.py` 의 infra) 모양.
 _INFRA_PREFIX = 'REMOTE-RUN 인프라 실패 — '
 _INFRA_TAIL = re.compile(r'\. 빨강이 아니다\..*\Z')
-# 게이트 연속 보류의 상한 — 이 횟수째 보류는 경합 실패로 내려간다. 팀 큐 게이트의 인프라 실패도 이 값을
-# 쓴다(`team_queue`, 팀 콘솔 P5).
+# 게이트 연속 보류의 상한 — 이 횟수째 보류는 경합 실패로 내려간다.
 HOLD_LIMIT = 3
 # 연속 보류의 detail 접두(spec 0.3 의 5) — merge_request 표에 횟수 칸이 없어 detail 로 센다.
 _HOLD_RE = re.compile(rf'^보류\(([0-9]+)/{HOLD_LIMIT}\): (.*)\Z', re.S)
@@ -201,7 +199,7 @@ HELD_REPAIR_LIMIT = 2
 HALT_KEY = "merge.halted"
 
 
-def halt_key(repo, executor=None):
+def halt_key(repo):
     """저장소별 정지 키 — 기본 저장소는 **옛 키를 그대로 쓴다**.
 
     옛 키를 유지하는 이유는 이관 회피다: 살아있는 DB 에 이미 `merge.halted`
@@ -211,20 +209,15 @@ def halt_key(repo, executor=None):
     정지를 저장소별로 가르는 이유(이슈 #170): 전역으로 두면 이 판이 **없던
     결합**을 새로 만든다 — claude-home 게이트 red 가 EdgeSquare 머지를
     얼린다. 큐가 저장소를 다루기 전엔 claude-home 이 아예 큐 밖이었으니
-    그 결합은 회귀가 아니라 신규다.
-
-    **팀 모드는 실행기마다다**(이슈 #1161, 하위 설계 4 의 8.1) — 개인 큐는 그 실행기 주인의 것이라 `executor` 를
-    주면 `merge.halted.<실행기 id>.<저장소>` 다. 콘솔 전체 키는 개인 모드와 팀 모드의 실행기 없는 호출만 쓴다."""
-    if executor and config.is_team():
-        return f"{HALT_KEY}.{executor}.{repo}"
+    그 결합은 회귀가 아니라 신규다."""
     return HALT_KEY if repo == config.MERGE_REPO_DEFAULT else f"{HALT_KEY}.{repo}"
 
 
-def halt_meta_key(repo, executor=None):
+def halt_meta_key(repo):
     """정지를 건 행의 구조 기록 키 — 정지 키 옆이다(이슈 #1527, 설계 6장). 값은 JSON
     `{"issue", "row", "branch", "reds"}` 이고 개인 모드만 쓴다. 정지 문안(사람이 읽는 글)은 그대로 두고, 자동 해제가
     읽을 이슈 번호를 여기 따로 둔다 — 문안 속 `#<이슈>` 를 다시 파싱하지 않는다."""
-    return halt_key(repo, executor) + ".meta"
+    return halt_key(repo) + ".meta"
 
 
 # 이번 프로세스에서 `_auto_release` 가 **실제로** 정지를 비운 행(큐 id). drain 은 이 표지가 있을 때만 메모리 정지를 푼다 —
@@ -237,15 +230,12 @@ _AUTO_RELEASED = set()
 REPAIR_RED_LIMIT = 3
 
 
-# 자동 처리(등록이 곧 approved) 설정 키. 팀 모드는 실행기마다다(`auto_key`).
+# 자동 처리(등록이 곧 approved) 설정 키.
 AUTO_KEY = "merge.auto"
 
 
-def auto_key(executor=None):
-    """자동 처리 설정 키 — 개인 모드는 `merge.auto` 하나, 팀 모드에서 `executor` 를 주면 `merge.auto.<실행기 id>`
-    (그 실행기 개인 큐의 자동 승인, 하위 설계 4 의 8.1 — 멤버가 콘솔 전체 키를 못 바꾸게, 결정 T3a)."""
-    if executor and config.is_team():
-        return f"{AUTO_KEY}.{executor}"
+def auto_key():
+    """자동 처리 설정 키 — `merge.auto` 하나."""
     return AUTO_KEY
 
 
@@ -261,29 +251,8 @@ def _repo_key(row):
 # 일 범위 spec 메모(팀 콘솔 P2) — `merge_local` 처리기가 도는 동안만 사전이고, 밖에서는 None.
 # 한 머지가 `_spec` 을 여러 자리(precheck·_process·수리·보관)에서 부르는데 `fresh=True` 마다
 # 등록 저장소 탐침(git·DB 쓰기)이 붙었다 — 일 하나에 탐침 한 번이면 충분하다.
-# contextvar 다(#1158 잔여) — 팀 모드 실행기는 일을 작업 스레드에서 돌려, 모듈 전역이면 다른 스레드의 일이
-# 메모를 보거나 지운다. 실행기 스레드에서는 처리기 첫 걸음이 그 실행기 체크아웃의 선언으로 채운다
-# (`_executor_spec` — 콘솔 등록 표가 없다).
+# contextvar 다(#1158 잔여) — 모듈 전역이면 다른 스레드의 일이 메모를 보거나 지운다.
 _JOB_SPECS = contextvars.ContextVar("merge_job_specs", default=None)
-
-
-class _Collect:
-    """팀 모드 실행기의 `merge_local`(이슈 #1161, 하위 설계 4 의 9.1) — 실행기 머신에는 콘솔 DB 가 없다. 머지가 콘솔
-    DB 에 쓰던 자리(`_mark`·`_log`·`_notify`·`_set_halt`·`launch_repair`·`_record_commits`·`_tree_check`·
-    `copy_sdd_ledgers`·`_resume_waiters`)는 이것이 걸려 있으면 쓰지 않고 한 걸음씩 순서대로 모은다. 걸음은 JSON
-    목록 `[이름, 인자…]` 이고 `commits`·`tree`·`ledger` 의 몸통은 `data` 에 따로 둔다(결과의 같은 이름 칸). 콘솔
-    기록 몫(`record_merge_local`)이 같은 순서로 다시 쓴다. 개인 모드는 걸지 않는다 — 걸음이 일어나는 자리에서 곧장
-    쓴다(「게이트 실행 중」 같은 중간 상태가 화면에 보인다)."""
-
-    def __init__(self):
-        self.effects = []
-        self.data = {}
-
-    def add(self, *step):
-        self.effects.append(list(step))
-
-
-_COLLECT = contextvars.ContextVar("merge_local_collect", default=None)
 
 
 def _spec(row):
@@ -765,6 +734,9 @@ def _hooks_after_drain(conn, merged, out):
     **배포·push 뒤이고 락 안이다**(하위 설계 3 의 8.2) — 상주 사본과 원격이 먼저 머지를 받고, 훅은 그 결과를
     본다. 그래서 `lock = true` 작업도 락을 다시 잡지 않는다: 이 프로세스가 이미 쥐고 있어 잡으려 하면 늘
     못 잡는다(`batch.run_merge_hooks` 가 `command` 를 분리 실행이 아니라 이 프로세스 안에서 도는 이유).
+    락 안에서 도는 동안 그 저장소의 다음 머지는 기다린다. 그래서 오래 걸리는 작업은 선언에 `detach = true` 를
+    적는다(이슈 #2380) — 여기서는 대기만 서고, `drain` 이 락을 놓은 뒤 `_fire_detached_hooks` 가 분리 유닛으로
+    띄운다(그 실행은 이 저장소 머지와 겹쳐 돈다 — 같은 작업끼리만 겹치지 않는다).
 
     **훅 실패는 머지 실패가 아니다**(8.3) — 배포·push 와 같은 근거로 큐를 안 세운다. 저장소 하나의 예상 못 한
     예외는 그 저장소에서 접는다 — 뒤 저장소의 훅을 건너뛰지 않게. 접은 예외는 `out["hook_error"]` 와 그 저장소에
@@ -812,13 +784,7 @@ def drain(limit=50, repo=None):
     `out["redeployed"]` 에 못 집은 행 번호를 적고, 락을 놓은 뒤 제 저장소 워커를 새로 띄운다(`_respawn`).
 
     그리고 **이 함수는 예외를 밖으로 내지 않는다** — 항목 하나가 예상 못 한
-    예외를 내도 그 행만 `failed` 로 내리고 계속한다.
-
-    **팀 모드에서는 아무것도 안 한다**(preflight F10) — 개인 큐 요청은 그 요청 실행기의 `merge_local` 일로 돌고
-    (`enqueue_team_local`), 콘솔 머신의 체크아웃에서 머지하지 않는다."""
-    if config.is_team():
-        return {"merged": 0, "failed": 0, "held": 0, "stopped": False,
-                "skipped": "팀 모드 — 개인 큐는 실행기가 돈다"}
+    예외를 내도 그 행만 `failed` 로 내리고 계속한다."""
     if repo is None:
         return _drain_lanes(limit)
     if not valid_repo_key(repo):
@@ -1001,7 +967,8 @@ def drain(limit=50, repo=None):
                 _push_after_drain(conn, merged_rows, out)
             except Exception as e:  # noqa: BLE001 — push 가 머지 보고를 먹으면 안 된다
                 out["push_error"] = f"{e.__class__.__name__}: {e}"[:200]
-            # 머지 뒤 작업은 배포·push **다음**이고 역시 락 안이다(`_hooks_after_drain` 머리말).
+            # 머지 뒤 작업은 배포·push **다음**이고 역시 락 안이다(`_hooks_after_drain` 머리말). `detach = true`
+            # 작업은 여기서 대기만 서고 락을 놓은 뒤에 뜬다(아래 `_fire_detached_hooks`, 이슈 #2380).
             try:
                 _hooks_after_drain(conn, merged_all, out)
             except Exception as e:  # noqa: BLE001 — 훅이 머지 보고를 먹으면 안 된다
@@ -1023,10 +990,28 @@ def drain(limit=50, repo=None):
         out["error"] = f"{e.__class__.__name__}: {e}"
     finally:
         lock.close()
+    if out.get("merged"):
+        # 락 밖 머지 훅(`detach = true`, 이슈 #2380)은 락 안에서 대기만 섰다 — 락을 놓은 **뒤**에 띄워야 긴 작업
+        # (공개 레포 발행 ~25분)이 이 저장소의 다음 머지를 붙들지 않는다. 못 띄운 대기는 tick 이 줍는다.
+        fired = _fire_detached_hooks(repo)
+        if fired:
+            out["hooks_fired"] = fired
     if out.get("redeployed"):
         # 락을 놓은 **뒤**에 띄운다 — 쥔 채 띄우면 새 워커가 이 락을 못 잡고 곧 나간다.
         out["respawned"] = _respawn(repo)
     return out
+
+
+def _fire_detached_hooks(repo):
+    """락을 놓은 뒤 그 저장소의 대기 중인 락 밖 머지 훅을 띄운다(`batch.fire_merge_hooks`) → 줄 목록.
+    예외를 내지 않는다 — drain 의 계약이고, 남은 대기는 배치 tick 이 다시 줍는다."""
+    try:
+        import batch  # 지연 import — 워커는 배치 골격을 평소 모른다
+        return batch.fire_merge_hooks(repo)
+    except Exception as e:  # noqa: BLE001 — 훅 발사가 머지 보고를 먹으면 안 된다
+        why = f"{e.__class__.__name__}: {e}"[:200]
+        print(f"[merge_worker] 락 밖 머지 훅을 못 띄웠다({repo}): {why}", file=sys.stderr, flush=True)
+        return [f"{repo}: 락 밖 머지 훅을 못 띄웠다 — {why}"]
 
 
 def _drain_lanes(limit):
@@ -1107,28 +1092,19 @@ def _set_halt(conn, row, summary):
     사람이 화면에서 해제할 때 "무엇을 해제하는지" 를 알아야 한다 — 브랜치와
     실패 사유가 없으면 해제 버튼이 그냥 '모르는 것을 푸는' 버튼이 된다.
 
-    **그 행의 저장소만 세운다**(이슈 #170) — 키가 `halt_key(repo)` 다. 팀 모드는 그 요청 실행기의 개인 큐만
-    (`halt_key(repo, executor)`, 하위 설계 4 의 7.4 「개인 큐는 빨강 하나에 그 개인 큐만 정지」)."""
-    col = _COLLECT.get()
-    if col is not None:
-        col.add("halt", summary)
-        return
+    **그 행의 저장소만 세운다**(이슈 #170) — 키가 `halt_key(repo)` 다."""
     when = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     text = (f'{when} · 큐 {row["id"]} #{row["issue_id"]} {row["branch"]} 게이트 red — '
             f'{(summary or "")[:200]}')
     repo = _repo_key(row)
-    # **개인 모드는 정지를 건 이슈를 구조로 남긴다**(이슈 #1527, 설계 6장) — 자동 해제(`_auto_release`)와 연속 빨강
+    # **정지를 건 이슈를 구조로 남긴다**(이슈 #1527, 설계 6장) — 자동 해제(`_auto_release`)와 연속 빨강
     # 상한이 읽는다. 이미 같은 이슈로 서 있으면 `reds` 만 올리고 원래 빨강 행(큐 id·브랜치)은 처음 것 그대로 둔다 —
-    # 해제 알림이 그 행이 아직 failed 인지 말한다. 팀 모드는 이 판 밖이라 meta 를 쓰지 않는다. → 이번 `reds`, 팀 모드·
-    # 기록 실패면 None(부른 쪽은 지금처럼 수리 세션을 띄운다).
-    personal = not config.is_team()
-    prev = _halt_meta(conn, repo) if personal and _halt_reason(conn, repo) else None
+    # 해제 알림이 그 행이 아직 failed 인지 말한다. → 이번 `reds`, 기록 실패면 None(부른 쪽은 지금처럼 수리 세션을 띄운다).
+    prev = _halt_meta(conn, repo) if _halt_reason(conn, repo) else None
     try:
-        tracker.setting_set(conn, halt_key(repo, row.get("executor")), text)
+        tracker.setting_set(conn, halt_key(repo), text)
     except sqlite3.Error:
         return None  # 기록 실패로 머지 결과까지 뒤집지 않는다 — 다음 red 가 다시 적는다
-    if not personal:
-        return None
     if prev is not None and prev["issue"] == row["issue_id"]:
         meta = dict(prev, reds=prev["reds"] + 1)
     else:
@@ -1141,10 +1117,8 @@ def _set_halt(conn, row, summary):
 
 
 def _halt_meta(conn, repo):
-    """개인 모드 정지 meta(dict) 또는 None — 팀 모드·없음·깨진 값·조회 실패는 None 이다. None 이면 어느 이슈가 세운
+    """정지 meta(dict) 또는 None — 없음·깨진 값·조회 실패는 None 이다. None 이면 어느 이슈가 세운
     정지인지 모르는 것이니 자동 해제도 같은 이슈 집기도 없다(배포 전에 걸린 옛 정지가 여기 든다 — 지금처럼 사람이 푼다)."""
-    if config.is_team():
-        return None
     try:
         raw = tracker.setting_get(conn, halt_meta_key(repo), "")
         meta = json.loads(raw) if raw else None
@@ -1159,7 +1133,7 @@ def _halt_meta(conn, repo):
 
 
 def _halt_issue(conn, repo):
-    """그 저장소의 정지를 건 이슈 번호 — 정지 중이 아니거나 모르면 None(개인 모드만, `_halt_meta`)."""
+    """그 저장소의 정지를 건 이슈 번호 — 정지 중이 아니거나 모르면 None(`_halt_meta`)."""
     if not _halt_reason(conn, repo):
         return None
     meta = _halt_meta(conn, repo)
@@ -1587,18 +1561,12 @@ def _flaky_since(now=None):
 
 def _record_flaky(conn, row, flaky):
     """초록 게이트가 재실행으로 넘긴 테스트를 적고 문턱을 넘은 테스트에 이슈를 올린다 → 올린 이슈 번호 목록.
-    **예외를 흘리지 않는다** — 기록은 덤이라 이것 때문에 머지가 서면 안 된다(`_record_commits` 와 같은 계약).
-
-    팀 모드 실행기(모으기 중)는 콘솔 DB 가 없다 — 걸음(`flaky`)으로 모으고 콘솔 기록 몫이 같은 함수로 적는다."""
+    **예외를 흘리지 않는다** — 기록은 덤이라 이것 때문에 머지가 서면 안 된다(`_record_commits` 와 같은 계약)."""
     raised = []
     try:
-        # 꼴 고르기도 try 안이다 — 실행기가 보낸 걸음이나 대역이 꼴 밖이어도 머지를 세우지 않는다.
+        # 꼴 고르기도 try 안이다 — 대역이 꼴 밖이어도 머지를 세우지 않는다.
         flaky = [(str(l), str(t)) for l, t in (flaky or ())]
         if not flaky:
-            return []
-        col = _COLLECT.get()
-        if col is not None:
-            col.add("flaky", [list(p) for p in flaky])
             return []
         repo = _repo_key(row)
         for lane, test in flaky:
@@ -1640,7 +1608,7 @@ def _raise_flaky_issue(conn, row, repo, test, since):
     tags = tracker.norm_tags(f"{FLAKY_TAGS},repo:{repo}") if repo else FLAKY_TAGS
     iid = tracker.create(conn, f"flaky 테스트 반복 — {test}"[:200], body=body, tags=tags, size="S",
                          source=source,
-                         # 출처(이슈 #619 A2) — 사람 손 없이 머지 워커가 연 이슈다(수리 이슈 `team_queue` 와 같다).
+                         # 출처(이슈 #619 A2) — 사람 손 없이 머지 워커가 연 이슈다.
                          src=("batch", f"머지 워커 flaky 집계(요청 {row['id']})"))
     if iid is None:
         # 같은 출처의 이슈가 이미 있다 — 동시에 다른 부름이 먼저 올렸거나, 표 기록 전에 죽은 판이 남겼다. 그 이슈를
@@ -1981,8 +1949,6 @@ def _run_gate_cmd(argv, cwd, env, timeout):
 #
 # 요청마다 네 시각(집음·게이트 시작·게이트 끝·끝남)과 단계 사건을 `merge_progress`·`merge_stage` 에 남긴다. 화면
 # (`merge_progress.py`)이 경과·예상·단계 칸을 그린다. **기록은 머지를 바꾸지 않는다** — DB 오류는 삼키고 한 줄 남긴다.
-# 개인 모드에서만 쓴다(`_COLLECT` 가 걸린 팀 모드 실행기에는 콘솔 DB 가 없다). 팀 모드 콘솔은 시작 보고
-# (`on_local_started`)와 끝(`_replay` → `_mark`)만 적는다 — 단계 사건은 없고 화면은 칸 셋으로 접는다(결정 33).
 
 # 진행 시각의 벽시계 — 테스트가 이 이름을 덮어 시각을 고정한다(예산 시계 `_clock` 과 따로다).
 _wall = time.time
@@ -1994,9 +1960,7 @@ def _ts(t):
 
 
 def _progress_conn(conn, fn):
-    """진행 기록 한 번 — `conn` 이 없으면 짧게 연다. 팀 모드 실행기(`_COLLECT`)에서는 아무것도 안 한다."""
-    if _COLLECT.get() is not None:
-        return
+    """진행 기록 한 번 — `conn` 이 없으면 짧게 연다."""
     own = conn is None
     try:
         c = tracker.connect() if own else conn
@@ -2838,7 +2802,7 @@ def run_local(row, prev_detail=_UNSET):
 
 
 def _merge_local(payload):
-    """개인 모드 `merge_local` 처리기 — ((ok, 요약, verdict), 끝 상태, 결과 사전).
+    """`merge_local` 처리기 — ((ok, 요약, verdict), 끝 상태, 결과 사전).
 
     기계 몫(`merge_local_machine`)과 기록 몫(`record_merge_local`)을 같은 프로세스에서 차례로 부른다. 기록 몫을
     여기서 부르므로 일 표에는 기록 몫을 붙이지 않는다(`record=None`, preflight F14 — 두 번 돌지 않게)."""
@@ -2847,16 +2811,12 @@ def _merge_local(payload):
     return value, state, result
 
 
-def merge_local_machine(payload, conf=None):
+def merge_local_machine(payload):
     """`merge_local` 의 기계 몫(하위 설계 4 의 7.1) → (값 (ok, 요약, verdict), 끝 상태, 결과 사전).
 
-    `conf` 가 없으면 개인 모드(같은 머신에 콘솔 DB) — 페이로드가 가리키는 행이 없거나 저장소·base·브랜치가 다르면
+    같은 머신에 콘솔 DB 가 있다 — 페이로드가 가리키는 행이 없거나 저장소·base·브랜치가 다르면
     거절하고(쌓인 일이 그 사이 다른 요청이 된 행을 밀면 안 된다), `process` 가 DB 에 곧장 쓴다. 결과는
-    `{"verdict", "summary", "request"}` 이고 기록 몫이 `sha` 를 채운다.
-
-    `conf`(실행기 설정)가 있으면 팀 모드 실행기 몫이다(`_machine_on_executor`)."""
-    if conf is not None:
-        return _machine_on_executor(payload, conf)
+    `{"verdict", "summary", "request"}` 이고 기록 몫이 `sha` 를 채운다."""
     rid = payload.get("request")
     conn = tracker.connect()
     try:
@@ -2889,13 +2849,8 @@ def merge_local_machine(payload, conf=None):
 
 
 def _record_here(payload, state, result):
-    """개인 모드 — 처리기 안에서 기록 몫을 부른다. 접속을 못 열어도 던지지 않는다 — 머지는 이미 사실이고, 던지면
-    `drain` 이 머지된 행을 failed 로 내린다. 그때 `sha` 는 빈 값이다.
-
-    팀 모드에서는 부르지 않는다 — 그쪽 기록 몫은 일 표에 붙어 있어(`team_queue.register_records`) `work.run`·
-    `work.report` 가 한 번 부른다. 여기서도 부르면 두 번 돈다(preflight F14)."""
-    if config.is_team():
-        return
+    """처리기 안에서 기록 몫을 부른다. 접속을 못 열어도 던지지 않는다 — 머지는 이미 사실이고, 던지면
+    `drain` 이 머지된 행을 failed 로 내린다. 그때 `sha` 는 빈 값이다."""
     if result.get("verdict") == "ok":
         result["sha"] = ""
     try:
@@ -2909,374 +2864,17 @@ def _record_here(payload, state, result):
         conn.close()
 
 
-# ── 팀 모드 실행기 몫(하위 설계 4 의 7.1·9.1) ──────────────────────────────────────────
-
-# 요청 브랜치가 이 실행기 체크아웃의 저장소(공용 git 디렉터리의 refs)에 없다 — 콘솔 기록 몫이 실행기 이름을 붙인다.
-FOREIGN_BRANCH = "이 브랜치는 이 실행기의 저장소에 없다"
-# 개인 락 flock 을 못 잡았다 — 「끝나지 않음」(preflight F4, `team_merge_exec.LOCK_BUSY` 와 같은 글).
-LOCK_BUSY = "개인 락을 다른 일이 쥐고 있다(게이트나 야간 실행) — 끝나지 않음"
-# 콘솔이 다시 쓰는 걸음 이름(`_Collect`) — 이 밖의 걸음은 버린다.
-_STEPS = ("mark", "log", "notify", "halt", "repair", "commits", "tree", "ledger", "resume", "flaky")
-_STEP_TEXT_MAX = 4000            # 실행기가 보낸 글 한 칸의 상한(로그·사유·알림 본문)
-
-
-def _in_this_repo(path, branch):
-    """`branch` 가 `path` 체크아웃의 저장소에 있나 — `git rev-parse --git-common-dir` 로 저장소(워크트리끼리 같은 공용
-    git 디렉터리)를 확인하고, 그 refs 에서 `refs/heads/<branch>` 를 찾는다(세션 워크트리의 브랜치도 공용 refs 에 있다)."""
-    rc, common, _e = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if rc != 0 or not common:
-        return False
-    rc, _o, _e = _git(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
-    return rc == 0
-
-
-def _executor_spec(path, base, conf):
-    """실행기 쪽 저장소 명세 → (spec, "") 또는 (None, 사유). 콘솔 등록 표가 없으니 이 체크아웃의 `origin/<base>`
-    커밋본 선언(`repos.read_manifest` → `spec_of`)과 `executor.toml` 의 `[gate]` 로 만든다(전역 제약 「명령은 실행기가
-    선언에서 찾는다」). `[gate] where` 가 `remote` 가 아니면 원격 게이트를 끈다 — 개인 큐 게이트의 갈 곳은 그
-    실행기 설정이다(하위 설계 4 의 5.3)."""
-    import repos      # 지연 import — 워커는 등록 모듈을 평소 config 를 거쳐서만 쓴다
-    _sha, text, err = repos.read_manifest(path, base, repos.DEFAULT_MANIFEST)
-    if err:
-        return None, err
-    gate = conf.get("gate") or {}
-    remote = gate.get("where") == "remote"
-    over = {}
-    picked = {k: v for k, v in (gate.get("remote") or {}).items() if isinstance(v, str) and v}
-    if remote and picked:
-        over = {"gate": {"remote": picked}}
-    spec, why = repos.spec_of({"enabled": 1, "base": base, "label": "", "github": ""},
-                              {"local_path": path, "manifest_ok": 1, "manifest_text": text}, over)
-    if spec is not None and not remote:
-        spec.pop("remote", None)
-    return spec, why
-
-
-def _machine_on_executor(payload, conf):
-    """팀 모드 실행기의 `merge_local` 한 건 — 요청 워크트리가 있는 그 실행기에서 개인 큐 머지 전부(M → `[gate]` →
-    개인 develop fast-forward → 커밋 목록·트리 대조 → 장부 → 워크트리 백업·제거)를 한다(하위 설계 4 의 7.1).
-
-    1. 브랜치가 이 실행기의 저장소에 없으면 거절(`FOREIGN_BRANCH`).
-    2. 그 저장소 개인 락 flock(`acquire_lock(repo)`, `LOCK_NB`)을 못 잡으면 「끝나지 않음」(`not_done`).
-    3. 명세는 처리기 첫 걸음에서 이 체크아웃의 선언으로 읽어 일 범위 메모(`_JOB_SPECS`)에 둔다.
-    4. 콘솔 DB 를 열지 않는다 — 머지 본체(`_process`)를 페이로드로 만든 요청 행으로 돌리고, DB 쓰기는 `_Collect` 가
-       모은다. 결과는 `{"verdict", "summary", "request", "effects", …}` — `ok` 면 `sha`·`how`(`ff`·`3way`)·`commits`·
-       `tree`·`ledger` 가 붙는다. 예상 못 한 예외도 모은 걸음과 함께 `verdict = "error"` 로 돌려준다(개인 모드 `drain`
-       이 그 행을 failed 로 내리는 것과 같다 — 콘솔 기록 몫이 한다)."""
-    rid = payload.get("request")
-    repo, base, branch = payload.get("repo"), payload.get("base"), payload.get("branch")
-    path = ((conf.get("repos") or {}).get(repo) or "") if isinstance(repo, str) else ""
-    if not path or not isinstance(branch, str) or not branch or not _in_this_repo(path, branch):
-        raise work.Refused(f"{FOREIGN_BRANCH} — {socket.gethostname()}")
-    if not valid_repo_key(repo):
-        raise work.Refused(f"락을 잡을 저장소 키가 아니다: {repo!r}")
-    lock = acquire_lock(repo)            # 그 저장소 개인 락(이슈 #1538) — 페이로드 저장소
-    if lock is None:
-        return None, "done", {"not_done": LOCK_BUSY, "request": rid}
-    try:
-        spec, why = _executor_spec(path, base, conf)
-        if spec is None:
-            return None, "failed", {"error": f"선언을 못 읽었다(origin/{base}): {why}", "request": rid}
-        row = {"id": rid, "issue_id": payload.get("issue"), "repo": repo, "base": base, "branch": branch,
-               "green": payload.get("green") or "", "detail": payload.get("prev_detail") or "",
-               "state": "running"}
-        col = _Collect()
-        t_specs, t_col = _JOB_SPECS.set({repo: spec}), _COLLECT.set(col)
-        try:
-            value = _process(rid, prev_detail=payload.get("prev_detail", _UNSET), given=row)
-        except Exception as e:  # noqa: BLE001 — 모은 걸음을 잃지 않게 결과로 돌려준다
-            summary = _crash_summary(e)
-            value = (False, summary, "error")
-        finally:
-            _COLLECT.reset(t_col)
-            _JOB_SPECS.reset(t_specs)
-    finally:
-        lock.close()
-    ok, summary, verdict = value
-    result = {"verdict": verdict, "summary": (summary or "")[:300], "request": rid,
-              "effects": col.effects, **col.data}
-    if verdict == "ok":
-        result["sha"] = next((((s[2] or "").split() or [""])[0] for s in reversed(col.effects)
-                              if s[0] == "mark" and s[1] == "merged"), "")
-    return value, ("done" if verdict in _LOCAL_DONE_VERDICTS else "failed"), result
-
-
-def measure_merge_local(payload, conf):
-    """장부에 「시작」만 남은 `merge_local` 을 다시 하지 않고 잰다(하위 설계 4 의 7.3, 결정 Y14) — 요청 브랜치 끝이
-    개인 develop(로컬 `<base>`)의 조상이면 `{"verdict": "ok", "sha", "measured": True}`, 아니면 `{"verdict":
-    "failed", "summary": LATE_FAILED_WHY, "measured": True}`(게이트 임시 워크트리도 치운다). 잴 수 없으면(체크아웃
-    없음, 끝나지 않은 머지, git 이 답을 못 함) `RuntimeError` — 실행기는 그대로 `uncertain` 을 보고한다."""
-    repo, base, branch = payload.get("repo"), payload.get("base"), payload.get("branch")
-    path = ((conf.get("repos") or {}).get(repo) or "") if isinstance(repo, str) else ""
-    if not path:
-        raise RuntimeError(f"이 실행기에 저장소 {repo!r} 의 체크아웃이 없다")
-    verdict, what = _measure_git(path, base, branch)
-    if verdict == "merged":
-        return {"verdict": "ok", "sha": what, "measured": True}
-    if verdict == "failed":
-        return {"verdict": "failed", "summary": LATE_FAILED_WHY, "measured": True}
-    raise RuntimeError(what)
-
-
-# ── 팀 모드 콘솔 몫(기록, 넣기) ──────────────────────────────────────────────────
-
 def record_merge_local(conn, row, state, result):
     """`merge_local` 의 기록 몫(`work.register(…, record=)` 계약 — 넷을 받는다). `row` 는 일 행 사전.
 
-    개인 모드(처리기 `_merge_local` 가 같은 프로세스에서 부른다): 기계 몫이 DB 에 이미 썼다 — `ok` 면 결과의 `sha` 를
-    요청 행 `detail` 의 첫 토큰(`_process` 가 적는 줄인 sha)으로 채운다.
-
-    팀 모드(콘솔의 `work.report` 가 부른다, 그 요청을 지금 맡은 일일 때만): `_record_team`. 이 기록으로 요청이
-    `merged` 가 됐으면 즉시 제출인 사람의 `submit` 을 넣는다(`team_queue.submit_if_immediate`, 하위 설계 4 의 6.3)."""
-    if not config.is_team():
-        if result.get("verdict") == "ok":
-            try:
-                mr = tracker.merge_req(conn, (row.get("payload") or {}).get("request")) or {}
-            except sqlite3.Error:
-                mr = {}
-            result["sha"] = ((mr.get("detail") or "").split() or [""])[0]
-        return
-    rid = (row.get("payload") or {}).get("request")
-    before = tracker.merge_req(conn, rid) if isinstance(rid, int) else None
-    _record_team(conn, row, state, result)
-    if before is None or before["state"] == "merged":
-        return
-    after = tracker.merge_req(conn, rid)
-    if after is not None and after["state"] == "merged":
-        import team_queue        # 지연 import — team_queue 가 이 모듈을 import 한다
+    처리기 `_merge_local` 가 같은 프로세스에서 부른다: 기계 몫이 DB 에 이미 썼다 — `ok` 면 결과의 `sha` 를
+    요청 행 `detail` 의 첫 토큰(`_process` 가 적는 줄인 sha)으로 채운다."""
+    if result.get("verdict") == "ok":
         try:
-            team_queue.submit_if_immediate(conn, after.get("executor") or row.get("executor_id"), _repo_key(after))
-        except Exception as e:                                  # noqa: BLE001 — 머지 기록은 이미 끝났다
-            print(f"[merge_worker] 즉시 제출을 못 넣었다(요청 {rid}): {type(e).__name__}: {e}",
-                  file=sys.stderr, flush=True)
-
-
-def _record_team(conn, row, state, result):
-    """팀 모드 콘솔 — 실행기가 보낸 결과를 콘솔 DB 에 적는다(하위 설계 4 의 9.1 「결과로 받아 콘솔이 쓴다」).
-
-    - 「끝나지 않음」: 같은 일을 `not_before` 를 붙여 다시 넣고 요청의 `work_id` 를 새 일로(preflight F4).
-    - 잰 결과(`measured`): 개인 모드 재기와 같은 기록(`_late_merged`·`_late_failed`).
-    - 거절: 요청을 failed 로(`FOREIGN_BRANCH` 면 실행기 이름을 붙인다).
-    - 걸음(`effects`)이 있으면 같은 순서로 다시 쓰고(`_replay`), 예외로 끝났으면 `_fail_crashed_row` 까지. 조정자
-      사건은 개인 모드 `process` 처럼 끝 verdict 로 낸다.
-    - 걸음 없이 실패(실행기가 처리기 밖에서 접었다)는 개인 모드 `drain` 의 예외 갈래와 같다.
-    그 요청을 지금 맡은 일(`merge_request.work_id`)이 아니면 아무것도 쓰지 않는다 — 풀린 옛 일의 늦은 결과다."""
-    p = row.get("payload") or {}
-    rid = p.get("request")
-    mr = tracker.merge_req(conn, rid) if isinstance(rid, int) else None
-    if mr is None or mr.get("work_id") != row.get("id"):
-        print(f"[merge_worker] merge_local #{row.get('id')} 결과를 적지 않는다 — 요청 {rid} 를 맡은 일이 아니다",
-              file=sys.stderr, flush=True)
-        return
-    if state == "done" and result.get("not_done"):
-        # 실행기가 머지를 시작하지 못했다 — 같은 일을 다시 넣고, 요청은 다시 취소할 수 있는 approved 로(집기 전 사유).
-        # 한 트랜잭션이다 — 사이에 1분 검사가 「열린 일 없는 approved」를 보고 일을 하나 더 넣지 않게.
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            nid = work.requeue_later(conn, row, commit=False)
-            conn.execute("UPDATE merge_request SET work_id=?, detail=CASE WHEN state='running' THEN ? ELSE detail END,"
-                         " state=CASE WHEN state='running' THEN 'approved' ELSE state END, updated=? WHERE id=?",
-                         (nid, _cap(p.get("prev_detail")), tracker._now(), rid))
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        work.wake()
-        return
-    # 팀 모드에서는 시작 보고(`on_local_started`)가 안 닿아도 실행기가 머지했을 수 있다 — 그 일이 맡은 approved
-    # 요청도 running 과 같이 결과를 적는다(안 적으면 1분 검사가 같은 브랜치를 다시 머지한다, 결정 Y14).
-    live = ("running", "approved")
-    if result.get("measured"):
-        sha = str(result.get("sha") or "")
-        if result.get("verdict") == "ok":
-            _late_merged(conn, mr, sha if _SHORT_SHA_RE.fullmatch(sha) else "?", mr["base"], mr["branch"], live)
-        else:
-            _late_failed(conn, mr, mr["branch"], live)
-        return
-    if state == "refused":
-        why = _cap(result.get("reason") or "실행기가 거절했다")
-        if why.startswith(FOREIGN_BRANCH):
-            ex = conn.execute("SELECT name FROM executor WHERE id=?", (row.get("executor_id"),)).fetchone()
-            why = f"{FOREIGN_BRANCH} — {(ex[0] if ex else '') or row.get('executor_id')}"
-        if tracker.merge_req_mark_if(conn, rid, live, "failed", why):
-            _log(conn, mr["issue_id"], f'[머지 실패] {mr["branch"]} — {why[:150]}')
-            _notify(mr, "머지 실패", why)
-            _coord_after(rid, "failed", why)
-        return
-    effects = result.get("effects")
-    if not isinstance(effects, list):
-        summary = _cap(result.get("error") or result.get("reason") or state, 300)
-        if mr["state"] in live:
-            _fail_crashed_row(conn, mr, summary)
-            _coord_after(rid, "error", summary)
-        return
-    _replay(conn, mr, effects, result)
-    verdict, summary = _cap(result.get("verdict"), 40), _cap(result.get("summary"), 300)
-    if verdict == "error":
-        _fail_crashed_row(conn, mr, summary)
-    _coord_after(rid, verdict, summary)
-
-
-_SHORT_SHA_RE = re.compile(r"[0-9a-f]{7,64}")
-
-
-def _cap(v, n=_STEP_TEXT_MAX):
-    return ("" if v is None else str(v))[:n]
-
-
-def _replay(conn, mr, effects, result):
-    """실행기가 모은 걸음을 같은 순서로 콘솔 DB 에 쓴다. 요청 행(`mr`)은 콘솔의 것이다 — 걸음이 가리키는 이슈·저장소를
-    믿지 않는다(로그는 그 요청의 이슈에만, 정지는 그 요청 실행기의 키에만). 모르는 걸음·꼴 밖은 버린다."""
-    rid, iid = mr["id"], mr["issue_id"]
-    for step in effects:
-        if not isinstance(step, list) or not step or step[0] not in _STEPS:
-            print(f"[merge_worker] 모르는 걸음을 버린다(요청 {rid}): {str(step)[:120]}", file=sys.stderr, flush=True)
-            continue
-        name, args = step[0], list(step[1:]) + [None] * 4
-        if name == "mark":
-            _mark(conn, rid, _cap(args[0], 20), _cap(args[1]))
-        elif name == "log":
-            _log(conn, iid, _cap(args[0]))
-        elif name == "notify":
-            # 꼴 밖 종류는 `_notify` 기본과 같은 요구(`merge_fail`)로 떨어진다 — 모르면 사람을 부른다
-            _notify(mr, _cap(args[0], 200), _cap(args[1]),
-                    kind=args[2] if args[2] in ("merge", "merge_fail", "blocked") else "merge_fail",
-                    dedup=_cap(args[3], 200))
-        elif name == "halt":
-            _set_halt(conn, mr, _cap(args[0]))
-        elif name == "repair":
-            if args[0] in _REPAIR_TITLE:
-                launch_repair(mr, args[0], _cap(args[1]), worktree=_cap(args[2], 1024))
-        elif name == "commits":
-            c = result.get("commits") if isinstance(result.get("commits"), dict) else {}
-            entries = [e for e in (c.get("entries") or []) if isinstance(e, dict)]
-            slug = _cap(c.get("gh_repo"), 200)
-            _save_commits(conn, mr, entries, _cap(c.get("error")) or None, lambda: slug)
-        elif name == "tree":
-            facts = result.get("tree") if isinstance(result.get("tree"), dict) else {}
-            facts = {"differ": facts.get("differ") is True, "sha": _cap(facts.get("sha"), 64),
-                     "autosync": facts.get("autosync") if isinstance(facts.get("autosync"), int) else 0}
-            _tree_record(conn, mr, facts)
-        elif name == "ledger":
-            _save_ledgers(conn, mr, result.get("ledger") if isinstance(result.get("ledger"), dict) else {})
-        elif name == "resume":
-            _resume_waiters(conn, mr, _cap(args[0], 64))
-        elif name == "flaky":
-            pairs = args[0] if isinstance(args[0], list) else []
-            _record_flaky(conn, mr, [(_cap(p[0], 80), _cap(p[1], 500)) for p in pairs
-                                     if isinstance(p, list) and len(p) == 2])
-
-
-# 1분 검사가 보류로 approved 에 돌아온 요청을 다시 넣는 간격 — 개인 모드 timer(5분)와 같은 박자.
-TEAM_RETRY_SEC = 300
-
-
-def _open_work(conn, wid):
-    """요청의 `work_id` 일이 아직 끝나지 않았나(`queued`·`leased`·`started`·`uncertain`) — 그러면 다시 넣지 않는다."""
-    if wid is None:
-        return False
-    r = conn.execute("SELECT state FROM work WHERE id=?", (wid,)).fetchone()
-    return r is not None and r[0] in ("queued", "leased", "started", "uncertain")
-
-
-def enqueue_team_local(conn, rid=None, *, now=None):
-    """팀 모드 — approved 인 개인 큐 요청을 그 요청 실행기(`merge_request.executor`)의 `merge_local` 일로 넣는다 → 넣은
-    일 번호 목록(preflight F10). 개인 모드는 아무것도 안 한다(그쪽은 `drain`).
-
-    `rid` 를 주면 그 요청만(등록·승인·재시도·정지 해제 바로 뒤), 안 주면 1분 검사(`executor_api.sweep`)가 approved 이고
-    `TEAM_RETRY_SEC` 넘게 그대로인 요청을 모두 — 보류로 돌아온 요청, 넣다 만 요청, 일이 결과 없이 취소된 요청이다.
-    요청에 아직 끝나지 않은 일(`_open_work`)이 있거나 그 (실행기, 저장소) 개인 큐가 정지(`halt_key(repo, executor)`)면
-    넣지 않는다. 넣을 때 요청은 **approved 그대로** `work_id` 만 적는다(한 트랜잭션 — 두 번 넣지 않는다). 그래서 일이
-    `queued` 인 동안은 사람이 취소할 수 있고(`cancel_team_local`), running 으로 가는 것은 실행기가 시작을 보고할 때다
-    (`on_local_started`). 일이 결과 없이 `cancelled` 가 되면 요청은 approved 로 남아 다음 검사가 다시 넣는다(실행기가
-    폐기됐으면 `work.route` 의 `LookupError` 로 넣지 않고, 사람이 취소하거나 다시 등록할 수 있다). 페이로드는 7.1 의 여섯
-    칸과 `prev_detail`(요청의 지금 사유 — 연달은 보류 세기, `drain` 과 같다)이다."""
-    if not config.is_team():
-        return []
-    at = now or tracker._now()
-    if rid is not None:
-        rows = [r for r in (tracker.merge_req(conn, rid),) if r is not None and r["state"] == "approved"]
-    else:
-        cut = (dt.datetime.fromisoformat(at) - dt.timedelta(seconds=TEAM_RETRY_SEC)).isoformat(timespec="seconds")
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM merge_request WHERE state='approved' AND updated<=? ORDER BY id", (cut,))]
-    out = []
-    for r in rows:
-        eid, repo = r.get("executor") or "", _repo_key(r)
-        try:
-            if tracker.setting_get(conn, halt_key(repo, eid), ""):
-                continue
-            conn.commit()
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                cur = tracker.merge_req(conn, r["id"])
-                if cur is None or cur["state"] != "approved" or _open_work(conn, cur.get("work_id")):
-                    conn.rollback()
-                    continue
-                payload = {"request": cur["id"], "repo": repo, "base": cur["base"], "branch": cur["branch"],
-                           "issue": cur["issue_id"], "green": cur["green"], "prev_detail": cur["detail"] or ""}
-                target = work.route(conn, "merge_local", request=cur["id"])
-                by = cur.get("requested_by")
-                wid = work.enqueue(conn, "merge_local", payload, executor_id=target, issue_id=cur["issue_id"],
-                                   requested_by=str(by) if by is not None else "merge-queue", commit=False)
-                conn.execute("UPDATE merge_request SET work_id=? WHERE id=?", (wid, cur["id"]))
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-        except (LookupError, sqlite3.Error) as e:
-            print(f"[merge_worker] 개인 큐 요청 {r['id']} 를 넣지 못했다({eid}): {type(e).__name__}: {e}",
-                  file=sys.stderr, flush=True)
-            continue
-        work.wake()
-        out.append(wid)
-    return out
-
-
-def on_local_started(conn, wrow):
-    """팀 모드 — 실행기가 `merge_local` 을 처음 `started` 로 보고했다(`work.register_started`). 그 일이 맡은 approved
-    요청을 running 으로 — 이때부터 취소할 수 없다(머지가 실행기에서 돌고 있다). 개인 모드 `drain` 의 `merge_req_claim`
-    자리다."""
-    rid = (wrow.get("payload") or {}).get("request")
-    if not isinstance(rid, int):
-        return
-    cur = conn.execute("UPDATE merge_request SET state='running', detail=?, updated=?"
-                       " WHERE id=? AND state='approved' AND work_id=?",
-                       (f"처리 중 — 실행기 {wrow.get('executor_id')}", tracker._now(), rid, wrow.get("id")))
-    conn.commit()
-    if cur.rowcount > 0:
-        _progress_pick(conn, rid)                      # 팀 모드의 집은 때(이슈 #1328 D1) — 단계 사건은 없다
-
-
-def cancel_team_local(conn, rid, detail="사람이 취소"):
-    """팀 모드 요청 취소 — 요청이 취소할 수 있는 상태(`tracker.MERGE_CANCELABLE_STATES`)이고 그 일이 아직 실행기에 안
-    나갔으면(`queued`) 일과 요청을 한 트랜잭션으로 함께 취소한다. 일이 이미 나갔으면(`leased`·`started`·`uncertain`)
-    아무것도 안 바꾸고 False — 실행기가 집은 머지는 되돌릴 수 없다(개인 모드 running 과 같다). 끝난 일이면 요청만."""
-    conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = tracker.merge_req(conn, rid)
-        if row is None or row["state"] not in tracker.MERGE_CANCELABLE_STATES:
-            conn.rollback()
-            return False
-        wid = row.get("work_id")
-        if wid is not None:
-            st = conn.execute("SELECT state FROM work WHERE id=?", (wid,)).fetchone()
-            st = st[0] if st else None
-            if st in ("leased", "started", "uncertain"):
-                conn.rollback()
-                return False
-            if st == "queued":
-                conn.execute("UPDATE work SET state='cancelled', result=?, updated=? WHERE id=? AND state='queued'",
-                             (json.dumps({"cancelled_by": "merge-cancel"}), tracker._now(), wid))
-        conn.execute("UPDATE merge_request SET state='canceled', detail=?, updated=? WHERE id=?",
-                     (detail, tracker._now(), rid))
-        conn.commit()
-        return True
-    except BaseException:
-        conn.rollback()
-        raise
+            mr = tracker.merge_req(conn, (row.get("payload") or {}).get("request")) or {}
+        except sqlite3.Error:
+            mr = {}
+        result["sha"] = ((mr.get("detail") or "").split() or [""])[0]
 
 
 # ---------------------------------------------- 확인 불가 재기(팀 콘솔 P2, 결정 Y14)
@@ -3352,8 +2950,7 @@ def _settle_by_row(conn, wrow, row):
 def _measure(conn, wrow):
     """확인 불가 일 하나를 잰다 — "merged"·"failed"·"unknown:<사유>". 다시 머지하지 않는다.
 
-    잣대는 「요청 브랜치 끝이 개인 base(로컬 `<base>`)의 조상인가」 하나다(`_measure_git`, 팀 모드 실행기의
-    `measure_merge_local` 과 같은 잣대). 잴 수 없으면(등록이 막힘, 메인 체크아웃에 끝나지 않은 머지, git 이 답을
+    잣대는 「요청 브랜치 끝이 개인 base(로컬 `<base>`)의 조상인가」 하나다(`_measure_git`). 잴 수 없으면(등록이 막힘, 메인 체크아웃에 끝나지 않은 머지, git 이 답을
     못 함) 일은 `uncertain` 그대로 두고 사람이 푼다."""
     p = wrow["payload"]
     rid, base, branch = p.get("request"), p.get("base"), p.get("branch")
@@ -3379,7 +2976,7 @@ def _measure(conn, wrow):
     return "failed"
 
 
-# 죽은 머지를 잰 결과 — 브랜치 끝이 base 에 없다(개인 모드 재기와 팀 모드 실행기의 잼이 같은 글을 쓴다).
+# 죽은 머지를 잰 결과 — 브랜치 끝이 base 에 없다.
 LATE_FAILED_WHY = "실행기가 머지 도중 멈췄다 — base 에 머지가 없다. 다시 등록하라"
 
 
@@ -3406,8 +3003,8 @@ def _measure_git(path, base, branch):
 
 
 def _late_merged(conn, row, sha, base, branch, allowed=("running",)):
-    """잰 결과가 「머지됐다」 — 요청을 `running`(팀 모드는 시작 보고가 안 닿은 `approved` 도, `allowed`)에서 `merged`
-    로(detail 첫 토큰이 sha — `merge_bundles` 가 읽는 꼴), 로그·알림·대기 재개·조정자 사건. 요청이 그새 그 상태가
+    """잰 결과가 「머지됐다」 — 요청을 `running`(`allowed`)에서 `merged`
+    로(detail 첫 토큰이 sha), 로그·알림·대기 재개·조정자 사건. 요청이 그새 그 상태가
     아니면 아무것도 안 하고 False."""
     rid = row["id"]
     detail = f"{sha} — 확인 불가 뒤 잼: 실행기가 머지 도중 멈췄고 머지는 {base} 에 있다"
@@ -3503,11 +3100,8 @@ def _coord_after(rid, verdict, summary):
         print(f"[merge_worker] 조정 사건 기록 실패({rid}): {e}", file=sys.stderr, flush=True)
 
 
-def _process(rid, prev_detail=_UNSET, *, given=None):
+def _process(rid, prev_detail=_UNSET):
     """한 항목을 끝까지 처리한다. (ok, 요약, verdict).
-
-    `given` 은 팀 모드 실행기 몫(`merge_local_machine`)이 페이로드로 만든 요청 행이다 — 콘솔 DB 를 열지 않고
-    입구 문턱도 건너뛴다(콘솔이 요청을 집어 일을 넣었다, `enqueue_team_local`). 그때 DB 쓰기는 `_Collect` 가 모은다.
 
     verdict 로 큐 진행을 가른다 — "conflict" 는 다음으로, "gate_red" 는 정지,
     "contention"(이슈 #551 — index.lock·더티 트리 경합, 충돌 아님)은 conflict
@@ -3545,12 +3139,12 @@ def _process(rid, prev_detail=_UNSET, *, given=None):
     즉시 실패한다. 아래 `running` 마크는 그 위에 얹는 **관측성·창 축소**
     일 뿐 락의 대체가 아니다 — 동시 두 번째 호출이 "approved" 대신
     "running" 을 보게 해 상태를 정직하게 유지한다."""
-    conn = tracker.connect() if given is None else None
+    conn = tracker.connect()
     try:
-        row = tracker.merge_req(conn, rid) if given is None else given
+        row = tracker.merge_req(conn, rid)
         if row is None:
             return False, "없는 요청이다", "held"
-        if given is None and row["state"] not in MERGE_PROCESSABLE_STATES:
+        if row["state"] not in MERGE_PROCESSABLE_STATES:
             if row["state"] == "waiting":
                 reason = (f'큐 {rid} 는 아직 승인 대기(waiting)다 — 관제소 '
                           "승인 버튼으로 approved 로 올린 뒤에 처리한다")
@@ -3560,8 +3154,7 @@ def _process(rid, prev_detail=_UNSET, *, given=None):
         # 문턱을 통과하자마자 running 으로 찍는다 — 락이 진짜 방어선이고
         # 이건 그 위의 관측성/창 축소일 뿐이다(위 docstring).
         _mark(conn, rid, "running", "처리 중")
-        if given is None:
-            _progress_pick(conn, rid)                  # 집은 때(이슈 #1328 D1) — 팀 모드 실행기는 콘솔이 적는다
+        _progress_pick(conn, rid)                      # 집은 때(이슈 #1328 D1)
         reason, terminal = precheck(row)
         # `precheck` 이 미등록 저장소를 이미 terminal 로 걸렀다 — 여기까지
         # 왔으면 spec 은 None 이 아니다(그 순서를 뒤집지 마라).
@@ -3610,8 +3203,7 @@ def _process(rid, prev_detail=_UNSET, *, given=None):
         # 푸는 근거라, 브랜치가 base 를 담았다는 것만으로 건너뛰면 근거 없이 풀린다. 기록 재사용(같은 트리 초록)은
         # 근거로 친다. 허용 목록 생략(`allow:`)과 옛 규칙의 생략(`_LEDGER_OLD_SKIP`)은 안 친다 — 옛 생략을 막으려고
         # `merged_base` 를 거짓으로 넘긴다.
-        # 개인 모드만이다(`_halt_issue` 가 팀 모드엔 None).
-        releases = given is None and _halt_issue(conn, _repo_key(row)) == row["issue_id"]
+        releases = _halt_issue(conn, _repo_key(row)) == row["issue_id"]
         gate_ran = ledger or not merged_base or releases
         if gate_ran:
             _mark(conn, rid, "running", "게이트 실행 중 — 정지를 건 이슈의 행이다" if releases
@@ -3863,7 +3455,6 @@ def _process(rid, prev_detail=_UNSET, *, given=None):
                     _auto_release(conn, row, summary)
                 archive_after_merge(conn, row, sha)
                 _resume_waiters(conn, row, sha)
-                _note_how(how)
                 return True, f'{row["branch"]} → {row["base"]} 머지 완료({sha})', "ok"
             # 진짜로 안 남았을 때만 실패다 — 형제 갈래(rc != 0)와 같은 폭의
             # 뒷정리를 한다(abort · 로그 · 알림 · 수리 세션). 이 갈래만
@@ -3919,18 +3510,9 @@ def _process(rid, prev_detail=_UNSET, *, given=None):
             _auto_release(conn, row, summary)          # 정지를 건 이슈의 행이 초록으로 머지됐다(이슈 #1527)
         archive_after_merge(conn, row, sha)
         _resume_waiters(conn, row, sha)
-        _note_how(how)
         return True, f'{row["branch"]} → {row["base"]} 머지 완료({sha})', "ok"
     finally:
-        if conn is not None:
-            conn.close()
-
-
-def _note_how(how):
-    """팀 모드 실행기 결과의 머지 방식(`how`: `ff` — 게이트한 M 으로 fast-forward, `3way` — 머지 커밋)."""
-    col = _COLLECT.get()
-    if col is not None:
-        col.data["how"] = "ff" if how == "ff" else "3way"
+        conn.close()
 
 
 def _gate_result(res):
@@ -4028,10 +3610,6 @@ def _resume_waiters(conn, row, sha):
     성공 갈래의 **마지막**에 둔다 — 커밋 기록·트리 검사·워크트리 백업이
     끝난 뒤라야 깨어난 세션이 머지된 develop 을 본다. 재개 실패는 머지
     실패가 아니다(머지는 이미 사실) — 삼키고 로그 한 줄로 남긴다."""
-    col = _COLLECT.get()
-    if col is not None:
-        col.add("resume", sha or "")
-        return
     # 판 번호를 단 머지면 그 판에 끝남을 적는다(이슈 #1779) — 재개보다 먼저라야 깨어난 세션이 끝남이 적힌 장부를
     # 본다. 장부 쓰기 실패도 머지 실패가 아니다 — 로그 한 줄로 남기고 재개는 계속한다. 로그 줄의 판 번호는 칸 그대로
     # 미리 읽는다 — 판 장부 모듈의 import 가 깨졌을 때 핸들러가 같은 import 로 다시 터져 재개를 건너뛰지 않게.
@@ -4065,7 +3643,9 @@ def _resume_waiters(conn, row, sha):
             # 띄우거나 전했을 때만 성공이다 — 백스톱·막힘·모름은 실패 머리로
             # 남아야 이슈 상세의 「자동 길이 못 띄운」 줄에 선다. 같은 이슈 줄은
             # `_resume_self` 가 이미 남겼으니 여기는 outcome 꼬리만 붙인다.
-            ok = (n > 0 if summary else True) and (own in batch.SELF_RESUME_OK if own else True)
+            # 산 세션에 깨우기 글을 넣은 대기 후속(`.delivered`, 이슈 #2371)도 깨운 것이다 — 발사 수에 없어도 실패가 아니다.
+            woke = n + (getattr(res, "delivered", 0) or 0)
+            ok = (woke > 0 if summary else True) and (own in batch.SELF_RESUME_OK if own else True)
             head = "[머지 재개]" if ok else "[머지 재개 실패]"
             text = f"{head} 대기 후속 {n}건 발사 — {summary[:200]}" if summary else f"{head} 대기 후속 없음"
             if own:
@@ -4083,23 +3663,15 @@ def _row_pan(row):
 
 
 def _mark(conn, rid, state, detail=""):
-    col = _COLLECT.get()
-    if col is not None:
-        col.add("mark", state, detail)
-        return
     try:
         tracker.merge_req_mark(conn, rid, state, detail)
     except sqlite3.Error:
         pass
     if state in ("merged", "failed"):
-        _progress_finish(conn, rid, state)             # 끝 시각(이슈 #1328 D1) — 팀 모드 콘솔도 `_replay` 로 여기 온다
+        _progress_finish(conn, rid, state)             # 끝 시각(이슈 #1328 D1)
 
 
 def _log(conn, iid, line):
-    col = _COLLECT.get()
-    if col is not None:
-        col.add("log", line)                # 실행기의 머지가 적는 줄은 모두 그 요청의 이슈 몫이다
-        return
     try:
         tracker.add_log(conn, iid, line)
     except sqlite3.Error:
@@ -4150,16 +3722,7 @@ def _record_commits(conn, row, entries, repo_path, err=None):
     와 같은 계약).
 
     상한 초과는 **자르지 않고 거절**하고 그 사실을 로그로 말한다 — 조용히
-    앞 200 건만 박으면 목록이 '이게 전부' 로 읽힌다.
-
-    팀 모드 실행기(모으기 중)는 박지 않고 커밋 목록과 저장소 슬러그를 결과(`commits`)에 싣는다 — 콘솔 기록 몫이
-    `_save_commits` 로 박는다(하위 설계 4 의 9.1)."""
-    col = _COLLECT.get()
-    if col is not None:
-        col.data["commits"] = {"entries": list(entries or []), "error": err or "",
-                               "gh_repo": gh_repo(repo_path) if entries and not err else ""}
-        col.add("commits")
-        return 0
+    앞 200 건만 박으면 목록이 '이게 전부' 로 읽힌다."""
     return _save_commits(conn, row, entries, err, lambda: gh_repo(repo_path))
 
 
@@ -4276,14 +3839,8 @@ def _tree_check(conn, row, sha, repo_path, gated=None):
     `[결정 필요]` 카드를 세운다. 끼어든 커밋이 전부 auto-sync 면 카드도
     자식 로그도 없이 원 이슈에 한 줄만 남긴다(이슈 #992).
 
-    git 으로 재는 몫(`_tree_facts`)과 DB 에 적는 몫(`_tree_record`)이 따로다 — 팀 모드 실행기(모으기 중)는 잰 것만
-    결과(`tree`)에 싣고 콘솔 기록 몫이 적는다(하위 설계 4 의 9.1)."""
+    git 으로 재는 몫(`_tree_facts`)과 DB 에 적는 몫(`_tree_record`)이 따로다."""
     facts = _tree_facts(row, sha, repo_path, gated)
-    col = _COLLECT.get()
-    if col is not None:
-        col.data["tree"] = facts
-        col.add("tree")
-        return
     _tree_record(conn, row, facts)
 
 
@@ -4358,19 +3915,14 @@ def _notify(row, title, message, kind="merge_fail", dedup=""):
     간다 — 기본이 통지면 실패·보류·경합처럼 사람이 손봐야 풀리는 알림이 원장에만
     남는다(이슈 #705 가 그 서랍을 처음 짚었다). 그래서 빠뜨려도 사람을 부르는 쪽이
     기본이다. 요구 둘(`merge_fail`·보류·경합의 `blocked`)은 **배너(prio 4)** 로 나간다 — 소리만 나면 실패가
-    묻힌다. `merge` 통지는 기본 우선순위다. 팀 실행기 걸음(`_replay`)도 이 함수를 지나 같은 규칙을 탄다.
+    묻힌다. `merge` 통지는 기본 우선순위다.
 
     `notify._dispatch` 가 발송처마다 예외를 삼키고 False 를 돌려주지만,
     여기 문자열 가공이나 원장 쪽이 새 예외를 낼 수 있으니 한 번 더 감싼다 —
     알림 실패가 `process` 로 새면 이미 끝난 머지가 실패로 오보고된다.
 
     원장 행에는 머지 요청 행 id 를 판정 근거(`refs`, 이슈 #2355)로 싣는다 — 해소된 알림 거두기(`retract`)가 머지 뒤
-    push·배포 실패를 그 요청의 머지 sha 로 잰다. 팀 실행기 모음(`_COLLECT`)은 걸음에 안 싣는다 — 콘솔의 `_replay` 가
-    콘솔 요청 행으로 이 함수를 다시 지나며 같은 값을 싣는다."""
-    col = _COLLECT.get()
-    if col is not None:
-        col.add("notify", title, message, kind, dedup)
-        return
+    push·배포 실패를 그 요청의 머지 sha 로 잰다."""
     try:
         notify.emit(kind, f'{title}: #{row["issue_id"]} {row["branch"]}',
                     body=message[:NOTIFY_BODY_MAX], url=f"{OPS_SVC_BASE}/merge",
@@ -4437,8 +3989,7 @@ def repair_prompt(row, verdict, detail):
         # 찾는다. remote 키가 없는 저장소의 프롬프트는 한 글자도 바뀌지 않는다.
         common += (f"`{gate}` 는 세션에서 부르면 원격 기기로 위임된다 — 종료코드 75 는 아직 "
                    "도는 중이라는 뜻이니 같은 명령을 다시 불러라.\n\n")
-    if verdict == "conflict" and not config.is_team():
-        # 팀 콘솔은 --check·--wait 를 400 으로 거절한다 — 거절될 명령을 시키지 않는다(독립 리뷰 Important).
+    if verdict == "conflict":
         # 풀기 전에 대기열을 먼저 본다(이슈 #1539) — 지금 base 에만 맞춰 풀고 줄 끝에 서면, 앞에 선 요청이 같은 줄을
         # 건드릴 때 그 요청이 착지한 뒤 또 진다(2026-11-06 큐 1272·1275·1280). 그 요청을 기다렸다 한 번만 푼다.
         common += (f"먼저 `{config.CLI_BIN}/merge-request {row['issue_id']} {row['branch']} "
@@ -4469,17 +4020,10 @@ def repair_prompt(row, verdict, detail):
         f'있으니 먼저 원인을 가려라. `{base}` 자체가 red 인지(그러면 이 '
         "브랜치만의 문제가 아니다) 이 브랜치와의 조합이 red 인지 판정하고, 결과를 "
         "이슈에 적어라. ")
-    if not config.is_team():
-        # 개인 모드는 같은 이슈의 초록 머지가 정지를 푼다(이슈 #1527, `_auto_release`). 팀 모드는 그 판 밖이라 옛 문안이다.
-        return common + red + (
-            "수리했으면 같은 이슈 번호로 재등록해라. 그 행의 큐 게이트가 초록으로 머지되면 "
-            "정지가 저절로 풀린다. 사람의 '정지 해제' 버튼도 그대로 있다.")
+    # 같은 이슈의 초록 머지가 정지를 푼다(이슈 #1527, `_auto_release`).
     return common + red + (
-        "수리했으면 재등록해라. **다만 재등록만으로는 큐가 "
-        "다시 돌지 않는다** — 정지는 사람이 `/merge` 화면에서 '정지 해제' 를 "
-        "눌러야 풀린다(게이트 red 는 사람이 원인을 보고 판단할 상태라 그렇게 "
-        "정했다). 그러니 네가 할 마지막 일은 무엇이 원인이었고 무엇을 "
-        "고쳤는지 이슈에 적어 사람이 해제를 판단할 수 있게 만드는 것이다.")
+        "수리했으면 같은 이슈 번호로 재등록해라. 그 행의 큐 게이트가 초록으로 머지되면 "
+        "정지가 저절로 풀린다. 사람의 '정지 해제' 버튼도 그대로 있다.")
 
 
 def _contention_guidance(row, pan_arg=""):
@@ -4510,75 +4054,6 @@ def _contention_notice(row, detail):
             f"{detail[:100]}")
 
 
-def enqueue_repair_launch(conn, *, issue_id, executor, cwd, prompt, seq, display, user):
-    """팀 모드 수리 세션 — `issue_id` 이슈의 `launch` 일을 `executor` 실행기에 넣는다 → (일 번호, "") 또는 (None, 보류
-    사유). 개인 큐 수리(`_team_repair`)와 팀 큐 수리(`team_queue.launch_submission_repair`)가 같이 쓴다.
-
-    - 보류: 그 이슈에 새 발사를 넣으면 안 되면(`issues.launch_blocked` — 도는 발사 일, 산 세션) 넣지 않는다. 같은 수리
-      세션이 둘 뜨지 않게 하는 가드다(개인 모드의 `sessguard.clear_for_launch` 자리, 하위 설계 2 의 3.4 의 1겹).
-    - 실행기가 없거나 폐기됐으면 `LookupError`.
-    - 시킨 사람은 `user`(요청한 사람·제출자, 하위 설계 2 의 3.6 「이어지는 일」)다. 사람이 누른 발사가 아니므로
-      `work.route`·`_usable_by` 를 타지 않고 갈 곳을 고정한다(보고한 실행기의 주인이 아니라 그 사람의 실행기다).
-    - 무인 발사(`skip_perms`)는 그 실행기가 `hello` 로 알린 `allow_skip_perms` 를 따른다(하위 설계 4 의 9.3 「무인으로
-      돌리려면 자기 실행기 설정에서 켠다」 — 기본은 꺼짐). 켜지 않은 실행기에 무인을 보내면 `unattended-off` 로 거절된다.
-    - 페이로드는 발사 페이로드의 지금 칸만 쓴다(실행기가 닫힌 목록 밖 칸을 `bad-option` 으로 거절한다). 세션 행 값
-      (`session_row`)은 콘솔에만 남는다 — 떴다는 보고가 닿으면 그 이슈의 세션 행을 짓는다(`issues.record_team_launch`)."""
-    import issues      # 지연 import — issues 는 merge_worker 를 모른다(순환 없음)
-    if not work._live_executor(conn, executor):
-        raise LookupError(f"실행기가 없거나 폐기됐다: {executor or '(빈 값)'}")
-    why = issues.launch_blocked(conn, issue_id)
-    if why:
-        return None, why
-    unattended = dispatch.executor_allows_unattended(conn, executor)
-    payload = {"prompt": prompt, "seq": seq, "cwd": cwd, "model": None, "once": False, "display": display,
-               "effort": None, "skip_perms": unattended, "perm_mode": None,
-               "bound_sids": dispatch._bound_sids(conn, issue_id),
-               "session_row": issues._team_session_row(auto_next=False, ctx_max=70, model="", effort="",
-                                                       skip_perms=unattended, perm_mode="", notify_flag=False,
-                                                       auto=True, user=user)}
-    wid = work.enqueue(conn, "launch", payload, executor_id=executor, issue_id=issue_id,
-                       requested_by="" if user is None else str(user))
-    return wid, ""
-
-
-def _team_repair(row, verdict, detail, worktree):
-    """팀 모드 콘솔의 개인 큐 수리(하위 설계 4 의 9.3) — 콘솔 머신에서 띄우지 않고 그 요청 실행기(`row["executor"]`)로
-    `launch` 일을 넣는다(`enqueue_repair_launch`). cwd 는 실행기가 머지하며 찾은 요청 워크트리(`worktree`, 「수리」 걸음의
-    셋째 칸)다 — 콘솔은 실행기 머신의 워크트리를 모른다. 없으면 개인 모드의 「워크트리 없음」처럼 띄우지 않고
-    알린다. 프롬프트는 개인 모드 그대로(`repair_prompt`), 그 이슈에 도는 발사·산 세션이 있으면 `[머지 수리 보류]`
-    — 줄 끝에 그 자리를 남겨, 막던 것이 끝나면 팀 1분 검사(`sweep_held_repairs`)가 그 자리로 다시 띄운다."""
-    title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
-    if not worktree:
-        _notify(row, title, f'{detail[:120]} / 워크트리 자리를 모른다 — 수리 세션 미발사, 직접 봐야 한다')
-        return None
-    try:
-        conn = tracker.connect()
-        try:
-            wid, why = enqueue_repair_launch(
-                conn, issue_id=row["issue_id"], executor=row.get("executor") or "", cwd=worktree,
-                prompt=repair_prompt(row, verdict, detail), seq=row["id"], display=repair_display(row),
-                user=row.get("requested_by"))
-            if wid is None:
-                # 자리(요청 워크트리)를 줄 끝에 박는다 — 콘솔은 실행기 머신의 워크트리를 이 줄로만 다시 안다
-                # (`sweep_held_repairs` 가 `_held_worktree` 로 읽어 다시 띄운다, 이슈 #959).
-                _log(conn, row["issue_id"],
-                     f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — {why[:150]} — '
-                     f"산 세션이 끝나면 1분 검사가 다시 띄운다{_HELD_WT_SEP}{worktree}")
-            else:
-                _log(conn, row["issue_id"],
-                     f'[머지 수리 발사] {row["branch"]} — 실행기 {row.get("executor")} 의 발사 일 #{wid}')
-        finally:
-            conn.close()
-    except Exception as e:  # noqa: BLE001 — 기록 몫으로 새면 그 요청의 나머지 걸음을 잃는다
-        _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {e.__class__.__name__}: {str(e)[:80]}')
-        return None
-    if wid is None:
-        _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {why[:120]}')
-        return None
-    _notify(row, title, f'{detail[:120]} / 수리 세션 일 #{wid} 을 실행기에 넣었다')
-    return wid
-
-
 # verdict → 알림 제목. **키를 명시로 둔다** — 예전 `"머지 충돌" if conflict
 # else "머지 게이트 red"` 는 새 verdict 가 조용히 게이트 red 로 불렸다.
 _REPAIR_TITLE = {
@@ -4588,7 +4063,7 @@ _REPAIR_TITLE = {
 }
 
 
-def launch_repair(row, verdict, detail, worktree=""):
+def launch_repair(row, verdict, detail):
     """수리 세션을 띄운다. **`contention` 으로는 부르지 않는다**(이슈 #551 —
     경합은 고칠 것이 없다; `process` 가 알림만 보낸다). 제목 표는 그래도
     그 값을 알고 있어, 누가 불러도 게이트 red 로 잘못 불리진 않는다.
@@ -4607,22 +4082,7 @@ def launch_repair(row, verdict, detail, worktree=""):
     막으면 이슈 로그 `[머지 수리 보류]` 와 알림 한 통을 남기고 돌아간다. 가드를 못
     물었을 때(DB 연결 실패 등)도 띄우지 않는다 — 두 수리 세션이 한 워크트리를 만지는
     쪽이 더 비싸다. 띄우면 `repair` 묶음 행을 남긴다 — 그 행이 있어야 다음 가드가 이
-    세션을 산 세션으로 센다.
-
-    팀 모드 실행기의 머지(모으기 중)는 띄우지 않고 「수리」 한 걸음으로 적는다 — 셋째 칸은 이 실행기에서 찾은 요청
-    워크트리(못 찾으면 빈 값)다. 콘솔 기록 몫이 이 함수를 다시 부르며 그 자리를 `worktree` 로 넘긴다. 팀 모드 콘솔에서는
-    콘솔 머신에서 띄우지 않는다(`_team_repair` — 그 요청 실행기로 `launch` 일). `worktree` 는 그 갈래만 쓴다."""
-    col = _COLLECT.get()
-    if col is not None:
-        try:
-            spec = _spec(row)
-            wt = (_worktree_for(spec["path"], row["branch"]) if spec else None) or ""
-        except Exception:  # noqa: BLE001 — 자리를 못 찾았을 뿐 머지 결과는 그대로다(콘솔이 미발사로 알린다)
-            wt = ""
-        col.add("repair", verdict, detail, wt)
-        return
-    if config.is_team():
-        return _team_repair(row, verdict, detail, worktree)
+    세션을 산 세션으로 센다."""
     title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
     # **그 브랜치의 워크트리에서 시작시킨다** — 프롬프트는 "이 브랜치의
     # 워크트리 안에서만 고쳐라" 라고 말하는데 정작 어디인지는 안 말한다.
@@ -4902,15 +4362,9 @@ def copy_sdd_ledgers(conn, row, wt, *, quiet=False):
     **절대 던지지 않는다** — 머지는 이미 끝났고, 사본은 화면을 위한 덤이다. 실패는 이슈 로그 한 줄
     (`[원장 사본 실패]`)로 남기고 돌아간다. 너무 큰 파일(`LEDGER_COPY_MAX_BYTES` 초과)은 건너뛰고
     `[원장 사본 건너뜀]` 한 줄을 남긴다 — 진척 파일이 그만큼 크면 원장이 아니라 다른 것이다.
-    `quiet=True`(재시도 스윕)면 두 줄 다 안 적는다 — 스윕은 5분마다 돌아 같은 줄이 쌓인다.
-
-    팀 모드 실행기(모으기 중)는 파일을 읽어 결과(`ledger`)에 싣고(합이 `LEDGER_RESULT_MAX_BYTES` 를 넘는 파일은
-    건너뜀 줄로), 콘솔 기록 몫이 `_save_ledgers` 로 적는다(하위 설계 4 의 9.1 「장부는 결과로 올린다」)."""
+    `quiet=True`(재시도 스윕)면 두 줄 다 안 적는다 — 스윕은 5분마다 돌아 같은 줄이 쌓인다."""
     branch = row.get("branch", "?")
     issue_id = row.get("issue_id")
-    col = _COLLECT.get()
-    if col is not None:
-        return _collect_ledgers(col, branch, wt, quiet)
     try:
         n = 0
         for path in sorted(glob.glob(os.path.join(wt, *SDD_LEDGER_GLOB))):
@@ -4931,52 +4385,6 @@ def copy_sdd_ledgers(conn, row, wt, *, quiet=False):
         if not quiet:
             _log(conn, issue_id, f"[원장 사본 실패] {branch} — {e.__class__.__name__}: {e}")
         return f"failed: {e.__class__.__name__}"
-
-
-# 실행기 결과에 싣는 원장 사본의 합 상한 — 결과 보고 상한(`executor_api.BEAT_MAX_BYTES` 1MiB)과 맥박에 싣는 장부 몫
-# (`executor.BEAT_JOURNAL_BYTES`)보다 넉넉히 작게.
-LEDGER_RESULT_MAX_BYTES = 400 * 1024
-
-
-def _collect_ledgers(col, branch, wt, quiet):
-    """`copy_sdd_ledgers` 의 실행기 몫 — 파일을 읽어 `col.data["ledger"]` 에 싣는다. 던지지 않는다."""
-    files, total = [], 0
-    try:
-        for path in sorted(glob.glob(os.path.join(wt, *SDD_LEDGER_GLOB))):
-            rel = os.path.relpath(path, wt)
-            size = os.path.getsize(path)
-            if size > LEDGER_COPY_MAX_BYTES or total + size > LEDGER_RESULT_MAX_BYTES:
-                if not quiet:
-                    col.add("log", f"[원장 사본 건너뜀] {branch} {rel} — "
-                                   f"{LEDGER_COPY_MAX_BYTES // 1024}KB 를 넘는다"
-                            if size > LEDGER_COPY_MAX_BYTES else
-                            f"[원장 사본 건너뜀] {branch} {rel} — 실행기 결과에 실을 몫"
-                            f"({LEDGER_RESULT_MAX_BYTES // 1024}KB)을 넘는다")
-                continue
-            with open(path, encoding="utf-8", errors="replace") as f:
-                content = f.read()
-            total += size
-            files.append({"path": rel, "content": content})
-    except Exception as e:  # noqa: BLE001 — 머지는 이미 사실이다
-        if not quiet:
-            col.add("log", f"[원장 사본 실패] {branch} — {e.__class__.__name__}: {e}")
-    col.data["ledger"] = {"wt": wt, "files": files}
-    col.add("ledger")
-    return f"collected {len(files)}"
-
-
-def _save_ledgers(conn, row, ledger):
-    """실행기가 실어 보낸 원장 사본(`_collect_ledgers`)을 `ledger_copy` 로 적는다. 던지지 않는다."""
-    branch = row.get("branch", "?")
-    try:
-        for f in ledger.get("files") or ():
-            if not isinstance(f, dict) or not isinstance(f.get("content"), str):
-                continue
-            tracker.ledger_copy_add(conn, issue_id=row.get("issue_id"), repo=row.get("repo", ""),
-                                    branch=branch, wt_path=str(ledger.get("wt") or ""),
-                                    file_path=str(f.get("path") or ""), content=f["content"])
-    except Exception as e:  # noqa: BLE001 — 머지는 이미 사실이다
-        _log(conn, row.get("issue_id"), f"[원장 사본 실패] {branch} — {e.__class__.__name__}: {e}")
 
 
 DIRTY_NOTE = "사람이 봐야 한다"
@@ -5092,8 +4500,6 @@ def sweep_leftover_worktrees(conn, days=LEFTOVER_DAYS, limit=LEFTOVER_LIMIT):
 # `launch_repair` 의 보류 줄과 재집기의 재개 줄(이슈 #959). 큐 번호로 행에 잇는다 —
 # 브랜치만으로는 재등록한 같은 브랜치의 옛 행과 갈리지 않는다.
 _HELD_RE = re.compile(r"^\[머지 수리 보류\] \S+ \(큐 (\d+) · ([^)]*)\)")
-# 팀 모드 보류 줄의 끝 — 그 뒤가 실행기가 알려 준 요청 워크트리다(`_held_worktree`).
-_HELD_WT_SEP = " · 자리 "
 _RESUMED_RE = re.compile(r"^\[머지 수리 재개\] \S+ \(큐 (\d+)\)")
 _TITLE_VERDICT = {v: k for k, v in _REPAIR_TITLE.items()}
 
@@ -5127,12 +4533,6 @@ def _held_verdict(conn, row):
     return h[0] if h else None
 
 
-def _held_worktree(text):
-    """팀 모드 보류 줄 끝에 박은 요청 워크트리(`_team_repair`) — 없으면 빈 값(개인 모드 줄·옛 줄)."""
-    head, sep, wt = (text or "").rpartition(_HELD_WT_SEP)
-    return wt.strip() if sep and head else ""
-
-
 def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     """가드에 막혀 보류된 수리 세션을, 막던 세션이 끝난 뒤 한 번 다시 띄운다(이슈 #959).
 
@@ -5149,14 +4549,8 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     다음 tick 을 기다린다(`launch_repair` 를 바로 부르면 5분마다 보류 줄과 알림이 쌓인다).
     통과하면 `[머지 수리 재개]` 를 먼저 적고 `launch_repair` 를 부른다 — 재개 줄이 이 행을
     대상에서 빼므로 발사가 워크트리 없음·rc≠0 으로 실패해도 다시 시도하지 않는다(그 실패는
-    `launch_repair` 가 사람에게 알린다). 가드를 못 물었으면 띄우지 않는다(fail-closed).
-
-    팀 모드(이슈 #1161, 팀 1분 검사 `executor_api.sweep` 이 부른다)는 같은 일을 팀 모드 몫으로 한다 — 가드는 콘솔 머신
-    등록부가 아니라 일 표·맥박(`issues.launch_blocked`, 쉬는 세션을 멈추지 않는다)이고, 자리는 보류 줄 끝에 박아 둔
-    요청 워크트리(`_held_worktree`)다. 자리가 없는 줄은 다시 띄우지 않는다(띄울 자리를 모른다). 같은 브랜치 이름이
-    실행기마다 있을 수 있어 「더 뒤의 등록」은 같은 실행기의 것만 센다(개인 모드는 실행기 칸이 비어 그대로다)."""
+    `launch_repair` 가 사람에게 알린다). 가드를 못 물었으면 띄우지 않는다(fail-closed)."""
     out = {"relaunched": 0, "waiting": 0, "deferred": 0, "reasons": []}
-    team = config.is_team()
     cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(
         timespec="seconds")
     latest = {}
@@ -5171,20 +4565,13 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
         held = _held(conn, row)
         if held is None:
             continue
-        verdict, worktree = held[0], _held_worktree(held[1]) if team else ""
-        if team and not worktree:
-            continue
+        verdict = held[0]
         branch = row.get("branch") or ""
         if out["relaunched"] >= limit:
             out["deferred"] += 1
             continue
         try:
-            if team:
-                import issues      # 지연 import — issues 는 merge_worker 를 모른다(순환 없음)
-                reason = issues.launch_blocked(conn, row["issue_id"]) or ""
-                cleared = not reason
-            else:
-                cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])
+            cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])
         except Exception as e:  # noqa: BLE001 — 못 물었으면 띄우지 않는다
             cleared, reason = False, f"가드 확인 실패({e.__class__.__name__})"
         if not cleared:
@@ -5194,7 +4581,7 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
         _log(conn, row["issue_id"],
              f'[머지 수리 재개] {branch} (큐 {row["id"]}) — 보류하게 한 세션이 끝났다, '
              "수리 세션을 다시 띄운다(이슈 #959)")
-        launch_repair(row, verdict, row.get("detail") or "", worktree=worktree)
+        launch_repair(row, verdict, row.get("detail") or "")
         out["relaunched"] += 1
     return out
 
@@ -5203,7 +4590,7 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
 # 워커의 배포가 그새 덮은 **새 판** 파일을 실을 수 있다(옛 판 워커 안에 섞인 버전). 진입 때 다 실어 두면 그 창이
 # 배포 검사(`deploy_running`) 직후로 좁혀진다. 모두 이 모듈을 import 하거나 모르는 쪽이라 순환은 없다(이 모듈은 이미
 # 다 실린 뒤다). 하나가 실패해도 워커는 돈다 — 그 모듈은 쓰는 자리에서 옛 방식대로 import 된다.
-_PRELOAD = ("batch", "coord", "issues", "repos", "team_queue", "merge_queue")
+_PRELOAD = ("batch", "coord", "issues", "repos", "merge_queue")
 # 플러그인 자리도 같은 창을 탄다(이슈 #2378) — 발송처(`notify`)·프롬프트 조각(`prompt_pieces`)은 처음 쓸 때 플러그인
 # `plugin.py` 를 디스크에서 읽어 이미 실린 `plugin_registry.Reg` 에 넣는다. 워커가 **제 손으로** 배포한 뒤 그 첫 발송이
 # 오면 새 플러그인이 옛 `Reg` 를 만나 등록이 깨진다(2026-12-04 20:19 「머지 훅 실패」 알림이 「등록 안 된 발송처: ntfy」로
@@ -5378,8 +4765,7 @@ def main(argv):
     return 0
 
 
-# 개인 모드 처리기는 기록 몫을 제 안에서 부른다 — 일 표의 기록 몫은 비운다(preflight F14, 두 번 돌지 않게). 팀 모드
-# 콘솔은 `team_queue.register_records` 가 `record_merge_local` 을 단다(실행기가 보낸 결과를 콘솔이 적는다).
+# 처리기는 기록 몫을 제 안에서 부른다 — 일 표의 기록 몫은 비운다(preflight F14, 두 번 돌지 않게).
 work.register("merge_local", _merge_local, record=None)
 
 

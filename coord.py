@@ -35,7 +35,6 @@ import prompt_pieces
 import repos
 import sessguard
 import sessionchat
-import sesstoken
 import tracker
 from config import OPS_SVC_BASE
 
@@ -305,10 +304,10 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     except Exception as e:  # noqa: BLE001 — 띄우기 전이다: 칸·사건은 그대로 두고 줄로 돌려준다
         return False, f"launch-failed: 이슈 조정 세션 발사문을 못 지었다 — {_err(e)}"
     try:
-        cwd, eid = dispatch.launch_place(conn, iid)
+        cwd, _eid = dispatch.launch_place(conn, iid)
     except repos.NoLaunchRepo as e:      # 띄우기 전이다 — 칸·사건은 그대로, 사유를 줄로 돌려준다
         return False, f"launch-failed: {e}"
-    opts = dict(cwd=cwd, **({"executor": eid} if eid else {}),
+    opts = dict(cwd=cwd,
                 model=None if model in ("", "-") else model,
                 once=False, display=f"{gen}세대 이슈 조정 세션",
                 effort=None if effort in ("", "-") else effort)
@@ -504,10 +503,7 @@ def deliver_async():
 
 
 def _console_token():
-    """콘솔 토큰(부를 때 읽는다). 개인 모드는 `config.TOKEN_PATH`, 팀 모드는 콘솔 머신 서비스 토큰
-    (`sesstoken.service_token()` — 팀 모드 공유 토큰은 아무것도 열지 않는다, 열린 결정 1). 못 읽으면 ''."""
-    if config.is_team():
-        return sesstoken.service_token()
+    """콘솔 토큰(부를 때 읽는다, `config.TOKEN_PATH`). 못 읽으면 ''."""
     try:
         with open(config.TOKEN_PATH, encoding="utf-8") as f:
             return f.read().strip()
@@ -517,7 +513,7 @@ def _console_token():
 
 def _console_token_path():
     """`_console_token` 이 읽는 자리 — 토큰이 없을 때의 안내 글에 싣는다."""
-    return sesstoken.SERVICE_TOKEN_PATH if config.is_team() else config.TOKEN_PATH
+    return config.TOKEN_PATH
 
 
 def poke(*, urlopen=None):

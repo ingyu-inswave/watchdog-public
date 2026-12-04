@@ -18,6 +18,7 @@ import briefing_paths  # noqa: E402
 import console  # noqa: E402,F401
 import gscreens  # noqa: E402
 import issue_report
+import issue_report_view
 from helpers import LiveConsole
 
 _TODAY = datetime.date.today()
@@ -114,7 +115,7 @@ def test_route_serves_bytes_exactly_with_report_headers():
     # 다시 렌더하지 않는다 — 저장본 바이트는 통째로 남고, 열람 때 viewport·복귀 줄만
     # 얹는다(#760 G6-1·G6-2 — 이슈 리포트 바와 같은 주입). 디스크의 파일은 그대로다.
     assert body.endswith(payload)
-    assert body == issue_report.with_stored_view(payload, gscreens.STORED_BACK["briefing"])
+    assert body == issue_report_view.with_stored_view(payload, gscreens.STORED_BACK["briefing"])
     assert hdrs.get("Content-Security-Policy") == issue_report.REPORT_CSP
     assert hdrs.get("X-Content-Type-Options") == "nosniff"
 

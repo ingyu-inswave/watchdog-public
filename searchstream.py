@@ -23,9 +23,7 @@ NDJSON 한 줄씩 낸다 — 대화가 1초 걸려도 다른 조각이 먼저 �
 틈(`POLL_SEC`)에 쓰기를 멈추고 끝난다. 쓰기가 실패하면 `_plugin_stream` 이 생성기를 닫는다. 어느 쪽이든
 생성기의 `finally` 가 요청 표식과 모든 기여자 표식을 세워 rg 자식까지 죽인다.
 
-**범위(설계 4.7, 결정 13).** 팀 모드는 주인만의 기여자(talk·session)를 등록하지 않고, text 는 모드가 허용한
-관제소 종류만 묻는다 — 걸러 낼 것이 응답에 닿을 길이 없다. doc 은 핵심 종류라 팀 모드에도 등록한다(문서 설계 6.4,
-10.2 1항 — 팀 `/docs` 가 같은 문서를 이미 보인다). 매뉴얼 묶음은 이 프로세스에 매뉴얼 제공자가 있을 때만 낸다.
+**범위(설계 4.7, 결정 13).** 매뉴얼 묶음은 이 프로세스에 매뉴얼 제공자가 있을 때만 낸다.
 
 검색 경로다 — 색인·스냅샷·심볼을 짓거나 갱신을 부르지 않는다(설계 9.2, `tests/test_talk.py` 그물).
 """
@@ -73,7 +71,7 @@ ALT_GRADE = 7
 LOOSE_GRADE = 1                # 코드 낱말 줄(이슈 #1720 ①) — `_code` 주석
 URL_TITLE = "이 주소 새 탭에서 열기"
 
-Contributor = collections.namedtuple("Contributor", "name deadline_ms personal_only fn")
+Contributor = collections.namedtuple("Contributor", "name deadline_ms fn")
 
 
 def row(**kw):
@@ -688,20 +686,19 @@ def _branch(ctx):
     return items, st.manifest.built if st.manifest else None, err, branchsearch.note(st, retry)
 
 
-# 기여자 표(계획 결정 9, #1409 계획 결정 5) — 순서는 화면이 기대하는 빠른 순이지만 실행은 한꺼번에다. 팀 모드는
-# `personal_only` 를 등록하지 않는다(설계 4.7). 마감은 ms. 2단계에서 `name`(이름 색인, 20ms)이 1단계의 `file`(20)·
-# `symbol`(90 — 1단계 결정 이력 32 의 옛 심볼 파일 훑기)을 대신한다. `branch`(이슈 #1722 D7)는 코드 갈래와 같은 마감,
-# 개인 모드만이고 빠른 줄(`FIRST`)에 넣지 않는다. `doc`(관제소 문서·매뉴얼, 이슈 #2203)은 본문 색인을 묶음마다 따로
-# 묻는다 — `text` 와 같은 마감이고 팀 모드에도 등록한다(핵심 종류).
+# 기여자 표(계획 결정 9, #1409 계획 결정 5) — 순서는 화면이 기대하는 빠른 순이지만 실행은 한꺼번에다. 마감은 ms.
+# 2단계에서 `name`(이름 색인, 20ms)이 1단계의 `file`(20)·`symbol`(90 — 1단계 결정 이력 32 의 옛 심볼 파일 훑기)을
+# 대신한다. `branch`(이슈 #1722 D7)는 코드 갈래와 같은 마감이고 빠른 줄(`FIRST`)에 넣지 않는다. `doc`(관제소 문서·매뉴얼,
+# 이슈 #2203)은 본문 색인을 묶음마다 따로 묻는다 — `text` 와 같은 마감이다.
 CONTRIBUTORS = (
-    Contributor("jump", 50, False, _jump),
-    Contributor("name", 20, False, _name),
-    Contributor("text", 30, False, _text),
-    Contributor("doc", 30, False, _doc),
-    Contributor("talk", 30, True, _talk),
-    Contributor("session", 150, True, _session),
-    Contributor("code", 250, False, _code),
-    Contributor("branch", 250, True, _branch),
+    Contributor("jump", 50, _jump),
+    Contributor("name", 20, _name),
+    Contributor("text", 30, _text),
+    Contributor("doc", 30, _doc),
+    Contributor("talk", 30, _talk),
+    Contributor("session", 150, _session),
+    Contributor("code", 250, _code),
+    Contributor("branch", 250, _branch),
 )
 
 
@@ -720,9 +717,8 @@ HEAD_WAIT_MS = 12
 
 
 def contributors():
-    """이 모드가 등록하는 기여자."""
-    team = config.is_team()
-    return [c for c in CONTRIBUTORS if not (team and c.personal_only)]
+    """등록하는 기여자."""
+    return list(CONTRIBUTORS)
 
 
 # 새 창의 탭(`search.WINDOW_TABS`) → 기여자. 전체 탭은 번호 바로 가기(jump)를 늘 더한다 — `#12` 는 접두가 이름 갈래를

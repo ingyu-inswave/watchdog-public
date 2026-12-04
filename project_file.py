@@ -18,10 +18,12 @@ import shutil
 import sqlite3
 
 import issue_file
+import issue_file_view
 import tracker
 import ui
 from config import OPS_SVC_BASE
-from issue_file import PartialSave, _size_label, _sq, download_headers  # noqa: F401
+from issue_file import PartialSave, _size_label, _sq  # noqa: F401
+from issue_file_view import download_headers  # noqa: F401
 
 FILES_DIR = os.environ.get("WATCHDOG_PROJECT_FILES_DIR",
                            os.path.expanduser("~/.watchdog/project-files"))
@@ -97,7 +99,7 @@ def delete_all_files(pid):
 
 def handle_upload(key, form_fields, form_files):
     """POST /projects/<key>/file (multipart) — (code, body, location).
-    토큰 검증은 console 몫(issue_file.handle_upload 와 같은 분업)."""
+    토큰 검증은 console 몫(issue_file_view.handle_upload 와 같은 분업)."""
     if not form_files:
         return 200, ui.page(
             "프로젝트", ui.alert("올릴 파일이 없다", "파일을 고르고 다시 눌러라.")
@@ -139,7 +141,7 @@ def handle_upload(key, form_fields, form_files):
 
 
 def handle_note(key, fid, form):
-    """POST /projects/<key>/file/<fid>/note — issue_file.handle_note 의 프로젝트 축 미러(이슈 #1288)."""
+    """POST /projects/<key>/file/<fid>/note — issue_file_view.handle_note 의 프로젝트 축 미러(이슈 #1288)."""
     note = (form.get("note") or [""])[0]
     try:
         conn = tracker.connect()
@@ -170,7 +172,7 @@ def prompt_block(key, rows):
     if not rows:
         return ""
     lines = "\n".join(
-        f"- {issue_file.prompt_label(r)} ({_size_label(r['bytes'])}) → "
+        f"- {issue_file_view.prompt_label(r)} ({_size_label(r['bytes'])}) → "
         f"curl -s -o {_sq(r['name'])} "
         f"'{OPS_SVC_BASE}/projects/{key}/file/{r['id']}'"
         for r in rows)
@@ -178,11 +180,11 @@ def prompt_block(key, rows):
 
 
 def render_card(token, key, rows):
-    """프로젝트 상세의 첨부 카드 — issue_file.render_card 와 같은 모양."""
+    """프로젝트 상세의 첨부 카드 — issue_file_view.render_card 와 같은 모양."""
     k = ui.esc(key)
     items = "".join(
         f'<div class="row" id="file{int(r["id"])}">'
-        + issue_file.row_main(r, f'/projects/{k}/file/{r["id"]}', token=token,
+        + issue_file_view.row_main(r, f'/projects/{k}/file/{r["id"]}', token=token,
                               note_action=f'/projects/{k}/file/{r["id"]}/note')
         + f'<form action="{ui.base()}/projects/{k}/file/{r["id"]}/delete" '
         'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '

@@ -5,54 +5,12 @@
 - 문제나 고칠 점은 소유자에게 알린다.
 
 관제소는 작업 허브다. 이슈를 받아 Claude 세션을 띄우고, 세션이 낸 결과를 머지와 리포트로 닫는다.
-팀은 팀 콘솔 하나(`https://esqdev.inswave.kr/watchdog/`)를 같이 쓰고, 세션은 각자 머신의 실행기에서 뜬다.
-팀원 머신에는 실행기만 깐다. 자기 머신에 관제소를 하나 더 깔아 혼자 쓰는 개인 콘솔은 원하는 사람만 아래
-「개인 콘솔 설치(원하는 사람만)」대로 깐다.
+각자 자기 머신에 관제소(개인 콘솔)를 깔아 쓴다. 팀 콘솔과 팀원 머신의 실행기는 걷었다(이슈 #2294). 팀 이슈를 한곳에
+모으는 일은 서버 모듈(`bin/watchdog-server`)이 맡고, 그 설치와 운영은 [`docs/deploy.md`](docs/deploy.md) 에 있다.
 
-## 시작하기 — 팀 콘솔과 실행기
+## 개인 콘솔 설치
 
-### 준비물
-
-- Linux, 또는 Windows 의 WSL2. systemd 사용자 서비스(`systemctl --user`)가 돌아야 한다(아래 「WSL2」 절).
-- Python 3.11 이상, git
-- Claude Code CLI(`claude`). 로그인한 뒤 `claude --dangerously-skip-permissions` 를 한 번 열어 경고를 수락한다.
-- tmux. 사람이 세션에 붙는 창구가 tmux 라서, 없으면 붙을 자리가 없다.
-- GitHub 계정. 팀 콘솔은 관리자가 허용 목록에 넣은 GitHub 계정만 들인다.
-
-### 순서
-
-1. 관리자에게 GitHub 아이디를 알린다. 관리자가 허용 목록에 넣고, 실행기 토큰(`wde_…`)을 발급해 건네고, 그 실행기를 내
-   기본 실행기로 정한다(없으면 첫 발사가 「갈 실행기가 없다」로 거절된다). 토큰은 발급 때 한 번만 보인다.
-2. 브라우저로 `https://esqdev.inswave.kr/watchdog/` 를 열어 「GitHub 로 로그인」 한다.
-3. 발행 레포를 받고 그 자리에서 실행기를 깐다. 토큰은 표준입력으로 묻고 화면에 찍지 않는다.
-
-   ```bash
-   git clone <발행 레포 주소>
-   cd <클론 디렉터리>
-   bin/watchdog executor install --console https://esqdev.inswave.kr/watchdog
-   ```
-
-   설치가 `~/.local/bin/watchdog` 을 풀어 놓은 트리(`~/.local/share/watchdog-executor/`)로 이으므로, 그 뒤의
-   `executor repo`·`executor status` 같은 명령은 `watchdog …` 으로 어디서나 부른다. 갱신만은 클론에서 친다 — `git pull`
-   뒤 `bin/watchdog executor install --console https://esqdev.inswave.kr/watchdog`(빈 입력이면 지금 토큰 그대로). 풀어 놓은
-   트리는 git 체크아웃이 아니라서, 어디서나 부르는 `watchdog executor install` 은 「발행 체크아웃이 아니다」로 멈춘다.
-4. 세션을 띄울 저장소 체크아웃마다 한 번 묶고 실행기를 다시 띄운다. 그 체크아웃에서 `claude` 를 한 번 열어 폴더 신뢰도
-   수락한다.
-
-   ```bash
-   watchdog executor repo <저장소 체크아웃>
-   systemctl --user restart watchdog-executor.service
-   watchdog executor status          # 마지막 맥박 시각
-   ```
-
-5. 팀 콘솔 화면에서 이슈를 만들고 「발사」를 누르면 내 실행기에서 세션이 뜬다.
-
-설치 단계, 실행기 설정 키, 세션 토큰은 [`docs/deploy.md`](docs/deploy.md) 「실행기 설치(이슈 #1159)」에, 제출 방법과 시각은
-같은 문서 「팀 머지 큐(이슈 #1161)」에 있다.
-
-## 개인 콘솔 설치(원하는 사람만)
-
-자기 머신에 관제소 전체(화면, 머지 큐, 알림)를 하나 깔아 혼자 쓰는 길이다. 팀 일은 팀 콘솔에서 하므로 없어도 된다.
+자기 머신에 관제소 전체(화면, 머지 큐, 알림)를 하나 깔아 혼자 쓰는 길이다.
 화면은 브라우저로 열고, 알림은 Discord 채널로 받는다.
 
 ### 준비물
@@ -66,9 +24,9 @@
   관제소는 세션을 이 모드로 띄우므로, 수락하지 않으면 발사가 거절되고 배치가 실패 알림을 낸다.
   설치는 수락 여부를 1단계에서 보고 안내만 한다.
 - 관제소는 세션을 등록한 저장소의 체크아웃에서 띄운다. 설치 뒤 `watchdog repo add …` 로 저장소를 등록하고
-  그 체크아웃에서 `watchdog executor repo <체크아웃>` 으로 묶는다. 등록·묶기가 없으면 발사는 사유를 말하며 거절된다.
+  그 체크아웃에서 `watchdog repo bind <체크아웃>` 으로 묶는다. 등록·묶기가 없으면 발사는 사유를 말하며 거절된다.
   그 체크아웃에서 `claude` 를 한 번 열어 폴더 신뢰도 수락한다. 수락하지 않으면 발사가 「Workspace not trusted」로
-  거절된다. 신뢰 여부는 `executor repo` 가 묶을 때 재 등록부에 함께 올린다.
+  거절된다. 신뢰 여부는 `repo bind` 가 묶을 때 재 등록부에 함께 올린다.
 - Discord 채널 하나와 그 채널의 웹훅 URL. 만드는 법은 아래 「Discord 웹훅 만들기」 절에 있다.
 
 node 와 Playwright 는 없어도 된다. 없으면 설치가 「화면 캡처 없이 리포트를 쓴다」는 안내만 찍고 이어 간다.
@@ -208,9 +166,7 @@ Windows 브라우저에서 WSL2 안의 관제소 주소(`watchdog url`)가 바�
 
 | 볼 곳 | 명령 |
 |---|---|
-| 실행기가 떠 있나(팀 콘솔) | `systemctl --user status watchdog-executor` · `watchdog executor status` |
-| 실행기 로그 | `journalctl --user -u watchdog-executor -n 100` |
-| 관제소가 떠 있나(개인 콘솔) | `systemctl --user status console` |
+| 관제소가 떠 있나 | `systemctl --user status console` |
 | 관제소 로그 | `journalctl --user -u console` (최근 것만은 `-n 100`, 따라 보려면 `-f`) |
 | 관제소 주소 | `watchdog url` |
 | 시험 알림 다시 보내기 | `watchdog notify --test` |
@@ -224,6 +180,5 @@ Windows 브라우저에서 WSL2 안의 관제소 주소(`watchdog url`)가 바�
 - [`docs/structure.md`](docs/structure.md): 관제소의 짜임. 핵심과 플러그인, 세 층, 바깥 플러그인 경로
 - [`docs/plugins.md`](docs/plugins.md): 플러그인 켜고 끄기, 세션 쪽 플러그인 `watchdog` 의 스킬과 훅
 - [`plugins/google/README.md`](plugins/google/README.md): google 플러그인의 OAuth 클라이언트 만들기
-- [`docs/deploy.md`](docs/deploy.md) 「실행기 설치」: 실행기의 단계별 세부와 설정 키
 - [`docs/deploy.md`](docs/deploy.md) 「팀 설치」: 개인 콘솔 `bin/install` 의 단계별 세부
 - [`GLOSSARY.md`](GLOSSARY.md): 화면과 알림에 나오는 말

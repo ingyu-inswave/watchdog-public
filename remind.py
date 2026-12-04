@@ -4,7 +4,6 @@
 import datetime as _dt
 import sys
 
-import auth
 import notify
 import pan_check
 import tracker
@@ -65,11 +64,6 @@ def main():
             work.prune(conn)
         except Exception as e:                                  # noqa: BLE001
             print(f"[remind] work 정리 실패: {e}", file=sys.stderr, flush=True)
-        # 죽은 로그인 세션 행 정리(팀 콘솔 P3) — 조회 때 이미 거절되니 행만 치운다. 실패해도 요약은 나간다.
-        try:
-            auth.expire(conn)
-        except Exception as e:                                  # noqa: BLE001
-            print(f"[remind] 로그인 세션 정리 실패: {e}", file=sys.stderr, flush=True)
         failed = False
         if text is not None:
             # phone-say 서브프로세스를 걷어냈다 — 그것도 결국 같은 ntfy 를 친다.

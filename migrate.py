@@ -604,7 +604,7 @@ def import_bundle(conn, bundle_dir, me_login, *, dirs=None, now=None, dry_run=Fa
     man, sha = _read_manifest(bundle_dir)
     me = people.by_login(conn, me_login)
     if me is None or me["disabled"]:
-        raise MigrateError(f"팀 DB 에 켜진 사람 {me_login!r} 이 없다 — watchdog user add {me_login} 로 먼저 넣어라")
+        raise MigrateError(f"팀 DB 에 켜진 사람 {me_login!r} 이 없다 — 팀 서버에서 watchdog-server user add {me_login} 로 먼저 넣어라")
     me = me["id"]
     try:
         done = conn.execute("SELECT 1 FROM migrate_map WHERE kind='issue' AND data=? LIMIT 1", (sha,)).fetchone()
@@ -820,18 +820,18 @@ def _refuse_team_db(conn, what):
     """seal·undo 는 타워의 개인 콘솔 DB 에서만 친다 — 팀 쪽이면 아무것도 쓰기 전에 `MigrateError`(리뷰 A10 I1).
     팀 DB 에서 seal 하면 방금 넣은 열린 이슈가 모두 닫히고 다음 번호가 20001 이 되어 팀 site 의 상한 20000 을
     넘는다 — 팀 콘솔은 새 이슈를 하나도 못 만들고, undo 는 번호를 내리지 않아 못 푼다. 그래서 둘을 본다:
-    팀 모드(`config.is_team()`, 143 의 `watchdog` 셸)와, 모드가 개인이어도 import 를 받은 DB(대응표 kind='issue'
-    행 — 팀 DB 사본을 `--db` 로 준 경우). 대응표 표를 만들기(`ensure_map`) 전에 부른다."""
+    import 를 받은 DB(대응표 kind='issue' 행 — 팀 DB 사본을 `--db` 로 준 경우)인지, 팀 서버 DB(일지 표 `team_change`
+    가 있다 — 이슈 #2294 판 B 의 서버 모듈이 만든다. 빈 서버 DB 도 대응표 행이 없으므로 이 조건이 막는다)인지 본다(팀 모드
+    셸 조건은 팀 모드와 함께 걷었다, 이슈 #2294). 대응표 표를 만들기(`ensure_map`) 전에 부른다."""
     why = None
-    if config.is_team():
-        why = "이 셸은 팀 모드다(site [console] mode / WATCHDOG_MODE)"
-    else:
-        try:
-            hit = conn.execute("SELECT 1 FROM migrate_map WHERE kind='issue' LIMIT 1").fetchone()
-        except sqlite3.OperationalError:
-            hit = None                                 # 대응표가 없다 — import 를 받은 적 없는 DB
-        if hit:
-            why = "이 DB 는 import 를 받은 팀 DB 다(migrate_map 에 kind='issue' 행)"
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_change'").fetchone():
+        why = "이 DB 는 팀 서버 DB 다(team_change 표가 있다)"
+    try:
+        hit = conn.execute("SELECT 1 FROM migrate_map WHERE kind='issue' LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        hit = None                                     # 대응표가 없다 — import 를 받은 적 없는 DB
+    if hit and why is None:
+        why = "이 DB 는 import 를 받은 팀 DB 다(migrate_map 에 kind='issue' 행)"
     if why:
         raise MigrateError(f"{what} 는 타워의 개인 콘솔 DB 에서 친다 — {why}. 팀 DB 에서 치면 다음 이슈 번호가 "
                            f"상한 20000 을 넘어 팀 콘솔이 새 이슈를 못 만든다. 아무것도 바꾸지 않았다")

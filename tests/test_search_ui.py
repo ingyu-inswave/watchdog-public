@@ -84,18 +84,6 @@ def test_preview_endpoint_kinds(edge, tmp_path, monkeypatch):
     assert searchpreview.render(_q(key="f:edge:a", href="/code/edge/--output=x/blob/src/A.java")) == ""
 
 
-def test_preview_team_reads_edge_and_issues_only(edge, tmp_path, monkeypatch):
-    """팀 모드(설계 4.7) — claude-home 과 밖 자리는 등록되지 않은 것처럼 빈 몸통이다."""
-    place = tmp_path / "place"
-    place.mkdir()
-    (place / "s.md").write_text("secret\n")
-    monkeypatch.setattr(config, "SEARCH_PLACES", {"p": str(place)})
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert searchpreview.render(_q(key="x:p:s.md", href="/f/p/s.md")) == ""
-    assert searchpreview.render(_q(key="f:claude:x", href="/code/claude/main/blob/CLAUDE.md")) == ""
-    assert "sw-hit" in searchpreview.render(_q(key="s:edge:src/A.java:3:A", href="/code/edge/develop/blob/src/A.java#L3"))
-
-
 def test_preview_endpoint_under_150ms(edge):
     """B22 의 서버 몫 — 저장소 파일 미리보기 한 번이 150ms 안(대역 저장소, 다섯 번의 최악)."""
     worst = 0.0

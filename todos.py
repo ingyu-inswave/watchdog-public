@@ -17,18 +17,9 @@ import time
 import urllib.parse
 
 import auth
-import config
 import rowpanel
 import tracker
 import ui
-
-# 이 모듈의 주소 — 개인 모드에만 선다(팀 모드는 `ui.PERSONAL_ONLY` 와 콘솔의 개인 전용 경로 갈래가 닫는다).
-PATHS = ("/todos", "/todos/done", "/todos/undone", "/todos/next")
-
-
-def owns(path):
-    """이 모듈의 주소인가 — 콘솔이 팀 모드에서 이 주소를 없는 주소로 닫는다."""
-    return path in PATHS
 
 # 합격선 한 줄의 길이 상한 — 알림 본문과 카드가 같은 값을 쓴다.
 LINE_CHARS = 120
@@ -77,7 +68,7 @@ def _verdict(verdict, report_title):
 def card_lines(conn, iid):
     """알림 본문 머리의 세 줄 — `합격선: …`·`판정: …`·`할 일: …`. 판정과 할 일은 그 이슈의 **최신** 리포트에서
     온다(판정이 비면 화면 카드처럼 리포트 제목, 할 일은 그 리포트의 안 끝낸 첫 줄, 더 있으면 「외 N건」, 하나도
-    없으면 「없음」 — 팀 모드는 할 일 줄을 안 낸다). 없는 조각은 빼고,
+    없으면 「없음」). 없는 조각은 빼고,
     아무것도 없으면 ''. 어떤 오류에도 ''(알림이 이 카드 때문에 실패하면 안 된다)."""
     try:
         row = tracker.get(conn, int(iid))
@@ -93,8 +84,6 @@ def card_lines(conn, iid):
             verdict = _verdict(rep.get("verdict"), rep.get("title"))     # 화면 카드와 같은 대체(리포트 제목)
             if verdict:
                 lines.append(f"판정: {verdict}")
-            if config.is_team():
-                return "\n".join(lines)       # 팀 모드에는 할 일을 담지 않는다(issue_report.save) — 「없음」은 거짓말이다
             todos = tracker.report_todos(conn, rep["id"])
             if todos:
                 text, url = split_place(todos[0]["text"])     # 긴 처리 자리 주소 대신 짧은 이름(이슈 #2179)

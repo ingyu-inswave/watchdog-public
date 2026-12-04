@@ -65,7 +65,6 @@ def test_key_changes_with_day_and_paths():
 
 @pytest.fixture
 def log(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     monkeypatch.setattr(ui, "_MINE", ("/zz-off",))
     p = tmp_path / "ops.log"
@@ -102,7 +101,6 @@ def test_state_failed(log, monkeypatch):
 def test_read_days_directory_raises_and_state_fails(tmp_path, monkeypatch):
     """없는 파일만 0 으로 삼킨다 — 그 밖의 OSError(디렉터리 경로 등)는 던지고, 그 결과 상태는 failed 다."""
     import time
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     monkeypatch.setattr(config, "BASE_PATH", "")
     monkeypatch.setattr(ui, "_MINE", ())
     with pytest.raises(OSError):

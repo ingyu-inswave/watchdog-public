@@ -6,9 +6,7 @@
 두 행(hk.map JSON · hk.enabled), 읽기는 ui 의 프로세스 캐시(스펙 D5) —
 콘솔 기동과 /keys/save 직후 warm() 이 캐시를 갈아 끼운다.
 
-**단축키는 사람 설정이다**(팀 모드, 이슈 #1157 P3) — `hk.map`·`hk.enabled` 를 `people.pref_*` 로 읽고 쓴다.
-개인 모드는 같은 `setting` 표 두 행 그대로다. 팀 모드의 프로세스 캐시는 공장값이고, 요청마다
-`bind_request` 가 그 사람 몫을 요청 스레드에 덮는다(`ui.bind_request_hotkeys`).
+`hk.map`·`hk.enabled` 는 `people.pref_*` 로 읽고 쓴다 — 사람 없음(`None`)은 `setting` 표 두 행 그대로다.
 
 **익히기 알림 켬/끔도 같은 길이다**(이슈 #2345 판단 49) — `hk.promo`. 켬이 기본이라 행이 없으면 켬이고 "0" 만 끔이다.
 `/keys` 의 스위치(전체 폼)와 알림 줄의 「그만 보기」(`hk_promo=0` 부분 POST)가 둘 다 `/keys/save` 하나로 쓴다.
@@ -20,8 +18,6 @@
 import json
 import sqlite3
 
-import auth
-import config
 import people
 import tracker
 import ui
@@ -118,7 +114,7 @@ def _stored(conn, user):
 
 
 def load(conn, user=None):
-    """(mapping, enabled). 행이 없으면 공장값·켬. 적재는 관대하다(머리말). `user` 는 팀 모드의 사람.
+    """(mapping, enabled). 행이 없으면 공장값·켬. 적재는 관대하다(머리말). `user` 는 사람 설정의 사람(없으면 None).
 
     저장된 글자는 **저장 행의 순서대로** 자리를 잡고, 앞 칸이 이미 쓴 글자는 미배정이다. 저장이 그때의
     칸을 앞에, 꺼진 플러그인 화면을 뒤에 실으므로(save), 다시 켜진 화면의 글자를 그 사이 다른 칸이
@@ -153,7 +149,7 @@ def load_promo(conn, user=None):
 
 def save(conn, mapping, enabled, user=None, keep_empty=(), promo=None):
     """validate 실패면 ValueError(errors) 이고 **한 행도 안 쓴다**(스펙 D6).
-    성공이면 두 행을 쓰고 캐시를 갈아 끼운다(팀 모드는 사람 몫이라 프로세스 캐시를 건드리지 않는다).
+    성공이면 두 행을 쓰고 캐시를 갈아 끼운다.
     `keep_empty` 는 validate 로 넘긴다 — 저장 직전 적재 표에서 이미 비어 있던 칸.
     `promo` 가 None 이 아니면 익히기 알림 행(`hk.promo`)도 "1"/"0" 으로 쓴다 — None 이면 그 행을 건드리지 않는다.
 
@@ -171,25 +167,7 @@ def save(conn, mapping, enabled, user=None, keep_empty=(), promo=None):
     people.pref_set(conn, KEY_ON, user, "1" if enabled else "0")
     if promo is not None:
         people.pref_set(conn, KEY_PROMO, user, "1" if promo else "0")
-    if not config.is_team():
-        warm(conn)
-
-
-def bind_request(user):
-    """팀 모드: 이 요청 스레드가 볼 단축키를 `user` 의 몫으로 덮는다. 읽기 실패는 삼킨다 — 공장값으로 그린다.
-    개인 모드·사람 없음은 아무것도 안 한다(프로세스 캐시 그대로)."""
-    if not config.is_team() or user is None:
-        return
-    try:
-        conn = auth.light_connect()
-        try:
-            mapping, enabled = load(conn, user)
-            promo = load_promo(conn, user)
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return
-    ui.bind_request_hotkeys(mapping, enabled, promo)
+    warm(conn)
 
 
 def warm(conn=None):

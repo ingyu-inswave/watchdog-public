@@ -210,26 +210,3 @@ def test_bind_request_reads_marker_and_clear_drops_it():
         auth.clear()
 
 
-def test_team_session_token_refused_without_marker(conn, monkeypatch):
-    """팀 모드 세션 토큰은 표식 없이도 세션이다 — 암호로 갈린다."""
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    iid = _open_issue(conn)
-    auth.bind(auth.Principal(1, "member", "session", issue_id=iid))
-    try:
-        code, _, _ = issues.handle_state(iid, {"state": ["done"]})
-    finally:
-        auth.clear()
-    assert code == 409
-    assert _state(conn, iid) == "open"
-
-
-def test_team_cookie_person_still_closes(conn, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    iid = _open_issue(conn)
-    auth.bind(auth.Principal(1, "admin", "cookie", csrf="c"))
-    try:
-        code, _, _ = issues.handle_state(iid, {"state": ["done"], "confirm_register": ["1"]})
-    finally:
-        auth.clear()
-    assert code == 200
-    assert _state(conn, iid) == "done"

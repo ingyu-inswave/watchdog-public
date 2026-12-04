@@ -1,33 +1,23 @@
-"""팀 콘솔 P3 Task 3 — people 모듈: 사람·실행기·권한 표·사람 설정(이슈 #1157).
+"""people 모듈 — 사람 행과 개인 사람 설정(이슈 #1157, 실행기·권한 표·팀 모드 사람 설정은 #2294 에서 걷었다).
 
-아직 아무도 부르지 않는다. `Principal`(auth.py, Task 4)은 이 시점에 없으므로 `user_id`·`role` 만 가진
-작은 대역으로 시험한다(people 은 auth 를 import 하지 않는다).
+사람 행 함수는 서버 모듈(`server/people_srv.py`·`server/webauth.py`)도 부른다.
 """
-import collections
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
-import config
 import people
 import tracker
 
-P = collections.namedtuple("P", "user_id role via executor_id csrf", defaults=("", "", ""))
 
 
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
     c = tracker.connect(str(tmp_path / "t.db"))
     yield c
     c.close()
-
-
-@pytest.fixture
-def team(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
 
 
 # ── 사람 ────────────────────────────────────────────────────────────────────
@@ -155,206 +145,24 @@ def test_list_people(conn):
     assert a in live and b not in live
 
 
-# ── 실행기 ──────────────────────────────────────────────────────────────────
-
-def test_executor_new_token_shape_and_id_folding(conn):
-    uid = people.add(conn, "Alice-Dev")
-    eid, token = people.executor_new(conn, uid, "My Laptop!")
-    assert eid == "alice-dev-my-laptop"
-    assert token.startswith("wde_") and len(token) > 40
-    assert not token.startswith("wds_")
-    row = conn.execute("SELECT * FROM executor WHERE id=?", (eid,)).fetchone()
-    assert row["user_id"] == uid and row["name"] == "My Laptop!" and row["revoked_at"] == ""
-
-
-def test_executor_id_collision_gets_numeric_suffix(conn):
-    uid = people.add(conn, "alice")
-    ids = [people.executor_new(conn, uid, "box")[0] for _ in range(3)]
-    assert ids == ["alice-box", "alice-box-2", "alice-box-3"]
-    assert people.executor_new(conn, uid, "Box")[0] == "alice-box-4"    # 접으면 같은 값
-
-
-def test_executor_id_never_collides_with_local_seed(conn):
-    # 씨앗 실행기 local 은 개인 사람(이름 '나', 아이디 없음) 것이다. 아이디 없는 사람의 접은 값이 비면 대체 값.
-    me = people.personal_user(conn)["id"]
-    eid, _ = people.executor_new(conn, me, "local")
-    assert eid != "local" and eid.startswith("user")
-    eid2, _ = people.executor_new(conn, me, "!!!")
-    assert eid2 and set(eid2) <= set("abcdefghijklmnopqrstuvwxyz0123456789-")
-
-
-def test_executor_new_rejects_unknown_owner(conn):
-    with pytest.raises(ValueError):
-        people.executor_new(conn, 99999, "x")
-
-
-def test_plain_token_is_nowhere_in_the_db(conn):
-    uid = people.add(conn, "alice")
-    eid, token = people.executor_new(conn, uid, "box")
-    body = token[len("wde_"):]
-    for row in conn.execute("SELECT * FROM executor"):
-        for v in tuple(row):
-            assert body not in str(v) and token not in str(v)
-    h = conn.execute("SELECT token_hash FROM executor WHERE id=?", (eid,)).fetchone()[0]
-    import hashlib
-    assert h == hashlib.sha256(token.encode()).hexdigest()
-
-
-def test_executor_by_token(conn):
-    uid = people.add(conn, "alice")
-    eid, token = people.executor_new(conn, uid, "box")
-    assert people.executor_by_token(conn, token)["id"] == eid
-    assert people.executor_by_token(conn, token + "x") is None
-    assert people.executor_by_token(conn, "wde_" + "A" * 43) is None
-
-
-def test_executor_by_token_fails_closed_on_empty_and_wrong_prefix(conn):
-    uid = people.add(conn, "alice")
-    _, token = people.executor_new(conn, uid, "box")
-    for bad in ("", None, "wde_", "x", token[len("wde_"):], "wds_" + token[len("wde_"):]):
-        assert people.executor_by_token(conn, bad) is None
-    # 씨앗 실행기는 토큰 해시가 비었다 — 빈 값이 그걸 열면 안 된다.
-    assert conn.execute("SELECT token_hash FROM executor WHERE id='local'").fetchone()[0] == ""
-    assert people.executor_by_token(conn, "") is None
-
-
-def test_revoke_then_token_is_dead(conn):
-    uid = people.add(conn, "alice")
-    eid, token = people.executor_new(conn, uid, "box")
-    assert people.executor_revoke(conn, eid, by=uid) is True
-    assert people.executor_by_token(conn, token) is None
-    stamp = conn.execute("SELECT revoked_at FROM executor WHERE id=?", (eid,)).fetchone()[0]
-    assert stamp
-    assert people.executor_revoke(conn, eid, by=uid) is False          # 두 번째는 시각을 덮지 않는다
-    assert conn.execute("SELECT revoked_at FROM executor WHERE id=?", (eid,)).fetchone()[0] == stamp
-    assert people.executor_revoke(conn, "nope", by=uid) is False
-
-
-def test_disabled_owner_kills_the_token(conn):
-    uid = people.add(conn, "alice")
-    _, token = people.executor_new(conn, uid, "box")
-    people.set_disabled(conn, uid, True)
-    assert people.executor_by_token(conn, token) is None
-    people.set_disabled(conn, uid, False)
-    assert people.executor_by_token(conn, token) is not None
-
-
-def test_can_use_executor_owner_only_even_for_admin(conn):
-    a = people.add(conn, "alice", role="admin")
-    b = people.add(conn, "bob")
-    eid, _ = people.executor_new(conn, b, "box")
-    row = conn.execute("SELECT * FROM executor WHERE id=?", (eid,)).fetchone()
-    assert people.can_use_executor(P(b, "member"), row) is True
-    assert people.can_use_executor(P(a, "admin"), row) is False        # 관리자도 남의 것 X
-    assert people.can_use_executor(P(None, ""), row) is False
-    assert people.can_use_executor(None, row) is False
-    assert people.can_use_executor(P(b, "member"), None) is False
-    people.executor_revoke(conn, eid, by=a)
-    row = conn.execute("SELECT * FROM executor WHERE id=?", (eid,)).fetchone()
-    assert people.can_use_executor(P(b, "member"), row) is False       # 폐기된 것도 못 쓴다
-
-
-def test_set_default_executor(conn):
-    a, b = people.add(conn, "alice"), people.add(conn, "bob")
-    ea, _ = people.executor_new(conn, a, "box")
-    eb, _ = people.executor_new(conn, b, "box")
-    people.set_default_executor(conn, a, ea)
-    assert people.get(conn, a)["default_executor"] == ea
-    with pytest.raises(ValueError):
-        people.set_default_executor(conn, a, eb)                       # 남의 실행기는 기본이 못 된다
-    with pytest.raises(ValueError):
-        people.set_default_executor(conn, a, "nope")
-    people.executor_revoke(conn, ea, by=a)
-    with pytest.raises(ValueError):
-        people.set_default_executor(conn, a, ea)                       # 폐기된 것도 못 고른다
-    people.set_default_executor(conn, a, "")                           # 비우기는 된다
-    assert people.get(conn, a)["default_executor"] == ""
-
-
-# ── 권한 표 ─────────────────────────────────────────────────────────────────
-
-def test_perms_table_is_the_spec_table():
-    member = {"view", "issue.write", "decision.answer", "log.write", "launch.own",
-              "merge.request", "executor.own", "settings.own", "merge.own"}
-    admin = {"repo.admin", "project.admin", "maint.toggle", "merge.halt", "batch.admin",
-             "settings.team", "people.admin", "executor.any", "team_merge.admin", "pool.admin"}
-    assert {k for k, v in people.PERMS.items() if v == "member"} == member
-    assert {k for k, v in people.PERMS.items() if v == "admin"} == admin
-    assert len(people.PERMS) == len(member) + len(admin)
-
-
-def test_can_in_team_mode(team):
-    member, admin, anon = P(2, "member"), P(1, "admin"), P(None, "")
-    assert people.can(member, "issue.write") and people.can(admin, "issue.write")
-    assert not people.can(member, "people.admin")
-    assert people.can(admin, "people.admin")
-    assert not people.can(anon, "view")
-    assert not people.can(None, "view")
-    for action, need in people.PERMS.items():
-        assert people.can(admin, action) is True
-        assert people.can(member, action) is (need == "member")
-        assert people.can(anon, action) is False
-
-
-def test_can_unknown_role_is_denied(team):
-    assert people.can(P(3, "superuser"), "view") is False
-
-
-def test_can_in_personal_mode_is_always_true(monkeypatch):
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
-    for action in people.PERMS:
-        assert people.can(P(None, ""), action) is True
-        assert people.can(None, action) is True
-
-
-def test_can_unknown_action_is_keyerror_in_both_modes(monkeypatch):
-    for mode in ("personal", "team"):
-        monkeypatch.setattr(config, "CONSOLE_MODE", mode)
-        with pytest.raises(KeyError):
-            people.can(P(1, "admin"), "nope")
-
-
 # ── 사람 설정 ───────────────────────────────────────────────────────────────
 
-def test_pref_personal_mode_uses_setting_table(conn):
+def test_pref_uses_setting_table(conn):
     uid = people.add(conn, "alice")
     assert people.pref_get(conn, "k", None, "dflt") == "dflt"
     people.pref_set(conn, "k", None, "v1")
     assert tracker.setting_get(conn, "k") == "v1"
     assert people.pref_get(conn, "k", None) == "v1"
-    assert people.pref_get(conn, "k", uid) == "v1"                     # 개인 모드는 사람을 가리지 않는다
+    assert people.pref_get(conn, "k", uid) == "v1"                     # 사람을 가리지 않는다
     assert conn.execute("SELECT COUNT(*) FROM user_setting").fetchone()[0] == 0
 
 
-def test_pref_team_mode_uses_user_setting_table(conn, team):
-    a, b = people.add(conn, "alice"), people.add(conn, "bob")
-    assert people.pref_get(conn, "k", a, "dflt") == "dflt"
-    people.pref_set(conn, "k", a, "va")
-    people.pref_set(conn, "k", b, "vb")
-    people.pref_set(conn, "k", a, "va2")                               # 덮어쓰기
-    assert people.pref_get(conn, "k", a) == "va2"
-    assert people.pref_get(conn, "k", b) == "vb"
-    assert tracker.setting_get(conn, "k") == ""                        # 공용 setting 표는 안 건드린다
-    assert conn.execute("SELECT COUNT(*) FROM user_setting").fetchone()[0] == 2
-
-
-def test_pref_team_mode_accepts_principal_and_refuses_no_user(conn, team):
-    a = people.add(conn, "alice")
-    people.pref_set(conn, "k", P(a, "member"), "v")
-    assert people.pref_get(conn, "k", a) == "v"
-    assert people.pref_get(conn, "k", P(a, "member")) == "v"
-    assert people.pref_get(conn, "k", None, "d") == "d"
-    with pytest.raises(ValueError):
-        people.pref_set(conn, "k", None, "v")
-    with pytest.raises(ValueError):
-        people.pref_set(conn, "k", P(None, ""), "v")
-
-
-# ── 팀 콘솔 P3 Task 10: R15 세션 삭제 · R23 마지막 관리자 · 실행기 목록 ────────────
-
 def _session(conn, uid, n=1):
-    import auth
-    return [auth.login_start(conn, uid, ip="", ua="")[0] for _ in range(n)]
+    """옛 콘솔 로그인 세션 행을 심는다(쿠키 세션은 서버 모듈로 옮겼다 — 표와 끄기의 정리는 그대로다)."""
+    for i in range(n):
+        conn.execute("INSERT INTO login_session(id_hash, user_id, csrf, created, last_seen, ip, ua)"
+                     " VALUES (?, ?, '', ?, ?, '', '')", (f"h{uid}-{i}", uid, tracker._now(), tracker._now()))
+    conn.commit()
 
 
 def test_disable_deletes_the_persons_login_sessions_only(conn):
@@ -434,26 +242,3 @@ def test_by_login_is_case_insensitive_and_person_only(conn):
     assert people.by_login(conn, "aLiCe")["id"] == uid
     assert people.by_login(conn, "") is None and people.by_login(conn, None) is None
     assert people.by_login(conn, "nobody") is None
-
-
-def test_list_executors_has_no_token_columns_and_filters_by_owner(conn):
-    a, b = people.add(conn, "alice"), people.add(conn, "bob")
-    ea, ta = people.executor_new(conn, a, "laptop")
-    eb, tb = people.executor_new(conn, b, "tower")
-    people.set_default_executor(conn, a, ea)
-    rows = people.list_executors(conn)
-    assert {r["id"] for r in rows} >= {ea, eb, "local"}
-    for r in rows:
-        assert "token_hash" not in r.keys()
-        assert ta not in repr(tuple(r)) and tb not in repr(tuple(r))
-    mine = people.list_executors(conn, owner=a)
-    assert [r["id"] for r in mine] == [ea] and mine[0]["is_default"] == 1 and mine[0]["owner_login"] == "alice"
-    assert people.list_executors(conn, owner=b)[0]["is_default"] == 0
-
-
-def test_revoking_an_executor_clears_it_as_default(conn):
-    a = people.add(conn, "alice")
-    ea, _ = people.executor_new(conn, a, "laptop")
-    people.set_default_executor(conn, a, ea)
-    assert people.executor_revoke(conn, ea, by=a) is True
-    assert people.get(conn, a)["default_executor"] == ""

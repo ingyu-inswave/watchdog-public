@@ -116,26 +116,6 @@ def test_tool_card_full_view_button_carries_its_session_id(tmp_path, monkeypatch
     assert len(tools) == 1 and f'data-call="{s1}:t1"' in tools[0]
 
 
-def test_team_mirror_thread_without_a_local_transcript_has_no_full_view_button(monkeypatch):
-    """팀 거울로만 그린 실(기록 자리 없음)은 `talk/tool` 이 늘 404 라 [다 보기]가 실패만 한다 — 단추 없이 200줄에서 잘린 채
-    「나머지 n줄」 글만 선다(Task 6 고침 1)."""
-    import sessionchat
-    conn = tracker.connect()
-    iid = tracker.create(conn, "거울", size="S")
-    s1, _ = tk.session(conn, iid, 0, n=1)
-    text = td.lines([td.turn_user("일", "p1", ts=tk.z(1)), td.tool_use("Bash", "t1", inp={"command": "seq 300"}, ts=tk.z(10)),
-                     td.tool_result("t1", "\n".join(str(i) for i in range(300)), ts=tk.z(11))])
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    monkeypatch.setattr(sessionchat, "_check_sid_team", lambda conn, iid, sid: ({sid: {}}, None))
-    monkeypatch.setattr(sessionchat, "_team_status",
-                        lambda conn, sid: {"live": True, "status": "idle", "state": "", "received": ""})
-    monkeypatch.setattr(sessionchat.transcript, "mirror", lambda sid: (text, len(text), 0))
-    f = talkflow.build(conn, iid, path_for=lambda sid: None)
-    tools = [it["line"].html for it in f["items"] if it["kind"] == "line" and it["line"].kind == "tool"]
-    assert len(tools) == 1 and "나머지 100줄" in tools[0]
-    assert 'data-act="tool-all"' not in tools[0] and "data-call" not in tools[0]
-
-
 def test_attachments_skip_chat_files_and_evidence_and_commit_memo_is_read_only(tmp_path, monkeypatch):
     conn = tracker.connect()
     iid = tracker.create(conn, "첨부", size="S")

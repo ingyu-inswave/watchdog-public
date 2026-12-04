@@ -15,7 +15,6 @@ import branchsearch
 import changesrc
 import codecache
 import codeview
-import config
 import livediff
 import searchq
 import searchstream
@@ -203,12 +202,6 @@ def test_drop_branch_skips_the_contributor():
         assert "branch" not in searchstream.select(searchq.parse("Foo"), tab, searchstream.parse_drop(tab, "branch"))
     assert searchstream.DROP_KEYS["all"][-1] == "branch" and searchstream.DROP_KEYS["file"][-1] == "branch"
     assert searchstream.FILE_REPO_SUB["branch"] == branchsearch.BRANCH_SUB == "edge-changes"
-
-
-def test_team_mode_has_no_branch_contributor(monkeypatch):
-    assert "branch" in [c.name for c in searchstream.contributors()]
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert "branch" not in [c.name for c in searchstream.contributors()]
 
 
 def test_state_building_ready_stale(tmp_path, monkeypatch):

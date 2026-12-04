@@ -191,25 +191,8 @@ def _snapshot(conn, s):
     return {"row": tracker.get(conn, s["a"]), "logs": len(tracker.logs(conn, s["a"])), "seq": seq[0] if seq else 0}
 
 
-def test_seal_undo_refuse_team_mode(tmp_path, monkeypatch):
-    """팀 모드(143 의 팀 DB)에서 seal 을 치면 넣은 이슈가 모두 닫히고 다음 번호가 상한 20000 을 넘어 팀 콘솔이
-    새 이슈를 영영 못 만든다(undo 도 번호를 못 내린다) — 아무것도 쓰기 전에 거절한다. 대응표 표도 만들지 않는다."""
-    conn = tracker.connect(str(tmp_path / "t.db"))
-    s = _world(conn)
-    rows, _ = _plan(tmp_path, s)
-    before = _snapshot(conn, s)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    with pytest.raises(migrate.MigrateError, match="개인 콘솔"):
-        migrate.seal(conn, rows, TEAM)
-    with pytest.raises(migrate.MigrateError, match="개인 콘솔"):
-        migrate.undo(conn, rows)
-    _untouched(conn, s, before)
-    assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='migrate_map'").fetchone() is None
-    conn.close()
-
-
 def test_seal_undo_refuse_import_target_db(tmp_path):
-    """모드가 개인이어도 import 를 받은 DB(대응표 kind='issue' 행 = 팀 DB 사본을 --db 로 준 경우)면 거절한다."""
+    """import 를 받은 DB(대응표 kind='issue' 행 = 팀 DB 사본을 --db 로 준 경우)면 아무것도 쓰기 전에 거절한다."""
     conn = tracker.connect(str(tmp_path / "t.db"))
     s = _world(conn)
     rows, _ = _plan(tmp_path, s)
@@ -226,14 +209,42 @@ def test_seal_undo_refuse_import_target_db(tmp_path):
     conn.close()
 
 
-def test_cli_seal_undo_refuse_team_mode(tmp_path):
+@pytest.mark.parametrize("server_shaped", [True, False])
+def test_seal_undo_refuse_server_db(tmp_path, server_shaped):
+    """팀 서버 DB(일지 `team_change` 표가 있다)면 대응표가 비어 있어도 거절한다 — 거기서 seal 하면 다음 번호가 20001 로
+    상한 20000 을 넘는다. 개인 DB(표 없음)는 그대로 봉한다(두 상태)."""
+    conn = tracker.connect(str(tmp_path / "s.db"))
+    s = _world(conn)
+    rows, _ = _plan(tmp_path, s)
+    if server_shaped:
+        from server import schema
+        schema.ensure(conn)
+        conn.commit()
+        before = _snapshot(conn, s)
+        with pytest.raises(migrate.MigrateError, match="서버"):
+            migrate.seal(conn, rows, TEAM)
+        with pytest.raises(migrate.MigrateError, match="서버"):
+            migrate.undo(conn, rows)
+        _untouched(conn, s, before)
+    else:
+        migrate.seal(conn, rows, TEAM)
+        assert migrate.seal_state(conn, s["a"]) is not None
+        assert tracker.get(conn, s["a"])["state"] == "done"
+    conn.close()
+
+
+def test_cli_seal_undo_refuse_import_target_db(tmp_path):
     db = str(tmp_path / "t.db")
     conn = tracker.connect(db)
     s = _world(conn)
     _rows, plan = _plan(tmp_path, s)
+    migrate.ensure_map(conn)
+    conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, data, at) VALUES('issue', ?, ?, 'sha', ?)",
+                 (s["a"], s["a"], tracker._now()))
+    conn.commit()
     before = _snapshot(conn, s)
     conn.close()
-    env = dict(os.environ, WATCHDOG_TRACKER_DB=db, WATCHDOG_MODE="team")
+    env = dict(os.environ, WATCHDOG_TRACKER_DB=db)
     run = [sys.executable, os.path.join(WD, "bin", "migrate")]
     for args in (["seal", "--plan", plan, "--team-url", TEAM], ["undo", "--plan", plan]):
         p = subprocess.run(run + args, capture_output=True, text=True, env=env, timeout=60)

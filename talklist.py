@@ -163,14 +163,12 @@ def _q1(q, k):
     return ((q or {}).get(k) or [""])[0]
 
 
-def view_of(q, *, team):
+def view_of(q):
     """`/sessions` 가 어느 보기로 서나. `view=rounds` 이거나 옛 주소(`s`·`more`·`step` — 결정 답 뒤 돌아오는 길이
-    그 주소로 온다)면 세션별(`rounds`), `view=talk` 면 대화(`talk`), 그 밖은 팀 `rounds`·개인 `talk`."""
+    그 주소로 온다)면 세션별(`rounds`), 그 밖은 대화(`talk`)."""
     if _q1(q, "view") == "rounds" or any(_q1(q, k) for k in ("s", "more", "step")):
         return "rounds"
-    if _q1(q, "view") == "talk":
-        return "talk"
-    return "rounds" if team else "talk"
+    return "talk"
 
 
 def seg(view):

@@ -914,10 +914,8 @@ def test_report_row_needs_its_db_row_to_open():
     assert [h["href"] for h in hits] == [f"/issues/{iid}/report/{keep}"]
 
 
-def test_team_console_tab_has_no_owner_only_kinds(monkeypatch):
-    """팀 콘솔의 관제소 탭은 이슈·로그·프로젝트·리포트만 낸다(설계 4.7, 9.3 팀 범위의 조각 몫) — 색인에
-    플러그인 파일 갈래(회의록·메모)나 대화 문서가 남아 있어도 안 나간다(두 겹)."""
-    import config
+def test_console_tab_has_plugin_kinds(monkeypatch):
+    """관제소 탭은 이슈와 켠 플러그인 파일 갈래를 낸다 — 대화 문서는 관제소 탭에 안 섞인다."""
     import searchq
     monkeypatch.setitem(plugin_registry.SEARCH_SOURCES, "가짜록",
                         ("fake", lambda: [], lambda _i: "", "/fake"))
@@ -928,12 +926,7 @@ def test_team_console_tab_has_no_owner_only_kinds(monkeypatch):
                 dict(kind="talk", key="t:x", body="팀범위낱말 발화", label="발화",
                      meta={"sid": "s1", "rel": "esq/s1.txt"})])
     personal = search.find_all(searchq.parse("팀범위낱말"), "console")["console"]
-    assert {h["kind"] for h in personal} == {"이슈", "가짜록"}           # 대비 — 개인 콘솔은 낸다
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    got = search.find_all(searchq.parse("팀범위낱말"), "all")
-    assert [h["kind"] for h in got["console"]] == ["이슈"]
-    assert got["talk"] == [] and got["notice"]["talk"] == search.TEAM_TALK_NOTICE
-    assert "/fake/a" not in search.render_hits("팀범위낱말", "all")
+    assert {h["kind"] for h in personal} == {"이슈", "가짜록"}
 
 
 def test_issue_number_is_an_exact_match_from_the_index(monkeypatch):

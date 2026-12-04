@@ -118,34 +118,6 @@ def tail_rows(path, limit=TAIL_BYTES):
     return _rows(lines)
 
 
-def mirror(sid):
-    """팀 모드 세션 기록 거울(`transcript_mirror`, 맥박이 올린 마지막 512KB) — `(본문 글, 끝 offset, gap)`, 없으면
-    None. 콘솔 DB 를 읽는다(지연 import — 이 모듈은 실행기 맥박도 쓴다)."""
-    import tracker
-    try:
-        conn = tracker.connect()
-        try:
-            r = conn.execute("SELECT data, end_offset, gap FROM transcript_mirror WHERE sid=?", (sid,)).fetchone()
-        finally:
-            conn.close()
-    except Exception:                          # noqa: BLE001 — 읽기 실패는 「거울 없음」과 같이 그린다
-        return None
-    return None if r is None else (r[0] or "", r[1] or 0, r[2] or 0)
-
-
-def rows_for(sid):
-    """세션 기록 줄 — 이 머신에 기록 파일이 있으면 지금처럼 그 꼬리(`tail_rows`), 없고 팀 모드면 거울의 줄. 거울의 첫
-    글자는 줄의 시작이다(`executor_api.mirror`). 판독(`block`·`items`·`scan`)은 같은 줄을 받는다(이슈 #1159)."""
-    path = path_for(sid) if sid else None
-    if path:
-        return tail_rows(path)
-    import config
-    if not sid or not config.is_team():
-        return []
-    m = mirror(sid)
-    return _rows(m[0].encode("utf-8").split(b"\n")) if m else []
-
-
 def _rows(lines):
     out = []
     for line in lines:

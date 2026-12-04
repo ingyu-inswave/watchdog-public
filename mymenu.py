@@ -12,14 +12,11 @@
 직전 저장값은 저장이 덮어쓴 값 하나를 프로세스 메모리에 둔다. 되돌리기가 방금 뺀 꺼진 플러그인 경로를 다시 쓸 수
 있게 받는 경로에 넣고, 저장 뒤 토스트의 「되돌리기」가 보낼 목록이 된다. 콘솔을 다시 띄우면 사라진다.
 
-**팀 모드는 `menu.mine` 을 읽지도 쓰지도 않는다** — 데우기는 DB 를 열지 않고, 저장은 거절한다.
-
 `hotkeys.py` 를 넓히지 않는 까닭: 그 모듈은 경로→글자 사상과 글자 겹침 검사를 들고 있어 순서 있는 경로 배열을
 담지 못한다."""
 import json
 import sqlite3
 
-import config
 import hotkeys
 import people
 import tracker
@@ -51,8 +48,6 @@ def load(conn):
 def save(conn, paths):
     """엄격한 저장 — 거절은 `ValueError(이유 한 줄)`, 성공은 쓴 목록. DB 오류(`sqlite3.Error`)는 삼키지 않는다."""
     global _PREV
-    if config.is_team():
-        raise ValueError("팀 모드에는 내 메뉴가 없다")
     if not isinstance(paths, list):
         raise ValueError("경로 목록이 아니다")
     current = load(conn)
@@ -78,10 +73,8 @@ def save(conn, paths):
 
 
 def warm(conn=None):
-    """DB → ui 캐시. 팀 모드는 DB 를 열지 않고 False. DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정
-    하나 때문에 서지 않는다). 성공이면 True."""
-    if config.is_team():
-        return False
+    """DB → ui 캐시. DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정 하나 때문에 서지 않는다).
+    성공이면 True."""
     own = conn is None
     try:
         if own:

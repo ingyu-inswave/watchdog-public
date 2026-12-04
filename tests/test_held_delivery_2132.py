@@ -15,7 +15,6 @@ import os
 import pytest
 
 import batch
-import dispatch
 import notify
 import peersock
 import tracker
@@ -276,9 +275,3 @@ def test_wake_same_issue_held_is_blocked_not_delivered(conn, cli, sent, monkeypa
     assert batch._wake_same_issue(conn, iid, "h", why="t", live_text="[관제소] 판 3 이 착지했다 — 이어라")[0] == "delivered"
 
 
-def test_team_mode_post_is_not_watched(conn, monkeypatch):
-    """팀 모드(실행기 chat 일)는 이 판 밖 — 보류를 보지 않고 종전 (how, err) 에 held=False 를 더한다."""
-    monkeypatch.setattr(dispatch, "chat_work", lambda c, sid, text, issue_id=None: 41)
-    iid = _issue(conn)
-    live = {"bg": "x", "sid": SID, "sock": "", "status": "busy", "team": True}
-    assert batch._post_decision_answer(conn, iid, live) == ("(일 #41)", "", False)

@@ -8,7 +8,9 @@ subprocess 로 부르고 JSON Lines 를 파싱한다(assist 가 gmail.py 를 부
 발사 프롬프트를 만들 때(`prompt_block`) 구독 공간의 커서 이후 메시지를
 끌어와 싣고 커서를 전진시킨다. 실행 중 캐치업은 프롬프트에 박힌 명령 한 줄.
 
-화면 부분(`/chat` 라우트·렌더·전달/구독 핸들러)은 Task 5 에서 더했다.
+화면 부분(방 화면 라우트·렌더·전달/구독 핸들러)은 Task 5 에서 더했다. 방 화면 주소는 `/chat` 이었다가
+#2348 판 2 로 비서 아래 `/assist/chat` 이 됐다 — 옛 주소는 코어 흡수 표(`console.absorbed_dest`)가 302 로 보낸다.
+POST(`/chat/pick`·`/chat/subscribe`·`/chat/unsubscribe`)와 조각 주소는 그대로다.
 
 채팅방 보기(이슈 #605): 오른쪽이 최신이 아래인 대화 창이 됐다 — 최신 50건,
 「이전 50건 더 보기」 조각(`/fragment/chat-older`), 이슈 채팅 카드에서 연 원문의
@@ -20,6 +22,7 @@ google 플러그인(이슈 #1022 판 G)으로 옮겼다. 채팅 표 둘(`SCHEMA`
 `issue.chat_card`(`issue_card`)가, 발사 프롬프트 절은 프롬프트 조각 `issue_chat`(`prompt_block`)이
 낸다. 표를 읽고 쓰는 `chat_*` 일곱은 tracker 에서 이름 그대로 옮겨 왔다 — 핵심은 이 표 이름을 모른다.
 """
+import concurrent.futures
 import datetime
 import json
 import os
@@ -31,6 +34,7 @@ import assist
 import cache
 import chat_ui
 import google_gapi
+import rowpanel
 import textlinks
 import tracker
 import ui
@@ -41,6 +45,9 @@ GAPI_DIR = google_gapi.GAPI_DIR      # 구글 스크립트의 자리(판 F) — 
 GCHAT_PY = google_gapi.GOOGLE_PY
 TIMEOUT = 20
 SPACES_FRAG = "chat-spaces"        # cache 키(10분)
+ASSIST_CHAT_FRAG = "assist-chat"   # 비서 「채팅」 절 cache 키(10분, SPACES_FRAG 와 같은 TTL) — #2348 판 2
+ASSIST_ROOMS = 6                   # 비서 절에 싣는 방 수(활동 순 위, 판단 61)
+ASSIST_MSGS = 5                    # 방 판에 싣는 최근 메시지 수(판단 61)
 COLLECT_LIMIT = 200                # 구독 한 공간에서 한 발사에 끌어오는 상한
 PROMPT_CHAT_MAX = 30               # 프롬프트 절에 싣는 건수
 PROMPT_TEXT_MAX = 300              # 한 건 본문 상한(자)
@@ -295,7 +302,7 @@ def _jump_url(r, iid):
 
 
 def render_card(token, iid, rows, subs):
-    """이슈 상세의 채팅 카드 — 전달분 최근 5건 + 구독 목록(해지 폼) + /chat 링크.
+    """이슈 상세의 채팅 카드 — 전달분 최근 5건 + 구독 목록(해지 폼) + 방 화면(`/assist/chat`) 링크.
     행은 대화 창 점프 링크다(이슈 #605) — 누르면 원문 앞뒤 맥락이 열리고 강조된다."""
     items = "".join(
         f'<a class="row" href="{ui.addr(ui.esc(_jump_url(r, iid)))}"><div class="row-main">'
@@ -318,7 +325,7 @@ def render_card(token, iid, rows, subs):
         f'{ui.icon("close")}</button></form></div>' for s in subs)
     head = (f'<div class="card-head"><span class="card-title">{ui.icon("mail")} 채팅'
             f' <span class="row-detail">전달 {tracker_count}건 · 구독 {len(subs)}개</span></span>'
-            f'<span class="card-acts"><a href="{ui.base()}/chat?issue={int(iid)}">{ui.icon("open_in_new")} 채팅 화면</a></span></div>')
+            f'<span class="card-acts"><a href="{ui.base()}/assist/chat?issue={int(iid)}">{ui.icon("open_in_new")} 채팅 화면</a></span></div>')
     body = (f'<div class="rows">{items}</div>' if items else "") + \
            (f'<div class="rows">{sub_items}</div>' if sub_items else "")
     if not body:
@@ -342,7 +349,7 @@ def issue_card(token, iid):
     return render_card(token, iid, rows, subs), ("" if rows or subs else EMPTY_CARD)
 
 
-# --- 화면(`/chat`)·fragment·전달/구독 핸들러(이슈 #596 Task 5) --------------
+# --- 방 화면(`/assist/chat`)·fragment·전달/구독 핸들러(이슈 #596 Task 5) ------
 
 
 def _f(form, k):
@@ -366,7 +373,7 @@ def _q1(q, k):
 
 def _room_url(space, label, issue=""):
     """대화 창 주소(최신 모드). 이슈 칸 기본값은 있을 때만 싣는다."""
-    url = f"/chat?space={_q(space)}&label={_q(label)}"
+    url = f"/assist/chat?space={_q(space)}&label={_q(label)}"
     return url + (f"&issue={_q(issue)}" if issue else "")
 
 
@@ -387,11 +394,11 @@ def _issue_or_none(conn, raw):
 
 
 def _back_card():
-    return f'<p class="meta"><a href="{ui.base()}/chat">← 채팅 화면으로</a></p>'
+    return f'<p class="meta"><a href="{ui.base()}/assist/chat">← 채팅 화면으로</a></p>'
 
 
 def _alert_page(title, detail, why=""):
-    return 200, ui.page("채팅", ui.alert(title, detail, why) + _back_card(), active="/chat"), ""
+    return 200, ui.page("채팅", ui.alert(title, detail, why) + _back_card(), active="/assist"), ""
 
 
 def activity_label(raw, now=None):
@@ -459,11 +466,98 @@ def render_spaces_fragment(fresh=False, selected="", now=None):
         body = '<p class="meta">공간이 없다.</p>'
     # 백그라운드 갱신 뒤 바꿔 끼울 때도 고른 공간 표시(`sel`)가 남게 selected 를 싣는다
     refetch = f"/fragment/chat-spaces?selected={_q(selected)}" if refreshing else None
-    return assist.frag_card(f'{ui.icon("mail")} 공간', len(rows), body, age, "/chat", err, refetch)
+    return assist.frag_card(f'{ui.icon("mail")} 공간', len(rows), body, age, "/assist/chat", err, refetch)
+
+
+def fetch_room_previews():
+    """비서 「채팅」 절의 원천 — 활동 순 위 `ASSIST_ROOMS` 개 공간 dict 에 `msgs`(최근 `ASSIST_MSGS` 건, 오래된 순 —
+    since·before 없이 부르면 gchat 이 최신 limit 건을 뒤집어 준다, `_load_room` 과 같은 길)와 `err`(그 방 메시지를 못
+    받은 사유, 없으면 "")를 붙인다. 공간 목록 실패는 그대로 올린다 — 절 전체가 경고 카드가 된다. 방 하나의 실패는
+    `err` 로 접어 그 방 행은 서고 판에 사유가 뜬다. 단 방이 **모두** 실패하면 첫 사유로 `RuntimeError` 를 올린다 —
+    접어서 돌려주면 `cache.cached` 가 성공으로 보고 좋은 캐시를 실패 행 여섯으로 10분 덮는다(캐시 계약 「실패는 캐시에
+    남기지 않는다」). 올리면 백그라운드 갱신은 낡은 값을 지키고, 새로고침은 낡은 값 + 「갱신 실패」를 낸다.
+    일부만 실패하면 실패한 방은 캐시에 그 방의 미리보기가 있을 때 그것을 잇되 사유(`err`)는 지우지 않는다 — 행이
+    낡은 미리보기 아래 「갱신 실패 — 사유」를 단다. 사유를 지우면 거듭 실패하는 방이 낡은 값을 표시 없이 이어 간다.
+    방 메시지는 동시에 받는다(순차면 새로고침이 방 수만큼 gchat 왕복을 기다렸다 — 사본 콘솔 실측 22.7초). 공간 목록은
+    먼저 혼자 받는다 — 그 호출이 만료 토큰을 갱신해 두어 병렬 호출이 토큰 파일을 함께 쓰지 않는다."""
+    old = cache.load(ASSIST_CHAT_FRAG, ttl=float("inf"))
+    kept = {r.get("name"): r["msgs"] for r in (old[0] if old else []) if isinstance(r, dict) and r.get("msgs")}
+    rooms = _by_activity(fetch_spaces())[:ASSIST_ROOMS]
+
+    def one(r):
+        try:
+            return fetch_messages(r.get("name") or "", limit=ASSIST_MSGS), ""
+        except (RuntimeError, ValueError) as e:      # ValueError — 깨진 jsonl 한 줄도 그 방에서 멈춘다
+            return [], str(e) or e.__class__.__name__
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(rooms))) as pool:
+        got = list(pool.map(one, rooms))
+    out = []
+    for r, (msgs, err) in zip(rooms, got):
+        if err and r.get("name") in kept:            # 사유는 그대로 둔다 — 아래 「모두 실패」 판정도 이 err 로 선다
+            msgs = kept[r.get("name")]
+        out.append(dict(r, msgs=msgs, err=err))
+    if out and all(r["err"] for r in out):
+        raise RuntimeError(out[0]["err"])
+    return out
+
+
+def _preview_line(m):
+    """판 미리보기 한 줄 — 보낸 사람(` <` 앞) · `HH:MM` · 본문 160자."""
+    sender = (m.get("sender") or m.get("sender_id") or "?").split(" <", 1)[0].strip() or "?"
+    dt = _ts(m.get("at"))
+    hhmm = dt.astimezone(KST).strftime("%H:%M") if dt else "?"
+    text = _fold(m.get("text"), 160) or EMPTY_TEXT
+    return f'<p class="meta"><b>{ui.esc(sender)}</b> {ui.esc(hhmm)} · {ui.esc(text)}</p>'
+
+
+def _assist_room_row(r, now):
+    """방 하나 — 행 → 판(#2308). 판의 줄 둘(판단 30)과 주 동작은 모두 방 화면으로 간다 — 고르기·구독은 거기서 한다."""
+    name = r.get("name") or ""
+    label = str(r.get("label") or name)
+    kind = r.get("type") or ""
+    tail = " · ".join(x for x in (TYPE_LABEL.get(kind, kind), activity_label(r.get("last_active"), now)) if x)
+    room = _room_url(name, label)
+    # 주소 칸마다 `ui.addr` 를 그 자리에서 부른다 — 접두 그물(`tests/test_base_path.py`)이 소스 식을 잰다
+    lines = (f'<a class="mi" href="{ui.addr(ui.esc(room))}">{ui.icon("attach_file")}메시지 골라 이슈에 붙이기</a>'
+             f'<a class="mi" href="{ui.addr(ui.esc(room))}">{ui.icon("notifications")}이 방을 이슈에 구독</a>')
+    main = f'<a class="mi" href="{ui.addr(ui.esc(room))}">{ui.icon("arrow_right_alt")}방 전체 열기</a>'
+    if r.get("msgs"):
+        info = "".join(_preview_line(m) for m in r["msgs"])
+        if r.get("err"):                             # 낡은 미리보기를 이어 받은 방 — 현재로 안 읽게 사유를 단다
+            info += f'<p class="meta">{ui.icon("warning")} 갱신 실패 — {ui.esc(r["err"])}</p>'
+    elif r.get("err"):
+        info = f'<p class="meta">{ui.icon("warning")} 메시지를 못 가져왔다 — {ui.esc(r["err"])}</p>'
+    else:
+        info = '<p class="meta">메시지가 없다.</p>'
+    return rowpanel.row(key=f"chat-{name}", icon="chat", title_html=ui.esc(label), tail_html=ui.esc(tail),
+                        acts_html=rowpanel.acts(lines, main), info_html=info)
+
+
+def _assist_rooms_door():
+    return (f'<p class="meta"><a href="{ui.base()}/assist/chat">{ui.icon("format_list_bulleted")} 방 모두 보기</a>'
+            '</p>')
+
+
+def render_assist_chat_fragment(fresh=False, now=None):
+    """비서 「채팅」 절(fragment, 10분 SWR — 일정·메일 조각과 같은 계약). 공간 목록을 못 받으면(캐시도 없으면) 같은 카드
+    틀에 경고와 끝 줄 「방 모두 보기」를 그린다 — `gscreens.frag` 의 일반 경고로 떨어지면 그 문이 사라진다."""
+    title = f'{ui.icon("chat")} 채팅'
+    try:
+        rooms, age, err, refreshing = cache.cached(ASSIST_CHAT_FRAG, fetch_room_previews, fresh, ttl=600)
+    except Exception as e:  # noqa: BLE001 — 공간 목록 실패만 이 카드에 접는다(렌더 결함은 gscreens.frag 로 간다)
+        return (f'<div class="card"><div class="card-head"><span class="card-title">{title}</span></div>'
+                + ui.alert("채팅방을 못 가져왔다", str(e) or e.__class__.__name__, "gchat.py auth 상태를 확인한다")
+                + _assist_rooms_door() + ui.refresh_line("/assist") + "</div>")
+    now = _now_kst(now)
+    body = (f'<div class="rp-list">{"".join(_assist_room_row(r, now) for r in rooms)}</div>' if rooms
+            else '<p class="meta">채팅방이 없다.</p>')
+    return assist.frag_card(title, len(rooms), body + _assist_rooms_door(), age, "/assist", err,
+                            "/fragment/assist-chat" if refreshing else None, tail=True)
 
 
 def render_page(token, q, fresh=False):
-    """`/chat` 한 장. 쿼리 `msg`+`at` 이 있으면 점프 모드(이슈 채팅 카드에서 연 원문 앞뒤),
+    """`/assist/chat` 한 장. 쿼리 `msg`+`at` 이 있으면 점프 모드(이슈 채팅 카드에서 연 원문 앞뒤),
     없으면 최신 모드. 옛 `since` 쿼리는 더 안 읽는다 — 옛 링크는 최신으로 열린다."""
     space = _q1(q, "space")
     label = _q1(q, "label") or space
@@ -487,7 +581,7 @@ def render_page(token, q, fresh=False):
     # 화면 전용 CSS·JS 는 셸 번들(ui.SHELL_JS_PARTS)이 아니라 이 본문에 싣는다 — 번들에
     # 넣으면 모든 화면이 짐을 진다. 공간 거르기는 공간을 고르기 전에도 돌아야 해 늘 싣는다.
     return ui.page("채팅", chat_ui.CHAT_CSS + toast + f'<div class="chat-cols">{left}{right}</div>'
-                   f"<script>{chat_ui.CHAT_JS}</script>", active="/chat")
+                   f"<script>{chat_ui.CHAT_JS}</script>", active="/assist")
 
 
 def _issue_datalist(conn):
@@ -657,7 +751,7 @@ def render_older_fragment(q):
 
 
 def handle_pick(form):
-    """고른 메시지 → issue_chat(via='pick'). 성공만 302(/chat?space=…&label=…&issue=N&picked=n&dup=k)."""
+    """고른 메시지 → issue_chat(via='pick'). 성공만 302(/assist/chat?space=…&label=…&issue=N&picked=n&dup=k)."""
     space, label = _f(form, "space"), _f(form, "space_label")
     msgs = _fl(form, "msg")
     if not space or not msgs:
@@ -686,7 +780,7 @@ def handle_pick(form):
             conn.close()
     except sqlite3.Error as e:
         return _alert_page("저장하지 못했다", str(e) or e.__class__.__name__, "다시 시도해라 — 아무것도 바뀌지 않았다")
-    return 200, "", (f"/chat?space={_q(space)}&label={_q(label)}&issue={row['id']}"
+    return 200, "", (f"/assist/chat?space={_q(space)}&label={_q(label)}&issue={row['id']}"
                      f"&picked={n}&dup={len(rows) - n}")
 
 
@@ -709,7 +803,7 @@ def handle_subscribe(form):
         return _alert_page("저장하지 못했다", str(e) or e.__class__.__name__, "다시 시도해라")
     if sid is None:
         return _alert_page("이미 구독 중", f"이슈 #{row['id']} 가 이 공간을 이미 추적한다", "이슈 상세의 채팅 카드에서 해지할 수 있다")
-    return 200, "", f"/chat?space={_q(space)}&label={_q(label)}&issue={row['id']}&subscribed=1"
+    return 200, "", f"/assist/chat?space={_q(space)}&label={_q(label)}&issue={row['id']}&subscribed=1"
 
 
 def handle_unsubscribe(form):
@@ -725,4 +819,4 @@ def handle_unsubscribe(form):
     if not ok:
         return _alert_page("없는 구독", "이미 해지됐거나 잘못된 번호다", "")
     iid = _f(form, "issue")
-    return 200, "", f"/issues/{int(iid)}" if iid.isdigit() else "/chat"
+    return 200, "", f"/issues/{int(iid)}" if iid.isdigit() else "/assist/chat"

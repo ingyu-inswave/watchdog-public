@@ -21,7 +21,6 @@
 확인 없는 세션을 띄울 수 있으므로, 도는 세션에 글을 넣는 이 경로가 토큰의 상한을 올리지
 않는다. 받는 쪽 훅은 우편을 「사용자가 /code 에서 보냈다」는 머리와 함께 맥락으로만 붙인다.
 """
-import json
 import os
 import re
 import time
@@ -336,8 +335,6 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
     t, n = p["target"], len(p["items"])
     iid = t["issue"]
     first = p["items"][0]
-    if t["mode"] in ("session", "resume") and _team():
-        return _send_team(conn, t, iid, n, first, full, short, guard=guard)
     if t["mode"] == "session":
         sid = t["sid"]
         if not codeinbox.SID_RE.match(sid):
@@ -424,113 +421,11 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
     return (200 if ok else 409), {"ok": ok, "mode": "launch", "issue": iid, "note": msg}
 
 
-def _team():
-    import config
-    return config.is_team()
-
-
-def _send_team(conn, t, iid, n, first, full, short, *, guard=None):
-    """팀 모드 우편(하위 설계 2 의 6절, 이슈 #1159) — 세션은 실행기 머신에 있다. 콘솔 머신의 `claude agents`·우편함을
-    보지 않고, 그 세션의 실행기에 `code_mail` 일(`dispatch.post_code_mail`)을 넣는다. 이어 띄우기는 같은 실행기에
-    `resume` 일을 그 뒤에 넣는다(우편이 먼저 — 우선순위 0 대 1). 시작 폴더는 맥박이 올린 `cwd` 다.
-
-    가드(#841)는 개인 모드와 같은 자리 — 우편 **앞**이다. 세션 갈래는 글 넣기(`resume=False`), 이어 띄우기는 깨우기
-    (`resume=True`)다. 이어 띄우기는 우편 앞에서 `dispatch.resume_refusal`(그 실행기를 이 사람이 쓸 수 있나, Ruling
-    I2 · 같은 세션의 깨우기가 아직 도나, #769)도 본다 — 막히면 우편 없이 409 다."""
-    sid = t.get("sid") or ""
-    if not codeinbox.SID_RE.match(sid):
-        return 400, {"error": "세션 ID 꼴이 아니다"}
-    if conn is None:
-        return 400, {"error": "콘솔 DB 가 없다"}
-    import sessionlist
-    v = sessionlist.sessview(conn, sid)
-    if v["state"] == "gone":
-        return 409, {"error": "그 세션이 실행기 맥박에 없다 — 끝났으면 새 세션을 고르라"}
-    cwd = str(v["data"].get("cwd") or "")
-    if t["mode"] == "resume" and not claude_run.RESUME_CWD_RE.match(cwd):
-        return 409, {"error": "그 세션의 작업 폴더를 모른다 — 이어 띄울 수 없다"}
-    why = guard(conn, sid[:8], t["mode"] == "resume") if guard else ""
-    if not why and t["mode"] == "resume":
-        why = dispatch.resume_refusal(conn, sid)
-    if why:
-        return 409, {"error": why}
-    meta = {"items": n, "repo": first["repo"], "ref": first["ref"]}
-    try:
-        mid = dispatch.post_code_mail(sid, full, short, meta)
-    except LookupError as e:
-        return 409, {"error": f"그 세션의 실행기를 모른다: {e}"}
-    if t["mode"] == "resume":
-        ok, msg = dispatch.resume_claude(sid, RESUME_PROMPT, cwd)
-        _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 멈춘 세션 {t['bg'] or sid[:8]} 이어 띄움 · "
-                             f"{msg if ok else '실패'} (우편 {mid})")
-        if not ok:
-            return 502, {"ok": False, "mode": "resume", "sid": sid, "mid": mid,
-                        "note": f"이어 띄우기를 넣지 못했다 — 우편은 남는다: {msg}"}
-        return 200, {"ok": True, "mode": "resume", "sid": sid, "mid": mid, "queued": msg}
-    _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 세션 {t['bg'] or sid[:8]} (우편 {mid})")
-    return 200, {"ok": True, "mode": "session", "sid": sid, "mid": mid}
-
-
 def status_of(keys):
-    """['<sid>:<mid>', …] → {key: {state, at}}. 모르는 꼴은 missing 이다.
-
-    팀 모드 보내기의 mid 는 `queued #<일>`(우편 id 는 실행기가 그 머신에 쓸 때 정한다) — 그 키는 `_team_status` 가
-    일 상태와 맥박의 우편 칸으로 답한다. 그 밖의 키는 지금처럼 이 머신 우편함(`codeinbox.status`)이다."""
-    out, team = {}, {}
+    """['<sid>:<mid>', …] → {key: {state, at}}. 모르는 꼴은 missing 이다 — 이 머신 우편함(`codeinbox.status`)이다."""
+    out = {}
     for k in keys[:50]:
         sid, _, mid = k.partition(":")
-        if mid.startswith(dispatch.QUEUED) and _team():
-            team[k] = (sid, mid)
-            continue
         state, at = codeinbox.status(sid, mid)
         out[k] = {"state": state, "at": at}
-    if team:
-        out.update(_team_status(team))
     return out
-
-
-def _team_status(keys):
-    """팀 모드 우편 전달 확인(이슈 #1159, 하위 설계 2 의 6절) — {key: (sid, "queued #<일>")} → {key: {state, at}}.
-    그 일이 그 sid 의 `code_mail` 이 아니면 missing. 아직 안 끝났으면(queued·leased·started·uncertain) pending,
-    `done` 이면 결과의 우편 id(`_h_code_mail` 이 싣는다)가 맥박의 `inbox.delivered`(집힌 우편 id)에 있으면 delivered
-    (시각은 그 맥박을 콘솔이 받은 시각), 없으면 pending. 실패·거절·취소는 missing — 우편이 그 머신에 없다."""
-    import tracker
-    out = {k: {"state": "missing", "at": ""} for k in keys}
-    try:
-        conn = tracker.connect()
-    except Exception:  # noqa: BLE001 — 못 물어봤으면 모두 missing 이 아니라 pending(트레이가 다시 묻는다)
-        return {k: {"state": "pending", "at": ""} for k in keys}
-    try:
-        for k, (sid, mid) in keys.items():
-            num = mid[len(dispatch.QUEUED):]
-            if not num.isdigit():
-                continue
-            r = conn.execute("SELECT state, payload, result FROM work WHERE id=? AND kind='code_mail'",
-                             (int(num),)).fetchone()
-            try:
-                payload = json.loads(r["payload"] or "{}") if r is not None else {}
-                result = json.loads(r["result"] or "{}") if r is not None else {}
-            except ValueError:
-                continue
-            if not isinstance(payload, dict) or payload.get("sid") != sid or not isinstance(result, dict):
-                continue
-            if r["state"] in ("queued", "leased", "started", "uncertain"):
-                out[k] = {"state": "pending", "at": ""}
-            elif r["state"] == "done":
-                out[k] = _delivered_in_beat(conn, sid, result.get("mid") or "")
-    finally:
-        conn.close()
-    return out
-
-
-def _delivered_in_beat(conn, sid, real_mid):
-    st = conn.execute("SELECT data, received FROM session_status WHERE sid=?", (sid,)).fetchone()
-    try:
-        data = json.loads(st["data"] or "{}") if st is not None else {}
-    except ValueError:
-        data = {}
-    inbox = data.get("inbox") if isinstance(data, dict) else None
-    got = inbox.get("delivered") if isinstance(inbox, dict) else None
-    if real_mid and isinstance(got, list) and real_mid in got:
-        return {"state": "delivered", "at": st["received"] or ""}
-    return {"state": "pending", "at": ""}

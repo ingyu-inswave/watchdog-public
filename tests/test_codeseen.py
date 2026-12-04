@@ -21,7 +21,6 @@ import console  # noqa: E402
 import helpers  # noqa: E402
 import people  # noqa: E402
 import remotebranch  # noqa: E402
-import sesstoken  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
@@ -417,31 +416,6 @@ def test_seen_counts_json_omits_slow_branch(pair, conn, monkeypatch):
     code, obj = codeseen.counts_json(q)                                    # 쪽이 2초 뒤 빠진 것만 다시 묻는다
     assert {"origin/fast", "origin/slow"} <= set(obj) and "origin/unseen" not in obj
     assert codeseen.counts_json({"repo": ["nope"], "b": ["origin/fast"]})[0] == 404
-
-
-def test_seen_counts_route_json_and_team_mode_404(pair, conn, monkeypatch, tmp_path):
-    _seen_pair(pair, conn, "fast")
-    _fetch(pair)
-    with LiveConsole() as c:
-        code, h, body = c.request("GET", "/code/seen-counts?repo=edge&b=origin/fast")
-        assert code == 200 and h["content-type"].startswith("application/json")
-        assert h.get("cache-control") == "no-store"
-        assert json.loads(body)["origin/fast"]["k"] == "new"
-        assert c.request("GET", "/code/seen-counts?repo=nope&b=origin/fast")[0] == 404
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: "t")
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-    uid = people.add(conn, "mia", role="admin")
-    cookie, _csrf = auth.login_start(conn, uid, ip="127.0.0.1", ua="t")
-    try:
-        with LiveConsole() as c:
-            code, _h, _b = c.request("GET", "/code/seen-counts?repo=edge&b=origin/fast",
-                                     {"Cookie": f"{auth.COOKIE}={cookie}"})
-            assert code == 404
-    finally:
-        auth.clear()
 
 
 def test_db_writes_nothing_to_repo_refs(pair, conn):

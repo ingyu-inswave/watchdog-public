@@ -493,24 +493,3 @@ def test_kill_data_lists_unread_queue_and_held_rows_inside_the_mid_fingerprint(c
     assert _killdata(again)[2] == "1" and _hash_of(again, "mid") != _hash_of(html, "mid")
 
 
-def test_team_mode_draws_no_handles(conn, tmp_path, monkeypatch):
-    """팀 모드는 조작 손잡이를 그리지 않는다(설계 5.13) — [멈춤]·[다시 보내기]·끄기 자료 없음."""
-    rows = [td.turn_user("일", "p1", ts=T(1)), td.tool_use("Bash", "b", {"command": "sleep 8"}, ts=T(2))]
-    text = td.lines(rows)
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    monkeypatch.setattr(sessionchat, "_check_sid_team", lambda conn, iid, sid: ({sid: {}}, None))
-    monkeypatch.setattr(sessionchat, "_team_status",
-                        lambda conn, sid: {"live": True, "status": "busy", "state": "", "received": ""})
-    monkeypatch.setattr(sessionchat.transcript, "mirror", lambda sid: (text, len(text), 0))
-    iid = sd.issue_with_session(conn)
-    tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "실패한 글", [], state="failed")
-    html = sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=None, now=sd.NOW,
-                                       path_for=lambda sid: None)[1]
-    assert "작업 중" in html and "전달 안 됨" in html
-    assert "data-act=" not in html and "sc-killdata" not in html
-    held = {"st": "sent", "recv": None, "read": None, "ans": None, "first": None, "branch": "", "why": "",
-            "turn": None, "base": None, "ctx": "held", "resent": False}
-    c = {"id": 1, "mid": "c00000002", "created": "2026-09-30T11:20:01", "text": "글", "fids": ""}
-    assert 'data-act="withdraw"' in sessionchat._mine_html(iid, c, held, {}, key="m:x")
-    team = sessionchat._mine_html(iid, c, held, {}, key="m:x", team=True)
-    assert "관제소가 들고 있다" in team and "data-act=" not in team

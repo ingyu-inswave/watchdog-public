@@ -1,0 +1,494 @@
+"""포털 다섯 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
+
+화면마다 GET 200 과 폼 POST, CSRF 없는 POST 403, 쓰기마다 일지 한 행(토큰은 0), 사람 목록에 씨앗 행이 안 보이는지,
+`team.version_lag` 의 0~20 밖 값 거절, 가짜 GitHub 로그인으로 들어가는 길을 루프백 빈 포트의 서버에 대고 잰다.
+DB 는 루트 conftest 가 시험마다 돌린 임시 `tracker.DB_PATH` 다."""
+import http.client
+import json
+import threading
+import urllib.parse
+
+import pytest
+
+import config
+import sitecfg
+
+from server import api, app, conntoken, db, people_srv, settings, webauth
+
+
+class Client:
+    def __init__(self, port, cookie="", csrf=""):
+        self.port, self.cookie, self.csrf = port, cookie, csrf
+
+    def req(self, method, path, form=None, *, csrf=True, headers=None):
+        h = dict(headers or {})
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        body = None
+        if form is not None:
+            f = dict(form)
+            if csrf and self.csrf:
+                f.setdefault("token", self.csrf)
+            body = urllib.parse.urlencode(f).encode()
+            h["Content-Type"] = "application/x-www-form-urlencoded"
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            c.request(method, path, body=body, headers=h)
+            r = c.getresponse()
+            data = r.read()
+            return r.status, r, data.decode("utf-8", "replace")
+        finally:
+            c.close()
+
+    def get(self, path, **kw):
+        return self.req("GET", path, **kw)
+
+    def post(self, path, form, **kw):
+        return self.req("POST", path, form, **kw)
+
+
+class Running:
+    def __init__(self, base=""):
+        self.conn = db.connect()
+        db.init(self.conn)
+        self.alice = people_srv.add(self.conn, "alice", name="Alice")["id"]
+        self.bob = people_srv.add(self.conn, "bob")["id"]
+        self.srv = app.make_server("127.0.0.1", 0, base=base)
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    def login(self, uid):
+        with db.tx(self.conn):
+            cookie, csrf = webauth.login_start(self.conn, uid, ip="127.0.0.1", ua="t")
+        return Client(self.port, f"{webauth.COOKIE}={cookie}", csrf)
+
+    def anon(self):
+        return Client(self.port)
+
+    def journal(self):
+        c = db.connect()
+        try:
+            return [dict(r) for r in c.execute("SELECT * FROM team_change ORDER BY seq")]
+        finally:
+            c.close()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.conn.close()
+
+
+@pytest.fixture
+def run():
+    r = Running()
+    yield r
+    r.close()
+
+
+SCREENS = ("/", "/repos", "/projects", "/settings", "/people", "/token")
+
+
+@pytest.mark.parametrize("path", SCREENS)
+def test_each_screen_renders_for_a_logged_in_person(run, path):
+    code, r, text = run.login(run.alice).get(path)
+    assert code == 200, text
+    assert r.getheader("Content-Type").startswith("text/html")
+    assert r.getheader("Cache-Control") == "no-store"
+    assert "alice" in text and "로그아웃" in text
+    for p in ("/repos", "/projects", "/settings", "/people", "/token"):
+        assert f'href="{p}"' in text                      # 머리의 다섯 화면
+
+
+def test_portal_responses_refuse_framing(run):
+    """포털 응답은 남의 페이지 안 틀에 실리지 않는다(클릭재킹) — 화면·로그인 화면·폼 거절·되돌려 보내기 모두."""
+    me = run.login(run.alice)
+    hits = [me.get(p)[1] for p in SCREENS] + [run.anon().get("/login")[1], run.anon().get("/")[1],
+                                              me.post("/people/add", {"login": "x"}, csrf=False)[1]]
+    for r in hits:
+        assert r.getheader("X-Frame-Options") == "DENY", r.status
+        assert r.getheader("Content-Security-Policy") == "frame-ancestors 'none'", r.status
+
+
+@pytest.mark.parametrize("path", SCREENS)
+def test_screens_send_strangers_to_login(run, path):
+    code, r, _ = run.anon().get(path)
+    assert code == 302
+    assert r.getheader("Location") == "/login?next=" + urllib.parse.quote(path, safe="")
+
+
+def test_root_shows_version_epoch_and_head(run):
+    _, _, text = run.login(run.alice).get("/")
+    assert app.version() in text and db.epoch(run.conn) in text and "순번" in text
+
+
+# ── CSRF ─────────────────────────────────────────────────────────────
+
+POSTS = (
+    ("/repos/add", {"key": "edge", "github": "org/edge", "base": "develop"}),
+    ("/repos/toggle", {"key": "edge", "on": "0"}),
+    ("/projects/add", {"key": "team", "name": "팀"}),
+    ("/projects/edit", {"key": "team", "name": "팀2", "state": "active", "brief": ""}),
+    ("/settings", {"key": "team.label", "value": "응용팀"}),
+    ("/people/add", {"login": "carol"}),
+    ("/people/toggle", {"id": "2", "off": "1"}),
+    ("/token/new", {"label": "타워"}),
+    ("/token/revoke", {"id": "1"}),
+    ("/logout", {}),
+)
+
+
+@pytest.mark.parametrize("path,form", POSTS)
+def test_post_without_csrf_is_403_and_writes_nothing(run, path, form):
+    before = len(run.journal())
+    me = run.login(run.alice)
+    code, _, _ = me.post(path, form, csrf=False)
+    assert code == 403
+    code, _, _ = me.post(path, {**form, "token": "wrong"}, csrf=False)
+    assert code == 403
+    code, _, _ = run.anon().post(path, {**form, "token": me.csrf}, csrf=False)   # 쿠키 없는 같은 값
+    assert code == 403
+    assert len(run.journal()) == before
+    assert run.conn.execute("SELECT COUNT(*) FROM conn_token").fetchone()[0] == 0
+
+
+# ── 쓰기마다 일지 한 행 ────────────────────────────────────────────────
+
+def _one_row(run, before, entity, entity_id):
+    rows = run.journal()[before:]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert (row["entity"], row["op"], row["entity_id"]) == (entity, "upsert", entity_id)
+    assert row["by_login"] == "alice" and row["via"] == "web"
+    return json.loads(row["data"]), json.loads(row["fields"])
+
+
+def test_repo_add_and_toggle_each_write_one_journal_row(run):
+    me = run.login(run.alice)
+    assert me.post("/projects/add", {"key": "team", "name": "팀"})[0] == 303
+    n = len(run.journal())
+    code, r, _ = me.post("/repos/add", {"key": "edge", "label": "엣지", "github": "https://github.com/Org/Edge.git",
+                                        "base": "develop", "project": "team"})
+    assert code == 303 and r.getheader("Location") == "/repos"
+    data, _ = _one_row(run, n, "repo", "edge")
+    assert data == {"key": "edge", "label": "엣지", "github": "org/edge", "base": "develop", "project": "team",
+                    "enabled": 1}
+    assert run.conn.execute("SELECT team FROM repo WHERE key='edge'").fetchone()[0] == 1
+    n = len(run.journal())
+    assert me.post("/repos/toggle", {"key": "edge", "on": "0"})[0] == 303
+    data, fields = _one_row(run, n, "repo", "edge")
+    assert data["enabled"] == 0 and fields == ["enabled"]
+    n = len(run.journal())
+    assert me.post("/repos/toggle", {"key": "edge", "on": "0"})[0] == 303       # 이미 꺼짐 — 쓰지 않는다
+    assert len(run.journal()) == n
+    _, _, text = me.get("/repos")
+    assert "org/edge" in text and "꺼짐" in text
+
+
+@pytest.mark.parametrize("form,needle", [
+    ({"key": "x", "github": "org/x", "base": "main"}, "키 꼴"),
+    ({"key": "edge", "github": "not a repo", "base": "main"}, "owner/name"),
+    ({"key": "edge", "github": "org/edge", "base": "-bad"}, "base"),
+    ({"key": "edge", "github": "org/edge", "base": "main", "project": "nope"}, "없는 프로젝트"),
+])
+def test_repo_add_rejects_bad_fields_without_writing(run, form, needle):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    code, _, text = me.post("/repos/add", form)
+    assert code == 400 and needle in text
+    assert len(run.journal()) == n
+    assert run.conn.execute("SELECT COUNT(*) FROM repo").fetchone()[0] == 0
+
+
+def test_repo_add_takes_no_executor_or_manifest_fields(run):
+    """실행기·선언 칸은 받지 않는다 — 보내도 기본값이다."""
+    me = run.login(run.alice)
+    me.post("/repos/add", {"key": "edge", "github": "org/edge", "base": "main", "manifest_path": "/etc/passwd",
+                           "maint_executor": "x"})
+    row = run.conn.execute("SELECT * FROM repo WHERE key='edge'").fetchone()
+    assert row["manifest_path"] == ".watchdog/repo.toml"
+
+
+def test_project_add_and_edit_each_write_one_journal_row(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    assert me.post("/projects/add", {"key": "team", "name": "팀 일"})[0] == 303
+    data, _ = _one_row(run, n, "project", "team")
+    assert data == {"key": "team", "name": "팀 일", "state": "active", "brief": ""}
+    assert run.conn.execute("SELECT team FROM project WHERE key='team'").fetchone()[0] == 1
+    n = len(run.journal())
+    assert me.post("/projects/edit", {"key": "team", "name": "팀 일2", "state": "done",
+                                      "brief": "줄 하나\r\n줄 둘"})[0] == 303
+    data, fields = _one_row(run, n, "project", "team")
+    assert data == {"key": "team", "name": "팀 일2", "state": "done", "brief": "줄 하나\n줄 둘"}
+    assert fields == ["name", "state", "brief"]
+    n = len(run.journal())
+    assert me.post("/projects/edit", {"key": "team", "name": "팀 일2", "state": "done",
+                                      "brief": "줄 하나\n줄 둘"})[0] == 303      # 같은 값 — 쓰지 않는다
+    assert len(run.journal()) == n
+    # 판본 표는 서버에서 쓰지 않는다(2.4)
+    assert run.conn.execute("SELECT COUNT(*) FROM project_rev").fetchone()[0] == 0
+    _, _, text = me.get("/projects")
+    assert "issue-new --project team" in text           # 3.10 입구 한 줄
+
+
+@pytest.mark.parametrize("form,code,needle", [
+    ({"key": "team", "name": "", "state": "active"}, 400, "이름"),
+    ({"key": "team", "name": "a", "state": "gone"}, 400, "상태"),
+    ({"key": "team", "name": "a", "state": "active", "brief": "x" * 4001}, 400, "브리프"),
+    ({"key": "nope", "name": "a", "state": "active"}, 404, "없는 프로젝트"),
+])
+def test_project_edit_rejects(run, form, code, needle):
+    me = run.login(run.alice)
+    me.post("/projects/add", {"key": "team", "name": "팀"})
+    n = len(run.journal())
+    got, _, text = me.post("/projects/edit", form)
+    assert got == code and needle in text
+    assert len(run.journal()) == n
+
+
+def test_project_add_rejects_dup_and_bad_key(run):
+    me = run.login(run.alice)
+    me.post("/projects/add", {"key": "team", "name": "팀"})
+    n = len(run.journal())
+    assert me.post("/projects/add", {"key": "team", "name": "또"})[0] == 400
+    assert me.post("/projects/add", {"key": "-x", "name": "또"})[0] == 400
+    assert me.post("/projects/add", {"key": "okay", "name": ""})[0] == 400
+    assert len(run.journal()) == n
+
+
+def test_no_project_delete_route(run):
+    me = run.login(run.alice)
+    assert me.post("/projects/delete", {"key": "team"})[0] == 404
+
+
+def test_setting_save_writes_one_journal_row(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "team.label", "value": "응용팀"})[0] == 303
+    data, fields = _one_row(run, n, "setting", "team.label")
+    assert data == {"key": "team.label", "value": "응용팀"} and fields == ["value"]
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "relay.enabled", "value": "1"})[0] == 303
+    data, _ = _one_row(run, n, "setting", "relay.enabled")
+    assert data["value"] == "1" and settings.get(run.conn, "relay.enabled") is True
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "team.label", "value": "응용팀"})[0] == 303   # 같은 값
+    assert len(run.journal()) == n
+    _, _, text = me.get("/")
+    assert "응용팀 관제소 서버" in text                         # 포털 머리의 이름표
+
+
+@pytest.mark.parametrize("value", ["21", "-1", "100", "x", "", "2.5"])
+def test_version_lag_outside_0_20_is_rejected(run, value):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    code, _, text = me.post("/settings", {"key": "team.version_lag", "value": value})
+    assert code == 400 and "0~20" in text
+    assert len(run.journal()) == n
+    assert settings.get(run.conn, "team.version_lag") == 2
+    assert api.version_lag(run.conn) == 2
+
+
+@pytest.mark.parametrize("value", ["0", "20"])
+def test_version_lag_edges_are_taken_and_reach_the_api(run, value):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "team.version_lag", "value": value})[0] == 303
+    _one_row(run, n, "setting", "team.version_lag")
+    assert api.version_lag(run.conn) == int(value)
+
+
+def test_unknown_or_server_setting_key_is_rejected(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    for key in ("server.epoch", "notify.route", ""):
+        code, _, _ = me.post("/settings", {"key": key, "value": "x"})
+        assert code == 400
+    assert len(run.journal()) == n
+    assert db.epoch(run.conn) != "x"
+
+
+def test_settings_table_and_api_list(run):
+    assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "relay.enabled"]
+    assert settings.rows(run.conn) == [{"key": "team.label", "value": "팀"},
+                                       {"key": "team.version_lag", "value": "2"},
+                                       {"key": "relay.enabled", "value": "0"}]
+    import tracker
+    tracker.setting_set(run.conn, "team.version_lag", "99")             # 손으로 고친 꼴 밖 값은 기본값으로 읽는다
+    assert settings.get(run.conn, "team.version_lag") == 2
+
+
+def test_people_list_hides_seed_and_toggle_writes_one_row(run):
+    seed = run.conn.execute("SELECT id FROM user WHERE kind='person' AND github_login=''").fetchone()["id"]
+    me = run.login(run.alice)
+    _, _, text = me.get("/people")
+    assert "alice" in text and "bob" in text
+    assert f'name="id" value="{seed}"' not in text
+    n = len(run.journal())
+    assert me.post("/people/toggle", {"id": str(run.bob), "off": "1"})[0] == 303
+    data, fields = _one_row(run, n, "person", "bob")
+    assert data == {"login": "bob", "name": "bob", "disabled": 1} and fields == ["disabled"]
+    n = len(run.journal())
+    assert me.post("/people/toggle", {"id": str(seed), "off": "0"})[0] == 404       # 씨앗 행은 켤 수도 없다
+    assert len(run.journal()) == n
+
+
+def test_people_add_writes_one_row_and_rejects_bad(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    assert me.post("/people/add", {"login": "carol", "name": "캐럴"})[0] == 303
+    data, _ = _one_row(run, n, "person", "carol")
+    assert data == {"login": "carol", "name": "캐럴", "disabled": 0}
+    n = len(run.journal())
+    assert me.post("/people/add", {"login": "Carol"})[0] == 400           # 같은 아이디(대소문자 무시)
+    assert me.post("/people/add", {"login": "bad login"})[0] == 400
+    assert len(run.journal()) == n
+
+
+def test_last_person_is_protected(run):
+    me = run.login(run.alice)
+    me.post("/people/toggle", {"id": str(run.bob), "off": "1"})
+    n = len(run.journal())
+    code, _, text = me.post("/people/toggle", {"id": str(run.alice), "off": "1"})
+    assert code == 409 and "하나뿐" in text
+    assert len(run.journal()) == n
+
+
+def test_token_issue_shows_plain_once_and_writes_no_journal(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    code, _, text = me.post("/token/new", {"label": "타워"})
+    assert code == 200
+    rows = run.conn.execute("SELECT id, token_hash FROM conn_token").fetchall()
+    assert len(rows) == 1
+    plain = [w for w in text.replace("'", " ").replace("<", " ").replace(">", " ").split() if w.startswith("wdc_")][0]
+    assert conntoken.token_hash(plain) == rows[0]["token_hash"]
+    assert "~/.watchdog/team-token" in text and "[team]" in text and "watchdog team check" in text
+    _, _, again = me.get("/token")
+    assert plain not in again and rows[0]["token_hash"] not in again and "타워" in again
+    assert me.post("/token/new", {"label": ""})[0] == 400
+    assert me.post("/token/revoke", {"id": str(rows[0]["id"])})[0] == 303
+    assert conntoken.lookup(run.conn, plain) is None
+    bob = run.login(run.bob)
+    assert bob.post("/token/revoke", {"id": str(rows[0]["id"])})[0] == 404       # 남의 것·이미 폐기
+    assert len(run.journal()) == n
+
+
+def test_logout_clears_session(run):
+    me = run.login(run.alice)
+    code, r, _ = me.post("/logout", {})
+    assert code == 303 and r.getheader("Location") == "/login"
+    assert "Max-Age=0" in r.getheader("Set-Cookie")
+    assert me.get("/")[0] == 302
+
+
+def test_login_page_and_error_text(run):
+    code, _, text = run.anon().get("/login?err=not-allowed&next=/people")
+    assert code == 200 and "사람 목록에 없다" in text and "watchdog-server user add" in text
+    assert 'href="/auth/github/start?next=%2Fpeople"' in text
+    code, _, text = run.anon().get("/login?err=<script>")
+    assert code == 200 and "<script>" not in text
+
+
+def test_api_still_needs_bearer_not_cookie(run):
+    """포털 로그인 쿠키는 `/api/v1/` 을 열지 않는다(2.3)."""
+    code, _, text = run.login(run.alice).get("/api/v1/me")
+    assert code == 401 and json.loads(text)["error"] == "no_token"
+
+
+def test_base_path_prefixes_links_and_redirects(tmp_path):
+    r = Running(base="/watchdog")
+    try:
+        me = r.login(r.alice)
+        assert me.get("/watchdog/repos")[0] == 200
+        code, resp, _ = me.post("/watchdog/projects/add", {"key": "team", "name": "팀"})
+        assert code == 303 and resp.getheader("Location") == "/watchdog/projects"
+        code, resp, _ = r.anon().get("/watchdog/token")
+        assert code == 302 and resp.getheader("Location") == "/watchdog/login?next=%2Ftoken"
+    finally:
+        r.close()
+
+
+def test_site_base_path_reaches_every_link_and_form(tmp_path, monkeypatch):
+    """화면의 href·action 은 서버 사이트의 접두(`[console] base_path`)를 단다 — `href()` 한 자리를 지난다."""
+    import re
+    p = tmp_path / "s.toml"
+    p.write_text('[console]\nbase_path = "/watchdog"\n', encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(p))
+    sitecfg.reset_for_tests()
+    r = Running(base="/watchdog")
+    try:
+        me = r.login(r.alice)
+        me.post("/watchdog/projects/add", {"key": "team", "name": "팀"})
+        for path in SCREENS:
+            code, _, text = me.get("/watchdog" + path)
+            assert code == 200, path
+            addrs = re.findall(r'(?:href|action)="([^"]*)"', text)
+            assert addrs and all(a.startswith("/watchdog/") for a in addrs), (path, addrs)
+        code, _, text = r.anon().get("/watchdog/login")
+        assert 'href="/watchdog/auth/github/start"' in text
+    finally:
+        r.close()
+
+
+# ── 가짜 GitHub 로그인으로 들어가는 길 ─────────────────────────────────
+
+@pytest.fixture
+def fake_site(tmp_path, monkeypatch):
+    p = tmp_path / "server-site.toml"
+    p.write_text('[console]\nbind = "127.0.0.1"\nurl = "http://127.0.0.1:18098"\ncookie_secure = false\n',
+                 encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(p))
+    sitecfg.reset_for_tests()
+    monkeypatch.setenv("WATCHDOG_GITHUB_FAKE", "1")
+    monkeypatch.setattr(config, "CONSOLE_BIND", "127.0.0.1")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", "http://127.0.0.1:18098")
+    monkeypatch.setattr(config, "COOKIE_SECURE", False)
+    assert webauth.fake_problem() == ""
+
+
+def _cookie(resp, name):
+    for k, v in resp.getheaders():
+        if k.lower() == "set-cookie" and v.startswith(name + "="):
+            return v.split(";", 1)[0]
+    return ""
+
+
+def test_fake_github_login_reaches_the_portal(run, fake_site):
+    people_srv.add(run.conn, webauth.FAKE_GITHUB_USER["login"])
+    anon = run.anon()
+    code, r, _ = anon.get("/auth/github/start?next=%2Fpeople")
+    assert code == 302
+    loc = r.getheader("Location")
+    assert loc.startswith("/auth/github/callback?code=fake&state=")          # GitHub 를 거치지 않는다
+    oauth = _cookie(r, webauth.OAUTH_COOKIE)
+    code, r, _ = Client(run.port, oauth).get(loc)
+    assert code == 302 and r.getheader("Location") == "/people"
+    sess = _cookie(r, webauth.COOKIE)
+    assert sess
+    code, _, text = Client(run.port, sess).get("/people")
+    assert code == 200 and "tester" in text
+    # state 가 다르면 403 — 대조는 진짜 길 그대로
+    code, _, _ = Client(run.port, oauth).get("/auth/github/callback?code=fake&state=WRONG")
+    assert code == 403
+
+
+def test_fake_login_rejects_unlisted_account(run, fake_site):
+    code, r, _ = run.anon().get("/auth/github/start")
+    code, r, _ = Client(run.port, _cookie(r, webauth.OAUTH_COOKIE)).get(r.getheader("Location"))
+    assert code == 302 and r.getheader("Location") == "/login?err=not-allowed"
+
+
+def test_without_fake_switch_start_goes_to_github(run, monkeypatch, tmp_path):
+    monkeypatch.delenv("WATCHDOG_GITHUB_FAKE", raising=False)
+    p = tmp_path / "s.toml"
+    p.write_text('[auth.github]\nclient_id = "Iv1.abc"\n', encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(p))
+    sitecfg.reset_for_tests()
+    code, r, _ = run.anon().get("/auth/github/start")
+    assert code == 302 and r.getheader("Location").startswith(webauth.AUTHORIZE_URL)
+    p.write_text("", encoding="utf-8")
+    sitecfg.reset_for_tests()
+    code, r, _ = run.anon().get("/auth/github/start")
+    assert code == 302 and r.getheader("Location") == "/login?err=github"

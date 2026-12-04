@@ -74,20 +74,6 @@ def test_talklist_js_is_loaded_on_the_face(page):
     assert ui.TALKLIST_JS in h
 
 
-def test_team_mode_has_no_button(monkeypatch):
-    import commits
-    import sessionchat
-    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
-    monkeypatch.setattr(sessionchat, "_team", lambda: True)
-    conn = tracker.connect()
-    iid = tracker.create(conn, "팀 모드", size="S")
-    conn.commit()
-    _code, h = talkview.render_page("tok", iid, agents={}, registry=None, ttyd="")
-    assert 'class="btn ghost tk-tl"' not in h and 'class="tk-tlp"' not in h and 'id="tk-tl"' not in h
-    assert ">forum<" not in h[h.index("<header"):h.index("</header>")]
-    assert ui.TALKLIST_JS not in h
-
-
 def test_panel_js_contract():
     js = ui.TALKLIST_JS
     for s in ("button.tk-tl", "aria-expanded", "aria-current", "esqSheet", "Escape", "pointerdown"):

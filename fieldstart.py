@@ -8,7 +8,7 @@
   열린 기술지원 이슈가 있으면 새로 만들지 않는다 — 산 세션까지 있으면 띄우지도 않고 그 세션을 알려 준다.
 - 본문은 `prompts/field-support.md` 를 채운 것이다(정본은 이슈 #1896 본문).
 - 발사는 사람 발사의 알맹이(`issues._launch_core`)를 그대로 쓴다 — 조사만·opus·high·상한 90·알림·권한 생략.
-  산 세션 가드(`sessguard.check_start`, 팀 모드는 `issues.launch_blocked`)를 지난 뒤다. 프리플라이트 확인 화면은
+  산 세션 가드(`sessguard.check_start`)를 지난 뒤다. 프리플라이트 확인 화면은
   건너뛴다 — 사람이 누른 단추·명령 자체가 확인이다.
 - 뜨면 관제소가 살려 둠을 켠다(`issues._keep_session`) — 세션이 첫 턴에 스스로 켜던 단계를 걷었다.
 
@@ -127,10 +127,7 @@ def recent_sites(conn, limit=RECENT_SITES):
 
 
 def _guard(conn, iid):
-    """(띄워도 되나, 산 세션 bg, 사유) — 개인 모드는 `sessguard.check_start`, 팀 모드는 `issues.launch_blocked`."""
-    if config.is_team():
-        why = issues.launch_blocked(conn, iid)
-        return (not why), "", why or ""
+    """(띄워도 되나, 산 세션 bg, 사유) — `sessguard.check_start`."""
     v = sessguard.check_start(conn, iid)
     if v.ok:
         return True, "", ""
@@ -190,8 +187,7 @@ def _start_locked(conn, site, date, launch, guard):
                 # 산 세션이 있다 — 띄우지 않되 살려 둠은 다시 켠다(멱등). 첫 발사 때 못 켰거나 손으로 띄운 세션이면
                 # 「살아 있다」고 답한 뒤 배치 정리가 멈춘다(머지 전 리뷰 Minor).
                 out.update(existing=True, bg=live_bg)
-                if not config.is_team():
-                    _keep(conn, row["id"], live_bg, out)
+                _keep(conn, row["id"], live_bg, out)
                 return out
             return {**out, "refused": True, "reason": why}
     else:
@@ -208,10 +204,6 @@ def _start_locked(conn, site, date, launch, guard):
         # 떠 있을 수도 있으면 세션 id 를 싣는다 — 기록이 없어 가드가 못 보니, 다시 누르면 중복이다.
         return {**out, key: True, "reason": res.reason, "maybe": res.maybe, "bg": res.bg or ""}
     out.update(launched=True, bg=res.bg)
-    if not res.bg:
-        # 팀 모드 — 실행기에 넣기만 했다. 뜬 세션 id 를 아직 몰라 살려 둠을 켤 수 없다.
-        out["note"] ="실행기에 넣었다 — 세션 id 를 아직 몰라 살려 둠을 켜지 못했다"
-        return out
     if _keep(conn, iid, res.bg, out):
         tracker.add_log(conn, iid, f"{LOG_HEAD} 세션 {res.bg} — 살려 둠 켬")
     else:

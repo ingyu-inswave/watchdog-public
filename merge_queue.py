@@ -33,7 +33,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.parse
 
 import batch
 import cache
@@ -56,7 +55,6 @@ import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — ses
 import textlinks
 import tracker
 import ui
-import work
 from config import OPS_SVC_BASE
 
 
@@ -100,12 +98,7 @@ def run(rid):
     락을 잡지 않는다 — Linux flock 은 같은 프로세스라도 파일서술자가
     다르면 서로 독립으로 경합해(실측: task-5-report.md round-2), `process`
     가 제 락을 또 잡으면 이미 락을 쥔 `drain` 호출 안에서 매번 즉시
-    실패한다.
-
-    **팀 모드는 콘솔 머신에서 머지하지 않는다**(이슈 #1161, preflight F10) — approved 요청이면 자동 등록과 같은 길
-    (`merge_worker.enqueue_team_local`)로 그 요청 실행기의 `merge_local` 일을 넣고, 아니면 거절한다."""
-    if config.is_team():
-        return _run_team(rid)
+    실패한다."""
     # 행을 먼저 읽는다 — 락이 저장소마다라(이슈 #1538) 어느 락을 잡을지가 그 행의 저장소다. 읽은 뒤 잡기 전의
     # 상태 변화는 `process` 입구 문턱이 다시 거른다(그 행을 다시 읽는다).
     conn = tracker.connect()
@@ -127,24 +120,6 @@ def run(rid):
         return ok, summary
     finally:
         lock.close()
-
-
-def _run_team(rid):
-    """팀 모드 `run` — (넣었나, 한 줄). 머지는 그 요청 실행기가 한다."""
-    conn = tracker.connect()
-    try:
-        row = tracker.merge_req(conn, rid)
-        if row is None:
-            return False, "없는 요청이다"
-        if row["state"] != "approved":
-            return False, (f'팀 모드에서는 실행기가 머지한다 — approved 요청만 실행기로 넣는다'
-                           f'(지금 {row["state"]})')
-        got = merge_worker.enqueue_team_local(conn, rid)
-    finally:
-        conn.close()
-    if not got:
-        return False, "실행기로 넣지 못했다 — 이미 넣은 일이 있거나, 그 개인 큐가 섰거나, 실행기가 폐기됐다"
-    return True, f'실행기 {row["executor"]} 의 merge_local 일 #{got[0]} 로 넣었다'
 
 
 # `spawn_worker` 가 자식에게 넘길 환경변수 접두. **콘솔의 환경을 그대로
@@ -347,8 +322,6 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
     안 오면 기본 저장소(EdgeSquare)라 옛 호출부는 그대로 돈다. **그 저장소에 브랜치가 없으면(`branch_state`
     「없다」) 행·로그·알림 없이 400 이다** — 다른 등록 저장소에 있으면 그 키를 안내한다. 못 쟀으면 지금처럼 등록한다.
 
-    팀 모드는 `_handle_request_team` 이다 — 요청을 돌릴 실행기를 고른다.
-
     **등록 전에 대기열 충돌을 예측한다**(이슈 #1539, `merge_predict`) — 같은 저장소의 앞선 열린 요청을 큐 순서로
     쌓은 위에 이 브랜치를 얹어 본다. 충돌이 예측되면 행을 만들지 않고 409 로 상대와 파일, 고를 길(`--wait`·
     `--anyway`)을 돌려준다 — 워커 차례에 지고 수리 세션이 지금 base 에만 맞춰 풀면 앞선 요청이 착지한 뒤 또 진다
@@ -357,19 +330,13 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
 
     `pan` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779, `--pan`) — 1 이상 정수 글자만 받고(그 밖 400), 이슈
     본문 장부에 그 판이 없으면 409 다. 착지하면 머지 워커가 그 판에 끝남을 적는다. 없이 온 요청은 같은 (이슈, 브랜치)
-    의 가장 최근 행이 실패이고 판 번호가 있으면 그 번호를 물려받는다(수리 세션의 재등록). 팀 모드도 같다(이슈 #2078) —
-    팀 모드의 「착지」는 개인 큐 머지(개인 develop)이고, `wait:merge` 재개도 그때 돈다(#1161 설계 9.1·Y20)."""
+    의 가장 최근 행이 실패이고 판 번호가 있으면 그 번호를 물려받는다(수리 세션의 재등록)."""
     mode = mode or ""
     if mode not in REQUEST_MODES:
         return 400, f"모르는 mode 다: {mode} — check · anyway · wait 중 하나거나 비워라"
     pan = pan or ""
     if pan and not (re.fullmatch(PAN_RE, pan) and int(pan) >= 1):     # 자리 상한이 먼저다 — 긴 글자의 int() 는 ValueError
         return 400, f"판 번호는 1 이상 정수다(6자리까지): {pan[:20]!r}"
-    if config.is_team():
-        if mode in ("check", "wait"):
-            # 팀 모드 등록은 충돌 예측 판 밖이다 — 예측 없이 「예측만」·「대기」를 받으면 check 가 등록해 버린다.
-            return 400, "팀 모드 등록은 충돌 예측을 하지 않는다 — --check·--wait 는 개인 콘솔에서만 쓴다"
-        return _handle_request_team(iid, branch, green, repo, pan)
     repo = repo or config.MERGE_REPO_DEFAULT
     spec = config.merge_repo(repo)
     if spec is None:
@@ -497,7 +464,8 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
     """충돌이 예측된 등록(이슈 #1539) — 행을 만들지 않는다. (코드, 글).
 
     `wait` 이고 다른 이슈의 상대가 있으면 이 이슈가 그 상대 이슈를 선행으로 기다리게 하고 `wait:merge` 를 단다 —
-    상대가 머지되면 워커의 머지 재개(`batch.resume_on_merge`)가 이 이슈 세션을 다시 띄운다. 그 세션이 할 일은 발사
+    상대가 머지되면 워커의 머지 재개(`batch.resume_on_merge`)가 이 이슈를 깨운다 — 산 세션이면 그 세션에 글을 넣고(이슈 #2371),
+    없으면 세션을 다시 띄운다. 새로 뜬 세션이 할 일은 발사
     프롬프트의 로그 창에 실리는 `[머지 충돌 예측 — 대기]` 줄이 말한다. 나머지는 로그 한 줄 + 409 다 — 로그를 남기는
     이유는 같다: 이 응답을 받은 세션이 끝난 뒤 다음에 뜨는 세션이 왜 등록이 안 됐는지 읽어야 한다.
 
@@ -543,7 +511,7 @@ def _halt_line(conn, repo):
     """그 저장소 큐가 서 있으면 정지 사유와 정지를 건 이슈 한 줄(끝 줄바꿈 포함), 아니면 빈 글(이슈 #1860).
 
     `--check`·`--wait` 응답 끝에 붙는다 — 정지를 건 이슈가 다른 이슈여도 낸다. 누가 세웠는지 모르는 정지(meta 없는 옛
-    정지·팀 모드)는 「모름」 이다."""
+    정지)는 「모름」 이다."""
     reason = merge_worker._halt_reason(conn, repo)
     if not reason:
         return ""
@@ -584,7 +552,7 @@ def _track_kind(conn, iid, row):
 
 
 def _request_tail(base, iid=None, track=""):
-    """등록 응답의 꼬리 — 개인 모드와 팀 모드가 같이 쓴다. `base` 는 그 저장소의 base(리포트 범위 안내).
+    """등록 응답의 꼬리. `base` 는 그 저장소의 base(리포트 범위 안내).
     `track` 은 `_track_kind` 의 갈래다 — 판 장부·합격선 이슈는 같은 이슈의 다음 회차로 넘긴다(이슈 #2006)."""
     # **등록이 곧 인계다 — 머지 완료를 기다리지 마라**(2026-08-28 사용자 확정,
     # #212 세션). 이 응답은 세션이 손을 떼기 직전에 읽는 마지막 문장이라, 남은
@@ -647,98 +615,6 @@ def _request_tail(base, iid=None, track=""):
             "[머지 완료] 커밋으로 --range '<머지커밋>^..<머지커밋>'). "
             "절차 전문은 watchdog:session-report 스킬" + gone)
 
-
-def _request_executor(conn, principal):
-    """팀 모드 등록의 실행기 행 — 세션 토큰이면 그 세션의 실행기, 사람이면 그 사람의 기본 실행기(하위 설계 4 의 7.1).
-    없으면 None."""
-    import people   # 지연 import — 개인 모드 화면은 사람 모듈을 안 싣는다
-    want = ""
-    if getattr(principal, "via", "") == "session":
-        want = getattr(principal, "executor_id", "")
-    elif getattr(principal, "user_id", None) is not None:
-        row = people.get(conn, principal.user_id)
-        want = row["default_executor"] if row is not None else ""
-    return people.executor_get(conn, want) if want else None
-
-
-def _handle_request_team(iid, branch, green, repo, pan=""):
-    """팀 모드 `POST /issues/<id>/merge-request` — 요청을 그 실행기의 개인 큐에 올린다(하위 설계 4 의 7.1·8.1).
-
-    `pan` 은 개인 모드와 같은 판 번호다(이슈 #2078, `_request_pan`) — 행에 적어 두면 개인 큐 머지 결과를 콘솔이
-    적는 자리(`merge_worker._replay` 의 resume → `_resume_waiters`)가 그 판에 끝남을 쓰고 같은 이슈를 깨운다. 팀 큐
-    착지(origin push)를 기다리지 않는 것은 `wait:merge` 재개와 같은 자리에 맞춘 것이다(#1161 설계 9.1·Y20).
-
-    실행기는 `_request_executor`, 권한은 `people.can_personal_queue(…, "request")`(세션 토큰은 그 세션의 실행기만).
-    저장소는 콘솔 등록 표의 켜진 행이다 — 콘솔 머신에 체크아웃이 없어도 된다(머지는 그 실행기가 한다). 자동 처리와
-    정지는 그 실행기의 키(`merge_worker.auto_key`·`halt_key`)다. 자동이고 서 있지 않으면 곧장 `merge_local` 일을
-    넣는다(`merge_worker.enqueue_team_local`) — 개인 모드의 `spawn_worker` 자리다."""
-    import auth
-    import people
-    import repos
-    principal = auth.current()
-    repo = repo or config.MERGE_REPO_DEFAULT
-    try:
-        conn = tracker.connect()
-        try:
-            reg = repos.get(conn, repo)
-            if reg is None or not reg["enabled"]:
-                return 400, (f"모르는 저장소다: {repo} — 팀 콘솔 등록 표에 켜진 저장소가 아니다")
-            ex = _request_executor(conn, principal)
-            if ex is None:
-                return 400, ("이 요청을 돌릴 실행기가 없다 — 세션 토큰의 실행기나 사람의 기본 실행기가 "
-                             "있어야 한다")
-            ex_name = ex["name"] or ex["id"]
-            if not people.can_personal_queue(principal, ex, "request"):
-                return 403, f"그 실행기({ex_name})의 개인 큐에 요청할 수 없다"
-            row = tracker.get(conn, iid)
-            if row is None:
-                return 404, f"없는 이슈다: #{iid}"
-            title = row["title"]
-            track = _track_kind(conn, iid, row)
-            pan_k, inherited = _request_pan(conn, row, branch, pan)
-            if pan_k is None:
-                return 409, f"판 장부에 판 {int(pan)} 가 없다 — 장부를 먼저 등록하라"
-            green = " ".join((green or "").split())
-            rid = tracker.merge_req_create(conn, iid, branch, green, repo=repo, executor=ex["id"],
-                                           requested_by=principal.user_id, pan=pan_k)
-            if rid is None:
-                return 400, (
-                    "등록하지 못했다 — 브랜치 형식(-로 시작 금지)·"
-                    f'{reg["base"]} 과 동일·빈 --green(검증 증적 필수)·같은 '
-                    "저장소 같은 브랜치의 대기 중복 중 하나다")
-            auto = tracker.setting_get(conn, merge_worker.auto_key(ex["id"]), "1") == "1"
-            halted = tracker.setting_get(conn, merge_worker.halt_key(repo, ex["id"]), "")
-            if auto:
-                tracker.merge_req_mark(conn, rid, "approved", "자동 처리 대기")
-            label = reg["label"] or repo
-            tracker.add_log(conn, iid,
-                            f"[머지 대기] 큐 {rid} {label} {branch} — 실행기 {ex_name} — "
-                            f"초록: {green[:120]}{inherited}")
-            if auto and not halted:
-                merge_worker.enqueue_team_local(conn, rid)
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return 500, f"저장하지 못했다: {e}"
-    head = (f"merge-request 등록 — 큐 {rid} · {OPS_SVC_BASE}/merge\n"
-            f"저장소: {label}\n실행기: {ex_name}\n")
-    tail = _request_tail(reg["base"], iid=iid, track=track)
-    note = "개인 develop 에 머지되면 제출(팀 큐)로 origin 에 올라간다."
-    try:
-        notify.emit("merge", f"🔀 머지 대기: #{iid} {title}",
-                    body=f"{branch} — 초록: {green[:200]}",
-                    url=f"{OPS_SVC_BASE}/merge", issue_id=iid,
-                    tags=["twisted_rightwards_arrows"])
-    except Exception:  # noqa: BLE001
-        pass
-    if auto and halted:
-        return 200, (head +
-                     f"⛔ 다만 이 실행기의 개인 큐가 지금 정지 상태다({halted[:120]}) — "
-                     "주인이 /merge 에서 해제해야 밀린다. 바로 처리되지 않으니 기다리지 마라" + tail)
-    if auto:
-        return 200, (head + "자동 처리가 켜져 있다. 그 실행기가 순서대로 밀고 곧 처리한다 — "
-                     f"결과는 이슈 로그에 남는다. {note}" + tail)
-    return 200, (head + f"승인 대기 모드다. 사람이 /merge 에서 승인하면 그 실행기가 민다. {note}" + tail)
 
 # ── 화면(/merge) ────────────────────────────────────────────────────────
 
@@ -870,7 +746,7 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
     「배포됨」·「배포 전」 알약을 단다. None 이면(배포 안 하는 저장소, 표 없음, 저장소에 없는 sha) 안 단다.
 
     `lane_pos`: approved 행(보류 행도)의 줄 안 차례(`lane_positions`, 이슈 #2362) — 「줄 n째」 알약을 달고, 2째부터는
-    대기 줄에 「다음 차례로」 단추를 낸다. None 이면(팀 모드 카드·approved 밖) 둘 다 없다. 당긴 행은 큐에 서 있는
+    대기 줄에 「다음 차례로」 단추를 낸다. None 이면(approved 밖) 둘 다 없다. 당긴 행은 큐에 서 있는
     동안 「당김 · 누가 · n분 전」 알약이 붙는다(`_bump_mark`, `now` 는 그 시각의 기준)."""
     kind, label = _STATE_PILL.get(r["state"], ("idle", r["state"]))
     ic = ""
@@ -1121,9 +997,7 @@ def handle_kick(rid, _form):
 #
 # 자동 차례(approved) 요청 하나를 그 저장소 줄의 다음 차례로 당긴다. 순서의 정본은 `merge_request.bump`
 # (`tracker.merge_req_bump`·`merge_lane_key`)이고, 여기는 화면·API 두 입구가 나눠 쓰는 한 자리(`bump`)와 이슈 로그다.
-# 순서만 바꾸므로 워커를 깨우지 않는다. 팀 모드는 이번 판 밖이라 두 입구가 409 로 거절한다 — 팀 모드의 줄은 저장소가
-# 아니라 실행기이고 일(`work`)의 정렬을 고쳐야 맞는다(설계 `specs/2026-12-04-merge-bump-2362-design.md` 「팀 모드」).
-TEAM_BUMP_REFUSAL = "팀 모드 당기기는 아직 없다"
+# 순서만 바꾸므로 워커를 깨우지 않는다.
 BUMP_TIP = "이 줄의 다음 차례로 당긴다 — 도는 중인 머지는 끊지 않는다. 밀린 요청의 이슈에 한 줄 남는다"
 
 
@@ -1142,21 +1016,12 @@ def lane_positions(rows):
 
 
 def _bump_who():
-    """「누가」 — CLI(`X-Watchdog-Src: cli:<이름>`)면 세션 id8(`세션 abcd1234`)이나 `cli:<이름>`, 그 밖(화면)은 개인
-    모드면 「사람」, 팀 모드면 로그인한 사람 이름(`_who_label`)이다. 출처는 콘솔이 요청마다 심은 값(`tracker.src_planted`)을
-    읽는다."""
+    """「누가」 — CLI(`X-Watchdog-Src: cli:<이름>`)면 세션 id8(`세션 abcd1234`)이나 `cli:<이름>`, 그 밖(화면)은
+    「사람」이다. 출처는 콘솔이 요청마다 심은 값(`tracker.src_planted`)을 읽는다."""
     kind, detail, session = tracker.src_planted()
     if kind == "cli":
         return f"세션 {session}" if session else f"cli:{detail}"
-    if not config.is_team():
-        return "사람"
-    import auth
-    principal = auth.current()
-    conn = tracker.connect()
-    try:
-        return _who_label(conn, principal)
-    finally:
-        conn.close()
+    return "사람"
 
 
 def _bump_logs(conn, row, passed, by):
@@ -1196,9 +1061,7 @@ def _bump_refusal(res):
 
 
 def handle_bump(rid, _form):
-    """`POST /merge/<id>/bump` — 화면 단추. 성공(이미 다음 차례 포함)은 그 행으로 302, 못 당기면 알림 화면, 팀 모드는 409."""
-    if config.is_team():
-        return _team_refuse(409, "당기지 못했다", TEAM_BUMP_REFUSAL)
+    """`POST /merge/<id>/bump` — 화면 단추. 성공(이미 다음 차례 포함)은 그 행으로 302, 못 당기면 알림 화면."""
     try:
         res = bump(rid, _bump_who())
     except sqlite3.Error as e:
@@ -1213,9 +1076,7 @@ def handle_bump(rid, _form):
 
 def handle_bump_api(rid):
     """`POST /api/merge/<id>/bump`(`bin/merge-bump`) → (code, json). 200 당김·이미 다음 차례, 404 없는 요청, 409 approved
-    밖·팀 모드. 응답의 `passed` 는 지나간 요청(줄 차례 순)이다."""
-    if config.is_team():
-        return _api_json(409, {"ok": False, "error": TEAM_BUMP_REFUSAL})
+    밖. 응답의 `passed` 는 지나간 요청(줄 차례 순)이다."""
     try:
         res = bump(rid, _bump_who())
     except sqlite3.Error as e:
@@ -1299,7 +1160,7 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
     분 ④ `repair_idle` — 같은 세션이 살아 있으나 쉬는 중(status `idle`), `mins` 는 쉰 지 분 ⑤ `repair_held` — 산 세션이
     있어 수리 발사가 보류됨(`held_ids` 에 이 id) ⑥ `failed`.
 
-    `live_rows` 가 None 이면(레지스트리를 못 읽었다·팀 모드) ③④를 건너뛴다 — 틀려도 덜 말하는 쪽으로 틀린다. 산 세션을
+    `live_rows` 가 None 이면(레지스트리를 못 읽었다) ③④를 건너뛴다 — 틀려도 덜 말하는 쪽으로 틀린다. 산 세션을
     맞추는 규칙은 `sessguard.live_bound`·`issues.reg_status` 와 같다(bg 또는 sid). `superseded`·`later` 는 화면이 한 번
     만든 것을 넘기는 자리다 — 안 주면 `rows` 로 만든다."""
     if r.get("state") != "failed":
@@ -1342,8 +1203,8 @@ def repair_inputs(conn, rows, superseded=None):
     """`repair_state` 의 재료 → (수리 세션 행, 산 세션 목록 | None, 보류 중인 큐 번호) — 화면 한 장에 한 번.
 
     물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-11-06: 실패 86건 가운데 85건이 해소됨) — 그런 행이 없으면
-    DB 도 레지스트리도 안 읽는다. 레지스트리는 수리 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`) 또는 팀
-    모드면 None 이다. 보류는 `merge_worker._held`(큐 번호로 `[머지 수리 보류]` 줄을 잇고 뒤의 `[머지 수리 재개]` 를 본다)."""
+    DB 도 레지스트리도 안 읽는다. 레지스트리는 수리 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`)
+    None 이다. 보류는 `merge_worker._held`(큐 번호로 `[머지 수리 보류]` 줄을 잇고 뒤의 `[머지 수리 재개]` 를 본다)."""
     sup = superseded or superseded_fn(rows)
     later = later_req_map(rows)
     cand = [r for r in rows if r["state"] == "failed" and not sup(r)
@@ -1353,7 +1214,7 @@ def repair_inputs(conn, rows, superseded=None):
     sess = [s for iid in dict.fromkeys(int(r["issue_id"]) for r in cand)
             for s in tracker.sessions_for(conn, iid) if s.get("origin") == "repair"]
     live = None
-    if sess and not config.is_team():
+    if sess:
         try:
             live = sessguard.registry_rows()
         except sessguard.RegistryError:
@@ -2215,8 +2076,6 @@ def open_failures(rows, *, in_base=None):
 
 
 def render_page(token, pushed=False, raced=False, show_all=False):
-    if config.is_team():
-        return _render_team_page(token)      # 두 칸(하위 설계 4 의 8.3) — 개인 화면은 아래 그대로다
     try:
         conn = tracker.connect()
         try:
@@ -2388,8 +2247,7 @@ def handle_run(rid, _form):
 
 def handle_cancel(rid, _form):
     """waiting(승인 전)·approved(워커가 아직 안 집음) 둘 다 취소 가능 —
-    running 은 이미 워커가 락을 쥐고 있어 취소 대상이 아니다. 팀 모드는 approved 요청의 일이 이미 실행기에 나갔으면
-    (`leased`·`started`) 취소하지 않는다.
+    running 은 이미 워커가 락을 쥐고 있어 취소 대상이 아니다.
 
     **쓰기는 조건부다**(최종 리뷰 C7 — Task 10 deferred 승격). 읽고 나서
     무조건 쓰면 그 사이에 워커가 같은 행을 집어(`merge_req_claim` 이
@@ -2403,10 +2261,8 @@ def handle_cancel(rid, _form):
         conn = tracker.connect()
         try:
             row = tracker.merge_req(conn, rid)
-            # 팀 모드는 아직 실행기에 안 나간(queued) 일도 함께 취소한다(`merge_worker.cancel_team_local`).
-            cancel = merge_worker.cancel_team_local if config.is_team() else tracker.merge_req_cancel
             canceled = (row is not None
-                        and cancel(conn, rid, "사람이 취소"))
+                        and tracker.merge_req_cancel(conn, rid, "사람이 취소"))
             if not canceled:
                 now = (tracker.merge_req(conn, rid) or {}).get("state", "없음")
                 return 200, ui.page(
@@ -2451,9 +2307,6 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
     `flow.back_loc` 의 고정 값뿐이다. 거절 화면의 「돌아가기」도 같은 곳을 가리키되 토스트 표식(`?nx=`)은 뗀다 —
     두 번 누름·두 탭으로 거절된 재시도가 「머지 큐에 다시 올렸다」를 띄우면 안 된다.
 
-    팀 모드는 워커를 깨우지 않고 approved 가 된 그 요청을 그 실행기의 `merge_local` 일로 넣는다
-    (`merge_worker.enqueue_team_local`, preflight F10 — 콘솔 머신에서 머지하지 않는다).
-
     `clear_bump` 는 전이와 같은 조건부 UPDATE 에서 당김(이슈 #2362)을 지운다(`tracker.merge_req_mark_if`) — 재시도 몫."""
     import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
     back = flow.back_loc(form or {}) or "/merge"
@@ -2480,14 +2333,12 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
                 tracker.add_log(conn, row["issue_id"],
                                 log_line(row) if callable(log_line)
                                 else log_line)
-            if wake and config.is_team():
-                merge_worker.enqueue_team_local(conn, rid)
         finally:
             conn.close()
     except sqlite3.Error as e:
         return 500, ui.page("머지 큐", ui.alert(err_title, str(e), ""),
                             active="/merge"), ""
-    if wake and not config.is_team():
+    if wake:
         try:
             spawn_worker(_repo_of(row))
         except Exception:  # noqa: BLE001
@@ -2573,13 +2424,7 @@ def handle_uncertain_clear(rid, _form):
 
     죽은 워커가 남긴 머지를 워커가 재지 못해(메인 체크아웃에 끝나지 않은 머지 등) 그 저장소 큐가 서
     있을 때, 사람이 체크아웃을 본 뒤 푼다. 풀면 그 요청은 `failed` 이고 워커를 깨운다 — 정지 해제
-    (`handle_resume`)와 같은 이유로, 같은 저장소의 다음 요청이 다음 timer tick 까지 서 있지 않게.
-
-    팀 모드는 그 요청의 확인 불가 `merge_local` 일을 팀 큐와 같은 풀기(`team_queue.clear_uncertain`, 룰링 T11a)로
-    넘긴다 — 머지는 실행기 머신에서 돌았으니 콘솔 머신 체크아웃을 재지 않는다. 대상 검사(그 요청 실행기의 주인)는
-    콘솔이 했다(`request_action_allowed`)."""
-    if config.is_team():
-        return _uncertain_clear_team(rid)
+    (`handle_resume`)와 같은 이유로, 같은 저장소의 다음 요청이 다음 timer tick 까지 서 있지 않게."""
     try:
         conn = tracker.connect()
         try:
@@ -2602,27 +2447,7 @@ def handle_uncertain_clear(rid, _form):
     return 200, "", "/merge"
 
 
-def _uncertain_clear_team(rid):
-    import auth
-    import team_queue
-    conn = tracker.connect()
-    try:
-        row = tracker.merge_req(conn, rid)
-        wid = None
-        if row is not None:
-            for w in work.open_rows(conn, "merge_local", executor_id=row.get("executor") or ""):
-                if w["id"] == row.get("work_id") or w["payload"].get("request") == rid:
-                    wid = w["id"]
-                    break
-        ok = wid is not None and team_queue.clear_uncertain(conn, wid, _who_label(conn, auth.current()))
-    finally:
-        conn.close()
-    if not ok:
-        return _team_refuse(200, "확인 불가를 못 풀었다", "확인 불가 상태가 아니다")
-    return 200, "", "/merge"
-
-
-def handle_resume(_form, repo="", executor=""):
+def handle_resume(_form, repo=""):
     """정지 해제 — 사람이 원인을 본 뒤 **그 저장소의** 큐를 다시 돌린다.
     `POST /merge/resume?repo=<key>` — 경로 이름은 종전 그대로다.
 
@@ -2633,18 +2458,9 @@ def handle_resume(_form, repo="", executor=""):
     **목록 밖 키는 지우지 않고 거절한다**(#170): 오타 하나로 엉뚱한 설정 키를
     비우면 화면엔 아무 변화가 없고, 정작 원인을 본 저장소의 정지는 그대로
     남는다 — "풀었는데 안 돈다" 가 된다. 인자가 틀린 것이라 상태 경합 거절
-    (200 + 안내)과 달리 400 이다.
-
-    **팀 모드는 그 실행기의 개인 큐 정지만 푼다**(결정 T3a) — `executor` 는 콘솔이 권한 검사에서 고른 실행기
-    (`console.personal_queue_executor`)이고 키는 `merge.halted.<실행기 id>.<저장소>` 다. 콘솔 전체 키는 건드리지
-    않는다. 저장소는 콘솔 등록 표로 잰다(콘솔 머신에 체크아웃이 없어도 된다). 풀면 워커 대신 그 실행기의 approved
-    요청을 `merge_local` 일로 넣는다."""
+    (200 + 안내)과 달리 400 이다."""
     repo = repo or config.MERGE_REPO_DEFAULT
-    team = config.is_team()
-    if team and not executor:
-        return 400, ui.page("머지 큐", ui.alert("정지를 못 풀었다", "어느 실행기의 개인 큐인지 모른다", ""),
-                            active="/merge"), ""
-    if not _repo_known(repo, team):
+    if config.merge_repo(repo) is None:
         return 400, ui.page(
             "머지 큐", ui.alert("정지를 못 풀었다", f"모르는 저장소다: {repo}",
                               f"등록된 키는 {_repo_keys_text()} 다")
@@ -2652,48 +2468,23 @@ def handle_resume(_form, repo="", executor=""):
     try:
         conn = tracker.connect()
         try:
-            tracker.setting_set(conn, merge_worker.halt_key(repo, executor or None), "")
-            if not team:
-                # 정지를 건 이슈의 기록도 함께 비운다(이슈 #1527) — 남기면 다음 빨강이 사람이 푼 정지까지 이어 센다
-                tracker.setting_set(conn, merge_worker.halt_meta_key(repo), "")
-            if team:
-                for (rid,) in conn.execute("SELECT id FROM merge_request WHERE state='approved' AND executor=?"
-                                           " AND repo=? ORDER BY id", (executor, repo)).fetchall():
-                    merge_worker.enqueue_team_local(conn, rid)
+            tracker.setting_set(conn, merge_worker.halt_key(repo), "")
+            # 정지를 건 이슈의 기록도 함께 비운다(이슈 #1527) — 남기면 다음 빨강이 사람이 푼 정지까지 이어 센다
+            tracker.setting_set(conn, merge_worker.halt_meta_key(repo), "")
         finally:
             conn.close()
     except sqlite3.Error as e:
         return 500, ui.page("머지 큐", ui.alert("정지를 못 풀었다", str(e), ""),
                             active="/merge"), ""
-    if not team:
-        try:
-            spawn_worker(repo)
-        except Exception:  # noqa: BLE001
-            pass
+    try:
+        spawn_worker(repo)
+    except Exception:  # noqa: BLE001
+        pass
     return 200, "", "/merge"
 
 
-def _repo_known(repo, team):
-    """정지를 풀 저장소인가 — 개인 모드는 등록 명세(`config.merge_repo`), 팀 모드는 콘솔 등록 표의 행."""
-    if not team:
-        return config.merge_repo(repo) is not None
-    import repos
-    try:
-        conn = tracker.connect()
-        try:
-            return repos.get(conn, repo) is not None
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return False
-
-
 def _strip_queue(conn):
-    """(자동 처리 켜짐, [(저장소 이름, 정지 사유)]) — 보는 사람의 큐다. 팀 모드는 그 사람 실행기의 키(`_viewer_queue_keys`),
-    개인 모드는 콘솔 전체 키(`_halts`)."""
-    if config.is_team():
-        auto, team_halts = _viewer_queue_keys(conn)
-        return auto, [(_repo_label(k), v) for k, v in team_halts.items()]
+    """(자동 처리 켜짐, [(저장소 이름, 정지 사유)]) — 콘솔 전체 키(`_halts`)다."""
     auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
     return auto, [(_repo_label(k), v) for k, v in _halts(conn).items()]
 
@@ -2729,18 +2520,13 @@ def render_strip(token):
     return flow_view.strip(token, auto=auto, halts=halts, counts=counts, pushes=pushes)
 
 
-def handle_auto_toggle(form, executor=""):
-    """자동 처리 토글 — 개인 모드는 콘솔 전체 키 `merge.auto`. **팀 모드는 그 실행기의 키**
-    (`merge_worker.auto_key(executor)`, 결정 T3a) — `executor` 는 콘솔이 권한 검사에서 고른 실행기이고, 없으면
-    아무것도 바꾸지 않는다(멤버가 콘솔 전체 키를 바꾸면 안 된다)."""
+def handle_auto_toggle(form):
+    """자동 처리 토글 — 콘솔 전체 키 `merge.auto`."""
     to = "1" if (form.get("to") or ["1"])[0] == "1" else "0"
-    if config.is_team() and not executor:
-        return 400, ui.page("머지 큐", ui.alert("설정을 못 바꿨다", "어느 실행기의 개인 큐인지 모른다", ""),
-                            active="/merge"), ""
     try:
         conn = tracker.connect()
         try:
-            tracker.setting_set(conn, merge_worker.auto_key(executor or None), to)
+            tracker.setting_set(conn, merge_worker.auto_key(), to)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -3005,8 +2791,8 @@ def _api_json(code, obj):
 
 
 def _api_row(r, superseded, lanepos=None):
-    """API 행 한 건. `lane_pos` 는 approved 행(보류 행도)의 줄 안 차례(`lane_positions` — 전체 행으로 센 값), 그 밖과
-    팀 모드는 None. `held` 는 approved 행이 워커 보류 사유를 달고 있나(`is_held`) — 번호와 따로 읽는다."""
+    """API 행 한 건. `lane_pos` 는 approved 행(보류 행도)의 줄 안 차례(`lane_positions` — 전체 행으로 센 값), 그 밖은
+    None. `held` 는 approved 행이 워커 보류 사유를 달고 있나(`is_held`) — 번호와 따로 읽는다."""
     out = {k: r.get(k) for k in API_ROW_FIELDS}
     out["repo"] = _repo_of(r)
     out["superseded"] = bool(superseded(r))
@@ -3028,10 +2814,7 @@ def lane_counts(rows):
 
 
 def _lane_view(rows):
-    """(줄 차례 사전, 줄별 합계) — API 두 입구가 쓴다. 팀 모드는 (None, None): 팀 모드의 줄은 저장소가 아니라 실행기이고
-    차례는 일(`work`)의 정렬이 정한다(설계 「팀 모드」) — 저장소 줄로 센 번호는 지어낸 차례다."""
-    if config.is_team():
-        return None, None
+    """(줄 차례 사전, 줄별 합계) — API 두 입구가 쓴다."""
     return lane_positions(rows), lane_counts(rows)
 
 
@@ -3040,44 +2823,13 @@ def _read_queue():
     conn = tracker.connect()
     try:
         rows = tracker.merge_reqs(conn)
-        if config.is_team():
-            auto, halts = _viewer_queue_keys(conn)
-        else:
-            auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
-            halts = {k: v for k, v in (
-                (k, tracker.setting_get(conn, merge_worker.halt_key(k), ""))
-                for k in config.MERGE_REPOS) if v}
+        auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+        halts = {k: v for k, v in (
+            (k, tracker.setting_get(conn, merge_worker.halt_key(k), ""))
+            for k in config.MERGE_REPOS) if v}
     finally:
         conn.close()
     return rows, auto, halts
-
-
-def _viewer_executor(conn):
-    """팀 모드에서 지금 보는 사람의 개인 큐 실행기 id — 세션 토큰이면 그 세션의 실행기, 사람이면 기본 실행기, 없으면 빈 값.
-    `/merge/auto`·`/merge/resume` 이 쿼리 없이 올 때 바꾸는 실행기(`console.personal_queue_executor`)와 같은 고르기다."""
-    import auth
-    import people
-    p = auth.current()
-    if getattr(p, "executor_id", "") and getattr(p, "via", "") == "session":
-        return p.executor_id
-    uid = getattr(p, "user_id", None)
-    row = people.get(conn, uid) if uid is not None else None
-    return (row["default_executor"] if row is not None else "") or ""
-
-
-def _viewer_queue_keys(conn):
-    """팀 모드 읽기 쪽(룰링 T15a) — (자동 처리 켜짐, {저장소: 정지 사유}) 를 보는 사람 실행기의 키
-    (`merge_worker.auto_key(실행기)`·`halt_key(저장소, 실행기)`, 결정 T3a)로 읽는다. 작업 흐름 띠의 토글은 쿼리 없이
-    `/merge/auto` 를 치고 콘솔은 그 사람의 기본 실행기 키를 바꾸므로, 읽기가 콘솔 전체 키면 토글이 죽은 것처럼 보인다.
-    실행기가 없으면 기본값(켜짐·정지 없음)이다 — 그 사람은 바꿀 큐가 없다."""
-    import repos
-    eid = _viewer_executor(conn)
-    if not eid:
-        return True, {}
-    auto = tracker.setting_get(conn, merge_worker.auto_key(eid), "1") == "1"
-    halts = {k: v for k, v in ((r["key"], tracker.setting_get(conn, merge_worker.halt_key(r["key"], eid), ""))
-                               for r in repos.rows(conn, enabled_only=True)) if v}
-    return auto, halts
 
 
 def _q1(q, key):
@@ -3098,8 +2850,7 @@ def handle_api_list(q):
     `superseded` 로 센다.
 
     줄 안 차례(이슈 #2362)도 필터 **전** 전체 행으로 센다 — 행의 `lane_pos`(approved 전부, 보류 행도)와 응답의
-    `lane_counts`(저장소별 열린 상태 합계). `--repo` 로 걸러도 번호가 워커가 집는 차례 그대로여야 한다. 팀 모드는
-    둘 다 None 이다 — 팀 모드의 줄은 저장소가 아니라 실행기라 저장소 줄 차례를 지어내지 않는다(`_lane_view`)."""
+    `lane_counts`(저장소별 열린 상태 합계). `--repo` 로 걸러도 번호가 워커가 집는 차례 그대로여야 한다."""
     state = _q1(q, "state")
     allowed = tracker.MERGE_STATES + ("open",)
     if state and state not in allowed:
@@ -3150,535 +2901,3 @@ def handle_api_show(rid):
         if r["id"] == rid:
             return _api_json(200, _api_row(r, superseded_fn(rows), _lane_view(rows)[0]))
     return _api_json(404, {"error": f"없는 머지 요청이다: {rid}"})
-
-
-# ------------------------------------------------ 팀 모드 /merge(팀 콘솔 P5 Task 15)
-#
-# 하위 설계 4 의 8.3 — 두 칸이다. 「내 개인 큐」는 내 실행기마다 한 묶음(개인 develop 줄 「아직 안 올린 머지 · 다음 제출 ·
-# 지금 제출」, 요청 카드, 정지·확인 불가), 「팀 큐」는 저장소마다 머지 실행기 줄과 「오늘 착지 N회」와 제출 줄이다. 남의
-# 개인 큐는 사람마다 한 줄 요약만. 화면과 `GET /api/merge/state` 는 같은 사전(`team_state`)을 읽는다 — 둘이 따로 세면
-# 화면과 CLI 가 갈린다(`superseded_fn` 과 같은 이유). **모양은 evolving-ui 몫이다** — 여기는 기능이 도는 최소 HTML 이고
-# 있는 카드 꼴(`card`·`mq-srow`)만 쓴다. 단추는 8.1 권한대로 보이고 숨으며, 서버는 같은 권한으로 다시 잰다(진입은
-# `TEAM_POST_PERMS`, 대상은 핸들러의 `can_cancel_submission`·`can_personal_queue`).
-
-# 제출 줄의 단계 키(하위 설계 4 의 8.3 의 여덟) — 순서는 화면 글 순서 그대로다.
-TEAM_STAGES = ("prepare_wait", "gating", "gate_wait_slot", "submitter_offline", "land_wait", "regate", "reserved",
-               "held")
-STAGE_TEXT = {
-    "prepare_wait": "준비 대기", "gating": "게이트 중", "gate_wait_slot": "게이트 대기 — 실행기 게이트 자리 참",
-    "submitter_offline": "대기 — 제출자 실행기 꺼짐", "land_wait": "착지 대기", "regate": "재게이트",
-    "reserved": "예약", "held": "보류 — 관리자",
-}
-# 개인 큐 요청 카드에 보이는 종결 행 수 — 지금 화면의 `CLOSED_SHOWN` 보다 짧다(실행기마다 한 묶음이라 여럿이 쌓인다).
-TEAM_CLOSED_SHOWN = 5
-
-
-def submission_stage(sub, work_row, submitter_online):
-    """열린 제출 한 줄의 단계 키(`TEAM_STAGES`). `work_row` 는 제출이 지금 맡은 일(`work_id`)의 행이나 None,
-    `submitter_online` 은 제출자 실행기가 꺼짐이 아닌가(`executor_api.state_of`).
-
-    순서: 보류 > 예약(예약을 쥠·예약 줄) > 착지 대기(지금 M 의 초록이 닿았다, 착지 중 포함) > 게이트 단계 > 준비 대기.
-    게이트 단계는 제출자 실행기가 꺼졌거나 게이트가 확인 불가면 `submitter_offline`(사람이 손을 대야 도는 쪽이 먼저),
-    재게이트(`regate_count` > 0)면 `regate`, 게이트가 실행기에 나갔으면 `gating`, 아니면 줄에서 자리를 기다리는
-    `gate_wait_slot`. 승인 대기(`waiting`)·준비 전·준비 중은 모두 `prepare_wait` 다 — 여덟 밖의 키를 내지 않는다."""
-    if sub["held_by"] is not None:
-        return "held"
-    if sub["reserved"]:
-        return "reserved"
-    if sub["state"] == "running" and sub["gated_at"]:
-        return "land_wait"
-    if sub["state"] == "running" and sub["m_sha"]:
-        wstate = work_row["state"] if work_row is not None and work_row["kind"] == "gate" else ""
-        if not submitter_online or wstate == "uncertain":
-            return "submitter_offline"
-        if sub["regate_count"]:
-            return "regate"
-        return "gating" if wstate in ("leased", "started") else "gate_wait_slot"
-    return "prepare_wait"
-
-
-def _clock():
-    """화면의 지금 — `_now()` 꼴 글(시험이 `_dt` 를 고정한다)."""
-    return _dt.datetime.now().isoformat(timespec="seconds")
-
-
-def _minutes(since, now):
-    try:
-        return max(0, int((_dt.datetime.fromisoformat(now[:19])
-                           - _dt.datetime.fromisoformat(str(since)[:19])).total_seconds() // 60))
-    except (TypeError, ValueError):
-        return None
-
-
-def _executor_repos(conn, eid, repo_rows):
-    """그 실행기의 개인 큐 저장소 — 켜진 저장소 가운데 체크아웃이 묶였거나 그 실행기 요청이 있는 것(등록 순)."""
-    import repos
-    out = []
-    for r in repo_rows:
-        er = repos._er(conn, r["key"], eid) or {}
-        if (er.get("local_path") or "").strip() or conn.execute(
-                "SELECT 1 FROM merge_request WHERE executor=? AND repo=? LIMIT 1", (eid, r["key"])).fetchone():
-            out.append(r["key"])
-    return out
-
-
-def _team_data(conn, principal, now=None):
-    """(상태 사전, 화면 재료). 상태 사전은 `GET /api/merge/state` 그대로다 —
-    `{"mine": [...], "team": [...], "others": [...]}`(브리프 꼴). 칸을 더한 것: `mine` 의 `executor_name`·`auto`·
-    `submit_mode`·`uncertain`(확인 불가 개인 큐 일 `[{work, kind, request}]`), `team` 의 `halted`, 제출 줄의 `state`·
-    `stage_note`(단계 글 꼬리)·`uncertain_work`(사람이 다시 눌러야 하는 확인 불가 게이트·준비 일). 화면 재료는 요청 카드
-    (`_req_card`)와 취소 권한(`can_cancel_submission`)이 읽는 원래 행이다."""
-    import executor_api
-    import merge_bundles
-    import people
-    import repos
-    import team_queue
-    now = now or _clock()
-    uid = getattr(principal, "user_id", None)
-    users = {r["id"]: dict(r) for r in people.list_people(conn)}
-    exs = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM executor")}
-    repo_rows = repos.rows(conn, enabled_only=True)
-    all_reqs = tracker.merge_reqs(conn)
-    sup = superseded_fn(all_reqs)
-
-    def ex_name(eid):
-        r = exs.get(eid)
-        return (r["name"] or eid) if r else (eid or "")
-
-    def online(eid):
-        r = exs.get(eid)
-        return r is not None and executor_api.state_of(r, now) != "offline"
-
-    def personal(eid, key):
-        merged = merge_bundles.merged_unsubmitted(conn, eid, key)
-        return {"ahead": len(merged), "requests": [m["id"] for m in merged],
-                "next_submit": team_queue.next_submit_at(conn, eid, key, now),
-                "halted": bool(tracker.setting_get(conn, merge_worker.halt_key(key, eid), ""))}
-
-    raw = {"queue": {}, "subs": {}}
-    mine = []
-    for ex in (exs[r["id"]] for r in people.list_executors(conn, owner=uid) if not r["revoked_at"]) \
-            if uid is not None else ():
-        try:
-            docker = json.loads(ex.get("hello") or "{}").get("docker") is True
-        except (TypeError, ValueError, AttributeError):
-            docker = False
-        for key in _executor_repos(conn, ex["id"], repo_rows):
-            rows = [r for r in all_reqs if r.get("executor") == ex["id"] and _repo_of(r) == key]
-            act, closed = _split_rows(rows, sup)
-            shown = act + closed[:TEAM_CLOSED_SHOWN]
-            raw["queue"][(ex["id"], key)] = shown
-            uncertain = []
-            kinds = team_queue.PERSONAL_UNCERTAIN_KINDS
-            for w in conn.execute("SELECT id, kind, payload FROM work WHERE executor_id=? AND state='uncertain'"
-                                  f" AND kind IN ({','.join('?' * len(kinds))}) ORDER BY id", (ex["id"], *kinds)):
-                try:
-                    p = json.loads(w["payload"] or "{}")
-                except (TypeError, ValueError):
-                    p = {}
-                if p.get("repo") == key:
-                    uncertain.append({"work": w["id"], "kind": w["kind"], "request": p.get("request")})
-            mine.append({"executor": ex["id"], "executor_name": ex_name(ex["id"]), "repo": key,
-                         **personal(ex["id"], key), "docker_ok": docker,
-                         "auto": tracker.setting_get(conn, merge_worker.auto_key(ex["id"]), "1") == "1",
-                         "submit_mode": team_queue.submit_mode(conn, ex["id"], key), "uncertain": uncertain,
-                         "queue": [_api_row(r, sup) for r in shown]})
-
-    team = []
-    for r in repo_rows:
-        key = r["key"]
-        me = team_queue.merge_executor_of(conn, r)
-        mrow = exs.get(me)
-        unc = None
-        for w in conn.execute("SELECT id, payload FROM work WHERE executor_id=? AND kind='merge_land'"
-                              " AND state='uncertain' ORDER BY id", (me,)):
-            try:
-                p = json.loads(w["payload"] or "{}")
-            except (TypeError, ValueError):
-                p = {}
-            if p.get("repo") == key:
-                unc = {"work": w["id"], "submission": p.get("submission")}
-                break
-        subs = [dict(s) for s in conn.execute(
-            "SELECT * FROM merge_submission WHERE repo=? AND state IN ('waiting','approved','running') ORDER BY id",
-            (key,))]
-        lands = sorted((s for s in subs if s["state"] == "running" and s["gated_at"]),
-                       key=lambda s: (s["gated_at"], s["id"]))
-        items = []
-        for s in subs:
-            raw["subs"][s["id"]] = s
-            wrow = work._get(conn, s["work_id"]) if s["work_id"] else None
-            stage = submission_stage(s, wrow, online(s["executor"]))
-            note = ""
-            if stage == "gating" and wrow is not None:
-                mins = _minutes(wrow["updated"], now)
-                note = f"{ex_name(s['executor'])}" + (f"({mins}분째)" if mins is not None else "")
-            elif stage == "land_wait":
-                note = f"{[x['id'] for x in lands].index(s['id']) + 1}번째"
-            elif stage == "regate":
-                note = f"{s['regate_count']}/{team_queue.REGATE_MAX}"
-            u = users.get(s["requested_by"]) or {}
-            items.append({
-                "id": s["id"], "by": u.get("name") or "", "github": u.get("github_login") or "",
-                "commits": s["commits"], "stage": stage, "regate_count": s["regate_count"],
-                "reserved": s["reserved"], "held": s["held_by"] is not None, "state": s["state"],
-                "stage_note": note,
-                "uncertain_work": (wrow["id"] if wrow is not None and wrow["state"] == "uncertain"
-                                   and wrow["kind"] in ("gate", "merge_prepare") else None)})
-        landed_today = conn.execute(
-            "SELECT COUNT(*) FROM merge_submission WHERE repo=? AND state='landed' AND substr(updated,1,10)=?",
-            (key, now[:10])).fetchone()[0]
-        team.append({"repo": key, "label": r["label"] or key,
-                     "merge_executor": {"id": me, "name": ex_name(me),
-                                        "state": executor_api.state_of(mrow, now) if mrow else "none",
-                                        "last_beat": (mrow or {}).get("last_beat") or "", "uncertain": unc},
-                     "landed_today": landed_today, "halted": team_queue._halted(conn, key), "submissions": items})
-
-    others = []
-    for ouid, u in users.items():
-        if ouid == uid or u["disabled"]:
-            continue
-        pairs = [(e["id"], key) for e in people.list_executors(conn, owner=ouid) if not e["revoked_at"]
-                 for key in _executor_repos(conn, e["id"], repo_rows)]
-        sums = [personal(e, key) for e, key in pairs]
-        if not sums:
-            continue
-        nexts = sorted(x["next_submit"] for x in sums if x["next_submit"])
-        others.append({"user": u["name"] or u["github_login"], "ahead": sum(x["ahead"] for x in sums),
-                       "next_submit": nexts[0] if nexts else None, "halted": any(x["halted"] for x in sums),
-                       "queues": [{"executor": e, "repo": k, "halted": x["halted"]}
-                                  for (e, k), x in zip(pairs, sums)]})
-    return {"mine": mine, "team": team, "others": others}, raw
-
-
-def team_state(conn, principal, now=None):
-    """`GET /api/merge/state`(팀 모드)의 사전 — `_team_data` 의 앞 몫."""
-    return _team_data(conn, principal, now)[0]
-
-
-def handle_api_state(principal):
-    """GET /api/merge/state — (code, json 문자열). 팀 모드만(개인 모드는 콘솔이 이 길로 보내지 않는다 — 옛 갈래 404)."""
-    if not config.is_team():
-        return _api_json(404, {"error": "잘못된 경로"})
-    try:
-        conn = tracker.connect()
-        try:
-            return _api_json(200, team_state(conn, principal))
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return _api_json(500, {"error": str(e)})
-
-
-def _post_btn(action, token, label, ic, *, ghost=True, confirm=""):
-    """경로 하나로 가는 단추 폼 — `_btn_form` 의 꼴(확인 문구 escape 포함)을 요청 id 밖 경로에 쓴다."""
-    onsubmit = (' onsubmit="return confirm('
-                + html.escape(json.dumps(confirm, ensure_ascii=False)) + ')"'
-                if confirm else "")
-    cls = "btn sm ghost" if ghost else "btn sm"
-    return (f'<form action="{ui.esc(ui.base() + action)}" method="post" style="margin:0"{onsubmit}>'
-            + ui.hidden("token", token)
-            + f'<button type="submit" class="{cls}">{ui.icon(ic)} {label}</button></form>')
-
-
-def _when(iso, now):
-    """다음 제출 시각 글 — 오늘이면 `HH:MM`, 아니면 `MM-DD HH:MM`."""
-    if not iso:
-        return ""
-    return iso[11:16] if iso[:10] == now[:10] else f"{iso[5:10]} {iso[11:16]}"
-
-
-def _qs(**kw):
-    return "?" + "&".join(f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in kw.items())
-
-
-def _mine_card(token, m, rows, now):
-    eid, key = m["executor"], m["repo"]
-    reqs = ", ".join(f"큐 {i}" for i in m["requests"])
-    nxt = ({"immediate": "머지 뒤 바로 제출", "manual": "손으로 제출"}.get(m["submit_mode"])
-           or (f"다음 제출 {_when(m['next_submit'], now)}" if m["next_submit"] else "다음 제출 시각 없음"))
-    out = [f'<div class="mq-srow"><span class="mq-sl"><b>{ui.esc(m["executor_name"])} · {ui.esc(key)}</b> · 아직 안'
-           f' 올린 머지 {m["ahead"]}개' + (f"({ui.esc(reqs)})" if reqs else "") + f" · {ui.esc(nxt)}</span>"
-           '<span class="mq-sr">'
-           + _post_btn(f"/merge/submit{_qs(executor=eid, repo=key)}", token, "지금 제출", "upload", ghost=False)
-           + "</span></div>"]
-    if not m["docker_ok"]:
-        out.append('<div class="mq-srow"><span class="mq-sl">이 실행기에서는 팀 게이트를 못 돌린다(도커 없음)</span></div>')
-    auto_to = "0" if m["auto"] else "1"
-    out.append(f'<div class="mq-srow"><span class="mq-sl">자동 처리 {"켜짐" if m["auto"] else "꺼짐 — 사람이 승인"}'
-               '</span><span class="mq-sr">'
-               f'<form action="{ui.esc(ui.base() + "/merge/auto" + _qs(executor=eid))}" method="post" style="margin:0">'
-               + ui.hidden("token", token) + ui.hidden("to", auto_to)
-               + f'<button type="submit" class="btn sm ghost">{"승인 대기로" if m["auto"] else "자동으로"}</button>'
-               "</form></span></div>")
-    if m["halted"]:
-        out.append('<div class="mq-srow"><span class="mq-sl">⛔ 이 실행기의 개인 큐가 정지 상태다</span>'
-                   '<span class="mq-sr">'
-                   + _post_btn(f"/merge/resume{_qs(repo=key, executor=eid)}", token, "정지 해제", "play_arrow",
-                               confirm="원인을 본 뒤 이 개인 큐를 다시 돌린다. 해제할까?")
-                   + "</span></div>")
-    for u in m["uncertain"]:
-        what = (f"큐 {ui.esc(str(u['request']))} 머지" if u["kind"] == "merge_local"
-                else "따라잡기" if u["kind"] == "submit_after" else "제출")
-        out.append(f'<div class="mq-srow"><span class="mq-sl">확인 불가 — {what}(일 #{u["work"]})</span>'
-                   '<span class="mq-sr">'
-                   + _post_btn(f"/merge/work/{u['work']}/uncertain-clear", token, "확인 불가 풀기", "lock_open",
-                               confirm="그 실행기의 체크아웃을 본 뒤 푼다 — 일은 취소되고 요청은 실패(재시도 가능)가"
-                                       " 된다. 풀까?")
-                   + "</span></div>")
-    halted = "이 실행기의 개인 큐 정지" if m["halted"] else ""
-    cards = "".join(_req_card(token, r, halted, superseded=bool(m_q.get("superseded")))
-                    for r, m_q in zip(rows, m["queue"]))
-    return '<div class="card mq-status">' + "".join(out) + "</div>" + cards
-
-
-def _team_card(token, t, raw, principal, admin, now):
-    import people
-    me = t["merge_executor"]
-    state = {"online": "온라인", "suspect": "응답 늦음", "offline": "꺼짐", "none": "없음"}.get(me["state"], me["state"])
-    beat = f" — 마지막 맥박 {_when(me['last_beat'], now)}" if me["state"] != "online" and me["last_beat"] else ""
-    unc = me["uncertain"]
-    rows = [f'<div class="mq-srow"><span class="mq-sl"><b>머지 실행기 {ui.esc(me["name"] or "없음")}</b> · {state}{beat}'
-            + (f" · 확인 불가 — 제출 #{ui.esc(str(unc['submission']))}(머지 실행기 장부를 기다림)" if unc else "")
-            + '</span><span class="mq-sr">'
-            + (_post_btn(f"/merge/team/uncertain-clear/{unc['work']}", token, "확인 불가 풀기", "lock_open",
-                         confirm="착지 일을 취소하고 그 제출을 실패로 돌린다. 풀까?") if unc and admin else "")
-            + "</span></div>",
-            f'<div class="mq-srow"><span class="mq-sl">오늘 착지 {t["landed_today"]}회'
-            + (" · ⛔ 팀 큐 정지" if t["halted"] else "") + '</span><span class="mq-sr">'
-            + ((_post_btn(f"/merge/team/{t['repo']}/unhalt", token, "팀 큐 정지 해제", "play_arrow")
-                if t["halted"] else
-                _post_btn(f"/merge/team/{t['repo']}/halt", token, "팀 큐 정지", "pause",
-                          confirm="이 저장소의 준비·착지를 멈춘다. 정지할까?")) if admin else "")
-            + "</span></div>"]
-    for s in t["submissions"]:
-        text = STAGE_TEXT[s["stage"]] + (f" — {s['stage_note']}" if s["stage_note"] else "")
-        if s["state"] == "waiting":
-            text = "승인 대기 — " + text
-        btns = []
-        if admin and s["state"] == "waiting":
-            btns.append(_post_btn(f"/merge/team/approve/{s['id']}", token, "승인", "check", ghost=False))
-        if admin:
-            btns.append(_post_btn(f"/merge/submissions/{s['id']}/unhold", token, "보류 풀기", "play_arrow")
-                        if s["held"] else
-                        _post_btn(f"/merge/submissions/{s['id']}/hold", token, "보류", "pause"))
-        if admin and s["uncertain_work"]:
-            btns.append(_post_btn(f"/merge/team/uncertain-clear/{s['uncertain_work']}", token, "확인 불가 풀기",
-                                  "lock_open"))
-        elif s["uncertain_work"] and s["stage"] == "submitter_offline" \
-                and people.can_regate_submission(principal, raw["subs"][s["id"]]):
-            # 확인 불가 게이트(그 단계는 submitter_offline)는 제출자도 다시 누른다(7.3, 룰링 T15b)
-            btns.append(_post_btn(f"/merge/submissions/{s['id']}/uncertain-clear", token, "게이트 다시 누르기",
-                                  "refresh"))
-        if people.can_cancel_submission(principal, raw["subs"][s["id"]]):
-            btns.append(_post_btn(f"/merge/submissions/{s['id']}/cancel", token, "제출 취소", "delete_outline",
-                                  confirm=f"제출 #{s['id']} — 착지 전에 거둔다. 취소할까?"))
-        rows.append(f'<div class="mq-srow"><span class="mq-sl"><b>제출 #{s["id"]}</b> · {ui.esc(s["by"])}'
-                    + (f"({ui.esc(s['github'])})" if s["github"] else "") + f" · 커밋 {s['commits']} · "
-                    + ui.esc(text) + '</span><span class="mq-sr">' + "".join(btns) + "</span></div>")
-    if not t["submissions"]:
-        rows.append('<div class="mq-srow"><span class="mq-sl">열린 제출이 없다</span></div>')
-    return (f'<div class="card mq-status"><div class="card-head"><span class="card-title">팀 큐 · '
-            f'{ui.esc(t["label"])}</span></div>' + "".join(rows) + "</div>")
-
-
-def _halt_others_btn(token, q):
-    """관리자의 남의 개인 큐 정지 단추(8.1 「관리자는 남의 큐 정지」, 룰링 T15c) — 푸는 것은 주인이라 해제 단추는 없다."""
-    return _post_btn(f"/merge/halt{_qs(repo=q['repo'], executor=q['executor'])}", token,
-                     f"{q['repo']} 정지", "pause",
-                     confirm="이 사람의 개인 큐를 세운다 — 푸는 것은 주인이다. 정지할까?")
-
-
-def handle_halt(form, repo="", executor=""):
-    """`POST /merge/halt?repo=&executor=`(팀 모드만, 룰링 T15c) — 그 실행기의 개인 큐를 세운다(`halt_key(저장소, 실행기)`,
-    결정 T3a). 관리자는 남의 큐에(이상한 제출을 쏟아내는 실행기, 8.1), 주인은 제 큐에. 권한은 콘솔이 쟀다
-    (`TEAM_PERSONAL_QUEUE` 의 `halt` → `people.can_personal_queue`). 해제는 주인의 `/merge/resume` 이다."""
-    import auth
-    if not config.is_team() or not executor:
-        return 400, ui.page("머지 큐", ui.alert("정지하지 못했다", "어느 실행기의 개인 큐인지 모른다", ""),
-                            active="/merge"), ""
-    if not _repo_known(repo, True):
-        return 400, ui.page("머지 큐", ui.alert("정지하지 못했다", f"모르는 저장소다: {repo}", ""),
-                            active="/merge"), ""
-    try:
-        conn = tracker.connect()
-        try:
-            key = merge_worker.halt_key(repo, executor)
-            if not tracker.setting_get(conn, key, ""):
-                tracker.setting_set(conn, key, f"{_who_label(conn, auth.current())} 가 세웠다 — 주인이 원인을 본 뒤 푼다")
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return 500, ui.page("머지 큐", ui.alert("정지하지 못했다", str(e), ""), active="/merge"), ""
-    return 200, "", "/merge"
-
-
-def _render_team_page(token):
-    """팀 모드 `/merge` — 「내 개인 큐」·「팀 큐」 두 칸과 남의 개인 큐 요약(하위 설계 4 의 8.3, 기능 최소)."""
-    import auth
-    import people
-    principal = auth.current()
-    now = _clock()
-    try:
-        conn = tracker.connect()
-        try:
-            state, raw = _team_data(conn, principal, now)
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return ui.page("머지 큐", ui.alert("조회 실패", str(e), ""), active="/merge")
-    admin = people.can(principal, "team_merge.admin")
-    body = ('<div class="card"><div class="card-head"><span class="card-title">내 개인 큐</span></div>'
-            + ("" if state["mine"] else ui.empty("내 실행기에 묶인 저장소가 없다 — watchdog executor repo <경로>"))
-            + "</div>")
-    body += "".join(_mine_card(token, m, raw["queue"][(m["executor"], m["repo"])], now) for m in state["mine"])
-    body += '<div class="card"><div class="card-head"><span class="card-title">팀 큐</span></div>' \
-        + ("" if state["team"] else ui.empty("켜진 저장소가 없다")) + "</div>"
-    body += "".join(_team_card(token, t, raw, principal, admin, now) for t in state["team"])
-    if state["others"]:
-        body += ('<div class="card mq-status"><div class="card-head"><span class="card-title">남의 개인 큐</span></div>'
-                 + "".join(f'<div class="mq-srow"><span class="mq-sl">{ui.esc(o["user"])} · 안 올린 머지 {o["ahead"]}개'
-                           + (f" · 다음 제출 {_when(o['next_submit'], now)}" if o["next_submit"] else "")
-                           + (" · ⛔ 정지" if o["halted"] else "") + '</span><span class="mq-sr">'
-                           + "".join(_halt_others_btn(token, q) for q in o["queues"] if admin and not q["halted"])
-                           + "</span></div>"
-                           for o in state["others"])
-                 + "</div>")
-    lands = sum(len([s for s in t["submissions"] if s["stage"] == "land_wait"]) for t in state["team"])
-    subtitle = f'팀 큐 제출 {sum(len(t["submissions"]) for t in state["team"])}건 · 착지 대기 {lands}건'
-    return ui.page("머지 큐", body, active="/merge", subtitle=subtitle, refresh=30)
-
-
-# 팀 큐 단추 라우트(팀 모드만) — `team_post_route` 가 경로를 (동작, 인자)로 읽고, 진입 권한은 이 표다(`console.post_perm`).
-# 대상 검사(누구 제출인가·누구 실행기의 일인가)는 `handle_team_post` 가 마저 한다.
-TEAM_POST_PERMS = {
-    "sub_cancel": "merge.own", "hold": "team_merge.admin", "unhold": "team_merge.admin",
-    "halt": "team_merge.admin", "unhalt": "team_merge.admin", "approve": "team_merge.admin",
-    "team_uncertain_clear": "team_merge.admin", "work_uncertain_clear": "merge.own",
-    "sub_uncertain_clear": "merge.own",
-}
-
-
-def _num(text):
-    return int(text) if text.isdecimal() and len(text) <= 9 else None
-
-
-def team_post_route(path):
-    """팀 큐 단추 경로 → (동작, 인자) 또는 None. `/merge/submissions/<n>/cancel|hold|unhold`,
-    `/merge/team/<저장소>/halt|unhalt`, `/merge/team/approve/<n>`, `/merge/team/uncertain-clear/<일>`,
-    `/merge/work/<일>/uncertain-clear`(개인 큐 확인 불가 — 그 실행기 주인),
-    `/merge/submissions/<n>/uncertain-clear`(그 제출의 확인 불가 게이트 다시 누르기 — 제출자나 관리자, 룰링 T15b)."""
-    parts = path.strip("/").split("/")
-    if len(parts) != 4 or parts[0] != "merge":
-        return None
-    _m, a, b, c = parts
-    if a == "submissions" and _num(b) is not None and c in ("cancel", "hold", "unhold", "uncertain-clear"):
-        return {"cancel": "sub_cancel", "uncertain-clear": "sub_uncertain_clear"}.get(c, c), _num(b)
-    if a == "work" and _num(b) is not None and c == "uncertain-clear":
-        return "work_uncertain_clear", _num(b)
-    if a == "team" and b in ("approve", "uncertain-clear") and _num(c) is not None:
-        return ("approve" if b == "approve" else "team_uncertain_clear"), _num(c)
-    if a == "team" and b and c in ("halt", "unhalt"):
-        return c, b
-    return None
-
-
-def _who_label(conn, principal):
-    import people
-    uid = getattr(principal, "user_id", None)
-    row = people.get(conn, uid) if uid is not None else None
-    return (row["name"] or row["github_login"]) if row is not None else "?"
-
-
-def _team_refuse(code, title, msg):
-    return code, ui.page("머지 큐", ui.alert(title, msg, "")
-                         + f'<p class="meta"><a href="{ui.base()}/merge">← 돌아가기</a></p>', active="/merge"), ""
-
-
-def handle_team_post(op, arg, principal):
-    """팀 큐 단추 한 건 → (code, body, loc). 진입 권한(`TEAM_POST_PERMS`)은 콘솔이 쟀다 — 여기서는 대상을 잰다(못 하면
-    `auth.Forbidden` → 403). 성공은 `/merge` 로 302, 없는 대상은 404, 상태가 맞지 않으면 409 화면."""
-    import auth
-    import people
-    import repos
-    import team_queue
-    conn = tracker.connect()
-    try:
-        by = _who_label(conn, principal)
-        if op in ("sub_cancel", "hold", "unhold"):
-            sub = tracker.sub_get(conn, arg)
-            if sub is None:
-                return _team_refuse(404, "제출이 없다", f"제출 #{arg}")
-            if op == "sub_cancel":
-                if not people.can_cancel_submission(principal, sub):
-                    raise auth.Forbidden("merge.own")
-                try:
-                    ok = team_queue.cancel(conn, arg, by)
-                except team_queue.Conflict as e:
-                    return _team_refuse(409, "취소하지 못했다", str(e))
-            elif op == "hold":
-                ok = team_queue.hold(conn, arg, principal.user_id)
-            else:
-                ok = team_queue.unhold(conn, arg)
-        elif op in ("halt", "unhalt"):
-            if repos.get(conn, arg) is None:
-                return _team_refuse(404, "모르는 저장소다", arg)
-            (team_queue.halt if op == "halt" else team_queue.unhalt)(conn, arg, by)
-            ok = True                                    # 이미 그 상태면 그대로 — 사람이 바란 상태다
-        elif op == "sub_uncertain_clear":
-            sub = tracker.sub_get(conn, arg)
-            if sub is None:
-                return _team_refuse(404, "제출이 없다", f"제출 #{arg}")
-            if not people.can_regate_submission(principal, sub):
-                raise auth.Forbidden("merge.own")
-            row = work._get(conn, sub["work_id"]) if sub["work_id"] else None
-            if row is None or row["kind"] != "gate" or row["state"] != "uncertain":
-                return _team_refuse(409, "다시 누를 게이트가 없다", f"제출 #{arg} 의 게이트가 확인 불가가 아니다")
-            ok = team_queue.clear_uncertain(conn, row["id"], by)
-        elif op == "approve":
-            if tracker.sub_get(conn, arg) is None:
-                return _team_refuse(404, "제출이 없다", f"제출 #{arg}")
-            ok = team_queue.approve(conn, arg, by)
-        else:
-            row = work._get(conn, arg)
-            if row is None:
-                return _team_refuse(404, "일이 없다", f"일 #{arg}")
-            kinds = (team_queue.TEAM_UNCERTAIN_KINDS if op == "team_uncertain_clear"
-                     else team_queue.PERSONAL_UNCERTAIN_KINDS)
-            if row["kind"] not in kinds:
-                return _team_refuse(409, "여기서 풀 일이 아니다",
-                                    f"일 #{arg} 은 {row['kind']} 다 — 팀 큐 일은 관리자가, 개인 큐 일은 그 실행기"
-                                    " 주인이 푼다")
-            if op == "work_uncertain_clear" and not people.can_personal_queue(
-                    principal, people.executor_get(conn, row["executor_id"]), "uncertain_clear"):
-                raise auth.Forbidden("merge.own")
-            ok = team_queue.clear_uncertain(conn, arg, by)
-    finally:
-        conn.close()
-    if not ok:
-        return _team_refuse(409, "바꾸지 못했다", "그 사이 상태가 바뀌었거나 지금 상태에서는 할 수 없는 동작이다")
-    return 200, "", "/merge"
-
-
-# 팀 모드의 요청 단추(`/merge/<id>/<동작>`) → 그 요청 실행기 개인 큐의 동작(`people.can_personal_queue`, 8.1 첫 두 줄).
-# 승인·처리·깨우기는 주인의 판단이라 세션 토큰에 열지 않는 동작(자동 승인·재시도)으로 잰다.
-_REQUEST_QUEUE_ACTION = {"cancel": "cancel", "retry": "retry", "dismiss": "dismiss",
-                         "uncertain-clear": "uncertain_clear", "approve": "auto", "run": "retry", "kick": "retry"}
-
-
-def request_action_allowed(path, principal):
-    """팀 모드 `POST /merge/<id>/<동작>` 의 대상 검사 — 그 요청 실행기의 주인이면 True. 요청 단추 경로가 아니거나 없는
-    요청이면 True(핸들러가 404·거절을 말한다)."""
-    rid, action = parse_merge_path(path)
-    if rid is None or action not in _REQUEST_QUEUE_ACTION:
-        return True
-    import people
-    conn = tracker.connect()
-    try:
-        row = tracker.merge_req(conn, rid)
-        if row is None:
-            return True
-        ex = people.executor_get(conn, row.get("executor")) if row.get("executor") else None
-        return people.can_personal_queue(principal, ex, _REQUEST_QUEUE_ACTION[action])
-    finally:
-        conn.close()

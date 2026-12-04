@@ -361,7 +361,7 @@ def _drop(conn, iid, fids):
 # RESUME_GRACE_S 동안 잡아 두고, 실패하거나 예외가 나면 바로 놓는다. 메모리에만 둔다 — 조각
 # GET 이 읽어도 아무것도 쓰지 않는다(spec 8.2).
 RESUME_GRACE_S = 60
-WAKING_BUSY = dispatch.WAKING_BUSY             # 팀 모드 깨우기 자리(`dispatch.WakeBusy`)와 같은 글
+WAKING_BUSY = dispatch.WAKING_BUSY
 _waking = {}                       # sid → time.monotonic() 마감(도는 동안 float("inf"))
 _waking_lock = threading.Lock()
 
@@ -596,11 +596,7 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     now = time.time() if now is None else now
     sid, text = _one(fields, "sid"), _text_field(fields, "text")
     old = None if fids is None else _fid_list(fids)
-    team = _team()
-    if team:
-        mine, err = _check_sid_team(conn, iid, sid)
-    else:
-        mine, err = _check_sid(conn, iid, sid, agents, agents_err)
+    mine, err = _check_sid(conn, iid, sid, agents, agents_err)
     if err:
         return err
     if len(text) > TEXT_MAX:
@@ -615,16 +611,6 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     if bad:
         return 400, {"error": "파일을 받지 못했다 — 아무것도 보내지 않았다",
                      "files": [{"name": n, "reason": w} for n, w in bad]}
-    if team:
-        # 콘솔은 실행기 머신의 등록부를 못 본다 — 맥박이 산 세션이라 하지 않으면(끝남·상태 모름) 실행기가 되살릴 수
-        # 있으니 깨우기로 판정한다. 가드는 조정 규칙(`coord.check_wake`)을 늘 얹고, 깨우기면 팀 모드 판정
-        # (`sessguard.check_wake` → `issues.launch_blocked`)까지 탄다(#841). 깨우기 자리는 `chat_work(wake=)` 가 본다.
-        wake = _team_status(conn, sid).get("live") is not True
-        if guard is not None:
-            why = guard(conn, _who(mine[sid], sid), wake)
-            if why:
-                return 409, {"error": why}
-        return _send_queued(conn, iid, sid, mine, text, ok_imgs, now, wake=wake, ok_files=ok_files)
     who = _who(mine[sid], sid)
     mid = new_mid()
     held_id = None
@@ -734,7 +720,7 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
 # ── 기술지원 이슈의 기록·첨부를 산 세션에(이슈 #2022) ───────────────────────────
 # 외근 중 사람이 이슈 기록에 남긴 글과 첨부 카드로 올린 파일을 그 이슈의 산 세션에 새 턴으로 넘긴다. 태그
 # `기술지원`(`fieldstart.FIELD_TAG`)이 붙은 이슈에서, 사람이 화면에서 올린 것(요청 출처 `web`)만 — 출처 판정은
-# 부르는 쪽(`issues.handle_log`·`issue_file.handle_upload`)이 한다. 세션이 CLI 로 남긴 `[현장]` 기록이 되돌아
+# 부르는 쪽(`issues.handle_log`·`issue_file_view.handle_upload`)이 한다. 세션이 CLI 로 남긴 `[현장]` 기록이 되돌아
 # 들어오는 고리를 그 출처가 끊는다. 산 세션이 소켓으로 닿을 때만 보낸다 — 멈춘 세션은 깨우지 않는다(resume 없음).
 
 FORWARD_FAIL = f"{LOG_TAG} 전달 실패 —"
@@ -774,8 +760,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
     `files` 의 원소는 (이름, 경로, 설명, fid) 다 — fid 는 대화 패널에 보이게 남기는 글 행(`add_session_chat`)에 싣는다.
     이슈 세션(새것부터) 가운데 관제소가 띄운 세션(`FORWARD_ORIGINS`)으로 등록부 행(`peersock.lookup`)이 있고 소켓 파일이
     있는 첫 세션에 `dispatch.post_chat` 으로 보낸다. 없으면 보내지 않는다 — 사람이 붙인 산 세션만 있으면
-    `[대화] 넘기지 않음 — …` 로그 한 줄을 남긴다(이슈 #2029). 팀 모드면 보내지 않는다(실행기 머신의 소켓은 콘솔이
-    못 본다). 실패(등록부·소켓 오류)는 `[대화] 전달 실패 — <사유>` 로그 한 줄이다. 부수효과 자리는 시험이 갈아 끼운다(부를 때 푼다)."""
+    `[대화] 넘기지 않음 — …` 로그 한 줄을 남긴다(이슈 #2029). 실패(등록부·소켓 오류)는 `[대화] 전달 실패 — <사유>` 로그 한 줄이다. 부수효과 자리는 시험이 갈아 끼운다(부를 때 푼다)."""
     lookup = lookup or peersock.lookup
     post = post or dispatch.post_chat
     sock_exists = sock_exists or os.path.exists
@@ -787,8 +772,6 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
         row = tracker.get(conn, iid)
         if row is None or fieldstart.FIELD_TAG not in (row.get("tags") or "").split(","):
             return "skip", "기술지원 이슈가 아니다"
-        if _team():
-            return "skip", "팀 모드"
         text = (text or "").strip()
         files = list(files)
         if not text and not files:
@@ -837,86 +820,10 @@ def _one_line(s, limit=200):
     return " ".join(str(s or "").split())[:limit]
 
 
-# ── 팀 모드: 대화를 일로(이슈 #1159, 하위 설계 2 의 4.3) ─────────────────────────
-# 팀 모드 세션은 실행기 머신에 있다 — 콘솔 머신의 등록부·소켓·`claude agents` 를 보지 않는다. 글은 지금처럼
-# `issue_session_chat` 에 남기고(모드 `queued`), 그 세션을 띄운 실행기에 `chat` 일을 넣는다. 산 세션이면 실행기가
-# 소켓에, 없으면 `resume_cwd`(맥박이 올린 시작 폴더)에서 되살린다. 답은 세션 기록 거울로 돌아온다.
-
-def _team():
-    import config
-    return config.is_team()
-
-
-def _team_status(conn, sid):
-    """맥박이 올린 그 세션 칸(`sessionlist.sessview`) — 실행기가 꺼졌으면 `live` 는 None(상태 모름)이다."""
-    import sessionlist                 # 늦은 import — 팀 모드에서만 쓴다
-    v = sessionlist.sessview(conn, sid)
-    d = dict(v.get("data") or {})
-    if v.get("state") == "unknown":
-        d["live"] = None
-    elif v.get("state") == "gone":
-        d["live"] = False               # 실행기가 끝남을 확인하고 맥박에서 뺐다
-    d["received"] = str(v.get("received") or "")      # 콘솔이 그 칸을 받은 시각 — 조각 도장이 쓴다
-    return d
-
-
-def _check_sid_team(conn, iid, sid):
-    """({sid: 세션 행}, None) 또는 (None, (코드, 응답)) — 이 이슈의 세션 행의 sessionId 이거나, 맥박이 올린 그
-    sessionId 의 id8 이 이 이슈 세션 행의 bg id 여야 한다(세션 행의 sessionId 는 첫 맥박이 채운다). 첫 맥박 전
-    (`sessionlist.young_row` — 세션 행이 갓 지어졌고 sessionId 가 아직 빈 창)에는 sid 앞 8자가 그 행의 bg id 면 받는다."""
-    import sessionlist
-    if not peersock.SID_RE.match(sid):
-        return None, (400, {"error": "세션 ID 꼴이 아니다"})
-    rows = tracker.sessions_for(conn, iid)
-    row = next((r for r in rows if r.get("claude_sid") == sid), None)
-    if row is None:
-        st = conn.execute("SELECT id8 FROM session_status WHERE sid=?", (sid,)).fetchone()
-        id8 = (st[0] or "") if st is not None else ""
-        row = next((r for r in rows if id8 and r.get("bg_id") == id8), None)
-    if row is None:
-        young = sessionlist.young_row(conn, bg=sid[:8])
-        row = next((r for r in rows if young is not None and r.get("id") == young["id"]), None)
-    if row is None:
-        return None, (400, {"error": "이 이슈의 세션이 아니다"})
-    return {sid: row}, None
-
-
 def _paths(iid, ok_imgs, ok_files, fids):
     """저장한 순서(이미지 다음 파일)의 fid 로 본문에 실을 ([(이름, 경로)] 이미지, [(이름, 경로)] 파일)."""
     named = [(name, issue_file.path_for(iid, fid)) for (name, _d), fid in zip(ok_imgs + ok_files, fids)]
     return named[:len(ok_imgs)], named[len(ok_imgs):]
-
-
-def _send_queued(conn, iid, sid, mine, text, ok_imgs, now, *, wake=False, ok_files=()):
-    """팀 모드 보내기의 쓰기 몫 — 첨부 저장, `chat` 일 넣기, 글 행·로그. 일을 못 넣으면 첨부를 거두고 아무것도 안
-    남긴다(개인 모드 소켓 실패와 같은 약속). 깨우기(`wake`)인데 같은 세션의 깨우기가 아직 돌면 409(`WAKING_BUSY`).
-    본문은 개인 모드와 같다 — 이미지가 아닌 파일(`ok_files`)도 같은 목록으로 실린다(이슈 #2022)."""
-    mid = new_mid()
-    ok_files = list(ok_files)
-    try:
-        fids = _save_all(conn, iid, ok_imgs + ok_files)
-    except (OSError, sqlite3.Error, issue_file.PartialSave, LookupError) as e:
-        return 500, {"error": "파일을 저장하지 못했다 — 아무것도 보내지 않았다: "
-                              f"{str(e) or e.__class__.__name__}"}
-    images, others = _paths(iid, ok_imgs, ok_files, fids)
-    body = chat_body(iid, mid, text, images, now, files=others)
-    try:
-        wid = dispatch.chat_work(conn, sid, body, issue_id=iid,
-                                 resume_cwd=str(_team_status(conn, sid).get("cwd") or ""), wake=wake)
-    except dispatch.WakeBusy:
-        _drop(conn, iid, fids)
-        return 409, {"error": WAKING_BUSY}
-    except LookupError as e:
-        _drop(conn, iid, fids)
-        return 502, {"error": f"그 세션의 실행기를 모른다 — 아무것도 보내지 않았다: {e}"}
-    try:
-        chat_id = tracker.add_session_chat(conn, iid, sid, mid, "queued", text, fids)
-    except sqlite3.Error as e:
-        return 500, {"error": "글은 넣었는데 기록을 못 남겼다 — 세션은 받지만 이 화면에는"
-                              f" 안 보인다: {str(e) or e.__class__.__name__}", "mid": mid}
-    tracker.add_log(conn, iid, _log_line(_who(mine[sid], sid), text, len(ok_imgs), len(ok_files),
-                                         f"{mid}, queued #{wid}"))
-    return 200, {"ok": True, "mode": "queued", "mid": mid, "chat_id": chat_id, "work": wid}
 
 
 # ── 화면 마킹 → 이 이슈 세션(이슈 #1181 조각 4) ─────────────────────────────
@@ -1216,22 +1123,19 @@ def _perm_rows(conn, sids, now):
     return out
 
 
-def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, mirror=None, now=None):
+def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     """조각이 달라졌나를 싸게 재는 도장(이슈 #2112). 같은 도장이면 같은 조각이다 — 기다림 요청이 0.2초마다
     다시 재서 달라졌을 때만 조각을 다시 그린다. 앞부분이 그 세션의 등록부 `status`(산 행 없음 `-`, 목록을
     못 읽음 `?`)라 바깥이 busy→idle 도 앞부분만으로 읽는다. SELECT 다섯(글 행 집계·상태 요약·권한 물음·멈춤 끄기 요청 둘)과
     `stat`·`listdir`(멈춤 표식·cap 포함), 깨우기 일 판 번호(메모리)뿐이고 아무것도 쓰지 않는다 — GET 안에서 돈다.
-    `mirror=(end_offset, gap)` 이면 팀 모드의 거울 값이 기록 파일의 `(mtime_ns, size)` 를 갈음한다. `now` 는 epoch 초(기본 지금)."""
+    `now` 는 epoch 초(기본 지금)."""
     mine = _reg_of(reg, sid)
     head = "?" if mine is None else (str(mine.get("status") or "") if mine else "-")
-    if mirror is not None:
-        src = tuple(mirror)
-    else:
-        try:
-            st = os.stat(path)
-            src = (st.st_mtime_ns, st.st_size)
-        except (OSError, TypeError):
-            src = (0, 0)
+    try:
+        st = os.stat(path)
+        src = (st.st_mtime_ns, st.st_size)
+    except (OSError, TypeError):
+        src = (0, 0)
     rows = {x.get("sid"): x for x in (reg or [])}
     regs = sorted((x, str((rows.get(x) or {}).get("status") or ""), int((rows.get(x) or {}).get("status_at") or 0))
                   for x in sids)
@@ -1256,7 +1160,7 @@ def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, mirror=None,
 
 
 def issue_stamp(conn, iid, sid, *, registry, agents, now=None, path_for=transcript.path_for, sessions=None):
-    """등록부 모드(팀 아님) 조각의 도장 — 기록 파일 자리와 이 이슈의 세션 sid 들을 풀어 `fragment_stamp` 를 부른다.
+    """조각의 도장 — 기록 파일 자리와 이 이슈의 세션 sid 들을 풀어 `fragment_stamp` 를 부른다.
     `render_fragment` 의 `data-stamp` 와 기다림 요청의 재기(`wait_fragment` 의 measure)가 **같이** 부른다 — 둘이
     갈라지면 기다림이 그린 조각의 도장과 다음 기다림의 도장이 어긋나 바뀐 것 없이 깨거나 바뀐 것을 놓친다.
     `sessions` 는 이미 읽은 세션 행(없으면 읽는다). 읽기만 한다."""
@@ -1296,7 +1200,6 @@ def wait_fragment(measure, render, *, stamp_in, on_idle=None, budget=WAIT_BUDGET
 # 조각의 줄마다 열쇠(`data-k`)와 내용 지문(`data-h`)을 단다 — 패널 JS 가 열쇠로 맞춰 바뀐 줄만 바꾼다. 글·class·
 # 아이콘은 승인 시안(`specs/2026-11-26-session-terminal-2112-mockups/index.html`)의 그리기 함수 그대로다.
 
-TEAM_EVERY_S = 15                  # 팀 모드 거울이 새로 오는 간격 — `executor.BEAT_SEC` 와 같아야 한다(맥박마다 실린다)
 FOLD_TURNS = 19                    # 끝 턴 앞에 한 줄씩 접어 두는 턴 수(결정 9·60). 그 앞은 개수로 접는다
 OUT_MAX = 20                       # 도구 줄을 펴면 결과 앞 20줄까지(구현자 질문 21)
 RESULT_ALL = 200                   # 대화 면 「전부 펼침」의 결과 줄 상한 — 넘으면 「나머지 n줄」(#2245 설계 6.5)
@@ -1392,11 +1295,11 @@ def peer_name(origin, reg, names, is_console):
     return "", tip
 
 
-def _gloss(lad, first, around, mid_turn, by_recv=False, *, mid="", t0=None, team=False, relay_n=None):
+def _gloss(lad, first, around, mid_turn, by_recv=False, *, mid="", t0=None, relay_n=None):
     """사다리 아래 뜻 줄(시안 `gloss`). 첫 답 초는 기준에 따라 「받은 뒤」/「보낸 뒤」(R28). `around` 는 지금 줄 쪽 사정
     (`card` 면 카드가 끝나야 읽힌다)이고 사다리 행 쪽 까닭은 `lad["ctx"]` 다(F17 — 두 이름을 가른다). 보냄은 `waking` 이면
     「깨우는 중 · <t0 부터 센 초> 지남」(`t0` 는 행 created, epoch ms — 숫자는 패널 JS 가 센다, R20), `held` 면 관제소가
-    들고 있다는 글과 [거두기](`data-mid`, 팀 모드 없음)다. 거두기 늦음 글은 라우트 응답이라 JS 몫이다. `around` 가
+    들고 있다는 글과 [거두기](`data-mid`)다. 거두기 늦음 글은 라우트 응답이라 JS 몫이다. `around` 가
     `relay`(대화 면 인계 중, #2245 Task 9)면 받음은 「받아 둠 — <relay_n>회차가 읽기 시작하면 넘긴다」, 읽음 뒤는 그대로다."""
     st = lad["st"]
     if st == "sent":
@@ -1404,8 +1307,7 @@ def _gloss(lad, first, around, mid_turn, by_recv=False, *, mid="", t0=None, team
             tick = (_up(t0) + " 지남") if t0 is not None else ""
             return f'<div class="gloss">세션을 깨우는 중 — 뜨면 읽는다{" · " + tick if tick else ""}</div>'
         if lad.get("ctx") == "held":
-            btn = ("" if team else
-                   f'<button class="btn ghost" type="button" data-act="withdraw" data-mid="{ui.esc(mid)}" '
+            btn = (f'<button class="btn ghost" type="button" data-act="withdraw" data-mid="{ui.esc(mid)}" '
                    f'title="세션에 넘기기 전에 이 글을 거둔다">{ui.icon("undo")}거두기</button>')
             return f'<div class="gloss">관제소가 들고 있다 — 앞 글을 세션이 읽으면 넘긴다{btn}</div>'
         return '<div class="gloss">관제소가 세션에 넘기는 중</div>'
@@ -1433,17 +1335,15 @@ def _gloss(lad, first, around, mid_turn, by_recv=False, *, mid="", t0=None, team
     return ""
 
 
-def _ladder_html(lad, base, around, mid_turn, by_recv=False, *, mid="", t0=None, team=False, relay_n=None):
+def _ladder_html(lad, base, around, mid_turn, by_recv=False, *, mid="", t0=None, relay_n=None):
     """전달 사다리(시안 `ladder`) — 지금 단계에만 아이콘, 값은 `base` 뒤 「+초」. `by_recv` 면 기준이 그 글의 받음이라
     받음 숫자는 늘 0 이고 빼며, 아니면(기준이 created) 받음과 읽음이 0.05초 안일 때만 받음 숫자를 뺀다(쉬는 세션은
     받자마자 읽는다). 숫자를 단 단계의 툴팁과 첫 답 뜻 글은 기준을 「받은 뒤」/「보낸 뒤」로 밝힌다(R28).
     전달 안 됨은 까닭 한 줄과 [다시 보내기](`data-mid`) — 이미 다시 보낸 글은 「아래에 다시 보냈다」다. 거둔 글(`drop`)은
-    「거둠」 한 줄이다. 팀 모드(`team`)는 손잡이([다시 보내기]·[거두기])를 그리지 않는다(설계 5.13)."""
+    「거둠」 한 줄이다."""
     if lad["st"] == "lost":
         if lad.get("resent"):
             tail = '<span class="meta">아래에 다시 보냈다</span>'
-        elif team:
-            tail = ""
         else:
             tail = (f'<button class="btn ghost" type="button" data-act="resend" data-mid="{ui.esc(mid)}" '
                     'title="같은 글과 같은 파일을 새 글로 다시 보낸다 — 세션이 멈췄으면 이어 띄운다">'
@@ -1470,7 +1370,7 @@ def _ladder_html(lad, base, around, mid_turn, by_recv=False, *, mid="", t0=None,
         steps.append(f'<span class="{cls}" title="{tip}">{ic if i == idx else ""}{name}'
                      f'{" " + vals[i] if vals[i] else ""}</span>')
     return ('<div class="lad" aria-label="전달 단계">' + '<span class="sep" aria-hidden="true">·</span>'.join(steps)
-            + "</div>" + _gloss(lad, first, around, mid_turn, by_recv, mid=mid, t0=t0, team=team, relay_n=relay_n))
+            + "</div>" + _gloss(lad, first, around, mid_turn, by_recv, mid=mid, t0=t0, relay_n=relay_n))
 
 
 def _file_size(iid, fid):
@@ -1481,7 +1381,7 @@ def _file_size(iid, fid):
         return ""
 
 
-def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, team=False, who="내 글", relay_n=None, card=False):
+def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 글", relay_n=None, card=False):
     """내 글 한 줄(시안 `lnMine`) — 글, 첨부(`_attach_html`), 사다리, 보낸 시각. 깨우는 중 초는 행 `created` 부터 센다.
     `who` 는 이름표(대화 면은 보낸 곳을 적는다, #2245). 줄에 글 행의 `sid` 를 `data-sid` 로 단다 — 지문 밖이다.
     `card`(대화 면, #2245 판 3 판단 14)면 그림을 말풍선 폭 그림 칸 하나(`shots_html`, 두 장부터 2열)로 모으고 파일은 그 뒤에 둔다."""
@@ -1503,7 +1403,7 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, team=False
              + (f'<div class="txt">{ui.esc(c.get("text") or "")}</div>' if c.get("text") else "")
              + (f'<div class="files">{thumbs}</div>' if thumbs else "")
              + _ladder_html(lad, base, around, mid_turn, by_recv, mid=c.get("mid") or "",
-                            t0=None if created is None else int(created * 1000), team=team, relay_n=relay_n) + "</div>"
+                            t0=None if created is None else int(created * 1000), relay_n=relay_n) + "</div>"
              + f'<time>{ui.esc((c.get("created") or "")[11:19])}</time>')
     return _keyed(key, "div", "ln mine", inner, f' data-sid="{ui.esc(c.get("sid") or "")}"')
 
@@ -1793,7 +1693,6 @@ class LogCtx:
     names: object = None
     is_console: object = _is_console
     ctls: object = ()
-    team: bool = False
     say_who: str = "세션"
     prompt_head: str = "발사 프롬프트 · "
     mine_who: object = None
@@ -1845,7 +1744,7 @@ class LogCtx:
         head = self.mine(old, ms=ms) if old is not None and self.moved(old) else []
         k = self.keys("m:" + c["mid"])
         html = _mine_html(self.iid, c, self.lads[c["mid"]], self.files, key=k, around=self.around, mid_turn=mid_turn,
-                          team=self.team, who=self.mine_who(c) if self.mine_who else "내 글", relay_n=self.relay_n,
+                          who=self.mine_who(c) if self.mine_who else "내 글", relay_n=self.relay_n,
                           card=self.card)
         return head + [Line(_local_ms(c.get("created")) if ms is None else ms, k, html, "mine", None)]
 
@@ -1927,15 +1826,15 @@ def session_lines(rows, ctx):
 
 
 def render_log(rows, chats, lads, *, iid, files, alive, now_kind="", now_tool_id=None, reg=None, names=None,
-               is_console=_is_console, ctls=(), team=False):
+               is_console=_is_console, ctls=()):
     """기록 줄 목록 → (줄 HTML 목록, 열쇠). 끝 턴만 줄째 펴고, 그 앞 `FOLD_TURNS` 턴은 한 줄씩 접고, 그 앞 턴과 꼬리
     밖 옛 글은 개수 한 줄(`sc-older`)로 접는다. 종료된 세션(`alive is False`)은 끝 턴도 접되 읽기 전 내 글(보냄·받음·
     전달 안 됨·거둠)이 있으면 편다. 읽기 전 글은 마지막 턴 뒤에 보낸 차례로 선다(설계 5.3·5.5). 다시 보낸 옛 글(전달 안 됨·
     거둠 + `resent`)은 끝 턴 뒤가 아니라 제 사본(`resend_of`) 바로 앞에 서고 「답을 못 받은 글」로 세지 않는다(9a 리뷰 I2) —
     사본이 그려지지 않았으면(앞 턴 창 밖) 끝에 선다. `ctls` 는 이 세션의 `session_ctl` 행(턴 끝 줄의 「턴 멈춤」·
-    「세션 끔」), `team` 이면 내 글에 손잡이를 안 단다. 줄 재료는 `LogCtx`·`turn_lines` 다(대화 면과 같다)."""
+    「세션 끔」). 줄 재료는 `LogCtx`·`turn_lines` 다(대화 면과 같다)."""
     ctx = LogCtx(iid=iid, chats=chats, lads=lads, files=files, alive=alive, keys=_Keys(), now_kind=now_kind,
-                 now_tool_id=now_tool_id, reg=reg, names=names, is_console=is_console, ctls=ctls, team=team)
+                 now_tool_id=now_tool_id, reg=reg, names=names, is_console=is_console, ctls=ctls)
     keys = ctx.keys
     turns = _turns(rows)
     n_old = sum(1 for c in chats if (lads.get(c["mid"]) or {}).get("st") == "old")
@@ -2029,7 +1928,7 @@ NOW_SUB = {
     "stop": ("멈추는 중", "다음 도구를 부르기 전에 선다 — 세션은 산다"),
 }
 STOP_TOOL_TEXT = "{tool} 가 끝나면 선다 — 세션은 산다"
-# 지금 줄 단추(시안 `nowLine` 의 title 그대로). 팀 모드는 그리지 않는다(설계 5.13). 단추 꼴(console-screens.md): 테두리 단추는
+# 지금 줄 단추(시안 `nowLine` 의 title 그대로). 단추 꼴(console-screens.md): 테두리 단추는
 # `btn ghost`(부수 동작), 끄기는 `btn risk danger`(위험 — 모양은 `#sessionchat .btn.risk` 가 시안 붉은 테두리로 정한다)
 BTN_STOP = ('<button class="btn ghost" type="button" data-act="stop" title="지금 도는 도구가 끝나면 세운다 — 세션은 살아서 다음 '
             '글을 받는다">' + ui.icon("pause") + '멈춤</button>')
@@ -2037,10 +1936,7 @@ BTN_UNSTOP = ('<button class="btn ghost" type="button" data-act="unstop" title="
               '멈춤 취소</button>')
 BTN_KILL = ('<button class="btn risk danger" type="button" data-act="kill" title="기다리지 않고 세션 프로세스를 끈다 — 도는 도구 '
             '결과와 안 읽은 글이 사라진다(확인을 한 번 더 묻는다)">' + ui.icon("stop_circle") + '세션 끄기</button>')
-# 질문 카드 알림 줄과 답 줄(시안 `cardBlock`·`cardAct`). 팀 모드 카드는 판 1 보기 그대로 터미널에서 답한다(설계 5.13).
-CARD_NOTE_TERM = ("<b>이 세션은 아직 관제소 답을 못 받는다.</b> 답은 터미널에서 한다 — 아래 「답하기」가 이 세션의 "
-                  "웹 터미널을 연다.")
-CARD_PICK_TERM = "고른 답은 이 패널에서 아직 못 보낸다"
+# 질문 카드 알림 줄과 답 줄(시안 `cardBlock`·`cardAct`).
 CARD_NOTE_NOHOOK = ("<b>이 세션은 관제소 답을 바로 못 받는다.</b> 답하려면 세션을 끄고 고른 답을 새 글로 보낸다 — 큐의 "
                     "글은 사라지고, 뜬 뒤 30초쯤 걸린다.")                                  # 결정 41
 CARD_NOTE_LATE = ("<b>마감이 지나 세션이 이 카드 없이 턴을 끝냈다.</b> 지금 답하면 새 글로 들어가 세션이 새 턴에서 "
@@ -2104,13 +2000,12 @@ def _link_btn(href, label, tip, cls="btn sm ghost"):
             f'{ui.icon("open_in_new")}{label}</a>')
 
 
-def _now_html(nl, *, term, every=0):
+def _now_html(nl, *, term):
     """지금 줄 하나(시안 `nowLine`) — `data-kind` 는 지금 줄 종류다(합격 측정이 `.now[data-kind]` 를 잰다).
-    `term` 은 이 세션의 웹 터미널 주소(`issues.resume_href`), 없으면 ''. `every` 가 양수(팀 모드)면 초 칸 옆에
-    「N초마다」를 단다 — 거울이 맥박마다 실려 그 간격으로만 새 글이 온다. 팀 모드는 조작 단추를 그리지 않는다(설계 5.13).
+    `term` 은 이 세션의 웹 터미널 주소(`issues.resume_href`), 없으면 ''.
     작업 중 갈래(`sub`)는 이름과 글만 바꾼다: 끄는 중은 단추 없음, 멈추는 중은 [멈춤 취소]·[세션 끄기], 그 밖 작업 중은
     [멈춤]. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
-    kind, sub, team = nl["kind"], nl.get("sub") or "", bool(every)
+    kind, sub = nl["kind"], nl.get("sub") or ""
     tone, ic, label = NOW_KIND.get(kind, NOW_KIND["unknown"])
     sec, acts = "", []
     text = NOW_TEXT.get(kind, NOW_TEXT["unknown"])
@@ -2131,9 +2026,9 @@ def _now_html(nl, *, term, every=0):
         if nl.get("turn_t0") is not None:
             parts.append("턴 " + _up(nl["turn_t0"]))
         sec = " · ".join(parts)
-        if not team and sub == "stop":
+        if sub == "stop":
             acts += [BTN_UNSTOP, BTN_KILL]
-        elif not team and sub != "kill":
+        elif sub != "kill":
             acts.append(BTN_STOP)
     elif kind == "waking":
         if nl.get("at") is not None:
@@ -2158,11 +2053,10 @@ def _now_html(nl, *, term, every=0):
         acts.append(_link_btn(term, "터미널", "이 세션의 웹 터미널을 연다 — 승인은 거기서 한다"))
     if not d:
         d = f'<span class="txt">{ui.esc(text)}</span>'
-    ev = f' <span class="every">{int(every)}초마다</span>' if every else ""
     acts = [a for a in acts if a]
     return (f'<div class="now{" two" if len(acts) > 1 else ""}" role="status" aria-live="polite" data-kind="{kind}">'
             f'<span class="k {tone}">{ic}{label}</span><span class="d">{d}</span>'
-            + (f'<span class="sec">{sec}{ev}</span>' if sec else "")
+            + (f'<span class="sec">{sec}</span>' if sec else "")
             + (f'<span class="acts">{"".join(acts)}</span>' if acts else "") + "</div>")
 
 
@@ -2283,13 +2177,10 @@ LATE_HIDDEN_KINDS = ("gone", "new", "waking")
 _PANEL_MSG = "panel-msg"                   # `permask.claim_late` 가 늦은 답을 새 글로 보낼 자리를 잡은 표지(answered_ua)
 
 
-def card_mode(row, *, team=False):
-    """질문 카드 꼴 — `row` 는 그 카드의 답을 받는 행(`permask.card_of`, 지금 본 상태)이거나 None. 팀 모드는 `team`(보기만,
-    설계 5.13), 행이 없으면 `nohook`(끄고 답 보내기, 결정 41), 행이 마감으로 `expired` 이고 터미널 닫힘 사유가 아니면 `late`
+def card_mode(row):
+    """질문 카드 꼴 — `row` 는 그 카드의 답을 받는 행(`permask.card_of`, 지금 본 상태)이거나 None. 행이 없으면 `nohook`(끄고 답 보내기, 결정 41), 행이 마감으로 `expired` 이고 터미널 닫힘 사유가 아니면 `late`
     (답을 새 글로, 결정 19), 그 밖(`pending` 대기 행 등)은 `hook`."""
     import permask
-    if team:
-        return "team"
     if row is None:
         return "nohook"
     if row["state"] == "expired" and row.get("reason") != permask.TERMINAL_REASON:
@@ -2324,7 +2215,7 @@ def _card_row(conn, sid, rows, now):
 def _card_html(tool, prow, *, term, now, mode):
     """질문 카드(시안 `cardBlock`·`cardAct`). `mode`(`card_mode`) — `hook`: [답 보내기](채운 단추) · `late`: 머리 「마감 지남」,
     알림 줄 `CARD_NOTE_LATE`, [답을 새 글로 보내기](같은 `data-act="answer"`, F17 — 서버가 새 글로 가른다) · `nohook`: 알림 줄
-    `CARD_NOTE_NOHOOK`, 붉은 테두리 [끄고 답 보내기] · `team`: 판 1 보기 그대로(보기 `disabled`, [답하기] 터미널 길).
+    `CARD_NOTE_NOHOOK`, 붉은 테두리 [끄고 답 보내기].
     단추는 닫혀 그리고(`disabled`) 패널 JS 가 물음마다 답이 서면 연다. 여러 개 고름 끝에 「하나도 안 고름」(`__none`), 물음마다
     「다른 답」(`__other` + 글 칸). 보기 값은 원래 이름이다(결정 44). `prow` 는 이 카드의 답을 받는 행이고 그 행이 있을 때만
     마감을 단다. 늦은 답이 행을 잡은 카드(`answered_ua='panel-msg'`)는 단추 없이 보낸 시각을 적는다(Task 7 넘김)."""
@@ -2336,9 +2227,8 @@ def _card_html(tool, prow, *, term, now, mode):
     mine = prow if prow and prow["tool_name"] == transcript.ASK_TOOL else None
     due = _due_html(mine, now) if mine else ""
     tid = ui.esc(tool.get("id") or "")
-    team = mode == "team"
     sent = mode == "late" and mine is not None and mine.get("answered_ua") == _PANEL_MSG
-    off = " disabled" if team or sent else ""
+    off = " disabled" if sent else ""
     panes = []
     for qi, q in enumerate(qs):
         multi = bool(q.get("multiSelect"))
@@ -2354,14 +2244,13 @@ def _card_html(tool, prow, *, term, now, mode):
                         f'<b>{ui.esc(shown)}</b>'
                         + (f'<span class="rec {rec}">{REC_WORD[rec]}</span>' if rec else "")
                         + f'<span class="meta">{ui.esc(op.get("description") or "")}</span></span></label>')
-        if not team:
-            if multi:
-                opts.append(f'<label class="opt"><input type="checkbox" {name} value="__none"{off}><span><b>하나도 안 고름</b>'
-                            '<span class="meta">이 물음에는 아무것도 고르지 않는다 — 다른 보기를 고르면 풀린다</span></span></label>')
-            opts.append(f'<label class="opt"><input type="{typ}" {name} value="__other"{off}><span><b>다른 답</b>'
-                        f'<span class="meta">보기에 없는 답을 쓴다{" — 고른 보기와 함께 간다" if multi else ""}</span>'
-                        f'<input class="other" type="text" maxlength="500" aria-label="다른 답" data-q="{qi}"{off} hidden>'
-                        '</span></label>')
+        if multi:
+            opts.append(f'<label class="opt"><input type="checkbox" {name} value="__none"{off}><span><b>하나도 안 고름</b>'
+                        '<span class="meta">이 물음에는 아무것도 고르지 않는다 — 다른 보기를 고르면 풀린다</span></span></label>')
+        opts.append(f'<label class="opt"><input type="{typ}" {name} value="__other"{off}><span><b>다른 답</b>'
+                    f'<span class="meta">보기에 없는 답을 쓴다{" — 고른 보기와 함께 간다" if multi else ""}</span>'
+                    f'<input class="other" type="text" maxlength="500" aria-label="다른 답" data-q="{qi}"{off} hidden>'
+                    '</span></label>')
         qh = '<div class="qh"><span>여러 개 고름</span></div>' if multi else ""
         panes.append(f'<div class="qpane" data-qi="{qi}"{" hidden" if many and qi else ""} '
                      f'role="{"tabpanel" if many else "group"}"><div class="cq-q">{qh}'
@@ -2376,11 +2265,8 @@ def _card_html(tool, prow, *, term, now, mode):
                           f'{ui.esc(q.get("header") or "")}</span></button>' for qi, q in enumerate(qs))
                 + "</div>")
     late = " late" if mode == "late" or (mine and _is_late(mine, now)) else ""
-    note = {"team": CARD_NOTE_TERM, "nohook": CARD_NOTE_NOHOOK, "late": CARD_NOTE_LATE}.get(mode, "")
-    if team:
-        act = (f'<span class="meta"><span class="pick">{CARD_PICK_TERM}</span></span>'
-               f'<span class="btns">{_link_btn(term, "답하기", "이 세션의 웹 터미널을 연다")}</span>')
-    elif sent:
+    note = {"nohook": CARD_NOTE_NOHOOK, "late": CARD_NOTE_LATE}.get(mode, "")
+    if sent:
         at = str(mine.get("answered_at") or "")[11:19]
         act = f'<span class="meta"><span class="pick">{CARD_LATE_SENT.format(at=ui.esc(at))}</span></span>'
     else:
@@ -2456,21 +2342,21 @@ def _killdata_html(kd):
             f'data-tool="{ui.esc(kd["tool"])}" data-gate="{int(kd["gate"])}"></span>')
 
 
-def render_mid(conn, nl, *, prow, term, now, keys, every=0, killdata=None, late=None, team=False):
+def render_mid(conn, nl, *, prow, term, now, keys, killdata=None, late=None):
     """붙박이 가운데(`.sc-mid`, 열쇠 `mid`) — 질문 카드·권한 확인 보기가 서면 지금 줄 자리를 차지하고, 아니면 지금 줄.
     패널 JS 가 `.sc-midslot` 으로 옮겨 지문이 바뀔 때만 바꾼다. 배경 서브에이전트 줄은 지문 밖(`render_sub`)이다 — 판 2
     카드는 대화형이라 서브에이전트 도구가 바뀔 때마다 카드 노드가 갈리면 초점이 흔들린다. `killdata`(`kill_data`)가 있으면
-    끄기 확인 칸이 읽는 숨은 칸을 지문 안에 싣는다(팀 모드는 None — 조작이 없다). `prow` 는 카드면 그 카드의 답을 받는
+    끄기 확인 칸이 읽는 숨은 칸을 지문 안에 싣는다. `prow` 는 카드면 그 카드의 답을 받는
     행(`_card_row`), 권한 확인이면 `_open_perm` 행이다. `late`(`_late_card`)가 있으면 지금 줄이 카드가 아니고
-    `LATE_HIDDEN_KINDS`(종료됨·새 세션·깨우는 중)도 「끄는 중」도 아닐 때 그 카드를 `late` 꼴로 그린다(결정 19, R8). `team` 이면 카드는 판 1 보기 그대로다(설계 5.13)."""
+    `LATE_HIDDEN_KINDS`(종료됨·새 세션·깨우는 중)도 「끄는 중」도 아닐 때 그 카드를 `late` 꼴로 그린다(결정 19, R8)."""
     if nl["kind"] == "card" and nl.get("tool"):
-        view = _card_html(nl["tool"], prow, term=term, now=now, mode=card_mode(prow, team=team))
+        view = _card_html(nl["tool"], prow, term=term, now=now, mode=card_mode(prow))
     elif late is not None and nl["kind"] not in LATE_HIDDEN_KINDS and nl.get("sub") != "kill":
         view = _card_html(late[0], late[1], term=term, now=now, mode="late")
     elif nl["kind"] == "perm" and prow:
         view = _perm_html(conn, prow, term=term, now=now)
     else:
-        view = _now_html(nl, term=term, every=every)
+        view = _now_html(nl, term=term)
     return _keyed(keys("mid"), "div", "sc-mid", view + (_killdata_html(killdata) if killdata is not None else ""))
 
 
@@ -2547,85 +2433,57 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
                  now=None):
     """이 이슈 세션 하나를 그리기 전에 짓는 값 전부(dict) — 옛 조각(`render_fragment`)과 대화 면이 함께 쓴다(#2245).
     **아무것도 쓰지 않는다.** 이 이슈 세션이 아니면(또는 sid 꼴이 아니면) None(라우트 404). 산 것의 정본은 등록부
-    (`registry`, 기본은 `sessguard.registry_rows()` 를 읽고 못 읽으면 None + 사유)이고, 팀 모드는 등록부를 읽지 않고 맥박
-    칸(`_team_status`)과 거울을 쓴다. 기록은 한 번 읽어 `ladders`·`now_line` 에 같은 행을 넘긴다(설계 5.5) — `rows` 를
-    주면 다시 읽지 않는다. 늘 싣는 키: team·sessions·pairs·reg_rows·mine_reg·live·alive·asked·ask_state·fail·path·
-    mirror·rows·has_file·chats·files·ctls·job·lads·names·is_console. `full` 이면 더해 도장(`st`)·권한 행(`prow`)·지금 줄
+    (`registry`, 기본은 `sessguard.registry_rows()` 를 읽고 못 읽으면 None + 사유)다. 기록은 한 번 읽어 `ladders`·`now_line` 에
+    같은 행을 넘긴다(설계 5.5) — `rows` 를 주면 다시 읽지 않는다. 늘 싣는 키: sessions·pairs·reg_rows·mine_reg·live·alive·
+    asked·ask_state·fail·path·rows·has_file·chats·files·ctls·job·lads·names·is_console. `full` 이면 더해 도장(`st`)·권한 행(`prow`)·지금 줄
     (`nl`)·[답하기] 주소(`term`)·늦은 카드(`late`)를 싣는다 — `full=False` 는 받는 세션이 아닌 실에 쓴다. `full` 이고
     `stamp_in` 이 도장과 같으면 기록을 읽지 않고 `{"st": 도장, "same": True}` 다(304)."""
     now = time.time() if now is None else now
     if not peersock.SID_RE.match(sid or ""):
         return None
-    team = _team()
     sessions = tracker.sessions_for(conn, iid)
-    if team:
-        # 팀 모드(이슈 #1159) — 산 것·상태는 맥박이 올린 `session_status`, 기록은 거울이다(열린 결정 3).
-        # 맥박 칸을 등록부 행 꼴로 푼다: 산 것은 `status` 만 든 행(`status_at` 0 = 모름), 끝남은 `{}`, 상태 모름은 None.
-        # `stamp_reg` 는 그 한 행짜리 목록이라 도장 앞부분이 팀 상태를 따라 움직인다(R21).
-        if _check_sid_team(conn, iid, sid)[1] is not None:
-            return None
-        d = _team_status(conn, sid)
-        reg_rows = None
-        live_d = d.get("live")
-        mine_reg = None if live_d is None else ({"status": d.get("status") or "", "status_at": 0} if live_d else {})
-        stamp_reg = None if live_d is None else ([{"sid": sid, "bg": "", "status": d.get("status") or "", "status_at": 0}]
-                                                 if live_d else [])
-        pairs = issue_sids(sessions, agents)
-        asked = d.get("live") is not None
-        live = d.get("live") is True
-        alive = d.get("live")
-        ask_state = str(d.get("state") or "")
-        fail = None if asked else "실행기가 이 세션의 상태를 아직 모른다"
-    else:
-        if registry is _READ:
-            import sessguard           # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
-            try:
-                registry = sessguard.registry_rows()
-            except sessguard.RegistryError as e:
-                registry, reg_err = None, str(e) or e.__class__.__name__
-        reg_rows = stamp_reg = registry
-        pairs = issue_sids(sessions, agents, reg_rows)
-        mine = dict(pairs)
-        if sid not in mine:
-            return None
-        mine_reg = _reg_of(reg_rows, sid, mine[sid].get("bg_id") or "")
-        live = bool(mine_reg) if mine_reg is not None else is_live(sid, agents)
-        alive = None if mine_reg is None else bool(mine_reg)
-        asked = reg_rows is not None and agents is not None
-        ask_state = str((_agent_of(sid, agents) or {}).get("state") or "")
-        fail = (reg_err if reg_rows is None else agents_err if agents is None and agents_err else None)
+    if registry is _READ:
+        import sessguard           # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
+        try:
+            registry = sessguard.registry_rows()
+        except sessguard.RegistryError as e:
+            registry, reg_err = None, str(e) or e.__class__.__name__
+    reg_rows = registry
+    pairs = issue_sids(sessions, agents, reg_rows)
+    mine = dict(pairs)
+    if sid not in mine:
+        return None
+    mine_reg = _reg_of(reg_rows, sid, mine[sid].get("bg_id") or "")
+    live = bool(mine_reg) if mine_reg is not None else is_live(sid, agents)
+    alive = None if mine_reg is None else bool(mine_reg)
+    asked = reg_rows is not None and agents is not None
+    ask_state = str((_agent_of(sid, agents) or {}).get("state") or "")
+    fail = (reg_err if reg_rows is None else agents_err if agents is None and agents_err else None)
     path = path_for(sid)
-    mirror = transcript.mirror(sid) if team and not path else None
     st = None
-    if full and team:
-        seen = None                  # 팀 모드의 도장은 거울 값(끝 offset·gap)과 맥박 칸을 받은 시각을 기록 파일 stat 대신 잰다
-        if not path:
-            seen = (mirror[1], mirror[2], d.get("received") or "") if mirror else (0, 0, d.get("received") or "")
-        st = fragment_stamp(conn, iid, sid, path=path, reg=stamp_reg, sids=[s for s, _r in pairs], agents=agents,
-                            mirror=seen, now=now)
-    elif full:                       # 기다림 요청의 재기와 같은 함수·같은 재료(`issue_stamp`) — 찾은 기록 자리를 그대로 넘긴다
+    if full:                       # 기다림 요청의 재기와 같은 함수·같은 재료(`issue_stamp`) — 찾은 기록 자리를 그대로 넘긴다
         st = issue_stamp(conn, iid, sid, registry=reg_rows, agents=agents, now=now, path_for=lambda _s: path,
                          sessions=sessions)
     if full and stamp_in and stamp_in == st:
         return {"st": st, "same": True}
     if rows is None:
-        rows = tail(path) if path else (transcript._rows(mirror[0].encode("utf-8").split(b"\n")) if mirror else [])
-    has_file = bool(path or mirror)
+        rows = tail(path) if path else []
+    has_file = bool(path)
     chats = tracker.session_chats(conn, iid, sid)     # 읽기만 한다 — GET 은 안 쓴다(state·reason·resend_of 를 싣는다)
-    # 판 2 조작(설계 5.7·5.8) — 팀 모드는 조작이 없다(5.13): 멈춤 표식·끄기 요청·깨우기 일을 보지 않는다
-    ctls = [] if team else tracker.session_ctls(conn, sid)
-    job = False if team else sessionwake.running(sid)
+    # 판 2 조작(설계 5.7·5.8)
+    ctls = tracker.session_ctls(conn, sid)
+    job = sessionwake.running(sid)
     lads = transcript.ladders(rows, chats, alive=alive, waking=job, forwarding=job,
                               kills=[r for r in ctls if r.get("kind") == "kill"])
     names = {s: str(r.get("tmux") or "") for s, r in pairs if r.get("tmux")}
-    v = {"team": team, "sessions": sessions, "pairs": pairs, "reg_rows": reg_rows, "mine_reg": mine_reg, "live": live,
-         "alive": alive, "asked": asked, "ask_state": ask_state, "fail": fail, "path": path, "mirror": mirror,
+    v = {"sessions": sessions, "pairs": pairs, "reg_rows": reg_rows, "mine_reg": mine_reg, "live": live,
+         "alive": alive, "asked": asked, "ask_state": ask_state, "fail": fail, "path": path,
          "rows": rows, "has_file": has_file, "chats": chats, "files": chat_files(conn, iid, chats), "ctls": ctls,
          "job": job, "lads": lads, "names": names, "is_console": is_console or _is_console}
     if not full:
         return v
     tool = transcript.open_tool_at(rows)
-    prow = None if team else _open_perm(conn, sid, tool, now)
+    prow = _open_perm(conn, sid, tool, now)
     # 깨우는 중 — `waking` 행, 또는 등록부에 다시 섰지만 아직 안 읽은 이어 띄운 글(사다리 까닭 `waking`, D7). 시작은 그 행 created
     wake_row = next((c for c in reversed(chats) if c.get("state") == "waking"
                      or (lads.get(c.get("mid")) or {}).get("ctx") == "waking"), None) if job else None
@@ -2633,16 +2491,16 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     nl = transcript.now_line(rows, reg=mine_reg, has_file=has_file, ask_state=ask_state, perm_pending=prow is not None,
                              pending=any(x["st"] in ("sent", "recv") for x in lads.values()),
                              waking_t0=None if wake_e is None else int(wake_e * 1000),
-                             stop=not team and sessionctl.marker(sid) is not None,
+                             stop=sessionctl.marker(sid) is not None,
                              killing=sessionctl.killing(ctls, mine_reg))
     import issues                      # 늦은 import — issues 가 이 모듈을 import 한다
     term = issues.resume_href(ttyd, (dict(pairs).get(sid) or {}).get("bg_id") or "")
     # 질문 카드 행은 조작 라우트와 같은 규칙(`permask.card_of`, F8)으로 찾는다 — 열린 카드면 그 행, 아니면 마감 뒤 카드.
-    # 팀 모드는 행을 읽지 않는다(카드는 보기만). 꺼진 세션·깨우는 중·끄는 중의 늦은 카드는 `render_mid` 가 내린다(R8)
+    # 꺼진 세션·깨우는 중·끄는 중의 늦은 카드는 `render_mid` 가 내린다(R8)
     late = None
-    if not team and nl["kind"] == "card":
+    if nl["kind"] == "card":
         prow = _card_row(conn, sid, rows, now)
-    elif not team:
+    else:
         late = _late_card(conn, sid, rows, now)
     v.update(st=st, prow=prow, nl=nl, term=term, late=late)
     return v
@@ -2655,7 +2513,7 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     `fragment_stamp` 가 요청의 stamp 와 같으면 (304, '')다. 산 것의 정본은 등록부(`registry`, 기본은
     `sessguard.registry_rows()` 를 읽고 못 읽으면 None + 사유)다 — 못 읽었을 때만 agents pid 로 `data-live` 를 낸다
     (`web/mark.js` 계약). 그리기 전 값은 `session_view` 가 짓는다(기록은 한 번 읽는다, 설계 5.5).
-    `ttyd` 는 붙박이의 [답하기]·[터미널] 주소(`issues.resume_href`)가 쓴다. 팀 모드는 등록부를 읽지 않고 맥박 칸(`_team_status`)과 거울을 쓴다."""
+    `ttyd` 는 붙박이의 [답하기]·[터미널] 주소(`issues.resume_href`)가 쓴다."""
     now = time.time() if now is None else now
     v = session_view(conn, iid, sid, agents=agents, agents_err=agents_err, stamp_in=stamp_in, registry=registry,
                      reg_err=reg_err, ttyd=ttyd, path_for=path_for, tail=tail, is_console=is_console, now=now)
@@ -2663,10 +2521,10 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
         return 404, ""
     if v.get("same"):
         return 304, ""
-    team, pairs, reg_rows, rows, chats, nl, path = v["team"], v["pairs"], v["reg_rows"], v["rows"], v["chats"], v["nl"], v["path"]
+    pairs, reg_rows, rows, chats, nl, path = v["pairs"], v["reg_rows"], v["rows"], v["chats"], v["nl"], v["path"]
     log, keys = render_log(rows, chats, v["lads"], iid=iid, files=v["files"], alive=v["alive"],
                            now_kind=nl["kind"], now_tool_id=(nl["tool"] or {}).get("id"), reg=reg_rows, names=v["names"],
-                           is_console=v["is_console"], ctls=v["ctls"], team=team)
+                           is_console=v["is_console"], ctls=v["ctls"])
     if not v["has_file"]:
         log.insert(0, _keyed(keys("empty"), "div", "empty",
                              f'<b>{EMPTY_NO_FILE[0]}</b><span class="meta">{EMPTY_NO_FILE[1]}</span>'))
@@ -2676,20 +2534,19 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
         log.insert(0, _keyed(keys("alert"), "div", "sc-alert info",
                              f'<div class="h">{ui.icon("priority_high")}{ASK_FAIL[0]}</div>'
                              f'<div class="meta"{raw}>{ASK_FAIL[1]}</div>', ' role="alert"'))
-    head = render_head(sessionref.get().href(sid), "" if team else _owait_html(conn, pairs, sid, reg_rows, now), keys)
-    mid = render_mid(conn, nl, prow=v["prow"], term=v["term"], now=now, keys=keys, every=TEAM_EVERY_S if team else 0,
-                     killdata=None if team else kill_data(rows, chats, nl, sessionctl.has_gate(sid)), late=v["late"],
-                     team=team)
+    head = render_head(sessionref.get().href(sid), _owait_html(conn, pairs, sid, reg_rows, now), keys)
+    mid = render_mid(conn, nl, prow=v["prow"], term=v["term"], now=now, keys=keys,
+                     killdata=kill_data(rows, chats, nl, sessionctl.has_gate(sid)), late=v["late"])
     on = nl["kind"] != "gone"
     sub = render_sub(transcript.subagents(path) if path and on else [], keys,
-                     sl=statusline_of(sid) if on and not team else None)
+                     sl=statusline_of(sid) if on else None)
     sent = max((_local_dt(c["created"]).timestamp() for c in chats if _local_dt(c["created"])), default=0.0)
     since = int(now - sent) if sent else 10 ** 6
     # 꺼진 세션의 패널도 기다린다(합격 측정 D3) — 다른 패널·기기가 깨운 행(waking·held·sent·failed)이 지켜보는 패널에 1초 안에
     # 서야 한다(합격선 「폰·데스크톱 같게」). 설계 5.1 의 「산 세션·깨우는 중·받아 둔 글일 때만」은 이 약속과 함께 설 수 없어
     # 넓혔다 — 상한(`WAIT_MAX`)과 넘친 요청의 `data-wait="0"`(5초 폴링)은 그대로다
-    wait = int(bool(can_wait and not team))
-    words = {s: ("상태 모름" if team else _status_word(_reg_of(reg_rows, s, r.get("bg_id") or ""))) for s, r in pairs}
+    wait = int(bool(can_wait))
+    words = {s: _status_word(_reg_of(reg_rows, s, r.get("bg_id") or "")) for s, r in pairs}
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(v["st"])}" data-block="{ui.esc(nl["kind"])}" '
                  f'data-live="{int(v["live"])}" data-asked="{int(v["asked"])}" data-wait="{wait}" data-sent="{since}" '
                  f'data-sessions="{ui.esc(json.dumps(words, ensure_ascii=False))}">'

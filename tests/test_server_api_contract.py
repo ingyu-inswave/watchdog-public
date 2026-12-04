@@ -1,0 +1,245 @@
+"""서버 이슈 API 의 응답 꼴 골든(이슈 #2294 판 B 작업 4·5) — 기대값은 판 B 문서 2.3 의 칸 목록에서 **손으로 옮겼다**.
+
+판 C 는 2.3 만 보고 동기화를 짓는다. 그래서 응답 칸이 늘거나 줄면 이 시험이 빨개져야 한다 — 기대값을 코드(`journal.*_COLS`)
+에서 끌어오지 마라. 칸을 바꿀 일이면 문서 2.3 을 먼저 고치고 여기를 손으로 맞춘다.
+
+공통 칸(2.3 「응답의 공통 칸」): 성공 JSON 응답에는 늘 `epoch` 와 `seq` 가 있다 — 끝점 표에 적힌 칸에 이 둘을 더한 것이
+기대값이다(`GET /issues/<id>` 의 `seq` 는 그 이슈의 `sync_seq`). 오류는 늘 `{"error", "message"}` 에 코드별 칸이다."""
+import hashlib
+import json
+import urllib.parse
+
+import pytest
+
+import issue_report
+import release
+import tracker
+
+from server import api, app, db
+from server_api_fixture import Running
+
+COMMON = {"epoch", "seq"}
+
+# 2.3 「행의 칸」 — 손으로 옮긴 목록.
+ISSUE = {"id", "title", "body", "state", "prio", "kind", "size", "tags", "due", "end_kind", "owner", "launch_model",
+         "launch_effort", "parent_id", "assignee", "created_login", "closed_login", "created", "updated", "done_at",
+         "src_kind", "src_detail", "sync_seq"}
+DECISION = {"id", "issue_id", "seq", "log_id", "title", "body", "options", "default_opt", "default_note", "step",
+            "state", "answer", "answer_opt", "answered_at", "answered_by", "answered_login", "created",
+            "carried_from", "carried_to"}
+REPORT = {"id", "issue_id", "title", "bytes", "created", "verdict", "commit_sha", "no_change_reason", "sha256",
+          "bundle_files", "bundle_bytes"}
+FILE = {"id", "issue_id", "name", "bytes", "created", "note", "evidence", "sha256"}
+TODO = {"id", "issue_id", "report_id", "label", "text", "created", "done_at", "done_login"}
+COMMIT = {"id", "issue_id", "sha", "subject", "at", "branch", "source", "gh_repo", "recorded"}
+LOG = {"id", "issue_id", "at", "text", "by", "src_kind", "src_detail"}
+CHANGE = {"seq", "tx", "at", "by", "via", "entity", "op", "id", "issue_id", "fields", "data"}
+PERSON = {"login", "name", "disabled"}
+REPO = {"key", "label", "github", "base", "project", "enabled"}
+PROJECT = {"key", "name", "state", "brief"}
+SETTING = {"key", "value"}
+SEVEN = {"issue", "issue_report", "issue_decision", "issue_file", "human_todo", "issue_log", "issue_commit"}
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+def run():
+    r = Running()
+    yield r
+    r.close()
+
+
+def _ok(code, out, want_code, keys):
+    assert code == want_code, out
+    assert set(out) == set(keys) | COMMON, (sorted(out), sorted(set(keys) | COMMON))
+    return out
+
+
+def test_health(run):
+    code, h, out = run.api.get("/health", token="")
+    _ok(code, out, 200, {"ok", "server", "schema", "version", "epoch"})
+    assert out["ok"] is True and out["server"] == "watchdog-server" and out["schema"] == 1
+    assert out["version"] == f"{release.compat()}.{release.number()}"
+    assert h["X-Watchdog-Server-Version"] == out["version"]
+
+
+def test_me_with_ranges_and_version(run):
+    code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": f"{release.compat()}.412"})
+    _ok(code, out, 200, {"login", "name", "token", "head", "epoch", "ranges", "version"})
+    assert out["login"] == "alice" and out["name"] == "Alice"
+    assert set(out["token"]) == {"id", "label", "created"} and out["token"]["label"] == "alice-pc"
+    assert set(out["ranges"]) == SEVEN
+    assert all(isinstance(v, list) and len(v) == 2 for v in out["ranges"].values())
+    assert out["ranges"]["issue"] == [1, 20_000] and out["ranges"]["issue_report"] == [1, 2_000_000]
+    assert set(out["version"]) == {"server", "min", "console", "ok"}
+    assert out["version"] == {"server": app.version(), "min": release.compat() - 2,
+                              "console": f"{release.compat()}.412", "ok": True}
+    assert out["head"] == 0 and out["seq"] is None
+
+
+@pytest.mark.parametrize("header, ok", [("", False), ("abc", False), ("3", False), ("0.9", None)])
+def test_me_version_ok_flag(run, header, ok):
+    """`me` 는 판으로 거절하지 않는다 — 머리가 없거나 꼴이 틀려도 200 이고 `ok` 만 거짓이다."""
+    code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": header} if header else {})
+    assert code == 200
+    want = ok if ok is not None else (0 >= release.compat() - 2)
+    assert out["version"]["ok"] is want and out["version"]["console"] == header
+
+
+def test_upgrade_required_body(run):
+    """426 본문(판 D 2.4 표의 평평한 칸) — 검사 자체는 판 D 몫이라 응답 꼴만 잰다."""
+    resp = api.upgrade_required(run.conn, "0.17")
+    assert resp.code == 426
+    body = json.loads(resp.response().body)
+    assert set(body) == {"error", "message", "server_version", "min_version", "console_version"}
+    assert body["error"] == "upgrade_required"
+    assert body["server_version"] == app.version()
+    assert body["min_version"] == release.compat() - 2 and isinstance(body["min_version"], int)
+    assert body["console_version"] == "0.17"
+    assert json.loads(api.upgrade_required(run.conn, "").response().body)["console_version"] == ""
+
+
+def test_lists(run):
+    tracker.setting_set(run.conn, "team.label", "응용팀")
+    for path, key, row in (("/people", "people", PERSON), ("/repos", "repos", REPO),
+                           ("/projects", "projects", PROJECT), ("/settings", "settings", SETTING)):
+        code, _, out = run.api.get(path)
+        _ok(code, out, 200, {key})
+        assert out[key], path
+        assert all(set(r) == row for r in out[key]), (path, out[key])
+    _, _, out = run.api.get("/settings")
+    keys = [r["key"] for r in out["settings"]]
+    assert "team.label" in keys and not any(k.startswith("server.") for k in keys)
+    _, _, out = run.api.get("/repos")
+    assert {"key": "edge", "label": "엣지", "github": "org/edge", "base": "develop", "project": "team",
+            "enabled": 1} in out["repos"]
+
+
+def test_issue_write_and_read_shapes(run):
+    a = run.api
+    code, _, out = a.post("/issues", {"fields": {"title": "팀 일", "size": "S"}, "projects": ["team"]})
+    _ok(code, out, 201, {"issue"})
+    assert set(out["issue"]) == ISSUE
+    iid = out["issue"]["id"]
+    assert isinstance(out["seq"], int)
+
+    code, _, out = a.post(f"/issues/{iid}", {"fields": {"prio": "high"}})
+    _ok(code, out, 200, {"issue", "fields"})
+    assert set(out["issue"]) == ISSUE and out["fields"] == ["prio"]
+
+    code, _, out = a.post(f"/issues/{iid}/logs", {"text": "한 줄"})
+    _ok(code, out, 201, {"log"})
+    assert set(out["log"]) == LOG
+
+    code, _, out = a.post(f"/issues/{iid}/decisions", {"log_text": "[결정 필요] 고를 것", "title": "고를 것",
+                                                        "body": "", "options": ["가", "나"]})
+    _ok(code, out, 201, {"decision", "log"})
+    assert set(out["decision"]) == DECISION and set(out["log"]) == LOG
+    seq = out["decision"]["seq"]
+
+    code, _, out = a.post(f"/issues/{iid}/decisions", {"title": "로그 없이", "body": ""})
+    _ok(code, out, 201, {"decision", "log"})
+    assert out["log"] is None
+    seq2 = out["decision"]["seq"]
+
+    code, _, out = a.post(f"/issues/{iid}/decisions/{seq}/answer", {"answer": "가", "answer_opt": 0,
+                                                                     "answered_by": "user"})
+    _ok(code, out, 200, {"decision"})
+    assert set(out["decision"]) == DECISION
+
+    code, _, out = a.post(f"/issues/{iid}/decisions/{seq2}", {"state": "dropped"})
+    _ok(code, out, 200, {"decision"})
+
+    commit = {"sha": SHA, "subject": "s", "at": "2026-12-04T10:00:00", "branch": "b", "source": "cli",
+              "gh_repo": "org/edge"}
+    code, _, out = a.post(f"/issues/{iid}/commits", commit)
+    _ok(code, out, 201, {"commit"})
+    assert set(out["commit"]) == COMMIT
+    code, _, out = a.post(f"/issues/{iid}/commits", commit)
+    _ok(code, out, 200, {"commit", "dup"})
+    assert out["dup"] is True and out["seq"] is None
+
+    code, _, out = a.post(f"/issues/{iid}/projects", {"projects": ["team", "other"]})
+    _ok(code, out, 200, {"projects"})
+    assert out["projects"] == ["other", "team"]
+
+    other = a.new_issue("선행")
+    code, _, out = a.post(f"/issues/{iid}/deps", {"deps": [other]})
+    _ok(code, out, 200, {"deps"})
+    assert out["deps"] == [other]
+
+    rid = tracker.add_report(run.conn, iid, "r", 3, todos=[("확인", "눈으로 본다")])
+    tid = tracker.report_todos(run.conn, rid)[0]["id"]
+    code, _, out = a.post(f"/todos/{tid}", {"done": True})
+    _ok(code, out, 200, {"todo"})
+    assert set(out["todo"]) == TODO
+
+    code, _, out = a.get(f"/issues/{iid}")
+    _ok(code, out, 200, {"issue", "logs", "decisions", "reports", "files", "todos", "commits", "projects", "deps"})
+    assert set(out["issue"]) == ISSUE and out["seq"] == out["issue"]["sync_seq"]
+    assert all(set(r) == LOG for r in out["logs"]) and out["logs"]
+    assert all(set(r) == DECISION for r in out["decisions"]) and out["decisions"]
+    assert all(set(r) == REPORT for r in out["reports"]) and out["reports"]
+    assert all(set(r) == TODO for r in out["todos"]) and out["todos"]
+    assert all(set(r) == COMMIT for r in out["commits"]) and out["commits"]
+    assert out["files"] == [] and out["projects"] == ["other", "team"] and out["deps"] == [other]
+
+    code, _, out = a.changes(0)
+    _ok(code, out, 200, {"after", "next", "head", "more", "changes"})
+    assert out["changes"] and all(set(c) == CHANGE for c in out["changes"])
+    by_entity = {}
+    for c in out["changes"]:
+        by_entity.setdefault(c["entity"], c)
+    assert set(by_entity["issue"]["data"]) == ISSUE
+    assert set(by_entity["log"]["data"]) == LOG
+    assert set(by_entity["decision"]["data"]) == DECISION
+    assert set(by_entity["commit"]["data"]) == COMMIT
+    assert set(by_entity["todo"]["data"]) == TODO
+    assert by_entity["issue_projects"]["data"] == {"issue_id": iid, "projects": ["team"]}
+    assert set(by_entity["issue_deps"]["data"]) == {"issue_id", "deps"}
+
+
+def test_error_body_shape(run):
+    code, h, out = run.api.get("/me", token="")
+    assert code == 401 and set(out) == {"error", "message"} and out["error"] == "no_token"
+    code, _, out = run.api.post("/issues", {"fields": {"title": "x", "size": "S"}, "projects": ["team"], "zzz": 1})
+    assert code == 400 and set(out) == {"error", "message", "fields"} and out["fields"] == ["zzz"]
+
+
+def test_report_and_file_shapes(run):
+    """리포트·첨부 끝점(작업 5) — 2.3 표의 응답 칸과 내려받기 머리."""
+    a = run.api
+    iid = a.new_issue()
+    page = (b'<html><head>' + issue_report.GENERATOR_MARK
+            + b'<meta name="dr-next" content="[[&quot;l&quot;,&quot;t&quot;]]"></head><body>r</body></html>')
+    # 2.3 의 꼴 그대로 — 빈 칸(`commit_sha=&no_change_reason=&at=`)은 없는 것과 같다
+    code, _, out = a.call("POST", f"/issues/{iid}/reports?op_id=r1&title=t&commit_sha=&no_change_reason=&at=",
+                          raw=page, ctype="text/html")
+    _ok(code, out, 201, {"report", "todos"})
+    assert set(out["report"]) == REPORT and out["todos"] and all(set(t) == TODO for t in out["todos"])
+    rid = out["report"]["id"]
+    code, h, body = a.get(f"/reports/{rid}")
+    assert code == 200 and h["Content-Type"] == "text/html; charset=utf-8"
+    assert h["X-Report-Sha256"] == hashlib.sha256(page).hexdigest() and h["X-Report-Issue"] == str(iid)
+    assert a.get(f"/reports/{rid}/bundle")[0] == 204
+
+    code, _, out = a.call("POST", f"/issues/{iid}/files?op_id=f1&name=" + urllib.parse.quote("a b.txt")
+                          + "&note=n&evidence=1", raw=b"abc", ctype="application/octet-stream")
+    _ok(code, out, 201, {"file"})
+    assert set(out["file"]) == FILE
+    fid = out["file"]["id"]
+    code, h, body = a.get(f"/files/{fid}")
+    assert (code, body) == (200, b"abc")
+    assert h["X-File-Sha256"] == hashlib.sha256(b"abc").hexdigest() and h["X-File-Name"] == "a%20b.txt"
+
+    code, _, out = a.post(f"/issues/{iid}/files/{fid}/note", {"note": "새", "evidence": 0})
+    _ok(code, out, 200, {"file"})
+    assert set(out["file"]) == FILE
+
+    changes = a.changes(0)[2]["changes"]
+    report = [c for c in changes if c["entity"] == "report"][0]
+    assert report["op"] == "append" and set(report["data"]) == REPORT
+    files = [c for c in changes if c["entity"] == "file"]
+    assert [c["op"] for c in files] == ["append", "update"] and all(set(c["data"]) == FILE for c in files)
+    todo = [c for c in changes if c["entity"] == "todo"][0]
+    assert todo["op"] == "append" and set(todo["data"]) == TODO

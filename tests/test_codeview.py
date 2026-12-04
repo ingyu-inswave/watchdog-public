@@ -4130,17 +4130,6 @@ def test_websquare_screen_preview_button_labels_uncommitted_and_omits_for_new_sc
     assert 'id="wsqprevbtn"' not in new_body
 
 
-def test_screen_preview_button_is_not_rendered_in_team_mode(monkeypatch):
-    """팀 모드는 미리보기 서버(:8100)를 안 띄운다 — 죽은 단추를 내지 않는다. 개인 모드는 그대로(최종 리뷰 I3)."""
-    screen = '<w2:screen xmlns:w2="http://www.jbizware.com/websquare"><w2:body></w2:body></w2:screen>\n'
-    path = "webapp-manager/src/main/resources/ui/WebContent/x/s.xml"
-    args = ({"key": "edge"}, "a" * 40, path, screen)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "personal")
-    assert 'id="wsqprevbtn"' in codeview.screen_preview(*args)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert codeview.screen_preview(*args) == ""
-
-
 def test_symlink_leaving_the_worktree_is_reported_not_read(changes_wt, tmp_path):
     repo, work = changes_wt
     outside = tmp_path / "outside.txt"

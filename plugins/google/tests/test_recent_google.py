@@ -1,8 +1,8 @@
-"""오늘 화면 관제 카드와 `/recent` 의 이음매(이슈 #477·#770) — 옛 `tests/test_recent.py` 의 홈 카드 몫.
+"""오늘 화면 관제 카드와 처리 목록의 이음매(이슈 #477·#770) — 옛 `tests/test_recent.py` 의 홈 카드 몫.
 
-「지금 진행」 카드와 도우미는 판 G 가 핵심 `recent` 로 올렸고, 홈의 관제 카드(`today.render_sessions_fragment`)
-는 google 플러그인과 함께 왔다(이사 커밋 3). 카드가 「최근 끝남」 줄로 `/recent` 에 나가고 공용 도우미로
-그린 행 꼴이 바뀌지 않았는지를 여기서 잰다."""
+도우미는 판 G 가 핵심 `recent` 로 올렸고, 홈의 관제 카드(`today.render_sessions_fragment`)는 google 플러그인과
+함께 왔다(이사 커밋 3). 카드가 「최근 끝남」 줄로 만든 순 「처리된 순」(옛 `/recent`, #2348 판 2)에 나가고 공용
+도우미로 그린 행 꼴이 바뀌지 않았는지를 여기서 잰다."""
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
 
 import pytest  # noqa: E402
@@ -31,7 +31,7 @@ def test_today_card_links_to_the_full_screen(conn):
     assert "최근 끝남" in html
     # 이슈 #558 로 이 절은 행 없이 한 줄이 됐다 — 링크는 그 줄 안에 있다.
     head = html[html.index("최근 끝남"):]
-    assert 'href="/recent"' in head[:head.index("</p>")]
+    assert 'href="/issues?view=made&amp;order=done"' in head[:head.index("</p>")]
 
 
 def test_today_card_keeps_its_other_sections_linkless(conn):
@@ -43,7 +43,7 @@ def test_today_card_keeps_its_other_sections_linkless(conn):
     html = today_mod.render_sessions_fragment(agents)
     # 이슈 #558: blocked 절은 「나를 기다리는 것」으로 갔고, 남은 「돌고 있음」
     # 절은 여전히 링크가 없다(지금 도는 세션이라 잘릴 꼬리가 없다).
-    assert "돌고 있음" in html and 'href="/recent"' not in html
+    assert "돌고 있음" in html and 'href="/issues?view=made&amp;order=done"' not in html
 
 
 def test_home_card_rows_are_unchanged_by_the_shared_helper(conn):

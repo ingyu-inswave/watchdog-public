@@ -15,11 +15,9 @@
 | 머지한 코드를 상주 사본에 반영한다, 배포 실패 알림을 처리한다 | 「코드 반영(`bin/deploy-console`)」 |
 | 관제소를 공개 레포에 발행한다, 발행 번호와 호환 번호(`COMPAT`)를 안다, claude-home 브랜치를 작업 레포로 옮긴다 | 「발행(`bin/publish`)」 |
 | 관제소 주소, 바인드, 인증서 자리, 켤 플러그인 같은 사이트 값을 바꾼다 | 「사이트 설정(`site.toml`, 이슈 #1050)」 |
-| 143 팀 콘솔을 배포하거나 되돌린다, nginx·비밀값·백업을 손본다, 이슈를 팀 콘솔로 옮긴다 | 「팀 콘솔 운영(143, 이슈 #1165)」 |
+| 팀 서버를 세우거나 띄운다, 서버 사이트 키·포털·유닛·nginx 경로·백업과 되돌리기를 안다, 콘솔을 서버에 잇는다 | 「서버 모듈(`watchdog-server`, 이슈 #2294)」 |
 | 셸에서 `watchdog` 이 안 불린다, 하위 명령 목록을 본다 | 「`watchdog` 명령(이슈 #1105)」 |
 | 팀원 머신에 관제소를 새로 깔거나 발행본을 받아 갱신한다 | 「팀 설치(`bin/install`, 이슈 #1108)」 |
-| 팀 모드 실행기를 깔거나, 세션 토큰·꺼짐 알림·「확인 불가」가 어떻게 보이는지 안다 | 「팀 모드 설정」의 「실행기 설치(이슈 #1159)」 |
-| 팀 모드에서 개인 develop 을 팀 큐로 제출하거나, 머지 실행기를 정하거나, 팀 큐를 세우고 푼다 | 「팀 모드 설정」의 「팀 머지 큐(이슈 #1161)」 |
 | 발사 wrapper(`subexec-claude-run`, `hub-term`)를 고쳤다 | 「launcher 설치(`~/bin/`)」 |
 | 유닛 템플릿(`systemd/*.in`, `<플러그인>/systemd/*.in`)을 더하거나 고쳤다, 배치나 백업 timer 를 켠다 | 「systemd 유닛」 |
 | 통합검색 본문 색인(`~/.watchdog/search`)을 처음 깔거나, 지우거나, 낡았는지 본다 | 「본문 색인(이슈 #1382)」 |
@@ -179,6 +177,20 @@ claude-home 머지는 배포를 자동으로 칩니다(이슈 #705, 2026-09-21).
 `bin/publish --push` 를 한 번 부릅니다. 한 패스에 머지가 여럿이면 한 번 돕니다. 첫 발행 r1 은 사람 승인 뒤 손으로 치고,
 r1 이 공개 레포에 오른 뒤에 배치 화면(`/batch`)에서 그 작업 행을 켭니다.
 
+발행은 24~30분이 걸려 머지 줄 락 밖에서 돕니다(선언의 `detach = true`, 이슈 #2380). 머지 워커는 락 안에서 대기만 세우고,
+락을 놓은 뒤 발행을 분리 유닛으로 띄우고 곧바로 끝납니다. 그래서 발행이 도는 동안에도 다음 머지가 처리됩니다. 발행끼리는
+겹치지 않습니다. 앞 발행이 도는 동안 들어온 머지는 대기에 이슈 번호만 더하고, 앞 발행이 끝나면 그때의 main 으로 한 번
+더 돕니다. 흐름의 상세는 [`components.md`](components.md) 「머지 뒤 작업 `on.merge`」입니다.
+
+운영에서 확인하는 길은 셋입니다.
+
+- 머지 워커가 끝날 때 저널에 남기는 보고 한 줄(`journalctl --user | grep "'merged'"`)의 `hooks` 에
+  「repo.watchdog.public-publish: 대기 — 머지 줄 락 밖에서 돈다」가, `hooks_fired` 에 「… 성공 — 저장소 작업을 띄웠다(분리
+  실행)」가 찍힙니다. 워커는 띄우고 몇 초 안에 끝납니다.
+- 도는 발행은 `systemctl --user list-units 'run-*'` 에 `batch.py --repo-job <행 id> … --issues <번호들>` 로 보입니다. 도는
+  동안 `flock -n ~/.watchdog/repo-job.<행 id>.lock true` 는 실패합니다(락이 쥐어져 있습니다).
+- 밀린 대기는 `batch_job` 행의 `hook_due`·`hook_issues` 에 있습니다. 실행 결과는 `batch_run` 에 한 줄씩 남습니다.
+
 `--push` 는 발행 트리를 만들고 플러그인 버전을 찍은 뒤, 트리가 발행 클론 HEAD 와 `release.json` 만 빼고 같으면 게이트와
 pytest 없이 「변경 없음」으로 0 을 냅니다. 번호도 쓰지 않습니다. 발행에서 빠지는 곳이나 프로젝트 플러그인만 바뀐 머지가
 이 길입니다. 문서만 바뀐 머지도 발행 대상이 바뀌면 발행됩니다. `--dry-run` 은 같은 판정을 한 줄 찍고 끝까지 돕니다.
@@ -276,602 +288,151 @@ code-server 주소)은 사이트 설정 파일 하나에 둡니다. 핵심 코�
 사이트 파일로 재야 하므로, 아직 안 깐 브랜치의 유닛은 `bin/units render --out <디렉터리>` 로 렌더한 뒤
 `--unit <유닛> --unit-file <디렉터리>/<유닛>` 으로 읽힙니다.
 
-## 팀 모드 설정(이슈 #1157)
+## 서버 모듈(`watchdog-server`, 이슈 #2294)
 
-관제소는 모드가 둘입니다. `personal`(기본)은 혼자 쓰는 관제소이고, 읽기는 지금처럼 로그인 없이 열립니다. `team` 은 GitHub
-로그인과 사람별 권한을 켭니다. 모드는 사이트 설정 `[console] mode` 하나로 정합니다. 그 밖의 값이면 콘솔이 뜨지 않습니다.
-환경변수 `WATCHDOG_MODE` 는 시험용입니다. 사이트 설정이 `team` 인데 이 변수가 다른 값이면 콘솔은 로그인 없는 모드로 내려가지
-않고 시작을 거절합니다(운영 유닛의 환경에 시험용 값이 실려도 안전하도록 팀 모드를 내리는 쪽만 막습니다). 개인 모드의 응답은 모드 도입 전과 같습니다(라우트 골든과 발사문 골든이
-지킵니다).
+팀 이슈의 원본을 드는 서버입니다. 이슈 API(`/api/v1/`), 변경 일지, 리포트·첨부 올리기, 관제소 포털 다섯 화면, 연결 토큰을
+듭니다. 세션은 띄우지 않고 알림도 보내지 않습니다. 세션은 각자 PC 의 개인 콘솔이 띄웁니다. 코드는 관제소 디렉터리의
+`server/` 와 `bin/watchdog-server` 이고, 콘솔 모듈(`console`, `issues`, `ui`, `codeview`, `plugin_registry`)과 플러그인을
+import 하지 않습니다(`tests/test_server_boundary.py`). API 계약과 DB 의 정본은 설계 `specs/2026-12-03-team-shape-pan-b-server-module.md`
+2.3·2.4 입니다. 옛 팀 모드(`[console] mode = "team"`, 실행기, 팀 머지 큐, 계정 풀)는 이 판에서 걷었습니다. 사이트에 그 값이
+남아 있으면 콘솔이 「팀 모드는 없어졌다」로 뜨기를 거절합니다.
 
-팀 모드에서 달라지는 것은 다음과 같습니다.
+143 에 서버를 깔고 옛 팀 콘솔에서 넘어가는 일은 판 E 몫입니다. 옛 팀 콘솔은 그때까지 마지막 발행 sha 그대로 돕니다. 아래는
+서버 하나를 세우는 차례입니다.
 
-- 모든 화면이 로그인을 요구합니다. 로그인 없이 답하는 것은 로그인 화면 `/login`, 로그인 시작 `/auth/github/start`, 콜백
-  `/auth/github/callback`, 정적 자원 넷뿐이고, 나머지는 `/login` 으로 302 입니다.
-- 사람은 쿠키 세션으로 알아봅니다. 세션은 14일 안 쓰면 끊기고, 만든 지 30일이면 계속 써도 끊깁니다. 쓰기 요청은 세션의
-  CSRF 값을 함께 보내야 합니다(폼은 `token` 필드, fetch 는 `X-Watchdog-Token` 헤더). 공유 토큰(`~/.watchdog/token`)은 팀 모드에서 아무것도 열지 않습니다.
-- 화면 미리보기 서버(`:8100`)는 팀 모드에서 띄우지 않습니다. 그 포트에는 토큰 검사가 없어 로그인 게이트 밖에서 답하기
-  때문입니다. 화면 xml 의 「화면 미리보기」 단추도 팀 모드에서는 나오지 않습니다.
-- 권한은 역할(`admin`, `member`)과 `people.PERMS` 표 하나가 정합니다. 사람과 실행기를 관리하는 일, 저장소와 프로젝트를
-  관리하는 일, 팀 설정을 바꾸는 일은 관리자 몫이고, 이슈와 결정, 사람 설정 저장은 멤버도 합니다.
-- 출처 주소(`client_address`, `X-Forwarded-For`)로는 권한을 주지 않습니다. 역프록시 뒤에서는 `X-Forwarded-For` 의 마지막
-  값만 로그인 세션의 감사 기록에 남깁니다.
-- 켜지는 플러그인은 `edgesquare` 하나입니다. 개인 층 플러그인과 `ntfy`, `meetings`, `google` 은 등록부가 거절하고, 목록은
-  `tests/test_auth_nets.py` 가 고정합니다.
+### 자리와 설치
 
-팀 모드에서 세션은 콘솔 머신이 아니라 실행기에서 뜹니다. 세션 셸의 CLI(`bin/issue-*`, `bin/merge-request` 등)는 공유 토큰이
-아니라 그 세션의 세션 토큰으로 콘솔에 닿습니다. 실행기를 까는 법과 운영에서 보이는 모습은 아래 「실행기 설치(이슈 #1159)」에
-있습니다.
-
-### 실행기 설치(이슈 #1159)
-
-실행기는 팀원 머신(과 공용 머신)에서 도는 데몬입니다. 콘솔에 묻기만 하고 열린 포트가 없습니다. 콘솔이 넣은 일(세션 발사,
-재개, 멈춤, 대화, 코드 우편, diff, 저장소 명령, 플러그인 일)을 긴 끌어오기로 받아 처리하고, 15초마다 맥박으로 세션 상태와
-세션 기록을 올립니다.
-
-실행기 토큰은 그 사람이 팀 콘솔 `/setup`(「발사 준비」)의 「토큰 발급」에서 받습니다. 평문 토큰은 그 화면에 한 번만 보이고,
-그 자리에 실행기 머신에서 칠 설치 명령 한 줄이 함께 나옵니다. 콘솔 머신 셸의 `token new` 는 남의 몫을 발급할 때만 씁니다
-(「첫 관리자와 사람, 실행기 관리」). 설치는 실행기 머신에서, 발행 체크아웃의 명령으로 한 줄이면 됩니다.
+서버는 자기 상태 디렉터리 `~/.watchdog-server/` 와 자기 사이트 파일(`WATCHDOG_SITE`, 기본 `~/.watchdog-server/site.toml`)을
+씁니다. DB·리포트·첨부 트리(`WATCHDOG_TRACKER_DB`·`WATCHDOG_REPORTS_DIR`·`WATCHDOG_FILES_DIR`)도 비어 있으면 그 아래로
+심으므로(`server/conf.py`) 같은 호스트의 개인 콘솔(`~/.watchdog/`)과 섞이지 않습니다. 파이썬은 3.11 이상입니다.
 
 ```bash
-<체크아웃>/bin/executor install --console https://<콘솔 주소> --repo <저장소 체크아웃> --default --yes   # 토큰은 물을 때 붙여 넣는다
-~/.local/share/watchdog-executor/bin/executor status               # 장부 미보고 수와 마지막 맥박 시각
+<관제소>/bin/watchdog-server init                  # 스키마·세대·[server.first_ids] 시작 번호·씨앗 사람 끄기. 두 번 쳐도 같습니다
+<관제소>/bin/watchdog-server user add <GitHub 아이디>   # 첫 사람. 숫자 id 는 첫 로그인이 묶습니다
+<관제소>/bin/watchdog-server units --install       # 바뀔 유닛과 diff 만 찍습니다
+<관제소>/bin/watchdog-server units --install --yes # 쓰고 daemon-reload, 백업 timer 켜기
+systemctl --user enable --now watchdog-server.service
+<관제소>/bin/watchdog-server status                # 읽기만 — 서버 판·세대·마지막 순번·표마다 다음 번호와 번호대·사람 행
 ```
 
-`--repo` 는 저장소마다 한 번씩 여러 번 줄 수 있고, `--default` 는 이 실행기를 그 사람의 기본 실행기로 정합니다. 둘 다 설치
-안에서 같은 토큰으로 돌고, 유닛을 띄우기 전에 묶으므로 따로 다시 띄울 일이 없습니다. 기본 실행기가 없으면 그 사람이 누른 첫
-발사가 「갈 실행기가 없다」로 거절됩니다. 데몬의 첫 맥박이 주인의 빈 기본 칸을 이 실행기로 채웁니다(공용 실행기는 빼고).
-설치 전 확인과 `executor hello` 의 hello 로는 채우지 않습니다. 확인만 하고 데몬을 안 띄운 실행기가 기본이 되면 발사가 아무도
-안 가져가는 대기열에 쌓이기 때문입니다. `--default` 도 기본이 비었거나 폐기됐거나 한 번도 닿지 않은 실행기일 때만 바꿉니다.
-닿은 다른 기본이 있으면 콘솔이 409 로 거절하고, 바꾸기는 `/setup` 의 「기본으로」로 합니다. 실행기 토큰 하나가 새도 그
-사람의 발사를 통째로 돌리지 못하게 한 선이고, 공용 실행기는 `--default` 로도 기본이 되지 않습니다.
-묶기나 기본 지정이 실패해도 설치는 그대로 남고 종료 코드도 0 입니다. 그 걸음만 끝의 「안내」에 경고로 찍히고, 다시 칠 명령(`executor repo <체크아웃>` 뒤 `systemctl --user restart watchdog-executor.service`)이나
-`/setup` 의 「기본으로」를 함께 알려 줍니다. `--repo` 경로가 git 체크아웃이 아니거나 `origin` 이 없으면 아무것도 쓰기 전에
-rc 1 로 멈춥니다. `--yes` 면 확인을 묻지 않습니다. 토큰은 표준입력이 터미널이면 화면에 안 보이게 묻고
-(`--yes` 도 이 물음은 건너뛰지 않습니다), 파이프면 한 줄로 받습니다(끝 줄바꿈은 없어도 됩니다). 명령줄에 토큰을 넣지 않는 것은 셸 기록에 평문이 남기
-때문입니다.
+`serve` 는 유닛이 부르는 길이고, 손으로 띄울 때도 같은 명령입니다. 상태 확인은 인증 없이 받는 유일한 끝점
+`GET <서버 주소>/api/v1/health` 입니다.
 
-무인 발사는 그 머신 `~/.claude/settings.json`(데몬 env 에 `CLAUDE_CONFIG_DIR` 가 있으면 그 자리)에
-`"skipDangerousModePermissionPrompt": true` 가 있어야 돕니다. 없으면 세션이 `--bg with bypassPermissions requires accepting
-the disclaimer first` 로 죽습니다(2026-10-23 실측). 실행기는 hello 마다 이 값을 `skip_perm_prompt_ok` 칸으로 알리고, `/setup` 이
-그 칸을 보여 줍니다. 칸이 없는 hello(이 칸 이전의 실행기)는 「모름」입니다.
+### 서버 사이트 키
 
-한 줄 대신 걸음을 나눠 칠 수도 있습니다. 묶기를 설치 뒤에 하면 데몬을 다시 띄워야 합니다.
-
-```bash
-<체크아웃>/bin/executor install --console https://<콘솔 주소>     # 토큰은 표준입력으로 묻는다(화면에 안 찍힌다)
-~/.local/share/watchdog-executor/bin/executor repo <저장소 체크아웃>  # 저장소마다 한 번
-systemctl --user restart watchdog-executor.service                 # repo 로 [repos] 를 바꿨으면 다시 띄운다
-```
-
-`install` 은 일곱 단계입니다. 코드 트리를 `~/.local/share/watchdog-executor/` 에 풀고(있던 트리는 `.prev` 하나로 남깁니다),
-`~/.local/bin/watchdog` 이 없으면 그 트리로 잇고, 실행기 설정을 적고, 콘솔에 hello 를 한 번 쳐서 주소, TLS, 토큰을 판정하고,
-유닛 `watchdog-executor.service` 를 깔아 켜고, 첫 맥박이 들어오는지 봅니다. `--repo`·`--default` 를 주면 hello 와 유닛 사이에
-그 두 걸음(4a 저장소 묶기, 4b 기본 실행기)이 끼고, 안 주면 그 줄은 나오지 않습니다. hello 판정은 무엇이든 쓰기 전에 새 값으로 먼저
-칩니다. 실패하면 아무것도 쓰지 않으므로 갱신 설치에서 틀린 토큰이 옛 토큰을 덮지 않습니다. 개인 설치(`~/.local/share/watchdog`)와는
-자리를 나눕니다. `--dry-run` 은 할 일만 찍고, `--no-systemd` 는 유닛을 깔지 않습니다(그때 데몬은 `executor run` 으로 띄웁니다).
-종료 코드는 0 성공, 1 실패, 2 사용법, 3 토큰 폐기(401)입니다.
-
-7단계는 code-server 입니다(이슈 #1246). 팀 콘솔의 열기 링크(`/o/<슬러그>`, 「code-server」 바로가기)는 그 워크트리가 있는
-PC 의 code-server 로 열리므로 실행기와 함께 깝니다. `~/.local/bin/code-server` 나 PATH 에 있으면 그것을 쓰고, 없으면 공식
-standalone 설치 스크립트로 `~/.local` 에 sudo 없이 깝니다. 설정은 `~/.config/code-server/watchdog.yaml`(0600, 비밀번호 인증)이고
-사람이 쓰던 `config.yaml` 은 건드리지 않습니다. 비밀번호는 처음 한 번 만들고 다시 설치해도 그대로 두며, 그 파일의 `password`
-줄에 있습니다. 유닛은 `watchdog-code-server.service` 이고, 띄운 뒤 `/healthz` 를 잠깐 물어 봅니다(안 답하면 경고만 합니다).
-
-기본 바인드는 `127.0.0.1:8443` 입니다(`--code-port` 로 포트만 바꿉니다). 루프백은 http 여도 브라우저가 보안 컨텍스트로 보므로
-webview(마크다운 미리보기 등)가 삽니다. VPN 주소처럼 루프백이 아닌 주소는 `--code-bind <주소:포트>` 로 주고, 그때는 늘 https
-입니다. 루프백 밖을 평문 http 로 열면 브라우저가 webview 를 막기 때문입니다. 인증서는 둘 중 하나입니다.
-
-- `--code-cert <인증서> --code-cert-key <키>` — 보는 사람 브라우저가 이미 믿는 인증서를 씁니다(두 파일이 지금 있어야 하고,
-  없으면 아무것도 쓰지 않고 rc 2 입니다). webview 까지 바로 삽니다.
-- 안 주면 code-server 가 자체 서명 인증서를 만들고, 설치가 `cert-host` 를 바인드 주소로 적습니다(안 적으면 `localhost`
-  용이라 VPN 주소로 열 때 이름이 안 맞습니다). **이 인증서는 여는 사람 브라우저(또는 OS 신뢰 저장소)가 믿게 해야
-  webview 가 삽니다.** 경고를 넘겨 편집만 되는 상태는 미리보기와 확장 화면이 빈 채로 남습니다.
-
-`0.0.0.0`·`[::]` 같은 모든 주소 바인드는 거기서 열 주소를 지을 수 없으므로 `--code-url` 을 함께 줘야 합니다(없으면 rc 2).
-정한 주소(`--code-url` 로 덮습니다, 리버스 프록시를 둔 경우)는 실행기 설정 `[code] server_url` 에 적히고, 맥박이 콘솔의 그
-실행기 행에 올립니다. 콘솔은 그 실행기 워크트리의 열기 링크를 그 주소로 짓습니다. 실행기가 둘인 사람은 PC 마다 자기 주소로
-열리고, 다시 설치해 주소가 바뀌면 다음 맥박부터 링크가 따라갑니다. 꺼진 실행기의 워크트리는 링크가 없습니다. 설정 화면의
-「내 code-server 주소」는 손으로 적는 덮어쓰기라, 실행기가 하나뿐인 사람에게만 먹습니다. 이 단계가 실패하면(폐쇄망 등) 경고
-한 줄만 찍고 rc 는 0 그대로입니다. `--no-code-server` 는 이 단계를 건너뜁니다.
-
-갱신도 발행 체크아웃에서 칩니다. 클론에서 `git pull` 뒤 같은 `<체크아웃>/bin/executor install --console …` 을 다시 치면
-됩니다(토큰 입력을 비우면 지금 토큰 그대로). `--src` 기본값은 그 명령이 든 트리라서, 설치가 이은 `~/.local/bin/watchdog`
-(풀어 놓은 트리, git 체크아웃이 아님)으로 `watchdog executor install` 을 치면 「발행 체크아웃이 아니다」로 rc 1 입니다.
-
-`executor repo` 는 콘솔 쪽 묶기와 이 머신 설정의 `[repos]` 를 함께 적습니다. 발사 폴더는 `[repos]` 에 적힌 저장소나 그
-워크트리여야 하고(`git rev-parse --git-common-dir` 로 견줍니다), 아니면 그 일은 `cwd-not-registered` 로 거절됩니다. 워크트리는
-따로 적지 않아도 됩니다. 이어달리기가 쓰는 옛 워크트리도 마찬가지입니다. 데몬은 설정을 시작할 때 한 번 읽으므로 묶은 뒤에는
-다시 띄워야 합니다.
-
-같은 머신에 개인 콘솔도 있으면, 팀 콘솔이 「등록되지 않은 저장소다」로 거절한 체크아웃은 개인 콘솔에서 같은 origin 을 찾아
-개인 실행기(`local`)로 묶습니다(이슈 #2321). 이때는 `[repos]` 에 적지 않습니다. 팀 콘솔에도 같은 저장소가 있는데 개인 쪽 행을
-다시 묶으려면 `executor repo --local <체크아웃>` 으로 팀 길을 건너뜁니다.
-
-실행기 설정은 `~/.watchdog/executor.toml`(0600) 하나입니다.
+서버 사이트 파일의 `[console]` 절은 서버 사이트의 주소를 뜻합니다. 키 이름은 콘솔과 같고 기본값만 다릅니다.
 
 | 키 | 값 |
 |---|---|
-| `console` | 팀 콘솔 주소. 경로를 품을 수 있습니다(예: `https://esqdev.inswave.kr/watchdog`). 끝점은 그 뒤에 잇습니다 |
-| `token` | 실행기 토큰(`wde_…`) |
-| `ca` | 비우면 시스템 CA. 값이 있으면 그 파일만 믿습니다(시스템 신뢰 저장소에는 넣지 않습니다) |
-| `max_sessions` | 이 실행기에서 동시에 띄울 세션 수(기본 2) |
-| `allow_skip_perms` | 권한 확인 생략 발사를 받을지(기본 `false`). hello 로 콘솔에 알려, 꺼져 있으면 `/setup` ⑤ 가 빠짐이고 콘솔이 권한 확인 생략 발사를 실행기에 넣기 전에 거절한다(이슈 #1315). 바꾼 뒤에는 실행기를 다시 띄운다 |
-| `wd_bin`, `wd_dir`, `ctx_cmd` | 발사문 자리표시 `{wd_bin}`·`{wd_dir}`·`{wd_ctx}` 의 이 머신 값. 비우면 실행기 트리의 `bin/`, 실행기 트리, 사이트 설정의 맥락 명령 |
-| `plugins` | 플러그인 일(`plugin_job`)의 플러그인 자리. 공용 실행기만 씁니다(배포는 따로) |
-| `[repos]` | 저장소 키 = 체크아웃 경로. `executor repo`(와 설치의 `--repo`)가 적습니다 |
-| `[gate] where`, `max_parallel` | 이 실행기의 게이트 자리. `where` 는 `local`(기본)·`remote` 이고 `remote` 는 개인 큐 게이트에만 먹습니다(팀 게이트는 늘 로컬). `max_parallel` 은 동시에 도는 게이트(개인 큐 머지와 팀 게이트를 합쳐) 수입니다(기본 1) |
-| `[gate.remote] config`, `sem`, `off` | `where = "remote"` 일 때 원격 게이트 클라이언트에 줄 이 머신의 덮기 값(파일 자리라 `~` 를 폅니다). 빈 칸은 덮지 않습니다 |
-| `slots_cmd` | 공용 실행기만 적습니다. 그 머신의 개발 슬롯 상태를 찍는 명령(예: EdgeSquare 체크아웃의 `bin/dev-ls`)이고, 1분에 한 번 돌려 맥박 `slots` 칸에 싣습니다. 비우면(기본) 빈 목록을 보냅니다 |
+| `[console] bind` | 기본 `127.0.0.1`. https 는 역프록시가 끝냅니다 |
+| `[console] port` | 기본 8098(같은 호스트의 콘솔 8097 과 함께 뜹니다) |
+| `[console] url` | 링크와 GitHub 콜백의 기준 공개 주소. `base_path` 까지 품습니다(예 `https://<도메인>/watchdog`) |
+| `[console] base_path` | 역프록시 접두(예 `/watchdog`). 비우거나 `/` 로 시작하고 `/` 로 끝나지 않는 값 |
+| `[console] cookie_secure` | 적지 않으면 참입니다(서버는 늘 https 뒤). 루프백 사본에서 가짜 로그인을 쓸 때만 `false` |
+| `[auth.github] client_id`·`secret_file` | GitHub 앱 클라이언트 ID 와 비밀값 파일(기본 `~/.watchdog-server/github-login-secret`, 600) |
+| `[server.first_ids]` | 표 이름 → 시작 번호. `init` 이 표마다 다음 번호를 그 값으로 올리고 설정 `server.first_ids` 에 남깁니다 |
+| `[server.ceilings]` | 표 이름 → 상한. 빠진 표는 `teamrange.CEILINGS`. 상한을 넘는 만들기는 409 입니다 |
+| `[backup] dir` | 서버 백업 자리. 비면 `~/.watchdog-server-backup` 입니다(서버는 백업을 끄지 않습니다) |
 
-유닛은 개인 사이트 설정을 읽지 않고 `~/.watchdog/executor-site.toml` 을 봅니다(없으면 중립 기본값). 이 머신의 `claude` 가
-`~/.local/bin/claude` 가 아니면 그 파일의 `[claude] bin` 에 적습니다. 세션은 `systemd-run --user --scope` 로 유닛 밖에 떼어
-띄우므로 유닛을 다시 띄워도 세션은 죽지 않습니다. 사람이 세션에 붙는 길은 `cc-<id8>` tmux 창구입니다. tmux 가 없는 머신의
-세션에는 붙을 창구가 없고, 팀 자동 정리가 사람이 안 붙은 세션으로 보고 멈출 수 있습니다.
+로그인은 GitHub App 의 사용자 인증이고, 사람 목록(포털 「사람」)에 없는 계정은 `/login?err=not-allowed` 입니다. 앱의 콜백
+주소는 `[console] url` 뒤에 `/auth/github/callback` 을 붙인 주소입니다. 시험용 가짜 로그인 `WATCHDOG_GITHUB_FAKE=1` 은
+루프백 사본에서만 받아들이고, 서버 운영 자리(`~/.watchdog-server/` 의 DB 와 사이트 파일)에서는 켜지지 않습니다.
 
-세션 토큰(`wdt_…`)은 콘솔이 발사 일을 실행기에 내줄 때 만들고 DB 에는 sha256 만 둡니다. 권한은 시킨 사람의 멤버 권한까지이고,
-관리자 동작과 실행기 끝점에는 닿지 않습니다. 세션에는 두 길로 건넵니다. 발사(`launch`, `session`)는 `--settings` 의 env
-(`WATCHDOG_TOKEN`, `WATCHDOG_OPS`)와 토큰 파일 `~/.watchdog/executor/session-tokens/<id8>`(0600) 둘 다, 재개(`resume`)는 파일만입니다.
-세션 CLI 는 env `WATCHDOG_TOKEN`, `CLAUDE_JOB_DIR` 의 마지막 이름으로 찾은 토큰 파일, 개인 토큰 순으로 찾고, 실행기 토큰은
-쓰지 않습니다. 토큰은 맥박이 그 세션을 산 것으로 올리는 동안 살고, 맥박에서 빠지거나 `issue-close` 가 오면 10분 뒤, 어떤
-경우에도 발급 7일 뒤 죽습니다. 세션이 끝나 맥박에서 빠지기까지 맥박 셋(30~45초)이 걸립니다. 실행기가 꺼진 동안은 빠짐이
-아니므로 토큰이 살아 있습니다.
+### 포털
 
-서비스 토큰(`wdv_…`)은 콘솔이 팀 모드로 뜰 때 `~/.watchdog/service-token`(0600)을 없으면 만듭니다. 콘솔 머신에 상주하는 데몬
-(`batch.service`, 머지 워커)이 이슈 조정자 호출(`coord.poke`, `coord.call_via_console`)에 싣고, 닿는 경로는 `/api/coord/`
-하나입니다. 같은 머신의 같은 계정 프로세스만 그 파일을 읽습니다.
+포털은 관리 일만 합니다. 이슈 화면은 없고, 이슈는 각자 콘솔에서 봅니다. 모든 화면은 쿠키 세션과 폼 CSRF 를 거칩니다.
 
-운영에서 보이는 모습은 다음과 같습니다.
-
-- 꺼짐 판정은 콘솔이 받은 시각으로 합니다. 마지막 맥박이 45초 안이면 켜짐, 3분 안이면 의심, 넘으면 꺼짐입니다. 꺼지면
-  주인에게(공용 실행기면 관리자 전원) 알림이 한 번 갑니다. 세션 행은 지우지 않고 「상태 모름」으로 두며, 다시 붙으면 맥박이
-  실제 상태로 덮습니다.
-- 실행기는 결과를 장부(`~/.watchdog/executor/journal.jsonl`)에 먼저 적습니다. 콘솔에 못 보낸 결과는 다시 붙은 뒤 첫 맥박이
-  싣고, 그사이 임대가 지난 일은 화면에 「확인 불가」였다가 그 결과로 풀립니다. 오래 도는 플러그인 일(`plugin_job`)도 1분 뒤
-  「확인 불가」로 보였다가 결과가 오면 풀립니다. 배치 화면은 원격 일의 상태를 그리지 않아 결과가 올 때까지 「queued #N」 으로
-  보입니다.
-- 데몬은 예상 밖 고장에도 죽지 않고 로그를 남기며 다시 붙습니다. 그래서 고장은 프로세스 종료가 아니라 로그
-  (`journalctl --user -u watchdog-executor.service`)와 `executor status` 의 마지막 맥박 시각으로 보입니다.
-- 종료 코드 3(토큰 폐기)이면 유닛이 다시 띄우지 않습니다(`RestartPreventExitStatus=3`). 새 토큰으로 다시 설치합니다. 4 는 같은
-  머신에 데몬이 이미 돈다는 뜻입니다(잠금 `~/.watchdog/executor/daemon.lock`). 손으로 띄운 데몬이 잠금을 쥔 동안 유닛은 10초마다
-  4 로 끝나고, 그 데몬이 끝나면 이어받습니다.
-- 데몬이 다시 뜬 직후 큰 세션 기록의 거울은 `gap=1` 로 시작합니다. 정상입니다.
-
-배포 순서: 콘솔과 실행기를 함께 올립니다. 실행기도 이 판(이슈 #1159)의 커밋 이상이어야 합니다. 옛 실행기의 멈춤 처리는 이어달리기의
-「새 세션이 살아 있을 때만 멈춘다」(`if_alive`)를 무시하고, 옛 맥박에는 사람이 붙어 있는지(`attached`) 칸이 없어 팀 자동 정리가
-그 실행기의 세션을 정리하지 않습니다. 새 이어달리기 플러그인이 옛 콘솔을 만나면 허가 답에 이슈 목록이 없어 아무것도 띄우지
-않고 끝납니다(fail-closed). 설치나 데몬을 고쳤으면 `tests/live/executor-e2e.sh` 로 끝에서 끝을 한 번 잽니다(사본 팀 콘솔과
-실행기 하나를 임시 홈에서 띄우고 가짜 `claude` 로 돈다).
-
-남는 제약은 다음과 같습니다.
-
-- 계정 풀은 공용 실행기만 씁니다(아래 「공용 실행기의 계정 풀(이슈 #1163)」). 팀원 실행기의 `claude` 계정은 그 머신 것 그대로입니다.
-- 잠금이 필요한 저장소 작업(`lock = true`)은 지금처럼 콘솔 머신에서 돕니다. 팀 머지 큐에서 남은 제약은 아래 「팀 머지
-  큐(이슈 #1161)」의 끝에 있습니다.
-- 플러그인 배포(P7): 실행기 설정의 `plugins` 자리만 있습니다.
-- 관리자 몫(`bin/repo` 의 저장소 등록, CLI `/op`)은 세션 토큰으로 403 입니다. 관리자의 브라우저에서 하거나, DB 를 직접 여는
-  `bin/user`·`bin/executor token` 처럼 콘솔 머신 셸에서 칩니다.
-
-### 공용 실행기의 계정 풀(이슈 #1163)
-
-공용 실행기는 무인 실행용 Claude 계정 여러 개를 풀로 들고, 세션을 띄우기 직전에 사용량 여유가 가장 큰 계정의
-디렉터리로 띄웁니다. 공용 실행기는 실행기 행의 `unattended` 가 1 인 실행기이고, 풀은 그 실행기에 계정 디렉터리가 하나라도
-있을 때만 켜집니다. 팀원 실행기는 풀을 쓰지 않습니다. `unattended` 를 정하는 화면과 명령은 아직 없어 콘솔 머신 셸에서
-DB 로 정합니다. 데몬은 이 값을 hello 답으로 받으므로 바꾼 뒤에는 실행기를 다시 띄웁니다.
-
-```bash
-sqlite3 ~/.watchdog/tracker.db "UPDATE executor SET unattended=1 WHERE id='<실행기 id>'"
-```
-
-계정은 공용 실행기 머신의 실행 계정 셸에서 넣고 뺍니다. 그 머신의 `claude` 가 PATH 에 있어야 합니다.
-
-```bash
-watchdog executor account add <이름>      # 같은 계정으로 두 번 로그인(실행용, 읽기용)
-watchdog executor account list            # 이름, 켜짐과 꺼짐, 점검 결과(토큰은 찍지 않는다)
-watchdog executor account off <이름>      # 풀에서 뺀다. on 은 되돌린다
-watchdog executor account remove <이름>   # 지운다. 그 계정으로 도는 세션이 있으면 거절한다
-watchdog executor account sync [<이름>]   # 로그인 없이 폴더 신뢰와 심링크를 다시 채운다. 이름이 없으면 모든 계정
-```
-
-`add` 는 같은 계정으로 두 번 로그인합니다. 처음은 세션이 쓰는 실행용 사슬(`accounts/<이름>/config/`)이고, 다음은
-실행기가 사용량을 읽는 읽기용 사슬(`accounts/<이름>/read/`)입니다. 둘로 가르는 까닭은 갱신이 refresh token 을 회전시키기
-때문입니다. 한 사슬을 Claude Code 와 실행기가 함께 갱신하면 늦은 쪽이 죽습니다(이슈 #814). 실행용 사슬은 Claude Code 만,
-읽기용 사슬은 실행기만 갱신합니다. 두 로그인이 끝나면 두 사슬의 계정 uuid 를 대조합니다. 브라우저에서 다른 계정으로
-로그인해 uuid 가 다르면 읽기용 사슬을 지우고 1 로 끝나고, 다시 `add` 하면 읽기용 로그인만 다시 합니다. 두 사슬이 다 있는
-계정의 `add` 는 거절하므로, 다시 로그인하려면 `remove` 뒤에 `add` 합니다. `list` 의 점검은 심링크, 두 자격증명, 두 사슬의
-계정 일치, 폴더 신뢰를 봅니다. 계정 일치를 보느라 프로필 끝점에 묻습니다. 폴더 신뢰는 실행기 설정 `[repos]` 의 저장소마다
-대조해, 신뢰가 빠진 저장소를 한 줄씩 냅니다. `list` 의 켜짐과 꺼짐은 이 셸의 `on`·`off`
-이고, 콘솔에서 끈 것은 `/infra/claude` 화면에서 봅니다. 셸에서 끈 계정은 화면에 「켜기」 단추 대신 셸 명령이 보입니다. 화면에서 방금 켠 계정도 다음 맥박과 화면 갱신까지(1분 안) 같은 안내가 보였다가 풀립니다.
-
-계정을 넣은 뒤 `executor repo` 로 저장소를 늘렸다면, 실행 계정 홈에서 그 폴더를 신뢰한 다음 `account sync` 를 칩니다.
-계정의 `.claude.json` 사본에는 새 신뢰가 없어서, 그대로 두면 그 저장소의 발사가 모든 계정에서 「Workspace not trusted」로
-실패합니다. `sync` 는 로그인하지 않고 자격증명도 건드리지 않습니다.
-
-계정 디렉터리는 실행 계정의 `~/.claude` 에서 설정, 플러그인, 훅, `CLAUDE.md`, 세션 기록(`projects`)을 심링크로 나눠
-쓰고, 자격증명과 `.claude.json`, 등록부(`sessions`), `jobs` 는 계정마다 따로 둡니다. 세션 기록을 나눠 쓰므로 다른 계정으로
-이어 띄워도 기록이 이어집니다. 폴더 신뢰는 실행 계정의 `~/.claude.json` 에서 옮겨 적습니다. 넣은 계정은 데몬을 다시 띄우지
-않아도 다음 발사부터 고르기에 듭니다.
-
-개인 머신에서 쓰던 로그인 디렉터리를 복사해 오지 않습니다. 복사본은 원래 자리와 같은 갱신 사슬이라 둘이 서로 밀어냅니다.
-같은 계정이라도 공용 실행기에서 새로 로그인하면 새 사슬이 생겨 개인 쪽 로그인과 부딪치지 않습니다. 계정 디렉터리
-(`~/.watchdog/executor/accounts/`)는 백업에 넣지 않습니다. 상태 백업(`backup-state`)이 담는 자리가 아니고, 잃으면 다시
-`add` 로 로그인합니다.
-
-고르기와 풀 소진은 다음과 같습니다.
-
-- 후보는 켜진 계정 가운데 5시간 사용량이 `pool.five_hour_max`(기본 80) 미만이고 7일 사용량이 `pool.seven_day_max`(기본 90)
-  미만인 계정입니다. 5시간이 낮은 쪽, 7일이 낮은 쪽, 마지막으로 고른 지 오래된 쪽 순으로 고릅니다. 두 문턱은 팀 설정이고
-  실행기에는 다음 맥박 답으로 닿습니다.
-- 사용량은 5분마다 읽고, 발사 직전 값이 3분보다 오래됐으면 다시 읽습니다. 30분 넘게 못 읽은 계정과 다시 로그인해야 하는
-  계정(읽기용 사슬 갱신이 거절됐거나 실행용 사슬이 비워졌다)은 후보에서 빠집니다.
-- 이미 도는 세션의 계정은 바꾸지 않고, 한도에 닿은 세션을 다른 계정으로 다시 띄우지도 않습니다. 멈춘 세션을 이어 띄울 때는
-  원래 계정이 후보면 그 계정, 아니면 지금 고른 계정으로 띄웁니다.
-- 후보가 없으면 일을 띄우지 않고, 콘솔이 그 일을 5분 뒤 다시 냅니다. 관리자 전원에게 「풀 소진, 가장 이른 재설정 MM-DD HH:MM」
-  알림이 소진 한 번에 한 번 갑니다. 그 실행기의 발사가 하나 끝나면 다음 소진을 다시 알립니다. 이 알림은 중요도 4 라
-  사람마다 조용한 시간(기본 22:00~07:30)과 음소거에 걸립니다. 조용한 시간에 걸린 사람은 그 시간이 끝난 뒤 핵심 tick 의
-  「밤사이 N건」 묶음으로 받습니다. 발송처는 그 사람의 Discord 웹훅이고, 웹훅이 없으면 알림 목록에만 남습니다.
-
-상태는 팀 콘솔 `/infra/claude`(메뉴 「Claude 계정」)에서 보입니다. 화면의 켜고 끄기는 관리자만 할 수 있고, 계정을 넣고
-빼는 길은 공용 실행기 머신의 `watchdog executor account add <이름>`(빼기는 `remove`)뿐입니다. 자격증명이 콘솔을 지나가지
-않게 하려는 것입니다. 화면에서 끈 것과 셸의 `off` 는 따로 적히고 둘 중 하나라도 꺼져 있으면 빠지므로, 셸에서 끈 계정은
-셸의 `on` 으로 켭니다.
-
-**끝에서 끝 확인.** 풀 코드나 실행기의 발사 몫을 고쳤으면 커밋한 뒤 `tests/live/pool-e2e.sh` 를 돌립니다. 사본 팀 콘솔과
-공용 실행기 하나를 임시 홈에서 띄우고, 갱신 토큰을 비운 가짜 계정 둘과 가짜 `claude` 로 고르기, 콘솔 계정 줄, 풀 소진과
-알림 한 번을 잽니다. 사용량 끝점에는 닿지 않습니다. 한 바퀴는 50초쯤 걸립니다.
-
-### 팀 머지 큐(이슈 #1161)
-
-팀 모드에서는 각자의 실행기 체크아웃의 로컬 `<base>`(개인 develop)가 그 사람의 개인 큐가 머지하는 자리입니다. 세션이
-`bin/merge-request` 로 올린 요청은 그 세션의 실행기에서 게이트를 거쳐 개인 develop 에 머지되고, 개인 develop 에
-쌓인 묶음은 「제출」로 팀 큐에 올라갑니다. 팀 큐는 머지 실행기가 `origin/<base>` 위에 머지 커밋 M 을 만들고, 제출자
-실행기가 M 을 선언의 `[submit] gate` 로 재고, 초록이 닿은 순서로 머지 실행기가 M 을 `origin/<base>` 에 push(착지)합니다.
-착지 뒤 제출자 실행기가 개인 develop 을 `origin/<base>` 로 fast-forward 합니다(그사이 개인 develop 이 더 움직였으면 그대로
-둡니다). 실행기 머신에는 콘솔 DB 가 없으므로 `bin/merge-request` 는 그 머신에서 저장소 키를 미리 재지 않고 팀 콘솔에
-맡기며, `--repo` 가 없으면 cwd 를 실행기 설정 `[repos]` 의 체크아웃으로 판별합니다. 모듈과 노하우는
-[`components.md`](components.md) 「팀 머지 큐」에 있습니다.
-
-판 장부 이슈의 판 머지는 개인 모드처럼 `--pan <판>` 을 달아 올립니다(이슈 #2078). 개인 큐 머지가 개인 develop 에
-끝나면 콘솔이 그 결과를 적으면서 그 판에 `끝남 <개인 큐 머지 sha>` 를 쓰고, `wait:merge` 후속과 같은 이슈의 다음 회차를
-깨웁니다. 팀 큐 착지(origin push)를 기다리지 않는 것은 `wait:merge` 재개가 개인 큐 머지 때 도는 것(설계 9.1, 결정 Y20)과
-같은 자리에 맞춘 것입니다.
-
-**제출 방법.** 사람마다 저장소별로 셋 중 하나입니다.
-
-| 방법 | 동작 |
+| 화면 | 하는 일 |
 |---|---|
-| `schedule`(팀 기본) | 정한 시각에 제출합니다. 팀 기본 시각은 `mon-fri 07:30,12:00,18:00` 입니다. 팀 모드 1분 검사가 시각이 지난 지 2분 안에만 내고, 콘솔이 꺼져 있던 동안 지난 시각은 몰아서 내지 않습니다 |
-| `immediate` | 개인 큐 머지가 끝날 때마다 제출합니다. 열린 제출이 있으면 그것이 착지한 뒤 남은 머지를 한 번에 묶어 다음 제출로 냅니다 |
-| `manual` | 사람이 누를 때만 제출합니다 |
+| `/` | 다섯 화면으로 가는 목록, 서버 판·세대·순번 |
+| `/repos` | 팀 레포 목록·더하기·켜고 끄기 |
+| `/projects` | 팀 프로젝트 목록·더하기·이름·상태·브리프 고치기(지우지 않고 상태 `done` 으로 둡니다) |
+| `/settings` | 팀 설정 `team.label`·`team.version_lag`·`relay.enabled` |
+| `/people` | 사람 넣기, 끄고 켜기(마지막 사람은 끄지 못합니다) |
+| `/token` | 내 연결 토큰 — 콘솔이 서버에 닿을 때 싣는 `wdc_` 글. 평문은 발급 때 한 번만 보입니다 |
 
-팀 기본값은 관리자가 설정 화면에서 바꿉니다(`merge.submit_mode_default`, `merge.submit_schedule_default`, 팀 큐 자동 승인
-`team_merge.auto`). 사람 몫(`merge.submit_mode`·`merge.submit_schedule`, 값은 저장소 키 → 값 JSON)의 화면은 아직 없습니다.
-손 제출은 `/merge` 의 「지금 제출」이고, 세션은 `watchdog submit <저장소>` 를 칩니다(그 세션의 실행기로 냅니다). 팀 모드의
-사람에게는 CLI 토큰이 없어 사람의 셸에서 치는 `watchdog submit` 은 거절됩니다. 한 (실행기, 저장소)에 열린 제출은 하나이고,
-그동안 생긴 머지는 다음 제출에 실립니다. 묶음이 50MB 를 넘으면 올리지 않고 제출자에게 알립니다.
+포털의 쓰기는 모두 변경 일지에 한 행씩 남습니다.
 
-**머지 실행기.** 저장소마다 하나이고, 저장소 행의 `merge_executor` 이며 없으면 공용 실행기(`unattended`)입니다. 이 실행기의
-체크아웃에서 M 을 만들고 push 하므로 그 체크아웃은 `executor repo` 로 묶여 있어야 하고 GitHub push 자격이 있어야 합니다.
-두 칸을 정하는 화면과 명령은 아직 없습니다. 콘솔 머신 셸에서 DB 로 정합니다.
+### 콘솔에서 서버로 닿기
 
-```bash
-sqlite3 ~/.watchdog/tracker.db "UPDATE repo SET merge_executor='<실행기 id>' WHERE key='<저장소>'"
-```
+개인 콘솔의 사이트 설정에 `[team] url`(서버 사이트의 뿌리, 예 `https://<도메인>/watchdog`)과 `[team] token_file`(기본
+`~/.watchdog/team-token`, 첫 줄, 600)을 적고, 포털 `/token` 에서 받은 토큰을 그 파일에 둡니다. 확인은
+`watchdog team check` 이고, 닿으면 서버 주소·내 아이디·세대·순번을 찍고 0 으로, 고칠 것이 있으면 그것을 한 줄로 말하고
+1 로 끝납니다. 콘솔이 언제 받고 보내는지(동기화)는 판 C 몫입니다.
 
-머지 실행기가 꺼져 있는 동안 기다리는 팀 일이 있으면 관리자에게 꺼짐 한 번에 한 번 알림이 갑니다. 착지 도중 머지 실행기가
-죽으면 다시 push 하지 않고, 다시 뜰 때 장부로 잽니다. 잴 수 없으면 「확인 불가」로 서고 그 머지 실행기는 팀 일을 받지
-않습니다(관리자 알림 「착지 확인 불가」 — 팀 큐 정지 설정은 바뀌지 않습니다). 관리자가 `/merge` 의 「확인 불가 풀기」로
-풉니다. 머지 큐 일은 일반 일 취소(`POST /api/work/<id>/cancel`)로 거두지 않습니다(409). 제출 취소와 확인 불가 풀기는
-`/merge` 의 단추로 합니다.
+### 유닛
 
-**push 자격은 이행 몫입니다.** 공용 실행기에 GitHub push 자격을 까는 일, 개인 콘솔의 머지 큐와 배치 push 를 팀 콘솔로 옮기는
-일, EdgeSquare 선언의 `[submit]` 실제 값은 이행(P7)이 합니다. 착지 push 가 401·403 이면 그 제출은 실패하고 관리자에게
-「착지 push 자격 거절」 알림이 갑니다.
+`server/systemd/*.in` 의 셋을 `watchdog-server units` 가 그 명령을 친 트리 자리로 렌더합니다. 콘솔의 배포 사본을 거치지
+않습니다. 이름이 `watchdog-server*` 인 것은 같은 호스트의 콘솔 유닛(`console.service`, `backup-state.*`)과 겹치지 않게 하려는
+것입니다.
 
-**팀 큐가 서는 때.** 게이트가 끝난 순서로 서로 다른 제출 둘이 연달아 빨강이면 그 저장소의 팀 큐가 서고 관리자에게 알립니다.
-관리자는 `/merge` 에서 팀 큐를 세우고 풀고, 제출을 보류하고 풀고, 승인(자동 승인이 꺼져 있을 때)합니다. 게이트 빨강이나
-충돌로 실패한 제출에는 수리 이슈 「제출 #N 수리」가 생기고 제출자 실행기에 수리 세션이 뜹니다(무인 발사는 그 실행기의
-`allow_skip_perms` 를 따릅니다). 개인 큐는 빨강 하나에 그 개인 큐만 섭니다. 풀기는 그 실행기 주인의 몫이고, 관리자는 남의
-개인 큐를 세울 수만 있습니다.
-
-**끝에서 끝 확인.** 큐 코드나 실행기의 머지 몫을 고쳤으면 커밋한 뒤 `tests/live/team-merge-e2e.sh` 를 돌립니다. 가짜 origin,
-사본 팀 콘솔, 실행기 둘을 임시 홈에서 띄우고 가짜 `claude` 로 다섯 사례를 잽니다. 한 바퀴는 1분 남짓입니다.
-
-**선언을 바꾸면.** 제출 게이트는 실행기가 게이트 직전에 `origin/<base>` 커밋본 선언에서 읽고, 읽은 원문을 결과에 실어
-보냅니다. 콘솔은 그 원문으로 표식을 다시 재고 그 실행기의 선언 사본을 갈아 끼우므로, `[submit]` 을 더하거나 바꿔도 제출자
-실행기를 다시 묶지 않아도 됩니다(다음 게이트부터 그 기한과 표식을 씁니다). 머지 뒤 작업을 낼지는 머지 실행기의 선언 사본으로
-고르므로, `[[on.merge]]` 를 바꿨으면 머지 실행기 머신에서 `executor repo` 를 다시 칩니다.
-
-남는 제약은 머지 뒤 작업 하나입니다(그 하네스가 재서 찍습니다). 머지 뒤 작업은 콘솔의 저장소 작업 행 가운데 켜진 `merge`
-행에서 고르고, 그 행은 저장소 작업 행 동기화가 콘솔 머신 체크아웃의 선언으로 만듭니다. 콘솔 머신에 그 저장소 체크아웃이
-없는 팀 콘솔에서는 동기화가 행을 만들지 않으므로 `[[on.merge]]` 의 어떤 작업도 돌지 않고 알림도 나지 않습니다(조용히
-아무 일도 없습니다). 행을 손으로 켜 두면 `command` 는 머지 실행기가 돌리지만, `session`·`plugin` 은 콘솔이 띄우려다
-「저장소 선언을 쓸 수 없다」로 실패합니다(머지 훅 실패 알림이 납니다). 이 제약은 이슈 #1162 에 잔여로 올라 있습니다.
-
-### 사이트 설정 키
-
-| 키 | 값 |
+| 유닛 | 하는 일 |
 |---|---|
-| `[console] mode` | `personal`(기본) 또는 `team` |
-| `[console] base_path` | 역프록시가 붙이는 경로 접두. 예: `/watchdog`. 비우거나 `/` 로 시작하고 `/` 로 끝나지 않는 값. 빈칸과 `?`, `#` 은 못 씁니다 |
-| `[console] python` | 유닛 `ExecStart` 가 파이썬 스크립트를 부르는 인터프리터(`@PYTHON@`). 기본 `/usr/bin/python3`. 시스템 파이썬이 3.9 인 머신은 3.11 경로를 적습니다. 기본이 아닐 때만 서비스 유닛이 `Environment=PATH=%h/.local/bin:/usr/bin:/bin` 도 싣습니다(`@PATH_ENV@`). 이 줄은 유저 매니저의 PATH 를 대체하므로 기본 파이썬인 설치에는 없습니다 |
-| `[console] cookie_secure` | 로그인 쿠키에 `Secure` 를 붙일지(`true`/`false`). 적지 않으면 팀 모드는 `true`, 개인 모드는 `false` 입니다. 요청 헤더가 아니라 설정이 정합니다 |
-| `[console] url` | 링크와 GitHub 콜백의 기준이 되는 공개 주소. 팀 모드에서는 `base_path` 까지 품은 주소입니다 |
-| `[auth.github] client_id` | GitHub App 의 클라이언트 ID. 비면 로그인 시작이 `/login?err=github` 로 돌아옵니다 |
-| `[auth.github] secret_file` | 앱 비밀값 파일. 기본 `~/.watchdog/github-login-secret` |
+| `watchdog-server.service` | `bin/watchdog-server serve`. 서버 자리 넷(사이트·DB·리포트·첨부)을 심습니다 |
+| `watchdog-server-backup.service` | `bin/backup-state --server`. `tracker.db`·`reports`·`files` 셋만 담습니다 |
+| `watchdog-server-backup.timer` | 매일 04:30(콘솔 백업 04:00 과 겹치지 않게), 놓치면 다음 부팅 뒤 보충 |
 
-키와 중립 기본값은 `site.example.toml` 이 정본입니다.
+### nginx 경로
 
-### 경로 접두와 역프록시
+서버 사이트는 역프록시 접두 하나 아래에 섭니다. 143 에서는 옛 팀 콘솔 자리 `/watchdog/` 를 물려받습니다.
 
-`base_path` 를 적으면 콘솔이 내는 링크, 폼 주소, 스크립트의 호출 주소, `Location` 머리, 쿠키 경로가 모두 그 접두를 품습니다.
-콘솔이 **받는** 경로에는 접두가 없습니다. 접두를 떼어 넘기는 일은 역프록시 몫입니다. 예를 들어 프록시가
-`/watchdog/issues` 를 콘솔의 `/issues` 로 넘기면 됩니다. 접두는 코드에서 `ui.url`(`ui.base`, `ui.addr`)과 스크립트의
-`WD_BASE` 한 곳을 거치고, `tests/test_base_path.py` 가 팀 모드의 모든 화면에서 접두 빠진 주소를 훑어 잡습니다.
+| 경로 | 무엇 |
+|---|---|
+| `/watchdog/` 와 그 아래 화면 | 포털 |
+| `/watchdog/api/v1/` | 이슈 API |
+| `/watchdog/c/<아이디>/`, `/watchdog/relay/` | 사외 길 자리(판 F). 지금은 404 `reserved` |
 
-로그인 쿠키의 `Path` 는 `<base_path>/`(예: `/watchdog/`)입니다. 브라우저는 이 쿠키를 끝 슬래시 없는 `/watchdog` 요청에는
-싣지 않으므로, 역프록시가 `/watchdog` 을 `/watchdog/` 로 리다이렉트(302)해야 합니다.
-
-### GitHub 앱과 비밀값 파일
-
-로그인은 GitHub App 의 사용자 인증입니다. scope 를 요청하지 않고, 사람의 액세스 토큰은 `/user` 를 한 번 읽은 뒤 버립니다.
-로그·DB·파일에 남기지 않습니다.
-
-1. GitHub 에서 앱을 만들고 콜백 주소를 `[console] url` 뒤에 `/auth/github/callback` 을 붙인 주소로 적습니다.
-2. 앱의 클라이언트 ID 를 `[auth.github] client_id` 에 적습니다.
-3. 앱의 클라이언트 비밀값을 `~/.watchdog/github-login-secret` 한 줄로 두고 권한을 600 으로 합니다. 사이트 설정 파일에는
-   넣지 않습니다. 비밀값 파일이 없거나 비면 로그인이 실패합니다.
-
-로그인한 GitHub 계정이 허용 목록(사람 표)에 없으면 `/login?err=not-allowed` 로 돌려보냅니다. 목록에 아이디만 넣어 둔
-사람은 첫 로그인에서 GitHub 숫자 id 가 묶이고, 이미 다른 숫자 id 에 묶인 아이디는 남에게 내주지 않습니다.
-
-### 첫 관리자와 사람, 실행기 관리
-
-팀 모드로 처음 띄우면 로그인할 수 있는 관리자가 없습니다. 콘솔 로그에 안내가 찍히고, **콘솔이 도는 머신의 셸**에서 DB 를
-직접 열어 만듭니다. 화면과 HTTP 로는 만들 수 없습니다(로그인할 사람이 아직 없습니다).
-
-```bash
-<관제소>/bin/user add <GitHub 아이디> --admin     # 첫 관리자
-<관제소>/bin/user list                            # 사람 목록과 로그인할 수 있는 관리자 수
-<관제소>/bin/user add <GitHub 아이디>              # 멤버 추가
-<관제소>/bin/user role <GitHub 아이디> admin|member
-<관제소>/bin/user disable <GitHub 아이디>          # 끄기(로그인 세션도 지웁니다)
-<관제소>/bin/user enable <GitHub 아이디>
-```
-
-`watchdog user …` 로도 부릅니다. 로그인할 수 있는 마지막 관리자를 멤버로 내리거나 끄는 것은 종료 코드 1 로 거절합니다. 같은
-거절이 화면과 API(`/api/people/…`)에도 걸립니다. 개인 모드의 사람 「나」는 GitHub 아이디가 없어서 로그인 가능한 관리자에
-세지 않습니다.
-
-실행기 토큰은 사람에 묶이고 폐기할 수 있습니다. 평문은 발급 때 한 번만 찍고 DB 에는 sha256 만 둡니다.
-
-```bash
-<관제소>/bin/executor token new <이름> --user <GitHub 아이디>
-<관제소>/bin/executor token list [--user <GitHub 아이디>]
-<관제소>/bin/executor token revoke <실행기 id>
-<관제소>/bin/executor default <실행기 id> --user <GitHub 아이디>   # 그 사람의 기본 실행기(`-` 이면 해제)
-```
-
-화면과 HTTP(`/api/executors/…`)로 발급할 때는 관리자도 자기 몫만 발급합니다. 남의 몫은 이 셸 명령으로만 발급하고, 폐기는 남의 것이면
-관리자 몫입니다. 남의 실행기로는 관리자도 발사하지 못합니다(`people.can_use_executor`, 발사 경로가 실행기를 고를 때 씁니다).
-
-### 알림과 설정의 범위
-
-팀 설정(`merge.auto`, `launch.*` 등)은 모두가 같은 값을 쓰고 관리자가 바꿉니다. 사람 설정(단축키, 조용한 시간, 알림 거르기,
-Discord 웹훅)은 사람마다 따로입니다. 알림함 목록은 모두가 같이 보고, 받는 사람은 발송에만 쓰입니다. 규칙은 팀 설정
-`notify.route` 입니다. 기본 `routed` 는 이슈 알림을 그 이슈의 마지막 세션을 시킨 사람, 없으면 담당자, 둘 다 없으면 관리자
-전원에게 보내고, `all` 은 꺼지지 않은 모든 사람에게 보냅니다. Discord 웹훅은 DB 에 두되 화면에는 끝 4자만 보입니다.
-
-### 시험용 가짜 로그인
-
-`WATCHDOG_GITHUB_FAKE=1` 은 GitHub 를 부르지 않고 고정 계정(아이디 `tester`)을 돌려주는 시험 전용 길입니다. 사본 콘솔에서
-`<관제소>/bin/user add tester --admin` 으로 사람을 만든 뒤 로그인 한 바퀴를 도는 데 씁니다. 운영 콘솔에서는 켜지 마세요.
-콘솔은 다음 다섯을 모두 만족할 때만 이 스위치를 받아들이고, 하나라도 어기면 뜨기 전에 거절합니다. 로그인 교환 함수도 같은
-검사를 한 번 더 합니다.
-
-- 바인드가 루프백입니다.
-- 관제소 공개 주소(`[console] url`)의 호스트가 루프백입니다. 역프록시 뒤 실배포는 공개 주소를 쓰므로 여기서 걸립니다.
-- 로그인 쿠키에 `Secure` 를 붙이지 않는 설정입니다(`cookie_secure = false`). 팀 모드 기본값은 `true` 라서 사본 사이트 설정에
-  `false` 를 적어야 합니다.
-- DB 가 운영 DB(`~/.watchdog/tracker.db`)가 아닙니다.
-- 사이트 설정이 운영 파일(`~/.watchdog/site.toml`)이 아닙니다.
-
-이 검사는 설정이 사본 콘솔처럼 보이는지만 잽니다. 운영인지 아닌지를 증명하지는 못하므로, 스위치는 사본을 띄우는 셸에서만
-주십시오. 값은 정확히 `1` 일 때만 켜집니다.
-
-## 팀 콘솔 운영(143, 이슈 #1165)
-
-팀 콘솔은 143 의 실행 계정 `watchdog` 에서 돌고, 주소는 `https://esqdev.inswave.kr/watchdog/` 하나입니다. 무엇이 143 의
-어디에 놓이는지는 이행 설계(`specs/2026-10-16-team-migration-design.md`) 3.1 표가 정본이고, 이 절은 관리자가 손으로 하는
-일의 순서만 적습니다. 실제 주소와 계정 이름, 사이트 설정 원본은 관리자의 개인 층에 있습니다.
-
-### 배포(`deploy-team-console`)
-
-> 판 A(이슈 #2294)에서 claude-home 머지마다 돌던 143 반영 훅을 걷었고, `bin/publish` 의 `--tag`(날짜 꼴 판 태그)와
-> `PLUGIN_TREES` 도 걷었습니다(「발행(`bin/publish`)」). 143 은 판 E 전환까지 지금 판으로 돕니다. 아래는 그때까지의 기록이고,
-> 1단계의 발행은 지금 `bin/publish` 로는 돌지 않습니다.
-
-143 에 깔리는 코드는 발행 레포의 발행 커밋뿐이고 sha 로 맞춥니다. 배포는 관리자가 타워에서 치는 한 명령입니다. 이 명령은
-발행 트리에 없고 관리자의 개인 층(claude-home `tools/watchdog-personal/bin/deploy-team-console`)에 있습니다.
-
-```bash
-deploy-team-console --dry-run                 # 여섯 단계를 찍기만 합니다
-deploy-team-console                           # 발행 → 143 체크아웃 → 플러그인 → 사이트 설정 → deploy-console → 확인
-deploy-team-console --sha <앞 발행 sha>       # 되돌리기. 발행하지 않고 그 발행 커밋으로 갑니다
-deploy-team-console --check [--json]          # 재기만 합니다(아무것도 바꾸지 않습니다)
-```
-
-claude-home 머지마다 이 명령이 자동으로 돕니다(이슈 #1264). claude-home 선언의 머지 뒤 작업 `team-console-deploy` 가
-`deploy-team-console --if-changed` 를 부릅니다. 마지막 반영 뒤로 발행 대상과 팀 site.toml 이 그대로인 머지는 발행과
-ssh 없이 「변경 없음」으로 끝나고, 바뀐 머지만 아래 여섯 단계를 돕니다. 손으로 치는 것은 되돌리기(`--sha`)와 재기뿐입니다.
-
-1. **발행.** `bin/publish --tag --push` 로 지금 main 을 발행 레포에 올리고 발행 커밋에 판 태그(`team-<YYYYMMDD>-<n>`)를
-   답니다. 발행 클론의 HEAD 가 이미 지금 main 을 가리키면 건너뜁니다. 발행 트리 뿌리의 `PLUGIN_TREES` 가 EdgeSquare
-   플러그인의 트리 해시를 싣기 때문에, 플러그인만 고친 커밋도 새 발행이 됩니다.
-2. **143 체크아웃.** `~watchdog/src` 를 그 발행 sha 로 맞춥니다(`checkout --detach`). 브랜치 끝이 아니라 sha 입니다.
-3. **플러그인.** 발행 커밋 메시지가 가리키는 claude-home 커밋의 `tools/watchdog/plugins/edgesquare` 를 `~watchdog/plugins/edgesquare`
-   로 보냅니다. 보내기 전에 트리 해시를 `PLUGIN_TREES` 줄과 대조하고, 다르면 143 을 건드리기 전에 멈춥니다. 143 에서 도는 플러그인은
-   관리자가 배포한 것뿐이고 EdgeSquare develop 이 움직여도 바뀌지 않습니다.
-4. **사이트 설정.** 팀 사이트 설정을 143 `~/.watchdog/site.incoming.toml` 로 보냅니다.
-5. **143 유닛 맞추기와 deploy-console.** 먼저 143 `~/src` 의 렌더 결과와 설치본을 deploy-console 의 유닛 대조와 같은 조건으로
-   맞춰 봅니다(이슈 #1418). 다르면 바뀔 유닛·소유자·diff 를 찍고, 손댈 유닛이 모두 core 몫일 때만 `bin/units install --yes`
-   와 같은 범위(파일 쓰기, `daemon-reload`, timer 켜고 띄우기)로 깝니다. 재시작은 하지 않습니다. 플러그인 몫이 하나라도 섞이면
-   계획만 찍고 deploy-console 앞에서 멈춥니다. 그때는 사람이 143 에서 `WATCHDOG_PLUGIN_PATH= python3 ~/src/bin/units install` 계획을
-   보고 `--yes` 를 칩니다. 유닛 설치는 사람 몫이라는 결정 1049.7 은 deploy-console 과 타워 개인 배포에 그대로이고, 무인으로 도는
-   이 명령만 core 몫을 대신 깝니다.
-   그다음 `~/src/bin/deploy-console --site ~/.watchdog/site.incoming.toml --published-sha <sha>` 를 칩니다.
-   deploy-console 이 그 파일을 `~/.watchdog/site.toml` 로 깔고(다르면 차이를 찍고 재시작), 배포 사본에 `PUBLISHED_SHA` 를 남깁니다.
-   팀 콘솔은 루프백 평문이라 인증서 게이트와 308 확인은 `건너뜀:` 한 줄로 지나갑니다. 3단계에서 플러그인이 바뀌었으면
-   `console.service` 와 (떠 있으면) `watchdog-executor.service` 를 다시 띄웁니다.
-6. **확인.** 팀 모드는 `/infra` 가 아니라 `<console.url>/login` 이 200 과 로그인 화면 표식(「GitHub 로 로그인」 단추)을 내는지,
-   143 의 `PUBLISHED_SHA` 가 1단계의 sha 와 같은지 봅니다.
-
-종료 코드는 0 끝(또는 `--check` 초록), 1 단계 실패, 2 인자 오류입니다. 143 원격 명령은 `~/.local/bin` 을 PATH 앞에 둡니다.
-143 에는 시스템 git 이 없고 시스템 python3 이 3.9 라서 그 자리의 git 래퍼와 python3(3.11)을 써야 하기 때문입니다. 같은 까닭으로
-팀 사이트 설정은 `[console] python` 에 3.11 경로를 적습니다(「사이트 설정 키」).
-
-`--check --json` 은 한 줄 JSON `{"login": <상태코드, 못 닿으면 0>, "published_sha": "<143 의 값>", "units": {"<유닛>": "active|…|unknown"},
-"at": "<시각>"}` 을 찍고 늘 0 으로 끝납니다. 상태는 값에 있습니다. 아래 「살아 있나」의 줄이 이 출력을 씁니다.
-
-DB 스키마는 「칸 더하기만」이라 `--sha` 로 옛 코드로 돌아가도 새 DB 를 엽니다.
-
-### 접속 주소와 nginx
-
-팀원은 회사 안이든 밖이든 `https://esqdev.inswave.kr/watchdog/` 하나만 씁니다. 143 nginx 443 이 TLS 를 끝내고(esqdev 의 공인
-인증서, `certbot-renew.timer` 가 갱신), 접두 `/watchdog` 를 떼어 루프백 `127.0.0.1:8097` 평문의 팀 콘솔로 넘깁니다. 팀 사이트 설정은
-`[console] bind = "127.0.0.1"`, `base_path = "/watchdog"` 입니다. 방화벽에 8097 을 열지 않고, LAN 직접 주소와 타워 중계는 만들지 않습니다.
-
-nginx 는 esqdev 사이트의 정문이라 다음 순서를 지킵니다. 143 의 `/etc/nginx/conf.d/esqdev.inswave.kr.conf`(root 소유, 손으로 고치는 파일)를
-`.bak-<YYYYMMDD>` 로 남기고, 443 `server` 에 `location` 하나만 더하고(기존 `/esq/` 와 뿌리 302 는 그대로), `nginx -t` 를 본 뒤
-**`reload` 만** 합니다. `restart` 는 사이트를 끊습니다. 143 에서 `firewall-cmd --reload` 는 치지 않습니다.
+nginx 는 `location /watchdog/` 하나를 두고 `proxy_pass` 를 서버 포트로 보냅니다. 143 의 기존 블록은 포트만 8097 에서 8098 로
+바꾸면 되고, 전환하는 날 그 한 줄을 고친 뒤 `nginx -t` 와 **`reload` 만** 합니다(`restart` 는 사이트를 끊습니다).
 
 ```nginx
 location /watchdog/ {
-    proxy_pass http://127.0.0.1:8097/;     # 끝 슬래시: 접두를 떼고 넘깁니다
+    proxy_pass http://127.0.0.1:8098/;     # 끝 슬래시: 접두를 떼고 넘깁니다
     proxy_http_version 1.1;
     proxy_set_header Connection "";
-    proxy_buffering off;                   # /live 스트림과 실행기 긴 끌어오기
+    proxy_buffering off;
     proxy_read_timeout 3600s;
     proxy_set_header Host              $host;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 200M;
+    client_max_body_size 200M;             # 첨부 한 파일 상한 200 MiB 와 같게(콘솔과 같은 값)
 }
 ```
 
-로그인 쿠키는 `Path=/watchdog/` 라서 끝 슬래시 없는 `/watchdog` 은 `/watchdog/` 로 리다이렉트되어야 합니다(「경로 접두와
-역프록시」). nginx 가 멈추면 팀원은 못 들어오고, 관리자는 143 에 ssh 터널을 열어 `127.0.0.1:8097` 로 봅니다. 착지 push 와 공용
-실행기는 루프백이라 그대로 돕니다. nginx 뒤라 모든 요청의 출처가 `127.0.0.1` 이므로 출처 주소로 권한을 주지 않습니다.
+로그인 쿠키는 `Path=<base_path>/` 이므로 끝 슬래시 없는 `/watchdog` 은 `/watchdog/` 로 리다이렉트되어야 합니다. 서버가 받는
+경로에는 접두가 없고, 접두를 떼는 일은 역프록시 몫입니다. 판 F 가 연결 업그레이드 머리가 필요하면 그 아래에
+`location /watchdog/relay/` 를 더합니다.
 
-### 비밀값 자리
+올리기 상한은 콘솔과 같습니다. 리포트 본문 8 MiB, 묶음 8 MiB·파일 200개, 한 번 올리기 17 MiB, 첨부 한 파일 200 MiB 입니다.
+콘솔이 받은 것이 서버에서 거절되면 보낼 칸에 영영 남기 때문입니다.
 
-비밀값은 143 `~watchdog/.watchdog/secrets/`(0700)에만 두고 어느 저장소에도 커밋하지 않습니다. 팀 사이트 설정에는 비밀값이
-없습니다(원본의 시험이 잽니다).
+### 백업과 되돌리기
 
-| 비밀값 | 자리 |
-|---|---|
-| GitHub 앱 비밀값 | `~watchdog/.watchdog/secrets/github-login-secret`(0600). 팀 사이트 설정 `[auth.github] secret_file` 이 이 자리를 가리킵니다 |
-| 쿠키 서명 키, CI 조회 토큰 | 같은 `secrets/` 아래 |
-| 관리자 알림 Discord 웹훅 | `~watchdog/.watchdog/discord-webhook`. 자리가 코드(`sinks.WEBHOOK_PATH`)에 고정돼 `secrets/` 밖입니다 |
-| 착지 push 키 | `~watchdog/.ssh/` 의 EdgeSquare 쓰기 배포 키(ssh 별칭으로 부릅니다). 야간 봇 키와 따로입니다 |
+`watchdog-server-backup.timer` 가 매일 04:30 에 `bin/backup-state --server` 를 부릅니다. DB 는 sqlite backup API 로 뜨고
+`reports`·`files` 트리를 함께 담으며 14일을 둡니다. 스냅숏 옆 `RESTORE.md` 에는 서버 유닛(`watchdog-server.service`)과 서버 DB
+자리가 적힙니다. 원본과 같은 디스크면 「같은 장치」 경고가 날마다 뜹니다. 끄지 않습니다.
 
-무인 계정 풀(`~watchdog/.watchdog/executor/accounts/`)과 비밀값은 백업에 넣지 않습니다. 잃으면 다시 로그인하고 다시 발급합니다.
+**호스트 밖 사본.** 팀 이슈의 원본은 서버에만 있고 143 은 디스크가 하나라, 작성자 타워가 날마다 143 의 가장 최근 스냅숏
+하나를 ssh 로 당겨 둡니다(설계 갈림길 1, 보기 1). 당기는 타이머는 claude-home 개인 층에 두고 판 E 가 깝니다. 각자 콘솔의
+사본은 백업으로 세지 않습니다. 콘솔은 리포트 본문과 첨부를 일부만 미리 받기 때문입니다.
 
-### 백업과 복원 연습
+**되돌리기.** 차례는 넷입니다.
 
-`backup-state` 가 팀 사이트 설정 `[backup] dir`(watchdog 계정 홈 아래 `watchdog-backup`)로 매일 04:00 에 돌고 14일을 둡니다. 143 로컬만이고
-타워가 당겨 가는 사본은 없습니다.
+1. `systemctl --user stop watchdog-server.service`
+2. 스냅숏의 `tracker.db` 와 `reports`·`files` 트리를 서버 자리(`~/.watchdog-server/`)로 복사합니다.
+3. `<관제소>/bin/watchdog-server new-epoch` — 세대를 바꿉니다. 바꾸지 않으면 되돌린 뒤의 변경을 콘솔이 못 받습니다.
+   콘솔은 다음 받기에서 410 `epoch_changed` 를 받고 처음부터 다시 받습니다.
+4. `systemctl --user start watchdog-server.service`
 
-**같은 장치 위험.** 143 은 디스크가 하나라 디스크가 망가지면 팀 콘솔 상태(이슈, 결정, 로그, 리포트)와 그 백업을 함께 잃습니다.
-`backup-state` 의 「같은 장치」 경고는 끄지 않습니다. 이 위험을 날마다 보이는 자리로 남기는 것이고, 143 로컬만은 이 위험을 알고
-고른 값입니다.
+**복원 연습.** 스냅숏을 다른 디렉터리에 풀고 `WATCHDOG_SITE`·`WATCHDOG_TRACKER_DB`·`WATCHDOG_REPORTS_DIR`·`WATCHDOG_FILES_DIR` 를
+그 아래로, `[console] port` 를 빈 포트로 준 사본 서버를 띄워 `status` 와 `health` 를 봅니다. 운영 서버의 자리는 건드리지 않습니다.
 
-**복원 연습.** 이행 판에서 한 번 합니다. 143 의 그날 스냅숏을 다른 상태 디렉터리에 풀고, 루프백의 다른 포트로 임시 콘솔을
-띄워(`WATCHDOG_TRACKER_DB` 와 `OPS_SVC_PORT` 를 그 자리와 포트로) 이슈 하나와 리포트 하나가 열리는지 봅니다. 끝나면 임시 콘솔과
-디렉터리를 지웁니다. 운영 콘솔과 `~/.watchdog/` 은 건드리지 않습니다.
+### 옛 팀 콘솔에서 남은 것
 
-### 살아 있나 — 개인 `/infra` 의 팀 콘솔 줄
-
-팀 콘솔은 GET 도 로그인을 요구하므로 개인 콘솔이 팀 `/infra` 를 읽지 못합니다. 그래서 관리자 타워의 감시 회차(5분)가
-10분마다 `deploy-team-console --check --json` 을 claude-home 체크아웃 자리에서 불러 `~/.watchdog/team-console-check.json`
-에 쓰고, 개인 `/infra` 의 「팀 콘솔」 카드가 그 파일을 그립니다. 로그인 화면이 200 이면 「열림」, 그 밖의 코드면 「로그인 화면
-<코드>」, 못 닿으면 「닿지 않음」이고, 발행 sha 앞 12자와 잰 시각, 멈춘 유닛이 붙습니다. 30분 넘게 묵었거나 파일이 없으면
-「모름」입니다. 명령이 깨지면(0 아닌 종료, JSON 아님) 옛 파일을 덮지 않고 감시 로그에 `[tick] team_console_check 실패: …`
-한 줄이 남습니다. 카드가 오래 「모름」이면 그 줄부터 봅니다.
-
-### 이슈 옮기기(`watchdog migrate`)
-
-옮기는 것은 `open`·`doing`·`hold` 인 팀 일 이슈뿐이고 번호를 그대로 씁니다. 세션 기록, 머지 기록, 닫힌 이슈는 개인 콘솔에
-남습니다. 걸음은 넷이고 되돌리기가 하나입니다. 순서는 이행 설계 6.1 의 5단계입니다.
-
-```bash
-# (타워, 개인 DB) 열린 이슈마다 옮김·남김·물음 제안과 글 검사를 TSV 로. --mark 는 옮김 제안에 hold:migrate 를 답니다
-watchdog migrate plan --out <plan.tsv> [--mark]
-# 사람이 제안 칸을 move·keep 으로 고친 파일이 승인본입니다(question 이 남으면 export 가 거절합니다)
-# (타워, 개인 DB 읽기만) 승인본의 move 이슈만 묶음(bundle.db·files.tar·manifest.json)으로
-watchdog migrate export --plan <승인본.tsv> --out <묶음 디렉터리>
-# (143, 팀 콘솔을 멈춘 채) 한 트랜잭션으로 넣습니다. 먼저 --dry-run 으로 봅니다
-watchdog migrate import <묶음 디렉터리> --me <GitHub 아이디> [--dry-run]
-# (타워, import 뒤) 옮긴 이슈를 개인 콘솔의 같은 번호 안내 행으로, 개인 콘솔 다음 번호를 20001 로
-watchdog migrate seal --plan <승인본.tsv> --team-url https://esqdev.inswave.kr/watchdog
-# (타워, 첫 착지 전까지만) seal 을 되돌립니다
-watchdog migrate undo --plan <승인본.tsv>
-```
-
-- **plan.** 프로젝트 연결(`console-hub` 밖), 태그(`edgesquare`, `화면결함`, 고객사 이름), 머지 저장소 `edge` 는 옮김 신호이고,
-  `console`·`claude-home`·`관제소`·`kvm` 태그와 저장소 `claude` 는 남김 신호입니다. 부모·선행으로 이어진 열린 이슈는 한 덩어리로
-  같은 쪽이고, 엇갈리면 덩어리째 물음입니다. 글 검사는 비밀값 꼴, 이 머신의 신원 값, 개인 사이트 설정 `[migrate] personal_values`
-  에 걸린 자리를 목록에 보이기만 하고 지우지 않습니다. `hold:migrate` 가 달린 이슈는 발사를 거절합니다.
-- **export.** 물음이 남았거나, 옮길 이슈와 남길 열린 이슈가 부모·선행으로 이어졌으면(승인본이 사슬을 가르면) 거절합니다.
-- **import.** 이슈는 같은 번호, 나머지(로그, 결정, 리포트, 첨부, 프로젝트)는 새 번호이고 대응은 팀 DB 의 `migrate_map` 에 남습니다.
-  같은 묶음을 다시 치면 「이미 넣었다」로 아무것도 안 바꿉니다. 팀 DB 에 같은 번호의 이슈(리허설 잔재)나 같은 키의 프로젝트가 있으면
-  덮지 않고 거절합니다. 도중에 깨지면 행도 파일도 남지 않습니다. 옛 리포트 주소 `/issues/<N>/report/<옛 번호>` 는 새 번호로 302 합니다.
-  팀 콘솔 다음 번호는 그날 개인 DB 의 최댓값 다음부터입니다(최댓값은 개인 콘솔 번호대 20001 아래에서 잽니다 — seal 뒤
-  되돌리고 다시 묶어도 같습니다). 팀 사이트 설정 `[issue] id_ceiling = 20000` 이 개인 콘솔 번호대에 들어서는 새 이슈를
-  거절하고, 넣은 뒤 다음 번호가 그 상한을 넘을 묶음은 import 가 아무것도 쓰기 전에 거절합니다. 옮긴 이슈의 첫 로그는
-  「개인 콘솔 세션 N개 — 기록은 개인 콘솔 #N」 이고, 개인 사이트 설정에 `[console] url` 이 있으면 그 이슈의 개인 콘솔 주소가
-  붙습니다. 부모가 개인 콘솔에 남은 이슈는 팀 화면에서 그 번호를 링크 대신 「부모 개인 콘솔 #N(옮기지 않음)」
-  글로 보입니다.
-- **seal.** 옮긴 이슈마다 옮기기 직전 상태, 종료 유형, 태그를 개인 DB 의 `migrate_map` 에 적고, 상태 `done`, 종료 유형 `인계`, 마지막
-  로그 「팀 콘솔로 옮김 — <주소>/issues/<N>」 을 남기고 `hold:migrate` 를 뗍니다. 본문과 로그는 지우지 않습니다. 이슈 화면 맨 위에
-  팀 콘솔의 같은 번호로 가는 줄이 섭니다. 연결 프로젝트(`console-hub` 밖)는 「팀 콘솔로 옮김」 상태가 되어 프로젝트 목록의 종결
-  쪽으로 갑니다. 다시 치면 이미 안내 행인 이슈는 그대로 둡니다. seal·undo 는 타워의 개인 DB 에서만 칩니다. 팀 모드 셸(143 의
-  `watchdog` 계정)이거나 import 를 받은 DB(`migrate_map` 에 `kind='issue'` 행)면 아무것도 쓰기 전에 rc 1 로 거절합니다. 팀 DB 에서
-  seal 하면 넣은 이슈가 모두 닫히고 다음 번호가 상한 20000 을 넘어, 팀 콘솔이 새 이슈를 못 만들기 때문입니다.
-- **undo — 첫 착지 전까지만.** seal 이 적어 둔 값으로 상태, 태그, 프로젝트를 되돌리고 「옮기기 되돌림」 한 줄을 더합니다.
-  「팀 콘솔로 옮김」 로그는 지우지 않습니다. 되살린 `wait:*` 태그는 이슈마다 한 줄로 찍습니다(그 머지·push 가 오면 재개 세션이
-  뜹니다). `hold:migrate` 는 되돌리지 않습니다(되돌리기는 옮기기를 접는 것이라, 남기면 발사를
-  계속 거절합니다). 다음 번호 20001 은 되돌리지 않습니다. 순서는 팀 콘솔 멈춤 → `migrate undo` → `bin/repo redirect edge --clear` →
-  끈 잡 다시 켜기이고, 팀 콘솔에서 그사이 생긴 로그는 버립니다. **첫 착지(팀 콘솔이 `origin/develop` 을 처음 움직인 때) 뒤에는
-  되돌리지 않고 팀 콘솔을 고칩니다.** 두 큐의 기록이 섞이기 때문입니다.
-
-### 전환 뒤 개인 콘솔 — 「머지 안 받음」
-
-개인 콘솔의 `edge` 등록은 지우지 않고 「머지 안 받음」으로 돌립니다. 경로, 열람, 개인 콘솔에 남는 잡은 그대로이고, 머지 요청만
-팀 콘솔 주소를 알려 주며 409 로 거절합니다(이슈를 보기 전, 행과 로그와 알림 없이).
-
-```bash
-watchdog repo redirect edge https://esqdev.inswave.kr/watchdog    # 머지 안 받음
-watchdog repo redirect edge --clear                               # 다시 받음(되돌리기)
-watchdog repo show edge                                           # 「머지 안 받음 — …」 줄
-```
-
-값을 걸기 전에 그 저장소의 개인 큐를 비웁니다. 이미 큐에 있던 요청은 머지 워커가 그대로 집습니다.
-
-### 사람 설정 셸 명령(`bin/user pref`)
-
-팀 콘솔 머신의 셸에서 사람 설정 하나를 정합니다. 받는 키는 `people.PERSON_KEYS` 뿐이고, 그 밖의 키는 받는 목록을 찍고 종료 코드
-1 입니다. 값 없이 치면 지금 값(없으면 `(없음)`)을 찍습니다.
-
-```bash
-watchdog user pref <GitHub 아이디> merge.submit_mode '{"edge":"schedule"}'
-watchdog user pref <GitHub 아이디> merge.submit_schedule '{"edge":"mon-fri 07:30,12:00,18:00"}'
-watchdog user pref <GitHub 아이디> merge.submit_mode            # 지금 값
-```
-
-제출 두 키는 저장소 키에서 값으로 가는 JSON 이고 제출 방법은 `schedule`·`immediate`·`manual` 중 하나입니다. 팀 큐가 읽는 것과
-같은 검사를 지나므로 틀린 꼴은 저장하지 않습니다. 화면에 칸이 있는 키는 화면과 같은 저장 검사를 지납니다. 값 `''` 은 그 키를
-지워 팀 기본으로 돌립니다. `notify.digest_at` 도 같아서 `''` 는 기본 두 칸(12:00·18:00)으로 돌아가고, 낮 묶음을 끄는 것은 화면에서만 합니다.
+- `watchdog migrate`(plan·export·import·seal·undo)는 옛 팀 콘솔로 이슈를 옮기던 명령입니다. 코드는 남아 있고, 판 C 가 서버
+  동기화에 맞게 고쳐 씁니다. 옛 차례는 이행 설계 `specs/2026-10-16-team-migration-design.md` 6.1 과 git 이력에 있습니다.
+- `watchdog repo redirect <키> <주소> | --clear` 는 개인 콘솔의 한 저장소를 「머지 안 받음」으로 돌립니다(이슈 #1165). 머지 요청은
+  그 주소를 알려 주며 409 로 거절합니다.
 
 ## `watchdog` 명령(이슈 #1105)
 
@@ -1185,8 +746,8 @@ restart policy 만으로는 부족하기 때문입니다.
   값은 install 출력에도 찍히지 않습니다. 이미 있으면 그대로 두므로 install 을 다시 돌려도 토큰은 바뀌지 않습니다.
 - Discord 웹훅 URL 은 `~/.watchdog/discord-webhook`(600)이고, 사이트 설정은 `~/.watchdog/site.toml`(600)입니다. 둘 다
   install 이 깔고 비밀값(토큰, 웹훅)은 `site.toml` 에 넣지 않습니다.
-- 팀 모드의 GitHub 앱 비밀값은 `~/.watchdog/github-login-secret`(600)입니다. 사람이 만듭니다(「팀 모드
-  설정」). 사이트 설정에는 넣지 않습니다.
+- 팀 서버의 GitHub 앱 비밀값은 서버 자리 `~/.watchdog-server/github-login-secret`(600)이고, 팀 서버 연결 토큰은 콘솔의
+  `~/.watchdog/team-token`(600)입니다. 둘 다 사람이 만듭니다(「서버 모듈」). 사이트 설정에는 넣지 않습니다.
 - `state.json`, `snapshot.json`, `subexec_since`, `subexec_seq`, token 은 gitignore 대상입니다.
 
 ## 인증서(이슈 #732)

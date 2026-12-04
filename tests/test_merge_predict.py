@@ -378,14 +378,6 @@ def test_unknown_mode_is_refused(conn):
     assert code == 400 and tracker.merge_reqs(conn) == []
 
 
-def test_team_mode_refuses_prediction_only_modes(conn, monkeypatch):
-    """팀 모드 등록은 예측 판 밖이다 — `check` 가 팀 경로로 새면 「예측만」 이 등록이 된다."""
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    for mode in ("check", "wait"):
-        code, text = merge_queue.handle_request_api(1, "x-1", "초록", repo="edge", mode=mode)
-        assert code == 400 and "팀 모드" in text
-
-
 def test_add_dep_allow_done_keeps_the_cycle_check(conn):
     a, b = _issue(conn, "a"), _issue(conn, "b")
     conn.execute("UPDATE issue SET state='done' WHERE id=?", (b,))
@@ -440,16 +432,6 @@ def test_conflict_reply_names_the_repo_in_its_commands(conn, live):
     me = _issue(conn, "내 이슈")
     code, text = merge_queue.handle_request_api(me, "mine", "초록", repo="edge")
     assert code == 409 and '--repo edge --wait' in text and '--repo edge --anyway' in text, text
-
-
-def test_team_repair_prompt_does_not_ask_for_check(conn, monkeypatch):
-    """팀 콘솔은 --check·--wait 를 400 으로 거절한다 — 수리 지시문이 거절될 명령을 시키면 안 된다(독립 리뷰)."""
-    iid = _issue(conn)
-    rid = tracker.merge_req_create(conn, iid, "feat-1", "초록", repo="edge")
-    row = tracker.merge_req(conn, rid)
-    assert "--check" in merge_worker.repair_prompt(row, "conflict", "충돌 상세")
-    monkeypatch.setattr(config, "is_team", lambda: True)
-    assert "--check" not in merge_worker.repair_prompt(row, "conflict", "충돌 상세")
 
 
 # ── 큐 정지 아래의 --check·--wait(이슈 #1860) ─────────────────────────────────

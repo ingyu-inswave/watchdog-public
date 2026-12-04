@@ -764,24 +764,6 @@ def test_b1_still_counts_merged_issue_own_wake_failure(conn, monkeypatch):
     assert k["kind"] == "broken" and k["broken"]["miss"].startswith(batch.SELF_RESUME_TAG)
 
 
-@pytest.mark.parametrize("result", [
-    {"error": "ssh: connect to host exec-a port 22: Connection timed out"},
-    {"reason": "live-session:b1234567"},
-    {"rc": 2},
-])
-def test_b1_catches_team_executor_launch_failure(conn, result):
-    """팀 실행기 발사 실패 줄(`dispatch._log_launch_failure`)은 사유에 실패 말이 없어도 끊김이다 — 뒤에 세션이 뜨면 풀린다."""
-    import dispatch
-    iid = _issue(conn, session=True, session_age_h=3)
-    dispatch._log_launch_failure(conn, {"kind": "launch", "executor_id": "exec-a", "issue_id": iid, "id": 41}, result)
-    [line] = [e["text"] for e in tracker.logs(conn, iid)]
-    assert line.startswith(chain_state.B1_TEAM_LAUNCH_HEAD)
-    k = _kind(conn, iid)
-    assert k["kind"] == "broken" and k["broken"]["code"] == "B1" and k["broken"]["miss"] == line
-    _session(conn, iid, 0, bg="b0000002")
-    assert _kind(conn, iid)["broken"] is None
-
-
 def test_kind_of_dep_carries_deps_and_build_asks_once(conn, monkeypatch):
     first = _issue(conn)
     later = _issue(conn)

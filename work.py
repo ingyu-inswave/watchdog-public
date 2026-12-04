@@ -1,8 +1,7 @@
-"""일 표(`work`)와 내장 실행기 — 팀 콘솔 P1(이슈 #1153), 개인 모드 바탕.
+"""일 표(`work`)와 내장 실행기(이슈 #1153).
 
-개인 모드에서는 콘솔과 실행기가 한 프로세스다. 그래서 일을 HTTP 로 주고받지 않고, `run` 이
-**같은 프로세스에서 처리기를 직접 부르면서** 그 과정을 `work` 표에 적는다. 같은 표 모양을 팀 모드
-(콘솔이 일을 쌓고 실행기가 가져가는 쪽)가 그대로 쓴다.
+콘솔과 실행기가 한 프로세스다. 그래서 일을 HTTP 로 주고받지 않고, `run` 이
+**같은 프로세스에서 처리기를 직접 부르면서** 그 과정을 `work` 표에 적는다.
 
 지킬 것 둘.
 - **기록 실패는 일을 막지 않는다.** 장부 한 줄 때문에 세션 발사가 서면 안 된다
@@ -25,33 +24,15 @@ LOCAL_EXECUTOR = "local"
 # 일 종류는 닫힌 목록이다(하위 설계 2 의 3.1). 목록 밖은 `refused`.
 KINDS = (
     "launch", "resume", "stop", "chat", "code_mail", "diff", "command", "session",
-    "oneshot", "repo_probe", "merge_local", "submit", "merge_prepare", "gate",
-    "merge_land", "merge_after", "submit_after", "plugin_job",
+    "oneshot", "repo_probe", "merge_local", "plugin_job",
 )
 
-# 머지 계열 일곱(하위 설계 4 의 7.1) — `priority` 는 모두 1, 발사와 같은 층이다(7.2).
-MERGE_KINDS = ("merge_local", "submit", "merge_prepare", "gate", "merge_land", "merge_after", "submit_after")
-
-# 0 대화·멈춤 · 1 발사·재개·머지 계열 · 2 유지관리.
+# 0 대화·멈춤 · 1 발사·재개·머지 · 2 유지관리.
 PRIORITY = {k: 2 for k in KINDS}
 PRIORITY.update({"chat": 0, "stop": 0, "code_mail": 0,
-                 "launch": 1, "resume": 1, "session": 1})
-PRIORITY.update({k: 1 for k in MERGE_KINDS})
+                 "launch": 1, "resume": 1, "session": 1, "merge_local": 1})
 
-# 개인 락(flock `merge-worker.<저장소>.lock`, 이슈 #1538) 아래서 도는 종류 — 부른 쪽이 그 저장소 락을 쥔 채 `orphan` 을
-# 그 저장소로 부른다. 팀 모드 `lease` 는
-# 한 실행기에 이 셋 가운데 `leased`·`started`·`uncertain` 인 일을 하나 넘게 두지 않는다(7.2).
-PERSONAL_LOCK_KINDS = ("merge_local", "submit", "submit_after")
-# 팀 락(실행기 flock `merge-team.lock`) — 한 머지 실행기에 이 셋 가운데 `leased`·`started` 인 일은 하나뿐(7.2). 큐에
-# 미리 쌓지 않고 머지 실행기가 비었을 때 `lease` 가 `team_queue.next_team_work` 로 골라 그 자리에서 넣는다.
-TEAM_LOCK_KINDS = ("merge_prepare", "merge_land", "merge_after")
-# 게이트 자리를 쓰는 종류 — 한 실행기의 `leased`·`started` 합이 그 실행기의 `[gate] max_parallel`(hello 의
-# `gate_max_parallel`, 기본 1)과 끌어오기의 `gate_free` 를 넘지 않는다. 발사 자리(`free`)는 쓰지 않는다(Y12).
-GATE_SLOT_KINDS = ("gate", "merge_local")
-GATE_MAX_PARALLEL_DEFAULT = 1
-# 실행기가 락 flock 을 못 잡아 「끝나지 않음」(`done` + `{"not_done": …}`)을 보고한 일을 다시 내기까지(preflight F4).
-NOT_DONE_RETRY_SEC = 60
-# 풀 소진(`held`, 이슈 #1163) — 공용 실행기가 후보 계정이 없어 띄우지 못한 일을 다시 내주기까지.
+# 처리기가 「아직 아니다」(`held`)를 낸 일을 다시 내주기까지(이슈 #1163·#2117).
 HELD_RETRY_SEC = 300
 
 LEASE_SEC = 60          # 임대 길이 — 개인 모드는 형식상 적는다
@@ -64,14 +45,9 @@ _END_STATES = ("done", "failed", "refused")
 _HANDLERS = {}
 _RECORDS = {}
 _UNCERTAIN = {}
-_STARTED = {}
 
 # 발사 자리를 차지하는 종류 — `lease` 가 `free` 를 넘겨 내주지 않는다(하위 설계 2 의 3.3).
 LAUNCH_KINDS = ("launch", "resume", "session")
-# 저장소의 `maint_executor`(없으면 공용 실행기)로 가고, 사람이 누르지 않았으면 클로드 행이 주인인 종류.
-MAINT_KINDS = ("command", "session", "oneshot", "plugin_job")
-# 이미 떠 있는 세션에 닿는 종류 — 누가 시켰든 그 이슈의 앞 세션을 띄운 실행기로 간다.
-SESSION_KINDS = ("resume", "stop", "chat", "code_mail", "diff")
 
 # 일이 생겼다는 신호 — 긴 끌어오기가 붙든 요청을 깨운다. 기다리는 쪽은 `with WAKE: WAKE.wait(t)`.
 WAKE = threading.Condition()
@@ -105,21 +81,11 @@ def register(kind, handler, *, record=_KEEP):
 def register_uncertain(kind, fn):
     """`fn(conn, row)` 은 그 종류의 일이 결과 없이 `uncertain` 으로 내려간 순간 콘솔 쪽에서 한 번 도는 몫이다 — 임대가
     지난 것(`expire`)과 실행기가 장부의 「시작」만 보고한 것(`report(state="uncertain")`) 둘 다. `row` 는 전환 뒤 일 행
-    사전(`payload` 는 사전). 팀 머지 큐가 붙인다(`team_queue.on_uncertain`). `fn=None` 이면 뗀다."""
+    사전(`payload` 는 사전). `fn=None` 이면 뗀다."""
     if fn is None:
         _UNCERTAIN.pop(kind, None)
     else:
         _UNCERTAIN[kind] = fn
-
-
-def register_started(kind, fn):
-    """`fn(conn, row)` 은 그 종류의 일을 실행기가 처음 `started` 로 보고한 순간(`leased` → `started`) 콘솔 쪽에서 한 번
-    도는 몫이다. `row` 는 전환 뒤 일 행 사전. 팀 모드 개인 큐가 붙인다(`merge_worker.on_local_started` — 요청을 그때
-    running 으로). `fn=None` 이면 뗀다."""
-    if fn is None:
-        _STARTED.pop(kind, None)
-    else:
-        _STARTED[kind] = fn
 
 
 def _call_uncertain(conn, rows):
@@ -488,7 +454,7 @@ def enqueue(conn, kind, payload, *, executor_id, issue_id=None, requested_by="",
 
     `requested_by` 를 안 적으면 이 스레드에 심긴 사람(`run` 과 같다). `not_before` 는 `_now()` 꼴 글.
     `commit=False` 면 커밋도 깨우기도 하지 않는다 — 부른 쪽이 연 트랜잭션 안에 남기고, 커밋한 뒤 `wake()` 를
-    부른다(제출 칸 고치기와 일 넣기를 한 트랜잭션으로 묶는 `team_queue`)."""
+    부른다."""
     if kind not in KINDS:
         raise Refused(f"모르는 일 종류: {kind}")
     requested_by = requested_by or requested_by_default()
@@ -504,132 +470,31 @@ def enqueue(conn, kind, payload, *, executor_id, issue_id=None, requested_by="",
     return cur.lastrowid
 
 
-def requeue_later(conn, row, *, delay_sec=NOT_DONE_RETRY_SEC, commit=True):
-    """「끝나지 않음」으로 돌아온 일(`row`, 일 행 사전)을 같은 실행기·종류·페이로드로 `not_before=지금+delay_sec` 를
-    붙여 다시 넣는다 — 실패로 치지 않는다(preflight F4, 실행기가 락 flock 을 `LOCK_NB` 로 못 잡았다). 새 일 번호.
-    팀 락 종류는 이것을 쓰지 않는다 — 기록 몫이 제출 단계만 되돌리고 다음 `lease` 가 다시 고른다(행이 둘 생기지 않게)."""
-    return enqueue(conn, row["kind"], row.get("payload") or {}, executor_id=row["executor_id"],
-                   issue_id=row.get("issue_id"), requested_by=row.get("requested_by") or "",
-                   priority=row.get("priority"), not_before=_now(delay_sec), commit=commit)
-
-
-def _count(conn, executor_id, kinds, states):
-    (n,) = conn.execute(
-        f"SELECT COUNT(*) FROM work WHERE executor_id=? AND kind IN ({','.join('?' * len(kinds))})"
-        f" AND state IN ({','.join('?' * len(states))})", (executor_id, *kinds, *states)).fetchone()
-    return n
-
-
-def gate_max_parallel(conn, executor_id):
-    """그 실행기가 hello 로 알린 `gate_max_parallel`(`executor.toml` 의 `[gate] max_parallel`). 모르면 1."""
-    r = conn.execute("SELECT hello FROM executor WHERE id=?", (executor_id,)).fetchone()
-    try:
-        hello = json.loads((r[0] if r is not None else "") or "{}")
-    except ValueError:
-        hello = {}
-    n = hello.get("gate_max_parallel") if isinstance(hello, dict) else None
-    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else GATE_MAX_PARALLEL_DEFAULT
-
-
-def _team_cooling(conn, executor_id, at):
-    """그 실행기의 마지막 팀 락 일이 「끝나지 않음」으로 `NOT_DONE_RETRY_SEC` 안에 끝났나 — 그러면 아직 새로 고르지
-    않는다. 팀 락 일은 다시 넣는 행이 없으므로(F4) 이것이 그 종류의 `not_before` 다. 없으면 flock 을 쥔 다른 프로세스가
-    놓을 때까지 끌어오기마다 고르고·거절당하기를 되풀이한다."""
-    r = conn.execute(
-        f"SELECT state, result, updated FROM work WHERE executor_id=? AND kind IN"
-        f" ({','.join('?' * len(TEAM_LOCK_KINDS))}) ORDER BY id DESC LIMIT 1",
-        (executor_id, *TEAM_LOCK_KINDS)).fetchone()
-    if r is None or r[0] != "done" or (r[2] or "") <= _plus(at, -NOT_DONE_RETRY_SEC):
-        return False
-    try:
-        result = json.loads(r[1] or "{}")
-    except ValueError:
-        return False
-    return isinstance(result, dict) and bool(result.get("not_done"))
-
-
-def _issue_team_work(conn, executor_id, at):
-    """팀 모드에서 머지 실행기가 비었으면(팀 락 종류의 `queued`·`leased`·`started` 가 없다) 다음 팀 일 하나를 골라
-    넣는다 — 부른 쪽(`lease`)의 트랜잭션 안에서, 순서는 `team_queue.next_team_work` → `enqueue(commit=False)` →
-    `team_queue.note_issued`(T4a). 넣은 일 번호, 없으면 None. 사람이 시킨 일이 아니라 주인은 클로드 행(`owner_of`).
-    고르다 예외가 나면 그 몫만 되돌리고(SAVEPOINT) stderr 한 줄 — 팀 큐 한 군데 탈이 그 실행기의 다른 일(발사·대화)
-    내주기를 막지 않는다."""
-    import config
-    if not config.is_team() or executor_id == LOCAL_EXECUTOR:
-        return None
-    if _count(conn, executor_id, TEAM_LOCK_KINDS, ("queued", "leased", "started")) or \
-            _team_cooling(conn, executor_id, at):
-        return None
-    import team_queue
-    conn.execute("SAVEPOINT team_issue")
-    try:
-        picked = team_queue.next_team_work(conn, executor_id)
-        wid = None
-        if picked is not None:
-            kind, payload = picked
-            wid = enqueue(conn, kind, payload, executor_id=executor_id, requested_by=owner_of(conn, kind),
-                          commit=False)
-            team_queue.note_issued(conn, kind, payload, wid)
-    except Exception as e:                                      # noqa: BLE001
-        conn.execute("ROLLBACK TO team_issue")
-        conn.execute("RELEASE team_issue")
-        print(f"[work] 팀 일 고르기 실패({executor_id}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        return None
-    conn.execute("RELEASE team_issue")
-    return wid
-
-
-def lease(conn, executor_id, *, free, gate_free=0, now=None, delayed_only=False):
+def lease(conn, executor_id, *, free, now=None, delayed_only=False):
     """그 실행기의 `queued` 이고 때가 된(`not_before <= now`) 일을 `priority, created` 순으로 골라
     `leased`·`lease_until=now+60` 으로 바꾸고 돌려준다. `delayed_only` 면 `not_before` 가 적힌 일만 — 내장 실행기의
-    대기 일 고리(`run_queued`)용이다. 고르는 규칙(하위 설계 2 의 3.3, 하위 설계 4 의 7.2):
-
-    - 발사 셋(`LAUNCH_KINDS`)은 `free` 개까지만.
-    - 개인 락(`PERSONAL_LOCK_KINDS`): 그 실행기에 `leased`·`started`·`uncertain` 인 것이 있으면 내주지 않고, 없으면 하나만.
-    - 팀 락(`TEAM_LOCK_KINDS`): `leased`·`started` 인 것이 있으면 내주지 않고, 없으면 하나만. 팀 모드에서 비었으면 먼저
-      `_issue_team_work` 가 다음 팀 일을 골라 넣는다(같은 트랜잭션). 착지 확인 불가로 머지 실행기를 막는 것은
-      `next_team_work` 몫이고, 확인 불가인 준비·머지 뒤 작업은 락을 쥐지 않는다(확인 불가 몫이 받는다).
-    - 게이트 자리(`GATE_SLOT_KINDS`): `leased`·`started` 합이 `gate_max_parallel` 과 「도는 수 + `gate_free`」를 넘지
-      않게. `gate_free` 를 안 주면 0 이라 게이트 자리 일은 나가지 않는다.
-
-    머지 셋(개인 락·팀 락·게이트 자리)은 **팀 모드에서만** 건다 — 콘솔이 실행기에 내주는 규칙이다. 개인 모드의 `lease`
-    (내장 실행기의 대기 일 고리 `run_queued`)는 지금처럼 발사 자리만 본다. 개인 큐의 배타는 실행기 flock 이 지키고,
-    「끝나지 않음」으로 다시 넣은(`requeue_later`) `merge_local` 이 `gate_free` 없이도 때가 되면 나간다.
+    대기 일 고리(`run_queued`)용이다. 발사 셋(`LAUNCH_KINDS`)은 `free` 개까지만 내준다(하위 설계 2 의 3.3).
+    머지 요청의 배타는 실행기 flock 이 지킨다.
 
     한 트랜잭션(`BEGIN IMMEDIATE`)이라 두 끌어오기가 같은 일을 함께 집지 못한다. 한 번 내준 일은
-    `queued` 가 아니므로 다시 나가지 않는다(at-most-once). 팀 일을 넣었으면 커밋 뒤에 `wake()`."""
+    `queued` 가 아니므로 다시 나가지 않는다(at-most-once)."""
     at = now or _now()
     until = _plus(at, LEASE_SEC)
     room = max(0, int(free))
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        import config
-        team_mode = config.is_team()
-        issued = None if delayed_only else _issue_team_work(conn, executor_id, at)
         rows = _dicts(
             conn, "SELECT * FROM work WHERE executor_id=? AND state='queued'"
             " AND (not_before IS NULL OR not_before='' OR not_before<=?)"
             + (" AND COALESCE(not_before,'')<>''" if delayed_only else "")
             + " ORDER BY priority, created, id", (executor_id, at))
-        if team_mode:
-            personal = _count(conn, executor_id, PERSONAL_LOCK_KINDS, ("leased", "started", "uncertain"))
-            team = _count(conn, executor_id, TEAM_LOCK_KINDS, ("leased", "started"))
-            gate_room = max(0, min(gate_max_parallel(conn, executor_id)
-                                   - _count(conn, executor_id, GATE_SLOT_KINDS, ("leased", "started")),
-                                   int(gate_free)))
         out = []
         for r in rows:
             k = r["kind"]
-            if (k in LAUNCH_KINDS and room <= 0) or team_mode and (
-                    (k in PERSONAL_LOCK_KINDS and personal) or (k in TEAM_LOCK_KINDS and team)
-                    or (k in GATE_SLOT_KINDS and gate_room <= 0)):
+            if k in LAUNCH_KINDS and room <= 0:
                 continue
             room -= k in LAUNCH_KINDS
-            if team_mode:
-                personal += k in PERSONAL_LOCK_KINDS
-                team += k in TEAM_LOCK_KINDS
-                gate_room -= k in GATE_SLOT_KINDS
             conn.execute("UPDATE work SET state='leased', lease_until=?, updated=? WHERE id=?",
                          (until, at, r["id"]))
             r.update(state="leased", lease_until=until, updated=at)
@@ -638,8 +503,6 @@ def lease(conn, executor_id, *, free, gate_free=0, now=None, delayed_only=False)
     except BaseException:
         conn.rollback()
         raise
-    if issued is not None:
-        wake()
     return out
 
 
@@ -674,17 +537,6 @@ def report(conn, executor_id, work_id, state, result, *, lease_sec=None, retry_s
                      " WHERE id=? AND state IN ('leased','started')",
                      (_now(lease_sec or LEASE_SEC), _now(), work_id))
         conn.commit()
-        fn = _STARTED.get(row["kind"]) if row["state"] == "leased" else None
-        if fn is not None:
-            try:
-                fn(conn, _get(conn, work_id))
-            except Exception as e:                              # noqa: BLE001 — 전환은 이미 커밋됐다
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    pass
-                print(f"[work] 시작 몫 실패({row['kind']} #{work_id}): {type(e).__name__}: {e}",
-                      file=sys.stderr, flush=True)
         return _get(conn, work_id)
     if state == "uncertain":
         _call_uncertain(conn, _to_uncertain(conn, "id=?", (work_id,)))
@@ -800,215 +652,3 @@ def cancel(conn, work_id, *, by):
         (_json({"cancelled_by": by}), _now(), work_id))
     conn.commit()
     return cur.rowcount == 1
-
-
-# ── 어느 실행기로, 누구의 일로(하위 설계 2 의 3.5·3.6) ─────────────────────────────
-
-def _live_executor(conn, executor_id):
-    """폐기되지 않은 실행기면 그 id, 아니면 빈 값."""
-    if not executor_id:
-        return ""
-    r = conn.execute("SELECT id FROM executor WHERE id=? AND revoked_at=''", (executor_id,)).fetchone()
-    return r[0] if r else ""
-
-
-def _last_session_executor(conn, issue_id):
-    """그 이슈의 앞 세션을 띄운 실행기 — 세션 행이 먼저, 아직 없으면(발사가 막 나갔다) 마지막 `launch` 일.
-
-    팀 모드에서 `local` 은 「앞 실행기 없음」이다. 씨앗 행이라 살아 있지만 끌어가는 데몬이 없고, 지금
-    `tracker.add_session` 은 팀 모드에서도 `local` 을 적는다 — 그 값을 따르면 이어지는 일이 아무도
-    안 가져가는 대기열에 쌓인다."""
-    import config
-    skip = ("", LOCAL_EXECUTOR) if config.is_team() else ("",)
-    ph = ",".join("?" * len(skip))
-    r = conn.execute(f"SELECT executor_id FROM issue_session WHERE issue_id=? AND executor_id NOT IN ({ph})"
-                     " ORDER BY id DESC LIMIT 1", (issue_id, *skip)).fetchone()
-    if r is None:
-        r = conn.execute(f"SELECT executor_id FROM work WHERE issue_id=? AND kind='launch'"
-                         f" AND executor_id NOT IN ({ph}) ORDER BY id DESC LIMIT 1",
-                         (issue_id, *skip)).fetchone()
-    return _live_executor(conn, r[0]) if r else ""
-
-
-def _public_executor(conn):
-    """공용 실행기 — `unattended=1` 이고 폐기되지 않은 첫 행. 없으면 빈 값."""
-    r = conn.execute("SELECT id FROM executor WHERE unattended=1 AND revoked_at=''"
-                     " ORDER BY rowid LIMIT 1").fetchone()
-    return r[0] if r else ""
-
-
-def _maint_executor(conn, repo, issue_id):
-    """저장소의 `maint_executor`, 없으면 공용 실행기(`unattended=1` 인 첫 행)."""
-    import repos
-    key = repo or repos.repo_key_for(conn, issue_id)
-    r = conn.execute("SELECT maint_executor FROM repo WHERE key=?", (key,)).fetchone() if key else None
-    return (_live_executor(conn, r[0]) if r else "") or _public_executor(conn)
-
-
-def _merge_executor(conn, repo):
-    """저장소의 `merge_executor`(폐기되지 않았으면), 없으면 공용 실행기 — `_maint_executor` 와 같은 꼴(하위 설계 4 의 3.3).
-    `team_queue.merge_executor_of` 도 이것을 쓴다(내주는 쪽과 갈 곳이 갈리지 않게)."""
-    r = conn.execute("SELECT merge_executor FROM repo WHERE key=?", (repo,)).fetchone() if repo else None
-    return (_live_executor(conn, r[0]) if r else "") or _public_executor(conn)
-
-
-def _merge_route(conn, kind, repo, submission, request, executor):
-    """머지 계열 일곱의 갈 곳(하위 설계 4 의 7.1 「받는 실행기」). 못 찾으면 `LookupError`.
-
-    - `merge_prepare`·`merge_land`·`merge_after` — 저장소의 머지 실행기(`_merge_executor`).
-    - `gate`·`submit_after` — 그 제출(`submission`)의 제출자 실행기(`merge_submission.executor`).
-    - `submit` — 개인 develop 을 제출할 실행기(`executor`, 제출 줄은 아직 없다).
-    - `merge_local` — 그 요청(`request`)의 실행기(`merge_request.executor`)."""
-    if kind in TEAM_LOCK_KINDS:
-        eid = _merge_executor(conn, repo)
-        if eid:
-            return eid
-        raise LookupError(f"머지 실행기도 공용 실행기도 없다: {kind} ({repo})")
-    if kind in ("gate", "submit_after"):
-        r = conn.execute("SELECT executor FROM merge_submission WHERE id=?", (submission,)).fetchone() \
-            if submission is not None else None
-        eid = _live_executor(conn, r[0]) if r else ""
-    elif kind == "merge_local":
-        r = conn.execute("SELECT executor FROM merge_request WHERE id=?", (request,)).fetchone() \
-            if request is not None else None
-        eid = _live_executor(conn, r[0]) if r else ""
-    else:
-        eid = _live_executor(conn, executor)
-    if eid:
-        return eid
-    raise LookupError(f"갈 실행기가 없다: {kind} (제출 {submission}, 요청 {request}, 실행기 {executor!r})")
-
-
-def _person(principal):
-    """시킨 사람의 id — 사람이 없으면(자동 경로, 서비스 토큰) None. 서비스 토큰(`via="service"`)은 콘솔
-    머신 상주 데몬의 몫이라 클로드 행을 달고 오지만 사람이 누른 일이 아니다(결정 1158.4 의 1)."""
-    if principal is None or getattr(principal, "via", "") == "service":
-        return None
-    return getattr(principal, "user_id", None)
-
-
-def _usable_by(conn, principal, kind, eid):
-    """사람이 시킨 발사·재개(새 `claude` 프로세스를 띄우는 일)는 그 사람이 쓸 수 있는 실행기로만 간다.
-    남의 실행기면 `PermissionError` — 실행기는 그 사람의 Claude 계정과 머신을 쓴다(상위 설계 5절).
-    사람이 없는 일과 `stop`·`chat`·`code_mail`·`diff` 는 보지 않는다."""
-    if kind in LAUNCH_KINDS and _person(principal) is not None:
-        import people
-        if not people.can_use_executor(principal, people.executor_get(conn, eid)):
-            raise PermissionError(f"남의 실행기로는 {kind} 를 시킬 수 없다: {eid}"
-                                  " — 앞 세션을 띄운 사람이나 그 실행기 주인이 해야 한다")
-    return eid
-
-
-def route(conn, kind, *, issue_id=None, principal=None, chosen="", repo="", submission=None, request=None,
-          executor=""):
-    """일이 갈 실행기 id(하위 설계 2 의 3.5). 머지 계열 일곱(`MERGE_KINDS`)은 아래 순서를 타지 않고 `_merge_route` 가
-    정한다(`repo`·`submission`·`request`·`executor` 를 쓴다, 하위 설계 4 의 7.1). 그 밖의 순서:
-
-    ① 화면에서 고른 실행기 `chosen` — `people.can_use_executor` 를 못 넘으면 `PermissionError`.
-    ② 유지관리·배치·`oneshot`·`plugin_job`(`MAINT_KINDS`) — 저장소의 `maint_executor`, 없으면 공용 실행기.
-       저장소는 `repo`, 비었으면 `repos.repo_key_for(issue_id)`.
-    ③ 떠 있는 세션에 닿는 종류(`SESSION_KINDS`) — 그 이슈의 앞 세션을 띄운 실행기. 사람이 시킨 `resume` 은
-       그 실행기를 그 사람이 쓸 수 있어야 한다(아니면 `PermissionError`).
-    ④ 세션 토큰(`via == "session"`) — 그 세션의 실행기.
-    ⑤ 사람이 없는 이어지는 일(자동 이어발사·`wait:*` 재개·이어달리기) — 그 이슈의 앞 세션을 띄운 실행기.
-    ⑥ 사람 — 그 사람의 기본 실행기.
-    아무 데도 못 가면 `LookupError` — 팀 모드 ⑥ 의 글은 빠진 것 하나를 말한다(`_no_default_why`). 팀 모드에서 `local` 은 앞 세션 실행기로 치지 않는다. 서비스 토큰은
-    사람 없음으로 다룬다. ③~⑥ 에서 사람이 시킨 `launch`·`resume` 은 `_usable_by` 를 넘어야 한다
-    (유지관리 갈래 ② 의 배치 `session` 은 사람이 눌러도 저장소의 유지관리 실행기로 간다)."""
-    if kind in MERGE_KINDS:
-        return _merge_route(conn, kind, repo, submission, request, executor)
-    if chosen:
-        import people
-        if not people.can_use_executor(principal, people.executor_get(conn, chosen)):
-            raise PermissionError(f"쓸 수 없는 실행기: {chosen}")
-        return chosen
-    if kind in MAINT_KINDS:
-        eid = _maint_executor(conn, repo, issue_id)
-        if eid:
-            return eid
-        raise LookupError("유지관리 실행기도 공용 실행기도 없다")
-    if issue_id is not None and kind in SESSION_KINDS:
-        eid = _last_session_executor(conn, issue_id)
-        if eid:
-            return _usable_by(conn, principal, kind, eid)
-    if getattr(principal, "via", "") == "session":
-        eid = _live_executor(conn, getattr(principal, "executor_id", ""))
-        if eid:
-            return _usable_by(conn, principal, kind, eid)
-    uid = _person(principal)
-    if uid is None and issue_id is not None:
-        eid = _last_session_executor(conn, issue_id)
-        if eid:
-            return eid
-    if uid is not None:
-        r = conn.execute("SELECT default_executor FROM user WHERE id=?", (uid,)).fetchone()
-        eid = _live_executor(conn, r[0]) if r else ""
-        if eid:
-            return _usable_by(conn, principal, kind, eid)
-        import config
-        if config.is_team():
-            raise LookupError(_no_default_why(conn, uid, r[0] if r else ""))
-    raise LookupError(f"갈 실행기가 없다: {kind} (이슈 {issue_id})")
-
-
-def _no_default_why(conn, uid, default):
-    """사람의 기본 실행기로 못 간 까닭 — 빠진 것 하나와 고칠 자리 `/setup`(이슈 #1267 T2). 팀 모드 몫이다."""
-    import config
-    setup = f"{config.OPS_SVC_BASE}/setup"
-    (live,) = conn.execute("SELECT COUNT(*) FROM executor WHERE user_id=? AND revoked_at=''", (uid,)).fetchone()
-    if default:
-        fix = "다른 실행기를 기본으로 골라라" if live else "실행기 토큰을 새로 발급해 설치해라"
-        return f"기본 실행기 {default} 가 폐기됐다 — {setup} 에서 {fix}"
-    if not live:
-        return f"내 실행기가 없다 — {setup} 에서 실행기 토큰을 발급해 내 머신에 실행기를 설치해라"
-    return f"기본 실행기가 정해지지 않았다 — {setup} 에서 내 실행기 하나를 기본으로 골라라"
-
-
-def executor_load(conn, executor_id):
-    """(쓰는 자리, 상한) — 팀 모드 동시 상한(하위 설계 2 의 3.7). 쓰는 자리는 그 실행기의 `leased`·`started` 인 발사 일
-    (`LAUNCH_KINDS`) 수와 맥박이 올린 그 실행기의 산 세션(`live` 가 false 가 아닌 — 상태 모름도 자리를 쓴다) 수의 합,
-    상한은 그 실행기가 `hello` 로 알린 `max_sessions`(모르면 0 — 가득으로 친다)."""
-    ph = ",".join("?" * len(LAUNCH_KINDS))
-    (busy,) = conn.execute(f"SELECT COUNT(*) FROM work WHERE executor_id=? AND kind IN ({ph})"
-                           " AND state IN ('leased','started')", (executor_id, *LAUNCH_KINDS)).fetchone()
-    live = 0
-    for (data,) in conn.execute("SELECT data FROM session_status WHERE executor_id=?", (executor_id,)):
-        try:
-            d = json.loads(data or "{}")
-        except ValueError:
-            d = {}
-        if not (isinstance(d, dict) and d.get("live") is False):
-            live += 1
-    r = conn.execute("SELECT hello FROM executor WHERE id=?", (executor_id,)).fetchone()
-    try:
-        hello = json.loads((r[0] if r is not None else "") or "{}")
-    except ValueError:
-        hello = {}
-    cap = hello.get("max_sessions") if isinstance(hello, dict) else None
-    cap = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else 0
-    return busy + live, cap
-
-
-def executor_full(conn, executor_id):
-    """그 실행기에 빈 자리가 없나(`executor_load`) — 팀 모드 `wait:slot` 판정."""
-    used, cap = executor_load(conn, executor_id)
-    return used >= cap
-
-
-def owner_of(conn, kind, *, issue_id=None, principal=None):
-    """일의 `requested_by`(하위 설계 2 의 3.6) — 사람 id 글.
-
-    사람이 시킨 일(세션 토큰이면 그 토큰을 받은 사람)은 그 사람. 사람이 없으면 배치 `session`·유지관리
-    `command`·`oneshot`·`plugin_job` 은 클로드 행, 그 밖(자동 이어발사·`wait:*` 재개·이어달리기)은 그
-    이슈의 마지막 `launch` 일의 `requested_by`, 그것도 없으면 클로드 행."""
-    uid = _person(principal)
-    if uid is not None:
-        return str(uid)
-    if kind not in MAINT_KINDS and issue_id is not None:
-        r = conn.execute("SELECT requested_by FROM work WHERE issue_id=? AND kind='launch'"
-                         " AND requested_by<>'' ORDER BY id DESC LIMIT 1", (issue_id,)).fetchone()
-        if r:
-            return r[0]
-    import people
-    r = people.claude_user(conn)
-    return str(r["id"]) if r else ""

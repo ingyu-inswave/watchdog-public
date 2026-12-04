@@ -280,14 +280,14 @@ def test_no_new_raw_list_queries():
         # `tracker.get`(=`SELECT * FROM issue WHERE id=?`, 이 표를 직접
         # 봄)을 배치 조회로 옮긴 것뿐이다 — 동작을 그대로 유지했다.
         # `issue_task` 로 좁히면 조각(kind='idea')이 가리키는 이벤트의
-        # 제목이 사라져 `/recent` 가 그 행을 "삭제됨"으로 잘못 그린다
+        # 제목이 사라져 처리 사건 행이 "삭제됨"으로 잘못 그려진다
         # (회귀, 수리 아님 — 컨트롤러 판정, Task 7 리뷰가 실측으로 확인).
         # **주의**: 위 `_logs`·`read_issues` 항목과 목적이 반대다 — 그
         # 둘은 조각을 걸러 내려고 표를 직접 보고, 이 함수는 조각을
         # 통과시키려고 직접 본다. 유추 근거로 삼지 마라. 정확성은
         # `tests/test_end_kind_render.py::test_recent_shows_fragment_
-        # title_not_deleted_via_raw_issue_table` 가 지킨다(조각을 실제로
-        # `/recent` 에 그려 제목이 사는지 직접 잰다 — `test_recent.py` 는
+        # title_not_deleted_via_raw_issue_table` 가 지킨다(조각 사건을 실제로
+        # `recent._titles` 에 넣어 제목이 사는지 직접 잰다 — `test_recent.py` 는
         # kind='idea' 를 안 씀).
         ("tools/watchdog/tracker.py", "issue_meta_map"),
         # 이슈 #1165 A9 수정 — 옮기기 묶음의 「그날 최댓값」. 목록이 아니라 번호 공간의 최댓값(MAX)이고, 조각도 같은

@@ -27,11 +27,11 @@ def _rows(conn):
 
 def test_constants():
     assert work.LOCAL_EXECUTOR == "local"
-    assert len(work.KINDS) == 18
+    assert len(work.KINDS) == 12
     assert work.PRIORITY["chat"] == work.PRIORITY["stop"] == work.PRIORITY["code_mail"] == 0
     assert work.PRIORITY["launch"] == work.PRIORITY["resume"] == work.PRIORITY["session"] == 1
     assert set(work.PRIORITY) == set(work.KINDS)
-    assert work.PRIORITY["gate"] == 1                       # 머지 계열 일곱은 1(하위 설계 4 의 7.2, P5 Task 6)
+    assert work.PRIORITY["merge_local"] == 1
     assert work.PRIORITY["command"] == 2
     assert (work.LEASE_SEC, work.KEEP_DAYS, work.DB_WAIT_SEC) == (60, 14, 2)
 
@@ -65,8 +65,8 @@ def test_run_records_lifecycle(conn):
 
 
 def test_priority_override(conn):
-    work.register("gate", lambda p: (None, "done", {}))
-    work.run("gate", {}, priority=0)
+    work.register("merge_local", lambda p: (None, "done", {}))
+    work.run("merge_local", {}, priority=0)
     assert _rows(conn)[0]["priority"] == 0
 
 

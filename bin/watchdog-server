@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""watchdog-server — 팀 서버를 세우고 띄우고 본다(이슈 #2294 판 B 3.1).
+
+    watchdog-server init                     # 스키마·세대·[server.first_ids] 시작 번호와 그 기록·씨앗 사람 끄기(두 번 쳐도 같다)
+    watchdog-server serve                    # 서버를 띄운다(유닛 watchdog-server.service 가 부른다)
+    watchdog-server status                   # 읽기만 — 서버 판·세대·마지막 순번·표마다 다음 번호와 번호대·사람 행
+    watchdog-server user add <아이디> [--name 이름]   # 사람 넣기(GitHub 아이디, 숫자 id 는 첫 로그인이 묶는다)
+    watchdog-server new-epoch                # 세대를 바꾼다 — 백업에서 되돌린 뒤 서버를 띄우기 전에
+    watchdog-server units                    # 유닛 이름 목록(server/systemd/*.in 을 이 트리로 렌더)
+    watchdog-server units --out DIR          # DIR(없거나 비어 있어야 한다)에 렌더한 유닛을 쓴다
+    watchdog-server units --install [--yes]  # 바뀔 파일과 diff(--yes 면 쓰고 daemon-reload, timer 켜기)
+
+자리는 서버 상태 디렉터리 `~/.watchdog-server/` 다 — 사이트 파일(`WATCHDOG_SITE`)·DB·리포트·첨부 트리의 환경변수가
+없으면 그 아래로 심는다(`server/conf.py`). 유닛의 코드 자리는 이 명령을 친 트리다(콘솔의 배포 사본을 거치지 않는다).
+로직은 `server/` 가 들고 여기는 인자와 출력만 한다."""
+import argparse
+import os
+import sqlite3
+import sys
+
+TREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TREE)
+
+from server import conf  # noqa: E402
+
+conf.env_defaults()
+
+import sitecfg  # noqa: E402
+import tracker  # noqa: E402
+
+from server import app, db, people_srv  # noqa: E402
+
+SYSTEMD_DIR = os.path.join(TREE, "server", "systemd")
+
+
+def _init(_a):
+    conn = db.connect()
+    try:
+        done = db.init(conn)
+    finally:
+        conn.close()
+    print(f"서버 DB: {tracker.DB_PATH}")
+    print(f"  세대 {done['epoch']}{' (새로 정했다)' if done['epoch_new'] else ''}")
+    firsts = done["first_ids"]
+    print("  시작 번호 " + (", ".join(f"{t} {v}" for t, v in sorted(firsts.items())) or "없음(1부터)"))
+    if done["seed_off"]:
+        print(f"  아이디 없는 씨앗 사람 {done['seed_off']}행을 껐다")
+    return 0
+
+
+def _serve(_a):
+    app.serve()
+    return 0
+
+
+def _status(_a):
+    try:
+        conn = db.connect_ro()
+    except sqlite3.OperationalError as e:
+        print(f"서버 DB 를 못 연다 — {tracker.DB_PATH}: {e} (watchdog-server init 을 먼저)", file=sys.stderr)
+        return 1
+    try:
+        st = db.status(conn)
+    finally:
+        conn.close()
+    print(f"서버 판 {app.version()} · DB {tracker.DB_PATH}")
+    print(f"세대 {st['epoch'] or '(없음 — init 을 먼저)'} · 마지막 순번 {st['head']}")
+    print("표\t다음 번호\t번호대")
+    for t, r in st["tables"].items():
+        print(f"{t}\t{r['next'] if r['next'] is not None else '-'}\t{r['first']} ~ {r['ceiling']}")
+    print("사람\tid\tkind\tgithub_login\tdisabled")
+    for p in st["people"]:
+        print(f"\t{p['id']}\t{p['kind']}\t{p['github_login'] or '-'}\t{p['disabled']}")
+    return 0
+
+
+def _user_add(a):
+    from server import journal
+
+    def also(c, row):            # 포털의 사람 넣기와 같은 일지 한 행 — 누가는 셸이라 아이디가 빈다
+        journal.Journal(c, user_id=None, login="", via="cli").add(
+            "person", "upsert", row["login"], fields=["login", "name", "disabled"],
+            data=journal.person_row(c, row["login"]))
+
+    conn = db.connect()
+    try:
+        row = people_srv.add(conn, a.login, name=a.name or "", also=also)
+    except ValueError as e:
+        print(f"실패: {e}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(f"사람을 넣었다: {row['login']} (id {row['id']}) — 첫 GitHub 로그인이 숫자 id 를 묶는다")
+    return 0
+
+
+def _new_epoch(_a):
+    conn = db.connect()
+    try:
+        value = db.new_epoch(conn)
+    finally:
+        conn.close()
+    print(f"새 세대: {value} — 콘솔은 다음 받기에서 410 epoch_changed 를 받고 처음부터 다시 받는다")
+    return 0
+
+
+def render_units():
+    """{유닛 이름: ("server", 렌더한 글)} — `server/systemd/*.in` 을 이 트리 자리로 채운다."""
+    import config
+    import units
+    python = config.CONSOLE_PYTHON
+    vals = {"WD_DIR": units.home_form(TREE), "PYTHON": units.home_form(python), "PATH_ENV": units.path_env(python)}
+    out = {}
+    for fn in sorted(os.listdir(SYSTEMD_DIR)):
+        if not fn.endswith(units.SUFFIX):
+            continue
+        path = os.path.join(SYSTEMD_DIR, fn)
+        with open(path, encoding="utf-8", newline="") as f:
+            out[fn[:-len(units.SUFFIX)]] = ("server", units.render_text(f.read(), vals, where=path))
+    return out
+
+
+def _units(a):
+    import units
+    rendered = render_units()
+    if a.out:
+        if os.path.exists(a.out) and (not os.path.isdir(a.out) or os.listdir(a.out)):
+            print(f"실패: --out 자리가 비어 있지 않다 — {a.out}", file=sys.stderr)
+            return 1
+        os.makedirs(a.out, exist_ok=True)
+        for name, (_o, text) in rendered.items():
+            with open(os.path.join(a.out, name), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        print(f"유닛 {len(rendered)}개를 썼다 — {a.out}")
+        return 0
+    if a.install:
+        if not a.yes:
+            plan = units.plan_install(rendered)
+            for name, kind, diff in plan:
+                print(f"== {name} ({kind})")
+                print(diff, end="")
+            print(f"바뀔 유닛 {len(plan)}개 — 쓰려면 --yes")
+            return 0
+        for line in units.install(rendered):
+            print(line)
+        print("서비스는 띄우지 않았다 — systemctl --user enable --now watchdog-server.service")
+        return 0
+    for name in rendered:
+        print(f"server\t{name}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="watchdog-server", description="팀 서버 — 세우기·띄우기·보기.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="스키마·세대·시작 번호·씨앗 사람 끄기").set_defaults(fn=_init)
+    sub.add_parser("serve", help="서버를 띄운다").set_defaults(fn=_serve)
+    sub.add_parser("status", help="읽기만 — 판·세대·순번·번호대·사람").set_defaults(fn=_status)
+    user = sub.add_parser("user", help="사람")
+    usub = user.add_subparsers(dest="ucmd", required=True)
+    add = usub.add_parser("add", help="사람 넣기")
+    add.add_argument("login")
+    add.add_argument("--name", default="")
+    add.set_defaults(fn=_user_add)
+    sub.add_parser("new-epoch", help="세대를 바꾼다").set_defaults(fn=_new_epoch)
+    u = sub.add_parser("units", help="유닛 렌더·설치")
+    u.add_argument("--out", default="")
+    u.add_argument("--install", action="store_true")
+    u.add_argument("--yes", action="store_true")
+    u.set_defaults(fn=_units)
+    a = ap.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (sitecfg.SiteError, ValueError) as e:
+        print(f"실패: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

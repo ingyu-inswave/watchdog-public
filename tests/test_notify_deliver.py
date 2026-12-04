@@ -155,17 +155,10 @@ def test_report_kinds_without_issue_key_on_url(conn, sent, kind):
     assert notify.emit_detail(kind, "다른", url="https://x/r/2", now="2026-10-21T10:01:00", conn=conn) == (True, "")
 
 
-def test_cli_target_personal_reads_kind_and_title_issue(monkeypatch):
-    monkeypatch.setattr(notify.config, "is_team", lambda: False)
+def test_cli_target_personal_reads_kind_and_title_issue():
     assert notify.cli_target("done", None, "#1226 끝") == ("report_done", 1226)
     assert notify.cli_target("ask", 7, "#1226 끝") == ("report_ask", 7)
     assert notify.cli_target("", None, "링크") == ("other", None)
-
-
-def test_cli_target_team_mode_keeps_old_other_without_issue(monkeypatch):
-    """팀 모드는 받는 사람을 이슈로 고른다 — 이슈를 실으면 리포트 수신자가 바뀐다(#1236 은 개인 모드 판)."""
-    monkeypatch.setattr(notify.config, "is_team", lambda: True)
-    assert notify.cli_target("done", 7, "#1226 끝") == ("other", None)
 
 
 def test_report_done_does_not_swallow_a_following_report_ask(conn, sent):

@@ -190,9 +190,6 @@ def test_claude_home_files_personal_only(corpus, monkeypatch):
     bak = files["f:claude:.local/evolving-ui-backups/2026-10-01/kit-roundtrip.mp4"]
     assert bak.place == namesrc.COPY_PLACE and bak.size == len(MP4)      # 백업은 「사본까지」 자리
     assert files["f:claude:tools/harvest/harvest.py"].href == "/code/claude/main/blob/tools/harvest/harvest.py"
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    sync_index(["names"])
-    assert not _items(nameindex.current(), "f:claude:")
 
 
 def test_outside_places_walk_excludes_and_caps(corpus, monkeypatch):
@@ -289,17 +286,12 @@ def test_issue_titles_follow_palette_filter(corpus):
 
 def test_screens_and_actions(corpus, monkeypatch):
     import hotkeys
-    import ui
     ix = build_names()
     acts = _items(ix, "a:")
-    want = {p for p, _l, _g in hotkeys.screens()} | {"/settings/menu"}   # 개인 모드는 고치기 화면 항목이 하나 더 선다. 설계 #1647 6.4 끝·판 3 Task 5
+    want = {p for p, _l, _g in hotkeys.screens()} | {"/settings/menu", "/projects"}   # 개인 모드는 고치기 화면 항목과 메뉴 밖 프로젝트가 더 선다. 설계 #1647 6.4 끝·판 3 Task 5, #2348 판 2
     assert {k[2:] for k in acts} == want
     p, label, group = hotkeys.screens()[0]
     assert acts[f"a:{p}"].name == label and acts[f"a:{p}"].href == p and acts[f"a:{p}"].kind == "act"
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    sync_index(["names"])
-    team = {k[2:] for k in _items(nameindex.current(), "a:")}
-    assert team == {p for p, _l, _g, _f in ui.fold_screens()}
 
 
 def test_rebuild_only_changed_source(corpus, monkeypatch):
@@ -344,8 +336,6 @@ def test_personal_parts_follow_the_registry(corpus, monkeypatch):
     monkeypatch.setitem(config.MERGE_REPOS, "watchdog", {"path": str(corpus["claude"]), "base": "main"})
     got = [p for p in namesrc.parts() if p.endswith(("-files", "-defs"))]
     assert got == ["edge-files", "claude-files", "watchdog-files", "claude-defs", "watchdog-defs"], got
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert namesrc.parts() == namesrc.TEAM_PARTS                          # 팀은 등록 저장소가 늘어도 그대로
 
 
 def test_registered_third_repo_files_and_defs_are_indexed(corpus, tmp_path, monkeypatch):
@@ -399,37 +389,6 @@ def test_first_round_publishes_and_records_counts(corpus):
     assert ix.asof and isinstance(ix.info, dict)
 
 
-# ── 9.3 팀 범위(이름 몫) ───────────────────────────────────────────────────────
-
-def test_team_mode_registers_edge_and_team_items_only(corpus, monkeypatch):
-    """9.3 팀 범위 — 팀 콘솔은 claude-home·관제소 자료·홈 폴더·저장소 밖 원천을 **등록하지 않는다**(걸러 내지 않는다):
-    원천 표에 없고, 그 원천을 읽는 함수가 불리지도 않는다. 대비로 개인 모드는 같은 말뭉치에서 그것들을 낸다."""
-    ix = build_names()
-    heads = {k.split(":", 1)[0] for k in _items(ix)}
-    assert {"f", "x", "s", "t", "k", "i", "a"} <= heads                  # 대비 — 개인 콘솔은 낸다
-    assert _items(ix, "f:claude:") and _items(ix, "s:claude:")
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    assert namesrc.parts() == namesrc.TEAM_PARTS
-    # 관제소 문서 제목은 핵심 종류라 팀 모드에도 싣는다(이슈 #2203, 문서 설계 6.4 — 팀 `/docs` 가 같은 문서를 보인다)
-    assert namesrc.TEAM_PARTS == ("edge-files", "edge-symbols", "ddl", "config", "issues", "screens", "docs")
-    assert not {"claude-files", "claude-defs", "places"} & set(namesrc.parts())
-    touched = []
-    for fn in ("place_items", "walk_place", "python_defs"):
-        real = getattr(namesrc, fn)
-        monkeypatch.setattr(namesrc, fn, lambda *a, _r=real, _n=fn, **kw: touched.append(_n) or _r(*a, **kw))
-    real_ls = namesrc.ls_tree
-    monkeypatch.setattr(namesrc, "ls_tree", lambda path, sha: touched.append(path) or real_ls(path, sha))
-    monkeypatch.setattr(indexer, "_NAMES", namesrc.Memo())
-    sync_index(["names"])
-    team = nameindex.current()
-    assert touched == [str(corpus["edge"])], touched                      # claude-home·자리는 읽지도 않는다
-    keys = _items(team)
-    assert not [k for k in keys if k.startswith(("f:claude:", "s:claude:", "x:"))]
-    assert {k.split(":", 1)[0] for k in keys} == {"f", "s", "t", "k", "i", "a"}
-    assert f"i:{corpus['ids']['archived']}" not in keys
-    assert not {it.place for it in team.items} - {""}
-
-
 # ── 보존 기간(계획 결정 8, 9.3) ─────────────────────────────────────────────────
 
 def _open(user, key, at):
@@ -468,7 +427,6 @@ def test_place_metadata_only_change_does_not_rebuild_until_stale(tmp_path, monke
     log = root / "ops.log"
     log.write_text("a")
     monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("places",))
-    monkeypatch.setattr(namesrc, "TEAM_PARTS", ("places",))
     monkeypatch.setattr(namesrc.fileview, "places", lambda: {"pl": str(root)})
     m = namesrc.Memo()
     assert namesrc.refresh(m, now=1000.0) is True
@@ -500,7 +458,6 @@ def test_issue_updated_only_change_does_not_rebuild_but_title_and_state_do(monke
                 for i, t, s, w in state["rows"]]
 
     monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("issues",))
-    monkeypatch.setattr(namesrc, "TEAM_PARTS", ("issues",))
     monkeypatch.setattr(namesrc, "issue_items", fake)
     m = namesrc.Memo()
     cf = lambda: type("C", (), {"close": lambda self: None})()          # noqa: E731
@@ -536,8 +493,7 @@ def _seg_items(prefix, names):
 
 
 def _three_parts(monkeypatch):
-    for names in ("PERSONAL_PARTS", "TEAM_PARTS"):
-        monkeypatch.setattr(namesrc, names, ("config", "ddl", "screens"))
+    monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("config", "ddl", "screens"))
     m = namesrc.Memo()
     m.parts["config"] = namesrc.Part("v1", _seg_items("c", ["alphaKey", "betaKey"]), None, 0.0, None)
     m.parts["ddl"] = namesrc.Part("v1", _seg_items("d", ["gammaTable", "deltaTable"]), None, 0.0, None)
@@ -569,8 +525,7 @@ def test_build_drops_segment_of_gone_part(monkeypatch):
     ix = namesrc.build(m, asof="t")
     assert set(m.segs) == {"config", "screens"}
     assert not ix.search("gammaTable").rows
-    monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("config",))                      # 모드가 바뀌어 목록에서 빠진 갈래도
-    monkeypatch.setattr(namesrc, "TEAM_PARTS", ("config",))
+    monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("config",))                      # 목록에서 빠진 갈래도
     namesrc.build(m, asof="t")
     assert set(m.segs) == {"config"}
 
@@ -578,8 +533,7 @@ def test_build_drops_segment_of_gone_part(monkeypatch):
 def test_refresh_keeps_equal_items_object(monkeypatch):
     """원천이 버전만 바꾸고 같은 항목을 내면 지난 목록 객체를 그대로 둔다 — 조각을 다시 쓰게(#2150)."""
     state = {"ver": "v1", "rows": ["alphaKey", "betaKey"]}
-    for names in ("PERSONAL_PARTS", "TEAM_PARTS"):
-        monkeypatch.setattr(namesrc, names, ("config",))
+    monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("config",))
     monkeypatch.setattr(namesrc, "_version", lambda *a, **kw: state["ver"])
     monkeypatch.setattr(namesrc, "_items", lambda name, *a: (_seg_items("c", state["rows"]), None))
     m = namesrc.Memo()
@@ -696,7 +650,6 @@ def test_places_part_walks_incrementally_and_fully_when_meta_stale(tmp_path, mon
     (root / "sub" / "f.txt").write_text("x")
     _old(root / "sub")
     monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("places",))
-    monkeypatch.setattr(namesrc, "TEAM_PARTS", ("places",))
     monkeypatch.setattr(namesrc.fileview, "places", lambda: {"pl": str(root)})
     calls = []
     real = namesrc.place_items
@@ -813,7 +766,6 @@ def _docs_folder(tmp_path, monkeypatch):
     (d / "c.md").write_text("# 정본 머리\n\n## 첫 절\n글", encoding="utf-8")
     monkeypatch.setattr(docs_page, "INDEX_ROOT", str(d))
     monkeypatch.setattr(namesrc, "PERSONAL_PARTS", ("docs",))
-    monkeypatch.setattr(namesrc, "TEAM_PARTS", ("docs",))
     return d
 
 

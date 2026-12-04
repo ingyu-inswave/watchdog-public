@@ -11,7 +11,6 @@ import sys
 
 import pytest
 
-import config
 import console
 import fieldstart
 import issues
@@ -202,13 +201,6 @@ def test_start_guard_refusal_without_live_session(conn):
     assert got["refused"] and got["reason"].startswith("세션 레지스트리") and not got["launched"]
 
 
-def test_start_team_queued_cannot_keep(conn):
-    def queued(conn, iid, row, opts, prompt):
-        return issues.LaunchResult("ok", queued=True)
-    got = fieldstart.start(conn, "한빛", "2026-11-24", launch=queued, guard=_free)
-    assert got["launched"] and not got["kept"] and got["bg"] == "" and "살려 둠" in got["note"]
-
-
 def test_start_bad_input_creates_nothing(conn):
     with pytest.raises(fieldstart.Refused):
         fieldstart.start(conn, "", "2026-11-24", launch=_ok_launch([]), guard=_free)
@@ -241,7 +233,6 @@ def test_parse_body_form_and_json():
 @pytest.fixture
 def tok(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
-    monkeypatch.setattr(config, "is_team", lambda: False)
 
 
 def test_api_route_launches_and_keeps(tok):

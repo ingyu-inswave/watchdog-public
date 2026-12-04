@@ -12,7 +12,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import config  # noqa: E402
-import executor  # noqa: E402
 import merge_worker  # noqa: E402
 import repos  # noqa: E402
 import tracker  # noqa: E402
@@ -88,14 +87,6 @@ def test_local_gate_timeout_message_names_the_budget(monkeypatch):
     ok, summary, _ = merge_worker._local_gate(
         {"gate": ["bin/esq-test"], "gate_marks": (), "gate_timeout": 1680}, ".", None)
     assert not ok and summary == "게이트 타임아웃(1680초)"
-
-
-def test_lease_follows_repo_budget(monkeypatch):
-    monkeypatch.setattr(config, "MERGE_REPOS", {"edge": {"gate_timeout": 1680}, "claude": {}})
-    assert merge_worker.merge_local_lease_sec("edge") == 1680 + 600
-    assert merge_worker.merge_local_lease_sec("claude") == merge_worker.MERGE_LOCAL_LEASE_SEC
-    assert merge_worker.merge_local_lease_sec("nope") == merge_worker.MERGE_LOCAL_LEASE_SEC
-    assert executor._lease_sec("merge_local", {"repo": "edge"}) == 2280
 
 
 def test_repair_prompt_points_at_console_cli(conn):  # noqa: F811

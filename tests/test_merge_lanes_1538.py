@@ -310,7 +310,6 @@ def test_merge_queue_run_takes_the_rows_repo_lock(conn, monkeypatch):
 def test_repo_job_lock_true_takes_the_jobs_repo_lock(conn, monkeypatch):
     """claude 락이 잡혀 있어도 edge 작업은 안 미룬다 — 작업이 지키는 것은 그 저장소 체크아웃이다."""
     seen = []
-    monkeypatch.setattr(batch, "_team_command_task", lambda conn, job: None)
 
     class _Task:
         action, lock, key, trigger, timeout = "command", True, "nightly", "schedule", 60
@@ -639,10 +638,3 @@ def test_drain_compares_against_the_stamp_seen_at_worker_entry(conn, monkeypatch
     assert seen["out"].get("redeployed") == rid and seen["out"]["merged"] == 0, seen
 
 
-def test_team_exec_invalid_repo_key_fails_as_git_error():
-    import team_merge_exec
-    conf = {"repos": {"a b": "/nonexistent/x"}}
-    for call in (lambda: team_merge_exec.do_submit({"repo": "a b", "base": "develop"}, conf, None),
-                 lambda: team_merge_exec.do_submit_after({"repo": "a b", "base": "develop", "head_sha": "x"}, conf)):
-        with pytest.raises(team_merge_exec.GitError):
-            call()

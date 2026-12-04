@@ -17,16 +17,12 @@
 경로는 `codeopen` 과 같은 계약이다 — URL 에 실리는 경로는 `git worktree list` 의
 값이지 입력이 아니다(이 화면은 입력을 아예 안 받는다).
 
-**팀 모드는 보는 사람의 실행기 목록을 쓴다**(이슈 #1246, `render_team`). 콘솔은 팀원 PC 의 reflog 를 못 읽으니
-시각이 없고, 정렬은 이름순이다. 탭은 저장소 키, 줄의 URL 은 그 사람의 `code.server_url` 로 짓는다.
-
 **찾기 칸과 원격 묶음**(이슈 #1374 — spec 5.5, 결정 21·47·56·62·66). 칸 하나(`input.pkfind`, `name=q`)가 저장소마다의
 칸을 브라우저에서 거른다(`web/codefind.js` 의 맞춤 규칙, `web/codepick.js`). 저장소 칸 순서는 받기 상태 줄 → 결과
 문장 → 원격 보기 줄(+보관 줄) → 팀원 요약 줄(칠 때 숨김) → 워크트리 → 「기타 (detached)」 → 팀원 묶음 → 내 원격 브랜치
 묶음(칠 때만)이다. 원격 쪽은 머지 저장소로 등록된 저장소에만 서고, 팀원 묶음은 팀원 브랜치가 있을 때만 선다(결정 9).
 원격 보기 워크트리(`remoteview.path_for`)는 「기타」에서 빼 원격 보기 줄로 올린다(결정 62). 원격 줄 누르기·Enter·
 「변경 보기」는 변경 화면 GET 이고 원격 보기를 바꾸는 것은 이름 붙은 단추(`remoteview.switch_form`)뿐이다(결정 91).
-팀 모드는 찾기 칸과 워크트리 줄만 그린다(5.13).
 """
 import datetime as _dt
 import os
@@ -181,38 +177,6 @@ def _when(ts):
     if not ts:
         return ""
     return ui.ago(_dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds"))
-
-
-def team_tabs(rows):
-    """팀 모드 탭 [(탭 이름, 줄 목록)] — `rows` 는 보는 사람의 실행기 목록(`codeopen.team_view`, 줄마다 열 주소 `base`).
-    주소가 없는 줄은 열 곳이 없어 빠진다. 저장소 키 순, 줄은 본체 → 브랜치 → 「기타」(detached) 안에서 이름순(시각을
-    모른다)."""
-    by_repo = {}
-    for r in rows:
-        if not r["base"]:
-            continue
-        kind = "main" if r["main"] else ("branch" if r["branch"] else "other")
-        by_repo.setdefault(r["repo"], []).append(
-            {"slug": r["slug"], "branch": r["branch"], "ts": 0, "kind": kind,
-             "url": codeopen.url_for(r["path"], r["base"])})
-    order = {"main": 0, "branch": 1, "other": 2}
-    out = []
-    for key in sorted(by_repo):
-        spec = config.merge_repo(key) if key else None
-        label = (spec or {}).get("label") or key or "기타"
-        out.append((label, sorted(by_repo[key], key=lambda x: (order[x["kind"]], x["slug"]))))
-    return out
-
-
-def render_team(uid, q=""):
-    """팀 모드 선택 창 — 보는 사람의 실행기 목록으로. 줄은 있는데 열 주소가 하나도 없으면 안내 한 장.
-    `q` 는 찾기 칸의 처음 값(결정 78 — 팀 모드에도 선다, spec 5.13)."""
-    rows = codeopen.team_view(uid)
-    tabs_ = team_tabs(rows)
-    if rows and not tabs_:
-        return ui.page("code-server 열기", ui.alert("code-server 주소가 없다", codeopen.NO_BASE_MSG, ""))
-    return render(tab_list=tabs_, team=True, q=q,
-                  empty="내 실행기가 올린 워크트리 목록이 비었다 — 실행기가 떠 있고 저장소를 묶었는지 보라.")
 
 
 # ── 원격 묶음(이슈 #1374) ────────────────────────────────────────────────────
@@ -557,9 +521,9 @@ def _wt_groups(rows):
     return out
 
 
-def _empty_html(key, *, team):
-    """결정 44 — 칠 때 이 저장소에 걸린 것이 없으면 머리를 걷고 이것만 선다. 팀 모드는 받기 글·단추가 없다(5.13)."""
-    if team or not key:
+def _empty_html(key):
+    """결정 44 — 칠 때 이 저장소에 걸린 것이 없으면 머리를 걷고 이것만 선다. 저장소 키가 없으면 받기 글·단추가 없다."""
+    if not key:
         return ('<div class="pkempty" data-fempty hidden role="status">'
                 '<p>「<span data-fq></span>」 — 워크트리 이름 어디에도 없다.</p></div>')
     return ('<div class="pkempty" data-fempty hidden role="status">'
@@ -572,9 +536,9 @@ def _tab_inner(label):
     return f'{ui.esc(label)}<span class="pkcnt"></span>'
 
 
-def _pane(ti, t, *, team, fetched):
-    key = None if team else t.get("key")
-    body = _empty_html(key, team=team) + '<p class="pkother meta" hidden></p>'
+def _pane(ti, t, *, fetched):
+    key = t.get("key")
+    body = _empty_html(key) + '<p class="pkother meta" hidden></p>'
     attrs = ""
     if key:
         rm = _Remote(key, fetched_no=fetched.get(key))
@@ -633,7 +597,7 @@ _STYLE = ('<style>'
           '.pkempty{padding:16px 12px}.pkempty p{margin:0 0 8px}'
           '.pkother{margin:6px 12px}'
           '</style>')
-# 원격 쪽 부품의 꼴 — 원격 묶음이 서는 쪽에만 싣는다(팀 모드 HTML 에 그 이름이 없다, 5.13).
+# 원격 쪽 부품의 꼴 — 원격 묶음이 서는 쪽에만 싣는다.
 _STYLE_REMOTE = ('<style>'
           '.pkstate{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;font-size:12.5px}'
           '.pkstate>.t{font-weight:700;color:var(--muted)}'
@@ -658,25 +622,20 @@ _STYLE_REMOTE = ('<style>'
           '</style>')
 
 
-def render(repos=None, *, tab_list=None, empty="등록된 저장소에서 워크트리 목록을 못 읽었다.", q="", fetched="",
-           team=False):
+def render(repos=None, *, empty="등록된 저장소에서 워크트리 목록을 못 읽었다.", q="", fetched=""):
     """선택 창 한 장. 워크트리 줄은 code-server URL 을 가진 `<a>` 라 폰에선 누르면 끝이고, 키보드는
     `codepick.js` 가 맡는다(←→ 탭 · ↑↓ 줄 · Enter/Space 열기 · 1~9 바로 열기 · 찾기 칸).
-    `tab_list` 를 주면 저장소를 묻지 않고 그 탭을 그린다(팀 모드 — `team` 이면 찾기 칸과 워크트리 줄만, 5.13).
     `q` 는 찾기 칸의 처음 값(쪽이 그 값으로 거른다, 결정 78), `fetched` 는 「지금 받기」 뒤 한 번 실리는
     `<키>:<받기 번호>,…`(결정 17)."""
-    if tab_list is None:
-        ts = _tabs(repos)
-    else:
-        ts = [{"label": label, "rows": rows, "key": None} for label, rows in tab_list]
+    ts = _tabs(repos)
     if not ts:
         return ui.page("code-server 열기",
                        ui.alert("열 워크트리가 없다", empty, ""))
-    got = {} if team else fetchstate.parse_fetched(fetched)
-    remote = not team and any(t.get("key") for t in ts)
+    got = fetchstate.parse_fetched(fetched)
+    remote = any(t.get("key") for t in ts)
     heads = [f'<button type="button" class="pktab" role="tab" data-i="{ti}" data-label="{ui.esc(t["label"])}">'
              f'{_tab_inner(t["label"])}</button>' for ti, t in enumerate(ts)]
-    panes = [_pane(ti, t, team=team, fetched=got) for ti, t in enumerate(ts)]
+    panes = [_pane(ti, t, fetched=got) for ti, t in enumerate(ts)]
     ph = "워크트리·브랜치 이름 일부, 작성자, 커밋 제목" if remote else "워크트리 이름 일부"
     find = (f'<div class="pkfindbar"><label for="pkq">찾기</label>'
             f'<input id="pkq" class="pkfind" name="q" type="search" autocomplete="off" spellcheck="false" '

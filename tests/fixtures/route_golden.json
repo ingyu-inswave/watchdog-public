@@ -109,6 +109,11 @@
    "marker": "관제소 · 비서·메모",
    "status": 200
   },
+  "GET /assist/chat [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 주소다 — /assist/chat today 오늘로 search 검색",
+   "status": 404
+  },
   "GET /assist/mail/x [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 없는 경로",

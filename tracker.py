@@ -70,24 +70,27 @@ ATTACH_ORIGINS = tuple(o for o in ORIGINS if o not in ("launch", "repair"))
 #   direct=그 밖(사람 REPL·cron·세션 밖 스크립트) ·
 #   steward=관리인 라우트가 검사를 통과시킨 뒤 심는 출처(이슈 #914) ·
 #   dispose=위임 처분 길이 검사를 통과시킨 뒤 심는 출처(이슈 #1963, `disposition`) —
-#   담당 게이트(`OWNER_GATE_OPEN`)는 열지 않는다
+#   담당 게이트(`OWNER_GATE_OPEN`)는 열지 않는다 ·
+#   sync=팀 서버와 주고받는 쓰기(이슈 #2294 판 B 2.3) — 콘솔의 보낼 칸에서 서버로 간 쓰기와 서버에서 받아
+#   사본에 넣는 쓰기다. 담당 게이트는 보내기 전 콘솔이 이미 걸렀으므로 연다. 헤더로는 못 만든다
 # **`session`·`direct` 는 HTTP 를 안 탄 경로다** — 「디버그」 #597·#598·#600 이
 # 그 얼굴이었고(모듈 직접 호출), 화면이 사각으로 표시하는 것도 그 둘뿐이다.
 # `batch`·`ingest` 도 모듈 직접 호출이지만 정상 경로라 표시 대상이 아니다.
 SRC_KINDS = ("web", "cli", "session", "batch", "ingest", "child", "direct",
-             "steward", "dispose")
+             "steward", "dispose", "sync")
 SRC_LABEL = {"web": "웹", "cli": "CLI", "session": "세션", "batch": "배치",
              "ingest": "따옴", "child": "후속", "direct": "직접",
-             "steward": "이슈 정리자", "dispose": "위임 처분"}
+             "steward": "이슈 정리자", "dispose": "위임 처분", "sync": "동기화"}
 # 화면이 **사각**으로 표시하는 갈래 — 바로 위 주석의 "HTTP 를 안 탄 경로" 둘.
 # 목록 경고 점과 상세 배지 색이 이 튜플 하나를 읽는다(두 자리가 갈리면 목록에
 # 안 뜨는 사각이 생긴다). batch·ingest 를 여기 넣지 마라 — 정상 경로다.
 SRC_BLIND = ("session", "direct")
 # 담당 게이트(#703 「공리 2 의 마지막 그물」)를 지나는 출처. 사람의 클릭(`web`)과,
-# 실행권·정책·하루 상한을 통과한 관리인 행동(`steward`, 이슈 #914 spec 5.4)뿐이다.
-# `steward` 는 `steward.act` 가 검사를 통과시킨 뒤에만 심고, 헤더로는 못 만든다
-# (`console.Handler._req_src` 는 `cli:` 접두만 받는다).
-OWNER_GATE_OPEN = ("web", "steward")
+# 실행권·정책·하루 상한을 통과한 관리인 행동(`steward`, 이슈 #914 spec 5.4), 그리고 콘솔이 이미 문턱을
+# 거른 쓰기를 팀 서버와 주고받는 동기화(`sync`, 이슈 #2294 판 B 2.3)뿐이다.
+# `steward` 는 `steward.act` 가 검사를 통과시킨 뒤에만 심고 `sync` 는 동기화 길이 심는다. 둘 다 헤더로는
+# 못 만든다(`console.Handler._req_src` 는 `cli:` 접두만 받는다).
+OWNER_GATE_OPEN = ("web", "steward", "sync")
 # 결정 재개 표식(이슈 #580). "이 이슈의 열린 결정이 모두 닫히고 그 마지막 답이
 # 사람 답이면 이 이슈에 세션을 한 번 띄운다" 는 뜻의 태그다. 가장 아래층에 두는
 # 이유는 `update` 의 완료 전이가 이 값으로 표식을 떼야 하기 때문이다
@@ -202,7 +205,7 @@ CHANNEL_LABEL = {"": "미지정"}
 _EDITABLE = ("title", "body", "state", "prio", "tags", "due", "today_on",
              "kind", "requester", "channel", "promised", "size", "sessions",
              "owner", "maint", "support_url", "end_kind",
-             "launch_model", "launch_effort")
+             "launch_model", "launch_effort", "assignee")
 # `update(expect=…)` 가 조건으로 받는 칸(이슈 #914 최종 리뷰) — 선점·사람 판정 보호가 보는
 # 둘뿐이다. 이 순서대로 WHERE 에 붙고, 열 이름은 이 상수에서만 온다.
 _EXPECT_KEYS = ("owner", "state")
@@ -702,8 +705,8 @@ CREATE TABLE IF NOT EXISTS search_click (
 CREATE INDEX IF NOT EXISTS idx_search_click_user ON search_click(user_id, at);
 -- 관제소 키 사용 날(이슈 #2346) — 사람·날·키마다 한 행만. 지표가 원시 누름 횟수가 아니라 「쓴 날 수」라서
 -- (ux 프로필 2절 — 하루 2만 건 날이 섞인다) 같은 날 같은 키는 몇 번 눌러도 한 행이다. 쓰는 쪽은 `POST /keys/used`
--- 한 곳(`keyuse.record`, `INSERT OR IGNORE`), 읽는 쪽은 `bin/key-days`. `user_id` 는 팀 모드의 로그인한 사람이고
--- 개인 모드는 0 이다 — NULL 이면 기본 키에서 서로 다른 값이라 같은 날 겹침을 못 막는다(위 `search_query` 주석).
+-- 한 곳(`keyuse.record`, `INSERT OR IGNORE`), 읽는 쪽은 `bin/key-days`. `user_id` 는 지금 늘 0 이다(사람을 심는
+-- 자리는 판 C 팀 동기화 몫, `auth.acting_user`) — NULL 이면 기본 키에서 서로 다른 값이라 같은 날 겹침을 못 막는다(위 `search_query` 주석).
 -- `day` 는 콘솔 지역 날짜 `YYYY-MM-DD`. `keys.js` 가 보내는 이름은 고정 넷과 메뉴 칸 수만큼의 `g:` 라 행이 하루 수십 줄로
 -- 묶여 보존 정리를 두지 않는다(토큰을 쥔 쪽이 손으로 보내는 `g:` 이름은 이 셈 밖이다).
 CREATE TABLE IF NOT EXISTS key_use (
@@ -957,6 +960,8 @@ _MIGRATE_COLS = {
     # 「머지 안 받음」(이슈 #1165 A6) — 전환 뒤 개인 콘솔의 `edge` 등록이 머지 요청을 팀 콘솔로 돌려보낸다.
     "repo": (
         ("merge_redirect", "TEXT NOT NULL DEFAULT ''"),
+        # 팀 레포 표시(이슈 #2294 판 B 2.4) — 서버 행은 모두 1, 콘솔 행은 판 C 가 받은 팀 레포에 채운다.
+        ("team", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "issue": (
         ("kind", "TEXT NOT NULL DEFAULT 'normal'"),
@@ -1044,6 +1049,13 @@ _MIGRATE_COLS = {
         ("req_id", "INTEGER"),
         ("recipient", "TEXT NOT NULL DEFAULT ''"),
         ("mail_thread", "TEXT NOT NULL DEFAULT ''"),
+        # 팀 서버와 함께 쓰는 사람 칸(이슈 #2294 판 B 2.4) — 사람은 PC 마다 다른 `user.id` 가 아니라 GitHub 아이디
+        # 글자로 오간다. created_login=등록자 · assignee=담당자(`owner_user` 와 따로) · closed_login=처리자.
+        # sync_seq 는 이 이슈(덧붙는 행 포함)를 건드린 서버 일지의 마지막 순번이다(NULL = 서버를 거친 적 없음).
+        ("created_login", "TEXT NOT NULL DEFAULT ''"),
+        ("assignee", "TEXT NOT NULL DEFAULT ''"),
+        ("closed_login", "TEXT NOT NULL DEFAULT ''"),
+        ("sync_seq", "INTEGER"),
     ),
     # 로그 출처(이슈 #619 7단계) — `issue_log` 에는 행위자 칸이 **전혀** 없어서,
     # 사람이 상세 화면에서 친 로그와 세션이 `bin/issue-log` 로 남긴 로그가 DB
@@ -1145,6 +1157,9 @@ _MIGRATE_COLS = {
         # push 훅의 대기(지연 묶기) — 돌 시각과 그때의 `origin/<base>` 끝. 대기 없음은 NULL.
         ("hook_due", "TEXT"),
         ("hook_tip", "TEXT NOT NULL DEFAULT ''"),
+        # 락 밖 머지 훅(`detach = true`, 이슈 #2380)의 대기에 묶인 머지 이슈 번호 — 쉼표 목록, 대기 없음은 ''.
+        # 대기 시각은 `hook_due` 를 같이 쓴다(트리거가 merge 인 행에서만 이 칸이 찬다).
+        ("hook_issues", "TEXT NOT NULL DEFAULT ''"),
     ),
     "batch_run": (
         # 어느 스케줄이 띄웠나(이슈 #146). 수동 실행·옛 행은 NULL.
@@ -1188,6 +1203,8 @@ _MIGRATE_COLS = {
         # 설명 한 줄(이슈 #1288) — 폰 사진(`20260916_114747.jpg`)·`report.md` 처럼
         # 이름만으론 무슨 파일인지 모른다. 빈 값 = 설명 없음(화면은 이름만 낸다).
         ("note", "TEXT NOT NULL DEFAULT ''"),
+        # 첨부 바이트의 sha256(이슈 #2294 판 B 2.4) — 팀 서버가 저장할 때 채우고 콘솔은 받은 값을 넣는다. 빈 값 = 안 잼.
+        ("sha256", "TEXT NOT NULL DEFAULT ''"),
     ),
     "project_file": (
         # 설명 한 줄(이슈 #1288) — issue_file.note 와 같은 칸.
@@ -1203,6 +1220,8 @@ _MIGRATE_COLS = {
         ("support_url", "TEXT NOT NULL DEFAULT ''"),
         # 기본 저장소(이슈 #1153) — repo.key. 빈 값 = 미지정.
         ("default_repo", "TEXT NOT NULL DEFAULT ''"),
+        # 팀 프로젝트 표시(이슈 #2294 판 B 2.4) — repo.team 과 같은 칸.
+        ("team", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "issue_decision": (
         # 단계 칸(이슈 #1024) — 값은 STEPS 중 하나 또는 ''. 옛 행은 '' 이다.
@@ -1212,6 +1231,8 @@ _MIGRATE_COLS = {
         # 열림 보기 맨 아래 접힌 구역으로 가고, 메뉴 배지·첫 화면 합계·재알림(`batch.wake_quiet_decisions`)에서
         # 빠진다. 이슈별 「결정 N」 알약(`open_decision_counts`)과 닫기 게이트는 그대로 센다 — 밀어 둬도 답 안 한 물음이다.
         ("deferred_at", "TEXT"),
+        # 답한 사람의 GitHub 아이디(이슈 #2294 판 B 2.4) — `answered_user` 는 PC 마다 다른 번호라 서버에 싣지 않는다.
+        ("answered_login", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_report": (
         # 리포트 판정 한 문장(이슈 #703) — diff-report 의 --verdict 값을
@@ -1221,6 +1242,15 @@ _MIGRATE_COLS = {
         # 점검을 건너뛰었으면 그 이유. 둘 다 빈 값이면 관문을 안 지난 리포트다(요건 밖 이슈·옛 리포트).
         ("commit_sha", "TEXT NOT NULL DEFAULT ''"),
         ("no_change_reason", "TEXT NOT NULL DEFAULT ''"),
+        # 본문 sha256 과 묶음 크기(이슈 #2294 판 B 2.4) — 팀 서버가 저장할 때 채우고 콘솔은 받은 값을 넣는다.
+        # 빈 값·0 = 안 잼(옛 리포트·개인 리포트).
+        ("sha256", "TEXT NOT NULL DEFAULT ''"),
+        ("bundle_files", "INTEGER NOT NULL DEFAULT 0"),
+        ("bundle_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    # 「했다」를 누른 사람의 GitHub 아이디(이슈 #2294 판 B 2.4) — `done_by` 는 PC 마다 다른 번호다.
+    "human_todo": (
+        ("done_login", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 질문 카드 답(이슈 #2112) — CREATE TABLE 끝과 같은 차례. 옛 행은 빈 답·권한 요청(0)으로 남는다.
     "perm_ask": (
@@ -1421,8 +1451,7 @@ LOCAL_EXECUTOR = work.LOCAL_EXECUTOR    # 개인 사람에 묶이는 씨앗 실�
 def _seed_people(conn):
     """사람 행이 하나도 없는 DB 에 씨앗 셋을 넣는다: 개인 사람·클로드·로컬 실행기(토큰 없음).
 
-    팀 모드에서도 같은 씨앗을 넣되 개인 사람은 `disabled=1` 이다 — 팀 모드에서 「개인 사람」은
-    쓰이지 않고 첫 관리자는 CLI 가 만든다. 씨앗이 끝난 DB 의 connect 는 읽기 전용이다(읽기 가드)
+    팀 서버(`bin/watchdog-server init`)는 씨앗 뒤 개인 사람을 따로 끈다. 씨앗이 끝난 DB 의 connect 는 읽기 전용이다(읽기 가드)
     — 쓰기 트랜잭션을 쥔 쪽과 부딪혀 접속이 죽으면 안 된다. 두 접속이 동시에 처음 들어오면
     `BEGIN IMMEDIATE` 안의 재확인이 한쪽만 통과시킨다."""
     if conn.execute("SELECT 1 FROM user WHERE kind='person' LIMIT 1").fetchone() is not None:
@@ -1434,7 +1463,7 @@ def _seed_people(conn):
             now = _now()
             cur = conn.execute(
                 "INSERT INTO user(kind, name, role, disabled, created)"
-                " VALUES ('person', '나', 'admin', ?, ?)", (1 if config.is_team() else 0, now))
+                " VALUES ('person', '나', 'admin', 0, ?)", (now,))
             conn.execute(
                 "INSERT INTO user(kind, name, role, created) VALUES ('claude', '클로드', 'member', ?)",
                 (now,))
@@ -1474,8 +1503,11 @@ def _migrate_notification_read(conn):
 BUSY_TIMEOUT_SEC = 15
 
 
-def connect(path=None):
-    """스키마 자동 생성 + WAL. 호출자가 close 한다."""
+def connect(path=None, factory=None):
+    """스키마 자동 생성 + WAL. 호출자가 close 한다.
+
+    `factory` 는 `sqlite3.connect` 의 연결 클래스다(없으면 기본). 팀 서버가 커밋을 미루는 하위 클래스로 연다
+    (이슈 #2294 판 B 3.3)."""
     p = path or DB_PATH
     d = os.path.dirname(p)
     if d:
@@ -1483,7 +1515,8 @@ def connect(path=None):
     # `timeout=` 이 곧 busy_timeout 이다(실측: connect(timeout=15) → PRAGMA
     # busy_timeout 15000). 따로 PRAGMA 를 걸면 중복이라 지워도 아무도 모른다 —
     # 값을 바꾸려면 BUSY_TIMEOUT_SEC 하나만 고치면 된다.
-    conn = sqlite3.connect(p, timeout=BUSY_TIMEOUT_SEC)
+    kw = {"factory": factory} if factory is not None else {}
+    conn = sqlite3.connect(p, timeout=BUSY_TIMEOUT_SEC, **kw)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
@@ -1726,15 +1759,6 @@ def _src_value(src):
     return kind, (detail or "")[:_SRC_DETAIL_MAX], (session or "")[:8]
 
 
-def _claude_user_for(conn, src_kind):
-    """사람 없는 경로가 만든 이슈의 `created_by` — 팀 모드 배치만 `claude` 행, 나머지는 None.
-    `people` 은 `tracker` 를 import 하므로 여기서 표를 바로 읽는다(`people.claude_user` 와 같은 조회)."""
-    if src_kind != "batch" or not config.is_team():
-        return None
-    row = conn.execute("SELECT id FROM user WHERE kind='claude' ORDER BY id LIMIT 1").fetchone()
-    return row["id"] if row else None
-
-
 class IssueIdCeiling(ValueError):
     """새 이슈 번호가 site `[issue] id_ceiling` 을 넘는다(이슈 #1165 A7) — 만들기를 거절한다.
 
@@ -1748,21 +1772,33 @@ def _next_issue_seq(conn):
     return (int(r[0]) if r and r[0] is not None else 0) + 1
 
 
-def bump_next_issue_id(conn, next_id):
-    """다음 이슈 번호를 `next_id` 이상으로 올린다(이슈 #1165 A7) — `sqlite_sequence` 의 `issue` 값을 `next_id - 1`
-    로. 이미 그보다 크면 아무것도 안 한다(번호는 내려가지 않는다). 옮기기(`migrate import` 는 그날 최댓값 + 1,
-    `migrate seal` 은 20001)만 부른다. 커밋한다."""
+def bump_next_id(conn, table, next_id, *, commit=True):
+    """`table` 의 다음 번호를 `next_id` 이상으로 올린다(이슈 #2294 판 B 3.5) — `sqlite_sequence` 의 그 표 값을
+    `next_id - 1` 로. 이미 그보다 크면 아무것도 안 한다(번호는 내려가지 않는다). `table` 은 이 DB 의 표여야 한다.
+
+    `commit=False` 면 커밋하지 않는다 — 여러 표의 최댓값 재기와 올리기를 한 트랜잭션에 넣는 호출자(판 E 의 번호
+    맞추기)가 커밋하거나 되돌린다. 파이썬 sqlite3 가 첫 쓰기 앞에 여는 암묵 트랜잭션을 그대로 쓴다(`update` 와 같다)."""
     if isinstance(next_id, bool) or not isinstance(next_id, int) or next_id < 1:
-        raise ValueError(f"다음 이슈 번호는 1 이상의 정수다: {next_id!r}")
+        raise ValueError(f"다음 번호는 1 이상의 정수다: {next_id!r}")
+    if not isinstance(table, str) or table not in _table_names(conn):
+        raise ValueError(f"없는 표다: {table!r}")
     want = next_id - 1
-    if _next_issue_seq(conn) - 1 >= want:
+    r = conn.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone()
+    if r is not None and r[0] is not None and int(r[0]) >= want:
         return
-    # sqlite_sequence 는 AUTOINCREMENT 표에 첫 행이 들어갈 때 행이 생긴다 — 빈 DB 면 아직 없다.
-    if conn.execute("SELECT 1 FROM sqlite_sequence WHERE name='issue'").fetchone():
-        conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='issue'", (want,))
+    # sqlite_sequence 는 AUTOINCREMENT 표에 첫 행이 들어갈 때 행이 생긴다 — 빈 표면 아직 없다.
+    if r is not None:
+        conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name=?", (want, table))
     else:
-        conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('issue', ?)", (want,))
-    conn.commit()
+        conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (table, want))
+    if commit:
+        conn.commit()
+
+
+def bump_next_issue_id(conn, next_id):
+    """다음 이슈 번호를 `next_id` 이상으로 올린다(이슈 #1165 A7) — `bump_next_id(conn, "issue", next_id)` 다.
+    옮기기(`migrate import` 는 그날 최댓값 + 1, `migrate seal` 은 20001)만 부른다. 커밋한다."""
+    bump_next_id(conn, "issue", next_id)
 
 
 def _inherited_req_id(conn, parent_id):
@@ -1848,10 +1884,9 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
         raise IssueIdCeiling(f"이슈 번호가 상한 {ceiling} 에 닿았다 — 새 이슈를 만들지 않았다(site [issue] id_ceiling)")
     now = _now()
     s_kind, s_detail, s_session = _src_value(src)
-    # 사람 칸(팀 콘솔 P3) — 만든 요청의 사람. 사람이 없는 경로 중 팀 모드 배치는 `claude` 행이 만든 것이다
-    # (하위 설계 2 의 3.6). 개인 모드는 늘 NULL.
+    # 사람 칸(팀 콘솔 P3) — 만든 요청의 사람(스레드에 심긴 사람, 없으면 NULL).
     who = src_user_now()
-    created_by = who if who is not None else _claude_user_for(conn, s_kind)
+    created_by = who
     try:
         cur = conn.execute(
             "INSERT INTO issue(title,body,state,prio,tags,due,today_on,"
@@ -2016,6 +2051,9 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
             v = (v or "").strip()
             if v and not SUPPORT_URL_RE.match(v):
                 return False
+        if k == "assignee":
+            # 담당자 GitHub 아이디(이슈 #2294 판 B 2.4) — 빈 값이 「담당 없음」이고 칸이 NOT NULL 이다.
+            v = str(v or "").strip()
         if k == "title" and not (v or "").strip():
             continue                   # 빈 제목만 버린다 — 다른 필드는 살린다
         if k == "title":
@@ -5425,9 +5463,11 @@ def triage(conn, day=None):
     return out
 
 
-def add_log(conn, iid, text, *, src=None):
+def add_log(conn, iid, text, *, src=None, at=None):
     """로그 한 줄. `src` 는 `create()` 와 **같은 계약**이다(이슈 #619 7단계) —
     안 주면 `_src_now()` 가 유도하고, 웹 요청이면 라우트가 심어 둔 값이 잡힌다.
+    `at` 은 그 줄의 원래 시각(`_now()` 꼴)이고 없으면 지금이다 — 팀 서버에서 받은 덧붙는 행이 서버 시각을 그대로
+    갖게 한다(이슈 #2294 판 B 3.3).
 
     이슈 출처와 한 벌인 이유: 로그는 이슈보다 훨씬 자주 늘고, "이 줄을 누가
     남겼나" 를 못 가르면 결정 로그가 사람 판단인지 세션 보고인지가 섞인다."""
@@ -5438,7 +5478,7 @@ def add_log(conn, iid, text, *, src=None):
     cur = conn.execute(
         "INSERT INTO issue_log(issue_id,at,text,src_kind,src_detail,src_session,src_user)"
         " VALUES(?,?,?,?,?,?,?)",
-        (iid, _now(), text, s_kind or "direct", s_detail, s_session, src_user_now()))
+        (iid, at or _now(), text, s_kind or "direct", s_detail, s_session, src_user_now()))
     conn.commit()
     return cur.lastrowid
 
@@ -5526,7 +5566,7 @@ def launch_sched_result(conn, sid, result):
 
 def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
                 ctx_max=70, model="", effort="", skip_perms=0, notify=0,
-                auto=False, perm_mode="", origin="launch", user=None, executor_id=None):
+                auto=False, perm_mode="", origin="launch", user=None):
     """발사 기록. `tmux` 는 표시용 라벨, `bg_id` 가 실행 키다(스키마 주석 참조).
     claude_sid(전체 uuid)는 `/ai` 대화 딥링크용이라 못 구해도 발사는 성공이다 —
     빈 값으로 남기고 화면이 링크만 생략한다. auto_next·ctx_max·model·effort·
@@ -5538,9 +5578,7 @@ def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
     이슈 #841). 손으로 붙이는 값은 attach_session 몫이라 여기서 받으면 ValueError.
 
     사람 칸(팀 콘솔 P3): `user_id` 는 발사를 시킨 사람 — `user` 를 안 주면 스레드에 심긴 사람이고, 자동
-    이어발사·`wait:*` 재개는 부른 쪽이 앞 세션의 사람을 넘긴다. `executor_id` 를 안 주면 팀 모드에서
-    `LOCAL_EXECUTOR`, 개인 모드는 빈 값이다. 팀 모드 발사의 기록 몫(`issues.record_team_launch`, 이슈 #1159)은
-    그 세션을 띄운 실행기 id 를 넘긴다 — 이어지는 일(resume·stop·chat)이 그 실행기로 간다."""
+    이어발사·`wait:*` 재개는 부른 쪽이 앞 세션의 사람을 넘긴다. 실행기 칸(`executor_id`)은 빈 값이다."""
     if origin not in ("launch", "repair"):
         raise ValueError(f"add_session 의 origin 이 아니다: {origin!r}")
     who = user if user is not None else src_user_now()
@@ -5553,8 +5591,7 @@ def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
          1 if auto_next else 0, int(ctx_max), model or "",
          "" if effort == "-" else (effort or ""), 1 if skip_perms else 0,
          1 if notify else 0, "" if perm_mode == "-" else (perm_mode or ""),
-         origin, who, executor_id if executor_id is not None
-         else (LOCAL_EXECUTOR if config.is_team() else "")))
+         origin, who, ""))
     _event(conn, "auto_launch" if auto else "launch", iid, bg_id or "", tmux)
     conn.commit()
     return cur.lastrowid
@@ -5777,25 +5814,28 @@ def issues_with_sessions(conn, bg_ids):
     return out
 
 
-def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change_reason="", todos=()):
+def add_report(conn, iid, title, nbytes, verdict="", *, commit_sha="", no_change_reason="", todos=(), at=None):
     """리포트 메타 한 행 → rid. 본문 파일은 issue_report 모듈 몫이다.
     제목이 비면 '결과 리포트' — 목록에서 빈 링크가 되면 누를 것이 없다.
 
     verdict 는 issue_report.extract_verdict 가 뽑은 판정 한 문장(이슈 #703).
     기본값을 두는 것은 다른 호출자(테스트 등)가 그대로 돌게 하기 위해서다.
-    `commit_sha`·`no_change_reason` 은 요건 리포트 관문이 통과시킨 값이다(이슈 #1556, issue_report.handle_upload).
+    `commit_sha`·`no_change_reason` 은 요건 리포트 관문이 통과시킨 값이다(이슈 #1556, issue_report_view.handle_upload).
 
     `todos` 는 그 리포트의 「당신이 할 일」 [(라벨, 할 일)](이슈 #1478) — 리포트 행과 **한 트랜잭션**으로 넣는다.
     따로 커밋하면 할 일 넣기가 깨졌을 때 리포트만 남아 세션이 다시 올리고, 리포트가 두 장이 된다. 어느 쪽이 깨져도
-    되돌리고 다시 던진다."""
+    되돌리고 다시 던진다.
+
+    `at` 은 리포트의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이고 함께 넣는 할 일도 그 시각을 갖는다."""
     clean_title = (title or "").strip() or "결과 리포트"
+    at = at or _now()
     try:
         cur = conn.execute(
             "INSERT INTO issue_report(issue_id,title,bytes,created,verdict,commit_sha,no_change_reason) "
             "VALUES(?,?,?,?,?,?,?)",
-            (iid, clean_title, int(nbytes), _now(), verdict or "", commit_sha or "", no_change_reason or ""))
+            (iid, clean_title, int(nbytes), at, verdict or "", commit_sha or "", no_change_reason or ""))
         rid = cur.lastrowid
-        _insert_todos(conn, iid, rid, todos)
+        _insert_todos(conn, iid, rid, todos, at=at)
         _event(conn, "report", iid, "", clean_title)
         conn.commit()
     except Exception:
@@ -5918,12 +5958,13 @@ def _todo_select():
             " LEFT JOIN issue_report r ON r.id=h.report_id")
 
 
-def _insert_todos(conn, iid, rid, pairs):
+def _insert_todos(conn, iid, rid, pairs, *, at=None):
     """`add_todos` 의 본체 — 커밋하지 않는다(`add_report` 가 리포트 행과 한 트랜잭션으로 부른다).
 
     같은 이슈에 같은 (라벨, 할 일)의 **안 끝낸** 행이 이미 있으면 건너뛴다 — 다시 올린 리포트나 다음 회차 리포트가
-    같은 줄을 되풀이한다. 끝낸 줄이 뒤 리포트에 또 나오면 새 행이다(뒤 리포트가 아직 할 일이라고 말한다)."""
-    now = _now()
+    같은 줄을 되풀이한다. 끝낸 줄이 뒤 리포트에 또 나오면 새 행이다(뒤 리포트가 아직 할 일이라고 말한다).
+    `at` 은 만든 시각이고 없으면 지금이다(`add_report` 가 리포트 시각을 넘긴다)."""
+    now = at or _now()
     n = 0
     for label, text in pairs or ():
         text = (text or "").strip()
@@ -6004,14 +6045,15 @@ def open_todo_count(conn, older_than=None):
 # --------------------------------------------------- 첨부 파일(이슈 #70 4항)
 # issue_report 4함수의 미러 — 메타는 여기(DB), 본문 파일은 issue_file 모듈.
 
-def add_file(conn, iid, name, nbytes, note=""):
+def add_file(conn, iid, name, nbytes, note="", *, at=None):
     """첨부 메타 한 행 → fid. 이름이 비면 'file' — 원본 파일명이 이름의
-    정본이라(저장 파일명은 fid 뿐) 빈 이름은 내려받기 자체를 망가뜨린다."""
+    정본이라(저장 파일명은 fid 뿐) 빈 이름은 내려받기 자체를 망가뜨린다.
+    `at` 은 첨부의 원래 시각(`add_log` 와 같은 계약, 이슈 #2294 판 B 3.3)이다."""
     clean = (name or "").strip() or "file"
     cur = conn.execute(
         "INSERT INTO issue_file(issue_id,name,bytes,created,note)"
         " VALUES(?,?,?,?,?)",
-        (iid, clean, int(nbytes), _now(), note_clean(note)))
+        (iid, clean, int(nbytes), at or _now(), note_clean(note)))
     conn.commit()
     return cur.lastrowid
 
@@ -6629,6 +6671,17 @@ def batch_job_set_hook(conn, jid, due, tip, *, prev_due):
     cur = conn.execute(
         "UPDATE batch_job SET hook_due=?, hook_tip=?, updated=? WHERE id=? AND hook_due IS ?",
         (due, tip or "", _now(), jid, prev_due))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def batch_job_set_merge_hook(conn, jid, due, issues, *, prev_due, prev_issues):
+    """락 밖 머지 훅의 대기를 쓴다(이슈 #2380) — 지금 `hook_due`·`hook_issues` 가 `prev_due`·`prev_issues` 와 같을
+    때만(조건부). 세우기·묶기·선점(`due=None, issues=""`)·되살리기가 같은 함수다. 대기 시각이 초 단위라 같은 초의
+    두 쓰기가 시각만으로는 안 갈린다 — 이슈 목록까지 대조해 묶인 번호를 잃지 않는다. 썼으면 True."""
+    cur = conn.execute(
+        "UPDATE batch_job SET hook_due=?, hook_issues=?, updated=? WHERE id=? AND hook_due IS ? AND hook_issues=?",
+        (due, issues or "", _now(), jid, prev_due, prev_issues or ""))
     conn.commit()
     return cur.rowcount > 0
 

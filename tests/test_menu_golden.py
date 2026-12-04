@@ -21,15 +21,15 @@ WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 SUBNAV = {
     '/': (('/', '지금', 'radar'), ('/delegate', '맡길 거리', 'outbox'), ('/today', '오늘', 'today')),
-    '/issues': (('/issues', '이슈', 'sync'), ('/sessions', '대화', 'forum'), ('/calendar', '달력', 'event'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/roadmap', '로드맵', 'area_chart'), ('/projects', '프로젝트', 'label_outline'), ('/recent', '최근 처리', 'check_circle')),
+    '/issues': (('/issues', '이슈', 'sync'), ('/sessions', '대화', 'forum'), ('/calendar', '달력', 'event'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/roadmap', '로드맵', 'area_chart')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
-    '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/chat', '채팅', 'chat'), ('/todos', '할 일', 'assignment')),
+    '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
     '/infra': (('/infra', '현황', 'monitoring'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
-HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/calendar': 'c', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/roadmap': 'r', '/projects': 'o', '/recent': 'a', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/chat': 'z', '/infra': 'f', '/batch': 'b', '/retention': '4', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/calendar': 'c', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/roadmap': 'r', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
-# 세션은 개인 모드에서 서브탭 둘째 칸 「대화」로 선다(이슈 #2348) — 이 꼬리 한 줄은 팀 모드 드로어의 옛 「세션」이다.
+# 세션은 서브탭 둘째 칸 「대화」로 선다(이슈 #2348) — 이 꼬리 한 줄은 `drawer_items` 의 dedupe 가 접는다.
 DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}
 EXT_HOTKEY_DEFAULTS = {'ext:code': 'k'}
 _CODE_LINK = '[[links]]\nid = "code"\nlabel = "code-server"\nurl = "/o"\nhotkey = "k"\n'
@@ -76,4 +76,5 @@ def test_group_is_nav_plus_subnav(menus):
     want = {p: p for p in menus["nav"]}
     for table in (SUBNAV, DRAWER_EXTRA):
         want.update({p: g for g, items in table.items() for p, _l, _i in items})
+    want["/projects"] = "/issues"      # 메뉴 칸 없는 화면의 켜짐 묶음(이슈 #2348 판 2)
     assert menus["group"] == want

@@ -547,12 +547,12 @@ def test_install_warns_until_skip_permissions_accepted(tmp_path, stub):
 
 def test_install_points_launch_at_registered_repo(tmp_path, stub):
     """세션은 등록한 저장소에서 뜬다(이슈 #1155 Task 10) — 설치는 폴백 폴더(옛 `dispatch.UNATTENDED_CWD`)를 재지 않고
-    등록·묶기 안내 한 줄만 낸다. 폴더 신뢰는 `watchdog executor repo <체크아웃>` 이 묶을 때 잰다(`repos.trusted`)."""
+    등록·묶기 안내 한 줄만 낸다. 폴더 신뢰는 `watchdog repo bind <체크아웃>` 이 묶을 때 잰다(`repos.trusted`)."""
     w = World(tmp_path, stub)
     r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
     lines = [ln for ln in r.stdout.splitlines() if "세션은 등록한 저장소에서 뜬다" in ln]
     assert len(lines) == 1, r.stdout
-    assert "watchdog repo add" in lines[0] and "watchdog executor repo <체크아웃>" in lines[0]
+    assert "watchdog repo add" in lines[0] and "watchdog repo bind <체크아웃>" in lines[0]
     assert "폴더 신뢰" in lines[0]
     assert "를 아직 신뢰하지 않는다" not in r.stdout and "가 없다 — 이대로는 세션 발사가" not in r.stdout
     src = open(INSTALL, encoding="utf-8").read()

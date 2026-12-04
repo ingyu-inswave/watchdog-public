@@ -289,12 +289,10 @@ def sweep(conn, now=None, agents_state=None, agents_at=None):
     3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다.
     4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, 하나라도 True 면 `cleared_at = now`. 실패한 행은
        다음 tick 이 다시 본다. 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
-       `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다. 팀 모드는 아무것도 안 한다(표지가 없다).
+       `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다.
 
     `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
     쓴다(못 읽으면 빈 맵·시각 없음 — 막힘·터미널 넘김 판정은 「모름」)."""
-    if config.is_team():
-        return []                     # 팀 모드 행은 ntfy 를 안 타 표지가 없다
     fns = _clearers()
     if not fns:
         return []

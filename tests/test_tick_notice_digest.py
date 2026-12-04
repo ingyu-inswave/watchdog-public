@@ -110,14 +110,6 @@ def test_digest_ignores_requirement_rows_and_sent_rows(conn, emits):
     assert emits[0]["title"] == "통지 1건"
 
 
-def test_digest_silent_in_team_mode(conn, emits, monkeypatch):
-    _held(conn, "merge", 1, at="2026-10-21T11:00:00")
-    monkeypatch.setattr(tick.config, "is_team", lambda: True)
-    tick.check_notice_digest(conn, now="2026-10-21T12:00:00", emit_fn=emits.append_kw)
-    assert emits == []
-    assert tracker.setting_get(conn, "notify.digest_last", "") == ""
-
-
 # ── 밤사이 묶음과 몫 나누기 ────────────────────────────────────────────────
 
 def test_night_notice_is_in_day_digest_not_in_quiet_digest(conn, emits):

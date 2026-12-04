@@ -29,7 +29,7 @@ BASELINE = {
     # 이슈 #1326 결정 6·8 — 결정 대기 카드의 「모두 제안대로」. 시안 r1b 가 정한 화면의 유일한 채운 단추(이슈에 하나)다.
     "decisions.py": (1, 0),
     "inbox.py": (3, 4),
-    "issue_file.py": (1, 1),
+    "issue_file_view.py": (1, 1),   # 이슈 #2294 판 B — issue_file.py 의 화면 몫을 옮겼다(같은 단추)
     "issues.py": (6, 5),     # 이슈 #1487 — 세션 카드의 옛 발사 폼(「발사」 btn wide)을 걷었다 · #1779 D10 — 「분할 실행」 단추를 걷었다
     "keys_page.py": (1, 0),
     "merge_gate_view.py": (1, 0),   # 이슈 #1328 결정 23 — 떠 있는 「맨 아래로」(게이트 로그 화면의 유일한 채운 단추)
@@ -42,7 +42,6 @@ BASELINE = {
     "plugins/meetings/share.py": (1, 1),
     "project_file.py": (1, 1),
     "projects.py": (6, 6),
-    "recent.py": (0, 1),
     "roadmap.py": (2, 0),
     "search.py": (1, 0),
     # 이슈 #2112 판 2 — 질문 카드의 「답 보내기」(.pri). 승인 시안(specs/…-2112-mockups `cardAct`)이 카드의 유일한 채운 단추로

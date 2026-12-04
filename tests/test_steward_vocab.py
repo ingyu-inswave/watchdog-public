@@ -20,7 +20,7 @@ def test_steward_is_a_source_kind_with_a_label():
     assert "steward" in tracker.SRC_KINDS
     assert tracker.SRC_LABEL["steward"] == "이슈 정리자"
     assert "steward" not in tracker.SRC_BLIND
-    assert tracker.OWNER_GATE_OPEN == ("web", "steward")
+    assert tracker.OWNER_GATE_OPEN == ("web", "steward", "sync")   # sync 는 이슈 #2294 판 B 2.3
 
 
 def test_steward_source_confirms_owner_claude_on_create(conn):

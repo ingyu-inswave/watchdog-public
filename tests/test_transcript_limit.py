@@ -9,7 +9,6 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import executor_beat  # noqa: E402
 import flow  # noqa: E402
 import sessionchat  # noqa: E402
 import sessguard  # noqa: E402
@@ -19,8 +18,6 @@ import transcript  # noqa: E402
 import transcript_data as td  # noqa: E402
 # 맥박 시험은 test_executor_beat 의 자리 도구(임시 등록부·잡·세션 기록)를 그대로 쓴다
 from helpers import write_session  # noqa: E402
-from test_executor_beat import (  # noqa: E402,F401
-    NOW, SID_A, _gone, _job, _owned, _paths, _register, _transcript)
 
 SESSION_TEXT = "You've hit your session limit · resets 7:20pm (Asia/Seoul)"
 WEEKLY_TEXT = "You've hit your weekly limit · resets Oct 5, 2pm (Asia/Seoul)"
@@ -72,41 +69,8 @@ def test_block_limit_comes_after_held_and_before_card():
     assert transcript.block([limit_row()], live=True, status="", state="", asked=False) == "limit"
 
 
-def test_block_gone_wins_over_limit():
-    """끝난 세션은 `gone` 이 먼저다 — 그래서 한도 판정은 `limit_hit` 으로 따로 읽는다."""
-    rows = [td.user("a"), limit_row()]
-    assert transcript.block(rows, live=False, status="", state="", asked=True) == "gone"
-    assert transcript.limit_hit(rows)["window"] == "session"
-
-
 def test_block_label_exists_for_limit():
     assert "계정 한도" in sessionchat.NOW_TEXT["limit"] and sessionchat.NOW_KIND["limit"][2] == "계정 한도"
-
-
-def test_limit_resets_in_beat_session_cell(_paths):
-    _register(_paths, SID_A, 11)
-    _job(SID_A)
-    _transcript(SID_A, td.lines([td.user("시작"), limit_row()]))
-    s = executor_beat.collect(_owned(SID_A), {}, [], now=NOW)["beat"]["sessions"][0]
-    assert s["limit_resets"] == "7:20pm (Asia/Seoul)" and s["block"] == "limit"
-
-
-def test_limit_resets_set_even_when_gone(_paths):
-    """세션이 끝나 `block` 이 비었어도(살아 있지 않아 안 봄) `limit_resets` 는 있다 — 화면이 「계정 한도로 멈춤」을 보인다."""
-    _job(SID_A)
-    _transcript(SID_A, td.lines([td.user("시작"), limit_row(WEEKLY_TEXT)]))
-    out = executor_beat.collect(_owned(SID_A), {}, [], now=NOW, misses=_gone(SID_A))
-    s = out["beat"]["sessions"][0]
-    assert s["live"] is False and s["block"] == ""
-    assert s["limit_resets"] == "Oct 5, 2pm (Asia/Seoul)"
-
-
-def test_limit_resets_empty_without_limit(_paths):
-    _register(_paths, SID_A, 11)
-    _job(SID_A)
-    _transcript(SID_A, td.lines([td.user("시작"), td.answer("끝")]))
-    s = executor_beat.collect(_owned(SID_A), {}, [], now=NOW)["beat"]["sessions"][0]
-    assert s["limit_resets"] == ""
 
 
 def test_block_resumed_busy_session_is_not_limit():
@@ -204,27 +168,3 @@ def test_list_ordinary_live_session_unchanged(monkeypatch):
         conn.close()
     (r,) = out
     assert r["kind"] != "limit" and "계정 한도" not in r["status"]
-
-
-def test_collect_team_reads_limit_resets_even_when_ended(monkeypatch):
-    """팀 모드: 맥박 세션 칸의 `limit_resets` 가 Signals 로 간다 — 끝난 세션(live False)도."""
-    conn = tracker.connect()
-    try:
-        iid = tracker.create(conn, "한도 팀", size="M")
-        conn.execute(
-            "INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id, origin, attached_at)"
-            " VALUES (?,?,?,?,?,?,?)", (iid, "i1", td.SID, "2026-10-20T11:00:00", td.SID[:8], "launch", ""))
-        conn.commit()
-        rnd = sl.rounds_of(conn, iid)[0]
-        data = {"sid": td.SID, "live": False, "limit_resets": "7:20pm (Asia/Seoul)"}
-        monkeypatch.setattr(sl, "sessview", lambda *a, **k: {"source": "beat", "state": "online", "data": data,
-                                                              "received": "", "last_report": ""})
-        sig = sl._collect_team(conn, rnd, now=dt.datetime(2026, 10, 20, 12, 0, 0), issue=None,
-                               issue_live=False, latest=False)
-        assert sig.live is False and sig.limit_resets == "7:20pm (Asia/Seoul)"
-        data["limit_resets"] = ""
-        sig = sl._collect_team(conn, rnd, now=dt.datetime(2026, 10, 20, 12, 0, 0), issue=None,
-                               issue_live=False, latest=False)
-        assert sig.limit_resets == ""
-    finally:
-        conn.close()

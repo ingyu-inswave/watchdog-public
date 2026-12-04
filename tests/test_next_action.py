@@ -294,13 +294,6 @@ def test_issue_delete_drops_seen_rows(conn):
     assert conn.execute("SELECT COUNT(*) FROM issue_seen").fetchone()[0] == 0
 
 
-def test_team_mode_reader_is_the_logged_in_person(conn, monkeypatch):
-    monkeypatch.setattr(na.config, "is_team", lambda: True)
-    assert na.reader(conn, 7) == 7 and na.reader(conn, None) is None
-    a = _mk(conn, "a")
-    assert na.mark_seen(conn, a, None) is False and na.record_view(conn, a, None) is None
-
-
 def test_human_get_skips_token_header_and_headless():
     assert na.human_get({}, "Mozilla/5.0") is True
     assert na.human_get({"X-Watchdog-Token": "t"}, "Mozilla/5.0") is False

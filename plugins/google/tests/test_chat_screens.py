@@ -64,7 +64,7 @@ def test_g1_26_space_row_carries_its_full_name_as_title(monkeypatch):
     body = chat.render_spaces_fragment()
     assert 'title="DM: 이대리 &lt;lee@example.com&gt;"' in body
     # 기존 계약(클래스 바로 뒤 href)은 그대로 — 고른 행 찾기가 이 순서에 기댄다
-    assert re.search(r'class="row chat-space" href="/chat\?space=spaces/A', body)
+    assert re.search(r'class="row chat-space" href="/assist/chat\?space=spaces/A', body)
 
 
 def _issue(title="채팅 조각 시험"):
@@ -116,10 +116,10 @@ def test_chat_fragment_empty_label_goes_to_empty_fold(monkeypatch):
         s2, b2 = c.get(f"/issues/{full}")
     assert (s1, s2) == (200, 200)
     fold = _fold(b1)
-    assert "채팅 전달 0" in fold and f'href="/chat?issue={empty}"' in fold
+    assert "채팅 전달 0" in fold and f'href="/assist/chat?issue={empty}"' in fold
     assert "채팅 전달 0" not in _fold(b2)
     assert "메시지 1" in b2 and "메시지 1" not in _fold(b2)
-    assert f'href="/chat?issue={full}"' in b2
+    assert f'href="/assist/chat?issue={full}"' in b2
 
 
 # ── 발사 프롬프트 조각(⑨ issue_chat) ───────────────────────────────────────
@@ -157,7 +157,7 @@ try:
 finally:
     c.close()
 with LiveConsole() as lc:
-    get_chat = lc.get("/chat")[0]
+    get_chat = lc.get_raw("/chat")[0]
     get_frag = lc.get("/fragment/chat-spaces")[0]
     post_pick = lc.post("/chat/pick", {"x": "1"})[0]
     detail = lc.get(f"/issues/{iid}")
@@ -192,7 +192,8 @@ def off_state(tmp_path_factory):
 def test_chat_routes_absent_when_google_off(off_state):
     st = off_state
     assert ["google", "off"] in st["plugins"]
-    assert (st["get_chat"], st["get_frag"], st["post_pick"]) == (404, 404, 404)
+    # 옛 `/chat` 은 코어 흡수 표가 받는다 — 흡수처 `/assist` 는 끈 설치에 없다(#2348 판 2)
+    assert (st["get_chat"], st["get_frag"], st["post_pick"]) == (302, 404, 404)
     assert (st["drawer"], st["group"], st["key"]) == (False, False, False)
     # 이슈 상세에는 채팅 카드도 빈 카드 묶음의 「채팅 전달 0」도 없고, 발사 프롬프트에 채팅 절이 없다
     assert st["detail"] == 200 and st["card"] is False

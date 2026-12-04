@@ -199,24 +199,6 @@ def test_b25_config_key_and_table_first(corpus):
     assert rows[0]["href"] == f"/code/edge/develop/blob/{DDL}#L{DDL_LINE}"
 
 
-# ── 9.3 팀 범위(흘려보내기의 이름 몫) ───────────────────────────────────────────
-
-def test_team_stream_name_rows_are_edge_and_team_items_only(corpus, monkeypatch):
-    """팀 콘솔의 이름 조각에는 claude-home·저장소 밖 자리 행이 0이다 — 그 원천이 등록되지 않아서다(걸러 내지 않는다).
-    대비: 같은 말뭉치의 개인 콘솔은 낸다."""
-    build_names()
-    personal = {it["key"] for q in ("kit-roundtrip", "harvest", "memo")
-                for ch in _top(q)[2] if ch["contrib"] == "name" for it in ch["items"]}
-    assert any(k.startswith("x:") for k in personal) and any(k.startswith(("f:claude:", "s:claude:"))
-                                                             for k in personal)
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    sync_index(["names"])
-    team = {it["key"] for q in ("kit-roundtrip", "harvest", "memo", "triage")
-            for ch in _top(q)[2] if ch["contrib"] == "name" for it in ch["items"]}
-    assert team and all(k.split(":", 1)[0] in ("f", "s", "t", "k", "i", "a") for k in team), team
-    assert not [k for k in team if k.startswith(("x:", "f:claude:", "s:claude:"))]
-
-
 # ── 9.2 검색 경로는 이름 색인을 짓거나 내걸지 않는다 ─────────────────────────────
 
 def test_search_path_never_builds_or_publishes_the_name_index(corpus, monkeypatch):

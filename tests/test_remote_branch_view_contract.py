@@ -46,12 +46,12 @@ BEFORE_ICONS = {"codepick.py": set(), "web/codepick.js": set(),
                 "codeview.py": {"description", "difference", "folder_open", "history", "manage_search", "search",
                                 "visibility"}}
 
-# `decisions.md` 11절 표 순서(spec 4절 정본)
+# `decisions.md` 11절 표 순서(spec 4절 정본) — 12행은 팀 모드와 함께 걷었다
 ROWS = {
     1: "저장소 탭", 2: "워크트리 줄 → code-server", 3: "본체 표식(알약 「본체」)", 4: "「기타 (detached)」 묶음",
     5: "←→ 저장소 · ↑↓ 줄 · Enter/Space 열기", 6: "1~9 바로 열기", 7: "입력칸·대화상자·g 대기 중엔 키를 비킨다",
     8: "j/k 포커스를 선택 줄이 따라옴", 9: "마지막 탭 기억(wd.codepick.tab)", 10: "고르면 같은 탭이 code-server 로",
-    11: "빈 목록 안내", 12: "팀 모드 선택 창(render_team)", 13: "/o/<슬러그> 302", 14: "드로어 code-server, g k",
+    11: "빈 목록 안내", 13: "/o/<슬러그> 302", 14: "드로어 code-server, g k",
     15: "/ 키 → 찾기 칸", 16: "/code 단축키 g v", 17: "저장소 카드 격자", 18: "ref 칸 + 「열기」",
     19: "빈 칸 제출 → base", 20: "워크트리 브랜치 줄 + 알약 + 「이 판 N개 · 미커밋 M개」", 21: "기준 줄 → 트리 + 「변경 보기」",
     22: "다른 브랜치 5개 펼침 + 접이(칠 때 60)", 23: "최근 연 스냅샷", 24: "브랜치 목록 실패 경고", 25: "브랜치 줄 목적지 = 변경 화면",
@@ -130,7 +130,6 @@ def test_correspondence_rows_present(world, monkeypatch):
     o = codepick.render()
     om = _markup(o)
     js = ui.CODEPICK_JS
-    team_o = _markup(codepick.render(tab_list=[(t["label"], t["rows"]) for t in codepick._tabs()], team=True))
     empty_o = codepick.render(repos=[])
     view_url, _c = codeopen.open_url(remoteview.slug(KEY))
     drawer = ui.drawer("/")
@@ -171,7 +170,6 @@ def test_correspondence_rows_present(world, monkeypatch):
         9: "wd.codepick.tab" in js and "localStorage" in js,
         10: "location.replace" in js and "location.replace" in ui.RVJOB_JS,
         11: "열 워크트리가 없다" in empty_o,
-        12: 'class="pkfind"' in team_o and 'data-g="view"' not in team_o and "지금 받기" not in team_o,
         13: bool(view_url) and "remote-view-edge" in view_url and codeopen.url("remote-view-edge") == "/o/remote-view-edge",
         14: 'href="/o" target="_blank" rel="noopener" data-hk="k">code-server<' in drawer,
         15: "input[name=q],input[data-wd-find]" in ui.KEYS_JS and 'name="q"' in om and "data-wd-find" in land,
@@ -199,7 +197,8 @@ def test_correspondence_rows_present(world, monkeypatch):
         33: 'class="treefind"' in tree,
         34: 'class="coderail"' in tree and 'class="codetabs"' in tree,
     }
-    assert set(checks) == set(ROWS) == set(range(1, 35))
+    # 12행(팀 모드 선택 창 `render_team`)은 팀 모드를 걷으며 빠졌다(이슈 #2294 판 B) — 번호는 표 순서 그대로 둔다.
+    assert set(checks) == set(ROWS) == set(range(1, 35)) - {12}
     missing = [f"{n}. {ROWS[n]}" for n, ok in checks.items() if not ok]
     assert not missing, "대응표에서 빠진 행: " + " / ".join(missing)
 

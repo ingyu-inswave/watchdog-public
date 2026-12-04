@@ -1,9 +1,5 @@
-"""recent — `/recent` 「최근 처리」(이슈 #477 4항).
-
-오늘 화면 관제 카드의 「최근 끝남」은 `24시간·8건` 하드코딩이라 사용자 말
-그대로 "목록이 너무 짧다" 였다(라이브 실측 2026-09-12: 24시간 창에 처리 18건이
-있는데 화면엔 8건만 섰다). 이 화면은 그 절을 **기간 칩 + 상한 페이징**으로
-펼친 전용 자리다 — 오늘 화면의 절은 요약으로 남고 여기가 전체다.
+"""recent — 처리 사건의 정본과 공용 도우미. 화면 `/recent` 는 #2348 판 2 로
+걷혔고 옛 주소는 만든 순 「처리된 순」으로 302 한다(이슈 #477 4항 → #2348 판 2).
 
 **무엇을 "처리" 로 세는가**(그 선택이 이 화면의 전부라 여기 적어 둔다). 기준은
 하나다 — *일이 앞으로 가서 결과가 남은 사건*만 센다.
@@ -37,16 +33,10 @@
 **삭제된 이슈는 링크를 안 건다** — 이벤트·머지 행은 감사 기록이라 이슈가
 지워져도 남는다(`tracker.events` 계약). 감아 두면 눌러서 404 를 만난다(오늘
 화면 `render_sessions_fragment`·`/sessions` 타임라인과 **같은 규칙**).
-
-**칩을 본문 첫 요소로 두지 마라** — 폰(≤1023px·pointer:coarse)에서 걷히는
-선택자가 `body > .top + .chips` 하나라, 서브탭 없는 화면의 본문이 `.chips` 로
-시작하면 그 필터 띠가 서브탭으로 오인돼 통째로 사라진다(`ui.CSS` 주석,
-`/decisions?chrome=0` 실측). 그래서 기간 칩은 **머리 카드 안**에 산다.
 """
 import datetime as _dt
 
 import config
-import merge_queue
 import merge_worker
 import sessionlist
 import tracker
@@ -58,11 +48,8 @@ import ui
 PERIODS = (("1", "24시간", 1), ("7", "7일", 7), ("30", "30일", 30))
 DEFAULT_PERIOD = "7"
 
-# 한 번에 그리는 행 수. `/notifications` 가 세운 **상한 페이징** 관례를 그대로
-# 쓴다(offset 이 아니라 상한이다 — 새 행이 위로 끼어들어도 "다음 50" 이 같은
-# 행을 두 번 보이거나 건너뛰지 않는다). 30일 창이 라이브에서 1,118건이라
-# 상한 없이 그리면 폰에서 화면이 수만 px 가 된다.
-PAGE = 50
+# `_rows` 한 번에 읽는 행 상한. 30일 창이 라이브에서 1,118건이라 상한 없이
+# 그리면 폰에서 화면이 수만 px 가 된다.
 MAX_N = 500
 
 # 종류 → (MSR ligature, 사람 말). 이름은 `assets/msr-icons.txt` 보유분만 —
@@ -79,16 +66,6 @@ def parse_period(raw):
     """`?p=` → 칩 값. 형식 밖은 기본으로 접는다(옛 링크가 에러가 되면 안 된다)."""
     v = (raw or "").strip()
     return v if v in {p for p, _l, _d in PERIODS} else DEFAULT_PERIOD
-
-
-def parse_n(raw):
-    """`?n=` → 행 상한. 비정수·0 이하는 PAGE, 위는 MAX_N 에서 자른다
-    (`notifications.parse_n` 과 같은 계약 — 상한이지 offset 이 아니다)."""
-    try:
-        n = int(raw or "")
-    except ValueError:
-        return PAGE
-    return PAGE if n <= 0 else min(n, MAX_N)
 
 
 def period_days(p):
@@ -146,8 +123,8 @@ def _rows(conn, since, limit):
     둘(`tracker.issue_meta_map`·`tracker.latest_verdicts_map`)로 채운다 —
     행 수와 무관하게 쿼리가 늘 2개 추가다. `report`·`merge` 행과, 같은
     이슈를 가리키더라도 `close` 가 아닌 행에는 이 두 키를 안 붙인다(그
-    값은 "이슈가 어떻게 닫혔나"이지 "이 사건이 뭐였나"가 아니다) —
-    `_row_html` 은 `r.get(...)` 이라 키가 없어도 무해하다."""
+    값은 "이슈가 어떻게 닫혔나"이지 "이 사건이 뭐였나"가 아니다) — 읽는 쪽은
+    `r.get(...)` 으로 읽어라."""
     out = []
     for i, e in enumerate(tracker.events(conn, limit=limit,
                                          kinds=EVENT_KINDS, since=since)):
@@ -198,34 +175,10 @@ def _name(iid, titles):
     return f"#{iid}(삭제됨)"
 
 
-def _row_html(r, titles):
-    # 폴백 라벨은 **DB 값**이다(`_KIND` 에 없는 종류). 지금은 `EVENT_KINDS`
-    # 화이트리스트가 막아 도달하지 않지만, 그 목록이 넓어지는 날 escape 없는
-    # 자리가 남아 있으면 안 된다.
-    ic, label = _KIND.get(r["kind"], ("check_circle", ui.esc(r["kind"])))
-    detail = f' · {ui.esc(r["detail"])}' if r["detail"] else ""
-    # 종료 유형 칩 + 판정 문장(이슈 #703 Task 7) — 리포트를 열지 않고
-    # 훑는다. `r.get(...)` 을 쓴다: `_rows` 가 close 행에만 이 키들을
-    # 붙이므로(위 그 함수 docstring), report·merge 행과 옛 호출자가
-    # 넘기는 키 없는 행 모두 이 자리를 조용히 건너뛰어야 한다(`issue_rows`
-    # 의 `owner_badge` 가 같은 이유로 `r.get` 을 쓴다).
-    end = (f' · {ui.pill("ok" if r.get("end_kind") == "완료" else "warn", r["end_kind"])}'
-           if r.get("end_kind") else "")
-    verdict = (f'<div class="row-note">{ui.esc(r["verdict"])}</div>'
-               if r.get("verdict") else "")
-    return (f'<div class="row"><div class="row-main">'
-            f'<div class="row-name">{ui.icon(ic)} {label} · '
-            f'{_name(r["issue_id"], titles)}</div>'
-            f'<div class="row-detail">{ui.ts(r["at"])}{detail}{end}</div>'
-            f'{verdict}'
-            f'</div></div>')
-
-
 def fold_by_issue(rows):
     """[행] → [묶음] — **이슈 하나가 한 줄**. 순서는 그 이슈의 가장 최근 활동 순.
 
-    `_rows` 는 사건 하나를 한 행으로 준다. `/recent` 는 그 단위가 맞다(그게 이
-    화면의 전부다). 오늘 화면 카드는 다섯 줄뿐이라 같은 단위로는 한 이슈가
+    `_rows` 는 사건 하나를 한 행으로 준다. 오늘 화면 카드는 다섯 줄뿐이라 같은 단위로는 한 이슈가
     카드를 통째로 먹는다 — 라이브 실측 2026-09-14: 다섯 줄을 이슈 **둘**이
     먹었다(#555 가 두 줄, #550 이 세 줄). 닫힘·머지·리포트가 각각 제 행이라서다.
 
@@ -264,7 +217,7 @@ def fold_by_issue(rows):
 
 
 # 「지금」 오늘 끝남(#2349 Task 3, 문항 18~21) — 갈래 낱말 차례는 닫힘 · 머지 · 리포트다(`fold_by_issue` 의 `_KIND`
-# 선언 순과 다르다 — 그 함수는 `/recent`·오늘 화면이 쓴다).
+# 선언 순과 다르다 — 그 함수는 오늘 화면이 쓴다).
 TODAY_KINDS = ("close", "merge", "report")
 
 
@@ -324,7 +277,7 @@ def today_counts(rows):
 def folded_row_html(g, titles):
     """묶음 한 줄 — 이슈 이름 + 그 이슈에 있었던 갈래들.
 
-    `_row_html` 과 **같은 부품**을 쓴다(`_KIND`·`_name`·`ui.ts`). 갈래 이름이나
+    처리 사건 행과 **같은 부품**을 쓴다(`_KIND`·`_name`·`ui.ts`). 갈래 이름이나
     삭제된 이슈 표기를 여기서 다시 적으면 같은 사실을 두 화면이 다르게 적는다.
 
     갈래를 지우면 접힌 줄은 "이 이슈에 뭔가 있었다" 까지만 말하게 된다 — 접기가
@@ -339,70 +292,9 @@ def folded_row_html(g, titles):
             f'</div></div></div>')
 
 
-def _chips(p):
-    out = "".join(
-        f'<a class="chip{" on" if p == v else ""}" '
-        f'href="{ui.base()}/recent?p={v}">{ui.esc(label)}</a>'
-        for v, label, _d in PERIODS)
-    return f'<div class="chips" data-tabs>{out}</div>'   # 본문 ← → 로 기간 전환(#1179)
-
-
-def _more_link(p, n):
-    """더 볼 것이 있을 때의 꼬리. **상한에 닿으면 버튼이 아니라 말이다**
-    (독립 리뷰 I2).
-
-    `parse_n` 이 `MAX_N` 에서 자르므로 `n >= MAX_N` 이면 다음 링크도 같은
-    500 행을 낸다 — 눌러도 화면이 한 줄도 안 바뀌고 아무 말도 없다. 이 화면이
-    생긴 이유가 "목록이 너무 짧다" 인데 똑같은 조용한 절단이 상한 자리에
-    재현되는 꼴이라, 여기서는 기간을 좁히라고 말한다."""
-    if n >= MAX_N:
-        return (f'<p class="meta">{ui.icon("more_horiz")} 상한 {MAX_N}건까지만 '
-                '그린다 — 더 보려면 기간 칩을 좁혀라.</p>')
-    return ('<div class="btns"><a class="btn ghost wide" '
-            f'href="{ui.base()}/recent?p={p}&amp;n={min(n + PAGE, MAX_N)}">'
-            f'{ui.icon("more_horiz")} 더 보기(다음 {PAGE})</a></div>')
-
-
-def render_page(q, lead=""):
-    """`/recent` 한 장. `q` 는 `urllib.parse.parse_qs` 결과.
-
-    `lead` 는 목록 카드 **위에** 얹을 HTML 이다 — 라우트가 `now_card`
-    (「지금 진행」, 이슈 #770)를 넘긴다. 같은 모듈인데도 여기서 직접 부르지 않고
-    인자로 받는 이유는 세션 목록이 콘솔 프로세스 상태(`console._agents_or_none`
-    의 조회 캐시)라서다 — 그 (행, 사유)를 아는 것은 라우트다."""
-    p = parse_period((q.get("p") or [""])[0])
-    n = parse_n((q.get("n") or [""])[0])
-    conn = tracker.connect()
-    try:
-        # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
-        rows = _rows(conn, since_iso(period_days(p)), n + 1)
-        more = len(rows) > n
-        rows = rows[:n]
-        titles = _titles(conn, rows)
-    finally:
-        conn.close()
-    inner = (f'<div class="rows">'
-             + "".join(_row_html(r, titles) for r in rows) + "</div>"
-             if rows else ui.empty(f"{period_label(p)} 안에 처리된 것이 없다"))
-    # 상한에 걸렸으면 `50+` 다 — 그냥 `50` 이면 "그 창에 50건뿐" 이라는
-    # 거짓말이 되고, 이 화면이 생긴 이유가 정확히 그 거짓말이었다.
-    count = f"{len(rows)}+" if more else str(len(rows))
-    body = lead + (f'<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("check_circle")} 최근 처리'
-            f'</span>{ui.pill("idle", count)}</div>'
-            f'<p class="meta">닫힘 · 리포트 · 머지 완료 — 최근 '
-            f'{ui.esc(period_label(p))}</p>'
-            + _chips(p) + inner + "</div>")
-    if more:
-        body += _more_link(p, n)
-    # 제목은 보이는 것을 말한다 — 진행 카드가 얹힌 화면만 「진행·최근 처리」다.
-    # 머리 부제 「최근 N일」은 걷었다(이슈 #2308 판단 1·2) — 최근 처리 카드의 설명 줄과 기간 칩이 같은 기간을 이미 말한다.
-    return ui.page("진행·최근 처리" if lead else "최근 처리", body, active="/recent")
-
-
-# ── 「지금 진행」 카드(이슈 #770) ─────────────────────────────────────────────
-# 판 G 에서 `today` 에서 올렸다 — 핵심 화면 `/recent` 가 쓰는데 `today` 는 google 플러그인으로
-# 간다. `today` 는 같은 이름을 `recent.` 로 부른다(관제 카드·「나를 기다리는 것」·신호 띠).
+# ── 공용 카드·세션 도우미 ───────────────────────────────────────────────────
+# 판 G 에서 `today` 에서 올렸다. `today`(google 플러그인)·`now_model`·`todos` 가 `recent.` 로 부른다
+# (관제 카드·「나를 기다리는 것」·신호 띠·머지 큐 정지).
 
 def card(title, inner, empty_msg, count=None, frag="", tail=""):
     """카드 한 장. `frag` 를 주면 FRAG_JS 가 이 카드를 그 경로의 응답으로
@@ -503,9 +395,9 @@ def working_session_rows(conn, agents, part=None):
     """[{bg, iid, title, gen, name, started, unread}] — 지금 도는(working) 세션.
     `unread` 는 대화 기록을 못 읽어 묶지 못한 행이다 — 그리는 쪽이 「대화 기록 못 읽음」을 단다(spec 7).
 
-    관제 카드의 「돌고 있음」 절과 `/recent` 「지금 진행」 카드(이슈 #770)가
-    같이 쓴다. `blocked_session_rows` 를 따로 둔 것과 같은 이유다: 같은 사실을
-    두 자리에서 따로 세면 갈리는 날 어느 쪽이 참인지 알 방법이 없다.
+    관제 카드의 「돌고 있음」 절이 쓴다. `blocked_session_rows` 와 판정 한 벌
+    (`part`)을 나눠 쓴다: 같은 사실을 두 자리에서 따로 세면 갈리는 날 어느 쪽이
+    참인지 알 방법이 없다.
 
     `title` 은 이슈 제목이고, 이슈가 없거나 지워졌으면 빈 문자열이다(폴백은
     부르는 쪽 몫 — 관제 카드는 이슈 없는 세션을 `name` 으로 그린다). `gen` 은
@@ -546,135 +438,3 @@ def working_session_rows(conn, agents, part=None):
         out.append({"bg": bg, "iid": iid, "title": title, "gen": gen,
                     "name": a.get("name") or bg, "started": _started_iso(a), "unread": bg in unread})
     return out
-
-
-# 「지금 진행」 머지 큐 절의 순서 — 큐가 실제로 미는 순서다(실행 중 → 자동 대기열
-# → 승인 대기). 절 안은 등록 순(id 오름차순)이라 읽는 순서가 곧 FIFO 다.
-_NOW_MERGE_ORDER = ("running", "approved", "waiting")
-# 이슈 태그의 대기 표식 → 사람 말. 키 집합은 `issues.WAIT_TAGS` 와 같아야 한다
-# (그물: tests/test_recent.py) — 표식이 하나 늘었는데 여기 없으면 조용히 안 보인다.
-_WAIT_WORD = {"wait:push": "push 대기", "wait:merge": "머지 대기",
-              tracker.WAIT_DECISION_TAG: "결정 대기",
-              tracker.WAIT_SLOT_TAG: "발사 자리 대기"}
-
-
-def _now_row(name, detail, note=""):
-    """「지금 진행」 한 줄. `name`·`detail` 은 이미 이스케이프된 HTML 이고,
-    `note` 는 글자다(머지 보류 사유처럼 DB 에서 온 문장)."""
-    note_html = f'<div class="row-note">{ui.esc(note)}</div>' if note else ""
-    return (f'<div class="row"><div class="row-main">'
-            f'<div class="row-name">{name}</div>'
-            f'<div class="row-detail">{detail}</div>{note_html}'
-            f'</div></div>')
-
-
-def now_card(agents, agents_error="", conn=None):
-    """▶ 지금 진행 — `/recent` 머리 카드(이슈 #770).
-
-    사용자 물음은 "지금 진행 중인 건 어떤 거고 최근에 끝난 건 어떤 건가"를
-    **한 화면에서** 보는 것이었다. 끝난 쪽은 `/recent` 가 이미 갖고 있고, 진행
-    쪽은 네 자리에 흩어져 있었다: 도는 세션(관제 카드), 입력을 기다리는
-    세션(「나를 기다리는 것」), 진행 상태 이슈(`/issues` 「진행」 구획), 머지 큐
-    미결(`/merge`). 여기서 새로 세는 것은 없다 — 넷 모두 그 자리들이 쓰는
-    함수를 그대로 부른다.
-
-    **진행 상태 이슈는 세션 절에 이미 선 이슈를 빼고 센다.** `/issues` 「진행」
-    구획은 이슈 상태만 보므로 세션이 도는 `open` 이슈가 「대기」에 섞이고(라이브
-    #768), 거꾸로 세션 없는 `doing` 이슈는 세션 목록에 없다(라이브 #720). 두
-    목록을 합치되 한 이슈를 두 번 세우지 않는다.
-
-    **머지 큐는 보류 사유와 등록 시각을 행에 싣는다.** 라이브 #724·#725 가 메인
-    체크아웃의 미커밋 파일에 걸려 사흘간 `approved` 에 멈춰 있었는데, 그 사유는
-    `/merge` 에만 있었다. 등록 시각이 "며칠째인가"를 말한다.
-
-    `agents=None`(조회 실패)은 **못 물어봤다고 말하고** 나머지 절은 그대로
-    그린다 — 세션 절만 빠진 카드가 "도는 세션 없음"으로 읽히면 안 된다(리뷰 I2
-    계약, `render_sessions_fragment` 와 같은 문구)."""
-    try:
-        own = conn is None
-        c = conn or tracker.connect()
-        try:
-            part = live_partition(c, agents)          # 묶음 판정은 한 번 — 두 행 목록이 나눠 쓴다
-            working = working_session_rows(c, agents, part)
-            blocked = blocked_session_rows(c, agents, part)
-            shown = ({s["iid"] for s in working if s["iid"] is not None}
-                     | {iid for _bg, iid, _t in blocked if iid is not None})
-            doing = [r for r in tracker.list_issues(c, state="doing")
-                     if r["id"] not in shown]
-            merges = []
-            for st in _NOW_MERGE_ORDER:
-                merges += sorted(tracker.merge_reqs(c, st), key=lambda m: m["id"])
-            _, halted = merge_signal(c)
-            # 제목은 일괄 조회 한 번이다(`_titles` — 지워진 이슈는 안 담아
-            # `_name` 이 앵커 없이 `#N(삭제됨)` 으로 그린다).
-            titles = _titles(
-                c, [{"issue_id": s["iid"]} for s in working]
-                + [{"issue_id": iid} for _bg, iid, _t in blocked]
-                + [{"issue_id": r["id"]} for r in doing] + merges)
-        finally:
-            if own:
-                c.close()
-    except Exception as e:  # noqa: BLE001 — 이 카드 하나만 접는다
-        return ui.alert("지금 진행을 읽지 못했다", str(e) or e.__class__.__name__,
-                        "아래 최근 처리는 이 실패와 무관하다.")
-    secs = ""
-    if agents is None:
-        secs += ui.alert("세션 상태를 못 물어봤다", agents_error,
-                         "표식이 없는 것이 '도는 세션 없음'이 아니다")
-    if working:
-        rows = ""
-        for s in working:
-            name = (_name(s["iid"], titles) if s["iid"] is not None
-                    else ui.esc(s["name"]))
-            detail = ui.esc(s["bg"])
-            if s["gen"]:
-                detail += f' · {s["gen"]}대째'
-            if s["started"]:
-                detail += f' · 시작 {ui.ts(s["started"])}'
-            if s.get("unread"):
-                detail += " · " + UNREAD_PILL
-            rows += _now_row(name, detail)
-        secs += (f'<p class="meta">{ui.icon("play_circle")} 도는 세션 '
-                 f'{len(working)}건 · <a href="{ui.base()}/sessions?view=rounds">세션 전체 →</a></p>'
-                 f'<div class="rows">{rows}</div>')
-    if blocked:
-        rows = "".join(
-            _now_row(_name(iid, titles) if iid is not None
-                     else ui.esc(title),
-                     f"세션이 입력을 기다린다 · {ui.esc(bg)}")
-            for bg, iid, title in blocked)
-        secs += (f'<p class="meta">{ui.icon("stop_circle")} 입력 기다림 '
-                 f'{len(blocked)}건</p><div class="rows">{rows}</div>')
-    if doing:
-        rows = ""
-        for r in doing:
-            bits = []
-            if r.get("started_at"):
-                bits.append(f'시작 {ui.ts(r["started_at"])}')
-            bits.append(f'갱신 {ui.ts(r["updated"])}')
-            tags = (r.get("tags") or "").split(",")
-            bits += [ui.pill("warn", word) for tag, word in _WAIT_WORD.items()
-                     if tag in tags]
-            rows += _now_row(_name(r["id"], titles), " · ".join(bits))
-        secs += (f'<p class="meta">{ui.icon("label")} 진행 상태 이슈 '
-                 f'{len(doing)}건</p><div class="rows">{rows}</div>')
-    if merges or halted:
-        rows = ""
-        for m in merges:
-            kind, word = merge_queue._STATE_PILL.get(m["state"],
-                                                     ("idle", m["state"]))
-            detail = (f'{ui.esc(_repo_label(m["repo"]))} · '
-                      f'{ui.esc(m["branch"])} · {ui.pill(kind, word)} · '
-                      f'등록 {ui.ts(m["created"])}')
-            rows += _now_row(_name(m["issue_id"], titles), detail,
-                             m["detail"] or "")
-        # 정지는 건수보다 중요하다(`merge_signal` docstring) — 행이 없어도 선다.
-        stop = (f'<p class="meta"><a href="{ui.base()}/merge">머지 큐 정지 — '
-                f'{ui.esc(" · ".join(halted))}</a></p>' if halted else "")
-        secs += (f'<p class="meta">{ui.icon("account_tree")} 머지 큐 '
-                 f'{len(merges)}건 · <a href="{ui.base()}/merge">전체 보기 →</a></p>'
-                 + stop
-                 + (f'<div class="rows">{rows}</div>' if rows else ""))
-    n = len(working) + len(blocked) + len(doing) + len(merges)
-    return card(f'{ui.icon("play_circle")} 지금 진행', secs,
-                 "지금 진행 중인 것이 없다", n)

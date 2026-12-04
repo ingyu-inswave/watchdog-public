@@ -40,13 +40,13 @@ def test_render_done_hides_after_five():
 
 def test_render_done_empty():
     h = now_view.render_done([], {"close": 0, "merge": 0, "report": 0}, {}, {})
-    assert "오늘 끝난 일이 아직 없다. 어제까지는 최근 처리에 있다" in h and 'href="/recent?p=1"' in h
+    assert "오늘 끝난 일이 아직 없다. 어제까지는 최근 처리에 있다" in h and 'href="/issues?view=made&amp;order=done"' in h
     assert "rp-row" not in h
 
 
 def test_render_done_all_link_counts():
     h = now_view.render_done([_g(1, "2026-12-04T10:00:00", ["close"])], COUNTS, {1: "x"}, {})
-    assert "오늘 처리 전부 — 닫힘 37 · 머지 21 · 리포트 25" in h and 'class="nw-link" href="/recent?p=1"' in h
+    assert "오늘 처리 전부 — 닫힘 37 · 머지 21 · 리포트 25" in h and 'class="nw-link" href="/issues?view=made&amp;order=done"' in h
     assert "format_list_bulleted" in h
 
 

@@ -865,39 +865,6 @@ def test_bad_token_403_unknown_key_404(pair, live):
     assert code == 404
 
 
-def test_team_mode_new_paths_are_404(pair, monkeypatch, tmp_path):
-    import auth
-    import people
-    import sesstoken
-    import tracker
-    _create(pair, "for-a")
-    nxt = remoteview.load(KEY)["next_job"]
-    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
-    monkeypatch.setattr(config, "BASE_PATH", "")
-    monkeypatch.setattr(config, "GITHUB_LOGIN", {"client_id": "", "secret_file": "/nonexistent"})
-    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
-    monkeypatch.setattr(sesstoken, "SERVICE_TOKEN_PATH", str(tmp_path / "service-token"))
-    c = tracker.connect()
-    try:
-        uid = people.add(c, "mia", role="admin")
-        cookie, csrf = auth.login_start(c, uid, ip="127.0.0.1", ua="t")
-    finally:
-        c.close()
-    hdr = {"Cookie": f"{auth.COOKIE}={cookie}"}
-    try:
-        with LiveConsole() as lc:
-            for path in (f"/o/remote-view/{KEY}?job=1", f"/o/remote-view/{KEY}/job/1", f"/o/remote-view/{KEY}/stash"):
-                code, _h, _b = lc.request("GET", path, dict(hdr))
-                assert code == 404, path
-            body = urllib.parse.urlencode({"token": csrf, "branch": "origin/for-a", "back": "/o"}).encode()
-            code, _h, _b = lc.request("POST", f"/o/remote-view/{KEY}/switch", {
-                **hdr, "Content-Type": "application/x-www-form-urlencoded"}, body)
-            assert code == 404
-    finally:
-        auth.clear()
-    assert remoteview.load(KEY)["next_job"] == nxt
-
-
 # ── rvjob.js(결정 13·68, node) ──────────────────────────────────────────────
 
 _JS_HARNESS = r"""

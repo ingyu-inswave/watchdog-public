@@ -771,7 +771,6 @@ def test_console_serves_the_page(monkeypatch):
     from helpers import LiveConsole
     import console
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
-    monkeypatch.setattr(config, "is_team", lambda: False)
     monkeypatch.setattr(retention, "job_views", lambda pl: {})
     with LiveConsole() as c:
         code, page = c.get(retention_page.PATH)

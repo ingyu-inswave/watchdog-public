@@ -17,13 +17,11 @@ def test_view_chip_rows_carry_data_tabs():
     import flow_view
     import livediff
     import plan
-    import recent
     import search
 
     assert "data-tabs" in flow_view.toolbar("turn")
     assert "data-tabs" in plan._tab_head("gantt")
     assert "data-tabs" in search._tabs("x", "issues")
-    assert "data-tabs" in recent._chips("7")
     assert "data-tabs" in livediff._view_chips("s", livediff.VIEWS[0][0])
     # 여섯째였던 `/db` 는 이슈 #2190 에서 탭을 걷고 한 화면 두 칸이 되어 data-tabs 를 달지 않는다 — 그 계약은 프로젝트
     # 플러그인 레인(`plugins/edgesquare/tests/test_db_page.py`)이 잰다. 관제소 레인은 그 플러그인을 켜지 않아 여기서
