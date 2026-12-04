@@ -75,6 +75,15 @@ _ORIGIN = {"repair": "머지 고침 세션", "attach": "손으로 붙임", "comm
 
 _TIME_RE = re.compile(r"<time>([0-9]{2}:[0-9]{2}):([0-9]{2})</time>")
 _DATA_H_RE = re.compile(r'( data-h="[0-9a-f]{10}")')
+_WHO_RE = re.compile(r'<span class="who">(.*?)</span>')
+
+
+def _cont(html):
+    """이어 쓴 세션 글 표지(#2342) — `class="ln say"` 에 `cont` 를 더하고 지문을 다시 짓는다(옛 지문 + `cont` 의 sha1 앞 10자).
+    지문이 같으면 페이지가 옛 줄을 그대로 두므로, 표지가 바뀐 줄은 지문도 바뀌어야 갈아 끼워진다."""
+    html = html.replace('class="ln say"', 'class="ln say cont"', 1)
+    return re.sub(r' data-h="([0-9a-f]{10})"',
+                  lambda m: f' data-h="{hashlib.sha1((m[1] + "cont").encode()).hexdigest()[:10]}"', html, count=1)
 
 
 # ── 작은 조각 ──────────────────────────────────────────────────────────────
@@ -427,9 +436,23 @@ def render_items(iid, f, *, token, keys=None):
     items = f.get("items") or []
     out = []
     prev_day = ""
+    # 이어 쓴 세션 글(#2342) — 바로 앞 세션 글과 이름표가 같고 그 사이에 도구 줄·묶음만 있으면 `cont`(폰은 이름표 줄을 숨긴다).
+    # 한 이슈에 회차가 엇갈려 쓰기도 하니(2회차 글 뒤 3회차 글) 이름표 글자로 가른다. 그 밖의 줄과 날짜 경계는 끊는다
+    last_who = None
     for it in items:
         kind = it["kind"]
         at = len(out)
+        ln = it.get("line") if kind == "line" else None
+        if prev_day and _day_of(it.get("ms")) not in ("", prev_day):
+            last_who = None
+        if ln is not None and ln.kind == "say":
+            m = _WHO_RE.search(ln.html)
+            who = m[1] if m else None
+            if who is not None and who == last_who:
+                it = dict(it, line=ln._replace(html=_cont(ln.html)))
+            last_who = who
+        elif not (kind == "bundle" or (ln is not None and ln.kind == "tool")):
+            last_who = None
         if kind == "hist":
             ev = it["ev"]
             got = _hist_parts(iid, ev)

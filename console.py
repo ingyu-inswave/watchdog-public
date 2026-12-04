@@ -68,6 +68,7 @@ import permask  # noqa: E402 — 권한 창 폰 답(이슈 #1992)
 import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래가 자리를 잡기 전에 거른다(이슈 #2112)
 import plugin_registry  # noqa: E402
 import pool_page  # noqa: E402 — 팀 모드 계정 풀 화면(팀 콘솔 P6, #1163)
+import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import setup_check  # noqa: E402 — 팀 모드 발사 준비 판정·머리 띠(이슈 #1267)
 import setup_page  # noqa: E402 — 팀 모드 `/setup` 발사 준비 화면(이슈 #1267)
@@ -1025,8 +1026,15 @@ def screen_tiles():
     팀 모드(이슈 #1346 결정 7)는 같은 모집단을 첫 단계 표로 접는다 — 첫 단계 넷과 맡길 거리가 머리 없는 칩 줄로
     앞에 서고, 그 뒤는 지금 묶음 머리 그대로다(`ui.fold_layout`). 개인 접힌 메뉴(#1647)도 같은 꼴이다 — 첫 줄이
     내 메뉴이고 묶음 머리는 빼지 않는다."""
+    return ('<div class="card"><div class="card-head">'
+            '<span class="card-title">화면</span></div>'
+            f'{_screen_rows()}</div>')
+
+
+def _screen_rows():
+    """`screen_tiles` 의 몸통(묶음 머리 + 칩 줄) — 카드 틀 없이. 현황의 접힌 「모든 화면」(이슈 #2350)도 이것을 싼다."""
     if ui.folded():
-        return _team_screen_tiles()
+        return _team_screen_rows()
     groups = []
     for gpath, glabel, gic in ui.NAV:
         items = ui.drawer_items(gpath, glabel, gic) or ((gpath, glabel, gic),)
@@ -1034,12 +1042,10 @@ def screen_tiles():
                         for p, lb, _ic in items)
         groups.append(f'<div class="meta">{ui.icon(gic)} {ui.esc(glabel)}</div>'
                       f'<div class="chips">{chips}</div>')
-    return ('<div class="card"><div class="card-head">'
-            '<span class="card-title">화면</span></div>'
-            f'{"".join(groups)}</div>')
+    return "".join(groups)
 
 
-def _team_screen_tiles():
+def _team_screen_rows():
     first, loose, groups = ui.fold_layout()
 
     def chips(items):
@@ -1047,17 +1053,136 @@ def _team_screen_tiles():
     rows = [f'<div class="chips">{chips(part)}</div>' for part in (first, loose) if part]
     rows += [f'<div class="meta">{ui.icon(gic)} {ui.esc(glabel)}</div><div class="chips">{chips(items)}</div>'
              for _g, glabel, gic, items in groups]
-    return ('<div class="card"><div class="card-head">'
-            '<span class="card-title">화면</span></div>'
-            f'{"".join(rows)}</div>')
+    return "".join(rows)
 
 
-def render_hub_tiles():
-    """홈 타일 = 화면 바로가기(SUBNAV 순회, `screen_tiles`) + 조각 자리 `infra.hub`(이슈 #1051 —
-    콘솔 **밖** 진입 타일. 사용자 ttyd 「워크스페이스」 카드는 home 플러그인이 건다). 내부 링크는
-    2026-08-11 에 뺐다가(두 목록 순서 갈림, ESQD-141) SUBNAV 를 SOT 로 순회하는 형태로
-    되살렸다(이슈 #240 E3-7) — 목록이 하나라 갈릴 수가 없다."""
-    return screen_tiles() + plugin_registry.render_fragments("infra.hub")
+def _fold(key, title, tail, inner, badge=""):
+    """현황의 접힌 카드 한 장(이슈 #2350) — 머리 한 줄이 `<summary>` 이고 누르면 몸통이 편다. 꺾쇠는 셸의 접이 카드
+    (`details.card>summary::after`, shell.css 「접이 표식」)가 그린다 — 따로 달면 두 개가 선다(12-04 사본 390 실측).
+
+    현황은 30초 meta refresh 라 다시 그리면 편 것이 접힌다. 편 채로 두려고 `INFRA_FOLD_JS` 가 편 키를
+    sessionStorage 에 적고 다시 그린 뒤 되편다 — `scroll_keep.js` 의 `data-keep` 은 폼 제출 때만 적어 여기엔 안 듣는다."""
+    return (f'<details class="card infra-fold" data-infra-fold="{key}"><summary class="card-head">'
+            f'<span class="card-title">{ui.esc(title)}</span><span class="ctail">{ui.esc(tail)}</span>'
+            f'{badge}</summary>{inner}</details>')
+
+
+def all_screens_fold():
+    """현황 맨 아래 접힌 한 줄 「모든 화면」(이슈 #2350, #2280 판단 14) — 메뉴 탭·사이드바와 같은 목록(`_screen_rows`).
+    맨 위에 펼쳐 두면 폰 첫 화면을 거의 다 차지했다(12-04 390 캡처)."""
+    inner = _screen_rows()
+    n = inner.count('class="chip"')
+    return _fold("screens", "모든 화면", f"{n}개", inner)
+
+
+INFRA_FOLD_JS = """(function(){
+  var K='wd:infra-fold';
+  var open=[];try{open=JSON.parse(sessionStorage.getItem(K)||'[]')}catch(_){}
+  document.querySelectorAll('details[data-infra-fold]').forEach(function(d){
+    if(open.indexOf(d.dataset.infraFold)>=0)d.open=true;
+    d.addEventListener('toggle',function(){
+      var keys=Array.prototype.map.call(document.querySelectorAll('details[data-infra-fold][open]'),
+        function(x){return x.dataset.infraFold});
+      try{sessionStorage.setItem(K,JSON.stringify(keys))}catch(_){}
+    });
+  });
+})();"""
+
+INFRA_CSS = """<style>
+.infra-fold>summary.card-head{margin-bottom:0;min-height:32px}
+.infra-fold>summary .ctail{flex:1 1 auto;text-align:right}
+.infra-fold[open]>summary{margin-bottom:2px}
+.disk-sec .row-name{word-break:break-all}
+.disk-sec .disk-more{display:block;margin-top:6px;font-size:12.5px}
+</style>"""
+
+# disk 점검(개인 home 플러그인 `homeconf.DISK_PCT_MAX`, docs/monitoring.md 「사용률 > 85%」)과 같은 문턱. 핵심은 개인
+# 묶음을 import 하지 않으므로 값을 따로 든다 — 바꾸면 둘 다 바꾼다.
+DISK_WARN_PCT = 85
+DISK_TOP_N = 5
+
+
+def _home_path(p):
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+MOUNTS_PATH = "/proc/mounts"
+# 디스크 행으로 세우지 않는 마운트 — 부팅 파티션(작고 손댈 일이 없다)과 snap 이미지(읽기 전용 squashfs 수십 개).
+_SKIP_MOUNT_PREFIX = ("/boot", "/snap")
+_SKIP_FSTYPE = {"squashfs", "vfat", "iso9660"}
+
+
+def disk_mounts(path=None):
+    """이 머신에 붙은 디스크의 마운트 지점 — `/proc/mounts` 에서 `/dev/` 블록 장치(loop 제외)만, 부팅·snap 은 뺀다.
+
+    측정이 걸친 파일 시스템만 그리면 측정 자리가 없는 디스크(타워의 `/mnt/hparchive`)가 빠졌다(이슈 #2350 독립 확인
+    1회차). 못 읽으면 빈 목록이다."""
+    out = []
+    try:
+        with open(path or MOUNTS_PATH, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) < 3:
+            continue
+        dev, mnt, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+        if not dev.startswith("/dev/") or dev.startswith("/dev/loop") or fstype in _SKIP_FSTYPE:
+            continue
+        if any(mnt == p or mnt.startswith(p + "/") for p in _SKIP_MOUNT_PREFIX):
+            continue
+        out.append(mnt)
+    return out
+
+
+def render_disk(rounds=None):
+    """현황 「디스크」 절(이슈 #2350, 사용자 답 2350.2) — 타워 디스크마다 사용률·남은 자리 + 「어디가 찼나」 큰 자리 다섯.
+
+    사용률은 화면을 열 때 `statvfs` 로 바로 읽는다(`retention.df_rows`). 자리별 크기는 **재지 않고** #2325 「보관 자리
+    크기 재기」 배치 잡의 마지막 측정을 읽는다 — `du` 는 수 분 걸리고 디스크를 읽어 30초 갱신 화면에서 돌릴 수 없다.
+    잴 디스크는 이 머신에 붙은 디스크(`disk_mounts`)와 마지막 측정이 걸친 파일 시스템, 홈과 `/` 다(같은 파일 시스템은
+    `df_rows` 가 한 행으로 접는다)."""
+    if rounds is None:
+        rounds = retention.recent_rounds(retention.WEEK_SEC + retention.DAY)
+    last, top = retention.top_places(rounds, DISK_TOP_N)
+    paths = [r["path"] for r in (last or {}).get("df") or () if isinstance(r, dict) and isinstance(r.get("path"), str)]
+    disks = retention.df_rows(disk_mounts() + paths + [os.path.expanduser("~"), "/"])
+    rows = []
+    for d in disks:
+        hot = d["pct"] > DISK_WARN_PCT
+        rows.append(f'<div class="row"><div class="row-main"><div class="row-name">{ui.esc(d["path"])}</div>'
+                    f'<div class="row-detail">남은 {ui.esc(retention.fmt_bytes(d.get("avail")))} · '
+                    f'전체 {ui.esc(retention.fmt_bytes(d["size"]))}</div></div>'
+                    f'{ui.pill("warn" if hot else "ok", str(d["pct"]) + "% 사용")}</div>')
+    if last is None:
+        rows.append('<div class="row"><div class="row-main"><div class="row-detail">'
+                    '어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 03:50 에 잰다</div></div></div>')
+    for it in top:
+        g = it.get("growth")
+        grow = "" if g is None else f' · 주간 {"+" if g >= 0 else ""}{retention.fmt_bytes(g)}'
+        where = "대장" if it["key"] is not None else "대장 밖"
+        rows.append(f'<div class="row"><div class="row-main"><div class="row-name">{ui.esc(_home_path(it["path"]))}</div>'
+                    f'<div class="row-detail">{where}{ui.esc(grow)}</div></div>'
+                    f'<span class="meta">{ui.esc(retention.fmt_bytes(it["bytes"]))}</span></div>')
+    when = ""
+    if last is not None:
+        try:
+            when = time.strftime("%m-%d %H:%M", time.localtime(float(last["ts"]))) + " 측정 · "
+        except (TypeError, ValueError, OverflowError, OSError):
+            when = ""
+    more = (f'<a class="disk-more" href="{ui.addr(retention_page.PATH)}">{ui.esc(when)}보관 현황에서 모두 보기</a>')
+    tail = f"큰 자리 {len(top)}" if top else ""
+    return (f'<div class="card disk-sec"><div class="card-head"><span class="card-title">디스크</span>'
+            f'<span class="ctail">{ui.esc(tail)}</span></div>'
+            f'<div class="rows">{"".join(rows)}</div>{more}</div>')
+
+
+def _infra_page(parts, subtitle=""):
+    """현황 한 장 — 순서는 점검 → 디스크 → 워크스페이스 → 기계 → 슬롯·팀 콘솔·relay → 모든 화면(이슈 #2350 ④)."""
+    body = INFRA_CSS + "".join(parts) + all_screens_fold() + f"<script>{INFRA_FOLD_JS}</script>"
+    return ui.page(INFRA_TITLE, body, active="/infra", refresh=30, subtitle=subtitle)
 
 
 # 현황 화면의 머리 제목(#760 G6-13) — 서브탭·레일이 켜는 이름(`ui.SUBNAV` 의
@@ -1068,27 +1193,20 @@ INFRA_TITLE = "현황"
 
 
 def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
-    """`/infra` 화면(결정 947.24). 머리 타일 아래의 `infra.row` 조각 자리에 플러그인 행이 선다(edgesquare 의
-    최신 develop 슬롯 행 — `latest_slot.render_latest_slot`). 조각은 `host`(요청 Host)를 받는다.
+    """`/infra` 화면(결정 947.24, 순서는 이슈 #2350). 점검 → 디스크 → 워크스페이스(`infra.hub` 조각) → 기계
+    (`infra.body` 조각 — 제공자 쪽 플러그인의 머신·슬롯 카드, `snap`·`host` 를 받는다) → `infra.row` 조각(edgesquare 의
+    최신 develop 슬롯 행·팀 콘솔, `host` 를 받는다) → relay 요약 → 접힌 「모든 화면」.
 
-    점검 카드는 현황 제공자(`PROVIDERS["infra"]`)가 있을 때만 선다. 그 뒤 `infra.body` 조각 자리에
-    제공자 쪽 플러그인이 머신·슬롯 카드를 세운다(조각은 `snap`·`host` 를 받는다). 제공자가 없으면
-    허브 타일, `infra.row` 조각, relay 요약만 낸다 — 아무도 쓰지 않을 스냅숏을 기다리라는 경고는 없다."""
+    점검 카드는 현황 제공자(`PROVIDERS["infra"]`)가 있을 때만 서고, 모두 정상이면 접힌 한 줄이다. 제공자가 없으면
+    점검과 기계 없이 낸다 — 아무도 쓰지 않을 스냅숏을 기다리라는 경고는 없다."""
+    hub = plugin_registry.render_fragments("infra.hub")
+    tail_rows = plugin_registry.render_fragments("infra.row", host=host) + _track_summary(tracks, tracks_error)
     if plugin_registry.PROVIDERS.get("infra") is None:
-        return ui.page(INFRA_TITLE,
-                       render_hub_tiles()
-                       + plugin_registry.render_fragments("infra.row", host=host)
-                       + _track_summary(tracks, tracks_error),
-                       active="/infra", refresh=30)
+        return _infra_page([render_disk(), hub, tail_rows])
     if not snap or not snap.get("checks"):
         # relay 쪽 실패를 함께 낸다 — 둘이 겹칠 때 뒤쪽이 통째로 안 보이면
         # "감시도 relay 도 죽었다"를 "감시만 아직 안 돌았다"로 읽게 된다.
-        return ui.page(INFRA_TITLE,
-                       render_hub_tiles()
-                       + plugin_registry.render_fragments("infra.row", host=host)
-                       + ui.alert("snapshot 없음", "감시 tick 최초 실행 대기")
-                       + _track_summary(tracks, tracks_error),
-                       active="/infra", refresh=30)
+        return _infra_page([ui.alert("snapshot 없음", "감시 tick 최초 실행 대기"), render_disk(), hub, tail_rows])
     rows = []
     for c in snap["checks"]:
         ok = c.get("ok")
@@ -1122,14 +1240,16 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
                                else "마지막 수집 시각을 알 수 없다")
                               + f" (주기 {WATCH_PERIOD_SEC // 60}분)",
                               "아래 초록은 그 시점의 값이지 지금 상태가 아니다.")
-    body = (f'{render_hub_tiles()}{plugin_registry.render_fragments("infra.row", host=host)}'
-            f'{stale}{_track_summary(tracks, tracks_error)}'
-            f'<div class="card"><div class="card-head">'
-            f'<span class="card-title">점검</span>{head}</div>'
-            f'<div class="rows">{"".join(rows)}</div></div>'
-            f'{plugin_registry.render_fragments("infra.body", snap=snap, host=host)}')
-    return ui.page(INFRA_TITLE, body, active="/infra", refresh=30,
-                   subtitle=f"{ts} · 30초 갱신")
+    # 모두 정상이면 접힌 한 줄(이슈 #2350 ②, #2280 판단 15) — 실패가 하나라도 있으면 지금처럼 펼친 카드다.
+    if bad:
+        checks = (f'<div class="card"><div class="card-head">'
+                  f'<span class="card-title">점검</span>{head}</div>'
+                  f'<div class="rows">{"".join(rows)}</div></div>')
+    else:
+        checks = _fold("checks", "점검", f"{len(rows)}개", f'<div class="rows">{"".join(rows)}</div>', head)
+    return _infra_page([stale, checks, render_disk(), hub,
+                        plugin_registry.render_fragments("infra.body", snap=snap, host=host), tail_rows],
+                       subtitle=f"{ts} · 30초 갱신")
 
 
 def parse_tmux_ls(raw):

@@ -61,7 +61,7 @@ def test_hub_tiles_follow_subnav_order_and_keep_ttyd():
     하나를 돌므로(이슈 #412) GROUP 의 키와 타일의 링크가 같은 집합이어야 한다.
     한때 `/dev` 가 GROUP 에만 있고 타일엔 없어 이 단언이 빨갰다 — 답은 모집단을
     좁히는 게 아니라 타일이 같은 목록을 돌게 하는 것이었다."""
-    tiles = console.render_hub_tiles()
+    tiles = console.all_screens_fold()           # 현황 맨 아래 접힌 「모든 화면」(이슈 #2350)
     assert len(ui.GROUP) > 20                    # 모집단이 비면 이 단언은 공허하다
     for path in ui.GROUP:
         assert f'href="{path}"' in tiles, path
@@ -364,18 +364,17 @@ class _FakeTerminal:
 
 def test_hub_tiles_come_from_home_plugin(monkeypatch):
     """허브의 ttyd 「워크스페이스」 카드는 핵심이 아니라 조각 자리 `infra.hub` 에서 온다(이슈 #1051,
-    결정 1049.11 — home 플러그인이 건다). 순서는 화면 타일 → `infra.hub` → `infra.row` 다."""
+    결정 1049.11 — home 플러그인이 건다). 순서는 `infra.hub` → `infra.row` → 접힌 「모든 화면」이다(이슈 #2350 —
+    화면 칩 묶음이 맨 위에서 맨 아래 접힘으로 갔다)."""
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "infra.hub", [])
-    bare = console.render_hub_tiles()
+    bare = console.render_dashboard(None)
     assert "워크스페이스" not in bare and ":8098" not in bare
-    assert bare == console.screen_tiles()
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "infra.hub",
                         [("t", lambda: '<div class="card">조각-허브</div>')])
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "infra.row",
                         [("t", lambda host: '<div class="card">조각-행</div>')])
     out = console.render_dashboard(None)
-    i_screen = out.index('<span class="card-title">화면</span>')
-    assert i_screen < out.index("조각-허브") < out.index("조각-행")
+    assert out.index("조각-허브") < out.index("조각-행") < out.index('data-infra-fold="screens"')
 
 
 def test_resume_link_uses_terminal_provider(monkeypatch):
@@ -408,12 +407,12 @@ def test_ai_sessions_never_exposed_on_8100():
     # /ai 는 이슈 #354 에서 내비 등재가 빠졌다(판정으로 흡수) — subnav() 는
     # 미등재 경로에 빈 문자열을 내므로 아래 검사는 그대로 유효하다(빈 문자열도
     # :8100 을 포함하지 않는다). "/ai 가 SUBNAV 에 있다"는 낡은 전제라 뺐다.
-    assert ":8100" not in console.render_hub_tiles()
+    assert ":8100" not in console.all_screens_fold()
     assert ":8100" not in ui.subnav("/ai")
 
 
 def test_dashboard_includes_hub_tiles_even_without_snapshot():
-    assert console.render_hub_tiles() in console.render_dashboard(None)
+    assert console.all_screens_fold() in console.render_dashboard(None)
 
 
 def test_issue_path_id_parsing():

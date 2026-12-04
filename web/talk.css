@@ -24,6 +24,8 @@
   #sessionchat.talk .ln.say .who,#sessionchat.talk .ln.other .who{grid-area:who;min-width:0}
   #sessionchat.talk .ln.say>time,#sessionchat.talk .ln.other>time{grid-area:tm}
   #sessionchat.talk .ln.say>div>:not(.who),#sessionchat.talk .ln.other>div>:not(.who){grid-column:1/-1;min-width:0}
+  /* 이름표 없는 패널 밖 글(「배경 작업 끝 알림」 같은 한 줄 알림, #2342) — 첫 줄이 시각만 남아 두 줄을 먹었다. 글을 이름표 자리에 둔다 */
+  #sessionchat.talk .ln.other:not(:has(.who))>div>.meta:only-child{grid-area:who}
 }
 
 #sessionchat.talk .ln.hist{color:var(--muted);font-size:var(--fs-code)}
@@ -268,6 +270,21 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk>.sc-body .md h6{margin:calc(var(--zk) * 10) 0 calc(var(--zk) * 4)}
 #sessionchat.talk>.sc-body .md hr{margin:calc(var(--zk) * 8) 0}
 #sessionchat.talk>.sc-body .md pre:not(.cblk pre){margin:calc(var(--zk) * 7) 0;padding-top:calc(var(--zk) * 9);padding-bottom:calc(var(--zk) * 9)}
+/* 폰 흐름의 도구 이력은 보조 줄(이슈 2342) — 묶음 머리는 터치 `--rowz`(48) 대신 28 기준으로 서고 글자·아이콘은 도구 한 줄과 같은
+   `--fs-meta` 다(100% 에서 12px, 세션 글 13.5px 아래). 누름 바닥 `--hit` 24px(WCAG 2.5.8)은 그대로 받친다. 세션 글 덩어리는 위아래
+   바깥 여백과 첫·끝 문단 여백을 2 로 줄여 덩어리 사이가 좁아진다. 이어 쓴 세션 글(`.cont` — 서버 `talkview.render_items` 가
+   바로 앞 세션 글과 이름표가 같고 사이에 도구 줄만 있을 때 단다)은 이름표 줄(아이콘·「세션 · N회차」·시각)을 숨긴다 — 시각은
+   바로 위 도구 줄이 보인다. 형제 선택자로는 못 가른다: 한 이슈에 회차가 엇갈려 쓴다(독립 확인 실측, 3회차 글 뒤 2회차 글).
+   턴 끝 줄은 위아래 2 다. 넓은 창(마우스)의 줄 꼴은 그대로다 */
+@media (pointer:coarse){
+  #sessionchat.talk>.sc-body .ln.say.cont>:is(.msr:first-child,time),#sessionchat.talk>.sc-body .ln.say.cont .who{display:none}
+  #sessionchat.talk>.sc-body .ln.end{padding-top:calc(var(--zk) * 2);padding-bottom:calc(var(--zk) * 2)}
+  #sessionchat.talk>.sc-body .tb .tg{min-height:max(var(--hit),calc(var(--zk) * 28));font-size:var(--fs-meta)}
+  #sessionchat.talk>.sc-body .tb .tg>.msr:first-child{font-size:calc(var(--fs-meta) * 7 / 6)}
+  #sessionchat.talk>.sc-body .ln.say{margin-top:calc(var(--zk) * 2);margin-bottom:calc(var(--zk) * 2)}
+  #sessionchat.talk>.sc-body .ln.say .md>:first-child{margin-top:calc(var(--zk) * 2)}
+  #sessionchat.talk>.sc-body .ln.say .md>:last-child{margin-bottom:calc(var(--zk) * 2)}
+}
 /* 손잡이 — 넓은 창은 머리 줄 [−][100%][+], 좁은 창·폰은 백분율 단추 하나가 세 칸을 머리 줄 아래 오른쪽 뜬 칸으로 연다(뿌리
    `fzpop`). 뜬 칸과 크기 알약의 자리 기준은 뿌리다(사전 점검 P8) */
 #sessionchat.talk{position:relative}

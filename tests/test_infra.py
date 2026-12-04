@@ -208,7 +208,7 @@ def test_infra_dashboard_without_provider_has_tiles_and_relay_only(monkeypatch):
     snap = {"ts": int(_time.time()), "checks": [{"name": "disk", "ok": True, "detail": "42%"}]}
     for given in (None, snap):
         out = console.render_dashboard(given, [], None, host="h:1")
-        assert console.render_hub_tiles() in out and "조각-행" in out
+        assert console.all_screens_fold() in out and "조각-행" in out
         assert "relay 트랙" in out and "등록된 트랙이 없다" in out
         assert "snapshot 없음" not in out and "최초 실행 대기" not in out
         assert '<span class="card-title">점검</span>' not in out and "조각-머신카드" not in out

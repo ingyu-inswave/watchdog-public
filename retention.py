@@ -592,7 +592,8 @@ def _mount_of(path):
 
 
 def df_rows(paths):
-    """경로들이 걸친 파일 시스템마다 한 줄 `{"path": 마운트 지점, "pct", "used", "size"}` — 마운트 지점 순.
+    """경로들이 걸친 파일 시스템마다 한 줄 `{"path": 마운트 지점, "pct", "used", "size", "avail"}` — 마운트 지점 순.
+    `avail` 은 `df` 의 「Avail」(예약 블록을 뺀, 사람이 쓸 수 있는 남은 자리)이다 — 현황 「디스크」 절이 「남은 GB」로 낸다.
     사용률은 `df` 와 같은 식(used / (used + avail), 올림)이다."""
     seen = {}
     for p in paths:
@@ -611,7 +612,7 @@ def df_rows(paths):
         used = size - v.f_bfree * v.f_frsize
         avail = v.f_bavail * v.f_frsize
         pct = math.ceil(used * 100 / (used + avail)) if used + avail else 0
-        seen[dev] = {"path": mount, "pct": pct, "used": used, "size": size}
+        seen[dev] = {"path": mount, "pct": pct, "used": used, "size": size, "avail": avail}
     return sorted(seen.values(), key=lambda r: r["path"])
 
 
@@ -754,6 +755,58 @@ def last_round(ok_only=True):
     if not rows and size > 65536:
         rows = [r for r in read_rounds() if not ok_only or "places" in r]
     return rows[-1] if rows else None
+
+
+def recent_rounds(span, chunk=262144):
+    """마지막 회차부터 `span` 초 앞까지 덮는 회차들(오래된 순, 측정 실패 줄 포함) — 못 읽으면 [].
+
+    현황 「디스크」 절(이슈 #2350)이 30초마다 부른다. 기록 전체(`read_rounds`)를 매번 읽지 않으려고 끝 조각만 읽고,
+    그 조각이 `span` 을 못 덮으면 조각을 네 배로 늘려 다시 읽는다. 잘린 첫 줄은 JSON 이 아니라 `_parse_lines` 가 버린다."""
+    path = config.RETENTION_LOG_PATH
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            while True:
+                f.seek(max(size - chunk, 0))
+                rows = _parse_lines(f.read().decode("utf-8", "replace"))
+                if size <= chunk or (rows and min(r["ts"] for r in rows) <= max(r["ts"] for r in rows) - span):
+                    return rows
+                chunk *= 4
+    except OSError:
+        return []
+
+
+def _bytes_in(rnd, item):
+    """한 회차에서 그 자리의 바이트 — 대장 자리는 키로, 대장 밖 자리는 경로로 찾는다. 없으면 None."""
+    if item["key"] is not None:
+        return ((rnd.get("places") or {}).get(item["key"]) or {}).get("bytes")
+    for u in rnd.get("unlisted") or ():
+        if isinstance(u, dict) and u.get("path") == item["path"]:
+            return u.get("bytes")
+    return None
+
+
+def top_places(rounds, n):
+    """마지막 측정 회차(`places` 가 있는 줄)와, 그 회차의 대장 자리·대장 밖 큰 자리를 합친 크기순 위 n — 「어디가 찼나」
+    (현황 「디스크」 절, 이슈 #2350). 자리마다 `{"path", "bytes", "key"(대장 밖이면 None), "growth"}` 이고 `growth` 는
+    `weekly_growth` 와 같은 식(최신 − 7일 이전의 가장 최근 회차, 없으면 None)이다. 측정 회차가 없으면 `(None, [])`."""
+    done = [r for r in rounds if "places" in r]
+    if not done:
+        return None, []
+    last = max(done, key=lambda r: r["ts"])
+    items = [{"path": row.get("path") or key, "bytes": row["bytes"], "key": key}
+             for key, row in (last.get("places") or {}).items()
+             if isinstance(row, dict) and isinstance(row.get("bytes"), int)]
+    items += [{"path": u["path"], "bytes": u["bytes"], "key": None}
+              for u in last.get("unlisted") or () if isinstance(u, dict) and isinstance(u.get("bytes"), int)
+              and isinstance(u.get("path"), str)]
+    items.sort(key=lambda it: (-it["bytes"], it["path"]))
+    base = [r for r in done if r["ts"] <= last["ts"] - WEEK_SEC]
+    for it in items[:n]:
+        olds = [r for r in base if _bytes_in(r, it) is not None]
+        it["growth"] = it["bytes"] - _bytes_in(max(olds, key=lambda r: r["ts"]), it) if olds else None
+    return last, items[:n]
 
 
 def selfcheck_inputs():

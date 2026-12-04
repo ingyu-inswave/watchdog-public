@@ -116,6 +116,33 @@ def test_session_line_times_become_hh_mm_with_seconds_in_title():
     assert f'<time title="{tk.loc(9)[11:19]}">{tk.loc(9)[11:16]}</time>' in h and "data-fold" not in h
 
 
+def _say(k, sec, who):
+    e = {"text": f"글 {k}", "ts": tk.z(sec)}
+    html = sessionchat._say_html(e, k, who=who, clip=False)
+    return {"kind": "line", "key": k, "ms": tk.ms(sec), "line": sessionchat.Line(tk.ms(sec), k, html, "say", None),
+            "sid8": "00000001", "fold": ""}
+
+
+def _tline(i, sec):
+    ln = _line(_tool(i, sec, sec + 1))
+    return {"kind": "line", "key": ln.key, "ms": ln.ms, "line": ln, "sid8": "00000001", "fold": ""}
+
+
+def test_continued_session_line_is_marked_only_after_same_name_across_tools():
+    """이어 쓴 세션 글(#2342) — 같은 이름표 글 사이에 도구 줄·묶음만 있으면 `cont`. 회차가 엇갈리면(3회차 뒤 2회차, 독립 확인
+    실측) 이름이 달라 안 단다. 다른 줄(이력)이 끼면 끊는다. 표지가 달린 줄은 지문도 바뀌고 `data-at` 이 그대로 붙는다."""
+    b = {"kind": "bundle", "key": "b:t5", "ms": tk.ms(31), "lines": [_line(_tool(5, 31, 32)), _line(_tool(6, 33, 34))]}
+    items = [_say("a", 10, "세션 · 3회차"), _tline(1, 20), _say("b", 25, "세션 · 3회차"), b, _say("c", 40, "세션 · 3회차"),
+             _tline(2, 45), _say("d", 50, "세션 · 2회차"), _say("e", 55, "세션 · 2회차"),
+             _hist("log", 60, {"id": 4, "text": "끼어든 이력", "at": tk.loc(60)}), _say("f", 65, "세션 · 2회차")]
+    h = _render(items)
+    cls = dict(re.findall(r'<div class="(ln say[^"]*)" data-k="(\w)"', h)[i][::-1] for i in range(6))
+    assert cls == {"a": "ln say", "b": "ln say cont", "c": "ln say cont", "d": "ln say", "e": "ln say cont", "f": "ln say"}
+    plain = _render([_say("b", 25, "세션 · 3회차")])
+    hb = lambda s: re.search(r'data-k="b" data-h="([0-9a-f]{10})" data-at=', s)[1]
+    assert hb(h) != hb(plain)
+
+
 def test_gist_drops_cd_and_env_prefixes():
     assert talkview.gist("Bash", {"command": "cd /a/b && X=1 && git status\nmore"}) == "git status"
     assert talkview.gist is talkflow.gist

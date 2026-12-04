@@ -187,7 +187,7 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     pages = [issues.render_issues_page("tok"),
              issues.render_issue_detail("tok", child)[1],
              today.render_today_page("tok", added=1),
-             console.render_hub_tiles(),
+             console.all_screens_fold(),
              memos.render_list_page("tok"),
              meetings.render_list_page("tok"),
              roadmap.render_page("0"),
