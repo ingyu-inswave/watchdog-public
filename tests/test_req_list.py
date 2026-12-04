@@ -102,9 +102,12 @@ def test_owner_chip_carries_req(conn):
     assert on["미정"][0] == {"owner": "none", "req": "1"}
 
 
-def test_search_form_carries_req(conn):
-    assert '<input type="hidden" name="req" value="1">' in _search_form(issues.render_issues_page(TOK, req_only=True))
-    assert 'name="req"' not in _search_form(issues.render_issues_page(TOK))
+def test_filter_field_keeps_req_in_the_address(conn):
+    """검색 폼은 도구줄 거르기 칸이 대신한다(이슈 #2344 판단 34) — 칸은 폼이 아니라 지금 주소의 `q` 만 바꾼다(issuefind.js
+    `withQ`). 그래서 요건 거르기(`req=1`)는 주소에 남은 채 몸통 조각을 받는다 — 몸통의 칩이 `req` 를 싣는다."""
+    html = issues.render_issues_page(TOK, req_only=True, q="x")
+    assert 'class="searchbar"' not in html and "data-wd-filter" in html
+    assert 'req=1' in issues.render_issues_page(TOK, req_only=True, q="x", frag=True)
 
 
 def test_archive_chip_clears_req(conn):
@@ -149,8 +152,12 @@ def test_req_list_keeps_requirement_that_starts_a_chain(conn):
     r = _new(conn, "사슬 시작 요건", is_req=1, state="done")   # 닫힌 시작점 + 열린 후속 = 접으면 후속이 대표
     tail = _new(conn, "후속 판", parent_id=r)
     html = issues.render_issues_page(TOK, req_only=True)
-    assert f'href="/issues/{r}"' in html
+    # 닫힌 요건은 「완료」 줄로 간다(완료 행은 싣지 않는다 — 이슈 #2344 판단 35) — 후속이 대표로 서지 않는다.
+    # 거르기가 끌기를 잠가 줄은 완료가 있을 때만 서고, 요건 거르기는 링크가 못 실어 수 없이 낱말만 낸다
+    assert '<span>완료 — 만든 순 「끝남」에서 만든 날로 묶어 본다</span>' in html and "완료 <b>" not in html
+    assert f'href="/issues/{r}"' not in html
     assert f"#{tail} 후속 판" not in html
+    assert f'href="/issues/{r}"' in issues.render_issues_page(TOK, req_only=True, state="done")
 
 
 def test_req_and_done_state_is_closed_requirements(conn):

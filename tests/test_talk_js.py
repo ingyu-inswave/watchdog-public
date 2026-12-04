@@ -504,10 +504,14 @@ def test_o_key_cycles_the_tool_view_and_is_listed():
     import keys_page
     src = ui.KEYS_JS
     assert "case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;" in src
-    assert "if(q('.sc.talk'))out.push(['o','도구 보기 바꾸기 — 묶음·줄마다·전부 펼침']);" in src
+    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — o 줄은 대화 면 뿌리가 있을 때만
+    import keytable
+    assert [r.when for r in keytable.ROWS if r.keys == ("o",)] == [".sc.talk"]
     assert "#sessionchat.talk" not in src
-    assert ("<kbd>o</kbd> 대화 면", "대화 면의 도구 보기를 묶음 → 줄마다 → 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만") \
-        in keys_page.FIXED
+    # 키 표 하나(#2345 판단 18) — 키 칸의 「대화 면」 꼬리는 줄의 자리(where)로 옮겼다
+    # 12항 1 — 글 속 화살표를 말로
+    assert any(k == "<kbd>o</kbd>" and d.endswith(" — 대화 면의 도구 보기를 묶음, 줄마다, 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만")
+               for k, d in keys_page.FIXED)
 
 
 def test_inner_fold_stays_open_when_its_line_is_replaced():
@@ -939,3 +943,28 @@ def test_tool_all_without_a_sid_or_flow_url_says_it_failed():
       o.flow = await one(undefined, '/issues/7/talk/state');
       return o;""", _PANE + _ALL)
     assert r == {"colon": [0, 1, False], "bare": [0, 1, False], "flow": [0, 1, False]}
+
+
+def _seams_flow():
+    """이음매 둘(지난 회차 `11112222` · 마지막 회차 `abcd1234`)과 줄 셋이 든 첫 조각"""
+    return ("""tflow('s1', ['a']).replace('<div class="sc-log" role="log">', '<div class="sc-log" role="log">'"""
+            """ + '<div class="seam" id="s-11112222" data-k="s:11112222" data-h="1" data-top="200"></div>'"""
+            """ + '<div class="ln" data-k="b" data-h="1"></div>'"""
+            """ + '<div class="seam" id="s-abcd1234" data-k="s:abcd1234" data-h="1" data-top="300"></div>')""")
+
+
+def test_hash_of_the_newest_session_opens_at_the_bottom():
+    """이슈 #2377 — 「지금」 화면·세션 링크·권한 알림은 지금 회차 해시(`#s-<sid8>`)를 싣는다. 그 이음매가 흐름의 마지막 회차면
+    회차 첫머리가 아니라 맨 아래에서 연다(첫머리에 서면 방금 일어난 줄이 화면 밖에 남는다)."""
+    r = _run("""var p = talkPane({win: {location: {hash: '#s-abcd1234'}, IntersectionObserver: FakeIO}}), w = p.w;
+      w.reply(w.lastLoad(), 200, """ + _seams_flow() + """); await flush();
+      return [p.body.scrollTop, p.body.scrollHeight - p.body.clientHeight];""", _PANE + _IO)
+    assert r[0] == r[1] and r[0] > 300               # 맨 아래(이음매 자리 300 이 아니다)
+
+
+def test_hash_of_an_older_session_still_lands_on_its_seam():
+    """이슈 #2377 이 남긴 갈래 — 지난 회차 해시는 그대로 그 회차 이음매로 간다(회차를 짚어 보는 링크다)."""
+    r = _run("""var p = talkPane({win: {location: {hash: '#s-11112222'}, IntersectionObserver: FakeIO}}), w = p.w;
+      w.reply(w.lastLoad(), 200, """ + _seams_flow() + """); await flush();
+      return p.body.scrollTop;""", _PANE + _IO)
+    assert r == 200

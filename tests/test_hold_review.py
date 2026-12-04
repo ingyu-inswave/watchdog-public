@@ -267,3 +267,12 @@ def test_waiting_pan_issue_is_not_reviewed(conn):
     conn.commit()
     ids = [row["id"] for row, _d, _t in hold_review.candidates(conn)]
     assert waiting not in ids and other in ids
+
+
+def test_bundled_push_carries_the_decisions_it_covers(conn):
+    """묶음 알림은 덮은 결정 번호를 판정 근거(`refs`)로 싣는다 — 해소된 알림 거두기가 읽는다(이슈 #2355)."""
+    _hold(conn, 40, "가")
+    _hold(conn, 50, "나")
+    sent = []
+    _, ids = hold_review.ask(emit_fn=lambda *a, **k: sent.append(k) or (True, ""))
+    assert sent[0]["refs"] == {"decisions": ids} and len(ids) == 2

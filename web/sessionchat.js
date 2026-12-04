@@ -546,7 +546,8 @@ function bind(root){
     return true;
   }
   /* 처음 자리(판단 30) — 돌아온 면(뒤로 가기·새로 고침)은 남긴 자리, 해시 `#s-<sid8>` 은 그 회차 이음매(첫 조각에 없으면
-     `from=s:<sid8>` 로 한 번 더 받고 거기로), 아니면 맨 아래 */
+     `from=s:<sid8>` 로 한 번 더 받고 거기로), 아니면 맨 아래. 해시가 흐름의 마지막 회차를 가리키면 맨 아래다(이슈 #2377) —
+     「지금」 화면·세션 링크·권한 알림이 지금 회차 해시를 싣는데, 그 이음매는 회차 첫머리라 방금 일어난 줄이 화면 밖에 남는다 */
   function place(){
     if (anchor) {
       var a = anchor; anchor = ''; placed = true;
@@ -555,13 +556,17 @@ function bind(root){
     }
     if (saved) { var st = saved; saved = null; placed = true; restore(st); return; }
     if (hashSid) {
-      if (toLine(seamOf(hashSid))) { placed = true; return; }
+      var sm = seamOf(hashSid);
+      if (sm && lastSeam() === sm) { placed = true; toEnd(); quiet(); return; }
+      if (toLine(sm)) { placed = true; return; }
       if (from !== 's:' + hashSid) { anchor = hashSid; from = 's:' + hashSid; stamp = ''; load(); return; }
     }
     placed = true;
     toEnd(); quiet();
   }
   function seamOf(s8){ return body.querySelector('[id="s-' + s8 + '"]') || byKey('s:' + s8); }
+  /* 흐름의 마지막 이음매(가장 최근 회차) — 없으면 null */
+  function lastSeam(){ var l = logEl(), all = l && l.querySelectorAll ? l.querySelectorAll('.seam') : []; return all.length ? all[all.length - 1] : null; }
   function revisit(){
     try { var n = win.performance.getEntriesByType('navigation')[0]; return n.type === 'back_forward' || n.type === 'reload'; }
     catch (x) { return false; }

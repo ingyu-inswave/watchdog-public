@@ -184,7 +184,7 @@ function boot(o){
                 close: function(){ this.open = false; }, open: false};
   var links = o.links || {};
   var doc = {
-    body: body, activeElement: null,
+    body: body, activeElement: null, documentElement: {classList: {add: function(){}, remove: function(){}}},
     contains: function(){ return true; },
     createElement: function(){ return dialog; },
     querySelectorAll: function(){ return []; },
@@ -197,7 +197,7 @@ function boot(o){
     addEventListener: function(t, f){ if (t === 'keydown') W.handlers.push(f); }
   };
   var loc = {href: 'https://h/wd/issues', origin: 'https://h', hash: '', pathname: '/wd/issues', search: ''};
-  var win = {WD_BASE: '/wd'};
+  var win = {WD_BASE: '/wd', addEventListener: function(){}};
   function FD(){ this.p = {}; }
   FD.prototype.append = function(k, v){ this.p[k] = v; };
   var nav = {sendBeacon: function(u, f){ W.sent.push([u, f.p.key, f.p.token]); return true; }};
@@ -225,8 +225,11 @@ def _node(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — keys.js 보내기 동작 검사를 건너뛴다")
-    with open(os.path.join(ROOT, "web", "keys.js"), encoding="utf-8") as f:
-        src = f.read()
+    # 키 층(#2345)은 키 바탕(kbdbase.js, window._kb0)이 먼저 서야 선다 — 셸 번들과 같은 차례로 앞에 붙인다.
+    src = ""
+    for name in ("kbdbase.js", "keys.js"):
+        with open(os.path.join(ROOT, "web", name), encoding="utf-8") as f:
+            src += f.read() + "\n"
     js = _HARNESS.replace("__SRC__", json.dumps(src)) + body
     p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
@@ -250,19 +253,19 @@ console.log(JSON.stringify({a: a, b: W.sent.slice(a.length)}));
     assert got["b"] == [["/wd/keys/used", "g:/issues", "tok"]]
 
 
-def test_js_help_key_counts_and_unbound_semicolon_r_digit_do_not():
+def test_js_help_semicolon_r_count_and_unanswered_digit_does_not():
     got = _node(r"""
 var W = boot();
 // `?` 가 띄운 겹침은 열린 동안 뒤 화면 키를 쉬게 한다 — 그래서 `?` 를 맨 뒤에 누른다
-var e1 = W.key(';'), e2 = W.key('r');   // 아직 키가 없다(#2345) — 막지 않았으니 세지 않는다
+var e1 = W.key(';'), e2 = W.key('r');   // 키 층(#2345)의 표지·글 칸 — switch 가 받아 막았으니 센다(글 칸이 없어 상태 줄만 떠도)
 var e3 = W.key('2');               // 결정 행이 없는 화면 — 답이 안 나갔으니 세지 않는다
-W.win._keyActs.used(';');          // 다른 자리가 처리한 키는 이 길로 센다
+W.win._keyActs.used(';');          // 같은 날 — 다른 자리가 이 길로 불러도 다시 안 보낸다
 W.key('?');
 W.win._keyActs.used('?');          // 같은 날 — 다시 안 보낸다
 console.log(JSON.stringify({sent: W.sent.map(function(s){ return s[1]; }),
                             seen: [e1.defaultPrevented, e2.defaultPrevented, e3.defaultPrevented]}));
 """)
-    assert got == {"sent": [";", "?"], "seen": [False, False, True]}
+    assert got == {"sent": [";", "r", "?"], "seen": [True, True, True]}
 
 
 def test_js_day_store_is_replaced_not_grown():

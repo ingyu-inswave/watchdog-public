@@ -53,7 +53,7 @@ def test_engine_api_and_pointer_events():
 
 def test_report_row_uses_engine_with_direction_marker_only():
     """리포트 행이 첫 사용처 — 서버 표식 `data-swipe-l` 만 읽는다. 옛 표식 `data-swipe="…"` 는 읽지도 쓰지도 않는다."""
-    assert "S.bind('.nx','.nx-row[data-swipe-l],.nx-row[data-swipe-r]'," in ui.NEXT_JS
+    assert "S.bind('.nw-todo','.rp-row[data-swipe-l],.rp-row[data-swipe-r]'," in ui.NEXT_JS   # 손댈 것 절(#2349)
     assert "row.getAttribute(dir==='l'?'data-swipe-l':'data-swipe-r')" in ui.NEXT_JS and "if(name==='seen')" in ui.NEXT_JS
     assert "cls:'go',run:function(){seen(f);}" in ui.NEXT_JS
     # 옛 엔진(터치 이벤트로 행을 끌던 ③-1)과 옛 표식 읽기는 남지 않는다
@@ -74,6 +74,11 @@ def test_swipe_js_loads_before_next_js():
             text = f.read()
         loads += text.count("{ui.NEXT_JS}</script>")
         paired += text.count("<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>")
+        # 지금 쪽(#2349 Task 8)은 엔진과 next.js 사이에 행·판(rowpanel)·결정 판(decpanel)이 선다 — 엔진이 여전히 먼저다.
+        # f-string 이 줄을 넘어 이어지는 자리(`"` 줄바꿈 들여쓰기 `f"`)는 한 글로 붙여 센다
+        joined = re.sub(r'"\s*\n\s*f"', "", text)
+        paired += joined.count("<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
+                               "<script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>")
     assert loads >= 2 and paired == loads
     h = now_view.render_page("T")
     assert h.index(ui.SWIPE_JS) < h.index(ui.NEXT_JS)
@@ -102,13 +107,13 @@ def test_engine_defer_api_and_leave_beacon():
     assert "setTimeout(function(){send(p,'timer');},T.undo)" in js
     assert "if(pend)send(pend,'now')" in js                         # Review Focus 2 — 앞 것은 둘째 밀기 순간 보낸다
     assert "if(pend&&toastEl&&toastEl===pend.el)send(pend,'now')" in js   # 다른 알림(봤음·요건 카드)이 토스트를 걷어도 보낸다
-    assert "navigator.sendBeacon(p.action,p.data)" in js
+    assert "navigator.sendBeacon(q.action,q.data)" in js and "p.posts.forEach(function(q){" in js   # 여러 POST(#2349)도 beacon 은 모두
     assert "addEventListener('visibilitychange'" in js and "addEventListener('pagehide',leave)" in js
     assert "new URLSearchParams(new FormData(form))" in js and "redirect:'follow'" in js
     assert "'보내지 못했다 — 행을 되살렸다'" in js and "'서버가 받지 않았다 — 행을 되살렸다'" in js
     # 성공 = PRG 리다이렉트가 민 그 화면(경로)으로 돌아왔다(이어 실행 거절도 302 다 — 아래 서버 대조 시험)
     assert "home(new URL(r.url,location.href).pathname)===home(location.pathname)" in js and "if(!r.redirected)return false;" in js
-    assert "if(!backHere(r)){fail(p,'서버가 받지 않았다 — 행을 되살렸다');return;}" in js
+    assert "if(!backHere(r)){fail(p,k,k?PART:'서버가 받지 않았다 — 행을 되살렸다');return;}" in js
     assert "look=" not in js.split("var pend=null;")[1]                   # 거절 표시 글자에 기대지 않는다
     # beacon 으로 보낸 뒤 되돌리기 토스트를 남기지 않는다(돌아와 누른 되돌리기가 아무것도 안 하는 거짓말)
     assert "if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');" in js
@@ -133,7 +138,7 @@ def test_next_js_uses_engine_toast_and_defers_stall_actions():
     js = ui.NEXT_JS
     assert "var toast=S.toast" in js and "window.nxToast=toast" in js
     assert "function toast(" not in js                              # 토스트는 엔진 한 곳
-    assert "S.bind('.nx','.nx-row[data-swipe-l],.nx-row[data-swipe-r]'," in js
+    assert "S.bind('.nw-todo','.rp-row[data-swipe-l],.rp-row[data-swipe-r]'," in js
     for name in ("resume:", "park:", "archive:"):
         assert name in js, name
     assert "S.defer(f," in js
@@ -143,14 +148,16 @@ def test_next_js_uses_engine_toast_and_defers_stall_actions():
 
 
 def test_now_page_has_hidden_recent_row_under_next_card():
-    """「지금」 다음 할 일 카드(조각 `.nx`) 바로 아래, 돌고 있음 조각 앞에 「방금 처리」 자리 — 조각 밖이라 다시 받아도 산다."""
+    """「지금」 손댈 것 자리 바로 아래, 돌고 있음 조각 앞에 「방금 처리」 자리 — 조각 밖이라 다시 받아도 산다."""
     h = now_view.render_page("T")
     i_nx, i_cards = h.index('data-frag="/now/next"'), h.index('data-frag="/now/cards"')
     i_rc = h.index('class="dlg-recent"')
     assert i_nx < i_rc < i_cards
     tag = h[h.rindex("<", 0, i_rc):h.index(">", i_rc)]
     assert " hidden" in tag and 'data-issues="/issues/"' in tag
-    assert delegate_view.recent_slot("/") in h                      # 맡길 거리와 같은 글(두 자리가 어긋나지 않게)
+    # 맡길 거리와 같은 글에 지금 자리 표식(`data-rp="1"`, #2349) 하나를 더했다 — 두 자리가 어긋나지 않게
+    assert delegate_view.recent_slot("/").replace(' aria-live', ' data-rp="1" aria-live') in h
+    assert "data-rp" not in delegate_view.recent_slot(delegate_view.PATH)        # 맡길 거리 자리는 단추 줄 그대로
 
 
 def test_recent_row_css_and_number_pulse():
@@ -230,13 +237,15 @@ def test_recent_done_is_one_shared_script_loaded_first():
     for needle in ("KEY='dlg-recent'", "window.esqRecent={add:add,draw:draw}", "'/unarchive'", "'/talk'",
                    "l.slice(0,5)", "form input[name=token]", ".dlg-recent form[data-at]"):
         assert needle in js, needle
+    assert "window.esqRecent.add(iid,kind,extra)" in ui.NEXT_JS          # 셋째 인자(봤음의 prev — #2349)
+    assert "window.esqRecent.add(iid,kind)" in ui.DELEGATE_JS
     for other in (ui.NEXT_JS, ui.DELEGATE_JS):
-        assert "window.esqRecent.add(iid,kind)" in other
         assert "dlg-recent'" not in other and "sessionStorage" not in other.split("function recentAdd")[1][:200]
         assert "function drawRecent" not in other and "/unarchive" not in other
     assert "dlg-recent" not in ui.SWIPE_JS and "esqRecent" not in ui.SWIPE_JS      # 엔진은 이슈 뜻을 모른다
     h = now_view.render_page("T")
-    assert f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>" in h
+    assert (f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
+            f"<script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>") in h
 
 
 def test_sheet_exports_detail_api_without_touching_the_menu_sheet():
@@ -256,7 +265,7 @@ def test_engine_tap_and_long_press_open_the_detail_sheet():
     js = ui.SWIPE_JS
     assert "detail:detail" in js and "T.hold" in js and "esqSheet" in js
     assert "'a,button,form,summary,input,select,textarea,label,details'" in js   # 탭은 단추·링크·폼·summary 밖에서만
-    assert "S.detail('.nx','.nx-row'," in ui.NEXT_JS and "S.detail('.nw-c','.nw-row'," in ui.NEXT_JS
+    assert "S.detail(" not in ui.NEXT_JS          # 지금 손댈 것 행도 공용 행 → 판 부품이 건다(#2349) — 옛 `.nx`·`.nw-c` 두 줄은 없다
     # 맡길 거리·할 일·비서 행은 공용 행 → 판 부품(이슈 #2308)이 한 번에 알린다 — 주 동작은 맨 아래 채운 단추, 나머지는 글 줄
     assert ("S.detail('body','.rp-row',{title:'.rp-t',meta:'.rp-tail',extra:'.rp-info',acts:'',menu:UNITS,"
             "\n                                            primary:'[data-rp-primary]',lines:true,") in ui.ROWPANEL_JS
@@ -282,10 +291,10 @@ def test_detail_sheet_only_on_the_now_page_and_rows_do_one_thing():
     메뉴 시트를 열 때 남은 상세 상태를 지운다."""
     js = ui.NEXT_JS
     assert "var NOW_PAGE=!!document.querySelector('[data-own-ptr]');" in js
-    assert "if(NOW_PAGE)S.detail('.nx','.nx-row'," in js and "if(NOW_PAGE)S.detail('.nw-c','.nw-row'," in js
+    assert "S.detail(" not in js                  # 행 → 판 부품(web/rowpanel.js)이 `.rp-row` 전부에 건다(#2349)
     assert "if(NOW_PAGE)S.hint(" in js
-    assert js.count("S.detail(") == js.count("if(NOW_PAGE)S.detail(")
-    assert "if(window.esqSwipe&&esqSwipe.phone()&&window.esqSheet)return;" in ui.NOW_JS
+    # 돌고 있음 행도 공용 행 → 판이라(#2349 Task 7·8) now.js 의 ⋯ 메뉴 펼침은 지웠다 — 행 탭이 두 일을 할 자리가 없다
+    assert ".nw-row" not in ui.NOW_JS and "details.rowmenu" not in ui.NOW_JS
     assert ui.SHEET_JS.count("det = null; hold = null;") >= 2
     import issues
     assert "data-own-ptr" not in issues.__dict__.get("__file__", "") and "data-own-ptr" not in open(issues.__file__, encoding="utf-8").read()
@@ -325,7 +334,7 @@ def test_pending_action_is_sent_before_our_own_navigation():
     있을 때 보내고, fetch 길(타이머·바로)은 문서가 살아 있을 때만 타므로 keepalive 를 달지 않는다(재리뷰 Important — keepalive
     리다이렉트를 끝까지 도는 시험이 없고 Playwright 가로채기에선 promise 가 안 끝났다)."""
     js = ui.SWIPE_JS
-    assert "body:p.data,redirect:'follow'}).then(" in js and "redirect:'follow',keepalive" not in js
+    assert "body:q.data,redirect:'follow'}).then(" in js and "redirect:'follow',keepalive" not in js
     assert "setTimeout(function(){leave();location.assign(p.href);},dur());" in js
     assert "window.addEventListener('click',function(e){\n    if(!pend||e.defaultPrevented" in js
     assert "if(leaves(e.target.closest('a[href]'),e))leave();" in js
@@ -364,3 +373,49 @@ def test_rows_leave_pinch_and_zoomed_pan_to_the_browser():
     assert "touch-action:pan-y}\n.nx-row[hidden]" not in css
     nx = [r for r in css.split("}") if r.split("{")[0].strip() == ".nx-row"]
     assert nx and all("touch-action" not in r for r in nx), nx
+
+
+# ── 결정 판 92%·넘김 멈춤·여러 POST 유예·남은 초 토스트·뒤로 가기(이슈 #2349 Task 2) ─────────────────────
+
+def test_detail_sheet_full_from_row_mark():
+    js = ui.SWIPE_JS
+    assert "full:!!(d.c.full&&row.matches(d.c.full))" in js                       # 표식 행은 92% 로 연다
+    assert "'.sheet [data-dirty]'" in js                                           # 고른 것을 바꿨으면 시트 안 넘김 없음
+    assert "S.close('act')" in js                                                  # 동작 때문에 닫혔다고 시트에 알린다
+
+
+def test_defer_posts_and_countdown():
+    js = ui.SWIPE_JS
+    assert "o.posts||[{action:form.action" in js and "p.posts" in js
+    assert "'{s}'" in js or "/\\{s\\}/" in js
+    assert "250" in js
+
+
+def test_sheet_back_button_closes_detail():
+    js = ui.SHEET_JS
+    assert "history.pushState({esqSheet:1}" in js and "'popstate'" in js
+    assert "how==='act'" in js and "stale" in js
+    assert re.search(r"function swapDetail\(html, ?opts\)", js)
+
+
+def test_sheet_swap_detail_drops_full_for_plain_detail():
+    """리뷰 Minor — 넘김으로 바꿔 낀 상세가 92% 행(결정)이 아니면 `full` 을 뗀다(결정 → 보통 행으로 넘겨도 92% 로 남던 것)."""
+    js = ui.SHEET_JS
+    body = js[js.index("function swapDetail("):js.index("window.addEventListener('popstate'")]
+    assert "if (f) sheet.classList.add('full'); else if (rowFull) sheet.classList.remove('full');" in body
+    assert "rowFull = f;" in body
+    # 재리뷰 — 사람이 끌어 올린 92%(행 표식 없이 켠 full)는 넘겨도 남는다: openDetail 이 행 표식 여부를 기억한다
+    assert "sheet.classList.toggle('full', !!opts.full); rowFull = !!opts.full;" in js
+    assert "sheet.classList.toggle('full'" not in body
+
+
+def test_next_js_targets_the_now_todo_section():
+    """#2349 Task 6 — 지금 선택자는 손댈 것 절(`.nw-todo`)의 공용 행. 더 보기·봤음·밀기·힌트·다시 받기가 새 꼴을 걷고, 이슈 상세
+    머리 한 줄(`.nx-line`)의 봤음 처리는 그대로다."""
+    js = ui.NEXT_JS
+    for needle in ("S.bind('.nw-todo'", '.rp-row[data-swipe-l="seen"]', "window.nxRefetch=refetch",
+                   "'.nw-todo [data-more]'", ".rp-row[data-kind=\"'+k+'\"][hidden]", "form.closest('.rp-row')",
+                   "recentAdd(iid,'seen',{prev:prev})", "document.querySelector('.nw-todo[data-src]')",
+                   "form.closest('.nw-todo')||form.closest('.nx-line')", "matches('form[data-seen]')"):
+        assert needle in js, needle
+    assert "S.detail('.nx'" not in js and ".nx-row" not in js and "'.nx'" not in js

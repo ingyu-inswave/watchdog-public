@@ -1,9 +1,10 @@
-"""다음 할 일 그림(이슈 #1327, 시안 `specs/2026-10-27-next-action-mockups/`) — 「지금」의 다음 할 일 카드 조각과 이슈
-상세 머리 한 줄. 판정은 `next_action.decide` 가 했다. 여기는 그리기만 한다.
+"""다음 할 일 그림(이슈 #1327, 시안 `specs/2026-10-27-next-action-mockups/`) — 「지금」 손댈 것 조각의 입구와 이슈
+상세 머리 한 줄, 알림함 묶음 머리 행(`row_html`). 판정은 `next_action.decide` 가 했다. 여기는 그리기만 한다.
 
-- 「지금」 행의 단추는 모두 테두리 단추다(결정 11) — 채운 단추는 머리 한 줄의 동작과 빈 상태의 「맡길 거리 고르기」뿐.
+- 「지금」 손댈 것 절은 #2349 부터 `now_list` 가 그린다 — 이 모듈은 조각 입구(`render_fragment`)와 단추 조각(`_post`·
+  `_stall_main`·`retry_confirm` 등)을 빌려준다. 옛 다음 할 일 카드(`render_card`)는 지웠다.
 - 아이콘 하나는 뜻 하나(아이콘 표). 이름은 `ui.icon("이름")` 글자 그대로 써야 `icon_scan` 이 줍는다.
-- 카드는 조각 하나(`/now/next`)가 통째로 그린다(B10). 세션 목록을 모르면 답 기다림·멈춤은 「세는 중」이고 조각에
+- 조각은 하나(`/now/next`)가 통째로 그린다(B10). 세션 목록을 모르면 답 기다림·멈춤은 「세는 중」이고 조각에
   `data-refetch` 가 붙는다(4·8·16·32초). 읽기가 실패하면 마지막으로 읽은 값을 경고 띠와 함께 그대로 둔다(결정 34)."""
 import datetime as dt
 import json
@@ -13,7 +14,6 @@ import time
 
 import config
 import defaults
-import delegate_view
 import flow
 import gatelog
 import issues
@@ -28,7 +28,7 @@ PATH = "/now/next"
 LINE_ACTION = "todoline"            # 이슈 상세 머리 한 줄 조각 `/issues/<id>/todoline`(B12)
 SEEN_ACTION = "seen"                # 「봤음」 POST `/issues/<id>/seen`(결정 28)
 LAST_TTL_S = 15 * 60                # 읽기 실패 때 다시 내는 마지막 값의 수명 — 그보다 낡은 값은 「못 읽었다」만
-_LAST = {}                          # 보는 사람 → (monotonic, card 재료) — 읽기 실패 띠가 다시 그린다(결정 34)
+_LAST = {}                          # 보는 사람 → (monotonic, now_list.gather 재료) — 읽기 실패 띠가 다시 그린다(결정 34)
 _ASK_COUNT = {}                     # 보는 사람 → (monotonic, 답 기다림 행 수) — 신호 띠 「결정」 칸(결정 27)
 ASK_COUNT_TTL_S = 120
 
@@ -270,59 +270,13 @@ def row_html(d, *, token, ttyd_base="", hidden=False, back=flow.NOW_BACK):
             f'<div class="nx-a">{main}{sec}{menu}</div></div>')
 
 
-def _summary(counts):
-    out = []
-    for k in na.ORDER:
-        n = counts.get(k)
-        lit = bool(n)
-        ic = _ic(k, lit=lit or n is None)
-        num = "세는 중" if n is None else str(n)
-        out.append(f'<li class="{"" if lit or n is None else "zero"}">{ic}{ui.esc(na.NAMES[k])} '
-                   f'<b class="num">{ui.esc(num)}</b></li>')
-    return '<ul class="nx-sum" aria-label="갈래별 수">' + "".join(out) + "</ul>"
-
-
-def _stale_band(at, err):
+def _stale_band(at, err, *, again="지금 다시 읽기"):
     locked = "locked" in (err or "").lower()
     head = "관제소 DB 가 잠깐 잠겨 다음 할 일을 새로 읽지 못했다." if locked else "다음 할 일을 새로 읽지 못했다."
     when = f" 아래는 {at.strftime('%H:%M')} 에 읽은 값이다 — 몇 초 뒤 다시 읽는다." if at is not None else " 몇 초 뒤 다시 읽는다."
     return (f'<div class="nx-stale" role="alert"><span class="nx-ic k-fail">{ui.icon("warning")}</span><p>'
-            f'{ui.esc(head + when)} <a href="{ui.addr("/")}">지금 다시 읽기</a> '
+            f'{ui.esc(head + when)} <a href="{ui.addr("/")}">{ui.esc(again)}</a> '
             f'<span class="meta" title="{ui.esc(err or "")}">(자세히)</span></p></div>')
-
-
-def render_card(c, *, token, ttyd_base="", stale_err=None):
-    """다음 할 일 조각 — 뿌리 `<div class="nx">`. c: `next_action.card` 결과."""
-    sess = c.get("sess") or "ok"
-    pending = sess == "pending"
-    refetch = f' data-refetch="{ui.addr(PATH)}"' if (pending or stale_err is not None) else ""
-    at = c.get("at")
-    stamp = f'<span class="meta nx-at">{at.strftime("%H:%M")} 기준</span>' if at is not None else ""
-    head = f'<div class="card-head"><span class="card-title">다음 할 일</span>{stamp}</div>'
-    rows, counts = c["rows"], c["counts"]
-    total = sum(len(rows[k]) for k in na.ORDER)
-    if not total and sess == "ok" and stale_err is None:
-        body = ('<div class="nx-empty"><p>지금 손댈 것이 없다 — 답할 물음, 실패한 머지, 멈춘 일, 막힌 계정, 안 본 리포트 '
-                '모두 없다.</p>'
-                + _link(delegate_view.PATH, "맡길 거리 고르기", ui.icon("outbox"), "맡길 거리 화면에서 세션에 맡길 일을 고른다",
-                        filled=True) + '</div>')
-        return f'<div class="nx" data-src="{ui.addr(PATH)}"{refetch}><div class="card nx-card" id="next">{head}{body}</div></div>'
-    body = _stale_band(at, stale_err) if stale_err is not None else ""
-    body += f'<div class="nx-head">{_summary(counts)}</div>'
-    if pending:
-        body += ('<div class="nx-wait meta" data-giveup="세션 상태를 못 읽었다 — 답 기다림·멈춤은 지금 모른다">'
-                 '세션 상태를 모으는 중 — 답 기다림·멈춤은 몇 초 뒤 이 자리에 선다</div>')
-    elif sess == "failed":
-        body += (f'<div class="nx-wait meta">세션 상태를 못 읽었다 — 답 기다림·멈춤은 지금 모른다 · '
-                 f'<a href="{ui.addr("/")}">새로고침</a></div>')
-    for k in na.ORDER:
-        lst = rows[k]
-        body += "".join(row_html(d, token=token, ttyd_base=ttyd_base, hidden=i >= na.PER_KIND)
-                        for i, d in enumerate(lst))
-        if len(lst) > na.PER_KIND:
-            body += (f'<div class="nx-more"><button type="button" class="btn sm ghost nx-b sec" data-more="{k}" '
-                     f'aria-expanded="false">{ui.esc(na.NAMES[k])} {len(lst) - na.PER_KIND}건 더 보기</button></div>')
-    return f'<div class="nx" data-src="{ui.addr(PATH)}"{refetch}><div class="card nx-card" id="next">{head}{body}</div></div>'
 
 
 def flow_viewer():
@@ -342,27 +296,29 @@ def last_ask_count(viewer=None):
     return got[1]
 
 
-def render_fragment(token, *, ttyd_base="", now=None):
-    """`GET /now/next` — 연결을 열어 모으고 그린다. 읽기가 실패하면 그 사람의 마지막 값을 경고 띠와 다시 낸다."""
+def render_fragment(token, *, ttyd_base="", now=None, snap=None):
+    """`GET /now/next` — 「지금」 손댈 것 절(이슈 #2349, `now_list`). 연결을 열어 모으고 그린다. 읽기가 실패하면 그 사람의
+    마지막 값을 경고 띠와 다시 낸다. snap: 감시 스냅숏(경고 갈래 재료 — 콘솔이 넘긴다)."""
+    import now_list     # 함수 안 — now_list 가 이 모듈의 단추 조각을 import 한다(R3)
     kw = flow_viewer()
     viewer = kw.get("viewer")
     try:
         conn = tracker.connect()
         try:
-            c = na.card(na.collect(conn, now=now, **kw))
+            m = now_list.gather(conn, now=now, snap=snap, **kw)
         finally:
             conn.close()
-    except Exception as e:                                  # noqa: BLE001 — 카드 뿌리는 선다
+    except Exception as e:                                  # noqa: BLE001 — 절 뿌리는 선다
         err = f"{type(e).__name__}: {e}"
         last = _LAST.get(viewer)
         if last is not None and time.monotonic() - last[0] <= LAST_TTL_S:
-            return render_card(last[1], token=token, ttyd_base=ttyd_base, stale_err=err)
-        why = "관제소 DB 가 잠깐 잠겼다" if isinstance(e, sqlite3.OperationalError) else "다음 할 일을 모으다 실패했다"
-        return (f'<div class="nx" data-src="{ui.addr(PATH)}" data-refetch="{ui.addr(PATH)}">'
-                + ui.alert("다음 할 일을 읽지 못했다", err, why + " — 몇 초 뒤 다시 읽는다") + "</div>")
-    _LAST[viewer] = (time.monotonic(), c)
-    remember_ask_count(viewer, na.ask_count_known(c))
-    return render_card(c, token=token, ttyd_base=ttyd_base)
+            return now_list.render(last[1], token=token, ttyd_base=ttyd_base, stale_err=err)
+        why = "관제소 DB 가 잠깐 잠겼다" if isinstance(e, sqlite3.OperationalError) else "손댈 것을 모으다 실패했다"
+        return (f'<div class="nw-todo" data-src="{ui.addr(PATH)}" data-refetch="{ui.addr(PATH)}">'
+                + ui.alert("손댈 것을 읽지 못했다", err, why + " — 몇 초 뒤 다시 읽는다") + "</div>")
+    _LAST[viewer] = (time.monotonic(), m)
+    remember_ask_count(viewer, na.ask_count_known(m["card"]))
+    return now_list.render(m, token=token, ttyd_base=ttyd_base)
 
 
 # ── 이슈 상세 머리 한 줄 ─────────────────────────────────────────────────────
@@ -871,7 +827,7 @@ def _fail_row(ctx):
     verb = "띄우기를 확정하지 못했다" if f["maybe"] else "띄우지 못했다"
     html = ui.esc(f'{_hm(f["at"])} {verb} — {f["text"]}')
     if f["maybe"]:
-        html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions")}">세션 목록</a>에서 먼저 본다')
+        html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>에서 먼저 본다')
     elif f["text"].startswith(issues.NO_PLACE_REASON):
         # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)이 말하던 고칠 자리를 잇는다. 팀 모드는 `/setup` 링크,
         # 개인 모드는 그 화면이 없어 저장소 등록 안내 글이다

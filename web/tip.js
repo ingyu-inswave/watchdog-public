@@ -35,11 +35,64 @@ function hide(){
   if(timer){clearTimeout(timer);timer=null}
   if(cur){cur.classList.remove('tipon');cur=null}
 }
+/* 툴팁 끝 키(#2345 판단 14·45, 갈림길 3) — 키가 있는 요소(keys.js 의 keyFor: 화면이 단 data-kbd, 없으면 키 표 acts)는 가상 요소
+   대신 .tipbox 하나(role=tooltip)에 「글 + 글쇠 상자」로 띄운다 — ::after 는 글 일부만 상자로 쌀 수 없다. 그 요소는 .tipk 로
+   ::after 를 끄고, aria-keyshortcuts 를(없을 때만) 단다. 글은 data-tip, 없으면 aria-label(「이걸로 답」), 그것도 없으면 보이는
+   글(레일 칸). 키 층(window._keyActs)이 없으면 — 단축키 끔 — 지금 길 그대로다. 마우스·키보드 포커스에만: pointer:coarse
+   (폰 길게 누르기)에는 키를 싣지 않는다(판단 29). 자리는 place 와 같은 가장자리 규칙(EDGE), 레일 칸은 오른쪽. */
+var box=null,kcur=null;
+function keyOf(el){
+  var ka=window._keyActs;
+  if(!ka||!ka.keyFor||!el||el.nodeType!==1)return null;
+  if(window.matchMedia&&matchMedia('(pointer:coarse)').matches)return null;
+  var k=ka.keyFor(el);
+  return k&&(k.key||k.note)?k:null;
+}
+/* 가장 가까운 툴팁 주인 — 키가 있으면 그 요소, data-tip 만 있으면 null(지금 길) */
+function keyedFrom(x){
+  if(!window._keyActs)return null;
+  for(;x&&x.nodeType===1&&x!==document.body;x=x.parentElement){
+    if(keyOf(x))return x;
+    if(x.hasAttribute('data-tip'))return null;
+  }
+  return null;
+}
+function esc(t){return String(t).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+function ariaKeys(k){return k==='← →'?'ArrowLeft ArrowRight':k==='Ctrl Enter'?'Control+Enter':k==='Esc'?'Escape':k;}
+function showKey(el){
+  var k=keyOf(el);if(!k)return;
+  if(!box){box=document.createElement('div');box.className='tipbox';box.setAttribute('role','tooltip');box.hidden=true;
+    document.body.appendChild(box);}
+  el.classList.add('tipk');
+  if(k.key&&!el.hasAttribute('aria-keyshortcuts'))el.setAttribute('aria-keyshortcuts',ariaKeys(k.key));
+  var name=window._keyActs.keyName?window._keyActs.keyName(el,false):(el.getAttribute('data-tip')||el.getAttribute('aria-label')||'');
+  box.innerHTML='<span>'+esc(name)+(k.note?' — '+esc(k.note):'')+'</span>'+
+    (k.key?'<span>'+k.key.split(' ').map(function(x){return '<kbd>'+esc(x)+'</kbd>';}).join('')+'</span>':'');
+  box.hidden=false;kcur=el;
+  var r=el.getBoundingClientRect(),w=box.offsetWidth,h=box.offsetHeight,x,y,b;
+  if(el.closest('aside.drawer')){
+    x=r.right+8;y=r.top+r.height/2-h/2;b=[EDGE,document.documentElement.clientWidth-EDGE];
+  }else{
+    var down=el.classList.contains('tipdown');
+    x=r.left+r.width/2-w/2;y=down?r.bottom+8:r.top-h-8;
+    if(!down&&y<EDGE)y=r.bottom+8;
+    b=bounds(el);
+  }
+  if(x+w>b[1])x=b[1]-w;
+  if(x<b[0])x=b[0];
+  y=Math.max(EDGE,Math.min(window.innerHeight-h-EDGE,y));
+  box.style.left=Math.round(x)+'px';box.style.top=Math.round(y)+'px';
+}
+function hideKey(){
+  if(box)box.hidden=true;
+  kcur=null;
+}
 document.addEventListener('pointerdown',function(e){
-  hide();eat=false;
+  hide();hideKey();eat=false;
   if(e.pointerType==='mouse')return;
   var el=e.target.closest&&e.target.closest('[data-tip]');
   if(!el)return;
+  el.classList.remove('tipk');     /* 길게 누르기는 키 없는 지금 상자(::after)로 — 마우스로 한 번 올렸던 요소여도 */
   sx=e.clientX;sy=e.clientY;
   timer=setTimeout(function(){
     timer=null;cur=el;eat=true;place(el);el.classList.add('tipon');
@@ -55,7 +108,7 @@ document.addEventListener('pointerup',function(){
   if(cur)setTimeout(hide,1600);
 },true);
 document.addEventListener('pointercancel',hide,true);
-document.addEventListener('scroll',hide,true);
+document.addEventListener('scroll',function(){hide();hideKey();},true);
 document.addEventListener('click',function(e){
   if(!eat)return;
   eat=false;e.preventDefault();e.stopPropagation();
@@ -70,15 +123,30 @@ function tipTargets(a){
 }
 /* 호버와 포커스는 CSS 가 띄운다 — 그 직전 이벤트에서 자리만 잡는다 */
 document.addEventListener('mouseover',function(e){
+  var k=keyedFrom(e.target);
+  if(k===kcur&&k)return;
+  if(kcur)hideKey();
+  if(k){showKey(k);return;}
   var el=e.target.closest&&e.target.closest('[data-tip]');
   if(el&&!(e.relatedTarget&&el.contains(e.relatedTarget)))place(el);
 },true);
+document.addEventListener('mouseout',function(e){if(kcur&&!e.relatedTarget)hideKey();},true);
 document.addEventListener('focusin',function(e){tipTargets(e.target).forEach(place);});
+/* 키보드 포커스(:focus-visible)면 키 있는 툴팁도 — 편집 토글 체크박스는 짝 라벨의 것(tipTargets) */
+document.addEventListener('focusin',function(e){
+  var t=e.target,fv=false;
+  try{fv=t.matches(':focus-visible');}catch(_){}
+  if(!fv)return;
+  var cs=[t].concat(tipTargets(t));
+  for(var i=0;i<cs.length;i++)if(keyOf(cs[i])){showKey(cs[i]);return;}
+});
 document.addEventListener('keydown',function(e){
   if(e.key!=='Escape')return;
+  hideKey();
   tipTargets(document.activeElement).forEach(function(el){el.classList.add('tipoff');});
 });
 document.addEventListener('focusout',function(e){
   tipTargets(e.target).forEach(function(el){el.classList.remove('tipoff');});
+  if(kcur)hideKey();
 });
 })();

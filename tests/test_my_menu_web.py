@@ -176,4 +176,6 @@ def test_drawer_renders_what_the_mine_sheet_reads(mine, monkeypatch):
     # 끝 줄은 마지막 화면 줄이다 — 바로가기 절이 없는 설치에서는 끝 줄 바로 앞 절이 마지막 묶음이라, 시트가 끝 줄을
     # 묶음 칸에서 걸러야 한다(readTeamMenu 의 MINE 갈래)
     i_edit = next(i for i, (_t, a, _x) in enumerate(kids) if a.get("data-edit") == "1")
-    assert not [a for t, a, _x in kids[i_edit + 1:] if t == "a" and a.get("href", "").startswith("/")]
+    # 화면 줄(a.ditem)만 센다 — 그 뒤 레일 바닥 줄(`a.drfoot`, #2345 판단 20)은 시트가 안 읽는 화면 칸 밖이다.
+    assert not [a for t, a, _x in kids[i_edit + 1:]
+                if t == "a" and "ditem" in _cls(a) and a.get("href", "").startswith("/")]

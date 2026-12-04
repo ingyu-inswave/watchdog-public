@@ -82,3 +82,47 @@ def test_send_note_without_server_is_false(monkeypatch, capsys):
     monkeypatch.setattr(pub, "NTFY_BASE", "http://192.0.2.7:1")
     assert pub.send_note({"title": "t", "body": "b"}) is True
     assert called == ["http://192.0.2.7:1"]
+
+
+# ── 거두기(이슈 #2354) — `PUT <서버>/<토픽>/<표지>/clear` ─────────────────────────────
+
+class _Status:
+    def __init__(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_clear_puts_to_topic_sequence_clear(monkeypatch):
+    import urllib.request
+    pub = _fresh_publish()
+    seen = []
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, **k: seen.append((req.get_method(), req.full_url, k.get("timeout"))) or _Status(200))
+    assert pub.clear("n14231", ntfy_base="http://192.0.2.7:1/") is True
+    assert seen == [("PUT", "http://192.0.2.7:1/claude-watch/n14231/clear", 5)]
+
+
+def test_clear_is_false_unless_200_and_on_error(monkeypatch):
+    import urllib.request
+    pub = _fresh_publish()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, **k: _Status(404))
+    assert pub.clear("n1", ntfy_base="http://192.0.2.7:1") is False
+
+    def boom(req, **k):
+        raise OSError("닿지 않음")
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert pub.clear("n1", ntfy_base="http://192.0.2.7:1") is False
+
+
+def test_clear_without_server_does_not_call(monkeypatch):
+    import urllib.request
+    pub = _fresh_publish()
+    called = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(pub, "NTFY_BASE", "")
+    assert pub.clear("n1") is False and called == []

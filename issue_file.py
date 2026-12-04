@@ -251,74 +251,61 @@ def handle_upload(iid, form_fields, form_files):
 
     기술지원 이슈(태그 `기술지원`, 이슈 #2022)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
     파일들을 그 이슈의 산 세션에 넘긴다(`sessionchat.forward` — 이름·경로·설명). 넘기기 실패는 저장을 막지 않는다."""
-    if not form_files:
+    kind, got = _upload(iid, form_fields, form_files)
+    if kind == "none":
         return 200, ui.page(
             "이슈", ui.alert("올릴 파일이 없다", "파일을 고르고 다시 눌러라.")
             + _back(iid), active="/issues"), ""
+    if kind == "db":
+        return 200, ui.page(
+            "이슈", ui.alert("저장하지 못했다", got,
+                           "다시 시도해라 — 아무것도 바뀌지 않았다.")
+            + _back(iid), active="/issues"), ""
+    if kind == "missing":
+        return 404, ui.page("이슈", ui.empty("없는 이슈다"),
+                            active="/issues"), ""
+    if all(ok for _n, ok, _why in got):
+        return 200, "", f"/issues/{int(iid)}"
+    return 200, _result_page(iid, got), ""
+
+
+def handle_upload_json(iid, form_fields, form_files):
+    """POST /issues/<id>/file 에 `fmt=json` 이 실린 제출 → (code, 답 사전). 새 이슈 판의 「다시 올리기」(이슈 #2344 판 3,
+    r1 점검 문항 7)가 판이 들고 있던 실패 파일만 다시 보낸다 — 화면은 HTML 결과 쪽이 아니라 파일마다의 성패가 필요하다.
+    답은 `{ok, uploaded:[이름], failed:[{name, why}]}` 이고 `ok` 는 모두 올랐나다. 저장 규칙은 HTML 길과 같은
+    `store_files` 다(종전 HTML·302 길은 그대로)."""
+    kind, got = _upload(iid, form_fields, form_files)
+    if kind == "none":
+        return 400, {"ok": False, "uploaded": [], "failed": [], "why": "올릴 파일이 없다"}
+    if kind == "db":
+        return 500, {"ok": False, "uploaded": [], "failed": [], "why": f"저장하지 못했다 — {got}"}
+    if kind == "missing":
+        return 404, {"ok": False, "uploaded": [], "failed": [], "why": "없는 이슈다"}
+    return 200, upload_answer(got)
+
+
+def upload_answer(results):
+    """`store_files` 의 results → `{ok, uploaded, failed}`(JSON 답 칸)."""
+    return {"ok": all(ok for _n, ok, _w in results),
+            "uploaded": [n for n, ok, _w in results if ok],
+            "failed": [{"name": n, "why": w} for n, ok, w in results if not ok]}
+
+
+def _upload(iid, form_fields, form_files):
+    """첨부 카드 제출 한 건의 알맹이 → (갈래, 값). 갈래 `none`(파일 없음)·`db`(연결 실패, 값은 사유)·`missing`(없는 이슈)·
+    `ok`(값은 `store_files` 의 results). HTML 길(`handle_upload`)과 JSON 길(`handle_upload_json`)이 같이 부른다."""
+    if not form_files:
+        return "none", None
     evidence = (form_fields.get("evidence") or [""])[0] == "1"
     notes = upload_notes(form_fields, len(form_files))
     try:
         conn = tracker.connect()
     except sqlite3.Error as e:
-        return 200, ui.page(
-            "이슈", ui.alert("저장하지 못했다", str(e) or e.__class__.__name__,
-                           "다시 시도해라 — 아무것도 바뀌지 않았다.")
-            + _back(iid), active="/issues"), ""
-    results, total, saved = [], 0, []
+        return "db", str(e) or e.__class__.__name__
     try:
         if tracker.get(conn, iid) is None:
-            return 404, ui.page("이슈", ui.empty("없는 이슈다"),
-                                active="/issues"), ""
-        # 개수 상한은 **저장한 수**로 센다(독립 리뷰 Minor). 원본 part 인덱스로
-        # 세면 빈 파일 5개 + 정상 20개를 한 번에 올렸을 때 실제 저장은 15건인데
-        # 뒤 5건이 "한 번에 20개까지" 로 거절돼, 화면 문구가 실제로 일어난 일을
-        # 안 말한다. 막으려던 것(요청 스레드에서 도는 INSERT·파일 쓰기 수)도
-        # 저장한 수가 정확한 축이다.
-        stored = 0
-        for f, note in zip(form_files, notes):
-            name, data = f["filename"], f["data"]
-            if stored >= MAX_UPLOAD_FILES:
-                results.append((name, False,
-                                f"한 번에 {MAX_UPLOAD_FILES}개까지 — 나눠 올려라"))
-                continue
-            if not data:
-                results.append((name, False, "0 바이트 — 저장하지 않는다"))
-                continue
-            if len(data) > MAX_FILE_BYTES:
-                results.append((name, False,
-                                f"{_size_label(len(data))} — 파일 하나 상한 "
-                                f"{_size_label(MAX_FILE_BYTES)} 초과"))
-                continue
-            if total + len(data) > MAX_UPLOAD_BYTES:
-                results.append((name, False,
-                                f"{_size_label(len(data))} — 한 번 제출 총량 상한 "
-                                f"{_size_label(MAX_UPLOAD_BYTES)} 초과, 나눠 올려라"))
-                continue
-            try:
-                fid = save(conn, iid, name, data, note)
-                if fid is not None and evidence:
-                    conn.execute("UPDATE issue_file SET evidence=1 WHERE id=?",
-                                 (fid,))
-                    conn.commit()
-            except PartialSave as e:
-                # 파일은 안 남고 메타 행만 남았을 수 있다 — "아무것도 안 바뀜"은
-                # 거짓이다. 남은 유령 행은 목록의 삭제 버튼으로 지울 수 있다.
-                results.append((name, False,
-                                "저장 실패 — 목록에 빈 첨부가 남았을 수 있다"
-                                f"({str(e) or '롤백 실패'}). 내려받기가 안 되는 "
-                                "첨부가 보이면 삭제 버튼으로 지워라"))
-                continue
-            except (OSError, sqlite3.Error) as e:
-                results.append((name, False,
-                                f"저장 실패 — {str(e) or e.__class__.__name__}"))
-                continue
-            if fid is None:                  # 저장 도중 이슈가 사라졌다
-                results.append((name, False, "없는 이슈다"))
-                continue
-            total += len(data)
-            stored += 1
-            saved.append((name, path_for(iid, fid), note, fid))
-            results.append((name, True, _size_label(len(data))))
+            return "missing", None
+        results, saved = store_files(conn, iid, form_files, notes, evidence=evidence)
         if saved and tracker.src_kind_now() == "web":
             # 기술지원 이슈(이슈 #2022) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
             # 늦은 import — sessionchat 이 이 모듈을 싣는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
@@ -326,9 +313,68 @@ def handle_upload(iid, form_fields, form_files):
             sessionchat.forward(conn, iid, files=saved)
     finally:
         conn.close()
-    if all(ok for _n, ok, _why in results):
-        return 200, "", f"/issues/{int(iid)}"
-    return 200, _result_page(iid, results), ""
+    return "ok", results
+
+
+def store_files(conn, iid, form_files, notes, *, evidence=False):
+    """한 번 제출의 파일들을 이슈 `iid` 에 저장한다 → (results, saved).
+
+    `results` 는 파일마다 (이름, 저장됨?, 사유·크기), `saved` 는 저장한 것의 (이름, 경로, 설명, fid). 상한(파일 하나
+    `MAX_FILE_BYTES`·한 번 `MAX_UPLOAD_BYTES`·개수 `MAX_UPLOAD_FILES`)과 0 바이트 거절은 이 한 자리에서 잰다 — 첨부 카드
+    (`handle_upload`)와 새 이슈 판의 한 번 길(`newissue.handle_post`, 이슈 #2344 판 3)이 같은 규칙을 쓰게 뺐다. 이슈가
+    있는지는 부르는 쪽이 이미 쟀다. `notes` 는 파일 수와 같은 길이다(`upload_notes`)."""
+    results, total, saved = [], 0, []
+    # 개수 상한은 **저장한 수**로 센다(독립 리뷰 Minor). 원본 part 인덱스로
+    # 세면 빈 파일 5개 + 정상 20개를 한 번에 올렸을 때 실제 저장은 15건인데
+    # 뒤 5건이 "한 번에 20개까지" 로 거절돼, 화면 문구가 실제로 일어난 일을
+    # 안 말한다. 막으려던 것(요청 스레드에서 도는 INSERT·파일 쓰기 수)도
+    # 저장한 수가 정확한 축이다.
+    stored = 0
+    for f, note in zip(form_files, notes):
+        name, data = f["filename"], f["data"]
+        if stored >= MAX_UPLOAD_FILES:
+            results.append((name, False,
+                            f"한 번에 {MAX_UPLOAD_FILES}개까지 — 나눠 올려라"))
+            continue
+        if not data:
+            results.append((name, False, "0 바이트 — 저장하지 않는다"))
+            continue
+        if len(data) > MAX_FILE_BYTES:
+            results.append((name, False,
+                            f"{_size_label(len(data))} — 파일 하나 상한 "
+                            f"{_size_label(MAX_FILE_BYTES)} 초과"))
+            continue
+        if total + len(data) > MAX_UPLOAD_BYTES:
+            results.append((name, False,
+                            f"{_size_label(len(data))} — 한 번 제출 총량 상한 "
+                            f"{_size_label(MAX_UPLOAD_BYTES)} 초과, 나눠 올려라"))
+            continue
+        try:
+            fid = save(conn, iid, name, data, note)
+            if fid is not None and evidence:
+                conn.execute("UPDATE issue_file SET evidence=1 WHERE id=?",
+                             (fid,))
+                conn.commit()
+        except PartialSave as e:
+            # 파일은 안 남고 메타 행만 남았을 수 있다 — "아무것도 안 바뀜"은
+            # 거짓이다. 남은 유령 행은 목록의 삭제 버튼으로 지울 수 있다.
+            results.append((name, False,
+                            "저장 실패 — 목록에 빈 첨부가 남았을 수 있다"
+                            f"({str(e) or '롤백 실패'}). 내려받기가 안 되는 "
+                            "첨부가 보이면 삭제 버튼으로 지워라"))
+            continue
+        except (OSError, sqlite3.Error) as e:
+            results.append((name, False,
+                            f"저장 실패 — {str(e) or e.__class__.__name__}"))
+            continue
+        if fid is None:                  # 저장 도중 이슈가 사라졌다
+            results.append((name, False, "없는 이슈다"))
+            continue
+        total += len(data)
+        stored += 1
+        saved.append((name, path_for(iid, fid), note, fid))
+        results.append((name, True, _size_label(len(data))))
+    return results, saved
 
 
 def upload_notes(form_fields, n):

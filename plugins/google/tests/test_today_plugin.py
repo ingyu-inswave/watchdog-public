@@ -184,13 +184,14 @@ def test_plugin_fills_now_tiles_slot():
     assert [p for p, _fn in plugin_registry.FRAGMENTS["now.tiles"]] == ["google"]
 
 
-def test_now_tiles_links_equal_today_tiles():
+def test_now_page_has_no_tiles_band():
+    """#2349 고정 결정 — 지금 쪽은 `now.tiles` 자리를 부르지 않는다(google 이 자리를 채워 둬도 띠가 없다). 오늘 화면의 띠는 그대로."""
     with LiveConsole() as lc:
         _c, now = lc.get("/")
         _c2, today_page = lc.get("/today")
-    assert 'class="nw-tiles"' in now
-    got, want = _tile_hrefs(now[now.index('class="nw-tiles"'):]), _tile_hrefs(today_page)
-    assert got == want and len(got) >= 5 and "/decisions" in got
+    assert 'class="nw-pg"' in now and 'class="nw-tiles"' not in now and _tile_hrefs(now) == []
+    want = _tile_hrefs(today_page)
+    assert len(want) >= 5 and "/decisions" in want
 
 
 def test_today_forms_come_back_to_today():

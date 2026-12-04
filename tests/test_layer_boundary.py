@@ -59,12 +59,15 @@ CORE_MODULES = frozenset({
     "config", "sitecfg", "ui", "tlsserve", "routes",
     "cache", "defaults", "settings_page",
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
+    "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
     "menu_counts",                       # 팀 메뉴의 아이디 줄·내 몫 개수(이슈 #1346)
     "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "icon_scan", "console", "state_backup",
     "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
+    "decision_panel",                    # 결정 판 HTML 서버 함수 — 지금 손댈 것 결정 행·이슈 화면이 같이 쓴다(#2349)
+    "now_list",                          # 「지금」 손댈 것 절 — 갈래 여덟의 행·판 줄·밀어 둔 결정 접힘(#2349)
     # 핵심 — 알림함과 알림 단일 경로
     "notify", "notifications", "todos",
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
@@ -121,6 +124,7 @@ CORE_MODULES = frozenset({
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)
     "talkhl",                            # 이슈 대화 면의 칠하기 — 렉서·줄 단위 칠하기·내용 지문 메모(#2245 판 2)
     "talkview",                          # 이슈 대화 면의 흐름 그리기 — 이력 한 줄·이음매·묶음·받는 세션 조각(#2245)
+    "talklist",                          # 대화 목록 — 이슈 하나 한 줄의 행 짓기와 /sessions 대화 보기(#2348)
     "talkmedia",                         # 이슈 대화 면의 미디어 순수 함수 — 오디오·비디오 판별·그림 경로·`/f/` 주소(#2245 판 3)
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
@@ -131,6 +135,8 @@ CORE_MODULES = frozenset({
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
+    "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)
+    "newissue",                          # 이슈 화면 「새 이슈 판」 — 폼·한 번 길(#2344 판 3)
     "now_model", "now_view",             # 첫 화면 「지금」 행 모델과 그림(#1214)
     "next_action", "next_view",          # 다음 할 일 판정·열람 기록과 그림(#1327)
     "delegate_model", "delegate_view",   # 맡길 거리 모델과 그림(#1228)
@@ -160,10 +166,12 @@ CORE_MODULES = frozenset({
     # 핵심 — 플러그인 등록부와 자리
     "plugin_registry",
     "pubgate",                           # 발행 경계 상수 — 프로젝트 플러그인 목록(4단계 판 A·B)
+    "fullslots",                         # 게이트 밖 전체 시험의 자리·nice·워커 상한(루트 conftest 훅, 2026-12-04)
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
     "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)
+    "retract",                           # 해소된 폰 알림 거두기 — tick 이 돈다(#2354)
     "retention_page",                    # 「보관 현황」 화면 /retention(#2325)
     "state",                             # 상태 파일 load/save/전이
     "ops",                               # 동작 목록 자리(⑧) — relay 셋과 검증

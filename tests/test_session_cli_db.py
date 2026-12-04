@@ -19,7 +19,7 @@ SESSION_CLIS = tuple(f"bin/{n}" for n in (
     "issue", "issue-answer", "issue-attach", "issue-close", "issue-commit", "issue-decided", "issue-decisions",
     "issue-followup", "issue-ledger", "issue-log", "issue-merge", "issue-milestone", "issue-new",
     "issue-owner-hint", "issue-report", "issue-scope", "issue-split", "issue-wait-decision",
-    "coord-launch", "coord-handover", "console", "merge-request", "merge-status", "relay-guard",
+    "coord-launch", "coord-handover", "console", "merge-request", "merge-status", "merge-bump", "relay-guard",
     "project-brief", "steward", "repo", "notify", "executor", "submit"))
 FALLBACK = "_emit_local"
 ADMIN_SHELL = {"bin/executor": ("cmd_token", "cmd_default")}      # 콘솔 머신 셸 전용(Task 10)

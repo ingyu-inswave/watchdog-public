@@ -1353,10 +1353,11 @@ def run_merge_hooks(conn, repo, rows):
         for iid in dict.fromkeys(r["issue_id"] for r in rows):
             for name, detail in failed:
                 try:
-                    tracker.add_log(conn, iid, f"[머지 훅 실패] {name} — {detail}"[:300])
+                    tracker.add_log(conn, iid, repo_jobs.fail_line(name, detail))
                 except Exception:                           # noqa: BLE001 — 로그 실패가 알림을 막으면 안 된다
                     pass
-        what = "; ".join(f"{name}: {detail}" for name, detail in failed)
+        # 실패 이유는 출력 끝에 선다 — 작업마다 꼬리를 남겨 줄인다(머리부터 자르면 진행 줄만 남는다, 이슈 #2379)
+        what = "; ".join(f"{name}: {repo_jobs.brief(detail, 300 // len(failed))}" for name, detail in failed)
         notify.emit("batch", "머지 훅 실패",
                     body=(f"{repo} 머지 {len(rows)}건({refs}) 뒤 작업 {len(failed)}건이 실패했다 — "
                           f"큐는 안 세웠다. {what}")[:400],

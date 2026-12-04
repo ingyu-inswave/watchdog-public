@@ -100,10 +100,12 @@ def _writers():
     (`lease`)과 조각 발사, 조정자 세대 교체가 이슈 로그 줄을 남긴다(이슈 #841). 조각 발사와 세대 교체는 출처
     헤더의 세션 칸이 곧 호출자 판정이라 헤더가 빠지면 어느 세션이 불러도 사람으로 읽혀 그 판정이 사라진다.
     `steward` 는 이슈 관리인(이슈 #914) — 관리인 행동이 이슈 로그 줄을 남기고, 헤더의 `cli:steward` 가 관리인
-    라우트의 출처 판정 재료다. `field-start` 는 기술지원 이슈를 만들고 띄운다(이슈 #2022)."""
+    라우트의 출처 판정 재료다. `field-start` 는 기술지원 이슈를 만들고 띄운다(이슈 #2022). `merge-bump` 는 당긴 쪽·밀린
+    쪽 이슈에 로그 줄을 남기고, 헤더가 그 줄의 「누가」다(이슈 #2362)."""
     out = []
     for p in sorted(glob.glob(os.path.join(BIN, "issue*"))
-                    + [os.path.join(BIN, "merge-request"), os.path.join(BIN, "relay-guard"),
+                    + [os.path.join(BIN, "merge-request"), os.path.join(BIN, "merge-bump"),
+                       os.path.join(BIN, "relay-guard"),
                        os.path.join(BIN, "field-start"),
                        os.path.join(BIN, "coord-launch"), os.path.join(BIN, "coord-handover"),
                        os.path.join(BIN, "steward")]):

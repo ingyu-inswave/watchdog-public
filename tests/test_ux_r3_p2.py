@@ -338,7 +338,8 @@ def test_g6_10_settings_links_are_text_links_not_buttons():
 def test_g6_11_save_card_comes_right_after_the_editable_cards():
     html = keys_page.render_page("T")
     save = html.index("공장값으로")
-    assert html.index("화면 이동·바로가기 — <kbd>g</kbd>") < save < html.index("목록·폼 키(고정)")
+    # #2345 판단 19 — 카드 이름이 「화면 이동 — g 다음 글자」·「고정 키」로 바뀌었다. 단추는 여전히 g 글자 카드 끝(고정 키 표 앞)이다.
+    assert html.index("화면 이동 — <kbd>g</kbd>") < save < html.index("<h2>고정 키</h2>")
 
 
 def test_g6_11_factory_reset_asks_first():

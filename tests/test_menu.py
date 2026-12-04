@@ -201,7 +201,7 @@ def test_fab_quick_action_links():
     이 세운 관례다. 발사는 이슈·조각 **상세**에서 해 고정 주소가 없다."""
     html = ui.page("x", "<p>x</p>", active="/")
     acts = re.search(r'<div class="fabacts">(.*?)</div>', html, re.S).group(1)
-    assert 'href="/issues?view=list#new"' in acts      # 빠른 등록은 옛 목록에 산다(#1082)
+    assert 'href="/issues#new" data-wd-new' in acts      # 새 이슈 판(#2344 판 3) — 이슈 화면 위에 판이 선다
     assert 'href="/inbox"' in acts
     assert "인박스에 던지기" in acts
     assert '/claude-run' not in html, "전 화면 FAB 가 접힌 화면을 가리킨다"

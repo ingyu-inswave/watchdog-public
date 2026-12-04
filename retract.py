@@ -1,0 +1,343 @@
+"""해소된 폰 알림 거두기(이슈 #2354, spec `specs/2026-12-04-ntfy-retract-design.md`).
+
+폰 ntfy 알림은 쌓이기만 했다 — 사람이 콘솔·CLI·세션 대리·기본값 자동 확정 같은 다른 길로 이미 처리한 알림이
+알림판에 남아 지금 봐야 할 것을 가렸다. tick 이 5분마다 `sweep` 을 돌려, 요구 알림 다섯 종류(`RETRACT_KINDS`)
+가운데 해소된 것을 발송처의 거두기 함수(`notify.clearer`, ntfy 는 `PUT …/<표지>/clear`)로 치우고 원장
+`notification.cleared_at` 에 적는다. 표지는 발송 때 `notify._send_row` 가 싣는 `n<원장 행 id>` 다.
+
+**모르면 거두지 않는다.** 잘못 거두면 사람이 할 일이 폰에서 사라진다 — 이 기능의 유일한 위험이다. 그래서
+`resolved` 는 spec 5절 표의 모양만 판정하고, 표에 안 맞는 모양은 전부 거짓이다.
+
+이슈 #2355(spec `specs/2026-12-04-ntfy-retract-four-design.md`)가 판정 없음이던 네 모양에 판정을 더했다 — 플러그인이
+등록한 판정(`notify.resolver_for`, Claude 로그인 만료·마감 임박), 권한 창 터미널 넘김, 묶음 결정 알림, 머지 뒤 push·
+배포 실패. 원장에 근거가 없던 둘(묶음 결정·머지 뒤 실패)은 발송 때 `notification.refs` 에 근거를 싣는다."""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+import config
+import notify
+import state
+import tracker
+
+RETRACT_KINDS = ("decision", "watch_fail", "perm_ask", "blocked", "merge_fail")
+WINDOW_DAYS = 7                       # 이보다 오래된 알림은 다시 보지 않는다
+MAX_PER_SWEEP = 50                    # 쓸기 한 번에 거두기를 쏘는 행 수 상한 — 남은 행은 다음 tick 이 본다
+FROM_KEY = "notify.clear_from_id"     # 쓸기 시작점 — 이 id 뒤 행부터 표지가 있다(배포 뒤 첫 tick 이 적는다)
+
+_DECISION_URL = re.compile(r"/decisions\?d=(\d+)\Z")
+_MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify` 꼴 `<라벨>: #<iid> <branch>`
+# 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
+# 판정으로는 바로 「해소」로 읽힌다. 그래서 머지 판정을 안 타고, 발송 때 실은 머지 요청(`refs.merge_request`)의 머지
+# sha 가 origin 에 올라갔나·배포에 담겼나로 잰다(`_after_merge`, 이슈 #2355). 근거가 없으면(옛 행) 판정 없음.
+_AFTER_MERGE_LABELS = ("배포 실패", "push 실패")
+GIT_TIMEOUT_S = 10
+# 상태 맵을 「새것」으로 믿는 창 — tick 두 주기(`tick.PERIOD_SEC` 300초). 맵의 마지막 성공 조회 시각은 맵 파일
+# mtime 이다(`check_agents` 가 성공 조회마다 같은 맵이어도 다시 쓰고, 실패한 회차는 안 쓴다 — 이슈 #2355).
+AGENTS_FRESH_S = 2 * 300
+
+
+def _issue_done(conn, iid):
+    if iid is None:
+        return False
+    r = conn.execute("SELECT state FROM issue WHERE id=?", (iid,)).fetchone()
+    return r is not None and r["state"] == "done"
+
+
+def _later_ok(conn, row, where, args):
+    """이 행보다 뒤(id 큰) `watch_ok` 행 가운데 조건에 맞는 것이 있나."""
+    return conn.execute(f"SELECT 1 FROM notification WHERE kind='watch_ok' AND id>? AND {where} LIMIT 1",
+                        (row["id"], *args)).fetchone() is not None
+
+
+def _refs(row):
+    """원장 `refs` 칸(발송 때 실은 판정 근거, 이슈 #2355) → dict. 비었거나 깨졌거나 객체가 아니면 빈 dict(근거 없음)."""
+    try:
+        got = json.loads((row["refs"] if "refs" in row.keys() else "") or "")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _ids(value):
+    """정수 id 목록이면 그대로, 아니면 None(bool 은 정수로 안 친다)."""
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in value):
+        return None
+    return value
+
+
+def _decision_open(conn, did):
+    r = conn.execute("SELECT state FROM issue_decision WHERE id=?", (did,)).fetchone()
+    return r is not None and r["state"] == "open"
+
+
+def _decision(conn, row):
+    url = row["url"] or ""
+    m = _DECISION_URL.search(url)
+    if m:
+        return not _decision_open(conn, int(m.group(1)))
+    if url.endswith("/decisions"):
+        # 여러 결정을 묶은 알림(`hold_review`·`disposition`, 이슈 #2355) — 발송 때 실은 덮은 결정이 **모두** 열려 있지
+        # 않으면 해소. 근거가 없으면(옛 행) 판정 없음.
+        dids = _ids(_refs(row).get("decisions"))
+        return dids is not None and not any(_decision_open(conn, d) for d in dids)
+    return False
+
+
+def _watch_fail(conn, row):
+    url, title = row["url"] or "", row["title"] or ""
+    if "/retention#" in url:
+        # 한 자리의 크기 알림과 정리 잡 알림이 같은 주소(`#<키>`)를 쓴다 — 제목 끝말로 짝을 가른다(retention.apply_alerts).
+        # `#unlisted` 는 여러 곳의 묶음이라 복구 알림 하나와 짝지을 수 없다 → 판정 없음.
+        if url.split("#", 1)[1] == "unlisted" or not title.startswith("🔴 보관: "):
+            return False
+        want = " 크기 정상" if title.endswith(" 상한 넘음") else " 정리 잡 정상"
+        return _later_ok(conn, row, "url=? AND substr(title, ?)=?", (url, -len(want), want))
+    if not title.startswith("🔴 "):
+        return False                  # 실행기 꺼짐·로그인 만료 같은 다른 모양 — 판정 없음
+    rest = title[len("🔴 "):]
+    if " — " in rest:                 # 상시 슬롯(edgesquare `latest_slot`) `🔴 <head> — …`
+        want = f"✅ {rest.split(' — ', 1)[0]} 복구"
+        return _later_ok(conn, row, "substr(title, 1, ?)=?", (len(want), want))
+    return _later_ok(conn, row, "title=?", (f"✅ 복구: {rest}",))    # 자체 점검 `🔴 <name>`
+
+
+def _perm_ask(conn, row, now, agents_state, agents_at):
+    dedup = row["dedup"] or ""
+    if dedup.startswith("perm_ask:"):
+        r = conn.execute("SELECT state, expires_at FROM perm_ask WHERE id=?",
+                         (_int(dedup.split(":", 1)[1]),)).fetchone()
+        return r is None or r["state"] != "pending" or r["expires_at"] <= now
+    if dedup.startswith("perm_ask_expired:") and row["url"]:      # 질문 카드 마감
+        r = conn.execute("SELECT answers FROM perm_ask WHERE id=?",
+                         (_int(dedup.split(":", 1)[1]),)).fetchone()
+        return (r is not None and r["answers"] != "") or _issue_done(conn, row["issue_id"])
+    if dedup.startswith("perm_ask_expired:"):                     # url 없는 터미널 넘김(이슈 #2355)
+        return _handover(conn, row, now, _int(dedup.split(":", 1)[1]), agents_state, agents_at)
+    return False
+
+
+def _map_fresh(row, now, agents_at):
+    """상태 맵이 새것인가 — 마지막 성공 조회(`agents_at`)가 알림 행보다 뒤이고 지금에서 `AGENTS_FRESH_S` 안이다.
+    `check_agents` 는 조회가 실패하면 맵을 안 고치므로 낡은 맵은 세션이 뜨기 전 것일 수 있다."""
+    if not agents_at:
+        return False
+    try:
+        floor = (datetime.datetime.fromisoformat(now)
+                 - datetime.timedelta(seconds=AGENTS_FRESH_S)).isoformat(timespec="seconds")
+        datetime.datetime.fromisoformat(agents_at)
+    except (TypeError, ValueError):
+        return False
+    return agents_at > (row["at"] or "") and agents_at >= floor
+
+
+def _handover(conn, row, now, rid, agents_state, agents_at):
+    """권한 창 30분 터미널 넘김 — `perm_ask.session_id` 의 앞 8자(알림 본문 `claude attach <id8>`)로 잇는다.
+
+    관제소가 아는 세션(`tracker.session_of_sid` 행이 있다)만 판정한다 — 모르는 세션·빈 세션 id 는 판정 없음.
+    맵이 새것이면(`_map_fresh`) 그 세션을 쥐고 있을 때(상태가 무엇이든 — 권한 창에 선 세션은 턴 안이라 `working`
+    으로 보인다) 거두지 않고, 없으면 끝났다(해소). 맵이 비었거나 낡았으면 「모름」이라 세션의 이슈가 `done` 일 때만
+    거둔다."""
+    r = conn.execute("SELECT session_id FROM perm_ask WHERE id=?", (rid,)).fetchone()
+    sid = (r["session_id"] if r is not None else "") or ""
+    if not sid[:8]:
+        return False
+    sess = tracker.session_of_sid(conn, sid)
+    if sess is None:
+        return False
+    st = agents_state or {}
+    if st and _map_fresh(row, now, agents_at):
+        return sid[:8] not in st
+    return _issue_done(conn, sess["issue_id"])
+
+
+def _session_blocked(conn, row, agents_state):
+    """맵이 그 세션을 아직 막혔다고 하면 거두지 않는다(이슈가 닫혔어도). 맵이 비면 「모름」이라 이슈가 닫혔을 때만 거둔다 —
+    에이전트 데몬 재시작 때 맵이 한 주기 통째로 빈다(`claude_run.ended_transitions`)."""
+    bg = (row["dedup"] or "").split(":", 1)[1]
+    st = agents_state or {}
+    if st.get(bg) == "blocked":
+        return False
+    if st:
+        return True
+    return _issue_done(conn, row["issue_id"])
+
+
+def _merge(conn, row):
+    m = _MERGE_TITLE.match(row["title"] or "")
+    iid = row["issue_id"]
+    if (not m or iid is None or int(m.group(2)) != iid or not (row["url"] or "").endswith("/merge")
+            or (row["dedup"] or "").startswith("merge_uncertain:")):
+        return False
+    if m.group(1) in _AFTER_MERGE_LABELS:
+        return _after_merge(conn, row, m.group(1))
+    branch, at = m.group(3), row["at"]
+    last = conn.execute("SELECT state FROM merge_request WHERE issue_id=? AND branch=? AND created<=?"
+                        " ORDER BY created DESC, id DESC LIMIT 1", (iid, branch, at)).fetchone()
+    if last is not None and last["state"] in ("merged", "canceled"):
+        return True
+    if conn.execute("SELECT 1 FROM merge_request WHERE issue_id=? AND branch=? AND created>? LIMIT 1",
+                    (iid, branch, at)).fetchone() is not None:
+        return True                   # 사람이 다시 등록했다
+    # 이슈 상태로는 거두지 않는다 — 머지 큐 등록이 곧 인계라 이슈는 등록 때 닫히고, 실패 알림은 닫힌 이슈에 온다.
+    return False
+
+
+def _after_merge(conn, row, label):
+    """머지 뒤 push·배포 실패(이슈 #2355) — 발송 때 실은 머지 요청(`refs.merge_request`)의 저장소 spec 과 머지 sha 로
+    잰다. 하나라도 못 구하면(근거 없음·요청 행 없음·이슈가 안 맞음·머지 sha 없음·모르는 저장소) 판정 없음.
+
+    - push 실패: `git merge-base --is-ancestor <sha> origin/<base>` 가 0 — 다음 push 가 그 머지를 올렸다.
+    - 배포 실패: 배포하는 저장소이고 배포 표(`deploymark.read`)가 그 sha 를 「배포됨」으로 가른다 — 다음 배포가 끝까지
+      지났고 그 머지를 담았다.
+    알림은 그 패스의 마지막 행에 붙는다 — 마지막 머지가 올라갔으면 앞 머지도 올라갔다(같은 base 의 일렬)."""
+    rid = _refs(row).get("merge_request")
+    if not isinstance(rid, int) or isinstance(rid, bool):
+        return False
+    r = conn.execute("SELECT * FROM merge_request WHERE id=?", (rid,)).fetchone()
+    if r is None or r["issue_id"] != row["issue_id"]:
+        return False
+    req = dict(r)
+    import links      # 지연 import — links 는 화면 모듈을 끌고 온다. 머지 sha 규약(`merge_sha_of`)만 빌린다
+    sha = links.merge_sha_of(req)
+    spec = config.merge_repo(req["repo"])
+    path = (spec or {}).get("path") or ""
+    if not sha or not path:
+        return False
+    if label == "push 실패":
+        base = spec.get("base") or ""
+        if not base:
+            return False
+        try:
+            p = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", sha, f"origin/{base}"],
+                               capture_output=True, timeout=GIT_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return p.returncode == 0
+    import deploymark
+    import merge_worker   # 지연 import — 무겁다. 배포하는 저장소인지(`deploy_spec`)만 빌린다
+    if not merge_worker.deploy_spec(spec):
+        return False
+    mark = deploymark.read()
+    if mark is None:
+        return False
+    got = deploymark.deployed_split(path, mark["sha"], [sha])
+    return got is not None and sha in got[0]
+
+
+def _int(text):
+    try:
+        return int(text)
+    except ValueError:
+        return -1
+
+
+def resolved(conn, row, now, agents_state, agents_at=None):
+    """원장 행 하나가 해소됐나(spec 5절 표). 표에 안 맞는 모양은 거짓 — 모르면 거두지 않는다.
+
+    `now` 는 원장 공통 로컬 ISO 문자열, `agents_state` 는 세션 상태 맵(bg → 상태). 빈 맵이면 세션 막힘은 「모름」이다.
+    `agents_at` 은 그 맵의 마지막 성공 조회 시각(같은 꼴, 모르면 None) — 터미널 넘김은 새 맵에서만 「없다」를 믿는다.
+
+    거두기 종류의 행에 플러그인이 등록한 해소 판정(`notify.resolver_for`, 이슈 #2355)이 맞으면 그것이 먼저고 그 답이
+    끝이다 — True 만 해소, 거짓·예외·bool 밖 값은 판정 없음."""
+    kind = row["kind"]
+    if kind in RETRACT_KINDS:
+        fn = notify.resolver_for(row["dedup"] or "")
+        if fn is not None:
+            try:
+                return fn(dict(row), now) is True
+            except Exception as e:  # noqa: BLE001 — 플러그인 판정의 고장은 판정 없음이다
+                print(f"[retract] 해소 판정 실패 n{row['id']}: {type(e).__name__}: {e}", file=sys.stderr)
+                return False
+    if kind == "decision":
+        return _decision(conn, row)
+    if kind == "watch_fail":
+        return _watch_fail(conn, row)
+    if kind == "perm_ask":
+        return _perm_ask(conn, row, now, agents_state, agents_at)
+    if kind == "blocked" and (row["dedup"] or "").startswith("blocked:"):
+        return _session_blocked(conn, row, agents_state)
+    if kind in ("merge_fail", "blocked"):
+        return _merge(conn, row)
+    return False
+
+
+def _mtime_iso(path):
+    """파일 mtime → 원장 꼴 로컬 ISO 글. 못 읽으면 None."""
+    try:
+        return datetime.datetime.fromtimestamp(os.stat(path).st_mtime).isoformat(timespec="seconds")
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def _clearers():
+    """켠 발송처 가운데 거두기 함수가 등록된 것 [(이름, clear)]."""
+    return [(n, fn) for n in notify.enabled_sinks() if (fn := notify.clearer(n)) is not None]
+
+
+def sweep(conn, now=None, agents_state=None, agents_at=None):
+    """해소된 알림을 거두고 로그 줄 목록을 돌려준다(tick 이 `check_agents` 뒤에 부른다).
+
+    1. 켠 발송처에 거두기 함수가 하나도 없으면 아무것도 안 한다.
+    2. 시작점 `notify.clear_from_id` 가 비면 지금 `MAX(id)` 를 적고 이번엔 돌아간다 — 표지 없이 나간 옛 행에 거두기를
+       쏘지 않는다(배포 뒤 첫 tick 이 적는다).
+    3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다.
+    4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, 하나라도 True 면 `cleared_at = now`. 실패한 행은
+       다음 tick 이 다시 본다. 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
+       `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다. 팀 모드는 아무것도 안 한다(표지가 없다).
+
+    `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
+    쓴다(못 읽으면 빈 맵·시각 없음 — 막힘·터미널 넘김 판정은 「모름」)."""
+    if config.is_team():
+        return []                     # 팀 모드 행은 ntfy 를 안 타 표지가 없다
+    fns = _clearers()
+    if not fns:
+        return []
+    now = now or notify._now()
+    start = tracker.setting_get(conn, FROM_KEY, "")
+    if not start.isdigit():
+        top = conn.execute("SELECT MAX(id) FROM notification").fetchone()[0] or 0
+        tracker.setting_set(conn, FROM_KEY, str(top))
+        return [f"거두기 시작점: 원장 id {top} 뒤부터 거둔다"]
+    since = (datetime.datetime.fromisoformat(now)
+             - datetime.timedelta(days=WINDOW_DAYS)).isoformat(timespec="seconds")
+    marks = ",".join("?" * len(RETRACT_KINDS))
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT * FROM notification WHERE id>? AND sent=1 AND cleared_at IS NULL AND kind IN ({marks})"
+        " AND at>=? ORDER BY id", (int(start), *RETRACT_KINDS, since))]
+    if rows and agents_state is None:
+        agents_state = state.load(config.AGENTS_STATE_PATH)
+        agents_at = _mtime_iso(config.AGENTS_STATE_PATH)
+    out, live, tried = [], list(fns), 0
+    for row in rows:
+        if not live or tried >= MAX_PER_SWEEP:
+            break
+        try:
+            if not resolved(conn, row, now, agents_state, agents_at):
+                continue
+            tried += 1
+            seq, ok = f"n{row['id']}", False
+            for name, fn in list(live):
+                try:
+                    done = bool(fn(seq))
+                except Exception as e:  # noqa: BLE001 — 발송처 하나의 실패가 다른 발송처를 막지 않는다
+                    print(f"[retract] {name} 거두기 실패 {seq}: {type(e).__name__}: {e}", file=sys.stderr)
+                    done = False
+                if done:
+                    ok = True
+                else:
+                    # 한 번 실패한 발송처는 이번 쓸기에서 더 안 친다 — 서버가 죽었으면 행마다 시한을 기다리게 된다.
+                    live.remove((name, fn))
+            if not ok:
+                continue
+            conn.execute("UPDATE notification SET cleared_at=? WHERE id=?", (now, row["id"]))
+            conn.commit()
+            out.append(f"거둠 {seq} {row['kind']} {row['title'][:60]}")
+        except Exception as e:  # noqa: BLE001 — 한 행의 고장이 나머지 행을 막지 않는다
+            out.append(f"거두기 건너뜀 n{row['id']}: {type(e).__name__}: {e}")
+    return out

@@ -224,9 +224,9 @@ def test_db_failure_is_one_alert(monkeypatch):
 
 
 def test_menu_and_hotkey():
-    # 서브탭에서 빠지고 드로어(작업 절)에만 선다(이슈 #1420) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
-    assert "/sessions" not in [p for p, _l, _i in ui.SUBNAV["/issues"]]
-    assert ("/sessions", "세션", "hourglass_top") in ui.drawer_items("/issues", "작업")
+    # 개인 모드에서는 서브탭 이슈 바로 뒤 둘째 칸 「대화」다(이슈 #2348) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
+    assert [(p, l, i) for p, l, i in ui.SUBNAV["/issues"]][1] == ("/sessions", "대화", "forum")
+    assert ("/sessions", "대화", "forum") in ui.drawer_items("/issues", "작업")
     assert ui.GROUP["/sessions"] == "/issues"
     assert hotkeys.factory()["/sessions"] == "."
     assert "/sessions" not in console.ABSORBED
@@ -247,7 +247,7 @@ def test_today_cards_link_to_sessions(monkeypatch):
     monkeypatch.setattr(recent, "blocked_session_rows", lambda c, a, part=None: [("aaaaaaaa", None, "손 세션")])
     monkeypatch.setattr(recent, "working_session_rows", lambda c, a, part=None: [
         {"bg": "bbbbbbbb", "iid": None, "title": "", "name": "도는 세션", "gen": 0, "started": ""}])
-    link = '<a href="/sessions">세션 전체 →</a>'
+    link = '<a href="/sessions?view=rounds">세션 전체 →</a>'
     assert today.waiting_card({}).count(link) == 1
     assert recent.now_card({}).count(link) == 1
 

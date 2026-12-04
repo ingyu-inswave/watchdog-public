@@ -146,7 +146,7 @@ def test_fab_is_named_quick_action_with_dial_head_and_divider():
             '<span class="msr" aria-hidden="true">add</span>'
             '<span class="fablbl" aria-hidden="true">빠른 액션</span></label>') in html
     # 동작·차례·링크는 그대로
-    assert dial.index('/issues?view=list#new') < dial.index('href="/inbox"') < dial.index('class="fabact fabtop" href="#"')
+    assert dial.index('/issues#new') < dial.index('href="/inbox"') < dial.index('class="fabact fabtop" href="#"')
     assert 'class="fab"' not in ui.page("x", "<p>x</p>", chrome=False)     # 패널에는 FAB 이 없다(종전 그대로)
 
 

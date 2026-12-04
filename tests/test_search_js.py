@@ -305,7 +305,10 @@ def test_shift_shift_detector():
         modifier: run([['d','Shift'],['d','A'],['u','Shift',1000],['d','Shift'],['u','Shift',1100]]),
         between: run([['d','Shift'],['u','Shift',1000],['d','a'],['d','Shift'],['u','Shift',1100]]),
         ime: run([['d','Shift'],['u','Shift',1000],['d','Shift'],['u','Shift',1100,true]]),
-        triple: run([['d','Shift'],['u','Shift',1000],['d','Shift'],['u','Shift',1100],['d','Shift'],['u','Shift',1200]])
+        triple: run([['d','Shift'],['u','Shift',1000],['d','Shift'],['u','Shift',1100],['d','Shift'],['u','Shift',1200]]),
+        afterKey: run([['d','Escape'],['u','Escape',900],['d','Shift'],['u','Shift',1000],['d','Shift'],['u','Shift',1100]]),
+        keyBetween: run([['d','Shift'],['u','Shift',1000],['d','Escape'],['u','Escape',1050],['d','Shift'],['u','Shift',1100]]),
+        afterModifier: run([['d','Shift'],['d','A'],['u','Shift',1000],['d','Shift'],['u','Shift',1100],['d','Shift'],['u','Shift',1200]])
       }));""")
     assert got["plain"] == [False, True]
     assert got["slow"] == [False, False, True]          # 1000→1400 은 넘음, 1400→1600 은 안
@@ -313,6 +316,10 @@ def test_shift_shift_detector():
     assert got["between"] == [False, False]
     assert got["ime"] == [False, False]
     assert got["triple"] == [False, True, False]        # 켠 뒤 세 번째는 새로 센다
+    # 이슈 #2363 — 다른 글쇠 직후의 첫 Shift 도 첫 타로 센다(Esc → Shift → Shift = 뜸), 두 Shift 사이에 끼면 무효
+    assert got["afterKey"] == [False, False, True]
+    assert got["keyBetween"] == [False, False, False]
+    assert got["afterModifier"] == [False, False, True]   # Shift+A 의 Shift 만 버리고 다음 두 번은 산다
 
 
 def test_prefix_chip():

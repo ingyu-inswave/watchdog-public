@@ -75,7 +75,7 @@ Material Symbols Rounded 한 벌을 self-host subset 으로 쓴다([`icons.md`](
 | 방향 판정 | 처음 8px | Android touch slop 8dp |
 | 왼쪽 가장자리 비움 | 약 20px | 근거 없음 — 경험값 |
 
-이 값들은 시작값이고, 시제품 「손맛 조정」에서 사용자가 맞춘 값으로 확정한다. 구현의 손맛 값은 네 곳에 산다 — `web/swipe.js` 머리의 `T`(밀기 문턱·튕김·되돌리기·전환·방향 판정·가장자리·진동·길게 누르기·당기기와 곡선 둘), `web/searchwin.js` 머리의 `FEEL`(검색 창 폰 손짓 — 길게 누르기 500ms·8px·문턱 50%·튕김 120/60·전환 300ms·진동 10ms·가장자리 20px 를 따로 든다), `web/sheet.js`(상세 시트 24px·30%·25%·진동 6~14ms·click 막기 450ms), `web/shell.css` 의 `.sheet.sdet`(높이 58%·92%·전환 0.3초). 값을 바꿀 때는 넷을 함께 본다. 자리별 값은 [`console-screens.md`](console-screens.md) 「폰 제스처」 절.
+이 값들은 시작값이고, 시제품 「손맛 조정」에서 사용자가 맞춘 값으로 확정한다. 구현의 손맛 값은 네 곳에 산다 — `web/swipe.js` 머리의 `T`(밀기 문턱·튕김·되돌리기·전환·방향 판정·가장자리·진동·길게 누르기·당기기와 곡선 둘), `web/searchwin.js` 머리의 `FEEL`(검색 창 폰 손짓 — 길게 누르기 500ms·8px·문턱 50%·튕김 120/60·전환 300ms·진동 10ms·가장자리 20px 를 따로 든다), `web/sheet.js`(상세 시트 24px·30%·25%·진동 6~14ms·click 막기 450ms), `web/shell.css` 의 `.sheet.sdet`(높이 58%·92%·전환 0.3초). 값을 바꿀 때는 넷을 함께 본다. 자리별 값은 [`console-screens.md`](console-screens.md) 「폰 손짓」 절.
 
 ## 7. 화면 부품 정본
 

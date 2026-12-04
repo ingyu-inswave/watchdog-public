@@ -9,10 +9,9 @@ import tracker
 import ui
 from helpers import inline_assets
 
-# 완료 접이 카드의 여는 마커 — 행 메뉴(⋯, 이슈 #142)도 <details> 라 "<details"
-# 첫 글자만으로 자르면 미결 카드 안 행 메뉴에 걸린다. class 까지 잡아야
-# 완료 카드 하나만 문다.
-_DONE_CARD = '<details class="card"'
+# 「완료」 줄의 여는 마커(이슈 #2344 판단 35 — 완료 접이 카드를 갈음했다).
+# class 까지 잡아야 미결 카드가 아닌 그 줄 하나만 문다.
+_DONE_CARD = '<div class="card iss-done"'
 
 
 def _conn():
@@ -480,8 +479,8 @@ def test_other_buckets_skip_the_decision_gate():
 
 
 def test_reclosing_a_done_issue_by_drag_is_a_noop_not_a_gate():
-    """이미 완료인 행을 완료 카드 안에서 옮긴 경우 — 게이트를 다시 태우면
-    멱등이 깨진다(닫기 API 의 재호출 계약과 같은 태도)."""
+    """이미 완료인 이슈에 완료 착지가 다시 온 경우(화면에는 완료 행이 없지만 낡은 화면·재전송으로 올 수 있다) —
+    게이트를 다시 태우면 멱등이 깨진다(닫기 API 의 재호출 계약과 같은 태도)."""
     conn = _conn()
     iid = tracker.create(conn, "끝난 일", size="M")
     tracker.add_log(conn, iid, f"{tracker.DECISION_PREFIX} A 로 갈까")
@@ -506,24 +505,27 @@ def test_drag_view_keeps_empty_section_headers_as_drop_targets():
 
 
 def test_done_card_exists_as_a_bucket_even_with_no_done_rows():
-    """완료 카드가 곧 '완료' 구획이다 — 없으면 첫 건을 드래그로 못 닫는다."""
+    """「완료」 줄이 곧 '완료' 구획이다 — 없으면 첫 건을 드래그로 못 닫는다. 끄는 행이 들어설
+    빈 `.rows` 를 품는다(이슈 #2344 판단 35 — 줄이 착지를 이어 받는다)."""
     conn = _conn()
     tracker.create(conn, "열린일", size="M")
     conn.close()
     html = issues.render_issues_page("tok")
-    assert '<details class="card" data-drop="done"' in html
+    assert '<div class="card iss-done" data-drop="done">' in html
+    assert '<div class="rows"></div></div>' in html[html.index(_DONE_CARD):]
 
 
-def test_live_card_survives_when_only_done_rows_remain():
-    """미결이 0건이어도 구획 소제목만 남은 카드를 그린다 — 완료 행을 되돌릴
-    착지 지점이 그 카드다."""
+def test_only_done_rows_left_shows_the_empty_note_not_a_bare_drag_card():
+    """미결이 0건이면 빈 문구 카드다 — 구획 소제목만 남은 카드는 완료 행을 끌어 되돌릴 착지였는데, 완료 행이
+    「완료」 줄로 접힌 뒤로는 끌 행이 없다(이슈 #2344 판단 35)."""
     conn = _conn()
     iid = tracker.create(conn, "끝난 일", size="M")
     tracker.update(conn, iid, state="done")
     conn.close()
     html = issues.render_issues_page("tok")
-    assert 'data-reorder="1"' in html
-    assert 'data-sect="wait"' in html
+    assert 'data-reorder="1"' not in html
+    assert "미결 이슈가 없다" in html and "완료 1건은 아래 「완료」 줄에서 만든 순으로 본다" in html
+    assert "완료 <b>1</b>" in html[html.index(_DONE_CARD):]
 
 
 # ── JS 계약(화면에 실제로 실리는 문자열) ────────────────────────────────
@@ -546,15 +548,18 @@ def test_reorder_js_submits_bucket_and_sid():
     assert "send(el,now,moved?nb:'',0);" in js
 
 
-def test_reorder_js_knows_the_done_card_and_opens_it():
+def test_reorder_js_lands_drags_in_the_done_line():
+    """「완료」 줄(이슈 #2344 판단 35)은 접이가 아니다 — 펼 것이 없고, 끄는 행은 줄 안의 빈 `.rows` 로 옮겨
+    그 자리에 선다(`bucket()` 이 그 안이면 'done')."""
     js = ui.REORDER_JS
     assert "'[data-drop=\"done\"]'" in js
-    # 접힌 채로는 안에 놓을 수 없다 — 드래그가 그 위로 오면 스스로 펼친다.
-    assert "box.open=true" in js
+    assert "box.open" not in js
+    assert "if(boxrows.lastChild!==drag)boxrows.appendChild(drag);" in js
+    assert "if(boxrows&&boxrows.contains(r))return 'done';" in js
 
 
 def test_reorder_js_treats_past_the_done_card_top_as_done():
-    """완료 카드는 페이지 마지막 요소다 — 아래로 자동 스크롤을 걸려면 손가락이
+    """「완료」 줄은 페이지 마지막 요소다 — 아래로 자동 스크롤을 걸려면 손가락이
     화면 맨 아래(하단 nav 위)에 있어야 하는데, 엄밀히 '카드 안'을 요구하면 그
     자리에서 손을 떼도 완료가 안 된다(폰 700px 실측 · 라이브 재현)."""
     assert "if(y>=bb.top){" in ui.REORDER_JS
@@ -562,7 +567,7 @@ def test_reorder_js_treats_past_the_done_card_top_as_done():
 
 def test_reorder_js_reloads_only_on_state_change():
     """순서만 바뀐 드롭은 reload 하지 않는다(옛 계약) — 상태가 바뀌면 구획
-    수·뱃지·완료 카드가 통째로 달라져 반드시 다시 그려야 한다. /plan 처럼
+    수·뱃지·「완료」 줄의 수가 통째로 달라져 반드시 다시 그려야 한다. /plan 처럼
     data-reorder-reload 를 단 목록은 저장 뒤 늘 다시 그린다(#780 D11). reload
     직전 reloading=true 는 대기 중인 chain 링크가 또 보내지 않게 서는 깃발이다
     (라운드1 리뷰 Minor 3)."""
@@ -579,7 +584,7 @@ def test_reorder_js_handles_the_confirm_round_trip():
 
 
 def test_reorder_js_autoscrolls_and_replaces_while_scrolling():
-    """완료 카드는 목록 맨 아래라 폰 한 화면에 안 들어온다. 손가락이 멈춰
+    """「완료」 줄은 목록 맨 아래라 폰 한 화면에 안 들어온다. 손가락이 멈춰
     있으면 pointermove 가 안 오므로 스크롤 틱마다 자리를 다시 잡아야 한다."""
     js = ui.REORDER_JS
     assert "window.scrollBy(0,sc.d);place(lastY);" in js
@@ -753,4 +758,4 @@ def test_plan_screen_has_no_buckets_so_it_can_never_send_a_transition():
     html = plan.render_page("tok")
     assert 'data-reorder="1"' in html           # 순서 드래그는 살아 있고
     assert 'class="sect"' not in html           # 구획 소제목은 없고
-    assert '<details class="card" data-drop="done"' not in html
+    assert '<div class="card iss-done" data-drop="done"' not in html

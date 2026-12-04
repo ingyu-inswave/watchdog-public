@@ -90,13 +90,14 @@ def test_e3_8_phone_menu_first_item_is_done():
     tracker.create(conn, "진행 것", state="doing", size="M")
     tracker.create(conn, "끝난 것", state="done", size="M")
     conn.close()
-    html = issues.render_issues_page("TOK")
-    menus = html.split('<div class="rmenu">')[1:]
-    assert len(menus) == 3
-    firsts = [re.search(r'class="mi">\s*([^<]+)</button>', m).group(1).strip()
-              for m in menus]
+    # 행 메뉴만 — 도구줄 ⋯(이슈 #2344)도 같은 `.rmenu` 를 쓴다. 완료 행은 기본 목록이 아니라 「완료」 거르기에 선다
+    # (기본 목록은 「완료」 줄 하나 — 이슈 #2344 판단 35)
+    def firsts(html):
+        menus = html[html.index('data-pane="ilist"'):].split('<div class="rmenu">')[1:]
+        return [re.search(r'class="mi">\s*([^<]+)</button>', m).group(1).strip() for m in menus]
     # 미완 행 둘은 「완료로」가 첫 항목, 완료 행은 완료가 빠져 「열림으로」
-    assert sorted(firsts) == ["열림으로", "완료로", "완료로"]
+    assert sorted(firsts(issues.render_issues_page("TOK"))) == ["완료로", "완료로"]
+    assert firsts(issues.render_issues_page("TOK", state="done")) == ["열림으로"]
 
 
 def test_e3_8_quickdone_form_still_posts_state_with_token():
@@ -116,11 +117,11 @@ def test_e3_8_quickdone_form_still_posts_state_with_token():
 # ── E3-14 /issues 폰 — 빠른등록 접이 + 칩 줄 가로 스크롤 ────────────────────
 
 def test_e3_14_issues_page_folds_quick_form_and_home_does_not():
+    """상태별 쪽의 접힌 빠른등록은 새 이슈 판으로 갈음했다(이슈 #2344 판 3, 대응표: 빠른등록 → 새 이슈 판) — 폰 첫 화면을
+    밀지 않는다는 E3-14 의 뜻은 판이 닫힌 채 서는 것으로 지킨다(`#new`·누름에만 선다). 홈의 펼친 카드는 그대로다."""
     html = issues.render_issues_page("TOK")
-    assert '<details class="card quickfold"><summary>' in html
-    assert '<details class="card quickfold" open' not in html      # 닫힌 채 낸다
-    # 데스크톱은 뒤따르는 한 줄 스크립트가 연다
-    assert 'matchMedia("(min-width:701px)").matches)d.open=true' in html
+    assert "quickfold" not in html
+    assert '<form id="new" class="ni"' in html and 'class="ni on"' not in html   # 판은 닫힌 채 낸다
     assert '<div class="card"><form action="/issues/new"' in issues.quick_form("TOK", "/")
     assert "quickfold" not in issues.quick_form("TOK", "/")
 

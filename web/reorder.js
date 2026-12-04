@@ -3,8 +3,11 @@
   var WDB=window.WD_BASE||'';
   var list=document.querySelector('[data-reorder]');
   if(!list)return;
+  /* 완료 구획 — 「완료」 줄(이슈 #2344 판단 35, 완료 행은 싣지 않는다). 끄는 행이 그 줄 위로 오면 줄 안의 빈 `.rows` 로
+     옮겨 그 자리에 세운다(놓으면 닫고 새로 그린다) */
   var box=document.querySelector('[data-drop="done"]');
   var boxrows=box?box.querySelector('.rows'):null;
+  if(!boxrows)box=null;
   function rows(){return Array.prototype.slice.call(
     list.querySelectorAll('.row[data-rid]'))}
   function order(){return rows().map(function(r){return r.dataset.rid}).join(',')}
@@ -21,13 +24,13 @@
   /* 취소 복원용 원본 자리 — place() 가 노드를 실제로 옮기므로, 되돌릴 곳을
      (부모, 다음 형제) 쌍으로 잡아 둔다. 드래그 중 움직이는 노드는 이 하나뿐
      이라 그 쌍이 취소 시점에도 유효하다. */
-  var beforeparent=null,beforenext=null,boxopen0=false;
+  var beforeparent=null,beforenext=null;
   /* 대기 구획 상위 N건 접이(#802). 손잡이는 행을 품지 않는 빈 details 이고 뒤 행은 CSS
      (`rankover`)로 숨는다 — 숨은 행은 좌표가 0 이라 place() 의 행 훑기가 전부 지나친다.
      그대로 두면 맨 끝(숨은 행 뒤)에 붙어 화면과 저장이 갈렸다(리뷰 Important 1: 56/56).
      접이가 닫혀 있으면 보이는 행 아래 어디에 놓든 **손잡이 바로 앞**(보이는 마지막
      자리)에 선다. 끄는 도중에 접이를 펴지 않는다 — 펴면 5,000px 넘게 자라 바로 아래
-     완료 카드가 화면 밖으로 밀려나 완료 드래그가 대기 20위로 떨어졌다(재리뷰
+     완료 카드(지금은 「완료」 줄)가 화면 밖으로 밀려나 완료 드래그가 대기 20위로 떨어졌다(재리뷰
      Important 2). 21위 밑으로 놓으려면 접이를 먼저 펴라(보이는 대로 놓인다). */
   var fold=list.querySelector(':scope>details.rankmore'),foldopen0=false;
   function refold(){
@@ -41,24 +44,12 @@
     if(!drag)return;
     if(box){
       var bb=box.getBoundingClientRect();
-      /* 카드 **안**이 아니라 '카드 위쪽 경계를 지났으면' 완료다. 완료 카드는
+      /* 줄 **안**이 아니라 '줄 위쪽 경계를 지났으면' 완료다. 완료 줄은
          페이지의 마지막 요소라 그 아래는 여백과 하단 nav 뿐인데, 아래로
          자동 스크롤을 걸려면 손가락이 바로 그 화면 맨 아래에 있어야 한다 —
-         엄밀히 카드 안일 것을 요구하면 끝까지 스크롤한 뒤 손을 떼는 자리가
-         카드 밖(nav 위)이라 완료가 안 된다(폰 700px 실측). */
+         엄밀히 줄 안일 것을 요구하면 끝까지 스크롤한 뒤 손을 떼는 자리가
+         줄 밖(nav 위)이라 완료가 안 된다(폰 700px 실측). */
       if(y>=bb.top){
-        if(!box.open)box.open=true;
-        var brs=Array.prototype.slice.call(
-          boxrows.querySelectorAll('.row[data-rid]'));
-        for(var j=0;j<brs.length;j++){
-          var q=brs[j];
-          if(q===drag)continue;
-          var c=q.getBoundingClientRect();
-          if(y>c.bottom)continue;
-          if(y<c.top+c.height/2){if(q!==drag)boxrows.insertBefore(drag,q)}
-          else{if(q.nextSibling!==drag)boxrows.insertBefore(drag,q.nextSibling)}
-          return;
-        }
         if(boxrows.lastChild!==drag)boxrows.appendChild(drag);
         return;
       }
@@ -110,7 +101,6 @@
     if(!drag)return;
     before=order();beforeb=bucket(drag);beforeprev=drag.previousElementSibling;
     beforeparent=drag.parentNode;beforenext=drag.nextElementSibling;
-    boxopen0=box?!!box.open:false;
     foldopen0=fold?!!fold.open:false;
     pid=e.pointerId;lastY=e.clientY;
     drag.classList.add('dragging');
@@ -120,7 +110,6 @@
     e.preventDefault();
   }
   list.addEventListener('pointerdown',start);
-  if(box)box.addEventListener('pointerdown',start);
   /* capture 를 잡으면 이동은 list 로 오고 거기서 window 로 버블한다. 못 잡은
      엔진에서도 window 는 받는다 — 그래서 window 하나면 두 경우가 다 산다. */
   window.addEventListener('pointermove',function(e){
@@ -177,14 +166,13 @@
     if(!beforeparent)return;
     if(el.parentNode!==beforeparent||el.nextElementSibling!==beforenext)
       beforeparent.insertBefore(el,beforenext);
-    if(box&&!boxopen0)box.open=false;   /* place() 가 연 완료 카드도 되돌린다 */
     if(fold&&!foldopen0)fold.open=false;
   }
   function cancel(e){
     if(!drag||e.pointerId!==pid)return;
     undo(finish());
   }
-  /* `beforeparent`/`beforenext`/`boxopen0` 은 `finish()` 에서 **안 비운다** —
+  /* `beforeparent`/`beforenext` 는 `finish()` 에서 **안 비운다** —
      `undo(finish())` 라 finish 가 먼저 돌고, 거기서 비우면 `undo` 의
      `if(!beforeparent)return` 가드에 걸려 복원이 통째로 안 된다(독립 리뷰 M6 을
      그대로 적용하면 그 회귀가 난다). 남는 건 DOM 참조 둘이고 다음 드래그가
@@ -197,8 +185,9 @@
     refold();
     if(now===before&&!moved){
       if(fold&&!foldopen0)fold.open=false;
-      /* 서버로 보낼 게 없는데 **DOM 은 움직였다** — 완료 카드 안에서만 옮긴
-         경우가 그렇다(그 카드는 rank 컨테이너가 아니라 order() 가 안 센다).
+      /* 서버로 보낼 게 없는데 **DOM 은 움직였다** — 예전 완료 접이 카드 안에서만
+         옮긴 경우가 그랬다(그 카드는 rank 컨테이너가 아니라 order() 가 안 셌다 —
+         카드가 「완료」 줄로 접힌 뒤로는 끌 완료 행이 없지만 그물로 남긴다).
          그냥 두면 화면은 새 순서, DB 는 옛 순서인데 알림도 새로고침도 없다.
          서버 순서를 도로 그린다(조용한 어긋남 금지 — 이 파일의 기존 규칙). */
       if(el.previousElementSibling!==beforeprev)location.reload();
@@ -229,7 +218,7 @@
   });
   /* 키·버튼 옮기기(#780 3d). 구획은 드래그의 drop 판정과 같은 것이라 bucket() 을
      그대로 쓴다(중복 안 둔다, 리뷰 Minor 1) — move()/sync() 가 받는 행은 늘 list
-     의 직계 자식이라(각 호출부의 parentNode===list 가드) bucket() 의 완료 카드
+     의 직계 자식이라(각 호출부의 parentNode===list 가드) bucket() 의 「완료」 줄
      (boxrows) 분기는 여기선 안 탄다. */
   function peers(r){
     var s=bucket(r);

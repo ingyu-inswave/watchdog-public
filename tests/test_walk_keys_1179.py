@@ -3,7 +3,6 @@
 실제로 먹는지(← → 로 주소가 바뀌는지, ↓ 한 번에 둘째 행 패널, b·z 토글)는 `tests/live/walk-keys.mjs` 가 누른다.
 여기서는 그 하네스가 없을 때도 깨지면 안 되는 자리를 잰다 — 보기 칩 줄 여섯이 `data-tabs` 를 달았는지, 필터 칩은
 안 달았는지, 키 목록 세 곳(keys.js switch · /keys 고정 표 · ? 겹침)이 같은 키를 말하는지."""
-import re
 
 import ui
 
@@ -21,7 +20,7 @@ def test_view_chip_rows_carry_data_tabs():
     import recent
     import search
 
-    assert "data-tabs" in flow_view.view_chips("/issues")
+    assert "data-tabs" in flow_view.toolbar("turn")
     assert "data-tabs" in plan._tab_head("gantt")
     assert "data-tabs" in search._tabs("x", "issues")
     assert "data-tabs" in recent._chips("7")
@@ -89,12 +88,15 @@ def test_zen_is_a_state_class_for_marking():
 
 
 def test_key_lists_agree():
-    """keys.js switch · /keys 고정 표 · ? 겹침 — 세 곳이 같은 새 키를 말한다."""
+    """keys.js switch · 키 표(#2345 판단 18 — /keys 고정 표와 ? 겹침이 함께 읽는 정본) — 새 키가 표에 한 줄씩 있고,
+    겹침이 따로 적던 손 목록(helpRows)은 없다."""
     import keys_page
+    import keytable
     js = ui.KEYS_JS
-    fixed = " ".join(k + " " + d for k, d in keys_page.FIXED)
-    hr = _fn(js, "helpRows")
-    for needle_fixed, needle_help in (("보기 전환", "보기 전환"), ("메뉴 접기·펴기", "메뉴 접기·펴기"), ("집중 보기", "집중 보기")):
-        assert needle_fixed in fixed and needle_help in hr, needle_fixed
-    assert re.search(r"out\.push\(\['b',", hr) and re.search(r"out\.push\(\['z',", hr)
-    assert keys_page._k("z") in [k for k, _ in keys_page.FIXED]
+    assert "helpRows" not in js
+    assert "case 'b':" in js and "case 'z':" in js
+    for keys, word in ((("b",), "메뉴 접기·펴기"), (("z",), "집중 보기")):
+        rs = [r for r in keytable.ROWS if r.keys == keys]
+        assert len(rs) == 1 and word in rs[0].d, keys
+    assert len([r for r in keytable.ROWS if "보기 전환" in r.d]) == 1
+    assert keys_page.FIXED == keytable.fixed_rows()

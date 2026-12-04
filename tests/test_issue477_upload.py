@@ -349,6 +349,7 @@ def test_file_count_cap_counts_stored_files_not_parts(tmp_path, monkeypatch):
     저장은 15건인데 뒤 5건이 "한 번에 20개까지" 로 거절된다 — 화면 문구가
     실제로 일어난 일을 안 말한다."""
     import inspect
-    src = inspect.getsource(issue_file.handle_upload)
+    # 저장 알맹이는 `store_files` 로 빠졌다(이슈 #2344 판 3 — 새 이슈 판 한 번 길과 함께 쓴다)
+    src = inspect.getsource(issue_file.store_files)
     assert "if stored >= MAX_UPLOAD_FILES:" in src
     assert "for idx, f in enumerate(form_files)" not in src

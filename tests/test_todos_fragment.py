@@ -312,24 +312,25 @@ def test_fragment_session_failed_refetches_with_giveup(monkeypatch, clock):
     assert c["ask"] is None and c["stall"] is None
 
 
-def test_fragment_count_without_rows_keeps_group_head(monkeypatch, clock):
-    """머지 실패가 걸린 이슈의 행이 답 기다림에 서면 머지 실패 행은 없지만 수는 1 — 묶음 머리와 남은 수 줄이 선다
-    (띠 칩 `#td-fail` 이 갈 곳, 룰링 R10)."""
+def test_fragment_issue_with_failure_and_ask_stands_in_fail_row(monkeypatch, clock):
+    """머지 실패와 답 기다림이 함께 걸린 이슈는 머지 실패 행에 선다(#2349 답 2349.2 의 3 — 머지 실패가 앞 갈래).
+    답 기다림은 그 행의 「그 밖에」로 가고, 머지 실패 수는 행 수와 같아 「앞 갈래 행에 함께」 줄이 없다."""
     _feed(monkeypatch, _facts([_ask(1318), _fail(1318)]))
     h = todos.render_fragment("T", part="top")
-    assert _counts(h)["fail"] == 1 and 'data-key="fail-1318"' not in h
+    assert _counts(h)["fail"] == 1 and 'data-key="fail-1318"' in h and 'data-key="ask-1318"' not in h
     sec = h[h.index('id="td-fail"'):]
     assert '<span class="td-n num">1</span>' in sec
-    assert "이 1건은 앞 갈래 행에 함께 있다 — 그 행의 「그 밖에」를 보라" in sec
-    assert "<dd>머지 실패</dd>" in _row(h, "ask-1318")
+    assert "앞 갈래 행에 함께 있다" not in h
+    assert "<dd>답 기다림</dd>" in _row(h, "fail-1318")
 
 
-def test_fragment_count_more_than_rows_adds_line_under_rows(monkeypatch, clock):
+def test_fragment_fail_count_matches_fail_rows_under_new_order(monkeypatch, clock):
     _feed(monkeypatch, _facts([_ask(1318), _fail(1318), _fail(1320)]))
     h = todos.render_fragment("T", part="top")
     sec = h[h.index('id="td-fail"'):]
-    assert '<span class="td-n num">2</span>' in sec and 'data-key="fail-1320"' in sec
-    assert sec.index('data-key="fail-1320"') < sec.index("이 1건은 앞 갈래 행에 함께 있다")
+    assert '<span class="td-n num">2</span>' in sec
+    assert 'data-key="fail-1318"' in sec and 'data-key="fail-1320"' in sec
+    assert "앞 갈래 행에 함께 있다" not in h
 
 
 def test_fragment_no_line_when_rows_match_count(monkeypatch, clock):

@@ -367,7 +367,7 @@ def test_keys_team_top_four_then_details(team):
     slot_names = {hotkeys.form_name(p) for p, _l, _g in hotkeys.slots()}
     names = [n for n in re.findall(r'name="(hk[^"]*)"', top) if n in slot_names]
     assert names == [hotkeys.form_name(p) for p in TIER]
-    assert 'class="sect"' not in top.split("화면 이동·바로가기")[1]      # 넷은 머리 없이
+    assert 'class="sect"' not in top.split("화면 이동 — ")[1]      # 넷은 머리 없이(카드 이름은 #2345 판단 19)
     inner = re.findall(r'name="(hk[^"]*)"', fold)
     assert sorted(names + inner) == sorted(hotkeys.form_name(p) for p, _l, _g in hotkeys.slots())
     assert inner[0] == hotkeys.form_name("/delegate")                    # 맡길 거리 머리 없이 맨 앞

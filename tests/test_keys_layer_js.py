@@ -1,0 +1,423 @@
+"""web/keys.js 의 DOM 없는 순수 부분(이슈 #2345 — 키 층). 글자 하나 키의 안내 글을 짓는 함수만 잰다 — 키가 실제로 먹는지는
+tests/live/keys.mjs 가 잰다.
+
+node 위에서 키 자산 원문(`ui.KEYS_JS`)을 그대로 돌린다(`tests/test_search_js.py` 와 같은 방식). 키 자산은 늘 실리는 키 바탕
+(`window._kb0`)이 없으면 서지 않으므로 그 원문(`ui.KBDBASE_JS` — 키 글자 읽기 `ch` 도 거기 산다)을 먼저 돌리고, 문서·위치는
+듣개를 다는 데 필요한 만큼만 흉내 낸다.
+node 가 없으면 건너뛴다."""
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+
+import ui
+
+_STUB = """
+var noop = function(){};
+var el = {classList: {add: noop, remove: noop, contains: function(){ return false; }}};
+var document = {documentElement: el, body: el, addEventListener: noop,
+                querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
+var W = {addEventListener: noop};
+var location = {hash: '', pathname: '/', search: ''};
+(new Function('window', 'document', %s))(W, document);
+(new Function('window', 'document', 'location', %s))(W, document, location);
+var P = W._keyActs.pure;
+"""
+
+
+def _run(body):
+    """키 자산을 대역 위에 올린 뒤 `body`(마지막에 console.log 로 JSON 한 줄)를 돌려 그 값을 돌려준다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — keys.js 순수 함수 검사를 건너뛴다")
+    js = _STUB % (json.dumps(ui.KBDBASE_JS), json.dumps(ui.KEYS_JS)) + body
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def _pure(expr):
+    """`P` = window._keyActs.pure 위에서 `expr` 을 돌려 그 값을 돌려준다."""
+    return _run("console.log(JSON.stringify(P.%s));" % expr)
+
+
+def test_miss_text_shows_typed_and_read_letter():
+    """판단 38 — `g` 다음 글자에 갈 화면이 없으면 그 글자를 적는다. 한글 자판이면 친 글자와 읽은 글자를 함께(「ㅁ(a)」)."""
+    assert _pure("missText('7','7')") == ("<kbd>g</kbd> 다음 「7」 — 이 글자에 갈 화면이 없다 · 글자 표는 <kbd>g</kbd> 를 누르고"
+                                          " 잠깐 기다린다")
+    assert "「ㅁ(a)」" in _pure("missText('ㅁ','a')")
+    assert "「a」" in _pure("missText('A','a')")            # 대문자(Shift)도 ASCII 한 글자 — 읽은 글자만
+    assert "「a」" in _pure("missText('Process','a')")      # 이름 있는 키(입력기 Process)는 글자가 아니다 — 읽은 글자만
+
+
+def test_r_text_variants():
+    """판단 24·40 — `r` 이 갈 글 칸이 없을 때. 상세 칸이 안 보이는 목록 화면이면 이슈를 열면 칸이 있다고 잇는다."""
+    assert _pure("rText(false)") == "<kbd>r</kbd> — 이 화면에 지금 보이는 글 칸이 없다"
+    assert _pure("rText(true)").endswith(" · <kbd>Enter</kbd> 로 이슈를 열면 댓글·결정 칸이 있다")
+    assert _pure("rText(true)").startswith(_pure("rText(false)"))
+
+
+def test_labels_are_stable_from_40_slots():
+    """판단 12·33 — 표지 글자는 늘 40칸 기준으로 지어 차례대로 준다. 표지 수가 바뀌어도 앞쪽 글자가 같고, 앞자리가 겹치지 않는다."""
+    a, b = _pure("labels(20,'sadfjklewcmpgh')"), _pure("labels(24,'sadfjklewcmpgh')")
+    assert a == b[:20] and len(set(b)) == 24
+    assert all(not y.startswith(x) for x in b for y in b if x != y)    # 앞자리 겹침 없음
+    many = _pure("labels(60,'sadfjklewcmpgh')")                         # 40칸을 넘으면 그 수로 — 여전히 겹침 없음
+    assert len(set(many)) == 60 and all(not y.startswith(x) for x in many for y in many if x != y)
+    # 40칸 기준 — 한 글자 s·a 는 두 글자의 앞자리로 쓰이고, (길이, 글자) 차례라 첫 셋은 c·d·e(시안 표지 꼴 그대로)
+    assert _pure("labels(3,'sadfjklewcmpgh')") == ["c", "d", "e"]
+    assert b[11:13] == ["w", "aa"]
+
+
+def test_label_of_each_target_does_not_move_with_total():
+    """판단 12 「내용에 안 흔들림」 — 대상 i 의 표지 글자는 대상 수와 무관하다. 40칸을 넘어 41·54·67 로 띠를 건너도 앞 대상의
+    글자가 그대로고(옛 꼴은 띠가 바뀔 때마다 모든 글자가 다시 섞였다), 40칸 안 앞 39 칸은 40칸 기준 글자 그대로다."""
+    c = "'sadfjklewcmpgh'"
+    a, b, d = _pure(f"labels(41,{c})"), _pure(f"labels(54,{c})"), _pure(f"labels(67,{c})")
+    assert a == b[:41] == d[:41] and b == d[:54]
+    assert _pure(f"labels(39,{c})") == _pure(f"labels(20,{c})") + d[20:39]
+    assert d[:39] == _pure(f"labels(40,{c})")[:39]
+    for xs in (a, b, d):
+        assert len(set(xs)) == len(xs) and all(not y.startswith(x) for x in xs for y in xs if x != y)
+    big = _pure(f"labels(300,{c})")
+    assert big[:67] == d and len(set(big)) == 300 and all(not y.startswith(x) for x in big for y in big if x != y)
+
+
+def test_hint_keys_read_physical_code():
+    """Review Focus 1 — 한글 자판에서도 표지 글자는 물리 자리로 읽는다(ch()). `ㄴ`(KeyS)는 `s`."""
+    assert _pure("ch({key:'ㄴ',code:'KeyS'})") == "s"
+    assert _pure("ch({key:'Process',code:'KeyR'})") == "r"
+    assert _pure("ch({key:';',code:'Semicolon'})") == ";"
+
+
+def test_grace_text():
+    """판단 32 — 숫자 답은 바로 보내지 않고 상태 줄에 남은 초를 센다."""
+    assert _pure("graceText('2','일부만 봤다',10)") == ("2번 「일부만 봤다」로 답한다 — <b>10</b>초 뒤 보낸다 · "
+        "<kbd>Esc</kbd> 되돌리기 · <kbd>Enter</kbd> 지금 보내기")
+    assert _pure("graceText('1','a<b',3)").startswith("1번 「a&lt;b」로 답한다 — <b>3</b>초")   # 단추 글은 걸러 넣는다
+    assert _pure("graceText('','되돌림',10)").startswith("「되돌림」 — <b>10</b>초 뒤 보낸다")     # 번호 없는 답(u 되돌림)
+
+
+_GRACE = """
+var T = [], sent = [], undone = 0, hid = false, L = {}, found = {};
+function tick(n){ for (var i = 0; i < n; i++) T.forEach(function(f){ if (f) f(); }); }
+var env = {setInterval: function(f){ T.push(f); return T.length - 1; }, clearInterval: function(i){ T[i] = null; },
+           contains: function(b){ return !b.gone; }, refind: function(c){ return found[c.action + '|' + c.value] || null; },
+           submit: function(b){ sent.push(b.value); }, show: noop, done: noop, undo: function(){ undone++; },
+           listen: function(t, f){ L[t] = f; }, hidden: function(){ return hid; }};
+function btn(v){ return {value: v}; }
+function info(v){ return {n: v, label: 'x', action: '/d/1/answer', name: 'opt', value: v}; }
+var G = P.graceMachine(env), out = {};
+"""
+
+
+def test_grace_state_machine():
+    """판단 32·Review Focus 3 — 유예 상태는 하나. 10초 뒤 한 번 보내고, Esc·화면 가려짐·떠남은 버리고, 새 숫자는 앞 것을
+    갈아 치우고, 누른 단추가 문서에서 빠졌으면 같은 폼을 다시 찾아 보내되 못 찾으면 보내지 않는다."""
+    r = _run(_GRACE + """
+var b1 = btn('1'); G.start(b1, info('1')); tick(9); out.early = sent.slice(); tick(1); out.ten = sent.slice();
+tick(10); out.after = sent.slice(); out.on = G.on();
+sent = []; G.start(btn('2'), info('2')); out.esc = G.cancel(); tick(10); out.escSent = sent.slice(); out.undone = undone;
+out.escAgain = G.cancel();
+sent = []; G.start(btn('2'), info('2')); G.start(btn('3'), info('3')); out.enter = G.now(); tick(20); out.swap = sent.slice();
+sent = []; undone = 0; var g = btn('4'); G.start(g, info('4')); g.gone = true; tick(10); out.gone = sent.slice(); out.goneUndo = undone;
+sent = []; var g2 = btn('5'); G.start(g2, info('5')); g2.gone = true; found['/d/1/answer|5'] = btn('5'); tick(10); out.refound = sent.slice();
+sent = []; G.start(btn('6'), info('6')); hid = true; L.visibilitychange(); hid = false; tick(10); out.hidden = sent.slice();
+sent = []; G.start(btn('7'), info('7')); hid = false; L.visibilitychange(); tick(10); out.visible = sent.slice();
+sent = []; G.start(btn('8'), info('8')); L.pagehide(); tick(10); out.pagehide = sent.slice();
+out.nowIdle = G.now();
+console.log(JSON.stringify(out));
+""")
+    assert r["early"] == [] and r["ten"] == ["1"] and r["after"] == ["1"] and r["on"] is False
+    assert r["esc"] is True and r["escSent"] == [] and r["undone"] == 1 and r["escAgain"] is False
+    assert r["enter"] is True and r["swap"] == ["3"]                   # 두 번 보내지 않는다 — 앞 숫자는 갈아 치워졌다
+    assert r["gone"] == [] and r["goneUndo"] == 1                      # 단추도 같은 폼도 없으면 보내지 않고 되돌림을 알린다
+    assert r["refound"] == ["5"]
+    assert r["hidden"] == [] and r["visible"] == ["7"] and r["pagehide"] == []
+    assert r["nowIdle"] is False                                       # 유예가 없으면 Enter 를 먹지 않는다
+
+
+def test_when_ok_tokens():
+    """? 겹침의 「이 화면에서 되는 키」 판정(#2345 판단 17, 키 표 `when`) — 빈 값은 늘, CSS 선택자는 문서에 하나라도 있으면,
+    `rows` 는 행 모집단이 있을 때(대역은 비어 있다), 선택자가 틀려도 던지지 않고 거짓."""
+    got = _run("""
+document.querySelector = function(s){ if (s === '[bad') throw new Error('syntax'); return s === '.x' ? {} : null; };
+console.log(JSON.stringify([P.whenOk(''), P.whenOk('.x'), P.whenOk('.y'), P.whenOk('rows'), P.whenOk('[bad')]));
+""")
+    assert got == [True, True, False, False, False]
+
+
+_TABLE = {
+    "groups": ["어디서나", "결정"],
+    "rows": [
+        {"k": ["z"], "or": [], "g": "어디서나", "d": "집중 보기", "w": "", "at": ""},
+        {"k": ["m"], "or": [], "g": "어디서나", "d": "화면 마킹", "w": ".topmark", "at": ""},
+        {"k": ["d"], "or": [], "g": "결정", "d": "기본값으로 답", "w": "form.def", "at": "기본값이 있는 결정"},
+    ],
+    "folds": [{"t": "코드 화면에서만",
+               "rows": [{"k": ["t"], "or": [], "g": "", "d": "트리 거르기", "w": ".coderail", "at": ""}]}],
+}
+
+
+def _groups(q, present=()):
+    return _run("""
+W._WDKEYS = %s; var HAVE = %s;
+document.querySelector = function(s){ return HAVE.indexOf(s) >= 0 ? {} : null; };
+console.log(JSON.stringify(P.helpGroups(%s)));
+""" % (json.dumps(_TABLE, ensure_ascii=False), json.dumps(list(present)), json.dumps(q)))
+
+
+def test_help_groups_this_screen_and_filter():
+    """판단 17 — 거르기 칸이 비면 이 화면에서 되는 줄만(묶음 차례는 표의 groups), 치면 다른 화면 줄도 「 · 자리」를 달고
+    나온다. 접이(코드 화면·검색 창)는 화면과 무관하게 서고(시안 캡처 help-1280 — 이슈 화면에도 「코드 화면에서만 — 21개」),
+    거르기에 걸린 줄만 남는다."""
+    g = _groups("")
+    assert [x["g"] for x in g] == ["어디서나", "코드 화면에서만"]
+    assert [r["d"] for r in g[0]["rows"]] == ["집중 보기"] and g[1].get("fold")
+    g = _groups("", present=(".topmark", "form.def"))
+    assert [x["g"] for x in g][:2] == ["어디서나", "결정"] and len(g[0]["rows"]) == 2
+    g = _groups("답")                                         # 이 화면에 없는 결정 줄 — 자리를 달고 나온다
+    assert g == [{"g": "결정", "rows": [{"k": ["d"], "or": [], "d": "기본값으로 답 · 기본값이 있는 결정"}]}]
+    assert _groups("마킹")[0]["rows"][0]["d"] == "화면 마킹"    # 자리(at)가 비면 붙이지 않는다
+    assert _groups("코드")[0]["g"] == "코드 화면에서만"           # 묶음 이름으로도 걸린다
+    assert _groups("Z")[0]["rows"][0]["k"] == ["z"]              # 소문자 비교
+    assert _groups("인쇄") == []
+
+
+
+def test_key_for_fills_templates():
+    """판단 14·45 — 툴팁 끝 키와 익히기 알림이 읽는 `keyFor(el)`. 화면이 단 `data-kbd` 가 먼저, 없으면 키 표 `acts` 의 첫 맞는
+    선택자(키 안 `{hk}`·`{value}` 를 요소 값으로 채움). 「현 상태 유지」는 키 없이 덧글만. 맞는 것이 없으면 null."""
+    import keytable
+    body = ("W._WDKEYS=%s;"
+            "function fake(a,s){return {nodeType:1,getAttribute:function(n){return n in a?a[n]:null;},"
+            "matches:function(x){return s.indexOf(x)>=0;}};}"
+            "var K=W._keyActs.keyFor;"
+            "console.log(JSON.stringify([K(fake({'data-hk':'i'},['a.ditem[data-hk]'])),"
+            "K(fake({value:'2'},['button[name=opt]:not(.sq)'])),"
+            "K(fake({'data-kbd':'n','data-hk':'i'},['a.ditem[data-hk]'])),"
+            "K(fake({value:'3'},['button.sq[name=opt]'])),"
+            "K(fake({},[]))]));") % keytable.as_json()
+    got = _run(body)
+    assert got[0] == {"key": "g i", "note": ""}
+    assert got[1] == {"key": "2", "note": ""}
+    assert got[2] == {"key": "n", "note": ""}                    # 화면이 단 data-kbd 가 표보다 먼저
+    assert got[3] == {"key": "", "note": "숫자 키 없음"}
+    assert got[4] is None
+
+
+# 판단 28 — 단축키를 꺼도 남는 키: Ctrl+K·Shift 두 번(검색 창)·행 메뉴 화살표. 끄면 키 자산(KEYS_JS_URL)이 안 실리므로
+# 이 셋의 듣개는 셸 번들(SHELL_JS_PARTS)이나 화면이 늘 싣는 스크립트(ROWMENU_JS)에 있어야 한다. 셸 번들에서 이 셋이 기대는
+# 조각(search·kbdbase·palette)만 그 순서대로 대역 문서 위에 올리고 키를 흘린다 — 키 자산은 싣지 않는다.
+_DOC = """
+var L = [], noop = function(){};
+var body = {closest: function(){ return null; }, matches: function(){ return false; }, tagName: 'BODY'};
+var document = {documentElement: {classList: {add: noop}}, body: body, activeElement: body,
+  addEventListener: function(t, f, c){ L.push([t, f, !!c]); },
+  querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
+function fire(t, o){
+  var e = {type: t, target: document.activeElement, defaultPrevented: false, repeat: false,
+           preventDefault: function(){ this.defaultPrevented = true; }, stopPropagation: noop};
+  for (var k in o) e[k] = o[k];
+  [true, false].forEach(function(cap){ L.forEach(function(h){ if (h[0] === t && h[2] === cap) h[1](e); }); });
+  return e;
+}
+var W = {addEventListener: noop};
+"""
+
+
+def _run_off(parts, body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — 끔 키 검사를 건너뛴다")
+    js = _DOC + "".join("(new Function('window', 'document', %s))(W, document);\n" % json.dumps(p) for p in parts) + body
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_off_keeps_ctrl_k_and_shift_shift():
+    """판단 28 — 키 자산 없이 셸 번들만으로 Ctrl+K 가 검색 창 「동작」을, Shift 두 번이 검색 창을 연다."""
+    want = (ui.SEARCH_JS, ui.KBDBASE_JS, ui.PALETTE_JS)
+    parts = [p for p in ui.SHELL_JS_PARTS if p in want]
+    body = ("var calls = []; W._sw = {isOpen: function(){ return false; }, tab: function(){ return ''; },"
+            " open: function(t){ calls.push(t || 'open'); }, close: noop, toggleInc: noop};"
+            "fire('keydown', {key: 'Shift', code: 'ShiftLeft', shiftKey: true}); fire('keyup', {key: 'Shift', code: 'ShiftLeft'});"
+            "fire('keydown', {key: 'Shift', code: 'ShiftLeft', shiftKey: true}); fire('keyup', {key: 'Shift', code: 'ShiftLeft'});"
+            "var k = fire('keydown', {key: 'k', code: 'KeyK', ctrlKey: true});"
+            "console.log(JSON.stringify({calls: calls, prevented: k.defaultPrevented}));")
+    got = _run_off(parts, body)
+    assert got == {"calls": ["open", "act"], "prevented": True}
+    # 끔 화면에 실제로 실리는 것이 이 조각들이다 — 키 자산은 없다
+    from helpers import inline_assets
+    ui.set_hotkeys(ui.HOTKEY_DEFAULTS, False)
+    try:
+        html = inline_assets(ui.page("t", "<p>b</p>"))
+        assert "window._hk" not in html and all(p in html for p in want)
+    finally:
+        ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
+
+
+def test_off_keeps_row_menu_arrows():
+    """판단 28 — 행 메뉴 안 ↓·↑ 는 행 목록이 늘 싣는 rowmenu.js 가 받는다(키 자산과 무관)."""
+    import issues
+    ui.set_hotkeys(ui.HOTKEY_DEFAULTS, False)
+    try:
+        assert f"<script>{ui.ROWMENU_JS}</script>" in issues.issue_rows([], "tok", "/issues")
+    finally:
+        ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
+    body = ("function it(n){ return {n: n, tagName: 'BUTTON', disabled: false, closest: function(){ return null; },"
+            " focus: function(){ document.activeElement = this; }}; }"
+            "var a = it('a'), b = it('b'), s = it('s');"
+            "var d = {querySelector: function(q){ return q === 'summary' ? s : null; },"
+            " querySelectorAll: function(){ return [a, b]; }, contains: function(x){ return x === a || x === b; }};"
+            "document.querySelector = function(q){ return q === 'details.rowmenu[open]' ? d : null; };"
+            "document.activeElement = a;"
+            "var e1 = fire('keydown', {key: 'ArrowDown'}); var at1 = document.activeElement.n;"
+            "fire('keydown', {key: 'ArrowUp'}); var at2 = document.activeElement.n;"
+            "console.log(JSON.stringify([at1, at2, e1.defaultPrevented]));")
+    assert _run_off([ui.ROWMENU_JS], body) == ["b", "a", True]
+
+
+# 키 자산의 keydown 듣개를 대역 문서 위에서 돌린다(#2345 리뷰) — 결정 행 하나(포커스가 그 안)와 그 행의 세 단추(선택지 2·「제안대로 답」
+# form.def·되돌림 form.rev). 시계(setTimeout·setInterval)는 대역이라 기다리지 않는다 — 유예는 「아직 안 보냈다」로만 잰다.
+_KEYDOC = """
+var noop = function(){}, L = [], sent = [], made = [], Q = [];
+setTimeout = function(f){ Q.push(f); return Q.length; }; clearTimeout = noop;
+setInterval = function(f){ Q.push(f); return Q.length; }; clearInterval = noop;
+function CL(){ var s = {}; return {add: function(c){ s[c] = 1; }, remove: function(c){ delete s[c]; },
+  contains: function(c){ return !!s[c]; }}; }
+var body = {classList: CL(), tagName: 'BODY', closest: function(){ return null; }, matches: function(){ return false; },
+  appendChild: function(x){ made.push(x); return x; }};
+var document = {documentElement: {classList: CL()}, body: body, activeElement: body, visibilityState: 'visible',
+  addEventListener: function(t, f, c){ L.push([t, f, !!c]); },
+  querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
+  contains: function(){ return true; },
+  createElement: function(t){ return {tagName: t.toUpperCase(), className: '', hidden: false, innerHTML: '',
+    setAttribute: noop, appendChild: noop}; }};
+var W = {addEventListener: noop};
+var location = {hash: '', pathname: '/decisions', search: ''};
+function btn(name, value, cls, text){
+  var f = {className: cls, getAttribute: function(){ return '/decisions/1/' + (cls === 'rev' ? 'reopen' : 'answer'); },
+           querySelector: function(q){ return q === 'button[type=submit]' ? b : null; },
+           requestSubmit: function(){ sent.push(cls + ':' + (name || '-') + ':' + (value || '-')); }};
+  var b = {name: name, value: value, form: f, disabled: false, textContent: text, closest: function(){ return null; }};
+  return b;
+}
+var OPT2 = btn('opt', '2', 'ch', '2) 나'), DEF = btn('', '', 'def', '제안대로 답'), REV = btn('', '', 'rev', '되돌림');
+var ROW = {classList: CL(), tagName: 'DIV', contains: function(a){ return a === ROW; }, closest: function(){ return null; },
+  matches: function(){ return false; }, querySelector: function(){ return null; },
+  querySelectorAll: function(s){ return s.indexOf('form.def') === 0 ? [DEF] : s.indexOf('form.rev') === 0 ? [REV]
+    : s.indexOf('button[name=opt][value="2"]') === 0 ? [OPT2] : []; }};
+document.activeElement = ROW;
+(new Function('window', 'document', %s))(W, document);
+var RS = [{row: ROW, link: ROW}];
+W._kb0.rows = function(){ return RS; };
+W._kb0.shown = function(){ return true; };
+L.length = 0;
+(new Function('window', 'document', 'location', %s))(W, document, location);
+function key(k, code){
+  var e = {type: 'keydown', key: k, code: code, target: document.activeElement, defaultPrevented: false, repeat: false,
+           preventDefault: function(){ this.defaultPrevented = true; }, stopPropagation: noop};
+  L.forEach(function(h){ if (h[0] === 'keydown') h[1](e); });
+  return e;
+}
+function line(){ var l = made.filter(function(x){ return x.className === 'hkline'; })[0]; return l && !l.hidden ? l.innerHTML : ''; }
+"""
+
+
+def _run_keys(body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — 키 듣개 검사를 건너뛴다")
+    js = _KEYDOC % (json.dumps(ui.KBDBASE_JS), json.dumps(ui.KEYS_JS)) + body
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_d_and_u_submit_at_once_numbers_wait():
+    """판단 32 — 유예는 숫자 키만이다. `d`(제안대로 답)·`u`(되돌림)는 이 판 전처럼 누르는 즉시 보내고, 숫자는 상태 줄에 10초를
+    세며 보내지 않는다(Enter 가 지금 보낸다)."""
+    r = _run_keys("""
+var out = {};
+key('d', 'KeyD'); out.d = sent.slice(); out.dLine = line();
+sent = []; key('u', 'KeyU'); out.u = sent.slice();
+sent = []; key('2', 'Digit2'); out.two = sent.slice(); out.twoLine = line();
+key('Enter', 'Enter'); out.enter = sent.slice();
+console.log(JSON.stringify(out));
+""")
+    assert r["d"] == ["def:-:-"] and r["dLine"] == ""
+    assert r["u"] == ["rev:-:-"]
+    assert r["two"] == [] and "2번 「나」로 답한다" in r["twoLine"] and "<b>10</b>초 뒤 보낸다" in r["twoLine"]
+    assert r["enter"] == ["ch:opt:2"]
+
+
+def test_esc_closes_pending_g_before_grace():
+    """#780 「가장 위에 뜬 것 하나만 닫는다」 — 숫자 답 유예 중 `g` 를 눌러 글자 표(g 대기)가 떠 있으면 첫 Esc 는 그것만 닫고 유예는
+    그대로 센다. 두 번째 Esc 가 유예를 되돌린다."""
+    r = _run_keys("""
+var out = {};
+key('2', 'Digit2'); key('g', 'KeyG'); out.armed = body.classList.contains('hk-g');
+key('Escape', 'Escape'); out.g1 = body.classList.contains('hk-g'); out.line1 = line();
+key('Escape', 'Escape'); out.line2 = line(); out.sent = sent.slice();
+console.log(JSON.stringify(out));
+""")
+    assert r["armed"] is True
+    assert r["g1"] is False and "초 뒤 보낸다" in r["line1"]           # 첫 Esc — g 만 닫혔고 유예는 산다
+    assert "답을 되돌렸다" in r["line2"] and r["sent"] == []           # 둘째 Esc — 유예를 되돌렸다
+
+
+def test_key_name_drops_count_badges():
+    """레일 칸 이름은 보이는 글에서 아이콘·글쇠·개수 배지(팀 레일 `.mcnt`, `.badge`)를 뺀 것 — 「결정 12」가 아니라 「결정」."""
+    got = _run_keys("""
+function kid(cls, t){ return {cls: cls, t: t}; }
+function fakeEl(kids){
+  var el = {nodeType: 1, getAttribute: function(){ return null; }, matches: function(){ return false; },
+    cloneNode: function(){
+      var ks = kids.map(function(k){ return {cls: k.cls, t: k.t}; });
+      var c = {querySelectorAll: function(sel){
+        return ks.filter(function(k){ return !k.gone && sel.split(',').some(function(s){
+          s = s.trim(); return s === 'kbd' ? k.cls === 'kbd' : s.charAt(0) === '.' && (' ' + k.cls + ' ').indexOf(' ' + s.slice(1) + ' ') >= 0;
+        }); }).map(function(k){ return {remove: function(){ k.gone = true; }}; }); }};
+      Object.defineProperty(c, 'textContent', {get: function(){
+        return ks.filter(function(k){ return !k.gone; }).map(function(k){ return k.t; }).join(' '); }});
+      return c; }};
+  return el;
+}
+var N = W._keyActs.keyName;
+console.log(JSON.stringify([N(fakeEl([kid('msr', 'gavel'), kid('lb', '결정'), kid('badge mcnt', '12')]), false),
+  N(fakeEl([kid('lb', '알림'), kid('badge', '3')]), true)]));
+""")
+    assert got == ["결정", "알림"]
+
+
+def test_end_lands_like_j_to_the_end():
+    """판단 9 — End 는 j 를 끝까지 누른 것과 같은 자리에 선다(#2369). 접이 손잡이(「나머지 N건」, data-key 가 fold-…)는 j/k 가 걷는
+    항목이지만 패널이 없어 고른 행(.sel)이 따라가지 않는다 — j 로 끝까지 가면 마지막 이슈 행을 거쳐 손잡이에 닿으므로 .sel 은 그 행에
+    남는다. End 도 마지막 이슈 행을 거쳐(flow.js 가 그 포커스로 .sel 을 단다) 손잡이에 닿아야 한다 — 바로 뛰면 .sel 이 출발 행에 남는다.
+    끝 항목이 이슈 행이면 거칠 것 없이 한 번에 간다."""
+    r = _run_keys("""
+var seen = [];
+function R(k){ var r = {k: k, classList: CL(), tagName: 'DIV', closest: function(){ return null; }, matches: function(){ return false; },
+  getAttribute: function(n){ return n === 'data-key' ? k : null; }, hasAttribute: function(){ return true; },
+  setAttribute: noop, scrollIntoView: noop, querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
+  contains: function(a){ return a === r; }, focus: function(){ seen.push(k); document.activeElement = r; }}; return r; }
+function list(ks){ RS = ks.map(function(k){ var r = R(k); return {row: r, link: r}; }); document.activeElement = RS[0].row; seen = []; }
+var out = {};
+list(['issue-1', 'issue-2', 'issue-3', 'fold-wf-wait']);
+key('j', 'KeyJ'); key('j', 'KeyJ'); key('j', 'KeyJ'); out.j = seen.slice();
+list(['issue-1', 'issue-2', 'issue-3', 'fold-wf-wait']);
+var e = key('End', 'End'); out.end = seen.slice(); out.prevented = e.defaultPrevented;
+list(['issue-1', 'issue-2', 'issue-3']);
+key('End', 'End'); out.plain = seen.slice();
+list(['issue-1', 'fold-wf-wait']); document.activeElement = RS[1].row;
+key('End', 'End'); out.again = seen.slice();
+console.log(JSON.stringify(out));
+""")
+    assert r["j"] == ["issue-2", "issue-3", "fold-wf-wait"]
+    assert r["end"] == r["j"][-2:] and r["prevented"] is True     # 마지막 이슈 행을 거쳐 손잡이로 — .sel 이 j 와 같은 행에
+    assert r["plain"] == ["issue-3"]
+    assert r["again"] == ["fold-wf-wait"]                          # 손잡이에서 다시 End — j 처럼 .sel 을 옮기지 않는다

@@ -848,7 +848,7 @@ def _links_line(parts):
 
 
 def _req_card(token, r, halted="", superseded=False, known=frozenset(),
-              bmap=None, wts=None, wait=None, repair=None, deployed=None):
+              bmap=None, wts=None, wait=None, repair=None, deployed=None, lane_pos=None, now=None):
     """요청 카드 하나. `halted` 는 **이 행의 저장소** 정지 사유다(빈 문자열이면
     안 섰다) — 승인 확인 문구가 그 저장소 얘기를 해야 한다.
 
@@ -867,7 +867,11 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
     알약이 그 말이 되고 그 아래 한 줄이 이유를 단다. 재등록됨은 재시도를 안 그린다(같은 브랜치가 이미 큐에 있다).
 
     `deployed`: 머지된 행이 상주 사본에 놓였나(이슈 #2298, `deploy_marks` 의 `state`) — "ok"·"pre" 면 상태 알약 옆에
-    「배포됨」·「배포 전」 알약을 단다. None 이면(배포 안 하는 저장소, 표 없음, 저장소에 없는 sha) 안 단다."""
+    「배포됨」·「배포 전」 알약을 단다. None 이면(배포 안 하는 저장소, 표 없음, 저장소에 없는 sha) 안 단다.
+
+    `lane_pos`: approved 행(보류 행도)의 줄 안 차례(`lane_positions`, 이슈 #2362) — 「줄 n째」 알약을 달고, 2째부터는
+    대기 줄에 「다음 차례로」 단추를 낸다. None 이면(팀 모드 카드·approved 밖) 둘 다 없다. 당긴 행은 큐에 서 있는
+    동안 「당김 · 누가 · n분 전」 알약이 붙는다(`_bump_mark`, `now` 는 그 시각의 기준)."""
     kind, label = _STATE_PILL.get(r["state"], ("idle", r["state"]))
     ic = ""
     state = r["state"]
@@ -944,7 +948,7 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
         # 승인된 행의 detail(「자동 처리 대기」·「사람이 승인」…)은 등록 때 박힌 글이라 「얼마나 기다리나」에 답하지
         # 못했다(이슈 #1139 마크 2) — 보는 시점의 이유로 바꾸고, 원래 글은 툴팁으로 남긴다
         # 보류 사유는 사람이 정리할 것이라 폰에서도 보여야 한다 — 툴팁으로 숨기지 않고 그 아래 대기 줄을 덧붙인다
-        detail = (detail if is_held(r) else "") + _wait_html(token, r, *wait)
+        detail = (detail if is_held(r) else "") + _wait_html(token, r, *wait, bump=bool(lane_pos and lane_pos > 1))
     # 저장소 알약은 **항상** 낸다 — 기본값일 때만 숨기면 옛 행(repo 컬럼이
     # 없던 시절 = 전부 EdgeSquare)과 새 EdgeSquare 행이 화면에서 똑같이 보여,
     # "이 카드는 어느 저장소인가" 가 알약의 유무라는 암묵 규칙이 된다. 브랜치
@@ -963,7 +967,9 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
         f'<div class="card" tabindex="-1" id="mq{int(r["id"])}">'
         '<div class="card-head">'
         f'<span class="card-title">{ui.esc(r["branch"])} → '
-        f'{ui.esc(r["base"])}</span>{repo_pill}{ui.pill(kind, label, ic)}{_deploy_pill(deployed)}</div>'
+        f'{ui.esc(r["base"])}</span>{repo_pill}{ui.pill(kind, label, ic)}{_deploy_pill(deployed)}'
+        + (ui.pill("idle", f"줄 {int(lane_pos)}째") if lane_pos and state == "approved" else "")
+        + _bump_mark(r, now) + '</div>'
         # 요청 id 는 **`큐 N`** 으로, `#` 은 이슈 번호 전용이다 — 카드·응답·로그
         # 어디에도 요청 id 가 없어 사람이 "372" 를 찾을 곳이 없었고(2026-09-14),
         # 세션은 그걸 `#372` 로 적어 이슈처럼 읽히게 했다.
@@ -986,12 +992,13 @@ GATE_MIN = merge_worker.GATE_TIMEOUT_SEC // 60
 # approved 행에 박히는 **평이한** detail — 등록·승인·재시도·회수가 쓰는 글이다(`handle_request_api`·`handle_approve`·
 # `handle_retry`·`merge_worker.reap_stale_running`). 이 밖의 detail 은 워커가 보류하며 남긴 사유(`보류(k/3): …`,
 # 스테이지 보류)라 사람이 정리해야 풀린다 — 덮지 않고 그대로 보이고, 깨우기 단추도 안 낸다(깨워도 같은 보류다).
-_PLAIN_APPROVED = frozenset(("자동 처리 대기", "사람이 승인", "사람이 재시도", "워커가 멈춰 회수했다 — 다시 집는다"))
+# 정본은 `tracker.MERGE_PLAIN_APPROVED`·`tracker.merge_req_held` 다(이슈 #2362 — 당기기가 같은 판정으로 「앞」을 센다).
+_PLAIN_APPROVED = tracker.MERGE_PLAIN_APPROVED
 
 
 def is_held(r):
-    """approved 행이 워커 보류 사유를 달고 있나 — 평이한 detail 밖이면 보류다."""
-    return bool(r.get("detail")) and r["detail"] not in _PLAIN_APPROVED
+    """approved 행이 워커 보류 사유를 달고 있나 — 평이한 detail 밖이면 보류다(`tracker.merge_req_held`)."""
+    return tracker.merge_req_held(r)
 
 
 def _worker_argvs():
@@ -1043,8 +1050,8 @@ def wait_reason(r, rows, halted="", alive=False, now=None, halts=()):
     ③ 진행 중은 없고 워커가 떠 있다 — 곧 집는다 ④ 워커가 없다(또는 못 읽었다) — 타이머가 5분 안에 집는다, 이때만
     「지금 처리」. ②가 진행 중 큐 번호·몇 분째·게이트 상한을 행마다 달던 꼬리는 걷었다(이슈 #1217 결정 1) — 대기 행
     여덟 장이 같은 글을 여덟 번 말했고, 진행은 맨 위 요약 카드(`queue_summary_html`) 한 곳이 말한다. 보류 행(`is_held`)은 ①③④ 대신 「사유를 정리해야 민다」이고 깨우기가 없다. 앞 차례는 워커의
-    순서(`merge_req_next(repo)` — **그 저장소 줄 안**의 id 오름차순, 이슈 #1538)대로 세되, 보류 행은 워커가
-    건너뛰므로 빼고 센다. 진행 중도 같은 저장소 행만이다 — 다른 저장소 게이트는 이 행을 막지 않는다. `alive` 는
+    순서(`merge_req_next(repo)` — **그 저장소 줄 안**의 줄 차례 `tracker.merge_lane_key`, 이슈 #1538·#2362)대로 세고, 보류 행도
+    센다 — 워커는 보류 행을 틱마다 다시 집어 게이트를 다시 돌린다(`drain` 의 `held` 는 한 패스 동안만 산다). 진행 중도 같은 저장소 행만이다 — 다른 저장소 게이트는 이 행을 막지 않는다. `alive` 는
     이 행 저장소의 워커다(`worker_alive(repo)`). `halts`(정지한 저장소 키 모음)는 옛 호출 꼴로 남았다 — 같은
     저장소가 정지면 ① 갈래가 먼저다."""
     if now is None:
@@ -1052,8 +1059,10 @@ def wait_reason(r, rows, halted="", alive=False, now=None, halts=()):
     if halted:
         return (f"{_repo_label(_repo_of(r))} 큐가 정지해 안 민다 — 위 배너에서 해제해야 돈다", False)
     lane = _repo_of(r)
-    ahead = sum(1 for x in rows if x["state"] == "approved" and x["id"] < r["id"]
-                and _repo_of(x) == lane and _repo_of(x) not in halts and not is_held(x))
+    me = tracker.merge_lane_key(r)
+    ahead = sum(1 for x in rows if x["state"] == "approved" and x["id"] != r["id"]
+                and tracker.merge_lane_key(x) < me
+                and _repo_of(x) == lane and _repo_of(x) not in halts)
     head = f"앞 차례 {ahead}건" if ahead else "다음 차례"
     if is_held(r):
         return f"{head} · 보류 중 — 위 사유를 정리해야 민다(워커가 다시 볼 때마다 보류가 쌓인다)", False
@@ -1075,10 +1084,10 @@ def _kick_form(token, rid):
             + f'>{ui.icon("play_circle")} 지금 처리</button></form>')
 
 
-def _wait_html(token, r, text, kick):
-    """approved 카드의 대기 줄 — 글과 (워커가 없을 때만) 작은 「지금 처리」. 평이한 원래 detail 은 툴팁이다
-    (보류 사유는 `_req_card` 가 문단으로 따로 보인다)."""
-    btn = _kick_form(token, r["id"]) if kick else ""
+def _wait_html(token, r, text, kick, bump=False):
+    """approved 카드의 대기 줄 — 글과 (워커가 없을 때만) 작은 「지금 처리」, (줄 맨 앞이 아닐 때만) 작은 「다음 차례로」.
+    평이한 원래 detail 은 툴팁이다(보류 사유는 `_req_card` 가 문단으로 따로 보인다)."""
+    btn = (_kick_form(token, r["id"]) if kick else "") + (_bump_form(token, r["id"]) if bump else "")
     orig = "" if is_held(r) else (r.get("detail") or "")
     title = f' title="{ui.esc(orig)}"' if orig else ""
     return (f'<div class="meta mq-wait"{title}>'
@@ -1106,6 +1115,140 @@ def handle_kick(rid, _form):
                               "5분 타이머가 그대로 집는다")
             + f'<p class="meta"><a href="{ui.base()}/merge">← 돌아가기</a></p>', active="/merge"), ""
     return 200, "", f"/merge#mq{int(rid)}"
+
+
+# ── 당기기(이슈 #2362) ──────────────────────────────────────────────────────────
+#
+# 자동 차례(approved) 요청 하나를 그 저장소 줄의 다음 차례로 당긴다. 순서의 정본은 `merge_request.bump`
+# (`tracker.merge_req_bump`·`merge_lane_key`)이고, 여기는 화면·API 두 입구가 나눠 쓰는 한 자리(`bump`)와 이슈 로그다.
+# 순서만 바꾸므로 워커를 깨우지 않는다. 팀 모드는 이번 판 밖이라 두 입구가 409 로 거절한다 — 팀 모드의 줄은 저장소가
+# 아니라 실행기이고 일(`work`)의 정렬을 고쳐야 맞는다(설계 `specs/2026-12-04-merge-bump-2362-design.md` 「팀 모드」).
+TEAM_BUMP_REFUSAL = "팀 모드 당기기는 아직 없다"
+BUMP_TIP = "이 줄의 다음 차례로 당긴다 — 도는 중인 머지는 끊지 않는다. 밀린 요청의 이슈에 한 줄 남는다"
+
+
+def lane_positions(rows):
+    """{요청 id: 줄 안 차례(1부터)} — approved 행 전부(보류 행도), 저장소 줄마다 `tracker.merge_lane_key` 순.
+    워커가 집는 순서 그대로다 — 워커는 보류 행을 틱마다 다시 집는다(`tracker._merge_lane_ahead`)."""
+    lanes = {}
+    for r in rows:
+        if r["state"] == "approved":
+            lanes.setdefault(_repo_of(r), []).append(r)
+    out = {}
+    for lane in lanes.values():
+        for i, r in enumerate(sorted(lane, key=tracker.merge_lane_key), 1):
+            out[int(r["id"])] = i
+    return out
+
+
+def _bump_who():
+    """「누가」 — CLI(`X-Watchdog-Src: cli:<이름>`)면 세션 id8(`세션 abcd1234`)이나 `cli:<이름>`, 그 밖(화면)은 개인
+    모드면 「사람」, 팀 모드면 로그인한 사람 이름(`_who_label`)이다. 출처는 콘솔이 요청마다 심은 값(`tracker.src_planted`)을
+    읽는다."""
+    kind, detail, session = tracker.src_planted()
+    if kind == "cli":
+        return f"세션 {session}" if session else f"cli:{detail}"
+    if not config.is_team():
+        return "사람"
+    import auth
+    principal = auth.current()
+    conn = tracker.connect()
+    try:
+        return _who_label(conn, principal)
+    finally:
+        conn.close()
+
+
+def _bump_logs(conn, row, passed, by):
+    """당긴 쪽 이슈에 한 줄, 지나간 요청의 이슈마다 한 줄(같은 이슈면 한 번, 당긴 쪽 이슈는 뺀다)."""
+    rid = int(row["id"])
+    ahead = ", ".join(str(int(p["id"])) for p in passed)
+    tracker.add_log(conn, row["issue_id"],
+                    f'[머지 큐 당김] 큐 {rid}({row["branch"]})을 {_repo_label(_repo_of(row))} 줄 다음 차례로 당겼다'
+                    f' — {by} · 앞에 있던 큐 {ahead}')
+    per_issue = {}
+    for p in passed:
+        if p["issue_id"] != row["issue_id"]:
+            per_issue.setdefault(p["issue_id"], []).append(str(int(p["id"])))
+    for iid, ids in per_issue.items():
+        tracker.add_log(conn, iid, f'[머지 큐 밀림] 큐 {rid}(이슈 #{row["issue_id"]})이 큐 {", ".join(ids)} 앞으로'
+                                   f' 당겨졌다 — {by}')
+
+
+def bump(rid, by):
+    """당기기 한 건 — `tracker.merge_req_bump` 의 답에 `row`(당기기 전 행, 없으면 None)를 더해 돌려준다. 실제로 당겼을
+    때만(ok 이고 already 아님) 이슈 로그를 남긴다 — 못 당긴 것을 당겼다고 적지 않는다(`handle_cancel` 과 같은 계약)."""
+    conn = tracker.connect()
+    try:
+        row = tracker.merge_req(conn, rid)
+        res = dict(tracker.merge_req_bump(conn, rid, by))
+        if res["ok"] and not res["already"]:
+            _bump_logs(conn, row, res["passed"], by)
+    finally:
+        conn.close()
+    res["row"] = row
+    return res
+
+
+def _bump_refusal(res):
+    state = res["state"] or "없음"
+    return f"자동 차례(승인됨) 요청이 아니다(지금 {state})"
+
+
+def handle_bump(rid, _form):
+    """`POST /merge/<id>/bump` — 화면 단추. 성공(이미 다음 차례 포함)은 그 행으로 302, 못 당기면 알림 화면, 팀 모드는 409."""
+    if config.is_team():
+        return _team_refuse(409, "당기지 못했다", TEAM_BUMP_REFUSAL)
+    try:
+        res = bump(rid, _bump_who())
+    except sqlite3.Error as e:
+        return 500, ui.page("머지 큐", ui.alert("당기지 못했다", str(e), ""), active="/merge"), ""
+    if not res["ok"]:
+        return 200, ui.page(
+            "머지 큐", ui.alert("당기지 못했다", _bump_refusal(res),
+                              "승인 대기면 승인한 뒤 당긴다 — 워커가 이미 집었거나 끝났으면 당길 것이 없다")
+            + f'<p class="meta"><a href="{ui.base()}/merge">← 돌아가기</a></p>', active="/merge"), ""
+    return 200, "", f"/merge#mq{int(rid)}"
+
+
+def handle_bump_api(rid):
+    """`POST /api/merge/<id>/bump`(`bin/merge-bump`) → (code, json). 200 당김·이미 다음 차례, 404 없는 요청, 409 approved
+    밖·팀 모드. 응답의 `passed` 는 지나간 요청(줄 차례 순)이다."""
+    if config.is_team():
+        return _api_json(409, {"ok": False, "error": TEAM_BUMP_REFUSAL})
+    try:
+        res = bump(rid, _bump_who())
+    except sqlite3.Error as e:
+        return _api_json(500, {"ok": False, "error": str(e)})
+    row = res["row"]
+    if row is None:
+        return _api_json(404, {"ok": False, "error": f"없는 머지 요청이다: {rid}"})
+    repo = _repo_of(row)
+    out = {"ok": res["ok"], "already": res["already"], "state": res["state"], "rid": int(rid), "repo": repo,
+           "repo_label": _repo_label(repo),
+           "passed": [{"id": p["id"], "issue_id": p["issue_id"], "branch": p["branch"]} for p in res["passed"]]}
+    if not res["ok"]:
+        out["error"] = _bump_refusal(res)
+        return _api_json(409, out)
+    return _api_json(200, out)
+
+
+def _bump_form(token, rid):
+    """작은 「다음 차례로」(`POST /merge/<id>/bump`) — `_kick_form` 과 같은 꼴."""
+    return (f'<form action="{ui.base()}/merge/{int(rid)}/bump" method="post">'
+            + ui.hidden("token", token)
+            + '<button type="submit" class="btn ghost sm"' + ui.tip(BUMP_TIP)
+            + f'>{ui.icon("vertical_align_top")} 다음 차례로</button></form>')
+
+
+def _bump_mark(r, now=None):
+    """당긴 행의 표지 「당김 · 누가 · n분 전」 — 큐에 서 있는 동안(approved·running)만. 아니면 ''."""
+    if not r.get("bumped_at") or r["state"] not in ("approved", "running"):
+        return ""
+    mins = _minutes_since(r["bumped_at"], now or _dt.datetime.now())
+    when = "방금" if not mins else f"{mins}분 전"
+    who = r.get("bumped_by") or "?"
+    return ui.pill("warn", f"당김 · {who} · {when}", "vertical_align_top")
 
 
 # ── 실패 행의 수리 상태(이슈 #1217 마크 1) ───────────────────────────────────
@@ -1322,24 +1465,38 @@ def _alive_for(alive, repo):
 
 def _sum_idle(token, rows, halts, now, alive):
     """도는 요청이 없을 때의 한 줄 — 다음 차례가 있으면 `wait_reason` 의 ③④ 글(워커가 없으면 「지금 처리」), 정지면
-    배너로, 승인 대기·보류뿐이면 그 말, 아무것도 없으면 「처리할 머지 없음」."""
-    queued = sorted((r for r in rows if r["state"] == "approved" and _repo_of(r) not in halts and not is_held(r)),
-                    key=lambda r: r["id"])
+    배너로, 승인 대기뿐이면 그 말, 아무것도 없으면 「처리할 머지 없음」.
+
+    「다음」은 워커가 집는 순서(`tracker.merge_lane_key`)의 첫 행이고 **보류 행도 든다**(이슈 #2366) — 워커는 보류 행을
+    틱마다 다시 집는다(`tracker._merge_lane_ahead`). 맨 앞이 보류 행이면 그 행을 「다음」으로 이름하고, 같은 줄에 보류
+    아닌 행이 있으면 「그 뒤 큐 M」을 그 행의 `wait_reason` 글로 잇는다 — 「지금 처리」도 그 행 몫이다(깨운 워커가 같은
+    패스에서 보류 행을 다시 보고 이어 그 행을 민다). 자동 차례가 모두 보류면 단추 없이 「사유를 정리해야 민다」다(깨워도
+    같은 보류다)."""
+    queued = sorted((r for r in rows if r["state"] == "approved" and _repo_of(r) not in halts),
+                    key=tracker.merge_lane_key)
     kick = ""
     if queued:
         first = queued[0]
-        text, can = wait_reason(first, rows, "", _alive_for(alive, _repo_of(first)), now, halts)
-        why = text.split(" · ", 1)[-1]
-        out = (f'지금 처리 없음 — 다음은 <a href="#mq{int(first["id"])}">큐 {int(first["id"])}</a>'
-               f' · {ui.esc(why)}')
-        kick = _kick_form(token, first["id"]) if can else ""
+        head = f'다음은 <a href="#mq{int(first["id"])}">큐 {int(first["id"])}</a>'
+        if not is_held(first):
+            text, can = wait_reason(first, rows, "", _alive_for(alive, _repo_of(first)), now, halts)
+            out = f'지금 처리 없음 — {head} · {ui.esc(text.split(" · ", 1)[-1])}'
+            kick = _kick_form(token, first["id"]) if can else ""
+        elif all(is_held(r) for r in queued):
+            out = f"지금 처리 없음 — {head}(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다"
+        else:
+            out = f"지금 처리 없음 — {head}(보류 중 — 워커가 다시 집는다, 사유는 그 카드)"
+            plain = next((r for r in queued if not is_held(r) and _repo_of(r) == _repo_of(first)), None)
+            if plain is not None:
+                text, can = wait_reason(plain, rows, "", _alive_for(alive, _repo_of(plain)), now, halts)
+                out += (f' · 그 뒤 <a href="#mq{int(plain["id"])}">큐 {int(plain["id"])}</a>'
+                        f' · {ui.esc(text.split(" · ", 1)[-1])}')
+                kick = _kick_form(token, plain["id"]) if can else ""
     elif halts:
         out = (f'⛔ {ui.esc(" · ".join(_repo_label(k) for k in halts))} 큐가 정지해 아무것도 안 민다'
                ' — 위 배너에서 해제해야 돈다')
     elif any(r["state"] == "waiting" for r in rows):
         out = "지금 처리 없음 — 승인 대기만 있다, 승인해야 차례에 든다"
-    elif any(r["state"] == "approved" for r in rows):
-        out = "지금 처리 없음 — 자동 차례가 모두 보류 중이라 사유를 정리해야 민다"
     else:
         out = "처리할 머지 없음"
     return f'<div class="mq-sum-idle meta mq-wait"><span>{out}</span>{kick}</div>'
@@ -2137,6 +2294,8 @@ def render_page(token, pushed=False, raced=False, show_all=False):
              for k in dict.fromkeys(_repo_of(r) for r in shown)}
     wts = links.worktree_index() if shown else {}
     # 대기 이유의 재료도 화면 한 장에 한 번 — 워커 프로세스 확인은 승인된 행이 있을 때만 /proc 을 훑는다(위에서 셌다)
+    # 줄 안 차례(이슈 #2362)는 그리는 행이 아니라 전체 행으로 센다 — `GET /api/merge` 의 `lane_pos` 와 같은 셈이다
+    lanepos = lane_positions(rows)
     cards = "".join(_req_card(token, r, halts.get(_repo_of(r), ""),
                               superseded=_superseded(r), known=known,
                               bmap=bmaps.get(_repo_of(r)), wts=wts,
@@ -2144,7 +2303,8 @@ def render_page(token, pushed=False, raced=False, show_all=False):
                                                 now, halts)
                                     if r["state"] == "approved" else None),
                               repair=repairs.get(int(r["id"])),
-                              deployed=marks.get(_repo_of(r), {}).get("state", {}).get(int(r["id"])))
+                              deployed=marks.get(_repo_of(r), {}).get("state", {}).get(int(r["id"])),
+                              lane_pos=lanepos.get(int(r["id"])), now=now)
                     for r in shown)
     # 요청 카드는 자식 하나하나가 행인 목록이다(j/k, 이슈 #780 3k) — 빈 목록의
     # 안내 카드는 행이 아니라서 감싸지 않는다. display:contents 라 배치는 그대로다.
@@ -2268,7 +2428,7 @@ def handle_cancel(rid, _form):
 
 
 def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
-                log_line=None, form=None):
+                log_line=None, form=None, clear_bump=False):
     """승인/재시도/내리기 공통 골격 — 허용 상태 밖이면 화면으로 사유를 말하고
     바꾸지 않는다. 성공하면 워커를 깨운다(등록과 같은 이유 — 이미 자동으로
     돌고 있어도 spawn_worker 는 무해하고, 승인 모드에서 방금 승인된 항목을
@@ -2292,7 +2452,9 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
     두 번 누름·두 탭으로 거절된 재시도가 「머지 큐에 다시 올렸다」를 띄우면 안 된다.
 
     팀 모드는 워커를 깨우지 않고 approved 가 된 그 요청을 그 실행기의 `merge_local` 일로 넣는다
-    (`merge_worker.enqueue_team_local`, preflight F10 — 콘솔 머신에서 머지하지 않는다)."""
+    (`merge_worker.enqueue_team_local`, preflight F10 — 콘솔 머신에서 머지하지 않는다).
+
+    `clear_bump` 는 전이와 같은 조건부 UPDATE 에서 당김(이슈 #2362)을 지운다(`tracker.merge_req_mark_if`) — 재시도 몫."""
     import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
     back = flow.back_loc(form or {}) or "/merge"
     undone = flow.back_loc(form or {}, toast=False) or "/merge"      # 거절 화면의 「돌아가기」
@@ -2305,7 +2467,7 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
                     "머지 큐", ui.alert(err_title, err_msg, "")
                     + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
             text = detail(row) if callable(detail) else detail
-            if not tracker.merge_req_mark_if(conn, rid, allowed, to, text):
+            if not tracker.merge_req_mark_if(conn, rid, allowed, to, text, clear_bump=clear_bump):
                 # 읽은 뒤 상태가 바뀌었다 — 됐다고 말하면 안 된다.
                 now = (tracker.merge_req(conn, rid) or {}).get("state", "없음")
                 return 200, ui.page(
@@ -2377,8 +2539,9 @@ def handle_retry(rid, form):
         return 200, ui.page(
             "머지 큐", ui.alert("재시도하지 않았다", absent, "")
             + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
+    # 당긴 채 실패한 요청의 옛 당김은 지운다(이슈 #2362) — 남으면 재시도한 행이 줄 맨 앞에 끼어든다
     return _transition(rid, ("failed",), "approved", "사람이 재시도",
-                       "재시도하지 못했다", "실패 상태가 아니다", form=form)
+                       "재시도하지 못했다", "실패 상태가 아니다", form=form, clear_bump=True)
 
 
 def handle_dismiss(rid, form):
@@ -2525,6 +2688,22 @@ def _repo_known(repo, team):
         return False
 
 
+def _strip_queue(conn):
+    """(자동 처리 켜짐, [(저장소 이름, 정지 사유)]) — 보는 사람의 큐다. 팀 모드는 그 사람 실행기의 키(`_viewer_queue_keys`),
+    개인 모드는 콘솔 전체 키(`_halts`)."""
+    if config.is_team():
+        auto, team_halts = _viewer_queue_keys(conn)
+        return auto, [(_repo_label(k), v) for k, v in team_halts.items()]
+    auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+    return auto, [(_repo_label(k), v) for k, v in _halts(conn).items()]
+
+
+def halt_rows(conn):
+    """정지한 저장소 [(이름, 사유)] — 이슈 화면 「내 차례」 맨 위 정지 행의 재료(이슈 #2344 판단 48). 머지 큐 띠
+    (`render_strip`)가 정지 배너에 쓰던 것과 같은 출처다."""
+    return _strip_queue(conn)[1]
+
+
 def render_strip(token):
     """`GET /merge/strip` — 작업 흐름 머리의 머지 큐 띠(이슈 #1082, spec 1055 §3.3 「A 의 갱신」·§5.4 태스크 8).
 
@@ -2537,13 +2716,7 @@ def render_strip(token):
         conn = tracker.connect()
         try:
             rows = tracker.merge_reqs(conn)
-            if config.is_team():
-                auto, team_halts = _viewer_queue_keys(conn)
-                halts = [(_repo_label(k), v) for k, v in team_halts.items()]
-            else:
-                auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
-                halts = [(_repo_label(k), v) for k, v in (
-                    (k, tracker.setting_get(conn, merge_worker.halt_key(k), "")) for k in config.MERGE_REPOS) if v]
+            auto, halts = _strip_queue(conn)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -2823,20 +2996,43 @@ def parse_merge_path(path):
 # 행에서 내보내는 칸 — 스키마에 칸이 늘어도 API 계약이 저절로 늘지 않게
 # 화이트리스트로 둔다(`issues.API_FIELDS` 와 같은 이유).
 API_ROW_FIELDS = ("id", "issue_id", "repo", "branch", "base", "green",
-                  "state", "detail", "created", "updated")
+                  "state", "detail", "created", "updated",
+                  "bump", "bumped_at", "bumped_by")      # 당기기(이슈 #2362)
 
 
 def _api_json(code, obj):
     return code, json.dumps(obj, ensure_ascii=False)
 
 
-def _api_row(r, superseded):
+def _api_row(r, superseded, lanepos=None):
+    """API 행 한 건. `lane_pos` 는 approved 행(보류 행도)의 줄 안 차례(`lane_positions` — 전체 행으로 센 값), 그 밖과
+    팀 모드는 None. `held` 는 approved 행이 워커 보류 사유를 달고 있나(`is_held`) — 번호와 따로 읽는다."""
     out = {k: r.get(k) for k in API_ROW_FIELDS}
     out["repo"] = _repo_of(r)
     out["superseded"] = bool(superseded(r))
     out["closed"] = is_closed(r, superseded)
     out["log"] = f"/merge/{r['id']}/log" if gatelog.exists(r["id"]) else None
+    out["lane_pos"] = (lanepos or {}).get(int(r["id"]))
+    out["held"] = r["state"] == "approved" and is_held(r)
     return out
+
+
+def lane_counts(rows):
+    """{저장소 키: {waiting·approved·running: 건수}} — 열린 행이 있는 줄만(이슈 #2362, `merge-status` 머리 요약)."""
+    out = {}
+    for r in rows:
+        if r["state"] in tracker.MERGE_OPEN_STATES:
+            lane = out.setdefault(_repo_of(r), {s: 0 for s in tracker.MERGE_OPEN_STATES})
+            lane[r["state"]] += 1
+    return out
+
+
+def _lane_view(rows):
+    """(줄 차례 사전, 줄별 합계) — API 두 입구가 쓴다. 팀 모드는 (None, None): 팀 모드의 줄은 저장소가 아니라 실행기이고
+    차례는 일(`work`)의 정렬이 정한다(설계 「팀 모드」) — 저장소 줄로 센 번호는 지어낸 차례다."""
+    if config.is_team():
+        return None, None
+    return lane_positions(rows), lane_counts(rows)
 
 
 def _read_queue():
@@ -2899,7 +3095,11 @@ def handle_api_list(q):
 
     `counts` 는 필터·해소 판정 **전**의 상태별 전체 집계다 — `failed` 에는
     해소된 실패도 든다. 해소를 뺀 수는 `rows` 의
-    `superseded` 로 센다."""
+    `superseded` 로 센다.
+
+    줄 안 차례(이슈 #2362)도 필터 **전** 전체 행으로 센다 — 행의 `lane_pos`(approved 전부, 보류 행도)와 응답의
+    `lane_counts`(저장소별 열린 상태 합계). `--repo` 로 걸러도 번호가 워커가 집는 차례 그대로여야 한다. 팀 모드는
+    둘 다 None 이다 — 팀 모드의 줄은 저장소가 아니라 실행기라 저장소 줄 차례를 지어내지 않는다(`_lane_view`)."""
     state = _q1(q, "state")
     allowed = tracker.MERGE_STATES + ("open",)
     if state and state not in allowed:
@@ -2920,6 +3120,7 @@ def handle_api_list(q):
     sup = superseded_fn(rows)
     counts = {s: sum(1 for r in rows if r["state"] == s)
               for s in tracker.MERGE_STATES}
+    lanepos, lanecnt = _lane_view(rows)
     picked = [r for r in rows
               if (not state
                   or (r["state"] in tracker.MERGE_OPEN_STATES
@@ -2933,8 +3134,9 @@ def handle_api_list(q):
         "auto": auto,
         "halts": halts,
         "counts": counts,
+        "lane_counts": lanecnt,
         "hidden": hidden,
-        "rows": [_api_row(r, sup) for r in shown],
+        "rows": [_api_row(r, sup, lanepos) for r in shown],
     })
 
 
@@ -2946,7 +3148,7 @@ def handle_api_show(rid):
         return _api_json(500, {"error": str(e)})
     for r in rows:
         if r["id"] == rid:
-            return _api_json(200, _api_row(r, superseded_fn(rows)))
+            return _api_json(200, _api_row(r, superseded_fn(rows), _lane_view(rows)[0]))
     return _api_json(404, {"error": f"없는 머지 요청이다: {rid}"})
 
 

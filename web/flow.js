@@ -1,10 +1,14 @@
 /* 작업 흐름(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 7·8) — 상세 패널 바꿔 끼우기와 30초 조각 갱신.
-   목록·패널·머지 띠는 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`·`/merge/strip`) — 여기서는 갈아 끼우기만 한다.
+   목록·패널은 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`) — 여기서는 갈아 끼우기만 한다. 머지 큐 띠는 이 화면에서
+   뺐다(이슈 #2344 판단 3).
    - 1180px 이상: 고른 행(포커스, 또는 150ms 머문 올려 놓기)의 패널을 `[data-pane=detail]` 에 끼우고 행에 `.sel` 을 단다.
      행의 「답하기」(`…#idec`)는 상세로 가지 않고 패널의 결정 행에 포커스를 준다 — 숫자·d·u 키가 거기서 답한다.
    - 더 좁으면 패널은 숨은 채고 행 Enter 가 상세로 간다.
-   - 30초마다(탭이 보일 때만) 목록과 머지 띠를 다시 받는다. 글을 쓰는 중이거나 접이·행 메뉴가 열려 있으면 건너뛴다.
+   - 30초마다(탭이 보일 때만) 목록을 다시 받는다. 글을 쓰는 중이거나 접이·행 메뉴가 열려 있으면 건너뛴다. 거르기 칸
+     (`[data-wd-filter]`, issuefind.js)은 글 쓰는 칸으로 치지 않고, 받는 조각이 그 칸의 글(`?q=`)을 싣는다 — 거르기 칸도
+     같은 함수(`window._wfRefresh`)로 목록을 받는다(이슈 #2344).
      패널 작성칸에 안 낸 글이 남아 있으면 패널만 그대로 둔다. 패널에는 세션 대화가 없다(대화 면, 이슈 #2245).
+   - 거르기가 고른 행을 빼면 고름·상세 칸이 걸린 첫 행으로 옮겨 가고, 0건이면 상세 칸에 안내 한 줄만 선다(`follow`, 이슈 #2368).
    - 패널 뿌리는 `data-panel`(이슈 번호, 또는 이슈 없는 행의 열쇠)을 단다 — keys.js 의 → 가 그것으로 고른 행의 패널인지 본다.
      포커스와 `.sel`, 패널은 `_focusKeep`(scroll_keep.js)과 열쇠(data-key)로 지킨다. meta refresh 는 쓰지 않는다.
    클래스 이름에 기대지 않는다 — 자리는 data 속성(data-pane, data-key, data-slot)으로 찾는다. */
@@ -149,9 +153,10 @@
   /* 30초 조각 갱신 */
   function busy(){
     var a = document.activeElement, el = a && a.closest ? a.closest(EDIT) : null;
-    if (el && !(el.tagName === 'INPUT' && /^(checkbox|radio|hidden)$/i.test(el.type || ''))) return true;
+    if (el && !(el.tagName === 'INPUT' && /^(checkbox|radio|hidden)$/i.test(el.type || ''))
+        && !(el.matches && el.matches('[data-wd-filter]'))) return true;
     return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open],'
-      + ' [data-slot=merge-strip] details[open], details.rowmenu[open], dialog[open]');
+      + ' details.rowmenu[open], dialog[open]');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
      뿌리에 `data-unsent="1"` 이 선 것(파일을 JS 가 쥐고 있어 입력값에 안 보이는 칸)과 바꿔 둔 고르기도 안 낸 것으로
@@ -203,9 +208,19 @@
       return t.content.firstElementChild;
     });
   }
-  function refreshList(){
-    return frag('/issues/flow').then(function(node){
-      if (busy()) return;                                  /* 받는 사이 글을 쓰기 시작했다 */
+  /* 거르기 칸의 글 — 조각 주소의 쿼리(`?q=…`). 칸이 없거나 비면 빈 글이라 주소는 종전 그대로다 */
+  function fq(){
+    var f = document.querySelector('[data-wd-filter]'), v = f ? f.value.trim() : '';
+    return v ? '?q=' + encodeURIComponent(v) : '';
+  }
+  var lseq = 0;
+  /* force: 거르기 칸이 부른 받기 — 목록 안 접이·행 메뉴가 열려 있어도 목록을 바꾼다(안 바꾸면 치는 글이 아무 일도 안 하고
+     Enter 가 걸러지기 전 목록에서 고른다, 이슈 #2344 리뷰). 패널은 다시 받지 않는다 — 안 낸 글(dirty)을 지킬 일도 없다 */
+  function refreshList(force){
+    var n = ++lseq;
+    return frag('/issues/flow' + fq()).then(function(node){
+      if (n !== lseq) return;                              /* 그 사이 더 새 요청이 나갔다(치는 중) */
+      if (!force && busy()) return;                        /* 받는 사이 글을 쓰기 시작했다 */
       if (!node || !node.matches('[data-pane=list]')) { setStale(true); return; }
       var old = list(), fk = window._focusKeep && window._focusKeep.key(old), sel = selRow();
       var sk = sel && sel.getAttribute('data-key');
@@ -218,9 +233,10 @@
       if (fk) window._focusKeep.restore(node, fk);
       setSub(node.getAttribute('data-sub'));
       setStale(false);
+      if (force) follow();
       /* 패널도 새로 — 그 안에 포커스가 있거나 안 낸 글이 있으면 두고 */
       var s2 = selRow();
-      if (s2 && WIDE.matches && !pane().contains(document.activeElement) && !dirty()) load(s2, null, true);
+      if (!force && s2 && WIDE.matches && !pane().contains(document.activeElement) && !dirty()) load(s2, null, true);
       chase();
     }).catch(function(){ setStale(true); });
   }
@@ -233,19 +249,29 @@
     chased++;
     setTimeout(function(){ if (!busy()) refreshList(); else chase(); }, 5000);
   }
-  function refreshStrip(){
-    var cur = document.querySelector('[data-slot=merge-strip]');
-    if (!cur || cur.contains(document.activeElement)) return;
-    frag('/merge/strip').then(function(node){
-      var now = document.querySelector('[data-slot=merge-strip]');
-      if (!node || !now || !node.matches('[data-slot=merge-strip]') || now.contains(document.activeElement)) return;
-      now.replaceWith(node);
-    }).catch(function(){});
+  /* 거르기가 고른 행을 뺐다(키보드 층 판단 36 앞 절, 이슈 #2368) — 고른 행이 목록에 없거나 거르기가 숨겼으면(`[hidden]`
+     안) 걸린 첫 행으로 고름과 상세 칸을 옮기고, 걸린 행이 없으면 상세 칸을 안내 한 줄로 바꾼다. 안내에는 글 칸·결정 답
+     단추가 없어 r·숫자 키가 목록에 없는 이슈로 가지 않는다(keys.js 는 보이는 글 칸이 없으면 상태 줄로 알린다). 고름도
+     푼다 — 거르기를 풀면 다시 걸린 첫 행이 선다. 패널에 안 낸 글이 있으면 두고(지우지 않는다), 좁은 폭은 상세 칸이 없다.
+     부르는 곳은 둘이다 — 거르기 칸의 받기(refreshList force)와 화면 거르기(issuefind.js localFilter, `window._wfFollow`). */
+  var NOSEL = '고른 이슈가 없다 — 거른 목록에서 행을 고르면 여기 선다';
+  function out(r){ return !r || !!(r.closest && r.closest('[hidden]')); }
+  function follow(){
+    if (!WIDE.matches || !out(selRow()) || dirty()) return;
+    var l = list(), r = firstRow();
+    if (!r && l) Array.prototype.some.call(l.querySelectorAll('[data-nav-item][data-key]'), function(x){
+      return !out(x) && rowOf(x) ? (r = x) : false;              /* 보이는 행이 없으면 접이 안의 걸린 행 */
+    });
+    if (r) { load(r); return; }
+    ++seq; setSel(null); loaded = '';                             /* 받는 중인 패널은 버린다 */
+    pane().innerHTML = '<div data-panel="" data-nosel><p class="meta">' + NOSEL + '</p></div>';
+    show(true);
   }
+  window._wfFollow = follow;
+  window._wfRefresh = function(){ return refreshList(true); };
   setInterval(function(){
     if (document.visibilityState !== 'visible' || busy()) return;
     refreshList();
-    refreshStrip();
   }, 30000);
 
   /* 폭이 넘나들면 패널을 열고 닫는다 */
@@ -255,7 +281,7 @@
   });
   /* 주소 해시 `#sel=issue-<번호>` 가 가리키는 행(이슈 #1181 리뷰) — 화면 마킹이 패널 안 자리를 찍을 때 싣는다. 새로 연
      화면(세션의 capture shot, 서버 캡처)이 첫 행이 아니라 그 이슈의 패널을 열게 한다. 접이 안에 숨은 행도 받는다.
-     쿼리가 아니라 해시다 — 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 옛 목록을 그린다. */
+     쿼리가 아니라 해시다 — `q` 말고 다른 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 상태별 목록을 그린다. */
   function wanted(){
     var m = /^#sel=(issue-\d+)$/.exec(location.hash || ''), l = list();
     return m && l ? rowOf(l.querySelector('[data-key="' + m[1] + '"]')) : null;

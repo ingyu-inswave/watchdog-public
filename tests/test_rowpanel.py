@@ -229,3 +229,59 @@ def test_rowpanel_css_tokens_only_and_selected_bar():
     for px in re.findall(r"(?:margin|padding|gap)[^:;{}]*:([^;}]*)", css):
         for v in re.findall(r"(-?\d+)px", px):
             assert int(v) % 4 == 0, px
+
+
+# ── 한 줄 행·표식·판 API(이슈 #2349 Task 1) ────────────────────────────────────
+
+def test_row1_one_line_shape():
+    h = rowpanel.row1(key="k1", icon_html=ui.icon("check"), title_html="제목", side_html="22:06",
+                      acts_html=rowpanel.acts('<a href="/x">x</a>', ""))
+    assert 'class="rp-row rp-1"' in h and "data-nav-item" in h and 'data-key="k1"' in h
+    assert 'aria-controls="rp-panel"' in h
+    assert '<span class="rp-tail">22:06</span>' in h and "chevron_right" in h
+    head = h[:h.index('<div class="rp-acts"')]
+    assert not re.search(r"<button|<form", head)                                    # 행 안 보이는 단추 0
+    assert 'class="rp-txt"' not in h                                                # 한 줄 — 두 줄 상자 없음
+
+
+def test_full_keep_marks():
+    assert rowpanel.FULL == " data-rp-full"
+    assert rowpanel.KEEP == " data-rp-keep"
+    h = rowpanel.row1(key="k", icon_html="", title_html="t", attrs=rowpanel.FULL + rowpanel.KEEP)
+    assert 'data-key="k" data-rp-full data-rp-keep aria-controls' in h
+
+
+def test_rowpanel_js_keep_resync_and_note():
+    js = ui.ROWPANEL_JS
+    for s in ("data-rp-keep", "이미 답했다 — 다른 곳에서", "note:note", "open:function(row,keep,auto)",
+              "full:'[data-rp-full]'", "button[disabled]"):
+        assert s in js, s
+
+
+def test_rowpanel_js_auto_opened_panel_ignores_body_enter():
+    """리뷰 I3 — 화면이 스스로 연 판(`open(row,keep,true)`, 지금 화면 데스크톱 첫 행)은 사람이 행·판을 누르거나 포커스를 옮기거나
+    화살표·j/k 를 쓰기 전에는 body Enter 를 주 동작으로 받지 않는다. 사람이 연 판(`open(row)`·`open(row,true)`)은 그대로 받는다.
+    행동은 사본 콘솔 하네스 tests/live/now.mjs ④ 「쪽을 열자마자 친 Enter」가 잰다."""
+    js = ui.ROWPANEL_JS
+    assert "function open(row,keep,auto){" in js and "quiet=!!auto;" in js
+    assert "if(quiet&&body)return;" in js
+    a = js.index("if(e.key==='Enter'){\n        if(inPanel&&t.closest(HIT))return;")
+    assert js.index("if(quiet&&body)return;", a) < js.index("primary();", a)        # 주 동작보다 먼저 거른다
+    assert "if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}" in js   # Esc 는 그대로
+    assert "if(/^Arrow/.test(e.key||''))quiet=false;" in js
+    assert "t.closest('.rp-row,.rp-panel'))quiet=false;" in js
+    assert "document.addEventListener('pointerdown',touch,true);" in js and "document.addEventListener('focusin',touch,true);" in js
+    # 재리뷰 — 조각을 다시 그려 판이 새 행으로 옮겨도(resync) 화면이 스스로 연 판의 막음(quiet)을 잇는다
+    body = js[js.index("function resync(){"):js.index("if(window.MutationObserver)")]
+    assert "open(n,true)" not in body.replace("open(n,true,quiet)", "")
+    assert body.count("open(n,true,quiet)") == 2
+    assert "open:function(row,keep,auto){return open(row,keep,auto);}" in js
+    assert "window.esqRowPanel.open(row,true,true)" in ui.NOW_JS                    # 첫 행만 스스로 연 판이다
+    assert "esqRowPanel.open(n,true)" in ui.DECPANEL_JS                             # 답한 뒤 다음 행은 사람이 이어 가는 판
+
+
+def test_rp1_css():
+    css = ui.CSS
+    assert ".rp-1{" in css and "min-height:48px" in css and ".rp-1.rp-sel" in css
+    assert "@media (min-width:1180px){.rp-1{min-height:40px}" in css
+    assert ".rp-gone{" in css and ".rp-pnote{" in css

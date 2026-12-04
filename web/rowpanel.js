@@ -69,6 +69,10 @@
 
   /* ── 오른쪽 판 ── */
   var P=null,cur=null,lastRun=0;   /* lastRun: 마지막 주 동작 시각 — 그 뒤 GUARD_MS 동안 Enter 는 판을 열지도 주 동작을 하지도 않는다 */
+  /* quiet: 사람이 고르지 않고 화면이 스스로 연 판(지금 화면 데스크톱 첫 행, `open(row,keep,true)`) — 사람이 행·판을 누르거나
+     포커스를 옮기거나 화살표·j/k 를 쓰기 전에는 포커스가 아무 데도 없는(body) Enter 를 받지 않는다. 쪽을 열자마자 친 Enter 가
+     확인 없는 주 동작(띄우기·머지 승인)이 되던 길(리뷰 I3). Esc 는 받는다 */
+  var quiet=false;
   function ensure(){
     if(P)return P;
     var el=document.createElement('aside');el.className='rp-panel';el.id='rp-panel';el.hidden=true;el.tabIndex=-1;
@@ -107,8 +111,9 @@
   }
   function mark(row,on){if(row){row.classList.toggle('rp-sel',on);row.setAttribute('aria-expanded',on?'true':'false');}}
   /* 판을 연다 — 포커스는 판으로 옮긴다(줄로 Tab 이 바로 간다). 판이 닫히면 행으로 돌아온다 */
-  function open(row,keep){
+  function open(row,keep,auto){
     if(busy(row))return false;
+    quiet=!!auto;
     ensure();
     if(cur&&cur.row!==row)mark(cur.row,false);
     mark(row,true);
@@ -125,11 +130,37 @@
     P.el.hidden=true;document.body.classList.remove('rp-on');
     if(row){mark(row,false);if(back||had)focusRow(row);}
   }
-  /* 목록이 다시 그려지면(조각 교체·SWR) 판이 쥔 행을 같은 열쇠의 새 행으로 바꾸고, 없으면 판을 닫는다 */
+  /* 고른 행 없는 빈 판(이슈 #2349 판단 40) — 판을 열고 글 한 줄만 싣는다. 행을 열면 `fill` 이 지운다 */
+  function note(text){
+    ensure();
+    if(cur)mark(cur.row,false);
+    cur=null;
+    P.tail.innerHTML='';P.title.innerHTML='';P.lines.innerHTML='';P.foot.innerHTML='';
+    P.info.innerHTML='<p class="rp-pnote">'+esc(text)+'</p>';
+    P.info.hidden=false;P.lines.hidden=true;P.foot.hidden=true;
+    P.el.hidden=false;document.body.classList.add('rp-on');
+  }
+  /* 쥔 행이 사라졌는데 `data-rp-keep` 이면 판을 닫지 않는다(판단 85) — 글 한 줄을 한 번 싣고 판의 단추를 잠근다 */
+  function gone(){
+    if(P.info.querySelector('.rp-gone'))return;
+    P.info.insertAdjacentHTML('afterbegin','<p class="rp-gone" role="status">이미 답했다 — 다른 곳에서</p>');
+    P.info.hidden=false;
+    [].forEach.call(P.foot.querySelectorAll('button'),function(b){b.disabled=true;});
+  }
+  /* 목록이 다시 그려지면(조각 교체·SWR) 판이 쥔 행을 같은 열쇠의 새 행으로 바꾸고, 없으면 판을 닫는다.
+     `data-rp-keep` 행(결정 판, 이슈 #2349)은 판 DOM 을 다시 짓지 않고(고른 값 보존) 쥔 행만 새 행으로 옮기며, 새 행이 없으면
+     닫지 않고 「이미 답했다」를 띄운 채 false — 판의 누름·Enter 는 그 뒤로 아무것도 보내지 않는다 */
   function resync(){
     if(!isOpen()||cur.row.isConnected)return true;
-    var n=refind(cur.row);
-    if(n&&!busy(n)){open(n,true);return true;}
+    var n=refind(cur.row),keepIt=cur.row.hasAttribute('data-rp-keep');
+    if(keepIt){
+      if(n&&!busy(n)){
+        if(P.info.querySelector('.rp-gone')){open(n,true,quiet);return true;}   /* 사라졌던 행이 돌아왔다 — 잠근 판을 새로 짓는다 */
+        mark(cur.row,false);mark(n,true);cur={row:n,units:units(n),key:keyOf(n)};return true;
+      }
+      gone();return false;
+    }
+    if(n&&!busy(n)){open(n,true,quiet);return true;}   /* 다시 그려도 화면이 스스로 연 판의 Enter 막음(quiet)을 잇는다 */
     close(false);return false;
   }
   if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();})
@@ -156,6 +187,7 @@
     },360);
   }
   function primary(){
+    if(P&&P.foot.querySelector('button[disabled]'))return false;   /* 잠긴 주 단추를 Enter 가 우회하지 않는다 */
     if(!resync())return false;
     var row=cur.row;if(busy(row))return false;
     var u=null;cur.units.forEach(function(x){if(!u&&x.matches('[data-rp-primary]'))u=x;});
@@ -200,6 +232,10 @@
     var hit=t.closest(HIT);if(!hit||!k.contains(hit))return;
     e.preventDefault();e.stopPropagation();arm(k,hit);
   },true);
+  /* 행·판을 누르거나 그리로 포커스가 가면 사람이 고른 판이다 — quiet 를 푼다 */
+  function touch(e){var t=e.target;if(quiet&&t&&t.closest&&t.closest('.rp-row,.rp-panel'))quiet=false;}
+  document.addEventListener('pointerdown',touch,true);
+  document.addEventListener('focusin',touch,true);
   function letter(e){
     var k=e.key||'';
     if(k.length===1)return k.toLowerCase();
@@ -212,15 +248,19 @@
   document.addEventListener('keydown',function(e){
     if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
     var t=e.target;if(editable(t)||modal())return;
+    if(/^Arrow/.test(e.key||''))quiet=false;   /* 화살표로 옮기는 것도 사람이 고른 것이다 */
     var body=!t||t===document.body||t===document.documentElement;
     if(isOpen()){
-      if(!resync())return;
+      var live=resync();
+      if(!live&&!isOpen())return;   /* 판이 닫혔다. 열린 채 false 면 「이미 답했다」 판 — Esc 만 받는다 */
       var inPanel=!!(t&&t.closest&&t.closest('.rp-panel')),onRow=t===cur.row;
       if(!inPanel&&!onRow&&!body)return;
       if(e.repeat){if(e.key==='Enter'||/^[jk]$/.test(letter(e)))e.preventDefault();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}
+      if(!live)return;
       if(e.key==='Enter'){
         if(inPanel&&t.closest(HIT))return;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick) */
+        if(quiet&&body)return;               /* 화면이 스스로 연 판 — 사람이 고르기 전 body Enter 는 주 동작이 아니다(리뷰 I3) */
         e.preventDefault();e.stopPropagation();if(Date.now()-lastRun>=GUARD_MS)primary();return;
       }
       if(e.shiftKey)return;
@@ -246,8 +286,9 @@
   /* 폰 — 엔진의 상세 시트에 행 → 판 꼴을 알린다(탭·길게 누르기 모두). 이전·다음 넘김은 같은 절·카드 안 */
   var S=window.esqSwipe;
   if(S&&S.detail)S.detail('body','.rp-row',{title:'.rp-t',meta:'.rp-tail',extra:'.rp-info',acts:'',menu:UNITS,
-                                            primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key'});
+                                            primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key',
+                                            full:'[data-rp-full]'});
 
-  window.esqRowPanel={open:function(row){return open(row);},close:function(){close(false);},isOpen:isOpen,primary:primary,
-                      swiped:swiped};
+  window.esqRowPanel={open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
+                      primary:primary,note:note,swiped:swiped};
 })();

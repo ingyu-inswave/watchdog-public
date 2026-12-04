@@ -350,8 +350,8 @@ def _band(ctx, row, p, evs, nexts=None):
 def _queue_estimate(ctx, row, b):
     """기다리는 요청의 「앞에 N건」·「~쯤 시작 · ~쯤 끝」(구현자 검토 18).
 
-    「앞」은 같은 줄에서 이 요청보다 먼저 돌 요청이다: 도는 요청 전부 + 이 요청보다 id 가 작은 자동 차례
-    (`merge_req_next` 의 id 순). 줄은 개인 모드(실행기 없음)면 **같은 저장소**다 — 워커·락이 저장소마다라
+    「앞」은 같은 줄에서 이 요청보다 먼저 돌 요청이다: 도는 요청 전부 + 줄 차례(`tracker.merge_lane_key` — 당긴 행
+    먼저 그다음 id 순, `merge_req_next` 와 같은 열쇠, 이슈 #2362)가 이 요청보다 앞인 자동 차례. 줄은 개인 모드(실행기 없음)면 **같은 저장소**다 — 워커·락이 저장소마다라
     (이슈 #1538) 다른 저장소 게이트는 이 요청을 막지 않는다. 팀 모드는 같은 실행기다(그 실행기의 개인 락 종류는
     한 번에 하나다, `work.PERSONAL_LOCK_KINDS`). 시작 예상 =
     도는 앞 건의 예상 끝 + 그 사이 기다리는 앞 건들의 보통 합. 도는 앞 건이 보통보다 늦으면 시작 시각 모름."""
@@ -361,9 +361,10 @@ def _queue_estimate(ctx, row, b):
     def _same_line(r):
         return ((r.get("executor") or "local") == slot
                 and (lane is None or merge_worker._repo_key(r) == lane))
+    me = tracker.merge_lane_key(row)
     ahead = [r for r in ctx.live() if _same_line(r) and r["id"] != row["id"]
-             and (r["state"] == "running" or (r["state"] == "approved" and r["id"] < row["id"]))]
-    ahead.sort(key=lambda r: (r["state"] != "running", r["id"]))
+             and (r["state"] == "running" or (r["state"] == "approved" and tracker.merge_lane_key(r) < me))]
+    ahead.sort(key=lambda r: (r["state"] != "running", tracker.merge_lane_key(r)))
     b["ahead_n"] = len(ahead)
     now = ctx.now
     t, unknown = now, False

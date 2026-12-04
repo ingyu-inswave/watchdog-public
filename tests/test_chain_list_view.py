@@ -241,18 +241,19 @@ def test_fragment_has_a_single_root_element(conn):
 
 # ---------------------------------------------------------------- 보기 칩·라우팅
 
-def test_view_chips_have_a_third_chains_view():
-    h = flow_view.view_chips(chain_view.CHAINS_HREF)
-    assert re.findall(r'href="([^"]+)"', h) == ["/issues", "/issues?view=list", "/issues?view=chains"]
-    assert re.findall(r'>([^<]+)</a>', h) == ["차례별", "상태별", "사슬"]
-    assert '<a class="chip on" href="/issues?view=chains" aria-current="page">사슬</a>' in h
-    assert "data-tabs" in h
+def test_chains_toolbar_has_no_pressed_segment_and_a_menu_way_in():
+    # 사슬은 나눔 단추가 아니라 ⋯ 「사슬 보기」로 들어온다(이슈 #2344 판단 9·47) — 사슬 보기에서는 아무 칸도 눌린 채가 아니다.
+    # 나눔 단추는 차례별 · 만든 순(판 2) · 상태별 셋이다
+    h = flow_view.toolbar("chains")
+    assert re.findall(r'<a class="chip" href="([^"]+)"', h) == ["/issues", "/issues?view=made", "/issues?view=list"]
+    assert "chip on" not in h and "data-tabs" in h
+    assert f'<a class="mi" href="{chain_view.CHAINS_HREF}">사슬 보기</a>' in flow_view.toolbar("turn")
 
 
 def test_page_is_skeleton_with_fragment_slot():
     h = chain_view.render_page()
     assert "<title>관제소 · 이슈</title>" in h
-    assert flow_view.view_chips(chain_view.CHAINS_HREF) in h
+    assert flow_view.toolbar("chains") in h
     assert f'data-frag="{chain_view.FRAG_PATH}"' in h
     assert "chainrow" not in h                                           # 목록은 조각이 채운다(D12)
 
@@ -262,19 +263,19 @@ def test_routes(conn, monkeypatch):
     a = _issue(conn, "쉬는 하나")
     with LiveConsole() as c:
         s, body = c.get("/issues?view=chains")
-        assert s == 200 and flow_view.view_chips(chain_view.CHAINS_HREF) in body
+        assert s == 200 and flow_view.toolbar("chains") in body
         assert 'data-pane="list"' not in body                            # 차례별 쪽이 아니다
         # 다른 거르기 쿼리는 무시한다(I15) — q 의 명시 주소 건너뛰기도 타지 않는다
         for extra in ("&state=open", "&tag=x&kind=task", "&q=%23" + str(a), "&project=p&owner=o"):
             s2, body2 = c.get("/issues?view=chains" + extra)
-            assert s2 == 200 and flow_view.view_chips(chain_view.CHAINS_HREF) in body2, extra
+            assert s2 == 200 and flow_view.toolbar("chains") in body2, extra
         # 모르는 view 는 지금처럼 상태별 보기
         s, body = c.get("/issues?view=nope")
-        assert s == 200 and flow_view.view_chips(flow_view.LIST_HREF) in body
+        assert s == 200 and flow_view.toolbar("list") in body
         s, body = c.get("/issues?view=list")
-        assert s == 200 and flow_view.view_chips(flow_view.LIST_HREF) in body
+        assert s == 200 and flow_view.toolbar("list") in body
         s, body = c.get("/issues")
-        assert s == 200 and flow_view.view_chips("/issues") in body
+        assert s == 200 and flow_view.toolbar("turn") in body
         # 조각
         s, frag = c.get("/issues/chains")
         assert s == 200 and frag.startswith('<div class="cl"') and "<title>" not in frag

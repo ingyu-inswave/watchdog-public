@@ -80,7 +80,7 @@ def test_next_with_register_ask_is_refused():
     dr = _dr()
     with pytest.raises(SystemExit) as e:
         dr.check_next_register_asks([("판 밖", ASKS[1])])
-    assert "[판 밖 등록]" in str(e.value) and "issue-log" in str(e.value)
+    assert "[판 밖 등록]" in str(e.value) and "issue-ask" in str(e.value) and "--register" in str(e.value)   # 이슈 #2373 — 칸별 등록으로 가르친다
 
 
 def test_next_without_register_ask_passes():

@@ -192,9 +192,20 @@ def _snapshot_problems(snap, now_ts):
     return out
 
 
+def problems(conn, snap, *, now_ts=None):
+    """경고 줄 재료 [(글, 갈 곳)] — 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯. `side` 의 `problems` 와 같은 값이고,
+    push peek 없이 이것만 읽는다(「지금」 손댈 것 경고 갈래, 이슈 #2349 Task 6). 스냅숏 줄은 현황 제공자(`infra`)가 있을 때만."""
+    out = [(f"머지 큐 정지 — {name}", "/merge") for name in recent.merge_signal(conn)[1]]
+    if plugin_registry.PROVIDERS.get("infra") is not None:
+        out += _snapshot_problems(snap, time.time() if now_ts is None else now_ts)
+    return out
+
+
 def side(conn, snap, *, now_ts=None):
     """오른쪽 단 재료 — `decisions`(밀어 두지 않은 열린 결정 합)·`merges`(대기+승인+도는 요청)·`push`(등록 저장소 대기 커밋 합, 하나라도
     모르면 None)·`push_err`(첫 오류)·`problems`([(글, 갈 곳)], 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯).
+    머지·push 행 제목 재료(#2349 판단 75): `approvals`(승인 대기 요청 수)·`fails`(머지 실패가 걸린 이슈 수 —
+    `next_action.merge_fail_issues`)·`last_merge`(가장 늦은 머지 시각, 없으면 "").
     스냅숏 줄은 현황 제공자(`infra`)가 있을 때만 — 제공자 없는 설치엔 스냅숏이 없는 것이 정상이다."""
     decisions = tracker.pending_decision_total(conn)   # 밀어 둔 결정은 뺀다(이슈 #1936)
     merges = sum(len(tracker.merge_reqs(conn, st)) for st in ("waiting", "approved", "running"))
@@ -204,11 +215,13 @@ def side(conn, snap, *, now_ts=None):
         if err and not push_err:
             push_err = err
         push = None if (push is None or n is None) else push + n
-    problems = [(f"머지 큐 정지 — {name}", "/merge") for name in recent.merge_signal(conn)[1]]
-    if plugin_registry.PROVIDERS.get("infra") is not None:
-        problems += _snapshot_problems(snap, time.time() if now_ts is None else now_ts)
-    return {"decisions": decisions, "merges": merges, "push": push, "push_err": push_err, "problems": problems,
-            "mrows": merge_rows(conn)}
+    problems_ = problems(conn, snap, now_ts=now_ts)
+    import next_action      # 지연 import — next_action 이 이 모듈을 import 한다(순환)
+    approvals = len(tracker.merge_reqs(conn, "waiting"))
+    fails = next_action.merge_fail_issues(conn, dt.datetime.now())
+    last_merge = tracker.merge_last_merged_at(conn)
+    return {"decisions": decisions, "merges": merges, "push": push, "push_err": push_err, "problems": problems_,
+            "mrows": merge_rows(conn), "approvals": approvals, "fails": fails, "last_merge": last_merge}
 
 
 def merge_rows(conn, now=None):

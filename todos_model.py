@@ -10,7 +10,8 @@ import tracker
 
 # 위에서부터 화면 순서다(설계 문서 답: 답 기다림 → 머지 실패 → 멈춤 → 계정 → 리포트 할 일 → 안 본 리포트 → 내 차례 이슈)
 KINDS = ("ask", "fail", "stall", "acct", "todo", "rep", "mine")
-NAMES = {**next_action.NAMES, "todo": "리포트 할 일", "mine": "내 차례 이슈"}
+# 「지금」 전용 갈래(경고·승인 대기, #2349)는 할 일 화면에 없다 — `ORDER` 갈래 이름만 빌린다
+NAMES = {**{k: next_action.NAMES[k] for k in next_action.ORDER}, "todo": "리포트 할 일", "mine": "내 차례 이슈"}
 
 # 내 차례 이슈의 사유 → 화면 문구(판단 26). 목록에 없는 사유는 `why` 그대로 보인다.
 _SAY = {"위임 처분 요약 대기": "판정할 차례"}

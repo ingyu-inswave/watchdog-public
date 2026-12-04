@@ -550,3 +550,26 @@ def test_record_after_launches_session_tasks_and_logs_failures(c, ext, monkeypat
     assert any(t.startswith("[머지 훅 실패] slot") for t in _logs(c, iid))
     assert ("notify", "after_failed", sid) in ext
     assert tracker.sub_get(c, sid)["state"] == "landed"                         # 큐·착지는 그대로
+
+
+def test_record_after_failure_keeps_output_tail(c, ext):
+    """실행기가 돌린 작업의 긴 실패 출력도 이력 칸과 이슈 로그에 꼬리(실패 이유)가 남는다(이슈 #2379)."""
+    w = _world(c, text=MANIFEST + ON_MERGE)
+    sid = _receive(c, w["a"])
+    iid, _rid = _issue_with_request(c, sid)
+    _green(c, w, w["a"], sid)
+    wid, _p = _land_issue(c, w, sid)
+    work.report(c, w["hub"], wid, "done", {"landed": M1})
+    now = tracker._now()
+    c.execute("INSERT INTO batch_job(key,name,repo_key,trigger,enabled,created,updated) VALUES(?,?,?,?,?,?,?)",
+              ("repo.r1.deploy", "deploy", "r1", "merge", 1, now, now))
+    c.commit()
+    detail = "종료 1 — " + "\n".join([f"진행 줄 {i} " + "가" * 70 for i in range(6)] + ["판정 · 빨강 — 이유: 끝 줄"])
+    awid, kind, _payload = _issue(c, w["hub"])
+    assert kind == "merge_after"
+    work.report(c, w["hub"], awid, "done", {"ran": [{"key": "deploy", "ok": False, "detail": detail}], "launch": []})
+    (line,) = [t for t in _logs(c, iid) if t.startswith("[머지 훅 실패]")]
+    assert len(line) <= 300 and line.endswith("이유: 끝 줄"), line
+    (run,) = c.execute("SELECT detail FROM batch_run r JOIN batch_job j ON j.id = r.job_id "
+                       "WHERE j.key = 'repo.r1.deploy'").fetchall()
+    assert len(run["detail"]) <= 300 and run["detail"].endswith("이유: 끝 줄")

@@ -11,6 +11,12 @@
 (waiting·approved·running)이다. 「해소」는 같은 브랜치의 더 늦은 요청이
 머지돼 지나간 실패라는 뜻이다(화면의 종결 카드와 같은 판정).
 
+한 줄 목록은 큐에 선 요청(승인 대기·등록, 자동 차례·진행 중)을 저장소 줄마다 묶어 워커가 집는 차례대로 적는다 —
+`지금`(도는 중) 다음 `차례 n`(서버의 `lane_pos`), 보류는 번호 뒤에 `보류`(`차례 n 보류` — 워커가 틱마다 다시 집어
+차례가 있다), 승인 대기는 `승인 전` 이다. 번호를 안 주는 서버(팀 모드)면 `차례 ?` 다. 당긴 요청에는
+`(당김)` 이 붙는다(당기기는 `merge-bump`, 이슈 #2362). 머리 요약의 「등록, 자동 차례」도 줄마다 나눈다. 큐를 떠난
+요청(실패·머지됨·취소)은 그 아래 최근 순이다.
+
 **왜 있나**: `merge-request` 는 등록 전용이라 큐를 볼 때마다 세션이
 `curl …/merge | tr '<' '\\n' | grep` 을 매번 다른 패턴으로 즉석 작성했고,
 화면 표기가 바뀌면 조용히 깨졌다. 이 CLI 는 `GET /api/merge`(JSON 계약)를
@@ -79,20 +85,69 @@ def label(row):
 
 
 def line(row):
-    """한 줄 요약 — 눈으로 훑는 용도(파싱은 --json). detail 은 첫 줄 앞부분만."""
+    """한 줄 요약 — 눈으로 훑는 용도(파싱은 --json). detail 은 첫 줄 앞부분만. 큐에 선 채 당긴 행은 `(당김)`."""
     detail = " ".join((row.get("detail") or "").split())
     if len(detail) > 90:
         detail = detail[:89] + "…"
     log = " [로그]" if row.get("log") else ""
+    bumped = " (당김)" if row.get("bumped_at") and row["state"] in ("approved", "running") else ""
     return (f'#{row["id"]} [{label(row)}] {row["repo"]}:{row["branch"]}'
-            f' → {row["base"]} (이슈 #{row["issue_id"]}) {row["updated"]}'
+            f' → {row["base"]} (이슈 #{row["issue_id"]}){bumped} {row["updated"]}'
             + log + (f" — {detail}" if detail else ""))
+
+
+# 큐가 아직 놓지 않은 셋 — 저장소 줄마다 묶어 줄 안 차례로 적는다(이슈 #2362). 나머지는 서버 순서(최근 순) 그대로다.
+OPEN_STATES = ("running", "approved", "waiting")
+
+
+def _lane_rank(row):
+    """줄 안 순서 — 도는 중 → 자동 차례(`lane_pos` 순, 번호 없는 행은 그 뒤) → 승인 대기."""
+    pos = row.get("lane_pos")
+    return (OPEN_STATES.index(row["state"]), pos is None, pos or 0, row["id"])
+
+
+def _lane_prefix(row):
+    if row["state"] == "running":
+        return "지금"
+    if row["state"] == "approved":
+        pos = row.get("lane_pos")
+        # `held` 칸이 없는 옛 서버는 보류 행에 번호를 안 줬다 — 번호 없는 approved 가 보류였다
+        held = row["held"] if "held" in row else not pos
+        if pos:
+            return f"차례 {pos} 보류" if held else f"차례 {pos}"
+        return "보류" if held else "차례 ?"
+    return "승인 전"
+
+
+def lane_lines(rows):
+    """한 줄 목록 — 열린 요청은 `[<저장소> 줄]` 머리 아래 줄 안 차례로(앞에 `차례 n`·`차례 n 보류`·`지금`·`승인 전`), 큐를
+    떠난 요청(실패·머지됨·취소)은 `[큐를 떠난 요청]` 머리 아래 서버 순서 그대로."""
+    lanes = {}
+    rest = []
+    for row in rows:
+        if row["state"] in OPEN_STATES:
+            lanes.setdefault(row["repo"], []).append(row)
+        else:
+            rest.append(row)
+    out = []
+    for repo in sorted(lanes):
+        out.append(f"[{repo} 줄]")
+        out += [f"{_lane_prefix(r)} {line(r)}" for r in sorted(lanes[repo], key=_lane_rank)]
+    if rest:
+        out.append("[큐를 떠난 요청]")
+        out += [line(r) for r in rest]
+    return out
 
 
 def head(obj):
     c = obj.get("counts") or {}
+    lanes = obj.get("lane_counts")
+    if lanes is None:                    # 옛 서버 — 줄 나눔 없이 합계
+        queued = str(c.get("approved", 0))
+    else:
+        queued = " · ".join(f'{k} {v["approved"]}' for k, v in sorted(lanes.items()) if v.get("approved")) or "0"
     out = (f'{"자동" if obj.get("auto") else "승인"} 처리 · 승인 대기 '
-           f'{c.get("waiting", 0)} · 등록, 자동 차례 {c.get("approved", 0)} · '
+           f'{c.get("waiting", 0)} · 등록, 자동 차례 {queued} · '
            f'진행 중 {c.get("running", 0)}')
     halts = obj.get("halts") or {}
     if halts:
@@ -142,8 +197,8 @@ def main(argv):
         print(json.dumps(obj, ensure_ascii=False, indent=2))
         return 0
     print(head(obj))
-    for row in obj["rows"]:
-        print(line(row))
+    for text in lane_lines(obj["rows"]):
+        print(text)
     if not obj["rows"]:
         print("(해당하는 머지 요청이 없다)")
     if obj.get("hidden"):

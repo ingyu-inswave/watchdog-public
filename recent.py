@@ -263,6 +263,64 @@ def fold_by_issue(rows):
     return out
 
 
+# 「지금」 오늘 끝남(#2349 Task 3, 문항 18~21) — 갈래 낱말 차례는 닫힘 · 머지 · 리포트다(`fold_by_issue` 의 `_KIND`
+# 선언 순과 다르다 — 그 함수는 `/recent`·오늘 화면이 쓴다).
+TODAY_KINDS = ("close", "merge", "report")
+
+
+def today_since(now=None):
+    """관제소 머신 시각 오늘 00:00 — `_rows` 창 시작(`%Y-%m-%dT%H:%M:%S`)."""
+    now = now or _dt.datetime.now()
+    return now.strftime("%Y-%m-%dT00:00:00")
+
+
+def _at(s):
+    try:
+        return _dt.datetime.strptime((s or "")[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+
+
+def today_done(rows, *, window_s=60, limit=12):
+    """[`_rows` 행(최신이 위)] → [이슈마다 한 묶음 `{"issue_id", "at", "kinds", "last"}`] 최신이 위로 `limit` 개.
+
+    `at`·`last` 는 그 이슈의 가장 늦은 사건의 시각·갈래다. `kinds` 는 그 사건과 `window_s` 초 안에 겹친 같은 이슈 사건의
+    갈래를 `TODAY_KINDS` 차례로 담는다 — 닫고 곧 머지된 일은 한 줄 「닫힘 · 머지」, 아침 리포트와 저녁 닫힘은 저녁
+    것만 선다. 이슈 없는 행은 뺀다(가리킬 이슈가 없다). `fold_by_issue` 는 창 없이 다 합쳐 쓰지 않는다."""
+    groups, out = {}, []
+    for r in rows:
+        iid = r.get("issue_id")
+        if iid is None:
+            continue
+        g = groups.get(iid)
+        if g is None:
+            if len(out) >= limit:
+                continue
+            g = {"issue_id": iid, "at": r["at"], "kinds": [], "last": r["kind"], "_t": _at(r["at"])}
+            groups[iid] = g
+            out.append(g)
+        if r["at"] == g["at"]:
+            near = True
+        else:
+            t = _at(r["at"])
+            near = g["_t"] is not None and t is not None and (g["_t"] - t).total_seconds() <= window_s
+        if near and r["kind"] not in g["kinds"]:
+            g["kinds"].append(r["kind"])
+    for g in out:
+        g.pop("_t", None)
+        g["kinds"].sort(key=lambda k: TODAY_KINDS.index(k) if k in TODAY_KINDS else len(TODAY_KINDS))
+    return out
+
+
+def today_counts(rows):
+    """오늘 끝남 머리 수 — 접기 **전** 사건 수 `{"close", "merge", "report"}`(문항 21). 이슈 없는 행도 센다."""
+    out = {k: 0 for k in TODAY_KINDS}
+    for r in rows:
+        if r.get("kind") in out:
+            out[r["kind"]] += 1
+    return out
+
+
 def folded_row_html(g, titles):
     """묶음 한 줄 — 이슈 이름 + 그 이슈에 있었던 갈래들.
 
@@ -577,7 +635,7 @@ def now_card(agents, agents_error="", conn=None):
                 detail += " · " + UNREAD_PILL
             rows += _now_row(name, detail)
         secs += (f'<p class="meta">{ui.icon("play_circle")} 도는 세션 '
-                 f'{len(working)}건 · <a href="{ui.base()}/sessions">세션 전체 →</a></p>'
+                 f'{len(working)}건 · <a href="{ui.base()}/sessions?view=rounds">세션 전체 →</a></p>'
                  f'<div class="rows">{rows}</div>')
     if blocked:
         rows = "".join(

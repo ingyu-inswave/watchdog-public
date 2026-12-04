@@ -130,8 +130,10 @@ def test_rail_order_and_heads(mine, monkeypatch):
     assert not re.search(r'<div class="dsect tfold"[^>]*>[^<]*<span', kids)       # 머리 안에 아이콘 없음
     tools = re.findall(r'<a class="ditem sub tfold(?: on)?" href="([^"]+)"', kids)
     assert sorted(tools) == sorted([p for p in _screens() if p not in SIX] + ["/search", "/o", "/settings/menu"])
-    last = re.findall(r"<a [^>]*>.*?</a>", kids)[-1]
+    # 화면 칸(a.ditem) 가운데 끝 줄 — 그 뒤 레일 바닥 줄(`a.drfoot`, #2345 판단 20)은 화면 칸이 아니다.
+    last = re.findall(r'<a class="ditem[^"]*"[^>]*>.*?</a>', kids)[-1]
     assert 'href="/settings/menu" data-edit="1"' in last
+    assert re.findall(r"<a [^>]*>.*?</a>", kids)[-1].startswith('<a class="drfoot')
     assert ui.icon("edit") in last and "내 메뉴 고치기" in last
     for absent in ("dme", "mcnt", "srlive"):
         assert absent not in kids

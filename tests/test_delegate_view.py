@@ -119,7 +119,7 @@ def test_card_three_lines_and_bundle_link():
            other=[_row(92, "납품"), _row(716, "설치형 앱"), _row(724, "야간")],
            counts={"ready": 4, "tidy": 2, "other": 3, "total": 9})
     h = dv.render_card(m)
-    assert "맡길 거리" in h and ">9<" in h and "모두 보기" in h
+    assert '맡길 거리 <span class="num">9</span>' in h and "모두 보기" in h
     assert "배치 게이트 빨강 3건 · #1222 결정 파서" in h and "/delegate?bundle=" in h
     assert "높음 #877 보안 점검" in h and "최근 #1210 하나카드" in h
     assert "#92 납품 · #716 설치형 앱" in h and "#724" not in h
@@ -128,7 +128,23 @@ def test_card_three_lines_and_bundle_link():
 
 def test_card_empty_keeps_card():
     h = dv.render_card(_m())
-    assert "묶이지 않은 대기 이슈가 없다" in h and "dlg-card" in h
+    assert "묶이지 않은 대기 이슈가 없다" in h and "<h2>새로 맡기기</h2>" in h and 'data-key="dlg"' in h
+
+
+def test_delegate_card_is_one_row():
+    """지금 「새로 맡기기」 절(#2349 Task 8) — 두 줄 행 하나 + 목록 줄. 행 안 보이는 단추 0, 판 줄은 숨은 .rp-acts 안."""
+    import re
+    h = dv.render_card(_m(chunks=[CHUNK], counts={"ready": 2, "tidy": 1, "other": 0, "total": 3}))
+    assert h.startswith('<div class="nw-dlg">') and h.count('class="rp-row rp-2"') == 1
+    row = h[h.index('<div class="rp-row'):]
+    vis, acts = row.split('<div class="rp-acts" hidden>')
+    assert "바로 2 · 정리 1 · 그 밖 0" in vis and not re.search(r"<(a|button|form)\b", vis)
+    acts = acts.split("</div>")[0]
+    assert "묶어 맡기기" in acts and "맡길 거리 모두 보기" in acts
+    assert 'class="nw-link" href="/delegate"' in h and h.rindex("맡길 거리 모두 보기") > h.index('<div class="rp-info"')
+    # 덩어리가 없으면 「묶어 맡기기」 줄이 없다
+    h = dv.render_card(_m(singles=[_row(5)], counts={"ready": 1, "tidy": 0, "other": 0, "total": 1}))
+    assert "묶어 맡기기" not in h and "맡길 거리 모두 보기" in h
 
 
 def test_card_links_carry_base_path(monkeypatch):               # Review Focus 4

@@ -281,7 +281,7 @@ def test_every_issue_rows_caller_passes_the_coordination_map():
                 if name == "issue_rows":
                     sites.append((fn, node.lineno, {k.arg for k in node.keywords}))
     assert {fn for fn, _line, _kw in sites} == {"issues.py", "today.py"}, sites
-    assert len(sites) >= 3, sites
+    assert len(sites) >= 2, sites      # 상태별 미결·오늘 분류(상태별 완료 행 호출은 「완료」 줄로 접혔다, 이슈 #2344 판단 35)
     assert [(fn, line) for fn, line, kw in sites if "coord_of" not in kw] == []
 
 

@@ -16,7 +16,7 @@ def _page(monkeypatch, health):
 
 def test_banner_when_no_sink(monkeypatch):
     html = _page(monkeypatch, {"why": "no_sink", "count": 0, "first": "discord: 웹훅 파일이 없다"})
-    assert html.count('class="alert sinkband"') == 1
+    assert html.count('class="sinkband"') == 1
     assert "알림을 보낼 곳이 없다" in html and 'href="/notifications">알림 설정 보기' in html
     # 맨 머리 — 빠른등록 폼보다 앞이다.
     assert html.index("sinkband") < html.index("<form")
@@ -24,7 +24,7 @@ def test_banner_when_no_sink(monkeypatch):
 
 def test_banner_when_recent_send_failed(monkeypatch):
     html = _page(monkeypatch, {"why": "send_failed", "count": 2, "first": "ntfy: 발송 실패"})
-    assert "알림 발송이 실패하고 있다" in html and "2건" in html and "ntfy: 발송 실패" in html
+    assert "알림 2건 발송 실패" in html and "ntfy: 발송 실패" in html
 
 
 def test_no_banner_when_healthy(monkeypatch):

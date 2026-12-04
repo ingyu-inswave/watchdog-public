@@ -231,13 +231,17 @@ def test_g2_22_filter_or_search_miss_offers_a_way_out():
 
 
 def test_g2_22_filter_that_only_matches_done_says_so():
-    """완료만 걸린 필터 — 바로 아래 완료 접이가 그 건을 보여 주는데 「없다」만
+    """완료만 걸린 필터 — 바로 아래 「완료」 줄이 그 건을 가리키는데 「없다」만
     말하면 화면이 두 말을 한다."""
     conn = tracker.connect()
     iid = tracker.create(conn, "끝난 일", size="M", tags="t1")
     tracker.update(conn, iid, state="done")
     conn.close()
+    # 태그 거르기 — 「완료」 줄 링크(만든 순 「끝남」)가 태그를 못 싣으니 수를 빼고 글만 둔다(#2344 판 2 결정)
     card = _empty_card(issues.render_issues_page("TOK", tag="t1"))
+    assert "조건에 맞는 미결 이슈가 없다" in card and "완료는 아래 「완료」 줄" in card
+    # 검색어만 — 링크가 q 를 실으니 가는 곳에서 보이는 수를 적는다
+    card = _empty_card(issues.render_issues_page("TOK", q="끝난"))
     assert "조건에 맞는 미결 이슈가 없다" in card and "완료 1건" in card
 
 
@@ -379,7 +383,10 @@ def _first_meta(html, did):
     row = row[:row.index('<div class="row drow"', 10)] \
         if '<div class="row drow"' in row[10:] else row
     # 열린 결정의 본문은 「배경」(이슈 #1326 결정 2·16 — 펴진 `bgfull`, 접힌 `bgd` 의 `clamp`), 읽기 전용 행은 `meta` 다
-    for pat in (r'<p class="bgfull"><span class="lbl2">배경</span> (.*?)</p>', r'<span class="clamp">(.*?)</span>',
+    # 여러 문장 배경은 줄마다 목록 한 칸이다(이슈 #2373) — 첫 칸이 본문 머리다
+    for pat in (r'<p class="bgfull"><span class="lbl2">배경</span> (.*?)</p>',
+                r'<div class="bgfull"><span class="lbl2">배경</span> <ul class="bgl"><li>(.*?)</li>',
+                r'<span class="clamp">(.*?)</span>',
                 r'<p class="meta">(.*?)</p>'):
         m = re.search(pat, row, re.S)
         if m:

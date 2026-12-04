@@ -163,6 +163,15 @@ def site_code_link(monkeypatch):
     return TEST_CODE_LINK
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_cmdline_main(config):
+    """게이트 밖 전체 시험의 자리·워커 상한(`fullslots`). wrapper 라 xdist 의 `pytest_cmdline_main`
+    (`-n` 을 워커 목록으로 바꾼다)보다 반드시 먼저 돈다 — 일반 tryfirst 끼리는 순서가 등록 순이다."""
+    import fullslots
+    fullslots.check(config, os.path.dirname(os.path.abspath(__file__)))
+    return (yield)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "needs_claude_home(*parts): claude-home 자리가 있어야 도는 테스트"
                             " — helpers.needs_claude_home")
@@ -570,6 +579,15 @@ def _isolate_sinks(monkeypatch):
     스텁으로는 안 덮인다. `publish` 모듈은 콘솔(ntfy 플러그인 등록)이 import 할 때 올라오므로 안 올라온
     프로세스에선 막을 것도 없다."""
     monkeypatch.setattr(notify, "_dispatch", lambda note: True)
+    # 발송처 지연 등록도 「이미 했다」로 둔다 — 머지 워커 진입점이 미리 싣는다(`notify.preload_sinks`, 이슈 #2378). 안 막으면
+    # `merge_worker.main` 을 부르는 테스트가 이 머신의 진짜 플러그인을 테스트 프로세스 표에 싣는다. 재는 테스트는 제 몸에서 되돌린다.
+    monkeypatch.setattr(notify, "_SINKS_LOADED", True)
+    # 거두기(이슈 #2354, `PUT …/clear`)도 되돌릴 수 없는 발신이다 — 거두기 함수 표를 테스트마다 비운다. 콘솔 적재가
+    # 넣은 진짜 `publish.clear` 를 이 표가 쥐므로 모듈 속성을 막아서는 안 덮인다. 거두기를 재는 테스트는 제 몸에서 채운다.
+    monkeypatch.setattr(notify, "_CLEARERS", {})
+    # 해소 판정 표(이슈 #2355)도 테스트마다 비운다 — 콘솔 적재가 넣은 개인 플러그인 판정이 이 머신의 계정 상태 파일을
+    # 읽어 거두기 판정 시험이 머신에 따라 갈리지 않게. 판정을 재는 테스트는 제 몸에서 넣는다.
+    monkeypatch.setattr(notify, "_RESOLVERS", {})
     # 화면 머리 경고 띠(이슈 #1108)의 판정도 막는다 — 진짜 `sink_health` 는 이 머신의 웹훅 파일과
     # site.toml 발송처를 읽고 플러그인 발송처를 지연 등록한다. 기본은 「정상」(띠 없음)이라 화면
     # 테스트가 머신에 따라 갈리지 않는다. 띠를 재는 테스트는 `helpers._REAL_SINK_HEALTH` 로 되돌린다.

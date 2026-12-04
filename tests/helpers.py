@@ -264,7 +264,8 @@ def issue_actions_after_token_check():
     import console
     body = inspect.getsource(console).split("def do_POST", 1)[1]
     blocks = re.split(r"\n            elif |\n            if ", body)
-    issue_blocks = [b for b in blocks if '"/issues/new"' in b]
+    # `/issues/new` 는 라우트 표로 옮겼다(이슈 #2344 판 3) — 버킷 표지는 이웃 컬렉션 경로 `/issues/reorder` 다
+    issue_blocks = [b for b in blocks if 'u.path == "/issues/reorder"' in b]
     assert len(issue_blocks) == 1, len(issue_blocks)
     blk = "\n".join(l for l in issue_blocks[0].splitlines()
                     if not l.strip().startswith("#"))

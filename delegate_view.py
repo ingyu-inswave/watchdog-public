@@ -420,62 +420,60 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
     return ui.page(TITLE, body, active=PATH)
 
 
-# ── 지금 화면 카드(Task 8, 결정 35·58, 계획 D14) ───────────────────────────────
+# ── 지금 화면 「새로 맡기기」 절(#1228 Task 8 → #2349 Task 8, 판단 60·79·빈칸 18) ────────────────────────────
 
-_CARD_NAMES = 2             # 카드 한 줄에 이름을 이만큼 잇고 넘치면 「외 K」
+_CARD_NAMES = 2             # 판 덧줄 한 줄에 이름을 이만큼 잇고 넘치면 「외 K」
 
 
 def _ref(r):
     return f'#{r["id"]} {r.get("title") or ""}'
 
 
-def _card_line(word, n, names, btn=""):
-    sub = f'<div class="dlg-cm">{ui.esc(names)}</div>' if names else ""
-    return (f'<div class="dlg-cl"><div class="dlg-cx"><div>{ui.esc(word)} <span class="n">{int(n)}</span></div>{sub}</div>'
-            f'{btn}</div>')
+def _info_line(word, n, names=""):
+    return f'<p>{ui.esc(word)} <span class="num">{int(n)}</span>{(" — " + ui.esc(names)) if names else ""}</p>'
 
 
 def render_card(m):
-    """지금 화면 오른쪽 단 맨 위 카드 + 폰 한 줄. 카드 안 단추는 모두 테두리다(채운 단추는 지금 화면 멈춤 행 몫)."""
+    """지금 화면 「새로 맡기기」 절 — 뿌리 `div.nw-dlg`. 공용 두 줄 행 하나(「맡길 거리 N」 · 꼬리 「바로 n · 정리 n · 그 밖 n」)와
+    목록 줄 「맡길 거리 모두 보기」. 행의 판: 덧줄(N · HH:MM 기준 + 세 줄 「바로 맡길 수 있음 n — 이름 … 외 k」·「사람이 먼저
+    정리할 것 n — 높음 #a · 최근 #b」·「그 밖 n」) · 판 줄(덩어리가 있으면 「묶어 맡기기」, 「맡길 거리 모두 보기」). 행 안 보이는
+    단추는 0 이다."""
     counts = m.get("counts") or {}
     total = int(counts.get("total") or 0)
     sess = m.get("sess") or "ok"
     refetch = f' data-refetch="{ui.esc(ui.addr(CARD_PATH))}"' if sess == "pending" else ""
-    head = (f'<div class="card-head"><span class="card-title">{ui.icon("outbox")} 맡길 거리 <span class="n">{total}</span>'
-            f'</span><a href="{ui.addr(PATH)}">모두 보기</a></div>')
+    at = m.get("at")
+    stamp = f' · {at.strftime("%H:%M")} 기준' if at is not None else ""
+    info = f'<p class="rp-dim">맡길 거리 <span class="num">{total}</span>{stamp}</p>'
+    lines = ""
     if not total:
-        body = '<p class="meta">묶이지 않은 대기 이슈가 없다 — 새 일은 아래 할 일 입력으로 담는다.</p>'
-        short = "없음"
+        tail = "묶이지 않은 대기 이슈가 없다"
     else:
         chunks = m.get("chunks") or []
         items = [f'{c["head"]} {len(c["rows"])}건' for c in chunks]
         items += [_ref(r) for r in (m.get("queue") or []) + (m.get("singles") or [])]
         names = " · ".join(items[:_CARD_NAMES]) + (f" 외 {len(items) - _CARD_NAMES}" if len(items) > _CARD_NAMES else "")
-        btn = ""
         if chunks:
-            btn = (f'<a class="btn sm ghost" href="{ui.esc(ui.addr(bundle_href(chunks[0]["head"])))}"'
-                   f'{ui.tip("맡길 거리 화면에서 묶음 확인을 연다")}>{ui.icon("outbox")}묶어 맡기기</a>')
-        lines = [_card_line("바로 맡길 수 있음", counts.get("ready") or 0, names, btn)]
+            lines += (f'<a class="mi" href="{ui.esc(ui.addr(bundle_href(chunks[0]["head"])))}">{ui.icon("outbox")} '
+                      '묶어 맡기기</a>')
+        info += _info_line("바로 맡길 수 있음", counts.get("ready") or 0, names)
         tidy = m.get("tidy") or []
-        if tidy:
-            high = next((r for r in tidy if r.get("prio") == "high"), None)
-            rest = [r for r in tidy if r is not high]
-            recent = max(rest, key=lambda r: (r.get("created") or "", r.get("id") or 0)) if rest else None
-            bits = ([f"높음 {_ref(high)}"] if high else []) + ([f"최근 {_ref(recent)}"] if recent else [])
-            lines.append(_card_line("사람이 먼저 정리할 것", counts.get("tidy") or 0, " · ".join(bits)))
+        high = next((r for r in tidy if r.get("prio") == "high"), None)
+        rest = [r for r in tidy if r is not high]
+        recent = max(rest, key=lambda r: (r.get("created") or "", r.get("id") or 0)) if rest else None
+        bits = ([f"높음 {_ref(high)}"] if high else []) + ([f"최근 {_ref(recent)}"] if recent else [])
+        info += _info_line("사람이 먼저 정리할 것", counts.get("tidy") or 0, " · ".join(bits))
         other = m.get("other") or []
-        if other:
-            lines.append(_card_line("그 밖", counts.get("other") or 0, " · ".join(_ref(r) for r in other[:_CARD_NAMES])))
-        body = "".join(lines)
-        short = (f'바로 {int(counts.get("ready") or 0)} · 정리 {int(counts.get("tidy") or 0)}'
-                 f' · 그 밖 {int(counts.get("other") or 0)}')
-    if sess == "pending":
-        body = f'<p class="meta">{_PENDING}</p>' + body
-    at = m.get("at")
-    stamp = f'<p class="meta dlg-cat">{at.strftime("%H:%M")} 기준</p>' if at is not None else ""
-    row = (f'<a class="dlg-nowrow" href="{ui.addr(PATH)}">{ui.icon("outbox")}<span>맡길 거리</span>'
-           f'<span class="n">{short}</span></a>')
-    return (f'<div class="nw-dlg"{refetch}><div class="card nw-card dlg-card">{head}{body}{stamp}</div>{row}</div>')
+        info += _info_line("그 밖", counts.get("other") or 0, " · ".join(_ref(r) for r in other[:_CARD_NAMES]))
+        tail = (f'바로 {int(counts.get("ready") or 0)} · 정리 {int(counts.get("tidy") or 0)}'
+                f' · 그 밖 {int(counts.get("other") or 0)}')
+    lines += f'<a class="mi" href="{ui.addr(PATH)}">{ui.icon("format_list_bulleted")} 맡길 거리 모두 보기</a>'
+    row = rowpanel.row(key="dlg", icon="outbox", title_html=f'맡길 거리 <span class="num">{total}</span>',
+                       tail_html=ui.esc(tail), acts_html=rowpanel.acts(lines, ""), info_html=info)
+    wait = f'<p class="nw-wait meta">{_PENDING}</p>' if sess == "pending" else ""
+    link = f'<a class="nw-link" href="{ui.addr(PATH)}">{ui.icon("format_list_bulleted")} 맡길 거리 모두 보기</a>'
+    return (f'<div class="nw-dlg"{refetch}><section class="nw-sect"><div class="nw-head"><h2>새로 맡기기</h2></div>'
+            f'{wait}{row}{link}</section></div>')
 
 
 def render_card_fragment(token):
@@ -630,7 +628,7 @@ def _launch_bundle(bid, ids, form):
     why_attach = f"원래 이슈가 아직 맡길 거리에 보이니 다시 맡기지 마라 — 묶음 이슈 #{bid} 상세에서 세션이 도는지 확인해라"
     if not loc:
         title, detail, why = _alert_parts(page)
-        sessions = f' <a href="{ui.addr("/sessions")}">세션 목록</a>'
+        sessions = f' <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>'
         if _chunk_state(bid) == "doing":
             reason = _attach(bid, ids)
             if reason is not None:

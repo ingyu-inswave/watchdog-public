@@ -14,7 +14,6 @@ import next_view as nv
 import sessionlist
 import tracker
 from helpers import LiveConsole
-from test_flow import NOW
 
 TOKEN = "next-view-token"
 
@@ -39,11 +38,10 @@ def _mk(c, title, **kw):
     return tracker.create(c, title, **kw)
 
 
-def _card(rows=None, *, sess="ok", counts=None):
-    rows = {k: list((rows or {}).get(k, ())) for k in na.ORDER}
-    if counts is None:
-        counts = {k: (None if sess != "ok" and k in na.SESSION_KINDS else len(rows[k])) for k in na.ORDER}
-    return {"rows": rows, "counts": counts, "sess": sess, "at": NOW, "note": ""}
+def _rows_html(rows, **kw):
+    """행 html 을 갈래 차례로 잇는다 — 옛 「지금」 카드(`render_card`, #2349 로 지움)의 행 시험이 알림함 묶음 머리가 쓰는
+    `row_html` 을 그대로 잰다. 카드 꼴(수 줄·더 보기·빈·세는 중)은 `tests/test_now_list.py` 가 잰다."""
+    return "".join(nv.row_html(d, **kw) for k in na.ORDER for d in (rows or {}).get(k, ()))
 
 
 def _d(hit):
@@ -83,27 +81,18 @@ def _stall(iid, stall="cut", stall_min=12 * 1440):
 
 # ── 카드 ─────────────────────────────────────────────────────────────────
 
-def test_summary_line_five_branches_in_order_zero_dimmed():
-    h = nv.render_card(_card({"rep": [_d(_rep(1))]}), token="T")
-    names = re.findall(r'<li class="(zero)?">.*?</span></span>(.*?) <b class="num">(.*?)</b>', h)
-    assert [(n, v) for _z, n, v in names] == [("답 기다림", "0"), ("머지 실패", "0"), ("멈춤", "0"), ("계정", "0"),
-                                             ("안 본 리포트", "1")]
-    assert [z for z, _n, _v in names] == ["zero"] * 4 + [""]
-    assert "다음 할 일" in h and "15:00 기준" in h and 'data-src="/now/next"' in h
-
-
 def test_rows_have_no_filled_buttons():
     rows = {"ask": [_d(_ask(1)), _d(_ask(2, "reply"))], "fail": [_d(_fail(3))], "stall": [_d(_stall(4))],
             "acct": [_d({"kind": "acct", "iid": None, "name": "claude_fin_02", "href": "/infra/claude"})],
             "rep": [_d(_rep(5))]}
-    h = nv.render_card(_card(rows), token="T", ttyd_base="https://tty.example")
+    h = _rows_html(rows, token="T", ttyd_base="https://tty.example")
     classes = re.findall(r'class="(btn[^"]*)"', h)
     assert classes and all("ghost" in c for c in classes), classes
 
 
 def test_ask_rows_answer_and_reply():
-    h = nv.render_card(_card({"ask": [_d(_ask(1318)), _d(_ask(1261, "reply", q="어느 쪽?"))]}), token="T",
-                       ttyd_base="https://tty.example")
+    h = _rows_html({"ask": [_d(_ask(1318)), _d(_ask(1261, "reply", q="어느 쪽?"))]}, token="T",
+                   ttyd_base="https://tty.example")
     assert 'href="/issues/1318#idec"' in h and "call_split" in h and "「4회차 감사 표의 제안 75건 등록 여부」" in h
     assert "세션 물음</span> · 16분째 · 터미널에서 답한다" in h and "terminal" in h and 'target="_blank"' in h
     assert "결정 1건</span> · 16분째<" in h                              # 결정 행에는 「터미널에서 답한다」가 없다
@@ -111,7 +100,7 @@ def test_ask_rows_answer_and_reply():
 
 def test_fail_row_retry_confirm_log_and_dismiss_in_menu(monkeypatch):
     monkeypatch.setattr(nv.gatelog, "exists", lambda rid: True)
-    h = nv.render_card(_card({"fail": [_d(_fail(1318, also=["안 본 리포트"]))]}), token="T")
+    h = _rows_html({"fail": [_d(_fail(1318, also=["안 본 리포트"]))]}, token="T")
     assert 'action="/merge/1074/retry"' in h and 'name="back" value="now-retry"' in h
     assert "worktree-i1318-ux-r4 를 머지 큐에 다시 올린다. 같은 브랜치의 뒤 요청은 없고 main 에는 아직 들지 않았다." in h
     assert 'href="/merge/1074/log"' in h and "history" in h
@@ -122,7 +111,7 @@ def test_fail_row_retry_confirm_log_and_dismiss_in_menu(monkeypatch):
 
 
 def test_reply_without_terminal_address_falls_back_to_open():
-    h = nv.render_card(_card({"ask": [_d(_ask(1261, "reply"))]}), token="T", ttyd_base="")
+    h = _rows_html({"ask": [_d(_ask(1261, "reply"))]}, token="T", ttyd_base="")
     assert "터미널에서 답한다" not in h and "열기" in h
 
 
@@ -131,19 +120,19 @@ def test_retry_confirm_when_base_unknown():
 
 
 def test_rep_row_report_seen_and_swipe():
-    h = nv.render_card(_card({"rep": [_d(_rep(1315, rid=1207))]}), token="T")
+    h = _rows_html({"rep": [_d(_rep(1315, rid=1207))]}, token="T")
     assert 'href="/issues/1315/report/1207"' in h and "리포트 열기" in h and 'data-swipe-l="seen"' in h
     assert 'action="/issues/1315/seen"' in h and 'data-seen="1315"' in h and "visibility" in h and "봤음" in h
     assert "판정 한 문장" in h
 
 
 def test_stall_row_keeps_old_actions():
-    h = nv.render_card(_card({"stall": [_d(_stall(890, "cut"))]}), token="T")
+    h = _rows_html({"stall": [_d(_stall(890, "cut"))]}, token="T")
     assert 'action="/sessions/launch"' in h and 'name="back" value="now"' in h and 'name="s" value="abcd1234"' in h
     assert "/issues/890/archive" in h and "12일째 멈춤" in h and 'class="bad"' in h and "이어 실행" in h
-    h = nv.render_card(_card({"stall": [_d(_stall(893, "next", 3 * 60))]}), token="T")
+    h = _rows_html({"stall": [_d(_stall(893, "next", 3 * 60))]}, token="T")
     assert 'name="state" value="open"' in h and 'name="state" value="done"' in h and "3시간째 멈춤" in h
-    h = nv.render_card(_card({"stall": [_d(_stall(1139, "none"))]}), token="T")
+    h = _rows_html({"stall": [_d(_stall(1139, "none"))]}, token="T")
     assert 'href="/issues/1139#launch"' in h      # 띄우기 뜻 — 상세 발사 폼(이슈 #2245)
 
 
@@ -210,32 +199,8 @@ def test_rep_seen_form_is_marked_and_old_marker_is_gone():
 
 
 def test_stall_icon_not_filled():
-    h = nv.render_card(_card({"stall": [_d(_stall(1))]}), token="T")
+    h = _rows_html({"stall": [_d(_stall(1))]}, token="T")
     assert '<span class="msr" aria-hidden="true">pause_circle</span>' in h and "msr--fill" not in h
-
-
-def test_three_rows_then_more_button():
-    h = nv.render_card(_card({"rep": [_d(_rep(i, rid=i)) for i in range(1, 14)]}), token="T")
-    assert h.count('data-kind="rep"') == 13 and h.count(" hidden>") == 10
-    assert 'data-more="rep"' in h and "안 본 리포트 10건 더 보기" in h
-
-
-def test_pending_counts_and_refetch():
-    h = nv.render_card(_card({"rep": [_d(_rep(1))]}, sess="pending"), token="T")
-    assert h.count("세는 중") == 2 and 'data-refetch="/now/next"' in h and "data-giveup=" in h
-    assert "세션 상태를 모으는 중" in h
-
-
-def test_failed_sessions_line_without_refetch():
-    h = nv.render_card(_card({}, sess="failed"), token="T")
-    assert "세션 상태를 못 읽었다 — 답 기다림·멈춤은 지금 모른다" in h and "data-refetch" not in h
-    assert "지금 손댈 것이 없다" not in h                                  # 다섯 갈래를 다 알 때만 빈 상태
-
-
-def test_empty_state_one_line_and_one_filled_button():
-    h = nv.render_card(_card({}), token="T")
-    assert "지금 손댈 것이 없다 — " in h and "할 일이 없다" not in h and "nx-sum" not in h
-    assert re.findall(r'class="(btn[^"]*)"', h) == ["btn sm"] and 'href="/delegate"' in h and "outbox" in h
 
 
 def test_fragment_read_failure_keeps_last_value(conn, monkeypatch):
@@ -249,10 +214,10 @@ def test_fragment_read_failure_keeps_last_value(conn, monkeypatch):
     monkeypatch.setattr(na, "collect", boom)
     h = nv.render_fragment("T")
     assert "nx-stale" in h and "관제소 DB 가 잠깐 잠겨 다음 할 일을 새로 읽지 못했다." in h and f'data-iid="{a}"' in h
-    assert 'title="OperationalError: database is locked"' in h and 'data-refetch="/now/next"' in h
+    assert 'title="OperationalError: database is locked"' in h and 'data-refetch="/now/next"' in h and "다시 받기" in h
     nv._LAST.clear()
     h = nv.render_fragment("T")
-    assert "다음 할 일을 읽지 못했다" in h and 'data-refetch="/now/next"' in h
+    assert "손댈 것을 읽지 못했다" in h and 'data-refetch="/now/next"' in h and h.startswith('<div class="nw-todo"')
 
 
 def test_fragment_remembers_ask_count_for_tile(conn):
@@ -263,9 +228,8 @@ def test_fragment_remembers_ask_count_for_tile(conn):
 
 def test_base_path_prefix(monkeypatch):
     monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
-    h = nv.render_card(_card({"rep": [_d(_rep(7, rid=8))]}), token="T")
+    h = _rows_html({"rep": [_d(_rep(7, rid=8))]}, token="T")
     assert 'href="/watchdog/issues/7/report/8"' in h and 'action="/watchdog/issues/7/seen"' in h
-    assert 'data-src="/watchdog/now/next"' in h
 
 
 # ── 이슈 상세 머리 한 줄 ─────────────────────────────────────────────────
@@ -426,7 +390,7 @@ def _seen(iid):
 
 def test_next_fragment_route(lc):
     code, body = lc.get("/now/next")
-    assert code == 200 and body.lstrip().startswith('<div class="nx"')
+    assert code == 200 and body.lstrip().startswith('<div class="nw-todo"')
 
 
 def test_detail_get_records_view_after_drawing_line(lc, conn):
@@ -494,7 +458,10 @@ def test_seen_post_route(lc, conn):
 def test_root_toast_after_retry(lc):
     code, body = lc.get("/?nx=retry")
     assert code == 200 and "머지 큐에 다시 올렸다" in body
-    assert "<script" not in lc.get("/?nx=%3Cscript%3E")[1].split("nw-grid")[0][-200:]
+    # 리뷰 I2(b) — 「제안대로」가 받아지지 않은 표식(JS 없이 폼으로 보냈을 때 보이는 토스트)
+    code, body = lc.get("/?nx=refused")
+    assert code == 200 and '<div class="toast">받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다</div>' in body
+    assert "<script" not in lc.get("/?nx=%3Cscript%3E")[1].split("nw-pg")[0][-200:]
 
 
 # ── 이슈 #1487 덩이 2 — 머리 줄 「띄울 차례」·산 세션·경고 줄·실패 줄·한 번 설명·옵션 접이 ─────────────────────
@@ -792,7 +759,7 @@ def test_fail_line_after_the_last_session_row(conn, alive, tail, maybe):
     assert "아직 띄운 세션이 없다 — 1회차를 띄울 차례" in line and '<p class="errrow">' in line and ">실패</b>" in line
     assert 'role="alert"' in line and "실행기 응답이 20초를 넘었다" in line
     if maybe:
-        assert "띄우기를 확정하지 못했다" in line and 'href="/sessions">세션 목록</a>에서 먼저 본다' in line
+        assert "띄우기를 확정하지 못했다" in line and 'href="/sessions?view=rounds">세션 목록</a>에서 먼저 본다' in line
         assert "> 그래도 띄우기</button>" in line and 'class="btn sm ghost nx-b"' in line
         assert "떠 있을 수도 있다" not in _txt(line).split("확정하지 못했다")[1].split("세션이")[0]
     else:
@@ -1195,37 +1162,3 @@ def test_wait_tag_with_b1_but_unread_registry_stays_wait(conn, alive):
     _b1(conn, a)
     line, _f = _head(conn, a, registry=(None, "등록부 깨짐"))
     assert "종료됨 —" not in line and not _launch_forms(line)
-
-
-# ── 「지금」 카드 바이트 고정(이슈 #2145 — 할 일 화면이 next_view 를 빌려 쓰며 카드 HTML 을 바꾸지 않는다) ──────────
-
-def _card_bytes_inputs():
-    rows = {"ask": [_d(_ask(1318)), _d(_ask(1261, "reply", q="어느 쪽?")), _d(_ask(None, "reply", bg="", bg8="ffff0000", dec_iid=None))],
-            "fail": [_d(_fail(3, also=["안 본 리포트"])), _d(_fail(9, in_base=None, closed=False))],
-            "stall": [_d(_stall(890, "cut")), _d(_stall(893, "next", 3 * 60)), _d(_stall(1139, "none"))],
-            "acct": [_d({"kind": "acct", "iid": None, "name": "claude_fin_02", "href": "/infra/claude"})],
-            "rep": [_d(_rep(i, rid=100 + i)) for i in range(1, 6)]}
-    return [(_card(rows), {"ttyd_base": "https://tty.example"}),
-            (_card(rows), {}),
-            (_card({"rep": [_d(_rep(1))]}, sess="pending"), {}),
-            (_card({}, sess="failed"), {}),
-            (_card({}), {}),
-            (_card({"fail": [_d(_fail(3))]}), {"stale_err": "OperationalError: database is locked"})]
-
-
-def test_render_card_bytes_unchanged(monkeypatch):
-    """같은 재료에 `render_card` 가 내는 바이트가 #2145 착수 전 main 과 같다 — 기준 값은 손대기 전 코드로 쟀다.
-
-    멈춤 카드의 보관 단추는 기한(`until`)을 오늘 + 30일로 미리 채운다(`issues._archive_default`). 기준 값을 잰
-    2026-11-27 의 기한으로 묶는다 — 안 묶으면 날이 바뀌는 순간 같은 코드가 빨강이 되어 머지 큐를 세운다(#2167).
-
-    #2155 에서 기준 값을 한 번 다시 쟀다 — 재시도 단추 아이콘을 `refresh` 에서 `replay` 로 바꿔 당기기 표시와 갈랐다.
-    새 출력의 `>replay<` 다섯 자리를 `>refresh<` 로 되돌리면 옛 기준 값(bf2ae211…)과 같다는 것을 재고 갱신했다.
-
-    #2245 에서 한 번 더 — 멈춤 행 「이어 실행」 링크가 띄우기 뜻 `#launch` 가 됐다(옛 `#sessionchat`). 새 출력의
-    `/issues/1139#launch` 두 자리를 `#sessionchat` 으로 되돌리면 옛 기준 값(a2fc863a…)과 같다는 것을 재고 갱신했다."""
-    import hashlib
-    monkeypatch.setattr(nv.gatelog, "exists", lambda rid: rid == 1074)
-    monkeypatch.setattr(issues, "_archive_default", lambda: "2026-12-27")
-    out = "\n".join(nv.render_card(c, token="T", **kw) for c, kw in _card_bytes_inputs())
-    assert hashlib.sha256(out.encode()).hexdigest() == "97e59adac2d73537b7fa3815fa822920846f0fca93230c8ff96b38097dae9241"

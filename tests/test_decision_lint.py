@@ -390,9 +390,10 @@ def test_every_taught_example_passes_the_lint():
     texts = _teaching_texts()
     found = {k: _examples(v) for k, v in texts.items()}
     # 뽑기 규칙이 조용히 0건이 되면 그물이 빈다 — 예시를 싣는 자리는 적어도 이만큼 있어야 한다.
-    expect_min = {"issues._decision_ask": 1, "issues._SPAWN_RULE": 1, "prompts/coordinator.md": 3,
-                  "session-report SKILL.md": 4, "docs/coordinator.md": 3, "docs/coordinator-guide.html": 2,
-                  "diff-report --next": 1}
+    # `_SPAWN_RULE`·diff-report `--next` 거절문의 판 밖 등록 예시는 `issue-ask --register` 꼴로 옮겼다(이슈 #2373) — 그 예시는
+    # `test_decision_card_2373.py` 의 「가르치는 issue-ask 예시가 힌트 없이 조립된다」 그물이 잰다.
+    expect_min = {"issues._decision_ask": 1, "prompts/coordinator.md": 3,
+                  "session-report SKILL.md": 4, "docs/coordinator.md": 3, "docs/coordinator-guide.html": 2}
     for k, n in expect_min.items():
         if k not in found:              # 발행본에서 뺀 글뿐이다 — `_teaching_texts` 가 claude-home 안에선 늘 싣는다
             continue

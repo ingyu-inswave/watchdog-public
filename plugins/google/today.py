@@ -674,7 +674,7 @@ def waiting_card(agents=None, conn=None, frag="", asked=False):
                  f'<a href="{ui.base()}/live">관전에서</a></p>')
     if blocked:
         # 세션 줄 묶음 끝 — 단계·결정·카드는 세션 목록이 편다(이슈 #1024).
-        rows += f'<p class="meta"><a href="{ui.base()}/sessions">세션 전체 →</a></p>'
+        rows += f'<p class="meta"><a href="{ui.base()}/sessions?view=rounds">세션 전체 →</a></p>'
     # 건수 많은 순 → 최근(큰 id) 순. 이슈 번호 오름차순은 "제일 오래 기다린
     # 것"처럼 보이지만 실제로는 이슈가 열린 순서일 뿐이라(결정이 달린 시각이
     # 아니다) 아무 뜻이 없다. 나이를 말하려면 결정 시각이 필요한데 그건 이

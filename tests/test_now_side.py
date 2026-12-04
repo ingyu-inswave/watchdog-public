@@ -84,3 +84,42 @@ def test_no_provider_no_snapshot_lines(monkeypatch):
 def test_halted_repo_is_a_problem(monkeypatch):
     monkeypatch.setattr(recent, "merge_signal", lambda conn: (0, ["EdgeSquare"]))
     assert now_model.side(tracker.connect(), None)["problems"][0] == ("머지 큐 정지 — EdgeSquare", "/merge")
+
+
+def test_side_approvals_fails_and_last_merge(monkeypatch):
+    """#2349 Task 3 — 머지·push 행 제목 재료(판단 75): 승인 대기 수·머지 실패 이슈 수·마지막 머지 시각."""
+    import next_action
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    c = tracker.connect(); iid = tracker.create(c, "머지", size="S")
+    repo = next(iter(FAKE_MERGE_REPOS))
+    for st, br, up in (("waiting", "b-w", "2026-12-04T09:00:00"), ("merged", "b-m1", "2026-12-04T08:00:00"),
+                       ("merged", "b-m2", "2026-12-04T10:30:00"), ("failed", "b-f", "2026-12-04T07:00:00")):
+        rid = tracker.merge_req_create(c, iid, br, "초록") or tracker.merge_req_create(c, iid, br, "초록", repo=repo)
+        c.execute("UPDATE merge_request SET state=?, updated=? WHERE id=?", (st, up, rid))
+    c.commit()
+    s = now_model.side(c, None)
+    assert s["approvals"] == 1 and s["last_merge"] == "2026-12-04T10:30:00"
+    assert s["fails"] == 1 == next_action.merge_fail_issues(c, __import__("datetime").datetime.now())
+
+
+def test_last_merge_is_one_max_query(monkeypatch):
+    """리뷰 Minor — 마지막 머지 시각은 머지됨 요청 전부를 dict 로 읽지 않고 `MAX` 한 번으로 잰다(값 뜻은 같다 — 빈 `updated` 는
+    "" 로 세고, 머지됨이 없으면 "")."""
+    c = tracker.connect(); iid = tracker.create(c, "머지", size="S")
+    assert tracker.merge_last_merged_at(c) == ""
+    for st, br, up in (("merged", "b1", "2026-12-04T08:00:00"), ("merged", "b2", ""),("failed", "b3", "2026-12-05T00:00:00")):
+        rid = tracker.merge_req_create(c, iid, br, "초록") or tracker.merge_req_create(c, iid, br, "초록",
+                                                                                     repo=next(iter(FAKE_MERGE_REPOS)))
+        c.execute("UPDATE merge_request SET state=?, updated=? WHERE id=?", (st, up, rid))
+    c.commit()
+    assert tracker.merge_last_merged_at(c) == "2026-12-04T08:00:00"
+    real = tracker.merge_reqs
+    monkeypatch.setattr(tracker, "merge_reqs", lambda conn, state=None: (_ for _ in ()).throw(AssertionError(state))
+                        if state == "merged" else real(conn, state))
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    assert now_model.side(c, None)["last_merge"] == "2026-12-04T08:00:00"
+
+
+def test_side_empty_db_new_fields():
+    s = now_model.side(tracker.connect(), None)
+    assert (s["approvals"], s["fails"], s["last_merge"]) == (0, 0, "")

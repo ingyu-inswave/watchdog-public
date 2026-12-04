@@ -88,6 +88,12 @@ def _ensure_loaded(name):
         print(f"[pieces] 조각 지연 적재 실패: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+def preload():
+    """조각 지연 적재를 지금 한다(이슈 #2378, `notify.preload_sinks` 와 같은 까닭) — 배포를 거칠 수 있는 머지 워커가
+    진입 때 부른다. 늦게 실으면 배포가 덮은 새 플러그인을 옛 `plugin_registry` 로 싣는다."""
+    _ensure_loaded("issue_chat")
+
+
 def issue_chat(iid):
     """발사 프롬프트의 채팅 전달 묶음 — 등록이 없거나 조각이 던지면 빈 글(옛 `issues._chat_block` 의 격리)."""
     _ensure_loaded("issue_chat")

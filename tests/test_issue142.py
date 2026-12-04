@@ -48,9 +48,9 @@ def test_row_menu_done_row_offers_reopen_not_next():
     iid = _mk(conn, "끝난것")
     tracker.update(conn, iid, state="done")
     conn.close()
-    html = issues.render_issues_page("tok")
-    done_card = html[html.index('<details class="card"'):]
-    menu = done_card[done_card.index('<details class="rowmenu">'):]
+    # 완료 행은 「완료」 거르기에서 행으로 선다(기본 목록은 「완료」 줄 하나 — 이슈 #2344 판단 35)
+    html = issues.render_issues_page("tok", state="done")
+    menu = html[html.index('<details class="rowmenu">'):]
     menu = menu[:menu.index("</details>")]
     assert 'value="open"' in menu and 'value="doing"' in menu
     assert f'action="/issues/{iid}/next"' not in menu

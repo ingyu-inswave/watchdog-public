@@ -28,7 +28,7 @@
      classList.add 로 뒤에 붙는다. 상태 클래스가 실리면 새로 연 화면에서 선택자가 아무것도 못 찾는다
      (#1120 라이브 하네스 실측: 작업 흐름의 머문 행에 붙는 `sel`). 첫 클래스가 상태 이름이면 그것도 뺀다 —
      목록은 web/*.js 의 classList 호출을 센 것이다. */
-  var STATE=/^(on|off|sel|open|active|dragging|gesturing|dnd|resizing|pressing|annot|tipon|tipoff|tipmeasure|tcur|fcur|spin|bump|rankover|navhide|navfold|zen|hk-g|tf-off|marking)$/;
+  var STATE=/^(on|off|sel|open|active|dragging|gesturing|dnd|resizing|pressing|annot|tipon|tipoff|tipmeasure|tcur|fcur|spin|bump|rankover|navhide|navfold|zen|hk-g|hinting|hkon|tf-off|marking)$/;
   function seg(el){
     var s=el.tagName.toLowerCase();
     if(el.id&&/^[A-Za-z][\w-]*$/.test(el.id))return {s:s+'#'+el.id,stop:true};

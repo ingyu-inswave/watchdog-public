@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""issue-ask — 사람에게 물을 결정 하나를 칸마다 따로 받아 관제소에 올린다(이슈 #2373).
+
+    issue-ask <이슈번호> --title "<무엇을 정하나>" \\
+        --bg "<배경 한 줄>" [--bg "<다음 줄>" …] \\
+        --opt "<보기> => <고르면 생기는 일>" --opt "<보기> => <고르면 생기는 일>" [--opt …] \\
+        --pick <권하는 보기 번호> --why "<권하는 이유>" [--wait] \\
+        [--note "<사람에게 알릴 말>" …] [--dry-run]
+
+    판 밖 등록이면 수치 칸을 함께 준다(제목 머리에 [판 밖 등록] 이 붙는다):
+        --register --size <S|M|L> --spots <고칠 자리 수> \\
+        --impact "<안 하면 무엇이 얼마나 자주 생기나>" --basis <실측|추정> [--evidence "<근거>"]
+
+칸마다 받는 까닭: `issue-log` 로 한 줄을 손으로 이으면 낫표 밖 「—」, 보기 글 속 「3)」, 문장 둘을 품은 배경 같은
+자리를 화면 파서가 다르게 읽는다. 이 명령은 칸을 정해진 꼴로 조립하고, 올리기 전에 화면과 같은 파서로 되읽어 입력과
+같은지 대조한다. 다르면 올리지 않고 어느 칸을 어떻게 고칠지 힌트를 찍는다(종료코드 1) — 고쳐서 다시 부른다.
+
+칸 안내(힌트):
+  --title   제목. 「—」·「·」 를 쓰지 않는다(거기서 제목이 끊긴다). 머리표 포함 60자까지.
+  --bg      배경 한 줄. 줄마다 한 문장 — 결정 카드에서 줄마다 한 칸으로 선다. 왜 지금 묻는지, 어디서 봤는지,
+            왜 이 판 밖인지를 줄을 나눠 적는다.
+  --opt     보기 하나. 「=>」 앞이 보기, 뒤가 고르면 생기는 일이다. 둘 이상.
+  --pick    권하는 보기 번호. --wait 가 없으면 이 번호가 기본값이라 답이 없으면 기한 뒤 이 보기로 확정된다.
+  --why     권하는 이유 한 줄.
+  --wait    기본값 없이 사람 답을 기다린다 — 눈 승인, 되돌리기 어려운 실행 승인, 합격선·원칙·규칙·예외 결정.
+  --note    사람에게 알릴 말 한 줄(여러 번). 결정 바로 앞 줄로 남아 카드의 「세션이 함께 남긴 글」에 선다 — 만들 것,
+            안 할 것, 고친 사실, 답하기 전에 알아 둘 것.
+  --size    판 밖 일의 크기 S·M·L.
+  --spots   고칠 자리(파일·함수) 수.
+  --impact  안 하면 생기는 일 — 빈도와 영향(예: 「보류 행이 있을 때마다 다음 차례를 잘못 읽는다」).
+  --basis   실측(로그·DB·재현으로 센 값) 또는 추정.
+  --evidence 수치의 근거 한 마디(예: 「12-04 큐 로그 3번」).
+  --dry-run 조립한 한 줄과 카드에 설 배경 줄만 찍고 올리지 않는다.
+
+묶음 결정(spec·plan 승인 묶음)은 이 명령 밖이다 — `issue-log` 로 올린다(watchdog:session-report ⑤).
+결정을 올린 뒤 멈출 때 표식은 `issue-wait-decision <이슈번호>` 다."""
+import argparse
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token, cli_wants_help  # noqa: E402
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # 칸이 빠졌을 때도 힌트 꼴로 — argparse 기본 문구만으로는 무엇을 넣을지 모른다
+        sys.exit(f"{message}\n칸 안내는 issue-ask --help")
+
+
+def _parser():
+    p = _Parser(prog="issue-ask", add_help=False)
+    p.add_argument("issue", type=int)
+    p.add_argument("--title", required=True)
+    p.add_argument("--bg", action="append", default=[])
+    p.add_argument("--opt", action="append", default=[])
+    p.add_argument("--pick", type=int, required=True)
+    p.add_argument("--why", required=True)
+    p.add_argument("--wait", action="store_true")
+    p.add_argument("--note", action="append", default=[])
+    p.add_argument("--register", action="store_true")
+    p.add_argument("--size", default="")
+    p.add_argument("--spots", type=int)
+    p.add_argument("--impact", default="")
+    p.add_argument("--basis", default="")
+    p.add_argument("--evidence", default="")
+    p.add_argument("--dry-run", action="store_true")
+    return p
+
+
+def build(a):
+    """인자 → (결정 한 줄, 힌트 목록, 알릴 말 목록)."""
+    import decisions    # 무거운 모듈이라 --help 길에서는 안 싣는다
+    import tracker
+    reg = ({"size": a.size, "spots": a.spots, "impact": a.impact, "basis": a.basis, "why": a.evidence}
+           if a.register else None)
+    if not a.register and (a.size or a.spots or a.impact or a.basis or a.evidence):
+        return "", ["--register: 수치 칸(--size·--spots·--impact·--basis·--evidence)은 판 밖 등록 결정에만 쓴다 — "
+                    "판 밖 등록이면 --register 를 더한다"], []
+    text, hints = decisions.compose_decision(title=a.title, bg=a.bg, opts=a.opt, pick=a.pick, why=a.why,
+                                             wait=a.wait, register=reg)
+    notes = [" ".join(n.split()) for n in a.note if n and n.strip()]
+    for k, n in enumerate(notes, 1):
+        if n.startswith(tracker.DECISION_PREFIX):
+            hints.append(f"--note {k}번째: 「{tracker.DECISION_PREFIX}」 로 시작한다 — 알릴 말은 결정이 아니다, 머리를 뺀다")
+    return text, hints, notes
+
+
+def _post(iid, text, token, base):
+    with cli_request("issue-ask", f"/issues/{iid}/log", data={"token": token, "text": text}, method="POST",
+                     timeout=30, resolved=(token, base)):
+        pass
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args) or not args:
+        print(__doc__.strip())
+        return
+    a = _parser().parse_args(args)
+    text, hints, notes = build(a)
+    if hints:
+        sys.exit("결정을 올리지 않았다 — 아래 칸을 고쳐 같은 명령으로 다시 불러라.\n"
+                 + "\n".join(f"- {h}" for h in hints) + "\n칸 안내는 issue-ask --help")
+    if a.dry_run:
+        print(text)
+        for n in notes:
+            print(f"알릴 말: {n}")
+        return
+    token, base = cli_token()
+    if not token:
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+    base = base.rstrip("/")
+    try:
+        # 알릴 말이 먼저다 — 결정 바로 앞 같은 세션 줄이라야 카드의 「세션이 함께 남긴 글」에 선다(decisions.context_lines)
+        for n in notes:
+            _post(a.issue, n, token, base)
+        _post(a.issue, text, token, base)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace").strip()
+        sys.exit(body if e.code == 422 else f"남기지 못했다 {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    print(f"asked #{a.issue} — {base}/issues/{a.issue}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

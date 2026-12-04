@@ -22,6 +22,7 @@ class FakeHost:
         self.menu_error = menu_error
         self.sinks = {}
         self.sink_error = sink_error
+        self.clearers = {}
         self.providers = {}
 
     def route(self, page, plugin):
@@ -42,10 +43,14 @@ class FakeHost:
             raise ValueError(self.sink_error)
         self.sinks.update(pairs)
 
+    def register_clearers(self, pairs):
+        self.clearers.update(pairs)
+
     def host(self):
         return plugin_registry.Host(route=self.route, tables=self.tables,
                                     check_menu=self.check_menu, add_menu=self.add_menu,
                                     register_sinks=self.register_sinks,
+                                    register_clearers=self.register_clearers,
                                     providers=self.providers)
 
     def paths(self, method="GET"):
@@ -328,6 +333,125 @@ def test_same_plugin_registering_one_sink_name_twice_fails_early(tmp_path):
     fake = FakeHost()
     res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
     assert res["p1"].state == "failed" and "겹친다" in res["p1"].reason and fake.sinks == {}
+
+
+# ── 거두기 함수(이슈 #2354) — 발송처와 같은 자리에서 넣는다 ─────────────────────────────
+
+def test_sink_clear_goes_through_host_with_its_sink(tmp_path):
+    _plugin(tmp_path / "plugins", "p1", (
+        "def register(reg):\n"
+        "    reg.sink('x', lambda n: True)\n"
+        "    reg.sink_clear('x', lambda seq: True)\n"))
+    fake = FakeHost()
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
+    assert res["p1"].state == "loaded" and set(fake.clearers) == {"x"}
+
+
+def test_sink_clear_for_a_sink_the_plugin_did_not_register_fails_the_plugin(tmp_path):
+    """거두기 함수의 이름은 같은 플러그인이 먼저 등록한 발송처 이름이어야 한다 — 남의 발송처를 거두면 안 된다."""
+    _plugin(tmp_path / "plugins", "p1", (
+        "def register(reg):\n"
+        "    reg.sink('x', lambda n: True)\n"
+        "    reg.sink_clear('discord', lambda seq: True)\n"))
+    fake = FakeHost()
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
+    assert res["p1"].state == "failed" and "discord" in res["p1"].reason
+    assert fake.sinks == {} and fake.clearers == {}
+
+
+def test_sink_clash_registers_no_clearer(tmp_path):
+    _plugin(tmp_path / "plugins", "p1", (
+        "def register(reg):\n"
+        "    reg.sink('discord', lambda n: True)\n"
+        "    reg.sink_clear('discord', lambda seq: True)\n"))
+    fake = FakeHost(sink_error="겹침")
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
+    assert res["p1"].state == "failed" and fake.clearers == {}
+
+
+def test_sink_clear_rejects_non_function_and_twice(tmp_path):
+    reg = plugin_registry.Reg("p")
+    reg.sink("x", lambda n: True)
+    with pytest.raises(ValueError):
+        reg.sink_clear("x", "nope")
+    reg.sink_clear("x", lambda seq: True)
+    with pytest.raises(ValueError, match="겹친다"):
+        reg.sink_clear("x", lambda seq: False)
+
+
+# ── 해소 판정(이슈 #2355) — 플러그인이 dedup 접두의 판정을 등록한다 ──────────────────────────────
+
+def test_notify_resolver_goes_through_host(tmp_path):
+    import notify
+    _plugin(tmp_path / "plugins", "p1", (
+        "def judge(row, now):\n    return True\n"
+        "def register(reg):\n"
+        "    reg.notify_resolver('p1-x:', judge)\n"))
+    fake = FakeHost()
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
+    assert res["p1"].state == "loaded"
+    assert notify.resolver_for("p1-x:1") is sys.modules["wdplugin_p1"].judge
+
+
+def test_notify_resolver_clash_fails_the_plugin(tmp_path, monkeypatch):
+    import notify
+    """접두가 겹치면 그 플러그인을 끄고, 발송처·거두기 함수도 하나도 안 남는다(검사를 넣기 전에 한다)."""
+    monkeypatch.setattr(notify, "_RESOLVERS", {"p1-x:": print})
+    _plugin(tmp_path / "plugins", "p1", (
+        "def register(reg):\n"
+        "    reg.sink('x', lambda n: True)\n"
+        "    reg.sink_clear('x', lambda seq: True)\n"
+        "    reg.notify_resolver('p1-x:', lambda row, now: True)\n"))
+    fake = FakeHost()
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1"})
+    assert res["p1"].state == "failed" and "겹침" in res["p1"].reason
+    assert notify.resolver_for("p1-x:1") is print
+    assert fake.sinks == {} and fake.clearers == {}
+
+
+def test_notify_resolver_rejects_bad_prefix_non_function_and_twice():
+    reg = plugin_registry.Reg("p")
+    for bad in ("", 3, None):
+        with pytest.raises(ValueError):
+            reg.notify_resolver(bad, lambda row, now: True)
+    with pytest.raises(ValueError):
+        reg.notify_resolver("p-x:", "nope")
+    reg.notify_resolver("p-x:", lambda row, now: True)
+    with pytest.raises(ValueError, match="겹친다"):
+        reg.notify_resolver("p-x:", lambda row, now: False)
+
+
+def test_tick_loads_resolvers_headless(tmp_path, monkeypatch):
+    """tick 이 싣는 화면 밖 종류에 해소 판정이 든다 — 거두기 쓸기(`retract.sweep`)가 tick 프로세스에서 돈다."""
+    import notify
+    import tick
+    assert "resolvers" in tick.HEADLESS and "resolvers" in plugin_registry.HEADLESS_KINDS
+    monkeypatch.setattr(plugin_registry, "_HEADLESS", {})
+    monkeypatch.setattr(plugin_registry, "_APPLIED", set())
+    _plugin(tmp_path / "ext", "p1", (
+        "def judge(row, now):\n    return True\n"
+        "def register(reg):\n"
+        "    reg.notify_resolver('p1-x:', judge)\n"))
+    env = {"WATCHDOG_PLUGINS": "p1", "WATCHDOG_PLUGIN_PATH": str(tmp_path / "ext")}
+    done = plugin_registry.load_headless(("resolvers",), env=env, plugins_dir=str(tmp_path / "none"))
+    assert done == [("p1", "resolvers")]
+    assert notify.resolver_for("p1-x:1") is sys.modules["wdplugin_p1"].judge
+
+
+def test_headless_resolver_clash_fails_only_the_resolvers_kind(tmp_path, monkeypatch):
+    """화면 밖 적재에서 접두가 겹치면 `resolvers` 종류만 실패로 남고 표는 그대로다 — 발송처는 제 종류로 따로 든다."""
+    import notify
+    monkeypatch.setattr(plugin_registry, "_HEADLESS", {})
+    monkeypatch.setattr(plugin_registry, "_APPLIED", set())
+    monkeypatch.setattr(plugin_registry, "HEADLESS_FAILED", {})
+    monkeypatch.setattr(notify, "_RESOLVERS", {"p1-x:": print})
+    _plugin(tmp_path / "ext", "p1", (
+        "def register(reg):\n"
+        "    reg.notify_resolver('p1-x:', lambda row, now: True)\n"))
+    env = {"WATCHDOG_PLUGINS": "p1", "WATCHDOG_PLUGIN_PATH": str(tmp_path / "ext")}
+    assert plugin_registry.load_headless(("resolvers",), env=env, plugins_dir=str(tmp_path / "none")) == []
+    assert ("p1", "resolvers") in plugin_registry.HEADLESS_FAILED
+    assert notify._RESOLVERS == {"p1-x:": print}
 
 
 # 세션 제공자 한 벌(sessionref.METHODS 여덟) — 가짜 플러그인 본문에 그대로 싣는다.

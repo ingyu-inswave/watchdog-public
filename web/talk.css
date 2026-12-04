@@ -231,6 +231,26 @@ body:has(#sessionchat.talk){padding:0}
   #sessionchat.talk>.hd{height:56px;padding:0 8px 0 16px}
 }
 
+/* 대화 목록(이슈 #2348 판 1, 판단 78) — 머리 아이콘 줄의 단추(`.tk-tl`, 탭 줄과 따로)와 머리 아래 펼침 판(`.tk-tlp`). 누르는 자리는
+   `--tap`(터치 44·마우스 32), 판 안 줄(`.tl-row`)은 셸의 한 규칙이다. 데스크톱은 폭 400px 판이 머리 오른쪽에 붙고, 폰은 92% 아래
+   시트다(껍데기 `window.esqSheet` 가 없을 때 이 판이 같은 꼴로 아래에 선다 — 있으면 `web/talklist.js` 가 시트로 연다) */
+#sessionchat.talk .tk-tl{flex:none;width:auto;min-width:var(--tap);min-height:var(--tap);margin:0;padding:0 6px;
+  display:inline-flex;align-items:center;justify-content:center;gap:0;cursor:pointer;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text)}
+#sessionchat.talk .tk-tl .msr{font-size:18px;vertical-align:0}
+#sessionchat.talk .tk-tl[aria-expanded=true]{background:var(--sel-bg)}
+#sessionchat.talk .tk-tlp{position:absolute;top:48px;right:8px;z-index:12;display:flex;flex-direction:column;box-sizing:border-box;
+  width:min(400px,calc(100% - 16px));max-height:min(70vh,560px);padding:8px 8px 4px;
+  background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
+#sessionchat.talk .tk-tlp[hidden]{display:none}
+#sessionchat.talk .tk-tlp .tl-root{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
+#sessionchat.talk .tk-tlp .tl-q{flex:none;margin-bottom:8px}
+#sessionchat.talk .tk-tlp .tl-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+@media (max-width:1179px) and (pointer:coarse){
+  #sessionchat.talk .tk-tlp{position:fixed;top:auto;right:0;bottom:0;left:0;width:auto;height:92vh;height:92dvh;max-height:none;
+    border-width:1px 0 0;border-radius:16px 16px 0 0;padding-bottom:12px}
+}
+
 /* 흐름 글자 크기(판 2, 결정 9) — `web/talkzoom.js` 가 뿌리에 `--fz` 하나를 건다. 흐름 상자·올리는 중 칸 안에서만 `--fs-*` 를
    그 비율로 다시 정하고(머리 줄·바닥 칸은 `.sc` 의 12/13/14 그대로), 글자 크기 선언이 없어 body 15px 을 물려받던 말풍선·도구 줄
    이름도 같은 비율로(사전 점검 P5). 셸 `.md` 의 고정 크기(13.5·12·13·14)는 흐름 안에서 덮는다 — 100% 에서는 모두 지금 값이다.

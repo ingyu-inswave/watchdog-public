@@ -4,8 +4,12 @@
    그리고, 이슈는 기록 종류가 맡는다(결정 3 — 옮기지 않는다). 옛 팔레트 조건의 새 자리는
    tests/test_palette.py 의 `test_palette_conditions_moved` 가 이름으로 대응한다. */
 (function(){
-  var ka=window._keyActs;
-  if(window._palette||!ka)return;
+  /* 셸 번들 조각이다(키 바탕 kbdbase.js 바로 뒤) — 단축키를 꺼도 Ctrl+K 가 산다(#2345 판단 28). 행 판정·키 글자 읽기는 키 바탕
+     (window._kb0)에서, 단추의 단축키 글자(keyFor)는 켬일 때만 실리는 keys.js 의 window._keyActs 에서 누를 때 읽는다 — 끔이면 꼬리가 없다. */
+  var K0=window._kb0;
+  if(window._palette||!K0)return;
+  var ka={rowOf:K0.rowHolding,linkOf:K0.linkOf,ch:K0.ch,
+          keyFor:function(el){var t=window._keyActs;return t&&t.keyFor?t.keyFor(el):null;}};
   var ACT='button, summary, label.btn, a.btn, input[type=submit], input[type=button]';
 
   /* 버튼꼴 요소 모으기. 보임 판정은 keys.js 의 행 모집단과 같은 규칙에 visibility 를 더한다 — 그려진 상자가 있고(getClientRects)
@@ -34,10 +38,10 @@
     var f=el.form||el.closest('form');
     return !!(f&&/confirm\(/.test(f.getAttribute('onsubmit')||''));
   }
+  /* 꼬리 「단축키 x」 — keys.js 의 keyFor(키 표 acts, #2345 판단 45)가 툴팁 끝 키와 같은 표에서 읽는다 */
   function keyOf(el){
-    var ks=ka.keys||[];
-    for(var i=0;i<ks.length;i++)if(el.matches(ks[i][0]))return ks[i][1];
-    return '';
+    var k=ka.keyFor&&ka.keyFor(el);
+    return k&&k.key||'';
   }
   function inClosedMenu(el){
     var d=el.closest('details.rowmenu');
@@ -91,7 +95,8 @@
     if(el.matches('summary'))el.focus({preventScroll:true});
     el.click();
   }
-  window._palette={collect:collect,run:run};
+  /* visible·act 는 ; 표지(keys.js, #2345 판단 46)가 같은 판정·같은 단추 선택자로 대상을 고르게 내보낸다 — 두 벌로 적지 않는다 */
+  window._palette={collect:collect,run:run,visible:visible,act:ACT};
 
   /* 캡처 단계에서 받는다 — 입력칸 안에서도 Ctrl+K(맥 Cmd+K). 글자 판정은 keys.js 의 ch() 를 그대로 쓴다:
      한글 자판이면 물리 키 코드로 읽고, key 가 출력 가능한 ASCII 면 그 글자다(판정 T12-k). 창이 「동작」으로 열려 있으면

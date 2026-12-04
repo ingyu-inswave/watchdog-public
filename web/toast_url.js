@@ -6,6 +6,8 @@
   var u=new URL(location.href),hit=false;
   var keys=['added'];
   if(/\/issues\/\d+$/.test(u.pathname))keys.push('launched','look','rq');
+  /* /keys 의 「저장했다」 한 줄(이슈 #2345 판단 42) — 다시 저장하거나 떠나면 사라진다 */
+  if(/\/keys$/.test(u.pathname))keys.push('saved','chg','n');
   keys.forEach(function(k){if(u.searchParams.has(k)){u.searchParams.delete(k);hit=true}});
   if(hit)history.replaceState(null,'',u);
 })();

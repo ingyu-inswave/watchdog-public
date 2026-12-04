@@ -13,10 +13,9 @@ import tracker
 import ui
 from helpers import LiveConsole, css_rule as _rule, sync_index
 
-# 완료 접이 카드의 여는 마커 — 행 메뉴(⋯, 이슈 #142)도 <details> 라 "<details"
-# 첫 글자만으로 자르면 미결 카드 안 행 메뉴에 걸린다. class 까지 잡아야
-# 완료 카드 하나만 문다.
-_DONE_CARD = '<details class="card"'
+# 「완료」 줄의 여는 마커(이슈 #2344 판단 35 — 완료 접이 카드를 갈음했다).
+# class 까지 잡아야 미결 카드가 아닌 그 줄 하나만 문다.
+_DONE_CARD = '<div class="card iss-done"'
 
 
 def _conn():
@@ -113,36 +112,74 @@ def test_pin_route_toggles(monkeypatch):
 
 # ── 항목 1·7: 완료 별도 목록 · 최근 완료가 위 ───────────────────────────
 
-def test_done_issues_live_in_their_own_folded_card():
+def test_done_issues_are_one_line_to_the_made_view():
+    """완료는 미결 카드와 갈라 서되, 행을 싣지 않고 수와 만든 순 「끝남」 링크 한 줄이다(이슈 #2344 판단 35 —
+    접이 카드가 2천 행을 한 덩이로 펼쳤다)."""
     conn = _conn()
     live = _mk(conn, "미결")
     done = _mk(conn, "끝난것")
     tracker.update(conn, done, state="done")
     conn.close()
     html = issues.render_issues_page("tok")
-    assert _DONE_CARD in html and "완료" in html
+    assert _DONE_CARD in html
     live_card = html[:html.index(_DONE_CARD)]
     done_card = html[html.index(_DONE_CARD):]
     assert "미결" in live_card and "끝난것" not in live_card
-    assert "끝난것" in done_card
+    assert "끝난것" not in done_card
+    assert "완료 <b>1</b> — 만든 순 「끝남」에서 만든 날로 묶어 본다" in done_card
+    assert 'href="/issues?view=made&amp;state=done" data-keepq' in done_card
     assert live is not None and done is not None
 
 
-def test_done_card_newest_done_first():
+def test_done_line_carries_the_filter_word_and_counts_the_matching_done():
+    """거르기 글(`q`)이 있으면 수는 그 글에 맞는 완료 수고, 링크도 그 글을 싣는다."""
     conn = _conn()
-    a = _mk(conn, "먼저끝")
-    b = _mk(conn, "나중끝")
+    a = _mk(conn, "사과 끝")
+    b = _mk(conn, "배 끝")
+    _mk(conn, "사과 남음")
     tracker.update(conn, a, state="done")
     tracker.update(conn, b, state="done")
-    # done_at 이 같은 초일 수 있어 명시로 벌린다
-    conn.execute("UPDATE issue SET done_at='2026-08-01T09:00:00' WHERE id=?", (a,))
-    conn.execute("UPDATE issue SET done_at='2026-08-18T09:00:00' WHERE id=?", (b,))
-    conn.commit()
     conn.close()
-    html = issues.render_issues_page("tok")
+    html = issues.render_issues_page("tok", q="사과")
     done_card = html[html.index(_DONE_CARD):]
-    assert done_card.index("나중끝") < done_card.index("먼저끝")
-    assert a is not None and b is not None
+    assert "완료 <b>1</b>" in done_card
+    assert 'href="/issues?view=made&amp;state=done&amp;q=%EC%82%AC%EA%B3%BC"' in done_card
+
+
+def test_done_line_number_is_the_made_view_done_total():
+    """「완료」 줄의 수는 링크가 닿는 만든 순 「끝남」의 수다 — 상태별이 사슬을 접어 센 수가 아니다. 사슬 시작점이 닫히고
+    후속이 열려 있으면 상태별은 그 사슬을 열린 대표 하나로 접어 완료로 세지 않지만, 만든 순 「끝남」에는 시작점이 선다."""
+    conn = _conn()
+    a = _mk(conn, "사과 시작")
+    _mk(conn, "사과 후속", parent_id=a)
+    b = _mk(conn, "사과 끝")
+    c = _mk(conn, "배 끝")
+    for i in (a, b, c):
+        tracker.update(conn, i, state="done")
+    want_all = tracker.made_rows(conn, state="done")["total"]
+    want_q = tracker.made_rows(conn, state="done", q="사과")["total"]
+    assert tracker.made_count(conn, state="done") == want_all
+    assert tracker.made_count(conn, "사과", state="done") == want_q
+    conn.close()
+    assert want_q == 2
+    for q, want in (("", want_all), ("사과", want_q)):
+        done_card = (h := issues.render_issues_page("tok", q=q or None))[h.index(_DONE_CARD):]
+        assert f"완료 <b>{want:,}</b> — 만든 순 「끝남」에서 만든 날로 묶어 본다" in done_card
+
+
+def test_done_line_drops_the_number_under_a_filter_the_link_cannot_carry():
+    """링크는 거르기 글만 싣는다 — 태그 거르기가 서 있으면 줄의 수와 누른 뒤 수가 갈라지므로 수 없이 낱말만 낸다."""
+    conn = _conn()
+    a = _mk(conn, "끝 태그", tags="x")
+    _mk(conn, "남음 태그", tags="x")
+    _mk(conn, "끝 맨")
+    tracker.update(conn, a, state="done")
+    conn.close()
+    html = issues.render_issues_page("tok", tag="x")
+    done_card = html[html.index(_DONE_CARD):]
+    assert "<span>완료 — 만든 순 「끝남」에서 만든 날로 묶어 본다</span>" in done_card
+    assert "완료 <b>" not in done_card
+    assert 'href="/issues?view=made&amp;state=done" data-keepq' in done_card
 
 
 def test_done_state_filter_also_newest_first():

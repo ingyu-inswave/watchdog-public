@@ -247,6 +247,12 @@ def _rerun_targets(failed):
     return ids if all("::" in i for i in ids) else None
 
 
+def _gate_env(env):
+    """자식 pytest 의 env(`env` 가 None 이면 물려받은 값)에 게이트 표지를 붙인다 — 루트 conftest 의 `fullslots` 가
+    이 판을 전체 시험 자리 제한(동시 벌수·워커 상한)에서 뺀다. 게이트가 전체 시험을 도는 정본이다."""
+    return {**(os.environ if env is None else env), "WATCHDOG_GATE_RUN": "1"}
+
+
 def _rerun(cwd, nodeids, env):
     """진 nodeid 만 한 번 더 → (초록?, 끝 줄). xdist(`-n`)는 붙이지 않는다 — 몇 개뿐이라 병렬의 덕이 없고, 처음
     판과 다른 실행 모양(워커 분배)이 오히려 재현을 흐린다. **통과 수가 nodeid 수와 같아야 초록이다** — nodeid 가
@@ -255,7 +261,7 @@ def _rerun(cwd, nodeids, env):
         p = subprocess.run(
             [sys.executable, "-m", "pytest", *nodeids, "-q", "-rfE", "--color=no"],
             cwd=cwd, capture_output=True, text=True,
-            timeout=RERUN_TIMEOUT_SEC, **({"env": env} if env is not None else {}))
+            timeout=RERUN_TIMEOUT_SEC, env=_gate_env(env))
     except subprocess.TimeoutExpired:
         return False, f"재실행 타임아웃({RERUN_TIMEOUT_SEC}초)"
     text = (p.stdout or "") + (p.stderr or "")
@@ -288,7 +294,7 @@ def _pytest_lane(cwd, *targets, env=None):
             [sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
              "--color=no"],
             cwd=cwd, capture_output=True, text=True,
-            timeout=PYTEST_TIMEOUT_SEC, **({"env": env} if env is not None else {}))
+            timeout=PYTEST_TIMEOUT_SEC, env=_gate_env(env))
     except subprocess.TimeoutExpired:
         return False, f"pytest 타임아웃({PYTEST_TIMEOUT_SEC}초)", [], []
     text = (p.stdout or "") + (p.stderr or "")

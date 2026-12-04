@@ -370,11 +370,28 @@ def _pytest(name, cwd, targets, env, work, idx):
     lines = [l for l in text.strip().splitlines() if l.strip()]
     tail = lines[-1].strip("= ").strip() if lines else "(출력 없음)"
     ok = p.returncode == 0 and "passed" in text
+    first = ""
     if not ok:
-        for l in lines:
-            if l.startswith(("FAILED ", "ERROR ")):
-                print(l, flush=True)
-    return ok, f"pytest {name} · {'초록' if ok else '빨강'} · {tail}"
+        bad = [l for l in lines if l.startswith(("FAILED ", "ERROR "))]
+        for l in bad:
+            print(l, flush=True)
+        if bad:     # 판정 줄이 이유를 실을 수 있게 첫 실패 하나를 줄에 붙인다(이슈 #2379)
+            first = " · 첫 실패 " + bad[0].split()[1] + (f" 외 {len(bad) - 1}건" if len(bad) > 1 else "")
+    return ok, f"pytest {name} · {'초록' if ok else '빨강'} · {tail}{first}"
+
+
+def red_reason(lines):
+    """빨강 판정 줄 끝에 붙일 이유 — 빨강 pytest 줄(`<이름> · 빨강 · …`)은 첫 실패나 요약, 게이트는 0 이 아닌 칸.
+    머지 뒤 작업 로그는 출력 꼬리만 남기므로 마지막 줄 하나로 왜 멈췄는지 읽혀야 한다(이슈 #2379)."""
+    out = []
+    for l in lines:
+        if " · 빨강 · " in l:
+            name, _, rest = l.partition(" · 빨강 · ")
+            head, sep, first = rest.partition(" · 첫 실패 ")
+            out.append(f"{name} {first if sep else head}")
+        elif l.startswith("게이트 ") and not re.search(r" 0$|건너뜀", l):
+            out.append(l)
+    return "; ".join(out) or "이유 줄 없음"
 
 
 def run_lane1(tree, work):
@@ -731,7 +748,7 @@ def run(a):
         say(" · ".join(results) + f" · {'초록' if gate_ok else '빨강'}")
         if not gate_ok:
             say("pytest · 건너뜀(게이트 빨강)")
-            say("판정 · 빨강 — 아무것도 쓰지 않았다")
+            say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(results)}")
             return RC_RED
         pt = os.path.join(work, "pt")
         os.makedirs(pt)
@@ -745,7 +762,7 @@ def run(a):
             test_ok, lines = run_lane1(run_tree, pt)
         results += lines
         if not test_ok:
-            say("판정 · 빨강 — 아무것도 쓰지 않았다")
+            say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(lines)}")
             return RC_RED
         if a.dry_run:
             say("판정 · 초록 (--dry-run — 아무것도 쓰지 않았다)")

@@ -14,14 +14,14 @@
   function slOpenItem(){ return root.querySelector('.sl-item.open'); }
 
   function slUrl(){
-    var it = slOpenItem(), qs = [];
+    var it = slOpenItem(), qs = ['view=rounds'];   // 맨 /sessions 는 개인 모드에서 「대화」 보기 — 새로고침이 이 목록으로 돌아오게 보기를 박는다
     if (more) qs.push('more=1');
     if (it) {
       qs.push('s=' + encodeURIComponent(it.dataset.key));
       var st = it.querySelector('.sl-st.open');
       if (st && st.dataset.i) qs.push('step=' + encodeURIComponent(st.dataset.i));
     }
-    try { history.replaceState(null, '', '/sessions' + (qs.length ? '?' + qs.join('&') : '')); } catch (e) {}
+    try { history.replaceState(null, '', '/sessions' + '?' + qs.join('&')); } catch (e) {}
   }
 
   function slFail(ex){

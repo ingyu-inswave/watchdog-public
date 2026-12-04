@@ -1254,37 +1254,33 @@ def test_filtered_issues_page_has_no_drag():
         assert 'row-name' in html, kwargs      # 행이 실제로 있다(공허 통과 방지)
 
 
-def test_done_row_is_draggable_but_never_gets_a_rank():
-    """완료 행에도 손잡이가 붙는다(이슈 #138) — 거기서 **끌어내는** 길이 없으면
-    네 구획 왕복이 반쪽이 된다. 대신 **data-rid 는 안 붙는다**: rid 가 곧 rank
-    제출 목록(ids)의 원소라, 붙이면 완료 이슈가 순번을 받아 재열림 때 낡은
-    손순서로 부활한다(tracker.update 리뷰 I1 이 막으려던 것). 완료 카드가 rank
-    컨테이너가 아닌 것(data-reorder 없음)과 둘 다 있어야 막힌다 — 완료 행은
-    고정 구획(#70 8항)에서 rank 컨테이너 **안**에도 설 수 있기 때문이다."""
+def test_done_row_is_not_listed_and_never_gets_a_rank():
+    """완료 행은 상태별에 싣지 않는다 — 「완료」 줄이 수와 만든 순 「끝남」 링크만 낸다(이슈 #2344 판단 35).
+    그래서 완료 이슈는 rank 제출 목록(ids)에도, 끌 손잡이(data-sid)에도 없다 — rid 가 붙으면 재열림 때 낡은
+    손순서로 부활한다(tracker.update 리뷰 I1). 고정 구획에 선 완료 행의 계약은 test_issue138 이 잰다."""
     issues.handle_create({"title": ["살아있음"], "back": ["/"]})
     issues.handle_create({"title": ["끝난 일"], "back": ["/"]})
     issues.handle_state(2, {"state": ["done"], "back": ["/issues"]})
     html = issues.render_issues_page("TOK")
     assert 'data-rid="1"' in html and 'data-sid="1"' in html
-    assert 'data-sid="2"' in html          # 끌 수는 있고
-    assert 'data-rid="2"' not in html      # 순번은 안 받는다
-    # rank 컨테이너는 여전히 하나뿐 — 완료 카드는 data-drop 으로만 표식된다.
+    assert 'data-sid="2"' not in html and 'data-rid="2"' not in html
+    # rank 컨테이너는 하나뿐 — 「완료」 줄은 data-drop 으로만 표식된다.
     assert html.count('data-reorder="1"') == 1
-    done_card = html[html.index('<details class="card" data-drop="done"'):]
-    assert 'data-sid="2"' in done_card and 'data-sid="1"' not in done_card
+    done_card = html[html.index('<div class="card iss-done" data-drop="done"'):]
+    assert "완료 <b>1</b>" in done_card and "끝난 일" not in done_card
 
 
 def test_filtered_done_card_has_no_handles_or_drop_mark():
-    """드래그가 꺼진 화면(필터)에선 완료 카드도 조작판이 아니다 — 표식·손잡이
-    둘 다 없어야 JS 가 반쪽으로 붙지 않는다."""
+    """드래그가 꺼진 화면(필터)에선 「완료」 줄도 조작판이 아니다 — 표식·빈 착지 칸 둘 다 없어야 JS 가 반쪽으로
+    붙지 않는다."""
     issues.handle_create({"title": ["끝난 일"], "tags": ["t1"], "back": ["/"]})
     issues.handle_state(1, {"state": ["done"], "back": ["/issues"]})
     html = issues.render_issues_page("TOK", tag="t1")
     # 'data-drop="done"' 부분 문자열은 REORDER_JS 의 셀렉터에도 있다 —
     # 태그 형태로 센다(같은 파일 다른 테스트들이 쓰는 가짜 통과 방어).
-    assert '<details class="card" data-drop="done"' not in html
+    assert '<div class="card iss-done"><a ' in html       # 줄은 있다(공허 통과 방지)
+    assert '<div class="card iss-done" data-drop="done"' not in html
     assert 'data-rid=' not in html and 'data-sid=' not in html
-    assert 'row-name' in html      # 행이 실제로 있다(공허 통과 방지)
 
 
 # ── 저장 뒤 어디로 (이슈 #64 1항) ────────────────────────────────────────

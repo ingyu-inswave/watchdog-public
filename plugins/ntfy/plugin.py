@@ -12,3 +12,4 @@ import publish
 
 def register(reg):
     reg.sink("ntfy", publish.send_note)
+    reg.sink_clear("ntfy", publish.clear)      # 해소된 알림 거두기(이슈 #2354)

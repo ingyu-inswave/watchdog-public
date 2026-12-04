@@ -1916,7 +1916,7 @@ def test_hits_are_rows_for_jk(repo):
     `row` 를 붙이는 것만으로 JS 한 줄도 안 고치고 이동이 붙는다."""
     r = codeview.handle("/code/edge/main/hits", {"q": ["getName"]})
     assert r.code == 200 and 'class="hit row"' in r.body
-    assert "a.row" in ui.KEYS_JS
+    assert "a.row" in ui.KBDBASE_JS   # 행 수집자(ROWSEL)는 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28) — keys.js 는 _kb0 로 받는다
 
 
 def test_hit_row_cancels_the_row_border(repo):

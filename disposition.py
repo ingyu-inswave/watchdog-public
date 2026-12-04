@@ -1074,7 +1074,8 @@ def _run_sample(conn, now=None, *, rng=None, agents=_UNSET, emit=None):
     lines = [f"#{w} {tracker.get_decision(conn, did)['title'][cut:]}" for w, did in got]
     pushed, gate = emit("decision", f"🧭 {SAMPLE_TITLE} {len(got)}건 — 맞았는지 묻는다",
                         body="\n".join(lines)[:300], url=f"{config.OPS_SVC_BASE}/decisions", prio=3,
-                        tags=["compass"], dedup=f"dispose_sample:{_day(now)}")
+                        tags=["compass"], dedup=f"dispose_sample:{_day(now)}",
+                        refs={"decisions": [did for _w, did in got]})   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
     if pushed:
         for _w, did in got:
             tracker.mark_decision_notified(conn, did)

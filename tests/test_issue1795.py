@@ -192,25 +192,38 @@ def _diff_report_refusal():
     return str(e.value.code)
 
 
+def _ask_examples(text):
+    """issue-ask 판 밖 등록 꼴(#2373) — `--register … --opt "<이름> => …" … --pick N` 을 (보기 이름들, 기본값)으로."""
+    out = []
+    for m in re.finditer(r"issue-ask <이슈(?:번호)?> --register\b.*?--pick (\d)", text, re.S):
+        names = [n.strip() for n in re.findall(r'--opt "([^"=]+?)\s*=>', m.group(0))]
+        out.append((names, int(m.group(1))))
+    return out
+
+
 def _taught_examples():
     ask = r"\[결정 필요\] \[판 밖 등록\]"
-    return {
-        "issues._SPAWN_RULE": re.findall(rf'"({ask}[^"\n]*)"', issues._SPAWN_RULE),
-        "diff-report --next": re.findall(rf'"({ask}[^"\n]*)"', _diff_report_refusal()),
-        "session-report SKILL.md": re.findall(
-            rf"'({ask}[^'\n]*)'", _read("claude-plugin", "skills", "session-report", "SKILL.md")),
+    skill = _read("claude-plugin", "skills", "session-report", "SKILL.md")
+    lines = {
+        "issues._SPAWN_RULE": _ask_examples(issues._SPAWN_RULE),
+        "diff-report --next": _ask_examples(_diff_report_refusal()),
+        "session-report SKILL.md": _ask_examples(skill),
     }
+    for where, src in (("issues._SPAWN_RULE", issues._SPAWN_RULE), ("diff-report --next", _diff_report_refusal()),
+                       ("session-report SKILL.md", skill)):
+        for ex in re.findall(rf"[\"']({ask}[^\"'\n]*)[\"']", src):      # 한 줄 꼴이 남아 있으면 그것도 잰다
+            d = tracker.parse_decision(ex)
+            lines[where].append(([re.split(r"\s+—\s+", o, maxsplit=1)[0] for o in d["options"]], d["default_opt"]))
+    return lines
 
 
 def test_taught_option_names_match_everywhere():
     for where, exs in _taught_examples().items():
         assert exs, where
-        for ex in exs:
-            d = tracker.parse_decision(ex)
-            names = [re.split(r"\s+—\s+", o, maxsplit=1)[0] for o in d["options"]]
+        for names, default in exs:
             assert names == list(NAMES), (where, names)
             # 기본값은 이어서 처리하는 두 보기 중 하나다 — 「등록만」·「기록만」이 기본값이면 답이 없을 때 묻힌다.
-            assert d["default_opt"] in (1, 2), (where, d["default_opt"])
+            assert default in (1, 2), (where, default)
 
 
 def test_spawned_session_text_names_the_same_options():

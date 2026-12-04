@@ -42,6 +42,17 @@ def test_send_note_view_action_on_note_url_also_sets_body_tap(monkeypatch):
     assert "click" not in sent[1] and sent[1]["actions"] == other
 
 
+def test_send_note_carries_sequence_id_from_note(monkeypatch):
+    """표지(이슈 #2354) — note 의 `seq` 가 payload `sequence_id` 가 된다. 거두기(`clear`)가 그 값으로 가리킨다.
+    `seq` 가 없으면 키도 없다(서버가 제 id 를 매긴다)."""
+    sent = []
+    monkeypatch.setattr(publish, "publish", lambda p, **kw: sent.append(p) or True)
+    assert publish.send_note({"title": "t", "body": "b", "url": "", "prio": 3, "tags": [], "seq": "n14231"})
+    assert sent[0]["sequence_id"] == "n14231"
+    assert publish.send_note({"title": "t", "body": "b", "url": "", "prio": 3, "tags": []})
+    assert "sequence_id" not in sent[1]
+
+
 def test_send_note_returns_false_when_publish_fails(monkeypatch):
     monkeypatch.setattr(publish, "publish", lambda p, **kw: False)
     assert publish.send_note({"title": "t", "body": "", "url": "", "prio": 3, "tags": []}) is False
@@ -56,5 +67,8 @@ def test_plugin_registers_ntfy_sink():
     class Reg:
         def sink(self, name, fn):
             got[name] = fn
+
+        def sink_clear(self, name, fn):
+            got[f"{name}:clear"] = fn
     mod.register(Reg())
-    assert got == {"ntfy": publish.send_note}
+    assert got == {"ntfy": publish.send_note, "ntfy:clear": publish.clear}

@@ -1,0 +1,215 @@
+"""web/swipe.js `defer` 의 여러 POST·남은 초 토스트(이슈 #2349 Task 2, 판단 54 ③·82·83).
+
+node 위에서 가짜 DOM·fetch·타이머로 엔진을 실제로 돌린다(test_decide_js.py 와 같은 방식). 가짜 원소는 엔진이 싣는 동안과
+`defer`·`toast` 가 쓰는 것만 답한다. node 가 없으면 건너뛴다."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+import ui
+
+
+def _node(js):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — swipe.js defer 동작 검사를 건너뛴다")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+_HARNESS = r"""
+function CL(){ this.s = {}; }
+CL.prototype.add = function(c){ this.s[c] = 1; };
+CL.prototype.remove = function(c){ delete this.s[c]; };
+CL.prototype.contains = function(c){ return !!this.s[c]; };
+CL.prototype.toggle = function(c, on){ if (on) this.add(c); else this.remove(c); };
+function El(tag){
+  this.tagName = tag; this.attrs = {}; this.classList = new CL(); this.children = []; this.listeners = {};
+  this.parentNode = null; this._text = ''; this.style = {};
+}
+El.prototype.getAttribute = function(k){ return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.setAttribute = function(k, v){ this.attrs[k] = String(v); };
+El.prototype.hasAttribute = function(k){ return k in this.attrs; };
+El.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
+El.prototype.querySelector = function(){ return null; };
+El.prototype.querySelectorAll = function(){ return []; };
+El.prototype.closest = function(){ return null; };
+El.prototype.appendChild = function(c){ this.children.push(c); c.parentNode = this; return c; };
+El.prototype.removeChild = function(c){ this.children = this.children.filter(function(x){ return x !== c; }); c.parentNode = null; };
+El.prototype.remove = function(){ if (this.parentNode) this.parentNode.removeChild(this); };
+El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
+Object.defineProperty(El.prototype, 'textContent', {get: function(){ return this._text; }, set: function(v){ this._text = String(v); }});
+var W = {timers: [], tid: 0, now: 0, calls: [], fails: 0, sent: [], beacons: []};
+function boot(src){
+  var body = new El('BODY'), html = new El('HTML');
+  var doc = {body: body, documentElement: html, visibilityState: 'visible', listeners: {},
+    addEventListener: El.prototype.addEventListener,
+    createElement: function(t){ return new El(t.toUpperCase()); },
+    createTextNode: function(t){ var e = new El('#text'); e._text = t; return e; },
+    querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
+  var win = {listeners: {}, addEventListener: El.prototype.addEventListener,
+             matchMedia: function(){ return {matches: false}; }};
+  function st(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, at: W.now + (ms || 0), ms: ms, live: true, rep: false}); return W.tid; }
+  function si(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, at: W.now + ms, ms: ms, live: true, rep: true}); return W.tid; }
+  function ct(id){ W.timers.forEach(function(t){ if (t.id === id) t.live = false; }); }
+  function fetch(url, o){ return new Promise(function(res, rej){ W.calls.push({url: url, o: o, res: res, rej: rej}); }); }
+  /* node 의 FormData 는 폼 원소가 아닌 인자를 거절한다 — 가짜 폼의 값 글을 그대로 쥔다 */
+  function FD(f){ this.form = f; }
+  function USP(fd){ this.s = fd && fd.form ? fd.form.data : ''; }
+  USP.prototype.toString = function(){ return this.s; };
+  var nav = {sendBeacon: function(url, data){ W.beacons.push([url, String(data)]); return true; }, vibrate: function(){}};
+  var loc = {href: 'https://h/', pathname: '/'};
+  var ss = {getItem: function(){ return '1'; }, setItem: function(){}};
+  var DateX = {now: function(){ return W.now; }};
+  new Function('window', 'document', 'navigator', 'location', 'sessionStorage', 'setTimeout', 'clearTimeout',
+               'setInterval', 'clearInterval', 'fetch', 'FormData', 'URLSearchParams', 'Date', src)(
+    win, doc, nav, loc, ss, st, ct, si, ct, fetch, FD, USP, DateX);
+  W.win = win; W.doc = doc; W.body = body;
+  /* 시계를 ms 만큼 돌린다 — 그 안에 닿는 타이머를 차례로 부른다(되풀이 타이머는 다시 건다) */
+  W.advance = function(ms){
+    var end = W.now + ms;
+    for (;;){
+      var due = W.timers.filter(function(t){ return t.live && t.at <= end; }).sort(function(a, b){ return a.at - b.at; })[0];
+      if (!due) break;
+      W.now = due.at;
+      if (due.rep) due.at += due.ms; else due.live = false;
+      due.fn();
+    }
+    W.now = end;
+  };
+  W.toastText = function(){
+    var t = body.children.filter(function(c){ return c.className === 'toast nx-toast'; })[0];
+    return t ? t.children[0].textContent : null;
+  };
+  W.toastEl = function(){ return body.children.filter(function(c){ return c.className === 'toast nx-toast'; })[0] || null; };
+  W.intervals = function(){ return W.timers.filter(function(t){ return t.live && t.rep; }).length; };
+  return win.esqSwipe;
+}
+function flush(){ return new Promise(function(r){ setImmediate(r); }).then(function(){ return new Promise(function(r){ setImmediate(r); }); }); }
+function form(action, data){ var f = new El('FORM'); f.action = action; f.data = data; return f; }
+"""
+
+
+def _run(scenario):
+    return _node(f"var SRC = {json.dumps(ui.SWIPE_JS)};\n" + _HARNESS
+                 + "(async function(){\n" + scenario + "\n})().then(function(r){"
+                   "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });")
+
+
+_POSTS = "[{action:'/a',data:'x=1'},{action:'/b',data:'y=2'}]"
+
+
+def test_defer_posts_go_in_order_after_ten_seconds():
+    r = _run(f"""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'#7 답했다 — {{s}}초',
+                                   onSent:function(h){{ W.sent.push(h); }}, onFail:function(){{ W.fails++; }}}});
+      var before = W.calls.length;
+      W.advance(10000);
+      var first = W.calls.map(function(c){{ return c.url; }});
+      W.calls[0].res({{redirected:true, url:'https://h/'}}); await flush();
+      var second = W.calls.map(function(c){{ return c.url; }});
+      W.calls[1].res({{redirected:true, url:'https://h/?x=1'}}); await flush();
+      return {{before: before, first: first, second: second, bodies: W.calls.map(function(c){{ return String(c.o.body); }}),
+               sent: W.sent, fails: W.fails}};""")
+    assert r["before"] == 0
+    assert r["first"] == ["/a"]                     # 앞 것이 성공해야 다음을 보낸다
+    assert r["second"] == ["/a", "/b"]
+    assert r["bodies"] == ["x=1", "y=2"]
+    assert r["sent"] == ["timer"] and r["fails"] == 0
+
+
+def test_defer_posts_stop_at_first_refusal():
+    r = _run(f"""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'t', onFail:function(){{ W.fails++; }},
+                                   onSent:function(h){{ W.sent.push(h); }}}});
+      W.advance(10000);
+      W.calls[0].res({{redirected:false, url:'https://h/a'}}); await flush();
+      return {{urls: W.calls.map(function(c){{ return c.url; }}), fails: W.fails, sent: W.sent, toast: W.toastText()}};""")
+    assert r["urls"] == ["/a"] and r["fails"] == 1 and r["sent"] == []
+    assert r["toast"] == "서버가 받지 않았다 — 행을 되살렸다"
+
+
+def _partial(second):
+    return _run(f"""
+      var S = boot(SRC), got = null;
+      var p = S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'t', onFail:function(r){{ W.fails++; got = r; }},
+                                   onSent:function(h){{ W.sent.push(h); }}}});
+      W.advance(10000);
+      W.calls[0].res({{redirected:true, url:'https://h/'}}); await flush();
+      {second}; await flush();
+      return {{fails: W.fails, sent: W.sent, toast: W.toastText(), left: p.posts.map(function(q){{ return q.action; }}),
+               gotSent: got && got.sent.map(function(q){{ return q.action; }}),
+               gotLeft: got && got.left.map(function(q){{ return q.action; }})}};""")
+
+
+def test_defer_posts_partial_refusal_says_only_part_was_sent():
+    """리뷰 I2(a) — 앞 POST 가 받아진 뒤 뒤 것이 거절되면 「행을 되살렸다」(아무것도 안 보낸 것처럼)가 아니라 일부만 보냈다고
+    말하고, 받아진 것은 남은 목록에서 뺀 채 onFail 에 넘긴다(결정 판이 판을 다시 받고 같은 답을 두 번 보내지 않게)."""
+    for second in ("W.calls[1].res({redirected:false, url:'https://h/b'})", "W.calls[1].rej(new Error('x'))"):
+        r = _partial(second)
+        assert r["fails"] == 1 and r["sent"] == [], second
+        assert r["toast"] == "일부만 보냈다 — 남은 답을 다시 보내라", second
+        assert r["gotSent"] == ["/a"] and r["gotLeft"] == ["/b"] and r["left"] == ["/b"], second
+
+
+def test_defer_posts_refused_marker_is_a_refusal():
+    """리뷰 I2(b) — 「모두 제안대로」가 일부·전부를 못 받으면 서버는 지금 화면으로 돌아오되 `nx=refused` 표식을 싣는다. 엔진은
+    그것을 성공으로 세지 않는다(「방금 처리」에 「답함」을 적지 않는다)."""
+    r = _run(f"""
+      var S = boot(SRC), got = null;
+      S.defer(form('/f', 'z=0'), {{posts:[{{action:'/a',data:'x=1'}}], text:'t',
+                                   onFail:function(r){{ W.fails++; got = r; }}, onSent:function(h){{ W.sent.push(h); }}}});
+      W.advance(10000);
+      W.calls[0].res({{redirected:true, url:'https://h/?nx=refused'}}); await flush();
+      return {{fails: W.fails, sent: W.sent, toast: W.toastText(), gotSent: got.sent.length}};""")
+    assert r["fails"] == 1 and r["sent"] == [] and r["gotSent"] == 0
+    assert r["toast"] == "받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다"
+
+
+def test_defer_without_posts_sends_the_form_once():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {text:'t', onSent:function(h){ W.sent.push(h); }});
+      W.advance(10000);
+      W.calls[0].res({redirected:true, url:'https://h/'}); await flush();
+      return {urls: W.calls.map(function(c){ return c.url; }), body: String(W.calls[0].o.body), sent: W.sent};""")
+    assert r == {"urls": ["/f"], "body": "z=0", "sent": ["timer"]}
+
+
+def test_defer_beacon_sends_all_posts_at_once():
+    r = _run(f"""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'t'}});
+      W.doc.visibilityState = 'hidden';
+      (W.doc.listeners.visibilitychange || []).forEach(function(f){{ f({{}}); }});
+      return {{beacons: W.beacons, fetches: W.calls.length, pending: S.pending()}};""")
+    assert r == {"beacons": [["/a", "x=1"], ["/b", "y=2"]], "fetches": 0, "pending": False}
+
+
+def test_countdown_toast_rewrites_seconds_every_250ms():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {text:'#7 답했다 — {s}초'});
+      var t0 = W.toastText(), el = W.toastEl(), role0 = el.getAttribute('role');
+      W.advance(250); var t1 = W.toastText(), role1 = el.getAttribute('role'), live1 = el.getAttribute('aria-live');
+      W.advance(1000); var t2 = W.toastText();
+      W.advance(8750);
+      return {t0: t0, t1: t1, t2: t2, role0: role0, role1: role1, live1: live1, gone: W.toastEl() === null,
+              intervals: W.intervals()};""")
+    assert r["t0"] == "#7 답했다 — 10초" and r["t1"] == "#7 답했다 — 10초" and r["t2"] == "#7 답했다 — 9초"
+    assert r["role0"] == "status"                    # 읽어 주기는 처음 한 번
+    assert r["role1"] is None and r["live1"] == "off"
+    assert r["gone"] and r["intervals"] == 0         # 토스트가 걷히면 되풀이 타이머도 걷는다
+
+
+def test_plain_toast_has_no_countdown():
+    r = _run("""
+      var S = boot(SRC);
+      S.toast('그냥 {s} 글');
+      return {t: W.toastText(), intervals: W.intervals()};""")
+    assert r == {"t": "그냥 {s} 글", "intervals": 0}

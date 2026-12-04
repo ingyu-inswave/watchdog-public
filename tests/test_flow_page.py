@@ -69,7 +69,7 @@ def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
     rows += _rows([], sess=[dict(_sess(None, "work", "working", bg="dddddddd"))])
     h = fv.render_list(rows, token="TOK", ttyd_base="https://t")
     blocks = _row_blocks(h)
-    keys = [re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)">', b).group(1) for b in blocks]
+    keys = [re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1) for b in blocks]
     assert sorted(keys) == sorted(r["key"] for r in rows)
     for k, b in zip(keys, blocks):
         assert b.count("data-nav-main") == 1, k
@@ -201,13 +201,26 @@ def test_old_cut_rows_fold_at_the_end_of_my_turn():
     assert '<summary data-nav-item data-key="fold-wf-old" tabindex="0">' in h and "오래 끊긴 회차 1건" in h
 
 
-def test_wait_bucket_folds_after_issues_constant():
+def test_wait_bucket_hands_the_rest_to_the_made_view():
+    """대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 제자리에서 펴지 않고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다
+    (이슈 #2344 판단 40). 뒤 행은 숨긴 채(`data-wover`) 실려 화면 거르기가 서버를 기다리지 않고 켠다."""
     n = issues.WAIT_FOLD_AFTER
     rows = _rows([_issue(i) for i in range(1, n + 4)])
-    h = fv.render_list(rows, token="T")
-    i = h.index('data-keep="wf-wait"')
-    assert len(re.findall(r'class="wf-row(?: done)?"', h[:i])) == n and len(re.findall(r'class="wf-row(?: done)?"', h[i:])) == 3
-    assert "나머지 3건" in h and f"#{n + 1} · #{n + 2} · #{n + 3}" in h
+    h = fv.render_list(rows, token="T", wait_n=1234)
+    assert 'data-keep="wf-wait"' not in h
+    assert len(re.findall(r'class="wf-row(?: done)?" data-nav-item', h)) == n
+    assert len(re.findall(r'class="wf-row(?: done)?" hidden data-wover data-nav-item', h)) == 3
+    line = re.search(r'<a class="wf-guide" href="([^"]*)" data-keepq data-wmore>.*?</a>', h)
+    assert line and line.group(1) == "/issues?view=made&amp;state=open"
+    # n 은 구획 크기가 아니라 누른 뒤 서는 만든 순 「대기」 수다(구획에는 세션 없는 진행·보류도 든다) — 못 세면 수 없이
+    assert "대기 1,234건 모두 — 만든 순 「대기」" in line.group(0) and f"대기 {n + 3}건" not in line.group(0)
+    assert h.index('data-wover') < line.start()       # 숨은 행 뒤, 카드 끝에 선다
+    assert "<span>대기 모두 — 만든 순 「대기」</span>" in fv.render_list(rows, token="T")
+
+
+def test_wait_more_line_is_absent_when_few_rows():
+    h = fv.render_list(_rows([_issue(1)]), token="T")
+    assert "data-wmore" not in h and "data-wover" not in h
 
 
 def test_no_fold_when_few_rows():
@@ -299,25 +312,26 @@ def test_handle_launch_with_back_flow_returns_to_issues(monkeypatch):
     monkeypatch.setattr(sl, "forget_verdicts", lambda: None)
     assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"], "back": ["flow"]})[2] == "/issues"
     assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"]})[2] == "/sessions?s=aaaaaaaa"
-    assert sl.handle_launch({"iid": [str(iid)], "back": ["//evil"]})[2] == "/sessions"
+    assert sl.handle_launch({"iid": [str(iid)], "back": ["//evil"]})[2] == "/sessions?view=rounds"
 
 
 # ── 쪽, 칩, 갈래 ────────────────────────────────────────────────────────────
 
-def test_view_chips_three_views_and_active():
-    # 한 화면 세 보기 「차례별 · 상태별 · 사슬」(spec 1113 §4.6, D4 · 이슈 #1956 D1) — 세션·머지 큐는 칩에 없다
-    h = fv.view_chips(fv.LIST_HREF)
-    assert re.findall(r'href="([^"]+)"', h) == ["/issues", "/issues?view=list", "/issues?view=chains"]
-    assert re.findall(r'>([^<]+)</a>', h) == ["차례별", "상태별", "사슬"]
-    assert '<a class="chip on" href="/issues?view=list" aria-current="page">상태별</a>' in h
-    assert h.count("chip on") == 1
+def test_toolbar_segments_and_active():
+    # 나눔 단추 「차례별 · 만든 순 · 상태별」(이슈 #2344 판단 9, 만든 순은 판 2) — 사슬은 ⋯ 「사슬 보기」, 세션·머지 큐는 단추에 없다
+    h = fv.toolbar("list")
+    seg = h[h.index("wf-seg"):h.index("</div>", h.index("wf-seg"))]
+    assert re.findall(r'href="([^"]+)"', seg) == ["/issues", "/issues?view=made", "/issues?view=list"]
+    assert re.findall(r'>([^<]+)</a>', seg) == ["차례별", "만든 순", "상태별"]
+    assert '<a class="chip on" href="/issues?view=list" data-base="/issues?view=list" aria-current="page"' in seg
+    assert seg.count("chip on") == 1
 
 
 def test_render_page_shell_slots_and_no_meta_refresh(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None: (_rows([_issue(1)]), [("알림", "사유", "")], ""))
     h = fv.render_page("TOK")
     assert "<title>관제소 · 이슈</title>" in h
-    assert fv.view_chips("/issues") in h and fv.strip_slot() in h and fv.DETAIL_SLOT in h
+    assert fv.toolbar("turn") in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
     assert 'data-pane="detail"' in h and 'http-equiv="refresh"' not in h
     assert "대기 1" in h and "알림" in h
 
@@ -330,20 +344,20 @@ def test_render_page_failure_is_an_alert_with_way_to_list(monkeypatch):
     assert "차례별 보기를 만들 수 없다" in h and "깨짐" in h and f'href="{fv.LIST_HREF}"' in h
 
 
-def test_view_chips_only_on_the_two_issue_views():
-    # 세션·머지 큐 화면에는 보기 칩 줄이 없다(spec 1113 §4.6 「세션·머지 큐 칩 — 뺀다」)
-    assert "wf-views" not in merge_queue.render_page("TOK")
-    assert "wf-views" not in sl.render_page("TOK", {}, now=NOW)
+def test_toolbar_only_on_the_issue_views():
+    # 세션·머지 큐 화면에는 이슈 도구줄이 없다(spec 1113 §4.6 「세션·머지 큐 칩 — 뺀다」)
+    assert "wf-seg" not in merge_queue.render_page("TOK")
+    assert "wf-seg" not in sl.render_page("TOK", {}, now=NOW)
     with LiveConsole() as c:
         _s, flow_body = c.get("/issues")
         _s, list_body = c.get("/issues?view=list")
-    assert fv.view_chips("/issues") in flow_body
-    assert fv.view_chips(fv.LIST_HREF) in list_body
+    assert fv.toolbar("turn") in flow_body
+    assert fv.toolbar("list") in list_body
 
 
 def test_phone_hides_cost_and_elapsed():
     css = open(CSS, encoding="utf-8").read()
-    block = media_block(css[css.index(".wf-views{"):], "@media (max-width:700px){")
+    block = media_block(css[css.index(".wf-cols{"):], "@media (max-width:700px){")
     assert ".wf-cost{display:none}" in block
 
 
@@ -430,7 +444,7 @@ def _mixed_rows():
 
 
 def _by_key(h):
-    return {re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)">', b).group(1): b
+    return {re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1): b
             for b in _row_blocks(h)}
 
 
@@ -504,7 +518,9 @@ def test_recent_done_more_link_only_beyond_the_cap():
     h = fv.render_list(many, token="T")
     sec = h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
     assert len(re.findall(r'class="wf-row(?: done)?"', sec)) == flow.DONE_CAP
-    assert re.search(r'</div><a class="wf-more" href="/recent"[^>]*>최근 처리에서 더 보기</a>$', sec)
+    # 더 보기는 만든 순 「처리된 순」으로 간다(#2348 판단 79 — 옛 `/recent` 를 흡수), 링크 글은 그대로
+    assert flow.DONE_MORE_HREF == "/issues?view=made&order=done"
+    assert re.search(r'</div><a class="wf-more" href="/issues\?view=made&amp;order=done"[^>]*>최근 처리에서 더 보기</a>$', sec)
 
 
 def test_one_off_header_actions_are_text_only():
@@ -512,9 +528,9 @@ def test_one_off_header_actions_are_text_only():
                  + [_issue(99)], sess=[_sess(99, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5)])
     h = fv.render_list(rows, token="T")
     sums = re.findall(r"<summary data-nav-item[^>]*>(.*?)</summary>", h)
-    assert len(sums) == 2
+    assert len(sums) == 1         # 대기는 접이가 아니라 「모두」 줄이다(판단 40)
     for s in sums:
-        assert "msr" not in s and (s.startswith("오래 끊긴 회차") or s.startswith("나머지"))
+        assert "msr" not in s and s.startswith("오래 끊긴 회차")
     assert "wf-tolist" not in h and ">이슈 목록</a>" not in h   # 상태별 칩이 대신한다(spec 1113 §4.6)
     s = fv.strip("T", auto=True, pushes=[("edge", "EdgeSquare", 2, "", True)])
     assert re.search(r'<button type="submit" class="btn ghost sm"[^>]*>지금 push</button>', s)

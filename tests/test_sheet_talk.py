@@ -1,0 +1,230 @@
+"""폰 메뉴 시트 「이어 가는 대화」(이슈 #2348 판 1, 판단 49) — 계약 문자열과 node 위 가짜 DOM 동작.
+
+조각(`/sessions/talk?top=3`)은 서버가 그린다(tests/test_talklist_page.py). 여기서는 시트 쪽만 본다:
+절 자리(`data-talktop`)가 「최근」 바로 뒤에 서는가 · 팀 모드에서는 안 그리는가 · 열 때 캐시를 바로 그리고 다시 받아
+갈아 끼우는가 · 닫힌 뒤 늦게 온 응답은 버리는가 · 실패하면 끝 줄만 남는가.
+"""
+import json
+import re
+import shutil
+import subprocess
+
+import pytest
+
+import talklist
+import ui
+
+JS = ui.SHEET_JS
+
+
+# ── 계약 문자열 ──
+
+def test_talk_slot_follows_recent_in_menu_html():
+    m = re.search(r"function menuHtml\(\)\{.*?\n  \}\n", JS, re.S)
+    assert m, "menuHtml 을 못 찾았다"
+    body = m.group(0)
+    assert "recentHtml() + talkHtml()" in body
+    assert "data-talktop" in JS
+
+
+def test_talk_source_and_cache_key():
+    assert "/sessions/talk?top=3" in JS
+    assert "talk:top" in JS and "sessionStorage" in JS
+    assert "window.WD_BASE" in JS                      # 받는 주소는 접두를 붙인다
+
+
+def test_labels_match_server_fragment():
+    assert "이어 가는 대화" in JS
+    assert talklist.ALL_LABEL == "대화 모두 보기" and talklist.ALL_LABEL in JS
+
+
+def test_team_mode_is_gated_off_by_the_html_team_mark():
+    assert "var TEAMMODE = document.documentElement.classList.contains('team')" in JS
+    assert re.search(r"function talkHtml\(\)\{\s*if \(TEAMMODE\) return '';", JS)
+
+
+def test_talk_icons_are_in_the_subset():
+    have = set(open("assets/msr-icons.txt", encoding="utf-8").read().split())
+    assert {"forum", "chevron_right"} <= have
+
+
+def test_row_press_height_comes_from_the_shared_rule():
+    css = ui.CSS
+    assert ".stalk{" in css
+    assert re.search(r"\.tl-row\{[^}]*min-height:44px", css)
+    assert re.search(r"@media \(pointer:fine\)\{\.tl-row[^}]*min-height:32px", css)
+
+
+# ── node 위 가짜 DOM ──
+
+HARNESS = r"""
+var caps = {}, store = {}, fetches = [], pending = [];
+function CL(init){ var s = {}; (init||[]).forEach(function(c){ s[c] = 1; });
+  return { add: function(){ [].slice.call(arguments).forEach(function(c){ s[c] = 1; }); },
+           remove: function(){ [].slice.call(arguments).forEach(function(c){ delete s[c]; }); },
+           contains: function(c){ return !!s[c]; }, toggle: function(c, on){ if (on) s[c] = 1; else delete s[c]; } }; }
+var talkNode = null, html = '';
+var sheet = { classList: CL(), style: {}, offsetHeight: 400, scrollHeight: 400,
+  setAttribute: function(){}, querySelectorAll: function(){ return []; },
+  querySelector: function(sel){ return sel === '[data-talktop]' && html.indexOf('data-talktop') >= 0 ? talkNode : null; } };
+Object.defineProperty(sheet, 'innerHTML', {
+  get: function(){ return html; },
+  set: function(v){ html = v; var m = /data-talktop>([\s\S]*?)<\/div>/.exec(v);
+    talkNode = { innerHTML: m ? m[1] : '', querySelectorAll: function(){ return []; } }; } });
+var scrim = { classList: CL(), style: {}, addEventListener: function(){} };
+var drawer = { children: [], classList: CL(), querySelector: function(){ return null; } };
+function A(href, on){ return { getAttribute: function(a){ return a === 'href' ? href : null; }, childNodes: [],
+  querySelector: function(){ return null; }, classList: CL(on ? ['on'] : []), tagName: 'A' }; }
+var NAV = (typeof NAVLINKS === 'undefined' ? [] : NAVLINKS).map(function(x){ return A(x[0], x[1]); });
+var navEl = { querySelectorAll: function(){ return NAV; },
+  querySelector: function(){ return NAV.filter(function(a){ return a.classList.contains('on'); })[0] || null; } };
+var htmlEl = { classList: CL(MODE) };
+var bodyEl = { classList: CL() };
+var document = { documentElement: htmlEl, body: bodyEl,
+  querySelector: function(s){ return { 'aside.drawer': drawer, 'body > nav': navEl, '.sheet': sheet, '.sheetscrim': scrim }[s] || null; },
+  getElementById: function(){ return null; },
+  addEventListener: function(t, f, c){ (caps[t] = caps[t] || []).push(f); } };
+var window = { matchMedia: function(){ return { matches: true }; }, WD_BASE: BASE, esqSwipe: null,
+  addEventListener: function(){} };
+var sessionStorage = { getItem: function(k){ return k in store ? store[k] : null; }, setItem: function(k, v){ store[k] = v; } };
+function fetchFn(url){
+  fetches.push(url);
+  return new Promise(function(res, rej){ pending.push({ res: res, rej: rej }); });
+}
+var location = { pathname: '/', search: '' }, localStorage = { getItem: function(){ return null; } };
+new Function('window', 'document', 'sessionStorage', 'fetch', 'navigator', 'requestAnimationFrame', 'location', 'localStorage', SRC)(
+  window, document, sessionStorage, fetchFn, {}, function(){}, location, localStorage);
+function openMenuByTap(){
+  var ev = { target: { closest: function(s){ return /nmenu/.test(s) ? {} : null; } },
+             preventDefault: function(){}, stopPropagation: function(){} };
+  (caps.click || []).forEach(function(f){ f(ev); });
+}
+function tapActiveTab(){
+  var tab = NAV.filter(function(a){ return a.classList.contains('on'); })[0];
+  var ev = { target: { closest: function(s){ return /nav a\[href\]/.test(s) ? tab : null; } },
+             preventDefault: function(){}, stopPropagation: function(){} };
+  (caps.click || []).forEach(function(f){ f(ev); });
+}
+function clickData(re){
+  var ev = { target: { closest: function(s){ return re.test(s) ? {} : null; } },
+             preventDefault: function(){}, stopPropagation: function(){} };
+  (caps.click || []).forEach(function(f){ f(ev); });
+}
+function closeByHandle(){
+  var ev = { target: { closest: function(s){ return /sclose|data-close/.test(s) ? {} : null; } },
+             preventDefault: function(){}, stopPropagation: function(){} };
+  (caps.click || []).forEach(function(f){ f(ev); });
+}
+function ok(text){ return { ok: true, text: function(){ return Promise.resolve(text); } }; }
+function tick(){ return new Promise(function(r){ setTimeout(r, 0); }); }
+"""
+
+FRAG = '<a class="tl-row tl-g-wait" href="/issues/101/talk#s-ab"><span class="tl-t">#101 일</span></a>' \
+       '<a class="tl-row tl-all" href="/sessions"><span class="tl-t">대화 모두 보기</span></a>'
+
+
+def _node(body, mode, base="", nav=()):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — sheet.js 동작 검사를 건너뛴다")
+    js = (f"var SRC = {json.dumps(JS)}, MODE = {json.dumps(mode)}, BASE = {json.dumps(base)}, NAVLINKS = {json.dumps(list(nav))};\n"
+          + HARNESS + "(async function(){\n" + body + "\n})().then(function(r){ console.log(JSON.stringify(r)); });")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_mine_opens_with_slot_then_fetches_and_swaps():
+    got = _node(f"""
+      openMenuByTap();
+      var first = html, f0 = fetches.slice();
+      pending[0].res(ok({json.dumps(FRAG)})); await tick(); await tick();
+      return {{slot: first.indexOf('data-talktop') >= 0, head: first.indexOf('이어 가는 대화') >= 0,
+               onlyAll: first.indexOf('tl-all') >= 0 && first.indexOf('tl-g-wait') < 0,
+               fetches: f0, swapped: talkNode.innerHTML.indexOf('tl-g-wait') >= 0, cached: store['talk:top'] === {json.dumps(FRAG)}}};
+    """, ["mine"], base="/wd")
+    assert got == {"slot": True, "head": True, "onlyAll": True, "fetches": ["/wd/sessions/talk?top=3"],
+                   "swapped": True, "cached": True}
+
+
+def test_cached_fragment_paints_first():
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG)};
+      openMenuByTap();
+      return {{painted: html.indexOf('tl-g-wait') >= 0, fetched: fetches.length}};
+    """, ["mine"])
+    assert got == {"painted": True, "fetched": 1}
+
+
+def test_late_response_is_dropped_when_sheet_closed():
+    got = _node(f"""
+      openMenuByTap();
+      closeByHandle();
+      var closed = !sheet.classList.contains('on');
+      pending[0].res(ok({json.dumps(FRAG)})); await tick(); await tick();
+      return {{closed: closed, swapped: talkNode.innerHTML.indexOf('tl-g-wait') >= 0}};
+    """, ["mine"])
+    assert got == {"closed": True, "swapped": False}
+
+
+def test_failure_leaves_only_the_all_link():
+    got = _node("""
+      store['talk:top'] = '<a class="tl-row tl-g-wait">옛 줄</a><a class="tl-row tl-all">x</a>';
+      openMenuByTap();
+      pending[0].rej(new Error('net')); await tick(); await tick();
+      var n = talkNode.innerHTML;
+      return {only: n.indexOf('옛 줄') < 0 && n.indexOf('tl-all') >= 0 && n.indexOf('대화 모두 보기') >= 0,
+              href: /href="([^"]*)"/.exec(n)[1]};
+    """, ["mine"], base="/wd")
+    assert got == {"only": True, "href": "/wd/sessions"}
+
+
+def test_non_ok_response_counts_as_failure():
+    got = _node("""
+      openMenuByTap();
+      pending[0].res({ ok: false, status: 500, text: function(){ return Promise.resolve('x'); } });
+      await tick(); await tick();
+      return {all: talkNode.innerHTML.indexOf('tl-all') >= 0, cached: 'talk:top' in store};
+    """, ["mine"])
+    assert got == {"all": True, "cached": False}
+
+
+def test_team_mode_draws_nothing_and_fetches_nothing():
+    got = _node("""
+      openMenuByTap();
+      return {opened: sheet.classList.contains('on'), slot: html.indexOf('data-talktop') >= 0,
+              head: html.indexOf('이어 가는 대화') >= 0, fetched: fetches.length};
+    """, ["team"])
+    assert got == {"opened": True, "slot": False, "head": False, "fetched": 0}
+
+
+# ── 시트 종류별 자리: 메뉴 시트(내 메뉴 접힘)·전 화면 시트에는 서고, 그룹 시트·팀에는 안 선다 ──
+
+def test_all_screens_sheet_has_the_slot_and_fetches():
+    """개인 기본 메뉴의 전 화면 시트(그룹 시트의 「전 화면」 단추) — 「최근」 바로 뒤에 서고 받기도 돈다."""
+    got = _node("""
+      store['talk:top'] = '<a class="tl-row tl-g-wait">캐시</a><a class="tl-row tl-all">x</a>';
+      tapActiveTab();                               // 그룹 시트(절 없음)
+      var groupFetches = fetches.length;
+      clickData(/data-all/);                        // 「전 화면」 단추 → allHtml
+      return {groupFetches: groupFetches, title: html.indexOf('전 화면') >= 0, slot: html.indexOf('data-talktop') >= 0,
+              head: html.indexOf('이어 가는 대화') >= 0, painted: html.indexOf('캐시') >= 0, fetched: fetches.length};
+    """, [], nav=[["/g", True]])
+    assert got["groupFetches"] == 0 and got["title"] is True
+    assert got["slot"] is True and got["head"] is True and got["painted"] is True and got["fetched"] == 1
+
+
+def test_group_sheet_has_no_talk_slot():
+    got = _node("""
+      tapActiveTab();
+      return {group: html.indexOf('data-peek') >= 0 || html.indexOf('sgbar') >= 0,
+              slot: html.indexOf('data-talktop') >= 0, head: html.indexOf('이어 가는 대화') >= 0, fetched: fetches.length};
+    """, [], nav=[["/g", True]])
+    assert got == {"group": True, "slot": False, "head": False, "fetched": 0}
+
+
+def test_slot_precedes_the_quick_line_in_both_sheets():
+    js_all = re.search(r"function allHtml\(\)\{.*?\n  \}\n", JS, re.S).group(0)
+    assert "recentHtml() + talkHtml()" in js_all
+    js_group = re.search(r"function groupHtml\(gpath\)\{.*?\n  \}\n", JS, re.S).group(0)
+    assert "talkHtml" not in js_group

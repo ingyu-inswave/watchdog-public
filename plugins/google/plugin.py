@@ -121,8 +121,9 @@ def register(reg):
     # 배치 잡(③). 콘솔은 `load_all` 이, 배치 timer 는 `batch.run_due` 의 지연 등록이 넣는다.
     for key, item, fns in gjobs.JOBS:
         reg.batch(key, item, **fns)
-    # 메뉴 — 비서가 채팅보다 먼저다(`after="/assist"` 가 같은 묶음 안에서 앞 줄을 본다, `ui._menu_plan`)
-    reg.menu("/issues", "/calendar", "달력", "event", after="/issues", hotkey="c")
+    # 메뉴 — 달력은 이슈·대화 바로 뒤다(이슈 #2348, `after="/sessions"`). 팀 모드는 `/sessions` 가 서브탭에 없어 이슈 바로 뒤에 선다.
+    # 비서가 채팅보다 먼저다(`after="/assist"` 가 같은 묶음 안에서 앞 줄을 본다, `ui._menu_plan`)
+    reg.menu("/issues", "/calendar", "달력", "event", after="/sessions", hotkey="c")
     reg.menu("/inbox", "/assist", "비서", "support_agent", after="/notifications", hotkey="s")
     reg.menu("/inbox", "/chat", "채팅", "chat", after="/assist", hotkey="z")
     # 「지금」 그룹 셋째 칸에 오늘 화면 — 코어 서브탭 「지금 · 맡길 거리」 뒤다(이슈 #1228, 결정 61).

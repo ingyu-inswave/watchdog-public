@@ -453,6 +453,7 @@ def test_publish_dry_run_stops_on_customer_name(tmp_path, env):
     assert rc == 1, out
     assert "customer · docs/x.md:1" in out and "게이트 고객사 1" in out
     assert "pytest · 건너뜀(게이트 빨강)" in out
+    assert out.strip().splitlines()[-1].endswith("이유: 게이트 고객사 1"), out      # 0 인 게이트 칸은 이유에 안 든다
     assert CUSTOMER not in out.replace(str(tmp_path), "")
 
 
@@ -869,6 +870,9 @@ def test_publish_tree_pytest_green(tmp_path, env):
     assert rc == 1, out
     assert "pytest core · 빨강" in out and "FAILED tests/test_core_bad.py::test_bad" in out
     assert "판정 · 빨강 — 아무것도 쓰지 않았다" in out
+    # 마지막 줄 하나로 이유가 읽힌다 — 머지 뒤 작업 로그는 출력 꼬리만 남긴다(이슈 #2379)
+    last = out.strip().splitlines()[-1]
+    assert last.endswith("이유: pytest core tests/test_core_bad.py::test_bad"), last
     assert _git(remote, "for-each-ref") == ""
     assert not (tmp_path / "state").exists()
 
@@ -1027,3 +1031,15 @@ def test_ci_workflow_runs_same_lane(monkeypatch):
     monkeypatch.setattr(publish, "say", lambda msg: None)
     assert publish.run_lane1(WD, "/nonexistent")[0]
     assert seen == [(r.name, r.cwd, r.targets) for r in want]
+
+
+def test_red_reason_names_first_failure_timeout_and_gate():
+    """판정 줄의 이유 — 첫 실패 이름, 타임아웃, 0 이 아닌 게이트 칸만(이슈 #2379, 12-04 15:34 는 타임아웃이었다)."""
+    publish = _load_publish()
+    assert publish.red_reason([
+        "pytest core · 빨강 · 2 failed, 10 passed in 3.0s · 첫 실패 tests/test_a.py::t 외 1건",
+        "pytest diff-report · 초록 · 637 passed in 41.82s",
+        "pytest scrub · 빨강 · 타임아웃(1800초)"]) == \
+        "pytest core tests/test_a.py::t 외 1건; pytest scrub 타임아웃(1800초)"
+    assert publish.red_reason(["게이트 비밀 0", "게이트 리터럴 2", "게이트 고객사 건너뜀(목록 없음)"]) == "게이트 리터럴 2"
+    assert publish.red_reason([]) == "이유 줄 없음"

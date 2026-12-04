@@ -130,8 +130,11 @@ ALLOW.update({
 })
 
 # ── 이슈 #1024: 세션 목록 `/sessions` 되살림 — 302 대신 화면 ──
-ALLOW["GET /sessions [anon]"] = ("#1024 — /sessions 되살림",
-                                 {"status": 200, "ctype": "text/html", "marker": "관제소 · 세션"})
+# 이슈 #2348 — 개인 모드의 맨 `/sessions` 는 「대화」 보기라 제목이 「대화」다(팀 모드·`?view=rounds`·옛 주소는 「세션」 그대로).
+ALLOW["GET /sessions [anon]"] = ("#1024 — /sessions 되살림 · #2348 — 개인 모드 기본 보기는 대화",
+                                 {"status": 200, "ctype": "text/html", "marker": "관제소 · 대화"})
+# 이슈 #2348 — 대화 목록 조각 신설: 들이기 전엔 404 였다. 조각은 `<title>` 이 없어 표식을 안 잰다.
+ALLOW["GET /sessions/talk [anon]"] = ("#2348 — 대화 목록 조각", {"status": 200, "ctype": "text/html"})
 
 # ── 이슈 #1214: 루트는 코어 지금 화면 — 오늘 화면은 google 의 `/today` 로 옮겼다 ──
 ALLOW["GET / [anon]"] = ("#1214 — 루트는 코어 지금 화면",
@@ -204,6 +207,8 @@ GET_PATHS = [
     "/no-such-route", "/op",
     # 이슈 #1082 — 작업 흐름의 조각 셋(목록, 상세 패널, 머지 띠). 골든 값은 들이기 전 코드의 응답이다
     "/issues/flow", "/issues/{id}/panel", "/merge/strip",
+    # 이슈 #2348 — 대화 목록 조각. 골든 값은 들이기 전 코드의 응답(404)이다
+    "/sessions/talk",
 ]
 
 # GET 인데 헤더 토큰으로 갈리는 경로 — 토큰 있음/없음 둘 다 잰다.

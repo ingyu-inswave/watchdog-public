@@ -334,9 +334,11 @@ def test_filter_chips_owner_axis(conn):
 
 # --------------------------------------------------------------- 11. 검색폼
 
-def test_search_form_has_hidden_owner_field():
-    html = issues._search_form(None, None, None, None, owner="claude")
-    assert '<input type="hidden" name="owner" value="claude">' in html
+def test_filter_keeps_owner_in_the_list_body():
+    # 검색 폼은 도구줄 거르기 칸이 대신한다(이슈 #2344 판단 34) — 칸은 지금 주소의 q 만 바꾸므로 owner 는 주소에 남고,
+    # 몸통 조각의 칩이 owner 를 싣는다
+    body = issues.render_issues_page("tok", owner="claude", q="x", frag=True)
+    assert "owner=claude" in body
 
 
 # ------------------------------------------------------------ 12. quick_form

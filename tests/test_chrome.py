@@ -106,7 +106,7 @@ def test_keys_js_routes_fixed_navigation_through_panel_off():
     KEYS_JS 가 그것을 지난다. chrome 켠 화면엔 PANEL_JS 가 없어 그대로 이동한다."""
     assert "window.__off=off" in ui.PANEL_JS
     assert "function go(u){location.href=window.__off?window.__off(u):u;}" in ui.KEYS_JS
-    for target in ("'/issues?view=list#new'", "'/search'"):
+    for target in ("'/issues#new'", "'/search'"):     # 새 이슈는 새 이슈 판(#2344 판 3)
         assert f"go(WDB+{target})" in ui.KEYS_JS                      # 접두(`WD_BASE`)를 앞에 붙여 지난다(이슈 #1157)
         assert f"location.href={target}" not in ui.KEYS_JS
     # ? 는 이 화면 키 겹침을 띄우고(#1077) /keys 는 그 안의 맨 링크다 — 링크 클릭은 PANEL_JS 의

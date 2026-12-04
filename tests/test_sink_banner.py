@@ -64,7 +64,7 @@ def test_banner_when_no_sink(monkeypatch, conn):
     h = notify.sink_health(conn)
     assert h == {"why": "no_sink", "count": 0, "first": "discord: 웹훅 파일이 없다"}
     for html in _pages(conn):
-        assert html.count('class="alert sinkband"') == 1
+        assert html.count('class="sinkband"') == 1
         assert "알림을 보낼 곳이 없다" in html and 'href="/notifications">알림 설정 보기' in html
 
 
@@ -80,7 +80,44 @@ def test_banner_when_recent_send_failed(monkeypatch, conn):
     h = notify.sink_health(conn)
     assert h == {"why": "send_failed", "count": 1, "first": "a: 발송 실패"}
     for html in _pages(conn):
-        assert "알림 발송이 실패하고 있다" in html and "1건" in html and "a: 발송 실패" in html
+        assert "알림 1건 발송 실패" in html and "a: 발송 실패" in html
+
+
+def test_no_banner_once_a_later_send_succeeded(monkeypatch, conn):
+    """회복한 일시 실패는 띠를 세우지 않는다(이슈 #2378) — 2026-12-04 20:19:28 한 건이 못 나가고 1초 뒤부터 나갔는데
+    띠가 하루 내내 화면 머리에 섰다. 못 나간 행은 원장에 그대로 남는다."""
+    state = {"ok": False}
+    _sinks(monkeypatch, {"a": lambda n: state["ok"]})
+    assert notify.emit("batch", "못 간 것", prio=5, conn=conn) is False
+    assert notify.sink_health(conn)["count"] == 1
+    state["ok"] = True
+    assert notify.emit("batch", "그 뒤 간 것", prio=5, conn=conn) is True
+    assert notify.sink_health(conn) is None
+    assert [r["sent"] for r in _rows(conn)] == [0, 1]
+    for html in _pages(conn):
+        assert "sinkband" not in html
+
+
+def test_banner_counts_only_failures_after_the_last_success(monkeypatch, conn):
+    """성공 뒤에 다시 실패하면 그 뒤의 실패만 센다 — 지금 안 나가는 것이 띠의 뜻이다."""
+    state = {"ok": False}
+    _sinks(monkeypatch, {"a": lambda n: state["ok"]})
+    notify.emit("batch", "옛 실패", prio=5, conn=conn)
+    state["ok"] = True
+    notify.emit("batch", "성공", prio=5, conn=conn)
+    state["ok"] = False
+    notify.emit("batch", "새 실패 1", prio=5, conn=conn)
+    notify.emit("batch", "새 실패 2", prio=5, conn=conn)
+    assert notify.sink_health(conn)["count"] == 2
+
+
+def test_banner_is_one_line_chip_that_unfolds_the_reason(monkeypatch, conn):
+    """띠는 한 줄 칩이다(이슈 #2378) — 사유와 고칠 자리 링크는 펼친 안에 있다."""
+    html = ui.sink_banner({"why": "send_failed", "count": 1, "first": "등록 안 된 발송처: ntfy"})
+    summary = html.split("<summary>", 1)[1].split("</summary>", 1)[0]
+    assert "알림 1건 발송 실패" in summary
+    assert "등록 안 된 발송처" not in summary and "알림 설정 보기" not in summary
+    assert html.startswith('<details class="sinkband"') and "등록 안 된 발송처: ntfy" in html
 
 
 def test_no_banner_when_healthy(monkeypatch, conn):
@@ -196,7 +233,7 @@ def test_reason_key_is_not_seen_by_sinks(monkeypatch, conn):
     seen = []
     _sinks(monkeypatch, {"a": lambda n: False, "b": lambda n: seen.append(set(n)) or False})
     notify.emit("batch", "키", prio=5, conn=conn)
-    assert seen == [{"kind", "title", "body", "url", "prio", "tags"}]
+    assert seen == [{"kind", "title", "body", "url", "prio", "tags", "seq"}]
 
 
 # ── 화면 조각 ─────────────────────────────────────────────────────────────────
@@ -296,7 +333,7 @@ def _notification_plans(conn, fn):
 
 
 def test_sink_health_reads_only_the_window_through_at_index(monkeypatch, conn):
-    """정상(실패 0)이면 질의 하나, 실패가 있으면 사유를 한 번 더 — 둘 다 idx_noti_at 로 창만 읽는다."""
+    """정상(실패 0)이면 질의 하나, 실패가 있으면 마지막 성공과 사유를 더 — 모두 idx_noti_at 로 창만 읽는다."""
     _sinks(monkeypatch, {"a": lambda n: True})
     plans = _notification_plans(conn, lambda: notify.sink_health(conn))
     assert len(plans) == 1
@@ -304,6 +341,7 @@ def test_sink_health_reads_only_the_window_through_at_index(monkeypatch, conn):
     notify.emit("batch", "못 간 것", prio=5, conn=conn)
     _sinks(monkeypatch, {"a": lambda n: True})
     plans = _notification_plans(conn, lambda: notify.sink_health(conn))
-    assert len(plans) == 2
+    # 세기 · 마지막 성공 찾기(회복한 실패 거르기, 이슈 #2378) · 사유
+    assert len(plans) == 3
     for q, plan in plans:
         assert "idx_noti_at" in plan and "SCAN notification" not in plan, (q, plan)

@@ -217,7 +217,7 @@ def test_flow_page_has_no_meta_refresh_and_carries_flow_js(monkeypatch):
     h = fv.render_page("TOK")
     assert 'http-equiv="refresh"' not in h
     assert f"<script>{ui.FLOW_JS}</script>" in h
-    assert 'data-frag="/merge/strip"' in h and fv.DETAIL_SLOT in h
+    assert 'data-frag="/merge/strip"' not in h and fv.DETAIL_SLOT in h      # 머지 띠는 이슈 화면에서 뺐다(이슈 #2344)
 
 
 # ── 머지 띠(태스크 8) ──────────────────────────────────────────────────────

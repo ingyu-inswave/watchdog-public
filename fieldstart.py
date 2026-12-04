@@ -285,7 +285,7 @@ def handle_form(form):
     back = (f'<p class="meta"><a href="{ui.addr(f"/issues/{int(obj["issue"])}")}">이슈 #{int(obj["issue"])} 열기</a>'
             " — 이슈는 남아 있다.</p>" if obj.get("issue") else "")
     if obj.get("maybe"):
-        why = (f"세션 {obj.get('bg') or '(id 모름)'} 이 떠 있을 수도 있다 — /sessions 에서 확인해라. "
+        why = (f"세션 {obj.get('bg') or '(id 모름)'} 이 떠 있을 수도 있다 — /sessions?view=rounds 에서 확인해라. "
                "기록이 없어 다시 누르면 중복 세션이 뜬다")
     elif code == 409:
         why = "거절 사유를 풀고 다시 눌러라 — 같은 이슈에 띄운다"
@@ -328,9 +328,3 @@ def render_page(token, *, today=None):
             + ui.tip("기술지원 이슈를 만들고 조사만 세션을 띄운 뒤 살려 둠을 켠다")
             + f'>{ui.icon("support_agent")} 기술지원 시작</button></div></form></div>')
     return ui.page("기술지원 시작", body, active="/issues")
-
-
-def head_link():
-    """`/issues` 머리(보기 칩 아래)의 「기술지원 시작」 링크 단추."""
-    return (f'<div class="btns end"><a class="btn sm ghost" href="{ui.addr(PATH)}"'
-            + ui.tip("외근 기술지원 이슈를 만들고 세션을 띄운다") + f'>{ui.icon("support_agent")} 기술지원 시작</a></div>')

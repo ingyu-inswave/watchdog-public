@@ -20,6 +20,10 @@ CUE = "chevron_right"
 # 행이 판을 연다는 표식(접근성) — 판(`aside#rp-panel`, web/rowpanel.js 가 짓는다)을 가리키고, 열린 행은 스크립트가 true 로 바꾼다.
 # `role="button"` 은 두지 않는다 — 행 안에 링크(메일 제목·`#N`)가 살아 있어 단추 안 링크(겹친 누름 요소)가 된다
 ARIA = ' aria-controls="rp-panel" aria-expanded="false"'
+# 행 표식(이슈 #2349) — `attrs` 로 붙인다. FULL: 폰 상세 시트를 92% 로 연다(결정 판). KEEP: 판이 열린 동안 조각이 다시 끼워져도
+# 판 DOM(고른 값)을 지키고, 행이 사라지면 닫지 않고 「이미 답했다」를 띄운다(web/rowpanel.js `resync`)
+FULL = " data-rp-full"
+KEEP = " data-rp-keep"
 
 
 def primary(html):
@@ -43,6 +47,15 @@ def row(*, key, icon, title_html, tail_html, acts_html, info_html="", cls="", at
     return (f'<div class="rp-row rp-2{(" " + cls) if cls else ""}" data-nav-item data-key="{ui.esc(key)}"{attrs}{ARIA}>'
             f'<span class="rp-ic" aria-hidden="true">{ic}</span>'
             f'<div class="rp-txt"><div class="rp-t">{title_html}</div><div class="rp-tail">{tail_html}</div></div>'
+            f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span>{acts_html}{info(info_html)}</div>')
+
+
+def row1(*, key, icon_html, title_html, side_html="", acts_html="", info_html="", cls="", attrs=""):
+    """한 줄 행 하나(이슈 #2349, 폰 48px · 데스크톱 40px) — 머리 아이콘 · 제목 한 줄 · 오른쪽 꼬리(시각 등) · 끝 화살표.
+    꼬리는 `.rp-tail` 이라 판·시트가 두 줄 행과 같게 읽는다. 행 안 보이는 단추·폼은 0 이다. HTML 인자는 이미 이스케이프된 것."""
+    return (f'<div class="rp-row rp-1{(" " + cls) if cls else ""}" data-nav-item data-key="{ui.esc(key)}"{attrs}{ARIA}>'
+            f'<span class="rp-ic" aria-hidden="true">{icon_html}</span>'
+            f'<div class="rp-t">{title_html}</div><span class="rp-tail">{side_html}</span>'
             f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span>{acts_html}{info(info_html)}</div>')
 
 

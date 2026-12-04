@@ -205,7 +205,8 @@ def _notify_text(event, head, sub_row, kw):
     if kw.get("why"):
         parts.append(f"사유: {kw['why']}")
     if kw.get("failed"):
-        parts.append("; ".join(f"{name}: {detail}" for name, detail in kw["failed"]))
+        each = _NOTIFY_BODY_MAX // (2 * len(kw["failed"]))   # 작업마다 꼬리를 남긴다 — 실패 이유는 출력 끝(이슈 #2379)
+        parts.append("; ".join(f"{name}: {repo_jobs.brief(detail, each)}" for name, detail in kw["failed"]))
     if kw.get("work"):
         parts.append(f"일 #{kw['work']}")
     if event == "landed" and sub_row is not None and sub_row["landed_sha"]:
@@ -1164,7 +1165,8 @@ def record_after(conn, row, state, result):
         failed.append(("merge_after", _reason(state, result)))
     else:
         for r in result.get("ran") or []:
-            key, ok, detail = str(r.get("key") or ""), bool(r.get("ok")), str(r.get("detail") or "")[:300]
+            # 이력 칸도 꼬리를 남겨 줄인다 — 실패 이유는 출력 끝에 선다(이슈 #2379)
+            key, ok, detail = str(r.get("key") or ""), bool(r.get("ok")), repo_jobs.brief(r.get("detail"), 300)
             if key in jobs:
                 tracker.batch_mark_run(conn, jobs[key]["id"], None, "", ok, detail)
             if not ok:
@@ -1188,7 +1190,7 @@ def record_after(conn, row, state, result):
     for iid in issues:
         for name, detail in failed:
             try:
-                tracker.add_log(conn, iid, f"[머지 훅 실패] {name} — {detail}"[:300])
+                tracker.add_log(conn, iid, repo_jobs.fail_line(name, detail))
             except Exception:                                   # noqa: BLE001 — 로그 실패가 알림을 막으면 안 된다
                 pass
     _notify(conn, "after_failed", subs[-1] if subs else None, repo=repo, failed=failed, issues=issues)

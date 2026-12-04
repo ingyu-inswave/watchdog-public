@@ -131,11 +131,16 @@ def list_back(*, state=None, tag=None, q=None, kind=None, project=None,
               "expand": "1" if expand else "", "merge": "1" if merge else "",
               "owner": owner, "req": "1" if req_only else "",
               "chrome": "" if chrome else "0"}
-    qs = urllib.parse.urlencode({k: v for k, v in params.items() if v},
-                                quote_via=urllib.parse.quote)
-    # 필터가 하나도 없으면 `view=list` 를 싣는다(이슈 #1082) — 맨 `/issues` 는 이제 작업 흐름이라, 옛 목록에서
-    # 한 행동이 흐름으로 튀지 않게 목록 보기로 돌아온다.
-    return "/issues?" + (qs or "view=list")
+    return _list_href(params, quote_via=urllib.parse.quote)
+
+
+def _list_href(params, **enc):
+    """상태별 목록 주소 — 빈 값은 뺀다. 남은 쿼리가 없거나 거르기 글 `q` 하나뿐이면 `view=list` 를 앞에 싣는다: 맨
+    `/issues`(이슈 #1082)와 `/issues?q=`(이슈 #2344)는 차례별이라, 상태별에서 한 행동·칩이 차례별로 튀지 않게 한다."""
+    kept = {k: v for k, v in params.items() if v}
+    if set(kept) <= {"q"}:
+        kept = {"view": "list", **kept}
+    return "/issues?" + urllib.parse.urlencode(kept, **enc)
 
 
 def detail_loc(iid, back, edit=False):
@@ -374,7 +379,7 @@ def _tag_summary(text):
     return next((" ".join(ln.split()) for ln in text.splitlines() if ln.strip()), "")
 
 
-def quick_form(token, back, fold=False, outline=False):
+def quick_form(token, back, fold=False, outline=False, placeholder="할 일 한 줄 — 나머지는 나중에"):
     """한 줄 빠른등록 — 폰에서 마찰을 없애는 게 목적이라 필드는 제목 하나뿐.
 
     `!high`·`#태그` 같은 인라인 문법은 두지 않는다. 마찰을 줄이려고 만든 자리에
@@ -387,7 +392,8 @@ def quick_form(token, back, fold=False, outline=False):
     폰 첫 화면에서 이 카드(137px)가 목록을 y=541 아래로 밀었다. 서버는 폭을
     모르므로 **닫힌 채** 내고, 바로 뒤의 한 줄 스크립트가 데스크톱(701px+)에서만
     연다(CSS 는 `open` 을 못 세운다) — JS 가 없으면 어디서나 접힌 채 summary
-    가 탭 타깃이다. 홈은 종전대로 펼친 카드(fold=False).
+    가 탭 타깃이다. 홈은 종전대로 펼친 카드(fold=False). `placeholder` 는 입력 칸 안내 글(지금 화면은 「할 일 한 줄 담기」,
+    이슈 #2349 판단 62).
 
     폭만 보면 **가로로 든 폰**(844×390, 손가락)도 데스크톱이라 펼친 폼이 보이는
     높이의 절반을 먹고 목록이 0행이었다(#760 G2-12). 그래서 높이 600+ 또는
@@ -407,8 +413,7 @@ def quick_form(token, back, fold=False, outline=False):
     # 「다듬어 담기」「클로드에게」 가 3줄이었다): 폰은 「담기」 전폭 + 둘 한 줄.
     return (head + f'<form action="{ui.base()}/issues/new" method="post">'
             f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
-            '<input type="text" name="title" '
-            'placeholder="할 일 한 줄 — 나머지는 나중에" autocomplete="off">'
+            f'<input type="text" name="title" placeholder="{ui.esc(placeholder)}" autocomplete="off">'
             # outline: 지금 화면은 「담기」를 테두리 단추로(이슈 #1327 결정 11 — 「지금」 쪽 채운 단추는 빈 상태 하나뿐)
             + f'<div class="btns qbtns"><button type="submit" class="btn{" ghost" if outline else ""}"'
             + ui.tip("제목만으로 이슈를 만든다 — 나머지 항목은 나중에 채운다")
@@ -546,7 +551,7 @@ def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
 
 
 def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
-               sections=None, drag_only=False, blockers=None, dcounts=None,
+               sections=None, blockers=None, dcounts=None,
                decisions=None, proposed=None, idle=None, fold_after=None,
                coord_of=None):
     """목록 한 덩어리. 각 행에 한 탭 완료/되돌리기 버튼.
@@ -557,8 +562,8 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
     컨테이너로 삼아 그 안 data-rid 전체를 rank 1..N 으로 제출하는 계약이라,
     카드를 나누는 순간 두 번째 구획의 rank 가 부분 목록으로 어긋난다. 구획
     소제목은 곧 **드롭 구획**이다(이슈 #138) — data-sect 가 상태 전이의 목표를
-    말한다. 완료만 이 컨테이너 밖 접이 카드고(#70 1항), 그 카드는 drag_only 로
-    그려 rank 컨테이너가 아닌 채 드래그만 오간다.
+    말한다. 완료만 이 컨테이너 밖 「완료」 줄이다(이슈 #2344 판단 35 — 완료 행은
+    싣지 않고 만든 순 「끝남」으로 넘긴다). 그 줄은 놓는 자리일 뿐 rank 컨테이너가 아니다.
 
     `/`(triage)와 `/issues` 둘 다 이 함수로 행을 그린다. 부류 뱃지·요청자·약속일·
     정체 표식은 전부 `r.get(...)`로 읽는다 — 옛 호출자(하드코딩 테스트 등)가 이
@@ -607,12 +612,6 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
     조정자가 맡아서, 「클로드」는 09:00 큐로 판정을 건너뛰게 하고 「안 함」은 조각을 사건 없이 닫는다
     (`handle_row_verdict` 도 따로 막는다). 미전달(None)이면 조각을 못 알아봐 종전과 바이트 동일 — 조정 이슈만
     자기 태그로 안다.
-
-    drag_only=True 는 **완료 접이 카드 전용**(이슈 #138): 손잡이와 data-sid 는
-    붙이되 data-reorder 는 안 단다. 거기서 **끌어내는** 길이 없으면 네 구획
-    왕복이 반쪽이 된다. 이 컨테이너는 제출되는 ids 에 안 들어가므로 완료 카드
-    안에서만 움직인 드래그는 서버로 아무것도 안 보낸다(그 경우 화면이 낡지
-    않게 ui.REORDER_JS 가 새로고침한다).
 
     **data-rid 와 data-sid 는 다르다**: rid 는 rank 가 사는 자리(접힌 사슬은
     시작 이슈), sid 는 이 행이 화면에서 말하는 이슈 자신 — 상태 전이 대상이라
@@ -846,14 +845,15 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 항상 같은 이슈를 말한다(구성으로 보장되는 불변식, 옛 M2 가드는 표시
         # 행이 root 로 고정이던 시절의 방어라 지금은 죽은 코드다).
         drag = rid = ""
-        if reorder or drag_only:
+        if reorder:
             drag = f'<span class="drag-h">{ui.icon("drag_indicator")}</span>'
             # **완료 행엔 data-rid 를 안 붙인다** — rid 가 곧 rank 제출 목록
             # (`ids`)의 원소라, 붙이면 완료 이슈가 순번을 받는다. 그러면 재열림
             # 때 낡은 손순서로 랭크 블록 한가운데 부활한다(tracker.update 의
             # 리뷰 I1 이 막으려던 바로 그것). 손잡이와 data-sid 는 준다:
-            # 완료 카드에서 **끌어내는** 길과, 고정 구획에 선 완료 행(#70 8항)을
-            # 다시 옮기는 길이 없으면 드래그가 막다른 골목을 만든다. 끌려 나온
+            # 고정 구획에 선 완료 행(#70 8항)을 다시 옮기는 길이 없으면 드래그가
+            # 막다른 골목을 만든다(완료 접이 카드는 「완료」 줄로 접혀 그 행이
+            # 이제 없다 — 이슈 #2344 판단 35). 끌려 나온
             # 행은 미랭크 블록에 착지한다 — 재열림 이슈의 종전 계약 그대로다.
             rid = f' data-sid="{r["id"]}"'
             if r["state"] != "done":
@@ -863,7 +863,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         pin_mark = (f'{ui.icon("push_pin", fill=True)} '
                     if r.get("_pinned") or r.get("pinned") else "")
         # 펼친 보기(tree_annotate 통과분)의 깊이 — 들여쓰기 클래스 d1..d4.
-        # 부모가 바로 위 행이 아니면(완료 카드·다른 구획으로 빠짐) 브레드크럼
+        # 부모가 바로 위 행이 아니면(완료라 「완료」 줄로 빠짐·다른 구획) 브레드크럼
         # 으로 부모를 알린다 — 들여쓰기만으론 누구 밑인지 모른다.
         # `_tree_path` 가 펼침 주석의 표식 — 접힌 행은 chain_of 가 붙인
         # `_depth` 를 갖지만 들여쓰기 대상이 아니다(1행=사슬 전체).
@@ -990,7 +990,12 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         detail = " ".join(x for x in (words, tags, pills) if x)
         # data-key — 포커스 복원 열쇠(#1077, web/scroll_keep.js `_focusKeep`). 제출로 다시 그려진
         # 목록에서 같은 이슈 행에 포커스가 돌아온다.
-        out += (f'<div class="row{dcls}{fcls}" data-key="issue-{r["id"]}"{rid}>{drag}<div class="row-main">'
+        # data-ids·data-title — 거르기 칸이 서버 몸통 조각이 오기 전에 화면에서 곧바로 거를 재료(이슈 #2344). 접힌 사슬은
+        # 굵은 시작점과 └ 표시 이슈 둘 다 싣는다(둘 다 행에 보인다)
+        fids = " ".join(dict.fromkeys(str(x) for x in (r["id"], r.get("_root_id")) if x))
+        ftitle = " ".join(dict.fromkeys(t for t in (r.get("title") or "", r.get("_root_title") or "") if t))
+        out += (f'<div class="row{dcls}{fcls}" data-key="issue-{r["id"]}" data-ids="{fids}" data-title="{ui.esc(ftitle)}"{rid}>'
+                f'{drag}<div class="row-main">'
                 f'<div class="row-name">{pin_mark}'
                 f'<a href="{ui.base()}/issues/{name_id}">#{name_id} {name_title}</a>{name_pill}'
                 f'</div>{tree_line}{crumb}'
@@ -998,7 +1003,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
                 f'{toggle}{menu}{verdict_cell}</div>')
     attrs = f' data-reorder="1" data-token="{ui.esc(token)}"' if reorder else ""
     # 행 메뉴 JS 는 컨테이너마다 실리지만 window._rowmenu 가드로 리스너는 한
-    # 번만 선다(한 화면에 rows 가 여러 개 — 완료 접이 카드 등).
+    # 번만 선다(행 목록을 그리는 곳마다 실려 한 화면에 여러 번 실릴 수 있다).
     js = f"<script>{ui.ROWMENU_JS}</script>" if not merge else ""
     return f'<div class="rows"{attrs}>{out}</div>{js}'
 
@@ -1038,10 +1043,9 @@ def _archive_options():
 
 
 def _chip(label, params, on):
-    # 모든 칸이 비면 `view=list` 를 싣는다(이슈 #1082) — 맨 `/issues` 는 작업 흐름이라 「전체」·보관함 끄기·병합 모드
-    # 끄기·후속 펼치기 끄기가 옛 목록에서 흐름으로 튄다(`list_back` 과 같은 규칙)
-    qs = urllib.parse.urlencode({k: v for k, v in params.items() if v})
-    href = "/issues?" + (qs or "view=list")
+    # 모든 칸이 비거나 `q` 하나뿐이면 `view=list` 를 싣는다(이슈 #1082·#2344) — 맨 `/issues`·`/issues?q=` 는 차례별이라
+    # 「전체」·보관함 끄기·병합 모드 끄기·후속 펼치기 끄기가 상태별에서 차례별로 튄다(`list_back` 과 같은 규칙)
+    href = _list_href(params)
     return (f'<a class="chip{" on" if on else ""}" href="{ui.addr(ui.esc(href))}">'
             f'{ui.esc(label)}</a>')
 
@@ -1155,25 +1159,6 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
             f'<div class="chips">{fold}</div></details>')
 
 
-def _search_form(state, tag, q, kind, project=None, owner=None, req_only=False):
-    """`.searchbar` 는 /ai 검색이 쓰는 기존 클래스 — 같은 모양으로 맞춘다."""
-    return (f'<form action="{ui.base()}/issues" method="get" class="searchbar">'
-            f'<input type="hidden" name="state" value="{ui.esc(state or "")}">'
-            f'<input type="hidden" name="tag" value="{ui.esc(tag or "")}">'
-            f'<input type="hidden" name="kind" value="{ui.esc(kind or "")}">'
-            f'<input type="hidden" name="project" '
-            f'value="{ui.esc(project or "")}">'
-            f'<input type="hidden" name="owner" '
-            f'value="{ui.esc(owner or "")}">'
-            # 「요건」 거르기(이슈 #1556) — 켜졌을 때만 싣는다(빈 `req=` 는 주소만 늘린다)
-            + (ui.hidden("req", "1") if req_only else "") +
-            f'<input type="text" name="q" value="{ui.esc(q or "")}" '
-            f'placeholder="제목·본문 검색 — #번호는 바로 간다">'
-            '<button type="submit" class="btn sm"'
-            + ui.tip("이 목록 안에서 제목·본문을 거른다 — 화면을 가로지르는 검색은 위 돋보기")
-            + '>찾기</button></form>')
-
-
 # 한 이슈에 여러 세션이 붙어 있으면 이 순서로 하나만 보여 준다 — 사람이 볼
 # 것은 "지금 내 차례인가"라, 돌고 있는 것보다 **막혀 있는 것**이 먼저다.
 # 앞에 있는 값이 이긴다(대표 선택은 `min(..., key=index)`).
@@ -1202,7 +1187,11 @@ def _live_by_issue(conn, agents):
 def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                        project=None, added=None, agents=None, agents_error="",
                        expand=False, merge=False, owner=None, archived=False,
-                       req_only=False):
+                       req_only=False, frag=False):
+    """`GET /issues?…`(상태별 보기). 머리(알림 띠·도구줄·빠른등록) 아래 목록 몸통(`[data-pane=ilist]` — 칩·번호 후보 카드·
+    미결 카드·「완료」 줄)이다. `frag` 면 그 몸통 하나만 돌려준다 — 도구줄 거르기 칸이 치는 대로 받아 갈아 끼우는 조각
+    (`GET /issues?…&frag=rows`, 이슈 #2344 r1 점검 문항 15). 칩·행 폼이 `q` 를 싣고 있어 몸통째 간다."""
+    q = (q or "").strip() or None
     conn = tracker.connect()
     try:
         # 알림 경고 띠(이슈 #1108) — 연 연결로 한 번 잰다. 실패는 띠만 접는다(sink_health 가 삼킨다).
@@ -1285,6 +1274,15 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         chips = _filter_chips(conn, state, tag, q, kind, project, expand,
                               merge, owner, archived, req_only)
         live = _live_by_issue(conn, agents)
+        # 「완료」 줄의 수 — 누르면 서는 만든 순 「끝남」의 수다(`made_count(state="done")`, 거르기 글만 건다). 링크가 실어 가지
+        # 못하는 거르기(태그·종류·프로젝트·담당·요건·보관함)가 서 있으면 두 수가 갈라지므로 수를 내지 않는다. 상태 거르기가
+        # 서 있으면 줄이 없다. 못 세면 수 없이 줄만 선다.
+        done_n = None
+        if not (state or tag or kind or project or owner or req_only or archived):
+            try:
+                done_n = tracker.made_count(conn, q or "", state="done")
+            except sqlite3.Error:
+                done_n = None
     finally:
         conn.close()
     # 드래그는 필터 없는 기본 화면에서만 연다 — 일부만 보이는 목록을 재정렬해
@@ -1308,7 +1306,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
             # 우선순위·마감 기준이라 "방금 닫은 게 어디 갔지"가 됐다.
             live_rows = sorted(rows, key=_done_key, reverse=True)
     else:
-        # 완료 별도 목록(이슈 #70 1항) — 미결 카드와 완료 접이 카드로 가른다.
+        # 완료 별도 목록(이슈 #70 1항) — 미결 카드와 「완료」 줄로 가른다(판단 35).
         # PIN(8항)은 상태 무관 최상위: 핀 행은 완료여도 미결 카드 맨 위에 선다.
         done_rows = [r for r in rows
                      if (r.get("_rep_state") or r["state"]) == "done"
@@ -1320,7 +1318,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 이고(리스트 내포는 안정), 핀은 상태 무관 최상위 계약(#70 8항)을
         # '고정' 구획으로 잇는다. 빈 구획은 소제목째 생략(_project_checks 와
         # 같은 논거). 구획을 카드로 쪼개지 않는 이유는 issue_rows docstring.
-        # 적용 범위는 이 else 분기 전부 — 즉 완료 접이(#70 1항)와 같은
+        # 적용 범위는 이 else 분기 전부 — 즉 「완료」 줄(#70 1항)과 같은
         # "state 없는 모든 보기"(태그·검색·프로젝트·펼침·병합 포함)다.
         # '필터 없는 기본 화면만'으로 좁히면 같은 미결 카드가 화면마다 다른
         # 꼴이 된다(독립 리뷰 Important — 의도 확정, 테스트로 고정).
@@ -1352,17 +1350,20 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     back = list_back(state=state, tag=tag, q=q, kind=kind, project=project,
                      expand=expand, merge=merge, owner=owner, chrome=ui.chrome_on(),
                      req_only=req_only)
-    import flow_view   # 보기 칩(spec 1113 §4.6) — 목록 화면에서만 쓰는 가벼운 지연 import
-    import fieldstart  # 「기술지원 시작」 단추(이슈 #2022) — fieldstart 가 이 모듈을 싣는다
-    body = (band + flow_view.view_chips(flow_view.LIST_HREF) + fieldstart.head_link()
-            + quick_form(token, back, fold=True))
+    import flow_view   # 도구줄(이슈 #2344) — 목록 화면에서만 쓰는 가벼운 지연 import
+    import newissue    # 새 이슈 판(이슈 #2344 판 3) — newissue 가 이 모듈을 싣는다
+    # 접힌 빠른등록(`quick_form(fold=True)`, 이슈 #240 E3-14)은 걷었다 — 새 이슈 판이 대신한다(대응표: 빠른등록 → 새 이슈 판).
+    # 옛 `/issues?view=list#new` 는 이 쪽 위에 판이 선다(`#new` 를 `newissue.js` 가 읽는다, r1 점검 문항 27)
+    top = (band + flow_view.toolbar("list", q or "")
+            + newissue.block(token, back))
     if agents_error:
         # 표식이 없는 화면과 '도는 세션이 없는' 화면은 폰에서 같은 그림이다 —
         # 구분할 단서를 화면에 둬야 '아무것도 안 돌고 있네'로 읽고 이미 돌고
         # 있는 이슈에 세션을 또 띄우는 일이 안 생긴다(리뷰 I2).
-        body += ui.alert("세션 상태를 못 물어봤다", agents_error,
+        top += ui.alert("세션 상태를 못 물어봤다", agents_error,
                          "표식이 없는 것이 '도는 세션 없음'이 아니다")
-    body += chips + _search_form(state, tag, q, kind, project, owner, req_only)
+    # 검색 폼(「찾기」 단추)은 도구줄 거르기 칸이 대신한다(판단 34) — 치는 대로 이 몸통을 다시 받는다
+    body = chips
     if q:
         # 번호 후보 카드(이슈 #835) — 카드 하나 때문에 목록이 죽으면 안 된다.
         try:
@@ -1385,9 +1386,10 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                          " — 상세 화면 제안 카드에서 확정/거절한다")
                  + f'>{ui.icon("send")} 클로드 위임 제안 받기</button></div>'
                    '</form></div>')
-    # 드래그가 켜져 있고 완료 행이 있으면 미결 카드가 비어도 그린다 — 구획
-    # 소제목만 남은 빈 카드가 완료 행을 되돌릴 착지 지점이다(이슈 #138).
-    if live_rows or (can_reorder and done_rows):
+    # 미결이 비면 빈 문구 카드다 — 예전엔 드래그가 켜져 있으면 구획 소제목만 남은
+    # 빈 카드를 그려 완료 행을 끌어 되돌릴 착지로 썼는데(이슈 #138), 완료 행은 이제
+    # 「완료」 줄로 접혀 끌 행이 없다(이슈 #2344 판단 35).
+    if live_rows:
         rows_html = issue_rows(live_rows, token, back,
                                reorder=can_reorder, live=live, merge=merge,
                                sections=sections, blockers=blockers,
@@ -1416,12 +1418,13 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 빈 문구는 **무엇이 비었는지** 말한다(#760 G2-22) — 한 문구로 보관함·
         # 필터·검색·빈 DB 를 다 덮으면, 열린 이슈가 65건인데 빈 보관함이 「아직
         # 이슈가 없다」로 읽혔다. 걸러서 빈 것엔 푸는 길을, 빈 DB 엔 바로 위
-        # 빠른등록을 가리킨다. 완료만 걸렸으면 아래 완료 접이가 그 건을 보여
-        # 주므로 「미결」이 없다고 말한다(안 그러면 화면이 두 말을 한다).
+        # 빠른등록을 가리킨다. 완료만 걸렸으면 아래 「완료」 줄이 그 건을 가리키
+        # 므로 「미결」이 없다고 말한다(안 그러면 화면이 두 말을 한다).
         # 머리 한 줄(ui.empty) + 안내 줄 — 한 문장에 몰면 폰에서 글자 하나가
         # 둘째 줄로 떨어진다.
-        done_note = (f"완료 {len(done_rows)}건은 아래 접이에 있다"
-                     if done_rows else "")
+        done_note = ("" if not done_rows else
+                     f"완료 {done_n:,}건은 아래 「완료」 줄에서 만든 순으로 본다" if done_n is not None
+                     else "완료는 아래 「완료」 줄에서 만든 순으로 본다")
         if archived:
             head, note = ("보관 중인 이슈가 없다",
                           "목록 행 ⋯ 메뉴의 「보관」으로 미룬 이슈가 여기 모인다")
@@ -1453,25 +1456,36 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         body += (f'<div class="card">{ui.empty(head)}'
                  f'<p class="meta" style="text-align:center">{note}</p></div>')
     if done_rows or (can_reorder and live_rows):
-        # 완료는 접이 카드(이슈 #70 1항) — 목록에 섞여 있으면 미결이 묻히고,
-        # 아예 숨기면 "그거 처리했었나"를 확인할 길이 없다. 최근 완료가 위다.
-        # 드래그가 켜져 있으면 완료가 0건이어도 카드를 낸다(이슈 #138) — 이
-        # 카드가 '완료' 구획 자체라, 없으면 첫 건을 드래그로 닫을 수 없다.
-        # `data-drop="done"` 이 ui.REORDER_JS 가 보는 표식이고, 접혀 있어도
-        # 드래그가 그 위로 오면 스스로 펼친다.
-        drop_attr = ' data-drop="done"' if can_reorder else ""
-        body += (f'<details class="card"{drop_attr}><summary>'
-                 f'{ui.icon("check_circle")} 완료 '
-                 f'{ui.pill("idle", str(len(done_rows)))}</summary>'
-                 + issue_rows(done_rows, token, back, live=live,
-                              drag_only=can_reorder, blockers=blockers,
-                              dcounts=dcounts, decisions=decisions,
-                              proposed=proposed, idle=idle, coord_of=coord_of)
-                 + '</details>')
+        # 완료는 줄 하나(이슈 #2344 판단 35) — 접이 카드(이슈 #70 1항)는 2천 행을
+        # 한 덩이로 펼쳐 「마냥 스크롤」이 됐다. 끝난 이슈는 만든 순 「끝남」이
+        # 만든 날 머리·거르기·날짜로 가기와 함께 보여 준다(같은 일을 두 곳에서
+        # 하지 않는다). 수는 링크가 닿는 만든 순 「끝남」의 수(`done_n`)고, 링크가
+        # 못 싣는 거르기가 서 있으면 수 없이 낱말만 낸다. 링크는 거르기 글만
+        # 싣는다(`data-keepq` — 치는 동안 issuefind.js 가 고친다).
+        # 드래그가 켜져 있으면 완료가 0건이어도 줄을 낸다(이슈 #138) — 이 줄이
+        # '완료' 구획 자체라, 없으면 첫 건을 드래그로 닫을 수 없다.
+        # `data-drop="done"` 이 ui.REORDER_JS 가 보는 표식이고, 끄는 행은 줄
+        # 안의 빈 `.rows` 로 옮겨 그 자리에 선다(놓으면 닫고 새로 그린다).
+        drop = ' data-drop="done"' if can_reorder else ""
+        made = "/issues?view=made&state=done" + (f"&q={urllib.parse.quote(q, safe='')}" if q else "")
+        body += (f'<div class="card iss-done"{drop}><a href="{ui.esc(ui.addr(made))}" data-keepq>'
+                 f'{ui.icon("format_list_bulleted")}<span>완료'
+                 + (f' <b>{done_n:,}</b>' if done_n is not None else "")
+                 + ' — 만든 순 「끝남」에서 만든 날로 묶어 본다</span></a>'
+                 + ('<div class="rows"></div>' if can_reorder else "") + '</div>')
+    # 뿌리 표지 둘 — `data-q` 는 이 몸통이 어느 글로 걸렀는지, `data-drag` 는 끌기 목록인지(거르기 칸이 끌기 목록은 갈아
+    # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「본문까지 찾기」)은 맨 앞에 서고
+    # 0건 줄은 서버 몫이 빈 카드라 숨긴 채 둔다 — 화면 거르기가 0건일 때만 스크립트가 켠다
+    dq = (f' data-q="{ui.esc(q)}"' if q else "") + (" data-drag" if can_reorder else "")
+    body = f'<div class="iss-list" data-pane="ilist"{dq}>{flow_view.guide(q or "")}{body}</div>'
+    if frag:
+        return body
+    body = top + body + f"<script>{ui.ISSUEFIND_JS}</script>"
     if added:
         # 빠른등록 302 의 ?added=<id> — today.render_today_page 와 같은 피드백.
         body += ui.toast(f"#{added} 담김 — 보기", f"/issues/{added}")
-    # 자동 갱신 없음 — 빠른등록·검색 입력이 날아가면 안 된다(ui.page 주석의 규칙).
+    # 자동 갱신 없음 — 빠른등록·거르기 입력이 날아가면 안 된다(ui.page 주석의 규칙). 거르기 칸이 받는 몸통 조각은 갱신이
+    # 아니라 사람이 친 글의 결과다.
     return ui.page("이슈", body, active="/issues",
                    subtitle="열 때마다 수집 · 자동 갱신 없음(입력 보호)")
 
@@ -1724,8 +1738,14 @@ _SPAWN_RULE = (
     + _DISPOSE_RULE +
     '- 되돌리기 어려운 것이거나 관제소가 위임 처분을 거절하면 처분을 관제소 결정으로 물어라 — '
     '리포트 「당신이 할 일」이나 대화로만 묻지 마라. '
-    '이어서 처리하는 두 보기를 앞에 둔다(등록만 해 두면 아무도 띄우지 않아 묻힌다): '
-    '`"[결정 필요] [판 밖 등록] <발견 요지> — <배경: 어디서 봤고 왜 이 판 밖인가> — 1) 이 판에서 이어서 고친다 — <이 판에 더해지는 것> 2) 후속 이슈로 등록하고 이 판 머지 뒤 바로 띄운다 — <무엇이 언제 뜬다> 3) 후속 이슈로 등록만 해 둔다 — 사람이 띄워야 뜬다 4) 기록만 남긴다 — <무엇이 묻힌다> · 기본값(답 없으면): 2 · <이유>"`\n'
+    '이어서 처리하는 두 보기를 앞에 둔다(등록만 해 두면 아무도 띄우지 않아 묻힌다). 사람이 크기와 필요를 가늠하게 '
+    '수치 칸을 함께 준다 — 빠지면 관제소가 받지 않는다: '
+    '`{wd_bin}/issue-ask <이슈> --register --title "<발견 요지>" --bg "<어디서 봤나, 한 문장>" --bg "<왜 이 판 밖인가>" '
+    '--size <S|M|L> --spots <고칠 자리 수> --impact "<안 하면 무엇이 얼마나 자주 생기나>" --basis <실측|추정> '
+    '--evidence "<센 자리>" --opt "이 판에서 이어서 고친다 => <이 판에 더해지는 것>" '
+    '--opt "후속 이슈로 등록하고 이 판 머지 뒤 바로 띄운다 => <무엇이 언제 뜬다>" '
+    '--opt "후속 이슈로 등록만 해 둔다 => 사람이 띄워야 뜬다" --opt "기록만 남긴다 => <무엇이 묻힌다>" '
+    '--pick 2 --why "<이유>"` — 제목 머리에 `[판 밖 등록]` 이 붙는다.\n'
     '  「이 판에서 이어서 고친다」는 머지 큐에 등록하기 전에만 낸다(등록한 브랜치에는 더 얹지 못한다). '
     '기본값은 앞의 두 보기 중에서 고른다 — 「등록만」·「기록만」을 기본값으로 두면 답이 없을 때 그 발견이 묻힌다.\n'
     + _REGISTER_HANDLING)
@@ -1740,7 +1760,8 @@ _SPAWN_LEDGER_LINE = '- 같은 설계서·계획서의 판이면 같은 트랙�
 _SPAWN_FORBID = (
     '- 이 세션은 판 밖 발사로 떴다 — `--now` 는 쓰지 마라(서버가 발사를 거절하고 등록만 남긴다).\n'
     + _DISPOSE_RULE +
-    '- 되돌리기 어려운 것이거나 위임 처분이 거절되면 처분을 관제소 결정(`[결정 필요] [판 밖 등록] …`)으로 물어라. 보기는 '
+    '- 되돌리기 어려운 것이거나 위임 처분이 거절되면 처분을 관제소 결정(`[판 밖 등록]` 결정, `{wd_bin}/issue-ask <이슈> --register …` — '
+    '수치 칸 `--size`·`--spots`·`--impact`·`--basis` 를 함께 준다)으로 물어라. 보기는 '
     '「이 판에서 이어서 고친다」·「후속 이슈로 등록하고 이 판 머지 뒤 바로 띄운다」·「후속 이슈로 등록만 해 둔다」·'
     '「기록만 남긴다」다. 기본값을 「머지 뒤 바로 띄운다」로 두지 마라 — 답 없이 흐르면 판 밖 발사가 사람 없이 이어진다.\n'
     + _REGISTER_HANDLING)
@@ -1783,12 +1804,16 @@ def _decision_ask(bin_, iid):
     `decisions.BOUNDARY_WORDS` 와 같아야 한다 — 서버가 제목으로만 가르고, 기본값으로 진행하는 세션을 막지는 못한다.
     예시 줄이 서버 검사를 통과하는지 `test_decision_lint` 가 잰다. `[기본값 적용]` 박제는 207건/60일 쓰이는 지시라 남긴다."""
     return ('\n## 사람에게 물을 때\n'
-            '- 결정 하나에 한 줄이다 — '
+            '- 결정 하나는 칸마다 따로 올린다 — '
+            f'`{bin_}/issue-ask {iid} --title "<무엇을 정하나>" --bg "<왜 지금 묻나, 한 문장>" [--bg "<다음 문장>" …]'
+            ' --opt "<보기> => <고르면 생기는 일>" --opt "<보기> => <고르면 생기는 일>" --pick <권하는 번호> --why "<이유>"'
+            ' [--wait] [--note "<사람에게 알릴 말>" …]`. 배경은 줄마다 한 문장이고 결정 카드에 줄마다 선다. 칸이 어긋나면'
+            ' 올리지 않고 고칠 칸을 찍는다 — 고쳐서 같은 명령으로 다시 불러라. 칸 안내는 `issue-ask --help` 다.\n'
+            '- 꼴의 정본은 `watchdog:session-report` ⑤ 다. 물음 여럿을 한 결정에 묶지 마라 — 예외는 spec·plan 승인 묶음 한 건이고,'
+            ' 묶음만 `issue-log` 로 한 줄을 직접 쓴다. 한 줄로 직접 쓸 때 꼴: '
             f'`{bin_}/issue-log {iid} "[결정 필요] <제목> — <배경: 왜 지금 묻나> — 1) <보기> — <고르면 생기는 일> 2) <보기> — <고르면 생기는 일> (권장, <이유>) · 기본값(답 없으면): <번호 · 이유 | 없음 — 기다린다>"`\n'
-            '- 꼴(다섯 칸·기본값·묶음 결정)의 정본은 `watchdog:session-report` ⑤ 다. 물음 여럿을 한 줄에 묶지 마라'
-            '(예외는 spec·plan 승인 묶음 한 건). 칸이 빠지면 관제소가 받지 않고 고칠 말을 돌려준다 — 고쳐서 같은 명령으로 다시 올려라.\n'
-            '- 화면 눈 승인·되돌리기 어려운 외부 영향 실행 승인은 숫자 기본값 대신 `기본값(답 없으면): 없음 — 기다린다` 로 적어라'
-            '(숫자 기본값은 기한 뒤 자동 적용된다). 권하는 보기 끝의 `(권장, <이유>)` 는 그래도 단다.\n'
+            '- 화면 눈 승인·되돌리기 어려운 외부 영향 실행 승인은 `--wait` 로 올려라 — 숫자 기본값 없이 사람 답을 기다리고'
+            ' 권하는 보기 끝에 `(권장, <이유>)` 가 붙는다(숫자 기본값은 기한 뒤 자동 적용된다).\n'
             '- 합격선·원칙·규칙 예외를 정하는 경계 결정은 제목에 그 낱말(합격선·원칙·규칙·예외)을 넣고, '
             '답이 없으면 기본값으로 진행하지 말고 사람 답을 기다려라(`--session-default` 는 거절된다).\n'
             '- 답이 없어 기본값으로 진행했으면 그 자리에서 '
@@ -3995,10 +4020,11 @@ def _composer(token, row, back, talk_line=""):
            f'<form action="{ui.base()}/issues/{iid}/log" method="post">'
            + ui.hidden("token", token) + ui.hidden("back", back)
            + '<textarea name="text" rows="3" '
-             'placeholder="댓글·결정 — 여러 줄 가능" autocomplete="off"></textarea>'
+             'placeholder="댓글·결정 — 여러 줄 가능" autocomplete="off" data-wd-compose></textarea>'
            + '<div class="btns"><button type="submit" class="btn wide"'
            + ui.tip("댓글·결정을 남긴다 — 발사되는 세션의 프롬프트에 처리 지침으로 실린다")
-           + '>기록</button></div></form>', "log")
+           + '>기록</button></div>'
+           + ui.compose_hint("기록") + '</form>', "log")   # `r` 이 가는 칸 셋 가운데 하나(#2345 판단 24·25)
     tabs = (log, ("후속 등록", _followup_form(token, row), "follow"))
     return talk_line + composer_tabs(f"ctab{iid}", tabs)
 
@@ -4065,7 +4091,7 @@ def launched_toast(sessions, launched):
 
 def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
-                        rq=""):
+                        rq="", upfail=False):
     """back: 이 상세를 연 화면(`?back=`) — 폼의 복귀 경로다(이슈 #36 소소).
     /roadmap 에서 들어와 [다음으로]를 눌렀는데 /issues 로 떨어지면, 방금 본
     타임라인이 어떻게 바뀌었는지 확인할 자리를 잃는다. 허용 목록은
@@ -4554,8 +4580,13 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 빈 카드 셋(첨부 0 · 채팅 0 · 선행 없음)은 한 줄로 모은다(이슈 #802) — 한 장씩
     # 폰 약 330px 를 먹었다. 펼치면 원래 카드가 폼째 그대로 나온다. 하나라도 차
     # 있으면 그 카드는 제자리에 선다.
+    if upfail:
+        # 새 이슈 판의 JS 없는 길에서 첨부가 실패했다(이슈 #2344 판 3, 문항 7 끝) — 302 `?upfail=1#files` 로 와 첨부 카드 위에
+        # 「올리지 못한 파일 n개 — …」 알림을 세운다. 사람이 다시 올릴 자리가 이 카드라 빈 카드 묶음으로 접지 않는다.
+        import newissue          # 늦은 import — newissue 가 이 모듈을 싣는다
+        file_card = f'<div id="files">{newissue.upfail_alert(log_entries)}{file_card}</div>'
     empties = []
-    if not files:
+    if not files and not upfail:
         empties.append(("첨부 0", file_card))
         file_card = ""
     chat_card = ""
@@ -4676,59 +4707,14 @@ def handle_create(form):
     정한다: 묶인 세션이면 그 이슈의 요건을 잇고, 묶이지 않은 세션이 `issue-new` 로 오면 `--req` 를 요구하며 거절한다
     (아무것도 안 만든다). `new` 면 새 이슈가 요건이 된다. `requester`·`recipient` 는 그대로 칸에 싣는다."""
     back = safe_back(_f(form, "back"))
-    to_claude = _f(form, "to_claude") == "1"
-    parent_raw = _f(form, "parent").strip()
-    if parent_raw and _f(form, "now") == "1":
+    if _f(form, "parent").strip() and _f(form, "now") == "1":
         return _create_refused(PARENT_NOW_REASON)
     try:
         conn = tracker.connect()
         try:
-            parent = None
-            if parent_raw:
-                parent, why = _create_parent(conn, parent_raw)
-                if why:
-                    return _create_refused(why, "부모 번호를 확인해라")
-            # 요건 줄(이슈 #1556) — 어느 요건에 달지. 묶이지 않은 세션의 `issue-new` 는 여기서 거절한다.
-            kind, detail, sid = tracker.src_planted()
-            req_arg = _f(form, "req").strip()
-            now = _f(form, "now") == "1"
-            req_id, inherit, why = requirement.resolve_new(
-                conn, sid=sid, cli=(kind, detail) == ("cli", "issue-new"), parent_id=parent,
-                req_arg=req_arg, now=now)
+            iid, why, hint = create_core(conn, form)
             if why:
-                return _create_refused(why)
-            # 저장소 태그(이슈 #2005) — 부모·묶인 이슈의 `repo:` 를 잇고, 못 정한 세션의 `issue-new` 는 거절한다.
-            # `--now`·`--req` 도 건너뛰지 않는다. 폼이 태그를 안 실으면 등록 기본 태그 위에 붙인다.
-            d = defaults.load(conn, "issue")
-            tags, why = repos.resolve_new_repo(
-                conn, sid=sid, cli=(kind, detail) == ("cli", "issue-new"), parent_id=parent,
-                tags=_f(form, "tags") or d["issue.tags"])
-            if why:
-                return _create_refused(why)
-            iid = tracker.recent_by_title(conn, _f(form, "title"))
-            if iid is None:
-                # 출처(이슈 #619 A2) — `bin/issue-new` 가 헤더로 심어 둔 `cli`
-                # 는 덮지 않는다. 이 라우트 하나를 브라우저 폼과 CLI 가 나눠
-                # 쓰므로, 묻지 않고 `web` 을 심으면 CLI 가 폼으로 둔갑한다.
-                src = (None if tracker.src_kind_now() == "cli"
-                       else ("web", "빠른등록 폼"))
-                iid = tracker.create(conn, _f(form, "title"),
-                                     body=_f(form, "body"),
-                                     tags=tags,
-                                     prio=d["issue.prio"], kind=d["issue.kind"],
-                                     channel=d["issue.channel"],
-                                     size=(_f(form, "size")
-                                           or d["issue.size"] or None),
-                                     owner=("claude" if to_claude
-                                            else d["issue.owner"]),
-                                     parent_id=parent, src=src,
-                                     is_req=(req_arg == "new" and not now), req_id=req_id,
-                                     inherit_req=inherit, requester=_f(form, "requester").strip(),
-                                     recipient=_f(form, "recipient").strip())
-            elif to_claude:
-                row = tracker.get(conn, iid)
-                if row is not None and row["owner"] == "":
-                    tracker.update(conn, iid, owner="claude")
+                return _create_refused(why, hint)
             if iid and _f(form, "refine") == "1":
                 row = tracker.get(conn, iid)
                 if row is not None:
@@ -4743,8 +4729,66 @@ def handle_create(form):
     return 200, "", back
 
 
+def create_core(conn, form, *, src_detail="빠른등록 폼"):
+    """`handle_create` 의 담기 알맹이 → (iid, 거절 사유, 귀띔). 사유가 있으면 아무것도 안 만들었다(iid None).
+
+    다듬어 담기(`refine`)의 재해석 발사는 여기서 하지 않는다 — 부르는 쪽 몫이다. 새 이슈 판의 한 번 길
+    (`newissue.handle_post`, 이슈 #2344 판 3)은 첨부를 다 올린 **뒤에** 띄워야 그 세션 프롬프트에 첨부 줄이 실린다
+    (r1 점검 문항 23). `parent`+`now` 거절은 `handle_create` 가 연결 앞에서 먼저 잰다(새 이슈 판은 두 칸을 싣지 않는다).
+    `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다."""
+    to_claude = _f(form, "to_claude") == "1"
+    parent_raw = _f(form, "parent").strip()
+    parent = None
+    if parent_raw:
+        parent, why = _create_parent(conn, parent_raw)
+        if why:
+            return None, why, "부모 번호를 확인해라"
+    # 요건 줄(이슈 #1556) — 어느 요건에 달지. 묶이지 않은 세션의 `issue-new` 는 여기서 거절한다.
+    kind, detail, sid = tracker.src_planted()
+    req_arg = _f(form, "req").strip()
+    now = _f(form, "now") == "1"
+    req_id, inherit, why = requirement.resolve_new(
+        conn, sid=sid, cli=(kind, detail) == ("cli", "issue-new"), parent_id=parent,
+        req_arg=req_arg, now=now)
+    if why:
+        return None, why, ""
+    # 저장소 태그(이슈 #2005) — 부모·묶인 이슈의 `repo:` 를 잇고, 못 정한 세션의 `issue-new` 는 거절한다.
+    # `--now`·`--req` 도 건너뛰지 않는다. 폼이 태그를 안 실으면 등록 기본 태그 위에 붙인다.
+    d = defaults.load(conn, "issue")
+    tags, why = repos.resolve_new_repo(
+        conn, sid=sid, cli=(kind, detail) == ("cli", "issue-new"), parent_id=parent,
+        tags=_f(form, "tags") or d["issue.tags"])
+    if why:
+        return None, why, ""
+    iid = tracker.recent_by_title(conn, _f(form, "title"))
+    if iid is None:
+        # 출처(이슈 #619 A2) — `bin/issue-new` 가 헤더로 심어 둔 `cli`
+        # 는 덮지 않는다. 이 라우트 하나를 브라우저 폼과 CLI 가 나눠
+        # 쓰므로, 묻지 않고 `web` 을 심으면 CLI 가 폼으로 둔갑한다.
+        src = (None if tracker.src_kind_now() == "cli"
+               else ("web", src_detail))
+        iid = tracker.create(conn, _f(form, "title"),
+                             body=_f(form, "body"),
+                             tags=tags,
+                             prio=d["issue.prio"], kind=d["issue.kind"],
+                             channel=d["issue.channel"],
+                             size=(_f(form, "size")
+                                   or d["issue.size"] or None),
+                             owner=("claude" if to_claude
+                                    else d["issue.owner"]),
+                             parent_id=parent, src=src,
+                             is_req=(req_arg == "new" and not now), req_id=req_id,
+                             inherit_req=inherit, requester=_f(form, "requester").strip(),
+                             recipient=_f(form, "recipient").strip())
+    elif to_claude:
+        row = tracker.get(conn, iid)
+        if row is not None and row["owner"] == "":
+            tracker.update(conn, iid, owner="claude")
+    return iid, "", ""
+
+
 # 드래그 착지 구획(이슈 #138) — 허용목록이 라우팅의 첫 관문이다(#124 durable).
-# 화면의 `.sect[data-sect]` 키 셋 + 완료 카드 하나. 밖의 값은 400 이다.
+# 화면의 `.sect[data-sect]` 키 셋 + 「완료」 줄(`[data-drop=done]`) 하나. 밖의 값은 400 이다.
 DRAG_BUCKETS = ("pin", "doing", "wait", "done")
 
 
@@ -6179,7 +6223,10 @@ def reinterpret_prompt(row):
     은 어느 갈래로도 409 라 대체 이슈를 못 만들고, 만들었더라도 닫힘·머지 사건이
     조정자에게 안 닿는다. 대체는 조정 이슈 로그의 발견 줄(`[조각 #N 발견]`)로 넘기고
     조정자가 새 조각으로 띄운다. 일반 이슈의 2단계는 `--replace` 로 새 번호를 딴다(이슈 #1799 — `--outside` 면
-    대체 이슈가 판 밖 표식을 받아 원 이슈의 다음 판·결정 이월에서 빠진다)."""
+    대체 이슈가 판 밖 표식을 받아 원 이슈의 다음 판·결정 이월에서 빠진다).
+
+    첨부가 있으면 결정 로그 앞에 첨부 절(`_files_block`, 내려받기 명령)이 선다 — 새 이슈 판에서 파일과 함께 「다듬어
+    담기」한 이슈(이슈 #2344 판 3, r1 점검 문항 23)는 첨부가 곧 이슈의 말이다. 첨부 없는 이슈는 종전 글 그대로다."""
     bin_ = "{wd_bin}"  # 발사문 — 실행기가 채운다(이슈 #1153)
     iid = row["id"]
     P = prompt_pieces.protect               # 사람 글(제목·태그·본문·로그) — 이슈 #1153
@@ -6195,7 +6242,7 @@ issues, no mail.
 
 Current issue #{iid} 「{title}」 (태그: {tags}):
 {body}
-{P(_logs_block(iid))}
+{P(_files_block(iid) + _logs_block(iid))}
 Issue URL: {url}
 
 Steps:
@@ -8860,7 +8907,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                             user=prev_user)
     except sqlite3.Error:
         return (f"launched · {bg_id} ({why} — 기록은 실패, "
-                "/sessions 에서 확인해라. 재발사는 중복 세션을 만든다)")
+                "/sessions?view=rounds 에서 확인해라. 재발사는 중복 세션을 만든다)")
     _log_preset_launch(conn, new_id, ptail)
     if lease_kind and caller:
         # 새 세대가 떴으니 옛 세대(caller)가 멎을 때까지 그 이슈의 다른 시작·깨움을
@@ -10425,7 +10472,7 @@ def _launch_core(conn, iid, row, opts, prompt):
         return LaunchResult("fail", bg=bg_id, code=500, maybe=True,
                             reason=f"세션 {bg_id} 은 떴는데 기록하지 못했다 — {_one_line(detail)}",
                             html=ui.alert("세션은 떴는데 기록하지 못했다", detail,
-                                          "세션 목록(/sessions)에서 확인해라 — 재발사는 중복 세션을 만든다"))
+                                          "세션 목록(/sessions?view=rounds)에서 확인해라 — 재발사는 중복 세션을 만든다"))
     return LaunchResult("ok", bg=bg_id)
 
 
@@ -10532,6 +10579,96 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
         return 200, _launch_loc(iid, back, launched=res.bg), res
     _log_launch_fail(conn, iid, res.reason, res.maybe)
     return res.code, _launch_loc(iid, back, anchor=True), res
+
+
+class NewLaunch(NamedTuple):
+    """`launch_new` 의 답 — `launched` 떴나(팀 모드에서 실행기에 넣었으면 참), `loc` 은 사람이 갈 자리(떴으면 대화 면
+    `/issues/<N>/talk`, 아니면 그 이슈 머리 줄 — `look=` 을 싣는다), `why` 는 띄우지 않은 까닭 한 줄, `bg` 는 뜬 세션 id8."""
+    launched: bool
+    loc: str
+    why: str = ""
+    bg: str = ""
+
+
+def talk_loc(iid):
+    """대화 면 주소(#2245) — 새 이슈 판 「담고 세션 시작」이 뜨면 가는 자리(판단 24)."""
+    return f"/issues/{int(iid)}/talk"
+
+
+def _look_why(look):
+    """한 번 누름이 돌려보낸 까닭(`look=`) → 판 바닥 한 줄. 머리 줄 글(`next_view.LOOK_TEXT`)을 쓰되, 경고(`pf`)는 판에
+    「아래 경고」가 없어 말을 바꾼다."""
+    if look == "pf":
+        return "띄우기 전 경고(닿지 않는 자원·선행 미완)가 섰다 — 이슈 머리 줄에서 보고 띄운다"
+    try:
+        import next_view            # 늦은 import — next_view 가 이 모듈을 import 한다
+        return next_view.LOOK_TEXT.get(look, "띄우지 않았다")
+    except Exception:               # noqa: BLE001 — 문구 하나가 답을 막으면 안 된다
+        return "띄우지 않았다"
+
+
+def launch_opts_default(conn):
+    """설정 `launch.*`(`/settings`) 저장값 → `_launch_core` 의 `opts`·방향(mode) — 새 이슈에는 앞 회차가 없어 이 값이 그대로
+    쓰인다(이슈 #2344 판단 25, r1 점검 문항 26). 권한 확인 생략·폰 알림은 설정이 「1」이면 켠다(사람 발사 폼은 설정이 초기
+    체크만 정하지만, 새 이슈 판에는 고르는 칸이 없어 설정값이 곧 고른 값이다). 권한 모드(plan 등)가 서면 생략은 끈다 —
+    `handle_session_launch` 와 같은 상호 배타. 목록 밖 값은 `handle_session_launch` 와 같은 자리로 떨어진다."""
+    d = defaults.load(conn, "launch")
+    model = d["launch.model"] if d["launch.model"] in SESSION_MODELS else "opus"
+    effort = d["launch.effort"] if d["launch.effort"] in SESSION_EFFORTS else "-"
+    perm_mode = d["launch.perm_mode"] if d["launch.perm_mode"] in claude_run.PERM_MODES else ""
+    mode = d["launch.mode"] if d["launch.mode"] in SESSION_MODES else "do"
+    if perm_mode == "plan" and mode == "do":
+        mode = "design"             # handle_session_launch 와 같은 끌어올림(이슈 #660)
+    return {"model": model, "effort": effort, "ctx_max": parse_ctx(d["launch.ctx_max"], default=d["launch.ctx_max"]),
+            "notify": 1 if d["launch.notify"] else 0,
+            "skip_perms": 0 if perm_mode else (1 if d["launch.skip_perms"] else 0),
+            "perm_mode": perm_mode, "mode": mode}
+
+
+def launch_new(conn, iid, *, back="/issues"):
+    """새 이슈 판의 띄우기 알맹이(이슈 #2344 판 3, 판단 24·25) → `NewLaunch`.
+
+    옵션은 설정 `launch.*`(`launch_opts_default`), 발사문은 `session_prompt(row, mode)` — 첫 말은 이슈 본문이라 첨부 줄과
+    함께 실린다. 가드·경고·실패 로그는 이슈 상세 머리 줄의 한 번 누름(`_quick_launch`)을 그대로 탄다: 산 세션·인계 잠금
+    등은 띄우지 않고 머리 줄 주소(`look=`)와 까닭을 돌려주고, 띄우다 실패하면 `[띄우기 실패]` 로그가 남는다. 성공이면 대화
+    면으로 간다(「들어온 길이 면을 정한다」, #2245 결정 3)."""
+    row = tracker.get(conn, iid)
+    if row is None:
+        return NewLaunch(False, "/issues", "없는 이슈다")
+    opts = launch_opts_default(conn)
+    _code, loc, res = _quick_launch(conn, iid, row, opts, session_prompt(row, opts["mode"]), back=back)
+    if res is not None and res.kind == "ok":
+        return NewLaunch(True, talk_loc(iid), "", res.bg)
+    if res is not None:
+        return NewLaunch(False, loc, res.reason or "띄우지 못했다")
+    look = (urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query).get("look") or [""])[0]
+    return NewLaunch(False, loc, _look_why(look))
+
+
+def handle_session_json(iid, form):
+    """POST /issues/<id>/session 에 `fmt=json` — 새 이슈 판의 「파일 빼고 세션 시작」·「다시 올리기」 뒤 띄우기(r1 점검
+    문항 7) → (code, 답 사전 `{ok, issue, launched, talk, loc, why}`). 옵션 칸을 읽지 않고 `launch_new` 를 탄다 — 판에는 옵션
+    고르기가 없다(판단 25). 조각·옮기는 중·조정 이슈·등록만 판처럼 이슈 상세의 사람 발사가 따로 다루는 이슈는 띄우지 않고
+    상세로 보낸다(판은 막 만든 이슈에만 이 길을 부른다)."""
+    back = safe_back(_f(form, "back"))
+    out = {"ok": False, "issue": int(iid), "launched": False, "talk": "", "loc": detail_loc(iid, back), "why": ""}
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.get(conn, iid)
+            if row is None:
+                return 404, {**out, "why": "없는 이슈다"}
+            if (row.get("kind") == "idea" or coord.is_coord(row) or _migrate_hold_line(row)
+                    or _held_session_refusal(iid, row) is not None):
+                return 409, {**out, "why": "이 이슈는 상세에서 띄운다"}
+            got = launch_new(conn, iid, back=back)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, {**out, "why": f"저장소 오류 — {str(e) or e.__class__.__name__}"}
+    if got.launched:
+        return 200, {**out, "ok": True, "launched": True, "talk": got.loc, "loc": got.loc}
+    return 409, {**out, "loc": got.loc, "why": got.why}
 
 
 def handle_session_launch(iid, form, preflight_origin=None):

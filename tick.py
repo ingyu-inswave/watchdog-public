@@ -5,9 +5,9 @@
 `check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
-tick(등록 순) ③ 핵심 여섯 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
-(`check_agents`) → 조용시간 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기. 여섯은 하나씩
-가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+tick(등록 순) ③ 핵심 일곱 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
+(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 조용시간 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각
+감시 → 조정 사건 찌르기. 일곱은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
 배달된다.
 
 timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
@@ -32,8 +32,9 @@ import tracker  # noqa: E402
 
 PERIOD_SEC = 300
 TICKS = []      # [(이름, fn)] — 등록 순
-# tick 프로세스가 싣는 화면 밖 자리 — 일, 발송처(알림), 동작 목록(인프라 tick 이 복구 티어를 읽는다).
-HEADLESS = ("ticks", "sinks", "ops")
+# tick 프로세스가 싣는 화면 밖 자리 — 일, 발송처(알림), 동작 목록(인프라 tick 이 복구 티어를 읽는다), 알림 해소
+# 판정(거두기 쓸기 `retract.sweep` 이 이 프로세스에서 돈다, 이슈 #2355).
+HEADLESS = ("ticks", "sinks", "ops", "resolvers")
 
 
 def check(pairs):
@@ -350,6 +351,18 @@ def main(now=None):
         print(f"[watch] 자체 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     import dispatch
     check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets)
+    # 해소된 폰 알림 거두기(이슈 #2354, retract.sweep) — `check_agents` 가 상태 맵을 이번 회차 값으로 갈아 쓴 뒤라야
+    # 세션 막힘 판정이 최신이다. 실패가 감시기를 죽이면 안 된다.
+    try:
+        import retract
+        conn = tracker.connect()
+        try:
+            for line in retract.sweep(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 알림 거두기 실패: {e}", file=sys.stderr)
     # 조용시간 해제 digest — 억제분이 있었을 때만 한 건. 이어서 낮 통지 묶음(칸마다 한 건, 쌓인 게 있을 때만).
     # 앞의 실패가 뒤를 삼키지 않게 따로 가둔다.
     try:

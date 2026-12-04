@@ -22,9 +22,10 @@
 }
 
 /* ── 내 몫 개수(결정 31·37·38) — 펼친 레일·드로어 줄은 이름 뒤 오른쪽 끝, 하단 탭·접힌 레일은 아이콘 오른쪽 위에
-   `--surface` 2px 고리로 아이콘과 뗀다. g 배지는 개수 뒤 4px(결정 22·38). */
+   `--surface` 2px 고리로 아이콘과 뗀다. 레일 글자 「g i」 는 개수 뒤 4px(결정 22·38) — #2345 판단 3 이 글자를 늘
+   보이게 바꿔 이 두 규칙도 `body.hk-g` 를 뗐다(안 떼면 늘 선 글자와 개수가 margin-left:auto 를 나눠 개수가 줄 가운데로 간다). */
 :is(html.team,html.mine) a.ditem .mcnt{margin-left:auto;font-variant-numeric:tabular-nums}
-:is(html.team,html.mine) body.hk-g a.ditem:has(.mcnt)[data-hk]::after{margin-left:4px}
+:is(html.team,html.mine) a.ditem:has(.mcnt)[data-hk]::after{margin-left:4px}
 :is(html.team,html.mine) nav .mcnt{position:absolute;top:2px;left:calc(50% + 4px);padding:0 4px;min-width:16px;
   line-height:16px;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px var(--surface)}
 
@@ -67,7 +68,7 @@
   :is(html.team,html.mine).navfold a.ditem{position:relative}
   :is(html.team,html.mine).navfold a.ditem .mcnt{position:absolute;top:1px;left:calc(50% + 4px);margin:0;padding:0 4px;
     min-width:16px;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--surface)}
-  :is(html.team,html.mine).navfold body.hk-g a.ditem:has(.mcnt)[data-hk]::after{display:none}
+  :is(html.team,html.mine).navfold a.ditem:has(.mcnt)[data-hk]::after{display:none}
 }
 @media (min-width:1180px) and (pointer:fine){
   :is(html.team,html.mine) .dtools{padding:4px 8px;font-size:13.5px}
@@ -84,9 +85,10 @@
   :is(html.team,html.mine) nav .nmenu{-webkit-user-drag:none;user-select:none;-webkit-user-select:none}
 }
 
-/* `/keys` 의 「도구 모두」(결정 45) — `<details>` 하나. 처음은 닫힘이고 레일의 펼침 기억과 따로다. */
-:is(html.team,html.mine) details.kfold{margin-top:6px;border-top:1px solid var(--border)}
-:is(html.team,html.mine) details.kfold>summary{cursor:pointer;padding:10px 4px;font-weight:650;color:var(--text)}
+/* `/keys` 의 「도구 모두」(결정 45) — `<details>` 하나. 처음은 닫힘이고 레일의 펼침 기억과 따로다. 간격·굵기는 /keys 의 12항
+   (간격 4의 배수·굵기 400/600, 이슈 #2345) 값이다 */
+:is(html.team,html.mine) details.kfold{margin-top:8px;border-top:1px solid var(--border)}
+:is(html.team,html.mine) details.kfold>summary{cursor:pointer;padding:8px 4px;font-weight:600;color:var(--text)}
 
 /* ── 개인 접힌 메뉴의 폰 메뉴 시트(이슈 #1647 판단 28·51·53) — 개인 전용이라 `html.mine` 으로 시작한다(`web/sheet.js`
    `MINE` 갈래가 내는 칸). 바닥(「내 메뉴」 절 + [닫기][내 메뉴 고치기])은 시트(`max-height:78vh` 안에서 구른다)의 아래

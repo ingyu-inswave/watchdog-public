@@ -4,6 +4,7 @@
 모두 조각을 이어 짓는다(`"ATA" "TT…"`, `".".join(...)`). 고객사 이름 견본은 지어낸 이름이다.
 """
 import os
+import re
 import subprocess
 import tarfile
 
@@ -240,6 +241,70 @@ def test_publish_tree_excludes(tmp_path):
     walked = sorted(rel for _p, rel in pubgate.files(str(repo / prefix), pubgate.console_exclude()))
     assert walked == sorted(keep)
     assert "edgesquare" in pubgate.PROJECT_PLUGINS
+
+
+# 시험 파일 자리나 관제소 디렉터리를 가리키는 이름 — 이 이름에서 이은 경로만 「저장소 안 자리」로 센다(`tmp_path / "live"` 는 아니다).
+_ANCHORS = re.compile(r"\b(__file__|WD|HERE|ROOT|TESTS)\b")
+# 발행 트리에서 빠진 자리를 이 모듈이 따져 본다는 표지 — 기존 일곱 곳이 쓰는 꼴(`pytest.skip`·`skipif`·`in_work_checkout`·
+# `os.path.exists`). 모듈 단위의 거친 표지다 — 어느 자리를 막는지까지는 재지 않는다.
+_GUARDS = re.compile(r"\bskip(if)?\b|\bin_work_checkout\b|\bpath\.(exists|isfile|isdir)\(")
+
+
+def _excluded_refs(path):
+    """시험 모듈이 관제소 디렉터리·시험 자리에서 이어 짓는 경로 가운데 `PUBLISH_EXCLUDE` 에 드는 것 → [(줄, 경로)]."""
+    import ast
+    ex = [e.rstrip("/") for e in pubgate.PUBLISH_EXCLUDE]
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in ("join", "Path"):
+            parts = [a.value for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        elif (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and isinstance(n.right, ast.Constant)
+              and isinstance(n.right.value, str)):
+            parts = [n.right.value]
+        else:
+            continue
+        rel = "/".join(p.strip("/") for p in parts if p.strip("/"))
+        if not rel or not _ANCHORS.search(ast.unparse(n)):
+            continue
+        # 시험 자리(`dirname(__file__)`)에서 이었으면 `live/…` 가 관제소 기준 `tests/live/…` 다
+        if any(c == e or c.startswith(e + "/") for c in (rel, "tests/" + rel) for e in ex):
+            out.append((n.lineno, rel))
+    return out
+
+
+def test_tests_reading_unpublished_paths_skip_without_them():
+    """발행 트리에서 빠지는 자리(`PUBLISH_EXCLUDE` — `tests/live/`·`specs/`·`.watchdog/` 등)를 읽는 시험 모듈은 그 자리가
+    없을 때 건너뛰는 표지를 둔다. 머지 게이트는 작업 체크아웃에서 돌아 그 파일이 늘 있고, 수집(`--collect-only`)은 실행
+    때 여는 파일을 못 본다 — 빠뜨리면 공개 레포 발행의 pytest 만 빨개져 머지마다 발행이 실패한다(이슈 #2379:
+    `test_gestures_fixture` 가 `tests/live/gestures_fixture.py` 를 열다 FileNotFoundError, 12-04 19:01·20:19)."""
+    bad = []
+    for p, rel in pubgate.files(WD, pubgate.console_exclude()):
+        name = os.path.basename(rel)
+        if not (name.endswith(".py") and (name.startswith("test_") or name in ("conftest.py", "helpers.py"))):
+            continue
+        refs = _excluded_refs(p)
+        if refs:
+            with open(p, encoding="utf-8") as f:
+                if not _GUARDS.search(f.read()):
+                    bad += [f"{rel}:{ln} → {r}" for ln, r in refs]
+    assert not bad, "발행 트리에 없는 자리를 건너뛰기 표지 없이 읽는다: " + "; ".join(bad)
+
+
+def test_excluded_refs_sees_join_path_and_div(tmp_path):
+    """그물의 눈 — `os.path.join(dirname(__file__), "live", …)`·`Path(__file__).parent / "live"`·`join(WD, "specs", …)` 는
+    잡고, `tmp_path / "live"`(저장소 밖)와 발행되는 자리(`tests/data`)는 잡지 않는다."""
+    f = tmp_path / "test_x.py"
+    f.write_text(
+        "import os, pathlib\n"
+        "A = os.path.join(os.path.dirname(__file__), 'live', 'seed.py')\n"
+        "B = pathlib.Path(__file__).parent / 'live'\n"
+        "C = os.path.join(WD, 'specs', 'a.md')\n"
+        "def t(tmp_path):\n"
+        "    return tmp_path / 'live', os.path.join(os.path.dirname(__file__), 'data', 'x')\n",
+        encoding="utf-8")
+    assert [ln for ln, _r in _excluded_refs(f)] == [2, 3, 4]
 
 
 def test_walk_skips_worktree_dir(tmp_path):

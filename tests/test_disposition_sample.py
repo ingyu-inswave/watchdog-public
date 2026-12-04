@@ -286,6 +286,8 @@ def test_run_sample_uses_setting_and_bundles_one_push(conn):
     assert len(rows) == 3
     assert len(calls) == 1 and calls[0][0] == "decision"
     assert all(r["notified_at"] for r in _sample_rows(conn))
+    # 묶음 알림은 덮은 결정 번호를 판정 근거로 싣는다(이슈 #2355 — 해소된 알림 거두기가 읽는다)
+    assert calls[0][2]["refs"] == {"decisions": [r["id"] for r in rows]}
 
 
 def test_sample_spec_and_catalog(conn):

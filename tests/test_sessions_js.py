@@ -26,7 +26,9 @@ def test_js_is_guarded_and_prefixed():
 def test_css_reduced_motion_and_group_colors():
     css = ui.CSS
     i = css.index("세션 목록(이슈 #1024)")
-    block = css[i:]
+    # 이 절은 파일 끝까지였는데 #2345 키 층 절이 뒤에 붙었다 — 그 절의 색(상태 줄 --warn, 글자 표 --accent)을 세션 목록 색으로 세지 않게 끊는다.
+    j = css.find("/* 키 층(이슈 #2345)", i)
+    block = css[i:j if j > 0 else None]
     assert "prefers-reduced-motion: reduce" in block and ".sl-rm" in block
     assert "height:66px" in block.replace(" ", "")
     # 묶음 색(이슈 #1040 — 파란 띠가 어색했다): 나를 기다림은 호박(--warn), 일하는 중은 초록(--ok),
@@ -204,4 +206,14 @@ def test_refresh_keeps_a_fold_the_person_closed_closed():
       var f = fold([item('a', true)]); f.open = false; root.add(item('x'), f);
       NEXT = new N('frag').add(item('x'), fold([item('a')]));
     """)
-    assert got == {"fold": False, "open": None, "url": "/sessions"}
+    assert got == {"fold": False, "open": None, "url": "/sessions?view=rounds"}
+
+
+def test_refresh_url_keeps_the_rounds_view_so_a_reload_stays_on_the_list():
+    """주소 고쳐 쓰기는 늘 `view=rounds` 를 싣는다 — 맨 `/sessions` 는 개인 모드에서 「대화」 보기라 새로고침이 목록을 바꾼다."""
+    got = _node_refresh(r"""
+      var f = fold([item('a', true)]); f.open = false; root.add(f);
+      NEXT = new N('frag').add(fold([item('a')]));
+    """)
+    assert got["url"] == "/sessions?view=rounds"
+    assert "view=rounds" in ui.SESSIONS_JS and "history.replaceState(null, '', '/sessions' +" in ui.SESSIONS_JS

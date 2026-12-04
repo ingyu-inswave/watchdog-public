@@ -229,7 +229,7 @@
       else if (k === 'retry') this.kick();
       else if (k === 'zero-skip'){ if (this.zeroHref) this.leave(this.zeroHref, e.shiftKey || e.ctrlKey || e.metaKey); }
       else if (k === 'rq'){ this.inp.value = a.getAttribute('data-q'); this.st.q = this.inp.value; this.kick(); this.inp.focus(); }
-      else if (k === 'open' || k === 'newtab' || k === 'copy' || k === 'alt') this.activate(k);
+      else if (k === 'open' || k === 'newtab' || k === 'copy' || k === 'alt' || k === 'talk') this.activate(k);
       return;
     }
     var mb = e.target.closest('[data-mb]');
@@ -467,7 +467,7 @@
   var PATH_HELP = '폴더 이름 앞부분만 쳐도 그 밑 전부 · / 를 섞으면 그 폴더 차례 · 쉼표로 여럿 · ! 로 빼기 · / 로 시작하면 저장소 맨 위부터 · 대소문자 안 가림';
   var PATH_SHEET_HELP = '폴더 이름 앞부분만 쳐도 그 밑 전부 · 쉼표로 여럿 · ! 로 빼기';
   /* 경로 칸에서 검색 칸으로 가며 그 일을 하는 키(D22) — 고른 행 옮기기·종류 바꾸기·열기 */
-  var PATH_PASS = {move: 1, first: 1, last: 1, tab: 1, open: 1, newtab: 1, copy: 1};
+  var PATH_PASS = {move: 1, first: 1, last: 1, tab: 1, open: 1, newtab: 1, copy: 1, talk: 1};
   /* 서버 행은 색인 안에서 걸러져 온다. 0층(이 화면의 동작·L0 이슈·최근 연 것)과 고른 행은 화면에서 생기니
      같은 열쇠로 여기서 뺀다(이슈 #1449 리뷰) */
   P.passes = function(r){
@@ -886,6 +886,7 @@
   P.foot = function(){
     var d = this.flat.length ? S.dest(this.flat[this.st.sel]) : null, keys = '';
     if (d) keys = '<span class="sw-k1"><kbd>Enter</kbd> ' + esc(S.say(d)) + '</span>' + (d.inplace || d.newtab || d.run ? '' : '<span class="sw-k2"><kbd>Shift</kbd>+<kbd>Enter</kbd> 새 탭</span>');
+    if (d && d.alt && d.alt.talk) keys += '<span class="sw-k2"><kbd>Alt</kbd>+<kbd>T</kbd> ' + esc(d.alt.label) + '</span>';
     keys += '<span class="sw-k3"><kbd>Tab</kbd> 종류 바꾸기</span>';
     keys += this.pathFocused ? '<span class="sw-k3"><kbd>Esc</kbd> 검색 칸으로</span>' : '<span class="sw-k3"><kbd>Alt</kbd>+<kbd>K</kbd> 경로</span>';
     this.root.querySelector('.sw-keys').innerHTML = keys;
@@ -1036,7 +1037,8 @@
     h += '<div class="sw-acts"><button class="sw-btn sw-primary" type="button" data-act="open">' + (d.run ? '누르기' : d.inplace ? '하기' : '열기') + (forSheet ? '' : '<kbd>Enter</kbd>') + '</button>' +
       (d.newtab || d.run || !d.href ? '' : '<button class="sw-btn" type="button" data-act="newtab">새 탭' + (forSheet ? '' : '<kbd>Shift+Enter</kbd>') + '</button>') +
       (d.path ? '<button class="sw-btn" type="button" data-act="copy">' + esc(d.copy || '경로 복사') + (forSheet ? '' : '<kbd>Alt+Enter</kbd>') + '</button>' : '') +
-      (d.alt ? '<button class="sw-btn" type="button" data-act="alt">' + esc(d.alt.label) + '</button>' : '') + '</div>';
+      (d.alt && !d.alt.talk ? '<button class="sw-btn" type="button" data-act="alt">' + esc(d.alt.label) + '</button>' : '') +
+      (d.alt && d.alt.talk ? '<button class="sw-btn" type="button" data-act="talk">' + esc(d.alt.label) + (forSheet ? '' : '<kbd>Alt+T</kbd>') + '</button>' : '') + '</div>';
     if (ps) h += placesHTML(r);
     if (r.copies_at && r.copies_at.length)
       h += '<p class="sw-meta">같은 파일의 사본 ' + r.copies_at.length + '곳: ' + r.copies_at.map(function(c){ return esc(c.place + ' ' + c.loc); }).join(', ') + '</p>';
@@ -1124,12 +1126,21 @@
   P.activate = function(how){
     var r = this.flat[this.st.sel], st = this.st;
     if (!r) return;
+    /* 대화 면(판단 81, Alt+T) — 이슈 결과에서만(`S.talkDest`). 그 밖의 결과는 이동 없이 알림만. `d.alt`(「develop 에서 열기」)와 따로 부른다 */
+    var talk = how === 'talk' ? S.talkDest(r) : null;
+    if (how === 'talk' && !talk){ this.toast('대화 면은 이슈 결과에서 연다'); return; }
     if (r._more){ S.expand(this.v, r._more); st.moved = true; this.render(); return; }
     if (r._skip === 'head'){ S.expand(this.v, 'skip'); st.moved = true; this.render(); return; }
     if (r._rq){ this.inp.value = r.title; st.q = r.title; this.kick(); return; }
     if (r._goall){ this.setTab('all'); return; }
     var d = S.dest(r), q = st.q.trim();
     if (q){ recentQ = [q].concat(recentQ.filter(function(x){ return x !== q; })).slice(0, 50); }
+    if (talk){
+      beacon(r, q, st.sel, this.sid, 'open');
+      if (this.mode === 'win') this.close(false);
+      go(app(talk));
+      return;
+    }
     if (how === 'copy'){
       var path = d.path || (location.origin + app(d.href));
       try { navigator.clipboard.writeText(path); } catch (_) {}

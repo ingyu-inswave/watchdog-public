@@ -23,6 +23,7 @@ function boot(o){
     querySelector: function(s){
       if (s === '[data-pane=list]') return W.list;
       if (s === '[data-pane=detail]') return pane;
+      if (o.openFold && s.indexOf('[data-pane=list] details[open]') === 0) return {};   /* 목록 안 접이가 열려 있다 */
       return null;
     },
     getElementById: function(id){ return pane.radios.filter(function(r){ return r.id === id; })[0] || null; },
@@ -32,14 +33,16 @@ function boot(o){
   doc.body = {closest: function(){ return null; }};
   doc.activeElement = doc.body;
   function row(key){
-    var r = {key: key, classList: Cls(), offsetParent: {}, isConnected: true,
+    /* 숨으면(hidden — 화면 거르기) offsetParent 가 null 이고 closest('[hidden]') 이 그 행이다(진짜 브라우저와 같다) */
+    var r = {key: key, hidden: false, classList: Cls(), isConnected: true,
       getAttribute: function(a){ return a === 'data-key' ? key : null; },
       hasAttribute: function(){ return true; },
-      closest: function(){ return r; }};
+      closest: function(s){ return s === '[hidden]' ? (r.hidden ? r : null) : r; }};
+    Object.defineProperty(r, 'offsetParent', {get: function(){ return r.hidden ? null : {}; }});
     return r;
   }
   function makeList(h){
-    var keys = h.replace(/^LIST:/, '').split(','), rows = keys.map(row), l;
+    var keys = h.replace(/^LIST:/, '').split(',').filter(Boolean), rows = keys.map(row), l;
     l = {rows: rows,
       querySelector: function(s){
         if (s === '.sel[data-key]') return rows.filter(function(r){ return r.classList.contains('sel'); })[0] || null;
@@ -76,8 +79,9 @@ function boot(o){
     }};
   Object.defineProperty(pane, 'innerHTML', {get: function(){ return pane.html; }, set: function(h){
     W.swaps++; pane.html = h; pane.unsent = false;
-    var m = /^PANEL:(\d+):(.*)$/.exec(h), id = m[1];
-    pane.radios = []; pane.panes = [];
+    var m = /^PANEL:(\d+):(.*)$/.exec(h), id = m && m[1];
+    pane.radios = []; pane.panes = []; pane.fields = [];
+    if (!m) return;                                     /* 패널 조각이 아닌 글(이슈 없는 세션·빈 고름 안내) */
     m[2].split(',').forEach(function(kind, i){
       var r = {id: 'ptab' + id + '-' + (i + 1), className: 'ctab', owner: pane, _c: i === 0};
       Object.defineProperty(r, 'checked', {get: function(){ return r._c; }, set: function(v){
@@ -99,6 +103,7 @@ function boot(o){
   W.reply = function(c, text){ c.res({ok: true, status: 200, text: function(){ return Promise.resolve(text); }}); };
   W.last = function(re){ return W.calls.filter(function(c){ return re.test(c.url); }).pop(); };
   var win = {addEventListener: function(){}, matchMedia: function(){ return {matches: true, addEventListener: function(){}}; }};
+  W.win = win;
   new Function('window', 'document', 'location', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', SRC)(
     win, doc, {search: '', hash: o.hash || ''}, fetch,
     function(f){ W.timers.push(f); return W.timers.length; }, function(){},
@@ -186,3 +191,94 @@ def test_panel_dirty_check_has_no_session_chat_branch():
     dirty = js[js.index("function dirty(){"):js.index("var stale")]
     assert "#sessionchat" not in dirty and "data-scrolled" not in dirty and ".confirm" not in dirty
     assert "data-unsent" in dirty
+
+
+def test_filter_refresh_is_forced_past_an_open_fold():
+    """거르기 칸의 받기(`window._wfRefresh`)는 목록 안 접이가 열려 있어도 목록을 바꾼다 — 30초 갱신은 그때 건너뛰지만, 거르기가
+    건너뛰면 치는 글이 아무 일도 안 하고 Enter 가 걸러지기 전 목록에서 골랐다(리뷰 Important 2)."""
+    got = _run(r"""
+      var w = boot({openFold: true}), r = {};
+      w.runTimers(); await flush();
+      w.intervals[0](); await flush();
+      r.interval = w.calls.filter(function(c){ return /\/issues\/flow/.test(c.url); }).length;
+      var p = w.win._wfRefresh(); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-9'); await p;
+      r.forced = w.list.rows.map(function(x){ return x.key; });
+      return r;
+    """)
+    assert got == {"interval": 0, "forced": ["issue-9"]}
+
+
+_FOLLOW = r"""
+  async function ready(){
+    var w = boot(); w.runTimers(); await flush();
+    w.reply(w.last(/\/panel$/), 'PANEL:7:send,log'); await flush();
+    return w;
+  }
+  function sel(w){ return w.list.rows.filter(function(x){ return x.classList.contains('sel'); }).map(function(x){ return x.key; }); }
+  function panels(w){ return w.calls.filter(function(c){ return /\/panel$/.test(c.url); }).map(function(c){ return c.url; }); }
+  function nosel(w){ return /data-nosel/.test(w.pane.html) && w.pane.html.indexOf('고른 이슈가 없다 — 거른 목록에서 행을 고르면 여기 선다') >= 0; }
+  async function filtered(w, rows){
+    var p = w.win._wfRefresh(); await flush();
+    w.reply(w.last(/\/issues\/flow$/), rows); await p; await flush();
+  }
+"""
+
+
+def test_filter_that_drops_the_selected_row_moves_selection_and_panel_to_the_first_hit():
+    """키보드 층 판단 36 앞 절(이슈 #2368) — 거르기 칸의 받기가 고른 행(7)을 뺀 목록을 끼우면 고름과 상세 칸이 걸린 첫 행(8)으로
+    간다. 고른 행이 남아 있으면 그대로다(패널을 다시 받지 않는다)."""
+    got = _run(_FOLLOW + r"""
+      var r = {}, w = await ready();
+      await filtered(w, 'LIST:issue-7,issue-9');
+      r.kept = {sel: sel(w), panels: panels(w)};
+      await filtered(w, 'LIST:issue-8,issue-9');
+      r.moved = {sel: sel(w), panels: panels(w)};
+      w.reply(w.last(/\/panel$/), 'PANEL:8:send,log'); await flush();
+      r.html = w.pane.html;
+      return r;
+    """)
+    assert got["kept"] == {"sel": ["issue-7"], "panels": ["/issues/7/panel"]}
+    assert got["moved"] == {"sel": ["issue-8"], "panels": ["/issues/7/panel", "/issues/8/panel"]}
+    assert got["html"] == "PANEL:8:send,log"
+
+
+def test_filter_with_no_hits_leaves_only_the_no_selection_line_in_the_panel():
+    """0건이면 상세 칸에 「고른 이슈가 없다 — 거른 목록에서 행을 고르면 여기 선다」 한 줄만 — 글 칸·결정 답 단추가 없다. 고름도
+    풀려, 거르기를 풀면 걸린 첫 행의 패널이 다시 선다."""
+    got = _run(_FOLLOW + r"""
+      var r = {}, w = await ready();
+      await filtered(w, 'LIST:');
+      r.none = {nosel: nosel(w), fields: w.pane.fields.length, radios: w.pane.radios.length, sel: sel(w), panels: panels(w)};
+      await filtered(w, 'LIST:issue-7,issue-8');
+      r.back = {sel: sel(w), panels: panels(w)};
+      return r;
+    """)
+    assert got["none"] == {"nosel": True, "fields": 0, "radios": 0, "sel": [], "panels": ["/issues/7/panel"]}
+    assert got["back"] == {"sel": ["issue-7"], "panels": ["/issues/7/panel", "/issues/7/panel"]}
+
+
+def test_screen_filter_hiding_the_selected_row_follows_at_once():
+    """화면 거르기(issuefind.js localFilter)가 고른 행을 숨기고 `window._wfFollow` 를 부르면 서버 조각을 기다리지 않고 따라온다 —
+    숨은 행은 걸린 행이 아니다. 모두 숨으면 안내 한 줄."""
+    got = _run(_FOLLOW + r"""
+      var r = {}, w = await ready();
+      w.list.rows[0].hidden = true; w.win._wfFollow(); await flush();
+      r.one = {sel: sel(w), panels: panels(w)};
+      w.list.rows[1].hidden = true; w.win._wfFollow(); await flush();
+      r.none = {nosel: nosel(w), sel: sel(w)};
+      return r;
+    """)
+    assert got["one"] == {"sel": ["issue-8"], "panels": ["/issues/7/panel", "/issues/8/panel"]}
+    assert got["none"] == {"nosel": True, "sel": []}
+
+
+def test_filter_does_not_throw_away_unsent_text_in_the_panel():
+    """패널 작성칸에 안 낸 글이 있으면 거르기가 고른 행을 빼도 패널을 갈지 않는다 — 글을 지우지 않는다(30초 갱신과 같은 지킴)."""
+    got = _run(_FOLLOW + r"""
+      var w = await ready();
+      w.pane.fields[0].value = '쓰는 중';
+      await filtered(w, 'LIST:issue-8');
+      return {panels: panels(w), html: w.pane.html, typed: w.pane.fields[0].value};
+    """)
+    assert got == {"panels": ["/issues/7/panel"], "html": "PANEL:7:send,log", "typed": "쓰는 중"}

@@ -50,18 +50,18 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # #2005 가 판 밖 발사 줄(발사 세션이 뜨는 폴더)을 고쳐 `plain`·`scope`·`next_pan`·`next_wait_merge`·`next_wait_push`·
 # `scope_below`·`auto_next` 를 다시 쟀다 — 옛 줄로 되돌리면 main 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "48cacc79aa6723f7"),
-    "scope": ({"scope": "- 안: x"}, "a19b93c79a5b14a1"),
-    "next_pan": ({"next_pan": 8}, "99c09a68b386c8ad"),
-    "fragment": ({"fragment_of": 900}, "0ad81aebb80c87d4"),
-    "plan": ({"perm_mode": "plan"}, "92e31adada800f1e"),
-    "probe": ({"mode": "probe"}, "13737163a8e9ea7b"),
-    "design": ({"mode": "design"}, "06661ae9b6937133"),
-    "spawned": ({"spawned": True}, "492a271070a4a3b1"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "0ab0fc983147b177"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "15c3cd8df443e1d0"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "c709e284a8a418d4"),
-    "auto_next": ({"auto_next": True}, "48cacc79aa6723f7"),
+    "plain": ({}, "bf3c7dc7bcf6cf2d"),
+    "scope": ({"scope": "- 안: x"}, "0fc9493bcf919134"),
+    "next_pan": ({"next_pan": 8}, "7abed160db5e0a45"),
+    "fragment": ({"fragment_of": 900}, "c3ed9fb968bcbc0b"),
+    "plan": ({"perm_mode": "plan"}, "0b3bde2a98422937"),
+    "probe": ({"mode": "probe"}, "1b965c870908f68c"),
+    "design": ({"mode": "design"}, "30896958e17a4fdd"),
+    "spawned": ({"spawned": True}, "b7c942c6ee3d2ae3"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "19619697029f0d9c"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "258f392036dd73f6"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "9da4a0a737ddb253"),
+    "auto_next": ({"auto_next": True}, "bf3c7dc7bcf6cf2d"),
 }
 
 

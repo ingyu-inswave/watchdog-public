@@ -14,6 +14,7 @@ from email import encoders
 from email.header import Header, decode_header
 import argparse
 import json
+import mimetypes
 import os
 import re
 import shlex
@@ -885,11 +886,17 @@ def build_message(config, to, subject, body, cc=None, attachments=None, html=Non
         else:
             msg.attach(MIMEText(body, "plain", "utf-8"))
         for filepath in (attachments or []):
-            part = MIMEBase("application", "octet-stream")
+            # 형식은 확장자로 — octet-stream 이면 Gmail 이 PNG 를 그림으로 안 보인다
+            ctype, encoding = mimetypes.guess_type(filepath)
+            if ctype is None or encoding is not None:
+                ctype = "application/octet-stream"
+            maintype, subtype = ctype.split("/", 1)
+            part = MIMEBase(maintype, subtype)
             with open(filepath, "rb") as f:
                 part.set_payload(f.read())
             encoders.encode_base64(part)
             filename = os.path.basename(filepath)
+            part.set_param("name", ("utf-8", "", filename))
             part.add_header("Content-Disposition", "attachment", filename=("utf-8", "", filename))
             msg.attach(part)
     else:

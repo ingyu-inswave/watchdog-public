@@ -162,6 +162,34 @@ def detail_of(state, result):
     return f"종료 {rc} — {tail}" if tail else f"종료 {rc}"
 
 
+def brief(detail, limit):
+    """`detail_of` 글을 `limit` 자 안으로. 넘치면 머리(`종료 N`·오류 사유 — 첫 ` — ` 앞)와 출력 꼬리를 남기고 그 사이를
+    `…` 로 줄인다. 명령의 실패 이유(`FAILED …`·`판정 · 빨강 — …`)는 출력 끝에 서는데, 앞에서 자르면 진행 줄만 남고
+    그 줄이 먼저 사라진다(이슈 #2379 — 공개 레포 발행 실패 로그가 「원본 · 버전 · 번호 · 트리」에서 끊겼다)."""
+    s = str(detail or "")
+    if len(s) <= limit:
+        return s
+    if limit <= 0:
+        return ""
+    head, sep, body = s.partition(" — ")
+    if not sep or len(head) + len(sep) > limit // 3:
+        head, sep, body = "", "", s
+    room = limit - len(head) - len(sep) - 1
+    if room <= 0:
+        return s[-limit:]
+    cut = body[-room:]
+    nl = cut.find("\n")
+    if 0 <= nl < len(cut) - 1:          # 줄 중간에서 시작하지 않게 — 마지막 줄 하나가 자리를 넘으면 글자로 자른다
+        cut = cut[nl + 1:]
+    return f"{head}{sep}…{cut}"
+
+
+def fail_line(name, detail, limit=300):
+    """이슈 로그 한 줄 `[머지 훅 실패] <작업> — <꼬리를 남긴 detail>` — `limit` 자 안(`batch`·`team_queue` 공용)."""
+    pre = f"[머지 훅 실패] {name} — "
+    return pre + brief(detail, max(limit - len(pre), 0))
+
+
 def _registry_path(repo):
     """개인 모드의 저장소 경로 — 등록 표 사본(`config.merge_repo`)의 `path`. 없으면 빈 값."""
     import config

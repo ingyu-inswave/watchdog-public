@@ -36,7 +36,7 @@ def _diff_report_refusal():
 
 def test_spawn_rule_teaches_dispose_before_asking():
     t = issues._SPAWN_RULE
-    assert t.index("issue-dispose") < t.index("[결정 필요] [판 밖 등록]")
+    assert t.index("issue-dispose") < t.index("issue-ask <이슈> --register")   # 묻는 길은 issue-ask(#2373)
     for kind in ("이어서", "등록만", "기록만"):
         assert f"issue-dispose <이슈> {kind}" in t
     assert "위임 처분 요약이 하루 한 번" in t             # 등록만·기록만을 묻지 않아도 되는 근거(설계 6.1)
@@ -46,7 +46,7 @@ def test_spawn_rule_teaches_dispose_before_asking():
 def test_spawned_sessions_may_dispose_but_not_now():
     t = issues._SPAWN_FORBID
     assert "issue-dispose" in t and "`--now` 는 쓰지 마라" in t
-    assert t.index("issue-dispose") < t.index("[결정 필요] [판 밖 등록]")
+    assert t.index("issue-dispose") < t.index("issue-ask <이슈> --register")
 
 
 def test_fragment_text_does_not_teach_dispose():

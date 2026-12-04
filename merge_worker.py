@@ -1198,15 +1198,15 @@ def _auto_release(conn, row, summary):
 
 
 def _next_after(conn, held, repo=None):
-    """held 를 건너뛴 다음 approved 1건 — FIFO(가장 낮은 id). `repo` 를 주면 그 저장소 줄 안에서만(이슈 #1538 —
-    보류 행을 건너뛰다 남의 저장소 행을 집으면 줄을 가른 뜻이 샌다).
+    """held 를 건너뛴 다음 approved 1건 — 줄 차례(`tracker.merge_lane_key`, 당긴 행 먼저 그다음 FIFO, 이슈 #2362).
+    `repo` 를 주면 그 저장소 줄 안에서만(이슈 #1538 — 보류 행을 건너뛰다 남의 저장소 행을 집으면 줄을 가른 뜻이 샌다).
 
     `tracker.merge_reqs(conn, state="approved")` 는 `ORDER BY id DESC` 다
     (tracker.py 실측). 그대로 순회하면 가장 높은 id 를 먼저 집어 LIFO 가
-    되어버려 큐 순서가 뒤집힌다 — 여기서 id 오름차순으로 다시 정렬해 FIFO
-    를 지킨다."""
+    되어버려 큐 순서가 뒤집힌다 — 여기서 `merge_req_next` 와 같은 열쇠로 다시
+    정렬한다."""
     for row in sorted(tracker.merge_reqs(conn, state="approved"),
-                      key=lambda r: r["id"]):
+                      key=tracker.merge_lane_key):
         if row["id"] not in held and (repo is None or _repo_key(row) == repo):
             return row
     return None
@@ -4362,7 +4362,11 @@ def _notify(row, title, message, kind="merge_fail", dedup=""):
 
     `notify._dispatch` 가 발송처마다 예외를 삼키고 False 를 돌려주지만,
     여기 문자열 가공이나 원장 쪽이 새 예외를 낼 수 있으니 한 번 더 감싼다 —
-    알림 실패가 `process` 로 새면 이미 끝난 머지가 실패로 오보고된다."""
+    알림 실패가 `process` 로 새면 이미 끝난 머지가 실패로 오보고된다.
+
+    원장 행에는 머지 요청 행 id 를 판정 근거(`refs`, 이슈 #2355)로 싣는다 — 해소된 알림 거두기(`retract`)가 머지 뒤
+    push·배포 실패를 그 요청의 머지 sha 로 잰다. 팀 실행기 모음(`_COLLECT`)은 걸음에 안 싣는다 — 콘솔의 `_replay` 가
+    콘솔 요청 행으로 이 함수를 다시 지나며 같은 값을 싣는다."""
     col = _COLLECT.get()
     if col is not None:
         col.add("notify", title, message, kind, dedup)
@@ -4370,11 +4374,20 @@ def _notify(row, title, message, kind="merge_fail", dedup=""):
     try:
         notify.emit(kind, f'{title}: #{row["issue_id"]} {row["branch"]}',
                     body=message[:NOTIFY_BODY_MAX], url=f"{OPS_SVC_BASE}/merge",
-                    issue_id=row["issue_id"], dedup=dedup,
+                    issue_id=row["issue_id"], dedup=dedup, refs=_req_refs(row),
                     **({"prio": 4} if kind in ("merge_fail", "blocked") else {}),
                     tags=["twisted_rightwards_arrows"])
     except Exception:  # noqa: BLE001 — 알림 실패로 큐를 세우면 안 된다
         pass
+
+
+def _req_refs(row):
+    """머지 요청 행 → 판정 근거 `{"merge_request": id}`. id 가 없는 행(`머지 확인 불가` 의 조각 dict)은 None(근거 없음)."""
+    try:
+        rid = row["id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return {"merge_request": rid} if isinstance(rid, int) and not isinstance(rid, bool) else None
 
 
 def repair_display(row):
@@ -5191,6 +5204,11 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
 # 배포 검사(`deploy_running`) 직후로 좁혀진다. 모두 이 모듈을 import 하거나 모르는 쪽이라 순환은 없다(이 모듈은 이미
 # 다 실린 뒤다). 하나가 실패해도 워커는 돈다 — 그 모듈은 쓰는 자리에서 옛 방식대로 import 된다.
 _PRELOAD = ("batch", "coord", "issues", "repos", "team_queue", "merge_queue")
+# 플러그인 자리도 같은 창을 탄다(이슈 #2378) — 발송처(`notify`)·프롬프트 조각(`prompt_pieces`)은 처음 쓸 때 플러그인
+# `plugin.py` 를 디스크에서 읽어 이미 실린 `plugin_registry.Reg` 에 넣는다. 워커가 **제 손으로** 배포한 뒤 그 첫 발송이
+# 오면 새 플러그인이 옛 `Reg` 를 만나 등록이 깨진다(2026-12-04 20:19 「머지 훅 실패」 알림이 「등록 안 된 발송처: ntfy」로
+# 못 나갔다). 그래서 진입 때 함께 싣는다.
+_PRELOAD_PLUGINS = (("notify", "preload_sinks"), ("prompt_pieces", "preload"))
 
 
 def _preload():
@@ -5199,6 +5217,12 @@ def _preload():
             importlib.import_module(name)
         except Exception as e:  # noqa: BLE001 — 미리 싣기 실패로 워커를 세우지 않는다
             print(f"[merge_worker] 미리 싣기 실패({name}): {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
+    for name, fn in _PRELOAD_PLUGINS:
+        try:
+            getattr(importlib.import_module(name), fn)()
+        except Exception as e:  # noqa: BLE001
+            print(f"[merge_worker] 플러그인 미리 싣기 실패({name}.{fn}): {e.__class__.__name__}: {e}",
+                  file=sys.stderr, flush=True)
 
 
 def _repo_arg(argv):

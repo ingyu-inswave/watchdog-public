@@ -81,7 +81,7 @@ def _bare_net_calls(path):
 def test_there_are_scripts_to_check():
     """대상이 0건이면 아래 전수 검사가 조용히 통과한다(fail-open)."""
     assert len(_python_scripts()) >= 30
-    assert len(SESSION_CLIS) == 30
+    assert len(SESSION_CLIS) == 31          # `merge-bump`(이슈 #2362)으로 31
 
 
 def test_no_private_token_reader():

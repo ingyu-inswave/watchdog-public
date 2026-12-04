@@ -70,11 +70,11 @@ _REACH = {"/o/remote-view/edge?job=1": "handle_get", "/o/remote-view/edge/job/1"
 # 이 판 앞(HEAD 4f321a25a)의 `people.PERMS` 키와 라우트 골든 두 파일의 sha256 — 이 판은 어느 것도 바꾸지 않는다(5.13).
 # (`route_golden.json` 의 해시는 새 라우트가 골든에 들어올 때마다 갱신한다 — 이슈 #1556 이 `/issues/{id}/req` 여섯 칸을,
 # 이슈 #1779 가 `/issues/{id}/pan?k=1` 여섯 칸을 더했고 `POST /issues/{id}/split[/] [token]` 두 칸을 302 에서 거절
-# 화면 200 으로 바꿨다 — 새 분할 거절 D10.)
+# 화면 200 으로 바꿨다 — 새 분할 거절 D10. 이슈 #2348 이 `GET /sessions/talk [anon]` 한 칸을 더했다.)
 PERMS_BEFORE = ['batch.admin', 'decision.answer', 'executor.any', 'executor.own', 'issue.write', 'launch.own',
                 'log.write', 'maint.toggle', 'merge.halt', 'merge.own', 'merge.request', 'people.admin', 'pool.admin',
                 'project.admin', 'repo.admin', 'settings.own', 'settings.team', 'team_merge.admin', 'view']
-GOLDEN_SHA256 = {"route_golden.json": "6fb1dcc14da3e73eebdf0072dc6874edd9745018675a5d41be990737a08314bb",
+GOLDEN_SHA256 = {"route_golden.json": "3160dacd4511d2b1e689c721e146b951143d2b497ae195bc31d0d32f5f37e1d5",
                  "route_golden_team.json": "8d25786becf03fc82c02039be99f57421b353b51dcea2a4f8d9eb4eec2889e5e"}
 
 

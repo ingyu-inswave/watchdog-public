@@ -151,14 +151,18 @@ def test_window_path_memory_contract():
 
 
 def test_window_path_keys_contract():
-    w, s, k = ui.SEARCHWIN_JS, ui.SEARCH_JS, ui.KEYS_JS
+    w, s = ui.SEARCHWIN_JS, ui.SEARCH_JS
     assert "KeyK: {act: 'path'}" in s
     assert "if (a.act === 'path'){ this.pathFocus(); return; }" in w                          # 탭을 가리지 않는다
     assert "본문 탭의 손잡이다" in w and "a.act === 'opt' || a.act === 'mask'" not in w
     assert "if (a.act === 'esc' || a.act === 'path'){ e.preventDefault(); me.inp.focus(); return; }" in w
-    assert "var PATH_PASS = {move: 1, first: 1, last: 1, tab: 1, open: 1, newtab: 1, copy: 1};" in w
+    assert "var PATH_PASS = {move: 1, first: 1, last: 1, tab: 1, open: 1, newtab: 1, copy: 1, talk: 1};" in w
     assert "'<span class=\"sw-k3\"><kbd>Esc</kbd> 검색 칸으로</span>'" in w and "<kbd>K</kbd> 경로</span>'" in w
-    assert "['Alt+C·W·X','본문 탭 — 대소문자·낱말·정규식'],['Alt+K','검색 창 — 경로']" in k
+    # `?` 도움말 줄은 keys.js helpRows 에서 키 표 하나(keytable, #2345 판단 18)의 「검색 창 안에서만」 접이로 옮겼다 — 같은 두 줄을 거기서 잰다.
+    import keytable
+    find = dict(keytable.FOLDS)["검색 창 안에서만"]
+    assert any(r.keys == ("Alt", "C", "W", "X") and r.d == "대소문자·낱말·정규식" for r in find)
+    assert any(r.keys == ("Alt", "K") and r.d == "경로" for r in find)
 
 
 def test_phone_sheet_and_chip_contract():

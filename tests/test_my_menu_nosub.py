@@ -26,7 +26,7 @@ def _after_top(html):
 
 def test_chosen_screen_gets_the_holder(mine):
     mine(("/", "/issues"))
-    html = ui.page("이슈", flow_view.view_chips(flow_view.LIST_HREF), active="/issues")
+    html = ui.page("이슈", flow_view.toolbar("list"), active="/issues")
     assert _after_top(html) == '<div class="chips" data-nosub hidden>'
 
 

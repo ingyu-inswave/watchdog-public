@@ -58,3 +58,20 @@ def test_check_agents_blocked_notify_failure_still_saves_snapshot(tmp_path):
         state_path=str(sp), notify_fn=notify_boom,
         emit_fn=lambda p: True)
     assert json.loads(sp.read_text()) == {"a1b2c3d4": "blocked"}
+
+
+def test_check_agents_rewrites_unchanged_map_on_every_successful_query(tmp_path):
+    """맵 파일의 mtime 이 「마지막 성공 조회 시각」이다 — 해소된 알림 거두기(`retract._handover`, 이슈 #2355)가 그 값으로
+    맵이 새것인지 가른다. 그래서 같은 맵이어도 성공 조회마다 다시 쓰고, 실패한 회차는 건드리지 않는다."""
+    sp = tmp_path / "agents-state.json"
+    sp.write_text(json.dumps({"a1b2c3d4": "working"}))
+    os.utime(sp, (1_000_000, 1_000_000))
+    tick.check_agents(agents_fn=lambda: [{"id": "a1b2c3d4", "state": "working"}], state_path=str(sp),
+                      notify_fn=lambda ids: [], emit_fn=lambda **kw: True)
+    assert os.stat(sp).st_mtime > 1_000_000
+    os.utime(sp, (1_000_000, 1_000_000))
+
+    def boom():
+        raise RuntimeError("ssh down")
+    tick.check_agents(agents_fn=boom, state_path=str(sp), notify_fn=lambda ids: [], emit_fn=lambda **kw: True)
+    assert os.stat(sp).st_mtime == 1_000_000

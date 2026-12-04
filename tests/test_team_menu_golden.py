@@ -11,6 +11,9 @@
 다시 뜨는 것은 판 2 첫 커밋 한 번뿐이다. 그 뒤로 이 고정 파일을 다시 뜨면 「원래 무엇이었나」가 사라진다. 예외는 이슈 #2288 —
 프로젝트 플러그인을 빼고 뜨도록 바꾸며 한 번 다시 떴다. 그 직전 코드가 옛 골든(플러그인 실음)과 글자 하나까지 같았고, 차이는
 그 플러그인이 더한 메뉴 한 칸(`/db`)뿐이다.
+#2345 — 키 표 하나(판단 18)로 `/keys` 고정 키 차례가 바뀜. 다시 뜬 차이는 `/keys` 본문의 고정 키 표뿐이다.
+#2345 — 레일 바닥 「이 화면 단축키」 줄(판단 20). 다시 뜬 차이는 드로어가 서는 쪽마다 `</aside>` 앞 `a.drfoot` 한 줄뿐이다.
+#2345 — `/keys` 본문(판단 19·41·42·49). 다시 뜬 차이는 `/keys` 의 `<form>` 안과 그 뒤 화면 스크립트 한 줄뿐이다(드로어·머리 그대로).
 
     TEAM_MENU_GOLDEN_WRITE=1 python3 -m pytest tests/test_team_menu_golden.py -q -p no:cacheprovider
 """
@@ -57,7 +60,8 @@ try:
 finally:
     conn.close()
 out["console.screen_tiles"] = norm(console.screen_tiles())
-out["/keys"] = norm(keys_page.render_page("TOKEN"))
+# 「새」·「바뀜」 표시(#2345 판단 44)는 오늘에 따라 30일만 선다 — 오늘을 그 창 밖에 박아 골든이 날짜에 흔들리지 않게 한다
+out["/keys"] = norm(keys_page.render_page("TOKEN", today=__import__("datetime").date(2000, 1, 1)))
 out["namesrc.screen_items"] = json.dumps([list(x) for x in namesrc.screen_items()], ensure_ascii=False, default=str)
 print("@@GOLDEN@@" + json.dumps(out, ensure_ascii=False))
 '''

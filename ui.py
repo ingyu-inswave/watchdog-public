@@ -27,6 +27,7 @@ import threading
 import urllib.parse
 
 import config
+import keytable
 
 # 셸 스크립트·스타일 본문의 자리(이슈 #735·#738) — JS 블록은 `web/<이름>.js`, 공통 CSS 는
 # `web/shell.css` 에 살고 여기서는 파이썬 이름만 잇는다(`X_JS = _web("x.js")`). 이름을 남기는 이유는 두
@@ -101,8 +102,7 @@ _WEB_BASE_EDITS = {
         ("<a href=\"/issues/' + esc(id) + '\">전체 화면", "<a href=\"' + WDB + '/issues/' + esc(id) + '\">전체 화면"),
         ("querySelector('a[href^=\"/issues/\"]')", "querySelector('a[href^=\"' + WDB + '/issues/\"]')"),
         (": '/sessions?s=' + encodeURIComponent(r.getAttribute", ": WDB + '/sessions?s=' + encodeURIComponent(r.getAttribute"),
-        ("frag('/issues/flow')", "frag(WDB + '/issues/flow')"),
-        ("frag('/merge/strip')", "frag(WDB + '/merge/strip')"),
+        ("frag('/issues/flow' + fq())", "frag(WDB + '/issues/flow' + fq())"),
     ),
     "sessionchat.js": (
         ("return '/issues/' + iid + '/sessionchat';", "return @B@ + '/issues/' + iid + '/sessionchat';"),
@@ -242,11 +242,36 @@ SESSIONCHAT_JS = _web_based("sessionchat.js")
 # `sessionlist.render_page` 끝 인라인 <script> 로 싣는다(SESSIONCHAT_JS 와 같은 방식).
 SESSIONS_JS = _web_based("sessions.js")
 
-# 작업 흐름(이슈 #1082) — 1180px 이상의 상세 패널 바꿔 끼우기, 30초 목록·머지 띠 재조회. 셸 번들이 아니라
+# 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount`: 거르기 칸 250ms·「더 보기」·폰 길게 누르기 시트. `talklist.render_view`
+# 끝 인라인 <script> 로 싣고, 대화 면(`talkview.render_page`)도 같은 방식으로 싣는다 — 머리 「대화 목록」 단추(`button.tk-tl`)의 펼침 판·폰 시트도 이 파일이다. 주소는 서버가 그린 `data-src`·`href`
+# 에서 읽어 경로 접두 글자가 없다 — `_web` 이다.
+TALKLIST_JS = _web("talklist.js")
+
+# 작업 흐름(이슈 #1082) — 1180px 이상의 상세 패널 바꿔 끼우기, 30초 목록 재조회(거르기 글 `q` 를 싣는다). 셸 번들이 아니라
 # `flow_view.render_page` 끝 인라인 <script> 로 싣는다(SESSIONS_JS 와 같은 방식).
 FLOW_JS = _web_based("flow.js")
 
-# 지금 화면 폰 행 누름(이슈 #1214) — `now_view.render_page` 끝 인라인. 경로 접두 글자가 없어 `_web` 이다.
+# 이슈 화면 거르기 칸(이슈 #2344) — 차례별·상태별 쪽 끝 인라인. 주소를 지금 쪽 주소(`location.pathname`)에서 만들어 경로 접두
+# 글자가 없으므로 `_web` 이다.
+ISSUEFIND_JS = _web("issuefind.js")
+
+# 만든 순 보기(이슈 #2344 판 2) — 상태 고르기 칸·날짜로 가기·다음 100건·받는 중·못 받음, 거르기 칸이 부르는 몸통 맞춤
+# (`window._mvRefresh`). `made_view.render_page` 끝 인라인, `ISSUEFIND_JS` 앞. 조각 주소는 뿌리 `data-mv-src`(경로 접두 포함)에서
+# 읽어 `_web` 이다.
+MADELIST_JS = _web("madelist.js")
+
+# 만든 순의 가벼운 판(이슈 #2344 판 2, 판단 18·21·36) — 행 누름·Enter 로 1180px 이상은 오른쪽 판(`aside[data-mv-side]`), 그 아래는
+# 상세 시트(web/sheet.js `esqSheet`)에 `/issues/<id>/peek` 조각을 싣고, 이전·다음(꺾쇠·j/k·↑↓·시트 가로 밀기·바닥 단추)을 지금 거른
+# 목록 차례로 넘긴다. `MADELIST_JS` 의 `window._mvMore` 로 받은 끝을 넘는다. `ISSUEFIND_JS` 뒤. 주소는 뿌리 `data-mv-src` 에서 읽어 `_web`.
+MADE_JS = _web("made.js")
+
+# 새 이슈 판(이슈 #2344 판 3) — 서버가 그린 폼 `form#new.ni`(newissue.sheet)를 덧입힌다: 여는 길(도구줄·FAB `data-wd-new`·`n`·
+# `#new`·끌어 놓기), 첨부 줄, 한 번 보내기와 실패 이어 하기, 쓰던 글. 세 보기 쪽 끝 인라인(`newissue.block`). 주소는 폼 `action`
+# 의 접두를 읽어 만들어 `_web` 이다.
+NEWISSUE_JS = _web("newissue.js")
+
+# 지금 화면 쪽 손잡이(이슈 #1214 → #2349) — 새로고침 단추·데스크톱 첫 행 판·오늘 끝남 거르기. `now_view.render_page` 끝 인라인.
+# 경로 접두 글자가 없어 `_web` 이다.
 NOW_JS = _web("now.js")
 
 # 공통 밀기 엔진(이슈 #1229) — `window.esqSwipe`: 손맛 값 `T`·폰 판정·문턱·튕김·배경 띠, `bind(뿌리, 행, resolve)`, 10초 지연
@@ -256,6 +281,11 @@ SWIPE_JS = _web("swipe.js")
 # 행 → 판(이슈 #2308 판 2, 공용 부품 `rowpanel.py`) — `.rp-row` 를 누르면 폰은 상세 시트(엔진의 `detail`), 데스크톱은 오른쪽
 # 판. 판이 열린 동안 Enter 주 동작·j/k 다음 행·Esc 닫기. 엔진(`SWIPE_JS`) **뒤**, 화면 스크립트 **앞**에 싣는다. 주소를 안 읽어 `_web`.
 ROWPANEL_JS = _web("rowpanel.js")
+
+# 결정 판 클라이언트(이슈 #2349 Task 5) — 판 폼(`decision_panel.render`)의 고른 값 → 주 단추 글·잠금·「보낼 답」 줄, 주 동작이면
+# POST 목록을 엔진 유예(`esqSwipe.defer`)로 보낸다. 지금 쪽 스크립트 차례는 SWIPE → ROWPANEL → DECPANEL → NEXT. 주소 접두는
+# `window.WD_BASE` 로 읽어 `_web` 이다.
+DECPANEL_JS = _web("decpanel.js")
 
 # 계보 카드 착지(이슈 #1956 I11) — `/issues/<번호>#lineage` 로 온 상세 쪽에서 카드 머리를 위로 올리고 초점을 제목에 둔다.
 # 이슈 상세가 본문 끝에 싣는다. 주소를 안 읽어 `_web` 이다.
@@ -447,8 +477,8 @@ def _team_band(active):
 # ② 한 번에 하나만 열기 ③ 열릴 때 옮기기 버튼 disabled 계산을 불러(#780 3d,
 # window._reorder.sync) 첫 활성 항목에 포커스 ④ 메뉴 안 화살표·Home/End·Tab·
 # Esc 키(#780 3i). 메뉴 열기 자체는 JS 없이도 된다(스크립트가 죽어도 기능은
-# 산다). 한 화면에 rows 가 여러 개라(완료 접이 카드) 스크립트가 여러 번
-# 실리는데, window._rowmenu 가드로 리스너는 한 번만 선다. toggle 이벤트는
+# 산다). 행 목록을 그리는 곳(issues.issue_rows 등)마다 스크립트가 실려 한
+# 화면에 여러 번 실릴 수 있는데, window._rowmenu 가드로 리스너는 한 번만 선다. toggle 이벤트는
 # 버블하지 않으므로 capture 로 받는다.
 ROWMENU_JS = _web("rowmenu.js")
 
@@ -469,8 +499,8 @@ MOVE_ITEMS = ('<button type="button" class="mi" data-mv="up">↑ 위로</button>
 #
 # **두 가지를 한 제출로 묶는다**(이슈 #138): ① 순서(rank) ② 놓인 **구획**이
 # 말하는 상태 전이. 구획은 컨테이너 안 `.sect[data-sect]` 소제목이 가르고,
-# 완료만 컨테이너 밖 접이 카드(`[data-drop=done]`)다 — 카드를 하나로 합치면
-# 완료 목록이 미결을 밀어낸다(#70 1항). 그래서 이 스크립트는 **두 컨테이너를
+# 완료만 컨테이너 밖 「완료」 줄(`[data-drop=done]`, 이슈 #2344 판단 35 — 완료 행은 싣지
+# 않고 만든 순 「끝남」으로 넘긴다)이다. 그래서 이 스크립트는 **두 컨테이너를
 # 오가는 드래그**를 다룬다. 구획이 없는 화면(/plan)은 `to` 없이 순서만 보낸다
 # — 옛 계약 그대로다.
 #
@@ -487,18 +517,18 @@ MOVE_ITEMS = ('<button type="button" class="mi" data-mv="up">↑ 위로</button>
 # HTML 로 내는 관례가 있어 r.ok 만으론 부족하다(issues.handle_reorder 계약).
 # **409 + 본문 'confirm:' 은 거절이 아니라 되물음**이다(완료 드래그의 결정
 # 승계 게이트) — 사람이 확인하면 confirm=1 로 같은 제출을 다시 보낸다.
-# 상태가 바뀐 제출만 reload 한다: 구획 수·뱃지·완료 카드가 통째로 달라져
+# 상태가 바뀐 제출만 reload 한다: 구획 수·뱃지·「완료」 줄의 수가 통째로 달라져
 # 옮긴 행만 남겨 두면 화면이 낡은 채 거짓말을 한다.
 #
 # capture 는 손잡이가 아니라 **list**(안정 노드)에 건다 — insertBefore 가 행을
 # reparent 하면 capture 대상이 트리에서 빠지는 순간 capture 를 푸는 엔진이
 # 있어, 목록 밖(하단 nav 등)에서 손을 떼면 drop 미발화 → DOM 만 새 순서인
 # 조용한 어긋남이 된다(리뷰 I2). 같은 이유로 drop 은 window 레벨에도 건다.
-# 행이 완료 카드로 넘어가도 capture 는 list 에 남아 그대로 산다.
+# 행이 「완료」 줄 안의 빈 .rows 로 넘어가도 capture 는 list 에 남아 그대로 산다.
 # pointerId 대조는 두 번째 손가락 방어 — 드래그 중 다른 pointerdown 이 상태를
 # 덮어쓰거나 무관한 pointerup 이 반쯤 끌린 순서를 조기 커밋하면 안 된다.
 #
-# 가장자리 자동 스크롤이 있다: 완료 카드는 목록 맨 아래라 폰 한 화면에 미결
+# 가장자리 자동 스크롤이 있다: 「완료」 줄은 목록 맨 아래라 폰 한 화면에 미결
 # 구획과 함께 안 들어온다. 스크롤 중에도 마지막 좌표로 자리를 다시 잡는다 —
 # 손가락이 멈춰 있으면 pointermove 가 안 오기 때문이다.
 REORDER_JS = _web("reorder.js")
@@ -587,9 +617,12 @@ PEEK_JS = _web("peek.js")
 # 안(예외 Esc·Ctrl+Enter)·자동 반복·defaultPrevented 는 손대지 않는다.
 # 폼 제출은 requestSubmit 만 — submit() 은 연타 가드·confirm 을 건너뛴다.
 KEYS_JS = _web("keys.js")
+# `/keys` 화면 전용(이슈 #2345 판단 19·42) — 고정 키 거르기·「저장하는 중」. keys_page 가 인라인으로 싣는다 — 키 자산 밖이라
+# 단축키를 꺼도 돈다(끈 사람이 켜러 오는 화면이다).
+KEYS_PAGE_JS = _web("keys_page.js")
 
-# Ctrl+K 팔레트(이슈 #780) — keys.js 와 실리는 조건이 같아(단축키 켬) 같은 에셋에 이어 붙인다.
-# keys.js 가 먼저 돌아 window._keyActs 를 내보낸 뒤 팔레트가 읽는다.
+# Ctrl+K 팔레트(이슈 #780) — 단축키를 꺼도 남는 키라(#2345 판단 28) 셸 번들에서 키 바탕(KBDBASE_JS) 바로 뒤에 싣는다.
+# 행 판정·키 글자 읽기는 키 바탕(window._kb0)에서, 단추의 단축키 글자는 켬일 때만 있는 keys.js 의 window._keyActs 에서 읽는다.
 PALETTE_JS = _web("palette.js")
 
 
@@ -665,8 +698,11 @@ SUBNAV = {
     # 첫 칸은 이슈다 — 맨 `/issues`(차례별), `?view=list`(상태별), `?view=chains`(사슬, 이슈 #1956)가 한 화면의 세 보기다(spec 1113 §4.6, D4).
     # 아이콘 `sync` 는 차례별 보기가 맨 주소일 때(이슈 #1082) 붙은 것을 그대로 둔다. 머지 큐(`/merge`) 항목은
     # 남긴다 — 보기 칩에서 뺀 것이 데스크톱에서 가는 길이고, g 묶음 키와 test_keys 의 화면 전수 대조가 건다.
-    # 세션(`/sessions`)은 여기서 빼 드로어에만 둔다(아래 `DRAWER_EXTRA`, 이슈 #1420).
+    # 대화(`/sessions`, 이슈 #2348)는 개인 모드에서 이슈 바로 뒤 둘째 칸이다 — 세션 목록이 대화 목록이 됐고(옛 이름 「세션」),
+    # 이슈 바로 옆이 사람이 대화를 이어 가는 자리다. 팀 모드는 이 칸을 서브탭에서 빼고 드로어 꼬리에 옛 「세션」으로만 둔다
+    # (`_mode_items`·`DRAWER_EXTRA`) — 팀 메뉴는 이 판이 건드리지 않는다.
     "/issues": (("/issues", "이슈", "sync"),
+                ("/sessions", "대화", "forum"),
                 ("/plan", "일정", "schedule"),
                 # /decisions(결정)는 일정 뒤·머지 큐 앞이다(이슈 #404) — 결정은
                 # 사람이 답해야 다음이 있는 **입구**다. 짝이 된 출구(판정
@@ -718,10 +754,14 @@ PERSONAL_ONLY = frozenset({"/todos"})
 
 
 def _mode_items(items):
-    """팀 모드면 개인 전용 화면을 뺀 항목, 개인 모드면 그대로."""
+    """팀 모드면 개인 전용 화면과 드로어 꼬리 화면(`DRAWER_EXTRA`)을 뺀 항목, 개인 모드면 그대로.
+
+    꼬리 화면을 빼는 것은 `/sessions` 가 개인 모드에서만 서브탭 둘째 칸(「대화」)이기 때문이다 — 팀 모드는 그 칸이 서브탭에
+    없고 `drawer_items` 가 끝에 「세션」으로 붙인다(이슈 #2348)."""
     if not config.is_team():
         return list(items)
-    return [x for x in items if x[0] not in PERSONAL_ONLY]
+    tail = {p for extra in DRAWER_EXTRA.values() for p, _l, _i in extra}
+    return [x for x in items if x[0] not in PERSONAL_ONLY and x[0] not in tail]
 
 
 # 하위 경로 → 상위 탭. 페이지는 자기 그룹을 알 필요가 없다(active 만 넘긴다).
@@ -766,7 +806,7 @@ HOTKEY_DEFAULTS = {
 # 프로세스 캐시(스펙 D5) — page() 는 DB 를 안 연다. 초기값은 공장값·켬이고
 # hotkeys.warm() 이 콘솔 기동·/keys/save 직후 통째로 갈아 끼운다(dict 교체,
 # 부분 갱신 없음 — ThreadingHTTPServer 아래서도 반쯤 바뀐 표를 읽지 않는다).
-_HK = {"map": dict(HOTKEY_DEFAULTS), "on": True}
+_HK = {"map": dict(HOTKEY_DEFAULTS), "on": True, "promo": True}
 
 
 def hotkeys():
@@ -780,19 +820,25 @@ def hotkeys_on():
     return mine["on"] if mine else _HK["on"]
 
 
-def bind_request_hotkeys(mapping, on=True):
+def hotkeys_promo():
+    """익히기 알림 켬(#2345 판단 16·49) — 끄면 키 스크립트에 `data-promo="0"` 이 붙고 keys.js 가 알림을 안 띄운다."""
+    mine = getattr(_REQ, "hk", None)
+    return (mine or _HK).get("promo", True)     # promo 칸이 없는 표(옛 꼴로 갈아 끼운 캐시)는 켬
+
+
+def bind_request_hotkeys(mapping, on=True, promo=True):
     """이 요청(스레드)이 보는 단축키를 사람 몫으로 덮는다 — 팀 모드는 단축키가 사람마다라 프로세스 캐시 하나로는
     못 담는다. 요청이 끝나면 `clear_request_hotkeys`. 개인 모드는 이 길을 안 탄다(프로세스 캐시 그대로)."""
-    _REQ.hk = {"map": dict(mapping), "on": bool(on)}
+    _REQ.hk = {"map": dict(mapping), "on": bool(on), "promo": bool(promo)}
 
 
 def clear_request_hotkeys():
     _REQ.hk = None
 
 
-def set_hotkeys(mapping, on=True):
+def set_hotkeys(mapping, on=True, promo=True):
     global _HK
-    _HK = {"map": dict(mapping), "on": bool(on)}
+    _HK = {"map": dict(mapping), "on": bool(on), "promo": bool(promo)}
 
 
 # 요청 컨텍스트(spec §3) — 패널(iframe) 안 화면은 드로어·탭·FAB 없이 그린다. 신호는 요청
@@ -1097,18 +1143,16 @@ def subnav(active):
     return f'<div class="chips" data-subnav="{esc(group)}">{out}</div>'
 
 
-# 드로어에만 싣는 추가 화면(이슈 #140) — 하단 탭·서브탭엔 없지만 드로어의
-# "전 화면" 계약엔 들어야 하는 경로.
+# 드로어 꼬리에 싣는 추가 화면(이슈 #140) — 하단 탭·서브탭엔 없지만 드로어의 "전 화면" 계약엔 들어야 하는 경로.
 #
-# 서브탭에 올릴 만큼 흔하지 않은 화면이 여기 한 줄로 입구를 얻는다. 지금은 세션 목록(`/sessions`,
-# 이슈 #1024) 하나다 — PC 앞의 판은 터미널의 `claude agents`, PC 를 떠난 뒤의 판은 폰의 「지금」이라
-# 이 화면으로 시작한 방문이 드물어 서브탭에서 뺐다(이슈 #1420, specs/2026-11-02-console-overview-role-design.md
-# 판단 5). 주소·`?s=` 찾기·단축키 `g .`·`/sessions/launch` 는 그대로이고, 폰 메뉴 시트는 드로어 DOM 을
-# 읽으니 거기도 남는다. 드로어에서는 그룹 절의 서브탭 항목 뒤에 선다(`drawer_items`).
+# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 개인 모드에서는 이 화면이 `SUBNAV["/issues"]` 의 둘째 칸 「대화」로 서고
+# (이슈 #2348), 여기 한 줄은 **팀 모드에서만** 선다(개인 모드에선 `drawer_items` 의 dedupe 가 접는다) — 팀 서브탭엔 그 칸이 없고(`_mode_items` 가 뺀다) `drawer_items` 가
+# 그룹 절 끝에 옛 라벨 「세션」으로 붙인다. 주소·`?s=` 찾기·단축키 `g .`·`/sessions/launch` 는 두 모드 같고, 폰 메뉴
+# 시트는 드로어 DOM 을 읽으니 거기도 남는다. 팀 메뉴가 글자 그대로 같다는 약속은 `test_team_menu_golden` 이 진다.
 #
-# 서브탭에 있는 경로를 여기 겹쳐 두지 마라 — 한 경로에 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이
-# 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다(SUBNAV "머지큐" vs 여기 "머지 큐",
-# #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
+# 서브탭에 있는 경로를 여기 겹쳐 두지 마라(팀 모드의 `_mode_items` 가 겹침을 빼 주는 `/sessions` 만 예외다) — 한 경로에
+# 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다
+# (SUBNAV "머지큐" vs 여기 "머지 큐", #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
 DRAWER_EXTRA = {"/issues": (("/sessions", "세션", "hourglass_top"),)}
 GROUP.update({path: group for group, items in DRAWER_EXTRA.items()
               for path, _label, _ic in items})
@@ -1174,7 +1218,7 @@ def add_menu_items(items):
         cur = hotkeys()
         used = set(cur.values())
         set_hotkeys({**cur, **{it.path: it.hotkey for it in todo if it.hotkey not in used}},
-                    hotkeys_on())
+                    hotkeys_on(), hotkeys_promo())
 
 # 외부 바로가기(이슈 #189 9항) — 콘솔 밖에 사는 도구. NAV·SUBNAV 에 안 넣는 이유: 저 둘은 콘솔
 # **화면**의 SOT 라(GROUP·active 칩·dedupe 그물이 전부 그 전제) 외부 URL 을 섞으면 그 계약이
@@ -1237,7 +1281,7 @@ def add_ext_links(items):
     cur = hotkeys()
     used = set(cur.values())
     set_hotkeys({**cur, **{ext_key(lid): hk for lid, hk in todo if hk and hk not in used}},
-                hotkeys_on())
+                hotkeys_on(), hotkeys_promo())
 
 
 def _check_site_links():
@@ -1255,7 +1299,7 @@ _check_site_links()
 
 # 초기 캐시에도 바로가기 글자를 싣는다 — _HK 는 이 표보다 위에서 지어지고, warm() 이
 # DB 를 읽기 전(테스트·기동 직후)에도 드로어 배지가 같은 모양이어야 한다.
-_HK = {"map": {**_HK["map"], **EXT_HOTKEY_DEFAULTS}, "on": _HK["on"]}
+_HK = {"map": {**_HK["map"], **EXT_HOTKEY_DEFAULTS}, "on": _HK["on"], "promo": _HK.get("promo", True)}
 
 
 def _ditem(path, label, active, ic="", sub=False):
@@ -1271,7 +1315,7 @@ def _ditem(path, label, active, ic="", sub=False):
 
 
 def drawer_items(gpath, glabel, gic=""):
-    """한 그룹 아래 서는 항목 [(경로, 라벨, 아이콘)] — SUBNAV + DRAWER_EXTRA.
+    """한 그룹 아래 서는 항목 [(경로, 라벨, 아이콘)] — SUBNAV + DRAWER_EXTRA(서브탭에 이미 선 경로는 접힌다).
 
     **드로어와 `hotkeys.screens()` 가 이 하나를 같이 쓴다**(이슈 #412 M4).
     갈라 두면 `/keys` 의 칸 목록과 레일이 다른 모집단을 갖는다 — `/dev` 를
@@ -1353,7 +1397,34 @@ def _drawer_wrap(out):
             f'{icon("arrow_back")}{icon("menu")}</button>'
             f'<label class="dclose" for="mtog" aria-label="메뉴 닫기">'
             f'{icon("close")}</label></div>'
-            f'{"".join(out)}</aside>')
+            f'{"".join(out)}{_rail_foot()}</aside>')
+
+
+def _rail_foot():
+    """레일 맨 아래 한 줄(#2345 판단 20·28·43) — 켬은 「이 화면 단축키 ?」(keys.js 가 누름을 받아 `?` 겹침을 연다,
+    스크립트가 없으면 링크대로 `/keys`), 끔은 같은 자리가 「단축키 꺼짐 — 켜기」(단축키 화면으로 — 끄면 입구째 사라져
+    돌아갈 길이 없던 r1 을 고쳤다). `ditem` 클래스를 쓰지 않는다 — 글자 표·표지·폰 시트가 `a.ditem` 을 화면 칸으로 센다.
+    1180px 레일에만 선다(`.drfoot` 기본 display:none, 폰 드로어엔 없다 — 판단 29). 접힌 레일은 아이콘만이라 끔 줄도
+    툴팁이 이름을 잇는다(시안 글 「단축키 화면에서 켠다」)."""
+    if hotkeys_on():
+        return (f'<a class="drfoot" href="{esc(url("/keys"))}" data-wd-help{tip("이 화면 단축키")}>{icon("keyboard")}'
+                '<span class="lb">이 화면 단축키</span><kbd>?</kbd></a>')
+    return (f'<a class="drfoot off" href="{esc(url("/keys"))}"{tip("단축키 화면에서 켠다")}>{icon("keyboard")}'
+            '<span class="lb">단축키 꺼짐 — 켜기</span></a>')
+
+
+def compose_hint(verb, own_send=False):
+    """글 칸 아래 안내 줄(#2345 판단 25) — `data-wd-compose` 칸 셋(작업 흐름·이슈 상세·대화 면)의 폼 안에 둔다. 칸 밖이면
+    「r 로 여기 쓰기」(단축키 켬일 때만 — `r` 은 키 자산이 받는다), 쓰는 중이면(`form:focus-within`) 「Ctrl Enter {verb} ·
+    Esc 칸에서 나가기」. Ctrl Enter 보내기도 키 자산(`keys.js`)이 받아 끄면 먹지 않으므로 끔이면 Esc 만 적는다(Esc 복귀는
+    늘 실리는 `kbdbase.js` 몫 — 판단 28). 칸이 Ctrl Enter 를 제 스크립트로 받으면(`own_send` — 대화 면은 `sessionchat.js`)
+    끔에도 적는다. 어느 쪽이 보일지는 CSS 가 가른다. 폰(`pointer:coarse`)엔 없다(판단 29). 읽는 이름은 칸과 단추가 이미
+    가지므로 `aria-hidden`."""
+    on = hotkeys_on()
+    out = '<span class="ch-out"><kbd>r</kbd> 로 여기 쓰기</span>' if on else ""
+    send = f'<kbd>Ctrl</kbd><kbd>Enter</kbd> {esc(verb)} · ' if on or own_send else ""
+    return (f'<span class="cmphint" aria-hidden="true">{out}'
+            f'<span class="ch-in">{send}<kbd>Esc</kbd> 칸에서 나가기</span></span>')
 
 
 # ── 팀 모드 메뉴(이슈 #1346 설계, 구현 #1350) ──────────────────────────────────────
@@ -1660,9 +1731,15 @@ _JS_CTYPE = "text/javascript; charset=utf-8"
 # 스크롤하는 사람과 싸운다 — 이 콘솔은 로컬이라 load 가 금방 온다.
 SCROLL_KEEP_JS = _web("scroll_keep.js")
 
+# 늘 실리는 키 바탕(이슈 #2345 판단 26·27·28) — 행 모집단·Esc 복귀·거르기 칸 ↓/Enter·`a.kjump`·키 글자 읽기·Shift 두 번.
+# 단축키를 꺼도 남아야 하므로 켬일 때만 실리는 키 자산(KEYS_JS)이 아니라 셸 번들 **끝 쪽**(뒤는 Ctrl+K 의 PALETTE_JS 하나)에
+# 둔다 — 키 자산보다 먼저 돌고(`window._kb0` 를 keys.js·palette.js 가 받는다), 그 문서 keydown 듣개보다 먼저 달린다.
+KBDBASE_JS = _web("kbdbase.js")
+
 SHELL_JS_PARTS = (SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, TRACKDRAG_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, SEARCHWIN_JS)
+                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  PALETTE_JS)
 
 def css_with_base(base):
     """셸 CSS 본문 — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면 `CSS` 그대로(글자 하나까지 같다).
@@ -1679,7 +1756,9 @@ SHEET_JS_URL = _register_asset("sheet", "js", _JS_CTYPE, SHEET_JS)
 PANEL_JS_URL = _register_asset("panel", "js", _JS_CTYPE, PANEL_JS)
 # 내비 접기 부트(#717) — 스타일시트 앞에 서는 한 줄짜리 외부 자산(NAVFOLD_BOOT_JS 주석).
 NAVFOLD_BOOT_URL = _register_asset("navfold", "js", _JS_CTYPE, NAVFOLD_BOOT_JS)
-KEYS_JS_URL = _register_asset("keys", "js", _JS_CTYPE, "\n;\n".join((KEYS_JS, PALETTE_JS)))
+# 키 표 하나(이슈 #2345 판단 18) — 겹침·툴팁이 읽는 표를 키 스크립트 앞에 싣는다. 내용주소 자산이라 표가 바뀌면 주소도 바뀐다.
+KEYS_JS_URL = _register_asset("keys", "js", _JS_CTYPE,
+                              "window._WDKEYS=" + keytable.as_json() + ";\n;\n" + KEYS_JS)
 # 팀 모드 메뉴 자산(이슈 #1346 결정 12 — 스펙 5.2 (나)) — 팀 모드 화면(크롬 켬)에만 싣는다. 개인 화면은 이 셋을 안
 # 부르므로 개인 HTML 이 그대로다. 팀 전용 규칙은 모두 `html.team` 아래다.
 #   TEAM_CSS     — 「도구 모두」 접기·내 몫 개수·아이디 줄·하단 탭 「메뉴」 칸의 모양.
@@ -1860,7 +1939,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     team = config.is_team()
     light, dark = TEAM_THEME_COLORS if team else THEME_COLORS
     # 키보드 층(이슈 #349) — 꺼져 있으면 스크립트 자체를 안 싣는다(스펙 3e 2항).
-    keys = f'<script src="{addr(KEYS_JS_URL)}"></script>' if hotkeys_on() else ""
+    # 익히기 알림 끔(#2345 판단 49)은 키 스크립트의 `data-promo="0"` 으로 알린다 — 켬이 기본이라 끔일 때만 단다.
+    promo = "" if hotkeys_promo() else ' data-promo="0"'
+    keys = f'<script src="{addr(KEYS_JS_URL)}"{promo}></script>' if hotkeys_on() else ""
     # 드로어 체크박스는 body **첫 자식** — `~` 는 뒤따르는 형제만 잡는다(scrim·drawer 가
     # 뒤에 온다). 화면 밖 1px 이라 안 보이지만 키보드 포커스는 산다(.edittog 관례).
     # aria-label 직접 — label 이 3장(menu·닫기×2) 걸려 있어 이름이 뒤섞인다.
@@ -1886,7 +1967,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
            '</label>'
            '<div class="fab"><div class="fabacts">'
            '<span class="fabhead" aria-hidden="true">빠른 액션</span>'
-           f'<a class="fabact" href="{base()}/issues?view=list#new">{icon("note_add")} 새 이슈</a>'
+           # 「새 이슈」는 새 이슈 판(이슈 #2344 판 3) — 이슈 화면이면 `web/newissue.js` 가 이동을 막고 그 자리에 판을 연다(`data-wd-new`)
+           f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")} 새 이슈</a>'
            f'<a class="fabact" href="{base()}/inbox">{icon("inbox")} '
            f'인박스에 던지기</a>'
            '<hr class="fabsep" aria-hidden="true">'
@@ -2155,19 +2237,21 @@ def stale_chip(label, detail, why=""):
 def sink_banner(health):
     """알림이 나가지 않는다는 경고 띠(이슈 #1108, 결정 1103.11) — `notify.sink_health` 의 값을 그린다.
 
-    None 이면 빈 문자열이다. 홈·`/issues`·이슈 상세 머리에 같은 조각으로 선다. 생김새는
-    `alert` 와 같고, 고칠 자리(`/notifications` — 게이트 폼과 원장)로 가는 링크 하나를 단다."""
+    None 이면 빈 문자열이다. 홈·`/issues`·이슈 상세·지금·위임 머리에 같은 조각으로 선다. **한 줄 칩이다**(이슈
+    #2378) — `alert` 상자는 폰 /issues 머리에서 목록 위 세 줄과 링크 한 줄을 먹었다. 실패라 빨강(`stale_chip` 의 주황이
+    아니다)으로 서고, 누르면 사유와 고칠 자리(`/notifications` — 게이트 폼과 원장) 링크가 펼쳐진다."""
     if not health:
         return ""
     if health.get("why") == "no_sink":
-        title = "알림을 보낼 곳이 없다"
+        label = "알림을 보낼 곳이 없다"
         detail = f"켠 발송처 중 동작하는 것이 없어 알림이 알림함에만 쌓인다 — {health.get('first', '')}"
     else:
-        title = "알림 발송이 실패하고 있다"
-        detail = (f"최근 24시간에 {int(health.get('count') or 0)}건이 나가지 못했다 — "
-                  f"최근 사유: {health.get('first', '')}")
-    return (f'<div class="alert sinkband" role="alert"><b>{icon("warning")} {esc(title)}</b>'
-            f'{esc(detail)}<div class="why"><a href="{base()}/notifications">알림 설정 보기</a></div></div>')
+        n = int(health.get("count") or 0)
+        label = f"알림 {n}건 발송 실패"
+        detail = f"최근 24시간에 {n}건이 나가지 못했고 그 뒤로 나간 알림이 없다 — 최근 사유: {health.get('first', '')}"
+    return (f'<details class="sinkband" role="alert"><summary>{icon("warning")} {esc(label)}</summary>'
+            f'<div class="sinkband-more">{esc(detail)}'
+            f'<div class="why"><a href="{base()}/notifications">알림 설정 보기</a></div></div></details>')
 
 
 def empty(text):

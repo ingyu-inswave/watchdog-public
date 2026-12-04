@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import hotkeys   # noqa: E402
+import keytable  # noqa: E402
 import tracker   # noqa: E402
 import ui        # noqa: E402
 from helpers import (inline_assets, js_function_decls, module_sources,  # noqa: E402
@@ -266,7 +267,8 @@ def test_drawer_links_carry_data_hk_from_cache():
 def test_page_loads_keys_js_last_only_when_on():
     html = inline_assets(ui.page("t", "<p>b</p>"))
     assert "window._hk" in html
-    assert html.rindex("<script>") == html.rindex("<script>" + ui.KEYS_JS)
+    # 키 자산은 키 표 JSON(#2345 판단 18) 다음 keys.js 다 — 그 덩이가 여전히 마지막 스크립트다.
+    assert html.rindex("<script>") == html.rindex("<script>window._WDKEYS=" + keytable.as_json() + ";\n;\n" + ui.KEYS_JS)
     ui.set_hotkeys(hotkeys.factory(), False)
     # 끔 갈래도 자산을 펼쳐서 본다 — 안 펼치면 keys.js 가 **무조건** 실리는
     # 변이도 초록이다(참조만 늘고 본문 글자는 어차피 페이지에 없으니).
@@ -278,9 +280,19 @@ def test_page_loads_keys_js_last_only_when_on():
     assert 'data-hk="' not in html
 
 
+def test_kbdbase_rides_the_shell_bundle_even_when_keys_are_off():
+    # 판단 28(#2345) — Esc 복귀·거르기 칸 ↓/Enter 는 단축키를 꺼도 남는다: 키 자산이 아니라 셸 번들(kbdbase.js)에 산다.
+    ui.set_hotkeys(hotkeys.factory(), False)
+    try:
+        html = inline_assets(ui.page("t", "<p>b</p>"))
+        assert "window._kb0=" in html and "window._hk" not in html
+    finally:
+        ui.set_hotkeys(hotkeys.factory(), True)
+
+
 def test_keys_js_contract_strings():
     js = ui.KEYS_JS
-    for needle in ("isComposing", "e.code", "[contenteditable]", "requestSubmit",
+    for needle in ("isComposing", "requestSubmit",
                    "form.quickdone", "details.rowmenu", "#new", "'/search'",
                    # ? 는 /keys 로 바로 가지 않고 이 화면의 키 겹침을 띄운다(#1077) —
                    # 전체 목록으로 가는 길은 그 겹침 안 링크다.
@@ -289,8 +301,13 @@ def test_keys_js_contract_strings():
                    "e.repeat", "defaultPrevented", "offsetParent",
                    # 결정 행 단축키(이슈 #404 R14) — j/k 가 링크 없는 .drow
                    # 를 잡고, d/u/1~9 가 그 행 안의 폼을 이 선택자들로 찾는다.
-                   ".row.drow", "form.def", "form.rev", "button[name=opt]"):
+                   "form.def", "form.rev", "button[name=opt]"):
         assert needle in js, needle
+    # 글 칸 판정과 행 모집단(.row.drow 포함)은 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28) — 같은 글자를 그쪽에서 잰다.
+    # 키 글자 읽기(한글 자판은 e.code 물리 자리)도 그쪽이다 — 끔에서도 사는 Ctrl+K 가 같은 규칙으로 읽는다.
+    for needle in ("[contenteditable]", ".row.drow", "e.code"):
+        assert needle in ui.KBDBASE_JS, needle
+    assert "var ch=K0.ch;" in js
     assert re.search(r"\.submit\(\)", js) is None      # 가드·confirm 우회 금지(스펙 3g)
     # g 연타는 대기 갱신(스펙 3c) — pend 분기 안에서 disarm() 전에 재무장해야
     # `g g x` 가 세 번째 키를 단일 글자 동작(quickdone 등)으로 흘리지 않는다.
@@ -306,7 +323,14 @@ def test_keys_js_contract_strings():
     assert ("case '1':case '2':case '3':case '4':case '5':case '6':"
             "case '7':case '8':case '9':\n"
             "          e.preventDefault();if(answerRow"
-            "('button[name=opt][value=\"'+c+'\"]:not(.sq)'))used('num');break;") in js   # 답이 나갔을 때만 센다(#2346)
+            "('button[name=opt][value=\"'+c+'\"]:not(.sq)'))used('num');break;") in js   # 답을 골랐을 때만 센다(#2346)
+    # 판단 32(#2345) — 숫자 키로 친 답만 바로 보내지 않는다: answerRow 는 선택지 단추(name=opt)를 10초 유예(grace)에 넘기고,
+    # 보내기는 유예가 끝나거나 Enter 일 때 유예 쪽이 한다. d·u(form.def·form.rev, 이름 없는 단추)는 이 판 전처럼 바로 보낸다.
+    # 마우스 「이걸로 답」은 폼 그대로라 바로 간다. 실제로 갈리는지는 test_keys_layer_js 의 node 시험이 잰다.
+    body = js[js.index("function answerRow("):]
+    body = body[:body.index("\n  }\n")]
+    assert "if(bs[i].name==='opt')grace(bs[i]);else submitForm(bs[i]);return true;" in body
+    assert "pagehide" in js and "visibilitychange" in js
 
 
 def test_keys_js_two_pane_rules():
@@ -319,23 +343,41 @@ def test_keys_js_two_pane_rules():
     # j/k ↑↓ 는 제 자리 안에서만
     # (#1179 — 고른 행에서 출발한 ↓ 가 더 갈 데 없으면 그 행에 포커스만 준다)
     assert "if(j<0||j>=rs.length||(pn&&paneOf(rs[j].row)!==pn)){if(!held)focusRow(rs,i);return;}" in js
-    # 겹침 도움말과 Esc
-    assert "out.push(['← →','목록과 상세'])" in js
+    # 겹침 도움말과 Esc — ? 겹침은 키 표 하나에서 그린다(#2345 판단 18). ← → 줄의 when 이 2단 화면(목록 + 열린 상세 칸)을 본다
+    lr = [r for r in keytable.ROWS if r.keys == ("←", "→")]
+    assert len(lr) == 1 and "[data-pane=list]" in lr[0].when and "[data-pane=detail]:not([hidden])" in lr[0].when
     assert "var back=document.querySelector('[data-pane=list] .sel');" in js
+
+
+def test_help_overlay_contract():
+    """? 겹침(#2345 판단 17·18·20) — 키 표 하나(window._WDKEYS)에서 이 화면 키만 그린다. 옛 손 목록(helpRows)은 걷었다.
+    클래스 이름 keyhelp 는 라이브 하네스 셋(keys.mjs·walk-keys.mjs·keyboard-only.mjs)이 찾는다."""
+    js = ui.KEYS_JS
+    for needle in ("dialog", "keyhelp", "이 화면 단축키", "전체 목록과 글자 바꾸기 — 단축키 화면", "data-wd-help",
+                   "키나 하는 일로 거른다", "단축키 거르기", "hkclose", "filter_list", "expand_more",
+                   "이 화면에서 되는 키만 — 다른 화면의 키는 거르기 칸에 쳐서 찾는다", "에 맞는 키가 없다 — ", "전체 목록에서 찾기",
+                   "window._WDKEYS"):
+        assert needle in js, needle
+    assert "helpRows" not in js
+    assert "이 화면의 단축키" not in js and "전체 단축키와 바꾸기" not in js     # 옛 제목·링크 글(판단 43 「단축키」 하나로)
+    # 글쇠가 아닌 이름 — 서버 key_html 과 같은 셋(keytable.SPECIAL)을 상자 없이 그린다
+    m = re.search(r"var SPECIAL=(\[[^\]]*\]);", js)
+    assert m and json.loads(m.group(1).replace("'", '"')) == list(keytable.SPECIAL)
 
 
 def test_flow_js_contract_strings():
     """작업 흐름 화면 스크립트(이슈 #1082 태스크 7·8) — 1180px 경계, 조각 주소, 갱신 가드, 포커스 복원, 답하기 가로채기."""
     js = ui.FLOW_JS.based("/watchdog")                # 접두를 품은 판(개인 모드 글자는 `WDB +` 가 없다 — R28)
     for needle in ("matchMedia('(min-width:1180px)')", "WDB + '/issues/' + encodeURIComponent(id) + '/panel'",
-                   "frag(WDB + '/issues/flow')", "frag(WDB + '/merge/strip')", "document.visibilityState !== 'visible'",
+                   "frag(WDB + '/issues/flow' + fq())", "document.visibilityState !== 'visible'",
                    "}, 30000);", "}, 150);", "window._focusKeep.key(old)", "window._focusKeep.restore(node, fk)",
                    "window._focusKeep.save(r)", "a[href$=\"#idec\"]", "details.rowmenu[open]",
                    "[data-pane=list] details[open]", "node.matches('[data-pane=list]')",
-                   "node.matches('[data-slot=merge-strip]')", "setAttribute('data-two', '')",
+                   "setAttribute('data-two', '')",
                    "window.addEventListener('keydown'", "}, true);"):
         assert needle in js, needle
     assert "http-equiv" not in js and "location.reload" not in js
+    assert "merge-strip" not in js and "/merge/strip" not in js          # 머지 띠는 이슈 화면에서 뺐다(이슈 #2344)
     assert "wf-" not in js                     # 자리는 data 속성으로만 찾는다(클래스 이름은 flow_view 몫)
 
 
@@ -347,7 +389,8 @@ def test_data_hk_is_unique_to_keys_js():
     for name in GLOBAL_JS:
         others |= set(re.findall(r"data-[a-z]+", GLOBAL_JS_TEXT[name]))
     for f in module_sources():
-        if os.path.basename(f) != "ui.py":
+        # keytable.py 는 keys.js 가 읽는 키 표다(#2345 판단 18 — 툴팁 키 `a.ditem[data-hk]` → `g {hk}`) — 주인의 자료다
+        if os.path.basename(f) not in ("ui.py", "keytable.py"):
             with open(f, encoding="utf-8") as fh:
                 others |= set(re.findall(r"data-[a-z]+", fh.read()))
     for p in web_js_files():                  # ui.py 에서 옮긴 셸 스크립트(#735)
@@ -473,12 +516,68 @@ def test_rail_badge_rule_lives_in_the_1180_block():
     그래서 세는 것은 **블록 밖 잔량 0** 이다."""
     css = ui.CSS
     block = media_block(css, "@media (min-width:1180px){")
-    assert "body.hk-g a.ditem[data-hk]::after{content:attr(data-hk)" in block
+    # #2345 판단 3·30 — 「g i」 두 타를 상자 없는 흐린 12px 글자로 **늘** 그린다(g 를 누르는 동안은 진하게).
+    assert "a.ditem[data-hk]::after{content:'g ' attr(data-hk);margin-left:auto;font-size:12px;" in block
+    assert "body.hk-g a.ditem[data-hk]::after{color:var(--text);font-weight:600}" in block
     # 이슈 #414 — 켜진 행은 바탕이 --accent 라 --muted 회색 글자가 1.04:1 로
     # 묻혔다. 여기서 지키는 것은 갈래의 **자리**뿐이고, 대비를 실제로 재는
     # 정본 그물은 `tests/live/layout.mjs` 의 [14] 다(문자열로는 못 잡는다).
-    assert "body.hk-g a.ditem.on[data-hk]::after{color:var(--accent-ink)" in block
+    # g 를 누르는 동안(위 --text 갈래, 특이도가 더 높다)에도 켜진 행은 뒤집힌 잉크다.
+    assert ("a.ditem.on[data-hk]::after,body.hk-g a.ditem.on[data-hk]::after"
+            "{color:var(--accent-ink)}") in block
+    # 접힌 레일(56px)·표지 동안(body.hinting)은 숨긴다(판단 12·30).
+    assert ("html.navfold a.ditem[data-hk]::after,body.hinting a.ditem[data-hk]::after"
+            "{display:none}") in block
+    # 블록 밖 잔량 0 — 밖으로 새면 폰 드로어에도 글자가 선다(판단 29).
+    assert css.count("a.ditem[data-hk]::after") == block.count("a.ditem[data-hk]::after")
+    assert css.count("a.ditem.on[data-hk]::after") == block.count("a.ditem.on[data-hk]::after")
     assert css.count("body.hk-g") == block.count("body.hk-g")
+    # 옛 배지 꼴(글자 상자·g 때만)은 걷었다 — 상자는 한 번 누르는 키에만(판단 30).
+    assert "content:attr(data-hk)" not in css
+
+
+def _rail_foot_cases(monkeypatch):
+    """(모드 이름, 드로어 HTML) — 개인 드로어와 팀 드로어(`config.is_team` 참) 둘 다."""
+    import config
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    yield "personal", ui.drawer("/")
+    monkeypatch.setattr(config, "CONSOLE_MODE", "team")
+    yield "team", ui.drawer("/")
+
+
+def test_rail_foot_on_and_off(monkeypatch):
+    """레일 맨 아래 한 줄(#2345 판단 20·28·43) — 켬은 「이 화면 단축키 ?」(누르면 `?` 겹침, 스크립트 없으면 /keys),
+    끔은 같은 자리가 「단축키 꺼짐 — 켜기」(단축키 화면으로) — 끄면 입구째 사라져 돌아갈 길이 없던 r1 을 고쳤다."""
+    try:
+        ui.set_hotkeys(hotkeys.factory(), True)
+        for mode, html in _rail_foot_cases(monkeypatch):
+            foot = html[html.index('<a class="drfoot'):]
+            foot = foot[:foot.index("</a>")]
+            assert "data-wd-help" in foot and "이 화면 단축키" in foot and "<kbd>?</kbd>" in foot, mode
+            assert 'href="/keys"' in foot and "keyboard" in foot, mode
+            assert html.index('<a class="drfoot') > html.rindex('class="ditem'), mode      # 레일 맨 아래
+            assert html.endswith("</a></aside>"), mode
+        monkeypatch.undo()
+        ui.set_hotkeys(hotkeys.factory(), False)
+        for mode, html in _rail_foot_cases(monkeypatch):
+            foot = html[html.index('<a class="drfoot off"'):]
+            foot = foot[:foot.index("</a>")]
+            assert "단축키 꺼짐 — 켜기" in foot and 'href="/keys"' in foot, mode
+            assert "data-wd-help" not in html and "이 화면 단축키" not in html, mode
+    finally:
+        ui.set_hotkeys(hotkeys.factory(), True)
+
+
+def test_rail_foot_is_not_a_ditem(monkeypatch):
+    """글자 표·표지·폰 시트가 `a.ditem` 을 화면 칸으로 센다 — 바닥 줄이 그 모집단에 끼면 안 된다."""
+    for mode, html in _rail_foot_cases(monkeypatch):
+        tags = re.findall(r'<a class="drfoot[^"]*"', html)
+        assert len(tags) == 1, mode
+        assert "ditem" not in tags[0], mode
+    css = ui.CSS
+    block = media_block(css, "@media (min-width:1180px){")
+    assert ".drfoot{display:none}" in css[:css.index("@media (min-width:1180px){")]   # 폰 드로어엔 없다
+    assert "position:sticky;bottom:0" in block[block.index(".drfoot{"):]
 
 
 # ---- T5 · /keys 화면·저장 --------------------------------------------------------
@@ -506,7 +605,7 @@ def test_keys_page_renders_every_screen_input_and_fixed_table():
         assert f'aria-label="{label} 글자"' in html
     assert html.count('maxlength="1"') == len(hotkeys.slots())
     for k in ("<kbd>j</kbd>", "<kbd>x</kbd>", "<kbd>?</kbd>", "<kbd>Esc</kbd>",
-              "<kbd>Ctrl</kbd>+<kbd>Enter</kbd>", "<kbd>n</kbd>", "<kbd>/</kbd>",
+              keytable.key_html(("Ctrl", "Enter")), "<kbd>n</kbd>", "<kbd>/</kbd>",
               "<kbd>e</kbd>", "<kbd>.</kbd>", "<kbd>Enter</kbd>", "<kbd>g</kbd>"):
         assert k in html, k
     assert 'name="_form"' in html and 'value="keys"' in html
@@ -528,9 +627,10 @@ def test_keys_page_documents_decision_keys():
 def test_keys_page_documents_trace_keys():
     """코드 추적(이슈 #749) — 네 글자와 Ctrl+클릭이 고정 표에 선다. d·u 는 결정 행 줄과
     따로 「코드 화면에서」 줄이다(e·Enter·Esc 와 같은 꼴)."""
-    rows = [(k, d) for k, d in keys_page.FIXED if d.startswith("코드 화면에서 커서 낱말의")]
+    # 키 표 하나(#2345)에서는 줄 글이 「짧은 하는 일 — 옛 글」 꼴이라 옛 글은 머리가 아니라 「 — 」 뒤에 있다.
+    rows = [(k, d) for k, d in keys_page.FIXED if " — 코드 화면에서 커서 낱말의" in d]
     assert [k for k, _d in rows] == ["<kbd>d</kbd>", "<kbd>r</kbd>", "<kbd>i</kbd>", "<kbd>u</kbd>"]
-    assert any(k.startswith("<kbd>Ctrl</kbd>+클릭") and "정의" in d for k, d in keys_page.FIXED)
+    assert any(k == keytable.key_html(("Ctrl", "클릭")) and "정의" in d for k, d in keys_page.FIXED)
     html = keys_page.render_page("tok")
     assert "커서 낱말의 사용처" in html and "Shift+우클릭은 브라우저 메뉴" in html
 
@@ -544,13 +644,13 @@ def test_keys_page_marks_unassigned():
     conn.close()
     html = keys_page.render_page("T")
     assert 'name="hk_plan" value=""' in html
-    assert "미배정" in html
+    assert "글자 없음" in html          # 판단 48 — 「미배정」 대신 「글자 없음」(까닭이 있으면 공장값과 그 글자를 쓰는 칸)
 
 
 def test_save_full_form_semantics():
     # "z" 는 이슈 #596 부터 /chat, "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
     code, body, loc = keys_page.handle_save(_full(hk_issues="7", hk_enabled=""))
-    assert (code, body, loc) == (200, "", "/keys")
+    assert (code, body) == (200, "") and loc.startswith("/keys?saved=")   # 판단 42 — 저장한 뒤 한 줄의 쿼리
     conn = tracker.connect()
     m, on = hotkeys.load(conn)
     conn.close()
@@ -582,7 +682,7 @@ def test_save_duplicate_rejected_keeps_submitted_values_in_form():
 def test_partial_post_changes_only_sent_fields():
     # "z" 는 이슈 #596 부터 /chat, "j" 는 #1015 부터 바로가기의 공장값이라 겹친다 — "7".
     code, _b, loc = keys_page.handle_save(_f(token="T", hk_issues="7"))
-    assert (code, loc) == (200, "/keys")
+    assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
     conn = tracker.connect()
     m, on = hotkeys.load(conn)
     assert m["/issues"] == "7" and m["/plan"] == hotkeys.factory()["/plan"]
@@ -613,11 +713,11 @@ def test_save_keeps_slot_left_unassigned_by_load():
     conn = tracker.connect()
     _store_with_new_slot_unassigned(conn)
     code, _b, loc = keys_page.handle_save(_f(token="T", hk_enabled="0"))
-    assert (code, loc) == (200, "/keys")
+    assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
     m, on = hotkeys.load(conn)
     assert on is False and m["/plan"] == ""
     code, _b, loc = keys_page.handle_save(_full(hk_issues=m["/issues"], hk_plan=""))
-    assert (code, loc) == (200, "/keys")
+    assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
     assert hotkeys.load(conn) == (m, True)
     conn.close()
 
@@ -638,7 +738,7 @@ def test_reset_restores_factory_letters():
     for p, _l, _g in hotkeys.screens():
         form[hotkeys.form_name(p)] = [""]
     code, _b, loc = keys_page.handle_save(form)
-    assert (code, loc) == (200, "/keys")
+    assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
     conn = tracker.connect()
     assert hotkeys.load(conn) == (hotkeys.factory(), True)
     conn.close()
@@ -669,7 +769,7 @@ def test_live_routes_get_and_post(monkeypatch):
         code, _loc, _b = live.post("/keys/save", {"hk_issues": "7"}, token="nope")
         assert code == 403
         code, loc, _b = live.post("/keys/save", {"hk_issues": "7"}, token="tok")
-        assert (code, loc) == (302, "/keys")
+        assert code == 302 and loc.startswith("/keys?saved=")           # 판단 42
         code, html = live.get("/")
         assert code == 200 and 'href="/issues" data-hk="7"' in html
 
@@ -696,3 +796,391 @@ def test_stale_dev_letter_in_saved_map_blocks_nothing():
     saved["/issues"] = "x"
     assert hotkeys.validate(saved) == []
     assert "/dev" not in ui.HOTKEY_DEFAULTS
+
+
+# ---- #2345 Task 4 · 옮겨 가는 키(g 글자 표·상태 줄·Home/End·f·r)와 글 칸 표식 셋 ----------------------
+
+def _compose_renders(token="T"):
+    import flow_view
+    import issues
+    import talkview
+    row = {"id": 1, "size": "M", "title": "t", "project": "", "kind": ""}
+    return (("flow_view", flow_view._panel_log_form(token, 1)),
+            ("issues", issues._composer(token, row, "/issues")),
+            ("talkview", talkview._form_html(token, 1, "s", "")))
+
+
+def test_compose_markers_exactly_three():
+    """판단 24·「구현자 몫」 — `r` 이 가는 글 칸 표식(`data-wd-compose`)은 지금 제품의 칸 셋에만: 작업 흐름 「댓글·결정」,
+    이슈 상세 「댓글·결정 기록」, 대화 면 「세션에 보낼 글」. 새 칸에 붙이려면 이 그물을 같이 고친다."""
+    hits = {}
+    for path in module_sources():
+        with open(path, encoding="utf-8") as f:
+            # 마크업 속성으로 다는 자리만 센다 — 선택자(`[data-wd-compose]`, keytable)·설명 글(`` `data-wd-compose` ``)은 밖
+            n = len(re.findall(r" data-wd-compose[ >]", f.read()))
+        if n:
+            hits[os.path.basename(path)] = n
+    # 넷째는 새 이슈 판의 글 칸(이슈 #2344 판 3 — 계획 「키보드 판단 51 표식」). 판이 닫혀 있으면 숨은 칸이라 `r` 이 안 간다
+    assert hits == {"flow_view.py": 1, "issues.py": 1, "talkview.py": 1, "newissue.py": 1}, hits
+    try:
+        ui.set_hotkeys(hotkeys.factory(), True)
+        for mode, html in _compose_renders():
+            assert html.count("data-wd-compose") == 1, mode
+            assert html.count('class="cmphint"') == 1, mode
+            ta = html[html.index("<textarea"):]
+            assert "data-wd-compose" in ta[:ta.index(">")], mode           # 표식은 textarea 에
+            assert '<span class="ch-out"><kbd>r</kbd> 로 여기 쓰기</span>' in html, mode
+            assert html.index("data-wd-compose") < html.index('class="cmphint"') < html.index("</form>"), mode
+        hint = dict(_compose_renders())
+        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["flow_view"]
+        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["issues"]
+        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Esc</kbd> 칸에서 나가기" in hint["talkview"]
+        # 판단 25 — 작업 흐름 칸 설명 줄은 그대로, 끝의 Ctrl+Enter 만 안내 줄로 옮겼다
+        assert "<kbd>Ctrl</kbd>+<kbd>Enter</kbd>" not in hint["flow_view"]
+        assert "발사되는 세션의 프롬프트에 처리 지침으로 실린다</span>" in hint["flow_view"]
+        ui.set_hotkeys(hotkeys.factory(), False)
+        for mode, html in _compose_renders():
+            assert "ch-out" not in html and 'class="ch-in"' in html, mode     # 끔 — 「r 로 여기 쓰기」 없음(판단 28)
+        # 끔 — Ctrl Enter 는 키 자산 몫이라 작업 흐름·이슈 상세는 Esc 만 적는다. 대화 면은 sessionchat.js 가 받아 그대로(#2345 리뷰)
+        hint = dict(_compose_renders())
+        assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["flow_view"]
+        assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["issues"]
+        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Esc</kbd> 칸에서 나가기" in hint["talkview"]
+    finally:
+        ui.set_hotkeys(hotkeys.factory(), True)
+
+
+def test_compose_hint_css_shows_in_or_out_and_hides_on_touch():
+    """판단 25·29 — 칸 밖이면 「r 로 여기 쓰기」, 쓰는 중이면 보내는 키와 Esc. 폰(pointer:coarse)에는 안내 줄이 없다."""
+    flat = re.sub(r"\s+", "", ui.CSS)
+    assert ".cmphint.ch-in{display:none}" in flat
+    assert "form:focus-within.cmphint.ch-in{display:inline-flex}" in flat
+    assert "form:focus-within.cmphint.ch-out{display:none}" in flat
+    assert "@media(pointer:coarse){.cmphint{display:none}}" in flat
+
+
+def _fn_body(js, name):
+    i = js.index("function " + name + "(")
+    depth, j = 0, js.index("{", i)
+    for k in range(j, len(js)):
+        depth += {"{": 1, "}": -1}.get(js[k], 0)
+        if depth == 0:
+            return js[j:k + 1]
+    raise AssertionError(name)
+
+
+def test_keys_js_new_keys_contract():
+    """판단 4·9·22·24·34·38 — 실제로 먹는지는 tests/live/keys.mjs 가 잰다. 여기는 차례·조건 글자."""
+    js = ui.KEYS_JS
+    ff = _fn_body(js, "focusFind")
+    assert ff.index("[data-wd-filter]") < ff.index("'codef'") < ff.index("[data-wd-find]")   # 판단 22 찾는 차례
+    hm = js[js.index("e.key==='Home'"):]
+    hm = hm[:hm.index("return;}")]
+    assert "cur(" in hm and "e.key==='End'" in hm and "paneOf(" in hm                       # 판단 9 행 안에서만
+    cr = js[js.index("case 'r':"):]
+    cr = cr[:cr.index("break;")]
+    assert ".code > .l" in cr                                                                  # 판단 34 코드 화면 r 은 흘린다
+    arm = _fn_body(js, "arm")
+    assert "400" in arm and "1500" in arm                                                      # 손맛 값 — 표 지연·g 대기
+    assert "[data-wd-compose]" in _fn_body(js, "compose")
+    # 판단 38 — g 다음 글자에 갈 화면이 없으면 상태 줄
+    assert "status(missText(" in _fn_body(js, "chord")
+    assert "'hkline'" in js and "'role','status'" in js
+    # 판단 5·48 — 글자 표는 드로어 DOM 을 읽고 글자 없는 칸도 「글자 없음」으로 싣는다
+    wt = _fn_body(js, "whichHtml")
+    for needle in ("aside.drawer", "dsect", "data-edit", "/search", "_blank", "바로가기 — 새 탭", "글자 없음",
+                   "다음 글자 — 화면 이동", "닫기", "내 메뉴"):
+        assert needle in wt, needle
+
+
+# ---- #2345 Task 7 · 툴팁 끝 키와 익히기 알림(hk.promo) ----------------------------------------------------
+
+def test_promo_pref_roundtrip():
+    """판단 16·49 — 익히기 알림은 켬이 기본이고, 끔은 단축키와 같은 길(`people.pref_*` 의 `hk.promo`, 개인 모드는 setting 한 행)."""
+    conn = tracker.connect()
+    assert tracker.setting_get(conn, hotkeys.KEY_PROMO, "") == ""
+    assert hotkeys.load_promo(conn) is True
+    hotkeys.save(conn, hotkeys.factory(), True, promo=False)
+    assert tracker.setting_get(conn, hotkeys.KEY_PROMO, "") == "0"
+    assert hotkeys.load_promo(conn) is False
+    assert ui.hotkeys_promo() is False                      # 개인 모드 저장은 캐시를 갈아 끼운다(warm)
+    hotkeys.save(conn, hotkeys.factory(), True)             # promo=None — 그 행을 건드리지 않는다
+    assert hotkeys.load_promo(conn) is False
+    hotkeys.save(conn, hotkeys.factory(), True, promo=True)
+    assert hotkeys.load_promo(conn) is True and ui.hotkeys_promo() is True
+    conn.close()
+
+
+def test_partial_post_hk_promo_only():
+    """판단 49 — 알림 줄의 「그만 보기」는 `hk_promo=0` 하나만 보내는 부분 POST 다. 글자·켬은 그대로."""
+    keys_page.handle_save(_f(token="T", hk_issues="7"))
+    code, _b, loc = keys_page.handle_save(_f(token="T", hk_promo="0"))
+    assert code == 200 and loc.startswith("/keys?saved=")               # 판단 42
+    conn = tracker.connect()
+    m, on = hotkeys.load(conn)
+    assert m["/issues"] == "7" and on is True
+    assert hotkeys.load_promo(conn) is False
+    keys_page.handle_save(_f(token="T", hk_promo="maybe"))
+    assert hotkeys.load_promo(conn) is False                # 명시값 아니면 무시
+    keys_page.handle_save(_f(token="T", hk_issues="8"))
+    assert hotkeys.load_promo(conn) is False                # promo 를 안 실은 부분 POST 는 끔을 지킨다
+    conn.close()
+
+
+def test_full_form_without_promo_means_off():
+    """전체 폼은 스위치 규칙 — 안 실린 `hk_promo` 는 끔, "1" 은 켬(settings_page 와 같다)."""
+    conn = tracker.connect()
+    assert keys_page.handle_save(_full())[2].startswith("/keys?saved=")    # 판단 42
+    assert hotkeys.load_promo(conn) is False
+    assert keys_page.handle_save(_full(hk_promo="1"))[2].startswith("/keys?saved=")
+    assert hotkeys.load_promo(conn) is True
+    conn.close()
+
+
+def test_page_marks_promo_off_only_when_off():
+    """켬이 기본이라 키 스크립트에는 끔일 때만 `data-promo="0"` 이 붙는다(골든 글자는 그대로)."""
+    html = ui.page("t", "<p>b</p>")
+    assert "data-promo" not in html
+    ui.set_hotkeys(hotkeys.factory(), True, promo=False)
+    html = ui.page("t", "<p>b</p>")
+    assert re.search(r'<script src="[^"]+" data-promo="0"></script>', html)
+    ui.set_hotkeys(hotkeys.factory(), False, promo=False)
+    assert "data-promo" not in ui.page("t", "<p>b</p>")     # 끔이면 키 스크립트째 없다
+
+
+def test_promo_survives_plugin_register_and_request_binding():
+    """화면·바로가기 등록(`register_*`)이 캐시를 다시 지을 때 promo 를 켬으로 되돌리지 않는다. 팀 모드 요청 덮기도 promo 를 싣는다."""
+    ui.set_hotkeys(hotkeys.factory(), True, promo=False)
+    ui.set_hotkeys({**ui.hotkeys()}, ui.hotkeys_on(), ui.hotkeys_promo())
+    assert ui.hotkeys_promo() is False
+    ui.bind_request_hotkeys(hotkeys.factory(), True, promo=True)
+    try:
+        assert ui.hotkeys_promo() is True
+    finally:
+        ui.clear_request_hotkeys()
+    assert ui.hotkeys_promo() is False
+    src = open(ui.__file__, encoding="utf-8").read()
+    assert len(re.findall(r"set_hotkeys\(\{\*\*cur,[^\n]*\n\s*hotkeys_on\(\), hotkeys_promo\(\)\)", src)) == 2
+
+
+def test_keys_js_promo_and_key_for_contract():
+    """판단 14·16·45 — 툴팁 끝 키와 익히기 알림이 같은 대응표(`keyFor`)를 읽는다. 마우스로 누를 때만·하루 한 번·4초·그만 보기."""
+    js = ui.KEYS_JS
+    kf = _fn_body(js, "keyFor")
+    assert "data-kbd" in kf and "acts" in kf and "{hk}" in kf and "{value}" in kf
+    pr = js[js.index("wd.hkpromo"):]
+    for needle in ("'mouse'", "e.detail>0", "localStorage", "4000", "data-promo", "'/keys/save'", "hk_promo=0",
+                   ".topmark[data-token]", "redirect:'manual'", "그만 보기", "다음엔 키로 ", "keyboard"):
+        assert needle in js, needle
+    assert "try{" in pr
+    tip = ui.TIP_JS
+    for needle in ("(pointer:coarse)", "keyFor", "tipbox", "'role','tooltip'", "tipk", "aria-keyshortcuts"):
+        assert needle in tip, needle
+
+
+# ---- #2345 Task 8 · /keys 본문(판단 19·41·42·48·49, 합격선 (5)) -------------------------------------------
+
+def _form_part(html):
+    return html[html.index('<form method="post"'):html.index("</form>")]
+
+
+def test_keys_page_has_filter_and_two_switches():
+    """판단 19 — 맨 위 거르기 칸(f) 하나 · 켜고 끄기 둘 · 채운 단추는 「저장」 하나."""
+    html = keys_page.render_page("T")
+    body = _form_part(html)
+    assert body.count("data-wd-filter") == 1
+    assert 'aria-keyshortcuts="f"' in body and 'aria-label="단축키 거르기"' in body
+    assert 'placeholder="키나 하는 일로 거른다 — 예: 답, Esc, 코드"' in body
+    assert 'name="hk_enabled" value="1" checked' in body
+    assert 'name="hk_promo" value="1" checked' in body
+    assert "같은 키는 하루 한 번" in body
+    assert len(re.findall(r'class="btn pri"', body)) == 1
+    assert len(re.findall(r'class="btn[ "]', body)) == 2                      # 저장(pri) + 공장값으로(ghost, 테두리)
+    assert 'class="btn ghost" name="reset"' in body
+    assert ui.KEYS_PAGE_JS in html                                            # 거르기 스크립트는 키 자산 밖(끔에서도 돈다)
+
+
+def test_keys_page_filter_kbd_only_when_on():
+    """칸 안 <kbd>f</kbd> 는 단축키 켬일 때만(판단 28 — 끄면 칸 안 f 도 꺼진다)."""
+    on = _form_part(keys_page.render_page("T"))
+    assert re.search(r"data-wd-filter[^>]*>\s*<kbd>f</kbd>", on)
+    ui.set_hotkeys(hotkeys.factory(), False)
+    try:
+        off = _form_part(keys_page.render_page("T"))
+    finally:
+        ui.set_hotkeys(hotkeys.factory(), True)
+    assert "<kbd>f</kbd>" not in off.split("data-wd-filter")[1].split("</label>")[0]
+    # 읽는 이의 키 알림도 같은 조건이다 — 끄면 f 가 먹지 않는다(#2345 리뷰)
+    assert 'aria-keyshortcuts="f"' in on and 'aria-keyshortcuts="f"' not in off
+
+
+def test_full_form_keeps_promo_switch():
+    """Task 7 몫 닫기 — 폼에 「익히기 알림」 스위치가 있어 전체 폼 저장이 알림을 지킨다(안 실리면 끔, 실리면 켬)."""
+    html = keys_page.render_page("T")
+    assert 'name="hk_promo" value="1" checked' in html
+    conn = tracker.connect()
+    try:
+        hotkeys.save(conn, hotkeys.factory(), True, promo=False)
+        assert 'name="hk_promo" value="1">' in keys_page.render_page("T")     # 끔이면 체크 없음
+    finally:
+        conn.close()
+
+
+def test_keys_page_my_menu_first():
+    """판단 19 — 내 메뉴(첫 단계) 칸이 다른 칸보다 앞."""
+    ui.set_mine(("/issues", "/decisions"))
+    try:
+        html = keys_page.render_page("T", errors=(), values=hotkeys.factory(), enabled=True)
+    finally:
+        ui.set_mine(())
+    others = [html.index(f'name="{hotkeys.form_name(p)}"') for p, _l, _g in hotkeys.slots()
+              if p not in ("/issues", "/decisions")]
+    assert html.index('name="hk_issues"') < min(others) and html.index('name="hk_decisions"') < min(others)
+
+
+def test_why_empty_names_the_holder():
+    """판단 48 — 글자 없는 칸의 까닭은 공장값과 그 글자를 쓰는 칸. 날짜는 없다. 받침에 따라 이/가."""
+    fac = hotkeys.factory()
+    m = dict(fac)
+    m["/plan"], m["/sessions"] = "", fac["/plan"]
+    assert keys_page.why_empty("/plan", m) == f"글자 없음 — 공장값 「{fac['/plan']}」 를 대화가 쓴다"
+    m["/sessions"], m["/issues"] = fac["/sessions"], fac["/plan"]
+    assert keys_page.why_empty("/plan", m) == f"글자 없음 — 공장값 「{fac['/plan']}」 를 이슈가 쓴다"
+    m["/issues"] = fac["/issues"]
+    assert keys_page.why_empty("/plan", m) == "글자 없음"                    # 아무도 안 쓰면 까닭 없이
+    assert keys_page.why_empty("/nope", m) == "글자 없음"                    # 공장값이 없으면 「글자 없음」만
+
+
+def test_keys_page_draws_why_empty_beside_the_row():
+    fac = hotkeys.factory()
+    vals = dict(fac)
+    vals["/plan"], vals["/sessions"] = "", fac["/plan"]
+    html = keys_page.render_page("T", errors=(), values=vals, enabled=True)
+    row = html[html.index('name="hk_plan"'):]
+    row = row[:row.index('name="hk', 10)]
+    assert "warning_amber" in row and f"글자 없음 — 공장값 「{fac['/plan']}」 를 대화가 쓴다" in row
+    assert "2026-" not in row
+
+
+def test_reject_text_for_duplicate():
+    """판단 41 — 겹침 거절: 제목은 저장값이 그대로라고, 본문은 두 칸 이름과 글자, 겹친 칸으로 뛰는 링크."""
+    m = hotkeys.factory()
+    m["/issues"] = m["/plan"]
+    errors = hotkeys.validate(m)
+    label = {p: l for p, l, _g in hotkeys.slots()}
+    title, body = keys_page.reject_text(errors, label, changed=("/issues",))
+    c = m["/plan"]
+    assert title == "저장 안 됨 — 저장된 글자는 그대로다"
+    assert body.startswith(f"고친 칸 하나가 다른 칸과 겹친다: 이슈 「{c}」 와 일정 「{c}」. 표에 친 글자는 남겨 두었다.")
+    assert '<a class="kjump" href="#hk_issues">겹친 칸으로</a>' in body
+    # 고친 칸을 모르면 오류 차례의 첫 칸으로
+    _t, body2 = keys_page.reject_text(errors, label)
+    assert 'class="kjump" href="#' in body2
+    # 겹침이 아닌 오류는 지금처럼 「이름: 까닭」
+    _t, body3 = keys_page.reject_text([("/plan", "미배정")], label)
+    assert body3 == "일정: 미배정"
+
+
+def test_reject_page_marks_the_pair():
+    dup = hotkeys.factory()["/calendar"]
+    code, body, loc = keys_page.handle_save(_full(hk_issues=dup))
+    assert (code, loc) == (400, "")
+    assert "저장 안 됨 — 저장된 글자는 그대로다" in body
+    assert '<a class="kjump" href="#hk_issues">겹친 칸으로</a>' in body       # 사람이 고친 칸이 이슈다
+    assert 'id="hk_issues"' in body
+    assert f"「{dup}」 가 달력과 겹친다" in body and f"「{dup}」 가 이슈와 겹친다" in body
+    assert "report_problem" in body
+
+
+def test_save_redirect_carries_saved_line():
+    """판단 42 — 저장한 뒤 맨 위 한 줄. 302 쿼리가 시각·바뀐 칸 수·첫 바뀐 칸을 싣는다."""
+    code, _b, loc = keys_page.handle_save(_full(hk_sessions="7"))
+    assert code == 200 and loc.startswith("/keys?saved=")
+    q = {k: [v] for k, v in (kv.split("=", 1) for kv in loc.split("?", 1)[1].split("&"))}
+    assert q["n"] == ["1"] and q["chg"] == [f"hk_sessions:{hotkeys.factory()['/sessions']}:7"]
+    assert re.fullmatch(r"\d\d:\d\d", q["saved"][0])
+    assert keys_page.saved_line({"saved": ["11:02"], "n": ["1"], "chg": ["hk_sessions:x:."]}) == \
+        "저장했다 — 11:02. 바뀐 칸 1 — 대화를 「x」 에서 「.」 로"
+    assert keys_page.saved_line({"saved": ["11:02"], "n": ["0"]}) == "저장했다 — 11:02. 바뀐 칸 없음"
+    assert keys_page.saved_line({}) == ""
+    assert keys_page.saved_line({"saved": ["<b>"], "n": ["1"]}) == ""        # 꼴이 아니면 그리지 않는다
+    _c, _b, loc2 = keys_page.handle_save(_f(token="T", hk_promo="0"))
+    assert loc2.startswith("/keys?saved=") and "n=0" in loc2 and "chg=" not in loc2
+    html = keys_page.render_page("T", query={"saved": ["11:02"], "n": ["1"], "chg": ["hk_sessions:x:."]})
+    assert "check_circle" in html and "저장했다 — 11:02. 바뀐 칸 1 — 대화를 「x」 에서 「.」 로" in html
+    assert "저장했다" not in keys_page.render_page("T")
+
+
+def test_toast_url_clears_saved_query_on_keys():
+    js = ui.TOAST_URL_JS
+    assert "keys" in js and "'saved'" in js and "'chg'" in js and "'n'" in js
+
+
+def test_keys_page_save_busy_label():
+    """저장 중 — 제출 가드가 잠글 때 「저장하는 중」(progress_activity)·aria-busy."""
+    js = ui.KEYS_PAGE_JS
+    for needle in ("저장하는 중", "progress_activity", "aria-busy", "wasHtml", "defaultPrevented", "pageshow"):
+        assert needle in js, needle
+
+
+def test_keys_page_filter_script_contract():
+    """거르기 — 고정 키 줄만 숨기고(접이는 치면 열린다) g 글자 칸은 그대로, 0건 문구, Enter 는 폼을 보내지 않는다."""
+    js = ui.KEYS_PAGE_JS
+    for needle in ("[data-wd-filter]", "에 맞는 키가 없다 — 거르기를 지우면 전체가 보인다", "'Enter'", "preventDefault",
+                   "details", ".open="):
+        assert needle in js, needle
+    assert "hkin" not in js and "hk_" not in js                              # g 글자 칸은 건드리지 않는다
+
+
+def test_fixed_card_marks_new_for_30_days():
+    """판단 44 — 「새」·「바뀜 — {chg}」 는 SINCE 부터 30일만."""
+    import datetime as dt
+    since = dt.date.fromisoformat(keytable.SINCE)
+    html = keys_page.render_page("T", today=since)
+    assert "<em>새</em>" in html and "<em>바뀜 — 지금은 바로 보낸다</em>" in html
+    html = keys_page.render_page("T", today=since + dt.timedelta(days=30))
+    assert "<em>새</em>" not in html and "<em>바뀜" not in html
+
+
+def test_fixed_card_groups_and_folds():
+    """판단 19 — 고정 키는 묶음별, 접이 둘 「코드 화면에서만 — N개」·「검색 창 안에서만 — N개」. 줄은 글쇠 · d · 흐린 more."""
+    html = keys_page.render_page("T")
+    for g in keytable.GROUPS:
+        assert f"<h3>{g}</h3>" in html, g
+    for t, rows in keytable.FOLDS:
+        assert f"<span>{t}</span> — {len(rows)}개" in html, t
+    j = next(r for r in keytable.ROWS if r.keys == ("j", "k"))
+    assert f"{ui.esc(j.d)}<small>{ui.esc(j.more)}</small>" in html
+    # 「코드 화면에서만」 접이 안 줄은 머리의 「코드 화면에서」 를 되풀이하지 않는다
+    fold = html[html.index("코드 화면에서만</span> — "):]
+    fold = fold[:fold.index("</details>")]
+    assert "<small>코드 화면에서 " not in fold and "<small>코드 화면의 " not in fold
+
+
+def test_keys_page_kbd_spacing_rule():
+    """키 칸의 글쇠는 잇댄 <kbd> 라 사이 간격 규칙이 있어야 붙지 않는다(Task 1 몫)."""
+    assert 'form[action$="/keys/save"] kbd+kbd' in ui.CSS
+
+
+# 합격선 (5) 일곱 물음 — (답의 출처, 그 줄에 있어야 할 글). 답은 판단 표와 지금 코드에서 옮겼다.
+KEYS_NOTES = (
+    ("숫자 키 대상 — 판단 32 · keys.js answerRow → rowOf(포커스를 품은 행)", "포커스가 있는 행"),
+    ("r 뒤 보내기·Esc — 판단 24~26 · kbdbase.js back(포커스만 옮긴다)", "쓰던 글은 칸에 그대로 남는다"),
+    ("글자 바꾸기 자리 — 판단 19", "「화면 이동 — g 다음 글자」"),
+    ("저장 자리 — 판단 49 · hotkeys.save → people.pref_set", "사람 설정"),
+    ("; 표지 글자 — 판단 11~13·33 · keys.js labels(HINT_SLOTS 40)", "두 글자"),
+    ("f 표식 없음 — 판단 51 · keys.js focusFind", "아무 일도 하지 않는다"),
+    ("칸 안 — keys.js keydown 의 editing(K0.isEdit)", "칸 안에서는"),
+)
+
+
+def test_keys_page_answers_the_recipient_questions():
+    """합격선 (5) — 받는 사람 점검 물음 일곱을 /keys 안내 줄로 답한다. 줄마다 한 물음, 일곱 줄이 그려진다."""
+    html = keys_page.render_page("T")
+    assert len(keys_page.NOTES) == 7
+    for line in keys_page.NOTES:
+        assert line in html, line
+    for _src, needle in KEYS_NOTES:
+        assert sum(needle in ln for ln in keys_page.NOTES) == 1, needle
+    joined = " ".join(keys_page.NOTES)
+    assert "Ctrl Enter" in joined and "s a d f j k l e w c m p g h" in joined

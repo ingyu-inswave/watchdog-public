@@ -16,6 +16,8 @@
      「도구 모두」 머리가 선다(판단 28·51·53). 고른 칸의 차례와 끝 줄 주소는 드로어에서 읽는다 — 목록을 여기 적지 않는다. */
   var MINE = document.documentElement.classList.contains('mine');
   var TEAM = document.documentElement.classList.contains('team') || MINE;
+  /* 진짜 팀 모드(`html.team`) — 「이어 가는 대화」 절은 개인 접힌 메뉴(`html.mine`)에만 선다. 팀 메뉴는 이 판에서 바뀌지 않는다. */
+  var TEAMMODE = document.documentElement.classList.contains('team');
 
   function phone(){ return MQ.matches; }
   function esc(s){ return String(s).replace(/[&<>"]/g, function(c){
@@ -154,6 +156,43 @@
       '<div class="srec srecent">' + cells.map(function(c){
         return '<a href="' + esc(c.path) + '">' + ic(c.icon) + esc(c.label) + '</a>'; }).join('') + '</div>';
   }
+  /* 「이어 가는 대화」 절(이슈 #2348 판 1, 판단 49) — 메뉴 시트 맨 위(「최근」 줄 바로 아래)에 나를 기다림·일하는 중 대화 최대
+     셋과 끝 줄 「대화 모두 보기」. 줄은 서버 조각(`/sessions/talk?top=3`)이 그린다 — 여기서는 갈아 끼우기만 한다.
+     시트를 열 때마다 마지막으로 받은 조각(`sessionStorage` `talk:top`)을 바로 그리고 같은 주소를 다시 받아 갈아 끼운다
+     (stale-while-revalidate). 늦은 응답은 시트가 닫혔거나 그 사이 시트가 다시 채워졌으면 버린다. 받기에 실패하면(또는
+     조각이 끝 줄을 안 담으면) 끝 줄만 남긴다. 조각의 주소는 서버가 접두를 붙여 내려 주고, 받는 주소는 `WD_BASE` 를 붙인다(아래 `app` 표지는 접두 없는 앱 경로 값이라는 뜻). */
+  var TALK_SRC = /*app*/'/sessions/talk?top=3', TALK_KEY = 'talk:top', talkSeq = 0;
+  function talkBase(){ return window.WD_BASE || ''; }
+  function talkCached(){
+    try { return sessionStorage.getItem(TALK_KEY) || ''; } catch (e) { return ''; }
+  }
+  /* 끝 줄 하나 — 서버 조각의 `.tl-all` 줄과 같은 꼴. 목록 주소는 받는 주소에서 떼어 쓴다(화면 경로를 이 파일에 또 적지 않는다) */
+  function talkAll(){
+    return '<a class="tl-row tl-all" href="' + esc(talkBase() + TALK_SRC.split('/talk?')[0]) + '">' +
+      '<span class="tl-ic">' + ic('forum') + '</span><span class="tl-t">대화 모두 보기</span>' +
+      '<span class="tl-go">' + ic('chevron_right') + '</span></a>';
+  }
+  function talkHtml(){
+    if (TEAMMODE) return '';
+    return '<div class="ssect">' + ic('forum') + '이어 가는 대화</div>' +
+      '<div class="stalk" data-talktop>' + (talkCached() || talkAll()) + '</div>';
+  }
+  function talkPut(my, html){
+    if (my !== talkSeq || !isOpen()) return;
+    var box = sheet.querySelector('[data-talktop]');
+    if (box) { box.innerHTML = html; nodrag(box); }
+  }
+  function talkLoad(){
+    var my = ++talkSeq;
+    fetch(talkBase() + TALK_SRC, { credentials: 'same-origin' })
+      .then(function(r){ if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function(t){
+        if (t.indexOf('tl-all') < 0) throw new Error('shape');
+        try { sessionStorage.setItem(TALK_KEY, t); } catch (e) {}
+        talkPut(my, t);
+      })
+      .catch(function(){ talkPut(my, talkAll()); });
+  }
   /* 「바로가기」 절과 아이디 줄(이슈 #2308 리뷰 Important) — 폰은 머리 햄버거를 걷고 하단 탭이 드로어 대신 이 시트를 연다.
      그래서 드로어에만 있던 둘을 여기 싣는다: 바깥 링크는 드로어처럼 새 탭(`target=_blank` + `rel=noopener`)으로 열고, 팀
      로그인의 아이디 · 역할 줄과 로그아웃 폼(`ui._team_me`, 드로어 `.dme`)은 드로어 DOM 을 그대로 옮겨 싣는다 — 폼 주소와
@@ -219,7 +258,7 @@
   }
   function allHtml(){
     var here = curPath();
-    var out = headHtml('menu', '전 화면', null) + recentHtml() +
+    var out = headHtml('menu', '전 화면', null) + recentHtml() + talkHtml() +
       '<div class="ssect">' + ic('schedule') + '빠른 이동</div>' + quickHtml();
     GROUPS.forEach(function(g){
       if (!g.items.length) return;   /* 오늘 — 빠른 이동 줄이 이미 싣는다 */
@@ -243,7 +282,7 @@
     /* mine: 하단 탭에 안 선 고른 칸 — 앞 넷은 바닥 「내 메뉴」 절, 그 뒤(아홉째부터)는 머리 바로 아래 절(판단 51) */
     var rest = MINE ? PICKS.filter(function(c){ return !FIRST[c.path]; }) : [];
     var foot = rest.slice(0, 4), top = rest.slice(4);
-    var out = headHtml('menu', '메뉴', null) + recentHtml() +
+    var out = headHtml('menu', '메뉴', null) + recentHtml() + talkHtml() +
       (top.length ? '<div class="ssect">내 메뉴 — 아홉째부터</div>' + mineGrid(top, here) : '') +
       '<div class="ssect">빠른 이동</div>' +
       '<div class="srec">' + LOOSE.map(function(c){
@@ -289,7 +328,12 @@
      (`window.esqSheet`, 내용은 web/swipe.js 가 짓는다). 메뉴 시트와 갈리는 것은 `det` 이 있을 때만이다:
      58% 로 열리고 위로 24px 넘게 끌면 92%, 시트 안 가로 끌기가 시트 폭 30% 를 넘으면 `onSide(±1)`, 닫기 문턱은
      아래로 시트 높이 25% 또는 튕김, Esc. `det` 이 없으면(메뉴 시트) 아래 코드는 종전과 같은 길을 탄다. */
-  var det = null, hold = null;
+  var det = null, hold = null, rowFull = false;   /* rowFull: 92% 가 행 표식(opts.full)으로 켜졌나 — 사람이 끌어 올린 것과 가른다 */
+  /* 폰 뒤로 가기 = 상세 시트 닫기(이슈 #2349 판단 86, 모든 상세 시트) — 처음 열 때 기록 칸 하나를 쌓는다(hist).
+     ×·뒤 막·끌기·Esc 로 닫으면 그 칸을 걷는다(backing — 그 popstate 는 무시). 동작 때문에 닫히면('act') 동작이 화면을 떠날 수
+     있어 칸을 남겨 둔다(stale) — 화면에 남았으면 다음 상세 시트가 그 칸을 다시 쓰고, 사람이 뒤로 가면 남은 칸을 걷고 마저 간다.
+     메뉴 시트는 기록을 건드리지 않는다. */
+  var hist = false, backing = false, stale = false;
   function plain(){                      /* 메뉴 시트로 열 때 상세 표식을 걷는다 */
     if (det) return;
     sheet.classList.remove('sdet', 'full');
@@ -302,11 +346,18 @@
   function fill(html){
     sheet.innerHTML = '<div class="shandle" data-close="1"></div>' + html;
     nodrag(sheet);
+    if (html.indexOf('data-talktop') >= 0) talkLoad();
   }
   function show(){ sheet.classList.add('on'); scrim.classList.add('on'); }
   function isOpen(){ return sheet.classList.contains('on'); }
-  function closeSheet(){
+  function closeSheet(how){
+    var wasDet = !!det;
     sheet.classList.remove('on'); scrim.classList.remove('on'); peek = null;
+    if (wasDet && hist) {
+      hist = false;
+      if (how==='act') stale = true;
+      else if (how!=='pop') { backing = true; try { history.back(); } catch (e) { backing = false; } }
+    }
     if (det) {
       /* 상세 표식(높이)은 내려가는 움직임이 끝난 뒤 걷는다 — 바로 걷으면 내려가는 동안 높이가 툭 바뀐다 */
       det = null; hold = null;
@@ -320,6 +371,7 @@
        사람이 셀 수 없다. */
     var mt = document.getElementById('mtog'); if (mt) mt.checked = false;
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
+    if (det && hist) { hist = false; stale = true; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
     det = null; hold = null;             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
     plain();
     peek = g; fill(html); show(); return true;
@@ -335,15 +387,28 @@
     peek = null;
     det = { onSide: typeof opts.onSide === 'function' ? opts.onSide : null };
     hold = opts.hold != null ? opts.hold : null;
-    sheet.classList.add('sdet'); sheet.classList.toggle('full', !!opts.full);
+    sheet.classList.add('sdet'); sheet.classList.toggle('full', !!opts.full); rowFull = !!opts.full;
     sheet.setAttribute('aria-label', opts.label || '행 자세히');
     fill(html); sheet.scrollTop = 0; show();
+    if (!hist) {
+      if (stale) stale = false;          /* 앞 시트가 남긴 칸 위에 있다 — 그 칸을 다시 쓴다 */
+      else { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
+      hist = true;
+    }
     return true;
   }
-  function swapDetail(html){
+  function swapDetail(html, opts){
     if (!det || !html) return false;
+    var f = !!(opts && opts.full);       /* 92% 행에서 보통 행으로 넘기면 뗀다 — 사람이 끌어 올린 92% 는 둔다 */
+    if (f) sheet.classList.add('full'); else if (rowFull) sheet.classList.remove('full');
+    rowFull = f;
     fill(html); sheet.scrollTop = 0; return true;
   }
+  window.addEventListener('popstate', function(){
+    if (backing) { backing = false; return; }
+    if (det && isOpen()) { closeSheet('pop'); return; }
+    if (stale && !isOpen()) { stale = false; history.back(); }
+  });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
   function openAll(){ return openSheet(allHtml(), null); }
   /* 지금 화면이 여는 시트 — 그룹이 있으면 그 그룹, 없으면 전 화면 */

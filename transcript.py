@@ -76,6 +76,24 @@ def path_for(sid):
     return hits[0]
 
 
+_NAMES_MEMO = {}                   # 프로젝트 루트 → (monotonic 시각, 이름 집합)
+
+
+def sid_names(ttl=60):
+    """기록 파일이 남은 세션 이름 집합 — `projects/*/<sid>.jsonl` 의 sid(확장자 뺀 이름). 「그 이슈의 대화가
+    남았나」는 날짜가 아니라 파일 유무가 정본이다(이슈 #2348 판단 80 — 날짜 칼은 30~90일에 남은 기록을 놓친다).
+    디렉터리 훑기 한 번이라 프로세스 안에서 `ttl` 초 기억한다(`ttl=0` 이면 늘 다시 읽는다)."""
+    root = projects_root()
+    now = time.monotonic()
+    hit = _NAMES_MEMO.get(root)
+    if hit is not None and ttl > 0 and now - hit[0] < ttl:
+        return hit[1]
+    names = frozenset(os.path.basename(p)[:-len(".jsonl")]
+                      for p in glob.glob(os.path.join(root, "*", "*.jsonl")))
+    _NAMES_MEMO[root] = (now, names)
+    return names
+
+
 def stamp(path, status):
     try:
         st = os.stat(path)

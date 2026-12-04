@@ -1,0 +1,411 @@
+"""새 이슈 판(이슈 #2344 판 3) — `POST /issues/new` multipart 한 번 길과 판 폼·여는 길.
+
+재는 것(계획 `plans/2026-12-04-issues-find-pan3-plan.md` 태스크 1~3):
+1. multipart 담기만·담고 띄우기·일부 실패(0 바이트)면 이슈는 남고 안 띄움·`[첨부 실패]` 로그·JSON 칸·JS 없는 302 목적지 셋.
+2. `text` 가르기(첫 줄 제목), 빈 제목 400(아무것도 안 만든다), 같은 제목 10초 가드는 같은 번호에 첨부를 붙인다.
+3. urlencoded 종전 길(빠른등록·CLI 꼴 그대로)과 그 413 상한(넓어지지 않는다).
+4. `/issues/<N>/file`·`/issues/<N>/session` 의 `fmt=json` 이어 하기, 다듬어 담기는 첨부 뒤에 띄운다, 클로드에게는 owner.
+5. 세 보기가 판 폼·「새 이슈」 단추·스크립트를 싣고 상태별 쪽의 접힌 빠른등록은 없다. 키 층·FAB 가 판을 연다.
+6. `web/newissue.js` 의 DOM 없는 조각(가운데 줄임·크기 글자·한도·첫 줄 제목) — node 위에서.
+
+발사는 `dispatch.run_claude` 대역이다 — 실제 세션은 띄우지 않는다(루트 conftest 가 진짜 발사를 이미 끊는다)."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+import console
+import defaults
+import dispatch
+import flow_view
+import issue_file
+import issues
+import made_view
+import newissue
+import preflight
+import sessguard
+import tracker
+import ui
+from helpers import LiveConsole
+
+NEW_BG = "abc45678"
+
+
+@pytest.fixture
+def conn():
+    c = tracker.connect()
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def token(monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+
+
+@pytest.fixture
+def launches(monkeypatch):
+    """`dispatch.run_claude` 대역 — 부른 인자를 모으고 `backgrounded · <bg>` 를 낸다. 산 세션 가드·프리플라이트는 통과."""
+    calls = []
+
+    def run(prompt, seq, **kw):
+        calls.append(dict(kw, prompt=prompt, seq=seq))
+        return "nm", 0, f"backgrounded · {NEW_BG}"
+    monkeypatch.setattr(dispatch, "run_claude", run)
+    monkeypatch.setattr(sessguard, "proc_start", {}.get)
+    monkeypatch.setattr(preflight, "check_body", lambda b: ([], ""))
+    return calls
+
+
+@pytest.fixture
+def no_launch(monkeypatch):
+    monkeypatch.setattr(dispatch, "run_claude", lambda *a, **kw: pytest.fail("띄우지 않아야 한다"))
+
+
+def _mp(fields, files=()):
+    """(본문, Content-Type) — fields 는 [(이름, 값)], files 는 [(칸 이름, 파일 이름, 바이트)]."""
+    b = "niboundary2344"
+    out = b""
+    for k, v in fields:
+        out += (f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n').encode() + str(v).encode() + b"\r\n"
+    for k, fn, data in files:
+        out += (f'--{b}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\n'
+                'Content-Type: application/octet-stream\r\n\r\n').encode() + data + b"\r\n"
+    out += f"--{b}--\r\n".encode()
+    return out, f"multipart/form-data; boundary={b}"
+
+
+def _post(c, path, fields, files=(), headers=None):
+    body, ct = _mp(fields, files)
+    return c.request("POST", path, {"Content-Type": ct, **(headers or {})}, body)
+
+
+def _json(c, path, fields, files=()):
+    st, _h, body = _post(c, path, [("token", "tok"), ("fmt", "json")] + list(fields), files)
+    return st, json.loads(body)
+
+
+def _count(conn):
+    return conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0]
+
+
+# ── 1. 한 번 길 ─────────────────────────────────────────────────────────────
+
+def test_save_only_creates_issue_with_split_text_and_files(token, conn, no_launch):
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "  고객 화면 캡처 원인\r\n첨부된 캡쳐를 보고\r\n분석하라  "), ("note", "첫 장")],
+                      [("files", "a.png", b"PNG1"), ])
+    assert st == 200 and r["ok"] is True and r["launched"] is False
+    assert r["uploaded"] == ["a.png"] and r["failed"] == [] and r["title"] == "고객 화면 캡처 원인"
+    row = tracker.get(conn, r["issue"])
+    assert row["title"] == "고객 화면 캡처 원인" and row["body"] == "첨부된 캡쳐를 보고\n분석하라"
+    assert (row["src_kind"], row["src_detail"]) == ("web", "새 이슈 판")
+    files = tracker.files_for(conn, r["issue"])
+    assert [(f["name"], f["note"]) for f in files] == [("a.png", "첫 장")]
+
+
+def test_launch_uploads_first_then_launches_with_attachment_in_prompt(token, conn, launches):
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "세션으로 바로\n이 파일을 봐라"), ("launch", "1"), ("back", "/issues")],
+                      [("files", "log.txt", b"hello")])
+    assert st == 200 and r["ok"] is True and r["launched"] is True
+    assert r["talk"] == f"/issues/{r['issue']}/talk" == r["loc"]
+    assert len(launches) == 1
+    p = launches[0]["prompt"]
+    assert "첨부 파일(참고자료" in p and "log.txt" in p and "이 파일을 봐라" in p
+    sess = tracker.sessions_for(conn, r["issue"])
+    assert [s["bg_id"] for s in sess] == [NEW_BG]
+
+
+def test_launch_uses_settings_defaults(token, conn, launches):
+    """판단 25·문항 26 — 새 이슈에는 앞 회차가 없어 설정 `launch.*` 가 그대로 쓰인다. 생략·알림은 설정이 「1」이면 켠다."""
+    for k, v in (("launch.model", "sonnet"), ("launch.effort", "high"), ("launch.skip_perms", "1"),
+                 ("launch.notify", "1"), ("launch.ctx_max", "30")):
+        tracker.setting_set(conn, k, v)
+    with LiveConsole() as c:
+        _st, r = _json(c, "/issues/new", [("text", "설정 기본값으로"), ("launch", "1")])
+    assert r["launched"] is True
+    kw = launches[0]
+    assert kw["model"] == "sonnet" and kw["effort"] == "high" and kw["skip_perms"] is True
+    s = tracker.sessions_for(conn, r["issue"])[0]
+    assert (s["model"], s["effort"], s["skip_perms"], s["notify"], s["ctx_max"]) == ("sonnet", "high", 1, 1, 30)
+
+
+def test_partial_failure_keeps_issue_logs_and_does_not_launch(token, conn, no_launch):
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "일부 실패"), ("launch", "1")],
+                      [("files", "ok.txt", b"x"), ("files", "empty.txt", b"")])
+    assert st == 200 and r["ok"] is False and r["launched"] is False and r["issue"]
+    assert r["uploaded"] == ["ok.txt"]
+    assert r["failed"] == [{"name": "empty.txt", "why": "0 바이트 — 저장하지 않는다"}]
+    logs = [e["text"] for e in tracker.logs(conn, r["issue"])]
+    assert "[첨부 실패] 1개 — empty.txt: 0 바이트 — 저장하지 않는다 — 세션은 띄우지 않았다" in logs
+    assert tracker.sessions_for(conn, r["issue"]) == []
+
+
+def test_save_only_failure_log_has_no_session_tail(token, conn):
+    with LiveConsole() as c:
+        _st, r = _json(c, "/issues/new", [("text", "담기만 실패")], [("files", "e.bin", b"")])
+    logs = [e["text"] for e in tracker.logs(conn, r["issue"])]
+    assert "[첨부 실패] 1개 — e.bin: 0 바이트 — 저장하지 않는다" in logs
+
+
+def test_blank_title_is_400_and_creates_nothing(token, conn):
+    n = _count(conn)
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", " \r\n\r\n  ")], [("files", "a.txt", b"x")])
+        st2, _h, body = _post(c, "/issues/new", [("token", "tok"), ("text", "")])
+    assert st == 400 and r == {"ok": False, "why": "첫 줄(제목)을 적어야 담을 수 있다"}
+    assert st2 == 400 and "만들지 않았다" in body
+    assert _count(conn) == n
+
+
+def test_no_js_destinations(token, conn, launches):
+    """문항 7 끝 — JS 없는 같은 폼: 띄우기 성공 302 대화 면, 담기만 302 `back?added=N`, 첨부 실패 302 상세 `#files`."""
+    with LiveConsole() as c:
+        st1, h1, _ = _post(c, "/issues/new", [("token", "tok"), ("text", "JS 없이 띄우기"), ("launch", "1"), ("back", "/issues")])
+        st2, h2, _ = _post(c, "/issues/new", [("token", "tok"), ("text", "JS 없이 담기"), ("back", "/issues?view=made")])
+        st3, h3, _ = _post(c, "/issues/new", [("token", "tok"), ("text", "JS 없이 실패"), ("launch", "1")],
+                           [("files", "z.txt", b"")])
+        n3 = int(h3["location"].split("/issues/")[1].split("?")[0])
+        st4, detail = c.get(f"/issues/{n3}?upfail=1")
+    assert st1 == 302 and h1["location"].endswith("/talk")
+    assert st2 == 302 and h2["location"].startswith("/issues?view=made&added=")
+    assert st3 == 302 and h3["location"] == f"/issues/{n3}?upfail=1#files"
+    assert len(launches) == 1                                     # 실패한 쪽은 안 띄웠다
+    assert st4 == 200 and '<div id="files">' in detail
+    assert "올리지 못한 파일 1개" in detail and "z.txt: 0 바이트" in detail
+
+
+def test_launch_refused_reports_why_and_head_line(token, conn, monkeypatch):
+    """띄우기 거절(산 세션 가드 등)이면 `launched:false`·`why`·`loc`(그 이슈 머리 줄 `look=`)."""
+    monkeypatch.setattr(issues, "_launch_core",
+                        lambda *a, **kw: issues.LaunchResult("refuse", code=409, reason="띄울 자리가 없다 — 테스트"))
+    monkeypatch.setattr(sessguard, "proc_start", {}.get)
+    monkeypatch.setattr(preflight, "check_body", lambda b: ([], ""))
+    with LiveConsole() as c:
+        _st, r = _json(c, "/issues/new", [("text", "거절"), ("launch", "1")])
+    assert r["ok"] is False and r["launched"] is False and r["issue"]
+    assert r["why"] == "띄울 자리가 없다 — 테스트" and r["loc"].endswith("#launch")
+    logs = [e["text"] for e in tracker.logs(conn, r["issue"])]
+    assert any(t.startswith(issues.LAUNCH_FAIL_HEAD) for t in logs)
+
+
+def test_dedup_returns_same_issue_and_attaches(token, conn):
+    with LiveConsole() as c:
+        _s1, r1 = _json(c, "/issues/new", [("text", "두 번 누름")])
+        _s2, r2 = _json(c, "/issues/new", [("text", "두 번 누름")], [("files", "b.txt", b"b")])
+    assert r1["issue"] == r2["issue"]
+    assert [f["name"] for f in tracker.files_for(conn, r1["issue"])] == ["b.txt"]
+
+
+def test_refine_launches_after_files_and_not_on_failure(token, conn, monkeypatch):
+    seen = []
+
+    def fake(conn_, row):
+        seen.append(len(tracker.files_for(conn_, row["id"])))
+    monkeypatch.setattr(issues, "_launch_reinterpret", fake)
+    with LiveConsole() as c:
+        _s, r = _json(c, "/issues/new", [("text", "다듬기"), ("refine", "1")], [("files", "c.txt", b"c")])
+        _s, r2 = _json(c, "/issues/new", [("text", "다듬기 실패"), ("refine", "1")], [("files", "d.txt", b"")])
+    assert r["ok"] is True and seen == [1]                       # 첨부가 오른 뒤에 불렸다
+    assert r2["ok"] is False and seen == [1]                     # 실패면 안 부른다
+    assert "[첨부 실패] 1개 — d.txt: 0 바이트 — 저장하지 않는다 — 세션은 띄우지 않았다" in [
+        e["text"] for e in tracker.logs(conn, r2["issue"])]
+
+
+def test_reinterpret_prompt_carries_attachments(conn):
+    iid = tracker.create(conn, "첨부 있는 다듬기", size="M")
+    plain = issues.reinterpret_prompt(tracker.get(conn, iid))
+    assert "첨부 파일(참고자료" not in plain
+    issue_file.save(conn, iid, "cap.png", b"png")
+    assert "cap.png" in issues.reinterpret_prompt(tracker.get(conn, iid))
+
+
+def test_to_claude_sets_owner(token, conn):
+    with LiveConsole() as c:
+        _s, r = _json(c, "/issues/new", [("text", "클로드에게"), ("to_claude", "1")])
+    assert tracker.get(conn, r["issue"])["owner"] == "claude"
+
+
+# ── 2. 종전 urlencoded 길 ──────────────────────────────────────────────────
+
+def test_urlencoded_quick_form_path_unchanged(token, conn):
+    with LiveConsole() as c:
+        st, loc, _b = c.post("/issues/new", {"title": "빠른등록 그대로", "back": "/issues?view=list"}, token="tok")
+        st_cli, h, _ = c.request("POST", "/issues/new",
+                                 {"Content-Type": "application/x-www-form-urlencoded",
+                                  "X-Watchdog-Src": "cli:issue-new"},
+                                 b"token=tok&title=cli+%EA%B8%B8&size=S&req=none")
+        bad, _l, body = c.post("/issues/new", {"title": "x"}, token="nope")
+    assert st == 302 and loc.startswith("/issues?view=list&added=")
+    iid = int(loc.rsplit("=", 1)[1])
+    assert (tracker.get(conn, iid)["src_kind"], tracker.get(conn, iid)["src_detail"]) == ("web", "빠른등록 폼")
+    assert st_cli == 302 and "added=" in h["location"]
+    cli = tracker.get(conn, int(h["location"].rsplit("=", 1)[1]))
+    assert cli["src_kind"] == "cli" and cli["title"] == "cli 길"
+    assert bad == 403 and "토큰 불일치" in body
+
+
+def test_urlencoded_413_limit_stays_form_limit(token):
+    assert console.post_max_bytes("/issues/new") == console.MAX_POST_BYTES
+    assert console.post_max_bytes("/issues/new", "application/x-www-form-urlencoded") == console.MAX_POST_BYTES
+    assert console.post_max_bytes("/issues/new", "multipart/form-data; boundary=x") == issue_file.MAX_UPLOAD_BYTES
+    with LiveConsole() as c:
+        st, _h, body = c.request("POST", "/issues/new", {"Content-Type": "application/x-www-form-urlencoded",
+                                                         "Content-Length": str(console.MAX_POST_BYTES + 1)})
+    assert st == 413 and "64KB" in body
+
+
+def test_route_row_is_field_auth_multipart():
+    r = console.POST_ROUTES.resolve("POST", "/issues/new")
+    assert (r.auth, r.body, r.resp, r.limit()) == ("field", "multipart", "html", issue_file.MAX_UPLOAD_BYTES)
+    assert console.POST_ROUTES.resolve("POST", "/issues/new/") is None       # 꼬리 슬래시는 옛 사슬(404) 그대로
+
+
+# ── 3. 이어 하기 ─────────────────────────────────────────────────────────────
+
+def test_file_retry_json_and_html_paths(token, conn):
+    iid = tracker.create(conn, "다시 올리기", size="M")
+    with LiveConsole() as c:
+        st, r = _json(c, f"/issues/{iid}/file", [("note", "n1"), ("note", "n2")],
+                      [("file", "g.txt", b"g"), ("file", "h.txt", b"")])
+        st_html, h, _ = _post(c, f"/issues/{iid}/file", [("token", "tok")], [("file", "i.txt", b"i")])
+        st_none, r_none = _json(c, f"/issues/{iid}/file", [])
+    assert st == 200 and r == {"ok": False, "uploaded": ["g.txt"],
+                               "failed": [{"name": "h.txt", "why": "0 바이트 — 저장하지 않는다"}]}
+    assert st_html == 302 and h["location"] == f"/issues/{iid}"
+    assert st_none == 400 and r_none["ok"] is False
+    assert [f["note"] for f in tracker.files_for(conn, iid) if f["name"] == "g.txt"] == ["n1"]
+
+
+def test_session_json_launches_with_defaults(token, conn, launches):
+    iid = tracker.create(conn, "파일 빼고 세션 시작", size="M")
+    with LiveConsole() as c:
+        st, _h, body = c.request("POST", f"/issues/{iid}/session", {"Content-Type": "application/x-www-form-urlencoded"},
+                                 b"token=tok&fmt=json&back=%2Fissues")
+    r = json.loads(body)
+    assert st == 200 and r["ok"] is True and r["launched"] is True and r["talk"] == f"/issues/{iid}/talk"
+    assert len(launches) == 1
+
+
+def test_session_json_refuses_idea(token, conn, no_launch):
+    iid = tracker.create(conn, "조각", kind="idea")
+    code, r = issues.handle_session_json(iid, {"token": ["tok"], "fmt": ["json"]})
+    assert code == 409 and r["launched"] is False and r["why"]
+
+
+# ── 4. 판 폼·여는 길 ─────────────────────────────────────────────────────────
+
+def _views(conn):
+    tracker.create(conn, "보이는 이슈", size="M")
+    return {"turn": flow_view.render_page("TOK"),
+            "made": made_view.render_page({"view": ["made"]}, token="TOK"),
+            "list": issues.render_issues_page("TOK")}
+
+
+def test_three_views_carry_sheet_button_and_script(conn):
+    for name, html in _views(conn).items():
+        assert html.count('<form id="new" class="ni"') == 1, name
+        assert 'enctype="multipart/form-data"' in html, name
+        assert 'class="ni-new" href="/issues#new" data-wd-new' in html, name
+        assert newissue.NEW_TIP in html, name
+        assert ui.NEWISSUE_JS in html, name
+        assert 'name="text"' in html and "data-wd-compose" in html, name
+        assert 'input type="text" name="title"' not in html.split('<form id="new"')[1].split("</form>")[0], name
+        assert "quickfold" not in html, name
+
+
+def test_sheet_words_and_limits_and_launch_line(conn):
+    tracker.setting_set(conn, "launch.model", "opus")
+    tracker.setting_set(conn, "launch.effort", "high")
+    html = newissue.block("TOK", "/issues")
+    for w in ("첫 줄은 제목, 둘째 줄부터는 세션이 처음 읽을 말", "닫기 — 쓰던 글과 첨부는 남는다", "파일 넣기",
+              "한 파일 200MB, 한 번에 300MB까지", "다른 방식으로 담기", "다듬어 담기", "클로드에게 맡기고 담기",
+              "세션은 설정의 띄우기 기본값(지금 opus · high)으로 뜨고, 뜨면 대화 면으로 간다.",
+              "담기만", "담고 세션 시작", 'name="launch" value="1"', 'name="refine" value="1"', 'name="to_claude" value="1"',
+              'type="file" name="files" multiple'):
+        assert w in html, w
+    assert 'data-rows' not in html and 'data-peek' not in html and 'data-pk' not in html
+
+
+def test_chains_view_has_no_new_button():
+    assert "data-wd-new" not in flow_view.toolbar("chains")
+
+
+def test_keys_layer_and_fab_open_the_sheet():
+    assert "if(window.WdNewIssue){window.WdNewIssue.open();return;}" in ui.KEYS_JS
+    assert "go(WDB+'/issues#new')" in ui.KEYS_JS
+    assert "location.hash==='#new'&&!window.WdNewIssue&&focusTitle()" in ui.KEYS_JS
+    page = ui.page("x", "<p>x</p>", active="/")
+    assert 'href="/issues#new" data-wd-new' in page
+
+
+def test_css_section_present():
+    css = ui.CSS
+    assert "html:not(.ni-js) .ni:target,.ni.on{display:flex}" in css
+    assert "@media (min-width:1180px){.ni-new{display:inline-flex}}" in css
+    assert "width:440px" in css.split("/* 새 이슈 판")[1]
+
+
+# ── 5. 순수 조각(node) ────────────────────────────────────────────────────────
+
+def _pure(expr):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — newissue.js 순수 함수 검사를 건너뛴다")
+    js = ("var W = {}; (new Function('window', 'document', %s))(W, undefined);"
+          "console.log(JSON.stringify(W.WdNewIssuePure.%s));") % (json.dumps(ui.NEWISSUE_JS), expr)
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_pure_mid_name_keeps_last_18():
+    head, tail = _pure("midName('Screenshot_20261202_213801_Chrome.jpg')")
+    assert tail == "_213801_Chrome.jpg" and head + tail == "Screenshot_20261202_213801_Chrome.jpg"
+    assert _pure("midName('a.png')") == ["", "a.png"]
+
+
+def test_pure_size_label():
+    assert _pure("sizeLabel(308224)") == "301 KB"
+    assert _pure("sizeLabel(10)") == "1 KB"
+    assert _pure("sizeLabel(1572864)") == "1.5 MB"
+
+
+def test_pure_limits():
+    mb = 1048576
+    r = _pure(f"limits([{201 * mb}, {150 * mb}, {160 * mb}], {200 * mb}, {300 * mb}, 20)")
+    assert r["errs"] == ["200MB 넘음", "", ""] and r["over"] == "한 번에 300MB까지 — 10 MB 넘음" and r["count"] == ""
+    r = _pure("limits([1,1,1], 100, 1000, 2)")
+    assert r["count"] == "한 번에 2개까지 — 1개 넘음" and r["over"] == ""
+
+
+def test_pure_title_of_follows_inbox_split():
+    assert _pure("titleOf('\\r\\n  첫 줄 \\r\\n둘째')") == "첫 줄"
+    assert _pure("titleOf('   ')") == ""
+
+
+def test_launch_line_without_effort():
+    d = defaults.factory("launch")
+    assert d["launch.model"] == "opus" and d["launch.effort"] == "-"
+    assert "(지금 opus)으로 뜨고" in newissue._launch_line(d)          # effort 가 '-'(지정 안 함)면 모델만
+
+
+def test_launch_line_says_skip_perms_when_on():
+    """판 단추는 설정 `launch.skip_perms` 를 곧바로 쓴다 — 켜져 있으면 바닥 줄이 「권한 확인 생략」을 말한다(머지 전 리뷰 Minor)."""
+    on = newissue._launch_line({"launch.model": "opus", "launch.effort": "high", "launch.skip_perms": True, "launch.perm_mode": "-"})
+    off = newissue._launch_line({"launch.model": "opus", "launch.effort": "high", "launch.skip_perms": False, "launch.perm_mode": "-"})
+    plan = newissue._launch_line({"launch.model": "opus", "launch.effort": "high", "launch.skip_perms": True, "launch.perm_mode": "plan"})
+    assert "지금 opus · high · 권한 확인 생략" in on
+    assert "권한 확인 생략" not in off and "권한 확인 생략" not in plan
+
+
+def test_js_review_guards_present():
+    """머지 전 리뷰 Important 둘의 그물 — 띄우기 실패는 쓰던 글을 비우고, 글이 든 클립보드는 그림을 가로채지 않는다."""
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "newissue.js").read_text(encoding="utf-8")
+    lf = js[js.index("function launchFail"):js.index("function after")]
+    assert lf.index("clearDraft()") < lf.index("mode = 'lfail'")
+    assert "getData('text/plain')" in js

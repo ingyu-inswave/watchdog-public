@@ -6,6 +6,7 @@ import issues
 import merge_queue
 import search
 import tracker
+import ui
 from helpers import LiveConsole
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -80,12 +81,13 @@ def test_issues_search_box_jumps_on_an_explicit_address():
 
 
 def test_issues_bare_number_shows_the_card_above_the_old_results():
+    # 맨 `/issues?q=` 는 차례별이 되었다(이슈 #2344) — 번호 후보 카드는 상태별 목록 몸통에 남는다
     _seed()
     with LiveConsole() as lc:
-        status, loc, body = lc.get_raw("/issues?q=1")
+        status, loc, body = lc.get_raw("/issues?view=list&q=1")
     assert status == 200 and loc == ""
     assert 'id="jump"' in body and 'href="/issues/1/report/1"' in body
-    assert body.index('id="jump"') > body.index('class="searchbar"')
+    assert body.index('id="jump"') > body.index('data-wd-filter')
     assert "번호로 갈 이슈" in body                        # 종전 검색 결과는 그대로
 
 
@@ -98,8 +100,10 @@ def test_issues_missing_explicit_address_neither_jumps_nor_shows_a_card():
         assert status == 200 and 'id="jump"' not in body
 
 
-def test_issues_placeholder_says_numbers_jump():
-    assert "제목·본문 검색 — #번호는 바로 간다" in issues.render_issues_page("tok")
+def test_issues_filter_field_hands_number_addresses_to_the_server():
+    # 「#번호는 바로 간다」는 거르기 칸 Enter 가 맡는다(이슈 #2344 구현자 몫) — 칸이 번호 주소 꼴을 들고 있다
+    assert 'data-jump="' in issues.render_issues_page("tok")
+    assert "location.href = here(q)" in ui.ISSUEFIND_JS
 
 
 def test_search_hits_carry_the_card_and_data_go_on_the_all_tab_only():

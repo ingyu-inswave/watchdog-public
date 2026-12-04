@@ -21,7 +21,7 @@ import chain_state
 import tracker
 import ui
 
-CHAINS_HREF = "/issues?view=chains"     # 보기 칩 셋째(flow_view.VIEWS 의 `CHAINS_HREF` 와 같은 값 — 시험이 잰다)
+CHAINS_HREF = "/issues?view=chains"     # ⋯ 「사슬 보기」(flow_view 의 `CHAINS_HREF` 와 같은 값 — 시험이 잰다)
 FRAG_PATH = "/issues/chains"            # 목록 조각
 FRAG_TITLE = "열린 사슬"
 # (KIND_RANK 값, 묶음 이름, 머리 점·개수 알약 색). 3 은 「그 밖」 — KIND_RANK 에 없는 갈래 전부다.
@@ -135,9 +135,10 @@ def render_fragment(*, conn=None, live=_UNSET, now=None):
 
 
 def render_page():
-    """`GET /issues?view=chains` — 골격(알림 띠, 보기 칩, 조각 자리). 목록은 조각이 채운다. 행 동작이 없는 읽기 전용
-    보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다)."""
+    """`GET /issues?view=chains` — 골격(알림 띠, 도구줄, 조각 자리). 목록은 조각이 채운다. 행 동작이 없는 읽기 전용
+    보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다). 도구줄은
+    나눔 단추가 눌린 칸 없이 서고 거르기 칸이 없다(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」)."""
     import flow_view
-    body = (flow_view._sink_band() + flow_view.view_chips(CHAINS_HREF)
+    body = (flow_view._sink_band() + flow_view.toolbar("chains")
             + ui.frag(FRAG_PATH, FRAG_TITLE, "account_tree"))
     return ui.page(flow_view.TITLE, body, active="/issues")

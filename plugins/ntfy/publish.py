@@ -1,5 +1,6 @@
 """ntfy 발행 — 핵심 note 를 ntfy payload 로 바꿔 보낸다(발송처 `ntfy`). 감시 알림의 복구
 단추는 note 의 `actions` 로 온다(home 플러그인 `recovery`).
+note 의 표지 `seq` 는 `sequence_id` 로 실리고, 해소된 알림은 거두기 함수 `clear` 가 그 값으로 폰 알림판에서 치운다(이슈 #2354).
 
 **ntfy 불통 시의 대체 경로는 없다.** 예전엔 `fallback_tts`(노트북에 ssh → phone-say)가
 있었으나 2026-08-11 제거했다 — 둘 다 실측으로 죽은 경로였다: ① 2026-07-31 TTS 폐지 후
@@ -73,4 +74,22 @@ def send_note(note):
         url = note.get("url") or ""
         if url and any(a.get("action") == "view" and a.get("url") == url for a in p["actions"]):
             p["click"] = url
+    if note.get("seq"):
+        p["sequence_id"] = note["seq"]      # 표지(이슈 #2354) — 거두기(`clear`)가 이 값으로 가리킨다
     return bool(publish(p))
+
+
+def clear(seq, ntfy_base=None, timeout=5):
+    """거두기 함수(이슈 #2354) — 표지 `seq` 로 나간 알림을 폰 알림판에서 치운다(`PUT <서버>/<토픽>/<seq>/clear`).
+    앱 안 기록은 읽음으로 남는다(`DELETE` 는 기록까지 지워 쓰지 않는다). 200 이면 True, 주소가 없거나 실패면 False —
+    False 면 `retract.sweep` 이 다음 tick 에 다시 본다."""
+    ntfy_base = NTFY_BASE if ntfy_base is None else ntfy_base
+    if not ntfy_base or not seq:
+        return False
+    try:
+        req = urllib.request.Request(f"{ntfy_base.rstrip('/')}/{TOPICS['watch']}/{seq}/clear",
+                                     data=b"", method="PUT")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False

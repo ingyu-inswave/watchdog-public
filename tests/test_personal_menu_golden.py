@@ -58,7 +58,8 @@ try:
 finally:
     conn.close()
 out["console.screen_tiles"] = norm(console.screen_tiles())
-out["/keys"] = norm(keys_page.render_page("TOKEN"))
+# 「새」·「바뀜」 표시(#2345 판단 44)는 오늘에 따라 30일만 선다 — 오늘을 그 창 밖에 박아 골든이 날짜에 흔들리지 않게 한다
+out["/keys"] = norm(keys_page.render_page("TOKEN", today=__import__("datetime").date(2000, 1, 1)))
 print("@@GOLDEN@@" + json.dumps(out, ensure_ascii=False))
 '''
 

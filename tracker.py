@@ -623,7 +623,13 @@ CREATE TABLE IF NOT EXISTS notification (
   sent INTEGER NOT NULL DEFAULT 0,
   gate TEXT NOT NULL DEFAULT '',
   read_at TEXT,
-  send_error TEXT NOT NULL DEFAULT '');
+  send_error TEXT NOT NULL DEFAULT '',
+  user_id INTEGER,
+  cleared_at TEXT,
+  refs TEXT NOT NULL DEFAULT '');
+-- cleared_at(이슈 #2354) — 해소된 알림을 폰 알림판에서 거둔 때(`retract.sweep`). NULL = 아직 안 거뒀다.
+-- refs(이슈 #2355) — 발송 때 싣는 해소 판정 근거(JSON 객체 글, 비면 ''). `retract` 가 읽는다.
+-- user_id·cleared_at·refs 가 send_error 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
 CREATE INDEX IF NOT EXISTS idx_noti_at ON notification(at DESC);
 CREATE INDEX IF NOT EXISTS idx_noti_unread ON notification(read_at);
 CREATE INDEX IF NOT EXISTS idx_noti_dedup ON notification(dedup);
@@ -1162,6 +1168,11 @@ _MIGRATE_COLS = {
         # 이 머지가 끝내는 판 장부의 판 번호(이슈 #1779) — 착지하면 머지 워커가 그 판 상태 줄에 `끝남 <sha>` 를 적는다
         # (`pan_ledger.mark_landed`). 0 = 판을 끝내는 머지가 아니다(설계서·중간 저장·옛 행·팀 모드).
         ("pan", "INTEGER NOT NULL DEFAULT 0"),
+        # 줄 안 당기기(이슈 #2362) — 줄 차례는 `bump DESC, id ASC`(`merge_lane_key`)다. 0 = 안 당겼다(FIFO 그대로).
+        # 당기면 그 줄 approved 최댓값 + 1 이라 나중에 당긴 것이 앞선다. 누가·언제는 빈 값 = 안 당겼다.
+        ("bump", "INTEGER NOT NULL DEFAULT 0"),
+        ("bumped_at", "TEXT NOT NULL DEFAULT ''"),
+        ("bumped_by", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_commit": (
         # GitHub 저장소 슬러그(이슈 #139 후속) — `org/repo` 만 담는다.
@@ -1230,6 +1241,12 @@ _MIGRATE_COLS = {
         ("send_error", "TEXT NOT NULL DEFAULT ''"),
         # 받는 사람(팀 콘솔 P3, 이슈 #1157). NULL = 모두.
         ("user_id", "INTEGER"),
+        # 폰 알림판에서 거둔 때(이슈 #2354, `retract.sweep`). NULL = 아직 안 거뒀다. 옛 행은 소급하지 않는다 — 표지
+        # (`sequence_id`) 없이 나간 행은 가리킬 수 없어, 쓸기는 설정 `notify.clear_from_id` 뒤 행만 본다.
+        ("cleared_at", "TEXT"),
+        # 해소 판정 근거(이슈 #2355) — 발송 때 `notify.emit*` 의 `refs` 가 JSON 객체 글로 적는다(비면 '').
+        # `{"decisions": [...]}`(묶음 결정 알림)·`{"merge_request": id}`(머지 워커 알림). 옛 행은 빈 값 — 판정 없음.
+        ("refs", "TEXT NOT NULL DEFAULT ''"),
     ),
 }
 
@@ -2345,6 +2362,38 @@ def delete(conn, iid):
     return cur.rowcount > 0
 
 
+_FILTER_NUM = re.compile(r"#?(\d+)")
+
+
+def filter_match(q, title, ids=()):
+    """이슈 거르기 칸의 판정(이슈 #2344 판단 5·39) — 띄어 쓴 낱말이 **모두** 맞아야 한다. 낱말 하나는 제목에 들었거나
+    (대소문자 무시), 번호꼴(`12`·`#12`)이면 `ids` 가운데 하나가 그 숫자로 시작해도 맞는다. 본문은 보지 않는다 — 본문은
+    관제소 검색 창(#1409) 몫이다. 빈 글은 모두 맞는다. `list_issues(q=…)` 의 SQL(`_filter_sql`)이 같은 규칙이다."""
+    t = (title or "").casefold()
+    for w in (q or "").split():
+        m = _FILTER_NUM.fullmatch(w)
+        if m and any(str(i).startswith(m.group(1)) for i in ids if i is not None):
+            continue
+        if w.casefold() not in t:
+            return False
+    return True
+
+
+def _filter_sql(q):
+    """`filter_match` 의 SQL 꼴 — (`AND …` 조각, 인자). 낱말 속 `%`·`_` 는 글자 그대로 찾는다(ESCAPE)."""
+    sql, args = "", []
+    for w in (q or "").split():
+        like = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        m = _FILTER_NUM.fullmatch(w)
+        if m:
+            sql += " AND (title LIKE ? ESCAPE '\\' OR CAST(id AS TEXT) LIKE ?)"
+            args += [like, m.group(1) + "%"]
+        else:
+            sql += " AND title LIKE ? ESCAPE '\\'"
+            args.append(like)
+    return sql, args
+
+
 def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
                 project=None, owner=None, limit=200, archived=None, owner_user=None, req_only=False):
     """이슈 목록. `owner_user` 는 「내 것」 거르기의 사람이다(팀 콘솔 P3, 이슈 #1157) — `owner="me"` 일 때만
@@ -2399,19 +2448,183 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
         sql += " AND (','||tags||',') LIKE ?"
         args.append(f"%,{tag},%")
     if q:
-        # 이슈번호 검색(이슈 #70 6항) — `#70`·`70` 처럼 번호꼴이면 id 일치도
-        # 함께 건다. LIKE 두 갈래는 그대로 둔다: "70" 이 제목에 든 이슈도
-        # 종전처럼 걸려야 한다(OR 확장이지 대체가 아니다).
-        m = re.fullmatch(r"#?(\d+)", q.strip())
-        if m:
-            sql += " AND (title LIKE ? OR body LIKE ? OR id=?)"
-            args += [f"%{q}%", f"%{q}%", int(m.group(1))]
-        else:
-            sql += " AND (title LIKE ? OR body LIKE ?)"
-            args += [f"%{q}%", f"%{q}%"]
+        # 거르기 칸(이슈 #2344 판단 5, r1 점검 문항 15) — 번호 앞자리와 제목 낱말만 본다. 본문은 검색 창 몫이라 걷었다
+        # (옛 `q` 는 제목·본문·번호 일치였다). 규칙은 `filter_match` 와 같다.
+        fsql, fargs = _filter_sql(q)
+        sql += fsql
+        args += fargs
     sql += _ORDER + " LIMIT ?"
     args.append(limit)
     return [dict(r) for r in conn.execute(sql, args)]
+
+
+# 만든 순 보기(이슈 #2344 판 2, 판단 8·10·13·32, r1 점검 문항 10·12·13) — 한 번에 받는 행 수와 상태 칸 열쇠. 「보관」은 상태가
+# 아니라 기한 칸이다(`open` 이고 `archived_until > 오늘`) — 주소는 `archived=1`, 칸 열쇠는 `arch`.
+MADE_PAGE = 100
+MADE_STATES = ("doing", "open", "hold", "done", "arch")
+_MADE_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# 처리된 순(`order="done"`, #2348 판단 79) — 「처리」는 `closed_daily` 와 같은 세 출처다(닫힘·리포트 사건 `session_event`, 착지한
+# 머지 `merge_request.state='merged'` 의 `updated`). 이슈마다 가장 늦은 한 건이 그 이슈의 「마지막 처리」다. 같은 초에 둘이면
+# 닫힘 → 머지 → 리포트 차례로 고른다(닫힘이 그 이슈의 끝을 가장 잘 말한다).
+PROC_KINDS = ("close", "report", "merge")
+_PROC_EV = ("SELECT issue_id, at, kind FROM session_event WHERE kind IN ('close','report') AND issue_id IS NOT NULL"
+            " UNION ALL SELECT issue_id, updated AS at, 'merge' AS kind FROM merge_request WHERE state='merged'")
+_PROC_LAST = ("SELECT issue_id, at AS pat, kind AS pkind FROM ("
+              "SELECT issue_id, at, kind, ROW_NUMBER() OVER (PARTITION BY issue_id ORDER BY at DESC,"
+              " CASE kind WHEN 'close' THEN 0 WHEN 'merge' THEN 1 ELSE 2 END) AS rn"
+              f" FROM ({_PROC_EV})) WHERE rn=1")
+
+
+def processed_by_kind(conn, days):
+    """{날: {"close": n, "report": n, "merge": n}} — 그날 처리 사건 수를 갈래별로(처리된 순의 날 머리 꼬리, #2348 판단 79).
+    정의는 `closed_daily` 그대로다 — 이슈로 접지 않고, 이슈가 지워졌거나 번호가 없는 사건도 센다(세 갈래의 합이 그날
+    `closed_daily` 수와 같다). 그 목록에 선 행만이 아니라 그날 전체다. `days` 밖의 날은 싣지 않는다."""
+    days = sorted({d for d in days if d and _MADE_DAY.fullmatch(d)})
+    out = {d: dict.fromkeys(PROC_KINDS, 0) for d in days}
+    if not days:
+        return out
+    marks = ",".join("?" * len(days))
+    for r in conn.execute(
+            "SELECT d, k, COUNT(*) AS n FROM ("
+            f"  SELECT substr(at,1,10) AS d, kind AS k FROM session_event WHERE kind IN ('close','report')"
+            f"   AND substr(at,1,10) IN ({marks})"
+            "  UNION ALL"
+            f"  SELECT substr(updated,1,10) AS d, 'merge' AS k FROM merge_request WHERE state='merged'"
+            f"   AND substr(updated,1,10) IN ({marks})"
+            ") GROUP BY d, k", [*days, *days]):
+        out[r["d"]][r["k"]] = int(r["n"])
+    return out
+
+
+def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
+              offset=0, limit=MADE_PAGE, today=None):
+    """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
+
+    거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
+    보관 아님)이고 `archived` 가 참이면 보관(`open` 이고 `archived_until > 오늘`)만 — 둘 다 오면 보관이 이긴다. 둘 다 없으면 「전체」라
+    보관까지 든다(만든 순은 「모든 이슈」다 — 상태별의 「전체」와 다르다, 문항 10). `report` 는 리포트 1건 이상. `frm`(`YYYY-MM-DD`)은
+    그날과 그 앞(내림) 또는 그날과 그 뒤(오름)에 만든 이슈만 — 꼴이 아니면 무시한다.
+
+    오늘은 파이썬에서 받아 바인딩한다(`archive_visible` 과 같은 계약 — 가짜-오늘을 미는 시험이 이 경계도 민다).
+
+    `order="done"` 은 처리된 순이다(#2348 판단 79): 처리 사건(`_PROC_LAST` — 닫힘·리포트·머지 완료)이 있는 이슈만, 마지막 처리
+    때(`pat`) 내림으로. 행에 `pat`·`pkind`(마지막 처리 갈래)가 붙고, `frm` 은 처리 날 기준(그날과 그 앞), `days` 의 열쇠도 처리
+    날이다. 칩 수도 처리된 이슈 안에서 센다. `dayev` 는 이 조각 행이 선 처리 날마다 그날 사건 수(`processed_by_kind`).
+
+    돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`)·archived_until·created·started_at·done_at·end_kind·parent_id·
+    reports), `total`(거른 결과 전체 수), `remaining`(이 조각 뒤로 남은 수), `days`({만든 날: 건수} — 거른 결과 전체, 문항 13),
+    `chips`({`all`·상태 다섯·`report`: 수} — `q`·`frm` 만 건 같은 거르기, 판단 13). 쿼리 세 번(행·날짜·칩), 행마다 묻지 않는다."""
+    day = today or today_str()
+    st = "arch" if archived else (state if state in MADE_STATES[:4] else None)
+    frm = frm if frm and _MADE_DAY.fullmatch(frm) else None
+    asc = order == "asc"
+    done = order == "done"
+    arch = "(state='open' AND archived_until IS NOT NULL AND archived_until>?)"
+    has_rep = "EXISTS(SELECT 1 FROM issue_report r WHERE r.issue_id=issue_task.id)"
+    src = f" issue_task JOIN ({_PROC_LAST}) pl ON pl.issue_id=issue_task.id" if done else " issue_task"
+    dcol = "substr(pl.pat,1,10)" if done else "substr(created,1,10)"
+    base, bargs = " WHERE 1=1", []
+    if q:
+        fsql, fargs = _filter_sql(q)
+        base += fsql
+        bargs += fargs
+    if frm:
+        base += f" AND {dcol}" + (">=?" if asc else "<=?")
+        bargs.append(frm)
+    where, wargs = base, list(bargs)
+    if st == "arch":
+        where += " AND " + arch
+        wargs.append(day)
+    elif st == "open":
+        where += " AND state='open'" + archive_visible(day)[0]
+        wargs.append(day)
+    elif st:
+        where += " AND state=?"
+        wargs.append(st)
+    if report:
+        where += " AND " + has_rep
+    rows = []
+    for r in conn.execute(
+            "SELECT id, title, state, archived_until, created, started_at, done_at, end_kind, parent_id,"
+            " (SELECT COUNT(*) FROM issue_report r WHERE r.issue_id=issue_task.id) AS reports,"
+            + (" pl.pat AS pat, pl.pkind AS pkind," if done else "")
+            + f" {arch} AS is_arch FROM" + src + where
+            + (" ORDER BY pl.pat DESC, id DESC" if done else " ORDER BY id " + ("ASC" if asc else "DESC"))
+            + " LIMIT ? OFFSET ?",
+            [day, *wargs, int(limit), max(0, int(offset or 0))]):
+        d = dict(r)
+        d["st"] = "arch" if d.pop("is_arch") else d["state"]
+        rows.append(d)
+    days = {r["d"]: r["n"] for r in conn.execute(
+        f"SELECT {dcol} AS d, COUNT(*) AS n FROM" + src + where + " GROUP BY d", wargs)}
+    c = conn.execute(
+        "SELECT COUNT(*) AS n_all,"
+        " COALESCE(SUM(state='doing'),0) AS n_doing,"
+        f" COALESCE(SUM(state='open' AND NOT {arch}),0) AS n_open,"
+        " COALESCE(SUM(state='hold'),0) AS n_hold,"
+        " COALESCE(SUM(state='done'),0) AS n_done,"
+        f" COALESCE(SUM({arch}),0) AS n_arch,"
+        f" COALESCE(SUM({has_rep}),0) AS n_report FROM" + src + base,
+        [day, day, *bargs]).fetchone()
+    total = sum(days.values())
+    out = {"rows": rows, "total": total,
+           "remaining": max(0, total - max(0, int(offset or 0)) - len(rows)), "days": days,
+           "chips": {k: c["n_" + k] for k in ("all", *MADE_STATES, "report")}}
+    if done:
+        out["dayev"] = processed_by_kind(conn, [str(r["pat"] or "")[:10] for r in rows])
+    return out
+
+
+def made_count(conn, q="", *, state=None, today=None):
+    """만든 순 「전체」에서 `q` 에 맞는 수 — `made_rows(q=q)["total"]` 와 같은 수를 COUNT 한 번으로(차례별 거르기 길잡이
+    「끝난 이슈까지 만든 순에서 보기 — n건」, 이슈 #2344 판단 7·41). 행·날짜·칩 세 쿼리를 다 돌릴 까닭이 없다.
+    `state="open"` 이면 만든 순 「대기」 칸의 수(`open` 이고 보관 아님 — `made_rows(state="open")["total"]` 와 같다) — 차례별
+    「대기 n건 모두 — 만든 순 「대기」」 줄의 n 이 누른 뒤 서는 쪽의 수와 같게(판단 40). `state="done"` 이면 만든 순 「끝남」 칸의 수
+    (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게."""
+    fsql, fargs = _filter_sql(q)
+    sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + fsql, list(fargs)
+    if state == "open":
+        clause, day = archive_visible(today)
+        sql += " AND state='open'" + clause
+        args.append(day)
+    elif state == "done":
+        sql += " AND state='done'"
+    return int(conn.execute(sql, args).fetchone()[0])
+
+
+# 가벼운 판(이슈 #2344 판 2, 판단 18·20·42) — 이슈 하나를 들여다보는 판이 싣는 최근 리포트 수(셋, 넷 이상이면 「모두」 줄).
+PEEK_REPORTS = 3
+
+
+def recent_reports(conn, iid, n=PEEK_REPORTS):
+    """(최근 리포트 `n` 건 [{id, title, created}] 새것부터, 리포트 수) — 가벼운 판과 차례별 패널의 리포트 덩이(판단 19·20)."""
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, title, created FROM issue_report WHERE issue_id=? ORDER BY id DESC LIMIT ?", (int(iid), int(n)))]
+    total = rows and conn.execute("SELECT COUNT(*) FROM issue_report WHERE issue_id=?", (int(iid),)).fetchone()[0]
+    return rows, int(total or 0)
+
+
+def peek(conn, iid, *, today=None):
+    """가벼운 판(`GET /issues/<id>/peek`) 재료 한 벌 — 없는 이슈면 None. 쿼리 넷(이슈·리포트 둘·결정, 앞 이슈가 있으면 하나 더).
+
+    돌려주는 dict: 이슈 칸(id·title·state·archived_until·created·started_at·done_at·end_kind·parent_id)과 `st`(만든 순 칸 열쇠 —
+    `open` 이고 `archived_until > 오늘` 이면 `arch`, `made_rows` 와 같은 경계), `reports`·`report_count`(`recent_reports`),
+    `decisions`(열린 결정 [{seq, title, deferred}] `seq` 차례 — `deferred` 는 밀어 둔 결정, 이슈 #1936), `parent`({id, title} 또는 None)."""
+    r = conn.execute("SELECT id, title, state, archived_until, created, started_at, done_at, end_kind, parent_id"
+                     " FROM issue WHERE id=?", (int(iid),)).fetchone()
+    if r is None:
+        return None
+    d = dict(r)
+    day = today or today_str()
+    arch = d["state"] == "open" and bool(d["archived_until"]) and d["archived_until"] > day
+    d["st"] = "arch" if arch else d["state"]
+    d["reports"], d["report_count"] = recent_reports(conn, iid)
+    d["decisions"] = [{"seq": x["seq"], "title": x["title"], "deferred": bool(x["deferred_at"])}
+                      for x in conn.execute("SELECT seq, title, deferred_at FROM issue_decision"
+                                            " WHERE issue_id=? AND state='open' ORDER BY seq", (int(iid),))]
+    p = d["parent_id"] and conn.execute("SELECT id, title FROM issue WHERE id=?", (int(d["parent_id"]),)).fetchone()
+    d["parent"] = dict(p) if p else None
+    return d
 
 
 def list_ideas(conn, *, parent_id=None, limit=200):
@@ -3754,6 +3967,13 @@ def merge_reqs(conn, state=None):
         "SELECT * FROM merge_request ORDER BY id DESC")]
 
 
+def merge_last_merged_at(conn):
+    """가장 늦은 머지됨 요청의 `updated`(빈 값은 ""), 머지됨이 없으면 "" — 지금 화면 머지·push 행 꼬리(#2349 판단 75). 요청을
+    다 읽지 않고 한 번에 잰다."""
+    v = conn.execute("SELECT MAX(COALESCE(updated, '')) FROM merge_request WHERE state='merged'").fetchone()[0]
+    return v or ""
+
+
 # ------------------------------------------------- 머지 진행(이슈 #1328 D1·D2)
 
 _PROGRESS_COLS = frozenset({"picked_at", "gate_start_at", "gate_end_at", "finished_at", "gate_where",
@@ -3840,7 +4060,8 @@ def merge_reqs_recent(conn, repo, state, limit):
 
 
 def merge_reqs_live(conn):
-    """도는 것·기다리는 것(running·approved·waiting) — id 순(워커가 집는 순서, `merge_req_next`)."""
+    """도는 것·기다리는 것(running·approved·waiting) — id 순. 워커가 집는 줄 차례는 당기기가 섞이므로(이슈 #2362)
+    차례가 필요한 호출자는 `merge_lane_key` 로 다시 정렬한다."""
     return [dict(r) for r in conn.execute(
         "SELECT * FROM merge_request WHERE state IN ('running','approved','waiting') ORDER BY id ASC")]
 
@@ -4053,7 +4274,7 @@ def merge_req_claim(conn, rid, detail="처리 중"):
     return cur.rowcount > 0
 
 
-def merge_req_mark_if(conn, rid, allowed, state, detail=""):
+def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False):
     """허용 상태일 때만 전이한다(compare-and-swap) — 사람 버튼 공용.
 
     `merge_req_cancel` 과 같은 이유의 범용판이다(독립 리뷰 Minor, 이슈 #165):
@@ -4063,12 +4284,16 @@ def merge_req_mark_if(conn, rid, allowed, state, detail=""):
     일어난다는 뜻이 아니다.
 
     rowcount 가 0 이면 그 사이 상태가 바뀐 것이다 — 호출자는 됐다고 말하면
-    안 된다."""
+    안 된다.
+
+    `clear_bump` 는 당김(이슈 #2362)을 지운다 — 재시도(failed→approved)가 쓴다. 당긴 채 실패한 요청의 옛 당김이
+    남으면 재시도한 행이 줄 맨 앞에 끼어든다."""
     if state not in MERGE_STATES:
         return False
     marks = ",".join("?" * len(allowed))
+    unbump = ", bump=0, bumped_at='', bumped_by=''" if clear_bump else ""
     cur = conn.execute(
-        f"UPDATE merge_request SET state=?, detail=?, updated=? "
+        f"UPDATE merge_request SET state=?, detail=?, updated=?{unbump} "
         f"WHERE id=? AND state IN ({marks})",
         (state, detail, _now(), rid, *allowed))
     conn.commit()
@@ -4127,16 +4352,84 @@ def _merge_repo_where(repo):
     return " AND COALESCE(NULLIF(repo,''), ?) = ?", (config.MERGE_REPO_DEFAULT, repo)
 
 
-def merge_req_next(conn, repo=None):
-    """워커가 집을 다음 한 건 — approved 중 가장 낮은 id(FIFO).
+def merge_lane_key(row):
+    """줄 안 차례의 열쇠(이슈 #2362) — `(-bump, id)`. 작을수록 먼저 돈다.
 
-    **줄은 저장소마다다**(이슈 #1538) — `repo` 를 주면 그 저장소 행만 본다. 저장소마다 워커·락이 따로라 한
-    저장소 안에서만 FIFO 다. `repo` 없이 부르는 것은 「무엇이든 기다리나」를 묻는 자리뿐이다."""
+    SQL(`merge_req_next` 의 `ORDER BY bump DESC, id ASC`)과 파이썬 정렬(워커 `_next_after`·화면 `wait_reason`·
+    `_sum_idle`·`merge_progress._queue_estimate`)이 이 하나를 같이 쓴다 — 갈리면 화면이 말하는 차례와 워커가 집는
+    차례가 어긋난다. `bump` 칸이 없거나 비면(옛 꼴 dict) 0 이라 FIFO 그대로다."""
+    return (-(row.get("bump") or 0), row["id"])
+
+
+# approved 행에 박히는 **평이한** detail — 등록·승인·재시도·회수가 쓰는 글이다. 이 밖의 detail 은 워커가 보류하며
+# 남긴 사유(`보류(k/3): …`, 스테이지 보류)라 사람이 정리해야 풀린다. 판정의 정본은 여기고 `merge_queue.is_held` 가
+# 이 함수를 부른다(이슈 #2362 — 당기기가 「앞」을 셀 때 화면과 같은 판정을 써야 해서 tracker 로 내렸다).
+MERGE_PLAIN_APPROVED = frozenset(("자동 처리 대기", "사람이 승인", "사람이 재시도",
+                                  "워커가 멈춰 회수했다 — 다시 집는다"))
+
+
+def merge_req_held(row):
+    """approved 행이 워커 보류 사유를 달고 있나 — 평이한 detail 밖이면 보류다."""
+    return bool(row.get("detail")) and row["detail"] not in MERGE_PLAIN_APPROVED
+
+
+def merge_req_next(conn, repo=None):
+    """워커가 집을 다음 한 건 — approved 중 줄 차례가 첫째인 것(`bump DESC, id ASC`, `merge_lane_key`).
+
+    당긴 행이 없으면 가장 낮은 id(FIFO)다. **줄은 저장소마다다**(이슈 #1538) — `repo` 를 주면 그 저장소 행만
+    본다. 저장소마다 워커·락이 따로라 한 저장소 안에서만 차례다. `repo` 없이 부르는 것은 「무엇이든 기다리나」를
+    묻는 자리뿐이다."""
     where, args = _merge_repo_where(repo)
     r = conn.execute(
         f"SELECT * FROM merge_request WHERE state='approved'{where} "
-        "ORDER BY id ASC LIMIT 1", args).fetchone()
+        "ORDER BY bump DESC, id ASC LIMIT 1", args).fetchone()
     return dict(r) if r else None
+
+
+def _merge_lane_ahead(conn, row):
+    """`row` 의 저장소 줄에서 그보다 먼저 돌 approved 행들(줄 차례 순) — **보류 행도 든다**.
+
+    워커는 보류 행을 패스를 넘어 건너뛰지 않는다: `merge_req_next` 에 보류 거르기가 없고 `drain` 의 `held` 는 한
+    패스 동안만 산다. 보류 행은 틱마다 다시 집혀 게이트를 다시 돈다 — 줄 차례에서 정말 앞이다."""
+    lane = row.get("repo") or config.MERGE_REPO_DEFAULT
+    where, args = _merge_repo_where(lane)
+    me = merge_lane_key(row)
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT * FROM merge_request WHERE state='approved' AND id<>?{where}", (row["id"], *args))]
+    return sorted((r for r in rows if merge_lane_key(r) < me), key=merge_lane_key)
+
+
+def merge_req_bump(conn, rid, by):
+    """approved 요청 하나를 그 저장소 줄의 다음 차례로 당긴다(이슈 #2362) — 조건부 UPDATE(compare-and-swap).
+
+    돌려주는 것: `{"ok", "already", "state", "passed"}`. `ok` 는 지금 그 요청이 줄 맨 앞인가(당겼거나 이미였다),
+    `already` 는 손대지 않았다(이미 그 줄 approved 가운데 첫째), `state` 는 지금 상태(없는 요청은 None),
+    `passed` 는 이 요청이 지나간 행들(줄 차례 순, 당기기 전 앞에 있던 approved — 보류 행도 든다, `_merge_lane_ahead`).
+
+    approved 밖은 거절이다 — waiting 은 워커가 집지 않으니 승인한 뒤 당긴다. 읽은 뒤 워커가 집으면(running) UPDATE
+    가 0 행이라 `ok=False` 다(`merge_req_cancel` 과 같은 계약 — 호출자는 당겼다고 말하지 않는다).
+
+    `bump` = 그 줄 approved 최댓값 + 1 — 나중에 당긴 것이 먼저 당긴 것보다 앞선다(보류 행의 값도 센다: 보류가
+    풀리면 그 값대로 줄에 돌아온다). `updated` 는 안 건드린다 — 낡은 running 회수·팀 재투입이 그 칸을 본다.
+    이슈 로그는 여기서 안 쓴다(화면 층 몫)."""
+    row = merge_req(conn, rid)
+    if row is None:
+        return {"ok": False, "already": False, "state": None, "passed": []}
+    if row["state"] != "approved":
+        return {"ok": False, "already": False, "state": row["state"], "passed": []}
+    ahead = _merge_lane_ahead(conn, row)
+    if not ahead:
+        return {"ok": True, "already": True, "state": "approved", "passed": []}
+    where, args = _merge_repo_where(row.get("repo") or config.MERGE_REPO_DEFAULT)
+    cur = conn.execute(
+        "UPDATE merge_request SET bump=(SELECT COALESCE(MAX(bump), 0) + 1 FROM merge_request "
+        f"WHERE state='approved'{where}), bumped_at=?, bumped_by=? WHERE id=? AND state='approved'",
+        (*args, _now(), str(by or ""), rid))
+    conn.commit()
+    if cur.rowcount == 0:
+        now = merge_req(conn, rid)
+        return {"ok": False, "already": False, "state": now["state"] if now else None, "passed": []}
+    return {"ok": True, "already": False, "state": "approved", "passed": ahead}
 
 
 def merge_req_lanes(conn, minutes=30):

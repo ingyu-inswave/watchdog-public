@@ -102,21 +102,23 @@ def test_route_without_token_json_headers_and_no_writes():
     watch.close()
 
 
-def test_keys_off_still_has_no_keys_script():
-    """#349 의 끔 계약(test_keys.py)과 같은 자리 — 동작 재료(palette.js)가 keys 에셋에 붙어도 끄면 없다."""
+def test_keys_off_keeps_the_palette_without_the_keys_script():
+    """#349 의 끔 계약(test_keys.py)과 같은 자리 — 끄면 키 자산은 없지만 Ctrl+K(palette.js)는 셸 번들이라 남는다(#2345 판단 28)."""
     ui.set_hotkeys(ui.HOTKEY_DEFAULTS, False)
     try:
         html = inline_assets(ui.page("t", "<p>b</p>"))
-        assert "window._hk" not in html and "window._palette={collect:" not in html
+        assert "window._hk" not in html and "window._palette={collect:" in html
     finally:
         ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
 
 
-def test_palette_rides_the_keys_asset_only_when_on():
+def test_palette_rides_the_shell_bundle_after_the_key_base():
+    """palette.js 는 셸 번들에서 키 바탕(kbdbase.js — `window._kb0`) 뒤, 켬이면 키 자산(keys.js)보다 앞에 선다 — 단추 키 글자
+    (`_keyActs.keyFor`)는 누를 때 읽으므로 순서에 기대지 않는다."""
+    assert ui.PALETTE_JS in ui.SHELL_JS_PARTS and ui.PALETTE_JS not in ui.shell_asset(ui.KEYS_JS_URL[len("/assets/"):])[0].decode()
     ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
     html = inline_assets(ui.page("t", "<p>b</p>"))
-    assert "window._palette={collect:" in html
-    assert html.index("window._hk") < html.index("window._palette={collect:")   # keys.js 가 먼저(_keyActs)
+    assert html.index("window._kb0=") < html.index("window._palette={collect:") < html.index("window._hk")
 
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -135,7 +137,7 @@ MOVED = (
     ("Ctrl+K 는 문서 캡처 단계", "palette.js", "},true);"),
     ("Ctrl+K 는 창의 「동작」으로 연다(결정 3)", "palette.js", "sw.open('act')"),
     ("e.code·KeyK 를 쓰지 않는다", "palette.js", None),
-    ("동작 모으기는 keys.js 의 대응표를 읽는다", "palette.js", "window._keyActs"),
+    ("동작 꼬리 키 글자는 keys.js 의 대응표를 읽는다(켬일 때만)", "palette.js", "window._keyActs"),
     ("행 판정은 ka.rowOf(T12-b)", "palette.js", "ka.rowOf("),
     ("행 대표 링크는 ka.linkOf(리뷰 Minor 8)", "palette.js", "ka.linkOf("),
     ("보임 판정 getClientRects + checkVisibility(T12-o)", "palette.js", "getClientRects"),
@@ -197,10 +199,15 @@ def test_keys_js_exports_the_palette_table():
     (판정 T12-e: 글자를 두 곳에 두되 이 테스트가 같음을 붙든다)."""
     js = ui.KEYS_JS
     assert "window._keyActs={" in js
-    for needle in ("rowOf:rowHolding", "linkOf:linkOf", "ch:ch", "newIssue:newIssue",
-                   "['form.quickdone button','x']", "['details.rowmenu>summary','.']",
-                   "['.pane.view label[for^=\"edittog\"]','e']"):
+    for needle in ("rowOf:rowHolding", "linkOf:linkOf", "ch:ch", "newIssue:newIssue", "keyFor:keyFor"):
         assert needle in js, needle
+    # 단추 ↔ 키 쌍은 키 표 하나의 `acts`(#2345 판단 18·45)로 옮겼다 — keys.js 는 그 표를 `keyFor` 로 읽는다(쌍 글자 0).
+    import keytable
+    for pair in (("form.quickdone button", "x"), ("details.rowmenu>summary", "."),
+                 ('.pane.view label[for^="edittog"]', "e")):
+        assert pair + ("",) in keytable.ACTS, pair
+    assert "keys:[[" not in js
+    assert "ka.keyFor(" in _web_js("palette.js")
     assert "rowSel" not in js
     m = re.search(r"hint:\{newIssue:'(.)',search:'(.)',go:'(.)'\}", js)
     assert m, "hint 표가 없다"
@@ -221,7 +228,8 @@ def test_palette_css():
 def test_keys_js_row_holding_shares_the_walk_decision():
     """판정 T12-b — `rows()` 와 「el 을 품은 목록 행」이 같은 판정 함수(rowEntry)를 쓴다.
     따로 적으면 j/k 가 안 걷는 자식(추가 폼·접기 summary)을 팔레트가 행으로 셀 수 있다."""
-    js = ui.KEYS_JS
+    js = ui.KBDBASE_JS   # 행 모집단은 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28) — keys.js 는 _kb0 로 받는다
+    assert "rowHolding=K0.rowHolding" in ui.KEYS_JS
     assert "var ROWSEL='.rows .row, a.row, .row.drow, [data-rows] > *, .tilegrid > *, [data-nav-item]';" in js
     assert js.count("rowEntry(") >= 3          # 선언 하나 + rows() + rowHolding()
     body = js[js.index("function rowHolding("):]

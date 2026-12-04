@@ -161,6 +161,14 @@ def test_sessions_stop_requires_live_membership(monkeypatch):
     assert code == 200 and loc == "" and called["n"] == 0 and "이미 끝난" in body
 
 
+def test_sessions_stop_returns_to_the_rounds_list(monkeypatch):
+    """종료 뒤 되돌아가는 곳은 세션별 목록이다 — 맨 `/sessions` 는 개인 모드에서 「대화」 보기다."""
+    monkeypatch.setattr(console, "live_agents", lambda force=False: {"0a1b2c3d": _agent("0a1b2c3d", state="done")})
+    monkeypatch.setattr(dispatch, "stop_session", lambda bid: (True, "stopped"))
+    code, _body, loc = console.handle_sessions_stop({"bg_id": ["0a1b2c3d"]})
+    assert code == 200 and loc == "/sessions?view=rounds"
+
+
 def test_sessions_cleanup_spares_working_and_blocked(monkeypatch):
     """대상 판정은 화면 값이 아니라 **다시 물어본 목록**으로 한다 — 화면을 그린
     뒤 일을 다시 시작한 세션을 죽이면 안 된다. blocked 는 사람 차례라 끝난 게
@@ -173,7 +181,7 @@ def test_sessions_cleanup_spares_working_and_blocked(monkeypatch):
     monkeypatch.setattr(dispatch, "stop_session",
                         lambda bid: (stopped.append(bid), (True, "stopped"))[1])
     code, _body, loc = console.handle_sessions_cleanup({})
-    assert code == 200 and loc == "/sessions"
+    assert code == 200 and loc == "/sessions?view=rounds"
     assert stopped == ["33333333"]
 
 
@@ -219,7 +227,7 @@ def test_cleanup_records_event(monkeypatch):
                      "kind": "background"}})
     monkeypatch.setattr(dispatch, "stop_session", lambda b: (True, "stopped"))
     code, _body, loc = console.handle_sessions_cleanup({})
-    assert code == 200 and loc == "/sessions"
+    assert code == 200 and loc == "/sessions?view=rounds"
     evs = tracker.events(conn, kinds=("cleanup",))
     assert len(evs) == 1 and "dead0001" in evs[0]["detail"]
 
@@ -236,7 +244,7 @@ def test_cleanup_survives_event_write_failure(monkeypatch):
                             RuntimeError("db 잠김")))
     code, body, loc = console.handle_sessions_cleanup({})
     # loc 이 있으면 라우터가 302 로 보낸다(code 는 안 쓰인다) = 성공 경로
-    assert loc == "/sessions" and code == 200
+    assert loc == "/sessions?view=rounds" and code == 200
     assert body == ""                             # 실패 문구 페이지가 아니다
 
 

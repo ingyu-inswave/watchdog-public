@@ -151,17 +151,19 @@ def test_head_button_opens_window_and_falls_back():
 
 
 def test_window_opens_with_shift_shift_ctrl_k_slash_and_button():
-    """결정 2 — Shift 두 번(keys.js → search.js shiftShift), `/`(보이는 q 칸 먼저, 없으면 창), 머리 단추, Ctrl+K(동작).
-    판정 규칙 자체는 node 시험 `test_shift_shift_detector` 가 잰다."""
-    keys, pal, win = ui.KEYS_JS, _web("palette.js"), _web("searchwin.js")
-    assert "window._srch.shiftShift(350)" in keys
-    assert "if(window._sw.isOpen())window._sw.toggleInc();else window._sw.open();" in keys
+    """결정 2 — Shift 두 번(kbdbase.js → search.js shiftShift), `/`(보이는 q 칸 먼저, 없으면 창), 머리 단추, Ctrl+K(동작).
+    판정 규칙 자체는 node 시험 `test_shift_shift_detector` 가 잰다. Shift 두 번·Ctrl+K 는 단축키를 꺼도 산다(#2345 판단 28 —
+    셸 번들의 kbdbase.js·palette.js, 끔 동작은 `tests/test_keys_layer_js.py` 의 node 시험)."""
+    keys, base, pal, win = ui.KEYS_JS, ui.KBDBASE_JS, _web("palette.js"), _web("searchwin.js")
+    assert "window._srch.shiftShift(350)" in base and "shiftShift" not in keys
+    assert "if(window._sw.isOpen())window._sw.toggleInc();else window._sw.open();" in base
     assert "case '/':e.preventDefault();if(!focusSearch())openSearch();break;" in keys
     assert "function openSearch(){if(window._sw)window._sw.open();else go(WDB+'/search');}" in keys
     assert "sw.open('act')" in pal
     assert "window._sw = {" in win and "open: open" in win
     # 셸 번들에 실린다 — 단축키를 꺼도 머리 단추로 연다
     assert ui.SEARCH_JS in ui.SHELL_JS_PARTS and ui.SEARCHWIN_JS in ui.SHELL_JS_PARTS
+    assert ui.KBDBASE_JS in ui.SHELL_JS_PARTS and ui.PALETTE_JS in ui.SHELL_JS_PARTS
     ui.set_hotkeys(ui.HOTKEY_DEFAULTS, False)
     try:
         html = inline_assets(ui.page("t", "<p>b</p>"))
@@ -174,7 +176,8 @@ def test_ctrl_k_opens_actions_tab():
     """결정 3 — Ctrl+K 는 같은 창의 「동작」(이 행·이 화면·관제소 화면·새 이슈). 창이 「동작」으로 떠 있으면 닫는다."""
     pal, win = _web("palette.js"), _web("searchwin.js")
     assert "if(sw.isOpen()&&sw.tab()==='act')sw.close();else sw.open('act');" in pal
-    assert "window._palette={collect:collect,run:run};" in pal
+    # #2345 Task 5 가 표지(;)용으로 visible·act 를 더 내보낸다 — 검색 창이 쓰는 collect·run 두 이름이 그 내보냄 머리에 그대로 있는지 잰다.
+    assert "window._palette={collect:collect,run:run," in pal
     assert "sw.acts = window._palette && window._palette.collect ? window._palette.collect(back) : [];" in win
     assert "window._palette.run(el)" in win
 

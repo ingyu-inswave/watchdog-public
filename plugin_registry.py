@@ -119,12 +119,14 @@ FRAGMENT_SLOTS = ("home.tile", "infra.row",
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
                   "now.tokens",        # 이슈 #1214: 지금 화면 토큰 — fn(place) -> html, place 는 "head"(머리 칩 줄)·"card"(폰 토큰 카드). 빈 글이면 그 자리가 통째로 빠진다
                   "now.tiles",         # 이슈 #1214 결정 1214.2: 지금 머리의 신호 띠(오늘 화면 여섯 칸) — fn() -> html. 빈 글이면 띠 줄이 없다
-                  # 이슈 #1327 결정 31: 다음 할 일의 「계정」 갈래 — fn() -> [{"name", "href"}](재로그인이 필요한 계정).
-                  # 값이 글이 아니라 `fragment_results` 로 읽는다. 빈 목록이면 갈래 수 0
+                  # 이슈 #1327 결정 31: 다음 할 일의 「계정」 갈래 — fn() -> [{"name", "href", "why", "p5", "p7", "switch_href"}].
+                  # `why` 는 "relogin"(재로그인, 기본·모르는 값) | "limit"(5시간·7일 80% 문턱, #2349), `p5`·`p7` 은 쓴 비율 정수
+                  # (모르면 None), `switch_href` 는 계정 전환 확인 날 경로(없으면 ""). 값이 글이 아니라 `fragment_results` 로
+                  # 읽는다(`next_action.account_hits`). 빈 목록이면 갈래 수 0
                   "now.next")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
-HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention")
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "resolvers")
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
 SEARCH_SOURCES = {}
 # 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
@@ -203,6 +205,8 @@ class Reg:
         self.menus = []
         self.links = []         # [LinkItem] — 드로어 바로가기(이슈 #1051)
         self.sinks = []
+        self.sink_clears = []   # [(발송처 이름, clear)] — 거두기(이슈 #2354)
+        self.notify_resolvers = []  # [(dedup 접두, fn)] — 알림 해소 판정(이슈 #2355)
         self.providers = {}
         self.batches = []       # [(key, item, fns)] — ③
         self.ticks = []         # [(이름, fn)] — ⑤
@@ -292,6 +296,29 @@ class Reg:
         if any(name == n for n, _ in self.sinks):
             raise ValueError(f"발송처 이름이 겹친다: {name}")
         self.sinks.append((name, send))
+
+    def sink_clear(self, name, fn):
+        """발송처 `name` 의 거두기 함수(이슈 #2354) — `fn(seq) -> bool` 이 해소된 알림을 치운다. 이름은 이 플러그인이
+        먼저 `sink` 로 등록한 발송처여야 한다(남의 발송처에 거두기를 붙이지 않는다)."""
+        if not callable(fn):
+            raise ValueError(f"{name}: 거두기 함수가 아니다: {fn!r}")
+        if not any(name == n for n, _ in self.sinks):
+            raise ValueError(f"거두기 함수의 발송처를 이 플러그인이 등록하지 않았다: {name!r}")
+        if any(name == n for n, _ in self.sink_clears):
+            raise ValueError(f"거두기 함수가 겹친다: {name}")
+        self.sink_clears.append((name, fn))
+
+    def notify_resolver(self, prefix, fn):
+        """원장 dedup 접두 `prefix` 인 알림의 해소 판정(이슈 #2355) — `fn(row, now) -> bool`. `row` 는 원장
+        `notification` 한 행(dict), `now` 는 원장 공통 로컬 ISO 글이다. 해소된 알림 거두기(`retract.resolved`)가 거두기
+        종류의 행에서 접두가 맞으면 핵심 판정보다 먼저 부른다. True 만 해소다 — 모르면 False 를 내라(예외도 False 로 친다)."""
+        if not (isinstance(prefix, str) and prefix.strip()):
+            raise ValueError(f"해소 판정 접두는 빈 글이 아니어야 한다: {prefix!r}")
+        if not callable(fn):
+            raise ValueError(f"{prefix}: 해소 판정 함수가 아니다: {fn!r}")
+        if any(prefix == p for p, _ in self.notify_resolvers):
+            raise ValueError(f"해소 판정 접두가 겹친다: {prefix}")
+        self.notify_resolvers.append((prefix, fn))
 
     def provider(self, name, obj):
         methods = PROVIDER_SLOTS.get(name)
@@ -572,6 +599,9 @@ class Host:
         기본은 받고 버리는 자리다 — 콘솔은 `ui.check_ext_links`·`ui.add_ext_links` 를 넘긴다.
     register_sinks(pairs) : 알림 발송처 `(이름, send)` 묶음을 전부 검사한 뒤 한꺼번에 넣는다.
         하나라도 안 되면 ValueError 이고 아무것도 안 넣는다.
+    register_clearers(pairs) : 발송처의 거두기 함수 `(이름, clear)` 묶음을 같은 규칙으로 넣는다(이슈 #2354).
+    check_resolvers(pairs) · register_resolvers(pairs) : 알림 해소 판정 `(dedup 접두, fn)` 묶음을 넣지 않고 검사 / 같은
+        규칙으로 넣는다(이슈 #2355). 검사는 발송처를 넣기 전에 한다 — 접두가 겹친 플러그인의 발송처가 남지 않게.
     providers : {자리: 제공자} — 기본은 모듈의 `PROVIDERS`. 이미 있는 자리면 그 플러그인을 끈다.
     check_batch(entries) · add_batch(entries) : 배치 잡 묶음(③)을 넣지 않고 검사 / 넣는다.
     check_ticks(pairs) · add_ticks(pairs) : tick 묶음(⑤)을 검사 / 넣는다.
@@ -594,6 +624,9 @@ class Host:
     check_links: object = _links_ignore
     add_links: object = _links_ignore
     register_sinks: object = notify.register_sinks
+    register_clearers: object = notify.register_clearers
+    check_resolvers: object = notify.check_resolvers
+    register_resolvers: object = notify.register_resolvers
     providers: dict = dataclasses.field(default_factory=lambda: PROVIDERS)
     check_batch: object = _batch_check
     add_batch: object = _batch_add
@@ -718,7 +751,8 @@ def load_headless(kinds, env=None, plugins_dir=None):
     못 본다. 발송처는 `notify._dispatch` 가, 배치 잡은 `batch.run_due` 가, tick 은 `tick.main` 이
     필요할 때 부른다. 동작(`"ops"`)은 subexec 가, 프롬프트 조각(`"pieces"`)은 배치 잡과 함께 `batch.run_due` 가
     (머지 워커에서는 `prompt_pieces.issue_chat` 이 처음 불릴 때) 부른다. 표(`"schema"`, 판 G)는 플러그인 표를
-    쓰는 콘솔 밖 프로세스(calsync)가 부른다. 플러그인은 프로세스당 한 번 싣고(`_HEADLESS`), 종류마다 한 번 넣는다
+    쓰는 콘솔 밖 프로세스(calsync)가 부른다. 알림 해소 판정(`"resolvers"`, 이슈 #2355)은 거두기 쓸기(`retract.sweep`)를
+    도는 tick 이 `tick.HEADLESS` 로 싣는다. 플러그인은 프로세스당 한 번 싣고(`_HEADLESS`), 종류마다 한 번 넣는다
     (`_APPLIED`) — 먼저 부른 쪽이 발송처만 원했어도 뒤에 배치를 원하면 그때 배치를 넣는다.
     `load_all` 이 실은 플러그인과 `load_all` 이 끈 플러그인(`_FAILED`)은 건너뛴다. 플러그인 하나의
     실패는 stderr 한 줄로 삼키고 `HEADLESS_FAILED` 에 (이름, 종류) 로 남긴다 — 켠 목록에 있는데 못
@@ -746,6 +780,7 @@ def load_headless(kinds, env=None, plugins_dir=None):
             try:
                 if kind == "sinks":
                     notify.register_sinks(reg.sinks)
+                    notify.register_clearers(reg.sink_clears)
                 elif kind == "batch":
                     _batch_check(reg.batches)
                     _batch_add(reg.batches)
@@ -765,6 +800,9 @@ def load_headless(kinds, env=None, plugins_dir=None):
                     schemas = [(name, sql, hook) for sql, hook in reg.schemas]
                     _schema_check(schemas)
                     _schema_add(schemas)
+                elif kind == "resolvers":
+                    # 종류가 발송처와 갈라져 있어 접두가 겹쳐도 이 종류만 실패로 남는다(발송처는 제 종류에서 따로 든다)
+                    notify.register_resolvers(reg.notify_resolvers)
                 else:
                     _pieces_check(reg.pieces)
                     _pieces_add(reg.pieces)
@@ -861,7 +899,12 @@ def _load_one(host, name, d):
         host.check_schema(schemas)
         host.check_settings(reg.settings)
         scripts = _read_page_scripts(name, d, reg.page_scripts)
+        host.check_resolvers(reg.notify_resolvers)          # 넣기 전에 검사 — 접두가 겹치면 발송처도 안 든다(이슈 #2355)
         host.register_sinks(reg.sinks)
+        # 거두기 함수는 발송처 뒤에 넣는다 — 이름이 이 플러그인 발송처라(`Reg.sink_clear`) 발송처가 들어갔으면 남과
+        # 겹칠 수 없다. 발송처가 거절되면 거두기도 안 든다.
+        host.register_clearers(reg.sink_clears)
+        host.register_resolvers(reg.notify_resolvers)       # 알림 해소 판정(이슈 #2355) — 위에서 검사했다
     except Exception as e:  # noqa: BLE001 — 어떤 실패든 이 플러그인만 끈다
         sys.modules.pop(modname, None)
         if added:

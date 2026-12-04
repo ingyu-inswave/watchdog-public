@@ -72,8 +72,9 @@ def test_list_default_matches_screen_grouping(conn):
     assert obj["counts"]["failed"] == 1 and obj["counts"]["approved"] == 1
     assert obj["auto"] is True and obj["halts"] == {} and obj["hidden"] == 0
     # 화이트리스트 밖 칸이 새지 않는다.
+    # `lane_pos`·`held` 는 줄 안 차례와 보류 판정(이슈 #2362) — 칸에서 읽지 않고 센다.
     assert set(by[old]) == set(merge_queue.API_ROW_FIELDS) | {
-        "superseded", "closed", "log"}
+        "superseded", "closed", "log", "lane_pos", "held"}
 
 
 def test_state_filter_runs_after_superseded_judgement(conn):
@@ -197,8 +198,13 @@ def test_cli_list_prints_summary_lines(conn, live, capsys):
     old, new, live_id, other = _fixture_rows(conn)
     assert _cli().main(["merge-status"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("자동 처리 · 승인 대기 0 · 등록, 자동 차례 1 · 진행 중 1")
-    assert out[1].startswith(f"#{other} [진행 중] claude:i12-c → main (이슈 #12)")
+    # 「등록, 자동 차례」는 줄마다, 열린 요청은 저장소 줄 머리 아래 줄 안 차례로(이슈 #2362)
+    assert out[0].startswith("자동 처리 · 승인 대기 0 · 등록, 자동 차례 edge 1 · 진행 중 1")
+    assert out[1] == "[claude 줄]"
+    assert out[2].startswith(f"지금 #{other} [진행 중] claude:i12-c → main (이슈 #12)")
+    assert out[3] == "[edge 줄]"
+    # 고정 행의 detail 「approved 사유」는 평이한 대기 글이 아니라 보류로 읽힌다 — 보류도 워커 차례가 있어 번호와 `보류`
+    assert out[4].startswith(f"차례 1 보류 #{live_id} [등록, 자동 차례] edge:i11-b")
     assert any(ln.startswith(f"#{old} [해소] edge:i10-a → develop") for ln in out)
     assert any(ln.startswith(f"#{new} [머지됨]") for ln in out)
 

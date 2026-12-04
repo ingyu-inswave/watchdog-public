@@ -609,6 +609,11 @@
    "location": "/issues",
    "status": 302
   },
+  "GET /sessions/talk [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
   "GET /settings [anon]": {
    "ctype": "text/html",
    "marker": "관제소 · 설정",

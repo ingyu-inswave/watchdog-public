@@ -605,8 +605,8 @@ def render_page(token, now=None):
 
 # ── 조각 `GET /todos/next?part=top|rep`(이슈 #2145) — 다섯 갈래(답 기다림·머지 실패·멈춤·계정·안 본 리포트)와 머지 큐
 # 정지 행. 재료와 판정은 「지금」 카드와 같은 `next_action.collect` → `card` 다(판단 4). 행은 `hub_row` 로 그리고 단추·메뉴·
-# 글은 `next_view`·`now_view` 함수를 부른다 — 「지금」 카드 HTML(`next_view.row_html`·`render_card`)은 건드리지 않는다
-# (시안 12절 1, 그물 `tests/test_next_view.py::test_render_card_bytes_unchanged`).
+# 글은 `next_view`·`now_view` 함수를 부른다 — 알림함 묶음 머리 행 HTML(`next_view.row_html`)은 건드리지 않는다
+# (시안 12절 1). 옛 「지금」 카드(`render_card`)는 #2349 에서 손댈 것 절(`now_list`)로 바뀌며 지웠다.
 
 PARTS = ("top", "rep")              # 위 자리(답 기다림·머지 실패·멈춤·계정) · 아래 자리(안 본 리포트)
 FRAG_REUSE_S = 2                    # 두 자리가 한 번 모은 재료를 나눠 쓰는 창(시안 12절 2)

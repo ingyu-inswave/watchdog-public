@@ -10,6 +10,9 @@
 개인 모드는 같은 `setting` 표 두 행 그대로다. 팀 모드의 프로세스 캐시는 공장값이고, 요청마다
 `bind_request` 가 그 사람 몫을 요청 스레드에 덮는다(`ui.bind_request_hotkeys`).
 
+**익히기 알림 켬/끔도 같은 길이다**(이슈 #2345 판단 49) — `hk.promo`. 켬이 기본이라 행이 없으면 켬이고 "0" 만 끔이다.
+`/keys` 의 스위치(전체 폼)와 알림 줄의 「그만 보기」(`hk_promo=0` 부분 POST)가 둘 다 `/keys/save` 하나로 쓴다.
+
 저장은 엄격(validate 가 하나라도 걸리면 한 행도 안 쓴다), 적재는 관대
 (깨진 JSON 은 공장값, 모르는 경로는 버리고, 허용 밖 글자는 미배정 "",
 새 화면은 공장값 — 이미 쓰인 글자면 미배정). 저장은 지금 칸 밖의 저장 글자(꺼진 플러그인 화면)를
@@ -28,6 +31,7 @@ import ui
 HK_RE = ui.HK_RE
 KEY_MAP = "hk.map"
 KEY_ON = "hk.enabled"
+KEY_PROMO = "hk.promo"
 
 
 def screens():
@@ -142,10 +146,16 @@ def load(conn, user=None):
     return mapping, enabled
 
 
-def save(conn, mapping, enabled, user=None, keep_empty=()):
+def load_promo(conn, user=None):
+    """익히기 알림 켬(판단 16·49) — 행이 없으면 켬, "0" 만 끔."""
+    return people.pref_get(conn, KEY_PROMO, user, "") != "0"
+
+
+def save(conn, mapping, enabled, user=None, keep_empty=(), promo=None):
     """validate 실패면 ValueError(errors) 이고 **한 행도 안 쓴다**(스펙 D6).
     성공이면 두 행을 쓰고 캐시를 갈아 끼운다(팀 모드는 사람 몫이라 프로세스 캐시를 건드리지 않는다).
     `keep_empty` 는 validate 로 넘긴다 — 저장 직전 적재 표에서 이미 비어 있던 칸.
+    `promo` 가 None 이 아니면 익히기 알림 행(`hk.promo`)도 "1"/"0" 으로 쓴다 — None 이면 그 행을 건드리지 않는다.
 
     저장 행은 slots() 칸이 그 순서로 앞에, 지금 칸 밖의 저장 글자(꺼진 플러그인 화면)가 저장돼 있던
     순서로 뒤에 선다 — 칸 밖 글자는 검증하지 않고 그대로 싣는다(이슈 #2171). 순서가 load 의 자리 잡기
@@ -159,6 +169,8 @@ def save(conn, mapping, enabled, user=None, keep_empty=()):
     ordered.update((p, ch) for p, ch in _stored(conn, user).items() if p not in known)
     people.pref_set(conn, KEY_MAP, user, json.dumps(ordered, ensure_ascii=False))
     people.pref_set(conn, KEY_ON, user, "1" if enabled else "0")
+    if promo is not None:
+        people.pref_set(conn, KEY_PROMO, user, "1" if promo else "0")
     if not config.is_team():
         warm(conn)
 
@@ -172,11 +184,12 @@ def bind_request(user):
         conn = auth.light_connect()
         try:
             mapping, enabled = load(conn, user)
+            promo = load_promo(conn, user)
         finally:
             conn.close()
     except sqlite3.Error:
         return
-    ui.bind_request_hotkeys(mapping, enabled)
+    ui.bind_request_hotkeys(mapping, enabled, promo)
 
 
 def warm(conn=None):
@@ -188,10 +201,11 @@ def warm(conn=None):
             conn = tracker.connect()
         try:
             mapping, enabled = load(conn)
+            promo = load_promo(conn)
         finally:
             if own:
                 conn.close()
     except sqlite3.Error:
         return False
-    ui.set_hotkeys(mapping, enabled)
+    ui.set_hotkeys(mapping, enabled, promo)
     return True

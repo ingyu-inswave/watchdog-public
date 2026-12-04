@@ -71,9 +71,11 @@ def test_code_js_enter_on_fold_and_space_on_hit():
 def test_keys_js_checkbox_and_radio_are_not_editing():
     # inEdit 의 예외 식 전체를 그 함수 안에서 잰다(최종 리뷰 I4) — 정규식 글자만 보면 태그 비교를 깨는 변이
     # ('INPUT' → 'input')가 산다. 동작은 흐름 9-1a(닫힌 #mtog 에서 Esc 를 눌러도 포커스가 남는다)가 잰다.
-    js = _js("keys.js")
-    body = js[js.index("function inEdit(e){"):js.index("function linkOf(")]
+    # 판정은 늘 실리는 키 바탕의 isEdit 로 옮겼고(#2345 판단 28) keys.js inEdit 는 그것을 부른다.
+    js = _js("kbdbase.js")
+    body = js[js.index("function isEdit(t){"):js.index("function linkOf(")]
     assert "return !(el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(el.type||''));" in body
+    assert "function inEdit(e){return K0.isEdit(e.target);}" in _js("keys.js")
 
 
 # ---- 툴팁과 편집 토글(spec 3g, 3f) -------------------------------------------
@@ -486,7 +488,7 @@ def test_tray_js_close_and_focus_restore():
 # ---- j/k 목록(spec 3k) --------------------------------------------------------
 
 def test_keys_js_walks_data_rows_and_focusable_rows():
-    js = _js("keys.js")
+    js = _js("kbdbase.js")   # 행 모집단은 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28 — keys.js 는 window._kb0 로 받는다)
     assert "[data-rows] > *" in js and "tabindex" in js
     # 태스크 12 가 이 글자를 상수로 뺀다 — 그 전까지 모집단 선택자는 이 한 줄이다.
     # #1077 이 타일(.tilegrid 자식)과 data-nav-item 을 같은 모집단에 넣었다.
@@ -691,34 +693,41 @@ def test_keys_page_lists_the_new_keys():
     text = " ".join(d for _k, d in keys_page.FIXED)
     # 「접기」 한 낱말은 기존 줄(「diff 열기·접기」·「선택 접기가 먼저」)에 이미 있어 새 줄이 빠져도
     # 초록이다(판정 T13-c) — 바늘은 새 줄에만 있는 글자다.
-    for needle in ("명령 팔레트", "구획 안에서 한 칸", "행 메뉴 안에서", "문맥 펼치기", "접기(▶) 열고 닫기"):
+    # 「명령 팔레트」 → 「「동작」」: Ctrl+K 창은 #1409 로 검색 창의 「동작」이 됐고 키 표 하나(#2345 판단 18)가 시안 문구로 고쳤다.
+    for needle in ("「동작」", "구획 안에서 한 칸", "행 메뉴 안에서", "문맥 펼치기", "접기(삼각형 표시) 열고 닫기"):
         assert needle in text, needle
 
 
 def test_keys_page_new_lines_say_when_they_work():
-    """판정 T13-a(spec D2) — 팔레트와 Alt 키는 단축키를 켰을 때만 되고, 나머지 셋(행 메뉴 키·검색 결과
-    Space·접기)은 꺼도 된다. 설정 화면 스스로 그 가름을 말해야 사용자가 끈 뒤 안 되는 키를 고장으로 안 읽는다."""
+    """판정 T13-a(spec D2) — Alt 키는 단축키를 켰을 때만 되고, 팔레트(Ctrl+K — #2345 판단 28 로 끔에서도 산다)와 나머지 셋
+    (행 메뉴 키·검색 결과 Space·접기)은 꺼도 된다. 설정 화면 스스로 그 가름을 말해야 사용자가 끈 뒤 안 되는 키를 고장으로 안 읽는다."""
     import keys_page
     on_only, off_ok = "단축키를 켰을 때만", "단축키를 꺼도 된다"
-    k = keys_page._k   # 키 칸은 keys_page 가 쓰는 조립으로 만든다 — 렌더된 키 마크업을 글자로 박으면 그 모양이 바뀔 때 함께 깨진다(리뷰 Minor 4)
+    import keytable
+    # 키 칸은 키 표가 쓰는 조립으로 만든다 — 렌더된 키 마크업을 글자로 박으면 그 모양이 바뀔 때 함께 깨진다(리뷰 Minor 4).
+    # 키 표 하나(#2345 판단 18)에서는 같은 키 칸이 여러 줄(검색 창 접이의 Alt ↑ ↓ 등)이라 줄 고유의 글로 하나를 고른다.
+    k = lambda *keys: keytable.key_html(keys)  # noqa: E731
 
-    def line(key):
-        found = [d for kk, d in keys_page.FIXED if kk == key]
+    def line(key, needle=""):
+        found = [d for kk, d in keys_page.FIXED if kk == key and needle in d]
         assert len(found) == 1, key
         return found[0]
 
-    ctrl_k = line(k("Ctrl") + "+" + k("K"))
-    alt = line(k("Alt") + "+" + k("↑") + " / " + k("↓"))
-    assert on_only in ctrl_k and off_ok not in ctrl_k
+    ctrl_k = line(k("Ctrl", "K"))
+    alt = line(k("Alt", "↑", "↓"), "구획 안에서")
+    assert off_ok in ctrl_k and on_only not in ctrl_k
+    shift2 = line(k("Shift", "Shift"), "검색 창")
+    assert off_ok in shift2 and on_only not in shift2
     # Alt 줄은 키만 켬일 때 되고, 같은 줄이 말하는 행 메뉴 옮기기 버튼은 꺼도 된다 — 둘 다 적혀야 한다.
     assert on_only in alt and "옮기기 버튼은 " + off_ok in alt
-    menu_keys = k("↑") + " / " + k("↓")
-    for key in (menu_keys, k("Space"), k("Space") + " / " + k("Enter")):
-        d = line(key)
+    # 행 메뉴 안 ↑/↓ 는 키 표에서 `.` 줄(행 메뉴)의 글로 모였다 · 검색 결과 Space 는 「코드 화면에서만」 접이 · 접기는 Space 줄
+    menu_keys = (k("."), "행 메뉴 안에서")
+    for key in (menu_keys, (k("Space"), "문맥 펼치기"), (k("Space"), "접기(삼각형 표시)")):
+        d = line(*key)
         assert off_ok in d and on_only not in d, key
     # 행 메뉴 안 보관 기간 select 는 ↑/↓·Tab·Esc 를 제 것으로 쓴다(rowmenu.js 의 select 예외, spec 3j) — 「Esc 는 닫고 ⋯ 로,
     # Tab 은 닫고 다음으로」가 거기서는 사실이 아니라 예외를 그 두 말 바로 뒤에 적는다(리뷰 Minor 2).
-    menu = line(menu_keys)
+    menu = line(*menu_keys)
     assert "보관 기간 칸은 예외" in menu
     assert menu.index("Tab 은 닫고 다음으로") < menu.index("보관 기간 칸은 예외")
 
@@ -742,6 +751,9 @@ def test_keys_page_switch_says_the_basics_stay_on():
     sw = html.index('name="hk_enabled"')
     # 스위치 체크박스와 다음 카드(화면 이동) 사이 — 화면 어딘가에 같은 글자가 있다고 통과하지 않는다
     assert sw < html.index(phrase) < html.index("화면 이동 —", sw)
+    # 판단 28·시안 글 — 끔에서도 사는 셋을 이름으로(셋이 정말 사는지는 tests/test_keys_layer_js.py 의 node 시험이 잰다)
+    off3 = "Ctrl+K·Shift 두 번·행 메뉴의 화살표는 그대로다"
+    assert sw < html.index(off3) < html.index("화면 이동 —", sw)
 
 
 # ── 이슈 #1077(계획서 #1055 §3.4) — 공통 키 층·포커스 복원·숫자 키 가드. 동작은 tests/live/keyboard-only.mjs
@@ -796,9 +808,10 @@ def test_1077_focus_keep_contract():
 
 def test_1077_self_focus_items_and_tilegrid():
     js = _js("keys.js")
-    assert "var SELF='.tilegrid > *, [data-nav-item]';" in js
-    assert "r.matches(SELF)" in _fn(js, "rowEntry")
-    assert "setAttribute('tabindex','-1')" in _fn(js, "focusRow")
+    base = _js("kbdbase.js")   # 모집단·focusRow 는 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28)
+    assert "var SELF='.tilegrid > *, [data-nav-item]';" in base
+    assert "r.matches(SELF)" in _fn(base, "rowEntry")
+    assert "setAttribute('tabindex','-1')" in _fn(base, "focusRow")
     assert "[data-nav-main]" in _fn(js, "enter")
 
 
@@ -824,5 +837,22 @@ def test_tile_keys_follow_screen_geometry_and_main_action_only():
     assert "getBoundingClientRect()" in arrow and "gridTemplateColumns" not in arrow
     enter = js[js.index("function enter(){"):js.index("function spaceTarget(){")]
     assert "a.matches('.tilegrid > *')?null:linkOf(a)" in enter
-    entry = js[js.index("function rowEntry(r){"):js.index("function rows(){")]
+    base = _src(os.path.join("web", "kbdbase.js"))   # rowEntry 는 늘 실리는 키 바탕으로 옮겼다(#2345 판단 28)
+    entry = base[base.index("function rowEntry(r){"):base.index("function rows(){")]
     assert "r.parentElement.closest('.tilegrid > *')" in entry
+
+
+# ---- 늘 실리는 키 바탕(#2345 판단 26·27·28) ----------------------------------
+
+
+def test_kbdbase_escape_yields():
+    js = _js("kbdbase.js")
+    esc = js[js.index("function onEsc("):]
+    assert "e.defaultPrevented" in esc and "isComposing" in esc
+    assert "dialog, .sw-layer, .sw-sheet, [data-swpage]" in js
+
+
+def test_kbdbase_back_falls_back_to_sel():
+    body = _js("kbdbase.js"); b = body[body.index("function back("):]
+    assert b.index("document.contains") < b.index(".sel") < b.index("blur()")
+    assert "preventScroll:true" in b

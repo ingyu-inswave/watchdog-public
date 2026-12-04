@@ -6,6 +6,7 @@
 
 저장소는 임시 bare 원격 + 클론에 선언을 커밋해 등록한다(`tests/test_repo_jobs.py` 의 도우미). 머지 자체는
 `merge_worker.process` 대역이 맡는다 — 여기서 재는 것은 머지 뒤다. `LOCK_PATH`·DB 는 루트 conftest 가 임시로 돌린다."""
+import json
 import os
 import sys
 
@@ -212,6 +213,24 @@ def test_merge_hook_failure_notifies_without_halt(conn, monkeypatch, tmp_path):
     _approve(conn, "i1155-h", "rk")
     again = merge_worker.drain(repo="rk")
     assert again["merged"] == 1 and again["stopped"] is False
+
+
+def test_merge_hook_failure_log_keeps_reason_after_long_output(conn, monkeypatch, tmp_path):
+    """긴 출력 끝의 실패 이유가 이슈 로그 한 줄(300자)과 알림 본문에 남는다 — 앞에서 자르면 진행 줄만 남았다(이슈 #2379,
+    공개 레포 발행 실패 로그가 「원본 · 버전 · 번호 · 트리 · 게이트」에서 끊겼다)."""
+    script = 'for i in 1 2 3 4 5 6; do echo "[publish] 진행 줄 $i 가나다라마바사아자차카타파하 가나다라마바사"; done; ' \
+             'echo "[publish] 판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: pytest core tests/test_x.py::test_y"; exit 1'
+    _register(conn, tmp_path, _manifest(_hook(run=f'["sh", "-c", {json.dumps(script, ensure_ascii=False)}]')))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    _enable(conn, "repo.rk.after-merge")
+    iid, _ = _approve(conn, "i2379-a", "rk")
+    _stub_ok_process(monkeypatch)
+    sent = _emits(monkeypatch)
+    merge_worker.drain(repo="rk")
+    (line,) = [r["text"] for r in tracker.logs(conn, iid) if r["text"].startswith("[머지 훅 실패]")]
+    assert len(line) <= 300 and line.startswith("[머지 훅 실패] after-merge — 종료 1 — …"), line
+    assert line.endswith("이유: pytest core tests/test_x.py::test_y"), line
+    assert "이유: pytest core tests/test_x.py::test_y" in sent[0][2]["body"]
 
 
 def test_merge_hook_success_is_quiet(conn, monkeypatch, tmp_path):

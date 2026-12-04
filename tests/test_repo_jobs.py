@@ -514,3 +514,33 @@ def test_sync_seeds_schedule_when_task_moves_into_jobs(conn, tmp_path):
     assert job["trigger"] == "schedule"
     assert [(s["dow"], s["at"], s["last_run"]) for s in tracker.batch_schedules(conn, job["id"])] == [
         ("5,6", "02:00", "2026-10-17 02:00")]                           # 오늘 몫은 소진한 채
+
+
+# ── 실패 줄은 꼬리를 남긴다(이슈 #2379) ───────────────────────────────────────
+
+# 공개 레포 발행 실패(12-04 20:19) 꼴 — 진행 줄 다섯이 앞에 서고 실패 이유는 끝 두 줄에 있다.
+_PUBLISH_RED = "종료 1 — " + "\n".join(
+    [f"[publish] 진행 줄 {i} · " + "가" * 60 for i in range(5)]
+    + ["FAILED tests/test_gestures_fixture.py::test_seed_now_lanes - FileNotFoundError",
+       "[publish] 판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: pytest core tests/test_gestures_fixture.py::test_seed_now_lanes"])
+
+
+def test_brief_keeps_head_and_tail_not_the_progress_lines():
+    import repo_jobs
+    got = repo_jobs.brief(_PUBLISH_RED, 300)
+    assert len(got) <= 300
+    assert got.startswith("종료 1 — …")
+    assert got.endswith("이유: pytest core tests/test_gestures_fixture.py::test_seed_now_lanes")
+    assert "진행 줄 0" not in got
+    assert not got.split("…", 1)[1].startswith("가"), "줄 중간에서 시작하지 않는다"
+    assert repo_jobs.brief("종료 1 — 짧다", 300) == "종료 1 — 짧다"
+    assert repo_jobs.brief("x" * 50, 10) == "…" + "x" * 9          # 머리가 없으면 꼬리만
+    assert repo_jobs.brief("x" * 50, 0) == ""
+
+
+def test_fail_line_fits_and_keeps_reason():
+    import repo_jobs
+    line = repo_jobs.fail_line("공개 레포 발행", _PUBLISH_RED)
+    assert len(line) <= 300
+    assert line.startswith("[머지 훅 실패] 공개 레포 발행 — 종료 1 — …")
+    assert line.endswith("test_seed_now_lanes")

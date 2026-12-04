@@ -1,0 +1,237 @@
+"""newissue — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3, spec `specs/2026-12-04-issues-find-design.md`).
+
+사람이 첫 말과 파일을 넣고 이슈를 만들며 바로 세션 대화를 시작하는 자리다(판단 22~30·45). 차례별·만든 순·상태별 세 보기가
+같은 판 하나를 쓴다 — 보기마다의 오른쪽 판(차례별 패널·만든 순 판)에 끼우지 않고 스스로 선다(1180px 이상 오른쪽 440px 판,
+그 아래 아래 시트 92%). 판의 폼은 **서버가 그린다**: JS 가 없으면 `#new`(`:target`)가 판을 세우고 같은 폼이 302 로 간다
+(r1 점검 문항 7 끝 문장). JS(`web/newissue.js`)는 그 폼을 덧입힌다 — 첨부 줄·끌어 놓기·붙여넣기·차례 줄·실패 이어 하기·쓰던 글.
+
+- `button()` — 도구줄 오른쪽 「새 이슈」(`data-wd-new`, 1180px 아래 숨김 — 폰·좁은 창은 FAB 「새 이슈」, 문항 28).
+- `block(token, back)` — 판 폼 한 벌 + 스크립트. 띄우기 기본값 한 줄은 설정 `launch.*` 에서 읽는다(판단 25).
+- `handle_post(fields, files)` — `POST /issues/new` 의 multipart 한 번 길: 담기 → 첨부 올리기 → (모두 올랐을 때만) 띄우기·다듬기.
+  urlencoded(빠른등록 폼·CLI `bin/issue-new`)는 종전 `issues.handle_create` 가 그대로 받는다(`console._post_issue_new` 가 가른다).
+- `upfail_alert(log_entries)` — JS 없는 길에서 첨부가 실패했을 때 상세 첨부 카드 위에 서는 알림(`?upfail=1#files`).
+
+글 칸은 `textarea name=text` 하나다 — 첫 줄 제목·나머지 본문(`inbox._split`, 판단 23). `input[name=title]` 을 쓰지 않는다: 키 층
+`focusTitle`(web/keys.js)이 지금 화면의 빠른등록 칸을 찾는 이름이다. CSS 는 `web/shell.css` 「새 이슈 판」 절."""
+import sqlite3
+
+import defaults
+import inbox
+import issue_file
+import issues
+import tracker
+import ui
+
+PATH = "/issues/new"
+NEW_HREF = "/issues#new"
+SRC_DETAIL = "새 이슈 판"
+FAIL_HEAD = "[첨부 실패]"
+NO_LAUNCH_TAIL = " — 세션은 띄우지 않았다"
+TITLE_MISSING = "첫 줄(제목)을 적어야 담을 수 있다"
+NEW_TIP = "새 이슈 — 첫 말과 파일을 넣고 바로 세션을 띄운다 (n)"
+CLOSE_TIP = "닫기 — 쓰던 글과 첨부는 남는다"
+REFINE_NOTE = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 클로드에게는 처리 주체를 "
+               "클로드로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
+
+
+def _mb(n):
+    """한도 글자 — 상수가 MB 배수라 정수 MB 로 적는다(「200MB」). `issue_file._size_label` 은 「200.0MB」다."""
+    mb = n / (1024 * 1024)
+    return f"{int(mb)}MB" if mb == int(mb) else f"{mb:.1f}MB"
+
+
+def limits_text():
+    """첨부 칸 안내 줄의 한도 — 값은 `issue_file` 상수(r1 점검 문항 25: 지금 서버 한도 그대로)."""
+    return f"한 파일 {_mb(issue_file.MAX_FILE_BYTES)}, 한 번에 {_mb(issue_file.MAX_UPLOAD_BYTES)}까지"
+
+
+def button():
+    """도구줄 오른쪽 「새 이슈」 — 테두리 단추(판단 22). 링크라 JS 가 없어도 `#new` 로 판이 선다. 같은 쪽에서는
+    `newissue.js` 가 이동을 막고 판을 연다."""
+    return (f'<a class="ni-new" href="{ui.esc(ui.addr(NEW_HREF))}" data-wd-new{ui.tip(NEW_TIP)}>'
+            f'{ui.icon("note_add")} 새 이슈</a>')
+
+
+def _launch_line(launch):
+    """판 바닥 띄우기 기본값 한 줄(판단 25) — 「지금 <model> · <effort>」. effort 가 '-'(지정 안 함)면 모델만."""
+    model = launch.get("launch.model") or "opus"
+    effort = launch.get("launch.effort") or "-"
+    now = model if effort in ("", "-") else f"{model} · {effort}"
+    if launch.get("launch.skip_perms") and not (launch.get("launch.perm_mode") or "").strip("-"):
+        now += " · 권한 확인 생략"   # 판 단추는 이 값을 곧바로 쓴다(상세 폼은 초기 체크만) — 켜져 있으면 말한다(리뷰 Minor)
+    return (f"세션은 설정의 띄우기 기본값(지금 {now})으로 뜨고, 뜨면 대화 면으로 간다. "
+            "옵션을 바꾸려면 「담기만」 뒤 상세에서 띄운다.")
+
+
+def _launch_defaults():
+    """설정 `launch.*` — 못 읽으면 공장값(판 하나가 쪽을 막지 않는다)."""
+    try:
+        conn = tracker.connect()
+        try:
+            return defaults.load(conn, "launch")
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return defaults.factory("launch")
+
+
+def sheet(token, back, launch):
+    """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다.
+
+    폼 하나가 세 단추를 다 싣는다 — 「담기만」은 이름 없는 제출, 「담고 세션 시작」은 `launch=1`, 접이의 둘은 `refine=1`·
+    `to_claude=1`. JS 가 없으면 그 값이 그대로 가고 서버가 302 로 답한다. JS 는 같은 칸을 `FormData` 로 모아 `fmt=json` 을 싣는다.
+    닫기는 `#` 링크(JS 없으면 `:target` 이 풀린다). 데이터 속성의 한도는 `issue_file` 상수 — 넣는 순간 재는 화면과 서버가 같은
+    값을 본다."""
+    ic = ui.icon
+    return (
+        f'<form id="new" class="ni" action="{ui.base()}{PATH}" method="post" enctype="multipart/form-data"'
+        f' aria-label="새 이슈" data-max-file="{issue_file.MAX_FILE_BYTES}"'
+        f' data-max-total="{issue_file.MAX_UPLOAD_BYTES}" data-max-n="{issue_file.MAX_UPLOAD_FILES}"'
+        f' data-note-max="{tracker.FILE_NOTE_MAX}">'
+        + ui.hidden("token", token) + ui.hidden("back", back)
+        + '<div class="ni-h"><div class="ni-hx"><h2>새 이슈</h2>'
+          '<div class="ni-t2">첫 줄은 제목, 둘째 줄부터는 세션이 처음 읽을 말</div></div>'
+          f'<a class="ni-ib" href="#" data-ni-close aria-label="새 이슈 {CLOSE_TIP}" title="{CLOSE_TIP}">{ic("close")}</a></div>'
+          '<div class="ni-b">'
+          '<label class="ni-vh" for="ni-text">새 이슈 글</label>'
+          '<textarea id="ni-text" name="text" rows="6" data-wd-compose autocomplete="off"'
+          ' placeholder="첫 줄 — 할 일 한 줄&#10;둘째 줄부터 — 세션에게 할 말"></textarea>'
+          f'<p class="ni-hint" data-ni-title>{TITLE_MISSING}</p>'
+          '<div class="ni-drop" data-ni-drop>'
+          '<div class="ni-dh"><h3 class="ni-sh">첨부 <span class="ni-c" data-ni-n>0</span></h3>'
+          f'<label class="ni-btn">{ic("attach_file")}파일 넣기'
+          '<input class="ni-file" type="file" name="files" multiple data-ni-pick></label></div>'
+          '<div class="ni-files" data-ni-files></div>'
+          '<p class="ni-hint ni-lost" data-ni-lost hidden></p>'
+          '<p class="ni-dt"><span class="ni-fine">여기로 끌어 놓거나, 글 칸에서 붙여넣기(Ctrl+V)로도 넣는다</span>'
+          '<span class="ni-coarse">사진을 찍거나 고른다 · 여러 장을 한 번에</span>'
+          f' · {limits_text()}</p></div>'
+          f'<details class="ni-fold"><summary>{ic("expand_more")}다른 방식으로 담기</summary><div class="ni-fb">'
+          '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
+          '<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
+          f'</div><p class="ni-hint">{REFINE_NOTE}</p></details>'
+          '<ul class="ni-steps" data-ni-steps hidden></ul>'
+          '</div>'
+          '<div class="ni-f">'
+          '<div class="ni-alert" data-ni-alert role="alert" hidden></div>'
+          f'<p class="ni-meta">{ui.esc(_launch_line(launch))}</p>'
+          '<div class="ni-bt" data-ni-bt>'
+          '<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
+          f'<button class="ni-btn pri" type="submit" name="launch" value="1" data-ni-act="launch">{ic("play_arrow")}'
+          '담고 세션 시작</button></div></div></form>'
+          '<a class="ni-scrim" href="#" data-ni-close tabindex="-1" aria-hidden="true"></a>')
+
+
+def block(token, back):
+    """판 폼 + 스크립트 — 세 보기(차례별·만든 순·상태별)가 도구줄 뒤에 함께 싣는다. 스크립트는 판을 여는 길(도구줄·`n`·FAB·
+    `#new`·끌어 놓기)과 보내기를 맡는다(`window.WdNewIssue`)."""
+    return sheet(token, back, _launch_defaults()) + f"<script>{ui.NEWISSUE_JS}</script>"
+
+
+# ── 한 번 길(POST /issues/new, multipart) ────────────────────────────────────
+
+def _f(form, key, default=""):
+    return (form.get(key) or [default])[0]
+
+
+def fail_line(failed, *, wanted_session):
+    """올리기 실패 로그 한 줄(계획 태스크 1) — `[첨부 실패] n개 — <이름>: <사유>; …`. 세션(띄우기·다듬기)을 바랐는데 안 띄웠으면
+    꼬리 「— 세션은 띄우지 않았다」. 담기만은 처음부터 세션이 없으니 꼬리를 달지 않는다."""
+    body = "; ".join(f"{f['name']}: {f['why']}" for f in failed)
+    return f"{FAIL_HEAD} {len(failed)}개 — {body}" + (NO_LAUNCH_TAIL if wanted_session else "")
+
+
+def upfail_alert(log_entries):
+    """JS 없는 길의 첨부 실패 알림(문항 7 끝) — 가장 최근 `[첨부 실패]` 로그 줄을 「올리지 못한 파일 n개 — <이름>: <사유>」로.
+    로그가 없으면 빈 글이다(쿼리만 남은 옛 주소)."""
+    for e in log_entries or ():
+        text = e.get("text") or ""
+        if text.startswith(FAIL_HEAD):
+            rest = text[len(FAIL_HEAD):].strip()
+            if rest.endswith(NO_LAUNCH_TAIL):
+                rest = rest[:-len(NO_LAUNCH_TAIL)]
+            return ui.alert("올리지 못한 파일 " + rest.split(" — ", 1)[0],
+                            rest.split(" — ", 1)[1] if " — " in rest else rest,
+                            "파일을 다시 골라 아래 첨부 카드로 올린다 — 이슈는 담겼다")
+    return ""
+
+
+def _refused(js, why, code=400):
+    if js:
+        return code, {"ok": False, "why": why}, ""
+    return code, ui.page("이슈", ui.alert("만들지 않았다", why), active="/issues"), ""
+
+
+def handle_post(fields, files):
+    """`POST /issues/new` multipart → (code, 답, loc). 답은 `fmt=json` 이면 사전(콘솔이 JSON 으로 낸다), 아니면 HTML 이고
+    `loc` 이 있으면 302 다.
+
+    차례(r1 점검 문항 7·22·23): ① 담기(`issues.create_core` — 같은 제목 10초 가드도 그대로라, 두 번 누름은 같은 번호를 돌려받고
+    첨부는 그 이슈에 붙는다) ② 첨부 올리기(`issue_file.store_files` — 첨부 카드와 같은 상한·0 바이트·개수 규칙) ③ 첨부가
+    **모두** 올랐을 때만 띄우기(`launch=1` → `issues.launch_new`) 또는 다듬기(`refine=1` → 재해석 세션, 첨부 줄이 프롬프트에
+    실린다). 하나라도 못 올리면 이슈는 남기고 세션은 띄우지 않으며 로그에 `[첨부 실패]` 한 줄을 남긴다(판단 28).
+
+    JSON 답 `{ok, issue, title, uploaded, failed, launched, talk, loc, why}` — `ok` 는 요청한 일이 다 됐나(담기만이면 첨부까지,
+    띄우기면 세션까지). 제목이 비면 400 `{ok:false, why}` 이고 아무것도 안 만든다. JS 없는 답: 띄우기 성공 302 대화 면, 담기만
+    성공 302 `back?added=N`(빠른등록과 같다), 첨부 실패 302 상세 `?upfail=1#files`, 띄우기 거절·실패 302 그 이슈 머리 줄(`look=`)."""
+    js = _f(fields, "fmt") == "json"
+    back = issues.safe_back(_f(fields, "back"))
+    if "text" in fields:
+        title, body = inbox._split(_f(fields, "text"))
+    else:
+        title, body = _f(fields, "title").strip(), issues._norm_text(_f(fields, "body")).strip()
+    if not title:
+        return _refused(js, TITLE_MISSING)
+    want_launch = _f(fields, "launch") == "1"
+    want_refine = _f(fields, "refine") == "1" and not want_launch
+    form = {"title": [title], "body": [body or ""], "back": [back],
+            "to_claude": ["1" if _f(fields, "to_claude") == "1" else ""]}
+    out = {"ok": False, "issue": None, "title": title, "uploaded": [], "failed": [], "launched": False,
+           "talk": "", "loc": "", "why": ""}
+    try:
+        conn = tracker.connect()
+        try:
+            iid, why, _hint = issues.create_core(conn, form, src_detail=SRC_DETAIL)
+            if why:
+                return _refused(js, why)
+            if not iid:
+                return _refused(js, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
+            out["issue"] = iid
+            out["loc"] = issues.detail_loc(iid, back)
+            if files:
+                notes = issue_file.upload_notes(fields, len(files))
+                results, _saved = issue_file.store_files(conn, iid, files, notes)
+                out.update(issue_file.upload_answer(results))
+                out.pop("ok")
+            if out["failed"]:
+                try:
+                    tracker.add_log(conn, iid, fail_line(out["failed"], wanted_session=want_launch or want_refine))
+                except sqlite3.Error:
+                    pass                 # 로그 한 줄이 답을 막지 않는다 — 판 바닥 알림이 같은 말을 한다
+                out.update(ok=False, why=f"파일 {len(out['failed'])}개를 올리지 못했다")
+            elif want_launch:
+                got = issues.launch_new(conn, iid, back=back)
+                out.update(ok=got.launched, launched=got.launched, why=got.why, loc=got.loc,
+                           talk=got.loc if got.launched else "")
+            else:
+                if want_refine:
+                    row = tracker.get(conn, iid)
+                    if row is not None:
+                        # 발사 실패는 담기를 무르지 않는다 — 상세의 재해석 단추가 복구 수단이다(빠른등록과 같은 논거)
+                        issues._launch_reinterpret(conn, row)
+                out["ok"] = True
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        if js:
+            return 500, {**out, "ok": False, "why": f"저장소 오류 — {str(e) or e.__class__.__name__}"}, ""
+        return issues._db_fail(e)
+    out.setdefault("ok", False)
+    if js:
+        return 200, out, ""
+    iid = out["issue"]
+    if out["failed"]:
+        return 200, "", f"/issues/{int(iid)}?upfail=1#files"
+    if want_launch:
+        return 200, "", out["loc"]
+    return 200, "", f'{back}{"&" if "?" in back else "?"}added={iid}'

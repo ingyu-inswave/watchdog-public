@@ -304,16 +304,17 @@ def test_now_side_card_carries_rows_under_its_first_line():
     iid = 5
     row = {"rid": 9, "issue": iid, "title": "도는 판", "state": "merged", "kind": "ok", "finished_hm": "19:02",
            "gate_sec": 152, "skipped": False, "next": [], "show_repo": False, "repo": "claude"}
-    h = now_view.render_side({"decisions": 0, "merges": 0, "push": 0, "problems": [],
-                              "mrows": {"rows": [row], "more": 0}})
-    assert "비어 있음" not in h, "요청 줄이 있으면 수 줄을 낸다"
-    assert h.index('class="nw-dm"') < h.index('data-mpk="now"')
-    assert "check_circle 머지됨 #5 도는 판 19:02 · 게이트 2분 32초" in _text(h)
+    h = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": [],
+                            "mrows": {"rows": [row], "more": 0}}, token="T")
+    assert "머지 큐 비어 있음" not in h, "요청 줄이 있으면 수 줄을 낸다"
+    assert "머지 대기 0 · push 대기 0커밋" in h
+    assert h.index('data-key="merge"') < h.index('data-mpk="now"')        # 머지·push 행 아래에 요청 줄 자리(#2349 Task 8)
+    assert "check_circle 머지됨 #5 도는 판 19:02 · 게이트 2분 32초" in _text(h[h.index('data-mpk="now"'):])
     # 재료가 없으면(옛 호출) 빈 자리 — 30초마다 새 요청을 본다
-    h0 = now_view.render_side({"decisions": 0, "merges": 0, "push": 0, "problems": []})
-    assert "비어 있음" in h0 and 'data-mpk="now" data-mppoll="30"' in h0
-    herr = now_view.render_side({"decisions": 0, "merges": 0, "push": 0, "problems": [],
-                                 "mrows": RuntimeError("x")})
+    h0 = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": []}, token="T")
+    assert "머지 큐 비어 있음" in h0 and 'data-mpk="now" data-mppoll="30"' in h0
+    herr = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": [],
+                               "mrows": RuntimeError("x")}, token="T")
     assert "머지 진행을 못 읽었다" in herr
 
 

@@ -225,6 +225,7 @@ def test_bundle_maybe_started_drops_relaunch(lc, conn, monkeypatch, title, detai
     assert code == 200 and title in body and "떠 있을 수도 있다" in body and "다시 맡기지 마라" in body
     assert f'action="/delegate/bundle/{bid}/launch"' not in body and "아무것도 바뀌지 않아" not in body
     assert conn.execute("SELECT COUNT(*) FROM issue_dep WHERE dep_id=?", (bid,)).fetchone()[0] == 0
+    assert 'href="/sessions?view=rounds">세션 목록</a>' in body        # 맨 /sessions 는 개인 모드에서 「대화」 보기 — 이슈 없는 세션이 안 보인다
 
 
 def test_bundle_started_but_unrecorded_attaches(lc, conn, monkeypatch):

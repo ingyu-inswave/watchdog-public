@@ -1,0 +1,512 @@
+"""해소된 폰 알림 거두기(이슈 #2354, spec `specs/2026-12-04-ntfy-retract-design.md`).
+
+원장 칸 `notification.cleared_at`, 해소 판정 `retract.resolved`, 쓸기 `retract.sweep` 을 임시 DB 로 잰다.
+진짜 ntfy 로는 안 보낸다 — 거두기 함수는 기록기를 `notify._CLEARERS` 에 꽂는다(루트 conftest 가 테스트마다 비운다)."""
+import sqlite3
+
+import tracker
+
+
+def _cols(conn, table="notification"):
+    return [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
+
+
+# ── Task 3: 원장 칸 ─────────────────────────────────────────────────────────────
+
+OLD_NOTIFICATION = """
+CREATE TABLE notification (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+  prio INTEGER NOT NULL DEFAULT 3, issue_id INTEGER,
+  dedup TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL DEFAULT 0,
+  gate TEXT NOT NULL DEFAULT '', read_at TEXT);
+"""
+
+
+def test_new_db_has_cleared_at(tmp_path):
+    c = tracker.connect(str(tmp_path / "new.db"))
+    try:
+        assert "cleared_at" in _cols(c)
+    finally:
+        c.close()
+
+
+def test_old_db_gains_cleared_at_in_the_same_column_order(tmp_path):
+    """옛 DB(칸 없음)는 `_MIGRATE_COLS` 가 끝에 붙인다 — 새 DB 도 같은 순서여야 한다(SCHEMA 의 다른 표와 같은 규칙)."""
+    p = str(tmp_path / "old.db")
+    raw = sqlite3.connect(p)
+    raw.executescript(OLD_NOTIFICATION)
+    raw.execute("INSERT INTO notification(at,kind,title,sent) VALUES('2026-12-01T09:00:00','decision','옛',1)")
+    raw.commit()
+    raw.close()
+    old = tracker.connect(p)
+    new = tracker.connect(str(tmp_path / "new.db"))
+    try:
+        assert old.execute("SELECT cleared_at FROM notification").fetchone()["cleared_at"] is None
+        assert _cols(old) == _cols(new)
+    finally:
+        old.close()
+        new.close()
+
+
+# ── Task 4: 해소 판정(spec 5절 표) ──────────────────────────────────────────────
+
+import pytest  # noqa: E402
+
+import retract  # noqa: E402
+from helpers import new_issue  # noqa: E402
+
+AT = "2026-12-04T10:00:00"
+NOW = "2026-12-04T10:30:00"
+BASE = "https://wd.test:8097"
+
+
+@pytest.fixture
+def conn():
+    c = tracker.connect()
+    yield c
+    c.close()
+
+
+def _note(conn, kind, title="", *, url="", dedup="", issue_id=None, at=AT, sent=1, gate=""):
+    cur = conn.execute(
+        "INSERT INTO notification(at,kind,title,url,dedup,issue_id,sent,gate) VALUES(?,?,?,?,?,?,?,?)",
+        (at, kind, title, url, dedup, issue_id, sent, gate))
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM notification WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def _done(conn, iid):
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (iid,))
+    conn.commit()
+
+
+def _res(conn, row, agents=None):
+    return retract.resolved(conn, row, NOW, {} if agents is None else agents)
+
+
+# 결정 — url 의 ?d=<did>
+
+def _decision(conn, iid, state="open"):
+    cur = conn.execute("INSERT INTO issue_decision(issue_id,seq,title,state,created) VALUES(?,?,?,?,?)",
+                       (iid, 1, "고를 것", state, AT))
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_decision_resolved_when_not_open(conn):
+    iid = new_issue(conn, "결정 이슈")
+    did = _decision(conn, iid)
+    row = _note(conn, "decision", f"🧭 결정 필요: #{iid} 결정 이슈", url=f"{BASE}/decisions?d={did}", issue_id=iid)
+    assert _res(conn, row) is False
+    conn.execute("UPDATE issue_decision SET state='answered' WHERE id=?", (did,))
+    conn.commit()
+    assert _res(conn, row) is True
+
+
+def test_decision_resolved_when_row_is_gone(conn):
+    row = _note(conn, "decision", "🧭 결정 필요: #1 x", url=f"{BASE}/decisions?d=99999")
+    assert _res(conn, row) is True
+
+
+# 감시 실패 — 자체 점검 `🔴 <name>` ↔ 뒤 `✅ 복구: <name>`
+
+def test_selfcheck_watch_fail_resolved_by_later_recovery_of_the_same_name(conn):
+    row = _note(conn, "watch_fail", "🔴 disk", url=f"{BASE}/infra")
+    _note(conn, "watch_ok", "✅ 복구: wg_tunnel", url=f"{BASE}/infra")
+    assert _res(conn, row) is False
+    _note(conn, "watch_ok", "✅ 복구: disk", url=f"{BASE}/infra")
+    assert _res(conn, row) is True
+
+
+def test_selfcheck_watch_fail_not_resolved_by_an_earlier_recovery(conn):
+    _note(conn, "watch_ok", "✅ 복구: disk", url=f"{BASE}/infra")
+    row = _note(conn, "watch_fail", "🔴 disk", url=f"{BASE}/infra")
+    assert _res(conn, row) is False
+
+
+# 감시 실패 — 보관 대장 `/retention#<키>` — 한 자리의 크기 알림과 정리 잡 알림이 같은 주소를 쓴다(retention.apply_alerts)
+
+def test_retention_size_and_job_alarms_pair_with_their_own_recovery(conn):
+    url = f"{BASE}/retention#jobs"
+    size = _note(conn, "watch_fail", "🔴 보관: 잡 폴더 상한 넘음", url=url)
+    job = _note(conn, "watch_fail", "🔴 보관: 잡 폴더 정리 잡 실패", url=url)
+    _note(conn, "watch_ok", "✅ 보관: 로그 정리 잡 정상", url=f"{BASE}/retention#logs")   # 다른 자리
+    assert _res(conn, size) is False and _res(conn, job) is False
+    _note(conn, "watch_ok", "✅ 보관: 잡 폴더 정리 잡 정상", url=url)
+    assert _res(conn, job) is True
+    assert _res(conn, size) is False                       # 잡이 나았다고 크기가 나은 것은 아니다
+    _note(conn, "watch_ok", "✅ 보관: 잡 폴더 크기 정상", url=url)
+    assert _res(conn, size) is True
+
+
+def test_retention_unlisted_bundle_is_never_resolved(conn):
+    """대장 밖 자리 알림은 여러 곳의 묶음이라 복구 알림 하나와 짝지을 수 없다 — 판정 없음."""
+    url = f"{BASE}/retention#unlisted"
+    row = _note(conn, "watch_fail", "🔴 보관: 대장에 없는 큰 자리 2곳", url=url)
+    _note(conn, "watch_ok", "✅ 보관: 대장에 없는 큰 자리 2곳이 문턱 밑으로 내려갔다", url=url)
+    assert _res(conn, row) is False
+
+
+# 감시 실패 — 상시 슬롯 `🔴 <head> — …` ↔ 뒤 `✅ <head> 복구…`
+
+def test_latest_slot_watch_fail_resolved_by_later_recovery_of_the_same_head(conn):
+    row = _note(conn, "watch_fail", "🔴 상시 슬롯 3 — 응답 없음", url=f"{BASE}/infra")
+    _note(conn, "watch_ok", "✅ 상시 슬롯 4 복구 — 5분", url=f"{BASE}/infra")
+    assert _res(conn, row) is False
+    _note(conn, "watch_ok", "✅ 상시 슬롯 3 복구 — 10분", url=f"{BASE}/infra")
+    assert _res(conn, row) is True
+
+
+# 권한 요청 — dedup perm_ask:<id>
+
+def _perm(conn, state="pending", expires="2026-12-04T10:40:00", answers=""):
+    cur = conn.execute(
+        "INSERT INTO perm_ask(key_hash,created_at,expires_at,state,answers) VALUES(?,?,?,?,?)",
+        (f"h{conn.execute('SELECT COUNT(*) FROM perm_ask').fetchone()[0]}", AT, expires, state, answers))
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_perm_ask_resolved_when_answered_or_expired(conn):
+    rid = _perm(conn)
+    row = _note(conn, "perm_ask", "권한 창: s", url=f"{BASE}/perm/k", dedup=f"perm_ask:{rid}")
+    assert _res(conn, row) is False
+    conn.execute("UPDATE perm_ask SET state='allow' WHERE id=?", (rid,))
+    conn.commit()
+    assert _res(conn, row) is True
+    late = _perm(conn, expires=NOW)                  # 아직 pending 이지만 마감이 지났다
+    assert _res(conn, _note(conn, "perm_ask", "권한 창: s", dedup=f"perm_ask:{late}")) is True
+
+
+def test_perm_ask_resolved_when_row_is_gone(conn):
+    assert _res(conn, _note(conn, "perm_ask", "권한 창: s", dedup="perm_ask:99999")) is True
+
+
+# 권한 요청 — 질문 카드 마감 perm_ask_expired:<id>(url 있음)
+
+def test_card_expired_resolved_by_answer_or_done_issue(conn):
+    iid = new_issue(conn, "카드 이슈")
+    rid = _perm(conn, state="expired")
+    row = _note(conn, "perm_ask", "질문 카드 30분", url=f"{BASE}/issues/{iid}#talk",
+                dedup=f"perm_ask_expired:{rid}", issue_id=iid)
+    assert _res(conn, row) is False
+    conn.execute("UPDATE perm_ask SET answers='{\"a\":1}' WHERE id=?", (rid,))
+    conn.commit()
+    assert _res(conn, row) is True
+    rid2 = _perm(conn, state="expired")
+    row2 = _note(conn, "perm_ask", "질문 카드 30분", url=f"{BASE}/issues/{iid}#talk",
+                 dedup=f"perm_ask_expired:{rid2}", issue_id=iid)
+    assert _res(conn, row2) is False
+    _done(conn, iid)
+    assert _res(conn, row2) is True
+
+
+def test_terminal_handover_is_never_resolved(conn):
+    """`perm_ask_expired` 의 터미널 넘김(url 없음)은 답(`answers`)으로는 거두지 않는다 — 세션으로만 잇는다(이슈 #2355,
+    `test_retract_four.py`). 세션 id 가 없으면 판정 없음."""
+    rid = _perm(conn, state="allow", answers="{}")
+    row = _note(conn, "perm_ask", "권한 창 30분 지나 터미널로 넘김: s", dedup=f"perm_ask_expired:{rid}")
+    assert _res(conn, row) is False
+
+
+# 막힘 — dedup blocked:<bg8>(세션 막힘)
+
+def test_session_blocked_resolved_when_the_session_is_no_longer_blocked(conn):
+    iid = new_issue(conn, "막힌 이슈")
+    row = _note(conn, "blocked", f"⏸ 세션 막힘: #{iid} 막힌 이슈", url=f"{BASE}/issues/{iid}",
+                dedup="blocked:0a1b2c3d", issue_id=iid)
+    assert _res(conn, row, {"0a1b2c3d": "blocked", "ffff0000": "working"}) is False
+    assert _res(conn, row, {"0a1b2c3d": "working"}) is True
+    assert _res(conn, row, {"ffff0000": "blocked"}) is True        # 세션이 사라졌다
+    _done(conn, iid)
+    assert _res(conn, row, {"0a1b2c3d": "blocked"}) is False      # 맵이 아직 막혔다고 하면 이슈가 닫혀도 안 거둔다
+
+
+def test_session_blocked_with_empty_state_map_is_unknown(conn):
+    """데몬 재시작 때 상태 맵이 한 주기 통째로 빈다 — 빈 맵은 「모름」이라 거두지 않는다. 이슈가 닫혔으면 거둔다."""
+    iid = new_issue(conn, "막힌 이슈")
+    row = _note(conn, "blocked", f"⏸ 세션 막힘: #{iid} x", dedup="blocked:0a1b2c3d", issue_id=iid)
+    assert _res(conn, row, {}) is False
+    _done(conn, iid)
+    assert _res(conn, row, {}) is True
+
+
+# 머지 실패·보류 — 제목 `<라벨>: #<iid> <branch>`, url /merge
+
+def _mr(conn, iid, branch, state, created):
+    conn.execute("INSERT INTO merge_request(issue_id,branch,state,created,updated) VALUES(?,?,?,?,?)",
+                 (iid, branch, state, created, created))
+    conn.commit()
+
+
+@pytest.mark.parametrize("kind,label", [("merge_fail", "머지 게이트 red"), ("blocked", "머지 경합")])
+def test_merge_notice_resolved_by_merge_state(conn, kind, label):
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "failed", "2026-12-04T09:00:00")
+    row = _note(conn, kind, f"{label}: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid)
+    _mr(conn, iid, "other-branch", "waiting", "2026-12-04T10:10:00")      # 다른 브랜치는 안 친다
+    assert _res(conn, row) is False
+    conn.execute("UPDATE merge_request SET state='merged' WHERE branch='i1-x'")
+    conn.commit()
+    assert _res(conn, row) is True
+    conn.execute("UPDATE merge_request SET state='canceled' WHERE branch='i1-x'")
+    conn.commit()
+    assert _res(conn, row) is True
+
+
+def test_merge_notice_resolved_when_registered_again(conn):
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "failed", "2026-12-04T09:00:00")
+    row = _note(conn, "merge_fail", f"머지 충돌: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid)
+    assert _res(conn, row) is False
+    _mr(conn, iid, "i1-x", "waiting", "2026-12-04T10:05:00")
+    assert _res(conn, row) is True
+
+
+def test_merge_notice_not_resolved_by_done_issue(conn):
+    """머지 큐 등록이 곧 인계라 이슈는 등록 때 닫힌다 — 실패 알림은 닫힌 이슈에 온다. 이슈 상태로는 거두지 않는다."""
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "failed", "2026-12-04T09:00:00")
+    row = _note(conn, "merge_fail", f"머지 보류: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid)
+    _done(conn, iid)
+    assert _res(conn, row) is False
+
+
+# 판정 없음 — 늘 거짓(모르면 거두지 않는다)
+
+def test_shapes_without_a_verdict_are_never_resolved(conn):
+    iid = new_issue(conn, "이슈")
+    _mr(conn, iid, "i1-x", "merged", "2026-12-04T09:00:00")
+    _mr(conn, iid, "i1-x", "waiting", "2026-12-04T10:05:00")    # 「다시 등록」 조건도 참이다
+    agents = {"ffff0000": "working"}
+    rows = [
+        # 여러 결정을 묶은 결정 알림(url /decisions)
+        _note(conn, "decision", "🧭 보류 재고 3건", url=f"{BASE}/decisions"),
+        # push 실패(이슈 없음)
+        _note(conn, "blocked", "⚠ edge push 실패", url=f"{BASE}/merge"),
+        # 머지된 뒤의 실패 — 머지 요청은 merged 라 머지 판정으로는 「해소」로 읽힌다(spec 편차, 보고 참조)
+        _note(conn, "blocked", f"push 실패: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid),
+        _note(conn, "blocked", f"배포 실패: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid),
+        # 머지 확인 불가(merge_uncertain)
+        _note(conn, "blocked", f"머지 확인 불가: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid,
+              dedup="merge_uncertain:7"),
+        # 실행기 꺼짐
+        _note(conn, "watch_fail", "실행기 꺼짐: lg (x1)", url=f"{BASE}/infra"),
+        # 팀 큐 blocked
+        _note(conn, "blocked", "팀 큐 정지: 제출 #3 (edge)", url=f"{BASE}/merge"),
+        # 거두기 종류 밖
+        _note(conn, "launch_blocked", f"발사 막힘: #{iid}", url=f"{BASE}/issues/{iid}", issue_id=iid),
+        _note(conn, "session_end", f"■ 세션 종료: #{iid}", dedup="session_end:ffff0000", issue_id=iid),
+    ]
+    _done(conn, iid)                                            # 이슈가 닫혔어도 판정 없는 모양은 그대로다
+    for row in rows:
+        assert _res(conn, row, agents) is False, row["title"]
+
+
+# ── Task 5: 쓸기 ───────────────────────────────────────────────────────────────
+
+import json  # noqa: E402
+
+import notify  # noqa: E402
+
+
+@pytest.fixture
+def clears(monkeypatch):
+    """켠 발송처 `ntfy` 에 기록기 거두기 함수를 꽂는다. `ok` 를 바꿔 실패를 흉내 낸다."""
+    rec = {"calls": [], "ok": True}
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "ntfy")
+    monkeypatch.setattr(notify, "_CLEARERS", {"ntfy": lambda seq: rec["calls"].append(seq) or rec["ok"]})
+    return rec
+
+
+def _start(conn, value):
+    tracker.setting_set(conn, retract.FROM_KEY, str(value))
+
+
+def _cleared(conn, nid):
+    return conn.execute("SELECT cleared_at FROM notification WHERE id=?", (nid,)).fetchone()["cleared_at"]
+
+
+def _answered_decision(conn, **kw):
+    """답이 난 결정을 가리키는 알림 행 하나(해소됨)."""
+    iid = new_issue(conn, "결정 이슈")
+    did = _decision(conn, iid, state="answered")
+    return _note(conn, "decision", f"🧭 결정 필요: #{iid} x", url=f"{BASE}/decisions?d={did}", issue_id=iid, **kw)
+
+
+def test_sweep_does_nothing_without_a_clearer_for_an_enabled_sink(conn, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "discord")
+    monkeypatch.setattr(notify, "_CLEARERS", {"ntfy": lambda seq: True})   # 켜지 않은 발송처의 거두기는 안 친다
+    _answered_decision(conn)
+    assert retract.sweep(conn, now=NOW, agents_state={}) == []
+    assert tracker.setting_get(conn, retract.FROM_KEY, "") == ""
+
+
+def test_first_sweep_records_the_start_point_and_returns(conn, clears):
+    row = _answered_decision(conn)
+    lines = retract.sweep(conn, now=NOW, agents_state={})
+    assert tracker.setting_get(conn, retract.FROM_KEY, "") == str(row["id"])
+    assert clears["calls"] == [] and _cleared(conn, row["id"]) is None and len(lines) == 1
+    retract.sweep(conn, now=NOW, agents_state={})          # 표지 없는 옛 행은 시작점 뒤가 아니라 그대로다
+    assert clears["calls"] == []
+
+
+def test_sweep_clears_only_resolved_marked_rows_in_window(conn, clears):
+    _start(conn, 0)
+    old = _answered_decision(conn)
+    _start(conn, old["id"])                                 # 시작점 이전 행(표지 없음)
+    good = _answered_decision(conn)
+    unsent = _answered_decision(conn, sent=0)
+    gated = _answered_decision(conn, sent=0, gate="quiet")
+    stale = _answered_decision(conn, at="2026-11-26T10:00:00")      # 7일 넘었다
+    other = _note(conn, "session_end", "■ 세션 종료: #1 x")         # 거두기 종류 밖
+    iid = new_issue(conn, "열린 결정")
+    pending = _note(conn, "decision", f"🧭 결정 필요: #{iid} y",
+                    url=f"{BASE}/decisions?d={_decision(conn, iid)}", issue_id=iid)   # 아직 안 풀렸다
+    lines = retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{good['id']}"]
+    assert _cleared(conn, good["id"]) == NOW and len(lines) == 1
+    for r in (old, unsent, gated, stale, other, pending):
+        assert _cleared(conn, r["id"]) is None
+    retract.sweep(conn, now=NOW, agents_state={})          # 거둔 행은 다시 안 친다
+    assert clears["calls"] == [f"n{good['id']}"]
+
+
+def test_failed_clear_is_retried_next_sweep(conn, clears):
+    _start(conn, 0)
+    row = _answered_decision(conn)
+    clears["ok"] = False
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert _cleared(conn, row["id"]) is None
+    clears["ok"] = True
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{row['id']}"] * 2 and _cleared(conn, row["id"]) == NOW
+
+
+def test_one_row_error_skips_only_that_row(conn, clears, monkeypatch):
+    _start(conn, 0)
+    bad, good = _answered_decision(conn), _answered_decision(conn)
+    real = retract.resolved
+
+    def flaky(c, row, now, agents, *rest):
+        if row["id"] == bad["id"]:
+            raise RuntimeError("행 하나 고장")
+        return real(c, row, now, agents, *rest)
+    monkeypatch.setattr(retract, "resolved", flaky)
+    lines = retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{good['id']}"] and _cleared(conn, bad["id"]) is None
+    assert any("행 하나 고장" in ln for ln in lines)
+
+
+def test_any_enabled_clearer_success_counts_and_errors_are_contained(conn, monkeypatch):
+    _start(conn, 0)
+    row = _answered_decision(conn)
+    calls = []
+
+    def boom(seq):
+        raise OSError("닿지 않음")
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "a,b,discord")
+    monkeypatch.setattr(notify, "_CLEARERS", {"a": boom, "b": lambda seq: calls.append(seq) or True})
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert calls == [f"n{row['id']}"] and _cleared(conn, row["id"]) == NOW
+
+
+def test_sweep_reads_agents_state_file_when_not_given(conn, clears, monkeypatch, tmp_path):
+    import config
+    path = tmp_path / "agents-state.json"
+    path.write_text(json.dumps({"0a1b2c3d": "working"}), encoding="utf-8")
+    monkeypatch.setattr(config, "AGENTS_STATE_PATH", str(path))
+    _start(conn, 0)
+    iid = new_issue(conn, "막힌 이슈")
+    row = _note(conn, "blocked", f"⏸ 세션 막힘: #{iid} x", dedup="blocked:0a1b2c3d", issue_id=iid)
+    retract.sweep(conn, now=NOW)
+    assert _cleared(conn, row["id"]) == NOW
+
+
+def test_failing_clearer_is_not_called_again_in_the_same_sweep(conn, clears):
+    """거두기가 한 번 실패(False·예외)하면 이번 쓸기에서는 그 발송처를 더 안 친다 — 서버가 죽었을 때 행마다 시한을
+    기다리지 않는다. 남은 행은 다음 tick 이 다시 본다."""
+    _start(conn, 0)
+    rows = [_answered_decision(conn) for _ in range(3)]
+    clears["ok"] = False
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{rows[0]['id']}"]
+    assert all(_cleared(conn, r["id"]) is None for r in rows)
+    clears["ok"] = True
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert all(_cleared(conn, r["id"]) == NOW for r in rows)
+
+
+def test_raising_clearer_is_dropped_for_the_rest_of_the_sweep(conn, monkeypatch):
+    _start(conn, 0)
+    rows = [_answered_decision(conn) for _ in range(2)]
+    calls = []
+
+    def boom(seq):
+        calls.append(seq)
+        raise OSError("닿지 않음")
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "ntfy")
+    monkeypatch.setattr(notify, "_CLEARERS", {"ntfy": boom})
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert calls == [f"n{rows[0]['id']}"]
+
+
+def test_sweep_caps_clear_attempts(conn, clears, monkeypatch):
+    monkeypatch.setattr(retract, "MAX_PER_SWEEP", 2)
+    _start(conn, 0)
+    rows = [_answered_decision(conn) for _ in range(3)]
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{rows[0]['id']}", f"n{rows[1]['id']}"]
+    assert _cleared(conn, rows[2]["id"]) is None
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert _cleared(conn, rows[2]["id"]) == NOW
+
+
+def test_sweep_does_nothing_in_team_mode(conn, clears, monkeypatch):
+    """팀 모드 행은 ntfy 를 안 타 표지가 없다."""
+    import config
+    monkeypatch.setattr(config, "is_team", lambda: True)
+    _answered_decision(conn)
+    assert retract.sweep(conn, now=NOW, agents_state={}) == []
+    assert tracker.setting_get(conn, retract.FROM_KEY, "") == ""
+
+
+# ── 거둔 행은 dedup 에 안 센다(notify._seen) ────────────────────────────────────
+
+def test_cleared_row_does_not_dedup_the_next_emit(conn, monkeypatch):
+    """`blocked:<bg>` 같은 30일 dedup — 거둔 뒤 같은 세션이 다시 막히면 폰에 다시 가야 한다."""
+    from helpers import capture_notes
+    sent = capture_notes(monkeypatch)
+    ok, gate = notify.emit_detail("blocked", "⏸ 세션 막힘: x", prio=4, dedup="blocked:0a1b2c3d",
+                                  now="2026-12-04T10:00:00", conn=conn)
+    assert ok and gate == ""
+    conn.execute("UPDATE notification SET cleared_at=? WHERE dedup='blocked:0a1b2c3d'", (NOW,))
+    conn.commit()
+    ok, gate = notify.emit_detail("blocked", "⏸ 세션 막힘: x", prio=4, dedup="blocked:0a1b2c3d",
+                                  now="2026-12-04T11:00:00", conn=conn)
+    assert (ok, gate) == (True, "") and len(sent) == 2
+
+
+def test_uncleared_row_still_dedups(conn, monkeypatch):
+    from helpers import capture_notes
+    sent = capture_notes(monkeypatch)
+    notify.emit_detail("blocked", "⏸ 세션 막힘: x", prio=4, dedup="blocked:0a1b2c3d",
+                       now="2026-12-04T10:00:00", conn=conn)
+    ok, gate = notify.emit_detail("blocked", "⏸ 세션 막힘: x", prio=4, dedup="blocked:0a1b2c3d",
+                                  now="2026-12-04T11:00:00", conn=conn)
+    assert (ok, gate) == (False, "dedup") and len(sent) == 1
+
+
+def test_cleared_row_is_ignored_by_every_seen_branch(conn, monkeypatch):
+    """`_seen` 의 세 갈래(sent_only·팀·개인) 모두 거둔 행을 안 센다."""
+    import config
+    _note(conn, "blocked", "x", dedup="d:1", at="2026-12-04T10:00:00")
+    conn.execute("UPDATE notification SET cleared_at=? WHERE dedup='d:1'", (NOW,))
+    conn.commit()
+    at = "2026-12-04T11:00:00"
+    assert notify._seen(conn, "d:1", at) is False
+    assert notify._seen(conn, "d:1", at, sent_only=True) is False
+    monkeypatch.setattr(config, "is_team", lambda: True)
+    assert notify._seen(conn, "d:1", at) is False

@@ -543,8 +543,9 @@ def test_collapsed_rep_row_toggle_targets_display_issue():
     html = issues.render_issues_page("TOK")
     assert f'action="/issues/{a}/state"' not in html
     assert f'action="/issues/{b}/state"' in html      # 표시 행(말단) 자신의 버튼
-    expanded = issues.render_issues_page("TOK", expand=True)
-    assert f'action="/issues/{a}/state"' in expanded  # 펼치면 각자 자기 버튼
+    # 펼치면 각자 자기 버튼 — 완료 행은 「완료」 거르기에 선다(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
+    expanded = issues.render_issues_page("TOK", expand=True, state="done")
+    assert f'action="/issues/{a}/state"' in expanded
 
 
 # ---------------------------------------------------------------- 라우팅
@@ -579,7 +580,8 @@ def test_expanded_done_row_shows_open_chain_pill():
     a, b, c = _chain3(conn)
     tracker.update(conn, a, state="done")
     conn.close()
-    expanded = issues.render_issues_page("TOK", expand=True)
+    # 완료 행은 「완료」 거르기에 선다(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
+    expanded = issues.render_issues_page("TOK", expand=True, state="done")
     assert f"후속 열림 #{b} #{c}" in expanded
     collapsed = issues.render_issues_page("TOK")
     assert "후속 열림" not in collapsed
@@ -591,7 +593,8 @@ def test_expanded_all_done_chain_has_no_open_pill():
     for i in (a, b, c):
         tracker.update(conn, i, state="done")
     conn.close()
-    assert "후속 열림" not in issues.render_issues_page("TOK", expand=True)
+    html = issues.render_issues_page("TOK", expand=True, state="done")   # 완료 행은 「완료」 거르기에 선다
+    assert f'href="/issues/{a}"' in html and "후속 열림" not in html
 
 
 def test_detail_done_issue_shows_open_chain_pill_in_head():

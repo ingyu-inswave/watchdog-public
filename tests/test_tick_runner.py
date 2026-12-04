@@ -1,8 +1,8 @@
 """핵심 tick 러너(판 C Task 2) — `tick.main()` 이 감시 timer 의 진입점이다.
 
 순서 계약: ① 켠 플러그인의 화면 밖 자리 적재(실패는 한 줄로 삼킨다) ② 플러그인 tick(등록 순)
-③ 핵심 여섯(자체 점검 `selfcheck.run` → `check_agents` → 조용시간 digest → 인계 잠금 정리 → 멈춘 조각
-감시 → 조정 사건 찌르기). 핵심 여섯은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
+③ 핵심 일곱(자체 점검 `selfcheck.run` → `check_agents` → 알림 거두기 `retract.sweep` → 조용시간 digest → 인계 잠금
+정리 → 멈춘 조각 감시 → 조정 사건 찌르기). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
 종료코드와 stderr 만 잰다. 자식 env 에는 `HOME`·`WATCHDOG_TRACKER_DB` 를 임시 자리로 넣는다 —
 conftest 격리는 자식에게 안 가서, 없으면 라이브 `~/.watchdog` 와 tracker.db 에 닿는다."""
 import os
@@ -14,12 +14,13 @@ import pytest
 
 import coord
 import plugin_registry
+import retract
 import selfcheck
 import sessguard
 import tick
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE_SIX = ["selfcheck", "agents", "quiet", "leases", "stall", "poke"]
+CORE_SIX = ["selfcheck", "agents", "retract", "quiet", "leases", "stall", "poke"]
 
 
 @pytest.fixture
@@ -28,6 +29,7 @@ def core_six(monkeypatch):
     seen = []
     monkeypatch.setattr(selfcheck, "run", lambda now: seen.append("selfcheck"))
     monkeypatch.setattr(tick, "check_agents", lambda *a, **kw: seen.append("agents"))
+    monkeypatch.setattr(retract, "sweep", lambda conn, **kw: seen.append("retract") or [])
     monkeypatch.setattr(tick, "check_quiet_release", lambda conn, **kw: seen.append("quiet"))
     monkeypatch.setattr(sessguard, "resolve_leases", lambda conn: seen.append("leases") or [])
     monkeypatch.setattr(coord, "check_stalled", lambda conn: seen.append("stall") or [])
@@ -71,11 +73,12 @@ def test_tick_main_survives_headless_load_error(core_six, monkeypatch, capsys):
 
 
 def test_tick_main_loads_ticks_sinks_and_ops(core_six, monkeypatch):
-    """tick 프로세스가 싣는 화면 밖 종류 — 발송처(알림)와 동작 목록(인프라 tick 의 복구 티어)을 함께 싣는다."""
+    """tick 프로세스가 싣는 화면 밖 종류 — 발송처(알림)와 동작 목록(인프라 tick 의 복구 티어), 알림 해소 판정(거두기
+    쓸기가 이 프로세스에서 돈다, 이슈 #2355)을 함께 싣는다."""
     asked = []
     monkeypatch.setattr(plugin_registry, "load_headless", lambda kinds, *a, **kw: asked.append(kinds))
     tick.main(now=1)
-    assert asked == [("ticks", "sinks", "ops")]
+    assert asked == [("ticks", "sinks", "ops", "resolvers")]
 
 
 def _child_env(tmp_path, **extra):
@@ -131,4 +134,16 @@ def test_tick_main_survives_selfcheck_failure(core_six, monkeypatch, capsys):
     tick.main(now=1)
     assert core_six == CORE_SIX[1:]
     err = [ln for ln in capsys.readouterr().err.splitlines() if "자체 점검 고장" in ln]
+    assert len(err) == 1, err
+
+
+def test_tick_main_survives_retract_failure(core_six, monkeypatch, capsys):
+    """거두기(이슈 #2354)가 던져도 뒤따르는 핵심 점검은 돈다 — 실패는 stderr 한 줄이다. 막힘 판정이 이번 회차
+    상태 맵을 읽도록 `check_agents` 바로 뒤에 돈다."""
+    def boom(conn, **kw):
+        raise RuntimeError("거두기 고장")
+    monkeypatch.setattr(retract, "sweep", boom)
+    tick.main(now=1)
+    assert core_six == [s for s in CORE_SIX if s != "retract"]
+    err = [ln for ln in capsys.readouterr().err.splitlines() if "거두기 고장" in ln]
     assert len(err) == 1, err

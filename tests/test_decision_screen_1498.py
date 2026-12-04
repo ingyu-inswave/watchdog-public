@@ -334,7 +334,9 @@ def test_background_bundle_card_preselects_and_explains(conn):
         assert f'<input type="radio" name="b{i}" value="0" checked required>' in r
     assert '<p class="why-out">세션이 권하는 조합을 미리 골라 두었다 — 보고 「이 조합으로 답」</p>' in r
     assert "세션은 1번을 권하지만" not in r
-    assert '<span class="lbl2">배경</span> 지난 열흘 세션이 올린 결정 172건' in r
+    # 배경은 문장마다 한 줄이다(이슈 #2373) — 두 문장이라 목록으로 선다
+    assert ('<div class="bgfull"><span class="lbl2">배경</span> <ul class="bgl">'
+            '<li>지난 열흘 세션이 올린 결정 172건') in r
     assert '<input type="text" name="note" placeholder="덧붙일 글"' in r
     assert "세션이 함께 남긴 글 1줄" in r
 

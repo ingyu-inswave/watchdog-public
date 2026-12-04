@@ -8,10 +8,9 @@ import projects
 import tracker
 import ui
 
-# 완료 접이 카드의 여는 마커 — 행 메뉴(⋯, 이슈 #142)도 <details> 라 "<details"
-# 첫 글자만으로 자르면 미결 카드 안 행 메뉴에 걸린다. class 까지 잡아야
-# 완료 카드 하나만 문다.
-_DONE_CARD = '<details class="card"'
+# 「완료」 줄의 여는 마커(이슈 #2344 판단 35 — 완료 접이 카드를 갈음했다).
+# class 까지 잡아야 미결 카드가 아닌 그 줄 하나만 문다.
+_DONE_CARD = '<div class="card iss-done"'
 
 
 def _conn():
@@ -120,7 +119,7 @@ def test_session_prompt_empty_branch_no_line():
 # ── 5항: 기본 목록 진행/대기 구획 ───────────────────────────────────────
 
 def _live_card(html):
-    """미결 카드 부분만 — 완료 접이(details)는 뒤에 선다(#70 1항 계약)."""
+    """미결 카드 부분만 — 「완료」 줄은 뒤에 선다(#70 1항 계약)."""
     return html[:html.index(_DONE_CARD)] if _DONE_CARD in html else html
 
 

@@ -159,7 +159,9 @@ def test_keys_js_m_presses_the_toggle_and_help_lists_it():
     js = ui.KEYS_JS
     assert "case 'm':e.preventDefault();toggleMark();break;" in js
     assert re.search(r"function toggleMark\(\)\{var t=document\.querySelector\('\.topmark'\);if\(t\)t\.click\(\);\}", js)
-    assert "if(q('.topmark'))out.push(['m','화면 마킹 켜고 끄기']);" in js
+    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — m 줄은 마킹 토글이 있는 화면에서만
+    import keytable
+    assert [r.when for r in keytable.ROWS if r.keys == ("m",)] == [".topmark"]
     assert any(k == keys_page._k("m") for k, _ in keys_page.FIXED)
 
 

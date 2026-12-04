@@ -446,10 +446,11 @@
   /* 키(결정 23, B21) — 키 이벤트 하나를 동작 이름으로. 한글 조합 중이면 아무것도 안 한다 */
   /* 창 안 Alt 키(이슈 #1449 — IntelliJ 의 라벨 니모닉 단축키): 본문 손잡이 Alt+C 대소문자·W 낱말·X 정규식, Alt+K 경로 칸(어느
      탭에서나 경로 칸 ↔ 검색 칸, 이슈 #1720 D13 — IntelliJ `File mas&k`),
-     Alt+N 사본까지(IntelliJ 「프로젝트 밖 항목 포함」), Alt+↑·↓ 검색어 기록. 글자는 물리 키(e.code)로 읽는다 — 맥의 Option
+     Alt+N 사본까지(IntelliJ 「프로젝트 밖 항목 포함」), Alt+T 이슈의 대화 면, Alt+↑·↓ 검색어 기록. 글자는 물리 키(e.code)로 읽는다 — 맥의 Option
      조합·한글 자판에서도 같은 키다 */
   var ALT_CODE = {KeyC: {act: 'opt', o: 'c'}, KeyW: {act: 'opt', o: 'w'}, KeyX: {act: 'opt', o: 're'},
-                  KeyK: {act: 'path'}, KeyN: {act: 'inc'}, KeyP: {act: 'preview'}};
+                  KeyK: {act: 'path'}, KeyN: {act: 'inc'}, KeyP: {act: 'preview'},
+                  KeyT: {act: 'talk'}};   /* Alt+T 대화 면(이슈 #2348 판단 81) — 이슈 결과에서만 열린다 */
   function keyAct(e){
     if (!e || e.isComposing) return null;
     var k = e.key, mod = !!(e.ctrlKey || e.metaKey);
@@ -478,14 +479,21 @@
   }
 
   /* Shift 두 번(결정 2·23, 손맛 12절) — 350ms 안에 Shift 를 두 번 떼면 참. 사이에 다른 글쇠가 끼거나 Shift 를 수정키로
-     썼거나 한글 조합 중이면 취소. 창이 닫혀 있으면 열고, 열려 있으면 「사본까지」를 켜고 끈다(부르는 쪽 몫) */
+     썼거나 한글 조합 중이면 취소. 창이 닫혀 있으면 열고, 열려 있으면 「사본까지」를 켜고 끈다(부르는 쪽 몫).
+     다른 글쇠는 대기 중인 첫 타를 지우고, Shift 를 누른 채 친 것일 때만 그 Shift 를 무효로 한다 — 다른 글쇠 직후의 첫
+     Shift 를 버리면 Esc → Shift → Shift 가 한 번 헛돈다(이슈 #2363) */
   function shiftShift(gap){
     gap = gap || 350;
-    var last = 0, other = false;
+    var last = 0, held = false, other = false;
     return {
-      down: function(e){ if (e.key !== 'Shift'){ other = true; last = 0; } },
+      down: function(e){
+        if (e.key === 'Shift'){ if (!held){ held = true; other = false; } return; }
+        last = 0;
+        if (held) other = true;
+      },
       up: function(e, now){
         if (e.key !== 'Shift') return false;
+        held = false;
         if (other || e.isComposing){ other = false; last = 0; return false; }
         if (last && now - last < gap){ last = 0; return true; }
         last = now;
@@ -558,13 +566,25 @@
       return d;
     }
     if ((m = /^\/issues\/(\d+)\/report\/(\d+)/.exec(href))) return {label: '리포트 ' + m[2], href: href};
-    if ((m = /^\/issues\/(\d+)/.exec(href))) return {label: '이슈 #' + m[1], href: href};
+    if ((m = /^\/issues\/(\d+)/.exec(href))){
+      var di = {label: '이슈 #' + m[1], href: href};
+      /* 이슈 결과(번호 바로가기 포함)는 대화 면도 연다(판단 81) — 앵커 없이 `/issues/<id>/talk`, 검색 결과는 sid 를 모른다.
+         별도 이름(`talk`)으로 표시해 「develop 에서 열기」 같은 다른 결과의 alt 와 섞이지 않는다 */
+      if (/^\/issues\/\d+(?:[?#]|$)/.test(href)) di.alt = {label: '대화 면', href: /*app*/'/issues/' + m[1] + '/talk', talk: true};
+      return di;
+    }
     if (/^\/decisions/.test(href)) return {label: '결정 화면', href: href};
     if (/^\/meetings/.test(href)) return {label: '회의록', href: href};
     if (/^\/merge/.test(href) && k === 'jump') return {label: '머지 큐', href: href};
     if (k === 'act') return {label: '관제소 ' + (row.title || '') + ' 화면', href: href};
     if (k === 'talk' || k === 'session') return href ? {label: '대화 기록', href: href} : {label: '대화 기록(아직 색인 안 됨)', href: ''};
     return {label: row.title || '', href: href};
+  }
+  /* Alt+T 가 여는 대화 면(판단 81) — 이슈 결과(번호 바로가기 포함, 리포트·그 밖의 결과·가짜 행 제외)면 `/issues/<n>/talk`, 아니면 null.
+     화면은 null 이면 이동 없이 알림만 띄운다(`dest` 의 `alt.talk` 표식 하나가 판정 근거다) */
+  function talkDest(row){
+    var d = row ? dest(row) : null;
+    return d && d.alt && d.alt.talk ? d.alt.href : null;
   }
   /* 문서 행이 여는 곳(#2203 결정 39·판단 기록 11절) — 「<종류 낱말> 「<문서>」(의 이 절)」. 절 행은 관제소 문서의 `#` 절과
      매뉴얼 행(매뉴얼 행은 모두 절이다). 복사는 절 닻까지 든 읽는 주소, 단추 이름 「주소 복사」 */
@@ -866,7 +886,7 @@
                   splitErr: splitErr, cutTitle: cutTitle, CUT_NOTICE: CUT_NOTICE,
                   pathInfo: pathInfo, pathZero: pathZero, pathError: pathError, pathNotice: pathNotice, pathOffTab: pathOffTab,
                   hlUtf16: hlUtf16, timeLabel: timeLabel,
-                  TAB_LABEL: TAB_LABEL, TAB_ORDER: TAB_ORDER, prefix: prefix, unprefix: unprefix, keyAct: keyAct, jumpKey: jumpKey, shiftShift: shiftShift,
+                  TAB_LABEL: TAB_LABEL, TAB_ORDER: TAB_ORDER, prefix: prefix, unprefix: unprefix, keyAct: keyAct, talkDest: talkDest, jumpKey: jumpKey, shiftShift: shiftShift,
                   kindWord: kindWord, kindIcon: kindIcon, dest: dest, say: say, zeroInfo: zeroInfo, l0grade: l0grade,
                   layer0Rows: layer0Rows, jumpRow: jumpRow, dupIdTags: dupIdTags,
                   chipLabel: chipLabel, placeWord: placeWord, branchInfo: branchInfo, groupHead: groupHead, skipHead: skipHead,

@@ -1,20 +1,25 @@
-"""단축키 화면(/keys, 이슈 #349) — 설명이 곧 설정.
+"""단축키 화면(/keys, 이슈 #349 → #2345 판단 19) — 설명이 곧 설정.
 
-`?` 키가 여기로 온다(오버레이 없음 — 설명이 두 벌이면 두 SOT, 스펙 D3).
-폼 하나: 사용 스위치 · 화면 이동 표(화면 이름 옆 한 글자 입력) · 저장/공장값 ·
-고정 키 표(읽기 전용). 저장 계약은 hotkeys.save — 부적합은 한 행도 안
-쓰고 알림 카드로 어느 행이 왜 안 되는지 말한다(스펙 D6). 설정 화면의
-"부적합은 버리고 옛 값 유지" 는 여기선 안 쓴다 — 글자 하나 바꾼 사람이
-조용히 무시당하면 자기 손을 의심한다.
+`?` 는 이 화면에서 먹는 키만 겹쳐 보인다(겹침, #1077 → #2345 판단 17) — 그 겹침 바닥의 링크가 여기(전체 목록과 글자
+바꾸기)로 온다. 키 설명의 정본은 키 표 하나 `keytable`(판단 18)이다 — 겹침·툴팁 끝 키·이 화면이 같은 표를 읽는다.
+폼 하나: 맨 위 거르기 칸(`f`) · 켜고 끄기(단축키 사용·익히기 알림) · 화면 이동 표(`g` 다음 글자, 2단 — 내 메뉴 먼저) ·
+저장/공장값 · 고정 키(키 표 묶음별 2단 + 접이 둘, 읽기 전용) · 알아 둘 것(받는 사람 점검 물음 일곱의 답, 합격선 (5)).
+저장 계약은 hotkeys.save — 부적합은 한 행도 안 쓰고 알림 카드로 어느 칸이 왜 안 되는지 말한다(스펙 D6, 판단 41). 설정 화면의
+"부적합은 버리고 옛 값 유지" 는 여기선 안 쓴다 — 글자 하나 바꾼 사람이 조용히 무시당하면 자기 손을 의심한다. 저장하면
+`/keys?saved=…` 로 돌아와 맨 위 한 줄이 무엇이 바뀌었는지 말한다(판단 42 — 쿼리는 `toast_url.js` 가 지운다).
 
 전체 폼(`_form=keys`)과 부분 POST(`bin/console post /keys/save hk_issues=x`)
 를 표식으로 가른다(settings_page 와 같은 규칙): 전체 폼은 안 실린 스위치 =
 끔, 안 실린 칸 = 미배정(콘솔 parse_qs 가 빈 값을 버리므로 비운 칸은 안 실려
 온다). 부분 POST 는 보낸 칸만 현재 값 위에 덮고 스위치는 "1"/"0" 명시값만."""
+import datetime as _dt
+import re
 import sqlite3
+import urllib.parse
 
 import auth
 import hotkeys
+import keytable
 import tracker
 import ui
 
@@ -25,64 +30,121 @@ def _k(*keys):
     return " ".join(f"<kbd>{ui.esc(k)}</kbd>" for k in keys)
 
 
-# 고정 키(스펙 D9 — 재배정 없음). 렌더 문자열에 이모지·특수기호를 넣지 않는다.
-FIXED = (
-    (_k("g") + " 글자", "화면 이동 — 1.5초 안에 다음 글자. 그동안 레일 항목 옆에 글자 배지"),
-    (_k("j") + " / " + _k("k"), "다음·이전 행으로 포커스(목록이 있는 모든 화면)"),
-    (_k("Enter"), "행 열기"),
-    (_k("x"), "그 행 완료·되돌리기(이슈 목록의 완료 버튼)"),
-    (_k("."), "그 행의 행 메뉴 열기(상태 전환·다음으로·고정)"),
-    (_k("n"), "새 이슈 — 제목 입력으로, 없으면 이슈 화면으로"),
-    (_k("/"), "검색 입력으로, 없으면 검색 화면으로"),
-    (_k("t"), "코드 화면의 트리 필터로(레일이 보이는 폭에서만)"),
-    (_k("f"), "코드 화면의 「파일 안 찾기」 칸으로 — 칸 안에서 ↓/↑ 는 걸린 줄 사이 이동, Esc 는 필터를 풀고 그 줄에 커서를 남긴다"),
-    (_k("c"), "코드 화면에서 고른 줄(없으면 커서 줄)을 코멘트 바구니에 담기 — 바구니에서 메모를 달아 세션에 보낸다"),
-    (_k("↓") + " / " + _k("↑"), "코드 화면에서 커서 줄이 있으면 한 줄씩 이동(끝에서 멈춤, 줄 blame이 연 diff 안의 행도 걷는다) — PgDn/PgUp 은 한 화면씩, Shift 를 더하면 범위 선택"),
-    (_k("←") + " / " + _k("→"), "코드 화면에서 캐럿을 한 글자(Ctrl 은 한 낱말) 옮김 — Home/End 는 줄 처음·끝, Shift 를 더하면 범위 선택, Esc 는 선택을 접음"),
-    (_k("Ctrl") + "+" + _k("C"), "코드 화면에서 선택이 없으면 커서 줄을 복사"),
-    (_k("e"), "코드 화면에서 커서 줄로 code-server 열기(그 브랜치의 워크트리가 하나일 때)"),
-    (_k("b"), "코드 화면에서 줄 blame 띠 켜기·끄기(띠를 누르면 그 줄 둘레 diff가 제자리에 — 위·아래로 더 넓힌다)"),
-    (_k("Enter"), "코드 화면에서 줄 blame이 켜져 있으면 커서 줄의 diff 열기·접기(그 줄 띠를 누른 것과 같다 — diff 안의 행에서는 그 diff 접기)"),
-    (_k("[") + " / " + _k("]"), "코드 화면에서 줄 blame이 켜져 있으면 커서 줄에 열린 diff를 위·아래로 더 넓힘(누른 줄은 화면 제자리)"),
-    (_k("Esc"), "코드 화면에서 줄 blame이 켜져 있으면 커서 줄에 열린 diff 닫기(선택이 있으면 선택 접기가 먼저, 커서는 그 줄로)"),
-    (_k("o"), "코드 화면에서 커서 줄의 커밋 전체를 새 탭에(줄 blame이 켜져 있으면 찾기 띠 오른쪽 끝의 커밋 정보, 꺼져 있으면 커서 줄 오른쪽에 흐리게 뜬 커밋)"),
-    (_k(".") + " / " + _k(","), "코드 화면에서 줄 blame이 켜져 있으면 다음·이전 커밋 경계 줄로(띠에 날짜·작성자가 적힌 줄)"),
-    (_k("w") + " / " + _k("Shift") + "+" + _k("W"), "코드 화면에서 선택 확장·축소(낱말→따옴표→괄호→줄→블록→파일; Alt+Shift+→/← 도 같다) — Ctrl+W 는 브라우저가 탭 닫기로 쓴다"),
-    # 코드 추적(이슈 #749) — 코드 화면에서만. g 를 누른 뒤 1.5초 동안은 전역 화면 이동이 먼저다.
-    (_k("d"), "코드 화면에서 커서 낱말의 정의로 — 하나면 바로 가고, 여럿이면 커서 아래 목록(↓↑ 고르기 · Enter 열기 · Esc 닫기)"),
-    (_k("r"), "코드 화면에서 커서 낱말의 사용처 목록(스냅샷 전체 글자 일치 100줄까지, 넘치면 끝에 검색 화면 링크)"),
-    (_k("i"), "코드 화면에서 커서 낱말의 구현 — Java 타입이면 그 타입을 잇는 타입, 메서드면 그 타입들의 같은 이름 메서드"),
-    (_k("u"), "코드 화면에서 커서 낱말의 상위 — Java 타입이면 부모 타입, 메서드면 부모 타입들의 같은 이름 메서드"),
-    (_k("Ctrl") + "+클릭", "코드 화면에서 누른 낱말로 커서를 옮기고 정의로(맥은 Cmd+클릭) — 낱말 위 우클릭은 네 동작 메뉴, Shift+우클릭은 브라우저 메뉴"),
-    (_k("e"), "편집 펴기(이슈 상세)"),
-    # 마우스 없이 쓰기(이슈 #780) — 팔레트·순서 키는 단축키 켬일 때만, 나머지는 늘 켜져 있다.
-    # 끝의 켜짐 조건은 화면 글이다(spec D2 의 가름 — 끈 뒤 안 되는 키를 고장으로 읽지 않게).
-    (_k("Ctrl") + "+" + _k("K"), "명령 팔레트 — 화면·이슈·이 화면 버튼(포커스한 행의 동작 포함)을 이름으로 찾아 실행. # 로 시작하면 이슈만, > 는 이 화면만, ? 는 도움말. 입력칸 안에서도 된다(맥은 Cmd+K). 단축키를 켰을 때만 된다"),
-    (_k("Alt") + "+" + _k("↑") + " / " + _k("↓"), "포커스한 행을 구획 안에서 한 칸 위·아래로(이슈 목록·계획) — Shift 를 더하면 구획 맨 위·맨 아래. 행 메뉴의 옮기기 버튼도 같다. 이 키는 단축키를 켰을 때만 되고, 옮기기 버튼은 단축키를 꺼도 된다"),
-    (_k("↑") + " / " + _k("↓"), "행 메뉴 안에서 항목 사이 이동(끝에서 돈다) — Home/End 는 처음·끝, Esc 는 닫고 ⋯ 로, Tab 은 닫고 다음으로(보관 기간 칸은 예외). 단축키를 꺼도 된다"),
-    (_k("Space"), "코드 검색 결과 행에서 그 줄 둘레 문맥 펼치기·접기(Enter 는 지금처럼 파일 열기). 단축키를 꺼도 된다"),
-    (_k("Space") + " / " + _k("Enter"), "접기(▶) 열고 닫기 — 커밋·코드 화면의 접힌 파일, 결과 리포트는 Space. 단축키를 꺼도 된다"),
-    # 공통 키 층(이슈 #1077) — 단축키 켬일 때 모든 화면
-    (_k("↑") + " / " + _k("↓") + " 목록", "j / k 와 같다 — 다음·이전 항목(포커스가 본문이나 항목 안일 때. 화면 밖 행으로 점프하지 않는다. 작업 흐름처럼 고른 행이 있으면 그 행 다음부터). 단축키를 켰을 때만"),
-    (_k("←") + " / " + _k("→"), "타일 격자에서 옆 칸, 위 하위 탭 줄에 포커스가 있으면 옆 탭"),
-    # 화면 안 걷기(이슈 #1179)
-    (_k("←") + " / " + _k("→") + " 보기", "보기 전환 — 포커스가 본문이면 보기 칩(차례별·상태별, 간트·진단, 최근 활동 기간 등) 앞·뒤 화면으로 바로 간다. 끝에서 감지 않는다. 간트·DB 결과·diff 처럼 가로로 굴리는 상자 안에서는 가로 스크롤이 먼저, 2단 화면의 목록·상세 안에서는 위의 목록과 상세 오가기가 먼저. 단축키를 켰을 때만"),
-    (_k("b") + " 메뉴", "메뉴 접기·펴기(1180px 이상 — 왼쪽 손잡이와 같고 접힘은 기억된다). 코드 화면에서는 위의 줄 blame 띠가 먼저. 단축키를 켰을 때만"),
-    (_k("z"), "집중 보기 켜기·끄기 — 메뉴를 접고 머리 줄·하위 탭을 숨기고 본문을 넓힌다(1180px 이상. 기억하지 않는다 — 다른 화면으로 가거나 새로 열면 풀린다). Esc 로도 푼다. 단축키를 켰을 때만"),
-    (_k("o") + " 대화 면", "대화 면의 도구 보기를 묶음 → 줄마다 → 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만"),
-    (_k("Enter") + " · " + _k("Space"), "스스로 포커스를 받는 항목(타일)은 Enter 로 열기, 항목 안 접이는 Space 로 열고 닫기"),
-    (_k("[") + " / " + _k("]"), "하위 탭 이전·다음(코드 화면에서는 위의 diff 넓히기가 먼저)"),
-    (_k("?"), "이 화면에서 먹는 키만 겹쳐 보기 — 여기(전체 목록)는 그 안의 링크"),
-    (_k("m"), "화면 마킹 켜기·끄기 — 결과 리포트·문서 창에서도 된다. Esc 로도 끈다. 단축키를 켰을 때만"),
-    (_k("Esc"), "입력 벗어나기 · 열린 메뉴 닫기 · 대기 중인 g 취소"),
-    (_k("Ctrl") + "+" + _k("Enter"), "글상자 안에서 그 폼 제출"),
-    # 결정 행 전용(이슈 #404 Ruling R14) — /decisions 대기함과 이슈 상세의
-    # 결정 카드 둘 다 같은 행을 재사용해 여기서도 한 벌로 문서화한다.
-    (_k("1") + "~" + _k("9"),
-     "결정 행의 그 번호 선택지로 답(결정 대기함 · 이슈 상세의 결정 카드)"),
-    (_k("d"), "결정 행의 기본값으로 확정"),
-    (_k("u"), "자동 확정된 결정 되돌림(되돌릴 수 있음 구역)"),
+# 고정 키(스펙 D9 — 재배정 없음). 정본은 키 표 하나 `keytable`(이슈 #2345 판단 18) — `?` 겹침·툴팁 끝 키와 같은 표다.
+# 키 설명을 고치려면 여기가 아니라 `keytable.py` 를 고친다.
+FIXED = keytable.fixed_rows()
+
+# 받는 사람 점검(2026-12-04) 물음 일곱의 답 — 합격선 (5). 답은 판단 표와 지금 코드에서 옮겼다(새로 정하지 않는다):
+# 숫자 키 판단 32·`keys.js` answerRow(포커스를 품은 행) · r 판단 24~26·`kbdbase.js` back(포커스만 옮긴다) · 글자 바꾸기 판단 19 ·
+# 저장 자리 판단 49·`hotkeys.save`(people.pref — 개인 모드 setting 표, 팀 모드 사람마다)·`keys.js` wd.hkpromo(localStorage) ·
+# 표지 판단 11~13·33·`keys.js` labels · f 판단 51·`keys.js` focusFind · 칸 안 `keys.js` keydown 의 editing(`kbdbase.isEdit`).
+NOTES = (
+    "결정이 여럿이면 숫자 키·d·u 는 포커스가 있는 행(j·k 로 옮겨 간 결정 행)의 결정에 답한다. 결정 행에 포커스가 없으면 "
+    "숫자 키는 먹지 않는다. 숫자 키로 친 답만 10초 뒤 보낸다 — 그동안 Esc 는 되돌리고 Enter 는 지금 보낸다. d·u 는 바로 보낸다.",
+    "r 로 들어간 글 칸은 Ctrl Enter 로 보낸다(댓글·결정 칸은 기록, 대화 면은 세션에 보내기). Esc 는 칸에서 나와 들어오기 전 "
+    "자리로 포커스만 옮기므로 쓰던 글은 칸에 그대로 남는다.",
+    "g 다음 글자는 이 화면의 「화면 이동 — g 다음 글자」 표에서 바꾸고 「저장」으로 저장한다. 고정 키의 글쇠는 바꿀 수 없다.",
+    "단축키 사용·익히기 알림(알림 줄의 「그만 보기」도 이 스위치를 끈다)·바꾼 글자는 관제소에 사람 설정으로 저장된다 — 브라우저나 "
+    "기기를 바꿔도 같고, 팀 모드에서는 사람마다 따로다. 같은 키 알림을 오늘 이미 보였는지만 이 브라우저가 기억한다.",
+    "; 표지 글자는 s a d f j k l e w c m p g h 로 짓는다 — 한 글자와 두 글자가 섞이고, 두 글자 표지의 앞 글자는 한 글자 표지로 "
+    "쓰지 않는다(대상이 40개 이상이면 마흔째부터 세 글자, 쉰셋째부터 네 글자로 잇는다 — 앞 대상의 글자는 대상 수가 바뀌어도 그대로다). 표지가 떠 있는 동안은 글자를 표지만 읽는다 — j·k·g 같은 맨 글쇠도 "
+    "표지 글자로 읽히고 표지에 없는 글자는 버린다. Esc 로 거둔다.",
+    "f 는 이 화면의 거르기 칸으로 간다. 거르기 칸이 없는 화면이면 코드 화면의 「파일 안 찾기」, 코드 첫 화면의 찾기 칸 차례로 "
+    "찾고, 셋 다 없으면 아무 일도 하지 않는다.",
+    "글 칸·검색 칸·고르기 칸 안에서는 글자 하나 키가 먹지 않고 친 글자가 칸에 들어간다. 칸 안에서도 되는 것은 Esc(칸에서 "
+    "나오기)·Ctrl Enter(글 칸 보내기)·Ctrl K·Shift 두 번, 거르기 칸의 아래 화살표·Enter 다.",
 )
+
+_TITLE_REJECT = "저장 안 됨 — 저장된 글자는 그대로다"
+_DUP = re.compile(r"^'(.)' 가 ")
+_HHMM = re.compile(r"\d\d:\d\d")
+
+
+def _batchim(word):
+    """끝 글자에 받침이 있나 — 한글 음절만 본다(영문·숫자는 받침 없음으로 읽는다: 「DB를」)."""
+    c = (word or " ")[-1]
+    return "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 != 0
+
+
+def _ga(w):
+    return "이" if _batchim(w) else "가"
+
+
+def _eul(w):
+    return "을" if _batchim(w) else "를"
+
+
+def _gwa(w):
+    return "과" if _batchim(w) else "와"
+
+
+def _labels():
+    return {p: l for p, l, _g in hotkeys.slots()}
+
+
+def why_empty(path, mapping):
+    """글자 없는 칸 옆 한 줄(판단 48) — 공장값과 그 글자를 지금 쓰는 칸. 날짜는 뺀다. 공장값이 없거나 아무도 안 쓰면 「글자 없음」."""
+    fac = hotkeys.factory().get(path, "")
+    if not fac:
+        return "글자 없음"
+    label = _labels()
+    holders = [label.get(q, q) for q, ch in mapping.items() if ch == fac and q != path]
+    if not holders:
+        return "글자 없음"
+    who = "·".join(holders)
+    return f"글자 없음 — 공장값 「{fac}」 를 {who}{_ga(who)} 쓴다"
+
+
+def reject_text(errors, label, changed=()):
+    """(제목, 본문 HTML) — 저장 거절 알림(판단 41). 겹침이면 두 칸 이름과 글자 + 「겹친 칸으로」 링크(고친 칸이 있으면 그 칸,
+    없으면 오류 차례의 첫 칸), 그 밖 오류는 지금처럼 「이름: 까닭」. 겹침은 `hotkeys.validate` 의 「'c' 가 … 와 겹친다」 꼴로 읽는다."""
+    groups, other = {}, []
+    for p, why in errors:
+        m = _DUP.match(why)
+        if m:
+            groups.setdefault(m.group(1), []).append(p)
+        else:
+            other.append((p, why))
+    parts = []
+    if groups:
+        pick = next(((c, ps) for c, ps in groups.items() if any(p in changed for p in ps)), next(iter(groups.items())))
+        c, ps = pick
+        a = next((p for p in ps if p in changed), ps[0])
+        rest = [p for p in ps if p != a]
+        lb = lambda p: label.get(p, p)  # noqa: E731
+        parts.append(ui.esc(f"고친 칸 하나가 다른 칸과 겹친다: {lb(a)} 「{c}」 와 {'·'.join(lb(p) for p in rest)} 「{c}」. "
+                            "표에 친 글자는 남겨 두었다.")
+                     + f' <a class="kjump" href="#{hotkeys.form_name(a)}">겹친 칸으로</a>')
+        # 다른 글자의 겹침이 더 있으면 그 칸들은 「이름: 까닭」 꼴로 뒤에 잇는다
+        other = [(p, why) for p, why in errors if _DUP.match(why) and p not in ps] + other
+    if other:
+        parts.append(ui.esc(" · ".join(f"{label.get(p, p)}: {why}" for p, why in other)))
+    return _TITLE_REJECT, " · ".join(parts)
+
+
+def _q1(query, key):
+    v = (query or {}).get(key, "")
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else ""
+    return v if isinstance(v, str) else ""
+
+
+def saved_line(query):
+    """저장한 뒤 맨 위 한 줄(판단 42) — `/keys?saved=HH:MM&n=N&chg=칸:옛:새` 에서. 꼴이 아니면 빈 글(그리지 않는다)."""
+    t, n = _q1(query, "saved"), _q1(query, "n")
+    if not _HHMM.fullmatch(t) or not n.isdigit():
+        return ""
+    if int(n) == 0:
+        return f"저장했다 — {t}. 바뀐 칸 없음"
+    out = f"저장했다 — {t}. 바뀐 칸 {int(n)}"
+    chg = _q1(query, "chg").split(":")
+    names = {hotkeys.form_name(p): l for p, l, _g in hotkeys.slots()}
+    if len(chg) == 3 and chg[0] in names and all(c == "" or hotkeys.HK_RE.match(c) for c in chg[1:]):
+        name, old, new = names[chg[0]], chg[1], chg[2]
+        frm = f"「{old}」 에서" if old else "글자 없음에서"
+        to = f"「{new}」 로" if new else "글자 없음으로"
+        out += f" — {name}{_eul(name)} {frm} {to}"
+    return out
 
 
 def _current():
@@ -93,9 +155,42 @@ def _current():
         conn.close()
 
 
-def render_page(token, *, errors=(), values=None, enabled=None):
-    """values/enabled 는 저장 실패 때 제출값을 그대로 되돌려 그리기 위한 것 —
-    없으면 DB 값(hotkeys.load)."""
+def _group_head(g):
+    return g if g == "바로가기" else f"{g} 묶음"
+
+
+def _fixed_card(today):
+    """고정 키 카드(판단 19) — 키 표 묶음별 2단, 줄은 글쇠 · 하는 일(d) · 흐린 긴 설명(more) · 「새」/「바뀜」. 접이 둘은 닫혀 선다."""
+    def line(r, fold=""):
+        more = r.more
+        if fold == "코드 화면에서만":
+            # 접이 머리가 이미 「코드 화면에서만」이다 — 옛 글 머리의 「코드 화면에서 …」 를 되풀이하지 않는다
+            more = re.sub(r"^코드 화면(에서|의) ", "", more)
+        tag = keytable.fresh(r, today)
+        return (f"<p><span>{keytable.key_html(r.keys, r.alt)}</span><span>{ui.esc(r.d)}"
+                + (f" · {ui.esc(r.where)}" if r.where else "")
+                + (f"<em>{tag}{' — ' + ui.esc(r.chg) if tag == '바뀜' else ''}</em>" if tag else "")
+                + (f"<small>{ui.esc(more)}</small>" if more else "") + "</span></p>")
+
+    body = ""
+    for g in keytable.GROUPS:
+        rows = [r for r in keytable.ROWS if r.grp == g]
+        if rows:
+            body += f"<section><h3>{ui.esc(g)}</h3>" + "".join(line(r) for r in rows) + "</section>"
+    for t, rows in keytable.FOLDS:
+        body += (f'<details><summary>{ui.icon("expand_more")}<span>{ui.esc(t)}</span> — {len(rows)}개</summary>'
+                 + "".join(line(r, t) for r in rows) + "</details>")
+    return ('<div class="card"><h2>고정 키</h2>'
+            '<p class="meta">입력란 밖에서 듣는다. 한글 모드에서도 자판 자리로 '
+            '판정한다. Ctrl·Alt 가 붙은 키는 브라우저 몫이다(표에 적힌 것은 예외, '
+            'Ctrl+K 는 입력란 안에서도 듣는다).</p>'
+            f"<div>{body}</div></div>")
+
+
+def render_page(token, *, errors=(), values=None, enabled=None, promo=None, changed=(), query=None, today=None):
+    """values/enabled/promo 는 저장 실패 때 제출값을 그대로 되돌려 그리기 위한 것 —
+    없으면 DB 값(hotkeys.load)·캐시(익히기 알림). `changed` 는 거절 때 사람이 고친 칸(「겹친 칸으로」 링크가 그 칸으로),
+    `query` 는 GET 쿼리(parse_qs 꼴 — 저장한 뒤 한 줄), `today` 는 「새」·「바뀜」 30일 셈의 오늘(시험용)."""
     if values is None or enabled is None:
         try:
             cur, on = _current()
@@ -104,39 +199,66 @@ def render_page(token, *, errors=(), values=None, enabled=None):
                            active="/keys")
         values = cur if values is None else values
         enabled = on if enabled is None else enabled
-    label = {p: l for p, l, _g in hotkeys.slots()}
+    if promo is None:
+        promo = ui.hotkeys_promo()
+    label = _labels()
     bad = {p for p, _why in errors}
     body = ""
+    # 맨 위 거르기 칸(판단 19·21) — 고정 키 줄을 치는 대로 거른다(keys_page.js). 칸 안 f 와 읽는 이의 키 알림
+    # (aria-keyshortcuts)은 단축키 켬일 때만(판단 28 — 끄면 f 가 먹지 않는다).
+    on = ui.hotkeys_on()
+    body += ('<label>' + ui.icon("filter_list")
+             + '<input type="search" data-wd-filter aria-label="단축키 거르기"' + (' aria-keyshortcuts="f"' if on else "")
+             + ' placeholder="키나 하는 일로 거른다 — 예: 답, Esc, 코드" autocomplete="off" spellcheck="false">'
+             + ("<kbd>f</kbd>" if on else "") + "</label>")
     if errors:
-        body += ui.alert("저장 안 됨 — 한 글자도 바뀌지 않았다",
-                         " · ".join(f"{label.get(p, p)}: {why}" for p, why in errors),
-                         "")
-    body += ('<div class="card"><div class="card-head">'
-             '<span class="card-title">단축키 사용</span></div>'
-             '<label><input type="checkbox" name="hk_enabled" value="1"'
-             + (" checked" if enabled else "")
-             + '> 켬<span class="meta"> — 끄면 키 처리 스크립트 자체를 싣지 '
-             '않는다. 레일 배지도 사라진다. 행 메뉴·접기 같은 기본 조작은 그대로다'
-             '</span></label></div>')
-    # 바로가기 줄(이슈 #1015)은 경로 자리에 열리는 곳을 적는다 — `ext:code` 는 사람이
-    # 읽을 이름이 아니다.
+        title, detail = reject_text(errors, label, changed)
+        body += f'<div class="alert" role="alert"><b>{ui.icon("report_problem")}{ui.esc(title)}</b>{detail}</div>'
+    done = saved_line(query)
+    if done and not errors:
+        body += f'<p role="status">{ui.icon("check_circle")}<span>{ui.esc(done)}</span></p>'
+    body += ('<div class="card"><h2>켜고 끄기</h2>'
+             '<label><input type="checkbox" name="hk_enabled" value="1"' + (" checked" if enabled else "")
+             + '><span>단축키 사용<span class="meta">끄면 글자 하나짜리 키가 모두 쉬고 레일 글자·칸 안 안내·툴팁의 키가 '
+             '사라진다. 레일 맨 아래 「단축키 꺼짐 — 켜기」가 이 화면으로 돌아오는 길이다. Ctrl+K·Shift 두 번·행 메뉴의 화살표는 '
+             '그대로다. 글 칸에서 Esc 로 들어오기 전 자리로 가기·거르기 칸의 아래 화살표·Enter 도 살고, 행 메뉴·접기 같은 기본 조작은 그대로다'
+             '</span></span></label>'
+             '<label><input type="checkbox" name="hk_promo" value="1"' + (" checked" if promo else "")
+             + '><span>익히기 알림<span class="meta">단축키가 있는 단추를 마우스로 누르면 왼쪽 아래에 「다음엔 키로」 한 줄 — '
+             '같은 키는 하루 한 번</span></span></label></div>')
+    # 바로가기 줄(이슈 #1015)은 경로 자리에 「새 탭」을 적는다 — `ext:code` 는 사람이 읽을 이름이 아니다.
     ext_url = {ui.ext_key(lid): url for lid, _l, url in ui.EXT_LINKS}
 
-    def row(p, l, rid=False):
+    def note(p, v):
+        """칸 옆 한 줄 — 거절된 칸은 까닭(겹침이면 상대 칸), 글자 없는 칸은 「글자 없음」 까닭(판단 41·48). 이름 밑 한 줄에 서서
+        행 높이를 안 바꾼다(12항 7 — 넘치면 말줄임, 온 글은 title). 글은 span 에 — 말줄임은 flex 의 이름 없는 글 상자에 안 먹는다."""
+        if p in bad:
+            others = [label.get(q, q) for q in bad if q != p and v and values.get(q, "") == v]
+            if others:
+                who = "·".join(others)
+                why = f"「{v}」 가 {who}{_gwa(who)} 겹친다"
+            else:
+                why = next(w for q, w in errors if q == p)
+            return f'<small title="{ui.esc(why)}">{ui.icon("report_problem")}<span>{ui.esc(why)}</span></small>'
+        if not v:
+            why = why_empty(p, values)
+            return f'<small title="{ui.esc(why)}">{ui.icon("warning_amber")}<span>{ui.esc(why)}</span></small>'
+        return ""
+
+    def row(p, l, rid=True):
         v = values.get(p, "")
         cls = " bad" if p in bad else ""
-        unassigned = "" if v else '<span class="meta"> 미배정</span>'
-        # 팀 모드는 입력에 id 를 단다 — 주소 조각(`/keys#hk_plan`)이 「도구 모두」 안 칸을 가리키면 펼친다(결정 45)
+        # 입력에 id 를 단다 — 주소 조각(`/keys#hk_plan`)이 「도구 모두」 안 칸을 가리키면 펼치고(결정 45), 거절 알림의
+        # 「겹친 칸으로」(a.kjump, 판단 41)가 그 칸으로 뛴다.
         idattr = f'id="{hotkeys.form_name(p)}" ' if rid else ""
-        return (f'<div class="row{cls}"><div class="row-main">'
-                f'<div class="row-name">{ui.esc(l)}{unassigned}</div>'
-                f'<div class="row-detail">{ui.esc(ext_url.get(p, p))}'
-                f'{" · 새 탭" if p in ext_url else ""}</div></div>'
-                f'<span class="hkin"><kbd>g</kbd> + '
+        where = "새 탭" if p in ext_url else p
+        return (f'<div class="row{cls}"><span class="hkin"><kbd>g</kbd>'
                 f'<input type="text" maxlength="1" {idattr}'
                 f'name="{hotkeys.form_name(p)}" value="{ui.esc(v)}" '
                 f'autocomplete="off" autocapitalize="off" spellcheck="false" '
-                f'aria-label="{ui.esc(l)} 글자"></span></div>')
+                f'aria-label="{ui.esc(l)} 글자"></span>'
+                f'<div class="row-main"><span class="row-name">{ui.esc(l)}</span>'
+                f'<span class="row-detail">{ui.esc(where)}</span></div>{note(p, v)}</div>')
 
     if ui.folded():
         rows = _team_rows(row, bad)
@@ -145,50 +267,35 @@ def render_page(token, *, errors=(), values=None, enabled=None):
         for p, l, g in hotkeys.slots():
             if g != group:
                 group = g
-                rows += f'<div class="sect">{ui.esc(g)}</div>'
+                rows += f'<div class="sect">{ui.esc(_group_head(g))}</div>'
             rows += row(p, l)
         rows = f'<div class="rows">{rows}</div>'
-    body += ('<div class="card"><div class="card-head">'
-             '<span class="card-title">화면 이동·바로가기 — <kbd>g</kbd> 다음 글자</span>'
-             '</div><p class="meta">영문 소문자(g 제외)·숫자·, . ; 한 글자. '
-             '화면·바로가기끼리 겹치면 저장되지 않는다. 비우면 미배정. '
+    # 단추는 고칠 수 있는 카드 끝이다(#760 G6-11) — 읽기 전용 고정 키 표 뒤(문서 맨 끝)에 있어 폰에서 글자 하나 고치고
+    # 1,900px 을 내려가야 했다. 채운 단추는 「저장」 하나(판단 19), 「공장값으로」는 테두리(ghost)이고 바꾼 글자를 전부
+    # 덮어쓰므로 누르기 전에 한 번 묻는다. 짝에 `.wide` 를 주지 않는다(이슈 #395 C2 — 한쪽이 줄 전체 폭을 요구해 폰 문서가 넘쳤다).
+    body += ('<div class="card"><h2>화면 이동 — <kbd>g</kbd> 다음 글자</h2>'
+             '<p class="meta">영문 소문자(g 제외)·숫자·, . ; 한 글자. '
+             '화면·바로가기끼리 겹치면 저장되지 않는다. 비우면 글자 없음. '
              '바로가기는 새 탭으로 연다.</p>'
-             f'{rows}</div>')
-    # `.wide`(width:100%)는 **폼 안 단독 버튼용**이다(이슈 #395 C2). 짝인데
-    # 한쪽에 주면 그 하나가 줄 전체 폭을 요구해 옆 버튼이 44px(coarse 최소
-    # 표적)까지 눌리고, 둘의 합이 줄을 30px 넘겨 문서가 넘쳤다 — 폰 390 에서
-    # 그 30px 가 fixed 하단 탭을 layout viewport(420) 기준으로 세워 다섯 칸 중
-    # 마지막이 화면 밖으로 나갔다(실측). 짝은 평범한 `.btn`(flex:1) 로 폭을
-    # 나눠 갖는다 — verdict.py 의 됐다/다시 짝과 같은 관용구다.
-    #
-    # 자리는 **고칠 수 있는 카드 바로 뒤**다(#760 G6-11) — 읽기 전용 고정 키 표
-    # 뒤(문서 맨 끝)에 있어 폰에서 글자 하나 고치고 1,900px 을 내려가야 했다.
-    # 「공장값으로」는 바꾼 글자를 전부 덮어쓰므로 누르기 전에 한 번 묻는다
-    # (「저장」 옆 9px 이라 잘못 누르기 쉽다).
-    body += ('<div class="card"><div class="btns">'
-             f'<button type="submit" class="btn">{ui.icon("save")} 저장'
+             f'{rows}'
+             '<div class="btns">'
+             f'<button type="submit" class="btn pri">{ui.icon("save")} 저장'
              '</button><button type="submit" class="btn ghost" name="reset" '
              'value="1" onclick="return confirm(\'바꾼 글자가 모두 공장값으로 '
              f'돌아간다. 되돌릴까요?\')">{ui.icon("undo")} 공장값으로</button>'
              '</div></div>')
-    fixed = "".join(
-        f'<div class="row"><div class="row-main"><div class="row-name">{k}</div>'
-        f'<div class="row-detail">{ui.esc(d)}</div></div></div>' for k, d in FIXED)
-    body += ('<div class="card"><div class="card-head">'
-             '<span class="card-title">목록·폼 키(고정)</span></div>'
-             '<p class="meta">입력란 밖에서 듣는다. 한글 모드에서도 자판 자리로 '
-             '판정한다. Ctrl·Alt 가 붙은 키는 브라우저 몫이다(표에 적힌 것은 예외, '
-             'Ctrl+K 는 입력란 안에서도 듣는다).</p>'
-             f'<div class="rows">{fixed}</div></div>')
+    body += _fixed_card(today or _dt.date.today())
+    body += ('<div class="card"><h2>알아 둘 것</h2><ul>'
+             + "".join(f"<li>{ui.esc(n)}</li>" for n in NOTES) + "</ul></div>")
     body = (f'<form method="post" action="{ui.base()}/keys/save">'
             f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
-            + body + '</form>')
+            + body + f'</form><script>{ui.KEYS_PAGE_JS}</script>')
     return ui.page("단축키", body, active="/keys",
                    subtitle="입력란 밖에서 듣는다(Ctrl+K 는 안에서도) · ? 로 언제든")
 
 
 def _team_rows(row, bad):
-    """팀 모드와 개인 접힌 메뉴(#1647)의 등재표(이슈 #1346 결정 7·45) — 첫 단계를 머리 없이 맨 위에, 나머지는
+    """팀 모드와 개인 접힌 메뉴(#1647)의 등재표(이슈 #1346 결정 7·45) — 첫 단계(내 메뉴)를 머리 없이 맨 위에, 나머지는
     「도구 모두」 `<details>` 하나 안에(맡길 거리가 머리 없이 맨 앞, 그 뒤 지금 묶음 머리·순서, 끝에 바로가기). 처음은 닫힘이고 레일의 펼침
     기억과는 따로다. 저장 오류가 그 안 칸에 있으면 펼친 채 그린다. 모든 칸(`hotkeys.slots()`)이 한 번씩 선다."""
     screens = ui.fold_screens()
@@ -198,7 +305,7 @@ def _team_rows(row, bad):
         if first:
             continue
         if g and g != group:
-            inner += f'<div class="sect">{ui.esc(g)}</div>'
+            inner += f'<div class="sect">{ui.esc(_group_head(g))}</div>'
         group = g
         inner += row(p, l, True)
         folded.append(p)
@@ -214,7 +321,7 @@ def _team_rows(row, bad):
 
 def handle_save(form):
     """(code, body, loc) — settings_page.handle_save 와 같은 반환 계약.
-    loc 가 비면 body 가 화면(거절·실패)이다."""
+    loc 가 비면 body 가 화면(거절·실패)이다. 성공 loc 는 `/keys?saved=HH:MM&n=바뀐 칸 수[&chg=칸:옛:새]`(판단 42 — 첫 바뀐 칸 하나)."""
     def _f(key):
         return (form.get(key) or [""])[0].strip()
 
@@ -238,16 +345,28 @@ def handle_save(form):
                 enabled = _f("hk_enabled") == "1"
             else:
                 enabled = on
+            # 익히기 알림(판단 49) — 전체 폼은 스위치 규칙(안 실리면 끔), 부분 POST(알림 줄의 「그만 보기」)는 "0"/"1" 명시값만.
+            if full:
+                promo = _f("hk_promo") == "1"
+            elif _f("hk_promo") in ("0", "1"):
+                promo = _f("hk_promo") == "1"
+            else:
+                promo = None
+            changed = [p for p, _l, _g in hotkeys.slots() if mapping.get(p, "") != cur.get(p, "")]
             # 적재가 이미 비워 둔 칸은 빈 채로 저장된다(#1434) — 사람이 지운 칸만 미배정으로 거절한다(D6).
             keep_empty = frozenset(p for p, ch in cur.items() if ch == "")
             try:
-                hotkeys.save(conn, mapping, enabled, me, keep_empty)
+                hotkeys.save(conn, mapping, enabled, me, keep_empty, promo=promo)
             except ValueError as e:
-                return 400, render_page(_f("token"), errors=e.args[0],
-                                        values=mapping, enabled=enabled), ""
+                return 400, render_page(_f("token"), errors=e.args[0], values=mapping, enabled=enabled,
+                                        promo=promo, changed=changed), ""
         finally:
             conn.close()
     except sqlite3.Error as e:
         return 200, ui.page("단축키", ui.alert("저장 실패", str(e), ""),
                             active="/keys"), ""
-    return 200, "", "/keys"
+    q = {"saved": _dt.datetime.now().strftime("%H:%M"), "n": str(len(changed))}
+    if changed:
+        p = changed[0]
+        q["chg"] = f"{hotkeys.form_name(p)}:{cur.get(p, '')}:{mapping.get(p, '')}"
+    return 200, "", "/keys?" + urllib.parse.urlencode(q, safe=":")

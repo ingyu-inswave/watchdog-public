@@ -1,9 +1,6 @@
-"""첫 화면 「지금」 라우트(이슈 #1214, 판 1 Task 5) — 왼쪽 카드 조각 `/now/cards`, 토큰 조각 자리 `now.tokens`.
+"""첫 화면 「지금」 라우트(이슈 #1214, 판 1 Task 5 → #2349) — 조각 `/now/cards`·`/now/done`, 조각 자리 `now.tokens`·`now.tiles`.
 
-google 이 켜진 스위트에서 `/` 는 아직 google 의 오늘 화면이라(판 1 Task 6 이 옮긴다) 이 파일은 `/now/cards` 와 렌더
-함수로 잰다. google 을 끈 `/` 는 `test_all_plugins_off` 가 잰다."""
-import re
-
+#2349 부터 지금 쪽은 두 플러그인 자리를 부르지 않는다(고정 결정) — 자리 등록과 그 자리를 쓰는 다른 화면은 그대로다."""
 from helpers import LiveConsole
 
 import now_view
@@ -16,25 +13,16 @@ def test_cards_fragment_route():
     assert code == 200 and body.lstrip().startswith('<div class="nw-c')
 
 
-def test_root_renders_when_token_slot_raises(monkeypatch):
-    def boom(place): raise RuntimeError("x")
-    monkeypatch.setattr(plugin_registry, "FRAGMENTS", {**{s: [] for s in plugin_registry.FRAGMENT_SLOTS}, "now.tokens": [("p", boom)]})
-    h = now_view.render_page("T")
-    assert "<title>관제소 · 지금</title>" in h and "nw-chips" not in h
-
-
-def test_token_slot_fills_head_and_card(monkeypatch):
-    monkeypatch.setattr(plugin_registry, "FRAGMENTS", {**{s: [] for s in plugin_registry.FRAGMENT_SLOTS},
-                        "now.tokens": [("p", lambda place: f'<a class="nchip me">{place}</a>')]})
-    h = now_view.render_page("T")
-    assert re.search(r'class="nw-chips">.*?>head<', h) and re.search(r'class="nw-tok">.*?>card<', h)
+def test_done_fragment_route():
+    """오늘 끝남 조각(#2349 Task 7) — 라우트를 지나 뿌리 `nw-done` 이 선다."""
+    with LiveConsole() as lc:
+        code, body = lc.get("/now/done")
+    assert code == 200 and body.lstrip().startswith('<div class="nw-done"')
 
 
 def test_now_tokens_is_a_fragment_slot():
     assert "now.tokens" in plugin_registry.FRAGMENT_SLOTS
 
-
-# ── 눈 확인 라운드 2(결정 1214.2): 오늘 화면의 신호 띠 여섯 칸을 지금 머리에도 ──
 
 def _slots(**fill):
     return {**{s: [] for s in plugin_registry.FRAGMENT_SLOTS}, **fill}
@@ -44,21 +32,36 @@ def test_tiles_slot_is_registered():
     assert "now.tiles" in plugin_registry.FRAGMENT_SLOTS
 
 
-def test_empty_tiles_slot_leaves_no_row(monkeypatch):
-    monkeypatch.setattr(plugin_registry, "FRAGMENTS", _slots())
-    assert "nw-tiles" not in now_view.render_page("T")
+def test_root_does_not_call_token_or_tile_slots(monkeypatch):
+    """채운 자리든 터지는 자리든 지금 쪽은 부르지 않는다 — 칩 줄·토큰 카드·신호 띠 자리가 없다."""
+    called = []
+
+    def tok(place):
+        called.append(place)
+        return f'<a class="nchip me">{place}</a>'
+
+    def tiles():
+        called.append("tiles")
+        return '<div class="tiles sig"><a class="tile" href="/decisions">x</a></div>'
+
+    def boom(*_a):
+        called.append("boom")
+        raise RuntimeError("x")
+    for fill in ({"now.tokens": [("p", tok)], "now.tiles": [("g", tiles)]},
+                 {"now.tokens": [("p", boom)], "now.tiles": [("g", boom)]}):
+        monkeypatch.setattr(plugin_registry, "FRAGMENTS", _slots(**fill))
+        h = now_view.render_page("T")
+        assert "<title>관제소 · 지금</title>" in h and '<div class="nw-pg" data-own-ptr>' in h
+        for cls in ("nw-chips", "nw-tiles", "nw-tok", "nchip", "tiles sig"):
+            assert cls not in h, cls
+    assert called == []
 
 
-def test_tiles_row_sits_between_chips_and_columns(monkeypatch):
-    monkeypatch.setattr(plugin_registry, "FRAGMENTS", _slots(**{
-        "now.tokens": [("p", lambda place: '<a class="nchip me">c</a>' if place == "head" else "")],
-        "now.tiles": [("g", lambda: '<div class="tiles sig"><a class="tile" href="/decisions">x</a></div>')]}))
-    h = now_view.render_page("T")
-    assert h.index('class="nw-chips"') < h.index('class="nw-tiles"') < h.index('class="nw-grid"')
-
-
-def test_tiles_slot_raising_keeps_page(monkeypatch):
-    def boom(): raise RuntimeError("x")
-    monkeypatch.setattr(plugin_registry, "FRAGMENTS", _slots(**{"now.tiles": [("g", boom)]}))
-    h = now_view.render_page("T")
-    assert "<title>관제소 · 지금</title>" in h and "nw-tiles" not in h
+def test_root_route_is_the_new_page():
+    """라우트를 지나 `/` 를 한 번 그린다 — 새 골격이고 플러그인 두 자리(칩·띠)가 없다. 14px/1.5 는 쪽 안 규칙(`.nw-pg`)뿐."""
+    with LiveConsole() as lc:
+        code, body = lc.get("/")
+    assert code == 200 and '<div class="nw-pg" data-own-ptr>' in body
+    for cls in ('class="nw-tiles"', 'class="nw-chips"', 'class="nw-tok"', 'class="nw-grid"'):
+        assert cls not in body, cls
+    assert 'data-frag="/now/done"' in body and 'data-frag="/now/next"' in body

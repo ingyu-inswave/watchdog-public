@@ -54,7 +54,7 @@ def test_answer_from_sessions_goes_back_and_is_the_same_record(conn):
 
 
 @pytest.mark.parametrize("form,want", [
-    ({"back": ["sessions"], "s": ["https://evil"]}, "/sessions"),
+    ({"back": ["sessions"], "s": ["https://evil"]}, "/sessions?view=rounds"),
     ({"back": ["sessions"], "s": [BG], "step": ["x1"]}, f"/sessions?s={BG}"),
     ({"back": ["elsewhere"]}, None),
 ])

@@ -363,6 +363,29 @@ def test_accept_proposals_back_to_flow(conn, monkeypatch):
     assert loc == flow.back_loc({"back": [flow.BACK]})
 
 
+def test_accept_proposals_back_now_marks_refusal(conn, monkeypatch):
+    """리뷰 I2(b) — 지금 화면(`back=now`)에서 보낸 「제안대로」가 하나라도 받아지지 않으면 `/` 가 아니라 `/?nx=refused` 로
+    돌아온다(엔진 `backHere` 는 경로만 견주므로 「돌아왔다」는 그대로, 표식으로 거절을 가른다). 모두 받아지면 그대로 `/`."""
+    import batch
+    import decisions as dmod
+    import flow
+    monkeypatch.setattr(batch, "resume_on_decision", lambda *a, **k: ("", ""))
+    iid, ids = _seeded_issue(conn)
+    d1, _d2, d3, d4 = ids
+    good = _bulk_fields(conn, [d1])
+    _c, obj, loc = dmod.handle_accept_proposals(iid, {"d": good, "back": [flow.NOW_BACK]})
+    assert obj["fail"] == [] and loc == "/"
+    _c, obj, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"] + _bulk_fields(conn, [d3]),
+                                                      "back": [flow.NOW_BACK]})
+    assert [f["id"] for f in obj["fail"]] == [d4] and obj["ok"] == [d3]
+    assert loc == "/?nx=refused" == flow.NOW_REFUSED_LOC
+    # 다른 화면의 돌아갈 곳은 그대로다 — 흐름은 `/issues`, 기본은 이슈 상세
+    _c, _o, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"], "back": [flow.BACK]})
+    assert loc == flow.back_loc({"back": [flow.BACK]})
+    _c, _o, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"]})
+    assert loc == f"/issues/{iid}"
+
+
 def test_single_bundle_answer_from_radios(conn, monkeypatch):
     """「이 조합으로 답」(결정 3·17) — 라디오 `b0`… 를 같은 모델로 글 답으로 엮는다(JS 없이 돈다)."""
     import batch

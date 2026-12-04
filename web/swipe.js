@@ -120,16 +120,27 @@
 
   /* 토스트 — 화면에 하나(새 것이 옛 것을 걷는다), T.undo 동안. undo 가 있으면 「되돌리기」 단추. next.js 가 `window.nxToast` 로도
      내놓는다(요건 카드 web/req_card.js 가 쓴다, 이슈 #1556) */
-  var toastEl=null,toastTimer=0;
-  function toast(text,undo){
+  /* until(ms 시각)을 주면 text 안 '{s}' 를 남은 초로 바꿔 250ms 마다 다시 쓴다(이슈 #2349 판단 54 ③). 읽어 주기는 처음 한 번 —
+     다시 쓰는 동안은 role 을 떼고 aria-live 를 끈다. 토스트가 걷히면 되풀이도 걷는다 */
+  var toastEl=null,toastTimer=0,toastTick=0;
+  function left(until){return Math.max(0,Math.ceil((until-Date.now())/1000));}
+  function toast(text,undo,until){
     if(pend&&toastEl&&toastEl===pend.el)send(pend,'now');   /* 지연 동작의 토스트가 걷히면 되돌릴 길이 없다 — 그 자리에서 보낸다 */
-    if(toastEl)toastEl.remove();clearTimeout(toastTimer);
+    if(toastEl)toastEl.remove();clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;
     var t=document.createElement('div');t.className='toast nx-toast';t.setAttribute('role','status');
-    var s=document.createElement('span');s.textContent=text;t.appendChild(s);
+    var tick=!!until&&String(text).indexOf('{s}')>=0;
+    function say(){return tick?String(text).split('{s}').join(String(left(until))):text;}
+    var s=document.createElement('span');s.textContent=say();t.appendChild(s);
+    function gone(){t.remove();if(toastEl===t){toastEl=null;clearInterval(toastTick);toastTick=0;}}
     if(undo){var b=document.createElement('button');b.type='button';b.textContent='되돌리기';
-      b.addEventListener('click',function(){t.remove();if(toastEl===t)toastEl=null;undo();});t.appendChild(b);}
+      b.addEventListener('click',function(){gone();undo();});t.appendChild(b);}
     document.body.appendChild(t);toastEl=t;
-    toastTimer=setTimeout(function(){t.remove();if(toastEl===t)toastEl=null;},T.undo);
+    if(tick)toastTick=setInterval(function(){
+      if(toastEl!==t)return;
+      t.removeAttribute('role');t.setAttribute('aria-live','off');
+      s.textContent=say();
+    },250);
+    toastTimer=setTimeout(gone,T.undo);
   }
 
   /* 접힘 — 밀려 나간 행의 높이를 dur() 동안 0 으로, 머리 수(o.nums)를 1 줄이고 한 번 1.2배로 튕긴다. 카드(o.card)의 보이는 행
@@ -181,7 +192,9 @@
        기다리는 중에 다른 defer 가 오면 앞 것은 그 자리에서 보낸다(되돌리기 기회는 마지막 하나 — 토스트는 하나다).
        기다리는 중에 화면을 떠나면(visibilitychange hidden·pagehide) sendBeacon 으로 바로 보내고, 토스트를 되돌리기 없는
        o.sentText(기본 「이미 보냈다」)로 바꾼다 — 돌아와서 누른 되돌리기가 아무 일도 안 하는 거짓말을 막는다. beacon 은 답을
-       못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다). */
+       못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다).
+       o.posts([{action,data}…], 이슈 #2349 결정 판)를 주면 폼 대신 그 목록을 차례로 보낸다(beacon 은 모두 바로). o.text 에 '{s}' 가
+       있으면 토스트가 남은 초를 센다. */
   var pend=null;
   function home(path){return String(path||'').replace(new RegExp('/+$'),'');}   /* 끝 빗금은 같다 */
   function backHere(r){
@@ -190,38 +203,53 @@
   }
   function send(p,how){
     if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
-    if(how==='beacon'){
-      var ok=false;
-      try{ok=navigator.sendBeacon&&navigator.sendBeacon(p.action,p.data);}catch(x){ok=false;}
-      if(!ok){try{fetch(p.action,{method:'POST',credentials:'same-origin',body:p.data,keepalive:true});}catch(x){}}
+    if(how==='beacon'){   /* beacon 은 답을 못 받는다 — 모두 바로 보낸다 */
+      p.posts.forEach(function(q){
+        var ok=false;
+        try{ok=navigator.sendBeacon&&navigator.sendBeacon(q.action,q.data);}catch(x){ok=false;}
+        if(!ok){try{fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,keepalive:true});}catch(x){}}
+      });
       if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');
       if(p.o.onSent)p.o.onSent(how);
       return;
     }
     /* 타이머·바로 보내기는 문서가 살아 있을 때만 탄다 — keepalive 를 달지 않는다(keepalive 리다이렉트는 끝까지 잰 시험이 없고, 떠날 때는 leave() 가
-       beacon 으로 보낸다) */
-    fetch(p.action,{method:'POST',credentials:'same-origin',body:p.data,redirect:'follow'}).then(function(r){
-      if(!backHere(r)){fail(p,'서버가 받지 않았다 — 행을 되살렸다');return;}
-      if(p.o.onSent)p.o.onSent(how);
-    },function(){fail(p,'보내지 못했다 — 행을 되살렸다');});
+       beacon 으로 보낸다). 여러 POST(o.posts, 이슈 #2349 결정 판)는 차례로 — 앞 것이 성공(backHere)해야 다음을 보내고, 하나라도
+       거절이면 거기서 멈추고 fail. 앞 것이 이미 받아졌으면(k>0) 「행을 되살렸다」가 아니라 일부만 보냈다고 말하고, 받아진 것은
+       남은 목록(p.posts)에서 뺀다 — onFail({sent, left}) 를 받은 쪽이 화면을 서버 상태로 다시 받는다(리뷰 I2).
+       돌아온 주소의 `nx=refused`(지금 화면 표식 — `decisions.handle_accept_proposals` 가 받지 않은 결정이 있을 때 단다)도 거절이다 */
+    var i=0,PART='일부만 보냈다 — 남은 답을 다시 보내라';
+    (function next(){
+      if(i>=p.posts.length){if(p.o.onSent)p.o.onSent(how);return;}
+      var k=i,q=p.posts[i++];
+      fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow'}).then(function(r){
+        if(!backHere(r)){fail(p,k,k?PART:'서버가 받지 않았다 — 행을 되살렸다');return;}
+        if(nxOf(r)==='refused'){fail(p,k,'받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다');return;}
+        next();
+      },function(){fail(p,k,k?PART:'보내지 못했다 — 행을 되살렸다');});
+    })();
   }
-  function fail(p,text){
+  function nxOf(r){try{return new URL(r.url,location.href).searchParams.get('nx')||'';}catch(x){return '';}}
+  /* ok: 받아진 POST 수(앞에서부터) */
+  function fail(p,ok,text){
+    var sent=p.posts.slice(0,ok||0);p.posts=p.posts.slice(ok||0);
     p.restore();
     toast(text);
-    if(p.o.onFail)p.o.onFail();
+    if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts});
   }
   function defer(form,o){
     o=o||{};
     if(pend)send(pend,'now');
     var row=o.row||form.closest('[data-swipe-l],[data-swipe-r]');
-    var p={action:form.action,data:new URLSearchParams(new FormData(form)),o:o,done:false,
+    var p={posts:o.posts||[{action:form.action,data:new URLSearchParams(new FormData(form))}],o:o,done:false,
            restore:row?fold(row,o):function(){}};
     pend=p;
     p.timer=setTimeout(function(){send(p,'timer');},T.undo);
-    toast(o.text||'',function(){
+    var text=o.text||'';
+    toast(text,function(){
       if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
       p.restore();if(o.onUndo)o.onUndo();
-    });
+    },text.indexOf('{s}')>=0?Date.now()+T.undo:0);
     p.el=toastEl;
     return p;
   }
@@ -254,7 +282,8 @@
      detail(뿌리, 행, c) — 쓰는 쪽이 행 안에서 무엇을 읽을지 알려 준다:
        c.title 제목 링크 · c.meta 메타 줄 · c.extra 「그 밖에」 등 덧줄 · c.acts 행에 보이는 동작(주·보조 — 안 보이는 것은 뺀다) ·
        c.menu ⋯ 메뉴 항목 · c.group 시트 안 이전·다음이 도는 묶음(카드) · c.key 행을 다시 찾는 속성(조각이 다시 끼워졌을 때) ·
-       c.primary 주 동작을 가리는 선택자(맨 아래 채운 단추로) · c.lines 나머지를 글 줄로(행 → 판 부품, web/rowpanel.js, 이슈 #2308).
+       c.primary 주 동작을 가리는 선택자(맨 아래 채운 단추로) · c.lines 나머지를 글 줄로(행 → 판 부품, web/rowpanel.js, 이슈 #2308) ·
+       c.full 이 선택자에 맞는 행은 시트를 92% 로 연다(결정 판, 이슈 #2349). 시트 안에 `[data-dirty]` 가 있으면 좌우 넘김을 멈춘다.
      탭 = 폰 판정에서 행의 단추·링크·폼·summary 가 아닌 곳을 누르고 8px 안에서 뗀다 → 시트(제목·메타·덧줄·동작).
      길게 누르기 = 누른 뒤 T.hold 동안 8px 를 안 넘는다 → 진동 + 같은 시트를 동작 먼저로. 8px 를 넘으면(밀기·스크롤) 취소.
      시트의 동작은 행 동작을 **복제한 것**이고 탭이라 바로 실행한다(밀기의 10초 지연은 없다) — 누르면 시트를 닫고 행의 원래
@@ -323,18 +352,19 @@
   }
   /* 시트 안 좌우 넘김 — 같은 묶음의 **보이는** 이전·다음 행(접힌 `hidden`·「더 보기」 안·접혀 나간 행은 건너뛴다). 끝이면 그대로 */
   function side(step){
+    if(document.querySelector('.sheet [data-dirty]'))return;   /* 판에서 고른 것을 바꿨다 — 넘기면 잃는다(이슈 #2349 판단 85) */
     var S=sheetApi();if(!cur||!S)return;
     var row=cur.row.isConnected?cur.row:refind();if(!row)return;
     var g=(cur.d.c.group&&row.closest(cur.d.c.group))||row.parentNode;
     var list=[].filter.call(g.querySelectorAll(cur.d.row),function(r){return shown(r)&&r.closest(cur.d.root);});
     var i=list.indexOf(row),n=i<0?null:list[i+step];
     if(!n)return;
-    S.swap(build(n,cur.d.c,cur.first));
+    S.swap(build(n,cur.d.c,cur.first),{full:!!(cur.d.c.full&&n.matches(cur.d.c.full))});
   }
   function openFor(row,d,first,pid){
     var S=sheetApi();if(!S)return false;
     cur={d:d,first:first,row:row,acts:[]};
-    return S.open(build(row,d.c,first),{onSide:side,hold:pid});
+    return S.open(build(row,d.c,first),{onSide:side,hold:pid,full:!!(d.c.full&&row.matches(d.c.full))});
   }
   function clearTp(){if(tp){clearTimeout(tp.timer);tp=null;}}
   document.addEventListener('pointerdown',function(e){
@@ -365,7 +395,7 @@
     var k=t.closest('.sheet [data-sd]');
     if(k&&cur){
       var hitc=t.closest('button,a,input[type=submit]');if(!hitc||!k.contains(hitc))return;
-      var S=sheetApi();if(S)S.close();
+      var S=sheetApi();if(S)S.close('act');   /* 동작 때문에 닫혔다 — 시트는 뒤로 가기 칸을 걷지 않는다(web/sheet.js) */
       var o=cur.acts[+k.getAttribute('data-sd')];
       /* 행 → 판 부품(c.lines, 이슈 #2308 리뷰 I1) — 조각이 다시 끼워져 원래가 떨어졌으면 같은 열쇠의 새 행에서 누르고, 새 행도
          없으면 복제 폼을 보내지 않는다(유예 없이 바로 나가는 길) */
@@ -513,6 +543,20 @@
     mo.observe(document.body,{childList:true,subtree:true});
     quit=setTimeout(function(){mo.disconnect();},15000);
   }
+
+  /* ── 밀어 가기(이슈 #2376) ─────────────────────────────────────────────────────────────────────────────
+     도는 이슈 행(「지금」 돌고 있음 · 「이슈」 진행 중)을 왼쪽으로 밀면 그 이슈 대화 탭, 오른쪽으로 밀면 정보 탭으로 간다. 서버가 행에
+     `data-swipe-go` 와 `data-swipe-l="talk" data-swipe-r="info"`, 갈 곳 `data-go-talk`·`data-go-info` 를 단다(flow_view.swipe_go_attrs).
+     띠 글·아이콘은 이 표 한 곳이라 두 화면이 같다. 방향은 탭 차례(정보 · 대화)와 같다 — 왼쪽 밀기가 오른쪽 탭을 끌어온다.
+     두 방향 표식이 있어 「지금」 서브탭 넘기기는 이 행에서 시작하지 않는다(아래 넘기기의 `[data-swipe-<dir>]` 검사). 떠나기 전에
+     기다리는 지연 동작을 보내고, bfcache 로 돌아오면 밀려 나간 행을 밀기 전 style 글로 돌린다. */
+  var GO={talk:{label:'대화',icon:'forum'},info:{label:'정보',icon:'article'}},gone=null;
+  bind('body','[data-swipe-go]',function(row,dir){
+    var name=row.getAttribute('data-swipe-'+dir),a=GO[name],href=a?row.getAttribute('data-go-'+name):'';
+    if(!href)return null;
+    return {label:a.label,icon:a.icon,cls:'open',run:function(r){gone=r;leave();location.assign(href);}};
+  });
+  window.addEventListener('pageshow',function(e){if(!e.persisted||!gone)return;var r=gone;gone=null;settle(r);});
 
   window.esqSwipe={T:T,PHONE:PHONE,phone:phone,still:still,dur:dur,buzz:buzz,EASE:EASE,EASE_IN:EASE_IN,bind:bind,
                    toast:toast,fold:fold,defer:defer,pending:function(){return !!pend;},detail:detail,hint:hint};

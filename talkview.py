@@ -24,6 +24,7 @@ import sessionctl
 import sessionwake
 import talkflow
 import talkhl
+import talklist
 import talkmedia
 import textlinks
 import timeline
@@ -1018,6 +1019,22 @@ def _views_html():
             f'{ui.icon(VIEWS[0][2])}</button>')
 
 
+TL_LABEL = "대화 목록"
+
+
+def _tl_html(iid):
+    """머리 아이콘 줄의 「대화 목록」 단추(이슈 #2348 판 1, 판단 78) — `nav.faces` 뒤·도구 보기 앞. 탭 줄이 아니라 아이콘 줄이다.
+    `data-iid` 는 펼침 판이 지금 이슈 행에 `aria-current="page"` 를 다는 기준이다. 열기·닫기·포커스는 `web/talklist.js` 몫."""
+    return (f'<button type="button" class="btn ghost tk-tl" data-iid="{iid}" title="{TL_LABEL}" aria-label="{TL_LABEL}" '
+            f'aria-haspopup="dialog" aria-expanded="false">{ui.icon("forum")}</button>')
+
+
+def _tl_panel():
+    """펼침 판 틀 — 대화 목록 부품(`talklist.panel`)을 그대로 담는다. 숨은 채로 서고 처음 조각은 열 때 받는다."""
+    return (f'<div class="tk-tlp" role="dialog" aria-label="{TL_LABEL}" hidden>'
+            f'{talklist.panel("", "", rid="tk-tl")}</div>')
+
+
 def _zoom_html():
     """흐름 글자 크기 손잡이(설계 7절, 결정 9) — 넓은 창은 머리 줄 [−][100%][+], 1024 미만 창과 폰은 백분율 단추 하나가 그 세
     칸을 머리 줄 아래 뜬 칸으로 연다. 둘 다 그리고 CSS 가 고른다. 지금 크기·기억·잠금은 `web/talkzoom.js` 몫이다(처음 글은
@@ -1173,11 +1190,14 @@ def _form_html(token, iid, recv, lock, who=""):
             + ui.hidden("token", token) + ui.hidden("sid", recv)
             + f'<span class="tk-whoslot">{who}</span>'
             + f'<textarea name="text" rows="1" maxlength="8000" aria-label="세션에 보낼 글" '
-              f'placeholder="{ui.esc(DOCK_PLACEHOLDER)}"{off}></textarea>'
+              f'placeholder="{ui.esc(DOCK_PLACEHOLDER)}"{off} data-wd-compose></textarea>'
               '<div class="sc-prev"></div><div class="btns end">'
               f'<label class="btn ghost"{dis}>{ui.icon("attach_file")} '
               f'<span class="sc-lab">파일</span><input type="file" name="img" multiple hidden{off}></label>'
-            + send + '</div><div class="sc-err meta" role="status"></div></form>')
+            + send + '</div><div class="sc-err meta" role="status"></div>'
+            # `r` 이 가는 칸 셋 가운데 하나(#2345 판단 24·25). 잠긴 칸(disabled)이면 CSS 가 안내 줄을 숨긴다.
+            # Ctrl Enter 는 sessionchat.js 가 받아 단축키를 꺼도 먹는다(own_send)
+            + ui.compose_hint("보내기", own_send=True) + '</form>')
 
 
 def render_page(token, iid, *, session="", agents, registry, ttyd):
@@ -1215,7 +1235,10 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
     title = str(issue.get("title") or "")
     faces = faces_nav(iid, rows, agents, current="talk")
     head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
-            f'{ui.esc(title)}</span>{faces}{_views_html()}{_theme_html()}{_zoom_html()}</header>')
+            f'{ui.esc(title)}</span>{faces}{"" if team else _tl_html(iid)}{_views_html()}{_theme_html()}{_zoom_html()}</header>')
+    # 대화 목록 펼침 판 — 개인 전용(팀 메뉴는 이 판에서 바뀌지 않는다). 뿌리(`#sessionchat.talk`)가 자리 기준이다
+    tl_panel = "" if team else _tl_panel()
+    tl_js = "" if team else f"<script>{ui.TALKLIST_JS}</script>"
     chip = (f'<div class="tk-chip">{ui.esc(SESSION_CHIP.format(sid8=session))} · '
             f'<a href="{ui.base()}/issues/{iid}/talk">{ALL_FLOW}</a></div>' if session else "")
     dock = ('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'
@@ -1236,8 +1259,8 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
             f'data-flow="{ui.base()}/issues/{iid}/talk/flow" data-session="{ui.esc(session)}" data-lock="{ui.esc(lock)}" '
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             'data-no-ptr>'
-            f'{_theme_boot()}{head}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
+            f'{_theme_boot()}{head}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
-            f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script></div>')
+            f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

@@ -11,6 +11,7 @@ tests/test_notify_net.py). 우회하면 그 알림은 알림함에 안 남고 �
   예외를 삼키고 계속 간다. 원장 때문에 알림이 끊기면 이 판은 개악이다.
 """
 import datetime
+import json
 import os
 import re
 import sys
@@ -278,21 +279,33 @@ def gate_of(kind, prio, hhmm, pref):
     return "quiet" if in_quiet(_hm(hhmm, 0), start, end) else ""
 
 
-def _store(conn, at, kind, title, body, url, prio, issue_id, dedup, gate, user_id=None):
+def _store(conn, at, kind, title, body, url, prio, issue_id, dedup, gate, user_id=None, refs=""):
     """원장 한 행. `user_id` 는 받는 사람이 정확히 한 명일 때의 그 사람(팀 모드) — 개인 모드는 늘 NULL 이고
-    칸 이름도 안 적는다(옛 SQL 그대로)."""
+    칸 이름도 안 적는다(옛 SQL 그대로). `refs` 는 해소 판정 근거의 JSON 글(`_refs_text`, 이슈 #2355)."""
     if user_id is None:
         cur = conn.execute(
             "INSERT INTO notification(at,kind,title,body,url,prio,issue_id,dedup,"
-            "gate) VALUES(?,?,?,?,?,?,?,?,?)",
-            (at, kind, title, body, url, prio, issue_id, dedup, gate))
+            "gate,refs) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (at, kind, title, body, url, prio, issue_id, dedup, gate, refs))
     else:
         cur = conn.execute(
             "INSERT INTO notification(at,kind,title,body,url,prio,issue_id,dedup,"
-            "gate,user_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (at, kind, title, body, url, prio, issue_id, dedup, gate, user_id))
+            "gate,user_id,refs) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (at, kind, title, body, url, prio, issue_id, dedup, gate, user_id, refs))
     conn.commit()
     return cur.lastrowid
+
+
+def _refs_text(refs):
+    """해소 판정 근거(이슈 #2355) → 원장 `refs` 칸 글. None·빈 dict 는 ''(근거 없음). JSON 으로 못 바꾸면 '' 로 접고
+    stderr 한 줄 — 근거를 못 실었을 뿐 알림은 나간다(근거 없음은 「판정 없음」이라 안전한 쪽이다)."""
+    if not refs:
+        return ""
+    try:
+        return json.dumps(refs, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError) as e:
+        print(f"[notify] 판정 근거를 못 적었다(알림은 나간다): {e}", file=sys.stderr)
+        return ""
 
 
 def _seen(conn, dedup, at, *, sent_only=False):
@@ -316,8 +329,10 @@ def _seen(conn, dedup, at, *, sent_only=False):
         cond = f"NOT (sent=0 AND gate='' AND send_error LIKE '%{SEND_FAILED}%')"
     else:
         cond = "(sent=1 OR gate<>'')"
+    # 거둔 행(`cleared_at`, 이슈 #2354)은 세지 않는다 — 해소돼 폰에서 치운 알림이다. 세면 30일 dedup(`blocked:<bg>`)이
+    # 같은 세션의 다음 막힘을 폰에 못 가게 막는다.
     return conn.execute(
-        "SELECT 1 FROM notification WHERE dedup=? AND at>=?"
+        "SELECT 1 FROM notification WHERE dedup=? AND at>=? AND cleared_at IS NULL"
         " AND " + cond + " LIMIT 1",
         (dedup, since)).fetchone() is not None
 
@@ -426,6 +441,59 @@ def sink(name):
     return _SINKS.get(name)
 
 
+# 거두기 함수 자리(이슈 #2354) — 발송처 이름 → clear(seq) -> bool. 해소된 알림을 폰 알림판에서 치운다
+# (`retract.sweep`). 발송처와 같은 플러그인이 같은 이름으로 넣는다(`plugin_registry.Reg.sink_clear`).
+_CLEARERS = {}
+
+
+def register_clearers(pairs):
+    """`(이름, clear)` 묶음을 `register_sinks` 와 같은 규칙으로 넣는다 — 전부 검사한 뒤 한꺼번에, 묶음 안 겹침이나
+    이미 있는 이름을 다른 함수로 넣으면 ValueError 이고 하나도 안 넣는다."""
+    pairs = list(pairs)
+    seen = set()
+    for name, fn in pairs:
+        if name in seen or (name in _CLEARERS and _CLEARERS[name] is not fn):
+            raise ValueError(f"거두기 함수 이름 겹침: {name}")
+        seen.add(name)
+    _CLEARERS.update(pairs)
+
+
+def clearer(name):
+    """그 발송처의 거두기 함수. 없으면 None — 거둘 길이 없는 발송처(discord)는 건너뛴다."""
+    return _CLEARERS.get(name)
+
+
+# 해소 판정 자리(이슈 #2355) — dedup 접두 → fn(row, now) -> bool. 판정 재료를 플러그인만 아는 알림(Claude 로그인
+# 만료·마감 임박)의 해소를 그 플러그인이 판정한다(`plugin_registry.Reg.notify_resolver`). `retract.resolved` 가 먼저 부른다.
+_RESOLVERS = {}
+
+
+def check_resolvers(pairs):
+    """`register_resolvers` 의 검사만 — 넣지 않는다. 묶음 안 겹침이나 이미 있는 접두를 다른 함수로 넣으면 ValueError.
+    플러그인 적재가 발송처를 넣기 전에 불러, 접두가 겹친 플러그인의 발송처가 남지 않게 한다."""
+    seen = set()
+    for prefix, fn in pairs:
+        if prefix in seen or (prefix in _RESOLVERS and _RESOLVERS[prefix] is not fn):
+            raise ValueError(f"해소 판정 접두 겹침: {prefix}")
+        seen.add(prefix)
+
+
+def register_resolvers(pairs):
+    """`(접두, fn)` 묶음을 `register_sinks` 와 같은 규칙으로 넣는다 — 전부 검사한 뒤 한꺼번에(`check_resolvers`),
+    걸리면 ValueError 이고 하나도 안 넣는다."""
+    pairs = list(pairs)
+    check_resolvers(pairs)
+    _RESOLVERS.update(pairs)
+
+
+def resolver_for(dedup):
+    """dedup 에 맞는 해소 판정 함수 — 맞는 접두가 여럿이면 가장 긴 것. 없거나 빈 dedup 이면 None."""
+    if not dedup:
+        return None
+    hits = [p for p in _RESOLVERS if dedup.startswith(p)]
+    return _RESOLVERS[max(hits, key=len)] if hits else None
+
+
 def enabled_sinks(env=None):
     raw = (env if env is not None else os.environ).get("WATCHDOG_NOTIFY_SINKS", config.NOTIFY_SINKS)
     return [n.strip() for n in raw.split(",") if n.strip()]
@@ -448,6 +516,17 @@ def _load_plugin_sinks():
         plugin_registry.load_sinks()
     except Exception as e:  # noqa: BLE001
         print(f"[notify] 플러그인 발송처 지연 등록 실패: {e}", file=sys.stderr)
+
+
+def preload_sinks():
+    """켠 발송처가 표에 없으면 **지금** 플러그인 발송처를 싣는다(이슈 #2378) — 지연 등록을 진입 때로 당긴다.
+
+    지연 등록은 첫 발송 때 플러그인 `plugin.py` 를 디스크에서 읽어 이미 실린 `plugin_registry.Reg` 에 넣는다. 그 사이에
+    배포가 파일을 덮으면 새 플러그인이 옛 `Reg` 를 만나 등록이 깨지고 그 프로세스는 끝까지 발송처를 잃는다(2026-12-04
+    머지 워커: 자기 배포 뒤 `'Reg' object has no attribute 'sink_clear'` → 「등록 안 된 발송처: ntfy」). 배포를 거칠 수
+    있는 프로세스(머지 워커)는 진입점에서 이걸 불러, 실린 모듈과 같은 판의 플러그인을 쥔 채 일한다."""
+    if any(n not in _SINKS for n in enabled_sinks()):
+        _load_plugin_sinks()
 
 
 # 발송 실패 사유가 note 에 실려 돌아오는 키(이슈 #1108). `_dispatch` 는 계약상 bool 만
@@ -531,7 +610,7 @@ def emit(kind, title, **kw):
 def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 dedup="", tags=None, actions=None, suppress="",
                 now=None, conn=None, dedup_sent_only=False, to=None, burst=True,
-                backoff=True):
+                backoff=True, refs=None):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
     발송은 `_dispatch` 가 켠 발송처 모두에 note(여섯 키)를 넘겨 한다. 발송처 고유
@@ -568,6 +647,9 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
       결정이 남았을 때만 건다(이슈 #1334). `backoff=False` 는 간격을 건너뛴다 — 확정 예고처럼 그 알림이 기한 직전의
       마지막 기회인 호출부만 쓴다.
 
+    `refs` 는 해소 판정 근거 dict(이슈 #2355) — 원장 `refs` 칸에 JSON 글로 적힌다(게이트에 막힌 행도). 해소된 알림
+    거두기(`retract.resolved`)가 읽는다. 발송 note 에는 안 실린다.
+
     `conn=` 을 넘길 땐 **열린 트랜잭션이 없어야 한다.** 적재가 그 연결에
     commit 을 치므로, 부르는 쪽이 쓰다 만 트랜잭션이 함께 커밋된다.
 
@@ -583,9 +665,10 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     if suppress and suppress not in SUPPRESS_REASONS:
         print(f"[notify] 모르는 억제 사유 {suppress!r} — 무시", file=sys.stderr)
         suppress = ""
+    refs = _refs_text(refs)
     if config.is_team():
         return _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions,
-                          suppress, conn, dedup_sent_only, to)
+                          suppress, conn, dedup_sent_only, to, refs)
     gate, nid, mode = "", None, ""
     try:
         own = conn is None
@@ -608,7 +691,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
             if not gate and backoff and _backoff(c, kind, title, prio, at, issue_id):
                 gate = "backoff"
             nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
-                         gate)
+                         gate, refs=refs)
         finally:
             if own:
                 c.close()
@@ -697,7 +780,7 @@ def held_for(conn, uid, word, since):
 
 
 def _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions, suppress,
-               conn, dedup_sent_only, to):
+               conn, dedup_sent_only, to, refs=""):
     """알림 한 건 = 원장 한 행(R22). 받는 사람마다 (거르기 → 웹훅 발송)을 하고 결과를 그 행에 접는다.
 
     - `gate`: 받는 사람 **모두** 거르면 첫 사람의 사유, 팀 전체 dedup 이면 `dedup`, 그 밖은 빈 값.
@@ -732,7 +815,7 @@ def _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions,
             err = NO_RECIPIENT if not uids else _fold_outcomes([], [], gated)
             if gate != "dedup":                  # 같은 사건의 행이 이미 있다 — 틱마다 한 행씩 쌓지 않는다
                 nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup, gate,
-                             user_id=uids[0] if len(uids) == 1 else None)
+                             user_id=uids[0] if len(uids) == 1 else None, refs=refs)
                 if err:
                     c.execute("UPDATE notification SET send_error=? WHERE id=?", (err, nid))
                     c.commit()
@@ -767,7 +850,12 @@ def _emit_team(at, kind, title, body, url, prio, issue_id, dedup, tags, actions,
 
 
 def _send_row(conn, nid, note):
-    """적재된 행 하나를 발송하고 결과를 그 행에 적는다 — 성공이면 sent=1, 실패면 첫 사유."""
+    """적재된 행 하나를 발송하고 결과를 그 행에 적는다 — 성공이면 sent=1, 실패면 첫 사유.
+
+    행 번호가 있으면 note 에 표지 `seq`(`n<행 id>`)를 싣는다(이슈 #2354) — ntfy 발송처가 `sequence_id` 로 옮겨,
+    해소된 뒤 거두기(`retract.sweep`)가 같은 값으로 그 알림을 가리킨다. 다른 발송처는 모르는 키를 무시한다."""
+    if nid is not None:
+        note["seq"] = f"n{nid}"
     ok = _dispatch(note)
     if ok:
         _mark_sent(conn, nid)
@@ -858,7 +946,7 @@ def sink_health(conn, now=None):
 
     조건은 둘이다(결정 1103.11). ① 동작할 발송처가 0(`why="no_sink"`) ② 최근 24시간에
     게이트를 지났는데 못 보낸 행(`sent=0 AND gate=''`)이 1건 이상(`why="send_failed"`,
-    `first` 는 가장 최근 행의 사유). **게이트에 막힌 행(조용시간·dedup·superseded·음소거)도
+    `first` 는 가장 최근 행의 사유) — 혼자 모드는 마지막 발송 성공 **뒤**의 행만 센다(이슈 #2378, 회복한 일시 실패). **게이트에 막힌 행(조용시간·dedup·superseded·음소거)도
     sent=0 이라** `gate=''` 를 빼면 사용자 화면에 늘 띠가 선다(#1108 Task 0 실측: 하루 73건).
 
     모든 화면 렌더마다 부르므로 질의는 `idx_noti_at` 를 탄다(24시간 창만 읽는다). 사유는 센 수가 0 이
@@ -871,16 +959,29 @@ def sink_health(conn, now=None):
         at = now or _now()
         since = (datetime.datetime.fromisoformat(at)
                  - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
-        cond = "FROM notification WHERE at>=? AND sent=0 AND gate=''"
+        cond, args = "FROM notification WHERE at>=? AND sent=0 AND gate=''", (since,)
         if config.is_team():
             # 팀 모드: 웹훅이 없거나 조용한 시간이라 안 간 것은 사람의 사정이지 고장이 아니다 — 실제로 보내다 못 보낸
             # 묶음(`발송 실패`)이 있는 행만 센다(`_fold_outcomes`).
             cond += f" AND send_error LIKE '%{SEND_FAILED}%'"
-        n = conn.execute(f"SELECT COUNT(*) {cond}", (since,)).fetchone()[0]
+        n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
         if not n:
             return None
+        if not config.is_team():
+            # 회복한 실패는 세지 않는다(이슈 #2378) — 그 뒤에 한 건이라도 나갔으면 발송 길은 산 것이다. 이 띠는 「지금
+            # 알림이 안 나간다」를 알리는 자리라, 일시 실패 한 건(배포 중 판 엇갈림)이 하루 내내 화면 머리에 서면 안 된다.
+            # 못 나간 그 행은 알림함·`/notifications` 원장에 남는다. 팀 모드는 사람마다 발송처라 한 사람의 성공이 다른
+            # 사람의 회복이 아니다 — 거기는 그대로 센다. 실패가 있을 때만 묻는다 — 정상 화면은 질의 하나 그대로다.
+            ok_row = conn.execute("SELECT at, id FROM notification WHERE at>=? AND sent=1 "
+                                  "ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
+            if ok_row:
+                cond += " AND (at>? OR (at=? AND id>?))"
+                args += (ok_row[0], ok_row[0], ok_row[1])
+                n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
+                if not n:
+                    return None
         # 「가장 최근」은 시각 순이다 — `ORDER BY id` 면 플래너가 rowid 를 거꾸로 훑어 창 밖까지 읽는다.
-        r = conn.execute(f"SELECT send_error {cond} ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
+        r = conn.execute(f"SELECT send_error {cond} ORDER BY at DESC, id DESC LIMIT 1", args).fetchone()
         return {"why": "send_failed", "count": int(n), "first": (r and r[0]) or NO_REASON}
     except Exception as e:  # noqa: BLE001 — 띠 하나 때문에 화면이 죽으면 안 된다
         print(f"[notify] 발송 상태를 못 쟀다(띠 생략): {e}", file=sys.stderr)

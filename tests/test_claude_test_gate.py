@@ -970,7 +970,7 @@ def test_rerun_uses_the_same_cwd_and_env_without_xdist(gate, monkeypatch):
     ok, summary, failed, flaky = gate._pytest_lane(gate.WD, "tests/", "-n", "auto", env=env)
     assert ok and flaky == [("tests/t.py::a", "boom")] and failed == [], "실패 절이 없으면 단문 요약 이유로 물러난다"
     (_a1, c1, e1), (a2, c2, e2) = calls
-    assert c1 == c2 == gate.WD and e1 is e2 is env
+    assert c1 == c2 == gate.WD and e1 == e2 == {**env, "WATCHDOG_GATE_RUN": "1"}  # 게이트 표지(fullslots 면제)
     assert a2[3:4] == ["tests/t.py::a"] and "-n" not in a2 and "tests/" not in a2
     assert "-rfE" in a2 and "--color=no" in a2
 
