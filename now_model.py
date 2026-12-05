@@ -204,24 +204,40 @@ def problems(conn, snap, *, now_ts=None):
 def side(conn, snap, *, now_ts=None):
     """오른쪽 단 재료 — `decisions`(밀어 두지 않은 열린 결정 합)·`merges`(대기+승인+도는 요청)·`push`(등록 저장소 대기 커밋 합, 하나라도
     모르면 None)·`push_err`(첫 오류)·`problems`([(글, 갈 곳)], 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯).
-    머지·push 행 제목 재료(#2349 판단 75): `approvals`(승인 대기 요청 수)·`fails`(머지 실패가 걸린 이슈 수 —
-    `next_action.merge_fail_issues`)·`last_merge`(가장 늦은 머지 시각, 없으면 "").
+    「머지·내보내기」 저장소 행(#2415)은 `repos`·`repo_titles`(`repo_rows`)를 읽는다. 옛 머지·push 한 행 제목 재료(승인 대기
+    수·머지 실패 이슈 수·마지막 머지 시각, #2349 판단 75)는 그 행이 저장소 행으로 바뀌어 걷었다(#2415 리뷰 반영).
     스냅숏 줄은 현황 제공자(`infra`)가 있을 때만 — 제공자 없는 설치엔 스냅숏이 없는 것이 정상이다."""
     decisions = tracker.pending_decision_total(conn)   # 밀어 둔 결정은 뺀다(이슈 #1936)
     merges = sum(len(tracker.merge_reqs(conn, st)) for st in ("waiting", "approved", "running"))
     push, push_err = 0, ""
+    # 지금 쪽은 `push` 를 그리지 않지만 이 엿보기가 백그라운드 `git fetch` 를 건다 — `codestage_facts` 가 읽는 로컬
+    # `origin/<base>` 를 새로 두는 것이 이 부름이라 걷지 않는다(#2415 판단 15).
     for k in merge_queue.push_repos():
         n, err = merge_queue.push_pending_peek(k)
         if err and not push_err:
             push_err = err
         push = None if (push is None or n is None) else push + n
     problems_ = problems(conn, snap, now_ts=now_ts)
-    import next_action      # 지연 import — next_action 이 이 모듈을 import 한다(순환)
-    approvals = len(tracker.merge_reqs(conn, "waiting"))
-    fails = next_action.merge_fail_issues(conn, dt.datetime.now())
-    last_merge = tracker.merge_last_merged_at(conn)
+    repos, repo_titles = repo_rows(conn)
     return {"decisions": decisions, "merges": merges, "push": push, "push_err": push_err, "problems": problems_,
-            "mrows": merge_rows(conn), "approvals": approvals, "fails": fails, "last_merge": last_merge}
+            "mrows": merge_rows(conn), "repos": repos, "repo_titles": repo_titles}
+
+
+def repo_rows(conn, now=None):
+    """「머지·내보내기」 저장소 행 재료(이슈 #2415 Task 6, R15) — (`codestage_facts.repo_rows` 의 `RepoStage` 목록, 끝 단계 전
+    머지가 걸린 이슈의 `{id: 제목}`). 못 읽으면 (그 예외, {}) — 그리는 쪽이 「머지·내보내기를 못 읽었다」 줄로 접는다. git 은
+    `codestage_facts` 가 `deploymark` 기억으로만 친다(fetch 없음)."""
+    import codestage_facts  # 지연 import — 쪽을 그릴 때만 싣는다
+    try:
+        repos = codestage_facts.repo_rows(conn, now or dt.datetime.now())
+    except Exception as e:  # noqa: BLE001 — 저장소 행이 지금 쪽을 죽이면 안 된다
+        return e, {}
+    ids = {int(x["iid"]) for rs in repos for x in rs.get("notyet") or ()}
+    try:
+        titles = {i: m["title"] for i, m in tracker.issue_meta_map(conn, ids).items()} if ids else {}
+    except Exception:       # noqa: BLE001 — 제목은 덧정보다(없으면 번호만)
+        titles = {}
+    return repos, titles
 
 
 def merge_rows(conn, now=None):

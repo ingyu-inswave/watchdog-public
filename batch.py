@@ -625,6 +625,30 @@ def next_run(job, scheds, now):
     return min(cands) if cands else "-"
 
 
+def job_by_key(conn, key):
+    """잡 표 `key` 칸으로 잡 한 행 — 없으면 None. `tracker.batch_job_by_key` 는 `catalog_key` 로 찾아
+    저장소 작업 행(catalog_key 빈 값, 이슈 #1155)을 못 찾는다. 플러그인이 잡 표 이름을 모른 채 잡 id 를 얻는
+    자리이기도 하다(`tests/test_batch_eff_net.py` 의 표 주인 그물)."""
+    if not key:
+        return None
+    return next((j for j in tracker.batch_jobs(conn) if j.get("key") == key), None)
+
+
+def next_run_at(conn, job_key, now):
+    """그 잡의 다음 회차 시각(`datetime`, 로컬 naive) — 잡 행이 없거나 꺼졌거나 켜진 스케줄이 없으면 None
+    (이슈 #2415 — 끝남 뒤 단계 꼬리의 「월 07:00 push 예정」). 셈은 `next_run` 그대로라 **공휴일을 보지 않는다**
+    (실행기 `is_due` 도 안 본다 — 공휴일 push 를 접는 것은 그 세션의 발사문이다). 읽기만 한다."""
+    job = job_by_key(conn, job_key)
+    if job is None or not job.get("enabled", 1):
+        return None
+    scheds = [s for s in tracker.batch_schedules(conn, job["id"]) if s.get("enabled", 1)]
+    text = next_run(job, scheds, now) if scheds else "-"
+    try:
+        return _dt.datetime.strptime(text, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+
+
 def job_briefs(keys, conn=None):
     """보관 정책 대장(이슈 #2325)이 정리 잡의 상태를 읽는 자리 — **읽기만 한다**.
 

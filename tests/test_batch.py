@@ -7,6 +7,7 @@
 짓는다 — 이 파일은 그 전까지 **순수 판정 함수·CATALOG·안 바뀌는 라우트**
 (토글·경로 파서·토큰 게이트)만 잰다.
 """
+import datetime as _dt
 import subprocess
 
 import batch
@@ -1328,3 +1329,57 @@ def test_batch_page_carries_session_result_note(tmp_path, monkeypatch):
     html = batch.render_page("t", now=THU)
     assert f'<p class="meta">{batch.SESSION_RESULT_NOTE}</p>' in html
     assert "발사함" in html
+
+# ── next_run_at — 다음 회차 시각(이슈 #2415 Task 3) ─────────────────────────
+
+SAT_NIGHT = _dt.datetime(2026, 12, 5, 21, 18)      # 토요일 21:18
+
+
+def _push_job(conn, key="fake-push", catalog_key="fake-push", repo_key=""):
+    jid = tracker.batch_job_create(conn, key, catalog_key, "push", repo_key=repo_key)
+    for at in ("06:20", "11:20", "17:20"):
+        tracker.batch_sched_add(conn, jid, "0,1,2,3,4", at)
+    return jid
+
+
+def test_next_run_at_returns_datetime():
+    conn = tracker.connect()
+    try:
+        _push_job(conn)
+        assert batch.next_run_at(conn, "fake-push", SAT_NIGHT) == _dt.datetime(2026, 12, 7, 6, 20)
+        # 평일 낮이면 그날 다음 회차
+        assert batch.next_run_at(conn, "fake-push", _dt.datetime(2026, 12, 7, 9, 0)) \
+            == _dt.datetime(2026, 12, 7, 11, 20)
+    finally:
+        conn.close()
+
+
+def test_next_run_at_none_cases():
+    """잡 행 없음 · 잡 꺼짐 · 켜진 스케줄 없음 — 셋 다 None(꼬리가 「None 예정」을 안 쓰게)."""
+    conn = tracker.connect()
+    try:
+        assert batch.next_run_at(conn, "no-such-job", SAT_NIGHT) is None
+        jid = _push_job(conn)
+        tracker.batch_set_enabled(conn, jid, False)
+        assert batch.next_run_at(conn, "fake-push", SAT_NIGHT) is None
+        tracker.batch_set_enabled(conn, jid, True)
+        conn.execute("UPDATE batch_schedule SET enabled=0 WHERE job_id=?", (jid,))
+        conn.commit()
+        assert batch.next_run_at(conn, "fake-push", SAT_NIGHT) is None
+        # 스케줄이 하나도 없는 잡
+        tracker.batch_job_create(conn, "bare", "bare", "빈 잡")
+        assert batch.next_run_at(conn, "bare", SAT_NIGHT) is None
+    finally:
+        conn.close()
+
+
+def test_next_run_at_finds_repo_job_by_key():
+    """저장소 작업 행은 catalog_key 가 빈 값이다 — 잡 표 `key` 칸으로 찾는다."""
+    conn = tracker.connect()
+    try:
+        _push_job(conn, key="repo.rk.prewarm", catalog_key="", repo_key="rk")
+        assert batch.next_run_at(conn, "repo.rk.prewarm", SAT_NIGHT) == _dt.datetime(2026, 12, 7, 6, 20)
+        assert batch.job_by_key(conn, "repo.rk.prewarm")["repo_key"] == "rk"
+        assert batch.job_by_key(conn, "") is None
+    finally:
+        conn.close()

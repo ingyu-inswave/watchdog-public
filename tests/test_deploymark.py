@@ -159,3 +159,95 @@ def test_failure_is_not_memoized(repo, monkeypatch):
     monkeypatch.setattr(deploymark, "_git", flaky)
     assert deploymark.deployed_split(str(r), c2, [c1, c3]) is None
     assert deploymark.deployed_split(str(r), c2, [c1, c3]) == ({c1}, {c3})
+
+
+# ── 끝남 뒤 단계(#2415)가 쓰는 공개 도우미 셋 — ref_sha · pending · reflog ──
+
+def test_ref_sha_full_and_missing(repo):
+    r, (_c1, _c2, c3) = repo
+    assert deploymark.ref_sha(str(r), "main") == c3
+    assert len(deploymark.ref_sha(str(r), "main")) == 40
+    assert deploymark.ref_sha(str(r), "origin/nope") == ""
+    assert deploymark.ref_sha("", "main") == ""
+    assert deploymark.ref_sha(str(r / "none"), "main") == ""
+
+
+def test_pending_marker(tmp_path):
+    assert deploymark.pending(str(tmp_path)) is False
+    (tmp_path / "DEPLOYED_FROM.pending").write_text("")
+    assert deploymark.pending(str(tmp_path)) is True
+    assert deploymark.pending("") is False
+
+
+def test_pending_follows_config_deploy_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DEPLOY_DIR", str(tmp_path))
+    assert deploymark.pending() is False
+    (tmp_path / "DEPLOYED_FROM.pending").write_text("")
+    assert deploymark.pending() is True
+
+
+def test_reflog_parsed_in_time_order(repo):
+    r, (c1, c2, _c3) = repo
+    _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c1)
+    _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c2)
+    got = deploymark.reflog(str(r), "origin/main")
+    assert [sha for _at, sha in got] == [c1, c2]
+    for at, sha in got:
+        assert len(sha) == 40
+        assert len(at) == 19 and at[10] == "T"            # 로컬 naive `YYYY-MM-DDTHH:MM:SS`
+    assert got[0][0] <= got[1][0]
+    assert deploymark.reflog(str(r), "origin/nope") == []
+
+
+def test_reflog_failure_not_memoized(repo, monkeypatch):
+    r, (c1, c2, _c3) = repo
+    _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c1)
+    real = deploymark._git
+    calls = []
+    fail = {"left": 1}
+
+    def flaky(*a, **kw):
+        calls.append(a[1])
+        if a[1] == "reflog" and fail["left"]:
+            fail["left"] -= 1
+            raise subprocess.TimeoutExpired("git", deploymark.GIT_TIMEOUT_S)
+        return real(*a, **kw)
+    monkeypatch.setattr(deploymark, "_git", flaky)
+    assert deploymark.reflog(str(r), "origin/main") == []        # 한때의 실패 — 기억하지 않는다
+    first = deploymark.reflog(str(r), "origin/main")
+    assert [s for _a, s in first] == [c1]
+    n = calls.count("reflog")
+    assert deploymark.reflog(str(r), "origin/main") == first     # 같은 ref sha — 다시 안 띄운다
+    assert calls.count("reflog") == n
+    _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c2)
+    assert [s for _a, s in deploymark.reflog(str(r), "origin/main")] == [c1, c2]   # ref 가 움직이면 다시 잰다
+    assert calls.count("reflog") == n + 1
+
+
+def test_reflog_with_head_given_skips_rev_parse(repo, monkeypatch):
+    """리뷰 반영 3(c) — 부르는 쪽이 이미 잰 ref sha 를 넘기면 `reflog` 가 rev-parse 를 다시 띄우지 않는다."""
+    r, (c1, _c2, _c3) = repo
+    _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c1)
+    real = deploymark._git
+    calls = []
+
+    def spy(*a, **kw):
+        calls.append(a[1])
+        return real(*a, **kw)
+    monkeypatch.setattr(deploymark, "_git", spy)
+    got = deploymark.reflog(str(r), "origin/main", head=c1)
+    assert [s for _a, s in got] == [c1]
+    assert calls == ["reflog"]
+
+
+def test_memo_evicts_oldest_not_everything(monkeypatch):
+    """리뷰 반영 3(b) — 기억이 가득 차면 가장 오래 안 쓴 열쇠부터 내보낸다. 통째로 비우면 다음 갱신이 git 수백 번을 다시 친다."""
+    monkeypatch.setattr(deploymark, "_MEMO_MAX", 3)
+    for k in ("a", "b", "c"):
+        deploymark._remember(k, k.upper())
+    assert deploymark._recall("a") == "A"                 # a 를 썼다 — 이제 b 가 가장 오래 안 쓴 열쇠
+    deploymark._remember("d", "D")
+    assert set(deploymark._MEMO) == {"a", "c", "d"}
+    assert deploymark._recall("b") is None
+    deploymark._remember("e", "E")
+    assert set(deploymark._MEMO) == {"a", "d", "e"}

@@ -86,23 +86,18 @@ def test_halted_repo_is_a_problem(monkeypatch):
     assert now_model.side(tracker.connect(), None)["problems"][0] == ("머지 큐 정지 — EdgeSquare", "/merge")
 
 
-def test_side_approvals_fails_and_last_merge(monkeypatch):
-    """#2349 Task 3 — 머지·push 행 제목 재료(판단 75): 승인 대기 수·머지 실패 이슈 수·마지막 머지 시각."""
-    import next_action
-    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
-    c = tracker.connect(); iid = tracker.create(c, "머지", size="S")
-    repo = next(iter(FAKE_MERGE_REPOS))
-    for st, br, up in (("waiting", "b-w", "2026-12-04T09:00:00"), ("merged", "b-m1", "2026-12-04T08:00:00"),
-                       ("merged", "b-m2", "2026-12-04T10:30:00"), ("failed", "b-f", "2026-12-04T07:00:00")):
-        rid = tracker.merge_req_create(c, iid, br, "초록") or tracker.merge_req_create(c, iid, br, "초록", repo=repo)
-        c.execute("UPDATE merge_request SET state=?, updated=? WHERE id=?", (st, up, rid))
-    c.commit()
-    s = now_model.side(c, None)
-    assert s["approvals"] == 1 and s["last_merge"] == "2026-12-04T10:30:00"
-    assert s["fails"] == 1 == next_action.merge_fail_issues(c, __import__("datetime").datetime.now())
+def test_side_drops_old_merge_title_fields_but_keeps_push_peek(monkeypatch):
+    """#2415 리뷰 반영 5 — 옛 머지·push 한 행 제목 재료(승인 대기 수·머지 실패 이슈 수·마지막 머지 시각)는 아무도 안 읽어
+    걷었다. push 엿보기는 남는다 — 그 부름이 `codestage_facts` 가 읽는 로컬 `origin/<base>` 의 백그라운드 fetch 를 건다."""
+    peeked = []
+    monkeypatch.setattr(merge_queue, "push_repos", lambda: ["a"])
+    monkeypatch.setattr(merge_queue, "push_pending_peek", lambda k: peeked.append(k) or (0, ""))
+    s = now_model.side(tracker.connect(), None)
+    assert not {"approvals", "fails", "last_merge"} & set(s)
+    assert peeked == ["a"]
 
 
-def test_last_merge_is_one_max_query(monkeypatch):
+def test_last_merge_is_one_max_query():
     """리뷰 Minor — 마지막 머지 시각은 머지됨 요청 전부를 dict 로 읽지 않고 `MAX` 한 번으로 잰다(값 뜻은 같다 — 빈 `updated` 는
     "" 로 세고, 머지됨이 없으면 "")."""
     c = tracker.connect(); iid = tracker.create(c, "머지", size="S")
@@ -113,13 +108,33 @@ def test_last_merge_is_one_max_query(monkeypatch):
         c.execute("UPDATE merge_request SET state=?, updated=? WHERE id=?", (st, up, rid))
     c.commit()
     assert tracker.merge_last_merged_at(c) == "2026-12-04T08:00:00"
-    real = tracker.merge_reqs
-    monkeypatch.setattr(tracker, "merge_reqs", lambda conn, state=None: (_ for _ in ()).throw(AssertionError(state))
-                        if state == "merged" else real(conn, state))
-    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
-    assert now_model.side(c, None)["last_merge"] == "2026-12-04T08:00:00"
 
 
-def test_side_empty_db_new_fields():
+def test_side_carries_repo_rows(monkeypatch):
+    """#2415 Task 6 — 「머지·내보내기」 저장소 행 재료 `repos`(`codestage_facts.repo_rows`)와 끝 단계 전 이슈 제목
+    `repo_titles`."""
+    import codestage_facts
+    c = tracker.connect()
+    iid = tracker.create(c, "배치 이슈", size="S")
+    rs = {"key": "edge", "label": "EdgeSquare", "k": "wait", "word": "배치 게이트 대기 1건", "det": "",
+          "notyet": [{"iid": iid, "rid": 1}], "fails": [], "top": None, "run": [], "steps": ()}
+    seen = {}
+
+    def fake(conn, now):
+        seen["now"] = now
+        return [rs]
+
+    monkeypatch.setattr(codestage_facts, "repo_rows", fake)
+    s = now_model.side(c, None)
+    assert s["repos"] == [rs] and s["repo_titles"] == {iid: "배치 이슈"} and seen["now"] is not None
+
+
+def test_side_repo_rows_failure_is_value(monkeypatch):
+    import codestage_facts
+
+    def boom(conn, now):
+        raise RuntimeError("git 터짐")
+
+    monkeypatch.setattr(codestage_facts, "repo_rows", boom)
     s = now_model.side(tracker.connect(), None)
-    assert (s["approvals"], s["fails"], s["last_merge"]) == (0, 0, "")
+    assert isinstance(s["repos"], RuntimeError) and s["repo_titles"] == {} and s["decisions"] == 0

@@ -174,3 +174,134 @@ def test_new_class_names_do_not_collide():
     # 셸 CSS 안에서도 wf- 규칙은 이 절 하나에만 산다
     first = CSS.index(".wf-mark{")
     assert not re.search(r"\.wf-", CSS[:first])
+
+
+# ── 끝남 뒤 단계(이슈 #2415 Task 7) — 고리 가운데 표식(R25)·최근 끝남 꼬리(판단 22·R17)·시트 판(pC2) ──
+
+def _code(k, word="낱말", det="근거", items=(), none=False):
+    return {"k": k, "word": word, "det": det, "items": list(items), "worst": None, "none": none}
+
+
+def _ctr(h):
+    m = re.search(r'<g class="wf-ctr wf-s-([a-z]+)">(.*?)</g>', h)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _merged_done():
+    return dict(_row("done", reqs=[_req(5, "merged")], done_at="2026-10-14T12:00:00"))
+
+
+def test_ring_center_follows_code_r25():
+    base = _merged_done()
+    want = {"ok": ("ok", fv.CENTER_D["ok"], "쓸 수 있음"), "wait": ("t", "M10 8.1V10.1L11.4 11.1", "기다림"),
+            "fail": ("f", fv.CENTER_D["f"], "실패"), "me": ("w", fv.CENTER_D["w"], "내 차례")}
+    for k, (cls, d, word) in want.items():
+        g = _ctr(fv.ring(dict(base, code=_code(k, "쓸 수 있음" if k == "ok" else "낱말"))))
+        assert g and g[0] == cls, k
+        assert f'<path d="{d}"/>' in g[1] and f"<title>{word}</title>" in g[1], k
+    run = _ctr(fv.ring(dict(base, code=_code("run"))))
+    assert run == ("r", '<circle cx="10" cy="10" r="3.2"/><title>도는 중</title>')      # 경로 없는 채운 점
+    assert "wf-ctr" not in fv.ring(dict(base, code=_code("none")))
+    # code 없는 행은 지금 그대로 — 재지 못한 머지 행이 「쓸 수 있음」이라 말하지 않는다(판단 16)
+    assert _ctr(fv.ring(base))[0] == "ok" and "<title>머지됨</title>" in fv.ring(base)
+
+
+def test_ok_center_uses_stage_word_r25():
+    """리뷰 반영 7 — 코드 변경 없음(k=ok)도 체크 표식이지만 「쓸 수 있음」이라 말하지 않는다 — 단계 자신의 낱말."""
+    base = _merged_done()
+    nochange = dict(base, code=_code("ok", "코드 변경 없음", ""))
+    g = _ctr(fv.ring(nochange))
+    assert g[0] == "ok" and "<title>코드 변경 없음</title>" in g[1] and "쓸 수 있음" not in fv.ring(nochange)
+    assert fv.label(nochange).endswith("코드 변경 없음")
+    assert "<title>쓸 수 있음</title>" in fv.ring(dict(base, code=_code("ok", "쓸 수 있음")))
+    assert "<b>" not in fv.ring(dict(base, code=_code("ok", "<b>")))
+
+
+def test_merged_check_narrowed_to_usable():
+    merged = _merged_done()
+    assert merged["center"] == "ok"
+    h = fv.ring(dict(merged, code=_code("wait", "배포 전")))
+    assert _ctr(h)[0] == "t" and fv.CENTER_D["ok"] not in h
+    assert fv.label(dict(merged, code=_code("wait"))).endswith("기다림")
+
+
+def test_center_colors_in_css():
+    assert "var(--muted)" in css_rule(CSS, ".wf-s-t")
+    assert "var(--accent)" in css_rule(CSS, ".wf-s-c,.wf-s-g,.wf-s-r")
+
+
+def test_done_tail_word_r17():
+    closed = _merged_done()
+    assert closed["layer"] == "closed" and closed["status"] == "닫힘 · 3시간 전"
+    closed["code"] = _code("wait", "배포 전", "관제소 배포 21:00 예정")
+    assert fv.tail(closed) == '<span class="nw-k st-mute">배포 전</span> · 관제소 배포 21:00 예정 · 닫힘 3시간 전'
+    rnd = dict(closed, layer="round", status="회차 끝 · 2시간 전 · 세션 글", code=_code("me", "머지 요청 전", ""))
+    assert fv.tail(rnd) == '<span class="nw-k st-warn">머지 요청 전</span> · 회차 끝 2시간 전 · 세션 글'
+    esc = dict(closed, code=_code("ok", "쓸 수 있음", "<b>"))
+    assert "<b>" not in fv.tail(esc) and ui.esc("<b>") in fv.tail(esc)
+    # 다른 구획 행은 code 가 있어도 꼬리 그대로
+    other = _row(reqs=[_req(5, "merged")])
+    assert other["bucket"] != "done" and fv.tail(dict(other, code=_code("wait"))) == fv.tail(other)
+
+
+def _sheet_lines(h):
+    acts = re.search(r'<div class="rp-acts" hidden>(.*?)</div>(?:<div class="rp-info"|$)', h, re.S).group(1)
+    return [n.strip() for n in re.findall(r'<span class="msr"[^>]*>[a-z_]+</span> ([^<]+)</(?:a|button)>', acts)]
+
+
+def test_sheet_has_code_panel_first(monkeypatch):
+    import decision_panel
+    r = _merged_done()
+    item = {"repo": "watchdog", "label": "관제소", "rid": 5, "iid": 1, "k": "fail", "word": "배포 실패", "fix": "deploy",
+            "done": 1, "n": 3, "end": "배포 확인", "steps": [("ok", "머지 게이트", "", ""), ("fail", "배포", "", "")]}
+    r["code"] = _code("fail", "배포 실패", "관제소", items=[item])
+    r["code_meta"] = {"state": "done", "end_kind": "완료", "done_at": "2026-10-14T12:00:00"}
+    lp, sheet = fv._sheet(r, token="T", now=NOW)
+    assert lp == " data-lp"
+    info = sheet[sheet.index('<div class="rp-info" hidden>'):]
+    assert '<p class="cd-sub">코드: 배포 실패 · 이슈: 12:00 닫힘(완료)</p>' in info and 'class="cd-pipe"' in info
+    names = _sheet_lines(sheet)
+    assert names[:2] == ["배포 기록 — 마지막 줄", "머지 큐 관제소 줄 — 손 배포 명령과 다시 배포"]
+    assert names[-2:] == [fv.SHEET_TALK, fv.SHEET_OPEN] and len(names) == 5     # 다음 걸음 둘 · 행 동작 · 대화 · 열기
+    # 결정 판이 있는 행은 결정 판이 이긴다 — 코드 판 없음
+    monkeypatch.setattr(decision_panel, "go", lambda iid, rows: "<b>GO</b>")
+    monkeypatch.setattr(fv, "_board", lambda token, d: "<p>판</p>")
+    _lp, sheet2 = fv._sheet(dict(r, board={"issue": {"id": 1}, "rows": []}), token="T", now=NOW)
+    assert "cd-sub" not in sheet2 and "<p>판</p>" in sheet2 and "배포 기록" not in sheet2
+    # 다른 구획 행은 code 가 있어도 시트 그대로
+    other = dict(_row(reqs=[_req(5, "merged")]), code=_code("wait"))
+    assert "rp-info" not in fv._sheet(other, token="T", now=NOW)[1]
+
+
+def test_row_html_carries_now_to_sheet():
+    r = _merged_done()
+    r["code"] = _code("ok", "쓸 수 있음", "")
+    r["code_meta"] = {"state": "done", "end_kind": "", "done_at": "2026-10-13T12:00:00"}
+    h = fv.row_html(r, token="T", now=NOW)
+    assert "이슈: 화 12:00 닫힘" in h                                  # 어제 → 요일 글(판단 28)
+
+
+def test_build_attaches_code_to_done_and_merged_rows(monkeypatch):
+    import codestage_facts
+    rows = [dict(_merged_done(), key="a"), dict(_row(reqs=[_req(6, "merged")]), key="b"), dict(_row(), key="c")]
+    rows[1]["center"], rows[2]["center"] = "ok", ""
+    seen = []
+
+    def fake(conn, rs, now):
+        seen.extend(r["key"] for r in rs)
+        for r in rs:
+            r["code"] = _code("ok")
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (rows, [], ""))
+    monkeypatch.setattr(fv, "_attach_boards", lambda conn, rs: rs)
+    monkeypatch.setattr(codestage_facts, "for_rows", fake)
+    got, _n, _s = fv._build(NOW)
+    assert seen == ["a", "b"] and "code" not in got[2]
+
+    def boom(conn, rs, now):
+        rs[0]["code"] = _code("ok")
+        raise RuntimeError("git")
+    for r in rows:
+        r.pop("code", None)
+    monkeypatch.setattr(codestage_facts, "for_rows", boom)
+    got, _n, _s = fv._build(NOW)                    # 단계 셈이 터져도 목록은 지금 꼴로 선다
+    assert all("code" not in r for r in got)

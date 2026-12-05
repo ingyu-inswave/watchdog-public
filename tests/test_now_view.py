@@ -1,5 +1,8 @@
 """첫 화면 「지금」 그림(이슈 #1214, 판 1 Task 4) — 카드 셋, 멈춤 행 동작, 「끝나면 →」 사슬 줄, 결정·머지 한 줄과
 경고, 쪽 골격, 경로 접두(Review Focus 5)."""
+import datetime as _dt
+
+import codestage
 import config
 import now_view
 import sessionlist
@@ -55,40 +58,131 @@ def test_chain_empty():
 
 def _side(**kw):
     base = {"merges": 0, "push": 0, "push_err": "", "mrows": {"rows": [], "more": 0}, "fails": 0, "approvals": 0,
-            "last_merge": "", "problems": []}
+            "last_merge": "", "problems": [], "repos": []}
     base.update(kw)
     return base
 
 
-def test_merge_row_titles(monkeypatch):
-    """머지·push 절(#2349 Task 8, 판단 9·75) — 행 하나 + 머지 요청 줄 자리. 경고 줄은 손댈 것 경고 갈래로 옮겼다."""
+# ── 머지·내보내기 저장소 행(이슈 #2415 Task 6, 판단 17·19·R15) — RepoStage 는 `codestage.repo_stage` 로 짓는다 ──
+
+_NOW = _dt.datetime(2026, 12, 5, 21, 18)
+_HEAD = '<h2>머지·내보내기 <span class="nw-cnt">저장소마다 끝 단계까지</span></h2>'
+_LBL = {"watchdog": "관제소", "edge": "EdgeSquare", "claude": "claude-home"}
+_STEPS = {"watchdog": ("머지 게이트", "배포", "배포 확인"), "edge": ("머지 게이트", "배치 게이트", "push"),
+          "claude": ("머지 게이트", "push")}
+
+
+def _rf(key, **over):
+    rf = {"key": key, "label": _LBL[key], "base": "main", "steps": _STEPS[key], "push_how": "", "err": "",
+          "landed": {}, "pre": frozenset(),
+          "deploy": {"running": False, "pending": False, "logs": {}} if key == "watchdog" else None,
+          "gate": None, "push_next": "", "progress": {}}
+    rf.update(over)
+    return rf
+
+
+def _rq(id, iid, repo, state, sha="", updated="2026-12-05T21:00:00", detail=None):
+    if detail is None:
+        detail = f"{sha} 머지 완료" if state == "merged" and sha else ""
+    return {"id": id, "issue_id": iid, "repo": repo, "branch": f"b{id}", "base": "main", "state": state,
+            "detail": detail, "created": "2026-12-05T20:00:00", "updated": updated}
+
+
+def _rs(rf, reqs):
+    return codestage.repo_stage(rf, reqs, _NOW, lambda r: False)
+
+
+def _three():
+    edge = _rs(_rf("edge", gate={"name": "배치 게이트", "cover": {}, "running_since": "", "last_start": "",
+                                 "next": "2026-12-07T06:20:00", "repair_next": ""},
+                   pre=frozenset({"eeeeee1"}), push_next="2026-12-07T07:00:00"),
+               [_rq(2114, 2401, "edge", "merged", "eeeeee1")])
+    claude = _rs(_rf("claude", push_how="direct", pre=frozenset({"ccccccc"})),
+                 [_rq(2120, 2402, "claude", "merged", "ccccccc")])
+    wd = _rs(_rf("watchdog", landed={"aaaaaaa": "2026-12-05T21:08:00"}),
+             [_rq(2191, 2386, "watchdog", "merged", "aaaaaaa")])
+    return [edge, claude, wd]
+
+
+def _push_repos(monkeypatch, keys=("edge", "claude")):
     import merge_queue
-    monkeypatch.setattr(merge_queue, "push_repos", lambda: ["edge", "claude"])
-    monkeypatch.setattr(merge_queue, "_repo_label", lambda k: {"edge": "엣지", "claude": "관제소"}[k])
-    h = now_view.merge_row(_side(), token="T")
-    assert "머지 큐 비어 있음" in h and "<h2>머지·push</h2>" in h and 'data-key="merge"' in h
-    h = now_view.merge_row(_side(fails=1, approvals=2, merges=3, push=5,
-                                 problems=[("슬롯 응답 없음 — 타워 슬롯 2", "/infra")]), token="T")
-    assert '<span class="nw-k st-bad">실패 1</span>' in h and '<span class="nw-k st-warn">승인 대기 2</span>' in h
-    assert "머지 대기 3 · push 대기 5커밋" in h and "비어 있음" not in h and "nw-ic st-bad" in h
-    assert "슬롯 응답 없음" not in h and "nw-warn" not in h
-    acts = h[h.index('<div class="rp-acts" hidden>'):]
-    assert "지금 push — 엣지" in acts and "지금 push — 관제소" in acts and "머지 큐 열기" in acts
-    assert acts.count('action="/merge/push"') == 2 and 'name="repo" value="claude"' in acts
-    assert 'name="back" value="/merge"' in acts and 'name="token" value="T"' in acts
-    assert h.index('<div class="rp-acts"') < h.index('data-mpk="now"')
-    h = now_view.merge_row(_side(push=None, push_err="ssh 실패"), token="T")
-    vis = h.split('<div class="rp-acts"')[0]
-    assert "push 확인 못 함" in vis and 'title="ssh 실패"' in vis
+    monkeypatch.setattr(merge_queue, "push_repos", lambda: list(keys))
 
 
-def test_merge_row_tail_last_merge():
-    import datetime as dt
-    now = dt.datetime(2026, 12, 4, 23, 0)
-    h = now_view.merge_row(_side(merges=1, last_merge="2026-12-04T22:06:10"), token="T", now=now)
-    assert "마지막 머지 <span class=\"num\">22:06</span>" in h
-    h = now_view.merge_row(_side(merges=1, last_merge="2026-12-01T09:00:00"), token="T", now=now)
-    assert "마지막 머지 <span class=\"num\">12-01 09:00</span>" in h
+def test_merge_rows_per_repo_r15(monkeypatch):
+    _push_repos(monkeypatch)
+    h = now_view.merge_row(_side(repos=_three()), token="T", now=_NOW)
+    assert _HEAD in h and "머지 큐 비어 있음" not in h and "<h2>머지·push</h2>" not in h
+    keys = [h.index(f'data-key="merge-{k}"') for k in ("edge", "claude", "watchdog")]
+    assert keys == sorted(keys)                                   # 등록 차례 그대로(「판단이 갈리는 곳」 8)
+    wd = h[keys[2]:]
+    vis = wd.split('<div class="rp-acts"')[0]
+    assert '<span class="w">관제소</span> · <span class="nw-k st-ok">쓸 수 있음</span>' in vis
+    assert "21:08 배포 · 큐 2191(#2386)까지" in vis and "check_circle" in vis
+    edge = h[keys[0]:keys[1]].split('<div class="rp-acts"')[0]
+    assert '<span class="nw-k st-mute">배치 게이트 대기 1건</span>' in edge and "schedule" in edge
+    assert "<a " not in vis and "<form" not in vis and "<button" not in vis   # 행 안 보이는 단추 0
+    assert "cd-band" not in h.split('data-mpk="now"')[0]          # 저장소 행엔 띠 없음
+    # 옛 한 행 제목·꼬리(「머지 대기 n · push 대기 n커밋」·「마지막 머지」)는 없다
+    assert "push 대기 0커밋" not in h and "마지막 머지" not in h
+
+
+def test_repo_sheet_lines_r19(monkeypatch):
+    _push_repos(monkeypatch)
+    edge = _rs(_rf("edge"), [_rq(2191, 2401, "edge", "failed", detail="게이트 종료코드 1")])
+    wd = _three()[2]
+    h = now_view.merge_row(_side(repos=[edge, wd], repo_titles={2401: "배치 이슈"}), token="T", now=_NOW)
+    er = h[h.index('data-key="merge-edge"'):h.index('data-key="merge-watchdog"')]
+    acts = er[er.index('<div class="rp-acts" hidden>'):er.index('<div class="rp-info"')]
+    order = ['href="/merge/2191/gate"', "머지 큐 EdgeSquare 줄 — 다시 올리기는 거기서", 'action="/merge/push"',
+             "지금 push — EdgeSquare", "머지 큐 열기 — EdgeSquare 줄"]
+    idx = [acts.index(x) for x in order]
+    assert idx == sorted(idx)
+    assert ('<a class="mi" href="/merge#lane-edge"><span class="msr" aria-hidden="true">format_list_bulleted</span> '
+            '머지 큐 열기 — EdgeSquare 줄</a>') in acts
+    assert 'name="repo" value="edge"' in acts and 'name="back" value="/merge"' in acts
+    assert 'name="token" value="T"' in acts
+    info = er[er.index('<div class="rp-info" hidden>'):]
+    assert "쓸 수 있다 = 머지 게이트, 배치 게이트, push 를 모두 지남(끝 단계 push)" in info
+    wr = h[h.index('data-key="merge-watchdog"'):h.index('data-mpk="now"')]
+    assert "지금 push" not in wr and 'action="/merge/push"' not in wr
+    assert 'href="/merge#lane-watchdog"' in wr and "머지 큐 열기 — 관제소 줄" in wr
+    assert "마지막 착지 · 큐 2191(#2386)" in wr
+
+
+def test_repo_sheet_titles_for_notyet(monkeypatch):
+    _push_repos(monkeypatch)
+    h = now_view.merge_row(_side(repos=_three()[:1], repo_titles={2401: "배치 이슈"}), token="T", now=_NOW)
+    info = h[h.index('<div class="rp-info" hidden>'):]
+    assert "끝 단계 전 머지 1건" in info and "#2401 배치 이슈" in info
+
+
+def test_unknown_repo_row(monkeypatch):
+    _push_repos(monkeypatch)
+    rs = _rs(_rf("claude", err="원격 ref 를 못 읽었다 — 다음 갱신에 다시 잰다"),
+             [_rq(2120, 2402, "claude", "merged", "ccccccc")])
+    h = now_view.merge_row(_side(repos=[rs]), token="T", now=_NOW)
+    vis = h[h.index('data-key="merge-claude"'):].split('<div class="rp-acts"')[0]
+    assert '<span class="nw-ic st-mute"><span class="msr" aria-hidden="true">remove</span></span>' in vis
+    assert "단계 모름" in vis and "원격 ref 를 못 읽었다" in vis and "쓸 수 있음" not in vis
+
+
+def test_merge_band_slot_stays_below_rows(monkeypatch):
+    _push_repos(monkeypatch)
+    h = now_view.merge_row(_side(repos=_three()), token="T", now=_NOW)
+    assert h.index('data-key="merge-watchdog"') < h.index('data-mpk="now"')
+    assert h.index('<div class="rp-info"', h.index('data-key="merge-watchdog"')) < h.index('data-mpk="now"')
+
+
+def test_repos_failure_alert(monkeypatch):
+    _push_repos(monkeypatch)
+    h = now_view.merge_row(_side(repos=RuntimeError("git 터짐")), token="T", now=_NOW)
+    assert _HEAD in h and "머지·내보내기를 못 읽었다" in h and "git 터짐" in h
+    assert 'data-mpk="now"' in h and 'data-key="merge-' not in h
+
+
+def test_retry_toast_names_the_new_section():
+    assert now_view.NX_TOAST["retry"] == "머지 큐에 다시 올렸다 — 머지·내보내기 의 머지 차례로 센다"
 
 
 def test_page_and_forms_carry_base_path(monkeypatch):
@@ -100,11 +194,11 @@ def test_page_and_forms_carry_base_path(monkeypatch):
 
 def test_page_order_and_slots():
     """골격(#2349 Task 8) — `.nw-pg` 한 단(당기기 주인 표식 `data-own-ptr`) 안에 손댈 것 → 방금 처리 → 돌고 있음 → 오늘 끝남 →
-    머지·push → 새로 맡기기 → 할 일 입력."""
+    머지·내보내기 → 새로 맡기기 → 할 일 입력."""
     h = now_view.render_page("T", added=7)
     assert "<title>관제소 · 지금</title>" in h and '<div class="nw-pg" data-own-ptr>' in h
     order = ['data-frag="/now/next"', 'class="dlg-recent"', 'data-frag="/now/cards"', 'data-frag="/now/done"',
-             "<h2>머지·push</h2>", 'data-frag="/delegate/card"', 'action="/issues/new"']
+             "<h2>머지·내보내기 ", 'data-frag="/delegate/card"', 'action="/issues/new"']
     idx = [h.index(x) for x in order]
     assert idx == sorted(idx) and h.index('class="nw-pg"') < idx[0]
     assert 'name="back" value="/"' in h and "#7 담김" in h
@@ -130,6 +224,16 @@ def test_page_calls_no_token_slot(monkeypatch):
     h = now_view.render_page("T")
     assert called == [] and "TOKCHIP" not in h
     assert "nw-chips" not in h and "nw-tiles" not in h and "nw-tok" not in h
+
+
+def test_now_js_pick_skips_blocked_rows():
+    """오늘 끝남 다섯 상한(#2415 판단 8) — JS 가 행의 `data-cs` 를 읽어 `ok`·`none` 행만 센다(동작은 live `now.mjs`·
+    `test_recent_done_js` 가 잰다)."""
+    import ui
+    js = ui.NOW_JS
+    assert "data-cs" in js and "'ok'" in js and "'none'" in js
+    body = js[js.index("function pick("):js.index("function filter(")]
+    assert "cs" in body and "'ok'" in body and "'none'" in body
 
 
 def test_quick_form_placeholder():

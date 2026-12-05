@@ -121,6 +121,9 @@ CORE_MODULES = frozenset({
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
+    "codestage",                         # 끝남 뒤 단계 셈(#2415) — 머지 요청 → 쓸 수 있음까지 단계
+    "codestage_facts",                   # 끝남 뒤 단계 재료(#2415) — git 조상·배포 표·로그·조각 merge.lane
+    "codestage_view",                    # 끝남 뒤 단계 그림 조각(#2415) — 아이콘·꼬리·띠·시트 몸통·다음 걸음 줄
     "statusline_merge",                  # 상태 줄 머지 칸의 수집기 — 진행률 재료·게이트 부하 캐시(#1862)
     "repos",                             # 저장소 등록부·선언·신뢰(팀 콘솔 P1, #1153)
     "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)

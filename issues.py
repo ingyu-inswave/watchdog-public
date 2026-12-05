@@ -4129,6 +4129,21 @@ def launched_toast(sessions, launched):
             f'{len(sessions)}회차({launched})를 띄웠다</div>')
 
 
+def _code_card(conn, iid):
+    """이슈 상세 「코드가 쓸 수 있기까지」 카드(이슈 #2415 판단 25) — `codestage_facts.for_issues` 로 이 이슈 하나를 재고
+    `codestage_view.issue_card` 로 그린다. 읽기만 한다(`git fetch` 없음, git 조상 판정은 `deploymark` 기억). 셈이 터지면
+    빈 글 — 상세가 단계 셈 하나로 죽지 않는다(사유는 stderr 한 줄)."""
+    import codestage_facts  # 지연 import — 머지 요청이 있는 상세를 열 때만 싣는다
+    import codestage_view
+    now = _dt.datetime.now()
+    try:
+        stage = codestage_facts.for_issues(conn, [iid], now).get(int(iid))
+        return codestage_view.issue_card(stage, now) if stage else ""
+    except Exception as e:  # noqa: BLE001
+        print(f"[issues] 단계 셈 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
+        return ""
+
+
 def render_issue_detail(token, iid, agents=None, agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
                         rq="", upfail=False):
@@ -4222,6 +4237,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         reports = tracker.reports_for(conn, iid) if row else []
         recorded = tracker.commits_for(conn, iid) if row else []
         merge_reqs = tracker.merge_reqs_for(conn, iid) if row else []
+        # 「코드가 쓸 수 있기까지」 카드(이슈 #2415 판단 25) — 머지 요청이 있는 이슈만 잰다(본문 열 맨 앞)
+        code_card = _code_card(conn, iid) if row and merge_reqs else ""
         # 스냅샷은 낡음 판정(done 행)에만 쓰인다 — 요약이 없는 이슈(대다수)에서
         # 상세를 열 때마다 전 기록 조회가 헛돌지 않게 done 행이 있을 때만 잰다.
         summary_snap = (issue_summary.snapshot(conn, iid)
@@ -4671,7 +4688,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     found, found_note = commits.discover(row["id"])
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
     docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock)
-    main = (promote_card + docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec
+    main = (code_card + promote_card + docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec
             + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
     side = (req_card.side_top(token, row["id"], req_data, back, req_open)

@@ -31,6 +31,15 @@ def test_pick_skips_todo_issues_and_caps():
     assert got == [[0, 2, 3], [0, 1], []]
 
 
+def test_pick_caps_only_usable_rows():
+    """끝남 뒤 단계(#2415 판단 8) — 다섯 상한은 쓸 수 있음(`ok`)·셀 단계 없음(`none`) 행만 센다. 못 쓰는 행은 늘 남기되
+    손댈 것에 선 이슈는 뺀다."""
+    done = [{"iid": 1, "cs": "ok"}, {"iid": 2, "cs": "wait"}, {"iid": 3, "cs": "ok"}, {"iid": 4, "cs": "none"},
+            {"iid": 5, "cs": "fail"}, {"iid": 6, "cs": "fail"}]
+    got = _node(_STUB + ui.NOW_JS + f"\nconsole.log(JSON.stringify(nwDone.pick({json.dumps(done)},[6],2)));")
+    assert got == [0, 1, 2, 4]
+
+
 def test_recent_done_now_slot_branch():
     s = ui.RECENT_DONE_JS
     for needle in ("data-rp", "'/reopen'", "undo", "'답함'", "'봤음'", "rp-row rp-1", "rp-acts", "'방금 처리'",

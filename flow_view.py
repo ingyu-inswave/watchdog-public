@@ -43,8 +43,25 @@ SLICE_D = tuple(f"M10 10L{_pt(R_SLICE, 72 * i)}A{R_SLICE} {R_SLICE} 0 0 1 {_pt(R
 ARC_D = tuple(f"M{_pt(R_ARC, 90 * i + 9)}A{R_ARC} {R_ARC} 0 0 1 {_pt(R_ARC, 90 * i + 81)}" for i in range(4))
 # 가운데 표식 — 글자가 아니라 선이다(5px 글자는 기기마다 글꼴이 갈린다)
 CENTER_D = {"w": "M10 8.1V10.4M10 11.8V11.85", "ok": "M8.5 10.1L9.6 11.2L11.6 8.9",
-            "f": "M8.9 8.9L11.1 11.1M11.1 8.9L8.9 11.1"}
+            "f": "M8.9 8.9L11.1 11.1M11.1 8.9L8.9 11.1", "t": "M10 8.1V10.1L11.4 11.1", "r": ""}
 CENTER_WORD = {"w": "내 차례", "ok": "머지됨", "f": "머지 실패"}
+# 끝남 뒤 단계(이슈 #2415 R25) — 행에 `code`(`codestage.issue_stage`)가 붙으면 가운데 표식은 코드 상태를 따른다: 체크는
+# 쓸 수 있음만, 기다림 시계 바늘(t), 도는 중 경로 없는 채운 점(r), 셀 단계 없음은 표식 없음. `code` 가 없는 행(단계 셈이
+# 못 붙었다)은 흐름의 `center` 그대로 「머지됨」이다 — 재지 못한 것을 「쓸 수 있음」이라 말하지 않는다(판단 16)
+CODE_CENTER = {"ok": "ok", "wait": "t", "run": "r", "fail": "f", "me": "w"}
+CODE_WORD = {"ok": "쓸 수 있음", "t": "기다림", "r": "도는 중", "f": "실패", "w": "내 차례"}   # ok 는 단계 낱말이 먼저
+
+
+def center_of(row):
+    """고리 가운데 표식 (키, 낱말) — 없으면 ("", "")."""
+    code = row.get("code")
+    if code:
+        c = CODE_CENTER.get(code.get("k"), "")
+        if c == "ok":            # 체크는 「쓸 수 있음」과 「코드 변경 없음」이 나눠 쓴다 — 낱말은 단계 자신의 것
+            return c, code.get("word") or CODE_WORD["ok"]
+        return c, CODE_WORD.get(c, "")
+    c = row.get("center") or ""
+    return (c, CENTER_WORD[c]) if c in CENTER_WORD else ("", "")
 
 
 def _title(c, extra=""):
@@ -63,8 +80,9 @@ def label(row):
         parts.append("머지 " + ", ".join(_title(c, _fail_note(row, c)).replace(" · ", " ", 1) for c in row["arcs"]))
     else:
         parts.append(row.get("arcs_none") or "머지 축 없음")
-    if row.get("center"):
-        parts.append(CENTER_WORD[row["center"]])
+    word = center_of(row)[1]
+    if word:
+        parts.append(word)
     return " / ".join(parts)
 
 
@@ -81,10 +99,11 @@ def ring(row):
     else:
         out.append(f'<circle class="wf-no" cx="10" cy="10" r="{R_ARC}">'
                    f'<title>{ui.esc(row.get("arcs_none") or "")}</title></circle>')
-    ctr = row.get("center") or ""
+    ctr, word = center_of(row)
     if ctr in CENTER_D:
+        d = CENTER_D[ctr]
         out.append(f'<g class="wf-ctr wf-s-{ctr}"><circle cx="10" cy="10" r="3.2"/>'
-                   f'<path d="{CENTER_D[ctr]}"/><title>{CENTER_WORD[ctr]}</title></g>')
+                   + (f'<path d="{d}"/>' if d else "") + f'<title>{ui.esc(word)}</title></g>')
     out.append("</svg>")
     return "".join(out)
 
@@ -345,7 +364,16 @@ def _failed(row):
 def tail(row):
     """행 꼬리 — 흐름 상태 글(`row["status"]`, 「단계 · 나머지」) 그대로, 앞 낱말(첫 「 · 」 앞) 하나만 구획 색을 입힌다.
     실패 행(`_failed`)은 나머지 글 안 「실패」로 시작하는 첫 낱말(「실패」·「실패한」)을 위험 색으로 따로 칠한다(#2280 판단 87
-    「실패 낱말은 --danger」) — 앞 낱말은 구획 색 그대로다."""
+    「실패 낱말은 --danger」) — 앞 낱말은 구획 색 그대로다.
+
+    최근 끝남 행에 `code` 가 붙으면(이슈 #2415 판단 22·R17) 「단계 낱말(상태 색) · 근거 · 닫힘 n시간 전」·「… · 회차 끝 n시간
+    전 · 세션 글」 — 흐름 상태 글의 첫 「 · 」 를 띄어쓰기로 붙여 꼬리 끝에 둔다."""
+    code = row.get("code")
+    if code and row.get("bucket") == "done":
+        import codestage_view
+        head, sep, rest = (row["status"] or "").partition(" · ")
+        end = head + (" " + rest if sep else "")
+        return codestage_view.tail_html(code) + (f" · {ui.esc(end)}" if end else "")
     head, sep, rest = (row["status"] or "").partition(" · ")
     out = f'<span class="nw-k st-{tail_tone(row)}">{ui.esc(head)}</span>'
     if not sep:
@@ -356,7 +384,7 @@ def tail(row):
                                   for i, w in enumerate(words))
 
 
-def row_html(row, *, token="", over=False):
+def row_html(row, *, token="", over=False, now=None):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 이슈 상세 —
     이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
     꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
@@ -385,7 +413,7 @@ def row_html(row, *, token="", over=False):
     # 진행 중 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376)
     go = swipe_go_attrs(row["iid"]) if row["bucket"] == "run" and not row["free"] else ""
     act = action(row, token=token).replace(" data-nav-main", "")
-    lp, sheet = _sheet(row, token=token)
+    lp, sheet = _sheet(row, token=token, now=now)
     return (f'<div class="wf-row{" done" if done else ""}"{" hidden data-wover" if over else ""}'
             f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}>'
             f'<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
@@ -400,7 +428,7 @@ SHEET_OPEN = "이슈 열기"
 SHEET_ROUND = "다음 회차 띄우기"
 
 
-def _sheet(row, *, token=""):
+def _sheet(row, *, token="", now=None):
     """폰 길게 누름 시트의 숨은 재료(#2280 판단 41, 이슈 #2344 판 4) — (행 표식, HTML). `web/flow.js` 가 공통 밀기 엔진의 상세
     시트(`esqSwipe.detail`)에 `[data-lp]` 행을 알리고, 엔진이 이 숨은 덩이를 복제해 시트를 짓는다(행 → 판 공용 부품 `rowpanel`
     의 숨은 덩이 꼴 그대로 — `.rp-info` 덧줄, `.rp-acts` 의 자식 하나가 줄 하나, `[data-rp-primary]` 가 맨 아래 채운 주 단추).
@@ -410,6 +438,8 @@ def _sheet(row, *, token=""):
       `rowpanel.FULL`(시트 92%)·`rowpanel.KEEP` 표식을 단다. 주 단추는 `decision_panel.go`.
     - 줄: 행 동작(흐름 동작 차례 그대로 — 패널처럼 늘 아이콘+글), 「다음 회차 띄우기」(회차 끝 행), 「세션에 보내기」(이슈 대화 면),
       「이슈 열기」. 이슈 없는 세션 행은 행 동작 하나. 최근 기록·작성칸은 싣지 않는다(상세의 몫).
+    - 끝남 뒤 단계(이슈 #2415 pC2): 결정 판이 없는 최근 끝남 행에 `code` 가 붙었으면 덧줄은 「코드: … · 이슈: …」와 저장소마다
+      단계 목록(`codestage_view.issue_info`, 이슈 쪽 재료는 `code_meta`), 줄 맨 앞에 다음 걸음(`fix_lines`). 결정 판이 이긴다.
     행 동작은 `data-nav-main` 을 뗀다 — 행의 Enter 표적은 본문 링크 하나다."""
     import decision_panel
     import flow
@@ -424,6 +454,13 @@ def _sheet(row, *, token=""):
         lines += (f'<a href="{ui.esc(ui.addr(f"/issues/{iid}/talk"))}">{ui.icon("forum")} {SHEET_TALK}</a>'
                   f'<a href="{ui.esc(ui.addr(f"/issues/{iid}"))}">{ui.icon("article")} {SHEET_OPEN}</a>')
     d = row.get("board")
+    code = row.get("code")
+    if not d and code and row["bucket"] == "done":
+        # 끝남 뒤 단계 판(이슈 #2415 pC2) — 맨 위 지금 화면과 같은 판(`codestage_view.issue_info`), 줄은 다음 걸음이 앞에
+        import codestage_view
+        at = now or dt.datetime.now()
+        return " data-lp", (rowpanel.acts(codestage_view.fix_lines(code.get("items"), at) + lines, "")
+                            + rowpanel.info(codestage_view.issue_info(code, row.get("code_meta"), at)))
     if not d:
         return " data-lp", rowpanel.acts(lines, "")
     return (" data-lp data-dp-root" + rowpanel.FULL + rowpanel.KEEP,
@@ -438,7 +475,7 @@ def filter_attrs(row):
     return f' data-ids="{" ".join(str(i) for i in ids)}" data-title="{ui.esc(row["title"])}"'
 
 
-def _fold(rows, keep, label, *, token):
+def _fold(rows, keep, label, *, token, now=None):
     """접이 — 손잡이(summary)도 키 층 항목이라 j/k 가 닿고 Enter·Space 가 연다. 편 상태는 제출 뒤에도
     `data-keep` 으로 되살아난다(`scroll_keep.js`)."""
     if not rows:
@@ -448,7 +485,7 @@ def _fold(rows, keep, label, *, token):
     return (f'<details class="fold-inline wf-fold" data-keep="{keep}">'
             f'<summary data-nav-item data-key="fold-{keep}" tabindex="0">{ui.esc(label)}'
             f'<span class="ids"> — {ui.esc(more)}</span></summary>'
-            + "".join(row_html(r, token=token) for r in rows) + "</details>")
+            + "".join(row_html(r, token=token, now=now) for r in rows) + "</details>")
 
 
 def _halt_row(label, why, now):
@@ -521,7 +558,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         cnt = len(mine) + (len(halts) if b == "me" and stops else 0)     # 묶음 알약 — 정지 행도 센다
         if not cnt:
             continue
-        kw = {"token": token}
+        kw = {"token": token, "now": now}
         if b == "me":
             old = [r for r in mine if r.get("old_relaunch")]
             body = stops + "".join(row_html(r, **kw) for r in mine if not r.get("old_relaunch"))
@@ -583,9 +620,26 @@ def _build(now):
     conn = tracker.connect()
     try:
         rows, notes, stale = flow.build(conn, now=now, **_viewer())
+        _attach_code(conn, rows, now)
         return _attach_boards(conn, rows), notes, stale
     finally:
         conn.close()
+
+
+def _attach_code(conn, rows, now):
+    """끝남 뒤 단계(이슈 #2415 R25·판단 22)를 행에 단다 — 최근 끝남 행과 가운데 체크(`center == "ok"`, 머지됨)가 서는 행만
+    `codestage_facts.for_rows` 에 한 번에 넘긴다(요청 읽기·git 판정 한 벌, git 은 `deploymark` 기억). 셈이 터지면 단 것을
+    거둬 지금 꼴로 그린다 — 단계 셈 하나로 목록이 죽지 않는다."""
+    pick = [r for r in rows if not r.get("free") and (r.get("bucket") == "done" or r.get("center") == "ok")]
+    if not pick:
+        return
+    try:
+        import codestage_facts
+        codestage_facts.for_rows(conn, pick, now or dt.datetime.now())
+    except Exception:  # noqa: BLE001
+        for r in pick:
+            r.pop("code", None)
+            r.pop("code_meta", None)
 
 
 def _halts():

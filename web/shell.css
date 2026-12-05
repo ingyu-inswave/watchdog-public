@@ -3334,6 +3334,8 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .wf-s-ok{--wf-c:var(--ok)}
 .wf-s-f{--wf-c:var(--danger)}
 .wf-s-x{--wf-c:color-mix(in srgb,var(--muted) 35%,transparent)}
+/* 고리 가운데 「기다림」 시계 바늘(이슈 #2415 R25) — 가운데 표식에만 쓰는 키. 「도는 중」 채운 점은 wf-s-r(accent) */
+.wf-s-t{--wf-c:var(--muted)}
 .wf-cells{display:none;align-items:center;gap:2px;flex:none}
 .wf-row:hover .wf-cells,.wf-row:focus-within .wf-cells,.wf-row.sel .wf-cells{display:inline-flex}
 .wf-cx{box-sizing:border-box;position:relative;display:inline-grid;place-items:center;flex:none;width:12px;height:8px;border-radius:2px;border:1px dotted color-mix(in srgb,var(--muted) 60%,transparent);background:transparent;color:var(--surface);font:800 7px/1 system-ui,sans-serif;font-style:normal}
@@ -3841,7 +3843,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .mq-wait{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
 .meta.links{line-height:1.7}
 .meta.links a{white-space:nowrap}
-/* 지금 화면(이슈 #2349, 설계 #2280) — `.nw-pg` 한 단: 손댈 것 · 방금 처리 · 돌고 있음 · 오늘 끝남 · 머지·push · 새로 맡기기 · 할 일 입력.
+/* 지금 화면(이슈 #2349, 설계 #2280) — `.nw-pg` 한 단: 손댈 것 · 방금 처리 · 돌고 있음 · 오늘 끝남 · 머지·내보내기 · 새로 맡기기 · 할 일 입력.
    행은 공용 `.rp-1`·`.rp-2`(아래 `.rp-` 블록). 본문 14px/1.5 는 이 쪽 안에서만(고정 결정 — 셸 body 15px/1.45 는 그대로).
    색은 토큰만, 간격은 4의 배수. 고른 행 바탕은 셸 그대로(`--sel-bg`, 결정 2349.2 의 1). 데스크톱·폰 경계 1180px */
 .nw-pg{font-size:14px;line-height:1.5}
@@ -3913,6 +3915,41 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .nw-chain .s{background:var(--bg);border-radius:6px;padding:1px 7px}
 .nw-next{color:var(--muted)}
 .nw-nb{white-space:nowrap}
+/* 끝남 뒤 단계(이슈 #2415, `codestage_view.py`) — 새 이름은 모두 `cd-`(`cs-` 는 사슬 보기). 색은 토큰만, 간격 4의 배수.
+   띠 `.cd-band` 는 끝 단계 전 저장소 한 줄의 칸(폰만 — 판단 27), 시트·판·상세 카드의 단계 목록은 `.cd-pipe`. 행 높이는 공용 `rp-` 그대로.
+   덧줄 글은 판·시트가 이미 좌우 16px 를 주므로 좌우 여백을 안 더하고, 아래 띄움은 padding 이다(`.rp-pinfo p{margin:0}` 들이 margin 을 지운다). */
+.cd-band{display:flex;gap:4px;height:4px;margin-top:4px;max-width:180px}
+.cd-band i{flex:1;height:4px;border-radius:2px;background:transparent;box-shadow:inset 0 0 0 1px var(--control-border)}
+.cd-band i.d{background:var(--ok);box-shadow:none}
+.cd-band i.r{background:var(--accent);box-shadow:none}
+.cd-band i.f{background:var(--danger);box-shadow:none}
+.cd-band i.m{background:var(--warn);box-shadow:none}
+@media (min-width:1180px){.cd-band{display:none}}
+.cd-sub,.cd-note,.cd-evs{margin:0;padding:0 0 8px;font-size:12px;line-height:1.5;color:var(--muted)}
+.cd-evs{padding:0 0 12px}
+.cd-pipe{margin:0 0 12px;border:1px solid var(--border);border-radius:8px;font-size:14px;line-height:1.5}
+.cd-pipe-h{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;column-gap:8px;padding:8px 12px;font-weight:600;
+  border-bottom:1px solid var(--border)}
+.cd-pipe-h>span{min-width:0}
+.cd-pipe-h .cd-end{font-size:12px;font-weight:400;color:var(--muted)}
+.cd-step{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:12px;padding:8px 12px;border-top:1px solid var(--border)}
+.cd-pipe-h+.cd-step{border-top:0}
+.cd-step>span{min-width:0}
+.cd-step .nm{display:block;font-weight:600}
+.cd-step .nm.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cd-step .dt{display:block;font-size:12px;color:var(--muted)}
+.cd-step .num{font-size:12px;color:var(--muted);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+/* 지금 오늘 끝남 아래 「전에 끝남 · 아직 못 씀 n」 층 머리(R22) — 행이 아니라 흐린 작은 글 한 줄, 위 줄로 오늘 행과 가른다 */
+.cd-layer{padding:4px 16px;font-size:12px;line-height:1.5;color:var(--muted);border-top:1px solid var(--border)}
+.cd-layer+.rp-row{border-top:1px solid var(--border)}
+/* 이슈 상세 「코드가 쓸 수 있기까지」 카드(판단 25, `codestage_view.issue_card`) — 머리 한 줄 아래 단계 목록, 끝에 다음 걸음
+   링크 줄(실행 단추 없음, 판단 21). 머리의 상태 아이콘은 카드 제목 글자 크기에 맞춘다 */
+.cd-card>.card-head{margin-bottom:8px}
+.cd-card .card-title .nw-ic{vertical-align:-4px}
+.cd-card .cd-pipe:last-child,.cd-card .cd-note:last-child{margin-bottom:0;padding-bottom:0}
+.cd-lines{display:flex;flex-direction:column;gap:4px}
+.cd-lines a{display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;line-height:1.5}
+.cd-lines a .msr{font-size:20px;color:var(--muted)}
 /* 토큰 칩·폰 토큰 카드 — 조각 자리 `now.tokens` 의 글(Claude 계정 플러그인, 계획 D13). 80% 이상 빨강, 재로그인 주황.
    이슈 #1330: 칩마다 5시간·7일 두 값(범례 `.nchip-lg` 는 줄 머리에 한 번), 전환할 수 있는 칩에 「전환」 조각(`.nchip-sw`,
    확인 화면 행). 칩 본체 치수(3px 10px·12.5px·26px)는 #1318 몫이라 지금 값 그대로 — 조각은 `stretch` 로 칩 높이를 따른다.

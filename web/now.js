@@ -5,7 +5,8 @@
      ② 데스크톱(1180 이상, 폰 판정 아님)에서 손댈 것 조각이 끼워지면(행을 한 번 세울 때까지) 판이 닫혀 있을 때 첫 보이는 행을 판에 세운다(판단 17·
         25·40). 행이 없으면 빈 판 글. 768 마우스 창(1180 미만)은 고르지 않는다(판단 18).
      ③ 오늘 끝남 거르기(판단 7) — 손댈 것에 선 이슈는 오늘 끝남에서 뺀다. 두 조각이 따로 오므로 하나가 끼워질 때마다 다시 정한다.
-        pick(오늘 끝남 이슈 목록, 손댈 것 이슈 목록, n) → 보일 인덱스(앞에서 n개). */
+        pick(오늘 끝남 행 [{iid, cs}], 손댈 것 이슈 목록, n) → 보일 인덱스(쓸 수 있음·셀 단계 없음 행은 앞에서 n개,
+        못 쓰는 행은 모두 — #2415 판단 8). */
   if(window.nwDone)return;
   var SHOW=5,DESK='(min-width:1180px)',PHONE='(max-width:1179px) and (pointer:coarse)';
   var EMPTY='손댈 것이 없다 — 돌고 있음·오늘 끝남 행을 고르면 여기 선다';
@@ -33,19 +34,31 @@
     else if(!todo.hasAttribute('data-refetch'))window.esqRowPanel.note(EMPTY);
   }
 
-  /* ③ 오늘 끝남 거르기 */
+  /* ③ 오늘 끝남 거르기 — 다섯 상한은 쓸 수 있음(`ok`)·셀 단계 없음(`none`) 행만 센다(#2415 판단 8). 도는 중·기다림·내 차례·
+     실패 행은 늘 남기되 손댈 것에 선 이슈는 뺀다. 행의 상태 키는 서버가 단 `data-cs`(옛 꼴 숫자 목록은 상한에 드는 행으로 본다).
+     「전에 끝남 · 아직 못 씀」 층 행은 `data-iid` 가 없어 거르기 밖이다 */
   function pick(done,todo,n){
-    var skip={},out=[];
+    var skip={},out=[],c=0;
     (todo||[]).forEach(function(x){skip[x]=1;});
-    for(var i=0;i<done.length&&out.length<n;i++)if(!skip[done[i]])out.push(i);
+    for(var i=0;i<done.length;i++){
+      var d=done[i],obj=d!==null&&typeof d==='object',id=obj?d.iid:d,cs=obj?d.cs:'none';
+      if(skip[id])continue;
+      if(cs==='ok'||cs==='none'){if(c>=n)continue;c++;}
+      out.push(i);
+    }
     return out;
   }
   function iids(sel){
     return [].map.call(document.querySelectorAll(sel),function(r){return +r.getAttribute('data-iid');});
   }
+  function doneRows(sel){
+    return [].map.call(document.querySelectorAll(sel),function(r){
+      return {iid:+r.getAttribute('data-iid'),cs:r.getAttribute('data-cs')||'none'};
+    });
+  }
   function filter(){
     var rows=document.querySelectorAll('.nw-done .rp-row[data-iid]');if(!rows.length)return;
-    var keep={};pick(iids('.nw-done .rp-row[data-iid]'),iids('.nw-todo .rp-row[data-iid]'),SHOW).forEach(function(i){keep[i]=1;});
+    var keep={};pick(doneRows('.nw-done .rp-row[data-iid]'),iids('.nw-todo .rp-row[data-iid]'),SHOW).forEach(function(i){keep[i]=1;});
     [].forEach.call(rows,function(r,i){r.hidden=!keep[i];});
   }
   window.nwDone={pick:pick,filter:filter};

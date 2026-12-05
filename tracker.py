@@ -4486,6 +4486,26 @@ def merge_reqs_for(conn, iid):
         "SELECT * FROM merge_request WHERE issue_id=? ORDER BY id", (iid,))]
 
 
+def _like_escape(s):
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def log_lines_like(conn, ids, prefixes):
+    """{이슈 id: [(at, text)]} — 그 이슈들의 로그 가운데 `prefixes` 중 하나로 시작하는 줄, id 오름차순. 질의 한 번.
+    끝남 뒤 단계(이슈 #2415)가 `[배포]`·`[배포 실패]`·`[인계]` 줄을 읽는다. `issue_log` 만 친다(`issue` 표는 안 본다)."""
+    ids = sorted({int(i) for i in ids})
+    prefixes = tuple(p for p in prefixes if p)
+    if not ids or not prefixes:
+        return {}
+    ph = ",".join("?" * len(ids))
+    likes = " OR ".join("text LIKE ? ESCAPE '\\'" for _ in prefixes)
+    out = {}
+    for r in conn.execute(f"SELECT issue_id, at, text FROM issue_log WHERE issue_id IN ({ph}) AND ({likes}) ORDER BY id",
+                          (*ids, *(_like_escape(p) + "%" for p in prefixes))):
+        out.setdefault(int(r["issue_id"]), []).append((r["at"], r["text"]))
+    return out
+
+
 SUB_OPEN_STATES = ("waiting", "approved", "running")
 # `sub_set` 이 쓸 수 있는 칸 — 키워드 이름이 SQL 에 들어가므로 허용 목록으로만 연다(id·created 는 못 고친다).
 _SUB_SETTABLE = frozenset({

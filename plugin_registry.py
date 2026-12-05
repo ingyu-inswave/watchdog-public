@@ -132,7 +132,17 @@ FRAGMENT_SLOTS = ("infra.row",
                   # `now` 는 요청 시각(`%Y-%m-%dT%H:%M:%S`), `acct_fresh` 는 「다시 읽기」(`?acct=1`)를 눌렀을 때 True.
                   # 절·행 dict 꼴은 `dash_model` 머리말(행에 미리 그린 그림 `viz` HTML 을 실어도 된다 — `dash_viz.meter`).
                   # 값이 글이 아니라 `fragment_results` 로 읽는다(`dashboard_page.render_body`). 예외·None·꼴 어긋남은 그 절만 빠진다
-                  "dashboard.section")
+                  "dashboard.section",
+                  # 이슈 #2415(시안 #2412 R3): 저장소 줄의 push 전 게이트 — fn(repo, spec, now) -> dict | None. 그 저장소를
+                  # 맡은 플러그인만 dict, 나머지는 None. 코어(`codestage_facts`)는 첫 dict 하나만 쓴다. `now` 는 naive
+                  # datetime. dict 꼴(#2410/#2413 이 더 넣는 칸은 자유, 시각은 모두 로컬 naive ISO):
+                  #   {"gate": {"name": str, "runs": [{"start": iso, "finish": iso, "head": 전체 sha, "ok": bool | None,
+                  #                                    "failed_lanes": [str]}],
+                  #             "running_since": iso | None, "next": iso | ""},
+                  #    "push": {"next": iso | ""}, "repair": {"next": iso | ""}}
+                  # `gate` 가 있으면 단계 표가 [머지 게이트, gate.name, push] 가 되고, 없으면(플러그인 꺼짐) [머지 게이트, push].
+                  # `runs` 는 끝난 회차만 — `ok` None 은 「판정 못 함」(코어는 단계 모름), 도는 중은 `running_since` 만 말한다.
+                  "merge.lane")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
 # `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:

@@ -13,10 +13,12 @@
 먼저 `git cat-file --batch-check` 로 커밋인 것만 남긴다 — 걸러진 sha 는 어느 쪽으로도 판정하지 않는다(알약 없음).
 
 이 모듈은 읽기와 판정만 한다. 그리기는 `merge_queue` 몫이다."""
+import datetime as _dt
 import json
 import os
 import re
 import subprocess
+import threading
 
 import config
 
@@ -24,8 +26,29 @@ FILE = "DEPLOYED_FROM"
 _SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")     # 표의 sha — sha1 40자 · sha256 64자, 전체 길이만
 _ABBREV_RE = re.compile(r"[0-9a-f]{7,64}")                  # 머지 행의 sha — 워커가 `rev-parse --short` 로 적는다
 GIT_TIMEOUT_S = 10
-_MEMO_MAX = 64
-_MEMO = {}
+_MEMO_MAX = 256          # 끝남 뒤 단계(#2415)의 reflog·회차 판정·push 시각이 같은 기억을 나눠 쓴다 — 갱신 한 번에 열쇠 수십
+_MEMO = {}               # 열쇠 → 값, 가장 오래 안 쓴 것이 앞(`_recall` 이 쓴 열쇠를 뒤로 옮긴다)
+_MEMO_LOCK = threading.Lock()
+
+
+def _recall(key):
+    """기억한 값, 없으면 None — 찾은 열쇠는 가장 최근 쓴 것으로 뒤로 옮긴다."""
+    with _MEMO_LOCK:
+        if key not in _MEMO:
+            return None
+        val = _MEMO.pop(key)
+        _MEMO[key] = val
+        return val
+
+
+def _remember(key, val):
+    """기억에 넣는다 — 가득 차면 가장 오래 안 쓴 열쇠부터 내보낸다(통째로 비우면 다음 갱신이 git 을 수백 번 다시 친다).
+    실패(None)는 넣지 않는다 — 부르는 쪽이 거른다."""
+    with _MEMO_LOCK:
+        _MEMO.pop(key, None)
+        while _MEMO and len(_MEMO) >= _MEMO_MAX:
+            del _MEMO[next(iter(_MEMO))]
+        _MEMO[key] = val
 
 
 def deploy_dir():
@@ -87,8 +110,9 @@ def deployed_split(repo_path, mark_sha, shas):
     안 된다(다음 30초 갱신이 다시 잰다)."""
     want = tuple(sorted({s for s in shas if s and _ABBREV_RE.fullmatch(s)}))
     key = (repo_path, mark_sha, want)
-    if key in _MEMO:
-        return _MEMO[key]
+    hit = _recall(key)
+    if hit is not None:
+        return hit
     got = None
     if repo_path and mark_sha and _SHA_RE.fullmatch(mark_sha):
         try:
@@ -97,9 +121,7 @@ def deployed_split(repo_path, mark_sha, shas):
             got = None
     if got is None:
         return None
-    if len(_MEMO) >= _MEMO_MAX:
-        _MEMO.clear()
-    _MEMO[key] = got
+    _remember(key, got)
     return got
 
 
@@ -118,5 +140,72 @@ def _split(repo_path, mark_sha, want):
     return set(probe) - before, before
 
 
+# ── 끝남 뒤 단계(이슈 #2415)가 쓰는 공개 도우미 — 읽기만, fetch 없음(그 판 판단 15) ──
+
+PENDING = FILE + ".pending"     # `bin/deploy-console` 이 복사·재시작 뒤 확인 전에 남기는 미완 표식
+
+
+def ref_sha(path, ref):
+    """`ref` 가 가리키는 커밋의 전체 sha — 없거나 git 이 실패하면 "". 기억하지 않는다(부르는 쪽이 한 번에 저장소마다
+    한 번 부르고, 그 값이 `reflog`·`deployed_split` 기억의 열쇠가 된다)."""
+    if not path or not ref:
+        return ""
+    try:
+        rc, out = _git(path, "rev-parse", "--verify", "-q", ref + "^{commit}")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    sha = out.strip()
+    return sha if rc == 0 and _SHA_RE.fullmatch(sha) else ""
+
+
+def pending(dst=None):
+    """배포 자리에 미완 표식(`DEPLOYED_FROM.pending`)이 있나 — 복사·재시작은 지났는데 확인을 못 지난 배포."""
+    dst = deploy_dir() if dst is None else dst
+    return bool(dst) and os.path.exists(os.path.join(dst, PENDING))
+
+
+def _naive_local(stamp):
+    """`2026-12-05T18:44:02+09:00` → 로컬 naive `2026-12-05T18:44:02`. 못 읽으면 ""."""
+    try:
+        d = _dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return ""
+    if d.tzinfo is not None:
+        d = d.astimezone().replace(tzinfo=None)
+    return d.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def reflog(path, ref, n=200, *, head=None):
+    """원격 추적 ref `refs/remotes/<ref>` 의 reflog → `[(로컬 naive 시각, 전체 sha)]` 시각 오름차순. 못 읽으면 [].
+
+    (저장소, ref, 그 ref 의 sha, n) 열쇠로 기억한다 — ref 가 움직이면(새 push) 열쇠가 바뀌어 다시 읽는다. 실패는
+    기억하지 않는다. `head` = 부르는 쪽이 이미 잰 그 ref 의 sha(주면 rev-parse 를 다시 띄우지 않는다)."""
+    head = ref_sha(path, ref) if head is None else head
+    if not head:
+        return []
+    key = ("reflog", path, ref, head, int(n))
+    hit = _recall(key)
+    if hit is not None:
+        return list(hit)
+    try:
+        rc, out = _git(path, "reflog", "show", "--date=iso-strict", "--format=%H%x09%gd",
+                       "refs/remotes/" + ref, "-n", str(int(n)))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if rc != 0:
+        return []
+    got = []
+    for ln in out.splitlines():
+        sha, _, sel = ln.partition("\t")
+        m = re.search(r"@\{([^}]*)\}$", sel)
+        at = _naive_local(m.group(1)) if m else ""
+        if _SHA_RE.fullmatch(sha) and at:
+            got.append((at, sha))
+    got.reverse()                     # git 은 새것 먼저 — 같은 초에 둘이 와도 차례를 지키게 뒤집기만 한다
+    _remember(key, tuple(got))
+    return got
+
+
 def reset_for_tests():
-    _MEMO.clear()
+    with _MEMO_LOCK:
+        _MEMO.clear()
