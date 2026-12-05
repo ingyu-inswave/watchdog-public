@@ -9083,6 +9083,48 @@ def _schedule_continue_stop(conn, iid, lease_kind, caller, new_bg) -> str:
     return f" · 옛 세대 {caller} 는 턴을 끝내면 곧 정지한다(관제소 일 #{wid})"
 
 
+def schedule_prior_stop(conn, iid, new_bg) -> str:
+    """호출자 없는 자동 발사(결정 답 재개)로 새 세대가 떴으면 이 이슈의 앞 세대 정지를 건다(이슈 #2419) — 줄, 안 걸면 ''.
+
+    결정을 물은 세션은 `blocked:` 줄로 턴을 끝내 agents 목록에 Needs input 으로 서고, 프로세스가 사라져도 그 줄이
+    남는다 — 산 세션만 보는 발사 가드(`sessguard.clear_for_launch`)는 그 줄을 못 보고, 정리 sweep 은 `done` 만 거둔다.
+    인계 경로(`_schedule_continue_stop`)와 같은 정지 일이다 — 새 세대가 살아 있을 때만(`if_alive`), 턴을 끝냈을 때나
+    `STOP_DELAY_SEC` 뒤에(`idle_by`) 멈춘다. 대상은 이 이슈에 묶인 관제소 발사분(`tracker.owned_bg_ids`) 가운데
+    agents 목록에 아직 있는 것이고, 살려 둠(`keep`)이 켜진 세대는 건너뛴다. 목록을 못 읽거나 일을 못 넣어도 발사는
+    사실이라 예외를 올리지 않고 줄로만 말한다."""
+    if not claude_run.is_bg_id(new_bg or ""):
+        return ""
+    try:
+        rows = conn.execute("SELECT DISTINCT bg_id, MAX(keep) AS keep FROM issue_session"
+                            " WHERE issue_id=? AND bg_id!='' AND bg_id!=? GROUP BY bg_id",
+                            (iid, new_bg)).fetchall()
+        owned = tracker.owned_bg_ids(conn)
+    except sqlite3.Error as e:
+        return f" · 앞 세대 조회 실패({_exc_line(e)}) — 손으로 닫아라"
+    prior = [(r["bg_id"], r["keep"]) for r in rows if r["bg_id"] in owned]
+    if not prior:
+        return ""
+    try:
+        listed = {a.get("id") for a in dispatch.agents()}
+    except Exception as e:                                  # noqa: BLE001 — 목록 실패가 발사를 실패로 만들지 않는다
+        return f" · agents 목록을 못 읽어 앞 세대 정지를 걸지 않았다({_exc_line(e)})"
+    parts = []
+    for bg, keep in prior:
+        if bg not in listed:
+            continue
+        if keep:
+            parts.append(f"앞 세대 {bg} 는 살려 둠이라 정지를 걸지 않았다")
+            continue
+        try:
+            wid = dispatch.schedule_stop(conn, bg, issue_id=iid, delay=0, if_alive=new_bg,
+                                         idle_by=work._now(dispatch.STOP_DELAY_SEC))
+        except (LookupError, sqlite3.Error) as e:
+            parts.append(f"앞 세대 {bg} 정지 예약 실패({_exc_line(e)})")
+            continue
+        parts.append(f"앞 세대 {bg} 는 곧 정지한다(관제소 일 #{wid})")
+    return "".join(f" · {p}" for p in parts)
+
+
 def launch_preset_fields(model, effort):
     """CLI·API 가 실어 온 판 발사 옵션 → (`tracker.update` 칸 사전, 거절 사유). 빈 값은 안 건드림(칸을 안
     싣는다), `-` 는 지우기(`''`), 그 밖은 정본 목록(`claude_run.MODELS`·`EFFORT_LEVELS`) 안이어야 한다(이슈 #1400).

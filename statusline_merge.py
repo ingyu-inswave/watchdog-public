@@ -148,6 +148,12 @@ def _remote_hosts(row):
         return []
 
 
+def remote_host_names(repo_key):
+    """그 저장소 원격 게이트(remote-run)의 장비 이름 목록 — 설정의 `name`, 없으면 `host`. 원격이 아니거나 설정을
+    못 읽으면 []. 관제소 머지 큐 줄 판이 장비 이름을 고를 때 쓴다(#2413 판 3 — 화면 길에서만)."""
+    return [h.get("name") or h["host"] for h in _remote_hosts({"repo": repo_key})]
+
+
 def find_merge_run(listing, rid):
     """실행 관리자 `ls` 응답에서 머지 요청 rid 의 도는 실행 id. 라벨 꼴은 `merge #<rid> <브랜치>` 다."""
     head = "merge #%d" % rid
@@ -255,6 +261,12 @@ def _read_json(path):
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def read_cache(path=None):
+    """캐시 사전을 읽기만 한다(없음·깨짐·사전 아님 → None). 관제소 머지 큐 줄 판의 부하 칸이 쓴다(#2413 판 3 —
+    신선도는 그리는 쪽이 `at` 과 `PREV_MAX_SEC` 로 가른다)."""
+    return _read_json(path or cache_path())
 
 
 def _write_json(path, obj):

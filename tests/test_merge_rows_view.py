@@ -85,6 +85,21 @@ def test_item_row_is_a_button_and_body_is_a_template():
     assert "<details" not in V.item_html(items[1]) and "<summary" not in V.item_html(items[1])
 
 
+def test_run_tail_fold_span_is_phone_only():
+    """도는 행 꼬리의 「 / 보통 …」 토막은 `.mq-pn` 으로 감싸고(글은 그대로, title 은 전문) 폰 질의만 숨긴다(판단 4 두 줄)."""
+    it = _item(5, "run", "도는 중", tail="pytest 2/7 · 4분 33초째 / 보통 6분 29초 · 13% 느림", tail_fold=" / 보통 6분 29초")
+    s = _summary(V.item_html(it))
+    assert ('<span class="mq-l2" title="큐 5 · EdgeSquare · pytest 2/7 · 4분 33초째 / 보통 6분 29초 · 13% 느림">'
+            '큐 5 · EdgeSquare · pytest 2/7 · 4분 33초째<span class="mq-pn"> / 보통 6분 29초</span> · 13% 느림</span>') in s
+    assert "mq-pn" not in V.item_html(_item(6))
+    css = V.__dict__.get("CSS") or open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                     "web", "mq.css"), encoding="utf-8").read()
+    coarse = css[css.index("@media (max-width:1179px) and (pointer:coarse){"):]
+    coarse = coarse[:coarse.index("\n}\n")]
+    assert ".mq .mq-l2 .mq-pn{display:none}" in coarse
+    assert css.count(".mq-pn") == 1, "데스크톱·판·시트에는 숨김 규칙이 없다"
+
+
 def test_item_body_or_placeholder(monkeypatch):
     it = _item(9)
     assert 'data-mpbody="1"><p>X</p></div>' in V.item_html(it, "<p>X</p>")
@@ -245,3 +260,11 @@ def test_unc_icon_and_class():
     html = V.item_html({"id": 5, "kind": "unc", "word": "확인 불가", "title": "#7", "repo_label": "E",
                                       "tail": "t", "time": "14:40", "two": True})
     assert 'mq-ic k-fail' in html and "warning</span>" in html
+
+
+
+def test_mq_css_covers_lane_steps():
+    rules = _rules(CSS)
+    sels = {p.strip() for sel, _d in rules for p in sel.split(",")}
+    for want in (".mq .mq-steps", ".mq .mq-step", ".mq .mq-bars", ".mq .mq-bars i.ov", ".mq .mq-runs"):
+        assert want in sels, want

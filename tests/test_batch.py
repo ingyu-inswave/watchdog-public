@@ -1383,3 +1383,30 @@ def test_next_run_at_finds_repo_job_by_key():
         assert batch.job_by_key(conn, "") is None
     finally:
         conn.close()
+
+
+def test_merge_hook_last_reads_last_runs(conn, monkeypatch):
+    """머지 뒤 훅의 마지막 실행(#2413 판 3) — 켜진 merge 잡만, 만든 순, 마지막 실행은 질의 한 번."""
+    jid = tracker.batch_job_create(conn, "repo.watchdog.public-publish", "", "공개 발행", repo_key="watchdog",
+                                   trigger="merge")
+    tracker.batch_job_create(conn, "repo.watchdog.off-hook", "", "꺼진 훅", False, repo_key="watchdog",
+                             trigger="merge")
+    tracker.batch_job_create(conn, "repo.claude.deploy", "", "남의 훅", repo_key="claude", trigger="merge")
+    tracker.batch_job_create(conn, "repo.watchdog.nightly", "", "스케줄 잡", repo_key="watchdog")
+    tracker.batch_mark_run(conn, jid, None, "", False, "실패")
+    tracker.batch_mark_run(conn, jid, None, "", True, "통과")
+    last_at = conn.execute("SELECT at FROM batch_run WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()[0]
+    calls = {"n": 0}
+    real = tracker.batch_last_runs
+
+    def counting(c):
+        calls["n"] += 1
+        return real(c)
+    monkeypatch.setattr(tracker, "batch_last_runs", counting)
+    assert batch.merge_hook_last(conn, "watchdog") == [{"name": "공개 발행", "at": last_at, "ok": True}]
+    assert calls["n"] == 1
+    tracker.batch_job_create(conn, "repo.watchdog.second", "", "둘째 훅", repo_key="watchdog", trigger="merge")
+    out = batch.merge_hook_last(conn, "watchdog")
+    assert [x["name"] for x in out] == ["공개 발행", "둘째 훅"]
+    assert out[1] == {"name": "둘째 훅", "at": None, "ok": None}
+    assert batch.merge_hook_last(conn, "nope") == []

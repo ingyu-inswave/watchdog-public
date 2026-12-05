@@ -8,13 +8,17 @@
 `facts` 꼴(만드는 곳은 `merge_queue.queue_facts`) — 열쇠마다 값: now 시각 · rows 요청 dict 목록(merge_reqs, id 내림) ·
 halts 저장소→사유 · halt_meta 저장소→dict 또는 None · repairs 요청 id→수리 상태 또는 None · bands 요청 id→띠 · normals
 저장소→보통 · briefs 요청 id→(stage, kind) 사전 · titles 이슈 id→제목 · alive 저장소→True·False·None · owned 저장소
-모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2).
+모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2) ·
+lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소→다음 push ISO, hooks 저장소→머지 뒤 훅 목록, hosts
+저장소→장비 이름. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`).
 (사전 글자 꼴로 적지 않는다 — `tests/test_css_hygiene.py` 가 docstring 의 중괄호를 CSS 규칙으로 읽는다.)
 
 꼬리(`tail`)에는 앞머리 「큐 N · 저장소 · 」가 없다 — 그리는 쪽이 붙인다(판단 5, 한 곳).
 """
 import datetime as _dt
+import math
 
+import codestage
 import config
 import merge_band
 import merge_progress
@@ -35,6 +39,10 @@ DONE_FAIL_KEYS = ("repairing", "reregistered")
 DEPLOY_LATE_MIN = 10
 TIMEOUT_TEXT = "시한 초과(부하 의심)"
 HELD_CUT = 40
+# 단계 빠르기(판단 14, 판 3) — 보통보다 이 % 를 넘고 이 초 이상 더 걸릴 때만 「n% 느림」을 말한다(구현자 결정: 몇 초짜리
+# 단계가 「150% 느림」으로 소음이 되지 않게).
+STAGE_PACE_PCT = 5
+STAGE_PACE_MIN_SEC = 10
 DETAIL_CUT = 60
 UNKNOWN = "시각 모름"
 
@@ -70,14 +78,15 @@ def _title(facts, r, suffix=""):
     return (f"#{int(r['issue_id'])} {t}".rstrip()) + suffix
 
 
-def _item(facts, r, kind, tail, time, *, band=None, folded=(), sig=None):
+def _item(facts, r, kind, tail, time, *, band=None, folded=(), sig=None, tail_fold=""):
+    """`tail_fold` 는 꼬리 안에서 폰 목록 행이 접는 토막(도는 행의 `run_norm`) — 없으면 빈 글."""
     folded = list(folded)
     repo = _repo(r)
     return {"id": int(r["id"]), "kind": kind, "word": WORD[kind], "issue": int(r["issue_id"]),
             "title": _title(facts, r, " (수리)" if _is_repair(facts, r) else ""),
             "repo": repo, "repo_label": merge_queue._repo_label(repo), "tail": tail, "time": time,
             "band": band, "two": kind not in ("ok", "off") or bool(folded), "folded": folded, "row": r,
-            "sig": row_sig(facts, r) if sig is None else sig}
+            "sig": row_sig(facts, r) if sig is None else sig, "tail_fold": tail_fold}
 
 
 def row_sig(facts, r, pos=None):
@@ -171,12 +180,43 @@ def _stage_text(b, sep=" · "):
     return f"{cur} {int(b.get('idx') or 0)}/{int(b.get('total') or 0)}"
 
 
-def run_tail(b):
-    """도는 행의 꼬리 — 「pytest 2/7 · 4분 33초째 / 보통 6분 29초」(+ 「 · 보통보다 n 늦음」). 줄 꼬리도 이 글을 쓴다."""
+def stage_pace(b):
+    """도는 단계가 그 단계 보통보다 느린가 → (단계 이름, n%) 또는 None(판 3). 원격(단계 모름)·보통 없음·
+    `STAGE_PACE_PCT` 이하·`STAGE_PACE_MIN_SEC` 미만 차이는 말하지 않는다. n 은 반올림(12.5 → 13)."""
+    if not b or b.get("no_stage_data"):
+        return None
+    cur = b.get("current") or {}
+    el, norm = cur.get("elapsed_sec"), cur.get("normal_sec")
+    if not isinstance(el, (int, float)) or not isinstance(norm, (int, float)) or norm <= 0:
+        return None
+    if el > norm * (1 + STAGE_PACE_PCT / 100) and el - norm >= STAGE_PACE_MIN_SEC:
+        return cur.get("name") or "게이트", int(math.floor((el / norm - 1) * 100 + 0.5))
+    return None
+
+
+def pace_text(b):
+    """「pytest 보통보다 13% 느림」 또는 빈 글."""
+    sp = stage_pace(b)
+    return f"{sp[0]} 보통보다 {sp[1]}% 느림" if sp else ""
+
+
+def run_norm(b):
+    """도는 행 꼬리의 보통 토막 「 / 보통 6분 29초」 — 폰 목록 행은 이 토막을 접는다(`merge_rows_view.item_html` 이
+    `.mq-pn` 으로 감싸고 `web/mq.css` 의 폰 질의가 숨긴다). 판·시트·데스크톱은 그대로 보인다."""
     sec = (b.get("normal") or {}).get("sec")
-    norm = f"보통 {merge_band.dur(sec)}" if sec is not None else "보통 기록 없음"
-    out = f"{_stage_text(b)} · {merge_band.dur(b.get('elapsed_sec'))}째 / {norm}"
-    if b.get("late_sec"):
+    return f" / 보통 {merge_band.dur(sec)}" if sec is not None else " / 보통 기록 없음"
+
+
+def run_tail(b):
+    """도는 행의 꼬리 — 「pytest 2/7 · 4분 33초째 / 보통 6분 29초」. 단계 빠르기는 단계 토막 뒤 괄호(「pytest 2/7(13% 느림)」),
+    그것이 없을 때만 끝에 「 · 보통보다 n 늦음」(시안 `runInfo` — 둘 중 하나). 줄 꼬리도 이 글을 쓴다. 괄호에 붙이는 까닭:
+    끝에 「· n% 느림」만 두면 게이트 전체가 느린 것으로 읽히고(폰은 보통 토막까지 접혀 더), 「<단계> 보통보다 n% 느림」은 긴
+    단계 이름이 두 번 서서 두 줄 꼬리가 잘렸다(판 3 점검기 실측·리뷰). 폰 목록 행은 보통 토막(`run_norm`)을 접는다(판단 4 두 줄).
+    판·시트는 이름 그대로(`pace_text`)다."""
+    sp = stage_pace(b)
+    stage = _stage_text(b) + (f"({sp[1]}% 느림)" if sp else "")
+    out = f"{stage} · {merge_band.dur(b.get('elapsed_sec'))}째{run_norm(b)}"
+    if not sp and b.get("late_sec"):
         out += f" · 보통보다 {merge_band.dur(b['late_sec'])} 늦음"
     return out
 
@@ -192,7 +232,7 @@ def _run_item(facts, r, pos=None):
     sig = row_sig(facts, r, pos)
     if b is None:
         return _item(facts, r, "run", "진행 자료 없음", UNKNOWN, sig=sig)
-    return _item(facts, r, "run", run_tail(b), run_time(b), band=b, sig=sig)
+    return _item(facts, r, "run", run_tail(b), run_time(b), band=b, sig=sig, tail_fold=run_norm(b))
 
 
 def _queue_item(facts, r, pos, sigpos=None):
@@ -471,14 +511,33 @@ def _queue_lane(facts, key, queued):
             (int(plain["id"]) if can else None), can)
 
 
+def batch_word(ans, now):
+    """배치 게이트 짧은 글(판 3 — 줄 칸·꼬리) — 「14:20부터 도는 중」·「11:20 통과」·「11:20 실패」·「11:20 판정 못 함」·
+    「회차 없음」. `merge.lane` 답이 없거나 `gate` 가 없으면 None."""
+    gate = (ans or {}).get("gate")
+    if not gate:
+        return None
+    if gate.get("running_since"):
+        return f"{codestage.when(gate['running_since'], now)}부터 도는 중"
+    runs = gate.get("runs") or []
+    if not runs:
+        return "회차 없음"
+    r = runs[-1]
+    word = {True: "통과", False: "실패"}.get(r.get("ok"), "판정 못 함")
+    return f"{codestage.when(r.get('start'), now)} {word}"
+
+
 def _out_part(facts, key):
-    """내보내기 토막 → (꼬리 토막 | None, 칸 글). push 대기(조각은 캐시 값) · 배포(10분 넘은 배포 전만 꼬리에, 판단 36)."""
+    """내보내기 토막 → (꼬리 토막 | None, 칸 글). push 대기(조각은 캐시 값) · 배포(10분 넘은 배포 전만 꼬리에, 판단 36).
+    다음 push 시각(판 3 — `lanex`)은 꼬리와 칸 둘 다에 붙인다 — 시안 줄 표 내보내기 칸이 「push 18:00」이다(판 3 독립 확인
+    1회차). 좁은 폭(1180 근처 169px)에서는 칸이 말줄임표 + title 로 끝난다(판 2 deviation 9c48c40 과 같은 처리)."""
     tail, cell = [], []
     if merge_queue.push_spec(key):
         n, err = (facts.get("pending") or {}).get(key) or (None, "")
         push = f"push 대기 {n}" if n is not None else ("push 대기 확인 못 함" if err else "push 대기 세는 중")
-        tail.append(push)
-        cell.append(push)
+        nxt = ((facts.get("lanex") or {}).get("push_next") or {}).get(key)
+        tail.append(f"{push}, 다음 {codestage.when(nxt, facts['now'])}" if n is not None and nxt else push)
+        cell.append(f"{push} · 다음 {codestage.when(nxt, facts['now'])}" if nxt else push)
     if merge_worker.deploy_spec(config.MERGE_REPOS.get(key)):
         info = (facts.get("marks") or {}).get(key) or {}
         if info.get("mark") is None:
@@ -501,10 +560,14 @@ def _out_part(facts, key):
 
 def lane_rows(facts):
     """줄 행 자료 — 저장소마다 하나, 레지스트리 차례. 상태 우선은 판단 34(정지 > 확인 불가(판 2) > 도는 중 > 머지 뒤
-    작업 > 차례 기다림 > 쉼), 꼬리는 판단 33 차례로 [상태 토막] + [내보내기 토막]. 배치 게이트 칸은 판 3 이 채운다(판 1 내내 「—」).
+    작업 > 차례 기다림 > 쉼), 꼬리는 판단 33 차례로 [상태 토막] + [배치 게이트 토막] + [내보내기 토막]. 배치 게이트 칸·
+    장비 짧은 이름·다음 push 는 화면 길이 잰 `lanex`(판 3)에서 — 없으면 판 1 글(배치 칸 「—」).
     `kick` 은 옛 요약 카드의 「지금 처리」가 가리키던 큐 번호(차례 기다림 줄에서 워커가 없을 때만), 없으면 None."""
     out = []
+    lx = facts.get("lanex") or {}
     for key in config.MERGE_REPOS:
+        host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
+        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"])
         queued = sorted((r for r in facts["rows"] if r["state"] == "approved" and _repo(r) == key),
                         key=tracker.merge_lane_key)
         running = _running_in(facts, key)
@@ -513,11 +576,15 @@ def lane_rows(facts):
         normal = (facts.get("normals") or {}).get(key)
         kick = None
         unc = _unc_in(facts, key)
-        gate = _normal_text(normal)
+        norm_cell = f"{host} · {_normal_text(normal)}" if host else _normal_text(normal)
+        gate = norm_cell
         if run is not None:
             rep = repair_row(facts, key)
             pre = "수리 " if rep is not None and int(rep["id"]) == int(run["id"]) else ""
             gate = f"{pre}#{int(run['issue_id'])} {_elapsed_text(b)}"
+            sp = stage_pace(b)
+            if sp:
+                gate += f" · {sp[1]}% 느림"
         if (facts.get("halts") or {}).get(key):
             kind = "halt"
             state, now_txt = _halt_lane(facts, key, repair_row(facts, key))
@@ -527,7 +594,7 @@ def lane_rows(facts):
             u = unc[0]
             state = f"#{int(u['issue_id'])}(큐 {int(u['id'])}) 확인 불가 — 눌러서 풀기"
             now_cell = ("unc", f"확인 불가 — 큐 {int(u['id'])}")
-            gate = _normal_text(normal)
+            gate = norm_cell
         elif run is not None:
             kind = "run"
             issue = int(run["issue_id"])
@@ -552,12 +619,13 @@ def lane_rows(facts):
             now_cell = ("queue", "보류 중" if can is None else ("워커 기다림" if can else "곧 집는다"))
         else:
             kind = "ok"
-            state = f"게이트 {_normal_text(normal)}"
+            state = f"게이트 {host} {_normal_text(normal)}" if host else f"게이트 {_normal_text(normal)}"
             now_cell = ("ok", "쉼")
         out_tail, out_cell = _out_part(facts, key)
         out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": LANE_WORD[kind],
-                    "q": len(queued), "tail": [state] + ([out_tail] if out_tail else []),
-                    "cells": {"now": now_cell, "gate": gate, "batch": "—", "out": out_cell}, "kick": kick,
+                    "q": len(queued),
+                    "tail": [state] + ([f"배치 게이트 {bw}"] if bw else []) + ([out_tail] if out_tail else []),
+                    "cells": {"now": now_cell, "gate": gate, "batch": bw or "—", "out": out_cell}, "kick": kick,
                     "sig": _lane_sig(facts, key, kind, kick, int(unc[0]["id"]) if unc else None)})
     return out
 

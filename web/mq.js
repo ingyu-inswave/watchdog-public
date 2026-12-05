@@ -28,7 +28,10 @@
      접고 토스트 「큐 N 를 내렸다」+되돌리기, 10초 뒤 urlencoded fetch(handle_dismiss 는 Content-Type 을 안 보고 parse_qs 로만
      읽는다 — FormData(multipart) beacon 이면 token 을 못 찾아 403, 코드 대조 2행), 떠나면 beacon. 유예 중엔 30초 갱신을 미룬다.
      조각이 유예 중인 행을 되살리면 다시 숨기고, 손댈 것·도는 중이 비면 절째 숨긴다(시안 12절). 「수리 중」(오늘 끝남 —
-     30초 화면 몫)이 「실패」(손댈 것 — 4초 조각 몫)로 돌아가 id 가 둘이 되면 자리 밖 것을 숨긴다(판 1 리뷰 Minor ④). */
+     30초 화면 몫)이 「실패」(손댈 것 — 4초 조각 몫)로 돌아가 id 가 둘이 되면 자리 밖 것을 숨긴다(판 1 리뷰 Minor ④).
+     둘째 걸음이 열린 채 조각이 고른 행의 상태 서명(data-mpsig)을 바꾸면(판 3, 판 2 넘김) — 열린 상자는 다시 그리지 않으므로
+     옛 확인이 바뀐 상태 위에서 나가지 않게 상자에 「상태가 바뀌었다 — 지금 새로 고침」을 세우고 확인 단추를 끈다. 실을 때
+     서명을 자리(_mqsig)에 둔다. 상자를 닫은 뒤 다음 조각이 다시 그리면 새 복제라 표지가 저절로 사라진다. */
   if(window._mq)return;window._mq=1;
   var RE=/^(mq\d+|lane-[\w-]+)$/,PHONE='(max-width:1179px) and (pointer:coarse)',SIDE_MIN=900,LABEL='머지 큐 — 고른 것';
   var CF_ON='.sheet.on .mq .mq-cf.is-on,#mq-panel:not([hidden]) .mq-cf.is-on',OVERLAY='dialog[open],[aria-modal=true]';
@@ -77,7 +80,9 @@
     var r=rowOf(k);if(r){r.classList.add('is-sel');r.setAttribute('aria-current','true')}
   }
   /* 판에 싣는다 — 같은 열쇠면 스크롤을 지키고, 같은 글이면 다시 쓰지 않는다(초점을 지킨다) */
+  function sigOf(k){var r=rowOf(k);return r?r.getAttribute('data-mpsig')||'':'';}
   function fill(k,html){
+    panel._mqsig=sigOf(k);
     if(panel._mqh===html)return;
     var same=panel._mqk===k,st=panel.scrollTop;
     panel.innerHTML=html;panel._mqh=html;panel._mqk=k;panel.scrollTop=same?st:0;
@@ -89,7 +94,7 @@
       opened=k;
       var wrap='<div class="mq">'+html+'</div>';
       window.esqSheet.open(wrap,{label:LABEL});
-      if(sheetEl())sheetEl()._mqh=wrap;
+      if(sheetEl()){sheetEl()._mqh=wrap;sheetEl()._mqsig=sigOf(k);}
       setHash(k);   /* 연 뒤에 쓴다 — 셸이 쌓은 칸에 조각이 붙고, 뒤로 가기는 조각 없는 칸으로 간다 */
       var x=sheetEl()&&sheetEl().querySelector('.mq-sh .mq-x');if(x)x.focus({preventScroll:true});
       return;
@@ -154,8 +159,16 @@
     if(on){var st=f.querySelector('[data-mqcf-stop]');if(st)st.focus({preventScroll:true});return;}
     /* 고른 칸(강행)·게이트 생략 모두 꺼짐으로 — 다시 열 때 되싣지 않는다(_push_confirm_page 와 같은 규칙) */
     f.querySelectorAll('.mq-cf-box input[type=checkbox]').forEach(function(c){c.checked=false});
-    if(need){var b=f.querySelector('button[type=submit]');if(b)b.disabled=true;}
+    if(need||f.hasAttribute('data-mqcf-stale')){var b=f.querySelector('button[type=submit]');if(b)b.disabled=true;}
     if(go&&!quiet)go.focus({preventScroll:true});
+  }
+  /* 열린 상자 아래 상태가 바뀌었다 — 안내 한 번, 확인 단추 끔(고른 칸 change·cfShow 가 되켜지 않게 표지를 단다) */
+  function stale(f){
+    if(!f||f.hasAttribute('data-mqcf-stale'))return;
+    f.setAttribute('data-mqcf-stale','');
+    var box=f.querySelector('.mq-cf-box');
+    if(box)box.insertAdjacentHTML('afterbegin','<p class="mq-cf-stale" role="status">상태가 바뀌었다 — <a href="#">지금 새로 고침</a></p>');
+    var b=f.querySelector('button[type=submit]');if(b)b.disabled=true;
   }
   /* 자리(시트·판) 안 열린 상자를 초점 없이 닫는다 — 닫힌 시트·숨은 판에 남은 상자 */
   function cfQuiet(where){
@@ -257,6 +270,12 @@
     document.addEventListener('mp:swapped',function(){
       tidy();
       var held=cfOpen(),r=cur&&rowOf(cur);
+      if(held){
+        /* 열린 상자는 다시 그리지 않는다 — 고른 행의 서명이 실을 때와 다르거나 행이 사라졌으면 옛 확인을 막는다 */
+        var hf=document.querySelector(CF_ON),place_=hf&&(hf.closest('#mq-panel')||hf.closest('.sheet'));
+        var was=place_?place_._mqsig:undefined,now_=r?r.getAttribute('data-mpsig')||'':null;
+        if(hf&&was!==undefined&&(now_===null||now_!==was))stale(hf);
+      }
       if(r){
         mark(cur);
         if(!held){
@@ -264,6 +283,7 @@
           if(html!==null&&mode()==='sheet'){
             var sh=sheetEl(),wrap='<div class="mq">'+html+'</div>';
             if(sheetOurs()&&sh&&sh._mqh!==wrap){var st=sh.scrollTop;window.esqSheet.swap(wrap);sh.scrollTop=st;sh._mqh=wrap;}
+            if(sh)sh._mqsig=sigOf(cur);
           }else if(html!==null)fill(cur,html);
         }
       }else if(mode()==='panel'&&!held)select(pick(model()),'auto');
@@ -281,7 +301,8 @@
     });
     document.addEventListener('change',function(e){
       var n=e.target;if(!n.matches||!n.matches('.mq [data-mqcf-need]'))return;
-      var b=n.form&&n.form.querySelector('button[type=submit]');if(b)b.disabled=!n.checked;
+      var b=n.form&&n.form.querySelector('button[type=submit]');
+      if(b)b.disabled=!n.checked||n.form.hasAttribute('data-mqcf-stale');   /* 상태가 바뀐 상자는 끈 채 */
     });
     window.addEventListener('keydown',function(e){
       if(e.key!=='Escape')return;
@@ -290,9 +311,9 @@
       if(!inside&&overlay(f))return;   /* 위에 뜬 겹창(검색 창 등)의 Esc 다 */
       e.preventDefault();e.stopPropagation();cfShow(f,false);
     },true);
-    /* 빈 몸통의 「지금 새로 고침」 — href 가 같은 문서 조각이라 그냥 두면 아무것도 안 고친다(「전부 보기」 주소에서도 떠난다) */
+    /* 빈 몸통·바뀐 상태 상자의 「지금 새로 고침」 — href 가 같은 문서 조각이라 그냥 두면 아무것도 안 고친다 */
     document.addEventListener('click',function(e){
-      var a=e.target.closest&&e.target.closest('.mq [data-mpbody="0"] a[href]');if(!a)return;
+      var a=e.target.closest&&e.target.closest('.mq [data-mpbody="0"] a[href], .mq .mq-cf-stale a');if(!a)return;
       e.preventDefault();location.reload();
     });
     /* 내리기 — 10초 되돌리기. 엔진이 없으면 막지 않는다(그냥 제출 — 판 1 동작) */

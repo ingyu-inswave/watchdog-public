@@ -641,3 +641,14 @@ def test_push_step_renders_bold_and_code_marks():
     direct = merge_queue._push_step("tok", "claude", 2, (True, ""))
     assert "<code>git push origin main</code>" in direct
     assert merge_queue._cf_marks("**<a>** `x&y`") == "<b>&lt;a&gt;</b> <code>x&amp;y</code>"
+
+
+
+def test_window_pills_carry_no_icon(monkeypatch):
+    """근무 창 알약은 글만(#2413 판 3, 결정 §5 — `schedule` 은 자동 차례·다음 회차 뜻 하나)."""
+    edge = _card_of(_render(monkeypatch, 3), "edge")
+    assert '<span class="pill ok">근무 창 안' in edge
+    pill = edge[edge.index('<span class="pill ok">'):]
+    assert "schedule" not in pill[:pill.index("</span>") + 7]
+    edge = _card_of(_render(monkeypatch, 3, window=(False, "주말")), "edge")
+    assert '<span class="pill warn">창 밖 — 주말</span>' in edge

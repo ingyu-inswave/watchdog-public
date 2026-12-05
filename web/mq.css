@@ -109,10 +109,41 @@
 .mq .mq-cf-need input{width:20px;height:20px;margin:0;flex:none}
 .mq .mq-cf.is-on [data-mqcf-go]{display:none}
 .mq .btns.end:has(.mq-cf.is-on){flex-wrap:wrap}
+.mq .mq-cf-stale{margin:0 0 8px;font-size:14px;line-height:21px;color:var(--text)}
+
+/* 줄 판 단계(판 3) — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤, 실패 시트의 장비 · 다시 돌리기 전에.
+   막대 높이·보통 선 자리는 인라인 style(`merge_band._track` 의 flex-grow 와 같은 관례). 아이콘 색은 위 `k-*`. */
+.mq .mq-steps{list-style:none;margin:8px 0 0;padding:0}
+.mq .mq-step{display:flex;gap:8px;padding:8px 0;border-top:1px solid var(--border)}
+.mq .mq-step>.mq-ic{flex:none;width:20px}
+.mq .mq-step-b{flex:1;min-width:0}
+.mq .mq-step-h{margin:0;font-size:14px;line-height:21px;overflow-wrap:anywhere}
+.mq .mq-step-h b{font-weight:600}
+.mq .mq-step .meta{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--muted);overflow-wrap:anywhere}
+.mq .mq-stl{list-style:none;margin:4px 0 0;padding:0}
+.mq .mq-stl li{display:flex;justify-content:space-between;gap:8px;font-size:12px;line-height:18px}
+.mq .mq-stl li>span:first-child{min-width:0;overflow-wrap:anywhere}
+.mq .mq-stl li>span:last-child{flex:none;text-align:right}
+.mq .mq-slow{color:var(--text);font-weight:600}
+.mq .mq-bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:64px;margin:8px 0 0}
+.mq .mq-bars i{flex:0 1 calc((100% - 38px) / 20);min-width:2px;background:var(--bar);border-radius:2px 2px 0 0}
+.mq .mq-bars i.ov{background:var(--warn)}
+/* 보통 선 글은 선 위 오른쪽, 판 바탕을 깔아 막대와 안 겹친다(시안 core.css .chart .norm — 처음엔 선 아래 흐린 글이라 막대 위에 얹혔다) */
+.mq .mq-bars-n{position:absolute;left:0;right:0;border-top:1px dashed var(--text);pointer-events:none}
+.mq .mq-bars-n b{position:absolute;right:0;top:-18px;font-size:12px;line-height:18px;font-weight:400;color:var(--text);
+  background:var(--surface);padding-left:4px}
+.mq .mq-runs{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0 0;font-size:12px;line-height:18px}
+.mq .mq-runs>span{display:inline-flex;gap:4px;align-items:center}
+.mq .mq-runs .msr{font-size:14px;line-height:1}
 @media (pointer:coarse){
   .mq .mq-sh .btn.sm,.mq .mq-cf-need{min-height:44px}
   /* 셸의 폰 글자 링크 넓히기(.meta a — 6px 3px · −4px −3px)를 4의 배수로 — 줄 높이(18)는 그대로, 누르는 자리는 위아래 4px 씩 */
   .mq .mq-sh .meta a:not([class]){padding:4px;margin:-4px}
+}
+/* 폰 목록 행 꼬리는 두 줄(판단 4) — 도는 행의 「 / 보통 …」 토막을 접는다. 질의는 `web/mq.js` 의 PHONE 과 같다 — 1180 이상
+   터치 태블릿(판 모드)은 보통이 남는다(판·시트·데스크톱은 그대로, 판 3 점검기 실측) */
+@media (max-width:1179px) and (pointer:coarse){
+  .mq .mq-l2 .mq-pn{display:none}
 }
 
 /* 접힌 줄(판단 26·27) */

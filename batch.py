@@ -1235,6 +1235,22 @@ def merge_hook_jobs(conn, repo):
             if j["enabled"] and (j.get("trigger") or "schedule") == "merge"]
 
 
+def merge_hook_last(conn, repo):
+    """그 저장소 머지 뒤 작업의 마지막 실행(#2413 판 3 — 머지 큐 줄 판 「머지 뒤」 단계) → 잡마다(만든 순)
+    `name`·`at`·`ok` 사전 목록. 실행이 없으면 `at`·`ok` 가 None. 마지막 실행은 `tracker.batch_last_runs` 한 번에서."""
+    hooks = merge_hook_jobs(conn, repo)
+    if not hooks:
+        return []
+    last = tracker.batch_last_runs(conn)
+    out = []
+    for hook in hooks:
+        run = last.get(int(hook["id"]))
+        out.append({"name": hook.get("name") or hook.get("key") or "",
+                    "at": run["at"] if run else None,
+                    "ok": (bool(run["ok"]) if run["ok"] is not None else None) if run else None})
+    return out
+
+
 def run_merge_hooks(conn, repo, rows):
     """머지 뒤 작업(`[[on.merge]]`) — 머지 워커가 한 패스의 배포·push 뒤에 저장소마다 한 번 부른다(하위 설계 3 의
     8.2·8.3). `rows` 는 이번 패스에 그 저장소로 머지된 요청 행들이다. 돌려주는 것은 작업마다 한 줄이다.
@@ -3904,8 +3920,14 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
         if not coord.is_coord(row) and (
                 issues.effective_launch_opts(conn, iid, opts)["src"] == issues.PRESET_SRC):
             origin += f" · 모델·effort 는 {issues.PRESET_SRC}"
+        # 앞 세대 정지(이슈 #2419) — 결정을 물은 앞 회차는 프로세스가 사라져도 agents 목록에 Needs input 으로 남는다.
+        # 조정 이슈는 새 세션이 아니라 조정자 호출이라 걸지 않는다.
+        stop_tail = "" if coord.is_coord(row) else issues.schedule_prior_stop(
+            conn, iid, (result.split() + ["", "", ""])[2])
         line = _log("[결정 재개] 마지막 결정에 사람이 답했다 — 세션 자동 발사"
                     f"(옵션 출처: {origin})")
+        if stop_tail:
+            _log("[앞 회차 정지]" + stop_tail.removeprefix(" ·"))
         _decision_resume_notify(iid, row["title"], line)
         return "launched", line
     tracker.add_issue_tag(conn, iid, tag)

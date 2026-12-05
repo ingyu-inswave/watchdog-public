@@ -431,3 +431,74 @@ def test_uncertain_item_and_lane():
     failed = _facts(rows=[_mr(5, "failed")], uncertain=unc, repairs={5: {"key": "failed"}})
     assert _by_id(merge_rows.live_items(failed)["needs"], 5)["kind"] == "fail"
     assert _lane(failed, "edge")["kind"] != "unc"
+
+
+# ── 판 3: 단계 빠르기 ─────────────────────────────────────────────────────────
+
+def test_stage_pace_rules():
+    def b(el, norm, **over):
+        return _run_band(current={"name": "pytest", "elapsed_sec": el, "normal_sec": norm}, **over)
+    assert merge_rows.stage_pace(b(113, 100)) == ("pytest", 13)
+    assert merge_rows.pace_text(b(113, 100)) == "pytest 보통보다 13% 느림"
+    assert merge_rows.stage_pace(b(105, 100)) is None, "5% 는 말하지 않는다"
+    assert merge_rows.stage_pace(b(106, 100)) is None, "10초 미만 차이"
+    assert merge_rows.stage_pace(b(30, 10)) == ("pytest", 200)
+    assert merge_rows.stage_pace(b(113, None)) is None
+    assert merge_rows.stage_pace(b(113, 100, no_stage_data=True)) is None
+    assert merge_rows.stage_pace(b(1125, 1000)) == ("pytest", 13), "12.5 → 13"
+    assert merge_rows.pace_text(b(105, 100)) == ""
+
+
+def test_run_tail_prefers_stage_pace_over_late():
+    rows = [_mr(1, "running")]
+    band = _run_band(current={"name": "pytest", "elapsed_sec": 113, "normal_sec": 100}, late_sec=60)
+    it = _live(_facts(rows=rows, bands={1: band}), 1)
+    assert it["tail"] == "pytest 2/7(13% 느림) · 4분 33초째 / 보통 6분 29초" and "늦음" not in it["tail"]
+    assert it["tail_fold"] == " / 보통 6분 29초" and it["tail_fold"] in it["tail"]
+    assert it["tail"].count("pytest") == 1, "꼬리는 단계 이름을 한 번만(긴 이름이 두 번이면 두 줄 꼬리가 잘린다)"
+    assert it["time"] == "늦음"
+    it = _live(_facts(rows=rows, bands={1: _run_band(late_sec=60)}), 1)
+    assert it["tail"].endswith(" · 보통보다 1분 늦음")
+
+
+def test_lane_gate_cell_carries_pace():
+    run = _mr(2103, "running", issue=2346)
+    band = _run_band(elapsed_sec=113, current={"name": "pytest", "elapsed_sec": 113, "normal_sec": 100})
+    lane = _lane(_facts(rows=[run], bands={2103: band}), "edge")
+    assert lane["cells"]["gate"] == "#2346 1분 53초째 · 13% 느림"
+    lane = _lane(_facts(rows=[run], bands={2103: _run_band()}), "edge")
+    assert lane["cells"]["gate"] == "#2346 4분 33초째"
+
+
+# ── 판 3: 배치 게이트 칸·꼬리·다음 push·장비 짧은 이름 ───────────────────────────
+
+def _ans(**gate):
+    g = {"name": "배치 게이트", "runs": [{"start": "2026-12-04T11:20:02", "finish": "2026-12-04T11:50:39", "head": "a",
+                                       "ok": True, "failed_lanes": []}], "running_since": None, "next": ""}
+    g.update(gate)
+    return {"gate": g}
+
+
+def test_lane_batch_cell_tail_and_next_push():
+    normals = {"edge": {"sec": 389.0, "seed": False}}
+
+    def lane(ans, **over):
+        lx = {"lane": {"edge": ans}, "push_next": {"edge": "2026-12-07T07:00:00"}, "hosts": {"edge": {"short": "lg"}}}
+        return _lane(_facts(lanex=lx, pending={"edge": (3, "")}, normals=normals, **over), "edge")
+    ln = lane(_ans())
+    assert ln["cells"]["batch"] == "11:20 통과"
+    assert ln["tail"][1] == "배치 게이트 11:20 통과"
+    assert ln["tail"][-1] == "push 대기 3, 다음 월 07:00"
+    assert ln["cells"]["out"] == "push 대기 3 · 다음 월 07:00"  # 시안 줄 표 내보내기 칸 「push 18:00」
+    assert ln["tail"][0] == "게이트 lg 보통 6분 29초" and ln["cells"]["gate"] == "lg · 보통 6분 29초"
+    base = _ans()["gate"]["runs"][0]
+    assert lane(_ans(runs=[dict(base, ok=False)]))["cells"]["batch"] == "11:20 실패"
+    assert lane(_ans(runs=[dict(base, ok=None)]))["cells"]["batch"] == "11:20 판정 못 함"
+    assert lane(_ans(running_since="2026-12-04T14:20:00"))["cells"]["batch"] == "14:20부터 도는 중"
+    assert lane(_ans(runs=[]))["cells"]["batch"] == "회차 없음"
+    ln = lane(None)
+    assert ln["cells"]["batch"] == "—" and len(ln["tail"]) == 2
+    ln = _lane(_facts(pending={"edge": (3, "")}, normals=normals), "edge")
+    assert ln["cells"]["batch"] == "—" and ln["tail"] == ["게이트 보통 6분 29초", "push 대기 3"]
+    assert ln["cells"]["gate"] == "보통 6분 29초"
+    assert merge_rows.batch_word(None, NOW) is None and merge_rows.batch_word({}, NOW) is None

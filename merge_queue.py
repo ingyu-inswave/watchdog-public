@@ -46,6 +46,7 @@ import gatelog
 import gitlog
 import links
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
+import merge_lane    # 머지 큐 줄 판 단계(이슈 #2413 판 3) — merge_lane 은 이 모듈·merge_rows 를 import 하지 않는다
 import merge_predict  # 등록 전 대기열 충돌 예측(이슈 #1539) — merge_predict 는 tracker·config 만 부른다
 import merge_progress
 import merge_rows_view  # 머지 큐 행·줄·절 그리기(이슈 #2413) — merge_queue 를 import 하지 않는다
@@ -761,11 +762,12 @@ def _screen_links(r, bmap, wts):
 
 def _log_link(r):
     """게이트 로그 링크(spec 4-2) — 파일이 있는 카드마다(초록 포함). 파일 유무를 카드마다
-    본다(`os.path.isfile` 한 번 — 화면엔 닫힌 카드가 CLOSED_SHOWN 장까지만 실린다)."""
+    본다(`os.path.isfile` 한 번 — 화면엔 닫힌 카드가 CLOSED_SHOWN 장까지만 실린다). 아이콘은 제품의 다른 게이트 로그
+    자리와 같은 `history`(이슈 #2413 판 3 — `description` 은 리포트 뜻, 그물 `tests/test_gate_log_icon.py`)."""
     if not gatelog.exists(r["id"]):
         return ""
     return (f'<a href="{ui.base()}/merge/{r["id"]}/gate">'
-            f'{ui.icon("description")} 게이트 로그</a>')
+            f'{ui.icon("history")} 게이트 로그</a>')
 
 
 def _links_line(parts):
@@ -1212,7 +1214,7 @@ def _bump_mark(r, now=None):
 _REPAIR_PILL = {
     "reregistered": ("idle", "재등록됨", ""),
     "repairing": ("warn", "수리 중", "progress_activity"),
-    "repair_idle": ("warn", "수리 멈춤", "pause_circle"),
+    "repair_idle": ("warn", "수리 멈춤", "build"),     # `pause_circle` 은 줄 「정지」 하나만(#2413 판 3)
     "repair_held": ("warn", "수리 보류", "snooze"),
 }
 # 사람이 아직 볼 실패 — 해소됨·재등록됨은 뺀다(그 일은 이미 다른 요청이 맡았다). 요약 카드의 「실패 N건」이 이것을 센다.
@@ -1409,7 +1411,79 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
             "pending": {k: pending_fn(k) for k in push_repos()},
             "marks": _marks_for(rows, shown, peek=pending_fn is push_pending_peek),
             "uncertain": _uncertain_for(conn, rows, peek=pending_fn is push_pending_peek),
+            "lanex": _lane_extras_for(conn, now, peek=pending_fn is push_pending_peek),
             "auto": tracker.setting_get(conn, "merge.auto", "1") == "1"}
+
+
+def _clean_lane_answer(ans):
+    """플러그인 답의 `gate` 꼴을 다듬는다 — `runs` 는 dict 만 남긴 목록, `last` 는 dict 아니면 None, `last.lanes` 는 dict 만.
+    꼴이 어긋난 답이 `merge_rows.batch_word`·`merge_lane.batch_html` 에서 던지지 않게(리뷰 Minor 4). `gate` 가 dict 가
+    아니면 뺀다."""
+    if not isinstance(ans, dict):
+        return None
+    gate = ans.get("gate")
+    if gate is None:
+        return ans
+    if not isinstance(gate, dict):
+        return {k: v for k, v in ans.items() if k != "gate"}
+    runs = gate.get("runs")
+    gate = dict(gate, runs=[x for x in runs if isinstance(x, dict)] if isinstance(runs, list) else [])
+    last = gate.get("last")
+    if "last" not in gate or last is None:
+        pass
+    elif not isinstance(last, dict):
+        gate["last"] = None
+    else:
+        lanes = last.get("lanes")
+        gate["last"] = dict(last, lanes=[x for x in lanes if isinstance(x, dict) and x.get("key")]
+                            if isinstance(lanes, list) else [])
+    return dict(ans, gate=gate)
+
+
+def _lane_answer(key, spec, now):
+    """조각 자리 `merge.lane`(이슈 #2415)의 첫 dict 답(꼴을 다듬어서) — 그 저장소를 맡은 플러그인이 없으면 None."""
+    import plugin_registry   # 지연 import — 플러그인 등록부는 화면 길에서만 친다
+    return _clean_lane_answer(next((v for v in plugin_registry.fragment_results("merge.lane", repo=key, spec=spec,
+                                                                               now=now) if isinstance(v, dict)), None))
+
+
+def _lane_extras(conn, now):
+    """줄 곁 값(판 3) — 저장소마다 merge.lane 답·다음 push 시각·머지 뒤 훅 마지막 실행·장비 이름. 칸마다 접는다
+    (그 칸만 None·빈 글·빈 목록·빈 이름 — 화면을 죽이지 않는다). **30초 화면 길에서만** 부른다(`_lane_extras_for`)."""
+    out = {"lane": {}, "push_next": {}, "hooks": {}, "hosts": {}}
+    for key, spec in config.MERGE_REPOS.items():
+        try:
+            out["lane"][key] = _lane_answer(key, spec, now)
+        except Exception:   # noqa: BLE001
+            out["lane"][key] = None
+        try:
+            ps = push_spec(key) or {}
+            nxt = batch.next_run_at(conn, ps["job"], now) if ps.get("how") == "batch" and ps.get("job") else None
+            out["push_next"][key] = nxt.strftime("%Y-%m-%dT%H:%M:%S") if nxt else ""
+        except Exception:   # noqa: BLE001
+            out["push_next"][key] = ""
+        try:
+            out["hooks"][key] = batch.merge_hook_last(conn, key)
+        except Exception:   # noqa: BLE001
+            out["hooks"][key] = []
+        try:
+            out["hosts"][key] = merge_lane.hosts_of(key)
+        except Exception:   # noqa: BLE001
+            out["hosts"][key] = {"short": "", "long": "", "fallback": "", "laptop": ""}
+    return out
+
+
+_LAST_LANEX = {}   # 화면(30초) 길이 마지막으로 잰 줄 곁 값 — 조각 길은 이것만 다시 쓴다(판 3)
+
+
+def _lane_extras_for(conn, now, *, peek):
+    """줄 곁 값. 화면 길은 `_lane_extras` 로 재고 남기며, 조각 길(`peek`)은 읽기 없이 화면이 남긴 값을 다시 쓴다
+    (`_uncertain_for` 와 같은 갈래 — 줄 칸이 4초마다 「—」로 깜박이지 않는다). 화면이 아직 안 쟀으면 빈 값이다."""
+    if peek:
+        return _LAST_LANEX.get("v", {})
+    lx = _lane_extras(conn, now)
+    _LAST_LANEX["v"] = lx
+    return lx
 
 
 _LAST_MARKS = {}   # 화면(30초) 길이 마지막으로 잰 배포 판정 — 조각 길은 이것만 다시 쓴다
@@ -1932,10 +2006,10 @@ def _push_card(token, repo, pending, err, window, running):
                        "콘솔이 직접 push" if direct else "근무 창 판정 없음",
                        "upload")
     elif ok:
-        pill = ui.pill("ok", "근무 창 안" + (f" · {reason}" if reason else ""),
-                       "schedule")
+        # 근무 창 알약은 글만 — `schedule` 은 자동 차례·다음 회차 뜻 하나다(#2413 판 3, 결정 §5)
+        pill = ui.pill("ok", "근무 창 안" + (f" · {reason}" if reason else ""))
     else:
-        pill = ui.pill("warn", f"창 밖 — {reason}", "schedule")
+        pill = ui.pill("warn", f"창 밖 — {reason}")
     if pending is None:
         count = f"대기 커밋 확인 못 함 — {err}" if err else "대기 커밋 확인 못 함"
     else:
@@ -2160,9 +2234,26 @@ def _push_ctx(key):
     return (push_window() if spec.get("window") else (True, "")), running
 
 
-def _lane_detail(token, lane, facts, window=(True, ""), running=""):
-    """줄 행의 펼침 몸통(이슈 #2413 판 1) — 지금 화면의 정지 배너(`_halt_card`)·push 행(`_push_card`)·배포 행
-    (`_deploy_row`)·「지금 처리」(`_kick_form`)를 글자 그대로 싣는다. 판 2 가 이 몸통을 시트·판으로 옮긴다."""
+def _lane_band(facts, key):
+    """그 줄 도는 행의 띠(첫 도는 행 — 확인 불가 행 빼고) 또는 None."""
+    import merge_rows   # 지연 import — 순환 피하기
+    run = merge_rows._running_in(facts, key)
+    return (facts.get("bands") or {}).get(run[0]["id"]) if run else None
+
+
+def _same_branch_merged(rows, r):
+    """같은 (저장소·브랜치·base) 의 머지된 다른 행 가운데 가장 큰 id, 없으면 None — 화면 길이 이미 읽은 전체 행에서만
+    찾는다(질의도 브랜치 판정도 없다 — 실패 시트 「다시 돌리기 전에」, #2413 판 3)."""
+    me = (_repo_of(r), r["branch"], r["base"])
+    ids = [int(x["id"]) for x in rows if int(x["id"]) != int(r["id"]) and x["state"] == "merged"
+           and (_repo_of(x), x["branch"], x["base"]) == me]
+    return max(ids) if ids else None
+
+
+def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
+    """줄 행의 펼침 몸통(판·시트) — 확인 불가 풀기·정지 배너(`_halt_card`, 시한 초과면 그 한 줄) 다음에 줄 판 단계
+    (판 3 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤, `merge_lane.steps_html`), 그 아래 상태 카드(push 행
+    `_push_card`·배포 행 `_deploy_row`·「지금 처리」 `_kick_form`). `load` 는 화면 길이 한 번 읽은 상태 줄 캐시다."""
     key = lane["key"]
     out = ""
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
@@ -2177,6 +2268,21 @@ def _lane_detail(token, lane, facts, window=(True, ""), running=""):
     if (facts.get("halts") or {}).get(key):
         out += _halt_card(token, key, facts["halts"][key], repair=merge_rows.repair_row(facts, key),
                          queued=lane["q"])
+        meta = (facts.get("halt_meta") or {}).get(key)
+        brief = (facts.get("briefs") or {}).get(int(meta["row"])) if meta else None
+        if brief and brief.get("kind") == merge_progress.FAIL_KIND_TIMEOUT:      # 판단 37 — 기계가 아는 만큼만
+            out += f'<p class="meta">#{int(meta["issue"])} 큐 {int(meta["row"])} — {merge_rows.TIMEOUT_TEXT}</p>'
+    band = _lane_band(facts, key)
+    lx = facts.get("lanex") or {}
+    normal = (facts.get("normals") or {}).get(key)
+    out += merge_lane.steps_html(
+        key, config.MERGE_REPOS.get(key) or {}, normal=normal, band=band,
+        hosts=(lx.get("hosts") or {}).get(key) or {}, lane_ans=(lx.get("lane") or {}).get(key),
+        pending=((facts.get("pending") or {}).get(key) or (None, ""))[0],
+        pending_err=((facts.get("pending") or {}).get(key) or (None, ""))[1],
+        push_next=(lx.get("push_next") or {}).get(key) or "", hooks=(lx.get("hooks") or {}).get(key) or [],
+        load=load, now=facts["now"], pace=merge_rows.pace_text(band) if band else "",
+        normal_text=merge_rows._normal_text(normal), push_how=(push_spec(key) or {}).get("how", ""))
     rows = []
     if push_spec(key):
         rows.append(_push_card(token, key, *((facts.get("pending") or {}).get(key) or (None, "")), window, running))
@@ -2186,7 +2292,7 @@ def _lane_detail(token, lane, facts, window=(True, ""), running=""):
         rows.append(f'<div class="meta mq-wait">{_kick_form(token, lane["kick"])}</div>')
     if rows:
         out += '<div class="card mq-status">' + "".join(rows) + "</div>"
-    return out or '<p class="meta">이 줄에는 지금 손댈 것이 없다.</p>'
+    return out
 
 
 def _help_card(halts):
@@ -2278,6 +2384,18 @@ def _page_parts(conn, token, rows, halts, now, show_all):
     bmaps = {k: links.branch_map_for(k) for k in dict.fromkeys(_repo_of(r) for r in drawn)}
     wts = links.worktree_index() if drawn else {}
     lanepos = lane_positions(rows)
+    load = merge_lane.read_load()          # 상태 줄 캐시는 화면 한 장에 한 번(판 3 — 줄 몸통·실패 몸통이 같이 쓴다)
+
+    def fail_steps(r):
+        """손댈 것 실패 행 몸통 끝 — 장비 · 「다시 돌리기 전에」(판 3). 이미 읽은 값만 쓴다(새 질의 없음)."""
+        repo = _repo_of(r)
+        band = _lane_band(facts, repo)
+        hosts = ((facts.get("lanex") or {}).get("hosts") or {}).get(repo) or {}
+        pace = merge_rows.pace_text(band) if band else ""
+        return ('<ol class="mq-steps">' + merge_lane.machine_html(repo, hosts, band, load, now, pace=pace)
+                + merge_lane.before_html(_repo_label(repo), halted=bool(halts.get(repo)), band=band,
+                                         host=merge_lane.run_host(hosts, band, load, now), pace=pace,
+                                         merged_id=_same_branch_merged(rows, r)) + '</ol>')
 
     def detail(r, superseded=None):
         repo = _repo_of(r)
@@ -2290,10 +2408,11 @@ def _page_parts(conn, token, rows, halts, now, show_all):
                            deployed=marks.get(repo, {}).get("state", {}).get(int(r["id"])),
                            lane_pos=lanepos.get(int(r["id"])), now=now,
                            uncertain=facts["uncertain"].get(int(r["id"])))
-    live_bodies = {f'mq{it["id"]}': detail(it["row"]) for it in live["needs"] + live["live"]}
+    live_bodies = {f'mq{it["id"]}': detail(it["row"]) + (fail_steps(it["row"]) if it["kind"] == "fail" else "")
+                   for it in live["needs"] + live["live"]}
     for ln in lanes:
         window, running = _push_ctx(ln["key"]) if push_spec(ln["key"]) else ((True, ""), "")
-        live_bodies[f'lane-{ln["key"]}'] = _lane_detail(token, ln, facts, window, running)
+        live_bodies[f'lane-{ln["key"]}'] = _lane_detail(token, ln, facts, window, running, load)
     done_bodies = {}
     for it in done["items"]:
         body = detail(it["row"])

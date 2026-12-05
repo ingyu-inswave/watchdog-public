@@ -118,6 +118,7 @@ CORE_MODULES = frozenset({
     "gate_stages", "merge_progress", "merge_band",   # 머지 진행 — 게이트 단계 가르기·띠 자료·띠 그림(#1328)
     "merge_rows",                                    # 머지 큐 행·줄 자료(#2413)
     "merge_rows_view",                               # 머지 큐 행·줄·절 그리기(#2413)
+    "merge_lane",                                    # 머지 큐 줄 판 단계 재료·그림(#2413 판 3)
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
@@ -442,7 +443,7 @@ def test_boundary_net_catches_the_three_shapes():
 # 이 그물 밖이다(하위 설계 3 의 9절) — 등록부가 채우기 전까지 지금 값을 지키는 자리라서다.
 # 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
 # `test_auth_nets.py::test_new_core_no_repo_literals`(문자열 값 전체로 잰다)가 지킨다.
-_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py")
+_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "merge_lane.py")
 _REPO_LITERAL_RES = (
     re.compile(r"""["'](edge|claude)["']"""),
     re.compile(r"~/git/"),

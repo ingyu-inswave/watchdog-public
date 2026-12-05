@@ -121,17 +121,22 @@ def _qualifies(p):
 
 
 def repo_normal(conn, repo, plan=None):
-    """저장소의 게이트 보통(D4) → `{"repo", "sec", "n", "seed", "stages", "equal_width"}`.
+    """저장소의 게이트 보통(D4) → `{"repo", "sec", "n", "seed", "stages", "equal_width", "recent"}`.
 
     sec — 집은 때 → 끝난 때의 가운데 값(초, 소수 한 자리). `n` 건이 `NORMAL_MIN` 미만이면 씨앗 값이고 `seed` 가 참
     (화면 「(로그 추정)」). 씨앗도 없는 저장소는 None. stages — 번호 단계 이름 → 가운데 값(초). 번호 단계 하나라도
-    기록이 `NORMAL_MIN` 건 미만이면 None 이고 `equal_width` 가 참(같은 폭 칸, 단계 줄 「보통 기록 없음」)."""
+    기록이 `NORMAL_MIN` 건 미만이면 None 이고 `equal_width` 가 참(같은 폭 칸, 단계 줄 「보통 기록 없음」).
+    recent — 그 가운데 값을 셈한 행들의 id·집은 때·끝난 때·초 목록, 오래된 것 먼저(#2413 판 3 — 줄 판 막대). 4초 조각
+    길에서도 돌지만 이미 든 값의 목록이라 질의를 더하지 않는다 — 막대는 줄 판 몸통만 그린다."""
     plan = plan or stage_plan(conn, repo)
     rows = tracker.merge_reqs_recent(conn, repo, "merged", _NORMAL_SCAN)
     prog = tracker.merge_progress_map(conn, [r["id"] for r in rows])
     picked = [r["id"] for r in rows if _qualifies(prog.get(r["id"]))][:NORMAL_WINDOW]
-    durs = [_sec(_dt(prog[i]["picked_at"]), _dt(prog[i]["finished_at"])) for i in picked]
-    durs = [d for d in durs if d is not None and d >= 0]
+    pairs = [(i, _sec(_dt(prog[i]["picked_at"]), _dt(prog[i]["finished_at"]))) for i in picked]
+    pairs = [(i, d) for i, d in pairs if d is not None and d >= 0]
+    durs = [d for _, d in pairs]
+    recent = [{"id": int(i), "start": prog[i]["picked_at"], "end": prog[i]["finished_at"], "sec": round(float(d), 1)}
+              for i, d in reversed(pairs)]
     if len(durs) >= NORMAL_MIN:
         sec, seed = round(float(statistics.median(durs)), 1), False
     else:
@@ -147,7 +152,8 @@ def repo_normal(conn, repo, plan=None):
         stages = {n: round(float(statistics.median(per[n])), 1) for n in plan["names"]}
         stages.update({n: round(float(statistics.median(v)), 1) for n, v in per.items()
                        if n in plan["lanes"] and len(v) >= NORMAL_MIN})
-    return {"repo": repo, "sec": sec, "n": len(durs), "seed": seed, "stages": stages, "equal_width": stages is None}
+    return {"repo": repo, "sec": sec, "n": len(durs), "seed": seed, "stages": stages, "equal_width": stages is None,
+            "recent": recent}
 
 
 def next_pans(conn, iid):

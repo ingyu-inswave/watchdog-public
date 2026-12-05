@@ -69,13 +69,19 @@ def item_html(item, body=None):
     if item.get("kind") == "run" and item.get("band"):
         track = merge_band._track(item["band"], f"{word} 단계", "mp-track mq-track", tag="span")
     l2 = f'큐 {rid} · {rl} · {tail}'
+    fold = item.get("tail_fold") or ""
+    if fold and fold in l2:       # 폰 목록 행이 접는 토막(도는 행의 「 / 보통 …」) — 글은 그대로, 감싸기만
+        a, _, b = l2.partition(fold)
+        l2_html = f'{ui.esc(a)}<span class="mq-pn">{ui.esc(fold)}</span>{ui.esc(b)}'
+    else:
+        l2_html = ui.esc(l2)
     return (f'<div class="mq-item" id="{key}" tabindex="-1" data-kind="{ui.esc(item.get("kind", ""))}" '
             f'data-mpkeep="{key}"{_sig(item)}>'
             f'<button type="button" class="mq-row{" two" if item.get("two") else ""}" '
             f'aria-label="{ui.esc(word)} {ui.esc(title)}">'
             + _ic(item.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1" title="{ui.esc(title)}">{ui.esc(title)}</span>'
-              f'<span class="mq-l2" title="{ui.esc(l2)}">{ui.esc(l2)}</span>{track}</span>'
+              f'<span class="mq-l2" title="{ui.esc(l2)}">{l2_html}</span>{track}</span>'
               f'<span class="mq-tm num">{ui.esc(item.get("time", ""))}</span></button>'
             + '<template class="mq-sheet">' + sheet_head(title, " · ".join(p for p in (f"큐 {rid}", rl, word, tail) if p))
             + _body(key, body) + '</template></div>')

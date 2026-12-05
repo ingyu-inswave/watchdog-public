@@ -228,3 +228,25 @@ def test_laptop_run_names_host_without_load(conn, monkeypatch):
     monkeypatch.setattr(config, "merge_repo", lambda key, *, fresh=False: {"remote": {}})
     assert ms.probe_remote({"id": 1, "repo": "claude"}, run=no_ssh) is None, "원격 길이 없으면 이름도 모른다"
 
+
+
+def test_read_cache_and_remote_host_names(tmp_path, monkeypatch):
+    """관제소 화면이 읽는 둘(#2413 판 3) — 상태 줄 캐시 읽기, 원격 게이트 장비 이름."""
+    p = tmp_path / "cache.json"
+    p.write_text(json.dumps({"at": 1.0, "running": []}), encoding="utf-8")
+    assert ms.read_cache(str(p)) == {"at": 1.0, "running": []}
+    assert ms.read_cache(str(tmp_path / "none.json")) is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("{", encoding="utf-8")
+    assert ms.read_cache(str(bad)) is None
+    lst = tmp_path / "list.json"
+    lst.write_text("[1]", encoding="utf-8")
+    assert ms.read_cache(str(lst)) is None
+    cfg = tmp_path / "remote.json"
+    cfg.write_text(json.dumps({"hosts": [{"name": "lg", "host": "h1", "user": "u", "key": "k"},
+                                         {"host": "h2", "user": "u", "key": "k"}]}), encoding="utf-8")
+    monkeypatch.setattr(ms, "_remote_client",
+                        lambda row: ({"client": "bin/remote-run", "config": str(cfg)}, "remote-run"))
+    assert ms.remote_host_names("edge") == ["lg", "h2"]
+    monkeypatch.setattr(ms, "_remote_client", lambda row: ({"client": "bin/laptop-run"}, "laptop-run"))
+    assert ms.remote_host_names("claude") == []

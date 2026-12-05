@@ -125,6 +125,41 @@ def test_stage_normals_need_five_for_every_numbered_stage(conn):
     assert n["stages"] is None and n["equal_width"] is True
 
 
+def test_repo_normal_lists_the_recent_runs(conn, monkeypatch):
+    """`recent` — 보통을 셈한 최근 20번의 집음→끝 목록(오래된 것 먼저, #2413 판 3). 이미 든 값이라 질의를 더하지 않는다."""
+    ids = _history(conn, 7, totals=[100 + 10 * i for i in range(7)])
+    _history(conn, 1, iid=990, totals=[999], gate_skipped=1)
+    n = mp.repo_normal(conn, "claude")
+    assert len(n["recent"]) == 7
+    assert [x["sec"] for x in n["recent"]] == [100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0]
+    first = n["recent"][0]
+    assert first["id"] == min(ids)
+    picked = T0 - dt.timedelta(hours=5)
+    assert first["start"] == iso(picked) and first["end"] == iso(picked + dt.timedelta(seconds=100))
+    calls = {"prog": 0, "stg": 0}
+    real_p, real_s = tracker.merge_progress_map, tracker.merge_stages_map
+
+    def cp(c, ids_):
+        calls["prog"] += 1
+        return real_p(c, ids_)
+
+    def cs(c, ids_):
+        calls["stg"] += 1
+        return real_s(c, ids_)
+    plan = mp.stage_plan(conn, "claude")
+    monkeypatch.setattr(tracker, "merge_progress_map", cp)
+    monkeypatch.setattr(tracker, "merge_stages_map", cs)
+    mp.repo_normal(conn, "claude", plan)
+    assert calls == {"prog": 1, "stg": 1}, calls
+
+
+def test_repo_normal_recent_is_the_last_20(conn):
+    _history(conn, 25, iid=700)
+    n = mp.repo_normal(conn, "claude")
+    assert len(n["recent"]) == 20
+    assert [x["sec"] for x in n["recent"]] == [float(150 + i) for i in range(5, 25)]
+
+
 def test_stage_plan_default_follows_the_repo_gate_command(conn, monkeypatch):
     """기본 단계 목록은 저장소 키가 아니라 그 저장소의 게이트 명령 갈래(`gate_stages.profile_of`)로 고른다 — claude-home
     은 1단계부터 `scripts/claude-home-test` 를 부르므로 그 갈래(claude-home)의 목록이 맞다. 키로 고르면 옛 claude-test

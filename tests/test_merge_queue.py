@@ -33,6 +33,14 @@ def conn():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_page_memos(monkeypatch):
+    """화면 길이 남기고 조각 길이 다시 쓰는 기억 셋(`_LAST_MARKS`·`_LAST_UNC`·`_LAST_LANEX`)은 시험마다 비운다 —
+    앞 시험이 남긴 값이 조각 길 단정을 거짓 통과시키지 않게(판 3 리뷰 Minor 3)."""
+    for name in ("_LAST_MARKS", "_LAST_UNC", "_LAST_LANEX"):
+        monkeypatch.setattr(merge_queue, name, {})
+
+
+@pytest.fixture(autouse=True)
 def _isolate_lock(tmp_path, monkeypatch):
     """merge_queue.run 이 round 2 부터 merge_worker.acquire_lock() 을
     쥔다 — 격리 안 하면 이 파일의 모든 run() 호출이 실 `~/.watchdog/
@@ -2069,3 +2077,207 @@ def test_mq_js_undo_reopens_section_and_dup_rows_come_back():
     i = src.index("function tidy(")
     td = src[i:src.index("function init(", i)]
     assert """[data-mqhid="dup"]""" in td and "if(!ids[el.id]&&!pend[keyOf(el)]){el.hidden=false" in td
+
+
+
+# ── 판 3: 줄 곁 값(merge.lane·다음 push·훅·장비)은 화면 길에서만 ─────────────────
+
+def _lane_ans_1217():
+    return {"gate": {"name": "배치 게이트", "runs": [{"start": "2026-11-06T11:20:02", "finish": "2026-11-06T11:50:39",
+                                                  "head": "a", "ok": True, "failed_lanes": []}],
+                     "running_since": None, "next": ""}}
+
+
+def test_fragment_reuses_page_lane_extras(conn, monkeypatch):
+    """조각 길은 새 읽기 다섯을 부르지 않고 화면 길이 남긴 `_LAST_LANEX` 를 다시 쓴다(판 3 Review Focus 1)."""
+    import batch
+    import merge_band
+    import plugin_registry
+    import statusline_merge
+    ans = _lane_ans_1217()
+    merge_queue._LAST_LANEX.clear()
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane",
+                        [("fake", lambda repo, spec, now: ans if repo == config.MERGE_REPO_DEFAULT else None)])
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    iid, _ids = _slot_seed(conn)
+    tracker.merge_req_mark(conn, tracker.merge_req_create(conn, iid, "i7-f", "초록"), "failed", "게이트 종료코드 1")
+    facts = merge_queue.queue_facts(conn, NOW_1217, pending_fn=lambda k: (0, ""))
+    assert facts["lanex"]["lane"][config.MERGE_REPO_DEFAULT] == ans
+    assert set(facts["lanex"]["lane"]) == set(config.MERGE_REPOS)
+
+    def boom(*_a, **_k):
+        raise AssertionError("조각 길이 줄 곁 값을 새로 읽었다")
+    for mod, name in ((plugin_registry, "fragment_results"), (batch, "next_run_at"), (batch, "merge_hook_last"),
+                      (statusline_merge, "read_cache"), (statusline_merge, "remote_host_names")):
+        monkeypatch.setattr(mod, name, boom)
+    h = merge_band.render_fragment(["queue"], "T", now=NOW_1217)
+    assert "못 읽었다" not in h
+    key = config.MERGE_REPO_DEFAULT
+    assert "11:20 통과" in h[h.index(f'id="lane-{key}"'):h.index('data-sec="needs"')]
+    for word in ("다시 돌리기 전에", 'class="mq-steps"'):
+        assert word not in h, word
+    merge_queue._LAST_LANEX.clear()
+    h = merge_band.render_fragment(["queue"], "T", now=NOW_1217)
+    assert "11:20 통과" not in h, "화면이 안 쟀으면 판 2 꼴(「—」)"
+
+
+def test_lane_extras_fold_each_failure(conn, monkeypatch):
+    import batch
+    import plugin_registry
+
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(batch, "next_run_at", boom)
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane", [("fake", boom)])
+    lx = merge_queue._lane_extras(conn, NOW_1217)
+    assert set(lx) == {"lane", "push_next", "hooks", "hosts"}
+    for key in config.MERGE_REPOS:
+        assert lx["push_next"][key] == "" and lx["lane"][key] is None
+        assert isinstance(lx["hooks"][key], list) and isinstance(lx["hosts"][key], dict)
+
+
+
+# ── 판 3 Task 4: 줄 판 단계·실패 시트·아이콘 ─────────────────────────────────────
+
+def _fresh_cache(calls):
+    import time as _time
+
+    def read(path=None):
+        calls.append(1)
+        return {"at": _time.time(), "running": []}
+    return read
+
+
+def test_lane_panel_carries_steps_and_reads_load_once(conn, monkeypatch):
+    import merge_band
+    import plugin_registry
+    import statusline_merge
+    _no_sessions(monkeypatch)
+    merge_queue._LAST_LANEX.clear()
+    key = config.MERGE_REPO_DEFAULT
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane",
+                        [("fake", lambda repo, spec, now: _lane_ans_1217() if repo == key else None)])
+    calls = []
+    monkeypatch.setattr(statusline_merge, "read_cache", _fresh_cache(calls))
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fail", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "게이트 종료코드 1")
+    html = merge_queue.render_page("T")
+    assert len(calls) == 1
+    lane = mq_item(html, f"lane-{key}")
+    budget = merge_band.dur(merge_worker.repo_gate_budget(key))
+    for want in ('class="mq-steps"', "<b>장비</b>", "<b>머지 게이트</b>", f"시한 {budget}",
+                 "배치 게이트 — push 전 시험"):
+        assert want in lane, want
+    others = [k for k in config.MERGE_REPOS if k != key]
+    for k in others:
+        assert "배치 게이트 — push 전 시험" not in mq_item(html, f"lane-{k}")
+    assert "이 줄에는 지금 손댈 것이 없다" not in html
+    body = mq_item(html, rid)
+    assert "<b>장비</b>" in body and "<b>다시 돌리기 전에</b>" in body
+
+
+def test_halt_timeout_line_uses_timeout_text(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "정지 건 이슈", size="M")
+    red = tracker.merge_req_create(conn, iid, "i1-red", "초록")
+    tracker.merge_req_mark(conn, red, "failed", "게이트 타임아웃 (3390초)")
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 타임아웃 — 큐 1")
+    tracker.setting_set(conn, merge_worker.halt_meta_key("edge"),
+                        _json.dumps({"issue": iid, "row": red, "branch": "i1-red", "reds": 1}))
+    lane = mq_item(merge_queue.render_page("T"), "lane-edge")
+    assert f"#{iid} 큐 {red} — 시한 초과(부하 의심)" in lane
+
+
+def test_gate_log_link_uses_history(monkeypatch):
+    monkeypatch.setattr(gatelog, "exists", lambda rid: True)
+    link = merge_queue._log_link({"id": 5})
+    assert "history</span> 게이트 로그" in link and "description" not in link
+    rng = merge_queue._range_link({"state": "failed", "base": "main", "branch": "b", "repo": "claude"})
+    assert "description</span>" in rng
+
+
+def test_repair_idle_pill_is_build(conn, monkeypatch):
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
+    sid = "aaaaaaaa-1111-4222-8333-944455556666"
+    tracker.add_session(conn, iid, f"subexec-{rid}-i7-fix", sid, BG_1217, origin="repair")
+    monkeypatch.setattr(sessguard, "proc_start", {11: "100"}.get)
+    write_session(sessguard.root(), sid, pid=11, status="idle")
+    card = _card(merge_queue.render_page("T"), rid)
+    assert "build</span> 수리 멈춤" in card
+    pill = card[card.index('<span class="pill warn">'):]
+    pill = pill[:pill.index("수리 멈춤")]
+    assert "pause_circle" not in pill
+
+
+def test_same_branch_merged_reads_loaded_rows():
+    me = {"id": 9, "repo": "edge", "branch": "b", "base": "develop", "state": "failed"}
+    rows = [me, dict(me, id=3, state="merged"), dict(me, id=5, state="merged"),
+            dict(me, id=7, state="merged", base="main")]
+    assert merge_queue._same_branch_merged(rows, me) == 5
+    assert merge_queue._same_branch_merged([me, dict(me, id=7, state="merged", base="main")], me) is None
+
+
+def test_fail_sheet_carries_before_retry(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fail", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "게이트 종료코드 1")
+    other = tracker.create(conn, "다른", size="M")
+    run = tracker.merge_req_create(conn, other, "i8-run", "초록")
+    tracker.merge_req_mark(conn, run, "running", "")
+    calls = []
+    real = tracker.merge_reqs
+
+    def counting(c, *a, **k):
+        calls.append(a)
+        return real(c, *a, **k)
+    monkeypatch.setattr(tracker, "merge_reqs", counting)
+
+    def boom(*_a, **_k):
+        raise AssertionError("git 판정을 쳤다")
+    monkeypatch.setattr(merge_queue, "branch_in_base", boom)
+    html = merge_queue.render_page("T")
+    body = mq_item(html, rid)
+    assert "<b>다시 돌리기 전에</b>" in body
+    assert f"에서 큐 {run} 가 도는 중" in body
+    assert "같은 브랜치의 머지 기록 없음 — 빈 머지 커밋 걱정 없음" in body
+    assert len([a for a in calls if not a]) == 1, calls
+
+
+
+def test_mq_js_disables_confirm_when_sig_changes():
+    """둘째 걸음이 열린 채 고른 행 서명이 바뀌면 상자에 안내 + 확인 단추 끔(판 3, 판 2 넘김 — 글자 그물, 동작은
+    점검기 ㊲)."""
+    import ui
+    js = ui.MQ_JS
+    for needle in ("_mqsig", "data-mqcf-stale", "상태가 바뀌었다 — ", ".mq-cf-stale a"):
+        assert needle in js, needle
+    swapped = js.split("'mp:swapped'")[1].split("document.addEventListener(")[0]
+    assert "data-mpsig" in swapped and "stale(" in swapped
+    change = js.split("document.addEventListener('change'")[1].split("});")[0]
+    assert "data-mqcf-stale" in change
+    cfshow = js.split("function cfShow")[1].split("function cfQuiet")[0]
+    assert "data-mqcf-stale" in cfshow
+    stale = js.split("function stale(f)")[1].split("\n  function ")[0]
+    assert "disabled=true" in stale and "role=\"status\"" in stale and "hasAttribute('data-mqcf-stale')" in stale
+
+
+def test_lane_answer_drops_malformed_gate_parts(monkeypatch):
+    """플러그인 `merge.lane` 답의 꼴이 어긋나도 코어가 던지지 않는다 — runs 의 dict 아닌 것·last 의 꼴(판 3 리뷰 Minor 4)."""
+    import merge_lane
+    import merge_rows
+    import plugin_registry
+    bad = {"gate": {"name": "배치 게이트", "runs": ["x", None, {"start": "2026-12-04T11:20:02", "ok": True}],
+                    "running_since": None, "next": "", "last": {"start": "2026-12-04T11:20:02", "lanes": [1, {"key": "a"}]}}}
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane", [("fake", lambda **kw: bad)])
+    ans = merge_queue._lane_answer("edge", {}, NOW_1217)
+    assert ans["gate"]["runs"] == [{"start": "2026-12-04T11:20:02", "ok": True}]
+    assert ans["gate"]["last"]["lanes"] == [{"key": "a"}]
+    assert merge_rows.batch_word(ans, NOW_1217).endswith("통과")
+    assert "배치 게이트 — push 전 시험" in merge_lane.batch_html(ans, NOW_1217)
+    assert merge_queue._clean_lane_answer({"gate": "x"}) == {}
+    assert merge_queue._clean_lane_answer({"gate": {"runs": "x", "last": 3}})["gate"] == {"runs": [], "last": None}
+    assert merge_queue._clean_lane_answer(None) is None

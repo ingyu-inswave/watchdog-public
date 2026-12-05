@@ -140,6 +140,8 @@ FRAGMENT_SLOTS = ("infra.row",
                   #                                    "failed_lanes": [str]}],
                   #             "running_since": iso | None, "next": iso | ""},
                   #    "push": {"next": iso | ""}, "repair": {"next": iso | ""}}
+                  # `gate.last`(#2413 판 3 — 마지막 회차의 레인·초·겹침 메모, 없으면 None): {"start", "finish", "sec": int | None,
+                  #   "status", "lanes": [{"key", "sec", "status", "ref": 요구 레인 밖, "lock": 머지 락 못 잡음, "neighbor": 이웃 겹침}]}
                   # `gate` 가 있으면 단계 표가 [머지 게이트, gate.name, push] 가 되고, 없으면(플러그인 꺼짐) [머지 게이트, push].
                   # `runs` 는 끝난 회차만 — `ok` None 은 「판정 못 함」(코어는 단계 모름), 도는 중은 `running_since` 만 말한다.
                   "merge.lane")
