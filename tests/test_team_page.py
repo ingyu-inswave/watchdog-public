@@ -131,6 +131,19 @@ def test_status_warn_when_down_over_ten_minutes_or_held(conn):
     assert st["warn"] is True and [h["issue_id"] for h in st["held"]] == [BOB]
 
 
+def test_status_warn_when_pull_stuck_even_after_push_success(conn):
+    """결함 9(판 5) — 받기 넣기가 계속 실패해 `team.pull_fail` 이 서 있으면, 보내기가 성공해 끊김 표시가 지워지고
+    `team.last_push` 가 새로워져도 마지막 받기에서 `WARN_DOWN_SEC` 가 지나면 `warn` 이 선다."""
+    tracker.setting_set(conn, "team.pull_fail", "38")
+    tracker.setting_set(conn, "team.last_push", f"{DAY}T14:12:00")       # 보내기는 1분 전에 성공했다
+    st = teamsync.status(conn, now=f"{DAY}T14:10:00")                     # 마지막 받기에서 8분
+    assert (st["state"], st["pull_stuck"], st["warn"]) == ("ok", False, False)
+    st = teamsync.status(conn, now=f"{DAY}T14:13:00")                     # 11분
+    assert (st["state"], st["pull_stuck"], st["warn"]) == ("ok", True, True)
+    tracker.setting_set(conn, "team.pull_fail", "")                       # 넣기가 다시 됐다
+    assert teamsync.status(conn, now=f"{DAY}T14:13:00")["warn"] is False
+
+
 def test_status_warn_on_held_promotion(conn):
     _x(conn, "INSERT INTO team_pending(issue_id, at, op_id, body, state, error)"
              " VALUES(20001, ?, 'op', '{}', 'held', '422 not_team')", NOW)
@@ -158,6 +171,14 @@ def test_team_page_down(conn):
     code, page = _team_page()
     assert code == 200 and "끊김" in page
     assert "서버에 닿지 않는다" in page and "로컬 쓰기와 세션은 그대로 돈다" in page
+
+
+def test_team_page_pull_stuck(conn):
+    """결함 9 — 받기 멈춤이 `/team` 에 한 줄로 선다."""
+    tracker.setting_set(conn, "team.pull_fail", "38")
+    tracker.setting_set(conn, "team.last_pull", "2026-01-01T00:00:00")
+    code, page = _team_page()
+    assert code == 200 and "받기가 멈췄다" in page and "서버와 맞다 — 할 일이 없다" not in page
 
 
 def test_team_page_held(conn):

@@ -116,8 +116,8 @@ def test_page_order_and_slots():
         assert old not in h, old
 
 
-def test_page_calls_no_token_or_tile_slots(monkeypatch):
-    """지금 쪽은 플러그인 조각 자리 `now.tokens`·`now.tiles` 를 부르지 않는다(고정 결정) — 자리를 채운 플러그인이 있어도 글 0."""
+def test_page_calls_no_token_slot(monkeypatch):
+    """지금 쪽은 플러그인 조각 자리 `now.tokens` 를 부르지 않는다(고정 결정) — 자리를 채운 플러그인이 있어도 글 0."""
     import plugin_registry
     called = []
 
@@ -125,13 +125,10 @@ def test_page_calls_no_token_or_tile_slots(monkeypatch):
         called.append(place)
         return '<a class="nchip me">TOKCHIP</a>'
 
-    def tiles():
-        called.append("tiles")
-        return '<div class="tiles sig">TILEBAND</div>'
     monkeypatch.setattr(plugin_registry, "FRAGMENTS", {**{s: [] for s in plugin_registry.FRAGMENT_SLOTS},
-                                                       "now.tokens": [("p", tok)], "now.tiles": [("g", tiles)]})
+                                                       "now.tokens": [("p", tok)]})
     h = now_view.render_page("T")
-    assert called == [] and "TOKCHIP" not in h and "TILEBAND" not in h
+    assert called == [] and "TOKCHIP" not in h
     assert "nw-chips" not in h and "nw-tiles" not in h and "nw-tok" not in h
 
 
@@ -313,13 +310,13 @@ def _rows(h):
 
 
 def test_run_rows_are_rowpanel_rows():
-    """돌고 있음 행은 공용 행 → 판(#2349 Task 7) — 판 줄 「대화 보기」·「터미널」·「이슈 열기」, 행 안 보이는 단추 0."""
-    h = now_view.render_cards(_m(run=[_run_row(1214)]), token="T", ttyd_base="https://tty.example")
+    """돌고 있음 행은 공용 행 → 판(#2349 Task 7) — 판 줄 「대화 보기」·「이슈 열기」(웹 터미널 줄은 #2395 에서 걷었다), 행 안 보이는 단추 0."""
+    h = now_view.render_cards(_m(run=[_run_row(1214)]), token="T")
     assert 'class="rp-row rp-2"' in h and 'data-key="run-1214"' in h and "<h2>돌고 있음" in h
     (row,) = _rows(h)
     vis, acts = row.split('<div class="rp-acts" hidden>')
     assert "<a " not in vis and "<button" not in vis and "<form" not in vis
-    assert "대화 보기" in acts and "터미널" in acts and "이슈 열기" in acts
+    assert "대화 보기" in acts and "터미널" not in acts and "이슈 열기" in acts
     assert '<span class="nw-k st-ok">세션 돎</span>' in vis and "1회차" in vis and "일하는 중" in vis
     assert "progress_activity" in vis and "nw-ic st-ok" in vis
 
@@ -422,7 +419,7 @@ def test_now_page_owns_pull_to_refresh_so_sheet_does_not_reload():
 def test_run_row_swipes_only_to_go_not_to_act():
     """돌고 있음 행의 밀기는 탭으로 가기뿐이다(이슈 #2376 — #1229 방향 표의 「밀기 없음」을 사용자 요청으로 바꿨다). 바깥 영향
     동작 폼(`data-sw`)은 여전히 없다."""
-    h = now_view.render_cards(_m(run=[_run_row(1214)]), token="T", ttyd_base="https://tty.example")
+    h = now_view.render_cards(_m(run=[_run_row(1214)]), token="T")
     assert 'data-swipe-l="talk" data-swipe-r="info"' in h and "data-sw=" not in h
 
 

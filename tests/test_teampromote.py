@@ -312,6 +312,36 @@ def test_auto_pending_drops_when_condition_gone(tmp_path, monkeypatch, srv, regi
         conn.close()
 
 
+def test_auto_pending_finishes_half_raised_when_condition_gone(tmp_path, monkeypatch, srv, registry):
+    """판 5 결함 5 — 서버 팀 이슈가 이미 생긴(`new_id`) 줄은 팀 조건이 사라져도 지우지 않고 마저 올린다. 지우면 서버에
+    고아 팀 이슈가 남고 옛 번호는 봉하지 않아 로컬에 둘이 된다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        real = teamapi.call
+
+        def stop_at_logs(method, path, **kw):
+            if method == "POST" and path.endswith("/logs"):
+                return 0, {"error": "net", "message": "끊김"}, {}
+            return real(method, path, **kw)
+        monkeypatch.setattr(teamapi, "call", stop_at_logs)
+        with pytest.raises(teampromote.TeamPromoteBroken):
+            teampromote.promote(conn, iid)
+        (pend,) = conn.execute("SELECT * FROM team_pending").fetchall()
+        assert pend["state"] == "promoting" and pend["new_id"]                    # 서버엔 이미 생겼다
+        monkeypatch.setattr(teamapi, "call", real)
+        assert tracker.update(conn, iid, tags="")                                  # 그 사이 사람이 태그를 뗐다
+        teamsync.mark_up(conn)
+        assert teampromote.auto_pending(conn) == 1
+        assert migrate.sealed_link(conn, iid) == f'/issues/{pend["new_id"]}'
+        assert conn.execute("SELECT COUNT(*) FROM team_pending").fetchone()[0] == 0
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue") == 1
+        assert _srv_kids(srv, pend["new_id"]) == {"issue_log": 3, "issue_decision": 1, "issue_report": 1,
+                                                  "issue_file": 1}
+    finally:
+        conn.close()
+
+
 # ── 화면과 라우트 ─────────────────────────────────────────────────────
 
 def test_detail_card_route_and_sealed_link(tmp_path, monkeypatch, srv, registry):
@@ -321,21 +351,86 @@ def test_detail_card_route_and_sealed_link(tmp_path, monkeypatch, srv, registry)
         iid, _ = _piled(conn)
         with LiveConsole() as c:
             code, page = c.get(f"/issues/{iid}")
-            assert code == 200 and "팀으로 올리기" in page and "되돌릴 수 없다" in page
-            assert "로그 3" in page and "data: 이미지 2" in page and 'name="confirm" value="1"' in page
+            assert code == 200 and "팀으로 올리기" in page and f"/issues/{iid}/promotecard" in page
+            code, card = c.get(f"/issues/{iid}/promotecard")                      # 카드는 조각이 채운다(결함 7)
+            assert code == 200 and "되돌릴 수 없다" in card
+            assert "로그 3" in card and "data: 이미지 2" in card and 'name="confirm" value="1"' in card
             code, loc, _page = c.post(f"/issues/{iid}/promote", {"confirm": "1"}, token=TOKEN)
             assert code == 302
             new_id = int(loc.split("/issues/", 1)[1].split("?", 1)[0])
             assert migrate.sealed_link(conn, iid) == f"/issues/{new_id}"
             code, page = c.get(f"/issues/{iid}")
             assert code == 200 and f"팀 이슈 #{new_id}" in page and f'/issues/{new_id}"' in page
-            assert 'name="confirm" value="1"' not in page                          # 봉한 이슈엔 카드가 없다
+            assert 'name="confirm" value="1"' not in page and "/promotecard" not in page   # 봉한 이슈엔 카드가 없다
+            assert c.get(f"/issues/{iid}/promotecard") == (200, "")
+    finally:
+        conn.close()
+
+
+def test_detail_first_render_skips_preview(tmp_path, monkeypatch, srv):
+    """판 5 결함 7 — 상세 첫 그림은 미리 보기를 셈하지 않는다(리포트 본문 읽기·`text_rules`·이슈 전체 훑기 0). 카드는
+    조각 `GET /issues/<id>/promotecard` 가 채운다 — 자리에서부터 카드 제목이 서고 확인 폼은 조각에만 있다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        calls = {"text_rules": 0, "report_body": 0, "scan_issue": 0}
+
+        def counted(name, fn):
+            def wrap(*a, **k):
+                calls[name] += 1
+                return fn(*a, **k)
+            return wrap
+        monkeypatch.setattr(migrate, "text_rules", counted("text_rules", migrate.text_rules))
+        monkeypatch.setattr(issue_report, "path_for", counted("report_body", issue_report.path_for))
+        monkeypatch.setattr(migrate, "scan_issue", counted("scan_issue", migrate.scan_issue))
+        with LiveConsole() as c:
+            code, page = c.get(f"/issues/{iid}")
+            assert code == 200
+            assert calls == {"text_rules": 0, "report_body": 0, "scan_issue": 0}
+            assert f"/issues/{iid}/promotecard" in page and "팀으로 올리기" in page
+            assert 'name="confirm" value="1"' not in page
+            code, frag = c.get(f"/issues/{iid}/promotecard?back=/issues")
+        assert code == 200 and frag.startswith('<div class="card team-promote"')
+        assert "로그 3" in frag and "data: 이미지 2" in frag and 'name="confirm" value="1"' in frag
+        assert calls["text_rules"] == 1 and calls["report_body"] == 1 and calls["scan_issue"] == 1
+    finally:
+        conn.close()
+
+
+def test_promote_card_caps_hits(tmp_path, monkeypatch, srv):
+    """판 5 결함 7 — 걸린 자리는 50줄까지 보이고 나머지는 「외 N건」 한 줄이다(머리 알약은 모든 수)."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        real = teampromote.preview
+        monkeypatch.setattr(teampromote, "preview",
+                            lambda c, i, **k: dict(real(c, i, rules=[], customers=[]),
+                                                   hits=[f"로그 #{n}: personal 걸림{n}" for n in range(60)]))
+        with LiveConsole() as c:
+            code, frag = c.get(f"/issues/{iid}/promotecard")
+        assert code == 200 and "걸린 자리 60" in frag
+        assert frag.count("<li>") == 50 and "걸림49" in frag and "걸림50" not in frag and "외 10건" in frag
+    finally:
+        conn.close()
+
+
+def test_promote_card_fragment_empty_when_no_card(tmp_path, monkeypatch, srv):
+    """카드를 낼 이슈가 아니면(이미 봉함·팀 조건 없음) 조각은 200 빈 글 — `web/frag.js` 가 자리를 걷는다. 없는 이슈는 404."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid = tracker.create(conn, "혼자 일", size="S")
+        with LiveConsole() as c:
+            assert c.get(f"/issues/{iid}/promotecard") == (200, "")
+            code, page = c.get(f"/issues/{iid}")
+            assert code == 200 and "/promotecard" not in page
+            assert c.get("/issues/999999/promotecard")[0] == 404
     finally:
         conn.close()
 
 
 def test_detail_survives_preview_failure(tmp_path, monkeypatch, srv):
-    """카드 재료(개인 값 규칙)를 못 읽어도 상세는 선다 — 카드 자리에 까닭을 보이고 확인 폼은 내지 않는다."""
+    """카드 재료(개인 값 규칙)를 못 읽어도 상세는 선다 — 상세는 미리 보기를 부르지 않고, 카드 조각이 그 자리에 까닭을
+    보이고 확인 폼은 내지 않는다."""
     conn = _console(tmp_path, monkeypatch, srv)
     try:
         iid, _ = _piled(conn)
@@ -345,8 +440,10 @@ def test_detail_survives_preview_failure(tmp_path, monkeypatch, srv):
         monkeypatch.setattr(teampromote, "preview", broken)
         with LiveConsole() as c:
             code, page = c.get(f"/issues/{iid}")
-        assert code == 200 and "팀으로 올리기 카드를 그리지 못했다" in page and "글 목록이 아니다" in page
-        assert 'name="confirm" value="1"' not in page
+            assert code == 200 and "글 목록이 아니다" not in page
+            code, card = c.get(f"/issues/{iid}/promotecard")
+        assert code == 200 and "팀으로 올리기 카드를 그리지 못했다" in card and "글 목록이 아니다" in card
+        assert 'name="confirm" value="1"' not in card
     finally:
         conn.close()
 

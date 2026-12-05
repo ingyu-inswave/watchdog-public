@@ -15,6 +15,7 @@ import subprocess
 import sys
 import urllib.parse
 
+import briefing_paths
 import cache
 import google_gapi
 import requirement
@@ -48,11 +49,10 @@ GCAL_PY = google_gapi.GOOGLE_PY
 MEMO_PATH = os.path.expanduser("~/.watchdog/memo.md")
 TIMEOUT = 20   # 캘린더 API 왕복이 /work 의 수집보다 느리다
 
-# 캐시 키 — today.py 의 fragment 도 이 이름을 쓴다(일정 생성·삭제가 두 캘린더
-# 캐시를 함께 비워야 하므로 이름의 정본은 여기 한 곳이다).
+# 캐시 키 — 일정 생성·삭제가 캘린더 캐시를 함께 비우므로 이름의 정본은 여기 한 곳이다
+# (옛 오늘 화면 today.py 의 fragment 도 이 이름을 썼다).
 CAL3_FRAG = "assist-cal3"          # 3일치 일정(/assist)
 MAIL_RECENT_FRAG = "mail-recent"   # 최근 20통(/assist)
-MAIL_UNREAD_FRAG = "mail-unread"   # 안읽음 10통(/ 건수 카드)
 
 
 def invalidate_calendars():
@@ -94,8 +94,8 @@ def parse_mail(raw):
     """gmail.py list 블록 출력 → [{when,frm,subject,uid,msgid,unread,internal,thread}].
 
     `--with-meta` 없는 구 출력(Message-ID·Unread 줄이 없음)도 그대로 읽힌다 —
-    그때는 uid 만 채워지고 msgid="", unread=False 로 남는다(오늘 화면의
-    fetch_mail 은 지금도 구 형식을 쓴다). '메일이 없습니다.'·빈 입력은 [].
+    그때는 uid 만 채워지고 msgid="", unread=False 로 남는다(옛 안읽음 목록 호출이 구 형식을 썼다).
+    '메일이 없습니다.'·빈 입력은 [].
 
     `internal` 은 서버 수신시각(INTERNALDATE)의 ISO 문자열이고 `--with-meta`
     에서만 찬다. **임시보관함 초안은 `when`(Date 헤더)이 비어 있어** 체류시간을
@@ -171,17 +171,12 @@ def fetch_calendar_range(from_iso, to_iso, limit=200):
                                 "--limit", str(limit)]))
 
 
-def fetch_mail():
-    return parse_mail(_run(["python3", "gmail.py", "list", "--unread",
-                            "--limit", "10"]))
-
-
 def fetch_recent_mail():
     """읽음+안읽음 최근 20건 — /assist 카드 전용.
 
-    안 읽은 메일만 보면(fetch_mail) '읽었는데 답을 깜빡한 메일'이 안 잡힌다 —
-    이 카드가 도구를 새로 두는 이유(spec: 메일→이슈). 오늘 화면의 건수 카드는
-    여전히 fetch_mail(안읽음만·limit 10)을 쓴다 — 그쪽은 안 건드린다."""
+    안 읽은 메일만 보면 '읽었는데 답을 깜빡한 메일'이 안 잡힌다 —
+    이 카드가 읽음 포함 목록을 쓰는 이유(spec: 메일→이슈). 옛 오늘 화면의 안읽음 건수 길(`fetch_mail`)은
+    그 화면과 함께 걷었다(#2348 판 4)."""
     return parse_mail(_run(["python3", "gmail.py", "list", "--limit", "20",
                             "--with-meta"]))
 
@@ -603,7 +598,7 @@ def _mail_rows(rows, srcs, token):
     제목만 보고 이슈로 담을지 판단이 안 되는 메일(2026-08-14 실사용)을 열어 보고 담게 한다. 링크 밖을 누르면 판이 열린다.
     꼬리는 보낸 사람 · 시각 · 안 읽음(상태 낱말) · 등록됐으면 `#N` 이슈 링크. 판의 주 단추는 「이슈로 만들기」(옛 「+」,
     `POST /assist/mail-to-issue`), 이미 등록된 메일은 「이슈 #N 열기」. 줄은 「메일 열기」와 Message-ID 가 있으면 「Gmail 에서
-    열기」(이슈 #2348 판단 63, 새 탭). 판단 63 의 「본문 앞 20줄」은 넣지 않았다 — 본문 조회가 곧 Gmail 읽음 처리라
+    열기」(이슈 #2348 판단 63, 새 탭). 결정 2348.2 로 판단 63 에서 미리보기(「본문 앞 20줄」)를 뺐다 — 본문 조회가 곧 Gmail 읽음 처리라
     (`render_mail_body_fragment`) 목록을 그릴 때 받으면 모든 메일이 읽음이 되고, 행 → 판 부품에는 판을 열 때 받는 길이 없다.
     그래서 줄 이름도 「본문 전부」가 아니라 「메일 열기」 그대로다.
 
@@ -681,7 +676,7 @@ def render_mail_body_fragment(token, uid):
     # (콘솔에서 읽었으면 읽은 것). 다만 메일 캐시를 안 비우면 방금 읽은 메일이
     # TTL 동안 "안읽음" 알약·건수로 남아, rows-only 캐시 원칙(등록 상태는
     # 라이브)과 어긋난 유일한 얼어붙음이 된다(리뷰 2026-08-14 Important 3).
-    cache.invalidate(MAIL_RECENT_FRAG, MAIL_UNREAD_FRAG)
+    cache.invalidate(MAIL_RECENT_FRAG)
     body_text = m["body"]
     note = ""
     if body_text.startswith("[HTML]"):
@@ -745,6 +740,34 @@ def _memo_card(token):
             f'</div></form></div>')
 
 
+def briefing_row(day=None):
+    """비서의 「브리핑」 절(이슈 #2348 판단 5·64·31) — 그날 실제로 발행된 슬롯(`report.html` 이 있는 것)만 낸다. **하나도 없으면
+    빈 글** — 빈 절은 비서에 아무것도 안 선다(옛 오늘 화면 카드와 같은 규율).
+
+    하나만 발행됐으면 행 자체가 그 브리핑으로 가는 링크(`rowpanel.row1(href=…)`)고, 둘이면 행을 눌러 판에 「개시」·「마감」
+    두 줄이 선다(주 단추는 없다). 디스크 파일 확인 몇 번뿐이라 DB 를 안 연다 — 골격에 동기로 넣어도 느려지지 않는다. 발행은
+    별도 배치 잡 몫이라 이 절은 실패를 알릴 대상이 아니다: 예외는 모두 삼켜 빈 글로 둔다(비서가 죽으면 안 된다)."""
+    try:
+        day = day or tracker.today_str()
+        found = [s for s in briefing_paths.SLOTS if os.path.exists(briefing_paths.report_path(day, s))]
+    except Exception:  # noqa: BLE001 — 브리핑 절이 비서 화면을 죽이면 안 된다
+        return ""
+    if not found:
+        return ""
+    labels = [ui.esc(briefing_paths.SLOT_LABEL.get(s, s)) for s in found]
+    title = f'오늘 브리핑 — {" · ".join(labels)}'
+    icon = ui.icon("description")
+    if len(found) == 1:
+        row = rowpanel.row1(key="briefing", icon_html=icon, title_html=title,
+                            href=f'/briefing/{day}/{found[0]}')   # 접두는 row1 의 `ui.addr` 가 붙인다
+    else:
+        lines = "".join(f'<a class="mi" href="{ui.base()}/briefing/{day}/{s}">{lb}</a>'
+                        for s, lb in zip(found, labels))
+        row = rowpanel.row1(key="briefing", icon_html=icon, title_html=title, acts_html=rowpanel.acts(lines, ""))
+    return (f'<div class="card"><div class="card-head"><span class="card-title">{icon} 브리핑</span></div>'
+            f'<div class="rp-list">{row}</div></div>')
+
+
 def render_assist_page(token, fresh=False):
     """골격 즉시 — 일정·메일·채팅은 fragment 가 채운다(동기 수집 시절 실측 10.3초).
     fresh 는 '새로고침' 링크(?fresh=1)에서 온다 — fragment 경로에 그대로 실어
@@ -753,7 +776,7 @@ def render_assist_page(token, fresh=False):
     body = ui.frag(f"/fragment/assist-cal{q}", "다가오는 일정(3일)", ic="event")
     body += ui.frag(f"/fragment/assist-mail{q}", "최근 메일", ic="inbox")
     body += ui.frag(f"/fragment/assist-chat{q}", "채팅", ic="chat")
-    # 판 4 — 브리핑 줄이 여기 선다(판단 31)
+    body += briefing_row()   # 오늘 발행된 것만 — 없으면 빈 글(판단 31)
     body += _memo_card(token)
     # 일정 추가 폼은 「다가오는 일정」 끝 줄의 판 안이다(판단 62) — 폰 폭 날짜 줄 규칙은 조각이 늦게 와도 판·시트 복제본까지
     # 먹도록 화면에 싣는다

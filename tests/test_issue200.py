@@ -202,21 +202,11 @@ def test_hint_count(conn):
     assert tracker.hint_count(conn) == 1
 
 
-# ----------------------------------------------------------- 6. triage·backlog
+# ----------------------------------------------------------- 6. 위임 큐
 
-def test_triage_excludes_claude_owned_and_queue_has_it(conn):
+def test_urgent_claude_owned_is_in_the_queue(conn):
     iid = tracker.create(conn, "긴급-클로드", kind="urgent", owner="claude", size="M")
-    tg = tracker.triage(conn)
-    assert iid not in {r["id"] for r in tg["urgent"]}
     assert iid in {r["id"] for r in tracker.claude_queue(conn)}
-
-
-def test_backlog_count_excludes_claude_owned(conn):
-    before = tracker.backlog_count(conn)
-    tracker.create(conn, "일반-클로드", kind="normal", owner="claude",
-                   state="open", size="M")
-    after = tracker.backlog_count(conn)
-    assert after == before
 
 
 def test_list_issues_owner_filter(conn):
@@ -468,8 +458,8 @@ def test_propose_card_renders_only_when_hint_and_no_owner():
 
 
 # ------------------------------------------------------- 16. today 위임 큐 카드
-# 홈 위임 큐 카드(`test_delegation_card_*`·`test_today_page_includes_delegation_card`)는 google 플러그인
-# `tests/test_issue200_google.py` 로 옮겼다(판 G).
+# 홈 위임 큐 카드(`test_delegation_card_*`·`test_today_page_includes_delegation_card`)는 판 G 에서 google 플러그인
+# `tests/test_issue200_google.py` 로 옮겼다가, 오늘 화면과 함께 걷었다(#2348 판 4).
 
 
 # ------------------------------------- 16b. 진행중·보류 블랙홀 수리(접면 리뷰 Critical)

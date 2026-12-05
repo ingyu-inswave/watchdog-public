@@ -8,7 +8,6 @@
 import datetime as dt
 import json
 import os
-import time
 from typing import NamedTuple
 
 import cache
@@ -277,12 +276,12 @@ def chain_broken(conn, issue):
     return chain_state.kind_of(conn, issue, live=set())["kind"] == "broken"
 
 
-def collect(conn, rnd, *, registry, now, issue, issue_live, latest, assume_live=False):
+def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
     reg = None
     if registry is not None:
         reg = next((r for r in registry if (rnd.bg and r["bg"] == rnd.bg)
                     or (rnd.sid and r["sid"] == rnd.sid)), None)
-    live = True if assume_live else (None if registry is None else reg is not None)
+    live = None if registry is None else reg is not None
     open_dec = ()
     if rnd.iid is not None:
         open_dec = tuple((d["id"], d["created"]) for d in tracker.decisions(conn, rnd.iid, state="open")
@@ -308,57 +307,6 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, assume_live=
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
                    _limit_resets(rnd.sid) if block == "limit" else "")
-
-
-BUCKET_TTL_S = 10                 # 세션 목록 캐시(`LIST_TTL_S`)와 같은 신선도
-_BUCKET_MEMO = {}                 # (bg, sid) → (monotonic 시각, Verdict) — 프로세스 안 기억
-_BUCKET_MEMO_MAX = 512
-
-
-def forget_verdicts():
-    """묶음 판정 기억을 비운다 — 사람이 답하거나 띄운 직후 오늘 화면이 최대 10초 옛 묶음을 내지 않게
-    (리뷰 Minor). 결정 답·되돌림(`decisions.handle_answer`·`handle_reopen`)과 띄우기(`handle_launch`) 성공 경로가
-    부른다."""
-    _BUCKET_MEMO.clear()
-
-
-def bucket_bgs(conn, sids, *, now=None):
-    """오늘 화면 관제 카드·「나를 기다리는 것」 카드용(spec 5.3·2.1-4). **어느 세션을 보일지는 카드가
-    agents 로 이미 정했다** — 그래서 산 여부는 그 목록을 믿고(assume_live), 묶음만 여기서 정한다. 레지스트리는
-    상태(busy·waiting) 글자만 빌린다 — 못 읽으면 빈 목록으로 두고 대화 기록·잡 폴더만으로 가른다.
-
-    판정은 bg 마다 10초 기억한다(이슈 #1031 — 옛 「지금 진행」 카드가 세션 7개에 41ms 를 여기서 썼다: 대화 기록 꼬리
-    읽기 3~4.5ms·회차 셈 0.2~3.4ms). `now` 를 준 호출(시험)은 기억을 건너뛴다. 스레드 서버라도 dict 한 번
-    읽기·쓰기는 GIL 안이라 잠금을 두지 않는다(I/O 를 잠금 안에 두지 않는다)."""
-    memo = now is None
-    now = now or dt.datetime.now()
-    t = time.monotonic()
-    registry = None
-    out = {}
-    for bg, sid in sids.items():
-        if memo:
-            hit = _BUCKET_MEMO.get((bg, sid))
-            if hit is not None and 0 <= t - hit[0] < BUCKET_TTL_S:
-                out[bg] = hit[1]
-                continue
-        if registry is None:
-            try:
-                registry = sessguard.registry_rows()
-            except sessguard.RegistryError:
-                registry = []
-        rnd, issue = round_of_bg(conn, bg, sid)
-        if not rnd.sid and sid:
-            rnd = rnd._replace(sid=sid)
-        sig = collect(conn, rnd, registry=registry, now=now, issue=issue, issue_live=True,
-                      latest=False, assume_live=True)
-        out[bg] = verdict(sig)
-        if memo:
-            _BUCKET_MEMO[(bg, sid)] = (t, out[bg])
-    if memo and len(_BUCKET_MEMO) > _BUCKET_MEMO_MAX:
-        for k, (at, _v) in list(_BUCKET_MEMO.items()):
-            if t - at >= BUCKET_TTL_S:
-                _BUCKET_MEMO.pop(k, None)
-    return out
 
 
 # ── 목록 화면(spec 4.1~4.3, 6.2) ────────────────────────────────────────────
@@ -902,18 +850,14 @@ def _open_step(q):
     return int(step) if step.isdecimal() and len(step) < 4 else None
 
 
-def _fragment_for(conn, c, notes, *, token, ttyd_base, now, open_step=None):
-    """판정 재료 하나 → (행, 펼친 조각 HTML)."""
-    import issues
+def _fragment_for(conn, c, notes, *, token, now, open_step=None):
+    """판정 재료 하나 → (행, 펼친 조각 HTML). 웹 터미널 「터미널 ▸」·「답하기 ▸」 단추는 걷었다(이슈 #2395)."""
     import links
     import sessionsteps
     row = _row(conn, c, now)
     head = "".join(ui.alert(*n) for n in notes)
-    resume = issues.resume_href(ttyd_base, c.rnd.bg)     # 이슈 상세 세션 행과 같은 조건(bg id 꼴이면)
     if c.rnd.iid is None:
-        go = (f'<p class="sl-act"><a class="sl-go" href="{ui.addr(ui.esc(resume))}" target="_blank" rel="noopener">'
-              '터미널 ▸</a></p>') if resume else ""
-        return row, head + ui.empty("이슈 없는 세션이라 단계가 없다") + go
+        return row, head + ui.empty("이슈 없는 세션이라 단계가 없다")
     watch = ""
     if c.v == ("work", "quiet"):
         # 관전 링크는 브랜치 바로가기 묶음에서 얻는다(이슈 #1119, spec 1113 §4.7) — 폴더 이름으로 슬러그를 지어 내면
@@ -925,13 +869,13 @@ def _fragment_for(conn, c, notes, *, token, ttyd_base, now, open_step=None):
         # 회차는 이슈 폴더에서 일한다(#1123). 폴더가 정확히 하나일 때만이다(#893 은 둘이라 없다)
         watch = watch or links.folder_watch(probe, c.rnd.iid)
     return row, head + sessionsteps.render_steps(
-        row["steps"], c.rnd, token=token, rounds=c.mine, watch=watch, resume=resume,
+        row["steps"], c.rnd, token=token, rounds=c.mine, watch=watch,
         # 정상 종료·세움 회차도 다음 회차 후보다(이슈 #1117) — 「나를 기다림」에서 빠졌을 뿐 띄우기 폼은 그대로
         relaunch=c.v in NEXT_ROUND, quiet=c.v == ("work", "quiet"),
         open_step=open_step, cost_text=row["cost"])
 
 
-def render_steps_fragment(q, *, token, ttyd_base, now=None):
+def render_steps_fragment(q, *, token, now=None):
     """GET /sessions/steps?s=<bg8> — 행 하나의 펼친 조각. 실패는 조각 모양 alert(spec 7)."""
     key = _q1(q, "s")
     now = now or dt.datetime.now()
@@ -944,7 +888,7 @@ def render_steps_fragment(q, *, token, ttyd_base, now=None):
             if got is None:
                 return ui.alert("회차를 찾지 못했다", f"{key} — 이슈 회차도 산 세션도 아니다")
             c, notes = got
-            return _fragment_for(conn, c, notes, token=token, ttyd_base=ttyd_base, now=now,
+            return _fragment_for(conn, c, notes, token=token, now=now,
                                  open_step=_open_step(q))[1]
         finally:
             conn.close()
@@ -952,7 +896,7 @@ def render_steps_fragment(q, *, token, ttyd_base, now=None):
         return ui.alert("단계를 불러오지 못했다", str(e) or e.__class__.__name__)
 
 
-def _opened(token, q, rows, *, ttyd_base, now):
+def _opened(token, q, rows, *, now):
     """`?s=` 의 행 — 목록에 있으면 (key, 조각, ""), 없으면 (key, 조각, 「찾은 회차」 묶음 HTML)."""
     key = _q1(q, "s")
     if not claude_run.is_bg_id(key):
@@ -965,7 +909,7 @@ def _opened(token, q, rows, *, ttyd_base, now):
             if got is None:
                 return "", None, ""
             c, notes = got
-            row, frag = _fragment_for(conn, c, notes, token=token, ttyd_base=ttyd_base, now=now,
+            row, frag = _fragment_for(conn, c, notes, token=token, now=now,
                                       open_step=_open_step(q))
         finally:
             conn.close()
@@ -1037,7 +981,6 @@ def handle_launch(form):
                     conn, iid, f" ({issues.PRESET_SRC} {opts['model']}·{opts['effort']})")
     finally:
         conn.close()
-    forget_verdicts()
     import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
     back = flow.back_loc(form)          # 작업 흐름의 「띄우기」(이슈 #1082) — 고정 값 `/issues` 만
     if back:
@@ -1045,7 +988,7 @@ def handle_launch(form):
     return 200, "", f"/sessions?s={s}" if claude_run.is_bg_id(s) else "/sessions?view=rounds"
 
 
-def render_page(token, q, *, now=None, ttyd_base=""):
+def render_page(token, q, *, now=None):
     import talklist     # 함수 안 — talklist 가 이 모듈을 import 한다(순환). 세션별 보기 머리에도 「대화 · 세션별」 나눔을 단다(이슈 #2348)
     more = _more(q)
     try:
@@ -1056,7 +999,7 @@ def render_page(token, q, *, now=None, ttyd_base=""):
     # 흐름 전용 행(3일 창 밖, 이슈 #1117)은 이 화면 목록에 없다 — `?s=` 로 연 그 회차가 「찾은 회차」로 서게 펼침 판단과
     # 목록 그림에 같은 걸러진 목록을 준다(결정 답 뒤 `decisions._back` 이 이 주소로 돌려보낸다)
     rows = [r for r in rows if not r.get("flow_only")]
-    open_key, open_html, found = _opened(token, q, rows, ttyd_base=ttyd_base, now=now)
+    open_key, open_html, found = _opened(token, q, rows, now=now)
     # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 세션은 레일·subnav·서랍으로 간다
     body = (talklist.seg("rounds") + RM_NOTE + "".join(ui.alert(*n) for n in notes)
             + f'<div id="sl" data-token="{ui.esc(token)}"'

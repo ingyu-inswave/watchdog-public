@@ -198,15 +198,6 @@ def test_pill_on_collapsed_chain_root_requirement(conn):
     assert f'#{tail} 후속</a></div>' in row
 
 
-def test_pill_on_today_card(conn):
-    import today
-    r = _new(conn, "긴급 요건", is_req=1, kind="urgent")
-    n = _new(conn, "긴급 일반", kind="urgent")
-    home = today._triage_cards(TOK)
-    assert _PILL in _row(home, r)
-    assert _PILL not in _row(home, n)
-
-
 # ── 시안 21·44번: 빈 목록 ────────────────────────────────────────────────────────────────
 
 def _empty(html):

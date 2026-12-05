@@ -137,19 +137,6 @@ def test_hidden_from_list_issues(conn):
     assert live in ids
 
 
-def test_hidden_from_triage(conn):
-    iid = _mk(conn, title="긴급", kind="urgent")
-    tracker.archive(conn, iid, _day(30))
-    ids = [r["id"] for b in tracker.triage(conn).values() for r in b]
-    assert iid not in ids
-
-
-def test_hidden_from_today_issues(conn):
-    iid = _mk(conn, title="오늘", due=tracker.today_str())
-    tracker.archive(conn, iid, _day(30))
-    assert iid not in [r["id"] for r in tracker.today_issues(conn)]
-
-
 def test_hidden_from_claude_queue(conn):
     iid = _mk(conn, title="위임", owner="claude")
     tracker.archive(conn, iid, _day(30))
@@ -169,14 +156,6 @@ def test_archived_issue_is_not_in_the_launch_queue(conn):
     assert iid in [r["id"] for r in tracker.launch_queue(conn, limit=5)]
     tracker.archive(conn, iid, _day(30))
     assert iid not in [r["id"] for r in tracker.launch_queue(conn, limit=5)]
-
-
-def test_hidden_from_backlog_count(conn):
-    _mk(conn, title="살아 있는 것")
-    iid = _mk(conn, title="보관분")
-    assert tracker.backlog_count(conn) == 2
-    tracker.archive(conn, iid, _day(30))
-    assert tracker.backlog_count(conn) == 1
 
 
 def test_hidden_from_hint_count(conn):
@@ -275,13 +254,11 @@ def test_visible_again_on_the_return_day(conn):
     assert iid in [r["id"] for r in queue]
 
 
-def test_returned_issue_visible_in_person_worklists(conn):
+def test_returned_issue_is_listed_by_list_issues(conn):
     iid = _mk(conn, title="돌아온 긴급", kind="urgent",
               due=tracker.today_str())
     _force_archive(conn, iid, tracker.today_str())
-    assert iid in [r["id"] for b in tracker.triage(conn).values() for r in b]
-    assert iid in [r["id"] for r in tracker.today_issues(conn)]
-    assert tracker.backlog_count(conn) == 1
+    assert iid in [r["id"] for r in tracker.list_issues(conn)]
 
 
 def test_column_survives_expiry_so_return_is_derivable(conn):

@@ -114,7 +114,7 @@ def _form(**kw):
 def test_session_row_without_any_key_has_no_dead_ai_link():
     """spec 1-3 — `/ai?q=<제목>` 은 `/ai` 가 ABSORBED 로 302 되며 쿼리가 증발하는 죽은
     링크였다. bg 도 sid 도 없으면 대화 면에 갈 자리가 없어 링크를 내지 않는다(이슈 #2245)."""
-    html = issues._session_row(1, "T", _srow(bg_id=""), {}, "", "이슈 제목")
+    html = issues._session_row(1, "T", _srow(bg_id=""), {}, "이슈 제목")
     assert "/ai?q=" not in html and "대화</a>" not in html
 
 
@@ -122,9 +122,9 @@ def test_session_row_links_the_talk_face_at_that_round(monkeypatch):
     """세션 칸 「대화」는 그 이슈 대화 면의 그 회차 자리(`#s-<sid8>`, sid8 = bg 또는 sid 앞 8자)다 — 세션 제공자의 기록
     화면(`/ai/s/…`)이 아니다(이슈 #2245)."""
     fake_sessions(monkeypatch)   # 세션 제공자 대역 — 있어도 쓰지 않는지 잰다
-    html = issues._session_row(1, "T", _srow(sid="s1"), {}, "", "이슈 제목")
+    html = issues._session_row(1, "T", _srow(sid="s1"), {}, "이슈 제목")
     assert 'href="/issues/1/talk#s-abc12345"' in html and "/ai/s/" not in html
-    html = issues._session_row(1, "T", _srow(bg_id="", sid="0123456789ab"), {}, "", "이슈 제목")
+    html = issues._session_row(1, "T", _srow(bg_id="", sid="0123456789ab"), {}, "이슈 제목")
     assert 'href="/issues/1/talk#s-01234567"' in html
 
 
@@ -134,7 +134,7 @@ def test_no_link_dies_in_absorbed_redirect(conn):
     (상태코드만 보는 점검은 이 결함을 통과시켰다 — issues.py 의 2026-08-14 주석)."""
     iid = tracker.create(conn, "이슈", size="M")
     tracker.add_session(conn, iid, "sess-1", "", "abc12345")
-    _code, html = issues.render_issue_detail("T", iid, agents={}, ttyd_base="")
+    _code, html = issues.render_issue_detail("T", iid, agents={})
     for href in re.findall(r'href="([^"]*)"', html):
         path, sep, _query = href.partition("?")
         assert not (sep and path in console.ABSORBED), f"죽은 링크: {href}"

@@ -210,6 +210,8 @@ function bind(root){
   var talk = has(root, 'talk');
   if (!root || root.dataset.ready || (!talk && !root.querySelector('form.sc-form'))) return;
   root.dataset.ready = '1';
+  /* 보낸 직후 보내기⇄멈춤 유예(#2395 리뷰 I3, `stopSync`) — 첫 그리기 전에도 읽히니 맨 위에서 값을 둔다 */
+  var SEND_GRACE_MS = 1500, graceAt = 0, graceFrag = false;
   var iid = root.dataset.iid;
   var sel = root.querySelector('[name=sid]');
   var body = root.querySelector('.sc-body');
@@ -358,6 +360,7 @@ function bind(root){
       }
       if (el.innerHTML !== h) el.innerHTML = h;
     });
+    barSync();                                         /* 폰 부제의 걸린 시간·메뉴 글(#2395) — 센 뒤에 읽는다, 바뀐 글만 쓴다 */
   }
   if (win.setInterval) iv = win.setInterval(tick, 1000);
 
@@ -510,6 +513,7 @@ function bind(root){
     track();
     settle();
     drawnAt = Date.now();
+    graceFrag = false;                                 /* 보낸 뒤 첫 조각이 섰다 — 보내기⇄멈춤 유예의 한 조건(#2395 리뷰 I3) */
     stamp = frag ? (frag.dataset.stamp || '') : '';
     block = frag ? (frag.dataset.block || '') : '';
     lockSync();
@@ -642,6 +646,11 @@ function bind(root){
     if (pick) pick.disabled = on;
     var clip = pick && pick.closest ? pick.closest('label') : null;
     if (clip) { if (on) clip.setAttribute('aria-disabled', 'true'); else clip.removeAttribute('aria-disabled'); }
+    each(q1(form, '.tk-drawer'), 'input[type=file]', function(x){      /* ＋ 서랍의 파일 셋(#2395)도 같이 막는다 */
+      x.disabled = on;
+      var l = x.closest ? x.closest('label') : null;
+      if (l) { if (on) l.setAttribute('aria-disabled', 'true'); else l.removeAttribute('aria-disabled'); }
+    });
     btn.hidden = on;
     var a = launchA || form.querySelector('a.btn.pri'), note = lockNote || form.querySelector('.tk-lock');
     if (on && !a) {
@@ -673,6 +682,8 @@ function bind(root){
     var one = root.querySelector('.tk-view1'), ic = one && one.querySelector ? one.querySelector('.msr') : null;
     if (ic) ic.textContent = VIEWS[v][2];
     if (one) { one.title = '도구 보기: ' + VIEWS[v][0]; one.setAttribute('aria-label', one.title); }
+    var mv = root.querySelector('.tk-mv');             /* 폰 ⋮ 메뉴의 「도구 줄 보기: <방식>」(#2395) */
+    if (mv) mv.textContent = VIEWS[v][0];
     foldSync();
     if (was && was.gap <= SC_BOTTOM_PX) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
     if (keep) { try { win.localStorage.setItem(VIEW_KEY, v); } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ } }
@@ -808,7 +819,7 @@ function bind(root){
       midslot.innerHTML = talk ? nowLost(got200 ? clock(got200, true) : '') : NOW_OFF;
       if (subslot) { offSub = subslot.firstElementChild; subslot.textContent = ''; }
       if (tabslot) { offTab = tabslot.firstElementChild; tabslot.innerHTML = TAB_OFF; tabName(); }
-      hints(); fold();
+      hints(); fold(); barSync();
     }
     if (!drawn || talk) return;
     var at = clock(okAt || drawnAt, true), key = at + '\n' + raw;
@@ -830,7 +841,7 @@ function bind(root){
     if (subslot && offSub) { subslot.textContent = ''; subslot.appendChild(offSub); }
     if (tabslot) { tabslot.textContent = ''; if (offTab) tabslot.appendChild(offTab); tabName(); }
     offMid = null; offSub = null; offTab = null;
-    hints(); fold();
+    hints(); fold(); barSync();
   }
   function load(){
     var my = ++seq, s = flowSid();
@@ -876,7 +887,7 @@ function bind(root){
   function draw(){
     prev.textContent = '';
     root.dataset.unsent = files.length ? '1' : '';     /* 흐름 패널 30초 갱신이 이 뿌리를 갈지 않게(flow.js dirty) */
-    if (talk) { chips(); return; }
+    if (talk) { chips(); stopSync(); return; }
     files.forEach(function(f, i){
       var chip = document.createElement('span');
       chip.className = 'pill';
@@ -956,8 +967,19 @@ function bind(root){
   }
   /* 쓰던 것 남기기 — 글은 `sessionStorage`, 고른 파일은 IndexedDB(`File` 은 sessionStorage 에 못 든다). 입력칸을 그대로 비춘다
      (보내면 칸이 비니 둘 다 지워진다). 못 쓰는 브라우저는 조용히 건너뛴다 */
+  /* 길게 쓰면 넓게(#2390) — 글이 두 줄을 넘으면(높이가 최소 높이를 넘으면) 폼에 `wide` 를 달아 CSS(`web/talk.css`, 폰만)가 글 칸을
+     작성 줄 폭 전부로 펴고 단추를 아래 줄로 내린다. 비울 때까지 떼지 않는다 — 넓어져 한 줄로 줄었다고 떼면 다시 좁아져 두 줄이 되고
+     꼴이 오간다. 데스크톱은 CSS 가 없어 클래스만 붙는다 */
+  function widen(){
+    if (!talk || !ta || !form || !form.classList || !form.classList.remove) return;   /* 시험 대역 DOM 은 classList 가 반쪽이다 */
+    if (!ta.value) { form.classList.remove('wide'); return; }
+    if (has(form, 'wide') || !win.getComputedStyle) return;
+    var min = parseFloat(win.getComputedStyle(ta).minHeight) || 0;
+    if (min && ta.offsetHeight > min + 2) form.classList.add('wide');
+  }
   function draftText(){
     if (!talk || !ta) return;
+    widen();
     try { if (ta.value) win.sessionStorage.setItem(DRAFT, ta.value); else win.sessionStorage.removeItem(DRAFT); }
     catch (x) { /* 저장소를 못 쓴다 */ }
   }
@@ -982,6 +1004,7 @@ function bind(root){
   }
   if (talk && ta) {
     try { var d0 = win.sessionStorage.getItem(DRAFT); if (d0 && !ta.value) ta.value = d0; } catch (x) { /* 못 쓴다 */ }
+    widen();
     ta.addEventListener('input', draftText);
     idb('readonly', function(st){
       var q = st.get(iid);
@@ -1071,7 +1094,7 @@ function bind(root){
     if (j.mid) {
       p.mid = String(j.mid); p.state = 'sent'; p.loaded = total(p.files); p.at = Date.now();
       pendDraw(p);
-      say(j.error || j.note || '');
+      say(j.error || j.note || j.stop_note || '');     /* 멈추고 보내기의 멈춤이 안 걸렸다(#2395) — 글은 들고 있다 */
       pendSweep();
       refresh();
       return;
@@ -1135,11 +1158,13 @@ function bind(root){
                                  urls: fl.map(function(f){ return isPic(f) ? URL.createObjectURL(f) : ''; })};
     pends[p.n] = p;
     ta.value = ''; files = [];
+    graceAt = Date.now() + SEND_GRACE_MS; graceFrag = true;     /* 비운 칸이 곧바로 [멈춤]이 되지 않게(`stopSync`) */
     draw(); draftText(); say('');
     upload(p);
   }
-  function send(e){
-    if (e) e.preventDefault();
+  /* `when`(#2395) — 길게 누르기 메뉴가 고른 보내는 때(`now`·`after`·`stop`). 짧게 누름·Ctrl+Enter 는 싣지 않는다(지금처럼) */
+  function send(e, when){
+    if (e && e.preventDefault) e.preventDefault();
     if (btn.disabled) return;
     if (locked()) return;                              /* 대화 면 잠금(판단 26) — 보낼 세션이 없다 */
     if (!ta.value.trim() && !files.length) { say('보낼 글이나 파일이 없다'); return; }
@@ -1147,6 +1172,7 @@ function bind(root){
     fd.append('token', form.querySelector('input[name=token]').value);
     fd.append('sid', s);
     fd.append('text', ta.value);
+    if (when) fd.append('when', when);
     files.forEach(function(f){ fd.append('img', f, f.name || 'image.png'); });
     /* 「멈추는 중」([멈춤 취소]가 선 지금 줄)에 보내면 서버가 멈춤을 푼다(풀림 1) — 알림 줄로 말한다 */
     var stopping = !!(midslot && midslot.querySelector('[data-act=unstop]'));
@@ -1168,7 +1194,7 @@ function bind(root){
         if (j.unstopped && stopping) note(NOTE_UNSTOPPED);
         // 기다리는 중이면 끊고 곧바로 다시 건다(load 가 끊는다). 폴링 갈래는 즉시·2초·5초. 실패(`state` failed)도 mid 가
         // 있으면 비운다 — 그 글은 기록에 「전달 안 됨」으로 서고 거기서 다시 보낸다
-        if (j.mid) { ta.value = ''; files = []; draw(); refresh(); }
+        if (j.mid) { ta.value = ''; files = []; draw(); widen(); refresh(); }
         var msg = j.error || j.note || (j.mid ? '' : 'HTTP ' + res.status);
         if (j.files) msg += ' — ' + j.files.map(function(f){ return f.name + ': ' + f.reason; }).join(' · ');
         say(msg);
@@ -1178,7 +1204,11 @@ function bind(root){
   }
 
   if (form) {
-    form.addEventListener('submit', send);
+    /* 폰 멈춤 꼴(#2395) — 보내기 단추가 [멈춤]이면 누름은 지금 줄 [멈춤]과 같은 조작이다(확인·알림 줄 그대로) */
+    form.addEventListener('submit', function(e){
+      if (stopOn && e && e.type === 'submit') { e.preventDefault(); handle('stop', btn); return; }
+      send(e);
+    });
     ta.addEventListener('keydown', function(e){
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
     });
@@ -1209,7 +1239,7 @@ function bind(root){
     if (midslot) midslot.innerHTML = NOW_LOADING;
     shown = null; stamp = ''; block = ''; sentPlan = []; drawnAt = 0; pollOnce = false; wdLate = {}; sentCard = {};
     unnote(); confirmC = null; drawConfirm(); unfolded = false;
-    quiet(); say(''); ph(); hints(); fold(); load();
+    quiet(); say(''); ph(); hints(); fold(); barSync(); load();
   }
   if (sel) sel.addEventListener('change', switched);
   /* 받는 세션 시트(판단 23) — 조각이 시트 몸통을 `.tk-sheet` 로 옮겨 둔다. 고르면 시트를 닫고 그 세션으로 받는다 */
@@ -1530,6 +1560,20 @@ function bind(root){
       });
     } else if (a === 'unfold') unfold();
   }
+  /* 새 창으로 열기(이슈 #2399) — 머리 줄 단추와 좁은 창 메뉴 항목은 링크다(`talkview.win_href`, 셸 없는 `chrome=0` 대화 면,
+     이름 붙은 창 `wd-talk-<id>`). 크기를 준 따로 창으로 띄우고, 막히면(팝업 차단·폰) 링크 기본 동작(같은 이름 창·새 탭)에 맡긴다.
+     같은 이슈를 다시 누르면 이름이 같아 그 창이 앞으로 온다. 수정키·가운데 버튼은 브라우저 몫이다. 뜬 칸(좁은 창)은 닫는다 */
+  function newWin(e, a){
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return;
+    var w = null;
+    try { w = win.open(a.href, a.target || '_blank', 'popup,width=560,height=860'); } catch (x) { w = null; }
+    if (!w) return;
+    e.preventDefault();
+    try { w.focus(); } catch (x) { /* 다른 창 포커스가 막힌 브라우저 — 창은 이미 떴다 */ }
+    var p = root.querySelector('[data-fz=pop]');
+    root.classList.remove('fzpop');
+    if (p) p.setAttribute('aria-expanded', 'false');
+  }
   root.addEventListener('click', function(e){
     var t = e.target, b = t && t.closest ? t.closest('[data-act], .ln.tool, .tb > .tg, .seam.sfold') : null;
     if (!b || (root.contains && !root.contains(b))) return;
@@ -1543,6 +1587,8 @@ function bind(root){
     else if (talk && act === 'before') earlier(b);        /* 잘린 앞부분(설계 6.4) */
     else if (talk && act === 'view-set') viewSet(b.getAttribute('data-v'), true);   /* 도구 보기 세 칸(판단 4) */
     else if (talk && act === 'view') win.talkView.cycle();                         /* 폰·좁은 창 단추 — 다음 보기 */
+    else if (talk && act === 'tl-open') tlOpen();         /* 폰 ⋮ 메뉴의 「대화 목록」(#2395) — 숨은 머리 단추와 같은 길 */
+    else if (talk && act === 'newwin') newWin(e, b);      /* 새 창으로 열기(이슈 #2399) */
     else if (act === 'qgo') qgo(b);
     else if (talk && form && /^pend-/.test(act || '')) pendAct(act, b);   /* 올리는 중·실패 말풍선(판단 36·37) */
     else if (talk && act === 'tool-all') toolAll(b);      /* [다 보기] — 단추가 도구 줄 안이라도 줄은 접고 펴지 않는다 */
@@ -1563,6 +1609,294 @@ function bind(root){
     e.preventDefault();
     toggle(b);
   });
+  /* ── 폰 메신저 꼴(이슈 #2395) ─────────────────────────────────────────────────────────────────────────────────────
+     머리줄 [‹] 제목·부제 [⋮] 와 작성 줄 [＋] 글 칸 [보내기⇄멈춤]. 조각은 서버(`talkview._bar_html`·`_menu_html`·`_form_html`)가
+     모든 폭에 그리고 CSS 가 폰에서만 보인다. 폰에서 숨는 지금 줄·모델 줄·회차 칩은 노드째 그 자리에 남는다 — 여기서는 거기서
+     글을 읽어 부제(「상태 · #번호 · 컨텍스트 N%」)·⋮ 메뉴 글·서랍의 「n회차」를 고치고(`barSync`, 바뀐 글만 쓴다), 숨은 지금 줄에
+     [멈춤]이 있고 쓴 글·파일이 없으면 보내기 단추를 [멈춤]으로 바꾼다(`stopSync`, 폰만). 보내기 길게 누르기(모든 폭)는 세션이
+     일하는 중이고 보낼 것이 있을 때 「지금 끼워 넣기 / 끝난 뒤 보내기 / 멈추고 보내기」를 연다. 「/」 빠른 명령은 뿌리 `data-quick`
+     목록이 있을 때만(기술지원 이슈). 없는 자리(시험 대역 DOM·팀 모드)는 조용히 건너뛴다 */
+  /* 고르개는 하나짜리 꼴만 쓴다(자손·쉼표 없이) — 시험 대역 DOM 이 그 꼴만 맞춘다. 자손은 `q1(q1(…))` 로 내려간다 */
+  function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
+  function qa(el, s){ return el && typeof el.querySelectorAll === 'function' ? el.querySelectorAll(s) : []; }
+  var bar = {subw: talk ? q1(root, '.tk-subw') : null, dot: talk ? q1(root, '.tk-dot') : null, hd: talk ? q1(root, '.hd') : null,
+             more: talk ? q1(root, '.tk-more') : null, menu: talk ? q1(root, '.tk-menu') : null,
+             back: talk ? q1(root, '.tk-back') : null, foot: talk ? q1(root, '.tk-mfoot') : null,
+             plus: talk ? q1(form, '.tk-plus') : null, drawer: talk ? q1(form, '.tk-drawer') : null,
+             lp: talk ? q1(form, '.tk-lp') : null, quick: talk ? q1(form, '.tk-quick') : null};
+  /* 아이콘을 뺀 보이는 글(`.k` 안 `.msr` 리거처 이름을 빼고) */
+  function bare(el){
+    if (!el) return '';
+    var t = '';
+    Array.prototype.forEach.call(el.childNodes || [], function(n){
+      if (n.nodeType === 3) t += n.nodeValue;
+      else if (n.nodeType === 1 && !has(n, 'msr')) t += bare(n);
+    });
+    return t.replace(/\s+/g, ' ').trim();
+  }
+  /* 부제 글 — 상태 낱말(일하는 중이면 턴 걸린 시간), #번호, 컨텍스트 N%(알 때만). 순수 함수(시험이 `scBar.subtitle` 로 잰다) */
+  function subText(w, el, n, ctx){ return [w ? w + (el ? ' · ' + el : '') : '', n ? '#' + n : '', ctx || ''].filter(Boolean).join(' · '); }
+  /* 보내기 단추가 [멈춤]이 될 때 — 받는 세션이 일하는 중(지금 줄 `busy`)이고 [멈춤]이 서 있고(멈추는·끄는 중이 아님), 쓴 글도 고른
+     파일도 없고, 잠기지 않았다. 순수 함수(`scBar.stopMode`) */
+  function stopWanted(busy, stopBtn, text, nfiles, lockd){ return !!(busy && stopBtn && !text && !nfiles && !lockd); }
+  if (win) win.scBar = {subtitle: subText, stopMode: stopWanted};
+  /* 숨은 지금 줄에서 상태 — 카드·권한 확인이 서면 「답 기다림」(경고 색) */
+  function nowParts(){
+    if (q1(midslot, '.cq')) return {w: '답 기다림', tone: 'warn', el: ''};
+    var n = q1(midslot, '.now');
+    if (!n) return {w: '', tone: 'idle', el: ''};
+    var k = q1(n, '.k'), tone = 'idle', ups = n.getAttribute('data-kind') === 'busy' ? qa(q1(n, '.sec'), '[data-tk=up]') : [];
+    ['ok', 'warn', 'bad', 'idle'].some(function(t){ if (has(k, t)) { tone = t; return true; } return false; });
+    return {w: bare(k), tone: tone, el: ups.length ? String(ups[ups.length - 1].textContent || '') : ''};
+  }
+  function ctxOf(){
+    var out = '';
+    Array.prototype.some.call(qa(q1(subslot, '.sc-sl'), '.sl-u'), function(u){
+      var t = String(u.textContent || '').trim();
+      if (t.indexOf('컨텍스트') === 0) { out = t; return true; }
+      return false;
+    });
+    return out;
+  }
+  /* ⋮ 메뉴 아래 줄 — 모델 줄(`.sc-sl`, 추가·삭제 줄 수는 뺀다)과 배경 서브에이전트 줄(`.sc-sub`) */
+  function footText(){
+    var sl = q1(subslot, '.sc-sl'), parts = [];
+    Array.prototype.forEach.call(sl ? sl.children || [] : [], function(c){
+      var t = String(c.textContent || '').trim();
+      if (t && !has(c, 'sl-ln')) parts.push(t);
+    });
+    var sub = q1(subslot, '.sc-sub');
+    return [parts.join(' · '), sub ? String(sub.textContent || '').trim() : ''].filter(Boolean).join('\n');
+  }
+  function setText(el, t){ if (el && el.textContent !== t) el.textContent = t; }
+  function barSync(){
+    if (!talk) return;
+    if (bar.subw) {
+      var p = nowParts();
+      setText(bar.subw, subText(p.w, p.el, iid, ctxOf()));
+      var dc = 'tk-dot ' + p.tone;
+      if (bar.dot && bar.dot.getAttribute('class') !== dc) bar.dot.setAttribute('class', dc);
+    }
+    var who = q1(q1(whoslot, '.tk-who'), '.n'), n = who ? String(who.textContent || '').trim() : '';
+    each(root, '.tk-mn', function(x){ setText(x, n); });
+    each(root, '.tk-dn', function(x){ setText(x, n); });
+    if (bar.foot && bar.menu && !bar.menu.hidden) { var ft = footText(); setText(bar.foot, ft); bar.foot.hidden = !ft; }
+    stopSync();
+  }
+  /* 보내기 ⇄ 멈춤(폰만) — 단추 노드는 그대로 두고 아이콘·이름·툴팁만 바꾼다(잠금·접기·두 번 누름 막기가 같은 단추를 본다).
+     보낸 직후 유예(리뷰 I3) — 보내기가 칸을 비우는 순간 단추가 [멈춤]이 되면 폰의 두 번 누름이 보내고 곧바로 세션을 멈춘다.
+     보낸 뒤 `SEND_GRACE_MS` 가 지나고 그 뒤 흐름 조각이 한 번 설 때까지(둘 다 — 늦은 쪽) [멈춤]으로 바꾸지 않는다. 그 사이 빈 칸
+     누름은 이 갈래 전과 같다(「보낼 글이나 파일이 없다」). 다시 재기는 초 세기(1초)·조각 그리기의 `barSync` 가 한다 */
+  var stopOn = false, sendLook = null;
+  function stopSync(){
+    if (!talk || !btn || typeof btn.setAttribute !== 'function' || !btn.classList || !btn.classList.add) return;
+    var n = q1(midslot, '.now[data-kind=busy]');
+    var want = !!(phone && phone.matches) && stopWanted(!!n, !!q1(n, '[data-act=stop]'), !!(ta && ta.value), files.length, locked())
+      && !graceFrag && Date.now() >= graceAt;
+    if (want === stopOn) return;
+    stopOn = want;
+    /* 아이콘은 `icon('…')` 리터럴로 쓴다 — 아이콘 폰트 재생성 걷기(`icon_scan`)가 이 이름을 보고 subset 에 넣는다 */
+    if (want) {
+      sendLook = {tip: btn.getAttribute('data-tip'), title: btn.getAttribute('title'), aria: btn.getAttribute('aria-label')};
+      var t = '멈춤 — 도는 도구가 끝나면 세운다';
+      btn.setAttribute('data-tip', t); btn.setAttribute('title', t); btn.setAttribute('aria-label', t);
+      btn.classList.add('tk-stopbtn');
+      btn.innerHTML = icon('stop') + ' <span class="sc-lab">멈춤</span>';
+    } else {
+      var s = sendLook || {};
+      ['data-tip', 'title', 'aria-label'].forEach(function(a, i){
+        var v = [s.tip, s.title, s.aria][i];
+        if (v === null || v === undefined) btn.removeAttribute(a); else btn.setAttribute(a, v);
+      });
+      btn.classList.remove('tk-stopbtn');
+      btn.innerHTML = icon('send') + ' <span class="sc-lab">보내기</span>';
+    }
+  }
+  /* 머리 줄 높이 → 뿌리 `--hdh`(⋮ 메뉴·글자 크기 뜬 칸이 그 아래에 선다 — 제목이 두 줄이면 머리 줄이 자란다) */
+  if (bar.hd && win.ResizeObserver && root.style && root.style.setProperty) {
+    new win.ResizeObserver(function(){ var h = bar.hd.offsetHeight; if (h) root.style.setProperty('--hdh', h + 'px'); }).observe(bar.hd);
+  }
+  /* [‹] — 같은 출처에서 왔으면 뒤로 가기(보던 목록 자리 그대로), 아니면 링크(이슈 목록) */
+  if (bar.back) bar.back.addEventListener('click', function(e){
+    var ref = '';
+    try { ref = document.referrer ? new URL(document.referrer).origin : ''; } catch (x) { ref = ''; }
+    if (ref && ref === win.location.origin && win.history && win.history.length > 1) { e.preventDefault(); win.history.back(); }
+  });
+  /* 숨은 「대화 목록」 머리 단추가 하던 일 — 그 단추를 누른다(열기·닫기·시트는 `web/talklist.js` 몫) */
+  function tlOpen(){ var b = q1(root, '.tk-tl'); if (b && b.click) b.click(); }
+  /* ⋮ 메뉴 — 바깥 누름·Esc·항목 고름에 닫힌다. 여는 즉시 첫 항목에 초점, ↑↓ 로 옮긴다 */
+  function items(){ return Array.prototype.slice.call(qa(bar.menu, '[role=menuitem]')); }
+  function menuSet(on, refocus){
+    if (!bar.menu || !bar.more || bar.menu.hidden === !on) return;
+    bar.menu.hidden = !on;
+    bar.more.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) { barSync(); var f = items()[0]; if (f && f.focus) f.focus(); }
+    else if (refocus && bar.more.focus) bar.more.focus();
+  }
+  if (bar.more && bar.menu) {
+    bar.more.addEventListener('click', function(){ menuSet(bar.menu.hidden); });
+    /* 항목을 고르면 닫는다 — 항목의 일은 뿌리 위임(`data-act`)·`talkzoom.js`(`data-fzopen`)·링크가 한다 */
+    bar.menu.addEventListener('click', function(e){
+      var it = e.target && e.target.closest ? e.target.closest('[role=menuitem]') : null;
+      if (it) menuSet(false);
+    });
+    bar.menu.addEventListener('keydown', function(e){
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      var l = items(), i = l.indexOf(document.activeElement);
+      e.preventDefault();
+      i = e.key === 'ArrowDown' ? (i + 1) % l.length : (i - 1 + l.length) % l.length;
+      if (l[i] && l[i].focus) l[i].focus();
+    });
+  }
+  /* ＋ 서랍 — ＋ 다시 누름(아이콘이 ×), Esc, 무엇을 고른 뒤 닫힌다. 파일 셋은 고른 파일을 `add` 로 — `input[name=img]` 와 같은 길 */
+  function drawerSet(on){
+    if (!bar.drawer || !bar.plus || bar.drawer.hidden === !on) return;
+    bar.drawer.hidden = !on;
+    bar.plus.setAttribute('aria-expanded', on ? 'true' : 'false');
+    var ic = q1(bar.plus, '.msr');
+    if (ic) ic.textContent = on ? 'close' : 'add';
+  }
+  if (bar.plus && bar.drawer) {
+    bar.plus.addEventListener('click', function(){ drawerSet(bar.drawer.hidden); });
+    each(bar.drawer, 'input[type=file]', function(x){
+      x.addEventListener('change', function(){ add(x.files); x.value = ''; drawerSet(false); });
+    });
+    bar.drawer.addEventListener('click', function(e){
+      var t = e.target && e.target.closest ? e.target.closest('button,a') : null;
+      if (t) drawerSet(false);                       /* 받는 세션·글자 크기·이슈 정보 — 파일 칸(label)은 고른 뒤(change) 닫는다 */
+    });
+  }
+  /* 보내기 길게 누르기(모든 폭) — 450ms(움직임 10px 넘으면 취소), 일하는 중이고 보낼 글·파일이 있을 때만 메뉴를 연다. 연 뒤
+     손을 뗄 때의 click 은 먹는다(보내지 않는다). 셸 툴팁(`web/tip.js`)의 길게 누르기 상자가 같이 뜨지 않게 그 동안 `data-tip` 을
+     뗐다가 손을 떼면 돌려 둔다 */
+  var LP_MS = 450, LP_MOVE = 10, LP_EAT_MS = 1000, lpT = 0, lpAt = null, lpEat = false, lpEatT = 0, lpTip = null;
+  function lpEatOff(){ lpEat = false; if (lpEatT) { clearTimeout(lpEatT); lpEatT = 0; } }
+  function lpWanted(){
+    return !!bar.lp && !locked() && !stopOn && !!q1(midslot, '.now[data-kind=busy]')
+      && !!((ta && String(ta.value || '').trim()) || files.length);
+  }
+  function lpCancel(){ if (lpT) { clearTimeout(lpT); lpT = 0; } lpAt = null; }
+  function lpTipBack(){ if (lpTip !== null && btn) { btn.setAttribute('data-tip', lpTip); lpTip = null; } }
+  function lpSet(on){
+    if (!bar.lp || bar.lp.hidden === !on) return;
+    bar.lp.hidden = !on;
+  }
+  if (talk && btn && bar.lp && btn.addEventListener) {
+    if (win.addEventListener) {
+      win.addEventListener('pointerdown', function(e){
+        if (e.pointerType === 'mouse' || !btn.contains || !btn.contains(e.target) || !lpWanted()) return;
+        if (lpTip === null && btn.hasAttribute('data-tip')) { lpTip = btn.getAttribute('data-tip'); btn.removeAttribute('data-tip'); }
+      }, true);
+      ['pointerup', 'pointercancel'].forEach(function(t){ win.addEventListener(t, function(){ setTimeout(lpTipBack, 0); }, true); });
+    }
+    btn.addEventListener('pointerdown', function(e){
+      lpCancel();
+      lpEatOff();                                    /* 새 누름 — 앞 길게 누르기의 먹기가 남았으면(click 없이 끝남) 이 누름을 삼키지 않는다 */
+      if (e.button || !lpWanted()) return;
+      lpAt = {x: e.clientX, y: e.clientY};
+      lpT = setTimeout(function(){
+        lpT = 0; lpAt = null;
+        if (!lpWanted()) return;
+        lpEat = true;
+        lpSet(true);
+        try { if (navigator.vibrate) navigator.vibrate(10); } catch (x) { /* 진동이 없는 기기 */ }
+      }, LP_MS);
+    });
+    btn.addEventListener('pointermove', function(e){
+      if (lpAt && (Math.abs(e.clientX - lpAt.x) > LP_MOVE || Math.abs(e.clientY - lpAt.y) > LP_MOVE)) lpCancel();
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function(t){ btn.addEventListener(t, lpCancel); });
+    /* 메뉴를 연 뒤 뗀 손이 click 을 안 낼 때가 있다(Android 길게 누름, 마우스를 메뉴 위로 끌어 뗌) — 그러면 먹기 표지가 남아 다음
+       짧은 누름(키보드 Enter 포함)을 말없이 삼켰다(리뷰 I2). 뗀 뒤 `LP_EAT_MS` 안에 click 이 없으면 표지를 내린다 */
+    ['pointerup', 'pointercancel'].forEach(function(t){
+      btn.addEventListener(t, function(){ if (lpEat && !lpEatT) lpEatT = setTimeout(lpEatOff, LP_EAT_MS); });
+    });
+    btn.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+    btn.addEventListener('click', function(e){
+      if (!lpEat) return;
+      lpEatOff(); e.preventDefault(); e.stopPropagation();
+    }, true);
+    bar.lp.addEventListener('click', function(e){
+      var it = e.target && e.target.closest ? e.target.closest('[data-when]') : null;
+      if (!it) return;
+      lpSet(false);
+      send(null, it.getAttribute('data-when'));
+    });
+  }
+  /* 「/」 빠른 명령(기술지원 이슈) — 글 칸 첫 글자가 「/」이고 띄어쓰기 전이면 위에 목록, 뒤 글자로 거른다. 누름·Enter 로 고르면 글
+     칸이 그 명령의 글이 된다(보내지는 않는다). Esc·「/」 지움에 닫힌다. ↑↓ 로 옮긴다 */
+  var QUICK = [];
+  if (talk && bar.quick) { try { QUICK = JSON.parse(root.dataset.quick || '[]') || []; } catch (x) { QUICK = []; } }
+  var qList = [], qAt = 0, qOff = false;
+  function quickShut(){ qList = []; if (bar.quick && !bar.quick.hidden) { bar.quick.hidden = true; bar.quick.textContent = ''; } }
+  function quickSync(){
+    if (!bar.quick || !QUICK.length || !ta) return;
+    var v = String(ta.value || ''), m = /^\/(\S*)$/.exec(v);
+    if (v.charAt(0) !== '/') qOff = false;
+    qList = m && !qOff ? QUICK.filter(function(c){
+      return c.cmd.indexOf(m[1]) === 0 || (!!m[1] && String(c.desc || '').indexOf(m[1]) >= 0);
+    }) : [];
+    if (!qList.length) { quickShut(); return; }
+    qAt = Math.min(qAt, qList.length - 1);
+    bar.quick.innerHTML = qList.map(function(c, i){
+      return '<div class="tk-qi" role="option" data-qi="' + i + '" aria-selected="' + (i === qAt ? 'true' : 'false') + '"><b>/'
+        + esc(c.cmd) + '</b><span>' + esc(c.desc) + '</span></div>';
+    }).join('');
+    bar.quick.hidden = false;
+  }
+  function quickMark(){ each(bar.quick, '.tk-qi', function(x){ x.setAttribute('aria-selected', x.getAttribute('data-qi') === String(qAt) ? 'true' : 'false'); }); }
+  function quickPick(i){
+    var c = qList[i];
+    if (!c) return;
+    quickShut();
+    ta.value = c.text;
+    if (ta.focus) ta.focus();
+    try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (x) { /* 고를 수 없는 칸 */ }
+    draftText();
+    barSync();
+  }
+  if (talk && ta && ta.addEventListener) {
+    ta.addEventListener('input', function(){ quickSync(); barSync(); });
+    if (bar.quick) {
+      ta.addEventListener('keydown', function(e){
+        if (!qList.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          qAt = (qAt + (e.key === 'ArrowDown' ? 1 : qList.length - 1)) % qList.length;
+          quickMark();
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+          e.preventDefault(); quickPick(qAt);
+        } else if (e.key === 'Escape') {
+          e.preventDefault(); e.stopPropagation(); qOff = true; quickShut();
+        }
+      });
+      bar.quick.addEventListener('pointerdown', function(e){ e.preventDefault(); });   /* 글 칸 초점(자판)을 지킨다 */
+      bar.quick.addEventListener('click', function(e){
+        var it = e.target && e.target.closest ? e.target.closest('[data-qi]') : null;
+        if (it) quickPick(parseInt(it.getAttribute('data-qi'), 10));
+      });
+    }
+  }
+  /* 뜬 것 닫기 — 바깥 누름(⋮ 메뉴·길게 누르기 메뉴·서랍)과 Esc(문서 잡기 단계 — 셸의 Esc 동작보다 먼저, 닫을 것이 있을 때만 먹는다) */
+  if (talk && document.addEventListener) {
+    document.addEventListener('pointerdown', function(e){
+      var t = e.target;
+      if (bar.menu && !bar.menu.hidden && !bar.menu.contains(t) && !bar.more.contains(t)) menuSet(false);
+      if (bar.lp && !bar.lp.hidden && !bar.lp.contains(t) && !(btn && btn.contains(t))) lpSet(false);
+      if (bar.drawer && !bar.drawer.hidden && !bar.drawer.contains(t) && !bar.plus.contains(t)
+          && !(sheet && sheet.contains && sheet.contains(t))) drawerSet(false);
+    }, true);
+    document.addEventListener('keydown', function(e){
+      if (e.key !== 'Escape') return;
+      if (bar.menu && !bar.menu.hidden) menuSet(false, true);
+      else if (bar.lp && !bar.lp.hidden) { lpSet(false); if (btn && btn.focus) btn.focus(); }
+      else if (bar.drawer && !bar.drawer.hidden) { drawerSet(false); if (bar.plus.focus) bar.plus.focus(); }
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    }, true);
+  }
+  barSync();
+
   /* 탭이 숨으면 주기를 멈추고 기다리는 요청을 끊는다. 다시 보이면 곧바로 받는다 */
   function onVis(){
     if (!document.hidden) { load(); return; }

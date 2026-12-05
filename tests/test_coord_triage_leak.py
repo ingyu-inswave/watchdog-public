@@ -24,7 +24,6 @@ import coord
 import issue_triage
 import issues
 import ledger
-import today
 import tracker
 from helpers import module_sources
 
@@ -237,20 +236,8 @@ def test_the_default_issue_list_shows_a_fragment_as_the_representative_without_a
     assert f"조정 #{cid} 조각" in html
 
 
-def test_home_draws_no_cell_for_fragments_or_the_coordination_issue(conn):
-    """홈(`/`)도 같은 `issue_rows` 로 그린다 — 긴급 절에 선 조정 이슈·조각에 칸이 없고 일반 긴급 이슈에는 있다."""
-    cid = _mk(conn, "큰 일", size="L", tags="조정", kind="urgent")
-    frag = _mk(conn, "조각", parent_id=cid, kind="urgent")
-    plain = _mk(conn, "일반 긴급", kind="urgent")
-    html = today._triage_cards("tok")
-    assert f'href="/issues/{frag}"' in html and f'href="/issues/{cid}"' in html, "둘 다 그려지지 않으면 이 그물은 헛돈다"
-    assert not _cell(html, frag) and not _cell(html, cid)
-    assert _cell(html, plain)
-    assert f"조정 #{cid} 조각" in html and "조정 이슈</span>" in html
-
-
 def test_rendering_asks_the_parents_in_one_query_not_one_per_row(conn, monkeypatch):
-    """행마다 `tracker.get` 으로 부모를 읽지 않는다 — 목록·홈은 행이 많다. 한 번 그릴 때 일괄 조회는 정확히 한 번이다."""
+    """행마다 `tracker.get` 으로 부모를 읽지 않는다 — 목록은 행이 많다. 한 번 그릴 때 일괄 조회는 정확히 한 번이다."""
     cid = _mk(conn, "큰 일", size="L", tags="조정", kind="urgent")
     for n in range(6):
         _mk(conn, f"조각{n}", parent_id=cid, kind="urgent")
@@ -259,9 +246,6 @@ def test_rendering_asks_the_parents_in_one_query_not_one_per_row(conn, monkeypat
     monkeypatch.setattr(tracker, "coord_parent_map", lambda c, ids: seen.append(sorted(ids)) or real(c, ids))
     monkeypatch.setattr(coord, "parent_coord", lambda *a, **k: pytest.fail("행마다 부모를 읽었다"))
     issues.render_issues_page("tok", expand=True)
-    assert len(seen) == 1 and len(seen[0]) == 7, seen
-    seen.clear()
-    today._triage_cards("tok")
     assert len(seen) == 1 and len(seen[0]) == 7, seen
 
 
@@ -280,8 +264,7 @@ def test_every_issue_rows_caller_passes_the_coordination_map():
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
                 if name == "issue_rows":
                     sites.append((fn, node.lineno, {k.arg for k in node.keywords}))
-    assert {fn for fn, _line, _kw in sites} == {"issues.py", "today.py"}, sites
-    assert len(sites) >= 2, sites      # 상태별 미결·오늘 분류(상태별 완료 행 호출은 「완료」 줄로 접혔다, 이슈 #2344 판단 35)
+    assert {fn for fn, _line, _kw in sites} == {"issues.py"}, sites
     assert [(fn, line) for fn, line, kw in sites if "coord_of" not in kw] == []
 
 

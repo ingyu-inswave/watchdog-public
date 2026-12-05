@@ -71,8 +71,9 @@ stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 �
 
 콘솔 문맥(`CONSOLE_CTX`, 판 G): 플러그인은 console 을 import 하지 못한다(운영 콘솔은 `__main__` 으로 돌아
 `import console` 이 두 번째 모듈을 싣는다 — `console._NOSNIFF` 앞 주석). 홈처럼 콘솔 프로세스 상태(세션
-조회 캐시·현황 스냅숏·요청 Host)를 읽는 화면은 콘솔이 `Host(context=...)` 로 넘긴 함수를 여기서 부른다.
-콘솔 밖이나 가짜 Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
+조회 캐시·현황 스냅숏·요청 Host)를 읽어야 하는 화면은 콘솔이 `Host(context=...)` 로 넘긴 함수를 여기서 부른다.
+지금은 콘솔이 넘기는 키가 없다(읽던 오늘 화면을 #2348 판 4 로 걷었다) — 이음매만 남았다. 콘솔 밖이나 가짜
+Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
 """
 import collections
 import dataclasses
@@ -98,8 +99,9 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   "infra": ("snapshot",),
                   # 회의록 번호 점프(판 E) — `find(n) -> (제목, 설명, 주소) | None`(`jump._meeting`).
                   "meeting_jump": ("find",),
-                  # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 세션
-                  # 「터미널」 링크가 그 뒤에 `:8098/?arg=…` 를 붙인다(`console.ttyd_base`).
+                  # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 핵심 화면의 세션
+                  # 「터미널」 링크는 걷었다(이슈 #2395) — home 플러그인이 아직 이 자리에 등록해 자리만 남긴다
+                  # (모르는 자리는 등록을 거절한다).
                   "terminal": ("base",)}
 # 자리의 선택 메서드 — 없어도 등록은 되고, 쓰는 쪽이 `provider_method` 로 있는지 본다. 문서 제공자의
 # `search_sections(since=None)` 은 매뉴얼 절을 본문 색인에 넘긴다(이슈 #2203 — 계약은 `docs_page` 머리말).
@@ -113,7 +115,7 @@ def provider_method(slot, name):
     fn = getattr(PROVIDERS.get(slot), name, None)
     return fn if callable(fn) else None
 # 화면 조각(⑦, 판 D) — 자리 이름 → [(플러그인, fn)]. fn(**ctx) -> html. 자리는 이 목록만 연다.
-FRAGMENT_SLOTS = ("home.tile", "infra.row",
+FRAGMENT_SLOTS = ("infra.row",
                   "infra.hub",      # 이슈 #1051: `/infra` 화면 타일 바로 뒤 카드(워크스페이스) — fn() -> html
                   "infra.body",     # 판 C: 점검 카드 뒤 머신·슬롯 카드 — fn(snap, host) -> html
                   # 판 G: 이슈 상세 채팅 카드 — fn(token, iid) -> (html, 빈 카드 이름). 이름이 비지
@@ -121,7 +123,6 @@ FRAGMENT_SLOTS = ("home.tile", "infra.row",
                   "issue.chat_card",
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
                   "now.tokens",        # 이슈 #1214: 지금 화면 토큰 — fn(place) -> html, place 는 "head"(머리 칩 줄)·"card"(폰 토큰 카드). 빈 글이면 그 자리가 통째로 빠진다
-                  "now.tiles",         # 이슈 #1214 결정 1214.2: 지금 머리의 신호 띠(오늘 화면 여섯 칸) — fn() -> html. 빈 글이면 띠 줄이 없다
                   # 이슈 #1327 결정 31: 다음 할 일의 「계정」 갈래 — fn() -> [{"name", "href", "why", "p5", "p7", "switch_href"}].
                   # `why` 는 "relogin"(재로그인, 기본·모르는 값) | "limit"(5시간·7일 80% 문턱, #2349), `p5`·`p7` 은 쓴 비율 정수
                   # (모르면 None), `switch_href` 는 계정 전환 확인 날 경로(없으면 ""). 값이 글이 아니라 `fragment_results` 로
@@ -148,8 +149,8 @@ SEARCH_SOURCES = {}
 BACKUPS = []
 # 보관 대장 자리(이슈 #2325) [(플러그인, 키, spec)] — 콘솔은 load_all, `retention.py measure` 는 load_headless.
 RETENTIONS = []
-# 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 콘솔이 넘기는 넷은
-# `peek_agents(max_age)`, `agents_or_none()`, `load_snapshot()`, `request_host()` 다(`console.PLUGINS`).
+# 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 지금 콘솔이 넘기는 키는 없다
+# (`console.PLUGINS`; 옛 넷 `peek_agents`·`agents_or_none`·`load_snapshot`·`request_host` 는 오늘 화면과 함께 걷었다).
 CONSOLE_CTX = {}
 # 전 화면 스크립트 이름(판 G) — `web/` 아래 파일 이름. 확장자까지 받는다.
 PAGE_SCRIPT_RE = re.compile(r"[a-z][a-z0-9_]*\.js")

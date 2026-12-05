@@ -259,16 +259,6 @@ def test_stopped_ok_needs_output_not_rc():
     assert not cr.stopped_ok("")
 
 
-def test_attach_arg_is_hub_term_safe():
-    """ttyd ?arg= 로 가는 값이라 hub-term 의 세션명 문자집합을 통과해야 한다."""
-    import re
-    arg = cr.attach_arg("0a1b2c3d")
-    assert arg == "cc-0a1b2c3d"
-    assert re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$", arg)
-    with pytest.raises(ValueError):
-        cr.attach_arg("../etc")
-
-
 def test_tmux_ls_argv_quotes_pipes_for_remote_shell():
     """ssh 가 argv 를 공백 join 해 원격 셸에 넘기므로 `|` 를 인용 없이 보내면
     원격 셸이 파이프로 해석해 목록이 **항상 비어** 보인다(2026-08-08 실측)."""

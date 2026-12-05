@@ -1,10 +1,12 @@
 """google 화면 어댑터(이슈 #1022 판 G) — 옛 콘솔 사슬의 google 갈래를 플러그인 페이지 함수 꼴로 옮겼다.
 
 페이지 함수는 `fn(path, q, token="") -> (code, body, ctype[, headers])` 다(`plugin_registry.Page`).
-화면 모듈은 함수 안에서 import 한다. 머지 워커 프로세스(`merge_worker.py` 가 `__main__`)가 채팅
-프롬프트 조각을 지연 적재하며 `plugin.py` 를 실을 때, 여기 머리에서 `merge_worker` 를 부르는 화면
-모듈(`today`)을 끌면 `merge_worker` 의 두 번째 사본이 생긴다. 머리에서 싣는 것은 경로 규약뿐인
-`briefing_paths` 와 핵심 모듈뿐이다(`tests/test_today_plugin.py::test_headless_load_does_not_import_today`).
+화면 모듈은 가능하면 함수 안에서 import 한다(`assist` 는 여기서 늘 함수 안이다). `plugin.py` 가 머리에서
+싣는 `chat` 은 `assist` 를 끌어오므로 모든 화면 모듈이 지연이라는 뜻은 아니고, 지키는 선은 하나다 —
+머지 워커 프로세스(`merge_worker.py` 가 `__main__`)가 채팅 프롬프트 조각을 지연 적재하며 `plugin.py` 를 실을 때
+`console` 사슬과 `merge_worker` 를 부르는 화면 모듈을 머리에서 끌지 않는다. 끌면 `merge_worker` 의 두 번째 사본이
+생긴다(옛 오늘 화면 `today` 가 그랬다). 머리에서 싣는 것은 경로 규약뿐인 `briefing_paths` 와 핵심 모듈뿐이고,
+그물은 `console` 이 적재되지 않았는지를 잰다(`plugins/google/tests/test_today_plugin.py::test_headless_load_does_not_import_console`).
 
 감싸개 셋:
 - `frag(fn)` — 화면 조각(`/fragment/<이름>`). `fn(q, fresh) -> html`. 예외는 옛
@@ -16,17 +18,14 @@
 
 달력 모듈 `calendar_page` 는 함수 안에서 `cp` 로 부른다(옛 `/calendar` 화면 함수는 #2348 판 3 으로 걷었다).
 
-홈(`/`)과 홈 조각은 콘솔 프로세스 상태(세션 조회 캐시·현황 스냅숏·요청 Host)를 읽는다. console 을 import
-하지 못하므로 콘솔 문맥 `plugin_registry.CONSOLE_CTX` 로 받는다(아래 `_peek_agents` 등). 콘솔 밖이나 가짜
-Host 에서는 키가 없고, 그때의 값은 「못 물어봄」이다 — 세션은 `(None, None)`·`(None, "콘솔 밖")`, 스냅숏
-`None`, Host 는 빈 문자열."""
+옛 홈(오늘 화면)은 콘솔 프로세스 상태를 콘솔 문맥 `plugin_registry.CONSOLE_CTX` 로 받았다. 그 화면과 함께
+문맥 키가 걷혔다(#2348 판 4) — 이 모듈은 콘솔 문맥을 읽지 않는다."""
 import os
 import re
 
 import briefing_paths
 import issue_report
 import issue_report_view
-import plugin_registry
 import ui
 
 
@@ -110,119 +109,7 @@ def calendar_event_post(path, f, token=""):
     return (302, loc, "redirect") if loc else (code, body, None)
 
 
-# ── 오늘 화면(홈)·비서·브리핑(이사 커밋 3) ──
-
-def _ctx(name):
-    return plugin_registry.CONSOLE_CTX.get(name)
-
-
-def _peek_agents(max_age=None):
-    fn = _ctx("peek_agents")
-    return fn(max_age) if fn else (None, None)
-
-
-def _agents_or_none():
-    fn = _ctx("agents_or_none")
-    return fn() if fn else (None, "콘솔 밖")
-
-
-def _load_snapshot():
-    fn = _ctx("load_snapshot")
-    return fn() if fn else None
-
-
-def _request_host():
-    fn = _ctx("request_host")
-    return fn() if fn else ""
-
-
-def home(path, q, token=""):
-    """`/today` — 오늘 화면(2026-08-11 부터 루트였다가 이슈 #1214 로 옮겼다 — 루트는 코어 지금 화면). 인프라
-    현황은 /infra. `added` 는 빠른등록 302 가 싣는 방금 담긴 이슈 id(토스트용)라 숫자만
-    통과시킨다 — 임의 문자열이 토스트로 화면에 오르면 안 된다."""
-    import today
-    added_raw = (q.get("added") or [""])[0]
-    added = int(added_raw) if added_raw.isdecimal() else None
-    try:
-        peek = _peek_agents()
-        return 200, today.render_today_page(
-            token, fresh=_fresh(q), added=added, host=_request_host(),
-            snap=_load_snapshot(), agents=peek[0], agents_age=peek[1],
-            cal=today.peek_cal()), None
-    except Exception as e:  # noqa: BLE001
-        return 200, ui.message_page(f"오늘 화면 조회 실패: {e}", title="오늘", active="/today"), None
-
-
-def now_tiles():
-    """조각 자리 `now.tiles`(이슈 #1214 결정 1214.2) — 지금 머리의 신호 띠. 오늘 화면 골격과 같은 함수·같은 재료다."""
-    import today
-    peek = _peek_agents()
-    return today.tiles_row(_load_snapshot(), peek[0], peek[1], today.peek_cal())
-
-
-def _today_cal(q, fresh):
-    import today
-    return today.render_cal_fragment(fresh)
-
-
-def _today_mail(q, fresh):
-    import today
-    return today.render_mail_fragment(fresh)
-
-
-def _today_push(q, fresh):
-    # 밀지 않은 커밋. **여기가 fragment 인 이유**는 캐시 미적중이
-    # `git fetch origin`(상한 60초)을 타기 때문이다 — 골격에서 그리면
-    # 오래 안 연 날 첫 화면 한 장이 그 왕복을 통째로 문다. 밀 것이
-    # 없으면 빈 응답이고 FRAG_JS 가 자리 카드를 지운다.
-    import today
-    return today.render_push_fragment()
-
-
-def _dash_tiles(q, fresh):
-    import today
-    # 골격이 `…` 로 남긴 칸(세션·일정)을 채워 띠를 통째로 바꿔 낀다.
-    # 값 셋을 여기서 다시 모으는 게 계약이다 — 골격이 넘긴 값을
-    # 재활용하면 '방금 캐시가 비었다'가 영원히 `…` 로 굳는다.
-    # **0라운드만 세션을 묻는다**(재리뷰 Imp 2). 재조회(4·8·16초)는
-    # 일정이 아직 안 와서 도는 것이고, 그 간격은 음수 캐시 창(2초)
-    # 밖이라 라운드마다 새 ssh 가 된다 — `dispatch.agents` 의
-    # timeout 15초가 화면 하나에 다섯 번 붙고, 그동안 조회 락을 쥐어
-    # 다른 화면까지 세운다. I6 이 아낀 비용을 그대로 되갚는 꼴이다.
-    rnd = (q.get("r") or ["0"])[0]
-    rnd = int(rnd) if (rnd.isdecimal() and len(rnd) < 6) else 0
-    if rnd:
-        # 표시용 지평으로 본다 — 8초로 자르면 2라운드부터 성공한
-        # 조회가 "못 물어봄"이 된다(3차 리뷰 C1).
-        agents, age = _peek_agents(today.DASH_AGENTS_MAX_AGE)
-        # **0라운드가 실패했다면 그 판정을 이어받는다.** 음수 캐시는
-        # 2초짜리라 4초 뒤 라운드까지 못 간다 — 실어 나르지 않으면
-        # 실패가 "확인 중"으로 되살아난다.
-        state = ("failed" if (q.get("s") or [""])[0] == "0"
-                 else "known" if agents is not None else "unasked")
-    else:
-        agents = _agents_or_none()[0]
-        age = 0 if agents is not None else None
-        state = "known" if agents is not None else "failed"
-    return today.dash_tiles(_load_snapshot(), agents,
-                            today.peek_cal(), fragment=True,
-                            round_no=rnd, sessions=state,
-                            sessions_age=age)
-
-
-def _today_waiting(q, fresh):
-    # 「내 차례」 세션까지 넣은 완성본. 기다리는 게 하나도 없으면 빈
-    # 문자열이고, FRAG_JS 가 자리 카드를 지운다.
-    import today
-    agents, _err = _agents_or_none()
-    return today.waiting_card(agents, asked=True)
-
-
-def _today_sessions(q, fresh):
-    import today
-    agents, err = _agents_or_none()
-    return today.render_sessions_fragment(agents, err)
-
+# ── 비서·브리핑(이사 커밋 3 — 옛 오늘 화면은 #2348 판 4 로 걷었다) ──
 
 def _assist_cal(q, fresh, token):
     import assist
@@ -252,15 +139,9 @@ def _mail_body(path, q, token=""):
     return frag_tok(body)(path, q, token)
 
 
-# 화면 조각 열(옛 `console.fragment_response` 의 google 갈래 아홉, 같은 순서 + 비서 「채팅」 절 #2348) — 이름 → 페이지 함수.
+# 화면 조각 열(비서 일정·메일·채팅 절과 메일 본문 — 옛 오늘 조각 여섯은 #2348 판 4 로 걷었다) — 이름 → 페이지 함수.
 # gcal·gmail 수집이 페이지 렌더를 막던 6.8~10.3초(2026-08-14 실측)를 조각으로 옮겨 온 자리다.
 FRAG_ROUTES = {
-    "today-cal": frag(_today_cal),
-    "today-mail": frag(_today_mail),
-    "today-push": frag(_today_push),
-    "dash-tiles": frag(_dash_tiles),
-    "today-waiting": frag(_today_waiting),
-    "today-sessions": frag(_today_sessions),
     "assist-cal": frag_tok(_assist_cal),
     "assist-mail": frag_tok(_assist_mail),
     "assist-chat": frag(_assist_chat),

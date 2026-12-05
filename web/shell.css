@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=bad33fe99f) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=7bff9cdfff) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -229,10 +229,9 @@ details.fnote form{margin-top:6px}
    `:has` 로 거는 이유: 첫 자식이 `.sect` 인 목록은 제 padding 을 갖는다. */
 .card>.rows:first-child:has(>.row:first-child){margin-top:-8px}
 .card>.rows:first-child>.row:first-child{border-top:0}
-/* 목록 뒤 설명 줄 — 아래 daysep 과 같은 사정이다. `.meta` 의 1px 은 음수
-   아래여백과 겹쳐 -10px 이 되어, 줄이 마지막 행의 비율 막대 위로 올라탔다
-   (AI 사용량 「합계에서 빠진 몫」, 이슈 #588). 16px 이면 겹친 결과가 +5px 다.
-   `.meta.daysep` 은 20px 을 지켜야 하니 이 규칙이 그보다 앞에 선다. */
+/* 목록 뒤 설명 줄 — `.rows` 의 음수 아래여백(-11px)은 '카드의 마지막 목록'을 전제로 잡은 값이라, 뒤따르는 줄이
+   겹친다. `.meta` 의 1px 은 그 여백과 겹쳐 -10px 이 되어, 줄이 마지막 행의 비율 막대 위로 올라탔다
+   (AI 사용량 「합계에서 빠진 몫」, 이슈 #588). 16px 이면 겹친 결과가 +5px 다. */
 .rows+.meta{margin-top:16px}
 /* 목록 뒤 접이(랜딩의 「다른 브랜치 N개」) — 위 `.rows+.meta` 와 같은 사정:
    음수 아래여백 -11px 위에 summary 가 올라탄다. */
@@ -250,14 +249,8 @@ details.fold-inline+.meta{margin-top:12px}   /* 접이 요약과 다음 절 이�
 .basebar>input[type=text]{flex:0 1 240px;min-width:0}
 .basebar>.btn{flex:none}
 
-/* 날짜 소제목 — 한 카드 안 목록을 날짜로 끊는다(오늘 화면 일정, 이슈 #64
-   3항). `.rows` 의 음수 아래여백(-11px)은 '카드의 마지막 목록'을 전제로
-   잡은 값이라, 목록이 여러 벌 서면 다음 소제목을 끌어올려 겹친다 —
-   뒤따르는 소제목만 그만큼 되돌린다. */
-.daysep{font-weight:700;color:var(--text);font-size:12px;margin-top:6px}
-.rows+.daysep{margin-top:20px}
 /* 목록 구획 소제목 — 컨테이너 **안**에서 미결을 고정·진행·대기로 끊는다
-   (이슈 #124 5항). daysep 과 달리 .rows 안에 살아야 한다: 드래그 계약이
+   (이슈 #124 5항). 목록 밖에 서는 소제목과 달리 .rows 안에 살아야 한다: 드래그 계약이
    컨테이너 하나를 전제한다(issues.issue_rows docstring). 좌우 패딩은 .row
    와 같은 12px — .rows 의 음수 여백을 되돌린다. */
 .rows .sect{
@@ -543,7 +536,7 @@ a.logedit{flex:none;color:var(--muted);padding:8px;display:flex;
 .cs-unknown{margin-left:0}
 .cs-retry{margin:8px 0 0}
 .cs-act .btn.sm{min-height:32px}   /* 터치 44px 는 아래 단추 꼴 블록의 coarse 줄이 같이 진다 */
-/* 상세줄 링크(리포트 내려받기·세션 터미널 등)는 글자가 12px 이라 손가락 표적이
+/* 상세줄 링크(리포트 내려받기·세션 대화 등)는 글자가 12px 이라 손가락 표적이
    너무 작다. 인라인 padding 이라 줄 높이는 그대로고 탭 영역만 넓어진다. */
 .row-detail a{padding:4px 0}
 /* 키보드 층(이슈 #349) — 포커스 링·커서 강조·kbd·/keys 입력. 커서는 진짜
@@ -1020,6 +1013,11 @@ form input[type=checkbox]{width:auto;margin-top:0}
 .dfree{display:flex;gap:6px;flex:1 1 200px}
 .dfree input[type=text]{flex:1 1 120px;min-width:0}
 .dfree .btn{flex:none;width:auto;padding:9px 14px}
+/* `/decisions` 질문 카드 머리 줄(#2391) — 물음은 세 줄로 접고, 「대화에서 답하기」는 꺾지 않는다. 좁은 화면에선
+   `.rowform` 처럼 단추가 아래 줄로 내려간다. */
+.qcards .row-main .meta.qtext{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.qcards .row>.btn{flex:none;width:auto;white-space:nowrap;align-self:center}
+@media (max-width:700px){.qcards .row>.row-main{flex-basis:100%}.qcards .row>.btn{margin-left:auto}}
 .dmore{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px}
 .dmore>form{margin:0}
 /* 타임라인 결정 상자(이슈 #1326 결정 13·25) — 열린 결정은 상태 한 줄 + 「결정 대기에서 답하기」(`timeline._dec_open`),
@@ -1143,6 +1141,16 @@ details.tdq-src>summary::before{margin-right:2px}
 .dz .dtail .dfree{display:flex;gap:8px;flex:1 1 240px;min-width:0}
 .dz .dtail .dfree input[type=text]{flex:1;min-width:0;min-height:var(--ctl);padding:0 12px;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text);font-size:var(--fs-3)}
+/* 답 그림(이슈 #2394) — 고르기 단추 · 고른 그림 작은 보기 · 빼기. 고르기 입력은 숨기고 label 이 단추가 된다 */
+.dimg{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px}
+.dimg .dimg-pick{display:inline-flex;align-items:center;gap:6px;width:auto;flex:none;cursor:pointer}
+.dimg .dimg-in{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.dimg .dimg-pick:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.dimg-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.dimg-th{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--border)}
+.dimg .dimg-clear{width:auto;flex:none}
+.dimg-hint{color:var(--muted);font-size:var(--fs-3);flex-basis:100%}
+.dimg.has .dimg-hint{display:none}
 .dz .srcd{font-size:var(--fs-3);color:var(--muted)}
 .dz .srcd p{margin-top:4px;color:var(--text);white-space:pre-wrap}
 /* 결정과 함께 남긴 글(이슈 #1498 §5.3) — 직접 답할 결정은 펴진 채, 제안이 있는 결정은 「다르게 고르기」 안 */
@@ -1212,13 +1220,8 @@ details.tdq-src>summary::before{margin-right:2px}
 .tile .k{color:var(--muted);font-size:11.5px}
 .tile .v{font-size:19px;font-weight:750;letter-spacing:-.01em;margin:1px 0}
 .tile .s{color:var(--muted);font-size:11px}
-/* 신호 띠(이슈 #558) — `.tiles` 를 그대로 쓰되 칸이 누르는 곳이 된다.
-   폰 3열인 이유: 여섯 칸이 두 줄(약 124px)에 들어와야 첫 화면 안에 「나를
-   기다리는 것」까지 온다. 2열이면 세 줄 186px 이고 그만큼 아래가 밀린다.
-   부제는 한 줄로 자른다 — 116px 칸에서 "정지 EdgeSquare · claude-home" 이
-   석 줄로 접히면 그 한 칸만 키가 세 배가 되어 띠가 계단이 된다. */
-a.tile{display:block;text-decoration:none;color:inherit}
-.tiles.sig{grid-template-columns:repeat(3,1fr)}
+/* 부제는 한 줄로 자른다 — 좁은 칸에서 부제가 석 줄로 접히면 그 한 칸만 키가 세 배가 되어 줄이 계단이 된다.
+   (옛 신호 띠 `.tiles.sig`·`a.tile` 규칙은 오늘 화면과 함께 걷었다, #2348 판 4.) */
 .tile .s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 색은 숫자에만 얹는다 — 판정 낱말은 `.s` 가 글자로 말한다(색만으로 상태를
    말하지 않는다는 이 파일 머리말의 원칙). */
@@ -1354,9 +1357,6 @@ code{
   /* 타일은 개수가 화면마다 달라(홈 5·통계 3~4) 열 수를 못 박지 않는다 —
      auto-fit 이 폭에 맞춰 3~4열로 접고, 적으면 남는 칸 없이 채운다. */
   .tiles{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
-  /* 신호 띠는 auto-fit 을 안 쓴다 — 820px 칼럼에서 5열이 되어 여섯 칸이
-     5+1 로 꺾인다. 여섯은 언제나 한 줄이라야 한 눈에 든다(이슈 #558). */
-  .tiles.sig{grid-template-columns:repeat(6,1fr)}
   /* FAB 는 중앙 칼럼(820px)의 오른쪽 끝에 붙인다 — 뷰포트 오른쪽 끝은
      모니터에서 본문과 한 뼘 떨어져 다른 화면의 버튼처럼 보인다.
      max()가 폭 768~812px 구간을 받친다(칼럼이 화면을 다 쓰는 동안은 10px). */
@@ -4711,6 +4711,7 @@ html.sw-open{overflow:hidden}
    없음) · 두 줄(제목 14/400, 꼬리 12) · 끝 `chevron_right`(`--muted`, 누르는 자리 아님). 동작은 숨은 `.rp-acts` 에 있고 판(폰 상세
    시트 · 데스크톱 오른쪽 판)이 줄로 보인다. 색은 의미 토큰만, 간격은 4의 배수. 맡길 거리·할 일·비서가 쓰고 #2280 이 이어 쓴다. */
 .rp-row{cursor:pointer}
+a.rp-row{color:inherit;text-decoration:none}   /* 링크 행(`rowpanel.row1(href=…)`, #2348 판 4) — 링크 파랑·밑줄이 행 글에 번지지 않게 */
 .rp-row .rp-acts,.rp-row .rp-info{display:none}
 .rp-2{position:relative;display:flex;align-items:center;gap:12px;min-height:64px;padding:8px 16px;background:var(--surface);
   box-shadow:inset 0 -1px 0 var(--border);font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}

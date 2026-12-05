@@ -166,7 +166,7 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     계보 카드(account_tree·arrow_right_alt 가 실제로 깨졌던 자리)와 화면 타일(`ui.SUBNAV` 순회).
     워크스페이스 타일은 home 플러그인 조각이라(이슈 #1051) home tests 가 잰다."""
     import issues
-    import today
+    import now_view
     import tracker
     monkeypatch.setattr(memos, "MEMOS_DIR", str(tmp_path / "m"))
     monkeypatch.setattr(meetings, "MEETINGS_DIR", str(tmp_path / "mt"))
@@ -185,7 +185,7 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     import delegate_view
     pages = [issues.render_issues_page("tok"),
              issues.render_issue_detail("tok", child)[1],
-             today.render_today_page("tok", added=1),
+             now_view.render_page("tok", added=1),
              console.all_screens_fold(),
              memos.render_list_page("tok"),
              meetings.render_list_page("tok"),
@@ -256,7 +256,7 @@ def test_issues_today_pages_have_no_emoji(monkeypatch, tmp_path):
     """아이콘 밀도가 가장 높은 두 화면까지 스캔 확장(독립 리뷰 Minor 권고) —
     4개 kind 뱃지·요청자·토스트·triage 섹션이 모두 렌더된 상태로 훑는다."""
     import issues
-    import today
+    import now_view
     import tracker
     conn = tracker.connect()
     try:
@@ -267,7 +267,7 @@ def test_issues_today_pages_have_no_emoji(monkeypatch, tmp_path):
         conn.close()
     import keys_page
     pages = [issues.render_issues_page("tok"),
-             today.render_today_page("tok", added=1),
+             now_view.render_page("tok", added=1),
              keys_page.render_page("t")]
     for html in pages:
         m = EMOJI.search(html)

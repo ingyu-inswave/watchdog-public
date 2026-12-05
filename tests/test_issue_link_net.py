@@ -287,7 +287,7 @@ SCREENS = {
     # 편집 textarea 가 글자 그대로 찍는다(`issues.py` 의 「본문(markdown)」칸).
     "/issues/<n>": Screen(
         lambda s, t, m: issues.render_issue_detail(
-            "tok", s.live, agents={}, ttyd_base="")[1], "kid", True),
+            "tok", s.live, agents={})[1], "kid", True),
     # 세션 상세는 붙은 이슈의 번호만 건다 — 자유 문장을 실어 나르는 칸이
     # 없어 없는 번호가 글자로 남을 자리도 없다.
     "/ai/s/<sid>": Screen(_screen_session, "live", False),

@@ -1,30 +1,47 @@
 #!/usr/bin/env bash
 # install — 팀원 머신에 관제소를 까는 한 명령(이슈 #1108, 5단계 판 D, spec 8절).
 #
-#   bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일>]
-#               [--no-systemd] [--no-claude-plugin] [--dry-run]
+#   bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일>] [--team-url <주소>]
+#               [--team-token-file <경로>] [--no-team] [--no-systemd] [--no-claude-plugin] [--dry-run]
 #
 # 발행본을 `git clone` 한 자리에서 돌린다(트리 뿌리 = 관제소 디렉터리). 갱신은 `git pull` 뒤 다시 돌린다.
 # 단계마다 「이미 됐으면 건드리지 않고 그렇다고 말한다」 — 몇 번을 돌려도 결과가 같다.
 #
-#   1 전제      python3>=3.11 · git · claude(PATH, 없으면 홈 아래 .local/bin/claude) · systemd user
-#               node·Playwright 가 없으면 「캡처 없이 리포트」 안내만 찍고 이어 간다
+#   0 판        클론의 발행 번호·호환 번호와 지난 설치(배포 사본)의 발행 번호. 클론이 더 낮으면 「옛 판으로
+#               내린다」만 찍고 이어 간다(`git checkout r<n>` 으로 되돌리는 길). 아래 쓰기 전 검사 뒤에 찍는다
+#   1 전제      python3>=3.11 · git · claude(PATH, 없으면 홈 아래 .local/bin/claude, 판은 `claude --version`) ·
+#               systemd user. node·Playwright 가 없으면 「캡처 없이 리포트」 안내만 찍고 이어 간다.
+#               claude 설정의 crossSessionInbound 가 "accept" 가 아니면 안내만 한다(고쳐 쓰지 않는다)
 #   2 ~/.watchdog  권한 700
 #   3 토큰      ~/.watchdog/token 이 없을 때만 만든다(600). 값은 어디에도 찍지 않는다
 #   4 site.toml 없을 때만 초안을 쓴다. 있으면 초안과의 차이만 보인다(덮지 않는다). 지난 설치 뒤 바뀌었으면
 #               8단계에서 콘솔을 다시 띄운다(~/.watchdog/.site.installed 에 지난 설치의 해시만 둔다)
 #               웹훅 ~/.watchdog/discord-webhook(600) — --webhook-file 이나 입력으로. 없으면 여기서 멈춘다
+#   4-1 팀 서버 주소는 --team-url, 없으면 묻는다. --no-team·빈 입력·--yes 면 개인으로만 쓴다(4-2 를 건너뛴다).
+#               https:// 만(루프백만 http://). 초안 site.toml 의 [team] url 로 싣는다 — 코드에 기본 주소는 없다
+#               있는 site.toml 의 [team] url 과 다른 --team-url 은 그 한 줄만 바꾸고 「팀 서버 주소를 바꾼다: <옛> → <새>」.
+#               합류한 콘솔(떠나지 않은)이면 바꾸지 않고 「합류한 팀이 있다 — …」 한 줄과 함께 옛 주소로 이어 간다
+#   4-2 연결 토큰 ~/.watchdog/team-token(600) — --team-token-file 을 주면 그 첫 줄로(있어도 바꾼다), 없을 때만 입력으로.
+#               값은 찍지 않는다
+#   4-3 개인 번호대 teamrange.reserve — 일곱 표의 다음 번호를 개인 번호대 첫 번호로 올린다(이슈 20001, 몇 번 돌려도 같다)
 #   5 배포 사본 site.toml [paths] deploy_dir 로(초안 값은 홈 아래 watchdog, 클론이 바로 그 자리면
 #               ~/.local/share/ 아래) — deploy-console 의 복사 울타리를 함께 쓰고, bin/ 실행 파일·
 #               diff-report 의 proof·capture·serve·systemd 템플릿을 더 옮긴다(울타리 cli-copy, 결정 1103.12)
 #   6 유닛      배포 사본의 bin/units render·check·install --yes(켠 플러그인 몫)
 #   7 PATH      ~/.local/bin/watchdog 심링크 · 세션 쪽 플러그인 watchdog@watchdog(user 범위) 복사·등록
 #   8 확인      콘솔 (재)기동 → `watchdog url` 200 → `watchdog notify --test` → 「Discord 에 도착했나요? [y/N]」
+#               팀 서버와 토큰이 있으면 `watchdog team check` → 통과하면 `watchdog team join`(이미 합류면 건너뛴다).
+#               실패해도 설치는 0 으로 끝내고 갈래마다 할 일 한 줄을 찍는다
+#   9 기록      ~/.watchdog/install.json(600) — {"src": 클론 자리, "release": "호환.발행", "at": 시각}. 콘솔 띠가
+#               갱신 명령을 적을 때 읽는다. src·release 가 같으면 다시 쓰지 않는다
 #
 # 플래그
 #   --yes               묻지 않는다. 웹훅 입력을 받지 않고(파일이나 --webhook-file 이 있어야 한다), 8단계의 도착
 #                       질문을 「예」로 친다 — 시험 알림 발송 성공(종료코드 0)까지만 재고, 도착은 사람이 본다.
-#   --no-systemd        6단계와 8단계의 콘솔 기동·200 확인을 건너뛴다(systemd 를 못 쓰는 자리, 테스트).
+#   --team-url <주소>   팀 서버 주소 — https://, 루프백만 http://; 없으면 묻는다(--yes 면 묻지 않고 개인으로)
+#   --team-token-file <경로>  연결 토큰을 이 파일 첫 줄에서
+#   --no-team           팀 서버 단계를 건너뛴다 — 개인으로만 쓴다
+#   --no-systemd       6단계와 8단계의 콘솔 기동·200 확인을 건너뛴다(systemd 를 못 쓰는 자리, 테스트).
 #                       시험 알림과 도착 질문은 그대로 한다 — 알림은 콘솔 없이 이 프로세스에서 나간다.
 #   --no-claude-plugin  claude 가 없어도 멈추지 않고, 세션 쪽 플러그인은 배포 사본에 복사만 한다(등록 안 함).
 #   --dry-run           아무 데도 쓰지 않고 할 일만 찍는다. 시험 알림도 보내지 않는다.
@@ -44,8 +61,8 @@ DEPLOY_SCRIPT="$SRC/bin/deploy-console"
 # 소스 트리와 배포 사본에 __pycache__ 를 남기지 않는다 — --dry-run 이 아무것도 안 쓰려면 import 도 조용해야 한다.
 export PYTHONDONTWRITEBYTECODE=1
 
-YES=0 DRY=0 NO_SYSTEMD=0 NO_PLUGIN=0
-WEBHOOK_FILE="" ME_NAME="" ME_EMAIL="" NAME_SET=0 EMAIL_SET=0
+YES=0 DRY=0 NO_SYSTEMD=0 NO_PLUGIN=0 NO_TEAM=0
+WEBHOOK_FILE="" ME_NAME="" ME_EMAIL="" NAME_SET=0 EMAIL_SET=0 TEAM_URL="" TEAM_TOKEN_FILE=""
 usage() { sed -n '4,5p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,3\}//'; }
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -56,6 +73,9 @@ while [ $# -gt 0 ]; do
         --webhook-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; WEBHOOK_FILE="$2"; shift ;;
         --name) [ $# -ge 2 ] || { usage >&2; exit 2; }; ME_NAME="$2"; NAME_SET=1; shift ;;
         --email) [ $# -ge 2 ] || { usage >&2; exit 2; }; ME_EMAIL="$2"; EMAIL_SET=1; shift ;;
+        --team-url) [ $# -ge 2 ] || { usage >&2; exit 2; }; TEAM_URL="$2"; shift ;;
+        --team-token-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; TEAM_TOKEN_FILE="$2"; shift ;;
+        --no-team) NO_TEAM=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "install: 모르는 인자: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -66,6 +86,8 @@ WD_HOME="$HOME/.watchdog"
 TOKEN="$WD_HOME/token"
 SITE="$WD_HOME/site.toml"
 WEBHOOK="$WD_HOME/discord-webhook"
+TEAM_TOKEN="$WD_HOME/team-token"          # teamapi.DEFAULT_TOKEN_FILE — 초안은 [team] token_file 을 적지 않는다
+INSTALL_JSON="$WD_HOME/install.json"
 # 이 명령이 부르는 관제소 코드(config·units·notify)가 방금 쓴 사이트 설정을 읽게 한다.
 if [ -n "${WATCHDOG_SITE:-}" ] && [ "$WATCHDOG_SITE" != "$SITE" ]; then
     echo "주의: 환경변수 WATCHDOG_SITE($WATCHDOG_SITE)를 무시하고 $SITE 를 쓴다" >&2
@@ -163,7 +185,10 @@ if [ -z "$claude_bin" ]; then
         || die "claude 명령이 없다(PATH, $HOME/.local/bin/claude) — Claude Code 를 깔거나 --no-claude-plugin 으로 돌려라"
     claude_say="없음(--no-claude-plugin)"
 else
-    claude_say="$claude_bin"
+    # 판은 찍기만 한다 — 못 읽어도(시간 상한 10초) 막지 않는다.
+    claude_ver="$(timeout 10 "$claude_bin" --version 2>/dev/null | head -1 || true)"
+    [ -n "$claude_ver" ] || claude_ver="판 모름"
+    claude_say="$claude_bin · claude 판 $claude_ver"
 fi
 if [ "$NO_SYSTEMD" -eq 1 ]; then
     sd_say="건너뜀(--no-systemd)"
@@ -192,6 +217,15 @@ PY
 then
     say "  주의: claude 의 권한 확인 생략 경고를 아직 수락하지 않았다 — 이대로는 관제소의 세션 발사가 거절된다."
     say "        터미널에서 \`claude --dangerously-skip-permissions\` 를 한 번 열어 경고를 수락하고 나온다"
+fi
+# 사람이 띄운 세션이 관제소 글(결정 답·세션 대화)을 받으려면 claude 설정의 crossSessionInbound 가 "accept" 여야 한다
+# (`sessionchat.py`). 플러그인은 사용자 설정을 실을 수 없고, 설정 파일은 그 사람의 것이라 안내만 한다(판 D 3.7).
+if ! python3 - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" <<'PY' 2>/dev/null
+import json, sys
+sys.exit(0 if json.load(open(sys.argv[1])).get("crossSessionInbound") == "accept" else 1)
+PY
+then
+    say "  안내: 관제소가 사람이 띄운 세션에 보내는 글이 승인 창에 걸린다 — 설정에 \"crossSessionInbound\": \"accept\" 를 넣어라"
 fi
 # 세션은 등록한 저장소의 묶인 경로에서 뜬다(이슈 #1155) — 폴백 폴더가 없으니 설치가 잴 자리도 없다. 폴더 신뢰는
 # `bin/repo bind` 가 묶을 때 `repos.trusted` 로 잰다(하위 설계 3 의 7절).
@@ -239,6 +273,54 @@ else
     if why="$(_unsafe_dst "$DST")"; then
         die "초안의 배포 자리($DST)가 $why — 클론을 홈 아래 다른 자리로 옮긴 뒤 다시 돌려라. 아무것도 쓰지 않았다"
     fi
+fi
+
+# ── 0 판 ──────────────────────────────────────────────────────────────
+# 배포 사본 자리(DST)가 위 검사에서 정해져야 「지난 설치」를 읽는다 — 그래서 1단계 뒤에 찍는다. 읽기만 한다.
+# 클론이 배포 사본보다 낮아도 멈추지 않는다 — `git checkout r<n> && bin/install` 이 되돌리는 길이다.
+rel_out="$(python3 -c 'import os, sys
+sys.path.insert(0, sys.argv[1])
+import release
+print(release.number(sys.argv[1]), release.compat(), release.number(sys.argv[2]) if os.path.isdir(sys.argv[2]) else -1)' \
+    "$SRC" "$DST")" || die "판을 못 읽었다(release 를 못 실었다)"
+read -r CLONE_N CLONE_K DST_N <<<"$rel_out"
+CLONE_REL="$CLONE_K.$CLONE_N"
+if [ "$DST_N" -lt 0 ]; then
+    say "0 판 r$CLONE_N(호환 $CLONE_K) (처음 설치)"
+else
+    say "0 판 r$CLONE_N(호환 $CLONE_K) (지난 설치 r$DST_N)"
+    [ "$CLONE_N" -ge "$DST_N" ] || say "  옛 판으로 내린다 — 이어 간다"
+fi
+
+# 팀 서버 주소 — 4단계 초안이 [team] url 로 싣고 4-1 이 찍는다. 꼴이 틀리면 아무것도 쓰기 전에 멈춘다.
+# 코드에 기본 주소는 두지 않는다(결정 13). --yes·--dry-run 은 묻지 않는다(주소 없음 = 개인으로만).
+# --team-url 이 없고 있는 site.toml 이 [team] url 을 적었으면 그 값이다 — 갱신(`git pull && bin/install`)이 다시 묻지 않게.
+SITE_TEAM_URL=""
+if [ -f "$SITE" ]; then
+    SITE_TEAM_URL="$(python3 -c 'import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        team = tomllib.load(f).get("team") or {}
+    v = team.get("url") if isinstance(team, dict) else ""
+    print(v.strip() if isinstance(v, str) else "")
+except Exception:
+    print("")' "$SITE")"
+fi
+TEAM_URL_SITE=0
+if [ "$NO_TEAM" -eq 1 ]; then
+    TEAM_URL=""
+elif [ -z "$TEAM_URL" ] && [ -n "$SITE_TEAM_URL" ]; then
+    TEAM_URL="$SITE_TEAM_URL"
+    TEAM_URL_SITE=1
+fi
+if [ -z "$TEAM_URL" ] && [ "$NO_TEAM" -eq 0 ] && [ "$YES" -eq 0 ] && [ "$DRY" -eq 0 ]; then
+    read -r -p "  팀 서버 주소, 없으면 Enter — 개인으로만 쓴다: " TEAM_URL || TEAM_URL=""
+fi
+TEAM_URL="${TEAM_URL%/}"
+if [ -n "$TEAM_URL" ] && [ "$TEAM_URL_SITE" -eq 0 ] \
+    && ! [[ "$TEAM_URL" =~ ^https://[^[:space:]]+$ ]] \
+    && ! [[ "$TEAM_URL" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^[:space:]]*)?$ ]]; then
+    die "팀 서버 주소는 https:// 로 시작한다(루프백만 http://) — 받은 값: $TEAM_URL"
 fi
 
 # ── 2 ~/.watchdog ─────────────────────────────────────────────────────
@@ -294,9 +376,9 @@ say "4 사이트 설정 $SITE"
 # 초안 — site.example.toml 이 적은 절과 키만 쓴다. 배포 자리 글자(DRAFT_DEPLOY)는 위 쓰기 전 검사가 이어 붙여
 # 지었다(리터럴 그물이 홈 아래 배포 자리 글자를 잡는다 — 발행 트리 안 코드는 그 자리를 적지 않는다).
 draft() {
-    python3 - "$ME_NAME" "$ME_EMAIL" "$DRAFT_DEPLOY" <<'PY'
+    python3 - "$ME_NAME" "$ME_EMAIL" "$DRAFT_DEPLOY" "$TEAM_URL" <<'PY'
 import json, sys
-name, email, deploy_dir = sys.argv[1:4]
+name, email, deploy_dir, team_url = sys.argv[1:5]
 q = lambda s: json.dumps(s, ensure_ascii=False)   # JSON 문자열은 TOML 기본 문자열로도 맞다
 print(f"""# 관제소 사이트 설정 — bin/install 이 쓴 초안이다. 절과 키의 설명은 관제소 디렉터리의 site.example.toml 에 있다.
 # 비밀값(토큰, 웹훅 URL)은 여기 넣지 않는다 — 같은 디렉터리의 token, discord-webhook 이 따로 든다(600).
@@ -324,6 +406,16 @@ deploy_dir = {q(deploy_dir)}
 # bind = "0.0.0.0"                       # 루프백이 아니면 [tls] 인증서가 있어야 뜬다
 # port = 8097
 # url = "https://<이 머신의 주소>:8097"  # 알림과 링크에 적히는 주소""")
+if team_url:
+    print(f"""
+[team]
+# 팀 서버 — 연결 토큰은 같은 디렉터리의 team-token(600)에 둔다. 설명은 site.example.toml
+url = {q(team_url)}""")
+else:
+    print('''
+# [team]
+# 팀 서버를 쓰면 주소를 적고 bin/install 을 다시 돌린다(연결 토큰은 포털의 「내 연결 토큰」)
+# url = "https://<팀 서버 주소>"''')
 PY
 }
 moved_say() {   # 초안의 배포 자리를 옮겼으면 한 줄로 말한다
@@ -334,12 +426,77 @@ moved_say() {   # 초안의 배포 자리를 옮겼으면 한 줄로 말한다
 # 때 그 site.toml 의 해시만 SITE_STAMP 에 남기고(600), 지금 파일과 다르면 8단계에서 콘솔을 다시 띄운다.
 SITE_STAMP="$WD_HOME/.site.installed"
 site_hash() { sha256sum < "$SITE" | cut -d' ' -f1; }
+team_joined() {   # 관제소 DB 가 팀에 합류했고 떠나지 않았으면 1 — 8단계 「이미 합류」와 같은 판정. DB 가 없으면 빈 값(만들지 않는다)
+    python3 -c 'import os, sys
+sys.path.insert(0, sys.argv[1])
+import tracker
+if os.path.exists(tracker.DB_PATH):
+    import teamrange, teamsync
+    c = tracker.connect()
+    try:
+        print("1" if teamrange.joined(c) and teamsync.setting(c, "team.state") != "left" else "")
+    finally:
+        c.close()' "$SRC" 2>/dev/null || true
+}
 if [ -f "$SITE" ]; then
+    # --team-url 이 있는 [team] url 과 다르면 그 한 줄만 바꾸고 말한다 — --team-token-file 이 있는 토큰을 바꾸는 것과 같은
+    # 꼴이다(판 5 결함 8). 나머지 줄은 덮지 않는다. 바꾼 글이 url 하나만 다르게 읽히지 않으면 쓰지 않고 고칠 줄을 찍는다.
+    # 합류한 콘솔(떠나지 않은)은 바꾸지 않는다 — 번호대·커서·보낼 칸이 옛 서버 것이라 다른 서버에 붙이면 사본이 엉킨다.
+    # 한 줄 안내만 찍고 옛 주소로 이어 간다(판 5 리뷰).
+    if [ -n "$TEAM_URL" ] && [ -n "$SITE_TEAM_URL" ] && [ "$TEAM_URL" != "${SITE_TEAM_URL%/}" ]; then
+        if [ "$(team_joined)" = "1" ]; then
+            say "  합류한 팀이 있다 — 주소를 바꾸려면 watchdog team leave 뒤 다시 설치하라(지금 ${SITE_TEAM_URL%/}, 받은 $TEAM_URL)"
+            TEAM_URL="${SITE_TEAM_URL%/}"
+        elif [ "$DRY" -eq 1 ]; then
+            plan "팀 서버 주소를 바꾼다: ${SITE_TEAM_URL%/} → $TEAM_URL"
+        else
+            tmp_site="$WD_HOME/.site.toml.new.$$"
+            if python3 - "$SITE" "$TEAM_URL" "$tmp_site" <<'PY' && site_ok "$tmp_site"; then
+import json, os, re, sys, tomllib
+src, new, dst = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    text = f.read()
+old = tomllib.loads(text)
+lines = text.splitlines(keepends=True)
+sec, hits = None, []
+for i, ln in enumerate(lines):
+    m = re.match(r"\s*\[([^\[\]]+)\]\s*(#.*)?$", ln)
+    if m:
+        sec = m.group(1).strip()
+    elif sec == "team" and re.match(r"\s*url\s*=", ln):
+        hits.append(i)
+if len(hits) != 1:
+    sys.exit(1)
+body = lines[hits[0]].rstrip("\r\n")
+m = re.fullmatch(r"(\s*url\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*')(\s*(?:#.*)?)", body)
+if not m:
+    sys.exit(1)
+lines[hits[0]] = m.group(1) + json.dumps(new, ensure_ascii=False) + m.group(3) + lines[hits[0]][len(body):]
+out = "".join(lines)
+if tomllib.loads(out) != {**old, "team": {**old["team"], "url": new}}:   # url 한 칸만 달라야 쓴다
+    sys.exit(1)
+with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+    f.write(out)
+PY
+                mv -T -- "$tmp_site" "$SITE"
+                say "  팀 서버 주소를 바꾼다: ${SITE_TEAM_URL%/} → $TEAM_URL"
+                SITE_TEAM_URL="$TEAM_URL"
+            else
+                rm -f -- "$tmp_site"
+                say "  팀 서버 주소가 다르다(${SITE_TEAM_URL%/} → $TEAM_URL) — 그 줄을 못 찾아 바꾸지 않았다. $SITE 의 [team] url 을 \"$TEAM_URL\" 로 고치고 다시 돌려라"
+            fi
+        fi
+    fi
     if cmp -s -- "$SITE" <(draft); then
         say "  이미 있다(초안과 같다)"
     else
         say "  이미 있다 — 덮지 않는다. 초안과의 차이(- 지금 파일, + 초안):"
         diff -u --label "$SITE" --label "초안" -- "$SITE" <(draft) | sed 's/^/    /' || true
+    fi
+    if [ -n "$TEAM_URL" ] && [ -z "$SITE_TEAM_URL" ]; then
+        say "  [team] url 이 없다 — 이 두 줄을 $SITE 에 넣고 다시 돌려라:"
+        say "    [team]"
+        say "    url = \"$TEAM_URL\""
     fi
     if [ ! -f "$SITE_STAMP" ] || [ "$(cat -- "$SITE_STAMP")" != "$(site_hash)" ]; then
         if [ "$DRY" -eq 1 ]; then
@@ -443,6 +600,123 @@ elif [ "$YES" -eq 0 ]; then
     put_said "$rc" "깔았다(600)"
 else
     die "웹훅이 없다($WEBHOOK) — 알림이 필수라 배포 사본을 깔기 전에 멈춘다. --webhook-file <경로> 로 다시 돌려라"
+fi
+
+# ── 4-1 팀 서버 · 4-2 연결 토큰 ───────────────────────────────────────
+# 주소는 위(0단계 뒤)에서 정했다. 토큰이 없으면 8단계의 서버 확인을 건너뛴다(TEAM_READY=0) — 설치는 실패하지 않는다.
+TEAM_READY=0
+if [ -z "$TEAM_URL" ]; then
+    say "4-1 팀 서버 — 건너뜀(개인으로만 쓴다)"
+else
+    say "4-1 팀 서버 $TEAM_URL"
+    say "4-2 연결 토큰 $TEAM_TOKEN"
+    TEAM_READY=1
+    # 웹훅과 같은 꼴(PUT_WEBHOOK_PY) — stdin 첫 줄, 꼴 검사, 같으면 1, 틀리면 2. 값은 찍지 않고 argv 로 넘기지 않는다.
+    PUT_TEAM_TOKEN_PY="$(cat <<'PY'
+import os, re, sys
+dst, where = sys.argv[1:3]
+tok = sys.stdin.readline().strip()
+if not re.fullmatch(r"wdc_[A-Za-z0-9_-]{43}", tok):
+    print(f"실패: 연결 토큰 꼴이 아니다({where}, 값은 찍지 않는다)", file=sys.stderr)
+    sys.exit(2)
+if dst == "--check":
+    sys.exit(0)
+try:
+    with open(dst, encoding="utf-8") as f:
+        if f.readline().strip() == tok:
+            os.chmod(dst, 0o600)
+            sys.exit(1)
+except OSError:
+    pass
+tmp = f"{dst}.new.{os.getpid()}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(tok + "\n")
+os.replace(tmp, dst)
+PY
+)"
+    put_team_token() {   # $1 출처 · stdin 첫 줄 → $TEAM_TOKEN(600)
+        python3 -c "$PUT_TEAM_TOKEN_PY" "$TEAM_TOKEN" "$1"
+    }
+    team_token_said() {   # $1 put_team_token 종료코드, $2 깔았을 때의 글
+        case "$1" in
+            0) say "  $2" ;;
+            1) say "  이미 같은 토큰이다 — 그대로 둔다" ;;
+            *) exit 1 ;;
+        esac
+    }
+    if [ -n "$TEAM_TOKEN_FILE" ]; then
+        # 일부러 준 파일이면 이미 있어도 바꾼다(토큰을 새로 받은 날) — 같은 꼴 검사·600·값은 안 찍는다
+        [ -r "$TEAM_TOKEN_FILE" ] || die "--team-token-file 을 못 읽는다: $TEAM_TOKEN_FILE"
+        if [ -f "$TEAM_TOKEN" ]; then
+            todo="이미 있는 연결 토큰을 --team-token-file 의 것으로 바꾼다"
+            done_line="이미 있었다 — --team-token-file 의 토큰으로 바꿨다(600)"
+        else
+            todo="연결 토큰을 $TEAM_TOKEN 에 둔다"
+            done_line="--team-token-file 에서 깔았다(600)"
+        fi
+        if [ "$DRY" -eq 1 ]; then
+            python3 -c "$PUT_TEAM_TOKEN_PY" --check "--team-token-file" <"$TEAM_TOKEN_FILE" || exit 1
+            plan "$todo(600, 값은 찍지 않는다)"
+        else
+            rc=0
+            put_team_token "--team-token-file" <"$TEAM_TOKEN_FILE" || rc=$?
+            team_token_said "$rc" "$done_line"
+        fi
+    elif [ -f "$TEAM_TOKEN" ]; then
+        mode="$(stat -c %a -- "$TEAM_TOKEN")"
+        if [ "$mode" = "600" ]; then
+            say "  이미 있다(600) — 그대로 둔다"
+        elif [ "$DRY" -eq 1 ]; then
+            plan "권한 $mode → 600"
+        else
+            chmod 600 -- "$TEAM_TOKEN"
+            say "  이미 있다 — 권한을 600 으로 고쳤다(전: $mode)"
+        fi
+    elif [ "$YES" -eq 0 ] && [ "$DRY" -eq 0 ]; then
+        read -r -s -p "  연결 토큰(포털 $TEAM_URL/token 의 「내 연결 토큰」, 화면에 안 보인다): " ttok || ttok=""
+        echo
+        if [ -n "$ttok" ]; then
+            rc=0
+            printf '%s\n' "$ttok" | put_team_token "입력" || rc=$?
+            ttok=""
+            team_token_said "$rc" "깔았다(600)"
+        else
+            say "  연결 토큰이 없다 — 포털 $TEAM_URL/token 에서 받아 $TEAM_TOKEN 에 두고: watchdog team check && watchdog team join"
+            TEAM_READY=0
+        fi
+    else
+        if [ "$DRY" -eq 1 ] && [ "$YES" -eq 0 ]; then
+            plan "연결 토큰이 없다 — 실제 실행은 토큰을 묻는다(화면에 안 보인다)"
+        else
+            say "  연결 토큰이 없다 — 포털 $TEAM_URL/token 에서 받아 $TEAM_TOKEN 에 두고: watchdog team check && watchdog team join"
+        fi
+        TEAM_READY=0
+    fi
+fi
+
+# ── 4-3 개인 번호대 ───────────────────────────────────────────────────
+# 판 C 의 teamrange.reserve — 일곱 표의 다음 번호를 개인 번호대 첫 번호로 올린다(내려가지 않으니 몇 번 돌려도
+# 같다). 옛 행은 그대로다. 팀 서버를 쓰지 않아도 올린다 — 나중에 합류할 때 번호가 서버 번호대와 겹치지 않게.
+say "4-3 개인 번호대"
+if [ "$DRY" -eq 1 ]; then
+    plan "개인 번호대를 올린다(teamrange.reserve — 다음 이슈 번호 20001, 몇 번 돌려도 같다)"
+else
+    python3 - "$SRC" <<'PY' || die "개인 번호대를 못 올렸다(위 사유) — 관제소 DB 를 확인하고 다시 돌려라"
+import sys
+sys.path.insert(0, sys.argv[1])
+import teamrange, tracker
+c = tracker.connect()
+try:
+    before = {t: teamrange._next_number(c, t) for t in teamrange.TABLES}
+    after = teamrange.reserve(c)
+finally:
+    c.close()
+if after == before:
+    print(f"  이미 올라가 있다(다음 이슈 번호 {after['issue']})")
+else:
+    print(f"  다음 번호를 올렸다(다음 이슈 번호 {after['issue']}, 옛 행은 그대로)")
+PY
 fi
 
 # ── 5 배포 사본 ───────────────────────────────────────────────────────
@@ -574,6 +848,9 @@ if [ "$DRY" -eq 1 ]; then
     say "8 확인"
     [ "$NO_SYSTEMD" -eq 1 ] || plan "console.service 를 켜고 (재)기동, \`watchdog url\` 이 200 인지 본다"
     plan "watchdog notify --test 로 시험 알림 1건 → 「Discord 에 도착했나요? [y/N]」$([ "$YES" -eq 0 ] || echo "(--yes: 묻지 않는다)")"
+    [ -z "$TEAM_URL" ] || plan "watchdog team check → 통과하면 watchdog team join(이미 합류면 건너뛴다)"
+    say "9 기록 $INSTALL_JSON"
+    plan "{\"src\": \"$SRC\", \"release\": \"$CLONE_REL\", \"at\": <시각>} 을 쓴다(600) — src·release 가 같으면 다시 쓰지 않는다"
     say "dry-run 끝 — 아무것도 쓰지 않았다"
     exit 0
 fi
@@ -620,9 +897,86 @@ else
         *) die "도착하지 않았다고 답했다 — 웹훅($WEBHOOK)이 그 채널의 것인지 확인하고 다시 돌려라" ;;
     esac
 fi
+
+# 팀 서버 확인 — 실패해도 설치는 0 으로 끝낸다(서버가 멈춘 날에도 콘솔은 개인 일을 한다). 갈래마다 할 일 한 줄.
+# 이미 합류한 콘솔(떠나지 않은)은 join 을 부르지 않는다 — 몇 번 돌려도 같게(판 C 의 join 은 다시 합류로 이어 간다).
+if [ -n "$TEAM_URL" ] && [ "$TEAM_READY" -eq 1 ]; then
+    say "8 팀 서버 확인"
+    rc=0
+    out="$("$WD" team check 2>&1)" || rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/  /'
+    if [ "$rc" -eq 0 ]; then
+        already="$(python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import teamrange, teamsync, tracker
+c = tracker.connect()
+try:
+    print("1" if teamrange.joined(c) and teamsync.setting(c, "team.state") != "left" else "")
+finally:
+    c.close()' "$DST" 2>/dev/null || true)"
+        if [ "$already" = "1" ]; then
+            say "  이미 합류 — watchdog team status 로 본다"
+        else
+            jout="$("$WD" team join 2>&1)" || true          # check_join 의 거절도 그대로 보이고 이어 간다
+            [ -z "$jout" ] || printf '%s\n' "$jout" | sed 's/^/  /'
+        fi
+    else
+        case "$out" in
+            *"서버에 닿지 못했다"*) say "  주소와 망을 확인하고 watchdog team check" ;;
+            *"받지 않는다"*) say "  포털 $TEAM_URL/token 에서 토큰을 새로 받아라" ;;
+            *"갱신 필요"*|*"폭 밖"*)
+                vers="$(python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import release, tracker
+mine = f"{release.compat()}.{release.number(sys.argv[1])}"
+server = "?.?"
+try:
+    import teamver
+    c = tracker.connect()
+    try:
+        st = teamver.state(c)
+    finally:
+        c.close()
+    mine = st.get("mine") or mine
+    server = st.get("server") or server
+except Exception:
+    pass
+ck, _, cn = mine.partition(".")
+sk, _, sn = server.partition(".")
+print(f"이 클론이 호환 {ck}(r{cn}), 서버가 호환 {sk}(r{sn})다")' "$DST" 2>/dev/null || true)"
+                say "  ${vers:-이 클론의 판이 서버가 받는 폭 밖이다} — git pull 뒤 다시" ;;
+        esac
+        say "  고친 뒤: watchdog team check && watchdog team join"
+    fi
+fi
+
 # 이번 설치가 띄운 site.toml 의 해시(4단계 머리말). 같으면 건드리지 않는다 — 두 번 돌린 HOME 이 같아야 한다.
 if [ ! -f "$SITE_STAMP" ] || [ "$(cat -- "$SITE_STAMP")" != "$(site_hash)" ]; then
     ( umask 077; site_hash >"$SITE_STAMP.new.$$" )
     mv -T -- "$SITE_STAMP.new.$$" "$SITE_STAMP"
 fi
+
+# ── 9 기록 ────────────────────────────────────────────────────────────
+# 콘솔 띠가 갱신 명령(`cd <src> && git pull && bin/install`)을 적을 때 읽는다. src·release 가 같으면 다시 쓰지
+# 않는다 — `at` 만 바뀌는 다시 쓰기는 「두 번 돌린 HOME 이 같다」를 깬다. .site.installed 와는 하는 일이 다르다.
+python3 - "$INSTALL_JSON" "$SRC" "$CLONE_REL" <<'PY' || die "설치 기록을 못 썼다($INSTALL_JSON)"
+import datetime, json, os, sys
+dst, src, rel = sys.argv[1:4]
+try:
+    with open(dst, encoding="utf-8") as f:
+        old = json.load(f)
+except (OSError, ValueError):
+    old = None
+if isinstance(old, dict) and old.get("src") == src and old.get("release") == rel:
+    print(f"9 기록 {dst} — 이미 같다")
+    sys.exit(0)
+data = {"src": src, "release": rel, "at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}
+tmp = f"{dst}.new.{os.getpid()}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+os.replace(tmp, dst)
+print(f"9 기록 {dst}")
+PY
 say "설치 끝 — 갱신은 git pull 뒤 bin/install 을 다시 돌린다"

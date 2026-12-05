@@ -138,7 +138,7 @@ def test_kind_order_follows_lanes():
 def test_rows_have_no_visible_buttons():
     m = _m([_warn(), _fail(1), _stall(2), _ask(3, "reply"), _ask(7), _appr(4), _acct(switch_href="/confirm?name=x&acct=y"),
             _rep(5)], dec=_dec(7))
-    rows = _rows(_render(m, ttyd_base="https://tty.example"))
+    rows = _rows(_render(m))
     assert len(rows) == 8
     for _tag, row in rows:
         vis = _strip_hidden(row)
@@ -221,10 +221,10 @@ def test_account_switch_href_is_prefixed(monkeypatch):
 
 
 def test_warn_appr_and_session_ask_rows():
-    h = _render(_m([_warn(), _appr(12, rid=88), _ask(3, "reply")]), ttyd_base="https://tty.example")
+    h = _render(_m([_warn(), _appr(12, rid=88), _ask(3, "reply")]))
     (tw, rw), (ta, ra), (tp, rp) = _rows(h)
     assert 'st-bad">경고<' in rw and 'href="/merge"' in rw and "arrow_right_alt" in rw and "이슈 열기" not in rw
-    assert 'st-warn">세션 물음<' in ra and "터미널에서 답한다" in ra and 'target="_blank"' in ra
+    assert 'st-warn">세션 물음<' in ra and "터미널" not in ra and 'target="_blank"' not in ra   # 웹 터미널 단추는 걷었다(#2395)
     assert 'href="/issues/3/talk#s-abcd1234"' in ra and "forum" in ra
     assert 'action="/merge/88/approve"' in rp and 'name="back" value="now"' in rp and 'href="/merge"' in rp
     assert 'st-warn">승인 대기<' in rp and "09:05 등록" in rp
@@ -263,7 +263,7 @@ def test_pending_and_stale():
 def test_icons_literal():
     m = _m([_warn(), _fail(1), _stall(2), _ask(3, "reply"), _ask(7), _appr(4), _acct(why="limit", switch_href="/x"),
             _rep(5)] + [_rep(i, rid=i) for i in range(10, 14)], dec=_dec(7))
-    h = _render(m, ttyd_base="https://tty.example")
+    h = _render(m)
     have = icon_scan.manifest_names()
     used = set(icon_scan.RE_MARKUP.findall(h))
     assert used and not sorted(n for n in used if n not in have)

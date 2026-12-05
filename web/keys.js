@@ -101,7 +101,7 @@
   function menu(){
     var r=rowOf();if(!r)return;
     /* 행 → 판 행(이슈 #2308)의 동작은 숨은 묶음 안이다 — `.` 는 숨은 ⋯ 를 열지 않고 판을 연다(판이 없는 화면이면 아무것도) */
-    if(r.row.matches('.rp-row')){if(window.esqRowPanel)window.esqRowPanel.open(r.row);return;}
+    if(r.row.matches('.rp-row:not(a)')){if(window.esqRowPanel)window.esqRowPanel.open(r.row);return;}
     var d=r.row.querySelector('details.rowmenu');if(!d)return;
     d.open=true;
     var b=d.querySelector('.rmenu button:not([disabled]), .rmenu a[href]');
@@ -440,7 +440,7 @@
     return false;
   }
   /* n·검색 창 「새 이슈」(#2344 판 3, r1 점검 문항 27) — 이슈 화면이면 새 이슈 판(newissue.js 의 WdNewIssue)을 열고, 없으면 지금
-     보이는 빠른등록 칸(지금·오늘 화면)으로, 그것도 없으면 /issues#new(차례별 위에 판이 선다)로 간다 */
+     보이는 빠른등록 칸(지금 화면의 할 일 입력)으로, 그것도 없으면 /issues#new(차례별 위에 판이 선다)로 간다 */
   function newIssue(){
     if(window.WdNewIssue){window.WdNewIssue.open();return;}
     if(!focusTitle())go(WDB+'/issues#new');

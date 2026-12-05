@@ -1,7 +1,7 @@
 ---
 name: independent-checker
 description: |
-  Checks finished work the way its user would, without seeing the working session's verdicts or evidence. Launched by the controller (the working session) with the exact text printed by `watchdog proof prompt <proof-dir>` — never with a hand-written prompt. Leaves captures, command outputs and a result.json in the round directory it is given. Not a code reviewer (that is code-reviewer).
+  Checks finished work the way its user would, without seeing the working session's verdicts or evidence. Launched by the controller (the working session) with the exact text printed by `watchdog proof prompt <proof-dir>` — never with a hand-written prompt. Leaves captures, command outputs and a result.json in the round directory it is given. Not a code reviewer (that is watchdog:code-reviewer).
 tools: ["Bash", "Read", "Write", "Glob", "Grep"]
 model: inherit
 effort: high

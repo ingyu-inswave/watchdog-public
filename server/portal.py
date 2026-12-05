@@ -31,7 +31,7 @@ import people
 import repos
 import tracker
 
-from server import app, conf, conntoken, db, journal, people_srv, settings, webauth
+from server import app, conf, conntoken, db, journal, people_srv, settings, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -217,11 +217,16 @@ def _journal(conn, sess):
 
 # ── 뿌리 ──────────────────────────────────────────────────────────────
 
+def _min_compat(conn):
+    """판 문이 받는 가장 낮은 콘솔 호환 번호(서버 호환 − `team.version_lag`)."""
+    return version_gate.minimum(app.version_pair(), settings.get(conn, "team.version_lag"))
+
+
 def render_root(conn, sess, req, error):
     items = "".join(f'<div class="row"><a href="{esc(href(p))}"><b>{esc(n)}</b></a><p class="meta">{esc(d)}</p></div>'
                     for p, n, d in SCREENS)
     facts = (f'서버 판 <code>{esc(app.version())}</code> · 세대 <code>{esc(db.epoch(conn) or "(없음)")}</code>'
-             f' · 순번 <code>{journal.head(conn)}</code>')
+             f' · 순번 <code>{journal.head(conn)}</code> · 허용 최저 호환 <code>{_min_compat(conn)}</code>')
     return (f'<div class="card"><h1>관제소 서버</h1><p class="meta">{facts}</p>'
             '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p></div>'
             f'{error_card(error)}<div class="card">{items}</div>'), "관제소 서버"
@@ -414,8 +419,22 @@ def setting_save(conn, sess, form_):
 
 # ── 사람 ──────────────────────────────────────────────────────────────
 
+def _console_cell(conn, user_id, minimum):
+    """사람 줄의 「콘솔 판」 칸 — 산 토큰들의 `last_version` 중 가장 낮은 것. 꼴이 틀린 값은 가장 낮게 친다. 값이 없으면
+    「—」, 고른 값이 꼴이 틀리거나 호환이 `minimum` 아래면 「갱신 필요」 알약을 붙인다."""
+    seen = [t["last_version"] for t in conntoken.list_for(conn, user_id) if t["last_version"]]
+    if not seen:
+        return "—"
+    bad = [v for v in seen if version_gate.parse(v) is None]
+    low = bad[0] if bad else min(seen, key=version_gate.parse)
+    pair = version_gate.parse(low)
+    stale = pair is None or pair[0] < minimum
+    return esc(low) + (" " + pill("bad", "갱신 필요") if stale else "")
+
+
 def render_people(conn, sess, req, error):
     rows = []
+    minimum = _min_compat(conn)
     for p in people_srv.list_people(conn):
         on = pill("idle", "꺼짐") if p["disabled"] else pill("ok", "켜짐")
         me = " (나)" if p["id"] == sess.user_id else ""
@@ -423,7 +442,8 @@ def render_people(conn, sess, req, error):
         toggle = form("/people/toggle", sess, hidden("id", p["id"]) + hidden("off", "0" if p["disabled"] else "1")
                       + f'<button type="submit">{"켜기" if p["disabled"] else "끄기"}</button>')
         rows.append(f'<div class="row"><b>{esc(p["login"])}</b>{esc(me)} {esc(p["name"])}{on}'
-                    f'<p class="meta">넣은 때 {esc(p["created"])} · 마지막 로그인 {esc(last)}</p>{toggle}</div>')
+                    f'<p class="meta">넣은 때 {esc(p["created"])} · 마지막 로그인 {esc(last)}'
+                    f' · 콘솔 판 {_console_cell(conn, p["id"], minimum)}</p>{toggle}</div>')
     add = form("/people/add", sess,
                field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
                + field("이름(선택)", '<input type="text" name="name">')

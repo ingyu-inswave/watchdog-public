@@ -21,6 +21,7 @@ import urllib.parse
 
 import config
 import sitecfg
+import teamrange
 import tracker
 
 HOLD_TAG = tracker.MIGRATE_HOLD_TAG
@@ -1012,3 +1013,97 @@ def undo(conn, approved):
                 raise MigrateError(f"프로젝트 {p['key']} 의 상태를 못 되돌렸다")
             projects.append(p["key"])
     return {"restored": restored, "projects": projects, "waits": waits}
+
+
+# ── 판 E 번호 맞추기(이슈 #2294, spec 2026-12-03-team-shape-pan-e-143-cutover 3.2) ─────────────────────
+
+CUTOVER_KEY = "team.cutover_ids"
+
+
+class CutoverRefused(ValueError):
+    """번호 맞추기를 거절했다 — 아무것도 쓰지 않았다(상한을 넘는 표가 있다, 이미 합류한 콘솔이다)."""
+
+
+def cutover_show(conn):
+    """적어 둔 번호 맞추기 기록 `{"at", "first_ids", "personal_next"}` — 없으면 None. 읽기만 한다.
+
+    행이 있는데 꼴이 깨졌으면 `CutoverRefused` 다 — 「없음」으로 읽으면 `cutover_ids` 가 다시 재고 덮는데, 이미 올린
+    seq 는 규칙상 버리므로 그사이 지운 번호만큼 서버 첫 번호가 내려가 개인 번호와 겹칠 수 있다(판 E 리뷰 Minor 1·2)."""
+    r = conn.execute("SELECT value FROM setting WHERE key=?", (CUTOVER_KEY,)).fetchone()
+    if r is None:
+        return None
+    try:
+        data = json.loads(r[0])
+    except (TypeError, ValueError):
+        data = None
+
+    def _ids(v):
+        return isinstance(v, dict) and bool(v) and all(isinstance(k, str) and type(n) is int for k, n in v.items())
+    if not (isinstance(data, dict) and isinstance(data.get("at"), str)
+            and _ids(data.get("first_ids")) and _ids(data.get("personal_next"))):
+        raise CutoverRefused(f"설정 {CUTOVER_KEY} 의 기록이 깨졌다 — 손으로 고치기 전에는 다시 재지 않는다")
+    return {k: data[k] for k in ("at", "first_ids", "personal_next")}
+
+
+def _cutover_top(conn, table, start):
+    """`table` 의 그날 최댓값 `M` — 번호대 시작 아래 실제 행의 최댓값과 `sqlite_sequence` 의 값 가운데 큰 것.
+    `seq + 1` 이 번호대 시작보다 작을 때만 `seq` 를 센다(지운 번호까지 센다). 이미 올려 둔 값(`start - 1` 이상)은
+    버린다 — `_max_issue_id` 의 규칙을 표 이름으로 일반화했다."""
+    top = conn.execute(f"SELECT MAX(id) FROM {table} WHERE id < ?", (start,)).fetchone()[0] or 0
+    r = conn.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone()
+    seq = int(r[0]) if r is not None and r[0] is not None else 0
+    return max(top, seq if seq + 1 < start else 0)
+
+
+def cutover_ids(conn, bands=None):
+    """전환하는 날의 번호 순서(작성자 판단 11) — 서버 첫 번호를 재고 개인 다음 번호를 올린다, 한 트랜잭션으로.
+
+    `bands` 는 표 → (개인 번호대 시작, 서버 상한). 기본은 `teamrange` 의 일곱 표. 차례: `BEGIN IMMEDIATE`(콘솔이
+    쓰는 중이면 `tracker.BUSY_TIMEOUT_SEC` 기다린다) → 기록이 이미 있으면 바꾸지 않고 그 값(`new=False`) → 합류한
+    콘솔이면 거절(팀 사본 행이 번호대 시작 아래에 있어 `M` 에 섞인다) → 표마다 `M` → `M + 1` 이 상한을 넘는 표가
+    있으면 거절 → 표마다 `tracker.bump_next_id(..., commit=False)` → `team.cutover_ids` 에 JSON → 커밋.
+    잠금 안에서 재고 올리므로 그 사이에 개인 행이 끼어들 틈이 없다. 거절·예외면 되돌리고 다시 던진다.
+
+    호출자 트랜잭션 안에서는 부르지 않는다(`RuntimeError`) — 그 트랜잭션의 쓰기를 함께 커밋하게 된다.
+    돌려주는 값 `{"at", "first_ids": {표: M+1}, "personal_next": {표: 시작}, "new": bool}`."""
+    if bands is None:
+        bands = {t: (teamrange.personal_first(t), teamrange.CEILINGS[t]) for t in teamrange.TABLES}
+    if conn.in_transaction:
+        raise RuntimeError("번호 맞추기는 호출자 트랜잭션 밖에서 부른다")
+    unknown = sorted(set(bands) - tracker._table_names(conn))   # 표 이름이 SQL 글자로 들어간다
+    if unknown:
+        raise ValueError(f"없는 표다: {', '.join(unknown)}")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        prev = cutover_show(conn)
+        if prev is not None:
+            conn.rollback()
+            return {**prev, "new": False}
+        if teamrange.joined(conn):
+            raise CutoverRefused("이미 합류한 콘솔이다 — 번호 맞추기는 합류 전에 한 번만 한다")
+        tops = {t: _cutover_top(conn, t, start) for t, (start, _ceil) in bands.items()}
+        over = [f"{t}(다음 {tops[t] + 1} > 상한 {ceil})" for t, (_start, ceil) in bands.items() if tops[t] + 1 > ceil]
+        if over:
+            raise CutoverRefused("서버 상한을 넘는 표가 있다 — " + ", ".join(over))
+        for t, (start, _ceil) in bands.items():
+            tracker.bump_next_id(conn, t, start, commit=False)
+        result = {"at": tracker._now(), "first_ids": {t: tops[t] + 1 for t in bands},
+                  "personal_next": {t: start for t, (start, _ceil) in bands.items()}}
+        conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+                     (CUTOVER_KEY, json.dumps(result, ensure_ascii=False), result["at"]))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {**result, "new": True}
+
+
+def first_ids_toml(result):
+    """서버 사이트에 그대로 붙일 `[server.first_ids]` 절 — 주석 한 줄(개행 없음) 뒤 `teamrange.TABLES` 차례."""
+    nxt = result.get("personal_next") or {}
+    note = ", ".join(f"{t} {nxt[t]}" for t in teamrange.TABLES if t in nxt)
+    head = " ".join(f"# 판 E 번호 맞추기 {result.get('at', '')} — 개인 다음 번호 {note}".split())
+    first = result["first_ids"]
+    order = [t for t in teamrange.TABLES if t in first] + [t for t in first if t not in teamrange.TABLES]
+    return "\n".join([head, "[server.first_ids]", *(f"{t} = {int(first[t])}" for t in order)]) + "\n"

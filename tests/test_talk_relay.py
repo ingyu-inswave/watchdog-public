@@ -235,7 +235,7 @@ def test_gloss_while_relaying():
     ctx = sessionchat.LogCtx(iid=1, chats=[], lads={}, files={}, alive=None, keys=sessionchat._Keys(),
                              now_kind="relay", relay_n=3)
     assert ctx.around == "relay" and ctx.relay_n == 3
-    assert sessionchat._now_html({"kind": "relay", "n": 4}, term="").count("4회차가 뜨는 중") == 1
+    assert sessionchat._now_html({"kind": "relay", "n": 4}).count("4회차가 뜨는 중") == 1
 
 
 def test_received_text_on_the_new_generation_says_held_for_reading(tmp_path, monkeypatch):

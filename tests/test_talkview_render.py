@@ -227,7 +227,7 @@ def test_faces_nav_names_the_talk_link_with_the_status_word():
 
 
 def _view(conn, iid, sid, *, team=False, kind="idle"):
-    return {"team": team, "nl": {"kind": kind, "tool": None}, "prow": None, "term": "https://t:8098/?arg=x",
+    return {"team": team, "nl": {"kind": kind, "tool": None}, "prow": None,
             "late": None, "rows": [], "chats": [], "path": None, "pairs": [], "reg_rows": [], "mine_reg": {}}
 
 
@@ -248,7 +248,7 @@ def test_dock_pieces_name_button_sheet_and_tab():
     assert "data-act=\"sheet\"" not in mid and "tk-who" not in mid and "who2" not in h
     radios = re.findall(r'name="tk-sid" value="([^"]+)"( checked)?', h)
     assert radios == [(ths[1]["sid"], ""), (ths[0]["sid"], " checked")]          # 최근이 위, 남과 나눈 실은 빠진다
-    assert "보관 지남" in h and "지금 열리지 않는다(404)" in h and 'href="https://t:8098/?arg=x"' in h
+    assert "보관 지남" in h and "지금 열리지 않는다(404)" in h and "터미널</a>" not in h   # 웹 터미널 단추는 걷었다(#2395)
     assert 'data-kind="idle"' in h
 
 
@@ -734,7 +734,7 @@ def test_flow_root_carries_both_input_notices(tmp_path, monkeypatch):
 def _page(iid, monkeypatch, **kw):
     import commits
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
-    return talkview.render_page("tok", iid, agents={}, registry=None, ttyd="", **kw)
+    return talkview.render_page("tok", iid, agents={}, registry=None, **kw)
 
 
 def test_page_title_is_the_number_only_and_the_header_keeps_the_title(monkeypatch):
@@ -774,8 +774,11 @@ def test_now_line_is_hidden_only_when_ended():
     hides = [h.strip() for h in re.findall(r"([^{}]*)\{[^{}]*display:none", css) if ".now" in h or "sc-midslot" in h]
     # 자판이 올라왔을 때 설명 줄만 숨기는 규칙(판단 39)은 그대로다 — 지금 줄 전체를 숨기는 것은 종료됨 하나
     # 폼이 있을 때만 숨긴다 — 팀 모드는 보내기 칸이 없어 종료를 알릴 입력칸 안내가 없다(#2291 리뷰)
+    # 폰 메신저 꼴(#2395)은 단추 없는 지금 줄 자리를 숨기고 그 상태를 머리줄 부제가 진다 — 카드·「멈추는 중」 두 단추·[다시 받기]
+    # 줄은 남긴다. 그 규칙은 폰 미디어 질의 안 하나뿐이다
     assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
-                     "#sessionchat.talk.kbd .now .d"]
+                     "#sessionchat.talk.kbd .now .d",
+                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload]))"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
     ths = [_th(1, "launch")]
@@ -784,3 +787,110 @@ def test_now_line_is_hidden_only_when_ended():
         h = talkview.render_dock_pieces(conn, v, iid=iid, threads=ths, recv=ths[0]["sid"], lock="", relay=None, now=tk.T0,
                                         keys=sessionchat._Keys())
         assert '<div class="now' in h and f'data-kind="{kind}"' in h, kind
+
+
+# ── 폰 메신저 꼴(이슈 #2395) ─────────────────────────────────────────────────────────────────────────────
+
+def _messenger_page(monkeypatch, title="[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다", tags=""):
+    import sessionchat_data as sd
+    conn = tracker.connect()
+    iid = tracker.create(conn, title, size="M", tags=tags)
+    tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=sd.SID, bg_id=sd.BG)
+    conn.commit()
+    code, page = _page(iid, monkeypatch)
+    assert code == 200
+    return iid, page
+
+
+def test_phone_header_has_back_full_title_subtitle_and_more(monkeypatch):
+    """머리줄 셋 — [‹](이슈 목록) · 제목 덩이(정보 면으로, 제목 전문 + 부제) · [⋮](메뉴를 연다). 옛 손잡이는 그대로 함께 선다
+    (넓은 창이 쓴다 — CSS 가 폭으로 가른다)."""
+    title = "[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다"
+    iid, page = _messenger_page(monkeypatch, title)
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    assert f'<a class="tk-back" href="/issues" title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
+    tt = re.search(r'<a class="tk-tt" href="([^"]+)"[^>]*>(.*?)</a>', head, re.S)
+    assert tt and tt.group(1) == f"/issues/{iid}"
+    assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
+    assert '<span class="tk-subt">' in tt.group(2) and f"#{iid}" in tt.group(2)
+    more = re.search(r'<button type="button" class="tk-more"[^>]*>', head).group(0)
+    assert 'aria-haspopup="menu"' in more and 'aria-expanded="false"' in more and 'aria-controls="tk-menu"' in more
+    assert ui.icon("more_vert") in head
+    for old in ('class="tk-id"', 'class="tk-title"', '<nav class="faces"', "tk-tl", "tk-views", "tk-view1", "tk-fz1"):
+        assert old in head                             # 넓은 창 손잡이는 그대로다
+
+
+def test_more_menu_lists_the_five_jobs_in_order_and_a_footer(monkeypatch):
+    iid, page = _messenger_page(monkeypatch)
+    end = page.index("</header>")
+    menu = re.search(r'<div class="tk-menu" id="tk-menu" role="menu"[^>]*hidden>(.*?)<div class="tk-mfoot"', page[end:], re.S)
+    assert menu and page[end:].startswith('</header><div class="tk-menu"')
+    items = re.findall(r'<(a|button)[^>]*role="menuitem"[^>]*>(.*?)</\1>', menu.group(1), re.S)
+    names = [" ".join(re.sub(r"<[^>]+>", " ", body).split()[0:2]) for _t, body in items]
+    assert names == ["이슈 정보", "대화 목록", "도구 줄", "글자 크기", "받는 세션"]
+    m = menu.group(1)
+    assert f'href="/issues/{iid}"' in m
+    assert 'data-act="tl-open"' in m and 'data-act="view"' in m and "data-fzopen" in m and 'data-act="sheet"' in m
+    assert "묶음" in m and "100%" in m and "집기로도 됨" in m and re.search(r'class="dim tk-mn">\d+회차<', m)
+    assert '<div class="tk-mfoot" role="none" hidden></div>' in page
+
+
+def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(monkeypatch):
+    iid, page = _messenger_page(monkeypatch)
+    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    plus = re.search(r'<button type="button" class="tk-plus"[^>]*>', form).group(0)
+    assert 'aria-label="첨부와 도구"' in plus and 'aria-expanded="false"' in plus and f'aria-controls="tk-drawer-{iid}"' in plus
+    assert form.index("tk-plus") < form.index("<textarea")
+    drawer = form[form.index('<div class="tk-drawer"'):]
+    assert f'id="tk-drawer-{iid}"' in drawer and " hidden>" in drawer[:200]
+    files = re.findall(r'<input type="file"[^>]*>', drawer)
+    assert len(files) == 3
+    assert sum('capture="environment"' in f for f in files) == 1
+    assert all("name=" not in f for f in files)          # 보내기는 JS 가 FormData 를 지어 `img` 로 싣는다
+    for tile in ("사진", "카메라", "파일", "받는 세션", "글자 크기", "이슈 정보"):
+        assert f"<span>{tile}</span>" in drawer
+    cam = ui.icon("photo_camera")
+    assert page.count(cam) == 1 and cam in drawer        # 글 칸 안·옆 카메라 아이콘은 없다(사용자가 버렸다)
+    # 클립 칸(`name="img"`)은 지금 길 그대로 — 서랍 파일이 그 앞에 서지 않는다(`querySelector('input[type=file]')`)
+    assert form.index('name="img"') < form.index('<div class="tk-drawer"')
+
+
+def test_send_long_press_menu_offers_three_whens(monkeypatch):
+    _iid, page = _messenger_page(monkeypatch)
+    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    lp = re.search(r'<div class="tk-lp" role="menu"[^>]*hidden>(.*?)</div>', form, re.S).group(1)
+    assert re.findall(r'data-when="(\w+)"', lp) == ["now", "after", "stop"]
+    assert "지금 끼워 넣기" in lp and "끝난 뒤 보내기" in lp and "멈추고 보내기" in lp
+
+
+def test_quick_commands_ride_on_the_root_only_for_field_issues(monkeypatch):
+    import html as _html
+    import json as _json
+    import fieldstart
+    _iid, plain = _messenger_page(monkeypatch, "보통 이슈")
+    assert "data-quick=" not in plain and 'class="tk-quick"' not in plain
+    _iid, field = _messenger_page(monkeypatch, "[기술지원] 2026-12-05 현장", tags=fieldstart.FIELD_TAG)
+    raw = re.search(r'<div id="sessionchat"[^>]*data-quick="([^"]+)"', field).group(1)
+    got = _json.loads(_html.unescape(raw))
+    assert got and got == fieldstart.quick_commands({"tags": fieldstart.FIELD_TAG})
+    assert '<div class="tk-quick" role="listbox" aria-label="빠른 명령" hidden></div>' in field
+
+
+_PHONE_HEAD = "@media (max-width:767px),(max-width:1179px) and (pointer:coarse){\n  #sessionchat.talk>.hd{height:auto"
+
+
+def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    phone = css[css.index(_PHONE_HEAD):]
+    first_hide = phone[:phone.index("{display:none}")]
+    for sel in (".tk-id", ".tk-title", "nav.faces", ".tk-tl", ".tk-views", ".tk-view1", ".tk-th", ".tk-fz1"):
+        assert f"#sessionchat.talk>.hd>{sel}" in first_hide
+    for sel in (".tk-whoslot", "label.btn", ".cmphint", ".sc-subslot>*"):
+        assert sel in phone
+    assert ".sc-midslot:not(:has(.cq,.now.two,[data-act=reload])){display:none}" in phone
+    # 넓은 창은 새 조각을 모두 숨긴다
+    base = css[:css.index(_PHONE_HEAD)]
+    tail = base[base.rindex("#sessionchat.talk .tk-back"):]
+    assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,"
+                           "#sessionchat.talk>.tk-menu,")
+    assert "{display:none}" in tail

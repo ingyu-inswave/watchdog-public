@@ -2,14 +2,14 @@
 
 `briefing.py`(집계·발행)는 이 task 와 동시에 다른 task 가 고치는 중이라 같이
 쓰면 충돌한다. 여기 있는 상수·헬퍼가 브리핑 라우트(판 G 부터 `gscreens.py`, 옛 console.py)와
-오늘 화면(today.py) 양쪽이 브리핑을 **읽을** 때 보는 유일한 공유 지점이다 — 집계·발행
+비서의 「브리핑」 줄(`assist.py`) 양쪽이 브리핑을 **읽을** 때 보는 유일한 공유 지점이다 — 집계·발행
 로직은 없고 자리 규약(task-3-brief.md 인용, briefing.py 의 BRIEFING_DIR·
 day_dir·slot_dir 과 같은 값)뿐이다:
 
     ~/.watchdog/briefing/<YYYY-MM-DD>/<slot>/report.html   # slot ∈ {open, close}
 
-today.py 가 라우트 모듈을 안 보고 이 모듈을 보는 이유: 라우트가 있던 console.py 가 `import today` 를
-해서, today.py 가 console.py 를 되돌려 보면 순환 임포트가 됐다. 판 G 뒤로는 둘 다 google 플러그인이라
+읽는 쪽이 라우트 모듈을 안 보고 이 모듈을 보는 이유: 라우트가 있던 console.py 가 읽는 쪽(옛 `today.py`)을 import 해서,
+읽는 쪽이 console.py 를 되돌려 보면 순환 임포트가 됐다. 판 G 뒤로는 둘 다 google 플러그인이라
 console 을 볼 수도 없다(플러그인은 console 을 import 하지 않는다)."""
 import datetime
 import os
@@ -26,8 +26,8 @@ def _dir_from_env(env):
 BRIEFING_DIR = _dir_from_env(os.environ)
 
 # 화이트리스트 — 정규식 `\w+` 로 늘리지 마라(task-3-brief.md 전역 제약, `\w+`
-# 는 `etc` 도 통과시킨다). 표시 순서(개시→마감)도 이 튜플이 SOT다 — today.py
-# 한 줄과 목록 페이지 안쪽 순서가 여기서 갈리지 않는다.
+# 는 `etc` 도 통과시킨다). 표시 순서(개시→마감)도 이 튜플이 SOT다 — 비서의
+# 브리핑 줄(`assist.briefing_row`)과 목록 페이지 안쪽 순서가 여기서 갈리지 않는다.
 SLOTS = ("open", "close")
 
 SLOT_LABEL = {"open": "개시", "close": "마감"}

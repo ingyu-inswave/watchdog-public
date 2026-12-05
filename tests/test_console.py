@@ -387,23 +387,22 @@ def test_hub_tiles_come_from_home_plugin(monkeypatch):
     assert out.index("조각-허브") < out.index("조각-행") < out.index('data-infra-fold="screens"')
 
 
-def test_resume_link_uses_terminal_provider(monkeypatch):
-    """세션 「터미널」 링크의 터미널 주소 — env `WATCHDOG_TTYD_BASE` → 제공자 `terminal` 의 `base()`."""
+def test_ttyd_base_reads_env_then_terminal_provider(monkeypatch):
+    """`console.ttyd_base()` 는 env `WATCHDOG_TTYD_BASE` → 제공자 `terminal` 의 `base()` → 빈 값. 핵심 화면은 이 값을 더
+    안 쓰지만(이슈 #2395) home 플러그인 계약이라 이름이 남는다."""
     monkeypatch.delenv("WATCHDOG_TTYD_BASE", raising=False)
     monkeypatch.setitem(plugin_registry.PROVIDERS, "terminal", _FakeTerminal("https://192.0.2.5"))
     assert console.ttyd_base() == "https://192.0.2.5"
-    a = {"id": "0a1b2c3d", "sid": "", "kind": "background", "name": "n", "state": "working",
-         "cwd": "/x"}
-    assert 'href="https://192.0.2.5:8098/?arg=' in console._agent_card(a, "tok")
     monkeypatch.setenv("WATCHDOG_TTYD_BASE", "https://192.0.2.6")
     assert console.ttyd_base() == "https://192.0.2.6"
-
-
-def test_resume_link_off_without_terminal(monkeypatch):
-    """터미널 제공자도 env 도 없으면 주소가 비고, 세션 카드에 터미널 링크를 안 그린다."""
     monkeypatch.delenv("WATCHDOG_TTYD_BASE", raising=False)
     monkeypatch.delitem(plugin_registry.PROVIDERS, "terminal", raising=False)
     assert console.ttyd_base() == ""
+
+
+def test_agent_card_has_no_terminal_link_even_with_a_terminal_provider(monkeypatch):
+    """세션 카드에 웹 터미널 링크가 없다(이슈 #2395) — 터미널 제공자가 있어도."""
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "terminal", _FakeTerminal("https://192.0.2.5"))
     a = {"id": "0a1b2c3d", "sid": "", "kind": "background", "name": "n", "state": "working",
          "cwd": "/x"}
     card = console._agent_card(a, "tok")
@@ -455,8 +454,8 @@ def test_issue_path_session_kill_parsing():
     assert console.parse_issue_path("/issues/12/session/kill/extra") == (None, "")
 
 
-def test_root_is_today_and_infra_holds_dashboard():
-    """루트가 오늘 화면으로 바뀌었다 — 폰 바로가기가 가리키는 곳이 자주 여는 화면.
+def test_root_is_now_and_infra_holds_dashboard():
+    """루트는 첫 화면(지금 — 처음엔 오늘 화면이었다)이다 — 폰 바로가기가 가리키는 곳이 자주 여는 화면.
     인프라 현황은 /infra 로 이사했고 대시보드의 탭 강조도 함께 옮겨야 한다."""
     dash = console.render_dashboard(None)
     assert 'active="/infra"' not in dash          # 렌더 결과엔 속성이 아니라
@@ -667,7 +666,7 @@ def test_deploy_gate_accepts_root_redirect_without_home_plugin(tmp_path):
         assert "실패" in r.stderr, bad
     # 200 은 여전히 본문 마커를 잰다 — 빈 본문(조회 실패로 접힌 화면 흉내)은 실패다.
     r = run("200 ")
-    assert r.returncode != 0 and "오늘 화면을 못 그렸다" in r.stderr
+    assert r.returncode != 0 and "지금 화면을 못 그렸다" in r.stderr
 
 
 def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
@@ -807,6 +806,7 @@ ABSORBED_EXPECTED = {
     # 달력 → 일정 보기(#2348 판 3). 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",   # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
+    "/today": "/",           # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다
 }
 
 
@@ -1079,3 +1079,39 @@ def test_absorbed_calendar_carries_view_off_src(monkeypatch, query, want):
 def test_absorbed_calendar_drops_query_without_plan_views(monkeypatch):
     monkeypatch.setattr(plugin_registry, "SCREEN_VIEWS", {"/plan": []})
     assert console.absorbed_dest("/calendar", "view=week&off=2") == "/plan"
+
+
+def test_period_matches_the_timer_that_actually_writes_the_snapshot():
+    """**값을 진짜 출처에 묶는다**(옛 오늘 화면 시험에서 옮겼다 — #2348 판 4).
+
+    `/infra` 와 같은 값인지만 재면 둘 다 같은 상수에서 파생되므로, 그 상수를 50분으로 바꾸는 변이가 스위트
+    전체를 통과한다. 그러면 감시가 죽어도 두 화면이 사이좋게 50분 동안 「모두 정상」이라 말한다.
+
+    스냅샷을 실제로 쓰는 것은 핵심 `systemd/watchdog.timer.in` 이다. 거기 적힌 주기와 상수가 어긋나면 RED —
+    타이머를 10분으로 바꾸는 날 상수도 같이 고치게 된다."""
+    import pathlib
+    import config
+    root = pathlib.Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    unit = (root / "systemd" / "watchdog.timer.in").read_text(encoding="utf-8")
+    m = re.search(r"OnUnitActiveSec=(\d+)min", unit)
+    assert m, "watchdog.timer 에서 주기를 못 읽었다 — 형식이 바뀌었나"
+    assert config.WATCH_PERIOD_SEC == int(m.group(1)) * 60
+
+
+def test_peek_agents_reports_the_age_it_found():
+    """`peek_agents` 가 나이를 상수로 거짓말해도 다른 그물은 전부 초록이었다(옛 오늘 화면 시험에서 옮겼다 —
+    #2348 판 4). 나이 자체를 여기서 잰다. 120초는 옛 `DASH_AGENTS_MAX_AGE`(표시용 지평)다."""
+    import time
+    saved = dict(console._agents_cache)
+    try:
+        console._agents_cache.update(
+            {"rows": {"a": {"id": "a"}}, "at": time.time() - 100,
+             "gen": 0, "err": None, "err_at": 0.0})
+        rows, age = console.peek_agents(120)
+        assert rows is not None
+        assert 95 <= age <= 105, age
+        # 지평 밖이면 둘 다 None — 나이만 남기면 호출부가 헷갈린다.
+        assert console.peek_agents(10) == (None, None)
+    finally:
+        console._agents_cache.clear()
+        console._agents_cache.update(saved)

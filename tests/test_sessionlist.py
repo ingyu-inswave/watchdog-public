@@ -202,34 +202,6 @@ def test_relaunch_wait_only_latest_open_and_no_wait_tag(conn):
     assert sl.verdict(_collect(conn, iid, registry=[])) == ("ended", "done")
 
 
-def test_bucket_bgs_does_not_call_agents(conn):
-    iid = tracker.create(conn, "오늘", size="M")
-    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
-    _job(BG, {"tempo": "blocked"})
-    v = sl.bucket_bgs(conn, {BG: SID, "dddddddd": ""}, now=NOW)   # conftest 가 dispatch.agents 를 던지게 막았다
-    assert v[BG] == ("wait", "blocked") and v["dddddddd"].group == "unknown"
-
-
-def test_agents_blocked_without_signal_is_not_waiting(conn):
-    """agents state 는 묶음 근거가 아니다 — blocked 라도 근거가 없으면 「입력 기다림」이 아니다."""
-    import recent
-    agents = {"eeeeeeee": {"id": "eeeeeeee", "state": "blocked", "name": "근거 없음", "sid": ""}}
-    assert recent.blocked_session_rows(conn, agents) == []
-    assert [s["bg"] for s in recent.working_session_rows(conn, agents)] == ["eeeeeeee"]
-
-
-def test_card_open_agents_working_waits_on_today_and_recent(conn, tmp_path, monkeypatch):
-    import recent
-    import today
-    iid = tracker.create(conn, "카드 열린 이슈", size="M")
-    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
-    _transcript([tool_use("AskUserQuestion", "toolu_Y", {"questions": []}, ts="2026-10-12T05:40:00.000Z")])
-    agents = {BG: {"id": BG, "state": "working", "name": "x", "sid": SID, "startedAt": ""}}
-    assert [b for b, _i, _t in recent.blocked_session_rows(conn, agents)] == [BG]
-    assert recent.working_session_rows(conn, agents) == []
-    assert "카드 열린 이슈" in today.waiting_card(agents, conn=conn)
-
-
 # ── 끝난 시각(spec 4.2) — 목록 속도(spec 6.4): mangru 시각이 있으면 대화 기록을 열지 않는다 ──
 def _ended_rnd(sid=SID):
     return sl.Round(1, 1, 1, sid[:8], sid, "launch", "2026-10-12T09:00:00", "2026-10-12T10:00:00")
@@ -257,23 +229,6 @@ def test_ended_at_falls_back_to_transcript_when_mangru_has_no_time(tmp_path, mon
 def test_ended_at_falls_back_to_round_end_without_any_time(tmp_path, monkeypatch):
     monkeypatch.setenv("WATCHDOG_CLAUDE_PROJECTS", str(tmp_path))
     assert sl.ended_at(_ended_rnd(), {}) == dt.datetime(2026, 10, 12, 10, 0)
-
-
-def test_unreadable_transcript_is_tagged_not_working_on_today(conn):
-    """spec 7 두 상태 — 도는 세션의 대화 기록을 못 읽으면 「대화 기록 못 읽음」 꼬리표를 달고, 「일하는 중」으로
-    단정하지 않는다. 오늘 화면 관제 카드의 행 고르기는 그대로다."""
-    import recent
-    import today
-    iid = tracker.create(conn, "기록 못 읽는 이슈", size="M")
-    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)          # 대화 기록 파일 없음
-    ok_sid = "ffffffff-1111-4222-8333-444444444444"
-    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:59:00.000Z")], sid=ok_sid)
-    agents = {BG: {"id": BG, "state": "working", "name": "x", "sid": SID, "startedAt": ""},
-              "ffffffff": {"id": "ffffffff", "state": "working", "name": "읽힘", "sid": ok_sid, "startedAt": ""}}
-    rows = recent.working_session_rows(conn, agents)
-    assert [(s["bg"], s["unread"]) for s in rows] == [(BG, True), ("ffffffff", False)]
-    frag = today.render_sessions_fragment(agents)
-    assert frag.count("대화 기록 못 읽음") == 1
 
 
 def test_unreadable_transcript_is_unknown_on_sessions_list(conn, tmp_path, monkeypatch):
@@ -405,50 +360,6 @@ def test_attach_row_first_does_not_steal_primary_issue(conn):
     assert [r.bg for r in sl.rounds_of(conn, made)] == ["f0000003"]
     rnd, issue = sl.round_of_bg(conn, "f0000003")
     assert rnd.iid == made and issue["id"] == made
-
-
-# ── 이슈 #1031 — 묶음 판정 속도: 10초 기억 ──
-def test_bucket_bgs_memoizes_verdict_for_ten_seconds(conn, monkeypatch):
-    iid = tracker.create(conn, "기억", size="M")
-    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
-    calls = []
-    monkeypatch.setattr(sl, "_block_of", lambda sid, **k: calls.append(sid) or ("busy", 0))
-    clock = [1000.0]
-    monkeypatch.setattr(sl.time, "monotonic", lambda: clock[0])
-    first = sl.bucket_bgs(conn, {BG: SID})
-    again = sl.bucket_bgs(conn, {BG: SID})
-    assert first == again and len(calls) == 1               # 두 번째는 대화 기록을 다시 읽지 않는다
-    clock[0] += sl.BUCKET_TTL_S
-    sl.bucket_bgs(conn, {BG: SID})
-    assert len(calls) == 2                                   # 10초가 지나면 다시 판정한다
-    sl.bucket_bgs(conn, {BG: "다른-sid"})
-    assert len(calls) == 3                                   # 키는 (bg, sid)
-
-
-def test_bucket_bgs_with_now_bypasses_memo(conn, monkeypatch):
-    iid = tracker.create(conn, "시험 시각", size="M")
-    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
-    calls = []
-    monkeypatch.setattr(sl, "_block_of", lambda sid, **k: calls.append(sid) or ("busy", 0))
-    sl.bucket_bgs(conn, {BG: SID})
-    sl.bucket_bgs(conn, {BG: SID}, now=NOW)
-    sl.bucket_bgs(conn, {BG: SID}, now=NOW)
-    assert len(calls) == 3
-
-
-def test_answer_forgets_bucket_verdicts(conn):
-    """결정에 답하면 묶음 판정 기억을 비운다 — 답한 뒤 10초 동안 「나를 기다림」이 남지 않게(리뷰 Minor)."""
-    import decisions
-    import issues
-    iid = tracker.create(conn, "답 기억", size="S")
-    t = "[결정 필요] 질문 — 1) A 2) B · 기본값: 1"
-    did = issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, t), t)
-    sl._BUCKET_MEMO[("bg", "sid")] = (0.0, None)
-    code, _msg, _back = decisions.handle_answer(did, {"opt": ["1"]})
-    assert code == 200 and sl._BUCKET_MEMO == {}
-    sl._BUCKET_MEMO[("bg", "sid")] = (0.0, None)
-    code, _msg, _back = decisions.handle_reopen(did, {})        # 되돌림도 같은 까닭으로 비운다
-    assert code == 200 and sl._BUCKET_MEMO == {}
 
 
 # ── 이슈 #1117 — 회차가 어떻게 끝났나(spec 1113 §4.1 세 갈래) ──

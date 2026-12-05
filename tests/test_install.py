@@ -17,11 +17,17 @@ import json
 import os
 import re
 import shutil
+import socket
+import sqlite3
 import stat
 import subprocess
+import sys
 import threading
+import tomllib
 
 import pytest
+import release
+from team_server import ServerProc
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALL = os.path.join(HERE, "bin", "install")
@@ -32,6 +38,9 @@ FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys
 state = os.environ["FAKE_STATE"]
 args = sys.argv[1:]
+if args == ["--version"]:          # 1단계의 판 읽기 — 로그에 적지 않는다(로그는 등록 호출만 센다)
+    print("2.1.999 (Claude Code)")
+    sys.exit(0)
 with open(os.path.join(state, "claude.log"), "a") as f:
     f.write(" ".join(args) + "\n")
 mk = os.path.join(state, "marketplaces.json")
@@ -263,7 +272,10 @@ def test_install_copies_cli_bin(installed):
     # [console] 은 주석으로만 싣는다 — 기본은 루프백. 주석을 풀면 그대로 맞는 설정이 된다(README 「다른 기기에서 열기」)
     assert "console" not in site
     text = (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8")
-    opened = re.sub(r"(?m)^# (\[console\]|bind =|port =|url =)", r"\1", text)
+    # 뒤따르는 주석 [team] 절(판 D)은 그대로 둔다 — 그 절의 `# url =` 은 팀 서버 주소다
+    head, sep, tail = text.partition("\n# [team]\n")
+    assert sep and "# url = " in tail
+    opened = re.sub(r"(?m)^# (\[console\]|bind =|port =|url =)", r"\1", head) + sep + tail
     assert opened != text
     on_path = w.home / "site-opened.toml"
     on_path.write_text(opened, encoding="utf-8")
@@ -352,7 +364,7 @@ def test_install_with_systemd_starts_console_and_asks(tmp_path, stub):
     w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
     env = w.env(WATCHDOG_OPS=stub)            # `watchdog url` → 흉내 관제소
     args = ("--name", "시험", "--webhook-file", str(w.hook_file))
-    r = w.run(*args, stdin="y\n", env=env)
+    r = w.run(*args, stdin="\ny\n", env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     unit_dir = w.home / ".config" / "systemd" / "user"
     unit = (unit_dir / "console.service").read_text(encoding="utf-8")
@@ -364,7 +376,7 @@ def test_install_with_systemd_starts_console_and_asks(tmp_path, stub):
     assert f"{stub}/ 200" in r.stdout and "도착 확인" in r.stdout and len(_Stub.posts) == 1
     # 다시 — 바뀐 것이 없으니 재기동하지 않는다. 도착을 아니라고 답하면 0 이 아니다
     n = len(calls)
-    r = w.run(*args, stdin="n\n", env=env)
+    r = w.run(*args, stdin="\nn\n", env=env)
     assert r.returncode != 0 and "도착하지 않았다" in r.stderr
     assert "재기동하지 않았다" in r.stdout
     assert not any("restart" in c for c in w.log("systemctl.log")[n:])
@@ -465,20 +477,20 @@ def test_install_restarts_console_after_site_edit(tmp_path, stub):
     w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
     env = w.env(WATCHDOG_OPS=stub)
     args = ("--name", "시험", "--webhook-file", str(w.hook_file))
-    w.run_ok(*args, stdin="y\n", env=env)
+    w.run_ok(*args, stdin="\ny\n", env=env)
     site = w.home / ".watchdog" / "site.toml"
     stamp = w.home / ".watchdog" / ".site.installed"
     digest = lambda: hashlib.sha256(site.read_bytes()).hexdigest()   # noqa: E731
     assert stamp.read_text() == digest() + "\n" and stat.S_IMODE(os.stat(stamp).st_mode) == 0o600
     # 고치지 않고 다시 — 재기동하지 않는다
     n = len(w.log("systemctl.log"))
-    r = w.run_ok(*args, stdin="y\n", env=env)
+    r = w.run_ok(*args, stdin="\ny\n", env=env)
     assert "재기동하지 않았다" in r.stdout and not any("restart" in c for c in w.log("systemctl.log")[n:])
     # site.toml 만 고치고 다시 — 재기동한다, 기록은 새 해시로
     with open(site, "a", encoding="utf-8") as f:
         f.write("# 손으로 고쳤다\n")
     n = len(w.log("systemctl.log"))
-    r = w.run_ok(*args, stdin="y\n", env=env)
+    r = w.run_ok(*args, stdin="\ny\n", env=env)
     assert "지난 설치가 남긴 기록과 다르다" in r.stdout
     assert "--user restart console.service" in w.log("systemctl.log")[n:]
     assert stamp.read_text() == digest() + "\n"
@@ -519,10 +531,10 @@ def test_install_webhook_from_input(tmp_path, stub):
     _Stub.posts.clear()
     w = World(tmp_path, stub)
     args = ("--no-systemd", "--name", "시험")
-    r = w.run(*args, stdin="not-a-url-SECRET-abc\n")
+    r = w.run(*args, stdin="\nnot-a-url-SECRET-abc\n")
     assert r.returncode != 0 and "http(s) 주소 한 줄이 아니다(입력" in r.stderr, r.stderr
     assert "SECRET-abc" not in r.stdout + r.stderr and not w.dst.exists()
-    r = w.run_ok(*args, stdin=w.hook_url + "\ny\n")
+    r = w.run_ok(*args, stdin="\n" + w.hook_url + "\ny\n")
     assert "  깔았다(600)" in r.stdout and "도착 확인" in r.stdout and len(_Stub.posts) == 1
     assert (w.home / ".watchdog" / "discord-webhook").read_text().strip() == w.hook_url
     assert w.hook_url not in r.stdout + r.stderr
@@ -557,3 +569,370 @@ def test_install_points_launch_at_registered_repo(tmp_path, stub):
     assert "를 아직 신뢰하지 않는다" not in r.stdout and "가 없다 — 이대로는 세션 발사가" not in r.stdout
     src = open(INSTALL, encoding="utf-8").read()
     assert "dispatch.py" not in src and "UNATTENDED_CWD" not in src, "설치가 폴백 상수를 다시 읽는다"
+
+
+# ── 판 D(이슈 #2294) — 판·팀 서버·연결 토큰·개인 번호대·team check→join·install.json ──────────
+
+TEAM_TOKEN = "wdc_" + "A" * 43       # 판 B 의 꼴 — `wdc_` + token_urlsafe(32)(43자)
+
+
+def _closed_port():
+    """아무도 듣지 않는 루프백 포트 — 연결이 곧바로 거절된다(`team_fixture.closed_port` 와 같다)."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _team_args(w, url, token=TEAM_TOKEN):
+    tok = w.root / "team-token.txt"           # HOME 밖 — 설치가 ~/.watchdog/team-token 으로 옮긴다
+    tok.write_text(token + "\n", encoding="utf-8")
+    return (*BASIC, "--webhook-file", str(w.hook_file), "--team-url", url, "--team-token-file", str(tok))
+
+
+def _db(home):
+    return sqlite3.connect(str(home / ".watchdog" / "tracker.db"))
+
+
+def _next_issue(home):
+    c = _db(home)
+    try:
+        r = c.execute("SELECT seq FROM sqlite_sequence WHERE name='issue'").fetchone()
+    finally:
+        c.close()
+    return (r[0] if r else 0) + 1
+
+
+@pytest.fixture(scope="module")
+def team_installed(tmp_path_factory, stub):
+    """팀 서버 주소(닫힌 루프백 포트)와 연결 토큰 파일로 같은 HOME 에 두 번 깐다."""
+    w = World(tmp_path_factory.mktemp("team"), stub)
+    w.url = f"http://127.0.0.1:{_closed_port()}"
+    args = _team_args(w, w.url + "/")         # 끝 `/` 는 걷는다
+    w.first = w.run_ok(*args)
+    w.snap1 = _snapshot(w.home)
+    w.second = w.run_ok(*args)
+    w.snap2 = _snapshot(w.home)
+    return w
+
+
+def test_install_team_url_and_token_file(team_installed):
+    w = team_installed
+    site = tomllib.loads((w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8"))
+    assert site["team"]["url"] == w.url
+    tok = w.home / ".watchdog" / "team-token"
+    assert stat.S_IMODE(os.stat(tok).st_mode) == 0o600
+    assert tok.read_text(encoding="utf-8") == TEAM_TOKEN + "\n"
+    assert f"4-1 팀 서버 {w.url}\n" in w.first.stdout
+    assert "  --team-token-file 에서 깔았다(600)" in w.first.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
+    for out in w.outputs:
+        assert TEAM_TOKEN not in out
+
+
+def test_install_team_twice_is_identical(team_installed):
+    w = team_installed
+    assert w.snap1 == w.snap2, sorted(set(w.snap1.items()) ^ set(w.snap2.items()))[:10]
+    assert ".watchdog/install.json" in w.snap2 and ".watchdog/team-token" in w.snap2
+    step42 = w.second.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
+    assert "이미 같은 토큰이다 — 그대로 둔다" in step42         # --team-token-file 을 다시 줬다 — 같으면 그대로
+    assert "다음 번호를 올렸다(다음 이슈 번호 20001, 옛 행은 그대로)" in w.first.stdout
+    assert "이미 올라가 있다(다음 이슈 번호 20001)" in w.second.stdout
+    assert "— 이미 같다" in w.second.stdout.split("9 기록")[1]
+
+
+def test_install_team_unreachable_ends_zero_without_join(team_installed):
+    w = team_installed
+    out = w.first.stdout
+    assert "8 팀 서버 확인" in out and "서버에 닿지 못했다" in out
+    assert "  주소와 망을 확인하고 watchdog team check\n" in out
+    assert "  고친 뒤: watchdog team check && watchdog team join\n" in out
+    assert "합류:" not in out and "이미 합류" not in out
+    c = _db(w.home)
+    try:
+        assert c.execute("SELECT COUNT(*) FROM setting WHERE key='team.ranges'").fetchone()[0] == 0
+    finally:
+        c.close()
+
+
+def test_install_rejects_malformed_team_token_without_printing(tmp_path, stub):
+    w = World(tmp_path, stub)
+    r = w.run(*_team_args(w, f"http://127.0.0.1:{_closed_port()}", token="wdc_short"))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "연결 토큰 꼴이 아니다(--team-token-file, 값은 찍지 않는다)" in r.stderr
+    assert "wdc_short" not in r.stdout + r.stderr
+    assert not (w.home / ".watchdog" / "team-token").exists()
+
+
+def test_install_team_token_file_replaces_existing_token(tmp_path, stub):
+    """토큰 파일이 이미 있어도 --team-token-file 을 주면 바꾼다(같은 꼴 검사·600·값은 찍지 않는다). 주지 않으면
+    있는 파일을 그대로 둔다."""
+    w = World(tmp_path, stub)
+    url = f"http://127.0.0.1:{_closed_port()}"
+    w.run_ok(*_team_args(w, url))
+    tok = w.home / ".watchdog" / "team-token"
+    new_token = "wdc_" + "B" * 43
+    r = w.run_ok(*_team_args(w, url, token=new_token))
+    step42 = r.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
+    assert "  이미 있었다 — --team-token-file 의 토큰으로 바꿨다(600)\n" in step42, step42
+    assert tok.read_text(encoding="utf-8") == new_token + "\n"
+    assert stat.S_IMODE(os.stat(tok).st_mode) == 0o600
+    r = w.run(*_team_args(w, url, token="wdc_short"))                 # 꼴이 틀리면 멈추고 있는 토큰은 그대로
+    assert r.returncode == 1 and "연결 토큰 꼴이 아니다(--team-token-file, 값은 찍지 않는다)" in r.stderr
+    assert tok.read_text(encoding="utf-8") == new_token + "\n"
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), "--team-url", url)
+    assert "  이미 있다(600) — 그대로 둔다" in r.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
+    assert tok.read_text(encoding="utf-8") == new_token + "\n"
+    for out in w.outputs:
+        assert TEAM_TOKEN not in out and new_token not in out
+
+
+def test_install_rejects_bad_team_url(tmp_path, stub):
+    w = World(tmp_path, stub)
+    for bad in ("http://team.example", "ftp://x", "team.example", "https://"):
+        r = w.run(*_team_args(w, bad))
+        assert r.returncode == 1 and "https:// 로 시작한다" in r.stderr, (bad, r.stderr)
+        assert not (w.home / ".watchdog" / "team-token").exists()
+
+
+def test_install_no_team_skips_team_steps(tmp_path, stub):
+    w = World(tmp_path, stub)
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), "--no-team")
+    assert "4-1 팀 서버 — 건너뜀(개인으로만 쓴다)" in r.stdout
+    assert "4-2 연결 토큰" not in r.stdout and "8 팀 서버 확인" not in r.stdout
+    assert "4-3 개인 번호대" in r.stdout and _next_issue(w.home) == 20001
+    assert not (w.home / ".watchdog" / "team-token").exists()
+    text = (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8")
+    assert "\n# [team]\n" in text and "team" not in tomllib.loads(text)
+
+
+def test_install_existing_site_without_team_url_prints_lines(tmp_path, stub):
+    """있는 site.toml 은 덮지 않는다 — [team] url 이 없는데 주소를 받았으면 넣을 두 줄을 찍는다."""
+    w = World(tmp_path, stub)
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), "--no-team")
+    url = f"http://127.0.0.1:{_closed_port()}"
+    r = w.run_ok(*_team_args(w, url))
+    assert "[team] url 이 없다 — 이 두 줄을" in r.stdout
+    assert "    [team]\n" in r.stdout and f'    url = "{url}"\n' in r.stdout
+    assert "team" not in tomllib.loads((w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8"))
+
+
+def test_install_team_url_changes_existing_site_url_with_notice(tmp_path, stub):
+    """있는 site.toml 의 [team] url 과 다른 --team-url — 그 한 줄을 바꾸고 「팀 서버 주소를 바꾼다: <옛> → <새>」 를
+    찍는다(판 5 결함 8). `--team-token-file` 이 있는 토큰을 바꾸는 것과 같은 꼴이다 — 전에는 4-1 만 새 주소를 찍고
+    파일은 옛 주소라 8단계 `team check` 가 옛 서버로 갔다. 같은 주소면 아무 줄도 없고, dry-run 은 쓰지 않는다."""
+    w = World(tmp_path, stub)
+    a = f"http://127.0.0.1:{_closed_port()}"
+    b = f"http://127.0.0.1:{_closed_port()}"
+    w.run_ok(*_team_args(w, a))
+    site = w.home / ".watchdog" / "site.toml"
+    before = site.read_text(encoding="utf-8")
+
+    r = w.run_ok("--dry-run", *_team_args(w, b))
+    assert f"  (dry-run) 팀 서버 주소를 바꾼다: {a} → {b}\n" in r.stdout, r.stdout
+    assert site.read_text(encoding="utf-8") == before
+
+    r = w.run_ok(*_team_args(w, b + "/"))                              # 끝 `/` 는 걷고 견준다
+    assert f"  팀 서버 주소를 바꾼다: {a} → {b}\n" in r.stdout, r.stdout
+    after = site.read_text(encoding="utf-8")
+    assert after == before.replace(f'url = "{a}"', f'url = "{b}"')      # 그 한 줄만 바뀐다
+    assert stat.S_IMODE(os.stat(site).st_mode) == 0o600
+    step8 = r.stdout.split("8 팀 서버 확인")[1]
+    assert b in step8 and a not in step8                               # team check 가 새 주소로 간다
+
+    r = w.run_ok(*_team_args(w, b))
+    assert "팀 서버 주소를 바꾼다" not in r.stdout
+    assert site.read_text(encoding="utf-8") == after
+
+
+def _set_team(home, key, value):
+    c = _db(home)
+    try:
+        c.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, '2026-12-05T10:00:00')"
+                  " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        c.commit()
+    finally:
+        c.close()
+
+
+def test_install_team_url_keeps_url_while_joined(tmp_path, stub):
+    """합류한 콘솔(떠나지 않은)은 다른 --team-url 로 [team] url 을 바꾸지 않는다 — 한 줄 안내만 찍고 옛 주소로 이어
+    간다(판 5 리뷰). 다른 팀 서버로 바꾸면 번호대·커서가 옛 서버 것이라 사본이 엉킨다. 떠난 뒤(`team.state='left'`)면
+    바꾼다."""
+    w = World(tmp_path, stub)
+    a = f"http://127.0.0.1:{_closed_port()}"
+    b = f"http://127.0.0.1:{_closed_port()}"
+    w.run_ok(*_team_args(w, a))
+    _set_team(w.home, "team.ranges", json.dumps({"issue": [101, 20000]}))
+    site = w.home / ".watchdog" / "site.toml"
+    before = site.read_text(encoding="utf-8")
+    refuse = f"  합류한 팀이 있다 — 주소를 바꾸려면 watchdog team leave 뒤 다시 설치하라(지금 {a}, 받은 {b})\n"
+
+    r = w.run_ok("--dry-run", *_team_args(w, b))
+    assert refuse in r.stdout and "팀 서버 주소를 바꾼다" not in r.stdout, r.stdout
+    r = w.run_ok(*_team_args(w, b))
+    assert refuse in r.stdout and "팀 서버 주소를 바꾼다" not in r.stdout, r.stdout
+    assert site.read_text(encoding="utf-8") == before
+    step8 = r.stdout.split("8 팀 서버 확인")[1]
+    assert a in step8 and b not in step8                               # team check 는 옛 주소로 간다
+
+    _set_team(w.home, "team.state", "left")
+    r = w.run_ok(*_team_args(w, b))
+    assert f"  팀 서버 주소를 바꾼다: {a} → {b}\n" in r.stdout and "합류한 팀이 있다" not in r.stdout, r.stdout
+    assert site.read_text(encoding="utf-8") == before.replace(f'url = "{a}"', f'url = "{b}"')
+
+
+def test_install_asks_team_url_and_token_then_update_does_not_ask(tmp_path, stub):
+    """--yes 없이 — 주소와 토큰을 묻는다(토큰은 화면에 안 보이고 찍지 않는다). 다시 돌릴 때(갱신) 주소는 있는
+    site.toml 의 [team] url 이라 묻지 않는다 — 물었다면 「y」를 주소로 받아 멈췄을 것이다."""
+    w = World(tmp_path, stub)
+    url = f"http://127.0.0.1:{_closed_port()}"
+    args = ("--no-systemd", "--name", "시험")
+    r = w.run_ok(*args, stdin=f"{url}\n{w.hook_url}\n{TEAM_TOKEN}\ny\n")
+    assert f"4-1 팀 서버 {url}\n" in r.stdout and "  깔았다(600)" in r.stdout.split("4-2 연결 토큰")[1]
+    assert (w.home / ".watchdog" / "team-token").read_text(encoding="utf-8") == TEAM_TOKEN + "\n"
+    assert TEAM_TOKEN not in r.stdout + r.stderr
+    r = w.run_ok(*args, stdin="y\n")
+    assert f"4-1 팀 서버 {url}\n" in r.stdout and "8 팀 서버 확인" in r.stdout
+
+
+def test_install_reserves_personal_ids_new_db(installed):
+    assert _next_issue(installed.home) == 20001
+    assert "이미 올라가 있다(다음 이슈 번호 20001)" in installed.second.stdout
+
+
+def test_install_reserves_personal_ids_old_db(tmp_path, stub):
+    w = World(tmp_path, stub)
+    (w.home / ".watchdog").mkdir(mode=0o700)
+    db = w.home / ".watchdog" / "tracker.db"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import tracker; c = tracker.connect()\n"
+            "for _ in range(3): tracker.create(c, '옛 일', size='S')\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "OPS_SVC_"))}
+    subprocess.run([sys.executable, "-c", code, HERE], check=True, timeout=60,
+                   env={**env, "HOME": str(w.home), "WATCHDOG_TRACKER_DB": str(db)})
+    assert _next_issue(w.home) == 4
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    assert "다음 번호를 올렸다(다음 이슈 번호 20001, 옛 행은 그대로)" in r.stdout
+    assert _next_issue(w.home) == 20001
+    c = _db(w.home)
+    try:
+        rows = c.execute("SELECT id, title FROM issue ORDER BY id").fetchall()
+    finally:
+        c.close()
+    assert rows == [(1, "옛 일"), (2, "옛 일"), (3, "옛 일")]
+
+
+def test_install_dry_run_prints_new_steps_writes_nothing(tmp_path, stub):
+    w = World(tmp_path, stub)
+    tok = w.root / "team-token.txt"
+    tok.write_text(TEAM_TOKEN + "\n", encoding="utf-8")
+    r = w.run_ok("--dry-run", "--yes", "--no-systemd", "--webhook-file", str(w.hook_file),
+                 "--team-url", "https://t.example", "--team-token-file", str(tok))
+    for s in ("0 판 ", "4-1 팀 서버 https://t.example", "4-2 연결 토큰", "4-3 개인 번호대", "9 기록",
+              "watchdog team check → 통과하면 watchdog team join(이미 합류면 건너뛴다)",
+              'url = "https://t.example"'):
+        assert s in r.stdout, s
+    assert TEAM_TOKEN not in r.stdout + r.stderr
+    assert _snapshot(w.home, skip=None) == {}, "dry-run 이 HOME 에 썼다"
+
+
+def test_install_release_line_reads_clone_and_deploy(tmp_path, stub):
+    w = World(tmp_path, stub)
+    clone = tmp_path / "clone"
+    shutil.copytree(HERE, clone, symlinks=True, ignore=_CLONE_SKIP)
+    rel = {"number": 5, "compat": 1, "source": "0" * 40, "published": "2026-12-05"}
+    (clone / "release.json").write_text(json.dumps(rel), encoding="utf-8")
+    args = (*BASIC, "--webhook-file", str(w.hook_file))
+    r = w.run_ok(*args, install=clone / "bin" / "install")
+    assert "0 판 r5(호환 1) (처음 설치)" in r.stdout, r.stdout
+    assert "옛 판으로 내린다" not in r.stdout
+    data = json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))
+    assert data["src"] == str(clone) and data["release"] == "1.5"
+    (clone / "release.json").write_text(json.dumps({**rel, "number": 3}), encoding="utf-8")
+    r = w.run_ok(*args, install=clone / "bin" / "install")
+    assert "0 판 r3(호환 1) (지난 설치 r5)" in r.stdout and "  옛 판으로 내린다 — 이어 간다" in r.stdout
+    assert json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))["release"] == "1.3"
+
+
+def test_install_json_written_once(installed):
+    p = installed.home / ".watchdog" / "install.json"
+    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    data = json.loads(p.read_text(encoding="utf-8"))
+    assert data["src"] == HERE and data["release"] == f"1.{release.number(HERE)}"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", data["at"])
+    assert f"9 기록 {p}\n" in installed.first.stdout and f"9 기록 {p} — 이미 같다" in installed.second.stdout
+
+
+def test_install_prints_claude_version(installed):
+    line = [ln for ln in installed.first.stdout.splitlines() if ln.startswith("  python3 ")]
+    assert len(line) == 1 and "claude 판 2.1.999 (Claude Code)" in line[0], line
+
+
+def test_install_hints_cross_session_inbound(tmp_path, stub):
+    w = World(tmp_path, stub)
+    hint = '"crossSessionInbound": "accept" 를 넣어라'
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert hint in r.stdout
+    settings = w.home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"crossSessionInbound": "accept"}), encoding="utf-8")
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert hint not in r.stdout
+    assert json.loads(settings.read_text("utf-8")) == {"crossSessionInbound": "accept"}
+
+
+def test_install_joins_live_server_then_already_joined(tmp_path, stub):
+    srv = ServerProc(tmp_path / "s")
+    try:
+        root = tmp_path / "w"
+        root.mkdir()
+        w = World(root, stub)
+        args = _team_args(w, srv.url, token=srv.tokens["alice"])
+        r = w.run_ok(*args)
+        assert f"합류: 서버 {srv.url}, 나 alice" in r.stdout, r.stdout
+        assert "이미 합류" not in r.stdout
+        r = w.run_ok(*args)
+        assert "  이미 합류 — watchdog team status 로 본다" in r.stdout, r.stdout
+        assert "합류: 서버" not in r.stdout
+        assert srv.tokens["alice"] not in "".join(w.outputs)
+    finally:
+        srv.close()
+
+
+class _UpgradeMe(http.server.BaseHTTPRequestHandler):
+    """`GET /api/v1/me` 에 판 폭 밖(`version.ok` 거짓)으로 답하는 팀 서버 흉내 — `me` 는 판 문 밖이라 200 이다."""
+
+    def do_GET(self):  # noqa: N802
+        if self.path != "/api/v1/me":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps({"login": "alice", "name": "Alice", "epoch": "e0", "head": 0, "ranges": [],
+                           "version": {"ok": False, "server": "5.40", "min": 3, "console": "1.0"}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Watchdog-Server-Version", "5.40")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_install_team_upgrade_hint_names_server_version(tmp_path, stub):
+    """team check 가 「갱신 필요」면 8단계 안내가 서버 판을 채운다 — `?` 가 아니라 teamver 가 남긴 `team.link` 에서."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _UpgradeMe)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        w = World(tmp_path, stub)
+        r = w.run_ok(*_team_args(w, f"http://127.0.0.1:{srv.server_address[1]}"))
+    finally:
+        srv.shutdown()
+    out = r.stdout.split("8 팀 서버 확인")[1]
+    assert "갱신 필요" in out, out
+    assert f"  이 클론이 호환 1(r{release.number(HERE)}), 서버가 호환 5(r40)다 — git pull 뒤 다시\n" in out, out
+    assert "?" not in out.split("갱신 필요")[1], out
+    assert "  고친 뒤: watchdog team check && watchdog team join\n" in out
+    assert "합류:" not in out

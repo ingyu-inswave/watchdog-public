@@ -1,11 +1,10 @@
-"""관제소 UI/UX 감사 3회차(이슈 #760) — 구현자 p1 몫 중 비서·홈 화면 그물(판 G 가 `tests/test_ux_r3_p1.py`
+"""관제소 UI/UX 감사 3회차(이슈 #760) — 구현자 p1 몫 중 비서 화면 그물(판 G 가 `tests/test_ux_r3_p1.py`
 에서 옮겼다). 테스트 이름이 감사 결과의 번호(G1-N)를 든다."""
 import re
 
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
 
 import assist  # noqa: E402
-import today  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -44,13 +43,3 @@ def test_g1_3_allday_checkbox_uses_the_checkbox_line_idiom():
     assert re.search(r'<label class="cbline[^"]*"><input type="checkbox" '
                      r'name="allday"', html)
     assert '<label class="meta"><input type="checkbox" name="allday"' not in html
-
-
-# ── G1-27 홈 일별 처리 ─────────────────────────────────────────────────
-
-def test_g1_27_bars_card_is_not_drawn_on_an_empty_week():
-    conn = tracker.connect()
-    try:
-        assert today.closed_bars_card(conn) == ""
-    finally:
-        conn.close()

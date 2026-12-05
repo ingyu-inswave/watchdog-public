@@ -306,9 +306,11 @@ def _keep(key, ver, rows, cut, nread):
 Pair = collections.namedtuple("Pair", "name match")
 
 PAIR_WINDOW = 5                     # 결정 답·현장 전달 짝의 시각 허용(초)
-# 그 mid 를 든 `[대화]` 로그(`sessionchat._log_line` 꼬리 — held·socket·resume, 옛 기록의 `queued #{wid}`). 짝 1 과 짝 5 가
-# 같은 열쇠를 본다.
-_CHAT_LOG_RE = re.compile(r"^\[대화\] .*\((c[0-9a-f]{8}), (socket|resume|held|queued #\d+)\)$")
+# 그 mid 를 든 `[대화]` 로그(`sessionchat._log_line` 꼬리 — held·socket·resume, 옛 기록의 `queued #{wid}`, 끝난 뒤 보내기·
+# 멈추고 보내기의 `sessionchat.WHEN_TAG` 글 — 이슈 #2395). 짝 1 과 짝 5 가 같은 열쇠를 본다.
+_CHAT_LOG_TAILS = "|".join(("socket", "resume", "held", r"queued #\d+")
+                           + tuple(re.escape(t) for t in sessionchat.WHEN_TAG.values()))
+_CHAT_LOG_RE = re.compile(rf"^\[대화\] .*\((c[0-9a-f]{{8}}), ({_CHAT_LOG_TAILS})\)$")
 _MERGE_WAIT_RE = re.compile(r"^\[머지 대기\] 큐 (\d+) ")
 _REMAINDER_HEAD = "[잔여 본문]"
 _MARK_HEAD = "[화면 마킹]"
@@ -537,7 +539,7 @@ def _hm(ms):
 
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
-          path_for=transcript.path_for, ttyd="", relay=None):
+          path_for=transcript.path_for, relay=None):
     """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views"}`. **아무것도 쓰지 않는다**
     — `commits.discover` 도 부르지 않고 페이지 GET 이 남긴 메모(`commits.remembered`)만 읽는다.
 
@@ -549,7 +551,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     항목(`items`)은 `{"key", "ms", "kind", …}` — `older`(맨 앞, `next`·`first`) · `fold`(창 앞 보관 지난 실들, `threads`) ·
     `hist`(`ev`) · `attach`(`row`) · `seam`(`th`·`sub`·`text_log`·`cut`·`last_handoff`·`fold`) · `line`(`line`·`sid8`·`fold`) ·
     `bundle`(`lines`·`sid8`·`fold`). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
-    이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3). `ttyd` 는 받는 세션 지금 줄의 [답하기]·[터미널] 주소(`issues.resume_href`)가 쓴다.
+    이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3).
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
     「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26)."""
     import fieldstart              # 늦은 import — fieldstart 가 issues 를 import 한다
@@ -611,7 +613,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
 
     def view(sid, rows, full):
         return sessionchat.session_view(conn, iid, sid, agents=agents, registry=registry, path_for=path_for, rows=rows,
-                                        full=full, now=now, ttyd=ttyd)
+                                        full=full, now=now)
 
     for t in win["in"]:
         fold = t["sid8"] if t["seam"] == "commit" and t["batch"] else ""

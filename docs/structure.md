@@ -22,7 +22,7 @@
 불러 라우트, 메뉴, 배치 잡, DB 테이블, 주기 작업, 화면 조각, 알림 발송처 같은 자리를 채운다. 등록 중에 예외가 난 플러그인은
 그것만 꺼지고 알림함에 기록된다. 관제소는 그대로 뜬다.
 
-플러그인 사이에 버전이나 의존 관리는 없다. 서로 기대는 기능은 한 플러그인에 묶는다. 예를 들어 오늘 화면과 브리핑은 캘린더와
+플러그인 사이에 버전이나 의존 관리는 없다. 서로 기대는 기능은 한 플러그인에 묶는다. 예를 들어 비서와 브리핑은 캘린더와
 메일에 기대므로 `google` 플러그인 하나에 같이 들어 있다.
 
 ## 세 층
@@ -39,7 +39,7 @@
 
 | 플러그인 | 담는 것 | 켜기 전에 필요한 것 |
 |---|---|---|
-| `google` | 오늘 화면(홈), 캘린더와 Tasks, 메일 초안, Chat(비서의 채팅 절과 방 화면 `/assist/chat`), 브리핑, 주간 현황 | 각자의 Google OAuth 클라이언트([`plugins/google/README.md`](../plugins/google/README.md)) |
+| `google` | 캘린더와 Tasks, 메일 초안, Chat(비서의 채팅 절과 방 화면 `/assist/chat`), 브리핑, 주간 현황 | 각자의 Google OAuth 클라이언트([`plugins/google/README.md`](../plugins/google/README.md)) |
 | `meetings` | 회의록, 메모, STT | 음성 인식 도구와 녹음 자리 |
 | `ntfy` | ntfy 로 폰 알림 보내기 | 닿을 수 있는 ntfy 서버 |
 | `edgesquare` | EdgeSquare 머지 저장소 명세, CI 잡, 개발 슬롯 정보, DB 조회(`/db`), 매뉴얼 화면 | EdgeSquare 체크아웃 |

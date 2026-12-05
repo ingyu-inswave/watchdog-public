@@ -319,6 +319,107 @@ def test_assignee_cli_validates(conn, monkeypatch):
     assert seen == [("POST", f"/api/issues/{TEAM}", {"assignee": ["bob"]})]
 
 
+# ── 넘겨받기는 발사가 성공한 뒤(이월 결함 7)·세션은 남의 담당을 못 가져온다(Q5b) ─────────
+
+def _real_launch(monkeypatch, run):
+    """진짜 `dispatch.run_claude`·`resume_claude`(문턱 포함)에 `work.run` 만 `run` 으로 바꾼다."""
+    monkeypatch.setattr(dispatch, "run_claude", _REAL_RUN_CLAUDE)
+    monkeypatch.setattr(dispatch, "resume_claude", _REAL_RESUME_CLAUDE)
+    monkeypatch.setattr(work, "run", run)
+
+
+def _kept_bob(conn):
+    """담당이 그대로 bob 이고 넘겨받기 로그도, 보낼 칸의 담당 줄도 없다."""
+    assert _assignee(conn, TEAM) == "bob"
+    assert not any("넘겨받았다" in t for t in _logs(conn, TEAM)), _logs(conn, TEAM)
+    assert not any(r["entity"] == "issue" and r["fields"] == "assignee" for r in _outbox(conn, TEAM)), _outbox(conn, TEAM)
+
+
+def _post_launch():
+    with LiveConsole() as c:
+        st, _loc, _b = c.post(f"/issues/{TEAM}/session", {"pf_force": "1"}, token=TOKEN)
+    return st
+
+
+def test_manual_launch_failure_keeps_assignee(conn, monkeypatch):
+    calls = []
+
+    def run(kind, payload, *, issue_id=None, **kw):
+        calls.append((kind, issue_id))
+        return ("nm", 1, "boom")
+    _real_launch(monkeypatch, run)
+    _post_launch()
+    assert calls == [("launch", TEAM)]                                # 발사는 시도됐고 실패했다
+    _kept_bob(conn)
+
+
+def test_manual_launch_refused_by_worker_keeps_assignee(conn, monkeypatch):
+    calls = []
+
+    def run(kind, payload, *, issue_id=None, **kw):
+        calls.append((kind, issue_id))
+        raise work.Refused("x")
+    _real_launch(monkeypatch, run)
+    _post_launch()
+    assert calls == [("launch", TEAM)]
+    _kept_bob(conn)
+
+
+def test_resume_failure_keeps_assignee(conn, monkeypatch, web):
+    _real_launch(monkeypatch, lambda kind, payload, **kw: (False, "x"))
+    with teamsync.manual_launch():
+        assert teamsync.in_manual()
+        got = dispatch.resume_claude("s" * 36, "hi", "/srv/x", issue_id=TEAM)
+    assert got == (False, "x")
+    _kept_bob(conn)
+
+
+def test_manual_resume_success_takes_over(conn, monkeypatch, web):
+    _real_launch(monkeypatch, lambda kind, payload, **kw: (True, "ok"))
+    with teamsync.manual_launch():
+        got = dispatch.resume_claude("s" * 36, "hi", "/srv/x", issue_id=TEAM)
+    assert got == (True, "ok")
+    assert _assignee(conn, TEAM) == "alice"
+    assert "담당을 bob 에서 넘겨받았다" in _logs(conn, TEAM)
+
+
+def test_take_over_writes_only_if_assignee_unchanged(conn):
+    """넘겨받기 쓰기는 지금 담당이 판정 때의 옛 담당일 때만 — 그 사이 누가 바꿨으면 손대지 않는다."""
+    conn.execute("UPDATE issue SET assignee='carol' WHERE id=?", (TEAM,))
+    conn.commit()
+    assert teamsync.take_over(TEAM, "bob") is False
+    assert _assignee(conn, TEAM) == "carol"
+    assert teamsync.take_over(TEAM, "carol") is True
+    assert _assignee(conn, TEAM) == "alice"
+    assert "담당을 carol 에서 넘겨받았다" in _logs(conn, TEAM)
+
+
+def test_launch_check_writes_nothing(conn, web):
+    with teamsync.manual_launch():
+        assert teamsync.launch_check(TEAM) == ("", "bob")             # 넘겨받을 옛 담당만 알려 준다
+    assert teamsync.launch_check(TEAM) == ("담당이 아니다(담당 bob)", None)   # 표지 밖은 거절
+    _kept_bob(conn)
+    conn.execute("UPDATE issue SET assignee='alice' WHERE id=?", (TEAM,))
+    conn.commit()
+    assert teamsync.launch_check(TEAM) == ("", None)                  # 내 담당 — 넘겨받을 것이 없다
+
+
+def test_session_cannot_take_others_assignee(conn):
+    def api(iid, value):
+        code, text = issues.handle_api_update(iid, {"assignee": [value]})
+        return code, json.loads(text)
+    team_fixture.team_issue(conn, 151, size="S", tags="repo:edge", assignee="")
+    try:
+        tracker.set_src("cli", "issue set", session="abcd1234")
+        assert api(TEAM, "alice") == (400, {"error": "세션은 남의 담당을 가져오지 못한다(담당 bob) — 사람이 콘솔에서 바꾼다"})
+        assert _assignee(conn, TEAM) == "bob"
+        assert api(151, "alice")[0] == 200 and _assignee(conn, 151) == "alice"      # 빈 값 → 나 는 받는다
+        tracker.clear_src()
+        assert api(TEAM, "alice")[0] == 200 and _assignee(conn, TEAM) == "alice"    # 사람은 바꾼다
+    finally:
+        tracker.clear_src()
+
+
 # ── 사람 발사 표지가 입구의 발사까지 가는가(Review Focus 1) ───────────────
 
 def test_carry_manual(web):

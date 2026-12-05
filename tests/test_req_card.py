@@ -36,7 +36,7 @@ def _check(*qs):
 
 
 def _detail(iid, **kw):
-    code, html = issues.render_issue_detail(TOK, iid, agents=[], ttyd_base="", **kw)
+    code, html = issues.render_issue_detail(TOK, iid, agents=[], **kw)
     assert code == 200
     return html
 

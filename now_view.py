@@ -165,19 +165,13 @@ def _talk_href(r):
     return "/sessions?s=" + ui.esc(r.get("bg8") or "")
 
 
-def _run_menu_action(r, token, ttyd_base):
-    """돌고 있음 행의 흐름 동작(대개 「터미널」)을 판 줄 하나로. 터미널 주소가 없으면 판의 「이슈 열기」가 같은 자리라 빈
-    글이다. 그 밖 동작은 흐름 그림을 그대로 싣되 `data-nav-main` 은 뗀다."""
+def _run_menu_action(r, token):
+    """돌고 있음 행의 흐름 동작을 판 줄 하나로. 세션 붙기 동작(terminal·reply — 웹 터미널 단추였다, 이슈 #2395 에서 걷음)은
+    판의 「이슈 열기」가 같은 자리라 빈 글이다. 그 밖 동작은 흐름 그림을 그대로 싣되 `data-nav-main` 은 뗀다."""
     a = r.get("action") or {}
-    if a.get("kind") in ("terminal", "reply"):
-        href = issues.resume_href(ttyd_base, a.get("bg") or "")
-        if not href:
-            return ""
-        return (f'<a class="mi" href="{ui.addr(ui.esc(href))}" target="_blank" rel="noopener">'
-                f'{ui.icon("terminal")} {ui.esc(a.get("label") or "터미널")}</a>')
-    if not a:
+    if not a or a.get("kind") in ("terminal", "reply"):
         return ""
-    return flow_view.action(r, token=token, ttyd_base=ttyd_base, compact=False).replace(" data-nav-main", "")
+    return flow_view.action(r, token=token, compact=False).replace(" data-nav-main", "")
 
 
 def _line(href, icon_html, label):
@@ -210,9 +204,9 @@ def _run_tail(r):
     return " · ".join(parts)
 
 
-def _run_row(r, token, ttyd_base):
-    """돌고 있음 행 하나 — 공용 두 줄 행(`rowpanel.row`). 판 줄 대화 보기 · 터미널 · 이슈 열기, 판 덧줄은 사슬 긴 꼴."""
-    lines = _line(_talk_href(r), ui.icon("forum"), "대화 보기") + _run_menu_action(r, token, ttyd_base)
+def _run_row(r, token):
+    """돌고 있음 행 하나 — 공용 두 줄 행(`rowpanel.row`). 판 줄 대화 보기 · 이슈 열기, 판 덧줄은 사슬 긴 꼴."""
+    lines = _line(_talk_href(r), ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
     if r.get("iid") is not None:
         lines += _line(f'/issues/{int(r["iid"])}', ui.icon("article"), "이슈 열기")
     nxt = r.get("next") or []
@@ -245,7 +239,7 @@ def _sect(head_html, body, *, extra=""):
     return f'<section class="nw-sect"{extra}><div class="nw-head"><h2>{head_html}</h2></div>{body}</section>'
 
 
-def render_cards(m, *, token, ttyd_base=""):
+def render_cards(m, *, token):
     """돌고 있음 조각 — 뿌리 `<div class="nw-c">` 안에 절 하나(#2349 Task 7). 0건이어도 「도는 세션이 없다」와 맡길 거리
     고르기 줄로 남는다(빈칸 13). 답 기다림·멈춤은 손댈 것(`/now/next`)의 갈래다. 세션 상태가 `pending` 이면 행 대신 한 줄 +
     `data-refetch`."""
@@ -258,7 +252,7 @@ def render_cards(m, *, token, ttyd_base=""):
     elif sess == "ok":
         run, free = m.get("run") or [], m.get("free") or []
         head += f' <span class="nw-cnt">{len(run) + len(free)}</span>'
-        rows = "".join(_run_row(r, token, ttyd_base) for r in run) + _free_row(free)
+        rows = "".join(_run_row(r, token) for r in run) + _free_row(free)
         body += rows or ('<p class="nw-empty">도는 세션이 없다</p>'
                          f'<a class="nw-link" href="{ui.addr("/delegate")}">{ui.icon("outbox")} 맡길 거리 고르기</a>')
     return f'<div class="nw-c" data-src="{ui.addr(CARDS_PATH)}"{refetch}>{_sect(head, body)}</div>'
@@ -394,7 +388,7 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
     """「지금」 쪽 골격(#2349 Task 8) — `.nw-pg` 한 단: 손댈 것 자리 → 방금 처리 자리 → 돌고 있음 자리 → 오늘 끝남 자리 →
     머지·push 절 → 새로 맡기기 자리 → 할 일 입력. 조각 자리(`data-frag`)라 첫 그림은 막히지 않는다. 알림 경로 띠는 판 밖 맨 위.
     조각 경로는 글자로만 둔다 — 그 모듈들(`next_view`·`delegate_view`)을 이 모듈이 부르지 않는다. 지금 쪽은 플러그인 조각 자리
-    `now.tokens`·`now.tiles` 를 부르지 않는다(고정 결정 — 자리 등록과 `/today` 는 그대로)."""
+    `now.tokens` 를 부르지 않는다(고정 결정 — 자리 등록은 그대로). 신호 띠 자리 `now.tiles` 는 오늘 화면과 함께 걷었다(#2348 판 4)."""
     band, merge_html = "", ""
     try:
         conn = tracker.connect()
@@ -436,11 +430,11 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
     return ui.page(TITLE, body, active="/")
 
 
-def render_cards_fragment(token, *, ttyd_base="", now=None):
+def render_cards_fragment(token, *, now=None):
     """왼쪽 카드 조각(`GET /now/cards`) — 연결을 열어 `build` → `render_cards`. 무엇이 터져도 조각 뿌리는 선다."""
     try:
         conn = tracker.connect()
         # 팀 모드는 로그인한 사람 몫만 — 차례별 보기와 같은 인자(개인 모드는 빈 인자, 머지 전 리뷰 Important 1)
-        return render_cards(now_model.build(conn, now=now, **flow_view._viewer()), token=token, ttyd_base=ttyd_base)
+        return render_cards(now_model.build(conn, now=now, **flow_view._viewer()), token=token)
     except Exception as e:                                  # noqa: BLE001
         return '<div class="nw-c">' + ui.alert("지금 카드를 만들지 못했다", f"{type(e).__name__}: {e}") + "</div>"

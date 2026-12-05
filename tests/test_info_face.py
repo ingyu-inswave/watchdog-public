@@ -46,7 +46,7 @@ def test_faces_switch_live_flag_follows_the_live_session_on_both_faces():
     live, dead = _detail(iid, agents=sd.live()), _detail(iid, agents=sd.live(pid=""))
     assert f'<nav class="faces" data-iid="{iid}" data-live="1"' in live
     assert f'<nav class="faces" data-iid="{iid}" data-live="0"' in dead
-    _code, page = talkview.render_page("tok", iid, agents=sd.live(pid=""), registry=None, ttyd="")
+    _code, page = talkview.render_page("tok", iid, agents=sd.live(pid=""), registry=None)
     assert f'<nav class="faces" data-iid="{iid}" data-live="0"' in page
     nav = live[live.index('<nav class="faces"'):]
     nav = nav[:nav.index("</nav>")]

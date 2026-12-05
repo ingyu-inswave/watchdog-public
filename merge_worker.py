@@ -3011,7 +3011,7 @@ def _late_merged(conn, row, sha, base, branch, allowed=("running",)):
     if not tracker.merge_req_mark_if(conn, rid, allowed, "merged", detail):
         return False
     _log(conn, row["issue_id"],
-         f"[머지 완료(늦은 확인)] {branch} → {base} ({sha}) — 워커가 도중에 멈췄다. "
+         f"{tracker.MERGED_LATE_LOG_HEAD} {branch} → {base} ({sha}) — 워커가 도중에 멈췄다. "
          "커밋 기록·트리 대조는 건너뛰었다(워크트리는 정리 스윕이 마저 한다)")
     _notify(row, "머지 완료(늦은 확인)",
             f"{sha} — 워커가 머지 도중 멈췄고 머지는 {base} 에 있다", kind="merge")
@@ -3444,7 +3444,7 @@ def _process(rid, prev_detail=_UNSET):
                         "(post-merge 훅이 늦은 것으로 보인다)")
                 _mark(conn, rid, "merged", done)
                 _log(conn, row["issue_id"],
-                     f'[머지 완료] {row["branch"]} → {row["base"]} {how_txt} '
+                     f'{tracker.MERGED_LOG_HEAD} {row["branch"]} → {row["base"]} {how_txt} '
                      f'({sha}) — merge 명령은 타임아웃했지만 커밋은 남았다. '
                      f"post-merge 훅(슬롯 재기동)이 끝났는지 확인해라{fb_tail}{done_tail}")
                 _notify(row, "머지 완료(타임아웃)",
@@ -3502,7 +3502,7 @@ def _process(rid, prev_detail=_UNSET):
         push_note = ("push 는 이 패스 끝에 자동(origin)"
                      if after_merge_push(spec) else "push 는 배치 규칙대로")
         _log(conn, row["issue_id"],
-             f'[머지 완료] {row["branch"]} → {row["base"]} {how_txt} ({sha}) '
+             f'{tracker.MERGED_LOG_HEAD} {row["branch"]} → {row["base"]} {how_txt} ({sha}) '
              f"— {push_note}{fb_tail}{done_tail}")
         _record_commits(conn, row, pending, repo_path, pending_err)
         _tree_check(conn, row, sha, repo_path, gated)
@@ -3671,9 +3671,16 @@ def _mark(conn, rid, state, detail=""):
         _progress_finish(conn, rid, state)             # 끝 시각(이슈 #1328 D1)
 
 
+# 워커 로그 줄의 출처 — env 유도(`tracker._src_now`)에 맡기지 않는다. 콘솔이 `systemd-run` 으로 띄우는 즉시 워커
+# (`merge_queue.spawn_worker`)에는 `WATCHDOG_BATCH_JOB` 가 없어 `direct` 가 되고, 그러면 팀원 콘솔의 받기가 이 PC 의
+# `[머지 완료]` 줄을 머지 워커의 것으로 알아보지 못해 대기자를 깨우지 않는다(이슈 #2294 판 5 재리뷰,
+# `teamapply.MERGE_WORKER_SRC`). `issue_triage.run_job` 이 `set_src` 로 직접 세우는 것과 같은 사정이다.
+LOG_SRC = ("batch", "merge-worker")
+
+
 def _log(conn, iid, line):
     try:
-        tracker.add_log(conn, iid, line)
+        tracker.add_log(conn, iid, line, src=LOG_SRC)
     except sqlite3.Error:
         pass  # 머지는 이미 사실 — 로그 실패로 실패를 말하면 재실행을 부른다
 

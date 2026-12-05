@@ -67,7 +67,7 @@ def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
                  merges=[_req(7, 2, "waiting"), _req(8, 3, "failed"), _req(9, 4, "running")],
                  reports={5: 42})
     rows += _rows([], sess=[dict(_sess(None, "work", "working", bg="dddddddd"))])
-    h = fv.render_list(rows, token="TOK", ttyd_base="https://t")
+    h = fv.render_list(rows, token="TOK")
     blocks = _row_blocks(h)
     keys = [re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1) for b in blocks]
     assert sorted(keys) == sorted(r["key"] for r in rows)
@@ -194,7 +194,7 @@ def test_deferred_only_when_every_open_decision_is_deferred():
 def test_no_visible_buttons_in_the_row():
     """행 안 보이는 단추 0(#2280) — 단추·폼·⋯ 은 모두 숨은 `.wf-a` 안에만 있고, CSS 가 `.wf-a` 의 자식을 숨긴다.
     `.` 키가 연 행 메뉴(`details[open]`)만 서고, 그 요약 단추(⋯)는 열린 뒤에도 숨는다."""
-    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    h = fv.render_list(_mixed_rows(), token="T")
     for k, b in _by_key(h).items():
         vis = b[:b.index('<div class="wf-a">')] if '<div class="wf-a">' in b else b
         assert not re.search(r"<(?:button|form|details|summary)\b|class=\"btn\b", vis), k
@@ -268,13 +268,12 @@ def test_relaunch_posts_sessions_launch_and_wait_launch_links_detail_launch_form
     assert 'href="/issues/2#launch"' in _act(wait)
 
 
-def test_resume_uses_terminal_link_or_falls_back_to_open():
+def test_session_attach_rows_open_the_session_screen():
+    """물음·도는 세션 행은 웹 터미널에 붙던 자리다 — 터미널 단추를 걷어(이슈 #2395) 그 세션을 보는 화면 「열기」다."""
     rows = _rows([_issue(1)], sess=[_sess(1, "wait", "card")])
-    with_t = _act(rows, ttyd_base="https://tower")
-    assert issues.resume_href("https://tower", "aaaaaaaa") in with_t.replace("&amp;", "&")
-    assert 'target="_blank"' in with_t
-    without = _act(rows)
-    assert 'href="/issues/1"' in without and "열기" in without
+    a = _act(rows)
+    assert 'href="/issues/1"' in a and "열기" in a
+    assert 'target="_blank"' not in a and ":8098" not in a and ">terminal<" not in a
     (free,) = _rows([], sess=[_sess(None, "work", "working")])
     assert 'href="/sessions?s=aaaaaaaa"' in fv.action(free, token="T")
 
@@ -283,11 +282,11 @@ def test_free_row_in_my_turn_keeps_label_but_running_free_row_is_icon_only():
     """이슈 없는 bg 세션도 내 차례(물음)에 서면 이름을 읽어야 한다 — 규칙 2 가 규칙 1 보다 앞선다(독립 확인 지적)."""
     (ask,) = _rows([], sess=[_sess(None, "wait", "card")])
     assert ask["bucket"] == "me"
-    a = fv.action(ask, token="T", ttyd_base="https://tower")
-    assert "답하기</a>" in a and " icon" not in a.split(">", 1)[0] and "aria-label" not in a
+    a = fv.action(ask, token="T")
+    assert "열기</a>" in a and " icon" not in a.split(">", 1)[0] and "aria-label" not in a
     (run,) = _rows([], sess=[_sess(None, "work", "working")])
-    r = fv.action(run, token="T", ttyd_base="https://tower")
-    assert 'class="btn sm ghost icon"' in r and 'aria-label="터미널"' in r
+    r = fv.action(run, token="T")
+    assert 'class="btn sm ghost icon"' in r and 'aria-label="열기"' in r
 
 
 def test_log_report_and_open_links():
@@ -427,7 +426,6 @@ def test_handle_launch_with_back_flow_returns_to_issues(monkeypatch):
     monkeypatch.setattr(sl, "verdict", lambda sig: ("wait", "relaunch"))
     monkeypatch.setattr(issues, "_quick_launch",
                         lambda c, i, *a, **k: (200, f"/issues/{i}", issues.LaunchResult("ok", bg="bbbbbbbb")))
-    monkeypatch.setattr(sl, "forget_verdicts", lambda: None)
     assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"], "back": ["flow"]})[2] == "/issues"
     assert sl.handle_launch({"iid": [str(iid)], "s": ["aaaaaaaa"]})[2] == "/sessions?s=aaaaaaaa"
     assert sl.handle_launch({"iid": [str(iid)], "back": ["//evil"]})[2] == "/sessions?view=rounds"
@@ -570,7 +568,7 @@ def _by_key(h):
 
 
 def test_sections_in_order_me_run_recent_done_wait_each_a_card():
-    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    h = fv.render_list(_mixed_rows(), token="T")
     assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h) == ["me", "run", "done", "wait"]
     assert re.findall(r'<h2 class="wf-g"[^>]*><i class="wf-dot [a-z]+" aria-hidden="true"></i>([^<]+?) <span',
                       h) == ["내 차례", "진행 중", "최근 끝남", "대기"]
@@ -592,13 +590,13 @@ def test_action_names_follow_what_happens():
             "issue-7": ("log", "로그"), "issue-8": ("report", "리포트"), "issue-9": ("open", "열기"),
             "issue-10": ("launch", "띄우기"), "bg-ffffffff": ("terminal", "터미널")}
     assert {r["key"]: (r["action"]["kind"], r["action"]["label"]) for r in rows} == want
-    h = fv.render_list(rows, token="T", ttyd_base="https://t")
+    h = fv.render_list(rows, token="T")
     assert "이어하기" not in h
 
 
 def test_my_turn_rows_keep_icon_and_text_filled_buttons():
-    blocks = _by_key(fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t"))
-    for k, ic, name in (("issue-1", "call_split", "답하기"), ("issue-2", "terminal", "답하기"),
+    blocks = _by_key(fv.render_list(_mixed_rows(), token="T"))
+    for k, ic, name in (("issue-1", "call_split", "답하기"), ("issue-2", "open_in_new", "열기"),
                         ("issue-3", "play_circle", "다시 띄우기"), ("issue-4", "check", "승인"),
                         ("issue-5", "replay", "재시도")):
         m = re.search(r'<(?:a|button)[^>]*class="btn sm"[^>]*>(.*?)</(?:a|button)>', blocks[k])
@@ -606,29 +604,29 @@ def test_my_turn_rows_keep_icon_and_text_filled_buttons():
 
 
 def test_other_sections_and_issueless_rows_are_icon_only_ghost_buttons_with_names():
-    blocks = _by_key(fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t"))
-    for k, ic, name in (("issue-6", "terminal", "터미널"), ("issue-7", "history", "로그"),
+    blocks = _by_key(fv.render_list(_mixed_rows(), token="T"))
+    for k, ic, name in (("issue-6", "open_in_new", "열기"), ("issue-7", "history", "로그"),
                         ("issue-8", "description", "리포트"), ("issue-9", "open_in_new", "열기"),
-                        ("issue-10", "play_circle", "띄우기"), ("bg-ffffffff", "terminal", "터미널")):
+                        ("issue-10", "play_circle", "띄우기"), ("bg-ffffffff", "open_in_new", "열기")):
         m = re.search(r'<(a|button) class="btn sm ghost icon"[^>]*>(.*?)</\1>', blocks[k])
         assert m, k
         assert m.group(2) == f'<span class="msr" aria-hidden="true">{ic}</span>', k     # 글 없음
         assert f'aria-label="{name}"' in m.group(0) and 'data-tip="' in m.group(0), k
-    assert fv.TERMINAL_TIP in blocks["issue-6"] and fv.TERMINAL_TIP in blocks["bg-ffffffff"]
+    assert "세션을 보는 화면을 연다" in blocks["issue-6"] and "세션을 보는 화면을 연다" in blocks["bg-ffffffff"]
 
 
 def test_rule4_icons_one_meaning_each_in_list_and_panel_actions():
     rows = {r["key"]: r for r in _mixed_rows()}
     assert ">history</span>" in fv.action(rows["issue-7"], token="T")              # 로그
     assert ">description</span>" in fv.action(rows["issue-8"], token="T")          # 리포트
-    assert "check_circle" not in fv.render_list(list(rows.values()), token="T", ttyd_base="https://t")
+    assert "check_circle" not in fv.render_list(list(rows.values()), token="T")
     # 상세 패널의 단추는 자리가 넉넉해 아이콘+글이다
-    panel = fv.action(rows["issue-6"], token="T", ttyd_base="https://t", compact=False)
-    assert '<span class="msr" aria-hidden="true">terminal</span> 터미널</a>' in panel and "aria-label" not in panel
+    panel = fv.action(rows["issue-6"], token="T", compact=False)
+    assert '<span class="msr" aria-hidden="true">open_in_new</span> 열기</a>' in panel and "aria-label" not in panel
 
 
 def test_every_icon_in_the_list_is_hidden_from_screen_readers():
-    h = fv.render_list(_mixed_rows(), token="T", ttyd_base="https://t")
+    h = fv.render_list(_mixed_rows(), token="T")
     assert h.count('class="msr"') == h.count('class="msr" aria-hidden="true"') > 0
 
 

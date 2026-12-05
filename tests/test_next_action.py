@@ -384,9 +384,7 @@ def test_collect_merges_branches_and_accounts(conn, monkeypatch):
 
 def test_fail_count_and_row_when_an_issue_has_both_a_failure_and_a_decision(conn, monkeypatch):
     """열린 결정과 실패한 머지가 함께인 이슈는 머지 실패 행에 선다(#2349 답 2349.2 의 3 — 머지 실패가 답 기다림보다 앞선다).
-    머지 실패 수는 신호 띠와 같은 함수(`merge_fail_count`)로 센다."""
-    import console  # noqa: F401 — 콘솔 import 가 플러그인 디렉터리(google)를 sys.path 에 얹는다
-    import today
+    머지 실패 수는 `merge_fail_issues` 로 센다."""
     monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
     a = _mk(conn, "결정과 실패")
     tracker.add_decision(conn, a, title="고를 것", body="b", at=_iso(minutes=5))
@@ -395,7 +393,7 @@ def test_fail_count_and_row_when_an_issue_has_both_a_failure_and_a_decision(conn
     assert [d["iid"] for d in c["rows"]["fail"]] == [a] and c["rows"]["ask"] == []
     assert c["rows"]["fail"][0]["kinds"] == ["fail", "ask"] and "답 기다림" in c["rows"]["fail"][0]["also"]
     assert c["counts"]["fail"] == 1
-    assert today._count_merge_fails(conn) == 1 == na.merge_fail_issues(conn, NOW)
+    assert na.merge_fail_issues(conn, NOW) == 1
 
 
 def test_collect_leaves_parked_only_issue_out_of_ask_but_keeps_its_merge_failure(conn, monkeypatch):

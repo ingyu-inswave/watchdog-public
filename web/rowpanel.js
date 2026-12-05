@@ -165,7 +165,8 @@
   }
   if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();})
     .observe(document.documentElement,{childList:true,subtree:true});
-  function visibleRows(){return [].filter.call(document.querySelectorAll('.rp-row'),function(r){return shown(r)&&!r.closest('.rp-panel');});}
+  /* 판이 있는 행만 — 링크 행(`a.rp-row`)은 j/k 가 판을 옮겨 가는 자리가 아니다 */
+  function visibleRows(){return [].filter.call(document.querySelectorAll('.rp-row:not(a)'),function(r){return shown(r)&&!r.closest('.rp-panel');});}
   function neighbour(row,d){var rs=visibleRows(),i=rs.indexOf(row);return i<0?null:(rs[i+d]||null);}
   function step(d){
     if(!cur)return;
@@ -268,7 +269,8 @@
       if(c==='j'||c==='k'){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}
       return;
     }
-    if(e.key==='Enter'&&!e.shiftKey&&t&&t.matches&&t.matches('.rp-row')&&!sheetMode()){
+    /* 링크 행(`<a class="rp-row">`, `rowpanel.row1(href=…)`)은 판이 없다 — Enter 는 브라우저·셸 키(keys.js `enter`)가 링크로 따라간다 */
+    if(e.key==='Enter'&&!e.shiftKey&&t&&t.matches&&t.matches('.rp-row:not(a)')&&!sheetMode()){
       e.preventDefault();e.stopPropagation();
       if(!e.repeat&&Date.now()-lastRun>=GUARD_MS)open(t);
     }

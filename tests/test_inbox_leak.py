@@ -36,12 +36,6 @@ def test_idea_hidden_from_every_list(conn):
     _, idea = _seed(conn)
     calls = [
         ("list_issues", lambda: tracker.list_issues(conn)),
-        ("today_issues", lambda: tracker.today_issues(conn)),
-        # triage() 는 계약상 평평한 목록이 아니라 {urgent/unblock/dated/today:
-        # [...]} 4버킷 딕셔너리를 돌려준다(today.py:77 이 그대로 쓴다) — 값을
-        # 펼쳐 네 버킷 어디에도 조각이 없는지 본다.
-        ("triage", lambda: [r for bucket in tracker.triage(conn).values()
-                            for r in bucket]),
         ("undated_open_issues", lambda: tracker.undated_open_issues(conn)),
         ("dated_issues_between",
          lambda: tracker.dated_issues_between(conn, "2000-01-01", "2999-12-31")),
@@ -53,7 +47,6 @@ def test_idea_hidden_from_every_list(conn):
 
 def test_counts_exclude_ideas(conn):
     _, _ = _seed(conn)
-    assert tracker.backlog_count(conn) == 2, "카운트가 조각을 센다"
     # _seed() 의 "진짜 이슈"는 due 가 있다 — 날짜 없는 실이슈는 "또 이슈"
     # 하나뿐이라 기대값은 1(조각은 due 유무와 무관하게 애초에 안 세인다).
     assert tracker.undated_open_count(conn) == 1

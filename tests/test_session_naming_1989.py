@@ -210,7 +210,7 @@ def test_1989_path_rounds_names_and_restored_branches(tmp_path):
         assert not any("판2/3" in nm for bg, nm in made[:7])
 
         # 콘솔이 그리는 행 이름 — K회 가 든 행은 「N회차 · 」 접두가 없고, 손 이름·수리 이름에만 붙는다.
-        page = issues._sessions_list(IID, "tok", rows, None, "", TITLE)
+        page = issues._sessions_list(IID, "tok", rows, None, TITLE)
         shown = [html.unescape(s) for s in re.findall(r'<div class="row-name">(.*?)</div>', page)]
         want = [nm if bg in ks else f"{nth[bg]}회차 · {nm}" for bg, nm in made[::-1]]
         assert shown == want

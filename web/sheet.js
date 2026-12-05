@@ -71,7 +71,7 @@
       var rec = { path: href, label: labelOf(el), icon: iconOf(el) };
       INDEX[href] = rec;
       if (el.classList.contains('sub')) { if (cur) cur.items.push(rec); }
-      /* 어느 절에도 안 드는 링크(오늘·검색)는 빠른 이동 줄의 고정 칸이 된다 */
+      /* 어느 절에도 안 드는 링크(검색 따위)는 빠른 이동 줄의 고정 칸이 된다 */
       else LOOSE.push(rec);
     });
   }
@@ -241,7 +241,7 @@
     var g = null;
     GROUPS.forEach(function(x){ if (x.path === gpath) g = x; });
     if (!g) return '';
-    /* 서브탭 없는 그룹(오늘)은 그룹 자신이 한 칸 — 시트의 값은 목록만이
+    /* 서브탭 없는 그룹은 그룹 자신이 한 칸 — 시트의 값은 목록만이
        아니라 빠른 이동 줄과 그룹 바이기도 해서, 빈 시트로 두지 않는다. */
     var items = g.items.length ? g.items
       : [{ path: g.path, label: g.label, icon: g.icon }];
@@ -261,7 +261,7 @@
     var out = headHtml('menu', '전 화면', null) + recentHtml() + talkHtml() +
       '<div class="ssect">' + ic('schedule') + '빠른 이동</div>' + quickHtml();
     GROUPS.forEach(function(g){
-      if (!g.items.length) return;   /* 오늘 — 빠른 이동 줄이 이미 싣는다 */
+      if (!g.items.length) return;   /* 서브탭 없는 그룹 — 빠른 이동 줄이 이미 싣는다 */
       out += '<div class="ssect">' + ic(g.icon) + esc(g.label) + '</div>' +
         '<div class="sgrid">' + g.items.map(function(it){
           return '<a class="sgi' + (it.path === here ? ' on' : '') +
@@ -598,7 +598,7 @@
     var list = barGroups().map(function(g){ return g.path; });
     if (!list.length) return null;
     var i = list.indexOf(from);
-    /* 그룹 바에 없는 그룹(오늘)에서는 끝에서 들어온 것으로 본다 */
+    /* 그룹 바에 없는 그룹에서는 끝에서 들어온 것으로 본다 */
     if (i < 0) return list[step > 0 ? 0 : list.length - 1];
     return list[(i + step + list.length) % list.length];
   }

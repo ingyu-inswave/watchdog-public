@@ -10,7 +10,9 @@
   font-size:10.5px;line-height:1.25;cursor:pointer;-webkit-tap-highlight-color:transparent}
 :is(html.team,html.mine) nav .nmenu .ic{display:block;font-size:20px;line-height:1.2}
 :is(html.team,html.mine) nav .nmenu.on{color:var(--accent);font-weight:650}
-:is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu{position:relative}
+/* 칸은 내용과 무관하게 같은 폭으로 나눈다(이슈 #2400 — 「검색」 칸이 서서 여섯 칸). min-width:auto 면 아이콘 폰트가 늦게
+   뜨거나 빠질 때 리거처 이름 글자 폭만큼 칸이 늘어 「메뉴」 칸이 오른쪽 FAB 밑으로 밀린다(시험 브라우저 실측). */
+:is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu{position:relative;min-width:0;overflow:hidden}
 /* 머리 햄버거는 걷는다(이슈 #2308 판단 1) — 하단 탭 「메뉴」 칸이 같은 드로어의 label 이라 문이 둘이었다. 1180px 이상은 셸이
    이미 걷는다. 드로어 토글(`.mtog`)의 키보드 포커스 표시는 햄버거 대신 「메뉴」 칸에 그린다. */
 :is(html.team,html.mine) .topmenu{display:none}

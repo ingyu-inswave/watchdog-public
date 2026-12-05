@@ -190,7 +190,7 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
                                 on_woke=on_woke, **kw)
 
     def kill():
-        held = [c for c in tracker.session_chats(conn, iid, sid) if c.get("state") == "held"]
+        held = [c for c in tracker.session_chats(conn, iid, sid) if c.get("state") in sessionctl.HELD_STATES]
         code, obj = sessionctl.kill(conn, iid, sid, bg, reg_row=reg_row, rows=_kill_rows(path, rows), held=held,
                                     stop_session=stop_session)
         if code == 200 and obj.get("ok"):
@@ -278,11 +278,12 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             if lad.get("st") != "lost":
                 return 409, {"error": ONLY_LOST}
             return send(old.get("text") or "", fids=old.get("fids") or "", resend_of=old["id"])
-    # withdraw — 넘기기 일과의 경합은 held 조건 한 문장(`set_session_chat_state` only_from)이 가른다(결정 48·59)
+    # withdraw — 넘기기 일과의 경합은 held 조건 한 문장(`set_session_chat_state` only_from)이 가른다(결정 48·59). 끝난 뒤
+    # 보내기 행(`after`, 이슈 #2395)도 같은 한 문장이다 — 그 일(`sessionchat.run_after`)은 `after → sent` 1행일 때만 넘긴다
     old = _chat_row(conn, iid, sid, _one(fields, "mid"))
     if old is None:
         return 409, {"error": NO_CHAT}
-    if tracker.set_session_chat_state(conn, old["id"], "withdrawn", only_from="held") == 1:
+    if any(tracker.set_session_chat_state(conn, old["id"], "withdrawn", only_from=st) == 1 for st in sessionctl.HELD_STATES):
         return 200, {"ok": True, "state": "withdrawn"}
     now_row = _chat_row(conn, iid, sid, old["mid"]) or old
     if now_row.get("state") == "withdrawn":

@@ -94,23 +94,17 @@ def test_talk_view_rows_link_to_talk_face(fake_rows):
     assert len(_rows(html)) == 5                    # 이슈 하나 = 한 줄(이슈 없는 세션은 행이 아니다)
 
 
-def test_terminal_link_uses_bg_id_not_claude_sid(conn, monkeypatch):
-    """터미널 링크는 가장 나중 세션의 `bg_id` 로 짓는다 — `claude_sid` 앞 여덟 자는 터미널 id 가 아니다.
-    bg_id 가 빈(옛 tmux) 회차는 sid 앞 여덟 자가 bg id 꼴이어도 터미널 행동이 없다."""
-    for iid, title in ((301, "bg 있음"), (302, "bg 빔")):
-        conn.execute("INSERT INTO issue(id, title, created, updated) VALUES (?,?,?,?)",
-                     (iid, title, "2026-11-01T00:00:00", "2026-11-01T00:00:00"))
+def test_rows_carry_no_terminal_link(conn, monkeypatch):
+    """대화 목록 행은 웹 터미널 주소(`data-tl-term`)를 싣지 않는다(이슈 #2395) — bg id 가 있는 회차도."""
+    conn.execute("INSERT INTO issue(id, title, created, updated) VALUES (?,?,?,?)",
+                 (301, "bg 있음", "2026-11-01T00:00:00", "2026-11-01T00:00:00"))
     sid = "abcdef12-1111-4222-8333-444444444444"
-    for iid, bg in ((301, "11112222"), (302, "")):
-        conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id, origin)"
-                     " VALUES (?,?,?,?,?,?)", (iid, f"i{iid}", sid, "2026-12-01T09:00:00", bg, "launch"))
+    conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id, origin)"
+                 " VALUES (?,?,?,?,?,?)", (301, "i301", sid, "2026-12-01T09:00:00", "11112222", "launch"))
     conn.commit()
-    _fake(monkeypatch, [{"iid": 301, "group": "work"}, {"iid": 302, "group": "work"}], {sid})
-    html = talklist.render_list({}, now=NOW, ttyd_base="http://t")
-    row301 = html[html.index('data-iid="301"'):html.index('data-iid="302"')]
-    row302 = html[html.index('data-iid="302"'):]
-    assert "data-tl-term=" in row301 and "cc-11112222" in row301 and "cc-abcdef12" not in html
-    assert "data-tl-term" not in row302
+    _fake(monkeypatch, [{"iid": 301, "group": "work"}], {sid})
+    html = talklist.render_list({}, now=NOW)
+    assert 'data-iid="301"' in html and "data-tl-term" not in html and "cc-11112222" not in html
 
 
 def test_talk_view_group_heads_and_counts(fake_rows):
@@ -250,7 +244,7 @@ def test_icons_exist():
     names = set(open("assets/msr-icons.txt", encoding="utf-8").read().split())
     for _w, icon, _t in talklist.GROUP_WORD.values():
         assert icon in names, icon
-    assert {"forum", "chevron_right", "expand_more", "filter_list", "hourglass_top", "article", "terminal"} <= names
+    assert {"forum", "chevron_right", "expand_more", "filter_list", "hourglass_top", "article"} <= names
 
 
 # ── 콘솔 라우트 ──
@@ -276,8 +270,9 @@ def test_console_routes(monkeypatch):
 def test_js_contract():
     js = ui.TALKLIST_JS
     for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-tl-clear", "data-pending",
-              "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면", "터미널"):
+              "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면"):
         assert s in js, s
+    assert "tlTerm" not in js                                            # 시트의 웹 터미널 줄은 걷었다(#2395)
     assert "HOLD_MS = 500" in js and "MOVE_PX = 8" in js and "BUZZ_MS = 10" in js and "WAIT_MS = 250" in js
     assert "'/sessions" not in js and '"/sessions' not in js            # 주소는 서버가 그린 data-src·href 에서 읽는다(경로 접두 글자 없음)
 

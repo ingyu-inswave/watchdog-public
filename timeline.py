@@ -287,7 +287,8 @@ def _answer_html(d):
                 if ans.startswith(pre):
                     ans = ans[len(pre):].lstrip()
                     break
-        return f'{opt}{ui.esc(ans)}'
+        import decisions as dmod    # 답 그림 꼬리(이슈 #2394)는 경로 대신 첨부 링크로 — 함수 안 import 는 이 파일의 관례
+        return f'{opt}{dmod.answer_parts(ans, d["issue_id"], esc=ui.esc)}'
     return f'<span class="muted">{ui.esc(_DEC_STATE.get(d.get("state"), d.get("state") or ""))}</span>'
 
 

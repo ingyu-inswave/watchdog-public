@@ -102,13 +102,14 @@ def test_fragment_top_kinds_and_counts(monkeypatch, clock):
 
 def test_fragment_ask_row_material(monkeypatch, clock):
     _feed(monkeypatch, _facts([_ask(1318), _ask(1261, "reply", q="", word="세션 물음")]))
-    h = todos.render_fragment("T", part="top", ttyd_base="https://tty.example")
+    h = todos.render_fragment("T", part="top")
     row = _row(h, "ask-1318")
     assert "<b>「4회차 감사 표의 제안 75건 등록 여부」</b> 이슈 1318" in row           # 물은 말이 앞머리(판단 25)
     assert 'href="/issues/1318#idec"' in row and "call_split" in row and "16분째" in row
     assert 'class="rp-info"' in row and "결정 1건 · 16분째 · 세션 abcd1234" in row
     row = _row(h, "ask-1261")
-    assert "<b>세션 물음</b> 이슈 1261" in row and "terminal" in row and 'target="_blank"' in row
+    assert "<b>세션 물음</b> 이슈 1261" in row and "terminal" not in row and 'target="_blank"' not in row
+    assert 'href="/issues/1261"' in row and "열기" in row           # 웹 터미널 「답하기」 대신 세션을 보는 화면(#2395)
     assert "세션 물음·권한 창·결정 — 답해야 세션이 간다" in h
 
 

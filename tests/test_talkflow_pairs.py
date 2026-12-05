@@ -108,6 +108,21 @@ def test_field_forward_runs_only_on_a_field_issue():
     assert "c0000000a" not in got["who"] and lid not in got["drop_logs"]
 
 
+@pytest.mark.parametrize("tag", sorted(talkflow.sessionchat.WHEN_TAG.values()))
+@pytest.mark.parametrize("state", ["after", "sent"])
+def test_after_send_log_pairs_and_is_not_a_field_forward(one, tag, state):
+    """이슈 #2395 리뷰 I1 — 끝난 뒤 보내기·멈추고 보내기 로그(꼬리 `sessionchat.WHEN_TAG`)도 짝 1 의 열쇠다. 못 맞추면 말풍선 옆에
+    로그가 한 번 더 서고, 기술지원 이슈에서는 짝 5 가 사람이 보낸 글을 「이슈 기록에 남긴 글」로 단다."""
+    conn, iid, sid = one
+    cid = tk.chat(conn, iid, 100, sid, "c0000000a", "끝나면 이것도")
+    conn.execute("UPDATE issue_session_chat SET state=? WHERE id=?", (state, cid))
+    conn.commit()
+    lid = tk.log(conn, iid, 100, f"[대화] 세션 x ← 글 7자, 이미지 0장 (c0000000a, {tag})", src="web")
+    got = talkflow.pair(_ctx(conn, iid))
+    assert lid in got["drop_logs"] and got["log_mid"] == {lid: "c0000000a"}
+    assert "c0000000a" not in got["who"]
+
+
 def test_screen_mark_row_gets_its_head(one):
     conn, iid, sid = one
     tk.chat(conn, iid, 5, sid, "c0000000e", "[화면 마킹] 여기 이상", mode="resume")

@@ -1368,7 +1368,7 @@ def test_decisions_registered_in_four_places():
 
 # --- Task 8: 이슈 상세 결정 카드 + 목록·홈 배지(브리프 Step 1) ---------------
 # 목록·홈 렌더는 issues.render_issues_page(token, *, state=None, …)·
-# today.render_today_page(token, …) 다 — 행마다 쿼리하지 않도록
+# (옛 홈 `today.render_today_page` 는 #2348 판 4 로 걷혔다) — 행마다 쿼리하지 않도록
 # tracker.open_decision_counts 한 번으로 이슈 id → 열린 결정 수를 받는다.
 
 def test_issue_detail_shows_decision_card(conn):
@@ -1507,8 +1507,7 @@ def test_revert_filter_shows_revert_zone_only(conn):
     assert f"/decisions/{did}/reopen" in revert_html
 
 
-# 오늘 화면 결정 타일 셋(`test_today_decisions_tile_*`)은 google 플러그인 `tests/test_decisions_google.py` 로
-# 옮겼다(판 G).
+# 오늘 화면 결정 타일 셋(`test_today_decisions_tile_*`)은 오늘 화면과 함께 걷었다(#2348 판 4).
 
 
 # --- Task 9: 화면 내 단축키 (이슈 #404, Ruling R14) -------------------------

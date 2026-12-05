@@ -113,11 +113,12 @@ def _issue_of(seq):
 
 
 def _launch_gate(iid):
-    """담당 문턱(이슈 #2294 판 C 3.9, `teamsync.launch_gate`) — 빈 값이면 통과, 아니면 거절 사유. 이슈가 없거나 팀
-    번호대가 아니면(합류 안 한 콘솔 포함) `teamsync` 를 싣지 않고 통과한다. DB 는 여기서만 연다(이 모듈은 DB 를 안
-    들고 import 된다)."""
+    """담당 문턱(이슈 #2294 판 C 3.9, `teamsync.launch_check`) → (거절 사유, 넘겨받기). 사유가 빈 값이면 통과다.
+    넘겨받기는 사람 발사가 담당을 나로 바꿔야 할 때만 인자 없는 함수(`teamsync.take_over`)고 아니면 None — 부르는
+    쪽이 발사가 성공한 뒤에만 부른다(이월 결함 7). 이슈가 없거나 팀 번호대가 아니면(합류 안 한 콘솔 포함) `teamsync`
+    를 싣지 않고 `("", None)` 이다. DB 는 여기서만 연다(이 모듈은 DB 를 안 들고 import 된다)."""
     if iid is None:
-        return ""
+        return "", None
     import teamrange
     import tracker
     c = tracker.connect()
@@ -126,9 +127,21 @@ def _launch_gate(iid):
     finally:
         c.close()
     if not team:
-        return ""
+        return "", None
     import teamsync
-    return teamsync.launch_gate(int(iid))
+    why, old = teamsync.launch_check(int(iid))
+    take = (lambda: teamsync.take_over(int(iid), old)) if (not why and old is not None) else None
+    return why, take
+
+
+def _take_over(take):
+    """발사가 성공한 뒤의 넘겨받기 — 실패해도 발사 결과는 그대로 돌려준다(저널에 한 줄)."""
+    if take is None:
+        return
+    try:
+        take()
+    except Exception as e:
+        print(f"[dispatch] 담당 넘겨받기 실패(발사는 됐다): {e!r}", file=sys.stderr, flush=True)
 
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
@@ -143,22 +156,26 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     페이로드는 몸통의 인자 사전 그대로다(프롬프트 전문 포함).
 
     **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
-    아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다."""
+    아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다. 사람 발사가 넘겨받는
+    담당은 발사가 성공한 뒤(rc 0)에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
     if kind is None:
         kind = "oneshot" if once else "launch"
     iid = issue_id if issue_id is not None else _issue_of(seq)
-    why = _launch_gate(iid)
+    why, take = _launch_gate(iid)
     if why:
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {why}")
     payload = {"prompt": prompt, "seq": seq, "cwd": cwd, "model": model, "once": once,
                "display": display, "effort": effort, "skip_perms": skip_perms,
                "perm_mode": perm_mode}
     try:
-        return work.run(kind, payload, issue_id=iid)
+        res = work.run(kind, payload, issue_id=iid)
     except work.Refused as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {e}")
+    if res[1] == 0:
+        _take_over(take)
+    return res
 
 
 def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
@@ -191,14 +208,18 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
 def resume_claude(session_id, prompt, cwd, *, issue_id=None):
     """멈춘 세션 이어 띄우기. (ok, 출력요약). 일 종류 `resume` 으로 `work` 를 지난다(이슈 #1153) —
     몸통과 그 계약은 `_resume_now`. 처리기가 거절하면(채우지 않은 자리표시) `(False, "refused: <사유>")`.
-    `issue_id` 를 주면 발사와 같은 담당 문턱을 지난다(이슈 #2294 판 C 3.9) — 거절은 `(False, "refused: <사유>")`."""
-    why = _launch_gate(issue_id)
+    `issue_id` 를 주면 발사와 같은 담당 문턱을 지난다(이슈 #2294 판 C 3.9) — 거절은 `(False, "refused: <사유>")`.
+    사람 발사가 넘겨받는 담당은 발사가 성공한 뒤에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
+    why, take = _launch_gate(issue_id)
     if why:
         return (False, f"refused: {why}")
     try:
-        return work.run("resume", {"session_id": session_id, "prompt": prompt, "cwd": cwd})
+        res = work.run("resume", {"session_id": session_id, "prompt": prompt, "cwd": cwd})
     except work.Refused as e:
         return (False, f"refused: {e}")
+    if res[0]:
+        _take_over(take)
+    return res
 
 
 def _resume_now(session_id, prompt, cwd):

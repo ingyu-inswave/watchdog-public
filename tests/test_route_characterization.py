@@ -151,9 +151,14 @@ ALLOW["GET /calendar [anon]"] = ("#2348 판 3 — 달력은 일정의 보기로"
 # ── 이슈 #2348 판 3: 로드맵을 걷고 옛 `/roadmap` 은 이슈로 302(질의는 버린다) ──
 ALLOW["GET /roadmap [anon]"] = ("#2348 판 3 — 로드맵 폐기", {"status": 302, "location": "/issues"})
 
-# ── 이슈 #1214: 루트는 코어 지금 화면 — 오늘 화면은 google 의 `/today` 로 옮겼다 ──
+# ── 이슈 #1214: 루트는 코어 지금 화면(오늘 화면은 google 의 `/today` 로 옮겼다가 #2348 판 4 로 걷었다) ──
 ALLOW["GET / [anon]"] = ("#1214 — 루트는 코어 지금 화면",
                          {"status": 200, "ctype": "text/html", "marker": "관제소 · 지금"})
+
+# ── 이슈 #2348 판 4: 오늘 화면의 조각 여섯을 걷었다 — 골든이 든 `/fragment/dash-tiles` 는 없는 주소(404)가 된다 ──
+ALLOW["GET /fragment/dash-tiles [anon]"] = (
+    "#2348 판 4 — 오늘 조각 걷음", {"status": 404, "ctype": "text/html",
+                                    "marker": "관제소 | 없는 주소다 — /fragment/dash-tiles radar 지금으로 search 검색"})
 
 # ── 이슈 #1400: 이슈 JSON 에 판에 정한 발사 옵션 두 칸(`launch_model`·`launch_effort`)이 든다 —
 # `bin/issue set --model --effort` 의 응답이 고친 값을 그대로 보여야 한다 ──

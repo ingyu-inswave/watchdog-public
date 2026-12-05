@@ -157,7 +157,7 @@ def test_g1_21_not_found_page_says_what_and_where_to_go():
     html = console._not_found("/nonexistent-path")
     assert "없는 주소다" in html and "/nonexistent-path" in html
     assert "not found" not in html
-    assert re.search(r'<a href="/">.*?오늘로</a>', html)          # 갈 곳은 글 링크(#1180 규칙 3)
+    assert re.search(r'<a href="/">.*?지금으로</a>', html)          # 갈 곳은 글 링크(#1180 규칙 3)
     assert re.search(r'<a href="/search">.*?검색</a>', html)
 
 

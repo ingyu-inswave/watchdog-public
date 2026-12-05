@@ -43,9 +43,14 @@ MAX_SEND = 900 * 1024           # 관제소 본문 상한(1MB)보다 작게 — 
 DENY_MSG = ("A person denied this on their phone: {reason}. "
             "Do not retry the same command; choose another way or report it.")
 ASK_TOOL = "AskUserQuestion"    # 답을 받는 질문 카드 도구(이슈 #2112)
-CARD_DEADLINE_MSG = ("The user has not answered this question card in the console yet. Do not wait for it: end this turn "
-                     "now and say you are waiting for their answer. "
-                     "Their answer will arrive as the next message from the console.")
+# 첫 줄은 터미널을 보는 사람 몫이라 한국어다 — 하네스가 이 글을 `Error:` 머리로 터미널에 그대로 찍는다(이슈 #2391).
+# 첫 줄 머리 `[관제소 질문 카드 마감]` 은 「지금」·흐름이 마감으로 닫힌 카드를 알아보는 표지다(`transcript.CARD_DEADLINE_MARKS`).
+CARD_DEADLINE_MSG = ("[관제소 질문 카드 마감] 30분 동안 답이 없어 카드를 관제소 이슈 대화 화면에 남겼다 — 그 카드나 대화 글로 답하면 "
+                     "세션이 이어 간다.\n"
+                     "The user has not answered this question card yet. Do not wait for it: end this turn now. "
+                     "The terminal does not show the card, so in your final message restate the question and every option "
+                     "in plain text, then say the card stays on the issue's conversation screen (대화) in the console and "
+                     "that a plain chat reply works too. Their answer will arrive as the next message from the console.")
 
 
 def _env_sec(name, default):

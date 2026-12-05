@@ -556,13 +556,15 @@ def test_no_bulk_when_no_proposal(conn):
     assert "bulkf" not in h and "직접 답할 결정 1" in h
 
 
-def test_decisions_page_uses_same_row_without_bulk(conn):
-    """결정 14 — /decisions 대기함은 같은 결정 행(제안 한 줄 + 「제안대로 답」)이고 일괄 줄은 없다."""
+def test_decisions_page_uses_same_row_and_bulk(conn):
+    """결정 14 — /decisions 대기함은 같은 결정 행(제안 한 줄 + 「제안대로 답」)이다. 결정 14 는 일괄 줄을 그 판 밖으로
+    두었고, 이슈 #2389 가 사용자 요청으로 이슈 상세와 같은 일괄 줄을 묶음 머리 아래에 더했다(같은 끝점, back=decisions)."""
     import decisions as dmod
     iid, ids = _seeded_issue(conn)
     h = dmod.render_page("tok", {})
-    assert "제안대로 답</button>" in h and 'class="bulkf"' not in h
-    assert 'class="card dz"' in h
+    assert "제안대로 답</button>" in h and 'class="bulkf"' in h
+    assert f'action="/issues/{iid}/decisions/accept-proposals"' in h and 'name="back" value="decisions"' in h
+    assert f'class="card dz" data-iid="{iid}"' in h and 'class="resbox"' in h
 
 
 def test_decision_area_vars_are_scoped():
@@ -614,7 +616,7 @@ def _surfaces(iid):
         "issue-detail": issues.decision_card("tok", iid, "/issues"),
         "decisions": dmod.render_page("tok", {}),
         "flow-panel": issues.decision_card("tok", iid, "/issues", keep=(("back", flow.BACK),), anchor=False),
-        "sessions": sl.render_steps_fragment({"s": ["abcdef12"]}, token="tok", ttyd_base=""),
+        "sessions": sl.render_steps_fragment({"s": ["abcdef12"]}, token="tok"),
     }
 
 

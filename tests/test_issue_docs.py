@@ -436,7 +436,7 @@ def test_issue_detail_puts_the_card_above_the_body_and_absorbs_reports(monkeypat
     iid = tracker.create(conn, "문서 칸 이슈", size="M")
     tracker.add_report(conn, iid, "흡수된 결과", 10)
     conn.close()
-    code, html = issues.render_issue_detail("T", iid, agents={}, ttyd_base="")
+    code, html = issues.render_issue_detail("T", iid, agents={})
     assert code == 200
     assert html.index('id="docs"') < html.index('class="card bodycard"')
     card = html[html.index('id="docs"'):html.index('class="card bodycard"')]

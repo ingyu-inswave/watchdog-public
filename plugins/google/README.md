@@ -1,6 +1,6 @@
 # google 플러그인 — 각자의 OAuth 클라이언트 만들기
 
-google 플러그인은 오늘 화면(홈), 캘린더와 Tasks, Chat, 메일 초안, 브리핑, 주간 현황을 맡는다. 구글 API 를 부르려면 OAuth
+google 플러그인은 캘린더와 Tasks, Chat, 메일 초안, 브리핑, 주간 현황을 맡는다. 구글 API 를 부르려면 OAuth
 클라이언트가 있어야 한다. 클라이언트는 나눠 쓰지 않는다. 팀원마다 자기 Google Cloud 프로젝트에 하나씩 만들고, 자기 계정으로
 동의를 받는다. 클라이언트 파일과 토큰은 발행본에도 배포 사본에도 들지 않고 각자의 `~/.watchdog/google/` 에만 있다.
 
@@ -10,7 +10,7 @@ google 플러그인은 오늘 화면(홈), 캘린더와 Tasks, Chat, 메일 초�
 
 1. <https://console.cloud.google.com> 에 회사 계정으로 들어가 새 프로젝트를 만든다. 이름은 마음대로 짓는다.
 2. 「API 및 서비스」의 「라이브러리」에서 아래 API 를 하나씩 찾아 「사용」을 누른다.
-   - Google Calendar API(캘린더, 오늘 화면, 브리핑)
+   - Google Calendar API(캘린더, 비서의 일정 카드, 브리핑)
    - Google Tasks API(Tasks)
    - Google Chat API 와 People API(비서의 채팅 절과 방 화면 `/assist/chat`. 채팅을 안 쓰면 건너뛴다)
 3. 채팅을 쓰면 Google Chat API 의 「구성」 탭에서 앱 이름, 아바타 URL, 설명을 채워 저장한다. 이것이 없으면 동의는 되지만

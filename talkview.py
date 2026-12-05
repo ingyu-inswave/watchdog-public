@@ -11,6 +11,7 @@
 쓰지 않는다."""
 import functools
 import hashlib
+import json
 import os
 import re
 import time
@@ -548,7 +549,7 @@ def dock_ph(view, th, lock, relay, short=False):
 
 def _sheet(view, threads, recv):
     """받는 세션 시트 몸통(판단 23, 16절 19) — 흐름에 대화가 실리는 실(이 이슈에만 붙은 실)을 최근이 위로. 아래는 고른
-    세션 열기 — 터미널과 잠근 「전체 기록」."""
+    세션 열기 — 잠근 「전체 기록」(웹 터미널 단추는 이슈 #2395 에서 걷었다)."""
     reg = (view or {}).get("reg_rows")
     seen, rows = set(), []
     for t in reversed(threads or []):
@@ -565,13 +566,10 @@ def _sheet(view, threads, recv):
         on = t["sid"] == recv
         rows.append(f'<label class="r{off}"><input type="radio" name="tk-sid" value="{ui.esc(t["sid"])}"'
                     f'{" checked" if on else ""}><span class="nm">{nm}</span>{tail}</label>')
-    term = (view or {}).get("term") or ""
-    tbtn = (f'<a class="btn ghost" href="{ui.addr(ui.esc(term))}" target="_blank" rel="noopener">'
-            f'{ui.icon("terminal")}터미널</a>' if term else "")
     full = (f'<span class="btn ghost" aria-disabled="true">{ui.icon("description")}전체 기록</span>'
             f'<span class="meta">{FULL_LOCKED}</span>')
     return (f'<h3>{SHEET_HEAD}</h3><div class="rs" role="radiogroup">{"".join(rows)}</div>'
-            f'<h3>{SHEET_OPEN}</h3><div class="op">{tbtn}{full}</div>')
+            f'<h3>{SHEET_OPEN}</h3><div class="op">{full}</div>')
 
 
 def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys):
@@ -594,7 +592,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         owait = sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
         head = sessionchat.render_head("", owait, keys)
         mid = sessionchat.render_mid(
-            conn, nl, prow=view.get("prow"), term=view.get("term") or "", now=now, keys=keys,
+            conn, nl, prow=view.get("prow"), now=now, keys=keys,
             killdata=sessionchat.kill_data(view.get("rows") or [], view.get("chats") or [], nl,
                                            sessionctl.has_gate(recv)),
             late=view.get("late"))
@@ -837,7 +835,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
 
 # ── 흐름 조각·탭 상태 ─────────────────────────────────────────────────────
 
-def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents, registry, reg_err="", ttyd="",
+def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents, registry, reg_err="",
                 stamp_in="", can_wait=True, now=None, memo=None):
     """GET /issues/<id>/talk/flow → (코드, HTML 조각). **아무것도 쓰지 않는다**(`commits.discover` 도 안 부른다).
 
@@ -860,7 +858,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     relay = relay_of(conn, iid, ths, registry=registry)
     now_relay, lock = _relay_for(relay, ths, recv, lock)
     f = talkflow.build(conn, iid, frm=frm, before=before, session=session, recv=recv, agents=agents, registry=registry,
-                       now=now, path_for=_path_fn(memo), ttyd=ttyd, relay=relay)
+                       now=now, path_for=_path_fn(memo), relay=relay)
     keys = sessionchat._Keys()
     items = render_items(iid, f, token=token, keys=keys)
     view = f["views"].get(recv) if recv else None
@@ -1049,7 +1047,37 @@ THEME_HEAD = "대화 테마"
 THEME_KEY = "talk:theme"
 
 
-def _theme_html():
+WIN_LABEL = "새 창으로 열기"
+WIN_TIP = "이 대화만 새 창으로 연다 — 관제소 메뉴 없이, 읽기·보내기는 여기와 같다"
+
+
+def win_href(iid, session=""):
+    """새 창 주소(이슈 #2399) — 같은 대화 면을 셸 없이(접두 없는 콘솔 안 경로, `chrome=0`, 레일·하단 탭·빠른 액션 없음) 그린다. 셸 없는 화면은 `PANEL_JS` 가
+    같은 오리진 링크·폼에 `chrome=0` 을 이어 새 창 안에서 움직여도 셸이 돌아오지 않는다. `session` 칩 보기면 그 세션을 잇는다."""
+    q = "chrome=0" + (f"&session={session}" if session else "")     # session 은 이 이슈 실의 sid8 로 걸러진 값이다(render_page)
+    return f"/issues/{int(iid)}/talk?{q}"                          # 접두는 그리는 자리가 `ui.url` 로 붙인다(주소 칸 그물)
+
+
+def _win_html(iid, session=""):
+    """머리 줄 「새 창으로 열기」 단추(넓은 창) — 링크라 스크립트 없이도 이름 붙은 창(`wd-talk-<id>`, 같은 이슈는 같은 창)으로 열린다.
+    스크립트가 살아 있으면 `web/sessionchat.js` 가 크기를 준 따로 창(popup)으로 띄운다. 이미 새 창(셸 없는 화면)이면 그리지 않는다."""
+    if not ui.chrome_on():
+        return ""
+    return (f'<a class="btn ghost tk-win" href="{ui.esc(ui.url(win_href(iid, session)))}" target="wd-talk-{int(iid)}" data-act="newwin" '
+            f'title="{WIN_TIP}" aria-label="{WIN_LABEL}">{ui.icon("open_in_new")}</a>')
+
+
+def _win_item(iid, session=""):
+    """좁은 창·폰의 같은 동작 — 머리 줄 칸을 늘리지 않으려 테마 메뉴(글자 크기 뜬 칸과 함께 뜬다) 끝 항목으로 둔다. 넓은 창은
+    CSS 가 숨긴다. 셸 없는 화면이면 빈 글."""
+    if not ui.chrome_on():
+        return ""
+    return (f'<hr class="tk-winsep" role="separator">'
+            f'<a class="btn ghost tk-win1" role="menuitem" href="{ui.esc(ui.url(win_href(iid, session)))}" target="wd-talk-{int(iid)}" '
+            f'data-act="newwin">{ui.icon("open_in_new")}<span>{WIN_LABEL}</span></a>')
+
+
+def _theme_html(extra=""):
     """테마 손잡이(이슈 2295) — 넓은 창은 머리 줄 `terminal` 단추가 테마 메뉴를 연다. 좁은 창·폰은 단추가 숨고 글자 크기 뜬 칸이 열릴
     때 같은 메뉴가 그 아래에 함께 뜬다(CSS 가 고른다). 체크 표시·고르기·기억은 `web/talkzoom.js` 몫이다(처음 글은 기본에 체크)."""
     items = "".join(f'<button type="button" class="btn ghost" role="menuitemradio" data-th="{v}" '
@@ -1057,7 +1085,7 @@ def _theme_html():
                     for v, name in THEMES)
     return (f'<button type="button" class="btn ghost tk-th" data-th="pop" aria-haspopup="menu" aria-expanded="false" '
             f'title="{THEME_HEAD}" aria-label="{THEME_HEAD}: {THEMES[0][1]}">{ui.icon("terminal")}</button>'
-            f'<div class="tk-thm" role="menu" aria-label="{THEME_HEAD}">{items}</div>')
+            f'<div class="tk-thm" role="menu" aria-label="{THEME_HEAD}">{items}{extra}</div>')
 
 
 def _theme_boot():
@@ -1160,11 +1188,96 @@ def _theme_hl_css():
     return "<style>" + "\n".join(out) + "</style>"
 
 
-def _form_html(token, iid, recv, lock, who=""):
+# ── 폰 메신저 꼴(이슈 #2395) — 머리줄 [‹] 제목·부제 [⋮], 작성 줄 [＋] 글 칸 [보내기⇄멈춤] ──────────────────────────────
+# 새 조각은 모든 폭에 그리고 CSS(`web/talk.css` 「폰 메신저 꼴」)가 폰에서만 보인다 — 넓은 창은 옛 머리 줄·작성 줄 그대로다.
+# 부제·메뉴 글의 갱신은 `web/sessionchat.js` `barSync` 몫이고, 여기서는 처음 글만 쓴다.
+BACK_LABEL = "뒤로"
+MORE_LABEL = "더 보기"
+PLUS_LABEL = "첨부와 도구"     # ＋ 서랍 — ⋮(`MORE_LABEL`)와 이름이 같으면 화면 낭독기가 둘을 못 가른다
+MENU_INFO = "이슈 정보"
+MENU_VIEW = "도구 줄 보기"
+MENU_FZ = "글자 크기"
+MENU_FZ_NOTE = "집기로도 됨"
+MENU_SID = "받는 세션 바꾸기"
+# 작성 줄 ＋ 서랍 칸 — (이름, 아이콘). 파일 셋은 `input type=file`, 나머지는 단추·링크다
+DRAWER_PIC, DRAWER_CAM, DRAWER_FILE, DRAWER_SID = "사진", "카메라", "파일", "받는 세션"
+# 보내기 길게 누르기 메뉴(이슈 #2395 C) — (보내는 때 `when`, 이름, 설명). 서버 계약은 `sessionchat` POST 의 `when`
+SEND_WHEN = (("now", "지금 끼워 넣기", "도구 뒤에 읽힌다"), ("after", "끝난 뒤 보내기", "이 턴이 끝나면 넘긴다"),
+             ("stop", "멈추고 보내기", "지금 도구가 끝나면 세우고 넘긴다"))
+QUICK_LABEL = "빠른 명령"
+
+
+def _round_label(th):
+    """받는 세션의 「n회차」 — 실이 없으면 빈 글. 칩(`who_chip`)과 같은 글이다."""
+    return f'{int(th["n"])}회차' if th else ""
+
+
+def _bar_html(iid, title):
+    """폰 머리줄 셋 — [‹ 뒤로](이슈 목록, JS 가 같은 출처에서 왔으면 뒤로 가기) · 제목 덩이(누르면 정보 면 — 둘째 줄은
+    「상태 · #번호 · 컨텍스트 N%」 부제) · [⋮](메뉴 `.tk-menu` 를 연다). 넓은 창은 CSS 가 숨긴다."""
+    iid = int(iid)
+    return (f'<a class="tk-back" href="{ui.base()}/issues" title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
+            f'{ui.icon("chevron_left")}</a>'
+            f'<a class="tk-tt" href="{ui.base()}/issues/{iid}" title="{MENU_INFO}">'
+            f'<span class="tk-tt1">{ui.esc(title)}</span>'
+            f'<span class="tk-subt"><i class="tk-dot idle" aria-hidden="true"></i>'
+            f'<span class="tk-subw">불러오는 중 · #{iid}</span></span></a>'
+            f'<button type="button" class="tk-more" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" aria-haspopup="menu" '
+            f'aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
+
+
+def _menu_html(iid, th):
+    """⋮ 메뉴 — 이슈 정보 · 대화 목록 · 도구 줄 보기 · 글자 크기 · 받는 세션 바꾸기, 아래는 모델·사용량 줄(단추 아님). 숨은 머리
+    손잡이(`.tk-tl`·`.tk-view1`·`.tk-fz1`·칩)가 하던 일을 같은 길로 부른다 — `data-act` 는 `web/sessionchat.js`, `data-fzopen` 은
+    `web/talkzoom.js` 가 받는다. 머리 줄(`<header>`) 밖 뿌리 자식이다(머리 줄 그물이 손잡이 수를 센다)."""
+    mi = 'type="button" class="tk-mi" role="menuitem"'
+    return (f'<div class="tk-menu" id="tk-menu" role="menu" aria-label="{MORE_LABEL}" hidden>'
+            f'<a class="tk-mi" role="menuitem" href="{ui.base()}/issues/{int(iid)}">{MENU_INFO}</a>'
+            f'<button {mi} data-act="tl-open">{TL_LABEL}</button>'
+            f'<button {mi} data-act="view">{MENU_VIEW}<span class="dim tk-mv">{VIEWS[0][1]}</span></button>'
+            f'<button {mi} data-fzopen>{MENU_FZ}<span class="dim"><span class="tk-fzpct">100%</span> · {MENU_FZ_NOTE}</span></button>'
+            f'<button {mi} data-act="sheet">{MENU_SID}<span class="dim tk-mn">{_round_label(th)}</span></button>'
+            '<div class="tk-mfoot" role="none" hidden></div></div>')
+
+
+def _drawer_html(iid, th, off):
+    """＋ 서랍(작성 줄 바로 아래, 4열 칸) — 사진·카메라·파일(`input type=file` 셋, 고른 파일은 `input[name=img]` 와 같은 길로
+    미리보기·크기 검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보. 잠금이면 파일 셋을 막는다."""
+    dis = ' aria-disabled="true"' if off else ""
+    tile = 'class="tk-dt"'
+
+    def pick(name, ic, attrs):
+        return (f'<label {tile}{dis}>{ic}<span>{name}</span>'
+                f'<input type="file" {attrs} hidden{off}></label>')
+    return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" hidden>'
+            + pick(DRAWER_PIC, ui.icon("image"), 'accept="image/*" multiple')
+            + pick(DRAWER_CAM, ui.icon("photo_camera"), 'accept="image/*" capture="environment"')
+            + pick(DRAWER_FILE, ui.icon("attach_file"), "multiple")
+            + f'<button type="button" {tile} data-act="sheet">{ui.icon("swap_horiz")}<span>{DRAWER_SID}</span>'
+              f'<span class="tk-dn">{_round_label(th)}</span></button>'
+            + f'<button type="button" {tile} data-fzopen>{ui.icon("format_size")}<span>{MENU_FZ}</span></button>'
+            + f'<a {tile} href="{ui.base()}/issues/{int(iid)}">{ui.icon("info")}<span>{MENU_INFO}</span></a></div>')
+
+
+def _send_when_html():
+    """보내기 길게 누르기 메뉴(모든 폭) — 세션이 일하는 중이고 보낼 글·파일이 있을 때만 JS 가 연다. 고른 `when` 을 같은 폼에 싣는다."""
+    items = "".join(f'<button type="button" class="tk-lpi" role="menuitem" data-when="{w}"><b>{name}</b>'
+                    f'<span>{note}</span></button>' for w, name, note in SEND_WHEN)
+    return f'<div class="tk-lp" role="menu" aria-label="보내는 때" hidden>{items}</div>'
+
+
+def _quick_of(issue):
+    """「/」 빠른 명령 목록 `[{"cmd","desc","text"}]` — 기술지원 이슈만 `fieldstart.quick_commands` 가 채운다(그 밖은 빈 목록)."""
+    import fieldstart   # 함수 안 — fieldstart 는 issues 를 싣는다(대화 면 모듈 순환을 피한다)
+    return fieldstart.quick_commands(issue)
+
+
+def _form_html(token, iid, recv, lock, who="", th=None, quick=False):
     """바닥 칸 작성 폼 — 옛 정보 면 패널(`sessionchat.render_panel`, 이슈 #2245 에서 걷음)의 붙박이 폼을 옮겼다(보내기
     POST 는 그대로). 받는 세션은 숨은 칸 `sid`
     (시트가 바꾼다). 글 칸 앞 `.tk-whoslot` 이 받는 세션 칩 자리다(`who` 는 처음 그린 열쇠 줄 `_who_piece`, #2291). 잠금이면
-    글 칸·클립을 막고 보내기 자리에 정보 면 띄우기 링크와 안내를 둔다(판단 26)."""
+    글 칸·클립을 막고 보내기 자리에 정보 면 띄우기 링크와 안내를 둔다(판단 26). 폰 꼴 조각(#2395) — 칩 뒤 ＋ 단추, 끝에 ＋ 서랍
+    (`th` 는 받는 세션 실 — 서랍의 「n회차」), 보내기 길게 누르기 메뉴, `quick` 이면 「/」 빠른 명령 목록 자리."""
     off = " disabled" if lock in LOCK_FORM else ""
     dis = ' aria-disabled="true"' if off else ""
     if lock in LOCK_FORM:
@@ -1179,6 +1292,8 @@ def _form_html(token, iid, recv, lock, who=""):
             'method="post" enctype="multipart/form-data">'
             + ui.hidden("token", token) + ui.hidden("sid", recv)
             + f'<span class="tk-whoslot">{who}</span>'
+            + f'<button type="button" class="tk-plus" title="{PLUS_LABEL}" aria-label="{PLUS_LABEL}" aria-expanded="false" '
+              f'aria-controls="tk-drawer-{int(iid)}">{ui.icon("add")}</button>'
             + f'<textarea name="text" rows="1" maxlength="8000" aria-label="세션에 보낼 글" '
               f'placeholder="{ui.esc(DOCK_PLACEHOLDER)}"{off} data-wd-compose></textarea>'
               '<div class="sc-prev"></div><div class="btns end">'
@@ -1187,18 +1302,35 @@ def _form_html(token, iid, recv, lock, who=""):
             + send + '</div><div class="sc-err meta" role="status"></div>'
             # `r` 이 가는 칸 셋 가운데 하나(#2345 판단 24·25). 잠긴 칸(disabled)이면 CSS 가 안내 줄을 숨긴다.
             # Ctrl Enter 는 sessionchat.js 가 받아 단축키를 꺼도 먹는다(own_send)
-            + ui.compose_hint("보내기", own_send=True) + '</form>')
+            + ui.compose_hint("보내기", own_send=True)
+            + _send_when_html()
+            + (f'<div class="tk-quick" role="listbox" aria-label="{QUICK_LABEL}" hidden></div>' if quick else "")
+            + _drawer_html(iid, th, off) + '</form>')
 
 
-def render_page(token, iid, *, session="", agents, registry, ttyd):
+DEC_GO = "답을 기다리는 결정 {n}건"
+DEC_GO_LINK = "결정 카드에서 답하기"
+
+
+def _dec_html(iid, n):
+    """머리 줄 바로 아래의 열린 결정 띠(이슈 #2389) — 「답을 기다리는 결정 N건 · 결정 카드에서 답하기」, 누르면 정보 면의 결정
+    카드(`#idec`, 「모두 제안대로」가 있는 자리)로 간다. 머리 줄에 단추로 끼우면 폰 390 폭에서 제목이 한 글자로 줄어 띠로 뺐다.
+    열린 결정이 없으면 빈 글이다. 수는 페이지 GET 때 한 번 센다(흐름 1초 갱신은 이 띠를 다시 그리지 않는다)."""
+    if not n:
+        return ""
+    return (f'<a class="tk-dec" href="{ui.base()}/issues/{int(iid)}#idec">{ui.icon("call_split")}'
+            f'<span class="tk-decn">{ui.esc(DEC_GO.format(n=int(n)))}</span>'
+            f'<span class="tk-decgo">{DEC_GO_LINK}{ui.icon("chevron_right")}</span></a>')
+
+
+def render_page(token, iid, *, session="", agents, registry):
     """GET /issues/<id>/talk → (코드, 페이지). 머리 줄(번호·제목·면 전환·도구 보기 손잡이·흐름 글자 크기) · `?session=` 칩 · 빈 흐름 틀(처음
     조각은 페이지 JS 가 `data-flow` 로 받는다 — `data-frag` 는 전 화면 `ui.FRAG_JS` 가 처음에 받아 갈아 끼우는 이름이다)
     · 올리는 중 말풍선 자리(`.tk-pend`) · 바닥 칸(옛 정보 면 패널의 붙박이를
     옮김) · 받는 세션 시트 자리. 없는 이슈나 이 이슈 실이 아닌 `session` 은 404.
 
     정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아(`commits.discover`) 흐름 조각이 읽을 메모를 채운다 — 흐름 조각 GET 은
-    찾지 않는다. `ttyd` 는 페이지 계약 자리다(터미널 주소는 흐름 조각이 싣는다)."""
-    del ttyd
+    찾지 않는다."""
     iid = int(iid)
     conn = tracker.connect()
     try:
@@ -1216,6 +1348,7 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
         _rel, lock = _relay_for(relay_of(conn, iid, ths, registry=registry), ths, recv, lock)
         rows = memo["rows"]
         live = face_live(rows, agents)
+        ndec = len(tracker.unanswered_decisions(conn, iid))
     finally:
         conn.close()
     first = next((t for t in reversed(ths) if recv and t.get("sid") == recv), None)
@@ -1223,8 +1356,12 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
     commits.remember(iid, found)
     title = str(issue.get("title") or "")
     faces = faces_nav(iid, rows, agents, current="talk")
+    # 폰 머리줄 셋(#2395 — ‹ · 제목 덩이 · ⋮)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
     head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
-            f'{ui.esc(title)}</span>{faces}{_tl_html(iid)}{_views_html()}{_theme_html()}{_zoom_html()}</header>')
+            f'{ui.esc(title)}</span>{faces}{_tl_html(iid)}{_win_html(iid, session)}{_views_html()}'
+            f'{_theme_html(_win_item(iid, session))}{_zoom_html()}'
+            f'{_bar_html(iid, title)}</header>{_menu_html(iid, first)}')
+    quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
     tl_panel = _tl_panel()
     tl_js = f"<script>{ui.TALKLIST_JS}</script>"
@@ -1234,10 +1371,10 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
             '<div class="sc-noteslot"></div><div class="sc-confirmslot"></div>'
             # 머리 칸 자리(판정 C17) — 조각의 `.sc-headx`(다른 세션 줄)가 여기로 온다. 대화 면에는 패널 머리가 없다
             '<div class="sc-headslot"></div>'
-            f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"}, term="")}</div>'
+            f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"})}</div>'
             '<div class="sc-subslot"></div>'
             + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
-            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()))
+            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first, quick=bool(quick))
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
     # 테마 칠하기는 셸 `hl_css` 뒤(같은 특이도라 순서로 이긴다), 대화 면 CSS 앞. 대화 면 CSS 는 인라인이라 셸 CSS 처럼 글꼴 주소에
@@ -1246,9 +1383,11 @@ def render_page(token, iid, *, session="", agents, registry, ttyd):
     body = (f'{codeview.hl_css()}{_theme_hl_css()}<style>{talk_css}</style>'
             f'<div id="sessionchat" class="sc talk" data-iid="{iid}" data-live="{live}" '
             f'data-flow="{ui.base()}/issues/{iid}/talk/flow" data-session="{ui.esc(session)}" data-lock="{ui.esc(lock)}" '
+            # 「/」 빠른 명령(#2395 C2) — 기술지원 이슈만 목록이 있다. 빈 목록이면 싣지 않는다(입력칸이 목록을 안 연다)
+            + (f'data-quick="{ui.esc(json.dumps(quick, ensure_ascii=False))}" ' if quick else '')
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
-            'data-no-ptr>'
-            f'{_theme_boot()}{head}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
+            + 'data-no-ptr>'
+            f'{_theme_boot()}{head}{_dec_html(iid, ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
             f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)

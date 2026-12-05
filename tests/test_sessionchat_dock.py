@@ -5,13 +5,11 @@ import json
 
 import pytest
 
-import issues
 import sessionchat
 import sessionchat_data as sd
 import tracker
 import transcript
 import transcript_data as td
-import ui
 from transcript_data import T
 
 ASK = {"questions": [{"header": "A/B 선택", "question": "A와 B 중?", "multiSelect": False,
@@ -26,7 +24,7 @@ def _kst():
 
 def _frag(conn, iid, rows, tmp_path, monkeypatch, status="busy", reg=None):
     sd.rows_file(tmp_path, monkeypatch, rows)
-    return sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status=status), ttyd="https://t",
+    return sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status=status),
                                        registry=reg or [sd.reg(status=status)], now=sd.NOW)[1]
 
 
@@ -125,10 +123,10 @@ def test_late_card_comes_down_on_answer_new_turn_or_gone(conn, tmp_path, monkeyp
               td.answer("답을 기다린다", ts=T(6)), td.turn_end(ts=T(6))]
     late = _mid(_frag(conn, iid, denied, tmp_path, monkeypatch, status="idle"))
     assert 'class="cq late" data-tid="c:q1"' in late and "<b>마감 지남</b>" in late and 'class="now' not in late
-    later = _mid(sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"), ttyd="https://t",
+    later = _mid(sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"),
                                              registry=[sd.reg(status="idle")], now=sd.NOW + 30 * 86400)[1])
     assert 'class="cq late"' in later                                                   # 시간만으로는 안 내린다
-    gone = _mid(sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"), ttyd="https://t",
+    gone = _mid(sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"),
                                             registry=[], now=sd.NOW)[1])                  # 등록부에 산 행 없음
     assert 'class="cq' not in gone and 'data-kind="gone"' in gone
     turn = denied + [td.turn_user("다른 일", "p2", ts=T(8)), td.answer("네", ts=T(9))]
@@ -156,7 +154,7 @@ def test_late_card_yields_to_waking(conn, tmp_path, monkeypatch):
     tracker.add_session_chat(conn, iid, sd.SID, "c00000004", "resume", "깨우는 글", [], state="waking")
     monkeypatch.setattr(sessionwake, "running", lambda sid: True)
     monkeypatch.setitem(sessionchat._waking, sd.SID, float("inf"))
-    html = sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"), ttyd="https://t",
+    html = sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"),
                                        registry=[], now=sd.NOW)[1]
     mid = _mid(html)
     assert 'data-block="waking"' in html and 'data-kind="waking"' in mid and 'class="cq' not in mid
@@ -179,9 +177,9 @@ def test_render_mid_keeps_the_now_line_over_a_late_card(conn, nl):
     조각에서는 늦은 카드가 생기지 않는다 — 계약을 직접 잰다)."""
     tool = {"id": "q1", "input": ASK, "ts": T(3), "end_ts": T(5)}
     row = {"tool_name": "AskUserQuestion", "state": "expired", "expires_at": "2026-09-30T11:50:04"}
-    mid = sessionchat.render_mid(conn, nl, prow=None, term="", now=sd.NOW, keys=sessionchat._Keys(), late=(tool, row))
+    mid = sessionchat.render_mid(conn, nl, prow=None, now=sd.NOW, keys=sessionchat._Keys(), late=(tool, row))
     assert 'class="cq' not in mid and f'data-kind="{nl["kind"]}"' in mid
-    assert 'class="cq late"' in sessionchat.render_mid(conn, {"kind": "idle"}, prow=None, term="", now=sd.NOW,
+    assert 'class="cq late"' in sessionchat.render_mid(conn, {"kind": "idle"}, prow=None, now=sd.NOW,
                                                          keys=sessionchat._Keys(), late=(tool, row))
 
 
@@ -203,7 +201,7 @@ def test_open_card_with_unknown_state_is_not_pinned_late(conn, tmp_path, monkeyp
     _perm(conn, tool="AskUserQuestion", inp=ASK, command="", can_answer=1, state="expired")
     sd.rows_file(tmp_path, monkeypatch, [td.tool_use("AskUserQuestion", "q1", ASK, ts=T(3))])
     mid = _mid(sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="waiting"),
-                                           ttyd="https://t", registry=None, now=sd.NOW)[1])
+                                           registry=None, now=sd.NOW)[1])
     assert 'data-kind="unknown"' in mid and 'class="cq' not in mid
 
 
@@ -242,7 +240,7 @@ def test_multi_select_card_has_none_option(conn, tmp_path, monkeypatch):
 
 def test_card_head_drops_the_separator_without_a_header():
     tool = {"id": "q9", "input": {"questions": [{"header": "", "question": "", "options": []}]}}
-    html = sessionchat._card_html(tool, None, term="", now=sd.NOW, mode="nohook")
+    html = sessionchat._card_html(tool, None, now=sd.NOW, mode="nohook")
     assert '<span class="h2">질문 카드</span>' in html and "질문 카드 · " not in html
 
 
@@ -254,7 +252,7 @@ def test_panel_has_note_confirm_and_unfold_slots(conn, monkeypatch):
     iid = sd.issue_with_session(conn)
     conn.commit()
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
-    _code, html = talkview.render_page("tok", iid, agents=sd.live(), registry=None, ttyd="")
+    _code, html = talkview.render_page("tok", iid, agents=sd.live(), registry=None)
     dock = html[html.index('<div class="sc-dockwrap">'):]
     assert (dock.index('<div class="sc-noteslot"></div>') < dock.index('<div class="sc-confirmslot"></div>')
             < dock.index('<div class="sc-midslot">'))
@@ -285,15 +283,16 @@ def test_perm_view_shows_full_command_and_the_ledger_link(conn, tmp_path, monkey
     assert f'class="cq perm" data-tid="p:{rid}"' in html          # 같은 보기일 때만 JS 가 스크롤을 옮긴다(리뷰 Important 1)
 
 
-def test_perm_view_past_its_deadline_points_to_the_terminal(conn, tmp_path, monkeypatch):
-    """마감이 지나 닫힌 행(expired)도 이 기다림의 행이다 — 「권한 확인(터미널)」로 떨어지지 않고 마감 지남 판이다."""
+def test_perm_view_past_its_deadline_is_a_late_block(conn, tmp_path, monkeypatch):
+    """마감이 지나 닫힌 행(expired)도 이 기다림의 행이다 — 「권한 확인(터미널)」로 떨어지지 않고 마감 지남 판이다.
+    웹 터미널 [터미널] 단추는 걷었다(이슈 #2395) — 마감 지난 판엔 단추가 없다."""
     iid = sd.issue_with_session(conn)
     _perm(conn, state="expired", expires="2026-09-30T11:21:00")
     html = _frag(conn, iid, [td.tool_use("Bash", "b", {"command": "rm -rf /tmp/x"}, ts=T(3))], tmp_path, monkeypatch,
                  status="waiting")
     assert 'data-block="perm"' in html and 'class="cq perm late"' in html and "<b>마감 지남</b>" in html
     assert "권한 창의 기다림이 끝났다." in html and "권한 창</a>" not in html
-    assert f'href="{ui.esc(issues.resume_href("https://t", sd.BG))}"' in html and "터미널</a>" in html
+    assert "터미널</a>" not in html and ":8098" not in html
 
 
 def test_other_waiting_session_heads_the_panel_and_select_states(conn, tmp_path, monkeypatch):
@@ -352,7 +351,7 @@ def test_mid_fingerprint_does_not_move_with_the_clock(conn, tmp_path, monkeypatc
     def mid_h(rows, status, now):
         sd.rows_file(tmp_path, monkeypatch, rows)
         html = sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status=status),
-                                           ttyd="https://t", registry=[sd.reg(status=status)], now=now)[1]
+                                           registry=[sd.reg(status=status)], now=now)[1]
         mid = _mid(html)
         return mid[mid.index('data-h="') + 8:].split('"', 1)[0], mid
 
@@ -379,7 +378,7 @@ def test_head_fingerprint_does_not_move_with_the_clock(conn, tmp_path, monkeypat
 
     def head(now):
         html = sessionchat.render_fragment(conn, iid, sd.SID, token="tok", agents=sd.live(status="idle"),
-                                           ttyd="https://t", registry=reg, now=now)[1]
+                                           registry=reg, now=now)[1]
         h = html[html.index('class="sc-headx"'):]
         return h[h.index('data-h="') + 8:].split('"', 1)[0], h[:h.index('class="sc-log"')]
 

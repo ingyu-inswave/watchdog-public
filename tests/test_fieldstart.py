@@ -66,9 +66,34 @@ def test_template_has_no_location_literal_or_single_braces():
     with open(fieldstart.TEMPLATE, encoding="utf-8") as f:
         text = f.read()
     assert "<이 이슈 번호>" not in text
-    stripped = text.replace("{{issue}}", "").replace("{{site}}", "").replace("{{date}}", "")
+    stripped = (text.replace("{{issue}}", "").replace("{{site}}", "").replace("{{date}}", "")
+                .replace("{{quick}}", ""))
     assert "{" not in stripped and "}" not in stripped
     assert "tools/watchdog" not in text and "curl" not in text
+
+
+def test_quick_commands_only_for_field_issues(conn):
+    """빠른 명령(이슈 #2395) — 기술지원 태그가 있는 이슈만 `QUICK` 차례 그대로, 아니면 빈 목록."""
+    field = tracker.get(conn, tracker.create(conn, "[기술지원] 2026-11-24 한빛", tags="기술지원,repo:x", size="S"))
+    other = tracker.get(conn, tracker.create(conn, "보통 이슈", tags="기술지원팀", size="S"))
+    got = fieldstart.quick_commands(field)
+    assert [q["cmd"] for q in got] == ["마무리", "고쳐", "패치", "답장", "메모"]
+    assert got[0] == {"cmd": "마무리", "desc": "현장 마무리 이슈 띄우기", "text": "마무리"}
+    assert got[-1]["text"] == "이걸 [현장 메모]로 남겨 줘: "
+    assert fieldstart.quick_commands(other) == [] and fieldstart.quick_commands(None) == []
+    assert fieldstart.quick_commands({"tags": None}) == []
+
+
+def test_quick_commands_match_the_prompt():
+    """지침의 「빠른 명령」 절은 `QUICK` 에서 채우고, 「마무리」 트리거·「고쳐 줘」「패치 만들어 줘」 요청 글이 지침과 같다."""
+    body = fieldstart.render_body("한빛", "2026-11-24", 77)
+    assert "{{quick}}" not in body
+    for _cmd, desc, text in fieldstart.QUICK:
+        assert f"- 「{text.strip()}」 — {desc}" in body
+    assert "사람이 「마무리」라고 하면" in body
+    assert "「고쳐 줘」「패치 만들어 줘」" in body
+    texts = {t for _c, _d, t in fieldstart.QUICK}
+    assert {"마무리", "고쳐 줘", "패치 만들어 줘"} <= texts
 
 
 def test_recent_sites_newest_first_unique(conn):

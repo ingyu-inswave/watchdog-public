@@ -12,8 +12,9 @@
 넘긴다. 이 훅이 내는 것은 **주입문 하나뿐**이고, 어느 갈래로 빠지든 출력은
 없고 rc=0 이다(세션 시작마다 도는 자리라 잡음이 곧 전역 오염이다).
 
-**관제소는 `watchdog` 명령의 자리에서 찾는다**(플러그인 사본, 5단계 판 B). 플러그인은 설정 아래
-캐시로 복사돼 실리므로 자기 위치로는 관제소를 못 센다 — `lib/wdtree.py` 가 PATH 의 `watchdog` 를
+**관제소는 `watchdog` 명령의 자리에서 찾는다**(플러그인 사본, 5단계 판 B). 플러그인 자리(배포
+사본)는 관제소 트리가 아닐 수 있어(발행 클론·다른 배포 자리) 자기 위치로는 관제소를 못 센다 —
+`lib/wdtree.py` 가 PATH 의 `watchdog` 를
 따라가 트리를 푼다. 못 찾으면(관제소 없는 머신) 조회를 안 하고 출력 없이 끝난다.
 
 **주입 형태는 JSON 이다** — 평문 stdout 은 SessionStart 에서 버려진다.
@@ -23,7 +24,8 @@ CLI 2.1.263 바이너리 실측: 훅이 JSON 이 아닌 것을 내면
 같은 바이너리가 `hookEventName:C("SessionStart"),additionalContext:s()
 .optional()` 스키마를 갖고 `case"SessionStart"` 에서 그 값을 읽는다. 그래서
 평문 `echo` 관용구는 여기서 못 쓴다. 형태가 어긋난 JSON 은 조용히 버려지는 것이 아니라
-"hook JSON output failed validation" 경고로 사람 화면에 뜬다.
+"hook JSON output failed validation" 경고로 사람 화면에 뜬다. 지금 공식 문서는 SessionStart 평문도
+싣는다고 적는다(판 D 5절) — JSON 은 두 판 어디서나 실린다.
 
 **기다림은 3초로 자른다**(`TIMEOUT_SEC`). `bin/issue-attach` 자신의 HTTP
 타임아웃은 30초라(Task 4 에서 10→30), 여기서 안 자르면 **관제소가 안 뜨는

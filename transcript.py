@@ -245,6 +245,49 @@ def _open_tool(rows):
     return None
 
 
+# 질문 카드 마감 deny 글의 표지(이슈 #2391) — 훅(`claude-plugin/hooks/perm-ask.py` `CARD_DEADLINE_MSG`)이 내는 글의 첫
+# 줄이다. 옛 글(영어 첫 문장)도 센다 — 그 글로 닫힌 기록이 남아 있다. 훅 글과 어긋나면 `tests/test_card_late_2391.py` 가 짚는다.
+CARD_DEADLINE_MARKS = ("[관제소 질문 카드 마감]", "The user has not answered this question card in the console yet")
+
+
+def late_card(rows):
+    """마감 deny 로 닫힌 채 답을 기다리는 질문 카드 → (이름, input) 또는 None(이슈 #2391). 마지막 tool_use 가 `ASK_TOOL`
+    이고 그 결과가 마감 글(`is_error` + `CARD_DEADLINE_MARKS`)이며, 그 결과 뒤에 user 행이 없다 — 사람 글(대화 답)이
+    오거나 세션이 다른 도구를 쓰면 user 행이 붙어 내려간다. 세션이 턴을 끝내며 남긴 assistant 글은 가리지 않는다."""
+    last, res_at, marked = None, None, False
+    for i, r in enumerate(rows):
+        if not _wanted(r):
+            continue
+        for b in _blocks(r, "tool_use"):
+            last, res_at, marked = (b.get("id"), str(b.get("name") or ""), b.get("input") or {}), None, False
+        for b in _blocks(r, "tool_result"):
+            if last and b.get("tool_use_id") == last[0]:
+                res_at = i
+                text = _result_text(b)
+                marked = b.get("is_error") is True and any(m in text for m in CARD_DEADLINE_MARKS)
+    if not last or last[1] != ASK_TOOL or res_at is None or not marked:
+        return None
+    if any(_wanted(r) and (r.get("type") == "user" or _marked_queue(r)) for r in rows[res_at + 1:]):
+        return None
+    return last[1], last[2]
+
+
+def _marked_queue(row):
+    """관제소 대화 글이 세션 큐에 든 첨부 행인가(`queued_command` + 관제소 표지 `MARK_RE`) — 세션이 마감 글을 쓰는 동안 온
+    답은 user 행이 아니라 이 첨부로 붙고, 세션이 글로만 답하면 user 행이 끝내 안 생긴다(#2391 리뷰)."""
+    a = row.get("attachment") if row.get("type") == "attachment" else None
+    return (isinstance(a, dict) and a.get("type") == "queued_command"
+            and bool(_mark_of(a.get("prompt") if isinstance(a.get("prompt"), str) else "")))
+
+
+def card_tool(rows):
+    """사람 답을 기다리는 질문 카드 → (이름, input) 또는 None — 열린 카드(결과 없음)이거나 마감으로 닫힌 카드(`late_card`)."""
+    t = _open_tool(rows)
+    if t and t[0] == ASK_TOOL:
+        return t
+    return None if t else late_card(rows)
+
+
 def open_tool_at(rows, sidechain=False):
     """`_open_tool` 의 짝짓기에 시각을 더한다 — 결과 없는 마지막 tool_use 의 `{id, name, input, ts}` 또는 None.
     서브에이전트 기록은 모든 행이 `isSidechain` 이라 `sidechain=True` 면 부속 행도 본다(`_wanted` 대신 user·assistant).
@@ -605,7 +648,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     `session_ctl` kill 행 dict 목록(detail JSON 의 `unread` 표지).
     → `{mid: {st, recv, read, ans, first, branch, why, turn, base, ctx, resent}}`. 시각은 UTC `…Z`, 없으면 None.
     `st` 는 sent·recv·read·ans·old·lost 에 거둔 글 `drop` 이 더해진다. `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held`
-    받아 둠 · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
+    받아 둠 · `after` 턴 끝을 기다림(#2395, `why` 에 행 reason) · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
     꼬리 첫 행보다 먼저 만든 withdrawn·failed·held(일 없음) 행은 다른 글처럼 `old` 다 — 도는 일의 held·waking 은 아니다.
     행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
     없으면 lost(콘솔이 다시 떴다 — 메모리 사건이라 `alive` 를 보지 않는다) · waking 은 일이 있을 때만 깨우는 중이고, 일이
@@ -657,6 +700,10 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
                 lad["st"], lad["recv"], lad["why"] = "lost", None, WHY_HELD_LOST
         elif state == "waking" and waking:
             lad["recv"], lad["ctx"] = None, "waking"
+        elif state == "after":
+            # 끝난 뒤 보내기(이슈 #2395) — 일은 메모리가 아니라 일 표(`chat_after`)에 있어 콘솔이 다시 떠도 산다. 행 reason 은
+            # 「멈춤을 걸었다」(멈추고 보내기) 또는 빈 값이고 뜻 줄이 붙여 읽는다
+            lad["recv"], lad["ctx"], lad["why"] = None, "after", str(c.get("reason") or "")
         elif mid in reads:
             tn, at = reads[mid]
             lad["read"], lad["turn"] = tn["entries"][at]["ts"], tn["key"]
@@ -852,8 +899,8 @@ def _spoken_after_limit(rows):
 
 
 def card_question(rows):
-    t = _open_tool(rows)
-    if not t or t[0] != ASK_TOOL:
+    t = card_tool(rows)
+    if not t:
         return ""
     qs = (t[1] or {}).get("questions") or []
     q = str((qs[0] or {}).get("question") or "") if qs and isinstance(qs[0], dict) else ""
@@ -869,8 +916,8 @@ def block(rows, *, live, status, state, asked):
     if limit_hit(rows) and not (status == "busy" and _spoken_after_limit(rows)):
         return "limit"
     t = _open_tool(rows)
-    if t and t[0] == ASK_TOOL:
-        return "card"
+    if (t and t[0] == ASK_TOOL) or (t is None and late_card(rows)):
+        return "card"                   # 마감으로 닫힌 카드도 답을 기다린다(이슈 #2391)
     if not asked:
         return "idle"
     if status == "busy":

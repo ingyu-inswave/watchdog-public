@@ -318,7 +318,7 @@ def test_issue_chat_piece_defaults_to_empty_and_loads_lazily(tmp_path, monkeypat
 
 # ── Task 2: 화면 쪽 자리 — 전 화면 스크립트, GET 응답 머리, 콘솔 문맥 ─────────────────────
 
-def _console_load(root, monkeypatch):
+def _console_load(root, monkeypatch, context=None):
     """콘솔 표의 사본에 root 아래 전부를 싣는다(진짜 표를 더럽히지 않는다). {이름: Result}."""
     import console
     import routes
@@ -327,7 +327,7 @@ def _console_load(root, monkeypatch):
     res = plugin_registry.load_all(plugin_registry.Host(
         route=console._plugin_route,
         tables={"GET": console.GET_ROUTES, "POST": console.POST_ROUTES},
-        check_menu=lambda items: None, add_menu=lambda items: None),
+        check_menu=lambda items: None, add_menu=lambda items: None, context=context or {}),
         plugins_dir=str(root), env={}, configured=None)
     return {r.name: r for r in res}
 
@@ -440,8 +440,7 @@ import plugin_registry
 
 def ctx(path, q, token=""):
     c = plugin_registry.CONSOLE_CTX
-    body = "|".join([c["request_host"](), repr(c["load_snapshot"]()),
-                     repr(c["agents_or_none"]()), repr(c["peek_agents"](30))])
+    body = "|".join([c["greet"](), repr(sorted(c))])
     return 200, body, "text/plain; charset=utf-8"
 
 
@@ -450,35 +449,56 @@ def register(reg):
 '''
 
 
-def test_console_context_reaches_plugin_page(tmp_path, scripts, monkeypatch):
+def test_console_context_is_empty_and_the_seam_still_carries_values(tmp_path, scripts, monkeypatch):
+    """콘솔이 넘기는 문맥 키는 없다(#2348 판 4 — 읽던 오늘 화면이 걷혔다). 이음매(`Host(context=…)`)는
+    남아 있어, 플러그인이 콘솔 값을 받아야 하면 키를 더하는 것만으로 닿는다."""
     import console
     from helpers import LiveConsole
-    assert set(plugin_registry.CONSOLE_CTX) == {"peek_agents", "agents_or_none",
-                                                "load_snapshot", "request_host"}
+    assert plugin_registry.CONSOLE_CTX == {}
     root = _plugin(tmp_path, "gc1", _CTX_PLUGIN)
-    res = _console_load(root, monkeypatch)
+    monkeypatch.setattr(plugin_registry, "CONSOLE_CTX", {})        # 이 시험이 더한 키가 남지 않게
+    res = _console_load(root, monkeypatch, context={"greet": lambda: "안녕"})
     assert res["gc1"].state == "loaded", res["gc1"].reason
-    # 콘솔이 넘긴 값은 부를 때 콘솔 전역을 찾는다 — 테스트가 바꿔 끼운 것이 플러그인에 보인다.
-    monkeypatch.setattr(console, "_load_snapshot", lambda: {"snap": 1})
-    monkeypatch.setattr(console, "_agents_or_none", lambda: (None, "가짜 실패"))
-    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"a": max_age}, 7))
     with LiveConsole() as lc:
-        s, _h, body = _raw(lc, "/gc1/ctx", {"Host": "tower.test:8097"})
-    assert s == 200
-    assert body.decode().split("|") == ["tower.test:8097", "{'snap': 1}",
-                                        "(None, '가짜 실패')", "({'a': 30}, 7)"]
+        s, _h, body = _raw(lc, "/gc1/ctx")
+    assert s == 200 and body.decode() == "안녕|['greet']"
+
+
+def test_plugins_load_without_retired_slots(tmp_path):
+    """오늘 화면만 부르던 조각 자리 둘(`home.tile`·`now.tiles`)은 걷었다 — 이 저장소의 프로젝트 플러그인
+    (google·edgesquare)을 실제로 싣고 오류가 0 이다. 자리를 걷고 그 자리를 등록하던 줄을 남기면
+    `reg.fragment` 가 `ValueError` 를 던져 플러그인 통째가 꺼진다.
+
+    발행 트리는 프로젝트 플러그인(`pubgate.PROJECT_PLUGINS`)을 빼므로 트리에 있는 것만 싣고 기대한다(#2402)."""
+    assert "home.tile" not in plugin_registry.FRAGMENT_SLOTS
+    assert "now.tiles" not in plugin_registry.FRAGMENT_SLOTS
+    names = tuple(n for n in ("google", "edgesquare") if os.path.isdir(os.path.join(WD, "plugins", n)))
+    assert "google" in names                                    # 핵심 플러그인은 발행 트리에도 있다
+    code = ("import json,console\n"
+            "print(json.dumps({r.name: [r.state, r.reason] for r in console.PLUGINS\n"
+            f"                  if r.name in {names!r}}}))")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
+    env.update(HOME=str(home), WATCHDOG_TRACKER_DB=str(tmp_path / "t.db"), WATCHDOG_PLUGINS=",".join(names))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120, cwd=WD, env=env)
+    assert out.returncode == 0, out.stderr
+    import json
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert {n: v[0] for n, v in got.items()} == {n: "loaded" for n in names}, got
 
 
 # ── 이사 커밋 3(오늘·비서·브리핑) 뒤의 핵심 ─────────────────────────────────────
 
-# google 층 열넷(판 G 이사 커밋 셋이 plugins/google/ 로 옮겼다). 핵심 최상위는 이 이름을 import 하지 않는다.
+# google 층 열셋(판 G 이사 커밋 셋이 plugins/google/ 로 옮겼다). 핵심 최상위는 이 이름을 import 하지 않는다.
 GOOGLE_MODULES = ("chat", "chat_ui", "calendar_page", "calsync", "cal_grid", "cal_source",
-                  "briefing", "briefing_paths", "today", "assist", "mail_drafts",
+                  "briefing", "briefing_paths", "assist", "mail_drafts",
                   "weekly_report", "report", "google_gapi")
 
 
 def test_core_does_not_import_google():
-    """grep 그물 — 최상위 `*.py` 에 열넷의 import 가 0줄이고, 그 파일도 최상위에 없다. 층 경계 그물
+    """grep 그물 — 최상위 `*.py` 에 열셋의 import 가 0줄이고, 그 파일도 최상위에 없다. 층 경계 그물
     (`test_layer_boundary`)은 지도에 적힌 이름만 재는데, 이사가 끝나 지도에서 지운 이름을 핵심이 다시
     부르면 그 그물은 「모르는 이름 = 핵심」으로 읽고 지나간다."""
     pat = re.compile(r"^\s*(?:import|from)\s+(%s)\b" % "|".join(GOOGLE_MODULES))

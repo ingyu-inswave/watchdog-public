@@ -149,6 +149,7 @@ id_ceiling = 0
 # 팀 서버(이슈 #2294 판 B 2.5) — 콘솔이 팀 이슈를 주고받는 서버. url 은 서버 사이트의 뿌리(끝점은 그 아래
 # /api/v1/)이고 비우면 팀 서버를 쓰지 않는다. token_file 은 포털의 「내 연결 토큰」에서 받은 연결 토큰 파일(첫 줄,
 # wdc_ 로 시작, 권한 600)이고 빼면 아래 값이다. 토큰 자체는 여기 적지 않는다.
+# `bin/install --team-url <주소> --team-token-file <경로>` 가 이 절과 토큰 파일을 깐다(판 D).
 # [team]
 # url = "https://team.example.com/watchdog"
 # token_file = "~/.watchdog/team-token"

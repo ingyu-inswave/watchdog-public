@@ -118,18 +118,14 @@ def retry_confirm(h):
     return f"{h.get('branch') or '이 브랜치'} 를 머지 큐에 다시 올린다. {tail} 재시도할까?"
 
 
-def _main_action(d, *, token, ttyd_base, filled=False, back=flow.NOW_BACK):
+def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
     """앞선 갈래의 주 동작 단추 하나(+ 보조 단추 html) — 「지금」 행과 머리 한 줄이 같이 쓴다."""
     h, act = d["hit"], d["action"]["kind"]
     if d["kind"] == "ask":
         if act == "answer":
             return _link(f'/issues/{h.get("dec_iid") or h["iid"]}#idec', "답하기", ui.icon("call_split"),
                          "이슈 상세의 결정 카드에서 답한다", filled=filled, main=True), ""
-        if act == "reply":
-            href = issues.resume_href(ttyd_base, h.get("bg") or "")
-            if href:
-                return _link(href, "답하기", ui.icon("terminal"), "터미널에서 이 세션에 붙어 물음에 답한다",
-                             filled=filled, blank=True, main=True), ""
+        # 「reply」(세션 물음)는 웹 터미널 붙기 단추였다 — 걷었다(이슈 #2395). 세션을 보는 화면으로 연다
         href = f'/issues/{h["iid"]}' if h.get("iid") is not None else f'/sessions?s={h.get("bg8") or ""}'
         return _link(href, "열기", ui.icon("open_in_new"), "세션을 보는 화면을 연다", filled=filled, main=True), ""
     if d["kind"] == "fail":
@@ -173,14 +169,11 @@ def _stall_main(r, token, *, filled=False, back=flow.NOW_BACK, sw=False):
 
 # ── 「지금」 행 ─────────────────────────────────────────────────────────────
 
-def _meta(d, ttyd_base=""):
+def _meta(d):
     h, k = d["hit"], d["kind"]
     if k == "ask":
-        # 어디로 가는지는 상태 줄이 말한다(결정 25) — 터미널 주소가 없어 「열기」로 떨어진 행에는 붙이지 않는다
-        term = d["action"]["kind"] == "reply" and bool(issues.resume_href(ttyd_base, h.get("bg") or ""))
-        tail = " · 터미널에서 답한다" if term else ""
         age = na.age_text(h.get("wait_min"))
-        return f'<span class="why">{ui.esc(h["word"])}</span>' + (f" · {ui.esc(age)}" if age else "") + ui.esc(tail)
+        return f'<span class="why">{ui.esc(h["word"])}</span>' + (f" · {ui.esc(age)}" if age else "")
     if k == "fail":
         parts = [x for x in (_hm(h.get("at")), h.get("detail")) if x]
         return '<span class="why">머지 게이트 실패</span>' + "".join(f" · {ui.esc(p)}" for p in parts)
@@ -220,7 +213,7 @@ def _title(d):
     return h.get("title") or h.get("bg8") or "", f'/sessions?s={h.get("bg8") or ""}'
 
 
-def row_html(d, *, token, ttyd_base="", hidden=False, back=flow.NOW_BACK):
+def row_html(d, *, token, hidden=False, back=flow.NOW_BACK):
     """「지금」 다음 할 일 행 하나 — 갈래 아이콘 · 제목 · 상태 줄 · 물은 말/요약 · 「그 밖에」, 오른쪽(폰은 아래) 동작 줄.
     back: 동작 뒤 돌아올 곳(`flow.back_loc` 값). 알림함 묶음 머리(2라운드)는 `flow.NOTIF_BACK` 을 주고, 그때 멈춤의
     보조 동작(대기로·닫기 등 — 지금 화면으로 돌아가는 이슈 상태 바꾸기)은 싣지 않는다."""
@@ -244,7 +237,7 @@ def row_html(d, *, token, ttyd_base="", hidden=False, back=flow.NOW_BACK):
         if _stall_resumes(r):
             swipe += ' data-swipe-r="resume"'
     else:
-        main, sec = _main_action(d, token=token, ttyd_base=ttyd_base, back=back)
+        main, sec = _main_action(d, token=token, back=back)
         items = ""
         if k == "fail":
             dismiss_back = flow.NOW_DISMISS_BACK if back == flow.NOW_BACK else back
@@ -265,7 +258,7 @@ def row_html(d, *, token, ttyd_base="", hidden=False, back=flow.NOW_BACK):
         attrs += " hidden"
     return (f'<div class="nx-row" data-nav-item data-key="{ui.esc(key)}"{attrs}>{_ic(k)}'
             f'<div class="nx-main"><a class="nx-t" href="{ui.addr(ui.esc(href))}" title="{ui.esc(text)}">'
-            f'{ui.esc(text)}</a><p class="nx-m">{_meta(d, ttyd_base)}</p>{_extra(d)}</div>'
+            f'{ui.esc(text)}</a><p class="nx-m">{_meta(d)}</p>{_extra(d)}</div>'
             f'<div class="nx-a">{main}{sec}{menu}</div></div>')
 
 
@@ -295,7 +288,7 @@ def last_ask_count(viewer=None):
     return got[1]
 
 
-def render_fragment(token, *, ttyd_base="", now=None, snap=None):
+def render_fragment(token, *, now=None, snap=None):
     """`GET /now/next` — 「지금」 손댈 것 절(이슈 #2349, `now_list`). 연결을 열어 모으고 그린다. 읽기가 실패하면 그 사람의
     마지막 값을 경고 띠와 다시 낸다. snap: 감시 스냅숏(경고 갈래 재료 — 콘솔이 넘긴다)."""
     import now_list     # 함수 안 — now_list 가 이 모듈의 단추 조각을 import 한다(R3)
@@ -311,13 +304,13 @@ def render_fragment(token, *, ttyd_base="", now=None, snap=None):
         err = f"{type(e).__name__}: {e}"
         last = _LAST.get(viewer)
         if last is not None and time.monotonic() - last[0] <= LAST_TTL_S:
-            return now_list.render(last[1], token=token, ttyd_base=ttyd_base, stale_err=err)
+            return now_list.render(last[1], token=token, stale_err=err)
         why = "관제소 DB 가 잠깐 잠겼다" if isinstance(e, sqlite3.OperationalError) else "손댈 것을 모으다 실패했다"
         return (f'<div class="nw-todo" data-src="{ui.addr(PATH)}" data-refetch="{ui.addr(PATH)}">'
                 + ui.alert("손댈 것을 읽지 못했다", err, why + " — 몇 초 뒤 다시 읽는다") + "</div>")
     _LAST[viewer] = (time.monotonic(), m)
     remember_ask_count(viewer, na.ask_count_known(m["card"]))
-    return now_list.render(m, token=token, ttyd_base=ttyd_base)
+    return now_list.render(m, token=token)
 
 
 # ── 이슈 상세 머리 한 줄 ─────────────────────────────────────────────────────
@@ -930,7 +923,7 @@ def _plain_line(ctx, text, fr, *, go=""):
     return _root(ctx, "none", inner, go, fr, none=True)
 
 
-def _coord_line(got, *, token, ttyd_base, fr):
+def _coord_line(got, *, token, fr):
     """조정 이슈 — #1327 그대로이고 「띄우기」는 없다(결정 11). 멈춤 갈래도 단추 없이 글만 둔다."""
     d, sess, issue = got["next"], got["sess"], got["issue"]
     if d is None:
@@ -955,7 +948,7 @@ def _coord_line(got, *, token, ttyd_base, fr):
     elif d["kind"] == "fail" and d["hit"].get("rid") in (got.get("band_fail") or ()):
         main = ""
     else:
-        main, sec = _main_action(d, token=token, ttyd_base=ttyd_base, filled=True, back="")
+        main, sec = _main_action(d, token=token, filled=True, back="")
         main += sec
     what, sub = _line_what(d, to_band=d["kind"] == "fail" and not main)
     return (f'<div class="nx-line" id="launch" tabindex="-1" role="status" data-kind="{d["kind"]}"{fr}>'
@@ -963,7 +956,7 @@ def _coord_line(got, *, token, ttyd_base, fr):
             f'<div class="go">{main}</div></div>')
 
 
-def render_line(got, *, token, ttyd_base="", frag=""):
+def render_line(got, *, token, frag=""):
     """머리 한 줄(결정 14~17, B12 · 이슈 #1487) — 뿌리 `<div class="nx-line" id="launch" tabindex="-1">`. got:
     `next_action.for_issue` 결과에 `launch`(`launch_ctx`)를 붙인 것. `launch` 가 없으면 등록부·옵션을 모르는 빈 재료로
     그린다(띄우기 단추는 옵션 칸 없이 선다). frag: 다시 받을 조각 주소(`data-frag`) — 세션 상태를 아직 모르거나 닿지
@@ -978,7 +971,7 @@ def render_line(got, *, token, ttyd_base="", frag=""):
     fr += f' data-src="{ui.addr(f"/issues/{int(issue["id"])}/{LINE_ACTION}")}"'
     br = ctx["branch"]
     if br == "coord":
-        return _coord_line(got, token=token, ttyd_base=ttyd_base, fr=fr)
+        return _coord_line(got, token=token, fr=fr)
     if br in ("first", "ended", "stall"):
         return _launch_line(got, ctx, token=token, fr=fr)
     if br in ("idle", "busy"):
@@ -1007,7 +1000,7 @@ def render_line(got, *, token, ttyd_base="", frag=""):
         # 둘 선다(리뷰 결정). 띠가 그 실패를 안 그리면(같은 저장소의 다른 브랜치 요청이 뒤에 섰다 등) 단추를 그대로 둔다
         main, sec = "", ""
     else:
-        main, sec = _main_action(d, token=token, ttyd_base=ttyd_base, filled=True, back="")
+        main, sec = _main_action(d, token=token, filled=True, back="")
     what, sub = _line_what(d, to_band=d["kind"] == "fail" and not main)
     also = list(d.get("also") or ())
     tail = ""
@@ -1066,23 +1059,23 @@ def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, meas
     return got, line_frag_path(iid, seen, fresh=fresh, look=look)
 
 
-def render_line_for(conn, iid, *, token, ttyd_base="", now=None, seen_override=None, look="", fresh=False,
+def render_line_for(conn, iid, *, token, now=None, seen_override=None, look="", fresh=False,
                     measure=False, registry=None):
     """머리 줄 하나 — 조각이 부른다. 없는 이슈면 빈 글. measure: 닿지 않는 자원을 지금 잰다(조각)."""
     got, frag = _prep(conn, iid, now=now, seen_override=seen_override, look=look, fresh=fresh, measure=measure,
                       registry=registry)
     if got is None:
         return ""
-    return render_line(got, token=token, ttyd_base=ttyd_base, frag=frag)
+    return render_line(got, token=token, frag=frag)
 
 
-def render_head_for(conn, iid, *, token, ttyd_base="", now=None, look="", fresh=False, registry=None):
+def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None):
     """상세 쪽이 부른다 — (머리 줄, 「옵션 바꿔 띄우기」 접이). 열람을 적기 전에 계산한다(B5). 없는 이슈면 빈 글 둘.
     닿지 않는 자원은 캐시에 있을 때만 그리고, 없으면 「확인 중」으로 두어 조각이 늦게 잰다(결정 28)."""
     got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry)
     if got is None:
         return "", ""
-    return (render_line(got, token=token, ttyd_base=ttyd_base, frag=frag),
+    return (render_line(got, token=token, frag=frag),
             render_fold(got["launch"], token=token, row=got["issue"]))
 
 
@@ -1096,14 +1089,14 @@ def _band_fail_rids(conn, iid, now=None):
         return set()
 
 
-def render_line_fragment(token, iid, *, seen=None, ttyd_base="", fresh=False, look=""):
+def render_line_fragment(token, iid, *, seen=None, fresh=False, look=""):
     """`GET /issues/<id>/todoline[?seen=&fresh=&look=]` — 머리 줄을 다시 그린다(세션 상태를 모르던 줄, 「봤음」 뒤, 닿지
     않는 자원을 늦게 잴 때). 읽기만 한다(열람을 적지 않는다). `seen` 이 있으면(빈 글 포함) 그 값을 이 이슈의 열람
     시각으로 쓰고, 없으면 DB 값을 쓴다. 닿지 않는 자원은 여기서 잰다(120초 캐시, `fresh` 면 건너뛴다)."""
     try:
         conn = tracker.connect()
         try:
-            html = render_line_for(conn, iid, token=token, ttyd_base=ttyd_base,
+            html = render_line_for(conn, iid, token=token,
                                    seen_override=None if seen is None else (na.valid_since(seen) or ""),
                                    look=look, fresh=fresh, measure=True)
         finally:

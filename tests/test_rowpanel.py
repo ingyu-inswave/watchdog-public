@@ -199,7 +199,7 @@ def test_rowpanel_js_keys_take_priority_over_shell_keys_only_while_open():
     assert "if(e.repeat)" in js and "Date.now()-lastRun>=GUARD_MS" in js                               # 리뷰 C2 — 반복·연타
     # 행동은 사본 콘솔 하네스 tests/live/rowpanel.mjs 가 잰다(되돌리기 Enter·도움말 위 키·반복 Enter·낡은 판)
     assert "if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}" in js
-    assert "t.matches('.rp-row')&&!sheetMode()" in js
+    assert "t.matches('.rp-row:not(a)')&&!sheetMode()" in js
     # keys.js 쪽은 막힌 키를 보지 않는다 — 판 키가 셸 단축키와 둘로 먹지 않는 근거
     assert "if(e.defaultPrevented||e.isComposing)return;" in ui.KEYS_JS
 
@@ -285,3 +285,22 @@ def test_rp1_css():
     assert ".rp-1{" in css and "min-height:48px" in css and ".rp-1.rp-sel" in css
     assert "@media (min-width:1180px){.rp-1{min-height:40px}" in css
     assert ".rp-gone{" in css and ".rp-pnote{" in css
+
+
+def test_row1_href_renders_anchor_row():
+    """`href` 를 주면 행 요소가 `<a>` — 한 번 누름에 바로 간다(`web/rowpanel.js` 는 행 자신인 `a` 앞에서 판을 안 연다)."""
+    html = rowpanel.row1(key="b", icon_html="I", title_html="T", href="/x")
+    assert html.startswith('<a class="rp-row rp-1"') and 'href="/x"' in html and "rp-acts" not in html
+    assert html.endswith("</a>") and "aria-controls" not in html     # 판을 여는 행이 아니니 판 표식도 없다
+    assert rowpanel.row1(key="b", icon_html="I", title_html="T").startswith('<div class="rp-row rp-1"')
+
+
+def test_link_row_is_not_a_panel_row_for_keys_and_long_press():
+    """링크 행(`<a class="rp-row">`)은 판이 없다 — Enter·`.`·j/k(판 안)·폰 길게 누름이 빈 판·시트를 열지 않는다(이슈 #2348 판 4 리뷰)."""
+    assert "t.matches('.rp-row:not(a)')&&!sheetMode()" in ui.ROWPANEL_JS                       # 잡기 단계 Enter 가 링크 따라가기를 막지 않는다
+    assert "document.querySelectorAll('.rp-row:not(a)')" in ui.ROWPANEL_JS                      # 판 안 j/k 가 링크 행으로 옮겨 가지 않는다
+    assert "r.row.matches('.rp-row:not(a)')" in ui.KEYS_JS and "r.row.matches('.rp-row')" not in ui.KEYS_JS   # `.` 키
+    assert "if(hit.row.matches('a.rp-row'))return;" in ui.SWIPE_JS                              # 폰 길게 누름
+    # Enter 는 셸 키 `enter()` 로 떨어진다 — 행이 `[data-nav-item]` 이고 `linkOf(a)` 가 행 자신(`a[href]`)이라 `m.click()` 이 제 주소로 간다
+    html = rowpanel.row1(key="b", icon_html="I", title_html="T", href="/x")
+    assert " data-nav-item " in html and 'href="/x"' in html

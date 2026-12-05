@@ -59,7 +59,7 @@ def test_live_sid_needs_a_pid_in_the_live_list():
 # ── 작성칸 — 기록이 늘 첫 탭, 세션이 있으면 대화 면 줄(이슈 #2245) ────────────────────────────────────
 
 def _detail(iid, agents):
-    code, html = issues.render_issue_detail("tok", iid, agents=agents, ttyd_base="")
+    code, html = issues.render_issue_detail("tok", iid, agents=agents)
     assert code == 200
     return html
 

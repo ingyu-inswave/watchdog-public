@@ -5,7 +5,10 @@
 - **토큰**은 `[team] token_file`(기본 `~/.watchdog/team-token`)의 첫 줄 — 포털 「내 연결 토큰」에서 받은 `wdc_` 글이고
   권한은 600 이다. 요청마다 `Authorization: Bearer <토큰>` 으로 싣는다.
 - **판 머리** `X-Watchdog-Version: <호환>.<발행>`(`release.compat()`·`release.number()`, 작업 레포 원본은 발행 0)을 모든
-  요청에 싣는다(2.3 「판 머리」).
+  요청에 싣는다(2.3 「판 머리」). 머리 글은 `teamver.headers()` 한 자리가 낸다.
+- 응답마다 `teamver.observe` 가 판 상태(`team.link`)를 고친다(판 D 3.4).
+- **새 칸은 `teamver.server_at_least(k)` 가 참일 때만 싣는다** — 요청에 칸을 더하는 커밋은 `release.COMPAT` 을 올리고(계약 골든이
+  바뀐다), 서버가 그 판보다 옛것이면 모르는 칸이라 400 이 난다(판 D 3.2).
 - `call(method, path, …)` → `(코드, 사전 또는 바이트, 머리)`. 응답이 JSON 이면 사전, 아니면 바이트. 머리는 소문자 이름의
   사전이다. 닿지 못하면(이름 풀기·연결·시간 초과·TLS) 코드 0 과 `{"error": "net", "message": <사유>}`.
   연결(TCP·TLS 맞잡기)은 `CONNECT_TIMEOUT`(2초)에서 끊고, 붙은 뒤의 읽기는 요청의 `timeout` 을 기다린다(spec 3.5).
@@ -22,8 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import release
 import sitecfg
+import teamver
 
 API = "/api/v1"
 DEFAULT_TOKEN_FILE = "~/.watchdog/team-token"
@@ -110,7 +113,7 @@ def loose_mode(path=None):
 
 
 def version_header():
-    return f"{release.compat()}.{release.number()}"
+    return teamver.mine_text()
 
 
 def portal_url(path="/token"):
@@ -120,14 +123,23 @@ def portal_url(path="/token"):
 def call(method, path, *, json=None, data=None, ctype=None, query=None, headers=None, timeout=TIMEOUT):
     """서버 끝점 하나를 부른다 → `(코드, 사전 또는 바이트, 머리)`. `path` 는 `/api/v1` 아래 경로(`/me`).
     `json` 은 JSON 으로, `data` 는 날 바이트로 싣는다(`ctype` 은 그 `Content-Type`). 토큰 파일이 없으면 토큰 없이 보낸다
-    — 서버가 401 `no_token` 으로 답한다. `[team] url` 이 비었으면 NotConfigured."""
+    — 서버가 401 `no_token` 으로 답한다. `[team] url` 이 비었으면 NotConfigured. 답은 `teamver.observe` 가 보고
+    판 상태를 고친다(예외를 내지 않는다)."""
+    code, body, hdrs = _send(method, path, json=json, data=data, ctype=ctype, query=query, headers=headers,
+                             timeout=timeout)
+    teamver.observe(code, hdrs, body)
+    return code, body, hdrs
+
+
+def _send(method, path, *, json=None, data=None, ctype=None, query=None, headers=None, timeout=TIMEOUT):
+    """`call` 의 몸통 — 요청 하나를 보내고 답을 그대로 낸다(판 상태는 보지 않는다)."""
     base = url()
     if not base:
         raise NotConfigured("사이트 설정에 [team] url 이 없다")
     full = base + API + path
     if query:
         full += "?" + urllib.parse.urlencode(query)
-    h = {"Accept": "application/json", "X-Watchdog-Version": version_header()}
+    h = {"Accept": "application/json", **teamver.headers()}
     try:
         tok = read_token()
     except OSError:
@@ -165,8 +177,10 @@ def call(method, path, *, json=None, data=None, ctype=None, query=None, headers=
 # 실패마다 한 줄 — 무엇이 틀렸고 **무엇을 고칠지**. 안내의 자리 글자(사이트 파일·토큰 파일·포털 주소)는 이 PC 의 실제 값이다.
 
 def check():
-    """`GET /api/v1/me` 로 연결을 잰다 → `(종료 코드, 줄 목록)`. 0 이면 「서버 <주소>, 나 <아이디>, 세대 <epoch>,
-    순번 <head>」(판이 서버가 받는 폭 밖이면 둘째 줄 경고), 1 이면 고칠 것 한 줄(토큰 파일 권한 경고가 앞에 붙을 수 있다)."""
+    """`GET /api/v1/me` 로 연결을 잰다 → `(종료 코드, 줄 목록)`. 닿으면 「서버 <주소>, 나 <아이디>, 세대 <epoch>,
+    순번 <head>」 뒤에 판 줄 「판: 이 콘솔 r<Cn>(호환 <Ck>), 서버 r<Sn>(호환 <Sk>), 허용 호환 <m> 이상 — <판정>」(판 D 3.4)이
+    붙는다 — 판정이 「갱신 필요」(`me.version.ok` 가 거짓)면 1, 「맞음」·「서버가 옛 판」이면 0. 닿지 못했거나 거절되면 1 과
+    고칠 것 한 줄(토큰 파일 권한 경고가 앞에 붙을 수 있다)."""
     site = sitecfg.site_path()
     base = url()
     if not base:
@@ -208,8 +222,23 @@ def check():
         return 1, lines + [f"서버가 {code} 로 답했다({detail}) — [team] url 이 팀 서버를 가리키는지 보고, 그대로면 서버를 "
                            "띄운 사람에게 이 줄을 전하라"]
     lines.append(f"서버 {base}, 나 {body['login']}, 세대 {body['epoch']}, 순번 {body['head']}")
-    ver = body.get("version") if isinstance(body.get("version"), dict) else {}
-    if ver and ver.get("ok") is False:
-        lines.append(f"경고: 이 콘솔의 판({ver.get('console')})이 서버가 받는 폭 밖이다(받는 최저 호환 {ver.get('min')}) — "
-                     "읽기 말고는 거절된다. 콘솔을 새 판으로 올려라")
-    return 0, lines
+    rc, line = _version_line(body.get("version") if isinstance(body.get("version"), dict) else {})
+    lines.append(line)
+    return rc, lines
+
+
+def _version_line(v):
+    """`me.version` → `(종료 코드, 판 줄)`. 「갱신 필요」만 1 이다."""
+    s = teamver.parse(v.get("server") or "")
+    ck, cn = teamver.mine()
+    rc = 0
+    if v.get("ok") is False:
+        verdict, rc = "갱신 필요", 1
+    elif s and ck > s[0]:
+        verdict = "서버가 옛 판"
+    elif s and teamver.judge(s, (ck, cn)) == "behind" and ck >= s[0]:
+        verdict = f"맞음(새 판 r{s[1]} 이 있다)"
+    else:
+        verdict = "맞음"
+    srv = f"서버 r{s[1]}(호환 {s[0]})" if s else "서버 판 모름"
+    return rc, f"판: 이 콘솔 r{cn}(호환 {ck}), {srv}, 허용 호환 {v.get('min')} 이상 — {verdict}"

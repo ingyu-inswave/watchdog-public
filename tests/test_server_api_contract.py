@@ -80,7 +80,7 @@ def test_me_with_ranges_and_version(run):
 @pytest.mark.parametrize("header, ok", [("", False), ("abc", False), ("3", False), ("0.9", None)])
 def test_me_version_ok_flag(run, header, ok):
     """`me` 는 판으로 거절하지 않는다 — 머리가 없거나 꼴이 틀려도 200 이고 `ok` 만 거짓이다."""
-    code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": header} if header else {})
+    code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": header})
     assert code == 200
     want = ok if ok is not None else (0 >= release.compat() - 2)
     assert out["version"]["ok"] is want and out["version"]["console"] == header

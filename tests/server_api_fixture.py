@@ -7,6 +7,7 @@ import itertools
 import json
 import threading
 
+import release
 import tracker
 
 from server import app, conntoken, db, people_srv
@@ -25,6 +26,7 @@ class Api:
     def call(self, method, path, body=None, *, who="alice", token=None, ctype=None, headers=None, raw=None):
         """→ (코드, 머리 사전, JSON 이면 사전 아니면 바이트). `body` 는 JSON 으로, `raw` 는 날 바이트로 싣는다."""
         h = dict(headers or {})
+        h.setdefault("X-Watchdog-Version", f"{release.compat()}.{release.number()}")
         tok = token if token is not None else self.tokens.get(who)
         if tok:
             h["Authorization"] = f"Bearer {tok}"

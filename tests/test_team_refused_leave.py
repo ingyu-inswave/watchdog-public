@@ -18,7 +18,9 @@ import team_fixture
 import teamapply
 import teamrange
 import teamschema
+import teamapi
 import teamsync
+import teamver
 import tracker
 import helpers
 from helpers import LiveConsole
@@ -106,6 +108,10 @@ def _schema(conn):
     return sorted(tuple(r) for r in conn.execute("SELECT type, name FROM sqlite_master"))
 
 
+def _team_link_notes(conn):
+    return conn.execute("SELECT COUNT(*) FROM notification WHERE kind='team_link'").fetchone()[0]
+
+
 def _triggers(conn):
     return sorted(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'team%'"))
 
@@ -114,7 +120,8 @@ def _triggers(conn):
 
 @pytest.mark.parametrize("code, state", [(401, "refused"), (426, "upgrade")])
 def test_401_and_426_pause_but_local_work_continues(conn, monkeypatch, code, state):
-    api = team_fixture.FakeApi(monkeypatch)
+    api = team_fixture.FakeApi(monkeypatch, observe=True)
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.test")
     err = {"error": "bad_token" if code == 401 else "upgrade_required"}
     api.on("POST", f"/issues/{TEAM}", code, err)
     api.on("POST", f"/issues/{TEAM}", 200, {"issue": _issue_data(title="둘"), "fields": ["title"]})
@@ -126,6 +133,10 @@ def test_401_and_426_pause_but_local_work_continues(conn, monkeypatch, code, sta
     conn.commit()
     assert teamsync.run_cycle(conn, now=T0) == "stopped"
     assert teamsync.setting(conn, "team.state") == state
+    # 판 상태(판 D 작업 4) — 같은 응답을 `teamver.observe` 가 보고 짙은 띠와 알림 한 건
+    assert teamver.state(conn)["state"] == ("token" if code == 401 else "blocked")
+    assert _team_link_notes(conn) == 1
+    assert 'class="sinkband"' in teamver.band("/issues")
     # 거절 동안에도 로컬 쓰기와 세션 발사(담당 나)는 된다 — 보낼 칸에 쌓인다
     assert tracker.update(conn, TEAM, title="둘")
     assert tracker.add_log(conn, TEAM, "거절 동안 쓴 로그")
@@ -140,16 +151,30 @@ def test_401_and_426_pause_but_local_work_continues(conn, monkeypatch, code, sta
     assert teamsync.run_cycle(conn, now=_t(teamsync.RECHECK_SEC)) == state
     assert _paths(api.calls[sent:]) == [("GET", "/me")]
     assert teamsync.setting(conn, "team.recheck_at") == _at(2 * teamsync.RECHECK_SEC)
+    assert _team_link_notes(conn) == 1                                # 아직 거절 — 알림은 들어설 때 한 건뿐
     assert teamsync.run_cycle(conn, now=_t(teamsync.RECHECK_SEC + 2)) == state     # 둘째 바퀴도 망 0번
     assert len(api.calls) == sent + 1
     # 풀리면 그 바퀴에 쌓인 줄을 보낸다
     assert teamsync.run_cycle(conn, now=_t(2 * teamsync.RECHECK_SEC)) == "ok"
+    assert teamver.state(conn)["state"] == "ok" and teamver.band("/issues") == ""
     got = _paths(api.calls[sent + 1:])
     assert got[0] == ("GET", "/me")
     assert ("POST", f"/issues/{TEAM}") in got and ("POST", f"/issues/{TEAM}/logs") in got
     assert teamsync.run_cycle(conn, now=_t(2 * teamsync.RECHECK_SEC + 2)) == "ok"   # 접기 뒤 줄은 다음 회차(작업 4)
     assert all(s == "done" for _e, s in _lines(conn))
     assert teamsync.setting(conn, "team.state") == "ok"
+
+
+def test_probe_keeps_upgrade_when_me_version_not_ok(conn, monkeypatch):
+    """`me` 는 판 문 밖이라 426 뒤에도 200 이다 — `version.ok` 가 거짓이면 풀지 않는다(판 D 작업 4, spec 3.4).
+    풀면 10분마다 `upgrade → ok → (보내기) 426 → upgrade` 로 돈다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/me", 200, _me() | {"version": {"ok": False, "server": "5.40", "min": 3, "console": "1.0"}})
+    teamsync.set_setting(conn, "team.state", "upgrade")
+    assert teamsync.run_cycle(conn, now=T0) == "upgrade"
+    assert _paths(api.calls) == [("GET", "/me")]
+    assert teamsync.setting(conn, "team.state") == "upgrade"
+    assert teamsync.setting(conn, "team.recheck_at") == _at(teamsync.RECHECK_SEC)
 
 
 def test_probe_keeps_refused_for_another_login(conn, monkeypatch):
@@ -506,3 +531,81 @@ def test_leave_purge_drop_unsent_deletes_rows_and_files(conn, monkeypatch):
     assert all(n.startswith("team_ro_") for n in _triggers(conn))
     assert teamsync.setting(conn, "team.cursor") == "" and teamsync.setting(conn, "team.caught_up") == ""
     assert teamrange.joined(conn)
+
+
+# ── 떠나며 지우기의 잔여·삭제 훅·받기 경합(판 5 결함 3) ─────────────────
+
+# 이슈 번호에 매인 로컬 표 — 떠나며 지우지 않으면 다시 합류할 때 같은 번호에 다시 붙는다.
+_LOCAL_ROWS = (
+    ("issue_session", "INSERT INTO issue_session(issue_id, tmux, created) VALUES(?, 't', '2026-12-05T10:00:00')"),
+    ("launch_sched", "INSERT INTO launch_sched(issue_id, at, created) VALUES(?, '2099-01-01T00:00', '2026-12-05')"),
+    ("issue_session_chat", "INSERT INTO issue_session_chat(issue_id, sid, mid, mode, created)"
+                           " VALUES(?, 's', 'm', 'session', '2026-12-05T10:00:00')"),
+    ("issue_summary", "INSERT INTO issue_summary(issue_id, state, model, started) VALUES(?, 'done', 'm', '2026')"),
+    ("notification", "INSERT INTO notification(at, kind, title, issue_id) VALUES('2026-12-05', 'k', 't', ?)"),
+)
+
+
+def _local_rows(conn, iid, other):
+    for _t, sql in _LOCAL_ROWS:
+        conn.execute(sql, (iid,))
+    conn.execute("INSERT INTO notification_read(notification_id, user_id, at)"
+                 " SELECT id, 1, '2026-12-05' FROM notification WHERE issue_id=?", (iid,))
+    conn.execute("INSERT INTO scan_dismiss(a, b, created) VALUES(?, ?, '2026-12-05')", (other, iid))
+    mid = conn.execute("INSERT INTO issue_merge(new_issue_id, at) VALUES(?, '2026-12-05')", (iid,)).lastrowid
+    conn.execute("INSERT INTO issue_merge_src(merge_id, issue_id, prev_state) VALUES(?, ?, 'open')", (mid, other))
+    conn.commit()
+
+
+def test_leave_purge_clears_issue_bound_local_tables_and_runs_delete_hooks(conn, monkeypatch):
+    """결함 3 ① — `tracker.delete` 처럼 이슈 번호에 매인 표를 모두 걷고, 플러그인 삭제 훅을 이슈 행이 보일 때 부른다.
+    개인 이슈의 행은 그대로다."""
+    team_fixture.FakeApi(monkeypatch)
+    mine = helpers.new_issue(conn, "개인")
+    _local_rows(conn, TEAM, mine)
+    _local_rows(conn, mine, mine + 1)
+    seen = []
+
+    def hook(c, iid):
+        seen.append((iid, c.execute("SELECT 1 FROM issue WHERE id=?", (iid,)).fetchone() is not None))
+        c.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))   # 훅은 커밋하지 않는 쓰기만 한다
+
+    monkeypatch.setattr(tracker, "ISSUE_DELETE_HOOKS", [("fake", hook)])
+    rc, lines = teamsync.leave(conn, purge=True, drop_unsent=True)
+    assert rc == 0, lines
+    a, b = team_fixture.RANGES["issue"]
+    for t, _sql in _LOCAL_ROWS:
+        assert conn.execute(f"SELECT COUNT(*) FROM {t} WHERE issue_id BETWEEN ? AND ?", (a, b)).fetchone()[0] == 0, t
+        assert conn.execute(f"SELECT COUNT(*) FROM {t} WHERE issue_id=?", (mine,)).fetchone()[0] == 1, t
+    assert conn.execute("SELECT COUNT(*) FROM notification_read").fetchone()[0] == 1          # 개인 알림의 읽음만
+    assert conn.execute("SELECT COUNT(*) FROM scan_dismiss WHERE b BETWEEN ? AND ?", (a, b)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM scan_dismiss WHERE b=?", (mine,)).fetchone()[0] == 1
+    assert [r[0] for r in conn.execute("SELECT new_issue_id FROM issue_merge")] == [mine]
+    assert conn.execute("SELECT COUNT(*) FROM issue_merge_src").fetchone()[0] == 1
+    assert seen == [(TEAM, True)]
+
+
+def test_pull_page_after_leave_does_not_resurrect_rows(conn, monkeypatch):
+    """결함 3 ② — 받기 페이지가 날아가는 동안 `leave --purge` 가 끝나면, 그 페이지는 `applying` 안에서 `team.state` 를
+    다시 읽어 `left` 면 아무것도 넣지 않는다(지운 행을 되살리지 않는다)."""
+    import teampull
+    page = {"after": 0, "next": 5, "head": 5, "more": False,
+            "changes": [_ch("issue", "add", _issue_data(TEAM + 2, title="되살아난 이슈")),
+                        _ch("log", "add", _log_data(901, "되살아난 로그"))]}
+
+    def call(method, path, **kw):
+        if method == "GET" and path == "/changes":
+            other = tracker.connect()                       # 다른 연결 — 떠나기가 이 페이지가 오는 사이 끝난다
+            try:
+                assert teamsync.leave(other, purge=True, drop_unsent=True)[0] == 0
+            finally:
+                other.close()
+            return 200, page, {}
+        return 0, {"error": "net"}, {}
+
+    monkeypatch.setattr(teamapi, "call", call)
+    teampull.pull_once(conn)
+    a, b = team_fixture.RANGES["issue"]
+    assert conn.execute("SELECT COUNT(*) FROM issue WHERE id BETWEEN ? AND ?", (a, b)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM issue_log WHERE id=901").fetchone()[0] == 0
+    assert teamsync.setting(conn, "team.cursor") == ""                # 커서도 되살리지 않는다

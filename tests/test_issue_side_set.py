@@ -102,7 +102,7 @@ def test_route_reaches_handle_set():
 
 
 def _detail(iid):
-    code, html = issues.render_issue_detail(TOK, iid, agents=[], ttyd_base="")
+    code, html = issues.render_issue_detail(TOK, iid, agents=[])
     assert code == 200
     return html
 

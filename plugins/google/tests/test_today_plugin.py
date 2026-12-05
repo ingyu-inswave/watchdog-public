@@ -1,4 +1,4 @@
-"""오늘·비서·브리핑 이사(판 G 이사 커밋 3, #1022) — 홈 자리, 배치 잡 넷, 브리핑 리포트 머리, 주간
+"""오늘·비서·브리핑 이사(판 G 이사 커밋 3, #1022) — 배치 잡 다섯, 브리핑 리포트 머리, 주간
 현황 실패 알림, 화면 밖 프로세스의 지연 import, 그리고 google 을 끈 콘솔.
 
 끈 콘솔은 자식 프로세스로 띄운다 — 콘솔은 프로세스에서 한 번만 import 되고 그때 켤 목록을 읽는다."""
@@ -120,92 +120,35 @@ def test_assist_posts_check_the_token(monkeypatch):
 
 # ── 화면 밖 프로세스 ─────────────────────────────────────────────────────────
 
-def test_headless_load_does_not_import_today(tmp_path):
-    """머지 워커·배치·calsync 처럼 화면 밖 자리만 싣는 프로세스는 오늘 화면 사슬을 안 끈다 —
-    `plugin.py`·`gscreens`·`gjobs` 가 `today` 를 머리에서 import 하지 않는다(판 G 지연 import 규칙)."""
+def test_headless_load_does_not_import_console(tmp_path):
+    """머지 워커·배치·calsync 처럼 화면 밖 자리만 싣는 프로세스는 콘솔 사슬을 안 끈다 —
+    `plugin.py`·`gscreens`·`gjobs` 가 화면 모듈을 머리에서 import 하지 않는다(판 G 지연 import 규칙)."""
     home = tmp_path / "home"
     home.mkdir()
     env = dict(os.environ, HOME=str(home), WATCHDOG_TRACKER_DB=str(tmp_path / "t.db"))
     code = ("import json,sys,plugin_registry,batch\n"
             "plugin_registry.load_headless(('pieces','batch','ticks','schema'))\n"
-            "print(json.dumps({'today': 'today' in sys.modules, 'console': 'console' in sys.modules,\n"
+            "print(json.dumps({'console': 'console' in sys.modules,\n"
             "  'jobs': sorted(batch.CATALOG), 'failed': sorted(map(list, plugin_registry.HEADLESS_FAILED))}))")
     p = subprocess.run([sys.executable, "-c", code], cwd=ghelpers.WD, env=env,
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr[-2000:]
     got = json.loads(p.stdout.strip().splitlines()[-1])
-    assert got["today"] is False and got["console"] is False
+    assert got["console"] is False
     assert set(GOOGLE_JOBS) <= set(got["jobs"]) and got["failed"] == []
 
 
 # ── 켠 콘솔의 홈 ─────────────────────────────────────────────────────────────
 
 def test_today_page_moved_when_google_on():
-    """오늘 화면은 `/today` 로 옮겼다(이슈 #1214) — 루트는 google 이 켜져 있어도 코어 지금 화면이다."""
+    """옛 `/today` 는 google 이 켜져 있어도 지금(`/`)으로 302 한다(#2348 판 4) — 루트는 코어 지금 화면이다."""
     import console
     with LiveConsole() as lc:
-        code, loc, body = lc.get_raw("/today")
+        code, loc, _body = lc.get_raw("/today")
         rcode, _rloc, rbody = lc.get_raw("/")
-    assert (code, loc) == (200, "") and "<title>관제소 · 오늘</title>" in body
+    assert (code, loc) == (302, "/")
     assert rcode == 200 and "<title>관제소 · 지금</title>" in rbody
     assert console.GET_ROUTES.resolve("GET", "/") is None              # 루트는 코어 사슬이 받는다
-
-
-def _tile_hrefs(html):
-    """첫 신호 띠(`div.tiles.sig`) 바로 아래 칸 링크들."""
-    from html.parser import HTMLParser
-
-    class P(HTMLParser):
-        def __init__(self):
-            super().__init__(); self.depth, self.row, self.hrefs = 0, None, []
-
-        def handle_starttag(self, tag, attrs):
-            a = dict(attrs)
-            if tag == "div":
-                self.depth += 1
-                if self.row is None and not self.hrefs and set((a.get("class") or "").split()) >= {"tiles", "sig"}:
-                    self.row = self.depth
-            elif tag == "a" and self.row == self.depth and "tile" in (a.get("class") or "").split():
-                self.hrefs.append(a.get("href"))
-
-        def handle_endtag(self, tag):
-            if tag == "div":
-                if self.row == self.depth:
-                    self.row = -1
-                self.depth -= 1
-    p = P(); p.feed(html)
-    return p.hrefs
-
-
-def test_plugin_fills_now_tiles_slot():
-    """지금 머리의 신호 띠(결정 1214.2)는 google 이 조각 자리 `now.tiles` 로 채운다 — 핵심은 플러그인을 import 하지 않는다."""
-    import plugin_registry
-    import console  # noqa: F401 — 플러그인이 실린 뒤 잰다
-    assert [p for p, _fn in plugin_registry.FRAGMENTS["now.tiles"]] == ["google"]
-
-
-def test_now_page_has_no_tiles_band():
-    """#2349 고정 결정 — 지금 쪽은 `now.tiles` 자리를 부르지 않는다(google 이 자리를 채워 둬도 띠가 없다). 오늘 화면의 띠는 그대로."""
-    with LiveConsole() as lc:
-        _c, now = lc.get("/")
-        _c2, today_page = lc.get("/today")
-    assert 'class="nw-pg"' in now and 'class="nw-tiles"' not in now and _tile_hrefs(now) == []
-    want = _tile_hrefs(today_page)
-    assert len(want) >= 5 and "/decisions" in want
-
-
-def test_today_forms_come_back_to_today():
-    import issues
-    with LiveConsole() as lc:
-        _c, body = lc.get("/today")
-    assert 'name="back" value="/today"' in body and 'name="back" value="/"' not in body
-    assert issues.safe_back("/today") == "/today"
-
-
-def test_today_reachable_from_drawer():
-    import console  # noqa: F401 — 플러그인 메뉴가 실린 뒤 잰다
-    import ui
-    assert 'href="/today"' in ui.drawer("/") and ui.GROUP["/today"] == "/" and ui.HOTKEY_DEFAULTS["/today"] == ";"
 
 
 # ── google 을 끈 콘솔(자식 프로세스) ──────────────────────────────────────────
@@ -229,8 +172,8 @@ with LiveConsole() as lc:
     root = lc.get_raw("/")
     pages = {p: lc.get(p) for p in ("/issues", "/plan", "/settings", f"/issues/{iid}")}
     gone = {p: lc.get(p)[0] for p in ("/assist", "/assist/mail/1", "/briefing",
-                                       "/briefing/2026-10-01/open", "/fragment/dash-tiles",
-                                       "/fragment/today-cal", "/fragment/mail-body?uid=1")}
+                                       "/briefing/2026-10-01/open", "/fragment/assist-cal",
+                                       "/fragment/assist-mail", "/fragment/mail-body?uid=1")}
     memo = lc.post("/memo", {"text": "x"})[0]
 print(json.dumps({
     "plugins": sorted([r.name, r.state] for r in console.PLUGINS),
@@ -289,17 +232,15 @@ def _deploy_gate_markers():
     return re.findall(r"grep -q '([^']+)'", "\n".join(lines))
 
 
-def test_deploy_gate_markers_exist_in_rendered_pages(monkeypatch):
+def test_deploy_gate_markers_exist_in_rendered_pages():
     """소스에 문자열이 있는지가 아니라, 그 마커가 **실제 화면에 나오는지**를 잰다(옛 `tests/test_console.py`
     에서 옮겼다 — 홈이 google 플러그인 화면이라).
 
     이전 판 테스트는 `assert "오늘 할 일" in src` 라 주석에만 있어도 통과했고,
     문구를 바꾸면 게이트가 영구 red 가 되는데 테스트는 초록이었다(리뷰 2R I-7)."""
     import console
-    import today as today_mod
-    monkeypatch.setattr(today_mod.assist, "fetch_calendar", lambda: [])
-    monkeypatch.setattr(today_mod.assist, "fetch_mail", lambda: [])
-    pages = today_mod.render_today_page("TOK") + console.render_dashboard(None)
+    import now_view
+    pages = now_view.render_page("TOK") + console.render_dashboard(None)
     markers = _deploy_gate_markers()
     assert markers, "게이트가 본문을 아예 안 본다"
     import plugin_registry

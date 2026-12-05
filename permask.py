@@ -309,6 +309,49 @@ def card_of(conn, sid, rows, *, now=None):
     return tool, row
 
 
+WAIT_DAYS = 3                       # `card_waits` 가 보는 카드 행의 나이 상한 — 그보다 묵은 세션 카드는 세지 않는다
+
+
+def card_waits(conn, *, live=None, now=None, days=WAIT_DAYS):
+    """사람 답을 기다리는 질문 카드 목록(이슈 #2391, `/decisions` 머리 줄) → `[{iid, rid, sid, question, late, path}]`
+    (카드 만든 차례 새것부터). 세션마다 가장 새 카드 행 하나만 본다. 남는 것:
+    - 행이 아직 답이 없다 — `allow`·`deny`, 터미널 닫힘(`TERMINAL_REASON`), 늦은 답이 잡은 행(`panel-msg`)은 뺀다.
+    - 관제소 이슈에 붙은 카드다(`issue_card`).
+    - 세션 기록이 아직 그 카드를 기다린다(`transcript.card_tool` — 열린 카드이거나 마감으로 닫힌 뒤 사람 글이 안 왔다)이고
+      그 카드의 물음이 행의 물음과 같다.
+    - `live`(산 세션 sid 집합)를 주면 그 안의 세션만 — 꺼진 세션의 카드는 아무도 기다리지 않는다. None 은 가리지 않는다.
+    `late` 는 마감이 지났나(`_effective` 가 본 `expired`), `path` 는 그 회차 대화 면 경로(`_talk_path`)다."""
+    at = now or _now()
+    cut = _stamp(at - datetime.timedelta(days=days))
+    seen, out = set(), []
+    for r in conn.execute("SELECT * FROM perm_ask WHERE tool_name=? AND can_answer=1 AND created_at>=?"
+                          " ORDER BY id DESC", (ASK_TOOL, cut)):
+        row = _effective(dict(r), at)
+        sid = row.get("session_id") or ""
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        if live is not None and sid not in live:
+            continue
+        if row["state"] in DECISIONS or row["reason"] == TERMINAL_REASON or row["answered_ua"] == "panel-msg":
+            continue
+        iid = issue_card(conn, row)
+        if iid is None:
+            continue
+        path = transcript.path_for(sid)
+        rows = transcript.tail_rows(path) if path else []
+        t = transcript.card_tool(rows)
+        try:
+            qs = json.loads(row["tool_input"]).get("questions")
+        except (ValueError, AttributeError):
+            qs = None
+        if not t or not qs or (t[1] or {}).get("questions") != qs:
+            continue
+        out.append({"iid": iid, "rid": row["id"], "sid": sid, "question": transcript.card_question(rows),
+                    "late": row["state"] == "expired", "path": _talk_path(conn, iid, row)})
+    return out
+
+
 def claim_late(conn, rid, answers, *, now=None):
     """마감 지난 카드의 답을 새 글로 보낼 자리를 잡는다 → 잡았나(bool). 한 문장 UPDATE(`expired` 이거나 마감 지난 `pending` — 훅이
     아직 `/expire` 를 안 쳤다 — 이고 `answers=''`, 터미널 닫힘 사유 제외)라 두 번 누름·두 패널 가운데 하나만 보낸다(Task 7 R6). 훅은 `allow` 가 아닌 행의 `answers` 를 읽지

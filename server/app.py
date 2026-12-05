@@ -9,7 +9,8 @@
   `Location` 머리에는 다시 붙인다.
 - **비워 둔 자리.** `/c/`(사람 콘솔 넘기기)와 `/relay/`(콘솔 연결)는 판 F 자리라 404 `reserved` 다.
 - **판 머리.** 모든 응답(오류·`raw` 행 포함)에 `X-Watchdog-Server-Version: <호환>.<발행>` 을 단다 — 판 D 가 이 값으로
-  판 비교를 보인다. 426 을 내는 검사 자체는 판 D 의 `server/version_gate.py` 몫이다.
+  판 비교를 보인다. 426 을 내는 검사는 `server/version_gate.py` 이고 `server/api.py` 의 `endpoint` 가 인증 뒤·세대
+  검사 앞에 건다(`me`·`health` 는 밖).
 - **오류.** `/api/` 아래는 늘 `{"error": "<코드>", "message": "<한 줄>"}` JSON 이다(2.3 오류 표). DB 잠금 503
   `db_busy`(`Retry-After: 5`), 디스크 실패 500 `io_error`, 번호 상한 409 `id_ceiling` 은 핸들러가 던진 예외를 여기서
   한 번에 바꾼다. 그 밖의 뜻밖의 예외는 마지막 그물이 500 `internal` 로 받는다(자취는 서버 로그) — 연결을 응답 없이
@@ -39,9 +40,16 @@ DEFAULT_MAX_BYTES = 1024 * 1024          # JSON 쓰기 본문 상한(2.3) — �
 RETRY_AFTER_SEC = 5
 
 
+def version_pair():
+    """서버 판 짝 `(호환, 발행)` — 호환은 `release.compat()`, 발행은 이 트리의 `release.json` 번호(원본 트리는 0).
+    부를 때마다 읽는다. 판 머리·`me.version`·판 문(`server/version_gate.py`)이 모두 이 한 자리를 쓴다."""
+    return (release.compat(), release.number())
+
+
 def version():
-    """`<호환>.<발행>` — 호환은 `release.compat()`, 발행은 이 트리의 `release.json` 번호(원본 트리는 0)."""
-    return f"{release.compat()}.{release.number()}"
+    """`<호환>.<발행>` — `version_pair` 를 글로."""
+    a, b = version_pair()
+    return f"{a}.{b}"
 
 
 # ── 응답 ──────────────────────────────────────────────────────────────

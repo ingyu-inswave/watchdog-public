@@ -1031,7 +1031,7 @@ def test_detail_badge_reflects_agent_state():
     tracker.add_session(conn, iid, "subexec-i1x2-dead", "u", "ffffffff")
     conn.close()
     _code, html = issues.render_issue_detail(
-        "tok", iid, agents=_agents(("0a1b2c3d", "working")), ttyd_base="")
+        "tok", iid, agents=_agents(("0a1b2c3d", "working")))
     # 뱃지는 그 세션 .row 의 끝에 있다(row-main 뒤 형제) — sessions_for 가
     # id DESC 라 등록 순서와 렌더 순서가 다를 수 있으므로, 행 단위로 잘라
     # 이름으로 찾아 순서 의존 없이 확인한다.
@@ -1068,27 +1068,27 @@ def test_detail_badge_omitted_when_agents_none():
     assert "subexec-i1x1-a" in card and "실행중" not in card and "종료됨" not in card
 
 
-def test_detail_attach_link_uses_ttyd_base_or_omits():
+def test_detail_session_row_has_no_terminal_link():
+    """세션 행에 웹 터미널 「터미널」·「답하기」 링크가 없다(이슈 #2395) — 물음에 걸린(blocked) 세션도."""
     conn = tracker.connect()
     iid = tracker.create(conn, "x", size="M")
     tracker.add_session(conn, iid, "subexec-i1x1-a", "u", "0a1b2c3d")
     conn.close()
-    _code, with_base = issues.render_issue_detail(
-        "tok", iid, ttyd_base="https://192.0.2.8")
-    assert "https://192.0.2.8:8098/?arg=cc-0a1b2c3d" in with_base
-    _code, without_base = issues.render_issue_detail("tok", iid)   # ttyd_base ""
-    assert ":8098/?arg=" not in without_base
+    _code, html = issues.render_issue_detail("tok", iid, agents=_agents(("0a1b2c3d", "blocked")))
+    card = html[html.index('<div class="card" id="sessions">'):]
+    card = card[:card.index('<form ')]
+    assert "subexec-i1x1-a" in card and "terminal</span>" not in card and ":8098" not in card
 
 
 def test_detail_legacy_tmux_row_has_no_controls():
-    """bg_id 가 없는 옛 행은 기록으로만 남는다 — 터미널·종료를 그리면 절대
+    """bg_id 가 없는 옛 행은 기록으로만 남는다 — 종료를 그리면 절대
     동작하지 않는 버튼이 된다."""
     conn = tracker.connect()
     iid = tracker.create(conn, "x", size="M")
     tracker.add_session(conn, iid, "subexec-i1x1-a", "u")
     conn.close()
     _code, html = issues.render_issue_detail(
-        "tok", iid, agents={}, ttyd_base="https://192.0.2.8")
+        "tok", iid, agents={})
     assert f'action="/issues/{iid}/session/kill"' not in html
     assert ":8098/?arg=" not in html
 

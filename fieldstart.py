@@ -46,6 +46,16 @@ RECENT_SITES = 10
 # 서는데 그 행은 발사(최대 수십 초)가 돌아온 뒤에 기록된다 — 그 사이 두 번째 누름·두 번째 터미널이 가드를 지나
 # 같은 이슈에 살려 둠 켠 세션이 둘 뜬다. 콘솔은 한 프로세스라 모듈 잠금이면 닫힌다.
 _START_LOCK = threading.Lock()
+# 빠른 명령(이슈 #2395) — 기술지원 이슈의 대화 입력칸에 뜨는 목록의 정본이다. (명령 낱말, 목록에 보일 설명, 입력칸에 넣을 글).
+# 지침 본문의 「빠른 명령」 절(`{{quick}}`)도 이 표로 채운다 — 화면이 넣는 글과 세션이 알아듣는 글이 한 자리에서 나온다.
+# 「마무리」 글은 지침 「마무리」 절의 트리거와 같아야 한다(그물 `tests/test_fieldstart.py`).
+QUICK = (
+    ("마무리", "현장 마무리 이슈 띄우기", "마무리"),
+    ("고쳐", "고쳐 줘 — 코드 수정·패치", "고쳐 줘"),
+    ("패치", "패치 만들어 줘", "패치 만들어 줘"),
+    ("답장", "고객에게 보낼 답변 초안", "고객에게 보낼 답변 초안을 만들어 줘"),
+    ("메모", "현장 메모로 남기기", "이걸 [현장 메모]로 남겨 줘: "),
+)
 
 
 class Refused(Exception):
@@ -94,14 +104,36 @@ def extra_tags():
     return v if isinstance(v, str) else ""
 
 
+def is_field(row):
+    """기술지원 이슈인가 — 태그 목록에 `FIELD_TAG` 가 있다(`find_open`·`sessionchat.forward` 와 같은 잣대)."""
+    try:
+        tags = row["tags"] if row is not None else ""
+    except (KeyError, IndexError, TypeError):
+        tags = ""
+    return FIELD_TAG in (tags or "").split(",")
+
+
+def quick_commands(issue_row):
+    """기술지원 이슈의 빠른 명령 → `[{"cmd", "desc", "text"}]`(`QUICK` 차례), 기술지원 이슈가 아니면 `[]`. 대화 면이 입력칸
+    목록으로 그린다 — 읽기만 한다."""
+    if not is_field(issue_row):
+        return []
+    return [{"cmd": cmd, "desc": desc, "text": text} for cmd, desc, text in QUICK]
+
+
+def quick_block():
+    """지침 「빠른 명령」 절의 목록 줄 — `QUICK` 에서 짓는다(입력칸에 들어오는 글 그대로)."""
+    return "\n".join(f"- 「{text.strip()}」 — {desc}" for _cmd, desc, text in QUICK)
+
+
 def render_body(site, date, iid, template=None):
-    """지침 템플릿의 `{{issue}}`·`{{date}}`·`{{site}}` 를 채운다. 사이트(사람 글)는 맨 뒤에 채운다 — 사이트 글 속의
-    자리표시가 다시 채워지지 않게."""
+    """지침 템플릿의 `{{issue}}`·`{{date}}`·`{{quick}}`·`{{site}}` 를 채운다. 사이트(사람 글)는 맨 뒤에 채운다 — 사이트 글
+    속의 자리표시가 다시 채워지지 않게."""
     if template is None:
         with open(TEMPLATE, encoding="utf-8") as f:
             template = f.read()
     return (template.replace("{{issue}}", str(int(iid))).replace("{{date}}", date)
-            .replace("{{site}}", site))
+            .replace("{{quick}}", quick_block()).replace("{{site}}", site))
 
 
 def find_open(conn, title):

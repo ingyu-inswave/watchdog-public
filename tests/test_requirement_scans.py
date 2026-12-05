@@ -296,7 +296,6 @@ def test_requirement_still_in_lists_and_counts(conn, pair):
     req, att = pair
     assert {req, att} <= set(_ids(tracker.list_issues(conn, state="open")))
     assert req in _ids(tracker.list_issues(conn, q="요건 하나"))
-    assert tracker.backlog_count(conn) == 2
 
 
 def test_requirement_not_auto_closed(conn, pair):

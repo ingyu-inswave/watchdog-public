@@ -45,6 +45,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "dispose": "위임 처분",
               "perm_ask": "권한 창",
               "team": "팀",
+              "team_link": "팀 연결",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
@@ -487,7 +488,7 @@ def _count_text(rows):
     return f"알림 {len(rows)}건" + (f" · 안 읽음 {unread}" if unread else "")
 
 
-def _group(iid, rows, nx, titles, known, *, token, ttyd_base=""):
+def _group(iid, rows, nx, titles, known, *, token):
     """이슈 하나의 묶음. 할 일이 있으면 머리 행(「지금」 행과 같은 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
     세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다."""
     title = f"#{iid} {titles.get(iid) or ''}".rstrip()
@@ -498,7 +499,7 @@ def _group(iid, rows, nx, titles, known, *, token, ttyd_base=""):
     if d is not None:
         # j/k 한 걸음은 묶음 하나다(묶음 뿌리가 `[data-rows] > *`) — 머리 행이 제 걸음(`data-nav-item`)을 또 가지면
         # 같은 묶음에서 두 번 선다.
-        head = next_view.row_html(d, token=token, ttyd_base=ttyd_base,
+        head = next_view.row_html(d, token=token,
                                   back=flow.NOTIF_BACK).replace(" data-nav-item", "", 1)
         return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}">{head}'
                 f'<p class="ngrp-n meta">{count}</p>{items}</div>')
@@ -518,9 +519,9 @@ def _group(iid, rows, nx, titles, known, *, token, ttyd_base=""):
             f'<span class="meta">지금 할 일 없음 · {count}</span></summary>{items}</details>')
 
 
-def _list_html(rows, known, nx, titles, *, token, ttyd_base=""):
+def _list_html(rows, known, nx, titles, *, token):
     return "".join(_row(p[1], known) if p[0] == "one"
-                   else _group(p[1], p[2], nx, titles, known, token=token, ttyd_base=ttyd_base)
+                   else _group(p[1], p[2], nx, titles, known, token=token)
                    for p in grouped(rows, known))
 
 
@@ -546,7 +547,7 @@ def _load_fail(kinds, err):
         f'<a href="{ui.addr(ui.esc(href))}">다시 읽기</a></p>']), active="/notifications")
 
 
-def render_page(token, *, kind="", n=PAGE, ttyd_base=""):
+def render_page(token, *, kind="", n=PAGE):
     """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다). 비면 「모두」 — 처음 열면 모든 갈래가 섞여
     보인다(결정 2308.1 답 3). 옛 기본 목록(요구만 + 아래 접힌 통지 묶음, 이슈 #534)은 이 답으로 걷었다 — 「모두」가 통지까지
     한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다."""
@@ -580,7 +581,7 @@ def render_page(token, *, kind="", n=PAGE, ttyd_base=""):
         # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
         # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
         body.append('<div data-rows style="display:contents">'
-                    + _list_html(rows, known, nx, titles, token=token, ttyd_base=ttyd_base) + '</div>')
+                    + _list_html(rows, known, nx, titles, token=token) + '</div>')
         if more:
             body.append(_more_link(kinds, n))
     else:
@@ -655,6 +656,7 @@ KNOWN_PRIO = {
     "mail_draft": 3, "ddl_drift": 3, "hz_advisory": 3, "steward": 3, "briefing": 3, "pan_check": 3,
     "dispose": 3,
     "perm_ask": 4,
+    "team_link": 4,
     "report_done": 3, "report_ask": 3,
     "merge": 3, "session_end": 3, "chain_done": 3,
     "push_resume": 3, "merge_resume": 3, "decision_resume": 3,

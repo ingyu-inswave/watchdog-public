@@ -45,6 +45,8 @@
       var pct = Math.round(fz / DEF * 100) + '%', r = btn('reset'), p = btn('pop'), dn = btn('down'), up = btn('up');
       if (r) { r.textContent = pct; r.setAttribute('aria-label', '글자 크기 ' + pct + ', 누르면 기본 크기로'); }
       if (p) { p.textContent = pct; p.setAttribute('aria-label', '흐름 글자 크기 ' + pct + ', 조정 칸 열기'); }
+      /* 폰 ⋮ 메뉴·＋ 서랍의 「글자 크기 N%」(#2395) */
+      if (root.querySelectorAll) Array.prototype.forEach.call(root.querySelectorAll('.tk-fzpct'), function(x){ if (x.textContent !== pct) x.textContent = pct; });
       if (dn) dn.disabled = fz <= STEPS[0];
       if (up) up.disabled = fz >= STEPS[STEPS.length - 1];
     }
@@ -83,6 +85,9 @@
 
     /* 머리 단추 — [−]·[+] 한 단계, 가운데 백분율은 기본 크기로, 좁은 창 백분율 단추는 세 칸을 열고 닫는다 */
     root.addEventListener('click', function(e){
+      /* 폰 ⋮ 메뉴·＋ 서랍의 「글자 크기」(#2395, `data-fzopen`) — 백분율 단추가 숨어 있어도 같은 뜬 칸을 연다 */
+      var o = e.target && e.target.closest ? e.target.closest('[data-fzopen]') : null;
+      if (o) { pop(true); return; }
       var b = e.target && e.target.closest ? e.target.closest('[data-fz]') : null;
       if (!b) return;
       var v = b.getAttribute('data-fz');
@@ -95,7 +100,7 @@
     document.addEventListener('click', function(e){
       if (!root.classList.contains('fzpop')) return;
       var t = e.target;
-      if (t && t.closest && t.closest('.tk-fz,.tk-fz1,.tk-thm')) return;
+      if (t && t.closest && t.closest('.tk-fz,.tk-fz1,.tk-thm,[data-fzopen]')) return;
       pop(false);
     });
 

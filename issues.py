@@ -86,8 +86,6 @@ BACKS = ("/", "/issues", "/plan", "/plan?tab=scan",
          # 것은 **다음에 그 링크가 생겼을 때 조용히 /issues 로 접히지 않게** 하는
          # 선등재다(허용목록 한 줄이고, 정확 일치라 표면을 안 넓힌다).
          "/live",
-         # 오늘 화면(이슈 #1214) — 옛 루트의 폼이 돌아오는 자리. 루트는 코어 지금 화면이 됐다.
-         "/today",
          # 맡길 거리(이슈 #1228) — 정리하러·나중에·열기가 돌아오는 자리
          "/delegate",
          # 할 일(이슈 #1478) — 카드의 이슈 링크가 `?back=/todos` 를 싣는다
@@ -641,6 +639,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 위에서 마커만 걸러 그린다(구획이 행 렌더 계약을 건드리지 않는다).
         rows = [x for k, ic, lb, rs in sections
                 for x in ([{"_sect": (k, ic, lb, len(rs))}] + list(rs))]
+    day = tracker.today_str()   # 「오늘」 표지 판정용 — 호출당 한 번(행마다 부르지 않는다)
     out = ""
     shown_ids = set()   # 이 구획에서 이미 그린 이슈 id(트리 크럼 판정)
     sect_key, sect_n, sect_i = "", 0, 0
@@ -687,6 +686,9 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         kind = r.get("kind") or "normal"
         kbadge = (f'{ui.icon(KIND_ICON[kind])} {tracker.KIND_LABEL[kind]}'
                   if kind != "normal" and kind in tracker.KIND_LABEL else "")
+        # 오늘 화면이 걷혀(#2348 판 4) 오늘 다룰 이슈는 행 표지로 보인다 — 종류 표지와 같은 자리.
+        todaymark = (f'{ui.icon("today")} 오늘'
+                     if r.get("today_on") == day and r["state"] != "done" else "")
         req = (f'{ui.icon("person")}{ui.esc(r.get("requester") or "")}'
                if r.get("requester") else "")
         # 출처 사각 표식(이슈 #619) — HTTP 를 안 탄 경로(`session`·`direct`)
@@ -923,7 +925,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
             # 미리 찍을 갈래는 `tracker.verdict_preselect` 한 곳이 정한다
             # (이슈 #710) — 「멈춤 문턱」과 「AI 제안」의 우선순위를 화면에
             # 두면 `/` 와 `/issues` 가 같은 이슈를 다르게 찍는다(이 파일의
-            # decisions/proposed 일괄조회가 today.py 에 복제된 것과 같은
+            # decisions/proposed 일괄조회가 옛 today.py 에 복제됐던 것과 같은
             # 사정). idle 을 안 받은 옛 호출자는 종전처럼 제안만 본다.
             _idle = (idle or {}).get(r["id"])
             pre = tracker.verdict_preselect(r, _idle)
@@ -990,7 +992,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         st_label = ("" if (st == "open" and chip == "untriaged" and not is_req)
                     else ui.esc(tracker.STATE_LABEL.get(st, st)))
         words = " · ".join(x for x in (
-            st_label, prio, due, chip_badge, size_badge, kbadge,
+            st_label, prio, due, chip_badge, size_badge, kbadge, todaymark,
             owner_badge, req, prom) if x)
         pills = " ".join(x for x in (
             coord_pill, arch, hint_pill, idle_pill, srcdot, maint, stale, chain,
@@ -1542,7 +1544,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         return body
     body = top + body + f"<script>{ui.ISSUEFIND_JS}</script>"
     if added:
-        # 빠른등록 302 의 ?added=<id> — today.render_today_page 와 같은 피드백.
+        # 빠른등록 302 의 ?added=<id> — 담겼다는 토스트(지금 화면도 같은 피드백).
         body += ui.toast(f"#{added} 담김 — 보기", f"/issues/{added}")
     # 자동 갱신 없음 — 빠른등록·거르기 입력이 날아가면 안 된다(ui.page 주석의 규칙). 거르기 칸이 받는 몸통 조각은 갱신이
     # 아니라 사람이 친 글의 결과다.
@@ -3070,14 +3072,6 @@ def session_pill(state):
     return ui.pill(kind, label)
 
 
-def resume_href(ttyd_base, bg_id):
-    """터미널(웹 터미널 붙기) 주소 — 이슈 상세 세션 행, 세션 목록 질문 카드, 작업 흐름 행이 함께 쓴다(이슈 #1024).
-    화면 이름은 「터미널」이고, 물음에 답하러 붙는 자리는 「답하기」다(이슈 #1116 — 옛 「이어하기」)."""
-    if not (ttyd_base and bg_id and claude_run.is_bg_id(bg_id)):
-        return ""
-    return f"{ttyd_base}:8098/?arg={urllib.parse.quote(claude_run.attach_arg(bg_id))}"
-
-
 def reg_status(reg, bg, sid=""):
     """등록부 행(`sessguard.registry_rows`) 가운데 이 세션(bg 또는 sid) — 없으면 None. 이슈 상세 머리 줄과 세션 칸
     알약이 같은 출처를 읽는다(이슈 #1487 결정 7·21). 맞추는 규칙은 `sessguard.live_bound` 와 같다."""
@@ -3134,8 +3128,8 @@ def _round_in_name(label, iid, n):
     return bool(k and n and int(k.group(1)) == int(n))
 
 
-def _session_row(iid, token, r, agents, ttyd_base, issue_title, n=None, reg=None):
-    """세션 한 행 — 상태 뱃지·대화/터미널 링크·종료.
+def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
+    """세션 한 행 — 상태 뱃지·대화 링크·종료. 웹 터미널 링크(「터미널」·「답하기」)는 걷었다(이슈 #2395).
 
     `n` 은 이 행의 회차(오래된 것부터 1) — 행 이름 앞에 「N회차 · 」를 붙인다(이슈 #1487 결정 21). 이름에 이미
     `K회` 가 들었으면(관제소·이어달리기가 지은 `#N … K회 …`) 붙이지 않는다(이슈 #1994). `reg` 는 등록부의
@@ -3149,8 +3143,7 @@ def _session_row(iid, token, r, agents, ttyd_base, issue_title, n=None, reg=None
 
     '한 줄 보내기'는 뺐다. tmux send-keys 로 pane 에 글자를 밀어 넣던 것이라
     tmux 가 없으면 성립하지 않고, `claude` CLI 엔 대응하는 명령이 없다(실측:
-    attach·logs·stop 뿐). 대신 **터미널**이 웹 터미널에서 그 세션에 붙여 준다
-    — 한 줄이 아니라 대화를 통째로 이어갈 수 있으니 기능이 준 건 아니다."""
+    attach·logs·stop 뿐). 세션에 글을 넣는 길은 대화 면이다."""
     label = r["tmux"]
     bg_id = r.get("bg_id") or ""
     badge = ""
@@ -3180,12 +3173,6 @@ def _session_row(iid, token, r, agents, ttyd_base, issue_title, n=None, reg=None
     if live is not None:
         badge = ui.pill("idle" if live["status"] == "idle" else "ok", reg_word(live["status"]))
     sess_links = ""
-    term = resume_href(ttyd_base, bg_id)
-    if term:
-        # 입력을 기다리는 세션(질문 카드·권한 창·물음)에 붙는 것은 「답하기」다 — 누르면 일어나는 일로 이름 붙인다(#1116)
-        asking = agents is not None and bg_id in agents and agents[bg_id].get("state") == "blocked"
-        sess_links += (f' · <a href="{ui.addr(ui.esc(term))}" target="_blank" '
-                  f'rel="noopener">{ui.icon("terminal")} {"답하기" if asking else "터미널"}</a>')
     # 발사 직후 agents 조회가 실패했으면 claude_sid 가 비어 있다 — 살아 있는
     # 목록에 그 세션이 있으면 여기서 채운다(화면이 스스로 낫는다).
     sid = r.get("claude_sid") or ""
@@ -3236,10 +3223,9 @@ def _session_row(iid, token, r, agents, ttyd_base, issue_title, n=None, reg=None
         f'{kill}</div>{badge}</div>')
 
 
-def _sessions_list(iid, token, rows, agents, ttyd_base, issue_title, reg=None):
+def _sessions_list(iid, token, rows, agents, issue_title, reg=None):
     """세션 행 목록. `agents` 가 None 이면(console 의 조회 실패) 뱃지를
-    생략하고, `ttyd_base` 가 비면(같은 이유로 넘기지 않으면) 터미널 링크를
-    생략한다 — 둘 다 화면 전체를 막지 않고 그 부분만 빠뜨린다. `reg` 는 등록부의 산 세션 행들(`_session_row`)."""
+    생략한다 — 화면 전체를 막지 않고 그 부분만 빠뜨린다. `reg` 는 등록부의 산 세션 행들(`_session_row`)."""
     if not rows:
         return ui.empty("아직 띄운 세션이 없다")
     # 최근 SESSIONS_SHOW 개만 편다(이슈 #802) — rows 는 새것부터(tracker.sessions_for).
@@ -3254,13 +3240,13 @@ def _sessions_list(iid, token, rows, agents, ttyd_base, issue_title, reg=None):
         (shown if agents is None or i < SESSIONS_SHOW or _alive(r)
          else folded).append(r)
     nth = {id(r): len(rows) - i for i, r in enumerate(rows)}     # 새것부터 → 회차(오래된 것이 1)
-    out = "".join(_session_row(iid, token, r, agents, ttyd_base, issue_title, n=nth[id(r)], reg=reg)
+    out = "".join(_session_row(iid, token, r, agents, issue_title, n=nth[id(r)], reg=reg)
                   for r in shown)
     more = ""
     if folded:
         more = ('<details class="fold-inline" data-keep="sessmore"><summary>'
                 f'이전 세션 {len(folded)}개</summary><div class="rows">'
-                + "".join(_session_row(iid, token, r, agents, ttyd_base,
+                + "".join(_session_row(iid, token, r, agents,
                                        issue_title, n=nth[id(r)], reg=reg) for r in folded)
                 + '</div></details>')
     return f'<div class="rows">{out}</div>{more}'
@@ -3418,7 +3404,7 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
     return f'<details class="lfold">{summary}{form}{plan}</details>'
 
 
-def _session_launch_card(token, row, sessions, agents, ttyd_base,
+def _session_launch_card(token, row, sessions, agents,
                          back="/issues", dflt=None, parts="list", reg=None):
     """세션 카드 — 상세 사이드바의 세션 목록과 붙이기 폼.
 
@@ -3432,7 +3418,7 @@ def _session_launch_card(token, row, sessions, agents, ttyd_base,
     # `id="sessions"` — 계보 카드 「세션 보기·종료」의 착지 자리(이슈 #1964 판단 9). 카드에 보이는 변화는 없다
     return ('<div class="card" id="sessions"><div class="card-head">'
             f'<span class="card-title">{ui.icon("play_circle")} 세션</span></div>'
-            + _sessions_list(row["id"], token, sessions, agents, ttyd_base,
+            + _sessions_list(row["id"], token, sessions, agents,
                              row["title"], reg=reg)
             # 세션 대화(이슈 #769)는 대화 면(`/issues/<id>/talk`, 이슈 #2245)이 맡는다.
             + _attach_form(token, row["id"], sessions, agents)
@@ -4135,7 +4121,7 @@ def launched_toast(sessions, launched):
             f'{len(sessions)}회차({launched})를 띄웠다</div>')
 
 
-def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
+def render_issue_detail(token, iid, agents=None, agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
                         rq="", upfail=False):
     """back: 이 상세를 연 화면(`?back=`) — 폼의 복귀 경로다(이슈 #36 소소).
@@ -4145,10 +4131,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
 
     agents: console.live_agents() 가 낸 {bg id: 행} — None 이면 (console 의
     조회 실패) 상태 뱃지를 생략하고, `agents_error` 가 그 이유를 화면에 낸다
-    (뱃지가 없는 것을 '세션 없음'으로 읽으면 안 된다). ttyd_base:
-    console.ttyd_base() — 터미널 제공자(home 플러그인 `homeconf.TTYD_BASE`)의
-    값이다. `import console` 는 순환(console 이 issues 를 이미 import)이라
-    호출자가 인자로 넘긴다. 빈 값이면 터미널 링크를 생략한다.
+    (뱃지가 없는 것을 '세션 없음'으로 읽으면 안 된다).
 
     edit: 본문 카드를 편집 pane 이 펴진 채로 낸다(`?edit=1`) — '저장하고
     계속'이 여기로 돌아온다.
@@ -4313,7 +4296,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
         import next_view                # 늦은 import — next_view 가 이 모듈을 import 한다
         lconn = tracker.connect()
         try:
-            next_line, lfold = next_view.render_head_for(lconn, iid, token=token, ttyd_base=ttyd_base,
+            next_line, lfold = next_view.render_head_for(lconn, iid, token=token,
                                                          look=look, fresh=fresh, registry=reg)
         finally:
             lconn.close()
@@ -4606,7 +4589,7 @@ def render_issue_detail(token, iid, agents=None, ttyd_base="", agents_error="",
     # 제안 카드(이슈 #200) — 세션 카드 바로 위. hint 만 있고 owner 미정일 때만
     # 렌더(_propose_card 가 빈 문자열로 접는다).
     propose_card = _propose_card(token, row, back)
-    session_card = _session_launch_card(token, row, sessions, agents, ttyd_base,
+    session_card = _session_launch_card(token, row, sessions, agents,
                                         back=back, dflt=launch_dflt, parts="list", reg=reg[0])
     if agents_error:
         session_card = ui.alert("세션 상태를 못 물어봤다", agents_error,
@@ -6941,18 +6924,28 @@ def handle_req(iid, form):
     return 200, "", loc + ("&" if "?" in loc else "?") + "rq=" + code + "#req"
 
 
-def _team_up_data(conn, iid):
+PROMOTE_CARD_ACTION = "promotecard"   # 조각 `GET /issues/<id>/promotecard`(판 5 결함 7)
+PROMOTE_HITS_MAX = 50                 # 카드가 보이는 걸린 자리 줄 — 나머지는 「외 N건」 한 줄
+
+
+def _team_up_data(conn, iid, *, preview=False):
     """팀으로 올리기(이슈 #2294 판 C 3.6)의 상세 재료 — 합류하지 않은 콘솔이면 None(`teampromote` 를 싣지도 않는다).
-    {"pending": `team_pending` 줄(사전) 또는 None, "preview": 카드 재료 또는 None, "error": 재료를 못 읽은 까닭}.
-    카드는 올라갈 차례 줄이 없거나 막혔을(`held`) 때만 낸다 — 기다리는 줄은 동기화 스레드가 사람 확인 없이 올린다."""
+    {"pending": `team_pending` 줄(사전) 또는 None, "offer": 카드를 낼 이슈인가, "preview": 카드 재료 또는 None,
+    "error": 재료를 못 읽은 까닭}. 카드는 올라갈 차례 줄이 없거나 막혔을(`held`) 때만 낸다 — 기다리는 줄은 동기화
+    스레드가 사람 확인 없이 올린다.
+
+    `preview` 가 거짓(상세 첫 그림)이면 `teampromote.preview` 를 부르지 않는다 — 리포트 본문(최대 8 MiB 씩)을 모두
+    읽어 `data:` 이미지를 세고, git 을 띄우는 `migrate.text_rules()` 를 돌고, 이슈 전체를 훑는다. 상세를 열 때마다
+    그 값을 치르지 않게 카드는 조각(`render_promote_card`)이 채운다(판 5 결함 7)."""
     if tracker._teamsync(conn) is None:
         return None
     import teampromote   # 늦은 import — 합류한 콘솔에서만
-    out = {"pending": None, "preview": None, "error": ""}
+    out = {"pending": None, "offer": False, "preview": None, "error": ""}
     try:
         pend = conn.execute("SELECT state, error, new_id FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
         out["pending"] = dict(pend) if pend is not None else None
-        if (pend is None or pend["state"] == "held") and teampromote.offer(conn, iid):
+        out["offer"] = bool((pend is None or pend["state"] == "held") and teampromote.offer(conn, iid))
+        if out["offer"] and preview:
             out["preview"] = teampromote.preview(conn, iid)
     except Exception as e:  # noqa: BLE001 — 규칙(site 의 개인 값 목록)·줄을 못 읽어도 상세는 선다(카드 자리에 까닭)
         print(f"[issues] 팀으로 올리기 재료 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
@@ -6961,7 +6954,8 @@ def _team_up_data(conn, iid):
 
 
 def _team_up_html(token, iid, back, data):
-    """(머리 위 올라갈 차례 줄, 본문 열 맨 위 「팀으로 올리기」 카드). 재료가 없으면 둘 다 빈 글."""
+    """(머리 위 올라갈 차례 줄, 본문 열 맨 위 「팀으로 올리기」 카드). 재료가 없으면 둘 다 빈 글. 미리 보기를 셈하지
+    않은 재료(상세 첫 그림)면 카드 자리는 조각 자리(`ui.frag`)다 — 제목만 서고 확인 폼은 조각이 미리 보기와 함께 낸다."""
     if not data:
         return "", ""
     note = ""
@@ -6977,22 +6971,33 @@ def _team_up_html(token, iid, back, data):
         note = ('<div class="card moved-note"><div class="card-head">'
                 f'<span class="card-title">{ui.icon("schedule")} {ui.esc(text)}</span>'
                 f'{ui.pill(kind, label)}</div></div>')
+    if not data["error"] and data["preview"] is None and data.get("offer"):
+        path = f"/issues/{int(iid)}/{PROMOTE_CARD_ACTION}?" + urllib.parse.urlencode({"back": back or ""})
+        return note, ui.frag(path, "팀으로 올리기", "upload")
+    return note, _promote_card_html(token, iid, back, data)
+
+
+def _promote_card_html(token, iid, back, data):
+    """「팀으로 올리기」 카드 한 장 — 재료 실패면 까닭 상자, 미리 보기가 없으면 빈 글. 걸린 자리는
+    `PROMOTE_HITS_MAX` 줄까지 보이고 나머지는 「외 N건」 한 줄이다(머리 알약은 모든 수)."""
     if data["error"]:
-        return note, ('<div class="card">'
-                      + ui.alert("팀으로 올리기 카드를 그리지 못했다", data["error"],
-                                 "아무것도 올리지 않았다 — 개인 값 규칙(site 의 migrate.personal_values)이나 "
-                                 "DB 를 확인한 뒤 다시 열어라.") + '</div>')
+        return ('<div class="card">'
+                + ui.alert("팀으로 올리기 카드를 그리지 못했다", data["error"],
+                           "아무것도 올리지 않았다 — 개인 값 규칙(site 의 migrate.personal_values)이나 "
+                           "DB 를 확인한 뒤 다시 열어라.") + '</div>')
     p = data["preview"]
     if p is None:
-        return note, ""
+        return ""
     counts = (f'로그 {p["logs"]} · 결정 {p["decisions"]} · 리포트 {p["reports"]}'
               f'(data: 이미지 {p["report_data_images"]}) · 첨부 {p["files"]}({p["file_bytes"] / 1024:.1f}KB)'
               f' · 보낼 커밋 {p["commits_send"]} · 남길 커밋 {p["commits_keep"]}')
     hits = ""
     if p["hits"]:
+        shown, more = p["hits"][:PROMOTE_HITS_MAX], len(p["hits"]) - PROMOTE_HITS_MAX
         hits = ('<details class="fold-inline"><summary>' + ui.pill("warn", f'개인 값·고객사 이름이 걸린 자리 {len(p["hits"])}')
-                + '</summary><ul>' + "".join(f"<li>{ui.esc(h)}</li>" for h in p["hits"]) + '</ul></details>')
-    card = ('<div class="card team-promote"><div class="card-head">'
+                + '</summary><ul>' + "".join(f"<li>{ui.esc(h)}</li>" for h in shown) + '</ul>'
+                + (f'<p class="meta">외 {more}건</p>' if more > 0 else "") + '</details>')
+    return ('<div class="card team-promote"><div class="card-head">'
             f'<span class="card-title">{ui.icon("upload")} 팀으로 올리기</span>'
             f'{ui.pill("idle", "개인 이슈")}</div>'
             f'<p class="meta">함께 올라갈 것 — {counts}</p>' + hits
@@ -7003,7 +7008,27 @@ def _team_up_html(token, iid, back, data):
             '<button type="submit" class="btn sm"'
             + ui.tip("이 이슈를 팀 이슈로 올린다 — 되돌릴 수 없다")
             + f'>{ui.icon("upload")} 팀으로 올리기</button></form></div>')
-    return note, card
+
+
+def render_promote_card(token, iid, back):
+    """`GET /issues/<id>/promotecard` — 「팀으로 올리기」 카드 조각(판 5 결함 7). 읽기만 한다(열람으로 세지 않는다).
+    미리 보기(`teampromote.preview`)는 여기서만 셈한다. 카드를 낼 이슈가 아니면(합류 안 함·봉함·팀 조건 없음·기다리는
+    줄) 200 + 빈 글 — `web/frag.js` 가 자리를 걷는다. 없는 이슈는 404, DB 실패는 500(frag.js 의 「불러오지 못했다」)."""
+    back = safe_back(back)
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.get(conn, iid) is None:
+                return 404, "없는 이슈다"
+            data = None if migrate.sealed_link(conn, iid) else _team_up_data(conn, iid, preview=True)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        print(f"[issues] 팀으로 올리기 조각 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
+        return 500, ui.esc(f"팀으로 올리기 카드를 못 읽었다 — {_exc_line(e)}")
+    if not data:
+        return 200, ""
+    return 200, _promote_card_html(token, iid, back, data)
 
 
 def handle_promote(iid, form):
@@ -11320,11 +11345,20 @@ def handle_api_list(state=""):
 
 def _assignee_refusal(conn, iid, login):
     """담당 고르기의 거절 사유(이슈 #2294 판 C 3.9) — 통과면 ''. 팀 번호대가 아니면 「개인 이슈는 담당을 두지 않는다」,
-    값이 비지 않았는데 켜진 팀 사람(`team_person.disabled=0`)이 아니면 「팀 사람이 아니다: <값>」."""
+    값이 비지 않았는데 켜진 팀 사람(`team_person.disabled=0`)이 아니면 「팀 사람이 아니다: <값>」.
+    세션 출처(세션 머리가 실렸거나 출처가 `session`)가 남이 맡은 담당을 나(`team.login`)로 바꾸면 「세션은 남의 담당을
+    가져오지 못한다」(이슈 #2294 판 D Q5b) — 막는 것은 「남 → 나」 하나다. 「빈 값 → 나」는 받고, 세션의 다른 변경은
+    지금처럼 지난다."""
     if not teamrange.is_team_id(conn, "issue", iid):
         return "개인 이슈는 담당을 두지 않는다"
     if login and not conn.execute("SELECT 1 FROM team_person WHERE login=? AND disabled=0", (login,)).fetchone():
         return f"팀 사람이 아니다: {login}"
+    kind, _detail, session = tracker.src_planted()
+    if session or kind == "session":
+        cur = (tracker.get(conn, iid) or {}).get("assignee") or ""
+        me = tracker.setting_get(conn, "team.login")
+        if cur and cur != login and login == me:
+            return f"세션은 남의 담당을 가져오지 못한다(담당 {cur}) — 사람이 콘솔에서 바꾼다"
     return ""
 
 

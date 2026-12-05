@@ -304,16 +304,6 @@ def _daytime_notify_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_bucket_memo():
-    """세션 묶음 판정의 프로세스 안 기억(`sessionlist._BUCKET_MEMO`, 이슈 #1031)을 테스트마다 비운다 —
-    같은 bg·sid 를 쓰는 테스트끼리 앞 테스트의 판정이 10초 동안 새어 들어온다."""
-    import sessionlist
-    sessionlist._BUCKET_MEMO.clear()
-    yield
-    sessionlist._BUCKET_MEMO.clear()
-
-
-@pytest.fixture(autouse=True)
 def _no_real_agents_query(monkeypatch):
     """`dispatch.agents` 는 ssh 를 탄다 — autouse 로 막는다(독립 리뷰 I-1).
 

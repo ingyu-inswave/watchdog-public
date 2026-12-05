@@ -7,7 +7,7 @@
 - `cells(row)` — 압축 1 의 12×8px 아홉 칸(세션 다섯, 틈 하나, 머지 넷). 평소 숨고 행(`.wf-row`)에 올려 놓거나
   포커스하거나 고른 행(`.sel`)에서만 펼친다(결정 D8 9 고리와 포커스 펼침).
 - `mark(row)` — 둘을 한 자리에.
-- `render_list(rows, *, token, ttyd_base)` — 묶음 넷과 행(`.wf-row[data-nav-item]`, 행 본문 링크 `a.wf-go` 에
+- `render_list(rows, *, token)` — 묶음 넷과 행(`.wf-row[data-nav-item]`, 행 본문 링크 `a.wf-go` 에
   `data-nav-main` — #2280 꼴, `row_html`). 행 동작과 `.` 행 메뉴(`issues._row_menu`)는 숨은 `.wf-a` 에 남는다. 행 동작 폼은
   `back=flow` 를 싣는다(`flow.back_loc`). 폰 길게 누름 시트의 재료(열린 결정 판·동작 줄)는 행 끝 숨은 덩이다(`_sheet`).
   묶음 머리(색 점, 이름, 개수 알약)는 목록 위에 선다(이슈 #1116, spec 1113 §4.3).
@@ -133,7 +133,6 @@ LEGEND_DESK = "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이
 # 구획 색 — 머리 점과 개수 알약이 같이 쓴다(spec 1113 §4.3). 내 차례 호박, 진행 중 강조색, 최근 끝남 초록, 대기 회색.
 # 머리 아이콘은 없다(§4.5 규칙 4 — 같은 아이콘이 행 동작과 뜻을 다퉜다)
 _BUCKET_TONE = {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
-TERMINAL_TIP = "터미널에서 이 세션에 붙는다. 창을 열어 두는 동안 자동 정리가 이 세션을 건너뛴다"
 _FOLD_IDS = 5                            # 접이 손잡이에 미리 보여 줄 번호 수
 EMPTY = "열린 이슈도 도는 세션도 닫힌 이슈도 없다"
 
@@ -269,14 +268,14 @@ def _branch(row, rid):
     return req.get("branch") if req.get("id") == rid and req.get("branch") else f"요청 #{rid}"
 
 
-def action(row, *, token="", ttyd_base="", compact=True):
+def action(row, *, token="", compact=True):
     """행 동작 하나(spec §5.4 판단 2) — `data-nav-main` 을 단 링크나 폼 단추 하나. 행의 Enter 가 이것을 누른다.
     compact: 목록 행(구획 규칙대로 아이콘만일 수 있다). 상세 패널은 False 로 늘 아이콘+글이다.
 
     답하기는 상세의 결정 카드(`#idec`)로 간다. 1180px 이상에서 패널이 서면 `flow.js` 가 이 링크(목록 행의 숨은 원본이든
     패널 상태 줄의 것이든)를 가로채 패널의 결정 판(첫 보기 줄)에 포커스를 준다. 좁은 화면과 패널 전에는 상세가 그 자리다.
-    질문 카드·권한 창 행의 「답하기」(reply)는 터미널에 붙는다 — 결정 답하기(`call_split`)와 아이콘(`terminal`)으로 갈린다."""
-    import issues
+    질문 카드·권한 창 행(reply)과 도는 세션 행(terminal)은 웹 터미널에 붙던 자리다 — 터미널 단추를 걷어(이슈 #2395) 그 세션을
+    보는 화면을 여는 「열기」다."""
     a = row["action"]
     k, iid, bg = a["kind"], a["iid"], a.get("bg") or ""
     kw = {"compact": compact}
@@ -285,14 +284,8 @@ def action(row, *, token="", ttyd_base="", compact=True):
         return _link(row, f'/issues/{a.get("dec_iid") or iid}#idec', a["label"], "call_split", "열린 결정에 답한다",
                      **kw)
     if k in ("terminal", "reply"):
-        href = issues.resume_href(ttyd_base, bg)
-        if href:
-            tip = TERMINAL_TIP if k == "terminal" else "터미널에서 이 세션에 붙어 물음에 답한다. 창을 열어 두는 동안 자동 정리가 이 세션을 건너뛴다"
-            return _link(row, href, a["label"], "terminal", tip, blank=True, **kw)
-        # 터미널 주소가 없으면(설정 없음) 붙을 길이 없다 — 그 세션을 보는 화면을 연다
         href = f"/issues/{iid}" if iid is not None else f"/sessions?s={bg[:8]}"
-        return _link(row, href, "열기", "open_in_new", "웹 터미널 주소가 설정돼 있지 않다 — 세션을 보는 화면을 연다",
-                     **kw)
+        return _link(row, href, "열기", "open_in_new", "세션을 보는 화면을 연다", **kw)
     if k == "relaunch":
         return _post(row, "/sessions/launch", token, a["label"], "play_circle",
                      "끊긴 회차의 다음 회차를 띄운다 — 세션 목록의 「띄우기」와 같다",
@@ -363,7 +356,7 @@ def tail(row):
                                   for i, w in enumerate(words))
 
 
-def row_html(row, *, token="", ttyd_base="", over=False):
+def row_html(row, *, token="", over=False):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 이슈 상세 —
     이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
     꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
@@ -391,8 +384,8 @@ def row_html(row, *, token="", ttyd_base="", over=False):
     done = row["bucket"] == "done" and not (row.get("session") or {}).get("live")
     # 진행 중 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376)
     go = swipe_go_attrs(row["iid"]) if row["bucket"] == "run" and not row["free"] else ""
-    act = action(row, token=token, ttyd_base=ttyd_base).replace(" data-nav-main", "")
-    lp, sheet = _sheet(row, token=token, ttyd_base=ttyd_base)
+    act = action(row, token=token).replace(" data-nav-main", "")
+    lp, sheet = _sheet(row, token=token)
     return (f'<div class="wf-row{" done" if done else ""}"{" hidden data-wover" if over else ""}'
             f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}>'
             f'<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
@@ -407,7 +400,7 @@ SHEET_OPEN = "이슈 열기"
 SHEET_ROUND = "다음 회차 띄우기"
 
 
-def _sheet(row, *, token="", ttyd_base=""):
+def _sheet(row, *, token=""):
     """폰 길게 누름 시트의 숨은 재료(#2280 판단 41, 이슈 #2344 판 4) — (행 표식, HTML). `web/flow.js` 가 공통 밀기 엔진의 상세
     시트(`esqSwipe.detail`)에 `[data-lp]` 행을 알리고, 엔진이 이 숨은 덩이를 복제해 시트를 짓는다(행 → 판 공용 부품 `rowpanel`
     의 숨은 덩이 꼴 그대로 — `.rp-info` 덧줄, `.rp-acts` 의 자식 하나가 줄 하나, `[data-rp-primary]` 가 맨 아래 채운 주 단추).
@@ -421,7 +414,7 @@ def _sheet(row, *, token="", ttyd_base=""):
     import decision_panel
     import flow
     import rowpanel
-    lines = action(row, token=token, ttyd_base=ttyd_base, compact=False).replace(" data-nav-main", "")
+    lines = action(row, token=token, compact=False).replace(" data-nav-main", "")
     if not row["free"]:
         iid = row["iid"]
         if row.get("next_bg"):
@@ -445,7 +438,7 @@ def filter_attrs(row):
     return f' data-ids="{" ".join(str(i) for i in ids)}" data-title="{ui.esc(row["title"])}"'
 
 
-def _fold(rows, keep, label, *, token, ttyd_base):
+def _fold(rows, keep, label, *, token):
     """접이 — 손잡이(summary)도 키 층 항목이라 j/k 가 닿고 Enter·Space 가 연다. 편 상태는 제출 뒤에도
     `data-keep` 으로 되살아난다(`scroll_keep.js`)."""
     if not rows:
@@ -455,7 +448,7 @@ def _fold(rows, keep, label, *, token, ttyd_base):
     return (f'<details class="fold-inline wf-fold" data-keep="{keep}">'
             f'<summary data-nav-item data-key="fold-{keep}" tabindex="0">{ui.esc(label)}'
             f'<span class="ids"> — {ui.esc(more)}</span></summary>'
-            + "".join(row_html(r, token=token, ttyd_base=ttyd_base) for r in rows) + "</details>")
+            + "".join(row_html(r, token=token) for r in rows) + "</details>")
 
 
 def _halt_row(label, why, now):
@@ -497,7 +490,7 @@ def guide(q, nomatch=False, *, made=False, made_n=None):
             f'{ui.icon("search")}<span data-gt>본문까지 찾기 — 검색 창에서 「{ui.esc(q)}」</span></a></div>')
 
 
-def render_list(rows, *, token="", ttyd_base="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None):
+def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None):
     """작업 흐름 목록 — 묶음 넷(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 머리(`h2.wf-g`) 아래 카드
     (`.wf-bl`) 하나에 행이 든다. 내 차례의 오래 끊긴 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 접고, 대기의
     `issues.WAIT_FOLD_AFTER` 뒤는 숨기고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다(판단 40). 최근 끝남은 위층
@@ -528,7 +521,7 @@ def render_list(rows, *, token="", ttyd_base="", notes="", sub="", q="", halts=(
         cnt = len(mine) + (len(halts) if b == "me" and stops else 0)     # 묶음 알약 — 정지 행도 센다
         if not cnt:
             continue
-        kw = {"token": token, "ttyd_base": ttyd_base}
+        kw = {"token": token}
         if b == "me":
             old = [r for r in mine if r.get("old_relaunch")]
             body = stops + "".join(row_html(r, **kw) for r in mine if not r.get("old_relaunch"))
@@ -641,7 +634,7 @@ def _wait_n():
         return None
 
 
-def render_list_fragment(token, *, ttyd_base="", now=None, q=""):
+def render_list_fragment(token, *, now=None, q=""):
     """`GET /issues/flow[?q=]` — 30초 재조회 조각(`web/flow.js`)이자 거르기 칸이 치는 대로 받는 조각(이슈 #2344). 뿌리는
     목록(`[data-pane=list]`) 하나다. 실패는 조각 모양의 경고 상자 하나 — flow.js 는 뿌리가 목록이 아니면 갈아 끼우지 않고
     「새로 받지 못했다」만 알린다(세션 목록 `sessionlist.render_list_fragment` 와 같은 관용)."""
@@ -649,7 +642,7 @@ def render_list_fragment(token, *, ttyd_base="", now=None, q=""):
         rows, notes, stale = _build(now)
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
         return ui.alert("차례별 보기를 새로 받지 못했다", str(e) or e.__class__.__name__)
-    return render_list(rows, token=token, ttyd_base=ttyd_base,
+    return render_list(rows, token=token,
                        notes="".join(ui.alert(*x) for x in notes) + stale, sub=subtitle(rows),
                        q=q, halts=_halts(), now=now, made_n=_made_n(q), wait_n=None if q else _wait_n())
 
@@ -686,7 +679,7 @@ def _new_block(token):
     return newissue.block(token, "/issues")
 
 
-def render_page(token, *, ttyd_base="", now=None, q=""):
+def render_page(token, *, now=None, q=""):
     """`GET /issues`(쿼리 없음, 또는 거르기 `q` 하나) — 작업 흐름 쪽. 도구줄, 알림, 목록, (상세 패널 자리). 그 밖의 쿼리가
     있으면 `console` 이 상태별 목록(`issues.render_issues_page`)을 그린다. meta 새로고침은 없다 — 갱신은 조각(태스크 8)이
     맡고, 조각도 거르기 글을 싣는다."""
@@ -701,7 +694,7 @@ def render_page(token, *, ttyd_base="", now=None, q=""):
     sub = subtitle(rows)
     body = (band + toolbar("turn", q) + _new_block(token)
             + '<div class="wf-cols">'
-            + render_list(rows, token=token, ttyd_base=ttyd_base,
+            + render_list(rows, token=token,
                           notes="".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=_halts(), now=now, made_n=_made_n(q), wait_n=None if q else _wait_n())
             + DETAIL_SLOT + "</div>"
@@ -806,7 +799,7 @@ def _recent_events(conn, token, iid):
                            lock=lock)
 
 
-def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
+def render_panel(token, iid, *, agents=None, now=None):
     """`GET /issues/<id>/panel` — 1180px 이상에서 목록 오른쪽 `[data-pane=detail]` 에 끼는 조각(`web/flow.js`).
     (상태 코드, html). 뿌리는 `.wf-panel[data-panel=<표시 행 id>]` 하나, 실패는 같은 꼴의 경고 상자다.
 
@@ -851,7 +844,7 @@ def render_panel(token, iid, *, ttyd_base="", agents=None, now=None):
             if row.get("issue") else "")
     stage = (f'<div class="wf-stage{hot}" data-nav-item>'
              f'<span class="wf-what">{ui.esc(row["status"])}</span>'
-             f'{action(row, token=token, ttyd_base=ttyd_base, compact=False)}{menu}</div>')
+             f'{action(row, token=token, compact=False)}{menu}</div>')
     # 칩 줄과 바로가기 셋은 한 줄에 서되 영역은 따로다 — 칩 줄은 「설정 요약」 길잡이, 바로가기는 제 이름의 묶음(리뷰 반영)
     # 리포트 덩이(이슈 #2344 판 2, 판단 19·20, r1 점검 문항 9) — 상태 글 아래, 만든 순 가벼운 판과 같은 그리는 함수
     import made_view

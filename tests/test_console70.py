@@ -49,8 +49,8 @@ def test_tip_bubble_reappears_when_shown():
 # ── 항목 8: PIN ─────────────────────────────────────────────────────────
 
 def test_pin_does_not_touch_shared_order():
-    """PIN 은 /issues 렌더 계층 전용이다 — _ORDER 에 들어가면 plan 예측 큐·
-    오늘 화면까지 순서가 바뀌어 rank("내가 옮긴 순서") 계약이 깨진다."""
+    """PIN 은 /issues 렌더 계층 전용이다 — _ORDER 에 들어가면 plan 예측 큐까지
+    순서가 바뀌어 rank("내가 옮긴 순서") 계약이 깨진다."""
     assert "pinned" not in tracker._ORDER
 
 

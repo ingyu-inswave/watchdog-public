@@ -27,7 +27,8 @@ def _rows(conn):
 
 def test_constants():
     assert work.LOCAL_EXECUTOR == "local"
-    assert len(work.KINDS) == 12
+    assert len(work.KINDS) == 13
+    assert work.PRIORITY["chat_after"] == 0
     assert work.PRIORITY["chat"] == work.PRIORITY["stop"] == work.PRIORITY["code_mail"] == 0
     assert work.PRIORITY["launch"] == work.PRIORITY["resume"] == work.PRIORITY["session"] == 1
     assert set(work.PRIORITY) == set(work.KINDS)

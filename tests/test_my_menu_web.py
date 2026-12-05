@@ -168,7 +168,7 @@ def test_drawer_renders_what_the_mine_sheet_reads(mine, monkeypatch):
     edits = [a for _t, a, _x in kids if a.get("data-edit") == "1"]
     assert len(edits) == 1 and edits[0]["href"] == "/settings/menu" and "ditem" in _cls(edits[0])
     nav = ui.nav("/")
-    assert re.findall(r'<a href="([^"]+)"', nav) == list(TEN[:4])
+    assert re.findall(r'<a href="([^"]+)" class="(?!nsearch)', nav) == list(TEN[:4])
     assert nav.count('<label class="nmenu') == 1
     heads = [(a, x.strip()) for t, a, x in kids if t == "div" and "dsect" in _cls(a)]
     groups = [(a, x) for a, x in heads if x != "바로가기"]

@@ -21,6 +21,7 @@ import teamschema
 
 PREFETCH_DAYS = 30           # 리포트 본문을 미리 받는 이슈 — 열렸거나 이 날 수 안에 바뀐 것(spec 3.7, 갈림길 2)
 _TS = "%Y-%m-%dT%H:%M:%S"    # tracker._now() 꼴
+MERGE_WORKER_SRC = "batch"   # 머지 워커 줄의 출처 갈래 — `merge_worker.LOG_SRC` 가 띄운 경로와 상관없이 심는다(판 5 재리뷰)
 
 _ISSUE_SERVER_COLS = ("created_login", "closed_login", "updated", "done_at", "sync_seq")   # 늘 서버 값
 _ISSUE_CREATE_COLS = ("created", "src_kind", "src_detail")                                 # 처음 넣을 때만
@@ -40,7 +41,7 @@ _LIVE = ("pending", "sending")   # 아직 서버에 안 간 보낼 칸 줄
 class Ctx:
     """넣기 한 묶음의 문맥. `after` 는 커밋 뒤에 할 일 —
     `("resume", iid, by)`·`("notify", title, body, iid)`·`("notify_decision", title, body, iid, did)`·
-    `("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
+    `("merged", iid, branch, sha)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
     ranges: dict
     me: str
     after: list
@@ -118,12 +119,13 @@ def apply_issue_row(conn, row, *, fields=None, ctx, create=False):
 # ── 덧붙는 행 ─────────────────────────────────────────────────────────
 
 def apply_log_row(conn, row, ctx=None):
-    """로그 — 서버 번호 그대로, 이미 있으면 건너뛴다(로그는 고치지 않는다)."""
-    conn.execute("INSERT OR IGNORE INTO issue_log(id, issue_id, at, text, src_kind, src_detail)"
-                 " VALUES(?, ?, ?, ?, ?, ?)",
-                 (row["id"], row["issue_id"], row["at"], row["text"], row.get("src_kind") or "",
-                  row.get("src_detail") or ""))
+    """로그 — 서버 번호 그대로, 이미 있으면 건너뛴다(로그는 고치지 않는다). 새로 넣었으면 참."""
+    cur = conn.execute("INSERT OR IGNORE INTO issue_log(id, issue_id, at, text, src_kind, src_detail)"
+                       " VALUES(?, ?, ?, ?, ?, ?)",
+                       (row["id"], row["issue_id"], row["at"], row["text"], row.get("src_kind") or "",
+                        row.get("src_detail") or ""))
     _see(ctx, "issue_log", row["id"])
+    return cur.rowcount > 0
 
 
 def apply_decision_row(conn, row, ctx):
@@ -337,6 +339,42 @@ def reconcile_project(conn, row):
     return "new"
 
 
+def adopt_project(conn, row):
+    """ㄹ 부딪힘의 개인 프로젝트를 팀 프로젝트로 입양한다(판 E 3.6, `watchdog team adopt-project`) → `{"id",
+    "brief_changed"}`. `row` 는 서버 `GET /projects` 의 한 줄(`key`·`name`·`state`·`brief`).
+
+    **이 모듈에서 유일하게 스스로 커밋하고 `teamschema.applying` 밖에서 부르는 함수다.** 사람 명령이고, 브리프를
+    `tracker.brief_set` 으로 넣어 옛 브리프가 판본 기록에 남게 하는데 그 함수가 커밋한다. `project` 표에는 `team_`
+    트리거가 없어 보낼 칸 메아리가 생기지 않으니 표지가 필요 없다. 로컬 행의 `id`·판본·마일스톤·첨부·`branch`·
+    `default_repo` 같은 로컬 칸은 그대로 두고 `team=1`, 이름·상태·브리프만 서버 값으로 바꾼다. 부딪힘 줄을 지우고
+    `team.resync='1'` 을 세운다 — 입양 전에 묶지 않았던 팀 이슈의 연결은 처음부터 다시 받기(`teampull.resync`)가 묶는다.
+
+    로컬 행이 없거나 이미 팀이면 `ValueError`(아무것도 안 바꾼다). 예외면 되돌리고 다시 던진다."""
+    import tracker  # 함수 안 — 맨 위는 가볍게 둔다
+    key = row["key"]
+    cur = conn.execute("SELECT id, team FROM project WHERE key=?", (key,)).fetchone()
+    if cur is None:
+        raise ValueError(f"이 PC 에 프로젝트 {key} 가 없다 — 다음 받기가 팀 프로젝트로 넣는다")
+    if cur["team"] == 1:
+        raise ValueError(f"이미 팀 프로젝트다: {key}")
+    pid = cur["id"]
+    state = row.get("state") if row.get("state") in tracker.PROJECT_STATES else "active"
+    now = _now()
+    try:
+        conn.execute("UPDATE project SET team=1, name=?, state=?, updated=? WHERE id=?",
+                     (row.get("name") or "", state, now, pid))
+        _clear_conflict(conn, "project", key)
+        conn.execute("INSERT INTO setting(key, value, updated) VALUES('team.resync', '1', ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated", (now,))
+        changed = tracker.brief_set(conn, pid, row.get("brief") or "", note="팀 프로젝트로 입양 — 서버 브리프",
+                                    author="team")                                # 바뀌면 여기서 커밋한다
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {"id": pid, "brief_changed": bool(changed)}
+
+
 # ── 변경 한 줄 ────────────────────────────────────────────────────────
 
 def _issue_of(conn, iid):
@@ -365,6 +403,23 @@ def _apply_issue_change(conn, change, data, ctx, by):
     if ("assignee" in written and by != ctx.me and new["assignee"] == ctx.me
             and (old is None or old["assignee"] != ctx.me)):
         ctx.after.append(("notify", f"#{iid} 이 나에게 넘어왔다({by})", new["title"], iid))
+
+
+def _apply_log_change(conn, data, ctx, by):
+    """로그 한 줄 — 남의 로그인이 낸 머지 완료 줄(`tracker.merged_log`)을 새로 넣었으면 머지 재개를 쌓는다(판 5 결함 1).
+    머지 재개는 머지한 콘솔의 워커만 부르므로, 다른 PC 에서 머지된 이슈를 기다리는 내 대기자는 이 길이 없으면 영영 안
+    깬다. 내 로그인이 낸 줄은 그 PC 의 워커가 이미 깨웠고(같은 로그인의 다른 PC 도 내 담당을 깨운다), 이미 있던 줄은
+    보낸 내 줄이 서버 번호로 바뀌었거나 다시 받은 옛 줄이다 — 둘 다 쌓지 않는다.
+
+    출처도 머지 워커의 것(`MERGE_WORKER_SRC` — `merge_worker.LOG_SRC` 가 늘 `batch`·`merge-worker` 로 심는다)이어야 한다 — 팀원이 손으로 친
+    같은 꼴의 줄(`web`·`cli`·`session` …)이 내 대기자를 발사하지 않게(판 5 리뷰). 라벨 `merge-worker` 도 서버까지 가지만
+    지금은 갈래만 본다 — 사람 손을 거르는 데는 그것으로 족하다."""
+    if not apply_log_row(conn, data, ctx) or by == ctx.me or data.get("src_kind") != MERGE_WORKER_SRC:
+        return
+    import tracker  # 함수 안 — 맨 위는 가볍게 둔다
+    got = tracker.merged_log(data.get("text"))
+    if got is not None:
+        ctx.after.append(("merged", int(data["issue_id"]), got[0], got[1]))
 
 
 def _apply_decision_change(conn, change, data, ctx, by):
@@ -402,7 +457,7 @@ def apply(conn, change, ctx):
     if entity == "issue":
         _apply_issue_change(conn, change, data, ctx, by)
     elif entity == "log":
-        apply_log_row(conn, data, ctx)
+        _apply_log_change(conn, data, ctx, by)
     elif entity == "decision":
         _apply_decision_change(conn, change, data, ctx, by)
     elif entity == "report":
@@ -434,7 +489,7 @@ def _warn(what, exc):
 
 
 def run_after(conn, ctx):
-    """커밋 뒤에 부른다 — 쌓인 할 일(결정 재개·알림)을 한다. 하나가 실패해도 나머지는 하고, 예외는 삼켜 stderr 에만
+    """커밋 뒤에 부른다 — 쌓인 할 일(결정 재개·머지 재개·알림)을 한다. 하나가 실패해도 나머지는 하고, 예외는 삼켜 stderr 에만
     남긴다(넣기는 이미 커밋됐다). `fetch` 는 받기 스레드의 몫이라 여기서는 하지 않는다."""
     for item in list(ctx.after):
         kind = item[0]
@@ -447,6 +502,12 @@ def run_after(conn, ctx):
                 import batch
                 _, iid, by = item
                 batch.resume_on_decision(conn, iid, by=by, source="answer")
+            elif kind == "merged":
+                # 남의 PC 의 머지 — 내 담당 대기자만 깨운다(`merge_waiters` 의 「내 담당만」 조건). 머지된 이슈 자신의
+                # 다음 회차는 그 PC 의 워커 몫이라 깨우지 않는다(`wake_self=False`).
+                import batch
+                _, iid, branch, sha = item
+                batch.resume_on_merge(iid, sha, branch=branch, conn=conn, wake_self=False)
             elif kind == "notify":
                 _, title, body, iid = item
                 notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}",

@@ -3,17 +3,13 @@
 같은 터미널 붙기 링크가 화면마다 「이어하기」로 남으면 한 클릭이 두 이름을 갖는다. 그래서 이름을 누르면 일어나는 일로
 맞춘다 — 그냥 붙으면 「터미널」, 물음(질문 카드·권한 창)에 답하러 붙으면 「답하기」.
 
-두 겹으로 지킨다.
-- 렌더: 이슈 상세 세션 행, `/sessions` 이슈 없는 행·질문 카드, 세션 대화 상태 안내, 작업 흐름 목록.
+웹 터미널 붙기 링크 자체는 걷었다(이슈 #2395 — 그물은 `tests/test_no_web_terminal.py`). 남은 것은 두 가지다.
+- 세션 대화 상태 안내 글이 옛 이름을 쓰지 않는다.
 - 소스: 제품 코드(.py 의 문자열 상수 — docstring 은 뺀다 — 와 web/*.js, 사용자 가이드 html)에 「이어하기」가 없다."""
 import ast
 import glob
 import os
 
-import pytest
-
-import console
-import issues
 import sessionchat
 import sessionsteps
 
@@ -22,36 +18,11 @@ WORD = "이어하기"
 _SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules")
 
 
-def _srow(bg_id="abc12345"):
-    return {"tmux": "sess-1", "bg_id": bg_id, "created": "2026-08-21T09:00:00", "claude_sid": "", "model": "opus",
-            "effort": "", "ctx_max": 70, "auto_next": 0, "notify": 0, "skip_perms": 0}
-
-
-@pytest.mark.parametrize("state,name", [("working", "터미널"), ("done", "터미널"), ("blocked", "답하기")])
-def test_issue_detail_session_row_names_the_terminal_link(state, name):
-    agents = {"abc12345": {"id": "abc12345", "state": state, "kind": "background", "sid": "s1"}}
-    html = issues._session_row(1, "T", _srow(), agents, "https://tower", "이슈")
-    assert f'<span class="msr" aria-hidden="true">terminal</span> {name}</a>' in html
-    assert WORD not in html
-
-
-def test_issue_detail_session_row_unknown_agents_is_terminal():
-    html = issues._session_row(1, "T", _srow(), None, "https://tower", "이슈")
-    assert '<span class="msr" aria-hidden="true">terminal</span> 터미널</a>' in html
-
-
 def test_session_chat_status_hints_say_terminal():
     # 이슈 #2112: 승인 대기는 터미널 길이다(질문 카드는 대화 면 답)
     s = sessionchat.NOW_TEXT["held"]
     assert "터미널에서" in s and WORD not in s, s
     assert "대화 면에서 답합니다" in sessionsteps.CARD_NOTE and WORD not in sessionsteps.CARD_NOTE
-
-
-def test_agent_card_terminal_link(monkeypatch):
-    monkeypatch.setattr(console, "ttyd_base", lambda: "https://tower")
-    card = console._agent_card({"id": "0a1b2c3d", "sid": "", "kind": "background", "name": "n",
-                                "state": "working", "cwd": "/x"}, "tok")
-    assert "terminal</span> 터미널</a>" in card and WORD not in card
 
 
 def _strings(path):

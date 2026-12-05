@@ -28,7 +28,7 @@ import ui
 STALL_RED_DAYS = 7          # 이만큼 멈췄으면 빨간 굵은 글(계획 D5)
 CHAIN_CAP = 20              # 「끝나면 →」 사슬을 이만큼 걷고 멈춘다(계획 D6)
 WAIT_MERGE = batch.WAIT_MERGE_TAG
-SLOT_WORD = "응답 없음"     # 슬롯 경고 낱말 — 오늘 화면 슬롯 알약 「멈춤(JVM 생존)」과 겹치지 않게(용어집)
+SLOT_WORD = "응답 없음"     # 슬롯 경고 낱말 — 현황 슬롯 알약 「멈춤(JVM 생존)」과 겹치지 않게(용어집)
 
 _NEXT_SQL = ("SELECT id, title, tags, parent_id, state, launch_model, launch_effort, "
              "EXISTS(SELECT 1 FROM issue_session s WHERE s.issue_id=issue_task.id) AS has_sess FROM issue_task WHERE state<>'done' AND is_req=0 AND id<>? AND "

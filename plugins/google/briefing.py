@@ -9,8 +9,8 @@
     2. 세션이 사실을 읽고 `note.json` 에 문장·제안을 쓴다      (세션 — 이 파일 밖)
     3. `briefing.py publish --slot <...>` → HTML 리포트 + 폰 알림    (Task 2)
 
-콘솔 라우트(`/briefing/<날짜>/<슬롯>` — `gscreens.py`)·오늘 화면 한 줄
-(`today.py`)·배치 등록(`gjobs.py`)은 이 파일의 몫이 아니다. `collect` 가 쓰는
+콘솔 라우트(`/briefing/<날짜>/<슬롯>` — `gscreens.py`)·비서 「브리핑」 줄
+(`assist.py`)·배치 등록(`gjobs.py`)은 이 파일의 몫이 아니다. `collect` 가 쓰는
 `facts.json` 의 스키마는 그 파일들과 `publish` 모두의 계약이라 필드를 함부로
 늘리거나 줄이지 않는다.
 
@@ -73,7 +73,7 @@ LIST_CAP = 20
 # 받고 상한을 안 받는다.
 _EVENTS_FETCH_CAP = 5000
 
-# 산출물 자리의 정본은 `briefing_paths`(Task 3) 다 — gscreens.py(옛 console.py)·today.py 가
+# 산출물 자리의 정본은 `briefing_paths`(Task 3) 다 — gscreens.py(옛 console.py)·`assist.briefing_row` 가
 # 리포트를 **읽을** 때 보는 그 모듈과 같은 `BRIEFING_DIR`/`slot_dir` 를 써야
 # 테스트 격리(`_isolate_briefing_dir` — 판 G 부터 google `tests/isolate.py`, 옛 루트 conftest)가
 # 이 모듈에도 닿는다. 여기서 따로 선언하면(예전엔 그랬다) 그 격리가 안

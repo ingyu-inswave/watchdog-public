@@ -315,3 +315,26 @@ def test_server_row_bundle_write_failure_notifies_once(conn, monkeypatch, capsys
     assert got[0][2]["issue_id"] == TEAM
     assert "리포트 101" in capsys.readouterr().err
     assert _fetch(conn, "report", 101)["state"] == "wait"
+
+
+# ── 떠나기와 겹친 응답(판 5 리뷰) — 서버 먼저 응답이 오기 전에 `leave --purge` 가 끝났으면 넣지 않는다 ──────────────
+
+@pytest.mark.parametrize("entity", ["decision", "report", "file"])
+def test_server_first_response_after_leave_is_not_applied(conn, entity):
+    """`apply_*_created` 는 `applying` 안에서 `team.state` 를 다시 읽어 떠났으면 넣지 않고 None(부르는 쪽은 서버에 못
+    만든 것처럼 임시 길로 간다 — 떠난 콘솔에서는 읽기 전용 트리거가 그 쓰기를 막는다)."""
+    other = tracker.connect()
+    try:
+        assert teamsync.leave(other, purge=True, drop_unsent=True)[0] == 0
+    finally:
+        other.close()
+    if entity == "decision":
+        req = teampush.Request("POST", f"/issues/{TEAM}/decisions", json_bytes=b'{"op_id":"x"}')
+        got = teamsync.apply_decision_created(conn, TEAM, None, req, {"decision": _dec(101), "log": None})
+    elif entity == "report":
+        got = teamsync.apply_report_created(conn, TEAM, {"report": _report(101), "todos": []})
+    else:
+        got = teamsync.apply_file_created(conn, TEAM, {"file": _file(101)})
+    assert got is None
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+    assert conn.execute("SELECT COUNT(*) FROM sync_applying").fetchone()[0] == 0

@@ -43,7 +43,7 @@ _WEEK = "월화수목금토일"                 # `date.weekday()` 차례
 _END_QUIET = ("", "완료")                 # 꼬리에 안 쓰는 끝난 까닭(문항 12)
 ORDERS = ("desc", "asc", "done")          # 차례 셋 — `done` 은 처리된 순(#2348 판단 79)
 _NUM = re.compile(r"[0-9]+")              # `isdigit` 은 「²」 도 받아 `int` 가 터진다 — ASCII 숫자만
-PROC_WORD = {"close": "닫힘", "report": "리포트", "merge": "머지"}    # 처리 갈래 낱말(`recent._KIND` 와 같은 말)
+PROC_WORD = {"close": "닫힘", "report": "리포트", "merge": "머지"}    # 처리 갈래 낱말
 
 
 def params(qs):

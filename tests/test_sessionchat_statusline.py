@@ -124,7 +124,7 @@ def test_both_stamps_move_with_shown_values_but_not_with_the_wall_clock(tmp_path
 
 
 def _view(kind="idle"):
-    return {"nl": {"kind": kind, "tool": None}, "prow": None, "term": "", "late": None, "rows": [],
+    return {"nl": {"kind": kind, "tool": None}, "prow": None, "late": None, "rows": [],
             "chats": [], "path": None, "pairs": [], "reg_rows": [], "mine_reg": {}}
 
 

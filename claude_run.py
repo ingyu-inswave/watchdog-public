@@ -542,8 +542,8 @@ def agents_argv(include_ended=False):
     대화형 claude 를 띄워 두고 조회 → `{pid, cwd, kind:'interactive', startedAt,
     sessionId, name, status}`). 그래서 `parse_agents` 의 `is_bg_id(id)` 게이트가
     그 행을 통째로 버린다 — **우리 화면에 닿는 행은 결과적으로 백그라운드뿐**
-    이라, `kind` 로 뭘 더 걸러 봐야 걸리는 게 없다(today.py 의 관제 카드가 그
-    필터를 뺀 이유). 트립와이어: `parse_agents` 를 "id 없으면 pid 로" 완화하면
+    이라, `kind` 로 뭘 더 걸러 봐야 걸리는 게 없다(옛 오늘 화면 관제 카드가 그
+    필터를 뺀 이유였다). 트립와이어: `parse_agents` 를 "id 없으면 pid 로" 완화하면
     이 사실이 무너진다 — 그때 대화형 행이 화면에 닿으므로, console 의 kind
     검사 3곳(종료 버튼·`_finished`·stop 라우트 403)이 유일한 방어선이 된다.
     지우지 마라."""
@@ -643,17 +643,6 @@ def stopped_ok(out):
     """`claude stop` 출력이 '실제로 멈췄다'인지. rc 는 없는 id 에도 0 이라
     (실측) 출력으로만 판정할 수 있다."""
     return "stopped" in (out or "").lower()
-
-
-def attach_arg(bg_id):
-    """웹 터미널(ttyd `?arg=`)로 이 세션에 붙을 때 넘길 인자.
-
-    ttyd 진입점 `bin/hub-term` 이 `cc-<id8>` 을 보면 그 이름의 tmux 세션에서
-    `claude attach <id8>` 을 돌린다 — 붙는 창구가 필요할 때만 tmux 가 생기고,
-    떼면 그 tmux 도 함께 끝난다(발사 경로엔 tmux 가 없다)."""
-    if not is_bg_id(bg_id):
-        raise ValueError(f"bg id 형식이 아니다: {bg_id!r}")
-    return f"cc-{bg_id}"
 
 
 def blocked_transitions(prev, cur):

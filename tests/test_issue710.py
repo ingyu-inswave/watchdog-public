@@ -5,28 +5,10 @@
 활동 이후 `IDLE_DROP_DAYS` 일). 그물의 무게중심도 그 경계에 둔다 — 계산 쪽이
 컬럼으로 굳으면 활동이 생겨도 「안 함」이 안 풀린다.
 """
-import sqlite3
-
 import console  # noqa: F401 — 콘솔 import 가 플러그인 디렉터리(google)를 sys.path 에 얹는다(판 G)
 import issue_triage
 import issues
-import today
 import tracker
-
-
-class _NoClose:
-    """`today._triage_card` 는 자기가 연 커넥션을 닫는다 — 테스트가 계속
-    쓸 커넥션이라 닫히면 안 된다. `sqlite3.Connection.close` 는 읽기
-    전용 속성이라 monkeypatch 가 안 먹어서 얇은 대리자를 둔다."""
-
-    def __init__(self, conn):
-        self._conn = conn
-
-    def __getattr__(self, name):
-        return getattr(self._conn, name)
-
-    def close(self):
-        pass
 
 
 def _mk(conn, **kw):
@@ -338,25 +320,3 @@ def test_old_caller_without_idle_unchanged(conn):
     assert "일 멈춤" not in html
 
 
-def test_both_screens_preselect_the_same(conn, monkeypatch):
-    """`/` 와 `/issues` 가 같은 이슈에 다른 갈래를 찍으면 안 된다.
-
-    두 화면은 재료를 **각자** 일괄조회한다(today.py 가 그 중복을 주석으로
-    이미 못박았다). 한쪽에만 idle 을 물리는 것이 이 변경의 가장 흔한
-    반쪽이라, 렌더 결과를 직접 맞대 본다."""
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(tracker.IDLE_DROP_DAYS + 1),
-                  _ago(tracker.IDLE_DROP_DAYS + 1), iid))
-    conn.commit()
-    monkeypatch.setattr(tracker, "connect", lambda *a, **k: _NoClose(conn))
-    monkeypatch.setattr(tracker, "triage",
-                        lambda c: {"오늘": [dict(tracker.get(c, iid))]})
-    monkeypatch.setattr(tracker, "backlog_count", lambda c, claimed: 0)
-    monkeypatch.setattr(today, "_TRIAGE_SECTIONS", (("오늘", "오늘 할 일"),))
-    home = today._triage_cards("tok")
-    listed = issues.issue_rows(
-        [dict(tracker.get(conn, iid))], "tok", "/issues",
-        idle=tracker.idle_days_map(conn, [iid]))
-    assert _radio(home, "drop"), "오늘 화면이 멈춤을 안 본다"
-    assert _radio(listed, "drop")

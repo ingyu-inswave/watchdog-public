@@ -444,11 +444,11 @@ CODE_PREVIEW_ROOT = os.environ.get("WATCHDOG_CODE_PREVIEW",
 # 갖는다(판 D #998) — 환경변수 이름(`WATCHDOG_DOCS_REPO`·`WATCHDOG_DOCS_ROOT`)은 그대로다.
 
 # 감시 주기와 "낡음" 문턱 — **한 출처**(이슈 #558). console(/infra 배너)과
-# today(첫 화면 점검 타일)가 같은 `snapshot.json` 을 보는데 문턱을 따로 적어
+# 첫 화면 점검 칸(옛 today 타일, 지금은 `now_model`)이 같은 `snapshot.json` 을 보는데 문턱을 따로 적어
 # 두면 601~720초 창에서 한 화면은 "낡음", 다른 화면은 초록이 된다(리뷰 I1 실측).
-# 같은 함정을 edgesquare `latest_slot_card` docstring 이 이미 적어 뒀다: 신선도 규칙이
+# 같은 함정을 edgesquare 최신 슬롯 판정(`latest_slot.render_latest_slot`)이 이미 적어 뒀다: 신선도 규칙이
 # 두 벌이 되면 죽은 루프가 낡은 값을 계속 보고하는 걸 잡는 장치가 무너진다.
-# today 가 console 을 import 하면 순환이라 공용 자리는 여기다.
+# 화면 모듈이 console 을 import 하면 순환이라 공용 자리는 여기다.
 WATCH_PERIOD_SEC = int(os.environ.get("WATCHDOG_PERIOD_SEC", "300"))
 SNAPSHOT_STALE_SEC = WATCH_PERIOD_SEC * 2   # 두 주기를 놓치면 낡음
 

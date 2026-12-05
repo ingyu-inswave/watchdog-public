@@ -12,13 +12,19 @@
   않는다 — 다시 올릴지는 사람이 정한다) 표시를 지운다. 도중에 끊기면 표시가 남아 다음 바퀴가 0 부터 다시 한다.
 - **본문**은 `team_fetch` 줄이다. `fetch_due` 는 `wait` 줄(열렸거나 30일 안에 바뀐 이슈의 리포트)을 미리 받고,
   `fetch_now` 는 화면이 본문을 열 때 받는다(첨부·그 밖의 리포트는 `lazy` 라 이때 처음 받는다). 받은 바이트는 줄의
-  sha 와 응답 머리 `X-Report-Sha256`·`X-File-Sha256` 에 대조하고, 다르면 쓰지 않고 줄을 `bad` 로 둔다.
+  sha 와 응답 머리 `X-Report-Sha256`·`X-File-Sha256` 에 대조하고, 다르면 쓰지 않고 줄을 `bad` 로 둔다. 리포트에
+  묶음(`bundle_files>0`)이 있으면 본문 뒤에 `GET /reports/<rid>/bundle` 의 tar 도 받아 서버 올리기와 같은 검사로
+  `bundle_dir` 에 푼다(판 5 결함 2) — 묶음이 실패해도 본문은 남고, 다음 바퀴가 묶음만 다시 받는다.
+- **넣기가 실패하면**(이월 결함 2) 그 페이지는 되돌리고 끊김 표시(`mark_down`)를 세운다 — 다시 시도는 끊김 미루기
+  (5…300초)를 따르고 `/team` 이 10분 뒤 경고 색이 된다. 알림은 같은 커서에서 한 건(30일 dedup).
 
 서버에는 `GET` 만 낸다(쓰기 요청을 내는 모듈은 `teampush`·`teamsync`·`teampromote` 뿐이다)."""
 import hashlib
 import json
 import os
+import sqlite3
 import sys
+import traceback
 
 import issue_file
 import issue_report
@@ -64,19 +70,55 @@ def _page(conn, after, seen=None, *, quiet=False, now=None):
         _warn("받기 응답 꼴이 틀렸다", repr(body)[:200])
         return None
     ctx = teamapply.Ctx(ranges=teamrange.ranges_of(conn), me=teamsync.login(conn), after=[], seen=seen)
-    with teamschema.applying(conn, f"pull:{after}"):              # BEGIN IMMEDIATE … COMMIT
-        for c in body["changes"]:
-            teamapply.apply(conn, c, ctx)
-        now_s = tracker._now()
-        conn.execute("INSERT INTO setting(key, value, updated) VALUES('team.cursor', ?, ?)"
-                     " ON CONFLICT(key) DO UPDATE SET"
-                     " value=CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT),"
-                     " updated=excluded.updated", (str(int(body["next"])), now_s))
-        _set_raw(conn, "team.head", body.get("head", body["next"]))
+    try:
+        with teamschema.applying(conn, f"pull:{after}"):          # BEGIN IMMEDIATE … COMMIT
+            teamsync.refuse_if_left(conn)                         # 떠난 뒤 온 페이지는 지운 행을 되살린다(판 5 결함 3)
+            for c in body["changes"]:
+                teamapply.apply(conn, c, ctx)
+            now_s = tracker._now()
+            conn.execute("INSERT INTO setting(key, value, updated) VALUES('team.cursor', ?, ?)"
+                         " ON CONFLICT(key) DO UPDATE SET"
+                         " value=CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT),"
+                         " updated=excluded.updated", (str(int(body["next"])), now_s))
+            _set_raw(conn, "team.head", body.get("head", body["next"]))
+            conn.execute("DELETE FROM setting WHERE key='team.pull_fail'")   # 넣었다 — 다음 실패는 다시 알린다
+    except teamsync.Left:
+        _warn(f"팀을 떠났다 — 받은 페이지를 넣지 않는다(after={after})")
+        return None
+    except Exception as exc:                                      # noqa: BLE001 — 넣기 실패는 끊김으로 접는다
+        # `applying` 이 되돌린 뒤라 트랜잭션 밖이다 — 커서는 그대로고 `mark_down` 의 커밋이 안전하다. 끊김 표시가
+        # 없으면 스레드가 2초마다 같은 페이지를 다시 받고 `/team` 은 끝내 경고 색이 되지 않는다.
+        _warn(f"받기 넣기 실패(after={after})", repr(exc))
+        print(traceback.format_exc(), file=sys.stderr)
+        teamsync.mark_down(conn, now=now)
+        if not _is_lock(exc):                                     # 잠깐의 잠금은 미루기로 풀린다 — 알리지 않는다
+            _notify_apply_fail(conn, after, exc)
+        return None
     if quiet:
         ctx.after = [a for a in ctx.after if a[0] == "fetch"]
     teamapply.run_after(conn, ctx)                                # 커밋 뒤 — 재개·알림
     return body
+
+
+def _is_lock(exc):
+    """다른 연결이 쓰기 잠금을 쥐어 `BEGIN IMMEDIATE`·쓰기가 기다리다 진 것 — 서버 변경을 못 넣는 고장이 아니다."""
+    return isinstance(exc, sqlite3.OperationalError) and any(w in str(exc).lower() for w in ("locked", "busy"))
+
+
+def _notify_apply_fail(conn, after, exc):
+    """넣기 실패 알림 — 같은 커서에서 한 번. 끊김 미루기마다 다시 실패하므로 `team.pull_fail` 에 커서를 적어 두고 같은
+    커서면 알림을 부르지 않는다(부르면 dedup 에 막힌 원장 행이 다시 시도마다 쌓인다). dedup 키도 커서다(30일)."""
+    if teamsync.setting(conn, "team.pull_fail") == str(after):
+        return
+    teamsync.set_setting(conn, "team.pull_fail", after)
+    try:
+        import config
+        import notify
+        notify.emit_detail("team", "팀 받기가 멈췄다 — 서버 변경을 넣지 못한다",
+                           body=f"커서 {after} 다음 페이지를 넣다 실패했다: {type(exc).__name__}: {exc}"[:500],
+                           url=f"{config.OPS_SVC_BASE}/team", dedup=f"team_pull_apply:{after}")
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 받기를 멈추지 않는다
+        _warn("알림 실패", repr(e))
 
 
 def _pages(conn, after, seen=None, *, quiet=False, now=None):
@@ -164,14 +206,69 @@ def _set_state(conn, kind, fid, state, *, bump=False):
                      (state, kind, fid))
 
 
+def _wants_bundle(conn, kind, fid, iid):
+    """그 리포트에 묶음이 있는데(`bundle_files>0`) 디스크에 아직 없나(판 5 결함 2). 묶음은 임시 폴더에 다 쓴 뒤 이름을
+    바꿔 서므로(`issue_report._write_bundle`) 폴더가 있으면 다 받은 것이다."""
+    if kind != "report":
+        return False
+    r = conn.execute("SELECT bundle_files FROM issue_report WHERE id=?", (int(fid),)).fetchone()
+    return bool(r is not None and (r["bundle_files"] or 0) > 0
+                and not os.path.isdir(issue_report.bundle_dir(iid, fid)))
+
+
+def _bundle_warn(iid, fid, why):
+    """묶음을 못 받았다 — stderr 와 `team` 알림 한 건(리포트마다 한 번, dedup). 알림 실패는 삼킨다."""
+    _warn(f"report {fid} 묶음 받기 실패", why)
+    try:
+        import config
+        import notify
+        notify.emit_detail("team", f"리포트 {fid} 의 시안 묶음을 받지 못했다 — 본문만 있다",
+                           body=f"#{iid} 리포트 {fid}: {why}"[:500], url=f"{config.OPS_SVC_BASE}/issues/{iid}",
+                           issue_id=iid, dedup=f"team_bundle:{int(fid)}")
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 받기를 멈추지 않는다
+        _warn("알림 실패", repr(e))
+
+
+def _fetch_bundle(conn, fid, iid, *, now=None):
+    """리포트 묶음 하나 — `GET /reports/<rid>/bundle` 의 tar 를 서버 올리기와 같은 검사(`issue_report.unpack_bundle`)로
+    읽어 `bundle_dir` 에 푼다(판 5 결함 2). 결과 갈래는 본문과 같다 — 끊김·거절은 `"stop"`(줄은 `wait` 그대로), 받을 수
+    없는 응답·검사 거절은 `"bad"`, 디스크 쓰기 실패는 줄을 `wait` 로 두고 `"stop"`(다음 바퀴가 다시 받는다). 서버에
+    묶음이 없으면(204) 받을 것이 없어 `"done"` 이다. 본문은 이미 디스크에 있다 — 여기서 실패해도 지우지 않는다."""
+    code, body, headers = teamsync.api(conn, "GET", f"/reports/{int(fid)}/bundle", timeout=teamsync.BLOB_TIMEOUT)
+    if code == 204:
+        _warn(f"report {fid} 묶음이 서버에 없다 — 본문만 둔다")
+        return "done"
+    if code != 200:
+        if teamsync.on_http_fail(conn, code, body, headers, now=now) != "http":
+            return "stop"
+        _bundle_warn(iid, fid, f"응답 {code}")
+        _set_state(conn, "report", fid, "bad", bump=True)
+        return "bad"
+    try:
+        if not isinstance(body, bytes):
+            raise ValueError("tar 가 아닌 응답")
+        files = issue_report.unpack_bundle(body)
+    except ValueError as e:
+        _bundle_warn(iid, fid, str(e))
+        _set_state(conn, "report", fid, "bad", bump=True)
+        return "bad"
+    try:
+        issue_report._write_bundle(iid, fid, files)
+    except OSError as e:
+        _bundle_warn(iid, fid, f"디스크 쓰기 실패 {e!r}")
+        _set_state(conn, "report", fid, "wait", bump=True)
+        return "stop"
+    return "done"
+
+
 def _fetch_one(conn, kind, fid, iid, sha, *, now=None):
     """본문 하나 → `"done"`·`"bad"`(sha 가 다르다·받을 수 없는 응답)·`"stop"`(끊김·거절·다시 받기 표시가 섰다).
-    디스크에 이미 같은 sha 의 본문이 있으면 받지 않는다."""
+    디스크에 이미 같은 sha 의 본문이 있으면 받지 않는다. 리포트에 묶음이 있으면 본문 뒤에 묶음도 받는다
+    (`_fetch_bundle`) — 본문은 먼저 쓰여 묶음이 실패해도 산다. 본문만 있고 묶음이 없는 줄은 다음 바퀴가 묶음만 받는다."""
     prefix, header, path_for = _BLOB[kind]
     path = path_for(iid, fid)
     if sha and _sha_of_file(path) == sha:
-        _set_state(conn, kind, fid, "done")
-        return "done"
+        return _finish(conn, kind, fid, iid, now=now)
     code, body, headers = teamsync.api(conn, "GET", f"{prefix}/{int(fid)}", timeout=teamsync.BLOB_TIMEOUT)
     if code != 200:
         if teamsync.on_http_fail(conn, code, body, headers, now=now) != "http":
@@ -191,6 +288,15 @@ def _fetch_one(conn, kind, fid, iid, sha, *, now=None):
         _warn(f"{kind} {fid} 본문 쓰기 실패", repr(e))
         _set_state(conn, kind, fid, "wait", bump=True)
         return "stop"
+    return _finish(conn, kind, fid, iid, now=now)
+
+
+def _finish(conn, kind, fid, iid, *, now=None):
+    """본문이 디스크에 맞게 있다 — 받을 묶음이 남았으면 받고, 다 있으면 줄을 `done` 으로."""
+    if _wants_bundle(conn, kind, fid, iid):
+        out = _fetch_bundle(conn, fid, iid, now=now)
+        if out != "done":
+            return out
     _set_state(conn, kind, fid, "done")
     return "done"
 
@@ -225,7 +331,8 @@ def fetch_now(conn, kind, id, *, now=None):  # noqa: A002 — 계약 이름(spec
                          " VALUES(?, ?, ?, ?, 'lazy')", (kind, fid, meta["issue_id"], meta["sha256"] or ""))
         r = meta
     sha = r["sha256"] or ""
-    if sha and _sha_of_file(_BLOB[kind][2](r["issue_id"], fid)) == sha:
+    if sha and _sha_of_file(_BLOB[kind][2](r["issue_id"], fid)) == sha \
+            and not _wants_bundle(conn, kind, fid, r["issue_id"]):
         _set_state(conn, kind, fid, "done")
         return True
     if not teamsync.can_talk(conn, now):

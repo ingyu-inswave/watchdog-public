@@ -265,8 +265,7 @@ def test_held_and_burst_rows_say_why(monkeypatch):
     assert 'class="pill' not in html.split("<main", 1)[-1].split("알림 설정")[0]
 
 
-# ── 오늘 화면 「나를 기다리는 것」 카드 — google 플러그인 `tests/test_notifications_google.py` 로 옮겼다(판 G)
-# (이슈 #558 전 notify_card) ───────────────────────────────────────────────
+# ── 오늘 화면 「나를 기다리는 것」 카드(이슈 #558 전 notify_card) 시험은 오늘 화면과 함께 걷었다(#2348 판 4) ──
 
 
 def test_remind_prunes_old_notifications(monkeypatch):

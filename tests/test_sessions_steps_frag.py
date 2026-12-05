@@ -1,20 +1,17 @@
 """펼친 조각과 사람 할 일 셋(이슈 #1024 spec 4.4, 수용 기준 2)."""
 import datetime as dt
 import os
-import urllib.parse
 
 import pytest
 from transcript_data import lines, tool_result, tool_use
 
 import claude_run
 import decisions
-import issues
 import sessionlist as sl
 import tracker
 
 SID = "aaaaaaaa-1111-4222-8333-444444444444"
 BG = SID[:8]
-TT = "https://h"
 NOW = dt.datetime(2026, 10, 12, 15, 0, 0)
 
 
@@ -36,11 +33,6 @@ def _transcript(rows, sid=SID):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"{sid}.jsonl"), "w", encoding="utf-8") as f:
         f.write(lines(rows))
-
-
-def test_resume_href_is_the_same_address_as_issue_detail():
-    assert issues.resume_href(TT, BG) == f"{TT}:8098/?arg={urllib.parse.quote(claude_run.attach_arg(BG))}"
-    assert issues.resume_href("", BG) == "" and issues.resume_href(TT, "; rm") == ""
 
 
 def test_answer_from_sessions_goes_back_and_is_the_same_record(conn):
@@ -70,20 +62,20 @@ def test_open_decision_step_has_answer_forms(conn):
     iid = tracker.create(conn, "펼침", size="M")
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     tracker.add_decision(conn, iid, title="계획 승인", body="", options=["승인"], at="2026-10-12T10:00:00")
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'action="/decisions/' in html and 'name="back" value="sessions"' in html
     assert f'name="s" value="{BG}"' in html and 'name="opt" value="1"' in html
     assert "여기서 답하면 결정 화면에서 답한 것과 같습니다" in html
     assert '<details class="sl-sdg" open>' in html             # 열린 것이 있으면 처음부터 연다
 
 
-def test_open_card_step_has_resume_link_and_guidance(conn, monkeypatch):
+def test_open_card_step_has_guidance_but_no_terminal_link(conn, monkeypatch):
     iid = tracker.create(conn, "카드", size="M")
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     ask = {"questions": [{"header": "범위", "question": "어디까지?", "options": [{"label": "작게"}]}]}
     _transcript([tool_use("AskUserQuestion", "toolu_Z", ask, ts="2026-10-12T01:00:00.000Z")])
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
-    assert "답하기 ▸" in html and f"{TT}:8098/?arg=" in html and "어디까지?" in html
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
+    assert "답하기 ▸" not in html and ":8098" not in html and "어디까지?" in html      # 웹 터미널 단추는 걷었다(#2395)
     assert "카드는 이 이슈의 대화 면에서 답합니다" in html          # 이슈 #2112 판 2 — 카드 답은 대화 면(#2245)
 
 
@@ -95,7 +87,7 @@ def test_past_card_shows_picked_answer_and_free_text(conn):
     res = tool_result("toolu_Y", "ok", ts="2026-10-12T01:05:00.000Z")
     res["toolUseResult"] = {"answers": {"어디까지?": "작게", "언제?": "내일 아침"}}
     _transcript([tool_use("AskUserQuestion", "toolu_Y", ask, ts="2026-10-12T01:00:00.000Z"), res])
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert "작게" in html and "내일 아침" in html and "직접 씀" in html
     assert "답하기 ▸" not in html
 
@@ -105,7 +97,7 @@ def test_session_decided_free_and_summary(conn):
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     did = tracker.add_decision(conn, iid, title="이름 고르기", body="", options=["a"], at="2026-10-12T10:00:00")
     tracker.answer_decision(conn, did, answer="a", answer_opt=1, by="session-decided")
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert "세션이 정한 것 1" in html and "이름 고르기" in html
     assert '<details class="sl-sum">' in html and "시작 09:00" in html
 
@@ -113,7 +105,7 @@ def test_session_decided_free_and_summary(conn):
 def test_relaunch_fragment_has_launch_form(conn):
     iid = tracker.create(conn, "멈춤", size="M")
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'action="/sessions/launch"' in html and f'name="iid" value="{iid}"' in html and "다시 띄우기</button>" in html
 
 
@@ -121,12 +113,12 @@ def test_previous_rounds_link(conn):
     iid = tracker.create(conn, "두 회차", size="M")
     _sess(conn, iid, "bbbbbbbb", "2026-10-12T08:00:00")
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'href="/sessions?s=bbbbbbbb"' in html
 
 
 def test_fragment_rejects_bad_key(conn):
-    html = sl.render_steps_fragment({"s": ["x' onload"]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": ["x' onload"]}, token="tok")
     assert "onload" not in html and "alert" in html
 
 
@@ -203,7 +195,7 @@ def test_hold_issue_is_not_offered_relaunch(conn, monkeypatch):
     conn.execute("UPDATE issue SET state='hold' WHERE id=?", (iid,)); conn.commit()
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     monkeypatch.setattr(sessguard, "registry_rows", lambda: [])
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'action="/sessions/launch"' not in html and "다시 띄우기</button>" not in html
     monkeypatch.setattr(im, "_quick_launch", lambda *a, **k: pytest.fail("보류 이슈를 띄웠다"))
     code, _msg, loc = sl.handle_launch({"iid": [str(iid)], "s": [BG]})
@@ -240,7 +232,7 @@ def test_done_or_stopped_round_fragment_keeps_launch_form(conn, monkeypatch, sta
     iid = tracker.create(conn, "끝난 회차", size="M")
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     _job(BG, state, "2026-10-12T04:00:00.000Z")
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'action="/sessions/launch"' in html and f'name="iid" value="{iid}"' in html and "다시 띄우기</button>" in html
 
 
@@ -282,7 +274,7 @@ def test_quiet_round_watch_falls_back_to_the_single_issue_folder(conn, tmp_path,
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     _issue_folders(tmp_path, monkeypatch, [f"i{iid}-install-tty"], held={f"i{iid}-install-tty": f"i{iid}-install-tty"})
     _quiet(monkeypatch)
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert f'<p class="sl-lk"><a href="/live/i{iid}-install-tty">관전 ▸</a></p>' in html
 
 
@@ -292,7 +284,7 @@ def test_quiet_round_with_two_issue_folders_has_no_watch_link(conn, tmp_path, mo
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     _issue_folders(tmp_path, monkeypatch, [f"i{iid}-admin", f"i{iid}-before"], held={f"i{iid}-admin": f"i{iid}-admin"})
     _quiet(monkeypatch)
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert 'class="sl-lk"' not in html and "/live/" not in html
 
 
@@ -303,5 +295,5 @@ def test_quiet_round_watch_prefers_the_bundle(conn, tmp_path, monkeypatch):
     _sess(conn, iid, BG, "2026-10-12T09:00:00", sid=SID)
     _issue_folders(tmp_path, monkeypatch, ["wt-req", f"i{iid}-other"], held={"feat-req": "wt-req"})
     _quiet(monkeypatch)
-    html = sl.render_steps_fragment({"s": [BG]}, token="tok", ttyd_base=TT)
+    html = sl.render_steps_fragment({"s": [BG]}, token="tok")
     assert '<a href="/live/wt-req">관전 ▸</a>' in html and f"/live/i{iid}-other" not in html

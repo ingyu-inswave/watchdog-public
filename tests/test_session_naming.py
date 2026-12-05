@@ -105,7 +105,7 @@ def test_relay_facts_carries_next_name_and_pan(conn):
 
 def _row_name(label, n):
     r = {"tmux": label, "bg_id": "", "created": "2026-11-23T10:00:00"}
-    html = issues._session_row(1989, "tok", r, None, "", "제목", n=n)
+    html = issues._session_row(1989, "tok", r, None, "제목", n=n)
     return html.split('<div class="row-name">', 1)[1].split("</div>", 1)[0]
 
 

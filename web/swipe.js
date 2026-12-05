@@ -372,6 +372,7 @@
     if(!e.isPrimary||!phone()||(e.pointerType==='mouse'&&e.button!==0))return;
     var S=sheetApi();if(!S||S.isOpen())return;
     var hit=findDet(e.target);if(!hit||e.target.closest('input,select,textarea,[contenteditable]'))return;
+    if(hit.row.matches('a.rp-row'))return;   /* 링크 행(`a.rp-row`)은 판·시트가 없다 — 길게 눌러도 빈 시트를 열지 않는다 */
     var me={row:hit.row,d:hit.d,pid:e.pointerId,x:e.clientX,y:e.clientY,moved:false,long:false,up:false};
     me.timer=setTimeout(function(){
       if(tp!==me||me.moved||me.up||!me.row.isConnected)return;
@@ -419,7 +420,7 @@
   });
 
   /* ── 「지금」 서브탭 넘기기(Task 5) ──────────────────────────────────────────────────────────────────
-     화면 본문을 가로로 밀면 「지금」 묶음 서브탭 줄(`[data-subnav="/"]` — 지금 · 맡길 거리 · 오늘)의 켜진 칩 앞·뒤 화면으로
+     화면 본문을 가로로 밀면 「지금」 묶음 서브탭 줄(`[data-subnav="/"]` — 지금 · 맡길 거리)의 켜진 칩 앞·뒤 화면으로
      간다(데스크톱 ←/→ viewTab 과 같은 규칙 — 이웃 칩, 끝에서는 안 감). 보임이 아니라 DOM 에 선 줄을 읽는다(폰 줄은 #522 때
      걷혔다가 #2308 부터 밑줄 탭 한 줄로 보인다 — 읽는 길은 같다). 다른 묶음 화면에는 켜지 않는다 — 이 판은 「지금」 묶음만이다.
      손가락을 본문이 따라가고, 끝 칩 쪽(첫 칩에서 오른쪽·끝 칩에서 왼쪽)은 1/3 만 따라간다. 화면 폭 50% 또는 튕김이면

@@ -8,13 +8,11 @@ import urllib.request
 import pytest
 
 import console
-import issues
 import sessionchat
 import sessionchat_data as sd
 import tracker
 import transcript
 import transcript_data as td
-import ui
 from helpers import LiveConsole
 
 
@@ -140,18 +138,16 @@ def test_route_releases_the_slot_on_every_path(monkeypatch):
     assert code0 == 500 and code == 200 and 'data-wait="1"' in html
 
 
-def test_route_passes_the_terminal_address_in_both_branches(monkeypatch):
-    # R18 — 라우트가 ttyd 주소를 넘겨야 「나를 기다림」 지금 줄의 [답하기] 단추가 그려진다.
+def test_route_draws_no_terminal_button_in_both_branches(monkeypatch):
+    # R18 의 [답하기] 단추는 웹 터미널 붙기였다 — 걷었다(이슈 #2395). 두 갈래 다 「나를 기다림」 지금 줄만 선다.
     iid = _route(monkeypatch, lambda: [sd.reg(status="waiting")])
     monkeypatch.setattr(console, "ttyd_base", lambda: "https://t")
-    term = ui.esc(issues.resume_href("https://t", sd.BG))
-    assert term
     with LiveConsole() as lc:
         waited = lc.get(f"/issues/{iid}/sessionchat?sid={sd.SID}&wait=1")
         monkeypatch.setattr(console, "_agents_or_none", lambda: (None, ""))
         plain = lc.get(f"/issues/{iid}/sessionchat?sid={sd.SID}")
     for code, html in (waited, plain):
-        assert code == 200 and 'data-block="wait"' in html and f'href="{term}"' in html and "답하기</a>" in html
+        assert code == 200 and 'data-block="wait"' in html and ":8098" not in html and "답하기</a>" not in html
 
 
 def test_route_reads_a_30s_old_row_and_refreshes_once(monkeypatch, tmp_path, asks):

@@ -8,8 +8,8 @@
 `bad_token`, 둘 다 `WWW-Authenticate: Bearer`) → 토큰 행에 판 머리(`X-Watchdog-Version`)를 적는다 → 세대 머리
 (`X-Watchdog-Epoch`)가 지금 세대와 다르면 410 `epoch_changed` → 끝점. 쓰기는 거기서 `tx` 를 열고 → `op_seen` 을 본다 →
 `tracker.set_src` 로 출처를 심는다 → `tracker` 함수로 쓴다 → 일지(`server/journal.py`)와 이슈의 `sync_seq` → `op_seen`
-에 응답을 적는다 → 커밋. 판 비교로 거절하는 426 의 검사는 판 D(`server/version_gate.py`) 몫이다 — 여기는 그 응답의 꼴
-(`upgrade_required`)과 `me.version` 칸만 둔다.
+에 응답을 적는다 → 커밋. 판 비교로 거절하는 426 `upgrade_required` 는 판 D 의 판 문(`server/version_gate.py`)이 가르고
+`endpoint` 가 인증 뒤·세대 검사 앞에 건다 — `me` 는 판 문 밖이라 폭 밖 콘솔도 `me.version` 으로 제 처지를 본다.
 
 **같은 쓰기 두 번.** (사람, `op_id`) 마다 처음 성공 응답을 30일 둔다. 같은 경로·같은 본문(sha256)이면 그 응답에
 `"replayed": true` 를 더하고 `epoch` 를 지금 세대로 바꿔 돌려주고 아무것도 다시 쓰지 않는다. 다르면 409
@@ -29,16 +29,14 @@ import re
 import sqlite3
 
 import claude_run
-import release
 import tracker
 
-from server import app, conntoken, db, journal, settings
+from server import app, conntoken, db, journal, settings, version_gate
 from server.app import ApiError, json_response
 
 API = "/api/v1"
 OP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 OP_KEEP_DAYS = 30
 JSON_MAX = app.DEFAULT_MAX_BYTES                 # 쓰기 JSON 본문 상한 1 MiB(2.3)
 JSON_CTYPE = "application/json"
@@ -84,11 +82,13 @@ def not_found(what):
 
 
 def upgrade_required(conn, console_header):
-    """426 `upgrade_required` — 판 D 의 검사가 던진다(2.3 오류 표의 평평한 칸)."""
-    info = version_info(conn, console_header)
-    return ApiError(426, "upgrade_required",
-                    f"콘솔 판이 서버가 받는 폭 밖이다 — 호환 {info['min']} 이상으로 올려라",
-                    server_version=info["server"], min_version=info["min"], console_version=console_header or "")
+    """426 `upgrade_required` — 판 문의 거절 본문(2.3 오류 표의 평평한 칸)을 오류로. 받을지는 묻지 않는다."""
+    return _upgrade_error(version_gate.refusal(console_header or "", app.version_pair(), version_lag(conn)))
+
+
+def _upgrade_error(body):
+    body = dict(body)
+    return ApiError(426, body.pop("error"), body.pop("message"), **body)
 
 
 # ── 판 ────────────────────────────────────────────────────────────────
@@ -100,13 +100,13 @@ def version_lag(conn):
 
 def parse_console_version(header):
     """`<호환>.<발행>` → 호환 정수, 꼴이 아니면 None."""
-    m = VERSION_RE.match((header or "").strip())
-    return int(m.group(1)) if m else None
+    pair = version_gate.parse(header)
+    return pair[0] if pair else None
 
 
 def version_info(conn, console_header):
     """`me.version` — `{"server", "min", "console", "ok"}`(판 D 2.5 의 묶음 꼴). `min` = Sk − L."""
-    minimum = release.compat() - version_lag(conn)
+    minimum = version_gate.minimum(app.version_pair(), version_lag(conn))
     ck = parse_console_version(console_header)
     return {"server": app.version(), "min": minimum, "console": console_header or "",
             "ok": ck is not None and ck >= minimum}
@@ -832,12 +832,17 @@ def _table():
     return [(m, re.compile(API + p), fn) for m, p, fn in rows]
 
 
-def endpoint(fn):
-    """끝점 → 라우트 핸들러: 연결을 열고, 인증하고, 세대를 잰 뒤 부른다."""
+def endpoint(fn, *, gate=True):
+    """끝점 → 라우트 핸들러: 연결을 열고, 인증하고, 판 문을 지나(`gate`), 세대를 잰 뒤 부른다. 차례가 곧 우선이다 —
+    401 이 426 보다, 426 이 410 보다 먼저고, 거절돼도 인증이 토큰의 `last_version` 을 이미 적었다."""
     def handler(req):
         conn = db.connect()
         try:
             ctx = Ctx(conn, req, authenticate(conn, req))
+            if gate:
+                hit = version_gate.check(req.headers, app.version_pair(), version_lag(conn))
+                if hit is not None:
+                    raise _upgrade_error(hit[1])
             check_epoch(conn, req)
             return fn(ctx)
         finally:
@@ -871,7 +876,7 @@ def routes():
     from server import blobs
     Route = app.Route
     return [
-        Route("GET", f"{API}/me", endpoint(get_me), name="me"),
+        Route("GET", f"{API}/me", endpoint(get_me, gate=False), name="me"),
         Route("GET", f"{API}/changes", endpoint(get_changes), name="changes"),
         Route("GET", f"{API}/people", endpoint(get_people), name="people"),
         Route("GET", f"{API}/repos", endpoint(get_repos), name="repos"),

@@ -383,6 +383,48 @@ def test_rule_m_info_only(conn):
                                                           "brief": ""}) == "same"
 
 
+def test_adopt_project_keeps_local_cols_and_records_brief(conn):
+    pid = _project(conn, "P1", "개인 P1")
+    with conn:
+        conn.execute("UPDATE project SET branch='feat', default_repo='edge', maint=1, brief='옛 브리프' WHERE id=?", (pid,))
+        conn.execute("INSERT INTO project_milestone(project_id, label, due) VALUES(?, '첫 판', '2026-12-31')", (pid,))
+    _reconcile(conn, teamapply.reconcile_project, {"key": "P1", "name": "팀 P1", "state": "active", "brief": ""})
+    before = dict(_row(conn, "SELECT * FROM project WHERE id=?", pid))
+    got = teamapply.adopt_project(conn, {"key": "P1", "name": "팀 P1", "state": "paused", "brief": "팀 브리프"})
+    after = dict(_row(conn, "SELECT * FROM project WHERE id=?", pid))
+    assert got == {"id": pid, "brief_changed": True}
+    assert (after["team"], after["name"], after["state"], after["brief"]) == (1, "팀 P1", "paused", "팀 브리프")
+    assert {c: after[c] for c in ("key", "branch", "default_repo", "maint", "created")} == \
+           {c: before[c] for c in ("key", "branch", "default_repo", "maint", "created")}
+    assert _row(conn, "SELECT brief FROM project_rev WHERE project_id=? ORDER BY id DESC", pid)[0] == "팀 브리프"
+    assert _row(conn, "SELECT COUNT(*) FROM project_milestone WHERE project_id=?", pid)[0] == 1
+    assert _row(conn, "SELECT COUNT(*) FROM team_conflict")[0] == 0
+    assert tracker.setting_get(conn, "team.resync") == "1"
+    assert not conn.in_transaction
+
+
+def test_adopt_project_same_brief_and_unknown_state(conn):
+    pid = _project(conn, "P2", "개인 P2")
+    with conn:
+        conn.execute("UPDATE project SET brief='같은 글' WHERE id=?", (pid,))
+    got = teamapply.adopt_project(conn, {"key": "P2", "name": "팀 P2", "state": "weird", "brief": "같은 글"})
+    assert got == {"id": pid, "brief_changed": False}
+    assert tuple(_row(conn, "SELECT team, state FROM project WHERE id=?", pid)) == (1, "active")
+    assert _row(conn, "SELECT COUNT(*) FROM project_rev WHERE project_id=?", pid)[0] == 0
+    assert tracker.setting_get(conn, "team.resync") == "1"
+    assert not conn.in_transaction
+
+
+def test_adopt_project_refuses_missing_or_team(conn):
+    with pytest.raises(ValueError, match="없다"):
+        teamapply.adopt_project(conn, {"key": "nope", "name": "x", "state": "active", "brief": ""})
+    _project(conn, "tp", team=1)
+    with pytest.raises(ValueError, match="이미 팀"):
+        teamapply.adopt_project(conn, {"key": "tp", "name": "x", "state": "active", "brief": ""})
+    assert tracker.setting_get(conn, "team.resync") == ""
+    assert not conn.in_transaction
+
+
 # ── 넣은 뒤 할 일 ─────────────────────────────────────────────────────
 
 def _answered(did=300, iid=TEAM):

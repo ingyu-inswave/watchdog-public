@@ -83,7 +83,7 @@ def test_plugin_validates(tmp_path):
 HOOKS_JSON = os.path.join(PLUGIN, "hooks", "hooks.json")
 SID = "0f0e0d0c-1111-4222-8333-944455556666"
 # 옛 개인 settings.json 의 배치(판 B Task 0 실측 표) — (이벤트, matcher, 스크립트, 인자, timeout, asyncRewake).
-# 플러그인은 이 여덟 줄을 그대로 싣는다. 판 C 가 settings.json 의 같은 줄을 빼므로 여기가 정본이 된다.
+# 플러그인은 이 줄들을 그대로 싣는다. 판 C 가 settings.json 의 같은 줄을 빼므로 여기가 정본이 된다.
 SETTINGS_LAYOUT = sorted([
     ("SessionStart", None, "session-issue-context.py", "", 5, False),
     ("SessionStart", None, "code-inbox.py", "", 5, False),
@@ -98,6 +98,9 @@ SETTINGS_LAYOUT = sorted([
     ("PermissionRequest", None, "perm-ask.py", "", 1860, False),
     # 이슈 #2112 판 2 — 멈춤 문(매처 없음: 서브에이전트·모든 도구)
     ("PreToolUse", None, "session-stop-gate.sh", "", 5, False),
+    # 이슈 #2294 판 D — 팀 규칙 한 겹(새 세션·/clear·압축 뒤, subagent)
+    ("SessionStart", "startup|clear|compact", "team-rules.py", "", 5, False),
+    ("SubagentStart", None, "team-rules.py", "", 5, False),
 ], key=repr)
 _SCRIPT_RE = re.compile(r'"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)"')
 
@@ -163,7 +166,7 @@ def _payload(ev, cwd, wt):
 
 @pytest.mark.parametrize("unset_tree", [True, False], ids=["path-miss", "tree-empty"])
 def test_hook_exits_zero_without_console(tmp_path, unset_tree):
-    """여덟 줄 모두 관제소 없는 머신에서 출력 없이 0 — 세션을 막지 않는다(공통 계약)."""
+    """팀 규칙 훅 밖의 모든 줄이 관제소 없는 머신에서 출력 없이 0 — 세션을 막지 않는다(공통 계약)."""
     env = _no_console_env(tmp_path, unset_tree=unset_tree)
     _repo, wt = _repo_with_worktree(tmp_path)
     # 대기 중인 우편 — 빠른 문(`code-inbox-gate.sh`)이 그냥 끊지 않고 `code-inbox.py` 를 exec 하게 한다.
@@ -173,12 +176,123 @@ def test_hook_exits_zero_without_console(tmp_path, unset_tree):
     (pending / "m1.json").write_text("{}", encoding="utf-8")
     env["WATCHDOG_CODE_INBOX"] = str(inbox)
     for ev, _m, _s, _a, _t, _r, cmd in _hook_rows():
+        if _s == "team-rules.py":
+            # 팀 규칙 훅은 관제소 없이도 규칙을 내는 것이 계약이다(spec 3.6) — 이 공통 계약(관제소가 없으면 출력 없이 0)에서 빠진다
+            continue
         p = subprocess.run(["bash", "-c", cmd], input=_payload(ev, str(tmp_path), wt), env=env,
                            capture_output=True, text=True, cwd=str(tmp_path), timeout=30)
         assert (p.returncode, p.stdout, p.stderr) == (0, "", ""), (ev, cmd, p.stdout, p.stderr)
     # 우편함은 그대로이고 where 기록도 없다(관제소 몫). 홈 아래 상태 자리도 만들지 않는다.
     assert sorted(os.listdir(inbox)) == [SID] and os.listdir(pending) == ["m1.json"]
     assert not (tmp_path / "home" / ".watchdog").exists()
+
+
+# ── 팀 규칙 한 겹(이슈 #2294 판 D 작업 3) ──────────────────────────────────────
+
+TEAM_RULES = os.path.join(PLUGIN, "rules", "team-rules.md")
+_TR_VER = "0.20261205.7"
+
+
+def _team_rules_copy(tmp_path, text="규칙 하나\n규칙 둘\n"):
+    """임시 플러그인 사본 — 진짜 훅 스크립트, 채운 규칙 글, 판이 찍힌 매니페스트."""
+    root = tmp_path / "plug"
+    (root / "hooks").mkdir(parents=True)
+    (root / "rules").mkdir()
+    (root / ".claude-plugin").mkdir()
+    shutil.copy(_hook("team-rules.py"), root / "hooks" / "team-rules.py")
+    (root / "rules" / "team-rules.md").write_text(text, encoding="utf-8")
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "watchdog", "version": _TR_VER}), encoding="utf-8")
+    return root
+
+
+def _run_team_rules(script, stdin, **extra):
+    env = {k: v for k, v in os.environ.items() if k != "WATCHDOG_TEAM_RULES"}
+    env.update(extra)
+    return subprocess.run([sys.executable, str(script)], input=stdin, env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.parametrize("ev", ["SessionStart", "SubagentStart"])
+def test_team_rules_hook_emits_for_both_events(tmp_path, ev):
+    """두 자리 모두 JSON 한 덩이 — 첫 줄이 판을 밝히고 규칙 글이 따른다(spec 3.6)."""
+    root = _team_rules_copy(tmp_path)
+    p = _run_team_rules(root / "hooks" / "team-rules.py",
+                        json.dumps({"hook_event_name": ev, "session_id": SID}))
+    assert (p.returncode, p.stderr) == (0, ""), p.stderr
+    assert len(p.stdout.strip().splitlines()) == 1, p.stdout
+    out = json.loads(p.stdout)["hookSpecificOutput"]
+    assert out["hookEventName"] == ev
+    ctx = out["additionalContext"]
+    assert ctx.splitlines()[0] == f"관제소 팀 규칙(플러그인 {_TR_VER})"
+    assert "규칙 하나\n규칙 둘" in ctx
+
+
+def test_team_rules_hook_silent_cases(tmp_path):
+    """끄기·규칙 없음·못 읽는 입력·다른 이벤트 — 출력 없이 0."""
+    root = _team_rules_copy(tmp_path)
+    script = root / "hooks" / "team-rules.py"
+    ok = json.dumps({"hook_event_name": "SessionStart"})
+    cases = [
+        (ok, {"WATCHDOG_TEAM_RULES": "off"}),
+        (ok, {"WATCHDOG_TEAM_RULES": " OFF "}),
+        ("not json", {}),
+        ("", {}),
+        (json.dumps({"hook_event_name": "Stop"}), {}),
+        (json.dumps(["SessionStart"]), {}),
+    ]
+    for stdin, extra in cases:
+        p = _run_team_rules(script, stdin, **extra)
+        assert (p.returncode, p.stdout, p.stderr) == (0, "", ""), (stdin, extra, p.stdout, p.stderr)
+    os.remove(root / "rules" / "team-rules.md")
+    p = _run_team_rules(script, ok)
+    assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+
+
+def test_team_rules_hook_silent_while_placeholder(tmp_path):
+    """규칙 글이 아직 빈 틀(표지 줄이 남음)이면 훅은 아무것도 내지 않는다(계획 8절 갈림 ③)."""
+    root = _team_rules_copy(tmp_path, "머리 문장\n\n<!-- 후보표 결정 뒤 채운다(이슈 #2294 판 D 작업 6) -->\n")
+    for ev in ("SessionStart", "SubagentStart"):
+        p = _run_team_rules(root / "hooks" / "team-rules.py", json.dumps({"hook_event_name": ev}))
+        assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("ev", ["SessionStart", "SubagentStart"])
+def test_team_rules_repo_text_is_filled_and_emitted(ev):
+    """저장소의 규칙 글은 채워졌다(작업 6, 결정 2294.21~35) — 진짜 훅이 머리 문장부터 싣고,
+    관제소 흐름이 부르는 이름(독립 확인·합격선·완료/절단/인계·watchdog:code-reviewer)이 글에 있다."""
+    with open(TEAM_RULES, encoding="utf-8") as f:
+        text = f.read()
+    assert "후보표 결정 뒤 채운다" not in text
+    p = _run_team_rules(_hook("team-rules.py"), json.dumps({"hook_event_name": ev}))
+    assert (p.returncode, p.stderr) == (0, ""), p.stderr
+    ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert ctx.splitlines()[0].startswith("관제소 팀 규칙(플러그인 ")
+    assert ctx.splitlines()[2].startswith("이 규칙은 관제소 흐름이 기대는 최소다.")
+    for word in ("독립 확인", "합격선", "완료", "절단", "인계", "watchdog:code-reviewer", "외부 영향"):
+        assert word in ctx, word
+
+
+def test_team_rules_text_under_8000():
+    """머리 줄을 더한 주입 글이 8,000자 이하 — 훅 출력 10,000자 상한 아래에 여유를 둔다(spec 3.6)."""
+    with open(TEAM_RULES, encoding="utf-8") as f:
+        text = f.read()
+    assert len("관제소 팀 규칙(플러그인 0.0.0-dev)") + 2 + len(text.strip()) <= 8000
+
+
+def test_no_claude_md_at_plugin_root():
+    """플러그인 뿌리의 CLAUDE.md 는 실리지 않고 validate 가 경고한다 — 규칙은 훅이 싣는다(spec 3.6)."""
+    assert not os.path.exists(os.path.join(PLUGIN, "CLAUDE.md"))
+
+
+def test_session_start_has_team_rules_matcher():
+    """팀 규칙은 새 세션·/clear·압축 뒤(재개·갈래는 앞 대화에 이미 있다)와 subagent 시작에 싣는다."""
+    hooks = _load(HOOKS_JSON)["hooks"]
+    assert any(g.get("matcher") == "startup|clear|compact"
+               and any("team-rules.py" in h["command"] for h in g["hooks"])
+               for g in hooks["SessionStart"])
+    assert "SubagentStart" in hooks
+    assert any("team-rules.py" in h["command"] for g in hooks["SubagentStart"] for h in g["hooks"])
 
 
 def _console_env(tree, **extra):

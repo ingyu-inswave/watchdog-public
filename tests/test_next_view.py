@@ -85,17 +85,18 @@ def test_rows_have_no_filled_buttons():
     rows = {"ask": [_d(_ask(1)), _d(_ask(2, "reply"))], "fail": [_d(_fail(3))], "stall": [_d(_stall(4))],
             "acct": [_d({"kind": "acct", "iid": None, "name": "claude_fin_02", "href": "/infra/claude"})],
             "rep": [_d(_rep(5))]}
-    h = _rows_html(rows, token="T", ttyd_base="https://tty.example")
+    h = _rows_html(rows, token="T")
     classes = re.findall(r'class="(btn[^"]*)"', h)
     assert classes and all("ghost" in c for c in classes), classes
 
 
 def test_ask_rows_answer_and_reply():
-    h = _rows_html({"ask": [_d(_ask(1318)), _d(_ask(1261, "reply", q="어느 쪽?"))]}, token="T",
-                   ttyd_base="https://tty.example")
+    h = _rows_html({"ask": [_d(_ask(1318)), _d(_ask(1261, "reply", q="어느 쪽?"))]}, token="T")
     assert 'href="/issues/1318#idec"' in h and "call_split" in h and "「4회차 감사 표의 제안 75건 등록 여부」" in h
-    assert "세션 물음</span> · 16분째 · 터미널에서 답한다" in h and "terminal" in h and 'target="_blank"' in h
-    assert "결정 1건</span> · 16분째<" in h                              # 결정 행에는 「터미널에서 답한다」가 없다
+    # 세션 물음 행은 웹 터미널 「답하기」가 아니라 세션을 보는 화면 「열기」다(이슈 #2395)
+    assert "세션 물음</span> · 16분째<" in h and "terminal" not in h and 'target="_blank"' not in h
+    assert 'href="/issues/1261"' in h and "열기" in h
+    assert "결정 1건</span> · 16분째<" in h
 
 
 def test_fail_row_retry_confirm_log_and_dismiss_in_menu(monkeypatch):
@@ -110,8 +111,8 @@ def test_fail_row_retry_confirm_log_and_dismiss_in_menu(monkeypatch):
     assert "그 밖에 안 본 리포트" in h and "머지 게이트 실패</span> · " in h
 
 
-def test_reply_without_terminal_address_falls_back_to_open():
-    h = _rows_html({"ask": [_d(_ask(1261, "reply"))]}, token="T", ttyd_base="")
+def test_reply_row_opens_the_session_screen():
+    h = _rows_html({"ask": [_d(_ask(1261, "reply"))]}, token="T")
     assert "터미널에서 답한다" not in h and "열기" in h
 
 
@@ -145,7 +146,7 @@ def _row_of(h):
 
 
 def _marks(d, **kw):
-    tag, row = _row_of(nv.row_html(d, token="T", ttyd_base="https://tty.example", **kw))
+    tag, row = _row_of(nv.row_html(d, token="T", **kw))
     left = re.search(r'data-swipe-l="([^"]*)"', tag)
     right = re.search(r'data-swipe-r="([^"]*)"', tag)
     return (left.group(1) if left else None, right.group(1) if right else None), row

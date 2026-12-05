@@ -358,8 +358,13 @@ def _hold(conn, line, ids, error, body=None):
         return
     if isinstance(body, dict) and body.get(key) is not None:
         ctx = _ctx(conn)
-        with teamschema.applying(conn, "held"):
-            _apply_one(conn, entity, iid, body, ctx)
+        try:
+            with teamschema.applying(conn, "held"):
+                teamsync.refuse_if_left(conn)
+                _apply_one(conn, entity, iid, body, ctx)
+        except teamsync.Left:
+            _warn(f"#{iid} 팀을 떠났다 — 거절 응답의 서버 값을 넣지 않는다")
+            return
         teamapply.run_after(conn, ctx)
     elif not _refetch_issue(conn, iid):
         _warn(f"#{iid} 막힌 줄의 서버 값을 다시 받지 못했다 — /team 의 「버리고 서버 것으로 맞추기」로 맞춘다")
@@ -385,29 +390,40 @@ def _apply_one(conn, entity, iid, body, ctx):
 
 def apply_issue_snapshot(conn, snap):
     """`GET /issues/<id>` 의 응답 하나를 넣는다(그 이슈를 서버 것으로 덮는다) — 아직 안 간 내 쓰기는 넣기가 건너뛴다.
-    커밋한다(`applying` 한 번)."""
+    커밋한다(`applying` 한 번). 넣었으면 참, 그새 팀을 떠났으면 넣지 않고 거짓(`teamsync.refuse_if_left`)."""
     ctx = _ctx(conn)
     iid = int(snap["issue"]["id"])
-    with teamschema.applying(conn, "refetch"):
-        teamapply.apply_issue_row(conn, snap["issue"], ctx=ctx)
-        for r in snap.get("logs") or ():
-            teamapply.apply_log_row(conn, r, ctx)
-        for r in snap.get("decisions") or ():
-            teamapply.apply_decision_row(conn, r, ctx)
-        for r in snap.get("reports") or ():
-            teamapply.apply_report_meta(conn, r, ctx)
-        for r in snap.get("files") or ():
-            _apply_file(conn, r, ctx)
-        for r in snap.get("todos") or ():
-            if not _live(conn, "todo", r["id"]):
-                teamapply.apply_todo_row(conn, r, ctx)
-        for r in snap.get("commits") or ():
-            teamapply.apply_commit_row(conn, r, ctx)
-        if "projects" in snap and not _live(conn, "issue_projects", iid):
-            teamapply.apply_issue_projects(conn, iid, snap["projects"])
-        if "deps" in snap and not _live(conn, "issue_deps", iid):
-            teamapply.apply_issue_deps(conn, iid, snap["deps"], ctx.ranges)
+    try:
+        with teamschema.applying(conn, "refetch"):
+            teamsync.refuse_if_left(conn)
+            _apply_snapshot(conn, iid, snap, ctx)
+    except teamsync.Left:
+        _warn(f"#{iid} 팀을 떠났다 — 다시 받은 서버 값을 넣지 않는다")
+        return False
     teamapply.run_after(conn, ctx)
+    return True
+
+
+def _apply_snapshot(conn, iid, snap, ctx):
+    """`apply_issue_snapshot` 의 몸통 — `applying` 안."""
+    teamapply.apply_issue_row(conn, snap["issue"], ctx=ctx)
+    for r in snap.get("logs") or ():
+        teamapply.apply_log_row(conn, r, ctx)
+    for r in snap.get("decisions") or ():
+        teamapply.apply_decision_row(conn, r, ctx)
+    for r in snap.get("reports") or ():
+        teamapply.apply_report_meta(conn, r, ctx)
+    for r in snap.get("files") or ():
+        _apply_file(conn, r, ctx)
+    for r in snap.get("todos") or ():
+        if not _live(conn, "todo", r["id"]):
+            teamapply.apply_todo_row(conn, r, ctx)
+    for r in snap.get("commits") or ():
+        teamapply.apply_commit_row(conn, r, ctx)
+    if "projects" in snap and not _live(conn, "issue_projects", iid):
+        teamapply.apply_issue_projects(conn, iid, snap["projects"])
+    if "deps" in snap and not _live(conn, "issue_deps", iid):
+        teamapply.apply_issue_deps(conn, iid, snap["deps"], ctx.ranges)
 
 
 def _refetch_issue(conn, iid):
@@ -415,8 +431,7 @@ def _refetch_issue(conn, iid):
     if code != 200 or not isinstance(body, dict) or not isinstance(body.get("issue"), dict):
         _warn(f"#{iid} 다시 받기 실패", f"{code}")
         return False
-    apply_issue_snapshot(conn, body)
-    return True
+    return apply_issue_snapshot(conn, body)
 
 
 # ── 보내기 한 줄 ──────────────────────────────────────────────────────
@@ -487,24 +502,30 @@ def _apply_ok(conn, line, ids, body, ctx, now_s):
 
 def _on_closed(conn, line, ids, server_row, now_s):
     """409 `already_answered`·`not_open` — 서버 행으로 덮는다. 내 답이 서버 것과 다르면 알리고 그 이슈에 로그를 남긴다
-    (로그는 표지 밖에서 써 서버로 간다, 작성자 판단 8)."""
+    (로그는 표지 밖에서 써 서버로 간다, 작성자 판단 8). 넣었으면 참, 그새 팀을 떠났으면 아무것도 바꾸지 않고 거짓."""
     mine = tracker.get_decision(conn, line["row_id"])
     ctx = _ctx(conn)
-    with teamschema.applying(conn, "closed"):
-        _mark_done(conn, ids, now_s)
-        teamapply.apply_decision_row(conn, server_row, ctx)
+    try:
+        with teamschema.applying(conn, "closed"):
+            teamsync.refuse_if_left(conn)
+            _mark_done(conn, ids, now_s)
+            teamapply.apply_decision_row(conn, server_row, ctx)
+    except teamsync.Left:
+        _warn(f"#{line['issue_id']} 팀을 떠났다 — 409 응답의 서버 결정을 넣지 않는다")
+        return False
     teamapply.run_after(conn, ctx)
     if line["entity"] != "decision_answer" or mine is None:
-        return
+        return True
     same = (server_row.get("state") == "answered" and (server_row.get("answer") or "") == (mine["answer"] or "")
             and server_row.get("answer_opt") == mine["answer_opt"])
     if same:
-        return
+        return True
     iid = line["issue_id"]
     _notify("내 답이 늦어 서버가 먼저 온 답을 택했다", f"#{iid}.{server_row.get('seq')} {server_row.get('title') or ''}",
             iid)
     tracker.add_log(conn, iid, f"답 경합: {teamsync.login(conn)} 의 답 {mine['answer']} 은 늦어 버려졌다",
                     src=("sync", ""))
+    return True
 
 
 def send_row(conn, row, *, now=None):
@@ -536,7 +557,11 @@ def send_row(conn, row, *, now=None):
         ctx = _ctx(conn)
         try:
             with teamschema.applying(conn, "push"):
+                teamsync.refuse_if_left(conn)       # 요청이 날아가는 사이 떠났으면 지운 팀 행을 되살리지 않는다
                 post = _apply_ok(conn, line, ids, body, ctx, now_s)
+        except teamsync.Left:
+            _warn(f"#{line['issue_id']} 팀을 떠났다 — 보내기 응답을 넣지 않는다")
+            return "stop"
         except (KeyError, TypeError, ValueError) as e:
             _hold(conn, line, ids, f"{code} bad_response 응답 꼴이 틀렸다({e!r})")
             return "held"
@@ -555,8 +580,7 @@ def send_row(conn, row, *, now=None):
     err = body if isinstance(body, dict) else {}
     if (code == 409 and err.get("error") in ("already_answered", "not_open")
             and entity in ("decision_answer", "decision_state") and isinstance(err.get("decision"), dict)):
-        _on_closed(conn, line, ids, err["decision"], now_s)
-        return "done"
+        return "done" if _on_closed(conn, line, ids, err["decision"], now_s) else "stop"
     _hold(conn, line, ids, f"{code} {err.get('error', '')} {err.get('message', '')}".strip(), err)
     return "held"
 
@@ -590,14 +614,16 @@ def _held_keys(conn, iid):
 
 
 def _decision_log_waiting(conn, row, now):
-    """F3 — `[결정 필요]` 로그 줄을 붙드나. 그 로그를 가리키는 결정이 있으면(그 결정의 요청이 로그를 접어 간다) 참,
-    없으면 줄의 `at` 이 `HOLD_LOG_SEC` 초 안일 때 참."""
+    """F3 — `[결정 필요]` 로그 줄을 붙드나. 그 로그를 가리키는 결정의 `decision` 줄이 아직 살아 있으면(`pending`·
+    `sending` — 그 결정의 요청이 로그를 접어 간다) 참, 아니면 줄의 `at` 이 `HOLD_LOG_SEC` 초 안일 때 참. 결정이 있기만
+    하면 붙들던 때는 결정 줄이 막혔다가 `dropped` 로 접히면 로그 줄이 영영 남아 「보낼 것」이 0 이 안 됐다(판 5 결함 4)."""
     if row["entity"] != "log":
         return False
     log = conn.execute("SELECT text FROM issue_log WHERE id=?", (row["row_id"],)).fetchone()
     if log is None or not (log["text"] or "").startswith(tracker.DECISION_PREFIX):
         return False
-    if conn.execute("SELECT 1 FROM issue_decision WHERE log_id=?", (row["row_id"],)).fetchone():
+    if conn.execute("SELECT 1 FROM issue_decision d JOIN sync_outbox o ON o.entity='decision' AND o.row_id=d.id"
+                    " WHERE d.log_id=? AND o.state IN ('pending','sending')", (row["row_id"],)).fetchone():
         return True
     return teamsync.plus(row["at"], HOLD_LOG_SEC) > teamsync.now_str(now)
 

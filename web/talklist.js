@@ -1,7 +1,7 @@
 /* 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount(root)`. 뿌리 안의 거르기 칸(`input[data-tl-q]`)은 치는 대로(250ms 늦춰,
    Enter 없음 — 판단 39) `root.dataset.src?q=` 로 목록 조각을 받아 목록 칸(`[data-tl-list]`)을 갈고, 「더 보기」
    (`button[data-tl-more]`)는 `&p=N` 을 받아 그 단추 자리에 줄을 붙인다. 폰(`(pointer:coarse)`)에서 행을 길게 누르면
-   (500ms · 8px 움직이면 취소 · 진동 10ms — 판단 38) 시트(`window.esqSheet`)가 대화 면·정보 면·터미널를 연다.
+   (500ms · 8px 움직이면 취소 · 진동 10ms — 판단 38) 시트(`window.esqSheet`)가 대화 면·정보 면을 연다(웹 터미널 줄은 이슈 #2395 에서 걷었다).
    목록과 줄은 서버가 그린다 — 여기서는 갈아 끼우기만 한다. 페이지 로드 때 `#tl` 에 저절로 붙는다. */
 (function(){
   if (window.WDTalk) return;
@@ -84,8 +84,8 @@
     /* ── 폰: 행 길게 누르기 → 시트 ── */
     function coarse(){ return !!(window.matchMedia && matchMedia('(pointer:coarse)').matches); }
 
-    function item(href, icon, name, blank){
-      return '<a class="sd-b sd-line" href="' + tlEsc(href) + '"' + (blank ? ' target="_blank" rel="noopener"' : '') + '>' +
+    function item(href, icon, name){
+      return '<a class="sd-b sd-line" href="' + tlEsc(href) + '">' +
              '<span class="msr" aria-hidden="true">' + icon + '</span><span>' + tlEsc(name) + '</span></a>';
     }
 
@@ -97,7 +97,6 @@
         '<div class="sd-body"><div class="sd-acts sd-lines">' +
         item(row.getAttribute('href'), 'forum', '대화 면') +
         (row.dataset.tlInfo ? item(row.dataset.tlInfo, 'article', '정보 면') : '') +
-        (row.dataset.tlTerm ? item(row.dataset.tlTerm, 'terminal', '터미널', true) : '') +
         '</div></div>';
       return esqSheet.open(html, {hold: pid, label: '대화 고르기'});
     }

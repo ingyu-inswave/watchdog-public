@@ -375,6 +375,39 @@ def test_decision_log_sent_plain_after_10s(conn, monkeypatch):
     assert _paths(api) == [("POST", f"/issues/{TEAM}/logs")]
 
 
+def test_decision_log_not_held_after_decision_line_dropped(conn, monkeypatch, notes):
+    """결함 4(판 5) — 결정 줄이 막혔다가 「버리고 서버 것으로 맞추기」로 `dropped` 가 되면 로컬 임시 결정은 남아도
+    `[결정 필요]` 로그 줄은 붙들리지 않고 혼자 간다. 붙들리면 보낼 것이 0 이 안 돼 `leave --purge` 가 막힌다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    text = f"{tracker.DECISION_PREFIX} 무엇을 고를까"
+    lid = tracker.add_log(conn, TEAM, text)
+    at = datetime.datetime.strptime(_outbox(conn)[0]["at"], TS)
+    _temp_decision(conn, log_id=lid)
+    api.on("POST", f"/issues/{TEAM}/decisions", 422, {"error": "rejected", "message": "싫다"})
+    assert teampush.push_once(conn, now=at + datetime.timedelta(seconds=1)) == 0
+    dec = _outbox(conn, entity="decision")[0]
+    assert dec["state"] == "held"
+    api.on("GET", f"/issues/{TEAM}", 200, {"issue": _issue_data(), "logs": [], "decisions": [], "reports": [],
+                                           "files": [], "todos": [], "commits": [], "projects": [], "deps": [],
+                                           "seq": 3})
+    assert teampush.drop_and_refetch(conn, dec["id"]) is True
+    assert conn.execute("SELECT 1 FROM issue_decision WHERE log_id=?", (lid,)).fetchone()   # 임시 결정은 남는다
+    api.on("POST", f"/issues/{TEAM}/logs", 201, {"log": _log_data(501, text)})
+    assert teampush.push_once(conn, now=at + datetime.timedelta(seconds=11)) == 1
+    assert _paths(api)[-1] == ("POST", f"/issues/{TEAM}/logs")
+    assert not _outbox(conn, state="pending") and not _outbox(conn, state="sending")
+
+
+def test_decision_log_still_held_while_decision_line_live(conn, monkeypatch):
+    """결함 4 반대쪽 — 결정 줄이 아직 살아 있으면(`pending`) 10초가 지나도 로그 줄은 붙든다(결정이 접어 간다)."""
+    team_fixture.FakeApi(monkeypatch)
+    lid = tracker.add_log(conn, TEAM, f"{tracker.DECISION_PREFIX} 무엇을 고를까")
+    at = datetime.datetime.strptime(_outbox(conn)[0]["at"], TS)
+    _temp_decision(conn, log_id=lid)
+    log_line = _outbox(conn, entity="log")[0]
+    assert teampush._decision_log_waiting(conn, log_line, at + datetime.timedelta(seconds=60)) is True
+
+
 # ── 답 경합(409) ──────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -914,3 +947,54 @@ def test_create_body_drops_machine_detail(conn):
     raw = teamsync.create_body(conn, {"title": "t"}, [], ("direct", "tracker 직접 호출 /a/b.py:1 · cwd /a"),
                                op_id="o")
     assert json.loads(raw)["src"] == {"kind": "direct", "detail": ""}
+
+
+# ── 떠나기와 겹친 응답(판 5 리뷰) — 요청이 날아가는 사이 `leave --purge` 가 끝나면 응답이 지운 팀 행을 되살리지 않는다 ──
+
+def test_push_response_after_leave_does_not_resurrect_rows(conn, monkeypatch):
+    tracker.add_log(conn, TEAM, "보낼 로그")
+    (line,) = _outbox(conn)
+    calls = team_fixture.leave_during(monkeypatch, "POST", f"/issues/{TEAM}/logs", 201,
+                                      {"log": _log_data(501, "보낼 로그")})
+    assert teampush.send_row(conn, line) == "stop"
+    assert calls == [("POST", f"/issues/{TEAM}/logs")]
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+    assert conn.execute("SELECT COUNT(*) FROM sync_applying").fetchone()[0] == 0
+
+
+def test_held_body_after_leave_does_not_resurrect_rows(conn, monkeypatch, notes):
+    """거절 응답에 실린 서버 행(`_hold` 의 보호 넣기)도 떠난 뒤엔 넣지 않는다."""
+    _x(conn, "UPDATE issue SET title='내 제목' WHERE id=?", TEAM)
+    (line,) = _outbox(conn)
+    team_fixture.leave_during(monkeypatch, "POST", f"/issues/{TEAM}", 409,
+                              {"error": "conflict", "message": "x", "issue": _issue_data(title="서버 제목")})
+    teampush.send_row(conn, line)
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+
+
+def test_refetch_after_leave_does_not_resurrect_rows(conn, monkeypatch):
+    """「버리고 서버 것으로」의 다시 받기(`apply_issue_snapshot`)도 떠난 뒤엔 넣지 않고 거짓이다."""
+    tracker.add_log(conn, TEAM, "막힌 줄")
+    (line,) = _outbox(conn)
+    _x(conn, "UPDATE sync_outbox SET state='held' WHERE id=?", line["id"])
+    team_fixture.leave_during(monkeypatch, "GET", f"/issues/{TEAM}", 200,
+                              {"issue": _issue_data(title="서버 제목"), "logs": [_log_data(501, "서버")],
+                               "decisions": [], "reports": [], "files": [], "todos": [], "commits": [],
+                               "projects": [], "deps": [], "seq": 3})
+    assert teampush.drop_and_refetch(conn, line["id"]) is False
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+
+
+def test_closed_409_after_leave_does_not_resurrect_rows(bob, monkeypatch, notes):
+    """409 `already_answered` 의 서버 결정(`_on_closed`)도 떠난 뒤엔 넣지 않고, 답 경합 로그·알림도 없다."""
+    _server(bob, teamapply.apply_decision_row, _decision_data(302, seq=2))
+    _x(bob, "UPDATE issue_decision SET state='answered', answer='가', answer_opt=0, answered_at=?,"
+            " answered_by='user' WHERE id=302", _at())
+    (line,) = _outbox(bob, entity="decision_answer")
+    won = _decision_data(302, seq=2, state="answered", answer="나", answer_opt=1, answered_by="user",
+                         answered_login="carol", answered_at=_at(1))
+    team_fixture.leave_during(monkeypatch, "POST", f"/issues/{TEAM}/decisions/2/answer", 409,
+                              {"error": "already_answered", "message": "먼저", "decision": won})
+    assert teampush.send_row(bob, line) == "stop"
+    assert team_fixture.team_rows(bob) == team_fixture.NO_TEAM_ROWS
+    assert notes == []

@@ -1104,7 +1104,7 @@ def no_sessions(monkeypatch):
 
 
 def write_job_state(bg, state):
-    """잡 폴더(`claude_run.JOBS_DIR/<bg>/state.json`)를 쓴다 — 오늘 화면 두 카드의 묶음이 agents `state`
+    """잡 폴더(`claude_run.JOBS_DIR/<bg>/state.json`)를 쓴다 — 세션 묶음이 agents `state`
     가 아니라 잡 `tempo`·대화 기록으로 갈린 뒤(이슈 #1024 spec 5.3), 「입력 기다림」 근거를 세우는 시험용.
     JOBS_DIR 은 conftest 가 임시 폴더로 돌린다."""
     import json

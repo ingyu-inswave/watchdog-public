@@ -56,6 +56,9 @@ def _todo(st):
     elif state == "left":
         out.append(ui.alert("이 콘솔은 팀을 떠났다",
                             "팀 사본은 읽기 전용이다 — 다시 합류하려면 watchdog team join"))
+    if st.get("pull_stuck"):
+        out.append(ui.alert(f"받기가 멈췄다 — 커서 {st['pull_fail']} 다음 서버 변경을 넣지 못한다",
+                            "「지금 맞추기」로 다시 받아 보고, 계속되면 콘솔 로그의 [teampull] 줄에서 넣기 실패 까닭을 본다"))
     if st["resync"]:
         out.append(ui.alert("서버 세대가 바뀌어 처음부터 다시 받는 중이다",
                             "보내기는 다 받을 때까지 쉰다 — 할 일은 없다",

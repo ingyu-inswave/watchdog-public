@@ -341,3 +341,20 @@ def test_field_forward_log_stays_when_the_thread_is_shared(tmp_path, monkeypatch
                                  "chats": [dict(r) for r in conn.execute(
                                      "SELECT * FROM issue_session_chat WHERE issue_id=?", (iid,))]})["drop_logs"]
     assert lid in _hist_logs(talkflow.build(conn, iid))
+
+
+def test_field_issue_after_send_draws_one_own_bubble_and_no_log(tmp_path, monkeypatch):
+    """이슈 #2395 리뷰 I1 — 기술지원 이슈에서 끝난 뒤 보내기로 보낸 글은 내 말풍선 하나다(「이슈 기록에 남긴 글」 머리 없음)
+    · 그 `[대화] … (mid, 끝난 뒤 보내기)` 로그는 기록 줄로 다시 서지 않는다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "현장", size="S", tags=fieldstart.FIELD_TAG)
+    s1, _ = tk.session(conn, iid, 0, n=1)
+    cid = tk.chat(conn, iid, 21, s1, "c0000000a", "끝나면 이것도")
+    conn.execute("UPDATE issue_session_chat SET state='after' WHERE id=?", (cid,))
+    conn.commit()
+    lid = tk.log(conn, iid, 21, "[대화] 세션 x ← 글 7자, 이미지 0장 (c0000000a, 끝난 뒤 보내기)", src="web")
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("답", ts=tk.z(10))])
+    f = talkflow.build(conn, iid)
+    mine = [it["line"].html for it in f["items"] if it["kind"] == "line" and it["line"].kind == "mine"]
+    assert len(mine) == 1 and "끝나면 이것도" in mine[0] and "이슈 기록에 남긴 글" not in mine[0]
+    assert lid not in _hist_logs(f)

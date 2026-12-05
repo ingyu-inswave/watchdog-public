@@ -26,6 +26,8 @@ STOP_HEAD = "[관제소 멈춤 "     # 문이 내는 stopReason 머리(`session-
 KILL_FAIL = "끄기 요청이 닿지 못했다 — 세션은 하던 대로 일한다"
 MARKER_FAIL = "멈춤 표식을 못 썼다 — 세션은 하던 대로 일한다"
 REG_FAIL = "세션 목록을 못 읽었다"
+# 관제소가 들고 있는 글 상태 — 받아 둔 글(`held`)과 끝난 뒤 보내기(`after`, 이슈 #2395). 끄면 둘 다 거둔다(`kill`)
+HELD_STATES = ("held", "after")
 
 
 def root():
@@ -178,8 +180,8 @@ def cancel(conn, iid, sid, *, rows):
 
 def kill(conn, iid, sid, bg, *, reg_row, rows, held, stop_session=None):
     """세션 끄기 → (코드, 응답). 행(kind kill, 지금 턴, detail `{"pid", "unread"}`)을 먼저 쓰고 `stop_session(bg)`.
-    `unread` 는 큐에 남은 표지 든 글 mid 와 관제소가 들고 있는(`held`) 글 mid. 실패면 행 `failed` + 출력, 502. 성공이면
-    들고 있던 글을 거두고(`withdrawn`, 끄면 거둠) 표식을 지운다(풀림 4).
+    `unread` 는 큐에 남은 표지 든 글 mid 와 관제소가 들고 있는(`HELD_STATES`) 글 mid. 실패면 행 `failed` + 출력, 502.
+    성공이면 들고 있던 글을 거두고(`withdrawn`, 끄면 거둠) 표식을 지운다(풀림 4).
 
     `stop_session` 이 None 이면 부를 때 `dispatch.stop_session` 을 찾는다 — 정의 때 묶으면 시험이 그 이름에 건 가짜를
     비켜 진짜 `claude stop` 이 돈다."""
@@ -189,7 +191,7 @@ def kill(conn, iid, sid, bg, *, reg_row, rows, held, stop_session=None):
         return 200, {"late": "gone"}
     stop_session = stop_session or dispatch.stop_session
     unread = [q["mid"] for q in transcript.unread_queue(rows or []) if q["mid"]]
-    hold = [c for c in (held or []) if c.get("state") == "held"]
+    hold = [c for c in (held or []) if c.get("state") in HELD_STATES]
     unread += [c["mid"] for c in hold if c["mid"] not in unread]
     d = {"pid": reg_row.get("pid"), "unread": unread}
     rid = tracker.add_session_ctl(conn, iid, sid, "kill", _turn_now(rows), json.dumps(d, ensure_ascii=False))
@@ -201,7 +203,7 @@ def kill(conn, iid, sid, bg, *, reg_row, rows, held, stop_session=None):
         tracker.set_session_ctl(conn, rid, "failed", detail=json.dumps({**d, "out": out}, ensure_ascii=False))
         return 502, {"error": KILL_FAIL, "out": out}
     for c in hold:
-        tracker.set_session_chat_state(conn, c["id"], "withdrawn", only_from="held")
+        tracker.set_session_chat_state(conn, c["id"], "withdrawn", only_from=c["state"])
     drop_marker(sid)
     return 200, {"ok": True, "id": rid}
 

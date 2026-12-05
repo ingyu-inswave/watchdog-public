@@ -28,7 +28,7 @@ def _page(monkeypatch, tmp_path):
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
     conn = tracker.connect()
     iid = tracker.create(conn, "테마 시험", size="S")
-    code, html = talkview.render_page("tok", iid, agents={}, registry=None, ttyd="")
+    code, html = talkview.render_page("tok", iid, agents={}, registry=None)
     assert code == 200
     return html
 

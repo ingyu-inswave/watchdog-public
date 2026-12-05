@@ -10,7 +10,7 @@ import tracker
 
 
 def _detail(iid):
-    _code, html = issues.render_issue_detail("T", iid, agents={}, ttyd_base="")
+    _code, html = issues.render_issue_detail("T", iid, agents={})
     return html
 
 

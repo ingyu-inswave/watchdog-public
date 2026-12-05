@@ -96,13 +96,11 @@ def test_body_fragment_invalidates_mail_caches(monkeypatch):
     Important 3). 실패(fetch 예외) 시엔 읽음 처리도 없었으니 캐시를 남긴다."""
     import cache
     cache.save(assist.MAIL_RECENT_FRAG, [{"m": 1}])
-    cache.save(assist.MAIL_UNREAD_FRAG, [{"m": 1}])
     monkeypatch.setattr(assist, "fetch_mail_read", lambda uid: {
         "frm": "a", "to": "", "date": "d", "subject": "s", "msgid": "",
         "body": "b"})
     assist.render_mail_body_fragment("TOK", "1")
     assert cache.load(assist.MAIL_RECENT_FRAG) is None
-    assert cache.load(assist.MAIL_UNREAD_FRAG) is None
 
     cache.save(assist.MAIL_RECENT_FRAG, [{"m": 2}])
     monkeypatch.setattr(assist, "fetch_mail_read",

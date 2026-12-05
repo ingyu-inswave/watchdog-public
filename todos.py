@@ -653,7 +653,7 @@ def _iss_title(h):
     return (h.get("title") or "") + (" (닫힘)" if h.get("closed") else "")
 
 
-def _ask_row(d, token, ttyd_base, at):
+def _ask_row(d, token, at):
     """답 기다림 — 앞머리는 물은 말 「…」, 없으면 상태 낱말(판단 25). 주 동작은 「지금」 카드와 같은 [답하기]·[열기]."""
     import flow
     import next_view
@@ -661,7 +661,7 @@ def _ask_row(d, token, ttyd_base, at):
     h, iid = d["hit"], d.get("iid")
     q = (h.get("q") or "").strip()
     bg8 = h.get("bg8") or ""
-    main, sec = next_view._main_action(d, token=token, ttyd_base=ttyd_base, back=flow.TODOS_BACK)
+    main, sec = next_view._main_action(d, token=token, back=flow.TODOS_BACK)
     menu = next_view._menu(next_view._open_item(iid)) if iid is not None else ""
     wait_min = h.get("wait_min")
     wait = todos_model.wait_text(wait_min)
@@ -677,13 +677,13 @@ def _ask_row(d, token, ttyd_base, at):
                    detail_html=detail, title=_iss_title(h), iss_html=iss)
 
 
-def _fail_row(d, token, ttyd_base, at):
+def _fail_row(d, token, at):
     """머지 실패 — 「머지 게이트 실패」 + 실패 글 첫 줄. [재시도]·[로그]·⋯ 내리기는 지금 카드와 같은 폼(돌아올 곳만 /todos)."""
     import flow
     import next_view
     import now_view
     h, iid = d["hit"], d.get("iid")
-    main, sec = next_view._main_action(d, token=token, ttyd_base=ttyd_base, back=flow.TODOS_BACK)
+    main, sec = next_view._main_action(d, token=token, back=flow.TODOS_BACK)
     items = now_view._form(f'/merge/{h["rid"]}/dismiss', token, (("back", flow.TODOS_BACK),),
                            "내리기", ui.icon("delete_outline"), cls="mi")
     if iid is not None:
@@ -738,22 +738,22 @@ def _stall_row(d, token):
                    title=_iss_title(h))
 
 
-def _acct_row(d, token, ttyd_base):
+def _acct_row(d, token):
     import flow
     import next_view
     h = d["hit"]
-    main, _sec = next_view._main_action(d, token=token, ttyd_base=ttyd_base, back=flow.TODOS_BACK)
+    main, _sec = next_view._main_action(d, token=token, back=flow.TODOS_BACK)
     return hub_row(kind="acct", key=f'acct-{h.get("name") or ""}', lead="재로그인 필요",
                    text_html=ui.esc(h.get("name") or ""), iid=None, wait="", wait_title="", main_html=main,
                    detail_html="<p>다시 로그인하는 명령은 계정 화면에 있다</p>")
 
 
-def _rep_row(d, token, ttyd_base, at):
+def _rep_row(d, token, at):
     """안 본 리포트 — 리포트 제목 + 판정, [봤음](밀기 `seen`) [리포트 열기](판단 11)."""
     import flow
     import next_view
     h, iid = d["hit"], d.get("iid")
-    main, sec = next_view._main_action(d, token=token, ttyd_base=ttyd_base, back=flow.TODOS_BACK)
+    main, sec = next_view._main_action(d, token=token, back=flow.TODOS_BACK)
     wait, wait_title = _wait(h.get("at"), at, "리포트가 올라온 때")
     detail = (f'<dl><dt>판정</dt><dd>{ui.esc(h.get("verdict") or "—")}</dd>' + _also_dd(d)
               + f'<dt>이슈</dt><dd>{_issue_dd(iid, h.get("title"), h.get("closed"))}</dd></dl>')
@@ -801,7 +801,7 @@ def _kind_section(k, c, inner_rows, *, n_text=None, foot="", lead_rows=""):
     return _section(k, n if n_text is None else n_text, _DESC[k], lead_rows + inner_rows, elsewhere + foot)
 
 
-def _draw_top(m, token, ttyd_base, stale_err):
+def _draw_top(m, token, stale_err):
     c = m["card"]
     rows, at, sess = c["rows"], c.get("at"), c.get("sess") or "ok"
     out = _frag_stale_band(at, stale_err) if stale_err is not None else ""
@@ -812,14 +812,14 @@ def _draw_top(m, token, ttyd_base, stale_err):
         line = f'<div class="td-wait" data-giveup="{ui.esc(_GIVEUP)}">{_SPIN}{ui.esc(say)}</div>'
         out += _section("ask", "세는 중", _DESC["ask"], "", line)
     else:
-        out += _kind_section("ask", c, "".join(_ask_row(d, token, ttyd_base, at) for d in rows["ask"]),
+        out += _kind_section("ask", c, "".join(_ask_row(d, token, at) for d in rows["ask"]),
                              foot=_deferred_foot(_deferred_left(m)) if rows["ask"] else "")
     halted = m.get("halted") or []
     n_fail = _counted(c, "fail")
-    out += _kind_section("fail", c, "".join(_fail_row(d, token, ttyd_base, at) for d in rows["fail"]),
+    out += _kind_section("fail", c, "".join(_fail_row(d, token, at) for d in rows["fail"]),
                          n_text=f"{n_fail} · 정지" if halted else None, lead_rows=_halt_row(halted) if halted else "")
     out += _kind_section("stall", c, "".join(_stall_row(d, token) for d in rows["stall"]))
-    out += _kind_section("acct", c, "".join(_acct_row(d, token, ttyd_base) for d in rows["acct"]))
+    out += _kind_section("acct", c, "".join(_acct_row(d, token) for d in rows["acct"]))
     return out
 
 
@@ -830,7 +830,7 @@ def _deferred_left(m):
     return todos_model.deferred_outside(m["deferred"], asked)
 
 
-def _draw(part, m, token, ttyd_base, stale_err=None):
+def _draw(part, m, token, stale_err=None):
     c = m["card"]
     src = _frag_src(part)
     attrs = f' data-part="{part}" data-src="{ui.esc(src)}"'
@@ -840,10 +840,10 @@ def _draw(part, m, token, ttyd_base, stale_err=None):
         attrs += f" data-dfr='{json.dumps([int(d['id']) for d in _deferred_left(m)])}'"
         if m.get("halted"):
             attrs += f' data-halt="{ui.esc(" · ".join(m["halted"]))}"'
-        body = _draw_top(m, token, ttyd_base, stale_err)
+        body = _draw_top(m, token, stale_err)
         again = stale_err is not None or (c.get("sess") or "ok") != "ok"
     else:
-        body = _kind_section("rep", c, "".join(_rep_row(d, token, ttyd_base, c.get("at")) for d in c["rows"]["rep"]))
+        body = _kind_section("rep", c, "".join(_rep_row(d, token, c.get("at")) for d in c["rows"]["rep"]))
         again = stale_err is not None
     if again:
         attrs += f' data-refetch="{ui.esc(src)}"'
@@ -878,7 +878,7 @@ def _material(kw, viewer, now):
         return m, None, None
 
 
-def render_fragment(token, *, part, ttyd_base="", now=None):
+def render_fragment(token, *, part, now=None):
     """`GET /todos/next?part=top|rep` — 위 자리(답 기다림·머지 실패(정지 행 먼저)·멈춤·계정, 뿌리에 `data-counts`)나
     아래 자리(안 본 리포트). 0건 묶음은 그리지 않는다. 세션 상태가 `ok` 가 아니면 「세는 중」과 `data-refetch`.
 
@@ -890,7 +890,7 @@ def render_fragment(token, *, part, ttyd_base="", now=None):
     kw = next_view.flow_viewer()
     m, err, exc = _material(kw, kw.get("viewer"), now)
     if m is not None:
-        return _draw(part, m, token, ttyd_base, stale_err=err)
+        return _draw(part, m, token, stale_err=err)
     import sqlite3
     why = "관제소 DB 가 잠깐 잠겼다" if isinstance(exc, sqlite3.OperationalError) else "다섯 갈래를 모으다 실패했다"
     title = "다섯 갈래를 읽지 못했다" if part == "top" else "안 본 리포트를 읽지 못했다"

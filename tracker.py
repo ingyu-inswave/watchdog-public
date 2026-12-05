@@ -154,7 +154,6 @@ STATUS_QUO_PREFIX = "현 상태 유지"
 STATUS_QUO_LABEL = f"{STATUS_QUO_PREFIX} — 아무것도 안 함"
 SIZES = ("S", "M", "L")
 SIZE_LABEL = {"S": "반나절", "M": "하루", "L": "이틀+"}
-LEAD_DAYS = {"S": 1, "M": 2, "L": 3}
 STALE_DAYS = 28
 
 # 처리 주체(이슈 #200). '' = 미정 · 'me' = 직접 · 'claude' = 위임 큐 대상.
@@ -1424,7 +1423,7 @@ def archive_visible(day=None):
     **`date('now')` 를 SQL 에 쓰지 않는다.** 오늘을 파이썬에서 받아 바인딩
     하는 것이 계약이다 — SQL 안에서 시계를 읽으면 가짜-오늘로 달력을 미는
     테스트가 이 절만 못 민다(같은 이유로 `idle_days_map` 도 `_now()` 를
-    쓴다). 호출자는 이미 가진 `day`(=triage/today_issues 의 인자)를 넘기고,
+    쓴다). 호출자는 이미 가진 `day` 를 넘기고,
     없으면 `today_str()` 이 기본값이다."""
     return (" AND (archived_until IS NULL OR archived_until<=?)",
             day or today_str())
@@ -1934,7 +1933,12 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
         # 서버 번호로 넣는다 — 표지 안이라 트리거가 보낼 칸에 줄을 쓰지 않는다(서버가 이미 안다)
         new_id = int(team_plan.row["id"])        # 표지 앞 — 번호가 깨진 응답이 표지를 남기지 않게
         _teamschema().mark_applying(conn, "create")
-        if conn.execute("SELECT 1 FROM issue WHERE id=?", (new_id,)).fetchone() is not None:
+        if ts.is_left(conn):
+            # 쓰기 잠금을 쥔 뒤 다시 본다 — 요청이 날아가는 사이 `leave --purge` 가 끝났으면 서버 번호로 넣지 않고
+            # 개인 이슈로 만든다(지운 팀 행을 되살리지 않는다, 떠난 콘솔의 새 이슈는 개인이다 — 판 5 리뷰)
+            conn.rollback()
+            created, team_plan, new_id = False, None, None
+        elif conn.execute("SELECT 1 FROM issue WHERE id=?", (new_id,)).fetchone() is not None:
             cols = None      # 받기가 그 서버 행을 먼저 넣었다 — 다시 넣지 않고 아래 넣기로 맞춘다
         else:
             cols, vals = "id," + cols, (new_id,) + vals
@@ -2380,7 +2384,7 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
         # SELECT↔UPDATE 사이에 남이 상태를 바꿔 감사 기록이 상태와 모순한다:
         # 세션이 `state=done` 으로 닫는 사이 사람이 상세 편집을 저장하면(그 폼은
         # 읽은 state 를 그대로 되돌려 쓴다) 최종 상태는 open 인데 피드엔 그것을
-        # 설명하는 reopen 없는 close 1행이 남고, 그 행이 하필 오늘 화면 "최근
+        # 설명하는 reopen 없는 close 1행이 남고, 그 행이 하필 (옛 오늘 화면) "최근
         # 끝남" 절에 열린 이슈로 뜬다. `updated` 한 컬럼을 먼저 써 두면 커밋
         # 전까지 남이 이 행을 못 바꾸므로 그 창이 닫힌다.
         #
@@ -2982,19 +2986,6 @@ def promote(conn, iid):
     return True
 
 
-def today_issues(conn, day=None):
-    """오늘 = due<=오늘 ∪ state='doing' ∪ today_on=오늘. done 은 제외."""
-    d = day or today_str()
-    # 보관분은 오늘 할 일이 아니다(이슈 #712) — 마감이 지났어도 사람이 그
-    # 날짜까지 안 보기로 정한 것이라, 여기 서면 보관이 아무 일도 안 한다.
-    arch, arch_day = archive_visible(d)
-    rows = conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done' AND ("
-        "(due IS NOT NULL AND due<=?) OR state='doing' OR today_on=?)"
-        + arch + _ORDER, (d, d, arch_day))
-    return [dict(r) for r in rows]
-
-
 def claude_queue(conn):
     """클로드 위임 큐(이슈 #200) — `state='open' AND owner='claude'`, doing·
     hold·done 은 제외한다. `owner_hint` 는 절대 참조하지 않는다 — 오제안이
@@ -3132,10 +3123,10 @@ def hint_count(conn):
 
 
 def claude_active_count(conn):
-    """오늘 화면 위임 카드용(이슈 #200 접면 리뷰 Critical) — `owner='claude'`
+    """위임 카드용(이슈 #200 접면 리뷰 Critical, 지금은 `delegate_model`) — `owner='claude'`
     이면서 `state IN ('doing','hold')` 인 이슈 개수. `claude_queue` 는 open 만
-    세므로, 세션이 잡아 진행(doing)하거나 보류(hold)로 넘긴 이슈는 오늘
-    화면 어디에도 안 뜨는 블랙홀이 생긴다 — 세션이 죽으면 완전히 실종된다.
+    세므로, 세션이 잡아 진행(doing)하거나 보류(hold)로 넘긴 이슈는
+    위임 카드 어디에도 안 뜨는 블랙홀이 생긴다 — 세션이 죽으면 완전히 실종된다.
     `owner_hint` 는 참조하지 않는다(claude_queue 와 같은 관례).
 
     **보관은 안 가린다**(이슈 #712) — doing·hold 만 세는데 보관한 열린 이슈는
@@ -3161,29 +3152,6 @@ def claude_active_rows(conn):
     return [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task"
         " WHERE owner='claude' AND state IN ('doing','hold')")]
-
-
-def backlog_count(conn, exclude_ids=()):
-    """`issue_task` 뷰(조각 제외) 중 `state='open'` 개수 — kind 는 안 가린다.
-    exclude_ids 는 카운트에서 뺀다 — 오늘 화면에 이미 뜬 항목(긴급·차단해제·
-    시작일 도달·오늘 몫)을 다시 세면 '나머지 대기' 숫자가 거짓말이 된다
-    (중복 카운트). owner='claude' 는 사람의 대기열이 아니라 위임 큐 몫이라
-    제외한다(이슈 #200).
-
-    이슈 #354 이전엔 `kind='normal'` 도 걸어 urgent·dated·unblock 이슈가
-    (그 kind 전용 4섹션에 안 잡혔다면) 이 카운트에서 조용히 빠졌다 —
-    지금은 `issue_task` 뷰 하나로 kind 는 안 가리고 조각만 가린다."""
-    ids = list(exclude_ids)
-    # 보관분은 '나머지 대기'가 아니다(이슈 #712) — 목록에선 가려 두고 숫자만
-    # 세면 그 카드가 가리키는 곳에 그만큼이 없다.
-    arch, arch_day = archive_visible()
-    sql = ("SELECT COUNT(*) FROM issue_task WHERE state='open'"
-           " AND owner<>'claude'" + arch)
-    args = [arch_day]
-    if ids:
-        sql += " AND id NOT IN (%s)" % ",".join("?" * len(ids))
-        args += ids
-    return conn.execute(sql, args).fetchone()[0]
 
 
 def reorder(conn, ids):
@@ -3322,7 +3290,7 @@ def set_sched(conn, iid, mode):
 
 def set_pinned(conn, iid, flag):
     """PIN 토글(이슈 #70 8항). 반영은 `/issues` 렌더 계층에서만 한다 —
-    `_ORDER` 에 넣지 않는 것이 계약이다: 그 정렬은 plan 예측 큐·오늘 화면이
+    `_ORDER` 에 넣지 않는 것이 계약이다: 그 정렬은 plan 예측 큐 같은 여러 화면이
     함께 쓰는데, PIN 이 rank("내가 옮긴 순서") 위로 끼어들면 일정 캐스케이드가
     화면마다 다른 순서를 말하게 된다. updated 는 안 건드린다(reorder 와 같은
     이유 — 핀만 꽂았는데 4주+ 정체 표식이 리셋되면 안 된다)."""
@@ -4231,6 +4199,22 @@ MERGE_OPEN_STATES = ("waiting", "approved", "running")
 # 사람이 취소할 수 있는 상태 — running 은 워커가 락을 쥔 채 이미 git 을
 # 만지고 있어 취소 대상이 아니다(취소해도 머지가 이미 벌어진다).
 MERGE_CANCELABLE_STATES = ("waiting", "approved")
+# 머지 워커가 성사를 이슈 로그에 남기는 머리 — 성공 갈래(`merge_worker.process`)와 늦은 확인 갈래(`_late_merged`).
+# 받기(`teamapply`)가 남의 PC 의 머지를 이 머리로 알아본다(이슈 #2294 판 5 결함 1) — 글을 바꾸면 둘이 함께 바뀐다.
+MERGED_LOG_HEAD = "[머지 완료]"
+MERGED_LATE_LOG_HEAD = "[머지 완료(늦은 확인)]"
+# 줄 꼴: `<머리> <브랜치> → <기준> [<방식>] (<sha>) — …` — sha 는 짧은 hex 이거나 못 읽은 `?` 다.
+_MERGED_LOG_RE = re.compile(
+    r"\A(?:" + re.escape(MERGED_LOG_HEAD) + "|" + re.escape(MERGED_LATE_LOG_HEAD) + r") (\S+) → \S+(?: .*?)?"
+    r" \(([0-9a-f]{4,40}|\?)\)(?: —|\Z)")
+
+
+def merged_log(text):
+    """머지 워커의 머지 완료 줄이면 (브랜치, sha), 아니면 None(이슈 #2294 판 5 결함 1)."""
+    m = _MERGED_LOG_RE.match(text or "")
+    return (m.group(1), m.group(2)) if m else None
+
+
 # 브랜치 이름 허용 형식 — 이 문자열은 git argv 로 들어간다(shell=False 지만
 # 옵션으로 읽힐 여지를 여기서 한 번 더 좁힌다: 선두 '-' 금지).
 _BRANCH_RE = re.compile(r"\A[A-Za-z0-9][\w./\-]*\Z")
@@ -5313,7 +5297,7 @@ def proposed_deps_map(conn, ids):
 
 # 분류 칩(이슈 #703 spec §4.1) — 목록 한 줄이 「누가 막고 있나」를 말한다.
 # `blocked` 라는 말은 안 쓴다: claude_run.blocked_transitions 와
-# recent.blocked_session_rows 가 이미 *세션* 상태로 쓰고 있어, 같은 낱말이
+# 세션 목록의 `blocked`(`sessionlist`)가 이미 *세션* 상태로 쓰고 있어, 같은 낱말이
 # 두 층에서 다른 것을 가리키면 로그를 읽는 사람이 매번 어느 쪽인지 되묻는다.
 CHIPS = ("ready", "wait", "mine", "untriaged")
 CHIP_LABEL = {"ready": "바로가능", "wait": "대기",
@@ -5705,23 +5689,6 @@ def size_sessions_mismatch(size, sessions):
     return (size == "S" and n >= 2) or (size == "M" and n >= 3)
 
 
-def lead_days(size):
-    return LEAD_DAYS.get(size or "M", LEAD_DAYS["M"])
-
-
-def start_date(due, size):
-    """due 파싱 실패는 '마감 없음'과 동일 취급 — tracker.db 는 콘솔·Claude 세션·
-    cron 3주체가 써서 폼 검증을 안 거친 문자열이 들어올 수 있고, 그 행 하나가
-    triage() 전체를 죽이면 안 된다(행 단위 격리)."""
-    if not due:
-        return None
-    try:
-        d = _dt.date.fromisoformat(due) - _dt.timedelta(days=lead_days(size))
-    except ValueError:
-        return None
-    return d.isoformat()
-
-
 def is_stale(row, day=None):
     """open 이고 updated 로부터 STALE_DAYS 초과 경과(정확히 STALE_DAYS 는 아직
     아니다 — 초과만 참, 경계 포함 안 함). 요건(`is_req`)은 사용자가 전달했다고 판단할 때까지 열려 있는 것이 정상이라
@@ -5737,41 +5704,6 @@ def is_stale(row, day=None):
     except ValueError:
         return False               # 손상된 updated 는 "정체 아님"으로 — 행 단위 격리
     return _dt.date.fromisoformat(d) > limit
-
-
-def triage(conn, day=None):
-    """urgent→unblock→dated→today 순서로 채우고, 앞 섹션이 담은 id 는 뒤 섹션에서
-    빠진다(중복 배제 — 긴급이자 오늘 마감이면 긴급에만). 전부 state<>'done'.
-    owner='claude' 는 사람 화면 몫이 아니라 위임 큐(claude_queue) 몫이라
-    제외한다(이슈 #200)."""
-    d = day or today_str()
-    # 오늘 화면 네 절 전부에서 보관분을 뺀다(이슈 #712) — 네 절이 한 조회를
-    # 나눠 쓰므로 절을 여기 한 번만 건다. 긴급(kind='urgent')이어도 뺀다:
-    # 보관은 그 긴급을 그 날짜까지 안 보겠다는 사람의 결정이다.
-    arch, arch_day = archive_visible(d)
-    rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done' AND owner<>'claude'"
-        + arch + _ORDER, (arch_day,))]
-    out = {"urgent": [], "unblock": [], "dated": [], "today": []}
-    seen = set()
-
-    def take(key, pred):
-        for r in rows:
-            if r["id"] not in seen and pred(r):
-                seen.add(r["id"]); out[key].append(r)
-
-    def is_dated(r):
-        if r["kind"] != "dated" or not r["due"]:
-            return False
-        sd = start_date(r["due"], r["size"])  # 손상된 due → None(행 단위 격리)
-        return sd is not None and sd <= d
-
-    take("urgent", lambda r: r["kind"] == "urgent")
-    take("unblock", lambda r: r["kind"] == "unblock")
-    take("dated", is_dated)
-    take("today", lambda r: (r["due"] and r["due"] <= d)
-         or r["state"] == "doing" or r["today_on"] == d)
-    return out
 
 
 def add_log(conn, iid, text, *, src=None, at=None, commit=True):

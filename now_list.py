@@ -10,7 +10,6 @@
 import decision_panel
 import flow
 import gatelog
-import issues
 import next_action as na
 import next_view
 import now_model
@@ -182,27 +181,21 @@ def _decision(d, token, dm, hidden, *, deferred=False):
                 extra_attrs=rowpanel.FULL + rowpanel.KEEP, hidden=hidden)
 
 
-def _ask(d, token, ttyd_base, m, hidden):
+def _ask(d, token, m, hidden):
     h = d["hit"]
     if d["action"]["kind"] == "answer":
         dm = (m.get("dec") or {}).get(h.get("dec_iid") or h.get("iid"))
         if dm:
             return _decision(d, token, dm, hidden)
     iid = h.get("iid")
-    term = issues.resume_href(ttyd_base, h.get("bg") or "")
     tail = [_k("warn", h.get("word") or "세션 물음")]
     age = na.age_text(h.get("wait_min"))
     if age:
         tail.append(f'<span class="num">{ui.esc(age)}</span>')
-    if term:
-        tail.append("터미널에서 답한다")
     talk = (now_view._talk_href({"iid": iid, "bg8": h.get("bg8") or ""}) if iid is not None
             else f'/sessions?s={h.get("bg8") or ""}')
-    talk_a = _a(talk, ui.icon("forum"), "대화 보기")
-    if term:
-        main, lines = _a(term, ui.icon("terminal"), "터미널에서 답하기", blank=True), talk_a
-    else:
-        main, lines = talk_a, ""
+    # 주 동작은 대화 보기다 — 웹 터미널 「터미널에서 답하기」는 걷었다(이슈 #2395)
+    main, lines = _a(talk, ui.icon("forum"), "대화 보기"), ""
     key = f"nw-ask-{iid}" if iid is not None else f'nw-ask-{h.get("bg8") or ""}'
     title = _title(iid, h.get("title") or "") if iid is not None else ui.esc(h.get("title") or h.get("bg8") or "")
     return _row("ask", key, iid, _ic("warn", ui.icon("contact_support")), title, " · ".join(tail),
@@ -245,7 +238,7 @@ def _rep(d, token, hidden):
                 hidden=hidden)
 
 
-def row_html(d, m, *, token, ttyd_base="", hidden=False):
+def row_html(d, m, *, token, hidden=False):
     k = d["kind"]
     if k == "warn":
         return _warn(d, hidden)
@@ -254,7 +247,7 @@ def row_html(d, m, *, token, ttyd_base="", hidden=False):
     if k == "stall":
         return _stall(d, token, m, hidden)
     if k == "ask":
-        return _ask(d, token, ttyd_base, m, hidden)
+        return _ask(d, token, m, hidden)
     if k == "appr":
         return _appr(d, token, hidden)
     if k == "acct":
@@ -279,7 +272,7 @@ def _fold(m, token):
 
 # ── 절 ─────────────────────────────────────────────────────────────────────
 
-def render(m, *, token, ttyd_base="", stale_err=None):
+def render(m, *, token, stale_err=None):
     """손댈 것 절 — 뿌리 `div.nw-todo`(`data-src` 는 이 조각 주소 `PATH`). 세션을 모으는 중이거나 읽기 실패 띠가 서면
     `data-refetch`(4·8·16·32초, `web/frag.js`)."""
     c = m["card"]
@@ -290,7 +283,7 @@ def render(m, *, token, ttyd_base="", stale_err=None):
     for k in na.LANES:
         lst = c["rows"].get(k) or []
         count += len(lst)
-        rows_html += "".join(row_html(d, m, token=token, ttyd_base=ttyd_base, hidden=i >= na.PER_KIND)
+        rows_html += "".join(row_html(d, m, token=token, hidden=i >= na.PER_KIND)
                              for i, d in enumerate(lst))
         if len(lst) > na.PER_KIND:
             rows_html += (f'<button type="button" class="nw-more" data-more="{k}" aria-expanded="false">'

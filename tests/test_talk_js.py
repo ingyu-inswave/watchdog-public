@@ -968,3 +968,173 @@ def test_hash_of_an_older_session_still_lands_on_its_seam():
       w.reply(w.lastLoad(), 200, """ + _seams_flow() + """); await flush();
       return p.body.scrollTop;""", _PANE + _IO)
     assert r == 200
+
+
+# ── 폰 메신저 꼴(이슈 #2395) — 부제 먹이기·보내기⇄멈춤·길게 누르기의 보내는 때 ─────────────────────────────────────
+
+_BAR = r"""
+/* 대역 요소 — 속성·class 를 쥔다(El 은 둘 다 반쪽이다) */
+function at(el, cls){
+  var a = {}, c = {}; (cls || '').split(' ').filter(Boolean).forEach(function(x){ c[x] = 1; });
+  el.getAttribute = function(k){ return k in a ? a[k] : null; };
+  el.setAttribute = function(k, v){ a[k] = String(v); if (k === 'class') { c = {}; String(v).split(' ').forEach(function(x){ if (x) c[x] = 1; }); } };
+  el.removeAttribute = function(k){ delete a[k]; };
+  el.hasAttribute = function(k){ return k in a; };
+  el.classList = {contains: function(x){ return !!c[x]; }, add: function(x){ c[x] = 1; }, remove: function(x){ delete c[x]; }};
+  return el;
+}
+/* 숨은 지금 줄 — 종류 `kind`, 이름 칸 글 `word`(색 `tone`), 턴 걸린 시간 `el`, [멈춤] 단추가 있나 `stop` */
+function nowLine(o, kind, word, tone, el, stop){
+  var n = at(new El('DIV')), k = at(new El('SPAN'), 'k ' + tone), sec = new El('SPAN');
+  n.setAttribute('data-kind', kind);
+  k.childNodes = [{nodeType: 1, classList: {contains: function(x){ return x === 'msr'; }}, childNodes: [{nodeType: 3, nodeValue: 'progress_activity'}]},
+                  {nodeType: 3, nodeValue: word}];
+  sec.querySelectorAll = function(){ return el ? [{textContent: '1.2초'}, {textContent: el}] : []; };
+  n.sel = {'.k': k, '.sec': sec};
+  if (stop) n.sel['[data-act=stop]'] = new El('BUTTON');
+  o.mid.sel = {'.now': n};
+  if (kind === 'busy') o.mid.sel['.now[data-kind=busy]'] = n;
+  return n;
+}
+function bar(o, opts){
+  o.subw = new El('SPAN'); o.dot = at(new El('I'), 'tk-dot idle');
+  o.root.sel['.tk-subw'] = o.subw; o.root.sel['.tk-dot'] = o.dot;
+  var sub = new El('DIV'), sl = new El('DIV');
+  sl.querySelectorAll = function(){ return (opts.sl || []).map(function(t){ return {textContent: t}; }); };
+  sub.sel = {'.sc-sl': sl}; o.root.sel['.sc-subslot'] = sub;
+  at(o.btn); o.btn.setAttribute('data-tip', '이 세션에 글과 파일을 보낸다'); o.btn.setAttribute('title', '이 세션에 글과 파일을 보낸다');
+  o.btn._html = '<span class="msr" aria-hidden="true">send</span> <span class="sc-lab">보내기</span>';
+  if (opts.lp) { o.lp = new El('DIV'); o.lp.hidden = true; o.form.sel['.tk-lp'] = o.lp; }
+}
+var PHONE = {matchMedia: function(){ return {matches: true, addEventListener: function(){}}; }};
+"""
+
+
+def _bar_run(scenario):
+    return _run(scenario, extra=_BAR)
+
+
+def test_bar_pure_helpers_build_the_subtitle_and_judge_stop_mode():
+    r = _bar_run("""var w = bootTalk(SRC), b = w.win.scBar;
+      return {busy: b.subtitle('작업 중', '7분 13초', '2393', '컨텍스트 9%'), idle: b.subtitle('쉬는 중', '', '2393', ''),
+              none: b.subtitle('', '', '2393', ''),
+              stop: [b.stopMode(true, true, false, 0, false), b.stopMode(true, true, true, 0, false), b.stopMode(true, true, false, 1, false),
+                     b.stopMode(true, false, false, 0, false), b.stopMode(false, true, false, 0, false), b.stopMode(true, true, false, 0, true)]};""")
+    assert r["busy"] == "작업 중 · 7분 13초 · #2393 · 컨텍스트 9%"
+    assert r["idle"] == "쉬는 중 · #2393" and r["none"] == "#2393"
+    assert r["stop"] == [True, False, False, False, False, False]
+
+
+def test_subtitle_reads_the_hidden_now_line_and_the_context_share():
+    r = _bar_run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){
+        bar(o, {sl: ['Opus 5.5 high', '컨텍스트 9%', '7일 93%']}); nowLine(o, 'busy', '작업 중', 'ok', '3분 2초', true); }});
+      var o = w.one, busy = [o.subw.textContent, o.dot.getAttribute('class')];
+      o.mid.sel = {'.cq': new El('DIV')};                 /* 카드가 지금 줄 자리를 차지했다 */
+      w.emit(o.ta, 'input');                             /* 다음 다시 그리기(여기서는 글 칸 입력)가 부제를 고친다 */
+      return {busy: busy, card: [o.subw.textContent, o.dot.getAttribute('class')]};""")
+    assert r["busy"] == ["작업 중 · 3분 2초 · #7 · 컨텍스트 9%", "tk-dot ok"]
+    assert r["card"] == ["답 기다림 · #7 · 컨텍스트 9%", "tk-dot warn"]
+
+
+def test_send_button_turns_to_stop_while_busy_and_back_when_typing_and_its_tap_stops():
+    r = _bar_run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one, b = o.btn, stop = [b.innerHTML, b.classList.contains('tk-stopbtn'), b.getAttribute('aria-label')];
+      var ev = w.emit(o.form, 'submit', {type: 'submit'}), posted = w.posts().map(function(c){ return c.url; });
+      o.ta.value = '그건 건드리지 마'; w.emit(o.ta, 'input');
+      var typed = [b.innerHTML, b.classList.contains('tk-stopbtn'), b.getAttribute('data-tip')];
+      return {stop: stop, prevented: ev.defaultPrevented, posted: posted, typed: typed};""")
+    assert "stop" in r["stop"][0] and "멈춤" in r["stop"][0] and r["stop"][1] is True
+    assert r["stop"][2] == "멈춤 — 도는 도구가 끝나면 세운다"
+    assert r["prevented"] is True and r["posted"] == ["/issues/7/sessionchat/stop"]      # 지금 줄 [멈춤]과 같은 조작
+    assert "send" in r["typed"][0] and "보내기" in r["typed"][0] and r["typed"][1] is False
+    assert r["typed"][2] == "이 세션에 글과 파일을 보낸다"                                 # 툴팁도 되돌린다
+
+
+def test_no_stop_mode_when_not_busy_or_already_stopping_or_on_a_wide_screen():
+    r = _bar_run("""
+      var idle = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'idle', '쉬는 중', 'idle', '', false); }});
+      var stopping = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'busy', '멈추는 중', 'ok', '1분', false); }});
+      var wide = bootTalk(SRC, {pre: function(o){ bar(o, {}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      return [idle, stopping, wide].map(function(w){ return w.one.btn.classList.contains('tk-stopbtn'); });""")
+    assert r == [False, False, False]
+
+
+_LP = r"""
+/* 그 ms 로 건 산 타이머만 부른다(다른 타이머 — 흐름 받기 — 는 그대로) */
+function fireMs(w, ms){ w.timers.filter(function(t){ return t.live && t.ms === ms; }).forEach(function(t){ t.live = false; t.fn(); }); }
+function ptr(w, el, t){ return w.emit(el, t, {button: 0, clientX: 5, clientY: 5, stopPropagation: function(){}}); }
+function clk(w, el){ return w.emit(el, 'click', {stopPropagation: function(){}}); }
+function longPress(w, o){ ptr(w, o.btn, 'pointerdown'); fireMs(w, 450); var open = !o.lp.hidden; ptr(w, o.btn, 'pointerup'); return open; }
+"""
+
+
+def test_long_press_without_a_click_does_not_swallow_the_next_tap():
+    """리뷰 I2 — 메뉴를 연 뒤 click 없이 끝난 길게 누르기(Android 길게 누름·메뉴 위로 끌어 뗌)는 먹기 표지를 남겨 다음 짧은
+    누름을 말없이 삼켰다. 새 누름(pointerdown)이 표지를 내리고, 누름 없이 와도(키보드) 뗀 뒤 1초면 내려간다. 길게 누른 바로
+    그 손의 click 은 여전히 먹는다."""
+    r = _run("""var w = bootTalk(SRC, {pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one; o.ta.value = '끝나면 이것도';
+      var opened = longPress(w, o);
+      ptr(w, o.btn, 'pointerdown'); ptr(w, o.btn, 'pointerup');
+      var tap = clk(w, o.btn).defaultPrevented;
+      longPress(w, o);
+      var armed = w.timers.filter(function(t){ return t.live && t.ms === 1000; }).length;
+      fireMs(w, 1000);
+      var key = clk(w, o.btn).defaultPrevented;
+      longPress(w, o);
+      var eat = clk(w, o.btn).defaultPrevented;
+      var left = w.timers.filter(function(t){ return t.live && t.ms === 1000; }).length;   /* 먹은 click 이 1초 타이머를 걷었다 */
+      return {opened: opened, tap: tap, armed: armed, key: key, eat: eat, left: left};""", extra=_BAR + _LP)
+    assert r == {"opened": True, "tap": False, "armed": 1, "key": False, "eat": True, "left": 0}
+
+
+def test_send_button_does_not_turn_to_stop_right_after_a_send():
+    """리뷰 I3 — 보내기가 칸을 비우는 순간 단추가 [멈춤]이 되면 폰의 두 번 누름이 보내고 곧바로 멈춘다. 보낸 뒤 1.5초가 지나고
+    그 뒤 흐름 조각이 설 때까지(늦은 쪽) [멈춤]이 아니고, 그 사이 빈 칸 누름은 전처럼 「보낼 글이나 파일이 없다」다."""
+    r = _run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one, b = o.btn, st = function(){ return b.classList.contains('tk-stopbtn'); };
+      var before = st();
+      o.ta.value = '이것도 해 줘'; w.emit(o.ta, 'input');
+      w.emit(o.form, 'submit', {type: 'submit'});
+      var sent = [w.xhrs.length, st()];
+      var tap = w.emit(o.form, 'submit', {type: 'submit'});
+      var second = [w.posts().map(function(c){ return c.url; }), w.xhrs.length, o.err.textContent, st()];
+      w.tick(1600); w.emit(o.ta, 'input');
+      var timeOnly = st();                                       /* 1.5초는 지났지만 보낸 뒤 조각이 아직 안 섰다 */
+      w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
+      var both = st();
+      /* 조각이 먼저 서고 시간이 늦게 차는 꼴 */
+      o.ta.value = '하나 더'; w.emit(o.ta, 'input'); w.emit(o.form, 'submit', {type: 'submit'});
+      w.tick(200); w.fire();                                     /* 다음 흐름 받기를 건다 */
+      w.reply(w.lastLoad(), 200, tfrag('s3')); await flush();
+      var fragOnly = st();
+      w.tick(1400); w.emit(o.ta, 'input');
+      return {before: before, sent: sent, tapPrevented: tap.defaultPrevented, second: second, timeOnly: timeOnly,
+              both: both, fragOnly: fragOnly, later: st()};""", extra=_BAR)
+    assert r["before"] is True                                   # 보내기 전 빈 칸은 [멈춤] 그대로(이 갈래의 꼴)
+    assert r["sent"] == [1, False]
+    assert r["second"] == [[], 1, "보낼 글이나 파일이 없다", False] and r["tapPrevented"] is True
+    assert r["timeOnly"] is False and r["both"] is True
+    assert r["fragOnly"] is False and r["later"] is True
+
+
+def test_long_press_menu_sends_the_same_form_with_when():
+    r = _bar_run("""var w = bootTalk(SRC, {pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one;
+      o.ta.value = '이 턴 끝나면 이것도';
+      w.emit(o.lp, 'click', {target: {closest: function(){ return {getAttribute: function(a){ return a === 'data-when' ? 'after' : null; }}; }}});
+      var x = w.xhrs[0];
+      return {url: x && x.url, parts: x ? x.body.parts : [], hidden: o.lp.hidden};""")
+    assert r["url"] == "/issues/7/sessionchat"
+    assert ["when", "after"] in r["parts"] and ["text", "이 턴 끝나면 이것도"] in r["parts"]
+    assert r["hidden"] is True
+
+
+def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note():
+    r = _run("""var w = bootTalk(SRC); var o = w.one;
+      o.ta.value = '멈추고 보내기'; w.emit(o.form, 'submit', {type: 'submit'});
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, state: 'after', mode: 'socket', mid: 'm9', chat_id: 3,
+                                             stop_note: '멈춤을 못 걸었다 — 세션이 이미 쉬는 중이다'}));
+      return {n: w.pendCount(), err: o.err.textContent, cls: o.pend.children[0].className};""")
+    assert r["n"] == 1 and "bad" not in r["cls"]          # 서버 줄(m:m9)이 설 때까지 보낸 말풍선으로 남는다
+    assert r["err"] == "멈춤을 못 걸었다 — 세션이 이미 쉬는 중이다"

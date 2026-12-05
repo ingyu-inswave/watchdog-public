@@ -212,9 +212,11 @@ else
 fi
 # <<< watchdog-link
 # 세션 쪽 플러그인 `watchdog`(이슈 #1107, 결정 1103.3·1103.4·1103.12) — `claude-plugin/` 과 마켓 파일
-# `.claude-plugin/` 을 배포 사본에 놓고, 그 자리를 디렉터리 마켓으로 등록해 user 범위로 설치한다. Claude Code 는
-# 설치 때 플러그인을 캐시로 복사하고 `plugin.json` 의 version 이 같으면 갱신하지 않으므로(5단계 측정 요약),
-# 내용이 바뀐 배포에서만 `0.<YYYYMMDD>.<커밋 수>` 를 찍는다. 원본 버전이 `0.0.0-dev` 가 아니면(발행본 클론 —
+# `.claude-plugin/` 을 배포 사본에 놓고, 그 자리를 디렉터리 마켓으로 등록해 user 범위로 설치한다. 디렉터리 마켓의
+# 플러그인은 캐시가 아니라 이 배포 사본 자리에서 그대로 실리고, `plugin.json` 의 version 은 `claude plugin list` 에
+# 보이는 표시일 뿐이다(판 D 3.5 잰 사실 — 바꿔 끼우는 순간 이미 도는 세션의 훅도 새 스크립트를 부른다). 버전
+# 찍기와 update 는 해가 없어 그대로 둔다 — 내용이 바뀐 배포에서만 `0.<YYYYMMDD>.<커밋 수>` 를 찍는다.
+# 원본 버전이 `0.0.0-dev` 가 아니면(발행본 클론 —
 # 팀원 `bin/install`) `bin/publish` 가 찍은 그 버전을 그대로 쓰고, 버전이 다르면 내용이 같아도 놓는다 — 팀원이
 # 보는 버전이 발행 버전과 같다(판 E #1109 리뷰). 등록은 설치본 버전과 배포 사본 버전을 견줘
 # 다를 때만 update 한다 — 앞 배포가 등록에서 실패했어도 다음 배포가 따라잡는다. 콘솔은 이 트리를 읽지 않으니
@@ -834,24 +836,24 @@ grep -q 'snapshot 없음' "$tmp_body" \
     && echo "주의: 감시 스냅샷이 없다(watch.timer 확인) — 배포와는 별개다" >&2
 # <<< reach-gate
 
-# ② 오늘 화면: fragment 화(2026-08-14) 이후 골격만이라 즉시 떠야 정상이다.
+# ② 지금 화면(`/`): fragment 화(2026-08-14) 이후 골격만이라 즉시 떠야 정상이다.
 #    **지연만 관용하고 5xx·본문 결여는 실패로 센다** — 이전 판은
 #    `|| today_html=""` 로 5xx 까지 경고로 강등해, 고치려던 false red 대신
 #    false green 을 만들었다(리뷰 2R I-4).
-#    오늘 화면(홈)은 google 플러그인이 그린다(판 G). 그것을 끈 설치(팀 설치)의 `/` 는
-#    302 → `/issues` 다 — **그 한 갈래만** 「홈 플러그인 없음」으로 통과한다(사용자 머신은
-#    늘 200 이다). 다른 곳으로 도는 302·다른 3xx 는 홈이 없는 게 아니라 고장이라 실패다.
+#    홈(`/`)은 코어 지금 화면(`now_view`)이 그린다(이슈 #1214) — google 플러그인을 켰든 껐든
+#    늘 200 이어야 한다. 아래 302 → `/issues` 한 갈래는 옛 사본(홈을 플러그인이 그리던 때, 그것을 끈
+#    설치의 `/` 가 `/issues` 로 돌았다)에 대한 관용으로만 남겼다 — **그 한 갈래만** 통과한다.
+#    다른 곳으로 도는 302·다른 3xx 는 고장이라 실패다.
 #    `%{redirect_url}` 은 curl 이 Location 을 `$base` 기준 절대 URL 로 푼 값이다.
 # >>> root-gate — tests/test_console.py 가 이 줄부터 `<<< root-gate` 까지를 떼어 가짜 curl 로 돌린다
 x="$(curl -s -o "$tmp_body" -w '%{http_code} %{redirect_url}' --max-time 15 "$base/")" || true
 code="${x%% *}"; loc="${x#* }"
 case "$code" in
     200)
-        # 빠른등록 placeholder — triage 재편(요청 접수 3/11) 이후로는 '오늘 할 일'이
-        # today 섹션이 빌 때(정상 상태) 화면에서 통째로 빠지므로 못 쓴다. 이건
-        # DB 상태와 무관하게 render_today_page 가 완주해야만 나온다.
+        # 빠른등록 placeholder — DB 상태와 무관하게 지금 화면(`now_view.render_page`, 「할 일 한 줄 담기」)이
+        # 완주해야만 나온다.
         grep -q '할 일 한 줄' "$tmp_body" || {
-            echo "실패: / 가 오늘 화면을 못 그렸다 — $base/" >&2
+            echo "실패: / 가 지금 화면을 못 그렸다 — $base/" >&2
             grep -o '조회 실패[^<]*' "$tmp_body" | head -1 >&2
             exit 1; }
         ;;
@@ -859,7 +861,7 @@ case "$code" in
         [ "$loc" = "$base/issues" ] || {
             echo "실패: / 가 302 인데 '$loc' 로 간다(홈이 없으면 $base/issues 여야 한다) — $base/" >&2
             exit 1; }
-        echo "홈 플러그인 없음 — / 가 /issues 로 간다(google 끔), 오늘 화면 마커는 건너뛴다"
+        echo "홈 플러그인 없음 — / 가 /issues 로 간다(google 끔), 지금 화면 마커는 건너뛴다"
         ;;
     000) echo "주의: / 시간 초과(외부 API 지연 가능) — 눈으로 확인해라" >&2 ;;
     *)   echo "실패: / 가 $code — $base/" >&2; exit 1 ;;

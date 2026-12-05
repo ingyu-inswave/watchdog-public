@@ -53,27 +53,6 @@ def test_empty_source_allows_many(tmp_path):
     assert len(tracker.list_issues(c)) == 2
 
 
-def test_today_union_of_three_conditions(tmp_path):
-    """오늘 = due<=오늘 ∪ doing ∪ today_on=오늘. done 은 무엇이든 빠진다."""
-    c = _conn(tmp_path)
-    today = tracker.today_str()
-    yesterday = "2000-01-01"
-    tomorrow = "2999-12-31"
-    overdue = tracker.create(c, "지난 마감", due=yesterday, size="M")
-    due_today = tracker.create(c, "오늘 마감", due=today, size="M")
-    later = tracker.create(c, "나중 마감", due=tomorrow, size="M")
-    doing = tracker.create(c, "진행중", state="doing", size="M")
-    flagged = tracker.create(c, "손으로 오늘", today_on=today, size="M")
-    plain = tracker.create(c, "그냥 열림", size="M")
-    done = tracker.create(c, "끝난 것", state="done", due=yesterday, size="M")
-
-    ids = {r["id"] for r in tracker.today_issues(c)}
-    assert ids == {overdue, due_today, doing, flagged}
-    assert later not in ids
-    assert plain not in ids
-    assert done not in ids
-
-
 def test_update_sets_done_at_and_clears_it(tmp_path):
     c = _conn(tmp_path)
     iid = tracker.create(c, "x", size="M")
@@ -403,36 +382,6 @@ def test_list_filter_by_kind(tmp_path):
     assert [r["title"] for r in tracker.list_issues(c, kind="urgent")] == ["a"]
 
 
-def test_start_date_and_lead():
-    assert tracker.lead_days("S") == 1 and tracker.lead_days(None) == 2
-    assert tracker.lead_days("XL") == 2
-    assert tracker.start_date("2026-08-20", "L") == "2026-08-17"
-    assert tracker.start_date(None, "S") is None
-
-
-def test_triage_sections_no_overlap(tmp_path):
-    """긴급이자 오늘 마감인 이슈는 긴급에만 — 앞 섹션이 이긴다."""
-    c = _conn(tmp_path)
-    tracker.create(c, "u", kind="urgent", due="2026-01-01", size="M")
-    tracker.create(c, "b", kind="unblock", size="M")
-    tracker.create(c, "d", kind="dated", due="2026-01-02", size="S")  # 시작일 01-01
-    tracker.create(c, "t", due="2026-01-01", size="M")
-    done = tracker.create(c, "x", kind="urgent", size="M")
-    tracker.update(c, done, state="done")
-    t = tracker.triage(c, day="2026-01-01")
-    assert [r["title"] for r in t["urgent"]] == ["u"]
-    assert [r["title"] for r in t["unblock"]] == ["b"]
-    assert [r["title"] for r in t["dated"]] == ["d"]
-    assert [r["title"] for r in t["today"]] == ["t"]
-
-
-def test_triage_dated_before_start_stays_out(tmp_path):
-    c = _conn(tmp_path)
-    tracker.create(c, "later", kind="dated", due="2026-01-10", size="S")  # 시작 01-09
-    t = tracker.triage(c, day="2026-01-01")
-    assert t["dated"] == [] and t["today"] == []
-
-
 def test_is_stale_28d_boundary(tmp_path):
     c = _conn(tmp_path)
     iid = tracker.create(c, "old", size="M")
@@ -456,36 +405,12 @@ def test_log_and_session_tables(tmp_path):
     assert (s[0]["tmux"], s[0]["claude_sid"]) == ("subexec-i1x1-fix", "uuid-1")
 
 
-def test_start_date_malformed_due_returns_none():
-    assert tracker.start_date("garbage", "S") is None
-
-
-def test_triage_malformed_due_isolated_to_row(tmp_path):
-    """콘솔 폼 밖(Claude 세션·cron)에서 잘못된 due 문자열이 들어와도 triage() 전체가
-    죽지 않고 그 행만 dated 밖으로 빠진다(행 단위 격리)."""
-    c = _conn(tmp_path)
-    tracker.create(c, "bad", kind="dated", due="다음주", size="S")
-    t = tracker.triage(c, day="2026-01-01")   # 예외 없이 반환되어야 한다
-    assert "bad" not in [r["title"] for r in t["dated"]]
-
-
 def test_is_stale_malformed_updated_returns_false(tmp_path):
     c = _conn(tmp_path)
     iid = tracker.create(c, "x", size="M")
     row = tracker.get(c, iid)
     row["updated"] = "garbage"
     assert tracker.is_stale(row, day="2026-01-01") is False
-
-
-def test_backlog_count_excludes_claimed_ids(tmp_path):
-    """오늘 화면에 이미 뜬 항목(today 섹션 등)을 다시 세면 '나머지 대기' 숫자가
-    거짓말이 된다 — exclude_ids 로 정확히 그 id만 뺀다."""
-    c = _conn(tmp_path)
-    due_today_id = tracker.create(c, "오늘 마감", due=tracker.today_str(), size="M")
-    assert tracker.backlog_count(c) == 1
-    assert tracker.backlog_count(c, [due_today_id]) == 0
-    tracker.create(c, "평범한 백로그", size="M")   # 제외 대상 아님 — 여전히 잡혀야 한다
-    assert tracker.backlog_count(c, [due_today_id]) == 1
 
 
 def test_reorder_sets_rank_and_beats_auto_sort(tmp_path):

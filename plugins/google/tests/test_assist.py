@@ -335,6 +335,16 @@ def test_fetch_calendar_asks_for_ids(monkeypatch):
     assert "--with-id" in seen["argv"]
 
 
+def test_fetch_calendar_asks_for_three_days(monkeypatch):
+    """비서 일정 카드의 창은 오늘·내일·모레 3 달력일이다(`fetch_calendar` docstring) — 옛 오늘 화면의 시험이
+    재던 `--days 3` 을 그 화면이 걷힌 뒤에도 한 곳에서 고정한다."""
+    seen = {}
+    monkeypatch.setattr(assist, "_run", lambda argv: seen.setdefault("argv", argv) and "" or "")
+    assist.fetch_calendar()
+    argv = seen["argv"]
+    assert argv[argv.index("--days") + 1] == "3"
+
+
 
 def test_build_delete_argv_requires_yes_flag():
     """--yes 를 안 붙이면 gcal 이 dry-run 이라 아무것도 안 지운다 — 웹에서 누른

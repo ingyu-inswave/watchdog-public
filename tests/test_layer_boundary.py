@@ -48,9 +48,10 @@ def _personal():
 TEAM = ("edgesquare", "ntfy", "meetings", "google")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep")
-# 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`)과 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165).
-# 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 둘만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
-PERSONAL_NON_PLUGIN = frozenset({"bin", "team-143"})
+# 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`), 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165),
+# 143 팀 서버의 사이트 정본과 갱신·백업 명령(`server-143/`, 이슈 #2294 판 E). `team-143` 은 정리 5 에서 뺀다.
+# 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 셋만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
+PERSONAL_NON_PLUGIN = frozenset({"bin", "team-143", "server-143"})
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 # 최상위 모듈 — 모두 핵심이다. 근거는 spec 3절 표.
@@ -75,6 +76,7 @@ CORE_MODULES = frozenset({
     "tracker", "issues", "decisions",
     "teamrange",                         # 팀 번호대 상한의 유일한 자리 — 서버와 콘솔이 함께 싣는다(#2294)
     "teamapi",                           # 팀 서버를 부르는 콘솔 쪽 얇은 클라이언트 — `watchdog team check`(#2294 판 B 2.5)
+    "teamver",                           # 콘솔과 팀 서버의 판 상태·띠(#2294 판 D)
     "teamschema",                        # 팀 사본 동기화의 표·보낼 칸 트리거·`sync_applying` 표지(#2294 판 C 3.3)
     "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
     "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)

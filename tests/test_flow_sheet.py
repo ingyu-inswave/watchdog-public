@@ -60,10 +60,11 @@ def test_round_end_row_adds_next_round_line_before_talk():
 
 def test_issueless_row_sheet_is_the_row_action_only():
     (r,) = _rows([], sess=[_sess(None, "wait", "question", bg="dddddddd")])
-    h = fv.row_html(r, token="T", ttyd_base="https://term.test")
+    h = fv.row_html(r, token="T")
     assert r["free"] and "data-lp>" in h
-    assert _lines(h) == ["답하기"] and fv.SHEET_TALK not in h and fv.SHEET_OPEN not in h
-    assert 'target="_blank"' in _hidden_tail(h)                  # 터미널에 붙는 줄 — 시트에서 눌러도 새 탭
+    # 웹 터미널 「답하기」는 걷었다(#2395) — 그 세션을 보는 화면 「열기」 한 줄이다
+    assert _lines(h) == ["열기"] and fv.SHEET_TALK not in h and fv.SHEET_OPEN not in h
+    assert 'target="_blank"' not in _hidden_tail(h)
 
 
 def test_halt_row_has_no_sheet():

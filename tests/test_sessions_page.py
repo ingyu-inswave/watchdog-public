@@ -240,17 +240,6 @@ def test_tracker_session_bgs_since(conn):
     assert tracker.session_bgs_since(conn, "2026-10-02T00:00:00") == ["22222222"]
 
 
-def test_today_cards_link_to_sessions(monkeypatch):
-    """오늘 화면 「나를 기다리는 것」 카드에서 세션 목록으로 간다(spec 4.1)."""
-    import recent
-    import today
-    monkeypatch.setattr(recent, "blocked_session_rows", lambda c, a, part=None: [("aaaaaaaa", None, "손 세션")])
-    monkeypatch.setattr(recent, "working_session_rows", lambda c, a, part=None: [
-        {"bg": "bbbbbbbb", "iid": None, "title": "", "name": "도는 세션", "gen": 0, "started": ""}])
-    link = '<a href="/sessions?view=rounds">세션 전체 →</a>'
-    assert today.waiting_card({}).count(link) == 1
-
-
 def _served(monkeypatch, age, err=None):
     """목록 캐시가 (낡은) 값을 내게 한다 — 백그라운드 갱신이 계속 실패하는 날의 모양(cache.py 151~153행)."""
     import cache
@@ -454,7 +443,6 @@ def test_batch_session_is_not_a_round_but_live_one_is_an_issueless_row(conn, mon
     assert r["iid"] is None and r["title"] == "edge-push 배치" and r["n"] == 0
     rnd, issue = sl.round_of_bg(conn, BG, SID)
     assert rnd.iid is None and issue is None
-
 
 
 def test_work_row_without_current_cell_gets_moving_tail():

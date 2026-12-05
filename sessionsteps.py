@@ -617,9 +617,8 @@ def _card_body(st, ctx):
                            for o in (q.get("options") or []) if isinstance(o, dict))
             items += (f'<div class="sl-cq"><span class="sl-tag">{ui.esc(q.get("header") or "")}</span>'
                       f' {ui.esc(q.get("question") or "")}<ul class="sl-picks">{opts}</ul></div>')
-        go = (f'<a class="sl-go" href="{ui.addr(ui.esc(ctx["resume"]))}" target="_blank" rel="noopener">답하기 ▸</a>'
-              if ctx["resume"] else "")
-        return f'{items}<p class="sl-act">{go}</p><p class="sl-note">{CARD_NOTE}</p>'
+        # 웹 터미널 「답하기 ▸」 단추는 걷었다(이슈 #2395) — 답은 대화 면에서 한다(CARD_NOTE)
+        return f'{items}<p class="sl-note">{CARD_NOTE}</p>'
     if card.get("rejected"):
         return '<p class="sl-one">사람이 답을 고르지 않고 되물었다</p>'
     answers = card.get("answers") or {}
@@ -688,13 +687,13 @@ def _free_decided(free):
             f'<ul class="sl-picks">{items}</ul></details>')
 
 
-def render_steps(steps, rnd, *, token, rounds, watch="", resume="", relaunch=False, quiet=False,
+def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, quiet=False,
                  open_step=None, cost_text=None):
     """회차 하나의 펼친 조각(spec 4.4) — 지난 회차 줄 · 알림 · 띄우기 · 큰 단계와 단계 줄 ·
     세션이 정한 것 · 단계를 모르는 결정·카드 · 관전 링크 · 요약.
     watch: 관전 주소 — 호출부가 브랜치 바로가기 묶음(`links.branch_entries`)에서 얻는다(이슈 #1119). 비면 링크가 없다."""
     key = rnd.bg[:8]
-    ctx = {"token": token, "key": key, "resume": resume, "open_step": open_step}
+    ctx = {"token": token, "key": key, "open_step": open_step}
     html = "".join(ui.alert("단계 일부를 못 읽었다", n) for n in steps.get("notes") or [])
     prev = [r for r in rounds if r.n < rnd.n and r.bg]
     if prev:

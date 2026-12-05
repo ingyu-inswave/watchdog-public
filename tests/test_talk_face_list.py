@@ -20,7 +20,7 @@ def page(monkeypatch):
     conn = tracker.connect()
     iid = tracker.create(conn, "대화 목록 시험 이슈", size="S")
     conn.commit()
-    code, h = talkview.render_page("tok", iid, agents={}, registry=None, ttyd="")
+    code, h = talkview.render_page("tok", iid, agents={}, registry=None)
     assert code == 200
     return iid, h
 

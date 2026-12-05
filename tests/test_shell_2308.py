@@ -15,7 +15,6 @@ import pytest  # noqa: E402
 
 import config  # noqa: E402
 import notifications  # noqa: E402
-import recent  # noqa: E402
 import search  # noqa: E402
 import ui  # noqa: E402
 from helpers import LiveConsole, inline_assets  # noqa: E402
@@ -103,9 +102,7 @@ def test_collected_tail_and_refresh_line_split_the_old_footer():
                                                           '<span class="busy"> · 갱신 중…</span></p>')
     assert "b.textContent=' · 갱신 지연 — 새로고침으로 확인'" in ui.FRAG_JS and "node.querySelector('.busy')" in ui.FRAG_JS
     assert ui.head_tail("") == ""
-    head = recent.card("제목", "<p>x</p>", "", 3, tail="신호는 즉시")
-    assert ('<span class="card-title">제목</span><span class="ctail" title="신호는 즉시">신호는 즉시</span>'
-            '<span class="pill') in head
+    assert ui.head_tail("신호는 즉시") == '<span class="ctail" title="신호는 즉시">신호는 즉시</span>'
 
 
 # ── 판단 1: 폰 메뉴 시트 맨 위 「최근」 줄 ───────────────────────────────────

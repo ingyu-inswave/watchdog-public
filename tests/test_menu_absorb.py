@@ -90,3 +90,27 @@ def test_saved_roadmap_slot_and_letter_load_quietly(monkeypatch):
     finally:
         conn.close()
     assert "/roadmap" not in m and "r" not in m.values()
+
+
+def test_today_redirects_to_now_dropping_query(monkeypatch):
+    """옛 `/today` 는 질의째 버리고 지금(`/`)으로 302 한다(#2348 판 4, 판단 10)."""
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    with LiveConsole() as live:
+        code, loc, _b = live.get_raw("/today?added=12&fresh=1")
+    assert code == 302 and loc == "/"
+    assert console.ABSORBED["/today"] == "/"
+
+
+def test_saved_today_entry_is_dropped(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", ("/", "/today", "/issues"))
+    assert "/today" not in [p for p, *_ in ui._mine_first()]
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/today": ";"}))
+        m, _on = hotkeys.load(conn)
+    finally:
+        conn.close()
+    assert "/today" not in m and ";" not in m.values()
+    assert "/today" not in ui.GROUP and "/today" not in ui.HOTKEY_DEFAULTS
+    assert ";" not in hotkeys.factory().values()

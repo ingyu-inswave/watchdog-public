@@ -3,7 +3,7 @@
 관제소는 wg0 개인 VPN이라 팀원이 직접 못 들어온다 — 공유는 정리본을 메일 한
 통으로 내보내는 것이다. 발송은 기존 gmail 도구 재사용: gmail.py 는 표준
 라이브러리(smtplib)만 써서 시스템 python3 로 돈다(gcal 과 달리 venv 불요,
-assist.fetch_mail 과 같은 방식).
+assist 의 gmail.py 호출과 같은 방식).
 
 이름→이메일 매핑(people.json)은 폼에서 채워 보내면 자동 저장된다 — 사전
 등록 화면을 따로 두지 않는 대신 첫 발송이 곧 등록이다.

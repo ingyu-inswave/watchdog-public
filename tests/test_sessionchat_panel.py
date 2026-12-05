@@ -18,7 +18,7 @@ def _talk(iid, monkeypatch, agents=None):
     import commits
     import talkview
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
-    code, html = talkview.render_page("tok", iid, agents=agents, registry=None, ttyd="")
+    code, html = talkview.render_page("tok", iid, agents=agents, registry=None)
     assert code == 200
     return html
 
@@ -30,7 +30,15 @@ def test_talk_face_carries_the_dock_form_with_the_script_once(conn, monkeypatch)
     assert html.count('id="sessionchat"') == 1
     assert html.count(JS) == 1
     assert f'action="/issues/{iid}/sessionchat"' in html and 'enctype="multipart/form-data"' in html
-    assert 'name="img" multiple hidden' in html and 'accept="image/*"' not in html   # 파일도 받는다(#2022)
+    # 파일도 받는다(#2022) — 클립 칸(`name="img"`)과 ＋ 서랍의 「파일」 칸은 형식을 거르지 않는다. 그림만 고르는 칸은 서랍의
+    # 「사진」·「카메라」 둘뿐이다(#2395)
+    import re
+    assert 'name="img" multiple hidden' in html
+    files = re.findall(r'<input type="file"[^>]*>', html)
+    img = next(f for f in files if 'name="img"' in f)
+    assert "accept=" not in img
+    assert sum('accept="image/*"' in f for f in files) == 2
+    assert any("accept=" not in f and 'name="img"' not in f for f in files)
     assert '<span class="sc-lab">파일</span>' in html
     # 붙박이(이슈 #2112): 새 줄 칩 · 알림 줄 · 확인 칸 · 머리 칸 자리 · 지금 줄 자리 · 작성칸. 처음 지금 줄은 「불러오는 중」이다
     dock = html[html.index('<div class="sc-dockwrap">'):]
@@ -46,7 +54,7 @@ def test_info_face_has_no_panel_whatever_the_session(conn):
     iid = sd.issue_with_session(conn, claude_sid="")
     conn.commit()
     for i, agents in ((bare, None), (iid, None), (iid, sd.live())):
-        code, html = issues.render_issue_detail("tok", i, agents=agents, ttyd_base="")
+        code, html = issues.render_issue_detail("tok", i, agents=agents)
         assert code == 200 and 'id="sessionchat"' not in html and JS not in html
 
 

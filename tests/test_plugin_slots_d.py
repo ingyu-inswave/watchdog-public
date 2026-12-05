@@ -112,10 +112,10 @@ def test_tick_slot_accepts_only_watch_period():
 
 
 def test_fragment_slot_isolates_failure(clean_tables):
-    plugin_registry.FRAGMENTS["home.tile"].extend(
+    plugin_registry.FRAGMENTS["infra.row"].extend(
         [("a", lambda host: f"<i>{host}</i>"), ("b", lambda host: 1 / 0)])
-    assert plugin_registry.render_fragments("home.tile", host="h") == "<i>h</i>"
-    assert plugin_registry.render_fragments("infra.row", host="h") == ""
+    assert plugin_registry.render_fragments("infra.row", host="h") == "<i>h</i>"
+    assert plugin_registry.render_fragments("infra.hub", host="h") == ""
     with pytest.raises(ValueError, match="모르는 조각 자리"):
         plugin_registry.Reg("x").fragment("nope", lambda: "")
 
@@ -229,13 +229,13 @@ def test_each_test_starts_from_core_batch_tables():
 def test_tick_and_fragment_additions_stay_in_their_test_a():
     """`_isolate_batch_tables` 의 tick·조각 몫(판 D Task 5) — 이 테스트가 더한 것은 다음 테스트
     (`…_b`, 바로 아래)에서 안 보인다. 두 테스트는 파일 순서로 붙어 돈다."""
-    plugin_registry.FRAGMENTS["home.tile"].append(("leak", lambda **kw: "LEAK"))
+    plugin_registry.FRAGMENTS["infra.row"].append(("leak", lambda **kw: "LEAK"))
     tick.TICKS.append(("leak", lambda now: None))
-    assert "LEAK" in plugin_registry.render_fragments("home.tile", host="")
+    assert "LEAK" in plugin_registry.render_fragments("infra.row", host="")
 
 
 def test_tick_and_fragment_additions_stay_in_their_test_b():
-    assert all(p != "leak" for p, _fn in plugin_registry.FRAGMENTS["home.tile"])
+    assert all(p != "leak" for p, _fn in plugin_registry.FRAGMENTS["infra.row"])
     assert "leak" not in dict(tick.TICKS)
 
 def _child(tmp_path, code, **extra):

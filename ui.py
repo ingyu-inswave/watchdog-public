@@ -456,7 +456,7 @@ def _page_token():
 
 # 머리 띠 자리(이슈 #1267 T5 — 발사 준비에서 시작) — 콘솔이 원천을 꽂는다(ui 는 그 모듈을 import 하지 않는다,
 # 토큰 원천과 같은 꼴). 자리는 모드를 보지 않는다(이슈 #2294 판 B 2.5): 원천이 꽂혀 있고 크롬 화면이면 부른다.
-# 지금은 원천이 비어 있어 개인 `page()` 출력은 글자 하나까지 같다. 판 D 의 판 비교 띠(`teamver.band`)가 이 자리를 쓴다.
+# 원천은 판 D 의 판 비교 띠(`teamver.band`)다 — `[team] url` 이 비면 빈 값이라 개인 `page()` 출력은 글자 하나까지 같다.
 _BAND_SOURCE = None
 
 
@@ -664,7 +664,7 @@ NAV = (("/", "지금", "radar"), ("/issues", "작업", "folder_open"),
 # (ESQD-141: 같은 것을 두 곳에 나열하면 갈린다). 이름은 NAV 와 같은 규칙 —
 # subset 폰트(assets/msr.woff2) 보유분만, 없으면 글자 그대로 노출된다.
 SUBNAV = {
-    # 「지금」 그룹은 코어 둘(지금·맡길 거리)로 서고 google 이 오늘을 셋째로 더한다(이슈 #1228, 결정 9·10·61).
+    # 「지금」 그룹은 코어 둘(지금·맡길 거리)로 선다(이슈 #1228, 결정 9·10·61 — google 이 셋째로 더하던 오늘은 #2348 판 4 로 걷었다).
     # 플러그인을 끈 설치에서도 서브탭 「지금 · 맡길 거리」가 선다 — 판 1 D14 의 「서브탭 없는 옛 꼴」을 이 판이 바꾼다.
     "/": (("/", "지금", "radar"), ("/delegate", "맡길 거리", "outbox")),
     # /work 는 이슈 #354 에서 접었다 — Jira 폐기로 카드 절반이 죽어 되살리려면
@@ -1055,7 +1055,7 @@ def icon(name, fill=False):
 
 def group_root(gpath):
     """하단 탭이 데려가는 곳 — 그 그룹 서브탭의 첫 칸(판 E). 플러그인이 맨 앞에 넣은 화면이면
-    그 화면이다. 서브탭이 없는 그룹(오늘)은 제 경로다."""
+    그 화면이다. 서브탭이 없는 그룹은 제 경로다."""
     items = SUBNAV.get(gpath)
     return items[0][0] if items else gpath
 
@@ -1144,7 +1144,7 @@ def _menu_plan(items):
         where = f"메뉴 {it.path!r}"
         if it.group not in subnav and it.group in nav_rows:
             # 서브탭 없는 NAV 그룹(`/` 지금)에 플러그인이 줄을 넣으면 그룹 대표 줄을 먼저 세운다(이슈 #1214
-            # D14) — 그래야 서브탭이 「지금 · 오늘」로 서고, 플러그인을 끈 설치의 메뉴는 옛 꼴 그대로다.
+            # D14) — 그래야 서브탭이 「지금 · <플러그인 줄>」로 서고, 플러그인을 끈 설치의 메뉴는 옛 꼴 그대로다.
             subnav[it.group] = (nav_rows[it.group],)
         if it.group not in subnav:
             raise ValueError(f"{where}: 그룹이 없다 — {it.group!r}")
@@ -1317,7 +1317,7 @@ def drawer(active):
     for gpath, glabel, gic in NAV:
         items = drawer_items(gpath, glabel, gic)
         if not items:
-            # 서브탭도 추가 화면도 없는 그룹(오늘)은 소제목 없이 링크 하나
+            # 서브탭도 추가 화면도 없는 그룹은 소제목 없이 링크 하나
             out.append(_ditem(gpath, glabel, active, ic=gic))
             continue
         # 절 머리에 그룹 경로를 실어 둔다(이슈 #522) — 폰 시트가 이 DOM 을 읽어
@@ -1529,15 +1529,21 @@ def _team_nav(active):
     「메뉴」가 켜지고, 메뉴 밖 주소에서는 아무것도 켜지지 않는다.
 
     개인 접힌 메뉴(이슈 #1647 판단 26·68)는 서는 고른 칸의 앞 넷만 싣고, 다섯째부터의 고른 화면과 `/settings/menu` 에서도
-    「메뉴」가 켜진다."""
+    「메뉴」가 켜진다.
+
+    「메뉴」 앞에 「검색」 칸이 늘 선다(이슈 #2400 — 폰에서 메뉴를 열지 않고 한 번에). 머리 돋보기와 같이 `data-swopen`
+    이라 스크립트가 있으면 검색 창을, 없으면 링크대로 `/search` 를 연다. `/search` 에서는 「메뉴」 대신 이 칸이 켜진다.
+    360px 폭에서 오른쪽 64px(FAB 자리)을 뺀 296px 을 여섯 칸이 나눠 칸마다 약 49px 이다."""
     first, _loose, _groups = fold_layout()
     first = first[:4]
     tier = {p for p, _l, _i in first}
-    menu_on = active not in tier and (active in GROUP or active in ("/search", "/settings/menu"))
+    menu_on = active not in tier and (active in GROUP or active == "/settings/menu")
     cells = "".join(
         f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}">'
         f'<span class="ic msr">{esc(ic)}</span>{esc(lb)}</a>'
         for p, lb, ic in first)
+    cells += (f'<a href="{esc(addr("/search"))}" class="nsearch{" on" if active == "/search" else ""}" data-swopen>'
+              '<span class="ic msr">search</span>검색</a>')
     cells += (f'<label class="nmenu{" on" if menu_on else ""}" for="mtog">'
               '<span class="ic msr">menu</span>메뉴</label>')
     return f"<nav>{cells}</nav>"
@@ -2020,7 +2026,7 @@ def not_found_page(path):
     body = ('<div class="card">'
             f'<p>없는 주소다 — <code>{esc(shown)}</code></p>'
             # 갈 곳은 단추가 아니라 글 링크다(단추 꼴 규칙 3, #1180)
-            f'<p class="meta"><a href="{base()}/">{icon("today")} 오늘로</a> '
+            f'<p class="meta"><a href="{base()}/">{icon("radar")} 지금으로</a> '
             f'<a href="{base()}/search">{icon("search")} 검색</a></p></div>')
     return page(BRAND, body)
 

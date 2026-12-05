@@ -10,7 +10,6 @@
 """
 from typing import NamedTuple
 
-import claude_run
 import sessionlist
 import tracker
 import transcript
@@ -187,15 +186,11 @@ def _load(now):
     return [r for r in sl_rows if not r.get("flow_only")], stale
 
 
-def _row_html(r, *, ttyd_base="", now=None):
+def _row_html(r, *, now=None):
     word, icon, _tone = GROUP_WORD.get(r.group, GROUP_WORD["ended"])
-    term = ""
-    if ttyd_base and claude_run.is_bg_id(r.bg):
-        import issues                   # 함수 안 — issues 가 세션 목록 쪽을 import 한다(순환 피하기)
-        term = issues.resume_href(ttyd_base, r.bg)
     mine = f'<span class="tl-s">나: {ui.esc(r.mine)}</span>' if r.mine else ""
     return (f'<a class="tl-row tl-g-{r.group}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
-            f' data-tl-info="{ui.base()}/issues/{r.iid}"' + (f' data-tl-term="{ui.esc(term)}"' if term else "") + '>'
+            f' data-tl-info="{ui.base()}/issues/{r.iid}">'
             f'<span class="tl-ic">{ui.icon(icon)}</span>'
             f'<span class="tl-t"><b class="tl-id">#{r.iid}</b> {ui.esc(r.title)}</span>'
             f'<span class="tl-m"><span class="tl-k">{ui.esc(word)}</span> · 세션 {r.n} · {ui.ts(r.last, now=now)}</span>'
@@ -234,7 +229,7 @@ def _end(dropped, n_orphans, flt):
     return out
 
 
-def render_list(q, *, now=None, ttyd_base=""):
+def render_list(q, *, now=None):
     """`/sessions/talk` 조각. 질의 `q`(거르기)·`p`(「그 밖」 묶음의 쪽, 0부터)·`top`(1~3 — 메뉴 시트 꼴: 나를 기다림·
     일하는 중에서 최대 `top` 줄 + 「대화 모두 보기」, 묶음 머리 없음). 실패는 조각 모양 alert 하나다."""
     flt = _q1(q, "q")
@@ -250,7 +245,7 @@ def render_list(q, *, now=None, ttyd_base=""):
             rs, dropped = rows(conn, verdicts=verdicts, have=have, q=flt)
             if top:
                 busy = [r for r in rs if r.group in ("wait", "work")][:top]
-                return "".join(_row_html(r, ttyd_base=ttyd_base, now=now) for r in busy) + _all_link()
+                return "".join(_row_html(r, now=now) for r in busy) + _all_link()
             if not rs:
                 if flt.strip():
                     return stale + _empty(flt, conn, verdicts, have)
@@ -261,7 +256,7 @@ def render_list(q, *, now=None, ttyd_base=""):
         return ui.alert("대화 목록을 만들 수 없다", str(e) or e.__class__.__name__)
 
     def cell(r):
-        return _row_html(r, ttyd_base=ttyd_base, now=now)
+        return _row_html(r, now=now)
     rest = [r for r in rs if r.group not in ("wait", "work")]
     chunk = rest[pg * PAGE:(pg + 1) * PAGE]
     left = len(rest) - (pg + 1) * PAGE
@@ -295,11 +290,11 @@ def panel(flt, first, *, rid="tl"):
             f'<div class="tl-body" data-tl-list>{first}</div></div>')
 
 
-def render_view(token, q, *, now=None, ttyd_base=""):
+def render_view(token, q, *, now=None):
     """`/sessions` 의 「대화」 보기 — 보기 나눔 + 거르기 칸 + 목록 칸(첫 조각). `token` 은 계약 자리다(읽기 화면이라
     쓰지 않는다)."""
     del token
     flt = _q1(q, "q")
-    first = render_list({"q": [flt]} if flt else {}, now=now, ttyd_base=ttyd_base)
+    first = render_list({"q": [flt]} if flt else {}, now=now)
     return ui.page(TITLE, seg("talk") + panel(flt, first) + f"<script>{ui.TALKLIST_JS}</script>",
                    active="/sessions")

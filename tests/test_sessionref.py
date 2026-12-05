@@ -73,7 +73,7 @@ def test_session_links_absent_without_provider(tmp_path, monkeypatch):
     fake.rows[FULL] = {"session_id": FULL, "custom_title": "제목"}
 
     def screens():
-        detail = issues.render_issue_detail("tok", iid, agents={}, ttyd_base="")[1]
+        detail = issues.render_issue_detail("tok", iid, agents={})[1]
         page = batch.render_page("tok")
         hits = search.find_all(searchq.parse("~제공자시험낱말"), "talk")["talk"]
         return detail, page, hits

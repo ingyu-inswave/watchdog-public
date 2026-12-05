@@ -51,6 +51,7 @@ import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #234
 import inbox  # noqa: E402
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
 import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
+import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import issue_file  # noqa: E402
@@ -137,11 +138,10 @@ OPS_LOG = os.environ.get("OPS_SVC_LOG", os.path.expanduser("~/.watchdog/ops.log"
 
 
 def ttyd_base():
-    """세션 「터미널」 링크의 터미널(ttyd) 주소 — env `WATCHDOG_TTYD_BASE` → 터미널 제공자
-    (`PROVIDERS["terminal"].base()`, 이슈 #1051 — 사용자 값은 home 플러그인) → 빈 값. 비면 터미널
-    링크를 안 그린다. 부를 때 읽는다(플러그인은 이 모듈 import 끝에 실린다).
-    https(이슈 #732) — 관제소 안 iframe(옛 `/dev` 터미널 칸, #748 에서 걷음)이 혼합 콘텐츠로 막히지
-    않게 ttyd 가 먼저 https 로 갔다. 지금 ttyd 는 새 탭으로만 연다."""
+    """터미널(ttyd) 주소 — env `WATCHDOG_TTYD_BASE` → 터미널 제공자(`PROVIDERS["terminal"].base()`, 이슈 #1051 —
+    사용자 값은 home 플러그인) → 빈 값. 부를 때 읽는다(플러그인은 이 모듈 import 끝에 실린다).
+    **핵심 화면은 이 값을 더 쓰지 않는다** — 웹 터미널 단추는 걷었다(이슈 #2395, ttyd-term 은 11-14 부터 꺼져 있고 다시
+    켜지 않는다). home 플러그인 시험이 이 이름을 읽어 남겨 둔다 — 그 쪽을 걷을 때 함께 지운다."""
     env = os.environ.get("WATCHDOG_TTYD_BASE")
     if env is not None:
         return env
@@ -187,6 +187,7 @@ ABSORBED = {
     # 달력은 일정의 보기로 합쳤다(#2348 판 3, 판단 10·56) — 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",     # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
+    "/today": "/",             # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다
 }
 
 # 옛 `/calendar?…` 질의 가운데 일정 보기(`/plan?view=…`)가 그대로 받는 이름 — `remember`·`d` 는 버린다
@@ -242,6 +243,8 @@ def _read_token():
 # (함수 자체를 넘기면 진짜 토큰이 테스트 출력에 실린다, #1120 리뷰). auth 는 console 을 import 하지 않는다.
 ui.set_token_source(auth.page_token)
 auth.set_token_source(lambda: _read_token())
+# 판 비교 띠(이슈 #2294 판 D 3.4) — `[team] url` 이 비면 빈 값이라 개인 콘솔 화면은 그대로다.
+ui.set_band_source(teamver.band)
 
 # 쓰기 검사의 몸통은 `auth` 로 옮겼다(폼은 `auth.form_ok`, 헤더는 `auth.header_ok`, 둘 다 fail-closed 상수시간).
 # 이 이름은 비교 함수 별칭으로만 남는다 — 공유 토큰을 직접 대조하는 호출은 콘솔에 0 이다(test_write_auth).
@@ -523,7 +526,7 @@ def _load_snapshot():
 
     종전엔 `/infra` 한 곳만 불러서 좁은 except 로 충분했다. 이제 첫 화면도
     부르는데 그 호출은 인자 자리라 카드 안 격리 밖이다 — 권한·인코딩 오류가
-    새면 `오늘 화면 조회 실패` 한 장이 된다. None 은 점검 칸이 `모름` 으로
+    새면 화면 전체가 `조회 실패` 한 장이 된다. None 은 점검 칸이 `모름` 으로
     떨어지는 정직한 강등이라, 넓게 접는 쪽이 안전하다. 한글이 들어 있으므로
     인코딩은 제공자가 명시한다(로케일이 없는 발사 세션 환경이 실재한다).
 
@@ -661,6 +664,9 @@ def parse_issue_path(path):
                                         # HANDOFF.md 읽기 화면(GET)은 위 "handoff" 칸을
                                         # 함께 쓴다 — 그 POST 는 CLI 라우트(is_handoff_call).
                                         "chainact",
+                                        # 이슈 #2294 판 5 결함 7 — 「팀으로 올리기」 카드 조각(GET 만.
+                                        # POST 는 동작 표에 칸이 없어 404 다).
+                                        "promotecard",
                                         # 이슈 #2245 — 대화 면 페이지(GET 만. POST 는
                                         # 동작 표에 칸이 없어 404 다). 조각 둘은 위 4조각 예외.
                                         "talk"):
@@ -1181,8 +1187,8 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
             f'<div class="row-name">{ui.esc(c.get("name", ""))}</div>'
             f'<div class="row-detail">{ui.esc(c.get("detail", ""))}</div></div>'
             f'{ui.pill("ok" if ok else "bad", "정상" if ok else "실패")}</div>')
-    # 시각을 못 읽으면 나이도 모른다 — 모름은 낡음으로 친다(첫 화면
-    # `today.snapshot_checks` 와 같은 판정). `json.load` 는 `Infinity`·`1e400` 을
+    # 시각을 못 읽으면 나이도 모른다 — 모름은 낡음으로 친다(옛 오늘 화면
+    # 점검 띠가 쓰던 판정이다). `json.load` 는 `Infinity`·`1e400` 을
     # inf 로 읽어 `localtime`·`int` 가 OverflowError 를 내고, 안 접으면 화면 전체가
     # 실패한다(#568). 시계 역행(미래 ts)도 싱싱한 초록으로 세우지 않는다.
     try:
@@ -1269,8 +1275,8 @@ def live_agents(force=False):
         if (not force and _agents_cache["rows"] is not None
                 and now - _agents_cache["at"] < _AGENTS_TTL):
             return _agents_cache["rows"]
-    # **미스는 하나로 합친다**(이슈 #558). 오늘 화면이 fragment 셋(관제·신호
-    # 띠·나를 기다리는 것)에서 같은 값을 찾게 되면서, 차가운 방문마다 ssh 가
+    # **미스는 하나로 합친다**(이슈 #558). 한 화면의 fragment 여럿이
+    # 같은 값을 찾게 되면서(그때는 옛 오늘 화면의 관제·신호 띠·나를 기다리는 것 셋이었다), 차가운 방문마다 ssh 가
     # 세 번 동시에 날았다 — 값은 같은데 0.5초짜리 왕복만 세 배다. 먼저 든
     # 하나가 묻고 나머지는 그 결과를 받는다. 조회 자체는 여전히 락 **밖**이라
     # (`_agents_fetch_lock` 은 조회 직렬화 전용) 화면 렌더를 막지 않는다.
@@ -1313,8 +1319,8 @@ def live_agents(force=False):
 
 
 def peek_agents(max_age=None):
-    """캐시에 든 것만 준다 — **묻지 않는다**(ssh 0.5초). 오늘 화면 골격이
-    세션 수를 즉시 그리려고 쓰는 길이고, 비면 그 칸은 `…` 로 남았다가
+    """캐시에 든 것만 준다 — **묻지 않는다**(ssh 0.5초). 화면 골격이
+    세션 상태를 즉시 그리려고 쓰는 길이고(지금은 이슈 상세 패널 갈래), 비면 그 칸은
     fragment 가 채운다.
 
     `(행, 나이초)` 를 돌려준다 — **나이를 함께 내는 것이 계약이다**(4차 리뷰).
@@ -1684,7 +1690,7 @@ BG_KIND = claude_run.BG_KIND      # 어휘 SOT 는 claude_run
 
 
 def _agent_card(a, token):
-    """세션 한 장 — 상태·터미널·대화·종료.
+    """세션 한 장 — 상태·대화·종료. 웹 터미널 링크는 걷었다(이슈 #2395).
 
     종료 버튼을 여기 두는 이유가 이 화면의 존재 이유다(이슈 #25 1항): 턴이
     끝난 에이전트도 프로세스로 남아 실측 RSS 390MB 를 문다. `claude agents`
@@ -1693,15 +1699,11 @@ def _agent_card(a, token):
     **대화형(kind≠background) 세션엔 종료 버튼을 안 그린다** — 그건 사람이
     지금 터미널에서 쓰고 있는 세션이다. 목록에 보여 주는 것은 "저기서 뭐가
     돌고 있다"를 알기 위함이지 끄기 위함이 아니다."""
-    # 터미널 — 터미널 주소가 없으면 링크를 안 그린다(`issues.resume_href` 와 같은 규칙).
-    base = ttyd_base()
-    term = f"{base}:8098/?arg={urllib.parse.quote(claude_run.attach_arg(a['id']))}" if base else ""
     # 대화 주소는 세션 제공자가 만든다(issues._session_row 주석 참조). 없으면 링크 없음.
     href = sessionref.get().href(a["sid"] or "")
     talk = (f'<a href="{ui.addr(ui.esc(href))}">'
             f'{ui.icon("chat")} 대화</a>') if href else ""
-    links = [x for x in ((f'<a href="{ui.addr(ui.esc(term))}" target="_blank" rel="noopener">'
-                          f'{ui.icon("terminal")} 터미널</a>') if term else "", talk) if x]
+    links = [talk] if talk else []
     stop = ""
     if a["kind"] == BG_KIND:
         stop = (f'<form action="{ui.base()}/sessions/stop" method="post" '
@@ -2474,6 +2476,12 @@ POST_ROUTES = routes.Registry([
                  name="/issues/<id>/file"),
     # 세션 대화는 `Accept: application/json` 이면 JSON 으로 답한다
     # (`_sessionchat_reply`) — resp 는 폼 제출(JS 없음) 쪽 형식이다.
+    # 결정 답(이슈 #2394) — 그림이 실리면 multipart, 아니면 종전 urlencoded 다. 핸들러가 Content-Type 으로 가르고
+    # 상한은 `post_max_bytes` 가 본문 꼴까지 본다(`_dual_body`). 되돌림·밀어두기는 종전 사슬(`/decisions/` 갈래)에 남는다.
+    routes.Route("POST", "pred", decisions.is_answer_path, "_post_decision_answer",
+                 auth="field", body="multipart", resp="html",
+                 max_bytes=lambda: issue_file.MAX_UPLOAD_BYTES,
+                 name="/decisions/<id>/answer"),
     routes.Route("POST", "pred", is_sessionchat_send, "_post_sessionchat",
                  auth="field", body="multipart", resp="html",
                  max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
@@ -2645,12 +2653,10 @@ PLUGINS = plugin_registry.load_all(plugin_registry.Host(
     route=_plugin_route, tables={"GET": GET_ROUTES, "POST": POST_ROUTES},
     check_menu=ui.check_menu_items, add_menu=ui.add_menu_items,
     check_links=ui.check_ext_links, add_links=ui.add_ext_links,
-    # 콘솔 문맥(판 G, `plugin_registry.CONSOLE_CTX`) — 값은 부를 때 이 모듈 전역을 찾는 람다라
-    # 테스트가 `peek_agents`·`_load_snapshot` 등을 바꿔 끼우면 플러그인 호출에도 그대로 먹는다.
-    context={"peek_agents": lambda max_age=None: peek_agents(max_age),
-             "agents_or_none": lambda: _agents_or_none(),
-             "load_snapshot": lambda: _load_snapshot(),
-             "request_host": lambda: getattr(_REQ, "host", "")}))
+    # 콘솔 문맥(판 G, `plugin_registry.CONSOLE_CTX`) — 지금은 키가 없다(읽던 오늘 화면을 #2348 판 4 로 걷었다).
+    # 플러그인이 콘솔 값을 받아야 하면 여기 더한다 — 값은 부를 때 이 모듈 전역을 찾는 람다로 두면 테스트가
+    # 바꿔 끼운 것이 플러그인 호출에도 그대로 먹는다.
+    context={}))
 
 
 # 이슈 동작 표(이슈 #737 발견 5) — `/issues/<id>/<동작>` 폼 POST 의 동작 → issues
@@ -2738,10 +2744,15 @@ def is_multipart(content_type):
     return (content_type or "").lstrip().lower().startswith("multipart/")
 
 
+def _dual_body(path):
+    """본문 꼴 둘(multipart·urlencoded)을 받는 라우트인가 — urlencoded 면 종전 폼 상한이다."""
+    return path in DUAL_BODY_POST or decisions.is_answer_path(path)
+
+
 def post_max_bytes(path, content_type=""):
     # 표에 오른 라우트는 행의 상한이 정본이다 — 413 판정이 라우팅보다 앞이라
     # 여기서도 같은 표를 본다(행과 이 함수가 따로 놀면 상한이 두 벌이 된다).
-    if path in DUAL_BODY_POST and not is_multipart(content_type):
+    if _dual_body(path) and not is_multipart(content_type):
         return MAX_POST_BYTES
     route = POST_ROUTES.resolve("POST", path)
     limit = route.limit() if route is not None else None
@@ -3099,7 +3110,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_get(self):
         _REQ.ua = self.headers.get("User-Agent", "")
-        _REQ.host = self.headers.get("Host", "")      # 콘솔 문맥 `request_host`(판 G)
         try:
             u = urllib.parse.urlparse(self.path)
             ui.set_request_path(_app_path(u.path))   # 서브탭 aria-current 의 page/true 가르기(이슈 #2308) — 요청마다 덮어쓴다
@@ -3123,8 +3133,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 code, body = out
             elif u.path == "/":
-                # 루트는 코어 지금 화면이다(이슈 #1214) — google 이 켜져 있어도 판 1 Task 6 뒤로 표에 `/` 행이
-                # 없다(오늘 화면은 `/today`). 그 전에는 google 의 `/` 행이 먼저 받아 여기 오지 않는다.
+                # 루트는 코어 지금 화면이다(이슈 #1214) — google 이 켜져 있어도 표에 `/` 행이 없다(옛 오늘 화면은
+                # 걷었고 `/today` 는 `/` 로 302 한다, #2348 판 4).
                 # 예외는 `render_page` 안에서 접는다 — 여기까지 새는 것은 접히지 않은 예외다.
                 try:
                     code, body = 200, now_view.render_page(auth.page_token(), added=added, snap=_load_snapshot(),
@@ -3143,18 +3153,17 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == next_view.PATH:
                 # 손댈 것 조각(이슈 #1327 B10 → #2349 `now_list`) — 세션 상태가 아직이면 `data-refetch` 를 단다. 경고 갈래가
                 # 감시 스냅숏을 읽는다
-                code, body = 200, next_view.render_fragment(auth.page_token(), ttyd_base=ttyd_base(),
+                code, body = 200, next_view.render_fragment(auth.page_token(),
                                                             snap=_load_snapshot())
             elif u.path == todos.NEXT_PATH:
                 # 할 일 화면 조각(이슈 #2145) — 골격의 두 자리 `part=top`(답 기다림·머지 실패·멈춤·계정)·`part=rep`(안 본
                 # 리포트). 그 밖 값은 위 자리.
                 part = (q.get("part") or [""])[0]
-                code, body = 200, todos.render_fragment(auth.page_token(), part=part if part in todos.PARTS else "top",
-                                                        ttyd_base=ttyd_base())
+                code, body = 200, todos.render_fragment(auth.page_token(), part=part if part in todos.PARTS else "top")
             elif u.path == now_view.CARDS_PATH:
                 # 지금 화면 왼쪽 카드 조각(이슈 #1214) — 차례별 보기의 `/issues/flow` 처럼 코어 조각은 `/fragment/`
                 # 밖에 둔다(`/fragment/` 는 전부 플러그인 행이다). 세션 상태가 아직이면 조각이 `data-refetch` 를 단다.
-                code, body = 200, now_view.render_cards_fragment(auth.page_token(), ttyd_base=ttyd_base())
+                code, body = 200, now_view.render_cards_fragment(auth.page_token())
             elif u.path == now_view.DONE_PATH:
                 # 지금 화면 오늘 끝남 조각(이슈 #2349 Task 7) — 오늘 00:00 뒤 닫힘·머지·리포트를 이슈마다 한 줄
                 code, body = 200, now_view.render_done_fragment(auth.page_token())
@@ -3459,7 +3468,7 @@ class Handler(BaseHTTPRequestHandler):
                     # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)이다 — 엔진이 읽고 화면은 그대로다.
                     # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`·빠른 등록 `added`) 아래 상태별 목록이다.
                     try:
-                        code, body = 200, flow_view.render_page(auth.page_token(), ttyd_base=ttyd_base(), q=iq)
+                        code, body = 200, flow_view.render_page(auth.page_token(), q=iq)
                     except Exception as e:  # noqa: BLE001
                         code, body = 200, _page(f"차례별 보기 조회 실패: {e}", title="이슈",
                                                 active="/issues")
@@ -3497,7 +3506,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 작업 흐름 목록 조각(이슈 #1082 태스크 8) — web/flow.js 가 30초마다, 거르기 칸이 치는 대로(`q`, 이슈 #2344)
                 # 받아 간다. `/issues/` 접두 갈래(숫자 id) 앞에 둔다. 실패는 조각 모양 경고 하나(flow.js 는 목록 뿌리가
                 # 아니면 안 바꾼다).
-                code, body = 200, flow_view.render_list_fragment(auth.page_token(), ttyd_base=ttyd_base(),
+                code, body = 200, flow_view.render_list_fragment(auth.page_token(),
                                                                   q=(q.get("q") or [""])[0])
             elif (u.path.startswith("/issues/") and "/report/" in u.path
                   and parse_report_asset_path(u.path)[0] is not None):
@@ -3696,7 +3705,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    code, html = flow_view.render_panel(auth.page_token(), iid, ttyd_base=ttyd_base(),
+                    code, html = flow_view.render_panel(auth.page_token(), iid,
                                                         agents=agents)
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
@@ -3721,7 +3730,7 @@ class Handler(BaseHTTPRequestHandler):
                     seen_q = q.get("seen")
                     code, html = next_view.render_line_fragment(
                         auth.page_token(), iid, seen=(seen_q[0] if seen_q else "") if seen_q is not None else None,
-                        ttyd_base=ttyd_base(), fresh=(q.get("fresh") or [""])[0] == "1",
+                        fresh=(q.get("fresh") or [""])[0] == "1",
                         look=(q.get("look") or [""])[0])
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
@@ -3732,6 +3741,15 @@ class Handler(BaseHTTPRequestHandler):
                     # 계보 카드 띄우기 자리 조각(이슈 #1964 판단 3) — 경고를 지금 재고 한 번 누름 폼을 그린다. 읽기만 한다 —
                     # 띄우기는 그 폼을 사람이 눌렀을 때 `POST /issues/N/session` 이 한다. 조각 요청은 열람으로 세지 않는다.
                     code, html = next_view.render_chainact_fragment(auth.page_token(), iid)
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == issues.PROMOTE_CARD_ACTION:
+                    # 「팀으로 올리기」 카드 조각(이슈 #2294 판 5 결함 7) — 리포트 본문·개인 값 규칙·이슈 전체 훑기를 치르는
+                    # 미리 보기를 상세 첫 그림에서 떼어 여기서만 셈한다. 읽기만 한다 — 올리기는 카드 폼의 POST 가 한다.
+                    code, html = issues.render_promote_card(auth.page_token(), iid, (q.get("back") or [""])[0])
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -3751,7 +3769,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _agents_err = _agents_or_none()
                     reg, _reg_err = _registry_or_none()
                     code, body = talkview.render_page(auth.page_token(), iid, session=(q.get("session") or [""])[0],
-                                                      agents=agents, registry=reg, ttyd=ttyd_base())
+                                                      agents=agents, registry=reg)
                     if code == 200:
                         self._record_view(iid)
                 elif iid is not None and action == "talk/flow":
@@ -3760,7 +3778,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 쥐는 이슈 한 벌 — 기록 자리 풀이·이력 SQL(`data_version` 문턱)을 0.2초 회차 사이에 다시 쓴다.
                     memo = {}
                     args = {k: (q.get(k) or [""])[0] for k in ("sid", "from", "before", "session")}
-                    token, ttyd = auth.page_token(), ttyd_base()
+                    token = auth.page_token()
 
                     def talk_stamp(conn, *, agents, registry):
                         return talkview.flow_stamp(conn, iid, sid=args["sid"], frm=args["from"], before=args["before"],
@@ -3770,7 +3788,7 @@ class Handler(BaseHTTPRequestHandler):
                         del agents_err
                         return talkview.render_flow(conn, iid, sid=args["sid"], frm=args["from"], before=args["before"],
                                                     session=args["session"], token=token, agents=agents, registry=registry,
-                                                    reg_err=reg_err, ttyd=ttyd, stamp_in=stamp_in, can_wait=can_wait,
+                                                    reg_err=reg_err, stamp_in=stamp_in, can_wait=can_wait,
                                                     memo=memo)
                     code, html = _wait_reply(q, stamp=talk_stamp, draw=talk_draw)
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
@@ -3840,7 +3858,7 @@ class Handler(BaseHTTPRequestHandler):
                     # stamp 면 304(본문 없음). 목록 조회 실패 사유도 넘긴다 — 버리면 못
                     # 물어본 것이 「멈췄다」로 그려진다(#746 I4, 최종 리뷰 I-4). 기다림(`wait=1`)의 세 갈래는 `_wait_reply`.
                     sid = (q.get("sid") or [""])[0]
-                    token, ttyd = auth.page_token(), ttyd_base()
+                    token = auth.page_token()
 
                     def chat_stamp(conn, *, agents, registry):
                         return sessionchat.issue_stamp(conn, iid, sid, registry=registry, agents=agents)
@@ -3848,7 +3866,7 @@ class Handler(BaseHTTPRequestHandler):
                     def chat_draw(conn, *, agents, agents_err, registry, reg_err, stamp_in, can_wait):
                         return sessionchat.render_fragment(conn, iid, sid, token=token, agents=agents,
                                                            agents_err=agents_err, stamp_in=stamp_in, registry=registry,
-                                                           reg_err=reg_err, ttyd=ttyd, can_wait=can_wait)
+                                                           reg_err=reg_err, can_wait=can_wait)
                     # sid 꼴은 자리·glob·경로 메모를 쓰기 전에 거른다
                     code, html = _wait_reply(q, stamp=chat_stamp, draw=chat_draw,
                                              valid=bool(peersock.SID_RE.match(sid)))
@@ -3878,7 +3896,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         code, body = issues.render_issue_detail(
                             auth.page_token(), iid, agents=agents,
-                            agents_error=agents_error, ttyd_base=ttyd_base(),
+                            agents_error=agents_error,
                             back=(q.get("back") or ["/issues"])[0],
                             edit=(q.get("edit") or [""])[0] == "1",
                             editlog=editlog, renamed=renamed,
@@ -4094,16 +4112,16 @@ class Handler(BaseHTTPRequestHandler):
                 # 이슈 #2348 — 기본 보기는 「대화」(이슈 하나가 한 줄), 옛 주소(`?s=`·`?more=1`)·
                 # `?view=rounds` 는 세션별(회차 하나가 한 행, 옛 목록 그대로)
                 if talklist.view_of(q) == "talk":
-                    code, body = 200, talklist.render_view(auth.page_token(), q, ttyd_base=ttyd_base())
+                    code, body = 200, talklist.render_view(auth.page_token(), q)
                 else:
-                    code, body = 200, sessionlist.render_page(auth.page_token(), q, ttyd_base=ttyd_base())
+                    code, body = 200, sessionlist.render_page(auth.page_token(), q)
             elif u.path == "/sessions/talk":
                 # 대화 목록 조각(이슈 #2348) — 거르기 `q`·그 밖 묶음의 쪽 `p`·메뉴 시트 꼴 `top`. 실패는 조각 모양 alert.
-                code, body = 200, talklist.render_list(q, ttyd_base=ttyd_base())
+                code, body = 200, talklist.render_list(q)
             elif u.path == "/sessions/steps":
                 # 펼친 조각(이슈 #1024) — 행 하나의 단계 목록. 실패는 조각 모양 alert.
                 code, body = 200, sessionlist.render_steps_fragment(
-                    q, token=auth.page_token(), ttyd_base=ttyd_base())
+                    q, token=auth.page_token())
             elif u.path == "/sessions/list":
                 # 30초 자동 재조회 조각(web/sessions.js) — 목록 묶음만. 펼친 행은 JS 가 그대로 둔다.
                 code, body = 200, sessionlist.render_list_fragment(q)
@@ -4267,8 +4285,7 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, notifications.render_page(
                         auth.page_token(),
                         kind=notifications.parse_kinds(q.get("kind") or []),
-                        n=notifications.parse_n((q.get("n") or [""])[0]),
-                        ttyd_base=ttyd_base())
+                        n=notifications.parse_n((q.get("n") or [""])[0]))
                 except Exception as e:
                     code, body = 200, _page(f"알림함 조회 실패: {e}",
                                             title="알림",
@@ -5254,6 +5271,37 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", self.path, False, code)
         self._send(code, body)
 
+    def _post_decision_answer(self, u, length):
+        """POST /decisions/<id>/answer — 결정 답(이슈 #2394). 본문 꼴로 가른다: urlencoded 는 종전 폼(글·번호), multipart 는
+        그림(`img` 파트)이 실린 답이다. 토큰은 두 꼴 다 폼 필드 `token`. 몸통은 `decisions.handle_answer` 하나다."""
+        ct = self.headers.get("Content-Type", "")
+        tok_hdr = bool(self.headers.get("X-Watchdog-Token"))
+        data = self.rfile.read(length) if length else b""
+        files = []
+        if is_multipart(ct):
+            form, ffiles = (issue_file.parse_multipart(data, ct) if len(data) == length else (None, None))
+            if form is None:
+                # 짧은 읽기·형식 위반 — 잘린 그림으로 결정을 닫지 않는다(첨부 업로드와 같은 계약)
+                _log("POST", self.path, tok_hdr, 400)
+                self._send(400, _page("본문이 끊겼거나 multipart 폼이 아니다 — 답하지 않았다"))
+                return
+            files = [f for f in ffiles if f["name"] == "img"]
+        else:
+            form = urllib.parse.parse_qs(data.decode("utf-8", "replace"))
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, body, loc = 403, _page("토큰 불일치"), ""
+        else:
+            did, _action = decisions.parse_decision_path(u.path)
+            code, body, loc = decisions.handle_answer(did, form, files)
+        if loc:
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+            _log("POST", self.path, tok_hdr, 302)
+            return
+        _log("POST", self.path, tok_hdr, code)
+        self._send(code, body)
+
     def _post_sessionchat(self, u, length):
         """POST /issues/<id>/sessionchat — 토큰은 multipart 필드라 여기서 잰다."""
         # 세션 대화 보내기(이슈 #769) — 첨부 업로드와 같은 multipart 계약
@@ -5514,7 +5562,6 @@ class Handler(BaseHTTPRequestHandler):
         찍는다(A2 가 피하려던 바로 그 자리). 라우트는 더 정확한 라벨을
         덧쓰기만 하면 되고, 지우는 책임은 지지 않는다."""
         _REQ.ua = self.headers.get("User-Agent", "")
-        _REQ.host = self.headers.get("Host", "")      # keep-alive 앞 GET 의 값이 남지 않게
         auth.bind_request(self.headers)
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         try:
@@ -6053,9 +6100,7 @@ class Handler(BaseHTTPRequestHandler):
                     loc = ""
                     if did is None:
                         code, body = 404, _page("없는 경로")
-                    elif action == "answer":
-                        code, body, loc = decisions.handle_answer(did, form)
-                    elif action == "reopen":
+                    elif action == "reopen":   # answer 는 표 라우트(`_post_decision_answer`, 이슈 #2394)로 옮겼다
                         code, body, loc = decisions.handle_reopen(did, form)
                     elif action == "defer":     # 밀어두기·되올리기(이슈 #1936)
                         code, body, loc = decisions.handle_defer(did, form)

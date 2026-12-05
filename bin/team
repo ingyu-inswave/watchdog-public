@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
 """team — 이 콘솔과 팀 서버의 연결(이슈 #2294 판 B 2.5·판 C).
 
-    watchdog team check      # 서버 <주소>, 나 <아이디>, 세대 <epoch>, 순번 <head>
+    watchdog team check      # 서버 <주소>, 나 <아이디>, 세대 <epoch>, 순번 <head> (합류했으면 부딪힘 <n> 과 그 줄들)
     watchdog team join       # 합류 — 합류: 서버 <주소>, 나 <아이디>, 세대 <epoch>, 받은 변경 <n>
     watchdog team status     # /team 과 같은 내용(상태·보낼 것·막힌 줄·올라갈 차례·부딪힘)
     watchdog team sync       # 「지금 맞추기」 — 콘솔의 받기 스레드를 깨워 곧바로 받게 한다
     watchdog team held [retry|drop <줄 번호>]          # 막힌 줄 목록 · 다시 보내기 · 버리고 서버 것으로
     watchdog team leave [--purge [--drop-unsent] --yes] # 떠나기(팀 사본 읽기 전용) · 팀 사본 지우기
+    watchdog team first-ids  # 번호 맞추기(작성자 콘솔, 전환 S1) — 서버 첫 번호를 [server.first_ids] 로 찍는다
+    watchdog team first-ids --show                     # 적어 둔 번호 맞추기 기록만 다시 찍는다(쓰지 않는다)
+    watchdog team adopt-project <키>                    # 부딪힘 ㄹ 의 개인 프로젝트를 서버의 같은 키 팀 프로젝트로 입양
 
 주소는 사이트 설정 `[team] url`, 토큰은 `[team] token_file`(기본 `~/.watchdog/team-token`, 첫 줄, 600)이다. 실패하면
-무엇을 고칠지 한 줄로 말한다. 종료코드: 0 됐다 · 1 고칠 것이 있다(또는 바꾸지 않았다) · 2 인자 오류. `check` 로직은
+무엇을 고칠지 한 줄로 말한다. 종료코드: 0 됐다 · 1 고칠 것이 있다(또는 바꾸지 않았다) · 2 인자 오류 · 3 팀 서버에
+닿지 못했다. 3 은 망을 부르는 하위 명령(`check`·`join`·`held drop`·`adopt-project`)이 실패로 끝났고 마지막 서버 부름이 닿지 못했을 때(연결
+거절·이름 풀기·시간 초과·TLS, 또는 `teamapi` 가 망 예외를 낸 때)다 — 그 명령이 낸 줄 대신 `팀 서버에 닿지 못했다(<주소>):
+<까닭> — <고칠 것>` 한 줄만 낸다(판 5 결함 6). `sync` 는 팀 서버가 아니라 이 PC 의 관제소 콘솔을 불러 못 닿으면 1 이다. `check` 로직은
 `teamapi.check` 가 들고 끝에 거절 뒤 다음 `GET /me` 확인을 지금으로 당긴다(`teamsync.recheck_now`). `sync` 는 콘솔의
-`POST /team/sync` 를 부른다(받기는 콘솔의 `team-sync` 스레드가 한다). `join`·`status`·`held`·`leave` 는 이 PC 의 관제소
-DB 를 직접 연다 — `join` 의 첫 받기와 `held drop` 의 다시 받기는 이 프로세스가 한다(콘솔 스레드와 함께 돌아도 된다).
+`POST /team/sync` 를 부른다(받기는 콘솔의 `team-sync` 스레드가 한다). `join`·`status`·`held`·`leave`·`first-ids`·
+`adopt-project` 는 이 PC 의 관제소 DB 를 직접 연다 — `join` 의 첫 받기, `held drop` 의 다시 받기, `adopt-project` 뒤의
+처음부터 다시 받기는 이 프로세스가 한다(콘솔 스레드와 함께 돌아도 된다).
 `leave --purge` 는 `--yes` 없이는 지울 수와 바이트만 보이고 아무것도 바꾸지 않는다(되돌릴 수 없는 일이다)."""
 import argparse
 import contextlib
+import http.client
+import io
 import json
 import os
 import sqlite3
@@ -26,6 +35,46 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
 import sitecfg  # noqa: E402
 import teamapi  # noqa: E402
+
+
+UNREACHABLE = 3
+
+
+class _Unreachable(Exception):
+    """`teamapi.call` 이 망 예외를 그대로 냈다 — 까닭 글을 든다."""
+
+
+@contextlib.contextmanager
+def _team_net():
+    """이 프로세스의 팀 서버 부름(`teamapi.call`)을 지켜본다 → `{"net": 까닭 또는 None}` — 마지막 부름이 못 닿았으면
+    까닭(`teamapi` 의 `{"error": "net"}` 답), 닿았으면 None. 망 예외가 새어 나오면 `_Unreachable` 로 바꿔 낸다(traceback
+    대신 한 줄). `teamsync`·`teampush` 는 `teamapi.call` 을 모듈 이름으로 부르므로 여기서 갈아 끼우면 다 지난다 — 끝나면
+    되돌린다. `NotConfigured`(주소 없음)는 망 실패가 아니라 설정 문제라 그대로 둔다."""
+    real = teamapi.call
+    seen = {"net": None}
+
+    def call(*a, **kw):
+        try:
+            code, body, h = real(*a, **kw)
+        except teamapi.NotConfigured:
+            raise
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise _Unreachable(str(getattr(e, "reason", None) or e) or type(e).__name__) from e
+        net = code == 0 and isinstance(body, dict) and body.get("error") == "net"
+        seen["net"] = (str(body.get("message") or "") or "?") if net else None
+        return code, body, h
+
+    teamapi.call = call
+    try:
+        yield seen
+    finally:
+        teamapi.call = real
+
+
+def _unreachable(why):
+    print(f"팀 서버에 닿지 못했다({teamapi.url()}): {why} — [team] url 이 맞는지({sitecfg.site_path()}), 서버가 떠 "
+          "있는지, 이 PC 에서 그 주소로 갈 수 있는지(사내망·VPN) 보라", file=sys.stderr)
+    return UNREACHABLE
 
 
 def _print(rc, lines):
@@ -70,6 +119,9 @@ def _check(_a):
             ts = _joined_teamsync(conn)
             if ts is not None:
                 ts.recheck_now(conn)                # 거절 뒤면 콘솔 스레드가 곧바로 `GET /me` 로 다시 본다
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT kind, key, rule, detail FROM team_conflict ORDER BY kind, key")]
+                _print(rc, [f"부딪힘 {len(rows)}", *_conflict_lines(rows)])   # 정보다 — 종료 코드는 그대로
     except sqlite3.Error as e:
         print(f"경고: 관제소 DB 를 못 열어 거절 확인을 당기지 못했다 — {e}", file=sys.stderr)
     return rc
@@ -101,10 +153,21 @@ def _status(_a):
     out += _held_lines(st["held"])
     out += [f"올라갈 차례: 이슈 #{p['issue_id']} {p['state']}" + (f" — {p['error']}" if p["error"] else "")
             for p in st["pending"]]
-    out += [f"부딪힘: {c['kind']} {c['key']} ({c['rule']}) {c['detail']}".rstrip() for c in st["conflicts"]]
+    out += _conflict_lines(st["conflicts"])
     out += [f"서버에 없는 팀 기록: {t} {v if isinstance(v, int) else ', '.join(f'#{i}' for i in v)}"
             for t, v in st["orphans"].items()]
     return _print(0, out)
+
+
+def _conflict_lines(rows):
+    """부딪힘 줄(`status` 와 `check` 가 함께 쓴다) — 프로젝트 ㄹ 이면 입양 명령을 붙인다."""
+    out = []
+    for c in rows:
+        line = f"부딪힘: {c['kind']} {c['key']} ({c['rule']}) {c['detail']}".rstrip()
+        if c["kind"] == "project" and c["rule"] == "ㄹ":
+            line += f" — watchdog team adopt-project {c['key']}"
+        out.append(line)
+    return out
 
 
 def _held_lines(held):
@@ -135,7 +198,27 @@ def _held(a):
         return _print(1, ["서버 것을 받지 못했다 — 줄은 그대로 막혀 있다. watchdog team check 로 연결을 보라"])
 
 
+def _schema_plugins():
+    """정말 지울 때(`--purge --yes`) 켠 플러그인의 표 자리(`schema`)를 싣는다 → 못 실은 것의 한 줄, 다 실었으면 None.
+    이 프로세스는 콘솔(`load_all`) 밖이라 싣지 않으면 `tracker.ISSUE_DELETE_HOOKS` 가 비어 플러그인 행(google 의
+    `issue_chat`·`cal_event` 등)이 팀 사본을 지운 뒤에도 남는다 — 훅 없이 반쯤 지우느니 거절한다. DB 를 열기 전에
+    부른다(`tracker.connect` 가 실린 플러그인 표를 만든다 — 훅이 지울 표가 있어야 한다)."""
+    import plugin_registry  # 함수 안 — 지울 때만 싣는다
+    try:
+        plugin_registry.load_headless(("schema",))
+    except Exception as e:  # noqa: BLE001 — 적재 자체가 깨져도 한 줄 거절
+        return f"{type(e).__name__}: {e}"
+    bad = sorted((n, why) for (n, kind), why in plugin_registry.HEADLESS_FAILED.items() if kind == "schema")
+    return "; ".join(f"{n}: {why}" for n, why in bad) or None
+
+
 def _leave(a):
+    if a.purge and a.yes:
+        why = _schema_plugins()
+        if why is not None:
+            print(f"플러그인 표를 싣지 못했다({why}) — 플러그인 삭제 훅 없이는 팀 사본을 지우지 않는다. "
+                  "플러그인을 고치거나 끄고 다시 쳐라", file=sys.stderr)
+            return 1
     with _db() as conn:
         ts = _joined_teamsync(conn)
         if ts is None:
@@ -147,6 +230,54 @@ def _leave(a):
         print("지우려면 --yes 를 붙여 다시 쳐라 — 되돌릴 수 없다", file=sys.stderr)
         return 1
     return rc
+
+
+def _first_ids(a):
+    import migrate  # 함수 안 — 번호 맞추기에서만 싣는다
+    with _db() as conn:
+        if a.show:
+            try:
+                got = migrate.cutover_show(conn)
+            except migrate.CutoverRefused as e:
+                return _print(1, [str(e)])
+            if got is None:
+                return _print(1, ["번호 맞추기 기록이 없다 — 전환 S1 에서 watchdog team first-ids 를 먼저"])
+            print(migrate.first_ids_toml(got), end="")
+            return 0
+        try:
+            got = migrate.cutover_ids(conn)
+        except migrate.CutoverRefused as e:
+            return _print(1, [f"번호 맞추기를 거절했다 — {e}"])
+    print(migrate.first_ids_toml(got), end="")
+    print("개인 다음 번호를 올렸다 — 되돌릴 수 없다" if got["new"] else "이미 맞췄다 — 기록을 다시 찍는다",
+          file=sys.stderr)
+    return 0
+
+
+def _adopt_project(a):
+    with _db() as conn:
+        ts = _joined_teamsync(conn)
+        if ts is None:
+            return _not_joined()
+        if ts.is_left(conn):   # 떠난 콘솔은 다시 받기가 멈춰 입양한 프로젝트의 연결이 묶이지 않는다
+            return _print(1, ["팀을 떠난 콘솔이다 — 입양은 다시 합류(watchdog team join)한 뒤에"])
+        code, body, _h = ts.api(conn, "GET", "/projects", timeout=ts.JSON_TIMEOUT)
+        if code != 200 or not isinstance(body, dict):
+            return _print(1, [f"서버에서 팀 프로젝트 목록을 못 받았다({code})"])   # 못 닿음이면 main 이 3 으로 바꾼다
+        row = next((p for p in body.get("projects") or () if isinstance(p, dict) and p.get("key") == a.key), None)
+        if row is None:
+            return _print(1, [f"서버에 팀 프로젝트 {a.key} 이 없다 — 포털에서 먼저 등록하라"])
+        import teamapply
+        import teampull
+        try:
+            got = teamapply.adopt_project(conn, row)
+        except ValueError as e:
+            return _print(1, [str(e)])
+        done = teampull.resync(conn)
+    out = [f"팀 프로젝트로 입양: {a.key}(로컬 id {got['id']}) — 이름·상태·브리프는 서버 값, 판본·마일스톤·첨부는 그대로"]
+    if done is None:
+        out.append("다시 받기가 도중에 멈췄다 — 콘솔이 이어 받는다")
+    return _print(0, out)
 
 
 def _sync(_a):
@@ -184,12 +315,35 @@ def main(argv=None):
     p.add_argument("--drop-unsent", action="store_true", help="안 보낸 줄이 있어도 지운다(--purge 와 함께)")
     p.add_argument("--yes", action="store_true", help="--purge 를 정말 한다(없으면 미리 보기)")
     p.set_defaults(fn=_leave)
+    p = sub.add_parser("adopt-project", help="부딪힘 ㄹ 의 개인 프로젝트를 같은 키의 팀 프로젝트로 입양한다")
+    p.add_argument("key", help="프로젝트 키(서버 포털에 같은 키로 등록돼 있어야 한다)")
+    p.set_defaults(fn=_adopt_project)
+    p = sub.add_parser("first-ids", help="번호 맞추기(전환 S1) — 서버 첫 번호를 [server.first_ids] 로 찍는다")
+    p.add_argument("--show", action="store_true", help="적어 둔 기록만 다시 찍는다(쓰지 않는다)")
+    p.set_defaults(fn=_first_ids)
     a = ap.parse_args(argv)
+    # 표준에러는 모아 두었다가 낸다 — 못 닿음으로 끝나면 하위 명령의 줄(`[teampush] … 실패` 같은 곁줄 포함) 대신 한 줄만.
+    buf = io.StringIO()
+    why = None
     try:
-        return a.fn(a)
+        with _team_net() as net, contextlib.redirect_stderr(buf):
+            try:
+                rc = a.fn(a)
+            except _Unreachable as e:
+                rc, why = UNREACHABLE, str(e)
+        if why is None and rc != 0 and net["net"] is not None:
+            why = net["net"]
     except sitecfg.SiteError as e:
+        sys.stderr.write(buf.getvalue())
         print(f"사이트 설정을 못 읽는다 — {e}", file=sys.stderr)
         return 1
+    except BaseException:
+        sys.stderr.write(buf.getvalue())
+        raise
+    if why is not None:
+        return _unreachable(why)
+    sys.stderr.write(buf.getvalue())
+    return rc
 
 
 if __name__ == "__main__":

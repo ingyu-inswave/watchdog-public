@@ -6,7 +6,7 @@
 | 함수 | commit | rollback | BEGIN | tx() 안에서 |
 |---|---|---|---|---|
 | `tracker.connect` → `_migrate`·`_seed_people`·`_migrate_notification_read`·`setting_set` | 6곳(`_seed_people` 1429·1443, 1466, 4152 등) | 1445 | 1430 | **tx 안에서 안 부른다** — 연결 때 tx 밖에서 돈다 |
-| `tracker.create`(+`_event`) | 1899 · 따라간 `set_issue_projects`·`add_log` | 팀 길 두 곳(표지 걷기) | — | 미뤄진다. 따라간 둘과 rollback 은 합류한 콘솔의 팀 길(판 C 3.5)에서만 돈다 — 서버 DB 는 합류하지 않아 닿지 않는다 |
+| `tracker.create`(+`_event`) | 1899 · 따라간 `set_issue_projects`·`add_log` | 팀 길 세 곳(표지 걷기 둘, 떠난 콘솔의 서버 먼저 만들기 되돌림 하나 — 판 5 리뷰) | — | 미뤄진다. 따라간 둘과 rollback 은 합류한 콘솔의 팀 길(판 C 3.5)에서만 돈다 — 서버 DB 는 합류하지 않아 닿지 않는다 |
 | `tracker.update` | 2249 | 2230(`expect` 어긋남) | — | 미뤄진다. `expect=` 는 열린 트랜잭션에서 ValueError 라(1987) 서버는 `expect` 없이 부른다 |
 | `tracker.set_parent` | 4490·4504 | — | — | 미뤄진다 |
 | `tracker.add_log` | 5186 | — | — | 미뤄진다 |
@@ -49,7 +49,7 @@ WD = pathlib.Path(__file__).resolve().parent.parent
 # (모듈, 함수) → (commit 수, rollback 수, BEGIN 수) — 같은 모듈 안에서 부르는 함수까지 따라가 센다.
 SITES = {
     ("tracker", "connect"): (6, 1, 1),
-    ("tracker", "create"): (3, 2, 0),
+    ("tracker", "create"): (3, 3, 0),
     ("tracker", "update"): (1, 1, 0),
     ("tracker", "set_parent"): (2, 0, 0),
     ("tracker", "add_log"): (1, 0, 0),

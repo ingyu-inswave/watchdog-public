@@ -125,7 +125,7 @@ def test_rows_keep_only_the_window_on_both_sources(conn):
 
 def test_deleted_issue_row_shows_but_never_links(conn):
     """이벤트 행은 감사 기록이라 이슈가 지워져도 남는다 — 링크를 감으면
-    눌러서 404 다(오늘 화면·`/sessions` 타임라인과 같은 규칙)."""
+    눌러서 404 다(옛 오늘 화면·`/sessions` 타임라인과 같은 규칙)."""
     gone = tracker.create(conn, "곧 지울 이슈", size="M")
     alive = tracker.create(conn, "살아 있는 이슈", size="M")
     _event(conn, "close", _ago(1), gone)

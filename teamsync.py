@@ -394,7 +394,7 @@ def _apply_ctx(conn):
 
 
 def apply_decision_created(conn, iid, log_id, req, body):
-    """서버가 만든 결정을 넣는다 → 서버 결정 id, 응답 꼴이 틀렸으면 None(아무것도 바꾸지 않는다). 임시 로그를
+    """서버가 만든 결정을 넣는다 → 서버 결정 id, 응답 꼴이 틀렸거나 그새 팀을 떠났으면 None(아무것도 바꾸지 않는다). 임시 로그를
     `log_text` 로 실어 갔으면 응답의 로그로 바꿔 달고 그 로그의 보낼 칸 줄을 지운다(표지 안이라 트리거가 꺼져 있다)."""
     import teamapply
     import teampush
@@ -406,19 +406,20 @@ def apply_decision_created(conn, iid, log_id, req, body):
         did = int(dec["id"])
         log = body.get("log")
         with teamschema.applying(conn, "decision"):
+            refuse_if_left(conn)
             if sent_text and log_id is not None and isinstance(log, dict):
                 teampush.renumber_log(conn, iid, log_id, log)
                 conn.execute("DELETE FROM sync_outbox WHERE entity='log' AND row_id=? AND state<>'done'",
                              (int(log["id"]),))
             teamapply.apply_decision_row(conn, dec, ctx)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, Left):
         return None
     teamapply.run_after(conn, ctx)
     return did
 
 
 def apply_report_created(conn, iid, body):
-    """서버가 만든 리포트의 메타와 할 일을 넣는다 → `(rid, sha256)`, 응답 꼴이 틀렸으면 None. 본문은 부르는 쪽이
+    """서버가 만든 리포트의 메타와 할 일을 넣는다 → `(rid, sha256)`, 응답 꼴이 틀렸거나 그새 팀을 떠났으면 None. 본문은 부르는 쪽이
     커밋 뒤 디스크에 쓴다(`body_written`). 임시 길(`tracker.add_report`)과 같은 `report` 사건을 한 번 쓴다 — 「최근」과
     브리핑의 리포트 수가 그 사건을 센다."""
     import teamapply
@@ -428,18 +429,19 @@ def apply_report_created(conn, iid, body):
         rep = body["report"]
         rid = int(rep["id"])
         with teamschema.applying(conn, "report"):
+            refuse_if_left(conn)
             teamapply.apply_report_meta(conn, rep, ctx)
             for t in body.get("todos") or ():
                 teamapply.apply_todo_row(conn, t, ctx)
             tracker._event(conn, "report", int(rep["issue_id"]), "", rep.get("title") or "결과 리포트")
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, Left):
         return None
     teamapply.run_after(conn, ctx)
     return rid, rep.get("sha256") or ""
 
 
 def apply_file_created(conn, iid, body):
-    """서버가 만든 첨부의 메타를 넣는다 → `(fid, sha256)`, 응답 꼴이 틀렸으면 None."""
+    """서버가 만든 첨부의 메타를 넣는다 → `(fid, sha256)`, 응답 꼴이 틀렸거나 그새 팀을 떠났으면 None."""
     import teamapply
     import teamschema
     ctx = _apply_ctx(conn)
@@ -447,8 +449,9 @@ def apply_file_created(conn, iid, body):
         row = body["file"]
         fid = int(row["id"])
         with teamschema.applying(conn, "file"):
+            refuse_if_left(conn)
             teamapply.apply_file_meta(conn, row, ctx)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, Left):
         return None
     teamapply.run_after(conn, ctx)
     return fid, row.get("sha256") or ""
@@ -526,9 +529,14 @@ def probe_me(conn, *, now=None):
     (안 옮기면 `run_cycle` 이 2초마다 부른다). 200 이고 사람이 `team.login` 과 같으면 `state='ok'`·끊김 표시 지우기·
     `wake()`. 410 `epoch_changed` 도 토큰은 받은 것이라 풀고, 세대 바뀜은 `on_http_fail` 이 다시 받기 표시로 남긴다.
     401·426 은 `on_refused`(그 코드의 상태로). 200 인데 다른 사람이면(토큰 파일에 남의 토큰) 풀지 않는다 — 이 PC 의
-    보낼 칸이 남의 이름으로 가지 않게. 못 닿음·5xx 는 상태를 그대로 둔다(끊김 표시를 세우지 않는다)."""
+    보낼 칸이 남의 이름으로 가지 않게. 판이 아직 서버가 받는 폭 밖이면(`me.version.ok` 거짓 — `me` 는 판 문 밖이라 늘
+    200 이다) 풀지 않는다(판 D 작업 4). 못 닿음·5xx 는 상태를 그대로 둔다(끊김 표시를 세우지 않는다)."""
     set_setting(conn, "team.recheck_at", plus(now, RECHECK_SEC))
     code, body, h = api(conn, "GET", "/me", timeout=JSON_TIMEOUT)
+    if (code == 200 and isinstance(body, dict) and isinstance(body.get("version"), dict)
+            and body["version"].get("ok") is False):
+        on_refused(conn, 426, now=now)
+        return False
     err = body.get("error", "") if isinstance(body, dict) else ""
     if code == 200 and isinstance(body, dict):
         if not body.get("login") or body.get("login") != login(conn):
@@ -659,43 +667,80 @@ def _personal_github(conn, key):
 def launch_gate(iid, *, conn=None):
     """세션 발사·이어 깨우기의 담당 문턱(spec 3.9) → 빈 값이면 통과, 아니면 거절 사유(`refused:` 는 부르는 쪽이 붙인다).
 
-    팀 번호대가 아니면 통과. 떠난 콘솔(`is_left`)이면 사람 발사도 `teamschema.READONLY_MSG` 로 거절한다. 그 이슈의 `repo:` 키가 ㄴ 부딪힘(같은 키·다른 GitHub)이면 사람 발사도 거절한다(판 E 3.6).
-    담당이 나면 통과, 사람 발사 표지 안이면 담당을 나로 바꾸고(남이 담당이었으면 「담당을 <옛> 에서 넘겨받았다」 로그)
-    통과, 그 밖에는 「담당이 아니다(담당 <아이디 또는 없음>)」. 로컬 칸만 본다 — 망을 부르지 않는다(3.11).
+    판정은 `launch_check`, 넘겨받기 쓰기는 `take_over` 다 — 여기는 둘을 잇달아 부른다(판정이 통과하고 넘겨받기가
+    필요하면 곧바로 쓴다). 발사 결과를 보고 쓰는 쪽(`dispatch.run_claude`·`resume_claude`)은 둘을 갈라 부른다
+    (이월 결함 7).
 
     `conn` 을 받으면 그 연결에서 **커밋하지 않는다** — 부르는 쪽이 트랜잭션을 쥐고 있을 수 있다(`coord._call_locked`).
     없으면 스스로 연 연결에서 커밋한다."""
+    why, old = launch_check(iid, conn=conn)
+    if not why and old is not None:
+        take_over(iid, old, conn=conn)
+    return why
+
+
+def launch_check(iid, *, conn=None):
+    """`launch_gate` 의 판정 몫(이월 결함 7) → (거절 사유, 넘겨받을 옛 담당). 통과면 ("", None), 넘겨받기가 필요하면
+    ("", <옛 담당 — 없었으면 "">). 아무것도 쓰지 않는다.
+
+    팀 번호대가 아니면 통과. 떠난 콘솔(`is_left`)이면 사람 발사도 `teamschema.READONLY_MSG` 로 거절한다. 그 이슈의 `repo:` 키가 ㄴ 부딪힘(같은 키·다른 GitHub)이면 사람 발사도 거절한다(판 E 3.6).
+    담당이 나면 통과, 사람 발사 표지 안이면 넘겨받기가 필요한 통과, 그 밖에는 「담당이 아니다(담당 <아이디 또는
+    없음>)」. 사람 발사 표지(`in_manual`)는 여기서만 읽는다 — 쓰는 때에는 표지가 이미 내려갔을 수 있다. 로컬 칸만
+    본다 — 망을 부르지 않는다(3.11)."""
     import repos  # 함수 안 — 맨 위는 뿌리 모듈만
     import teamschema
     with _conn(conn) as c:
         if iid is None or not teamrange.is_team_id(c, "issue", iid):
-            return ""
+            return "", None
         row = tracker.get(c, iid)
         if row is None:
-            return ""
+            return "", None
         if is_left(c):
-            return teamschema.READONLY_MSG      # 떠난 콘솔의 팀 사본은 읽기 전용 — 사람 발사도 넘겨받지 못한다
+            return teamschema.READONLY_MSG, None  # 떠난 콘솔의 팀 사본은 읽기 전용 — 사람 발사도 넘겨받지 못한다
         key = repos.tag_repo(row["tags"])
         hit = key and c.execute("SELECT detail FROM team_conflict WHERE kind='repo' AND key=? AND rule='ㄴ'",
                                 (key,)).fetchone()
         if hit:
-            return f"팀 레포 {key} 가 이 PC 의 개인 레포 {_personal_github(c, key)} 와 키가 같다"
+            return f"팀 레포 {key} 가 이 PC 의 개인 레포 {_personal_github(c, key)} 와 키가 같다", None
         me = login(c)
         if me and row["assignee"] == me:
-            return ""
+            return "", None
         if in_manual() and me:
-            old = row["assignee"]
-            own = conn is None
-            tracker.update(c, iid, assignee=me, commit=own)          # 트리거 → 보낼 칸
-            if old:
-                tracker.add_log(c, iid, f"담당을 {old} 에서 넘겨받았다", commit=own)
-            return ""
-        return f"담당이 아니다(담당 {row['assignee'] or '없음'})"
+            return "", row["assignee"] or ""
+        return f"담당이 아니다(담당 {row['assignee'] or '없음'})", None
+
+
+def take_over(iid, old, *, conn=None):
+    """넘겨받기 쓰기 — 지금 담당이 아직 `old` 일 때만 assignee=나 + (`old` 가 비지 않았으면) 「담당을 <old> 에서
+    넘겨받았다」 로그. 행을 다시 읽어 판정 뒤 누가 담당을 바꿨으면 손대지 않는다. 두 쓰기는 트리거가 보낼 칸에
+    싣는다. `conn` 을 받으면 커밋하지 않는다. 바꿨으면 True."""
+    with _conn(conn) as c:
+        row = tracker.get(c, iid)
+        me = login(c)
+        if row is None or not me or (row["assignee"] or "") != (old or ""):
+            return False
+        own = conn is None
+        tracker.update(c, iid, assignee=me, commit=own)          # 트리거 → 보낼 칸
+        if old:
+            tracker.add_log(c, iid, f"담당을 {old} 에서 넘겨받았다", commit=own)
+        return True
 
 
 def is_left(conn):
     """팀을 떠난 콘솔인가(`team.state='left'`) — 번호대는 남지만 팀 사본은 읽기 전용이라 팀 이슈는 내 담당이 아니다."""
     return setting(conn, "team.state") == "left"
+
+
+class Left(Exception):
+    """서버 응답을 넣으려는데 그새 팀을 떠났다(`team.state='left'`) — `applying` 이 되돌린다."""
+
+
+def refuse_if_left(conn):
+    """서버 응답을 팀 번호대 행으로 넣는 `teamschema.applying` 몸통의 **첫 줄**에서 부른다 — 떠났으면 `Left`.
+    쓰기 잠금(`BEGIN IMMEDIATE`)을 쥔 뒤 다시 읽어야 한다: 요청이 날아가는 동안 `leave --purge` 가 끝났으면 그 응답이
+    지운 행을 되살린다. 떠나기는 `team.state` 를 먼저 커밋하고 지우므로 여기서 보이면 넣지 않는다(판 5 결함 3·리뷰)."""
+    if is_left(conn):
+        raise Left()
 
 
 def mine_clause(conn, col):
@@ -769,8 +814,10 @@ def status(conn, *, now=None):
     `state` 는 `ok`·`down`·`refused`·`upgrade`·`left`, `state_label` 은 「맞음」·「끊김」·「연결 거절」·「갱신 필요」·「떠남」
     이다. `down` 은 거절 표시가 없고 끊김 기한(`team.down_until`)이 아직 안 지난 것이다. `outbox` 는 보낼 칸에 남은 줄
     수(막힌 줄은 빼고 `held` 에 따로), `pending` 은 올라갈 차례(`team_pending`) 줄 전부, `conflicts` 는 `team_conflict`,
-    `orphans` 는 세대가 바뀐 뒤 서버에 없는 팀 기록(`team.orphans`). `warn` 은 끊김이 `WARN_DOWN_SEC` 를 넘었거나
-    (마지막 받기·보내기 성공에서 잰다) 막힌 줄(보낼 칸 `held` 또는 올리기 `held`)이 있는 것이다."""
+    `orphans` 는 세대가 바뀐 뒤 서버에 없는 팀 기록(`team.orphans`). `pull_stuck` 은 받기 넣기가 실패한 채(`team.pull_fail`)
+    마지막 받기에서 `WARN_DOWN_SEC` 가 지난 것이다 — 보내기 성공(`mark_up`·`team.last_push`)이 끊김을 지워도 상태와
+    상관없이 선다(판 5 결함 9). `warn` 은 끊김이 `WARN_DOWN_SEC` 를 넘었거나(마지막 받기·보내기 성공에서 잰다) 받기가
+    멈췄거나 막힌 줄(보낼 칸 `held` 또는 올리기 `held`)이 있는 것이다."""
     if not teamrange.joined(conn):
         return {"joined": False, "warn": False}
     st = setting(conn, "team.state") or "ok"
@@ -790,10 +837,16 @@ def status(conn, *, now=None):
         long_down = st == "down" and (not last_ok or plus(last_ok, WARN_DOWN_SEC) < now_s)
     except ValueError:                                  # 시각 꼴이 깨졌다 — 얼마나 끊겼는지 모르니 경고로 본다
         long_down = st == "down"
+    pull_fail, last_pull = setting(conn, "team.pull_fail"), setting(conn, "team.last_pull")
+    try:
+        pull_stuck = bool(pull_fail) and (not last_pull or plus(last_pull, WARN_DOWN_SEC) < now_s)
+    except ValueError:
+        pull_stuck = bool(pull_fail)
     return {
         "joined": True, "url": teamapi.url(), "login": login(conn), "epoch": epoch(conn),
         "head": setting(conn, "team.head"), "cursor": setting(conn, "team.cursor"),
-        "last_pull": setting(conn, "team.last_pull"), "last_push": setting(conn, "team.last_push"),
+        "last_pull": last_pull, "last_push": setting(conn, "team.last_push"),
+        "pull_fail": pull_fail, "pull_stuck": pull_stuck,
         "state": st, "state_label": STATE_LABEL.get(st, st),
         "down_until": until if st == "down" else "", "resync": setting(conn, "team.resync") == "1",
         "outbox": conn.execute("SELECT COUNT(*) FROM sync_outbox WHERE state IN ('pending','sending')").fetchone()[0],
@@ -801,7 +854,7 @@ def status(conn, *, now=None):
         "conflicts": _rows(conn, "SELECT kind, key, rule, detail, at FROM team_conflict ORDER BY kind, key"),
         "orphans": orphans if isinstance(orphans, dict) else {},
         "issue_left": _issue_left(conn),
-        "warn": bool(long_down or held or any(p["state"] == "held" for p in pending)),
+        "warn": bool(long_down or pull_stuck or held or any(p["state"] == "held" for p in pending)),
     }
 
 
@@ -865,7 +918,8 @@ def digest(conn, ranges):
 
 # ── 합류·떠나기(작업 11, spec 3.2·3.12) ───────────────────────────────
 
-LEAVE_RESET_KEYS = ("team.cursor", "team.head", "team.caught_up", "team.orphans", "team.last_pull", "team.resync")
+LEAVE_RESET_KEYS = ("team.cursor", "team.head", "team.caught_up", "team.orphans", "team.last_pull", "team.resync",
+                    "team.pull_fail")
 
 
 def _set_many(conn, pairs, clear=()):
@@ -1005,23 +1059,54 @@ def _team_copy(conn, first, last):
             count("issue_file"), sum(_du(os.path.dirname(issue_file.path_for(i, 0))) for i in iids))
 
 
+# 떠나며 지우는 이슈 번호에 매인 표(`issue_id` 칸). `tracker.delete` 는 번호를 다시 쓰지 않는다(AUTOINCREMENT)는 까닭으로
+# 로그·세션·요약 등을 남기지만, 팀 번호는 다시 합류하면 받기가 같은 번호로 다시 넣으므로 남은 행이 그 이슈에 다시
+# 붙는다(남은 `launch_sched` 는 없는 이슈로 발사를 시도한다) — 그래서 여기서는 모두 걷는다(판 5 결함 3).
+PURGE_ISSUE_TABLES = ("issue_log", "issue_decision", "issue_report", "issue_file", "human_todo", "issue_commit",
+                      "issue_project", "issue_milestone", "issue_seen", "sync_outbox", "team_fetch",
+                      "issue_session", "launch_sched", "issue_session_chat", "issue_summary", "notification")
+
+
 def _purge(conn, first, last, iids):
     """팀 번호대 행을 지운다 — `teamschema.applying` 안(보낼 칸 트리거·읽기 전용 트리거가 꺼진다)에서 한 커밋, 리포트·
     첨부 파일은 커밋 뒤. 보낼 칸·내려받기 줄과 받기 커서도 함께 걷어, 다시 합류하면 처음부터 받는다. 개인 이슈가
-    가리키던 팀 부모·요건은 풀고(`tracker.delete` 와 같은 까닭 — 고아를 안 남긴다) 개인 이슈의 팀 이슈 의존도 걷는다."""
+    가리키던 팀 부모·요건은 풀고(`tracker.delete` 와 같은 까닭 — 고아를 안 남긴다) 개인 이슈의 팀 이슈 의존도 걷는다.
+
+    이슈 번호에 매인 표는 `PURGE_ISSUE_TABLES` 와 `tracker.delete` 가 따로 다루는 셋(`issue_dep`·`scan_dismiss`·병합 결과
+    `issue_merge`/`issue_merge_src`)이고, 지운 알림의 읽음(`notification_read`)도 걷는다. 플러그인 삭제 훅
+    (`tracker.ISSUE_DELETE_HOOKS`)은 이슈 행이 아직 보일 때 이슈마다 부른다 — 훅은 커밋도 망도 부르지 않는 SQL 쓰기라
+    (`tracker.delete` 가 커밋한다는 계약, google 의 `chat.purge_issue`·`calsync.purge_issue`) 같은 `applying` 안에서
+    돈다. 훅의 예외는 `tracker.delete` 처럼 지우기 전체를 되돌린다.
+
+    일부러 남기는 `issue_id` 표 — 산 세션의 상태(`session_ctl`·`session_event`·`session_lease`·`session_status`·
+    `session_token`: 떠나기는 세션을 멈추지 않으므로 세션 수명과 `sessguard` 가 닫는다), 실행기·조정자의 일과 우편
+    (`work`·`coord_event`: 그쪽이 상태를 쥔다 — `work` 에 대기(`queued`)로 남는 행은 늦춘 멈춤(`dispatch.schedule_stop`,
+    종류 `stop`)뿐이다. 발사(`launch`·`resume`·`session`)는 `work.run` 이 한 호출 안에서 대기→시작→끝을 적는 장부라
+    대기로 남지 않고(대기 발사를 넣던 팀 모드 실행기는 걷었다), 늦춘 멈춤은 산 세션을 닫는 일이라 떠나기와 상관없이
+    돌아야 한다 — `launch_sched` 를 지우는 것과 어긋나지 않는다), 머지·원장 기록(`merge_request`·`merge_flaky_issue`·`ledger_copy`: 레포
+    작업의 감사 기록이라 이슈와 따로 산다), `team_pending`(개인 이슈 번호에 매인다 — 팀 번호대 밖)."""
     import issue_file  # 함수 안 — 맨 위는 뿌리 모듈만
     import issue_report
     import teamschema
     span = (first, last)
     with teamschema.applying(conn, "leave"):
+        team_ids = _team_issue_ids(conn, first, last)
+        for iid in team_ids:
+            for _plugin, hook in tracker.ISSUE_DELETE_HOOKS:
+                hook(conn, iid)
         for col in ("parent_id", "req_id"):
             conn.execute(f"UPDATE issue SET {col}=NULL WHERE {col} BETWEEN ?1 AND ?2 AND id NOT BETWEEN ?1 AND ?2",
                          span)
-        for table in ("issue_log", "issue_decision", "issue_report", "issue_file", "human_todo", "issue_commit",
-                      "issue_project", "issue_milestone", "issue_seen", "sync_outbox", "team_fetch"):
+        conn.execute("DELETE FROM notification_read WHERE notification_id IN"
+                     " (SELECT id FROM notification WHERE issue_id BETWEEN ? AND ?)", span)
+        for table in PURGE_ISSUE_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE issue_id BETWEEN ? AND ?", span)
         conn.execute("DELETE FROM issue_dep WHERE issue_id BETWEEN ?1 AND ?2 OR dep_id BETWEEN ?1 AND ?2", span)
-        conn.executemany("DELETE FROM issue WHERE id=?", [(i,) for i in _team_issue_ids(conn, first, last)])
+        conn.execute("DELETE FROM scan_dismiss WHERE a BETWEEN ?1 AND ?2 OR b BETWEEN ?1 AND ?2", span)
+        conn.execute("DELETE FROM issue_merge_src WHERE merge_id IN"
+                     " (SELECT id FROM issue_merge WHERE new_issue_id BETWEEN ? AND ?)", span)
+        conn.execute("DELETE FROM issue_merge WHERE new_issue_id BETWEEN ? AND ?", span)
+        conn.executemany("DELETE FROM issue WHERE id=?", [(i,) for i in team_ids])
         conn.execute(f"DELETE FROM setting WHERE key IN ({', '.join('?' for _ in LEAVE_RESET_KEYS)})",
                      LEAVE_RESET_KEYS)
     for iid in iids:

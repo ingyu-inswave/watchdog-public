@@ -140,6 +140,7 @@ def _send_create(conn, iid, op, body):
     new_id = int(row["id"])
     old = tracker.get(conn, iid) or {}
     with teamschema.applying(conn, "promote"):
+        _refuse_if_left(conn)
         teamapply.apply_issue_row(conn, row, ctx=_ctx(conn))
         conn.execute("UPDATE issue SET rank=? WHERE id=? AND rank IS NULL", (old.get("rank"), new_id))
         conn.execute("INSERT OR IGNORE INTO issue_project(issue_id, project_id)"
@@ -170,6 +171,7 @@ def _send_edits_since(conn, iid, new_id):
     resp = _send(conn, req, "만든 뒤 바뀐 칸 보내기")
     if isinstance(resp.get("issue"), dict):
         with teamschema.applying(conn, "promote"):
+            _refuse_if_left(conn)
             teamapply.apply_issue_row(conn, resp["issue"], fields=resp.get("fields"), ctx=_ctx(conn))
 
 
@@ -216,7 +218,16 @@ def _read(path, what):
 def _put(conn, label, fn):
     """서버 행을 새 사본에 넣는다(표지 안, 한 커밋)."""
     with teamschema.applying(conn, label):
+        _refuse_if_left(conn)
         fn(_ctx(conn))
+
+
+def _refuse_if_left(conn):
+    """서버 응답을 넣는 `applying` 몸통의 첫 줄 — 요청이 날아가는 사이 팀을 떠났으면(`leave --purge` 가 지운 팀 행을
+    되살리지 않게) 되돌리고 다음에 다시 할 끊김(`"refused"`, `RETRY_REASONS`)으로 끝낸다. 줄은 `wait` 로 남는다 —
+    다시 합류하면 같은 `op_id` 로 이어 올린다(판 5 리뷰, `teamsync.refuse_if_left` 와 같은 자리)."""
+    if teamsync.is_left(conn):
+        raise TeamPromoteBroken("팀을 떠났다 — 서버 응답을 넣지 않는다", "refused")
 
 
 def _send_child(conn, iid, new_id, table, r, *, op_id):
@@ -388,12 +399,15 @@ def _broken(conn, iid, exc):
 
 
 def _ready(conn, iid, rows):
-    """올려도 되나 — 팀 조건이 사라졌으면 줄을 지우고 거짓, 산 세션이 묶였으면 거짓."""
+    """올려도 되나 — 팀 조건이 사라졌으면 줄을 지우고 거짓, 산 세션이 묶였으면 거짓. 서버에 새 팀 이슈를 이미 만든
+    줄(`new_id`)은 조건과 상관없이 마저 올린다 — 지우면 서버 팀 이슈는 고아로 남고 옛 번호는 봉하지 않아 둘이 된다
+    (판 5 결함 5). 지우기도 `new_id IS NULL` 로 걸어 그새 다른 스레드가 `new_id` 를 적은 줄은 건드리지 않는다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     if not teamsync.judge_issue(conn, iid):
         with conn:
-            conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
-        return False
+            gone = conn.execute("DELETE FROM team_pending WHERE issue_id=? AND new_id IS NULL", (iid,)).rowcount
+        if gone:
+            return False
     return not sessguard.live_bound(conn, iid, rows)
 
 

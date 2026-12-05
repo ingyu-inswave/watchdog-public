@@ -214,7 +214,7 @@ def _agent(state):
 
 def test_kill_button_hidden_for_finished_session():
     """agents 에 없는 세션 = '종료됨' — 종료 버튼을 그리지 않는다."""
-    html = issues._session_row(1, "T", _srow(), {}, "", "이슈")
+    html = issues._session_row(1, "T", _srow(), {}, "이슈")
     assert "종료됨" in html
     assert "/session/kill" not in html
 
@@ -222,27 +222,27 @@ def test_kill_button_hidden_for_finished_session():
 def test_kill_button_hidden_for_done_state():
     """'완료' 상태로 남아 있는 세션도 끝난 것이다 — 화이트리스트(done)만."""
     html = issues._session_row(1, "T", _srow(), {"abc12345": _agent("done")},
-                               "", "이슈")
+                               "이슈")
     assert "/session/kill" not in html
 
 
 def test_kill_button_kept_for_live_session():
     for state in ("working", "blocked"):
         html = issues._session_row(1, "T", _srow(),
-                                   {"abc12345": _agent(state)}, "", "이슈")
+                                   {"abc12345": _agent(state)}, "이슈")
         assert "/session/kill" in html, state
 
 
 def test_kill_button_kept_when_agents_unknown():
     """조회 실패(None)면 현행 유지 — 모르는 상태에서 수단을 뺏지 않는다."""
-    html = issues._session_row(1, "T", _srow(), None, "", "이슈")
+    html = issues._session_row(1, "T", _srow(), None, "이슈")
     assert "/session/kill" in html
 
 
 def test_kill_button_kept_for_unknown_state():
     """모르는 상태는 끝난 것으로 접지 않는다(_finished 화이트리스트와 같은 판단)."""
     html = issues._session_row(1, "T", _srow(),
-                               {"abc12345": _agent("starting")}, "", "이슈")
+                               {"abc12345": _agent("starting")}, "이슈")
     assert "/session/kill" in html
 
 

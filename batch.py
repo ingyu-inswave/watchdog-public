@@ -625,58 +625,13 @@ def next_run(job, scheds, now):
     return min(cands) if cands else "-"
 
 
-def home_summary(conn, now=None):
-    """오늘 화면 카드가 쓰는 요약 — **읽기만 한다**.
-
-    `{"total", "enabled", "failed": [잡 이름], "next": (슬롯, 잡 이름)|None}`.
-
-    **화면이 `render_page` 를 부르면 안 된다**: 그 함수는 렌더 도중
-    `ensure_catalog_seed`·`ensure_catalog_jobs` 로 표를 **쓴다**. 첫 화면을
-    여는 것만으로 카탈로그가 자라면 안 된다.
-
-    요약을 부르는 쪽(`today.batch_card`)이 아니라 여기서 짓는 이유: 잡·스케줄
-    표를 아는 모듈은 이 파일과 `tracker.py` 둘뿐이라는 계약이 있고
-    (`tests/test_batch_eff_net.py`), 그 계약이 곧 **죽은 칸**(`dow`·`at`·
-    `last_run`)을 읽는 코드를 AST 로 잡는 그물의 적용 범위다 — 셋째 모듈이
-    표를 알면 그 모듈은 그 검사를 안 받는다.
-
-    마지막 실행은 `tracker.batch_last_runs` 가 GROUP BY 한 번으로 모은다.
-    잡마다 `batch_runs(limit=1, job_id=…)` 를 도는 길은 라이브 14잡 = 14질의라
-    첫 화면이 낼 비용이 아니다. '진행 중' 은 안 센다 — 배치 세션이 살아 있는지는
-    `claude agents`(ssh 0.5초)라야 알 수 있고, 그건 골격의 예산 밖이다."""
-    jobs = tracker.batch_jobs(conn)
-    if not jobs:
-        return {"total": 0, "enabled": 0, "failed": [], "next": None}
-    by_job = {}
-    for s in tracker.batch_schedules(conn):
-        by_job.setdefault(s["job_id"], []).append(s)
-    last = tracker.batch_last_runs(conn)
-    now = now or tracker._now()
-    cands = []
-    for j in jobs:
-        if not j["enabled"]:
-            continue
-        slot = next_run(j, by_job.get(j["id"]) or [], now)
-        if slot != "-":
-            cands.append((slot, j["name"]))
-    return {
-        "total": len(jobs),
-        "enabled": sum(1 for j in jobs if j["enabled"]),
-        # 실행 이력이 없는 잡은 실패가 아니다(아직 안 돈 것이다) — 없는 행을
-        # ok=1 로 접어 둔다. 0 으로 접으면 갓 심은 잡이 전부 빨갛게 선다.
-        "failed": [j["name"] for j in jobs
-                   if not (last.get(j["id"]) or {"ok": 1})["ok"]],
-        "next": min(cands) if cands else None,
-    }
-
-
 def job_briefs(keys, conn=None):
     """보관 정책 대장(이슈 #2325)이 정리 잡의 상태를 읽는 자리 — **읽기만 한다**.
 
     `{카탈로그 키: {"id", "name", "enabled", "last_at", "last_ok", "last_detail"}}`. 잡 행이 없는 키는 빠진다.
     `last_at` 은 마지막 실행 행의 시각 글자(로컬, 초까지)이고 실행 이력이 없으면 None 이다(`last_ok` 도 None).
-    여기 두는 까닭은 `home_summary` 와 같다 — 잡 표를 아는 모듈은 이 파일과 `tracker.py` 둘뿐이라는 계약
-    (`tests/test_batch_eff_net.py`)을 지킨다. 마지막 실행은 `tracker.batch_last_runs` 의 질의 한 번이다."""
+    이 집계가 이 파일에 있는 까닭은 잡 표를 아는 모듈이 이 파일과 `tracker.py` 둘뿐이라는 계약
+    (`tests/test_batch_eff_net.py`)을 지키기 위해서다. 마지막 실행은 `tracker.batch_last_runs` 의 질의 한 번이다."""
     own = conn is None
     conn = tracker.connect() if own else conn
     try:
@@ -3022,7 +2977,7 @@ class MergeResume(tuple):
         return r
 
 
-def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=0):
+def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=0, wake_self=True):
     """머지 완료 이벤트로 대기 이슈 자동 재개(이슈 #262). (발사 수, 요약) 반환 — `MergeResume`.
 
     push 재개(resume_on_push)와 같은 골격이되 박제가 없다 — 주어(어느 이슈의
@@ -3042,6 +2997,8 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     두고 `[머지 재개 실패]` 를 남긴다(승인 창에 걸렸으면 사람 알림 한 통 더).
     `pan`(머지 요청의 판 번호, 없으면 0)·`base`(머지 기준 브랜치)는 그 앞머리 글에만 쓴다. `rid` 는 착지한 머지 요청
     번호다(0 이면 모른다) — 자기 대기는 기다리기로 한 그 요청의 착지에만 깬다(`_resume_self`).
+    `wake_self=False` 면 같은 이슈 깨우기를 건너뛴다(`.own` 은 "") — 팀 받기가 남의 PC 의 머지 완료 줄로 부를 때다
+    (이슈 #2294 판 5 결함 1, `teamapply.run_after`). 머지된 이슈 자신은 머지한 PC 의 워커가 이미 봤다.
 
     conn 을 받으면 호출자 것을 쓴다(머지 워커가 자기 트랜잭션 안에서 부른다)."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
@@ -3104,7 +3061,8 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                          + " ".join(f"#{r['id']}" for r in over)
                          + " 는 태그 유지, 수동 발사 필요")
         try:
-            self_outcome, _text = _resume_self(conn, issue_id, sha, branch, pan, base, rid=rid)
+            self_outcome, _text = (_resume_self(conn, issue_id, sha, branch, pan, base, rid=rid)
+                                   if wake_self else ("", ""))
         except Exception as e:  # noqa: BLE001 — 같은 이슈 깨우기가 터져도 위 대기 후속의 요약·알림은 남긴다
             self_outcome = "unknown"
             try:
@@ -3641,10 +3599,14 @@ def _decision_answer_text(conn, iid, left=0):
     d = conn.execute(
         "SELECT seq, title, answer FROM issue_decision WHERE issue_id=? AND state='answered'"
         " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
-    head = (f"{iid}.{d['seq']} {(d['title'] or '')[:40]} → {(d['answer'] or '')[:80]}"
+    # 답 그림 꼬리(이슈 #2394)는 답 앞 80자 자르기에서 빼서 따로 전문을 싣는다 — 잘리면 경로가 반쪽이 된다.
+    import decisions as dmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
+    text, img = dmod.split_answer_images(d["answer"] if d else "")
+    head = (f"{iid}.{d['seq']} {(d['title'] or '')[:40]} → {text[:80]}"
             if d else "(답한 결정을 못 읽었다)")
+    img = f" {prompt_pieces.protect(img)}" if img else ""
     # 결정 제목·답은 사람 글이라 `protect`, 경로는 `{wd_bin}` 이고 대화 처리기가 채운다(이슈 #1153).
-    return (f"[관제소] 이슈 #{iid} 의 결정에 사람이 답했다 — {prompt_pieces.protect(head)} (남은 결정 {left}건). "
+    return (f"[관제소] 이슈 #{iid} 의 결정에 사람이 답했다 — {prompt_pieces.protect(head)} (남은 결정 {left}건).{img} "
             f"`{{wd_bin}}/issue-decisions {iid}` 으로 답 전문을 읽고 이어가라.")
 
 

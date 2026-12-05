@@ -6,7 +6,7 @@
 
   · `close`  — 이슈가 닫혔다. 개인 트래커에서 "처리됐다" 의 정의 그 자체다.
   · `report` — 세션이 결과 리포트를 냈다. 이슈가 아직 열려 있어도 **산출물이
-               하나 착지**했으므로 처리다(오늘 화면의 「최근 끝남」도 이 둘이다).
+               하나 착지**했으므로 처리다(옛 오늘 화면의 「최근 끝남」도 이 둘이었다).
   · 머지 완료 — `merge_request.state='merged'`. 이 저장소에서 일이 **실제로
                착지하는 지점**이라 빼면 목록이 절반만 말한다(라이브 실측: 7일
                창 381건 중 110건이 머지다). 세 번째 갈래로 두는 이유는 얘가
@@ -38,11 +38,10 @@ import datetime as _dt
 
 import config
 import merge_worker
-import sessionlist
 import tracker
 import ui
 
-# 기간 칩 — (쿼리값, 라벨, 일수). 24시간은 오늘 화면 절과 같은 창이고,
+# 기간 칩 — (쿼리값, 라벨, 일수). 24시간은 옛 오늘 화면 절과 같은 창이었고,
 # 7일이 기본이다: 이 화면이 생긴 이유가 "24시간은 너무 짧다" 라서 기본까지
 # 24시간이면 화면을 새로 만든 값이 없다.
 PERIODS = (("1", "24시간", 1), ("7", "7일", 7), ("30", "30일", 30))
@@ -51,12 +50,6 @@ DEFAULT_PERIOD = "7"
 # `_rows` 한 번에 읽는 행 상한. 30일 창이 라이브에서 1,118건이라 상한 없이
 # 그리면 폰에서 화면이 수만 px 가 된다.
 MAX_N = 500
-
-# 종류 → (MSR ligature, 사람 말). 이름은 `assets/msr-icons.txt` 보유분만 —
-# 없는 이름은 글자 그대로 노출된다(이슈 #34).
-_KIND = {"close": ("check_circle", "닫힘"),
-         "report": ("description", "리포트"),
-         "merge": ("account_tree", "머지")}
 
 # `session_event` 에서 긁는 종류. 머지는 다른 표라 여기 없다(머리말 참조).
 EVENT_KINDS = ("close", "report")
@@ -155,7 +148,7 @@ def _titles(conn, rows):
     issue_meta_map` 을 한 번만 불러 얻는다 — 조각 `kind='idea'` 도 잡는다는
     점에서 `issue_task` 뷰보다 `issue` 표를 직접 보는 이 함수가 맞다(조각이
     닫혔다고 해서 "삭제됨" 으로 적으면 거짓말이다, 그 함수 docstring 참고).
-    오늘 화면 관제 카드와 같은 경로다.
+    옛 오늘 화면 관제 카드가 쓰던 경로와 같다.
 
     **예전엔 id 마다 `tracker.get` 을 불러 N+1 이었다** — `_rows` 에
     `end_kind` 를 채우다(이슈 #703 Task 7, 컨트롤러 R5) 같은 모양의 배치
@@ -175,49 +168,7 @@ def _name(iid, titles):
     return f"#{iid}(삭제됨)"
 
 
-def fold_by_issue(rows):
-    """[행] → [묶음] — **이슈 하나가 한 줄**. 순서는 그 이슈의 가장 최근 활동 순.
-
-    `_rows` 는 사건 하나를 한 행으로 준다. 오늘 화면 카드는 다섯 줄뿐이라 같은 단위로는 한 이슈가
-    카드를 통째로 먹는다 — 라이브 실측 2026-09-14: 다섯 줄을 이슈 **둘**이
-    먹었다(#555 가 두 줄, #550 이 세 줄). 닫힘·머지·리포트가 각각 제 행이라서다.
-
-    묶음은 `{issue_id, at, kinds, detail, seq}` 다. `at`·`detail`·`seq` 는 그
-    이슈의 **가장 최근 행** 것이고(입력이 이미 최신순이라 처음 만난 행이 그것),
-    `kinds` 는 있었던 갈래를 `_KIND` 선언 순(닫힘·리포트·머지)으로 중복 없이
-    담는다 — 줄마다 같은 자리에 같은 낱말이 서야 다섯 줄이 눈으로 비교된다.
-
-    **이슈 없는 행은 접지 않는다.** `issue_id` 가 None 인 행을 한 키로 묶으면
-    서로 무관한 N 건이 조용히 한 줄이 된다 — 오늘 화면 「최근 끝남」이 빈
-    `bg_id` 를 키로 써서 낸 적 있는 사고 그대로다(`today.
-    render_sessions_fragment` 재리뷰 Imp 3). 그래서 None 은 행마다 제 묶음이다.
-
-    **세는 단위를 바꾸는 것이지 무엇을 세는지를 바꾸는 게 아니다.** 무엇이
-    '처리' 인가는 이 파일 머리말이 정했고 `_rows` 가 그대로 판다. 일별 막대
-    (`tracker.closed_daily`)는 접기 **전** 행을 세므로 두 수가 다른 것이
-    정상이다 — 화면이 그 단위를 글자로 밝혀야 5 와 53 이 같은 종류의 수로
-    읽히지 않는다."""
-    order = list(_KIND)
-    groups = {}
-    out = []
-    for r in rows:
-        iid = r["issue_id"]
-        g = groups.get(iid) if iid is not None else None
-        if g is None:
-            g = {"issue_id": iid, "at": r["at"], "detail": r["detail"],
-                 "seq": r["seq"], "kinds": []}
-            if iid is not None:
-                groups[iid] = g
-            out.append(g)
-        if r["kind"] not in g["kinds"]:
-            g["kinds"].append(r["kind"])
-    for g in out:
-        g["kinds"].sort(key=lambda k: order.index(k) if k in order else len(order))
-    return out
-
-
-# 「지금」 오늘 끝남(#2349 Task 3, 문항 18~21) — 갈래 낱말 차례는 닫힘 · 머지 · 리포트다(`fold_by_issue` 의 `_KIND`
-# 선언 순과 다르다 — 그 함수는 오늘 화면이 쓴다).
+# 「지금」 오늘 끝남(#2349 Task 3, 문항 18~21) — 갈래 낱말 차례는 닫힘 · 머지 · 리포트다.
 TODAY_KINDS = ("close", "merge", "report")
 
 
@@ -239,7 +190,7 @@ def today_done(rows, *, window_s=60, limit=12):
 
     `at`·`last` 는 그 이슈의 가장 늦은 사건의 시각·갈래다. `kinds` 는 그 사건과 `window_s` 초 안에 겹친 같은 이슈 사건의
     갈래를 `TODAY_KINDS` 차례로 담는다 — 닫고 곧 머지된 일은 한 줄 「닫힘 · 머지」, 아침 리포트와 저녁 닫힘은 저녁
-    것만 선다. 이슈 없는 행은 뺀다(가리킬 이슈가 없다). `fold_by_issue` 는 창 없이 다 합쳐 쓰지 않는다."""
+    것만 선다. 이슈 없는 행은 뺀다(가리킬 이슈가 없다)."""
     groups, out = {}, []
     for r in rows:
         iid = r.get("issue_id")
@@ -274,40 +225,8 @@ def today_counts(rows):
     return out
 
 
-def folded_row_html(g, titles):
-    """묶음 한 줄 — 이슈 이름 + 그 이슈에 있었던 갈래들.
-
-    처리 사건 행과 **같은 부품**을 쓴다(`_KIND`·`_name`·`ui.ts`). 갈래 이름이나
-    삭제된 이슈 표기를 여기서 다시 적으면 같은 사실을 두 화면이 다르게 적는다.
-
-    갈래를 지우면 접힌 줄은 "이 이슈에 뭔가 있었다" 까지만 말하게 된다 — 접기가
-    가리는 정보를 되돌려 주는 게 이 자리의 일이다."""
-    acts = " · ".join(
-        f'{ui.icon(_KIND[k][0])} {_KIND[k][1]}' if k in _KIND else ui.esc(k)
-        for k in g["kinds"])
-    detail = f' · {ui.esc(g["detail"])}' if g["detail"] else ""
-    return (f'<div class="row"><div class="row-main">'
-            f'<div class="row-name">{_name(g["issue_id"], titles)}</div>'
-            f'<div class="row-detail">{acts} · {ui.ts(g["at"])}{detail}'
-            f'</div></div></div>')
-
-
-# ── 공용 카드·세션 도우미 ───────────────────────────────────────────────────
-# 판 G 에서 `today` 에서 올렸다. `today`(google 플러그인)·`now_model`·`todos` 가 `recent.` 로 부른다
-# (관제 카드·「나를 기다리는 것」·신호 띠·머지 큐 정지).
-
-def card(title, inner, empty_msg, count=None, frag="", tail=""):
-    """카드 한 장. `frag` 를 주면 FRAG_JS 가 이 카드를 그 경로의 응답으로
-    바꿔 낀다 — **빈 상자가 아니라 이미 값이 든 카드 위에** 얹는 쓰임이라
-    `ui.frag` 와 다르다: 싼 값은 골격에서 바로 그리고, 비싼 값(세션 ssh
-    0.5초)만 나중에 채워 넣는다. 응답이 비면 FRAG_JS 가 이 카드를 지운다.
-    `tail` 은 머리 오른쪽 꼬리 글(`ui.head_tail`) — 머리 부제에서 옮겨 온 신선도 주석이 선다(이슈 #2308)."""
-    pill = ui.pill("idle", str(count)) if count is not None else ""
-    body = inner or f'<p class="meta">{ui.esc(empty_msg)}</p>'
-    fr = f' data-frag="{ui.addr(ui.esc(frag))}"' if frag else ""
-    return (f'<div class="card"{fr}><div class="card-head">'
-            f'<span class="card-title">{title}</span>{ui.head_tail(tail)}{pill}</div>{body}</div>')
-
+# ── 공용 도우미 ─────────────────────────────────────────────────────────────
+# `now_model`·`todos` 가 `recent.` 로 부른다(신호 띠·머지 큐 정지).
 
 def merge_signal(conn):
     """(대기 건수, 정지된 저장소 이름들) — 머지 큐 신호.
@@ -328,113 +247,3 @@ def merge_signal(conn):
             spec = config.merge_repo(key)
             halted.append(spec["label"] if spec else key)
     return waiting, halted
-
-
-# 도는 세션인데 대화 기록을 못 읽어 「일하는 중」인지 모르는 행의 꼬리표(spec 7 — 세션 목록 상태 줄과 같은 말).
-UNREAD_PILL = ui.pill("warn", "대화 기록 못 읽음")
-
-
-def _live_partition(conn, agents):
-    """agents 의 도는 세션(working·blocked — 지금 두 카드가 보이는 그 범위)을 새 판정으로 가른다
-    (이슈 #1024 spec 5.3). → (나를 기다림 {bg: 행}, 나머지 {bg: 행}). agents `state` 는 「어느 세션을
-    보일지」에만 쓰고 묶음에는 쓰지 않는다 — 질문 카드가 열려도 working 으로 남는다(spec 1.3).
-    나머지 행 중 판정이 「상태 모름」(대화 기록 못 읽음)인 것은 그대로 두되 `unread` 로 표시한다 —
-    「일하는 중」으로 단정하지 않는다(spec 7 두 상태). 이 판정 한 번을 두 카드 행이 나눠 쓴다(`part`)."""
-    cand = {b: a for b, a in (agents or {}).items() if a.get("state") in ("working", "blocked")}
-    if not cand:
-        return {}, {}, set()
-    v = sessionlist.bucket_bgs(conn, {b: a.get("sid") or "" for b, a in cand.items()})
-    wait = {b: a for b, a in cand.items() if v[b].group == "wait"}
-    unread = {b for b in cand if v[b].group == "unknown"}
-    return wait, {b: a for b, a in cand.items() if b not in wait}, unread
-
-
-def live_partition(conn, agents):
-    """`blocked_session_rows`·`working_session_rows` 에 함께 넘길 판정 한 벌(`part`)."""
-    return _live_partition(conn, agents) if agents else ({}, {}, set())
-
-
-def blocked_session_rows(conn, agents, part=None):
-    """[(bg id, 이슈 id 또는 None, 제목)] — 사람 입력을 기다리는 세션.
-
-    종전엔 관제 카드 안 「⏸ 내 차례」 절이었다(render_sessions_fragment). 그
-    절을 「나를 기다리는 것」으로 **옮긴다** — 옆에 하나 더 만들면 같은 사실을
-    두 군데서 따로 세게 되고, 둘이 갈리는 날 어느 쪽이 참인지 알 방법이 없다.
-
-    묶음은 `sessionlist.bucket_bgs`(이슈 #1024) — agents `state` 가 아니다."""
-    if not agents:
-        return []
-    blocked = (part or _live_partition(conn, agents))[0]
-    if not blocked:
-        return []
-    by_issue = tracker.issues_with_sessions(conn, list(blocked))
-    issue_of = {b: iid for iid, bgs in by_issue.items() for b in bgs}
-    out = []
-    for bg, a in sorted(blocked.items()):
-        iid = issue_of.get(bg)
-        title = ""
-        if iid is not None:
-            row = tracker.get(conn, iid)
-            title = row["title"] if row else ""
-        out.append((bg, iid, title or (a.get("name") or bg)))
-    return out
-
-
-def _started_iso(a):
-    """`claude agents --json` 의 `startedAt`(epoch 밀리초 문자열) → 로컬
-    `%Y-%m-%dT%H:%M:%S`. 비었거나 숫자가 아니면 빈 문자열이다 — 모르는 시각을
-    0(1970-01-01)으로 그리면 "56년 전 시작" 이라는 거짓이 선다."""
-    try:
-        ms = int(a.get("startedAt") or "")
-        return _dt.datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%dT%H:%M:%S")
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ""
-
-
-def working_session_rows(conn, agents, part=None):
-    """[{bg, iid, title, gen, name, started, unread}] — 지금 도는(working) 세션.
-    `unread` 는 대화 기록을 못 읽어 묶지 못한 행이다 — 그리는 쪽이 「대화 기록 못 읽음」을 단다(spec 7).
-
-    관제 카드의 「돌고 있음」 절이 쓴다. `blocked_session_rows` 와 판정 한 벌
-    (`part`)을 나눠 쓴다: 같은 사실을 두 자리에서 따로 세면 갈리는 날 어느 쪽이
-    참인지 알 방법이 없다.
-
-    `title` 은 이슈 제목이고, 이슈가 없거나 지워졌으면 빈 문자열이다(폴백은
-    부르는 쪽 몫 — 관제 카드는 이슈 없는 세션을 `name` 으로 그린다). `gen` 은
-    사슬 안에서 몇 대째인지(사슬이 한 칸이면 None), `started` 는 세션 시작
-    시각(모르면 빈 문자열)이다.
-
-    묶음은 `sessionlist.bucket_bgs`(이슈 #1024) — agents 가 working 이라 해도 질문
-    카드가 열린 세션은 여기가 아니라 `blocked_session_rows` 에 선다."""
-    if not agents:
-        return []
-    # **kind 로 거르지 않는다**(이슈 #62 1항 판정, 2026-08-17). 리뷰가
-    # "대화형 세션이 '내 차례'에 상주할 수 있다"를 짚었지만, 여기 오는
-    # 행에 대화형은 없다 — `claude agents --json` 은 대화형도 싣되 그
-    # 행엔 `id`·`state` 가 없어 `claude_run.parse_agents` 의 `is_bg_id`
-    # 게이트에서 버려진다(실측: 대화형 claude 를 띄워 두고 조회).
-    # 그러니 kind 화이트리스트는 **중복이면서 fail-closed** 다: 걸리는
-    # 소음은 0인데 CLI 가 값을 개명하는 날 발사한 세션이 통째로 사라진다
-    # (보여주기 판이라 실종이 소음보다 나쁘다).
-    # 소음이 실제로 보이면 축은 kind 가 아니라 **이슈 링크 없음**이다
-    # (손으로 띄운 `claude --bg` 는 kind 로 우리 것과 구분되지 않는다) —
-    # 아래 `issue_of` 가 그 술어이고, 그때 `iid is None` 을 거르면 된다.
-    _, live, unread = part or _live_partition(conn, agents)
-    if not live:
-        return []
-    by_issue = tracker.issues_with_sessions(conn, list(live))
-    issue_of = {b: iid for iid, bgs in by_issue.items() for b in bgs}
-    out = []
-    for bg, a in sorted(live.items()):
-        iid = issue_of.get(bg)
-        title = ""
-        gen = None
-        if iid is not None:
-            row = tracker.get(conn, iid)
-            title = row["title"] if row else ""
-            chain = tracker.chain_of(conn, iid)
-            if len(chain) > 1:
-                gen = [m["id"] for m in chain].index(iid) + 1
-        out.append({"bg": bg, "iid": iid, "title": title, "gen": gen,
-                    "name": a.get("name") or bg, "started": _started_iso(a), "unread": bg in unread})
-    return out

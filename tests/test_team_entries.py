@@ -455,6 +455,33 @@ def test_promote_break_then_resume_skips_create(conn, monkeypatch):
     assert json.loads(api.calls[0][2])["op_id"] == f"pcA0001-p{iid}-log-{lid}"
 
 
+# ── 떠나기와 겹친 응답(판 5 리뷰) — 만들기 응답이 오기 전에 `leave --purge` 가 끝났으면 팀 행을 넣지 않는다 ──────────
+
+def test_promote_create_response_after_leave_is_not_applied(conn, monkeypatch):
+    """올리기의 만들기 응답 — 넣지 않고 다음에 다시 할 끊김(`RETRY_REASONS`)으로 끝난다. 줄은 `new_id` 없이 남는다."""
+    iid, _pend = _offline_team_issue(conn, monkeypatch)
+    team_fixture.leave_during(monkeypatch, "POST", "/issues", 201,
+                              {"issue": _server_issue(title="끊긴 팀 일", size="S")})
+    with pytest.raises(teampromote.TeamPromoteBroken) as e:
+        teampromote.promote(conn, iid)
+    assert e.value.reason in teampromote.RETRY_REASONS
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+    (pend,) = _pending(conn)
+    assert pend["new_id"] is None
+    assert conn.execute("SELECT COUNT(*) FROM sync_applying").fetchone()[0] == 0
+
+
+def test_create_response_after_leave_makes_personal_issue(conn, monkeypatch):
+    """`tracker.create` 의 서버 먼저 응답 — 서버 번호로 넣지 않고 개인 번호로 만든다(떠난 콘솔의 새 이슈는 개인이다)."""
+    _repo(conn, "edge")
+    team_fixture.leave_during(monkeypatch, "POST", "/issues", 201, {"issue": _server_issue(size="S")})
+    iid = tracker.create(conn, "팀 일", size="S", tags="repo:edge")
+    assert iid is not None and iid >= migrate.PERSONAL_FIRST_ID
+    assert team_fixture.team_rows(conn) == team_fixture.NO_TEAM_ROWS
+    assert _pending(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM sync_applying").fetchone()[0] == 0
+
+
 # ── 자동 올리기 ───────────────────────────────────────────────────────
 
 def test_auto_pending_raises_and_drops_when_condition_gone(conn, monkeypatch):

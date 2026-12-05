@@ -212,7 +212,7 @@ def _server_first(conn, ts, iid, title, data, files, *, at, commit_sha="", no_ch
         try:
             _write_bundle(iid, rid, files)
         except OSError as e:
-            # 묶음을 받는 길은 이 판에 없다 — 내려받기 줄은 html 만 되살린다. 조용히 잃지 않게 알린다.
+            # 내려받기 줄이 본문과 함께 서버의 묶음도 되받는다(판 5 결함 2, `teampull._fetch_bundle`). 알림은 그대로 둔다.
             ok = False
             _bundle_lost(iid, rid, e)
     ts.body_written(conn, "report", rid, iid, sha, ok)
@@ -400,6 +400,25 @@ def unpack_upload(data):
     **아무것도 디스크에 풀지 않는다** — 멤버를 하나씩 메모리로 읽으며 이름을
     `bundle_rel` 로 다시 잰다. `extractall` 을 쓰지 않는 이유가 그것이다(경로 탈출·
     심링크·장치 파일이 tar 의 고전 함정이다). 정규 파일이 아닌 멤버는 거절한다."""
+    report, files = _read_tar(data, with_report=True)
+    if report is None:
+        raise ValueError("tar 에 report.html 이 없다")
+    return report, files
+
+
+def unpack_bundle(data):
+    """묶음만 든 tar(서버 `GET /reports/<rid>/bundle`, `a/<경로>` 멤버) → {상대경로: 바이트}. 어긋나면 ValueError.
+
+    팀 받기가 다른 PC 에서 올린 리포트의 묶음을 풀 때 쓴다(이슈 #2294 판 5 결함 2) — `unpack_upload` 와 같은 검사
+    (정규형 경로·타입 표·정규 파일만·상한·파일/디렉터리 겹침)를 같은 한 벌로 지나고, `report.html` 멤버는 모르는 멤버로
+    거절한다."""
+    _report, files = _read_tar(data, with_report=False)
+    return files
+
+
+def _read_tar(data, *, with_report):
+    """`unpack_upload`·`unpack_bundle` 의 한 벌 — (리포트 바이트 또는 None, {상대경로: 바이트}). `with_report` 가 거짓이면
+    `report.html` 도 모르는 멤버다."""
     report, files, total = None, {}, 0
     try:
         tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
@@ -409,7 +428,7 @@ def unpack_upload(data):
         for m in tf:
             if not m.isreg():
                 raise ValueError(f"정규 파일이 아닌 멤버: {m.name[:60]}")
-            if m.name == _TAR_REPORT:
+            if with_report and m.name == _TAR_REPORT:
                 if report is not None or m.size > MAX_REPORT_BYTES:
                     raise ValueError("report.html 이 둘이거나 상한을 넘는다")
                 report = tf.extractfile(m).read()
@@ -425,8 +444,8 @@ def unpack_upload(data):
                 raise ValueError(f"묶음이 상한을 넘는다({MAX_BUNDLE_BYTES // 1024}KB·"
                                  f"파일 {MAX_BUNDLE_FILES}개)")
             files[rel] = tf.extractfile(m).read()
-    if report is None:
-        raise ValueError("tar 에 report.html 이 없다")
+    if with_report and report is None:
+        return None, files
     # 파일과 디렉터리 이름이 겹치면(`x.html` 과 `x.html/y.css`) 쓰기에서 500 이 난다 — 여기서 400 으로.
     for rel in files:
         parts = rel.split("/")

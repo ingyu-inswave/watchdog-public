@@ -47,7 +47,8 @@ def _chosen_rows(kids):
 
 
 def _tab_hrefs(html):
-    return re.findall(r'<a href="([^"]+)"', html)
+    """하단 탭의 고른 칸 주소 — 늘 서는 「검색」 칸(이슈 #2400)은 뺀다."""
+    return re.findall(r'<a href="([^"]+)" class="(?!nsearch)', html)
 
 
 def _team_asset_urls():
@@ -154,11 +155,24 @@ def test_bottom_tabs(mine):
         assert html.endswith('<span class="ic msr">menu</span>메뉴</label></nav>')
         assert ">작업<" not in html and ">기록<" not in html
     mine(SIX)
-    for active in ("/merge", "/plan", "/search", "/settings/menu"):
+    for active in ("/merge", "/plan", "/settings/menu"):
         assert '<label class="nmenu on"' in ui.nav(active), active
-    for active in ("/issues", "/nope"):
+    for active in ("/issues", "/nope", "/search"):
         assert '<label class="nmenu on"' not in ui.nav(active), active
     assert '<a href="/issues" class="on">' in ui.nav("/issues")
+
+
+def test_bottom_tabs_have_one_tap_search_before_menu(mine):
+    """이슈 #2400 — 「검색」 칸이 「메뉴」 바로 앞에 늘 서고, 머리 돋보기와 같은 `data-swopen` 이라 창을 연다."""
+    for paths in (("/issues",), SIX):
+        mine(paths)
+        html = ui.nav("/nope")
+        assert html.endswith('<a href="/search" class="nsearch" data-swopen><span class="ic msr">search</span>검색</a>'
+                             '<label class="nmenu" for="mtog"><span class="ic msr">menu</span>메뉴</label></nav>')
+        assert html.count('href="/search"') == 1
+    mine(SIX)
+    assert '<a href="/search" class="nsearch on" data-swopen>' in ui.nav("/search")
+    assert 'class="nsearch on"' not in ui.nav("/issues")
 
 
 def test_fifth_chosen_screen_lights_menu_cell(mine):

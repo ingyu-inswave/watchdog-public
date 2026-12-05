@@ -50,9 +50,19 @@ def row(*, key, icon, title_html, tail_html, acts_html, info_html="", cls="", at
             f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span>{acts_html}{info(info_html)}</div>')
 
 
-def row1(*, key, icon_html, title_html, side_html="", acts_html="", info_html="", cls="", attrs=""):
+def row1(*, key, icon_html, title_html, side_html="", acts_html="", info_html="", cls="", attrs="", href=""):
     """한 줄 행 하나(이슈 #2349, 폰 48px · 데스크톱 40px) — 머리 아이콘 · 제목 한 줄 · 오른쪽 꼬리(시각 등) · 끝 화살표.
-    꼬리는 `.rp-tail` 이라 판·시트가 두 줄 행과 같게 읽는다. 행 안 보이는 단추·폼은 0 이다. HTML 인자는 이미 이스케이프된 것."""
+    꼬리는 `.rp-tail` 이라 판·시트가 두 줄 행과 같게 읽는다. 행 안 보이는 단추·폼은 0 이다. HTML 인자는 이미 이스케이프된 것.
+
+    `href` 를 주면(이슈 #2348 판 4) 행 요소가 `<a>` 다 — 판을 열지 않고 한 번 누름에 그 주소로 간다(`web/rowpanel.js` 는 누른
+    자리의 가장 가까운 `a` 가 행 안이면 행 자신이어도 링크로 둔다). 판이 없으니 `acts_html`·`info_html` 과 판 표식(`ARIA`)은 안
+    받는다. 비면 지금껏 그대로 `<div>` 다. `href` 는 접두 없는 콘솔 경로(`/briefing/…`)나 바깥 주소다 — 접두는 여기서 `ui.addr` 가 붙이니 호출 쪽은 붙이지 마라(이중 접두)."""
+    if href:
+        return (f'<a class="rp-row rp-1{(" " + cls) if cls else ""}" href="{ui.addr(ui.esc(href))}" data-nav-item '
+                f'data-key="{ui.esc(key)}"{attrs}>'
+                f'<span class="rp-ic" aria-hidden="true">{icon_html}</span>'
+                f'<div class="rp-t">{title_html}</div><span class="rp-tail">{side_html}</span>'
+                f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span></a>')
     return (f'<div class="rp-row rp-1{(" " + cls) if cls else ""}" data-nav-item data-key="{ui.esc(key)}"{attrs}{ARIA}>'
             f'<span class="rp-ic" aria-hidden="true">{icon_html}</span>'
             f'<div class="rp-t">{title_html}</div><span class="rp-tail">{side_html}</span>'

@@ -202,15 +202,15 @@ def _sessions(n):
 
 def test_session_list_opens_recent_three_and_keeps_live_old_ones_open():
     rows = _sessions(5)
-    out = issues._sessions_list(1, "tok", rows, {}, "", "t")
+    out = issues._sessions_list(1, "tok", rows, {}, "t")
     head, fold = out.split("<details", 1)
     assert head.count("회차 · s") == 3 and "이전 세션 2개" in fold
     assert ">5회차 · s0<" in head and ">1회차 · s4<" in fold       # 회차는 오래된 것이 1(이슈 #1487 결정 21)
     live = {"bg4": {"state": "working", "pid": "1", "sid": "s-4"}}
-    head, fold = issues._sessions_list(1, "tok", rows, live, "", "t").split("<details", 1)
+    head, fold = issues._sessions_list(1, "tok", rows, live, "t").split("<details", 1)
     assert "s4" in head and "이전 세션 1개" in fold
     # 목록을 못 물어봤으면 누가 살았는지 모르니 접지 않는다.
-    assert "<details" not in issues._sessions_list(1, "tok", rows, None, "", "t")
+    assert "<details" not in issues._sessions_list(1, "tok", rows, None, "t")
 
 
 # ── 빈 카드 합치기 ───────────────────────────────────────────────────────

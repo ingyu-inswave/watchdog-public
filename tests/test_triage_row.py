@@ -281,7 +281,7 @@ def test_verdict_rejects_unknown_value(conn):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# 브리프에 없던 경로를 추가로 고정한다 — proposed_deps_map 신설·today.py
+# 브리프에 없던 경로를 추가로 고정한다 — proposed_deps_map 신설·옛 오늘 화면(`today.py`, #2348 판 4 로 걷었다)의
 # 세 번째 호출부·back 왕복은 브리프 원문에 없던 교정이라, 브리프의 시나리오
 # 만으로는 회귀를 못 잡는다. 라이브 사본(2026-09-20) 렌더로 실측하다 드러난
 # 완료 행 오작동(done+owner='' 581건에 판정 칸이 붙던 것)도 여기 포함한다.
@@ -339,39 +339,6 @@ def test_verdict_redirects_to_back(conn):
     finally:
         tracker.clear_src()
     assert (code, loc) == (200, "/issues?state=open")
-
-
-def test_today_triage_wires_proposed_deps(conn):
-    """`/`(today._triage_cards)도 `/issues` 와 같은 제안 칩을 낸다 —
-    proposed= 를 안 넘기면 같은 이슈인데 화면마다 판정 칸 모양이
-    달라진다(컨트롤러 판정 — today.py 는 브리프가 셌던 두 호출부 밖의
-    세 번째 호출부다)."""
-    import today
-    dep = _mk(conn, title="선행")
-    iid = _mk(conn, title="긴급 미판정", kind="urgent")
-    tracker.add_dep(conn, iid, dep)
-    conn.execute("UPDATE issue_dep SET proposed=1 WHERE issue_id=? AND dep_id=?",
-                 (iid, dep))
-    conn.commit()
-    html = today._triage_cards("tok")
-    assert 'name="verdict"' in html
-    assert f'value="{dep}"' in html
-
-
-def test_today_triage_wires_decisions(conn):
-    """`/`(today._triage_cards) 의 owner='me' 행도 열린 결정 제목을 칩
-    사유로 낸다 — decisions= 를 안 넘기면 `triage_chip` 이 6단계
-    (owner=='me')로 떨어져 사유가 "내가 함"으로 뭉개지고, 그 줄에 결정이
-    열려 있다는 사실이 화면에서 사라진다.
-
-    owner='me' 를 쓰는 이유는 이 실패 모양의 진짜 경계다 — owner=''
-    (미판정) 행은 `triage_chip` 2단계에서 이미 "untriaged" 로 끝나
-    decisions 를 아예 안 보므로, 그 값으로는 이 배선이 빠져도 안 걸린다."""
-    import today
-    iid = _mk(conn, title="긴급 결정 대기", owner="me", kind="urgent")
-    tracker.add_decision(conn, iid, title="N 기본값을 얼마로 둘까", body="b")
-    html = today._triage_cards("tok")
-    assert "N 기본값을 얼마로 둘까" in html
 
 
 def test_parse_issue_path_accepts_verdict_action():
@@ -536,19 +503,6 @@ def test_verdict_cell_never_shows_on_doing_rows(conn):
     assert f'action="/issues/{closed}/verdict">' not in html
 
 
-def test_today_triage_hides_verdict_on_doing_rows(conn):
-    """홈(`/` — `today._triage_cards`)도 같은 `issue_rows` 로 행을 그린다.
-    진행 행은 「오늘 다룰 이슈」 절에 서므로(tracker.triage) 홈에서 판정 칸이
-    가장 잘 보이는 자리다 — 목록만 재면 이 호출부가 빠진다."""
-    import today
-    un = _mk(conn, title="긴급 미판정", kind="urgent")
-    doing = _doing(conn, title="진행 중 미판정")
-    html = today._triage_cards("tok")
-    assert f'href="/issues/{doing}"' in html, "진행 행이 홈에 안 그려지면 이 그물은 헛돈다"
-    assert f'action="/issues/{un}/verdict">' in html
-    assert f'action="/issues/{doing}/verdict">' not in html
-
-
 @pytest.mark.parametrize("state,verdict,accepted", [
     ("open", "claude", True), ("open", "me", True), ("open", "drop", True),
     ("doing", "claude", False), ("doing", "me", False), ("doing", "drop", False),
@@ -586,3 +540,36 @@ def test_verdict_handler_state_matrix(conn, state, verdict, accepted):
         assert (after["state"], after["end_kind"]) == ("done", "절단")
     else:
         assert (after["state"], after["owner"]) == ("open", verdict)
+
+
+def test_today_mark_only_for_today_and_open(conn):
+    """#2348 판 4 — 오늘 화면이 걷혀 「오늘」 표지가 행에 선다(today_on=오늘·끝나지 않은 상태만)."""
+    today = tracker.today_str()
+    mark = f'{issues.ui.icon("today")} 오늘'
+
+    def row(state=None, **kw):
+        iid = _mk(conn, **kw)
+        r = dict(tracker.get(conn, iid))
+        if state:
+            r["state"] = state
+        return r
+
+    def detail(r):
+        """행 둘째 줄(`row-detail`)만 — 이름 줄·판정 칸의 글에 걸려 거짓 초록이 되지 않게."""
+        html = issues.issue_rows([r], "tok", "/issues")
+        return html.split('<div class="row-detail">', 1)[1].split("</div>", 1)[0]
+
+    # 끝나지 않은 상태(열림·진행·보류)는 오늘이면 표지가 선다
+    for state in ("open", "doing", "hold"):
+        r = row(state, title=f"오늘 {state}")
+        r["today_on"] = today
+        assert mark in detail(r), state
+    # 어제 날짜·끝난 상태·날짜 없음은 안 선다
+    yesterday = row(title="어제것")
+    yesterday["today_on"] = "2000-01-01"
+    done = row("done", title="닫힘")
+    done["today_on"] = today
+    null = row(title="없음")
+    null["today_on"] = None
+    for r in (yesterday, done, null):
+        assert mark not in detail(r)

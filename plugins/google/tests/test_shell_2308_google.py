@@ -1,11 +1,10 @@
-"""관제소 셸 판 1(이슈 #2308 판단 1·2) — google 화면(비서·오늘·달력)의 머리 부제를 걷고 신선도는 절 머리 꼬리로."""
+"""관제소 셸 판 1(이슈 #2308 판단 1·2) — google 화면(비서·달력)의 머리 부제를 걷고 신선도는 절 머리 꼬리로."""
 import ghelpers  # noqa: F401 — 플러그인·관제소 루트·핵심 tests 를 sys.path 에 얹는다
 
 import pytest  # noqa: E402
 
 import assist  # noqa: E402
 import calendar_page  # noqa: E402
-import today  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -16,7 +15,6 @@ def _tmp_db(tmp_path, monkeypatch):
 
 def test_group_a_google_screens_carry_no_header_subtitle():
     assert '<p class="sub">' not in assist.render_assist_page("tok")
-    assert '<p class="sub">' not in today.render_today_page("tok")
     assert '<p class="sub">' not in calendar_page.render_page(view_raw="week", today="2026-08-24")
 
 
@@ -51,10 +49,3 @@ def test_frag_card_default_keeps_the_old_footer():
     card = assist.frag_card("일정", 3, "<p>x</p>", 180, "/plan")
     assert 'class="ctail"' not in card
     assert '<p class="meta">3분 전 수집 · <a href="/plan?fresh=1">새로고침</a></p>' in card
-
-
-def test_today_freshness_note_sits_on_the_first_list_after_quick_add():
-    card = today.waiting_card(agents=None, asked=True)
-    assert "나를 기다리는 것" in card
-    assert f'<span class="ctail" title="{today.FRESH_NOTE}">{today.FRESH_NOTE}</span>' in card
-    assert today.FRESH_NOTE == "신호는 즉시 · 세션·일정은 캐시"

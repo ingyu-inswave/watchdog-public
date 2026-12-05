@@ -20,14 +20,14 @@ from pubgate import PROJECT_PLUGINS
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 SUBNAV = {
-    '/': (('/', '지금', 'radar'), ('/delegate', '맡길 거리', 'outbox'), ('/today', '오늘', 'today')),
+    '/': (('/', '지금', 'radar'), ('/delegate', '맡길 거리', 'outbox')),
     '/issues': (('/issues', '이슈', 'sync'), ('/sessions', '대화', 'forum'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
     '/infra': (('/infra', '현황', 'monitoring'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
-HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/today': ';', '/issues': 'i', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
 # 세션은 서브탭 둘째 칸 「대화」로 선다(이슈 #2348) — 이 꼬리 한 줄은 `drawer_items` 의 dedupe 가 접는다.
 DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}

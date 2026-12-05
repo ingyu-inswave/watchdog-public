@@ -1,5 +1,5 @@
 # assets/msr.woff2 가 실제로 가진 ligature 이름 (bin/regen-msr-subset 이 출력 폰트에서 추출 — 손으로 고치지 마라)
-# sha256:bad33fe99fae63062fdd94efa5ec53fc9b1f062f4c725f5b05796a4bb2dc7d78
+# sha256:7bff9cdfff49db1e05e860cce196e10689948a3ed2cb6492c9868136f7e24651
 access_time
 access_time_filled
 account_tree
@@ -15,6 +15,7 @@ assistant_photo
 attach_file
 build
 call_split
+camera_alt
 chat
 check
 check_circle
@@ -27,6 +28,7 @@ close
 code
 contact_support
 create
+crop_original
 data_saver_off
 data_usage
 delete
@@ -50,13 +52,17 @@ flag
 flag_filled
 folder_open
 format_list_bulleted
+format_size
 forum
 get_app
 group
 history
 hourglass_top
+image
 inbox
+info
 insert_invitation
+insert_photo
 inventory_2
 keyboard
 keyboard_voice
@@ -80,6 +86,7 @@ mode_edit
 mode_edit_outline
 monitoring
 more_horiz
+more_vert
 navigate_before
 navigate_next
 note_add
@@ -100,6 +107,7 @@ person
 person_filled
 person_outline
 person_search
+photo_camera
 play_arrow
 play_circle
 priority_high
@@ -121,8 +129,10 @@ search
 send
 snooze
 sticky_note_2
+stop
 stop_circle
 support_agent
+swap_horiz
 sync
 tag
 terminal

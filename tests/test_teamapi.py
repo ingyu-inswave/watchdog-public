@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+import release
 import sitecfg
 import team_fixture
 import teamapi
@@ -19,6 +20,7 @@ from server_api_fixture import Running
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WATCHDOG = os.path.join(WD, "bin", "watchdog")
+_N = release.number()   # 이 트리의 발행 번호 — 원본 트리 0, 발행 트리는 release.json 의 번호(bin/publish 가 시험 전에 찍는다)
 
 
 @pytest.fixture
@@ -213,9 +215,9 @@ def test_check_unreachable_says_what_to_look_at(tmp_path, monkeypatch):
     base = f"http://127.0.0.1:{_closed_port()}"
     site = _site(tmp_path, monkeypatch, base, _token(tmp_path, "wdc_" + "y" * 43))
     p = _run(tmp_path, "check")
-    assert p.returncode == 1
+    assert p.returncode == 3                                          # 못 닿음은 3(판 5 결함 6, `bin/team` 머리)
     line = p.stderr.strip()
-    assert line.startswith(f"서버에 닿지 못했다: {base} (")
+    assert "\n" not in line and line.startswith(f"팀 서버에 닿지 못했다({base}): ")
     assert "[team] url" in line and str(site) in line and "서버가 떠 있는지" in line
 
 
@@ -237,6 +239,34 @@ def test_check_warns_on_loose_token_file(srv, tmp_path, monkeypatch):
     rc, lines = teamapi.check()
     assert rc == 0 and lines[0] == f"경고: 연결 토큰 파일 권한이 644 다 — chmod 600 {tok}"
     assert lines[1].startswith("서버 ")
+
+
+# ── 판 줄(판 D 3.4) — 서버 판만 바꾼다(하위 프로세스 콘솔은 원본 트리의 호환 1, 발행 0) ──────────
+
+def test_check_version_line_ok(srv, tmp_path, monkeypatch):
+    _site(tmp_path, monkeypatch, _base(srv), _token(tmp_path, srv.tokens["alice"]))
+    p = _run(tmp_path, "check")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip().splitlines()[-1] == f"판: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 1), 허용 호환 -1 이상 — 맞음"
+
+
+def test_check_version_line_needs_update(srv, tmp_path, monkeypatch):
+    import release
+    monkeypatch.setattr(release, "COMPAT", 5)
+    _site(tmp_path, monkeypatch, _base(srv), _token(tmp_path, srv.tokens["alice"]))
+    p = _run(tmp_path, "check")
+    assert p.returncode == 1
+    out = (p.stdout + p.stderr).strip().splitlines()
+    assert out[-1] == f"판: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 5), 허용 호환 3 이상 — 갱신 필요"
+
+
+def test_check_version_line_server_older(srv, tmp_path, monkeypatch):
+    import release
+    monkeypatch.setattr(release, "COMPAT", 0)
+    _site(tmp_path, monkeypatch, _base(srv), _token(tmp_path, srv.tokens["alice"]))
+    p = _run(tmp_path, "check")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip().splitlines()[-1].endswith("— 서버가 옛 판")
 
 
 def test_team_is_a_watchdog_subcommand(tmp_path, monkeypatch):
