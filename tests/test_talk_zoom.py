@@ -231,7 +231,8 @@ def test_flow_box_scales_inherited_text_and_shell_md_and_anchors_floats():
     css = ui.TALK_CSS
     rule = css.split("#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{")[1].split("}")[0]
     assert "font-size:calc(var(--fz,14px) * 15 / 14)" in rule
-    assert "#sessionchat.talk>.sc-body .md{font-size:calc(var(--fz,14px) * 13.5 / 14)}" in css
+    assert ("#sessionchat.talk>.sc-body .md,#sessionchat.talk>.sc-body .ln.mine .txt,"
+            "#sessionchat.talk>.sc-body .ln.other .txt{font-size:var(--fs-body)}") in css   # 이슈 2414 — 본문 한 단계
     assert "#sessionchat.talk>.sc-body .md pre{font-size:var(--fs-meta)}" in css
     assert "#sessionchat.talk{position:relative}" in css
     assert "#sessionchat.talk.fzpop .tk-fz{display:inline-flex}" in css
