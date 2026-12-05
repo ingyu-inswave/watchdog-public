@@ -1382,7 +1382,7 @@ push 전이면 GitHub 에 아직 없다. 로컬 머지와 배치 push 사이의 
 | `dash_viz.py` | 행 막대·판의 큰 그림·같은 요일 그림·한도 막대(`meter`)를 인라인 SVG 로 그린다 |
 | `dashboard_page.py` | 셸(`render_page`)과 본문(`render_body`)을 HTML 로 옮긴다. 스타일은 `web/dashboard.css`(`ui.DASHBOARD_CSS`) |
 
-핵심 절은 머지, 세션, 장비, 배치 넷이고 모두 핵심 코드가 센다. 계정·토큰 절은 개인 플러그인 `claude_accounts` 가 조각 자리 `dashboard.section` 에 꽂을 계획이고 판 3 에서 넣는다(이 판에는 꽂는 쪽이 없어 절이 넷이다). 핵심은 플러그인을 import 하지 않는다(`tests/test_layer_boundary.py`) — 조각이 없으면 그 절만 없고 화면은 선다.
+핵심 절은 머지, 세션, 장비, 배치 넷이고 모두 핵심 코드가 센다. 계정·토큰 절은 개인 플러그인 `claude_accounts` 가 조각 자리 `dashboard.section` 에 꽂고(`claude_accounts/dash_section.py`, 판 3) 핵심 절 앞에 선다. 행은 쓰는 계정(7일 한도 막대 — `dash_viz.meter`), 다른 계정, 계정 전환(하루 횟수 지표) 셋이고, 계정 캐시가 60분 넘게 묵었거나 계정 모두 오류 행이거나 「다시 읽기」(`?acct=1`)를 누르면 본문 요청 안에서 한도를 다시 읽는다. 플러그인을 끈 설치에서는 절이 넷이다. 핵심은 플러그인을 import 하지 않는다(`tests/test_layer_boundary.py`) — 조각이 없으면 그 절만 없고 화면은 선다.
 
 ### 요청 때마다 다시 센다
 
@@ -1390,7 +1390,7 @@ push 전이면 GitHub 에 아직 없다. 로컬 머지와 배치 push 사이의 
 - **본문은 요청 때마다 다시 센다. SWR(`cache.cached`)을 쓰지 않는다.** 지난 값을 먼저 보이면 「기준 시각은 요청 때」가 깨지기 때문이다. 자동 새로고침도 없다 — 머리의 새로고침 단추와 폰 당겨서 새로고침이 쪽을 다시 불러 다시 센다.
 - 지난 값은 하나뿐이다. 집계가 성공하면 `cache.save("dashboard-v1", …)` 로 남기고, 다음에 tracker.db 를 못 읽었을 때만(7일까지) 흐린 행으로 쓴다. 키의 꼴 번호(`-v1`)는 `dash_collect.collect` 의 반환 꼴이 바뀌면 올린다. 배포를 넘어 산 옛 꼴 캐시가 `build` 에서 `LookupError`·`TypeError`·`ValueError`·`AttributeError` 를 내면 지난 값 없이 「읽지 못했다」로 다시 짓는다.
 - tracker.db 를 못 읽으면 머지·장비·배치 절과 세션 절의 tracker 행이 지난 값으로 흐려지고(지난 값이 없으면 「읽지 못했다」), **「살펴볼 것」에는 못 읽은 절마다 한 행**이 선다(흐린 행 스무 개가 폰 첫 화면을 채우지 않게). 「지금 도는 세션」은 세션 상태 파일(`agents-state.json`, 핵심 `tick` 이 쓴다)이라 따로 센다. 그 파일이 없으면 이 행만 「확인 못 함」이다.
-- 셸 주소에 `?acct=1` 이 있으면 본문 주소에 그대로 이어 붙이고(`render_page`), 본문은 조각 자리에 `acct_fresh=True` 로 넘긴다(`render_body`). 값을 쓰는 조각은 판 3 에서 온다.
+- 셸 주소에 `?acct=1` 이 있으면 본문 주소에 그대로 이어 붙이고(`render_page`), 본문은 조각 자리에 `acct_fresh=True` 로 넘긴다(`render_body`). 값을 쓰는 조각은 계정 절(`claude_accounts`)이다 — 다시 읽기가 실패하면 그 절만 지난 값을 흐리게 두고 「확인 못 함」으로 말한다. 지난 값이 없거나 계정 모두 오류 행에 덮였으면 흐린 행 대신 「읽지 못했다」와 「다시 읽기」가 선다.
 
 ### 조각 자리 `dashboard.section`
 
