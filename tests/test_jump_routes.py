@@ -67,8 +67,9 @@ def test_go_location_cannot_be_split_by_input():
 def test_merge_card_has_an_anchor_and_target_is_styled():
     _seed()
     assert 'id="mq1"' in merge_queue.render_page("tok", show_all=True)
-    with open(os.path.join(_WEB, "shell.css"), encoding="utf-8") as f:
-        assert ".card:target{" in f.read()
+    # 머지 큐 행은 이슈 #2413 판 1 부터 카드가 아니라 `.mq-item` 이다 — 앵커 표시는 그 화면 스타일(`web/mq.css`)
+    with open(os.path.join(_WEB, "mq.css"), encoding="utf-8") as f:
+        assert ".mq .mq-item:target{" in f.read()
 
 
 def test_issues_search_box_jumps_on_an_explicit_address():

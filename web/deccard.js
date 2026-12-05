@@ -10,7 +10,13 @@
      엔진(swipe.js)을 싣지 않는다 — 화면 넘기기·행 밀기까지 딸려 오고, 유예 글은 토스트가 아니라 카드 답 줄 자리에 선다.
      그림 답은 XHR multipart(`img` 파트) — 보내기·받아짐 판정(판단 43)·열림 확인·실패 글은 공유 결정 판과 같이 쓰는
      web/decsend.js(`window.esqDecSend`, 이 파일보다 먼저 싣는다) 몫이다(이슈 #2403 판 2).
-     순수 함수 `pick`·`modeOf`·`goLabel`·`fields`·`sendText` 는 `window.esqDecCard` 로 내놓는다(tests/test_deccard_js.py 가 node 위에서
+     판 3(판단 13·17 꼬리·18·34): 머리 「제안대로 n건」(손대지 않은 제안만, 같은 10초 되돌리기 뒤 `accept-proposals` 한 번), 아래 줄
+     이어 발사 스위치(화면을 떠나지 않고 fetch), 다 답함 줄 「다음 결정 #번호」(서버가 조각 `data-next` 에 싣는다).
+     판 3 Task D(판단 22·23·32·40, 2회차 판단 10~13): 상한(조각 `data-max-*`)을 넘으면 그림 줄 맨 위 막는 줄·그 결정 보내기 잠금,
+     미리보기 못 하는 칸은 형식·크기, HEIC 알림 줄(판정·글은 web/decsend.js), 카드 위 끌어 놓기, 카드 숫자 키(`keyOf` — 정보 면
+     `answerRow` 와 같은 뜻: 1~9 그 보기·d 제안대로, 잡기 단계), 고른 그림은 IndexedDB(`watchdog-talk`·`draft` 의 `talk:dc:<이슈>`)에도
+     두어 새로 고침 뒤 되살린다.
+     순수 함수 `pick`·`modeOf`·`goLabel`·`fields`·`sendText`·`bulkOf`·`wordOf`·`keyOf` 는 `window.esqDecCard` 로 내놓는다(tests/test_deccard_js.py 가 node 위에서
      부르고, 보낼 칸이 web/decpanel.js `posts` 의 결정 한 건 꼴과 같은지 견준다). */
   if (window.esqDecCard) return;
 
@@ -97,7 +103,34 @@
     if (s.kind === 'opt' && s.picked) return heads[0] + (s.fields.opt === s.prop ? ' (제안)' : '');
     return '고른 보기 없음';
   }
-  window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText};
+  /* 「제안대로 n건」(판단 13) — items: 장마다 {m(장 메타), entries(고른 라디오), open, parked(밀어 둠), draft(글·그림이 있다),
+     busy(유예·보내는 중·받아짐)}. 넣는 것: 열렸고 밀어 두지 않았고 서버 제안이 있고 한가하며, 고른 것이 제안 그대로이고 글·그림이
+     없는 결정. 같은 자격인데 보기를 바꿨거나 글·그림을 쓴 결정은 「손댄」 것으로 센다(툴팁·유예 줄의 「손댄 k건은 빠짐」).
+     돌려줌 {dids(결정 id 글, 장 차례), skipped(손댄 수)} */
+  function bulkOf(items){
+    var dids = [], skipped = 0;
+    (items || []).forEach(function(it){
+      var m = it.m || {};
+      if (!it.open || it.parked || it.busy || !m.prop) return;
+      if (!it.draft && same(pick(m, it.entries || []))) dids.push(String(m.did)); else skipped++;
+    });
+    return {dids: dids, skipped: skipped};
+  }
+  /* 머리 세션 낱말(서버 `decision_panel.session_word` 와 같다) — 이어 발사 스위치를 누른 뒤 다시 짓는다 */
+  function wordOf(live, wait){ return live ? '세션이 답을 기다린다' : wait ? '답하면 세션이 이어 뜬다' : '답은 다음 회차가 읽는다'; }
+  /* 카드 숫자 키(판단 40, 2회차 판단 13) — 정보 면 결정 카드(web/keys.js `answerRow`)와 같은 뜻: 1~9 는 그 번호 보기, d 는 제안대로.
+     o: {ch(키 글자 — kbdbase `ch`), mod(Ctrl·Alt·Meta), open(카드가 펴졌다), typing(글 칸에 쓰는 중), dialog(겹창이 열렸다),
+     locked(「제안대로 n건」 유예·그 결정 유예·올리는 중)}. 돌려줌: ''(카드 키가 아니다 — 셸 키로 흘린다) · 'lock'(카드 키지만 지금은
+     받지 않는다 — 셸 키로도 흘리지 않는다) · 'prop' · '1'..'9' */
+  function keyOf(o){
+    o = o || {};
+    var c = String(o.ch || '');
+    if (!/^[1-9d]$/.test(c) || o.mod || !o.open || o.typing || o.dialog) return '';
+    if (o.locked) return 'lock';
+    return c === 'd' ? 'prop' : c;
+  }
+  window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, bulkOf: bulkOf,
+                       wordOf: wordOf, keyOf: keyOf};
 
   /* ── 화면 ── */
   var root = document.getElementById ? document.getElementById('sessionchat') : null;
@@ -107,11 +140,14 @@
   var iid = root.getAttribute('data-iid') || '';
   var midslot = root.querySelector('.sc-midslot');
   var WDB = window.WD_BASE || '';
-  var KEY = 'talk:dc:' + iid, MAX_N = 20;
+  var KEY = 'talk:dc:' + iid;
   var X = window.esqDecSend;
   if (!X) return;                 /* 보내기 공용이 없으면 카드는 숨은 채다(판단 35 — JS 없이 답하는 길은 정보 면) */
   var GONE = X.GONE;
   var card = null, open = false, fetching = false, curDid = '', qnote = false, cqUp = false, lastN = 0, stale = false;
+  /* bulkG: 「제안대로 n건」 유예(든 결정들의 `grace` 가 이 하나를 같이 가리킨다), lastNext: 다 답함 줄의 「다음 결정」 — 열린 결정이
+     없어지면 조각이 빈 글이라 마지막으로 받은 값을 든다, wmsg: 이어 발사 스위치가 거절됐을 때 알림 글 */
+  var bulkG = null, lastNext = '', wmsg = '';
   var D = {};   /* 결정 id → {sel, touched, mode, text, imgs, msg, failed, stopped, sending, grace, done} */
 
   /* 폰 자판이 화면을 줄이게(판단 36 — 안드로이드 크롬). 셸 머리의 viewport 는 모든 화면이 같아 이 화면만 여기서 덧붙인다 */
@@ -135,6 +171,7 @@
     var n = blank(); n.done = true; n.gone = !!gone;
     D[did] = n;
     store();
+    keepImgs();
   }
 
   /* 탭 기억(판단 32) — 보기·갈래·글만 */
@@ -158,6 +195,52 @@
     });
   })();
 
+  /* 고른 그림 보존(판단 32 꼬리) — 결정별 고른 그림을 IndexedDB 에도 둔다(`File` 은 sessionStorage 에 못 든다). 대화 작성 줄이
+     쓰는 칸(`watchdog-talk` 의 `draft`, web/sessionchat.js `idb`)에 열쇠 `talk:dc:<이슈>` 로 {결정 id: [File…]} 하나. 카드가 서면
+     되살리고(`loadImgs`), 빼기·모두 빼기·받아짐·다른 곳에서 답함(`finish`)이면 고쳐 쓴다. 못 쓰는 브라우저(사생활 창 등)는 조용히
+     건너뛴다 — 그때는 새로 고침하면 그림이 사라진다(지금 꼴). 되살리기 전에 고친 것은 되살린 뒤에 쓴다(덮어써 잃지 않게) */
+  var imgReady = false, imgDirty = false;
+  function idb(mode, f){
+    try {
+      if (!window.indexedDB) return;
+      var rq = window.indexedDB.open('watchdog-talk', 1);
+      rq.onupgradeneeded = function(){ rq.result.createObjectStore('draft'); };
+      rq.onsuccess = function(){
+        try {
+          var db = rq.result, t = db.transaction('draft', mode);
+          t.oncomplete = t.onabort = t.onerror = function(){ db.close(); };
+          f(t.objectStore('draft'));
+        } catch (x) { /* 못 쓴다 */ }
+      };
+    } catch (x) { /* 못 쓴다 */ }
+  }
+  function keepImgs(){
+    if (!imgReady) { imgDirty = true; return; }
+    var out = {}, any = false;
+    Object.keys(D).forEach(function(k){ var d = D[k]; if (!d.done && d.imgs.length) { out[k] = files(d); any = true; } });
+    idb('readwrite', function(os){ if (any) os.put(out, KEY); else os['delete'](KEY); });
+  }
+  /* 되살리기 — 아직 열린 장이고 그 결정에 고른 그림이 없을 때만. 장이 없거나 답한 결정은 버린다 */
+  function loadImgs(){
+    idb('readonly', function(os){
+      var q = os.get(KEY);
+      q.onerror = function(){ imgReady = true; };
+      q.onsuccess = function(){
+        var got = q.result, back = false;
+        if (got && typeof got === 'object') Object.keys(got).forEach(function(k){
+          var a = card ? artOf(k) : null, fl = Array.isArray(got[k]) ? got[k].filter(function(f){ return f && typeof f.size === 'number'; }) : [];
+          if (!fl.length || !isOpen(a) || (D[k] && (D[k].done || D[k].imgs.length))) { imgDirty = true; return; }
+          var d = st(k);
+          fl.forEach(function(f){ var url = ''; try { url = URL.createObjectURL(f); } catch (x) { url = ''; } d.imgs.push({file: f, url: url, fresh: false}); });
+          back = true;
+        });
+        imgReady = true;
+        if (imgDirty) { imgDirty = false; keepImgs(); }
+        if (back && open) paint();
+      };
+    });
+  }
+
   /* 장(article) 읽기 */
   function arts(){ return $$('.dc-cards>article.dc-d'); }
   function artOf(did){ return arts().filter(function(a){ return a.getAttribute('data-did') === String(did); })[0] || null; }
@@ -170,6 +253,16 @@
   }
   function entriesOf(a){ return $$('input[type=radio]', a).filter(function(r){ return r.checked; }).map(function(r){ return [r.name, r.value]; }); }
   function draftOf(d){ return !!String(d.text || '').trim() || d.imgs.length > 0; }
+  /* 상한(판단 23) — 값은 조각의 `data-max-*`(서버 `issue_file.MAX_UPLOAD_*`). over: 넘었으면 막는 줄 글, 아니면 '' */
+  function lim(){ return X.limitsOf(card); }
+  function files(d){ return d.imgs.map(function(im){ return im.file; }); }
+  function over(d){ return X.overText(files(d), lim()); }
+  /* 막는 줄로 초점(보내기·숫자 키가 넘은 결정에 닿았을 때 — 2회차 판단 13) */
+  function toLimit(){
+    paint();
+    var lm = $('[data-dc-lim]');
+    if (lm && !lm.hidden && lm.focus) lm.focus();
+  }
   function busy(d){ return !!(d.sending || d.grace); }
   function look(a){
     var m = metaOf(a), s = pick(m, entriesOf(a)), d = st(m.did), draft = draftOf(d);
@@ -191,7 +284,7 @@
   /* 밀어 두기·되올리기는 화면을 옮기는 폼이라 올리는 중·유예 중에는 잠근다 — 떠나면 XHR 이 끊긴다 */
   function footLock(){
     var b = Object.keys(D).some(function(k){ return busy(D[k]); });
-    $$('.dc-foot button').forEach(function(x){
+    $$('.dc-foot button:not(.wait-sw)').forEach(function(x){
       x.disabled = b;
       if (b) x.title = '보내는 중인 답이 있다 — 끝난 뒤에 누른다'; else x.removeAttribute('title');
     });
@@ -231,6 +324,7 @@
   }
   function show(did){
     curDid = String(did);
+    wmsg = '';
     arts().forEach(function(a){ a.hidden = a.getAttribute('data-did') !== curDid; });
     var c = $('.dc-cards');
     if (c) c.scrollTop = 0;
@@ -256,6 +350,7 @@
     var a = cur(), ans = $('.dc-ans');
     if (!ans) return;
     footLock();
+    allBtn();
     if (!isOpen(a)) {
       var dg = a ? D[a.getAttribute('data-did')] : null;
       ans.hidden = !(dg && dg.gone);
@@ -266,7 +361,7 @@
     ans.hidden = false;
     ans.classList.remove('dc-goneonly');
     var k = look(a), d = k.d, m = k.m, addr = m.addr, n = d.imgs.length;
-    var lock = busy(d);
+    var lock = busy(d), gg = d.grace || bulkG;   /* 「제안대로 n건」 유예는 어느 장에서나 답 줄 자리에 선다 */
     $$('input[type=radio]', a).forEach(function(r){ r.disabled = lock; });
     var qn = $('[data-dc-qnote]');
     if (qn) qn.hidden = !(qnote && cqUp);
@@ -275,15 +370,20 @@
     if (d.failed) msg += msgHtml('bad', icon('warning'), X.failText(d.failed, n));
     else if (d.stopped) msg += msgHtml('info', icon('info'), X.STOP);
     if (d.msg) msg += msgHtml('warn', icon('warning'), d.msg);
-    setHtml($('[data-dc-msg]'), d.grace ? '' : msg);
+    if (wmsg) msg += msgHtml('bad', icon('warning'), wmsg);
+    setHtml($('[data-dc-msg]'), gg ? '' : msg);
     /* 고른 그림(판단 20) */
-    var tray = $('[data-dc-tray]');
+    var tray = $('[data-dc-tray]'), ov = over(d);
     if (tray) {
-      tray.hidden = !n || !!d.grace;
+      tray.hidden = !n || !!gg;
       tray.classList.toggle('dc-sending', !!d.sending);
       var total = d.imgs.reduce(function(t, im){ return t + (im.file.size || 0); }, 0);
-      setHtml($('[data-dc-cap]'), '<b class="num">' + n + ' / ' + MAX_N + '장</b> · <span class="num">' + mb(total) + '</span>'
+      setHtml($('[data-dc-cap]'), '<b class="num">' + X.countText(n, lim()) + '</b> · <span class="num">' + mb(total) + '</span>'
         + (n >= 2 && !d.sending ? ' · <button type="button" class="dc-clear" data-dc-clear>모두 빼기</button>' : ''));
+      /* 상한을 넘으면 막는 줄이 그림 줄 맨 위(판단 23 — 고른 그림은 남고 이 결정의 보내기가 잠긴다), HEIC 알림 줄은 그 아래 */
+      var lm = $('[data-dc-lim]'), hn = $('[data-dc-heic]'), ht = d.sending ? '' : X.heicNote(files(d));
+      if (lm) { lm.hidden = !ov; var ls = lm.querySelector('span:last-child'); if (ls && ls.textContent !== ov) ls.textContent = ov; }
+      if (hn) { hn.hidden = !ht; var hs = hn.querySelector('span:last-child'); if (hs && hs.textContent !== ht) hs.textContent = ht; }
       tiles(d);
     }
     /* 막대(판단 21) */
@@ -295,20 +395,21 @@
     /* 유예(판단 17) — 답 줄 자리에 선다 */
     var gr = $('[data-dc-grace]');
     if (gr) {
-      gr.hidden = !d.grace;
+      gr.hidden = !gg;
       /* 시간이 다 되어 보내는 중이면 되돌리기를 걷는다 — 이미 나간 답을 되돌리는 척하지 않는다 */
-      if (d.grace) setHtml(gr, d.grace.sent ? icon('schedule') + '<span class="t"><b>' + esc(d.grace.how) + '</b> 답함 · 보내는 중</span>'
-        : icon('schedule') + '<span class="t"><b>' + esc(d.grace.how) + '</b> 답함 · <b class="num dc-left-s">'
-        + left(d.grace) + '</b>초 뒤 보낸다</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>');
+      var how = gg ? '<b>' + esc(gg.how) + '</b> 답함' + (gg.skipped ? ' · 손댄 ' + gg.skipped + '건은 빠짐' : '') : '';
+      if (gg) setHtml(gr, gg.sent ? icon('schedule') + '<span class="t">' + how + ' · 보내는 중</span>'
+        : icon('schedule') + '<span class="t">' + how + ' · <b class="num dc-left-s">'
+        + left(gg) + '</b>초 뒤 보낸다</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>');
     }
     var row = $('.dc-row'), sendP = $('[data-dc-send]'), seg = $('[data-dc-seg]'), why = $('[data-dc-why]');
-    [row, sendP].forEach(function(el){ if (el) el.hidden = !!d.grace; });
+    [row, sendP].forEach(function(el){ if (el) el.hidden = !!gg; });
     /* 「보낼 답」 줄과 두 갈래(판단 15) */
     var h = heads(a);
     if (sendP) setHtml(sendP, '결정 <span class="num dc-addr">' + esc(addr) + '</span> 에 보낼 답 —'
       + (k.draft ? '' : ' <b>' + esc(sendText(k.s, h)) + '</b>'));
     if (seg) {
-      seg.hidden = !k.draft || !!d.grace;
+      seg.hidden = !k.draft || !!gg;
       var fb = seg.querySelector('[data-mode=free]'), ab = seg.querySelector('[data-mode=attach]'), can = complete(k.s);
       var ah = k.s.sq ? h.sqHead : k.m.kind === 'bundle' ? '고른 조합' : h.heads[0] || '';
       if (fb) { fb.setAttribute('aria-checked', k.mode === 'free' ? 'true' : 'false'); fb.disabled = lock; }
@@ -329,16 +430,35 @@
     if (plus) plus.disabled = lock;
     if (go) {
       var lab = d.sending ? '보내는 중' : (d.failed ? '다시 보내기 — ' : '') + k.L.t;
-      go.disabled = lock || k.L.off;
+      go.disabled = lock || k.L.off || !!ov;
       go.setAttribute('aria-label', lab); go.title = lab;
       if (d.sending) go.setAttribute('aria-busy', 'true'); else go.removeAttribute('aria-busy');
       setHtml(go, d.sending ? '<span class="msr dc-spin" aria-hidden="true">progress_activity</span>' : d.failed ? icon('refresh') : icon('send'));
     }
     if (why) {
-      why.hidden = !k.L.off || lock;
+      why.hidden = !k.L.off || lock || !!ov;
       why.textContent = m.kind === 'bundle' ? '물음마다 하나씩 고르거나, 글·그림만 써서 보낸다' : '보기를 하나 고르거나, 글·그림만 써서 보낸다';
     }
     if (lock) drawer(false);
+  }
+  /* 머리 「제안대로 n건」(판단 13) — 지금 장들의 상태로 다시 센다. 0 이거나 그 유예가 도는 동안은 숨는다 */
+  function bulkNow(){
+    return bulkOf(arts().map(function(a){
+      var d = D[a.getAttribute('data-did')] || blank();
+      return {m: metaOf(a), entries: entriesOf(a), open: isOpen(a), parked: a.getAttribute('data-parked') === '1',
+              draft: draftOf(d), busy: busy(d) || !!d.done};
+    }));
+  }
+  function allBtn(){
+    var b = $('[data-dc-all]');
+    if (!b) return;
+    var B = bulkNow(), n = B.dids.length;
+    b.hidden = !n || !!bulkG;
+    if (!n) return;
+    var t = '제안대로 ' + n + '건';
+    if (b.textContent !== t) b.textContent = t;
+    b.title = '손대지 않은 제안 ' + n + '건을 한 번에 답한다' + (B.skipped ? ' — 손댄 ' + B.skipped + '건은 빠짐' : '')
+      + ' — 10초 안에 되돌릴 수 있다';
   }
   function tiles(d){
     var box = $('[data-dc-tiles]');
@@ -354,9 +474,13 @@
       t.innerHTML = '<span class="ph"><img alt="' + esc(im.file.name || '') + '" src="' + esc(im.url) + '"></span>'
         + '<button type="button" class="x" data-dc-x="' + i + '" aria-label="이 그림 빼기: ' + esc(im.file.name || '') + '" title="이 그림 빼기">'
         + '<span class="dot">' + icon('close') + '</span></button>';
-      /* HEIC 처럼 미리보기를 못 그리는 그림은 칸에 그림 아이콘만(형식 알림 줄은 판 2) */
+      /* HEIC 처럼 미리보기를 못 그리는 그림은 칸에 그림 아이콘·형식·크기(판단 23 = 2회차 판단 11) */
       var img = t.querySelector('img');
-      img.addEventListener('error', function(){ var ph = t.querySelector('.ph'); if (ph) ph.innerHTML = '<span class="np">' + icon('image') + '</span>'; });
+      img.addEventListener('error', function(){
+        var ph = t.querySelector('.ph');
+        if (ph) ph.innerHTML = '<span class="np">' + icon('image') + X.npHtml(im.file) + '</span>';
+        t.title = (im.file.name ? im.file.name + ' — ' : '') + X.NOPREV;
+      });
       box.appendChild(t);
     });
   }
@@ -414,6 +538,7 @@
       card = nc;
     }
     lastN = arts().length;
+    lastNext = card.getAttribute('data-next') || '';
     restore();
     /* 새 장들은 서버가 고른 첫 열린 결정만 보인다 — 보던 장이 아직 있으면 그 장을 보인 채로 둔다 */
     if (curDid && artOf(curDid)) arts().forEach(function(a){ a.hidden = a.getAttribute('data-did') !== curDid; });
@@ -453,13 +578,16 @@
     clearHash();
     if (focus) { var b = root.querySelector('a.tk-dec'); if (b && !b.hidden && b.focus) b.focus(); }
   }
-  /* 다 답했다(판단 17) — 카드를 접고 「결정 n건 답함」 한 줄. 「다음 결정」은 판 2 */
+  /* 다 답했다(판단 17) — 카드를 접고 「결정 n건 답함 — 세션 낱말 · 다음 결정 #번호 · 결정 목록」 한 줄. 다음 결정은 마지막으로 받은
+     조각의 `data-next`(결정 화면 열림 목록 차례, 판단 34) — 없으면 그 링크를 안 단다 */
   function allDone(n, word, note){
     fold(false);
     card = null;
     var w = word === '세션이 답을 기다린다' ? '산 세션에 전했다' : word;
+    var nx = /^\d+$/.test(lastNext) && lastNext !== String(iid) ? lastNext : '';
     slotEl.innerHTML = '<p class="dc-doneline" role="status">' + icon('check_circle') + '<span class="t">결정 ' + n + '건 답함'
       + (w ? ' — ' + esc(w) : '') + (note ? '<span class="dc-dnote">' + esc(note) + '</span>' : '') + '</span>'
+      + (nx ? '<a class="dc-next" href="' + esc(WDB + '/issues/' + nx + '/talk#dec') + '">다음 결정 #' + nx + icon('chevron_right') + '</a>' : '')
       + '<a href="' + esc(WDB + '/decisions') + '">결정 목록</a></p>';
     band();
   }
@@ -509,7 +637,7 @@
     if (busy(d)) return;
     var others = [];
     [].forEach.call(list || [], function(f){
-      if (/^image\//.test(f.type || '') || /\.(heic|heif)$/i.test(f.name || '')) {
+      if (X.isImage(f)) {
         var url = '';
         try { url = URL.createObjectURL(f); } catch (x) { url = ''; }
         d.imgs.push({file: f, url: url, fresh: true});
@@ -517,6 +645,7 @@
     });
     d.msg = others.length ? '그림이 아닌 파일 ' + others.length + '개(' + others.join(', ') + ')는 빼 두었다 — 답에는 그림만 붙는다' : null;
     d.failed = ''; d.stopped = false;
+    keepImgs();
     drawer(false);
     paint();
     var tr = $('[data-dc-tiles]');
@@ -536,6 +665,7 @@
     if (!isOpen(a)) return;
     var k = look(a), d = k.d;
     if (d.done || busy(d) || k.L.off) return;      /* 받아진 결정은 다시 보내지 않는다(Ctrl+Enter 도 여기로 온다) */
+    if (over(d)) { toLimit(); return; }            /* 상한을 넘은 결정은 보내지 않는다(판단 23) */
     var ta = $('[data-dc-text]');
     if (ta) d.text = ta.value;
     var p = plan(k.m, k.s, {mode: k.mode, text: d.text, imgs: d.imgs.length});
@@ -565,13 +695,19 @@
     var g = d.grace = {until: Date.now() + secs * 1000, job: job, how: how, iv: 0};
     g.iv = setInterval(function(){
       if (d.grace !== g) { clearInterval(g.iv); return; }
-      if (Date.now() >= g.until) { clearInterval(g.iv); post(did, d, g); return; }
+      if (Date.now() >= g.until) {
+        clearInterval(g.iv);
+        /* 유예 동안 그림이 붙어 상한을 넘었으면 보내지 않고 막는 줄(2회차 판단 13 — 그 유예는 취소로 본다) */
+        if (over(d)) { d.grace = null; if (curDid === did) toLimit(); else footLock(); return; }
+        post(did, d, g); return;
+      }
       if (curDid === did) { var el = $('.dc-left-s'); if (el) el.textContent = String(left(g)); }
     }, 250);
   }
   function undo(did){
-    var d = st(did), g = d.grace;
+    var d = st(did), g = d.grace || bulkG;
     if (!g || g.sent) return;
+    if (g.bulk) { bulkUndo(g); return; }
     clearInterval(g.iv); d.grace = null;
     if (curDid === did) paint();
   }
@@ -605,14 +741,25 @@
   /* 떠날 때 — 유예 중인 답을 beacon 으로 바로(swipe.js `leave` 와 같다). 열렸나 미리 잴 수 없어 그대로 보내고(손대지 않은
      제안은 `accept-proposals` 라 서버가 열린 결정에만 답한다), 답을 못 받으니 보낸 것으로 친다. 카드는 여기서 다시 받지 않는다 —
      폰의 사진 고르기 창도 화면 숨김으로 오니, 돌아와 보일 때 다시 받는다(`stale`) */
+  function beacon(job){
+    var ok = false, body = new URLSearchParams(job.pairs);
+    try { ok = !!(navigator.sendBeacon && navigator.sendBeacon(job.url, body)); } catch (x) { ok = false; }
+    if (!ok) { try { fetch(job.url, {method: 'POST', credentials: 'same-origin', body: body, keepalive: true}); } catch (x) {} }
+  }
   function leave(){
+    /* 「제안대로 n건」 — 한 번의 `accept-proposals` 로 든 결정 모두 */
+    var bg = bulkG;
+    if (bg && !bg.sent) {
+      clearInterval(bg.iv); bg.sent = true; bulkG = null;
+      beacon(bg.job);
+      bg.dids.forEach(function(did){ finish(did, false); var a = artOf(did); if (a) a.setAttribute('data-state', 'answered'); });
+      stale = true;
+    }
     Object.keys(D).forEach(function(did){
       var d = D[did], g = d.grace;
       if (!g || g.sent) return;
       clearInterval(g.iv); g.sent = true;
-      var ok = false, body = new URLSearchParams(g.job.pairs);
-      try { ok = !!(navigator.sendBeacon && navigator.sendBeacon(g.job.url, body)); } catch (x) { ok = false; }
-      if (!ok) { try { fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: body, keepalive: true}); } catch (x) {} }
+      beacon(g.job);
       finish(did, false);
       var a = artOf(did);
       if (a) a.setAttribute('data-state', 'answered');
@@ -695,6 +842,114 @@
     });
   }
 
+  /* ── 제안대로 n건(판단 13) ── 손대지 않은 제안만 같은 10초 되돌리기 뒤 `accept-proposals` 한 번(JSON — 결정별 성패). 서버가 제안을
+     다시 재고 열린 결정에만 답하니 보내기 앞 열림 확인은 하지 않는다. 떠나면 beacon(`leave`) */
+  function bulkGo(){
+    if (bulkG) return;
+    var B = bulkNow();
+    if (!B.dids.length) return;
+    var ta = $('[data-dc-text]');
+    if (ta && curDid) st(curDid).text = ta.value;
+    var secs = +(card && card.getAttribute('data-grace')) || 10, pairs = [['token', token()]];
+    B.dids.forEach(function(did){ var a = artOf(did), m = metaOf(a); pairs.push(['d', plan(m, pick(m, entriesOf(a)), {}).d]); });
+    var g = bulkG = {bulk: true, until: Date.now() + secs * 1000, dids: B.dids, skipped: B.skipped, how: '제안대로 ' + B.dids.length + '건',
+                     job: {accept: true, url: acceptUrl(), pairs: pairs}, iv: 0, sent: false};
+    B.dids.forEach(function(did){ var d = st(did); d.failed = ''; d.stopped = false; d.msg = null; d.grace = g; });
+    g.iv = setInterval(function(){
+      if (bulkG !== g) { clearInterval(g.iv); return; }
+      if (Date.now() >= g.until) { clearInterval(g.iv); bulkPost(g); return; }
+      var cd = curDid ? D[curDid] : null, el = $('.dc-left-s');
+      if (el && (!cd || !cd.grace || cd.grace === g)) el.textContent = String(left(g));   /* 지금 장이 낱장 유예면 그 초를 덮지 않는다 */
+    }, 250);
+    paint();
+  }
+  function bulkUndo(g){
+    clearInterval(g.iv);
+    if (bulkG === g) bulkG = null;
+    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) d.grace = null; });
+    paint();
+  }
+  function bulkPost(g){
+    g.sent = true;
+    paint();
+    fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: new URLSearchParams(g.job.pairs),
+                      headers: {'Accept': 'application/json'}}).then(function(r){
+      return r.text().then(function(t){
+        var j;
+        try { j = JSON.parse(t); } catch (x) { j = {error: causeOf(r.status, t)}; }
+        bulkDone(g, r, j || {});
+      });
+    }).catch(function(){ bulkFail(g, '연결이 끊겼다'); });
+  }
+  function bulkFail(g, why){
+    if (bulkG !== g) return;
+    bulkG = null;
+    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) { d.grace = null; d.failed = why; } });
+    paint();
+  }
+  /* 받은 것은 비우고, 「이미 답했다」는 다른 곳에서 답한 것으로(그 장에 알림 줄), 그 밖의 거절은 그 장에 실패 글. 그리고 카드를
+     다시 받아 지금 장이 끝났으면 다음 열린 결정으로, 다 답했으면 한 줄(`accepted` 와 같은 흐름) */
+  function bulkDone(g, r, j){
+    if (bulkG !== g) return;
+    bulkG = null;
+    var ok = (j.ok || []).map(String), why = {};
+    (j.fail || []).forEach(function(x){ why[String(x.id)] = x.why; });
+    var any = false;
+    g.dids.forEach(function(did){
+      var d = st(did);
+      if (ok.indexOf(did) >= 0) { finish(did, false); any = true; }
+      else if (why[did] === '이미 답했다') { finish(did, true); any = true; }
+      else if (d.grace === g) { d.grace = null; d.failed = why[did] || j.error || '서버가 받지 않았다(' + r.status + ')'; }
+    });
+    if (!any) { paint(); return; }
+    var ta = $('[data-dc-text]');
+    if (ta && curDid) st(curDid).text = ta.value;
+    refetch(function(res){
+      if (res === false) return;
+      if (res === null) {
+        /* 다시 받지 못했다 — 서버가 받은 장은 답함으로 두고 다음 열린 결정으로 */
+        g.dids.forEach(function(did){ if (D[did] && D[did].done) { var a = artOf(did); if (a) a.setAttribute('data-state', 'answered'); } });
+        if (!card) return;
+      }
+      var next = isOpen(artOf(curDid)) ? curDid : firstOpen(curDid);
+      if (!next) { allDone(lastN, card.getAttribute('data-word') || ''); return; }
+      show(next);
+      if (open) unfold(false); else band();
+    });
+  }
+
+  /* ── 이어 발사 스위치(판단 18) ── 결정 화면·정보 면과 같은 폼(`decisions._wait_toggle`)을 fetch 로 — 302 는 따라가지 않는다
+     (`redirect: 'manual'`, 받아짐은 opaqueredirect). 받아지면 장마다 있는 스위치와 머리 세션 낱말을 고친다 */
+  function setWait(on){
+    if (!card) return;
+    var w = wordOf(card.getAttribute('data-live') === '1', on);
+    card.setAttribute('data-wait', on ? '1' : '0');
+    card.setAttribute('data-word', w);
+    var ww = $('.dc-word');
+    if (ww) ww.textContent = w;
+    var tip = on ? '표식을 뗀다 — 다 답해도 세션을 띄우지 않는다' : '사람이 마지막 결정에 답하면 이 이슈에 세션을 이어 띄운다';
+    $$('.dc-foot .wait-sw').forEach(function(b){
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.title = tip; b.setAttribute('data-tip', tip);
+      var sw = b.querySelector('.swst');
+      if (sw) { sw.textContent = on ? '켜짐' : '꺼짐'; sw.classList.toggle('on', on); }
+      var inp = b.form ? b.form.querySelector('input[name=on]') : null;
+      if (inp) inp.value = on ? '0' : '1';
+    });
+  }
+  function waitToggle(btn){
+    var f = btn.form, inp = f ? f.querySelector('input[name=on]') : null;
+    if (!f || !inp || btn.getAttribute('aria-busy') === 'true') return;
+    var want = inp.value === '1';
+    btn.setAttribute('aria-busy', 'true');
+    var done = function(msg){ btn.removeAttribute('aria-busy'); wmsg = msg; if (!msg) setWait(want); paint(); };
+    fetch(f.getAttribute('action'), {method: 'POST', credentials: 'same-origin', body: new URLSearchParams(new FormData(f)),
+                                     redirect: 'manual'}).then(function(r){
+      if (r.type === 'opaqueredirect' || (r.status >= 200 && r.status < 400)) { done(''); return; }
+      return r.text().then(function(t){ done('이어 발사를 바꾸지 못했다 — ' + causeOf(r.status, t)); });
+    }).catch(function(){ done('이어 발사를 바꾸지 못했다 — 연결이 끊겼다'); });
+  }
+
   /* ── 손잡이 ── */
   document.addEventListener('click', function(e){
     var t = e.target, b;
@@ -707,6 +962,8 @@
     }
     if (!card || !card.contains(t)) return;
     if ((b = t.closest('[data-dc-fold]'))) { fold(true); return; }
+    if ((b = t.closest('[data-dc-all]'))) { bulkGo(); return; }
+    if ((b = t.closest('.wait-sw'))) { e.preventDefault(); waitToggle(b); return; }
     if ((b = t.closest('[data-dc-pg]'))) {
       var all = arts(), i = all.indexOf(cur()) + (+b.getAttribute('data-dc-pg'));
       if (i < 0 || i >= all.length) return;
@@ -720,13 +977,13 @@
     if ((b = t.closest('[data-dc-x]'))) {
       var d = st(curDid);
       if (d.sending) return;
-      drop(d, +b.getAttribute('data-dc-x')); d.msg = null; paint();
+      drop(d, +b.getAttribute('data-dc-x')); d.msg = null; keepImgs(); paint();
       return;
     }
     if ((b = t.closest('[data-dc-clear]'))) {
       var dc = st(curDid);
       while (dc.imgs.length) drop(dc, 0);
-      dc.msg = null; paint();
+      dc.msg = null; keepImgs(); paint();
       return;
     }
     if ((b = t.closest('[data-dc-abort]'))) { stop(curDid); return; }
@@ -776,6 +1033,68 @@
     if (dw && !dw.hidden) { drawer(false); var p = $('[data-dc-plus]'); if (p && p.focus) p.focus(); return; }
     fold(true);
   }, true);
+  /* 카드 숫자 키(판단 40, 2회차 판단 13) — 1~9 는 지금 장의 그 번호 보기를 고르고 보낸다(보내기 단추와 같은 길 — 그림이 없으면
+     10초 되돌리기), d 는 제안대로. 단축키를 끈 화면(keys.js 가 안 실려 `window._keyActs` 가 없다)에서는 받지 않는다 — 정보 면 숫자
+     키와 같은 켬·끔. 상한을 넘은 결정은 답하지 않고 막는 줄로 초점. 잡기 단계라 셸 키(keys.js 의 숫자 키 `answerRow`)는 같이 돌지 않는다 */
+  document.addEventListener('keydown', function(e){
+    if (!window._keyActs || e.isComposing || e.defaultPrevented) return;
+    var K0 = window._kb0, t = e.target, a = cur(), d = a && isOpen(a) ? st(curDid) : null;
+    var act = keyOf({ch: K0 && K0.ch ? K0.ch(e) : String(e.key || '').toLowerCase(), mod: e.ctrlKey || e.metaKey || e.altKey,
+                     open: open && !!card && !!d,
+                     typing: K0 && K0.isEdit ? K0.isEdit(t)
+                       : !!(t && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=radio]):not([type=checkbox])')),
+                     dialog: !!document.querySelector('dialog[open]'), locked: !!bulkG || !!(d && busy(d))});
+    if (!act) return;
+    e.preventDefault(); e.stopPropagation();
+    if (act === 'lock') return;
+    if (over(d)) { toLimit(); return; }
+    var m = metaOf(a), rs = $$('input[type=radio]', a);
+    if (act === 'prop') {
+      if (!m.prop) return;
+      rs.forEach(function(r){ r.checked = r.defaultChecked; });
+    } else {
+      /* 「현 상태 유지」는 번호가 없다(keys.js 와 같다) — 한 물음 결정의 보기만 */
+      var r = m.kind === 'opt' ? rs.filter(function(x){ return x.name === 'd' + m.did + '_opt' && x.value === act; })[0] : null;
+      if (!r) return;
+      rs.forEach(function(x){ x.checked = x === r; });
+      try { window._keyActs.used('num'); } catch (y) {}
+    }
+    d.touched = true;
+    if (d.mode === 'free') d.mode = '';   /* 번호를 눌렀으면 그 보기로 답한다 — 글·그림은 덧붙임(판 3 실행 이탈 Task D) */
+    keepSel(a); store();
+    send();
+  }, true);
+  /* 끌어 놓기(판단 22, 데스크톱) — 펴진 카드 위로 파일을 끌어 오면 놓을 자리 표시(`dc-drop`), 놓으면 `add`(그림 아닌 파일은 경고 줄
+     규칙 그대로). 파일이 아닌 끌기(글·링크)는 손대지 않는다. 대화 뿌리(web/sessionchat.js)도 놓기를 받아 작성 줄에 붙이니 잡기
+     단계에서 먼저 받아 거기로 흘리지 않는다. 지금 장이 받을 수 없으면(유예·올리는 중 — 붙인 그림이 그 답에 타지 않는다, 답한 장)
+     놓을 자리를 띄우지 않고 놓기는 먹는다(숨은 작성 줄에 붙거나 브라우저가 파일을 열지 않게).
+     돌려줌: 'add'(붙인다) · 'eat'(카드 위 파일이지만 받지 않는다) · ''(카드 밖·파일 아님 — 손대지 않는다) */
+  function dropOk(e){
+    var dt = e.dataTransfer, t = e.target;
+    if (!dt || !dt.types || [].indexOf.call(dt.types, 'Files') < 0) return '';
+    if (!open || !card || !t || !card.contains(t)) return '';
+    return isOpen(cur()) && !busy(st(curDid)) ? 'add' : 'eat';
+  }
+  function dropMark(on){ if (card && card.classList) card.classList.toggle('dc-drop', !!on); }
+  document.addEventListener('dragover', function(e){
+    var k = dropOk(e);
+    dropMark(k === 'add');
+    if (!k) return;
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = k === 'add' ? 'copy' : 'none';
+  }, true);
+  document.addEventListener('dragleave', function(e){
+    var r = e.relatedTarget;
+    if (!card || !r || !card.contains(r)) dropMark(false);
+  }, true);
+  document.addEventListener('drop', function(e){
+    var k = dropOk(e);
+    dropMark(false);
+    if (!k) return;
+    e.preventDefault(); e.stopPropagation();
+    if (k === 'add') add(e.dataTransfer.files);
+  }, true);
+  document.addEventListener('dragend', function(){ dropMark(false); }, true);
   /* 질문 카드(판단 33) — 서면: 쓰던 결정 답이 없으면 카드를 접고(질문 카드가 먼저), 있으면 카드를 두고 알림 줄 */
   function watchCq(){
     var up = !!(midslot && midslot.querySelector('.cq'));
@@ -790,7 +1109,8 @@
 
   /* 처음 — 페이지가 그린 카드를 잡고, `#dec`·`#dec-<id>` 로 왔으면 편다 */
   card = slotEl.querySelector('section.dc');
-  if (card) { lastN = arts().length; restore(); curDid = pickDid(''); }
+  if (card) { lastN = arts().length; lastNext = card.getAttribute('data-next') || ''; restore(); curDid = pickDid(''); }
+  loadImgs();
   watchCq();
   var h0 = hashDid();
   if (h0) openCard(h0.did, false);

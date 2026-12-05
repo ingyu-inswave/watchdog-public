@@ -1232,3 +1232,13 @@ def index_docs(rows, asof=True):
 def sync_index(names=None):
     """색인기 한 회차(`indexer.sync_once`) — 원천(tracker·리포트·플러그인)에 넣은 뒤 부른다."""
     return _indexer.sync_once(names)
+
+
+def mq_item(html, key):
+    """머지 큐 화면(`/merge`)의 행 하나 — `id="<key>"` 부터 다음 행(`class="mq-item`)이나 절 끝(`</section>`)까지(이슈
+    #2413 판 1 — 옛 요청 카드 `<div class="card" id="mq…">` 자르기를 갈음). `key` 가 정수면 요청 행 `mq<key>`, 글이면
+    그대로(줄 행 `lane-<저장소>`)."""
+    key = key if isinstance(key, str) else f"mq{int(key)}"
+    i = html.index(f'id="{key}"')
+    ends = [j for j in (html.find('class="mq-item', i + 1), html.find("</section>", i)) if j > 0]
+    return html[i:min(ends)] if ends else html[i:]

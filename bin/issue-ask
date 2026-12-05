@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """issue-ask — 사람에게 물을 결정 하나를 칸마다 따로 받아 관제소에 올린다(이슈 #2373).
 
-    issue-ask <이슈번호> --title "<무엇을 정하나>" \\
-        --bg "<배경 한 줄>" [--bg "<다음 줄>" …] \\
+    issue-ask <이슈번호> --title "<무엇을 정하나>" [--goal "<이 이슈가 하려는 것, 한 문장>"] \\
+        --bg "<배경 한 줄>" [--bg "<다음 줄>" …] [--see "<라벨> => <주소|파일 절대경로>" …] \\
         --opt "<보기> => <고르면 생기는 일>" --opt "<보기> => <고르면 생기는 일>" [--opt …] \\
         --pick <권하는 보기 번호> --why "<권하는 이유>" [--wait] \\
         [--note "<사람에게 알릴 말>" …] [--dry-run]
@@ -15,8 +15,21 @@
 자리를 화면 파서가 다르게 읽는다. 이 명령은 칸을 정해진 꼴로 조립하고, 올리기 전에 화면과 같은 파서로 되읽어 입력과
 같은지 대조한다. 다르면 올리지 않고 어느 칸을 어떻게 고칠지 힌트를 찍는다(종료코드 1) — 고쳐서 다시 부른다.
 
+사람은 결정 하나만 보고 고른다 — 그 이슈 과정을 외우지 않는다(이슈 #2416). 그래서 셋을 지킨다:
+  - 보기는 고르면 생기는 일로 쓴다. 제목·목적·보기에 이슈 안에서만 통하는 이름(①~⑳, 「묶음 N」, 「판 N」,
+    「머지 큐 N」, 「덧붙임 N」)을 쓰면 거절한다 — 그 이름이 가리키는 일을 풀어 쓴다. 배경은 보지 않는다.
+  - 결정 머리에 이 이슈가 하려는 것 한 줄이 선다(--goal). 안 주면 이 이슈 앞 결정의 것을 물려받고, 앞에도 없으면
+    거절한다.
+  - 사람이 볼 것(시안·캡처·리포트·문서·spec·plan·페이지)은 --see 링크로 결정 안에 둔다. 제목·배경이 볼 것을 말하는데
+    --see 도 배경 속 주소도 없으면 거절한다.
+
 칸 안내(힌트):
   --title   제목. 「—」·「·」 를 쓰지 않는다(거기서 제목이 끊긴다). 머리표 포함 60자까지.
+  --goal    이 이슈가 하려는 것 한 문장 — 카드 머리 「이 이슈가 하려는 것」 줄. 이슈의 첫 결정에는 꼭 준다. 그 뒤
+            결정은 안 주면 앞 결정의 것을 물려받는다.
+  --see     사람이 볼 것 하나(여러 번). 「=>」 앞이 라벨, 뒤가 주소다 — http(s) 주소, / 로 시작하는 관제소 경로,
+            저장소 안 파일의 절대경로(관제소 /code 보기 주소로 바꾼다, esq-view 와 같은 변환). 카드에서 새 탭 링크로
+            선다.
   --bg      배경 한 줄. 줄마다 한 문장 — 결정 카드에서 줄마다 한 칸으로 선다. 왜 지금 묻는지, 어디서 봤는지,
             왜 이 판 밖인지를 줄을 나눠 적는다.
   --opt     보기 하나. 「=>」 앞이 보기, 뒤가 고르면 생기는 일이다. 둘 이상.
@@ -30,11 +43,15 @@
   --impact  안 하면 생기는 일 — 빈도와 영향(예: 「보류 행이 있을 때마다 다음 차례를 잘못 읽는다」).
   --basis   실측(로그·DB·재현으로 센 값) 또는 추정.
   --evidence 수치의 근거 한 마디(예: 「12-04 큐 로그 3번」).
-  --dry-run 조립한 한 줄과 카드에 설 배경 줄만 찍고 올리지 않는다.
+  --dry-run 조립한 한 줄과 카드에 설 배경 줄만 찍고 올리지 않는다. 관제소에 닿지 못하면 목적 물려받기를 건너뛰고
+            그 사실을 찍는다.
 
 묶음 결정(spec·plan 승인 묶음)은 이 명령 밖이다 — `issue-log` 로 올린다(watchdog:session-report ⑤).
 결정을 올린 뒤 멈출 때 표식은 `issue-wait-decision <이슈번호>` 다."""
 import argparse
+import importlib.machinery
+import importlib.util
+import json
 import os
 import sys
 import urllib.error
@@ -53,7 +70,9 @@ def _parser():
     p = _Parser(prog="issue-ask", add_help=False)
     p.add_argument("issue", type=int)
     p.add_argument("--title", required=True)
+    p.add_argument("--goal", default="")
     p.add_argument("--bg", action="append", default=[])
+    p.add_argument("--see", action="append", default=[])
     p.add_argument("--opt", action="append", default=[])
     p.add_argument("--pick", type=int, required=True)
     p.add_argument("--why", required=True)
@@ -69,8 +88,72 @@ def _parser():
     return p
 
 
-def build(a):
-    """인자 → (결정 한 줄, 힌트 목록, 알릴 말 목록)."""
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# 관제소 경로로 읽지 않고 파일 경로로 읽는 첫 칸 — 이 칸으로 시작하는데 없는 파일이면 거절한다(오타 난 경로를 관제소
+# 경로로 올리면 사람이 404 를 받는다)
+_FS_ROOTS = ("home", "tmp", "mnt", "var", "opt", "usr", "etc", "root", "srv", "media", "data", "run")
+
+
+def _esq_view():
+    """`bin/esq-view` 모듈 — 파일 경로 → 관제소 `/code` 보기 주소 변환(`resolve`)을 새로 짓지 않고 그대로 쓴다."""
+    path = os.path.join(_HERE, "esq-view")
+    loader = importlib.machinery.SourceFileLoader("esq_view", path)
+    spec = importlib.util.spec_from_loader("esq_view", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def see_items(raw):
+    """`--see` 값들 → (`"<라벨> => <주소>"` 목록, 힌트 목록, 경고 목록). 있는 파일의 절대경로는 esq-view 변환으로 바꾼다."""
+    out, hints, warns = [], [], []
+    for k, v in enumerate(raw or [], 1):
+        label, sep, target = (v or "").partition("=>")
+        target = target.strip()
+        path = os.path.expanduser(target)
+        if not sep or not target or target.startswith(("http://", "https://")) or not path.startswith("/"):
+            out.append(v)          # 꼴·주소 검사는 compose 가 한다
+            continue
+        if os.path.exists(path):
+            try:
+                url, warn = _esq_view().resolve(path)
+            except SystemExit as e:
+                hints.append(f"--see {k}번째: 「{target}」 을 관제소 보기 주소로 바꾸지 못했다({e.code}) — 저장소 밖 파일이면 "
+                             "리포트(issue-report)에 붙여 그 주소를 준다")
+                continue
+            if warn:
+                warns.append(f"--see {k}번째: {warn}")
+            out.append(f"{label.strip()} => {url}")
+        elif target.startswith("~") or target.lstrip("/").split("/", 1)[0] in _FS_ROOTS:
+            hints.append(f"--see {k}번째: 「{target}」 은 없는 파일이다 — 경로를 고치거나 http(s) 주소를 준다")
+        else:
+            out.append(v)          # `/issues/…` 같은 관제소 경로
+    return out, hints, warns
+
+
+def prior_goal(iid, resolved):
+    """이 이슈 앞 결정에서 물려받을 목적 → (목적 글 또는 '', 그 결정 주소 또는 '', 앞 결정 수, 못 읽은 까닭 또는 '').
+    `issue-decisions` 와 같은 길(`GET /api/decisions?issue=`)로 읽는다."""
+    import decisions
+    token, base = resolved
+    if not token:
+        return "", "", 0, "토큰이 없다"
+    try:
+        with cli_request("issue-ask", f"/api/decisions?issue={int(iid)}", timeout=15, resolved=resolved) as r:
+            rows = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return "", "", 0, f"조회 실패 {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return "", "", 0, f"관제소에 닿지 못했다({base}): {e}"
+    rows = rows if isinstance(rows, list) else []
+    goal, addr = decisions.latest_goal_from(rows)
+    return goal, addr, len(rows), ""
+
+
+def build(a, *, goal="", require_goal=False, goal_from="", has_prior=False):
+    """인자 → (결정 한 줄, 힌트 목록, 알릴 말 목록). `goal` 은 `--goal` 이 없을 때 앞 결정에서 물려받은 목적(`goal_from` 은
+    그 결정 주소), `require_goal` 이면 둘 다 비었을 때 거절한다(물려받기를 해 본 `main` 만 켠다). `has_prior` 는 그 이슈에
+    앞 결정이 있었나 — 거절 말을 가른다."""
     import decisions    # 무거운 모듈이라 --help 길에서는 안 싣는다
     import tracker
     reg = ({"size": a.size, "spots": a.spots, "impact": a.impact, "basis": a.basis, "why": a.evidence}
@@ -78,8 +161,16 @@ def build(a):
     if not a.register and (a.size or a.spots or a.impact or a.basis or a.evidence):
         return "", ["--register: 수치 칸(--size·--spots·--impact·--basis·--evidence)은 판 밖 등록 결정에만 쓴다 — "
                     "판 밖 등록이면 --register 를 더한다"], []
+    see, see_hints, warns = see_items(a.see)
+    for w in warns:
+        print(w, file=sys.stderr)
+    given = decisions.GOAL_PREFIX_RE.sub("", " ".join(a.goal.split()), count=1).strip()
     text, hints = decisions.compose_decision(title=a.title, bg=a.bg, opts=a.opt, pick=a.pick, why=a.why,
-                                             wait=a.wait, register=reg)
+                                             wait=a.wait, register=reg, goal=given or goal, see=see,
+                                             require_goal=require_goal, goal_from="" if given else goal_from,
+                                             has_prior=has_prior)
+    if see_hints:
+        text, hints = "", see_hints + hints
     notes = [" ".join(n.split()) for n in a.note if n and n.strip()]
     for k, n in enumerate(notes, 1):
         if n.startswith(tracker.DECISION_PREFIX):
@@ -99,7 +190,21 @@ def main(argv):
         print(__doc__.strip())
         return
     a = _parser().parse_args(args)
-    text, hints, notes = build(a)
+    import decisions
+    resolved = cli_token()
+    goal, addr, n_prior, require = "", "", 0, False
+    if not decisions.GOAL_PREFIX_RE.sub("", a.goal.strip(), count=1).strip():     # 「목적:」 만 준 것도 빈 목적이다
+        goal, addr, n_prior, why = prior_goal(a.issue, resolved)
+        if goal:
+            print(f"목적은 앞 결정({addr})에서 물려받았다: {goal}", file=sys.stderr)
+        elif not why:
+            require = True     # 읽었는데 앞 결정에 목적이 없다(앞 결정이 없으면 이 이슈 첫 결정이다)
+        elif a.dry_run:
+            print(f"목적: 앞 결정을 읽지 못해 물려받기를 건너뛰었다({why}) — 올릴 때는 물려받거나 --goal 을 준다",
+                  file=sys.stderr)
+        else:
+            sys.exit(f"목적을 물려받으려 앞 결정을 읽지 못했다({why}) — --goal 을 주거나 관제소에 닿을 때 다시 부른다")
+    text, hints, notes = build(a, goal=goal, require_goal=require, goal_from=addr, has_prior=n_prior > 0)
     if hints:
         sys.exit("결정을 올리지 않았다 — 아래 칸을 고쳐 같은 명령으로 다시 불러라.\n"
                  + "\n".join(f"- {h}" for h in hints) + "\n칸 안내는 issue-ask --help")
@@ -108,7 +213,7 @@ def main(argv):
         for n in notes:
             print(f"알릴 말: {n}")
         return
-    token, base = cli_token()
+    token, base = resolved
     if not token:
         sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
     base = base.rstrip("/")

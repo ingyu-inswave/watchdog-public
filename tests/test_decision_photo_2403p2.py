@@ -206,3 +206,31 @@ def test_issue_timeline_log_item_hides_the_path_tail(conn):
 def test_issue_and_flow_pages_load_the_overlay():
     assert "<script>{ui.TALKMEDIA_JS}</script>" in inspect.getsource(issues)
     assert "<script>{ui.TALKMEDIA_JS}</script>" in inspect.getsource(flow_view)
+
+
+def test_got_strip_tiles_shrink_to_row_width():
+    """폰 390 정보 면 기록에서 다섯째 「+N」 칸이 카드 끝 밖으로 20px 넘쳤다(판 2 독립 확인 2회차, 판 3 사본 콘솔 실측) —
+    칸은 48px 기본에서 정사각형 그대로 줄어든다. 고정 폭(flex:none·width:48px)으로 되돌리면 다시 넘친다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)
+    rule = re.search(r"\.dgot>a\.tm-shot,\.dgot>\.dgot-x\{([^}]*)\}", css).group(1)
+    assert "flex:0 1 48px" in rule and "min-width:0" in rule and "aspect-ratio:1/1" in rule
+    assert "flex:none" not in rule and "width:48px" not in rule
+    import pathlib
+    talk = (pathlib.Path(__file__).resolve().parents[1] / "web" / "talk.css").read_text(encoding="utf-8")
+    t = re.search(r"#sessionchat\.talk \.dgot>a\.tm-shot\{([^}]*)\}", talk).group(1)
+    assert "flex:0 1 48px" in t and "aspect-ratio:1/1" in t and "width:48px" not in t
+
+
+def test_panel_photo_row_carries_limits_and_tray_lines():
+    """판 사진 줄(이슈 #2403 판 3, 판단 23 = 2회차 판단 11·12) — 상한 값은 서버 상수를 사진 줄에 싣고, 막는 줄(초점을 받는다)이
+    그림 줄 맨 위, HEIC 알림 줄이 그 아래·「n / 20장」 줄 위. 결정이 여럿이어도 블록마다 같은 꼴."""
+    for rows in ([_row(ONE)], [_row(ONE, did=11, seq=1), _row(SEED, did=12, seq=2)]):
+        h = _render(rows)
+        trays = re.findall(r'<div class="dp-tray" data-dp-tray hidden[^>]*>.*?<div class="dp-tiles"', h, re.S)
+        assert len(trays) == len(rows)
+        for t in trays:
+            assert f'data-max-n="{issue_file.MAX_UPLOAD_FILES}" data-max-bytes="{issue_file.MAX_UPLOAD_BYTES}"' in t
+            assert t.index("data-dp-lim") < t.index("data-dp-heic") < t.index("data-dp-cap")
+            assert re.search(r'<p class="dp-alert bad dp-lim" data-dp-lim role="alert" tabindex="-1" hidden>'
+                             r'<span class="msr"[^>]*>warning</span>', t)
+            assert re.search(r'<p class="dp-alert info" data-dp-heic hidden><span class="msr"[^>]*>info</span>', t)

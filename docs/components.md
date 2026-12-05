@@ -26,6 +26,7 @@
 | 코드 탐색 화면의 하이라이트나 편집 링크를 고친다 | 「`codeview.py`」 |
 | 머지 게이트 로그 보관을 고친다 | 「`gatelog.py`」 |
 | 머지 진행(게이트 단계·경과·예상)이 어떻게 기록되고 읽히는지 본다 | 「`gate_stages.py`·`merge_progress.py`」 |
+| `/merge` 의 행·줄이 무슨 낱말·꼬리를 왜 고르는지, 어떻게 그려지는지 본다 | 「`merge_rows.py`·`merge_rows_view.py`」 |
 | DB 조회 화면의 연결 목록이 왜 그렇게 나오는지 본다 | 「`plugins/edgesquare/dbconn.py`」 |
 | DB 질의 실행 코드를 고친다 | 「`plugins/edgesquare/dbq.py`」 |
 | 팀 서버 DB 질의기의 요청, 응답 형식이나 SSH 터널을 바꾼다 | 「`plugins/edgesquare/jdbcq.py`·`plugins/edgesquare/jdbc/DbQuery.java`」 |
@@ -308,7 +309,7 @@
 | `bin/issue-close` | 이슈 닫기 CLI 이고 세션이 마지막에 부른다. `bin/issue-close <이슈> ["요약"] --end <완료\|절단\|인계> [--keep-session]`. 완료 전이(종료 유형 필수, 이슈 #703, 빠뜨리면 유예 없이 409), 결정 로그, **자기 세션 정리 예약**(120초 뒤)을 한다. | `bin/issue-close` 절 |
 | `bin/issue-commit` | 커밋 등록 CLI(이슈 #139)이고 큐를 안 타는 커밋용이다. `bin/issue-commit <이슈> [<git log 리비전 인자>…] [--repo <경로>] [--branch <이름>]` → `POST /issues/<id>/commits`. 리비전 인자 기본값은 `-1 HEAD` 다. | `bin/issue-commit` 절 |
 | `bin/issue-log` | 결정 로그 CLI(이슈 #107 3항)다. 세션이 `[기본값 적용]`, `[결정 필요]` 를 남기는 길이다. `bin/issue-log <이슈> "<한 줄>"` → 기존 POST /issues/<id>/log. | 없음 |
-| `bin/issue-ask` | **결정 하나를 칸마다 받아 올리는** CLI(이슈 #2373)다. `--title`·`--bg`(배경 줄, 여러 번)·`--opt "<보기> => <결과>"`(여러 번)·`--pick`·`--why`·`--wait`·`--note`(사람에게 알릴 말, 여러 번)와 판 밖 등록의 `--register --size --spots --impact --basis --evidence` 를 받아 `decisions.compose_decision` 이 정해진 한 줄로 조립한다. 올리기 전에 그 줄을 화면과 같은 파서(`parse_decision`·`decision_model`·`bg_lines`)로 되읽어 입력 배열과 같은지 대조하고, 다르면 올리지 않고 어느 칸을 어떻게 고칠지 힌트를 찍는다(종료코드 1). 저장 꼴은 `issue-log` 와 같은 한 줄이라 알림·닫기 게이트·이월은 그대로다. `--note` 줄은 결정보다 먼저 올라가 카드의 「세션이 함께 남긴 글」(`decisions.CTX_SOURCES`)에 선다. 묶음 결정은 이 길 밖이다(`issue-log`). | 없음 |
+| `bin/issue-ask` | **결정 하나를 칸마다 받아 올리는** CLI(이슈 #2373)다. `--title`·`--goal`(이 이슈가 하려는 것 한 문장 — 안 주면 `/api/decisions` 로 앞 결정의 목적 줄을 물려받고, 없으면 거절, 이슈 #2416)·`--bg`(배경 줄, 여러 번)·`--see "<라벨> => <주소|파일 절대경로>"`(볼 것 링크, 여러 번 — 절대경로는 `bin/esq-view` 의 `resolve` 로 관제소 `/code` 주소로 바꾼다)·`--opt "<보기> => <결과>"`(여러 번)·`--pick`·`--why`·`--wait`·`--note`(사람에게 알릴 말, 여러 번)와 판 밖 등록의 `--register --size --spots --impact --basis --evidence` 를 받아 `decisions.compose_decision` 이 정해진 한 줄로 조립한다. 올리기 전에 그 줄을 화면과 같은 파서(`parse_decision`·`decision_model`·`bg_lines`)로 되읽어 입력 배열과 같은지 대조하고, 다르면 올리지 않고 어느 칸을 어떻게 고칠지 힌트를 찍는다(종료코드 1). 제목·목적·보기(`--wait` 면 이유도)의 이슈 안 이름(①~⑳·`묶음 N`·`판 N`·`머지 큐 N`·`덧붙임 N`, 세는 말이 뒤따르면 수로 본다)과, 볼 것을 말하는데 링크가 없는 결정도 거절한다(이슈 #2416). 저장 꼴은 `issue-log` 와 같은 한 줄이라 알림·닫기 게이트·이월은 그대로다. `--note` 줄은 결정보다 먼저 올라가 카드의 「세션이 함께 남긴 글」(`decisions.CTX_SOURCES`)에 선다. 묶음 결정은 이 길 밖이다(`issue-log`). | 없음 |
 | `bin/issue-decisions` | 미응답 결정 당겨읽기 CLI(이슈 #404)다. 발사 프롬프트에 실린 로그 10건이 전부이던 것을 세션이 도중에 다시 물을 수 있게 한다. `bin/issue-decisions [--pending] [<이슈번호>]` → `GET /api/decisions` JSON. 결과의 `addr`(`<이슈>.<번호>`)를 그대로 `bin/issue-answer` 에 넘긴다. | 없음 |
 | `bin/issue-answer` | 결정 답 CLI(이슈 #404)다. 세션이 대화로 받은 답을 옮겨 적거나 기본값 진행을 기록하는 길이다. `bin/issue-answer <이슈>.<번호> <선택지번호\|자유서술> [--via-session TEXT] [--session-default] [--reopen]`, 또는 `bin/issue-answer <이슈> --all-default` 이고 `POST /decisions/<id>/answer\|reopen` 으로 간다. `--via-session` 은 사용자가 실제로 답했을 때만 쓴다(출처 `user-via-session`). `--session-default` 는 답을 못 받아 기본값으로 넘겼다는 사실을 기록한다(되돌림 구역 7일). **둘을 섞으면 기록이 거짓말이 된다.** | 없음 |
 | `bin/issue-decided` | **세션이 스스로 정한 갈림길** 기록 CLI(이슈 #457)다. 물음 없이 답만 있는 유일한 경우다. `bin/issue-decided <이슈> "<갈림길>" --chose "<고른 길>" [--over "<안 고른 길>"…] [--why "<근거>"]` → `POST /issues/<id>/decided`. `issue-answer --via-session` 과 섞지 마라. 그쪽은 사용자의 답을 세션이 옮겨 적는 것이고(출처 `user-via-session`), 이쪽은 세션이 직접 정한 것이다(출처 `session-decided`). 섞으면 기록이 거짓말한다. 만들기와 닫기가 한 요청인 이유는 로그 경로(`[결정 필요]` 접두)를 타면 '답해달라' 폰 알림이 갔다가 곧바로 닫히는 거짓 알림이 되기 때문이다. 되돌림 구역은 7일이다. | 없음 |
@@ -374,8 +375,12 @@ bin/issue-followup <부모> "<제목>" [--body-file …] [--no-launch] [--outsid
 |---|---|---|
 | `batch.py` | **배치 골격**(이슈 #68, 스케줄 분리 이슈 #146)이다. 유닛 하나(`batch.timer` 10분)가 `batch_job`+`batch_schedule`(잡 1행 : 스케줄 N행)을 읽어 due 잡의 세션을 띄운다. 잡마다 모델과 effort 가 있다(이슈 #477 3항, `batch_job.model`/`effort`, 빈 값이면 지금까지와 같은 계정 기본). 세션을 안 띄우는 `action="command"` 잡엔 이 값이 안 뜬다. 등록 저장소의 선언 작업(`[[jobs]]`·`[[on.merge]]`·`[[on.push]]`)도 `repo.<저장소>.<작업>` 행으로 같은 골격에서 돌고, push 감지는 저장소마다 한다(이슈 #1155). | `batch.py` 절 |
 | `merge_queue.py` | **머지 큐**(이슈 #107 6항, 자동 처리 #113)다. 워크트리 세션이 `bin/merge-request` 로 등록한다(green=검증 증적 필수). 워커는 그 행 저장소의 것을 깨우고(`spawn_worker(repo)`), 대기 줄의 「앞 차례·진행 중」은 같은 저장소 행만 센다(이슈 #1538). 그 저장소에 브랜치가 없으면(`merge_predict.branch_state` 「없다」) 행·로그·알림 없이 400 이고 브랜치가 있는 다른 등록 저장소 키를 안내한다. 못 쟀으면 지금처럼 등록한다(이슈 #1709). 재시도도 같은 잣대로 「없다」면 거절하고, 사유가 「브랜치가 없다」인 실패는 같은 브랜치가 다른 저장소에서 더 늦게 머지됐으면 해소로 본다(이슈 #1760). | `merge_queue.py` 절 |
+| `merge_rows.py` | **머지 큐 행·줄 자료**(이슈 #2413 판 1)다. 순수 함수 모듈이라 HTML 이 없고 DB 를 열지 않는다. `merge_queue.queue_facts` 가 모은 값 사전(`facts`)으로 손댈 것·도는 중·차례(`live_items`), 오늘 끝남(`done_items`, 해소한 머지는 `resolver_map`), 줄(`lane_rows`)의 낱말·꼬리·오른쪽 시각을 고른다. 머리에서 `merge_queue` 를 import 하고, `merge_queue` 는 함수 안에서만 이 모듈을 부른다(순환 피하기). | 「`merge_rows.py`·`merge_rows_view.py`」 절 · [`console-screens.md`](console-screens.md) 「`/merge` 머지 큐」 |
+| `merge_rows_view.py` | **머지 큐 행·줄·절 그리기**(이슈 #2413 판 1)다. `merge_rows` 의 item·lane 사전과 부르는 쪽이 준 펼침 몸통 HTML 을 `<details class="mq-det">` 행(summary 안 링크·단추 0)·줄 절·목록 절·접힌 줄·갱신 끊김 줄로 그린다. 스타일은 `web/mq.css`(뿌리 `.mq`), 펼침 주소는 `web/mq.js`. `merge_queue` 를 import 하지 않는다. | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
+| `web/mq.css` | **머지 큐 스타일**(이슈 #2413 판 1)이다. 모든 규칙이 뿌리 `.mq` 아래이고(14px/1.5, 크기 14·12, 굵기 400·600, 여백 4의 배수), 색은 `web/shell.css` `:root` 토큰 이름만(hex 0)이다. 컨테이너 860 이상은 줄 표 칸·40/48px 행, 그 아래는 꼬리 두·세 줄 꼴. `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(`ui.MQ_CSS`). | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
+| `web/mq.js` | **머지 큐 행 펼침 주소**(이슈 #2413 판 1)다. 행을 펼치면 주소를 `#mq<id>`(줄은 `#lane-<키>`)로 바꾸고(`history.replaceState`), 로드·`hashchange` 때 그 행을 연다 — 30초 meta refresh 와 `kick` 의 `/merge#mq<id>` 뒤에도 펼침이 남는다. 조각 받기가 이어 연 행(`_mpCarry`)은 주소를 안 바꾼다. `ui.MQ_JS`. | [`console-screens.md`](console-screens.md) 「`/merge` 머지 큐」 |
 | `merge_worker.py` | 머지 큐 **워커**(이슈 #113)다. 등록 API 가 `systemd-run` 으로 자기 transient 유닛에 즉시 띄우고(`spawn_worker`, #705 전엔 setsid 였다), `merge-worker.timer`(5분)가 놓친 것을 회수한다. 줄과 락은 저장소마다다(이슈 #1538). 워커는 한 저장소만 밀고(`--drain --repo <저장소>`), 저장소마다 `flock`(`merge-worker.<저장소>.lock`)으로 하나만 돈다. 한 저장소 안은 FIFO 이고 저장소끼리는 서로 기다리지 않는다. 머지 한 건은 `work` 의 `merge_local` 일로 돌고, 죽은 워커가 남긴 일은 다음 워커가 락을 잡자마자 base 를 재서 정리한다(`settle_uncertain`, 이슈 #1155). | `merge_worker.py` 절 |
-| `deploymark.py` | **배포 표 읽기·판정**(이슈 #2298)이다. `bin/deploy-console` 이 배포 사본에 남긴 `DEPLOYED_FROM`(`{"sha", "at", "dirty"}`)을 `read()` 가 읽고(자리는 `config.DEPLOY_DIR` 를 `~` 펴 정규화 — 배포 스크립트의 `DST` 와 같은 식, 없거나 깨지면 None), `deployed_split(저장소, 표 sha, 머지 sha들)` 이 머지 커밋이 표 sha 의 조상인지로 「배포됨·배포 전」을 가른다. 저장소에 없는 sha 는 `git cat-file --batch-check` 로 먼저 걸러 어느 쪽에도 안 넣고(rev-list 가 통째로 죽지 않게), 같은 (저장소, 표 sha, sha 묶음)은 기억한 답을 낸다(30초 자동 갱신 — 못 잰 것은 기억하지 않는다). 그리기는 `merge_queue`(머지 카드 알약·상태 카드 배포 행·머리 부제, 배포하는 저장소만)다. | [`deploy.md`](deploy.md) 「적용 확인」 |
+| `deploymark.py` | **배포 표 읽기·판정**(이슈 #2298)이다. `bin/deploy-console` 이 배포 사본에 남긴 `DEPLOYED_FROM`(`{"sha", "at", "dirty"}`)을 `read()` 가 읽고(자리는 `config.DEPLOY_DIR` 를 `~` 펴 정규화 — 배포 스크립트의 `DST` 와 같은 식, 없거나 깨지면 None), `deployed_split(저장소, 표 sha, 머지 sha들)` 이 머지 커밋이 표 sha 의 조상인지로 「배포됨·배포 전」을 가른다. 저장소에 없는 sha 는 `git cat-file --batch-check` 로 먼저 걸러 어느 쪽에도 안 넣고(rev-list 가 통째로 죽지 않게), 같은 (저장소, 표 sha, sha 묶음)은 기억한 답을 낸다(30초 자동 갱신 — 못 잰 것은 기억하지 않는다). 그리기는 `merge_queue`(머지 카드 알약·관제소 줄 내보내기 칸·줄 펼침의 배포 행, 배포하는 저장소만)다. | [`deploy.md`](deploy.md) 「적용 확인」 |
 | `merge_predict.py` | **등록 전 대기열 충돌 예측**(이슈 #1539)이다. 등록 API 가 같은 저장소의 앞선 열린 요청을 워커가 집는 순서(running 먼저, 그다음 id 순)로 `git merge-tree --write-tree` 로 쌓고 그 위에 내 브랜치를 얹어 충돌 파일·상대 요청을 낸다. 예측이 실패하거나 15초를 넘기면 등록을 막지 않는다. | `merge_queue.py` 절 「등록 전 충돌 예측」 |
 | `gatelog.py` | **게이트 로그 보존**이다. `~/.watchdog/merge-gate/<id>.log` 에 남기고(판정 불변, 최신 500장), 뷰어는 `/merge/<id>/log` 다. 도는 동안은 받은 줄을 덧붙인다(`open_live`, 이슈 #1328). | `gatelog.py` 절 |
 | `gate_stages.py` | **게이트 출력 단계 가르기**(이슈 #1328 D2)다. 게이트 명령으로 갈래를 고르고(`profile_of` — claude·edge), 줄을 받아 단계 사건을 쌓고(`StageParser`), 끝난 로그를 다시 재고(`parse_text`), 받은 시각과 최종 위치를 합치고(`merge`), 첫 실패 줄을 뽑는다(`first_fail_line`). 순수 함수만이다. | 「`gate_stages.py`·`merge_progress.py`」 |
@@ -2469,6 +2474,24 @@ direct push 는 실패를 봉합하지 않는다. non-fast-forward 에 pull, mer
 ### 화면에 보이는 범위
 
 화면은 활성 요청(대기, 승인, 진행, 미해소 실패) 전부와 종결된 것 중 최근 `CLOSED_SHOWN`(15)건만 그린다. `?all=1` 이면 전부 그리고, 잘린 건수는 화면이 말한다(이슈 #240 E3-15).
+
+## `merge_rows.py`·`merge_rows_view.py`
+
+`/merge` 머지 큐 화면(이슈 #2413 판 1)의 행 자료와 그리기다. 화면 꼴·갱신·임시 펼침은
+[`console-screens.md`](console-screens.md) 「`/merge` 머지 큐 — 뼈대 다섯, 행 꼴, 임시 펼침」, 결정 정본은
+`specs/2026-12-05-merge-queue-mockups/decisions.md`(판단 번호)다.
+
+- **세 층.** 값 모으기(DB·`/proc`·배포 락·push 캐시)는 `merge_queue.queue_facts` 한 곳, 낱말·꼬리 고르기는 `merge_rows`,
+  HTML 은 `merge_rows_view`. 시험은 층마다 따로 잰다(`tests/test_merge_rows.py` 는 사전만, `tests/test_merge_rows_view.py` 는 HTML 만).
+- **꼬리 앞머리는 한 곳.** `merge_rows` 의 `tail` 에는 「큐 N · 저장소 · 」가 없고 `merge_rows_view.item_html` 이 붙인다(판단 5).
+- **줄 상태 우선**(판단 34): 정지 > 도는 중 > 머지 뒤 작업 > 차례 기다림 > 쉼. 머지 뒤 작업은 명시 `--repo` 워커
+  (`merge_queue.worker_lanes`)나 배포 락으로만 가른다 — `--repo` 없는 옛 워커는 모든 저장소에 참이라 쓰면 세 줄이 다 깜박인다.
+  정지한 줄의 수리 행은 `repair_row`(정지 meta 의 이슈, 정지 행보다 큰 id), meta 가 없으면 「누가 세웠는지 모름」.
+- **손댈 것 실패**는 `repair_state` 가 `NEEDS_FAIL_KEYS`(`failed`·`repair_idle`·`repair_held`)인 행만. 수리 중·재등록됨은
+  오늘 끝남(`DONE_FAIL_KEYS`), 해소됨은 오늘 머지에 묶이거나(`resolver_map`) 기본 화면에서 숨는다.
+- **조각 몸통.** `item_html`·`lane_html` 은 `body=None` 이면 빈 자리(`data-mpbody="0"`)를 싣는다 — 4초 조각이 링크 재료
+  (`known_refs`·워크트리 목록)를 안 치게. 옛 몸통 옮겨 심기는 `web/merge_band.js` 의 `carry` 다.
+- 아이콘은 `ICON` 표의 이름이고(딕트 룩업이라 `icon_scan._constant_icons` 가 이 표를 읽는다), 모두 `assets/msr-icons.txt` 안이다.
 
 ## `merge_worker.py`
 

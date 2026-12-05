@@ -184,8 +184,8 @@ def answer_got_html(iid, answer, gone=()):
     """답한 그림 48px 줄(이슈 #2403 판단 24·25) — 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
     가까운 `[data-flow]` 안 `a.tm-shot[data-shot]` 을 모은다)가 그 답의 그림만 넘긴다. 다섯 장까지 다 보이고, 여섯 장부터 다섯째
     칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다, 덮음은 사진 바탕 72%). 그림이 없으면 ''.
-    `gone`: 이슈 첨부에서 지운 첨부 번호(fid) 모음 — 부르는 쪽이 DB 로 잰다(`gone_fids`). 그 칸은 링크 대신 점선 칸이고(덮개
-    목록에 들지 않는다), 줄 아래 「지워진 그림 n장 — 이슈 첨부에서 지웠다」."""
+    `gone`: 이슈 첨부에서 지운 첨부 번호(fid) 모음 — 부르는 쪽이 DB 로 잰다(`gone_map`, 화면 하나에 한 번). 그 칸은 링크
+    대신 점선 칸이고(덮개 목록에 들지 않는다), 줄 아래 「지워진 그림 n장 — 이슈 첨부에서 지웠다」."""
     imgs = answer_images(answer)
     if not imgs:
         return ""
@@ -210,9 +210,22 @@ def answer_got_html(iid, answer, gone=()):
     return f'<div class="dgot" data-flow>{"".join(tiles)}</div>{tail}'
 
 
+def gone_map(conn, rows):
+    """답한 결정 행들 → {행 id: 답 그림 꼬리의 첨부 중 이슈 첨부에서 지워진 fid 모음}(이슈 #2403 판단 25) — `answer_got_html` 의
+    `gone`. 화면 하나의 모든 답 그림을 `tracker.files_present` 한 번으로 잰다(판 3 — 그림마다 따로 묻지 않는다). 답하지 않았거나
+    답 글이 없는 행은 빠진다."""
+    want = {}
+    for r in rows:
+        if r["state"] == "answered" and r["answer"]:
+            want[r["id"]] = (int(r["issue_id"]), [fid for _n, fid in answer_images(r["answer"])])
+    pairs = {(i, f) for i, fs in want.values() for f in fs}
+    have = tracker.files_present(conn, pairs) if pairs else set()
+    return {rid: frozenset(f for f in fs if (i, f) not in have) for rid, (i, fs) in want.items()}
+
+
 def gone_fids(conn, iid, answer):
-    """답 그림 꼬리의 첨부 중 이슈 첨부에서 지워진 것의 fid 모음(이슈 #2403 판단 25) — `answer_got_html` 의 `gone`."""
-    return frozenset(fid for _n, fid in answer_images(answer) if tracker.get_file(conn, int(iid), fid) is None)
+    """답 하나의 `gone` — `gone_map` 의 한 행 꼴."""
+    return gone_map(conn, [{"id": 0, "issue_id": iid, "state": "answered", "answer": answer}]).get(0, frozenset())
 
 
 def answer_html(row):
@@ -1044,11 +1057,109 @@ def bg_lines(text):
 def _bg_html(pre, *, label):
     """배경 전문 — 한 줄이면 종전 `<p class="bgfull">`, 여럿이면 줄마다 목록 한 칸."""
     lab = '<span class="lbl2">배경</span> ' if label else ""
-    lines = bg_lines(pre)
+    lines = bg_lines_nl(pre)
     if len(lines) <= 1:
         return f'<p class="bgfull">{lab}{textlinks.esc(pre)}</p>'
     items = "".join(f"<li>{textlinks.esc(s)}</li>" for s in lines)
     return f'<div class="bgfull">{lab}<ul class="bgl">{items}</ul></div>'
+
+
+# ------------------------------------------------------------ 이슈 목적 칸 · 볼 것 칸(이슈 #2416)
+#
+# 사람은 결정 하나만 보고 고른다 — 그 이슈 과정을 외우지 않는다. 그래서 배경 안에 머리말 칸 둘을 둔다(수치 칸과 같은
+# 방식, 저장 꼴은 그대로): `목적: <이 이슈가 하려는 것>` 과 줄마다 `볼 것: <라벨> <주소>`. 화면이 두 칸을 떼어 결정 머리에
+# 「이 이슈가 하려는 것」 한 줄과 새 탭 링크로 낸다. 옛 결정(두 칸 없음)은 배경을 그대로 둔다.
+
+GOAL_HEAD, SEE_HEAD = "목적:", "볼 것:"
+GOAL_LABEL = "이 이슈가 하려는 것"
+_GOAL_LINE_RE = re.compile(r"^목적\s*[:：]\s*(\S.*)$", re.S)
+GOAL_PREFIX_RE = re.compile(r"^목적\s*[:：]\s*")
+# 주소는 줄 끝 낱말 — http(s) 또는 `/` 한 칸으로 시작하는 관제소 경로(`//`·`/\` 는 바깥 주소라 안 받는다)
+_SEE_URL = r"(?:https?://\S+|/(?![/\\])\S+)"
+_SEE_LINE_RE = re.compile(r"^볼\s*것\s*[:：]\s*(\S.*?)\s+(" + _SEE_URL + r")$", re.S)
+SEE_URL_RE = re.compile(r"^" + _SEE_URL + r"$")
+
+
+def bg_lines_nl(text):
+    """`bg_lines` 앞에 진짜 줄바꿈으로 먼저 나눈다 — 옛 결정 배경에 줄바꿈이 든 것도 줄마다 한 칸으로 선다."""
+    return [x for part in (text or "").split("\n") for x in bg_lines(part)]
+
+
+def ctx_fields(text):
+    """배경 글 → (목적 글 또는 '', [(라벨, 주소)…], 두 칸을 뗀 배경). 두 칸이 없으면 배경은 받은 글 그대로(옛 결정)."""
+    goal, see, rest, hit = "", [], [], False
+    for k, ln in enumerate(bg_lines(text)):
+        g = _GOAL_LINE_RE.match(ln) if k == 0 else None      # 목적은 배경 첫 칸만 — 뒤의 「목적:」 은 배경 글이다
+        if g:
+            goal, hit = g.group(1).strip(), True
+            continue
+        s = _SEE_LINE_RE.match(ln)
+        if s:
+            see.append((s.group(1).strip(), s.group(2)))
+            hit = True
+            continue
+        rest.append(ln)
+    if not hit:
+        return "", [], text or ""
+    return goal, see, " — ".join(rest)
+
+
+def ctx_html(m):
+    """결정 머리 아래 두 줄 — 「이 이슈가 하려는 것」 한 줄(목적이 있을 때)과 볼 것 링크 목록(새 탭). 둘 다 없으면 ''.
+    이슈 화면 카드·지금 시트·대화 결정 카드가 이 한 벌을 쓴다."""
+    out = ""
+    if m.get("goal"):
+        out += (f'<p class="dgoal"><span class="dgl">{GOAL_LABEL}</span> '
+                f'{textlinks.esc(projects._plain(m["goal"]))}</p>')
+    links = ""
+    for label, url in m.get("see") or ():
+        try:
+            if not ui.addr(url):          # 빈 값과 못 쓰는 값(제어 문자 든 `/` 경로 — ValueError)은 링크를 안 만든다
+                continue
+        except ValueError:
+            continue
+        # 접두는 칸 자리에서 `ui.addr` 로 붙인다 — 그물(`test_base_path`)이 f-string 식 안의 호출만 접두로 인정한다
+        links += (f'<li><a href="{ui.esc(ui.addr(url))}" target="_blank" rel="noopener">{ui.icon("open_in_new")}'
+                      f'<span>{ui.esc(label)}</span></a></li>')   # 링크 안 — 라벨 속 주소로 <a> 를 겹쳐 만들지 않는다
+    if links:
+        out += f'<ul class="dsee" aria-label="볼 것">{links}</ul>'
+    return out
+
+
+def latest_goal(rows):
+    """결정 행들(API `/api/decisions` 꼴 dict 또는 저장 행) → 가장 최근(seq 큰) 결정의 목적 글, 없으면 ''."""
+    return latest_goal_from(rows)[0]
+
+
+def latest_goal_from(rows):
+    """`latest_goal` 과 같되 (목적 글, 그 결정 주소 `<이슈>.<seq>`) — 없으면 ('', ''). `issue-ask` 가 `--goal` 없이 불렸을 때
+    그 이슈 앞 결정에서 물려받고, 거절문에 어느 결정에서 왔는지 적는다."""
+    def _seq(r):
+        try:
+            return int(r["seq"] or 0)
+        except (KeyError, TypeError, ValueError):
+            return 0
+    for r in sorted(rows or (), key=_seq, reverse=True):
+        try:
+            opts = r["options"]
+            row = {"body": r["body"] or "", "title": r["title"] or "",
+                   "options": opts if isinstance(opts, str) else json.dumps(opts or [], ensure_ascii=False),
+                   "default_opt": r["default_opt"], "default_note": r["default_note"] or ""}
+            g = decision_model(row)["goal"]
+        except Exception:  # noqa: BLE001 — 못 읽는 옛 행 하나가 물려받기를 막지 않는다
+            continue
+        if g:
+            try:
+                addr = r["addr"]
+            except (KeyError, IndexError):
+                addr = ""
+            if not addr:
+                try:
+                    addr = f'{r["issue_id"]}.{r["seq"]}'
+                except (KeyError, IndexError):
+                    addr = ""
+            return g, addr
+    return "", ""
 
 
 def _bundle_subs(body):
@@ -1140,7 +1251,8 @@ def decision_model(row):
     돌려주는 칸: opts(저장 선택지) · sq(「현 상태 유지」 번호, 1부터, 없으면 None) · bundle(`parse_bundle`) ·
     rec(글의 「세션 권장」 번호 또는 None) · proposal(None 또는 {kind:'opt', opt, text, short} /
     {kind:'bundle', picks, text, short}) · memo(제안 메모) · pre(배경, 수치 칸을 뗀 글) · note(저장된 기본값 메모 원문) ·
-    metrics(판 밖 등록 수치 칸 — `reg_metrics` 의 dict 또는 None, 이슈 #2373)."""
+    metrics(판 밖 등록 수치 칸 — `reg_metrics` 의 dict 또는 None, 이슈 #2373) · goal(목적 칸 글 또는 '') ·
+    see(볼 것 칸 [(라벨, 주소)…]) — 두 칸은 `ctx_fields` 가 배경에서 뗀다(이슈 #2416)."""
     opts = tracker.decision_options(row)
     sq = next((i + 1 for i, o in enumerate(opts) if o.startswith(tracker.STATUS_QUO_PREFIX)), None)
     rec = next((i + 1 for i, o in enumerate(opts) if _REC_RE.search(o)), None)
@@ -1159,8 +1271,9 @@ def decision_model(row):
                     "short": f"{dflt}) {split_label(opts[dflt - 1])['head']}"}
         memo = _NOTE_NUM_RE.sub("", note, count=1).strip()
     metrics, pre = reg_metrics(b["pre"] if b and b["pre"] else _preamble(row, body))
+    goal, see, pre = ctx_fields(pre)
     return {"opts": opts, "sq": sq, "bundle": b, "rec": rec, "proposal": proposal,
-            "memo": memo, "pre": pre, "note": note, "metrics": metrics}
+            "memo": memo, "pre": pre, "note": note, "metrics": metrics, "goal": goal, "see": see}
 
 
 # ------------------------------------------------------------ 결정과 함께 남긴 글(이슈 #1498 §5.3)
@@ -1371,7 +1484,8 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=()):
     head = f'<span class="addr">{row["seq"]}.</span>{textlinks.esc(row["title"])}'
     p = m["proposal"]
     pre = projects._plain(m["pre"]) if m["pre"] else ""
-    metric = _metric_line(m["metrics"]) if m["metrics"] else ""
+    # 목적 줄·볼 것 링크는 수치 줄 앞 — 머리 바로 아래에서 이 결정이 무엇을 위한 것인지와 볼 것을 먼저 읽는다(이슈 #2416)
+    metric = ctx_html(m) + (_metric_line(m["metrics"]) if m["metrics"] else "")
     picks =(f' data-picks="{",".join(str(k) for k in p["picks"])}"' if p and p["kind"] == "bundle" else "")
     attrs = (f'class="row drow" id="d{did}" tabindex="-1"{dk}{af} data-did="{did}"'
              f' data-addr="{row["issue_id"]}.{row["seq"]}"{picks}')
@@ -1529,17 +1643,18 @@ QCARD_HINT = "결정이 아니라 이슈 대화 화면의 카드다 — 카드�
 QCARD_LATE = "30분 마감 지남 · 카드는 대화 화면에 남아 있다"
 
 
-def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key=""):
+def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="", goal=""):
     """결정 화면 목록 한 줄(이슈 #2403 판단 1·2) — 아이콘 하나와 두 줄, 행 전체가 링크 하나(`a.row` — j/k 가 걷고 Enter 가
     연다). 첫 줄은 답할 것(결정 제목·질문), 「외 n건」은 잘리지 않는 따로 칸. 둘째 줄은 「결정 · #번호 · n분째 · 세션 낱말」.
     `href` 는 접두 없는 콘솔 경로(접두는 여기서 `ui.addr`), `tip` 은 이슈 제목(툴팁), `aria` 는 줄의 이름. HTML 인자(`sub`)는
-    이스케이프된 것, 나머지는 날 글이다."""
+    이스케이프된 것, 나머지는 날 글이다. `goal` 은 그 이슈가 하려는 것(결정의 목적 칸, 이슈 #2416) — 있으면 첫 줄 아래 흐린 한 줄."""
     more_html = f'<span class="dl-more">{ui.esc(more)}</span>' if more else ""
+    goal_html = (f'<span class="dl-goal">{ui.esc(GOAL_LABEL)} · {ui.esc(projects._plain(goal))}</span>' if goal else "")
     dk = f' data-key="{ui.esc(key)}"' if key else ""
     return (f'<a class="row dl-row" href="{ui.esc(ui.addr(href))}"{dk} title="{ui.esc(tip)}" aria-label="{ui.esc(aria)}">'
             f'<span class="dl-ic{" mute" if mute else ""}">{ui.icon(icon)}</span>'
             f'<span class="dl-txt"><span class="dl-t"><span class="dl-tt">{ui.esc(title)}</span>{more_html}</span>'
-            f'<span class="dl-sub">{sub}</span></span>'
+            f'{goal_html}<span class="dl-sub">{sub}</span></span>'
             f'<span class="dl-go">{ui.icon("chevron_right")}</span></a>')
 
 
@@ -1598,7 +1713,7 @@ def _decision_line(iid, items, *, title, word, now, parked=False):
     return _list_row(href, icon="snooze" if parked else "contact_support",
                      title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
                      aria=f'{first["title"] or ""}{" " + more if more else ""} — #{int(iid)} 대화에서 답하기',
-                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}")
+                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}", goal=latest_goal(items))
 
 
 def focus_redirect(q):
@@ -1667,6 +1782,33 @@ def _group_key(item):
     행 하나가 묶음을 대표한다."""
     iid, rows = item
     return (max(_row_key(r) for r in rows), iid)
+
+
+def _by_recent(gs):
+    """{issue_id: 행들} → (issue_id, 행들) 목록, 최근 묶음이 위(`_group_key` 내림차순) — 결정 화면 열림 보기 목록과 「다음 결정」
+    차례(`open_issue_order`)가 이 한 벌을 쓴다."""
+    return sorted(gs.items(), key=_group_key, reverse=True)
+
+
+def open_issue_order(conn):
+    """결정 화면 열림 보기 목록(「답할 결정」)의 이슈 차례 — 밀어 둔 결정은 빼고 센다(밀어 둔 것뿐인 이슈는 목록 밖 접힌 구역이라
+    빠진다). `render_page` 의 열림 보기와 같은 행·같은 정렬이다(이슈 #2403 판단 34)."""
+    gs = {}
+    for r in tracker.decisions(conn, state="open"):
+        if not r["deferred_at"]:
+            gs.setdefault(r["issue_id"], []).append(r)
+    return [iid for iid, _rows in _by_recent(gs)]
+
+
+def next_open_issue(conn, iid):
+    """대화 결정 카드 다 답함 줄의 「다음 결정 #번호」(이슈 #2403 판단 17 꼬리·34) — 열림 보기 목록 차례에서 이 이슈 다음 것, 끝이면
+    앞에서 첫 것. 이 이슈가 목록에 없으면(밀어 둔 결정뿐) 목록의 첫 것. 다른 이슈가 없으면 None."""
+    order = open_issue_order(conn)
+    iid = int(iid)
+    if iid in order:
+        i = order.index(iid)
+        order = order[i + 1:] + order[:i]
+    return order[0] if order else None
 
 
 def _wait_toggle(token, iid, on, back):
@@ -1790,8 +1932,7 @@ def render_page(token, q):
         carried_ref = {r["id"]: _carried_to_ref(conn, r["carried_to"])
                        for r in rows if r["state"] == "carried"}
         # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 그림 줄의 점선 칸을 conn 이 살아 있는 여기서 잰다
-        gone = {r["id"]: gone_fids(conn, r["issue_id"], r["answer"])
-                for r in list(rows) + reverts if r["state"] == "answered" and r["answer"]}
+        gone = gone_map(conn, list(rows) + reverts)
         # 결정과 함께 남긴 글(이슈 #1498 §5.3) — 답 폼을 그리는 열린 결정만, 이 화면에서 한 번 읽는다. 열림 보기는 목록만이라
         # 답 폼이 없다(이슈 #2403 판단 1) — 대신 줄의 세션 낱말에 쓸 산 세션을 한 번 가린다.
         ctx = context_lines(conn, [r for r in rows if r["state"] == "open"]) if f else {}
@@ -1842,7 +1983,7 @@ def render_page(token, q):
             return "".join(
                 _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked,
                                word=decision_panel.session_word(iid in live, iid in waiting))
-                for iid, items in sorted(gs.items(), key=_group_key, reverse=True))
+                for iid, items in _by_recent(gs))
         if groups or parked:
             n_open = sum(len(v) for v in groups.values())
             fold = ""
@@ -2103,6 +2244,11 @@ def _lint_head(text):
 
 def _lint_background(body, marks):
     """괄호 밖 첫 경계(— 또는 ·) 뒤부터 첫 보기 표지 앞까지, 공백을 뺀 글. 경계가 없으면 빈 글이다."""
+    return "".join(_lint_background_raw(body, marks).split())
+
+
+def _lint_background_raw(body, marks):
+    """`_lint_background` 의 공백을 빼기 전 글 — 칸 머리말(수치·목적·볼 것)을 떼려면 ` — ` 경계가 남아 있어야 한다."""
     end = marks[0].start() if marks else len(body)
     depth = 0
     for i, ch in enumerate(body[:end]):
@@ -2111,7 +2257,7 @@ def _lint_background(body, marks):
         elif ch in ")]）»":
             depth = max(0, depth - 1)
         elif depth == 0 and ch in "—·":
-            return "".join(body[i + 1:end].strip(" —·").split())
+            return body[i + 1:end].strip(" —·")
     return ""
 
 
@@ -2168,10 +2314,12 @@ def lint_decision(text):
     body, _clause = _cut_default(_lint_head(text))
     marks = tracker._option_marks(body)
     problems = []
-    bg = _lint_background(body, marks)
-    if bg and REG_TAG_RE.match(_lint_head(text)):
+    raw = _lint_background_raw(body, marks)
+    if raw and REG_TAG_RE.match(_lint_head(text)):
         # 수치 칸은 배경이 아니다 — 같이 세면 수치 글만으로 하한을 넘겨 배경 없는 판 밖 등록이 지나간다(#2373 리뷰)
-        bg = "".join(reg_metrics(bg)[1].strip(" —·").split())
+        raw = reg_metrics(raw)[1]
+    # 목적·볼 것 칸도 배경이 아니다 — 같이 세면 「목적:」 한 칸만으로 하한을 넘는다(#2416 리뷰)
+    bg = "".join(ctx_fields(raw)[2].strip(" —·").split()) if raw else ""
     if not bg:
         problems.append("배경: 제목 뒤 「— <왜 지금 묻나> —」 가 없다.")
     elif len(bg) < LINT_BG_MIN:
@@ -2273,18 +2421,96 @@ def _ask_hint(flag, what, fix):
     return f"{flag}: {what} — {fix}"
 
 
-def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None):
+# 이슈 안에서만 통하는 이름(이슈 #2416) — 사람은 그 이슈 과정을 외우지 않는다. 제목·목적·보기에 있으면 거절하고 풀어 쓰게
+# 한다. 배경은 보지 않는다 — 풀어 쓴 설명이 서는 자리다. 갈래마다 (이름, 정규식, 고칠 말).
+# 번호 뒤에 세는 말이 오면 이름이 아니라 수다(「판 3줄 문턱」, 「묶음 2개」, 「머지 큐 2건」) — 숫자를 덜 먹고 맞추지 않게
+# `(?!\d)` 를 함께 건다.
+_COUNT_UNIT = r"(?!\d)(?!\s*(?:개|건|곳|줄|단|벌|칸|장|번째|명|분|시간|일|가지|차례|회))"
+_INNER_KINDS = (
+    ("덧붙임 번호", re.compile(r"덧붙임\s*(?:\d+" + _COUNT_UNIT + r"|[①-⑳]+)"),
+     "그 덧붙임에 든 일을 풀어 쓴다(예: 「덧붙임 3」 → 「대화 카드 손맛 셋」)"),
+    ("묶음 번호", re.compile(r"(?<![가-힣])묶음\s*(?:\d+" + _COUNT_UNIT + r"|[①-⑳]+)"),
+     "그 묶음에 든 일을 풀어 쓴다(예: 「묶음 4」 → 「그림 손맛 다섯」)"),
+    ("머지 큐 번호", re.compile(r"머지\s*큐\s*\d+" + _COUNT_UNIT),
+     "무엇이 머지를 기다리는지 쓴다(예: 「머지 큐 2194」 → 「사진 줄 변경의 머지」) — 번호는 --bg 에 둔다"),
+    ("판 번호", re.compile(r"(?<![가-힣])판\s*\d+" + _COUNT_UNIT),
+     "그 판이 하는 일을 풀어 쓴다(예: 「판 3 합격선」 → 「대화 카드 마무리의 합격선」)"),
+    ("원문자 번호", re.compile(r"[①-⑳]+"),
+     "그 번호가 가리키는 일을 풀어 쓴다(예: 「③만 넣는다」 → 「대화 카드 손맛 셋만 넣는다」)"),
+)
+
+
+def inner_names(text):
+    """글 속 이슈 안 이름 → [(갈래 이름, 찾은 글, 고칠 말)…](찾은 차례). 없으면 []."""
+    hits = []
+    for kind, rx, fix in _INNER_KINDS:     # 긴 이름(덧붙임 ③④)을 먼저 잡아 그 속 원문자를 따로 세지 않는다
+        for mt in rx.finditer(text or ""):
+            if not any(a <= mt.start() < b for _a, _k, _f, _x, (a, b) in hits):
+                hits.append((mt.start(), kind, mt.group(0), fix, mt.span()))
+    return [(k, f, x) for _a, k, f, x, _s in sorted(hits)]
+
+
+def _inner_hint(flag, text):
+    """이슈 안 이름이 있으면 고칠 말 한 줄, 없으면 ''."""
+    found = inner_names(text)
+    if not found:
+        return ""
+    names = "·".join(f"「{f}」" for f in dict.fromkeys(f for _k, f, _x in found))   # 같은 이름은 한 번만
+    fixes = list(dict.fromkeys(x for _k, _f, x in found))
+    return _ask_hint(flag, f"{names} 은 이 이슈 안에서만 통하는 이름이다", "; ".join(fixes))
+
+
+# 사람이 볼 것을 말하는 낱말(이슈 #2416) — 제목·배경에 나오는데 볼 길(`--see` 나 배경 속 주소)이 없으면 거절한다.
+# 보기 글은 보지 않는다 — 「리포트에 관찰로만 남긴다」 같은 결과 글이 걸린다.
+_SEE_WORD_RE = re.compile(r"시안|캡처|리포트|보고서|문서|설계서|계획서|(?<![A-Za-z])(?:spec|plan)(?![A-Za-z])|페이지|화면 링크",
+                          re.I)
+_BG_ADDR_RE = re.compile(r"https?://\S|(?:^|\s|[`(「])/(?![/\\\s])\S")
+
+
+def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, goal="", see=(), require_goal=False,
+                     goal_from="", has_prior=False):
     """칸마다 받은 결정 → (`[결정 필요]` 한 줄, 고칠 말 목록). 고칠 말이 하나라도 있으면 글은 ''.
 
     `bg` 는 배경 줄 목록(카드에서 줄마다 한 칸), `opts` 는 `"<보기> => <고르면 생기는 일>"` 목록, `pick` 은 권하는
     보기 번호(1부터), `why` 는 권하는 이유다. `wait` 이면 기본값 없이 사람 답을 기다린다(눈 승인·경계 결정) — 권하는
     보기 끝에 `(권장, <이유>)` 가 붙는다. 아니면 `pick` 이 기본값이다. `register` 는 판 밖 등록 수치 dict
-    (size·spots·impact·basis·why) 또는 None 이다."""
+    (size·spots·impact·basis·why) 또는 None 이다.
+
+    `goal` 은 이 이슈가 하려는 것 한 문장(배경 첫 칸 `목적: …`), `see` 는 `"<라벨> => <주소>"` 목록(배경 칸 `볼 것: …`,
+    주소는 http(s) 또는 `/` 관제소 경로 — 파일 경로를 주소로 바꾸는 것은 `bin/issue-ask` 몫)이다. `require_goal` 이면
+    목적이 비었을 때 거절한다(`issue-ask` 가 앞 결정에서도 못 물려받았을 때, 이슈 #2416) — `has_prior` 는 그 이슈에 앞
+    결정이 있었나(거절 말이 「첫 결정」인지 「앞 결정에 목적 줄이 없다」인지 가른다). `goal_from` 은 목적을 물려받은 결정
+    주소다 — 물려받은 목적에 이슈 안 이름이 있으면 `--goal` 탓이 아니라 그 결정을 짚는다."""
     hints = []
     title = " ".join((title or "").split())
     bg = [" ".join(b.split()) for b in (bg or []) if b and b.strip()]
     why = " ".join((why or "").split())
+    goal = GOAL_PREFIX_RE.sub("", " ".join((goal or "").split()), count=1).strip()
     reg_head = "[판 밖 등록] " if register else ""
+    if not goal and require_goal:
+        hints.append(_ask_hint("--goal", "이 이슈의 앞 결정에 목적 줄이 없다" if has_prior else "이 이슈 첫 결정이다",
+                               "--goal 로 이 이슈가 하려는 것을 한 문장으로 적는다"))
+    elif goal and " — " in goal:
+        hints.append(_ask_hint("--goal", "「 — 」 가 있어 카드에서 두 줄로 갈린다", "쉼표로 바꾸고 한 문장으로 줄인다"))
+    elif goal and goal_from and (found := inner_names(goal)):
+        names = "·".join(f"「{f}」" for f in dict.fromkeys(f for _k, f, _x in found))
+        hints.append(_ask_hint("--goal", f"물려받은 목적(결정 {goal_from})에 {names} 이 있다 — 이 이슈 안에서만 통하는 이름이다",
+                               "--goal 로 풀어 쓴 목적을 주면 그것으로 바뀐다"))
+    elif goal and (h := _inner_hint("--goal", goal)):
+        hints.append(h)
+    see_pairs = []
+    for k, sv in enumerate(see or (), 1):
+        label, sep, url = (sv or "").partition(ASK_OPT_SEP)
+        label, url = " ".join(label.split()), url.strip()
+        if not sep or not label or not url:
+            hints.append(_ask_hint(f"--see {k}번째", f"「<라벨> {ASK_OPT_SEP} <주소>」 꼴이 아니다",
+                                   f"라벨과 주소 사이에 「{ASK_OPT_SEP}」 를 둔다"))
+        elif not SEE_URL_RE.match(url):
+            hints.append(_ask_hint(f"--see {k}번째", f"「{url}」 은 주소가 아니다",
+                                   "http(s) 주소, / 로 시작하는 관제소 경로, 저장소 안 파일의 절대경로 중 하나를 준다"))
+        elif " — " in label:
+            hints.append(_ask_hint(f"--see {k}번째", "라벨에 「 — 」 가 있어 카드에서 두 줄로 갈린다", "쉼표로 바꾼다"))
+        see_pairs.append((label, url))
     if not title:
         hints.append(_ask_hint("--title", "비었다", "무엇을 정하는지 한 줄로 적는다"))
     elif re.search(r"[—·]", title):
@@ -2299,6 +2525,13 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None):
         if " — " in b:
             hints.append(_ask_hint(f"--bg {k}번째", "「 — 」 가 있어 카드에서 두 줄로 갈린다",
                                    "쉼표로 바꾸거나 --bg 를 둘로 나눈다"))
+    if title and (h := _inner_hint("--title", title)):
+        hints.append(h)
+    if not see_pairs and not any(_BG_ADDR_RE.search(b) for b in bg):
+        said = _SEE_WORD_RE.search(" ".join([title] + bg))
+        if said:
+            hints.append(_ask_hint("--see", f"제목·배경이 「{said.group(0)}」 을 말하는데 볼 길이 없다",
+                                   f"사람이 볼 것을 결정 안에 둔다 — --see \"<라벨> {ASK_OPT_SEP} <주소|저장소 안 파일 절대경로>\""))
     pairs = []
     for k, o in enumerate(opts or [], 1):
         head, sep, res = (o or "").partition(ASK_OPT_SEP)
@@ -2306,6 +2539,8 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None):
         if not sep or not head or not res:
             hints.append(_ask_hint(f"--opt {k}번째", f"「<보기> {ASK_OPT_SEP} <고르면 생기는 일>」 꼴이 아니다",
                                    f"보기와 결과 사이에 「{ASK_OPT_SEP}」 를 둔다"))
+        elif h := _inner_hint(f"--opt {k}번째", f"{head} {res}"):
+            hints.append(h)
         pairs.append((head, res))
     if len(pairs) < 2:
         hints.append(_ask_hint("--opt", f"{len(pairs)}개다", "고를 보기를 둘 이상 준다"))
@@ -2315,6 +2550,8 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None):
         hints.append(_ask_hint("--why", "비었다", "왜 그 보기를 권하는지 한 줄로 적는다"))
     elif wait and ")" in why:
         hints.append(_ask_hint("--why", "「)」 가 있다 — 「(권장, …)」 괄호가 거기서 닫힌다", "괄호를 빼거나 쉼표로 바꾼다"))
+    elif wait and (h := _inner_hint("--why", why)):
+        hints.append(h)       # 권하는 보기 끝 「(권장, <이유>)」 로 카드에 선다 — 보기와 같은 잣대
     metric = ""
     if register:
         size, spots = str(register.get("size") or "").upper(), register.get("spots")
@@ -2342,13 +2579,15 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None):
         rec = f" (권장, {why})" if wait and k == pick else ""
         lines.append(f"{k}) {head} — {res}{rec}")
     tail = "기본값(답 없으면): 없음 — 기다린다" if wait else f"기본값(답 없으면): {pick} · {why}"
-    text = (f"{tracker.DECISION_PREFIX} {reg_head}{title} — " + " — ".join(bg + ([metric] if metric else []))
+    segs = ([f"{GOAL_HEAD} {goal}"] if goal else []) + bg + [f"{SEE_HEAD} {lb} {u}" for lb, u in see_pairs]
+    text = (f"{tracker.DECISION_PREFIX} {reg_head}{title} — " + " — ".join(segs + ([metric] if metric else []))
             + " — " + " ".join(lines) + f" · {tail}")
-    hints = _ask_roundtrip(text, title=reg_head + title, bg=bg, pairs=pairs, pick=pick, wait=wait, metric=bool(metric))
+    hints = _ask_roundtrip(text, title=reg_head + title, bg=bg, pairs=pairs, pick=pick, wait=wait, metric=bool(metric),
+                           goal=goal, see=see_pairs)
     return ("" if hints else text), hints
 
 
-def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric):
+def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric, goal="", see=()):
     """조립한 줄을 화면 파서로 되읽어 입력과 다른 칸마다 힌트 한 줄 — 같으면 빈 목록. 검사기 거절도 여기서 미리 본다."""
     hints = [f"검사기: {p}" for p in lint_decision(text)]
     d = tracker.parse_decision(text)
@@ -2367,6 +2606,11 @@ def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric):
     m = decision_model(row)
     if bool(m["metrics"]) != metric:
         hints.append(_ask_hint("--impact", "되읽으니 수치 칸이 안 읽힌다", "--impact·--evidence 의 괄호를 뺀다"))
+    if m["goal"] != goal:
+        hints.append(_ask_hint("--goal", f"되읽으니 목적이 「{m['goal']}」 다", "한 문장으로 줄인다 — 「다. 」 뒤 문장은 --bg 로 옮긴다"))
+    if m["see"] != list(see):
+        hints.append(_ask_hint("--see", f"되읽으니 볼 것이 {len(m['see'])}개다(입력 {len(see)}개)",
+                               "라벨에서 「다. 」·괄호를 빼고 주소에 빈칸을 두지 않는다"))
     got_bg = bg_lines(projects._plain(m["pre"]))
     bg = [projects._plain(b) for b in bg]     # 화면은 마크다운 표시를 벗긴 글을 그린다 — 같은 꼴끼리 댄다
     if got_bg != bg:

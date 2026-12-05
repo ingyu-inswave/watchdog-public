@@ -225,3 +225,144 @@ def test_talk_card_strings_use_tokens_only():
     block = css[css.index("#sessionchat.talk .sc-decslot"):css.index("#sessionchat.talk .dc-in{")]
     assert not re.search(r"#[0-9a-fA-F]{3,6}\b|rgb\(", block)
     assert talkview.DEC_GO_LINK == "결정 카드 펴기"
+
+
+# ── 판 3 대화 카드 ③(판단 13·17 꼬리·18·34) ──────────────────────────────────
+
+def _section(h):
+    return h[:h.index(">") + 1]
+
+
+def test_card_bulk_button_counts_untouched_proposals_and_skips_parked(conn, live):
+    """머리 「제안대로 n건」(판단 13) — 서버의 처음 n 은 열렸고 밀어 두지 않았고 제안이 있는 결정 수(손댄 것을 빼는 것은 스크립트)."""
+    iid, ids = _seeded_issue(conn)                     # 묶음(제안) · 직접 답할 결정 · 숫자 제안 1 · 숫자 제안 3
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    btn = re.search(r'<button type="button" class="dc-all" data-dc-all[^>]*>([^<]*)</button>', h)
+    assert btn and btn.group(1) == "제안대로 3건"
+    assert 'title="손대지 않은 제안 3건을 한 번에 답한다 — 10초 안에 되돌릴 수 있다"' in btn.group(0)
+    pg = h[h.index('<div class="dc-pg"'):h.index('<div class="dc-cards">')]
+    assert "data-dc-all" in pg                                                   # 넘기기 줄 안(머리)
+    tracker.defer_decision(conn, ids[3], True)
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    assert ">제안대로 2건</button>" in h
+    arts = {int(_attr(a, "data-did")): a for a in _articles(h)}
+    assert _attr(arts[ids[3]], "data-parked") == "1" and _attr(arts[ids[2]], "data-parked") is None
+
+
+def test_card_bulk_button_absent_without_proposals(conn, live):
+    iid = tracker.create(conn, "제안 없는 이슈", size="S")
+    tracker.add_decision(conn, iid, title="하나", body="b", options=["가", "나"])
+    tracker.add_decision(conn, iid, title="둘", body="b", options=["다", "라"])
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    assert 'id="deccard"' in h and "data-dc-all" not in h
+
+
+def test_card_wait_switch_in_foot_off_and_on(conn, live):
+    """이어 발사 스위치(판단 18) — 장 아래 줄에 `_wait_toggle` 과 같은 폼, 머리 세션 낱말은 `dc-word` 칸·`data-word`."""
+    iid, ids = _seeded_issue(conn)
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    foot = h[h.index('<div class="dc-foot">'):]
+    foot = foot[:foot.index("</article>")]
+    assert foot.index("밀어 두기") < foot.index("다 답하면 이어 발사") < foot.index("이슈 정보")      # 판단 11 차례
+    assert f'action="/issues/{iid}/wait-decision"' in foot and 'name="on" value="1"' in foot
+    assert 'name="back" value="detail"' in foot and 'role="switch" aria-checked="false"' in foot
+    assert '<span class="swst">꺼짐</span>' in foot
+    assert 'data-wait="0"' in _section(h) and 'data-live="0"' in _section(h)
+    assert '<span class="dc-word">답은 다음 회차가 읽는다</span>' in h
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    assert 'role="switch" aria-checked="true"' in h and '<span class="swst on">켜짐</span>' in h
+    assert 'name="on" value="0"' in h and 'data-wait="1"' in _section(h)
+    assert 'data-word="답하면 세션이 이어 뜬다"' in _section(h) and '<span class="dc-word">답하면 세션이 이어 뜬다</span>' in h
+    # 답한 장에는 아래 줄이 없다
+    dmod.handle_answer(ids[2], {"opt": ["1"]})
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    done = h[h.index(f'data-did="{ids[2]}"'):]
+    assert "wait-sw" not in done[:done.index("</article>")]
+
+
+def test_wait_switch_post_redirects_without_body_for_fetch(conn, live):
+    """스크립트는 302 를 따라가지 않는다(`redirect: 'manual'`) — 켬·끔이 302 로 받아지고 표식이 바뀌는지만 잰다."""
+    iid, _ids = _seeded_issue(conn)
+    code, loc, _b = live.post(f"/issues/{iid}/wait-decision", {"on": "1", "back": "detail"}, token="tok")
+    assert code == 302 and loc.endswith(f"/issues/{iid}")
+    assert tracker.WAIT_DECISION_TAG in (tracker.get(conn, iid)["tags"] or "").split(",")
+    code, loc, _b = live.post(f"/issues/{iid}/wait-decision", {"on": "0", "back": "detail"}, token="tok")
+    assert code == 302
+    assert tracker.WAIT_DECISION_TAG not in (tracker.get(conn, iid)["tags"] or "").split(",")
+
+
+def _issue_with_open(conn, title, minutes_ago):
+    iid = tracker.create(conn, title, size="S")
+    did = tracker.add_decision(conn, iid, title=f"{title} 결정", body="b", options=["가", "나"])
+    conn.execute(f"UPDATE issue_decision SET created=datetime('now','localtime','-{int(minutes_ago)} minutes') WHERE id=?",
+                 (did,))
+    conn.commit()
+    return iid, did
+
+
+def test_next_open_issue_follows_the_open_list_order_and_wraps(conn):
+    """「다음 결정」(판단 34) — 결정 화면 열림 목록과 같은 차례(최근 등록 묶음이 위), 지금 이슈 다음 것, 끝이면 앞에서 첫 것."""
+    a, _ = _issue_with_open(conn, "오래된", 30)
+    b, _ = _issue_with_open(conn, "중간", 20)
+    c, _ = _issue_with_open(conn, "최근", 10)
+    assert dmod.open_issue_order(conn) == [c, b, a]
+    h = dmod.render_page("tok", {})
+    assert h.index(f'href="/issues/{c}/talk#dec"') < h.index(f'href="/issues/{b}/talk#dec"') < h.index(f'href="/issues/{a}/talk#dec"')
+    assert dmod.next_open_issue(conn, c) == b
+    assert dmod.next_open_issue(conn, b) == a
+    assert dmod.next_open_issue(conn, a) == c                                    # 끝이면 앞에서 첫 것
+
+
+def test_next_open_issue_skips_parked_and_none_when_alone(conn):
+    a, _ = _issue_with_open(conn, "오래된", 30)
+    b, bd = _issue_with_open(conn, "밀어 둘", 20)
+    c, _ = _issue_with_open(conn, "최근", 10)
+    tracker.defer_decision(conn, bd, True)
+    assert dmod.open_issue_order(conn) == [c, a]
+    assert dmod.next_open_issue(conn, c) == a and dmod.next_open_issue(conn, a) == c
+    assert dmod.next_open_issue(conn, b) == c                                    # 밀어 둔 것뿐인 이슈 — 목록의 첫 것
+    tracker.defer_decision(conn, bd, False)
+    for iid in (a, b):
+        for r in tracker.unanswered_decisions(conn, iid):
+            tracker.answer_decision(conn, r["id"], answer="1) 가", answer_opt=1, by="user")
+    assert dmod.next_open_issue(conn, c) is None                                 # 다른 이슈가 없으면 줄을 안 단다
+
+
+def test_card_fragment_carries_next_decision(conn, live):
+    a, _ = _issue_with_open(conn, "오래된", 30)
+    c, _ = _issue_with_open(conn, "최근", 10)
+    assert 'data-next="' + str(a) + '"' in _section(live.get(f"/issues/{c}/talk/deccard")[1])
+    assert 'data-next="' + str(c) + '"' in _section(live.get(f"/issues/{a}/talk/deccard")[1])
+    page = live.get(f"/issues/{a}/talk")[1]
+    assert f'data-next="{c}"' in page
+    for r in tracker.unanswered_decisions(conn, c):
+        tracker.answer_decision(conn, r["id"], answer="1) 가", answer_opt=1, by="user")
+    assert 'data-next=""' in _section(live.get(f"/issues/{a}/talk/deccard")[1])
+    assert dp.CARD_NEXT.format(n=7) == "다음 결정 #7"
+
+
+# ── 판 3 그림 손맛 ④(판단 23 = 2회차 판단 11·12) ──────────────────────────────
+
+def test_card_fragment_carries_upload_limits_and_tray_lines(conn, live):
+    """상한 값은 서버 상수(`issue_file.MAX_UPLOAD_*`)를 조각에 싣는다 — 스크립트에 수를 따로 적지 않는다. 막는 줄은 그림 줄 맨 위
+    (초점을 받는다), HEIC 알림 줄은 그 아래·「n / 20장」 줄 위."""
+    import issue_file
+    iid, _ = _seeded_issue(conn)
+    h = live.get(f"/issues/{iid}/talk/deccard")[1]
+    sec = _section(h)
+    assert f'data-max-n="{issue_file.MAX_UPLOAD_FILES}"' in sec
+    assert f'data-max-bytes="{issue_file.MAX_UPLOAD_BYTES}"' in sec
+    tray = h[h.index('<div class="dc-tray" data-dc-tray hidden>'):h.index('<div class="dc-tiles"')]
+    assert tray.index("data-dc-lim") < tray.index("data-dc-heic") < tray.index("data-dc-cap")
+    assert re.search(r'<p class="dc-note bad dc-lim" data-dc-lim role="alert" tabindex="-1" hidden>'
+                     r'<span class="msr"[^>]*>warning</span>', tray)
+    assert re.search(r'<p class="dc-note info" data-dc-heic hidden><span class="msr"[^>]*>info</span>', tray)
+    assert ui_js_limit_literals() == ""
+
+
+def ui_js_limit_literals():
+    """카드·보내기 공용 스크립트에 상한 수(20·300MB)를 글자로 적지 않았나 — 「/ 20장」 꼴과 314572800 만 본다."""
+    import ui
+    js = ui.DECCARD_JS + ui.DECSEND_JS
+    return " ".join(x for x in ("/ 20", "314572800", "MAX_N = 20") if x in js)

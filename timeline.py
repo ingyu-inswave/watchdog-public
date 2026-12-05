@@ -176,10 +176,12 @@ def events(conn, iid, *, found=(), ends=None, keep_logs=()):
             evs.append({"kind": "round_end", "at": ends[s["id"]], "round": n, "row": s, "rows": []})
     decs = [dict(r) for r in tracker.decisions(conn, iid)]
     import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
+    # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 물음 상자의 그림 줄이 점선 칸으로 그린다. 렌더에는 conn 이 없어 여기서 잰다.
+    # 이슈의 모든 답 그림을 한 번에(`gone_map`, 판 3 — 그림마다 따로 묻지 않는다)
+    gone = dmod.gone_map(conn, decs)
     for d in decs:
-        # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 물음 상자의 그림 줄이 점선 칸으로 그린다. 렌더에는 conn 이 없어 여기서 잰다
-        if d.get("state") == "answered" and d.get("answer"):
-            d["_gone"] = dmod.gone_fids(conn, iid, d["answer"])
+        if d["id"] in gone:
+            d["_gone"] = gone[d["id"]]
     dec_logs = {d["log_id"] for d in decs if d.get("log_id")} - set(keep_logs or ())
     logs = list(reversed(tracker.logs(conn, iid)))
     log_at = {e["id"]: norm(e["at"]) for e in logs}

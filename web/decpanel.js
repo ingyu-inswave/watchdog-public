@@ -24,7 +24,7 @@
     var sqv=m.sq?get(entries,p+'sq'):null;
     /* imgs·failed·sending — 그 블록에 붙인 그림 수와 그림 답의 실패·올리는 중(이슈 #2403 판 2, 메타가 싣는다) */
     var s={kind:kind,n:n,picked:0,changed:false,sq:!!sqv,sqv:sqv||'',text:false,prop:!!m.prop,propv:String(m.prop||''),fields:{},
-           imgs:+m.imgs||0,failed:!!m.failed,sending:!!m.sending,touched:!!m.touched};
+           imgs:+m.imgs||0,failed:!!m.failed,sending:!!m.sending,touched:!!m.touched,over:!!m.over};
     if(kind==='bundle'){
       for(var i=0;i<n;i++){
         var v=get(entries,p+'b'+i);if(v===null||v==='')continue;
@@ -58,6 +58,8 @@
   function label(blocks){
     /* 그림 답이 올라가는 중이면 잠그고, 그림 답이 실패했으면 같은 단추가 「다시 보내기」다(판단 21 — 같은 일의 단추를 둘 두지 않는다) */
     if(blocks.some(function(b){return b.sending;}))return {text:'보내는 중',disabled:true};
+    /* 그림 상한을 넘은 블록이 있으면 잠근다(판단 23 = 2회차 판단 12 — 막는 줄은 그 블록 그림 줄 맨 위, 고른 그림은 남는다) */
+    if(blocks.some(function(b){return b.over&&b.imgs>0;}))return {text:'그림 상한을 넘었다',disabled:true};
     if(blocks.some(function(b){return b.failed&&b.imgs>0;}))return {text:'다시 보내기',disabled:false};
     if(blocks.length===1){
       var b=blocks[0];
@@ -121,17 +123,21 @@
      파일 입력의 고른 파일은 복제되지 않는다 — 그림은 사람이 만진 그 폼에 매달아 두고, 보낼 때도 값 읽기와 같은 폼(`formFor`)에서
      꺼낸다. 그 폼이 문서에서 떨어지면(판을 다시 열면 새로 복제한다) 고른 보기와 함께 그림도 놓는다 */
   var PICS=window.WeakMap?new WeakMap():null;
+  /* 결정 열쇠(data-dkey) → 그림 상태(PICS)를 쥔 폼. 판이 다시 그려져 그 폼이 떨어지면 `adopt` 가 새 폼으로 옮기고 여기를 고친다 —
+     올리기 콜백(`sendPhotos`)은 이것으로 지금 폼을 찾는다(이슈 #2403 판 3) */
+  var holder={};
   function refetchTodo(){if(window.nxRefetch)window.nxRefetch(document.querySelector('.nw-todo[data-src]'));}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function cssv(v){return window.CSS&&CSS.escape?CSS.escape(v):v;}
   function metaOf(form){
     var ph=PICS?PICS.get(form):null;
     return [].map.call(form.querySelectorAll('fieldset.dp-d'),function(f){
-      var did=f.getAttribute('data-did'),def={},pre='d'+did+'_',q=ph&&ph[did];
+      var did=f.getAttribute('data-did'),def={},pre='d'+did+'_',q=ph&&ph[did],X=window.esqDecSend;
       [].forEach.call(f.querySelectorAll('input[type=radio][checked]'),function(r){def[r.name.slice(pre.length)]=r.value;});
       return {did:did,kind:f.getAttribute('data-kind'),prop:f.getAttribute('data-prop')||'',sq:f.getAttribute('data-sq')||'',
               nq:+f.getAttribute('data-nq')||1,def:def,el:f,
-              imgs:q?q.imgs.length:0,failed:!!(q&&q.failed),sending:!!(q&&q.sending),touched:f.hasAttribute('data-touched')};
+              imgs:q?q.imgs.length:0,failed:!!(q&&q.failed),sending:!!(q&&q.sending),touched:f.hasAttribute('data-touched'),
+              over:!!(q&&q.imgs.length&&X&&X.overText(pfiles(q),X.limitsOf(f.querySelector('[data-dp-tray]'))))};
     });
   }
   function entriesOf(form){var out=[];try{new FormData(form).forEach(function(v,k){out.push([k,String(v)]);});}catch(x){}return out;}
@@ -181,6 +187,10 @@
     });
     return {form:form,L:L,lb:lb};
   }
+  function dim(c){
+    var d=c.closest('fieldset.dp-d');
+    if(d)[].forEach.call(d.querySelectorAll('.dp-q:not(.dp-or):not(.dp-pics)'),function(q){q.classList.toggle('off',!!c.checked);});
+  }
   function touched(e){
     var t=e.target,form=t&&t.closest&&t.closest('form.dp');if(!form)return;
     var key=form.getAttribute('data-dkey');if(!key)return;
@@ -190,10 +200,7 @@
        블록에 단다(쓸 폼 `formFor` 와 같은 폼) */
     if(t.matches&&t.matches('input[type=radio],input[type=checkbox]')){var tb=t.closest('fieldset.dp-d');if(tb)tb.setAttribute('data-touched','1');}
     /* 현 상태 유지를 켜면 그 결정의 다른 물음을 흐린다(판단 38·39) */
-    if(t.name&&/_sq$/.test(t.name)){
-      var d=t.closest('fieldset.dp-d');
-      if(d)[].forEach.call(d.querySelectorAll('.dp-q:not(.dp-or):not(.dp-pics)'),function(q){q.classList.toggle('off',!!t.checked);});
-    }
+    if(t.name&&/_sq$/.test(t.name))dim(t);
     var st=sync(key);
     var sl=form.querySelector('[data-send]');if(sl&&st)sl.innerHTML=sendLine(form,look(form));
     /* 보기를 바꾸면 그림 블록의 갈래 한 줄이 바뀐다 */
@@ -277,7 +284,7 @@
     for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++){
       var n=ms[i].addedNodes[j];if(n.nodeType!==1)continue;
       var fs=n.matches('form.dp')?[n]:[].slice.call(n.querySelectorAll('form.dp'));
-      fs.forEach(function(f){var k=f.getAttribute('data-dkey');if(k)sync(k);});
+      fs.forEach(function(f){adopt(f);var k=f.getAttribute('data-dkey');if(k)sync(k);});
     }
     /* 다시 받은 목록에 없는 결정은 gone 에서 지운다 — 서버가 받은 것이 확인됐고, 나중에 「결정 다시 열기」로 되살아나면 다시 답할 수 있어야 한다 */
     var gk=Object.keys(gone);
@@ -311,6 +318,7 @@
     return p[did]||(p[did]={imgs:[],msg:'',failed:'',stopped:false,sending:null});
   }
   function blockEl(form,did){return form.querySelector('fieldset.dp-d[data-did="'+cssv(String(did))+'"]');}
+  function pfiles(q){return q.imgs.map(function(im){return im.file;});}
   function unpick(q){q.imgs.forEach(function(im){try{if(im.url)URL.revokeObjectURL(im.url);}catch(x){}});q.imgs=[];}
   function hasPhotos(form){
     var ph=PICS&&PICS.get(form);if(!ph)return false;
@@ -339,8 +347,15 @@
     var tray=box.querySelector('[data-dp-tray]'),cap=box.querySelector('[data-dp-cap]'),tl=box.querySelector('[data-dp-tiles]');
     if(tray){tray.hidden=!n;tray.classList.toggle('dp-sending',lock);}
     var total=q.imgs.reduce(function(t,im){return t+(im.file.size||0);},0);
-    if(cap)cap.innerHTML='<b class="num">'+n+'장</b> · <span class="num">'+mbOf(total)+'</span>'
+    var lim=X&&tray?X.limitsOf(tray):{n:0,bytes:0};
+    if(cap)cap.innerHTML='<b class="num">'+(X?X.countText(n,lim):n+'장')+'</b> · <span class="num">'+mbOf(total)+'</span>'
       +(n>=2&&!lock?' · <button type="button" class="dp-clear" data-dp-clear>모두 빼기</button>':'');
+    /* 상한을 넘으면 막는 줄이 그림 줄 맨 위(판단 23 = 2회차 판단 12 — 주 단추가 잠긴다, `label`), HEIC 알림 줄은 그 아래(2회차 판단 11).
+       판정·글은 대화 카드와 같이 쓰는 web/decsend.js */
+    var lm=box.querySelector('[data-dp-lim]'),hn=box.querySelector('[data-dp-heic]');
+    var ov=X?X.overText(pfiles(q),lim):'',ht=X&&!lock?X.heicNote(pfiles(q)):'';
+    if(lm){lm.hidden=!ov;var ls=lm.querySelector('span:last-child');if(ls&&ls.textContent!==ov)ls.textContent=ov;}
+    if(hn){hn.hidden=!ht;var hs=hn.querySelector('span:last-child');if(hs&&hs.textContent!==ht)hs.textContent=ht;}
     if(tl){
       var have=[].map.call(tl.children,function(t){return t._im;});
       if(have.length!==n||!have.every(function(im,i){return im===q.imgs[i];})){
@@ -351,7 +366,11 @@
             +'<button type="button" class="x" data-dp-x="'+i+'" aria-label="이 그림 빼기: '+esc(im.file.name||'')+'" title="이 그림 빼기">'
             +'<span class="dot">'+icon('close')+'</span></button>';
           var img=t.querySelector('img');
-          img.addEventListener('error',function(){var ph=t.querySelector('.ph');if(ph)ph.innerHTML='<span class="np">'+icon('image')+'</span>';});
+          /* 미리보기를 못 그리는 칸(HEIC 등) — 그림 아이콘·형식·크기, 툴팁(2회차 판단 11) */
+          img.addEventListener('error',function(){
+            var ph=t.querySelector('.ph');if(ph)ph.innerHTML='<span class="np">'+icon('image')+(X?X.npHtml(im.file):'')+'</span>';
+            if(X)t.title=(im.file.name?im.file.name+' — ':'')+X.NOPREV;
+          });
           tl.appendChild(t);
         });
         tl.scrollLeft=tl.scrollWidth;
@@ -402,7 +421,7 @@
     q.msg=others.length?'그림이 아닌 파일 '+others.length+'개('+others.join(', ')+')는 빼 두었다 — 답에는 그림만 붙는다':'';
     q.failed='';q.stopped=false;
     var key=form.getAttribute('data-dkey');
-    if(key)live[key]=form;
+    if(key){live[key]=form;holder[key]=form;}
     form.setAttribute('data-dirty','1');   /* 시트 안 좌우 넘김을 멈춘다(그림을 잃는다) */
     paintPics(form,did);refresh(form);
   }
@@ -448,6 +467,34 @@
     if(!cd.getData('text/plain'))e.preventDefault();
   });
 
+  /* 판이 다시 그려졌다(rowpanel `fill` — 「이미 답했다」 뒤 행이 돌아옴·다른 행에 갔다 돌아옴, 시트, 이슈 화면 패널) — 같은 결정
+     열쇠의 그림 상태를 쥔 옛 폼이 문서에서 떨어졌고 그 상태가 올리기를 거쳤으면(올리는 중·실패·멈춤) 새로 보이는 폼으로 옮긴다:
+     그림·상태 묶음, 고른 보기·글, 만짐 표식. 막대·[그만]·실패 글이 그 블록에 다시 서고, 올리기의 끝(받아짐·실패·멈춤)도 새 폼에
+     칠한다(`sendPhotos` 가 `holder` 로 지금 폼을 찾는다). 올리기 전의 고른 그림만 있는 폼은 옮기지 않는다 — 판을 다시 열면 고른
+     보기와 함께 놓는다(판 2 규칙). 행 안 숨은 원본처럼 안 보이는 폼으로는 옮기지 않는다(다음에 보이는 폼이 서면 그때) */
+  function adopt(nf){
+    var key=nf.getAttribute('data-dkey'),of=key&&holder[key],ph=of&&PICS&&PICS.get(of);
+    if(!ph||of===nf||of.isConnected||!nf.getClientRects().length)return;
+    if(!Object.keys(ph).some(function(d){var q=ph[d];return q.sending||q.failed||q.stopped;}))return;
+    [].forEach.call(of.elements,function(x){
+      if(!x.name||x.type==='file'||x.type==='hidden')return;
+      var box=x.type==='radio'||x.type==='checkbox';
+      [].forEach.call(nf.elements,function(y){
+        if(y.name!==x.name)return;
+        if(box){if(y.value===x.value)y.checked=x.checked;}else y.value=x.value;
+      });
+    });
+    [].forEach.call(of.querySelectorAll('fieldset.dp-d[data-touched]'),function(f){
+      var b=blockEl(nf,f.getAttribute('data-did'));if(b)b.setAttribute('data-touched','1');
+    });
+    [].forEach.call(nf.querySelectorAll('input[type=checkbox][name$="_sq"]'),dim);
+    if(of.hasAttribute('data-dirty'))nf.setAttribute('data-dirty','1');
+    PICS.delete(of);PICS.set(nf,ph);holder[key]=nf;
+    if(!live[key]||!live[key].isConnected)live[key]=nf;
+    Object.keys(ph).forEach(function(d){paintPics(nf,d);});
+    refresh(nf);
+  }
+
   /* 그림 블록 보내기 — 블록마다 차례로. 보내기 바로 앞에 그 결정이 아직 열렸나 잰다(`handle_answer` 는 열린지 보지 않는다) */
   function sendPhotos(key,form,go){
     var X=window.esqDecSend,S=window.esqSwipe,toast=function(t){if(S)S.toast(t);};
@@ -460,25 +507,28 @@
     var list=posts(meta,st.L.en,tok?tok.value:'',iid,bk?bk.value:'now',WDB).filter(function(q){return q.img;});
     if(!list.length)return;
     var row=rootOf(go)||original(key),rp=!!(row&&row.matches('.rp-row')),word=form.getAttribute('data-word')||'',sent=[],lost=0;
+    /* 올리는 동안 판이 다시 그려지면 그림 상태가 새 폼으로 옮겨 간다(`adopt`) — 칠하기·남은 결정 읽기는 늘 지금 폼(fm)에 */
+    var ph0=PICS&&PICS.get(form);holder[key]=form;
+    function fm(){var f=holder[key];return f&&ph0&&PICS.get(f)===ph0?f:form;}
     function note(){if(sent.length&&window.esqRecent)window.esqRecent.add(iid,'answer',{dids:sent.slice()});}
     function after(){
       note();
-      var L2=look(form),rest=L2.meta.filter(function(m,i){return !gone[+m.did]&&!flying[+m.did]&&done(L2.blocks[i]);});
+      var L2=look(fm()),rest=L2.meta.filter(function(m,i){return !gone[+m.did]&&!flying[+m.did]&&done(L2.blocks[i]);});
       var Sh=window.esqSheet;
       if(!sent.length&&!rest.length){
         /* 보낸 것이 없다 — 다른 곳에서 이미 답했다(열림 확인). 받은 척하지 않는다: 판·시트를 두고(블록에 그 줄이 서 있다) 알리고
            목록만 다시 받는다 */
         if(lost)toast(X.GONE);
         if(rp)refetchTodo();else if(window._wfAnswered&&row)window._wfAnswered(row);
-        refresh(form);
+        refresh(fm());
         return;
       }
-      if(form.closest('.sheet')&&Sh&&Sh.isOpen&&Sh.isOpen())Sh.close('act');
+      if(fm().closest('.sheet')&&Sh&&Sh.isOpen&&Sh.isOpen())Sh.close('act');
       if(rest.length){   /* 남은 그림 없는 결정은 지금 길(유예)로 — 원래 단추를 누른다 */
         var o=row&&row.querySelector('[data-dp-go]');if(o)o.click();
         return;
       }
-      delete live[key];
+      delete live[key];delete holder[key];
       toast('#'+iid+' 그림과 함께 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
             +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」'+(lost?' · '+lost+'건은 이미 답해 보내지 않았다':''));
       if(rp&&!(S&&S.phone&&S.phone())&&window.esqRowPanel){   /* 판이 쥔 행이 사라지기 전에 다음 행으로(「이미 답했다」가 서지 않게) */
@@ -487,29 +537,29 @@
       }
       if(rp)refetchTodo();else if(window._wfAnswered&&row)window._wfAnswered(row);
     }
-    function halt(){note();refresh(form);}
+    function halt(){note();refresh(fm());}
     function next(i){
       if(i>=list.length){after();return;}
-      var job=list[i],did=String(job.dids[0]),q=pic(form,did);
+      var job=list[i],did=String(job.dids[0]),q=pic(fm(),did);
       var s=q.sending={h:null,loaded:0,total:q.imgs.reduce(function(t,im){return t+(im.file.size||0);},0)};
       q.failed='';q.stopped=false;q.msg='';flying[+did]=1;
-      paintPics(form,did);refresh(form);
+      paintPics(fm(),did);refresh(fm());
       X.check(WDB+'/issues/'+iid+'/talk/deccard',did,function(ok){
         if(q.sending!==s){if(!q.sending)delete flying[+did];halt();return;}   /* 재는 동안 [그만] — 그 뒤 다시 누른 보내기는 건드리지 않는다 */
         if(ok===false){
           delete flying[+did];gone[+did]=1;unpick(q);q.sending=null;q.msg=X.GONE;lost++;
-          paintPics(form,did);refresh(form);next(i+1);return;
+          paintPics(fm(),did);refresh(fm());next(i+1);return;
         }
         var pairs=[];new URLSearchParams(job.data).forEach(function(v,k){pairs.push([k,v]);});
         s.h=X.upload({url:job.action,pairs:pairs,files:q.imgs.map(function(im){return im.file;}),
-          onProgress:function(l,tot){if(q.sending!==s)return;s.loaded=l;s.total=tot;paintProg(form,did);},
+          onProgress:function(l,tot){if(q.sending!==s)return;s.loaded=l;s.total=tot;paintProg(fm(),did);},
           onOk:function(){
             if(q.sending!==s)return;
             delete flying[+did];gone[+did]=1;sent.push(+did);unpick(q);q.sending=null;
-            paintPics(form,did);refresh(form);next(i+1);
+            paintPics(fm(),did);refresh(fm());next(i+1);
           },
-          onFail:function(why){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.failed=why;paintPics(form,did);halt();},
-          onStop:function(){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.stopped=true;paintPics(form,did);halt();}});
+          onFail:function(why){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.failed=why;paintPics(fm(),did);halt();},
+          onStop:function(){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.stopped=true;paintPics(fm(),did);halt();}});
       });
     }
     next(0);
@@ -523,13 +573,15 @@
     if(stale(go)){if(window.esqSwipe)window.esqSwipe.toast('이미 답했다 — 다른 곳에서');return;}
     sendPhotos(key,form,go);
   },true);
-  /* 데스크톱 판의 Enter 주 동작(rowpanel.js `primary` — 판을 닫고 원래 단추를 누른다)도 그림 블록이면 판의 주 단추 누름으로 */
+  /* 데스크톱 판의 Enter 주 동작(rowpanel.js `primary` — 판을 닫고 원래 단추를 누른다)도 그림 블록이면 판의 주 단추 누름으로.
+     가로채는 것은 rowpanel 이 그 Enter 를 주 동작으로 받을 때뿐이다(`esqRowPanel.enterIsPrimary` — 화면이 스스로 연 판의 body
+     Enter·겹창이 떠 있을 때·판 밖 단추는 아니다, 이슈 #2403 판 3). 판 안 summary 는 접이 몫이라 더 거른다 */
   window.addEventListener('keydown',function(e){
     if(e.key!=='Enter'||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.defaultPrevented)return;
+    var R=window.esqRowPanel,t=e.target;
+    if(!R||!R.enterIsPrimary||!R.enterIsPrimary(t))return;
     var pn=document.querySelector('.rp-panel:not([hidden])');if(!pn)return;
-    var t=e.target,body=!t||t===document.body||t===document.documentElement;
-    if(!body&&t.closest&&(t.closest('input,textarea,select,[contenteditable]')||(pn.contains(t)&&t.closest('button,a,summary'))))return;
-    if(!body&&!pn.contains(t)&&!(t.closest&&t.closest('.rp-sel')))return;
+    if(t&&t.closest&&pn.contains(t)&&t.closest('summary'))return;
     var go=pn.querySelector('[data-dp-go]'),key=go&&go.getAttribute('data-dkey'),form=key&&formFor(key);
     if(!form||!hasPhotos(form))return;
     e.preventDefault();e.stopPropagation();

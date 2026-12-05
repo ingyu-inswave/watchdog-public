@@ -51,7 +51,8 @@ def test_merge_default_shows_recent_closed_only():
     assert "closed-019" in html and "closed-005" in html
     assert "closed-004" not in html and "closed-000" not in html
     assert "open-0" in html
-    assert "종결 5건 더" in html and 'href="/merge?all=1"' in html
+    # 이슈 #2413 판 1 — 「종결 N건 더」가 오늘 끝남 맨 아래 「오늘 N건 더 · 전부 보기(M건)」로
+    assert "오늘 5건 더 · 전부 보기(21건)" in html and 'href="/merge?all=1"' in html
 
 
 def test_merge_all_shows_everything():
@@ -62,9 +63,11 @@ def test_merge_all_shows_everything():
 
 
 def test_merge_no_link_when_nothing_hidden():
+    """잘린 것이 없으면 「…건 더」는 없다 — 전부 보기 길(취소·옛 행)은 늘 남는다(이슈 #2413 판 1)."""
     _seed_merges(3)
     html = merge_queue.render_page("T")
-    assert "all=1" not in html and "최근만 보기" not in html
+    assert "건 더 · " not in html and "최근만 보기" not in html
+    assert "전부 보기(4건)" in html
 
 
 def test_merge_route_passes_all_param():

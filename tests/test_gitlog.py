@@ -298,14 +298,14 @@ def test_merge_queue_merged_row_links_sha():
     row = {"id": 1, "state": "merged", "branch": "feat", "base": "develop", "repo": "edge",
            "issue_id": 7, "created": "2026-09-04T10:00:00+09:00", "green": "esq-test",
            "detail": "0123456789abcdef0123456789abcdef01234567 --no-ff 머지"}
-    html_ = merge_queue._req_card("tok", row)
+    html_ = merge_queue._req_detail("tok", row)
     assert 'href="/git/edge/0123456789abcdef0123456789abcdef01234567"' in html_
     row["detail"] = "타임아웃 — 사유"
-    assert "/git/edge/" not in merge_queue._req_card("tok", row)
+    assert "/git/edge/" not in merge_queue._req_detail("tok", row)
     # `SHA_RE.match` 는 `$` 가 끝 개행 앞에서도 매칭돼 sha 뒤 개행을 통과시킨다
     # — `fullmatch` 로 막는다(독립 리뷰 Minor).
     row["detail"] = "0123456789abcdef0123456789abcdef01234567\n"
-    assert "/git/edge/" not in merge_queue._req_card("tok", row)
+    assert "/git/edge/" not in merge_queue._req_detail("tok", row)
 
 
 def test_dr_none_raises_giterror_with_diff_report_in_message(repo, monkeypatch):
@@ -344,7 +344,7 @@ def test_dr_none_entry_links_still_render(monkeypatch):
            "green": "esq-test",
            "detail": "0123456789abcdef0123456789abcdef01234567 --no-ff 머지"}
     assert 'href="/git/edge/0123456789abcdef0123456789abcdef01234567"' \
-        in merge_queue._req_card("tok", row)
+        in merge_queue._req_detail("tok", row)
 
 
 def test_file_card_path_links_to_code_blob(repo):

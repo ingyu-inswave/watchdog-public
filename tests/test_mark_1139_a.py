@@ -125,19 +125,23 @@ def test_worker_alive_reads_proc_without_taking_the_lock(monkeypatch):
 # ── 마크 3: 상태 카드 한 장 ──────────────────────────────────────────────────
 
 def test_top_cards_fold_into_one_status_card_with_small_buttons(monkeypatch):
+    """옛 상단 상태 카드의 행은 이슈 #2413 판 1 부터 갈렸다 — 자동 행은 접힌 줄 「처리 방식」 안, push 행은 그 저장소
+    줄 몸통 안(`data-repo="<키>"`), 배포 행은 배포 저장소 줄 몸통 안. 단추는 그대로 작은 `btn ghost sm` 이다."""
+    from helpers import mq_item
     monkeypatch.setattr(merge_queue, "push_pending", lambda repo="edge": (3, ""))
     monkeypatch.setattr(merge_queue, "push_window", lambda now=None: (True, ""))
     monkeypatch.setattr(merge_queue, "running_push_session", lambda jid: "")
     html = merge_queue.render_page("T")
-    card = html[html.index('<div class="card mq-status">'):]
-    card = card[:card.index('<div class="card', 10)]
-    rows = re.findall(r'<div class="mq-srow"', card)
-    # 자동 처리 행 + 저장소마다 push 행 + 배포하는 저장소마다 배포 행(이슈 #2298)
-    assert len(rows) == 1 + len(merge_queue.push_repos()) + len(merge_queue._deploy_repos())
-    assert ">승인 대기로</button>" in card and card.count(" 지금 push</button>") == len(merge_queue.push_repos())
-    # 전폭 단추·긴 단추 글은 없다 — 긴 설명은 툴팁
-    assert "btn wide" not in card and "콘솔이 직접 민다 —" not in re.sub(r'(data-tip|title)="[^"]*"', "", card)
-    assert html.count("mq-status") == 1
+    fold = html[html.index('data-fold="auto"'):]
+    fold = fold[:fold.index("</details>")]
+    assert fold.count('<div class="mq-srow"') == 1 and ">승인 대기로</button>" in fold and "btn ghost sm" in fold
+    for key in merge_queue.push_repos():
+        lane = mq_item(html, f"lane-{key}")
+        assert f'<div class="mq-srow" data-repo="{key}">' in lane and lane.count(" 지금 push</button>") == 1
+        assert "btn wide" not in lane and "콘솔이 직접 민다 —" not in re.sub(r'(data-tip|title)="[^"]*"', "", lane)
+    for key in merge_queue._deploy_repos():
+        assert f'data-repo="{key}" data-role="deploy"' in mq_item(html, f"lane-{key}")
+    assert html.count(" 지금 push</button>") == len(merge_queue.push_repos())
 
 
 # ── 마크 4: 링크 한 줄 ──────────────────────────────────────────────────────

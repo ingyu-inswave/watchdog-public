@@ -82,6 +82,44 @@
   /* 그림 파일인가 — 형식 표가 HEIC 를 비워 두는 브라우저가 있어 이름도 본다 */
   function isImage(f){ return /^image\//.test(f.type || '') || /\.(heic|heif)$/i.test(f.name || ''); }
 
+  /* ── 상한·형식(이슈 #2403 판 3, 판단 23 = 2회차 판단 11·12) ── 대화 카드와 공유 판 사진 줄이 같이 쓴다 */
+  /* 상한 값 — 서버가 조각·판에 싣는다(`issue_file.MAX_UPLOAD_FILES`·`MAX_UPLOAD_BYTES` → `data-max-n`·`data-max-bytes`).
+     싣지 않았으면 0(재지 않는다) — 스크립트에 수를 따로 적지 않는다 */
+  function limitsOf(el){
+    var g = function(n){ var v = el && el.getAttribute ? +el.getAttribute(n) : 0; return v > 0 ? v : 0; };
+    return {n: g('data-max-n'), bytes: g('data-max-bytes')};
+  }
+  function sum(files){ return (files || []).reduce(function(t, f){ return t + ((f && f.size) || 0); }, 0); }
+  /* 넘었나 — 넘었으면 막는 줄 글(그 결정의 보내기가 잠긴다), 아니면 '' */
+  function overText(files, lim){
+    files = files || []; lim = lim || {};
+    if (lim.n && files.length > lim.n) return '한 번에 ' + lim.n + '장까지 보낸다 — ' + (files.length - lim.n) + '장을 빼야 답이 나간다';
+    if (lim.bytes && sum(files) > lim.bytes) return '그림 합계가 ' + Math.round(lim.bytes / 1048576) + 'MB 를 넘는다 — 몇 장을 빼야 답이 나간다';
+    return '';
+  }
+  /* 「n / <상한>장」 — 상한을 모르면 「n장」 */
+  function countText(n, lim){ return n + (lim && lim.n ? ' / ' + lim.n : '') + '장'; }
+  /* HEIC·HEIF 인가 — 이름이나 형식 표로(형식 표가 빈 브라우저가 있다) */
+  function isHeic(f){ return /^image\/hei[cf](-sequence)?$/i.test((f && f.type) || '') || /\.(heic|heif)$/i.test((f && f.name) || ''); }
+  /* 칸에 적을 형식 — 이름 꼬리, 없으면 형식 표 뒤쪽(「image/heic」 → HEIC), 그래도 없으면 「그림」. 영숫자만 남겨 그대로 HTML 에 싣는다 */
+  function fmtOf(f){
+    var m = /\.([A-Za-z0-9]{1,8})$/.exec((f && f.name) || '');
+    if (m) return m[1].toUpperCase();
+    var t = /^image\/([A-Za-z0-9]{1,8})/.exec((f && f.type) || '');
+    return t ? t[1].toUpperCase() : '그림';
+  }
+  var NOPREV = '미리보기를 못 하는 형식이다 — 보내면 관제소가 JPEG 로 바꾼다';
+  /* 그림 묶음 알림 줄 — HEIC·HEIF 가 있으면 「HEIC n장은 미리보기 없이 보낸다 — 관제소가 JPEG 로 바꾼다」, 없으면 '' */
+  function heicNote(files){
+    var h = (files || []).filter(isHeic);
+    if (!h.length) return '';
+    var lab = h.every(function(f){ return fmtOf(f) === 'HEIF'; }) ? 'HEIF' : 'HEIC';
+    return lab + ' ' + h.length + '장은 미리보기 없이 보낸다 — 관제소가 JPEG 로 바꾼다';
+  }
+  /* 미리보기를 못 그린 칸 속(아이콘은 부르는 쪽이 앞에 붙인다) — 형식 굵게 · 크기 */
+  function npHtml(f){ return '<b>' + fmtOf(f) + '</b><span>' + mb((f && f.size) || 0) + '</span>'; }
+
   window.esqDecSend = {landed: landed, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage,
-                       mb: mb, STOP: STOP, GONE: GONE, CUT: CUT};
+                       mb: mb, STOP: STOP, GONE: GONE, CUT: CUT, limitsOf: limitsOf, overText: overText, countText: countText,
+                       isHeic: isHeic, fmtOf: fmtOf, heicNote: heicNote, npHtml: npHtml, NOPREV: NOPREV};
 })();

@@ -1,0 +1,347 @@
+"""머지 큐 행·줄 자료(이슈 #2413 판 1) — 순수 dict 로 꼬리 글·시각·나눔을 잰다.
+
+그물의 축: ① 도는 중·자동 차례·승인 대기·실패 행의 꼬리와 오른쪽 시각 ② 정지한 줄·머지 뒤 작업 줄의 차례는 「시각 모름」
+③ 손댈 것 / 도는 중·차례 나눔 ④ 해소된 실패는 해소한 오늘 머지 행에 묶이고, 전부 보기에서는 제 행 ⑤ 줄 행(작업 3).
+글자는 시안 `work/core.js` 의 말이 정본이다(`queueRow`·`runRow`·`failRow`·`mergedTail`·`laneBusy`).
+"""
+import datetime as dt
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pytest  # noqa: E402
+
+import merge_rows  # noqa: E402
+import merge_worker  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 4, 15, 0, 0)
+
+
+def _mr(rid, state, branch="b", repo="edge", issue=7, updated="2026-12-04T14:00:00", detail="", created=None,
+        bump=0, base="develop"):
+    return {"id": rid, "issue_id": issue, "repo": repo, "branch": branch, "base": base, "state": state,
+            "detail": detail, "green": "초록", "created": created or updated, "updated": updated, "bump": bump}
+
+
+def _run_band(**over):
+    b = {"state": "running", "idx": 2, "total": 7, "current": {"name": "pytest"}, "no_stage_data": False,
+         "remote_batch": False, "elapsed_sec": 273, "normal": {"sec": 389.0, "seed": False}, "late_sec": None,
+         "expect_end_hm": "15:01", "stages": []}
+    b.update(over)
+    return b
+
+
+def _q_band(start="15:06", end="15:18", **over):
+    b = {"state": "approved", "expect_start_hm": start, "expect_end_hm": end, "start_unknown": False,
+         "normal": {"sec": 389.0, "seed": False}, "stages": []}
+    b.update(over)
+    return b
+
+
+def _facts(**over):
+    f = {"now": NOW, "rows": [], "halts": {}, "halt_meta": {}, "repairs": {}, "bands": {}, "normals": {},
+         "briefs": {}, "titles": {}, "alive": {"edge": True, "claude": True, "watchdog": True}, "owned": set(),
+         "deploying": False, "pending": {}, "marks": {}, "auto": True}
+    f.update(over)
+    f["rows"] = sorted(f["rows"], key=lambda r: -r["id"])
+    return f
+
+
+def _by_id(items, rid):
+    return next(x for x in items if x["id"] == rid)
+
+
+def _live(f, rid):
+    out = merge_rows.live_items(f)
+    return _by_id(out["needs"] + out["live"], rid)
+
+
+# ── 도는 중 ─────────────────────────────────────────────────────────────────
+
+def test_run_item_tail_and_time():
+    rows = [_mr(1, "running")]
+    it = _live(_facts(rows=rows, bands={1: _run_band()}, titles={7: "제목"}), 1)
+    assert it["tail"] == "pytest 2/7 · 4분 33초째 / 보통 6분 29초"
+    assert it["time"] == "15:01쯤 머지"
+    assert (it["kind"], it["word"], it["title"], it["two"]) == ("run", "도는 중", "#7 제목", True)
+    assert it["band"]["idx"] == 2 and it["repo"] == "edge" and it["repo_label"] == "EdgeSquare"
+    it = _live(_facts(rows=rows, bands={1: _run_band(late_sec=60)}), 1)
+    assert it["tail"].endswith(" · 보통보다 1분 늦음") and it["time"] == "늦음"
+    it = _live(_facts(rows=rows, bands={1: _run_band(normal={"sec": None, "seed": False}, expect_end_hm=None)}), 1)
+    assert it["tail"] == "pytest 2/7 · 4분 33초째 / 보통 기록 없음" and it["time"] == "시각 모름"
+    it = _live(_facts(rows=rows, bands={1: _run_band(no_stage_data=True, remote_batch=True, elapsed_sec=365,
+                                                     normal={"sec": 768.5, "seed": False})}), 1)
+    assert it["tail"] == "원격 게이트(단계 모름) · 6분 5초째 / 보통 12분 48초"
+    it = _live(_facts(rows=rows, bands={1: _run_band(no_stage_data=True)}), 1)
+    assert it["tail"].startswith("단계 자료 없음 · ")
+
+
+# ── 자동 차례 ───────────────────────────────────────────────────────────────
+
+def test_queue_item_tail_and_time():
+    it = _live(_facts(rows=[_mr(1, "approved")], bands={1: _q_band()}), 1)
+    assert (it["tail"], it["time"], it["kind"], it["word"]) == ("다음 차례 · 15:06 시작", "15:18쯤 머지", "queue",
+                                                                "자동 차례")
+    assert it["band"] is None and it["two"] is True
+    rows = [_mr(1, "approved"), _mr(2, "approved"), _mr(3, "approved")]
+    it = _live(_facts(rows=rows, bands={3: _q_band("15:30", "15:42")}), 3)
+    assert it["tail"] == "3째 · 15:30 시작"
+    it = _live(_facts(rows=[_mr(1, "approved")],
+                      bands={1: _q_band(None, None, start_unknown=True)}), 1)
+    assert (it["tail"], it["time"]) == ("다음 차례 · 시작 시각 모름", "시각 모름")
+    it = _live(_facts(rows=[_mr(1, "approved", detail="보류(1/3): 충돌 예측")], bands={1: _q_band()}), 1)
+    assert it["tail"] == "다음 차례 · 보류 — 보류(1/3): 충돌 예측 · 15:06 시작"
+    it = _live(_facts(rows=[_mr(1, "approved")], bands={1: _q_band()}, alive={"edge": False}), 1)
+    assert it["tail"] == "다음 차례 · 워커가 안 떠 있음 — 5분 안에 타이머가 집는다 · 15:06 시작"
+
+
+def test_queue_item_in_halted_lane():
+    """정지한 줄의 차례 — 수리가 있으면 「정지 풀리면 n째」와 띠의 시각, 없으면 「시각 모름」(Review Focus 3)."""
+    halt = {"halts": {"edge": "게이트 red"}, "halt_meta": {"edge": {"issue": 9, "row": 50, "branch": "x", "reds": 1}}}
+    q = [_mr(52, "approved", issue=3), _mr(53, "approved", issue=4)]
+    repair = _mr(51, "running", issue=9)
+    bands = {51: _run_band(), 52: _q_band(), 53: _q_band()}
+    f = _facts(rows=q + [repair], bands=bands, titles={9: "수리감"}, **halt)
+    it = _live(f, 53)
+    assert it["tail"] == "정지 풀리면 2째 · 15:06 시작" and it["time"] == "15:18쯤 머지"
+    assert _live(f, 51)["title"].endswith(" (수리)")
+    f = _facts(rows=q, bands=bands, **halt)
+    it = _live(f, 53)
+    assert (it["tail"], it["time"]) == ("정지 — 풀려야 2째 · 시작 시각 모름", "시각 모름")
+
+
+def test_queue_item_after_merge_work():
+    """머지 뒤 작업(배포가 도는 중 · 명시 워커가 줄을 쥠, 도는 행 0) 동안의 차례는 「시각 모름」."""
+    assert merge_worker.deploy_spec(merge_rows.config.MERGE_REPOS["claude"])
+    rows = [_mr(1, "approved", repo="claude"), _mr(2, "approved", repo="claude")]
+    bands = {1: _q_band(), 2: _q_band()}
+    it = _live(_facts(rows=rows, bands=bands, deploying=True), 2)
+    assert (it["tail"], it["time"]) == ("2째 · 머지 뒤 작업이 끝나면 · 시작 시각 모름", "시각 모름")
+    rows = [_mr(1, "approved"), _mr(2, "approved")]
+    it = _live(_facts(rows=rows, bands=bands, owned={"edge"}), 2)
+    assert (it["tail"], it["time"]) == ("2째 · 머지 뒤 작업이 끝나면 · 시작 시각 모름", "시각 모름")
+    # 배포 저장소가 아니면 배포가 돌아도, 줄에 도는 행이 있으면 워커가 쥐어도 보통 차례다
+    assert _live(_facts(rows=rows, bands=bands, deploying=True), 2)["tail"] == "2째 · 15:06 시작"
+    run = _mr(3, "running")
+    it = _live(_facts(rows=rows + [run], bands={**bands, 3: _run_band()}, owned={"edge"}), 2)
+    assert it["tail"] == "2째 · 15:06 시작"
+    assert _live(_facts(rows=rows, bands=bands, owned=None), 2)["tail"] == "2째 · 15:06 시작"
+
+
+# ── 나눔 ────────────────────────────────────────────────────────────────────
+
+def test_needs_and_live_split():
+    rows = [_mr(1, "waiting", updated="2026-12-04T14:10:00"),
+            _mr(2, "failed", branch="f2", updated="2026-12-04T14:20:00"),
+            _mr(3, "failed", branch="f3", updated="2026-12-04T14:30:00"),
+            _mr(4, "failed", branch="f4"), _mr(5, "failed", branch="f5"),
+            _mr(6, "failed", branch="m"), _mr(9, "merged", branch="m"),
+            _mr(7, "running"), _mr(8, "approved", repo="claude"), _mr(10, "approved")]
+    repairs = {2: {"key": "failed"}, 3: {"key": "repair_idle", "mins": 2}, 4: {"key": "repairing", "mins": 1},
+               5: {"key": "reregistered", "later": 11}, 6: {"key": "superseded"}}
+    out = merge_rows.live_items(_facts(rows=rows, repairs=repairs, bands={7: _run_band()}))
+    assert [x["id"] for x in out["needs"]] == [3, 2, 1]
+    assert [x["id"] for x in out["live"]] == [7, 10, 8]
+    assert merge_rows.live_head(out["live"]) == "도는 중 1 · 차례 2 · 시각은 보통 시간으로 셈"
+
+
+def test_fail_item_tail():
+    row = _mr(1, "failed", detail="게이트 종료코드 1\n자세히", updated="2026-12-04T13:42:10")
+
+    def it(brief, repair=None):
+        f = _facts(rows=[row], briefs={1: brief}, repairs={1: repair or {"key": "failed"}})
+        return _by_id(merge_rows.live_items(f)["needs"], 1)
+    x = it({"stage": "jsTest", "kind": "빨강"})
+    assert (x["tail"], x["time"], x["kind"], x["word"]) == ("jsTest 단계 · 게이트 종료코드 1", "13:42", "fail", "실패")
+    assert it({"stage": "pytest", "kind": "시한 초과"})["tail"] == "pytest 단계 · 시한 초과(부하 의심)"
+    assert it({"stage": None, "kind": "빨강"})["tail"] == "게이트 종료코드 1"
+    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_idle", "mins": 10})["tail"].endswith(
+        " · 수리 세션이 답을 기다린다(쉰 지 10분)")
+    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_held"})["tail"].endswith(
+        " · 산 세션이 있어 수리 발사 보류")
+
+
+def test_wait_item():
+    f = _facts(rows=[_mr(1, "waiting", created="2026-12-04T13:05:00", updated="2026-12-04T13:06:00")])
+    x = _by_id(merge_rows.live_items(f)["needs"], 1)
+    assert (x["tail"], x["time"], x["kind"], x["word"]) == ("승인해야 차례에 든다", "13:05", "wait", "승인 대기")
+
+
+# ── 오늘 끝남 ───────────────────────────────────────────────────────────────
+
+def test_resolver_map_first_merge_after_failure():
+    rows = [_mr(3, "failed", branch="x"), _mr(5, "merged", branch="x"), _mr(8, "merged", branch="x"),
+            _mr(4, "failed", branch="y", detail=merge_worker.BRANCH_ABSENT_HEAD + "y"),
+            _mr(6, "merged", branch="y", repo="claude", base="main")]
+    assert merge_rows.resolver_map(rows) == {3: 5, 4: 6}
+
+
+def _sup(*ids):
+    return {i: {"key": "superseded"} for i in ids}
+
+
+def test_done_folds_failures_under_todays_merge_only():
+    """해소된 실패는 해소한 머지가 오늘 행일 때만 그 행에 묶인다 — 아니면 숨고, 전부 보기에서 제 행(Review Focus 4)."""
+    rows = [_mr(10, "merged", branch="a", updated="2026-12-04T14:50:00"),
+            _mr(7, "failed", branch="a", updated="2026-12-04T13:00:00"),
+            _mr(8, "failed", branch="a", updated="2026-12-04T14:00:00"),
+            _mr(4, "merged", branch="c", updated="2026-12-03T10:00:00"),
+            _mr(3, "failed", branch="c", updated="2026-12-03T09:00:00")]
+    briefs = {7: {"stage": "pytest", "kind": "빨강"}, 8: {"stage": None, "kind": "빨강"}}
+    f = _facts(rows=rows, repairs=_sup(3, 7, 8), briefs=briefs)
+    out = merge_rows.done_items(f, {})
+    assert [x["id"] for x in out["items"]] == [10]
+    top = out["items"][0]
+    assert top["folded"] == [7, 8] and "실패 2번 뒤(pytest, 게이트)" in top["tail"] and top["two"] is True
+    out = merge_rows.done_items(f, {}, show_all=True)
+    assert [x["id"] for x in out["items"]] == [10, 8, 7, 4, 3]
+    assert all(x["folded"] == [] for x in out["items"])
+    for rid, by in ((7, 10), (8, 10), (3, 4)):
+        x = _by_id(out["items"], rid)
+        assert (x["word"], x["kind"], x["tail"]) == ("실패", "fail", f"해소됨 — 큐 {by} 머지")
+
+
+def test_done_merged_tail_and_head():
+    row = _mr(10, "merged", repo="claude", updated="2026-12-04T14:56:29")
+    prog = {10: {"picked_at": "2026-12-04T14:50:00", "finished_at": "2026-12-04T14:56:29", "gate_skipped": 0}}
+    x = merge_rows.done_items(_facts(rows=[row]), prog)["items"][0]
+    assert (x["tail"], x["time"], x["kind"], x["word"], x["two"]) == ("게이트 6분 29초", "14:56", "ok", "머지됨", False)
+    skip = {10: dict(prog[10], gate_skipped=1)}
+    assert merge_rows.done_items(_facts(rows=[row]), skip)["items"][0]["tail"] == "게이트 건너뜀"
+    marks = {"claude": {"mark": {"sha": "abc"}, "err": False, "pre": 1, "state": {10: "pre"}, "top": None}}
+    assert merge_rows.done_items(_facts(rows=[row], marks=marks), prog)["items"][0]["tail"] == "게이트 6분 29초 · 배포 전"
+    marks["claude"]["state"] = {10: "ok"}
+    assert "배포" not in merge_rows.done_items(_facts(rows=[row], marks=marks), prog)["items"][0]["tail"]
+    # 머리 — 오늘 머지·실패·취소, 실패가 모두 해소됐으면 괄호
+    rows = [_mr(10, "merged", branch="a"), _mr(11, "merged", branch="b5"), _mr(12, "merged", branch="b6"),
+            _mr(5, "failed", branch="b5"), _mr(6, "failed", branch="b6"), _mr(14, "canceled", branch="z")]
+    f = _facts(rows=rows, repairs=_sup(5, 6))
+    assert merge_rows.done_items(f, {})["head"] == "머지 3 · 실패 2(모두 다시 올려 머지) · 취소 1"
+    f = _facts(rows=rows + [_mr(15, "failed", branch="q")], repairs={**_sup(5, 6), 15: {"key": "failed"}})
+    assert merge_rows.done_items(f, {})["head"] == "머지 3 · 실패 3 · 취소 1"
+    assert merge_rows.done_items(_facts(rows=rows[:3]), {})["head"] == "머지 3"
+    many = [_mr(100 + i, "merged", branch=f"m{i}", updated=f"2026-12-04T{10 + i // 6:02d}:{i % 6 * 10:02d}:00")
+            for i in range(17)]
+    out = merge_rows.done_items(_facts(rows=many), {})
+    assert len(out["items"]) == 15 and out["more"] == 2
+    assert merge_rows.done_items(_facts(rows=many), {}, show_all=True)["more"] == 0
+
+
+def test_done_open_failures_and_canceled():
+    rows = [_mr(20, "failed", branch="r", updated="2026-12-03T09:00:00"),
+            _mr(21, "failed", branch="s", updated="2026-12-04T10:00:00"),
+            _mr(22, "canceled", branch="t", detail="사람이 취소\n더", updated="2026-12-04T11:00:00"),
+            _mr(23, "canceled", branch="u", updated="2026-12-04T11:30:00")]
+    repairs = {20: {"key": "repairing", "mins": 3, "bg": "abc", "issue": 7},
+               21: {"key": "reregistered", "later": 12}}
+    f = _facts(rows=rows, repairs=repairs)
+    out = merge_rows.done_items(f, {})
+    assert [x["id"] for x in out["items"]] == [21, 20]
+    assert _by_id(out["items"], 20)["tail"] == "수리 중 — 세션 3분째"
+    assert _by_id(out["items"], 21)["tail"] == "다시 등록 — 큐 12"
+    assert all(x["kind"] == "fail" for x in out["items"])
+    out = merge_rows.done_items(f, {}, show_all=True)
+    c = _by_id(out["items"], 22)
+    assert (c["kind"], c["word"], c["tail"]) == ("off", "취소", "사람이 취소")
+    assert _by_id(out["items"], 23)["tail"] == "취소"
+    assert _by_id(out["items"], 20)["time"] == "12-03 09:00", "오늘이 아닌 행은 날짜를 붙인다"
+
+
+# ── 줄 행(작업 3) ────────────────────────────────────────────────────────────
+
+def _lane(f, key):
+    return next(x for x in merge_rows.lane_rows(f) if x["key"] == key)
+
+
+_META = {"issue": 2351, "row": 2101, "branch": "i2351-x", "reds": 1}
+_REASON = "게이트 red — 큐 2101 i2351-x (테스트 3건 실패) 이 길어서 자르는 글"
+
+
+def test_lane_halt_variants():
+    """정지가 이기고(판단 34) 꼬리가 수리를 말한다. meta 없는 옛 정지는 「누가 세웠는지 모름」(Review Focus 3)."""
+    base = dict(halts={"edge": _REASON}, halt_meta={"edge": _META},
+                briefs={2101: {"stage": "jsTest", "kind": "빨강"}})
+    rep = _mr(2103, "running", issue=2351)
+    lane = _lane(_facts(rows=[rep], bands={2103: _run_band(elapsed_sec=365, expect_end_hm="15:06")}, **base), "edge")
+    assert lane["tail"][0] == "#2351 jsTest 실패로 정지 · 수리(큐 2103) pytest 2/7 6분 5초째 · 초록이면 15:06쯤 풀림"
+    assert (lane["kind"], lane["word"]) == ("halt", "정지")
+    assert lane["cells"]["now"] == ("halt", "정지 — #2351 jsTest 실패")
+    assert lane["cells"]["gate"] == "수리 #2351 6분 5초째" and lane["kick"] is None
+    lane = _lane(_facts(rows=[_mr(2103, "approved", issue=2351)], **base), "edge")
+    assert lane["tail"][0] == "#2351 jsTest 실패로 정지 · 수리(큐 2103) 차례 · 초록이면 풀림"
+    assert lane["q"] == 1
+    lane = _lane(_facts(**base), "edge")
+    assert lane["tail"][0] == "#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제"
+    timeout = dict(base, briefs={2101: {"stage": "pytest", "kind": "시한 초과"}})
+    lane = _lane(_facts(**timeout), "edge")
+    assert lane["tail"][0].startswith("#2351 시한 초과(부하 의심)로 정지 · ")
+    assert lane["cells"]["now"] == ("halt", "정지 — #2351 시한 초과")
+    red = dict(base, briefs={2101: {"stage": None, "kind": "빨강"}})
+    assert _lane(_facts(**red), "edge")["tail"][0].startswith("#2351 게이트 빨강으로 정지 · ")
+    old = dict(base, halt_meta={"edge": None})
+    lane = _lane(_facts(**old), "edge")
+    assert lane["tail"][0] == "누가 세웠는지 모름 — " + _REASON[:60] and lane["kind"] == "halt"
+
+
+def test_lane_run_post_queue_ok():
+    normals = {"edge": {"sec": 389.0, "seed": False}, "claude": {"sec": 346.2, "seed": True}}
+    run = _mr(2103, "running", issue=2346)
+    lane = _lane(_facts(rows=[run], bands={2103: _run_band()}, normals=normals), "edge")
+    assert lane["tail"][0] == "#2346(큐 2103) pytest 2/7 · 4분 33초째 / 보통 6분 29초 · 15:01쯤 머지"
+    assert (lane["kind"], lane["word"]) == ("run", "도는 중")
+    assert lane["cells"]["now"] == ("run", "#2346 pytest") and lane["cells"]["gate"] == "#2346 4분 33초째"
+    assert lane["cells"]["batch"] == "—"
+    # 머지 뒤 작업 — 배포가 도는 중(배포 저장소) · 명시 워커가 줄을 쥠
+    lane = _lane(_facts(deploying=True, normals=normals), "claude")
+    assert (lane["kind"], lane["word"]) == ("post", "머지 뒤 작업")
+    assert lane["tail"][0] == "머지 뒤 작업 — 배포가 도는 중 · 끝나야 다음 차례 — 시각 모름"
+    assert lane["cells"]["now"] == ("post", "머지 뒤 작업")
+    assert _lane(_facts(deploying=True), "edge")["kind"] == "ok", "배포 저장소가 아니다"
+    lane = _lane(_facts(owned={"edge"}), "edge")
+    assert lane["tail"][0] == "머지 뒤 작업 — 워커가 줄을 쥐고 있다 · 끝나야 다음 차례 — 시각 모름"
+    assert _lane(_facts(owned=None), "edge")["kind"] == "ok", "못 읽은 워커는 머지 뒤 작업이 아니다"
+    assert _lane(_facts(rows=[run], bands={2103: _run_band()}, owned={"edge"}), "edge")["kind"] == "run"
+    # 차례 기다림
+    a = 40
+    rows = [_mr(a, "approved")]
+    lane = _lane(_facts(rows=rows, alive={"edge": False}), "edge")
+    assert (lane["kind"], lane["word"], lane["q"]) == ("queue", "차례 기다림", 1)
+    assert lane["tail"][0] == f"다음은 큐 {a} · 워커가 안 떠 있음 — 5분 안에 타이머가 집는다"
+    assert lane["kick"] == a and lane["cells"]["now"] == ("queue", "워커 기다림")
+    lane = _lane(_facts(rows=rows, alive={"edge": True}), "edge")
+    assert lane["tail"][0] == f"다음은 큐 {a} · 워커가 도는 중 — 곧 집는다"
+    assert lane["kick"] is None and lane["cells"]["now"] == ("queue", "곧 집는다")
+    # 쉼
+    lane = _lane(_facts(normals=normals), "edge")
+    assert (lane["kind"], lane["word"], lane["q"]) == ("ok", "쉼", 0)
+    assert lane["tail"][0] == "게이트 보통 6분 29초" and lane["cells"]["gate"] == "보통 6분 29초"
+    assert lane["cells"]["now"] == ("ok", "쉼")
+    assert _lane(_facts(normals=normals), "claude")["tail"][0] == "게이트 보통 5분 46초(로그 추정)"
+    assert _lane(_facts(), "edge")["tail"][0] == "게이트 보통 기록 없음"
+    assert [x["key"] for x in merge_rows.lane_rows(_facts())] == list(merge_rows.config.MERGE_REPOS)
+    assert _lane(_facts(), "edge")["label"] == "EdgeSquare"
+
+
+def test_lane_out_part(monkeypatch):
+    lane = _lane(_facts(pending={"edge": (3, "")}), "edge")
+    assert lane["tail"][-1] == "push 대기 3" and lane["cells"]["out"] == "push 대기 3"
+    assert _lane(_facts(pending={"edge": (None, "")}), "edge")["tail"][-1] == "push 대기 세는 중"
+    assert _lane(_facts(pending={"edge": (None, "fetch 실패")}), "edge")["tail"][-1] == "push 대기 확인 못 함"
+    monkeypatch.setitem(merge_rows.config.MERGE_REPOS, "watchdog", {
+        "label": "관제소", "path": "/nonexistent/fake-wd", "base": "main", "gate": ["bin/claude-test"],
+        "push": {"how": "direct", "window": False, "after_merge": True},
+        "deploy": {"cmd": ["bin/deploy-console"], "cwd": "", "timeout": 300}})
+    rows = [_mr(20, "merged", repo="watchdog", branch="w20", updated="2026-12-04T14:45:00"),
+            _mr(21, "merged", repo="watchdog", branch="w21", updated="2026-12-04T14:57:00")]
+    marks = {"watchdog": {"mark": {"sha": "abc"}, "err": False, "pre": 2, "state": {20: "pre", 21: "pre"},
+                          "top": None}}
+    pending = {"watchdog": (0, "")}
+    lane = _lane(_facts(rows=rows, marks=marks, pending=pending), "watchdog")
+    assert lane["tail"][-1] == "push 대기 0 · 배포 전 1건", "10분 넘은 것만 꼬리에(판단 36)"
+    assert lane["cells"]["out"] == "push 대기 0 · 배포 전 2건"
+    marks["watchdog"].update(pre=0, state={20: "ok", 21: "ok"})
+    lane = _lane(_facts(rows=rows, marks=marks, pending=pending), "watchdog")
+    assert lane["cells"]["out"] == "push 대기 0 · 배포 최신" and lane["tail"][-1] == "push 대기 0"
+    marks["watchdog"].update(mark=None, state={}, pre=0)
+    assert _lane(_facts(rows=rows, marks=marks, pending=pending), "watchdog")["cells"]["out"].endswith(
+        "배포 기록 없음")

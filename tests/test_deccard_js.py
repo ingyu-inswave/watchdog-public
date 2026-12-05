@@ -216,3 +216,157 @@ def test_card_script_guards_sends():
     assert "refetch(" not in leave and "accepted(" not in leave and "stale = true" in leave
     adopt = js[js.index("function adopt(html){"):js.index("function firstOpen(")]
     assert "slotEl.innerHTML" not in adopt and "'.dc-head', '.dc-cards'" in adopt   # 답 칸(파일 입력)은 갈지 않는다
+
+
+# ── 판 3(판단 13·17 꼬리·18·34) ─────────────────────────────────────────────
+
+def _bulk(items):
+    return _call(f"C.bulkOf({json.dumps(items)})")
+
+
+def _it(m, entries, **kw):
+    out = {"m": m, "entries": entries, "open": True, "parked": False, "draft": False, "busy": False}
+    out.update(kw)
+    return out
+
+
+_OPT2 = {"did": "14", "kind": "opt", "prop": "1", "sq": "", "nq": 1, "def": {"opt": "1"}}
+_SQP = {"did": "15", "kind": "opt", "prop": "3", "sq": "3", "nq": 1, "def": {"sq": "3"}}
+
+
+def test_bulk_counts_untouched_proposals_only():
+    """「제안대로 n건」(판단 13) — 제안 그대로·글 그림 없음만 든다. 보기를 바꾼 것·글이나 그림을 쓴 것은 「손댄」 수로."""
+    got = _bulk([_it(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]]), _it(_OPT, [["d12_opt", "2"]]),
+                 _it(_OPT2, [["d14_opt", "1"]]), _it(_SQP, [["d15_sq", "3"]])])
+    assert got == {"dids": ["11", "12", "14", "15"], "skipped": 0}
+    got = _bulk([_it(_BUN, [["d11_b0", "1"], ["d11_b1", "1"]]),          # 묶음 물음 하나를 바꿨다
+                 _it(_OPT, [["d12_opt", "1"]]),                           # 보기를 바꿨다
+                 _it(_OPT2, [["d14_opt", "1"]], draft=True),              # 글·그림을 썼다
+                 _it(_SQP, [["d15_sq", "3"]])])
+    assert got == {"dids": ["15"], "skipped": 3}
+    # 바꿨다가 제안으로 되돌렸으면 제안 그대로다 — 덮어쓸 사람 답이 없다
+    assert _bulk([_it(_OPT, [["d12_opt", "2"]])]) == {"dids": ["12"], "skipped": 0}
+    # 다 고르지 않은 묶음(물음 하나를 비웠다)은 손댄 것
+    assert _bulk([_it(_BUN, [["d11_b0", "0"]])]) == {"dids": [], "skipped": 1}
+
+
+def test_bulk_leaves_out_parked_busy_answered_and_no_proposal_without_counting_them_touched():
+    got = _bulk([_it(_OPT, [["d12_opt", "2"]], parked=True),               # 밀어 둠
+                 _it(_OPT2, [["d14_opt", "1"]], busy=True),                # 유예·보내는 중
+                 _it(_SQP, [["d15_sq", "3"]], open=False),                 # 답함
+                 _it(_FREE, [], draft=True),                               # 제안 없음
+                 _it(dict(_OPT, did="16", prop="", def_={}), [])])
+    assert got == {"dids": [], "skipped": 0}
+
+
+def test_word_of_matches_server_session_word():
+    import decision_panel as dp
+    for live in (False, True):
+        for wait in (False, True):
+            assert _call(f"C.wordOf({json.dumps(live)}, {json.dumps(wait)})") == dp.session_word(live, wait)
+
+
+def test_card_script_pan3_pieces():
+    """스위치는 화면을 떠나지 않는다(302 를 따라가지 않는 fetch), 스위치는 보내는 중 잠금에서 빠진다, 「제안대로 n건」은 같은 되돌리기
+    엔진과 떠날 때 beacon, 다 답함 줄은 「다음 결정 #번호」(`data-next`, 주소 접두 WDB)."""
+    js = ui.DECCARD_JS
+    assert "redirect: 'manual'" in js and "opaqueredirect" in js
+    assert ".dc-foot button:not(.wait-sw)" in js
+    leave = js[js.index("function leave(){"):js.index("function refresh(){")]
+    assert "bulkG" in leave and "beacon(bg.job)" in leave
+    assert "다음 결정 #' + nx" in js and "WDB + '/issues/' + nx + '/talk#dec'" in js
+    assert "lastNext = card.getAttribute('data-next')" in js
+    assert "' · 손댄 ' + gg.skipped + '건은 빠짐'" in js and "' — 손댄 ' + B.skipped + '건은 빠짐'" in js
+
+
+# ── 판 3 그림 손맛 ④(판단 22·23·32·40, 2회차 판단 10~13) ─────────────────────
+
+def _send(expr):
+    """web/decsend.js(보내기 공용 — 대화 카드·공유 판이 같이 쓴다)의 순수 함수를 node 위에서."""
+    src = _HARNESS + str(ui.DECSEND_JS) + "\nvar S = window.esqDecSend;\n"
+    return _node(src + "console.log(JSON.stringify(" + expr + "));")
+
+
+_LIM = {"n": 20, "bytes": 300 * 1048576}
+
+
+def _files(n, size=1048576, name="a.png", typ="image/png"):
+    return json.dumps([{"name": name, "type": typ, "size": size} for _ in range(n)])
+
+
+def test_limits_come_from_the_element_and_zero_means_unmeasured():
+    got = _send("S.limitsOf({getAttribute: function(n){ return {'data-max-n': '20', 'data-max-bytes': '314572800'}[n] || null; }})")
+    assert got == _LIM
+    assert _send("S.limitsOf(null)") == {"n": 0, "bytes": 0}
+    assert _send(f"S.overText({_files(99)}, S.limitsOf(null))") == ""          # 상한을 모르면 재지 않는다
+
+
+def test_over_text_counts_files_then_total_bytes():
+    """막는 줄(2회차 판단 12) — 21장이면 장 수, 20장 안인데 합계가 넘으면 크기. 딱 상한이면 넘지 않았다."""
+    lim = json.dumps(_LIM)
+    assert _send(f"S.overText({_files(20)}, {lim})") == ""
+    assert _send(f"S.overText({_files(21)}, {lim})") == "한 번에 20장까지 보낸다 — 1장을 빼야 답이 나간다"
+    assert _send(f"S.overText({_files(25)}, {lim})") == "한 번에 20장까지 보낸다 — 5장을 빼야 답이 나간다"
+    assert _send(f"S.overText({_files(2, 150 * 1048576)}, {lim})") == ""
+    assert _send(f"S.overText({_files(3, 101 * 1048576)}, {lim})") == "그림 합계가 300MB 를 넘는다 — 몇 장을 빼야 답이 나간다"
+    assert _send(f"S.countText(3, {lim})") == "3 / 20장" and _send("S.countText(3, {n: 0})") == "3장"
+
+
+def test_heic_detection_by_name_or_type_and_note_counts_only_heic():
+    """HEIC 칸·알림 줄(2회차 판단 11) — 이름 꼬리나 형식 표로 가린다(형식 표가 빈 브라우저). 알림 줄은 HEIC·HEIF 만 센다."""
+    fl = json.dumps([{"name": "IMG_1.HEIC", "type": "", "size": 2411724}, {"name": "x", "type": "image/heif", "size": 1},
+                     {"name": "a.png", "type": "image/png", "size": 1}, {"name": "b.jpg", "type": "image/jpeg", "size": 1}])
+    assert _send(f"{fl}.map(S.isHeic)") == [True, True, False, False]
+    assert _send(f"S.heicNote({fl})") == "HEIC 2장은 미리보기 없이 보낸다 — 관제소가 JPEG 로 바꾼다"
+    assert _send("S.heicNote([{name: 'a.heif', type: '', size: 1}])") == "HEIF 1장은 미리보기 없이 보낸다 — 관제소가 JPEG 로 바꾼다"
+    assert _send("S.heicNote([{name: 'a.png', type: 'image/png', size: 1}])") == ""
+    assert _send(f"{fl}.map(S.fmtOf)") == ["HEIC", "HEIF", "PNG", "JPG"]
+    assert _send("S.fmtOf({name: '', type: ''})") == "그림"
+    assert _send("S.npHtml({name: 'IMG_1.HEIC', type: '', size: 2411724})") == "<b>HEIC</b><span>2.3MB</span>"
+    assert _send("S.NOPREV") == "미리보기를 못 하는 형식이다 — 보내면 관제소가 JPEG 로 바꾼다"
+    assert _send("S.isImage({name: 'x.heic', type: ''})") is True
+
+
+def _key(**kw):
+    o = {"ch": "1", "mod": False, "open": True, "typing": False, "dialog": False, "locked": False}
+    o.update(kw)
+    return _call(f"C.keyOf({json.dumps(o)})")
+
+
+def test_card_number_keys_follow_the_info_face_meaning_and_guards():
+    """카드 숫자 키(판단 40, 2회차 판단 13) — 1~9 그 보기, d 제안대로(keys.js `answerRow` 와 같은 뜻). 글 칸에 쓰는 중·겹창·접힌
+    카드·Ctrl 류는 카드 키가 아니고(셸로 흘린다), 유예·올리는 중이면 받되 아무것도 안 한다('lock')."""
+    assert _key(ch="1") == "1" and _key(ch="9") == "9" and _key(ch="d") == "prop"
+    for c in ("0", "u", "x", "", "Enter"):
+        assert _key(ch=c) == "", c
+    assert _key(typing=True) == "" and _key(dialog=True) == "" and _key(open=False) == "" and _key(mod=True) == ""
+    assert _key(locked=True) == "lock" and _key(ch="d", locked=True) == "lock"
+    assert _key(locked=True, typing=True) == ""
+
+
+def test_card_script_pan3_taskd_pieces():
+    """상한은 조각 값(`limitsOf(card)`)으로 재고 넘으면 보내기를 잠근다, 숫자 키·끌어 놓기는 잡기 단계(작성 줄 놓기·셸 키보다 먼저),
+    단축키를 끈 화면(`_keyActs` 없음)에서는 숫자 키를 받지 않는다, 그림 보존은 대화 작성 줄과 같은 IndexedDB 칸에 이 카드 열쇠로."""
+    js = ui.DECCARD_JS
+    assert "X.limitsOf(card)" in js and "go.disabled = lock || k.L.off || !!ov;" in js
+    assert "if (over(d)) { toLimit(); return; }" in js
+    keys = js[js.index("/* 카드 숫자 키(판단 40"):js.index("/* 끌어 놓기(판단 22")]
+    assert "if (!window._keyActs" in keys and "dialog[open]" in keys and keys.rstrip().endswith("}, true);")
+    drop = js[js.index("/* 끌어 놓기(판단 22"):]
+    assert "document.addEventListener('drop'" in drop and "'Files'" in drop and "dc-drop" in drop
+    assert "indexedDB.open('watchdog-talk', 1)" in js and "os.put(out, KEY)" in js and "os['delete'](KEY)" in js
+    fin = js[js.index("function finish(did, gone){"):js.index("/* 탭 기억(판단 32)")]
+    assert "keepImgs();" in fin
+
+
+def test_number_key_drops_a_chosen_free_mode_before_sending():
+    """숫자 키는 그 번호 보기로 답한다 — 사람이 전에 「보기 대신」 갈래를 골라 뒀어도 보내기 전에 풀어야 opt 가 실린다
+    (판 3 머지 전 리뷰 Important: 풀지 않으면 `modeOf` 가 사람이 누른 갈래를 지켜 글·그림만 나간다)."""
+    src = (ROOT / "web" / "deccard.js").read_text(encoding="utf-8") if "ROOT" in globals() else \
+        (__import__("pathlib").Path(__file__).resolve().parents[1] / "web" / "deccard.js").read_text(encoding="utf-8")
+    i = src.index("if (act === 'lock') return;")
+    j = src.index("send();", i)
+    body = src[i:j]
+    assert "d.touched = true;" in body
+    assert "if (d.mode === 'free') d.mode = '';" in body
+    assert body.index("d.touched = true;") < body.index("if (d.mode === 'free') d.mode = '';")

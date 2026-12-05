@@ -243,6 +243,16 @@
     var code=e.code||'';
     return code.indexOf('Key')===0&&code.length===4?code.charAt(3).toLowerCase():'';
   }
+  /* 판이 열린 동안 포커스 자리 t 의 Enter 가 주 동작인가 — 아래 판 키의 Enter 갈래가 이것만 보고, web/decpanel.js 의 그림 판 Enter
+     가로채기도 이것을 묻는다(`esqRowPanel.enterIsPrimary`, 이슈 #2403 판 3 — 따로 재면 quiet·겹창일 때 그쪽만 주 동작을 했다) */
+  function enterIsPrimary(t){
+    if(!isOpen()||editable(t)||modal())return false;   /* 겹창(도움말·검색 창·시트)이 떠 있으면 그 창 몫이다 */
+    var body=!t||t===document.body||t===document.documentElement,inPanel=!!(t&&t.closest&&t.closest('.rp-panel'));
+    if(!inPanel&&t!==cur.row&&!body)return false;   /* 판 밖 단추·링크(토스트 「되돌리기」 등)의 Enter 는 그 단추 몫 */
+    if(inPanel&&t.closest(HIT))return false;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick) */
+    if(quiet&&body)return false;               /* 화면이 스스로 연 판 — 사람이 고르기 전 body Enter 는 주 동작이 아니다(리뷰 I3) */
+    return true;
+  }
   /* 판 키(결정 2308.1) — 판이 열린 동안 Enter 주 동작·j/k 다음·앞 행·Esc 닫기. 받는 것은 포커스가 판 안이거나, 고른 행이거나,
      아무 데도 없을(body) 때뿐이다 — 판 밖 단추·링크(토스트 「되돌리기」·「새로고침」)의 Enter 는 그 단추 몫이고, 겹창(도움말·검색
      창·시트)이 떠 있으면 Esc 까지 그 창 몫이다. 길게 눌러 오는 반복 키는 받지 않는다(주 동작 한 번) */
@@ -260,8 +270,7 @@
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}
       if(!live)return;
       if(e.key==='Enter'){
-        if(inPanel&&t.closest(HIT))return;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick) */
-        if(quiet&&body)return;               /* 화면이 스스로 연 판 — 사람이 고르기 전 body Enter 는 주 동작이 아니다(리뷰 I3) */
+        if(!enterIsPrimary(t))return;
         e.preventDefault();e.stopPropagation();if(Date.now()-lastRun>=GUARD_MS)primary();return;
       }
       if(e.shiftKey)return;
@@ -292,5 +301,5 @@
                                             full:'[data-rp-full]'});
 
   window.esqRowPanel={open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
-                      primary:primary,note:note,swiped:swiped};
+                      primary:primary,note:note,swiped:swiped,enterIsPrimary:enterIsPrimary};
 })();

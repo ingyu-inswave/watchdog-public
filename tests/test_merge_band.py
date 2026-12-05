@@ -386,13 +386,14 @@ def test_script_contract():
     assert "+'째'" in js and "'시간 '" in js and "'분 '" in js
 
 
-# ── 머지 큐 맨 위 요약 카드(이슈 #1217 마크 2) ───────────────────────────────
+# ── 머지 큐 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 — 옛 요약 카드 #1217 마크 2) ─────────
 
 def test_parse_keys_accepts_the_queue_slot():
     assert mb.parse_keys(["queue", "now", "queue", "queue:1"]) == [("queue", None), ("now", None)]
 
 
-def test_run_line_is_shared_by_the_now_row_and_the_queue_summary(conn):
+def test_run_line_is_shared_by_the_now_row(conn):
+    """「지금」 줄 몫만 — 머지 큐의 도는 행 꼬리는 `merge_rows.run_tail` 이 잰다(이슈 #2413 — 요약 카드 걷음)."""
     _history(conn, 5)
     iid = tracker.create(conn, "도는 이슈", size="M")
     rid, _ = _running(conn, iid, T0, done=[("pytest", 85)], cur="plugin-edgesquare")
@@ -403,14 +404,6 @@ def test_run_line_is_shared_by_the_now_row_and_the_queue_summary(conn):
     assert 'class="mp-track mpl-track"' in track
     row = mb.row_html(b)
     assert meta in row and track in row, "「지금」 줄은 _run_line 을 그대로 쓴다"
-    h = merge_queue.queue_summary_html(conn, now, token="TOK")
-    assert h.startswith('<div class="mp-slot" data-mpk="queue" data-mppoll="4"'), "도는 중이면 4초"
-    assert meta in h and track in h, "요약 카드도 같은 줄을 쓴다"
-    t = _text(h)
-    assert "progress_activity 지금 처리" in t and f"#{iid} 도는 이슈" in t
-    assert f'href="#mq{rid}"' in h and f'href="/merge/{rid}/gate"' in h
-    assert f'상한 <span class="num">{b["gate_budget_min"]}분</span>(<span class="num">{b["deadline_hm"]}</span>)' in h
-    assert "data-mplive" in h
 
 
 def test_fragment_redraws_the_queue_slot(conn):
@@ -419,19 +412,30 @@ def test_fragment_redraws_the_queue_slot(conn):
     h = mb.render_fragment(["queue", "now"], "TOK", now=T0)
     keys = re.findall(r'class="mp-slot[^"]*" data-mpk="([^"]+)" data-mppoll="(\d+)"', h)
     assert keys == [("queue", "30"), ("now", "4")]
-    assert '<div class="card mq-sum">' in h and "지금 처리 없음 — 다음은" in h
+    assert 'data-sec="lanes"' in h and 'data-sec="live"' in h
 
 
 def test_queue_slot_failure_is_a_gray_band(conn, monkeypatch):
-    monkeypatch.setattr(merge_queue, "queue_summary_html",
+    monkeypatch.setattr(merge_queue, "live_slot_html",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("깨짐")))
     h = mb.queue_slot(conn, now=T0)
     assert 'data-mpk="queue" data-mppoll="4"' in h and "머지 진행을 못 읽었다" in h
 
 
-def test_queue_fragment_carries_the_page_token_to_the_kick(conn, monkeypatch):
+def test_queue_fragment_has_no_forms(conn, monkeypatch):
+    """조각에는 폼이 없다 — 「지금 처리」와 토큰은 화면이 그린 행 몸통 안에만 선다(이슈 #2413, 페이지 몫은
+    `test_merge_queue.py::test_page_rows_have_bodies_and_keep_existing_controls`)."""
     monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
     iid = tracker.create(conn, "기다리는", size="M")
     rid = _req(conn, iid, state="approved", created=T0, updated=T0)
     h = mb.render_fragment(["queue"], "TOK", now=T0)
-    assert f'action="/merge/{rid}/kick"' in h and 'value="TOK"' in h
+    assert f'id="mq{rid}"' in h
+    assert "/kick" not in h and 'name="token"' not in h
+
+
+def test_merge_band_js_carries_open_rows_and_bodies():
+    """조각 바꿔 끼우기가 펼친 행의 열림과 몸통을 잇는다(이슈 #2413 — 글자 그물, 실제 동작은 점검기 ⑬)."""
+    js = ui.MERGE_BAND_JS
+    for needle in ("details[data-mpkeep]", "data-mpkeep", "[data-mpbody]", "getAttribute('data-mpbody')==='0'",
+                   "d.open=true", "carry(old,nu)", "d._mpCarry=1"):
+        assert needle in js, needle

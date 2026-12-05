@@ -499,3 +499,23 @@ def test_photo_wiring_skips_grace_and_uses_shared_sender():
     assert "toast(X.GONE)" in aft[gate:aft.index("return;", gate)] and gate < aft.index("Sh.close('act')")
     assert "건은 이미 답해 보내지 않았다" in aft
     assert "q.sending=null;q.stopped=true;delete flying[+did];" in js and "if(!q.sending)delete flying[+did];" in js
+
+
+def test_label_locks_while_a_photo_block_is_over_the_limit():
+    """그림 상한(판단 23 = 2회차 판단 12, 이슈 #2403 판 3) — 넘은 블록이 있으면 주 단추가 잠긴다(실패 「다시 보내기」보다 먼저,
+    올리는 중 「보내는 중」 다음). 넘음 판정은 대화 카드와 같이 쓰는 web/decsend.js `overText`, 상한 값은 사진 줄 `data-max-*`."""
+    def lb(blocks):
+        return _call(f"P.label([{','.join(blocks)}])")
+
+    def st(m, en, **kw):
+        return f"P.state({json.dumps(dict(m, **kw))}, {json.dumps(en)})"
+    lock = {"text": "그림 상한을 넘었다", "disabled": True}
+    assert lb([st(_M12, _TB, imgs=21, over=True)]) == lock
+    assert lb([st(_M12, _TB, imgs=21, over=True, failed=True)]) == lock
+    assert lb([st(_M12, _TB, imgs=21, over=True, sending=True)]) == {"text": "보내는 중", "disabled": True}
+    en = _TB + [["d11_b0", "0"], ["d11_b1", "1"]]
+    assert lb([st(_M11, en), st(_M12, en, imgs=21, over=True)]) == lock
+    assert lb([st(_M12, _TB, imgs=2, over=False)]) == {"text": "글·그림으로 답하기", "disabled": False}
+    js = ui.DECPANEL_JS
+    assert "X.overText(pfiles(q),X.limitsOf(f.querySelector('[data-dp-tray]')))" in js
+    assert "X.countText(n,lim)" in js and "X.heicNote(pfiles(q))" in js and "X.npHtml(im.file)" in js and "X.NOPREV" in js

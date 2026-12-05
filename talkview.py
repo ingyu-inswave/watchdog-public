@@ -1339,11 +1339,16 @@ def _dec_html(iid, n, total=0, done=0):
             f'<span class="tk-decgo">{DEC_GO_LINK}{ui.icon("expand_less")}</span></a>')
 
 
-def _deccard_html(token, issue, drows, *, live):
+def _deccard_html(token, issue, drows, *, live, next_iid=None):
     """바닥 칸 결정 카드(`decision_panel.talk_card`) — 세션 낱말은 이 이슈 세션 행에 산 세션이 있나(`face_live`)와 이어 발사
-    꼬리표로 정한다. 열린 결정이 없으면 ''."""
+    꼬리표로 정한다. next_iid 는 다 답함 줄의 「다음 결정」(`decisions.next_open_issue`). 열린 결정이 없으면 ''."""
     wait_tag = tracker.WAIT_DECISION_TAG in str(issue.get("tags") or "").split(",")
-    return decision_panel.talk_card(token, issue, drows, live=bool(live), wait_tag=wait_tag)
+    return decision_panel.talk_card(token, issue, drows, live=bool(live), wait_tag=wait_tag, next_iid=next_iid)
+
+
+def _next_iid(conn, iid, drows):
+    """열린 결정이 있을 때만 「다음 결정」을 잰다 — 카드가 없으면 쓸 자리가 없다."""
+    return decisions.next_open_issue(conn, iid) if any(r["state"] == "open" for r in drows) else None
 
 
 def render_deccard(token, iid, *, agents):
@@ -1357,9 +1362,10 @@ def render_deccard(token, iid, *, agents):
             return 404, ""
         live = face_live(tracker.sessions_for(conn, int(iid)), agents)
         drows = decision_panel.batch_rows(conn, int(iid))
+        nxt = _next_iid(conn, int(iid), drows)
     finally:
         conn.close()
-    return 200, _deccard_html(token, issue, drows, live=live)
+    return 200, _deccard_html(token, issue, drows, live=live, next_iid=nxt)
 
 
 def render_page(token, iid, *, session="", agents, registry):
@@ -1388,10 +1394,11 @@ def render_page(token, iid, *, session="", agents, registry):
         rows = memo["rows"]
         live = face_live(rows, agents)
         drows = decision_panel.batch_rows(conn, iid)
+        nxt = _next_iid(conn, iid, drows)
     finally:
         conn.close()
     ndec = sum(1 for r in drows if r["state"] == "open")
-    deccard = _deccard_html(token, issue, drows, live=live)
+    deccard = _deccard_html(token, issue, drows, live=live, next_iid=nxt)
     first = next((t for t in reversed(ths) if recv and t.get("sid") == recv), None)
     found, _note = commits.discover(iid)
     commits.remember(iid, found)

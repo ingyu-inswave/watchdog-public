@@ -116,6 +116,8 @@ CORE_MODULES = frozenset({
     "merge_queue", "merge_worker", "worktree_archive", "worktree_procs",
     "gatelog",
     "gate_stages", "merge_progress", "merge_band",   # 머지 진행 — 게이트 단계 가르기·띠 자료·띠 그림(#1328)
+    "merge_rows",                                    # 머지 큐 행·줄 자료(#2413)
+    "merge_rows_view",                               # 머지 큐 행·줄·절 그리기(#2413)
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)

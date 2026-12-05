@@ -2139,6 +2139,16 @@ def get(conn, iid):
     return dict(r) if r else None
 
 
+def issue_titles(conn, ids):
+    """이슈 id 들 → `{id: 제목}`(없는 id 는 빠진다). 빈 목록이면 질의 없이 `{}` — 머지 큐 화면이 행마다 `get` 을
+    부르지 않게 묶음 하나로 읽는다(이슈 #2413)."""
+    ids = sorted({int(i) for i in ids})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    return {r["id"]: r["title"] for r in conn.execute(f"SELECT id, title FROM issue WHERE id IN ({marks})", ids)}
+
+
 def set_launch_preset(conn, iid, *, model=None, effort=None):
     """판에 발사 옵션을 정한다(이슈 #1400) — `None` 은 안 건드리고 `''` 는 지운다. 반환은 `update()` 의 bool
     (목록 밖 값·없는 이슈·바꿀 칸 없음이면 False, 아무것도 안 바뀐다)."""
@@ -6347,6 +6357,19 @@ def get_file(conn, iid, fid):
     r = conn.execute("SELECT * FROM issue_file WHERE id=? AND issue_id=?",
                      (fid, iid)).fetchone()
     return dict(r) if r else None
+
+
+def files_present(conn, pairs):
+    """[(이슈 id, 첨부 id)…] 중 첨부가 그 이슈 소속으로 남아 있는 쌍의 모음 — `get_file` 과 같은 경계를 여러 장 한 번에 잰다
+    (이슈 #2403 판 3: 기록의 답 그림 줄이 그림마다 따로 묻던 것). 첨부 id 로 한 번 묻고(많으면 500개씩) 이슈 소속은 여기서 맞춘다."""
+    want = {(int(i), int(f)) for i, f in pairs}
+    fids = sorted({f for _i, f in want})
+    have = set()
+    for k in range(0, len(fids), 500):
+        part = fids[k:k + 500]
+        have.update((int(r["issue_id"]), int(r["id"])) for r in conn.execute(
+            f"SELECT id, issue_id FROM issue_file WHERE id IN ({','.join('?' * len(part))})", part))
+    return have & want
 
 
 def delete_file(conn, iid, fid):

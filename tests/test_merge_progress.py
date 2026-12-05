@@ -366,3 +366,62 @@ def test_running_band_deadline_follows_repo_budget(conn, monkeypatch):
     monkeypatch.setattr(merge_worker, "repo_gate_budget", lambda key: 1680)
     b = mp.band(conn, rid, T0 + dt.timedelta(seconds=100))
     assert b["deadline_at"] == "2026-10-27T19:28:05" and b["gate_budget_min"] == 28
+
+
+# ── 머지 큐 판 1 재료(이슈 #2413 작업 1) ───────────────────────────────────────
+
+def test_live_bands_share_one_context(conn, monkeypatch):
+    """살아 있는 행 전부의 띠를 `_Ctx` 하나로 — 단계 목록은 저장소마다 한 번만 센다."""
+    _history(conn, 5)
+    run_rid, _ = _running(conn, 1318, T0, done=[("pytest", 85)], cur="plugin-edgesquare")
+    a1 = _req(conn, 1400, state="approved", created=T0, updated=T0)
+    a2 = _req(conn, 1401, state="approved", created=T0, updated=T0)
+    calls = []
+    real = mp.stage_plan
+
+    def counting(c, repo):
+        calls.append(repo)
+        return real(c, repo)
+    monkeypatch.setattr(mp, "stage_plan", counting)
+    now = T0 + dt.timedelta(seconds=100)
+    out = mp.live_bands(conn, now, repos=("claude", "edge"))
+    assert set(out["bands"]) == {run_rid, a1, a2}
+    assert out["bands"][run_rid]["current"]["name"] == "plugin-edgesquare"
+    assert out["bands"][a1]["expect_start_hm"] is not None
+    assert set(out["normals"]) == {"claude", "edge"}
+    assert len(calls) <= 2, calls
+    monkeypatch.setattr(mp, "stage_plan", real)
+    one = mp.band(conn, run_rid, now)
+    got = out["bands"][run_rid]
+    assert (got["idx"], got["total"], got["expect_end_hm"]) == (one["idx"], one["total"], one["expect_end_hm"])
+    assert got["next"] == []
+
+
+def test_fail_briefs_stage_kind_without_log(conn, monkeypatch):
+    """실패 단계·종류만 — 게이트 로그는 읽지 않는다."""
+    red = _req(conn, 1, state="failed", detail="게이트 종료코드 1")
+    tracker.merge_progress_reset(conn, red, iso(T0))
+    tracker.merge_progress_set(conn, red, gate_start_at=iso(T0), gate_end_at=iso(T0), gate_ok=0)
+    tracker.merge_stage_put(conn, red, "준비", seq=0, started_at=iso(T0), ended_at=iso(T0), result="done")
+    tracker.merge_stage_put(conn, red, "pytest", seq=1, started_at=iso(T0), ended_at=iso(T0), result="fail")
+    tout = _req(conn, 2, state="failed", detail="게이트 타임아웃 — 1200초")
+    prep = _req(conn, 3, state="failed", detail="충돌")
+    tracker.merge_progress_reset(conn, prep, iso(T0))
+    upl = _req(conn, 4, state="failed", detail="push 실패")
+    tracker.merge_progress_reset(conn, upl, iso(T0))
+    tracker.merge_progress_set(conn, upl, gate_start_at=iso(T0), gate_end_at=iso(T0), gate_ok=1)
+    rows = [tracker.merge_req(conn, r) for r in (red, tout, prep, upl)]
+    # 비교 기준(_fail_info)은 로그를 읽어도 되는 길이라 먼저 잰다
+    info = {r["id"]: mp.band(conn, r["id"], T0)["fail"] for r in rows}
+
+    def boom(*a, **k):
+        raise AssertionError("게이트 로그를 읽었다")
+    monkeypatch.setattr(gatelog, "read", boom)
+    out = mp.fail_briefs(conn, rows)
+    assert out[red] == {"stage": "pytest", "kind": mp.FAIL_KIND_RED}
+    assert out[tout]["kind"] == mp.FAIL_KIND_TIMEOUT
+    assert out[prep]["stage"] == gs.PREP
+    assert out[upl]["stage"] == gs.UPLOAD
+    for rid in (red, tout):
+        assert out[rid]["kind"] == info[rid]["kind"]
+    assert mp.fail_briefs(conn, []) == {}

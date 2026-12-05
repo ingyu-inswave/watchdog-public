@@ -49,19 +49,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # 그 병합의 main 쪽 부모(`git archive <병합>^2 tools/watchdog`)에서 다시 재서 바꾼다.
 # #2005 가 판 밖 발사 줄(발사 세션이 뜨는 폴더)을 고쳐 `plain`·`scope`·`next_pan`·`next_wait_merge`·`next_wait_push`·
 # `scope_below`·`auto_next` 를 다시 쟀다 — 옛 줄로 되돌리면 main 값과 같다.
+# #2416 이 「사람에게 물을 때」 절(--goal·--see·이슈 안 이름 규칙)과 판 밖 등록 예시(--goal)를 고쳐 열두 값을 모두
+# 다시 쟀다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "bf3c7dc7bcf6cf2d"),
-    "scope": ({"scope": "- 안: x"}, "0fc9493bcf919134"),
-    "next_pan": ({"next_pan": 8}, "7abed160db5e0a45"),
-    "fragment": ({"fragment_of": 900}, "c3ed9fb968bcbc0b"),
-    "plan": ({"perm_mode": "plan"}, "0b3bde2a98422937"),
-    "probe": ({"mode": "probe"}, "1b965c870908f68c"),
-    "design": ({"mode": "design"}, "30896958e17a4fdd"),
-    "spawned": ({"spawned": True}, "b7c942c6ee3d2ae3"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "19619697029f0d9c"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "258f392036dd73f6"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "9da4a0a737ddb253"),
-    "auto_next": ({"auto_next": True}, "bf3c7dc7bcf6cf2d"),
+    "plain": ({}, "a65be9edc961746e"),
+    "scope": ({"scope": "- 안: x"}, "adee327d3dc57ded"),
+    "next_pan": ({"next_pan": 8}, "d1cfa3b46e9abb91"),
+    "fragment": ({"fragment_of": 900}, "89836d8001cae4cb"),
+    "plan": ({"perm_mode": "plan"}, "36f491a6947505c3"),
+    "probe": ({"mode": "probe"}, "1893e53a05faf57c"),
+    "design": ({"mode": "design"}, "a6c95c4fe45f1228"),
+    "spawned": ({"spawned": True}, "4595b596ff5038ad"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "c15b123234897d90"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "4a29eea47d9bcb98"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "d10817a0ed0c996f"),
+    "auto_next": ({"auto_next": True}, "a65be9edc961746e"),
 }
 
 

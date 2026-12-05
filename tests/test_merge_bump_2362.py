@@ -16,6 +16,7 @@ import pytest  # noqa: E402
 
 import merge_progress  # noqa: E402
 import merge_queue  # noqa: E402
+import merge_rows  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 
@@ -264,11 +265,15 @@ def test_wait_reason_without_bump_key_is_fifo():
     assert text.startswith("앞 차례 1건"), text
 
 
-def test_sum_idle_names_the_bumped_request_next():
+def test_lane_names_the_bumped_request_next():
+    """줄 행의 「다음」은 줄 차례(`merge_lane_key`)다 — 당긴 행이 먼저(이슈 #2413 — 옛 요약 카드 `_sum_idle` 그물을 옮겼다)."""
     now = dt.datetime(2026, 10, 16, 12, 0, 0)
-    rows = [_r(10, "approved", "edge"), _r(11, "approved", "edge", bump=1)]
-    out = merge_queue._sum_idle("", rows, (), now, {"edge": True})
-    assert "다음은 <a href=\"#mq11\">큐 11</a>" in out, out
+    rows = [_r(11, "approved", "edge", bump=1), _r(10, "approved", "edge")]
+    facts = {"now": now, "rows": rows, "halts": {}, "halt_meta": {}, "repairs": {}, "bands": {}, "normals": {},
+             "briefs": {}, "titles": {}, "alive": {"edge": True}, "owned": set(), "deploying": False, "pending": {},
+             "marks": {}, "auto": True}
+    lane = next(x for x in merge_rows.lane_rows(facts) if x["key"] == "edge")
+    assert lane["tail"][0].startswith("다음은 큐 11 · "), lane
 
 
 def test_queue_estimate_ahead_follows_bump(conn):

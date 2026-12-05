@@ -653,3 +653,113 @@ def test_desktop_css_caps_flow_shots_and_shows_zoom_buttons_only_on_wide_or_fine
     blob = "".join(w.split("\n}")[0] for w in wide)
     assert "#sessionchat.talk .tm-shot img:not(.tm-rep){width:auto;max-height:320px}" in blob
     assert ".tm-ov-zoom{display:flex}" in blob
+
+
+# ── 긴 캡처 폭 맞춤(이슈 #2403 판 3 Task C, 2회차 판단 26) ─────────────────────────────
+
+_TALL = ("var im = oimg(); im.naturalWidth = 352; im.naturalHeight = 2400; fire('load', im);")
+
+
+def test_fit_width_decides_from_natural_and_stage_sizes():
+    """순수 함수 `fitWidth(nw, nh, W, H)` — 맞춰 넣은 폭이 무대 폭의 절반 밑일 때만 폭 맞춤. 폭은 무대 폭·720px·원래 폭 중 작은 값.
+    폰 캡처(1080×2400)는 폰(390×700)에서는 맞춰 넣기 그대로(폭 315 ≥ 195), 데스크톱(1280×700)에서는 720px 폭 맞춤. 352×2400 은 폰에서도
+    폭 맞춤이고 원래 폭(352)보다 키우지 않는다. 가로 그림·무대 안에 다 드는 작은 그림·정확히 절반은 아니다."""
+    r = _run("boot(); var f = talkMedia.fitWidth; console.log(JSON.stringify(["
+             " f(352, 2400, 390, 700), f(1080, 2400, 390, 700), f(1080, 2400, 1280, 700), f(1080, 2400, 600, 1000),"
+             " f(1920, 1080, 390, 700), f(100, 300, 1280, 800), f(400, 1600, 400, 800), f(399, 1600, 400, 800),"
+             " f(0, 100, 400, 800), f(352, 2400, 0, 0)]));")
+    assert r == [{"w": 352, "h": 2400}, None, {"w": 720, "h": 1600}, None,
+                 None, None, None, {"w": 399, "h": 1600}, None, None]
+
+
+def test_tall_capture_opens_fit_width_from_the_top():
+    """무대 400×800 에 352×2400 — 맞춰 넣으면 폭 117px(무대 절반 200 밑)이라 폭 맞춤: 그림 352×2400 을 깔고 위 끝부터(가운데
+    선 그림을 (2400−800)/2 = 800 내린다) 보인다. 배율 글은 100%(폭 맞춤이 1배)."""
+    r = _run("boot(); openAt(a1); " + _TALL + " console.log(JSON.stringify([!!stage().cls['tm-tall'], oimg().style.width,"
+             " oimg().style.height, oimg().style.transform, ov.querySelector('.tm-ov-zpct').textContent]));")
+    assert r == [True, "352px", "2400px", "translate(0px,800px) scale(1)", "100%"]
+
+
+def test_tall_drag_down_scrolls_instead_of_closing_and_up_scrolls_within_bounds():
+    """폭 맞춤이면 아래로 끌어도 닫히지 않는다(위 끝이라 그대로) — 위로 천천히 300 끌면 300 굴러간다. 끝 너머로는 안 나간다.
+    닫기는 Esc·[닫기]·뒤로 가기로 그대로."""
+    r = _run("boot(); openAt(a1); " + _TALL + " var a = [];"
+             " drag(0, 300, 80); a.push(talkMedia.isOpen(), oimg().style.transform, ov.style.opacity);"
+             " drag(0, -300, 4000); a.push(oimg().style.transform);"
+             " drag(0, -5000, 4000); a.push(oimg().style.transform);"
+             " fire('keydown', body, {key: 'Escape'}); tick(); a.push(talkMedia.isOpen(), hist.stack.length);"
+             " console.log(JSON.stringify(a));")
+    assert r == [True, "translate(0px,800px) scale(1)", "", "translate(0px,500px) scale(1)",
+                 "translate(0px,-800px) scale(1)", False, 1]
+
+
+def test_tall_fast_flick_glides_further():
+    """빠르게 튕기면 떼는 속도 × 0.3초만큼 더 미끄러진다 — 위로 100px 를 80ms 에(1250px/s) 끌면 100 + 375 = 475 굴러간다."""
+    r = _run("boot(); openAt(a1); " + _TALL + " drag(0, -100, 80); console.log(JSON.stringify(oimg().style.transform));")
+    assert r == "translate(0px,325px) scale(1)"
+
+
+def test_tall_zoom_out_with_0_returns_to_fit_width_and_keeps_the_height():
+    """폭 맞춤에서 키운 뒤 0 이면 폭 맞춤(1배)으로 돌아오고 보던 높이에 머문다 — 500 에서 + 로 1.5배면 750, 0 이면 다시 500."""
+    r = _run("boot(); openAt(a1); " + _TALL + " drag(0, -300, 4000); var a = [];"
+             " fire('keydown', body, {key: '+'}); a.push(oimg().style.transform);"
+             " fire('keydown', body, {key: '0'}); a.push(oimg().style.transform, ov.querySelector('.tm-ov-zout').disabled);"
+             " console.log(JSON.stringify(a));")
+    assert r == ["translate(0px,750px) scale(1.5)", "translate(0px,500px) scale(1)", True]
+
+
+def test_tall_double_tap_and_pinch_zoom_and_come_back_to_the_same_height():
+    """폭 맞춤의 두 번 톡은 2배 ↔ 1배(보던 높이 그대로), 두 손가락도 1~4배이고 놓으면 1배 밑은 1배로 — 높이는 그대로."""
+    r = _run("boot(); openAt(a1); " + _TALL + " drag(0, -300, 4000); var a = []; dtap(); a.push(oimg().style.transform);"
+             " dtap(); a.push(oimg().style.transform); var s = stage();"
+             " tch('touchstart', s, [[150, 400], [250, 400]]); tch('touchmove', s, [[100, 400], [300, 400]]); a.push(oimg().style.transform);"
+             " tch('touchmove', s, [[195, 400], [205, 400]]); tch('touchend', s, []); a.push(oimg().style.transform);"
+             " console.log(JSON.stringify(a));")
+    assert r == ["translate(0px,1000px) scale(2)", "translate(0px,500px) scale(1)", "translate(0px,1000px) scale(2)",
+                 "translate(0px,500px) scale(1)"]
+
+
+def test_tall_swipe_still_steps_and_next_image_drops_fit_width():
+    """폭 맞춤에서도 좌우 넘기기는 산다 — 다음 그림으로 가면 폭 맞춤을 풀고(그 그림이 불러와지면 다시 잰다) 가운데 1배."""
+    r = _run("boot(); openAt(a1); " + _TALL + " drag(-250, 0, 80);"
+             " console.log(JSON.stringify([ct(), !!stage().cls['tm-tall'], oimg().style.width, oimg().style.transform]));")
+    assert r == ["2 / 3", False, "", "translate(0px,0px) scale(1)"]
+
+
+def test_tall_wheel_and_keys_scroll_and_ctrl_wheel_zooms():
+    """폭 맞춤의 휠은 굴리기(아래로 100 → 위로 100 올라간다), Ctrl+휠은 키우기. 자판 ↓ 는 48px, End·Home 은 끝까지, 쪽은 80%.
+    마우스 끌기도 1배에서 굴린다."""
+    r = _run("boot(); openAt(a1); " + _TALL + " var s = stage(), a = [];"
+             " a.push(fire('wheel', s, {deltaY: 100, deltaMode: 0, clientX: 200, clientY: 400}), oimg().style.transform);"
+             " fire('keydown', body, {key: 'ArrowDown'}); a.push(oimg().style.transform);"
+             " fire('keydown', body, {key: 'PageDown'}); a.push(oimg().style.transform);"
+             " fire('keydown', body, {key: 'End'}); a.push(oimg().style.transform);"
+             " fire('keydown', body, {key: 'Home'}); a.push(oimg().style.transform);"
+             " a.push(fire('mousedown', s, {clientX: 200, clientY: 400, button: 0})); fire('mousemove', body, {clientX: 200, clientY: 300});"
+             " fire('mouseup', body, {}); a.push(oimg().style.transform);"
+             " fire('wheel', s, {deltaY: -100, deltaMode: 0, clientX: 200, clientY: 400, ctrlKey: true});"
+             " a.push(ov.querySelector('.tm-ov-zpct').textContent); console.log(JSON.stringify(a));")
+    assert r == [True, "translate(0px,700px) scale(1)", "translate(0px,652px) scale(1)", "translate(0px,12px) scale(1)",
+                 "translate(0px,-800px) scale(1)", "translate(0px,800px) scale(1)", True, "translate(0px,700px) scale(1)", "122%"]
+
+
+def test_ordinary_image_load_keeps_zoom_and_up_down_keys_do_nothing():
+    """폭 맞춤이 아닌 그림은 불러와져도 키운 배율이 산다(그림이 늦게 와도 튀지 않는다). ↑·↓ 는 폭 맞춤에서만 굴린다."""
+    r = _run("boot(); openAt(a1); dtap(); var im = oimg(); im.naturalWidth = 400; im.naturalHeight = 300; fire('load', im);"
+             " var a = [oimg().style.transform, !!stage().cls['tm-tall']]; a.push(fire('keydown', body, {key: 'ArrowDown'}), oimg().style.transform);"
+             " console.log(JSON.stringify(a));")
+    assert r == ["translate(0px,0px) scale(2)", False, False, "translate(0px,0px) scale(2)"]
+
+
+def test_footer_hint_line_and_its_css_shows_only_on_phone():
+    """덮개 아래 줄 가운데 쪽지 「두 번 눌러 키우기 · 두 손가락으로 키우기」 — 넓은 창·정밀 포인터 묶음이 끈다(폰에서만). 폭 맞춤
+    그림은 최대 폭·높이 묶음을 푼다."""
+    import re
+    r = _run("boot(); openAt(a1); var f = ov.querySelector('.tm-ov-foot');"
+             " console.log(JSON.stringify(f.children.map(function(c){ return Object.keys(c.cls).join(' '); }).concat([ov.querySelector('.tm-ov-hint').textContent])));")
+    assert r == ["tm-ov-prev", "tm-ov-hint", "tm-ov-next", "두 번 눌러 키우기 · 두 손가락으로 키우기"]
+    shell = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)
+    assert ".tm-ov-stage.tm-tall img{max-width:none;max-height:none}" in shell
+    assert ".tm-ov-hint{flex:1;" in shell and "font-size:var(--fs-meta,12px)" in shell.split(".tm-ov-hint{")[1].split("}")[0]
+    wide = "".join(b.split("\n}")[0] for b in shell.split("@media (min-width:1180px),(pointer:fine){")[1:])
+    assert ".tm-ov-hint{display:none}" in wide

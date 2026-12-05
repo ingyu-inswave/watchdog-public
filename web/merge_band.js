@@ -42,15 +42,45 @@
       });
     });
   }
+  /* 머지 큐 행 펼침(이슈 #2413 판 1) — 조각은 행 몸통 대신 빈 자리(data-mpbody="0")를 싣는다. 옛 자리의
+     details[data-mpkeep] 마다 열림과 몸통을 열쇠로 들고, 새 자리의 같은 열쇠 행에 열림을 잇고 빈 몸통을 옛 몸통으로
+     바꿔 끼운다(4초 받기가 펼친 행을 닫거나 단추를 지우지 않게). */
+  function carry(old,nu){
+    var held={};
+    old.querySelectorAll('details[data-mpkeep]').forEach(function(d){
+      held[d.getAttribute('data-mpkeep')]={open:d.open,body:d.querySelector('[data-mpbody]')};
+    });
+    nu.querySelectorAll('details[data-mpkeep]').forEach(function(d){
+      var h=held[d.getAttribute('data-mpkeep')];if(!h)return;
+      if(h.open){d._mpCarry=1;d.open=true}
+      var b=d.querySelector('[data-mpbody]');
+      if(b&&h.body&&b.getAttribute('data-mpbody')==='0'&&h.body.getAttribute('data-mpbody')!=='0')b.replaceWith(h.body);
+    });
+  }
+  /* 자리 안 포커스 — 행 머리(summary)·행(.mq-item)이면 새 자리의 같은 자리로 옮길 선택자, 그 밖(단추·링크)이면 false
+     (그 자리는 이번에 안 바꾼다), 자리 밖이면 null */
+  function focusAt(old){
+    var a=document.activeElement;
+    if(!a||!old.contains(a))return null;
+    var d=a.matches&&a.matches('summary')&&a.parentElement&&a.parentElement.getAttribute('data-mpkeep');
+    if(d)return 'details[data-mpkeep="'+d+'"]>summary';
+    if(a.matches&&a.matches('.mq-item[id]'))return '[id="'+a.id+'"]';
+    return false;
+  }
   function swap(h){
     var t=document.createElement('template');t.innerHTML=h;
     var fresh=Array.prototype.slice.call(t.content.querySelectorAll('.mp-slot[data-mpk]'));
     slots().forEach(function(old){
       var k=old.getAttribute('data-mpk');
       /* 단추에 포커스가 있으면 그 자리는 이번에 안 바꾼다 — 다음 받기가 바꾼다 */
-      if(old.contains(document.activeElement))return;
+      var f=focusAt(old);
+      if(f===false)return;
       for(var i=0;i<fresh.length;i++){
-        if(fresh[i].getAttribute('data-mpk')===k){old.replaceWith(fresh[i].cloneNode(true));return}
+        if(fresh[i].getAttribute('data-mpk')===k){
+          var nu=fresh[i].cloneNode(true);carry(old,nu);old.replaceWith(nu);
+          if(f){var n=nu.querySelector(f);if(n)n.focus({preventScroll:true})}
+          return;
+        }
       }
     });
   }

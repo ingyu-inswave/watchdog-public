@@ -176,6 +176,8 @@ def test_issue_ask_cli_dry_run_and_hints(capsys, monkeypatch):
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "issue-ask")
     base = ["issue-ask", "7", "--title", "배포 순서", "--bg", "배포 리뷰 중에 순서가 어긋난 것을 봤다", "--opt", "가 => 된다",
             "--opt", "나 => 안 된다", "--pick", "1", "--why", "싸다", "--note", "알아 둘 것 한 줄", "--dry-run"]
+    # 토큰이 없으면 목적 물려받기(#2416)를 건너뛰고 조립만 보인다 — 환경 토큰이 있어도 진짜 콘솔을 읽지 않게 뗀다
+    monkeypatch.delenv("WATCHDOG_TOKEN", raising=False)
     monkeypatch.setattr("sys.argv", base)
     runpy.run_path(path, run_name="__main__")
     out = capsys.readouterr().out.splitlines()

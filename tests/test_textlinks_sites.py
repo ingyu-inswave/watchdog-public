@@ -133,7 +133,7 @@ def test_merge_queue_green_line_keeps_title_attr():
     row = {"id": 1, "state": "merged", "branch": "feat", "base": "develop", "repo": "edge",
            "issue_id": 7, "created": "2026-09-04T10:00:00+09:00", "green": _TEXT,
            "detail": "0123456789abcdef0123456789abcdef01234567 --no-ff 머지"}
-    h = merge_queue._req_card("tok", row)
+    h = merge_queue._req_detail("tok", row)
     line = h[h.index("초록: "):]
     _linked(line[:line.index("</p>")])
     title = re.search(r'title="([^"]*)"', h[h.index('<p class="meta" style'):]).group(1)

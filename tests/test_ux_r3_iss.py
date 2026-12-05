@@ -436,6 +436,8 @@ def test_g2_10_title_that_does_not_lead_the_body_is_left_alone():
 
 def _merge_help_card():
     html = merge_queue.render_page("T")
+    # 도움말은 이슈 #2413 판 1 부터 접힌 줄 「이 화면 도움말」 안이다(빈 큐 한 줄에도 bin/merge-request 가 있다)
+    html = html[html.index('data-fold="help"'):]
     i = html.index("bin/merge-request")
     return html[html.rindex('<div class="card">', 0, i):html.index("</div>", i)]
 
@@ -691,16 +693,14 @@ def test_g3_20_closed_cards_clamp_green_active_cards_do_not():
     tracker.merge_req_mark(conn, new, "merged", "머지됨")
     c = tracker.merge_req_create(conn, iid, "feat-cancel", "취소 초록")
     tracker.merge_req_cancel(conn, c)
-    tracker.merge_req_create(conn, iid, "feat-wait", "대기 초록")
+    w = tracker.merge_req_create(conn, iid, "feat-wait", "대기 초록")
     conn.close()
     html = merge_queue.render_page("T", show_all=True)
-    cards = {}
-    for card in html.split('<div class="card"'):
-        for key in ("feat-merged", "feat-cancel", "feat-wait"):
-            if f">{key} → " in card:
-                cards[key] = card
-        if "feat-res" in card and "실패(해소됨)" in card:
-            cards["resolved"] = card
+    from helpers import mq_item
+    # 이슈 #2413 판 1 — 카드가 아니라 행(.mq-item)이고 초록 문단은 그 펼침 몸통 안이다
+    cards = {"feat-merged": mq_item(html, m), "feat-cancel": mq_item(html, c), "resolved": mq_item(html, old),
+             "feat-wait": mq_item(html, w)}
+    assert ">feat-wait → " in cards["feat-wait"] and "실패(해소됨)" in cards["resolved"]
     for key in ("feat-merged", "feat-cancel", "resolved"):
         attrs = _green_p(cards[key])
         assert "-webkit-line-clamp:2" in attrs, key

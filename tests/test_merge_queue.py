@@ -21,7 +21,7 @@ import links
 import livediff
 import merge_queue
 import merge_worker
-from helpers import capture_notes
+from helpers import capture_notes, mq_item
 import tracker
 
 
@@ -246,8 +246,8 @@ def test_card_shows_queue_id_and_reserves_hash_for_issues(conn):
     rid = tracker.merge_req_create(conn, iid, "feature", "초록 증적")
     assert rid != iid
     html = merge_queue.render_page("T")
-    # 첫 카드는 자동 처리 모드 카드다 — 요청 카드는 브랜치 이름으로 고른다
-    card = [c for c in html.split('<div class="card"') if "feature" in c][0]
+    card = mq_item(html, rid)
+    assert "feature" in card
     assert f"큐 {rid} · " in card
     assert f"큐 #{rid}" not in card and f"#{rid}" not in card
     assert set(re.findall(r"#(\d+)", card)) == {str(iid)}
@@ -1222,10 +1222,8 @@ def test_repair_state_matches_only_this_requests_repair_session():
 
 
 def _card(html, rid):
-    """요청 카드 하나 — 다음 카드(`<div class="card"` 정확히, `card-head` 는 카드 안이다)까지."""
-    card = html[html.index(f'id="mq{rid}"'):]
-    nxt = card.find('<div class="card"', 10)
-    return card[:nxt] if nxt > 0 else card
+    """요청 행 하나(행 머리 + 펼침 몸통) — 이슈 #2413 판 1 부터 카드가 아니라 `.mq-item` 행이다(`helpers.mq_item`)."""
+    return mq_item(html, rid)
 
 
 def test_reregistered_failure_links_the_new_request_and_hides_retry(conn):
@@ -1253,8 +1251,12 @@ def test_failure_chain_counts_once_and_front_row_points_at_the_later_one(conn):
     assert '<span class="pill idle">재등록됨</span>' in front and f'<a href="#mq{second}">큐 {second}</a>' in front
     assert f"/merge/{first}/retry" not in front
     assert f"/merge/{second}/retry" in _card(html, second)
-    text = re.sub(r"<[^>]+>", "", html)
-    assert "실패 1건" in text and "실패 2건" not in text
+    # 실패는 한 건으로 선다 — 손댈 것에는 뒤 행만, 앞 행(재등록됨)은 오늘 끝남(이슈 #2413 판단 38, 옛 요약 카드 「실패 1건」)
+    needs = html[html.index('data-sec="needs"'):html.index("</section>", html.index('data-sec="needs"'))]
+    assert '손댈 것 <span class="n num">1</span>' in needs
+    assert f'id="mq{second}"' in needs and f'id="mq{first}"' not in needs
+    done = html[html.index('data-sec="done"'):]
+    assert f'id="mq{first}"' in done and f"다시 등록 — 큐 {second}" in done
 
 
 def test_repairing_failure_pill_names_the_live_session(conn, monkeypatch):
@@ -1296,73 +1298,105 @@ def test_held_failure_pill_reads_the_held_log_line(conn):
     assert '<span class="pill bad">실패</span>' in card
 
 
-# ── 이슈 #1217 마크 2: 맨 위 「큐 요약」 카드 ────────────────────────────────
+# ── 이슈 #2413 판 1: 줄 · 손댈 것 · 도는 중 · 차례 자리(옛 맨 위 요약 카드 #1217 마크 2 를 갈음) ──────────
 
-def _summary(html):
-    i = html.index('data-mpk="queue"')
-    i = html.rindex("<div", 0, i)
-    return html[i:html.index('<div class="card mq-status">')]
-
-
-def test_summary_card_sits_between_halt_banner_and_status_card_with_the_band_script(conn, monkeypatch):
-    import ui
-    monkeypatch.setattr(merge_queue, "worker_alive", lambda: False)
-    html = merge_queue.render_page("T")
-    s = html.index('class="mp-slot" data-mpk="queue"')
-    assert s < html.index('<div class="card mq-status">')
-    assert html.count(ui.MERGE_BAND_JS) == 1, "요약 자리를 다시 받는 스크립트가 /merge 에 실린다"
-    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red")
-    html = merge_queue.render_page("T")
-    assert html.index("머지 큐가 정지했다") < html.index('data-mpk="queue"'), "「위 배너에서 해제」의 배너는 위다"
+def _approved(conn, iid, branch):
+    rid = tracker.merge_req_create(conn, iid, branch, "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "자동 처리 대기")
+    return rid
 
 
-def test_summary_empty_queue_says_nothing_to_do_with_dim_zeros(conn):
-    h = merge_queue.queue_summary_html(conn, NOW_1217, alive=False)
-    assert 'data-mpk="queue" data-mppoll="30"' in h
-    assert "처리할 머지 없음" in h
-    assert '<b>남은 차례</b> <span class="num zero">0</span>건' in h
-    assert '<b>오늘 머지</b> <span class="num zero">0</span>건' in h
-
-
-def test_summary_queued_without_worker_offers_the_kick(conn):
+def _slot_seed(conn):
     iid = tracker.create(conn, "이슈", size="M")
-    a = tracker.merge_req_create(conn, iid, "i7-a", "초록")
-    tracker.merge_req_mark(conn, a, "approved", "자동 처리 대기")
-    b = tracker.merge_req_create(conn, iid, "i7-b", "초록")
-    tracker.merge_req_mark(conn, b, "approved", "자동 처리 대기")
-    tracker.merge_req_create(conn, iid, "i7-c", "초록")                  # 승인 대기
-    h = merge_queue.queue_summary_html(conn, NOW_1217, token="T", alive=False)
-    assert ('<b>남은 차례</b> <span class="num">3</span>건(진행 <span class="num zero">0</span> · '
-            '자동 <span class="num">2</span> · 승인 대기 <span class="num">1</span>)') in h
-    assert f'지금 처리 없음 — 다음은 <a href="#mq{a}">큐 {a}</a> · 워커가 안 떠 있음 — 5분 안에 타이머가 집는다' in h
-    assert f'action="/merge/{a}/kick"' in h
-    # 워커가 떠 있으면 깨우기가 없다
-    h = merge_queue.queue_summary_html(conn, NOW_1217, token="T", alive=True)
-    assert "워커가 도는 중 — 곧 집는다" in h and "/kick" not in h
+    a, b = _approved(conn, iid, "i7-a"), _approved(conn, iid, "i7-b")
+    c = tracker.merge_req_create(conn, iid, "i7-c", "초록")                  # 승인 대기
+    return iid, [a, b, c]
 
 
-def test_summary_halted_points_at_the_banner(conn):
-    iid = tracker.create(conn, "이슈", size="M")
-    a = tracker.merge_req_create(conn, iid, "i7-a", "초록")
-    tracker.merge_req_mark(conn, a, "approved", "자동 처리 대기")
-    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red")
-    h = merge_queue.queue_summary_html(conn, NOW_1217, alive=False)
-    label = merge_queue._repo_label("edge")
-    assert f"⛔ {label} 정지 · " in h
-    assert "큐가 정지해 아무것도 안 민다 — 위 배너에서 해제해야 돈다" in h and "/kick" not in h
+def test_live_slot_sections_and_poll(conn, monkeypatch):
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    iid, _ids = _slot_seed(conn)
+    h = merge_queue.live_slot_html(conn, NOW_1217, token="T")
+    assert h.startswith('<div class="mp-slot" data-mpk="queue" data-mppoll="30"')
+    assert h.index('data-sec="lanes"') < h.index('data-sec="needs"') < h.index('data-sec="live"')
+    for key in config.MERGE_REPOS:
+        assert f'id="lane-{key}"' in h
+    assert '<div class="mq-live" data-mplive>' in h and 'class="mq-stale"' in h
+    assert "도는 중 0 · 차례 2 · 시각은 보통 시간으로 셈" in h
+    r = tracker.merge_req_create(conn, iid, "i7-d", "초록")
+    tracker.merge_req_mark(conn, r, "running", "")
+    h = merge_queue.live_slot_html(conn, NOW_1217, token="T")
+    assert h.startswith('<div class="mp-slot" data-mpk="queue" data-mppoll="4"')
+    assert f'id="mq{r}"' in h and 'data-kind="run"' in h
 
 
-def test_summary_counts_failures_by_repair_state_and_todays_merges(conn):
-    rows = [_mr(9, "merged", updated="2026-11-06T09:00:00"), _mr(8, "merged", updated="2026-11-05T23:59:00"),
-            _mr(4, "failed", branch="x"), _mr(3, "failed", branch="y"), _mr(2, "approved", branch="y2")]
-    repairs = {4: {"key": "repairing", "bg": BG_1217, "issue": 7, "mins": 3}, 3: {"key": "failed"}}
-    h = merge_queue.queue_summary_html(conn, NOW_1217, rows=rows, halts={}, repairs=repairs, alive=True)
-    assert '<b>실패</b> <span class="num">2</span>건(수리 중 <span class="num">1</span>)' in h
-    assert '<b>오늘 머지</b> <span class="num">1</span>건' in h
-    # 재등록됨·해소됨은 실패로 안 센다 — 그 일은 이미 다른 요청이 맡았다
-    repairs = {4: {"key": "reregistered", "later": 5}, 3: {"key": "superseded"}}
-    h = merge_queue.queue_summary_html(conn, NOW_1217, rows=rows, halts={}, repairs=repairs, alive=True)
-    assert '<b>실패</b> <span class="num zero">0</span>건 · ' in h
+def test_fragment_rows_carry_empty_bodies_with_keep_keys(conn, monkeypatch):
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    _iid, ids = _slot_seed(conn)
+    h = merge_queue.live_slot_html(conn, NOW_1217, token="T")
+    assert 'data-mpbody="1"' not in h and "<form" not in h
+    assert h.count('data-mpbody="0"') == len(ids) + len(config.MERGE_REPOS)
+    for rid in ids:
+        assert h.count(f'data-mpkeep="mq{rid}"') == 1
+    # 화면이 몸통을 주면 그 행만 몸통이 선다
+    h = merge_queue.live_slot_html(conn, NOW_1217, bodies={f"mq{ids[0]}": "<p>B</p>"})
+    assert h.count('data-mpbody="1"><p>B</p>') == 1
+
+
+def test_fragment_path_does_no_git_or_holiday(conn, monkeypatch):
+    import cache
+    import merge_band
+
+    def boom(*_a, **_k):
+        raise AssertionError("조각 길이 git·휴일·워크트리를 쳤다")
+    for mod, name in ((merge_queue, "push_pending"), (merge_queue, "push_window"), (links, "worktree_index"),
+                      (tracker, "known_refs"), (merge_queue, "running_push_session")):
+        monkeypatch.setattr(mod, name, boom)
+    import deploymark
+    monkeypatch.setattr(deploymark, "deployed_split", boom)   # 배포 판정 git 도 조각 길에선 안 친다(#2413 리뷰)
+    monkeypatch.setattr(merge_queue, "deploy_marks", boom)
+    monkeypatch.setattr(cache, "cached_nowait", lambda *_a, **_k: None)   # 캐시가 비었다 — 뒤 수집은 걸지 않는다
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    iid, _ids = _slot_seed(conn)
+    tracker.merge_req_mark(conn, tracker.merge_req_create(conn, iid, "i7-f", "초록"), "failed", "게이트 종료코드 1")
+    h = merge_band.render_fragment(["queue"], "T", now=NOW_1217)
+    assert "못 읽었다" not in h and 'data-sec="lanes"' in h and 'data-sec="needs"' in h
+
+
+def test_fragment_reuses_page_deploy_marks(monkeypatch):
+    """조각 길은 화면 길이 남긴 배포 판정을 다시 쓰고 git 을 치지 않는다(#2413 리뷰 — 실패는 기억 안 돼 4초마다 git)."""
+    calls = []
+    monkeypatch.setattr(merge_queue, "deploy_marks", lambda rows, shown: calls.append(1) or {"w": {"pre": 2}})
+    monkeypatch.setattr(merge_queue, "_LAST_MARKS", {})
+    assert merge_queue._marks_for([], (), peek=True) == {}
+    assert merge_queue._marks_for([], (), peek=False) == {"w": {"pre": 2}}
+    assert merge_queue._marks_for([], (), peek=True) == {"w": {"pre": 2}}
+    assert calls == [1]
+
+
+def test_live_slot_fragment_timing_on_copy():
+    """사본 DB 에서 조각 한 번이 40ms 를 넘지 않는다(계획 「부하」) — `MQ_COPY_DB` 가 있을 때만 잰다."""
+    import time as _time
+    path = os.environ.get("MQ_COPY_DB")
+    if not path:
+        pytest.skip("MQ_COPY_DB 없음 — 라이브 사본에서만 잰다")
+    c = tracker.connect(path)
+    try:
+        took = []
+        for _ in range(5):
+            t0 = _time.perf_counter()
+            merge_queue.live_slot_html(c)
+            took.append(_time.perf_counter() - t0)
+    finally:
+        c.close()
+    assert sorted(took)[2] < 0.040, took
+
+
+def test_wait_reason_halted_points_at_the_lane():
+    r = _mr(2, "approved")
+    text, kick = merge_queue.wait_reason(r, [r], "게이트 red", False, NOW_1217)
+    assert text == f"{merge_queue._repo_label('edge')} 큐가 정지해 안 민다 — 줄을 눌러 정지를 풀어야 돈다"
+    assert kick is False
 
 
 # ── 이슈 #1217 마크 3: 행 목록 감싸개 안 카드의 폭 상한 ───────────────────────
@@ -1376,9 +1410,7 @@ def test_rows_wrapper_children_get_the_column_cap_in_the_desktop_block():
     cap = css.index("body > *:not(nav):not(aside)")
     code = css.index("body:has(.coderail) > *")
     assert cap < css.index(rule) < code
-    # 감싸개 HTML 은 그대로다(단축키 그물이 이 글자를 본다)
-    src = open(merge_queue.__file__, encoding="utf-8").read()
-    assert '<div data-rows style="display:contents">' in src
+    # 머지 큐는 이슈 #2413 판 1 부터 이 감싸개를 안 쓴다(절마다 `.mq-list[data-rows]`) — 셸 규칙은 알림·계획 몫이다
 
 
 _LEDGER_BODY = ("본문\n\n<!-- 이정표:시작 -->\n### 판 1/2 — 글\n상태: 진행\n\n"
@@ -1493,16 +1525,19 @@ def _head_of(html, branch):
 
 
 def _deploy_srow(html):
-    i = html.index('data-role="deploy"')
-    return html[html.rindex("<div", 0, i):html.index("</div>", i)]
+    """배포 행 — 이슈 #2413 판 1 부터 배포 저장소(claude) 줄 행의 펼침 몸통 안에 산다(상태 카드·머리 부제는 걷었다)."""
+    lane = mq_item(html, "lane-claude")
+    assert html.count('data-role="deploy"') == lane.count('data-role="deploy"') == 1
+    i = lane.index('data-role="deploy"')
+    return lane[lane.rindex("<div", 0, i):lane.index("</div>", i)]
 
 
-def _sub(html):
-    i = html.index('<p class="sub">')
-    return re.sub(r"<[^>]+>", "", html[i:html.index("</p>", i)])
+def _no_sub(html):
+    """머리 부제는 없다(판단 2) — 배포 수는 줄 행 「내보내기」 칸과 펼침의 배포 행이 말한다."""
+    return '<p class="sub">' not in html
 
 
-def test_deploy_pills_on_claude_cards_status_row_and_subtitle(conn, deployed):
+def test_deploy_pills_on_claude_cards_and_status_row(conn, deployed):
     (c1, c2, c3), write, _dst = deployed
     r1, i1 = _merged(conn, "claude", c1, "cl-one")
     r2, i2 = _merged(conn, "claude", c2, "cl-two")
@@ -1521,15 +1556,17 @@ def test_deploy_pills_on_claude_cards_status_row_and_subtitle(conn, deployed):
     assert "배포 전 1건" in text and "최신" not in text and "커밋 안 된 변경" not in text
     assert "deploy-console" in row                       # 손 배포 명령은 툴팁
     assert f"/issues/{i2}" in row
-    sub = _sub(html)
-    assert f"claude-home 배포 큐 {r2} 까지" in sub and "배포 전 1건" in sub, sub
+    assert _no_sub(html)
+    lane = mq_item(html, "lane-claude")
+    assert "배포 전 1건" in re.sub(r"<[^>]+>", "", lane[:lane.index("</summary>")]), "줄 행 「내보내기」 칸"
     # 양 상태: 표가 c3 으로 오면 셋 다 배포됨 · 「최신」 · 부제에 배포 전 없음
     write(c3)
     html = merge_queue.render_page("T")
     assert all("배포됨" in _head_of(html, b) for b in ("cl-one", "cl-two", "cl-three"))
     text = re.sub(r"<[^>]+>", "", _deploy_srow(html))
     assert f"큐 {r3}(" in text and "최신" in text and "배포 전" not in text
-    assert "배포 전" not in _sub(html) and f"배포 큐 {r3} 까지" in _sub(html)
+    lane = mq_item(html, "lane-claude")
+    assert "배포 최신" in lane[:lane.index("</summary>")]
 
 
 def test_deploy_status_row_shows_time_and_dirty(conn, deployed):
@@ -1570,7 +1607,7 @@ def test_no_record_draws_no_pills(conn, deployed, how):
     want, other = ((merge_queue.DEPLOY_ERR_TEXT, merge_queue.DEPLOY_NONE_TEXT) if how == "foreign"
                    else (merge_queue.DEPLOY_NONE_TEXT, merge_queue.DEPLOY_ERR_TEXT))
     assert want in row and other not in row and 'class="pill' not in row
-    assert "배포" not in _sub(html)
+    assert _no_sub(html)
 
 
 def test_foreign_mark_with_no_judgeable_merge_is_not_latest(conn, deployed):
@@ -1581,7 +1618,7 @@ def test_foreign_mark_with_no_judgeable_merge_is_not_latest(conn, deployed):
     html = merge_queue.render_page("T")
     row = _deploy_srow(html)
     assert "최신" not in row and merge_queue.DEPLOY_ERR_TEXT in row
-    assert "배포" not in _sub(html)
+    assert _no_sub(html)
 
 
 def test_transient_judging_failure_does_not_stick(conn, deployed, monkeypatch):
@@ -1616,7 +1653,7 @@ def test_status_row_counts_undeployed_merge_outside_shown_cards(conn, deployed):
     assert "cl-three" not in html and "cl-one" not in html          # 둘 다 화면 밖이다
     text = re.sub(r"<[^>]+>", "", _deploy_srow(html))
     assert f"큐 {r1}(#{i1}) 까지" in text and "배포 전 1건" in text and "최신" not in text, text
-    assert "배포 전 1건" in _sub(html)
+    assert _no_sub(html)
 
 
 def test_unknown_merge_sha_gets_no_pill_but_others_do(conn, deployed):
@@ -1644,3 +1681,143 @@ def test_deploy_judgment_runs_git_once_per_key(conn, deployed, monkeypatch):
     assert n == 2
     merge_queue.render_page("T")
     assert len(calls) == n
+
+
+def test_worker_lanes_only_counts_explicit_repo(tmp_path):
+    """명시 `--repo <키>` 워커만 줄을 쥔다(이슈 #2413) — `--repo` 없는 옛 꼴·다른 프로그램은 안 센다."""
+    root = tmp_path / "p"
+    for pid, argv in (("11", b"python3\0/x/merge_worker.py\0--drain\0--repo\0edge\0"),
+                      ("12", b"python3\0/x/merge_worker.py\0--tick\0"),
+                      ("13", b"python3\0/x/other.py\0--drain\0--repo\0claude\0")):
+        (root / pid).mkdir(parents=True)
+        (root / pid / "cmdline").write_bytes(argv)
+    (root / "self").mkdir()
+    assert merge_queue.worker_lanes(str(root)) == {"edge"}
+    assert merge_queue.worker_lanes(str(tmp_path / "없음")) is None
+
+
+# ── 이슈 #2413 판 1: /merge 뼈대 — 줄 → 손댈 것 → 도는 중·차례 → 오늘 끝남 → 접힌 줄 ───────────────────
+
+def _page_seed(conn):
+    """도는 1(claude) · 자동 차례 1(edge) · 실패(수리 없음) 1 · 오늘 머지 1."""
+    iid = tracker.create(conn, "뼈대 이슈", size="M")
+    run = tracker.merge_req_create(conn, iid, "i9-run", "초록", repo="claude", base="main")
+    tracker.merge_req_mark(conn, run, "running", "")
+    q = tracker.merge_req_create(conn, iid, "i9-q", "초록")
+    tracker.merge_req_mark(conn, q, "approved", "자동 처리 대기")
+    f = tracker.merge_req_create(conn, iid, "i9-f", "초록")
+    tracker.merge_req_mark(conn, f, "failed", "게이트 종료코드 1")
+    m = tracker.merge_req_create(conn, iid, "i9-m", "초록")
+    tracker.merge_req_mark(conn, m, "merged", "abc1234 머지됨")
+    return {"run": run, "q": q, "f": f, "m": m}
+
+
+def _no_sessions(monkeypatch):
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+
+
+def test_page_order_and_no_subtitle(conn, monkeypatch):
+    import ui
+    _no_sessions(monkeypatch)
+    _page_seed(conn)
+    html = merge_queue.render_page("T")
+    order = [html.index(k) for k in ('data-sec="lanes"', 'data-sec="needs"', 'data-sec="live"', 'data-sec="done"',
+                                      'data-fold="auto"', 'data-fold="help"')]
+    assert order == sorted(order)
+    assert '<p class="sub">' not in html and 'class="card mq-sum"' not in html
+    assert "머지 큐가 정지했다" not in html
+    assert html.count(ui.MERGE_BAND_JS) == 1 and html.count(ui.MQ_JS) == 1 and ui.MQ_CSS in html
+    assert '<meta http-equiv="refresh" content="30">' in html
+    assert '<div class="mq">' in html
+
+
+def test_page_rows_have_bodies_and_keep_existing_controls(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    ids = _page_seed(conn)
+    html = merge_queue.render_page("T")
+    fail = mq_item(html, ids["f"])
+    assert 'data-mpbody="1"' in fail and f'action="/merge/{ids["f"]}/retry"' in fail
+    assert "이미 다른 요청으로 머지됐다면 빈 머지 커밋이" in fail
+    assert f'action="/merge/{ids["q"]}/cancel"' in mq_item(html, ids["q"])
+    lane = mq_item(html, "lane-edge")
+    assert 'action="/merge/push"' in lane and 'name="repo" value="edge"' in lane
+    # 워커가 없으면 「지금 처리」가 자동 차례 몸통과 그 줄 몸통에 선다 — 화면 토큰을 싣고(옛 조각 몫)
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    html = merge_queue.render_page("TOK")
+    for part in (mq_item(html, ids["q"]), mq_item(html, "lane-edge")):
+        assert f'action="/merge/{ids["q"]}/kick"' in part and 'name="token" value="TOK"' in part
+    # 행 머리(summary) 안에는 단추·링크·폼이 없다
+    for summ in re.findall(r"<summary class=\"mq-row[^\"]*\"[^>]*>.*?</summary>", html, re.S):
+        assert "<a" not in summ and "<button" not in summ and "<form" not in summ
+
+
+def test_halted_lane_body_has_the_banner_and_resume(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    _page_seed(conn)
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red — 큐 1")
+    html = merge_queue.render_page("T")
+    lane = mq_item(html, "lane-edge")
+    assert 'data-kind="halt"' in lane and 'class="mq-item mq-lane halt" id="lane-edge"' in html
+    assert f"{merge_queue._repo_label('edge')} 머지 큐가 정지했다 — 아무것도 안 밀고 있다" in lane
+    assert 'action="/merge/resume?repo=edge"' in lane
+    assert html.count("/merge/resume?repo=") == 1
+    assert "/merge/resume" not in mq_item(html, "lane-claude")
+
+
+def test_folded_failure_keeps_its_dismiss_in_the_merge_body(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "묶음", size="M")
+    f = tracker.merge_req_create(conn, iid, "i9-x", "초록")
+    tracker.merge_req_mark(conn, f, "failed", "게이트 종료코드 1")
+    m = tracker.merge_req_create(conn, iid, "i9-x", "초록 2")
+    tracker.merge_req_mark(conn, m, "merged", "abc1234 머지됨")
+    html = merge_queue.render_page("T")
+    assert f'id="mq{f}"' not in html
+    body = mq_item(html, m)
+    assert f"앞선 실패 — 큐 {f}" in body and f'action="/merge/{f}/dismiss"' in body
+    assert f"/merge/{f}/retry" not in body
+    assert "실패 1번 뒤(" in body[:body.index("</summary>")]
+    html = merge_queue.render_page("T", show_all=True)
+    assert f'id="mq{f}"' in html and f"해소됨 — 큐 {m} 머지" in mq_item(html, f)
+    assert "실패(해소됨)" in mq_item(html, f)
+
+
+def test_empty_queue_has_lanes_and_one_line(conn):
+    html = merge_queue.render_page("T")
+    for key in config.MERGE_REPOS:
+        assert f'id="lane-{key}"' in html
+    assert "머지 요청이 없다 — 워크트리 세션이" in html
+    assert "data-rows" not in html.split('<div class="mq">', 1)[1].split("<script>", 1)[0]
+
+
+def test_done_more_and_all_links(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "많은 머지", size="M")
+    for n in range(17):
+        r = tracker.merge_req_create(conn, iid, f"i9-m{n}", "초록")
+        tracker.merge_req_mark(conn, r, "merged", f"{n:07x} 머지됨")
+    html = merge_queue.render_page("T")
+    assert "오늘 2건 더 · 전부 보기(17건)" in html and 'href="/merge?all=1"' in html
+    done = html[html.index('data-sec="done"'):]
+    assert done.count('class="mq-item"') == merge_queue.CLOSED_SHOWN
+    html = merge_queue.render_page("T", show_all=True)
+    assert "최근만 보기" in html and 'href="/merge"' in html
+    assert html[html.index('data-sec="done"'):].count('class="mq-item"') == 17
+
+
+def test_done_all_link_when_nothing_is_cut(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "적은 머지", size="M")
+    for n in range(3):
+        r = tracker.merge_req_create(conn, iid, f"i9-s{n}", "초록")
+        tracker.merge_req_mark(conn, r, "merged", f"{n:07x} 머지됨")
+    html = merge_queue.render_page("T")
+    assert "전부 보기(3건)" in html and "건 더 · " not in html
+
+
+def test_mq_js_opens_the_hash_row_and_writes_it_on_toggle():
+    import ui
+    js = ui.MQ_JS
+    for needle in ("replaceState", "'toggle'", "hashchange", "mq\\d+", "lane-", "details.mq-det", "window._mq",
+                   "_mpCarry"):
+        assert needle in js, needle

@@ -6,8 +6,8 @@
 - 그리는 함수는 하나다(결정 3·15): `band_html(b, place=…)`. 상세 머리(`head`)는 단추를 달고, 패널(`panel`)은 단추가
   없다(결정 17). 「지금」 줄(`row_html`)은 같은 재료로 그린 줄인 꼴이다. 게이트 로그 보기 머리(`merge_gate_view`)도
   단추 없는 꼴(`panel`)을 쓰되 `.mp-slot` 자리로 감싸지 않는다 — 그 쪽 받기는 `gate.json` 하나다.
-- 머지 큐 맨 위 요약 카드(이슈 #1217 마크 2)도 같은 자리 `queue` 하나다 — 그리기는 `merge_queue.queue_summary_html`
-  이고 도는 요청 줄은 「지금」 줄과 같은 `_run_line` 이다.
+- 머지 큐의 줄 · 손댈 것 · 도는 중 · 차례(이슈 #2413 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음)도 같은 자리 `queue`
+  하나다 — 그리기는 `merge_queue.live_slot_html` 이고 도는 행의 단계 칸은 이 모듈의 `_track` 이다.
 - 띠 자리는 `.mp-slot[data-mpk]` 다. 이 자리를 `web/merge_band.js` 가 훑어 쪽마다 받기 하나로(`GET /merge/bands?k=…`)
   묶어 새로 받는다(구현자 검토 12~14·23). 살아 있는 요청(승인 대기·자동 차례·도는 중)이 있으면 `data-mppoll="4"`,
   없으면 `"30"`(새 요청이 생겼나만 본다). 경과는 `data-mpel`(시작 epoch)로 화면이 1초마다 센다.
@@ -278,8 +278,8 @@ def err_html(e):
 # ── 「지금」 줄 ────────────────────────────────────────────────────────────────
 
 def _run_line(b):
-    """도는 요청의 줄인 꼴 → (메타 글, 단계 칸) — 「지금」 줄(`row_html`)과 머지 큐 맨 위 요약 카드
-    (`merge_queue.queue_summary_html`, 이슈 #1217 마크 2)가 같이 쓴다. 메타는 「단계 i/N · 전체 n째 · ~쯤 끝」이고, 늦으면
+    """도는 요청의 줄인 꼴 → (메타 글, 단계 칸) — 「지금」 줄(`row_html`)이 쓴다(머지 큐의 도는 행 꼬리는 이슈 #2413 부터
+    `merge_rows.run_tail` 이다). 메타는 「단계 i/N · 전체 n째 · ~쯤 끝」이고, 늦으면
     끝 자리에 「보통보다 n 늦음」이 선다. 경과는 `data-mpel` 이라 화면이 1초마다 센다."""
     if b.get("no_stage_data"):
         where = "단계 자료 없음"
@@ -419,12 +419,12 @@ def now_slot(conn, *, now=None):
 
 
 def queue_slot(conn, *, token="", now=None):
-    """머지 큐 맨 위 요약 카드 자리(이슈 #1217 마크 2) — 그리기는 `merge_queue.queue_summary_html` 이 한다(halts·워커·
-    대기 이유·수리 상태가 거기 있다). 함수 안 import 는 순환 회피다(merge_queue 가 이 모듈을 부른다). 못 그리면
-    「머지 진행을 못 읽었다」 띠 하나(4초마다 다시 받는다)."""
+    """머지 큐의 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413) — 그리기는 `merge_queue.live_slot_html` 이 한다(정지·워커·
+    대기 이유·수리 상태가 거기 있다). 조각이라 행 몸통은 빈 자리다 — 브라우저가 옛 몸통을 옮겨 심는다. 함수 안 import 는
+    순환 회피다(merge_queue 가 이 모듈을 부른다). 못 그리면 「머지 진행을 못 읽었다」 띠 하나(4초마다 다시 받는다)."""
     try:
         import merge_queue
-        return merge_queue.queue_summary_html(conn, now, token=token)
+        return merge_queue.live_slot_html(conn, now, token=token)
     except Exception as e:                                  # noqa: BLE001 — 요약 하나가 화면을 죽이면 안 된다
         return _slot("queue", err_html(e), True, now)
 

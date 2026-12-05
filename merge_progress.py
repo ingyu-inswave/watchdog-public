@@ -244,22 +244,34 @@ def _generic_gate_event(row, p):
             "result": res, "log_offset": None, "lane": 0}
 
 
-def _fail_info(row, p, stages, profile):
-    """실패 띠의 재료(D8) → {"stage", "line", "kind", "detail"}."""
+def _fail_kind(row, p):
+    """실패 종류 — 시한 초과·보류·빨강(D8). `_fail_info` 와 `fail_briefs` 가 같이 쓴다."""
     detail = row.get("detail") or ""
     p = p or {}
     if (p.get("gate_timeout") or detail.startswith("게이트 타임아웃")
             or "남은 예산 안에 끝나지 않았다" in detail):
-        kind = FAIL_KIND_TIMEOUT
-    elif detail.startswith(merge_worker._HOLDS_PREFIX):
-        kind = FAIL_KIND_HOLD
-    else:
-        kind = FAIL_KIND_RED
-    stage = next((s["name"] for s in stages if s["state"] == "fail" and s["name"] != gs.GENERIC_GATE), None)
+        return FAIL_KIND_TIMEOUT
+    if detail.startswith(merge_worker._HOLDS_PREFIX):
+        return FAIL_KIND_HOLD
+    return FAIL_KIND_RED
+
+
+def _fail_stage(stage, p):
+    """실패 단계 대체 — 실패 사건이 없으면 진행 시각으로 준비·올리기를 가른다(그 밖 None)."""
     if stage is None and p.get("picked_at") and not p.get("gate_start_at") and not p.get("gate_skipped"):
-        stage = gs.PREP                                 # 게이트 전(충돌·사전 점검)에서 끝났다
-    elif stage is None and p.get("gate_ok") == 1:
-        stage = gs.UPLOAD                               # 게이트는 초록, 올리기에서 끝났다
+        return gs.PREP                                  # 게이트 전(충돌·사전 점검)에서 끝났다
+    if stage is None and p.get("gate_ok") == 1:
+        return gs.UPLOAD                                # 게이트는 초록, 올리기에서 끝났다
+    return stage
+
+
+def _fail_info(row, p, stages, profile):
+    """실패 띠의 재료(D8) → {"stage", "line", "kind", "detail"}."""
+    detail = row.get("detail") or ""
+    p = p or {}
+    kind = _fail_kind(row, p)
+    stage = next((s["name"] for s in stages if s["state"] == "fail" and s["name"] != gs.GENERIC_GATE), None)
+    stage = _fail_stage(stage, p)
     line = ""
     if stage not in (gs.PREP, gs.UPLOAD) and p.get("gate_start_at"):
         line = gs.first_fail_line(profile, gatelog.read(row["id"]) or "")
@@ -444,6 +456,41 @@ def issue_bands(conn, iid, now=None):
     multi = len({b["repo"] for b in out}) > 1
     for b in out:
         b["show_repo"] = multi
+    return out
+
+
+def live_bands(conn, now=None, repos=()):
+    """살아 있는 요청(승인 대기·자동 차례·도는 중) 전부의 띠와 저장소 보통 → `{"bands": {rid: 띠}, "normals": {repo: 보통}}`.
+
+    머지 큐 화면(이슈 #2413)이 4초마다 부른다 — `_Ctx` 하나라 단계 목록·보통은 저장소마다 한 번, 진행·단계 사건은 id
+    묶음 질의 둘이다(`band()` 를 행마다 부르면 행마다 새 `_Ctx`). 다음 판(`next`)은 싣지 않는다. `normals` 는 `repos`
+    의 저장소마다 낸다(쉬는 줄 꼬리 재료)."""
+    ctx = _Ctx(conn, now)
+    rows = ctx.live()
+    prog, stg = ctx.facts([r["id"] for r in rows])
+    bands = {}
+    for r in rows:
+        b = _band(ctx, r, prog.get(r["id"]), stg.get(r["id"]) or [])
+        if b is not None:
+            bands[r["id"]] = b
+    return {"bands": bands, "normals": {repo: ctx.normal(repo) for repo in repos}}
+
+
+def fail_briefs(conn, rows):
+    """실패 행들의 단계·종류 → `{rid: {"stage": str|None, "kind": str}}`(이슈 #2413 — 손댈 것 꼬리·정지 원인).
+
+    **게이트 로그를 읽지 않는다**(화면 길이 4초마다 부른다) — 진행·단계 묶음 질의 둘. 단계는 번호 레인(`lane=0`)의
+    첫 `fail` 사건(뭉뚱 「게이트」 칸 제외), 없으면 `_fail_info` 와 같은 대체(준비·올리기·None)."""
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return {}
+    prog, stg = tracker.merge_progress_map(conn, ids), tracker.merge_stages_map(conn, ids)
+    out = {}
+    for r in rows:
+        p = prog.get(r["id"]) or {}
+        stage = next((e["name"] for e in stg.get(r["id"]) or ()
+                      if not e.get("lane") and e.get("result") == "fail" and e["name"] != gs.GENERIC_GATE), None)
+        out[r["id"]] = {"stage": _fail_stage(stage, p), "kind": _fail_kind(r, p)}
     return out
 
 

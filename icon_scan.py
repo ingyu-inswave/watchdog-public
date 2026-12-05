@@ -37,6 +37,7 @@ def _constant_icons():
     import dash_model
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
+    import merge_rows_view
     import notifications
     import searchui
     import talkview
@@ -67,7 +68,9 @@ def _constant_icons():
             # 대시보드 판정 아이콘(이슈 #2386 판 2) — `dash_model.VERDICT` 딕트 룩업으로 내보내
             # 소스 스캔이 못 본다. 로딩 아이콘도 같다.
             | {ic for ic, _w in dash_model.VERDICT.values()}
-            | {dash_model.LOADING_ICON})
+            | {dash_model.LOADING_ICON}
+            # 머지 큐 행·줄 상태 아이콘(이슈 #2413) — `merge_rows_view.ICON` 딕트 룩업으로 그린다.
+            | set(merge_rows_view.ICON.values()))
 
 
 # 개인 묶음 자리(`config.PERSONAL_SRC`, 이슈 #2294 판 A) — 빈 값이면 개인 묶음이 없는 체크아웃이라 건너뛴다.

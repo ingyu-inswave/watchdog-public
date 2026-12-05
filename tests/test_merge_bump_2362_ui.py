@@ -15,6 +15,7 @@ import os
 import pytest
 
 import merge_queue
+import merge_rows
 import tracker
 from helpers import LiveConsole
 
@@ -323,7 +324,7 @@ def test_merge_status_head_falls_back_without_lane_counts():
         "자동 처리 · 승인 대기 0 · 등록, 자동 차례 2 · 진행 중 1")
 
 
-# ── ⑧ 요약 카드의 「다음」은 워커 순서다 — 보류 행도 든다(이슈 #2366) ─────────────────────────────
+# ── ⑧ 줄 행의 「다음」은 워커 순서다 — 보류 행도 든다(이슈 #2366, 요약 카드 → 줄 행은 #2413) ────────────────
 
 _NOW = datetime.datetime(2026, 12, 4, 12, 0, 0)
 _HELD = "보류(1/3): 게이트 도중 브랜치 이동"
@@ -335,45 +336,55 @@ def _row(rid, detail="", repo="edge", bump=0):
             "bump": bump}
 
 
-def test_sum_idle_next_matches_worker_when_head_is_held(conn):
-    """재현 그대로 — 앞 행이 보류, 뒤 행이 평이. 요약 카드의 「다음」과 `merge_req_next` 가 같은 행이다."""
+def _lanes(rows, alive):
+    """줄 행 자료 — 화면이 모으는 `facts` 가운데 이 그물이 쓰는 칸만 채운다(나머지는 빈 값)."""
+    facts = {"now": _NOW, "rows": sorted(rows, key=lambda r: -r["id"]), "halts": {}, "halt_meta": {}, "repairs": {},
+             "bands": {}, "normals": {}, "briefs": {}, "titles": {}, "alive": alive, "owned": set(),
+             "deploying": False, "pending": {}, "marks": {}, "auto": True}
+    return {x["key"]: x for x in merge_rows.lane_rows(facts)}
+
+
+def test_lane_next_matches_worker_when_head_is_held(conn):
+    """재현 그대로 — 앞 행이 보류, 뒤 행이 평이. 줄 행의 「다음」과 `merge_req_next` 가 같은 행이다."""
     a = _req(conn, "edge", "e1", detail=_HELD)
     b = _req(conn, "edge", "e2", detail="")
     assert tracker.merge_req_next(conn, "edge")["id"] == a
-    out = merge_queue._sum_idle("tok", tracker.merge_reqs(conn), (), _NOW, {"edge": False})
-    assert f'다음은 <a href="#mq{a}">큐 {a}</a>(보류 중' in out, out
-    assert f'그 뒤 <a href="#mq{b}">큐 {b}</a>' in out, out
+    lane = _lanes(tracker.merge_reqs(conn), {"edge": False})["edge"]
+    assert lane["tail"][0].startswith(f"다음은 큐 {a}(보류 중 — 워커가 다시 집는다) · 그 뒤 큐 {b} · "), lane
+    assert lane["kick"] == b
 
 
-def test_sum_idle_held_head_keeps_kick_for_the_plain_row_behind():
+def test_lane_held_head_keeps_kick_for_the_plain_row_behind():
     """맨 앞이 보류여도 같은 줄에 평이한 행이 있고 워커가 없으면 「지금 처리」는 그 행 몫으로 남는다."""
     rows = [_row(1, _HELD), _row(2)]
-    out = merge_queue._sum_idle("tok", rows, (), _NOW, {"edge": False})
-    assert "/merge/2/kick" in out and "/merge/1/kick" not in out, out
-    assert "워커가 안 떠 있음" in out, out
+    lane = _lanes(rows, {"edge": False})["edge"]
+    assert lane["kick"] == 2 and "워커가 안 떠 있음" in lane["tail"][0], lane
     # 워커가 떠 있으면 단추가 없다 — 평이한 머리와 같은 규칙
-    out = merge_queue._sum_idle("tok", rows, (), _NOW, {"edge": True})
-    assert "/kick" not in out and "워커가 도는 중" in out, out
+    lane = _lanes(rows, {"edge": True})["edge"]
+    assert lane["kick"] is None and "워커가 도는 중" in lane["tail"][0], lane
 
 
-def test_sum_idle_all_held_names_head_without_kick():
+def test_lane_all_held_names_head_without_kick():
     rows = [_row(1, _HELD), _row(2, "보류(2/3): dev-menus.json 겹침")]
-    out = merge_queue._sum_idle("tok", rows, (), _NOW, {"edge": False})
-    assert '다음은 <a href="#mq1">큐 1</a>(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다' in out, out
-    assert "/kick" not in out, out
+    lane = _lanes(rows, {"edge": False})["edge"]
+    assert lane["tail"][0] == "다음은 큐 1(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다", lane
+    assert lane["kick"] is None
 
 
-def test_sum_idle_held_head_with_plain_row_only_in_other_lane():
-    """평이한 행이 다른 저장소 줄에만 있으면 「모두 보류」가 아니고, 남의 줄 행을 「그 뒤」로 잇지 않는다."""
+def test_lane_held_head_with_plain_row_only_in_other_lane():
+    """남의 줄 행을 「그 뒤」로 잇지 않는다 — 줄 행은 저장소마다라, 보류 행뿐인 줄은 「모두 보류」이고 평이한 행은 제 줄의
+    「다음」이다(옛 요약 카드는 줄 셋을 한 줄로 말해 「모두 보류」가 아니라고 했다)."""
     rows = [_row(1, _HELD, repo="edge"), _row(2, repo="claude")]
-    out = merge_queue._sum_idle("tok", rows, (), _NOW, {"edge": False, "claude": False})
-    assert "모두 보류" not in out and "그 뒤" not in out and "/kick" not in out, out
-    assert '다음은 <a href="#mq1">큐 1</a>(보류 중 — 워커가 다시 집는다' in out, out
+    lanes = _lanes(rows, {"edge": False, "claude": False})
+    edge, claude = lanes["edge"], lanes["claude"]
+    assert "그 뒤" not in edge["tail"][0] and "큐 2" not in edge["tail"][0] and edge["kick"] is None, edge
+    assert edge["tail"][0].startswith("다음은 큐 1(보류 중)"), edge
+    assert claude["tail"][0].startswith("다음은 큐 2 · 워커가 안 떠 있음") and claude["kick"] == 2, claude
 
 
-def test_sum_idle_bumped_plain_row_ahead_of_held_is_next():
+def test_lane_bumped_plain_row_ahead_of_held_is_next():
     """당긴 평이한 행이 보류 행보다 앞이면 그 행이 「다음」 — 줄 차례(`merge_lane_key`) 그대로다."""
     rows = [_row(1, _HELD), _row(2, bump=1)]
-    out = merge_queue._sum_idle("tok", rows, (), _NOW, {"edge": False})
-    assert '다음은 <a href="#mq2">큐 2</a> · 워커가 안 떠 있음' in out and "/merge/2/kick" in out, out
-    assert "보류 중" not in out, out
+    lane = _lanes(rows, {"edge": False})["edge"]
+    assert lane["tail"][0].startswith("다음은 큐 2 · 워커가 안 떠 있음") and lane["kick"] == 2, lane
+    assert "보류 중" not in lane["tail"][0], lane

@@ -512,10 +512,11 @@ def test_seven_lists_carry_markers():
     assert '<div data-rows style="display:contents">' in _src("notifications.py")
     # 판정 T11-c 의 통지 묶음은 이슈 #2308 판 3 에서 「모두」 한 목록으로 합쳤다 — 따로 선 목록이 없다.
     assert 'id="notices"' not in _src("notifications.py")
-    assert '<div data-rows style="display:contents">' in _src("merge_queue.py")
+    # 머지 큐(이슈 #2413 판 1) — 절마다 목록 하나, 자식 하나하나가 행(`merge_rows_view`)
+    assert '<div class="mq-list" data-rows>' in _src("merge_rows_view.py")
     # 배치는 타일 격자다(#1078) — 타일 자체가 항목이고(.tilegrid > *), 첫 타일만 Tab 이 닿는다
     assert '<div class="tilegrid">' in _src("batch.py")
-    assert '<div class="card" tabindex="-1" id="mq' in _src("merge_queue.py")
+    assert '<div class="mq-item" id="{key}" tabindex="-1"' in _src("merge_rows_view.py")
     assert 'tabindex="{0 if first else -1}" data-key="job-' in _src("batch.py")
     # 비서 일정(판 G 가 google 플러그인으로 옮겼다) — 이슈 #2308 부터 공용 행 → 판 부품이라 행 자체가 항목(`data-nav-item`)이다
     assert "rowpanel.row(key=f'cal-" in _src(os.path.join("plugins", "google", "assist.py"))
@@ -620,9 +621,9 @@ def test_merge_request_cards_are_walkable_and_empty_queue_is_not_wrapped():
     found = _marked(merge_queue.render_page("T"))
     assert len(found) == 1
     _tag, attrs, kids = found[0]
-    assert attrs.get("style") == "display:contents"
+    assert attrs.get("class") == "mq-list"                        # 이슈 #2413 판 1 — 같은 절(손댈 것)의 목록 하나
     assert len(kids) == 2
-    assert all(a.get("tabindex") == "-1" and "card" in a["class"].split() for _t, a in kids)
+    assert all(a.get("tabindex") == "-1" and "mq-item" in a["class"].split() for _t, a in kids)
 
 
 def test_batch_job_cards_are_walkable_and_the_new_job_card_is_outside():

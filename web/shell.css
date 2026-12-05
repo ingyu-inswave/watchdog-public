@@ -1091,6 +1091,8 @@ details.tdq-src>summary::before{margin-right:2px}
 .dlist .dl-tt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlist .dl-more{flex:none;color:var(--muted);white-space:nowrap}
 .dlist .dl-sub{min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 그 이슈가 하려는 것(결정의 목적 칸, 이슈 #2416) — 첫 줄 아래 흐린 한 줄, 넘치면 말줄임 */
+.dlist .dl-goal{min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlist .dl-k{color:var(--warn);font-weight:600}
 .dlist .dl-k.mute{color:var(--muted)}
 .dlist .dl-go{display:inline-flex;color:var(--muted)}
@@ -3837,22 +3839,6 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .mq-status .btn.sm,.mq-wait .btn.sm{flex:none;width:auto;min-height:30px;padding:3px 10px;font-size:12.5px;
   border-radius:6px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .mq-wait{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
-/* 머지 큐 맨 위 요약 카드(이슈 #1217 마크 2) — merge_queue.queue_summary_html. 수 줄 · 지금 처리 줄(도는 요청마다 한 줄).
-   글·칸·단추 꼴은 머지 진행 띠(.mp-st·.mp-track·.mp-btn) 토큰을 그대로 쓴다. 0 인 수는 흐리게 */
-.mq-sum{padding:8px 14px;font-size:13.5px;line-height:1.5}
-.mq-sum p{margin:0}
-.mq-sum .num.zero{color:var(--muted)}
-.mq-sum-n{padding:4px 0}
-.mq-sum-run,.mq-sum-idle{border-top:1px solid var(--border);padding:7px 0 4px}
-.mq-sum-h{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
-.mq-sum-h .mp-st{font-size:13.5px}
-.mq-sum-h .msr{font-size:18px;line-height:1;vertical-align:-4px}
-.mq-sum-b{color:var(--muted)}
-.mq-sum-t{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text)}
-.mq-sum-h .mp-btn{margin-left:auto;min-height:30px}
-.mq-sum-m{color:var(--muted);margin-top:2px}
-.mq-sum .mp-track{height:6px;margin-top:6px}
-.mq-sum-run.is-stale{opacity:.6}
 .meta.links{line-height:1.7}
 .meta.links a{white-space:nowrap}
 /* 지금 화면(이슈 #2349, 설계 #2280) — `.nw-pg` 한 단: 손댈 것 · 방금 처리 · 돌고 있음 · 오늘 끝남 · 머지·push · 새로 맡기기 · 할 일 입력.
@@ -4836,6 +4822,24 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-more summary{font-size:12px;color:var(--muted);cursor:pointer}
 .dp-act{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 4px;border-top:1px solid var(--border);color:var(--text);text-decoration:none}
 .dp-act .msr{color:var(--muted);font-size:20px}
+/* 결정 머리 아래 목적 줄·볼 것 링크·배경 줄 목록(이슈 #2416) — 지금 시트·공유 판(.dp)·대화 결정 카드(.dc)·이슈 화면 카드(.dz)가
+   같은 이름을 쓴다. 볼 것은 새 탭 링크 알약(폰 390 에서 줄을 넘겨 감기고, 긴 라벨은 말줄임). 색은 셸 토큰만 */
+.dgoal{margin:0 0 4px;font-size:13px;line-height:1.5;color:var(--text);overflow-wrap:anywhere}
+.dgoal .dgl{margin-right:4px;color:var(--muted);font-weight:600}
+.dsee{display:flex;flex-wrap:wrap;gap:4px 8px;margin:0 0 4px;padding:0;list-style:none}
+.dsee li{min-width:0;max-width:100%}
+.dsee a{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:32px;padding:0 12px;box-sizing:border-box;
+  border:1px solid var(--control-border);border-radius:999px;background:var(--surface);color:var(--accent);font-size:13px;
+  text-decoration:none}
+.dsee a span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsee .msr{flex:none;font-size:18px}
+.dsee a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (pointer:fine){.dsee a:hover{background:var(--surface-2)}}
+@media (pointer:coarse){.dsee a{min-height:44px}}
+.dz .dgoal{margin:4px 0 0}
+.dz .dsee{margin:4px 0 0}
+.dbl{margin:0 0 4px;padding:0 0 0 20px;display:grid;gap:4px;line-height:1.55;overflow-wrap:anywhere}
+.dp-more .dbl{margin-top:4px}
 .dp-opt{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:16px;align-items:start;min-height:40px;padding:8px 4px;cursor:pointer;border-top:1px solid var(--border)}
 .dp-opt input{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:0;border:2px solid var(--control-border);border-radius:50%;background:var(--surface)}
 .dp-opt input:checked{border-color:var(--accent);background:var(--accent);box-shadow:inset 0 0 0 4px var(--surface)}
@@ -4884,7 +4888,12 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-pic .ph{display:block;width:100%;height:100%;border-radius:8px;overflow:hidden;border:1px solid var(--control-border);background:var(--surface-2)}
 .dp-pic.new .ph{animation:dpIn 200ms cubic-bezier(0.05,0.7,0.1,1)}
 .dp-pic img{display:block;width:100%;height:100%;object-fit:cover}
-.dp-pic .np{display:grid;place-items:center;height:100%;color:var(--muted)}
+/* 미리보기를 못 그린 칸(HEIC 등, #2403 판 3) — 그림 아이콘 · 형식 굵게 · 크기 */
+.dp-pic .np{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;font-size:12px;color:var(--muted);
+  font-variant-numeric:tabular-nums}
+.dp-pic .np b{color:var(--text);font-weight:600}
+/* 상한 막는 줄(#2403 판 3) — 사진 줄 맨 위 */
+.dp-lim:focus{outline:2px solid var(--danger);outline-offset:2px;border-radius:4px}
 .dp-pic .x{position:absolute;z-index:1;top:-16px;right:-16px;display:flex;align-items:center;justify-content:center;
   width:40px;height:40px;margin:0;padding:0;border:0;background:transparent;color:var(--surface);cursor:pointer}
 .dp-pic .x .dot{display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;
@@ -4918,7 +4927,8 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
    결정. 48px 칸 한 줄, 다섯 장까지 다, 여섯 장부터 다섯째 칸에 「+N」(덮음은 사진 바탕 72%). 칸은 `a.tm-shot` 이라 덮개
    (`web/talkmedia.js`)가 연다. 지워진 첨부는 점선 칸(`.dgot-x`)과 줄 아래 한 줄. 대화 면은 `web/talk.css` 의 같은 규칙이 이긴다 */
 .dgot{display:flex;flex-wrap:nowrap;gap:8px;margin-top:4px}
-.dgot>a.tm-shot,.dgot>.dgot-x{position:relative;flex:none;box-sizing:border-box;width:48px;height:48px;border-radius:8px;overflow:hidden}
+/* 칸은 48px 이 기본이고 줄이 좁으면(폰 정보 면 기록의 들여쓴 줄) 정사각형 그대로 줄어든다 — 다섯 칸이 카드 끝을 넘지 않게(#2403 판 3) */
+.dgot>a.tm-shot,.dgot>.dgot-x{position:relative;flex:0 1 48px;min-width:0;box-sizing:border-box;height:auto;aspect-ratio:1/1;border-radius:8px;overflow:hidden}
 .dgot>a.tm-shot{border:1px solid var(--control-border);background:var(--surface-2);cursor:zoom-in}
 .dgot>a.tm-shot>img{display:block;width:100%;height:100%;max-height:none;object-fit:cover;border-radius:0}
 .dgot>.dgot-x{border:1px dashed var(--control-border);background:transparent}
@@ -4946,6 +4956,10 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .tm-ov button:focus-visible{outline:2px solid var(--photo-ink);outline-offset:2px}
 .tm-ov-stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
 .tm-ov-stage img{display:block;max-width:100%;max-height:100%;transform-origin:center;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
+/* 긴 캡처 폭 맞춤(이슈 #2403 판 3, 2회차 판단 26) — 스크립트가 그림 폭·높이를 px 로 깔고 세로 굴리기도 `transform` 으로 한다(무대는
+   그대로 `overflow:hidden`·`touch-action:none` — 키우기·넘기기와 한 좌표). 아래 줄 쪽지는 폰에서만(아래 넓은 창·정밀 포인터 묶음이 끈다) */
+.tm-ov-stage.tm-tall img{max-width:none;max-height:none}
+.tm-ov-hint{flex:1;min-width:0;text-align:center;font-size:var(--fs-meta,12px);opacity:.8}
 /* 배율 단추와 마우스 손맛(이슈 #2331) — [−]·[배율]·[+] 는 넓은 창·정밀 포인터에서만 선다(폰 머리 줄은 그대로). 무대 커서는
    1배에서 두 번 클릭 키우기를 알리는 zoom-in, 키운 뒤에는 끌기 grab·grabbing */
 .tm-ov-zoom{display:none;flex:none;align-items:center;gap:4px}
@@ -4953,7 +4967,8 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 @media (min-width:1180px),(pointer:fine){
   .tm-ov-zoom{display:flex}
   .tm-ov-stage{cursor:zoom-in}
-  .tm-ov-stage.tm-big{cursor:grab}
+  .tm-ov-stage.tm-big,.tm-ov-stage.tm-tall{cursor:grab}
+  .tm-ov-hint{display:none}
   .tm-ov-stage.tm-grab{cursor:grabbing}
 }
 @media (prefers-reduced-motion:reduce){

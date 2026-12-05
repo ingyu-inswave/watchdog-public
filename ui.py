@@ -1984,6 +1984,12 @@ TALK_CSS = _web("talk.css")
 # 대시보드(`/dashboard`, 이슈 #2386) — `dashboard_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 표 칸 폭·차트 파생 토큰 넷·고른 행 바탕 10% 는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 DASHBOARD_CSS = _web("dashboard.css")
+# 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
+# 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
+MQ_CSS = _web("mq.css")
+# 머지 큐 행 펼침과 주소 조각(이슈 #2413 판 1) — 펼친 행을 `#mq<id>`·`#lane-<키>` 로 남기고 로드·hashchange 때 다시 연다.
+# `merge_queue.render_page` 끝 인라인. 주소를 짓지 않아 `_web` 이다.
+MQ_JS = _web("mq.js")
 # 정보 면(`/issues/<id>`)의 대화 탭 상태 30초 받기 — 머리 면 전환(`nav.faces[data-state]`)의 탭 상태 칸을 바꾼다. 이슈 상세가
 # 끝에 인라인으로 싣는다. 주소는 그 `data-state` 에서 읽어 `_web` 이다.
 FACETAB_JS = _web("facetab.js")

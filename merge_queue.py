@@ -48,6 +48,7 @@ import links
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
 import merge_predict  # 등록 전 대기열 충돌 예측(이슈 #1539) — merge_predict 는 tracker·config 만 부른다
 import merge_progress
+import merge_rows_view  # 머지 큐 행·줄·절 그리기(이슈 #2413) — merge_queue 를 import 하지 않는다
 import merge_worker
 import notify
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
@@ -731,9 +732,10 @@ def _links_line(parts):
     return '<p class="meta links">' + " · ".join(parts) + "</p>"
 
 
-def _req_card(token, r, halted="", superseded=False, known=frozenset(),
-              bmap=None, wts=None, wait=None, repair=None, deployed=None, lane_pos=None, now=None):
-    """요청 카드 하나. `halted` 는 **이 행의 저장소** 정지 사유다(빈 문자열이면
+def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
+                bmap=None, wts=None, wait=None, repair=None, deployed=None, lane_pos=None, now=None):
+    """요청 하나의 펼침 몸통(이슈 #2413 판 1 — 옛 요청 카드의 안쪽 글자 그대로, 바깥 `<div class="card" id="mq…">` 는
+    행(`merge_rows_view.item_html`)이 갈음한다). `halted` 는 **이 행의 저장소** 정지 사유다(빈 문자열이면
     안 섰다) — 승인 확인 문구가 그 저장소 얘기를 해야 한다.
 
     `superseded`(이슈 #189 7항): 같은 (저장소·브랜치·base) 의 **뒤** 요청이
@@ -848,7 +850,6 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
              '-webkit-box-orient:vertical;overflow:hidden"'
              f' title="{ui.esc(r["green"])}"' if closed else "")
     return (
-        f'<div class="card" tabindex="-1" id="mq{int(r["id"])}">'
         '<div class="card-head">'
         f'<span class="card-title">{ui.esc(r["branch"])} → '
         f'{ui.esc(r["base"])}</span>{repo_pill}{ui.pill(kind, label, ic)}{_deploy_pill(deployed)}'
@@ -863,7 +864,7 @@ def _req_card(token, r, halted="", superseded=False, known=frozenset(),
         f'{ui.link_refs(textlinks.esc(r["green"]), known)}</p>'
         + _links_line([_range_link(r), *_screen_links(r, bmap or {}, wts or {}),
                        sha_link, _log_link(r)])
-        + detail + btns + '</div>')
+        + detail + btns)
 
 
 # ── 대기 이유(이슈 #1139 마크 2) ────────────────────────────────────────────
@@ -919,6 +920,34 @@ def worker_alive(repo=None):
     return False
 
 
+def worker_lanes(proc_root=None):
+    """명시 `--repo <키>` 로 뜬 머지 워커가 쥔 저장소 키 모음 — 못 읽으면 None(이슈 #2413 「머지 뒤 작업」).
+
+    `worker_alive` 와 달리 `--repo` 없는 옛 꼴(`--tick` 이 띄우기 실패 때 그 자리에서 도는 것)은 넣지 않는다 — 그 꼴은
+    모든 저장소에 참이라 줄 판정에 쓰면 5분 타이머마다 줄 셋이 다 「머지 뒤 작업」으로 깜박인다. argv 판정은
+    `_worker_argvs` 와 같고 `/proc` 를 **읽기만** 한다(자리는 `worktree_procs.proc_root()` — 시험이 돌린다)."""
+    import worktree_procs   # 지연 import — 화면 길에서만 쓴다
+    root = proc_root or worktree_procs.proc_root()
+    try:
+        pids = [d for d in os.listdir(root) if d.isdecimal()]
+    except OSError:
+        return None
+    out = set()
+    for pid in pids:
+        try:
+            with open(os.path.join(root, pid, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0")]
+        except OSError:
+            continue
+        if not (any(a.endswith("merge_worker.py") for a in argv) and ("--drain" in argv or "--tick" in argv)):
+            continue
+        if "--repo" in argv:
+            i = argv.index("--repo")
+            if i + 1 < len(argv) and argv[i + 1]:
+                out.add(argv[i + 1])
+    return out
+
+
 def _minutes_since(stamp, now):
     try:
         then = _dt.datetime.fromisoformat(str(stamp)[:19])
@@ -933,7 +962,7 @@ def wait_reason(r, rows, halted="", alive=False, now=None, halts=()):
     갈래: ① 그 저장소가 정지(해제가 먼저라 깨우기도 없다) ② 진행 중 행이 있다 — 차례(「앞 차례 N건」·「다음 차례」)만
     ③ 진행 중은 없고 워커가 떠 있다 — 곧 집는다 ④ 워커가 없다(또는 못 읽었다) — 타이머가 5분 안에 집는다, 이때만
     「지금 처리」. ②가 진행 중 큐 번호·몇 분째·게이트 상한을 행마다 달던 꼬리는 걷었다(이슈 #1217 결정 1) — 대기 행
-    여덟 장이 같은 글을 여덟 번 말했고, 진행은 맨 위 요약 카드(`queue_summary_html`) 한 곳이 말한다. 보류 행(`is_held`)은 ①③④ 대신 「사유를 정리해야 민다」이고 깨우기가 없다. 앞 차례는 워커의
+    여덟 장이 같은 글을 여덟 번 말했고, 진행은 줄 행과 도는 행(`live_slot_html`, 이슈 #2413)이 말한다. 보류 행(`is_held`)은 ①③④ 대신 「사유를 정리해야 민다」이고 깨우기가 없다. 앞 차례는 워커의
     순서(`merge_req_next(repo)` — **그 저장소 줄 안**의 줄 차례 `tracker.merge_lane_key`, 이슈 #1538·#2362)대로 세고, 보류 행도
     센다 — 워커는 보류 행을 틱마다 다시 집어 게이트를 다시 돌린다(`drain` 의 `held` 는 한 패스 동안만 산다). 진행 중도 같은 저장소 행만이다 — 다른 저장소 게이트는 이 행을 막지 않는다. `alive` 는
     이 행 저장소의 워커다(`worker_alive(repo)`). `halts`(정지한 저장소 키 모음)는 옛 호출 꼴로 남았다 — 같은
@@ -941,7 +970,7 @@ def wait_reason(r, rows, halted="", alive=False, now=None, halts=()):
     if now is None:
         now = _dt.datetime.now()
     if halted:
-        return (f"{_repo_label(_repo_of(r))} 큐가 정지해 안 민다 — 위 배너에서 해제해야 돈다", False)
+        return (f"{_repo_label(_repo_of(r))} 큐가 정지해 안 민다 — 줄을 눌러 정지를 풀어야 돈다", False)
     lane = _repo_of(r)
     me = tracker.merge_lane_key(r)
     ahead = sum(1 for x in rows if x["state"] == "approved" and x["id"] != r["id"]
@@ -970,7 +999,7 @@ def _kick_form(token, rid):
 
 def _wait_html(token, r, text, kick, bump=False):
     """approved 카드의 대기 줄 — 글과 (워커가 없을 때만) 작은 「지금 처리」, (줄 맨 앞이 아닐 때만) 작은 「다음 차례로」.
-    평이한 원래 detail 은 툴팁이다(보류 사유는 `_req_card` 가 문단으로 따로 보인다)."""
+    평이한 원래 detail 은 툴팁이다(보류 사유는 `_req_detail` 이 문단으로 따로 보인다)."""
     btn = (_kick_form(token, r["id"]) if kick else "") + (_bump_form(token, r["id"]) if bump else "")
     orig = "" if is_held(r) else (r.get("detail") or "")
     title = f' title="{ui.esc(orig)}"' if orig else ""
@@ -1260,14 +1289,13 @@ def _repair_note(repair):
     return f'<p class="meta mq-repair">{text} · {link}</p>'
 
 
-# ── 맨 위 「큐 요약」 카드(이슈 #1217 마크 2) ──────────────────────────────────
+# ── 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 판 1 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음) ──────────────────
 #
-# 대기 행이 쌓이면 큐가 일하는지 한눈에 안 보였다 — 행마다가 아니라 맨 위 한 장이 넷(몇 건 · 지금 무엇 · 얼마나 진행 ·
-# 얼마나 지남)에 답한다. 세 줄을 넘기지 않는다: 수 줄, 지금 처리 줄(도는 요청이 저장소마다 여럿이면 한 줄씩).
-# `merge_band._slot("queue", …)` 자리라 `web/merge_band.js` 가 도는 중엔 4초, 아니면 30초마다 다시 받는다
-# (`GET /merge/bands?k=queue` → `merge_band.queue_slot` → 이 함수). 숫자는 새로 세지 않는다 — 진행 재료는
-# `merge_progress.band`, 그림은 「지금」 줄과 같은 `merge_band._run_line` 이다.
-_SUM_TITLE_CUT = 40
+# 값은 `queue_facts` 한 곳이 모으고(`merge_rows` 의 `facts` 꼴), 행·줄 자료는 `merge_rows`, 그리기는 `merge_rows_view`
+# 다. `merge_band._slot("queue", …)` 자리 하나라 `web/merge_band.js` 가 도는 중엔 4초, 아니면 30초마다 다시 받는다
+# (`GET /merge/bands?k=queue` → `merge_band.queue_slot` → `live_slot_html`). **조각 길은 git·휴일 판정·워크트리 목록을
+# 치지 않는다** — push 대기는 캐시만(`push_pending_peek`), 근무 창·push 세션은 안 부르고, 행 몸통은 빈 자리다(브라우저가
+# 같은 `data-mpkeep` 의 옛 몸통을 옮겨 심는다). 몸통은 화면(`render_page`)이 30초마다 새로 그린다.
 
 
 def _halts(conn):
@@ -1275,51 +1303,6 @@ def _halts(conn):
     return {k: v for k, v in (
         (k, tracker.setting_get(conn, merge_worker.halt_key(k), ""))
         for k in config.MERGE_REPOS) if v}
-
-
-def _cnt(n):
-    """수 — `.num`, 0 은 흐리게."""
-    return f'<span class="num{" zero" if not n else ""}">{int(n)}</span>'
-
-
-def _sum_counts(rows, halts, repairs, now):
-    waiting = sum(1 for r in rows if r["state"] == "waiting")
-    approved = sum(1 for r in rows if r["state"] == "approved")
-    running = sum(1 for r in rows if r["state"] == "running")
-    states = [v["key"] for v in repairs.values() if v]
-    fails = sum(1 for k in states if k in OPEN_FAIL_KEYS)
-    sub = [(w, sum(1 for k in states if k == key))
-           for key, w in (("repairing", "수리 중"), ("repair_idle", "수리 멈춤"), ("repair_held", "수리 보류"))]
-    sub = " · ".join(f"{w} {_cnt(n)}" for w, n in sub if n)
-    today = now.strftime("%Y-%m-%d")
-    merged = sum(1 for r in rows if r["state"] == "merged" and str(r.get("updated") or "")[:10] == today)
-    head = (f"⛔ {ui.esc(' · '.join(_repo_label(k) for k in halts))} 정지 · " if halts else "")
-    return (f'<p class="mq-sum-n">{head}'
-            f'<b>남은 차례</b> {_cnt(waiting + approved + running)}건'
-            f'(진행 {_cnt(running)} · 자동 {_cnt(approved)} · 승인 대기 {_cnt(waiting)})'
-            f' · <b>실패</b> {_cnt(fails)}건' + (f"({sub})" if sub else "")
-            + f' · <b>오늘 머지</b> {_cnt(merged)}건</p>')
-
-
-def _sum_run(r, b, title):
-    """도는 요청 한 줄 — 저장소 알약 · 브랜치 → base · 이슈(행 `#mq{id}` 로) · 게이트 로그, 그 아래 진행."""
-    meta, track = merge_band._run_line(b)
-    if b.get("deadline_hm"):
-        meta += (f' · 상한 {_num_s(str(b.get("gate_budget_min") or merge_progress.GATE_BUDGET_SEC // 60) + "분")}'
-                 f'({_num_s(b["deadline_hm"])})')
-    name = f'#{int(r["issue_id"])} {title}'
-    cut = name[:_SUM_TITLE_CUT] + "…" if len(name) > _SUM_TITLE_CUT else name
-    return (f'<div class="mq-sum-run" data-mplive data-rid="{int(r["id"])}">'
-            f'<div class="mq-sum-h"><span class="mp-st run">{ui.icon("progress_activity")} 지금 처리</span>'
-            f'{ui.pill("idle", _repo_label(_repo_of(r)))}'
-            f'<span class="mq-sum-b">{ui.esc(r["branch"])} → {ui.esc(r["base"])}</span>'
-            f'<a class="mq-sum-t" href="#mq{int(r["id"])}" title="{ui.esc(name)}">{ui.esc(cut)}</a>'
-            f'{merge_band._log_btn(b)}</div>'
-            f'<p class="mq-sum-m">{meta}</p>{track}</div>')
-
-
-def _num_s(text):
-    return f'<span class="num">{ui.esc(text)}</span>'
 
 
 def _alive_for(alive, repo):
@@ -1332,73 +1315,81 @@ def _alive_for(alive, repo):
     return alive
 
 
-def _sum_idle(token, rows, halts, now, alive):
-    """도는 요청이 없을 때의 한 줄 — 다음 차례가 있으면 `wait_reason` 의 ③④ 글(워커가 없으면 「지금 처리」), 정지면
-    배너로, 승인 대기뿐이면 그 말, 아무것도 없으면 「처리할 머지 없음」.
-
-    「다음」은 워커가 집는 순서(`tracker.merge_lane_key`)의 첫 행이고 **보류 행도 든다**(이슈 #2366) — 워커는 보류 행을
-    틱마다 다시 집는다(`tracker._merge_lane_ahead`). 맨 앞이 보류 행이면 그 행을 「다음」으로 이름하고, 같은 줄에 보류
-    아닌 행이 있으면 「그 뒤 큐 M」을 그 행의 `wait_reason` 글로 잇는다 — 「지금 처리」도 그 행 몫이다(깨운 워커가 같은
-    패스에서 보류 행을 다시 보고 이어 그 행을 민다). 자동 차례가 모두 보류면 단추 없이 「사유를 정리해야 민다」다(깨워도
-    같은 보류다)."""
-    queued = sorted((r for r in rows if r["state"] == "approved" and _repo_of(r) not in halts),
-                    key=tracker.merge_lane_key)
-    kick = ""
-    if queued:
-        first = queued[0]
-        head = f'다음은 <a href="#mq{int(first["id"])}">큐 {int(first["id"])}</a>'
-        if not is_held(first):
-            text, can = wait_reason(first, rows, "", _alive_for(alive, _repo_of(first)), now, halts)
-            out = f'지금 처리 없음 — {head} · {ui.esc(text.split(" · ", 1)[-1])}'
-            kick = _kick_form(token, first["id"]) if can else ""
-        elif all(is_held(r) for r in queued):
-            out = f"지금 처리 없음 — {head}(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다"
-        else:
-            out = f"지금 처리 없음 — {head}(보류 중 — 워커가 다시 집는다, 사유는 그 카드)"
-            plain = next((r for r in queued if not is_held(r) and _repo_of(r) == _repo_of(first)), None)
-            if plain is not None:
-                text, can = wait_reason(plain, rows, "", _alive_for(alive, _repo_of(plain)), now, halts)
-                out += (f' · 그 뒤 <a href="#mq{int(plain["id"])}">큐 {int(plain["id"])}</a>'
-                        f' · {ui.esc(text.split(" · ", 1)[-1])}')
-                kick = _kick_form(token, plain["id"]) if can else ""
-    elif halts:
-        out = (f'⛔ {ui.esc(" · ".join(_repo_label(k) for k in halts))} 큐가 정지해 아무것도 안 민다'
-               ' — 위 배너에서 해제해야 돈다')
-    elif any(r["state"] == "waiting" for r in rows):
-        out = "지금 처리 없음 — 승인 대기만 있다, 승인해야 차례에 든다"
-    else:
-        out = "처리할 머지 없음"
-    return f'<div class="mq-sum-idle meta mq-wait"><span>{out}</span>{kick}</div>'
+def _deploying():
+    """배포가 도는 중인가 — 배포하는 저장소가 있을 때만 배포 락을 비대기로 잰다. 못 재면 아니라고 본다."""
+    if not _deploy_repos():
+        return False
+    try:
+        return bool(merge_worker.deploy_running())
+    except OSError:
+        return False
 
 
-def queue_summary_html(conn, now=None, *, token="", rows=None, halts=None, repairs=None, alive=...):
-    """맨 위 요약 카드 자리(`.mp-slot[data-mpk=queue]`). `rows`·`halts`·`repairs` 는 화면(`render_page`)이 이미 센 것을
-    넘기는 자리이고, 조각(`merge_band.queue_slot`)은 안 넘겨 여기서 센다. `alive` 는 워커 확인 값(안 주면 필요할 때만
-    `/proc` 을 훑는다). 화면은 저장소별 사전(`{저장소: 값}`, 이슈 #1538)을 넘긴다 — `_alive_for`."""
-    now = now or _dt.datetime.now().replace(microsecond=0)
+def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=None, shown=()):
+    """머지 큐 행·줄 재료 한 벌(`merge_rows` 의 `facts` 꼴, 이슈 #2413). 화면은 이미 읽은 `rows`·`halts`·`repairs` 와
+    `pending_fn=push_pending_cached` 를 넘기고, 조각은 안 넘겨 여기서 읽는다(push 대기는 캐시만 — `push_pending_peek`).
+
+    워커 확인은 자동 차례가 있는 저장소만(`worker_alive`), 머지 뒤 작업은 명시 `--repo` 워커만(`worker_lanes`),
+    배포 락은 배포 저장소가 있을 때만 잰다. 실패 요약(`fail_briefs`)은 손댈 것 실패와 정지를 건 행만, 이슈 제목은
+    살아 있는 행과 손댈 것 행만 — 둘 다 게이트 로그를 안 읽는 묶음 질의다. 오늘 끝남 몫은 화면이 더한다.
+
+    `shown` 은 배포 판정에 더할 행(`deploy_marks` 의 둘째 인자) — 전부 보기 화면은 행 전부를 넘겨 옛 종결 행에도
+    배포 알약이 서게 한다. 기본 화면의 오늘 머지는 저장소마다 최근 `DEPLOY_PROBE` 건 안이라 빈 값이면 된다."""
+    import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다(순환 피하기)
     rows = tracker.merge_reqs(conn) if rows is None else rows
     halts = _halts(conn) if halts is None else halts
     repairs = repair_map(conn, rows, now) if repairs is None else repairs
-    running = sorted((r for r in rows if r["state"] == "running"), key=lambda r: r["id"])
-    lines = []
-    for r in running:
-        b = merge_progress.band(conn, r["id"], now, with_next=False)
-        if b is None or b["state"] != "running":
-            continue
-        iss = tracker.get(conn, r["issue_id"]) or {}
-        lines.append(_sum_run(r, b, iss.get("title") or ""))
-    if not lines:
-        lines.append(_sum_idle(token, rows, halts, now, alive))
-    inner = '<div class="card mq-sum">' + _sum_counts(rows, halts, repairs, now) + "".join(lines) + "</div>"
-    return merge_band._slot("queue", inner, bool(running), now)
+    pending_fn = pending_fn or push_pending_peek
+    lb = merge_progress.live_bands(conn, now, repos=tuple(config.MERGE_REPOS))
+    halt_meta = {k: merge_worker._halt_meta(conn, k) for k in halts}
+    by_id = {int(r["id"]): r for r in rows}
+    needs_fail = [r for r in rows if r["state"] == "failed"
+                  and (repairs.get(int(r["id"])) or {}).get("key") in merge_rows.NEEDS_FAIL_KEYS]
+    meta_rows = [by_id[int(m["row"])] for m in halt_meta.values() if m and int(m["row"]) in by_id]
+    brief_rows = list({int(r["id"]): r for r in needs_fail + meta_rows}.values())
+    title_ids = [int(r["issue_id"]) for r in rows if r["state"] in ("waiting", "approved", "running")]
+    title_ids += [int(r["issue_id"]) for r in needs_fail]
+    return {"now": now, "rows": rows, "halts": halts, "halt_meta": halt_meta, "repairs": repairs,
+            "bands": lb["bands"], "normals": lb["normals"],
+            "briefs": merge_progress.fail_briefs(conn, brief_rows),
+            "titles": tracker.issue_titles(conn, list(dict.fromkeys(title_ids))),
+            "alive": {k: worker_alive(k) for k in dict.fromkeys(_repo_of(r) for r in rows if r["state"] == "approved")},
+            "owned": worker_lanes(), "deploying": _deploying(),
+            "pending": {k: pending_fn(k) for k in push_repos()},
+            "marks": _marks_for(rows, shown, peek=pending_fn is push_pending_peek),
+            "auto": tracker.setting_get(conn, "merge.auto", "1") == "1"}
 
 
-def _status_card(rows):
-    """상단 상태 카드 한 장(이슈 #1139 마크 3) — 자동 처리 행과 저장소별 push 행을 한 카드에 행으로 쌓는다. 그전엔
-    카드 셋이 각자 전폭 단추를 달아 목록 위를 세 칸 먹었고, 「지금 push — 콘솔이 직접 민다」 같은 긴 단추가 카드 왼쪽에
-    크게 떠 무엇이 주 화면인지 흐렸다. 행 = 왼쪽 글 · 오른쪽 알약과 짧은 `btn ghost sm`, 긴 설명은 툴팁이다(흐름 머리
-    `flow_view.strip` 의 꼴)."""
-    return '<div class="card mq-status">' + "".join(rows) + "</div>"
+_LAST_MARKS = {}   # 화면(30초) 길이 마지막으로 잰 배포 판정 — 조각 길은 이것만 다시 쓴다
+
+
+def _marks_for(rows, shown, *, peek):
+    """배포 판정. 화면 길은 `deploy_marks` 로 재고 그 값을 남긴다. 조각 길(`peek`)은 git 을 치지 않고 화면이 남긴
+    값을 다시 쓴다 — `deploymark` 는 실패를 기억하지 않아, 부하 중 git 이 시한에 걸리면 4초 조각마다 요청 스레드를
+    최대 10초씩 붙잡기 때문이다(#2413 리뷰). 화면이 아직 안 쟀으면 빈 판정({})이다."""
+    if peek:
+        return _LAST_MARKS.get("v", {})
+    marks = deploy_marks(rows, list(shown))
+    _LAST_MARKS["v"] = marks
+    return marks
+
+
+def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None):
+    """줄 + 손댈 것 + 도는 중·차례 자리(`.mp-slot[data-mpk=queue]`). `facts` 는 화면이 모은 재료(없으면 여기서 모은다),
+    `bodies` 는 `{"mq<id>"|"lane-<키>": 몸통 HTML}` — None 이면(조각) 모든 행이 빈 몸통이다. 도는 행이 있으면 4초 받기.
+    `token` 은 옛 호출 꼴로 남았다 — 조각에는 폼이 없다(단추는 화면이 그린 몸통 안에만)."""
+    import merge_rows   # 지연 import — 순환 피하기
+    del token
+    now = now or _dt.datetime.now().replace(microsecond=0)
+    facts = queue_facts(conn, now) if facts is None else facts
+    li = merge_rows.live_items(facts)
+    inner = ('<div class="mq-live" data-mplive>' + merge_rows_view.stale_line()
+             + merge_rows_view.lanes_section(merge_rows.lane_rows(facts), bodies)
+             + merge_rows_view.list_section("needs", "손댈 것", str(len(li["needs"])), li["needs"], bodies)
+             + merge_rows_view.list_section("live", "도는 중 · 차례", merge_rows.live_head(li["live"]), li["live"],
+                                            bodies)
+             + '</div>')
+    return merge_band._slot("queue", inner, any(r["state"] == "running" for r in facts["rows"]), now)
 
 
 def _srow(text, side, *, repo="", role=""):
@@ -1515,22 +1506,6 @@ def _deploy_row(key, info):
             else ui.pill("warn", f"배포 전 {info['pre']}건", "hourglass_top"))
     return _srow(f'<span{ui.tip(tip)}><b>{ui.esc(label)} 배포</b>'
                  + (" — " + " · ".join(parts) if parts else "") + "</span>", pill, repo=key, role="deploy")
-
-
-def _deploy_subtitle(marks):
-    """머리 부제에 붙일 조각 — ` · claude-home 배포 큐 N 까지`(+ ` · 배포 전 k건`). 표가 없으면 빈 글."""
-    out = ""
-    for key, info in marks.items():
-        if info["mark"] is None:
-            continue
-        label = _repo_label(key)
-        if info["top"] is not None:
-            out += f' · {label} 배포 큐 {int(info["top"]["id"])} 까지'
-            if info["pre"]:
-                out += f' · 배포 전 {info["pre"]}건'
-        elif info["pre"]:
-            out += f' · {label} 배포 전 {info["pre"]}건'
-    return out
 
 
 def _auto_card(token, auto, halted_labels=()):
@@ -2083,127 +2058,50 @@ def open_failures(rows, *, in_base=None):
     return out
 
 
-def render_page(token, pushed=False, raced=False, show_all=False):
-    try:
-        conn = tracker.connect()
-        try:
-            rows = tracker.merge_reqs(conn)
-            auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
-            # **레지스트리 전체**를 훑는다 — 지금 목록에 행이 하나도 없는
-            # 저장소가 정지해 있을 수 있고(마지막 행이 종결된 뒤 해제를 잊음),
-            # 그 정지는 다음 등록을 조용히 세운다. 행에서만 키를 모으면 그
-            # 배너가 아무 데도 안 뜬다.
-            halts = _halts(conn)
-            flaky = flaky_rows(conn)
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        return ui.page("머지 큐", ui.alert("조회 실패", str(e), ""),
-                       active="/merge")
+def _push_ctx(key):
+    """(근무 창, 도는 push 세션) — 「지금 push」 행 재료. **창을 안 보는 저장소엔 `push_window()` 를 아예 안 부른다**:
+    그 저장소와 무관한 주말 경고가 뜨는 것이 #477 6항이 고친 오독이고, 덤으로 `holiday_guard.py` subprocess 도 한 번
+    덜 돈다. 배치 갈래만 도는 세션을 본다."""
+    spec = push_spec(key) or {}
+    running = (running_push_session(batch.catalog_job_id(spec.get("job")))
+               if spec.get("how") == "batch" else "")
+    return (push_window() if spec.get("window") else (True, "")), running
+
+
+def _lane_detail(token, lane, facts, window=(True, ""), running=""):
+    """줄 행의 펼침 몸통(이슈 #2413 판 1) — 지금 화면의 정지 배너(`_halt_card`)·push 행(`_push_card`)·배포 행
+    (`_deploy_row`)·「지금 처리」(`_kick_form`)를 글자 그대로 싣는다. 판 2 가 이 몸통을 시트·판으로 옮긴다."""
+    key = lane["key"]
+    out = _halt_card(token, key, facts["halts"][key]) if (facts.get("halts") or {}).get(key) else ""
+    rows = []
+    if push_spec(key):
+        rows.append(_push_card(token, key, *((facts.get("pending") or {}).get(key) or (None, "")), window, running))
+    if key in (facts.get("marks") or {}):
+        rows.append(_deploy_row(key, facts["marks"][key]))
+    if lane.get("kick"):
+        rows.append(f'<div class="meta mq-wait">{_kick_form(token, lane["kick"])}</div>')
+    if rows:
+        out += '<div class="card mq-status">' + "".join(rows) + "</div>"
+    return out or '<p class="meta">이 줄에는 지금 손댈 것이 없다.</p>'
+
+
+def _help_card(halts):
+    """하단 도움말 — 접힌 줄 「이 화면 도움말」 안(판단 27).
+
+    **시제**를 바꾼다 — 줄이 「정지」인데 도움말이 「머지까지 한다」 면 화면이 두 말을 한다(최종 리뷰 Fix B 부속).
+    문장을 덧대는 걸로는 부족하다: 현재형 단언이 그대로 남아 있으면 그게 곧 반박이다.
+
+    push 시각을 여기 박지 않는다(#760 G3-5) — 박아 둔 「09:00·18:00」 은 배치 화면에서 스케줄이 바뀐 뒤에도 그대로라
+    틀린 시각을 말했고, 사람은 그 글을 보고 「지금 push」(=팀 알림 1회 더)를 누를지 판단한다. 시각은 스케줄 표에서
+    그때그때 읽는다 — 표를 아는 `batch` 가 답한다(이 모듈이 표를 직접 읽으면 `tests/test_batch_eff_net.py` 의 「표를
+    아는 모듈은 둘뿐」 그물이 깨진다). 답은 세 갈래다 — 켜진 스케줄이면 그 시각, 잡이나 스케줄이 꺼졌으면 「안 돈다」
+    (「제 스케줄대로」 라고 하면 사람은 기다리는데 아무도 안 민다), 조회 실패(None)면 「못 읽었다」(모르는 것을 어느
+    쪽으로도 단정하지 않는다). 「지금 push」는 꺼진 잡도 당긴다(`batch.run_one` 은 잡의 켜짐을 안 본다)."""
     stopped = " · ".join(_repo_label(k) for k in halts)
-    # 「지금 push」 카드(이슈 #240 B2) — 자동 카드 아래에 **저장소마다 한
-    # 장**(#477 6항). 조회 실패는 셋 다 버튼 유지 쪽으로 접는다(fail-open —
-    # 헬퍼 docstring). **창을 안 보는 저장소엔 `push_window()` 를 아예 안
-    # 부른다**: 그 저장소와 무관한 주말 경고가 뜨는 것이 이 판이 고치는
-    # 오독이고, 덤으로 `holiday_guard.py` subprocess 도 한 번 덜 돈다.
-    push_cards = []
-    for key in push_repos():
-        spec = push_spec(key)
-        running = (running_push_session(batch.catalog_job_id(spec.get("job")))
-                   if spec.get("how") == "batch" else "")
-        push_cards.append(_push_card(
-            token, key, *push_pending_cached(key),
-            push_window() if spec.get("window") else (True, ""), running))
-    _superseded = superseded_fn(rows)
-    act, closed = _split_rows(rows, _superseded)
-    hidden = 0 if show_all else max(0, len(closed) - CLOSED_SHOWN)
-    shown = act + (closed if show_all else closed[:CLOSED_SHOWN])
-    # 참조 확인은 **화면 한 장에 한 번**(이슈 #715) — 카드마다 물으면 큐가
-    # 길수록 N+1 이다. 그리는 카드(`shown`)의 글만 본다.
-    # 실패 행의 수리 상태와 맨 위 요약 카드도 같은 연결에서 한 번(이슈 #1217) — 요약을 못 그려도 화면은 산다.
-    now = _dt.datetime.now().replace(microsecond=0)
-    # 워커는 저장소마다라(이슈 #1538) 떠 있는지도 승인된 행이 있는 저장소마다 한 번 본다 — {저장소: 값}
-    alive = {k: worker_alive(k) for k in dict.fromkeys(_repo_of(r) for r in rows if r["state"] == "approved")}
-    repairs, summary = {}, ""
-    try:
-        conn = tracker.connect()
-        try:
-            known = tracker.known_refs(
-                conn, *[t for r in shown
-                        for t in (r["green"], r.get("detail") or "")])
-            repairs = repair_map(conn, rows, now, _superseded)
-            try:
-                summary = queue_summary_html(conn, now, token=token, rows=rows, halts=halts,
-                                             repairs=repairs, alive=alive)
-            except Exception as e:                      # noqa: BLE001 — 요약 하나가 화면을 죽이면 안 된다
-                summary = merge_band._slot("queue", merge_band.err_html(e), True, now)
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        known = set()
-        # 요약 자리는 남긴다 — 회색 「못 읽음」 띠가 서고 띠 스크립트가 4초마다 다시 받는다(자리째 사라지면 갱신도 멈춘다)
-        summary = summary or merge_band._slot("queue", merge_band.err_html(e), True, now)
-    # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 머지 큐는 레일·subnav·서랍과 흐름의 머지 띠로 간다.
-    # 요약 카드는 정지 배너 **아래**다 — 정지 갈래의 「위 배너에서 해제」가 그 배너를 가리킨다.
-    # 배포 표(이슈 #2298) — 저장소마다 한 번 재고(같은 열쇠는 `deploymark` 가 기억한다) 카드 알약·상태 행·부제가 같이 쓴다.
-    marks = deploy_marks(rows, shown)
-    body = ("".join(_halt_card(token, k, v) for k, v in halts.items())
-            + (_pushed_banner() if pushed else "")
-            + (_push_raced_banner() if raced else "")
-            + summary
-            + _status_card([_auto_card(token, auto, [_repo_label(k) for k in halts])]
-                           + push_cards + [_deploy_row(k, v) for k, v in marks.items()]))
-    # 브랜치 맵도, 워크트리 허용목록도 **화면 한 장에 한 번**(이슈 #715) —
-    # 행마다 물으면 행 수만큼 `git worktree list` 가 뜬다(리뷰 1차 실측:
-    # 12행 `/merge?all=1` 이 허용목록만 24회였다). 맵은 그리는 행의 저장소마다
-    # 한 번, 허용목록은 저장소 횡단이라 통째로 한 번이다.
-    bmaps = {k: links.branch_map_for(k)
-             for k in dict.fromkeys(_repo_of(r) for r in shown)}
-    wts = links.worktree_index() if shown else {}
-    # 대기 이유의 재료도 화면 한 장에 한 번 — 워커 프로세스 확인은 승인된 행이 있을 때만 /proc 을 훑는다(위에서 셌다)
-    # 줄 안 차례(이슈 #2362)는 그리는 행이 아니라 전체 행으로 센다 — `GET /api/merge` 의 `lane_pos` 와 같은 셈이다
-    lanepos = lane_positions(rows)
-    cards = "".join(_req_card(token, r, halts.get(_repo_of(r), ""),
-                              superseded=_superseded(r), known=known,
-                              bmap=bmaps.get(_repo_of(r)), wts=wts,
-                              wait=(wait_reason(r, rows, halts.get(_repo_of(r), ""), _alive_for(alive, _repo_of(r)),
-                                                now, halts)
-                                    if r["state"] == "approved" else None),
-                              repair=repairs.get(int(r["id"])),
-                              deployed=marks.get(_repo_of(r), {}).get("state", {}).get(int(r["id"])),
-                              lane_pos=lanepos.get(int(r["id"])), now=now)
-                    for r in shown)
-    # 요청 카드는 자식 하나하나가 행인 목록이다(j/k, 이슈 #780 3k) — 빈 목록의
-    # 안내 카드는 행이 아니라서 감싸지 않는다. display:contents 라 배치는 그대로다.
-    body += ('<div data-rows style="display:contents">' + cards + '</div>'
-             if cards else
-             f'<div class="card">{ui.empty("머지 대기가 없다")}</div>')
-    # 잘린 건수를 화면이 말한다 — 조용히 잘리면 "그 머지가 사라졌다" 로 읽힌다.
-    if hidden:
-        body += (f'<p class="meta"><a href="{ui.base()}/merge?all=1">'
-                 f'종결 {hidden}건 더 — 전부 보기({len(rows)}건)</a></p>')
-    elif show_all and len(closed) > CLOSED_SHOWN:
-        body += f'<p class="meta"><a href="{ui.base()}/merge">최근만 보기</a></p>'
-    body += _flaky_card(flaky)
-    # 하단 도움말도 **시제**를 바꾼다 — 배너가 "안 밀고 있다" 인데 도움말이
-    # "머지까지 한다" 면 화면이 두 말을 한다(최종 리뷰 Fix B 부속). 문장을
-    # 덧대는 걸로는 부족하다: 현재형 단언이 그대로 남아 있으면 그게 곧
-    # 반박이다.
     tail = (('하는 것이 평상시 흐름인데, <b>지금 ' + ui.esc(stopped)
-             + ' 큐가 정지 상태라 그쪽은 멈춰 있다</b> — 위 배너의 해제 '
-               '버튼을 눌러야 다시 돈다. ')
+             + ' 큐가 정지 상태라 그쪽은 멈춰 있다</b> — 맨 위 「줄」에서 그 줄을 눌러 정지를 풀어야 다시 돈다. ')
             if halts else
             '한다 — 사람은 승인·취소·재시도만 한다. ')
-    # push 시각을 여기 박지 않는다(#760 G3-5) — 박아 둔 「09:00·18:00」 은
-    # 배치 화면에서 스케줄이 바뀐 뒤에도 그대로라 틀린 시각을 말했고, 사람은
-    # 그 글을 보고 「지금 push」(=팀 알림 1회 더)를 누를지 판단한다. 시각은
-    # 스케줄 표에서 그때그때 읽는다 — 표를 아는 `batch` 가 답한다(이 모듈이
-    # 표를 직접 읽으면 `tests/test_batch_eff_net.py` 의 「표를 아는 모듈은
-    # 둘뿐」 그물이 깨진다). 답은 세 갈래다 — 켜진 스케줄이면 그 시각, 잡이나
-    # 스케줄이 꺼졌으면 「안 돈다」(「제 스케줄대로」 라고 하면 사람은 기다리는데
-    # 아무도 안 민다), 조회 실패(None)면 「못 읽었다」(모르는 것을 어느 쪽으로도
-    # 단정하지 않는다). 「지금 push」는 꺼진 잡도 당긴다(`batch.run_one` 은 잡의
-    # 켜짐을 안 본다).
     sched = batch.catalog_sched_text((push_spec(PUSH_REPO) or {}).get("job"))
     if sched:
         push = ('EdgeSquare push 는 배치 잡이 제 스케줄대로 밀고'
@@ -2216,31 +2114,152 @@ def render_page(token, pushed=False, raced=False, show_all=False):
         push = ('EdgeSquare 자동 push 는 지금 안 돈다(잡이나 스케줄이 꺼졌다 — '
                 f'<a href="{ui.base()}/batch">배치 화면</a>) — 밀 때는 「지금 push」이고, 누를 '
                 '때마다 팀 Discord 알림이 1회 간다. ')
-    body += ('<div class="card"><p class="meta">워크트리 세션이 '
-             '<code>bin/merge-request</code> 로 등록하면 여기 쌓인다. 자동 '
-             '처리가 켜져 있으면 등록이 곧 승인이고, 워커가 순서대로 '
-             '<code>--no-ff</code> 머지까지 ' + tail + push
-             + 'claude-home 은 개인 저장소라 콘솔이 그 카드에서 바로 민다(근무 '
-               '창 없음).</p></div>')
-    # 요약 카드 자리를 4초·30초마다 다시 받는 스크립트(이슈 #1217 마크 2) — 「지금」·흐름·이슈 상세와 같은 것. 카드들 뒤
-    # 맨 끝에 둔다(카드 사이에 끼면 카드를 `<div class="card"` 로 자르는 그물들이 스크립트 글까지 카드로 읽는다).
-    body += f"<script>{ui.MERGE_BAND_JS}</script>"
-    waiting = sum(1 for r in rows if r["state"] == "waiting")
-    approved = sum(1 for r in rows if r["state"] == "approved")
-    running = sum(1 for r in rows if r["state"] == "running")
-    # 큐잉(approved)도 세어야 한다 — 안 세면 워커를 기다리는 백로그가
-    # 알약을 일일이 스크롤해 봐야만 보이는, 폰 한눈에 안 잡히는 사각이
-    # 된다(독립 리뷰 round 1 Minor).
-    subtitle = (f'{"자동" if auto else "승인"} 처리 · 승인 대기 {waiting}건 · '
-               f'등록, 자동 차례 {approved}건 · 진행 중 {running}건' + _deploy_subtitle(marks))
-    # 부제에도 박는다 — 배너를 스크롤로 지나쳐도 상태가 보인다. 어느 저장소가
-    # 섰는지까지 넣는다: 한쪽만 선 것과 둘 다 선 것은 다른 사실이다.
-    if halts:
-        subtitle = f"⛔ {stopped} 큐 정지됨 · " + subtitle
+    return ('<div class="card"><p class="meta">워크트리 세션이 '
+            '<code>bin/merge-request</code> 로 등록하면 여기 쌓인다. 자동 '
+            '처리가 켜져 있으면 등록이 곧 승인이고, 워커가 순서대로 '
+            '<code>--no-ff</code> 머지까지 ' + tail + push
+            + 'claude-home 은 개인 저장소라 콘솔이 그 줄에서 바로 민다(근무 '
+              '창 없음).</p></div>')
+
+
+def _done_more(more, total, show_all):
+    if show_all:
+        return f'<p class="mq-more"><a href="{ui.base()}/merge">최근만 보기</a></p>'
+    text = f"오늘 {more}건 더 · 전부 보기({total}건)" if more > 0 else f"전부 보기({total}건)"
+    return f'<p class="mq-more"><a href="{ui.base()}/merge?all=1">{text}</a></p>'
+
+
+def _done_section(rows, done, bodies, show_all):
+    """오늘 끝남 절(판단 17·39·40) — 행이 없어도 절은 선다(「전부 보기」 길을 남긴다). 요청이 하나도 없으면 한 줄."""
+    if not rows:
+        return ('<section class="mq-sec" data-sec="done"><p class="mq-empty">머지 요청이 없다 — 워크트리 세션이 '
+                '<code>bin/merge-request</code> 로 올리면 여기 쌓인다.</p></section>')
+    title = "전부" if show_all else "오늘 끝남"
+    if not done["items"]:
+        what = "끝난 머지가 없다" if show_all else "오늘 끝난 머지가 없다"
+        link = (f'<a href="{ui.base()}/merge">최근만 보기</a>' if show_all
+                else f'<a href="{ui.base()}/merge?all=1">전부 보기({len(rows)}건)</a>')
+        return (f'<section class="mq-sec" data-sec="done"><div class="mq-sec-h">{title}</div>'
+                f'<p class="mq-more">{what} · {link}</p></section>')
+    return merge_rows_view.list_section("done", title, done["head"], done["items"], bodies,
+                                        _done_more(done["more"], len(rows), show_all))
+
+
+def _page_parts(conn, token, rows, halts, now, show_all):
+    """화면 한 장의 재료와 몸통 — (줄+손댈 것+도는 중·차례 자리, 오늘 끝남 절). 연결 하나에서 한 번씩 읽는다.
+
+    몸통 재료는 **화면 한 장에 한 번**(이슈 #715): 참조 확인(`known_refs`)은 그리는 행의 글만, 브랜치 맵은 그 행의
+    저장소마다, 워크트리 허용목록은 통째로 한 번 — 행마다 물으면 행 수만큼 `git worktree list` 가 뜬다(리뷰 1차 실측:
+    12행 `/merge?all=1` 이 허용목록만 24회였다). 줄 안 차례(이슈 #2362)는 그리는 행이 아니라 전체 행으로 센다 —
+    `GET /api/merge` 의 `lane_pos` 와 같은 셈이다."""
+    import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
+    sup = superseded_fn(rows)
+    repairs = repair_map(conn, rows, now, sup)
+    facts = queue_facts(conn, now, rows=rows, halts=halts, repairs=repairs, pending_fn=push_pending_cached,
+                        shown=rows if show_all else ())
+    by_id = {int(r["id"]): r for r in rows}
+    # 오늘 끝남은 두 번 고른다 — 첫 번은 그릴 행과 묶일 실패를 알려고, 그 행의 실패 요약·제목·게이트 시간을 읽은 뒤
+    # 둘째 번이 꼬리를 쓴다(고르기는 순수 함수라 싸다).
+    first = merge_rows.done_items(facts, {}, show_all=show_all)
+    folded = [by_id[f] for it in first["items"] for f in it["folded"] if f in by_id]
+    facts["briefs"].update(merge_progress.fail_briefs(conn, folded))
+    facts["titles"].update(tracker.issue_titles(conn, [int(it["issue"]) for it in first["items"]]))
+    progress = tracker.merge_progress_map(conn, [it["id"] for it in first["items"] if it["kind"] == "ok"])
+    done = merge_rows.done_items(facts, progress, show_all=show_all)
+    live = merge_rows.live_items(facts)
+    lanes = merge_rows.lane_rows(facts)
+    drawn = [it["row"] for it in live["needs"] + live["live"] + done["items"]] + folded
+    known = tracker.known_refs(conn, *[t for r in drawn for t in (r["green"], r.get("detail") or "")])
+    marks = facts["marks"]
+    bmaps = {k: links.branch_map_for(k) for k in dict.fromkeys(_repo_of(r) for r in drawn)}
+    wts = links.worktree_index() if drawn else {}
+    lanepos = lane_positions(rows)
+
+    def detail(r, superseded=None):
+        repo = _repo_of(r)
+        return _req_detail(token, r, halts.get(repo, ""),
+                           superseded=sup(r) if superseded is None else superseded, known=known,
+                           bmap=bmaps.get(repo), wts=wts,
+                           wait=(wait_reason(r, rows, halts.get(repo, ""), _alive_for(facts["alive"], repo), now, halts)
+                                 if r["state"] == "approved" else None),
+                           repair=repairs.get(int(r["id"])),
+                           deployed=marks.get(repo, {}).get("state", {}).get(int(r["id"])),
+                           lane_pos=lanepos.get(int(r["id"])), now=now)
+    live_bodies = {f'mq{it["id"]}': detail(it["row"]) for it in live["needs"] + live["live"]}
+    for ln in lanes:
+        window, running = _push_ctx(ln["key"]) if push_spec(ln["key"]) else ((True, ""), "")
+        live_bodies[f'lane-{ln["key"]}'] = _lane_detail(token, ln, facts, window, running)
+    done_bodies = {}
+    for it in done["items"]:
+        body = detail(it["row"])
+        for f in it["folded"]:
+            if f in by_id:
+                body += f'<p class="meta mq-prev">앞선 실패 — 큐 {int(f)}</p>' + detail(by_id[f], superseded=True)
+        done_bodies[f'mq{it["id"]}'] = body
+    return (live_slot_html(conn, now, token=token, facts=facts, bodies=live_bodies),
+            _done_section(rows, done, done_bodies, show_all))
+
+
+def render_page(token, pushed=False, raced=False, show_all=False):
+    """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
+
+    맨 위 요약 카드와 머리 부제는 걷었다(판단 2) — 수는 절 머리·줄 행 「차례 N」·도는 행이 한 번씩 말한다. 행을
+    누르면 그 행 아래에 지금 카드 몸통이 그대로 펼쳐진다(임시 펼침 — 같은 POST 손잡이·같은 확인 문구, 판 2 가 시트·판으로
+    옮긴다). 줄 + 손댈 것 + 도는 중·차례는 `queue` 띠 자리라 4초·30초마다 다시 받고, 오늘 끝남·접힌 줄은 30초
+    자동 갱신 몫이다. 펼친 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 열린다(`web/mq.js`)."""
+    try:
+        conn = tracker.connect()
+        try:
+            rows = tracker.merge_reqs(conn)
+            auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+            # **레지스트리 전체**를 훑는다 — 지금 목록에 행이 하나도 없는 저장소가 정지해 있을 수 있고(마지막 행이
+            # 종결된 뒤 해제를 잊음), 그 정지는 다음 등록을 조용히 세운다. 행에서만 키를 모으면 그 줄이 「정지」로 안 선다.
+            halts = _halts(conn)
+            flaky = flaky_rows(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return ui.page("머지 큐", ui.alert("조회 실패", str(e), ""),
+                       active="/merge")
+    now = _dt.datetime.now().replace(microsecond=0)
+    try:
+        conn = tracker.connect()
+        try:
+            live, done = _page_parts(conn, token, rows, halts, now, show_all)
+        finally:
+            conn.close()
+    except Exception as e:                              # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다
+        # 자리는 남긴다 — 회색 「못 읽음」 띠가 서고 띠 스크립트가 4초마다 다시 받는다(자리째 사라지면 갱신도 멈춘다).
+        # 줄 몸통이 없으니 정지 해제는 옛 배너 그대로 맨 위에 둔다(해제 길을 잃지 않게).
+        live = ("".join(_halt_card(token, k, v) for k, v in halts.items())
+                + merge_band._slot("queue", merge_band.err_html(e), True, now))
+        done = ""
+    labels = [_repo_label(k) for k in halts]
+    # 접힌 줄 글도 정지를 반박하지 않는다 — 정지 중 「순서대로 민다」 는 줄의 「정지」와 두 말이다(`_auto_card` 와 같은 까닭)
+    stopped = " · ".join(labels)
+    if auto:
+        fold_t = (f"처리 방식 · 자동 — 다만 {stopped} 는 정지라 안 민다" if halts
+                  else "처리 방식 · 자동 — 등록되면 순서대로 민다")
+    else:
+        fold_t = (f"처리 방식 · 승인 — 다만 {stopped} 는 정지라 승인해도 안 민다" if halts
+                  else "처리 방식 · 승인 — 사람이 승인해야 민다")
+    folds = merge_rows_view.fold_html(
+        "auto", fold_t, '<div class="card mq-status">' + _auto_card(token, auto, labels) + "</div>")
+    if flaky:
+        folds += merge_rows_view.fold_html(
+            "flaky", f"flaky {merge_worker.FLAKY_WINDOW_DAYS}일 · {sum(int(g['n']) for g in flaky)}번 · "
+                     f"테스트 {len({g['test'] for g in flaky})}개", _flaky_card(flaky))
+    folds += merge_rows_view.fold_html("help", "이 화면 도움말", _help_card(halts))
+    # 띠 자리를 4초·30초마다 다시 받는 스크립트(이슈 #1217 마크 2)와 행 펼침·주소 조각(이슈 #2413)은 맨 끝에 둔다.
+    body = (f"<style>{ui.MQ_CSS}</style><div class=\"mq\">"
+            + (_pushed_banner() if pushed else "")
+            + (_push_raced_banner() if raced else "")
+            + live + done
+            + f'<section class="mq-sec mq-folds">{folds}</section>'
+            + f"</div><script>{ui.MERGE_BAND_JS}</script><script>{ui.MQ_JS}</script>")
     # 자동갱신(spec 4-3) — 이 화면엔 텍스트 입력이 없다(hidden 뿐, 실측). 텍스트 입력을 더하면
     # refresh 를 빼거나 '진행 중일 때만' 으로 좁혀라 — 테스트가 먼저 잡는다.
-    return ui.page("머지 큐", body, active="/merge", subtitle=subtitle,
-                   refresh=None if (pushed or raced) else 30)
+    return ui.page("머지 큐", body, active="/merge", refresh=None if (pushed or raced) else 30)
 
 
 def handle_run(rid, _form):

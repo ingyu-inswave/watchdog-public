@@ -2077,7 +2077,7 @@ def test_render_page_merged_and_canceled_cards_have_no_buttons(conn):
     """종결 상태(merged/canceled)는 버튼이 하나도 없어야 한다 — if/elif
     분기를 읽어야만 알 수 있는 사실이라 독립 리뷰가 직접 렌더로 확인하라고
     지적했다(round 1 Minor). '<div class="btns">' 자체가 안 나오는지까지
-    본다 — 빈 btns 문자열이면 그 wrapper 도 안 찍힌다(_req_card 구현)."""
+    본다 — 빈 btns 문자열이면 그 wrapper 도 안 찍힌다(_req_detail 구현)."""
     iid = tracker.create(conn, "이슈", size="M")
     r_merged = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, r_merged, "merged", "abc123")
@@ -2101,7 +2101,9 @@ def test_render_page_subtitle_counts_approved_backlog(conn):
         rid = tracker.merge_req_create(conn, iid, f"f{i}", "초록")
         tracker.merge_req_mark(conn, rid, "approved", "")
     html = merge_queue.render_page("tok")
-    assert "등록, 자동 차례 3건" in html
+    # 머리 부제는 걷었다(이슈 #2413 판단 2) — 백로그 수는 「도는 중 · 차례」 절 머리와 줄 행 「차례 N」이 말한다
+    assert "도는 중 0 · 차례 3 · " in html
+    assert '<span class="mq-tm num">차례 3</span>' in html
 
 
 def test_render_page_auto_card_reflects_setting_both_ways(conn):
@@ -2541,7 +2543,8 @@ def test_render_page_shouts_when_halted_and_offers_resume(conn):
     assert "정지" in html and "feature" in html
     assert '/merge/resume' in html, "해제 버튼이 있어야 한다"
     assert "alert" in html, "실패 상자로 띄워야 배너로 읽힌다"
-    assert "⛔" in html, "부제에도 박아 스크롤로 지나쳐도 보이게 한다"
+    assert 'class="mq-item mq-lane halt" id="lane-edge"' in html, \
+        "맨 위 줄 행이 「정지」로 선다(이슈 #2413 — 옛 부제 「⛔ … 정지됨」 자리)"
     tracker.setting_set(conn, merge_worker.HALT_KEY, "")
     clean = merge_queue.render_page("tok")
     assert '/merge/resume' not in clean, \

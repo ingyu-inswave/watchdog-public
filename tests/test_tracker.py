@@ -711,3 +711,12 @@ def test_ceiling_bad_value_is_site_error(tmp_path, monkeypatch):
         _site_ceiling(tmp_path, monkeypatch, bad)
         with pytest.raises(sitecfg.SiteError):
             config.issue_id_ceiling()
+
+
+def test_issue_titles_batch(tmp_path):
+    """제목 묶음 읽기(이슈 #2413) — 없는 id 는 빠지고 빈 목록은 질의 없이 빈 사전."""
+    c = _conn(tmp_path)
+    a = tracker.create(c, "가", size="M")
+    b = tracker.create(c, "나", size="M")
+    assert tracker.issue_titles(c, [a, b, 99999]) == {a: "가", b: "나"}
+    assert tracker.issue_titles(c, []) == {}

@@ -300,6 +300,10 @@ def test_no_new_raw_list_queries():
         # 합류가 어긋난다). 정확성은 `test_team_refused_leave.py::test_leave_purge_drop_unsent_deletes_rows_and_files` 가
         # 조각 꼴 팀 행을 두고 잰다.
         ("tools/watchdog/teamsync.py", "_team_issue_ids"),
+        # 이슈 #2413 — 머지 큐 화면이 행마다 부르던 `tracker.get`(=`SELECT * FROM issue WHERE id=?`, 표 직접)을 묶음
+        # 조회로 옮긴 것뿐이다(`issue_meta_map` 과 같은 사정). 목록의 모집단은 머지 요청 행이지 이슈가 아니라 조각이
+        # 새는 길이 아니다. 정확성은 `test_tracker.py::test_issue_titles_batch` 가 지킨다.
+        ("tools/watchdog/tracker.py", "issue_titles"),
     }
     bad = []
     for path in _leak_scan_files():
