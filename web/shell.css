@@ -1013,11 +1013,6 @@ form input[type=checkbox]{width:auto;margin-top:0}
 .dfree{display:flex;gap:6px;flex:1 1 200px}
 .dfree input[type=text]{flex:1 1 120px;min-width:0}
 .dfree .btn{flex:none;width:auto;padding:9px 14px}
-/* `/decisions` 질문 카드 머리 줄(#2391) — 물음은 세 줄로 접고, 「대화에서 답하기」는 꺾지 않는다. 좁은 화면에선
-   `.rowform` 처럼 단추가 아래 줄로 내려간다. */
-.qcards .row-main .meta.qtext{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.qcards .row>.btn{flex:none;width:auto;white-space:nowrap;align-self:center}
-@media (max-width:700px){.qcards .row>.row-main{flex-basis:100%}.qcards .row>.btn{margin-left:auto}}
 .dmore{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px}
 .dmore>form{margin:0}
 /* 타임라인 결정 상자(이슈 #1326 결정 13·25) — 열린 결정은 상태 한 줄 + 「결정 대기에서 답하기」(`timeline._dec_open`),
@@ -1074,12 +1069,32 @@ details.tdq-src>summary::before{margin-right:2px}
 .dz .row.drow{display:block;padding:12px 0;border-top:1px solid var(--border)}
 .dz .decs>.drow:first-child{border-top:0}
 .dz .dec-h{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
-/* 밀어두기 단추(이슈 #1936) — 행 머리 오른쪽 끝. 밀어 둔 구역은 접힌 한 줄로 시작한다 */
-.dz .dfrf{margin-left:auto}
+/* 결정 화면 목록(이슈 #2403 판단 1·2) — 이슈마다 한 줄: 아이콘 하나 + 두 줄(결정 제목·「결정 · #번호 · n분째 · 세션 낱말」),
+   행 전체가 대화 화면 결정 카드로 가는 링크 하나(56px). 「외 n건」은 잘리지 않는 따로 칸. 밀어 둔 결정은 같은 카드 맨 아래
+   접힌 줄(이슈 #1936) — 펴면 같은 꼴 줄이 `snooze` 와 흐린 머리 낱말로 선다. 채운 단추는 없다(판단 39) */
+.dlist .dl-row{display:grid;grid-template-columns:24px minmax(0,1fr) 20px;align-items:center;gap:0 12px;min-height:56px;
+  padding:8px 16px;box-sizing:border-box}
+@media (pointer:fine){.dlist .dl-row:hover{background:var(--surface-2)}}
+.dlist .dl-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.dlist .dl-ic{display:inline-flex;color:var(--warn)}
+.dlist .dl-ic.mute{color:var(--muted)}
+.dlist .dl-ic .msr,.dlist .dl-go .msr{font-size:20px}
+.dlist .dl-txt{min-width:0;display:grid}
+.dlist .dl-t{min-width:0;display:flex;gap:4px}
+.dlist .dl-tt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlist .dl-more{flex:none;color:var(--muted);white-space:nowrap}
+.dlist .dl-sub{min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlist .dl-k{color:var(--warn);font-weight:600}
+.dlist .dl-k.mute{color:var(--muted)}
+.dlist .dl-go{display:inline-flex;color:var(--muted)}
+.dlist .dl-empty{padding:8px 16px}
+@media (pointer:fine) and (min-width:1180px){.dlist .dl-row{min-height:48px}}
 .dfr{margin-top:12px}
 .dfr>summary{cursor:pointer;display:flex;align-items:center;gap:4px;padding:8px 0;list-style:none}
 .dfr>summary::-webkit-details-marker{display:none}
 .dfr[open]>summary{margin-bottom:4px}
+.dlist .dfr{margin-top:0}
+.dlist .dfr>summary{min-height:48px;padding:0 16px;border-top:1px solid var(--border)}
 .dz .dec-t{font-size:var(--fs-1);font-weight:650;margin:0;flex:1 1 240px;min-width:0}
 .dz .addr{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums;margin-right:4px}
 .dz .quick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:4px}
@@ -1141,16 +1156,9 @@ details.tdq-src>summary::before{margin-right:2px}
 .dz .dtail .dfree{display:flex;gap:8px;flex:1 1 240px;min-width:0}
 .dz .dtail .dfree input[type=text]{flex:1;min-width:0;min-height:var(--ctl);padding:0 12px;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text);font-size:var(--fs-3)}
-/* 답 그림(이슈 #2394) — 고르기 단추 · 고른 그림 작은 보기 · 빼기. 고르기 입력은 숨기고 label 이 단추가 된다 */
-.dimg{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px}
-.dimg .dimg-pick{display:inline-flex;align-items:center;gap:6px;width:auto;flex:none;cursor:pointer}
-.dimg .dimg-in{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-.dimg .dimg-pick:focus-within{outline:2px solid var(--accent);outline-offset:2px}
-.dimg-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.dimg-th{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--border)}
-.dimg .dimg-clear{width:auto;flex:none}
-.dimg-hint{color:var(--muted);font-size:var(--fs-3);flex-basis:100%}
-.dimg.has .dimg-hint{display:none}
+/* 「사진·글로 답하기 — 대화에서」(이슈 #2403 판단 26) — #2394 「그림 붙이기」 칸 자리의 한 줄 링크 */
+.dz .totalk{display:inline-flex;align-items:center;gap:4px;min-height:var(--ctl);margin-top:4px;font-size:var(--fs-3);
+  font-weight:650;color:var(--accent);text-decoration:none}
 .dz .srcd{font-size:var(--fs-3);color:var(--muted)}
 .dz .srcd p{margin-top:4px;color:var(--text);white-space:pre-wrap}
 /* 결정과 함께 남긴 글(이슈 #1498 §5.3) — 직접 답할 결정은 펴진 채, 제안이 있는 결정은 「다르게 고르기」 안 */

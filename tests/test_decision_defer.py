@@ -47,15 +47,18 @@ def test_defer_moves_decision_into_collapsed_section_at_bottom(conn):
     sec = html.index('class="dfr"')
     assert html.index("지금 결정") < sec < html.index("미룰 결정")     # 열린 목록 아래, 접힌 구역 안
     assert "밀어 둔 결정 1건" in html
-    assert '<details class="dfr">' in html                           # 딥링크가 없으면 접혀 있다
-    assert f'/decisions/{old_d}/defer' in html and "되올리기" in html
+    assert '<details class="dfr">' in html                           # 접혀 있다
+    # 목록 줄은 대화 결정 카드로 간다 — 되올리기 단추는 그 카드 아래 줄에 있다(이슈 #2403 판단 19·31)
+    parked = html[sec:]
+    assert f'href="/issues/{old_i}/talk#dec-{old_d}"' in parked and '<span class="dl-k mute">밀어 둔 결정</span>' in parked
+    assert "/defer" not in html
 
 
-def test_deep_link_to_parked_decision_opens_section(conn):
-    _old_i, old_d, _new_i, _new_d = _two(conn)
+def test_deep_link_to_parked_decision_goes_to_talk_card(conn):
+    """이슈 #2403 판단 7·31 — `?d=` 가 밀어 둔 결정을 가리켜도 열린 결정이라 그 결정에서 대화 결정 카드로 넘긴다."""
+    old_i, old_d, _new_i, _new_d = _two(conn)
     tracker.defer_decision(conn, old_d, True)
-    html = dmod.render_page("tok", {"d": [str(old_d)]})
-    assert '<details class="dfr" open>' in html
+    assert dmod.focus_redirect({"d": [str(old_d)]}) == f"/issues/{old_i}/talk#dec-{old_d}"
 
 
 def test_undefer_returns_decision_to_list(conn):
@@ -68,13 +71,13 @@ def test_undefer_returns_decision_to_list(conn):
     assert tracker.get_decision(conn, old_d)["deferred_at"] is None
 
 
-def test_only_parked_left_says_so_and_keeps_js(conn):
+def test_only_parked_left_says_so(conn):
     iid = tracker.create(conn, "혼자 남은 이슈", size="M")
     did = tracker.add_decision(conn, iid, title="미룰 결정", body="b", options=["가", "나"])
     tracker.defer_decision(conn, did, True)
     html = dmod.render_page("tok", {})
     assert "지금 답할 결정 없음" in html and "밀어 둔 결정 1건" in html
-    assert "<script>" in html                                         # 접힌 구역의 답 폼도 decide.js 를 탄다
+    assert "_wdDecide" not in html                                    # 목록만이라 답 폼 스크립트가 없다(이슈 #2403)
 
 
 def test_all_view_keeps_single_list_and_no_defer_button(conn):

@@ -566,9 +566,9 @@ def parse_issue_path(path):
         return None, ""
     if len(parts) == 4 and parts[2] == "session" and parts[3] == "kill":
         return iid, "session/kill"
-    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고
-    # 동작 표에 칸이 없어 POST 는 404.
-    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img"):
+    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42) — `session/kill`
+    # 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
+    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard"):
         return iid, f"talk/{parts[3]}"
     action = parts[2] if len(parts) > 2 else ""
     if len(parts) > 3 or action not in ("", "state", "set", "delete", "log", "session",
@@ -3825,6 +3825,19 @@ class Handler(BaseHTTPRequestHandler):
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
+                elif iid is not None and action == "talk/deccard":
+                    # 대화 화면 결정 카드 조각(이슈 #2403 판단 42) — 페이지 GET 이 바닥 칸에 그린 카드와 같은 마크업. 카드를 펼 때
+                    # 다시 받아 다른 곳에서 답한 결정을 걸러 낸다. 읽기만 한다(열람으로 세지 않는다). 세션 목록은 `talk/state` 와
+                    # 같이 패널 지평 캐시를 먼저 쓴다. 열린 결정이 없으면 200 빈 본문, 없는 이슈는 404.
+                    agents, _age = peek_agents(PANEL_AGENTS_AGE)
+                    if agents is None:
+                        agents, _agents_err = _agents_or_none()
+                    code, html = talkview.render_deccard(auth.page_token(), iid, agents=agents)
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
                 elif iid is not None and action == "talk/tool":
                     # 도구 호출 하나의 결과 전문(설계 6.5 [다 보기]) — 「전부 펼침」의 200줄 뒤를 그 자리에서 받는다. 기다리지 않고
                     # 아무것도 쓰지 않는다. 세션 목록은 `talk/state` 와 같이 패널 지평 캐시를 먼저 쓴다(사전 점검 P11).
@@ -4104,6 +4117,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 이었다 — 둘 다 "사람이 손대야 다음이 있는" 회차를 한 화면에
                 # 모으는 자리였다. 판정은 이슈 #442 로 접혔고(실사용 0), 이
                 # 화면이 그 꼴의 유일한 생존자다.
+                # 알림·판 링크 `?d=<id>` 가 열린 결정(밀어 둔 것 포함)이면 그 결정의 대화 결정 카드로 넘긴다(이슈 #2403 판단 7).
+                loc = decisions.focus_redirect(q)
+                if loc:
+                    self._redirect(loc)
+                    return
                 try:
                     code, body = 200, decisions.render_page(
                         auth.page_token(), q)

@@ -378,8 +378,9 @@ def test_flow_row_heights_and_gaps_follow_the_font_size():
     `--zk`(글자 크기/14, 100% 에서 1px) 배수이고, 누르는 줄(묶음 머리·접힌 글·도구 줄)은 터치에서 24px 아래로 안 내린다."""
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     assert "#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{--zk:calc(var(--fz,14px) / 14);--rowz:calc(var(--zk) * 32);--hit:0px}" in css
-    coarse = css.split("@media (pointer:coarse){", 1)[1].split("}")[0]
-    assert "--rowz:calc(var(--zk) * 48);--hit:24px" in coarse          # 셸 `.sc` 의 터치 --row 48 과 같은 100% 값
+    # 터치 블록은 여럿이다(결정 카드 그림 지우기 단추도 제 블록을 둔다, 이슈 #2403) — 그중 하나가 줄 높이를 정한다
+    coarse = [blk.split("}")[0] for blk in css.split("@media (pointer:coarse){")[1:]]
+    assert any("--rowz:calc(var(--zk) * 48);--hit:24px" in blk for blk in coarse)   # 셸 `.sc` 의 터치 --row 48 과 같은 100% 값
     tap = "min-height:max(var(--hit,0px),var(--rowz,var(--row)))"
     for sel in ("#sessionchat.talk .tb .tg{", "#sessionchat.talk details.ln.fold>summary{"):
         assert tap in css.split(sel, 1)[1].split("}")[0], sel

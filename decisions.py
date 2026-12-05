@@ -151,15 +151,49 @@ def _answer_img_link(iid, fid, k):
             f'그림 {k}</a>')
 
 
-def answer_parts(answer, iid, esc=textlinks.esc):
+def answer_images(answer):
+    """답 글 꼬리의 그림 → [(저장 이름, fid)]. 꼬리가 없거나 못 읽으면 []."""
+    _text, img = split_answer_images(answer)
+    return [(n.strip(), int(fid)) for n, fid, _p in _ANSWER_IMG_RE.findall(img)] if img else []
+
+
+def answer_parts(answer, iid, esc=textlinks.esc, *, count=False):
     """답 표시 조각 — 글은 `esc` 로, 그림 꼬리는 경로 대신 첨부 링크 「그림 N」 으로(폰 화면에 긴 경로를 펴지 않는다).
-    꼬리를 링크로 못 읽으면 원문 전체를 그대로 낸다. 결정 화면(`answer_html`)과 이슈 기록(`timeline._answer_html`)이 쓴다."""
+    꼬리를 링크로 못 읽으면 원문 전체를 그대로 낸다. 결정 화면(`answer_html`)과 이슈 기록(`timeline._answer_html`)이 쓴다.
+    `count` 면 꼬리를 「· 그림 n장」 글 하나로 줄인다 — 그림은 곁의 48px 그림 줄(`answer_got_html`)이 보인다(이슈 #2403
+    판단 24, 대화 흐름의 「결정 답함」 줄과 대화 결정 카드의 답한 장)."""
     text, img = split_answer_images(answer)
     links = [_answer_img_link(iid, fid, k)
              for k, (_n, fid, _p) in enumerate(_ANSWER_IMG_RE.findall(img), 1)] if img else []
     if not links:
         return esc(answer or "")
+    if count:
+        return esc(text) + f" · 그림 {len(links)}장"
     return esc(text) + " · " + " ".join(links)
+
+
+GOT_SHOWN = 5   # 답한 그림 줄에 다 보이는 칸 수 — 여섯 장부터 다섯째 칸에 「+N」(#2403 2회차 판단 22)
+
+
+def answer_got_html(iid, answer):
+    """답한 그림 48px 줄(이슈 #2403 판단 24) — 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
+    가까운 `[data-flow]` 안 `a.tm-shot[data-shot]` 을 모은다)가 그 답의 그림만 넘긴다. 다섯 장까지 다 보이고, 여섯 장부터 다섯째
+    칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다). 그림이 없으면 ''. 지워진 첨부의 점선 칸은 판 2(판단 25)다."""
+    imgs = answer_images(answer)
+    if not imgs:
+        return ""
+    n, more = len(imgs), len(imgs) > GOT_SHOWN
+    tiles = []
+    for i, (name, fid) in enumerate(imgs):
+        path = f"/issues/{int(iid)}/file/{fid}/img"
+        last = more and i == GOT_SHOWN - 1
+        hid = " hidden" if more and i >= GOT_SHOWN else ""
+        lab = (f"나머지 {n - GOT_SHOWN + 1}장 포함 " if last else "") + f"답 그림 {i + 1} / {n} 크게 보기: {name}"
+        tiles.append(f'<a class="tm-shot" href="{ui.esc(ui.url(path))}" data-shot="{ui.esc(ui.url(path))}" target="_blank"'
+                     f' rel="noopener"{hid} aria-label="{ui.esc(lab)}"><img loading="lazy" decoding="async" alt=""'
+                     f' src="{ui.esc(ui.url(path))}">'
+                     + (f'<span class="n">+{n - GOT_SHOWN + 1}</span>' if last else "") + '</a>')
+    return f'<div class="dgot" data-flow>{"".join(tiles)}</div>'
 
 
 def answer_html(row):
@@ -632,8 +666,8 @@ def handle_defer(did, form):
     구역으로 가고 메뉴 배지·첫 화면 합계·재알림에서 빠진다(`tracker.defer_decision`). 사람이 되올릴 때까지 머문다 —
     날짜로 저절로 올라오지 않는다(사용자 결정). 자동 확정 타이머는 손대지 않았다(합의한 범위 밖) — 알림이 이미 간
     결정은 밀어 둬도 `batch` 의 예고·기본값 확정·보류가 그대로 돈다. 알림 전에 밀어 두면 `wake_quiet_decisions` 가
-    건너뛰어 `notified_at` 이 비므로 기한이 시작되지 않는다. 처리 뒤 그 결정 자리(`?d=`)로 돌아온다 — 밀어 뒀으면 접힌 구역이
-    펴진 채로 보여 어디로 갔는지가 읽힌다."""
+    건너뛰어 `notified_at` 이 비므로 기한이 시작되지 않는다. 처리 뒤 그 결정 자리(`?d=`)로 돌아온다 — 결정은 아직 열려
+    있으니 `focus_redirect` 가 그 결정의 대화 결정 카드로 넘긴다(이슈 #2403 판단 7·19)."""
     on = _f(form, "on")
     if on not in ("1", "0"):
         return 400, "on 은 1(밀어두기) 또는 0(되올리기)이다", None
@@ -1233,8 +1267,8 @@ def _tail(token, row, m, kept):
               + ui.hidden("sq", "1")
               + f'<button type="submit" class="btn ghost sq" name="opt" value="{m["sq"]}"'
               + ui.tip(m["opts"][m["sq"] - 1]) + '>현 상태 유지</button></form>')
-    # 그림 고르기(`_img_pick`)는 행 아래에 따로 서지만 `form=` 으로 이 폼에 속한다 — JS 가 없어도 「이 글로 답」에 실린다
-    # (이슈 #2394). 그래서 이 폼만 multipart 다. 다른 답 폼으로 보낼 때는 `web/decide.js` 가 그 폼으로 옮겨 싣는다.
+    # 이 폼만 multipart 다(이슈 #2394) — 그림 고르기 칸은 걷었지만(#2403 판단 26, 사진 답은 대화 결정 카드로) 서버는 이
+    # 폼으로 오는 `img` 파트를 그대로 받는다(`console._post_decision_answer`).
     free = (f'<form class="dfree" id="dfree{did}" action="{ui.base()}/decisions/{did}/answer" method="post"'
             ' enctype="multipart/form-data">' + ui.hidden("token", token) + kept
             + '<input type="text" name="text" placeholder="선택지 밖 답" autocomplete="off" aria-label="선택지 밖 답">'
@@ -1244,15 +1278,14 @@ def _tail(token, row, m, kept):
     return f'<div class="dtail">{sq}{free}{src}</div>'
 
 
-def _img_pick(did):
-    """답 그림 고르기(이슈 #2394) — 폰은 사진 보관함·카메라, 데스크톱은 파일 고르기와 붙여넣기(`web/decide.js`). 칸은 `form=`
-    으로 「이 글로 답」 폼에 속하고, 다른 답 단추로 보내면 스크립트가 그 폼으로 옮긴다. 고른 그림은 그 이슈의 첨부로 남는다."""
-    return (f'<div class="dimg"><label class="btn ghost dimg-pick">{ui.icon("attach_file")}그림 붙이기'
-            f'<input type="file" name="img" accept="image/*" multiple form="dfree{did}" class="dimg-in"'
-            ' aria-label="답에 붙일 그림"></label>'
-            '<span class="dimg-list" aria-live="polite"></span>'
-            '<span class="dimg-hint">붙인 그림은 이 결정의 답 단추로 보낼 때 함께 간다(「제안대로」 일괄 단추는 빼고) · '
-            '캡처는 붙여넣기로</span></div>')
+TALK_ANSWER = "사진·글로 답하기 — 대화에서"
+
+
+def _talk_answer(row):
+    """「사진·글로 답하기 — 대화에서」 한 줄(이슈 #2403 판단 26) — #2394 「그림 붙이기」 칸 자리. 그 결정에서 대화 화면 결정
+    카드를 펴는 주소(`#dec-<id>`)로 간다. 답 단추·「모두 제안대로」·숫자 키는 정보 면에 그대로다."""
+    return (f'<a class="totalk" href="{ui.base()}/issues/{int(row["issue_id"])}/talk#dec-{int(row["id"])}">'
+            f'{ui.icon("image")}{TALK_ANSWER}{ui.icon("chevron_right")}</a>')
 
 
 def _reason_line(m):
@@ -1293,22 +1326,9 @@ def _def_form(token, row, m, kept):
             + '>제안대로 답</button></form>')
 
 
-def _defer_form(token, row):
-    """밀어두기·되올리기 단추(이슈 #1936) — `/decisions` 열림 보기의 결정 행 머리에만 붙는다."""
-    on = bool(row["deferred_at"])
-    tip = ("등록 순서대로 제자리에 되올린다" if on
-           else "맨 아래 접힌 구역으로 내린다 — 메뉴 배지·재알림에서 빠지고, 되올릴 때까지 머문다."
-                " 이미 알림이 간 결정은 기한 처리(기본값 확정·보류)가 그대로 돈다")
-    return (f'<form action="{ui.base()}/decisions/{int(row["id"])}/defer" method="post" class="dfrf">'
-            + ui.hidden("token", token) + ui.hidden("on", "0" if on else "1")
-            + '<button type="submit" class="btn ghost"' + ui.tip(tip) + '>'
-            + (f'{ui.icon("vertical_align_top")}되올리기' if on else f'{ui.icon("snooze")}밀어두기')
-            + '</button></form>')
-
-
-def _open_row(token, row, m, *, af, dk, kept, ctx=(), head_extra=""):
+def _open_row(token, row, m, *, af, dk, kept, ctx=()):
     """열린 결정 한 건. `ctx` 는 `context_lines` 가 고른 그 결정의 줄 목록(§5.3) — 호출부가 화면마다 한 번 읽어 넘긴다.
-    `head_extra` 는 행 머리 끝에 붙일 조각(`/decisions` 의 밀어두기 단추, 이슈 #1936) — 비면 출력은 종전과 같다."""
+    (`/decisions` 열림 보기의 밀어두기 단추는 그 보기가 목록만이 되며 대화 결정 카드 아래 줄로 갔다 — 이슈 #2403 판단 19.)"""
     did = row["id"]
     head = f'<span class="addr">{row["seq"]}.</span>{textlinks.esc(row["title"])}'
     p = m["proposal"]
@@ -1324,18 +1344,18 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=(), head_extra=""):
                     f'{_bg_html(pre, label=False)}</details>' if pre else "")
         memo = f'<p class="memo">제안 메모: {textlinks.esc(m["memo"])}</p>' if m["memo"] else ""
         return (f'<div {attrs}><div class="dec-h"><h3 class="dec-t">{head}</h3>'
-                '<span class="pill idle edpill">고친 조합 — 일괄에서 빠짐</span>' + head_extra + '</div>' + metric
+                '<span class="pill idle edpill">고친 조합 — 일괄에서 빠짐</span></div>' + metric
                 + f'<div class="quick"><p class="qprop">{_dtag("prop", "제안")} <span class="qs">{ui.esc(p["short"])}</span></p>'
-                + _def_form(token, row, m, kept) + f'</div>{memo}{_diff_line(m)}' + _img_pick(did)
+                + _def_form(token, row, m, kept) + f'</div>{memo}{_diff_line(m)}' + _talk_answer(row)
                 + '<details class="more"><summary>다르게 고르기 · 근거 보기</summary>'
                 + pre_html + _ctx_block(ctx, open_=False) + _choices(token, row, m, kept) + _tail(token, row, m, kept)
                 + '</details></div>')
     pre_html = _bg_html(pre, label=True) if pre else ""
     return (f'<div {attrs}><div class="dec-h"><h3 class="dec-t">{head}</h3>'
-            + ui.pill("warn", "직접 답할 결정", "priority_high") + head_extra + '</div>' + metric
+            + ui.pill("warn", "직접 답할 결정", "priority_high") + '</div>' + metric
             + _ctx_block(ctx, open_=True)
             + _reason_line(m) + pre_html + _choices(token, row, m, kept) + _tail(token, row, m, kept)
-            + _img_pick(did) + '</div>')
+            + _talk_answer(row) + '</div>')
 
 
 def _session_clause(on):
@@ -1389,8 +1409,7 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 
 
-def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(),
-                  defer_btn=False):
+def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=()):
     """결정 한 건. `.row`/`.row-name`/`.meta` 는 이 파일이 새로 만든 이름이
     아니라 다른 화면이 이미 쓰는 목록 관용구다 — 새 접두를 지어내면 이
     화면만 다른 모양이 된다. (본을 뜬 자리는 판정 화면이었는데 그 화면은
@@ -1416,11 +1435,8 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
     `keep`(이슈 #1082): 답 폼마다 더 실을 숨은 칸 `(이름, 값)` — 작업 흐름 상세 패널이 `back=flow` 를 실어
     답한 뒤 `/issues` 로 돌아온다. `data_key`: 행의 포커스 복원 열쇠(`scroll_keep.js`) — 패널이 목록 행의 열쇠
     (`issue-N`)를 달아 답한 뒤 목록의 같은 행으로 포커스가 돌아온다. 둘 다 비면 출력은 종전과 같다.
-    `defer_btn`(이슈 #1936): 열린 결정 행 머리에 밀어두기·되올리기 단추를 붙인다 — `/decisions` 열림 보기만 켠다.
     `carried_ref`(호출자가 미리 붙인 이월 대상 주소)는 `state=="carried"`
-    일 때만 쓴다. **`f=""`(열림) 보기는 늘 `readonly=False` 로 불러 오늘과
-    바이트 단위로 같다** — 열린 결정만 골라 오는 그 보기엔 종결 행이
-    안 섞인다."""
+    일 때만 쓴다. (`f=""`(열림) 보기는 목록만이라 이 행을 쓰지 않는다 — 이슈 #2403 판단 1.)"""
     af = " autofocus" if focus else ""
     body = _body_text(row)
     body_p = f'<p class="meta">{textlinks.esc(body)}</p>' if body else ""
@@ -1445,8 +1461,7 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
     kept = "".join(ui.hidden(k, v) for k, v in keep)
     dk = f' data-key="{ui.esc(data_key)}"' if data_key else ""
     # 열린 결정은 제안 한 줄 꼴 또는 직접 답할 결정 꼴이다(이슈 #1326, 위 「결정 행 부품」 머리말).
-    return _open_row(token, row, decision_model(row), af=af, dk=dk, kept=kept, ctx=ctx,
-                     head_extra=_defer_form(token, row) if defer_btn else "")
+    return _open_row(token, row, decision_model(row), af=af, dk=dk, kept=kept, ctx=ctx)
 
 
 def question_cards(conn):
@@ -1474,19 +1489,105 @@ QCARD_HINT = "결정이 아니라 이슈 대화 화면의 카드다 — 카드�
 QCARD_LATE = "30분 마감 지남 · 카드는 대화 화면에 남아 있다"
 
 
+def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key=""):
+    """결정 화면 목록 한 줄(이슈 #2403 판단 1·2) — 아이콘 하나와 두 줄, 행 전체가 링크 하나(`a.row` — j/k 가 걷고 Enter 가
+    연다). 첫 줄은 답할 것(결정 제목·질문), 「외 n건」은 잘리지 않는 따로 칸. 둘째 줄은 「결정 · #번호 · n분째 · 세션 낱말」.
+    `href` 는 접두 없는 콘솔 경로(접두는 여기서 `ui.addr`), `tip` 은 이슈 제목(툴팁), `aria` 는 줄의 이름. HTML 인자(`sub`)는
+    이스케이프된 것, 나머지는 날 글이다."""
+    more_html = f'<span class="dl-more">{ui.esc(more)}</span>' if more else ""
+    dk = f' data-key="{ui.esc(key)}"' if key else ""
+    return (f'<a class="row dl-row" href="{ui.esc(ui.addr(href))}"{dk} title="{ui.esc(tip)}" aria-label="{ui.esc(aria)}">'
+            f'<span class="dl-ic{" mute" if mute else ""}">{ui.icon(icon)}</span>'
+            f'<span class="dl-txt"><span class="dl-t"><span class="dl-tt">{ui.esc(title)}</span>{more_html}</span>'
+            f'<span class="dl-sub">{sub}</span></span>'
+            f'<span class="dl-go">{ui.icon("chevron_right")}</span></a>')
+
+
 def _question_card_block(cards):
-    """질문 카드 머리 줄(이슈 #2391) — 카드마다 이슈 제목, 물음 첫 줄, 마감 지남 표시, 대화 면으로 가는 단추."""
+    """질문 카드 줄(이슈 #2391 → #2403 판단 5) — 결정 줄과 같은 목록 꼴로 맨 위. 첫 줄은 물음, 둘째 줄은 「질문 카드 · #번호
+    · 세션이 답을 기다린다」(마감이 지났으면 그 말), 누르면 그 회차 대화 화면으로 간다(여기서 답하지 않는다)."""
     rows = "".join(
-        '<div class="row rowform"><div class="row-main">'
-        f'<div class="row-name">#{c["iid"]} {textlinks.esc(c.get("title") or "")}</div>'
-        f'<p class="meta qtext">{ui.esc(c.get("question") or "(물음 글을 못 읽었다)")}</p>'
-        + (f'<p class="meta late">{ui.icon("schedule")}{ui.esc(QCARD_LATE)}</p>' if c.get("late") else "")
-        + '</div>'
-        f'<a class="btn sm" href="{ui.base()}{ui.esc(c["path"])}">대화에서 답하기</a></div>'
+        _list_row(c["path"], icon="contact_support",
+                  title=c.get("question") or "(물음 글을 못 읽었다)",
+                  sub=(f'<span class="dl-k">질문 카드</span> · <span class="num">#{int(c["iid"])}</span> · '
+                       + ui.esc(QCARD_LATE if c.get("late") else "세션이 답을 기다린다")),
+                  tip=f'#{int(c["iid"])} {c.get("title") or ""}',
+                  aria=f'{c.get("question") or ""} — #{int(c["iid"])} 대화에서 답하기', key=f'qc-{int(c["iid"])}')
         for c in cards)
-    return ('<div class="card qcards"><div class="card-head"><span class="card-title">'
-            f'{ui.icon("contact_support")}{ui.esc(QCARD_TITLE.format(n=len(cards)))}</span></div>'
+    return ('<div class="card qcards dlist"><div class="card-head"><span class="card-title">'
+            f'{ui.esc(QCARD_TITLE.format(n=len(cards)))}</span></div>'
             f'<p class="meta">{ui.esc(QCARD_HINT)}</p>{rows}</div>')
+
+
+def _age_word(created, now):
+    """「N분째」 — 가장 먼저 물은 결정부터 지금까지(지금 화면 결정 행 꼬리 `next_action.age_text` 와 같은 글). 모르면 ''."""
+    import sessionlist   # 함수 안 — sessionlist 는 sessguard·transcript 를 싣는다
+    at = sessionlist.kst(created)
+    if at is None:
+        return ""
+    try:
+        return sessionlist.dur_text(max(0, int((now - at).total_seconds() // 60))) + "째"
+    except TypeError:
+        return ""
+
+
+def _live_issues(conn, ids):
+    """산 세션이 묶인 이슈 id 집합 — 레지스트리를 한 번 읽어 `sessguard.live_bound` 로 가린다. 못 읽으면 빈 집합(세션 낱말이
+    「산 세션」을 말하지 않을 뿐 목록은 선다)."""
+    try:
+        import sessguard
+        reg = sessguard.registry_rows()
+        return {i for i in ids if sessguard.live_bound(conn, i, reg)}
+    except Exception:  # noqa: BLE001 — 낱말 하나가 결정 목록을 죽이면 안 된다
+        return set()
+
+
+def _decision_line(iid, items, *, title, word, now, parked=False):
+    """결정 목록 한 줄 — 이슈 하나. 첫 줄은 그 이슈의 첫(물은 차례) 결정 제목, 여럿이면 「외 n건」. 누르면 대화 화면 결정
+    카드가 펴진 채 열린다(`#dec`, 판단 3). 밀어 둔 구역 줄은 `snooze` 와 「밀어 둔 결정」(흐린 색)이고 그 줄의 첫 밀어 둔
+    결정에서 카드를 편다(`#dec-<id>` — `#dec` 는 첫 열린 결정이라 같은 이슈의 밀어 두지 않은 결정이 펴진다). 같은 이슈가 두
+    구역에 다 서면 줄 열쇠(`data-key`)를 구역으로 가른다."""
+    items = sorted(items, key=lambda r: r["seq"])
+    first, n = items[0], len(items)
+    more = f"외 {n - 1}건" if n > 1 else ""
+    age = _age_word(min((r["created"] or "") for r in items), now)
+    k = '<span class="dl-k mute">밀어 둔 결정</span>' if parked else '<span class="dl-k">결정</span>'
+    sub = (f'{k} · <span class="num">#{int(iid)}</span>' + (f' · <span class="num">{ui.esc(age)}</span>' if age else "")
+           + f' · {ui.esc(word)}')
+    href = f"/issues/{int(iid)}/talk#dec-{int(first['id'])}" if parked else f"/issues/{int(iid)}/talk#dec"
+    return _list_row(href, icon="snooze" if parked else "contact_support",
+                     title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
+                     aria=f'{first["title"] or ""}{" " + more if more else ""} — #{int(iid)} 대화에서 답하기',
+                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}")
+
+
+def focus_redirect(q):
+    """`/decisions?d=<id>`(알림·판 링크)가 열린 결정(밀어 둔 것 포함)을 가리키면 그 결정에서 대화 화면 결정 카드를 펴는 주소
+    (`/issues/<iid>/talk#dec-<id>`, 이슈 #2403 판단 7·31), 열려 있지 않은 결정이면 기록에서 그 행에 초점을 둔 「전체」 보기
+    (`/decisions?f=all&d=<id>`, 판단 7). 그 밖(형식 밖·18자리 넘는 수·없는 결정)은 None(지금처럼 결정 화면을 그린다). 열림
+    보기(`f` 빈 값)만 넘긴다 — 다른 보기는 기록을 훑는 자리다.
+
+    기대는 곳: 대화 결정 카드(`web/deccard.js`)는 답 POST 가 302(`_back` 기본 `/decisions?d=<id>`)를 따라 `/decisions` 경로에
+    닿았는지로 받아짐을 잰다. 답한 결정의 `?d=` 를 다른 경로로 넘기면 그 판정이 깨진다(`?f=all` 은 같은 경로라 괜찮다)."""
+    if (q.get("f") or [""])[0]:
+        return None
+    raw = (q.get("d") or [""])[0]
+    if not raw.isdecimal() or len(raw) > 18:      # sqlite 정수(64비트) 밖이면 바인딩이 OverflowError 를 던진다
+        return None
+    try:
+        did = int(raw)
+    except ValueError:
+        return None
+    conn = tracker.connect()
+    try:
+        row = tracker.get_decision(conn, did)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    if row["state"] != "open":
+        return f"/decisions?f=all&d={did}"
+    return f'/issues/{int(row["issue_id"])}/talk#dec-{did}'
 
 
 def _revert_row(token, row, *, locked=False):
@@ -1543,44 +1644,26 @@ def _wait_toggle(token, iid, on, back):
 
 
 TALK_LINK = "대화"
-BULK_MIN = 2    # `/decisions` 묶음 카드의 일괄 줄은 제안이 있는 결정이 이만큼일 때만 — 한 건은 행의 「제안대로 답」이 같다
 
 
-def _group_bulk(token, iid, items, *, on):
-    """`/decisions` 열림 묶음의 「모두 제안대로」(이슈 #2389) — 이슈 상세와 같은 `_bulk_html`·끝점·유예(`web/decide.js`).
-    카드 머리 바로 아래에 서서 덮는 목록이 줄의 아래다. JS 없이 POST 되면 `back=decisions` 로 이 화면에 돌아온다."""
-    models = [(r, decision_model(r)) for r in items if r["state"] == "open"]
-    a = [(r, m) for r, m in models if m["proposal"]]
-    if len(a) < BULK_MIN:
-        return ""
-    b = [(r, m) for r, m in models if not m["proposal"]]
-    return _bulk_html(token, iid, a, b, on=on, kept=ui.hidden("back", "decisions"), where="아래")
-
-
-def _group_card(token, iid, items, *, titles, waiting, f, focus_did, carried_ref, ctx, parked=False):
-    """`/decisions` 의 이슈 묶음 카드 한 장 — 열림 목록과 밀어 둔 구역(이슈 #1936)이 같은 꼴을 쓴다.
-    밀어두기 단추는 열림 보기(`f == ""`)의 열린 결정에만 붙는다. 머리에는 그 이슈 대화 면 입구가 서고, 열림 보기의
-    밀어 두지 않은 묶음에는 「모두 제안대로」 줄이 머리 바로 아래 선다(이슈 #2389). `data-iid`·`data-grace`·`data-wait`
-    와 `.resbox` 는 그 줄의 유예·결과 줄(`web/decide.js`)이 읽는 자리다."""
+def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx):
+    """`/decisions` 기록 보기(「전체」·「만료」)의 이슈 묶음 카드 한 장. 열림 보기는 목록만이라(이슈 #2403 판단 1) 이 카드를
+    쓰지 않는다 — 그 보기에 있던 밀어두기 단추·「모두 제안대로」 줄(#2389)·이어 발사 스위치는 대화 결정 카드와 정보 면 결정
+    카드로 갔다. 머리에는 그 이슈 대화 면 입구가 선다."""
     items = sorted(items, key=_row_key, reverse=True)
     head = titles.get(iid) or f"이슈 #{iid}"
-    on = iid in waiting
-    bulk = _group_bulk(token, iid, items, on=on) if f == "" and not parked else ""
-    return (f'<div class="card dz" data-iid="{int(iid)}" data-grace="{BULK_GRACE_SECONDS}" data-wait="{1 if on else 0}">'
+    return (f'<div class="card dz" data-iid="{int(iid)}">'
             '<div class="card-head">'
             f'<a class="card-title wrap" href="{ui.base()}/issues/{iid}?back=/decisions">'
             f'#{iid} {ui.esc(head)}</a>'
             f'<span class="pill idle">결정 {len(items)}</span>'
             f'<a class="btn ghost dtalk" href="{ui.base()}/issues/{iid}/talk"{ui.tip("이 이슈의 대화 면으로 간다")}>'
             f'{ui.icon("chat")}{TALK_LINK}</a>'
-            + (_wait_toggle(token, iid, on, "decisions") if f == "" else "")
             + '</div>'
-            + ('<div class="resbox" role="status" aria-live="polite"></div>' + bulk if f == "" else "")
             + "".join(_decision_row(
                 token, r, focus=(r["id"] == focus_did),
                 readonly=(f in ("all", "expired") and r["state"] != "open"),
-                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()),
-                defer_btn=(f == "" and r["state"] == "open"))
+                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()))
                       for r in items)
             + '</div>')
 
@@ -1666,8 +1749,10 @@ def render_page(token, q):
         # 루프의 `readonly` 도 늘 False 라 오늘과 바이트 단위로 같다.
         carried_ref = {r["id"]: _carried_to_ref(conn, r["carried_to"])
                        for r in rows if r["state"] == "carried"}
-        # 결정과 함께 남긴 글(이슈 #1498 §5.3) — 답 폼을 그리는 열린 결정만, 이 화면에서 한 번 읽는다.
-        ctx = context_lines(conn, [r for r in rows if r["state"] == "open"])
+        # 결정과 함께 남긴 글(이슈 #1498 §5.3) — 답 폼을 그리는 열린 결정만, 이 화면에서 한 번 읽는다. 열림 보기는 목록만이라
+        # 답 폼이 없다(이슈 #2403 판단 1) — 대신 줄의 세션 낱말에 쓸 산 세션을 한 번 가린다.
+        ctx = context_lines(conn, [r for r in rows if r["state"] == "open"]) if f else {}
+        live = _live_issues(conn, ids) if f == "" else set()
         cards = question_cards(conn) if f == "" else []
     finally:
         conn.close()
@@ -1686,9 +1771,9 @@ def render_page(token, q):
 
     groups = _groups(rows)
 
-    def _cards(gs, parked=False):
-        return [_group_card(token, iid, items, titles=titles, waiting=waiting, f=f, focus_did=focus_did,
-                            carried_ref=carried_ref, ctx=ctx, parked=parked)
+    def _cards(gs):
+        return [_group_card(token, iid, items, titles=titles, f=f, focus_did=focus_did,
+                            carried_ref=carried_ref, ctx=ctx)
                 for iid, items in sorted(gs.items(), key=_group_key, reverse=True)]
 
     body = []
@@ -1704,24 +1789,41 @@ def render_page(token, q):
     # issue_id·seq 가 tiebreak(둘 다 단조 증가라 흔들리지 않는다).
     if cards:
         body.append(_question_card_block(cards))
-    body.extend(_cards(groups))
-    if not groups and f != "revert":
-        # "revert" 는 rows 가 늘 비어(위 분기) groups 도 늘 빈다 — 그걸
-        # "대기 중인 결정 없음"으로 읽으면 아래 되돌림 구역이 있을 때도
-        # 거짓말이 된다. 그 보기의 진짜 빈 상태는 reverts 가 없을 때뿐이라
-        # 그 메시지는 아래에서 따로 낸다.
-        body.append(ui.empty(
-            "만료된 결정 없음" if f == "expired"
-            else "지금 답할 결정 없음 — 밀어 둔 결정만 아래에 있다" if parked else "대기 중인 결정 없음"))
-    elif f == "revert" and not reverts:
-        body.append(ui.empty("되돌릴 수 있는 자동 확정 없음"))
-    if parked:
-        # 알림 딥링크가 밀어 둔 결정을 가리키면(`?d=`, 밀어두기 직후 복귀 포함) 접힌 구역을 편 채로 낸다 —
-        # 접혀 있으면 autofocus 가 닿지 않아 사람이 그 결정이 어디 갔는지 못 찾는다.
-        op = " open" if any(r["id"] == focus_did for r in parked) else ""
-        body.append(f'<details class="dfr"{op}><summary class="meta">{ui.icon("snooze")}'
-                    f'밀어 둔 결정 {len(parked)}건 — 배지·재알림에서 빠짐{ui.icon("expand_more")}</summary>'
-                    + "".join(_cards(_groups(parked), parked=True)) + '</details>')
+    if f == "":
+        # 열림 보기는 목록만(이슈 #2403 판단 1·2·4) — 이슈마다 한 줄, 누르면 대화 화면 결정 카드. 정렬·밀어 둔 구역 접기는
+        # 지금 그대로다. 답 폼·「모두 제안대로」·이어 발사 스위치는 대화 결정 카드와 정보 면 결정 카드에 산다.
+        import decision_panel   # 함수 안 — decision_panel 은 이 모듈을 싣는다
+        now = datetime.datetime.now()
+
+        def _lines(gs, parked=False):
+            return "".join(
+                _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked,
+                               word=decision_panel.session_word(iid in live, iid in waiting))
+                for iid, items in sorted(gs.items(), key=_group_key, reverse=True))
+        if groups or parked:
+            n_open = sum(len(v) for v in groups.values())
+            fold = ""
+            if parked:
+                fold = (f'<details class="dfr"><summary class="meta">{ui.icon("snooze")}'
+                        f'밀어 둔 결정 {len(parked)}건 — 배지·재알림에서 빠짐{ui.icon("expand_more")}</summary>'
+                        + _lines(_groups(parked), parked=True) + '</details>')
+            empty = ("" if groups else
+                     f'<p class="meta dl-empty">{ui.esc("지금 답할 결정 없음 — 밀어 둔 결정만 아래에 있다")}</p>')
+            body.append('<div class="card dlist"><div class="card-head"><span class="card-title">답할 결정</span>'
+                        f'<span class="pill idle num">{n_open}</span></div>'
+                        + empty + _lines(groups) + fold + '</div>')
+        else:
+            body.append(ui.empty("대기 중인 결정 없음"))
+    else:
+        body.extend(_cards(groups))
+        if not groups and f != "revert":
+            # "revert" 는 rows 가 늘 비어(위 분기) groups 도 늘 빈다 — 그걸
+            # "대기 중인 결정 없음"으로 읽으면 아래 되돌림 구역이 있을 때도
+            # 거짓말이 된다. 그 보기의 진짜 빈 상태는 reverts 가 없을 때뿐이라
+            # 그 메시지는 아래에서 따로 낸다.
+            body.append(ui.empty("만료된 결정 없음" if f == "expired" else "대기 중인 결정 없음"))
+        elif f == "revert" and not reverts:
+            body.append(ui.empty("되돌릴 수 있는 자동 확정 없음"))
     if reverts and f == "revert":
         body.append(
             '<div class="card"><div class="card-head">'
@@ -1743,8 +1845,9 @@ def render_page(token, q):
         f'<a class="chip{" on" if f == v else ""}" '
         f'href="{ui.base()}/decisions{"?f=" + v if v else ""}">{ui.esc(label)}</a>'
         for v, label in _FILTERS)
+    # 답 폼 스크립트(`web/decide.js`)는 폼이 서는 보기만 — 열림 보기는 목록만이라 싣지 않는다(이슈 #2403 판단 1)
     return ui.page("결정", f'<div class="chips">{chips}</div>'
-                   + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows or parked else ""),
+                   + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else ""),
                    active="/decisions")
 
 

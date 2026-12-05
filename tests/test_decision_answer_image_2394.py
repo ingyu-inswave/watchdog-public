@@ -117,23 +117,31 @@ def test_answer_html_links_attachments_instead_of_paths(conn):
     assert issue_file.path_for(iid, f["id"]) not in html
 
 
-def test_open_row_has_picker_bound_to_free_form(conn):
+def test_open_row_free_form_still_takes_multipart_but_has_no_picker(conn):
+    """이슈 #2403 판단 26·35 — 정보 면 「그림 붙이기」 칸(#2394 `_img_pick`)은 걷었다. 「이 글로 답」 폼은 multipart 그대로라
+    서버가 받는 `img` 파트(`console._post_decision_answer`)는 막히지 않는다."""
     iid, did = _decision(conn)
     row = tracker.get_decision(conn, did)
     html = dmod._open_row("tok", row, dmod.decision_model(row), af="", dk="", kept="")
     assert f'id="dfree{did}"' in html and 'enctype="multipart/form-data"' in html
-    assert f'form="dfree{did}"' in html and 'accept="image/*"' in html and 'name="img"' in html
+    assert 'type="file"' not in html and "dimg" not in html and "그림 붙이기" not in html
+    assert not hasattr(dmod, "_img_pick")
 
 
-def test_proposal_row_picker_sits_outside_details(conn):
+@pytest.mark.parametrize("default_opt", [None, 1])
+def test_open_row_links_to_talk_card_instead_of_picker(conn, default_opt):
+    """정보 면 결정 카드의 그림 칸 자리는 「사진·글로 답하기 — 대화에서」 한 줄(그 결정에서 대화 결정 카드를 편다). 답 단추는
+    그대로다 — 제안 있는 결정은 접이 밖, 직접 답할 결정은 꼬리 줄 뒤."""
     iid = tracker.create(conn, "제안 결정", size="S")
-    did = tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=1)
+    did = tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=default_opt)
     row = tracker.get_decision(conn, did)
     m = dmod.decision_model(row)
     html = dmod._open_row("tok", row, m, af="", dk="", kept="")
+    link = f'<a class="totalk" href="/issues/{iid}/talk#dec-{did}">'
+    assert link in html and dmod.TALK_ANSWER in html
+    assert 'name="opt" value="1"' in html
     if m["proposal"]:
-        assert html.index('class="dimg"') < html.index('<details class="more">')
-    assert f'form="dfree{did}"' in html
+        assert html.index(link) < html.index('<details class="more">') and "제안대로 답</button>" in html
 
 
 # --- 라우트 — do_POST 의 multipart·urlencoded 두 갈래를 진짜 소켓 위에서 지나간다
@@ -229,12 +237,21 @@ def test_timeline_answer_shows_links_not_paths(conn):
     assert f"/issues/{iid}/file/{fid}" in html and issue_file.path_for(iid, fid) not in html
 
 
-def test_picker_hint_names_bulk_exception(conn):
+def test_answer_parts_count_shortens_the_tail_and_got_row_opens_in_overlay(conn):
+    """이슈 #2403 판단 24 — 대화 흐름·대화 결정 카드는 꼬리를 「· 그림 n장」 하나로 줄이고, 곁의 48px 그림 줄이 `[data-flow]`
+    로 묶인 `a.tm-shot[data-shot]` 이라 대화 면 덮개가 그 답의 그림만 넘긴다. 기록 보기(`count` 없음)는 링크 그대로다."""
     iid, did = _decision(conn)
-    # 일괄 단추는 제안 1건이면 「제안대로」, 2건 이상이면 「모두 제안대로」다 — 둘에 공통인 이름으로 적는다
-    # (제안 1건 카드에 「모두 제안대로」 글자가 없어야 한다 — `test_decide_inline.test_single_proposal_button_name`)
-    h = dmod._img_pick(did)
-    assert "「제안대로」 일괄 단추는 빼고" in h and "모두 제안대로" not in h
+    dmod.handle_answer(did, {"opt": ["1"]}, [_img(f"p{i}.png", PNG) for i in range(7)])
+    ans = tracker.get_decision(conn, did)["answer"]
+    fids = [f["id"] for f in tracker.files_for(conn, iid)]
+    assert dmod.answer_parts(ans, iid, count=True) == "1) 가 · 그림 7장"
+    assert "그림 1</a>" in dmod.answer_parts(ans, iid)
+    assert [f for _n, f in dmod.answer_images(ans)] == sorted(fids)
+    got = dmod.answer_got_html(iid, ans)
+    assert got.startswith('<div class="dgot" data-flow>') and got.count('class="tm-shot"') == 7
+    assert f'data-shot="/issues/{iid}/file/{min(fids)}/img"' in got and issue_file.path_for(iid, min(fids)) not in got
+    assert got.count(" hidden") == 2 and '<span class="n">+3</span>' in got      # 다섯째 칸에 「+N」, 나머지는 숨은 채 목록에
+    assert dmod.answer_got_html(iid, "그냥 답") == "" and dmod.answer_parts("그냥 답", iid, count=True) == "그냥 답"
 
 
 def test_pasted_image_gets_answer_name(conn):

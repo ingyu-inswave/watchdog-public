@@ -1991,6 +1991,10 @@ TALKZOOM_JS = _web("talkzoom.js")
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.
 TALKMEDIA_JS = _web("talkmedia.js")
+# 대화 면 결정 카드(이슈 #2403 판 1 Task 2) — 바닥 칸 `.sc-decslot` 의 카드(`decision_panel.talk_card`)를 펴고 접고 넘기고, 보기·갈래·
+# 글·그림 답을 보낸다(그림 없는 답은 10초 되돌리기, 그림 답은 XHR multipart). `talkview` 페이지가 `TALKMEDIA_JS` 뒤에 인라인으로
+# 싣는다. 주소는 카드의 `data-src`·`window.WD_BASE` 에서 읽어 `_web` 이다.
+DECCARD_JS = _web("deccard.js")
 
 
 def mark_float(nonce=None):

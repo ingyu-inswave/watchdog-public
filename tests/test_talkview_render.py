@@ -171,12 +171,23 @@ def test_history_kinds_link_where_the_info_face_does():
     e = _hist("round_end", 40, row={"id": 1, "created": tk.loc(0)}, rnd=1)
     c = _hist("child", 50, row={"id": 12, "title": "후속 일", "state": "todo"})
     h = _render([q, a, r, e, c])
-    assert "결정 필요 · 무엇을 고르나" in h and 'href="/issues/9#d77"' in h and "결정으로" in h
+    # 열린 결정은 그 결정에서 바닥 칸 결정 카드를 편다(이슈 #2403 판단 10 — 정보 면 `#d<id>` 대신)
+    assert "결정 필요 · 무엇을 고르나" in h and 'href="#dec-77" data-dec="77">결정 카드에서 답하기</a>' in h
     assert "결정 답함 · 첫째 → 가" in h and "결정 답함 · 둘째 → 나" in h
     assert "결과 리포트 5 · 결과" in h and 'href="/issues/9/report/5"' in h and "통과" in h
     assert "1회차 끝남 · " in h and 'href="/issues/12"' in h
     for ic in ("priority_high", "check_circle", "description", "stop_circle", "label"):
         assert f">{ic}</span>" in h
+
+
+def test_answered_decision_line_counts_images_and_shows_a_48px_row():
+    """이슈 #2403 판단 24 — 「결정 답함」 줄은 그림 꼬리의 경로 대신 「· 그림 n장」이고, 그 아래 답마다 `[data-flow]` 로 묶인
+    그림 줄(`a.tm-shot[data-shot]` — 대화 면 덮개가 그 답의 그림만 넘긴다)이 선다."""
+    tail = " — 답 그림 2장(Read 도구로 열어 봐라): a.png(#31) → /x/31.png · b.png(#32) → /x/32.png"
+    a = _hist("dec_a", 20, row={"id": 78}, rows=[{"id": 78, "title": "첫째", "answer": "1) 가" + tail, "state": "answered"}])
+    h = _render([a])
+    assert "결정 답함 · 첫째 → 1) 가 · 그림 2장" in h and "/x/31.png" not in h
+    assert '<div class="dgot" data-flow>' in h and 'data-shot="/issues/9/file/31/img"' in h and 'data-shot="/issues/9/file/32/img"' in h
 
 
 def test_attach_line_names_size_and_links_the_file():
@@ -775,8 +786,10 @@ def test_now_line_is_hidden_only_when_ended():
     # 자판이 올라왔을 때 설명 줄만 숨기는 규칙(판단 39)은 그대로다 — 지금 줄 전체를 숨기는 것은 종료됨 하나
     # 폼이 있을 때만 숨긴다 — 팀 모드는 보내기 칸이 없어 종료를 알릴 입력칸 안내가 없다(#2291 리뷰)
     # 폰 메신저 꼴(#2395)은 단추 없는 지금 줄 자리를 숨기고 그 상태를 머리줄 부제가 진다 — 카드·「멈추는 중」 두 단추·[다시 받기]
-    # 줄은 남긴다. 그 규칙은 폰 미디어 질의 안 하나뿐이다
+    # 줄은 남긴다. 그 규칙은 폰 미디어 질의 안 하나뿐이다. 결정 카드가 펴진 동안(`.dc-on`)은 질문 카드 칸을 가린다 — 쓰던 결정
+    # 답이 있을 때만 카드가 펴진 채 남고 카드 안 알림 줄이 질문 카드를 알린다(#2403 판단 33)
     assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
+                     "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
                      "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload]))"]
     conn = tracker.connect()

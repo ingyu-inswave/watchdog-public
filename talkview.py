@@ -18,6 +18,8 @@ import time
 
 import codeview     # 칠하기 색 규칙(`hl_css`) — talkview 는 콘솔 안에서만 실린다
 import commits
+import decision_panel   # 대화 결정 카드(`talk_card`, 이슈 #2403)
+import decisions        # 답 글 조각·답한 그림 줄(`answer_parts`·`answer_got_html`)
 import issue_file
 import issue_report
 import sessionchat
@@ -172,14 +174,20 @@ def _hist_key(ev):
 
 # ── 이력 줄 ───────────────────────────────────────────────────────────────
 
+DEC_Q_LINK = "결정 카드에서 답하기"
+
+
 def _dec_q(iid, ev):
+    """「결정 필요」 줄 — 열린 결정은 「결정 카드에서 답하기」(`#dec-<id>`, 그 결정에서 바닥 칸 결정 카드를 편다 — 이슈 #2403
+    판단 10, 펴는 것은 대화 화면 스크립트)."""
     rows = ev.get("rows") or [ev.get("row") or {}]
     out, open_ = [], False
     for d in rows:
         title = ui.esc(d.get("title") or "")
         if d.get("state") == "open":
             open_ = True
-            out.append(f'<div>결정 필요 · {title} · {_a(f"{ui.base()}/issues/{int(iid)}#d{int(d["id"])}", "결정으로")}</div>')
+            out.append(f'<div>결정 필요 · {title} · '
+                       f'<a href="#dec-{int(d["id"])}" data-dec="{int(d["id"])}">{DEC_Q_LINK}</a></div>')
         else:
             word = timeline._DEC_STATE.get(d.get("state"), "") or (d.get("answer") or "")
             out.append(f'<div>결정 필요 · {title}' + (f" → {ui.esc(word)}" if word else "") + "</div>")
@@ -203,9 +211,13 @@ def _hist_parts(iid, ev):
     if k == "dec_q":
         return _dec_q(iid, ev)
     if k == "dec_a":
+        # 답 그림 꼬리는 경로 대신 「· 그림 n장」, 그 아래 48px 그림 줄 — 답마다 `[data-flow]` 로 묶여 대화 면 덮개가 그 답의
+        # 그림만 넘긴다(이슈 #2403 판단 24)
         rows = ev.get("rows") or [row]
         return "check_circle", "ok", "".join(
-            f'<div>결정 답함 · {ui.esc(d.get("title") or "")} → {ui.esc(_answer(d))}</div>' for d in rows)
+            f'<div>결정 답함 · {ui.esc(d.get("title") or "")} → '
+            f'{decisions.answer_parts(_answer(d), iid, esc=ui.esc, count=True)}'
+            f'{decisions.answer_got_html(iid, _answer(d))}</div>' for d in rows)
     if k == "commit":
         p = commits.row_parts(row)
         return "call_split", "", f'커밋 <code>{p["cell"]}</code> {p["subject"]}'
@@ -1308,19 +1320,46 @@ def _form_html(token, iid, recv, lock, who="", th=None, quick=False):
             + _drawer_html(iid, th, off) + '</form>')
 
 
-DEC_GO = "답을 기다리는 결정 {n}건"
-DEC_GO_LINK = "결정 카드에서 답하기"
+DEC_GO = "남은 결정 {n}건"
+DEC_GO_DONE = " · {m}건 중 {k}건 답함"
+DEC_GO_LINK = "결정 카드 펴기"
 
 
-def _dec_html(iid, n):
-    """머리 줄 바로 아래의 열린 결정 띠(이슈 #2389) — 「답을 기다리는 결정 N건 · 결정 카드에서 답하기」, 누르면 정보 면의 결정
-    카드(`#idec`, 「모두 제안대로」가 있는 자리)로 간다. 머리 줄에 단추로 끼우면 폰 390 폭에서 제목이 한 글자로 줄어 띠로 뺐다.
-    열린 결정이 없으면 빈 글이다. 수는 페이지 GET 때 한 번 센다(흐름 1초 갱신은 이 띠를 다시 그리지 않는다)."""
+def _dec_html(iid, n, total=0, done=0):
+    """머리 줄 바로 아래의 열린 결정 띠(이슈 #2389 → #2403 판단 28) — 「남은 결정 n건 · m건 중 k건 답함 · 결정 카드 펴기」.
+    누르면 바닥 칸 결정 카드를 편다(`#dec` — 대화 화면 스크립트가 가로챈다). 머리 줄에 단추로 끼우면 폰 390 폭에서 제목이 한
+    글자로 줄어 띠로 뺐다. 열린 결정이 없으면 빈 글이다. 「m건 중 k건 답함」은 이번 묶음에 답한 것이 있을 때만(카드 머리
+    「2 / 5 · 답함 1」과 같은 수). 수는 페이지 GET 때 한 번 센다(흐름 1초 갱신은 이 띠를 다시 그리지 않는다)."""
     if not n:
         return ""
-    return (f'<a class="tk-dec" href="{ui.base()}/issues/{int(iid)}#idec">{ui.icon("call_split")}'
-            f'<span class="tk-decn">{ui.esc(DEC_GO.format(n=int(n)))}</span>'
-            f'<span class="tk-decgo">{DEC_GO_LINK}{ui.icon("chevron_right")}</span></a>')
+    tail = DEC_GO_DONE.format(m=int(total), k=int(done)) if done else ""
+    return (f'<a class="tk-dec" href="#dec" data-dec="" aria-expanded="false" aria-controls="deccard">'
+            f'{ui.icon("priority_high")}<span class="tk-decn">{ui.esc(DEC_GO.format(n=int(n)))}'
+            f'<span class="tk-decd num">{ui.esc(tail)}</span></span>'
+            f'<span class="tk-decgo">{DEC_GO_LINK}{ui.icon("expand_less")}</span></a>')
+
+
+def _deccard_html(token, issue, drows, *, live):
+    """바닥 칸 결정 카드(`decision_panel.talk_card`) — 세션 낱말은 이 이슈 세션 행에 산 세션이 있나(`face_live`)와 이어 발사
+    꼬리표로 정한다. 열린 결정이 없으면 ''."""
+    wait_tag = tracker.WAIT_DECISION_TAG in str(issue.get("tags") or "").split(",")
+    return decision_panel.talk_card(token, issue, drows, live=bool(live), wait_tag=wait_tag)
+
+
+def render_deccard(token, iid, *, agents):
+    """GET /issues/<id>/talk/deccard → (코드, HTML) — 페이지 GET 이 바닥 칸에 그린 결정 카드와 같은 마크업(이슈 #2403 판단 42).
+    카드를 펼 때 다시 받아 다른 곳에서 답한 결정을 걸러 낸다. 열린 결정이 없으면 200 빈 글, 없는 이슈는 404. 아무것도 쓰지
+    않는다."""
+    conn = tracker.connect()
+    try:
+        issue = tracker.get(conn, int(iid))
+        if issue is None:
+            return 404, ""
+        live = face_live(tracker.sessions_for(conn, int(iid)), agents)
+        drows = decision_panel.batch_rows(conn, int(iid))
+    finally:
+        conn.close()
+    return 200, _deccard_html(token, issue, drows, live=live)
 
 
 def render_page(token, iid, *, session="", agents, registry):
@@ -1348,9 +1387,11 @@ def render_page(token, iid, *, session="", agents, registry):
         _rel, lock = _relay_for(relay_of(conn, iid, ths, registry=registry), ths, recv, lock)
         rows = memo["rows"]
         live = face_live(rows, agents)
-        ndec = len(tracker.unanswered_decisions(conn, iid))
+        drows = decision_panel.batch_rows(conn, iid)
     finally:
         conn.close()
+    ndec = sum(1 for r in drows if r["state"] == "open")
+    deccard = _deccard_html(token, issue, drows, live=live)
     first = next((t for t in reversed(ths) if recv and t.get("sid") == recv), None)
     found, _note = commits.discover(iid)
     commits.remember(iid, found)
@@ -1374,6 +1415,8 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"})}</div>'
             '<div class="sc-subslot"></div>'
             + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
+            # 결정 카드 자기 칸(이슈 #2403 판단 42) — 질문 카드 칸(`.sc-midslot`)은 조각마다 갈아 끼우니 따로 둔다
+            + f'<div class="sc-decslot">{deccard}</div>'
             + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first, quick=bool(quick))
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
@@ -1387,8 +1430,8 @@ def render_page(token, iid, *, session="", agents, registry):
             + (f'data-quick="{ui.esc(json.dumps(quick, ensure_ascii=False))}" ' if quick else '')
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             + 'data-no-ptr>'
-            f'{_theme_boot()}{head}{_dec_html(iid, ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
+            f'{_theme_boot()}{head}{_dec_html(iid, ndec, len(drows), len(drows) - ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
-            f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script>{tl_js}</div>')
+            f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

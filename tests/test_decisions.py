@@ -881,13 +881,15 @@ def test_all_view_hides_answer_form_but_shows_the_answer(conn):
     assert "1) 가" in html
 
 
-def test_open_view_is_unchanged_by_readonly(conn):
-    """`f=""`(열림) 보기는 늘 open 행만 받으므로 오늘과 바이트 단위로
-    같아야 한다 — readonly 도입이 기본 보기를 건드리지 않았는지 핀 고정."""
+def test_open_view_is_a_list_and_all_view_keeps_open_forms(conn):
+    """`f=""`(열림) 보기는 목록만이다(이슈 #2403 판단 1) — 답 폼이 없다. 「전체」 보기의 열린 행은 readonly 가 아니라 답 폼
+    그대로다(판단 6 — 그 보기는 바꾸지 않는다)."""
     import decisions as dmod
     iid = _issue(conn)
     tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"])
     html = dmod.render_page("tok", {})
+    assert 'name="opt"' not in html and 'class="dfree"' not in html
+    html = dmod.render_page("tok", {"f": ["all"]})
     assert 'name="opt"' in html
     assert 'class="dfree"' in html
 
@@ -1248,6 +1250,11 @@ def test_decisions_page_groups_by_issue(conn):
     tracker.add_decision(conn, iid, title="둘째 질문", body="b",
                          options=["다", "라"])
     html = dmod.render_page("tok", {})
+    # 이슈마다 한 줄 — 첫 줄은 물은 차례 첫 결정 제목과 「외 n건」, 이슈 제목은 줄 툴팁(이슈 #2403 판단 2)
+    assert html.count('class="row dl-row"') == 1
+    assert f'title="#{iid} 그룹 대상 이슈"' in html
+    assert '<span class="dl-tt">첫 질문</span><span class="dl-more">외 1건</span>' in html and "둘째 질문" not in html
+    html = dmod.render_page("tok", {"f": ["all"]})
     assert "그룹 대상 이슈" in html
     assert "첫 질문" in html and "둘째 질문" in html
 
@@ -1257,7 +1264,7 @@ def test_decisions_page_renders_option_buttons(conn):
     iid = _issue(conn)
     tracker.add_decision(conn, iid, title="t", body="b",
                          options=["보낸다", "안 보낸다"])
-    html = dmod.render_page("tok", {})
+    html = dmod.render_page("tok", {"f": ["all"]})       # 열림 보기는 목록만(이슈 #2403) — 답 폼은 「전체」 보기
     assert 'name="opt" value="1"' in html
     assert "보낸다" in html and "안 보낸다" in html
 
@@ -1524,7 +1531,11 @@ def test_decisions_page_declares_row_hotkey_markup(conn):
     iid = _issue(conn)
     tracker.add_decision(conn, iid, title="t", body="b",
                          options=["가", "나"], default_opt=1)
+    # 열림 보기는 목록만(이슈 #2403 판단 40) — 줄은 `a.row` 링크라 j/k 가 걷고 Enter 가 연다. 숫자 키·`d` 가 찾을 폼은 없다
     html = dmod.render_page("tok", {})
+    assert f'<a class="row dl-row" href="/issues/{iid}/talk#dec"' in html
+    assert '<form class="def"' not in html and 'name="opt"' not in html
+    html = dmod.render_page("tok", {"f": ["all"]})
     assert 'class="row drow" id="d' in html
     assert 'tabindex="-1"' in html
     assert '<form class="def"' in html
@@ -1570,7 +1581,9 @@ def test_decisions_page_autofocuses_the_row_named_by_d(conn):
                              options=["가", "나"])
     b = tracker.add_decision(conn, iid, title="둘째", body="b",
                              options=["다", "라"])
-    html = dmod.render_page("tok", {"d": [str(b)]})
+    # 열린 결정을 가리키는 열림 보기 `?d=` 는 대화 결정 카드로 넘어간다(이슈 #2403 판단 7) — 행 초점은 「전체」 보기에 남는다
+    assert dmod.focus_redirect({"d": [str(b)]}) == f"/issues/{iid}/talk#dec-{b}"
+    html = dmod.render_page("tok", {"f": ["all"], "d": [str(b)]})
     assert html.count("autofocus") == 1
     tag_b = html[html.index(f'id="d{b}"'):html.index(f'id="d{b}"') + 200]
     assert "autofocus" in tag_b
@@ -2710,9 +2723,9 @@ def test_결정_목록은_최근_등록한_이슈_묶음이_위에_선다(conn):
     # **제목 문자열로 재지 않는다** — 콘솔 껍데기의 「새 이슈」 버튼처럼 화면
     # 크롬에 같은 글자가 이미 있어서, 제목으로 index 를 재면 카드가 아니라
     # 버튼 위치를 재고 통과·실패가 뒤집힌다(이 테스트가 실제로 그랬다).
-    # 묶음 카드의 앵커는 이슈당 한 번뿐이라 흔들릴 자리가 없다.
-    old_at = html.index(f'href="/issues/{old_i}?back=/decisions"')
-    new_at = html.index(f'href="/issues/{new_i}?back=/decisions"')
+    # 목록 줄의 주소는 이슈당 한 번뿐이라 흔들릴 자리가 없다(열림 보기는 목록만 — 이슈 #2403, 정렬은 그대로).
+    old_at = html.index(f'href="/issues/{old_i}/talk#dec"')
+    new_at = html.index(f'href="/issues/{new_i}/talk#dec"')
     assert old_at < new_at, "id 가 작아도 최근 등록 묶음이 위여야 한다"
 
 
@@ -2723,7 +2736,8 @@ def test_한_이슈_안에서도_최근_결정이_위에_선다(conn):
     b = tracker.add_decision(conn, iid, title="나중에 물은 것", body="b")
     _set_created(conn, a, "2026-09-12T09:00:00")
     _set_created(conn, b, "2026-09-12T18:00:00")
-    html = dmod.render_page("tok", {})
+    # 결정 행이 서는 「전체」 보기(열림 보기는 이슈마다 한 줄 — 이슈 #2403)
+    html = dmod.render_page("tok", {"f": ["all"]})
     assert html.index("나중에 물은 것") < html.index("먼저 물은 것")
 
 

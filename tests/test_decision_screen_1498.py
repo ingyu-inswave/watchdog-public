@@ -229,7 +229,8 @@ def test_context_renders_open_for_direct_decision_on_both_screens(conn):
     _log(conn, iid, f"요약 — 문서 {_URL}", at="2026-11-05T10:00:00")
     _log(conn, iid, "안 할 것 — <b>둘</b>", at="2026-11-05T10:00:01")
     row = _dec(conn, iid, at="2026-11-05T10:00:02", text=_NODEF)
-    for h in (issues.decision_card("tok", iid, "/issues"), dmod.render_page("tok", {})):
+    # 결정 화면 열림 보기는 목록만이라(이슈 #2403 판단 1) 답 폼이 서는 「전체」 보기에서 잰다
+    for h in (issues.decision_card("tok", iid, "/issues"), dmod.render_page("tok", {"f": ["all"]})):
         part = h.split(f'id="d{row["id"]}"', 1)[1]
         blk = _ctx_block(part)
         assert blk.startswith('<details class="ctx" open><summary>세션이 함께 남긴 글 2줄</summary>')
@@ -245,7 +246,8 @@ def test_context_renders_inside_more_after_background_for_proposal(conn):
     iid = tracker.create(conn, "그리기 둘", size="S")
     _log(conn, iid, "요약 하나", at="2026-11-05T10:00:00")
     row = _dec(conn, iid, at="2026-11-05T10:00:01", text=_WITHDEF)
-    for h in (issues.decision_card("tok", iid, "/issues"), dmod.render_page("tok", {})):
+    # 결정 화면 열림 보기는 목록만이라(이슈 #2403 판단 1) 답 폼이 서는 「전체」 보기에서 잰다
+    for h in (issues.decision_card("tok", iid, "/issues"), dmod.render_page("tok", {"f": ["all"]})):
         part = h.split(f'id="d{row["id"]}"', 1)[1]
         more = part[part.index('<details class="more">'):]
         blk = _ctx_block(more)

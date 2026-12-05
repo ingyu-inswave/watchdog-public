@@ -393,11 +393,12 @@ def _first_meta(html, did):
     return ""
 
 
+# 결정 행은 「전체」 보기에서 잰다 — 열림 보기는 목록만이다(이슈 #2403 판단 1)
 def test_g2_10_body_drops_prefix_title_and_marks_at_display_only():
     raw = ("[결정 필요] 게이트 트리 ≠ 머지 트리(a61276e01) — 그 사이 **UID 193**"
            " 과 `x.py` 를 본다 1) 가 2) 나")
     did = _decision(raw)
-    meta = _first_meta(decisions.render_page("tok", {}), did)
+    meta = _first_meta(decisions.render_page("tok", {"f": ["all"]}), did)
     assert meta.startswith("그 사이 UID 193 과 x.py 를 본다"), meta
     for s in ("[결정 필요]", "**", "`", "게이트 트리"):
         assert s not in meta, s
@@ -412,11 +413,11 @@ def test_g2_10_body_drops_prefix_title_and_marks_at_display_only():
 
 def test_g2_10_dot_boundary_and_title_only_body():
     did = _decision("[결정 필요] 배포 순서 · 먼저 A 를 민다 1) 가 2) 나")
-    assert _first_meta(decisions.render_page("tok", {}), did).startswith(
+    assert _first_meta(decisions.render_page("tok", {"f": ["all"]}), did).startswith(
         "먼저 A 를 민다")
     # 본문이 제목뿐이면 되풀이할 줄을 아예 안 낸다
     did2 = _decision("[결정 필요] 제목만 있는 결정")
-    html = decisions.render_page("tok", {})
+    html = decisions.render_page("tok", {"f": ["all"]})
     row = html[html.index(f'id="d{did2}"'):]
     row = row[:row.index('<div class="dtail">')]
     assert '<p class="meta">' not in row and 'class="bgfull"' not in row
@@ -427,7 +428,7 @@ def test_g2_10_title_that_does_not_lead_the_body_is_left_alone():
     문장 중간을 자르지 않는다."""
     long = "아주 긴 결정 제목 " * 10
     did = _decision(f"[결정 필요] {long}— 뒤 1) 가 2) 나")
-    meta = _first_meta(decisions.render_page("tok", {}), did)
+    meta = _first_meta(decisions.render_page("tok", {"f": ["all"]}), did)
     assert meta.startswith("아주 긴 결정 제목"), meta
 
 

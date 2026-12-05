@@ -1173,23 +1173,25 @@ def test_m1_followup_form_drops_marker(conn):
 
 # ── 태스크 5: 토글 ────────────────────────────────────────────────────
 
-def test_t20_toggle_renders_on_both_surfaces_and_follows_the_marker(conn):
+def test_t20_toggle_renders_on_the_issue_card_and_follows_the_marker(conn):
+    """스위치는 이슈 상세 결정 카드에 산다. 결정 화면 열림 보기는 목록만이라(이슈 #2403 판단 1·39) 스위치가 없고, 표식은
+    줄의 세션 낱말(「답하면 세션이 이어 뜬다」)로만 읽힌다 — 대화 결정 카드의 스위치는 판 2(판단 18)."""
     iid = tracker.create(conn, "토글", size="M")
     tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"])
     action = f'action="/issues/{iid}/wait-decision"'
     page = decisions.render_page("tok", {})
     card = issues.decision_card("tok", iid, "/issues")
-    for html in (page, card):
-        assert action in html and "답하면 이어 발사" in html
-        assert '<input type="hidden" name="on" value="1">' in html
-    assert '<input type="hidden" name="back" value="decisions">' in page
+    assert action not in page and "답은 다음 회차가 읽는다" in page
+    assert action in card and "답하면 이어 발사" in card
+    assert '<input type="hidden" name="on" value="1">' in card
     assert '<input type="hidden" name="back" value="detail">' in card
     assert tracker.add_issue_tag(conn, iid, TAG)
     page = decisions.render_page("tok", {})
     card = issues.decision_card("tok", iid, "/issues")
-    for html in (page, card):     # 스위치 상태 글(이슈 #1326 결정 23)
-        assert action in html and 'aria-checked="true"' in html and '<span class="swst on">켜짐</span>' in html
-        assert '<input type="hidden" name="on" value="0">' in html
+    assert action not in page and "답하면 세션이 이어 뜬다" in page
+    # 스위치 상태 글(이슈 #1326 결정 23)
+    assert action in card and 'aria-checked="true"' in card and '<span class="swst on">켜짐</span>' in card
+    assert '<input type="hidden" name="on" value="0">' in card
 
 
 def test_t20_no_toggle_outside_the_open_view_or_without_open_decisions(conn):

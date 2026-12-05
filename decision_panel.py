@@ -257,15 +257,21 @@ def tail(rows, *, live, wait_tag, age):
     return " · ".join(bits)
 
 
+TALK_ANSWER = decisions.TALK_ANSWER   # 「사진·글로 답하기 — 대화에서」(이슈 #2403 판단 26·27)
+
+
 def lines(token, issue_id, rows, *, deferred=False, back="now", issue_link=True):
-    """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 결정 화면에서
-    보기 · 이슈 열기(`issue_link`). 자식 하나가 줄 하나다. 이슈 화면 패널(#2344)은 「전체 화면」이 이미 있어 이슈 열기를 뺀다."""
+    """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 사진·글로 답하기
+    — 대화에서(#2403) · 결정 화면에서 보기 · 이슈 열기(`issue_link`). 자식 하나가 줄 하나다. 이슈 화면 패널(#2344)은
+    「전체 화면」이 이미 있어 이슈 열기를 뺀다."""
     rows = list(rows)
     did = int(_g(rows[0], "id"))
     on, word = ("0", "되올리기") if deferred else ("1", "밀어 두기")
     ic = ui.icon("undo") if deferred else ui.icon("snooze")
     out = (f'<form method="post" action="{ui.base()}/decisions/{did}/defer">' + ui.hidden("token", token)
            + ui.hidden("back", back) + ui.hidden("on", on) + f'<button type="submit">{ic} {word}</button></form>'
+           # 사진·글 답은 대화 결정 카드에서(이슈 #2403 판단 27) — `#dec` 는 그 이슈의 첫 열린 결정에서 카드를 편다
+           + f'<a href="{ui.base()}/issues/{int(issue_id)}/talk#dec">{ui.icon("image")} {TALK_ANSWER}</a>'
            + f'<a href="{ui.base()}/decisions?d={did}">{ui.icon("call_split")} 결정 화면에서 보기</a>')
     if issue_link:
         out += f'<a href="{ui.base()}/issues/{int(issue_id)}">{ui.icon("article")} 이슈 열기</a>'
@@ -283,3 +289,205 @@ def acts(token, issue_id, rows, *, deferred=False, back="now"):
     """판 줄과 주 동작 — `rowpanel.acts(lines(...), go(...))`(숨은 묶음, 행 → 판 부품)."""
     rows = list(rows)
     return rowpanel.acts(lines(token, issue_id, rows, deferred=deferred, back=back), go(issue_id, rows))
+
+
+# ── 대화 화면 결정 카드(이슈 #2403 판단 8·11·12·29·30·31·42) ──────────────────────────────────────────────
+# 대화 화면 바닥 칸(`.sc-dockwrap`)의 자기 칸(`.sc-decslot`)에 서는 카드 — 질문 카드 칸(`.sc-midslot`)은 `web/sessionchat.js` 가
+# 조각마다 갈아 끼우니 넣지 않는다. 페이지 GET 이 그리고, 같은 마크업을 GET 조각 `/issues/<id>/talk/deccard` 가 낸다. 서버는
+# 처음 상태(제안 미리 고름·보내기 이름·「보낼 답」 줄)만 그리고, 펴기·넘기기·갈래·그림·보내기는 대화 화면 스크립트 몫이다.
+# 보기 칸 이름은 공유 판 `web/decpanel.js` `posts` 꼴(`d{did}_opt`·`d{did}_b{i}`·`d{did}_sq`·`d{did}_text`)이고, 장(`.dc-d`)의
+# `data-did`·`data-kind`·`data-prop`·`data-sq`·`data-nq` 도 공유 판 블록(`fieldset.dp-d`)과 같은 뜻이다 — 그래서 그림 없는 답은
+# 공유 판의 순수 함수(`esqDecPanel.state`·`posts`)를 그대로 탈 수 있다. JS 가 없으면 카드는 숨은 채다(판단 35 — JS 없이 답하는
+# 길은 정보 면 결정 카드).
+
+CARD_FOLD = "결정 카드 접기"
+CARD_FOLD_TIP = "접기(Esc) — 쓰던 답은 남는다"
+CARD_PARKED = "밀어 둠"
+CARD_DONE_NOTE = "이 결정은 답했다 — 바꾸려면 정보 면 기록에서 「다시 열기」"
+CARD_QNOTE = "세션이 질문 카드로 기다린다 — 이 답을 보내거나 카드를 접으면 보인다"
+CARD_WHY = "보기를 하나 고르거나, 글·그림만 써서 보낸다"
+CARD_WHY_BUNDLE = "물음마다 하나씩 고르거나, 글·그림만 써서 보낸다"
+CARD_FREE = "보기 대신 이 글·그림으로"
+CARD_ATTACH_OFF = "보기를 고르면 덧붙일 수 있다"
+CARD_PLUS = "사진·카메라"
+CARD_PLUS_TIP = "사진·카메라(그림만) — 데스크톱은 붙여넣기(Ctrl+V)로도"
+CARD_PIC, CARD_CAM = "사진", "카메라"
+CARD_PIC_ACCEPT = "image/*,.heic,.heif"
+CARD_SQ_NOTE = "위 보기 대신 이것만 보낸다"
+CARD_NONE = "고른 보기 없음"
+
+
+def batch_rows(conn, iid):
+    """이 이슈의 이번 묶음 결정 — 열린 결정(밀어 둔 것 포함)과, 가장 먼저 물은 열린 결정 뒤에 답한 결정(「답함 1」로 세고
+    넘겨 볼 수 있다, 판단 12). `seq` 오름차순(물은 차례, 판단 30). 열린 결정이 없으면 []."""
+    rows = tracker.decisions(conn, int(iid))
+    opn = [r for r in rows if r["state"] == "open"]
+    if not opn:
+        return []
+    since = min((r["created"] or "") for r in opn)
+    return [r for r in rows
+            if r["state"] == "open" or (r["state"] == "answered" and (r["answered_at"] or "") >= since)]
+
+
+def _card_opt(name, o):
+    """보기 한 줄(전체 폭 라디오) — 머리 굵게, 「제안」·「세션 권장」 표, 아래 흐린 설명."""
+    tags = (('<span class="dc-tag">제안</span>' if o["prop"] else "")
+            + ('<span class="dc-tag rec">세션 권장</span>' if o["rec"] and not o["prop"] else ""))
+    tail = [o["detail"]] if o["detail"] else []
+    if o["rec"] and o["rec_note"]:
+        tail.append(f'권하는 이유: {o["rec_note"]}')
+    d = f'<span class="d">{ui.esc(" · ".join(tail))}</span>' if tail else ""
+    return (f'<label class="dc-opt"><input type="radio" name="{name}" value="{o["value"]}" data-head="{ui.esc(o["head"])}"'
+            f'{" checked" if o["prop"] else ""}><span><b>{ui.esc(o["head"])}</b>{tags}{d}</span></label>')
+
+
+def _card_pre(m):
+    """수치·배경·제안 메모 — 배경은 `PRE_LINES` 줄까지 보이고 전문은 접는다(공유 판 `_what` 과 같은 문턱)."""
+    out = ""
+    if m.get("metrics"):
+        out += f'<p class="dc-pre">{ui.esc(decisions.metric_text(m["metrics"]))}</p>'
+    pre = (m["pre"] or "").strip()
+    if pre:
+        ls = pre.splitlines()
+        out += f'<p class="dc-pre">{_lines_html(ls[:PRE_LINES])}</p>'
+        if len(ls) > PRE_LINES:
+            out += f'<details class="dc-more"><summary>전문 펼치기</summary><p class="dc-pre">{_lines_html(ls)}</p></details>'
+    if m["memo"]:
+        out += f'<p class="dc-pre">제안 메모: {ui.esc(m["memo"])}</p>'
+    return out
+
+
+def card_go(m):
+    """처음 보내기 이름과 잠김(판단 14) — 공유 판 `go_label` 규칙에서 자유 글 결정만 「글·그림으로 답하기」(글을 쓰면 열린다)."""
+    if m["free"] and not m["sq_prop"]:
+        return "글·그림으로 답하기", True
+    return go_label([m])
+
+
+def card_send(m):
+    """처음 「보낼 답 —」 뒤 글(판단 29) — 현 상태 유지면 그 머리, 묶음은 다 고르기 전 「물음 n개 중 k개 골랐다」·다 고르면 고른
+    머리를 「·」로, 한 물음은 고른 머리(제안이면 「 (제안)」), 없으면 「고른 보기 없음」."""
+    if m["sq_prop"]:
+        return m["sq_head"]
+    picked = [o for q in m["qs"] for o in q["opts"] if o["prop"]]
+    if m["bundle"]:
+        if len(picked) < len(m["qs"]):
+            return f'물음 {len(m["qs"])}개 중 {len(picked)}개 골랐다'
+        return " · ".join(o["head"] for o in picked)
+    return f'{picked[0]["head"]} (제안)' if picked else CARD_NONE
+
+
+def _card_article(token, iid, row, m, *, cur):
+    """카드 한 장(`article.dc-d`) — 열린 결정은 머리·배경·보기·아래 줄, 답한 결정은 「답함 — 답」과 그림 줄만(판단 12)."""
+    did, seq = int(_g(row, "id")), int(_g(row, "seq", 0))
+    addr = f"{iid}.{seq}"
+    state = _g(row, "state", "open")
+    parked = bool(_g(row, "deferred_at"))
+    opened = state == "open"
+    prop = "b" if m["bundle"] and m["has_prop"] else (str(m["proposal"]["opt"]) if m["has_prop"] else "")
+    # 장 속성은 대화 화면 스크립트가 읽는 것만 — 보기 칸 이름은 `d{did}_…` 꼴로 스크립트가 안다(보내기 이름·「보낼 답」은 답 칸이
+    # 처음 글을 싣고 스크립트가 다시 센다)
+    attrs = (f'class="dc-d" data-did="{did}" data-seq="{seq}" data-addr="{addr}" data-state="{ui.esc(state)}"'
+             f' data-kind="{_kind(m)}" data-prop="{prop}" data-sq="{int(m["sq"]) if m["sq"] else ""}" data-nq="{_nq(m)}"'
+             + ("" if cur else " hidden"))
+    title = (f'<p class="dc-t"><span class="seq num">{addr}</span>{ui.esc(_g(row, "title", ""))}'
+             + (f' <span class="dc-tag mute">{CARD_PARKED}</span>' if parked and opened else "") + '</p>')
+    if not opened:
+        ans = str(_g(row, "answer", "") or "")
+        if not ans and _g(row, "answer_opt") is not None:
+            ans = f'{int(_g(row, "answer_opt"))}번'
+        return (f'<article {attrs}><div class="dc-body">{title}'
+                f'<p class="dc-done">{ui.icon("check_circle")}<span>답함 — '
+                f'{decisions.answer_parts(ans, iid, esc=ui.esc, count=True)}</span></p>'
+                f'{decisions.answer_got_html(iid, ans)}<p class="dc-send">{CARD_DONE_NOTE}</p></div></article>')
+    qs = ""
+    if m["bundle"]:
+        for i, q in enumerate(m["qs"], 1):
+            qs += (f'<fieldset class="dc-q"><legend>{i}) {ui.esc(q["name"])}</legend>'
+                   f'<div class="dc-opts" role="radiogroup" aria-label="{ui.esc(q["name"])}">'
+                   + "".join(_card_opt(f"d{did}_{q['field']}", o) for o in q["opts"]) + '</div></fieldset>')
+    else:
+        for q in m["qs"]:
+            qs += ('<div class="dc-opts" role="radiogroup" aria-label="보기">'
+                   + "".join(_card_opt(f"d{did}_{q['field']}", o) for o in q["opts"]) + '</div>')
+    if m["sq"]:
+        sug = '<span class="dc-tag">제안</span>' if m["sq_prop"] else ""
+        qs += (f'<div class="dc-opts dc-or" role="radiogroup" aria-label="또는"><label class="dc-opt">'
+               f'<input type="radio" name="d{did}_sq" value="{int(m["sq"])}" data-head="{ui.esc(m["sq_head"])}"'
+               f'{" checked" if m["sq_prop"] else ""}><span><b>{ui.esc(m["sq_head"])}</b>{sug}'
+               f'<span class="d">{CARD_SQ_NOTE}</span></span></label></div>')
+    on, word, ic = ("0", "되올리기", "undo") if parked else ("1", "밀어 두기", "snooze")
+    foot = (f'<div class="dc-foot"><form method="post" action="{ui.base()}/decisions/{did}/defer">'
+            + ui.hidden("token", token) + ui.hidden("on", on)
+            + f'<button type="submit">{ui.icon(ic)}{word}</button></form>'
+            f'<a href="{ui.base()}/issues/{int(iid)}">{ui.icon("article")}이슈 정보</a></div>')
+    return f'<article {attrs}><div class="dc-body">{title}{_card_pre(m)}{qs}{foot}</div></article>'
+
+
+def _card_ans(iid, cur_row, m):
+    """답 줄 칸(판단 14·15·16·20·21·33) — 카드에 하나, 지금 보이는 장의 결정에 붙는다(처음 글은 첫 열린 결정 것). 자리만 두고
+    동작은 대화 화면 스크립트가 단다: 질문 카드 알림·실패/경고 줄·고른 그림 칸·막대·유예 줄·「보낼 답」·두 갈래·[+] 서랍."""
+    addr = f'{iid}.{int(_g(cur_row, "seq", 0))}'
+    label, locked = card_go(m)
+    why = CARD_WHY_BUNDLE if m["bundle"] else CARD_WHY
+    place = f"결정 {addr} 에 답할 글"
+    return ('<div class="dc-ans">'
+            f'<p class="dc-qn" data-dc-qnote hidden>{ui.icon("contact_support")}<span>{CARD_QNOTE}</span></p>'
+            '<div class="dc-msg" data-dc-msg role="status" aria-live="polite"></div>'
+            '<div class="dc-tray" data-dc-tray hidden><p class="dc-cap" data-dc-cap></p>'
+            '<div class="dc-tiles" data-dc-tiles></div></div>'
+            '<div class="dc-prog" data-dc-prog role="status" hidden></div>'
+            '<div class="dc-grace" data-dc-grace role="status" hidden></div>'
+            f'<p class="dc-send" data-dc-send>결정 <span class="num dc-addr">{addr}</span> 에 보낼 답 — '
+            f'<b>{ui.esc(card_send(m))}</b></p>'
+            f'<div class="dc-seg" data-dc-seg role="radiogroup" aria-label="이 글·그림을 어떻게 보내나" hidden>'
+            f'<button type="button" role="radio" data-mode="free" aria-checked="false"><span>{CARD_FREE}</span></button>'
+            f'<button type="button" role="radio" data-mode="attach" aria-checked="false" disabled>'
+            f'<span>{CARD_ATTACH_OFF}</span></button></div>'
+            '<div class="dc-row">'
+            f'<button type="button" class="dc-plus" data-dc-plus aria-expanded="false" aria-controls="dc-drawer-{int(iid)}"'
+            f' aria-label="{CARD_PLUS}" title="{ui.esc(CARD_PLUS_TIP)}">{ui.icon("add")}</button>'
+            f'<div class="dc-field"><textarea class="dc-text" data-dc-text rows="1" aria-label="{ui.esc(place)}"'
+            f' placeholder="{ui.esc(place)}"></textarea></div>'
+            f'<button type="button" class="dc-go" data-dc-go aria-label="{ui.esc(label)}" title="{ui.esc(label)}"'
+            f'{" disabled" if locked else ""}>{ui.icon("send")}</button></div>'
+            f'<p class="dc-why" data-dc-why{"" if locked else " hidden"}>{ui.esc(why)}</p>'
+            f'<div class="dc-drawer" id="dc-drawer-{int(iid)}" role="group" aria-label="{CARD_PLUS}" hidden>'
+            f'<label class="dc-tile">{ui.icon("image")}<span>{CARD_PIC}</span>'
+            f'<input type="file" class="dc-in" data-dc-pick accept="{CARD_PIC_ACCEPT}" multiple></label>'
+            f'<label class="dc-tile">{ui.icon("photo_camera")}<span>{CARD_CAM}</span>'
+            '<input type="file" class="dc-in" data-dc-pick accept="image/*" capture="environment"></label></div>'
+            '</div>')
+
+
+def talk_card(token, issue, rows, *, live=False, wait_tag=False):
+    """대화 화면 결정 카드 HTML(`section.dc#deccard`) — rows: `batch_rows` 결과(`seq` 순). 열린 결정이 없으면 ''. 처음 보이는 장은
+    첫 열린 결정이고(판단 30 — `#dec-<id>` 로 온 경우 다른 장을 고르는 것은 스크립트), 카드는 숨은 채 그려진다(`hidden` — 펴는
+    것은 스크립트, JS 가 없으면 카드는 뜨지 않는다, 판단 35). `data-src` 는 같은 마크업을 다시 받는 조각 주소다(판단 42)."""
+    iid = int(_g(issue, "id"))
+    rows = list(rows)
+    opn = [r for r in rows if _g(r, "state") == "open"]
+    if not opn:
+        return ""
+    models = [model(r) for r in rows]
+    cur = next(i for i, r in enumerate(rows) if _g(r, "state") == "open")
+    word = session_word(live, wait_tag)
+    n, done = len(rows), len(rows) - len(opn)
+    pg = (f'<div class="dc-pg"{"" if n > 1 else " hidden"}>'
+          f'<button type="button" class="dc-pv" data-dc-pg="-1" aria-label="앞 결정" title="앞 결정"'
+          f'{" disabled" if cur == 0 else ""}>{ui.icon("chevron_left")}</button>'
+          f'<span class="pos num"><b class="dc-i">{cur + 1}</b> / <span class="dc-n">{n}</span></span>'
+          f'<button type="button" class="dc-nx" data-dc-pg="1" aria-label="다음 결정" title="다음 결정"'
+          f'{" disabled" if cur >= n - 1 else ""}>{ui.icon("chevron_right")}</button>'
+          f'<span class="done"{"" if done else " hidden"}>{ui.icon("check_circle")}'
+          f'<span class="num">답함 <span class="dc-done">{done}</span></span></span></div>')
+    head = ('<div class="dc-head"><div class="dc-top">'
+            f'<span class="k">{ui.icon("priority_high")}결정</span>'
+            f'<span class="h2">남은 <span class="dc-left num">{len(opn)}</span>건 · {ui.esc(word)}</span>'
+            f'<button type="button" class="dc-fold" data-dc-fold aria-label="{CARD_FOLD}" title="{CARD_FOLD_TIP}">'
+            f'{ui.icon("expand_more")}</button></div>{pg}</div>')
+    arts = "".join(_card_article(token, iid, r, mm, cur=(i == cur)) for i, (r, mm) in enumerate(zip(rows, models)))
+    return (f'<section class="dc" id="deccard" data-iid="{iid}" data-src="{ui.base()}/issues/{iid}/talk/deccard"'
+            f' data-word="{ui.esc(word)}" data-wait="{1 if wait_tag else 0}" data-grace="{decisions.BULK_GRACE_SECONDS}"'
+            f' aria-label="결정 카드" hidden>' + ui.hidden("token", token)
+            + head + f'<div class="dc-cards">{arts}</div>' + _card_ans(iid, rows[cur], models[cur]) + '</section>')

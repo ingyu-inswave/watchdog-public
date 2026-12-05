@@ -556,15 +556,16 @@ def test_no_bulk_when_no_proposal(conn):
     assert "bulkf" not in h and "직접 답할 결정 1" in h
 
 
-def test_decisions_page_uses_same_row_and_bulk(conn):
-    """결정 14 — /decisions 대기함은 같은 결정 행(제안 한 줄 + 「제안대로 답」)이다. 결정 14 는 일괄 줄을 그 판 밖으로
-    두었고, 이슈 #2389 가 사용자 요청으로 이슈 상세와 같은 일괄 줄을 묶음 머리 아래에 더했다(같은 끝점, back=decisions)."""
+def test_decisions_page_open_view_is_a_list_without_forms(conn):
+    """이슈 #2403 판단 1·39 — /decisions 열림 보기는 목록만이다(결정 14·#2389 의 같은 결정 행·일괄 줄은 걷었다). 답 폼·일괄
+    줄·채운 단추가 없고, 이슈 줄은 대화 화면 결정 카드로 간다. 답 단추·「모두 제안대로」는 이슈 상세 결정 카드에 그대로다."""
     import decisions as dmod
     iid, ids = _seeded_issue(conn)
     h = dmod.render_page("tok", {})
-    assert "제안대로 답</button>" in h and 'class="bulkf"' in h
-    assert f'action="/issues/{iid}/decisions/accept-proposals"' in h and 'name="back" value="decisions"' in h
-    assert f'class="card dz" data-iid="{iid}"' in h and 'class="resbox"' in h
+    assert "<form" not in h.split('<div class="chips">', 1)[1] and "bulkf" not in h and "btn primary" not in h
+    assert f'href="/issues/{iid}/talk#dec"' in h and 'class="row dl-row"' in h
+    card = _card(conn, iid)
+    assert "제안대로 답</button>" in card and 'class="bulkf"' in card
 
 
 def test_decision_area_vars_are_scoped():
@@ -614,7 +615,8 @@ def _surfaces(iid):
     import sessionlist as sl
     return {
         "issue-detail": issues.decision_card("tok", iid, "/issues"),
-        "decisions": dmod.render_page("tok", {}),
+        # 결정 화면 열림 보기는 목록만이라(이슈 #2403 판단 1) 답 폼이 서는 「전체」 보기에서 잰다
+        "decisions": dmod.render_page("tok", {"f": ["all"]}),
         "flow-panel": issues.decision_card("tok", iid, "/issues", keep=(("back", flow.BACK),), anchor=False),
         "sessions": sl.render_steps_fragment({"s": ["abcdef12"]}, token="tok"),
     }
