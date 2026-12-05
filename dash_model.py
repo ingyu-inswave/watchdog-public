@@ -20,8 +20,8 @@ from datetime import datetime, timedelta
 import retract
 import ui
 from dash_collect import q
-from dash_judge import (COUNT_FLOOR, MIN_N, QUEUE_FLOOR_MIN, RANK, RATE_FLOOR, USUAL, floor_of, metric, median,
-                        queue_verdict, repeat_jobs, session_counts, session_verdict, win_value)
+from dash_judge import (COUNT_FLOOR, MIN_N, QUEUE_FLOOR_MIN, RANK, RATE_FLOOR, REPEAT_MIN, USUAL, floor_of, metric,
+                        median, queue_verdict, repeat_jobs, session_counts, session_verdict, win_value)
 
 # 판정 → (아이콘, 낱말). 아이콘 이름은 판 2 의 아이콘 폰트 스캔이 이 표를 읽는다
 VERDICT = {"urgent": ("priority_high", "급함"), "err": ("history", "확인 못 함"), "warn": ("warning", "주의"),
@@ -40,8 +40,15 @@ def _jsround(x):
     return math.floor(x + 0.5)
 
 
+def _scaled(x, d, cut=_jsround):
+    """x 를 소수 d 자리로 자른 값 — 판정 쪽 비교(`_r1`)와 글(`fmt_diff`)이 함께 쓴다. 곱한 값을 먼저 다듬는다:
+    4.95 가 뺄셈 끝에 4.9499… 로 떨어지면 한쪽만 다듬을 때 비교와 글이 갈려 「+5%p · 문턱 5%p 안」이 선다."""
+    p = 10 ** d
+    return cut(round(x * p, 9)) / p
+
+
 def _r1(x):
-    return _jsround(x * 10) / 10
+    return _scaled(x, 1)
 
 
 def _plain(x):
@@ -73,25 +80,34 @@ def fmt_pct(p):
     return "건 없음" if p is None else f"{_plain(p)}%"
 
 
-def fmt_diff(kind, x, u="", down=False):
-    """범위와의 차이·문턱 — 소수 한 자리(판단 53). `down` 이면 내려 자른다 — 문턱 안의 차이가 반올림으로 문턱과 같아
-    보이면(「+5%p · 문턱 5%p 안」) 화면 숫자가 판정과 어긋난다."""
+def fmt_diff(kind, x, u="", down=False, nd=1):
+    """범위와의 차이·문턱 — 소수 `nd` 자리(기본 한 자리, 판단 53. 초 글은 `nd - 1` 자리). `down` 이면 내려 자른다 —
+    문턱 안의 차이가 반올림으로 문턱과 같아 보이면(「+5%p · 문턱 5%p 안」) 화면 숫자가 판정과 어긋난다."""
     if x is None:
         return ""
     cut = math.floor if down else _jsround
+
+    def txt(y, d):
+        v = _scaled(y, d, cut)
+        return f"{v:.{d}f}".rstrip("0").rstrip(".") if d else str(int(v))
+
     if kind == "time" and x < 1:
-        return f"{cut(x * 60)}초"
-    v = cut(x * 10) / 10
-    t = str(int(v)) if v == int(v) else str(v)
+        return f"{txt(x * 60, nd - 1)}초"
+    t = txt(x, nd)
     return f"{t}분" if kind == "time" else f"{t}%p" if kind == "rate" else f"{t}{u}"
 
 
-def _fv(m, x, u):
+def fmt_value(m, x, u):
+    """지표 값 글 — 한 건 시간은 `fmt_min`, 비율은 `fmt_pct`, 횟수는 천 단위 쉼표 + 단위 `u`(None 은 「기록 없음」).
+    판 그림의 축·툴팁(`dash_viz`)과 조각 절(판 3)이 같은 글을 쓰게 공개한다."""
     if m["kind"] == "time":
         return fmt_min(x)
     if m["kind"] == "rate":
         return fmt_pct(x)
     return "기록 없음" if x is None else _loc(x) + u
+
+
+_fv = fmt_value     # 모듈 안 옛 이름
 
 
 def _cnt(x, unit):
@@ -119,11 +135,28 @@ def _same_list(m, u):
     return "·".join("기록 없음" if x["v"] is None else _plain(x["v"]) for x in reversed(m["same"])) + u
 
 
+def _exc_floor(m, u):
+    """(범위와의 차이 글, 문턱 글) — 같은 줄에 나란히 서는 둘을 함께 짓는다.
+
+    차이가 문턱 안인데 반올림하면 문턱 글과 같거나 커지는 때만 차이를 내려 자른다(4.97 → 4.9, 문턱 5). 늘 내려 자르면
+    0.08%p 가 「범위 위 +0%p」가 된다. 내려 잘라도 문턱 글과 같으면(차이 2.31분 · 문턱 2.34분 → 둘 다 「2.3분」 — 시간
+    문턱은 임의 소수다) 둘 다 소수 둘째 자리까지 쓴다(차이는 내려 자르고 문턱은 반올림)."""
+    k, x, f = m["kind"], m["excess"], m["floor"]
+    ft = fmt_diff(k, f, u)
+    if x is None or x >= f or _r1(x) < _r1(f):
+        return fmt_diff(k, x, u), ft
+    xt = fmt_diff(k, x, u, down=True)
+    if xt != ft:
+        return xt, ft
+    return fmt_diff(k, x, u, down=True, nd=2), fmt_diff(k, f, u, nd=2)
+
+
 def _exc(m, u):
-    """범위와의 차이 — 문턱 안인데 반올림하면 문턱 글과 같거나 커지는 때만 내려 자른다(4.97 → 4.9, 문턱 5).
-    늘 내려 자르면 0.08%p 가 「범위 위 +0%p」가 된다."""
-    x, f = m["excess"], m["floor"]
-    return fmt_diff(m["kind"], x, u, down=x < f and _r1(x) >= _r1(f))
+    return _exc_floor(m, u)[0]
+
+
+def _floor(m, u):
+    return _exc_floor(m, u)[1]
 
 
 def _signed(m, u):
@@ -176,20 +209,16 @@ def head_of(verdict, m, u=""):
     w = VERDICT[verdict][1]
     if m is None:
         return w
-
-    def d(x):
-        return fmt_diff(m["kind"], x, u)
-
     if m["st"] == "nocmp":
         return f"{w} · {m['why']}"
     if m["st"] == "ok":
         return f"{w} · 평소 범위 안"
     if m["st"] == "warn":
-        return f"{w} · {m['why']} — 범위 {'위' if m['pos'] == 'above' else '아래'}로 {_exc(m, u)}(문턱 {d(m['floor'])})"
+        return f"{w} · {m['why']} — 범위 {'위' if m['pos'] == 'above' else '아래'}로 {_exc(m, u)}(문턱 {_floor(m, u)})"
     if m["why"] == "같은 요일 범위 안":
         return f"{w} · 평소 범위 아래지만 지난 4주 같은 요일 범위 안이라 주의 아님"
     if m["why"] == "바닥값 안":
-        return f"{w} · 나쁜 쪽이지만 {_exc(m, u)} 로 문턱 {d(m['floor'])} 안이라 주의 아님"
+        return f"{w} · 나쁜 쪽이지만 {_exc(m, u)} 로 문턱 {_floor(m, u)} 안이라 주의 아님"
     side = "많은·긴" if m["pos"] == "above" else "적은·짧은"
     return f"{w} · {_exc(m, u)} — {side} 쪽은 나쁜 쪽이 아니라 주의 아님"
 
@@ -199,7 +228,7 @@ def _nums(m, u):
     out = [("지난 24시간", _fv(m, m["v"][0], u)), ("평소 범위", _band(m, u))]
     if m["pos"] and m["st"] != "nocmp":
         out.append(("범위와의 차이", "범위 안" if m["pos"] == "in"
-                    else f"{_signed(m, u)} · 문턱 {fmt_diff(m['kind'], m['floor'], u)}"))
+                    else f"{_signed(m, u)} · 문턱 {_floor(m, u)}"))
     out.append(("평소 중앙값", _fv(m, m["med"], u)))
     if _ratio(m["ratio"]) and m["st"] != "nocmp":
         out.append(("중앙값 대비", _ratio(m["ratio"])))
@@ -248,7 +277,7 @@ def _tail(m, u):
     if m["why"] == "같은 요일 범위 안":
         return "같은 요일 범위 안"
     if m["why"] == "바닥값 안":
-        return f"{_signed(m, u)} · 문턱 {fmt_diff(m['kind'], m['floor'], u)} 안"
+        return f"{_signed(m, u)} · 문턱 {_floor(m, u)} 안"
     return _signed(m, u)
 
 
@@ -298,7 +327,7 @@ def section_head(sec):
 
 def _unread(sec):
     """못 읽음 줄이 섰는데 지난 값 행이 없는 절이면 1 — 「지금 도는 세션」은 다른 출처라 지난 값 행으로 치지 않는다."""
-    stale = [r for r in sec["rows"] + sec.get("hidden", []) if r["stale"] and r["verdict"] == "err" and r["key"] != "snow"]
+    stale = [r for r in sec["rows"] + sec.get("hidden", []) if r.get("stale") and r["verdict"] == "err" and r["key"] != "snow"]
     return 1 if sec.get("err") and not stale else 0
 
 
@@ -518,13 +547,13 @@ def _batch(data, M):
     top, st = (rep[0] if rep else None), ("warn" if rep else "ok")
     tail = f"{top['name']} {top['n']}번" if top else ""
     cx = (f"{top['name']} {top['n']}번 · 마지막 {_hm(top['last_at'])}" + (f" 외 {len(rep) - 1}" if len(rep) > 1 else "")
-          if top else "24시간에 3번 이상 실패한 작업 없음")
+          if top else f"24시간에 {REPEAT_MIN}번 이상 실패한 작업 없음")
     items = [{"b": j["name"], "t": f"{j['n']}번 · 마지막 {_rel(j['last_at'])}", "href": "/batch"} for j in rows24]
     sec["rows"].append(_row("brep", "되풀이 실패", st, f"작업 {len(rep)}개" if rep else "없음", cx=cx, tail=tail, sheet=_sheet(
         "되풀이 실패", head_of(st, None), "한 작업이 계속 떨어지나", "그 작업의 마지막 출력을 배치 화면에서 연다",
         "배치 실행 기록", ("배치 열기", "/batch"),
-        rule="같은 배치 작업이 24시간에 3번 이상 실패하면 주의. 작업이 여럿이면 행은 하나이고 수만 늘어난다",
-        empty="" if rep else "지난 24시간에 3번 이상 실패한 작업이 없다.",
+        rule=f"같은 배치 작업이 24시간에 {REPEAT_MIN}번 이상 실패하면 주의. 작업이 여럿이면 행은 하나이고 수만 늘어난다",
+        empty="" if rep else f"지난 24시간에 {REPEAT_MIN}번 이상 실패한 작업이 없다.",
         list_html=_list("지난 24시간 실패한 작업 — 누르면 배치 화면", items))))
     if _quiet(data, "batch", run0):
         sec["rows"].insert(0, _mrow("brun", "배치 실행", M["brun"], "번", hero=True, read="배치가 하루에 몇 번 돌았나",
@@ -540,6 +569,15 @@ def _tracker_sections(data, repo_label, names):
 
 
 # ── 전체 ────────────────────────────────────────────────────────────
+def _failed_row(sec, at, n):
+    """못 읽은 tracker 절 하나를 「살펴볼 것」에 세우는 행. `at` 은 지난 값을 읽은 때(없으면 빈 글), `n` 은 흐리게 된 행 수
+    (0 이면 꼬리에 행 수를 붙이지 않는다 — 빈 꼴 문장만 선 절)."""
+    name = f"{sec['short']} 기록"
+    when = f"{at} 값" if at else "읽지 못했다"
+    return _row(f"err-{sec['key']}", name, "err", "", tail=f"{when} · {n}행" if at and n else when,
+                sheet=_sheet(name, f"확인 못 함 · {when}", sec["err"], "", "", sec["err_btn"]))
+
+
 def agents_issue(conn, states):
     """세션 상태의 bg id 마다 이은 이슈(판단 32) — {bg_id: {issue_id, title}}. 판 2 가 `build` 의 `agents["issues"]` 로 넘긴다."""
     if not states:
@@ -582,7 +620,14 @@ def build(now, data, *, data_err, last_good, agents, agents_age_s, plugin_sectio
     sections = [s for s in plugin_sections if s] + core
     look, above, below, ok_n, nocmp_n = [], [], [], 0, 0
     for sec in sections:
-        for r in sec["rows"] + sec.get("hidden", []):
+        rows = sec["rows"] + sec.get("hidden", [])
+        if failed and any(sec is c for c in core):
+            # 못 읽은 tracker 절은 살펴볼 것에 절마다 한 행(판단 31 — 흐린 행 스무 개가 폰 첫 화면을 채우지 않게).
+            # 흐린 행은 절 몸통과 절 머리 셈에만 남는다. 지금 도는 세션은 다른 출처라 따로 든다
+            n = sum(bool(r.get("stale")) and r["key"] != "snow" for r in rows)
+            look.append(dict(_failed_row(sec, at, n), sec=sec["short"]))
+            rows = [r for r in rows if r["key"] == "snow"]
+        for r in rows:
             v = r["verdict"]
             if v in RANK:
                 look.append(dict(r, sec=sec["short"]))
@@ -595,8 +640,8 @@ def build(now, data, *, data_err, last_good, agents, agents_age_s, plugin_sectio
             elif v == "nocmp":
                 nocmp_n += 1
     look.sort(key=lambda r: RANK[r["verdict"]])
-    # 확인 못 함 셈 — 행 단위로 서는 것(지난 값 행·지금 도는 세션) + 지난 값도 없어 「읽지 못했다」만 선 tracker 절 하나씩
-    look_err = sum(r["verdict"] == "err" for r in look) + sum(_unread(s) for s in core)
+    # 머리 「확인 못 함 m」 — 묶음 행과 같은 수(못 읽은 tracker 절 하나씩 · 지금 도는 세션 · 조각 절의 행)
+    look_err = sum(r["verdict"] == "err" for r in look)
     src = [("머지·세션·배치 기록", _hm(shown["now"]))] if shown is not None else []
     if agents_at:
         src.append(("세션 상태", agents_at))

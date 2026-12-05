@@ -1,0 +1,168 @@
+/* 대시보드(`/dashboard`, 이슈 #2386) — `dashboard_page.render_page` 가 그 화면에만 인라인으로 싣는다. 꼴은 시안 r3
+   `src/page.html` 을 옮겼고 토큰은 셸(`web/shell.css`) 이름만 쓴다. 새로 드는 것은 차트 파생 넷(값은 결정 5절 — 토큰을
+   섞기만 해 새 색 값이 없다)과 이 화면 안 고른 행 바탕 10% 하나다. 규칙 안 색 글자(#…)는 없다.
+   행은 `rowpanel.row`(`.rp-row.rp-2`)이고 안쪽 `.rp-txt`·`.rp-t`·`.rp-tail` 을 `display:contents` 로 풀어 행 그리드의 칸이 되게
+   한다 — 폰은 두 줄(이름·값 / 판정·차이 + 막대), 768 이상은 한 단 표(최대 1040px, 막대 144·판정 184, 768~1179 는 112·168). */
+
+/* 차트 파생(결정 5절) — 판(`aside.rp-panel`)·폰 시트도 쓰니 뿌리에 둔다 */
+:root{
+  --bar-old:color-mix(in srgb, var(--muted) 80%, var(--surface));
+  --bar-same:color-mix(in srgb, var(--text) 92%, var(--surface));
+  --band:color-mix(in srgb, var(--muted) 14%, var(--surface));
+  --band-edge:var(--muted);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bar-old:color-mix(in srgb, var(--muted) 64%, var(--surface));
+    --band:color-mix(in srgb, var(--muted) 10%, var(--surface));
+  }
+}
+/* 고른 행 바탕 — 셸 14% 를 이 화면에서만 10% 로(정상 글자 대비 4.36 → 4.63, 결정 5절). 어두움은 셸·시안 값 그대로 */
+.db{--sel-bg:color-mix(in srgb, var(--accent) 10%, var(--surface));
+  font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+@media (prefers-color-scheme:dark){.db{--sel-bg:color-mix(in srgb, var(--accent) 22%, var(--surface))}}
+.db-wrap{max-width:1040px;margin:0 auto;container:db / inline-size}
+
+/* 머리 줄 — 물음 · 「HH:MM 기준」 · 새로고침(판단 23·35) */
+.db-top{display:flex;align-items:center;gap:8px;padding:0 0 0 16px}
+.db-ask{flex:1;min-width:0;margin:0;font-size:12px;color:var(--muted)}
+.db-when{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.db-rf{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;border-radius:8px;
+  color:var(--muted);text-decoration:none}
+.db-rf:hover{background:var(--surface-2);color:var(--text)}
+/* 읽는 법 — 막대 그림 세 표시를 한 줄로(판단 44) · 출처 시각(판단 56) */
+.db-legend{display:flex;flex-wrap:wrap;align-items:center;column-gap:12px;row-gap:4px;padding:4px 16px 0;font-size:12px;color:var(--muted)}
+.db-legend>span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.db-legend svg{display:block;width:16px;height:12px;flex:none}
+.db-legend .lx{white-space:normal}
+.db-src{margin:0;padding:4px 16px 0;font-size:12px;color:var(--muted)}
+.db-mleg{margin:0;padding:0 16px 8px;font-size:12px;color:var(--muted)}
+
+/* 절 */
+.db-sec{margin:0 0 8px}
+.db-sh{display:flex;align-items:baseline;gap:8px;padding:16px 16px 8px;min-width:0}
+.db-sh h2{font-size:14px;font-weight:600;line-height:1.5;margin:0;flex:none}
+.db-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.db-hr{margin-left:auto;font-size:12px;color:var(--muted);text-align:right;flex:none}
+.db-hr.w{color:var(--warn);font-weight:600}
+.db-hr.e{color:var(--text);font-weight:600}
+.db-hr.u{color:var(--danger);font-weight:600}
+.db-list{background:var(--surface);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.db-rest{margin:0;padding:8px 16px;font-size:12px;color:var(--muted)}
+
+/* 행(폰): 두 줄 + 끝 꺾쇠. 행 전체가 누르는 자리 하나다 */
+.db .db-r{display:grid;grid-template-columns:20px minmax(0,1fr) auto 20px;grid-template-areas:"st nm vl ch" "st mt sp ch";
+  column-gap:12px;row-gap:0;align-items:center;min-height:40px;padding:8px 12px 8px 16px;background:var(--surface);
+  box-shadow:inset 0 -1px 0 var(--border);font-size:14px;line-height:1.5}
+@media (pointer:coarse){.db .db-r{min-height:64px}}
+.db .db-r:last-child{box-shadow:none}
+.db .db-r.rp-sel{background:var(--sel-bg);box-shadow:inset 4px 0 0 var(--accent),inset 0 -1px 0 var(--border)}
+@media (hover:hover){.db .db-r.rp-row:hover{background:var(--surface-2)}.db .db-r.rp-sel:hover{background:var(--sel-bg)}}
+.db .db-r .rp-txt,.db .db-r .rp-t,.db .db-r .rp-tail{display:contents}
+.db .db-r .rp-ic{grid-area:st;display:inline-flex}
+.db .db-r .rp-cue{grid-area:ch}
+.db-nm{grid-area:nm;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.db-nm b{font-weight:600}
+.db-cx{display:none}
+.db-pt{display:none}
+.db-vl{grid-area:vl;font-weight:600;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text)}
+.db-vl.stale{color:var(--muted);font-weight:400}            /* 지난 값은 흐리게(판단 33) */
+.db-key .db-vl{font-size:16px}                              /* 지금 값 행(판단 36) */
+.db-mt{grid-area:mt;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.db-w{font-weight:600}
+.db-us,.db-sw{display:none}
+.db-spc{grid-area:sp;justify-self:end;display:block}
+.db-spc .db-sp{display:block;width:72px;height:24px}
+.db .db-r.db-alert{grid-template-areas:"st nm vl ch" "st mt mt ch"}
+.db .db-alert .db-spc{display:none}
+/* 판정 색 — 아이콘과 판정 낱말에만(색 + 아이콘 + 글, 판단 25) */
+.db-v-urgent{color:var(--danger)}
+.db-v-warn{color:var(--warn)}
+.db-v-above,.db-v-below{color:var(--text)}
+.db-v-ok{color:var(--ok)}
+.db-v-err,.db-v-nocmp,.db-v-load{color:var(--muted)}
+
+/* 표 꼴(판단 11·12) — 768 이상은 한 단 표. 칸 폭은 768~1179 가 막대 112·판정 168, 1180 이상이 144·184 다. 표로 펼칠지는
+   본문 폭(컨테이너 `db`)으로도 본다 — 데스크톱에서 오른쪽 판(360px)이 열리면 본문이 600px 안팎으로 줄어 이름 칸이 0 이 되므로,
+   그때는 폰과 같은 두 줄 꼴로 돌아간다(768 의 본문 폭 748px 은 720 을 넘어 표다) */
+.db-thead{display:none}
+@media (min-width:768px){
+  @container db (min-width:720px){
+    .db .db-r{grid-template-columns:20px minmax(0,1fr) 80px 88px 112px 168px 20px;grid-template-areas:"st nm vl us sp sw ch";
+      padding:0 12px 0 16px}
+    .db .db-r.db-alert{grid-template-areas:"st nm vl us sp sw ch"}
+    .db .db-alert .db-spc{display:block}
+    .db .db-r.db-key{min-height:48px}
+    .db-mt{display:none}
+    .db-us{display:block;grid-area:us;font-size:12px;color:var(--muted);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .db-sw{display:block;grid-area:sw;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .db-spc .db-sp{width:112px}
+    .db-thead{display:grid;grid-template-columns:20px minmax(0,1fr) 80px 88px 112px 168px 20px;column-gap:12px;
+      padding:0 12px 4px 16px;font-size:12px;color:var(--muted);align-items:end}
+    .db-thead .r{text-align:right}
+  }
+}
+@media (min-width:1180px){
+  @container db (min-width:900px){
+    .db .db-r,.db-thead{grid-template-columns:20px minmax(0,1fr) 80px 88px 144px 184px 20px}
+    .db-spc .db-sp{width:144px}
+    .db-cx{display:inline;margin-left:8px;font-size:12px;color:var(--muted);font-weight:400}
+  }
+  .db-list{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:0 16px}
+  .db-thead{padding:0 29px 4px 33px}      /* 목록 틀(바깥 16 + 선 1)만큼 안으로 — 머리 칸이 행 칸 위에 선다 */
+  .db-mleg{padding:0 32px 8px}
+}
+
+/* 기록 없는 지표(판단 15) — 지표 행과 다른 꼴(점선 틀, 판정 아이콘·꺾쇠 없음, 누르지 않음) */
+.db-gap{margin:8px 16px 0;padding:8px 12px;border:1px dashed var(--control-border);border-radius:8px;font-size:12px;color:var(--muted)}
+.db-gap b{font-weight:600;color:var(--text)}
+.db-gap ul{margin:4px 0 0;padding:0 0 0 16px}
+.db-gap li{margin:0}
+
+/* 빈 · 못 읽음 · 불러오는 중(결정 6.6) */
+.db-empty{margin:0;padding:16px;color:var(--muted)}
+.db-go{display:inline-flex;align-items:center;gap:4px;min-height:32px;margin-top:8px;color:var(--accent);text-decoration:none}
+.db-err{display:flex;gap:12px;align-items:center;padding:8px 16px;background:var(--danger-bg)}
+.db-err>.msr{color:var(--danger)}
+.db-err .t{flex:1;min-width:0}
+.db-tbtn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--accent);font-weight:600;white-space:nowrap;text-decoration:none}
+.db-skel{display:inline-block;width:48px;height:12px;border-radius:4px;background:var(--surface-2)}
+.db-load{cursor:default}
+.db-spin{display:inline-flex;animation:db-spin 1s linear infinite}
+@keyframes db-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.db-spin{animation:none}}
+/* 터치는 누르는 자리 44px */
+@media (pointer:coarse){.db-rf{width:44px;height:44px}.db-go,.db-tbtn{min-height:44px}}
+
+/* 판(데스크톱 오른쪽 판 `.rp-panel` · 폰 상세 시트 `.sheet`) — `.db` 밖이라 db- 이름으로만 잡는다.
+   판 제목은 판 이름(`.db-pt`)만, 꼬리 줄(행의 판정·범위·막대)은 감춘다 — 판정은 판 머리 줄(`.db-phd`)이 말한다 */
+.rp-ptitle .db-nm,.rp-ptitle .db-vl,.sd-t .db-nm,.sd-t .db-vl{display:none}
+.rp-ptitle .db-pt,.sd-t .db-pt{display:inline}
+.rp-ptail .db-tl,.sd-m .db-tl{display:none}
+.sd-m:has(.db-tl){display:none}
+.db-pk{font-size:14px;line-height:1.5}
+.db-phd{display:flex;gap:8px;align-items:flex-start;padding-bottom:8px;font-size:12px;color:var(--muted)}
+.db-phd>span:first-child{flex:none;display:inline-flex}
+.db-pempty{padding:4px 0 8px;color:var(--muted)}
+.db-pv{display:flex;flex-wrap:wrap;column-gap:24px;row-gap:8px;margin:4px 0 8px}
+.db-pv>div{display:flex;flex-direction:column}
+.db-pv .k{font-size:12px;color:var(--muted)}
+.db-pv .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.db-ct,.db-pk .ct{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--muted)}
+.db-chart{display:block;width:100%;height:auto}
+.db-cap{padding-top:4px;font-size:12px;color:var(--muted)}
+.rp-pinfo dl.db-read,.sd-body .rp-info.sd-x dl.db-read{display:block;margin:8px 0 0}
+.db-read dt{margin-top:8px;font-size:12px;font-weight:600;color:var(--muted);line-height:1.5}
+.db-read dd{margin:0}
+.db-read dd.db-rs{font-size:12px;color:var(--muted)}
+.db-pk .dl{margin:8px 0 0;border-top:1px solid var(--border)}
+.db-pk .li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;padding:8px 0;border-bottom:1px solid var(--border);
+  font-size:12px;color:var(--text);text-decoration:none}
+.db-pk .li b{min-width:0;font-size:14px;font-weight:600}
+.db-pk .li .t{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.db-pk .li .d{grid-column:1 / 2;min-width:0;color:var(--muted)}
+.db-pk .li.go{grid-template-columns:minmax(0,1fr) auto 20px;min-height:32px;cursor:pointer}
+.db-pk .li.go .msr{grid-row:1 / span 2;grid-column:3;align-self:center;color:var(--muted)}
+@media (hover:hover){.db-pk .li.go:hover{background:var(--surface-2)}}
+@media (pointer:coarse){.db-pk .li.go{min-height:44px}}

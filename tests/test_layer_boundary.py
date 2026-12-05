@@ -71,6 +71,8 @@ CORE_MODULES = frozenset({
     "dash_collect",                      # 대시보드 집계 — 창 29개를 tracker.db 읽기 전용으로 센다(#2386 판 1)
     "dash_judge",                        # 대시보드 판정 — 평소 범위·같은 요일·문턱을 순수 함수로(#2386 판 1)
     "dash_model",                        # 대시보드 모형 — 절·행·「살펴볼 것」을 dict 로(#2386 판 1)
+    "dash_viz",                          # 대시보드 그림 — 행 막대·판 그림·한도 막대 인라인 SVG(#2386 판 2)
+    "dashboard_page",                    # 「대시보드」 화면 /dashboard — 셸 뼈대와 다시 세는 본문(#2386 판 2)
     # 핵심 — 알림함과 알림 단일 경로
     "notify", "notifications", "todos",
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)

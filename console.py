@@ -74,6 +74,7 @@ import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래�
 import plugin_registry  # noqa: E402
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
+import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
 import talkmedia  # noqa: E402 — 대화 면 미디어 형식 가름·리포트 대표 그림(이슈 #2245 판 3)
@@ -3147,6 +3148,16 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, retention_page.render_page(auth.page_token())
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
+            elif u.path == dashboard_page.PATH:
+                # 대시보드(이슈 #2386) — 셸과 뼈대. 본문은 아래 갈래가 다시 세서 낸다(`data-frag`)
+                try:
+                    code, body = 200, dashboard_page.render_page(auth.page_token(), q)
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"대시보드 조회 실패: {e}", title="대시보드", active=dashboard_page.PATH)
+            elif u.path == dashboard_page.BODY_PATH:
+                # 대시보드 본문 — 요청 때마다 tracker.db 를 읽기 전용으로 다시 센다. 예외는 아래 500 으로 떨어지고 셸 자리
+                # (`data-fail`)가 「대시보드를 그리지 못했다」로 바뀐다
+                code, body = 200, dashboard_page.render_body(q)
             elif u.path == fieldstart.PATH:
                 # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
                 code, body = 200, fieldstart.render_page(auth.page_token())

@@ -39,7 +39,8 @@ STYLES = {"CSS": "shell.css",
           "DOCS_CSS": "docs.css",               # 이슈 #1619 — 문서 허브·md 문서 화면(docs_page 가 인라인)
           "TODOS_CSS": "todos.css",             # 이슈 #2145 — 할 일 한 화면(todos.render_page 가 인라인)
           "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
-          "MYMENU_CSS": "mymenu.css"}           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+          "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
+          "DASHBOARD_CSS": "dashboard.css"}     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
 
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적

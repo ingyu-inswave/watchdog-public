@@ -183,6 +183,7 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
 
     import keys_page
     import delegate_view
+    import dashboard_page
     pages = [issues.render_issues_page("tok"),
              issues.render_issue_detail("tok", child)[1],
              now_view.render_page("tok", added=1),
@@ -191,6 +192,8 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
              meetings.render_list_page("tok"),
              keys_page.render_page("t"),
              delegate_view.render_page("tok"),          # 맡길 거리(이슈 #1228) — outbox·snooze 를 처음 쓴다
+             dashboard_page.render_page("tok"),         # 대시보드 뼈대(이슈 #2386) — 로딩 아이콘
+             dashboard_page.render_body({}),            # 대시보드 본문 — 판정 아이콘 표
              ui.page("제목", "본문", active="/")]
     have = icon_scan.manifest_names()
     for html in pages:

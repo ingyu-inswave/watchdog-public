@@ -190,3 +190,11 @@ personal_src = ""
 customer_names_file = ""
 # bin/publish 가 발행본을 커밋하는 private 레포 클론 자리(발행 전용 클론). 비우면 발행은 멈춘다(--dry-run 은 돈다).
 repo_dir = ""
+
+# 대시보드 장비 행 이름(이슈 #2386 — `/dashboard` 장비 절). 키가 없으면 「이 머신」·「원격 게이트」·「노트북」이다.
+# local 은 관제소가 도는 이 머신의 게이트, remote 는 원격 게이트(기록에 어느 장비인지 남지 않아 이름도 하나), laptop 은
+# 노트북 레인이다.
+# [dashboard.machines]
+# local = "이 머신"
+# remote = "원격 게이트"
+# laptop = "노트북"

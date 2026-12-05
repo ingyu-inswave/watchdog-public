@@ -712,6 +712,8 @@ SUBNAV = {
                ("/todos", "할 일", "assignment")),
     # 트랙·세션·실행은 이슈 #354 에서 인박스·판정으로 흡수됐다.
     "/infra": (("/infra", "현황", "monitoring"),
+               # 대시보드(이슈 #2386) — 지난 24시간이 평소와 같았는지 견주는 화면이라 현황 바로 뒤다.
+               ("/dashboard", "대시보드", "data_saver_off"),
                ("/batch", "배치", "play_circle"),
                # 보관 현황(이슈 #2325) — 정리 잡이 지키는 자리를 보는 화면이라 배치 바로 뒤다.
                ("/retention", "보관 현황", "data_usage"),
@@ -762,6 +764,8 @@ HOTKEY_DEFAULTS = {
     "/inbox": "n", "/notifications": "l", "/todos": "3",
     # 보관 현황(#2325)은 `4` — 소문자는 다 찼다(위 `/sessions` 주석).
     "/infra": "f", "/batch": "b", "/retention": "4",
+    # 대시보드(#2386)는 `5` — 소문자는 다 찼다(위 `/sessions` 주석).
+    "/dashboard": "5",
     "/settings": ",", "/keys": "y",
 }
 
@@ -1974,6 +1978,9 @@ MYMENU_JS = _web("mymenu.js")
 # 이슈 대화 면(`/issues/<id>/talk`, 이슈 #2245) — 흐름 줄 꼴(내 글 말풍선·세션 글·이력 한 줄·이음매·묶음·도구 카드)과 화면
 # 배치. `talkview` 페이지가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 TALK_CSS = _web("talk.css")
+# 대시보드(`/dashboard`, 이슈 #2386) — `dashboard_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
+# 표 칸 폭·차트 파생 토큰 넷·고른 행 바탕 10% 는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
+DASHBOARD_CSS = _web("dashboard.css")
 # 정보 면(`/issues/<id>`)의 대화 탭 상태 30초 받기 — 머리 면 전환(`nav.faces[data-state]`)의 탭 상태 칸을 바꾼다. 이슈 상세가
 # 끝에 인라인으로 싣는다. 주소는 그 `data-state` 에서 읽어 `_web` 이다.
 FACETAB_JS = _web("facetab.js")

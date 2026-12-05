@@ -7,6 +7,7 @@
 | 하려는 일 | 읽을 절 |
 |---|---|
 | 첫 화면 「지금」의 카드 셋, 멈춤 동작, 「끝나면 →」, 결정·머지 줄, 토큰 칩을 고친다 | 「`/` 지금」 |
+| 지난 24시간이 평소(그 앞 14일)와 같았는지 지표 하나씩 견주는 화면(집계, 판정, 막대 그림, 계정 절 조각 자리, 장비 이름)을 고친다 | 「`/dashboard` 대시보드」 |
 | 목록 행을 「누르면 판이 열리는」 꼴로 그린다(행 안 단추 0, 폰 시트·데스크톱 오른쪽 판, Enter·j·k) | 「행 → 판 공용 부품」 |
 | 이슈 트래커의 저장소, 내비 배치, 회의록 담기, 저장 버튼, 시각 표기 규칙을 안다 | 「`/issues` 이슈 트래커」 |
 | 맨 `/issues` 의 차례별 보기(묶음, 고리와 아홉 칸, 상세 패널, 30초 조각, 머지 큐 정지 행)나 이슈 화면 도구줄(나눔 단추·⋯·거르기 칸)을 고친다 | 「`/issues` 차례별 보기」 |
@@ -1366,6 +1367,46 @@ push 전이면 GitHub 에 아직 없다. 로컬 머지와 배치 push 사이의 
 - 화면 칩 묶음은 맨 아래 접힌 「모든 화면」이다. 몸통은 `screen_tiles` 와 같은 `_screen_rows` 를 싸서 메뉴 탭·사이드바와 목록이 갈리지 않는다. 맨 위에 펼쳐 두던 때는 폰 첫 화면을 거의 다 먹었다.
 - 접힘은 셸의 접이 카드(`details.card`)라 꺾쇠를 따로 달지 않는다. 30초 meta refresh 가 편 것을 다시 접지 않게 `INFRA_FOLD_JS` 가 편 키를 sessionStorage 에 적어 두고 다시 그린 뒤 되편다. `scroll_keep.js` 의 `data-keep` 은 폼 제출 때만 적어서 여기엔 듣지 않는다.
 - 「디스크」 절(`console.render_disk`)은 디스크마다 사용률과 남은 자리를 화면을 열 때 `statvfs` 로 읽는다(`retention.df_rows`). 85% 를 넘으면 경고색이고, 이 문턱은 disk 점검(개인 home 의 `homeconf.DISK_PCT_MAX`)과 같은 값을 `console.DISK_WARN_PCT` 에 따로 든다. 「어디가 찼나」는 재지 않는다. #2325 「보관 자리 크기 재기」 배치 잡(매일 03:50)의 마지막 측정에서 대장 자리와 대장 밖 큰 자리를 합쳐 크기순 위 다섯을 낸다(`retention.top_places`). `du` 는 수 분 걸려 30초 갱신 화면에서 돌릴 수 없기 때문이다. 기록은 `retention.recent_rounds` 로 끝 조각만 읽는다. 측정이 없으면 「아직 측정 전」 한 줄이 선다. 노트북 디스크의 자리별 크기는 없다(기계 카드의 사용률만).
+
+## `/dashboard` 대시보드
+
+「지난 24시간이 평소와 같았나」에 답하는 화면이다(이슈 #2386). 메뉴는 시스템 묶음의 둘째 칸(`ui.SUBNAV["/infra"]`, 아이콘 `data_saver_off`)이고 `g 5` 로 간다(`HOTKEY_DEFAULTS`). 하단 탭에는 넣지 않았다. 지표마다 지난 24시간 값을 그 앞 14일의 범위(띠)와 견주어 「급함·확인 못 함·주의·범위 위·범위 아래·정상·비교 없음」 중 하나로 판정한다. 지금 손댈 것은 「지금」(`/`), 기계와 계정이 지금 살아 있는지는 「현황」(`/infra`)이 말하고, 이 화면은 그 둘과 다르게 「평소와 견줘 어땠나」만 말한다(`GLOSSARY.md` 「대시보드」).
+
+### 모듈과 층
+
+| 모듈 | 책임 |
+|---|---|
+| `dash_collect.py` | tracker 를 읽기 전용(`open_ro`, `mode=ro`)으로 열어 요청 시각에서 거꾸로 센 24시간 창 29개(창 0 = 지난 24시간, 1~14 = 평소, 같은 요일 = 7·14·21·28)로 날것을 센다. 기록이 시작되기 전 창은 0 이 아니라 `None` 이다. 스키마·인덱스는 건드리지 않는다 |
+| `dash_judge.py` | 평소 범위·바닥값·같은 요일·문턱을 순수 함수로 판정한다. 문턱 상수는 이 파일 머리 한곳에 둔다 |
+| `dash_model.py` | 집계와 판정을 받아 절·행·「살펴볼 것」 dict 를 짠다. 파일·설정·DB 를 읽지 않고 인자만 본다(`build`) |
+| `dash_viz.py` | 행 막대·판의 큰 그림·같은 요일 그림·한도 막대(`meter`)를 인라인 SVG 로 그린다 |
+| `dashboard_page.py` | 셸(`render_page`)과 본문(`render_body`)을 HTML 로 옮긴다. 스타일은 `web/dashboard.css`(`ui.DASHBOARD_CSS`) |
+
+핵심 절은 머지, 세션, 장비, 배치 넷이고 모두 핵심 코드가 센다. 계정·토큰 절은 개인 플러그인 `claude_accounts` 가 조각 자리 `dashboard.section` 에 꽂을 계획이고 판 3 에서 넣는다(이 판에는 꽂는 쪽이 없어 절이 넷이다). 핵심은 플러그인을 import 하지 않는다(`tests/test_layer_boundary.py`) — 조각이 없으면 그 절만 없고 화면은 선다.
+
+### 요청 때마다 다시 센다
+
+- 셸 `GET /dashboard` 는 뼈대(「살펴볼 것 · 불러오는 중」 머리와 핵심 절마다 세 행 「읽는 중」)와 본문 자리 `data-frag="/dashboard/body"` 만 그린다. `web/frag.js` 가 `GET /dashboard/body`(`render_body`)의 응답으로 자리를 바꿔 낀다. 본문을 따로 받는 까닭은 요청 때마다 다시 세는 일(조각 절 포함)이 셸을 붙들지 않게 하려는 것이다. 본문이 500 이면 자리가 「대시보드를 그리지 못했다」 한 줄이 된다.
+- **본문은 요청 때마다 다시 센다. SWR(`cache.cached`)을 쓰지 않는다.** 지난 값을 먼저 보이면 「기준 시각은 요청 때」가 깨지기 때문이다. 자동 새로고침도 없다 — 머리의 새로고침 단추와 폰 당겨서 새로고침이 쪽을 다시 불러 다시 센다.
+- 지난 값은 하나뿐이다. 집계가 성공하면 `cache.save("dashboard-v1", …)` 로 남기고, 다음에 tracker.db 를 못 읽었을 때만(7일까지) 흐린 행으로 쓴다. 키의 꼴 번호(`-v1`)는 `dash_collect.collect` 의 반환 꼴이 바뀌면 올린다. 배포를 넘어 산 옛 꼴 캐시가 `build` 에서 `LookupError`·`TypeError`·`ValueError`·`AttributeError` 를 내면 지난 값 없이 「읽지 못했다」로 다시 짓는다.
+- tracker.db 를 못 읽으면 머지·장비·배치 절과 세션 절의 tracker 행이 지난 값으로 흐려지고(지난 값이 없으면 「읽지 못했다」), **「살펴볼 것」에는 못 읽은 절마다 한 행**이 선다(흐린 행 스무 개가 폰 첫 화면을 채우지 않게). 「지금 도는 세션」은 세션 상태 파일(`agents-state.json`, 핵심 `tick` 이 쓴다)이라 따로 센다. 그 파일이 없으면 이 행만 「확인 못 함」이다.
+- 셸 주소에 `?acct=1` 이 있으면 본문 주소에 그대로 이어 붙이고(`render_page`), 본문은 조각 자리에 `acct_fresh=True` 로 넘긴다(`render_body`). 값을 쓰는 조각은 판 3 에서 온다.
+
+### 조각 자리 `dashboard.section`
+
+`plugin_registry.FRAGMENT_SLOTS` 의 `dashboard.section` 은 절 하나를 낸다. 계약은 `fn(now, acct_fresh) -> Section dict | None` 이다(`now` 는 요청 시각 `%Y-%m-%dT%H:%M:%S`). 절·행 dict 꼴은 `dash_model` 머리말이 정한다. 행에는 미리 그린 그림 HTML 을 선택 키 `viz` 로 실을 수 있다(`dash_viz.meter`). 값이 글이 아니라 `fragment_results` 로 읽으며, 예외·`None`·꼴 어긋남(절은 `key`·`name`·`short` 글과 `rows`·`hidden` 목록, 행은 `key`·`name` 글과 `dash_model.VERDICT` 의 판정 — `stale` 은 선택 키)은 그 절만 빠지고 화면은 선다. 조각 절은 핵심 절 앞에 선다.
+
+### 장비 이름은 사이트 값이다
+
+장비 절의 행 이름은 `site.toml` 의 `[dashboard.machines]` 아래 `local`·`remote`·`laptop` 이다(`config.dash_machine_names`). 키가 없으면 중립 기본값 「이 머신」·「원격 게이트」·「노트북」이 선다(키와 설명은 `site.example.toml`). 사용자 값은 개인 사이트 설정이 든다. 원격 호스트가 둘 이상이어도 기록에는 `remote` 하나뿐이라 이름도 하나다. 값이 표가 아니거나 문자열이 아니면 `SiteError` 다.
+
+### 행과 판
+
+행은 `rowpanel.row` 로 그린다. 누르면 폰(터치, 1179 이하)은 아래 시트, 그 밖은 오른쪽 판이 열린다(「행 → 판 공용 부품」). 행 안의 칸(이름·값·평소 범위·막대·판정)은 768 이상에서 `web/dashboard.css` 의 그리드가 한 단 표로 펼친다. 판에는 무엇을 보나·판정 기준·평소로 센 날·무엇을 하나·어디서 오나와 지난 15일 그림(하루 횟수 지표는 지난 4주 같은 요일 그림도)이 실리고, 바닥 주 단추는 모형의 `go` 로 간다.
+
+### 시험
+
+`tests/test_dashboard_page.py`(셸 뼈대, `?acct=1` 전달, 본문 절 순서, 못 읽음 갈래, 조각 꼴 거르기, 메뉴 켜짐)와 `dash_*` 시험이 잰다. 메뉴 골든(`tests/fixtures/my_menu_golden.json`·`personal_menu_golden.json`)은 이 화면이 SUBNAV 에 든 뒤 `/dashboard` 줄이 더해졌다.
 
 ## 홈 타일은 콘솔 밖 ttyd 전용
 

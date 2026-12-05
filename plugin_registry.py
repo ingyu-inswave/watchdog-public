@@ -127,7 +127,12 @@ FRAGMENT_SLOTS = ("infra.row",
                   # `why` 는 "relogin"(재로그인, 기본·모르는 값) | "limit"(5시간·7일 80% 문턱, #2349), `p5`·`p7` 은 쓴 비율 정수
                   # (모르면 None), `switch_href` 는 계정 전환 확인 날 경로(없으면 ""). 값이 글이 아니라 `fragment_results` 로
                   # 읽는다(`next_action.account_hits`). 빈 목록이면 갈래 수 0
-                  "now.next")
+                  "now.next",
+                  # 이슈 #2386: 대시보드 절 하나(계정·토큰 등, 핵심 절 앞에 선다) — fn(now, acct_fresh) -> Section dict | None.
+                  # `now` 는 요청 시각(`%Y-%m-%dT%H:%M:%S`), `acct_fresh` 는 「다시 읽기」(`?acct=1`)를 눌렀을 때 True.
+                  # 절·행 dict 꼴은 `dash_model` 머리말(행에 미리 그린 그림 `viz` HTML 을 실어도 된다 — `dash_viz.meter`).
+                  # 값이 글이 아니라 `fragment_results` 로 읽는다(`dashboard_page.render_body`). 예외·None·꼴 어긋남은 그 절만 빠진다
+                  "dashboard.section")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
 # `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:

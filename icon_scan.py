@@ -34,6 +34,7 @@ RE_MARKUP = re.compile(r'class="[^"]*\bmsr\b[^"]*"[^>]*>\s*([a-z_][a-z_0-9]*)')
 #    "이 원소가 아이콘"임을 형태로 알 수 없다. EdgeSquare 의 icons-dynamic.txt
 #    와 같은 역할의 수동 목록이되, 여기선 모듈에서 직접 읽어 드리프트를 없앤다.
 def _constant_icons():
+    import dash_model
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
     import notifications
@@ -62,7 +63,11 @@ def _constant_icons():
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.
             | set(searchui.ICONS.values())
             # 알림 갈래 아이콘(이슈 #2308 판 3) — `BRANCHES` 딕트의 (이름, 아이콘) 둘째 열.
-            | {ic for _n, ic in notifications.BRANCHES.values()})
+            | {ic for _n, ic in notifications.BRANCHES.values()}
+            # 대시보드 판정 아이콘(이슈 #2386 판 2) — `dash_model.VERDICT` 딕트 룩업으로 내보내
+            # 소스 스캔이 못 본다. 로딩 아이콘도 같다.
+            | {ic for ic, _w in dash_model.VERDICT.values()}
+            | {dash_model.LOADING_ICON})
 
 
 # 개인 묶음 자리(`config.PERSONAL_SRC`, 이슈 #2294 판 A) — 빈 값이면 개인 묶음이 없는 체크아웃이라 건너뛴다.

@@ -20,6 +20,7 @@ MIN_SAME = 2             # 같은 요일 값이 이보다 적으면 같은 요�
 REPO_THIN = 10           # 저장소별 기다림: 앞 14일 머지가 이보다 적으면 「평소가 얇다」
 QUEUE_FLOOR_MIN = 30     # 머지 큐 기다림 문턱의 바닥(분) — 문턱은 max(이 값, 하루 총 시간 중앙값의 2배)
 URGENT_H = 24            # 급함: 결정을 이만큼(시간) 넘게 묵히면 급하다
+REPEAT_MIN = 3           # 배치 되풀이 실패: 같은 작업이 24시간에 이만큼 실패하면 주의
 
 USUAL = range(1, 15)
 SAME = (7, 14, 21, 28)
@@ -144,5 +145,5 @@ def session_verdict(counts, age_s):
 
 
 def repeat_jobs(rows):
-    """배치 되풀이 실패 — n 이 3 이상인 작업만, 횟수 많은 순."""
-    return sorted((r for r in rows if r["n"] >= 3), key=lambda r: -r["n"])
+    """배치 되풀이 실패 — n 이 `REPEAT_MIN` 이상인 작업만, 횟수 많은 순."""
+    return sorted((r for r in rows if r["n"] >= REPEAT_MIN), key=lambda r: -r["n"])

@@ -146,13 +146,16 @@ def test_model_db_error_uses_last_good(empty_data, busy):
         assert [r["key"] for r in _sec(out, "mach")["rows"]] == ["m-tower", "m-remote", "m-laptop"]
         assert [r["key"] for r in _sec(out, "batch")["rows"]] == ["bfail", "brep"]
         assert _row(out, "m-tower")["value"] == "5분" and _row(out, "merged")["value"] == "30건"
+    else:                                     # 빈 지난 값의 장비 절은 흐린 행이 없다 — 「· 0행」을 붙이지 않는다
+        assert next(r for r in out["look"] if r["key"] == "err-mach")["tail"] == "11:30 값"
     assert tracked
     for r in tracked:
         assert r["stale"] and r["verdict"] == "err" and r["tail"] == "11:30 값"
     snow = _row(out, "snow")
     assert snow["verdict"] == "ok" and not snow["stale"]
-    # 빈 지난 값이면 장비 절은 지난 값 행 없이 빈 꼴 문장뿐이라 절 하나로 센다
-    assert out["look_err"] == len(tracked) + (0 if busy else 1)
+    # 살펴볼 것은 못 읽은 tracker 절마다 한 행 — 흐린 행 하나하나는 들지 않는다
+    assert [r["key"] for r in out["look"]] == ["err-merge", "err-sess", "err-mach", "err-batch"]
+    assert out["look_err"] == 4
     assert all(r["verdict"] == "err" for r in out["look"])
     assert dash_model.section_head(_sec(out, "merge")) == f"확인 못 함 {7 if busy else 1}"
     assert out["src_line"][0] == ("머지·세션·배치 기록", "11:30")
@@ -170,8 +173,63 @@ def test_model_db_error_no_last():
     assert sess["rows"][0]["verdict"] == "warn"
     assert dash_model.section_head(sess) == "확인 못 함 1 · 주의 1"   # 지금 도는 세션이 주의여도 못 읽음을 잃지 않는다
     assert out["look_err"] == 4                                      # 「읽지 못했다」만 선 tracker 절 넷
-    assert [r["key"] for r in out["look"]] == ["snow"]
+    assert [r["key"] for r in out["look"]] == ["err-merge", "err-sess", "err-mach", "err-batch", "snow"]
     assert out["src_line"] == [("세션 상태", "12:47")]
+
+
+def test_look_one_row_per_failed_section_with_last_good(empty_data):
+    """판단 31: tracker 를 못 읽어도 폰 첫 화면이 흐린 행 스무 개로 차지 않는다 — 절마다 한 행."""
+    last = dict(_busy(empty_data), now="2026-12-05T11:30:00")
+    out = _build(None, data_err="database is locked", last_good=last)
+    errs = [r for r in out["look"] if r["verdict"] == "err"]
+    assert [r["key"] for r in errs] == ["err-merge", "err-sess", "err-mach", "err-batch"]
+    assert [(r["sec"], r["name"], r["tail"]) for r in errs] == [
+        ("머지", "머지 기록", "11:30 값 · 7행"), ("세션", "세션 기록", "11:30 값 · 4행"),
+        ("장비", "장비 기록", "11:30 값 · 3행"), ("배치", "배치 기록", "11:30 값 · 2행")]
+    assert out["look_err"] == 4
+    sh = errs[0]["sheet"]
+    assert sh["title"] == "머지 기록" and sh["head"] == "확인 못 함 · 11:30 값"
+    assert sh["read"] == _sec(out, "merge")["err"] and sh["go"] == ("다시 읽기", "/dashboard")
+    assert not any(r["stale"] for r in out["look"])
+    # 절 몸통의 흐린 행과 절 머리 셈은 그대로
+    assert dash_model.section_head(_sec(out, "merge")) == "확인 못 함 7"
+    assert all(r["stale"] for r in _sec(out, "merge")["rows"])
+
+
+def test_look_one_row_per_failed_section_no_last_good():
+    out = _build(None, data_err="no such table", last_good=None)
+    errs = [r for r in out["look"] if r["verdict"] == "err"]
+    assert [r["key"] for r in errs] == ["err-merge", "err-sess", "err-mach", "err-batch"]
+    assert {r["tail"] for r in errs} == {"읽지 못했다"}
+    assert errs[1]["sheet"]["head"] == "확인 못 함 · 읽지 못했다"
+    assert errs[1]["sheet"]["read"] == "tracker 기록을 12:48 에 읽으려 했지만 실패했다"
+    assert out["look_err"] == 4
+
+
+def _floor_metric(excess, floor):
+    return {"kind": "time", "st": "out", "why": "바닥값 안", "pos": "above", "excess": excess, "floor": floor}
+
+
+def test_time_diff_and_floor_same_tenth_get_extra_digit():
+    """차이 2.31분 · 문턱 2.34분 — 한 자리로는 둘 다 「2.3분」이라 차이가 문턱 안인데 글이 같다."""
+    m = _floor_metric(2.31, 2.34)
+    assert dash_model._tail(m, "") == "+2.31분 · 문턱 2.34분 안"
+    assert "2.31분 로 문턱 2.34분 안" in dash_model.head_of("above", m)
+
+
+def test_time_diff_and_floor_apart_keep_one_digit():
+    m = _floor_metric(1.2, 2.34)
+    assert dash_model._tail(m, "") == "+1.2분 · 문턱 2.3분 안"
+    assert "1.2분 로 문턱 2.3분 안" in dash_model.head_of("above", m)
+
+
+@pytest.mark.parametrize("kind,excess,floor,want", [
+    ("rate", 4.949999999999999, 5.0, "+4.9%p · 문턱 5%p 안"),      # 4.95 가 뺄셈 끝에 4.9499… 로 떨어진다
+    ("time", 2.3499999999999996, 2.4, "+2.3분 · 문턱 2.4분 안")])
+def test_float_noise_excess_still_differs_from_floor(kind, excess, floor, want):
+    """판정 쪽 반올림(`_r1`)과 글 쪽 반올림이 같은 다듬기를 써야 문턱 안 차이가 문턱 글과 같아 보이지 않는다."""
+    m = dict(_floor_metric(excess, floor), kind=kind)
+    assert dash_model._tail(m, "") == want
 
 
 @pytest.mark.parametrize("kw", [dict(agents=None, agents_age_s=None), dict(agents_age_s=601.0)])

@@ -567,6 +567,21 @@ CLAUDE_BIN = os.environ.get("WATCHDOG_CLAUDE_BIN") or _site("claude.bin", "~/.lo
 # ~/.watchdog/ 아래 — 감시기가 쓰는 모든 로컬 파일의 공통 위치.
 AGENTS_STATE_PATH = os.path.expanduser("~/.watchdog/agents-state.json")
 
+# 대시보드 장비 행 이름(이슈 #2386) — site `[dashboard.machines]` 의 `local`·`remote`·`laptop`. 키가 없으면 `dash_model` 의
+# 중립 기본값(「이 머신」·「원격 게이트」·「노트북」)이 선다. 원격 게이트는 기록에 어느 장비인지 남지 않아 이름도 하나다.
+DASH_MACHINE_KEYS = ("local", "remote", "laptop")
+
+
+def dash_machine_names():
+    """{키: 이름} — 적은 키만 든다. 부를 때 읽는다(`sitecfg` 캐시 — 테스트가 site 를 바꾼다). 표가 아니거나 값이
+    문자열이 아니면 `SiteError` — 조용히 기본 이름으로 눕히면 적은 이름이 사라진 것이 밖에서 안 보인다."""
+    v = sitecfg.get("dashboard.machines")
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise sitecfg.SiteError(f"site.toml 의 dashboard.machines 는 표여야 한다 — {sitecfg.site_path()}: {v!r}")
+    return {k: _site_str(f"dashboard.machines.{k}", "") for k in DASH_MACHINE_KEYS if v.get(k) not in (None, "")}
+
 # 핵심 자체 점검(`selfcheck`, 이슈 #1051 — 백업 신선도와 TLS 만료)의 전이 상태와 마지막 결과. home 인프라
 # 감시의 `state.json`·`snapshot.json` 과 따로 둔다 — 그쪽 tick 이 자기 파일을 통째로 load→save 한다.
 SELFCHECK_STATE_PATH = os.environ.get("WATCHDOG_SELFCHECK_STATE",

@@ -13,7 +13,7 @@ def _v(v0, usual, tail=None):
 
 def test_constants_match_global_constraints():
     assert (J.COUNT_FLOOR, J.RATE_FLOOR, J.MIN_N, J.MIN_USUAL, J.MIN_SAME) == (3, 5.0, 5, 4, 2)
-    assert (J.REPO_THIN, J.QUEUE_FLOOR_MIN, J.URGENT_H) == (10, 30, 24)
+    assert (J.REPO_THIN, J.QUEUE_FLOOR_MIN, J.URGENT_H, J.REPEAT_MIN) == (10, 30, 24, 3)
     assert list(J.USUAL) == list(range(1, 15))
     assert J.SAME == (7, 14, 21, 28)
     assert J.RANK == {"urgent": 0, "err": 1, "warn": 2}
