@@ -157,7 +157,7 @@ def test_script_order():
     """엔진 → 행·판 → 결정 판 → 지금 손짓 차례(#2349 Task 8) — 뒤가 앞을 읽자마자 쓴다."""
     import ui
     h = now_view.render_page("T")
-    seq = [ui.NOW_JS, ui.RECENT_DONE_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECPANEL_JS, ui.NEXT_JS,
+    seq = [ui.NOW_JS, ui.RECENT_DONE_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.NEXT_JS,
            ui.MERGE_BAND_JS]
     assert "".join(f"<script>{s}</script>" for s in seq) in h
     # 지금 쪽은 `details.rowmenu` 를 내지 않는다(행 동작은 판 줄) — ⋯ 메뉴 닫기 스크립트를 싣지 않는다(리뷰 Minor)

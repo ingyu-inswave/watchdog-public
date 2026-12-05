@@ -360,7 +360,9 @@ def _log_item(token, iid, back, detail_url, e, editlog, *, locked=False):
                 + ui.tip("이 기록을 지운다 — 되돌릴 수 없다") + '>삭제</button></div></form>')
         return timeline.item("log", timeline.norm(e["at"]), "edit", form, cls="logform", attrs=attrs)
     edit = "" if locked else _log_edit_link(e, detail_url)
-    text_html =textlinks.esc(e["text"]).replace("\n", "<br>")
+    # `[결정]` 줄의 답 그림 경로 꼬리는 「— 답 그림 n장」으로만 보인다(이슈 #2403 판단 25 — 저장 글·고치기 폼은 그대로)
+    import decisions as dmod   # 함수 안 — decisions 가 이 모듈을 함수 안에서 부른다
+    text_html = textlinks.esc(dmod.log_line_text(e["text"])).replace("\n", "<br>")
     at = timeline.norm(e["at"])
     if _log_is_tagline(e):
         # 태그 줄은 한 줄이다(이슈 #802, 인계문 접이 #760 SYS-E 를 넓혔다) — 요약(말줄임)이 손잡이고
@@ -4678,6 +4680,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         + f"<script>{ui.MERGE_BAND_JS}</script>"
                         + f"<script>{ui.LAUNCH_JS}</script><script>{ui.REQ_CARD_JS}</script>"
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script>"
+                        # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
+                        + f"<script>{ui.TALKMEDIA_JS}</script>"
                         # 옛 해시 넘김(이슈 #2245 대응표 17) — 세션 대화가 이 면에 있던 때의 `#sessionchat` 링크는 대화 면으로
                         + "<script>(function(){var a=document.querySelector('nav.faces a[href$=\"/talk\"]');"
                           "if(location.hash==='#sessionchat'&&a)location.replace(a.href);})()</script>",

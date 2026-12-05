@@ -632,39 +632,7 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .tm-names,#sessionchat.talk .tm-read,#sessionchat.talk .tm-none{color:var(--muted);font-size:var(--fs-meta);
   overflow-wrap:anywhere}
 #sessionchat.talk .tm-video.tm-on .tm-play,#sessionchat.talk .tm-video.tm-on .tm-dur{display:none}
-
-/* 그림 덮개(#2245 판 3, 판단 15·16) — `web/talkmedia.js` 가 `document.body` 에 다는 `<dialog>` 하나라 흐름 뿌리 밖이다(고르개에
-   `#sessionchat` 머리가 없다). 바탕·글자·선은 사진 토큰(두 테마 같은 값), 단추는 44px, 무대는 브라우저 손짓을 끈다(`touch-action:none`
-   — 넘기기·키우기·닫기는 스크립트 몫). 그림 이동·배율은 스크립트가 `transform` 으로, 움직임 줄이기면 전환 0. 막(`::backdrop`)은
-   투명이다 — 바탕은 덮개가 칠하고, 아래로 끄는 동안 덮개를 흐리면 뒤 흐름이 비친다(시안 proto.css `.vw`) */
-.tm-ov{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;
-  background:var(--photo-bg);color:var(--photo-ink);flex-direction:column;overflow:hidden}
-.tm-ov[open]{display:flex}
-.tm-ov::backdrop{background:transparent}
-.tm-ov-bar,.tm-ov-foot{flex:none;display:flex;align-items:center;gap:8px;min-height:56px;padding:0 8px}
-.tm-ov-bar{border-bottom:1px solid var(--photo-line)}
-.tm-ov-foot{justify-content:space-between;border-top:1px solid var(--photo-line)}
-.tm-ov-ct{flex:none;font-variant-numeric:tabular-nums}
-.tm-ov-nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fs-meta)}
-.tm-ov button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:44px;min-height:44px;margin:0;padding:0 8px;
-  border:1px solid var(--photo-line);border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}
-.tm-ov button:disabled{opacity:.4;cursor:default}
-.tm-ov button:focus-visible{outline:2px solid var(--photo-ink);outline-offset:2px}
-.tm-ov-stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
-.tm-ov-stage img{display:block;max-width:100%;max-height:100%;transform-origin:center;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
-/* 배율 단추와 마우스 손맛(이슈 #2331) — [−]·[배율]·[+] 는 넓은 창·정밀 포인터에서만 선다(폰 머리 줄은 그대로). 무대 커서는
-   1배에서 두 번 클릭 키우기를 알리는 zoom-in, 키운 뒤에는 끌기 grab·grabbing */
-.tm-ov-zoom{display:none;flex:none;align-items:center;gap:4px}
-.tm-ov .tm-ov-zpct{min-width:64px;font-variant-numeric:tabular-nums}
-@media (min-width:1180px),(pointer:fine){
-  .tm-ov-zoom{display:flex}
-  .tm-ov-stage{cursor:zoom-in}
-  .tm-ov-stage.tm-big{cursor:grab}
-  .tm-ov-stage.tm-grab{cursor:grabbing}
-}
-@media (prefers-reduced-motion:reduce){
-  .tm-ov-stage img{transition:none}
-}
+/* 그림 덮개(`.tm-ov`)는 셸 CSS(`web/shell.css` 「그림 덮개」)로 옮겼다 — 결정 화면 기록 보기·정보 면 기록의 답 그림 줄도 연다(이슈 #2403 판 2) */
 
 /* ── 글꼴과 테마(이슈 2295) ─────────────────────────────────────────────────────────────────────────────
    글꼴 — 셸 `body` 스택의 이름이 리눅스에 하나도 없어 라틴은 Liberation Sans, 한글은 일본어 판 CJK 로 떨어지고 흐름 `code` 는

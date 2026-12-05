@@ -107,14 +107,17 @@ def test_live_session_text_carries_full_image_paths(conn):
     assert "가" * 81 not in msg
 
 
-def test_answer_html_links_attachments_instead_of_paths(conn):
+def test_answer_html_counts_and_strip_shows_attachments_instead_of_paths(conn):
+    """이슈 #2403 판단 25 — 결정 화면 기록 보기의 답 글은 「· 그림 n장」, 그림은 곁의 48px 줄(`answer_strip`)이 덮개 칸으로."""
     iid, did = _decision(conn)
     dmod.handle_answer(did, {"opt": ["1"]}, [_img("a.png", PNG)])
     row = tracker.get_decision(conn, did)
     html = dmod.answer_html(row)
     f = tracker.files_for(conn, iid)[0]
-    assert f'/issues/{iid}/file/{f["id"]}' in html and "그림 1" in html
-    assert issue_file.path_for(iid, f["id"]) not in html
+    assert html == "1) 가 · 그림 1장"
+    strip = dmod.answer_strip(row)
+    assert f'data-shot="/issues/{iid}/file/{f["id"]}/img"' in strip
+    assert issue_file.path_for(iid, f["id"]) not in html + strip
 
 
 def test_open_row_free_form_still_takes_multipart_but_has_no_picker(conn):
@@ -224,17 +227,19 @@ def test_human_text_with_marker_words_is_not_cut(conn):
     dmod.handle_answer(did, {"text": [a]}, [_img("p.png", PNG)])
     row = tracker.get_decision(conn, did)
     assert dmod.split_answer_images(row["answer"])[0] == a
-    assert "보고 정함" in dmod.answer_html(row) and "그림 1</a>" in dmod.answer_html(row)
+    assert dmod.answer_html(row) == f"{a} · 그림 1장"
 
 
-def test_timeline_answer_shows_links_not_paths(conn):
+def test_timeline_answer_counts_and_strip_shows_tiles_not_paths(conn):
+    """이슈 #2403 판단 25 — 정보 면 기록의 답 칸은 「· 그림 n장」, 그림은 물음 상자 접이 밖 48px 줄."""
     import timeline
     iid, did = _decision(conn)
     dmod.handle_answer(did, {"opt": ["1"]}, [_img("p.png", PNG)])
     d = dict(tracker.get_decision(conn, did))
     html = timeline._answer_html(d)
     fid = tracker.files_for(conn, iid)[0]["id"]
-    assert f"/issues/{iid}/file/{fid}" in html and issue_file.path_for(iid, fid) not in html
+    assert html.endswith("가 · 그림 1장") and issue_file.path_for(iid, fid) not in html
+    assert f'data-shot="/issues/{iid}/file/{fid}/img"' in timeline._answer_strip(d)
 
 
 def test_answer_parts_count_shortens_the_tail_and_got_row_opens_in_overlay(conn):

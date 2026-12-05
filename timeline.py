@@ -175,6 +175,11 @@ def events(conn, iid, *, found=(), ends=None, keep_logs=()):
         if s["id"] in ends:
             evs.append({"kind": "round_end", "at": ends[s["id"]], "round": n, "row": s, "rows": []})
     decs = [dict(r) for r in tracker.decisions(conn, iid)]
+    import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
+    for d in decs:
+        # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 물음 상자의 그림 줄이 점선 칸으로 그린다. 렌더에는 conn 이 없어 여기서 잰다
+        if d.get("state") == "answered" and d.get("answer"):
+            d["_gone"] = dmod.gone_fids(conn, iid, d["answer"])
     dec_logs = {d["log_id"] for d in decs if d.get("log_id")} - set(keep_logs or ())
     logs = list(reversed(tracker.logs(conn, iid)))
     log_at = {e["id"]: norm(e["at"]) for e in logs}
@@ -287,9 +292,18 @@ def _answer_html(d):
                 if ans.startswith(pre):
                     ans = ans[len(pre):].lstrip()
                     break
-        import decisions as dmod    # 답 그림 꼬리(이슈 #2394)는 경로 대신 첨부 링크로 — 함수 안 import 는 이 파일의 관례
-        return f'{opt}{dmod.answer_parts(ans, d["issue_id"], esc=ui.esc)}'
+        import decisions as dmod    # 답 그림 꼬리는 「· 그림 n장」 글로 — 그림은 곁의 48px 줄(`_answer_strip`, 이슈 #2403 판단 25)
+        return f'{opt}{dmod.answer_parts(ans, d["issue_id"], esc=ui.esc, count=True)}'
     return f'<span class="muted">{ui.esc(_DEC_STATE.get(d.get("state"), d.get("state") or ""))}</span>'
+
+
+def _answer_strip(d):
+    """답한 결정의 48px 그림 줄(이슈 #2403 판단 25, `decisions.answer_got_html`) — 물음 상자 접이(`details.tdq`) **밖**에 둔다:
+    요약 줄 안이면 칸을 누를 때 접이가 열리고 닫힌다. 누르면 같은 화면 덮개(`web/talkmedia.js`)로 연다."""
+    if d.get("state") != "answered" or not d.get("answer"):
+        return ""
+    import decisions as dmod
+    return dmod.answer_got_html(d["issue_id"], d["answer"], d.get("_gone", ()))
 
 
 def _dec_open(iid, d, text, anchor):
@@ -350,7 +364,7 @@ def _dec_q(token, iid, e, dec_log, keep=(), lock=None):
             f'<span class="a">{int(iid)}.{int(d["seq"])}</span>'
             f'<span class="dq">{ui.esc(d["title"])}</span>'
             f'<span class="ans">{_answer_html(d)}</span></summary>{body}</details>'
-            + _reopen_form(token, d, keep, lock=lock) + '</div>')
+            + _answer_strip(d) + _reopen_form(token, d, keep, lock=lock) + '</div>')
     head = (f'<b>결정 필요 {len(rows)}건</b>'
             + (f' {ui.pill("warn", f"답 대기 {open_n}")}' if open_n else "")
             + (f' <span>· {_rnd(e)}</span>' if e.get("round") else "") + when(e["at"]))

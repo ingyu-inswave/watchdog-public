@@ -504,10 +504,16 @@ def test_script_builds_no_console_address_and_keeps_fz_out():
 
 
 def test_overlay_css_uses_tokens_only():
-    """덮개 CSS 는 사진 바탕 토큰을 쓰고 hex 를 쓰지 않는다(판단 16 — 토큰은 셸 CSS 에만)."""
+    """덮개 CSS 는 사진 바탕 토큰을 쓰고 hex 를 쓰지 않는다(판단 16 — 토큰은 셸 CSS 에만). 덮개 규칙은 이슈 #2403 판 2 로 셸
+    CSS 로 옮겼다(결정 화면 기록 보기·정보 면 기록의 답 그림 줄도 연다) — 대화 면 CSS 에는 남지 않는다."""
     import re
-    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b(?![\w-])", css.replace("#sessionchat", "")) is None
+    talk = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b(?![\w-])", talk.replace("#sessionchat", "")) is None
+    assert ".tm-ov{" not in talk
+    shell = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)
+    css = shell[shell.index(".tm-ov{"):]
+    css = css[:css.index("@media (prefers-reduced-motion:reduce)")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b(?![\w-])", css) is None
     assert ".tm-ov::backdrop{background:transparent}" in css           # 끄는 동안 흐린 덮개 뒤로 흐름이 비친다
     ov = css.split(".tm-ov{")[1].split("}")[0]
     assert "background:var(--photo-bg)" in ov and "position:fixed" in ov
@@ -641,8 +647,9 @@ def test_desktop_css_caps_flow_shots_and_shows_zoom_buttons_only_on_wide_or_fine
     import re
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     assert "#sessionchat.talk .tm-shot img{display:block;max-width:100%;height:auto;border-radius:6px}" in css
-    assert ".tm-ov-zoom{display:none" in css
-    wide = [b for b in css.split("@media (min-width:1180px),(pointer:fine){")[1:]]
+    shell = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)      # 덮개 규칙은 셸 CSS(이슈 #2403 판 2)
+    assert ".tm-ov-zoom{display:none" in shell
+    wide = [b for b in (css + shell).split("@media (min-width:1180px),(pointer:fine){")[1:]]
     blob = "".join(w.split("\n}")[0] for w in wide)
     assert "#sessionchat.talk .tm-shot img:not(.tm-rep){width:auto;max-height:320px}" in blob
     assert ".tm-ov-zoom{display:flex}" in blob

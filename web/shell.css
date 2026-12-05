@@ -1028,6 +1028,13 @@ form input[type=checkbox]{width:auto;margin-top:0}
 .tdq-w{display:flex;align-items:center;gap:8px}
 .tdq-w>details{flex:1;min-width:0}
 .tdq-w>.reo{flex:none;margin:0}
+/* 답한 그림 줄(이슈 #2403 판단 25) — 접이 밖 다음 줄, 주소 칸(62px·좁은 창 52px) 뒤에 맞춘다 */
+.tdq-w{flex-wrap:wrap}
+.tdq-w>.dgot,.tdq-w>.dgot-gone{order:3;flex:0 0 100%;box-sizing:border-box;padding-left:62px}
+.tdq-w>.dgot{margin:0 0 8px}
+.tdq-w>.dgot:has(+.dgot-gone){margin-bottom:0}
+.tdq-w>.dgot-gone{margin:4px 0 8px}
+@media (max-width:700px){.tdq-w>.dgot,.tdq-w>.dgot-gone{padding-left:52px}}
 details.tdq-src>summary{list-style:none;cursor:pointer;display:inline-block;margin:4px 0 0;font-size:12px;color:var(--muted)}
 details.tdq-src>summary::-webkit-details-marker{display:none}
 details.tdq-src>summary::before{margin-right:2px}
@@ -4851,6 +4858,106 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-send b{color:var(--text)}
 @media (max-width:1179px) and (pointer:coarse){
   .dp-opt,.dp-act,.dp-note summary{min-height:56px}
+}
+/* 판 사진 줄(이슈 #2403 판 2, decision_panel._pics · web/decpanel.js) — 결정 블록 끝. 결정이 하나면 「사진」 줄, 여럿이면 접힌
+   「사진 붙이기」. 고르기 칸 둘(사진·카메라), 고른 그림은 한 줄 가로 굴림(72px 칸 — 대화 카드 `.dc-pic` 과 같은 치수, 빼기 원이
+   모서리에 걸쳐 위·오른쪽 여백 20px, 누름 자리 마우스 40·터치 44), 갈래 한 줄·막대·알림 줄. 새 색 없이 셸 토큰만 */
+.dp-phd{margin-top:12px}
+.dp-phd>summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 4px;border-top:1px solid var(--border);cursor:pointer}
+.dp-phd>summary .msr{color:var(--muted);font-size:20px}
+.dp .dp-pics [hidden]{display:none}
+.dp-pick{display:flex;gap:8px;margin-top:4px}
+.dp-tile{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font-size:13px;cursor:pointer}
+.dp-tile .msr{color:var(--muted);font-size:20px}
+.dp-tile:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.dp-tile:has(input:disabled){opacity:.5;cursor:default}
+.dp-in{position:absolute;width:1px;height:1px;opacity:0}
+.dp-tray{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0}
+.dp .dp-cap{margin:0;font-size:12px;color:var(--muted)}
+.dp-cap b{color:var(--text);font-weight:600}
+.dp-clear{display:inline;min-height:0;margin:0;padding:0;border:0;background:none;color:var(--accent);font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;
+  text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.dp-tiles{display:flex;flex-wrap:nowrap;align-items:center;gap:12px;height:96px;box-sizing:border-box;
+  padding:20px 20px 4px 0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain}
+.dp-pic{position:relative;flex:none;width:72px;height:72px}
+.dp-pic .ph{display:block;width:100%;height:100%;border-radius:8px;overflow:hidden;border:1px solid var(--control-border);background:var(--surface-2)}
+.dp-pic.new .ph{animation:dpIn 200ms cubic-bezier(0.05,0.7,0.1,1)}
+.dp-pic img{display:block;width:100%;height:100%;object-fit:cover}
+.dp-pic .np{display:grid;place-items:center;height:100%;color:var(--muted)}
+.dp-pic .x{position:absolute;z-index:1;top:-16px;right:-16px;display:flex;align-items:center;justify-content:center;
+  width:40px;height:40px;margin:0;padding:0;border:0;background:transparent;color:var(--surface);cursor:pointer}
+.dp-pic .x .dot{display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;
+  background:var(--text);border:2px solid var(--surface)}
+.dp-pic .x .msr{font-size:16px}
+.dp-pic .x:focus-visible .dot{outline:2px solid var(--accent);outline-offset:2px}
+@media (pointer:coarse){.dp-pic .x{top:-18px;right:-18px;width:44px;height:44px}}
+.dp-d.dp-busy .dp-q:not(.dp-pics){pointer-events:none;opacity:.6}
+.dp-tray.dp-sending .dp-pic .x{display:none}
+.dp-tray.dp-sending .dp-pic .ph{opacity:.6}
+@keyframes dpIn{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+.dp .dp-mode{display:flex;align-items:center;gap:8px;margin:4px 0 0;font-size:13px;color:var(--text)}
+.dp-mode .msr{color:var(--muted);font-size:18px}
+.dp-prog{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted)}
+.dp-prog b{color:var(--text);font-weight:600}
+.dp-prog .bar{flex:1;min-width:48px;height:8px;border-radius:4px;overflow:hidden;background:var(--surface-2);border:1px solid var(--control-border)}
+.dp-prog .bar i{display:block;width:0;height:100%;background:var(--accent)}
+.dp-stop{flex:none;min-width:40px;min-height:40px;margin:0;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-family:inherit;font-size:inherit;line-height:inherit;font-weight:600;cursor:pointer}
+.dp-msg{display:flex;flex-direction:column;gap:4px}
+.dp-msg:not(:empty){margin-top:8px}
+.dp .dp-alert{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:13px}
+.dp-alert.bad{color:var(--danger)}
+.dp-alert.warn{color:var(--warn)}
+.dp-alert.info{color:var(--muted)}
+.dp-alert>span:last-child{flex:1;min-width:0}
+@media (pointer:coarse){.dp-tile,.dp-stop,.dp-phd>summary{min-height:44px}}
+@media (max-width:1179px) and (pointer:coarse){.dp-phd>summary{min-height:56px}}
+@media (prefers-reduced-motion:reduce){.dp-pic.new .ph{animation:none}}
+/* 답한 그림 줄(이슈 #2403 판단 25) — 결정 화면 기록 보기(「되돌릴 수 있음」·「전체」·「만료」)와 정보 면 기록(`timeline`)의 답한
+   결정. 48px 칸 한 줄, 다섯 장까지 다, 여섯 장부터 다섯째 칸에 「+N」(덮음은 사진 바탕 72%). 칸은 `a.tm-shot` 이라 덮개
+   (`web/talkmedia.js`)가 연다. 지워진 첨부는 점선 칸(`.dgot-x`)과 줄 아래 한 줄. 대화 면은 `web/talk.css` 의 같은 규칙이 이긴다 */
+.dgot{display:flex;flex-wrap:nowrap;gap:8px;margin-top:4px}
+.dgot>a.tm-shot,.dgot>.dgot-x{position:relative;flex:none;box-sizing:border-box;width:48px;height:48px;border-radius:8px;overflow:hidden}
+.dgot>a.tm-shot{border:1px solid var(--control-border);background:var(--surface-2);cursor:zoom-in}
+.dgot>a.tm-shot>img{display:block;width:100%;height:100%;max-height:none;object-fit:cover;border-radius:0}
+.dgot>.dgot-x{border:1px dashed var(--control-border);background:transparent}
+.dgot>[hidden]{display:none}
+.dgot .n{position:absolute;inset:0;display:grid;place-items:center;font-weight:600;
+  background:color-mix(in srgb, var(--photo-bg) 72%, transparent);color:var(--photo-ink)}
+.dgot-gone{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.drow .dgot{margin-top:4px}
+/* 그림 덮개(#2245 판 3, 판단 15·16 — 이슈 #2403 판 2 가 대화 면 CSS 에서 옮겼다: 결정 화면 기록 보기·정보 면 기록의 답 그림 줄도 연다) — `web/talkmedia.js` 가 `document.body` 에 다는 `<dialog>` 하나라 흐름 뿌리 밖이다(고르개에
+   `#sessionchat` 머리가 없다). 바탕·글자·선은 사진 토큰(두 테마 같은 값), 단추는 44px, 무대는 브라우저 손짓을 끈다(`touch-action:none`
+   — 넘기기·키우기·닫기는 스크립트 몫). 그림 이동·배율은 스크립트가 `transform` 으로, 움직임 줄이기면 전환 0. 막(`::backdrop`)은
+   투명이다 — 바탕은 덮개가 칠하고, 아래로 끄는 동안 덮개를 흐리면 뒤 흐름이 비친다(시안 proto.css `.vw`) */
+.tm-ov{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;
+  background:var(--photo-bg);color:var(--photo-ink);flex-direction:column;overflow:hidden}
+.tm-ov[open]{display:flex}
+.tm-ov::backdrop{background:transparent}
+.tm-ov-bar,.tm-ov-foot{flex:none;display:flex;align-items:center;gap:8px;min-height:56px;padding:0 8px}
+.tm-ov-bar{border-bottom:1px solid var(--photo-line)}
+.tm-ov-foot{justify-content:space-between;border-top:1px solid var(--photo-line)}
+.tm-ov-ct{flex:none;font-variant-numeric:tabular-nums}
+.tm-ov-nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fs-meta)}
+.tm-ov button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:44px;min-height:44px;margin:0;padding:0 8px;
+  border:1px solid var(--photo-line);border-radius:8px;background:transparent;color:inherit;font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;cursor:pointer}
+.tm-ov button:disabled{opacity:.4;cursor:default}
+.tm-ov button:focus-visible{outline:2px solid var(--photo-ink);outline-offset:2px}
+.tm-ov-stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
+.tm-ov-stage img{display:block;max-width:100%;max-height:100%;transform-origin:center;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
+/* 배율 단추와 마우스 손맛(이슈 #2331) — [−]·[배율]·[+] 는 넓은 창·정밀 포인터에서만 선다(폰 머리 줄은 그대로). 무대 커서는
+   1배에서 두 번 클릭 키우기를 알리는 zoom-in, 키운 뒤에는 끌기 grab·grabbing */
+.tm-ov-zoom{display:none;flex:none;align-items:center;gap:4px}
+.tm-ov .tm-ov-zpct{min-width:64px;font-variant-numeric:tabular-nums}
+@media (min-width:1180px),(pointer:fine){
+  .tm-ov-zoom{display:flex}
+  .tm-ov-stage{cursor:zoom-in}
+  .tm-ov-stage.tm-big{cursor:grab}
+  .tm-ov-stage.tm-grab{cursor:grabbing}
+}
+@media (prefers-reduced-motion:reduce){
+  .tm-ov-stage img{transition:none}
 }
 /* 비서 메일 행 꼬리의 「안 읽음」(이슈 #2308 판단 7) — 알약 대신 꼬리 낱말, 읽을 것이라 글자색·굵기로만 가른다 */
 .rp-tail .as-unread{color:var(--text);font-weight:600}

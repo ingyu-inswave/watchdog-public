@@ -703,7 +703,9 @@ def render_page(token, *, now=None, q=""):
             + f"<script>{ui.SWIPE_JS}</script>"
             # 패널의 결정 판(이슈 #2344 판 4, #2280 판단 64) — 엔진(swipe) 뒤. 「방금 처리」 기록(recent_done)은 이 화면에 자리가
             # 없고 같은 탭 기록에만 넣는다 — 「지금」으로 가면 「결정 다시 열기」가 거기 있다(답한 토스트가 가리키는 곳)
-            + f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.DECPANEL_JS}</script>"
+            + f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>"
+            # 패널 기록의 답 그림 줄(이슈 #2403 판단 25) — 누르면 같은 화면 덮개. 패널은 innerHTML 로 끼니 쪽에 미리 싣는다
+            + f"<script>{ui.TALKMEDIA_JS}</script>"
             # 패널의 머지 진행 띠(이슈 #1328) — 패널은 innerHTML 로 끼니 받는 스크립트를 쪽에 미리 싣는다
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
     return ui.page(TITLE, body, active="/issues", subtitle=sub)

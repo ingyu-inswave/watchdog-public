@@ -286,6 +286,9 @@ ROWPANEL_JS = _web("rowpanel.js")
 # POST 목록을 엔진 유예(`esqSwipe.defer`)로 보낸다. 지금 쪽 스크립트 차례는 SWIPE → ROWPANEL → DECPANEL → NEXT. 주소 접두는
 # `window.WD_BASE` 로 읽어 `_web` 이다.
 DECPANEL_JS = _web("decpanel.js")
+# 결정 그림 답 보내기 공용(이슈 #2403 판 2) — XHR multipart·받아짐 판정·열림 확인·실패 글(`window.esqDecSend`). 공유 결정 판
+# (`DECPANEL_JS`)과 대화 결정 카드(`DECCARD_JS`)가 보낼 때 읽으니 둘보다 **먼저** 싣는다. 주소 접두는 `window.WD_BASE` 로 읽어 `_web`.
+DECSEND_JS = _web("decsend.js")
 
 # 계보 카드 착지(이슈 #1956 I11) — `/issues/<번호>#lineage` 로 온 상세 쪽에서 카드 머리를 위로 올리고 초점을 제목에 둔다.
 # 이슈 상세가 본문 끝에 싣는다. 주소를 안 읽어 `_web` 이다.

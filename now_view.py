@@ -424,7 +424,7 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
     # ⋯ 메뉴 닫기(ROWMENU_JS)는 싣지 않는다 — 지금 쪽은 `details.rowmenu` 를 내지 않는다(행 동작은 판 줄)
     body += (f"<script>{ui.NOW_JS}</script>"
              f"<script>{ui.RECENT_DONE_JS}</script>"
-             f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DECPANEL_JS}</script>"
+             f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>"
              f"<script>{ui.NEXT_JS}</script>"
              f"<script>{ui.MERGE_BAND_JS}</script>")
     return ui.page(TITLE, body, active="/")

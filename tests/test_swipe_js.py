@@ -78,7 +78,7 @@ def test_swipe_js_loads_before_next_js():
         # f-string 이 줄을 넘어 이어지는 자리(`"` 줄바꿈 들여쓰기 `f"`)는 한 글로 붙여 센다
         joined = re.sub(r'"\s*\n\s*f"', "", text)
         paired += joined.count("<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
-                               "<script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>")
+                               "<script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>")
     assert loads >= 2 and paired == loads
     h = now_view.render_page("T")
     assert h.index(ui.SWIPE_JS) < h.index(ui.NEXT_JS)
@@ -245,7 +245,7 @@ def test_recent_done_is_one_shared_script_loaded_first():
     assert "dlg-recent" not in ui.SWIPE_JS and "esqRecent" not in ui.SWIPE_JS      # 엔진은 이슈 뜻을 모른다
     h = now_view.render_page("T")
     assert (f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
-            f"<script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>") in h
+            f"<script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script><script>{ui.NEXT_JS}</script>") in h
 
 
 def test_sheet_exports_detail_api_without_touching_the_menu_sheet():

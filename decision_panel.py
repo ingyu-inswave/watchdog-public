@@ -210,7 +210,36 @@ def _block(row, m, iid, prior, many):
                f'{ui.esc(m["sq_head"])}</span><span class="dp-ot">{SQ_NOTE}</span></span></label></fieldset>')
     return (f'<fieldset class="dp-d" data-did="{did}" data-kind="{_kind(m)}" data-prop="{prop}" '
             f'data-sq="{int(m["sq"]) if m["sq"] else ""}" data-seq="{int(_g(row, "seq", 0))}" data-nq="{_nq(m)}">'
-            f'{head}{_what(row, m, iid, prior)}{qs}</fieldset>')
+            f'{head}{_what(row, m, iid, prior)}{qs}{_pics(many)}</fieldset>')
+
+
+PANEL_PICS = "사진"
+PANEL_PICS_FOLD = "사진 붙이기"
+
+
+def pick_tiles(cls, data):
+    """사진·카메라 고르기 칸 둘(이슈 #2403) — 대화 결정 카드의 [+] 서랍(`_card_ans`, `dc`·`data-dc-pick`)과 공유 판 사진 줄
+    (`_pics`, `dp`·`data-dp-pick`)이 같이 쓴다. 칸은 감싸는 `<label>` 이라 `id`·`for` 가 없다(판은 복제본이다)."""
+    return (f'<label class="{cls}-tile">{ui.icon("image")}<span>{CARD_PIC}</span>'
+            f'<input type="file" class="{cls}-in" {data} accept="{CARD_PIC_ACCEPT}" multiple></label>'
+            f'<label class="{cls}-tile">{ui.icon("photo_camera")}<span>{CARD_CAM}</span>'
+            f'<input type="file" class="{cls}-in" {data} accept="image/*" capture="environment"></label>')
+
+
+def _pics(many):
+    """블록 끝 사진 줄(이슈 #2403 판 2, 판단 27 덧붙임) — 사진이 어느 결정에 붙나를 자리로 답한다: 결정이 하나면 판에 줄 하나,
+    여럿이면 블록마다 접힌 「사진 붙이기」(그 블록 안에서 펴진다). 고른 그림 칸·「n장 · x MB · 모두 빼기」·갈래 한 줄(보기 대신 /
+    덧붙임 — 단추 없이 규칙으로)·막대·알림 줄은 자리만 두고 `web/decpanel.js` 가 채운다. 글은 판의 「글 덧붙이기」(`note`) 그대로다."""
+    body = (f'<div class="dp-pick">{pick_tiles("dp", "data-dp-pick")}</div>'
+            '<div class="dp-tray" data-dp-tray hidden><p class="dp-cap" data-dp-cap></p>'
+            '<div class="dp-tiles" data-dp-tiles></div></div>'
+            '<p class="dp-mode" data-dp-mode hidden></p>'
+            '<div class="dp-prog" data-dp-prog role="status" hidden></div>'
+            '<div class="dp-msg" data-dp-msg role="status" aria-live="polite"></div>')
+    if many:
+        return (f'<details class="dp-phd dp-pics" data-dp-pics><summary>{ui.icon("image")} {PANEL_PICS_FOLD}</summary>'
+                f'{body}</details>')
+    return f'<fieldset class="dp-q dp-pics" data-dp-pics><legend>{PANEL_PICS}</legend>{body}</fieldset>'
 
 
 def _send(rows, models):
@@ -453,10 +482,7 @@ def _card_ans(iid, cur_row, m):
             f'{" disabled" if locked else ""}>{ui.icon("send")}</button></div>'
             f'<p class="dc-why" data-dc-why{"" if locked else " hidden"}>{ui.esc(why)}</p>'
             f'<div class="dc-drawer" id="dc-drawer-{int(iid)}" role="group" aria-label="{CARD_PLUS}" hidden>'
-            f'<label class="dc-tile">{ui.icon("image")}<span>{CARD_PIC}</span>'
-            f'<input type="file" class="dc-in" data-dc-pick accept="{CARD_PIC_ACCEPT}" multiple></label>'
-            f'<label class="dc-tile">{ui.icon("photo_camera")}<span>{CARD_CAM}</span>'
-            '<input type="file" class="dc-in" data-dc-pick accept="image/*" capture="environment"></label></div>'
+            f'{pick_tiles("dc", "data-dc-pick")}</div>'
             '</div>')
 
 

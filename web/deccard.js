@@ -8,7 +8,8 @@
      `sessionStorage`(`talk:dc:<이슈>`)에도 둔다(판단 32 — 그림은 새로 고침을 넘지 못한다).
      그림 없는 답은 10초 되돌리기 뒤 보낸다(판단 17 — web/swipe.js `defer` 와 같은 규칙: 떠나면 beacon 으로 바로). 대화 면은 밀기
      엔진(swipe.js)을 싣지 않는다 — 화면 넘기기·행 밀기까지 딸려 오고, 유예 글은 토스트가 아니라 카드 답 줄 자리에 선다.
-     그림 답은 XHR multipart(`img` 파트) — 받아짐은 판단 43(머리를 받았을 때 200 이고 302 를 따라 결정 화면에 닿았다).
+     그림 답은 XHR multipart(`img` 파트) — 보내기·받아짐 판정(판단 43)·열림 확인·실패 글은 공유 결정 판과 같이 쓰는
+     web/decsend.js(`window.esqDecSend`, 이 파일보다 먼저 싣는다) 몫이다(이슈 #2403 판 2).
      순수 함수 `pick`·`modeOf`·`goLabel`·`fields`·`sendText` 는 `window.esqDecCard` 로 내놓는다(tests/test_deccard_js.py 가 node 위에서
      부르고, 보낼 칸이 web/decpanel.js `posts` 의 결정 한 건 꼴과 같은지 견준다). */
   if (window.esqDecCard) return;
@@ -107,7 +108,9 @@
   var midslot = root.querySelector('.sc-midslot');
   var WDB = window.WD_BASE || '';
   var KEY = 'talk:dc:' + iid, MAX_N = 20;
-  var GONE = '이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다';
+  var X = window.esqDecSend;
+  if (!X) return;                 /* 보내기 공용이 없으면 카드는 숨은 채다(판단 35 — JS 없이 답하는 길은 정보 면) */
+  var GONE = X.GONE;
   var card = null, open = false, fetching = false, curDid = '', qnote = false, cqUp = false, lastN = 0, stale = false;
   var D = {};   /* 결정 id → {sel, touched, mode, text, imgs, msg, failed, stopped, sending, grace, done} */
 
@@ -119,7 +122,7 @@
 
   function icon(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
-  function mb(n){ return (n / 1048576).toFixed(1) + 'MB'; }
+  var mb = X.mb;
   function $(s, el){ return (el || card) ? (el || card).querySelector(s) : null; }
   function $$(s, el){ return (el || card) ? [].slice.call((el || card).querySelectorAll(s)) : []; }
   function blank(){ return {sel: null, touched: false, mode: '', text: '', imgs: [], msg: null, failed: '', stopped: false, sending: null, grace: null}; }
@@ -269,10 +272,8 @@
     if (qn) qn.hidden = !(qnote && cqUp);
     /* 알림 줄 — 실패(판단 21)·멈춤·그림 아닌 파일 */
     var msg = '';
-    if (d.failed) msg += msgHtml('bad', icon('warning'), '보내지 못했다 — ' + d.failed + '. ' + (n
-      ? '답도 그림도 나가지 않았다. 고른 그림 ' + n + '장과 글은 그대로 있다 — 보내기 단추로 다시 보낸다'
-      : '답이 나가지 않았다. 고른 보기와 글은 그대로 있다 — 보내기 단추로 다시 보낸다'));
-    else if (d.stopped) msg += msgHtml('info', icon('info'), '올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다');
+    if (d.failed) msg += msgHtml('bad', icon('warning'), X.failText(d.failed, n));
+    else if (d.stopped) msg += msgHtml('info', icon('info'), X.STOP);
     if (d.msg) msg += msgHtml('warn', icon('warning'), d.msg);
     setHtml($('[data-dc-msg]'), d.grace ? '' : msg);
     /* 고른 그림(판단 20) */
@@ -528,21 +529,7 @@
 
   /* ── 보내기(판단 17·21·43) ── */
   function answerUrl(did){ return WDB + '/decisions/' + did + '/answer'; }
-  function landed(url){
-    try { return new URL(url, location.href).pathname.replace(/\/+$/, '') === WDB + '/decisions'; } catch (x) { return false; }
-  }
-  /* 오류 본문 → 까닭 글. 서버 `_page` 는 카드 하나(`.card`)에, `handle_answer` 의 거절은 맨 글이다 */
-  function causeOf(status, text){
-    var t = '';
-    try {
-      var doc = new DOMParser().parseFromString(String(text || ''), 'text/html'), c = doc.querySelector('.card');
-      if (c) t = c.textContent;
-      else if (doc.body && !doc.body.firstElementChild) t = doc.body.textContent;
-    } catch (x) { t = ''; }
-    t = String(t || '').replace(/\s+/g, ' ').trim();
-    if (t.length > 200) t = t.slice(0, 199) + '…';
-    return t || '서버가 받지 않았다(' + status + ')';
-  }
+  var landed = X.landed, causeOf = X.causeOf;
   function token(){ var t = card ? card.querySelector('input[name=token]') : null; return t ? t.value : ''; }
   function send(){
     var a = cur();
@@ -563,17 +550,7 @@
   function acceptUrl(){ return base() + '/decisions/accept-proposals'; }
   /* 보내기 바로 앞 — 조각을 다시 받아 그 결정이 아직 열려 있나 본다. `handle_answer` 는 열린 결정인지 보지 않아, 오래 펴 둔
      카드가 다른 곳(정보 면·기본값 자동 답)에서 이미 답한 결정을 덮어쓸 수 있다. then(열림 true|아님 false|못 받음 null, 조각) */
-  function check(did, then){
-    fetch(src(), {credentials: 'same-origin'}).then(function(r){
-      if (!r.ok) throw new Error(String(r.status));
-      return r.text();
-    }).then(function(html){
-      var tpl = document.createElement('template');
-      tpl.innerHTML = String(html);
-      var a = tpl.content.querySelector('article.dc-d[data-did="' + did + '"]');
-      then(!!a && a.getAttribute('data-state') === 'open', html);
-    }).catch(function(){ then(null, null); });   /* 못 재면 보낸다 — 연결이 끊겼으면 보내기도 끊김으로 실패한다 */
-  }
+  function check(did, then){ X.check(src(), did, then); }
   /* 다른 곳에서 이미 답했다 — 보내지 않고 그 장에 알림 줄. 다시 받은 조각으로 카드를 고친다(열린 결정이 없으면 한 줄) */
   function goneAway(did, html){
     finish(did, true);
@@ -669,43 +646,27 @@
   });
   window.addEventListener('submit', function(e){ if (!e.defaultPrevented) leave(); });
 
-  /* 그림 답 — XHR multipart. 받아짐: 머리를 받았을 때 200 이고 302 를 따라 결정 화면에 닿았다(판단 43) → 본문은 끊는다 */
+  /* 그림 답 — XHR multipart(web/decsend.js `upload`). 받아짐: 머리를 받았을 때 200 이고 302 를 따라 결정 화면에 닿았다(판단 43) */
   function upload(did, d, job){
     var total = d.imgs.reduce(function(t, im){ return t + (im.file.size || 0); }, 0);
-    var s = d.sending = {xhr: null, loaded: 0, total: total, end: ''};
+    var s = d.sending = {h: null, loaded: 0, total: total, end: ''};
     check(did, function(ok, html){
       if (d.sending !== s || s.end) return;        /* 재는 동안 [그만] */
       if (ok === false) { d.sending = null; goneAway(did, html); return; }
-      xhrSend(did, d, job, s);
+      s.h = X.upload({url: job.url, pairs: job.pairs, files: d.imgs.map(function(im){ return im.file; }),
+        onProgress: function(loaded){ if (d.sending !== s) return; s.loaded = loaded; if (curDid === did) progress(d); },
+        onOk: function(){ if (d.sending !== s) return; s.end = 'ok'; accepted(did); },
+        onFail: function(why){ if (d.sending !== s) return; s.end = 'bad'; failed(did, why); },
+        onStop: function(){ if (d.sending === s) stop(did); }});
     });
   }
-  function xhrSend(did, d, job, s){
-    var fd = new FormData(), total = s.total;
-    job.pairs.forEach(function(kv){ fd.append(kv[0], kv[1]); });
-    d.imgs.forEach(function(im){ fd.append('img', im.file, im.file.name || 'image.png'); });
-    var x = s.xhr = new XMLHttpRequest();
-    x.open('POST', job.url);
-    x.upload.onprogress = function(e){
-      if (d.sending !== s) return;
-      s.loaded = e.lengthComputable ? Math.min(total, e.loaded * total / Math.max(1, e.total)) : s.loaded;
-      if (curDid === did) progress(d);
-    };
-    x.onreadystatechange = function(){
-      if (d.sending !== s || x.readyState < 2) return;
-      if (x.status === 200 && x.responseURL && landed(x.responseURL)) { s.end = 'ok'; x.abort(); accepted(did); return; }
-      if (x.readyState === 4 && !s.end) { s.end = 'bad'; failed(did, x.status ? causeOf(x.status, x.responseText) : '연결이 끊겼다'); }
-    };
-    x.onerror = function(){ if (d.sending === s && !s.end) { s.end = 'bad'; failed(did, '연결이 끊겼다'); } };
-    x.onabort = function(){ if (d.sending === s && !s.end) stop(did); };
-    x.send(fd);
-  }
-  /* [그만] — 끝 표식을 먼저 단다: `abort()` 는 'abort' 앞에 readyState 4(status 0) 를 한 번 더 알려 끊김으로 읽힌다 */
+  /* [그만] — 끝 표식을 먼저 단다(손잡이의 `stop` 이 부르는 onStop 이 이 길로 다시 오지 않게) */
   function stop(did){
     var d = st(did), s = d.sending;
     if (!s) return;
     if (!s.end) s.end = 'stop';
     d.sending = null; d.stopped = true;
-    try { if (s.xhr) s.xhr.abort(); } catch (x) {}
+    if (s.h) s.h.stop();
     if (curDid === did) paint(); else footLock();
   }
   function failed(did, why){

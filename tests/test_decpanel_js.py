@@ -390,3 +390,112 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     first = [f"/decisions/{did}/answer", "token=TOK&back=flow&opt=2"]
     assert got["twiceDesk"] == {"posts": [first], "toasts": [f"#{iid} 고른 대로 답했다"] * 2, "undoAfter": True}
     assert got["twicePhone"] == {"swapped": True, "posts": [first]}
+
+
+# ── 그림이 붙은 블록(이슈 #2403 판 2 — 계획 「세션이 정한 갈림길」, 판단 21·27) ─────────────────────────────
+
+def _img_posts(meta, entries, token="T", iid=7, back="now"):
+    out = _call(f"P.posts({json.dumps(meta)}, {json.dumps(entries)}, {json.dumps(token)}, {iid}, {json.dumps(back)})")
+    return [(p["action"], urllib.parse.parse_qsl(p["data"]), bool(p.get("img"))) for p in out]
+
+
+def test_photo_mode_is_by_rule():
+    """갈래는 단추 없이 판단 15 규칙으로(대화 카드 `modeOf` 와 같다) — 보기를 다 고르지 않았으면 「보기 대신」('free'), 서버가 미리
+    고른 제안을 손대지 않았으면 「보기 대신」, 사람이 그 결정의 보기를 직접 골랐으면(현 상태 유지 포함) 「덧붙임」('attach')."""
+    def pm(m, en, touched=False):
+        return _call(f"P.photoMode(P.state({json.dumps(dict(m, imgs=1, touched=touched))}, {json.dumps(en)}))")
+    assert pm(_M12, _TB + [["d12_opt", "2"]]) == "free"                    # 손대지 않은 제안(서버 미리 고름)
+    assert pm(_M12, _TB + [["d12_opt", "2"]], touched=True) == "attach"    # 사람이 고름(같은 보기라도)
+    assert pm(_M12, _TB + [["d12_opt", "1"]], touched=True) == "attach"
+    assert pm(_M12, _TB, touched=True) == "free"                           # 고른 보기 없음
+    assert pm(_M12, _TB + [["d12_sq", "3"]], touched=True) == "attach"
+    assert pm(_M12, _TB + [["d12_sq", "3"]]) == "free"                     # 서버가 켠 현 상태 유지 그대로
+    assert pm(_M11, _TB + [["d11_b0", "0"]], touched=True) == "free"
+    assert pm(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]]) == "free"
+    assert pm(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]], touched=True) == "attach"
+    free = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}}
+    assert pm(free, _TB + [["d13_text", "글"]], touched=True) == "free"
+    assert "touched:f.hasAttribute('data-touched')" in ui.DECPANEL_JS and "tb.setAttribute('data-touched','1')" in ui.DECPANEL_JS
+
+
+def test_label_photo_block_done_and_names():
+    """그림이 붙은 블록은 다 된 블록이다(보기 대신이면 그림만으로) — 이름은 대화 카드와 같은 「글·그림으로 답하기」/「고른 대로
+    답하기」, 제안 그대로가 아니다. 올리는 중이면 잠긴 「보내는 중」, 실패했으면 같은 단추가 「다시 보내기」."""
+    def lb(blocks):
+        return _call(f"P.label([{','.join(blocks)}])")
+
+    def st(m, en, **kw):
+        return f"P.state({json.dumps(dict(m, **kw))}, {json.dumps(en)})"
+    assert lb([st(_M12, _TB, imgs=2)]) == {"text": "글·그림으로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1)]) == {"text": "글·그림으로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1, touched=True)]) == {"text": "고른 대로 답하기", "disabled": False}
+    assert lb([st(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]], imgs=1, touched=True)]) \
+        == {"text": "고른 대로 답하기 (물음 2)", "disabled": False}
+    assert lb([st(_M12, _TB + [["d12_sq", "3"]], imgs=1)]) == {"text": "현 상태 유지로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB, imgs=1, sending=True)]) == {"text": "보내는 중", "disabled": True}
+    assert lb([st(_M12, _TB, imgs=1, failed=True)]) == {"text": "다시 보내기", "disabled": False}
+    # 결정 여럿 — 그림만 붙인 블록도 다 된 것으로 센다, 그림 블록이 섞이면 「제안대로」가 아니다
+    en = _TB + [["d11_b0", "0"], ["d11_b1", "1"]]
+    assert lb([st(_M11, en), st(_M12, en, imgs=1)]) == {"text": "고른 대로 답하기 (결정 2)", "disabled": False}
+    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
+    assert lb([st(_M11, _TB), st(m14, _TB, imgs=1)]) == {"text": "답하기 (결정 2 중 1)", "disabled": False}
+
+
+def test_posts_photo_block_is_marked_and_never_accepted():
+    """그림 블록은 늘 그 결정의 answer 하나에 `img` 표시 — accept-proposals 묶음에서 빠지고(지금 `same(s)&&!note` 자리), `back` 을
+    싣지 않는다(서버가 결정 화면으로 돌려보내야 받아짐을 읽는다). 「덧붙임」(사람이 고름)이면 보기 칸 + 덧붙인 글, 「보기 대신」
+    (손대지 않은 제안·덜 고름)이면 글만 — 제안 번호를 싣지 않는다."""
+    en = _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["d12_opt", "2"]]
+    # 손대지 않은 제안 + 그림 — 보기 대신: opt 없이 그림(과 글)만
+    got = _img_posts([_M11, dict(_M12, imgs=2)], en)
+    assert got == [("/issues/7/decisions/accept-proposals", [("token", "T"), ("back", "now"), ("d", "11:b")], False),
+                   ("/decisions/12/answer", [("token", "T")], True)]
+    got = _img_posts([dict(_M12, imgs=1)], _TB + [["d12_opt", "2"], ["note", "이 그림처럼"]])
+    assert got == [("/decisions/12/answer", [("token", "T"), ("text", "이 그림처럼")], True)]
+    # 사람이 고른 보기 + 그림 — 덧붙임: opt 를 싣는다
+    got = _img_posts([dict(_M12, imgs=1, touched=True)], _TB + [["d12_opt", "2"], ["note", "이 그림처럼"]])
+    assert got == [("/decisions/12/answer", [("token", "T"), ("opt", "2"), ("text", "이 그림처럼")], True)]
+    got = _img_posts([dict(_M12, imgs=1, touched=True)], _TB + [["d12_opt", "1"]])
+    assert got == [("/decisions/12/answer", [("token", "T"), ("opt", "1")], True)]
+    # 보기 대신 — 고른 보기 없음이면 글만(그림만이면 빈 칸 — 서버가 「(그림으로 답했다)」로 받는다)
+    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
+    assert _img_posts([dict(m14, imgs=1)], _TB) == [("/decisions/14/answer", [("token", "T")], True)]
+    assert _img_posts([dict(m14, imgs=1)], _TB + [["note", "왜"]]) == [("/decisions/14/answer", [("token", "T"), ("text", "왜")], True)]
+    # 묶음을 다 고르지 않았으면 보기 대신 — 물음 칸을 싣지 않는다
+    got = _img_posts([dict(_M11, imgs=1, touched=True)], _TB + [["d11_b0", "0"], ["note", "글"]])
+    assert got == [("/decisions/11/answer", [("token", "T"), ("text", "글")], True)]
+    # 묶음 다 고름(사람이) — 덧붙임(물음 칸 + note), 현 상태 유지(사람이 켬) — opt·sq
+    got = _img_posts([dict(_M11, imgs=1, touched=True)], _TB + [["d11_b0", "0"], ["d11_b1", "1"]])
+    assert got == [("/decisions/11/answer", [("token", "T"), ("b0", "0"), ("b1", "1")], True)]
+    got = _img_posts([dict(_M12, imgs=1, touched=True)], _TB + [["d12_sq", "3"], ["note", "왜"]])
+    assert got == [("/decisions/12/answer", [("token", "T"), ("opt", "3"), ("sq", "1"), ("text", "왜")], True)]
+    # 자유 글 결정 — 그 칸 글과 덧붙인 글을 잇는다
+    free = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}, "imgs": 1}
+    assert _img_posts([free], _TB + [["d13_text", "이렇게"], ["note", "덧"]]) \
+        == [("/decisions/13/answer", [("token", "T"), ("text", "이렇게 — 덧")], True)]
+
+
+def test_photo_wiring_skips_grace_and_uses_shared_sender():
+    """그림 블록은 유예·beacon 을 타지 않고 보내기 공용(web/decsend.js)으로 바로 간다 — 판·시트가 닫히지 않게 주 단추를 창 잡기
+    단계에서 먼저 받는다. 그림은 사람이 만진 폼에 매단다(복제본 — 파일 입력 값은 복제되지 않는다). XHR·받아짐 판정·실패 글은
+    decsend.js 하나에만 있다(deccard.js 와 복사하지 않는다)."""
+    js = str(ui.DECPANEL_JS)
+    for s in ("new WeakMap()", "PICS.get(form)", "window.esqDecSend", "X.upload({", "X.check(WDB+'/issues/'+iid+'/talk/deccard'",
+              "window.addEventListener('click',function(e){", "},true);", "filter(function(q){return q.img;})",
+              "'보기 대신 이 글·그림으로'", "'고른 보기에 덧붙임'", "data-dp-abort", "data-dp-x", "data-dp-clear",
+              "esqRowPanel.open(n,true)", "Sh.close('act')", "if(o)o.click();", "f.classList.toggle('dp-busy',lock);"):
+        assert s in js, s
+    for s in ("XMLHttpRequest", "responseURL", "DOMParser", "보내지 못했다 — ", "sendBeacon"):
+        assert s not in js, s
+    send = str(ui.DECSEND_JS)
+    for s in ("XMLHttpRequest", "x.responseURL && landed(x.responseURL)", "=== WDB + '/decisions'", "fd.append('img', f",
+              "'보내지 못했다 — '", "올리기를 멈췄다 — ", "이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다"):
+        assert s in send, s
+    assert "XMLHttpRequest" not in ui.DECCARD_JS and "X.upload({" in ui.DECCARD_JS
+    # 리뷰 반영 — 열림 확인에서 모두 「이미 답했다」면 받은 척하지 않는다(토스트 GONE·판을 둔 채 목록만 다시 받는다), 일부면 토스트에
+    # 그 수를 붙인다. 열림 확인 중 [그만]은 보내는 중 표식을 바로 걷는다(다시 누르면 다시 간다)
+    aft = js[js.index("function after(){"):js.index("function halt(){")]
+    gate = aft.index("if(!sent.length&&!rest.length){")
+    assert "toast(X.GONE)" in aft[gate:aft.index("return;", gate)] and gate < aft.index("Sh.close('act')")
+    assert "건은 이미 답해 보내지 않았다" in aft
+    assert "q.sending=null;q.stopped=true;delete flying[+did];" in js and "if(!q.sending)delete flying[+did];" in js

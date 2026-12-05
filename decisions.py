@@ -154,7 +154,9 @@ def _answer_img_link(iid, fid, k):
 def answer_images(answer):
     """답 글 꼬리의 그림 → [(저장 이름, fid)]. 꼬리가 없거나 못 읽으면 []."""
     _text, img = split_answer_images(answer)
-    return [(n.strip(), int(fid)) for n, fid, _p in _ANSWER_IMG_RE.findall(img)] if img else []
+    # 꼬리 머리(「답 그림 N장(Read 도구로 열어 봐라): 」)를 떼고 읽는다 — 안 떼면 첫 장 이름에 머리가 붙는다(칸의 aria-label)
+    img = img[img.index("): ") + 3:] if img.startswith(ANSWER_IMG_MARK.strip(" —")) and "): " in img else img
+    return [(n.strip(" ·"), int(fid)) for n, fid, _p in _ANSWER_IMG_RE.findall(img)] if img else []   # 「 · 」 사이 글
 
 
 def answer_parts(answer, iid, esc=textlinks.esc, *, count=False):
@@ -175,29 +177,65 @@ def answer_parts(answer, iid, esc=textlinks.esc, *, count=False):
 GOT_SHOWN = 5   # 답한 그림 줄에 다 보이는 칸 수 — 여섯 장부터 다섯째 칸에 「+N」(#2403 2회차 판단 22)
 
 
-def answer_got_html(iid, answer):
-    """답한 그림 48px 줄(이슈 #2403 판단 24) — 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
+GOT_GONE = "지워진 그림 {n}장 — 이슈 첨부에서 지웠다"   # 지워진 첨부의 점선 칸 아래 줄(#2403 판단 25)
+
+
+def answer_got_html(iid, answer, gone=()):
+    """답한 그림 48px 줄(이슈 #2403 판단 24·25) — 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
     가까운 `[data-flow]` 안 `a.tm-shot[data-shot]` 을 모은다)가 그 답의 그림만 넘긴다. 다섯 장까지 다 보이고, 여섯 장부터 다섯째
-    칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다). 그림이 없으면 ''. 지워진 첨부의 점선 칸은 판 2(판단 25)다."""
+    칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다, 덮음은 사진 바탕 72%). 그림이 없으면 ''.
+    `gone`: 이슈 첨부에서 지운 첨부 번호(fid) 모음 — 부르는 쪽이 DB 로 잰다(`gone_fids`). 그 칸은 링크 대신 점선 칸이고(덮개
+    목록에 들지 않는다), 줄 아래 「지워진 그림 n장 — 이슈 첨부에서 지웠다」."""
     imgs = answer_images(answer)
     if not imgs:
         return ""
+    gone = set(gone or ())
     n, more = len(imgs), len(imgs) > GOT_SHOWN
-    tiles = []
+    tiles, lost = [], 0
     for i, (name, fid) in enumerate(imgs):
         path = f"/issues/{int(iid)}/file/{fid}/img"
         last = more and i == GOT_SHOWN - 1
         hid = " hidden" if more and i >= GOT_SHOWN else ""
+        plus = f'<span class="n">+{n - GOT_SHOWN + 1}</span>' if last else ""
+        if fid in gone:
+            lost += 1
+            tiles.append(f'<span class="dgot-x" role="img"{hid} aria-label="{ui.esc(f"지워진 답 그림 {i + 1} / {n}: {name}")}">'
+                         f'{plus}</span>')
+            continue
         lab = (f"나머지 {n - GOT_SHOWN + 1}장 포함 " if last else "") + f"답 그림 {i + 1} / {n} 크게 보기: {name}"
         tiles.append(f'<a class="tm-shot" href="{ui.esc(ui.url(path))}" data-shot="{ui.esc(ui.url(path))}" target="_blank"'
                      f' rel="noopener"{hid} aria-label="{ui.esc(lab)}"><img loading="lazy" decoding="async" alt=""'
-                     f' src="{ui.esc(ui.url(path))}">'
-                     + (f'<span class="n">+{n - GOT_SHOWN + 1}</span>' if last else "") + '</a>')
-    return f'<div class="dgot" data-flow>{"".join(tiles)}</div>'
+                     f' src="{ui.esc(ui.url(path))}">' + plus + '</a>')
+    tail = f'<p class="dgot-gone">{GOT_GONE.format(n=lost)}</p>' if lost else ""
+    return f'<div class="dgot" data-flow>{"".join(tiles)}</div>{tail}'
+
+
+def gone_fids(conn, iid, answer):
+    """답 그림 꼬리의 첨부 중 이슈 첨부에서 지워진 것의 fid 모음(이슈 #2403 판단 25) — `answer_got_html` 의 `gone`."""
+    return frozenset(fid for _n, fid in answer_images(answer) if tracker.get_file(conn, int(iid), fid) is None)
 
 
 def answer_html(row):
-    return answer_parts(row["answer"], row["issue_id"])
+    """답한 결정 행의 답 글 — 그림 꼬리는 「· 그림 n장」 글 하나로(그림은 곁의 `answer_strip` 줄이 보인다, 이슈 #2403 판단 25)."""
+    return answer_parts(row["answer"], row["issue_id"], count=True)
+
+
+def answer_strip(row, gone=()):
+    """답한 결정 행의 48px 그림 줄(`answer_got_html`) — 결정 화면 기록 보기·되돌릴 수 있음 보기가 답 글 줄 아래에 둔다."""
+    return answer_got_html(row["issue_id"], row["answer"], gone)
+
+
+def log_line_text(text):
+    """`[결정]`·`[기본값 적용]` 로그 줄의 보이는 글 — 끝의 답 그림 경로 꼬리를 「— 답 그림 n장」으로 줄인다(이슈 #2403 판단 25).
+    꼬리는 새 회차 발사문의 로그 창이 읽으니 저장 글은 그대로 두고 화면에서만 줄인다. 꼬리가 없거나 못 읽으면 글 그대로."""
+    t = text or ""
+    if not (t.startswith("[결정]") or t.startswith("[기본값 적용]")):
+        return t
+    ms = list(_ANSWER_IMG_HEAD_RE.finditer(t))
+    if not ms:
+        return t
+    n = len(_ANSWER_IMG_RE.findall(t[ms[-1].end():]))
+    return t[:ms[-1].start()] + f"{ANSWER_IMG_MARK}{n}장" if n else t
 
 
 def _answer_images(conn, row, files):
@@ -1409,7 +1447,7 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 
 
-def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=()):
+def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(), gone=()):
     """결정 한 건. `.row`/`.row-name`/`.meta` 는 이 파일이 새로 만든 이름이
     아니라 다른 화면이 이미 쓰는 목록 관용구다 — 새 접두를 지어내면 이
     화면만 다른 모양이 된다. (본을 뜬 자리는 판정 화면이었는데 그 화면은
@@ -1442,12 +1480,14 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
     body_p = f'<p class="meta">{textlinks.esc(body)}</p>' if body else ""
     if readonly:
         st = row["state"]
+        strip = ""
         if st == "answered":
             by_ = row["answered_by"] or ""
             by = (f' · {ui.esc(ANSWERED_BY_LABEL.get(by_, by_))}'
                   if by_ else "")
             pill = (f'→ {answer_html(row)} '
                     f'({ui.ts(row["answered_at"])}{by})')
+            strip = answer_strip(row, gone)   # 48px 그림 줄은 `<p>` 밖(블록 요소다, 이슈 #2403 판단 25)
         elif st == "carried":
             pill = f'→ {ui.esc(carried_ref or "#" + str(row["carried_to"]))} 로 이월'
         else:
@@ -1456,7 +1496,7 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
                 '<div class="row-main">'
                 f'<div class="row-name">{row["seq"]}. {textlinks.esc(row["title"])}</div>'
                 f'{body_p}'
-                f'<p class="meta">{pill}</p>'
+                f'<p class="meta">{pill}</p>{strip}'
                 '</div></div>')
     kept = "".join(ui.hidden(k, v) for k, v in keep)
     dk = f' data-key="{ui.esc(data_key)}"' if data_key else ""
@@ -1590,7 +1630,7 @@ def focus_redirect(q):
     return f'/issues/{int(row["issue_id"])}/talk#dec-{did}'
 
 
-def _revert_row(token, row, *, locked=False):
+def _revert_row(token, row, *, locked=False, gone=()):
     """자동 확정분 한 줄 — `.row.rowform` 관용구 그대로(글은
     왼쪽에서 자라고, 폼은 오른쪽에 고정폭으로 붙었다가 좁은 화면에서
     아래로 접힌다). `drow`·`tabindex="-1"` 는 `_decision_row` 와 같은 이유
@@ -1611,7 +1651,7 @@ def _revert_row(token, row, *, locked=False):
         f'<p class="meta">→ {answer_html(row)} '
         f'({ui.ts(row["answered_at"])} · '
         f'{ui.esc(ANSWERED_BY_LABEL.get(row["answered_by"], "자동"))})'
-        '</p></div>'
+        f'</p>{answer_strip(row, gone)}</div>'
         + form + '</div>')
 
 
@@ -1646,7 +1686,7 @@ def _wait_toggle(token, iid, on, back):
 TALK_LINK = "대화"
 
 
-def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx):
+def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None):
     """`/decisions` 기록 보기(「전체」·「만료」)의 이슈 묶음 카드 한 장. 열림 보기는 목록만이라(이슈 #2403 판단 1) 이 카드를
     쓰지 않는다 — 그 보기에 있던 밀어두기 단추·「모두 제안대로」 줄(#2389)·이어 발사 스위치는 대화 결정 카드와 정보 면 결정
     카드로 갔다. 머리에는 그 이슈 대화 면 입구가 선다."""
@@ -1663,7 +1703,7 @@ def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx):
             + "".join(_decision_row(
                 token, r, focus=(r["id"] == focus_did),
                 readonly=(f in ("all", "expired") and r["state"] != "open"),
-                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()))
+                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()), gone=(gone or {}).get(r["id"], ()))
                       for r in items)
             + '</div>')
 
@@ -1749,6 +1789,9 @@ def render_page(token, q):
         # 루프의 `readonly` 도 늘 False 라 오늘과 바이트 단위로 같다.
         carried_ref = {r["id"]: _carried_to_ref(conn, r["carried_to"])
                        for r in rows if r["state"] == "carried"}
+        # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 그림 줄의 점선 칸을 conn 이 살아 있는 여기서 잰다
+        gone = {r["id"]: gone_fids(conn, r["issue_id"], r["answer"])
+                for r in list(rows) + reverts if r["state"] == "answered" and r["answer"]}
         # 결정과 함께 남긴 글(이슈 #1498 §5.3) — 답 폼을 그리는 열린 결정만, 이 화면에서 한 번 읽는다. 열림 보기는 목록만이라
         # 답 폼이 없다(이슈 #2403 판단 1) — 대신 줄의 세션 낱말에 쓸 산 세션을 한 번 가린다.
         ctx = context_lines(conn, [r for r in rows if r["state"] == "open"]) if f else {}
@@ -1773,7 +1816,7 @@ def render_page(token, q):
 
     def _cards(gs):
         return [_group_card(token, iid, items, titles=titles, f=f, focus_did=focus_did,
-                            carried_ref=carried_ref, ctx=ctx)
+                            carried_ref=carried_ref, ctx=ctx, gone=gone)
                 for iid, items in sorted(gs.items(), key=_group_key, reverse=True)]
 
     body = []
@@ -1829,7 +1872,7 @@ def render_page(token, q):
             '<div class="card"><div class="card-head">'
             '<span class="card-title">되돌릴 수 있음'
             f' (최근 {REVERT_DAYS}일 · 사람이 안 고른 확정)</span></div>'
-            + "".join(_revert_row(token, r, locked=r["id"] in locked_reverts) for r in reverts)
+            + "".join(_revert_row(token, r, locked=r["id"] in locked_reverts, gone=gone.get(r["id"], ())) for r in reverts)
             + '</div>')
     elif reverts:
         # 여기는 기본(열림) 보기다 — reverts 는 f 가 "" 나 "revert" 일 때만 찬다.
@@ -1846,8 +1889,10 @@ def render_page(token, q):
         f'href="{ui.base()}/decisions{"?f=" + v if v else ""}">{ui.esc(label)}</a>'
         for v, label in _FILTERS)
     # 답 폼 스크립트(`web/decide.js`)는 폼이 서는 보기만 — 열림 보기는 목록만이라 싣지 않는다(이슈 #2403 판단 1)
+    # 기록 보기(「되돌릴 수 있음」·「전체」·「만료」)의 답 그림 줄은 누르면 같은 화면 덮개로 연다(이슈 #2403 판단 25, `web/talkmedia.js`)
     return ui.page("결정", f'<div class="chips">{chips}</div>'
-                   + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else ""),
+                   + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
+                   + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else ""),
                    active="/decisions")
 
 

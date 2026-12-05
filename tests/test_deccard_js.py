@@ -181,13 +181,16 @@ def test_send_text_matches_server_card_send():
 
 
 def test_talk_page_loads_the_card_script_last():
+    """보내기 공용(web/decsend.js, 이슈 #2403 판 2)이 카드보다 먼저 선다."""
     src = inspect.getsource(talkview.render_page)
     assert "<script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>" in src
+    assert src.index("<script>{ui.DECSEND_JS}</script>") < src.index("<script>{ui.DECCARD_JS}</script>")
 
 
 def test_card_script_strings_and_shape():
-    """판단 문구 그대로 · 대화 면 자리 기억과 다른 열쇠 · 질문 카드 칸은 보기만 한다(갈아 끼우지 않는다, 판단 42)."""
-    js = ui.DECCARD_JS
+    """판단 문구 그대로 · 대화 면 자리 기억과 다른 열쇠 · 질문 카드 칸은 보기만 한다(갈아 끼우지 않는다, 판단 42). 실패·멈춤 글과
+    끊김 까닭은 공유 판과 같이 쓰는 web/decsend.js 로 옮겼다(이슈 #2403 판 2) — 두 파일을 함께 잰다."""
+    js = ui.DECCARD_JS + ui.DECSEND_JS
     for s in ("보기를 고르면 덧붙일 수 있다", "초 뒤 보낸다", "되돌리기", "올리는 중", "그만",
               "보내지 못했다 — ", "답도 그림도 나가지 않았다. 고른 그림 ", "보내기 단추로 다시 보낸다",
               "올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다",
@@ -200,9 +203,11 @@ def test_card_script_strings_and_shape():
 
 def test_card_script_guards_sends():
     """리뷰 반영 — 보내기 바로 앞에 조각을 다시 받아 열린 결정인지 잰다(`handle_answer` 는 열린지 안 본다), 받아진 결정은 다시
-    보내지 않는다, 떠날 때(화면 숨김 — 폰의 사진 고르기 창 포함)는 카드를 다시 받지 않는다."""
+    보내지 않는다, 떠날 때(화면 숨김 — 폰의 사진 고르기 창 포함)는 카드를 다시 받지 않는다. 확인과 「이미 답했다」 글은 보내기
+    공용(web/decsend.js `check`·`GONE`, 이슈 #2403 판 2)이 진다."""
     js = ui.DECCARD_JS
-    assert "이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다" in js
+    assert "이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다" in ui.DECSEND_JS and "var GONE = X.GONE;" in js
+    assert "function check(did, then){ X.check(src(), did, then); }" in js
     assert "function check(did, then)" in js and "check(did, function(ok, html)" in js
     assert js.count("check(did,") >= 2                                  # 유예 끝(post)과 그림 XHR 앞(upload)
     assert "if (d.done || busy(d) || k.L.off) return;" in js
