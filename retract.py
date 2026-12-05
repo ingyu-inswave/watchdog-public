@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 
 import config
 import notify
@@ -280,7 +281,7 @@ def _clearers():
     return [(n, fn) for n in notify.enabled_sinks() if (fn := notify.clearer(n)) is not None]
 
 
-def sweep(conn, now=None, agents_state=None, agents_at=None):
+def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS):
     """해소된 알림을 거두고 로그 줄 목록을 돌려준다(tick 이 `check_agents` 뒤에 부른다).
 
     1. 켠 발송처에 거두기 함수가 하나도 없으면 아무것도 안 한다.
@@ -292,9 +293,13 @@ def sweep(conn, now=None, agents_state=None, agents_at=None):
        `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다.
 
     `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
-    쓴다(못 읽으면 빈 맵·시각 없음 — 막힘·터미널 넘김 판정은 「모름」)."""
+    쓴다(못 읽으면 빈 맵·시각 없음 — 막힘·터미널 넘김 판정은 「모름」).
+
+    `kinds` 는 후보 종류를 `RETRACT_KINDS` 안에서 좁힌다 — 결정에 답한 직후의 거두기(`clear_decisions_soon`)가
+    `("decision",)` 만 본다."""
+    kinds = tuple(k for k in kinds if k in RETRACT_KINDS)
     fns = _clearers()
-    if not fns:
+    if not fns or not kinds:
         return []
     now = now or notify._now()
     start = tracker.setting_get(conn, FROM_KEY, "")
@@ -304,10 +309,10 @@ def sweep(conn, now=None, agents_state=None, agents_at=None):
         return [f"거두기 시작점: 원장 id {top} 뒤부터 거둔다"]
     since = (datetime.datetime.fromisoformat(now)
              - datetime.timedelta(days=WINDOW_DAYS)).isoformat(timespec="seconds")
-    marks = ",".join("?" * len(RETRACT_KINDS))
+    marks = ",".join("?" * len(kinds))
     rows = [dict(r) for r in conn.execute(
         f"SELECT * FROM notification WHERE id>? AND sent=1 AND cleared_at IS NULL AND kind IN ({marks})"
-        " AND at>=? ORDER BY id", (int(start), *RETRACT_KINDS, since))]
+        " AND at>=? ORDER BY id", (int(start), *kinds, since))]
     if rows and agents_state is None:
         agents_state = state.load(config.AGENTS_STATE_PATH)
         agents_at = _mtime_iso(config.AGENTS_STATE_PATH)
@@ -339,3 +344,30 @@ def sweep(conn, now=None, agents_state=None, agents_at=None):
         except Exception as e:  # noqa: BLE001 — 한 행의 고장이 나머지 행을 막지 않는다
             out.append(f"거두기 건너뜀 n{row['id']}: {type(e).__name__}: {e}")
     return out
+
+
+def _clear_decisions_now():
+    """결정 알림만 한 번 쓴다 — 제 연결을 열고 닫는다(답 요청의 연결은 이미 닫혔을 수 있다)."""
+    try:
+        conn = tracker.connect()
+        try:
+            for line in sweep(conn, agents_state={}, kinds=("decision",)):
+                print(f"[retract] {line}", file=sys.stderr, flush=True)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 거두기 실패는 답을 안 막는다. 다음 tick 쓸기가 다시 본다
+        print(f"[retract] 답 직후 거두기 실패: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def clear_decisions_soon():
+    """결정에 답한 직후 그 결정의 폰 알림을 거둔다(이슈 #2411) — tick 쓸기(5분)를 기다리지 않는다.
+
+    답 요청이 ntfy 를 기다리지 않게 스레드로 돈다. 데몬이 아닌 스레드라, 한 번 돌고 끝나는 프로세스(배치의 기본값
+    자동 확정)도 거두기를 마치고 끝난다 — 길어야 발송처 시한(ntfy 5초) 하나다(한 번 실패한 발송처는 더 안 친다).
+    켠 발송처에 거두기 함수가 없으면(시험, 거두기 없는 발송처) 스레드를 띄우지 않고 None. 무엇을 거둘지는 쓸기와 같은
+    판정(`resolved`)이라 답한 결정 말고도 이미 해소된 결정 알림이 함께 거둬질 수 있다 — 어차피 다음 tick 이 거둘 것들이다."""
+    if not _clearers():
+        return None
+    t = threading.Thread(target=_clear_decisions_now, name="retract-decision", daemon=False)
+    t.start()
+    return t

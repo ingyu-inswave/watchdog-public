@@ -195,6 +195,16 @@ def _answer_images(conn, row, files):
     return None, saved
 
 
+def _clear_soon():
+    """답한 결정의 폰 알림을 지금 거둔다(이슈 #2411, `retract.clear_decisions_soon`). 답은 이미 저장됐다 — 거두기를 못
+    띄워도 답 요청은 그대로 가고, 거두기는 다음 tick 쓸기가 맡는다."""
+    try:
+        import retract  # 지연 import — retract 가 notify·state 를 싣는다
+        retract.clear_decisions_soon()
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 답 직후 거두기 못 띄움: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def parse_addr(s):
     """'404.2' → (404, 2) · '404' → (404, None). `#` 접두는 허용한다 —
     사람이 이슈 번호를 `#404` 로 적는 습관이 있다.
@@ -330,6 +340,7 @@ def handle_answer(did, form, files=()):
         # 그림 꼬리는 로그 줄에도 싣는다 — 새 회차 발사문의 로그 창이 이 줄을 싣는다(이슈 #2394).
         tracker.add_log(conn, row["issue_id"],
                         f'{tag} {row["title"]} → {label}{src}{tail}')
+        _clear_soon()
         # 결정 재개(이슈 #580) — 답은 이미 저장됐다. 재개가 무슨 이유로 실패해도
         # 답 요청은 302 여야 한다(`merge_worker._resume_waiters` 가 "재개 실패는
         # 머지 실패가 아니다" 로 둔 것과 같은 판단). 사유는 stderr 로 남긴다.
@@ -419,6 +430,7 @@ def handle_accept_proposals(iid, form):
         resume = ""
         if ok:
             tracker.add_log(conn, iid, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
+            _clear_soon()
             try:
                 import batch as bmod  # 지연 import — handle_answer 와 같은 이유
                 resume, _line = bmod.resume_on_decision(conn, iid, by="user", source="answer")
@@ -722,6 +734,7 @@ def confirm_default(conn, row, *, by, at=None):
     suffix = " (자동, 되돌릴 수 있다)" if by == "default-auto" else ""
     tracker.add_log(conn, row["issue_id"],
                     f'[기본값 적용] {row["title"]} → {label}{suffix}')
+    _clear_soon()
     return True
 
 
