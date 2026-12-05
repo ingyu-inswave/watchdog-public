@@ -91,6 +91,8 @@ _TABLE_OWNERS = {
         "batch.py", "tracker.py",
         # 관리인은 제 잡 행의 `enabled` 칸 하나만 읽어, 배치 화면에서 잡을 끄면 API 도 거절한다(이슈 #914 spec 5.2·8).
         "steward.py",
+        # 대시보드 집계는 지난 24시간 실패한 배치의 잡 이름(`name`) 한 칸만 읽기 전용 연결로 읽는다(이슈 #2386).
+        "dash_collect.py",
     },
     "batch_schedule": {"batch.py", "tracker.py"},
 }
