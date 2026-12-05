@@ -2926,7 +2926,8 @@ def settle_uncertain(conn, repo=None):
 def uncertain_release_hint(rid):
     """확인 불가를 푸는 길 한 줄 — `POST /merge/<id>/uncertain-clear` 를 치는 명령(`handle_uncertain_clear`).
 
-    `/merge` 화면의 단추는 아직 없다(evolving-ui 몫) — 없는 단추를 가리키면 사람이 푸는 길을 못 찾는다."""
+    화면에서는 손댈 것의 확인 불가 행 시트·판에 같은 손잡이의 풀기 단추가 있다(이슈 #2413 판 2) — 알림 본문은 화면
+    밖에서도 쓰게 명령으로 둔다."""
     return f"bin/console post /merge/{rid}/uncertain-clear"
 
 

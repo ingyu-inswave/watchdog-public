@@ -32,9 +32,16 @@ def _item(rid=5, kind="queue", word="자동 차례", **over):
 
 
 def _summary(h):
-    m = re.search(r"<summary[^>]*>(.*?)</summary>", h, re.S)
+    """행 머리 — 판 2 부터 `<button type="button" class="mq-row…">`(옛 summary 자리)."""
+    m = re.search(r'<button type="button" class="mq-row[^"]*"[^>]*>(.*?)</button>', h, re.S)
     assert m, h
     return m.group(0)
+
+
+def _sheet(h):
+    m = re.search(r'<template class="mq-sheet">(.*?)</template>', h, re.S)
+    assert m, h
+    return m.group(1)
 
 
 def _lane(**over):
@@ -46,25 +53,36 @@ def _lane(**over):
     return ln
 
 
-def test_item_summary_has_no_controls():
-    items = [_item(1, "run", "도는 중", band=_band(), tail="pytest 2/3 · 1분째 / 보통 1분 40초"),
-             _item(2, "queue", "자동 차례"), _item(3, "fail", "실패", tail="게이트 종료코드 1"),
-             _item(4, "ok", "머지됨", two=False, tail="게이트 6분 29초")]
+def test_item_row_is_a_button_and_body_is_a_template():
+    items = [_item(1, "run", "도는 중", band=_band(), tail="pytest 2/3 · 1분째 / 보통 1분 40초", sig="running|"),
+             _item(2, "queue", "자동 차례", sig="approved||b"),
+             _item(3, "fail", "실패", tail="게이트 종료코드 1", sig="failed|repairing"),
+             _item(4, "ok", "머지됨", two=False, tail="게이트 6분 29초", sig="merged"),
+             _item(6, "unc", "확인 불가", tail="워커가 멈췄다", sig="running|u")]
     for it in items:
-        h = V.item_html(it)
+        h = V.item_html(it, "<p>B</p>")
         s = _summary(h)
-        for bad in ("<a", "<button", "<form"):
-            assert bad not in s, (it["kind"], bad)
+        inner = s[s.index(">") + 1:-len("</button>")]
+        for bad in ("<a", "<button", "<form", "<div"):
+            assert bad not in inner, (it["kind"], bad)
         rid = it["id"]
         assert f'id="mq{rid}"' in h and 'tabindex="-1"' in h and f'data-mpkeep="mq{rid}"' in h
+        assert f'data-mpsig="{it["sig"]}"' in h
         assert f'class="mq-l2" title="큐 {rid} · EdgeSquare · ' in s
         assert f'>큐 {rid} · EdgeSquare · {it["tail"]}</span>' in s
         assert f'aria-label="{it["word"]} {it["title"]}"' in s
         assert f'data-kind="{it["kind"]}"' in h
-    assert "mp-track mq-track" in _summary(V.item_html(items[0]))
+        sh = _sheet(h)
+        assert f'class="mq-sh-t" title="{it["title"]}">{it["title"]}</h3>' in sh
+        assert 'data-close="1" aria-label="닫기"' in sh
+        assert f'class="mq-sh-m">큐 {rid} · EdgeSquare · {it["word"]} · {it["tail"]}</p>' in sh
+        assert 'data-mpbody="1"><p>B</p></div>' in sh
+        assert h.endswith("</template></div>")
+    assert '<span class="mp-track mq-track" role="img"' in _summary(V.item_html(items[0]))
     assert "mp-track" not in V.item_html(items[1])
     assert 'class="mq-row two"' in V.item_html(items[1])
     assert 'class="mq-row"' in V.item_html(items[3])
+    assert "<details" not in V.item_html(items[1]) and "<summary" not in V.item_html(items[1])
 
 
 def test_item_body_or_placeholder(monkeypatch):
@@ -97,8 +115,9 @@ def test_lane_html_cells_and_tail():
     assert 'class="mq-item mq-lane halt"' in h and 'id="lane-edge"' in h and 'data-mpkeep="lane-edge"' in h
     assert 'data-kind="halt"' in h
     s = _summary(h)
-    for bad in ("<a", "<button", "<form"):
+    for bad in ("<a", "<form", "<div"):
         assert bad not in s
+    assert s.count("<button") == 1
     assert ('<span class="mq-l2" title="#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제 · push 대기 3">'
             in s)
     cells = re.search(r'<span class="mq-cells">(.*?)</span><span class="mq-tm', s, re.S).group(1)
@@ -108,6 +127,10 @@ def test_lane_html_cells_and_tail():
     assert '<span class="mq-tm num">차례 2</span>' in s
     assert '<span class="w">EdgeSquare</span>' in s and '<span class="w">정지</span>' in s
     assert 'aria-label="EdgeSquare 줄 정지"' in s
+    assert '<button type="button" class="mq-row"' in h
+    sh = _sheet(h)
+    assert 'class="mq-sh-t" title="EdgeSquare 줄 · 정지">EdgeSquare 줄 · 정지</h3>' in sh
+    assert 'class="mq-sh-m">#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제 · push 대기 3</p>' in sh
     ok = V.lane_html(_lane(key="claude", label="claude-home", kind="ok", word="쉼", q=0))
     assert 'class="mq-item mq-lane"' in ok and "차례 0" in ok
     assert 'data-mpbody="1">B</div>' in V.lane_html(_lane(), "B")
@@ -171,7 +194,9 @@ def test_mq_css_tokens_only():
             # @container/@media 머리는 _rules 가 지운다 — 남는 것은 선택자뿐
             assert part.startswith(".mq"), (sel, part)
         for size in re.findall(r"font-size:\s*([^;]+)", decl):
-            assert size.strip() in ("14px", "12px") or (".msr" in sel and size.strip() == "20px"), (sel, size)
+            ok = (size.strip() in ("14px", "12px") or (".msr" in sel and size.strip() == "20px")
+                  or (".mq-sh-t" in sel and size.strip() == "16px"))     # 시트·판 제목만 16(§3)
+            assert ok, (sel, size)
         for w in re.findall(r"font-weight:\s*([^;]+)", decl):
             assert w.strip() in ("400", "600"), (sel, w)
         for prop, val in re.findall(r"\b(padding|margin|gap|column-gap|row-gap)(?:-\w+)?:\s*([^;]+)", decl):
@@ -187,5 +212,36 @@ def test_mq_css_tokens_only():
         assert not re.search(r"\.mq\s+\%s[\s{,:.]" % re.escape(shell), CSS), shell
 
 
+def test_mq_css_covers_shell_parts_in_the_sheet():
+    """판·시트는 보이므로 셸 부품(카드·단추·알약·알림)도 14/12·400/600·4의 배수로 덮는다(판단 42, 코드 대조)."""
+    rules = _rules(CSS)
+    for want in (".mq .mq-sh .btn.sm", ".mq .mq-sh .pill", ".mq .mq-sh .card-title", ".mq .mq-sh .meta",
+                 ".mq .mq-sh .mq-srow", ".mq .mq-sh .alert", ".mq.mq-side .mq-grid", ".mq .mq-cf-box",
+                 ".mq .mq-panel", ".mq .mq-sh-t", ".mq .mq-x"):
+        assert any(want in [p.strip() for p in sel.split(",")] for sel, _d in rules), want
+    assert ".mq .mq-cf.is-on [data-mqcf-go]{display:none}" in CSS
+    # 상태 행 오른쪽(.mq-sr, 안 접힌다) 안의 「지금 push」 둘째 걸음 — 열리면 .mq-sr 를 풀어 상자가 행 아래 온 폭으로 접힌다
+    # (판 2 점검기: 판·시트 scrollWidth 1262~1576px)
+    assert ".mq .mq-srow:has(.mq-cf.is-on)>.mq-sr{display:contents}" in CSS
+    assert ".mq .mq-cf.is-on{flex-basis:100%;min-width:0}" in CSS
+    assert re.search(r"\.mq \.mq-cf-t\{[^}]*overflow-wrap:anywhere", CSS)
+
+
+def test_mq_js_dims_other_primaries_while_a_step_is_open():
+    """둘째 걸음이 열리면 같은 판·시트의 다른 주 단추는 테두리 단추로(주 단추 하나), 닫으면 돌아온다(판 2 점검기)."""
+    js = ui.MQ_JS
+    assert "function cfDim(f,on)" in js and "cfDim(f,on)" in js.split("function cfShow")[1].split("}")[0] + "}"
+    body = js.split("function cfDim(f,on)")[1].split("function cfShow")[0]
+    assert "closest('.mq-sh')" in body and "data-mqcf-dim" in body and "classList.add('ghost')" in body
+    assert "classList.remove('ghost')" in body and "f.contains(b)" in body
+
+
 def test_ui_carries_mq_css():
     assert ui.MQ_CSS == CSS
+
+
+def test_unc_icon_and_class():
+    assert V.ICON["unc"] == "warning"
+    html = V.item_html({"id": 5, "kind": "unc", "word": "확인 불가", "title": "#7", "repo_label": "E",
+                                      "tail": "t", "time": "14:40", "two": True})
+    assert 'mq-ic k-fail' in html and "warning</span>" in html

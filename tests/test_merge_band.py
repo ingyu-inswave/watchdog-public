@@ -436,8 +436,10 @@ def test_queue_fragment_has_no_forms(conn, monkeypatch):
 
 
 def test_merge_band_js_carries_open_rows_and_bodies():
-    """조각 바꿔 끼우기가 펼친 행의 열림과 몸통을 잇는다(이슈 #2413 — 글자 그물, 실제 동작은 점검기 ⑬)."""
+    """조각 바꿔 끼우기가 행 몸통을 상태 서명이 같을 때만 잇고(판 1 리뷰 Minor ③), 끝나면 `mp:swapped` 를 낸다
+    (이슈 #2413 판 2 — 글자 그물, 실제 동작은 점검기 ㉕)."""
     js = ui.MERGE_BAND_JS
-    for needle in ("details[data-mpkeep]", "data-mpkeep", "[data-mpbody]", "getAttribute('data-mpbody')==='0'",
-                   "d.open=true", "carry(old,nu)", "d._mpCarry=1"):
+    for needle in ("[data-mpkeep]", "data-mpsig", "template.mq-sheet", "mp:swapped", "[data-mpbody]",
+                   "getAttribute('data-mpbody')==='0'", "carry(old,nu)"):
         assert needle in js, needle
+    assert "_mpCarry" not in js

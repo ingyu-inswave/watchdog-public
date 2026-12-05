@@ -376,9 +376,9 @@ bin/issue-followup <부모> "<제목>" [--body-file …] [--no-launch] [--outsid
 | `batch.py` | **배치 골격**(이슈 #68, 스케줄 분리 이슈 #146)이다. 유닛 하나(`batch.timer` 10분)가 `batch_job`+`batch_schedule`(잡 1행 : 스케줄 N행)을 읽어 due 잡의 세션을 띄운다. 잡마다 모델과 effort 가 있다(이슈 #477 3항, `batch_job.model`/`effort`, 빈 값이면 지금까지와 같은 계정 기본). 세션을 안 띄우는 `action="command"` 잡엔 이 값이 안 뜬다. 등록 저장소의 선언 작업(`[[jobs]]`·`[[on.merge]]`·`[[on.push]]`)도 `repo.<저장소>.<작업>` 행으로 같은 골격에서 돌고, push 감지는 저장소마다 한다(이슈 #1155). | `batch.py` 절 |
 | `merge_queue.py` | **머지 큐**(이슈 #107 6항, 자동 처리 #113)다. 워크트리 세션이 `bin/merge-request` 로 등록한다(green=검증 증적 필수). 워커는 그 행 저장소의 것을 깨우고(`spawn_worker(repo)`), 대기 줄의 「앞 차례·진행 중」은 같은 저장소 행만 센다(이슈 #1538). 그 저장소에 브랜치가 없으면(`merge_predict.branch_state` 「없다」) 행·로그·알림 없이 400 이고 브랜치가 있는 다른 등록 저장소 키를 안내한다. 못 쟀으면 지금처럼 등록한다(이슈 #1709). 재시도도 같은 잣대로 「없다」면 거절하고, 사유가 「브랜치가 없다」인 실패는 같은 브랜치가 다른 저장소에서 더 늦게 머지됐으면 해소로 본다(이슈 #1760). | `merge_queue.py` 절 |
 | `merge_rows.py` | **머지 큐 행·줄 자료**(이슈 #2413 판 1)다. 순수 함수 모듈이라 HTML 이 없고 DB 를 열지 않는다. `merge_queue.queue_facts` 가 모은 값 사전(`facts`)으로 손댈 것·도는 중·차례(`live_items`), 오늘 끝남(`done_items`, 해소한 머지는 `resolver_map`), 줄(`lane_rows`)의 낱말·꼬리·오른쪽 시각을 고른다. 머리에서 `merge_queue` 를 import 하고, `merge_queue` 는 함수 안에서만 이 모듈을 부른다(순환 피하기). | 「`merge_rows.py`·`merge_rows_view.py`」 절 · [`console-screens.md`](console-screens.md) 「`/merge` 머지 큐」 |
-| `merge_rows_view.py` | **머지 큐 행·줄·절 그리기**(이슈 #2413 판 1)다. `merge_rows` 의 item·lane 사전과 부르는 쪽이 준 펼침 몸통 HTML 을 `<details class="mq-det">` 행(summary 안 링크·단추 0)·줄 절·목록 절·접힌 줄·갱신 끊김 줄로 그린다. 스타일은 `web/mq.css`(뿌리 `.mq`), 펼침 주소는 `web/mq.js`. `merge_queue` 를 import 하지 않는다. | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
-| `web/mq.css` | **머지 큐 스타일**(이슈 #2413 판 1)이다. 모든 규칙이 뿌리 `.mq` 아래이고(14px/1.5, 크기 14·12, 굵기 400·600, 여백 4의 배수), 색은 `web/shell.css` `:root` 토큰 이름만(hex 0)이다. 컨테이너 860 이상은 줄 표 칸·40/48px 행, 그 아래는 꼬리 두·세 줄 꼴. `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(`ui.MQ_CSS`). | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
-| `web/mq.js` | **머지 큐 행 펼침 주소**(이슈 #2413 판 1)다. 행을 펼치면 주소를 `#mq<id>`(줄은 `#lane-<키>`)로 바꾸고(`history.replaceState`), 로드·`hashchange` 때 그 행을 연다 — 30초 meta refresh 와 `kick` 의 `/merge#mq<id>` 뒤에도 펼침이 남는다. 조각 받기가 이어 연 행(`_mpCarry`)은 주소를 안 바꾼다. `ui.MQ_JS`. | [`console-screens.md`](console-screens.md) 「`/merge` 머지 큐」 |
+| `merge_rows_view.py` | **머지 큐 행·줄·절 그리기**(이슈 #2413 판 1·2)다. `merge_rows` 의 item·lane 사전과 부르는 쪽이 준 몸통 HTML 을 행(머리 단추 `.mq-row` — 안에 링크·단추 0 — 와 시트·판 몸통 `<template class="mq-sheet">`, 상태 서명 `data-mpsig`)·줄 절·목록 절·접힌 줄·갱신 끊김 줄로 그린다. 스타일은 `web/mq.css`(뿌리 `.mq`), 판·시트는 `web/mq.js`. `merge_queue` 를 import 하지 않는다. | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
+| `web/mq.css` | **머지 큐 스타일**(이슈 #2413 판 1·2)이다. 모든 규칙이 뿌리 `.mq` 아래이고(14px/1.5, 크기 16(시트·판 제목 `.mq-sh-t` 만)·14·12, 굵기 400·600, 여백 4의 배수), 색은 `web/shell.css` `:root` 토큰 이름만(hex 0)이다. 컨테이너 860 이상은 줄 표 칸·40/48px 행, 그 아래는 꼬리 두·세 줄 꼴. 판(`.mq-panel`, `.mq-side` 면 목록 옆 360px)·시트 머리·둘째 걸음 상자, 그리고 시트·판 안 셸 부품(카드·알약·단추)의 크기·여백 덮기를 싣는다. `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(`ui.MQ_CSS`). | 「`merge_rows.py`·`merge_rows_view.py`」 절 |
+| `web/mq.js` | **머지 큐 판·시트·둘째 걸음·되돌리기**(이슈 #2413 판 2)다. 행을 누르면 그 행의 template 을 복제해 폰(`(max-width:1179px) and (pointer:coarse)`)은 셸 상세 시트(`esqSheet`), 그 밖은 오른쪽 판(`aside#mq-panel` — `.mq` 900px 이상이면 목록 옆)에 싣는다. 판은 늘 고른다(판단 21), 사람이 고른 것은 주소 조각 `#mq<id>`·`#lane-<키>`(`replaceState`), j/k·Enter 를 따라간다. 확인 둘째 걸음(`form.mq-cf[data-mqcf]`)을 열고 닫고(Esc 는 상자만), 내리기(`form[data-mqundo]`)는 `esqSwipe.defer` 의 10초 되돌리기(urlencoded fetch·떠날 때 beacon)다. `mp:swapped` 때 판·시트를 다시 싣되 둘째 걸음이 열려 있으면 그대로, 유예 행·겹친 id·빈 절을 숨긴다. 30초 갱신 타이머(`.mq[data-mqreload]`)는 바쁘면 미룬다. 순수 함수(`key`·`pick`·`busy`)는 `window.esqMq`. `ui.MQ_JS`. | [`console-screens.md`](console-screens.md) 「`/merge` 머지 큐」 |
 | `merge_worker.py` | 머지 큐 **워커**(이슈 #113)다. 등록 API 가 `systemd-run` 으로 자기 transient 유닛에 즉시 띄우고(`spawn_worker`, #705 전엔 setsid 였다), `merge-worker.timer`(5분)가 놓친 것을 회수한다. 줄과 락은 저장소마다다(이슈 #1538). 워커는 한 저장소만 밀고(`--drain --repo <저장소>`), 저장소마다 `flock`(`merge-worker.<저장소>.lock`)으로 하나만 돈다. 한 저장소 안은 FIFO 이고 저장소끼리는 서로 기다리지 않는다. 머지 한 건은 `work` 의 `merge_local` 일로 돌고, 죽은 워커가 남긴 일은 다음 워커가 락을 잡자마자 base 를 재서 정리한다(`settle_uncertain`, 이슈 #1155). | `merge_worker.py` 절 |
 | `deploymark.py` | **배포 표 읽기·판정**(이슈 #2298)이다. `bin/deploy-console` 이 배포 사본에 남긴 `DEPLOYED_FROM`(`{"sha", "at", "dirty"}`)을 `read()` 가 읽고(자리는 `config.DEPLOY_DIR` 를 `~` 펴 정규화 — 배포 스크립트의 `DST` 와 같은 식, 없거나 깨지면 None), `deployed_split(저장소, 표 sha, 머지 sha들)` 이 머지 커밋이 표 sha 의 조상인지로 「배포됨·배포 전」을 가른다. 저장소에 없는 sha 는 `git cat-file --batch-check` 로 먼저 걸러 어느 쪽에도 안 넣고(rev-list 가 통째로 죽지 않게), 같은 (저장소, 표 sha, sha 묶음)은 기억한 답을 낸다(30초 자동 갱신 — 못 잰 것은 기억하지 않는다). 끝남 뒤 단계(이슈 #2415)를 위해 공개 도우미 셋 — `ref_sha`(ref 의 sha, 못 읽으면 "")·`pending`(배포 미완 표식)·`reflog`(ref 의 reflog 항목, 시각은 로컬 naive) — 을 더 낸다. 기억은 열쇠 `_MEMO_MAX` 개, 차면 가장 오래 안 쓴 열쇠부터 내보낸다(통째로 비우지 않는다). 그리기는 `merge_queue`(머지 카드 알약·관제소 줄 내보내기 칸·줄 펼침의 배포 행, 배포하는 저장소만)다. | [`deploy.md`](deploy.md) 「적용 확인」 |
 | `codestage.py` | **끝남 뒤 단계 순수 셈**(이슈 #2415)이다. 저장소 선언의 `deploy`·`push` 성질에서 단계 표(머지 게이트 · 배치 게이트 · push · 배포 · 배포 확인 가운데)를 만들고(`steps_of`), 머지 요청 하나를 판정하고(`judge` → `Item`), 이슈 한 행(`issue_stage` — R14 저장소별 가장 늦은 요청, R23 열린 이슈의 「머지 요청 전」/「도는 중」)과 저장소 한 행(`repo_stage`, R15)으로 접고, 절 머리 수(`tally`)와 시각 글(`when`·`when_long`·`weekend_note`)을 낸다. 상태 여섯 `ok·run·wait·me·fail·none` 과 차례 `fail > me > run > wait > none > ok` 가 이 모듈 하나에 있다. 못 쟀으면 「단계 모름」이지 「쓸 수 있음」이 아니다. DB·git·파일을 열지 않는다. | [`console-screens.md`](console-screens.md) 「`/` 지금」 오늘 끝남·머지·내보내기 |
@@ -2480,20 +2480,22 @@ direct push 는 실패를 봉합하지 않는다. non-fast-forward 에 pull, mer
 
 ## `merge_rows.py`·`merge_rows_view.py`
 
-`/merge` 머지 큐 화면(이슈 #2413 판 1)의 행 자료와 그리기다. 화면 꼴·갱신·임시 펼침은
-[`console-screens.md`](console-screens.md) 「`/merge` 머지 큐 — 뼈대 다섯, 행 꼴, 임시 펼침」, 결정 정본은
+`/merge` 머지 큐 화면(이슈 #2413 판 1·2)의 행 자료와 그리기다. 화면 꼴·갱신·시트·판은
+[`console-screens.md`](console-screens.md) 「`/merge` 머지 큐 — 뼈대 다섯, 행 꼴, 시트·판」, 결정 정본은
 `specs/2026-12-05-merge-queue-mockups/decisions.md`(판단 번호)다.
 
 - **세 층.** 값 모으기(DB·`/proc`·배포 락·push 캐시)는 `merge_queue.queue_facts` 한 곳, 낱말·꼬리 고르기는 `merge_rows`,
   HTML 은 `merge_rows_view`. 시험은 층마다 따로 잰다(`tests/test_merge_rows.py` 는 사전만, `tests/test_merge_rows_view.py` 는 HTML 만).
 - **꼬리 앞머리는 한 곳.** `merge_rows` 의 `tail` 에는 「큐 N · 저장소 · 」가 없고 `merge_rows_view.item_html` 이 붙인다(판단 5).
-- **줄 상태 우선**(판단 34): 정지 > 도는 중 > 머지 뒤 작업 > 차례 기다림 > 쉼. 머지 뒤 작업은 명시 `--repo` 워커
+- **줄 상태 우선**(판단 34): 정지 > 확인 불가(판 2) > 도는 중 > 머지 뒤 작업 > 차례 기다림 > 쉼. 머지 뒤 작업은 명시 `--repo` 워커
   (`merge_queue.worker_lanes`)나 배포 락으로만 가른다 — `--repo` 없는 옛 워커는 모든 저장소에 참이라 쓰면 세 줄이 다 깜박인다.
   정지한 줄의 수리 행은 `repair_row`(정지 meta 의 이슈, 정지 행보다 큰 id), meta 가 없으면 「누가 세웠는지 모름」.
 - **손댈 것 실패**는 `repair_state` 가 `NEEDS_FAIL_KEYS`(`failed`·`repair_idle`·`repair_held`)인 행만. 수리 중·재등록됨은
   오늘 끝남(`DONE_FAIL_KEYS`), 해소됨은 오늘 머지에 묶이거나(`resolver_map`) 기본 화면에서 숨는다.
-- **조각 몸통.** `item_html`·`lane_html` 은 `body=None` 이면 빈 자리(`data-mpbody="0"`)를 싣는다 — 4초 조각이 링크 재료
-  (`known_refs`·워크트리 목록)를 안 치게. 옛 몸통 옮겨 심기는 `web/merge_band.js` 의 `carry` 다.
+- **행 = 단추 + template**(판 2). `item_html`·`lane_html` 은 머리 단추(`.mq-row`)와 시트·판 몸통 `<template class="mq-sheet">`
+  (`sheet_head` 머리 + 지금 몸통)를 싣고, 행에 상태 서명 `data-mpsig`(`row_sig`·줄 `sig` — 이미 모은 facts 의 순수 계산)를 단다.
+- **조각 몸통.** `body=None` 이면 template 몸통이 빈 자리(`data-mpbody="0"`)다 — 4초 조각이 링크 재료
+  (`known_refs`·워크트리 목록)를 안 치게. 옛 몸통 옮겨 심기는 `web/merge_band.js` 의 `carry` 이고, 서명이 같을 때만 옮긴다.
 - 아이콘은 `ICON` 표의 이름이고(딕트 룩업이라 `icon_scan._constant_icons` 가 이 표를 읽는다), 모두 `assets/msr-icons.txt` 안이다.
 
 ## `merge_worker.py`

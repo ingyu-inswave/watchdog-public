@@ -164,6 +164,7 @@ class _Ctx:
     def __init__(self, conn, now):
         self.conn, self.now = conn, _now(now)
         self._plan, self._normal, self._live = {}, {}, None
+        self._facts = {}
 
     def plan(self, repo):
         if repo not in self._plan:
@@ -181,7 +182,21 @@ class _Ctx:
         return self._live
 
     def facts(self, ids):
-        return tracker.merge_progress_map(self.conn, ids), tracker.merge_stages_map(self.conn, ids)
+        """→ (prog, stg) — 처음 보는 id 만 묶음 질의 둘로 읽고 id 별로 기억한다(차례 행의 앞 건 셈이 다시 친다)."""
+        ids = [int(i) for i in ids]
+        new = sorted({i for i in ids if i not in self._facts})
+        if new:
+            prog, stg = tracker.merge_progress_map(self.conn, new), tracker.merge_stages_map(self.conn, new)
+            for i in new:
+                self._facts[i] = (prog.get(i), stg.get(i) or [])
+        prog, stg = {}, {}
+        for i in ids:
+            p, evs = self._facts[i]
+            if p is not None:
+                prog[i] = p
+            if evs:
+                stg[i] = evs
+        return prog, stg
 
 
 def _stage_list(row, p, evs, plan, normal, now):
@@ -463,7 +478,7 @@ def live_bands(conn, now=None, repos=()):
     """살아 있는 요청(승인 대기·자동 차례·도는 중) 전부의 띠와 저장소 보통 → `{"bands": {rid: 띠}, "normals": {repo: 보통}}`.
 
     머지 큐 화면(이슈 #2413)이 4초마다 부른다 — `_Ctx` 하나라 단계 목록·보통은 저장소마다 한 번, 진행·단계 사건은 id
-    묶음 질의 둘이다(`band()` 를 행마다 부르면 행마다 새 `_Ctx`). 다음 판(`next`)은 싣지 않는다. `normals` 는 `repos`
+    묶음 질의 둘이다(차례 행의 앞 건 셈도 `_Ctx.facts` 기억을 탄다)(`band()` 를 행마다 부르면 행마다 새 `_Ctx`). 다음 판(`next`)은 싣지 않는다. `normals` 는 `repos`
     의 저장소마다 낸다(쉬는 줄 꼬리 재료)."""
     ctx = _Ctx(conn, now)
     rows = ctx.live()

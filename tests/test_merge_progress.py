@@ -397,6 +397,34 @@ def test_live_bands_share_one_context(conn, monkeypatch):
     assert got["next"] == []
 
 
+
+def test_live_bands_reads_facts_once(conn, monkeypatch):
+    """차례 행의 앞 건 셈도 `_Ctx.facts` 기억을 탄다 — 살아 있는 행의 진행·단계 질의가 각 한 번(판 1 리뷰 Minor ①).
+    저장소 보통(`repo_normal`·`stage_plan`)도 같은 함수를 부르므로 살아 있는 id 를 담은 부름만 센다."""
+    _history(conn, 5)
+    run_rid, _ = _running(conn, 1318, T0, done=[("pytest", 85)], cur="plugin-edgesquare")
+    queued = [_req(conn, 1400 + i, state="approved", created=T0, updated=T0) for i in range(3)]
+    now = T0 + dt.timedelta(seconds=100)
+    want = {rid: mp.band(conn, rid, now)["expect_start_hm"] for rid in queued}
+    live = {run_rid, *queued}
+    calls = {"prog": 0, "stg": 0}
+    real_p, real_s = tracker.merge_progress_map, tracker.merge_stages_map
+
+    def cp(c, ids):
+        ids = list(ids)
+        calls["prog"] += bool(live & {int(i) for i in ids})
+        return real_p(c, ids)
+
+    def cs(c, ids):
+        ids = list(ids)
+        calls["stg"] += bool(live & {int(i) for i in ids})
+        return real_s(c, ids)
+    monkeypatch.setattr(tracker, "merge_progress_map", cp)
+    monkeypatch.setattr(tracker, "merge_stages_map", cs)
+    out = mp.live_bands(conn, now, repos=("claude",))
+    assert calls == {"prog": 1, "stg": 1}, calls
+    assert {rid: out["bands"][rid]["expect_start_hm"] for rid in queued} == want
+
 def test_fail_briefs_stage_kind_without_log(conn, monkeypatch):
     """실패 단계·종류만 — 게이트 로그는 읽지 않는다."""
     red = _req(conn, 1, state="failed", detail="게이트 종료코드 1")

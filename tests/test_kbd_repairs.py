@@ -612,7 +612,7 @@ def test_notifications_all_kinds_share_one_marked_list():
 
 def test_merge_request_cards_are_walkable_and_empty_queue_is_not_wrapped():
     import merge_queue
-    assert "data-rows" not in merge_queue.render_page("T")        # 빈 목록 — 안내 카드만 선다
+    assert not _marked(merge_queue.render_page("T"))              # 빈 목록 — 안내 카드만 선다(스크립트 글의 선택자는 표지가 아니다)
     c = tracker.connect()
     iid = tracker.create(c, "이슈", size="M")
     tracker.merge_req_create(c, iid, "feature/a", "초록 증적")

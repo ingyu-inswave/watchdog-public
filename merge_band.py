@@ -91,9 +91,10 @@ def next_line(b):
 
 # ── 단계 칸 ────────────────────────────────────────────────────────────────────
 
-def _track(b, label, cls="mp-track"):
+def _track(b, label, cls="mp-track", tag="div"):
     """단계 칸(결정 5·27, 화면 검토 M1) — 네 꼴(끝남 회색 채움 · 도는 중 강조 채움 · 아직/안 함 테두리 · 실패 빨강)뿐이고
-    안을 채우지 않는다. 번호 단계 모두에 보통 시간이 있으면 그 비율, 하나라도 없으면 같은 폭(구현자 검토 16)."""
+    안을 채우지 않는다. 번호 단계 모두에 보통 시간이 있으면 그 비율, 하나라도 없으면 같은 폭(구현자 검토 16).
+    `tag` 는 감싸개 요소만 바꾼다 — 머지 큐 행 머리는 `<button>` 이라 안에 `div` 를 못 둔다(이슈 #2413 판 2, `span`)."""
     stages = b.get("stages") or []
     if not stages:
         return ""
@@ -106,7 +107,7 @@ def _track(b, label, cls="mp-track"):
         tip += f' · 보통 {dur(s["normal_sec"])}' if s.get("normal_sec") else " · 보통 시간 기록 없음"
         grow = f'{s["normal_sec"]:g}' if known else "1"
         segs.append(f'<span class="mp-seg {ui.esc(s["state"])}" style="flex-grow:{grow}" title="{ui.esc(tip)}"></span>')
-    return f'<div class="{cls}" role="img" aria-label="{ui.esc(label)}">{"".join(segs)}</div>'
+    return f'<{tag} class="{cls}" role="img" aria-label="{ui.esc(label)}">{"".join(segs)}</{tag}>'
 
 
 def _cur_stage(b):

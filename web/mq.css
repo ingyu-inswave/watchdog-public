@@ -1,9 +1,12 @@
-/* 머지 큐(/merge, 이슈 #2413 판 1) — 줄 · 손댈 것 · 도는 중 · 차례 · 오늘 끝남 · 접힌 줄. `merge_queue.render_page` 가
-   그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다). 모든 규칙은 뿌리 `.mq` 아래다 — 14px/1.5 는 이 안만(판단 19·42),
-   셸(레일·머리·하단 탭)은 그대로. 색은 `web/shell.css` `:root` 토큰 이름만, hex 0. 크기 14·12, 굵기 400·600, 여백 4의 배수.
+/* 머지 큐(/merge, 이슈 #2413 판 1·2) — 줄 · 손댈 것 · 도는 중 · 차례 · 오늘 끝남 · 접힌 줄 + 고른 것 판·시트.
+   `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다). 모든 규칙은 뿌리 `.mq` 아래다 —
+   14px/1.5 는 이 안만(판단 19·42), 셸(레일·머리·하단 탭·시트 틀)은 그대로. 색은 `web/shell.css` `:root` 토큰 이름만, hex 0.
+   크기 16(시트·판 제목 `.mq-sh-t` 만)·14·12, 굵기 400·600, 여백 4의 배수.
    한 DOM 이 두 배치를 쓴다 — 컨테이너 860 이상은 데스크톱 꼴(줄 표 칸 · 40/48px 행), 그 아래는 폰 꼴(꼬리 두·세 줄).
-   꼴의 정본은 시안 `specs/2026-12-05-merge-queue-mockups/work/core.css`(`.row`·`.l1`·`.l2`·`.sec`·`.fold`·`.drow`·
-   `table.lanes`). 임시 펼침(`.mq-body`)은 지금 카드 몸통을 그대로 싣는다 — 그 안 글자 꼴은 셸 몫이다. */
+   판은 `.mq` 900px 이상(`.mq-side`, JS 가 단다)에서 목록 옆 360px, 그 아래는 목록 아래다 — 시안의 1040 은 레일을 품은
+   폭이라 레일 밖 `.mq` 에는 900 이 같은 문턱이다(계획 코드 대조 1행). 판·시트 안(`.mq-sh`)의 셸 부품(카드·단추·알약·알림)은
+   셸을 안 고치고 여기서 크기·굵기·여백만 덮는다. 꼴의 정본은 시안 `specs/2026-12-05-merge-queue-mockups/work/core.css`
+   (`.row`·`.l1`·`.l2`·`.sec`·`.fold`·`.drow`·`table.lanes`·`.sh-*`·`.panel`·`.confirm`). */
 .mq{container-type:inline-size;font-size:14px;line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
 .mq .num{font-variant-numeric:tabular-nums}
 .mq .w{font-weight:600}
@@ -31,18 +34,18 @@
 .mq .mq-live:not(.is-stale) .mq-stale{display:none}
 .mq .mq-stale .msr{font-size:20px}
 
-/* 행(폰 꼴이 기본) — 아이콘 · 제목과 꼬리 · 오른쪽 시각. summary 안에는 단추·링크가 없다 */
+/* 행(폰 꼴이 기본) — 아이콘 · 제목과 꼬리 · 오른쪽 시각. 행 머리는 단추고 안에 단추·링크가 없다.
+   몸통은 template 안이라 렌더되지 않는다 — 판·시트가 복제해 싣는다 */
 .mq .mq-item{display:block;border-top:1px solid var(--border)}
 .mq .mq-item:focus{outline:2px solid var(--accent);outline-offset:-2px}
-.mq .mq-item:focus>.mq-det>.mq-row{background:var(--sel-bg)}
+.mq .mq-item:focus>.mq-row{background:var(--sel-bg)}
 .mq .mq-item:target{outline:2px solid var(--accent);outline-offset:-2px}
-.mq .mq-det{margin:0}
+.mq .mq-item[hidden],.mq .mq-sec[hidden]{display:none}
 .mq .mq-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:12px;align-items:start;
-  min-height:56px;padding:8px 16px;margin:0;cursor:pointer;list-style:none;touch-action:pan-y}
-.mq .mq-row::-webkit-details-marker{display:none}
-.mq .mq-row::marker{content:""}
+  width:100%;min-height:56px;padding:8px 16px;margin:0;border:0;border-radius:0;background:transparent;color:inherit;
+  font:inherit;text-align:left;cursor:pointer;touch-action:pan-y}
 .mq .mq-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.mq .mq-det[open]>.mq-row{background:var(--sel-bg)}
+.mq .mq-item.is-sel>.mq-row{background:var(--sel-bg)}
 .mq .mq-main{display:block;min-width:0}
 .mq .mq-l1{display:block;font-size:14px;line-height:21px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mq .mq-l2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
@@ -52,10 +55,65 @@
 .mq .mq-track{height:4px;margin:4px 0 0}
 .mq .mq-cells,.mq .mq-lanehead{display:none}
 
-/* 펼침 — 지금 카드 몸통 그대로(판 2 가 시트·판으로 옮긴다) */
-.mq .mq-body{padding:8px 16px 16px;border-top:1px solid var(--border)}
-.mq .mq-body>.card{margin:8px 0 0}
+/* 판(데스크톱·폰 아닌 갈래) — 목록 아래가 기본, `.mq-side`(JS, `.mq` 900 이상)면 목록 옆 360px. 줄 표는 판 칸 밑까지
+   전폭이고, 판 위 끝은 JS 가 줄 절 아래로 맞춘다(`place()`). 판은 늘 무언가를 고르므로 닫기 단추가 없다 */
+.mq .mq-panel{margin:8px 0 0;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.mq .mq-panel[hidden]{display:none}
+.mq .mq-panel:focus{outline:none}
+.mq .mq-panel .mq-x{display:none}
+.mq.mq-side .mq-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;column-gap:16px;align-items:start}
+.mq.mq-side .mq-col{min-width:0}
+.mq.mq-side .mq-sec[data-sec="lanes"]{margin-right:-376px}
+.mq.mq-side .mq-panel{margin:0;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto}
+
+/* 시트·판 안 — 머리(제목 16/600 · 닫기 · 메타 12)와 지금 카드 몸통(시안 .sh-top·.sh-title·.sh-meta·.iconbtn) */
+.mq .mq-sh-top{display:flex;gap:8px;align-items:flex-start}
+.mq .mq-sh-t{flex:1;min-width:0;margin:0;font-size:16px;line-height:24px;font-weight:600;overflow-wrap:anywhere}
+.mq .mq-sh-m{margin:4px 0 8px;font-size:12px;line-height:18px;color:var(--muted)}
+.mq .mq-x{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0;
+  margin:-8px -12px 0 0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.mq .mq-x:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mq>.mq-sh{padding:0 16px 16px}
+.mq .mq-sh .mq-body{padding:0;border:0}
 .mq .mq-prev{margin:16px 0 0;padding:8px 0 0;border-top:1px solid var(--border)}
+
+/* 시트·판 안 셸 부품 꼴 — 셸을 안 고치고 크기 14/12 · 굵기 400/600 · 여백 4의 배수로만 덮는다(시안 .btn.sm·.panel .btn) */
+.mq .mq-sh .card{padding:12px;margin:8px 0 0}
+.mq .mq-sh .card-head{gap:8px;margin:0 0 4px}
+.mq .mq-sh .card-title{font-size:14px;line-height:21px;font-weight:600}
+.mq .mq-sh .pill{font-size:12px;line-height:18px;padding:0 8px;font-weight:400}
+.mq .mq-sh .meta{font-size:12px;line-height:18px;margin:4px 0 0}
+.mq .mq-sh .meta.links{line-height:24px}
+.mq .mq-sh .btns{margin-top:8px;gap:8px}
+.mq .mq-sh .btn.sm,.mq .mq-sh .mq-status .btn.sm,.mq .mq-sh .mq-wait .btn.sm{min-height:32px;padding:0 12px;font-size:14px;
+  line-height:21px;border-radius:8px;font-weight:600;gap:4px}
+.mq .mq-sh .mq-status{padding:0 12px}
+.mq .mq-sh .mq-srow{padding:8px 0;gap:4px 12px;font-size:14px;line-height:21px}
+.mq .mq-sh .mq-sl b{font-weight:600}
+.mq .mq-sh .alert{padding:12px;font-size:14px;line-height:21px}
+.mq .mq-sh .alert b{font-size:14px;margin-bottom:4px;font-weight:600}
+.mq .mq-sh .alert .why{font-size:12px;line-height:18px;margin-top:4px}
+.mq .mq-sh .q{font-size:12px;line-height:18px}
+
+/* 확인 둘째 걸음(판단 22·25, 시안 .confirm) — 원래 단추 자리에서 열리고 원래 주 단추를 갈음한다(주 단추는 늘 하나) */
+.mq .mq-cf{margin:0}
+.mq .mq-cf.is-on{flex-basis:100%;min-width:0}
+/* 「지금 push」 둘째 걸음은 상태 행 오른쪽(.mq-sr — 안 접히는 inline-flex) 안에 산다. 열리면 .mq-sr 를 풀어(contents) 알약과
+   폼이 행(.mq-srow — 접히는 flex)에 바로 서게 한다 — 안 풀면 상자가 한 줄로 늘어 판·시트 밖으로 넘쳤다(판 2 점검기, 1262~1576px) */
+.mq .mq-srow:has(.mq-cf.is-on)>.mq-sr{display:contents}
+.mq .mq-srow:has(.mq-cf.is-on)>.mq-sr>.pill{margin-left:auto}
+.mq .mq-cf-box{flex-basis:100%;margin-top:8px;padding:12px;border:1px solid var(--warn);border-radius:8px;background:var(--warn-bg)}
+.mq .mq-cf-t{margin:0;font-size:14px;line-height:21px;color:var(--text);overflow-wrap:anywhere}
+.mq .mq-cf-need{display:flex;gap:8px;align-items:center;min-height:32px;margin:8px 0 0;font-size:14px;line-height:21px;
+  color:var(--text);cursor:pointer}
+.mq .mq-cf-need input{width:20px;height:20px;margin:0;flex:none}
+.mq .mq-cf.is-on [data-mqcf-go]{display:none}
+.mq .btns.end:has(.mq-cf.is-on){flex-wrap:wrap}
+@media (pointer:coarse){
+  .mq .mq-sh .btn.sm,.mq .mq-cf-need{min-height:44px}
+  /* 셸의 폰 글자 링크 넓히기(.meta a — 6px 3px · −4px −3px)를 4의 배수로 — 줄 높이(18)는 그대로, 누르는 자리는 위아래 4px 씩 */
+  .mq .mq-sh .meta a:not([class]){padding:4px;margin:-4px}
+}
 
 /* 접힌 줄(판단 26·27) */
 .mq .mq-fold{border-top:1px solid var(--border)}
@@ -80,12 +138,14 @@
   .mq .mq-track{display:none}
   .mq .mq-tm{line-height:18px}
 
-  /* 줄 행 = 표 한 행: 줄 · 지금 · 차례 · 머지 게이트 · 배치 게이트 · 내보내기(시안 table.lanes 칸 폭) */
-  .mq .mq-lanehead,.mq .mq-lane>.mq-det>.mq-row{display:grid;grid-template-columns:112px 208px 56px minmax(0,1fr) 160px 168px;
+  /* 줄 행 = 표 한 행: 줄 · 지금 · 차례 · 머지 게이트 · 배치 게이트 · 내보내기(시안 table.lanes 칸 폭). 내보내기는 168 고정이면
+     「push 대기 세는 중 · 배포 최신」(첫 화면, 약 200px)이 말줄임 없이 잘려 배포 판정이 안 보였다(판 2 실측) — 남는 폭을
+     머지 게이트와 반씩 나눠 1280 에서 223px. 그래도 넘치는 글(둘 다 실패한 246px)은 .tx 말줄임 + title 이다 */
+  .mq .mq-lanehead,.mq .mq-lane>.mq-row{display:grid;grid-template-columns:112px 208px 56px minmax(0,1fr) 160px minmax(168px,1fr);
     column-gap:0;align-items:center}
   .mq .mq-lanehead{height:32px;padding:0;border-top:1px solid var(--border);font-size:12px;line-height:18px;font-weight:600;color:var(--muted)}
   .mq .mq-lanehead>span{padding:0 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .mq .mq-lane>.mq-det>.mq-row{min-height:40px;padding:0}
+  .mq .mq-lane>.mq-row{min-height:40px;padding:0}
   .mq .mq-lane .mq-ic,.mq .mq-lane .mq-l2,.mq .mq-lane .mq-tm,.mq .mq-lane .mq-lw{display:none}
   .mq .mq-lane .mq-main{display:block;padding:0 12px}
   .mq .mq-cells{display:contents}
@@ -94,10 +154,12 @@
   .mq .mq-c .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .mq .mq-c.r,.mq .mq-lanehead .r{justify-content:flex-end;text-align:right}
   .mq .mq-c-now .mq-ic{display:inline-block;flex:none}
-  .mq .mq-lane.halt>.mq-det>.mq-row{background:var(--danger-bg)}
-  .mq .mq-lane.halt>.mq-det[open]>.mq-row{background:var(--sel-bg)}
+  .mq .mq-lane.halt>.mq-row{background:var(--danger-bg)}
+  .mq .mq-lane.halt.is-sel>.mq-row{background:var(--sel-bg)}
 }
 
 @media (prefers-reduced-motion:reduce){
   .mq .mq-fold>summary .msr{transition:none}
 }
+.mq .mq-cf-box .btns{flex-wrap:wrap}
+.mq .mq-cf-box .btns .btn{max-width:100%;white-space:normal;text-align:left}

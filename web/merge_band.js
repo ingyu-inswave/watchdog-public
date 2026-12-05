@@ -42,34 +42,43 @@
       });
     });
   }
-  /* 머지 큐 행 펼침(이슈 #2413 판 1) — 조각은 행 몸통 대신 빈 자리(data-mpbody="0")를 싣는다. 옛 자리의
-     details[data-mpkeep] 마다 열림과 몸통을 열쇠로 들고, 새 자리의 같은 열쇠 행에 열림을 잇고 빈 몸통을 옛 몸통으로
-     바꿔 끼운다(4초 받기가 펼친 행을 닫거나 단추를 지우지 않게). */
+  /* 머지 큐 행 몸통(이슈 #2413 판 1·2) — 조각은 행 몸통 대신 빈 자리(data-mpbody="0")를 싣는다. 옛 자리의
+     [data-mpkeep] 마다 열림(details 면)·상태 서명(data-mpsig)·몸통을 열쇠로 들고, 새 자리의 같은 열쇠 행에 열림을 잇고,
+     **두 서명이 같을 때만**(둘 다 없으면 같은 것으로 본다) 빈 몸통을 옛 몸통으로 바꿔 끼운다 — 상태가 바뀐 행(실패 →
+     수리 중 등)에 옛 단추를 30초까지 남기지 않는다(판 1 리뷰 Minor ③). 판 2 의 행 몸통은 template.mq-sheet 안이다. */
+  function bodyOf(el){
+    var b=el.querySelector('[data-mpbody]');if(b)return b;
+    var t=el.querySelector('template.mq-sheet');
+    return t&&t.content?t.content.querySelector('[data-mpbody]'):null;
+  }
   function carry(old,nu){
     var held={};
-    old.querySelectorAll('details[data-mpkeep]').forEach(function(d){
-      held[d.getAttribute('data-mpkeep')]={open:d.open,body:d.querySelector('[data-mpbody]')};
+    old.querySelectorAll('[data-mpkeep]').forEach(function(d){
+      held[d.getAttribute('data-mpkeep')]={open:d.tagName==='DETAILS'&&d.open,sig:d.getAttribute('data-mpsig')||'',body:bodyOf(d)};
     });
-    nu.querySelectorAll('details[data-mpkeep]').forEach(function(d){
+    nu.querySelectorAll('[data-mpkeep]').forEach(function(d){
       var h=held[d.getAttribute('data-mpkeep')];if(!h)return;
-      if(h.open){d._mpCarry=1;d.open=true}
-      var b=d.querySelector('[data-mpbody]');
-      if(b&&h.body&&b.getAttribute('data-mpbody')==='0'&&h.body.getAttribute('data-mpbody')!=='0')b.replaceWith(h.body);
+      if(h.open&&d.tagName==='DETAILS')d.open=true;
+      if(h.sig!==(d.getAttribute('data-mpsig')||''))return;
+      var b=bodyOf(d);
+      if(b&&h.body&&b.getAttribute('data-mpbody')==='0'&&h.body.getAttribute('data-mpbody')!=='0')b.replaceWith(h.body.cloneNode(true));
     });
   }
-  /* 자리 안 포커스 — 행 머리(summary)·행(.mq-item)이면 새 자리의 같은 자리로 옮길 선택자, 그 밖(단추·링크)이면 false
-     (그 자리는 이번에 안 바꾼다), 자리 밖이면 null */
+  /* 자리 안 포커스 — 행 머리(summary·.mq-row 단추)·행(.mq-item)이면 새 자리의 같은 자리로 옮길 선택자, 그 밖(단추·링크)이면
+     false(그 자리는 이번에 안 바꾼다), 자리 밖이면 null */
   function focusAt(old){
     var a=document.activeElement;
     if(!a||!old.contains(a))return null;
-    var d=a.matches&&a.matches('summary')&&a.parentElement&&a.parentElement.getAttribute('data-mpkeep');
-    if(d)return 'details[data-mpkeep="'+d+'"]>summary';
+    var p=a.parentElement&&a.parentElement.getAttribute('data-mpkeep');
+    if(p&&a.matches&&a.matches('.mq-row'))return '[data-mpkeep="'+p+'"]>.mq-row';
+    if(p&&a.matches&&a.matches('summary'))return 'details[data-mpkeep="'+p+'"]>summary';
     if(a.matches&&a.matches('.mq-item[id]'))return '[id="'+a.id+'"]';
     return false;
   }
+  /* 자리를 하나라도 바꿨으면 끝에 mp:swapped 를 한 번 낸다 — 머지 큐(web/mq.js)가 고른 것·숨긴 것·판을 다시 맞춘다 */
   function swap(h){
     var t=document.createElement('template');t.innerHTML=h;
-    var fresh=Array.prototype.slice.call(t.content.querySelectorAll('.mp-slot[data-mpk]'));
+    var fresh=Array.prototype.slice.call(t.content.querySelectorAll('.mp-slot[data-mpk]')),changed=0;
     slots().forEach(function(old){
       var k=old.getAttribute('data-mpk');
       /* 단추에 포커스가 있으면 그 자리는 이번에 안 바꾼다 — 다음 받기가 바꾼다 */
@@ -77,12 +86,13 @@
       if(f===false)return;
       for(var i=0;i<fresh.length;i++){
         if(fresh[i].getAttribute('data-mpk')===k){
-          var nu=fresh[i].cloneNode(true);carry(old,nu);old.replaceWith(nu);
+          var nu=fresh[i].cloneNode(true);carry(old,nu);old.replaceWith(nu);changed++;
           if(f){var n=nu.querySelector(f);if(n)n.focus({preventScroll:true})}
           return;
         }
       }
     });
+    if(changed)document.dispatchEvent(new CustomEvent('mp:swapped'));
   }
   function pull(){
     var keys=[],src='';

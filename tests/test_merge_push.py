@@ -591,3 +591,53 @@ def test_direct_push_live_route_takes_the_repo_from_the_form(
                                  {"repo": "claude", "confirm": "1"}, token="tok")
         assert code == 200 and "claude-home push 완료" in body
     assert [a[0] for _p, a, _k in claude_push["seen"] if a[0] == "push"] == ["push"]
+
+
+# ── 판 2(이슈 #2413): 「지금 push」 둘째 걸음 — 확인 화면과 같은 말 ─────────────────
+
+_PUSH_CASES = (("edge", (False, "주말")), ("edge", (True, "")), ("claude", (True, "")))
+# Step 3(bits 로 다시 짜기) 전에 지금 `_push_confirm_page` 출력을 떠 둔 기대 글 — 그 화면은 바이트 그대로다.
+_PUSH_PAGE_BYTES = (
+    '<div class="alert"><b><span class="msr" aria-hidden="true">warning</span> 근무외 push — EdgeSquare</b>주말 — 대기 커밋 3건. 무인 발사라 강행하면 **실제로 push 되고** 팀 Discord 에 근무외 알림이 간다. 근무외 push 를 막던 훅은 해제됐으니 이 경고가 마지막 자리다. 강행 체크 없이 누르면 아무것도 안 띄운다.</div><div class="card"><form action="/merge/push" method="post"><input type="hidden" name="token" value="tok"><input type="hidden" name="confirm" value="1"><input type="hidden" name="repo" value="edge"><label class="meta" style="display:block;margin:.6em 0"><input type="checkbox" name="force" value="1"> 경고를 보았다 — 그래도 지금 push 한다(강행)</label><label class="meta" style="display:block;margin:.6em 0"><input type="checkbox" name="gate" value="skip"> 게이트를 건너뛰고 머지 큐 초록 커밋을 바로 민다(통합 시험·node 임계 레인은 다음 정기 회차가 잰다)</label><div class="btns"><button type="submit" class="btn wide">강행 — 지금 push</button></div></form><p class="meta"><a href="/merge">← 그만두기</a></p></div>',
+    '<div class="alert"><b><span class="msr" aria-hidden="true">warning</span> 정말 지금 push 할까 — EdgeSquare</b>대기 커밋 3건 — 게이트 빌드(약 20분)를 돌고 push 하는 배치 세션을 지금 띄운다. 팀 Discord 알림이 1회 더 간다.</div><div class="card"><form action="/merge/push" method="post"><input type="hidden" name="token" value="tok"><input type="hidden" name="confirm" value="1"><input type="hidden" name="repo" value="edge"><label class="meta" style="display:block;margin:.6em 0"><input type="checkbox" name="gate" value="skip"> 게이트를 건너뛰고 머지 큐 초록 커밋을 바로 민다(통합 시험·node 임계 레인은 다음 정기 회차가 잰다)</label><div class="btns"><button type="submit" class="btn wide">지금 push</button></div></form><p class="meta"><a href="/merge">← 그만두기</a></p></div>',
+    '<div class="alert"><b><span class="msr" aria-hidden="true">warning</span> 정말 지금 push 할까 — claude-home</b>대기 커밋 3건 — 콘솔이 직접 민다: `git push origin main`. 실패하면 거기서 멈추고 사유를 그대로 낸다 — pull·merge·force 를 콘솔이 대신 치지 않는다.</div><div class="card"><form action="/merge/push" method="post"><input type="hidden" name="token" value="tok"><input type="hidden" name="confirm" value="1"><input type="hidden" name="repo" value="claude"><div class="btns"><button type="submit" class="btn wide">지금 push — claude-home</button></div></form><p class="meta"><a href="/merge">← 그만두기</a></p></div>',
+)
+
+
+def test_push_confirm_page_bytes_unchanged(monkeypatch):
+    import ui
+    monkeypatch.setattr(ui, "page", lambda title, body, **k: body)
+    got = tuple(merge_queue._push_confirm_page("tok", repo, 3, w) for repo, w in _PUSH_CASES)
+    assert got == _PUSH_PAGE_BYTES
+
+
+def test_push_step_carries_the_confirm_page_content(monkeypatch):
+    import ui
+    monkeypatch.setattr(ui, "page", lambda title, body, **k: body)
+    for (repo, w), page in zip(_PUSH_CASES, _PUSH_PAGE_BYTES):
+        step = merge_queue._push_step("tok", repo, 3, w)
+        assert 'name="confirm" value="1"' in step and f'name="repo" value="{repo}"' in step
+        assert "data-mqcf" in step and 'action="/merge/push"' in step
+        title = re.search(r"</span> (.*?)</b>", page).group(1)
+        msg = re.search(r"</b>(.*?)</div>", page).group(1)
+        ok = re.search(r'class="btn wide">(.*?)</button>', page).group(1)
+        raw = re.search(r'class="mq-cf-t">(.*?)</p>', step).group(1)
+        cf = _html.unescape(re.sub(r"</?(?:b|code)>", "", raw))
+        plain = re.sub(r"\*\*|`", "", _html.unescape(msg))     # 둘째 걸음은 표지를 굵게·코드로 그린다
+        assert _html.unescape(title) in cf and plain in cf, (repo, w)
+        assert "**" not in raw and "`" not in raw, raw
+        assert re.search(r'<button type="submit"[^>]*>.*?</span> (.*?)</button>', step).group(1) == ok
+        out_of_window = repo == "edge" and not w[0]
+        assert ('name="force" value="1" data-mqcf-need' in step) == out_of_window
+        assert ('type="submit" class="btn sm" disabled' in step) == out_of_window
+        assert ('name="gate" value="skip"' in step) == (repo == "edge")
+        assert "style=" not in step
+
+
+def test_push_step_renders_bold_and_code_marks():
+    """둘째 걸음 글의 `**…**`·`` `…` `` 는 글자가 아니라 굵게·코드다(판 2 점검기) — 표지 안 글도 이스케이프를 지난다."""
+    out = merge_queue._push_step("tok", "edge", 2, (False, "주말"))
+    assert "<b>실제로 push 되고</b>" in out
+    direct = merge_queue._push_step("tok", "claude", 2, (True, ""))
+    assert "<code>git push origin main</code>" in direct
+    assert merge_queue._cf_marks("**<a>** `x&y`") == "<b>&lt;a&gt;</b> <code>x&amp;y</code>"

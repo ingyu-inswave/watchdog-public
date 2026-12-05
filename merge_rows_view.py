@@ -1,15 +1,17 @@
-"""머지 큐 행·줄·절 그리기(이슈 #2413 판 1) — `merge_rows` 의 item·lane 사전을 HTML 로.
+"""머지 큐 행·줄·절 그리기(이슈 #2413 판 1·2) — `merge_rows` 의 item·lane 사전을 HTML 로.
 
-값을 모으거나 고르지 않는다 — 낱말·꼬리·시각은 `merge_rows` 가 골랐고, 펼침 몸통 HTML 은 부르는 쪽(`merge_queue`)이
+값을 모으거나 고르지 않는다 — 낱말·꼬리·시각은 `merge_rows` 가 골랐고, 몸통 HTML 은 부르는 쪽(`merge_queue`)이
 준다. 이 모듈은 `merge_queue` 를 import 하지 않는다(계획 Global Constraints — 순환과 층 섞임을 피한다).
 
-꼴(시안 `specs/2026-12-05-merge-queue-mockups/work/core.js` `rowBtn`·`laneBtn`·`deskRow`·`deskHtml`):
+꼴(시안 `specs/2026-12-05-merge-queue-mockups/work/core.js` `rowBtn`·`laneBtn`·`deskRow`·`deskHtml`·`head`):
 
-- 행 하나 = `<div class="mq-item" id="mq<id>" tabindex="-1">` 안의 `<details class="mq-det" data-mpkeep="mq<id>">`.
-  `<summary class="mq-row">` 가 시안의 행(아이콘 · 제목 · 꼬리 · 오른쪽 시각)이고 **안에 링크·단추·폼이 없다**(판단 3·4).
-  펼치면 `.mq-body` 에 지금 카드 몸통이 그대로 선다 — 시트·판(판 2)이 오기 전까지의 임시 펼침(계획 「결정」).
+- 행 하나 = `<div class="mq-item" id="mq<id>" tabindex="-1" data-mpkeep="mq<id>" data-mpsig="…">` 안의
+  `<button type="button" class="mq-row">`(시안의 행 — 아이콘 · 제목 · 꼬리 · 오른쪽 시각, **안에 링크·단추·폼·div 가
+  없다**, 판단 3·4)와 `<template class="mq-sheet">`(시트·판 머리 + 지금 카드 몸통). 누르면 `web/mq.js` 가 template 을
+  복제해 데스크톱 오른쪽 판이나 폰 셸 상세 시트에 싣는다(판 2 — 판 1 의 행 아래 임시 펼침을 갈음).
 - 몸통이 없으면(조각 — 4초·30초 받기) 빈 자리 `data-mpbody="0"` 를 싣는다. `web/merge_band.js` 가 같은 `data-mpkeep` 의
-  옛 몸통을 옮겨 심고, 처음 나타난 행이면 이 안내가 그대로 선다.
+  옛 몸통을 **상태 서명(`data-mpsig`)이 같을 때만** 옮겨 심고(판 1 리뷰 Minor ③ — 상태가 바뀐 행에 옛 단추를 남기지
+  않는다), 처음 나타났거나 서명이 바뀐 행이면 이 안내가 그대로 선다.
 - 줄 행도 같은 꼴(`id="lane-<키>"`)이다. 한 DOM 이 두 배치를 쓴다 — 컨테이너 860 이상은 칸 다섯(`.mq-cells`)이 표처럼
   서고 꼬리·「차례 N」이 숨는다. 그 아래는 칸이 숨고 꼬리(세 줄까지)가 선다(`web/mq.css`).
 - j/k 는 목록 행만(판단 41) — 절마다 `<div class="mq-list" data-rows>`, 줄 절에는 `data-rows` 가 없다.
@@ -20,10 +22,12 @@ import ui
 
 # 상태 여섯(판단 6) + 머지 뒤 작업(줄, 판단 34 — 차례 기다림과 같은 아이콘) + 전부 보기의 취소 행.
 ICON = {"run": "progress_activity", "queue": "schedule", "post": "schedule", "wait": "priority_high",
-        "halt": "pause_circle", "fail": "warning", "ok": "check_circle", "off": "delete_outline"}
+        "halt": "pause_circle", "fail": "warning", "ok": "check_circle", "off": "delete_outline",
+        "unc": "warning"}
 # 딕트 룩업이라 소스 스캔이 못 본다 — `icon_scan._constant_icons` 가 이 표를 읽는다.
 # 색 클래스 — 머지 뒤 작업은 차례 기다림과 같은 흐림이다. 그 밖은 kind 이름 그대로(`k-<kind>`).
-KCLASS = {"post": "queue"}
+# 확인 불가(판 2)는 실패와 같은 색 — 손댈 것이다.
+KCLASS = {"post": "queue", "unc": "fail"}
 CELL_HEAD = ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기")
 
 
@@ -42,24 +46,39 @@ def _body(key, body):
             f'실린다 — <a href="{ui.base()}/merge#{ui.esc(key)}">지금 새로 고침</a></p></div>')
 
 
+def sheet_head(title, meta):
+    """시트·판 머리(시안 `head`) — 제목 16/600 · 닫기 단추 · 메타 12. `data-close` 는 셸 시트가 누름을 닫기로 받는
+    표지다(`web/sheet.js`). 데스크톱 판에서는 닫기 단추를 CSS 가 숨긴다(판은 늘 무언가를 고른다, 판단 21)."""
+    return (f'<div class="mq-sh-top"><h3 class="mq-sh-t" title="{ui.esc(title)}">{ui.esc(title)}</h3>'
+            f'<button type="button" class="mq-x" data-close="1" aria-label="닫기" title="닫기">{ui.icon("close")}</button>'
+            f'</div><p class="mq-sh-m">{ui.esc(meta)}</p>')
+
+
+def _sig(x):
+    return f' data-mpsig="{ui.esc(x.get("sig", ""))}"' if x.get("sig") is not None else ""
+
+
 def item_html(item, body=None):
-    """목록 행 하나. `body` 가 str 이면 펼침 몸통, None 이면 빈 자리(조각). summary 안에는 링크·단추·폼이 없다."""
+    """목록 행 하나. `body` 가 str 이면 몸통, None 이면 빈 자리(조각). 행 머리 단추 안에는 링크·단추·폼이 없고
+    몸통은 `template.mq-sheet` 안이라 렌더되지 않는다 — 판·시트가 복제해 싣는다."""
     rid = int(item["id"])
     key = f"mq{rid}"
     title = item.get("title") or ""
+    word, tail, rl = item.get("word", ""), item.get("tail", ""), item.get("repo_label", "")
     track = ""
     if item.get("kind") == "run" and item.get("band"):
-        track = merge_band._track(item["band"], f"{item.get('word', '')} 단계", "mp-track mq-track")
-    l2 = f'큐 {rid} · {item.get("repo_label", "")} · {item.get("tail", "")}'
-    return (f'<div class="mq-item" id="{key}" tabindex="-1" data-kind="{ui.esc(item.get("kind", ""))}">'
-            f'<details class="mq-det" data-mpkeep="{key}">'
-            f'<summary class="mq-row{" two" if item.get("two") else ""}" '
-            f'aria-label="{ui.esc(item.get("word", ""))} {ui.esc(title)}">'
+        track = merge_band._track(item["band"], f"{word} 단계", "mp-track mq-track", tag="span")
+    l2 = f'큐 {rid} · {rl} · {tail}'
+    return (f'<div class="mq-item" id="{key}" tabindex="-1" data-kind="{ui.esc(item.get("kind", ""))}" '
+            f'data-mpkeep="{key}"{_sig(item)}>'
+            f'<button type="button" class="mq-row{" two" if item.get("two") else ""}" '
+            f'aria-label="{ui.esc(word)} {ui.esc(title)}">'
             + _ic(item.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1" title="{ui.esc(title)}">{ui.esc(title)}</span>'
               f'<span class="mq-l2" title="{ui.esc(l2)}">{ui.esc(l2)}</span>{track}</span>'
-              f'<span class="mq-tm num">{ui.esc(item.get("time", ""))}</span></summary>'
-            + _body(key, body) + '</details></div>')
+              f'<span class="mq-tm num">{ui.esc(item.get("time", ""))}</span></button>'
+            + '<template class="mq-sheet">' + sheet_head(title, " · ".join(p for p in (f"큐 {rid}", rl, word, tail) if p))
+            + _body(key, body) + '</template></div>')
 
 
 def _cell_now(cell):
@@ -69,7 +88,8 @@ def _cell_now(cell):
 
 
 def lane_html(lane, body=None):
-    """줄 행 하나 — 같은 접이 꼴, `id="lane-<키>"`. 칸 다섯은 860 이상에서, 꼬리·「차례 N」은 그 아래에서 선다."""
+    """줄 행 하나 — 같은 단추 + template 꼴, `id="lane-<키>"`. 칸 다섯은 860 이상에서, 꼬리·「차례 N」은 그 아래에서
+    선다."""
     key = f'lane-{lane["key"]}'
     cells = lane.get("cells") or {}
     halt = " halt" if lane.get("kind") == "halt" else ""
@@ -77,21 +97,21 @@ def lane_html(lane, body=None):
     label, word = lane.get("label", ""), lane.get("word", "")
     q = int(lane.get("q") or 0)
     return (f'<div class="mq-item mq-lane{halt}" id="{ui.esc(key)}" tabindex="-1" '
-            f'data-kind="{ui.esc(lane.get("kind", ""))}">'
-            f'<details class="mq-det" data-mpkeep="{ui.esc(key)}">'
-            f'<summary class="mq-row" aria-label="{ui.esc(label)} 줄 {ui.esc(word)}">'
+            f'data-kind="{ui.esc(lane.get("kind", ""))}" data-mpkeep="{ui.esc(key)}"{_sig(lane)}>'
+            f'<button type="button" class="mq-row" aria-label="{ui.esc(label)} 줄 {ui.esc(word)}">'
             + _ic(lane.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1"><span class="w">{ui.esc(label)}</span>'
               f'<span class="mq-lw"> · <span class="w">{ui.esc(word)}</span></span></span>'
               f'<span class="mq-l2" title="{ui.esc(tail)}">{ui.esc(tail)}</span></span>'
             + '<span class="mq-cells">' + _cell_now(cells.get("now"))
             + f'<span class="mq-c r num">{q}</span>'
-            + f'<span class="mq-c num" title="{ui.esc(cells.get("gate", "—"))}">{ui.esc(cells.get("gate", "—"))}</span>'
-            + f'<span class="mq-c" title="{ui.esc(cells.get("batch", "—"))}">{ui.esc(cells.get("batch", "—"))}</span>'
-            + f'<span class="mq-c num" title="{ui.esc(cells.get("out", "—"))}">{ui.esc(cells.get("out", "—"))}</span>'
+            + ''.join(f'<span class="mq-c{cls}" title="{ui.esc(cells.get(k, "—"))}">'
+                      f'<span class="tx">{ui.esc(cells.get(k, "—"))}</span></span>'
+                      for k, cls in (("gate", " num"), ("batch", ""), ("out", " num")))
             + '</span>'
-            + f'<span class="mq-tm num">차례 {q}</span></summary>'
-            + _body(key, body) + '</details></div>')
+            + f'<span class="mq-tm num">차례 {q}</span></button>'
+            + '<template class="mq-sheet">' + sheet_head(f"{label} 줄 · {word}", tail)
+            + _body(key, body) + '</template></div>')
 
 
 def lanes_section(lanes, bodies=None):

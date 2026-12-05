@@ -345,3 +345,89 @@ def test_lane_out_part(monkeypatch):
     marks["watchdog"].update(mark=None, state={}, pre=0)
     assert _lane(_facts(rows=rows, marks=marks, pending=pending), "watchdog")["cells"]["out"].endswith(
         "배포 기록 없음")
+
+
+# ── 판 2: 오늘 끝남 더 보기 수 · 상태 서명 ─────────────────────────────────────
+
+def test_done_more_counts_only_todays_merges():
+    """해소 안 된 실패는 자르지 않고, 남는 자리에 오늘 머지 — `more` 는 못 실은 오늘 머지 수(판 1 리뷰 Minor ②)."""
+    many = [_mr(100 + i, "merged", branch=f"m{i}", updated=f"2026-12-04T1{i % 10}:0{i % 6}:00") for i in range(17)]
+    fails = [_mr(1, "failed", branch="f1", updated="2026-12-03T09:00:00"),
+             _mr(2, "failed", branch="f2", updated="2026-12-03T08:00:00")]   # 오래된 실패도 잘리지 않는다
+    repairs = {1: {"key": "repairing", "mins": 3}, 2: {"key": "reregistered", "later": 99}}
+    out = merge_rows.done_items(_facts(rows=many + fails, repairs=repairs), {})
+    ids = [x["id"] for x in out["items"]]
+    assert len(ids) == 15 and 1 in ids and 2 in ids
+    assert out["more"] == 4
+    ups = [x["row"]["updated"] for x in out["items"]]
+    assert ups == sorted(ups, reverse=True)
+
+
+def _sig(f, r):
+    import merge_queue
+    return merge_rows.row_sig(f, r, merge_queue.lane_positions(f["rows"]))
+
+
+def test_row_sig_tracks_what_the_body_draws():
+    import merge_queue
+    a = _mr(40, "approved", detail="자동 처리 대기")
+    f = _facts(rows=[a])
+    assert _sig(f, a) == _sig(_facts(rows=[a]), a)
+    base = _sig(f, a).split("|")
+    assert "k" not in base and "b" not in base and "held" not in base and "h" not in base
+    assert "k" in _sig(_facts(rows=[a], alive={"edge": False}), a).split("|")
+    front = _mr(30, "approved", detail="자동 처리 대기")
+    assert "b" in _sig(_facts(rows=[a, front]), a).split("|")
+    held = dict(a, detail="보류(1/3): 충돌 예측")
+    assert "held" in _sig(_facts(rows=[held]), held).split("|")
+    assert "h" in _sig(_facts(rows=[a], halts={"edge": "x"}), a).split("|")
+    fl = _mr(5, "failed")
+    assert _sig(_facts(rows=[fl], repairs={5: {"key": "failed"}}), fl) != _sig(
+        _facts(rows=[fl], repairs={5: {"key": "repairing", "mins": 1}}), fl)
+    w = _mr(6, "waiting")
+    assert _sig(_facts(rows=[w]), w) != _sig(_facts(rows=[w], halts={"edge": "x"}), w)
+    assert merge_rows.row_sig(f, a) == merge_rows.row_sig(f, a, None)
+    f = _facts(rows=[a, front, fl, w], repairs={5: {"key": "failed"}})
+    pos = merge_queue.lane_positions(f["rows"])
+    li = merge_rows.live_items(f)
+    for it in li["needs"] + li["live"]:
+        assert it["sig"] == merge_rows.row_sig(f, it["row"], pos), it["id"]
+    for it in merge_rows.done_items(f, {})["items"]:
+        assert it["sig"] == merge_rows.row_sig(f, it["row"])
+
+
+def test_lane_sig_tracks_the_lane_body():
+    def sig(**over):
+        return _lane(_facts(**over), "edge")["sig"]
+    seen = [sig(halts={"edge": _REASON}, halt_meta={"edge": _META})]
+    seen.append(sig(halts={"edge": _REASON}, halt_meta={"edge": _META},
+                    rows=[_mr(2103, "approved", issue=2351, detail="자동 처리 대기")]))
+    seen.append(sig(pending={"edge": (0, "")}))
+    seen.append(sig(pending={"edge": (3, "")}))
+    seen.append(sig(pending={"edge": (None, "")}))
+    seen.append(sig(rows=[_mr(40, "approved", detail="자동 처리 대기")], alive={"edge": False}))
+    assert len(set(seen)) == len(seen), seen
+    assert sig() == sig()
+
+
+# ── 판 2: 확인 불가 ───────────────────────────────────────────────────────────
+
+def test_uncertain_item_and_lane():
+    unc = {5: "2026-12-04T14:40:00"}
+    rows = [_mr(5, "running")]
+    f = _facts(rows=rows, uncertain=unc)
+    out = merge_rows.live_items(f)
+    assert 5 not in [x["id"] for x in out["live"]]
+    it = _by_id(out["needs"], 5)
+    assert (it["kind"], it["word"], it["time"]) == ("unc", "확인 불가", "14:40")
+    assert it["tail"] == "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
+    assert it["sig"].endswith("|u")
+    lane = _lane(f, "edge")
+    assert (lane["kind"], lane["word"]) == ("unc", "확인 불가")
+    assert lane["tail"][0] == "#7(큐 5) 확인 불가 — 눌러서 풀기"
+    assert lane["cells"]["now"] == ("unc", "확인 불가 — 큐 5")
+    assert lane["cells"]["gate"] == _lane(_facts(), "edge")["cells"]["gate"]
+    assert _lane(_facts(rows=rows, uncertain=unc, halts={"edge": "x"}), "edge")["kind"] == "halt"
+    failed = _facts(rows=[_mr(5, "failed")], uncertain=unc, repairs={5: {"key": "failed"}})
+    assert _by_id(merge_rows.live_items(failed)["needs"], 5)["kind"] == "fail"
+    assert _lane(failed, "edge")["kind"] != "unc"

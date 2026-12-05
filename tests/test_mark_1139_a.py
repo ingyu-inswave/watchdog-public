@@ -137,11 +137,11 @@ def test_top_cards_fold_into_one_status_card_with_small_buttons(monkeypatch):
     assert fold.count('<div class="mq-srow"') == 1 and ">승인 대기로</button>" in fold and "btn ghost sm" in fold
     for key in merge_queue.push_repos():
         lane = mq_item(html, f"lane-{key}")
-        assert f'<div class="mq-srow" data-repo="{key}">' in lane and lane.count(" 지금 push</button>") == 1
+        assert f'<div class="mq-srow" data-repo="{key}">' in lane and lane.count("upload</span> 지금 push</button>") == 1   # 둘째 걸음의 첫 단추(판 2)
         assert "btn wide" not in lane and "콘솔이 직접 민다 —" not in re.sub(r'(data-tip|title)="[^"]*"', "", lane)
     for key in merge_queue._deploy_repos():
         assert f'data-repo="{key}" data-role="deploy"' in mq_item(html, f"lane-{key}")
-    assert html.count(" 지금 push</button>") == len(merge_queue.push_repos())
+    assert html.count("upload</span> 지금 push</button>") == len(merge_queue.push_repos())
 
 
 # ── 마크 4: 링크 한 줄 ──────────────────────────────────────────────────────

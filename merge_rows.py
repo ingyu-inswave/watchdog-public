@@ -8,7 +8,7 @@
 `facts` 꼴(만드는 곳은 `merge_queue.queue_facts`) — 열쇠마다 값: now 시각 · rows 요청 dict 목록(merge_reqs, id 내림) ·
 halts 저장소→사유 · halt_meta 저장소→dict 또는 None · repairs 요청 id→수리 상태 또는 None · bands 요청 id→띠 · normals
 저장소→보통 · briefs 요청 id→(stage, kind) 사전 · titles 이슈 id→제목 · alive 저장소→True·False·None · owned 저장소
-모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool.
+모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2).
 (사전 글자 꼴로 적지 않는다 — `tests/test_css_hygiene.py` 가 docstring 의 중괄호를 CSS 규칙으로 읽는다.)
 
 꼬리(`tail`)에는 앞머리 「큐 N · 저장소 · 」가 없다 — 그리는 쪽이 붙인다(판단 5, 한 곳).
@@ -22,8 +22,11 @@ import merge_queue
 import merge_worker
 import tracker
 
-WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소"}
-LANE_WORD = {"halt": "정지", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림", "ok": "쉼"}
+WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
+        "unc": "확인 불가"}
+LANE_WORD = {"halt": "정지", "unc": "확인 불가", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
+             "ok": "쉼"}
+UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
 # 손댈 것에 서는 실패(판단 38) — 수리 중·재등록됨은 다른 손이 맡았고, 해소됨은 끝났다.
 NEEDS_FAIL_KEYS = ("failed", "repair_idle", "repair_held")
 # 오늘 끝남에 서는 해소 안 된 실패 — 손은 이미 갔지만 아직 머지는 아니다(날짜 무관).
@@ -67,13 +70,37 @@ def _title(facts, r, suffix=""):
     return (f"#{int(r['issue_id'])} {t}".rstrip()) + suffix
 
 
-def _item(facts, r, kind, tail, time, *, band=None, folded=()):
+def _item(facts, r, kind, tail, time, *, band=None, folded=(), sig=None):
     folded = list(folded)
     repo = _repo(r)
     return {"id": int(r["id"]), "kind": kind, "word": WORD[kind], "issue": int(r["issue_id"]),
             "title": _title(facts, r, " (수리)" if _is_repair(facts, r) else ""),
             "repo": repo, "repo_label": merge_queue._repo_label(repo), "tail": tail, "time": time,
-            "band": band, "two": kind not in ("ok", "off") or bool(folded), "folded": folded, "row": r}
+            "band": band, "two": kind not in ("ok", "off") or bool(folded), "folded": folded, "row": r,
+            "sig": row_sig(facts, r) if sig is None else sig}
+
+
+def row_sig(facts, r, pos=None):
+    """행 상태 서명 — 화면이 그린 몸통(단추·알림)이 기대는 값만 잇는다(이슈 #2413 판 2). 4초 조각은 서명이 같을 때만
+    옛 몸통을 옮겨 심는다(판 1 리뷰 Minor ③). `pos` 는 `merge_queue.lane_positions` 값 — None 이면 차례 토막이 없다."""
+    rid = int(r["id"])
+    repo = _repo(r)
+    halts = facts.get("halts") or {}
+    state = r["state"]
+    parts = [state, ((facts.get("repairs") or {}).get(rid) or {}).get("key", "")]
+    if halts.get(repo):
+        parts.append("h")
+    if state == "approved" and merge_queue.is_held(r):
+        parts.append("held")
+    if pos is not None and pos.get(rid, 1) > 1:
+        parts.append("b")
+    if state == "approved" and merge_queue.wait_reason(
+            r, facts["rows"], halts.get(repo, ""), merge_queue._alive_for(facts.get("alive") or {}, repo),
+            facts["now"], halts)[1]:
+        parts.append("k")
+    if rid in (facts.get("uncertain") or {}):
+        parts.append("u")
+    return "|".join(parts)
 
 
 def _lane_order(key):
@@ -105,8 +132,20 @@ def _is_repair(facts, r):
     return rep is not None and int(rep["id"]) == int(r["id"])
 
 
+def _is_unc(facts, r):
+    """확인 불가 행 — 워커가 머지 도중 멈춰 결과를 못 잰 `running` 행(판 2, 판단 38). 모음에 있어도 running 이 아니면
+    아니다(이미 풀렸다 — 조각은 화면이 남긴 모음을 다시 쓰므로 30초 늦을 수 있다)."""
+    return r["state"] == "running" and int(r["id"]) in (facts.get("uncertain") or {})
+
+
 def _running_in(facts, repo):
-    return sorted((r for r in facts["rows"] if r["state"] == "running" and _repo(r) == repo), key=lambda r: r["id"])
+    """그 줄의 도는 행(id 오름) — 확인 불가 행은 뺀다(도는 게 아니라 멈췄다)."""
+    return sorted((r for r in facts["rows"] if r["state"] == "running" and _repo(r) == repo
+                   and not _is_unc(facts, r)), key=lambda r: r["id"])
+
+
+def _unc_in(facts, repo):
+    return sorted((r for r in facts["rows"] if _repo(r) == repo and _is_unc(facts, r)), key=lambda r: r["id"])
 
 
 def _post_why(facts, repo):
@@ -148,14 +187,15 @@ def run_time(b):
     return f"{b['expect_end_hm']}쯤 머지" if b.get("expect_end_hm") else UNKNOWN
 
 
-def _run_item(facts, r):
+def _run_item(facts, r, pos=None):
     b = (facts.get("bands") or {}).get(r["id"])
+    sig = row_sig(facts, r, pos)
     if b is None:
-        return _item(facts, r, "run", "진행 자료 없음", UNKNOWN)
-    return _item(facts, r, "run", run_tail(b), run_time(b), band=b)
+        return _item(facts, r, "run", "진행 자료 없음", UNKNOWN, sig=sig)
+    return _item(facts, r, "run", run_tail(b), run_time(b), band=b, sig=sig)
 
 
-def _queue_item(facts, r, pos):
+def _queue_item(facts, r, pos, sigpos=None):
     repo = _repo(r)
     b = (facts.get("bands") or {}).get(r["id"]) or {}
     unknown = bool(b.get("start_unknown")) or not b.get("expect_start_hm")
@@ -182,7 +222,7 @@ def _queue_item(facts, r, pos):
                 parts.append(text.split(" · ", 1)[-1])
     parts.append("시작 시각 모름" if unknown else f"{b['expect_start_hm']} 시작")
     time = UNKNOWN if unknown or not b.get("expect_end_hm") else f"{b['expect_end_hm']}쯤 머지"
-    return _item(facts, r, "queue", " · ".join(parts), time)
+    return _item(facts, r, "queue", " · ".join(parts), time, sig=row_sig(facts, r, sigpos))
 
 
 def _repair_tail(rep):
@@ -202,33 +242,46 @@ def _fail_why(facts, r):
     return (f"{brief['stage']} 단계 · " if brief.get("stage") else "") + why
 
 
-def _fail_item(facts, r):
+def _fail_item(facts, r, pos=None):
     rep = (facts.get("repairs") or {}).get(int(r["id"]))
     tail = " · ".join(x for x in (_fail_why(facts, r), _repair_tail(rep)) if x)
-    return _item(facts, r, "fail", tail, _when(r["updated"], facts["now"]))
+    return _item(facts, r, "fail", tail, _when(r["updated"], facts["now"]), sig=row_sig(facts, r, pos))
 
 
-def _wait_item(facts, r):
-    return _item(facts, r, "wait", "승인해야 차례에 든다", _when(r["created"], facts["now"]))
+def _unc_item(facts, r, pos=None):
+    return _item(facts, r, "unc", UNC_TAIL, _when(facts["uncertain"][int(r["id"])], facts["now"]),
+                 sig=row_sig(facts, r, pos))
+
+
+def _wait_item(facts, r, pos=None):
+    return _item(facts, r, "wait", "승인해야 차례에 든다", _when(r["created"], facts["now"]),
+                 sig=row_sig(facts, r, pos))
 
 
 # ── 손댈 것 · 도는 중 · 차례 ──────────────────────────────────────────────────
 
 def live_items(facts):
-    """→ `{"needs": [item], "live": [item]}`. 손댈 것 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`), 바뀐 때
-    내림. 도는 중·차례 = 도는 행(id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
+    """→ `{"needs": [item], "live": [item]}`. 손댈 것 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`) + 확인 불가
+    (판 2 — 그 시각으로 줄 선다), 바뀐 때 내림. 도는 중·차례 = 도는 행(id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
     rows = facts["rows"]
     repairs = facts.get("repairs") or {}
-    needs = [r for r in rows if r["state"] == "waiting"
+    unc = facts.get("uncertain") or {}
+    needs = [r for r in rows if r["state"] == "waiting" or _is_unc(facts, r)
              or (r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") in NEEDS_FAIL_KEYS)]
-    needs.sort(key=lambda r: (str(r.get("updated") or ""), r["id"]), reverse=True)
+    needs.sort(key=lambda r: (str(unc[int(r["id"])] if _is_unc(facts, r) else (r.get("updated") or "")), r["id"]),
+               reverse=True)
     pos = merge_queue.lane_positions(rows)
-    running = sorted((r for r in rows if r["state"] == "running"), key=lambda r: r["id"])
+    running = sorted((r for r in rows if r["state"] == "running" and not _is_unc(facts, r)), key=lambda r: r["id"])
+
+    def need(r):
+        if r["state"] == "waiting":
+            return _wait_item(facts, r, pos)
+        return _unc_item(facts, r, pos) if _is_unc(facts, r) else _fail_item(facts, r, pos)
     queued = sorted((r for r in rows if r["state"] == "approved"),
                     key=lambda r: (_lane_order(_repo(r)), _repo(r), tracker.merge_lane_key(r)))
-    return {"needs": [_wait_item(facts, r) if r["state"] == "waiting" else _fail_item(facts, r) for r in needs],
-            "live": [_run_item(facts, r) for r in running]
-            + [_queue_item(facts, r, pos.get(int(r["id"]), 1)) for r in queued]}
+    return {"needs": [need(r) for r in needs],
+            "live": [_run_item(facts, r, pos) for r in running]
+            + [_queue_item(facts, r, pos.get(int(r["id"]), 1), pos) for r in queued]}
 
 
 def live_head(live):
@@ -309,8 +362,8 @@ def _done_head(facts, resolved):
 def done_items(facts, progress, *, show_all=False):
     """오늘 끝남 → `{"items": [item], "more": int, "head": str}`(판단 17). `progress` 는 `{rid: merge_progress 행}`.
 
-    기본: 오늘 머지 + 해소 안 된 실패 가운데 수리 중·재등록됨(날짜 무관), 바뀐 때 내림, `CLOSED_SHOWN` 건에서 자르고 남은
-    수가 `more`. 해소된 실패는 해소한 머지가 오늘 행이면 그 행 `folded` 에, 아니면 안 보인다. `show_all`: 머지·취소·
+    기본: 오늘 머지 + 해소 안 된 실패 가운데 수리 중·재등록됨(날짜 무관), 바뀐 때 내림. 실패는 자르지 않고 남는 자리
+    (`CLOSED_SHOWN` − 실패 수)에 오늘 머지를 채운다 — `more` 는 못 실은 오늘 머지 수(「오늘 N건 더」). 해소된 실패는 해소한 머지가 오늘 행이면 그 행 `folded` 에, 아니면 안 보인다. `show_all`: 머지·취소·
     해소된 실패·수리 중/재등록됨 실패 모두 제 행, 자르지 않고 묶지 않는다."""
     now = facts["now"]
     today = now.strftime("%Y-%m-%d")
@@ -333,11 +386,16 @@ def done_items(facts, progress, *, show_all=False):
         for fid, mid in sorted(resolved.items()):
             if mid in shown:
                 folded.setdefault(mid, []).append(fid)
-    pick.sort(key=lambda r: (str(r.get("updated") or ""), r["id"]), reverse=True)
+    def newest(r):
+        return (str(r.get("updated") or ""), r["id"])
     more = 0
-    if not show_all and len(pick) > merge_queue.CLOSED_SHOWN:
-        more = len(pick) - merge_queue.CLOSED_SHOWN
-        pick = pick[:merge_queue.CLOSED_SHOWN]
+    if not show_all:
+        fails = [r for r in pick if r["state"] == "failed"]
+        merged = sorted((r for r in pick if r["state"] != "failed"), key=newest, reverse=True)
+        room = max(0, merge_queue.CLOSED_SHOWN - len(fails))
+        more = max(0, len(merged) - room)
+        pick = fails + merged[:room]
+    pick.sort(key=newest, reverse=True)
     items = []
     for r in pick:
         rid = int(r["id"])
@@ -442,8 +500,8 @@ def _out_part(facts, key):
 
 
 def lane_rows(facts):
-    """줄 행 자료 — 저장소마다 하나, 레지스트리 차례. 상태 우선은 판단 34(정지 > 도는 중 > 머지 뒤 작업 > 차례 기다림 >
-    쉼), 꼬리는 판단 33 차례로 [상태 토막] + [내보내기 토막]. 배치 게이트 칸은 판 3 이 채운다(판 1 내내 「—」).
+    """줄 행 자료 — 저장소마다 하나, 레지스트리 차례. 상태 우선은 판단 34(정지 > 확인 불가(판 2) > 도는 중 > 머지 뒤
+    작업 > 차례 기다림 > 쉼), 꼬리는 판단 33 차례로 [상태 토막] + [내보내기 토막]. 배치 게이트 칸은 판 3 이 채운다(판 1 내내 「—」).
     `kick` 은 옛 요약 카드의 「지금 처리」가 가리키던 큐 번호(차례 기다림 줄에서 워커가 없을 때만), 없으면 None."""
     out = []
     for key in config.MERGE_REPOS:
@@ -454,6 +512,7 @@ def lane_rows(facts):
         b = (facts.get("bands") or {}).get(run["id"]) if run else None
         normal = (facts.get("normals") or {}).get(key)
         kick = None
+        unc = _unc_in(facts, key)
         gate = _normal_text(normal)
         if run is not None:
             rep = repair_row(facts, key)
@@ -463,6 +522,12 @@ def lane_rows(facts):
             kind = "halt"
             state, now_txt = _halt_lane(facts, key, repair_row(facts, key))
             now_cell = ("halt", now_txt)
+        elif unc:
+            kind = "unc"
+            u = unc[0]
+            state = f"#{int(u['issue_id'])}(큐 {int(u['id'])}) 확인 불가 — 눌러서 풀기"
+            now_cell = ("unc", f"확인 불가 — 큐 {int(u['id'])}")
+            gate = _normal_text(normal)
         elif run is not None:
             kind = "run"
             issue = int(run["issue_id"])
@@ -492,5 +557,26 @@ def lane_rows(facts):
         out_tail, out_cell = _out_part(facts, key)
         out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": LANE_WORD[kind],
                     "q": len(queued), "tail": [state] + ([out_tail] if out_tail else []),
-                    "cells": {"now": now_cell, "gate": gate, "batch": "—", "out": out_cell}, "kick": kick})
+                    "cells": {"now": now_cell, "gate": gate, "batch": "—", "out": out_cell}, "kick": kick,
+                    "sig": _lane_sig(facts, key, kind, kick, int(unc[0]["id"]) if unc else None)})
     return out
+
+
+def _lane_sig(facts, key, kind, kick, unc):
+    """줄 상태 서명 — 줄 몸통(정지 카드·수리 글·push 카드·깨우기·확인 불가 풀기)이 기대는 값만 잇는다(판 2)."""
+    parts = [kind]
+    if (facts.get("halts") or {}).get(key):
+        parts.append("h")
+    rep = repair_row(facts, key)
+    if rep is not None:
+        parts.append(f"r{int(rep['id'])}")
+    if merge_queue.push_spec(key):
+        n = ((facts.get("pending") or {}).get(key) or (None, ""))[0]
+        parts.append("?" if n is None else ("0" if not n else "n"))
+    else:
+        parts.append("")
+    if kick:
+        parts.append(f"k{kick}")
+    if unc:
+        parts.append(f"u{unc}")
+    return "|".join(parts)

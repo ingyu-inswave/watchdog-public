@@ -430,13 +430,13 @@ def test_retry_button_warns_before_waking_worker(conn):
     html = merge_queue.render_page("T")
     # **폼 태그 안을 본다** — 페이지 전체에서 "confirm" 을 찾으면 waiting 행의
     # 승인 버튼이 대신 통과시켜 준다(작성 중 실제로 거짓 통과했다).
-    form = html.split(f"/merge/{rid}/retry")[1].split(">")[0]
-    assert "onsubmit" in form, "재시도 버튼에 확인 문구가 없다"
+    form = html.split(f"/merge/{rid}/retry")[1].split("</form>")[0]
+    assert form.startswith('" method="post" data-mqcf>'), "재시도 버튼에 확인 둘째 걸음이 없다"
     # **실질을 잰다**(독립 리뷰 Minor): `onsubmit="return true"` 로 바꿔도
     # 위 단언은 통과한다. 경고의 핵심어까지 봐야 그물이 무엇을 지키는지 안다.
     assert "빈 머지 커밋" in form, "무엇이 위험한지 말하지 않는 확인은 소용없다"
     dismiss = html.split(f"/merge/{rid}/dismiss")[1].split(">")[0]
-    assert "onsubmit" not in dismiss,         "내리기는 waiting 행의 '취소' 와 같은 등급이다 — 거기 없는 확인을 여기만 붙이면 어긋난다"
+    assert "onsubmit" not in dismiss and "data-mqcf" not in dismiss,         "내리기는 waiting 행의 '취소' 와 같은 등급이다 — 거기 없는 확인을 여기만 붙이면 어긋난다"
 
 
 # ── 라이브 라우팅(do_POST 실제 통과) ────────────────────────────────────
@@ -523,11 +523,10 @@ def test_confirm_text_survives_a_quote_in_the_branch_name(conn, monkeypatch):
                  ("it's-a-branch", rid))
     conn.commit()
     html_out = merge_queue.render_page("T")
-    form = html_out.split(f"/merge/{rid}/retry")[1].split(">")[0]
-    # JS 리터럴이 `'` 에서 끊기면 confirm(...) 인자가 깨져 브라우저가 확인
-    # 창을 못 띄운다. json.dumps 로 만든 큰따옴표 리터럴은 안 끊긴다.
-    assert "onsubmit" in form and "confirm(&quot;" in form, \
-        "작은따옴표 리터럴로 끼워 넣으면 확인 창이 조용히 사라진다"
+    form = html_out.split(f'action="/merge/{rid}/retry"')[1].split("</form>")[0]
+    # 확인 글은 이제 둘째 걸음의 HTML 글이다 — `ui.esc` 하나로 안전하고 값에 기대지 않는다.
+    assert "it&#x27;s-a-branch 을 큐에 다시 올린다" in form.split('class="mq-cf-t">')[1].split("</p>")[0]
+    assert "onsubmit" not in form
 
 
 def test_dismiss_loses_race_when_worker_already_took_the_row(conn, monkeypatch):
@@ -675,14 +674,14 @@ def test_halting_one_repo_does_not_speak_for_the_other(conn):
     tracker.setting_set(conn, merge_worker.halt_key("claude"),
                         "2026-08-25T00:00:00 · #1 c 게이트 red — 종료코드 1")
     form = merge_queue.render_page("T").split(
-        f"/merge/{rid}/approve")[1].split(">")[0]
+        f"/merge/{rid}/approve")[1].split('class="mq-cf-t">')[1].split("</p>")[0]   # 둘째 걸음 글(판 2)
     assert "순서대로 민다" in form, "안 선 저장소의 행은 평상시 문구여야 한다"
     assert "정지" not in form
     # 양 상태 — 그 저장소를 세우면 같은 버튼이 말을 바꾼다.
     tracker.setting_set(conn, merge_worker.halt_key("edge"),
                         "2026-08-25T00:00:00 · #1 e 게이트 red — 종료코드 1")
     form2 = merge_queue.render_page("T").split(
-        f"/merge/{rid}/approve")[1].split(">")[0]
+        f"/merge/{rid}/approve")[1].split('class="mq-cf-t">')[1].split("</p>")[0]   # 둘째 걸음 글(판 2)
     assert "정지" in form2 and "순서대로 민다" not in form2
 
 
@@ -884,22 +883,23 @@ def test_card_links_gate_log_only_when_file_exists(conn):
 
 
 def test_merge_page_auto_refreshes_and_has_no_text_inputs(conn):
-    """spec 4-3 — meta refresh 는 `<textarea>`·텍스트 입력을 죽인다(ui.page 독스트링). `/merge`
-    엔 그런 입력이 없다는 것이 refresh=30 의 전제다(실측 hidden 3개뿐) — 누가 텍스트 입력을
-    더하면 이 테스트가 먼저 빨개져야 한다."""
+    """spec 4-3 — 30초 갱신은 `web/mq.js` 타이머다(판 2 — meta refresh 는 미룰 수 없어 둘째 걸음·되돌리기
+    유예를 날린다). 타이머는 글 칸 초점이면 미루지만, `/merge` 엔 텍스트 입력이 없다는 전제는 그대로 잰다 —
+    누가 텍스트 입력을 더하면 이 테스트가 먼저 빨개져야 한다."""
     iid = tracker.create(conn, "이슈", size="M")
     tracker.merge_req_create(conn, iid, "feature", "초록")
     html = merge_queue.render_page("T")
-    assert '<meta http-equiv="refresh" content="30">' in html
+    assert 'data-mqreload="30"' in html
+    assert 'http-equiv="refresh"' not in html
     assert "<textarea" not in html
     assert not re.search(r'<input[^>]*type="(text|search|email|url)"', html)
 
 
 def test_pushed_or_raced_banner_page_does_not_auto_refresh():
     """?pushed=1·?raced=1 화면이 30초마다 같은 URL 로 돌아오면 배너가 영구 재출현한다."""
-    assert 'http-equiv="refresh"' in merge_queue.render_page("T")
-    assert 'http-equiv="refresh"' not in merge_queue.render_page("T", pushed=True)
-    assert 'http-equiv="refresh"' not in merge_queue.render_page("T", raced=True)
+    assert 'data-mqreload="30"' in merge_queue.render_page("T")
+    for h in (merge_queue.render_page("T", pushed=True), merge_queue.render_page("T", raced=True)):
+        assert '<div class="mq" data-mqreload' not in h and 'http-equiv="refresh"' not in h
 
 
 def test_live_gate_log_route(live, conn):
@@ -1520,7 +1520,7 @@ def _merged(conn, repo, sha, branch):
 
 def _head_of(html, branch):
     """그 브랜치 카드의 머리(card-head) — 알약은 여기에만 선다."""
-    i = html.index(f'<span class="card-title">{branch} → ')
+    i = html.index(f'<span class="card-title">{branch} 를 ')
     return html[i:html.index("</div>", i)]
 
 
@@ -1558,7 +1558,7 @@ def test_deploy_pills_on_claude_cards_and_status_row(conn, deployed):
     assert f"/issues/{i2}" in row
     assert _no_sub(html)
     lane = mq_item(html, "lane-claude")
-    assert "배포 전 1건" in re.sub(r"<[^>]+>", "", lane[:lane.index("</summary>")]), "줄 행 「내보내기」 칸"
+    assert "배포 전 1건" in re.sub(r"<[^>]+>", "", lane[:lane.index("</button>")]), "줄 행 「내보내기」 칸"
     # 양 상태: 표가 c3 으로 오면 셋 다 배포됨 · 「최신」 · 부제에 배포 전 없음
     write(c3)
     html = merge_queue.render_page("T")
@@ -1566,7 +1566,7 @@ def test_deploy_pills_on_claude_cards_and_status_row(conn, deployed):
     text = re.sub(r"<[^>]+>", "", _deploy_srow(html))
     assert f"큐 {r3}(" in text and "최신" in text and "배포 전" not in text
     lane = mq_item(html, "lane-claude")
-    assert "배포 최신" in lane[:lane.index("</summary>")]
+    assert "배포 최신" in lane[:lane.index("</button>")]
 
 
 def test_deploy_status_row_shows_time_and_dirty(conn, deployed):
@@ -1727,8 +1727,10 @@ def test_page_order_and_no_subtitle(conn, monkeypatch):
     assert '<p class="sub">' not in html and 'class="card mq-sum"' not in html
     assert "머지 큐가 정지했다" not in html
     assert html.count(ui.MERGE_BAND_JS) == 1 and html.count(ui.MQ_JS) == 1 and ui.MQ_CSS in html
-    assert '<meta http-equiv="refresh" content="30">' in html
-    assert '<div class="mq">' in html
+    assert 'http-equiv="refresh"' not in html and 'data-mqreload="30"' in html
+    assert '<div class="mq" data-mqreload="30"><div class="mq-grid"><div class="mq-col">' in html
+    assert html.count('<aside class="mq-panel" id="mq-panel"') == 1
+    assert html.index(ui.SWIPE_JS) < html.index(ui.MQ_JS)
 
 
 def test_page_rows_have_bodies_and_keep_existing_controls(conn, monkeypatch):
@@ -1746,8 +1748,10 @@ def test_page_rows_have_bodies_and_keep_existing_controls(conn, monkeypatch):
     html = merge_queue.render_page("TOK")
     for part in (mq_item(html, ids["q"]), mq_item(html, "lane-edge")):
         assert f'action="/merge/{ids["q"]}/kick"' in part and 'name="token" value="TOK"' in part
-    # 행 머리(summary) 안에는 단추·링크·폼이 없다
-    for summ in re.findall(r"<summary class=\"mq-row[^\"]*\"[^>]*>.*?</summary>", html, re.S):
+    # 행 머리(단추) 안에는 단추·링크·폼이 없다
+    heads = re.findall(r'<button type="button" class="mq-row[^"]*"[^>]*>(.*?)</button>', html, re.S)
+    assert heads
+    for summ in heads:
         assert "<a" not in summ and "<button" not in summ and "<form" not in summ
 
 
@@ -1776,7 +1780,7 @@ def test_folded_failure_keeps_its_dismiss_in_the_merge_body(conn, monkeypatch):
     body = mq_item(html, m)
     assert f"앞선 실패 — 큐 {f}" in body and f'action="/merge/{f}/dismiss"' in body
     assert f"/merge/{f}/retry" not in body
-    assert "실패 1번 뒤(" in body[:body.index("</summary>")]
+    assert "실패 1번 뒤(" in body[:body.index("</button>")]
     html = merge_queue.render_page("T", show_all=True)
     assert f'id="mq{f}"' in html and f"해소됨 — 큐 {m} 머지" in mq_item(html, f)
     assert "실패(해소됨)" in mq_item(html, f)
@@ -1787,7 +1791,7 @@ def test_empty_queue_has_lanes_and_one_line(conn):
     for key in config.MERGE_REPOS:
         assert f'id="lane-{key}"' in html
     assert "머지 요청이 없다 — 워크트리 세션이" in html
-    assert "data-rows" not in html.split('<div class="mq">', 1)[1].split("<script>", 1)[0]
+    assert "data-rows" not in html.split('<div class="mq"', 1)[1].split("<script>", 1)[0]
 
 
 def test_done_more_and_all_links(conn, monkeypatch):
@@ -1815,9 +1819,253 @@ def test_done_all_link_when_nothing_is_cut(conn, monkeypatch):
     assert "전부 보기(3건)" in html and "건 더 · " not in html
 
 
-def test_mq_js_opens_the_hash_row_and_writes_it_on_toggle():
+def test_mq_js_panel_sheet_and_reload_wiring():
+    """판·시트·주소 조각·j/k·30초 갱신 타이머의 연결(판 2 Task 5 — 글자 그물, 실제 동작은 점검기 ⑯~㉛)."""
     import ui
     js = ui.MQ_JS
-    for needle in ("replaceState", "'toggle'", "hashchange", "mq\\d+", "lane-", "details.mq-det", "window._mq",
-                   "_mpCarry"):
+    for needle in ("esqSheet.open", "esqSheet.swap", "replaceState", "'focusin'", "'mp:swapped'", "MutationObserver",
+                   "data-mqreload", "mq-side", 'a[href$="/gate"]', "window.esqMq", "(max-width:1179px) and (pointer:coarse)",
+                   "window._mq", "hashchange", "popstate", "location.reload()"):
         assert needle in js, needle
+    assert "details.mq-det" not in js and "_mpCarry" not in js
+
+
+# ── 판 2: 확인 둘째 걸음 · 되돌리기 표지 ─────────────────────────────────────────
+
+def test_confirm_steps_replace_browser_confirm(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "이슈", size="M")
+    w = tracker.merge_req_create(conn, iid, "feature", "초록")
+    conn.execute("UPDATE merge_request SET state='waiting' WHERE id=?", (w,))
+    conn.commit()
+    f = tracker.merge_req_create(conn, iid, "fixit", "초록")
+    tracker.merge_req_mark(conn, f, "failed", "게이트 종료코드 1")
+    html = merge_queue.render_page("T")
+    assert "return confirm(" not in html and "onsubmit" not in html
+    ap = html.split(f'action="/merge/{w}/approve"')[1].split("</form>")[0]
+    assert ap.startswith(' method="post" data-mqcf>')
+    assert 'data-mqcf-go><span class="msr" aria-hidden="true">check</span> 승인</button>' in ap
+    assert 'class="mq-cf-box" role="group" aria-label="확인" hidden' in ap
+    assert 'class="mq-cf-t">feature 을 큐에 올린다. 승인하면 워커가 순서대로 민다. 승인할까?</p>' in ap
+    assert "check</span> 승인 확인</button>" in ap and "data-mqcf-stop>그만</button>" in ap
+    rt = html.split(f'action="/merge/{f}/retry"')[1].split("</form>")[0]
+    assert rt.startswith(' method="post" data-mqcf>') and 'class="mq-cf-box"' in rt
+    assert "이미 다른 요청으로 머지됐다면 빈 머지 커밋이" in rt and "재시도 확인</button>" in rt
+
+
+def test_dismiss_carries_undo_and_the_form_token(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "solo", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "게이트 종료코드 1")
+    f = tracker.merge_req_create(conn, iid, "i9-x", "초록")
+    tracker.merge_req_mark(conn, f, "failed", "게이트 종료코드 1")
+    m = tracker.merge_req_create(conn, iid, "i9-x", "초록 2")
+    tracker.merge_req_mark(conn, m, "merged", "abc1234 머지됨")
+    html = merge_queue.render_page("T")
+    for x in (rid, f):
+        form = re.search(rf'<form action="/merge/{x}/dismiss"[^>]*>.*?</form>', html, re.S).group(0)
+        assert f'data-mqundo="큐 {x} 를 내렸다"' in form
+        assert f'data-mqundo-sent="큐 {x} 를 내렸다 — 이미 보냈다"' in form
+        assert 'name="token" value="T"' in form and "data-mqcf" not in form
+    assert f'action="/merge/{f}/dismiss"' in mq_item(html, m)
+
+
+def _halt_seed(conn, with_repair=True):
+    iid = tracker.create(conn, "정지 건 이슈", size="M")
+    red = tracker.merge_req_create(conn, iid, "i1-red", "초록")
+    tracker.merge_req_mark(conn, red, "failed", "게이트 red")
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "게이트 red — 큐 1")
+    tracker.setting_set(conn, merge_worker.halt_meta_key("edge"),
+                        _json.dumps({"issue": iid, "row": red, "branch": "i1-red", "reds": 1}))
+    other = tracker.create(conn, "다른 이슈", size="M")
+    q = tracker.merge_req_create(conn, other, "i2-q", "초록")
+    tracker.merge_req_mark(conn, q, "approved", "자동 처리 대기")
+    rep = None
+    if with_repair:
+        rep = tracker.merge_req_create(conn, iid, "i1-fix", "초록")
+        tracker.merge_req_mark(conn, rep, "approved", "자동 처리 대기")
+    return rep
+
+
+def test_halt_card_waits_for_repair_or_offers_the_main_button(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    rep = _halt_seed(conn)
+    lane = mq_item(merge_queue.render_page("T"), "lane-edge")
+    assert f"보통은 기다린다 — 수리(큐 {rep})" in lane
+    assert 'class="btn sm ghost" data-mqcf-go' in lane
+    assert (f"수리(큐 {rep})가 아직 돈다. 지금 풀면 EdgeSquare 줄의 뒤 차례 2건이 돈다 — 원인을 봤을 때만 푼다."
+            in lane)
+    assert 'action="/merge/resume?repo=edge"' in lane
+
+
+def test_halt_card_without_repair_offers_the_main_button(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    _halt_seed(conn, with_repair=False)
+    lane = mq_item(merge_queue.render_page("T"), "lane-edge")
+    assert "보통은 기다린다" not in lane
+    assert 'class="btn sm" data-mqcf-go' in lane
+    assert "EdgeSquare 큐를 다시 돌린다. 뒤 차례 1건이 돈다" in lane
+    assert 'action="/merge/resume?repo=edge"' in lane
+
+
+def test_halt_card_does_not_state_an_unknown_count_as_zero():
+    """판 2 리뷰 Minor — 재료 실패 화면은 줄의 뒤 차례 수를 모른다(queued 없음) — 「0건」이라 단정하지 않는다."""
+    card = merge_queue._halt_card("T", "edge", "게이트 red")
+    assert "0건" not in card and "뒤 차례가 돈다" in card
+    assert "뒤 차례 2건이 돈다" in merge_queue._halt_card("T", "edge", "게이트 red", queued=2)
+
+
+def test_push_tip_describes_the_second_step():
+    """판 2 리뷰 Minor — 「지금 push」는 이제 그 자리 둘째 걸음이다 — 확인 화면으로 가지 않는다."""
+    import inspect
+    src = inspect.getsource(merge_queue)
+    assert "확인 화면에서 근무 창을 본다" not in src
+    assert src.count("누르면 그 자리에서 근무 창 판정을 보이고 한 번 더 묻는다") == 2
+
+
+# ── 판 2: 확인 불가(uncertain) — 화면 길에서만 읽고, 조각은 다시 쓴다 ─────────────────
+
+def _unc_work(conn, rid, iid, at, *, request=True, state="uncertain"):
+    payload = {"repo": "claude", "issue": iid, "branch": "b", "base": "main"}
+    if request:
+        payload["request"] = rid
+    cur = conn.execute("INSERT INTO work(executor_id,kind,payload,state,priority,created,updated) "
+                       "VALUES('local','merge_local',?,?,1,?,?)", (_json.dumps(payload), state, at, at))
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_uncertain_map_reads_both_links(conn):
+    merge_queue._LAST_UNC.clear()
+    iid = tracker.create(conn, "이슈", size="M")
+    assert merge_queue.uncertain_map(conn, tracker.merge_reqs(conn)) == {}
+    a = tracker.merge_req_create(conn, iid, "i1-a", "초록", repo="claude", base="main")
+    b = tracker.merge_req_create(conn, iid, "i1-b", "초록", repo="claude", base="main")
+    _unc_work(conn, a, iid, "2026-12-04T14:40:00")
+    wb = _unc_work(conn, b, iid, "2026-12-04T14:41:00", request=False)
+    tracker.merge_req_set_work(conn, b, wb)
+    got = merge_queue.uncertain_map(conn, tracker.merge_reqs(conn))
+    assert got == {a: "2026-12-04T14:40:00", b: "2026-12-04T14:41:00"}
+    conn.execute("UPDATE work SET state='done' WHERE id=?", (wb,))
+    conn.commit()
+    assert merge_queue.uncertain_map(conn, tracker.merge_reqs(conn)) == {a: "2026-12-04T14:40:00"}
+
+
+def test_fragment_reuses_the_page_uncertain(conn, monkeypatch):
+    import merge_band
+    import work
+    merge_queue._LAST_UNC.clear()
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i1-run", "초록", repo="claude", base="main")
+    tracker.merge_req_mark(conn, rid, "running", "")
+    _unc_work(conn, rid, iid, "2026-11-06T13:20:00")
+    now = NOW_1217
+    facts = merge_queue.queue_facts(conn, now, pending_fn=merge_queue.push_pending_cached)
+    assert rid in facts["uncertain"]
+
+    def boom(*_a, **_k):
+        raise AssertionError("조각 길이 work 표를 쳤다")
+    monkeypatch.setattr(work, "open_rows", boom)
+    h = merge_band.render_fragment(["queue"], "T", now=now)
+    assert "못 읽었다" not in h
+    needs = h[h.index('data-sec="needs"'):]
+    needs = needs[:needs.index("</section>")]
+    assert f'id="mq{rid}"' in needs and 'data-kind="unc"' in needs
+
+
+def test_uncertain_row_sits_in_needs_with_the_release_step(conn, monkeypatch):
+    merge_queue._LAST_UNC.clear()
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i1-run", "초록", repo="claude", base="main")
+    tracker.merge_req_mark(conn, rid, "running", "")
+    _unc_work(conn, rid, iid, "2026-12-04T14:40:00")
+    html = merge_queue.render_page("T")
+    needs = html[html.index('data-sec="needs"'):]
+    needs = needs[:needs.index("</section>")]
+    assert f'id="mq{rid}"' in needs
+    assert 'data-sec="live"' not in html or f'id="mq{rid}"' not in html[html.index('data-sec="live"'):]
+    body = mq_item(html, rid)
+    assert 'data-kind="unc"' in body
+    assert f'action="/merge/{rid}/uncertain-clear"' in body and "data-mqcf" in body
+    assert "확인 불가 풀기" in body and f"큐 {rid} 의 확인 불가를 푼다" in body
+    lane = mq_item(html, "lane-claude")
+    assert 'data-kind="unc"' in lane
+    # 줄 꼬리가 「눌러서 풀기」라 말하므로 줄 몸통(판·시트)에도 같은 풀기 둘째 걸음이 선다(판 2 리뷰 Important 2)
+    assert f'action="/merge/{rid}/uncertain-clear"' in lane and "data-mqcf" in lane
+    assert f"큐 {rid} 의 확인 불가를 푼다" in lane and "14:40부터" in lane
+    assert "이 줄에는 지금 손댈 것이 없다" not in lane
+
+
+def test_mq_js_confirm_undo_and_hide_wiring():
+    """둘째 걸음 열고 닫기·Esc, 내리기 10초 되돌리기(공용 지연 엔진), 유예 행·겹친 id·빈 절 숨김(판 2 Task 6 — 글자
+    그물, 실제 동작은 점검기 ㉑㉖㉗㉘㉚)."""
+    import ui
+    js = ui.MQ_JS
+    for needle in ("data-mqcf-go", "data-mqcf-stop", "data-mqcf-need", "esqSwipe.defer", "data-mqundo", "mqundoSent",
+                   "stopPropagation", "'Escape'", ".mq-cf.is-on", 'data-mpk="queue"'):
+        assert needle in js, needle
+
+
+def test_mq_js_holds_redraw_while_confirm_open():
+    """Review Focus 1 — 둘째 걸음이 열린 채 4초 조각이 오면 판·시트를 다시 싣지 않는다(고른 칸·초점을 지킨다)."""
+    import ui
+    src = ui.MQ_JS
+    i = src.index("'mp:swapped'")
+    assert src.index("cfOpen()", i) < src.index("content(", i)
+
+
+def test_mq_js_counts_only_visible_confirm_steps():
+    """판 2 리뷰 Important 1 — 셸 closeSheet 는 시트 글을 남긴다. 열린 둘째 걸음은 보이는 자리(열린 시트·숨지 않은 판)만
+    세고, 시트가 닫히거나 판이 숨으면 남은 상자를 초점 없이 닫는다. 그렇지 않으면 30초 갱신이 영영 미뤄진다."""
+    import ui
+    src = ui.MQ_JS
+    assert "CF_ON='.sheet.on .mq .mq-cf.is-on,#mq-panel:not([hidden]) .mq-cf.is-on'" in src
+    assert "function cfOpen(){return !!document.querySelector(CF_ON);}" in src
+    assert "document.querySelector('.mq .mq-cf.is-on')" not in src   # 문서 전체를 세던 옛 길
+    assert "if(wasOn&&!on)cfQuiet(sh);" in src                       # 어느 닫기 길이든(막·끌기·뒤로·닫기 단추)
+    assert "if(!pm)cfQuiet(panel);" in src                           # 회전 — 판 → 시트
+    assert "if(go&&!quiet)go.focus" in src                           # 조용히 닫을 때 초점을 옮기지 않는다
+
+
+def test_mq_js_escape_yields_to_other_overlays():
+    """판 2 리뷰 Minor — 둘째 걸음이 열려 있어도 Esc 가 판·시트 밖에서 왔고 다른 겹창(검색 창 등)이 떠 있으면 그 겹창 몫."""
+    import ui
+    src = ui.MQ_JS
+    i = src.index("if(e.key!=='Escape')return;")
+    esc = src[i:src.index("},true);", i)]
+    assert "querySelector(CF_ON)" in esc and "if(!inside&&overlay(f))return;" in esc
+    assert "OVERLAY='dialog[open],[aria-modal=true]'" in src and "sw-open" in src
+
+
+def test_mq_js_stale_body_refresh_link_reloads():
+    """판 2 리뷰 Important 3 — 빈 몸통의 「지금 새로 고침」은 같은 문서 조각 링크라 누름을 받아 진짜로 새로 고친다."""
+    import ui
+    src = ui.MQ_JS
+    i = src.index(""".mq [data-mpbody="0"] a[href]""")
+    assert "e.preventDefault();location.reload();" in src[i:i + 200]
+
+
+def test_mq_js_stop_resets_every_box_checkbox():
+    """판 2 리뷰 Minor — 「그만」은 강행 칸과 「게이트 생략」(gate=skip)을 함께 끈다(`_push_confirm_page` 의 「재표시 때
+    되싣지 않는다」와 같은 규칙)."""
+    import ui
+    src = ui.MQ_JS
+    i = src.index("function cfShow(")
+    body = src[i:src.index("function cfQuiet(", i)]
+    assert ".mq-cf-box input[type=checkbox]" in body and "c.checked=false" in body
+
+
+def test_mq_js_undo_reopens_section_and_dup_rows_come_back():
+    """판 2 리뷰 Minor — 되돌리면 tidy 가 숨긴 절을 행에서 바로 찾아 연다(rowOf 는 숨은 조상을 거른다), 겹쳐 숨긴 행은
+    조각 자리에서 그 id 가 빠지면 되살린다."""
+    import ui
+    src = ui.MQ_JS
+    i = src.index("function unpend(")
+    un = src[i:src.index("function tidy(", i)]
+    assert "rowOf(" not in un and "el.closest('.mq-sec')" in un and "sec.hidden=false" in un
+    i = src.index("function tidy(")
+    td = src[i:src.index("function init(", i)]
+    assert """[data-mqhid="dup"]""" in td and "if(!ids[el.id]&&!pend[keyOf(el)]){el.hidden=false" in td

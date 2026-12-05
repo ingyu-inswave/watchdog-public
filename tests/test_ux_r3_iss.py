@@ -700,7 +700,7 @@ def test_g3_20_closed_cards_clamp_green_active_cards_do_not():
     # 이슈 #2413 판 1 — 카드가 아니라 행(.mq-item)이고 초록 문단은 그 펼침 몸통 안이다
     cards = {"feat-merged": mq_item(html, m), "feat-cancel": mq_item(html, c), "resolved": mq_item(html, old),
              "feat-wait": mq_item(html, w)}
-    assert ">feat-wait → " in cards["feat-wait"] and "실패(해소됨)" in cards["resolved"]
+    assert ">feat-wait 를 " in cards["feat-wait"] and "실패(해소됨)" in cards["resolved"]
     for key in ("feat-merged", "feat-cancel", "resolved"):
         attrs = _green_p(cards[key])
         assert "-webkit-line-clamp:2" in attrs, key

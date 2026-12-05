@@ -56,6 +56,7 @@ import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — ses
 import textlinks
 import tracker
 import ui
+import work          # 확인 불가 일 읽기(이슈 #2413 판 2) — work 는 표준 라이브러리만 부른다
 from config import OPS_SVC_BASE
 
 
@@ -632,28 +633,73 @@ _STATE_PILL = {"waiting": ("warn", "승인 대기"), "approved": ("warn", "등�
                "failed": ("bad", "실패"), "canceled": ("idle", "취소")}
 
 
-def _btn_form(rid, action, token, label, ic, *, ghost=False, confirm=""):
-    """상태별 버튼 하나 — 폼 골격은 기존 취소 버튼 그대로, 라벨·아이콘·확인
-    문구만 상태에 맞춰 바꾼다.
+_CF_CODE_RE = re.compile(r"`([^`\n]+)`")
+_CF_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 
-    **`confirm` 은 raw 텍스트로 넘겨라** — 여기서 JS 리터럴(`json.dumps`)로
-    만든 뒤 HTML 속성으로 escape 한다. 호출부가 `ui.esc` 를 미리 걸면 이중
-    이스케이프라 사람에게 엔티티가 그대로 보인다.
 
-    옛 판은 `confirm('{문구}')` 로 작은따옴표 안에 끼워 넣었다(독립 리뷰
-    Minor): `html.escape` 가 `'` 를 `&#x27;` 로 바꾸고 브라우저가 속성값에서
-    그걸 `'` 로 되돌리므로 JS 문자열이 그 자리에서 끊기고 — **확인 창이
-    조용히 사라진 채 폼이 그냥 제출된다**. 지금은 `tracker._BRANCH_RE` 가
-    브랜치명에서 `'` 를 막아 도달 불가지만(2026-08-24 실측), 정규식이 나중에
-    넓어지면 조용히 되살아나는 종류라 escape 를 값에 의존하지 않게 뒀다."""
-    # `ensure_ascii=False` — 기본값은 한글을 \uXXXX 로 부풀려 페이지 소스에서
-    # 문구를 읽을 수 없게 만든다(브라우저 동작은 같지만 바이트만 는다).
-    onsubmit = (' onsubmit="return confirm('
-                + html.escape(json.dumps(confirm, ensure_ascii=False)) + ')"'
-                if confirm else "")
+def _cf_marks(text):
+    """확인 글의 `**굵게**`·`` `코드` `` 표지를 HTML 로(이스케이프 먼저) — 둘째 걸음 상자만 쓴다. 확인 화면
+    (`_push_confirm_page`)은 바이트 그대로 둔다(표지가 글자로 보이던 것은 판 2 점검기가 둘째 걸음에서 잡았다)."""
+    return _CF_BOLD_RE.sub(r"<b>\1</b>", _CF_CODE_RE.sub(r"<code>\1</code>", ui.esc(text)))
+
+
+def _confirm_form(action, token, label, ic, msg, *, ghost=False, ok="", need=None, extra="", fields=(), tip="",
+                  msg_html=None):
+    """확인 둘째 걸음 폼(이슈 #2413 판 2, 판단 22·25) — 브라우저 `confirm()` 을 갈음한다. 첫 단추(`data-mqcf-go`)는
+    제출하지 않고 숨은 확인 상자(`.mq-cf-box`)를 연다 — `web/mq.js` 몫. 상자 안 확인 단추가 진짜 제출이고, 「그만」이
+    물린다. `need` = (name, value, text) 면 그 칸을 골라야 확인 단추가 켜진다(서버가 그 칸을 다시 본다 — 강행).
+
+    `action` 은 접두 없는 경로다(`/merge/12/retry`·`/merge/resume?repo=edge`·`/merge/push`). 폼 칸은 지금 서버가 받는
+    칸뿐이다(`fields` — 손잡이·칸 이름 그대로). 글은 모두 `ui.esc` 를 지난 HTML 글이다 — `msg_html` 을 주면 그것이
+    확인 글이다(부르는 쪽이 이스케이프를 마친 HTML, `_cf_marks`)."""
+    cls = "btn sm ghost" if ghost else "btn sm"
+    need_html = ""
+    disabled = ""
+    if need:
+        n, v, text = need
+        need_html = (f'<label class="mq-cf-need"><input type="checkbox" name="{ui.esc(n)}" value="{ui.esc(v)}" '
+                     f'data-mqcf-need> {ui.esc(text)}</label>')
+        disabled = " disabled"
+    return (f'<form class="mq-cf" action="{ui.base()}{ui.esc(action)}" method="post" data-mqcf>'
+            + ui.hidden("token", token) + "".join(ui.hidden(n, v) for n, v in fields)
+            + f'<button type="button" class="{cls}" data-mqcf-go{ui.tip(tip)}>{ui.icon(ic)} {ui.esc(label)}</button>'
+            + '<div class="mq-cf-box" role="group" aria-label="확인" hidden>'
+            + f'<p class="mq-cf-t">{ui.esc(msg) if msg_html is None else msg_html}</p>' + need_html + extra
+            + f'<div class="btns"><button type="submit" class="btn sm"{disabled}>{ui.icon("check")} '
+            + f'{ui.esc(ok or label + " 확인")}</button>'
+            + '<button type="button" class="btn ghost sm" data-mqcf-stop>그만</button></div></div></form>')
+
+
+def _unc_block(token, rid, uncertain):
+    """확인 불가 풀기 글·단추(이슈 #2413 판 2) — 손댈 것 행 몸통과 줄 몸통(`_lane_detail`)이 같은 것을 싣는다
+    (줄 꼬리가 「눌러서 풀기」라 말하므로 줄 판·시트에도 풀기 단추가 서야 한다 — 판 2 리뷰 Important 2)."""
+    at = str(uncertain or "")[11:16]
+    since = f"({ui.esc(at)}부터)" if at else ""
+    return (f'<p class="meta">확인 불가 — 워커가 머지 도중 멈춰 결과를 못 쟀다{since}. 메인 체크아웃을 본 뒤 '
+            '푼다 — 풀면 먼저 다시 재고, 그래도 모르면 요청을 실패로 내리고 이 줄의 다음 차례를 깨운다.</p>'
+            '<div class="btns end">'
+            + _confirm_form(f"/merge/{int(rid)}/uncertain-clear", token, "확인 불가 풀기", "play_circle",
+                            f"큐 {int(rid)} 의 확인 불가를 푼다. 메인 체크아웃을 봤을 때만 푼다 — "
+                            "풀면 워커가 깨어난다.")
+            + '</div>')
+
+
+def _btn_form(rid, action, token, label, ic, *, ghost=False, confirm="", undo=""):
+    """상태별 버튼 하나 — 폼 골격은 기존 취소 버튼 그대로, 라벨·아이콘만 상태에 맞춰 바꾼다.
+
+    `confirm` 이 있으면 확인 둘째 걸음 폼(`_confirm_form`)이다 — **raw 텍스트로 넘겨라**. 확인 글은 둘째 걸음의
+    HTML 글이라 `ui.esc` 만 건다(호출부가 미리 걸면 이중 이스케이프). 옛 `onsubmit` 의 `confirm('…')` 리터럴은
+    작은따옴표에서 JS 문자열이 끊겨 확인 창이 조용히 사라진 채 제출됐다(독립 리뷰 Minor) — 이스케이프를 값(브랜치
+    정규식)에 기대지 않는다는 그 결정은 그대로다.
+
+    `undo` 가 있으면 폼에 되돌리기 표지(`data-mqundo`·`data-mqundo-sent`)를 단다 — `web/mq.js` 가 10초 유예 뒤
+    보낸다(판단 24). 둘 다 없으면 옛 폼 그대로다."""
+    if confirm:
+        return _confirm_form(f"/merge/{rid}/{action}", token, label, ic, confirm, ghost=ghost)
+    marks = (f' data-mqundo="{ui.esc(undo)}" data-mqundo-sent="{ui.esc(undo)} — 이미 보냈다"' if undo else "")
     cls = "btn sm ghost" if ghost else "btn sm"
     return (f'<form action="{ui.base()}/merge/{rid}/{action}" method="post" '
-            f'style="margin:0"{onsubmit}>' + ui.hidden("token", token)
+            f'style="margin:0"{marks}>' + ui.hidden("token", token)
             + f'<button type="submit" class="{cls}">{ui.icon(ic)} '
             f'{label}</button></form>')
 
@@ -733,7 +779,8 @@ def _links_line(parts):
 
 
 def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
-                bmap=None, wts=None, wait=None, repair=None, deployed=None, lane_pos=None, now=None):
+                bmap=None, wts=None, wait=None, repair=None, deployed=None, lane_pos=None, now=None,
+                uncertain=None):
     """요청 하나의 펼침 몸통(이슈 #2413 판 1 — 옛 요청 카드의 안쪽 글자 그대로, 바깥 `<div class="card" id="mq…">` 는
     행(`merge_rows_view.item_html`)이 갈음한다). `halted` 는 **이 행의 저장소** 정지 사유다(빈 문자열이면
     안 섰다) — 승인 확인 문구가 그 저장소 얘기를 해야 한다.
@@ -805,17 +852,17 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
                     '이 실패는 해소된 과거라 재시도가 없다.</p>'
                     '<div class="btns end">'
                     + _btn_form(r["id"], "dismiss", token, "내리기",
-                               "delete_outline", ghost=True)
+                               "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
                     + '</div>')
         elif rkey == "reregistered":
             # 재시도를 안 그린다 — 같은 브랜치의 뒤 요청이 이 일을 이어받았다(큐에 서 있거나 그것도 실패). 재시도하면 같은 브랜치 요청이 둘이
             # 되고, 앞의 것이 머지되면 뒤의 것은 빈 머지 커밋이 된다. 그쪽 카드로 가는 링크와 내리기만 남긴다.
             later = int(repair["later"])
-            btns = (f'<p class="meta mq-repair">같은 브랜치를 다시 등록했다 → <a href="#mq{later}">큐 {later}</a>'
+            btns = (f'<p class="meta mq-repair">같은 브랜치를 다시 등록했다(<a href="#mq{later}">큐 {later}</a>)'
                     ' — 그쪽이 이 일을 이어받았으니 재시도가 없다.</p>'
                     '<div class="btns end">'
                     + _btn_form(r["id"], "dismiss", token, "내리기",
-                               "delete_outline", ghost=True)
+                               "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
                     + '</div>')
         else:
             btns = (_repair_note(repair)
@@ -825,9 +872,13 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
                                "이미 다른 요청으로 머지됐다면 빈 머지 커밋이 "
                                "생긴다 — 재시도할까?")
                     + _btn_form(r["id"], "dismiss", token, "내리기",
-                               "delete_outline", ghost=True)
+                               "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
                     + '</div>')
-    # running 은 버튼 없음 — 워커가 지금 이 항목을 붙잡고 있어(락) 사람이
+    elif state == "running" and uncertain:
+        # 확인 불가(이슈 #2413 판 2) — 워커가 머지 도중 멈춰 결과를 못 쟀다. 풀기는 워커를 깨우므로 둘째 걸음이다
+        # (손잡이 `handle_uncertain_clear` 그대로).
+        btns = _unc_block(token, r["id"], uncertain)
+    # running 은 (확인 불가 밖이면) 버튼 없음 — 워커가 지금 이 항목을 붙잡고 있어(락) 사람이
     # 끼어들 수 없다. merged/canceled 도 종결이라 버튼이 없다.
     sha_link, detail = _detail_parts(r, known)
     if state == "approved" and wait:
@@ -851,8 +902,8 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
              f' title="{ui.esc(r["green"])}"' if closed else "")
     return (
         '<div class="card-head">'
-        f'<span class="card-title">{ui.esc(r["branch"])} → '
-        f'{ui.esc(r["base"])}</span>{repo_pill}{ui.pill(kind, label, ic)}{_deploy_pill(deployed)}'
+        f'<span class="card-title">{ui.esc(r["branch"])} 를 '
+        f'{ui.esc(r["base"])} 에</span>{repo_pill}{ui.pill(kind, label, ic)}{_deploy_pill(deployed)}'
         + (ui.pill("idle", f"줄 {int(lane_pos)}째") if lane_pos and state == "approved" else "")
         + _bump_mark(r, now) + '</div>'
         # 요청 id 는 **`큐 N`** 으로, `#` 은 이슈 번호 전용이다 — 카드·응답·로그
@@ -1357,6 +1408,7 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
             "owned": worker_lanes(), "deploying": _deploying(),
             "pending": {k: pending_fn(k) for k in push_repos()},
             "marks": _marks_for(rows, shown, peek=pending_fn is push_pending_peek),
+            "uncertain": _uncertain_for(conn, rows, peek=pending_fn is push_pending_peek),
             "auto": tracker.setting_get(conn, "merge.auto", "1") == "1"}
 
 
@@ -1372,6 +1424,39 @@ def _marks_for(rows, shown, *, peek):
     marks = deploy_marks(rows, list(shown))
     _LAST_MARKS["v"] = marks
     return marks
+
+
+def uncertain_map(conn, rows):
+    """확인 불가 요청 → 그 일의 바뀐 때(이슈 #2413 판 2). `work` 의 `merge_local`·`uncertain` 일마다 페이로드 `request`,
+    그리고 `rows` 가운데 `work_id` 가 그 일인 요청 — `merge_worker.clear_uncertain` 이 일을 찾는 두 길과 같다.
+    질의는 `work.open_rows` 하나다."""
+    by_work = {}
+    for r in rows:
+        if r.get("work_id"):
+            by_work.setdefault(int(r["work_id"]), []).append(int(r["id"]))
+    out = {}
+    for w in work.open_rows(conn, "merge_local"):
+        req = (w.get("payload") or {}).get("request")
+        if isinstance(req, int) and not isinstance(req, bool):
+            out[req] = w["updated"]
+        elif isinstance(req, str) and req.isdecimal():
+            out[int(req)] = w["updated"]
+        for rid in by_work.get(int(w["id"]), ()):
+            out[rid] = w["updated"]
+    return out
+
+
+_LAST_UNC = {}   # 화면(30초) 길이 마지막으로 잰 확인 불가 — 조각 길은 이것만 다시 쓴다
+
+
+def _uncertain_for(conn, rows, *, peek):
+    """확인 불가 모음. 화면 길은 `uncertain_map` 으로 재고 남기며, 조각 길(`peek`)은 질의 없이 화면이 남긴 값을 다시
+    쓴다(`_marks_for` 와 같은 갈래). 늦어도 해가 없다 — 그리는 쪽은 `running` 행만 확인 불가로 본다."""
+    if peek:
+        return _LAST_UNC.get("v", {})
+    unc = uncertain_map(conn, rows)
+    _LAST_UNC["v"] = unc
+    return unc
 
 
 def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None):
@@ -1540,7 +1625,7 @@ def _auto_card(token, auto, halted_labels=()):
     return _srow(f'<b>머지 큐</b> {ui.esc(label)}', side)
 
 
-def _halt_card(token, repo, halted):
+def _halt_card(token, repo, halted, *, repair=None, queued=None):
     """정지 배너 — **크게 말한다**. 저장소 하나당 한 장이다.
 
     잊힌 정지는 "아무 일도 안 하는 큐" 라 조용한 실패의 전형이다. 그래서
@@ -1550,19 +1635,29 @@ def _halt_card(token, repo, halted):
 
     배너도 버튼도 **그 저장소 것이다**(#170) — 버튼 하나가 전부를 풀면 사람이
     원인을 본 적도 없는 저장소의 게이트 red 까지 같이 지운다. 그래서 해제
-    경로에 `?repo=` 를 실어 보낸다."""
+    경로에 `?repo=` 를 실어 보낸다.
+
+    해제는 워커를 깨우므로 확인 둘째 걸음이다(이슈 #2413 판 2, 판단 23·25). 수리 요청(`merge_rows.repair_row`)이
+    있으면 「보통은 기다린다」를 먼저 말하고 단추를 테두리로 낮춘다. `queued` 는 그 줄의 자동 차례 수 — 모르면(None,
+    재료 실패 화면) 수를 말하지 않는다(모르는 수를 0 으로 단정하지 않는다)."""
     label = _repo_label(repo)
+    behind = "뒤 차례가 돈다" if queued is None else f"뒤 차례 {int(queued)}건이 돈다"
+    if repair:
+        note = (f'<p class="meta">보통은 기다린다 — 수리(큐 {int(repair["id"])})가 초록이면 스스로 풀린다. '
+                '도는 게이트를 멈추는 길은 없다(워커가 락을 쥔다).</p>')
+        msg = (f"수리(큐 {int(repair['id'])})가 아직 돈다. 지금 풀면 {label} 줄의 {behind} — "
+               "원인을 봤을 때만 푼다.")
+    else:
+        note = ""
+        msg = f"{label} 큐를 다시 돌린다. {behind} — 원인을 봤을 때만 푼다."
     return (ui.alert(f"{label} 머지 큐가 정지했다 — 아무것도 안 밀고 있다",
                      halted,
                      "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 "
                      "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다")
-            + '<div class="card">'
-              f'<form action="{ui.base()}/merge/resume?repo={ui.esc(repo)}" method="post" '
-              'style="margin:0" class="btns end">'
-            + ui.hidden("token", token)
-            + f'<button type="submit" class="btn sm">{ui.icon("play_circle")} '
-              f'{ui.esc(label)} 정지 해제 — 큐 다시 돌리기</button>'
-              '</form></div>')
+            + '<div class="card">' + note
+            + _confirm_form(f"/merge/resume?repo={repo}", token, f"{label} 정지 해제 — 큐 다시 돌리기",
+                            "play_circle", msg, ghost=bool(repair))
+            + '</div>')
 
 
 # ── 「지금 push」(이슈 #240 B · 저장소 축 #477 6항) ──────────────────────
@@ -1866,15 +1961,12 @@ def _push_card(token, repo, pending, err, window, running):
         note, btn = "", ""
     else:
         tip = ("콘솔이 직접 민다 — 확인 한 번" if direct
-               else "배치 push 세션을 당긴다 — 확인 화면에서 근무 창을 본다")
+               else "배치 push 세션을 당긴다 — 누르면 그 자리에서 근무 창 판정을 보이고 한 번 더 묻는다")
         # `repo` 를 hidden 으로 싣는다 — 라우트는 컬렉션 경로 하나(`/merge/push`)
         # 그대로고 대상은 폼이 말한다. 이 입력이 곧 행별 앵커라 그물도 이걸로
         # "어느 행에 버튼이 섰나" 를 잰다.
         note = ""
-        btn = (f'<form action="{ui.base()}/merge/push" method="post">'
-               + ui.hidden("token", token) + ui.hidden("repo", repo)
-               + f'<button type="submit" class="btn ghost sm"{ui.tip(tip)}>{ui.icon("upload")} '
-                 '지금 push</button></form>')
+        btn = _push_step(token, repo, pending, window, tip=tip)
     return _srow(f'<b>{ui.esc(title)}</b> · <span{ui.tip(count_tip)}>{ui.esc(count)}</span>{note}',
                  pill + btn, repo=repo)
 
@@ -2072,7 +2164,19 @@ def _lane_detail(token, lane, facts, window=(True, ""), running=""):
     """줄 행의 펼침 몸통(이슈 #2413 판 1) — 지금 화면의 정지 배너(`_halt_card`)·push 행(`_push_card`)·배포 행
     (`_deploy_row`)·「지금 처리」(`_kick_form`)를 글자 그대로 싣는다. 판 2 가 이 몸통을 시트·판으로 옮긴다."""
     key = lane["key"]
-    out = _halt_card(token, key, facts["halts"][key]) if (facts.get("halts") or {}).get(key) else ""
+    out = ""
+    import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
+    if lane.get("kind") == "unc":
+        # 꼬리가 「#N(큐 M) 확인 불가 — 눌러서 풀기」다 — 손댈 것 행과 같은 풀기 둘째 걸음을 맨 위에 둔다(판 2 리뷰
+        # Important 2). 줄 서명이 `u{id}` 를 이미 잇는다.
+        unc = merge_rows._unc_in(facts, key)
+        if unc:
+            out += ('<div class="card">' + _unc_block(token, unc[0]["id"],
+                                                       (facts.get("uncertain") or {}).get(int(unc[0]["id"])))
+                    + '</div>')
+    if (facts.get("halts") or {}).get(key):
+        out += _halt_card(token, key, facts["halts"][key], repair=merge_rows.repair_row(facts, key),
+                         queued=lane["q"])
     rows = []
     if push_spec(key):
         rows.append(_push_card(token, key, *((facts.get("pending") or {}).get(key) or (None, "")), window, running))
@@ -2184,7 +2288,8 @@ def _page_parts(conn, token, rows, halts, now, show_all):
                                  if r["state"] == "approved" else None),
                            repair=repairs.get(int(r["id"])),
                            deployed=marks.get(repo, {}).get("state", {}).get(int(r["id"])),
-                           lane_pos=lanepos.get(int(r["id"])), now=now)
+                           lane_pos=lanepos.get(int(r["id"])), now=now,
+                           uncertain=facts["uncertain"].get(int(r["id"])))
     live_bodies = {f'mq{it["id"]}': detail(it["row"]) for it in live["needs"] + live["live"]}
     for ln in lanes:
         window, running = _push_ctx(ln["key"]) if push_spec(ln["key"]) else ((True, ""), "")
@@ -2204,9 +2309,9 @@ def render_page(token, pushed=False, raced=False, show_all=False):
     """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
 
     맨 위 요약 카드와 머리 부제는 걷었다(판단 2) — 수는 절 머리·줄 행 「차례 N」·도는 행이 한 번씩 말한다. 행을
-    누르면 그 행 아래에 지금 카드 몸통이 그대로 펼쳐진다(임시 펼침 — 같은 POST 손잡이·같은 확인 문구, 판 2 가 시트·판으로
-    옮긴다). 줄 + 손댈 것 + 도는 중·차례는 `queue` 띠 자리라 4초·30초마다 다시 받고, 오늘 끝남·접힌 줄은 30초
-    자동 갱신 몫이다. 펼친 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 열린다(`web/mq.js`)."""
+    누르면 지금 카드 몸통이 데스크톱은 오른쪽 판(`aside.mq-panel`), 폰은 셸 상세 시트에 선다(판 2 — 같은 POST 손잡이,
+    확인은 둘째 걸음). 줄 + 손댈 것 + 도는 중·차례는 `queue` 띠 자리라 4초·30초마다 다시 받고, 오늘 끝남·접힌 줄은
+    30초 갱신 몫이다. 고른 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 고른다(`web/mq.js`)."""
     try:
         conn = tracker.connect()
         try:
@@ -2250,16 +2355,19 @@ def render_page(token, pushed=False, raced=False, show_all=False):
             "flaky", f"flaky {merge_worker.FLAKY_WINDOW_DAYS}일 · {sum(int(g['n']) for g in flaky)}번 · "
                      f"테스트 {len({g['test'] for g in flaky})}개", _flaky_card(flaky))
     folds += merge_rows_view.fold_html("help", "이 화면 도움말", _help_card(halts))
-    # 띠 자리를 4초·30초마다 다시 받는 스크립트(이슈 #1217 마크 2)와 행 펼침·주소 조각(이슈 #2413)은 맨 끝에 둔다.
-    body = (f"<style>{ui.MQ_CSS}</style><div class=\"mq\">"
+    # 띠 자리를 4초·30초마다 다시 받는 스크립트(이슈 #1217 마크 2), 공용 지연 실행 엔진(내리기 10초 되돌리기),
+    # 판·시트·주소 조각(이슈 #2413)은 맨 끝에 둔다 — 엔진이 화면 스크립트보다 먼저다.
+    reload_attr = "" if (pushed or raced) else ' data-mqreload="30"'
+    body = (f'<style>{ui.MQ_CSS}</style><div class="mq"{reload_attr}><div class="mq-grid"><div class="mq-col">'
             + (_pushed_banner() if pushed else "")
             + (_push_raced_banner() if raced else "")
             + live + done
             + f'<section class="mq-sec mq-folds">{folds}</section>'
-            + f"</div><script>{ui.MERGE_BAND_JS}</script><script>{ui.MQ_JS}</script>")
-    # 자동갱신(spec 4-3) — 이 화면엔 텍스트 입력이 없다(hidden 뿐, 실측). 텍스트 입력을 더하면
-    # refresh 를 빼거나 '진행 중일 때만' 으로 좁혀라 — 테스트가 먼저 잡는다.
-    return ui.page("머지 큐", body, active="/merge", refresh=None if (pushed or raced) else 30)
+            + '</div><aside class="mq-panel" id="mq-panel" aria-label="고른 것" tabindex="-1" hidden></aside></div></div>'
+            + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.MQ_JS}</script>")
+    # 30초 갱신은 `web/mq.js` 타이머다 — 둘째 걸음·되돌리기 유예·글 칸 초점이면 미룬다(meta refresh 는 미룰 수
+    # 없다). pushed/raced 화면은 같은 주소로 돌아오면 배너가 되살아나므로 표지를 안 단다.
+    return ui.page("머지 큐", body, active="/merge", refresh=None)
 
 
 def handle_run(rid, _form):
@@ -2564,6 +2672,37 @@ def handle_auto_toggle(form):
     return 200, "", flow.back_loc(form) or "/merge"
 
 
+PUSH_FORCE_TEXT = "경고를 보았다 — 그래도 지금 push 한다(강행)"
+PUSH_GATE_SKIP_TEXT = "게이트를 건너뛰고 머지 큐 초록 커밋을 바로 민다(통합 시험·node 임계 레인은 다음 정기 회차가 잰다)"
+
+
+def _push_confirm_bits(repo, pending, window):
+    """「지금 push」 확인의 말 — 확인 화면(`_push_confirm_page`)과 둘째 걸음(`_push_step`)이 같은 말을 쓴다(이슈
+    #2413 판 2). → 사전: title·msg·label(확인 단추 글)·need(강행 칸 글, 창 밖만)·gate(게이트 생략 칸을 다나 — 배치만)."""
+    spec = push_spec(repo) or {}
+    base = (config.merge_repo(repo) or {}).get("base", "")
+    label = _repo_label(repo)
+    ok, reason = window
+    count = "확인 못 함" if pending is None else f"{pending}건"
+    if spec.get("how") == "direct":
+        return {"title": f"정말 지금 push 할까 — {label}",
+                "msg": (f"대기 커밋 {count} — 콘솔이 직접 민다: `git push origin {base}`. "
+                        "실패하면 거기서 멈추고 사유를 그대로 낸다 — pull·merge·force 를 "
+                        "콘솔이 대신 치지 않는다."),
+                "label": f"지금 push — {label}", "need": "", "gate": False}
+    if ok:
+        return {"title": f"정말 지금 push 할까 — {label}",
+                "msg": (f"대기 커밋 {count} — 게이트 빌드(약 20분)를 돌고 push 하는 배치 "
+                        "세션을 지금 띄운다. 팀 Discord 알림이 1회 더 간다."),
+                "label": "지금 push", "need": "", "gate": True}
+    return {"title": f"근무외 push — {label}",
+            "msg": (f"{reason} — 대기 커밋 {count}. 무인 발사라 강행하면 **실제로 push "
+                    "되고** 팀 Discord 에 근무외 알림이 간다. 근무외 push 를 막던 훅은 "
+                    "해제됐으니 이 경고가 마지막 자리다. 강행 체크 없이 누르면 아무것도 "
+                    "안 띄운다."),
+            "label": "강행 — 지금 push", "need": PUSH_FORCE_TEXT, "gate": True}
+
+
 def _push_confirm_page(token, repo, pending, window):
     """확인 1단(폰 오탭 회피). **창을 보는 저장소만 두 벌**이다 — 창 안:
     체크박스 없음 / 창 밖: 경고 + `force=1` 체크박스(강행). 창을 안 보는
@@ -2575,45 +2714,36 @@ def _push_confirm_page(token, repo, pending, window):
     바로 남의 저장소를 미는 길이다.
 
     배치 갈래 두 벌엔 「게이트 생략」(`gate=skip`, #2067) 체크박스를 단다 — 기본
-    꺼짐이고 재표시 때도 되싣지 않는다(옛 탭 재제출이 생략이 되지 않게)."""
-    spec = push_spec(repo) or {}
-    base = (config.merge_repo(repo) or {}).get("base", "")
-    label = _repo_label(repo)
-    ok, reason = window
-    count = "확인 못 함" if pending is None else f"{pending}건"
-    repo_field = ui.hidden("repo", repo)
-    if spec.get("how") == "direct":
-        return batch._confirm_page(
-            f"정말 지금 push 할까 — {label}",
-            f"대기 커밋 {count} — 콘솔이 직접 민다: `git push origin {base}`. "
-            "실패하면 거기서 멈추고 사유를 그대로 낸다 — pull·merge·force 를 "
-            "콘솔이 대신 치지 않는다.",
-            "/merge/push", token, f"지금 push — {label}", back="/merge",
-            page_title="머지 큐", extra=repo_field)
-    gate_skip = ('<label class="meta" style="display:block;margin:.6em 0">'
-                 '<input type="checkbox" name="gate" value="skip"> '
-                 '게이트를 건너뛰고 머지 큐 초록 커밋을 바로 민다'
-                 '(통합 시험·node 임계 레인은 다음 정기 회차가 잰다)</label>')
-    if ok:
-        return batch._confirm_page(
-            f"정말 지금 push 할까 — {label}",
-            f"대기 커밋 {count} — 게이트 빌드(약 20분)를 돌고 push 하는 배치 "
-            "세션을 지금 띄운다. 팀 Discord 알림이 1회 더 간다.",
-            "/merge/push", token, "지금 push", back="/merge",
-            page_title="머지 큐", extra=repo_field + gate_skip)
-    extra = (repo_field
-             + '<label class="meta" style="display:block;margin:.6em 0">'
-               '<input type="checkbox" name="force" value="1"> '
-               '경고를 보았다 — 그래도 지금 push 한다(강행)</label>'
-             + gate_skip)
-    return batch._confirm_page(
-        f"근무외 push — {label}",
-        f"{reason} — 대기 커밋 {count}. 무인 발사라 강행하면 **실제로 push "
-        "되고** 팀 Discord 에 근무외 알림이 간다. 근무외 push 를 막던 훅은 "
-        "해제됐으니 이 경고가 마지막 자리다. 강행 체크 없이 누르면 아무것도 "
-        "안 띄운다.",
-        "/merge/push", token, "강행 — 지금 push", back="/merge",
-        page_title="머지 큐", extra=extra)
+    꺼짐이고 재표시 때도 되싣지 않는다(옛 탭 재제출이 생략이 되지 않게).
+
+    말은 `_push_confirm_bits` 가 정본이다(화면 둘째 걸음과 같은 말, 이슈 #2413 판 2). 이 화면은 `.mq` 밖이라
+    인라인 style 라벨을 그대로 둔다."""
+    b = _push_confirm_bits(repo, pending, window)
+    extra = ui.hidden("repo", repo)
+    if b["need"]:
+        extra += ('<label class="meta" style="display:block;margin:.6em 0">'
+                  f'<input type="checkbox" name="force" value="1"> {b["need"]}</label>')
+    if b["gate"]:
+        extra += ('<label class="meta" style="display:block;margin:.6em 0">'
+                  f'<input type="checkbox" name="gate" value="skip"> {PUSH_GATE_SKIP_TEXT}</label>')
+    return batch._confirm_page(b["title"], b["msg"], "/merge/push", token, b["label"], back="/merge",
+                               page_title="머지 큐", extra=extra)
+
+
+def _push_step(token, repo, pending, window, *, tip=""):
+    """「지금 push」 둘째 걸음(이슈 #2413 판 2) — 확인 화면과 같은 말·같은 칸(`confirm=1`·`repo`·`force`·`gate`)을
+    한 폼에 싣는다. 서버는 `confirm=1` 이면 확인 화면을 건너뛰고 그대로 실행한다(손잡이 그대로). `tip` 은 첫 단추
+    툴팁(없으면 갈래별 기본 글)."""
+    b = _push_confirm_bits(repo, pending, window)
+    if not tip:
+        tip = ("콘솔이 직접 민다 — 확인 한 번" if (push_spec(repo) or {}).get("how") == "direct"
+               else "배치 push 세션을 당긴다 — 누르면 그 자리에서 근무 창 판정을 보이고 한 번 더 묻는다")
+    gate = (f'<label class="mq-cf-need"><input type="checkbox" name="gate" value="skip"> {PUSH_GATE_SKIP_TEXT}</label>'
+            if b["gate"] else "")
+    msg = f"{b['title']} — {b['msg']}"
+    return _confirm_form("/merge/push", token, "지금 push", "upload", msg, msg_html=_cf_marks(msg), ghost=True,
+                         ok=b["label"], need=("force", "1", b["need"]) if b["need"] else None, extra=gate,
+                         fields=(("confirm", "1"), ("repo", repo)), tip=tip)
 
 
 def _merge_back_card(label="머지 큐로 돌아가기", href="/merge"):
