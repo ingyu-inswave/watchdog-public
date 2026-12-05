@@ -348,3 +348,37 @@ def test_sheet_class_names_stay_out_of_the_gantt_css():
     used = set(re.findall(r"\.([A-Za-z][\w-]*)", css))
     assert "gbar" in used, "간트 막대 선택자를 못 뽑았다 — 이 그물이 비었다"
     assert (emitted & used) - _SHARED_CLASSES == set()
+
+
+# ── 막(바깥) 탭이 밑 요소까지 누르지 않는다(이슈 #2418) ──────────────────────
+
+def _fn_body(src, name):
+    i = src.index("function " + name + "(")
+    return src[i:src.index("\n  }", i)]
+
+
+def test_scrim_pointerup_close_eats_that_pointers_click():
+    """pointerup 으로 막을 닫으면 막이 비켜 뒤따르는 click 이 막 밑 요소에 떨어진다 — 머지 큐 줄 위를 탭해 닫으면
+    다른 줄 시트가 열렸다. pointerup 닫기 두 자리(막 리스너·`endAll` 의 막 갈래)가 모두 click 삼키기를 거는 닫기를
+    부르고, click 캡처가 그 삼키기를 억제 플래그보다 먼저 본다. 실행 결과는 `tests/live/sheet-scrim-tap.mjs`."""
+    js = ui.SHEET_JS
+    assert "scrim.addEventListener('pointerup', function(e){ if (!sd && !held(e)) closeByUp(e); });" in js
+    assert "pend.kind === 'scrim') closeByUp(e);" in js
+    assert "pend.kind === 'scrim') closeSheet();" not in js
+    up = _fn_body(js, "closeByUp")
+    assert "closeSheet()" in up and "e.pointerId" in up
+    eat = _fn_body(js, "eaten")
+    # 같은 손가락만 — 다른 pointerId 의 탭은 삼키지 않는다(닫자마자 다시 누른 탭이 사라지지 않게)
+    assert "e.pointerId !== eatClick.pid) return false" in eat
+    assert "> 400" in eat
+    i = js.index("document.addEventListener('click', function(e){")
+    head = js[i:i + 200]
+    eat_line = "    if (eaten(e)) { e.preventDefault(); e.stopPropagation(); return; }"
+    assert eat_line in head and head.index(eat_line) < head.index("suppressClick")
+
+
+def test_scrim_takes_touch_drags_itself():
+    """막에 touch-action 이 없으면 손가락 쓸기를 브라우저가 스크롤로 가져가 pointercancel 을 내고, pointerup 닫기
+    (닫는 길 8)가 안 돈다 — 마우스로 재면 초록이라 라이브 하네스가 CDP 터치로 잰다."""
+    rule = css_rule(ui.CSS, "  .sheetscrim")
+    assert "touch-action:none" in rule

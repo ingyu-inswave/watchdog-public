@@ -2336,8 +2336,10 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   /* 층: 하단 탭 40 · FAB 스크림 46 · FAB 47 · 토스트 50 · 드로어 스크림 55 ·
      드로어 60. 시트는 그 위 빈 자리를 쓴다(스크림 65 / 본체 70) — 드로어를
      덮어야 드로어가 열린 채로 시트가 떠도 앞뒤가 안 뒤집힌다. */
+  /* touch-action:none — 막을 손가락으로 쓸면 브라우저가 그 손짓을 스크롤로 가져가 pointercancel 을 내고, pointerup 닫기
+     (닫는 길 8)가 안 돈다(이슈 #2418 실측: CDP 터치로 막을 쓸면 시트가 열린 채였다 — 마우스로 재면 초록이다). */
   .sheetscrim{position:fixed;inset:0;z-index:65;background:rgba(10,14,22,.42);
-    opacity:0;pointer-events:none;transition:opacity .18s ease}
+    opacity:0;pointer-events:none;transition:opacity .18s ease;touch-action:none}
   /* 아래 `.sheet`·`.ptr` 의 display 는 블록 머리에서 켠다 */
   .sheetscrim.on{opacity:1;pointer-events:auto}
   .sheet{position:fixed;left:0;right:0;bottom:0;z-index:70;

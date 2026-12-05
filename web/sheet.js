@@ -624,7 +624,22 @@
   /* 어두운 바깥 — 탭이든 쓸기든 닫는다. click 만 보면 끌기가 길 때 브라우저가
      click 을 안 내 「쓸었는데 아무 일도 안 난다」가 된다(닫는 길 7·8). */
   scrim.addEventListener('click', function(){ closeSheet(); });
-  scrim.addEventListener('pointerup', function(e){ if (!sd && !held(e)) closeSheet(); });
+  scrim.addEventListener('pointerup', function(e){ if (!sd && !held(e)) closeByUp(e); });
+  /* pointerup 으로 닫으면 막이 그 자리에서 비켜(pointer-events 해제) 뒤따르는 같은 손가락의 click 이 **막 밑 요소**에
+     떨어진다 — 머지 큐 줄 위를 탭해 닫으면 다른 줄 시트가 열리고 칩 근처면 그 화면으로 넘어갔다(이슈 #2418).
+     그 손가락의 click 하나만 짧게 삼킨다. 다른 손가락(pointerId 가 다르다)의 탭은 그대로 둔다 — `armSuppress` 처럼
+     아무 click 이나 먹으면 닫자마자 다시 누른 탭이 사라진다. 긴 쓸기 뒤처럼 click 이 안 오면 시한(400ms)이 푼다. */
+  var eatClick = null;
+  function closeByUp(e){
+    closeSheet();
+    eatClick = { pid: e && e.pointerId != null ? e.pointerId : null, t: Date.now() };
+  }
+  function eaten(e){
+    if (!eatClick) return false;
+    if (Date.now() - eatClick.t > 400) { eatClick = null; return false; }
+    if (eatClick.pid !== null && e.pointerId != null && e.pointerId !== eatClick.pid) return false;
+    eatClick = null; return true;
+  }
   /* 길게 누르기로 연 상세 시트 — 그 손가락의 떼기는 닫기가 아니다(esqSheet.open 의 hold) */
   function held(e){ return hold !== null && e && e.pointerId === hold; }
 
@@ -735,7 +750,7 @@
     var id = e ? e.pointerId : null;
     if (mine(lp, id)) lpCancel();
     if (mine(sd, id)) sdEnd();
-    else if (!sd && mine(pend, id) && pend.kind === 'scrim') closeSheet();
+    else if (!sd && mine(pend, id) && pend.kind === 'scrim') closeByUp(e);
     else if (!sd && mine(pend, id) && pend.kind === 'open' && pend.band && e &&
              Math.abs(e.clientX - pend.x0) < 8 && Math.abs(e.clientY - pend.y0) < 8) {
       passThrough(e.clientX, e.clientY);
@@ -804,12 +819,13 @@
     closeSheet();
     sheet.style.height = ''; sheet.classList.remove('resizing');
     body.classList.remove('gesturing', 'navhide');
-    suppressClick = false; lastY = 0;
+    suppressClick = false; eatClick = null; lastY = 0;
   });
 
   /* click 은 **캡처**로 받는다 — 다른 층(FAB·팝오버)이 먼저 보기 전에 억제
      플래그를 풀어야 하고, 켜진 탭 재탭은 링크 이동보다 먼저 가로채야 한다. */
   document.addEventListener('click', function(e){
+    if (eaten(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (suppressClick) {
       suppressClick = false;
       e.preventDefault(); e.stopPropagation(); return;
