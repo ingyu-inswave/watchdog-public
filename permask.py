@@ -6,6 +6,8 @@
 30분(`TTL_SEC`) 안에 답이 없으면 훅이 `POST /api/perm/<id>/expire` 로 닫고 터미널 창으로 넘긴다 — 두 번째 알림이 붙는
 명령(`claude attach <id8>`)을 알린다. 첫 알림이 폰에 가지 않았으면(조용시간·음소거·발송 실패) 요청을 그 자리에서 닫고
 만들기 응답의 `notified` 를 거짓으로 돌려준다 — 훅은 기다리지 않고 바로 터미널 창으로 넘긴다(아무도 모르는 30분 붙잡기 방지).
+단 조용시간에 막힌 것은 닫지 않는다(이슈 #20002) — 마감을 조용시간 끝 + 30분(`quiet_deadline`)으로 늘려 사람이 깬 뒤 화면에서
+답하게 하고, 조용시간이 끝날 때 밤사이 묶음(`tick.check_quiet_release`)이 열린 요청을 이슈 번호와 명령 한 줄로 싣는다.
 
 지키는 것:
 - **키 원문은 표에 두지 않는다** — sha256 hex(`key_hash`)만 둔다. 원문은 만들기 응답과 알림 주소에 실리므로 알림
@@ -36,7 +38,9 @@ import tracker
 import transcript
 import ui
 
-TTL_SEC = 1800                  # 답을 기다리는 시간 — 훅의 timeout(1860초)보다 짧아야 한다
+TTL_SEC = 1800                  # 답을 기다리는 시간(평시)
+QUIET_GRACE_SEC = 1800          # 조용시간에 생긴 요청은 조용시간 끝 + 이만큼까지 연다(이슈 #20002)
+MAX_TTL_SEC = 12 * 3600         # 열어 두는 상한 — 훅의 timeout(`hooks.json` 43260초)보다 짧아야 한다
 TOOL_INPUT_MAX = 64 * 1024      # 도구 입력 JSON 글 상한(넘으면 잘라 표시)
 REASON_MAX = 200                # 거절 사유 상한
 UA_MAX = 300
@@ -150,7 +154,9 @@ def open_request(conn, fields, *, now=None):
     키는 이 반환값에만 실린다 — 표에는 해시만 들어간다. 첫 알림이 폰에 가지 않았으면(`notified` 거짓) 요청을 바로
     `expired` 로 닫는다(두 번째 알림 없이) — 훅은 기다리지 않고 터미널 창으로 넘기고, 나중에 알림함에서 그 주소를
     열어도 답이 허공으로 가지 않는다. 단 이슈 카드(`issue_card`)는 알림이 안 가도 닫지 않는다 — 이슈 패널이 답할 수
-    있다(이슈 #2112 설계 5.6-2). `fields["can_answer"]` 가 정확히 참이고 도구가 `ASK_TOOL` 일 때만 `can_answer=1` 이다."""
+    있다(이슈 #2112 설계 5.6-2). 조용시간에 막힌 권한 창(질문 카드 아님)도 닫지 않고 마감을 `quiet_deadline` 으로 늘린다
+    (이슈 #20002) — 그때 돌려주는 `expires_at` 은 늘린 마감이다. `fields["can_answer"]` 가 정확히 참이고 도구가 `ASK_TOOL`
+    일 때만 `can_answer=1` 이다."""
     at = now or _now()
     exp = at + datetime.timedelta(seconds=TTL_SEC)
     key = secrets.token_urlsafe(24)
@@ -165,12 +171,48 @@ def open_request(conn, fields, *, now=None):
          vals["cwd"], tool_name, _tool_input_text(tool_input), _command(tool_name, tool_input), can_answer))
     conn.commit()
     rid = cur.lastrowid
-    notified = _notify_ask(conn, rid, key)
+    notified, gate = _notify_ask(conn, rid, key)
     if not notified and issue_card(conn, _row(conn, "SELECT * FROM perm_ask WHERE id=?", (rid,))) is None:
-        conn.execute("UPDATE perm_ask SET state='expired', answered_at=? WHERE id=? AND state='pending'",
-                     (_stamp(at), rid))
+        late = quiet_deadline(conn, at) if gate == "quiet" and not can_answer else None
+        if late is not None:        # 조용시간 권한 창 — 닫지 않고 사람이 깬 뒤까지 연다(이슈 #20002, 질문 카드는 아니다)
+            exp = late
+            conn.execute("UPDATE perm_ask SET expires_at=? WHERE id=? AND state='pending'", (_stamp(exp), rid))
+        else:
+            conn.execute("UPDATE perm_ask SET state='expired', answered_at=? WHERE id=? AND state='pending'",
+                         (_stamp(at), rid))
         conn.commit()
     return rid, key, _stamp(exp), notified
+
+
+def quiet_deadline(conn, at):
+    """`at` 이 조용시간 안이면 늘린 마감(조용시간 끝 + `QUIET_GRACE_SEC`, `at + MAX_TTL_SEC` 상한), 밖이면 None. 조용시간은
+    알림 설정(`notify.load_pref` 의 `quiet_from`·`quiet_to`)이고, 같은 값이면 조용시간이 없다(`notify.in_quiet`)."""
+    try:
+        pref = notify.load_pref(conn)
+        start = notify._hm(pref.get("quiet_from"), notify._hm(notify.DEFAULTS["quiet_from"], 0))
+        end = notify._hm(pref.get("quiet_to"), notify._hm(notify.DEFAULTS["quiet_to"], 0))
+    except Exception:  # noqa: BLE001 — 설정을 못 읽으면 늘리지 않는다(지금처럼 바로 닫는다)
+        return None
+    if not notify.in_quiet(at.hour * 60 + at.minute, start, end):
+        return None
+    stop = at.replace(hour=end // 60, minute=end % 60, second=0)
+    if stop <= at:
+        stop += datetime.timedelta(days=1)
+    return min(stop + datetime.timedelta(seconds=QUIET_GRACE_SEC), at + datetime.timedelta(seconds=MAX_TTL_SEC))
+
+
+def open_asks(conn, *, now=None):
+    """아직 답을 기다리는 권한 창 요청(질문 카드 빼고, 마감 전 `pending`) → `[{id, iid, name, line}]`(오래된 것부터).
+    `iid` 는 세션이 붙은 관제소 이슈 번호(없으면 None), `line` 은 명령 한 줄(앞 `BODY_HEAD` 자, Bash 가 아니면 도구 이름)."""
+    out = []
+    for r in conn.execute("SELECT * FROM perm_ask WHERE state='pending' AND can_answer=0 AND expires_at > ?"
+                          " ORDER BY id", (_stamp(now or _now()),)):
+        row = dict(r)
+        cmd = row["command"]
+        out.append({"id": row["id"], "iid": tracker.issue_of_sid(conn, row.get("session_id") or ""),
+                    "name": _name_of(row),
+                    "line": " ".join(cmd.split())[:BODY_HEAD] if cmd else (row["tool_name"] or "도구")})
+    return out
 
 
 def answer(conn, key, decision, reason="", ua="", *, now=None):
@@ -399,7 +441,8 @@ def issue_talk_url(conn, iid, row):
 
 
 def _notify_ask(conn, rid, key):
-    """첫 알림 → 폰에 보냈나(bool). 조용시간·음소거·발송 실패·예외는 거짓이다. 이슈 카드는 이슈 대화 면을 연다(설계 5.6-7)."""
+    """첫 알림 → `(폰에 보냈나, 게이트)`. 조용시간·음소거·발송 실패·예외는 거짓이고, 게이트는 원장 사유(`quiet` 등, 예외면
+    `error`)다. 이슈 카드는 이슈 대화 면을 연다(설계 5.6-7)."""
     row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (rid,))
     cmd = row["command"]
     body = " ".join(cmd.split())[:BODY_HEAD] if cmd else (row["tool_name"] or "도구")
@@ -413,13 +456,23 @@ def _notify_ask(conn, rid, key):
             "perm_ask", title, body=body, url=url, prio=4, burst=False, issue_id=iid,
             dedup=f"perm_ask:{rid}", actions=[{"action": "view", "label": "열기", "url": url}], conn=conn)
     except Exception:  # noqa: BLE001 — 알림을 못 냈으면 폰으로 답할 사람이 없다
+        return False, "error"
+    return bool(sent), _gate or ""
+
+
+def _extended(row):
+    """조용시간으로 마감을 늘린 행인가 — 마감이 만든 시각 + `TTL_SEC` 보다 뒤다."""
+    try:
+        made = datetime.datetime.strptime(row["created_at"], STAMP)
+        return datetime.datetime.strptime(row["expires_at"], STAMP) > made + datetime.timedelta(seconds=TTL_SEC)
+    except (KeyError, TypeError, ValueError):
         return False
-    return bool(sent)
 
 
 def _notify_expired(conn, row):
     id8 = (row.get("session_id") or "")[:8]
-    notify.emit_detail("perm_ask", f"권한 창 30분 지나 터미널로 넘김: {_name_of(row)}",
+    head = "권한 창 30분 지나" if not _extended(row) else f"권한 창 마감({str(row.get('expires_at'))[11:16]}) 지나"
+    notify.emit_detail("perm_ask", f"{head} 터미널로 넘김: {_name_of(row)}",
                        body=f"claude attach {id8}" if id8 else "세션에 붙어 답하라", prio=4, burst=False,
                        dedup=f"perm_ask_expired:{row['id']}", conn=conn)
 
@@ -436,17 +489,21 @@ def _notify_card_expired(conn, row, iid):
 
 def api_create(conn, raw):
     """`POST /api/perm` 본문(JSON 바이트) → `(code, obj)`. obj 는 `{"id","key","expires_at","ttl_sec","notified","wait"}`
-    — `wait` 는 `notified` 이거나 이슈 카드(이슈 패널이 답할 수 있다)일 때 참이다. 거짓이면 요청은 이미 닫혔고 훅은 바로
-    터미널 창으로 넘긴다."""
+    — `wait` 는 `notified` 이거나 이슈 카드(이슈 패널이 답할 수 있다)이거나 조용시간이라 열어 둔 요청일 때 참이다. 거짓이면
+    요청은 이미 닫혔고 훅은 바로 터미널 창으로 넘긴다. `ttl_sec` 는 만든 때부터 마감까지 초다(평시 `TTL_SEC`, 조용시간이면
+    조용시간 끝 + 30분까지)."""
     try:
         data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except (ValueError, UnicodeDecodeError):
         return 400, {"error": "본문이 JSON 이 아니다"}
     if not isinstance(data, dict):
         return 400, {"error": "본문은 JSON 객체다"}
-    rid, key, exp, notified = open_request(conn, data)
-    wait = notified or issue_card(conn, get(conn, rid)) is not None
-    return 200, {"id": rid, "key": key, "expires_at": exp, "ttl_sec": TTL_SEC, "notified": notified, "wait": wait}
+    at = _now()
+    rid, key, exp, notified = open_request(conn, data, now=at)
+    row = get(conn, rid)
+    wait = notified or issue_card(conn, row) is not None or (row is not None and row["state"] == "pending")
+    ttl = int((datetime.datetime.strptime(exp, STAMP) - at).total_seconds())
+    return 200, {"id": rid, "key": key, "expires_at": exp, "ttl_sec": ttl, "notified": notified, "wait": wait}
 
 
 def _answers_of(row):

@@ -95,7 +95,7 @@ SETTINGS_LAYOUT = sorted([
     ("Stop", None, "code-inbox.py", "--wait", 43200, True),
     # 이슈 #1992 — 옛 settings.json 에는 없던 두 줄(권한 창 폰 답, heredoc 안 `$$(` 막기)
     ("PreToolUse", "Bash", "heredoc-dollar-guard.py", "", 5, False),
-    ("PermissionRequest", None, "perm-ask.py", "", 1860, False),
+    ("PermissionRequest", None, "perm-ask.py", "", 43260, False),
     # 이슈 #2112 판 2 — 멈춤 문(매처 없음: 서브에이전트·모든 도구)
     ("PreToolUse", None, "session-stop-gate.sh", "", 5, False),
     # 이슈 #2294 판 D — 팀 규칙 한 겹(새 세션·/clear·압축 뒤, subagent)

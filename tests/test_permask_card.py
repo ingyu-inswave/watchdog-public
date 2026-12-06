@@ -42,7 +42,7 @@ def _now():
 
 @pytest.fixture
 def quiet(monkeypatch):
-    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: False)     # 조용시간 — 폰에 안 갔다
+    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (False, "quiet"))     # 조용시간 — 폰에 안 갔다
 
 
 @pytest.fixture

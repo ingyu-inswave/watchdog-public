@@ -103,7 +103,7 @@
           {
             "type": "command",
             "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\"",
-            "timeout": 1860
+            "timeout": 43260
           }
         ]
       }

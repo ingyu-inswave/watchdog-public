@@ -68,7 +68,7 @@ def _kst():
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
-    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: False)     # 폰에 안 갔다 — 이슈 카드는 그래도 기다린다
+    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (False, "quiet"))     # 폰에 안 갔다 — 이슈 카드는 그래도 기다린다
 
 
 def _card_row(conn):

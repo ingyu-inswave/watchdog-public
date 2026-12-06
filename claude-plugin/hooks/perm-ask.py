@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""권한 창 폰 답 훅(이슈 #1992) — `PermissionRequest` 에 걸린다(`hooks.json`, timeout 1860초).
+"""권한 창 폰 답 훅(이슈 #1992) — `PermissionRequest` 에 걸린다(`hooks.json`, timeout 43260초).
 
 백그라운드 세션(그 안의 subagent 포함)이 권한 창에 서면, 관제소에 요청을 만들고(`POST /api/perm`) 관제소가 사람에게
 폰 알림을 낸다. 사람이 알림이 여는 화면에서 승인·거절하면 이 훅이 그 답을 읽어(`GET /api/perm/<id>`, 3초마다) 세션에
-낸다 — 터미널 접속 없이 세션이 이어 간다. 마감(서버가 준 `ttl_sec`, 30분)에 닿으면 요청을 닫고
+낸다 — 터미널 접속 없이 세션이 이어 간다. 마감(서버가 준 `ttl_sec` — 평시 30분, 조용시간이면 조용시간 끝 + 30분까지,
+이슈 #20002)에 닿으면 요청을 닫고
 (`POST /api/perm/<id>/expire`) 아무것도 내지 않는다 — 지금처럼 터미널 창이 뜬다. 만들기 응답의 `wait` 가 거짓이면
 (폰에 알림이 안 갔고 이슈 패널이 답할 카드도 아니다) 기다리지 않고 바로 끝난다 — 아무도 모르는 30분 붙잡기를 하지
 않는다. `wait` 가 없는 옛 콘솔이면 `notified` 를 본다.
@@ -25,8 +26,8 @@
   env `WATCHDOG_OPS` → `config.OPS_SVC_BASE`). 요청은 `config.cli_request` 로 친다.
 - 관제소 모듈은 `watchdog` 명령의 자리에서 찾는다(`lib/wdtree.py`, 다른 훅과 같다).
 
-시험용 env: `PERM_ASK_POLL_SEC`(폴링 간격, 기본 3 · 카드 1), `PERM_ASK_MAX_SEC`(훅 전체 상한, 기본 1830 — timeout
-1860 보다 짧게).
+시험용 env: `PERM_ASK_POLL_SEC`(폴링 간격, 기본 3 · 카드 1), `PERM_ASK_MAX_SEC`(훅 전체 상한, 기본 43230 — timeout
+43260 보다 짧고 서버 `permask.MAX_TTL_SEC`(43200)보다 길게).
 """
 import datetime
 import json
@@ -179,7 +180,7 @@ def run(data, env=None):
     offset = (_size(tpath) or 0) if tpath else 0      # 이 뒤에 붙는 줄만 터미널 답이다(사건 순서 = 파일 순서)
     questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
     poll = _env_sec("PERM_ASK_POLL_SEC", 1.0 if card else 3.0)
-    cap = _env_sec("PERM_ASK_MAX_SEC", 1830.0)
+    cap = _env_sec("PERM_ASK_MAX_SEC", 43230.0)
     import wdtree
     tree = wdtree.tree()
     if not tree:

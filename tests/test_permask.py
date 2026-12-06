@@ -168,10 +168,10 @@ def test_redact_hides_the_key():
     assert permask.redact("/issues/7") == "/issues/7"
 
 
-@pytest.mark.parametrize("gate", ["quiet", "mute", "fail"])
+@pytest.mark.parametrize("gate", ["mute", "fail"])
 def test_not_notified_closes_the_request_at_once(conn, monkeypatch, gate):
-    """첫 알림이 폰에 안 갔으면(조용시간·음소거·발송 실패) 만들기가 `notified` 거짓을 돌려주고 요청을 바로 닫는다 —
-    두 번째 알림은 없고, 나중에 알림함에서 주소를 열어도 답이 들어가지 않는다."""
+    """첫 알림이 폰에 안 갔으면(음소거·발송 실패) 만들기가 `notified` 거짓을 돌려주고 요청을 바로 닫는다 —
+    두 번째 알림은 없고, 나중에 알림함에서 주소를 열어도 답이 들어가지 않는다. 조용시간은 닫지 않는다(`test_permask_quiet`)."""
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     calls = []
 

@@ -765,8 +765,13 @@ gzip 후). 첫 방문은 여기에 화면 본문 2~20KB 가 붙고, 재방문은
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer` 와 스크립트를 막는 CSP 가 붙는다. 답한 뒤에는 명령 전문을 내지 않는다.
 - 훅은 서버 상태가 정확히 `allow` 일 때만 allow 를 낸다. 포그라운드 세션(env `CLAUDE_JOB_DIR` 없음), 관제소를 못 찾음, 토큰 없음,
   요청 실패, 예외는 모두 출력 없이 0 이라 지금처럼 터미널 창이 뜬다. 토큰과 주소는 `bin/notify` 와 같은 `config.cli_token` 이다.
-- 첫 알림이 폰에 가지 않으면(조용시간·음소거·발송 실패) 만들기 응답의 `notified` 가 거짓이고 요청은 그 자리에서 `expired` 로
+- 첫 알림이 폰에 가지 않으면(음소거·발송 실패) 만들기 응답의 `notified` 가 거짓이고 요청은 그 자리에서 `expired` 로
   닫힌다. 훅은 기다리지 않고 출력 없이 끝나 바로 터미널 창이 뜬다 — 아무도 모르는 30분 붙잡기를 하지 않는다.
+- 조용시간에 막힌 권한 창(질문 카드 아님)은 닫지 않는다(이슈 #20002). 마감이 조용시간 끝 + 30분(`quiet_deadline`, 상한
+  `MAX_TTL_SEC` 12시간)으로 늘고 `wait` 가 참이라 훅이 그때까지 기다린다 — 훅 timeout 은 그래서 43260초다(Claude Code 는 훅
+  timeout 을 2^31ms 로만 묶는다, 2.1.337 실측). 조용시간이 끝날 때 밤사이 묶음(`tick.check_quiet_release`)이 열린 요청을
+  `권한 창 #<이슈>: <명령 한 줄>` 줄로 싣는다(`open_asks`). 만료 알림 제목은 늘린 행이면 「권한 창 마감(HH:MM) 지나」다.
+  밤 03:20 요청이 즉시 닫혀 세션이 4시간 넘게 터미널 대화상자에 서 있던 일(perm_ask 111)이 계기다.
 - 훅의 마감은 서버가 준 `ttl_sec`(상대값)을 먼저 쓰고, 없을 때만 `expires_at` 을 읽는다.
 - 세션 이름은 `$CLAUDE_JOB_DIR/state.json` 의 `name`, 없으면 `respawnFlags` 의 `--name` 다음 값, 없으면 `session_id` 앞 8자다.
 

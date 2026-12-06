@@ -207,9 +207,23 @@ def check_quiet_release(conn, now=None, emit_fn=None):
                          (since,)).fetchone()["c"]
     if not n:
         return
+    lines = _open_perm_lines(conn, at)
     emit(kind="quiet_digest", title=f"밤사이 {n}건",
-         body="조용시간에 막힌 알림이 있다",
+         body="\n".join(["조용시간에 막힌 알림이 있다", *lines]),
          url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"])
+
+
+def _open_perm_lines(conn, at):
+    """밤사이 묶음 본문에 붙일 열린 권한 창 요청 줄(이슈 #20002) — 「권한 창 #<이슈>: <명령 한 줄>」(이슈가 없으면 세션 이름).
+    조용시간에 막힌 요청은 마감이 조용시간 끝 + 30분이라 이 묶음이 나갈 때 아직 열려 있고, 사람은 이 줄을 보고 이슈 화면이나
+    알림함의 권한 창에서 답한다. 못 읽으면 빈 목록(묶음은 그대로 나간다)."""
+    try:
+        import permask
+        asks = permask.open_asks(conn, now=datetime.datetime.fromisoformat(at[:19]))
+    except Exception as e:  # noqa: BLE001
+        print(f"[tick] 열린 권한 요청을 못 읽었다(묶음은 나간다): {e}", file=sys.stderr)
+        return []
+    return [f"권한 창 {'#' + str(a['iid']) if a['iid'] else a['name']}: {a['line']}" for a in asks]
 
 
 def check_notice_digest(conn, now=None, emit_fn=None):
