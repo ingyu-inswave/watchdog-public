@@ -157,7 +157,7 @@
         return '<a href="' + esc(c.path) + '">' + ic(c.icon) + esc(c.label) + '</a>'; }).join('') + '</div>';
   }
   /* 「이어 가는 대화」 절(이슈 #2348 판 1, 판단 49) — 메뉴 시트 맨 위(「최근」 줄 바로 아래)에 나를 기다림·일하는 중 대화 최대
-     셋과 끝 줄 「대화 모두 보기」. 줄은 서버 조각(`/sessions/talk?top=3`)이 그린다 — 여기서는 갈아 끼우기만 한다.
+     셋과 끝 줄 「이슈에서 모두 보기」(이슈 #2417 판단 26 — 대화 찾기·열기는 이슈 목록에서 한다). 줄은 서버 조각(`/sessions/talk?top=3`)이 그린다 — 여기서는 갈아 끼우기만 한다.
      시트를 열 때마다 마지막으로 받은 조각(`sessionStorage` `talk:top`)을 바로 그리고 같은 주소를 다시 받아 갈아 끼운다
      (stale-while-revalidate). 늦은 응답은 시트가 닫혔거나 그 사이 시트가 다시 채워졌으면 버린다. 받기에 실패하면(또는
      조각이 끝 줄을 안 담으면) 끝 줄만 남긴다. 조각의 주소는 서버가 접두를 붙여 내려 주고, 받는 주소는 `WD_BASE` 를 붙인다(아래 `app` 표지는 접두 없는 앱 경로 값이라는 뜻). */
@@ -166,10 +166,11 @@
   function talkCached(){
     try { return sessionStorage.getItem(TALK_KEY) || ''; } catch (e) { return ''; }
   }
-  /* 끝 줄 하나 — 서버 조각의 `.tl-all` 줄과 같은 꼴. 목록 주소는 받는 주소에서 떼어 쓴다(화면 경로를 이 파일에 또 적지 않는다) */
+  /* 끝 줄 하나 — 서버 조각의 `.tl-all` 줄(`talklist.ALL_HREF`·`ALL_LABEL`)과 같은 꼴·같은 글. 이슈 목록으로 간다(#2417). 주소는 시트 껍데기의 `data-talk-all`(`ui.TALK_ALL_HREF`, 서버가 접두를 붙였다)에서 읽는다 */
+  var TALK_ALL = (sheet && sheet.getAttribute('data-talk-all')) || '';
   function talkAll(){
-    return '<a class="tl-row tl-all" href="' + esc(talkBase() + TALK_SRC.split('/talk?')[0]) + '">' +
-      '<span class="tl-ic">' + ic('forum') + '</span><span class="tl-t">대화 모두 보기</span>' +
+    return '<a class="tl-row tl-all" href="' + esc(TALK_ALL) + '">' +
+      '<span class="tl-ic">' + ic('forum') + '</span><span class="tl-t">이슈에서 모두 보기</span>' +
       '<span class="tl-go">' + ic('chevron_right') + '</span></a>';
   }
   function talkHtml(){

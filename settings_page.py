@@ -29,6 +29,7 @@ text 를 비울 수 없다 — 비우기는 화면 폼(전체)으로.
 """
 import re
 import sqlite3
+import time
 
 import auth
 import defaults
@@ -121,6 +122,79 @@ def _my_menu_card():
             f'<p class="meta"><a href="{ui.base()}/settings/menu">내 메뉴 고치기</a></p></div>')
 
 
+# 사외 길 칸(이슈 #2294 판 F 작업 8) — 상태마다 한 줄. 이 글이 화면의 정본이고 `tests/test_relay_switch.py` 가 아홉 줄을 골든으로 잰다.
+RELAY_RISK = "켜면 서버가 사외 요청을 평문으로 본다 — 서버를 운영하는 사람이 사외에서 오가는 화면 내용을 볼 수 있다."
+RELAY_STATE_WORDS = {
+    "off": "꺼져 있다 — 사외에서는 이 콘솔에 들어올 수 없다.",
+    "connecting": "서버에 잇는 중이다.",
+    "up": "열려 있다 — 사외 브라우저·폰이 팀 서버를 거쳐 이 콘솔에 들어온다.",
+    "down": "끊겼다 — 곧 다시 잇는다.",
+    "taken": "다른 콘솔이 이 아이디의 사외 길을 쥐고 있다.",
+    "waiting_grant": "포털 허용을 기다린다 — 포털 「내 연결 토큰」에서 이 토큰의 사외 길을 허용해야 열린다.",
+    "token_refused": "서버가 이 연결 토큰을 받지 않는다 — 포털에서 새 토큰을 받아 토큰 파일을 바꿔라.",
+    "upgrade": "이 콘솔의 판이 서버가 받는 폭 밖이다 — 콘솔을 올리고 다시 띄워라.",
+    "unsupported": "서버가 사외 길을 모른다(옛 판) — 서버를 올려야 한다.",
+}
+
+
+def relay_state():
+    """사외 길 칸이 그릴 사실 넷 — `(상태 사전, 켜짐, 주인 아이디, 서버 주소)`. 콘솔 설정은 읽기 전용으로 읽고, 상태는 중계 스레드의
+    메모리다(스레드가 없으면 꺼짐)."""
+    import relay_client
+    import teamapi
+    on, owner = relay_client._read_switch()
+    cl = relay_client.CLIENT
+    st = cl.status() if cl is not None else {"state": "off", "since": 0, "outside_url": "", "reason": "",
+                                              "next_try": None, "holder": ""}
+    return st, on, owner, teamapi.url()
+
+
+def relay_card(token, st, *, enabled, owner, team_url, now=None):
+    """「사외 길」 카드 — 상태 글, 서버 주소, 위험 한 줄, 켜기(꺼짐일 때) 또는 끄기 단추. 순수 함수(시계는 `now`)."""
+    state = st.get("state") or "off"
+    word = RELAY_STATE_WORDS.get(state, state)
+    lines = [f'<p class="meta" data-relay-state="{ui.esc(state)}">{ui.esc(word)}</p>']
+    reason = st.get("reason") or ""
+    if reason and state not in ("off", "up"):
+        lines.append(f'<p class="meta">까닭: {ui.esc(reason)}</p>')
+    holder = st.get("holder") or ""
+    if state == "taken" and holder:
+        lines.append(f'<p class="meta">쥔 콘솔: {ui.esc(holder)}</p>')
+    nt = st.get("next_try")
+    if nt and state in ("down", "taken", "waiting_grant", "unsupported"):
+        left = max(0, int(nt - (time.time() if now is None else now)))
+        lines.append(f'<p class="meta">다음 시도: 약 {left}초 뒤</p>')
+    if team_url:
+        lines.append(f'<p class="meta">서버: {ui.esc(team_url)}</p>')
+    else:
+        lines.append('<p class="meta">팀 서버 주소가 없다 — 사이트 설정의 <code>[team] url</code> 을 적어야 쓸 수 있다.</p>')
+    if state == "up" and st.get("outside_url"):
+        lines.append(f'<p class="meta">사외 주소: {ui.esc(st["outside_url"])}/</p>')
+    if state == "waiting_grant" and team_url:
+        portal = team_url.rstrip("/") + "/token"
+        lines.append(f'<p class="meta"><a href="{ui.addr(ui.esc(portal))}">포털 「내 연결 토큰」 열기</a></p>')
+    if enabled:
+        if owner:
+            lines.append(f'<p class="meta">주인: {ui.esc(owner)}</p>')
+        lines.append(f'<form method="post" action="{ui.base()}/relay/off">{ui.hidden("token", token)}'
+                     '<div class="btns end"><button type="submit" class="btn sm">사외 길 끄기</button></div></form>')
+    elif team_url:
+        lines.append(f'<p class="meta">{ui.esc(RELAY_RISK)}</p>')
+        lines.append(f'<form method="post" action="{ui.base()}/relay/on">{ui.hidden("token", token)}'
+                     '<div class="btns end"><button type="submit" class="btn sm">사외 길 켜기</button></div></form>')
+    return ('<div class="card" id="relay-card"><div class="card-head">'
+            '<span class="card-title">사외 길</span></div>' + "".join(lines) + '</div>')
+
+
+def _relay_card_live(token):
+    try:
+        st, on, owner, team_url = relay_state()
+        return relay_card(token, st, enabled=on, owner=owner, team_url=team_url)
+    except Exception as e:  # noqa: BLE001 — 사외 길 칸이 설정 화면 전체를 죽이지 않는다
+        return ('<div class="card"><div class="card-head"><span class="card-title">사외 길</span></div>'
+                f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
+
+
 def render_page(token):
     try:
         conn = tracker.connect()
@@ -150,7 +224,9 @@ def render_page(token):
         + '<div class="card"><div class="btns">'
         f'<button type="submit" class="btn wide">{ui.icon("save")} 저장'
         '</button></div></div></form>'
-        '<div class="card"><div class="card-head">'
+        # 사외 길(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
+        + _relay_card_live(token)
+        + '<div class="card"><div class="card-head">'
         '<span class="card-title">알림 게이트</span></div>'
         '<p class="meta">조용시간·최소 중요도·음소거는 알림 화면의 폼이 '
         '정본이다.</p>'

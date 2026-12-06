@@ -539,8 +539,8 @@ def api_terminal(conn, rid):
 
 # ── 화면(토큰 없는 단독 HTML) ─────────────────────────────────────────────────
 
-# 응답 헤더 — 키가 든 주소가 캐시·Referer 로 새지 않게 한다. 화면에 스크립트가 없어 스크립트는 통째로 막는다.
-PAGE_HEADERS = (("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+# 응답 헤더 — 키가 든 주소가 캐시·다른 출처 Referer 로 새지 않게 한다(`same-origin` — 사외 길에서는 서버의 문지기가 같은 출처 Referer 로 접두를 대조해야 해서 `no-referrer` 가 아니다). 화면에 스크립트가 없어 스크립트는 통째로 막는다.
+PAGE_HEADERS = (("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"),
                 ("X-Content-Type-Options", "nosniff"),
                 ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self';"
                                             " base-uri 'none'; frame-ancestors 'none'"))
@@ -570,7 +570,7 @@ _CSS = (":root{color-scheme:light dark;--bg:#fafafa;--fg:#1b1b1f;--muted:#5f6368
 def _doc(title, body):
     return ('<!doctype html><html lang="ko"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<meta name="referrer" content="no-referrer">'
+            '<meta name="referrer" content="same-origin">'
             f'<title>{html.escape(title)}</title><style>{_CSS}</style>'
             f'<body><main>{body}</main></body></html>')
 

@@ -621,11 +621,12 @@ def test_waiting_merge_and_open_decision_still_win_over_an_ended_round():
     assert _one([_issue(1)], [_stopped_round(1)], [_req(5, 1, "failed")])["action"]["kind"] == "retry"
 
 
-def test_live_session_whose_turn_ended_goes_to_upper_layer():
+def test_live_session_whose_turn_ended_is_running():
+    """턴이 끝난 산 세션은 진행 중이다 — 세션이 살아 있으면 끝난 일이 아니다(이슈 #2417 판단 7, 옛 #1117 은 위층)."""
     r = _one([_issue(1)], [_turn_done(1, detail="다음 지시 기다림")])
-    assert (r["bucket"], r["layer"]) == ("done", "round")
-    assert r["status"] == "회차 끝 · 1시간 전 · 다음 지시 기다림"
-    assert r["action"]["kind"] == "open" and r["next_bg"] is None    # 산 세션이라 다음 회차를 띄울 수 없다
+    assert (r["bucket"], r["layer"]) == ("run", "")
+    assert r["status"].endswith("조용함 1시간") and r["verdict"] == ""
+    assert r["action"]["kind"] == "terminal" and r["next_bg"] is None    # 산 세션이라 다음 회차를 띄울 수 없다
 
 
 def test_quiet_live_session_still_working_stays_running():
@@ -633,14 +634,15 @@ def test_quiet_live_session_still_working_stays_running():
     assert r["bucket"] == "run" and r["action"]["kind"] == "terminal"
 
 
-def test_turn_ended_live_session_of_a_closed_issue_is_in_the_closed_layer():
+def test_turn_ended_live_session_of_a_closed_issue_is_running():
+    # 닫힌 이슈도 같다(계획 「설계와 어긋난 사실」 9 — controller 승인). 되돌리려면 run 조건에 `not closed`
     r = _one([_issue(1, "done", done_at=_ago_iso(minutes=10))], [_turn_done(1)])
-    assert (r["bucket"], r["layer"]) == ("done", "closed") and r["status"] == "닫힘 · 10분 전"
+    assert (r["bucket"], r["layer"]) == ("run", "") and r["action"]["kind"] == "terminal"
 
 
-def test_turn_ended_live_session_older_than_seven_days_waits_with_terminal():
+def test_turn_ended_live_session_older_than_seven_days_is_running_with_terminal():
     r = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(days=9))])
-    assert r["bucket"] == "wait" and r["status"].endswith("회차 끝 9일") and r["action"]["kind"] == "terminal"
+    assert r["bucket"] == "run" and r["action"]["kind"] == "terminal"
 
 
 def test_issueless_rows_keep_todays_rule():
@@ -668,12 +670,13 @@ def test_unknown_end_time_drops_the_age_cleanly(srow, want):
     assert r["status"].endswith(want) and not r["status"].endswith(" ") and "  " not in r["status"]
 
 
-def test_live_turn_end_age_uses_the_timeline_time_of_the_quiet_judgement():
-    """산 세션의 회차 끝 시각은 조용함 판정과 같은 타임라인 마지막 줄 시각이다 — 잡 updatedAt 은 타임라인 없이도 간다."""
+def test_live_turn_end_last_at_uses_the_timeline_time_of_the_quiet_judgement():
+    """산 세션의 마지막 움직임 시각은 조용함 판정과 같은 타임라인 마지막 줄 시각이다 — 잡 updatedAt 은 타임라인 없이도
+    간다. 턴이 끝난 산 세션은 나이와 상관없이 진행 중이다(이슈 #2417 판단 7)."""
     r = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(minutes=5), last_at=_ago_iso(hours=3))])
-    assert r["status"].startswith("회차 끝 · 3시간 전") and r["end_at"] == _ago_iso(hours=3)
+    assert r["bucket"] == "run" and r["last_at"] == _ago_iso(hours=3)
     old = _one([_issue(1)], [_turn_done(1, job_at=_ago_iso(minutes=5), last_at=_ago_iso(days=8))])
-    assert old["bucket"] == "wait"
+    assert old["bucket"] == "run"
 
 
 def test_cut_round_moved_to_running_by_a_merge_draws_no_my_turn_cell():
@@ -681,3 +684,241 @@ def test_cut_round_moved_to_running_by_a_merge_draws_no_my_turn_cell():
     r = _one([_issue(1)], sess, [_req(5, 1, "running", updated=_ago_iso(minutes=5))])
     assert r["bucket"] == "run" and not {"h", "w"} & set(_st(r["slices"]))
     assert r["center"] != "w"
+
+
+# ── 이슈 #2417 — 끝난 행 판정·7일 접이·사슬 접기 예외·후속 낱말(판단 7·12~17·30·33·34, 5.1 표) ──────────────
+
+def _fact(iid, state="open", *, sess_n=0, tags="", end_kind="", rep_n=0, sid8="", mine="", title=None):
+    return {"title": title or f"이슈 {iid}", "state": state, "tags": tags, "end_kind": end_kind, "done_at": "",
+            "archived_until": "", "sess_n": sess_n, "sid8": sid8, "mine": mine, "rep_n": rep_n,
+            "rep_last": 90 + rep_n if rep_n else None, "rep_title": "리포트" if rep_n else "", "files_n": 0}
+
+
+def _closed(iid, **kw):
+    kw.setdefault("done_at", _ago_iso(hours=1))
+    return _issue(iid, "done", **kw)
+
+
+def _by(rows_, iid, exc=False):
+    return next(r for r in rows_ if r["iid"] == iid and bool(r.get("exc")) == exc)
+
+
+def _with_fups(issues, fups, facts, sess=(), **kw):
+    """닫힌 #1 의 후속 재료로 행을 짓는다 — fups: [(id, via)], facts: {id: 사실}."""
+    facts = {1: _fact(1, "done"), **facts}
+    return _rows(issues, sess, followups={1: fups}, ffacts=facts, **kw)
+
+
+def test_closed_row_with_unlaunched_followup_is_launch():
+    got = _with_fups([_closed(1), _issue(2)], [(2, "부모 연결")], {2: _fact(2)})
+    r = _by(got, 1)
+    assert r["bucket"] == "done" and r["layer"] == "closed" and r["verdict"] == "launch"
+    f = r["fups"][0]
+    assert (f["id"], f["word"], f["tone"], f["give"], f["via"]) == (2, "대기 · 띄운 적 없음", "warn", "launch", "부모 연결")
+    assert r["fu_open"] == 1 and r["fu_missing"] is False
+
+
+def test_closed_row_with_running_followup_is_check():
+    got = _with_fups([_closed(1), _issue(2, "doing")], [(2, "부모 연결")], {2: _fact(2, "doing", sess_n=1)},
+                     sess=[_sess(2, "work", "working")])
+    r = _by(got, 1)
+    assert r["verdict"] == "check" and (r["fups"][0]["word"], r["fups"][0]["tone"]) == ("진행 중", "acc")
+
+
+def test_closed_row_my_turn_followup_word_carries_the_reason():
+    got = _with_fups([_closed(1), _issue(2, "doing")], [(2, "부모 연결")], {2: _fact(2, "doing", sess_n=1)},
+                     sess=[_sess(2, "wait", "decision", wait_min=5)])
+    f = _by(got, 1)["fups"][0]
+    assert (f["word"], f["tone"], f["give"]) == ("내 차례 · 결정 답 기다림 5분", "warn", "check")
+    assert _by(got, 1)["verdict"] == "check"
+
+
+def test_closed_row_blocked_followup_is_check_with_reason():
+    got = _with_fups([_closed(1), _issue(2)], [(2, "부모 연결")], {2: _fact(2)}, blockers={2: [9]})
+    r = _by(got, 1)
+    assert (r["fups"][0]["word"], r["fups"][0]["tone"]) == ("대기 · 선행 #9 기다림", "mute")
+    assert r["verdict"] == "check"
+
+
+def test_closed_row_hold_or_done_followups_end():
+    got = _with_fups([_closed(1), _issue(2, "hold"), _closed(3)], [(2, "부모 연결"), (3, "[인계] 로그")],
+                     {2: _fact(2, "hold"), 3: _fact(3, "done")})
+    r = _by(got, 1)
+    assert r["verdict"] == "end" and [f["word"] for f in r["fups"]] == ["보류", "닫힘"] and r["fu_open"] == 0
+
+
+def test_followup_order_and_open_count():
+    issues = [_closed(1), _closed(2), _issue(3), _issue(4, "doing"), _issue(5, "hold")]
+    got = _with_fups(issues, [(2, "부모 연결"), (3, "부모 연결"), (4, "부모 연결"), (5, "[인계] 로그")],
+                     {2: _fact(2, "done"), 3: _fact(3), 4: _fact(4, "doing", sess_n=1), 5: _fact(5, "hold")},
+                     sess=[_sess(4, "work", "working")])
+    r = _by(got, 1)
+    assert [f["id"] for f in r["fups"]] == [3, 4, 5, 2] and r["fu_open"] == 2
+    assert [f["k"] for f in r["fups"]] == ["wait_launch", "run", "hold", "done"]
+
+
+def test_round_end_open_followup_word_is_round_end():
+    got = _with_fups([_closed(1), _issue(2)], [(2, "부모 연결")], {2: _fact(2, sess_n=1)}, sess=[_done_round(2)])
+    f = _by(got, 1)["fups"][0]
+    assert (f["word"], f["tone"], f["give"], f["k"]) == ("회차 끝", "warn", "launch", "round")
+
+
+def test_handoff_close_without_followups_marks_missing():
+    r = _one([_closed(1)], ffacts={1: _fact(1, "done", end_kind="인계")})
+    assert r["verdict"] == "end" and r["fu_missing"] is True and r["fups"] == []
+    r = _one([_closed(1)], ffacts={1: _fact(1, "done", end_kind="완료")})
+    assert r["fu_missing"] is False
+
+
+def test_round_end_without_live_session_is_launch():
+    r = _one([_issue(1)], [_done_round(1)])
+    assert r["verdict"] == "launch" and r["layer"] == "round" and r["old"] is False
+
+
+def test_old_launch_rows_fold_and_only_end_rows_are_capped():
+    old = _closed(1, done_at=_ago_iso(days=8))
+    young = _closed(3, done_at=_ago_iso(hours=2))
+    ends = [_closed(i, done_at=_ago_iso(minutes=i)) for i in range(10, 17)]
+    facts = {1: _fact(1, "done"), 2: _fact(2), 3: _fact(3, "done"), 4: _fact(4)}
+    got = _rows([old, young, _issue(2), _issue(4)] + ends, followups={1: [(2, "부모 연결")], 3: [(4, "부모 연결")]},
+                ffacts=facts)
+    done = [r for r in got if r["bucket"] == "done"]
+    assert [(r["iid"], r["verdict"], r["old"]) for r in done[:2]] == [(3, "launch", False), (1, "launch", True)]
+    assert [r["iid"] for r in done[2:]] == [10, 11, 12, 13, 14]
+    assert {r["closed_more"] for r in done[2:]} == {2}
+    assert all(r["layer"] == "closed" for r in done)                    # #2415 의 layer 그대로
+
+
+def test_exception_ids_pick_the_nearest_closed_ancestor():
+    def m(i, st):
+        return {"id": i, "state": st, "done_at": None}
+    tree = {1: (None, ""), 2: (1, ""), 3: (2, "")}
+    assert flow.exception_ids([m(1, "done"), m(2, "done"), m(3, "open")], tree, rep_id=3, today=TODAY) == [2]
+    tree = {1: (None, ""), 2: (1, ""), 3: (1, "")}
+    assert flow.exception_ids([m(1, "done"), m(2, "done"), m(3, "open")], tree, rep_id=3, today=TODAY) == [1]
+    tree = {1: (None, "2099-01-01"), 2: (1, "")}
+    assert flow.exception_ids([m(1, "done"), m(2, "doing")], tree, rep_id=2, today=TODAY) == []
+    tree = {1: (None, ""), 2: (1, "2099-01-01")}                        # 보관 중인 열린 구성원은 예외를 낳지 않는다
+    assert flow.exception_ids([m(1, "done"), m(2, "open")], tree, rep_id=2, today=TODAY) == []
+    tree = {1: (None, ""), 2: (1, ""), 3: (2, "")}                       # 보류 구성원은 건너 올라간다
+    assert flow.exception_ids([m(1, "done"), m(2, "hold"), m(3, "open")], tree, rep_id=3, today=TODAY) == [1]
+    tree = {1: (2, ""), 2: (1, "")}                                      # 순환 parent 지도도 끝난다
+    assert flow.exception_ids([m(1, "open"), m(2, "open")], tree, rep_id=1, today=TODAY) == []
+
+
+def test_exception_row_stands_beside_the_open_chain_row():
+    members = [{"id": 1, "state": "done", "done_at": _ago_iso(hours=3)}, {"id": 2, "state": "open", "done_at": None}]
+    rep = _issue(2, members=members)
+    rep["_root_id"] = 1
+    got = _rows([rep], [_sess(1, "ended", "done", bg="cccccccc")], [_req(5, 1, "merged")],
+                exceptions=[_closed(1, done_at=_ago_iso(hours=3))], followups={1: [(2, "부모 연결")]},
+                ffacts={1: _fact(1, "done", rep_n=2, sid8="abcd1234"), 2: _fact(2)})
+    chain, exc = _by(got, 2), _by(got, 1, exc=True)
+    assert chain["bucket"] == "wait" and chain["req_n"] == 1 and chain["exc"] is False   # 사슬 행 판정은 그대로
+    assert exc["bucket"] == "done" and exc["layer"] == "closed" and exc["key"] == "issue-1"
+    assert exc["session"] is None and exc["req_n"] == 1 and exc["member_ids"] == [1]
+    assert [f["id"] for f in exc["fups"]] == [2] and exc["verdict"] == "launch"
+    assert (exc["rep_n"], exc["talk_href"]) == (2, "/issues/1/talk#s-abcd1234")
+
+
+def test_exception_row_with_its_own_open_decision_is_dropped():
+    """닫힌 구성원에 열린 결정이 남으면 예외 행은 내 차례가 된다 — 그 일은 사슬 행이 지므로 같은 결정을 두 번 세우지 않는다."""
+    members = [{"id": 1, "state": "done", "done_at": _ago_iso(hours=3)}, {"id": 2, "state": "open", "done_at": None}]
+    got = _rows([_issue(2, members=members)], dcounts={1: 1}, exceptions=[_closed(1)])
+    assert [(r["iid"], r["bucket"]) for r in got] == [(2, "me")]
+
+
+def test_followup_without_a_row_falls_back_to_db_facts():
+    def word(fact):
+        return _with_fups([_closed(1)], [(7, "[인계] 로그")], {7: fact})[0]["fups"][0]
+    f = word(_fact(7, tags="wait:merge", sess_n=2))
+    assert (f["word"], f["tone"], f["give"]) == ("대기 · 머지 기다림", "mute", "check")
+    assert word(_fact(7, tags=tracker.NO_LAUNCH_TAG, sess_n=3))["word"] == "대기 · 띄운 적 없음"
+    f = word(_fact(7, sess_n=2))
+    assert (f["word"], f["tone"], f["give"]) == ("대기 · 세션 없음", "warn", "launch")
+
+
+def test_team_closed_row_has_no_facts_and_ends():
+    got = _with_fups([_closed(1), _issue(2)], [(2, "부모 연결")], {2: _fact(2)}, team={1})
+    r = _by(got, 1)
+    assert r["team"] is True and r["rep_n"] is None and r["fups"] == [] and r["verdict"] == "end"
+    assert r["fu_missing"] is False
+    rnd = _one([_issue(1)], [_done_round(1)], team={1})
+    assert rnd["verdict"] == "launch" and rnd["team"] is True
+
+
+def test_pending_sessions_keep_doing_issues_in_run():
+    issues = [_issue(1, "doing"), _issue(2), _issue(3, "doing"), _closed(4)]
+    got = _rows(issues, [], dcounts={3: 1}, sess_pending=True, followups={4: [(1, "부모 연결")]},
+                ffacts={1: _fact(1, "doing", sess_n=1), 4: _fact(4, "done")})
+    r1 = _by(got, 1)
+    assert (r1["bucket"], r1["pending"], r1["status"]) == ("run", True, "세션 상태 받는 중")
+    assert r1["action"]["kind"] == "open"
+    assert _by(got, 2)["bucket"] == "wait" and _by(got, 2)["pending"] is False
+    assert _by(got, 3)["bucket"] == "me"
+    r4 = _by(got, 4)
+    assert r4["fups"][0]["word"] == "진행 중" and r4["verdict"] == "check"
+    # 캐시가 오면 지금처럼 — 세션 없는 doing 은 대기
+    assert _by(_rows(issues, []), 1)["bucket"] == "wait"
+
+
+def _db_chain(conn, *, archived=None):
+    from helpers import new_issue
+    a, b = new_issue(conn, "부모"), new_issue(conn, "후속")
+    conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
+    conn.execute("UPDATE issue SET state='done', done_at=?, archived_until=? WHERE id=?",
+                 (_ago_iso(hours=2), archived, a))
+    conn.commit()
+    return a, b
+
+
+@pytest.fixture
+def cold_sessions(monkeypatch):
+    import sessionlist as sl
+    monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
+
+
+def test_archived_closed_parent_is_not_an_exception_row(cold_sessions):
+    conn = tracker.connect()
+    try:
+        a, b = _db_chain(conn, archived="2099-01-01")
+        c, d = _db_chain(conn)
+        got = flow.rows(**{k: v for k, v in flow.collect(conn, now=NOW, done_facts=True).items()
+                           if k not in ("notes", "stale")})
+        assert not [r for r in got if r["iid"] == a]
+        exc = _by(got, c, exc=True)
+        assert exc["bucket"] == "done" and [f["id"] for f in exc["fups"]] == [d]
+        assert _by(got, d)["bucket"] == "wait" and _by(got, b)["bucket"] == "wait"
+    finally:
+        conn.close()
+
+
+def test_now_screen_material_has_no_exception_rows(cold_sessions):
+    conn = tracker.connect()
+    try:
+        a, b = _db_chain(conn)
+        got = flow.collect(conn, now=NOW, include_doing=True, branches=False)
+        assert not {"exceptions", "followups", "ffacts", "team"} & set(got)
+        got.pop("notes"), got.pop("stale")
+        out = flow.rows(**got)
+        assert not [r for r in out if r["exc"]] and all(r["fups"] == [] for r in out)
+        assert not [r for r in out if r["iid"] == a]
+        # 차례별(build)은 같은 사슬에서 예외 행을 세운다
+        rows_, _n, _s = flow.build(conn, now=NOW)
+        assert _by(rows_, a, exc=True)["verdict"] == "launch"
+    finally:
+        conn.close()
+
+
+def test_one_exc_returns_the_closed_parent_only_when_asked(cold_sessions):
+    conn = tracker.connect()
+    try:
+        a, b = _db_chain(conn)
+        conn.execute("INSERT INTO issue_report(issue_id, title, created) VALUES (?,?,?)", (a, "리포트", _ago_iso(hours=3)))
+        conn.commit()
+        assert flow.one(conn, a, now=NOW)["iid"] == b
+        r = flow.one(conn, a, now=NOW, exc=True)
+        assert r["iid"] == a and r["exc"] is True and r["rep_n"] == 1 and [f["id"] for f in r["fups"]] == [b]
+        assert flow.one(conn, b, now=NOW, exc=True)["iid"] == b           # 열린 이슈는 예외가 아니다
+    finally:
+        conn.close()

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""relay — 사외 길(사외 브라우저·폰이 팀 서버를 거쳐 이 콘솔에 닿는 길, 이슈 #2294 판 F)의 상태를 읽고 끈다.
+인계 이어달리기의 `relay-guard` 와 다르다.
+
+    relay status        # 한 줄: 상태·주인·사외 주소·까닭
+    relay off           # 사외 길을 끈다(스위치 `relay.enabled=0`, 연결은 곧 닫힌다)
+
+**`on` 은 없다.** 켜는 일은 사내 화면 `/settings` 의 「사외 길」 칸에서만 한다 — 켜면 서버가 사외 요청을 평문으로 보게 되는
+일이라 사람이 확인 화면(누가 어디로 들어오는지)을 보고 눌러야 한다. 터미널·세션이 몰래 켜는 길을 일부러 안 열었다.
+
+종료코드: 0 성공 · 1 콘솔이 거절(토큰 없음·토큰 불일치 포함) · 2 콘솔에 못 닿음·인자 오류.
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS` — `merge-bump` 와 같은 관례다."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token  # noqa: E402
+
+SUBCOMMANDS = ("status", "off")
+
+STATE_WORD = {
+    "off": "꺼짐", "connecting": "잇는 중", "up": "열림", "down": "끊김", "taken": "다른 콘솔이 쥠",
+    "waiting_grant": "포털 허용 기다림", "token_refused": "토큰 거절됨", "upgrade": "콘솔 판 낮음",
+    "unsupported": "서버가 모름",
+}
+
+
+def _call(path, method, src):
+    """콘솔 한 번 부르기 → (HTTP 코드, 본문 글). 못 닿으면 (None, 까닭)."""
+    try:
+        with cli_request("relay", path, data=b"" if method == "POST" else None, method=method,
+                         timeout=15, resolved=src) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace").strip()
+    except (urllib.error.URLError, OSError) as e:
+        return None, f"관제소에 닿지 못했다({src[1].rstrip('/')}): {getattr(e, 'reason', None) or e}"
+
+
+def render_status(obj):
+    """상태 사전 → 한 줄."""
+    state = obj.get("state") or "off"
+    parts = [f"사외 길: {STATE_WORD.get(state, state)}({state})"]
+    parts.append("스위치 켬" if obj.get("enabled") else "스위치 끔")
+    if obj.get("owner"):
+        parts.append(f"주인 {obj['owner']}")
+    if state == "up" and obj.get("outside_url"):
+        parts.append(f"사외 주소 {obj['outside_url']}/")
+    if state == "taken" and obj.get("holder"):
+        parts.append(f"쥔 콘솔 {obj['holder']}")
+    if obj.get("reason") and state not in ("off", "up"):
+        parts.append(f"까닭: {obj['reason']}")
+    return " — ".join(parts)
+
+
+def run(cmd, src):
+    """(출력 한 줄, 종료코드)."""
+    if cmd == "status":
+        code, text = _call("/relay/status", "GET", src)
+    else:
+        code, text = _call("/relay/off", "POST", src)
+    if code is None:
+        return text, 2
+    if code != 200:
+        try:
+            why = json.loads(text).get("error") or text
+        except (ValueError, AttributeError):
+            why = text
+        return f"거절: {why or f'HTTP {code}'}", 1
+    if cmd == "off":
+        return "사외 길을 껐다", 0
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return "거절: 상태를 읽지 못했다(JSON 아님)", 1
+    return render_status(obj), 0
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="relay", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in SUBCOMMANDS:
+        sub.add_parser(name)
+    return ap
+
+
+def main(argv):
+    args = build_parser().parse_args(argv[1:])
+    src = cli_token()
+    if not src[0]:
+        print("거절: 토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        return 1
+    text, rc = run(args.cmd, src)
+    print(text)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

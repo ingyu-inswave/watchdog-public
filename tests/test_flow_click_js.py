@@ -202,3 +202,96 @@ def test_arrow_right_from_a_row_enters_the_panel_decision_board(tmp_path):
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert got == {"board": "board", "back": {"key": "issue-7", "picked": False}, "plain": "first"}
+
+
+# ── 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11) ─────────────────────────
+
+def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
+    monkeypatch.setattr(fv, "_build", lambda now: ([], [], ""))
+    monkeypatch.setattr(fv, "_halts", lambda: [])
+    monkeypatch.setattr(fv, "_sink_band", lambda: "")
+    page = fv.render_page("T")
+    hint = (f'<div class="wf-hint" data-talk-hint hidden>{ui.icon("forum")}<span>{fv.TALK_HINT}</span>'
+            '<button type="button" data-hint-x>알았다</button></div>')
+    assert hint in page
+    assert fv.TALK_HINT == "대화 탭이 빠졌다 — 이슈 행을 왼쪽으로 밀면 그 대화, 메뉴의 「이어 가는 대화」에서도 연다"
+    assert page.index('<div class="wf-bar">') < page.index("data-talk-hint") < page.index('<div class="wf-cols">')
+    # 30초 조각(목록 뿌리) 밖이라 갱신이 다시 그리지 않는다
+    assert "data-talk-hint" not in fv.render_list([], token="T")
+    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:talk-hint"
+
+
+_HINT_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ORIGIN = 'https://wd.test';
+const out = {};
+const b = await chromium.launch();
+async function open(opts, broken){
+  const ctx = await b.newContext(opts);
+  const errs = [];
+  if (broken) await ctx.addInitScript(() => {
+    const no = () => { throw new Error('storage blocked'); };
+    Storage.prototype.getItem = no; Storage.prototype.setItem = no; });
+  await ctx.route('**/*', (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin !== ORIGIN) return route.abort();
+    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8',
+      body: u.pathname === '/issues' ? P.page : '<p>쪽</p>' });
+  });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errs.push(String(e)));
+  await page.goto(ORIGIN + '/issues');
+  await page.waitForTimeout(50);
+  return { ctx, page, errs };
+}
+const shown = (page) => page.evaluate(() => { const h = document.querySelector('[data-talk-hint]');
+  return !!h && !h.hidden && h.getBoundingClientRect().height > 0; });
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+try {
+  { const { ctx, page, errs } = await open(PHONE);
+    out.first = await shown(page);
+    await page.click('[data-hint-x]');
+    out.afterX = await shown(page);
+    out.stored = await page.evaluate(() => localStorage.getItem('wd:talk-hint'));
+    await page.reload(); await page.waitForTimeout(50);
+    out.again = await shown(page);
+    out.errs = errs;
+    await ctx.close(); }
+  { const { ctx, page, errs } = await open({ viewport: { width: 1280, height: 900 } });
+    out.desk = await shown(page);
+    out.deskErrs = errs;
+    await ctx.close(); }
+  { const { ctx, page, errs } = await open(PHONE, true);
+    out.brokenFirst = await shown(page);
+    await page.click('[data-hint-x]');
+    out.brokenX = await shown(page);
+    out.brokenErrs = errs;
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_talk_hint_shows_once_on_phone_and_remembers_dismiss(tmp_path):
+    """폰 판정에서만 한 번 보이고, 「알았다」가 열쇠 하나(`wd:talk-hint`)에 '1' 을 적어 다시 열어도 안 뜬다. 데스크톱은 숨은
+    채. 저장소가 던지면 알림은 보이고 닫으면 그 쪽에서만 숨는다 — 오류 없이."""
+    rows = _rows([_issue(7, title="일곱")])
+    lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
+    hint = (f'<div class="wf-hint" data-talk-hint hidden>{ui.icon("forum")}<span>{fv.TALK_HINT}</span>'
+            '<button type="button" data-hint-x>알았다</button></div>')
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
+    page = (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+            f'<style>{ui.CSS}</style>{hint}<div>{lst}<div data-pane="detail" hidden></div></div>{scripts}')
+    (tmp_path / "p.json").write_text(json.dumps({"page": page}), encoding="utf-8")
+    js = tmp_path / "hint.mjs"
+    js.write_text(_HINT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["first"] is True and got["afterX"] is False and got["stored"] == "1" and got["again"] is False
+    assert got["desk"] is False
+    assert got["brokenFirst"] is True and got["brokenX"] is False
+    assert got["errs"] == [] and got["deskErrs"] == [] and got["brokenErrs"] == []

@@ -127,7 +127,7 @@
       if (tbl) tbl.hidden = !!q && !hit;
     }
     var none = r.querySelector('[data-nomatch]'), g = r.querySelector('[data-guides]'), a = r.querySelector('[data-sw-q]');
-    if (none) { none.hidden = !(q && !hit); none.textContent = '「' + q + '」 에 맞는 이슈가 없다'; }
+    if (none) { none.hidden = !(q && !hit); none.textContent = '「' + q + '」에 맞는 이슈가 없다'; }
     if (g) g.hidden = !q;
     /* 차례별 「끝난 이슈까지 만든 순에서 보기」 줄의 수(`data-mn`)는 그 글(`data-mq`)의 수일 때만 — 글이 바뀌면 서버 맞춤이 새
        수를 채울 때까지 숨긴다(링크 주소는 `data-keepq` 라 sync 가 고친다). 대기 「모두」 줄은 거르는 동안 숨는다 */

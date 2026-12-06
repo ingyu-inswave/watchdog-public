@@ -361,3 +361,70 @@ def test_install_script_cannot_silently_drop_a_scheme_or_the_reinstall_guard():
     assert 'xdg-mime default console-app-open.desktop "x-scheme-handler/$s"' in install_block
 
     assert 'if [ "$prev" = console-app-open.desktop ] && [ -f "$HANDLER_DESKTOP" ]; then' in src
+
+
+# ── 사외 길(이슈 #2294 판 F 3.9) — 요청 접두를 따르는 manifest ─────────────────────────────────────
+
+import config  # noqa: E402
+
+OUTSIDE = "/watchdog/c/alice"
+
+
+def _manifest_of(url):
+    return json.loads(ui.shell_asset(url.rsplit("/", 1)[1])[0])
+
+
+def test_outside_manifest_scope_and_name():
+    config.set_request_base(OUTSIDE)
+    try:
+        murl = ui.manifest_url()
+        m = _manifest_of(murl)
+        page = ui.page("x", "<p>")
+    finally:
+        config.set_request_base(None)
+    assert m["id"] == m["scope"] == m["start_url"] == OUTSIDE + "/"
+    assert m["name"] == m["short_name"] == "관제소 사외"
+    assert all(i["src"].startswith(OUTSIDE + "/assets/") for i in m["icons"])
+    assert m["shortcuts"] and all(s["url"].startswith(OUTSIDE + "/") for s in m["shortcuts"])
+    assert 'rel="manifest"' in page and 'crossorigin="use-credentials"' in page
+    assert f'<link rel="manifest" href="{OUTSIDE}{murl}" crossorigin="use-credentials">' in page
+
+
+def test_inside_manifest_unchanged():
+    """접두가 빈 사내 요청은 종전 그대로 — manifest URL 이 모듈 값이고 이름이 `BRAND`, `crossorigin` 이 없다."""
+    assert not config.request_is_relay()
+    assert ui.manifest_url() == ui.MANIFEST_URL and ui.shell_css_url() == ui.SHELL_CSS_URL
+    m = _manifest_of(ui.manifest_url())
+    assert m == ui.MANIFEST and m["name"] == ui.BRAND
+    page = ui.page("x", "<p>")
+    assert f'<link rel="manifest" href="{ui.MANIFEST_URL}">' in page
+    assert "crossorigin" not in page
+
+
+def test_outside_assets_are_cached_per_prefix():
+    config.set_request_base(OUTSIDE)
+    try:
+        a = (ui.manifest_url(), ui.shell_css_url())
+        b = (ui.manifest_url(), ui.shell_css_url())
+    finally:
+        config.set_request_base(None)
+    assert a == b and a[0] != ui.MANIFEST_URL and a[1] != ui.SHELL_CSS_URL     # 사외 한 벌, 사내와 다른 내용주소
+
+
+def test_set_mine_clears_prefix_cache(monkeypatch):
+    """내 메뉴를 바꾸면 사외 접두의 manifest(바로가기가 내 메뉴에서 파생)도 새 해시로 다시 지어진다."""
+    for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
+        monkeypatch.setattr(ui, name, getattr(ui, name))          # 끝나면 되돌린다(`set_mine` 이 바꾸는 셋)
+    monkeypatch.setattr(ui, "_PREFIX_ASSETS", {})
+    ui.set_mine(())
+    config.set_request_base(OUTSIDE)
+    try:
+        before = ui.manifest_url()
+        ui.set_mine(("/", "/issues", "/decisions", "/infra", "/merge", "/batch"))
+        assert ui._PREFIX_ASSETS == {}
+        after = ui.manifest_url()
+        assert after != before
+        assert [s["url"] for s in _manifest_of(after)["shortcuts"]] == [
+            OUTSIDE + p for p in ("/issues", "/decisions", "/infra", "/merge")]
+    finally:
+        config.set_request_base(None)

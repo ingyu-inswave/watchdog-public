@@ -24,6 +24,22 @@
   function pane(){ return document.querySelector('[data-pane=detail]'); }
   if (!list() || !pane()) return;
 
+  /* 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11, 서버 `flow_view.talk_hint`) — 폰 판정에서만 보이고, 「알았다」가 열쇠
+     하나(`flow_view.HINT_KEY`)에 '1' 을 적어 다시 뜨지 않는다. 저장소가 막히면(사생활 창 등) 알림은 보이고 닫으면 이 쪽에서만 숨는다 */
+  (function(){
+    var h = document.querySelector('[data-talk-hint]'), KEY = 'wd:talk-hint';
+    if (!h || !window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches) return;
+    var seen = null;
+    try { seen = window.localStorage.getItem(KEY); } catch (e) { seen = null; }
+    if (seen === '1') return;
+    h.hidden = false;
+    var x = h.querySelector('[data-hint-x]');
+    if (x) x.addEventListener('click', function(){
+      h.hidden = true;
+      try { window.localStorage.setItem(KEY, '1'); } catch (e) { /* 막힌 저장소 — 이 쪽에서만 숨는다 */ }
+    });
+  })();
+
   /* 목록 행 — 접이 손잡이(fold-…)는 행이 아니다 */
   function rowOf(el){
     var r = el && el.closest ? el.closest('[data-nav-item][data-key]') : null, l = list();
@@ -249,16 +265,48 @@
       f.removeAttribute('data-dirty');
     });
   }
-  var stale = null;
-  function setStale(on){
+  /* 목록 받기 실패(이슈 #2417 판단 31) — 마지막으로 받은 목록은 그대로 두고 목록 칸 앞에 경고 한 장: 받은 시각(gotAt — 쪽 첫
+     그림도 한 번), 「다시 받기」, 「까닭」 접이 안 원문. 다시 실패하면 같은 장의 글만 고치고, 받으면 걷는다. 목록 뿌리는 갱신마다
+     갈리니 장은 그 밖(목록 칸 앞)에 선다. 글은 모두 textContent 로 넣는다(원문은 서버·연결 오류 글이다) */
+  function hm(d){ return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+  var gotAt = hm(new Date()), stale = null, staleHead = null, staleWhy = null;
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function setStale(why){
     var l = list();
-    if (on && !stale && l) {
-      stale = document.createElement('p');
-      stale.className = 'meta';
-      stale.setAttribute('role', 'status');
-      stale.textContent = '목록을 새로 받지 못했다 — 30초 뒤 다시 받는다';
-      l.parentElement.parentElement.insertBefore(stale, l.parentElement);
-    } else if (!on && stale) { stale.remove(); stale = null; }
+    if (why && l) {
+      if (!stale) {
+        stale = el('div', 'alert lst-stale');
+        stale.setAttribute('role', 'alert');
+        var head = el('p', 'lst-stale-h'), ic = el('span', 'msr', 'report_problem'), btn = el('button', 'btn', '다시 받기');
+        ic.setAttribute('aria-hidden', 'true');
+        staleHead = el('b');
+        btn.setAttribute('type', 'button');
+        btn.setAttribute('data-stale-retry', '');
+        btn.addEventListener('click', function(){ refreshList(true); });
+        head.appendChild(ic); head.appendChild(staleHead); head.appendChild(btn);
+        var det = el('details');
+        det.appendChild(el('summary', null, '까닭'));
+        staleWhy = det.appendChild(el('p', 'meta'));
+        stale.appendChild(head); stale.appendChild(det);
+        l.parentElement.parentElement.insertBefore(stale, l.parentElement);
+      }
+      staleHead.textContent = '새 목록을 받지 못했다 — 아래는 ' + gotAt + ' 에 받은 목록이다';
+      staleWhy.textContent = why;
+    } else if (!why && stale) { stale.remove(); stale = staleHead = staleWhy = null; }
+  }
+  /* 까닭 글 — 목록이 아닌 조각이면 그 글(서버 경고 상자), 응답 코드가 2xx 밖이면 「응답 N」, 그 밖(연결 끊김)은 「연결 실패」 */
+  function nodeWhy(node){
+    var t = node ? String(node.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    return t ? t.slice(0, 400) : '목록이 아닌 응답';
+  }
+  function errWhy(e){
+    var m = e && e.message ? String(e.message) : '';
+    return /^\d{3}$/.test(m) ? '응답 ' + m : '연결 실패' + (m ? ' (' + m + ')' : '');
   }
   function setSub(text){
     var sub = document.querySelector('p.sub');
@@ -296,7 +344,7 @@
     return frag('/issues/flow' + fq()).then(function(node){
       if (n !== lseq) return;                              /* 그 사이 더 새 요청이 나갔다(치는 중) */
       if (!force && busy()) return;                        /* 받는 사이 글을 쓰기 시작했다 */
-      if (!node || !node.matches('[data-pane=list]')) { setStale(true); return; }
+      if (!node || !node.matches('[data-pane=list]')) { setStale(nodeWhy(node)); return; }
       var old = list(), fk = window._focusKeep && window._focusKeep.key(old), sel = selRow();
       var sk = sel && sel.getAttribute('data-key');
       old.replaceWith(node);
@@ -307,14 +355,15 @@
       }
       if (fk) window._focusKeep.restore(node, fk);
       setSub(node.getAttribute('data-sub'));
-      setStale(false);
+      gotAt = hm(new Date());
+      setStale('');
       if (force) follow();
       /* 패널도 새로 받는다 — 그 안에 포커스가 있거나 안 낸 글이 있으면 받기만 하고 갈지 않는다(load 의 force 검사). 받은
          조각은 결정 판이 그새 답해졌는지 보는 데 쓴다(`gone`). kept: 부른 쪽이 패널을 이미 다시 받았다 */
       var s2 = selRow();
       if (!force && !kept && s2 && WIDE.matches) load(s2, null, true);
       chase();
-    }).catch(function(){ setStale(true); });
+    }).catch(function(e){ setStale(errWhy(e)); });
   }
   /* 결정 판(web/decpanel.js)에서 낸 답이 받아졌거나 거절됐다(이슈 #2344 판 4, #2280 판단 83) — root 는 그 판의 뿌리
      (`[data-dp-root]`). 패널이 아직 그 판을 품고 있으면 고른 행의 패널을 다시 받는다 — 그 판 안의 글·고른 보기는 답으로 나갔으니

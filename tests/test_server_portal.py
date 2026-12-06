@@ -492,3 +492,127 @@ def test_without_fake_switch_start_goes_to_github(run, monkeypatch, tmp_path):
     sitecfg.reset_for_tests()
     code, r, _ = run.anon().get("/auth/github/start")
     assert code == 302 and r.getheader("Location") == "/login?err=github"
+
+
+# ── 사외 길 허용(이슈 #2294 판 F 작업 6) ───────────────────────────────
+
+import os
+import re
+
+import tracker
+
+from relay_fixture import RelayRun, wait_until
+
+
+@pytest.fixture
+def rrun():
+    r = RelayRun()
+    yield r
+    r.close()
+
+
+def _relay_log():
+    try:
+        with open(os.path.join(os.path.dirname(tracker.DB_PATH), "relay.log"), encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _hub_info(run):
+    return run.relay.HUB.info(run.alice)
+
+
+def test_token_rows_show_grant_button_and_confirm(rrun):
+    me = rrun.login(rrun.alice)
+    code, _, text = me.get("/token")
+    assert code == 200 and "사외 길 허용" in text and 'action="/token/relay/ask"' in text and "거두기" not in text
+    code, _, confirm = me.post("/token/relay/ask", {"token_id": str(rrun.tid_a)})
+    assert code == 200
+    assert "타워" in confirm and "PC 의 콘솔을 사외에서" in confirm and "/c/alice/" in confirm
+    assert 'action="/token/relay/grant"' in confirm and f'name="token_id" value="{rrun.tid_a}"' in confirm
+    assert rrun.grant_rows() == []                # 확인 화면은 쓰지 않는다
+
+
+def test_grant_writes_row_and_log(rrun):
+    me = rrun.login(rrun.alice)
+    n = _relay_log().count("alice grant 타워")
+    assert me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})[0] == 303
+    assert rrun.grant_rows() == [{"user_id": rrun.alice, "token_id": rrun.tid_a}]
+    assert _relay_log().count("alice grant 타워") == n + 1
+    _, _, text = me.get("/token")
+    assert "사외 길 허용됨" in text and 'action="/token/relay/revoke"' in text and "거두기" in text
+    assert rrun.conn.execute("SELECT COUNT(*) FROM team_change").fetchone()[0] == 0     # 일지 행 없음
+
+
+def test_grant_other_token_replaces_and_closes_old_link(rrun):
+    tid2, _tok2 = conntoken.issue(rrun.conn, rrun.alice, "노트북")
+    me = rrun.login(rrun.alice)
+    me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
+    console = rrun.console(rrun.tok_a)
+    assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
+    _, _, confirm = me.post("/token/relay/ask", {"token_id": str(tid2)})
+    assert "닫힌다" in confirm
+    assert me.post("/token/relay/grant", {"token_id": str(tid2)})[0] == 303
+    assert rrun.grant_rows() == [{"user_id": rrun.alice, "token_id": tid2}]
+    assert console.closed.wait(5) and _hub_info(rrun) is None
+
+
+def test_revoke_deletes_row_closes_link_and_logs(rrun):
+    me = rrun.login(rrun.alice)
+    me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
+    console = rrun.console(rrun.tok_a)
+    assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
+    assert me.post("/token/relay/revoke", {})[0] == 303
+    assert rrun.grant_rows() == []
+    assert console.closed.wait(5) and _hub_info(rrun) is None
+    assert "alice revoke 타워" in _relay_log()
+    assert me.post("/token/relay/revoke", {})[0] == 303        # 이미 없어도 멱등
+
+
+def test_grant_rejects_bearer(rrun):
+    nocookie = rrun.login(rrun.alice)
+    nocookie.cookie = ""
+    for path in ("/token/relay/grant", "/token/relay/ask"):
+        code, _, _ = nocookie.req("POST", path, {"token_id": str(rrun.tid_a)},
+                                  headers={"Authorization": f"Bearer {rrun.tok_a}"})
+        assert code == 403
+    assert rrun.grant_rows() == []
+
+
+def test_grant_needs_csrf(rrun):
+    me = rrun.login(rrun.alice)
+    assert me.post("/token/relay/grant", {"token_id": str(rrun.tid_a), "token": "틀림"}, csrf=False)[0] == 403
+    assert me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)}, csrf=False)[0] == 403
+    assert me.post("/token/relay/ask", {"token_id": str(rrun.tid_a)}, csrf=False)[0] == 403
+    assert rrun.grant_rows() == []
+    rrun.grant(rrun.alice, rrun.tid_a)
+    assert me.post("/token/relay/revoke", {}, csrf=False)[0] == 403
+    assert len(rrun.grant_rows()) == 1
+
+
+def test_grant_rejects_other_persons_token(rrun):
+    bob = rrun.login(rrun.bob)
+    code, _, text = bob.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
+    assert code == 404 and "허용할 수 있는 내 토큰이 아니다" in text
+    assert bob.post("/token/relay/ask", {"token_id": str(rrun.tid_a)})[0] == 404
+    assert bob.post("/token/relay/grant", {"token_id": "x"})[0] == 404
+    assert rrun.grant_rows() == []
+    conntoken.revoke(rrun.conn, rrun.alice, rrun.tid_a)             # 폐기된 내 토큰도 허용 못 한다
+    assert rrun.login(rrun.alice).post("/token/relay/grant", {"token_id": str(rrun.tid_a)})[0] == 404
+    assert rrun.grant_rows() == []
+
+
+def test_root_relay_line_three_states(rrun):
+    me, bob = rrun.login(rrun.alice), rrun.login(rrun.bob)
+    _, _, text = me.get("/")
+    assert "허용 안 함 — " in text and 'href="/token"' in text
+    me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
+    _, _, text = me.get("/")
+    assert "허용됨(타워), 콘솔이 켜지 않음" in text and "열기" not in text
+    console = rrun.console(rrun.tok_a)
+    assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
+    _, _, text = me.get("/")
+    assert re.search(r'이어짐\(타워, [^)]+부터\) — <a href="/c/alice/">열기</a>', text)
+    _, _, other = bob.get("/")
+    assert "허용 안 함" in other and "타워" not in other and "/c/alice/" not in other

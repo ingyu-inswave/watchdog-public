@@ -551,10 +551,72 @@ def _sink_fail(name):
     return f"{name}: 발송 실패"
 
 
+LINKS_KEY = "relay.links"   # 콘솔 `setting` 키 — `outside` 면 알림 주소를 사외 주소로 바꾼다(`defaults.SPECS` 가 같은 이름을 든다)
+
+
+def _ro_settings(*keys):
+    """콘솔 DB 의 `setting` 행을 읽기 전용으로 읽는다 — `{키: 값}`. DB 가 없거나 못 열면 빈 dict(바꾸지 않는 쪽)."""
+    import sqlite3
+    import urllib.parse
+    try:
+        c = sqlite3.connect("file:" + urllib.parse.quote(tracker.DB_PATH) + "?mode=ro", uri=True, timeout=2)
+        try:
+            marks = ",".join("?" * len(keys))
+            return {k: str(v) for k, v in c.execute(f"SELECT key, value FROM setting WHERE key IN ({marks})", keys)}
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return {}
+
+
+def outside_note(note, *, base, outside):
+    """`note` 의 `url` 과 `view` 단추 `url` 가운데 `base` 아래인 것만 `outside + 나머지` 로 바꾼 **사본**(순수).
+
+    `base` 아래라 함은 `base` 와 같거나, 바로 다음 글자가 `/`·`?`·`#` 인 것이다(`https://tower:8097` 이 `https://tower:80970` 을
+    먹지 않게). `http` 단추(토큰 헤더를 실은 복구 호출)와 남의 주소는 그대로 둔다."""
+    base, outside = base.rstrip("/"), outside.rstrip("/")
+
+    def fix(url):
+        if isinstance(url, str) and url.startswith(base) and (len(url) == len(base) or url[len(base)] in "/?#"):
+            return outside + url[len(base):]
+        return url
+
+    out = dict(note)
+    if "url" in out:
+        out["url"] = fix(out["url"])
+    if isinstance(out.get("actions"), list):
+        out["actions"] = [dict(a, url=fix(a.get("url"))) if isinstance(a, dict) and a.get("action") == "view" and "url" in a
+                          else a for a in out["actions"]]
+    return out
+
+
+def _outside_pair():
+    """알림 주소를 바꿔야 하면 `(콘솔 주소, 사외 주소)`, 아니면 `None`.
+
+    `relay.links == "outside"` 이고 `relay.enabled` 가 켜졌고 사외 주소가 설 때만 — 어느 프로세스든 DB·사이트 설정만 읽는다.
+    `relay_client` 는 무거워(`notify` 를 import 하는 쪽이라 맨 위 import 는 순환이다) 옵트인했을 때만 싣는다."""
+    if _ro_settings(LINKS_KEY).get(LINKS_KEY, "").strip().lower() != "outside":
+        return None
+    try:
+        import relay_client
+        if _ro_settings(relay_client.K_ENABLED).get(relay_client.K_ENABLED, "").strip().lower() not in relay_client._TRUE:
+            return None
+        outside = relay_client.outside_base()
+    except Exception as e:  # noqa: BLE001 — 주소 바꾸기가 알림을 막으면 안 된다
+        print(f"[notify] 사외 주소를 못 지었다 — 사내 주소로 보낸다: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+    return (config.OPS_SVC_BASE, outside) if outside else None
+
+
 def _dispatch(note):
     """켠 발송처 모두에 보낸다. 하나라도 성공이면 True(sent=1). 테스트는 이 함수를 바꾼다.
 
-    실패로 끝나면 첫 사유를 `note[ERR_KEY]` 에 적는다(위 `ERR_KEY` 주석)."""
+    실패로 끝나면 첫 사유를 `note[ERR_KEY]` 에 적는다(위 `ERR_KEY` 주석) — 사외 주소로 바꿔 보내도 사유는 부른 쪽 note 에 적는다.
+    `relay.links=outside` 면 발송처엔 주소를 바꾼 사본이 간다(`outside_note`)."""
+    orig = note
+    pair = _outside_pair()
+    if pair:
+        note = outside_note(note, base=pair[0], outside=pair[1])
     ok, first = False, ""
     names = enabled_sinks()
     if not names:
@@ -579,7 +641,7 @@ def _dispatch(note):
         if not sent:
             first = first or _sink_fail(name)
     if not ok:
-        note[ERR_KEY] = first or NO_REASON
+        orig[ERR_KEY] = first or NO_REASON
     return ok
 
 

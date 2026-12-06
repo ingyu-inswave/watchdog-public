@@ -89,7 +89,7 @@ def test_page_and_answer_without_token(live):
     key = obj["key"]
     s, h, page = lc.request("GET", f"/perm/{key}")
     assert s == 200
-    assert h["cache-control"] == "no-store" and h["referrer-policy"] == "no-referrer"
+    assert h["cache-control"] == "no-store" and h["referrer-policy"] == "same-origin"
     assert TOKEN not in page and "$$(id)" in page and f'action="/perm/{key}/answer"' in page
     s, _h, page = _answer(lc, key, "deny", "  위험  ")
     assert s == 200 and "거절했다" in page and TOKEN not in page

@@ -32,7 +32,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 | [`docs/install-app.md`](docs/install-app.md) | 설치형 앱(이슈 #716, https 전환은 #732) — manifest 두 필드(standalone·navigate-new, 창 정책은 #776)·Chrome 정책·아이콘 재생성. 관제소가 mkcert leaf 한 장으로 https 라 origin 이 바뀌어 데스크톱은 재설치 + xdg `http`·`https` 핸들러(옛 http 링크는 고쳐 앱으로), 폰은 WebAPK 재설치 + 지원되는 링크 승인(이슈 #729 실측)으로 링크가 앱 창 하나에 모인다. 알려진 결과(옛 http 링크·localStorage 초기화 등)도 이 문서에 있다 |
 | [`docs/icons.md`](docs/icons.md) | 아이콘 폰트 self-host subset — 없는 이름은 글자로 노출, 재생성·2겹 그물(이슈 #34) |
 | [`docs/ux-profile.md`](docs/ux-profile.md) | 관제소 UX 프로필 — `ui-ux-expert` 에이전트가 읽는 제품 사실(사용자·기기, 사용 기록 읽는 법, 목표 그림, 아이콘, 크기·토큰, 손맛 상수, 사용자 반응). 발사 절차는 `~/.claude/notes/ux-agent.md`(이슈 #1215) |
-| [`docs/deploy.md`](docs/deploy.md) | 배포(사무실타워 상주) — `bin/deploy-console`·ntfy 컨테이너·부팅 순서·systemd 유닛 · 팀 서버(「서버 모듈」) |
+| [`docs/deploy.md`](docs/deploy.md) | 배포(사무실타워 상주) — `bin/deploy-console`·ntfy 컨테이너·부팅 순서·systemd 유닛 · 팀 서버(「서버 모듈」)·사외 길 |
 | [`plugins/meetings/MEETINGS.md`](plugins/meetings/MEETINGS.md) | 회의록·화자 식별 트랙(meetings 플러그인) |
 | [`docs/mangru.md`](docs/mangru.md) | mangru 엔진(AI 세션 백엔드, 화면 없음 — 화면은 개인 플러그인 `../watchdog-personal/mangru/`) |
 

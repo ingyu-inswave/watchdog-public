@@ -14,7 +14,7 @@
   function slOpenItem(){ return root.querySelector('.sl-item.open'); }
 
   function slUrl(){
-    var it = slOpenItem(), qs = ['view=rounds'];   // 맨 /sessions 는 개인 모드에서 「대화」 보기 — 새로고침이 이 목록으로 돌아오게 보기를 박는다
+    var it = slOpenItem(), qs = ['view=rounds'];   // 보기를 박아 둔다 — 맨 /sessions 도 이제 세션별이지만(#2417), 옛 주소를 쓰는 북마크·링크와 같은 꼴로 남긴다
     if (more) qs.push('more=1');
     if (it) {
       qs.push('s=' + encodeURIComponent(it.dataset.key));

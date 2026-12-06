@@ -2,7 +2,7 @@
 
 세는 요청의 정의: `ops.log` 한 줄 `YYYY-MM-DD HH:MM:SS GET <경로> hdr_token=N -> 200` 꼴이고
 `ua=headless` 가 없는 것만 센다(상태 뒤에 붙은 headless 도 거른다). 경로는 질의(`?…`)를 떼고
-`config.BASE_PATH` 접두를 뗀 값이다. 같은 날 여러 번 열어도 하루다 — 값은 「연 날 수」.
+`config.base_path()` 접두를 뗀 값이다. 같은 날 여러 번 열어도 하루다 — 값은 「연 날 수」.
 
 창은 어제까지 30일(`window`) — 오늘은 아직 끝나지 않았으니 세지 않는다. 날 경계는 줄의 지역 시각
 날짜 글자 그대로다(ISO 글자 비교).
@@ -70,9 +70,12 @@ def count_paths():
     return sorted({p for p, _l, _g in hotkeys.screens()} | set(ui.first_tier()))
 
 
-def cache_key(hi, paths):
+def cache_key(hi, paths, base=""):
+    """열쇠 — 날·세는 경로·접두. 접두가 다르면(사외 길 요청은 접두가 사내와 다르다) 셈이 다르니 열쇠도 달라야 한다.
+    접두가 비면 종전 열쇠 그대로다."""
     h = hashlib.sha1("\n".join(sorted(paths)).encode("utf-8")).hexdigest()[:8]
-    return f"menu-days-{hi}-{h}"
+    b = "-" + hashlib.sha1(base.encode("utf-8")).hexdigest()[:8] if base else ""
+    return f"menu-days-{hi}-{h}{b}"
 
 
 def state(log_path, today=None):
@@ -80,8 +83,8 @@ def state(log_path, today=None):
     today = today or datetime.date.today()
     lo, hi = window(today)
     paths = count_paths()
-    key = cache_key(hi, paths)
-    base = config.BASE_PATH
+    base = config.base_path()
+    key = cache_key(hi, paths, base)
 
     def fetch():
         return read_days(log_path, lo, hi, paths, base)

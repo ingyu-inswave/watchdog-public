@@ -54,7 +54,7 @@ def test_project_detail_head_links_all_projects():
 
 def test_menu_drops_calendar_and_keeps_plan_third():
     paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
-    assert "/calendar" not in paths and paths[:3] == ["/issues", "/sessions", "/plan"]
+    assert "/calendar" not in paths and paths[:3] == ["/issues", "/plan", "/decisions"]
     assert ui.HOTKEY_DEFAULTS["/plan"] == "p" and "c" not in hotkeys.factory().values()
 
 

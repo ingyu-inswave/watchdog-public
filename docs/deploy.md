@@ -16,6 +16,7 @@
 | 관제소를 공개 레포에 발행한다, 발행 번호와 호환 번호(`COMPAT`)를 안다, claude-home 브랜치를 작업 레포로 옮긴다 | 「발행(`bin/publish`)」 |
 | 관제소 주소, 바인드, 인증서 자리, 켤 플러그인 같은 사이트 값을 바꾼다 | 「사이트 설정(`site.toml`, 이슈 #1050)」 |
 | 팀 서버를 세우거나 띄운다, 서버 사이트 키·포털·유닛·nginx 경로·백업과 되돌리기를 안다, 콘솔을 서버에 잇는다 | 「서버 모듈(`watchdog-server`, 이슈 #2294)」 |
+| 사외 브라우저·폰이 서버를 거쳐 자기 콘솔에 닿는 길을 켠다·끈다, nginx 중계 조각·`relay.log`·끄는 법을 안다 | 「서버 모듈」 아래 「사외 길(판 F, 이슈 #2294)」 |
 | 셸에서 `watchdog` 이 안 불린다, 하위 명령 목록을 본다 | 「`watchdog` 명령(이슈 #1105)」 |
 | 팀원 머신에 관제소를 새로 깔거나 발행본을 받아 갱신한다 | 「팀 설치(`bin/install`, 이슈 #1108)」 |
 | 발사 wrapper(`subexec-claude-run`, `hub-term`)를 고쳤다 | 「launcher 설치(`~/bin/`)」 |
@@ -408,7 +409,8 @@ systemctl --user enable --now watchdog-server.service
 |---|---|
 | `/watchdog/` 와 그 아래 화면 | 포털 |
 | `/watchdog/api/v1/` | 이슈 API |
-| `/watchdog/c/<아이디>/`, `/watchdog/relay/` | 사외 길 자리(판 F). 지금은 404 `reserved` |
+| `/watchdog/c/<아이디>/` | 사외 길의 브라우저 쪽 문(판 F). 서버 스위치가 꺼져 있으면 404 `reserved` 입니다. 아래 「사외 길」 |
+| `/watchdog/relay/v1/connect` | 사외 길의 콘솔 쪽 문(웹소켓). 아래 nginx 조각이 따로 있어야 지납니다 |
 
 nginx 는 `location /watchdog/` 하나를 두고 `proxy_pass` 를 서버 포트로 보냅니다. 143 의 기존 블록은 포트만 8097 에서 8098 로
 바꾸면 되고, 전환하는 날 그 한 줄을 고친 뒤 `nginx -t` 와 **`reload` 만** 합니다(`restart` 는 사이트를 끊습니다).
@@ -428,11 +430,96 @@ location /watchdog/ {
 ```
 
 로그인 쿠키는 `Path=<base_path>/` 이므로 끝 슬래시 없는 `/watchdog` 은 `/watchdog/` 로 리다이렉트되어야 합니다. 서버가 받는
-경로에는 접두가 없고, 접두를 떼는 일은 역프록시 몫입니다. 판 F 가 연결 업그레이드 머리가 필요하면 그 아래에
-`location /watchdog/relay/` 를 더합니다.
+경로에는 접두가 없고, 접두를 떼는 일은 역프록시 몫입니다. 사외 길을 열 때만 그 아래에 `location /watchdog/relay/` 를
+더합니다(아래 「사외 길」). `/watchdog/c/` 는 위 블록을 그대로 지납니다.
 
 올리기 상한은 콘솔과 같습니다. 리포트 본문 8 MiB, 묶음 8 MiB·파일 200개, 한 번 올리기 17 MiB, 첨부 한 파일 200 MiB 입니다.
 콘솔이 받은 것이 서버에서 거절되면 보낼 칸에 영영 남기 때문입니다.
+
+### 사외 길(판 F, 이슈 #2294)
+
+사외 브라우저나 폰이 팀 서버를 거쳐 **자기 콘솔**에 닿는 길입니다. 콘솔이 서버로 먼저 나가 웹소켓 하나를 열어 두고(콘솔 쪽 포트는
+열지 않습니다), 서버는 `https://<도메인>/watchdog/c/<아이디>/` 로 들어온 브라우저 요청을 그 연결 위로 콘솔에 넘기고 응답을
+되돌려 씁니다. 인계 이어달리기의 relay(`relay-guard`)와는 다른 길입니다(`GLOSSARY.md` 「사외 길」). 코드는 `relayproto.py`(웹소켓과
+중계 프레임, 서버와 콘솔이 한 벌을 나눠 씁니다), `server/relay.py`(허브·문지기·허용), `relay_client.py`(콘솔 쪽 나가는 연결),
+`bin/relay`(콘솔 상태 읽기·끄기)입니다.
+
+**서버는 사외 요청을 평문으로 봅니다.** 사외 화면의 요청과 응답 본문은 서버 프로세스를 지나갑니다. 서버를 운영하는 사람은 그
+내용을 볼 수 있다는 뜻입니다. 그래서 콘솔이 켜기 전에 이 문장을 확인 화면에 보여 줍니다. 서버 코드는 본문을 저장하지 않고
+(아래 `relay.log` 는 쿼리 없이 경로의 첫 마디와 상태만 적습니다), 그래도 서버 운영자를 믿을 수 없는 자리에는 켜지 않습니다.
+
+**한 사람 한 PC.** 사람마다 허용은 토큰 하나뿐이고(`relay_grant` 한 사람 한 행) 산 연결도 하나입니다. 같은 토큰이 다시 오면
+옛 연결을 닫고 바꾸며, 다른 토큰의 산 연결이 남아 있으면 두 번째 콘솔은 409 `relay_taken` 을 받고 300초 뒤에 다시 묻습니다.
+허용을 다른 토큰으로 옮기면 옛 PC 의 연결은 닫힙니다.
+
+**nginx 조각.** 143 의 기존 `location /watchdog/` 는 `Connection ""` 으로 업그레이드 머리를 지우므로 중계 연결만 따로 받는
+자리를 더합니다. 이것이 사외 길을 여는 143 쪽 실행이고(`nginx -t` 뒤 **`reload` 만**), 서버 쪽 포트는 위 `proxy_pass` 와 같은
+값입니다.
+
+```nginx
+location /watchdog/relay/ {
+    proxy_pass http://127.0.0.1:8098/relay/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 120s;
+    proxy_send_timeout 120s;
+}
+```
+
+읽기·쓰기 120초는 25초 ping 의 네 배 남짓입니다. 죽은 연결이 nginx 에 오래 남지 않게 3600초 대신 이 값을 둡니다.
+
+**켜는 차례.** 켜는 문이 둘이고 둘 다 사람이 누릅니다.
+
+1. 서버 스위치 — 포털 `/settings` 의 `relay.enabled`(기본 꺼짐). 꺼져 있으면 `/c/` 는 404 `reserved`, 연결 요청은 403
+   `relay_off` 입니다. 서버는 이 값을 2초 캐시로 읽고, 끄면 산 연결을 닫습니다.
+2. 사람마다 허용 — 포털 `/token` 의 토큰 줄 「사외 길 허용」(확인 화면에서 「허용」)입니다. 서버 안에서는
+   `POST /token/relay/grant` 이고 쿠키 세션과 폼 CSRF 가 있어야 하므로 연결 토큰(Bearer)으로는 못 엽니다. 허용이 없으면 콘솔은
+   403 `relay_not_allowed` 를 받고 30초마다 다시 묻습니다(콘솔 상태 「포털 허용 기다림」). 「거두기」(`/token/relay/revoke`)는
+   허용 행을 지우고 그 PC 의 연결을 닫습니다. 허용은 PC 에 대한 것이고 로그아웃은 브라우저에 대한 것이라, 로그아웃은 허용을
+   남기고 그 사람의 진행 중인 사외 화면 스트림만 끊습니다.
+3. 콘솔 쪽 스위치 — 그 PC 콘솔 `/settings` 의 「사외 길」 칸(설정 `relay.enabled`·`relay.owner_login`). 서버가 아는 내
+   아이디(`GET /me`)를 확인 화면에 보여 주고 사람이 「켠다」를 눌러야 켜집니다. 터미널에는 켜는 명령이 없습니다
+   (`bin/relay` 는 `status`·`off` 뿐).
+
+**끄는 법.** 어느 하나만 해도 사외 화면은 닫힙니다.
+
+- 서버 스위치를 끈다(포털 `/settings`) — 모든 사람의 길이 한꺼번에 닫힙니다.
+- 포털에서 그 사람의 허용을 거둔다, 또는 그 연결 토큰을 폐기한다(`/token`) — 그 사람의 연결이 닫힙니다. 토큰이 폐기되면
+  콘솔은 401 로 멈춥니다.
+- 그 PC 콘솔에서 끈다 — 설정 화면의 「사외 길」 칸 또는 `watchdog relay off`(`/relay/off`). 콘솔 쪽 끄기는 5초 안에 닿고
+  `watchdog relay status` 가 한 줄(상태·주인·사외 주소·까닭)로 읽습니다.
+
+**남는 틈 — 같은 출처.** 사외 길은 포털·EdgeSquare(`/esq/`)·고객 지원(`/support/`)·팀 포털(`/team/`)과 한 출처(`https://<도메인>`)에 있고,
+같은 출처 검사(설계 3.6)는 그 안의 다른 앱 스크립트를 막지 못합니다. 같은 출처 스크립트는 `fetch('/watchdog/c/<아이디>/…',
+{referrer: '/watchdog/c/<아이디>/', credentials: 'include'})` 로 `Referer` 를 접두 아래로 꾸밀 수 있고, 브라우저는 `Sec-Fetch-Site:
+same-origin` 을 그대로 붙입니다. 2026-12-06 headless Chrome 으로 한 출처에 `/esq/page` 와 `/watchdog/c/alice/…` 를 두고 재니 서버가 받은 머리가
+`Referer=…/watchdog/c/alice/`·`Sec-Fetch-Site=same-origin` 이었고 `/esq/page` 스크립트가 응답 본문을 읽었습니다. 잰 것은 본문 읽기까지이고, 콘솔 화면에 쓰기 토큰이 들어 있으니 그것도 읽힐 것으로
+봅니다(추론). 반대 방향(콘솔 화면 스크립트가 같은 출처의 포털 화면을 부르는 것)도 같은 이치로 열려 있다고 보지만 재지는 않았습니다.
+같은 출처 안에서 이 판의 검사로는 막을 길을 찾지 못했고, 리뷰가 권한 해법은 사외 길을 **별도 출처(하위 도메인)** 로 가르는 것입니다(설계 갈림길 1 보기 2).
+그래서 143 에서 서버 스위치를 켜는 일은 이 사실을 알고 사람이 정합니다(Task 11).
+
+**`relay.log`.** 서버 DB 곁(운영 자리에서는 `~/.watchdog-server/relay.log`)에 줄 단위로 덧붙입니다. 줄 꼴은
+`<시각> <아이디> <종류> <내용>` 이고 종류는 `grant`·`revoke`(내용은 토큰 이름표)와 `req`(내용은 `<메서드> <경로의 첫 마디>
+<상태> <응답 본문 바이트>`)입니다. 쿼리 문자열과 본문은 적지 않습니다. 쓰지 못해도 요청은 막지 않고 서버 stderr 에 한 줄을 남깁니다.
+
+**서버 배포와 `assets/`.** `bin/deploy-console` 과 `bin/install` 은 `server/` 를 배포 사본에 싣지 않습니다. 서버는 전체
+체크아웃에서 돌고(유닛이 그 트리 경로로 렌더됩니다), 사외 화면이 로그인 전에도 받는 앱 아이콘(`assets/console-icon*.{svg,png}`)도
+그 체크아웃의 `assets/` 에서 읽습니다. 서버를 올릴 때는 그 체크아웃을 같은 판으로 맞춰야 합니다.
+
+**확인.** 서버 하나와 콘솔 둘(alice·bob)을 임시 자리에 띄워 위 차례를 사람이 쓰는 순서 그대로 걷는 두 스크립트가 있습니다.
+둘 다 진짜 `~/.watchdog`·`~/.watchdog-server`·떠 있는 서버·콘솔·컨테이너에 손대지 않습니다.
+
+```bash
+<관제소>/tests/live/relay-e2e.sh          # 서버 직결 — 허용 전후·화면·스트림·20초 기다림·50 MiB 첨부·끄기 다섯 길
+<관제소>/tests/live/relay-nginx-e2e.sh    # nginx:1.26 일회용 컨테이너 경유 — 101 이 nginx 를 지나는지, 서버를 죽였다 띄워 다시 잇기
+```
+
+종료 코드는 0 모두 통과, 1 하나라도 실패, 2 준비 실패(docker·이미지가 없는 경우 포함)입니다.
 
 ### 백업과 되돌리기
 

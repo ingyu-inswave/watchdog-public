@@ -42,7 +42,7 @@ def _rows(issues_, sess=(), merges=(), dcounts=None, **kw):
 
 def _row_blocks(html):
     """`.wf-row` 하나씩(중첩 없음 — 행 안에 다른 행이 없다)."""
-    starts = [m.start() for m in re.finditer(r'<div class="wf-row(?: done)?"', html)]
+    starts = [m.start() for m in re.finditer(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?"', html)]
     return [html[s:(starts[i + 1] if i + 1 < len(starts) else len(html))] for i, s in enumerate(starts)]
 
 
@@ -69,7 +69,7 @@ def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
     rows += _rows([], sess=[dict(_sess(None, "work", "working", bg="dddddddd"))])
     h = fv.render_list(rows, token="TOK")
     blocks = _row_blocks(h)
-    keys = [re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1) for b in blocks]
+    keys = [re.match(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1) for b in blocks]
     assert sorted(keys) == sorted(r["key"] for r in rows)
     for k, b in zip(keys, blocks):
         assert b.count("data-nav-main") == 1, k
@@ -325,8 +325,8 @@ def test_wait_bucket_hands_the_rest_to_the_made_view():
     rows = _rows([_issue(i) for i in range(1, n + 4)])
     h = fv.render_list(rows, token="T", wait_n=1234)
     assert 'data-keep="wf-wait"' not in h
-    assert len(re.findall(r'class="wf-row(?: done)?" data-nav-item', h)) == n
-    assert len(re.findall(r'class="wf-row(?: done)?" hidden data-wover data-nav-item', h)) == 3
+    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item', h)) == n
+    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" hidden data-wover data-nav-item', h)) == 3
     line = re.search(r'<a class="wf-guide" href="([^"]*)" data-keepq data-wmore>.*?</a>', h)
     assert line and line.group(1) == "/issues?view=made&amp;state=open"
     # n 은 구획 크기가 아니라 누른 뒤 서는 만든 순 「대기」 수다(구획에는 세션 없는 진행·보류도 든다) — 못 세면 수 없이
@@ -563,7 +563,7 @@ def _mixed_rows():
 
 
 def _by_key(h):
-    return {re.match(r'<div class="wf-row(?: done)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1): b
+    return {re.match(r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item data-key="([^"]+)" data-ids="[^"]*" data-title="[^"]*"[^>]*>', b).group(1): b
             for b in _row_blocks(h)}
 
 
@@ -576,7 +576,9 @@ def test_sections_in_order_me_run_recent_done_wait_each_a_card():
     for b in ("me", "run", "done", "wait"):
         sec = h[h.index(f'id="wf-g-{b}"'):]
         sec = sec[:sec.index("</section>")]
-        assert re.search(r'</h2><div class="wf-bl"><div class="wf-row(?: done)?"', sec), b
+        # 최근 끝남은 판정 층 머리가 카드 첫 자식이다(이슈 #2417 판단 12)
+        first = r'<div class="wf-layer l-' if b == "done" else r'<div class="wf-row(?: done)?(?: d)?(?: has-fu)?"'
+        assert re.search(r'</h2><div class="wf-bl">' + first, sec), b
     # 개수 알약은 구획 색 — 대기와 최근 끝남이 더는 같은 색이 아니다
     pills = dict(re.findall(r'id="wf-g-([a-z]+)".*?<span class="pill ([a-z]+)">', h))
     assert pills == {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
@@ -619,7 +621,9 @@ def test_rule4_icons_one_meaning_each_in_list_and_panel_actions():
     rows = {r["key"]: r for r in _mixed_rows()}
     assert ">history</span>" in fv.action(rows["issue-7"], token="T")              # 로그
     assert ">description</span>" in fv.action(rows["issue-8"], token="T")          # 리포트
-    assert "check_circle" not in fv.render_list(list(rows.values()), token="T")
+    # 행 동작에는 없다 — 최근 끝남 「끝」 층 머리 아이콘만 check_circle 이다(이슈 #2417 판단 22)
+    h = fv.render_list(list(rows.values()), token="T")
+    assert "check_circle" not in re.sub(r'<div class="wf-layer l-end"[^>]*>.*?</div>', "", h)
     # 상세 패널의 단추는 자리가 넉넉해 아이콘+글이다
     panel = fv.action(rows["issue-6"], token="T", compact=False)
     assert '<span class="msr" aria-hidden="true">open_in_new</span> 열기</a>' in panel and "aria-label" not in panel
@@ -636,7 +640,7 @@ def test_recent_done_more_link_only_beyond_the_cap():
     many = _rows([_issue(i, "done", done_at=f"2026-10-0{i}T10:00:00") for i in range(1, flow.DONE_CAP + 3)])
     h = fv.render_list(many, token="T")
     sec = h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
-    assert len(re.findall(r'class="wf-row(?: done)?"', sec)) == flow.DONE_CAP
+    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?"', sec)) == flow.DONE_CAP
     # 더 보기는 만든 순 「처리된 순」으로 간다(#2348 판단 79 — 옛 `/recent` 를 흡수), 링크 글은 그대로
     assert flow.DONE_MORE_HREF == "/issues?view=made&order=done"
     assert re.search(r'</div><a class="wf-more" href="/issues\?view=made&amp;order=done"[^>]*>최근 처리에서 더 보기</a>$', sec)
@@ -781,23 +785,204 @@ def test_merged_flow_row_code_shortcut_is_the_merge_commit(held_branch):
     assert "/code/edge/feat-x/changes" not in fv.row_html(r, token="TOK")
 
 
-def test_recent_done_draws_round_end_layer_above_closed_layer_in_one_card():
-    rows = _rows([_issue(1), _issue(2, "done", done_at=TODAY + "T14:00:00")], sess=[_round_end(1)])
-    h = fv.render_list(rows, token="T")
-    sec = h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
+# ── 이슈 #2417 — 최근 끝남 그림: 판정 층 머리·7일 접이·리포트 칸·후속 줄·수·불러오는 중(판단 12·19~23·29·30·37) ──
+
+def _fact(iid, state="open", *, sess_n=0, end_kind="", rep_n=0, title=None):
+    return {"title": title or f"이슈 {iid}", "state": state, "tags": "", "end_kind": end_kind, "done_at": "",
+            "archived_until": "", "sess_n": sess_n, "sid8": "", "mine": "", "rep_n": rep_n,
+            "rep_last": 90 + rep_n if rep_n else None, "rep_title": "리포트" if rep_n else "", "files_n": 0}
+
+
+def _closed(iid, *, ago=dt.timedelta(hours=1)):
+    return _issue(iid, "done", done_at=(NOW - ago).strftime("%Y-%m-%dT%H:%M:%S"))
+
+
+def _verdict_rows():
+    """판정 셋이 하나씩 — 닫힌 #1(띄운 적 없는 후속 #2 → 띄울 일 남음), #3(도는 후속 #4 → 후속 확인), #5(후속 없음 → 끝)."""
+    return _rows([_closed(1), _issue(2), _closed(3, ago=dt.timedelta(hours=2)), _issue(4, "doing"),
+                  _closed(5, ago=dt.timedelta(hours=3))],
+                 sess=[_sess(4, "work", "working")], followups={1: [(2, "부모 연결")], 3: [(4, "부모 연결")]},
+                 ffacts={1: _fact(1, "done", rep_n=1), 2: _fact(2), 3: _fact(3, "done"),
+                         4: _fact(4, "doing", sess_n=1), 5: _fact(5, "done")})
+
+
+def _done_sec(h):
+    return h[h.index('id="wf-g-done"'):h.index("</section>", h.index('id="wf-g-done"'))]
+
+
+def _text(h):
+    return re.sub(r"<[^>]+>", "", h)
+
+
+def test_done_section_has_three_verdict_layers_in_order():
+    sec = _done_sec(fv.render_list(_verdict_rows(), token="T"))
     assert sec.count('<div class="wf-bl">') == 1
-    heads = re.findall(r'<div class="wf-layer">([^<]+)<span>', sec)
-    assert heads == ["회차 끝 ", "닫힘 "]
-    assert sec.index("회차 끝 <span>") < sec.index('data-key="issue-1"') < sec.index("닫힘 <span>") \
-        < sec.index('data-key="issue-2"')
-    assert re.search(r'</h2><div class="wf-bl"><div class="wf-layer">', sec)
-    css = open(CSS, encoding="utf-8").read()
-    assert re.search(r"(?m)^\.wf-layer\{", css)
+    heads = re.findall(r'<div class="wf-layer l-(\w+)" role="heading" aria-level="3" title="([^"]+)">(.*?)</div>', sec)
+    assert [k for k, _t, _b in heads] == ["launch", "check", "end"]
+    for (key, title, body), v in zip(heads, flow.VERDICTS):
+        assert f'aria-hidden="true">{v[3]}</span>' in body                      # 아이콘 launch·visibility·check_circle
+        assert f"<b>{v[1]}</b> <span>· {v[2]}</span>" in body
+        assert title == v[5]
+        assert '<span class="ch n">리포트</span><span class="ch">후속</span><span class="ch">단계 · 닫힘</span>' in body
+    assert sec.index("l-launch") < sec.index('data-key="issue-1"') < sec.index("l-check") \
+        < sec.index('data-key="issue-3"') < sec.index("l-end") < sec.index('data-key="issue-5"')
+    assert re.search(r'</h2><div class="wf-bl"><div class="wf-layer l-launch"', sec)
+    assert "띄울 일 남음 — 다시 띄우거나 후속을 띄울 차례 — 7일 안 전부, 7일 넘은 것은 접이에" in sec
+    assert flow.VERDICTS[2][2] == "이어 할 일 없음 · 최근 5개"
+    assert not hasattr(flow, "LAYERS")                                         # 옛 두 층 표는 걷었다
 
 
-def test_recent_done_with_closed_only_draws_no_layer_heads():
-    """위층이 비면 층 머리를 그리지 않는다 — 닫힘만 있는 날은 판 1 모양 그대로다."""
-    h = fv.render_list(_rows([_issue(2, "done", done_at=TODAY + "T14:00:00")]), token="T")
-    assert 'class="wf-layer"' not in h
+def test_single_verdict_layer_still_gets_its_head():
+    h = fv.render_list(_rows([_closed(5)], ffacts={5: _fact(5, "done")}), token="T")
+    assert re.findall(r'<div class="wf-layer l-(\w+)"', h) == ["end"]
     (r,) = _rows([_issue(1)], sess=[_round_end(1)])
-    assert '<div class="wf-layer">회차 끝 <span>' in fv.render_list([r], token="T")    # 회차 끝만 있어도 머리는 선다
+    assert r["verdict"] == "launch"
+    assert re.findall(r'<div class="wf-layer l-(\w+)"', fv.render_list([r], token="T")) == ["launch"]
+
+
+def _old_launch_rows():
+    week = dt.timedelta(days=8)
+    return _rows([_closed(1, ago=week), _issue(2), _closed(3, ago=week + dt.timedelta(hours=1)), _issue(4),
+                  _closed(5, ago=dt.timedelta(hours=1)), _issue(6)],
+                 followups={1: [(2, "부모 연결")], 3: [(4, "부모 연결")], 5: [(6, "부모 연결")]},
+                 ffacts={i: _fact(i, "done" if i % 2 else "open") for i in range(1, 7)})
+
+
+def test_old_rows_fold_at_the_end_of_their_layer():
+    rows = _old_launch_rows()
+    sec = _done_sec(fv.render_list(rows, token="T"))
+    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-old-launch">'
+                     r'<summary data-nav-item data-key="fold-wf-old-launch" tabindex="0">([^<]+)'
+                     r'<span class="ids"> — ([^<]+)</span></summary>', sec)
+    assert fold and fold.group(1) == "7일 넘은 띄울 일 남음 2건" and fold.group(2) == "#1 · #3"
+    assert sec.index('data-key="issue-5"') < sec.index("wf-old-launch") < sec.index('data-key="issue-1"')
+    # 거를 때는 펴서 맞는 행을 보인다(판단 35)
+    hq = fv.render_list(rows, token="T", q="이슈")
+    assert '<details class="fold-inline wf-fold" data-keep="wf-old-launch" open>' in hq
+
+
+def _row_of(h, iid):
+    return next(b for b in _row_blocks(h) if f'data-key="issue-{iid}"' in b)
+
+
+def test_done_row_shows_report_count_and_followup_line():
+    fids = [1619, 1620, 1621, 1622]
+    rows = _rows([_closed(1611), _closed(1619)] + [_issue(i) for i in fids[1:]],
+                 followups={1611: [(i, "부모 연결") for i in fids]},
+                 ffacts={1611: _fact(1611, "done", rep_n=1), 1619: _fact(1619, "done"),
+                         **{i: _fact(i) for i in fids[1:]}})
+    row = next(r for r in rows if r["iid"] == 1611)
+    b = _row_of(fv.render_list(rows, token="T"), 1611)
+    assert re.match(r'<div class="wf-row done d has-fu"', b)
+    assert '<span class="wf-rep"><span class="wf-rep-k">리포트 </span>1</span>' in b         # 폰 「리포트 1」, 데스크톱 「1」
+    assert _text(fv.fu_line(row)) == "후속 4 · 열림 3 · #1620 대기 · 띄운 적 없음 외 3"
+    assert '<span class="nw-k st-warn">대기 · 띄운 적 없음</span>' in fv.fu_line(row)
+    assert fv.fu_line(row) in b
+    assert f'<span class="wf-st" data-lp-m title="{row["status"]}">{fv.tail(row)}</span>' in b   # #2415 꼬리 그대로
+    # 행 안 차례 — 원판 · 제목 · 리포트 · 후속 · 아홉 칸 · 꼬리
+    order = [b.index(c) for c in ('class="wf-ic"', 'class="wf-t"', 'class="wf-rep', 'class="wf-fl', 'class="wf-cells"',
+                                  'class="wf-st"')]
+    assert order == sorted(order)
+    go = b[b.index('<a class="wf-go"'):b.index("</a>")]
+    assert go.count('class="msr"') == 0 and go.count("<svg") == 1               # 행 아이콘은 고리 하나(판단 22)
+
+
+def test_followup_line_counts_open_and_more_only_from_two():
+    one = _rows([_closed(1), _issue(2)], followups={1: [(2, "부모 연결")]}, ffacts={1: _fact(1, "done"), 2: _fact(2)})
+    assert _text(fv.fu_line(next(r for r in one if r["iid"] == 1))) == "후속 1 · #2 대기 · 띄운 적 없음"
+    shut = _rows([_closed(1), _closed(2), _closed(3)], followups={1: [(2, "부모 연결"), (3, "[인계] 로그")]},
+                 ffacts={1: _fact(1, "done"), 2: _fact(2, "done"), 3: _fact(3, "done")})
+    assert _text(fv.fu_line(next(r for r in shut if r["iid"] == 1))) == "후속 2 · #2 닫힘 외 1"
+    assert fv.fu_line(next(r for r in _rows([_issue(9)]))) == ""                 # 최근 끝남이 아닌 행은 칸이 없다
+
+
+def test_done_row_without_followups_has_no_line_but_desktop_none_cell():
+    rows = _rows([_closed(5)], ffacts={5: _fact(5, "done")})
+    b = _row_of(fv.render_list(rows, token="T"), 5)
+    assert re.match(r'<div class="wf-row done d"', b) and "has-fu" not in b
+    assert '<span class="wf-fl none"></span>' in b
+    assert '<span class="wf-rep none"><span class="wf-rep-k">리포트 </span>없음</span>' in b
+    css = open(CSS, encoding="utf-8").read()
+    assert '.wf-fl.none::after{content:"없음"}' in css
+    at = css.index("@media (max-width:1179px){\n  .wf-go{display:grid")             # 흐름 행의 좁은 창 블록
+    narrow = media_block(css[at:], "@media (max-width:1179px){")
+    assert re.search(r"\.wf-fl\.none[^{]*\{display:none\}", narrow)
+    assert ".wf-rep-k{display:inline}" in narrow
+
+
+def test_team_done_row_shows_dashes():
+    rows = _rows([_closed(2500), _issue(2501)], followups={2500: [(2501, "부모 연결")]},
+                 ffacts={2500: _fact(2500, "done", rep_n=3), 2501: _fact(2501)}, team={2500})
+    row = next(r for r in rows if r["iid"] == 2500)
+    assert fv.rep_cell(row) == '<span class="wf-rep team">—</span>'
+    assert fv.fu_line(row) == '<span class="wf-fl team">—</span>'
+    assert "has-fu" not in _row_of(fv.render_list(rows, token="T"), 2500)
+
+
+def test_handoff_missing_line():
+    rows = _rows([_closed(7)], ffacts={7: _fact(7, "done", end_kind="인계")})
+    (row,) = rows
+    assert _text(fv.fu_line(row)) == "후속 못 찾음 · 인계로 닫힘"
+    assert re.match(r'<div class="wf-row done d has-fu"', _row_of(fv.render_list(rows, token="T"), 7))
+
+
+def test_pill_and_subtitle_count_the_same_rows():
+    rows = _old_launch_rows()
+    assert fv.bucket_counts(rows)["done"] == 1                                 # 접이 둘은 빠진다
+    h = fv.render_list(rows, token="T", sub=fv.subtitle(rows))
+    assert re.search(r'최근 끝남 <span class="pill ok">1</span>', h)
+    assert "최근 끝남 1 ·" in fv.subtitle(rows)
+    # 정지 행 하나면 내 차례 알약과 머리 줄이 함께 +1
+    halts = [("edge", "2026-10-14T10:00:00 · 게이트 실패")]
+    hh = fv.render_list(rows, token="T", halts=halts, now=NOW)
+    assert re.search(r'내 차례 <span class="pill warn">1</span>', hh)
+    assert fv.subtitle(rows, halts_n=1).startswith("내 차례 1 ·")
+    assert fv.bucket_counts(rows, halts_n=1)["me"] == 1
+
+
+def test_all_old_done_section_still_draws_with_zero_pill():
+    rows = [r for r in _old_launch_rows() if r["iid"] != 5]
+    sec = _done_sec(fv.render_list(rows, token="T"))
+    assert re.search(r'최근 끝남 <span class="pill ok">0</span>', sec) and "wf-old-launch" in sec
+
+
+def test_pending_notice_replaces_the_session_pending_alert(monkeypatch):
+    rows = _rows([_issue(1, "doing")], sess_pending=True)
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (rows, [], sl.PENDING))
+    h = fv.render_list_fragment("TOK")
+    assert "data-pending" in h and "세션 상태를 받는 중" in h
+    assert "진행 중 이슈의 꼬리가 잠시 비어 있다. 끝난 이슈의 리포트·후속은 이미 맞다" in h
+    assert "세션 상태를 모으는 중이다" not in h
+    assert fv.FLOW_PENDING.startswith("<div data-pending>")
+    (r,) = rows
+    assert r["pending"] and '<span class="nw-k st-mute">세션 상태 받는 중</span>' in fv.tail(r)
+
+
+def test_done_row_css_contract():
+    css = open(CSS, encoding="utf-8").read()
+    assert re.search(r"\.wf-row\.d \.wf-fl\{[^}]*min-width:0", css)
+    layer = css_rule(css, ".wf-layer")
+    assert "min-height:24px" in layer and "font-size:12px" in layer
+    assert "font-size:14px" in css_rule(css, ".wf-g")
+    assert re.search(r"\.wf-layer\.l-launch[^{]*\{color:var\(--warn\)\}", css)
+    assert re.search(r"\.wf-layer\.l-check[^{]*\{color:var\(--accent\)\}", css)
+    assert re.search(r"\.wf-layer\.l-end[^{]*\{color:var\(--muted\)\}", css)
+    assert re.search(r"\.wf-row\.has-fu \.wf-go\{min-height:72px\}", css)
+
+
+def test_no_match_shows_one_next_step():
+    """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 한 줄 + 다음 걸음 하나. 만든 순 전체에도 없으면(made_n 0)
+    「끝난 이슈까지 찾아봤다」 + 「본문까지 찾기」, 있으면 「끝난 이슈까지 만든 순에서 보기 — n건」만. 못 셌으면(None) 만든 순 줄만."""
+    rows = _rows([_issue(1, title="대화 면 고치기")])
+    zero = fv.render_list(rows, token="TOK", q="없는말", made_n=0)
+    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다 — 끝난 이슈까지 찾아봤다</p>' in zero
+    assert "본문까지 찾기 — 검색 창에서 「없는말」" in zero and "data-made" not in zero
+    three = fv.render_list(rows, token="TOK", q="없는말", made_n=3)
+    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다</p>' in three
+    assert "끝난 이슈까지 만든 순에서 보기<span" in three and "— 3건" in three and "data-sw-q" not in three
+    unknown = fv.render_list(rows, token="TOK", q="없는말")
+    assert "data-made" in unknown and "data-sw-q" not in unknown
+    for h in (zero, three, unknown):
+        assert '<section class="wf-b"' not in h and h.count('class="wf-guide"') == 1
+    hit = fv.render_list(rows, token="TOK", q="대화", made_n=0)        # 0건이 아니면 길잡이 두 줄 그대로
+    assert "data-made" in hit and "data-sw-q" in hit and "data-nomatch hidden" in hit

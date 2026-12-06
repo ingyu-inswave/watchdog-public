@@ -2,12 +2,14 @@
 
 세션 목록(`sessionlist`)이 회차 하나를 한 행으로 세는 것과 달리, 여기는 **이슈 하나 = 한 행**이다. 행을 누르면
 그 이슈의 대화 면(`/issues/<id>/talk`)으로 간다. 이 모듈 앞쪽은 자료 층이다 — 행을 모으고 거르고 줄 세운다.
-뒤쪽(「그리기」)이 `/sessions` 의 「대화」 보기와 조각(`/sessions/talk`)을 그린다.
+뒤쪽(「그리기」)이 목록 조각(`/sessions/talk`)과 대화 면 펼침 판 부품(`panel`)을 그린다. `/sessions` 의 「대화」 보기는
+이슈 #2417 판단 4·5 로 걷었다 — 옛 대화 주소는 `legacy_redirect` 가 이슈 목록(`/issues`)으로 돌려보낸다.
 
 **모집단(판단 80)**: 판정 창 안의 이슈(`verdicts`, 산 세션은 모두 여기 든다) ∪ 대화 기록 파일이 남은 이슈
 (`have` = `transcript.sid_names()`). 날짜 칼은 쓰지 않는다 — 「남았나」는 파일 유무가 정본이다. 세션이 있었는데
 기록이 지워진 이슈는 싣지 않고 수만 센다(`rows` 의 둘째 값, 빈 상태 안내용 `gone`).
 """
+import urllib.parse
 from typing import NamedTuple
 
 import sessionlist
@@ -147,36 +149,31 @@ def gone(conn, iid, *, verdicts, have):
     return s["last"]
 
 
-# ── 그리기 — `/sessions` 의 「대화」 보기와 목록 조각(`/sessions/talk`) ─────────────────────────────────────────────
+# ── 그리기 — 목록 조각(`/sessions/talk`)과 대화 면 펼침 판 부품 ─────────────────────────────────────────────
 
-TITLE = "대화"
 SESSIONS_PATH = "/sessions"
 TOP_MAX = 3                        # 메뉴 시트 꼴(`top`)의 줄 수 상한
 FILTER_HINT = "번호·제목"
-VIEWS = (("talk", "대화"), ("rounds", "세션별"))
 END_ROUNDS = "이슈 없는 세션 — 세션별 보기에서"
-ALL_LABEL = "대화 모두 보기"
+# 끝 줄 「모두 보기」는 이슈 목록으로 간다(이슈 #2417 판단 26) — 대화 찾기·열기는 이슈 목록 행에서 한다.
+# `web/sheet.js` 의 `talkAll` 이 같은 글을 쓴다(test_sheet_talk 가 잰다).
+ALL_LABEL = "이슈에서 모두 보기"
+ALL_HREF = ui.TALK_ALL_HREF
 
 
 def _q1(q, k):
     return ((q or {}).get(k) or [""])[0]
 
 
-def view_of(q):
-    """`/sessions` 가 어느 보기로 서나. `view=rounds` 이거나 옛 주소(`s`·`more`·`step` — 결정 답 뒤 돌아오는 길이
-    그 주소로 온다)면 세션별(`rounds`), 그 밖은 대화(`talk`)."""
-    if _q1(q, "view") == "rounds" or any(_q1(q, k) for k in ("s", "more", "step")):
-        return "rounds"
-    return "talk"
-
-
-def seg(view):
-    """보기 나눔 「대화 · 세션별」 — 지금 보기에 `aria-current="page"`. 두 보기 머리에 같은 줄이 선다."""
-    out = "".join(
-        f'<a class="chip{" on" if v == view else ""}" href="{ui.base()}{SESSIONS_PATH}?view={v}"'
-        + (' aria-current="page"' if v == view else "") + f'>{ui.esc(name)}</a>'
-        for v, name in VIEWS)
-    return f'<nav class="chips tl-seg" aria-label="보기">{out}</nav>'
+def legacy_redirect(q):
+    """옛 대화 보기 주소(이슈 #2417 판단 4) → `/issues[?q=…]`, 세션별 주소면 None.
+    `view=talk` 이거나, `view=rounds`·`s`·`more`·`step` 이 없이 `q` 가 있으면 302. `p` 는 버린다."""
+    view, flt = _q1(q, "view"), _q1(q, "q")
+    rounds = view == "rounds" or any(_q1(q, k) for k in ("s", "more", "step"))
+    if view != "talk" and (rounds or not flt):
+        return None
+    # 거르기 글은 `flow_view._with_q` 와 같은 꼴로 싣는다(공백 `%20`)
+    return ALL_HREF + (f"?q={urllib.parse.quote(flt, safe='')}" if flt else "")
 
 
 def _load(now):
@@ -198,7 +195,7 @@ def _row_html(r, *, now=None):
 
 
 def _all_link():
-    return (f'<a class="tl-row tl-all" href="{ui.base()}{SESSIONS_PATH}">'
+    return (f'<a class="tl-row tl-all" href="{ui.base()}{ALL_HREF}">'
             f'<span class="tl-ic">{ui.icon("forum")}</span><span class="tl-t">{ALL_LABEL}</span>'
             f'<span class="tl-go">{ui.icon("chevron_right")}</span></a>')
 
@@ -213,7 +210,8 @@ def _empty(flt, conn, verdicts, have):
                     f' (마지막 세션 {ui.esc(last[5:10])})</p>'
                     f'<a class="tl-act" href="{ui.base()}/issues/{int(t)}">#{int(t)} 정보 면 열기</a></div>')
     return (f'<div class="tl-empty"><p class="empty">「{ui.esc(flt.strip())}」에 맞는 대화가 없다</p>'
-            f'<a class="tl-act" href="{ui.base()}{SESSIONS_PATH}?view=talk" data-tl-clear>거르기 지우기</a></div>')
+            # 이 링크는 펼침 판 안에서만 보이고 펼침 판 스크립트가 `data-tl-clear` 로 가로챈다 — 주소는 스크립트가 없을 때 몫
+            f'<a class="tl-act" href="{ui.base()}{ALL_HREF}" data-tl-clear>거르기 지우기</a></div>')
 
 
 def _end(dropped, n_orphans, flt):
@@ -230,11 +228,15 @@ def _end(dropped, n_orphans, flt):
 
 
 def render_list(q, *, now=None):
-    """`/sessions/talk` 조각. 질의 `q`(거르기)·`p`(「그 밖」 묶음의 쪽, 0부터)·`top`(1~3 — 메뉴 시트 꼴: 나를 기다림·
-    일하는 중에서 최대 `top` 줄 + 「대화 모두 보기」, 묶음 머리 없음). 실패는 조각 모양 alert 하나다."""
+    """`/sessions/talk` 조각. 질의 `q`(거르기)·`p`(「그 밖」 묶음의 쪽, 0부터)·`top`(1~3 — 메뉴 시트 꼴). `top` 꼴은
+    이슈 목록 행(내 차례 → 진행 중)에서 그린다(`flow_view.talk_top`, 이슈 #2417 판단 6) — 대화 판정을 따로 재지 않는다.
+    거르기·쪽 꼴(대화 면 펼침 판)은 이 모듈의 판정 묶음 그대로다. 실패는 조각 모양 alert 하나다."""
     flt = _q1(q, "q")
     top = _q1(q, "top")
     top = int(top) if top.isdecimal() and 1 <= int(top) <= TOP_MAX else 0
+    if top:
+        import flow_view  # 함수 안 — 순환을 피한다
+        return flow_view.talk_top(top, now=now)
     pg = _q1(q, "p")
     pg = int(pg) if pg.isdecimal() and len(pg) < 6 else 0
     try:
@@ -243,9 +245,6 @@ def render_list(q, *, now=None):
         conn = tracker.connect()
         try:
             rs, dropped = rows(conn, verdicts=verdicts, have=have, q=flt)
-            if top:
-                busy = [r for r in rs if r.group in ("wait", "work")][:top]
-                return "".join(_row_html(r, now=now) for r in busy) + _all_link()
             if not rs:
                 if flt.strip():
                     return stale + _empty(flt, conn, verdicts, have)
@@ -282,19 +281,10 @@ def render_list(q, *, now=None):
 
 def panel(flt, first, *, rid="tl"):
     """거르기 칸과 목록 칸 한 벌(`window.WDTalk.mount` 의 뿌리) — `first` 는 처음 조각. 뿌리 이름이 기본(`tl`)이면 페이지 로드 때
-    저절로 붙는다. 대화 면 머리의 펼침 판은 다른 이름을 줘서 열 때 붙인다."""
+    저절로 붙는다(그 꼴로 쓰던 `/sessions` 「대화」 보기는 #2417 로 걷었다). 대화 면 머리의 펼침 판은 다른 이름을 줘서 열 때 붙인다."""
     return (f'<div id="{rid}" class="tl-root" data-src="{ui.base()}{SESSIONS_PATH}/talk">'
             f'<label class="tl-q">{ui.icon("filter_list")}'
             f'<input type="search" data-tl-q value="{ui.esc(flt)}" placeholder="{FILTER_HINT}"'
             f' aria-label="대화 거르기 — 번호·제목, 치는 대로" autocomplete="off"></label>'
             f'<div class="tl-body" data-tl-list>{first}</div></div>')
 
-
-def render_view(token, q, *, now=None):
-    """`/sessions` 의 「대화」 보기 — 보기 나눔 + 거르기 칸 + 목록 칸(첫 조각). `token` 은 계약 자리다(읽기 화면이라
-    쓰지 않는다)."""
-    del token
-    flt = _q1(q, "q")
-    first = render_list({"q": [flt]} if flt else {}, now=now)
-    return ui.page(TITLE, seg("talk") + panel(flt, first) + f"<script>{ui.TALKLIST_JS}</script>",
-                   active="/sessions")

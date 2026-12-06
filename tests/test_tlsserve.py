@@ -396,3 +396,142 @@ def test_cert_not_after_reads_the_openssl_enddate(tls_pki):
     got = tlsserve.cert_not_after(tls_pki["cert"])     # 픽스처 leaf 는 이틀짜리
     assert got is not None and 86400 < got - time.time() <= 2 * 86400 + 60
     assert tlsserve.cert_not_after("/nonexistent/none.crt") is None
+
+
+# ---- 프로세스 안 넣기 `serve_inproc`(이슈 #2294 판 F 작업 3) ----
+
+class InprocProbe(http.server.BaseHTTPRequestHandler):
+    """GET 은 고정 본문, POST 는 본문 되울림, /stream 은 Content-Length 없이 세 조각 쓰고 닫기."""
+    seen = []
+
+    def do_GET(self):
+        InprocProbe.seen.append(self.client_address)
+        if self.path == "/stream":
+            self.send_response(200)
+            self.end_headers()
+            for piece in (b"aa", b"bb", b"cc"):
+                self.wfile.write(piece)
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        body = b"fixed-body"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def inproc_srv(tls_pki):
+    made = []
+
+    def _make(tls=True):
+        ctx = tlsserve.make_context(tls_pki["cert"], tls_pki["key"]) if tls else None
+        srv = tlsserve.Server(("127.0.0.1", 0), InprocProbe, ssl_ctx=ctx)
+        srv.sniff_timeout = 2
+        t = threading.Thread(target=srv.serve_forever,
+                             kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        made.append((srv, t))
+        return srv
+    InprocProbe.seen.clear()
+    yield _make
+    for srv, t in made:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=5)
+
+
+def _inproc(srv, request, prefix="/watchdog/c/a"):
+    """소켓쌍으로 요청 한 번을 넣고 응답 전체(바이트)를 EOF 까지 읽는다."""
+    a, b = socket.socketpair()
+    b.settimeout(5)
+    th = srv.serve_inproc(b, tlsserve.RelayAddr(7, prefix))
+    a.settimeout(5)
+    a.sendall(request)
+    chunks = []
+    while True:
+        c = a.recv(4096)
+        if not c:
+            break
+        chunks.append(c)
+    a.close()
+    th.join(timeout=5)
+    return b"".join(chunks)
+
+
+def _body(resp):
+    return resp.split(b"\r\n\r\n", 1)[1]
+
+
+def test_inproc_get_post_stream_same_as_tls(inproc_srv, tls_pki):
+    srv = inproc_srv(tls=True)
+    port = srv.server_address[1]
+    ctx = ssl.create_default_context(cafile=tls_pki["ca"])
+    # GET
+    st, tls_get = _get_tls(tls_pki, port, "/")
+    ip = _inproc(srv, b"GET / HTTP/1.0\r\n\r\n")
+    assert ip.startswith(b"HTTP/1.0 200") and _body(ip) == tls_get == b"fixed-body"
+    # POST 되울림
+    req = urllib.request.Request(f"https://127.0.0.1:{port}/", data=b"payload-123", method="POST")
+    with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
+        tls_post = r.read()
+    ip = _inproc(srv, b"POST / HTTP/1.0\r\nContent-Length: 11\r\n\r\npayload-123")
+    assert _body(ip) == tls_post == b"payload-123"
+    # Content-Length 없는 스트림
+    _, tls_stream = _get_tls(tls_pki, port, "/stream")
+    ip = _inproc(srv, b"GET /stream HTTP/1.0\r\n\r\n")
+    assert _body(ip) == tls_stream == b"aabbcc"
+
+
+def test_inproc_skips_tls_sniff_and_308(inproc_srv):
+    srv = inproc_srv(tls=True)          # ssl_ctx 가 있는 서버
+    ip = _inproc(srv, b"GET / HTTP/1.0\r\n\r\n")
+    assert ip.startswith(b"HTTP/1.0 200") and b"308" not in ip.split(b"\r\n", 1)[0]
+    assert _body(ip) == b"fixed-body"
+
+
+def test_inproc_handler_sees_relay_addr(inproc_srv):
+    srv = inproc_srv(tls=True)
+    _inproc(srv, b"GET / HTTP/1.0\r\n\r\n", prefix="/watchdog/c/a")
+    (addr,) = InprocProbe.seen
+    assert isinstance(addr, tlsserve.RelayAddr)
+    assert addr.prefix == "/watchdog/c/a"
+    assert addr[0] == "relay" and addr.stream == 7 and addr == ("relay", 7)
+
+
+def test_inproc_rejects_plain_tuple(inproc_srv):
+    srv = inproc_srv(tls=False)
+    a, b = socket.socketpair()
+    try:
+        with pytest.raises(TypeError):
+            srv.serve_inproc(a, ("127.0.0.1", 1))
+        with pytest.raises(TypeError):
+            srv.serve_inproc(a, ("relay", 7))
+    finally:
+        a.close()
+        b.close()
+
+
+def test_inproc_closes_the_socket_after_the_request(inproc_srv):
+    srv = inproc_srv(tls=False)
+    a, b = socket.socketpair()
+    th = srv.serve_inproc(b, tlsserve.RelayAddr(1, "/p"))
+    a.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    a.settimeout(5)
+    while a.recv(4096):
+        pass
+    th.join(timeout=5)
+    assert b.fileno() == -1             # shutdown_request 가 닫았다
+    a.close()

@@ -175,7 +175,7 @@ def test_next_100_line_and_chunk(monkeypatch):
 def test_empty_lines(seeded):
     h = _page(q="회의실 예약")
     assert 'class="mv-tbl"' not in h and 'class="mv-row"' not in h
-    assert '<p class="empty" data-nomatch>「회의실 예약」 에 맞는 이슈가 없다</p>' in h
+    assert '<p class="empty" data-nomatch>「회의실 예약」에 맞는 이슈가 없다</p>' in h
     assert 'data-sw-q="회의실 예약"' in h and "본문까지 찾기" in h and 'data-q="회의실 예약"' in h
     h = _page(state="hold")
     assert "이 거르기에 맞는 이슈가 없다" in h and 'class="mv-tbl"' not in h

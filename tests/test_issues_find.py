@@ -153,7 +153,7 @@ def test_wait_more_line_counts_the_made_open_view_not_the_bucket(monkeypatch):
 
 def test_turn_filter_no_match_is_one_line_plus_guide():
     h = _filtered("없는말")
-    assert '<p class="empty" data-nomatch>「없는말」 에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
+    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
     assert '<section class="wf-b"' not in h and fv.EMPTY not in h
 
 

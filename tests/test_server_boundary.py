@@ -12,6 +12,7 @@ import ast
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -109,3 +110,11 @@ print(json.dumps({{"ok": body["ok"], "mods": sorted(sys.modules)}}))
     # 서버 상태 디렉터리 기본이 HOME 아래로 잡혔다 — ~/.watchdog 과 섞이지 않는다
     assert (tmp_path / ".watchdog-server" / "tracker.db").is_file()
     assert not (tmp_path / ".watchdog" / "tracker.db").exists()
+
+
+def test_server_makes_no_outbound_connection_except_github():
+    """서버는 바깥으로 나가는 연결을 GitHub 로그인(`webauth.py`) 말고는 열지 않는다 — 사외 길 중계(`relay.py`)는 콘솔이
+    여는 연결을 받기만 한다(판 F B4)."""
+    hits = {p.name for p in SERVER.glob("*.py")
+            if re.search(r"socket\.create_connection|urlopen\(|http\.client\.HTTPS?Connection\(", p.read_text(encoding="utf-8"))}
+    assert hits <= {"webauth.py"}, hits

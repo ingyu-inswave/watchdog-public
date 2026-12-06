@@ -13,9 +13,11 @@
 """
 import os
 import socket
+import socketserver
 import ssl
 import subprocess
 import sys
+import threading
 from http.server import ThreadingHTTPServer
 
 import sitecfg
@@ -99,6 +101,30 @@ def cert_problem(cert, key, now, min_valid_sec):
     return None
 
 
+class RelayAddr(tuple):
+    """사외 길 중계 요청의 `client_address` — 튜플 `("relay", stream)` 에 `.stream`·`.prefix` 를 단다.
+
+    네트워크에서는 만들어지지 않는다(프로세스 안 코드, `serve_inproc` 호출자만 만든다).
+    그래서 핸들러는 `isinstance(client_address, RelayAddr)` 로 중계로 온 요청을 가른다.
+    `relay_client` 를 싣지 않고 `Handler` 가 닿도록 이 모듈에 둔다."""
+
+    def __new__(cls, stream, prefix):
+        self = super().__new__(cls, ("relay", int(stream)))
+        self.prefix = str(prefix)
+        return self
+
+    @property
+    def stream(self):
+        return self[1]
+
+
+def relay_prefix(handler):
+    """요청 핸들러가 사외 길(중계)로 온 요청이면 그 접두를, 아니면 `None`. 출처 주소를 읽는 자리는 이 파일뿐이라
+    (`tests/test_auth_nets.py` 의 그물) 콘솔 핸들러는 `client_address` 를 직접 만지지 않고 이 함수로 묻는다."""
+    addr = getattr(handler, "client_address", None)
+    return addr.prefix if isinstance(addr, RelayAddr) else None
+
+
 def _has_ctl(b):
     return any(c < 0x20 or c == 0x7F for c in b)
 
@@ -176,6 +202,28 @@ class Server(ThreadingHTTPServer):
                 # 안 해도 조용히 넘어간다. 모든 TLS 연결이 이 finally 를 지난다.
                 pass
             tls.close()
+
+    def serve_inproc(self, sock, addr):
+        """소켓쌍 한쪽 `sock` 의 요청을 TLS 판별(첫 바이트 엿보기·308) 없이 핸들러에 바로 넣는다.
+
+        리슨 소켓을 새로 열지 않는다 — 사외 길 중계(`relay_client`)가 중계로 받은 요청
+        하나를 소켓쌍으로 이어 이 서버의 `Handler` 에 넣는 길이다. `addr` 는 `RelayAddr`
+        여야 한다(핸들러가 `client_address` 로 중계 요청임을 안다). 새 데몬 스레드에서 돌고
+        그 스레드를 돌려준다. 끝나면 `sock` 을 닫는다. 유닉스 소켓이라 `TCP_NODELAY` 는 안 건다."""
+        if not isinstance(addr, RelayAddr):
+            raise TypeError(f"addr 는 RelayAddr 여야 한다: {type(addr).__name__}")
+
+        def run():
+            try:
+                socketserver.BaseServer.finish_request(self, sock, addr)
+            except Exception:       # socketserver.process_request_thread 와 같은 처리
+                self.handle_error(sock, addr)
+            finally:
+                self.shutdown_request(sock)
+
+        t = threading.Thread(target=run, name="relay-inproc", daemon=True)
+        t.start()
+        return t
 
     def _redirect(self, sock):
         """평문 요청 하나에 308(또는 400)로 답한다. 핸들러는 돌지 않는다."""

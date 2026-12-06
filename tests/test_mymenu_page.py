@@ -39,7 +39,8 @@ def page(monkeypatch, tmp_path):
 
 
 def _population():
-    return [p for _g, _l, _i, items in ui.menu_groups() for p, _lb, _ic in items]
+    """고치기 화면 후보 — 모집단에서 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)을 뺀 것."""
+    return [p for _g, _l, _i, items in ui.menu_groups() for p, _lb, _ic in items if p not in ui.NO_FIRST_TIER]
 
 
 def _mine(html):
@@ -255,3 +256,13 @@ def test_css_contract():
     assert "text-overflow" not in css                                               # 줄임표 없음(판단 72)
     assert "prefers-reduced-motion" in css
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", re.sub(r"/\*.*?\*/", "", css, flags=re.S))  # 색은 셸 토큰만
+
+
+def test_sessions_is_not_a_candidate_even_if_saved(page):
+    """이슈 #2417 판단 3 — `/sessions` 는 「도구 모두」 전용이라 고치기 화면 후보에 없다. 저장값에 있어도 「내 메뉴」에 안 선다."""
+    assert any(p == "/sessions" for p, *_ in ui.drawer_items("/issues", "이슈"))     # 모집단에는 있다
+    html = page(mine=("/", "/issues", "/sessions"))
+    rest = html[html.index('data-card="rest"'):]
+    assert 'data-p="/sessions"' not in rest
+    assert 'data-p="/sessions"' not in _mine(html)
+    assert 'data-p="/issues"' in _mine(html)

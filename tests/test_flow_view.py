@@ -262,7 +262,8 @@ def test_sheet_has_code_panel_first(monkeypatch):
     assert '<p class="cd-sub">코드: 배포 실패 · 이슈: 12:00 닫힘(완료)</p>' in info and 'class="cd-pipe"' in info
     names = _sheet_lines(sheet)
     assert names[:2] == ["배포 기록 — 마지막 줄", "머지 큐 관제소 줄 — 손 배포 명령과 다시 배포"]
-    assert names[-2:] == [fv.SHEET_TALK, fv.SHEET_OPEN] and len(names) == 5     # 다음 걸음 둘 · 행 동작 · 대화 · 열기
+    # 다음 걸음 둘 · 대화 · 열기(주 단추) — 최근 끝남 시트에는 행 동작 줄이 없다(이슈 #2417 판단 24)
+    assert names[-2:] == [fv.SHEET_TALK, fv.SHEET_OPEN] and len(names) == 4
     # 결정 판이 있는 행은 결정 판이 이긴다 — 코드 판 없음
     monkeypatch.setattr(decision_panel, "go", lambda iid, rows: "<b>GO</b>")
     monkeypatch.setattr(fv, "_board", lambda token, d: "<p>판</p>")
@@ -270,7 +271,7 @@ def test_sheet_has_code_panel_first(monkeypatch):
     assert "cd-sub" not in sheet2 and "<p>판</p>" in sheet2 and "배포 기록" not in sheet2
     # 다른 구획 행은 code 가 있어도 시트 그대로
     other = dict(_row(reqs=[_req(5, "merged")]), code=_code("wait"))
-    assert "rp-info" not in fv._sheet(other, token="T", now=NOW)[1]
+    assert "cd-sub" not in fv._sheet(other, token="T", now=NOW)[1]
 
 
 def test_row_html_carries_now_to_sheet():
@@ -305,3 +306,11 @@ def test_build_attaches_code_to_done_and_merged_rows(monkeypatch):
     monkeypatch.setattr(codestage_facts, "for_rows", boom)
     got, _n, _s = fv._build(NOW)                    # 단계 셈이 터져도 목록은 지금 꼴로 선다
     assert all("code" not in r for r in got)
+
+
+def test_bucket_counts_counts_folded_done_rows_only_while_filtering():
+    """거르는 동안은 접이를 펴고 맞는 행을 보이므로(판단 35) 알약이 그 행도 센다 — 화면 거르기 셈과 같게(판단 29)."""
+    import flow_view as fv
+    rows = [{"bucket": "done", "old": True}, {"bucket": "done", "old": False}, {"bucket": "run"}]
+    assert fv.bucket_counts(rows)["done"] == 1
+    assert fv.bucket_counts(rows, filtering=True)["done"] == 2

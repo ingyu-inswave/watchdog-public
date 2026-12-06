@@ -989,19 +989,19 @@ def handle_launch(form):
 
 
 def render_page(token, q, *, now=None):
-    import talklist     # 함수 안 — talklist 가 이 모듈을 import 한다(순환). 세션별 보기 머리에도 「대화 · 세션별」 나눔을 단다(이슈 #2348)
     more = _more(q)
     try:
         (rows, notes, hidden), stale = _assembled(more, now)
     except Exception as e:  # noqa: BLE001 — 행을 만들 수 없으니 화면 전체 대신 경고 하나(spec 7)
-        return ui.page("세션", talklist.seg("rounds") + ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__),
+        return ui.page("세션", ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__),
                        active="/sessions")
     # 흐름 전용 행(3일 창 밖, 이슈 #1117)은 이 화면 목록에 없다 — `?s=` 로 연 그 회차가 「찾은 회차」로 서게 펼침 판단과
     # 목록 그림에 같은 걸러진 목록을 준다(결정 답 뒤 `decisions._back` 이 이 주소로 돌려보낸다)
     rows = [r for r in rows if not r.get("flow_only")]
     open_key, open_html, found = _opened(token, q, rows, now=now)
-    # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 세션은 레일·subnav·서랍으로 간다
-    body = (talklist.seg("rounds") + RM_NOTE + "".join(ui.alert(*n) for n in notes)
+    # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 세션은 서랍 「도구 모두」로 간다. 「대화 · 세션별」 나눔은
+    # 이슈 #2417 판단 5 로 걷었다(맨 `/sessions` 가 늘 세션별이다)
+    body = (RM_NOTE + "".join(ui.alert(*n) for n in notes)
             + f'<div id="sl" data-token="{ui.esc(token)}"'
               f' data-list="{ui.base()}/sessions/list{"?more=1" if more else ""}">' + stale + found
             + render_list(rows, more_hidden=hidden, more=more, open_key=open_key, open_html=open_html)

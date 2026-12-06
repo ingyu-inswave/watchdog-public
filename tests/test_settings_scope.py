@@ -22,7 +22,7 @@ FREE = next(ch for ch in "abcdefhijklmnopqrstuvwxyz0123456789" if ch not in hotk
 
 # 설정 키 전수 표 — (키, scope). `defaults.SPECS` 와 글자 그대로 같아야 한다(한쪽만 늘면 여기서 선다).
 SCOPES = {
-    "merge.auto": "team",
+    "merge.auto": "team", "relay.links": "team",
     "launch.mode": "team", "launch.model": "team", "launch.effort": "team", "launch.perm_mode": "team",
     "launch.ctx_max": "team", "launch.skip_perms": "team", "launch.notify": "team",
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",

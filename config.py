@@ -171,6 +171,28 @@ CONSOLE_PYTHON = str(_site("console.python", DEFAULT_PYTHON)).strip() or DEFAULT
 BASE_PATH = _site("console.base_path", "")
 
 
+# 요청마다의 접두(이슈 #2294 판 F 3.8). 사외 길로 중계된 요청은 서버가 101 머리로 준 접두(`<base_path>/c/<아이디>`)가 이 스레드의
+# 요청 값이다 — `Handler` 가 요청 진입에서 심고 `finally` 에서 지운다. 화면·`Location`·자산 주소는 `BASE_PATH` 가 아니라
+# `base_path()` 를 읽는다. 스레드 지역이라 요청 둘이 서로의 접두를 못 본다.
+_RB = threading.local()
+
+
+def base_path():
+    """지금 요청의 접두 — 요청 지역 값(중계 요청)이 있으면 그것, 없으면 `BASE_PATH`(부를 때 읽는다 — 시험이 갈아 끼운다)."""
+    v = getattr(_RB, "value", None)
+    return BASE_PATH if v is None else v
+
+
+def set_request_base(value):
+    """이 스레드의 요청 접두를 심는다(`None` 이면 지운다)."""
+    _RB.value = value
+
+
+def request_is_relay():
+    """이 스레드에 요청 접두가 심겨 있나 — 사외 길(중계)로 온 요청이다."""
+    return getattr(_RB, "value", None) is not None
+
+
 def _site_cookie_secure():
     v = sitecfg.get("console.cookie_secure")
     if v is None:

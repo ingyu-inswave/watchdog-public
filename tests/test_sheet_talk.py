@@ -35,7 +35,8 @@ def test_talk_source_and_cache_key():
 
 def test_labels_match_server_fragment():
     assert "이어 가는 대화" in JS
-    assert talklist.ALL_LABEL == "대화 모두 보기" and talklist.ALL_LABEL in JS
+    assert talklist.ALL_LABEL == "이슈에서 모두 보기" and talklist.ALL_LABEL in JS      # 끝 줄은 이슈 목록으로(#2417 판단 26)
+    assert "대화 모두 보기" not in JS
 
 
 def test_team_mode_is_gated_off_by_the_html_team_mark():
@@ -66,6 +67,8 @@ function CL(init){ var s = {}; (init||[]).forEach(function(c){ s[c] = 1; });
 var talkNode = null, html = '';
 var sheet = { classList: CL(), style: {}, offsetHeight: 400, scrollHeight: 400,
   setAttribute: function(){}, querySelectorAll: function(){ return []; },
+  getAttribute: function(a){  /* 서버가 접두를 붙여 내린다(ui.TALK_ALL_HREF) */
+    return a === 'data-talk-all' ? ((typeof window !== 'undefined' && window.WD_BASE) || '') + '/issues' : null; },
   querySelector: function(sel){ return sel === '[data-talktop]' && html.indexOf('data-talktop') >= 0 ? talkNode : null; } };
 Object.defineProperty(sheet, 'innerHTML', {
   get: function(){ return html; },
@@ -120,7 +123,7 @@ function tick(){ return new Promise(function(r){ setTimeout(r, 0); }); }
 """
 
 FRAG = '<a class="tl-row tl-g-wait" href="/issues/101/talk#s-ab"><span class="tl-t">#101 일</span></a>' \
-       '<a class="tl-row tl-all" href="/sessions"><span class="tl-t">대화 모두 보기</span></a>'
+       '<a class="tl-row tl-all" href="/issues"><span class="tl-t">이슈에서 모두 보기</span></a>'
 
 
 def _node(body, mode, base="", nav=()):
@@ -173,10 +176,10 @@ def test_failure_leaves_only_the_all_link():
       openMenuByTap();
       pending[0].rej(new Error('net')); await tick(); await tick();
       var n = talkNode.innerHTML;
-      return {only: n.indexOf('옛 줄') < 0 && n.indexOf('tl-all') >= 0 && n.indexOf('대화 모두 보기') >= 0,
+      return {only: n.indexOf('옛 줄') < 0 && n.indexOf('tl-all') >= 0 && n.indexOf('이슈에서 모두 보기') >= 0,
               href: /href="([^"]*)"/.exec(n)[1]};
     """, ["mine"], base="/wd")
-    assert got == {"only": True, "href": "/wd/sessions"}
+    assert got == {"only": True, "href": "/wd/issues"}
 
 
 def test_non_ok_response_counts_as_failure():

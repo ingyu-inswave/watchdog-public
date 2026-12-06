@@ -105,7 +105,7 @@ def _writers():
     out = []
     for p in sorted(glob.glob(os.path.join(BIN, "issue*"))
                     + [os.path.join(BIN, "merge-request"), os.path.join(BIN, "merge-bump"),
-                       os.path.join(BIN, "relay-guard"),
+                       os.path.join(BIN, "relay-guard"), os.path.join(BIN, "relay"),
                        os.path.join(BIN, "field-start"),
                        os.path.join(BIN, "coord-launch"), os.path.join(BIN, "coord-handover"),
                        os.path.join(BIN, "steward")]):

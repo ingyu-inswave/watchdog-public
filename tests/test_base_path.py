@@ -569,3 +569,234 @@ def test_no_address_built_at_import_time():
                 visit(ch, fn)
         visit(tree, False)
     assert bad == [], f"import 때 만든 주소: {bad}"
+
+
+# ── 요청마다의 접두(이슈 #2294 판 F 작업 2) ──────────────────────────────────────────────────────
+
+import hashlib  # noqa: E402
+import threading  # noqa: E402
+
+import tlsserve  # noqa: E402
+
+RELAY_PREFIX = "/watchdog/c/alice"
+
+
+def _plain_console(monkeypatch):
+    """접두 빈 콘솔 — `_prefixed_console` 와 같은 막이고 접두만 비운다."""
+    lc, iid, cookie = _prefixed_console(monkeypatch)
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    return lc, iid, cookie
+
+
+# 접두가 빈 사내 화면의 바이트 지문 — 이 작업의 코드를 고치기 **전에** 같은 방법(`_golden_bytes`)으로 찍어 박았다.
+# 찍은 때: HEAD fd984a0(작업 2 코드 변경 전), 같은 시험을 네 번 돌려 같은 값. 화면 머리·셸·메뉴를 일부러 고치는 날은 이 값도
+# 새로 찍는다 — 그때는 접두 빈 출력이 **왜 바뀌는지**가 그 변경의 몫이다(이 작업은 바꾸지 않는다).
+# `/settings` 는 판 F 작업 8 이 「사외 길」 카드를 더해 새로 찍었다(HEAD 514859e 에서 카드만 더한 것 — 설정 화면이 바뀐 날의 정당한 갱신).
+# 작업 9 가 「알림 링크」 칸(`relay.links`)을 더해 `/settings` 만 다시 찍었다(HEAD ad8c8f6 에서 그 칸만 더한 것 — `/`·`/issues` 지문은 그대로).
+# main(ec0c939, 이슈 #2417 — 메뉴의 「대화」→「세션」, 대화 탭 알림, shell.css·sheet.js)을 합치며 세 화면을 다시 찍었다. 합친 전후 HTML 을
+# 견줘 차이가 그 #2417 몫뿐임을 확인했다(머지 큐 2215 게이트 red 수리).
+# **지문은 발행본 꼴(머지 게이트 관제소 레인과 같은 플러그인 묶음 — 프로젝트 플러그인 끔)에서 찍는다**(머지 큐 2217 게이트 red 수리).
+# 프로젝트 플러그인(edgesquare)이 켜지면 메뉴(DB)·바로가기·카드 문구가 더해져 지문이 갈린다 — 그 전 값들은 로컬 기본(찾은
+# 플러그인 전부)에서 찍혀 게이트에서만 빨갰다. 두 꼴의 HTML 차이가 그 플러그인 기여물뿐임을 견줘 확인하고 발행본 꼴로 옮겨 찍었다.
+# 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
+EMPTY_PREFIX_GOLDEN = {
+    "/": (200, "9cd9b182ae17f5667690ac5ce013121983b6d18f3c68567765b4d6f69be7ad4b"),
+    "/issues": (200, "752d1dbdfd2c0d8c65f3d6d4575505c160a6346e8115774fe041ac2d1e798653"),
+    "/settings": (200, "08800622589b3b4cfc94dffe074920b8ef2127bca43bd1129b16bbc151554648"),
+}
+
+
+def _published_plugins():
+    """머지 게이트 관제소 레인(레인 (1) core)이 켜는 플러그인 이름들 — `bin/claude-test` 와 같은 목록(`pubgate.lane1_runs`)."""
+    import pubgate
+    core = next(r for r in pubgate.lane1_runs(str(WD_ROOT), pubgate.PROJECT_PLUGINS) if r.name == "core")
+    return sorted(n for n in core.env["WATCHDOG_TEST_PLUGINS"].split(",") if n)
+
+
+def _loaded_plugins():
+    return sorted(r.name for r in console.PLUGINS if r.state == "loaded")
+
+
+def _golden_bytes(lc, cookie):
+    """세 화면의 (상태, 본문 sha256). 일부 화면은 처음 열 때 비동기 캐시(세션 목록 등)가 차는 중이라 본문이 한 번 바뀐다 —
+    같은 지문이 연달아 두 번 나올 때까지 받아 굳은 값을 잰다."""
+    import time
+    out = {}
+    for path in ("/", "/issues", "/settings"):
+        prev = None
+        for _ in range(60):
+            status, _h, body = lc.request("GET", path, cookie)
+            raw = body if isinstance(body, bytes) else body.encode()
+            raw = re.sub(rb'data-mpnow="\d+"', b'data-mpnow="0"', raw)       # 머지 큐 띠가 지금 시각(초)을 싣는다 — 이것만 시계다
+            cur = (status, hashlib.sha256(raw).hexdigest())
+            if cur == prev:
+                break
+            prev = cur
+            time.sleep(0.1)
+        out[path] = cur
+    return out
+
+
+def test_empty_prefix_pages_byte_identical(monkeypatch):
+    lc, _iid, cookie = _plain_console(monkeypatch)
+    with lc:
+        got = _golden_bytes(lc, cookie)
+        again = _golden_bytes(lc, cookie)
+    assert got == again, "골든이 흔들린다"
+    if _loaded_plugins() != _published_plugins():
+        # 플러그인이 메뉴·바로가기를 더하니 지문은 발행본 꼴에서만 견준다(위 주석). 흔들림 검사는 어느 꼴에서나 돈다.
+        pytest.skip(f"골든은 발행본 꼴 플러그인 {_published_plugins()} 에서 견준다 — 지금 켠 것 {_loaded_plugins()}")
+    assert got == EMPTY_PREFIX_GOLDEN, got
+
+
+def test_request_base_overrides_and_clears(monkeypatch):
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    config.set_request_base(RELAY_PREFIX)
+    try:
+        assert ui.url("/issues") == RELAY_PREFIX + "/issues"
+        assert ui.base() == RELAY_PREFIX and ui.addr("/x") == RELAY_PREFIX + "/x"
+        assert config.base_path() == RELAY_PREFIX and config.request_is_relay()
+    finally:
+        config.set_request_base(None)
+    assert ui.url("/issues") == "/issues" and not config.request_is_relay()
+    # 요청 접두는 사이트 접두를 **덮는다**(이어 붙이지 않는다 — 서버가 준 접두가 이미 사이트 접두를 품는다)
+    monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
+    config.set_request_base(RELAY_PREFIX)
+    try:
+        assert ui.url("/issues") == RELAY_PREFIX + "/issues"
+    finally:
+        config.set_request_base(None)
+    assert ui.url("/issues") == "/watchdog/issues"
+
+
+def test_request_base_does_not_leak_across_threads(monkeypatch):
+    """스레드 A 는 사외 접두를 심고 200번 그리고, 스레드 B 는 접두 없이 200번 그린다 — B 의 출력에 사외 접두가 0번."""
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    start = threading.Barrier(2)
+    seen = {"a": [], "b": []}
+
+    def worker(name, prefix):
+        start.wait()
+        for _ in range(200):
+            config.set_request_base(prefix)
+            try:
+                seen[name].append(ui.page("t", f'<a href="{ui.url("/issues")}">x</a>'))
+            finally:
+                config.set_request_base(None)
+
+    ta = threading.Thread(target=worker, args=("a", RELAY_PREFIX))
+    tb = threading.Thread(target=worker, args=("b", None))
+    ta.start(), tb.start()
+    ta.join(30), tb.join(30)
+    assert len(seen["a"]) == len(seen["b"]) == 200
+    assert all("/watchdog/c/" not in d for d in seen["b"])
+    assert all(RELAY_PREFIX + "/issues" in d for d in seen["a"])
+
+
+# ── 중계(사외 길) 요청을 실제 `console.Handler` 로 ─────────────────────────────────────────────────
+
+import http.client  # noqa: E402
+
+
+def _relay(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX):
+    """`serve_inproc` 로 요청 하나를 실제 콘솔 핸들러에 넣고 (상태, 헤더 dict(소문자), 본문 bytes)."""
+    a, b = socket.socketpair()
+    hdrs = {"Host": "relay", "Connection": "close", **(headers or {})}
+    if body:
+        hdrs["Content-Length"] = str(len(body))
+    raw = (f"{method} {path} HTTP/1.1\r\n".encode() + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()).encode()
+           + b"\r\n" + body)
+    th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix))
+    try:
+        b.settimeout(10)
+        b.sendall(raw)
+        b.shutdown(socket.SHUT_WR)
+        resp = http.client.HTTPResponse(b, method=method)
+        resp.begin()
+        data = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+    finally:
+        th.join(10)
+        b.close()
+
+
+@pytest.fixture
+def relay_srv():
+    srv = tlsserve.Server(("127.0.0.1", 0), console.Handler)
+    try:
+        yield srv
+    finally:
+        srv.server_close()
+
+
+def test_relay_prefix_location(monkeypatch, relay_srv):
+    """사외 길 POST 의 302 Location 은 요청 접두로 시작하고, 사이트 접두가 있어도 겹치지 않는다."""
+    lc, iid, cookie = _prefixed_console(monkeypatch)
+    with lc:
+        for site_base in ("", BASE):
+            monkeypatch.setattr(config, "BASE_PATH", site_base)
+            body = f"token={TOKEN}&state=hold&back=/issues".encode()
+            status, h, _b = _relay(relay_srv, "POST", f"/issues/{iid}/state", {**cookie, "Content-Type": FORM_CT}, body)
+            assert status in (302, 303), (site_base, status, h)
+            assert h["location"] == RELAY_PREFIX + "/issues", (site_base, h["location"])
+            assert "/watchdog/c/alice/watchdog/" not in h["location"]
+
+
+def test_relay_binding_is_cleared_after_each_request(monkeypatch, relay_srv):
+    """중계 요청이 끝나면 접두가 지워진다 — 다음 요청(중계 아님)이 사외 접두를 안 본다."""
+    lc, iid, cookie = _plain_console(monkeypatch)
+    with lc:
+        status, _h, body = _relay(relay_srv, "GET", "/issues", cookie)
+        assert status == 200 and (RELAY_PREFIX + "/issues").encode() in body
+        assert not config.request_is_relay()
+        status, _h, body = lc.request("GET", "/issues", cookie)
+        assert status == 200 and "/watchdog/c/" not in (body if isinstance(body, str) else body.decode())
+
+
+def _stray_for(doc, prefix):
+    """`stray_addresses` 의 사외 접두판 — 콘솔 안 경로 주소가 `prefix` 로 시작해야 하고 접두가 겹치면 안 된다."""
+    def bad(v):
+        v = _html.unescape(v).strip()
+        if not v.startswith("/") or v.startswith("//"):
+            return False
+        if v.startswith(prefix + prefix) or "/watchdog/c/alice/watchdog/" in v:
+            return True
+        return not (v == prefix or v.startswith((prefix + "/", prefix + "?", prefix + "#")))
+    out = [(m.group(1).lower(), m.group(2) if m.group(2) is not None else m.group(3))
+           for m in _ATTR_RE.finditer(doc) if m.group(1).lower() not in NOT_ADDRESS_ATTRS]
+    out += [("refresh", m.group(1)) for m in _REFRESH_RE.finditer(doc)]
+    return [(k, v) for k, v in out if bad(v)]
+
+
+def test_relay_prefix_pages_all_prefixed(monkeypatch, relay_srv):
+    """`test_pages_all_prefixed` 의 경로 목록을 사외 접두로 다시 그린다 — 주소 칸과 `Location` 이 모두 사외 접두를 품는다."""
+    lc, iid, cookie = _plain_console(monkeypatch)
+    bad, seen_html, seen_redirect = [], 0, 0
+    with lc:
+        for path in _page_paths(iid):
+            status, h, body = _relay(relay_srv, "GET", path, cookie)
+            if 300 <= status < 400:
+                seen_redirect += 1
+                loc = h.get("location", "")
+                if loc.startswith("/") and not (loc == RELAY_PREFIX or loc.startswith((RELAY_PREFIX + "/", RELAY_PREFIX + "?"))):
+                    bad.append((path, "Location", loc))
+            if h.get("content-type", "").startswith("text/html"):
+                seen_html += 1
+                bad += [(path, k, v) for k, v in _stray_for(body.decode("utf-8", "replace"), RELAY_PREFIX)]
+    assert seen_html > 60 and seen_redirect > 3, (seen_html, seen_redirect)
+    assert bad == [], f"사외 접두 없는 주소 {len(bad)}건:\n" + "\n".join(map(repr, bad[:40]))
+
+
+def test_relay_shell_css_fonts_prefixed(monkeypatch, relay_srv):
+    """셸 CSS 는 접두마다 한 벌이다 — 사외 접두 쪽 글꼴 url( 이 사외 접두의 `/assets/` 로 시작한다."""
+    lc, _iid, cookie = _plain_console(monkeypatch)
+    with lc:
+        status, _h, body = _relay(relay_srv, "GET", "/issues", cookie)
+        html_ = body.decode("utf-8", "replace")
+        css_href = re.search(r'<link rel="stylesheet" href="([^"]*shell\.[^"]+\.css)"', html_).group(1)
+        assert css_href.startswith(RELAY_PREFIX + "/assets/shell.")
+        status, _h, css = _relay(relay_srv, "GET", css_href[len(RELAY_PREFIX):], cookie)
+    css = css.decode()
+    assert status == 200
+    urls = [m for m in re.findall(r"url\(([^)]+)\)", css) if m.startswith("/")]
+    assert urls and all(m.startswith(RELAY_PREFIX + "/assets/") for m in urls), urls[:5]

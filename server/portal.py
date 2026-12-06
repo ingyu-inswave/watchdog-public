@@ -17,8 +17,9 @@
   `tx()` 에 넣는다. 바뀐 것이 없으면 아무것도 쓰지 않는다. 설정은 키마다 제 폼이 있다(한 번에 한 키).
 - **로그인**은 지금 팀 콘솔의 길(`/login`, `/auth/github/start`, `/auth/github/callback`, `/logout`)을 옮겼다. 사람 목록에
   없는 GitHub 계정은 `/login?err=not-allowed` 다. 첫 사람은 셸에서 `watchdog-server user add <아이디>`.
-- **판 F 의 자리.** 토큰 줄마다 「사외 길 허용」·「거두기」 단추가 설 칸(`relay_cell`)을 비워 둔다 — 단추와 그 POST 는
-  판 F 가 짓는다.
+- **사외 길(판 F).** 토큰 줄마다 「사외 길 허용」(→ 확인 화면 → 허용)·「거두기」 단추(`relay_cell`)가 서고, 뿌리 화면에
+  내 콘솔의 사외 길 상태 한 줄이 선다. 쓰기는 `server.relay.grant`·`revoke_grant` 가 하고(커밋 뒤 허브 닫기·`relay.log`)
+  허용은 변경 일지에 행을 남기지 않는다(`relay_grant` 는 동기화 대상이 아니다). 쿠키 세션 + 폼 CSRF — Bearer 로는 못 연다.
 
 화면 HTML 은 이 모듈이 스스로 짓는다 — 서버는 콘솔의 `ui` 를 싣지 않는다(`tests/test_server_boundary.py`). 꼴은 콘솔의
 카드·알약·`meta` 글 관례를 작게 따른다."""
@@ -31,7 +32,7 @@ import people
 import repos
 import tracker
 
-from server import app, conf, conntoken, db, journal, people_srv, settings, version_gate, webauth
+from server import app, conf, conntoken, db, journal, people_srv, relay, settings, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -228,7 +229,8 @@ def render_root(conn, sess, req, error):
     facts = (f'서버 판 <code>{esc(app.version())}</code> · 세대 <code>{esc(db.epoch(conn) or "(없음)")}</code>'
              f' · 순번 <code>{journal.head(conn)}</code> · 허용 최저 호환 <code>{_min_compat(conn)}</code>')
     return (f'<div class="card"><h1>관제소 서버</h1><p class="meta">{facts}</p>'
-            '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p></div>'
+            '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p>'
+            f'<p class="meta">{relay_line(conn, sess)}</p></div>'
             f'{error_card(error)}<div class="card">{items}</div>'), "관제소 서버"
 
 
@@ -414,6 +416,7 @@ def setting_save(conn, sess, form_):
             settings.put(conn, key, first(form_, "value"), _journal(conn, sess))
     except ValueError as e:
         raise Refused(400, str(e)) from None
+    relay.on_setting_saved(key)         # 커밋 뒤 — 사외 길 스위치가 꺼졌으면 산 연결을 닫는다
     return None
 
 
@@ -490,9 +493,31 @@ def person_toggle(conn, sess, form_):
 
 # ── 내 연결 토큰 ──────────────────────────────────────────────────────
 
+def relay_prefix_url(sess):
+    """그 사람의 사외 화면 주소 — `<공개 주소>/c/<아이디 소문자>/`."""
+    return f"{conf.public_url()}/c/{sess.login.lower()}/"
+
+
+def relay_line(conn, sess):
+    """뿌리 화면의 내 콘솔 사외 길 한 줄(HTML) — 허용 없음 · 허용만 · 연결 있음."""
+    granted = relay.grant_of(conn, sess.user_id)
+    if granted is None:
+        return f'내 콘솔: 허용 안 함 — <a href="{esc(href("/token"))}">내 연결 토큰</a>에서 허용'
+    r = conn.execute("SELECT label FROM conn_token WHERE id=?", (granted,)).fetchone()
+    label = r["label"] if r is not None else "?"
+    info = relay.HUB.info(sess.user_id)
+    if info is None:
+        return f"내 콘솔: 허용됨({esc(label)}), 콘솔이 켜지 않음"
+    return (f'내 콘솔: 이어짐({esc(info["label"])}, {esc(info["since"])}부터) — '
+            f'<a href="{esc(href("/c/" + sess.login.lower() + "/"))}">열기</a>')
+
+
 def relay_cell(conn, sess, tok):
-    """토큰 줄의 「사외 길 허용」·「거두기」 단추 자리 — 판 F 가 채운다(한 사람 한 토큰, `relay_grant`)."""
-    return ""
+    """토큰 줄의 「사외 길 허용」·「거두기」 단추 — 한 사람 한 토큰(`relay_grant`). 허용된 줄이면 거두기, 아니면 허용(확인 화면으로)."""
+    if relay.grant_of(conn, sess.user_id) == tok["id"]:
+        return (pill("ok", "사외 길 허용됨")
+                + form("/token/relay/revoke", sess, '<button type="submit">거두기</button>'))
+    return form("/token/relay/ask", sess, hidden("token_id", tok["id"]) + '<button type="submit">사외 길 허용</button>')
 
 
 def render_token(conn, sess, req, error, *, issued=None):
@@ -543,6 +568,50 @@ def token_revoke(conn, sess, form_):
     raw = first(form_, "id")
     if not raw.isdecimal() or not conntoken.revoke(conn, sess.user_id, int(raw)):
         raise Refused(404, "거둘 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것)")
+    return None
+
+
+def _own_live_token(conn, sess, form_):
+    """폼의 `token_id` 가 내 살아 있는 토큰이면 그 행, 아니면 404 거절."""
+    raw = first(form_, "token_id")
+    row = None
+    if raw.isdecimal():
+        row = conn.execute("SELECT id, label FROM conn_token WHERE id=? AND user_id=? AND revoked_at=''",
+                           (int(raw), sess.user_id)).fetchone()
+    if row is None:
+        raise Refused(404, "허용할 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것)")
+    return row
+
+
+def relay_ask(conn, sess, form_):
+    """「사외 길 허용」을 눌렀다 — 쓰지 않고 확인 화면만 낸다(한 번 더 누르는 폼)."""
+    tok = _own_live_token(conn, sess, form_)
+    other = relay.grant_of(conn, sess.user_id)
+    swap = ""
+    if other is not None and other != tok["id"]:
+        swap = '<p class="meta">지금 허용된 다른 토큰은 거두고 이 토큰으로 바꾼다 — 그 PC 의 산 연결은 닫힌다.</p>'
+    body = ('<div class="card"><h1>사외 길 허용</h1>'
+            f'<p><b>{esc(tok["label"])}</b> PC 의 콘솔을 사외에서 <code>{esc(relay_prefix_url(sess))}</code> 로 연다.</p>'
+            '<p class="meta">허용해도 그 PC 의 콘솔이 스스로 사외 길을 켜야 이어진다. 언제든 「거두기」로 닫는다.</p>'
+            f'{swap}'
+            + form("/token/relay/grant", sess, hidden("token_id", tok["id"])
+                   + '<button type="submit" class="primary">허용</button>'
+                   + f'<a class="btn sm" href="{esc(href("/token"))}">취소</a>')
+            + '</div>')
+    return html_response(200, page(conn, "사외 길 허용", body, sess=sess, active="/token"))
+
+
+def relay_grant(conn, sess, form_):
+    tok = _own_live_token(conn, sess, form_)
+    try:
+        relay.grant(conn, sess.user_id, tok["id"])
+    except ValueError as e:     # 확인과 쓰기 사이에 폐기됐다
+        raise Refused(404, str(e)) from None
+    return None
+
+
+def relay_revoke(conn, sess, form_):
+    relay.revoke_grant(conn, sess.user_id)      # 이미 없으면 그대로 돌아간다(멱등)
     return None
 
 
@@ -618,7 +687,9 @@ def routes():
         *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
         *pair("/settings", render_settings, (("", setting_save),)),
         *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle))),
-        *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke))),
+        *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke),
+                                         ("/relay/ask", relay_ask), ("/relay/grant", relay_grant),
+                                         ("/relay/revoke", relay_revoke))),
         Route("GET", "/login", login_page, name="login"),
         Route("GET", "/auth/github/start", github_start, name="github-start"),
         Route("GET", "/auth/github/callback", github_callback, name="github-callback"),

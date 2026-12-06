@@ -404,3 +404,12 @@ def test_rule_text_follows_judge_constants(empty_data, monkeypatch):
     out = _build(_busy(empty_data))
     assert "4건 이상 적고" in _row(out, "merged")["sheet"]["rule"]
     assert "7.5%p 이상 높으면" in _row(out, "failed")["sheet"]["rule"]
+
+
+def test_session_rows_go_to_issues_not_talk_list(empty_data):
+    """이슈 #2417 판단 27 — 「대화 목록 열기」는 이슈 목록으로 간다. 이슈 없는 세션 링크(지금 도는 세션 시트)는 `/sessions` 그대로."""
+    out = _build(_busy(empty_data))
+    assert _row(out, "launched")["sheet"]["go"] == ("대화 목록 열기", "/issues")
+    assert _row(out, "round")["sheet"]["go"] == ("대화 목록 열기", "/issues")
+    agents = {"states": {"dd44": "working"}, "issues": {}}
+    assert "/sessions" in _row(_build(empty_data, agents=agents), "snow")["sheet"]["list_html"]

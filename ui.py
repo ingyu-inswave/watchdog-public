@@ -57,7 +57,7 @@ BASED_REGISTRY = []
 
 class BasedJS(str):
     """인라인 `<script>` 로 싣는 스크립트 — 문자열 값은 **개인 모드 글자 그대로**(경로 접두 없는 원문)이고, f-string 에
-    끼우면(`f"<script>{JS}</script>"`) 그때 `config.BASE_PATH` 가 비지 않은 경우에만 `edits` 의 (원문 조각, 새 조각)을
+    끼우면(`f"<script>{JS}</script>"`) 그때 `config.base_path()` 가 비지 않은 경우에만 `edits` 의 (원문 조각, 새 조각)을
     적용한다. 새 조각의 `@B@` 는 접두의 JSON 리터럴(`"/watchdog"`)로 바뀐다 — 서버가 접두를 스크립트 글자에 풀어 넣는다.
 
     접두가 비면(개인 모드) 원문 그대로 나가므로 모드 도입 전 응답과 바이트가 같다(스크립트에 `WD_BASE` 참조도 없다).
@@ -72,7 +72,7 @@ class BasedJS(str):
         return self
 
     def based(self, base=None):
-        base = config.BASE_PATH if base is None else base
+        base = config.base_path() if base is None else base
         text = str(self)
         if not base:
             return text
@@ -242,8 +242,8 @@ SESSIONCHAT_JS = _web_based("sessionchat.js")
 # `sessionlist.render_page` 끝 인라인 <script> 로 싣는다(SESSIONCHAT_JS 와 같은 방식).
 SESSIONS_JS = _web_based("sessions.js")
 
-# 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount`: 거르기 칸 250ms·「더 보기」·폰 길게 누르기 시트. `talklist.render_view`
-# 끝 인라인 <script> 로 싣고, 대화 면(`talkview.render_page`)도 같은 방식으로 싣는다 — 머리 「대화 목록」 단추(`button.tk-tl`)의 펼침 판·폰 시트도 이 파일이다. 주소는 서버가 그린 `data-src`·`href`
+# 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount`: 거르기 칸 250ms·「더 보기」·폰 길게 누르기 시트. 대화 면(`talkview.render_page`)이
+# 끝 인라인 <script> 로 싣는다(`/sessions` 「대화」 보기는 #2417 로 걷었다) — 머리 「대화 목록」 단추(`button.tk-tl`)의 펼침 판·폰 시트가 이 파일이다. 주소는 서버가 그린 `data-src`·`href`
 # 에서 읽어 경로 접두 글자가 없다 — `_web` 이다.
 TALKLIST_JS = _web("talklist.js")
 
@@ -679,10 +679,9 @@ SUBNAV = {
     # 첫 칸은 이슈다 — 맨 `/issues`(차례별), `?view=list`(상태별), `?view=chains`(사슬, 이슈 #1956)가 한 화면의 세 보기다(spec 1113 §4.6, D4).
     # 아이콘 `sync` 는 차례별 보기가 맨 주소일 때(이슈 #1082) 붙은 것을 그대로 둔다. 머지 큐(`/merge`) 항목은
     # 남긴다 — 보기 칩에서 뺀 것이 데스크톱에서 가는 길이고, g 묶음 키와 test_keys 의 화면 전수 대조가 건다.
-    # 대화(`/sessions`, 이슈 #2348)는 이슈 바로 뒤 둘째 칸이다 — 세션 목록이 대화 목록이 됐고(옛 이름 「세션」),
-    # 이슈 바로 옆이 사람이 대화를 이어 가는 자리다.
+    # 세션 목록(`/sessions`)은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — #2348 이 둘째 칸 「대화」로 세웠던 자리를 걷었다.
+    # 대화 찾기·열기는 이슈 목록 행에서 하고, 세션 목록은 「도구 모두」에 「세션」으로만 선다(아래 `DRAWER_EXTRA`).
     "/issues": (("/issues", "이슈", "sync"),
-                ("/sessions", "대화", "forum"),
                 ("/plan", "일정", "schedule"),
                 # /decisions(결정)는 일정 뒤·머지 큐 앞이다(이슈 #404) — 결정은
                 # 사람이 답해야 다음이 있는 **입구**다. 짝이 된 출구(판정
@@ -848,14 +847,14 @@ def url(path):
     if not (isinstance(path, str) and path.startswith("/") and not path.startswith(("//", "/\\"))
             and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)):
         raise ValueError(f"콘솔 안 경로가 아니다: {path!r}")
-    return config.BASE_PATH + path
+    return config.base_path() + path
 
 
 def base():
     """`config.BASE_PATH` 접두 — f-string 안에서 경로 뒤를 이어 붙일 때 쓴다(`href="{ui.base()}/issues/{n}"`).
     접두가 비면 빈 문자열이라 개인 모드의 출력은 종전과 글자 하나까지 같다. 경로가 통째로 정해진 자리는
-    `url()` 을 쓴다(검사가 붙는다). `BASE_PATH` 는 부를 때 읽는다."""
-    return config.BASE_PATH
+    `url()` 을 쓴다(검사가 붙는다). 접두는 부를 때 읽는다 — 사외 길 요청이면 그 요청의 접두(`config.base_path()`)다."""
+    return config.base_path()
 
 
 def addr(value):
@@ -871,7 +870,7 @@ def addr(value):
 def base_head():
     """쪽 머리에 싣는 접두 알림 — `<meta name="wd-base">` 와 `window.WD_BASE`(JS 가 주소를 만들 때 앞에 붙인다).
     접두가 비면 빈 문자열이라 개인 모드의 `<head>` 는 종전과 글자 하나까지 같다(JS 는 `window.WD_BASE || ''`)."""
-    b = config.BASE_PATH
+    b = config.base_path()
     if not b:
         return ""
     return f'<meta name="wd-base" content="{esc(b)}"><script>window.WD_BASE={json.dumps(b)};</script>'
@@ -1121,13 +1120,19 @@ def subnav(active):
 
 # 드로어 꼬리에 싣는 추가 화면(이슈 #140) — 하단 탭·서브탭엔 없지만 드로어의 "전 화면" 계약엔 들어야 하는 경로.
 #
-# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 이 화면은 `SUBNAV["/issues"]` 의 둘째 칸 「대화」로 서고(이슈 #2348),
-# 여기 한 줄은 `drawer_items` 의 dedupe 가 접는다(팀 모드에서 꼬리 「세션」으로 서던 자리 — 팀 모드는 이슈 #2294 판 B 가 걷었다).
+# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 이 화면은 「도구 모두」 전용이다 — 서브탭 칸이 없고(이슈 #2417 판단 3·28,
+# #2348 이 세웠던 둘째 칸 「대화」를 걷었다) 첫 단계로도 못 고른다(아래 `NO_FIRST_TIER`).
 #
-# 서브탭에 있는 경로를 여기 겹쳐 두지 마라(위 `/sessions` 만 예외다) — 한 경로에
+# 서브탭에 있는 경로를 여기 겹쳐 두지 마라 — 한 경로에
 # 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다
 # (SUBNAV "머지큐" vs 여기 "머지 큐", #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
 DRAWER_EXTRA = {"/issues": (("/sessions", "세션", "hourglass_top"),)}
+# 첫 단계로 고를 수 없는 화면 — 「도구 모두」 전용(이슈 #2417 판단 3). `first_tier()` 가 거르고 고치기 화면 후보에서도 빠진다.
+# 저장된 `menu.mine` 은 고치지 않는다 — 거기 남은 값은 읽을 때만 건너뛴다(이행 코드 없음).
+NO_FIRST_TIER = frozenset({"/sessions"})
+# 메뉴 시트 「이어 가는 대화」 끝 줄이 가는 곳(이슈 #2417 판단 26). 시트 스크립트는 화면 경로를 제 글로 들지 않으므로
+# (`tests/test_phone_sheet.py` PATH_LITERAL) 시트 껍데기의 `data-talk-all` 로 내려 준다 — 접두를 붙인 주소다.
+TALK_ALL_HREF = "/issues"
 GROUP.update({path: group for group, items in DRAWER_EXTRA.items()
               for path, _label, _ic in items})
 
@@ -1420,11 +1425,14 @@ def set_mine(paths):
     _MINE = tuple(dict.fromkeys(p for p in paths if isinstance(p, str)))
     MANIFEST = manifest(config.BASE_PATH)
     MANIFEST_URL = _register_manifest(MANIFEST)
+    with _PREFIX_LOCK:
+        _PREFIX_ASSETS.clear()      # 사외 접두의 manifest 도 내 메뉴에서 파생한다 — 다음에 부를 때 다시 짓는다(설계 3.8)
 
 
 def first_tier():
-    """첫 단계 경로 — 내 메뉴 캐시(`_MINE`, 이슈 #1647 — 빈 튜플이면 지금 메뉴와 같다)."""
-    return _MINE
+    """첫 단계 경로 — 내 메뉴 캐시(`_MINE`, 이슈 #1647 — 빈 튜플이면 지금 메뉴와 같다)에서 `NO_FIRST_TIER` 를 뺀 것
+    (차례 유지, 이슈 #2417 판단 3). 캐시 자체는 저장값 그대로 둔다."""
+    return tuple(p for p in _MINE if p not in NO_FIRST_TIER)
 
 
 def _fold_rows():
@@ -1444,12 +1452,13 @@ def menu_groups():
 
 
 def _mine_first():
-    """내 메뉴(`_MINE`) 가운데 지금 모집단에 서는 칸 [(경로, 라벨, 아이콘)], `_MINE` 순서(이슈 #1647 설계 6.1·6.3).
+    """내 메뉴(`first_tier()`) 가운데 지금 모집단에 서는 칸 [(경로, 라벨, 아이콘)], `_MINE` 순서(이슈 #1647 설계 6.1·6.3).
     꺼진 플러그인 화면·`/search`·바로가기 같은 모집단 밖 값은 건너뛴다. 모드를 보지 않는다."""
-    if not _MINE:
+    tier = first_tier()
+    if not tier:
         return []
     _rows, by_path = _fold_rows()
-    return [by_path[p] for p in _MINE if p in by_path]
+    return [by_path[p] for p in tier if p in by_path]
 
 
 def folded():
@@ -1705,11 +1714,16 @@ def icons():
     return ICON_SVG, ICON_PNG_192, ICON_PNG_512
 
 
-def manifest(base):
+OUTSIDE_NAME = "관제소 사외"
+
+
+def manifest(base, *, outside=False):
     """앱 설치 정보(PWA manifest) — 시작 주소·범위·아이콘·바로가기 주소에 경로 접두 `base` 를 붙인다(`base` 가 비면
-    종전 글자 그대로). manifest 는 내용주소 자산이라 import 때 한 번 정해진다(`css_with_base` 와 같은 사정)."""
+    종전 글자 그대로). manifest 는 내용주소 자산이라 접두마다 한 벌이다(`css_with_base` 와 같은 사정 — 사내 한 벌은 import 때,
+    사외 접두는 `manifest_url()` 이 처음 부를 때). `outside` 면 이름이 「관제소 사외」다 — 한 폰에 앱이 둘일 때 작업 전환 화면에서
+    갈리게 한다(판 F 3.9)."""
     svg, png192, png512 = icons()
-    name = BRAND
+    name = OUTSIDE_NAME if outside else BRAND
     return {
         "id": base + "/",
         "name": name,
@@ -1757,6 +1771,39 @@ def _register_manifest(m):
 MANIFEST = manifest(config.BASE_PATH)
 
 MANIFEST_URL = _register_manifest(MANIFEST)
+
+# 위 둘(`SHELL_CSS_URL`·`MANIFEST_URL`)은 **이 프로세스의 사이트 접두**(import 때 값)의 자산이다 — 다른 모듈과 배포 게이트가 그대로 읽는다.
+# 사외 길 요청은 접두가 달라(`<사이트 접두>/c/<아이디>`) 같은 자산을 쓸 수 없다. 접두마다 한 벌씩 처음 부를 때 등록하고 캐시한다 —
+# 콘솔 하나의 접두는 사내와 사외 둘뿐이라 많아야 두 벌이다. `set_mine` 이 이 캐시를 비운다(manifest 가 내 메뉴에서 파생하므로).
+_SITE_BASE = config.BASE_PATH
+_PREFIX_ASSETS = {}            # {(접두, 사외?): (셸 CSS URL, manifest URL)}
+_PREFIX_LOCK = threading.Lock()
+# 사외 접두의 manifest 는 쿠키 없이 가져오면 문지기가 로그인으로 돌려 설치가 안 된다 — 자격을 싣고 가져오게 한다(판 F 3.9).
+_MANIFEST_CRED = ' crossorigin="use-credentials"'
+
+
+def _prefix_assets():
+    base, outside = config.base_path(), config.request_is_relay()
+    if base == _SITE_BASE and not outside:
+        return SHELL_CSS_URL, MANIFEST_URL
+    key = (base, outside)
+    with _PREFIX_LOCK:
+        got = _PREFIX_ASSETS.get(key)
+        if got is None:
+            got = (_register_asset("shell", "css", "text/css; charset=utf-8", css_with_base(base)),
+                   _register_manifest(manifest(base, outside=outside)))
+            _PREFIX_ASSETS[key] = got
+    return got
+
+
+def shell_css_url():
+    """지금 요청 접두의 셸 CSS 자산 주소(`/assets/…`, 접두는 `addr()` 가 붙인다)."""
+    return _prefix_assets()[0]
+
+
+def manifest_url():
+    """지금 요청 접두의 manifest 자산 주소(`/assets/…`)."""
+    return _prefix_assets()[1]
 
 
 def _subtitle_html(subtitle):
@@ -1860,7 +1907,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 자리는 하단 탭 뒤 — z-index(스크림 65 / 본체 70)가 층을 정하므로 자리는
     # 레이아웃에 안 낀다(FAB 는 Tab 순서 때문에 토글 뒤로 갔다 — #953).
     sheet = ('<div class="sheetscrim" aria-hidden="true"></div>'
-             '<div class="sheet" role="dialog" aria-label="화면 이동"></div>'
+             f'<div class="sheet" role="dialog" aria-label="화면 이동" data-talk-all="{addr(TALK_ALL_HREF)}"></div>'
              '<div class="edgeband" aria-hidden="true"></div>'
              f'<div class="ptr" aria-hidden="true">{icon("refresh")}</div>'
              ) if chrome else ""
@@ -1899,13 +1946,13 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             '<meta name="viewport" content="width=device-width,initial-scale=1,'
             'viewport-fit=cover">'
             f'{base_head()}<title>{esc(tab)}</title>{meta_refresh}'
-            f'<link rel="manifest" href="{addr(MANIFEST_URL)}">'
+            f'<link rel="manifest" href="{addr(manifest_url())}"{_MANIFEST_CRED if config.request_is_relay() else ""}>'
             f'<link rel="icon" href="{addr(icons()[0])}">'
             f'<meta name="theme-color" content="{light}"'
             ' media="(prefers-color-scheme:light)">'
             f'<meta name="theme-color" content="{dark}"'
             ' media="(prefers-color-scheme:dark)">'
-            f'{boot}{team_boot}<link rel="stylesheet" href="{addr(SHELL_CSS_URL)}">{team_css}'
+            f'{boot}{team_boot}<link rel="stylesheet" href="{addr(shell_css_url())}">{team_css}'
             # 빠른 액션 다이얼은 **토글 바로 뒤**에 둔다(#953) — DOM 순서가 곧 Tab 순서라, 본문·하단 탭
             # 뒤(문서 맨 끝)에 두면 Space 로 다이얼을 열어도 항목까지 Tab 을 문서 길이만큼 눌러야 했다
             # (실측 /issues 156회). 서랍을 머리 앞에 둔 #167 과 같은 처방이다. 화면 자리는 `position:fixed`
@@ -2020,7 +2067,8 @@ def mark_float(nonce=None):
     na = f' nonce="{esc(nonce)}"' if nonce else ""
     # <style> 엔 nonce 를 안 단다 — 리포트 CSP 의 style-src 는 'unsafe-inline' 이고, 거기 nonce 가 끼면
     # 'unsafe-inline' 이 무시돼 리포트 본문의 인라인 스타일이 다 죽는다. nonce 는 script-src 몫이다.
-    wb = f"window.WD_BASE={json.dumps(config.BASE_PATH)};" if config.BASE_PATH else ""
+    bp = config.base_path()
+    wb = f"window.WD_BASE={json.dumps(bp)};" if bp else ""
     return (f'<style>{MARK_FLOAT_CSS}</style>'
             f'<button type="button" class="topmark markfloat" aria-label="화면 마킹"'
             f' aria-pressed="false" title="{title}"{_token_attr()}{hk}>{MARK_ICON_SVG}</button>'

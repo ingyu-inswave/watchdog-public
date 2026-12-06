@@ -3677,13 +3677,29 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-danger{color:var(--danger)}
 .wf-danger .msr{margin-right:6px;font-size:16px;vertical-align:-3px}
 .wf-cols{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+/* 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11, flow_view.talk_hint) — 폰 판정에서만 flow.js 가 hidden 을 뗀다 */
+.wf-hint{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;
+  background:var(--surface);font-size:12px;line-height:18px;color:var(--text)}
+.wf-hint[hidden]{display:none}
+/* 목록 받기 실패 경고(이슈 #2417 판단 31, `web/flow.js` setStale) — 마지막 목록 위 한 장: 아이콘·글·「다시 받기」 한 줄, 「까닭」 접이 */
+.lst-stale .lst-stale-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0}
+.lst-stale .lst-stale-h>.msr{flex:none;font-size:20px}
+.lst-stale .lst-stale-h>b{display:block;flex:1 1 200px;min-width:0;margin:0}
+.lst-stale .lst-stale-h>.btn{flex:none;min-height:32px}
+.lst-stale details{margin-top:4px;font-size:12px;color:var(--text)}
+.lst-stale details>p{margin:4px 0 0;overflow-wrap:anywhere}
+@media (pointer:coarse){.lst-stale .lst-stale-h>.btn{min-height:44px}}
+.wf-hint>.msr{flex:none;font-size:20px;color:var(--accent)}
+.wf-hint>span:not(.msr){flex:1;min-width:0}
+.wf-hint>button{flex:none;min-height:44px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-family:inherit;font-size:inherit;line-height:inherit;font-weight:600;cursor:pointer}
 /* 구획마다 카드(이슈 #1116, spec 1113 §4.3) — 목록 틀(.wf-list)은 카드를 벗고, 머리(h2.wf-g)는 세션 목록 .sl-sec 처럼 카드
    위에 13.5px/700·머리 아래 7px, 구획 사이 22px(.sl-grp). 행은 카드(.wf-bl) 안에 든다. 카드에 overflow:hidden 을 두지
    않는다 — 행 메뉴(.rmenu, 절대 위치)가 짧은 구획 카드 밑에서 잘린다. 모서리는 첫·끝 자식이 둥글린다. */
 .wf-list{min-width:0}
 .wf-b{margin:22px 0 0;min-width:0;scroll-margin-top:12px}
 .wf-list>.wf-b:first-child,.wf-guides+.wf-b,.wf-list>.alert+.wf-b{margin-top:4px}
-.wf-g{display:flex;align-items:center;gap:7px;margin:0 2px 7px;padding:0;font-size:13.5px;font-weight:700;line-height:18px}
+.wf-g{display:flex;align-items:center;gap:7px;margin:0 2px 7px;padding:0;font-size:14px;font-weight:700;line-height:20px}
 .wf-g .pill{font-size:11px;padding:0 7px;font-weight:700}
 .wf-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .wf-dot.me{background:var(--warn)}
@@ -3697,10 +3713,18 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-bl>:first-child{border-top:0;border-top-left-radius:7px;border-top-right-radius:7px}
 .wf-bl>:last-child{border-bottom-left-radius:7px;border-bottom-right-radius:7px}
 .wf-more{display:inline-block;margin:7px 2px 0;font-size:12px;font-weight:600;text-decoration:none}
-/* 최근 끝남의 두 층(이슈 #1117, spec 1113 §4.4) — 회차 끝(7일 안 전부)과 닫힘(최근 5개). 한 카드 안의 층 머리 */
-.wf-layer{padding:4px 12px 3px;border-top:1px solid var(--border);background:var(--surface-2);
-  font-size:11px;font-weight:700;line-height:16px;color:var(--muted)}
-.wf-layer span{font-weight:500}
+/* 최근 끝남의 판정 층 셋(이슈 #2417 판단 12·22·37) — 띄울 일 남음 --warn `launch` · 후속 확인 --accent `visibility` · 끝 --muted
+   `check_circle`. 한 카드 안의 층 머리 24px·12px. 아이콘은 행 원판 자리(20px 칸)에 16px. 데스크톱은 아래 행 칸 이름 셋이 행의
+   리포트 64px · 후속 240px · 꼬리 280px 기준폭으로 선다(flex 근사 — 행 꼬리 폭이 행마다 달라 픽셀까지 맞지는 않는다) */
+.wf-layer{display:flex;align-items:center;gap:12px;box-sizing:border-box;min-height:24px;padding:2px 12px;border-top:1px solid var(--border);
+  background:var(--surface-2);font-size:12px;font-weight:700;line-height:20px;color:var(--muted)}
+.wf-layer>.msr{flex:none;width:20px;font-size:16px;line-height:1;text-align:center}
+.wf-layer .nm{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-layer .nm>span{font-weight:400}
+.wf-layer .ch{flex:none;font-weight:400;white-space:nowrap}
+.wf-layer.l-launch .nm b,.wf-layer.l-launch>.msr{color:var(--warn)}
+.wf-layer.l-check .nm b,.wf-layer.l-check>.msr{color:var(--accent)}
+.wf-layer.l-end .nm b,.wf-layer.l-end>.msr{color:var(--muted)}
 /* 이슈 행(#2280 꼴, 이슈 #2344 판 4 — flow_view.row_html). 행 본문은 링크 하나(.wf-go): 원판 · 제목(번호 흐림) · 아홉 칸(올리거나
    고를 때만) · 꼬리 · 비용. 1180px 이상 한 줄 40px(꼬리 최대 280px, 비용은 꼬리 뒤), 그 아래 두 줄 48px(원판 머리 · 제목 / 꼬리),
    폰(1179↓·coarse) 두 줄 64px — 만든 순 .mv-row 와 같은 세 높이(판단 30). 꼬리 앞 낱말 색은 지금 쪽 .nw-k + .st-*(판단 87).
@@ -3725,6 +3749,22 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-t .free{display:inline-block;margin-right:2px;padding:0 6px;border:1px dashed var(--muted);border-radius:999px;color:var(--muted);font-size:10.5px;font-weight:500;line-height:14px;vertical-align:1px}
 .wf-st{flex:0 1 auto;min-width:0;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:18px;color:var(--muted)}
 .wf-cost{flex:none;white-space:nowrap;font-size:12px;line-height:18px;color:var(--muted);font-variant-numeric:tabular-nums}
+/* 최근 끝남 판정 행(.d, 이슈 #2417 판단 19·20·21) — 제목 뒤 리포트 칸(.wf-rep)과 후속 줄(.wf-fl). 후속 칸이 제목 최소 폭보다
+   먼저 준다(1280 두 단, Review Focus 5). 「리포트 」 머리글(.wf-rep-k)과 팀 행 「—」는 폭 따라 갈린다(아래 블록) */
+.wf-rep,.wf-fl{flex:none;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:18px;color:var(--muted)}
+.wf-rep{text-align:right;font-variant-numeric:tabular-nums}
+.wf-rep-k{display:none}
+.wf-fl-n{font-variant-numeric:tabular-nums}
+.wf-fu-n{font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.wf-fl.none::after{content:"없음"}
+@media (min-width:1180px){
+  .wf-row.d .wf-rep{flex:0 0 64px;text-align:right}
+  .wf-row.d .wf-fl{flex:0 1 240px;min-width:0}
+  .wf-row.d .wf-st{flex:0 1 280px}
+  .wf-layer .ch.n{flex:0 0 64px;text-align:right}
+  .wf-layer .ch.n+.ch{flex:0 1 240px;min-width:0}
+  .wf-layer .ch.n+.ch+.ch{flex:0 1 280px;min-width:0}
+}
 .wf-a{position:absolute;right:12px;bottom:0}
 .wf-row>.wf-a>*{display:none}   /* 특이도 0,2,0 — 셸 a.btn{display:inline-flex}(0,1,1)에 져서 행 동작이 행 위에 서던 결함(live 실측) */
 .wf-a>details[open]{display:block}
@@ -3741,6 +3781,17 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
   .wf-t,.wf-st{grid-column:2}
   .wf-st{max-width:none}
   .wf-row .wf-go>.wf-cells,.wf-cost{display:none}
+  /* 최근 끝남 판정 행 — 제목 1행 2열 · 리포트 1행 3열 · 꼬리 2행 · 후속 줄 3행(한 줄 말줄임) · 원판 1~3행(이슈 #2417 판단 19) */
+  .wf-row.d .wf-go{grid-template-columns:20px minmax(0,1fr) auto}
+  .wf-row.d .wf-t{grid-column:2;grid-row:1}
+  .wf-row.d .wf-rep{grid-column:3;grid-row:1;overflow:visible}
+  .wf-row.d .wf-st{grid-column:2/4;grid-row:2}
+  .wf-row.d .wf-fl{grid-column:2/4;grid-row:3}
+  .wf-row.d.has-fu .wf-ic{grid-row:1/4}
+  .wf-row.has-fu .wf-go{min-height:64px}
+  .wf-rep-k{display:inline}
+  .wf-fl.none,.wf-fl.team,.wf-rep.team{display:none}
+  .wf-layer .ch{display:none}
 }
 /* 폰 — 두 줄 64px, 틀 없이 목록 위아래 선만, 행 사이 선은 원판 뒤(왼쪽 52px = 여백 16 + 원판 20 + 틈 16)부터(판단 32) */
 @media (max-width:1179px) and (pointer:coarse){
@@ -3748,6 +3799,8 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
   .wf-row{border-top:0}
   .wf-row+.wf-row::before{content:"";position:absolute;left:52px;right:0;top:0;border-top:1px solid var(--border)}
   .wf-go{column-gap:16px;min-height:64px;padding:8px 16px}
+  .wf-row.has-fu .wf-go{min-height:72px}   /* 후속 줄 셋째 줄(판단 19 — 64 → 72) */
+  .wf-layer{gap:16px;padding:2px 16px}
   /* 길게 누르면 동작 시트(web/flow.js) — 브라우저의 링크 메뉴·글 고르기가 그 손짓을 가져가지 않게 */
   .wf-go{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .wf-a{right:16px}
@@ -4719,6 +4772,9 @@ html.sw-open{overflow:hidden}
 .tl-go{grid-column:3;grid-row:1;display:flex;color:var(--muted)}
 .tl-g-wait .tl-ic,.tl-g-wait .tl-k{color:var(--warn)}
 .tl-g-work .tl-ic,.tl-g-work .tl-k,.tl-g-ended .tl-ic,.tl-g-ended .tl-k{color:var(--ok)}
+/* 메뉴 시트 「이어 가는 대화」 — 이슈 목록 행의 낱말(이슈 #2417 판단 6). 아이콘 자리는 흐름 고리라 색을 안 준다 */
+.tl-g-me .tl-k{color:var(--warn)}
+.tl-g-run .tl-k{color:var(--accent)}
 .tl-g-work .tl-ic .msr{animation:tl-spin 1.6s linear infinite}
 @keyframes tl-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.tl-g-work .tl-ic .msr{animation:none}}

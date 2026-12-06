@@ -1,0 +1,836 @@
+"""사외 길 콘솔 쪽 — 나가는 웹소켓 연결(이슈 #2294 판 F 3.4·3.7).
+
+콘솔(이 프로세스)이 팀 서버 `[team] url` 으로 **먼저 나가** 웹소켓 하나를 열고, 서버가 그 위로 보내 주는 브라우저 요청
+(`REQ`)을 같은 프로세스 안에서 콘솔의 `Handler` 로 처리해 응답을 되돌려 보낸다. 이 파일은 포트를 열지 않는다(리슨·바인드 0 —
+`tests/test_relay_client.py::test_no_bind_or_listen`). 서버 모듈(`server/`)은 싣지 않고 `relayproto` 한 벌로 서버와 만난다.
+
+- **스레드** `relay-client` 데몬 하나. 스위치(`relay.enabled`)를 연결이 없을 때 `SWITCH_POLL_SEC`(5초)마다, 산 연결 동안은
+  연결마다 딸린 감시 스레드가 `LIVE_POLL_SEC`(2초)마다 읽는다. `wake()` 가 기다림을 깨운다(화면·CLI 끄기가 부른다).
+  스레드의 모든 예외는 상태 글로 바뀌고 다음 시도로 간다 — 요청을 받는 쪽과 잠금을 나누지 않는다.
+- **스위치·주인** 콘솔 `setting` 의 `relay.enabled`·`relay.owner_login`(`defaults.SPECS` 밖). 읽기는 읽기 전용 sqlite 한 번이라
+  `REQ` 마다 읽어도 싸다(캐시 0 — 「2초 넘게 묵히지 않는다」를 가장 단순하게 지킨다).
+- **받기** `REQ` 마다 `verify_req` 를 지난 것만 핸들러에 넣는다 — 서명·주인·스트림 번호 증가·요청줄·스위치. 틀리면 그 스트림만
+  `CANCEL <사유>` 하고 ops.log 에 한 줄, 한 연결에서 세 번 틀리면 연결을 닫는다. `login`·`prefix` 는 101 머리와, `user_id` 는
+  그 연결에서 서명이 맞은 첫 `REQ` 값과 계속 같아야 한다(머리를 새로 만들지 않는다).
+- **넣기** 서명이 맞은 요청마다 `socket.socketpair()` 를 만들어 한쪽을 `tlsserve.Server.serve_inproc` 에 `RelayAddr(스트림, 접두)`
+  로 넘기고, 다른 쪽에 요청줄·머리·본문을 쓰고 응답을 `http.client.HTTPResponse` 로 읽어 `RESP_*` 로 보낸다. 본문은 창(512 KiB)을
+  지켜 흘린다. 스트림 하나가 막혀도 읽기 스레드는 소켓에 쓰지 않으므로 다른 스트림이 서 있지 않는다.
+- **상태** `status()` 가 메모리의 상태 하나를 낸다 — `off`·`connecting`·`up`·`down`·`taken`·`waiting_grant`·`token_refused`·
+  `upgrade`·`unsupported`. 다시 잇기 간격은 `next_delay` 가 정한다(순수 함수).
+
+`notify` 는 이 모듈을 **함수 안에서 늦게** 싣는다(`notify._dispatch`, 판 F 작업 9) — 여기서 맨 위에 `notify` 를 싣기 때문이다."""
+import http.client
+import io
+import json
+import queue
+import random
+import re
+import socket
+import sqlite3
+import ssl
+import struct
+import threading
+import time
+import urllib.parse
+
+import notify
+import relayproto
+import sitecfg
+import teamapi
+import teamver
+import tlsserve
+import tracker
+
+K_ENABLED = "relay.enabled"
+K_OWNER = "relay.owner_login"
+
+SWITCH_POLL_SEC = 5.0        # 연결이 없을 때 스위치를 읽는 주기
+LIVE_POLL_SEC = 2.0          # 산 연결 동안 감시 스레드가 스위치·토큰을 읽는 주기
+CONNECT_TIMEOUT = 10         # TCP·TLS 맞잡기 상한
+HEAD_TIMEOUT = 15            # 연결 요청에 대한 응답 머리를 기다리는 상한
+MAX_BAD_REQ = 3              # 한 연결에서 이만큼 틀리면 연결을 닫는다
+BODY_CREDIT_POLL_SEC = 1.0   # 응답 본문을 보내다 창을 기다리는 사이 스트림이 끊겼는지 보는 주기
+DOWN_FAILS = 10              # 이만큼 연달아 실패하면 간격을 300초로
+SLOW_RETRY_SEC = 300.0
+
+STATES = ("off", "connecting", "up", "down", "taken", "waiting_grant", "token_refused", "upgrade", "unsupported")
+
+_TRUE = ("1", "true", "on", "yes")
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_CONN_RE = re.compile(r"[0-9a-f]{16}")
+_NONCE_RE = re.compile(r"[0-9a-f]{32}")
+# 서버가 101 로 주는 접두 `<사이트 접두>/c/<아이디 소문자>` — `</script>` 같은 글이 `ui.base_head` 의 `json.dumps(prefix)` 로 들어가지
+# 않게 판을 세우기 전에 꼴을 본다(작업 2 이월).
+_PREFIX_RE = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/c/([a-z0-9][a-z0-9-]{0,38})")
+_BODY_RE = re.compile(r"length:(\d{1,12})")
+_HDR_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_SKIP_REQ_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te"}
+
+CLIENT = None
+
+
+# ── 순수 함수 ──────────────────────────────────────────────
+
+def next_delay(attempt, *, code, error, alive_sec, fails, rand):
+    """다음 시도까지 기다릴 초 — `None` 이면 멈춘다(사람이 바꿀 때까지).
+
+    응답 코드가 정하는 값이 먼저다: 401 멈춤(토큰 파일이 바뀌거나 다시 켤 때까지)·426 멈춤(콘솔 재기동까지)·409 `relay_taken` 300·
+    403 `relay_off` 600·403 `relay_not_allowed` 30·404(옛 서버) 600. 그 밖(못 닿음·끊김)은 1·2·4·…·60초에 ±20% 흔들림
+    (`rand` 0~1 이 0.8~1.2 배로), 60초를 넘게 산 연결이 끊긴 것이면 처음(1초)부터, 연달아 10번 실패(`fails`)면 300초다."""
+    if code in (401, 426):
+        return None
+    if code == 409 and error == "relay_taken":
+        return 300.0
+    if code == 403 and error == "relay_off":
+        return 600.0
+    if code == 403 and error == "relay_not_allowed":
+        return 30.0
+    if code == 404:
+        return 600.0
+    if alive_sec > 60:
+        attempt, fails = 0, 0
+    if fails >= DOWN_FAILS:
+        return SLOW_RETRY_SEC
+    base = float(min(60, 2 ** max(0, attempt)))
+    return base * (0.8 + 0.4 * min(1.0, max(0.0, rand)))
+
+
+def _table_code(code, error):
+    """`next_delay` 가 응답 코드로 간격을 정해 주는 코드인가(401·426·404·409 relay_taken·403 relay_off/relay_not_allowed)."""
+    return (code in (401, 426, 404) or (code == 409 and error == "relay_taken")
+            or (code == 403 and error in ("relay_off", "relay_not_allowed")))
+
+
+def _target_clean(method, target, headers):
+    """요청줄·머리로 그대로 쓸 수 있나 — `relayproto.target_ok` 에 더해 공백(요청줄을 깬다)과 latin-1 밖 글자, 머리 이름·값 꼴."""
+    if not relayproto.target_ok(method, target):
+        return False
+    if any(c.isspace() for c in target):
+        return False
+    try:
+        target.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    for h in headers:
+        if not (isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h)):
+            return False
+        k, v = h
+        if not _HDR_NAME_RE.fullmatch(k) or any(c in v for c in "\r\n\0"):
+            return False
+        try:
+            v.encode("latin-1")
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
+def _body_len(body):
+    """서명된 `body` 글 → `None`(본문 없음) · 길이 · `-1`(꼴이 틀림)."""
+    if body == "none":
+        return None
+    m = _BODY_RE.fullmatch(body) if isinstance(body, str) else None
+    return int(m.group(1)) if m else -1
+
+
+def verify_req(link, req, stream, last_stream, owner, switch_on):
+    """`REQ` 하나를 핸들러에 넣어도 되나 → 빈 값이면 통과, 아니면 `CANCEL` 사유.
+
+    `link` 는 이 연결의 `{"conn_id", "key", "login", "prefix", "user_id"}`(`user_id` 는 아직 못 봤으면 `None`). 사유: `bad_sig`(서명이
+    틀리거나 칸이 모자람) · `bad_owner`(`login`·`prefix` 가 101 머리와 다르거나 `login` 이 주인(`owner`)과 다르거나 `user_id` 가 이 연결의
+    첫 값과 다름) · `replay`(스트림 번호가 이 연결에서 본 것 이하) · `bad_target`(메서드·요청줄·머리·본문 길이 꼴) · `off`(스위치 꺼짐)."""
+    try:
+        f = dict(conn_id=link["conn_id"], stream=stream, method=req["method"], target=req["target"],
+                 user_id=req["user_id"], login=req["login"], prefix=req["prefix"], body=req["body"],
+                 headers=req["headers"])
+        sig = req["sig"]
+        key = link["key"]
+    except (KeyError, TypeError):
+        return "bad_sig"
+    if not relayproto.verify(key, sig, **f):
+        return "bad_sig"
+    seen = link.get("user_id")
+    if (f["login"] != link["login"] or f["prefix"] != link["prefix"] or f["login"].lower() != (owner or "").lower()
+            or (seen is not None and f["user_id"] != seen)):
+        return "bad_owner"
+    if stream <= last_stream:
+        return "replay"
+    if _body_len(f["body"]) == -1 or not _target_clean(f["method"], f["target"], f["headers"]):
+        return "bad_target"
+    if not switch_on:
+        return "off"
+    return ""
+
+
+def outside_base(conn=None):
+    """사외 주소의 뿌리 — `[team] url` + `/c/` + `relay.owner_login` 소문자. 하나라도 없으면 빈 값.
+
+    어느 프로세스든 읽는다(알림 링크를 지을 때 — 중계 스레드의 메모리가 아니다). `conn` 이 없으면 콘솔 DB 를 읽기 전용으로 읽는다."""
+    base = (teamapi.url() or "").rstrip("/")
+    if conn is not None:
+        owner = tracker.setting_get(conn, K_OWNER, "")
+    else:
+        owner = _read_switch()[1]
+    owner = (owner or "").strip().lower()
+    return f"{base}/c/{owner}" if base and owner else ""
+
+
+# ── 설정 읽기·쓰기 ────────────────────────────────────────
+
+def _db_path():
+    return tracker.DB_PATH
+
+
+def _read_switch():
+    """`(켜짐, 주인 아이디)` — 읽기 전용 sqlite 한 번. DB 가 없거나 못 열면 `(False, "")`(닫힌 쪽)."""
+    try:
+        c = sqlite3.connect("file:" + urllib.parse.quote(_db_path()) + "?mode=ro", uri=True, timeout=2)
+        try:
+            rows = dict(c.execute("SELECT key, value FROM setting WHERE key IN (?, ?)", (K_ENABLED, K_OWNER)).fetchall())
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return False, ""
+    return str(rows.get(K_ENABLED, "")).strip().lower() in _TRUE, str(rows.get(K_OWNER, "")).strip()
+
+
+def _turn_off():
+    """스위치를 끈다(주인이 바뀐 것을 안 때) — 못 쓰면 던진다."""
+    conn = tracker.connect(_db_path())
+    try:
+        tracker.setting_set(conn, K_ENABLED, "0")
+    finally:
+        conn.close()
+
+
+def _token_fp():
+    """토큰 파일의 지문 — 읽을 수 없거나 비었으면 `None`. 바뀌었나만 가르는 값이다."""
+    try:
+        tok = teamapi.read_token()
+    except OSError:
+        return None
+    return relayproto.token_hash(tok) if tok else None
+
+
+# ── 연결 ──────────────────────────────────────────────────
+
+def _default_connect(scheme, host, port):
+    """TCP(+TLS) 를 맺은 소켓. `https` 는 시스템 신뢰 저장소로 서버 이름을 확인한다."""
+    raw = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+    try:
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if scheme != "https":
+            return raw
+        ctx = ssl.create_default_context()
+        ctx.set_alpn_protocols(["http/1.1"])
+        return ctx.wrap_socket(raw, server_hostname=host)
+    except BaseException:
+        raw.close()
+        raise
+
+
+def _read_head(sock):
+    buf = bytearray()
+    while not buf.endswith(b"\r\n\r\n"):
+        ch = sock.recv(1)
+        if not ch:
+            raise ConnectionError("서버가 응답을 다 주기 전에 끊었다")
+        buf += ch
+        if len(buf) > 16384:
+            raise ValueError("서버 응답 머리가 너무 크다")
+    return bytes(buf[:-4])
+
+
+def _parse_response(head):
+    first, _, rest = head.partition(b"\r\n")
+    parts = first.decode("latin-1").split(" ", 2)
+    if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
+        raise ValueError(f"서버 응답 첫 줄이 이상하다: {first[:80]!r}")
+    return int(parts[1]), http.client.parse_headers(io.BytesIO(rest + b"\r\n\r\n"))
+
+
+def _read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        ch = sock.recv(n - len(buf))
+        if not ch:
+            break
+        buf += ch
+    return buf
+
+
+def _json_body(sock, headers):
+    try:
+        n = min(65536, max(0, int(headers.get("Content-Length") or 0)))
+    except ValueError:
+        n = 0
+    raw = _read_exact(sock, n) if n else b""
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+# ── 스트림 하나 ───────────────────────────────────────────
+
+class _Stream:
+    """서명이 맞은 `REQ` 하나 — 소켓쌍을 만들어 핸들러에 넣고 응답을 서버로 되돌려 보낸다."""
+
+    def __init__(self, link, sid, req):
+        self.link, self.id = link, sid
+        self.method, self.target = req["method"], req["target"]
+        self.headers = req["headers"]
+        self.expect = _body_len(req["body"])           # None = 본문 없음
+        self.received = 0
+        self.unread = 0                                # 받았지만 아직 핸들러 소켓에 쓰지 않은 본문 바이트
+        self.req_done = False
+        self.q = queue.Queue()
+        self.credit = relayproto.Credit()              # 콘솔 → 서버 응답 본문 창
+        self.acker = relayproto.Acker()                # 서버 → 콘솔 요청 본문 확인
+        self.dead = threading.Event()
+        self._lk = threading.Lock()
+        self.a, self.b = socket.socketpair()
+
+    # 읽기 스레드가 부른다 — 소켓에 쓰지 않는다(막히면 다른 스트림이 선다)
+    def feed(self, data):
+        with self._lk:
+            self.received += len(data)
+            self.unread += len(data)
+            bad = (self.expect is None or self.received > self.expect or self.unread > relayproto.WINDOW)
+        if bad:
+            return False
+        self.q.put(data)
+        return True
+
+    def end(self):
+        if (self.expect or 0) != self.received:
+            return False
+        self.req_done = True
+        self.q.put(None)
+        return True
+
+    def abort(self):
+        """이 스트림을 놓는다 — 기다리는 스레드를 깨우고 소켓쌍을 닫는다(되풀이해도 된다)."""
+        self.dead.set()
+        self.credit.cancel()
+        self.q.put(None)
+        for s in (self.a, self.b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def start(self):
+        threading.Thread(target=self._main, name=f"relay-stream-{self.id}", daemon=True).start()
+
+    def _request_bytes(self):
+        lines = [f"{self.method} {self.target} HTTP/1.1", "Host: relay", "Connection: close"]
+        for k, v in self.headers:
+            if k.lower() not in _SKIP_REQ_HEADERS:
+                lines.append(f"{k}: {v}")
+        if self.expect is not None:
+            lines.append(f"Content-Length: {self.expect}")
+        return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+    def _write_body(self):
+        """읽기 스레드가 넣어 준 본문을 핸들러 소켓에 쓴다 — 쓴 만큼 서버에 `WINDOW` 로 알린다."""
+        try:
+            while True:
+                data = self.q.get()
+                if data is None or self.dead.is_set():
+                    break
+                self.a.sendall(data)
+                with self._lk:
+                    self.unread -= len(data)
+                inc = self.acker.consumed(len(data))
+                if inc:
+                    self.link.send(relayproto.K_WINDOW, self.id, struct.pack(">I", inc))
+            if not self.dead.is_set():
+                self.a.shutdown(socket.SHUT_WR)
+        except (OSError, relayproto.Closed):
+            pass
+
+    def _main(self):
+        link, sid = self.link, self.id
+        try:
+            link.client.srv.serve_inproc(self.b, tlsserve.RelayAddr(sid, link.prefix))
+            self.a.sendall(self._request_bytes())         # 머리가 먼저다 — 본문 쓰기 스레드는 그 뒤에 시작한다(REQ_END 가 먼저 닿아도 머리 앞에서 쓰기를 닫지 않게)
+            threading.Thread(target=self._write_body, name=f"relay-body-{sid}", daemon=True).start()
+            resp = http.client.HTTPResponse(self.a, method=self.method)
+            resp.begin()
+            head = {"status": resp.status, "reason": resp.reason or "", "headers": [[k, v] for k, v in resp.getheaders()]}
+            payload = json.dumps(head, ensure_ascii=False).encode("utf-8")
+            if len(payload) > relayproto.MAX_PAYLOAD:
+                raise ValueError("응답 머리가 너무 크다")
+            link.send(relayproto.RESP_HEAD, sid, payload)
+            while True:
+                data = resp.read1(relayproto.MAX_PAYLOAD)
+                if not data:
+                    break
+                while not self.credit.take(len(data), BODY_CREDIT_POLL_SEC):
+                    if self.dead.is_set() or link.closed_reason:
+                        return
+                link.send(relayproto.RESP_BODY, sid, data)
+            link.send(relayproto.RESP_END, sid)
+            if self.expect is not None and self.received < self.expect:    # 본문을 다 받기 전에 답이 끝났다 — 서버가 본문을 더 보내지 않게
+                link.cancel(sid, "early_response")
+        except (OSError, relayproto.Closed, http.client.HTTPException, ValueError) as e:
+            if not self.dead.is_set():
+                link.client._note(f"스트림 {sid} 핸들러 실패 {e.__class__.__name__}: {e}")
+                link.cancel(sid, "handler_failed")
+        except Exception:  # noqa: BLE001 — 스트림 하나의 예외가 연결을 죽이지 않는다
+            link.client._note(f"스트림 {sid} 예상 밖 예외")
+            if not self.dead.is_set():
+                link.cancel(sid, "internal")
+        finally:
+            self.abort()
+            link.drop(self)
+            for s in (self.a, self.b):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
+# ── 산 연결 ───────────────────────────────────────────────
+
+class _Link:
+    """101 로 선 연결 하나 — 읽기 루프와 스트림 표."""
+
+    def __init__(self, client, sock, chan, *, conn_id, key, login, prefix):
+        self.client, self.sock, self.chan = client, sock, chan
+        self.conn_id, self.key, self.login, self.prefix = conn_id, key, login, prefix
+        self.user_id = None
+        self.outside = ""
+        self.last_stream = 0
+        self.bad = 0
+        self.streams = {}
+        self.closed_reason = ""
+        self.done = threading.Event()
+        self._lk = threading.Lock()
+
+    def info(self):
+        return {"conn_id": self.conn_id, "key": self.key, "login": self.login, "prefix": self.prefix,
+                "user_id": self.user_id}
+
+    # 보내기 — 스트림 스레드들이 부른다
+    def send(self, kind, sid, payload=b""):
+        self.chan.send(kind, sid, payload)
+
+    def cancel(self, sid, why):
+        """서버에 `CANCEL` 을 보내고 그 스트림을 놓는다(보내기가 실패해도 삼킨다)."""
+        try:
+            self.chan.send(relayproto.CANCEL, sid, json.dumps({"why": why}).encode("utf-8"))
+        except relayproto.Closed:
+            pass
+        with self._lk:
+            st = self.streams.pop(sid, None)
+        if st is not None:
+            st.abort()
+
+    def drop(self, st):
+        with self._lk:
+            if self.streams.get(st.id) is st:
+                del self.streams[st.id]
+
+    # 닫기
+    def close(self, why, code=1000):
+        """연결을 닫는다(되풀이해도 된다). close 프레임은 최대 1초만 시도하고 `shutdown` 으로 읽기 루프를 깨운다."""
+        with self._lk:
+            if self.closed_reason:
+                return
+            self.closed_reason = why
+        t = threading.Thread(target=self._send_close, args=(code, why), daemon=True)
+        t.start()
+        t.join(1.0)
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)       # close 전에 shutdown — 막힌 recv·send 가 깨어난다
+        except OSError:
+            pass
+        self.client._poke()
+
+    def _send_close(self, code, why):
+        try:
+            self.chan.close(code, why)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _finish(self):
+        with self._lk:
+            if not self.closed_reason:
+                self.closed_reason = "ended"
+            live = list(self.streams.values())
+            self.streams.clear()
+        for st in live:
+            st.abort()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.done.set()
+        self.client._poke()
+
+    # 읽기 루프 — 이 스레드가 소켓에 쓰는 것은 `CANCEL`·pong 뿐이다
+    def run(self):
+        try:
+            while True:
+                kind, sid, payload = self.chan.recv()
+                self._on_frame(kind, sid, payload)
+        except relayproto.Closed:
+            pass
+        except Exception:  # noqa: BLE001 — 읽기 루프의 마지막 그물
+            self.client._note("읽기 루프 예상 밖 예외")
+        finally:
+            self._finish()
+
+    def _violation(self, msg):
+        self.chan.close(1002, msg)
+        raise relayproto.Closed(1002, msg)
+
+    def _on_frame(self, kind, sid, payload):
+        if kind == relayproto.REQ:
+            return self._on_req(sid, payload)
+        if kind in (relayproto.RESP_HEAD, relayproto.RESP_BODY, relayproto.RESP_END):
+            self._violation("콘솔 → 서버 종류가 거꾸로 왔다")
+        with self._lk:
+            st = self.streams.get(sid)
+        if st is None:                                   # 이미 놓은 스트림의 늦은 프레임
+            return
+        if kind == relayproto.REQ_BODY:
+            if not st.feed(payload):
+                self.cancel(sid, "bad_body")
+        elif kind == relayproto.REQ_END:
+            if not st.end():
+                self.cancel(sid, "bad_body")
+        elif kind == relayproto.K_WINDOW:
+            if len(payload) != 4:
+                self._violation("WINDOW 내용이 4바이트가 아니다")
+            st.credit.give(struct.unpack(">I", payload)[0])
+        elif kind == relayproto.CANCEL:
+            with self._lk:
+                self.streams.pop(sid, None)
+            st.abort()
+
+    def _on_req(self, sid, payload):
+        try:
+            req = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            req = None
+        on, owner = self.client._switch()
+        ok = isinstance(req, dict) and req.get("v") == 1
+        why = verify_req(self.info(), req, sid, self.last_stream, owner, on) if ok else "bad_sig"
+        if not why and len(self.streams) >= relayproto.MAX_STREAMS:
+            why = "busy"
+        if why:
+            self.client._note(f"요청 거절 {why} stream={sid}")
+            try:
+                self.chan.send(relayproto.CANCEL, sid, json.dumps({"why": why}).encode("utf-8"))
+            except relayproto.Closed:
+                return
+            if why not in ("off", "busy"):
+                self.bad += 1
+                if self.bad >= MAX_BAD_REQ:
+                    self.close("bad_requests", 1008)
+            return
+        self.last_stream = sid
+        if self.user_id is None:
+            self.user_id = req["user_id"]
+        st = _Stream(self, sid, req)
+        with self._lk:
+            self.streams[sid] = st
+        st.start()
+
+
+# ── 클라이언트 ─────────────────────────────────────────────
+
+class RelayClient:
+    def __init__(self, srv, *, connect=None, clock=time.monotonic, sleep=None, log=None):
+        self.srv = srv
+        self._connect = connect or _default_connect
+        self._clock = clock
+        self._sleep = sleep                            # 주면 기다림 전부를 이 함수가 대신한다(깨우기는 시험 몫)
+        self._log = log
+        self._lock = threading.Lock()                  # 상태 사전만 지킨다
+        self._cv = threading.Condition()
+        self._gen = 0
+        self._stop = threading.Event()
+        self._halt = None                              # ("token", 지문) · ("upgrade",)
+        self._fails = 0
+        self._not_before = 0.0
+        self._link = None
+        self.ticks = 0
+        self.thread = None
+        self._st = {"state": "off", "since": time.time(), "outside_url": "", "reason": "", "next_try": None, "holder": ""}
+
+    # 상태
+    def status(self):
+        with self._lock:
+            return dict(self._st)
+
+    def _set(self, state, *, reason="", next_try=None, holder="", outside_url=""):
+        with self._lock:
+            if self._st["state"] != state:
+                self._st["since"] = time.time()
+            self._st.update(state=state, reason=reason, next_try=next_try, holder=holder, outside_url=outside_url)
+
+    def _note(self, msg):
+        if self._log is not None:
+            try:
+                self._log(msg)
+            except Exception:  # noqa: BLE001 — 로그가 연결을 죽이지 않는다
+                pass
+
+    # 기다림 — `wake()` 가 깨운다. 세대 번호를 **읽기 전에** 잡아 읽기와 기다림 사이의 깨우기를 놓치지 않는다
+    def _gen_now(self):
+        with self._cv:
+            return self._gen
+
+    def _poke(self):
+        with self._cv:
+            self._cv.notify_all()
+
+    def wake(self):
+        """기다림을 깨운다 — 끄기·켜기 뒤 다음 주기를 기다리지 않게."""
+        with self._cv:
+            self._gen += 1
+            self._cv.notify_all()
+
+    def _wait(self, sec, gen, done=None):
+        if self._sleep is not None:
+            self._sleep(sec)
+            return
+        with self._cv:
+            self._cv.wait_for(lambda: self._gen != gen or self._stop.is_set() or (done is not None and done.is_set()),
+                              timeout=max(0.0, sec))
+
+    def _switch(self):
+        return _read_switch()
+
+    # 스레드
+    def start(self):
+        self.thread = threading.Thread(target=self._loop, name="relay-client", daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self, timeout=5.0):
+        """스레드를 멈추고 산 연결을 닫는다(시험·종료용)."""
+        self._stop.set()
+        link = self._link
+        if link is not None:
+            link.close("stop")
+        self.wake()
+        if self.thread is not None:
+            self.thread.join(timeout)
+
+    def _loop(self):
+        while not self._stop.is_set():
+            gen = self._gen_now()
+            try:
+                self._tick(gen)
+            except Exception as e:  # noqa: BLE001 — 스레드는 어떤 예외로도 죽지 않는다
+                self._set("down", reason=f"중계 스레드 예상 밖 오류: {e.__class__.__name__}: {e}")
+                self._wait(SWITCH_POLL_SEC, gen)
+            self.ticks += 1
+
+    def _tick(self, gen):
+        on, owner = self._switch()
+        if not on or not owner:
+            if self._halt is not None and self._halt[0] == "token":
+                self._halt = None                      # 다시 켬이 토큰 멈춤을 푼다
+            self._fails, self._not_before = 0, 0.0
+            self._set("off", reason="" if not on else "주인 아이디(relay.owner_login)가 비었다")
+            self._wait(SWITCH_POLL_SEC, gen)
+            return
+        if self._halt is not None:
+            if self._halt[0] == "token" and _token_fp() != self._halt[1]:
+                self._halt = None                      # 토큰 파일이 바뀌었다 — 다시 시도한다
+            else:
+                self._wait(SWITCH_POLL_SEC, gen)
+                return
+        now = self._clock()
+        if now < self._not_before:
+            self._wait(min(SWITCH_POLL_SEC, self._not_before - now), gen)
+            return
+        self._attempt(owner)
+
+    # 한 번의 시도
+    def _fail(self, state, reason, *, code=0, error="", alive=0.0, holder="", fp=None):
+        """실패를 상태 글로 바꾸고 다음 시도 시각을 정한다. 멈춤이면 `_halt` 를 세운다."""
+        if alive > 60 or _table_code(code, error):     # 오래 산 연결이 끊겼거나 서버가 표의 코드로 또렷이 답했다 — 연달은 실패가 아니다
+            self._fails = 0                            # (502·503 같은 표 밖 코드는 못 닿음과 같이 연달은 실패로 센다)
+        self._fails += 1
+        delay = next_delay(self._fails - 1, code=code, error=error, alive_sec=alive, fails=self._fails, rand=random.random())
+        if delay is None:
+            self._halt = ("upgrade",) if code == 426 else ("token", fp)
+            self._not_before = 0.0
+            self._set(state, reason=reason, holder=holder)
+            return
+        self._not_before = self._clock() + delay
+        self._set(state, reason=reason, holder=holder, next_try=time.time() + delay)
+
+    def _attempt(self, owner):
+        self._set("connecting")
+        try:
+            token = teamapi.read_token()
+        except OSError:
+            token = ""
+        if not token:
+            self._halt = ("token", None)
+            self._set("token_refused", reason="연결 토큰 파일이 없거나 비었다 — 토큰 파일을 고친 뒤 다시 잇는다")
+            return
+        fp = relayproto.token_hash(token)
+        base = teamapi.url()
+        u = urllib.parse.urlsplit(base) if base else None
+        if u is None or not u.hostname:
+            return self._fail("down", "[team] url 이 비었다")
+        if u.scheme == "https":
+            port = u.port or 443
+        elif u.scheme == "http" and sitecfg.is_loopback(u.hostname):
+            port = u.port or 80
+        else:
+            return self._fail("down", f"서버 주소가 https 가 아니다({base}) — 루프백 말고는 평문으로 잇지 않는다")
+        where = f"{u.hostname}:{port}"
+        try:
+            sock = self._connect(u.scheme, u.hostname, port)
+        except (OSError, ValueError) as e:
+            return self._fail("down", f"이 PC 에서 {where} 에 닿지 않는다({e.__class__.__name__}: {e})")
+        try:
+            outcome = self._handshake(sock, u, port, token, owner)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            _close_quiet(sock)
+            return self._fail("down", f"{where} 와 맞잡지 못했다({e.__class__.__name__}: {e})")
+        if outcome is None:                            # 주인이 달라 끄고 닫았다(소켓은 이미 닫힘)
+            return
+        if isinstance(outcome, _Link):
+            return self._serve(outcome, token, u, where)
+        code, error, body = outcome
+        self._rejected(code, error, body, fp, where)
+
+    def _rejected(self, code, error, body, fp, where):
+        msg = str(body.get("message") or "")
+        if code == 401:
+            self._fail("token_refused", msg or "서버가 연결 토큰을 받지 않는다(폐기됐거나 없다)", code=code, error=error, fp=fp)
+        elif code == 426:
+            self._fail("upgrade", msg or "콘솔을 새 판으로 갱신해야 한다", code=code, error=error)
+        elif code == 409 and error == "relay_taken":
+            label = str(body.get("label") or "")
+            self._fail("taken", f"다른 PC({label})가 사외 길을 열고 있다", code=code, error=error, holder=label)
+        elif code == 403 and error == "relay_off":
+            self._fail("down", "서버의 사외 길 스위치가 꺼져 있다", code=code, error=error)
+        elif code == 403 and error == "relay_not_allowed":
+            self._fail("waiting_grant", "포털에서 이 PC 의 사외 길을 허용하면 이어진다", code=code, error=error)
+        elif code == 404:
+            self._fail("unsupported", f"{where} 의 서버가 사외 길을 모른다(옛 판)", code=code, error=error)
+        else:
+            self._fail("down", f"서버가 {code} {error} 로 답했다 — {msg}".rstrip(" —"), code=code, error=error)
+
+    def _handshake(self, sock, u, port, token, owner):
+        """연결 요청을 보내고 답을 읽는다 → `_Link`(101) · `(코드, 오류, 본문)`(거절) · `None`(주인이 달라 닫음)."""
+        sock.settimeout(HEAD_TIMEOUT)
+        ws_key, nonce = relayproto.ws_key(), relayproto.nonce_hex(16)
+        name = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+        host = name if port == (443 if u.scheme == "https" else 80) else f"{name}:{port}"
+        lines = [f"GET {u.path.rstrip('/')}/relay/v1/connect HTTP/1.1", f"Host: {host}", "Upgrade: websocket",
+                 "Connection: Upgrade", f"Sec-WebSocket-Key: {ws_key}", "Sec-WebSocket-Version: 13",
+                 f"Authorization: Bearer {token}", f"X-Watchdog-Relay-Nonce: {nonce}"]
+        lines += [f"{k}: {v}" for k, v in teamver.headers().items()]
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        status, hdrs = _parse_response(_read_head(sock))
+        if status != 101:
+            body = _json_body(sock, hdrs)
+            _close_quiet(sock)
+            return status, str(body.get("error") or ""), body
+        if hdrs.get("Sec-WebSocket-Accept") != relayproto.ws_accept(ws_key):
+            raise ValueError("Sec-WebSocket-Accept 가 맞지 않는다")
+        conn_id = hdrs.get("X-Watchdog-Relay-Conn") or ""
+        server_nonce = hdrs.get("X-Watchdog-Relay-Nonce") or ""
+        login = hdrs.get("X-Watchdog-Relay-Login") or ""
+        prefix = hdrs.get("X-Watchdog-Relay-Prefix") or ""
+        m = _PREFIX_RE.fullmatch(prefix)
+        if not (_CONN_RE.fullmatch(conn_id) and _NONCE_RE.fullmatch(server_nonce) and _LOGIN_RE.fullmatch(login)
+                and m and m.group(1) == login.lower()):
+            raise ValueError("101 머리의 꼴이 틀리다(연결·난수·아이디·접두)")
+        sock.settimeout(None)
+        chan = relayproto.Channel(sock, client=True)
+        if login.lower() != owner.lower():
+            self._owner_changed(sock, chan, owner, login)
+            return None
+        key = relayproto.conn_key(relayproto.token_hash(token), conn_id, server_nonce, nonce)
+        link = _Link(self, sock, chan, conn_id=conn_id, key=key, login=login, prefix=prefix)
+        link.outside = f"{u.scheme}://{u.netloc}{prefix}"
+        return link
+
+    def _owner_changed(self, sock, chan, owner, login):
+        """토큰 주인이 `relay.owner_login` 과 다르다 — 닫고 스위치를 끄고 알림 한 건. 옛 주인의 콘솔을 다른 사람 길로 열지 않는다."""
+        t = threading.Thread(target=lambda: chan.close(1000, "owner_changed"), daemon=True)
+        t.start()
+        t.join(1.0)
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        _close_quiet(sock)
+        try:
+            _turn_off()
+        except Exception as e:  # noqa: BLE001 — 못 껐으면 다음 주기에 같은 길로 다시 걸려 끈다
+            self._note(f"스위치를 끄지 못했다: {e}")
+        try:
+            notify.emit("other", "사외 길을 껐다 — 토큰 주인이 바뀌었다",
+                        body=f"설정한 주인은 {owner} 인데 연결 토큰은 {login} 의 것이다. 사외 길을 끄고 닫았다.")
+        except Exception:  # noqa: BLE001 — 알림이 연결을 죽이지 않는다
+            pass
+        self._fails, self._not_before = 0, 0.0
+        self._set("off", reason=f"토큰 주인이 바뀌었다({owner} → {login}) — 사외 길을 껐다")
+
+    def _serve(self, link, token, u, where):
+        """산 연결 — 읽기 루프를 이 스레드가 돌고 감시 스레드가 스위치·토큰·ping 을 본다."""
+        self._link = link
+        self._set("up", outside_url=link.outside)
+        t0 = self._clock()
+        threading.Thread(target=self._monitor, args=(link, _token_fp()), name="relay-monitor", daemon=True).start()
+        try:
+            link.run()
+        finally:
+            self._link = None
+        alive = self._clock() - t0
+        why = link.closed_reason
+        if why in ("off", "token_changed", "stop"):
+            self._not_before = 0.0                     # 우리가 끊었다 — 실패가 아니다. 켜져 있으면 곧바로 다시 본다
+            self._set("off" if why == "off" else "connecting")
+            return
+        self._fail("down", f"{where} 와의 연결이 끊겼다({why})", alive=alive)
+
+    def _monitor(self, link, fp):
+        last_ping = self._clock()
+        while not link.done.is_set() and not self._stop.is_set():
+            gen = self._gen_now()
+            on, owner = self._switch()
+            if not on or owner.lower() != link.login.lower():
+                return link.close("off")
+            if _token_fp() != fp:
+                return link.close("token_changed")
+            if time.monotonic() - link.chan.last_rx > relayproto.DEAD_SEC:
+                return link.close("dead")
+            if self._clock() - last_ping >= relayproto.PING_SEC:
+                last_ping = self._clock()
+                try:
+                    link.chan.ping()
+                except relayproto.Closed:
+                    return link.close("ping_failed")
+            self._wait(LIVE_POLL_SEC, gen, link.done)
+
+
+def _close_quiet(sock):
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def start(srv, *, connect=None, clock=time.monotonic, sleep=None, log=None):
+    """중계 스레드를 띄운다(`console.main` 이 서버를 만든 뒤 부른다). 이미 있으면 그것을 멈추고 바꾼다."""
+    global CLIENT
+    old, CLIENT = CLIENT, RelayClient(srv, connect=connect, clock=clock, sleep=sleep, log=log)
+    if old is not None:
+        old.stop(1.0)
+    return CLIENT.start()

@@ -256,7 +256,7 @@ def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
     assert got["num"]["hid"] == [True, False, False]                     # 번호 앞자리 2 → #2·#23
     assert got["words"]["hid"] == [True, True, False]
     assert got["none"]["hid"] == [True, True, True] and got["none"]["nomatch"] is False
-    assert got["noneText"] == "「없는말」 에 맞는 이슈가 없다"
+    assert got["noneText"] == "「없는말」에 맞는 이슈가 없다"
     assert got["clear"]["hid"] == [False, False, False] and got["clear"]["halt"] is False
     assert got["clear"]["guide"] is True and got["clear"]["lq"] is None and got["clear"]["fetched"] == 0
 

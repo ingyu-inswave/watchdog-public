@@ -1,20 +1,896 @@
-"""사외 길 중계의 자리(이슈 #2294 판 B 3.2 — 몸통은 판 F).
+"""사외 길 중계 허브 — 콘솔이 여는 웹소켓을 받아 쥐고, 폐기·끄기·스위치에 맞춰 닫는다(이슈 #2294 판 F 3.2·3.3).
 
-토큰 폐기·사람 끄기·포털 로그아웃이 **커밋 뒤에** 이 셋을 부른다. 이 판에서는 아무것도 하지 않는다 — 판 F 가 그
-토큰·사람·로그인으로 열린 산 연결(중계 소켓·스트림)을 닫는 몸통을 채운다. 부르는 쪽은 실패를 삼키지 않는다:
-여기서 던지면 그 요청은 이미 커밋된 뒤라 되돌릴 것은 없고, 오류는 서버 로그에 남아야 한다."""
+- **연결 받기** `GET /relay/v1/connect`(`connect`) — 차례가 계약이다. 먼저 걸린 것이 답이다: 서버 스위치 꺼짐 403
+  `relay_off` → 토큰 없음·폐기·사람 꺼짐 401 → 포털 허용 없음(이 토큰이 아님) 403 `relay_not_allowed` → 콘솔 판 426 →
+  웹소켓 핸드셰이크 꼴 400 → 다른 토큰이 이미 쥐고 있음 409 `relay_taken` → 101. 연결의 주인은 토큰의 사람이고 콘솔이 보내는
+  어떤 머리도 주인을 정하지 않는다.
+- **허브** `HUB` — 사람(`user_id`) 하나에 산 연결(`Link`) 하나. 같은 토큰이 다시 오면 옛 연결을 닫고 바꾼다. 연결 하나가
+  동시에 32 스트림(`Stream`)을 나른다. `Link.run()` 이 읽기 루프고 작은 타이머 스레드가 ping 과 죽은 연결 닫기를 맡는다.
+- **훅** `on_token_revoked`·`on_person_off`·`on_logout`·`on_setting_saved` — 커밋 **뒤에** 부른다. 폐기·끄기는 `relay_grant`
+  행을 지우고 연결을 닫는다. 로그아웃은 행과 연결을 두고 그 사람의 산 스트림만 `CANCEL logout` 한다(허용은 PC 에 대한 것이고
+  로그아웃은 브라우저에 대한 것이다).
+- **문지기·넘기기** `gate`(`GET`·`POST` `/c/`, raw) — 브라우저 요청을 `/c/<아이디>/…` 에서 받아 그 사람 콘솔에 스트림으로 넘기고
+  응답을 되돌려 쓴다. 차례(먼저 걸린 것이 답): 스위치 꺼짐 404 `reserved` → 공개 아이콘 → 아이디 대문자 308 → 로그인 없음 302 →
+  남의 아이디·없는 아이디 404(같은 본문) → 같은 출처 아님 403(`fetch_ok`) → 콘솔 연결 없음 503 → 스트림 32 넘음 503.
+- **허용** `grant`·`revoke_grant` — 포털 단추가 부르는 쓰기. 한 사람 한 행(`relay_grant`).
+
+`conntoken`·`webauth`·`people_srv` 가 맨 위에서 이 모듈을 싣는다. 그래서 이 모듈은 그것들을 `from server import conntoken`
+꼴로 싣고 **속성은 부를 때만 읽는다**(`from server.x import y` 는 고리를 되돌려 `ImportError`) — `tests/test_server_relay.py`
+가 각 모듈을 먼저 싣는 새 파이썬으로 잰다."""
+import base64
+import binascii
+import json
+import os
+import queue
+import re
+import select
+import socket
+import struct
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+
+import people
+import relayproto
+import tracker
+
+from server import app, conf, conntoken, db, settings, version_gate, webauth
+
+ENABLED_KEY = "relay.enabled"
+ENABLED_CACHE_SEC = 2.0
+_NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class Busy(Exception):
+    """한 연결의 동시 스트림이 `MAX_STREAMS` 에 닿았다 — 브라우저에는 503."""
+
+
+class Gone(Exception):
+    """연결이 이미 닫혔다."""
+
+
+class Taken(Exception):
+    """같은 사람의 다른 토큰이 이미 연결을 쥐고 있다 — `label` 은 그 토큰의 이름표."""
+
+    def __init__(self, label):
+        super().__init__(label)
+        self.label = label
+
+
+# ── 스위치 ────────────────────────────────────────────────────────────
+
+_enabled_lock = threading.Lock()
+_enabled_cache = {"path": None, "at": 0.0, "value": False}
+
+
+def enabled(conn=None, *, fresh=False):
+    """서버의 사외 길 스위치(`relay.enabled`) — 2초 캐시. **어떤 예외든 False 로 닫는다**(DB 를 못 열어도 연결 처리기가
+    던져 소켓이 끊기지 않고 꺼짐 응답이 나가게). `fresh` 면 캐시를 건너뛴다."""
+    now = time.monotonic()
+    path = tracker.DB_PATH
+    if not fresh:
+        with _enabled_lock:
+            c = _enabled_cache
+            if c["path"] == path and now - c["at"] < ENABLED_CACHE_SEC:
+                return c["value"]
+    own = conn is None
+    try:
+        c2 = db.connect() if own else conn
+        try:
+            value = bool(settings.get(c2, ENABLED_KEY))
+        finally:
+            if own:
+                c2.close()
+    except Exception:  # noqa: BLE001 — 닫힘 쪽으로
+        return False
+    with _enabled_lock:
+        _enabled_cache.update(path=path, at=now, value=value)
+    return value
+
+
+def _invalidate_enabled():
+    with _enabled_lock:
+        _enabled_cache.update(path=None, at=0.0, value=False)
+
+
+# ── 스트림·연결·허브 ──────────────────────────────────────────────────
+
+class Stream:
+    """브라우저 요청 하나가 콘솔과 나누는 스트림. 문지기 스레드가 쥐고 쓴다.
+
+    보내기(`send`·`send_body`·`send_end`)는 문지기 스레드가 부른다. 받기는 `Link.run()` 이 `q` 에 넣고 문지기 스레드가
+    `get` 으로 꺼낸다. 큐 항목은 `("head", {"status", "reason", "headers"})` · `("body", bytes)` · `("end", None)` ·
+    `("cancel", 사유)` · `("closed", 502 | None)`(연결이 끊겼다 — 머리를 아직 못 받았으면 502). 본문 조각은 쓴 만큼
+    `consumed(n)` 로 알린다."""
+
+    def __init__(self, link, sid):
+        self.link, self.id = link, sid
+        self.q = queue.Queue()
+        self.credit = relayproto.Credit()   # 서버 → 콘솔 요청 본문 창
+        self.acker = relayproto.Acker()     # 콘솔 → 서버 응답 본문 확인
+        self.head_seen = False
+        self._unread = 0                    # 받았지만 아직 써 넘기지 않은 본문 바이트
+
+    def send(self, kind, payload=b""):
+        """중계 프레임 하나(연결이 끊겼으면 `relayproto.Closed`)."""
+        self.link.chan.send(kind, self.id, payload)
+
+    def send_body(self, data, timeout):
+        """요청 본문을 64 KiB 조각으로, 창이 허락하는 만큼만. 창이 `timeout` 안에 안 열리거나 닫혔으면 False."""
+        view = memoryview(data)
+        for i in range(0, len(view), relayproto.MAX_PAYLOAD):
+            chunk = bytes(view[i:i + relayproto.MAX_PAYLOAD])
+            if not self.credit.take(len(chunk), timeout):
+                return False
+            self.send(relayproto.REQ_BODY, chunk)
+        return True
+
+    def send_end(self):
+        self.send(relayproto.REQ_END)
+
+    def get(self, timeout=None):
+        """다음 큐 항목 — 시간이 다 되면 `queue.Empty`."""
+        return self.q.get(timeout=timeout)
+
+    def consumed(self, n):
+        """응답 본문 `n` 바이트를 브라우저에 써 넘겼다 — 256 KiB 쌓일 때마다 콘솔에 `WINDOW` 를 보낸다."""
+        self._unread = max(0, self._unread - n)
+        inc = self.acker.consumed(n)
+        if inc:
+            try:
+                self.send(relayproto.K_WINDOW, struct.pack(">I", inc))
+            except relayproto.Closed:
+                pass
+
+    def cancel(self, why):
+        """콘솔에 `CANCEL` 을 보내고(끊겼으면 삼킨다) 스트림을 놓는다. 큐 소비자는 `("cancel", why)` 를 받는다."""
+        try:
+            self.send(relayproto.CANCEL, json.dumps({"why": why}).encode("utf-8"))
+        except relayproto.Closed:
+            pass
+        self._end(("cancel", why))
+
+    def release(self):
+        """다 쓴 스트림을 놓는다(되풀이해도 된다)."""
+        self._end(None)
+
+    def _end(self, item):
+        if self.link._release(self) and item is not None:
+            self.q.put(item)
+        self.credit.cancel()
+
+    def _fail(self):
+        """연결이 끊겼다 — 기다리는 쪽을 깨운다."""
+        self.q.put(("closed", None if self.head_seen else 502))
+        self.credit.cancel()
+
+
+class Link:
+    """사람 하나의 산 연결."""
+
+    def __init__(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key):
+        self.user_id, self.token_id, self.label = user_id, token_id, label
+        self.chan, self.login, self.prefix, self.conn_id, self.key = chan, login, prefix, conn_id, key
+        self.since = tracker._now()
+        self.closed = False
+        self.streams = {}
+        self._next = 0
+        self._lk = threading.Lock()
+        self._end = threading.Event()
+
+    # 스트림
+    def open_stream(self):
+        """새 스트림 — 연결이 닫혔으면 `Gone`, 동시 스트림이 32 에 닿았으면 `Busy`."""
+        with self._lk:
+            if self.closed:
+                raise Gone()
+            if len(self.streams) >= relayproto.MAX_STREAMS:
+                raise Busy()
+            self._next += 1
+            s = Stream(self, self._next)
+            self.streams[s.id] = s
+            return s
+
+    def _release(self, stream):
+        with self._lk:
+            return self.streams.pop(stream.id, None) is not None
+
+    def cancel_streams(self, why):
+        """산 스트림을 모두 `CANCEL why` 로 끊는다(연결은 둔다)."""
+        with self._lk:
+            live = list(self.streams.values())
+        for s in live:
+            s.cancel(why)
+
+    # 닫기
+    def close(self, why, *, graceful=True):
+        """연결을 닫는다(되풀이해도 된다). close 프레임은 최대 1초만 시도하고 소켓을 `shutdown` 해 읽기 루프를 깨운다."""
+        with self._lk:
+            first = not self.closed
+            self.closed = True
+        if first:
+            if graceful:
+                t = threading.Thread(target=self._send_close, args=(why,), daemon=True)
+                t.start()
+                t.join(1.0)
+            self._shutdown_socket()
+        self._finish()
+
+    def _send_close(self, why):
+        try:
+            self.chan.close(1000, why)
+        except Exception:  # noqa: BLE001 — 닫는 길은 던지지 않는다
+            pass
+
+    def _shutdown_socket(self):
+        sock = getattr(self.chan, "sock", None)
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)          # close 전에 shutdown — 막힌 recv 가 깨어난다
+        except OSError:
+            pass
+
+    def _finish(self):
+        with self._lk:
+            if self._end.is_set():
+                return
+            self._end.set()
+            self.closed = True
+            live = list(self.streams.values())
+            self.streams.clear()
+        for s in live:
+            s._fail()
+        HUB._drop(self)
+
+    # 읽기 루프
+    def run(self):
+        """이 스레드가 읽기 루프다 — 연결이 끝나면 허브에서 빠지고 돌아온다."""
+        timer = threading.Thread(target=self._timer, daemon=True)
+        timer.start()
+        try:
+            while not self.closed:
+                kind, sid, payload = self.chan.recv()
+                self._dispatch(kind, sid, payload)
+        except relayproto.Closed:
+            pass
+        except Exception:  # noqa: BLE001 — 읽기 루프의 마지막 그물: 자취는 서버 로그에
+            print(f"[relay] link {self.login} 읽기 루프 예외:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        finally:
+            self.close("ended", graceful=False)
+
+    def _timer(self):
+        """ping 을 `PING_SEC` 마다 보내고 `DEAD_SEC` 동안 아무것도 못 받으면 닫는다."""
+        last_ping = time.monotonic()
+        while not self._end.wait(min(5.0, relayproto.PING_SEC, relayproto.DEAD_SEC / 3)):
+            now = time.monotonic()
+            if now - self.chan.last_rx > relayproto.DEAD_SEC:
+                self.close("dead", graceful=False)
+                return
+            if now - last_ping >= relayproto.PING_SEC:
+                last_ping = now
+                try:
+                    self.chan.ping()
+                except relayproto.Closed:
+                    self.close("ping_failed", graceful=False)
+                    return
+
+    def _protocol_violation(self, msg):
+        self.chan.close(1002, msg)
+        raise relayproto.Closed(1002, msg)
+
+    def _dispatch(self, kind, sid, payload):
+        if kind in (relayproto.REQ, relayproto.REQ_BODY, relayproto.REQ_END):
+            self._protocol_violation("서버 → 콘솔 종류가 거꾸로 왔다")
+        with self._lk:
+            s = self.streams.get(sid)
+        if s is None:                      # 이미 놓은 스트림의 늦은 프레임
+            return
+        if kind == relayproto.K_WINDOW:
+            if len(payload) != 4:
+                self._protocol_violation("WINDOW 내용이 4바이트가 아니다")
+            s.credit.give(struct.unpack(">I", payload)[0])
+        elif kind == relayproto.CANCEL:
+            why = "console"
+            try:
+                got = json.loads(payload.decode("utf-8")).get("why")
+                if isinstance(got, str) and got:
+                    why = got[:40]
+            except (ValueError, AttributeError):
+                pass
+            s._end(("cancel", why))
+        elif kind == relayproto.RESP_HEAD:
+            head = _parse_head(payload)
+            if s.head_seen or head is None:
+                s.cancel("bad_head")
+                return
+            s.head_seen = True
+            s.q.put(("head", head))
+        elif kind == relayproto.RESP_BODY:
+            if not s.head_seen or s._unread + len(payload) > relayproto.WINDOW:
+                s.cancel("bad_body")
+                return
+            s._unread += len(payload)
+            s.q.put(("body", payload))
+        elif kind == relayproto.RESP_END:
+            if not s.head_seen:
+                s.cancel("bad_end")
+                return
+            s.q.put(("end", None))
+
+
+def _parse_head(payload):
+    """`RESP_HEAD` JSON → `{"status", "reason", "headers"}`, 꼴이 틀리면 None."""
+    try:
+        d = json.loads(payload.decode("utf-8"))
+        status, reason, headers = d["status"], d.get("reason", ""), d["headers"]
+    except (ValueError, KeyError, AttributeError, UnicodeDecodeError, TypeError):
+        return None
+    if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599 or not isinstance(reason, str):
+        return None
+    if not isinstance(headers, list) or not all(
+            isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h) for h in headers):
+        return None
+    return {"status": status, "reason": reason, "headers": headers}
+
+
+class Hub:
+    """사람 하나에 연결 하나."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._links = {}
+
+    def claim(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key):
+        """연결을 쥔다 — 같은 토큰의 옛 연결은 닫고 바꾸며, 다른 토큰이 살아 있으면 `Taken(이름표)`."""
+        link = Link(user_id, token_id, label, chan, login=login, prefix=prefix, conn_id=conn_id, key=key)
+        with self._lock:
+            old = self._links.get(user_id)
+            if old is not None and not old.closed and old.token_id != token_id:
+                raise Taken(old.label)
+            self._links[user_id] = link
+        if old is not None:
+            old.close("replaced")
+        return link
+
+    def get(self, user_id):
+        with self._lock:
+            link = self._links.get(user_id)
+        return link if link is not None and not link.closed else None
+
+    def info(self, user_id):
+        link = self.get(user_id)
+        return {"label": link.label, "since": link.since} if link else None
+
+    def close_user(self, user_id, why):
+        with self._lock:
+            link = self._links.get(user_id)
+        if link is not None:
+            link.close(why)
+
+    def close_token(self, token_id, why):
+        with self._lock:
+            hit = [l for l in self._links.values() if l.token_id == token_id]
+        for l in hit:
+            l.close(why)
+
+    def close_all(self, why):
+        with self._lock:
+            hit = list(self._links.values())
+        for l in hit:
+            l.close(why)
+
+    def _drop(self, link):
+        with self._lock:
+            if self._links.get(link.user_id) is link:
+                del self._links[link.user_id]
+
+
+HUB = Hub()
+
+
+def reset_for_tests():
+    """시험 사이에 허브와 스위치 캐시를 비운다."""
+    HUB.close_all("reset")
+    with HUB._lock:
+        HUB._links.clear()
+    _invalidate_enabled()
+
+
+# ── 로그 ──────────────────────────────────────────────────────────────
+
+_log_lock = threading.Lock()
+
+
+def log_path():
+    """`relay.log` — 서버 상태 디렉터리(DB 곁)."""
+    return os.path.join(os.path.dirname(tracker.DB_PATH), "relay.log")
+
+
+def log_line(login, kind, detail=""):
+    """한 줄을 덧붙인다 — `<시각> <아이디> <종류> <내용>`. 쓰지 못해도 요청을 막지 않는다(stderr 한 줄)."""
+    clean = " ".join(str(detail).split())
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {login} {kind} {clean}".rstrip() + "\n"
+    try:
+        with _log_lock, open(log_path(), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError as e:
+        print(f"[relay] relay.log 를 쓰지 못했다: {e}", file=sys.stderr, flush=True)
+
+
+# ── 허용 ──────────────────────────────────────────────────────────────
+
+def grant_of(conn, user_id):
+    """그 사람이 허용한 토큰 id, 없으면 None."""
+    r = conn.execute("SELECT token_id FROM relay_grant WHERE user_id=?", (user_id,)).fetchone()
+    return r["token_id"] if r is not None else None
+
+
+def grant(conn, user_id, token_id):
+    """`user_id` 의 살아 있는 토큰 `token_id` 로 허용 행을 쓴다 → 행이 바뀌었나. 남의 토큰·폐기된 토큰·없는 토큰은
+    `ValueError`. 다른 토큰으로 바뀌면 옛 토큰의 산 연결을 닫는다(커밋 뒤)."""
+    with db.tx(conn):
+        tok = conn.execute("SELECT t.label, u.github_login AS login FROM conn_token t JOIN user u ON u.id=t.user_id"
+                           " WHERE t.id=? AND t.user_id=? AND t.revoked_at=''", (token_id, user_id)).fetchone()
+        if tok is None:
+            raise ValueError(f"허용할 수 있는 내 토큰이 아니다: {token_id}")
+        before = grant_of(conn, user_id)
+        changed = before != token_id
+        if changed:
+            conn.execute("INSERT OR REPLACE INTO relay_grant(user_id, token_id, granted_at) VALUES (?, ?, ?)",
+                         (user_id, token_id, tracker._now()))
+    if changed:
+        live = HUB.get(user_id)
+        if live is not None and live.token_id != token_id:
+            live.close("grant_changed")
+    log_line(tok["login"], "grant", tok["label"])
+    return changed
+
+
+def revoke_grant(conn, user_id):
+    """허용 행을 지우고 산 연결을 닫는다 → 지울 행이 있었나."""
+    with db.tx(conn):
+        row = conn.execute("SELECT r.token_id, t.label, u.github_login AS login FROM relay_grant r"
+                           " LEFT JOIN conn_token t ON t.id=r.token_id LEFT JOIN user u ON u.id=r.user_id"
+                           " WHERE r.user_id=?", (user_id,)).fetchone()
+        if row is not None:
+            conn.execute("DELETE FROM relay_grant WHERE user_id=?", (user_id,))
+    if row is None:
+        return False
+    HUB.close_user(user_id, "revoked")
+    log_line(row["login"] or str(user_id), "revoke", row["label"] or "")
+    return True
+
+
+# ── 훅 ────────────────────────────────────────────────────────────────
+
+def _delete_grants(where, arg):
+    conn = db.connect()
+    try:
+        with db.tx(conn):
+            conn.execute(f"DELETE FROM relay_grant WHERE {where}=?", (arg,))
+    finally:
+        conn.close()
 
 
 def on_token_revoked(token_id):
-    """연결 토큰 `token_id` 가 폐기됐다."""
-    return None
+    """연결 토큰 `token_id` 가 폐기됐다 — 그 토큰의 허용 행을 지우고 연결을 닫는다."""
+    _delete_grants("token_id", token_id)
+    HUB.close_token(token_id, "revoked")
 
 
 def on_person_off(user_id):
-    """사람 `user_id` 가 꺼졌다 — 그 사람의 토큰과 로그인 세션은 이미 닫혔다."""
-    return None
+    """사람 `user_id` 가 꺼졌다 — 허용 행을 지우고 연결을 닫는다."""
+    _delete_grants("user_id", user_id)
+    HUB.close_user(user_id, "person_off")
 
 
 def on_logout(user_id):
-    """사람 `user_id` 가 포털에서 로그아웃했다."""
+    """사람 `user_id` 가 로그아웃했다 — 허용 행과 연결은 두고 그 사람의 산 스트림만 `CANCEL logout`."""
+    link = HUB.get(user_id)
+    if link is not None:
+        link.cancel_streams("logout")
+
+
+def on_setting_saved(key):
+    """서버 설정 `key` 가 저장됐다 — 스위치가 꺼졌으면 산 연결을 모두 닫는다."""
+    if key != ENABLED_KEY:
+        return
+    _invalidate_enabled()
+    if not enabled(fresh=True):
+        HUB.close_all("off")
+
+
+# ── 연결 받기 ─────────────────────────────────────────────────────────
+
+class _Deny(Exception):
+    def __init__(self, code, error, message, **extra):
+        super().__init__(message)
+        self.code, self.error, self.message, self.extra = code, error, message, extra
+
+
+def _bearer(headers):
+    scheme, _, rest = (headers.get("Authorization") or "").strip().partition(" ")
+    return rest.strip() if scheme.lower() == "bearer" else ""
+
+
+def _handshake_fields(headers):
+    """웹소켓 핸드셰이크 머리 검사 → `(Sec-WebSocket-Key, 콘솔 난수)`. 틀리면 400 `bad_request`."""
+    def bad(msg):
+        return _Deny(400, "bad_request", msg)
+    if "websocket" not in (headers.get("Upgrade") or "").lower():
+        raise bad("Upgrade: websocket 이 아니다")
+    if "upgrade" not in (headers.get("Connection") or "").lower():
+        raise bad("Connection: Upgrade 가 아니다")
+    if (headers.get("Sec-WebSocket-Version") or "").strip() != "13":
+        raise bad("Sec-WebSocket-Version 은 13 이어야 한다")
+    key = (headers.get("Sec-WebSocket-Key") or "").strip()
+    try:
+        ok = len(base64.b64decode(key, validate=True)) == 16
+    except (binascii.Error, ValueError):
+        ok = False
+    if not ok:
+        raise bad("Sec-WebSocket-Key 꼴이 틀리다")
+    nonce = (headers.get("X-Watchdog-Relay-Nonce") or "").strip()
+    if not _NONCE_RE.match(nonce):
+        raise bad("X-Watchdog-Relay-Nonce 는 16진 32자여야 한다")
+    return key, nonce
+
+
+def _admit(req):
+    """연결을 받을지 가른다 → `(who, ws_key, console_nonce)`. 못 받으면 `_Deny`. 차례는 모듈 머리 주석."""
+    try:
+        conn = db.connect()
+    except Exception:  # noqa: BLE001 — DB 를 못 열면 스위치처럼 닫힌 쪽
+        conn = None
+    try:
+        if not enabled(conn):
+            raise _Deny(403, "relay_off", "서버의 사외 길 스위치가 꺼져 있다")
+        who = conntoken.lookup(conn, _bearer(req.headers))
+        if who is None:
+            raise _Deny(401, "unauthorized", "연결 토큰이 없거나 폐기됐다")
+        conntoken.touch(conn, who["id"], req.headers.get(version_gate.HEADER) or "")
+        if grant_of(conn, who["user_id"]) != who["id"]:
+            raise _Deny(403, "relay_not_allowed", "포털에서 이 PC 의 사외 길을 허용하지 않았다",
+                        portal=conf.public_url() + "/token")
+        hit = version_gate.check(req.headers, app.version_pair(), settings.get(conn, "team.version_lag"))
+        if hit:
+            body = dict(hit[1])
+            raise _Deny(hit[0], body.pop("error"), body.pop("message"), **body)
+        ws_key, console_nonce = _handshake_fields(req.headers)
+        return who, ws_key, console_nonce
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _deny(handler, code, error, message, **extra):
+    handler._send(app.error_response(code, error, message, **extra))
+
+
+def _write_101(handler, ws_key, conn_id, server_nonce, login, prefix):
+    head = (f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {relayproto.ws_accept(ws_key)}\r\n"
+            f"X-Watchdog-Relay-Conn: {conn_id}\r\nX-Watchdog-Relay-Nonce: {server_nonce}\r\n"
+            f"X-Watchdog-Relay-Login: {login}\r\nX-Watchdog-Relay-Prefix: {prefix}\r\n"
+            f"{app.VERSION_HEADER}: {app.version()}\r\n\r\n")
+    handler.wfile.write(head.encode("utf-8"))
+
+
+def _still_valid(link):
+    """`claim` 과 훅 사이 경합을 닫는다 — 스위치와 허용을 캐시 없이 다시 읽는다."""
+    try:
+        conn = db.connect()
+        try:
+            return enabled(conn, fresh=True) and grant_of(conn, link.user_id) == link.token_id
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def connect(handler, req):
+    """`GET /relay/v1/connect` — raw 행."""
+    try:
+        who, ws_key, console_nonce = _admit(req)
+    except _Deny as d:
+        return _deny(handler, d.code, d.error, d.message, **d.extra)
+    except Exception:  # noqa: BLE001 — 연결을 응답 없이 끊지 않는다
+        print(f"[relay] connect 예외:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        return _deny(handler, 503, "unavailable", "서버 안에서 뜻밖의 오류가 났다 — 잠시 뒤 다시")
+    conn_id, server_nonce = relayproto.nonce_hex(8), relayproto.nonce_hex(16)
+    prefix = conf.base_path() + "/c/" + who["login"].lower()
+    chan = relayproto.Channel(handler.connection, client=False)
+    try:
+        link = HUB.claim(who["user_id"], who["id"], who["label"], chan, login=who["login"], prefix=prefix,
+                         conn_id=conn_id,
+                         key=relayproto.conn_key(who["token_hash"], conn_id, server_nonce, console_nonce))
+    except Taken as t:
+        return _deny(handler, 409, "relay_taken", f"다른 PC({t.label})가 사외 길을 열고 있다", label=t.label)
+    handler.close_connection = True              # 이 소켓은 이제 웹소켓이다 — 요청 반복 루프로 돌아가지 않는다
+    try:
+        _write_101(handler, ws_key, conn_id, server_nonce, who["login"], prefix)
+    except OSError:
+        link.close("handshake_failed", graceful=False)
+        return None
+    if not _still_valid(link):
+        link.close("revoked")
+    link.run()
     return None
+
+
+# ── 문지기와 넘기기 `/c/<아이디>/…` ───────────────────────────────────
+
+# 로그인 없이 내는 공개 아이콘(설치형 앱 manifest 가 가리킨다) — 콘솔 `console.ASSET_STATIC` 의 `console-icon*` 와 같은 집합·같은
+# Content-Type 이다(서버는 콘솔 모듈을 싣지 못해 따로 적고, `tests/test_server_relay.py` 가 같음을 잰다).
+ICON_TYPES = {
+    "console-icon.svg": "image/svg+xml",
+    "console-icon-192.png": "image/png",
+    "console-icon-512.png": "image/png",
+    "console-icon-team.svg": "image/svg+xml",
+    "console-icon-team-192.png": "image/png",
+    "console-icon-team-512.png": "image/png",
+}
+ICON_NAMES = tuple(ICON_TYPES)
+NO_LINK_MESSAGE = "콘솔이 사외 길을 열고 있지 않다 — 그 PC 의 관제소에서 사외 길을 켜고 연결됐는지 확인한다"
+BODY_STALL_SEC = 30          # 요청 본문을 보내다 콘솔이 창을 안 열어 주는 한도
+_IDLE_POLL_SEC = 1.0         # 큐를 기다리는 사이 브라우저가 떠났는지 보는 주기
+
+
+def fetch_ok(method, headers, prefix, base):
+    """같은 출처 판정(설계 3.6) — 브라우저가 보내는 `Sec-Fetch-*` 와 `Referer` 로 다른 사이트가 시킨 요청을 거른다.
+
+    `none`(주소창·북마크)은 통과, `cross-site`·`same-site` 는 최상위 이동(`GET`+`navigate`)만, `same-origin` 은 `Referer` 가
+    이 사람 접두 아래이거나 포털(접두 `/c/` 밖)일 때만. 머리가 없으면 거절한다."""
+    site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if site == "none":
+        return True
+    if site in ("cross-site", "same-site"):
+        return method == "GET" and (headers.get("Sec-Fetch-Mode") or "").strip().lower() == "navigate"
+    if site != "same-origin":
+        return False
+    path = urllib.parse.urlsplit(headers.get("Referer") or "").path
+    if not path:
+        return False
+    if path == prefix or path.startswith(prefix + "/"):
+        return True
+    return path.startswith(base + "/") and not path.startswith(base + "/c/")
+
+
+class _Out:
+    """응답을 쓰기 시작했나 — 시작한 뒤에는 오류 응답을 덧쓰지 못한다."""
+    started = False
+
+
+def _text(code, message, headers=()):
+    return app.Response(code, (message + "\n").encode("utf-8"), headers=tuple(headers))
+
+
+def _not_found():
+    """남의 아이디와 없는 아이디가 같은 본문이다 — 누가 있는지 새지 않게."""
+    return _text(404, "없는 경로다")
+
+
+def _asset_path(name):
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", name)
+
+
+def _icon_response(name):
+    try:
+        with open(_asset_path(name), "rb") as f:
+            data = f.read()
+    except OSError:
+        return _not_found()
+    return app.Response(200, data, ICON_TYPES[name], (("Cache-Control", "public, max-age=86400"),))
+
+
+def _header_ok(k, v):
+    """콘솔이 낸 머리를 그대로 쓰기 전 마지막 점검 — 줄 바꿈이 든 값(머리 주입)·latin-1 밖 글자·빈 이름은 버린다."""
+    if not k or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", k):
+        return False
+    if "\r" in v or "\n" in v:
+        return False
+    try:
+        v.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _browser_gone(handler):
+    """브라우저가 연결을 닫았나(읽을 것이 있는데 EOF) — 쓰지 않는 사이에도 떠남을 안다."""
+    # select.select 는 fd >= 1024 에서 ValueError 를 던져 거짓 「떠남」이 되므로 poll 을 쓴다.
+    try:
+        conn = handler.connection
+        poller = select.poll()
+        poller.register(conn.fileno(), select.POLLIN)
+        return bool(poller.poll(0)) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
+def _next_item(handler, stream, pre, deadline):
+    """스트림 큐의 다음 항목. `deadline`(monotonic)이 지나면 None, 기다리는 사이 브라우저가 떠나면 `("gone", None)`."""
+    while True:
+        if pre:
+            return pre.pop(0)
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            return None
+        try:
+            return stream.get(timeout=_IDLE_POLL_SEC if left is None else min(_IDLE_POLL_SEC, left))
+        except queue.Empty:
+            if _browser_gone(handler):
+                return ("gone", None)
+
+
+def _content_length(headers):
+    """`Content-Length` → 정수, 없으면 None, 꼴이 틀리면 -1."""
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    raw = raw.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else -1
+
+
+def _first_segment(tail):
+    seg = tail.split("?", 1)[0].split("/")
+    return "/" + seg[1] if len(seg) > 1 and seg[1] else "/"
+
+
+def gate(handler, req):
+    """`GET`·`POST` `/c/` — raw 행. 문지기 차례는 모듈 머리 주석. 예상 밖 예외는 503 으로 답한다(`_dispatch` 는 raw 행을
+    감싸지 않아 던지면 소켓이 응답 없이 끊긴다 — 콘솔이 「못 닿음」으로 오인한다)."""
+    out = _Out()
+    handler.close_connection = True
+    try:
+        _gate(handler, req, out)
+    except OSError:                       # 브라우저가 이미 떠났다
+        pass
+    except Exception:  # noqa: BLE001
+        print(f"[relay] gate 예외:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        if not out.started:
+            try:
+                handler._send(_text(503, "서버 안에서 뜻밖의 오류가 났다 — 잠시 뒤 다시"))
+            except OSError:
+                pass
+
+
+def _gate(handler, req, out):
+    method = req.method
+    if not enabled():                                                  # ① 스위치 꺼짐(아이콘보다 먼저 — B5)
+        return handler._send(app.error_response(404, "reserved", "아직 열지 않은 자리다"))
+    query = urllib.parse.urlsplit(handler.path).query
+    rest = req.path[len("/c/"):]
+    idseg, _, after = rest.partition("/")
+    tail = "/" + after                                                 # 접두를 뗀 앱 경로(빈 값이면 `/`)
+    if not idseg:
+        return handler._send(_not_found())
+    if method == "GET" and tail.startswith("/assets/") and tail[len("/assets/"):] in ICON_TYPES:   # ② 공개 아이콘
+        return handler._send(_icon_response(tail[len("/assets/"):]))
+    if idseg != idseg.lower() and people.LOGIN_RE.fullmatch(idseg):    # ③ 아이디는 소문자 — 로그인 전에도 같은 응답
+        lower = "/c/" + idseg.lower() + rest[len(idseg):] + ("?" + query if query else "")
+        return handler._send(app.Response(308, b"", headers=(("Location", lower),)))
+    who = webauth.session_user(handler.headers)                        # ④ 로그인
+    if who is None:
+        nxt = urllib.parse.quote(req.path + ("?" + query if query else ""), safe="")
+        return handler._send(app.Response(302, b"", headers=(("Location", "/login?next=" + nxt),)))
+    user_id, login = who
+    if login.lower() != idseg:                                         # ⑤ 남의 아이디·없는 아이디(같은 404)
+        return handler._send(_not_found())
+    prefix = handler.base + "/c/" + idseg
+    if not fetch_ok(method, handler.headers, prefix, handler.base):    # ⑥ 같은 출처
+        return handler._send(_text(403, "다른 사이트가 시킨 요청이라 받지 않는다"))
+    link = HUB.get(user_id)                                            # ⑦ 콘솔 연결
+    if link is None:
+        return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
+    target = tail + ("?" + query if query else "")
+    if not relayproto.target_ok(method, target):
+        return handler._send(_text(400, "요청 경로가 틀리다"))
+    if handler.headers.get("Transfer-Encoding") is not None:
+        return handler._send(_text(411, "본문 길이(Content-Length)가 있어야 한다 — 조각 전송은 받지 않는다"))
+    n = _content_length(handler.headers)
+    if n is not None and n < 0:
+        return handler._send(_text(400, "Content-Length 가 정수가 아니다"))
+    try:
+        stream = link.open_stream()                                    # ⑧ 스트림 32
+    except Busy:
+        return handler._send(_text(503, "동시에 열 수 있는 요청(32)을 넘었다 — 잠시 뒤 다시", (("Retry-After", "2"),)))
+    except Gone:
+        return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
+    status, nbytes = 0, 0
+    try:
+        status, nbytes = _forward(handler, link, stream, method, target, tail, user_id, n, out)
+    except BaseException:
+        stream.cancel("internal")
+        raise
+    finally:
+        stream.release()
+        log_line(link.login, "req", f"{method} {_first_segment(tail)} {status} {nbytes}")
+
+
+def _forward(handler, link, stream, method, target, tail, user_id, n, out):
+    """한 스트림을 끝까지 나른다 → `(브라우저에 낸 상태, 써 넘긴 응답 본문 바이트)`."""
+    def fail(code, message):
+        handler._send(_text(code, message))
+        return code, 0
+
+    headers = relayproto.request_headers(list(handler.headers.items()))
+    body = "none" if n is None else f"length:{n}"
+    sig = relayproto.sign(link.key, conn_id=link.conn_id, stream=stream.id, method=method, target=target,
+                          user_id=user_id, login=link.login, prefix=link.prefix, body=body, headers=headers)
+    payload = json.dumps({"v": 1, "method": method, "target": target, "headers": headers, "user_id": user_id,
+                          "login": link.login, "prefix": link.prefix, "body": body, "sig": sig},
+                         ensure_ascii=False).encode("utf-8")
+    if len(payload) > relayproto.MAX_PAYLOAD:
+        return fail(431, "요청 머리가 너무 크다")
+    pre = []                              # 본문을 보내는 사이 콘솔이 먼저 답한 항목
+    try:
+        stream.send(relayproto.REQ, payload)
+        sent = 0
+        while n is not None and sent < n:
+            chunk = handler.rfile.read(min(relayproto.MAX_PAYLOAD, n - sent))
+            if not chunk:                 # 브라우저가 본문을 다 보내기 전에 떠났다
+                stream.cancel("gone")
+                return 0, 0
+            sent += len(chunk)
+            if not stream.send_body(chunk, BODY_STALL_SEC):
+                while True:               # 창이 닫혔다 — 콘솔의 답(거절·끊김)이 큐에 있나, 없으면 창이 안 열린 것
+                    try:
+                        pre.append(stream.get(timeout=0))
+                    except queue.Empty:
+                        break
+                if not pre:
+                    stream.cancel("body_stall")
+                    return fail(504, "콘솔이 요청 본문을 받아 가지 않는다")
+                break
+        else:
+            stream.send_end()
+    except relayproto.Closed:
+        return fail(502, "콘솔과의 연결이 끊겼다")
+    item = _next_item(handler, stream, pre, time.monotonic() + relayproto.RESP_HEAD_TIMEOUT)
+    if item is None:
+        stream.cancel("timeout")
+        return fail(504, "콘솔이 제때 답하지 않았다")
+    kind, val = item
+    if kind == "gone":
+        stream.cancel("gone")
+        return 0, 0
+    if kind in ("closed", "cancel"):
+        return fail(502, "콘솔과의 연결이 끊겼거나 콘솔이 요청을 거절했다")
+    if kind != "head" or val["status"] < 200:
+        stream.cancel("bad_head")
+        return fail(502, "콘솔의 응답 머리가 틀리다")
+    status = val["status"]
+    try:
+        handler.send_response(status)
+        for k, v in relayproto.response_headers(val["headers"], target.split("?", 1)[0]):
+            if _header_ok(k, v):
+                handler.send_raw_header(k, v)
+        out.started = True
+        handler.end_headers()
+        nbytes = 0
+        while True:
+            kind, val = _next_item(handler, stream, pre, None)
+            if kind == "body":
+                handler.wfile.write(val)
+                nbytes += len(val)
+                stream.consumed(len(val))
+            elif kind == "gone":
+                stream.cancel("gone")
+                break
+            else:                         # end · cancel · closed — 어느 쪽이든 여기서 끝
+                break
+    except OSError:                       # 브라우저에 쓰다 끊겼다
+        stream.cancel("gone")
+        return status, 0
+    return status, nbytes
+
+
+def routes():
+    """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. `/c/` 행은 문지기(`gate`)다."""
+    return [app.Route("GET", "/relay/v1/connect", connect, raw=True, slot=True, name="relay-connect"),
+            app.Route("GET", "/c/", gate, prefix=True, raw=True, slot=True, name="relay-forward-get"),
+            app.Route("POST", "/c/", gate, prefix=True, raw=True, slot=True, name="relay-forward-post")]

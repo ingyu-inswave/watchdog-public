@@ -4,10 +4,11 @@
   같은 메서드의 접두끼리 겹치면 등록에서 거절한다(`routes.Registry` 와 같은 규칙 — 등록 순서가 곧 라우팅이 되지 않게).
   보통 행의 핸들러는 `Request` 를 받아 `Response` 를 돌려주고 응답은 이 모듈이 모아 보낸다. **`raw=True` 행**은
   핸들러가 요청 처리기(`BaseHTTPRequestHandler` — 소켓과 `wfile`)를 직접 쥔다: 101 뒤 연결을 붙들거나
-  `Content-Length` 없이 조각마다 써 보내고 닫을 수 있다. 이 판에는 그런 행이 없고 판 F 의 중계와 스트림이 쓴다.
+  `Content-Length` 없이 조각마다 써 보내고 닫을 수 있다. 판 F 의 연결 받기와 중계·스트림이 쓴다.
 - **접두.** 역프록시 접두(`[console] base_path`, 143 은 `/watchdog`)를 요청 경로에서 떼고 앱 경로로 고른다.
   `Location` 머리에는 다시 붙인다.
-- **비워 둔 자리.** `/c/`(사람 콘솔 넘기기)와 `/relay/`(콘솔 연결)는 판 F 자리라 404 `reserved` 다.
+- **판 F 자리.** `/c/`(사람 콘솔 넘기기)와 `/relay/`(콘솔 연결)는 `slot=True` 행(`server/relay.py`)만 설 수 있다.
+  라우터가 행을 못 찾은 경로만 404 `reserved` 다(스위치가 꺼졌어도 행이 없는 자리는 이 답이다).
 - **판 머리.** 모든 응답(오류·`raw` 행 포함)에 `X-Watchdog-Server-Version: <호환>.<발행>` 을 단다 — 판 D 가 이 값으로
   판 비교를 보인다. 426 을 내는 검사는 `server/version_gate.py` 이고 `server/api.py` 의 `endpoint` 가 인증 뒤·세대
   검사 앞에 건다(`me`·`health` 는 밖).
@@ -127,6 +128,7 @@ class Route:
     raw: bool = False
     max_bytes: int = 0          # 0 이면 DEFAULT_MAX_BYTES
     name: str = ""
+    slot: bool = False          # 판 F 자리(`RESERVED` 아래)에 서는 행 — 이 행만 그 아래 패턴을 쓴다
 
     def __post_init__(self):
         if self.method not in ("GET", "POST"):
@@ -135,8 +137,11 @@ class Route:
             raise ValueError(f"pattern: {self.pattern!r}")
         if not callable(self.handler):
             raise ValueError(f"handler: {self.handler!r}")
-        if self.pattern.startswith(RESERVED) or self.pattern.rstrip("/") + "/" in RESERVED:
+        reserved = self.pattern.startswith(RESERVED) or self.pattern.rstrip("/") + "/" in RESERVED
+        if reserved and not self.slot:
             raise ValueError(f"판 F 자리에는 라우트를 두지 않는다: {self.pattern}")
+        if self.slot and not reserved:
+            raise ValueError(f"slot 행은 판 F 자리({', '.join(RESERVED)}) 아래에만 선다: {self.pattern}")
 
 
 class Router:
@@ -189,11 +194,12 @@ def health(req):
 def default_routes():
     """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 다섯 화면과
     로그인(`server/portal.py`). 둘이 이 모듈의 `Route`·`ApiError` 를 쓰므로 여기서 늦게 싣는다."""
-    from server import api, portal
+    from server import api, portal, relay
     return Router([
         Route("GET", "/api/v1/health", health, name="health"),
         *api.routes(),
         *portal.routes(),
+        *relay.routes(),
     ])
 
 
@@ -203,6 +209,15 @@ def app_path(path, base):
     """요청 경로에서 접두를 뗀 앱 경로. 접두 뒤가 `/` 이거나 끝일 때만 뗀다."""
     if base and (path == base or path.startswith(base + "/")):
         return path[len(base):] or "/"
+    return path
+
+
+def log_path(path, base=""):
+    """서버 stderr 로그에 적을 경로 — `/c/` 아래(사람 콘솔 넘기기)는 `/c/<아이디>/<첫 마디>` 까지만 적는다. 둘째 마디 뒤에는
+    권한 창 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294)."""
+    p = app_path(path, base)
+    if p.startswith("/c/"):
+        return path[:len(path) - len(p)] + "/".join(p.split("/", 4)[:4])
     return path
 
 
@@ -228,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
             value = self.base + value
         super().send_header(keyword, value)
 
+    def send_raw_header(self, keyword, value):
+        """`Location` 접두 재작성 없이 그대로 쓴다 — 중계가 콘솔이 낸 응답 머리를 넘길 때(콘솔이 이미 접두를 붙였다)."""
+        super().send_header(keyword, value)
+
     def _send(self, resp):
         self.send_response(resp.code)
         self.send_header("Content-Type", resp.ctype)
@@ -247,27 +266,25 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method):
         split = urllib.parse.urlsplit(self.path)
         path = app_path(split.path, self.base)
-        if any(path.startswith(p) or path == p.rstrip("/") for p in RESERVED):
-            resp = error_response(404, "reserved", "아직 열지 않은 자리다")
-            self._send(resp)
-            _log(method, split.path, resp.code)
-            return
         route = self.router.resolve(method, path)
         if route is None:
-            resp = self._not_found(path)
+            if any(path.startswith(p) or path == p.rstrip("/") for p in RESERVED):
+                resp = error_response(404, "reserved", "아직 열지 않은 자리다")   # 행이 없는 자리만
+            else:
+                resp = self._not_found(path)
             self._send(resp)
-            _log(method, split.path, resp.code)
+            _log(method, log_path(split.path, self.base), resp.code)
             return
         req = Request(method, path, urllib.parse.parse_qs(split.query, keep_blank_values=True),
                       self.headers, self.client_address[0] if self.client_address else "", route,
                       _rfile=self.rfile)
         if route.raw:
             route.handler(self, req)
-            _log(method, split.path, "raw")
+            _log(method, log_path(split.path, self.base), "raw")
             return
         resp = self._call(route, req)
         self._send(resp)
-        _log(method, split.path, resp.code)
+        _log(method, log_path(split.path, self.base), resp.code)
 
     def _call(self, route, req):
         try:

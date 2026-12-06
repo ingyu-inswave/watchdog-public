@@ -1050,7 +1050,7 @@ def test_why_empty_names_the_holder():
     fac = hotkeys.factory()
     m = dict(fac)
     m["/plan"], m["/sessions"] = "", fac["/plan"]
-    assert keys_page.why_empty("/plan", m) == f"글자 없음 — 공장값 「{fac['/plan']}」 를 대화가 쓴다"
+    assert keys_page.why_empty("/plan", m) == f"글자 없음 — 공장값 「{fac['/plan']}」 를 세션이 쓴다"
     m["/sessions"], m["/issues"] = fac["/sessions"], fac["/plan"]
     assert keys_page.why_empty("/plan", m) == f"글자 없음 — 공장값 「{fac['/plan']}」 를 이슈가 쓴다"
     m["/issues"] = fac["/issues"]
@@ -1065,7 +1065,7 @@ def test_keys_page_draws_why_empty_beside_the_row():
     html = keys_page.render_page("T", errors=(), values=vals, enabled=True)
     row = html[html.index('name="hk_plan"'):]
     row = row[:row.index('name="hk', 10)]
-    assert "warning_amber" in row and f"글자 없음 — 공장값 「{fac['/plan']}」 를 대화가 쓴다" in row
+    assert "warning_amber" in row and f"글자 없음 — 공장값 「{fac['/plan']}」 를 세션이 쓴다" in row
     assert "2026-" not in row
 
 
@@ -1107,14 +1107,14 @@ def test_save_redirect_carries_saved_line():
     assert q["n"] == ["1"] and q["chg"] == [f"hk_sessions:{hotkeys.factory()['/sessions']}:7"]
     assert re.fullmatch(r"\d\d:\d\d", q["saved"][0])
     assert keys_page.saved_line({"saved": ["11:02"], "n": ["1"], "chg": ["hk_sessions:x:."]}) == \
-        "저장했다 — 11:02. 바뀐 칸 1 — 대화를 「x」 에서 「.」 로"
+        "저장했다 — 11:02. 바뀐 칸 1 — 세션을 「x」 에서 「.」 로"
     assert keys_page.saved_line({"saved": ["11:02"], "n": ["0"]}) == "저장했다 — 11:02. 바뀐 칸 없음"
     assert keys_page.saved_line({}) == ""
     assert keys_page.saved_line({"saved": ["<b>"], "n": ["1"]}) == ""        # 꼴이 아니면 그리지 않는다
     _c, _b, loc2 = keys_page.handle_save(_f(token="T", hk_promo="0"))
     assert loc2.startswith("/keys?saved=") and "n=0" in loc2 and "chg=" not in loc2
     html = keys_page.render_page("T", query={"saved": ["11:02"], "n": ["1"], "chg": ["hk_sessions:x:."]})
-    assert "check_circle" in html and "저장했다 — 11:02. 바뀐 칸 1 — 대화를 「x」 에서 「.」 로" in html
+    assert "check_circle" in html and "저장했다 — 11:02. 바뀐 칸 1 — 세션을 「x」 에서 「.」 로" in html
     assert "저장했다" not in keys_page.render_page("T")
 
 

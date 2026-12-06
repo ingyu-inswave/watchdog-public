@@ -252,7 +252,7 @@ def test_panel_missing_issue_is_404_with_same_root(no_sessions):
 
 
 def test_panel_failure_is_alert_not_exception(monkeypatch):
-    def boom(conn, iid, now=None):
+    def boom(conn, iid, now=None, **kw):
         raise RuntimeError("깨짐")
     monkeypatch.setattr(flow, "one", boom)
     code, h = fv.render_panel("TOK", 5, now=NOW)
@@ -283,6 +283,39 @@ def test_flow_one_returns_none_for_missing_and_keeps_old_done_row(no_sessions):
         assert r is not None and r["iid"] == iid and r["bucket"] == "done"
     finally:
         conn.close()
+
+
+def test_panel_of_a_closed_parent_shows_its_followups_block(no_sessions):
+    """닫힌 부모 A + 열린 자식 B — 패널은 A 자신의 예외 행(판단 13)이고, 리포트 덩이 바로 뒤에 「후속」 덩이(판단 36)와
+    「세션 n번 띄움 · 나: …」 한 줄(판단 8)이 선다. 리포트 덩이는 하나뿐이다."""
+    conn = tracker.connect()
+    try:
+        a, b = new_issue(conn, "부모"), new_issue(conn, "후속 <i>기울임</i>")
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
+        conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?",
+                     ((NOW - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S"), a))
+        conn.execute("INSERT INTO issue_session(issue_id, tmux, claude_sid, created) VALUES (?,?,?,?)",
+                     (a, "t", "abcdef1234", "2026-10-14T09:00:00"))
+        conn.execute("INSERT INTO issue_session_chat(issue_id, sid, mid, mode, text, created) VALUES (?,?,?,?,?,?)",
+                     (a, "abcdef1234", "m1", "send", "이어서 <b>해</b>", "2026-10-14T10:00:00"))
+        conn.commit()
+    finally:
+        conn.close()
+    code, h = fv.render_panel("TOK", a, now=NOW)
+    assert code == 200 and h.startswith(f'<div class="wf-panel" data-panel="{a}">')
+    fub = h[h.index('<div class="pk-rb wf-fub">'):]
+    fub = fub[:fub.index("</div>") + 6]
+    assert '<h3 class="pk-sh">후속 <span class="pk-c">1</span></h3>' in fub
+    assert f'href="/issues/{b}"' in fub and '<span class="nw-k st-warn">대기 · 띄운 적 없음</span>' in fub
+    assert "후속 &lt;i&gt;기울임&lt;/i&gt;" in fub and "<i>기울임</i>" not in fub
+    assert '<p class="pk-note">세션 1번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;</p>' in fub
+    assert h.count('<h3 class="pk-sh">리포트') == 1 and h.index('<h3 class="pk-sh">리포트') < h.index("wf-fub")
+
+
+def test_panel_of_an_open_row_has_only_the_session_line(no_sessions):
+    iid = _seed_panel_issue()
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert "wf-fub" not in h and '<p class="pk-note wf-sess">세션 0번 띄움</p>' in h
 
 
 # ── 목록 조각(태스크 8) ─────────────────────────────────────────────────────

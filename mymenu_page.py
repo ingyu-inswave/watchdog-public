@@ -158,9 +158,11 @@ def render_page(token, query, log_path):
     """고치기 화면 한 장. `query` 는 `parse_qs` 꼴. 팀 모드에서는 부르지 않는다(콘솔이 404 로 가른다)."""
     st = menu_days.state(log_path)
     saved = list(ui.first_tier())
-    # 모집단 차례 `i` 는 묶음을 건너 이어 센다 — 빼기가 행을 제 묶음 안 제자리로 돌려놓는 열쇠다
+    # 모집단 차례 `i` 는 묶음을 건너 이어 센다 — 빼기가 행을 제 묶음 안 제자리로 돌려놓는 열쇠다.
+    # 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)은 후보에서 뺀다 — 「도구 모두」 전용이다.
     flat, n = [], 0
     for gpath, glabel, gic, items in ui.menu_groups():
+        items = [x for x in items if x[0] not in ui.NO_FIRST_TIER]
         flat.append((gpath, glabel, gic, list(enumerate(items, start=n))))
         n += len(items)
     by_path = {p: (lb, ic, gpath, glabel, i) for gpath, glabel, _gic, items in flat for i, (p, lb, ic) in items}

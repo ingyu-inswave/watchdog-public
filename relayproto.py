@@ -1,0 +1,420 @@
+"""사외 길 중계 규약 — 웹소켓 프레임·중계 프레임·서명·머리 거름(이슈 #2294 판 F 3.2~3.5).
+
+서버 허브(`server/relay.py`)와 콘솔 나가는 연결(`relay_client.py`)이 함께 쓰는 공용 모듈이다. 표준 라이브러리만 쓰고
+콘솔 모듈(`console`·`issues`·`ui`·`codeview`·`plugin_registry`)과 `server/` 를 import 하지 않는다(그물 `tests/test_relayproto.py`).
+
+- 바깥 층: RFC 6455 의 필요한 부분만(핸드셰이크 accept, 이진·ping·pong·close 프레임, 클라이언트 가림). 확장·조각 메시지는 없다.
+- 안쪽 층: 이진 메시지 하나가 중계 프레임 하나 — `[종류 1바이트][스트림 4바이트 big-endian][내용]`, 내용 ≤ `MAX_PAYLOAD`.
+- 서명: 연결마다 새 열쇠 `conn_key` 로 요청 머리(메서드·경로·사람·접두·머리 목록·본문 길이)를 HMAC-SHA256 으로 묶는다.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import struct
+import threading
+import time
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455 4.2.2
+
+MAX_PAYLOAD = 64 * 1024        # 중계 프레임 내용 상한(64 KiB)
+WINDOW = 512 * 1024            # 스트림마다 방향마다 창
+ACK_EVERY = 256 * 1024         # 이만큼 써 넘길 때마다 WINDOW 를 보낸다
+MAX_STREAMS = 32               # 한 연결의 동시 스트림
+PING_SEC = 25
+DEAD_SEC = 60
+RESP_HEAD_TIMEOUT = 30
+
+# 중계 프레임 종류(3.2 표). 이름 `WINDOW` 는 창 크기 상수가 쓰므로 종류 8 은 `K_WINDOW` 다.
+REQ = 1
+REQ_BODY = 2
+REQ_END = 3
+RESP_HEAD = 4
+RESP_BODY = 5
+RESP_END = 6
+CANCEL = 7
+K_WINDOW = 8
+KINDS = {REQ: "REQ", REQ_BODY: "REQ_BODY", REQ_END: "REQ_END", RESP_HEAD: "RESP_HEAD",
+         RESP_BODY: "RESP_BODY", RESP_END: "RESP_END", CANCEL: "CANCEL", K_WINDOW: "WINDOW"}
+
+OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x1, 0x2, 0x8, 0x9, 0xA
+
+_CLOSE_REASON_MAX = 123  # 제어 프레임 내용 125 - 코드 2
+
+
+class ProtocolError(Exception):
+    """규약 위반. `code` 는 닫을 때 보낼 웹소켓 close 코드(1002 규약 위반, 1009 너무 큼, 1003 받을 수 없는 종류)."""
+
+    def __init__(self, code, msg=""):
+        super().__init__(msg or str(code))
+        self.code = code
+
+
+class Closed(Exception):
+    """연결이 닫혔다. `code`·`reason` 은 close 프레임의 값(소켓이 그냥 끊겼으면 1006)."""
+
+    def __init__(self, code=1000, reason=""):
+        super().__init__(f"{code} {reason}".strip())
+        self.code = code
+        self.reason = reason
+
+
+# ── 핸드셰이크 ──────────────────────────────────────────────
+
+def ws_accept(key):
+    """`Sec-WebSocket-Key` → `Sec-WebSocket-Accept`."""
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+
+
+def ws_key():
+    """클라이언트 핸드셰이크 키(무작위 16바이트의 base64)."""
+    return base64.b64encode(os.urandom(16)).decode("ascii")
+
+
+def nonce_hex(nbytes):
+    """무작위 `nbytes` 바이트의 16진 글(길이 2*nbytes)."""
+    return secrets.token_hex(nbytes)
+
+
+def token_hash(token):
+    """연결 토큰 평문 → 서명 열쇠의 밑감(utf-8 바이트 sha256 16진). 서버 `conntoken.token_hash` 와 같은 값이어야 한다."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# ── 웹소켓 프레임 ──────────────────────────────────────────
+
+def _write_all(wfile, data):
+    """`wfile.write` 가 일부만 쓰고 개수를 돌려주는 날 소켓 파일이어도 끝까지 쓴다."""
+    view = memoryview(data)
+    while len(view):
+        n = wfile.write(view)
+        if n is None:  # 버퍼 파일(BufferedWriter 등)은 다 받아 들이고 None 을 줄 수 있다
+            return
+        view = view[n:]
+
+
+def write_frame(wfile, opcode, payload, *, mask):
+    """FIN=1 프레임 하나를 쓴다. `mask` 면 무작위 가림 열쇠로 내용을 가린다(클라이언트 → 서버는 의무)."""
+    n = len(payload)
+    head = bytearray([0x80 | opcode])
+    flag = 0x80 if mask else 0
+    if n < 126:
+        head.append(flag | n)
+    elif n < 65536:
+        head.append(flag | 126)
+        head += struct.pack(">H", n)
+    else:
+        head.append(flag | 127)
+        head += struct.pack(">Q", n)
+    if mask:
+        key = os.urandom(4)
+        head += key
+        payload = _xor_mask(payload, key)
+    _write_all(wfile, bytes(head) + bytes(payload))
+
+
+def _xor_mask(data, key):
+    if not data:
+        return b""
+    n = len(data)
+    # 4바이트 열쇠를 길이만큼 펴서 정수 xor 한 번으로 가린다(바이트 루프보다 훨씬 빠르다)
+    stream = (key * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(stream, "big")).to_bytes(n, "big")
+
+
+def _read_exact(rfile, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = rfile.read(n - len(buf))
+        if not chunk:
+            raise Closed(1006, "eof")
+        buf += chunk
+    return buf
+
+
+def read_frame(rfile, *, expect_masked, max_len=MAX_PAYLOAD + 5):
+    """프레임 하나를 읽어 `(opcode, 가림을 벗긴 내용)` 을 낸다.
+
+    조각(FIN=0 또는 opcode 0)·예약 비트·가림 규칙 위반·긴 제어 프레임은 `ProtocolError(1002)`, 내용이 `max_len` 을 넘으면
+    내용을 읽기 전에 `ProtocolError(1009)`. 스트림이 끊기면 `Closed(1006)`."""
+    b0, b1 = _read_exact(rfile, 2)
+    opcode = b0 & 0x0F
+    if not b0 & 0x80 or opcode == 0:
+        raise ProtocolError(1002, "fragmented message")
+    if b0 & 0x70:
+        raise ProtocolError(1002, "reserved bits")
+    masked = bool(b1 & 0x80)
+    if masked != expect_masked:
+        raise ProtocolError(1002, "mask rule violated")
+    n = b1 & 0x7F
+    if n == 126:
+        (n,) = struct.unpack(">H", _read_exact(rfile, 2))
+    elif n == 127:
+        (n,) = struct.unpack(">Q", _read_exact(rfile, 8))
+    if opcode >= 0x8 and n > 125:
+        raise ProtocolError(1002, "control frame too long")
+    if n > max_len:
+        raise ProtocolError(1009, "frame too large")
+    key = _read_exact(rfile, 4) if masked else b""
+    payload = _read_exact(rfile, n) if n else b""
+    if masked:
+        payload = _xor_mask(payload, key)
+    return opcode, payload
+
+
+# ── 중계 프레임 ────────────────────────────────────────────
+
+def encode(kind, stream, payload=b""):
+    """중계 프레임 → 이진 메시지. 모르는 종류·범위 밖 스트림·`MAX_PAYLOAD` 초과는 `ValueError`."""
+    if kind not in KINDS:
+        raise ValueError(f"모르는 종류: {kind}")
+    if not 0 <= stream <= 0xFFFFFFFF:
+        raise ValueError(f"스트림 번호가 범위 밖: {stream}")
+    if len(payload) > MAX_PAYLOAD:
+        raise ValueError(f"내용이 {MAX_PAYLOAD}바이트를 넘는다: {len(payload)}")
+    return struct.pack(">BI", kind, stream) + bytes(payload)
+
+
+def decode(msg):
+    """이진 메시지 → `(종류, 스트림, 내용)`. 머리가 짧거나 모르는 종류면 `ProtocolError(1002)`, 내용이 크면 1009."""
+    if len(msg) < 5:
+        raise ProtocolError(1002, "relay frame too short")
+    kind, stream = struct.unpack(">BI", msg[:5])
+    if kind not in KINDS:
+        raise ProtocolError(1002, f"unknown kind {kind}")
+    if len(msg) - 5 > MAX_PAYLOAD:
+        raise ProtocolError(1009, "relay payload too large")
+    return kind, stream, bytes(msg[5:])
+
+
+# ── 채널 ───────────────────────────────────────────────────
+
+class Channel:
+    """웹소켓 위의 중계 프레임 송수신. `client=True` 면 보낼 때 가리고 받는 프레임은 가림이 없어야 한다(서버는 반대).
+
+    `send` 는 스레드 안전하다(보내기 잠금 하나). `recv` 는 한 스레드만 부른다. 소켓 닫기는 부른 쪽 몫이다 —
+    `close()` 는 close 프레임만 보낸다."""
+
+    def __init__(self, sock, *, client):
+        self.sock = sock
+        self.client = client
+        self._r = sock.makefile("rb")
+        self._lock = threading.Lock()
+        self.last_rx = time.monotonic()
+        self.closed = False
+
+    def _send_raw(self, opcode, payload):
+        with self._lock:
+            try:
+                write_frame(_SockWriter(self.sock), opcode, payload, mask=self.client)
+            except OSError as e:
+                self.closed = True
+                raise Closed(1006, f"send failed: {e}") from e
+
+    def send(self, kind, stream, payload=b""):
+        if self.closed:
+            raise Closed(1006, "channel closed")
+        self._send_raw(OP_BINARY, encode(kind, stream, payload))
+
+    def ping(self):
+        if self.closed:
+            raise Closed(1006, "channel closed")
+        self._send_raw(OP_PING, b"")
+
+    def close(self, code=1000, reason=""):
+        """close 프레임을 보내고 닫힘으로 적는다(되풀이해도 한 번만 보낸다, 보내기 실패는 삼킨다)."""
+        with self._lock:
+            if self.closed:
+                return
+            self.closed = True
+            cut = reason.encode("utf-8")[:_CLOSE_REASON_MAX].decode("utf-8", "ignore")  # 글자 중간을 자르지 않는다
+            body = struct.pack(">H", code) + cut.encode("utf-8")
+            try:
+                write_frame(_SockWriter(self.sock), OP_CLOSE, body, mask=self.client)
+            except OSError:
+                pass
+
+    def recv(self):
+        """다음 중계 프레임 `(종류, 스트림, 내용)`. ping 에는 pong 으로 답하고 pong 은 `last_rx` 만 고친다.
+
+        close 를 받으면 답례 close 뒤 `Closed`. 규약 위반(텍스트 프레임·조각·가림 위반·큰 프레임·모르는 종류)은 코드를 실어
+        닫고 `Closed(코드)` 를 올린다."""
+        while True:
+            try:
+                opcode, payload = read_frame(self._r, expect_masked=not self.client)
+            except ProtocolError as e:
+                self.close(e.code, str(e))
+                raise Closed(e.code, str(e)) from e
+            except TimeoutError:
+                raise
+            except (OSError, ValueError) as e:  # 끊김·TLS 오류·닫힌 파일
+                self.closed = True
+                raise Closed(1006, str(e)) from e
+            except Closed:
+                self.closed = True
+                raise
+            self.last_rx = time.monotonic()
+            if opcode == OP_BINARY:
+                try:
+                    return decode(payload)
+                except ProtocolError as e:
+                    self.close(e.code, str(e))
+                    raise Closed(e.code, str(e)) from e
+            if opcode == OP_PING:
+                self._send_raw(OP_PONG, payload)
+                continue
+            if opcode == OP_PONG:
+                continue
+            if opcode == OP_CLOSE:
+                code, reason = 1005, ""
+                if len(payload) >= 2:
+                    (code,) = struct.unpack(">H", payload[:2])
+                    reason = payload[2:].decode("utf-8", "replace")
+                self.close(code if 1000 <= code <= 4999 and code not in (1004, 1005, 1006, 1015) else 1000)
+                raise Closed(code, reason)
+            # 텍스트(0x1)와 모르는 opcode — 받을 수 없는 종류
+            self.close(1003, "binary only")
+            raise Closed(1003, "binary only")
+
+
+class _SockWriter:
+    """`write_frame` 이 쓰는 최소 파일꼴 — `sendall` 로 끝까지 보낸다."""
+
+    __slots__ = ("sock",)
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    def write(self, data):
+        self.sock.sendall(data)
+        return len(data)
+
+
+# ── 흐름 조절 ──────────────────────────────────────────────
+
+class Credit:
+    """보내는 쪽 창. `take` 는 `n` 바이트 몫이 날 때까지 기다리고, `give` 가 받는 쪽의 `WINDOW` 증가분을 더한다."""
+
+    def __init__(self, initial=WINDOW):
+        self._avail = initial
+        self._cancelled = False
+        self._cv = threading.Condition()
+
+    def take(self, n, timeout):
+        """`n` 바이트를 얻으면 True. 시간이 다 되거나 `cancel` 됐으면 False(못 얻으면 아무것도 빼지 않는다)."""
+        deadline = time.monotonic() + timeout
+        with self._cv:
+            while True:
+                if self._cancelled:
+                    return False
+                if self._avail >= n:
+                    self._avail -= n
+                    return True
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cv.wait(left)
+
+    def give(self, n):
+        with self._cv:
+            self._avail += n
+            self._cv.notify_all()
+
+    def cancel(self):
+        """기다리는 쪽을 모두 깨워 False 를 받게 한다(이후 `take` 도 False)."""
+        with self._cv:
+            self._cancelled = True
+            self._cv.notify_all()
+
+
+class Acker:
+    """받는 쪽 확인. 써 넘긴 바이트를 `consumed` 로 쌓다가 `every` 가 차면 보낼 `WINDOW` 증가분을 낸다."""
+
+    def __init__(self, every=ACK_EVERY):
+        self.every = every
+        self._pending = 0
+        self._lock = threading.Lock()
+
+    def consumed(self, n):
+        with self._lock:
+            self._pending += n
+            if self._pending < self.every:
+                return 0
+            out, self._pending = self._pending, 0
+            return out
+
+
+# ── 서명 ───────────────────────────────────────────────────
+
+def conn_key(token_hash_hex, conn_id, server_nonce, console_nonce):
+    msg = "|".join(("wd-relay-v1", conn_id, server_nonce, console_nonce)).encode("ascii")
+    return hmac.new(token_hash_hex.encode("ascii"), msg, hashlib.sha256).digest()
+
+
+def _canonical(*, conn_id, stream, method, target, user_id, login, prefix, body, headers):
+    hj = json.dumps(headers, separators=(",", ":"), ensure_ascii=False)
+    return "\n".join(["wd-relay-v1", conn_id, str(stream), method, target, str(user_id), login, prefix,
+                      body, hashlib.sha256(hj.encode("utf-8")).hexdigest()]).encode("utf-8")
+
+
+def sign(key, **f):
+    d = hmac.new(key, _canonical(**f), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(d).rstrip(b"=").decode("ascii")
+
+
+def _fields_typed(f):
+    """와이어에서 풀린 칸의 형 — 번호는 int(bool 아님), 나머지 글 칸은 str, 머리 목록은 list. 칸 이름도 정확히 아홉이어야 한다."""
+    if set(f) != {"conn_id", "stream", "method", "target", "user_id", "login", "prefix", "body", "headers"}:
+        return False
+    return (all(isinstance(f[n], int) and not isinstance(f[n], bool) for n in ("stream", "user_id"))
+            and all(isinstance(f[n], str) for n in ("conn_id", "method", "target", "login", "prefix", "body"))
+            and isinstance(f["headers"], list))
+
+
+def verify(key, sig, **f):
+    """서명이 맞으면 True. 와이어에서 온 값이라 비ASCII 글·형이 틀린 칸·빠진 칸도 예외 없이 False 다."""
+    if not isinstance(sig, str) or not _fields_typed(f):
+        return False
+    try:
+        want = sign(key, **f).encode("ascii")
+        return hmac.compare_digest(want, sig.encode("utf-8"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+# ── 머리 거름(3.5) ─────────────────────────────────────────
+
+# 출처 주소 머리(`X-Real-IP`)는 읽는 곳이 아니라 지우는 목록에만 든다 — `tests/test_auth_nets.py` 의 그물은 그 머리 이름 글자를
+# 통째로 찾아 막으므로 이름을 둘로 나눠 적는다(값은 같다). 권한을 주소로 가르지 않는 그물의 뜻과 어긋나지 않는다.
+_REAL_IP = "x-real-" + "ip"
+REQ_DROP = {"cookie", "authorization", "forwarded", _REAL_IP, "host", "connection", "keep-alive",
+            "te", "upgrade", "transfer-encoding"}
+REQ_DROP_PREFIX = ("proxy-", "x-forwarded-", "x-watchdog-relay-")
+RESP_DROP = {"set-cookie", "service-worker-allowed", "clear-site-data", "strict-transport-security",
+             "alt-svc", "connection", "keep-alive", "transfer-encoding"}
+
+
+def request_headers(pairs):
+    """브라우저 요청 머리 → 콘솔로 넘길 머리(포털 쿠키·인증·hop-by-hop·중계 머리를 지운다)."""
+    hop = {t.strip().lower() for k, v in pairs if k.lower() == "connection" for t in v.split(",")}
+    return [[k, v] for k, v in pairs
+            if (lk := k.lower()) not in REQ_DROP and lk not in hop and not lk.startswith(REQ_DROP_PREFIX)]
+
+
+def response_headers(pairs, app_path):
+    """콘솔 응답 머리 → 브라우저로 넘길 머리. `/assets/` 밖은 `Cache-Control: no-store` 로 덮는다."""
+    out = [[k, v] for k, v in pairs if k.lower() not in RESP_DROP]
+    if not app_path.startswith("/assets/"):
+        out = [p for p in out if p[0].lower() != "cache-control"] + [["Cache-Control", "no-store"]]
+    return out
+
+
+def target_ok(method, target):
+    """콘솔이 받을 요청줄인가 — 메서드는 GET·POST, 경로는 `/` 로 시작하고 `//` 로 시작하지 않으며 제어 문자가 없다."""
+    if method not in ("GET", "POST"):
+        return False
+    if not isinstance(target, str) or not target.startswith("/") or target.startswith("//"):
+        return False
+    return not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in target)

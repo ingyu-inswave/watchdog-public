@@ -175,10 +175,10 @@ def test_closed_row_without_a_live_session_is_marked_done_and_grey():
                        "done_at": "2026-10-16T10:00:00"}], [], [], {}, today="2026-10-16", now=NOW)
     (row,) = rows
     assert row["bucket"] == "done"
-    assert '<div class="wf-row done"' in fv.row_html(row, token="T")
+    assert '<div class="wf-row done d"' in fv.row_html(row, token="T")
     # 산 세션이 붙은 끝남 행은 아직 움직일 수 있다 — 회색으로 안 내린다
     live = dict(row, session={"live": True})
-    assert '<div class="wf-row"' in fv.row_html(live, token="T")
+    assert '<div class="wf-row d"' in fv.row_html(live, token="T")      # `d` 는 최근 끝남 판정 행 표식(이슈 #2417)
     # 다른 구획은 손대지 않는다
     assert '<div class="wf-row"' in fv.row_html(dict(row, bucket="run"), token="T")
     css = open(CSS, encoding="utf-8").read()

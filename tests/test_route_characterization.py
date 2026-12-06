@@ -130,9 +130,9 @@ ALLOW.update({
 })
 
 # ── 이슈 #1024: 세션 목록 `/sessions` 되살림 — 302 대신 화면 ──
-# 이슈 #2348 — 맨 `/sessions` 는 「대화」 보기라 제목이 「대화」다(`?view=rounds`·옛 주소는 「세션」 그대로).
-ALLOW["GET /sessions [anon]"] = ("#1024 — /sessions 되살림 · #2348 — 개인 모드 기본 보기는 대화",
-                                 {"status": 200, "ctype": "text/html", "marker": "관제소 · 대화"})
+# 이슈 #2417 — 「대화」 보기를 걷어 맨 `/sessions` 는 세션별이고 제목이 「세션」이다(옛 대화 주소는 `/issues` 로 302).
+ALLOW["GET /sessions [anon]"] = ("#1024 — /sessions 되살림 · #2417 — 맨 /sessions 는 세션별",
+                                 {"status": 200, "ctype": "text/html", "marker": "관제소 · 세션"})
 # 이슈 #2348 — 대화 목록 조각 신설: 들이기 전엔 404 였다. 조각은 `<title>` 이 없어 표식을 안 잰다.
 ALLOW["GET /sessions/talk [anon]"] = ("#2348 — 대화 목록 조각", {"status": 200, "ctype": "text/html"})
 

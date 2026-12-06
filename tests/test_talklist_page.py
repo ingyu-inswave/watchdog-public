@@ -1,6 +1,6 @@
-"""`/sessions` 의 「대화」 보기와 목록 조각(`/sessions/talk`) — 이슈 #2348 판 1.
+"""대화 목록 조각(`/sessions/talk`)과 옛 대화 보기 주소 — 이슈 #2348 판 1, #2417 판단 4·5.
 
-자료 층(`rows`·`gone` …)은 `test_talklist.py` 가 잰다. 여기서는 어느 보기로 서는지, 행·묶음·쪽·빈 상태·끝 줄의 글과 주소,
+자료 층(`rows`·`gone` …)은 `test_talklist.py` 가 잰다. 여기서는 옛 대화 주소가 어디로 302 하는지, 행·묶음·쪽·빈 상태·끝 줄의 글과 주소,
 세션 목록 캐시가 아직 없을 때, 콘솔 라우트를 잰다. 세션 목록(판정)은 `sessionlist._assembled` 를 대역으로 갈아 끼운다.
 """
 import re
@@ -71,17 +71,17 @@ def _text(html):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
 
 
-# ── 어느 보기로 서나 ──
+# ── 옛 대화 보기 주소(이슈 #2417 판단 4) ──
 
-def test_bare_sessions_is_talk():
-    assert talklist.view_of({}) == "talk"
-
-
-def test_old_query_goes_rounds():                   # 결정 답 뒤 돌아오는 길(`decisions.py`·`sessionlist.handle_launch`)
-    for q in ({"s": ["abcd1234"]}, {"more": ["1"]}, {"view": ["rounds"]}, {"step": ["0"]}):
-        assert talklist.view_of(q) == "rounds"
-    assert talklist.view_of({"view": ["talk"]}) == "talk"
-    assert talklist.view_of({"more": [""]}) == "talk"
+@pytest.mark.parametrize("q,loc", [
+    ({"view": ["talk"]}, "/issues"),
+    ({"view": ["talk"], "q": ["2348"], "p": ["2"]}, "/issues?q=2348"),
+    ({"q": ["머지 큐"]}, "/issues?q=%EB%A8%B8%EC%A7%80%20%ED%81%90"),
+    ({}, None), ({"view": ["rounds"]}, None), ({"s": ["abcd1234"]}, None),
+    ({"more": ["1"]}, None), ({"step": ["x"]}, None), ({"view": ["rounds"], "q": ["x"]}, None),
+])
+def test_legacy_talk_addresses_redirect_to_issues(q, loc):
+    assert talklist.legacy_redirect(q) == loc
 
 
 # ── 행·묶음 ──
@@ -142,6 +142,7 @@ def test_filter_narrows(fake_rows):
 def test_empty_filter_echoes_value(fake_rows):      # 판단 77
     html = talklist.render_list({"q": ["9999"]}, now=NOW)
     assert "「9999」에 맞는 대화가 없다" in _text(html) and "거르기 지우기" in html and "data-tl-clear" in html
+    assert "view=talk" not in html and 'href="/issues" data-tl-clear' in html          # 옛 대화 보기 주소를 걷었다(#2417)
     assert "<script" not in talklist.render_list({"q": ["<script>x"]}, now=NOW)         # 되울림은 이스케이프
 
 
@@ -175,29 +176,86 @@ def test_no_orphan_line_without_orphans(conn, monkeypatch):
     assert "이슈 없는 세션" not in talklist.render_list({}, now=NOW)
 
 
-# ── 메뉴 시트 꼴 ──
+# ── 메뉴 시트 꼴(이슈 #2417 판단 6·26 — 이슈 목록 행의 내 차례 → 진행 중) ──
 
-def test_top3_sheet_fragment(conn, fake_rows, monkeypatch):
-    for iid in (111, 112):
-        _add(conn, iid, f"더 도는 일 {iid}")
-    conn.commit()
-    sl_rows = [{"iid": 101, "group": "wait"}, {"iid": 102, "group": "work"}, {"iid": 103, "group": "work"},
-               {"iid": 111, "group": "work"}, {"iid": 112, "group": "work"}, {"iid": 201, "group": "ended"}]
-    _fake(monkeypatch, sl_rows, {_sid(i) for i in (101, 102, 103, 111, 112, 201)})
+def _cell(name):
+    return {"name": name, "state": "idle", "word": "없음"}
+
+
+def _frow(iid, bucket, title="일", status="구현 · 답 기다림 3분"):
+    return {"iid": iid, "title": title, "bucket": bucket, "status": status, "free": iid is None,
+            "slices": [_cell(n) for n in ("계획", "구현", "검증", "리포트", "닫기")], "arcs": None,
+            "arcs_none": "머지 축 없음", "center": "w" if bucket == "me" else "",
+            # 진짜 `flow.collect(done_facts=False)` 행처럼 회차 자리 없는 대화 주소를 단다(리뷰 지적 — 이 키가 없으면
+            # 「사실의 sid8 이 먼저」를 못 잰다)
+            "talk_href": f"/issues/{iid}/talk" if iid else ""}
+
+
+def _fake_flow(monkeypatch, out, seen=None):
+    import flow
+
+    def collect(conn, **kw):
+        if seen is not None:
+            seen.update(kw)
+        return {"issues": [], "notes": [], "stale": ""}
+
+    def rows(**got):
+        assert "notes" not in got and "stale" not in got           # 알림 둘은 `rows` 재료가 아니다
+        return out
+    monkeypatch.setattr(flow, "collect", collect)
+    monkeypatch.setattr(flow, "rows", rows)
+
+
+def test_menu_top_rows_come_from_flow_rows_me_then_run(monkeypatch):
+    seen = {}
+    _fake_flow(monkeypatch, [_frow(1745, "me"), _frow(2294, "me"), _frow(20002, "run", status="구현 · 도는 중"),
+                             _frow(2417, "run"), _frow(2400, "done"), _frow(2401, "wait")], seen)
     html = talklist.render_list({"top": ["3"]}, now=NOW)
-    assert len(_rows(html)) == 3 and "sl-sec" not in html and "나를 기다림 1" not in _text(html)
-    assert 'data-iid="101"' in html and 'data-iid="201"' not in html     # 나를 기다림이 먼저, 끝난 것은 안 선다
-    assert 'href="/sessions"' in html and "대화 모두 보기" in _text(html)
+    assert re.findall(r'data-iid="(\d+)"', html) == ["1745", "2294", "20002"]
+    assert html.count('nw-k st-warn">내 차례<') == 2 and html.count('nw-k st-acc">진행 중<') == 1
+    assert "tl-g-me" in html and "tl-g-run" in html and "wf-ring" in html
+    assert "도는 중" in _text(html) and "구현 · 도는 중" not in _text(html)     # 둘째 줄은 단계 뒤 글
+    assert "나를 기다림" not in html and "일하는 중" not in html and "sl-sec" not in html
+    assert 'href="/issues"' in html and "이슈에서 모두 보기" in _text(html)        # 끝 줄은 이슈 목록으로(판단 26)
+    assert seen.get("branches") is False and not seen.get("done_facts")        # 브랜치 조회·끝난 행 재료는 안 모은다
     assert len(_rows(talklist.render_list({"top": ["1"]}, now=NOW))) == 1
-    assert len(_rows(talklist.render_list({"top": ["9"]}, now=NOW))) > 3        # 범위 밖은 보통 조각
 
 
-def test_top_without_busy_rows_keeps_all_link(conn, monkeypatch):
-    _add(conn, 201, "끝난 일")
+def test_menu_top_skips_issueless_rows_and_carries_talk_href_and_mine(conn, monkeypatch):
+    _add(conn, 301, "답 기다리는 일")
+    _add(conn, 302, "도는 일", sid="")
+    conn.execute("INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,created,updated)"
+                 " VALUES (301,?,?,?,?,?,?)", (_sid(301), "m1", "say", "<b>됐나?</b>", "2026-12-02T10:00:00",
+                                              "2026-12-02T10:00:00"))
     conn.commit()
-    _fake(monkeypatch, [], {_sid(201)})
+    _fake_flow(monkeypatch, [_frow(None, "me", title="이슈 없는 세션"), _frow(301, "me", title="<i>답</i>"),
+                             _frow(302, "run")])
     html = talklist.render_list({"top": ["3"]}, now=NOW)
-    assert _rows(html) == [] and "대화 모두 보기" in html
+    assert re.findall(r'data-iid="(\d+)"', html) == ["301", "302"] and "이슈 없는 세션" not in html
+    assert f'href="/issues/301/talk#s-{_sid(301)[:8]}"' in html and 'href="/issues/302/talk"' in html
+    assert 'data-tl-info="/issues/301"' in html
+    assert "나: &lt;b&gt;됐나?&lt;/b&gt;" in html and "<b>됐나" not in html
+    assert "&lt;i&gt;답&lt;/i&gt;" in html and html.count('class="tl-s"') == 1
+
+
+def test_menu_top_without_rows_keeps_all_link(monkeypatch):
+    _fake_flow(monkeypatch, [_frow(2400, "done")])
+    html = talklist.render_list({"top": ["3"]}, now=NOW)
+    assert _rows(html) == [] and "이슈에서 모두 보기" in html
+
+
+def test_menu_top_says_failure_as_a_fragment_alert(monkeypatch):
+    import flow
+
+    def boom(conn, **kw):
+        raise RuntimeError("db 잠김")
+    monkeypatch.setattr(flow, "collect", boom)
+    html = talklist.render_list({"top": ["3"]}, now=NOW)
+    assert "대화 목록을 만들 수 없다" in html and "db 잠김" in html and "<html" not in html
+
+
+def test_top_out_of_range_is_the_plain_fragment(fake_rows):
+    assert len(_rows(talklist.render_list({"top": ["9"]}, now=NOW))) > 3        # 범위 밖은 보통 조각
 
 
 # ── 세션 목록 캐시가 아직 없을 때(첫 기동) ──
@@ -211,32 +269,22 @@ def test_talk_view_pending_cache(conn, monkeypatch):
     assert len(_rows(html)) == 1 and "tl-g-ended" in html          # 판정이 없으면 기록 남은 이슈는 끝남으로 선다
 
 
-# ── 보기 나눔·화면 ──
+# ── 펼침 판 부품(대화 면 머리가 쓴다) ──
 
-def test_seg_marks_current():
-    t = talklist.seg("talk")
-    assert t.count('aria-current="page"') == 1 and 'href="/sessions?view=talk" aria-current="page"' in t
-    assert 'href="/sessions?view=rounds"' in t and "대화" in t and "세션별" in t
-    r = talklist.seg("rounds")
-    assert 'href="/sessions?view=rounds" aria-current="page"' in r and 'view=talk" aria-current' not in r
+def test_view_parts_are_gone():                     # 「대화 · 세션별」 보기 나눔과 대화 보기 화면은 걷었다(#2417 판단 4·5)
+    for name in ("view_of", "seg", "VIEWS", "render_view", "TITLE"):
+        assert not hasattr(talklist, name), name
+    assert (talklist.ALL_LABEL, talklist.ALL_HREF) == ("이슈에서 모두 보기", "/issues")
 
 
-def test_rounds_page_carries_seg(monkeypatch):
-    monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, *, wait=True: (([], [], 0), ""))
-    html = sessionlist.render_page("tok", {})
-    assert 'class="chips tl-seg"' in html and 'view=rounds" aria-current="page"' in html and 'id="sl"' in html
+def test_panel_parts(fake_rows):
+    html = talklist.panel("도는", talklist.render_list({"q": ["도는"]}, now=NOW))
+    assert 'id="tl"' in html and 'data-src="/sessions/talk"' in html
+    assert "data-tl-q" in html and 'value="도는"' in html and "data-tl-list" in html and len(_rows(html)) == 2
 
 
-def test_render_view_page(fake_rows):
-    html = talklist.render_view("tok", {"q": ["도는"]}, now=NOW)
-    assert "<title>관제소 · 대화</title>" in html and 'id="tl"' in html and 'data-src="/sessions/talk"' in html
-    assert "data-tl-q" in html and 'value="도는"' in html and "data-tl-list" in html
-    assert ui.TALKLIST_JS in html and len(_rows(html)) == 2
-    assert 'view=talk" aria-current="page"' in html
-
-
-def test_filter_input_is_escaped(fake_rows):
-    html = talklist.render_view("tok", {"q": ['"><b>']}, now=NOW)
+def test_filter_input_is_escaped():
+    html = talklist.panel('"><b>', "")
     assert 'value="&quot;&gt;&lt;b&gt;"' in html
 
 
@@ -254,15 +302,20 @@ def test_console_routes(monkeypatch):
     _fake(monkeypatch, [], set())               # 세션별 보기는 완전한 행을 그리므로 판정은 비워 둔다 — 보기 가름만 잰다
     with LiveConsole() as lc:
         code, body = lc.get("/sessions")
-        assert code == 200 and 'id="tl"' in body and 'id="sl"' not in body
+        assert code == 200 and 'id="sl"' in body and 'id="tl"' not in body      # 맨 /sessions 는 세션별(#2417 판단 5)
+        assert "tl-seg" not in body and "view=talk" not in body
         code, body = lc.get("/sessions?view=rounds")
-        assert code == 200 and 'id="sl"' in body and 'class="chips tl-seg"' in body
+        assert code == 200 and 'id="sl"' in body and "tl-seg" not in body
+        code, loc, _b = lc.get_raw("/sessions?view=talk&q=2348&p=2")
+        assert (code, loc) == (302, "/issues?q=2348")                          # 옛 대화 보기 주소(판단 4)
+        code, loc, _b = lc.get_raw("/sessions?q=x")
+        assert (code, loc) == (302, "/issues?q=x")
         code, body = lc.get("/sessions?s=abcd1234")
         assert code == 200 and 'id="sl"' in body                  # 옛 주소는 개인 모드에서도 세션별
         code, body = lc.get("/sessions?more=1")
         assert code == 200 and 'id="sl"' in body
         code, body = lc.get("/sessions/talk?top=3")
-        assert code == 200 and "<html" not in body and "대화 모두 보기" in body
+        assert code == 200 and "<html" not in body and "이슈에서 모두 보기" in body
 
 
 # ── 스크립트 계약(동작은 눈 게이트가 잰다) ──

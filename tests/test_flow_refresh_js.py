@@ -28,8 +28,22 @@ function boot(o){
     },
     getElementById: function(id){ return pane.radios.filter(function(r){ return r.id === id; })[0] || null; },
     createElement: function(t){
+      if (t !== 'template') return El(t);              /* 경고 상자 같은 보통 요소 */
       return {set innerHTML(h){ this.content = {firstElementChild: makeList(h)}; }};
     }};
+  /* 보통 요소 — 자식·속성·글·눌림 처리기만 든다(목록 받기 실패 경고가 쓴다) */
+  function El(t){
+    var e = {tagName: t.toUpperCase(), children: [], attrs: {}, className: '', textContent: '', on: {}, removed: false,
+      appendChild: function(c){ e.children.push(c); return c; },
+      setAttribute: function(a, v){ e.attrs[a] = String(v); },
+      getAttribute: function(a){ return a in e.attrs ? e.attrs[a] : null; },
+      addEventListener: function(k, f){ e.on[k] = f; },
+      remove: function(){ e.removed = true; }};
+    return e;
+  }
+  /* 목록 뿌리의 부모의 부모 — 실패 경고는 목록 칸 앞에 선다(목록 뿌리는 갱신마다 갈리니 그 밖에) */
+  W.inserted = [];
+  var cols = {parentElement: {insertBefore: function(n){ W.inserted.push(n); }}};
   doc.body = {closest: function(){ return null; }};
   doc.activeElement = doc.body;
   function row(key){
@@ -42,6 +56,8 @@ function boot(o){
     return r;
   }
   function makeList(h){
+    /* 목록 뿌리가 아닌 조각(서버의 경고 상자 — 200 으로 온다) */
+    if (/^<div class="alert"/.test(h)) return {matches: function(){ return false; }, textContent: h.replace(/<[^>]+>/g, '')};
     var keys = h.replace(/^LIST:/, '').split(',').filter(Boolean), rows = keys.map(row), l;
     l = {rows: rows,
       querySelector: function(s){
@@ -56,7 +72,7 @@ function boot(o){
       },
       contains: function(r){ return rows.indexOf(r) >= 0; },
       matches: function(s){ return s === '[data-pane=list]'; },
-      getAttribute: function(){ return null; },
+      getAttribute: function(){ return null; }, parentElement: cols,
       replaceWith: function(n){ W.list = n; }};
     return l;
   }
@@ -196,7 +212,7 @@ def test_panel_dirty_check_has_no_session_chat_branch():
     """흐름 패널에는 세션 대화가 없다(이슈 #2245 — 대화 면이 맡는다) — 30초 갱신의 「손댄 것」 검사에 `#sessionchat` 갈래가
     없다(위로 올린 스크롤·확인 칸·고른 보기 표지는 대화 면 몫이다). 안 낸 글·`data-unsent` 검사는 위 시험이 잰다."""
     js = ui.FLOW_JS
-    dirty = js[js.index("function dirty(except){"):js.index("var stale")]
+    dirty = js[js.index("function dirty(except){"):js.index("function setStale(")]
     assert "#sessionchat" not in dirty and "data-scrolled" not in dirty and ".confirm" not in dirty
     assert "data-unsent" in dirty
 
@@ -479,3 +495,52 @@ def test_answered_board_keeps_unsent_compose_text_and_only_locks_the_board():
     assert got["text"] == {"panels": 1, "swapped": 0, "text": "쓰던 글", "lines": 1, "locked": True}
     assert got["focus"] == {"panels": 1, "swapped": 0, "text": "", "lines": 1, "locked": True}
     assert got["clean"]["panels"] == 1 and got["clean"]["swapped"] == 1
+
+
+def test_failed_refresh_keeps_the_list_and_shows_time_retry_and_reason():
+    """판단 31 — 목록 받기가 끊기거나(연결·5xx) 목록이 아닌 조각(경고 상자)이 오면 목록은 그대로 두고, 목록 칸 앞에 경고 한 장:
+    「새 목록을 받지 못했다 — 아래는 HH:MM 에 받은 목록이다」(마지막으로 받은 시각 — 쪽 첫 그림도 한 번) + 「다시 받기」 + 「까닭」
+    접이(원문). 다시 실패하면 같은 장을 고치고(겹쳐 쌓지 않는다), 받으면 걷는다."""
+    got = _run(r"""
+      var RD = Date, T = [8, 11];
+      Date = function(){ return new RD(2026, 11, 6, T[0], T[1], 0); };
+      function txt(e){ return (e.textContent || '') + e.children.map(txt).join(''); }
+      function find(e, tag){ if (e.tagName === tag) return e;
+        for (var i = 0; i < e.children.length; i++) { var f = find(e.children[i], tag); if (f) return f; } return null; }
+      function card(w){ var e = w.inserted[w.inserted.length - 1];
+        return {n: w.inserted.length, removed: e.removed, role: e.getAttribute('role'), text: txt(e),
+                head: txt(e.children[0]), why: txt(find(e, 'DETAILS')), btn: find(e, 'BUTTON').textContent,
+                icon: txt(find(e, 'SPAN'))}; }
+      var w = boot(), r = {};
+      w.runTimers(); await flush();
+      w.reply(w.last(/\/panel$/), 'PANEL:7:send,log'); await flush();
+      var first = w.list;
+      w.intervals[0](); await flush();
+      w.fail(w.last(/\/issues\/flow$/)); await flush();
+      r.net = card(w); r.kept = w.list === first;
+      T = [8, 20];
+      w.intervals[0](); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7'); await flush();
+      r.okRemoved = w.inserted[0].removed;
+      w.intervals[0](); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'oops', 500); await flush();
+      r.e500 = card(w);
+      var calls = w.calls.length;
+      find(w.inserted[1], 'BUTTON').on.click(); await flush();
+      r.retried = w.calls.length > calls && /\/issues\/flow$/.test(w.calls[w.calls.length - 1].url);
+      w.reply(w.last(/\/issues\/flow$/), '<div class="alert"><b>차례별 보기를 새로 받지 못했다</b>db 잠김</div>'); await flush();
+      r.alert = card(w);
+      w.intervals[0](); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7'); await flush();
+      r.last = card(w);
+      return r;
+    """)
+    head = "새 목록을 받지 못했다 — 아래는 {} 에 받은 목록이다다시 받기"
+    assert got["net"]["head"] == "report_problem" + head.format("08:11") and got["net"]["role"] == "alert"
+    assert got["net"]["why"] == "까닭연결 실패 (net)" and got["net"]["btn"] == "다시 받기" and got["kept"] is True
+    assert got["okRemoved"] is True
+    assert got["e500"]["n"] == 2 and got["e500"]["head"].endswith(head.format("08:20"))     # 마지막 받은 시각
+    assert got["e500"]["why"] == "까닭응답 500" and got["e500"]["removed"] is False
+    assert got["retried"] is True
+    assert got["alert"]["n"] == 2 and got["alert"]["why"] == "까닭차례별 보기를 새로 받지 못했다db 잠김"   # 같은 장을 고친다
+    assert got["last"]["removed"] is True and "30초 뒤" not in json.dumps(got, ensure_ascii=False)

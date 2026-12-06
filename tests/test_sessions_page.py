@@ -195,6 +195,7 @@ def test_page_renders_groups_and_does_not_call_agents(conn, monkeypatch):
     html = sl.render_page("tok", {}, now=NOW)
     assert "나를 기다림 <b>1</b>" in html and 'data-key="aaaaaaaa"' in html and "sl-row" in html
     assert "<title>관제소 · 세션</title>" in html
+    assert "tl-seg" not in html and "view=talk" not in html          # 「대화 · 세션별」 보기 칩을 걷었다(#2417 판단 5)
 
 
 def test_page_empty_and_more_link(conn):
@@ -224,9 +225,11 @@ def test_db_failure_is_one_alert(monkeypatch):
 
 
 def test_menu_and_hotkey():
-    # 개인 모드에서는 서브탭 이슈 바로 뒤 둘째 칸 「대화」다(이슈 #2348) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
-    assert [(p, l, i) for p, l, i in ui.SUBNAV["/issues"]][1] == ("/sessions", "대화", "forum")
-    assert ("/sessions", "대화", "forum") in ui.drawer_items("/issues", "작업")
+    # 서브탭 칸이 없고 「도구 모두」에 「세션」으로만 선다(이슈 #2417 판단 3·28) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
+    assert "/sessions" not in [p for p, *_ in ui.SUBNAV["/issues"]]
+    assert ui.DRAWER_EXTRA["/issues"] == (("/sessions", "세션", "hourglass_top"),)
+    assert ("/sessions", "세션", "hourglass_top") in ui.drawer_items("/issues", "작업")
+    assert "/sessions" in ui.NO_FIRST_TIER
     assert ui.GROUP["/sessions"] == "/issues"
     assert hotkeys.factory()["/sessions"] == "."
     assert "/sessions" not in console.ABSORBED

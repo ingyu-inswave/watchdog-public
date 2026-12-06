@@ -107,6 +107,8 @@ import mymenu  # noqa: E402
 import mymenu_page  # noqa: E402 — 내 메뉴 고치기 화면·저장·셈 JSON(이슈 #1647)
 import keys_page  # noqa: E402
 import keyuse  # noqa: E402 — 키 사용 날 기록(이슈 #2346)
+import relay_client  # noqa: E402 — 사외 길 나가는 연결 스레드(이슈 #2294 판 F 작업 7)
+import teamapi  # noqa: E402 — 사외 길을 켤 때 서버가 아는 내 아이디(`GET /me`, 이슈 #2294 판 F 작업 8)
 import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
 import tracker  # noqa: E402
@@ -222,6 +224,8 @@ def _log(method, path, tok_hdr, code):
     만 붙인다. 줄 머리 모양은 그대로다 — 열람률 측정 스크립트(views.py·
     follow.py)가 머리부터 re.match 한다."""
     suffix = " ua=headless" if "HeadlessChrome" in getattr(_REQ, "ua", "") else ""
+    if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
+        suffix = " via=relay" + suffix
     path = permask.redact(path)            # 권한 창 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     try:
         with open(OPS_LOG, "a") as f:
@@ -262,9 +266,9 @@ def _not_found(path):
 
 
 def _app_path(path):
-    """요청 경로에서 역프록시 접두(`config.BASE_PATH`)를 뗀 앱 경로. 지금 프록시는 접두를 떼고 넘기지만, 화면의
+    """요청 경로에서 역프록시 접두(`config.base_path()`)를 뗀 앱 경로. 지금 프록시는 접두를 떼고 넘기지만, 화면의
     지금 경로 표식은 접두가 붙어 와도 같은 경로로 재야 한다. 접두 뒤가 `/` 이거나 끝일 때만 뗀다."""
-    base = config.BASE_PATH
+    base = config.base_path()
     if base and (path == base or path.startswith(base + "/")):
         return path[len(base):] or "/"
     return path
@@ -317,6 +321,16 @@ def _local_queue():
 def _team_sync():
     """팀 사본 동기화 스레드 `team-sync`(이슈 #2294 판 C 3.7) — 합류하지 않았어도 띄운다(합류 뒤 재기동 없이 붙는다)."""
     return teamsync.start_thread()
+
+
+def _relay_client(srv):
+    """사외 길 나가는 연결 스레드 `relay-client`(이슈 #2294 판 F 작업 7) — 스위치가 꺼져 있으면 아무 데도 잇지 않는다.
+    못 띄워도 콘솔은 뜬다."""
+    try:
+        return relay_client.start(srv, log=lambda msg: _log("RELAY", msg, False, 0))
+    except Exception as e:  # noqa: BLE001
+        print(f"[relay] 중계 스레드를 못 띄웠다({e.__class__.__name__}): {e} — 사외 길 없이 계속한다", file=sys.stderr, flush=True)
+        return None
 
 
 def _known_issue_ids(ids):
@@ -2522,6 +2536,12 @@ POST_ROUTES = routes.Registry([
     # 「상태코드 + 본문 ok」 계약).
     routes.Route("POST", "exact", mymenu_page.SAVE_PATH, "_post_my_menu_save",
                  auth="field", body="form", resp="plain", name="/settings/menu/save"),
+    # 사외 길 켜기·끄기(이슈 #2294 판 F 작업 8). 켜기는 사내 화면에서만(중계로 온 요청은 핸들러가 403), 끄기는 폼 토큰이나 헤더 토큰
+    # (`bin/relay off`) 하나면 되고 중계로 온 요청도 받는다. 토큰은 핸들러가 잰다(필드 토큰도 헤더 토큰도 받으므로).
+    routes.Route("POST", "exact", "/relay/on", "_post_relay_on",
+                 auth="field", body="form", resp="html", max_bytes=16 * 1024, name="/relay/on"),
+    routes.Route("POST", "exact", "/relay/off", "_post_relay_off",
+                 auth="field", body="form", resp="plain", max_bytes=16 * 1024, name="/relay/off"),
     # 원격 보기 바꾸기·확인·취소·되살리기(이슈 #1374 — spec 5.2·5.10) — 성공은 303 으로 진행 화면 또는 그 줄의 곳.
     routes.Route("POST", "prefix", "/o/remote-view/", "_post_remote_view",
                  auth="field", body="form", resp="html", name="/o/remote-view/<key>/<action>"),
@@ -3100,12 +3120,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._route_fn(route)(u, length)
 
+    def _bind_relay_base(self):
+        """사외 길(중계)로 온 요청이면 그 요청의 접두(`<사이트 접두>/c/<아이디>`)를 이 스레드에 심는다 — 화면·`Location`·자산 주소가
+        `config.base_path()` 로 읽는다(판 F 3.8). 중계가 아닌 요청은 `None` 이라 사이트 접두 그대로다. 서버는 접두를 뗀 앱 경로를
+        넘기므로 라우트는 그대로다. 짝(지움)은 `do_GET`·`do_POST` 의 `finally` 가 맡는다."""
+        prefix = tlsserve.relay_prefix(self)
+        config.set_request_base(prefix)
+        _REQ.via = "relay" if prefix is not None else ""    # `_log` 의 ` via=relay` 꼬리 — 출처 주소가 아니라 이 판정 하나로
+
     def do_GET(self):
         """GET 라우트. 본체는 `_do_get` — 여기는 요청의 「누구」를 심고 지우는 짝만 맡는다(`do_POST` 와 같다)."""
         auth.bind_request(self.headers)
+        self._bind_relay_base()
         try:
             self._do_get()
         finally:
+            config.set_request_base(None)
+            _REQ.via = ""
             auth.clear()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
 
@@ -4138,12 +4169,13 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = 200, ui.page(team_page.TITLE, tbody, active="/issues")
             elif u.path == "/sessions":
                 # 세션 목록(이슈 #1024). agents(ssh)를 부르지 않는다 — 레지스트리·잡 폴더·대화 기록만.
-                # 이슈 #2348 — 기본 보기는 「대화」(이슈 하나가 한 줄), 옛 주소(`?s=`·`?more=1`)·
-                # `?view=rounds` 는 세션별(회차 하나가 한 행, 옛 목록 그대로)
-                if talklist.view_of(q) == "talk":
-                    code, body = 200, talklist.render_view(auth.page_token(), q)
-                else:
-                    code, body = 200, sessionlist.render_page(auth.page_token(), q)
+                # 이슈 #2417 판단 4·5 — 「대화」 보기는 걷었다. 옛 대화 주소(`?view=talk`·거르기 `q`)는 `/issues[?q=]` 로
+                # 302 하고, 그 밖(맨 주소·`?view=rounds`·`?s=`·`?more=1`)은 늘 세션별(회차 하나가 한 행)이다
+                loc = talklist.legacy_redirect(q)
+                if loc:
+                    self._redirect(loc)
+                    return
+                code, body = 200, sessionlist.render_page(auth.page_token(), q)
             elif u.path == "/sessions/talk":
                 # 대화 목록 조각(이슈 #2348) — 거르기 `q`·그 밖 묶음의 쪽 `p`·메뉴 시트 꼴 `top`. 실패는 조각 모양 alert.
                 code, body = 200, talklist.render_list(q)
@@ -4277,6 +4309,16 @@ class Handler(BaseHTTPRequestHandler):
                 code, text = issues.handle_session_issues_api(bg)
                 _log("GET", self.path, True, code)
                 self._send_json(code, text)
+                return
+            elif u.path == "/relay/status":
+                # 사외 길 상태(이슈 #2294 판 F 작업 8) — 헤더 토큰, JSON = `relay_client.CLIENT.status()` + 스위치·주인. `bin/relay status`.
+                if not auth.header_ok(self.headers):
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
+                    self._send_json(403, '{"error": "토큰 불일치"}')
+                    return
+                st, on, owner, _team = settings_page.relay_state()
+                self._send_json(200, json.dumps({**st, "enabled": on, "owner": owner}, ensure_ascii=False))
+                _log("GET", self.path, True, 200)
                 return
             elif u.path == "/settings":
                 # 흩어진 설정 모음(이슈 #189 3항) — 판정은 각 주인 화면,
@@ -5483,6 +5525,97 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(code, out)
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _relay_me_login(self):
+        """사외 길을 켤 때 서버가 아는 내 아이디 → `(아이디, 까닭)`. 못 얻으면 아이디는 빈 값이고 까닭이 화면에 나간다(켜지 않는다)."""
+        try:
+            code, body, _h = teamapi.call("GET", "/me", timeout=10)
+        except teamapi.NotConfigured:
+            return "", "팀 서버 주소가 없다 — 사이트 설정의 [team] url 을 적어야 한다"
+        if code == 0:
+            why = body.get("message", "") if isinstance(body, dict) else ""
+            return "", f"팀 서버에 닿지 못했다({why})"
+        login = body.get("login") if isinstance(body, dict) else None
+        if code != 200 or not isinstance(login, str):
+            return "", f"팀 서버가 {code} 로 답했다 — 연결 토큰을 확인하라"
+        login = login.strip()
+        if not relay_client._LOGIN_RE.fullmatch(login):
+            return "", "팀 서버가 준 아이디 꼴이 이상하다"
+        return login, ""
+
+    def _relay_set(self, enabled, owner=None):
+        """사외 길 스위치를 쓰고 중계 스레드를 깨운다(켜기·끄기 뒤 다음 주기를 기다리지 않게)."""
+        conn = tracker.connect()
+        try:
+            if owner is not None:
+                tracker.setting_set(conn, relay_client.K_OWNER, owner)
+            tracker.setting_set(conn, relay_client.K_ENABLED, "1" if enabled else "0")
+        finally:
+            conn.close()
+        cl = relay_client.CLIENT
+        if cl is not None:
+            cl.wake()
+
+    def _post_relay_on(self, u, length):
+        """POST /relay/on — 사외 길 켜기(이슈 #2294 판 F 작업 8). 중계로 온 요청은 403(켜기는 사내 화면에서만). 첫 POST 는 서버가 아는
+        내 아이디로 확인 화면을 내고(설정은 안 바뀐다), `confirm=1` 이면 **다시** `/me` 를 불러 받은 아이디가 폼의 `login` 과 같을 때만
+        `relay.enabled=1`·`relay.owner_login` 을 쓴다 — 폼의 `login` 만 믿으면 남의 아이디로 켤 수 있다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if tlsserve.relay_prefix(self) is not None:
+            code = 403
+            self._send_error(code, "사외 길 켜기는 사내 화면에서만 된다 — 사외 길로 온 요청으로는 켤 수 없다", "html")
+        elif not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send_error(code, "토큰 불일치", "html")
+        else:
+            login, why = self._relay_me_login()
+            outside = f"{teamapi.url()}/c/{login.lower()}/"
+            if not login:
+                code = 502
+                self._send(code, _page(f"사외 길을 켜지 않았다 — {why}", title="사외 길", active="/settings"))
+            elif (form.get("confirm") or [""])[0] != "1":
+                code = 200
+                self._send(code, ui.page("사외 길 켜기", (
+                    '<div class="card"><div class="card-head"><span class="card-title">사외 길 켜기</span></div>'
+                    f'<p class="meta">켜면 {ui.esc(login)} 가 사외에서 {ui.esc(outside)} 로 이 콘솔에 들어온다.</p>'
+                    f'<p class="meta">{ui.esc(settings_page.RELAY_RISK)}</p>'
+                    f'<form method="post" action="{ui.base()}/relay/on">{ui.hidden("token", auth.page_token())}'
+                    f'{ui.hidden("login", login)}{ui.hidden("confirm", "1")}'
+                    '<div class="btns end"><button type="submit" class="btn sm">켠다</button></div></form>'
+                    f'<p class="meta"><a href="{ui.base()}/settings">취소</a></p></div>'), active="/settings"))
+            elif (form.get("login") or [""])[0].strip().lower() != login.lower():
+                code = 409
+                self._send(code, _page("사외 길을 켜지 않았다 — 확인한 아이디와 팀 서버가 말하는 아이디가 다르다. 설정 화면에서 다시 시작하라",
+                                       title="사외 길", active="/settings"))
+            else:
+                self._relay_set(True, login)
+                code = 303
+                self.send_response(code)
+                self.send_header("Location", "/settings")        # 접두는 send_header 가 붙인다
+                self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_relay_off(self, u, length):
+        """POST /relay/off — 사외 길 끄기. 폼 토큰이나 헤더 토큰(`bin/relay off`) 하나면 되고 중계로 온 요청도 받는다(켜진 길을 닫는
+        일이라 어디서든 된다). 헤더 토큰이면 평문 `ok`, 폼이면 설정 화면으로 303."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        via_header = auth.header_ok(self.headers)
+        if not via_header and not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send_error(code, "토큰 불일치", "plain")
+        else:
+            self._relay_set(False)
+            if via_header:
+                code = 200
+                self._send_plain(code, "ok")
+            else:
+                code = 303
+                self.send_response(code)
+                self.send_header("Location", "/settings")        # 접두는 send_header 가 붙인다
+                self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_remote_view(self, u, length):
         """POST /o/remote-view/<키>/… — 원격 보기 진행 작업(이슈 #1374). 토큰은 본문 필드라 여기서 잰다."""
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
@@ -5592,10 +5725,13 @@ class Handler(BaseHTTPRequestHandler):
         덧쓰기만 하면 되고, 지우는 책임은 지지 않는다."""
         _REQ.ua = self.headers.get("User-Agent", "")
         auth.bind_request(self.headers)
+        self._bind_relay_base()
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         try:
             self._do_post()
         finally:
+            config.set_request_base(None)
+            _REQ.via = ""
             auth.clear()
             tracker.clear_src()
             ui.set_request_path(None)
@@ -6430,6 +6566,7 @@ def main():
     srv = tlsserve.Server((HOST, PORT), Handler, ssl_ctx=ctx,
                           log=lambda method, path, code: _log(method, path, False, code))
     print(f"console on {'https' if ctx is not None else 'http'}://{HOST}:{PORT}")
+    _relay_client(srv)
     srv.serve_forever()
 
 

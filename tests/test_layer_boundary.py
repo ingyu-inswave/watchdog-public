@@ -146,6 +146,7 @@ CORE_MODULES = frozenset({
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
+    "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
     "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)
     "newissue",                          # 이슈 화면 「새 이슈 판」 — 폼·한 번 길(#2344 판 3)
     "now_model", "now_view",             # 첫 화면 「지금」 행 모델과 그림(#1214)
@@ -179,6 +180,8 @@ CORE_MODULES = frozenset({
     "pubgate",                           # 발행 경계 상수 — 프로젝트 플러그인 목록(4단계 판 A·B)
     "fullslots",                         # 게이트 밖 전체 시험의 자리·nice·워커 상한(루트 conftest 훅, 2026-12-04)
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
+    "relayproto",                        # 사외 길 중계 규약 — 서버 허브와 콘솔 나가는 연결이 함께 쓴다(#2294 판 F 3.2)
+    "relay_client",                      # 사외 길 콘솔 쪽 나가는 연결 — 서버가 보낸 브라우저 요청을 프로세스 안 핸들러로(#2294 판 F 3.7)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
     "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)
