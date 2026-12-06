@@ -12,6 +12,7 @@ import urllib.parse
 import decisions
 import issue_file
 import rowpanel
+import textlinks
 import tracker
 import ui
 
@@ -161,10 +162,10 @@ def _bg_list(pre, cls):
     if not lines:
         return ""
     if len(lines) == 1:
-        return f'<p class="{cls}">{ui.esc(lines[0])}</p>'
+        return f'<p class="{cls}">{textlinks.esc(lines[0])}</p>'
 
     def _ul(ls):
-        return f'<ul class="{cls} dbl">' + "".join(f"<li>{ui.esc(x)}</li>" for x in ls) + "</ul>"
+        return f'<ul class="{cls} dbl">' + "".join(f"<li>{textlinks.esc(x)}</li>" for x in ls) + "</ul>"
     if len(lines) <= PRE_LINES:
         return _ul(lines)
     rest = lines[PRE_LINES:]
@@ -202,9 +203,9 @@ def _opt_html(name, o):
     tail = [o["detail"]] if o["detail"] else []
     if o["rec"]:
         tail.append(f'권하는 이유: {o["rec_note"]}' if o["rec_note"] else "세션 권장")
-    ot = f'<span class="dp-ot">{ui.esc(" · ".join(tail))}</span>' if tail else ""
+    ot = f'<span class="dp-ot">{textlinks.esc(" · ".join(tail))}</span>' if tail else ""
     return (f'<label class="dp-opt"><input type="radio" name="{name}" value="{o["value"]}" data-head="{ui.esc(o["head"])}"'
-            f'{" checked" if o["prop"] else ""}><span><span class="dp-oh">{ui.esc(o["head"])}{sug}</span>{ot}</span></label>')
+            f'{" checked" if o["prop"] else ""}><span><span class="dp-oh">{textlinks.esc(o["head"])}{sug}</span>{ot}</span></label>')
 
 
 def _block(row, m, iid, prior, many):
@@ -392,9 +393,9 @@ def _card_opt(name, o):
     tail = [o["detail"]] if o["detail"] else []
     if o["rec"] and o["rec_note"]:
         tail.append(f'권하는 이유: {o["rec_note"]}')
-    d = f'<span class="d">{ui.esc(" · ".join(tail))}</span>' if tail else ""
+    d = f'<span class="d">{textlinks.esc(" · ".join(tail))}</span>' if tail else ""
     return (f'<label class="dc-opt"><input type="radio" name="{name}" value="{o["value"]}" data-head="{ui.esc(o["head"])}"'
-            f'{" checked" if o["prop"] else ""}><span><b>{ui.esc(o["head"])}</b>{tags}{d}</span></label>')
+            f'{" checked" if o["prop"] else ""}><span><b>{textlinks.esc(o["head"])}</b>{tags}{d}</span></label>')
 
 
 def _card_pre(m):
@@ -407,7 +408,7 @@ def _card_pre(m):
     if pre:
         out += _bg_list(pre, "dc-pre")
     if m["memo"]:
-        out += f'<p class="dc-pre">제안 메모: {ui.esc(m["memo"])}</p>'
+        out += f'<p class="dc-pre">제안 메모: {textlinks.esc(m["memo"])}</p>'
     return out
 
 

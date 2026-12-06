@@ -422,3 +422,33 @@ def test_docs_teach_goal_and_see():
     with open(os.path.join(ROOT, "docs", "components.md"), encoding="utf-8") as f:
         row = next(ln for ln in f if ln.startswith("| `bin/issue-ask` |"))
     assert "`--goal`" in row and "`--see" in row
+
+
+# ── 배경·메모·보기 속 주소는 결정 페이지처럼 새 창 링크(이슈 #20005) ──────────────
+
+_URL_20005 = "http://dev.example:8185/esq/ui/dev/preview.html?w2xPath=/setting/account.xml"
+
+
+def test_talk_card_and_sheet_link_bare_urls_in_background_memo_and_options():
+    text = ("[결정 필요] 계정 화면 시안 고르기 — 목적: 계정 화면을 정한다 — 시안은 " + _URL_20005 + " 에 떠 있다. — "
+            "두 안 중 하나를 고른다. — 1) 가 안 — 표가 된다 " + _URL_20005 + " 참고 2) 나 안 — 카드가 된다 "
+            "(권장, " + _URL_20005 + " 처럼 폰에서 읽기 쉽다) · 기본값(답 없으면): 2 · " + _URL_20005 + " 그대로")
+    row = _row(text)
+    m = decision_panel.model(row)
+    link = f'<a href="{_URL_20005}" target="_blank" rel="noopener">'
+    card = decision_panel._card_pre(m)
+    assert f"<li>시안은 {link}" in card                              # 배경 줄
+    assert f"제안 메모: {link}" in card                              # 제안 메모
+    opts = [o for q in m["qs"] for o in q["opts"]]
+    talk = "".join(decision_panel._card_opt("o5", o) for o in opts)
+    sheet = "".join(decision_panel._opt_html("o5", o) for o in opts)
+    for h in (talk, sheet):
+        assert h.count(link) == 2, h                                 # 보기 머리 속, 권하는 이유 속
+        assert f'data-head="가 안 — 표가 된다 {_URL_20005} 참고"' in h   # 속성은 글자 그대로
+    assert f"<li>시안은 {link}" in decision_panel._what(row, m, 2387, [])
+
+
+def test_talk_card_does_not_link_javascript_scheme():
+    m = decision_panel.model(_row(OLD_2403.replace("게이트를 돌고 있다.", "javascript:alert(1) 게이트를 돌고 있다.")))
+    assert "javascript:alert(1)" in decision_panel._card_pre(m)
+    assert 'href="javascript' not in decision_panel._card_pre(m)
