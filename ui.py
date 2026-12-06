@@ -252,6 +252,10 @@ TALKLIST_JS = _web("talklist.js")
 # `flow_view.render_page` 끝 인라인 <script> 로 싣는다(SESSIONS_JS 와 같은 방식).
 FLOW_JS = _web_based("flow.js")
 
+# 차례별 보기 고정 구획 정렬 손잡이(이슈 #20011) — 손잡이 끌기 → `POST /issues/pin-order`. `flow_view.render_page` 끝 인라인, FLOW_JS
+# 뒤. 주소 접두는 `window.WD_BASE` 로 읽어 `_web` 이다.
+PINSORT_JS = _web("pinsort.js")
+
 # 이슈 화면 거르기 칸(이슈 #2344) — 차례별·상태별 쪽 끝 인라인. 주소를 지금 쪽 주소(`location.pathname`)에서 만들어 경로 접두
 # 글자가 없으므로 `_web` 이다.
 ISSUEFIND_JS = _web("issuefind.js")

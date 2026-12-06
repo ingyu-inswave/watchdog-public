@@ -1,0 +1,221 @@
+"""차례별 보기 고정 구획(이슈 #20011 판 1) — 행 재료(`flow.rows` 의 pin·pin_rank, bucket 은 그대로), 그리는 층의 맨 위
+고정 구획(`flow_view.render_list`)과 정렬 손잡이, 길게 누르기 시트의 고정·고정 해제 줄, 끌기 스크립트(`web/pinsort.js`)와
+밀기 엔진(`web/swipe.js`)의 손잡이 가드."""
+import os
+import re
+
+import pytest
+from helpers import new_issue
+
+import flow
+import flow_view as fv
+import tracker
+import ui
+from test_flow_page import NOW, TODAY, _issue, _rows
+
+WEB = os.path.join(os.path.dirname(fv.__file__), "web")
+
+
+def _read(name):
+    with open(os.path.join(WEB, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _pinned(iid, rank, state="open", **kw):
+    return _issue(iid, state, pinned=1, pin_rank=rank, **kw)
+
+
+def _section(h, key):
+    m = re.search(rf'<section class="wf-b" id="wf-g-{key}"[^>]*>.*?</section>', h, re.S)
+    return m.group(0) if m else ""
+
+
+def _keys(h):
+    return re.findall(r'data-nav-item data-key="(issue-\d+)"', h)
+
+
+# ── flow.rows ────────────────────────────────────────────────────────────────
+
+def test_rows_carry_pin_and_rank_without_moving_the_bucket():
+    got = {r["iid"]: r for r in _rows([_pinned(1, 2), _issue(2), _issue(3, _pinned=1, _pin_rank=1)])}
+    assert got[1]["pin"] is True and got[1]["pin_rank"] == 2 and got[1]["bucket"] == "wait"
+    assert got[2]["pin"] is False and got[2]["pin_rank"] is None
+    assert got[3]["pin"] is True and got[3]["pin_rank"] == 1          # 접힌 사슬 — 구성원 any · 최솟값
+
+
+def test_pinned_closed_row_survives_the_done_cap():
+    closed = [_issue(i, "done", done_at=f"2026-10-{i:02d}T10:00:00") for i in range(2, 10)]
+    old_pin = _pinned(1, 1, "done", done_at="2026-09-01T10:00:00")
+    got = _rows(closed + [old_pin])
+    ids = [r["iid"] for r in got]
+    assert 1 in ids                                                      # 늦게 닫힌 5개 밖이어도 남는다
+    assert len([r for r in got if r["bucket"] == "done" and not r.get("pin")]) == flow.DONE_CAP
+
+
+@pytest.fixture
+def cold_sessions(monkeypatch):
+    import sessionlist as sl
+    monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
+
+
+def test_collect_brings_pinned_issues_only_for_the_turn_view(cold_sessions, monkeypatch):
+    conn = tracker.connect()
+    try:
+        a = new_issue(conn, "고정한 옛 이슈")
+        conn.execute("UPDATE issue SET state='done', done_at='2026-01-01T10:00:00' WHERE id=?", (a,))
+        conn.commit()
+        tracker.set_pinned(conn, a, 1)
+        # 목록 상한·최근 끝남 밖에 있게 한다 — 둘 다 비게 만든다
+        monkeypatch.setattr(tracker, "recent_done", lambda conn, limit: [])
+        real = tracker.list_issues
+        monkeypatch.setattr(tracker, "list_issues",
+                            lambda conn, **kw: [r for r in real(conn, **kw) if r["id"] != a])
+        turn = flow.collect(conn, now=NOW, done_facts=True, branches=False)
+        now_ = flow.collect(conn, now=NOW, branches=False)
+    finally:
+        conn.close()
+    assert a in [i["id"] for i in turn["issues"]]
+    assert a not in [i["id"] for i in now_["issues"]]
+
+
+# ── flow_view.render_list ───────────────────────────────────────────────────
+
+def test_pin_section_stands_first_in_pin_rank_order_and_rows_leave_their_bucket():
+    rows = _rows([_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, None),
+                  _pinned(5, 3, "done", done_at=TODAY + "T09:00:00")])
+    h = fv.render_list(rows, token="TOK")
+    ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
+    assert ids[0] == "pin"
+    pin = _section(h, "pin")
+    assert _keys(pin) == ["issue-4", "issue-3", "issue-2", "issue-5"]     # 옛 고정(NULL)은 앞 — 새 고정은 끝에 붙는다
+    assert not hasattr(fv, "_pin_order_key")                              # 자는 상태별 목록과 같은 tracker.pin_key 하나
+    for b in ids[1:]:
+        assert not set(_keys(_section(h, b))) & {"issue-2", "issue-3", "issue-4", "issue-5"}
+    assert _keys(_section(h, "wait")) == ["issue-1"]
+    assert 'data-pinsort data-token="TOK"' in pin and 'aria-label="고정"' in pin
+    assert '<i class="wf-dot pin" aria-hidden="true"></i>' in pin
+
+
+def test_handle_only_on_pin_section_rows():
+    rows = _rows([_issue(1), _pinned(2, 1)])
+    h = fv.render_list(rows, token="TOK")
+    pin, wait = _section(h, "pin"), _section(h, "wait")
+    assert pin.count('class="drag-h wf-pin-h"') == 1 and 'data-pin-iid="2"' in pin
+    assert "wf-pin-h" not in wait and "data-pin-iid" not in wait
+    # 손잡이는 본문 링크 밖(형제) — 링크 안이면 끌기가 누름이 된다
+    row = pin[pin.index('data-pin-iid="2"'):]
+    assert row.index('class="drag-h wf-pin-h"') < row.index('<a class="wf-go"')
+    assert "drag_indicator" in ui.icon("drag_indicator")
+    assert "drag_indicator" in open(os.path.join(os.path.dirname(fv.__file__), "assets", "msr-icons.txt"),
+                                    encoding="utf-8").read().split()
+
+
+def test_no_pin_section_without_pins():
+    h = fv.render_list(_rows([_issue(1)]), token="TOK")
+    assert 'id="wf-g-pin"' not in h and "data-pinsort" not in h
+
+
+def test_counts_and_subtitle_move_pins_to_their_own_count():
+    rows = _rows([_issue(1), _pinned(2, 1), _pinned(3, 2, "done", done_at=TODAY + "T09:00:00")])
+    n = fv.bucket_counts(rows)
+    assert n["pin"] == 2 and n["wait"] == 1 and n["done"] == 0
+    assert fv.subtitle(rows).startswith("고정 2 · 내 차례 0")
+    assert not fv.subtitle(_rows([_issue(1)])).startswith("고정")
+    h = fv.render_list(rows, token="TOK")
+    assert 'id="wf-g-done"' not in h                                     # 고정이 다 가져가 빈 구획은 안 그린다
+
+
+def test_filter_applies_inside_the_pin_section():
+    rows = _rows([_pinned(1, 1, title="사과"), _pinned(2, 2, title="배")])
+    h = fv.render_list(rows, token="TOK", q="사과")
+    assert _keys(_section(h, "pin")) == ["issue-1"]
+    h = fv.render_list(rows, token="TOK", q="없는글")
+    assert 'id="wf-g-pin"' not in h
+
+
+# ── 시트 줄 ─────────────────────────────────────────────────────────────────
+
+def _pin_form(h):
+    tail = h[h.index('<div class="rp-acts" hidden>'):]
+    m = re.search(r'<form action="/issues/(\d+)/pin" method="post">(.*?)</form>', tail, re.S)
+    return m
+
+
+@pytest.mark.parametrize("pinned,word,fill", [(False, "고정", False), (True, "고정 해제", True)])
+def test_sheet_offers_pin_toggle_returning_to_flow(pinned, word, fill):
+    (r,) = _rows([_pinned(5, 1) if pinned else _issue(5)])
+    h = fv.row_html(r, token="T")
+    m = _pin_form(h)
+    assert m and m.group(1) == "5"
+    body = m.group(2)
+    assert 'name="token" value="T"' in body and 'name="back" value="flow"' in body
+    # 토글이 아니라 뜻 — 「고정 해제」는 사슬 전체를 푼다(issues.handle_pin on=0)
+    assert f'name="on" value="{0 if pinned else 1}"' in body
+    assert f'{ui.icon("push_pin", fill=fill)} {word}</button>' in body
+
+
+def test_done_sheet_also_offers_pin_toggle():
+    (r,) = _rows([_issue(5, "done", done_at=TODAY + "T09:00:00")])
+    assert fv._recent_done(r)
+    m = _pin_form(fv.row_html(r, token="T"))
+    assert m and m.group(1) == "5" and "고정</button>" in m.group(2)
+
+
+def test_issueless_row_has_no_pin_line():
+    from test_flow_page import _sess
+    (r,) = _rows([], sess=[_sess(None, "wait", "question", bg="dddddddd")])
+    assert "/pin" not in fv.row_html(r, token="T")
+
+
+# ── CSS · JS ────────────────────────────────────────────────────────────────
+
+def test_handle_css_has_a_finger_target_and_no_touch_scroll():
+    from helpers import css_rule
+    rule = css_rule(ui.CSS, ".wf-pin-h")
+    assert "touch-action:none" in rule and "min-width:44px" in rule and "cursor:grab" in rule
+    assert css_rule(ui.CSS, ".wf-dot.pin")
+    # 거르기(issuefind.js)가 숨긴 고정 행이 flex 로 되살아나지 않게 — `.wf-row[hidden]{display:none}` 를 이기면 안 된다
+    assert "\n.wf-row[data-pin-iid]{" not in ui.CSS
+    assert "display:flex" in css_rule(ui.CSS, ".wf-row[data-pin-iid]:not([hidden])")
+
+
+def test_pinsort_saves_to_pin_order_and_not_on_cancel():
+    js = _read("pinsort.js")
+    assert "/issues/pin-order" in js and "window.WD_BASE" in js
+    assert "[data-pinsort] [data-pin-iid]>.drag-h" in js
+    assert "setPointerCapture" in js
+    cancel = js[js.index("function cancel("):]
+    cancel = cancel[:cancel.index("\n  }") + 4]
+    assert "send(" not in cancel and "fetch(" not in cancel
+    assert "addEventListener('pointercancel',cancel)" in js
+    assert "location.reload()" in js
+    # 캡처가 실패해 up/cancel 이 영영 안 온 끌기는 다음 pointerdown 이 먼저 거둔다(.dnd 가 30초 갱신을 영영 막지 않게)
+    down = js[js.index("document.addEventListener('pointerdown'"):]
+    down = down[:down.index("\n  });")]
+    assert "if(drag)cancel(" in down and "if(drag||" not in down
+    # 저장이 끝날 때까지 dnd 를 둔다 — 놓기 전에 떠난 30초 조각이 놓은 뒤 도착해 옛 차례를 그리지 않게
+    send = js[js.index("function send("):]
+    send = send[:send.index("\n  }\n")]
+    assert "classList.remove('dnd')" in send
+
+
+def test_pinsort_is_loaded_with_flow_page():
+    assert "PINSORT_JS" in open(fv.__file__, encoding="utf-8").read()
+    assert ui.PINSORT_JS == _read("pinsort.js")
+
+
+def test_flow_refresh_waits_while_dragging_a_pin():
+    js = _read("flow.js")
+    busy = js[js.index("function busy(){"):]
+    busy = busy[:busy.index("\n  }")]
+    assert "[data-pinsort].dnd" in busy
+
+
+def test_swipe_skips_owned_targets_on_both_row_gestures():
+    js = _read("swipe.js")
+    starts = [m.start() for m in re.finditer(r"document\.addEventListener\('pointerdown',function\(e\)\{", js)]
+    # 행 밀기(첫째)와 길게 누르기(둘째) — 둘 다 손잡이(.drag-h, 시트의 OWNED)에서 시작하지 않는다
+    for s in starts[:2]:
+        head = js[s:js.index("\n  },", s)]
+        assert "if(owned(e.target))return;" in head
+    assert ".drag-h" in _read("sheet.js")

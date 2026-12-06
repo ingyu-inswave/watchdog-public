@@ -601,11 +601,14 @@ def _plain_console(monkeypatch):
 # #20004(body 의 신선도 속성 `data-fresh-*`·결정 판 인라인 JS)·#20006·#20008·#20010(셸·keys 자산 해시)을 지나며 세 화면을 다시 찍었다
 # (머지 큐 2224 게이트 red 수리). 036e153 골든 시점과 HTML 을 견줘 차이가 그 몫뿐임을 확인했다. 기동 id(`data-fresh-boot`)는
 # 프로세스마다 달라 지문에서 비운다.
+# #20011(고정 시트·고정 구획 정렬 손잡이 — 셸 CSS·JS 해시, swipe·sheet 의 손잡이 비켜 가기, 차례별 보기의 고정 단추와 pinsort
+# 스크립트)을 main(9e437a2)에 합치며 세 화면을 다시 찍었다(머지 큐 2230 게이트 red 수리). 합치기 전 main 과 HTML 을 견줘 차이가
+# 그 몫뿐이고 사외 접두가 0번임을 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "28e1109c1845486c509b67a60af346dbdd81a213123638b3caafc82201f2aba3"),
-    "/issues": (200, "2cfabfcac2dd4f837594e4b53ffaa4e163f5b7192f1f8448c9be2ccfc900d567"),
-    "/settings": (200, "588445d88bca4fc49be576a6afd75d93d255125e17edf4c61daf85dcaf02ad3c"),
+    "/": (200, "5a8cd3a537b74b0073de1a22f5233b88fc5bb761f1f54c73c89ddb6ccaa808b6"),
+    "/issues": (200, "50c46bdb55f1090ae4e276f7c4feb1c75b33356cdf6be6a8f93773125e4a3c16"),
+    "/settings": (200, "34931eef22b1e8d3b452b6829da9c92fc1247ea764469fd632cc4ab2f8298790"),
 }
 
 

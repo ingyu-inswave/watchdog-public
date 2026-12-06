@@ -1013,7 +1013,9 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
                 f'</div>{tree_line}{crumb}'
                 f'<div class="row-detail">{detail}</div></div>'
                 f'{toggle}{menu}{verdict_cell}</div>')
-    attrs = f' data-reorder="1" data-token="{ui.esc(token)}"' if reorder else ""
+    # data-pin-carry: 이 목록의 끌기 저장은 고정 구획 차례도 옮긴다(이슈 #20011, reorder.js 가 `pin=1` 을 싣는다) — 같은
+    # REORDER_JS 를 쓰는 `/plan` 예측 큐는 이 표식이 없다
+    attrs = f' data-reorder="1" data-token="{ui.esc(token)}" data-pin-carry' if reorder else ""
     # 행 메뉴 JS 는 컨테이너마다 실리지만 window._rowmenu 가드로 리스너는 한
     # 번만 선다(행 목록을 그리는 곳마다 실려 한 화면에 여러 번 실릴 수 있다).
     js = f"<script>{ui.ROWMENU_JS}</script>" if not merge else ""
@@ -1390,7 +1392,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
             # 구획 판정도 표기와 같은 자를 쓴다(위 `st` 주석) — 소제목과 라벨이
             # 다른 이슈를 말하면 드래그 결과가 화면에 안 나타난다.
             return r["state"]
-        pin_g = [r for r in live_rows if _pin(r)]
+        # 고정 구획 안 차례는 사람이 끈 순서(`pin_rank`, 이슈 #20011) — 안정 정렬이라 같은 값(옛 고정)은 종전 rank 차례다
+        pin_g = sorted((r for r in live_rows if _pin(r)), key=tracker.pin_key)
         doing_g = [r for r in live_rows
                    if not _pin(r) and _rep(r) == "doing"]
         wait_g = [r for r in live_rows
@@ -5081,6 +5084,11 @@ def handle_reorder(form):
                 code, msg = _bucket_commit(conn, int(sid), plan)
                 if code != 200:
                     return code, msg, ""
+            if ids and _f(form, "pin") == "1":
+                # 고정 구획의 끈 차례를 `pin_rank` 에도 옮긴다(이슈 #20011) — rank 를 쓴 **뒤**라 구획 이동(`to=pin`)으로
+                # 새로 고정된 행도 놓은 자리를 받는다. ids 는 위 reorder 가 이미 검증했다. `pin=1` 은 상태별 목록 컨테이너
+                # (`data-pin-carry`)만 싣는다 — `/plan` 예측 큐도 이 경로를 쓰는데, 거기서 끈 순서가 고정 차례를 바꾸면 안 된다
+                tracker.pin_order(conn, ids)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -7116,8 +7124,17 @@ def handle_promote(iid, form):
 
 def handle_pin(iid, form):
     """POST /issues/<id>/pin — PIN 토글(이슈 #70 8항). 성공은 302 → 이 이슈
-    상세(머리 버튼이 바뀐 상태가 곧 확인이다)."""
+    상세(머리 버튼이 바뀐 상태가 곧 확인이다). 차례별 보기의 길게 누르기 시트(`back=flow`, 이슈 #20011)에서 누르면
+    흐름 목록(`/issues`)으로 돌아온다 — 고정 구획에 선 행이 곧 확인이다(`flow.back_loc`).
+
+    `on`(이슈 #20011): 시트는 토글이 아니라 뜻을 보낸다. 시트의 「고정 해제」는 사슬 구성원 any(`_pinned`)로 보이는데, 표시
+    행 자신만 토글하면 숨은 구성원이 고정인 사슬에서는 오히려 표시 행까지 고정되어 그 행이 고정 구획을 영영 못 빠진다(리뷰
+    재현). 그래서 `on=0` 은 같은 사슬의 고정 구성원을 전부 푼다(`_bucket_commit` 의 사슬 unpin 과 같은 자), `on=1` 은 이
+    이슈를 고정한다(이미 고정이면 그대로). `on` 이 없으면 종전 토글이다 — 상세 머리 PIN 단추와 상태별 행 메뉴가 그 길이다."""
+    import flow     # 함수 안 — flow → merge_queue → batch → issues 순환
     back = safe_back(_f(form, "back"))
+    loc = flow.back_loc(form) or detail_loc(iid, back)
+    on = _f(form, "on")
     try:
         conn = tracker.connect()
         try:
@@ -7125,12 +7142,36 @@ def handle_pin(iid, form):
             if row is None:
                 return 404, ui.page("이슈", ui.empty("없는 이슈다"),
                                     active="/issues"), ""
-            tracker.set_pinned(conn, iid, 0 if row.get("pinned") else 1)
+            if on == "0":
+                for m in tracker.chain_of(conn, tracker.chain_root_id(conn, iid)):
+                    if m["pinned"]:
+                        tracker.set_pinned(conn, m["id"], 0)
+            elif on == "1":
+                tracker.set_pinned(conn, iid, 1)
+            else:
+                tracker.set_pinned(conn, iid, 0 if row.get("pinned") else 1)
         finally:
             conn.close()
     except sqlite3.Error as e:
         return _db_fail(e)
-    return 200, "", detail_loc(iid, back)
+    return 200, "", loc
+
+
+def handle_pin_order(form):
+    """POST /issues/pin-order — 차례별 보기 고정 구획의 끌기 저장(이슈 #20011, `web/pinsort.js`). `ids` 는 고정 구획 행의
+    이슈 번호 차례(`,` 이음)이고 `pin_rank` 만 쓴다(rank 불변 — `tracker.pin_order`). fetch 전용이라 `handle_reorder` 와
+    같은 평문 계약이다: 성공 200 'ok', 거절 400 'bad ids', DB 오류 500."""
+    ids = [s for s in _f(form, "ids").split(",") if s]
+    try:
+        conn = tracker.connect()
+        try:
+            if not tracker.pin_order(conn, ids):
+                return 400, "bad ids", ""
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, str(e) or e.__class__.__name__, ""
+    return 200, "ok", ""
 
 
 def handle_seen(iid, form):

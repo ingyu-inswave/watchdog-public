@@ -6578,6 +6578,10 @@ class Handler(BaseHTTPRequestHandler):
                         # parse_issue_path 로 보내면 'reorder' 가 비십진이라
                         # 404 로 떨어지므로 반드시 이 앞에서 잡는다.
                         code, body, loc = issues.handle_reorder(form)
+                    elif u.path == "/issues/pin-order":
+                        # 차례별 보기 고정 구획 끌기 저장(이슈 #20011) — reorder 와 같은 fetch 전용 평문, 같은 이유로
+                        # parse_issue_path 앞에서 잡는다
+                        code, body, loc = issues.handle_pin_order(form)
                     elif u.path == "/issues/merge-launch":
                         # 병합 모드의 [선택 병합](이슈 #70 3항) — reorder 처럼
                         # 컬렉션 수준 경로라 parse_issue_path 앞에서 잡는다.

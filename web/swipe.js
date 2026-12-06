@@ -68,6 +68,7 @@
     if(e.clientX<T.edge)return;                 /* 왼쪽 가장자리는 브라우저 뒤로 가기 몫 */
     if(window.esqSheet&&esqSheet.isOpen())return;   /* 상세 시트가 열린 동안은 행을 밀지 않는다 */
     if(zoomed())return;                         /* 확대한 동안 가로 손짓은 확대된 화면을 옮기는 몫이다(넘기기와 같은 규칙) */
+    if(owned(e.target))return;                  /* 정렬 손잡이(고정 구획, 이슈 #20011) 등 남의 끌기 자리에서는 밀지 않는다 */
     var hit=find(e.target);if(!hit)return;
     sw={b:hit.b,row:hit.row,pid:e.pointerId,x:e.clientX,y:e.clientY,t:Date.now(),dx:0,on:false,dead:false,
         dir:null,act:null,bg:null,w:hit.row.getBoundingClientRect().width};
@@ -373,6 +374,7 @@
     clearTp();
     if(!e.isPrimary||!phone()||(e.pointerType==='mouse'&&e.button!==0))return;
     var S=sheetApi();if(!S||S.isOpen())return;
+    if(owned(e.target))return;   /* 정렬 손잡이(이슈 #20011)를 잡고 가만히 있어도 시트를 열지 않는다 — 끌기 몫이다 */
     var hit=findDet(e.target);if(!hit||e.target.closest('input,select,textarea,[contenteditable]'))return;
     if(hit.row.matches('a.rp-row'))return;   /* 링크 행(`a.rp-row`)은 판·시트가 없다 — 길게 눌러도 빈 시트를 열지 않는다 */
     var me={row:hit.row,d:hit.d,pid:e.pointerId,x:e.clientX,y:e.clientY,moved:false,long:false,up:false};

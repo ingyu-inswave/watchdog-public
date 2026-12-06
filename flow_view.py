@@ -151,7 +151,7 @@ LEGEND_TOUCH = "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트"
 LEGEND_DESK = "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"
 # 구획 색 — 머리 점과 개수 알약이 같이 쓴다(spec 1113 §4.3). 내 차례 호박, 진행 중 강조색, 최근 끝남 초록, 대기 회색.
 # 머리 아이콘은 없다(§4.5 규칙 4 — 같은 아이콘이 행 동작과 뜻을 다퉜다)
-_BUCKET_TONE = {"me": "warn", "run": "acc", "done": "ok", "wait": "idle"}
+_BUCKET_TONE = {"me": "warn", "run": "acc", "done": "ok", "wait": "idle", "pin": "idle"}   # pin: 고정 구획(이슈 #20011)
 _FOLD_IDS = 5                            # 접이 손잡이에 미리 보여 줄 번호 수
 EMPTY = "열린 이슈도 도는 세션도 닫힌 이슈도 없다"
 
@@ -451,7 +451,12 @@ def bucket_counts(rows, halts_n=0, *, filtering=False):
     접이 행도 센다 — 화면 거르기(`issuefind.js`)가 보이는 행을 세는 셈과 같아야 치는 순간과 서버 조각이 갈리지 않는다."""
     import flow
     n = {b: 0 for b, _l, _m in flow.BUCKETS}
+    n["pin"] = 0
     for r in rows:
+        if r.get("pin"):
+            # 고정 행은 원래 구획에서 빼고 고정 구획에 센다(이슈 #20011) — 고정 구획은 접이가 없어 7일 넘은 행도 센다
+            n["pin"] += 1
+            continue
         if r["bucket"] == "done" and r.get("old") and not filtering:
             continue
         n[r["bucket"]] += 1
@@ -459,14 +464,25 @@ def bucket_counts(rows, halts_n=0, *, filtering=False):
     return n
 
 
-def row_html(row, *, token="", over=False, now=None):
+# 고정 구획(이슈 #20011) — 차례별 보기 맨 위. 행의 bucket 은 그대로고 그리는 층(`render_list`)만 뽑아 세운다
+PIN_NAME = "고정"
+PIN_MEAN = "놓아줄 때까지 이 차례에 선다 — 손잡이를 끌어 차례를 바꾼다"
+SHEET_PIN = "고정"
+SHEET_UNPIN = "고정 해제"
+
+
+
+def row_html(row, *, token="", over=False, now=None, pin=False):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 이슈 상세 —
     이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
     꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
     40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다 — 이슈 상세(판단 42).
 
     행 동작과 `.` 행 메뉴(`.wf-a`)는 DOM 에만 남고 CSS 가 숨긴다 — `.` 키가 연 메뉴만 보인다. 행 동작은 `data-nav-main` 을
-    떼고 싣는다. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`)."""
+    떼고 싣는다. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`).
+    pin: 고정 구획 행(이슈 #20011) — 본문 링크 **밖**(앞 형제)에 정렬 손잡이(`.drag-h.wf-pin-h`, `web/pinsort.js` 가 끈다)를
+    달고 행에 `data-pin-iid` 를 단다. 손잡이가 링크 안이면 끌기 끝의 손 떼기가 이슈 열기가 된다. `.drag-h` 라 시트·밀기
+    엔진은 거기서 시작하지 않는다(`web/sheet.js` OWNED)."""
     import issues
     title = row["title"]
     if row["free"]:
@@ -498,9 +514,15 @@ def row_html(row, *, token="", over=False, now=None):
     a = row.get("action") or {}
     ask_n = a.get("dec_iid") or a.get("iid")
     ask = f' data-ask-iid="{int(ask_n)}"' if a.get("kind") == "answer" and ask_n is not None else ""
+    hdl = pin_attr = ""
+    if pin and not row["free"]:
+        iid = int(row["iid"])
+        pin_attr = f' data-pin-iid="{iid}"'
+        hdl = (f'<span class="drag-h wf-pin-h" role="button" tabindex="-1" aria-label="차례 바꾸기 — 끌기"'
+               f' data-iid="{iid}">{ui.icon("drag_indicator")}</span>')
     return (f'<div class="{cls}"{" hidden data-wover" if over else ""}'
-            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}{ask}>'
-            f'<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
+            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}{ask}{pin_attr}>'
+            f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
             f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t>{head}</span>'
             f'{rep_cell(row)}{fu_line(row)}{cells(row)}'
             f'<span class="wf-st" data-lp-m title="{ui.esc(row["status"])}">{tail(row)}</span>{_cost(row)}</a>'
@@ -530,6 +552,20 @@ def _round_form(row, token):
             + f'<button type="submit">{ui.icon("play_circle")} {SHEET_ROUND}</button></form>')
 
 
+def _pin_form(row, token):
+    """시트의 고정·고정 해제 줄(이슈 #20011) — `POST /issues/<번호>/pin`, `back=flow` 라 흐름 목록으로 돌아온다
+    (`issues.handle_pin`). 고정 여부는 표시 이슈의 `_pinned`(사슬 구성원 any)나 `pinned`. 이슈 없는 행은 줄이 없다.
+    토글이 아니라 뜻(`on=0|1`)을 보낸다 — 「고정 해제」는 사슬 단위로 보였으니 해제도 사슬 전체여야 한다(handle_pin)."""
+    import flow
+    iss = row.get("issue") or {}
+    if row["free"] or not iss:
+        return ""
+    on = bool(iss.get("_pinned") or iss.get("pinned"))
+    return (f'<form action="{ui.base()}/issues/{int(row["iid"])}/pin" method="post">' + ui.hidden("token", token)
+            + ui.hidden("back", flow.BACK) + ui.hidden("on", "0" if on else "1")
+            + f'<button type="submit">{ui.icon("push_pin", fill=on)} {SHEET_UNPIN if on else SHEET_PIN}</button></form>')
+
+
 def _fu_sheet_line(f, *, primary=False):
     """시트의 후속 줄 하나(판단 24) — 띄워야 할 대기면 「후속 #N 띄우러 가기」(상세 발사 폼), 그 밖은 「후속 #N 열기 (낱말)」.
     주 단추 자리(primary)의 열기는 낱말을 뺀다."""
@@ -551,6 +587,9 @@ def _done_sheet(row, token):
         lines.append((("rep",), _a(f'/issues/{iid}/report/{int(row["rep_last"])}', "description", label)))
     if row.get("next_bg"):
         lines.append((("round",), _round_form(row, token)))
+    pin = _pin_form(row, token)
+    if pin:
+        lines.append((("pin",), pin))           # 고정·고정 해제(이슈 #20011) — 세션에 보내기 앞
     lines += [(("talk",), _a(_talk(row), "forum", SHEET_TALK)), (("open",), _a(f"/issues/{iid}", "article", SHEET_OPEN))]
     by = dict(lines)
     launch = next((f for f in fups if f["give"] == "launch"), None)
@@ -621,6 +660,7 @@ def _sheet(row, *, token="", now=None):
         iid = row["iid"]
         if row.get("next_bg"):
             lines += _round_form(row, token)
+        lines += _pin_form(row, token)          # 고정·고정 해제(이슈 #20011)
         lines += _a(_talk(row), "forum", SHEET_TALK) + _a(f"/issues/{iid}", "article", SHEET_OPEN)
         sess = f'<p class="wf-si">{ui.esc(_sess_line(row))}</p>'     # 「세션 n번 띄움 · 나: …」(판단 8·9)
     if not d and code and row["bucket"] == "done":
@@ -736,6 +776,17 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     stops = "" if q else "".join(_halt_row(lab, why, now or dt.datetime.now()) for lab, why in halts)
     out = []
     counts = bucket_counts(rows, halts_n=len(halts) if stops else 0, filtering=bool(q))      # 묶음 알약 — 정지 행도 센다, 접이 행은 뺀다
+    # 고정 구획(이슈 #20011) — 거른 뒤의 고정 행을 구획 넷 **앞**에 `pin_rank` 차례로 세우고 원래 구획에서는 뺀다. 행의
+    # bucket 은 그대로라 꼬리 낱말·행 동작이 산다(`flow.rows` 는 지금 화면도 쓰는 재료라 거기서 옮기지 않는다)
+    # 차례 자는 상태별 목록과 같은 `tracker.pin_key`(행의 `pin_rank`, NULL 인 옛 고정은 앞) — 안정 정렬이라 같으면 흐름 차례
+    pins = sorted((r for r in rows if r.get("pin")), key=tracker.pin_key)
+    if pins:
+        rows = [r for r in rows if not r.get("pin")]
+        body = "".join(row_html(r, token=token, now=now, pin=True) for r in pins)
+        out.append(f'<section class="wf-b" id="wf-g-pin" aria-label="{PIN_NAME}" data-pinsort'
+                   f' data-token="{ui.esc(token)}">'
+                   f'<h2 class="wf-g" title="{ui.esc(PIN_MEAN)}"><i class="wf-dot pin" aria-hidden="true"></i>'
+                   f'{PIN_NAME} {_pill("pin", str(counts["pin"]))}</h2><div class="wf-bl">{body}</div></section>')
     for b, name, mean in flow.BUCKETS:
         mine = [r for r in rows if r["bucket"] == b]
         cnt = counts[b]
@@ -792,7 +843,8 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
 def subtitle(rows, halts_n=0):
     """쪽 머리 줄 — 구획 알약과 같은 셈(`bucket_counts`, 판단 29)."""
     n = bucket_counts(rows, halts_n)
-    return f'내 차례 {n["me"]} · 진행 중 {n["run"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
+    pin = f'고정 {n["pin"]} · ' if n["pin"] else ""         # 고정 구획(이슈 #20011)이 있을 때만 앞에
+    return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
 
 
 def _viewer():
@@ -1013,7 +1065,7 @@ def render_page(token, *, now=None, q=""):
                           notes="".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=halts, now=now, made_n=_made_n(q), wait_n=None if q else _wait_n())
             + DETAIL_SLOT + "</div>"
-            + f"<script>{ui.FLOW_JS}</script><script>{ui.DECIDE_JS}</script>"
+            + f"<script>{ui.FLOW_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"
             # 패널의 결정 판(이슈 #2344 판 4, #2280 판단 64) — 엔진(swipe) 뒤. 「방금 처리」 기록(recent_done)은 이 화면에 자리가

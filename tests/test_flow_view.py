@@ -263,7 +263,8 @@ def test_sheet_has_code_panel_first(monkeypatch):
     names = _sheet_lines(sheet)
     assert names[:2] == ["배포 기록 — 마지막 줄", "머지 큐 관제소 줄 — 손 배포 명령과 다시 배포"]
     # 다음 걸음 둘 · 대화 · 열기(주 단추) — 최근 끝남 시트에는 행 동작 줄이 없다(이슈 #2417 판단 24)
-    assert names[-2:] == [fv.SHEET_TALK, fv.SHEET_OPEN] and len(names) == 4
+    # 고정 줄(이슈 #20011)은 대화 앞
+    assert names[-3:] == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN] and len(names) == 5
     # 결정 판이 있는 행은 결정 판이 이긴다 — 코드 판 없음
     monkeypatch.setattr(decision_panel, "go", lambda iid, rows: "<b>GO</b>")
     monkeypatch.setattr(fv, "_board", lambda token, d: "<p>판</p>")

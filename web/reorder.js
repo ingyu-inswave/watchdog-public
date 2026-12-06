@@ -128,6 +128,8 @@
     if(to)body+='&to='+encodeURIComponent(to)
       +'&sid='+encodeURIComponent(el.dataset.sid||'');
     if(ok2)body+='&confirm=1';
+    /* 상태별 목록(`data-pin-carry`)만 고정 구획 차례도 옮기게 한다(이슈 #20011) — `/plan` 예측 큐는 이 표식이 없다 */
+    if(list.hasAttribute('data-pin-carry'))body+='&pin=1';
     return fetch(WDB+'/issues/reorder',{method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
       body:body

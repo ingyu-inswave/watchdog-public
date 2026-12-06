@@ -983,6 +983,10 @@ _MIGRATE_COLS = {
         # PIN(이슈 #70 8항) — 상태 무관 목록 최상위 노출. 정렬 반영은
         # /issues 렌더 계층에서만 한다(_ORDER 불변 — 아래 set_pinned 주석).
         ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+        # 고정 구획 안 순서(이슈 #20011) — 고정하면 끝에 붙고(지금 최댓값 + 1) 해제하면 NULL. 사람이 끌어 바꿀 때까지
+        # 그대로다. pinned 와 같은 계약으로 **`_ORDER`·`_QUEUE_ORDER` 에 넣지 않는다**(set_pinned 주석) — 정렬은
+        # 그리는 층(`pin_key`)만 한다. NULL 인 옛 고정은 구획 앞에 선다(새 고정이 그 뒤에 붙는다).
+        ("pin_rank", "INTEGER"),
         # 판 짜기(이슈 #115) — 컨텍스트 축 예상 판 수. NULL=미산출.
         # size(시간 축)와 별개 축이다 — 어긋남 판정은 size_sessions_mismatch.
         ("sessions", "INTEGER"),
@@ -1318,6 +1322,9 @@ def _migrate(conn):
                     # 스키마가 반만 올라간 DB 를 정상으로 취급하게 된다.
                     if "duplicate column" not in str(e).lower():
                         raise
+                else:
+                    if (table, col) == ("issue", "pin_rank"):
+                        _backfill_pin_rank(conn)
     # 요건 묶음 조회(이슈 #1556) — req_id 가 ALTER 로 붙는 칸이라 SCHEMA 가 아니라 여기서 세운다
     # (SCHEMA 에 두면 옛 DB 를 여는 첫 순간 `no such column` 으로 접속이 죽는다, 아래 _IDX_ATTACHED 와 같은 이유).
     conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_req ON issue(req_id)")
@@ -3303,11 +3310,84 @@ def set_pinned(conn, iid, flag):
     `_ORDER` 에 넣지 않는 것이 계약이다: 그 정렬은 plan 예측 큐 같은 여러 화면이
     함께 쓰는데, PIN 이 rank("내가 옮긴 순서") 위로 끼어들면 일정 캐스케이드가
     화면마다 다른 순서를 말하게 된다. updated 는 안 건드린다(reorder 와 같은
-    이유 — 핀만 꽂았는데 4주+ 정체 표식이 리셋되면 안 된다)."""
-    cur = conn.execute("UPDATE issue SET pinned=? WHERE id=?",
-                       (1 if flag else 0, iid))
+    이유 — 핀만 꽂았는데 4주+ 정체 표식이 리셋되면 안 된다).
+
+    고정 순서(이슈 #20011): 새로 고정하면 고정 구획 **끝**에 붙는다(`pin_rank` = 고정 이슈 최댓값 + 1). 이미 고정이면
+    자리를 그대로 둔다 — 두 번 눌렀다고 맨 뒤로 밀리면 사람이 끌어 둔 차례가 깨진다. 해제하면 `pin_rank` 도 지운다."""
+    if flag:
+        cur = conn.execute(
+            "UPDATE issue SET pinned=1, pin_rank=(SELECT COALESCE(MAX(pin_rank), 0) + 1 FROM issue WHERE pinned=1)"
+            " WHERE id=? AND pinned=0", (iid,))
+        if not cur.rowcount:
+            cur = conn.execute("SELECT 1 FROM issue WHERE id=?", (iid,))
+            found = cur.fetchone() is not None
+            conn.commit()
+            return found
+    else:
+        cur = conn.execute("UPDATE issue SET pinned=0, pin_rank=NULL WHERE id=?", (iid,))
     conn.commit()
     return cur.rowcount > 0
+
+
+def pin_order(conn, ids):
+    """고정 구획 끌기 저장(이슈 #20011) — ids(정수 또는 십진 문자열)가 말하는 새 차례로 **그 고정 이슈들의 자리만** 바꾼다.
+
+    ids 는 화면 행의 이슈 번호다. 접힌 사슬 행은 시작점(`data-rid`)이나 표시 행 어느 쪽이 와도 된다 — 각 id 를 사슬
+    시작점으로 바꿔 차례를 매기고(먼저 나온 것이 이긴다), `pinned=1` 인 이슈 가운데 그 시작점이 차례에 있는 것이 대상이다.
+    그래서 사슬의 숨은 구성원만 고정이어도 그 구성원이 자리를 받는다(`collapse_chains` 의 `_pin_rank` 가 고정 구성원의
+    최솟값을 읽는다).
+
+    **1..N 으로 다시 매기지 않는다.** 화면에 안 실린 고정(거른 흐름 조각 `?q=`, 상태별 목록의 `data-rid` 없는 완료 행,
+    보관 중인 고정)이 있어서, 다시 매기면 그 이슈들과 같은 번호가 생겨 차례가 섞인다(A1 B2 C3 D4 에서 C·D 만 보이는 채로 D 를
+    C 위로 끌면 {A1,B2,C2,D1} — 리뷰 실측). 그래서 대상들이 지금 가진 pin_rank 값들을 정렬해 새 차례대로 되나눠 준다. NULL 인
+    대상(옛 고정)은 지금 최댓값 + 1, + 2 … 자리를 새로 받는다. 대상 밖 고정과 고정이 아닌 이슈는 건드리지 않는다.
+
+    `rank`(손순서)·`updated` 는 건드리지 않는다 — reorder 와 같은 이유. 검증도 reorder 와 같다: 비십진·중복·빈 목록은
+    통째로 False(아무것도 안 바꿈)."""
+    clean = []
+    for x in ids:
+        s = str(x)
+        if not s.isdecimal():
+            return False
+        clean.append(int(s))
+    if not clean or len(set(clean)) != len(clean):
+        return False
+    idx = chain_index(conn)
+    pos = {}
+    for iid in clean:
+        pos.setdefault(idx.get(iid, (iid,))[0], len(pos) + 1)
+    pinned = conn.execute("SELECT id, pin_rank FROM issue_task WHERE pinned=1").fetchall()
+    top = max((r["pin_rank"] for r in pinned if r["pin_rank"] is not None), default=0)
+    targets = []
+    for r in pinned:
+        n = pos.get(idx.get(r["id"], (r["id"],))[0])
+        if n is not None:
+            targets.append((n, pin_key(r), r["id"], r["pin_rank"]))
+    slots = sorted(t[3] for t in targets if t[3] is not None)
+    slots += [top + k for k in range(1, 1 + sum(1 for t in targets if t[3] is None))]
+    for slot, (_n, _k, iid, _old) in zip(slots, sorted(targets)):
+        conn.execute("UPDATE issue SET pin_rank=? WHERE id=?", (slot, iid))
+    conn.commit()
+    return True
+
+
+def _backfill_pin_rank(conn):
+    """pin_rank 칸을 처음 덧붙인 순간 한 번 — 이미 고정된 이슈(옛 고정)에 지금 목록 차례(`_ORDER`)대로 1..N 을 매긴다
+    (이슈 #20011). 비워 두면 옛 고정끼리의 차례가 화면마다 제 정렬을 따라(상태별 목록은 rank, 차례별 보기는 흐름 행 차례)
+    두 화면이 다른 차례를 보인다. 칸을 더한 접속만 부른다(경합으로 남이 먼저 더했으면 그쪽이 채웠다)."""
+    ids = [r[0] for r in conn.execute("SELECT id FROM issue WHERE pinned=1 AND pin_rank IS NULL" + _ORDER)]
+    for n, iid in enumerate(ids, 1):
+        conn.execute("UPDATE issue SET pin_rank=? WHERE id=?", (n, iid))
+
+
+def pin_key(row):
+    """고정 구획 정렬 열쇠(이슈 #20011, 순수) — 접힌 행은 `_pin_rank`(고정 구성원 최솟값), 아니면 `pin_rank`.
+
+    NULL(옛 코드가 꽂은 고정)은 **앞**에 선다 — 새 고정은 지금 최댓값 + 1 로 끝에 붙는데(`set_pinned`), NULL 을 끝에
+    두면 새 고정이 옛 고정들 위로 뛰어오른다(라이브 실측: 옛 #6·#11 뒤에 #5 를 고정하자 5, 11, 6). 안정 정렬과 함께
+    쓴다 — 같은 값(옛 고정끼리)이면 기존 차례(rank 계약) 그대로다."""
+    r = row["_pin_rank"] if "_pin_rank" in row.keys() else row["pin_rank"] if "pin_rank" in row.keys() else None
+    return (r is not None, r or 0)
 
 
 def set_plan_days(conn, iid, days):
@@ -5694,6 +5774,9 @@ def collapse_chains(conn, rows):
         # 행이 대표라, 숨은 구성원의 핀이 안 보이면 "핀 꽂았는데 목록에서
         # 사라졌다"가 된다.
         disp["_pinned"] = 1 if any(m.get("pinned") for m in chain) else 0
+        # 고정 구획 안 차례(이슈 #20011) — 고정 구성원 pin_rank 의 최솟값(없으면 None, `pin_key` 가 앞에 세운다 — 옛 고정)
+        disp["_pin_rank"] = min((m["pin_rank"] for m in chain if m.get("pinned") and m.get("pin_rank") is not None),
+                                default=None)
         disp["_rep_state"], disp["_chain_n"] = rep_state, chain_n
         disp["_sort"] = (root["rank"] is None,
                          root["rank"] if root["rank"] is not None else 0,

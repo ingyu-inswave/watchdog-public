@@ -42,7 +42,7 @@ def test_issue_row_sheet_lines_in_order_without_decision():
     # 덧줄은 「세션 n번 띄움」 한 줄뿐(이슈 #2417 판단 8·9 — 결정 판 없음)
     assert '<div class="rp-info" hidden><p class="wf-si">세션 0번 띄움</p></div>' in h
     assert "data-rp-primary" not in h
-    assert _lines(h) == ["띄우기", fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == ["띄우기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     tail = _hidden_tail(h)
     assert 'href="/issues/5#launch"' in tail and 'href="/issues/5/talk"' in tail and 'href="/issues/5"' in tail
     assert h.count("data-nav-main") == 1                       # Enter 표적은 본문 링크 하나
@@ -54,7 +54,7 @@ def test_round_end_row_adds_next_round_line_before_talk():
     (r,) = _rows([_issue(5)])
     r["next_bg"] = "abcd1234"
     h = fv.row_html(r, token="T")
-    assert _lines(h) == ["띄우기", fv.SHEET_ROUND, fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == ["띄우기", fv.SHEET_ROUND, fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     form = re.search(r'<form action="/sessions/launch" method="post">(.*?)</form>', _hidden_tail(h), re.S).group(1)
     for k, v in (("token", "T"), ("iid", "5"), ("s", "abcd1234"), ("back", "flow")):
         assert f'name="{k}" value="{v}"' in form, k
@@ -92,7 +92,7 @@ def test_decision_row_carries_the_shared_board_and_its_primary():
     h = fv.row_html(r, token="T")
     assert re.search(rf' data-lp data-dp-root data-rp-full data-rp-keep data-ask-iid="{iid}">', h)   # #20004 2.6 보내는 중 자리
     tail = _hidden_tail(h)
-    assert _lines(h) == ["답하기", fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == ["답하기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     pri = re.search(r'<div class="rp-p" data-rp-primary>(<button[^>]*>)', tail).group(1)
     assert f'data-dp-go data-dkey="dec-{iid}"' in pri
     info = tail[tail.index('<div class="rp-info" hidden>'):]
@@ -150,7 +150,7 @@ def test_done_launch_row_sheet_order_and_primary():
               {1: _fact(1, "done", rep_n=1), 2408: _fact(2408, title="새 판")})
     assert r["verdict"] == "launch"
     h = fv.row_html(r, token="T")
-    assert _lines(h) == ["리포트 열기", fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == ["리포트 열기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     assert _primary(h) == ("후속 #2408 띄우러 가기", "/issues/2408#launch", "launch")
     tail = _hidden_tail(h)
     assert 'href="/issues/1/report/91"' in tail and 'href="/issues/1/talk"' in tail
@@ -169,7 +169,7 @@ def test_done_many_followups_sheet():
     h = fv.row_html(r, token="T")
     assert _primary(h) == ("후속 #1620 띄우러 가기", "/issues/1620#launch", "launch")
     assert _lines(h) == ["후속 #1621 띄우러 가기", "후속 #1622 띄우러 가기", "후속 #1619 열기 (닫힘)", "리포트 열기",
-                         fv.SHEET_TALK, fv.SHEET_OPEN]
+                         fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     tail = _hidden_tail(h)
     assert 'href="/issues/1621#launch"' in tail and 'href="/issues/1619"' in tail
 
@@ -180,7 +180,7 @@ def test_done_check_row_primary_opens_first_open_followup():
     assert r["verdict"] == "check"
     h = fv.row_html(r, token="T")
     assert _primary(h) == ("후속 #4 열기", "/issues/4", "arrow_right_alt")
-    assert _lines(h) == [fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     assert "· 이슈 4 ([인계] 로그)" in _info(h) and "리포트 없음" in _info(h)
 
 
@@ -189,14 +189,14 @@ def test_done_end_row_primary_is_latest_report_of_n():
     assert r["verdict"] == "end"
     h = fv.row_html(r, token="T")
     assert _primary(h) == ("최신 리포트 열기 (3개 중)", "/issues/1/report/93", "description")
-    assert _lines(h) == [fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
 
 
 def test_done_end_row_without_report_primary_is_open_issue():
     r = _done([_closed(1)], [], {1: dict(_fact(1, "done"), files_n=2, mine="이어서 <b>해</b>", sess_n=3)})
     h = fv.row_html(r, token="T")
     assert _primary(h) == (fv.SHEET_OPEN, "/issues/1", "article")
-    assert _lines(h) == [fv.SHEET_TALK]                                         # 위 줄에 「이슈 열기」 없음
+    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK]                                         # 위 줄에 「이슈 열기」 없음
     info = _info(h)
     assert "리포트 없음" in info and "첨부 파일 2개 · 이슈 정보 면에서" in info
     assert "세션 3번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;" in info and "<b>해</b>" not in info
@@ -208,7 +208,7 @@ def test_round_end_row_primary_is_next_round_form():
     h = fv.row_html(r, token="T")
     text, ref, ic = _primary(h)
     assert (text, ref, ic) == (fv.SHEET_ROUND, "/sessions/launch", "play_circle")
-    assert fv.SHEET_ROUND not in _lines(h) and _lines(h) == [fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert fv.SHEET_ROUND not in _lines(h) and _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     pri = re.search(r'<div class="rp-p" data-rp-primary>(.*?)</div></div>', _hidden_tail(h), re.S).group(1)
     for k, v in (("token", "T"), ("iid", "5"), ("s", "abcd1234"), ("back", "flow")):
         assert f'name="{k}" value="{v}"' in pri, k
@@ -237,7 +237,7 @@ def test_other_rows_keep_their_lines_with_talk_href_and_session_line():
                  ffacts={1: dict(_fact(1, "doing", sess_n=2), sid8="abcd1234", mine="계속")})
     assert r["bucket"] == "run" and r["talk_href"] == "/issues/1/talk#s-abcd1234"
     h = fv.row_html(r, token="T")
-    assert _lines(h) == ["열기", fv.SHEET_TALK, fv.SHEET_OPEN] and _primary(h) is None
+    assert _lines(h) == ["열기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN] and _primary(h) is None
     assert 'href="/issues/1/talk#s-abcd1234"' in _hidden_tail(h)
     assert '<p class="wf-si">세션 2번 띄움 · 나: 계속</p>' in _info(h)
 
@@ -432,12 +432,12 @@ def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
     held = got["held"]
     assert held["on"] and held["full"] and held["path"] == "/issues" and held["board"]
     assert held["title"] == f"#{iid} 결정 걸린 이슈"   # 시트 머리도 번호와 제목 사이 띄움(행 CSS 여백이 시트엔 없다 — live 실측)
-    assert held["lines"] == ["답하기", fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert held["lines"] == ["답하기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     assert held["foot"] == [{"text": "물음 1개 중 0개 골랐다", "disabled": True}]
     assert got["back"]["on"] is False and got["back"]["path"] == "/issues"
     pl = got["plain"]
     assert pl["on"] and not pl["full"] and not pl["board"] and pl["foot"] == []
-    assert pl["lines"] == ["띄우기", fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert pl["lines"] == ["띄우기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     assert got["plainOpen"] == f"/issues/{plain}"
     assert got["picked"]["foot"] == [{"text": "고른 대로 답하기", "disabled": False}]
     assert got["swapped"] is True                                    # 30초 갱신이 목록을 갈았다

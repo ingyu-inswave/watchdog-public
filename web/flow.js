@@ -218,8 +218,9 @@
     if (el && !(el.tagName === 'INPUT' && /^(checkbox|radio|hidden)$/i.test(el.type || ''))
         && !(el.matches && el.matches('[data-wd-filter]'))) return true;
     if (window.esqSwipe && window.esqSwipe.pending && window.esqSwipe.pending()) return true;
+    /* 고정 구획을 끄는 중(`[data-pinsort].dnd`, web/pinsort.js — 이슈 #20011)이면 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
     return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open],'
-      + ' details.rowmenu[open], dialog[open]');
+      + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
      뿌리에 `data-unsent="1"` 이 선 것(파일을 JS 가 쥐고 있어 입력값에 안 보이는 칸)과 바꿔 둔 고르기도 안 낸 것으로

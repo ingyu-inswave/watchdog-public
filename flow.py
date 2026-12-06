@@ -715,6 +715,11 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
                            sess_pending=sess_pending)
         r["deferred"] = (pending is not None and r["action"]["kind"] == "answer"
                          and not sum(pending.get(x, 0) for x in ids))
+        # 고정(이슈 #20011) — 그리는 층(`flow_view.render_list`)이 맨 위 고정 구획으로 뽑는다. bucket 은 그대로다(지금 화면도
+        # 이 행을 쓴다). 사슬은 구성원 any(`_pinned`), 차례는 고정 구성원 최솟값(`_pin_rank`). 사슬 행 밖(예외·이슈 없음·멈춤)엔
+        # 키가 없다 — 읽는 쪽은 `r.get("pin")`
+        r["pin"] = bool(i.get("_pinned") or i.get("pinned"))
+        r["pin_rank"] = i.get("_pin_rank", i.get("pin_rank"))
         out.append(r)
         out += _member_stalls(i, r, member_issues or {}, mine, by_req.get(i["id"], []), dcounts, blockers, ids,
                               superseded=superseded, now=now, viewer=viewer, sess_users=sess_users)
@@ -728,7 +733,9 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     out.sort(key=lambda r: (rank[r["bucket"]],) + _sort_key(r, order))
     # 상한은 끝 판정 닫힌 행에만 건다 — 회차 끝·띄울 일 남음·후속 확인은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다
     # (이슈 #1117 → #2417 판단 14)
-    done = [r for r in out if r["bucket"] == "done" and r.get("layer") == "closed" and r.get("verdict") == "end"]
+    # 고정한 닫힌 이슈는 세지도 자르지도 않는다(이슈 #20011) — 고정 구획에 서는 행이라 늦게 닫힌 순 상한 밖이어도 남는다
+    done = [r for r in out if r["bucket"] == "done" and r.get("layer") == "closed" and r.get("verdict") == "end"
+            and not r.get("pin")]
     cut = {id(r) for r in done[DONE_CAP:]}
     for r in done[:DONE_CAP]:
         r["closed_more"] = len(cut)
@@ -884,6 +891,10 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
              if m["state"] in _ACTIVE or (m["state"] == "failed" and not superseded(m))}
     if include_doing:
         want |= {r["id"] for r in tracker.list_issues(conn, state="doing")}
+    if done_facts:
+        # 고정 이슈(이슈 #20011) — 차례별 보기 맨 위 고정 구획은 목록 상한·최근 끝남 밖의 고정 이슈도 싣는다. 보관·조각은
+        # 아래 `want - have` 루프가 거른다. 지금 화면(done_facts 거짓)은 고정을 모르니 더하지 않는다
+        want |= {r["id"] for r in conn.execute("SELECT id FROM issue_task WHERE pinned=1")}
     extra = [r for r in tracker.recent_done(conn, DONE_FETCH) if r["id"] not in have]
     have |= {r["id"] for r in extra}
     if done_facts:

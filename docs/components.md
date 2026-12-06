@@ -1151,6 +1151,8 @@ git 은 한 번도 돌리지 않는다. 인계 파일(`HANDOFF.md`) 탐색은 �
 
 목록 접기는 `collapse_chains` 가 한다. 화면에 서는 행은 사슬 말단의 미완 이슈 자체이고, 정렬 키는 root 다. 사슬 전체가 done 이면 표시 행도 root 가 된다(2026-08-17 스펙 A).
 
+고정 구획 안 차례는 `issue.pin_rank` 칸이다(이슈 #20011). `set_pinned` 가 고정할 때 끝에 붙이고 해제할 때 지우며, 끌기 저장은 `pin_order`(사슬 시작점으로 대상 고정 구성원을 찾아 그들이 가진 자리 값을 새 차례로 되나눔, 목록 밖 고정·rank·updated 불변)다. `collapse_chains` 는 고정 구성원 최솟값을 `_pin_rank` 로 달고, 그리는 쪽은 `pin_key`(NULL 인 옛 고정이 앞)로 정렬한다. `_ORDER`·`_QUEUE_ORDER` 에는 넣지 않는다 — 상세는 [`console-screens.md`](console-screens.md) 「목록과 PIN」.
+
 ### 세션 이벤트
 
 세션 이벤트(스펙 C)는 append-only 인 `session_event` 테이블에 쌓인다. 다루는 함수는 `add_event`, `events`, `notify_sessions`, `chain_has_notify` 이고, 세션별 알림 여부는 `issue_session.notify` 컬럼이 든다. 어디서 기록하고 어느 화면에 보이는지는 [`docs/sessions.md`](sessions.md) 와 [`docs/console-screens.md`](console-screens.md) 에 있다.
