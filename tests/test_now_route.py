@@ -21,6 +21,13 @@ def test_done_fragment_route():
     assert code == 200 and body.lstrip().startswith('<div class="nw-done"')
 
 
+def test_pins_fragment_route():
+    """고정 조각(이슈 #20011 판 2) — 라우트를 지나 뿌리 `nw-pin` 이 선다."""
+    with LiveConsole() as lc:
+        code, body = lc.get("/now/pins")
+    assert code == 200 and body.lstrip().startswith('<div class="nw-pin"')
+
+
 def test_now_tokens_is_a_fragment_slot():
     assert "now.tokens" in plugin_registry.FRAGMENT_SLOTS
 

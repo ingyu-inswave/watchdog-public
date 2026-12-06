@@ -1,6 +1,6 @@
 """첫 화면 「지금」 그림(이슈 #1214, spec 1213 §3.1·§3.6, 시안 ①·②).
 
-쪽(`render_page`)은 골격만 그린다(#2349 Task 8) — `.nw-pg` 한 단에 위에서 아래로 손댈 것 자리(`/now/next`, `now_list`) ·
+쪽(`render_page`)은 골격만 그린다(#2349 Task 8) — `.nw-pg` 한 단에 위에서 아래로 고정 자리(`/now/pins`, 이슈 #20011 판 2) · 손댈 것 자리(`/now/next`, `now_list`) ·
 방금 처리 자리 · 돌고 있음 자리(`/now/cards`) · 오늘 끝남 자리(`/now/done`) · 머지·내보내기 절 · 새로 맡기기 자리(`/delegate/card`)
 · 할 일 입력. 행은 모두 공용 행 → 판 부품(`rowpanel`)이다. 조각은 세션 목록 캐시를 읽어 첫 기동에도 쪽이 막히지 않는다.
 세션 상태를 아직 못 모았으면 「모으는 중」 한 줄과 `data-refetch`(4·8·16·32초 백오프, `web/frag.js`)로 선다. 자동 갱신은
@@ -27,6 +27,7 @@ import tracker
 import ui
 
 CARDS_PATH = "/now/cards"
+PINS_PATH = "/now/pins"         # 고정 조각(이슈 #20011 판 2) — 쪽 맨 위, 차례별 보기 고정 구획과 같은 집합·같은 차례
 NEXT_PATH = "/now/next"         # 다음 할 일 조각(이슈 #1327) — `next_view.PATH` 와 같은 값(그 모듈을 부르지 않으려 글자로 둔다)
 TITLE = "지금"
 CHAIN_FULL_MAX = 5          # 다음 판이 이보다 많으면 첫 판·끝 판만 이름, 가운데는 번호(계획 D6)
@@ -239,6 +240,51 @@ def _free_row(free):
 
 def _sect(head_html, body, *, extra=""):
     return f'<section class="nw-sect"{extra}><div class="nw-head"><h2>{head_html}</h2></div>{body}</section>'
+
+
+def _pin_row(r, token):
+    """고정 행 하나(이슈 #20011 판 2 D2) — 공용 두 줄 행. 아이콘은 흐름 고리, 꼬리는 구획 낱말(`flow.BUCKETS` 이름) + 흐름 상태
+    글, 판 줄은 대화 보기 · (흐름 동작) · 이슈 열기. 폰에서 밀면 왼쪽 대화·오른쪽 정보(돌고 있음 행과 같은 표식)."""
+    import flow
+    iid = int(r["iid"])
+    talk = _talk_href(r)
+    lines = (_line(talk, ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
+             + _line(f"/issues/{iid}", ui.icon("article"), "이슈 열기"))
+    word = next((name for b, name, _m in flow.BUCKETS if b == r.get("bucket")), "")
+    tail = f'<span class="nw-k st-{flow_view.tail_tone(r)}">{ui.esc(word)}</span>' if word else ""
+    status = r.get("status") or ""
+    if word and (status == word or status.startswith(word + " · ")):
+        status = status[len(word) + 3:]           # 「대기 · 대기」처럼 상태 글 앞 낱말이 구획 낱말과 같으면 한 번만
+    if status:
+        tail += (" · " if tail else "") + ui.esc(status)
+    attrs = f' data-iid="{iid}"' + flow_view.swipe_go_attrs(iid, talk)
+    return rowpanel.row(key=f"pin-{iid}", icon="", icon_html=f'<span class="nw-ic">{flow_view.ring(r)}</span>',
+                        title_html=_run_title(r), tail_html=tail, acts_html=rowpanel.acts(lines, ""), attrs=attrs)
+
+
+def render_pins(rows, *, token):
+    """고정 조각(`GET /now/pins`, 이슈 #20011 판 2 D2) — 뿌리 `<div class="nw-pin">`. rows 는 `flow_view.pin_rows` 가 낸 고정
+    차례 그대로다. 0건이면 뿌리만 서고 절이 없다 — 고정 없는 사람에게 빈 「고정」 머리를 세우지 않는다. 손댈 것·돌고 있음·
+    오늘 끝남 절은 그대로라 고정 이슈가 거기에도 설 수 있다(그 절은 답·멈춤 신호 갈래다)."""
+    rows = [r for r in rows if r.get("iid") is not None]
+    body = ""
+    if rows:
+        head = f'{flow_view.PIN_NAME} <span class="nw-cnt">{len(rows)}</span>'
+        body = _sect(head, "".join(_pin_row(r, token) for r in rows))
+    return f'<div class="nw-pin" data-src="{ui.addr(PINS_PATH)}">{body}</div>'
+
+
+def render_pins_fragment(token, *, now=None):
+    """고정 조각 — 연결을 열어 `flow_view.pin_rows` → `render_pins`. 무엇이 터져도 조각 뿌리는 서고 경고 하나로 접는다."""
+    try:
+        conn = tracker.connect()
+        try:
+            rows = flow_view.pin_rows(conn, now=now, **flow_view._viewer())
+        finally:
+            conn.close()
+        return render_pins(rows, token=token)
+    except Exception as e:                                  # noqa: BLE001
+        return '<div class="nw-pin">' + ui.alert("고정 이슈를 못 읽었다", f"{type(e).__name__}: {e}") + "</div>"
 
 
 def render_cards(m, *, token):
@@ -472,7 +518,7 @@ def _wait_slot(cls, path, head):
 
 
 def render_page(token, *, added=None, snap=None, now=None, nx=""):
-    """「지금」 쪽 골격(#2349 Task 8) — `.nw-pg` 한 단: 손댈 것 자리 → 방금 처리 자리 → 돌고 있음 자리 → 오늘 끝남 자리 →
+    """「지금」 쪽 골격(#2349 Task 8) — `.nw-pg` 한 단: 고정 자리(이슈 #20011 판 2) → 손댈 것 자리 → 방금 처리 자리 → 돌고 있음 자리 → 오늘 끝남 자리 →
     머지·내보내기 절 → 새로 맡기기 자리 → 할 일 입력. 조각 자리(`data-frag`)라 첫 그림은 막히지 않는다. 알림 경로 띠는 판 밖 맨 위.
     조각 경로는 글자로만 둔다 — 그 모듈들(`next_view`·`delegate_view`)을 이 모듈이 부르지 않는다. 지금 쪽은 플러그인 조각 자리
     `now.tokens` 를 부르지 않는다(고정 결정 — 자리 등록은 그대로). 신호 띠 자리 `now.tiles` 는 오늘 화면과 함께 걷었다(#2348 판 4)."""
@@ -492,6 +538,8 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
         except Exception as e:                              # noqa: BLE001
             merge_html = ui.alert("머지·내보내기를 못 읽었다", f"{type(e).__name__}: {e}")
     body = (band + '<div class="nw-pg" data-own-ptr>'
+            # 고정 자리(이슈 #20011 판 2 D2) — 머리·「불러오는 중」 없는 빈 자리. 고정 없는 사람에게 「고정」 머리가 번쩍이지 않게
+            + f'<div class="nw-pin" data-frag="{ui.addr(PINS_PATH)}"></div>'
             + _wait_slot("nw-todo", NEXT_PATH, "손댈 것")
             # 「방금 처리」 자리(이슈 #1229 D2 → #2349 판단 54·56) — 조각 밖이라 조각을 다시 받아도 산다. `data-rp="1"` 이면
             # web/recent_done.js 가 한 줄 행으로 그린다. `delegate_view.recent_slot` 과 같은 글에 표식 하나를 더했다(그 모듈은 부르지 않는다)

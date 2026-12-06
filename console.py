@@ -3318,6 +3318,9 @@ class Handler(BaseHTTPRequestHandler):
                 # 지금 화면 왼쪽 카드 조각(이슈 #1214) — 차례별 보기의 `/issues/flow` 처럼 코어 조각은 `/fragment/`
                 # 밖에 둔다(`/fragment/` 는 전부 플러그인 행이다). 세션 상태가 아직이면 조각이 `data-refetch` 를 단다.
                 code, body = 200, now_view.render_cards_fragment(auth.page_token())
+            elif u.path == now_view.PINS_PATH:
+                # 지금 화면 고정 조각(이슈 #20011 판 2) — 쪽 맨 위, 차례별 보기 고정 구획과 같은 고정 행
+                code, body = 200, now_view.render_pins_fragment(auth.page_token())
             elif u.path == now_view.DONE_PATH:
                 # 지금 화면 오늘 끝남 조각(이슈 #2349 Task 7) — 오늘 00:00 뒤 닫힘·머지·리포트를 이슈마다 한 줄
                 code, body = 200, now_view.render_done_fragment(auth.page_token())

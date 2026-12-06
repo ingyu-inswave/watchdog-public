@@ -9,6 +9,7 @@
 (`have` = `transcript.sid_names()`). 날짜 칼은 쓰지 않는다 — 「남았나」는 파일 유무가 정본이다. 세션이 있었는데
 기록이 지워진 이슈는 싣지 않고 수만 센다(`rows` 의 둘째 값, 빈 상태 안내용 `gone`).
 """
+import time
 import urllib.parse
 from typing import NamedTuple
 
@@ -227,10 +228,66 @@ def _end(dropped, n_orphans, flt):
     return out
 
 
+PIN_TTL = 10                       # 펼침 판 고정 행 기억 초(머지 전 리뷰 — 치는 대로·「더 보기」마다 흐름을 다시 모으지 않게)
+_PIN_MEMO = {}                     # "rows" → (서명, 잰 시각 monotonic, 고정 행 목록)
+
+
+def _pin_sig(conn):
+    """고정 상태 서명 — `issue_task` 의 고정 이슈 `(id, pin_rank)` 를 id 차례로. 빈 튜플이면 고정이 없다. 고정·해제·끌기가
+    서명을 바꾸니 기억이 그 자리에서 무너진다."""
+    return tuple((r[0], r[1]) for r in conn.execute("SELECT id, pin_rank FROM issue_task WHERE pinned=1 ORDER BY id"))
+
+
+def _pin_material(conn, now):
+    """펼침 판 고정 행(`flow_view.pin_rows`) — 고정이 없으면 흐름을 모으지 않고 빈 목록. 있으면 서명(고정 상태 + 보는 사람)이
+    같고 `PIN_TTL` 초 안이면 기억한 행을 쓴다. `now` 를 준 호출(시험)은 기억을 건너뛴다(`flow.collect` 의 `now` 와 같은 규칙)."""
+    import flow_view  # 함수 안 — 순환을 피한다
+    pinned = _pin_sig(conn)
+    if not pinned:
+        return []
+    viewer = flow_view._viewer()
+    if now is not None:
+        return flow_view.pin_rows(conn, now=now, **viewer)
+    sig = (pinned, tuple(sorted(viewer.items())))
+    t = time.monotonic()
+    hit = _PIN_MEMO.get("rows")
+    if hit and hit[0] == sig and t - hit[1] < PIN_TTL:
+        return hit[2]
+    rows = flow_view.pin_rows(conn, **viewer)
+    _PIN_MEMO["rows"] = (sig, t, rows)
+    return rows
+
+
+def _pin_match(r, flt):
+    """고정 행 거르기 — 표시 이슈 번호·제목, 그리고 사슬 구성원 번호(이슈 목록 `tracker.filter_match` 처럼)."""
+    return _match(r["iid"], r.get("title"), flt) or any(_match(m, "", flt) for m in (r.get("member_ids") or ()))
+
+
+def _pins(conn, flt, now):
+    """펼침 판 고정 절 재료(이슈 #20011 판 2 D4) — (고정 행 html 목록, 뺄 이슈 id 집합). 행은 `_pin_material`(고정 차례, 짧게
+    기억)을 거르기 `flt` 로 `_pin_match` 하고, 그림은 메뉴 시트 꼴과 같은 `flow_view._talk_top_row`(대화 주소·보낸 글은
+    `donefacts.facts` 한 번). 뺄 id 는 실린 고정 행의 표시 이슈 + 사슬 구성원 — 대화 행 묶음에 두 번 서지 않게. 고정 재료가
+    터지면 둘 다 빈 값."""
+    import donefacts
+    import flow_view  # 함수 안 — 순환을 피한다
+    try:
+        pins = [r for r in _pin_material(conn, now)
+                if r.get("iid") is not None and r.get("bucket") in flow_view.TALK_TOP_WORD and _pin_match(r, flt)]
+        ff = donefacts.facts(conn, [r["iid"] for r in pins]) if pins else {}
+        html = [flow_view._talk_top_row(r, ff.get(r["iid"]), pin=True) for r in pins]
+    except Exception:  # noqa: BLE001 — 고정 재료 하나로 대화 목록이 죽지 않게(종전대로)
+        return [], set()
+    skip = {int(r["iid"]) for r in pins} | {int(m) for r in pins for m in (r.get("member_ids") or ())}
+    return html, skip
+
+
 def render_list(q, *, now=None):
     """`/sessions/talk` 조각. 질의 `q`(거르기)·`p`(「그 밖」 묶음의 쪽, 0부터)·`top`(1~3 — 메뉴 시트 꼴). `top` 꼴은
     이슈 목록 행(내 차례 → 진행 중)에서 그린다(`flow_view.talk_top`, 이슈 #2417 판단 6) — 대화 판정을 따로 재지 않는다.
-    거르기·쪽 꼴(대화 면 펼침 판)은 이 모듈의 판정 묶음 그대로다. 실패는 조각 모양 alert 하나다."""
+    거르기·쪽 꼴(대화 면 펼침 판)은 이 모듈의 판정 묶음 그대로다. 실패는 조각 모양 alert 하나다.
+
+    고정(이슈 #20011 판 2 D4): 첫 쪽 맨 위에 「고정 n」 절(`_pins`, 거르기 적용). 고정 행의 이슈는 나를 기다림·일하는 중·그 밖에서
+    빼고 쪽 나누기도 뺀 뒤로 센다 — 뒤 쪽엔 절이 없어도 빼기는 한다. 대화 행도 고정도 없을 때만 종전 빈 상태."""
     flt = _q1(q, "q")
     top = _q1(q, "top")
     top = int(top) if top.isdecimal() and 1 <= int(top) <= TOP_MAX else 0
@@ -245,7 +302,9 @@ def render_list(q, *, now=None):
         conn = tracker.connect()
         try:
             rs, dropped = rows(conn, verdicts=verdicts, have=have, q=flt)
-            if not rs:
+            pins, skip = _pins(conn, flt, now)
+            rs = [r for r in rs if r.iid not in skip]
+            if not pins and not rs:
                 if flt.strip():
                     return stale + _empty(flt, conn, verdicts, have)
                 return stale + ui.empty("대화가 없다") + _end(dropped, orphans(sl_rows), flt)
@@ -265,6 +324,9 @@ def render_list(q, *, now=None):
     if pg:                                     # 뒤 쪽은 묶음 머리 없이 줄과 꼬리만 — 글이 「더 보기」 단추 자리에 들어간다
         return "".join(cell(r) for r in chunk) + tail
     out = stale
+    if pins:
+        out += (f'<section class="sl-grp sl-pin tl-grp"><h2 class="sl-sec">고정 <b>{len(pins)}</b></h2>'
+                f'<div class="sl-list tl-list">{"".join(pins)}</div></section>')
     for g, name in (("wait", "나를 기다림"), ("work", "일하는 중")):
         mine = [r for r in rs if r.group == g]
         if mine:

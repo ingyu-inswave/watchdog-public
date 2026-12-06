@@ -3929,7 +3929,8 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
    색은 토큰만, 간격은 4의 배수. 고른 행 바탕은 셸 그대로(`--sel-bg`, 결정 2349.2 의 1). 데스크톱·폰 경계 1180px */
 .nw-pg{font-size:14px;line-height:1.5}
 .nw-sect{margin:16px 0 0}
-.nw-pg>:first-child .nw-sect,.nw-pg>.nw-sect:first-child{margin-top:0}
+/* 맨 앞 자리는 고정 조각(이슈 #20011 판 2) — 고정이 없으면 빈 뿌리(`:empty`)라 그다음 절이 맨 위 간격 0 을 이어받는다 */
+.nw-pg>:first-child .nw-sect,.nw-pg>.nw-sect:first-child,.nw-pg>.nw-pin:empty+* .nw-sect{margin-top:0}
 .nw-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}
 .nw-head h2{margin:0;font-size:14px;font-weight:600}
 .nw-cnt{color:var(--muted);font-weight:400}

@@ -130,11 +130,11 @@
   /* ③-4 첫 행 힌트(Task 5) — 세션당 한 번, 손댈 것의 리포트 행(봤음 밀기, #2349 판단 27). 이슈 상세(머리 한 줄)에는 걸지 않는다 */
   if(NOW_PAGE)S.hint('.nw-todo .rp-row[data-swipe-l="seen"]');
 
-  /* ③-2 지금 화면 당겨서 새로고침(폰 판정일 때만) — 손댈 것·돌고 있음·오늘 끝남 세 조각만 다시 받는다(#2349 빈칸 14). 할 일
+  /* ③-2 지금 화면 당겨서 새로고침(폰 판정일 때만) — 고정(이슈 #20011 판 2)·손댈 것·돌고 있음·오늘 끝남 네 조각만 다시 받는다(#2349 빈칸 14). 할 일
      입력 값은 그대로 */
   var pl=null,ptr=null;
   function parts(){
-    return ['.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'].map(function(s){return document.querySelector(s);})
+    return ['.nw-pin[data-src]','.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'].map(function(s){return document.querySelector(s);})
       .filter(Boolean);
   }
   /* 당기기의 주인 표식 — sheet.js 는 이 표식이 있으면 제 당기기(전체 reload)를 안 시작한다 */
@@ -196,7 +196,7 @@
      (이슈 상세 머리 한 줄)에는 멈춤 행 밀기도 없다 */
   function recentAdd(iid,kind,extra){if(window.esqRecent)window.esqRecent.add(iid,kind,extra);}
 
-  /* ④ 다시 받기 — 당기기와 같은 세 조각(빈칸 14). 뒤로가기(bfcache)·탭 복귀·미는 변경 때 web/fresh.js 가 이 hook 을
+  /* ④ 다시 받기 — 당기기와 같은 조각(빈칸 14, 고정 조각은 이슈 #20011 판 2). 뒤로가기(bfcache)·탭 복귀·미는 변경 때 web/fresh.js 가 이 hook 을
      부른다(이슈 #20004 설계 2.7). 제 pageshow 처리기는 두지 않는다 — 둘이 겹치면 조각을 두 번 받는다. fresh.js 가 이
      파일보다 늦게 실리므로 이름 공간을 지우지 않고 잇는다. 지금 화면에서만 건다 — 이 파일을 함께 싣는 이슈 상세는 세 조각이
      없어(빈 hook 이 되면 상세가 영영 안 바뀐다) hook 없이 fresh.js 의 reload 를 받는다 */

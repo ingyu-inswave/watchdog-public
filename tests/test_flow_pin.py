@@ -78,6 +78,80 @@ def test_collect_brings_pinned_issues_only_for_the_turn_view(cold_sessions, monk
     assert a not in [i["id"] for i in now_["issues"]]
 
 
+def _hide_from_list(monkeypatch, *ids):
+    """목록 상한·최근 끝남 밖에 있게 — 둘 다에서 뺀다."""
+    monkeypatch.setattr(tracker, "recent_done", lambda conn, limit: [])
+    real = tracker.list_issues
+    monkeypatch.setattr(tracker, "list_issues",
+                        lambda conn, **kw: [r for r in real(conn, **kw) if r["id"] not in ids])
+
+
+def test_collect_pins_arg_brings_pinned_issues_without_done_facts(cold_sessions, monkeypatch):
+    """판 2 D1 — `pins=True` 는 `done_facts` 없이도 고정 이슈를 모집단에 더한다(지금 화면·대화 목록 고정 자리)."""
+    conn = tracker.connect()
+    try:
+        a = new_issue(conn, "고정한 닫힌 이슈")
+        conn.execute("UPDATE issue SET state='done', done_at='2026-01-01T10:00:00' WHERE id=?", (a,))
+        conn.commit()
+        tracker.set_pinned(conn, a, 1)
+        _hide_from_list(monkeypatch, a)
+        on = flow.collect(conn, now=NOW, branches=False, pins=True)
+        off = flow.collect(conn, now=NOW, branches=False)
+    finally:
+        conn.close()
+    assert a in [i["id"] for i in on["issues"]]
+    assert a not in [i["id"] for i in off["issues"]]
+    assert "exceptions" not in on                                        # 끝난 행 재료는 여전히 done_facts 몫
+
+
+def test_pin_rows_orders_by_pin_rank_null_first_and_skips_archived(cold_sessions, monkeypatch):
+    conn = tracker.connect()
+    try:
+        a = new_issue(conn, "둘째 고정")
+        b = new_issue(conn, "첫째 고정")
+        c = new_issue(conn, "옛 고정(차례 없음)")
+        d = new_issue(conn, "보관한 고정")
+        e = new_issue(conn, "고정 아님")
+        closed = new_issue(conn, "고정한 닫힌 이슈")
+        conn.execute("UPDATE issue SET state='done', done_at='2026-01-01T10:00:00' WHERE id=?", (closed,))
+        for iid in (b, a, d, closed):
+            tracker.set_pinned(conn, iid, 1)
+        conn.execute("UPDATE issue SET pinned=1, pin_rank=NULL WHERE id=?", (c,))
+        conn.execute("UPDATE issue SET archived_until='2099-01-01' WHERE id=?", (d,))
+        conn.commit()
+        _hide_from_list(monkeypatch, closed, d)
+        got = fv.pin_rows(conn, now=NOW)
+    finally:
+        conn.close()
+    ids = [r["iid"] for r in got]
+    assert ids == [c, b, a, closed]                                      # NULL 앞 → pin_rank 차례, 닫힌 고정도
+    assert e not in ids and d not in ids
+    assert all(r.get("pin") for r in got)
+
+
+def test_pin_rows_chain_shows_open_member_and_orders_by_min_pinned_rank(cold_sessions, monkeypatch):
+    """사슬(머지 전 리뷰) — 고정한 닫힌 시작점 a(차례 3) → 고정한 닫힌 a2(차례 1) → 열린 a3(고정 아님, 표시 이슈). 행은 a3 으로
+    서고 고정이며, 차례는 고정 구성원 최솟값(1)이라 단독 고정 b(차례 2)보다 앞이다."""
+    conn = tracker.connect()
+    try:
+        a = new_issue(conn, "사슬 시작")
+        a2 = new_issue(conn, "사슬 둘째")
+        a3 = new_issue(conn, "사슬 셋째")
+        b = new_issue(conn, "단독 고정")
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, a2))
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a2, a3))
+        conn.execute("UPDATE issue SET state='done', done_at='2026-01-01T10:00:00' WHERE id IN (?,?)", (a, a2))
+        for iid, rank in ((a, 3), (a2, 1), (b, 2)):
+            conn.execute("UPDATE issue SET pinned=1, pin_rank=? WHERE id=?", (rank, iid))
+        conn.commit()
+        got = fv.pin_rows(conn, now=NOW)
+    finally:
+        conn.close()
+    assert [r["iid"] for r in got] == [a3, b]
+    chain = got[0]
+    assert chain["pin"] is True and chain["pin_rank"] == 1 and set(chain["member_ids"]) == {a, a2, a3}
+
+
 # ── flow_view.render_list ───────────────────────────────────────────────────
 
 def test_pin_section_stands_first_in_pin_rank_order_and_rows_leave_their_bucket():

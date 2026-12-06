@@ -866,7 +866,8 @@ def _fu_ids(material):
     return [f for v in material.get("followups", {}).values() for f, _v in v]
 
 
-def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, branches=True, done_facts=False):
+def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, branches=True, done_facts=False,
+            pins=False):
     """재료 dict — `rows(**재료)` 로 그대로 넘긴다(`notes`·`stale` 은 빼고). 세션 행은 세션 목록의 10초 캐시
     (`sessionlist._assembled`)를 빌린다 — `now` 를 준 호출(시험)은 캐시를 건너뛴다. ssh(agents)는 부르지 않는다.
 
@@ -877,7 +878,9 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
     branches: 거짓이면 브랜치 바로가기 재료(`_branches`, 행마다 git 조회)를 모으지 않는다 — 지금 화면은 안 그린다.
     done_facts: 참이면 끝난 행 재료(`_done_material` — 예외 행·후속·사실·팀)를 싣고, 열린 후속이 남은 닫힌 이슈
       (`donefacts.open_parents`, 날짜 칼 없음)를 모집단에 더한다(이슈 #2417). 차례별 보기(`build`)만 켠다 — 「지금」은
-      거짓이라 예외 행도 판정 재료도 없다(판단 33). `sess_pending`(첫 수집 중)은 이 값과 상관없이 늘 싣는다."""
+      거짓이라 예외 행도 판정 재료도 없다(판단 33). `sess_pending`(첫 수집 중)은 이 값과 상관없이 늘 싣는다.
+    pins: 참이면 `done_facts` 없이도 고정 이슈(`issue_task.pinned`)를 모집단에 더한다(이슈 #20011 판 2) — 지금 화면·대화
+      목록 맨 위 고정 자리가 차례별 보기와 같은 고정 집합을 읽게(`flow_view.pin_rows`). `done_facts` 참이면 늘 더한다."""
     # 세션 목록 캐시가 아예 없으면(첫 기동) 조립을 기다리지 않고 빈 세션 행 + 「모으는 중」 알림(`sl.PENDING`)으로 그린다
     (srows, notes, _hidden), stale = sl._assembled(False, now, wait=False)
     now = now or dt.datetime.now()
@@ -891,9 +894,10 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
              if m["state"] in _ACTIVE or (m["state"] == "failed" and not superseded(m))}
     if include_doing:
         want |= {r["id"] for r in tracker.list_issues(conn, state="doing")}
-    if done_facts:
+    if done_facts or pins:
         # 고정 이슈(이슈 #20011) — 차례별 보기 맨 위 고정 구획은 목록 상한·최근 끝남 밖의 고정 이슈도 싣는다. 보관·조각은
-        # 아래 `want - have` 루프가 거른다. 지금 화면(done_facts 거짓)은 고정을 모르니 더하지 않는다
+        # 아래 `want - have` 루프가 거른다. 지금 화면 본 재료(done_facts·pins 거짓)는 고정을 모르니 더하지 않는다 — 고정 자리는
+        # `pins=True` 로 따로 모은다(판 2)
         want |= {r["id"] for r in conn.execute("SELECT id FROM issue_task WHERE pinned=1")}
     extra = [r for r in tracker.recent_done(conn, DONE_FETCH) if r["id"] not in have]
     have |= {r["id"] for r in extra}

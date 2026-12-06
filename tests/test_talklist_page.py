@@ -30,6 +30,14 @@ def _add(conn, iid, title, created="2026-12-01T09:00:00", sid=None):
     return sid
 
 
+@pytest.fixture(autouse=True)
+def _fresh_pin_memo():
+    """펼침 판 고정 행 기억(`talklist._PIN_MEMO`)은 시험마다 비운다 — 앞 시험의 행이 같은 서명으로 새지 않게."""
+    talklist._PIN_MEMO.clear()
+    yield
+    talklist._PIN_MEMO.clear()
+
+
 @pytest.fixture
 def conn():
     c = tracker.connect()
@@ -252,6 +260,181 @@ def test_menu_top_says_failure_as_a_fragment_alert(monkeypatch):
     monkeypatch.setattr(flow, "collect", boom)
     html = talklist.render_list({"top": ["3"]}, now=NOW)
     assert "대화 목록을 만들 수 없다" in html and "db 잠김" in html and "<html" not in html
+
+
+def _pin(r, rank):
+    return {**r, "pin": True, "pin_rank": rank}
+
+
+_PIN_OUT = [_frow(1745, "me"), _pin(_frow(2294, "me"), 2), _frow(20002, "run", status="구현 · 도는 중"),
+            _pin(_frow(2400, "done", status="끝 · 닫힘 2시간 전"), 1), _pin(_frow(2401, "wait", status="대기"), None),
+            _frow(2417, "run")]
+
+
+def test_menu_top_puts_pins_first_outside_the_cap(monkeypatch):
+    """고정(이슈 #20011 판 2 D3) — 고정 행 전부가 고정 차례(NULL 앞)로 맨 앞, `top` 상한에 세지 않고 뒤 줄에 두 번 서지 않는다."""
+    _fake_flow(monkeypatch, _PIN_OUT)
+    html = talklist.render_list({"top": ["2"]}, now=NOW)
+    assert re.findall(r'data-iid="(\d+)"', html) == ["2401", "2400", "2294", "1745", "20002"]
+    assert html.count("tl-pin") == 3 and html.count(">push_pin<") == 3
+    assert 'class="msr msr--fill" aria-hidden="true">push_pin</span> <span class="tl-k' in html
+    assert 'class="tl-row tl-g-hold tl-pin"' in html and 'nw-k st-mute">대기<' in html
+    assert 'class="tl-row tl-g-done tl-pin"' in html and 'nw-k st-ok">최근 끝남<' in html
+    assert 'class="tl-row tl-g-me" href="/issues/1745/talk"' in html                # 고정 아닌 행엔 표식 없음
+    assert "이슈에서 모두 보기" in _text(html)
+    # 꼬리(머지 전 리뷰) — 대기 행은 「대기 · 대기」가 아니라 낱말 하나, 닫힌 행은 「닫힘」을 잃지 않는다
+    t = _text(html)
+    assert "대기 · 대기" not in t and "최근 끝남 · 끝 · 닫힘 2시간 전" in t
+
+
+def test_menu_top_collects_once_with_pins(monkeypatch):
+    """재료는 `collect(pins=True)` 한 번 — 고정 행과 뒤 줄을 같은 흐름 행에서 고른다(머지 전 리뷰)."""
+    import flow
+    calls = []
+
+    def collect(conn, **kw):
+        calls.append(kw)
+        return {"issues": [], "notes": [], "stale": ""}
+    monkeypatch.setattr(flow, "collect", collect)
+    monkeypatch.setattr(flow, "rows", lambda **got: list(_PIN_OUT))
+    html = talklist.render_list({"top": ["2"]}, now=NOW)
+    assert len(calls) == 1 and calls[0].get("pins") is True and calls[0].get("branches") is False
+    assert re.findall(r'data-iid="(\d+)"', html)[:3] == ["2401", "2400", "2294"]
+
+
+def test_menu_top_closed_pin_keeps_its_whole_status(monkeypatch):
+    _fake_flow(monkeypatch, [_pin(_frow(2400, "done", status="닫힘 · 2시간 전"), 1),
+                             _pin(_frow(2402, "done", status="회차 끝 · 3분 전 · 판 2 끝"), 2),
+                             _pin(_frow(2401, "wait", status="설계 · 선행 #3 기다림"), 3)])
+    t = _text(talklist.render_list({"top": ["3"]}, now=NOW))
+    assert "최근 끝남 · 닫힘 · 2시간 전" in t and "최근 끝남 · 회차 끝 · 3분 전 · 판 2 끝" in t
+    assert "대기 · 설계 · 선행 #3 기다림" in t
+
+
+def test_menu_top_without_pin_material_is_the_old_lines(monkeypatch):
+    import flow_view
+
+    def boom(conn, **kw):
+        raise RuntimeError("고정 못 읽음")
+    _fake_flow(monkeypatch, _PIN_OUT)
+    monkeypatch.setattr(flow_view, "_pins_of", boom)
+    html = talklist.render_list({"top": ["3"]}, now=NOW)
+    assert re.findall(r'data-iid="(\d+)"', html) == ["1745", "2294", "20002"]
+    assert "tl-pin" not in html and "push_pin" not in html and "고정 못 읽음" not in html
+
+
+# ── 펼침 판 꼴 고정 절(이슈 #20011 판 2 D4) ──
+
+def _fake_pins(monkeypatch, out):
+    import flow_view
+    monkeypatch.setattr(flow_view, "pin_rows", lambda conn, **kw: list(out))
+    monkeypatch.setattr(talklist, "_pin_sig", lambda conn: ((1, 1),))       # 고정이 있는 것으로 — 없으면 재료를 안 모은다
+
+
+def _sec(html, name):
+    m = re.search(rf'<h2 class="sl-sec">{name} <b>(\d+)</b>', html)
+    return int(m.group(1)) if m else None
+
+
+def test_panel_pin_section_first_and_rows_leave_their_groups(fake_rows, monkeypatch):
+    _fake_pins(monkeypatch, [_pin({**_frow(102, "run", title="도는 일 하나"), "member_ids": [102]}, 1),
+                             _pin({**_frow(250, "wait", title="대화 없는 고정", status="대기"), "member_ids": [250, 201]},
+                                  2)])
+    html = talklist.render_list({}, now=NOW)
+    assert html.index('class="sl-grp sl-pin tl-grp"') < html.index("나를 기다림")
+    assert _sec(html, "고정") == 2 and _sec(html, "일하는 중") == 1 and _sec(html, "그 밖") == 1
+    ids = re.findall(r'data-iid="(\d+)"', html)
+    assert ids[:2] == ["102", "250"] and ids.count("102") == 1 and "201" not in ids     # 사슬 구성원도 뺀다
+    assert html.count("tl-pin") == 2 and 'class="tl-row tl-g-hold tl-pin"' in html
+
+
+def test_panel_pin_section_filters_with_q(fake_rows, monkeypatch):
+    _fake_pins(monkeypatch, [_pin(_frow(102, "run", title="도는 일 하나"), 1), _pin(_frow(250, "wait", title="딴 일"), 2)])
+    html = talklist.render_list({"q": ["도는"]}, now=NOW)
+    assert _sec(html, "고정") == 1 and 'data-iid="250"' not in html
+    assert _sec(html, "일하는 중") == 1                                             # 103 만 — 102 는 고정 절에
+    only = talklist.render_list({"q": ["딴 일"]}, now=NOW)                          # 대화 행 없이 고정만 맞아도 빈 상태가 아니다
+    assert _sec(only, "고정") == 1 and "맞는 대화가 없다" not in only
+
+
+def test_panel_pin_filter_matches_chain_member_numbers(fake_rows, monkeypatch):
+    """거르기는 고정 행의 사슬 구성원 번호까지 본다(이슈 목록 `tracker.filter_match` 처럼) — 그 구성원의 대화 줄은 빠진다."""
+    _fake_pins(monkeypatch, [_pin({**_frow(250, "wait", title="사슬 대표"), "member_ids": [250, 103]}, 1)])
+    html = talklist.render_list({"q": ["103"]}, now=NOW)
+    assert _sec(html, "고정") == 1 and re.findall(r'data-iid="(\d+)"', html) == ["250"]
+
+
+def _count_pin_rows(monkeypatch, out=()):
+    import flow_view
+    calls = []
+
+    def fake(conn, **kw):
+        calls.append(kw)
+        return list(out)
+    monkeypatch.setattr(flow_view, "pin_rows", fake)
+    return calls
+
+
+def test_panel_without_pins_does_not_collect(fake_rows, monkeypatch):
+    calls = _count_pin_rows(monkeypatch)
+    talklist.render_list({}, now=NOW)
+    talklist.render_list({"q": ["도는"]}, now=NOW)
+    assert calls == []
+
+
+def test_panel_memo_reuses_rows_for_the_same_pin_state(conn, fake_rows, monkeypatch):
+    calls = _count_pin_rows(monkeypatch, [_pin({**_frow(102, "run", title="도는 일 하나"), "member_ids": [102]}, 1)])
+    tracker.set_pinned(conn, 102, 1)
+    first = talklist.render_list({}, now=NOW)
+    talklist.render_list({"q": ["도는"]}, now=NOW)
+    talklist.render_list({"p": ["1"]}, now=NOW)
+    assert len(calls) == 1 and _sec(first, "고정") == 1
+    tracker.set_pinned(conn, 103, 1)                                     # 고정 상태가 바뀌면 그 자리에서 다시 모은다
+    talklist.render_list({}, now=NOW)
+    assert len(calls) == 2
+    conn.execute("UPDATE issue SET pin_rank=9 WHERE id=102")              # 차례만 바뀌어도
+    conn.commit()
+    talklist.render_list({}, now=NOW)
+    assert len(calls) == 3
+    monkeypatch.setattr(talklist, "PIN_TTL", 0)                          # 기억 시간이 지나면
+    talklist.render_list({}, now=NOW)
+    assert len(calls) == 4
+
+
+def test_panel_memo_is_bypassed_when_now_is_given(conn, fake_rows, monkeypatch):
+    import datetime as dt
+    calls = _count_pin_rows(monkeypatch)
+    tracker.set_pinned(conn, 102, 1)
+    at = dt.datetime(2026, 12, 6, 10, 0, 0)
+    talklist.render_list({}, now=at)
+    talklist.render_list({}, now=at)
+    assert len(calls) == 2 and all(c.get("now") == at for c in calls)
+
+
+def test_panel_later_pages_have_no_pin_section_but_still_skip(fake_rows_40, monkeypatch):
+    _fake_pins(monkeypatch, [_pin(_frow(239, "wait", status="대기"), 1)])
+    first = talklist.render_list({}, now=NOW)
+    assert _sec(first, "고정") == 1 and _sec(first, "그 밖") == 39
+    second = talklist.render_list({"p": ["1"]}, now=NOW)
+    assert "sl-pin" not in second and len(_rows(second)) == 9 and 'data-iid="239"' not in second
+
+
+def test_panel_pin_section_from_the_real_pin_rows(conn, fake_rows):
+    """대역 없이 — DB 의 고정(`set_pinned`)이 `flow_view.pin_rows` 를 지나 고정 절에 선다(재료가 조용히 터져 빠지지 않는다)."""
+    tracker.set_pinned(conn, 102, 1)
+    html = talklist.render_list({}, now=NOW)
+    assert _sec(html, "고정") == 1 and _sec(html, "일하는 중") == 1
+    assert re.findall(r'data-iid="(\d+)"', html)[0] == "102"
+
+
+def test_panel_without_pin_material_is_the_old_list(fake_rows, monkeypatch):
+    import flow_view
+
+    def boom(conn, **kw):
+        raise RuntimeError("고정 못 읽음")
+    monkeypatch.setattr(flow_view, "pin_rows", boom)
+    html = talklist.render_list({}, now=NOW)
+    assert "sl-pin" not in html and _sec(html, "일하는 중") == 2 and len(_rows(html)) == 5
 
 
 def test_top_out_of_range_is_the_plain_fragment(fake_rows):

@@ -190,14 +190,15 @@ def test_page_and_forms_carry_base_path(monkeypatch):
     page = now_view.render_page("T")
     assert 'data-frag="/watchdog/now/cards"' in page and 'data-frag="/watchdog/now/next"' in page
     assert 'data-frag="/watchdog/now/done"' in page and 'data-issues="/watchdog/issues/"' in page
+    assert 'data-frag="/watchdog/now/pins"' in page
 
 
 def test_page_order_and_slots():
-    """골격(#2349 Task 8) — `.nw-pg` 한 단(당기기 주인 표식 `data-own-ptr`) 안에 손댈 것 → 방금 처리 → 돌고 있음 → 오늘 끝남 →
+    """골격(#2349 Task 8) — `.nw-pg` 한 단(당기기 주인 표식 `data-own-ptr`) 안에 고정(이슈 #20011 판 2) → 손댈 것 → 방금 처리 → 돌고 있음 → 오늘 끝남 →
     머지·내보내기 → 새로 맡기기 → 할 일 입력."""
     h = now_view.render_page("T", added=7)
     assert "<title>관제소 · 지금</title>" in h and '<div class="nw-pg" data-own-ptr>' in h
-    order = ['data-frag="/now/next"', 'class="dlg-recent"', 'data-frag="/now/cards"', 'data-frag="/now/done"',
+    order = ['data-frag="/now/pins"', 'data-frag="/now/next"', 'class="dlg-recent"', 'data-frag="/now/cards"', 'data-frag="/now/done"',
              "<h2>머지·내보내기 ", 'data-frag="/delegate/card"', 'action="/issues/new"']
     idx = [h.index(x) for x in order]
     assert idx == sorted(idx) and h.index('class="nw-pg"') < idx[0]
@@ -327,7 +328,8 @@ def test_now_js_desktop_first_row():
         assert needle in js, needle
     assert ".nw-row" not in js           # 옛 좁은 창 ⋯ 펼침은 지웠다
     nx = ui.NEXT_JS
-    assert "'.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'" in nx     # 당기기·bfcache 세 조각(빈칸 14)
+    # 당기기·bfcache 조각(빈칸 14) — 고정 자리(이슈 #20011 판 2)가 맨 앞
+    assert "'.nw-pin[data-src]','.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'" in nx
 
 
 _NOW_HARNESS = r"""
@@ -535,3 +537,81 @@ def test_subnav_row_names_its_group_for_screen_paging():
     assert ui.subnav("/issues").startswith('<div class="chips" data-subnav="/issues">')
     # 지금 화면은 첫 행 힌트를 손댈 것의 리포트 행(봤음 밀기)에 건다(이슈 #2349 판단 27)
     assert "S.hint('.nw-todo .rp-row[data-swipe-l=\"seen\"]')" in ui.NEXT_JS
+
+
+# ── 고정 조각(이슈 #20011 판 2 D2) ─────────────────────────────────────────────
+
+def _pin_rows(*issues_):
+    import tracker
+    from test_flow_page import _rows
+    return sorted((r for r in _rows(list(issues_)) if r.get("pin")), key=tracker.pin_key)
+
+
+def _pinned(iid, rank, state="open", **kw):
+    from test_flow_page import _issue
+    return _issue(iid, state, pinned=1, pin_rank=rank, **kw)
+
+
+def test_pins_fragment_empty_is_a_bare_root():
+    """고정 0 — 뿌리만 서고 절·머리가 없다(고정 없는 사람에게 「고정」 머리가 번쩍이지 않게)."""
+    assert now_view.render_pins([], token="T") == '<div class="nw-pin" data-src="/now/pins"></div>'
+
+
+def test_page_pin_slot_is_an_empty_div_first():
+    """쪽 골격의 고정 자리는 머리·「불러오는 중」 없는 빈 div 이고 손댈 것 자리 앞에 선다."""
+    h = now_view.render_page("T")
+    assert '<div class="nw-pin" data-frag="/now/pins"></div>' in h
+    assert h.index('data-frag="/now/pins"') < h.index('data-frag="/now/next"')
+
+
+def test_pins_fragment_rows_in_pin_order():
+    import re
+    from test_flow_page import TODAY, _issue
+    rows = _pin_rows(_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, 3, "done", done_at=TODAY + "T09:00:00"))
+    h = now_view.render_pins(rows, token="T")
+    assert h.startswith('<div class="nw-pin" data-src="/now/pins">')
+    assert '<h2>고정 <span class="nw-cnt">3</span></h2>' in h
+    assert re.findall(r'data-key="(pin-\d+)"', h) == ["pin-3", "pin-2", "pin-4"]
+    assert 'data-key="pin-1"' not in h
+    assert h.count('class="rp-row rp-2"') == 3
+    # 꼬리 — 구획 낱말 + 흐름 상태 글, 고리 아이콘, 판 줄(대화 보기 · 이슈 열기), 밀기 표식
+    assert ">대기</span>" in h and ">최근 끝남</span>" in h
+    assert h.count('class="wf-ring"') == 3
+    assert 'href="/issues/2/talk"' in h and 'href="/issues/2"' in h
+    assert 'data-iid="2" data-swipe-go' in h
+    assert "대기</span> · 대기" not in h                                  # 같은 낱말은 한 번만
+
+
+def test_pins_fragment_passes_viewer_and_folds_failure(monkeypatch):
+    import flow_view
+    seen = {}
+
+    def fake(conn, *, now=None, viewer=None):
+        seen["viewer"] = viewer
+        return []
+    monkeypatch.setattr(flow_view, "pin_rows", fake)
+    monkeypatch.setattr(flow_view, "_viewer", lambda: {"viewer": 11})
+    assert now_view.render_pins_fragment("T") == '<div class="nw-pin" data-src="/now/pins"></div>'
+    assert seen == {"viewer": 11}
+
+    def boom(conn, **kw):
+        raise RuntimeError("x")
+    monkeypatch.setattr(flow_view, "pin_rows", boom)
+    h = now_view.render_pins_fragment("T")
+    assert h.startswith('<div class="nw-pin">') and "고정 이슈를 못 읽었다" in h
+
+
+def test_now_js_refresh_parts_include_pins():
+    import ui
+    assert "'.nw-pin[data-src]','.nw-todo[data-src]'" in ui.NOW_JS
+
+
+def test_empty_pin_root_keeps_the_first_section_flush():
+    """고정이 없으면 맨 앞 자리는 빈 뿌리(`:empty` — 공백도 없다)이고 그다음 절(손댈 것)이 맨 위 간격 0 을 이어받는다(머지 전 리뷰)."""
+    css = _css()
+    assert ".nw-pg>.nw-pin:empty+* .nw-sect" in css
+    rule = css[css.index(".nw-pg>:first-child .nw-sect"):]
+    assert rule[:rule.index("}")].endswith("{margin-top:0")
+    h = now_view.render_page("T")
+    assert '<div class="nw-pin" data-frag="/now/pins"></div><div class="nw-todo' in h      # 자리 — 공백 없이 바로 다음 절
+    assert now_view.render_pins([], token="T").endswith('"></div>')                     # 조각 뿌리도 비었다

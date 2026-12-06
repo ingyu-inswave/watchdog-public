@@ -604,11 +604,15 @@ def _plain_console(monkeypatch):
 # #20011(고정 시트·고정 구획 정렬 손잡이 — 셸 CSS·JS 해시, swipe·sheet 의 손잡이 비켜 가기, 차례별 보기의 고정 단추와 pinsort
 # 스크립트)을 main(9e437a2)에 합치며 세 화면을 다시 찍었다(머지 큐 2230 게이트 red 수리). 합치기 전 main 과 HTML 을 견줘 차이가
 # 그 몫뿐이고 사외 접두가 0번임을 확인했다.
+# #20011 판 2(지금 화면 맨 위 고정 자리 `/now/pins` 빈 div, now.js·next.js 다시 받기 조각에 `.nw-pin`·그 주석)가 `/` 만 다시 찍었다.
+# 바꾸기 전 HTML 이 옛 지문(5a8cd3…)과 같고, 전후 차이가 그 자리·두 스크립트 줄뿐임을 견줘 확인했다.
+# 판 2 머지 전 리뷰 반영(빈 고정 자리 뒤 절의 맨 위 간격 규칙 — shell.css, sheet.js 주석)이 세 화면을 다시 찍었다. 바꾸기 전
+# HTML 이 앞 지문과 같고, 차이가 shell·sheet 자산 해시 두 줄뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "5a8cd3a537b74b0073de1a22f5233b88fc5bb761f1f54c73c89ddb6ccaa808b6"),
-    "/issues": (200, "50c46bdb55f1090ae4e276f7c4feb1c75b33356cdf6be6a8f93773125e4a3c16"),
-    "/settings": (200, "34931eef22b1e8d3b452b6829da9c92fc1247ea764469fd632cc4ab2f8298790"),
+    "/": (200, "e6bbc3fdbd75d50233af9520f56c84ebfdc4241718f282203aa731f58772e78e"),
+    "/issues": (200, "7d1cb0b9cb32dc13bb973a67dc884fad521d523410dca0bf475cc41b9c101881"),
+    "/settings": (200, "e13137646ce0442b3d714c140c33ab9ef490830833d21dd2227b3c7f279098a3"),
 }
 
 

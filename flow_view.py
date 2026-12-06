@@ -847,6 +847,24 @@ def subtitle(rows, halts_n=0):
     return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
 
 
+def pin_rows(conn, *, now=None, viewer=None):
+    """고정 행(이슈 #20011 판 2 D1) — 지금 화면·대화 목록 맨 위 고정 자리의 재료. 차례별 보기 고정 구획(`render_list`)과 같은
+    집합·같은 차례가 되게 흐름 행에서 뽑는다 — `flow.collect(pins=True)` 가 목록 상한·최근 끝남 밖의 고정 이슈까지 모집단에
+    더하고(보관·조각은 거기서 빠진다), `r.get("pin")` 인 행을 `tracker.pin_key` 로 안정 정렬한다. 고정한 닫힌 이슈도 실린다."""
+    import flow
+    kw = {} if viewer is None else {"viewer": viewer}
+    got = flow.collect(conn, now=now, branches=False, pins=True, **kw)
+    got.pop("notes", None)
+    got.pop("stale", None)
+    return _pins_of(flow.rows(**got))
+
+
+def _pins_of(rows):
+    """흐름 행 → 고정 행(`r.get("pin")`)만 `tracker.pin_key` 로 안정 정렬(이슈 #20011 판 2) — `pin_rows` 와 `talk_top` 이 같이 쓴다."""
+    import tracker
+    return sorted((r for r in rows if r.get("pin")), key=tracker.pin_key)
+
+
 def _viewer():
     """조립 함수에 넘길 인자 — 팀 모드의 로그인한 사람만 `viewer` 로 싣는다(「내 차례」가 남의 몫을 뺀다).
     개인 모드는 빈 인자라 조립 함수를 지금과 똑같이 부른다."""
@@ -953,24 +971,36 @@ def render_list_fragment(token, *, now=None, q=""):
 
 # ── 메뉴 시트 「이어 가는 대화」(이슈 #2417 판단 6·26) ──────────────────────────
 # 대화 판정(`talklist.verdicts_of`)이 아니라 이 목록의 행에서 고른다 — 「내 차례」가 두 곳에서 갈리지 않게 한 원천에서 그린다.
-# 구획 → (줄 클래스 꼬리, 낱말, 낱말 색). 「나를 기다림」·「일하는 중」 낱말은 이 꼴에서 쓰지 않는다
-TALK_TOP_WORD = {"me": ("me", "내 차례", "warn"), "run": ("run", "진행 중", "acc")}
+# 구획 → (줄 클래스 꼬리, 낱말, 낱말 색). 「나를 기다림」·「일하는 중」 낱말은 이 꼴에서 쓰지 않는다. 최근 끝남·대기는 고정 행
+# (이슈 #20011 판 2 D3)만 싣는다 — 대기의 꼬리는 `hold` 다(`tl-g-wait` 는 대화 목록 「나를 기다림」 색이라 겹치지 않게)
+TALK_TOP_WORD = {"me": ("me", "내 차례", "warn"), "run": ("run", "진행 중", "acc"),
+                 "done": ("done", "최근 끝남", "ok"), "wait": ("hold", "대기", "mute")}
 
 
-def _talk_top_row(row, fact):
+def _talk_top_row(row, fact, *, pin=False):
+    """대화 목록 한 줄(메뉴 시트 꼴·펼침 판 고정 절이 같이 쓴다). pin: 고정 행(이슈 #20011 판 2) — `tl-pin` 클래스와 꼬리 앞
+    채운 고정 아이콘."""
     iid = int(row["iid"])
     g, word, tone = TALK_TOP_WORD[row["bucket"]]
     sid8 = (fact or {}).get("sid8") or ""
     # 흐름 행의 talk_href 는 재료 없이 지은 행(`done_facts=False`)이면 회차 자리(#s-)가 없다 — 읽어 온 사실의 sid8 이 먼저다
     href = _flow().talk_href(iid, sid8) if sid8 else (row.get("talk_href") or _flow().talk_href(iid, ""))
     status = row.get("status") or ""
-    rest = status.split(" · ", 1)[1] if " · " in status else status
+    if row["bucket"] in ("me", "run"):
+        # 내 차례·진행 중은 단계 뒤 글만(「구현 · 도는 중」 → 「도는 중」, 이슈 #2417 판단 6 그대로)
+        rest = status.split(" · ", 1)[1] if " · " in status else status
+    elif status == word or status.startswith(word + " · "):
+        rest = status[len(word) + 3:]          # 고정 대기·최근 끝남 행 — 낱말과 같은 앞 낱말만 한 번 뺀다(「대기 · 대기」 막기)
+    else:
+        rest = status                          # 「닫힘 · 2시간 전」·「회차 끝 · …」은 통째로 둔다
     mine = (fact or {}).get("mine") or ""
-    return (f'<a class="tl-row tl-g-{g}" href="{ui.esc(ui.addr(href))}" data-iid="{iid}"'
+    cls = f"tl-row tl-g-{g}" + (" tl-pin" if pin else "")
+    mark = (ui.icon("push_pin", fill=True) + " ") if pin else ""
+    return (f'<a class="{cls}" href="{ui.esc(ui.addr(href))}" data-iid="{iid}"'
             f' data-tl-info="{ui.base()}/issues/{iid}">'
             f'<span class="tl-ic">{ring(row)}</span>'
             f'<span class="tl-t"><b class="tl-id">#{iid}</b> {ui.esc(row.get("title") or "")}</span>'
-            f'<span class="tl-m"><span class="tl-k nw-k st-{tone}">{word}</span>'
+            f'<span class="tl-m">{mark}<span class="tl-k nw-k st-{tone}">{word}</span>'
             + (f' · {ui.esc(rest)}' if rest else "") + '</span>'
             + (f'<span class="tl-s">나: {ui.esc(mine)}</span>' if mine else "") + '</a>')
 
@@ -983,7 +1013,11 @@ def _flow():
 def talk_top(top, *, now=None):
     """`/sessions/talk?top=N` 조각 — 이 목록의 「내 차례」 다음 「진행 중」 행(목록 차례 그대로)에서 이슈 있는 앞 `top` 줄 +
     「이슈에서 모두 보기」(`talklist._all_link`). 행은 `flow.collect(done_facts=False)` 로 지어 대화 주소·보낸 글이 비어
-    있으니, 고른 행 id 로 `donefacts.facts` 를 한 번 읽어 채운다. 실패는 조각 모양 alert 하나다."""
+    있으니, 고른 행 id 로 `donefacts.facts` 를 한 번 읽어 채운다. 실패는 조각 모양 alert 하나다.
+
+    고정(이슈 #20011 판 2 D3): 고정 행(`pin_rows`) 전부를 고정 차례로 맨 앞에 세우고 `top` 상한에 세지 않는다 — 그 뒤 내 차례
+    → 진행 중은 고정이 아닌 행에서 앞 `top` 줄. 재료는 `collect(pins=True)` 한 번이고 고정 행·뒤 줄을 같은 `flow.rows` 에서
+    고른다(머지 전 리뷰 — 두 번 모으지 않는다). 고정 행 고르기·정렬이 터지면 고정 없이 종전 줄만 낸다."""
     import donefacts
     import talklist  # 함수 안 — talklist.render_list 가 이 함수를 부른다
     import tracker
@@ -991,17 +1025,25 @@ def talk_top(top, *, now=None):
     try:
         conn = tracker.connect()
         try:
-            got = flow.collect(conn, now=now, branches=False)
+            got = flow.collect(conn, now=now, branches=False, pins=True)
             got.pop("notes", None)
             got.pop("stale", None)
-            rs = [r for r in flow.rows(**got) if r.get("iid") is not None and r.get("bucket") in TALK_TOP_WORD]
+            out = flow.rows(**got)
+            try:
+                pins = [r for r in _pins_of(out) if r.get("iid") is not None and r.get("bucket") in TALK_TOP_WORD]
+            except Exception:  # noqa: BLE001 — 고정 재료 하나로 대화 줄이 죽지 않게
+                pins = []
+            pinned = {id(r) for r in pins}
+            rs = [r for r in out if r.get("iid") is not None and r.get("bucket") in ("me", "run")
+                  and id(r) not in pinned]
             pick = ([r for r in rs if r["bucket"] == "me"] + [r for r in rs if r["bucket"] == "run"])[:top]
-            ff = donefacts.facts(conn, [r["iid"] for r in pick])
+            ff = donefacts.facts(conn, [r["iid"] for r in pins + pick])
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
         return ui.alert("대화 목록을 만들 수 없다", str(e) or e.__class__.__name__)
-    return "".join(_talk_top_row(r, ff.get(r["iid"])) for r in pick) + talklist._all_link()
+    return ("".join(_talk_top_row(r, ff.get(r["iid"]), pin=True) for r in pins)
+            + "".join(_talk_top_row(r, ff.get(r["iid"])) for r in pick) + talklist._all_link())
 
 
 # ── 쪽(태스크 6) ────────────────────────────────────────────────────────────

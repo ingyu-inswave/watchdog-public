@@ -1,6 +1,6 @@
 (function(){
   /* 지금 화면(이슈 #1214 → #2349) — 쪽 손잡이 셋. 행 누름 → 판·시트는 공용 web/rowpanel.js, 손짓·당기기는 web/next.js 몫이다.
-     ① 손댈 것 머리의 새로고침 단추(`[data-nw-refresh]`, 판단 60) — 기본 이동을 막고 손댈 것·돌고 있음·오늘 끝남 세 조각만
+     ① 손댈 것 머리의 새로고침 단추(`[data-nw-refresh]`, 판단 60) — 기본 이동을 막고 고정(이슈 #20011 판 2)·손댈 것·돌고 있음·오늘 끝남 네 조각만
         다시 받는다(`window.nxRefetch`, web/next.js). JS 가 없으면 링크가 `/` 를 다시 연다 — 할 일 입력 값은 지킨다.
      ② 데스크톱(1180 이상, 폰 판정 아님)에서 손댈 것 조각이 끼워지면(행을 한 번 세울 때까지) 판이 닫혀 있을 때 첫 보이는 행을 판에 세운다(판단 17·
         25·40). 행이 없으면 빈 판 글. 768 마우스 창(1180 미만)은 고르지 않는다(판단 18).
@@ -14,7 +14,7 @@
   function mq(q){return !!(window.matchMedia&&matchMedia(q).matches);}
 
   /* ① 새로고침 */
-  var PARTS=['.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'];
+  var PARTS=['.nw-pin[data-src]','.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'];
   document.addEventListener('click',function(e){
     var a=e.target&&e.target.closest&&e.target.closest('[data-nw-refresh]');if(!a||!window.nxRefetch)return;
     e.preventDefault();
