@@ -176,7 +176,8 @@ def test_empty_input_shows_recent():
     win = _web("searchwin.js")
     assert "((L0 && L0.recent) || []).slice(0, 10)" in win and "((L0 && L0.queries) || []).slice(0, 5)" in win
     assert "접두로 종류를 고른다" in win
-    assert "ss('sw.last', {q: this.st.q, tab: this.st.tab})" in win
+    # 「화면 안」은 지난 탭으로 기억하지 않는다(#20007 2.3 Q4) — 그 밖의 탭은 그대로
+    assert "ss('sw.last', {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab})" in win
     assert "st.inc = false;" in win and "sw.inp.select();" in win
 
 
@@ -194,8 +195,9 @@ def test_zero_results_names_real_cause():
     문장은 node 시험 `test_zero_info_only_real_causes` 가 잰다."""
     win = _web("searchwin.js")
     # 안 본 곳 행(#1722)만 있어도 0건이다 — 찾은 행(`_skip` 아닌 행)이 없을 때
-    assert "var real = flat.some(function(x){ return !x._skip; });" in win and "if (!real && this.done){" in win
-    assert "html = this.zeroHTML(binfo, bopt) + this.stateHTML(binfo);" in win
+    # 화면 안 띠 줄(#20007)도 관제소 결과가 아니다 — 띠만 있어도 0건이고, 띠는 0건 상자 위에 다시 그린다
+    assert "var real = flat.some(function(x){ return !x._skip && !isPf(x); });" in win and "if (!real && this.done){" in win
+    assert "html += this.zeroHTML(binfo, bopt) + this.stateHTML(binfo);" in win
     assert "if (!st.inc) probe(tab, true," in win and "if (tab !== 'all') probe('all', st.inc," in win
 
 
@@ -329,3 +331,89 @@ def test_preview_bad_input_and_races_are_graceful_not_500(edge, tmp_path, monkey
     monkeypatch.setattr(searchpreview.subprocess, "run", slow)
     out = searchpreview.render(_q(key="f:edge:src/A.java", href="/code/edge/develop/blob/src/A.java#L3"))
     assert "시간" in out
+
+
+# ── 화면 안 찾기(이슈 #20007 판 2, 시안 판단 1~21·2.3·2.4) — 창 쪽 연결 그물. 엔진·칩은 web/infind.js, 동작은 tests/live/screen-find.mjs ──
+
+def test_window_tab_order_puts_page_first_page_mode_unchanged():
+    """판단 1·17·20 — 창 꼴 탭 줄·Tab 순환·폰 밀기 넘김은 「화면 안」을 맨 앞에 둔 순서, 페이지 꼴(/search)과 search.js 의
+    TAB_ORDER(0건 원인·페이지 꼴이 쓴다)는 그대로. 엔진이 없으면 창 꼴도 옛 순서."""
+    import json
+    import shutil
+    win, js = _web("searchwin.js"), ui.SEARCH_JS
+    assert "var TAB_ORDER = ['all', 'file', 'name', 'body', 'rec', 'doc', 'talk', 'act'];" in js
+    assert "page" not in js[js.index("var TAB_LABEL"):js.index("var TAB_ORDER")]
+    assert "P.tabOrder = function(){ return this.mode === 'win' && window._inf ? WIN_TABS : S.TAB_ORDER; };" in win
+    # 탭 줄·Tab·밀기 넘김이 모두 같은 차례를 읽는다 — S.TAB_ORDER 를 직접 읽는 곳은 tabOrder 하나뿐
+    assert win.count("S.TAB_ORDER") == 2 and "var WIN_TABS = ['page'].concat(S.TAB_ORDER);" in win
+    assert "var to = this.tabOrder(), i = to.indexOf(this.effTab());" in win
+    assert "var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (dx < 0 ? 1 : -1);" in win
+    assert "var tabs = this.tabOrder().map(function(t){" in win
+    assert "if (sw.st.tab === 'page') sw.st.tab = 'all';" in win          # 페이지 꼴에는 「화면 안」 이 없다
+    node = shutil.which("node")
+    if node:
+        expr = re.search(r"var WIN_TABS = (\[[^;]+);", win).group(1)
+        src = "var W = {}; (new Function('window', %s))(W); var S = W._srch; console.log(JSON.stringify(%s));" % (json.dumps(js), expr)
+        out = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout) == ["page", "all", "file", "name", "body", "rec", "doc", "talk", "act"]
+
+
+def test_page_tab_makes_no_request_and_is_not_remembered():
+    """판단 14·2.3 Q4 — 「화면 안」 은 서버를 부르지 않고(요청 전에 돌아온다), 지난 탭으로 기억하지 않는다(창의 sw.last·
+    「페이지로 펼치기」 주소 모두 all). 창을 열 때 색인을 조각 나눠 미리 짓는다(판단 46)."""
+    win = _web("searchwin.js")
+    kick = win[win.index("P.kick = function(keepToast, opening){"):win.index("P.params = function")]
+    assert kick.index("if (pg){ this.root.removeAttribute('data-busy');") < kick.index("fetch(u")
+    assert "tab: this.st.tab === 'page' ? 'all' : this.st.tab}" in win[win.index("P.saved = function"):]
+    assert "var p = {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab};" in win
+    assert "if (opening && window._inf) window._inf.prime();" in win
+    assert "if (tab === 'page' && !window._inf) tab = null;" in win
+
+
+def test_band_rows_ride_flat_with_their_own_keys():
+    """판단 3·4·7·17 — 「전체」 띠 줄은 flat 에 `pf:<i>`·`pfall` 열쇠로 실려 고름·↑↓·Enter 가 다른 줄과 같은 길을 탄다.
+    바로 가기 줄 아래·관제소 결과 위, 누르면 창을 닫고(포커스 되돌리기 없이) 그 자리로, 바닥 줄은 「화면에서 이 자리로」."""
+    win = _web("searchwin.js")
+    assert "flat.push({_pf: k, key: 'pf:' + k});" in win and "flat.push({_pfall: true, key: 'pfall', title: t});" in win
+    assert "flat.push({_pfmore: true, key: 'pfmore', title: t});" in win
+    assert "var PF_BAND = 3, PF_PAGE = 100;" in win
+    assert "while (nj < lay.top.length && lay.top[nj].kind === 'jump') add(lay.top[nj++], 'top');" in win
+    assert "lay.top.slice(nj).forEach(function(row){ add(row, 'top'); });" in win
+    assert "if (window._inf){ this.close(false); window._inf.land(r._pf); }" in win
+    assert "if (r._pfall){ this.setTab('page'); return; }" in win
+    assert "<kbd>Enter</kbd> 화면에서 이 자리로</span>" in win
+    assert "esc(name + ' 화면에서 ' + n + '곳')" in win      # 머리 「화면 안 <이름> 화면에서 n곳」(2.4 M8)
+    # 띠 줄은 연 것 기록·미리보기 요청·폰 시트·길게 누르기에 타지 않는다
+    assert "r._skip || isPf(r)) return;" in win and "r._skip === 'head' || isPf(r)) return;" in win
+    assert "!row.classList.contains('sw-pf')" in win
+    # 화면 조각이 바뀌어 다시 센 뒤·기다리던 색인이 다 지어진 뒤 열린 창을 다시 그린다(판단 19·46) — 탭 줄 수 때문에 어느 탭이든
+    rc = win[win.index("window._inf.onRecount(function(){"):]
+    assert "if (!isOpen() || !cur || !cur.st.q.trim()) return;\n    cur.render();" in rc[:200]
+
+
+def test_page_tab_states_and_toggles():
+    """판단 14·15·2.3 Q5 — 빈 낱말 안내, 0건 「전체에서 보기」, 늦은 조각 줄, 본문 손잡이(Alt+C·W·X)가 「화면 안」 에도 산다."""
+    win = _web("searchwin.js")
+    assert "이 화면 글에서 찾는다" in win and "접힌 곳·말줄임 줄 안까지 찾는다. 머리·메뉴 글은 뺀다." in win
+    assert "'」 — 이 화면에는 없다'" in win and "머리·메뉴 글은 찾지 않는다. 관제소 전체에서 볼 수 있다." in win
+    assert 'data-act="to-tab" data-tab="all">전체에서 보기</button>' in win
+    assert "'늦게 싣는 조각 ' + z + '개는 실린 뒤 다시 센다'" in win
+    assert "var isBody = tab === 'body' || tab === 'page', bo = st.bo;" in win
+    assert "if (this.effTab() !== 'body' && this.effTab() !== 'page')" in win
+    # 그리기는 색인을 기다리지 않는다(nowait → null 이면 띠·탭 수 없음, 「화면 안」 은 읽는 중 줄). 손잡이는 「화면 안」 탭에서만 —
+    # 「전체」 띠에는 손잡이 단추가 없다(검토 6)
+    assert "var pfN = pfq ? I.find(st.q, tab === 'page' ? st.bo : {}, {nowait: true}) : 0;" in win
+    assert "(t === 'page' && pfq && pfN != null ? '<span class=\"sw-tn\">'" in win
+    assert "if (n == null) return '<div class=\"sw-pffoot\" data-pf=\"wait\">화면 글을 읽는 중</div>';" in win
+    assert "var band = tab === 'all' && pfN > 0," in win
+    assert "pbox.hidden = phone || tab === 'page';" in win          # 「화면 안」 은 경로를 안 본다(검토 8)
+    assert "color:var(--muted)" in css_rule(ui.CSS, ".sw-tab .sw-tn")
+
+
+def test_find_hint_text_in_window_and_head_button():
+    """판단 16 — 창 꼴 안내 글과 머리 검색 단추 툴팁 앞에 「화면 안」. 페이지 꼴 안내 글은 그대로."""
+    win = _web("searchwin.js")
+    assert ("(this.mode === 'win' ? '화면 안·파일·코드 이름·이슈·대화 — 한 칸에' : '파일·코드 이름·이슈·대화 — 한 칸에')") in win
+    html = ui.page("t", "<p>x</p>")
+    assert "화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" in html

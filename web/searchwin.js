@@ -17,7 +17,12 @@
   /* 손맛 값(12절) — 시작값 그대로, 한 곳의 상수(결정 45) */
   var FEEL = {longPress: 500, moveCancel: 8, dirLock: 8, commitPct: 50, flingVel: 120, flingMin: 60, dur: 300,
               haptic: 10, edge: 20};
-  var TABS = S.TAB_ORDER.map(function(t){ return [t, S.TAB_LABEL[t]]; });
+  /* 화면 안 찾기(이슈 #20007 판 2, 시안 판단 1·2·17·20) — 창 꼴에만 탭 줄 맨 앞 「화면 안」. 엔진·칩은 infind.js(window._inf)가
+     쥐고 여기는 탭·「전체」 맨 위 띠·키·바닥 줄만 한다. search.js 의 TAB_ORDER 는 0건 원인·/search 페이지 꼴이 그대로 쓴다 */
+  var WIN_TABS = ['page'].concat(S.TAB_ORDER);
+  var PF_BAND = 3, PF_PAGE = 100;            /* 「전체」 띠 줄 수(판단 3) · 「화면 안」 탭 한 번에 그리는 줄 수 */
+  function tabWord(t){ return t === 'page' ? '화면 안' : S.TAB_LABEL[t]; }
+  function isPf(r){ return !!r && (r._pf != null || r._pfall || r._pfmore); }
   var BAND_WORD = {body: '본문', branch: '브랜치·워크트리', talk: '대화'};
   var FIRST = ['jump', 'name'];
   var BODY_C = ['text', 'code'], TALK_C = ['talk', 'session'], BRANCH_C = ['branch'];
@@ -163,7 +168,7 @@
         '<button class="sw-pchip sw-pathchip" type="button" data-act="path-sheet" hidden></button>' +
         '<input class="sw-q" type="search" role="combobox" aria-expanded="true" aria-controls="' + id + '-list" aria-autocomplete="list"' +
         ' aria-label="찾을 말" autocomplete="off" spellcheck="false" enterkeyhint="go" maxlength="200"' +
-        ' placeholder="파일·코드 이름·이슈·대화 — 한 칸에">' +
+        ' placeholder="' + (this.mode === 'win' ? '화면 안·파일·코드 이름·이슈·대화 — 한 칸에' : '파일·코드 이름·이슈·대화 — 한 칸에') + '">' +
         '<span class="sw-bo" hidden>' + BO.map(function(b){ return '<button class="sw-ib sw-bob" type="button" data-act="bo" data-o="' + b[0] + '" aria-pressed="false" aria-label="' + b[2] + '" title="' + b[2] + ' (' + b[3] + ')">' + icon(b[1]) + '</button>'; }).join('') + '</span>' +
         '<button class="sw-tbtn sw-clr" type="button" data-act="clear" hidden>지우기</button>' +
         '<button class="sw-ib sw-cls" type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" data-act="close">' + icon('close') + '</button></div>' +
@@ -248,6 +253,15 @@
   /* 정확히 「"…"」 는 본문 탭을 켠다 — 문서 탭에서는 문서 본문을 정확히 찾으니 문서 탭에 남는다(#2203) */
   function docExact(p, tab){ return !!(p && p.exact && tab === 'doc'); }
   P.effTab = function(){ var p = S.prefix(this.st.q); return p && !docExact(p, this.st.tab) ? p.tab : this.st.tab; };
+  /* 탭 차례 — 창 꼴은 「화면 안」을 맨 앞에(판단 17: 「전체」에서 Shift+Tab 한 번), 페이지 꼴은 그대로(판단 20). 엔진이 없으면 없다 */
+  P.tabOrder = function(){ return this.mode === 'win' && window._inf ? WIN_TABS : S.TAB_ORDER; };
+  /* 창에서 낱말을 바꾸거나 지우면 찾은 자리 칩은 끝(2.3 Q8) — 같은 낱말이면 남는다(창이 열린 동안 창 밑에) */
+  P.pfDrop = function(){
+    var I = this.mode === 'win' ? window._inf : null;
+    if (!I) return;
+    var s = I.state();
+    if (s.chip && s.q !== this.st.q.trim()) I.hide();
+  };
   P.setTab = function(t){
     var p = S.prefix(this.st.q);
     if (p && p.tab !== t && !docExact(p, t)){ this.st.q = S.unprefix(this.st.q); this.inp.value = this.st.q; }
@@ -323,16 +337,20 @@
   P.isLive = function(){ return this.mode === 'page' || (layer && !layer.hidden && cur === this); };
 
   /* 새 질의 — 앞 요청을 끊고 새 gen 으로 0층부터 그린 뒤 흘려보내기를 받는다 */
-  P.kick = function(keepToast){
+  P.kick = function(keepToast, opening){
     var st = this.st, me = this, q = st.q.trim(), tab = this.effTab();
     if (!keepToast) this.toast('');
+    if (!opening) this.pfDrop();
+    if (q !== this.pfQ){ this.pfQ = q; st.pfLim = PF_PAGE; }
     if (this.ctl) this.ctl.abort();
     if (this.timer) clearTimeout(this.timer);
     this.gen += 1;
-    var scoped = this.pathOn(tab);
-    this.done = !q && !scoped; this.timedOut = false; this.pinOn = false; this.zero = null; this.announced = false;
+    var scoped = this.pathOn(tab), pg = tab === 'page';
+    this.done = pg || (!q && !scoped); this.timedOut = false; this.pinOn = false; this.zero = null; this.announced = false;
     this.saved();
     this.rebuild();
+    /* 「화면 안」은 서버를 부르지 않는다 — 지금 화면 글만 찾는다(판단 14) */
+    if (pg){ this.root.removeAttribute('data-busy'); this.root.setAttribute('data-done', '1'); return; }
     if (!q && !scoped) return;               /* 빈 질의 + 경로는 경로 조각만 받는다 — 최근 연 것을 경로로 거른다(D21) */
     var gen = this.gen, ctl = this.ctl = new AbortController(), rd = S.ndjson();
     var u = WDB + '/search/stream?' + this.params(q, tab, gen, this.cid, st.inc);
@@ -367,8 +385,9 @@
     return new URLSearchParams(p);
   };
   /* 경로가 이 탭에 닿나 — 동작 탭은 경로와 무관하다 */
-  P.pathOn = function(tab){ return (tab || this.effTab()) !== 'act' && !!(this.st.path || '').trim(); };
-  P.saved = function(){ if (this.mode === 'win') ss('sw.last', {q: this.st.q, tab: this.st.tab}); else this.urlSync(); };
+  P.pathOn = function(tab){ var t = tab || this.effTab(); return t !== 'act' && t !== 'page' && !!(this.st.path || '').trim(); };
+  /* 지난 질의·탭 기억(결정 19) — 「화면 안」은 기억하지 않는다(2.3 Q4: 칩 가운데 단추만 그 탭으로 다시 연다) */
+  P.saved = function(){ if (this.mode === 'win') ss('sw.last', {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab}); else this.urlSync(); };
   P.urlSync = function(){
     var p = {q: this.st.q, tab: this.st.tab};
     if ((this.st.path || '').trim()) p.g = this.st.path.trim();          /* 페이지 꼴은 주소에 경로를 남긴다(D32) */
@@ -378,9 +397,9 @@
   /* 0층 행 + 지금까지 온 조각으로 보기를 새로 짓는다(질의·거르기·「그대로 찾기」가 바뀔 때) */
   P.rebuild = function(){
     var st = this.st, tab = this.effTab();
-    var scoped = this.pathOn(tab);
-    var v = S.newView({q: st.q.trim(), tab: tab, gen: this.gen, picks: scoped ? [] : L0 && L0.picks,
-                       seed: S.layer0Rows(L0, st.q, tab, this.acts.concat(newIssueRow()), scoped)});
+    var scoped = this.pathOn(tab), pg = tab === 'page';
+    var v = S.newView({q: st.q.trim(), tab: tab, gen: this.gen, picks: scoped || pg ? [] : L0 && L0.picks,
+                       seed: pg ? [] : S.layer0Rows(L0, st.q, tab, this.acts.concat(newIssueRow()), scoped)});
     var old = this.v;
     this.v = v;
     if (old && old.gen === this.gen) (this.chunks || []).forEach(function(c){ this.add(c); }, this);
@@ -682,6 +701,54 @@
     return ka && ka.newIssue ? [{kind: 'act', key: 'a:#new', title: '새 이슈', _run: ka.newIssue, loc: /*app*/'/issues', _kb: (ka.hint || {}).newIssue || null}] : [];
   }
 
+  /* ── 화면 안(이슈 #20007 판 2) — 띠 줄·탭 목록. 줄 글은 엔진이 그릴 줄만 짓는다(_inf.row, 지연) ── */
+  /* 띠 줄(판단 5) — 아이콘 · 발췌(맞은 자리 앞 4자부터, 맞은 낱말 굵게) · 있는 곳(없으면 화면 이름) · 꼬리 차례 번호 */
+  P.pfRowHTML = function(k, i, name){
+    var x = window._inf.row(k) || {snip: '', where: ''};
+    return '<div class="sw-row sw-pf" role="option" id="' + this.root.id + '-o' + i + '" data-i="' + i + '" aria-selected="false">' +
+      '<span class="sw-ic">' + icon('find_in_page') + '</span><span class="sw-txt"><span class="sw-nm">' + x.snip + '</span>' +
+      '<span class="sw-loc">' + esc(x.where || name) + '</span></span><span class="sw-tail">' + (k + 1) + '</span></div>';
+  };
+  /* 띠·탭 머리(판단 2, 2.4 M8) — 「화면 안  <이름> 화면에서 n곳」 */
+  function pfHead(name, n){
+    return '<div class="sw-grp" role="presentation" data-grp="page">화면 안 <span class="sw-n">' + esc(name + ' 화면에서 ' + n + '곳') + '</span></div>';
+  }
+  function pfLazy(){
+    var z = window._inf.lazy();
+    return z ? '<div class="sw-pffoot">' + esc('늦게 싣는 조각 ' + z + '개는 실린 뒤 다시 센다') + '</div>' : '';
+  }
+  /* 「전체」 맨 위 띠(판단 3·4) — 머리 + 앞 3줄 + n>3 이면 「모두 보기」. flat 에 싣고 그린 글을 돌려준다 */
+  P.bandHTML = function(flat, n){
+    var name = window._inf.name(), lim = Math.min(n, PF_BAND), h = pfHead(name, n);
+    for (var k = 0; k < lim; k++){ h += this.pfRowHTML(k, flat.length, name); flat.push({_pf: k, key: 'pf:' + k}); }
+    if (n > lim){
+      var t = '화면 안 ' + n + '곳 모두 보기';
+      h += '<div class="sw-row sw-more sw-pfall" role="option" id="' + this.root.id + '-o' + flat.length + '" data-i="' + flat.length + '" aria-selected="false">' +
+           '<span class="sw-ic">' + icon('expand_more') + '</span><span class="sw-nm">' + esc(t) + '</span></div>';
+      flat.push({_pfall: true, key: 'pfall', title: t});
+    }
+    return h;
+  };
+  /* 「화면 안」 탭(판단 14·15, 2.3 Q4) — 빈 낱말 안내 · 줄 100개씩 · 0건과 「전체에서 보기」 · 늦은 조각 줄 */
+  P.pageHTML = function(flat, n){
+    var q = this.st.q.trim();
+    if (!q) return '<div class="sw-empty" data-pf="empty"><h3>이 화면 글에서 찾는다</h3><p>접힌 곳·말줄임 줄 안까지 찾는다. 머리·메뉴 글은 뺀다.</p></div>';
+    /* 색인이 아직 다 안 지어졌다(창을 막 연 때) — 0건 상자를 잘못 띄우지 않는다. 다 지어지면 onRecount 가 다시 그린다 */
+    if (n == null) return '<div class="sw-pffoot" data-pf="wait">화면 글을 읽는 중</div>';
+    if (!n) return '<div class="sw-empty" data-pf="zero"><h3>' + esc('「' + q + '」 — 이 화면에는 없다') + '</h3>' +
+      '<p>머리·메뉴 글은 찾지 않는다. 관제소 전체에서 볼 수 있다.</p>' +
+      '<button class="sw-btn sw-primary" type="button" data-act="to-tab" data-tab="all">전체에서 보기</button></div>' + pfLazy();
+    var name = window._inf.name(), lim = Math.min(n, this.st.pfLim || PF_PAGE), h = pfHead(name, n);
+    for (var k = 0; k < lim; k++){ h += this.pfRowHTML(k, flat.length, name); flat.push({_pf: k, key: 'pf:' + k}); }
+    if (n > lim){
+      var t = (n - lim) + '곳 더 보기';
+      h += '<div class="sw-row sw-more sw-pfmore" role="option" id="' + this.root.id + '-o' + flat.length + '" data-i="' + flat.length + '" aria-selected="false">' +
+           '<span class="sw-ic">' + icon('expand_more') + '</span><span class="sw-nm">' + esc(t) + '</span></div>';
+      flat.push({_pfmore: true, key: 'pfmore', title: t});
+    }
+    return h + pfLazy();
+  };
+
   P.render = function(){
     var st = this.st, r = this.root, phone = isPhone(), v = this.v, me = this, tab = this.effTab();
     if (!v) return;
@@ -693,7 +760,15 @@
     var pf = S.prefix(st.q), pc = r.querySelector('.sw-pchip:not(.sw-incchip)');
     pc.hidden = !pf; if (pf) pc.textContent = pf.label;
     r.querySelector('.sw-incchip').hidden = !st.inc;
-    var tabs = TABS.map(function(t){ return '<button class="sw-tab" role="tab" type="button" data-tab="' + t[0] + '" aria-selected="' + (t[0] === tab) + '" tabindex="-1">' + esc(t[1]) + '</button>'; }).join('');
+    /* 화면 안 찾은 곳 수 — 접두면 다른 범위를 고른 것이라 세지 않는다(2.3 Q5). 색인은 창을 열 때 조각 나눠 짓는다(판단 46) —
+       그리기는 기다리지 않는다(nowait): 다 안 지어졌으면 null 이라 띠도 탭 수도 없고, 다 지어지면 onRecount 가 다시 그린다.
+       본문 손잡이는 「화면 안」 탭에서만 건다 — 「전체」 에는 손잡이 단추가 없어 기억한 정규식이 띠를 말없이 0 으로 만든다 */
+    var I = this.mode === 'win' ? window._inf : null, pfq = !!(I && st.q.trim() && !pf);
+    var pfN = pfq ? I.find(st.q, tab === 'page' ? st.bo : {}, {nowait: true}) : 0;
+    var tabs = this.tabOrder().map(function(t){
+      return '<button class="sw-tab" role="tab" type="button" data-tab="' + t + '" aria-selected="' + (t === tab) + '" tabindex="-1">' + esc(tabWord(t)) +
+        (t === 'page' && pfq && pfN != null ? '<span class="sw-tn">' + pfN + '</span>' : '') + '</button>';
+    }).join('');
     if (phone) tabs += '<button class="sw-tab sw-tflt" type="button" data-act="filters" tabindex="-1">' + icon('filter_list') + '거르기</button>';
     r.querySelector('.sw-tabs').innerHTML = tabs;
     r.querySelector('[data-act=inc]').checked = st.inc;
@@ -702,12 +777,13 @@
     r.classList.toggle('sw-narrow', !phone && !wide);
     var pvb = r.querySelector('.sw-pvb');
     r.querySelector('.sw-flt').setAttribute('aria-pressed', String(!!st.filters));
-    var isBody = tab === 'body', bo = st.bo;
+    /* 본문 손잡이는 「화면 안」에도 같은 뜻으로 건다(2.3 Q5) */
+    var isBody = tab === 'body' || tab === 'page', bo = st.bo;
     r.querySelector('.sw-bo').hidden = !isBody;
     Array.prototype.forEach.call(r.querySelectorAll('.sw-bob'), function(b){ b.setAttribute('aria-pressed', String(!!bo[b.getAttribute('data-o')])); });
     /* 경로 칸(이슈 #1720 D5·D23) — 데스크톱은 모든 탭의 종류 줄 오른쪽, 폰은 거르기 시트 맨 위와 머리 칩 */
     var path = (st.path || '').trim(), pbox = r.querySelector('.sw-pathbox'), chip = r.querySelector('.sw-pathchip');
-    pbox.hidden = phone;
+    pbox.hidden = phone || tab === 'page';                 /* 「화면 안」은 경로를 안 본다 */
     pbox.classList.toggle('sw-filled', !!path);
     if (this.pathIn.value !== st.path && document.activeElement !== this.pathIn) this.pathIn.value = st.path;
     chip.hidden = !phone || !path;
@@ -754,14 +830,23 @@
     function add(row, band){ flat.push(row); html += me.rowHTML(row, i++, band); if (row.stale) anyStale = true; }
     function more(band, n, label){ flat.push({_more: band, title: (label ? label + ' ' : '') + n + '개 더 펼치기'}); html += me.moreHTML(n, label, i++); }
     var lay = null;
-    if (!q){
+    if (tab === 'page'){
+      html = this.pageHTML(flat, pfN); i = flat.length;
+    } else if (!q){
       html = this.emptyHTML(flat); i = flat.length;
     } else {
       var hid = {};
       Object.keys(v.rows).forEach(function(k){ if (!me.passes(v.rows[k])){ hid[k] = v.rows[k]; delete v.rows[k]; } });
       lay = S.layout(v);
       Object.keys(hid).forEach(function(k){ v.rows[k] = hid[k]; });
-      lay.top.forEach(function(row){ add(row, 'top'); });
+      /* 「전체」 맨 위 띠(판단 4) — 이슈 번호 바로 가기 줄이 있으면 그 아래. 관제소 결과의 순위·0층·빠른 줄 고정은 띠 아래에서
+         그대로다(띠는 동기라 첫 그림부터 높이가 정해진다) */
+      var band = tab === 'all' && pfN > 0, nj = 0;
+      if (band){
+        while (nj < lay.top.length && lay.top[nj].kind === 'jump') add(lay.top[nj++], 'top');
+        html += this.bandHTML(flat, pfN); i = flat.length;
+      }
+      lay.top.slice(nj).forEach(function(row){ add(row, 'top'); });
       if (lay.more.top) more('top', lay.more.top, tab === 'all' ? '' : S.TAB_LABEL[tab]);
       /* 동작 끝 행 「전체에서 찾기」(옛 팔레트의 「"…" 전체 검색」 자리, 11절) — Tab 도 같은 일을 한다 */
       if (tab === 'act') add({_goall: true, kind: 'act', key: 'goall', title: '「' + S.unprefix(q) + '」 전체에서 찾기'}, 'top');
@@ -821,10 +906,12 @@
         this.skipList(binfo, q, bopt, lay.top.filter(function(x){ return x.places && x.places.length; }).length, add, function(t){ html += t; });
       if (this.timedOut) html += '<div class="sw-warnline">' + icon('warning_amber') + '<span>' + (this.mode === 'page' ? 30 : 10) + '초 안에 다 안 왔다 — 온 데까지다' + (this.mode === 'win' ? '. 페이지로 펼치면 더 기다린다' : '') + '</span></div>';
       /* 찾은 행이 없으면 0건 화면 — 안 본 곳 행만 있어도 0건이다(B37). 안 본 곳이 있으면 펼친 목록을 그 밑에 다시 단다 */
-      var real = flat.some(function(x){ return !x._skip; });
+      var real = flat.some(function(x){ return !x._skip && !isPf(x); });
       if (!real && this.done){
         flat = []; i = 0;
-        html = this.zeroHTML(binfo, bopt) + this.stateHTML(binfo);          /* 처음 모으는 중이면 「없다」 밑에 그 사정(B39) */
+        /* 관제소 결과가 0건이어도 띠가 있으면 띠를 먼저 그리고 그 밑에 0건 상자(작업 2) */
+        html = band ? this.bandHTML(flat, pfN) : ''; i = flat.length;
+        html += this.zeroHTML(binfo, bopt) + this.stateHTML(binfo);          /* 처음 모으는 중이면 「없다」 밑에 그 사정(B39) */
         if (this.zeroSkip) this.skipList(binfo, q, bopt, 0, add, function(t){ html += t; });
       }
       else if (!flat.length && !html) html = '<p class="sw-legend">' + icon('progress_activity') + ' 찾는 중</p>';
@@ -884,7 +971,14 @@
   };
   /* 바닥 줄(결정 47) — 고른 행의 Enter 가 여는 곳 */
   P.foot = function(){
-    var d = this.flat.length ? S.dest(this.flat[this.st.sel]) : null, keys = '';
+    var fr = this.flat.length ? this.flat[this.st.sel] : null, keys = '';
+    /* 띠 줄을 고르면 화면 안 자리로 간다는 것을(판단 17, 2.4 M6) */
+    if (fr && fr._pf != null){
+      this.root.querySelector('.sw-keys').innerHTML = '<span class="sw-k1"><kbd>Enter</kbd> 화면에서 이 자리로</span>' +
+        '<span class="sw-k3"><kbd>↑</kbd><kbd>↓</kbd> 줄 고르기</span><span class="sw-k3"><kbd>Tab</kbd> 종류 바꾸기</span>';
+      return;
+    }
+    var d = fr ? (isPf(fr) ? {label: fr.title, inplace: true} : S.dest(fr)) : null;
     if (d) keys = '<span class="sw-k1"><kbd>Enter</kbd> ' + esc(S.say(d)) + '</span>' + (d.inplace || d.newtab || d.run ? '' : '<span class="sw-k2"><kbd>Shift</kbd>+<kbd>Enter</kbd> 새 탭</span>');
     if (d && d.alt && d.alt.talk) keys += '<span class="sw-k2"><kbd>Alt</kbd>+<kbd>T</kbd> ' + esc(d.alt.label) + '</span>';
     keys += '<span class="sw-k3"><kbd>Tab</kbd> 종류 바꾸기</span>';
@@ -1020,7 +1114,12 @@
   /* ── 미리보기(결정 9·40·47, B22) — 머리는 행 칸으로, 몸통은 /search/preview ── */
   P.headHTML = function(r, forSheet){
     if (!r) return '<p class="sw-meta">고른 것이 없다</p>';
-    if (r._more) return '<p class="sw-meta">Enter 로 이 자리에서 펼친다</p>';
+    if (r._more || r._pfall || r._pfmore) return '<p class="sw-meta">Enter 로 이 자리에서 펼친다</p>';
+    if (r._pf != null){
+      var x = (window._inf && window._inf.row(r._pf)) || {snip: '', where: ''};
+      return '<h4>' + esc(x.where || (window._inf ? window._inf.name() : '')) + '</h4><p>' + x.snip + '</p>' +
+        '<p class="sw-meta sw-dest">' + (forSheet ? '누르면 ' : '<kbd>Enter</kbd> ') + '<b>화면에서 이 자리로</b> — 창을 닫고 접힌 곳은 펴서 데려간다</p>';
+    }
     if (r._rq) return '<h4>「' + esc(r.title) + '」</h4><p class="sw-meta">Enter 로 다시 찾는다</p>';
     if (r._skip) return this.skipHeadHTML(r, forSheet);
     var d = S.dest(r), where = '', repo = repoOf(r.key), ps = r.places && r.places.length ? r.places : null;
@@ -1052,7 +1151,7 @@
     if (!target && this.pvKey === id && this.pvGen === this.gen) return;
     if (!target){ this.pvKey = id; this.pvGen = this.gen; }
     box.innerHTML = this.headHTML(r, forSheet) + '<div class="sw-pvbody"></div>';
-    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._skip) return;
+    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._skip || isPf(r)) return;
     if (this.pvctl) this.pvctl.abort();
     var ctl = this.pvctl = new AbortController();
     var pq = {key: r.key || '', kind: r.kind || '', href: r.href || '', line: r.line || '', q: this.st.q.trim()};
@@ -1084,8 +1183,8 @@
     if (a.act === 'first' || a.act === 'last'){ this.select(a.act === 'last' ? n - 1 : 0); return; }
     if (a.act === 'move'){ if (n) this.select(st.sel < 0 ? (a.d > 0 ? 0 : n - 1) : (st.sel + a.d + n) % n); return; }
     if (a.act === 'tab'){
-      var i = S.TAB_ORDER.indexOf(this.effTab());
-      this.setTab(S.TAB_ORDER[(i + a.d + S.TAB_ORDER.length) % S.TAB_ORDER.length]);
+      var to = this.tabOrder(), i = to.indexOf(this.effTab());
+      this.setTab(to[(i + a.d + to.length) % to.length]);
       return;
     }
     if (a.act === 'esc'){
@@ -1099,7 +1198,7 @@
     /* Alt+K — 어느 탭에서나 경로 칸으로(폰은 거르기 시트, 이슈 #1720 D13). 경로 칸 안의 Alt+K 는 검색 칸으로(위 keydown) */
     if (a.act === 'path'){ this.pathFocus(); return; }
     if (a.act === 'opt'){
-      if (this.effTab() !== 'body'){ this.toast('본문 탭의 손잡이다 — Tab 으로 본문으로 간다'); return; }
+      if (this.effTab() !== 'body' && this.effTab() !== 'page'){ this.toast('본문 탭의 손잡이다 — Tab 으로 본문으로 간다'); return; }
       this.setOpt(a.o);
       return;
     }
@@ -1126,6 +1225,14 @@
   P.activate = function(how){
     var r = this.flat[this.st.sel], st = this.st;
     if (!r) return;
+    /* 화면 안 줄(판단 7) — 창을 닫고(포커스를 되돌리면 스크롤이 흔들린다) 그 자리로. 새 탭·복사는 없다 */
+    if (isPf(r)){
+      if (how !== 'open' && how !== 'newtab') return;
+      if (r._pfall){ this.setTab('page'); return; }
+      if (r._pfmore){ st.pfLim = (st.pfLim || PF_PAGE) + PF_PAGE; st.moved = true; this.render(); return; }
+      if (window._inf){ this.close(false); window._inf.land(r._pf); }
+      return;
+    }
     /* 대화 면(판단 81, Alt+T) — 이슈 결과에서만(`S.talkDest`). 그 밖의 결과는 이동 없이 알림만. `d.alt`(「develop 에서 열기」)와 따로 부른다 */
     var talk = how === 'talk' ? S.talkDest(r) : null;
     if (how === 'talk' && !talk){ this.toast('대화 면은 이슈 결과에서 연다'); return; }
@@ -1163,7 +1270,7 @@
     go(app(href));
   };
   P.toPage = function(){
-    var p = {q: this.st.q, tab: this.st.tab};
+    var p = {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab};
     if ((this.st.path || '').trim()) p.g = this.st.path.trim();
     go(app(/*app*/'/search?' + new URLSearchParams(p)));
   };
@@ -1186,7 +1293,7 @@
       var row = e.target.closest('.sw-row');
       t0 = {x: e.clientX, y: e.clientY, id: e.pointerId, edge: e.clientX < FEEL.edge}; lock = null; dx = 0; startT = Date.now();
       me.lpFired = false;
-      if (row && !row.classList.contains('sw-more') && !e.target.closest('[data-mb]'))
+      if (row && !row.classList.contains('sw-more') && !row.classList.contains('sw-pf') && !e.target.closest('[data-mb]'))
         timer = setTimeout(function(){ me.lpFired = true; haptic(); me.sheet(+row.getAttribute('data-i')); }, FEEL.longPress);
     });
     L.addEventListener('pointermove', function(e){
@@ -1202,10 +1309,10 @@
       if (lock === 'x'){
         var w = L.getBoundingClientRect().width, vel = Math.abs(dx) / Math.max(1, Date.now() - startT) * 1000;
         var ok = Math.abs(dx) >= w * FEEL.commitPct / 100 || (vel >= FEEL.flingVel && Math.abs(dx) >= FEEL.flingMin);
-        var i = S.TAB_ORDER.indexOf(me.effTab()), ni = i + (dx < 0 ? 1 : -1);
+        var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (dx < 0 ? 1 : -1);
         L.style.transition = 'transform ' + FEEL.dur + 'ms var(--sw-move)';
         L.style.transform = 'none';
-        if (ok && ni >= 0 && ni < S.TAB_ORDER.length) me.setTab(S.TAB_ORDER[ni]);
+        if (ok && ni >= 0 && ni < to.length) me.setTab(to[ni]);
         me.lpFired = true;
       }
       t0 = null; lock = null;
@@ -1217,7 +1324,7 @@
   /* 시트는 고른 행 하나에만 묶인다: 제목·「열기」·Enter 가 같은 물건이다(결정 27) */
   P.sheet = function(i){
     var r = this.flat[i], me = this;
-    if (!r || r._more || r._rq || r._skip === 'head') return;
+    if (!r || r._more || r._rq || r._skip === 'head' || isPf(r)) return;
     this.st.sel = i; this.st.moved = true; this.mark(); this.toast('');
     var s = sheetEl();
     s.innerHTML = '<div class="sw-grab"></div><div class="sw-pv"></div><button class="sw-btn sw-sheetclose" type="button" data-sheet="close">닫기</button>';
@@ -1238,7 +1345,7 @@
   /* 폰 거르기 시트 — 맨 위가 경로 칸이다(이슈 #1720 D5). `focusPath` 면 그 칸에 커서(머리 칩·Alt+K·「경로 고치기」) */
   P.filterSheet = function(focusPath){
     var me = this, s = sheetEl();
-    s.innerHTML = '<div class="sw-grab"></div><h4>거르기 — ' + esc(S.TAB_LABEL[this.effTab()]) + '</h4>' +
+    s.innerHTML = '<div class="sw-grab"></div><h4>거르기 — ' + esc(tabWord(this.effTab())) + '</h4>' +
       '<label class="sw-spathl">' + icon('folder_open') + '<span>경로</span></label>' +
       '<input class="sw-spath" type="search" aria-label="경로" placeholder="경로 — devicerelay, *.java" enterkeyhint="search" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="200">' +
       '<p class="sw-meta">' + esc(PATH_SHEET_HELP) + '</p>' +
@@ -1303,9 +1410,10 @@
   /* 창을 연다(결정 1·2·19·43) — 지난 질의·종류가 고른 채 남고(같은 브라우저 탭 안), 「사본까지」는 열 때마다 꺼진다 */
   function open(tab, opt){
     ensure();
+    if (tab === 'page' && !window._inf) tab = null;        /* 엔진(infind.js)이 없으면 「화면 안」도 없다 */
     var sw = cur, st = sw.st, last = ss('sw.last') || {};
-    var a = document.activeElement;
-    if (!isOpen()){
+    var a = document.activeElement, opening = !isOpen();
+    if (opening){
       back = a && a !== document.body ? a : null;
       sw.acts = window._palette && window._palette.collect ? window._palette.collect(back) : [];
       st.q = opt && opt.q != null ? opt.q : (last.q || '');
@@ -1326,7 +1434,9 @@
       st.via = opt.via;
     }
     sw.inp.value = st.q;
-    sw.kick();
+    /* 화면 안 색인을 조각 나눠 미리 짓는다(판단 46) — 닫혀 있는 동안 바뀐 화면(편 접이·고른 탭)을 놓치지 않게 열 때마다 */
+    if (opening && window._inf) window._inf.prime();
+    sw.kick(false, true);
     sw.inp.focus(); sw.inp.select();
     loadL0();
   }
@@ -1373,6 +1483,7 @@
     var box = document.createElement('div'); box.id = 'sw-page'; host.appendChild(box);
     var sw = new SW(box, 'page');
     sw.st.q = host.getAttribute('data-q') || ''; sw.st.tab = host.getAttribute('data-tab') || 'all';
+    if (sw.st.tab === 'page') sw.st.tab = 'all';      /* 페이지 꼴에는 「화면 안」이 없다(판단 20) */
     /* 주소의 `g=` 가 이긴다(D32) — 없으면 이 브라우저 탭의 경로 */
     var ug = new URLSearchParams(location.search).get('g');
     sw.st.path = ug != null ? ug.slice(0, 200) : savedPath(); sw.pathIn.value = sw.st.path;
@@ -1394,6 +1505,12 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
   if (mqPhone && mqPhone.addEventListener) mqPhone.addEventListener('change', function(){ live.forEach(function(sw){ if (sw.isLive()) sw.render(); }); });
 
+  /* 화면 조각이 바뀌어 화면 안 찾은 곳을 다시 센 뒤(판단 19), 또는 창을 열 때 기다리던 색인이 다 지어진 뒤 — 창이 열려 있으면
+     다시 그린다(고름은 키로 남는다). 다른 탭도 그린다 — 탭 줄의 「화면 안」 수가 그때 붙는다 */
+  if (window._inf && window._inf.onRecount) window._inf.onRecount(function(){
+    if (!isOpen() || !cur || !cur.st.q.trim()) return;
+    cur.render();
+  });
   window._sw = {
     open: open, close: function(){ close(true); }, isOpen: isOpen,
     toggleInc: function(){ if (isOpen()) cur.setInc(!cur.st.inc); },

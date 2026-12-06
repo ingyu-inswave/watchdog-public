@@ -126,7 +126,7 @@ def test_window_path_field_contract():
     assert ("var PATH_HELP = '폴더 이름 앞부분만 쳐도 그 밑 전부 · / 를 섞으면 그 폴더 차례 · 쉼표로 여럿 · ! 로 빼기 · "
             "/ 로 시작하면 저장소 맨 위부터 · 대소문자 안 가림';") in w
     assert "'<span class=\"sw-pathbox\">' + icon('folder_open')" in w
-    assert "pbox.hidden = phone;" in w and "placeholder=\"파일 마스크" not in w           # 모든 탭(데스크톱)
+    assert "pbox.hidden = phone || tab === 'page';" in w and "placeholder=\"파일 마스크" not in w  # 「화면 안」 밖 모든 탭(데스크톱, 이슈 #20007)
     # 폭 200 이 기본, 좁은 데스크톱 꼴에선 종류 탭 대신 경로 칸이 줄어든다(이슈 #1724 — 768 에서 「동작」 탭이 굴림 뒤로 숨었다)
     assert ".sw-pathbox{position:relative;display:inline-flex;align-items:center;flex:0 1 200px;width:200px;min-width:96px" in css
     assert ".sw:not(.sw-phone) .sw-tabs{flex:1 0 auto}" in css

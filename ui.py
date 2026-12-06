@@ -326,6 +326,9 @@ DECIDE_JS = _web("decide.js")
 # (T11: 창·페이지 꼴·흘려보내기 요청·미리보기·연 것 기록·폰 층)이다. 머리 검색 단추가 모든 화면에 있어 셸 번들에 싣는다
 # (`SHELL_JS_PARTS` 끝 — 단축키를 꺼도 단추로 연다). 주소는 `window.WD_BASE` 를 읽어 접두 글자가 없다 — `_web` 이다.
 SEARCH_JS = _web("search.js")
+# 화면 안 찾기(이슈 #20007 판 2) — 지금 화면 글 색인·찾은 자리 칩·칠하기(`window._inf`). 검색 창의 「화면 안」 탭·「전체」 띠가
+# 이것을 부르므로 셸 번들에서 `SEARCHWIN_JS` **바로 앞**에 둔다. 칩 가운데 단추는 누를 때 `window._sw` 를 읽는다.
+INFIND_JS = _web("infind.js")
 SEARCHWIN_JS = _web("searchwin.js")
 
 # 맡길 거리(이슈 #1228) — 맡기기 제자리 처리·목록 바꿔 끼우기·폰 줄 메뉴·확인 줄. `delegate_view.render_page` 끝 인라인.
@@ -1670,7 +1673,7 @@ FRESH_JS = _web("fresh.js")
 
 SHELL_JS_PARTS = (SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, FRESH_JS)
 
 def css_with_base(base):
@@ -2022,7 +2025,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 검색 창을 여는 단추(이슈 #1409 UX 결정 4) — 입력이 아니라 창을 연다. 데스크톱 레일 폭에서는 240px 칸 꼴
             # (「검색」·`/`), 그 밖은 돋보기 하나. 스크립트가 없으면 링크대로 /search 다.
             f'<a class="topsearch tipdown" href="{base()}/search" data-swopen aria-label="검색"'
-            f'{tip("파일·코드 이름·이슈·대화를 한 칸에서 찾는다" + sw_keys)}>'
+            f'{tip("화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" + sw_keys)}>'
             f'{icon("search")}<span class="tslbl">검색</span>'
             f'{"<kbd>/</kbd>" if hotkeys_on() and not findbox else ""}</a></div>'
             f'{sub_html}{band}{body}{nav(active) if chrome else ""}'

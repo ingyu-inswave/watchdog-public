@@ -610,9 +610,9 @@ def _plain_console(monkeypatch):
 # HTML 이 앞 지문과 같고, 차이가 shell·sheet 자산 해시 두 줄뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "e6bbc3fdbd75d50233af9520f56c84ebfdc4241718f282203aa731f58772e78e"),
-    "/issues": (200, "7d1cb0b9cb32dc13bb973a67dc884fad521d523410dca0bf475cc41b9c101881"),
-    "/settings": (200, "e13137646ce0442b3d714c140c33ab9ef490830833d21dd2227b3c7f279098a3"),
+    "/": (200, "6674dfe83bd93b8df63d65a793713905d3d56accc4175a7e18d045b9593f3ad8"),
+    "/issues": (200, "9da51b0ab31760b8d458319e3d9f7200c124062b1d2a9cf5352ad79e6a03d3bd"),
+    "/settings": (200, "8196d52cd0911d5690957e92fe60d194959e7bf7a48bd5e146afd358d681107b"),
 }
 
 

@@ -102,7 +102,9 @@ def test_unattached_card_closes_like_before(conn, quiet):
     assert obj["wait"] is False and permask.get(conn, obj["id"])["state"] == "expired"
 
 
-def test_can_answer_needs_true_and_the_card_tool(conn, quiet):
+def test_can_answer_needs_true_and_the_card_tool(conn, quiet, monkeypatch):
+    # 시계는 정오 — 조용시간(22:00~07:30)이면 Bash 권한 창은 닫히지 않고 아침까지 열린다(이슈 #20002, test_permask_quiet).
+    monkeypatch.setattr(permask, "_now", lambda: _now().replace(hour=12, minute=0, second=0))
     sd.issue_with_session(conn)
     for fields in (dict(CARD, can_answer="true"), dict(CARD, can_answer=1),
                    dict(CARD, tool_name="Bash", tool_input={"command": "ls"})):

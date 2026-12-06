@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=97474584e7) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=97dbdedb08) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -4726,6 +4726,49 @@ html.sw-open{overflow:hidden}
 .sw.sw-phone .sw-dupdir{display:inline;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sw.sw-phone .sw-dupname .sw-l1 .sw-nm{flex:none}
 .sw.sw-phone .sw-skiphead{padding-left:12px}
+
+/* ── 화면 안 찾기(이슈 #20007 판 2, web/infind.js) ──────────────────────────────────
+   계약은 시안 판단 specs/2026-12-06-screen-find-mockups/decisions.md 판단 8·9·10·42·2.3 Q11·5절. 새 색 값 없음 — 찾은 곳은 제품의
+   「찾은 글자 바탕」 `--mark-bg`, 지금 자리는 고름 상태라 `--accent`. 칩은 창의 부품이라 창과 같은 꼴(모서리 4·`--pop-shadow`·14px).
+   층: 하단 탭 40 위, FAB 스크림 46·다이얼 47 아래 — FAB 메뉴가 열리면 칩을 덮는 것을 받아들였다(2.3 Q12). 검색 창(80) 밑에 남는다. */
+::highlight(wd-find){background-color:var(--mark-bg);color:var(--text)}
+::highlight(wd-find-cur){background-color:var(--accent);color:var(--accent-ink)}
+.inf-unclamp{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;-webkit-line-clamp:unset!important}
+.inf-chip{position:fixed;z-index:45;left:50%;transform:translateX(-50%);bottom:calc(8px + env(safe-area-inset-bottom,0px));
+  display:none;align-items:center;max-width:calc(100vw - 24px);box-sizing:border-box;border-radius:4px;overflow:hidden;
+  background:var(--surface);color:var(--text);border:1px solid var(--control-border);box-shadow:var(--pop-shadow);
+  font-size:14px;line-height:1.5;letter-spacing:0}
+.inf-chip.inf-ph{left:12px;transform:none}
+/* 들어올 때만 300ms emphasized decelerate(5절) — .on 이 붙어 그려지기 시작할 때 한 번. 다음·이전으로 글만 바뀌면 다시 돌지 않는다 */
+.inf-chip.on{display:flex;animation:inf-in 300ms cubic-bezier(0.05,0.7,0.1,1)}
+@keyframes inf-in{from{opacity:0;translate:0 16px}to{opacity:1;translate:0 0}}
+.inf-chip button{display:inline-flex;align-items:center;justify-content:center;flex:none;margin:0;padding:0;border:0;border-radius:0;
+  background:transparent;color:var(--text);font-size:14px;font-family:inherit;line-height:1.5;cursor:pointer}
+.inf-chip .msr{font-size:20px;width:20px;height:20px;overflow:hidden;flex:none;vertical-align:middle}
+.inf-chip .inf-ib{width:44px;height:44px}
+.inf-chip .inf-lbl{flex:0 1 auto;height:44px;min-width:0;max-width:200px;gap:4px;padding:0 8px;background:var(--surface-2);
+  border-left:1px solid var(--border);border-right:1px solid var(--border)}
+.inf-chip .inf-lbl .msr{color:var(--muted)}
+.inf-chip .inf-lbl:hover{background:var(--sel-bg)}
+.inf-chip .inf-q{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:keep-all}
+.inf-chip .inf-n{flex:none;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.inf-chip .inf-x{border-left:1px solid var(--border)}
+.inf-chip button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 단추 크기는 제품 단추 규칙 — 마우스이고 1180 이상이면 32, 아니면 44(2.3 Q11). 칩 자리(폰 왼쪽·그 밖 가운데)는 JS 가 창과 같은 폰 판정으로 고른다 */
+@media (pointer:fine) and (min-width:1180px){.inf-chip .inf-ib{width:32px;height:32px}.inf-chip .inf-lbl{height:32px}}
+.inf-note{position:fixed;z-index:45;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:8px;box-sizing:border-box;
+  width:max-content;max-width:calc(100vw - 24px);padding:8px 12px;border-radius:4px;border:1px solid var(--warn);
+  background:var(--warn-bg);color:var(--warn);font-size:14px;line-height:1.5}
+.inf-note.inf-ph{left:12px;right:12px;width:auto;transform:none}
+.inf-note.on{display:flex}
+.inf-note .msr{font-size:20px;width:20px;height:20px;overflow:hidden;flex:none}
+@media (prefers-reduced-motion:reduce){.inf-chip.on{animation:none}}
+/* 검색 창의 「화면 안」 탭 수·「전체」 띠 줄(판단 1·5·14, web/searchwin.js) — 줄 꼴은 창의 다른 줄 그대로. 폰 줄은 ⋯ 단추가 없어
+   오른쪽 12px 여백을 둔다(2.4 사소) */
+.sw-tab .sw-tn{margin-left:4px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--muted)}
+.sw-pf .sw-nm b{font-weight:600}
+.sw.sw-phone .sw-pf{padding-right:12px}
+.sw-pffoot{padding:8px 12px;font-size:12px;line-height:1.5;color:var(--muted)}
 
 /* 사슬 보기(이슈 #1956, 시안 판단 specs/2026-11-19-chain-list-mockups/decisions.md) — chain_view.render_list. 본문 14px/1.5·keep-all
    (D18, 맡길 거리 .dz 선례), 간격은 4·8·12·16·24 만. 묶음 머리는 차례별 머리 꼴(점 + 개수 알약)에 14px·24px, 끊김 머리에만
