@@ -958,6 +958,7 @@
     ch:ch,
     newIssue:newIssue,
     used:used,   /* 키 사용 날(#2346) — 키 이름 ';'·'r'·'?'·'num'·'g:<간 곳>' */
+    graceOn:function(){return G.on();},   /* 숫자 키 답 유예 중인가 — 화면 신선도(web/fresh.js, #20004)가 그동안 다시 받기를 미룬다 */
     /* DOM 없는 글 짓기·표지 글자·유예 상태 기계(#2345) — tests/test_keys_layer_js.py 가 node 로 잰다 */
     pure:{missText:missText,rText:rText,labels:labels,graceText:graceText,ch:ch,graceMachine:graceMachine,
           whenOk:whenOk,helpGroups:helpGroups}

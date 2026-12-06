@@ -494,8 +494,12 @@ def row_html(row, *, token="", over=False, now=None):
           if row["bucket"] in GO_BUCKETS and not row["free"] else "")
     act = action(row, token=token).replace(" data-nav-main", "")
     lp, sheet = _sheet(row, token=token, now=now)
+    # 답하기 행은 결정을 기다리는 이슈 번호를 싣는다 — 다른 탭의 「답함 · 보내는 중」 알약 자리(#20004 2.6)
+    a = row.get("action") or {}
+    ask_n = a.get("dec_iid") or a.get("iid")
+    ask = f' data-ask-iid="{int(ask_n)}"' if a.get("kind") == "answer" and ask_n is not None else ""
     return (f'<div class="{cls}"{" hidden data-wover" if over else ""}'
-            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}>'
+            f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}{ask}>'
             f'<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
             f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t>{head}</span>'
             f'{rep_cell(row)}{fu_line(row)}{cells(row)}'
@@ -1019,7 +1023,7 @@ def render_page(token, *, now=None, q=""):
             + f"<script>{ui.TALKMEDIA_JS}</script>"
             # 패널의 머지 진행 띠(이슈 #1328) — 패널은 innerHTML 로 끼니 받는 스크립트를 쪽에 미리 싣는다
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
-    return ui.page(TITLE, body, active="/issues", subtitle=sub)
+    return ui.page(TITLE, body, active="/issues", subtitle=sub, fresh="issues decisions")
 
 
 # ── 상세 패널(태스크 7) ─────────────────────────────────────────────────────
@@ -1212,7 +1216,7 @@ def _panel_decisions(conn, token, row):
         if d is None:
             continue
         lines = decision_panel.lines(token, m, d["rows"], deferred=d["deferred"], back=flow.BACK, issue_link=False)
-        out += ('<section class="wf-dec" data-dp-root aria-label="열린 결정">' + _board(token, d)
+        out += (f'<section class="wf-dec" data-dp-root data-ask-iid="{int(m)}" aria-label="열린 결정">' + _board(token, d)
                 + f'<div class="wf-dl">{lines}</div><div class="wf-dgo">{decision_panel.go(m, d["rows"])}</div></section>')
     return out
 

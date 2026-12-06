@@ -1283,11 +1283,15 @@
     if (layer) return;
     layer = document.createElement('div');
     layer.className = 'sw-layer'; layer.hidden = true;
+    /* 화면 신선도(이슈 #20004) — 닫아도 칸 값(검색어·경로·거르기)이 남아 fresh.js 가 「친 것 있음」으로 영영 바쁘다고 본다.
+       창의 칸은 화면 글이 아니라 빼고, 창이 열려 칠 때는 포커스가 바쁨을 잡는다. 폰 거르기 시트도 같다 */
+    layer.setAttribute('data-fresh-ignore', '');
     layer.setAttribute('role', 'dialog'); layer.setAttribute('aria-modal', 'true'); layer.setAttribute('aria-label', '검색');
     layer.innerHTML = '<div class="sw-scrim" data-close></div><div id="sw-win"></div>';
     document.body.appendChild(layer);
     var sc = document.createElement('div'); sc.id = 'sw-sheet-scrim'; sc.className = 'sw-sheet-scrim';
     var sh = document.createElement('div'); sh.id = 'sw-sheet'; sh.className = 'sw-sheet';
+    sh.setAttribute('data-fresh-ignore', '');
     sh.setAttribute('role', 'dialog'); sh.setAttribute('aria-label', '미리보기와 열기'); sh.setAttribute('aria-hidden', 'true');
     document.body.appendChild(sc); document.body.appendChild(sh);
     /* 길게 누르기로 시트가 열린 직후 손을 떼면 그 자리(막)에 click 이 떨어진다 — 연 지 400ms 안의 막 click 은 버린다 */

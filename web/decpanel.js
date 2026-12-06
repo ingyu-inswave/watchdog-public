@@ -1,13 +1,14 @@
 (function(){
   /* 결정 판 클라이언트(이슈 #2349 Task 5, 판단 26·38·39·53·54·55·80·81·82·83·85) — 서버 함수 `decision_panel.render` 가 행의 숨은
      `.rp-info` 안에 지은 폼(`form.dp`)을 읽어 주 단추의 글·잠금, 「보낼 답」 줄을 고치고, 주 동작이 눌리면 고른 값을 POST 목록으로
-     바꿔 공통 엔진의 유예(`esqSwipe.defer` — 10초·남은 초 토스트·떠나면 beacon·거절이면 행 되살림)로 보낸다.
+     바꿔 공통 엔진의 유예(`esqSwipe.defer` — 10초·남은 초 토스트·떠나면 beacon)로 보낸다. 행은 유예 동안 접지 않고 머리에
+     「답함 · 보내는 중」 표지를 달며, 저장되면 「저장됨 HH:MM」을 2초 보인 뒤 접는다(이슈 #20004 설계 2.6, web/fresh.js `mark`).
      판의 폼은 복제본이다(데스크톱 오른쪽 판 `.rp-panel`, 폰 상세 시트 `.sheet`). 판·시트의 주 단추는 행의 원래 `[data-dp-go]` 를
      누르게 되어 있어(web/rowpanel.js `run`, web/swipe.js 시트 동작) 이 파일은 **원래 단추**의 누름만 받고, 값은 사람이 마지막으로
      만진 폼(없으면 행 안 원본 — 서버가 제안을 미리 골라 둔 것)에서 읽는다. 같은 결정의 주 단추는 어디 있든(원본·판·시트) 같은 글과
      잠금을 단다 — 원본이 잠겨 있으면 판에서 누른 것이 원본에 닿지 않는다.
      이슈 화면(#2344 판 4)은 원본 뿌리가 `.rp-row` 가 아니라 `[data-dp-root]` 다 — 데스크톱 패널의 결정 자리는 그 자체가 원본(복제
-     없음)이라 거기 주 단추를 바로 받고, 보낸 뒤에는 그 자리를 접었다가 받아지면 `window._wfAnswered(뿌리)`(web/flow.js)로 패널과
+     없음)이라 거기 주 단추를 바로 받고, 받아지면 그 자리를 2초 뒤 접고 `window._wfAnswered(뿌리)`(web/flow.js)로 패널과
      목록을 다시 받는다. 폰 시트의 원본이 될 이슈 행도 같은 표식을 달면 지금 쪽 행과 같은 길(시트 주 단추 → 원본 누름)을 탄다.
      순수 함수 `label`·`posts`·`state` 는 `window.esqDecPanel` 로 내놓는다(tests/test_decpanel_js.py 가 node 위에서 부른다). */
   if(window.esqDecPanel)return;
@@ -127,6 +128,10 @@
      올리기 콜백(`sendPhotos`)은 이것으로 지금 폼을 찾는다(이슈 #2403 판 3) */
   var holder={};
   function refetchTodo(){if(window.nxRefetch)window.nxRefetch(document.querySelector('.nw-todo[data-src]'));}
+  /* 입력 표지(이슈 #20004 설계 2.6) — web/fresh.js 의 window.wdFresh(mark·pendPut·pendDone). 셸 번들이 이 파일 뒤에 실리니
+     부를 때마다 찾는다. 없으면(셸 밖 시험 쪽) 표지 없이 보낸다 */
+  function fr(name,a,b,c){var F=window.wdFresh;if(F&&typeof F[name]==='function'){try{F[name](a,b,c);}catch(x){}}}
+  var FAIL='못 보냈다 — 다시 눌러 주세요',SAVED_MS=2000;
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function cssv(v){return window.CSS&&CSS.escape?CSS.escape(v):v;}
   function metaOf(form){
@@ -250,25 +255,40 @@
     var word=form.getAttribute('data-word')||'',todo=row.closest('.nw-todo');
     var fly=[];list.forEach(function(q){(q.dids||[]).forEach(function(d){flying[d]=1;fly.push(d);});});
     function land(){fly.forEach(function(d){delete flying[d];});}
-    /* row 를 접는다 — 지금 쪽은 행, 이슈 화면 데스크톱은 패널의 결정 자리(되돌리기·거절이면 되살린다), 폰은 시트의 원본 행 */
-    window.esqSwipe.defer(form,{row:row,posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
+    /* 보내는 중 표지를 걷고 다른 화면 칸에서 뺀다(되돌리기·거절·끊김·저장 — 저장은 표지를 「저장됨」으로 바꾼 뒤 칸만 뺀다) */
+    function unpend(clear){if(clear)fr('mark',row,null);fly.forEach(function(d){fr('pendDone',d);});}
+    var nums=[todo&&todo.querySelector('.nw-cnt')];
+    /* 누른 즉시 행 머리에 「답함 · 보내는 중」, 같은 브라우저의 다른 화면·탭에도(설계 2.6). 표지를 먼저 단다 — 같은 자리에 다른 탭
+       알약이 겹쳐 서지 않게(web/fresh.js paintPend 가 표지 단 자리는 건너뛴다) */
+    fr('mark',row,'sending');
+    fly.forEach(function(d){fr('pendPut',iid,d);});
+    /* row 는 유예 동안 접지 않는다(keep) — 지금 쪽은 행, 이슈 화면 데스크톱은 패널의 결정 자리, 폰은 시트의 원본 행. 저장된 뒤
+       2초 「저장됨」을 보이고 접는다 */
+    window.esqSwipe.defer(form,{row:row,keep:true,posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
       text:'#'+iid+' '+how+' 답했다 — {s}초 안에 되돌리기',sentText:'#'+iid+' 답을 이미 보냈다',
-      nums:[todo&&todo.querySelector('.nw-cnt')],
-      /* 거절·끊김(리뷰 I2) — 받아진 POST 의 결정은 기억하고 「방금 처리」에 싣고, 판이 서버 상태를 보이게 손댈 것을 다시 받는다 */
-      onUndo:land,
+      onUndo:function(){land();unpend(true);},
+      /* 거절·끊김(리뷰 I2) — 받아진 POST 의 결정은 기억하고 「방금 처리」에 싣고, 판이 서버 상태를 보이게 손댈 것을 다시 받는다.
+         아무것도 안 받아졌으면 엔진의 「행을 되살렸다」 글 대신 다시 누르라고 한다(일부만이면 엔진의 「일부만 보냈다」를 둔다) */
       onFail:function(r){
-        var ds=[];land();
+        var ds=[];land();unpend(true);
         ((r&&r.sent)||[]).forEach(function(q){(q.dids||[]).forEach(function(d){gone[d]=1;ds.push(d);});});
         if(ds.length&&window.esqRecent)window.esqRecent.add(iid,'answer',{dids:ds});
+        if(!ds.length)S.toast(FAIL);
         refetch();
       },
       onSent:function(sent){
         land();fly.forEach(function(d){gone[d]=1;});
         if(window.esqRecent)window.esqRecent.add(iid,'answer',{dids:dids});
-        if(sent==='beacon'||S.pending())return;   /* 떠나는 중이거나 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다 */
-        S.toast('#'+iid+' 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
-                +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」');
-        refetch();
+        /* 떠나는 중(beacon) — 답을 못 받으니 「저장됨」이라 하지 않고 지금 접는다 */
+        if(sent==='beacon'){unpend(true);if(row.isConnected)S.fold(row,{nums:nums});return;}
+        fr('mark',row,'saved',new Date());unpend(false);
+        setTimeout(function(){
+          if(row.isConnected)S.fold(row,{nums:nums});   /* 그새 목록이 다시 그려졌으면 옛 행은 없다 */
+          if(S.pending())return;   /* 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다(걷으면 그 유예가 그 자리에서 나간다) */
+          S.toast('#'+iid+' 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
+                  +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」');
+          refetch();
+        },SAVED_MS);
       }});
     delete live[key];
     /* 데스크톱 지금 쪽 — 판이 같은 절의 다음 행으로 간다. 없으면 빈 판 글(판단 54 ⑥) */
@@ -511,14 +531,24 @@
     var ph0=PICS&&PICS.get(form);holder[key]=form;
     function fm(){var f=holder[key];return f&&ph0&&PICS.get(f)===ph0?f:form;}
     function note(){if(sent.length&&window.esqRecent)window.esqRecent.add(iid,'answer',{dids:sent.slice()});}
+    /* 입력 표지(이슈 #20004 설계 2.6) — 그림 없는 답과 같다: 누른 즉시 행 머리 「답함 · 보내는 중」·결정마다 다른 화면 칸, 블록이
+       받아지거나 다른 곳에서 답했으면 그 칸을 빼고, 실패·멈춤이면 표지를 걷고 남은 칸을 다 뺀다 */
+    var wait={};
+    function out(did){if(wait[did]){delete wait[did];fr('pendDone',did);}}
+    function outAll(){Object.keys(wait).forEach(out);}
+    /* 올리는 동안 목록이 다시 그려지면 행이 갈린다 — 표지는 지금 문서의 원본 행에 */
+    function mark(state,at){var r=row&&row.isConnected?row:original(key)||row;if(r)fr('mark',r,state,at);}
+    mark('sending');
+    list.forEach(function(q){var d=String(q.dids[0]);wait[d]=1;fr('pendPut',iid,d);});
     function after(){
-      note();
+      note();outAll();
       var L2=look(fm()),rest=L2.meta.filter(function(m,i){return !gone[+m.did]&&!flying[+m.did]&&done(L2.blocks[i]);});
       var Sh=window.esqSheet;
       if(!sent.length&&!rest.length){
         /* 보낸 것이 없다 — 다른 곳에서 이미 답했다(열림 확인). 받은 척하지 않는다: 판·시트를 두고(블록에 그 줄이 서 있다) 알리고
            목록만 다시 받는다 */
         if(lost)toast(X.GONE);
+        mark(null);
         if(rp)refetchTodo();else if(window._wfAnswered&&row)window._wfAnswered(row);
         refresh(fm());
         return;
@@ -529,15 +559,20 @@
         return;
       }
       delete live[key];delete holder[key];
-      toast('#'+iid+' 그림과 함께 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
-            +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」'+(lost?' · '+lost+'건은 이미 답해 보내지 않았다':''));
-      if(rp&&!(S&&S.phone&&S.phone())&&window.esqRowPanel){   /* 판이 쥔 행이 사라지기 전에 다음 행으로(「이미 답했다」가 서지 않게) */
-        var n=nextRow(row);
-        if(n)window.esqRowPanel.open(n,true);else window.esqRowPanel.note('손댈 것을 다 끝냈다');
-      }
-      if(rp)refetchTodo();else if(window._wfAnswered&&row)window._wfAnswered(row);
+      /* 받아졌다 — 「저장됨 HH:MM」을 2초 보인 뒤 알리고 다음 행·다시 받기(그림 없는 답의 onSent 와 같은 박자) */
+      mark('saved',new Date());
+      setTimeout(function(){
+        toast('#'+iid+' 그림과 함께 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
+              +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」'+(lost?' · '+lost+'건은 이미 답해 보내지 않았다':''));
+        if(rp&&!(S&&S.phone&&S.phone())&&window.esqRowPanel){   /* 판이 쥔 행이 사라지기 전에 다음 행으로(「이미 답했다」가 서지 않게) */
+          var n=nextRow(row);
+          if(n)window.esqRowPanel.open(n,true);else window.esqRowPanel.note('손댈 것을 다 끝냈다');
+        }
+        if(rp)refetchTodo();else if(window._wfAnswered&&row)window._wfAnswered(row);
+      },SAVED_MS);
     }
-    function halt(){note();refresh(fm());}
+    /* keep: 재는 동안 멈춘 뒤 사람이 다시 누른 보내기가 돈다 — 그 보내기의 표지는 걷지 않는다 */
+    function halt(keep){note();outAll();if(!keep)mark(null);refresh(fm());}
     function next(i){
       if(i>=list.length){after();return;}
       var job=list[i],did=String(job.dids[0]),q=pic(fm(),did);
@@ -545,9 +580,9 @@
       q.failed='';q.stopped=false;q.msg='';flying[+did]=1;
       paintPics(fm(),did);refresh(fm());
       X.check(WDB+'/issues/'+iid+'/talk/deccard',did,function(ok){
-        if(q.sending!==s){if(!q.sending)delete flying[+did];halt();return;}   /* 재는 동안 [그만] — 그 뒤 다시 누른 보내기는 건드리지 않는다 */
+        if(q.sending!==s){if(!q.sending)delete flying[+did];halt(!!q.sending);return;}   /* 재는 동안 [그만] — 그 뒤 다시 누른 보내기는 건드리지 않는다 */
         if(ok===false){
-          delete flying[+did];gone[+did]=1;unpick(q);q.sending=null;q.msg=X.GONE;lost++;
+          delete flying[+did];gone[+did]=1;unpick(q);q.sending=null;q.msg=X.GONE;lost++;out(did);
           paintPics(fm(),did);refresh(fm());next(i+1);return;
         }
         var pairs=[];new URLSearchParams(job.data).forEach(function(v,k){pairs.push([k,v]);});
@@ -555,10 +590,10 @@
           onProgress:function(l,tot){if(q.sending!==s)return;s.loaded=l;s.total=tot;paintProg(fm(),did);},
           onOk:function(){
             if(q.sending!==s)return;
-            delete flying[+did];gone[+did]=1;sent.push(+did);unpick(q);q.sending=null;
+            delete flying[+did];gone[+did]=1;sent.push(+did);unpick(q);q.sending=null;out(did);
             paintPics(fm(),did);refresh(fm());next(i+1);
           },
-          onFail:function(why){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.failed=why;paintPics(fm(),did);halt();},
+          onFail:function(why){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.failed=why;paintPics(fm(),did);halt();toast(FAIL);},
           onStop:function(){if(q.sending!==s)return;delete flying[+did];q.sending=null;q.stopped=true;paintPics(fm(),did);halt();}});
       });
     }

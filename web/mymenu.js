@@ -39,6 +39,9 @@
   var Y_KEY = 'wd.mymenu.y';
   // 서버(mymenu_page.CUT·NOTE·DAYS_SR)와 같은 글 — 서버가 안 그린 상태로 바뀔 때 여기서 세운다(시험이 짝을 잰다)
   var CUT = '폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥';
+  // 첫 화면(이슈 #20010) — mymenu_page.HOME_* 와 같은 글
+  var HOME_ON = '첫 화면으로', HOME_OFF = '첫 화면 풀기';
+  var HOME_TAIL_ON = '관제소 주소와 홈 화면 앱을 열면 이 화면이 뜬다', HOME_TAIL_OFF = '행 ⋯ 메뉴의 「첫 화면으로」로 고른다';
   var DAYS_FAIL = '30일 연 날을 세지 못했다 — 숫자 없이도 고르기와 저장은 된다', DAYS_SR_FAIL = '못 셌다';
 
   /* ── 순수 함수(DOM 없음 — tests/test_mymenu_js.py 가 node 로 잰다) ── */
@@ -76,12 +79,18 @@
   function badge(standing, off){ return standing + '칸' + (off ? ' · 꺼짐 ' + off : ''); }
   function failConn(){ return '저장하지 못했다 — 콘솔에 닿지 않는다. 고친 것은 이 화면에 남아 있다.'; }
   function failReject(reason){ return '저장하지 못했다 — 콘솔이 받지 않았다(' + reason + '). 고친 것은 이 화면에 남아 있다.'; }
-  // 저장 몸 — `p` 는 차례 있는 반복 칸, `n` 은 그 수(서버가 목록 꼴을 잰다, 설계 6.8)
-  function body(token, paths){
+  // 첫 화면을 고른/푼 뒤 저장 줄 글(이슈 #20010)
+  function msgHome(label, on){
+    return on ? { short: label + jo(label) + ' 첫 화면으로', long: '「' + label + '」' + jo(label) + ' 첫 화면으로 골랐다 — ' + HOME_TAIL_ON + '. 저장 전' }
+      : { short: '첫 화면을 풀었다', long: '첫 화면을 풀었다 — 관제소 주소를 열면 지금 화면이 뜬다. 저장 전' };
+  }
+  // 저장 몸 — `p` 는 차례 있는 반복 칸, `n` 은 그 수(서버가 목록 꼴을 잰다, 설계 6.8), `home` 은 첫 화면(빈 값은 고르지 않음)
+  function body(token, paths, home){
     var q = new URLSearchParams();
     q.append('token', token);
     q.append('n', String(paths.length));
     paths.forEach(function(p){ q.append('p', p); });
+    if (typeof home === 'string') q.append('home', home);
     return q.toString();
   }
   // 저장 응답 → 성공이면 null, 거절이면 이유 한 줄. 이유는 평문 거절만 — 프록시·서버의 text/html(413 등) 첫 줄은
@@ -92,7 +101,7 @@
     var plain = /^text\/plain\b/i.test(ctype || '');
     return (plain && t.split('\n')[0].trim().slice(0, 120)) || 'HTTP ' + status;
   }
-  window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, badge: badge,
+  window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
     failConn: failConn, failReject: failReject, body: body, reason: reason };
 
   if (typeof document === 'undefined') return;
@@ -115,6 +124,8 @@
   var cut = one('li.mm-cut', mine);
   var saved = [];
   try { saved = JSON.parse(root.getAttribute('data-saved') || '[]'); } catch (_) { saved = []; }
+  var savedHome = root.getAttribute('data-home') || '', homeP = savedHome;   // 첫 화면 — 저장값과 초안
+  var homeLine = one('.mm-home', mineCard);
   var min = parseInt(root.getAttribute('data-sug-min'), 10);
   var gone = {};                     // 뺀 꺼진 행(경로 → 요소) — 돌아갈 묶음이 없다
   var busy = false, leaving = false, failed = false, msg = null;
@@ -123,7 +134,7 @@
   function rowsIn(list){ return Array.prototype.filter.call(list.children, function(n){ return n.classList.contains('mm-row'); }); }
   function standing(){ return rowsIn(mine).filter(function(r){ return !r.classList.contains('off'); }); }
   function draft(){ return rowsIn(mine).map(function(r){ return r.getAttribute('data-p'); }); }
-  function changed(){ return draft().join('\n') !== saved.join('\n'); }
+  function changed(){ return draft().join('\n') !== saved.join('\n') || homeP !== savedHome; }
   function narrow(){ return root.getBoundingClientRect().width < NARROW; }
   function usable(el){ return !!el && !el.disabled && !el.closest('[hidden]'); }
   function focusFirst(cands){
@@ -213,6 +224,22 @@
     });
     rBadge.textContent = badge(total, 0);
     if (none) drawSug();
+    drawHome();
+  }
+  // 첫 화면 — 내 메뉴에서 빠진 화면은 첫 화면도 풀린다(서버 mymenu.save 와 같은 규칙). 표지·행 메뉴 글·첫 화면 줄을 초안대로
+  function drawHome(){
+    var hr = null;
+    rowsIn(mine).forEach(function(r){ if (r.getAttribute('data-p') === homeP && !r.classList.contains('off')) hr = r; });
+    if (!hr) homeP = '';
+    all('.mm-row').forEach(function(r){
+      var on = r === hr, b = r.querySelector('.mm-homeb'), mi = r.querySelector('[data-act="home"]');
+      if (b) b.hidden = !on;
+      if (mi) mi.textContent = on ? HOME_OFF : HOME_ON;
+    });
+    if (!homeLine) return;
+    var n = one('.mm-homen', homeLine), t = one('.mm-homet', homeLine);
+    if (n) n.textContent = hr ? hr.getAttribute('data-label') : '지금';
+    if (t) t.textContent = ' — ' + (hr ? HOME_TAIL_ON : HOME_TAIL_OFF);
   }
   function setStat(t){ if (stat.textContent !== t) stat.textContent = t; }
   function bar(){
@@ -308,6 +335,13 @@
       if (d) d.removeAttribute('open');
       var s = r.querySelector('details.rowmenu > summary');
       if (s) s.focus({ preventScroll: true });
+    } else if (a === 'home' && r && r.parentNode === mine) {
+      e.preventDefault();
+      var hd = b.closest('details.rowmenu'), hp = r.getAttribute('data-p'), turnOn = homeP !== hp;
+      if (!act(function(){ homeP = turnOn ? hp : ''; msg = msgHome(r.getAttribute('data-label'), turnOn); })) return;
+      if (hd) hd.removeAttribute('open');
+      var hs = r.querySelector('details.rowmenu > summary');
+      if (hs) hs.focus({ preventScroll: true });
     } else if (a === 'in' && r && r.parentNode !== mine) {
       idx = restIns().indexOf(b);
       if (!act(function(){
@@ -332,7 +366,7 @@
       pool().forEach(function(x){ by[x.p] = x.r; });
       if (act(function(){ suggest(pool(), min).forEach(function(p){ if (by[p]) mine.appendChild(by[p]); }); })) focusFirst([]);
     } else if (a === 'revert') {
-      if (act(function(){ restore(saved); })) focusFirst([]);   // 「내 메뉴」 머리로
+      if (act(function(){ restore(saved); homeP = savedHome; })) focusFirst([]);   // 「내 메뉴」 머리로
     }
   });
 
@@ -409,10 +443,10 @@
 
   /* ── 저장(판단 33·49·63·64) ── */
   // 성공이면 null, 거절이면 이유 한 줄. 콘솔에 닿지 못하면 거부된 약속
-  function post(paths){
+  function post(paths, home){
     var tok = form.querySelector('input[name="token"]');
     return fetch(form.action, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths) })
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home) })
       .then(function(r){
         return r.text().then(function(t){ return reason(r.status, r.headers.get('Content-Type'), t); });
       });
@@ -438,7 +472,7 @@
     var refocus = document.activeElement === saveB;
     busy = true;
     bar();
-    post(draft()).then(function(why){
+    post(draft(), homeP).then(function(why){
       if (why === null) reopen('1'); else fail(failReject(why), refocus);
     }, function(){ fail(failConn(), refocus); });
   }, true);
@@ -500,7 +534,8 @@
         busy = true;
         undo.disabled = true;
         bar();
-        post(prev).then(function(why){
+        var prevHome = toast.getAttribute('data-prev-home') || '';
+        post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '').then(function(why){
           if (why === null) reopen('undo'); else undoFail(why);
         }, function(){ undoFail('콘솔에 닿지 않는다'); });
       });

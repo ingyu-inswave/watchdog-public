@@ -293,7 +293,7 @@ def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=Fa
             '<textarea name="note" aria-label="덧붙일 글"></textarea></details>')
     return (f'<form class="dp" data-dkey="dec-{iid}" data-iid="{iid}" data-word="{ui.esc(session_word(live, wait_tag))}" '
             f'action="{ui.base()}/decisions" method="post">' + ui.hidden("token", token) + ui.hidden("back", back)
-            + snz + f'<p class="dp-it">#{iid} {ui.esc(_g(issue, "title", ""))}</p>' + blocks + note
+            + snz + f'<p class="dp-it" data-fr-head>#{iid} {ui.esc(_g(issue, "title", ""))}</p>' + blocks + note
             + _send(rows, models) + "</form>")
 
 

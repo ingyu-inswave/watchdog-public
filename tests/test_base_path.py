@@ -598,11 +598,14 @@ def _plain_console(monkeypatch):
 # **지문은 발행본 꼴(머지 게이트 관제소 레인과 같은 플러그인 묶음 — 프로젝트 플러그인 끔)에서 찍는다**(머지 큐 2217 게이트 red 수리).
 # 프로젝트 플러그인(edgesquare)이 켜지면 메뉴(DB)·바로가기·카드 문구가 더해져 지문이 갈린다 — 그 전 값들은 로컬 기본(찾은
 # 플러그인 전부)에서 찍혀 게이트에서만 빨갰다. 두 꼴의 HTML 차이가 그 플러그인 기여물뿐임을 견줘 확인하고 발행본 꼴로 옮겨 찍었다.
+# #20004(body 의 신선도 속성 `data-fresh-*`·결정 판 인라인 JS)·#20006·#20008·#20010(셸·keys 자산 해시)을 지나며 세 화면을 다시 찍었다
+# (머지 큐 2224 게이트 red 수리). 036e153 골든 시점과 HTML 을 견줘 차이가 그 몫뿐임을 확인했다. 기동 id(`data-fresh-boot`)는
+# 프로세스마다 달라 지문에서 비운다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "9cd9b182ae17f5667690ac5ce013121983b6d18f3c68567765b4d6f69be7ad4b"),
-    "/issues": (200, "752d1dbdfd2c0d8c65f3d6d4575505c160a6346e8115774fe041ac2d1e798653"),
-    "/settings": (200, "08800622589b3b4cfc94dffe074920b8ef2127bca43bd1129b16bbc151554648"),
+    "/": (200, "28e1109c1845486c509b67a60af346dbdd81a213123638b3caafc82201f2aba3"),
+    "/issues": (200, "2cfabfcac2dd4f837594e4b53ffaa4e163f5b7192f1f8448c9be2ccfc900d567"),
+    "/settings": (200, "588445d88bca4fc49be576a6afd75d93d255125e17edf4c61daf85dcaf02ad3c"),
 }
 
 
@@ -628,6 +631,7 @@ def _golden_bytes(lc, cookie):
             status, _h, body = lc.request("GET", path, cookie)
             raw = body if isinstance(body, bytes) else body.encode()
             raw = re.sub(rb'data-mpnow="\d+"', b'data-mpnow="0"', raw)       # 머지 큐 띠가 지금 시각(초)을 싣는다 — 이것만 시계다
+            raw = re.sub(rb'data-fresh-boot="[^"]*"', b'data-fresh-boot=""', raw)  # 기동 id 는 프로세스마다 다르다(이슈 #20004)
             cur = (status, hashlib.sha256(raw).hexdigest())
             if cur == prev:
                 break
@@ -669,6 +673,37 @@ def test_request_base_overrides_and_clears(monkeypatch):
     assert ui.url("/issues") == "/watchdog/issues"
 
 
+def test_request_origin_rides_with_base_and_clears(monkeypatch):
+    """바깥 origin(사외 링크 설계 3.2)은 접두와 함께 심기고 함께 지워진다 — `request_outside_base` 는 `origin + 접두`,
+    origin 을 모르면 접두만, 사외 요청이 아니면 빈 값."""
+    monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
+    assert config.request_outside_base() == ""
+    config.set_request_base(RELAY_PREFIX, "https://out.example")
+    try:
+        assert config.request_outside_base() == "https://out.example" + RELAY_PREFIX
+    finally:
+        config.set_request_base(None)
+    assert config.request_outside_base() == "" and getattr(config._RB, "origin", "") == ""
+    config.set_request_base(RELAY_PREFIX)
+    try:
+        assert config.request_outside_base() == RELAY_PREFIX
+    finally:
+        config.set_request_base(None)
+
+
+def test_relay_addr_origin_field():
+    """`RelayAddr.origin` 은 기본 빈 값이라 옛 호출(스트림, 접두)이 그대로 돈다. `relay_origin` 은 중계가 아니면 빈 값."""
+    old = tlsserve.RelayAddr(3, RELAY_PREFIX)
+    new = tlsserve.RelayAddr(3, RELAY_PREFIX, "https://out.example")
+    assert old.origin == "" and new.origin == "https://out.example" and new == ("relay", 3) and new.prefix == RELAY_PREFIX
+
+    class H:
+        client_address = new
+    assert tlsserve.relay_origin(H()) == "https://out.example"
+    H.client_address = ("127.0.0.1", 5)
+    assert tlsserve.relay_origin(H()) == "" and tlsserve.relay_prefix(H()) is None
+
+
 def test_request_base_does_not_leak_across_threads(monkeypatch):
     """스레드 A 는 사외 접두를 심고 200번 그리고, 스레드 B 는 접두 없이 200번 그린다 — B 의 출력에 사외 접두가 0번."""
     monkeypatch.setattr(config, "BASE_PATH", "")
@@ -698,7 +733,7 @@ def test_request_base_does_not_leak_across_threads(monkeypatch):
 import http.client  # noqa: E402
 
 
-def _relay(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX):
+def _relay(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX, origin=""):
     """`serve_inproc` 로 요청 하나를 실제 콘솔 핸들러에 넣고 (상태, 헤더 dict(소문자), 본문 bytes)."""
     a, b = socket.socketpair()
     hdrs = {"Host": "relay", "Connection": "close", **(headers or {})}
@@ -706,7 +741,7 @@ def _relay(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX):
         hdrs["Content-Length"] = str(len(body))
     raw = (f"{method} {path} HTTP/1.1\r\n".encode() + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()).encode()
            + b"\r\n" + body)
-    th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix))
+    th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix, origin))
     try:
         b.settimeout(10)
         b.sendall(raw)
@@ -751,6 +786,21 @@ def test_relay_binding_is_cleared_after_each_request(monkeypatch, relay_srv):
         assert not config.request_is_relay()
         status, _h, body = lc.request("GET", "/issues", cookie)
         assert status == 200 and "/watchdog/c/" not in (body if isinstance(body, str) else body.decode())
+
+
+def test_relay_handler_plants_origin_and_clears(monkeypatch, relay_srv):
+    """`Handler` 가 중계 요청의 접두와 바깥 origin 을 함께 심고, 끝나면 `set_request_base(None)` 으로 둘 다 지운다."""
+    lc, _iid, cookie = _plain_console(monkeypatch)
+    calls, real = [], config.set_request_base
+
+    def spy(value, origin=""):
+        calls.append((value, origin))
+        real(value, origin)
+    monkeypatch.setattr(config, "set_request_base", spy)
+    with lc:
+        status, _h, _b = _relay(relay_srv, "GET", "/issues", cookie, origin="https://out.example")
+    assert status == 200
+    assert calls[0] == (RELAY_PREFIX, "https://out.example") and calls[-1][0] is None, calls
 
 
 def _stray_for(doc, prefix):

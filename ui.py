@@ -26,6 +26,7 @@ import re
 import threading
 import urllib.parse
 
+import changes
 import config
 import keytable
 
@@ -1435,6 +1436,24 @@ def first_tier():
     return tuple(p for p in _MINE if p not in NO_FIRST_TIER)
 
 
+# 첫 화면(이슈 #20010) — 내 메뉴 고치기 화면에서 따로 고른 경로. 빈 값은 고르지 않음(지금 화면). 정본은 `setting` 표의
+# `menu.home` 한 행이고 `mymenu.py` 가 기동·저장 때 `set_home` 으로 갈아 끼운다(`_MINE` 과 같은 사정의 프로세스 캐시).
+_HOME = ""
+
+
+def set_home(path):
+    global _HOME
+    _HOME = path if isinstance(path, str) else ""
+
+
+def home_path():
+    """첫 화면 — 관제소 주소(`/`)를 바깥에서 열 때(주소창·홈 화면 앱) 보낼 화면. 고른 화면이 내 메뉴에 서 있을 때만 그
+    화면이고(꺼진 플러그인 화면·내 메뉴에서 빠진 화면은 서지 않는다), 아니면 `/`(지금)다."""
+    if _HOME and _HOME in {p for p, _l, _i in _mine_first()}:
+        return _HOME
+    return "/"
+
+
 def _fold_rows():
     """(묶음 행, 경로→칸) — 「도구 모두」의 모집단. 묶음 행은 `NAV` 순서의 (그룹 경로, 라벨, 아이콘, [칸…])이고, 칸은
     `drawer_items`(서브탭 없는 묶음은 대표 칸 하나)다. `hotkeys.screens()` 와 모집단이 같다."""
@@ -1639,10 +1658,16 @@ SCROLL_KEEP_JS = _web("scroll_keep.js")
 # 둔다 — 키 자산보다 먼저 돌고(`window._kb0` 를 keys.js·palette.js 가 받는다), 그 문서 keydown 듣개보다 먼저 달린다.
 KBDBASE_JS = _web("kbdbase.js")
 
+# 화면 신선도(이슈 #20004 설계 2.2) — 뒤로가기·탭 복귀 다시 받기, 보이고 포커스가 있는 위층 창의 `GET /fresh` 긴 대기, 바쁜 화면의
+# 「새 변경 있음」 줄. 모든 화면이 물려받게 셸 번들 **맨 끝**에 둔다 — 본문 안 인라인 화면 스크립트(`next.js`·`flow.js`)는
+# 번들보다 **먼저** 돌며 `window.wdFresh.refresh` 를 걸고(그래서 양쪽 다 `||{}` 로 잇는다), 숫자 키 답 유예는 키 자산
+# (keys.js, 번들 뒤)의 `window._keyActs.graceOn()` 을 그때그때 읽는다. 주소는 `window.WD_BASE`.
+FRESH_JS = _web("fresh.js")
+
 SHELL_JS_PARTS = (SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS)
+                  PALETTE_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문 — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면 `CSS` 그대로(글자 하나까지 같다).
@@ -1823,7 +1848,7 @@ def _subtitle_html(subtitle):
                     for i, p in enumerate(parts))
 
 
-def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False):
+def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh=""):
     """화면 한 장. refresh 는 초 단위 meta refresh(넣지 않으면 자동 갱신 없음).
 
     자동 갱신을 인자로 받는 이유: 사람이 <textarea> 에 답을 쓰는 화면(/pending)에서
@@ -1835,8 +1860,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     PANEL_JS 를 싣는다 — iframe 패널 안에서 셸이 그것들을 한 번만 그리던 자리다(그 셸
     `/dev` 는 #748 에서 걷었다 — 지금 `chrome=0` 은 쿼리를 직접 칠 때만 선다).
     **스크립트는 전부 남긴다**: 드래그·조각 로더·키 층은 패널 안에서도 돌아야 하고, iframe 은
-    각자 독립 document 라 키 이벤트가 포커스된 패널에만 간다. 호출처 205곳은 안 바뀐다 —
-    그 계약의 증거는 tests/test_chrome.py 와 기본값 뒤집기 변이다.
+    각자 독립 document 라 키 이벤트가 포커스된 패널에만 간다. 모든 화면이 같은 신선도 속성을
+    싣는다(이슈 #20004) — 크롬 끔은 `<body>` 의 class 만 다르다(tests/test_chrome.py).
 
     recent(이슈 #390 보정 2): 최근 화면 칩에 쓸 이름. 안 주면 `RECENT_JS` 가 종전대로
     <h1> 을 읽는다 — 그래서 이 인자를 안 쓰는 화면의 `<body>` 는 글자 하나까지 같다.
@@ -1848,6 +1873,10 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     True — `/` 는 그 칸으로 가므로(keys.js `focusSearch`) 머리 검색 단추에서 `/` 표식과 툴팁의 `/` 를 뗀다. 한 화면에
     `/` 표식이 둘이면 누르기 전에 어디에 설지 모른다. 쓰는 곳은 `/docs` 허브와 `/code` 랜딩·찾기 화면이고, 안 쓰는
     화면은 글자 하나까지 종전과 같다.
+
+    fresh(이슈 #20004 설계 2.2-4·2.7): 이 화면이 보는 변경 낱말 — `issues`·`decisions`·`issue:<번호>` 를 공백으로
+    나눈다. `<body>` 는 늘 그릴 때의 기동 id·변경 번호(`changes.stamp()`)를 `data-fresh-seq`·`data-fresh-boot` 로 싣고,
+    값이 있으면 그 뒤에 `data-fresh` 를 붙인다. `web/fresh.js` 가 이 셋을 읽는다.
 
     셸 CSS·JS 는 **본문이 아니라 `/assets/<내용해시>` 참조로** 나간다(이슈 #356) —
     화면마다 지고 가던 184KB 가 첫 방문 한 번으로 줄고, 그 다음부터는 캐시다.
@@ -1918,9 +1947,15 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 패널(nochrome)엔 레일이 없어 안 싣는다(그 `<head>` 도 종전과 같다).
     boot = f'<script src="{addr(NAVFOLD_BOOT_URL)}"></script>' if chrome else ""
     # 패널 표식(리뷰 Important 1) — 요소를 걷으면 CSS 가 그 요소를 위해 비워 둔 자리도
-    # 걷어야 한다(하단 탭 68/76px·햄버거 46px·1180px+ 레일 폭). 켜져 있을 땐 종전과
-    # **글자 하나까지 같은** `<body>` 를 낸다 — 호출처 205곳 계약이 그 동일성이다.
-    body_tag = '<body>' if chrome else '<body class="nochrome">'
+    # 걷어야 한다(하단 탭 68/76px·햄버거 46px·1180px+ 레일 폭). 표식은 class 하나고 그 밖은 크롬 켬과 같다.
+    # 신선도 속성(이슈 #20004 설계 2.2-4)은 모든 화면에 — 그릴 때의 기동 id·변경 번호를 싣고, 화면이 보는 낱말이
+    # 있으면 그 뒤에 붙인다. 번호는 요청 들머리에 잡은 값이다(`changes.begin`, `console.do_GET`) — 여기서 새로 재면
+    # 그리는 사이에 커밋된 쓰기를 본 것으로 싣는다. 요청 밖이면 지금 잰다. 감시기가 없으면 파일을 열지 않고 `(BOOT, 0)`.
+    f_boot, f_seq = changes.stamp()
+    fresh_attr = f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{esc(f_boot)}"'
+    if fresh:
+        fresh_attr += f' data-fresh="{esc(fresh)}"'
+    body_tag = f'<body{fresh_attr}>' if chrome else f'<body class="nochrome"{fresh_attr}>'
     # `.top` 은 안 쓰는 화면에서 **글자 하나까지 종전과 같아야** 한다 — 값이 있을 때만
     # 속성이 붙는다. 중첩 f-string 을 안 쓰는 이유는 이 파일의 하한이 3.11 이라서다
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).

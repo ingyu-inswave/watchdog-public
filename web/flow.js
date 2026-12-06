@@ -408,6 +408,10 @@
   }
   window._wfFollow = follow;
   window._wfRefresh = function(){ return refreshList(true); };
+  /* 미는 변경·뒤로가기·탭 복귀(이슈 #20004, 셸의 web/fresh.js) — reload 대신 30초 갱신과 같은 길로 제자리에서 받는다. 고른 행은
+     주소에 없어 reload 하면 열린 패널이 첫 행으로 돌아간다. 비강제라 받는 사이 바빠졌으면 갈지 않고, 패널도 다시 받되 안 낸 글은
+     지킨다. 셸 번들이 이 파일 뒤에 실리니 이름 공간을 지우지 않고 잇는다 */
+  (window.wdFresh = window.wdFresh || {}).refresh = function(){ return refreshList(); };
   setInterval(function(){
     if (document.visibilityState !== 'visible' || busy()) return;
     refreshList();

@@ -78,6 +78,8 @@ body{
   font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,
        "Apple SD Gothic Neo","Noto Sans KR",sans-serif;
   -webkit-text-size-adjust:100%;
+  /* 접두 없는 표준 이름(이슈 #20006) — Chromium 147 은 접두 이름을 같은 속성으로 받지만, 접두를 안 읽는 엔진도 자동 확대를 끄게 둘 다 둔다 */
+  text-size-adjust:100%;
 }
 /* 클래스 없는 링크의 색(#760 G3-3) — 이 규칙이 없으면 UA 링크색(라이트 순청
    #0000EE · 다크 라벤더 · 방문하면 보라)을 받아 화면마다 링크 파랑이 둘이었고,
@@ -1274,6 +1276,18 @@ details.tdq-src>summary::before{margin-right:2px}
    실패가 아니라 알림이라 .alert 의 빨강을 안 쓴다. */
 .gonebar{border:1px solid var(--border);border-left:3px solid var(--warn);background:var(--surface-2);
   border-radius:9px;padding:8px 11px;margin-bottom:8px;font-size:13.5px;overflow-wrap:anywhere}
+/* 새 변경 줄(이슈 #20004 설계 2.2-5) — 바쁜 화면(친 글·포커스·열린 시트 등)이 다시 받기를 미룰 때 머리 아래(머리 칩 줄
+   뒤)에 web/fresh.js 가 세우는 한 줄. 줄 전체가 글 단추이고 누르면 곧바로 다시 받는다. */
+.fr-bar{background:var(--sel-bg);border-radius:9px;margin:0 0 8px}
+.fr-bar button{display:block;width:100%;min-height:40px;margin:0;padding:8px 11px;border:0;border-radius:inherit;
+  background:transparent;color:var(--accent);font-family:inherit;font-size:13.5px;font-weight:650;text-align:left;cursor:pointer}
+.fr-bar button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 입력 표지(이슈 #20004 설계 2.6) — 답한 행 머리 맨 앞 「답함 · 보내는 중」(호박), 받으면 「저장됨 HH:MM」(.ok 초록).
+   .fr-pend 는 같은 브라우저의 다른 화면·탭이 결정 행 꼬리에 붙이는 「답함 · 보내는 중」 알약. 둘 다 web/fresh.js 가 단다. */
+.fr-mark{display:inline-block;white-space:nowrap;flex:none;margin-right:6px;padding:2px 8px;border-radius:999px;
+  font-size:11.5px;font-weight:650;vertical-align:1px;background:var(--warn-bg);color:var(--warn)}
+.fr-mark.ok{background:var(--ok-bg);color:var(--ok)}
+.pill.fr-pend{margin-right:6px;vertical-align:1px;background:var(--warn-bg);color:var(--warn)}
 /* 비동기 카드 자리 — fragment 가 올 때까지 은은히 깜빡인다(뭔가 오는 중임을 말한다).
    깜빡임은 테두리·배경에만 건다(#764) — 불투명도로 카드째 흐리면 바닥에서
    「불러오는 중…」 글자가 라이트 2.36:1 · 다크 2.97:1 까지 내려갔다. */

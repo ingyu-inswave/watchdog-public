@@ -1527,4 +1527,4 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
         lead = ""
     phone = _phone_view_js(view, keys) if views and not scan else ""
     body = phone + lead + view_bar(view, views, scan=scan, keep=keep, cap=cap_tail) + inner
-    return ui.page("일정", body, active="/plan")
+    return ui.page("일정", body, active="/plan", fresh="issues")

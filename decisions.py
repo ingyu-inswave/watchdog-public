@@ -426,6 +426,8 @@ def handle_answer(did, form, files=()):
         tracker.add_log(conn, row["issue_id"],
                         f'{tag} {row["title"]} → {label}{src}{tail}')
         _clear_soon()
+        import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
+        sessionlist.drop_list_cache()
         # 결정 재개(이슈 #580) — 답은 이미 저장됐다. 재개가 무슨 이유로 실패해도
         # 답 요청은 302 여야 한다(`merge_worker._resume_waiters` 가 "재개 실패는
         # 머지 실패가 아니다" 로 둔 것과 같은 판단). 사유는 stderr 로 남긴다.
@@ -516,6 +518,8 @@ def handle_accept_proposals(iid, form):
         if ok:
             tracker.add_log(conn, iid, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
             _clear_soon()
+            import sessionlist  # 지연 import — handle_answer 와 같은 이유
+            sessionlist.drop_list_cache()
             try:
                 import batch as bmod  # 지연 import — handle_answer 와 같은 이유
                 resume, _line = bmod.resume_on_decision(conn, iid, by="user", source="answer")
@@ -734,6 +738,8 @@ def handle_defer(did, form):
             tracker.add_log(conn, row["issue_id"],
                             f'[결정 밀어둠] {row["title"]} — 결정 화면 맨 아래로, 재알림 안 함' if on == "1"
                             else f'[결정 되올림] {row["title"]}')
+        import sessionlist  # 지연 import — handle_answer 와 같은 이유
+        sessionlist.drop_list_cache()
         import flow     # 함수 안 — `_back` 과 같은 이유(flow → … → issues 사슬)
         return 200, "", flow.back_loc(form) or _loc(did)   # 지금 판의 밀어 두기·되올리기는 `/` 로(#2349)
     finally:
@@ -772,6 +778,8 @@ def handle_reopen(did, form):
             return 400, str(e), None
         tracker.add_log(conn, row["issue_id"],
                         f'[결정 되돌림] {row["title"]} — 다시 열림')
+        import sessionlist  # 지연 import — handle_answer 와 같은 이유
+        sessionlist.drop_list_cache()
         # 이슈 상세 타임라인의 「다시 열기」(이슈 #1326 결정 25)는 `back=issue` 를 실어 그 상세로 돌아온다 — 답과 같은 복귀
         return 200, "", _back(form, did, row["issue_id"])
     finally:
@@ -1368,7 +1376,7 @@ def _choice_card(token, did, n, label, m, kept):
     sq = str(label).startswith(tracker.STATUS_QUO_PREFIX)
     return (f'<div class="ch{" is-prop" if is_prop else ""}"><span class="num">{n}</span>'
             f'<div class="txt"><div class="head">{textlinks.esc(s["head"])}{tags}</div>{why_html}</div>'
-            f'<form action="{ui.base()}/decisions/{did}/answer" method="post">' + ui.hidden("token", token) + kept
+            f'<form action="{ui.base()}/decisions/{did}/answer" method="post" data-stay>' + ui.hidden("token", token) + kept
             + (ui.hidden("sq", "1") if sq else "")
             + f'<button type="submit" class="btn ghost{" sq" if sq else ""}" name="opt" value="{n}"'
             + f' aria-label="{n}번으로 답: {ui.esc(s["head"])}">이걸로 답</button></form></div>')
@@ -1393,7 +1401,7 @@ def _bundle_block(token, did, m, kept):
                         f'<span>{textlinks.esc(key + o["text"])}</span>{tags}{note}</label>')
         subs.append(f'<div class="sub"><div class="sub-l">{s["n"]}) {ui.esc(s["label"])}</div>'
                     f'<div class="rads" role="radiogroup" aria-label="{ui.esc(s["label"])}">{"".join(rads)}</div></div>')
-    return (f'<form class="bund" action="{ui.base()}/decisions/{did}/answer" method="post">' + ui.hidden("token", token) + kept
+    return (f'<form class="bund" action="{ui.base()}/decisions/{did}/answer" method="post" data-stay>' + ui.hidden("token", token) + kept
             + f'<div class="subs">{"".join(subs)}</div>'
             + '<div class="bfoot"><input type="text" name="note" placeholder="덧붙일 글" autocomplete="off"'
             ' aria-label="덧붙일 글"><button type="submit" class="btn ghost">이 조합으로 답</button></div></form>')
@@ -1414,7 +1422,7 @@ def _tail(token, row, m, kept):
     did, p = row["id"], m["proposal"]
     sq = ""
     if m["sq"] and not (p and p["kind"] == "opt" and p["opt"] == m["sq"]):
-        sq = (f'<form action="{ui.base()}/decisions/{did}/answer" method="post">' + ui.hidden("token", token) + kept
+        sq = (f'<form action="{ui.base()}/decisions/{did}/answer" method="post" data-stay>' + ui.hidden("token", token) + kept
               + ui.hidden("sq", "1")
               + f'<button type="submit" class="btn ghost sq" name="opt" value="{m["sq"]}"'
               + ui.tip(m["opts"][m["sq"] - 1]) + '>현 상태 유지</button></form>')
@@ -1472,7 +1480,7 @@ def _def_form(token, row, m, kept):
     p = m["proposal"]
     vals = (ui.hidden("opt", str(p["opt"])) + (ui.hidden("sq", "1") if p["opt"] == m["sq"] else "")
             if p["kind"] == "opt" else "".join(ui.hidden(f"b{i}", str(k)) for i, k in enumerate(p["picks"])))
-    return (f'<form class="def" action="{ui.base()}/decisions/{row["id"]}/answer" method="post">' + ui.hidden("token", token)
+    return (f'<form class="def" action="{ui.base()}/decisions/{row["id"]}/answer" method="post" data-stay>' + ui.hidden("token", token)
             + kept + vals + '<button type="submit" class="btn ghost"' + ui.tip(f'제안 「{p["short"]}」 으로 답한다')
             + '>제안대로 답</button></form>')
 
@@ -1495,7 +1503,7 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=()):
                     f'<span class="clamp">{ui.esc(pre)}</span></summary>'
                     f'{_bg_html(pre, label=False)}</details>' if pre else "")
         memo = f'<p class="memo">제안 메모: {textlinks.esc(m["memo"])}</p>' if m["memo"] else ""
-        return (f'<div {attrs}><div class="dec-h"><h3 class="dec-t">{head}</h3>'
+        return (f'<div {attrs}><div class="dec-h" data-fr-head><h3 class="dec-t">{head}</h3>'
                 '<span class="pill idle edpill">고친 조합 — 일괄에서 빠짐</span></div>' + metric
                 + f'<div class="quick"><p class="qprop">{_dtag("prop", "제안")} <span class="qs">{ui.esc(p["short"])}</span></p>'
                 + _def_form(token, row, m, kept) + f'</div>{memo}{_diff_line(m)}' + _talk_answer(row)
@@ -1503,7 +1511,7 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=()):
                 + pre_html + _ctx_block(ctx, open_=False) + _choices(token, row, m, kept) + _tail(token, row, m, kept)
                 + '</details></div>')
     pre_html = _bg_html(pre, label=True) if pre else ""
-    return (f'<div {attrs}><div class="dec-h"><h3 class="dec-t">{head}</h3>'
+    return (f'<div {attrs}><div class="dec-h" data-fr-head><h3 class="dec-t">{head}</h3>'
             + ui.pill("warn", "직접 답할 결정", "priority_high") + '</div>' + metric
             + _ctx_block(ctx, open_=True)
             + _reason_line(m) + pre_html + _choices(token, row, m, kept) + _tail(token, row, m, kept)
@@ -1643,14 +1651,17 @@ QCARD_HINT = "결정이 아니라 이슈 대화 화면의 카드다 — 카드�
 QCARD_LATE = "30분 마감 지남 · 카드는 대화 화면에 남아 있다"
 
 
-def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="", goal=""):
+def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="", goal="", ask_iid=None):
     """결정 화면 목록 한 줄(이슈 #2403 판단 1·2) — 아이콘 하나와 두 줄, 행 전체가 링크 하나(`a.row` — j/k 가 걷고 Enter 가
     연다). 첫 줄은 답할 것(결정 제목·질문), 「외 n건」은 잘리지 않는 따로 칸. 둘째 줄은 「결정 · #번호 · n분째 · 세션 낱말」.
     `href` 는 접두 없는 콘솔 경로(접두는 여기서 `ui.addr`), `tip` 은 이슈 제목(툴팁), `aria` 는 줄의 이름. HTML 인자(`sub`)는
-    이스케이프된 것, 나머지는 날 글이다. `goal` 은 그 이슈가 하려는 것(결정의 목적 칸, 이슈 #2416) — 있으면 첫 줄 아래 흐린 한 줄."""
+    이스케이프된 것, 나머지는 날 글이다. `goal` 은 그 이슈가 하려는 것(결정의 목적 칸, 이슈 #2416) — 있으면 첫 줄 아래 흐린 한 줄.
+    `ask_iid` 는 결정을 기다리는 이슈 번호 — 주면 `data-ask-iid` 로 실어 다른 탭의 「답함 · 보내는 중」 알약 자리가 된다(#20004 2.6)."""
     more_html = f'<span class="dl-more">{ui.esc(more)}</span>' if more else ""
     goal_html = (f'<span class="dl-goal">{ui.esc(GOAL_LABEL)} · {ui.esc(projects._plain(goal))}</span>' if goal else "")
     dk = f' data-key="{ui.esc(key)}"' if key else ""
+    if ask_iid is not None:
+        dk += f' data-ask-iid="{int(ask_iid)}"'
     return (f'<a class="row dl-row" href="{ui.esc(ui.addr(href))}"{dk} title="{ui.esc(tip)}" aria-label="{ui.esc(aria)}">'
             f'<span class="dl-ic{" mute" if mute else ""}">{ui.icon(icon)}</span>'
             f'<span class="dl-txt"><span class="dl-t"><span class="dl-tt">{ui.esc(title)}</span>{more_html}</span>'
@@ -1713,7 +1724,7 @@ def _decision_line(iid, items, *, title, word, now, parked=False):
     return _list_row(href, icon="snooze" if parked else "contact_support",
                      title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
                      aria=f'{first["title"] or ""}{" " + more if more else ""} — #{int(iid)} 대화에서 답하기',
-                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}", goal=latest_goal(items))
+                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}", goal=latest_goal(items), ask_iid=iid)
 
 
 def focus_redirect(q):
@@ -2034,7 +2045,7 @@ def render_page(token, q):
     return ui.page("결정", f'<div class="chips">{chips}</div>'
                    + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
                    + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else ""),
-                   active="/decisions")
+                   active="/decisions", fresh="decisions")
 
 
 # ------------------------------------------------------------ 백필(Task 12)

@@ -43,10 +43,11 @@ assert mymenu.warm()
 assert ui.folded() and [p for p, *_ in ui._mine_first()] == SEED[:6], ui._mine_first()
 
 ASSET = re.compile(r"/assets/([A-Za-z0-9_-]+)\.[0-9a-f]{12}\.([a-z]+)")
+BOOT = re.compile(r'data-fresh-boot="[0-9a-f]+"')   # 기동마다 새 id(changes.BOOT, 이슈 #20004)
 
 
 def norm(s):
-    return ASSET.sub(r"/assets/\1.\2", s)
+    return BOOT.sub('data-fresh-boot="BOOT"', ASSET.sub(r"/assets/\1.\2", s))
 
 
 out = {}

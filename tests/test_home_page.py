@@ -1,0 +1,171 @@
+"""이슈 #20010 — 첫 화면. 내 메뉴 고치기 화면에서 따로 고른 화면(`menu.home`)으로, 관제소 주소(`/`)를 바깥에서 열면
+(주소창·홈 화면 앱) 302 한다. 앱 안 링크(같은 출처)·질의 붙은 `/`·고르지 않음은 종전처럼 지금 화면이다."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pytest  # noqa: E402
+
+import console  # noqa: E402
+import mymenu  # noqa: E402
+import mymenu_page  # noqa: E402
+import tracker  # noqa: E402
+import ui  # noqa: E402
+from helpers import LiveConsole  # noqa: E402
+
+OUTSIDE = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"}
+INSIDE = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
+MINE = ("/issues", "/decisions", "/", "/merge")
+
+
+@pytest.fixture(autouse=True)
+def _restore(monkeypatch):
+    for name in ("_MINE", "_HOME", "MANIFEST", "MANIFEST_URL"):
+        monkeypatch.setattr(ui, name, getattr(ui, name))
+    monkeypatch.setattr(mymenu, "_PREV", None)
+    monkeypatch.setattr(mymenu, "_PREV_HOME", "")
+
+
+@pytest.fixture
+def conn():
+    c = tracker.connect()
+    yield c
+    c.close()
+
+
+# ── 첫 화면 경로 ──
+
+def test_home_path_is_the_chosen_slot_not_the_first(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", MINE)
+    monkeypatch.setattr(ui, "_HOME", "/merge")
+    assert ui.home_path() == "/merge"
+    monkeypatch.setattr(ui, "_HOME", "")
+    assert ui.home_path() == "/"                     # 고르지 않으면 차례와 무관하게 지금
+
+
+def test_home_path_falls_back_when_not_standing(monkeypatch):
+    monkeypatch.setattr(ui, "_HOME", "/merge")
+    monkeypatch.setattr(ui, "_MINE", ("/issues",))   # 내 메뉴에서 빠졌다
+    assert ui.home_path() == "/"
+    monkeypatch.setattr(ui, "_HOME", "/zz-off")
+    monkeypatch.setattr(ui, "_MINE", ("/zz-off", "/issues"))   # 꺼진 플러그인 화면
+    assert ui.home_path() == "/"
+
+
+# ── 저장 ──
+
+def test_save_writes_home_and_cache(conn):
+    mymenu.save(conn, list(MINE), "/decisions")
+    assert mymenu.load_home(conn) == "/decisions" and ui.home_path() == "/decisions"
+    mymenu.save(conn, list(MINE), "")
+    assert mymenu.load_home(conn) == "" and ui.home_path() == "/"
+    assert mymenu._PREV_HOME == "/decisions"         # 되돌리기가 돌려놓을 값
+
+
+def test_save_refuses_home_outside_menu_and_writes_nothing(conn):
+    mymenu.save(conn, list(MINE), "/merge")
+    with pytest.raises(ValueError):
+        mymenu.save(conn, ["/issues"], "/merge")
+    assert mymenu.load(conn) == list(MINE) and mymenu.load_home(conn) == "/merge"
+
+
+def test_save_without_home_keeps_it_only_while_in_menu(conn):
+    mymenu.save(conn, list(MINE), "/merge")
+    mymenu.save(conn, ["/merge", "/issues"])           # 칸 없음(옛 화면) — 남아 있으니 둔다
+    assert mymenu.load_home(conn) == "/merge"
+    mymenu.save(conn, ["/issues"])                      # 빠졌으니 푼다
+    assert mymenu.load_home(conn) == ""
+
+
+def test_warm_reads_home(conn):
+    mymenu.save(conn, list(MINE), "/merge")
+    ui.set_home("")
+    assert mymenu.warm() and ui._HOME == "/merge"
+
+
+def test_handle_save_reads_home_field(conn):
+    form = {"p": list(MINE), "n": [str(len(MINE))], "home": ["/decisions"]}
+    assert mymenu_page.handle_save(form) == (200, "ok")
+    assert mymenu.load_home(conn) == "/decisions"
+    form["home"] = ["/plan"]
+    code, why = mymenu_page.handle_save(form)
+    assert code == 400 and "첫 화면" in why
+
+
+# ── 들어오는 길 ──
+
+def test_entry_nav_only_for_browser_initiated_page_moves():
+    assert console.entry_nav(OUTSIDE) is True
+    assert console.entry_nav(INSIDE) is False
+    assert console.entry_nav({"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"}) is False
+    assert console.entry_nav({}) is False
+
+
+def test_root_redirects_outside_entry_to_home(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", MINE)
+    monkeypatch.setattr(ui, "_HOME", "/merge")
+    with LiveConsole() as lc:
+        st, loc, _b = lc.get_raw("/", headers=OUTSIDE)
+        assert (st, loc) == (302, "/merge")
+        # 앱 안 「지금」 탭·머리 없는 요청·질의 붙은 `/` 는 지금 화면
+        for path, hdr in (("/", INSIDE), ("/", None), ("/?added=3", OUTSIDE)):
+            st, loc, body = lc.get_raw(path, headers=hdr)
+            assert st == 200 and loc == "" and "<h1>지금" in body, (path, hdr)
+
+
+def test_root_stays_now_when_not_chosen(monkeypatch):
+    monkeypatch.setattr(ui, "_MINE", MINE)
+    monkeypatch.setattr(ui, "_HOME", "")
+    with LiveConsole() as lc:
+        st, loc, body = lc.get_raw("/", headers=OUTSIDE)
+    assert st == 200 and loc == "" and "<h1>지금" in body
+
+
+# ── 고치기 화면 ──
+
+def _page(monkeypatch, home):
+    monkeypatch.setattr(ui, "_MINE", MINE)
+    monkeypatch.setattr(ui, "_HOME", home)
+    return mymenu_page.render_page("tok", {}, "/nonexistent-ops.log")
+
+
+def _row(html, path):
+    return re.search(r'<li class="mm-row[^"]*" data-p="%s".*?</li>' % re.escape(path), html, re.S).group(0)
+
+
+def test_page_marks_home_row_and_line(monkeypatch):
+    html = _page(monkeypatch, "/merge")
+    assert 'data-home="/merge"' in html
+    merge, issues = _row(html, "/merge"), _row(html, "/issues")
+    assert '<span class="mm-homeb">' in merge and mymenu_page.HOME_OFF in merge
+    assert '<span class="mm-homeb" hidden>' in issues and mymenu_page.HOME_ON in issues
+    line = re.search(r'<p class="mm-home">.*?</p>', html, re.S).group(0)
+    assert "머지 큐" in line and mymenu_page.HOME_TAIL_ON in line
+
+
+def test_page_without_home_says_now(monkeypatch):
+    html = _page(monkeypatch, "")
+    assert 'data-home=""' in html and html.count('<span class="mm-homeb" hidden>') >= len(MINE)
+    line = re.search(r'<p class="mm-home">.*?</p>', html, re.S).group(0)
+    assert "<b class=\"mm-homen\">지금</b>" in line and mymenu_page.HOME_TAIL_OFF in line
+
+
+def test_js_copy_and_body_agree_with_server():
+    js = ui.MYMENU_JS
+    for text in (mymenu_page.HOME_ON, mymenu_page.HOME_OFF, mymenu_page.HOME_TAIL_ON, mymenu_page.HOME_TAIL_OFF):
+        assert text in js, text
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    src = ("var W = {}; (new Function('window', %s))(W); var M = W._mymenu;"
+           "console.log(JSON.stringify([M.body('t',['/a','/b'],'/b'), M.body('t',['/a']), M.msgHome('머지 큐', true).short]))"
+           % json.dumps(js))
+    p = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    with_home, without, msg = json.loads(p.stdout.strip().splitlines()[-1])
+    assert with_home == "token=t&n=2&p=%2Fa&p=%2Fb&home=%2Fb" and "home" not in without
+    assert msg == "머지 큐를 첫 화면으로"

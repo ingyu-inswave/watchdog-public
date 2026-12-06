@@ -102,15 +102,18 @@ def cert_problem(cert, key, now, min_valid_sec):
 
 
 class RelayAddr(tuple):
-    """사외 길 중계 요청의 `client_address` — 튜플 `("relay", stream)` 에 `.stream`·`.prefix` 를 단다.
+    """사외 길 중계 요청의 `client_address` — 튜플 `("relay", stream)` 에 `.stream`·`.prefix`·`.origin` 을 단다.
+    `origin` 은 사외 길의 바깥 origin(`https://<서버 호스트>`, 빈 값이면 모른다) — 콘솔이 저장된 글 속 관제소 절대 주소를
+    사외 절대 주소로 바꿀 때 접두 앞에 붙인다(사외 링크 설계 3.2).
 
     네트워크에서는 만들어지지 않는다(프로세스 안 코드, `serve_inproc` 호출자만 만든다).
     그래서 핸들러는 `isinstance(client_address, RelayAddr)` 로 중계로 온 요청을 가른다.
     `relay_client` 를 싣지 않고 `Handler` 가 닿도록 이 모듈에 둔다."""
 
-    def __new__(cls, stream, prefix):
+    def __new__(cls, stream, prefix, origin=""):
         self = super().__new__(cls, ("relay", int(stream)))
         self.prefix = str(prefix)
+        self.origin = str(origin or "")
         return self
 
     @property
@@ -123,6 +126,12 @@ def relay_prefix(handler):
     (`tests/test_auth_nets.py` 의 그물) 콘솔 핸들러는 `client_address` 를 직접 만지지 않고 이 함수로 묻는다."""
     addr = getattr(handler, "client_address", None)
     return addr.prefix if isinstance(addr, RelayAddr) else None
+
+
+def relay_origin(handler):
+    """`relay_prefix` 의 짝 — 사외 길 요청이면 바깥 origin(모르면 빈 값), 아니면 빈 값."""
+    addr = getattr(handler, "client_address", None)
+    return addr.origin if isinstance(addr, RelayAddr) else ""
 
 
 def _has_ctl(b):

@@ -186,7 +186,7 @@ class TestZoomJs:
         """head 에서 돌면 `[data-zoomer]` 조회가 null 이라 두 화면의 줌이
         통째로 죽는데 포함 검사만 하는 그물은 초록이다(독립 리뷰 h-4)."""
         html = inline_assets(ui.page("t", "b"))
-        assert html.index(ui.ZOOM_JS) > html.index("<body>")
+        assert html.index(ui.ZOOM_JS) > html.index("<body")
 
     def test_button_zoom_is_clamped_at_runtime_too(self):
         """로드 경로 폴백만 있으면 ＋ 를 계속 눌러 zmax 를 넘어 달아난다

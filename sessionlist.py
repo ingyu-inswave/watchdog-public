@@ -8,6 +8,7 @@
 import datetime as dt
 import json
 import os
+import sys
 from typing import NamedTuple
 
 import cache
@@ -786,6 +787,17 @@ def _assembled(more, now, *, wait=True):
         return got, stale_note(age, err)
     got, age, err, _refreshing = cache.cached(name, fetch, ttl=LIST_TTL_S)
     return got, stale_note(age, err)
+
+
+def drop_list_cache():
+    """세션 목록 캐시(`_assembled` 의 `sl-list-0`·`sl-list-1`)를 지운다 — 답·밀어 두기·되돌리기·상태 바꾸기 같은
+    쓰기가 성공한 뒤 부른다. 안 지우면 10초 캐시 동안 「결정 대기」 행이 옛 값으로 남는다(이슈 #20004 설계 2.4).
+    쓰기는 이미 저장됐다 — 지우기를 못 해도 요청은 그대로 가고 캐시는 TTL 이 거둔다(`decisions._clear_soon` 과
+    같은 판단). 부르는 쪽은 함수 안에서 `import sessionlist` 한다(순환 회피)."""
+    try:
+        cache.invalidate("sl-list-0", "sl-list-1")
+    except Exception as e:  # noqa: BLE001
+        print(f"[sessionlist] 세션 목록 캐시 못 지움: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
 
 # 세션 목록을 아직 한 번도 못 모은 자리(`_assembled(wait=False)`)의 알림. `data-pending` 은 `web/flow.js` 가 보고

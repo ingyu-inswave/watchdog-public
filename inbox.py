@@ -70,7 +70,7 @@ def render_page(token, *, added=None, team=None):
     body += (_rows_html(rows) if rows
              else ui.empty("담긴 조각이 없다. 위에 던져 두면 여기 쌓인다."))
     # 자동 갱신 없음 — 던지기 입력이 날아가면 안 된다(ui.page 주석의 규칙).
-    return ui.page("인박스", body, active="/inbox")
+    return ui.page("인박스", body, active="/inbox", fresh="issues decisions")
 
 
 def _rows_html(rows):

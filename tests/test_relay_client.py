@@ -222,7 +222,7 @@ def make_handler(calls, big_done):
                     big_done.set()
                 return
             self._send(f"hello {self.path} prefix={tlsserve.relay_prefix(self)} host={self.headers.get('Host')} "
-                       f"probe={self.headers.get('X-Probe')}".encode())
+                       f"probe={self.headers.get('X-Probe')} origin={tlsserve.relay_origin(self)}".encode())
 
         def do_POST(self):
             calls.append(("POST", self.path))
@@ -763,7 +763,10 @@ def test_request_reaches_handler_with_relay_prefix(env):
     link.req(1, "/issues/3?a=1", headers=[["X-Probe", "p1"], ["Content-Length", "99"]])
     status, headers, body = link.result(1)
     assert status == 200
-    assert body == b"hello /issues/3?a=1 prefix=/c/alice host=relay probe=p1"
+    # 바깥 origin(사외 링크 설계 3.2) — 서버 주소의 `scheme://netloc` 이 `RelayAddr.origin` 으로 핸들러까지 온다
+    origin = fs.url                                        # `http://127.0.0.1:<포트>` — 경로가 없어 origin 그대로다
+    assert body == f"hello /issues/3?a=1 prefix=/c/alice host=relay probe=p1 origin={origin}".encode()
+    assert c.status()["outside_url"] == origin + "/c/alice"
     assert ["Content-Length", str(len(body))] in [list(h) for h in headers]
 
 
@@ -934,3 +937,12 @@ def test_status_shape_when_off(env):
     s = c.status()
     assert set(s) == {"state", "since", "outside_url", "reason", "next_try", "holder"}
     assert s["state"] in relay_client.STATES
+
+
+def test_origin_drops_userinfo():
+    """바깥 origin 은 호스트·포트로 짓는다 — 서버 주소에 사용자 정보가 섞여도 응답 글로 새지 않는다."""
+    import urllib.parse
+    userinfo = "u" + ":" + "pw" + "@"        # 글자로 이어 쓰면 비밀값 가리개가 커밋본을 가린다 — 조각으로 짓는다
+    assert relay_client._origin(urllib.parse.urlsplit("https://" + userinfo + "h.example:8443/watchdog")) == "https://h.example:8443"
+    assert relay_client._origin(urllib.parse.urlsplit("https://h.example/watchdog")) == "https://h.example"
+    assert relay_client._origin(urllib.parse.urlsplit("http://[::1]:9/x")) == "http://[::1]:9"

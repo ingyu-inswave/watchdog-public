@@ -178,7 +178,7 @@ def _decision(d, token, dm, hidden, *, deferred=False):
                 _title(iid, issue.get("title") or ""),
                 decision_panel.tail(rows, live=live, wait_tag=wait_tag, age=age),
                 decision_panel.acts(token, iid, rows, deferred=deferred), info,
-                extra_attrs=rowpanel.FULL + rowpanel.KEEP, hidden=hidden)
+                extra_attrs=rowpanel.FULL + rowpanel.KEEP + f' data-ask-iid="{iid}"', hidden=hidden)
 
 
 def _ask(d, token, m, hidden):

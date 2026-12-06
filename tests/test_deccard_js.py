@@ -191,7 +191,7 @@ def test_card_script_strings_and_shape():
     """판단 문구 그대로 · 대화 면 자리 기억과 다른 열쇠 · 질문 카드 칸은 보기만 한다(갈아 끼우지 않는다, 판단 42). 실패·멈춤 글과
     끊김 까닭은 공유 판과 같이 쓰는 web/decsend.js 로 옮겼다(이슈 #2403 판 2) — 두 파일을 함께 잰다."""
     js = ui.DECCARD_JS + ui.DECSEND_JS
-    for s in ("보기를 고르면 덧붙일 수 있다", "초 뒤 보낸다", "되돌리기", "올리는 중", "그만",
+    for s in ("보기를 고르면 덧붙일 수 있다", "초 안에 되돌리기", "되돌리기", "올리는 중", "그만",
               "보내지 못했다 — ", "답도 그림도 나가지 않았다. 고른 그림 ", "보내기 단추로 다시 보낸다",
               "올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다",
               "연결이 끊겼다", "다시 보내기 — ", "그림이 아닌 파일 ", "모두 빼기", "건 답함", "interactive-widget=resizes-content"):
@@ -217,6 +217,17 @@ def test_card_script_guards_sends():
     adopt = js[js.index("function adopt(html){"):js.index("function firstOpen(")]
     assert "slotEl.innerHTML" not in adopt and "'.dc-head', '.dc-cards'" in adopt   # 답 칸(파일 입력)은 갈지 않는다
 
+
+
+def test_card_grace_says_sending_and_saved():
+    """이슈 #20004 설계 2.6 — 유예 줄은 처음부터 「답함 · 보내는 중」, 받아지면 2초 「저장됨 HH:MM」, 실패 글 앞머리, 다른 화면 칸."""
+    src = str(ui.DECCARD_JS)
+    for s in ("답함 · 보내는 중", "초 안에 되돌리기", "저장됨 ", "pendPut", "pendDone", "못 보냈다 — 다시 눌러 주세요"):
+        assert s in src, s
+    assert "초 뒤 보낸다" not in src
+    # 앞머리가 「못 보냈다」를 말하니 공용 실패 글의 같은 앞말은 이 한 자리에서만 뗀다(web/decsend.js 는 그대로)
+    assert "FAIL + ' · ' + X.failText(d.failed, n).replace(/^보내지 못했다 — /, '')" in src
+    assert "'보내지 못했다 — '" in str(ui.DECSEND_JS)
 
 # ── 판 3(판단 13·17 꼬리·18·34) ─────────────────────────────────────────────
 

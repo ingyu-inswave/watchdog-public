@@ -277,6 +277,9 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-t{margin:0;font-weight:var(--w-strong)}
 #sessionchat.talk .dc-t .seq{color:var(--muted);font-weight:400;margin-right:4px}
 #sessionchat.talk .dc-pre{margin:0;font-size:var(--fs-body);color:var(--muted)}
+/* 목적 줄·볼 것 알약(이슈 #20006) — 셸 공용 규칙의 13px 고정을 대화 카드 안에서만 본문 단계로 덮는다. 폰 Chrome 캡처에서 변수로 크기를
+   받는 자리(배경 줄·결정 머리)는 제 크기였는데 13px 고정인 이 둘만 1.6배쯤 부풀었고, 글자 크기 86% 에서도 13px 로 남아 단계 밖이었다 */
+#sessionchat.talk .dc .dgoal,#sessionchat.talk .dc .dsee a{font-size:var(--fs-body)}
 #sessionchat.talk .dc-more>summary{display:inline-flex;align-items:center;min-height:var(--row);font-size:var(--fs-meta);color:var(--accent);
   text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 #sessionchat.talk .dc-q{border:0;margin:0;padding:0}

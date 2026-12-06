@@ -53,7 +53,7 @@ def test_new_window_page_has_neither(made):
         h = _render(made)
     finally:
         ui.set_chrome(True)
-    assert '<body class="nochrome">' in h
+    assert '<body class="nochrome"' in h                       # 뒤에 신선도 속성(data-fresh-*, 이슈 #20004)이 붙는다
     assert 'class="btn ghost tk-win' not in h
     assert 'data-act="newwin"' not in h
     assert 'id="sessionchat"' in h and "sc-form" in h          # 대화 면 그 자체는 그대로 선다

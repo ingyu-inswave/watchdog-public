@@ -147,11 +147,12 @@ class LiveConsole:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", "replace")
 
-    def get_raw(self, path):
+    def get_raw(self, path, headers=None):
         """(status, Location, 본문) — **302 를 따라가지 않는다.**
 
         `get()` 은 urlopen 이 리다이렉트를 자동으로 따라가므로 "302 를 냈는지"
-        를 못 잰다. 상태를 바꾸고 돌려보내는 GET(알림함 읽음 링크 등)은 이걸 쓴다."""
+        를 못 잰다. 상태를 바꾸고 돌려보내는 GET(알림함 읽음 링크 등)은 이걸 쓴다.
+        `headers` 는 요청 머리(브라우저가 싣는 `Sec-Fetch-*` 를 흉내 낼 때)."""
         import urllib.error
         import urllib.request
 
@@ -160,8 +161,9 @@ class LiveConsole:
                 return None
 
         opener = urllib.request.build_opener(_NoRedirect)
+        req = urllib.request.Request(self.base + path, headers=dict(headers or {}))
         try:
-            with opener.open(self.base + path, timeout=10) as r:
+            with opener.open(req, timeout=10) as r:
                 return r.status, r.headers.get("Location", ""), \
                     r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
@@ -987,6 +989,7 @@ import console  # noqa: E402
 _REAL_LOCAL_QUEUE = console._local_queue
 _REAL_TEAM_SYNC = console._team_sync
 _REAL_SEARCH_INDEXER = console._search_indexer
+_REAL_FRESH_WATCHER = console._fresh_watcher
 _REAL_GC_TUNE = console._gc_tune
 # 알림 발송(`notify._dispatch`)의 진짜 구현(이슈 #949) — 켠 발송처 표를 도는 그 함수를 재는
 # 테스트가 되돌릴 때 쓴다(autouse `_isolate_sinks` 가 이미 덮어썼다).
@@ -1242,3 +1245,11 @@ def mq_item(html, key):
     i = html.index(f'id="{key}"')
     ends = [j for j in (html.find('class="mq-item', i + 1), html.find("</section>", i)) if j > 0]
     return html[i:min(ends)] if ends else html[i:]
+
+
+# 관제소 주소 대역(이슈 #1050) — 루트 conftest 의 fixture(`legacy_console_base`·`code_server_base`·
+# `https_console_base`)가 세우는 값. 테스트가 값 자체를 쓸 땐 conftest 가 아니라 여기서 가져온다
+# (conftest 는 import 되는 모듈이 아니다 — `tests/test_conftest_root.py`).
+LEGACY_TEST_BASE = "http://192.0.2.8:8097"
+TEST_CODE_SERVER_BASE = "https://192.0.2.9:8443"
+TEST_OPS_BASE = "https://192.0.2.8:8097"

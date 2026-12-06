@@ -49,6 +49,15 @@
 .mm-lb{min-width:0;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
 .mm-st{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:12px;white-space:nowrap}
 .mm-st .msr{font-size:16px;width:16px}
+/* 첫 화면(이슈 #20010) — 행 표지와 내 메뉴 카드의 첫 화면 줄. 꺼진 행은 고를 수 없다 */
+.mm-homeb{display:inline-flex;align-items:center;gap:2px;padding:0 6px;border-radius:999px;font-size:12px;
+  color:var(--accent);border:1px solid currentColor;white-space:nowrap}
+.mm-homeb[hidden]{display:none}
+.mm-homeb .msr,.mm-home .msr{font-size:16px;width:16px}
+.mm-home{display:flex;align-items:flex-start;gap:6px;margin:0;padding:8px 12px;border-top:1px solid var(--border);
+  color:var(--muted);font-size:13px}
+.mm-home b{color:var(--text)}
+.mm-row.off [data-act=home]{display:none}
 .mm-hk{grid-area:hk;font:inherit;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .mm-days{grid-area:days;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
 .mm-days.lo{color:var(--muted)}

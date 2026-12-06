@@ -6,6 +6,7 @@
 
 | 하려는 일 | 읽을 절 |
 |---|---|
+| 화면이 다른 탭·세션의 쓰기를 보고 스스로 다시 받게 하거나(`data-fresh`·`wdFresh.refresh` hook), 쓰기 폼 뒤 기록·「답함 · 보내는 중」 표지를 고친다 | 「신선도 규칙」 |
 | 첫 화면 「지금」의 카드 셋, 멈춤 동작, 「끝나면 →」, 결정·머지 줄, 토큰 칩을 고친다 | 「`/` 지금」 |
 | 지난 24시간이 평소(그 앞 14일)와 같았는지 지표 하나씩 견주는 화면(집계, 판정, 막대 그림, 계정 절 조각 자리, 장비 이름)을 고친다 | 「`/dashboard` 대시보드」 |
 | 목록 행을 「누르면 판이 열리는」 꼴로 그린다(행 안 단추 0, 폰 시트·데스크톱 오른쪽 판, Enter·j·k) | 「행 → 판 공용 부품」 |
@@ -73,6 +74,7 @@
 | 관제소 `docs/` 폴더에 문서를 더하거나 빼고, `/docs` 허브에 어떻게 뜨는지 확인한다 | 「`/docs` 관제소 문서 묶음 — 굽지 않는 한 벌(이슈 #860)」 |
 | 화면 머리의 띠 자리(`ui._band`)에 원천을 꽂는다 | 「머리 띠 자리(`ui._band`)」 |
 | 팀 동기화 상태 화면(`/team`), 이슈 목록 머리 「팀 서버 —」 한 줄과 「팀」 거르기, 이슈 상세의 「팀 · 담당」·「개인」 표지와 팀 담당 칸, 새 이슈 판의 「팀」 묶음을 고친다 | 「`/team` 팀 동기화 상태와 팀·담당 표지(이슈 #2294 판 C)」 |
+| 사외 길로 연 화면에 사내 주소(관제소 절대 주소·code-server·미리보기·터미널)가 새는 것을 고치거나 `/offsite` 안내 화면을 손본다 | 「사외 길 응답의 사내 주소 — 내보낼 때 바꾼다(이슈 #2294 판 F)」 |
 
 ### 이 문서에 나오는 작업 이름
 
@@ -86,6 +88,51 @@
 | E3-n | 같은 계획 E 갈래(UI/UX 감사)의 3단계, 곧 감사 표 항목 하나를 구현한 태스크다. E3-1 부터 E3-9 는 계획에 미리 정한 아홉, E3-10 부터 E3-23 은 화면 스윕에서 나온 열넷, E3-24 는 잔여 한 건이다. | [`ux-audit-2026-09.md`](ux-audit-2026-09.md) 머리말 |
 | D 의 높이 축 | #240 D 가 `plugins/google/live/calendar-width.mjs`(판 G 전엔 `tests/live/`)에 더한 검사다. 폰 390px 월 뷰의 높이를 잰다. 지금은 문서 높이 기준선 대신 어느 월 칸도 기본 높이를 넘지 않는다는 불변식으로 잰다. | `plugins/google/live/calendar-width.mjs` 머리 주석 |
 | main 통합 | 관제소 저장소(claude-home)의 `main` 브랜치를 이슈 #558 작업 브랜치에 합친 커밋 `ea7dd766c`(2026-09-15)다. 그때 #559 의 브리핑 한 줄 자리를 정했다. | `git show ea7dd766c` |
+
+## 신선도 규칙
+
+화면이 다른 탭·세션·batch 의 쓰기를 보고 스스로 다시 받게 하는 공용 규칙이다(이슈 #20004, 설계 `specs/2026-12-06-screen-freshness-20004-design.md`). 화면 하나하나의 절보다 먼저 두는 까닭은 `ui.page()` 를 쓰는 화면이 모두 이 규칙을 물려받기 때문이다. 서버 쪽 감시기(`changes.py`)와 스크립트(`web/fresh.js`)의 구조는 [`components.md`](components.md) 「화면 신선도 감시기」 절에 있다.
+
+### 응답 캐시와 다시 받기 길
+
+- **`no-store` 범위** — `console.Handler._send`(HTML·조각을 내는 헬퍼)가 `Cache-Control: no-store` 를 단다. 지금 조각(`/now/next`)·머지 띠·`/issues/chains` 같은 조각도 이 헬퍼를 타서 같이 붙는다. 밖에 둔 것은 자산(`/assets/…` immutable)·미디어·docs, `_send` 를 안 타는 HTML(리포트 열람은 자체 CSP, ctype 을 직접 준 플러그인 화면), permask 단독 화면(이미 `no-store`)이다. Chrome 이 `no-store` 화면을 뒤로가기 캐시에 넣는 경우가 있어도 `pageshow` 의 `persisted` 처리가 받는다.
+- **`data-fresh` 낱말** — `ui.page(fresh="…")` 가 `<body>` 에 `data-fresh` 를 싣는다. 낱말은 공백으로 나눈다. `issues` 는 이슈 행 변경(생성·상태·크기·태그·삭제), `decisions` 는 결정이 열리거나 답해지거나 다시 열리거나 밀어 두기·되올림, `issue:<번호>` 는 그 이슈의 행 변경과 결정 변경이다. 낱말이 없는 화면은 미는 변경을 안 보고, 뒤로가기·탭 복귀 때 다시 받기만 한다. `<body>` 는 낱말과 상관없이 늘 `data-fresh-seq`·`data-fresh-boot` 를 싣는다(그릴 때의 변경 번호 — 그려진 뒤 첫 대기 전에 생긴 변경을 놓치지 않는다).
+
+| 화면 | `data-fresh` | 다시 받기 |
+|---|---|---|
+| `/` 지금 | `issues decisions` | `next.js` 의 `wdFresh.refresh` hook — 세 조각만 다시 받는다 |
+| `/issues`(맨 주소, 차례별) | `issues decisions` | `flow.js` 의 hook — 30초 갱신과 같은 `refreshList()` 로 제자리에서 받는다 |
+| `/issues?…`(쿼리가 실린 상태별·만든 순 목록) | `issues decisions` | reload |
+| `/decisions` | `decisions` | reload(`decide.js` 의 결과 보관 `wd.decres` 는 그대로) |
+| `/inbox` | `issues decisions` | reload |
+| `/plan` | `issues` | reload |
+| `/issues/<번호>` | `issue:<번호>` | reload |
+| `/issues/<번호>/talk`·`/merge`·`/settings`·그 밖 | 없음 | 뒤로가기·탭 복귀만(대화 면은 제 긴 대기 `talk/flow`, 머지 큐는 제 띠 폴링이 있다) |
+
+맨 `/issues` 는 `issues.py` 가 아니라 `flow_view.render_page` 가 그린다. reload 로 받으면 고른 행이 주소에 없어 열린 패널이 첫 행으로 돌아가서(설계 2.7 표는 reload 였다) 제자리 갱신으로 바꿨다. 지금 화면의 `next.js` hook 은 `nowPage()` 일 때만 건다 — 같은 파일을 싣는 이슈 상세에서 빈 hook 이 서면 fresh.js 가 reload 를 안 해 상세가 영영 안 바뀐다. `next.js` 는 제 `pageshow` 처리기를 두지 않는다(둘이 겹치면 조각을 두 번 받는다).
+
+- **`window.wdFresh.refresh` hook 계약** — 조각만 다시 받는 화면이 `(window.wdFresh = window.wdFresh || {}).refresh = function(why){…}` 로 건다. fresh.js 는 셸 번들 맨 끝이라 화면 스크립트보다 늦게 실리니 이름 공간을 지우지 않고 잇는다. hook 이 있으면 fresh.js 는 reload 대신 그것을 부르고(`why` 는 `push`·`tab`·`back`·`bar`), 없으면 `location.reload()` 다. 화면마다 이미 있는 복귀 처리(`decide.js`·`todos.js`·`recent_done.js` 등)는 그대로 두었다 — 겹쳐도 같은 일이라 해가 없다.
+- **바쁜 화면은 다시 받지 않는다** — 바쁨 판정은 여섯 칸을 이 차례로 보고 첫 것이 까닭이다. 입력란에 친 글이 있음(값 ≠ 기본값, `[data-fresh-ignore]` 안은 뺀다), 글을 치는 칸에 포커스가 있음(textarea·글 input·contenteditable — 라디오·체크·슬라이더·색·select 는 포커스만으로는 안 센다, 바뀐 값은 앞 칸이 잡는다), 열린 시트·대화상자(`dialog[open]`·폼이 든 `details[open]`·`[data-sheet-target]` 이 `:target` 이고 `position:fixed` 로 떠 있을 때 — 폰 `#iset` 아래 시트. `#idec`·`#req` 같은 절 앵커와 데스크톱 `#iset` 은 아니다), 보내는 중인 답·쓰기가 이 문서에 있음, 숫자 키 답 유예 중(`_keyActs.graceOn()`), 2초 안에 손가락·스크롤이 있었음. 바쁘면 머리(와 칩 줄) 아래에 「새 변경 있음 · 눌러서 새로 고침」 줄을 세우고, 줄을 누르면 바쁨·묶음을 건너뛰고 곧바로 받는다. 한가해져 3초가 이어지면 스스로 받는다. 다시 받기는 5초에 한 번까지로 묶는다(밀려온 변경 여럿은 한 번). 마지막 받기 시각은 `sessionStorage` 에 같은 주소일 때만 센다. `data-fresh-ignore` 를 단 자리는 셋이다 — 검색 창 층 `.sw-layer` 와 폰 거르기 시트 `#sw-sheet`(닫아도 칸 값이 남는다), 작성칸 탭 라디오 `input.ctab`(라디오 자체에만 — 감싸는 `.composer` 에 달면 그 안 textarea 의 친 글까지 빠져 reload 가 글을 날린다). 「숨은 칸은 다 뺀다」 같은 넓은 규칙은 쓰지 않는다 — 고르지 않은 탭의 pane 은 `display:none` 이라, 그 규칙이면 탭을 바꾼 사람의 친 글이 reload 로 사라진다.
+
+### `GET /fresh`
+
+`?since=<seq>&boot=<id>` 로 묻고 토큰은 안 본다(변경 낱말과 이슈 번호만 나가고 본문은 안 나간다). 갈래는 셋이다.
+
+- **곧바로** — `wait` 가 없으면 `since` 뒤에 쌓인 것의 합 `{boot, seq, kinds, iids, wait:1}` 을 낸다. 탭이 보이게 되는 순간 한 번 묻는 데 쓴다.
+- **긴 대기** — `wait=1` 이면 자리를 잡고 최대 20초 기다려, 바뀌면 같은 JSON 을, 안 바뀌면 304 를 낸다. 304 면 화면은 곧바로 다시 잇는다.
+- **자리 없음** — 자리(8개)를 못 잡으면 곧바로 200 + `wait=0` 을 낸다. 화면은 그 답을 받아 5초 간격 묻기로 내려간다.
+
+긴 대기는 **보이고 포커스가 있는 위층 창**(`window.top === window`, `document.hasFocus()`, 낱말이 있는 화면)만 잇는다. 셸 번들은 패널 iframe(`chrome=0`)에도 실리고, 콘솔이 HTTP/1.0 이라 연결 하나가 호스트당 연결 상한(6)을 모든 창·탭과 `talk/flow`·세션 대화 기다림이 나눠 쓰기 때문이다. 데스크톱 Chrome 은 가려진 창도 `visible` 이라 보임만으로 가르면 창마다 연결을 하나씩 쥔다 — 그래서 포커스로 가른다(브라우저 하나에 긴 대기 하나). 가려지거나 `pagehide` 면 끊고, 창이 포커스를 잃으면(`blur`, 포커스가 이 문서 안 iframe 으로 간 것은 빼고) 끊는다. 포커스를 받으면(`focus`) 탭 복귀와 같이 곧바로 한 번 묻고 다시 잇는다. 폰은 보이면 곧 포커스라 그대로다. iframe 은 뒤로가기·탭 복귀만 하고, 부모가 다시 받으면 같이 새로 뜬다.
+
+### 쓰기 뒤 기록과 입력 표지
+
+- **`data-stay`(쓰기 폼)** — 같은 주소로 돌아오는 폼에 달면 fresh.js 가 제출을 가로채 `fetch(POST, redirect:'follow')` 로 보내고, 성공이면 착지 주소로 `location.replace` 해서 뒤로가기 기록이 한 줄도 안 늘게 한다. 본문은 `URLSearchParams(FormData)` 의 urlencoded 다 — 옛 사슬(`/issues/<id>/set`·`/state`·`/log`)이 urlencoded 만 읽는다. 성공은 **`response.redirected` 이고 최종 주소가 POST 주소와 다를 때뿐**이다. 리다이렉트 없는 200 은 서버가 그린 실패·게이트 경고 화면이라 `data-stay-native` 를 달고 원래 제출로 다시 보내 그 화면을 그대로 보인다. 4xx·5xx·끊김은 폼을 되돌리고 「못 보냈다 — 다시 눌러 주세요」 알림을 띄운다. 4xx 는 응답 본문의 `.alert`(없으면 `.card`) 글 120자까지를 까닭으로 붙인다. 제출 단추는 fresh.js 가 직접 잠그고 풀며(`submit_guard.js` 는 `defaultPrevented` 면 안 잠근다) 보내는 중으로 센다. multipart 폼(그림 첨부)은 밖이다 — `data-stay` 와 multipart 는 서로 배타(`tests/test_fresh_markup.py`). 쓴 자리는 이슈 상세의 `form.kvform`(`/set`)·로그 폼(`/log`)과 `decisions.py` 의 답 폼 넷(상세 `#idec`, `/decisions` 단건)이다.
+- **`data-sheet`(설정 시트 링크)** — `a[data-sheet]` 를 누르면 `location.replace(href)` 로 해시만 바꾼다. CSS `:target` 은 그대로 돌고 기록은 늘지 않는다. 쓴 자리는 상세 머리의 `#…` 시트로 가는 칩(`href` 가 `#` 로 시작할 때만)과 시트의 닫기(`#_`)다. 흐름 패널의 `/issues/<id>#iset` 칩은 다른 주소라 안 단다. 검색 창(`searchwin.js`)의 `button[data-sheet="close"]` 는 이름만 같은 다른 것이다 — fresh.js 는 `a[data-sheet]` 만 잡는다.
+- **입력 표지** — 답이 가는 다섯 자리(상세 `#idec` 답 폼, `/decisions` 단건 답, 결정 패널 `decpanel.js`, 대화 결정 카드 `deccard.js`, 모두 제안대로 `decide.js`·`deccard.js` 일괄)는 누른 즉시 그 행(카드) 머리 맨 앞에 「답함 · 보내는 중」을 단다. 서버가 받으면 「저장됨 HH:MM」(받은 시각)으로 바뀌고, 유예가 있는 자리는 2초 뒤 접히거나 다음 결정으로 넘어간다. 판이 행을 바로 접던 것을 저장된 뒤로 미루려고 `swipe.js` 의 `defer` 에 `keep` 옵션을 더했다. 실패면 표지를 걷고 「못 보냈다 — 다시 눌러 주세요」 알림을 띄운다. 착지 주소가 다른 폼은 「#N 결정 저장됨 HH:MM」을 `sessionStorage`(`wd.freshnote`)에 넘기고 착지한 화면의 fresh.js 가 알림으로 한 번 띄운 뒤 지운다. 표지를 달 자리는 `data-fr-head`(`decisions.py` 의 `.dec-h` 둘, 결정 패널의 `p.dp-it`)가 정하고, 없으면 행 자신이다.
+- **다른 화면·탭의 「보내는 중」** — 누르는 순간 `localStorage` 의 `wd.pendans` 에 `{iid, did, t}` 를 넣고 저장·실패·되돌리기 때 뺀다. 깨진 글·모양이 틀린 항목·60초 지난 항목은 읽을 때 버린다. fresh.js 가 결정 행(`[data-ask-iid="N"]`)의 꼬리 줄(`.rp-tail`·`.dl-sub`·`[data-lp-m]`·`[data-fr-head]`, 없으면 행) 맨 앞에 「답함 · 보내는 중」 알약을 붙이고, `storage` 이벤트로 다른 탭에도 곧바로 붙인다. 같은 자리에 이 문서의 표지가 이미 서 있으면 알약은 세우지 않는다(같은 말이 겹치지 않게). `data-ask-iid` 를 단 자리는 지금 행(`now_list`), 흐름 행(`flow_view` 의 답하기 행)과 열린 결정 판(`section.wf-dec`), `/decisions` 목록 줄(`decisions._list_row(ask_iid=)`)이다.
+- **한계** — 유예 중인 답은 아직 기기를 떠나지 않았다. 「보내는 중」은 **같은 브라우저의 다른 화면·탭**까지만 보이고, 다른 기기(폰에서 누르고 PC 를 보는 경우)는 저장된 뒤 미는 변경으로 몇 초 안에 행이 빠진다.
+
+쓰기 뒤에는 세션 목록 캐시도 비운다 — 결정 답(`handle_answer`)·모두 제안대로·밀어 두기·다시 열기와 이슈 상태·설정 바꾸기(`handle_state`·`handle_set`) 뒤에 `sessionlist.drop_list_cache()`(`sl-list-0`·`sl-list-1`)를 부른다. 안 비우면 10초 동안 세션 행이 「결정 대기」로 남는다. 같은 까닭으로 `next_action.ask_hit` 은 열린 결정도 흐름 행의 결정 수도 0 이면 후보를 내지 않는다(옛 「결정 1건」 대체값을 걷었다).
 
 ## `/` 지금
 
@@ -3358,7 +3405,7 @@ html 은 렌더가 기본이다. md 와 같은 꼴로 미리보기와 원문(접
 
 ### 드로어 바로가기 글자(이슈 #1015)
 
-드로어 바로가기도 글자를 받는다. 칸 키는 `ext:<id>`(`ui.EXT_LINKS` 의 id)이고, 공장값은 `ui.EXT_HOTKEY_DEFAULTS` 다. 이슈 #1051 부터 바로가기와 그 글자는 site.toml `[[links]]` 의 `hotkey` 와 플러그인 `reg.link` 에서 온다(사용자 설치는 code-server `k`, edgesquare 의 빌드 실행 서비스 `j`, 사이트 대장 `x`). 폼 이름은 `hkext_<id>` 다.
+드로어 바로가기도 글자를 받는다. 칸 키는 `ext:<id>`(`ui.EXT_LINKS` 의 id)이고, 공장값은 `ui.EXT_HOTKEY_DEFAULTS` 다. 이슈 #1051 부터 바로가기와 그 글자는 site.toml `[[links]]` 의 `hotkey` 와 플러그인 `reg.link` 에서 온다(사용자 설치는 IDE(code-server 선택 창) `k`, edgesquare 의 팀 포털 PORTAL `j` — 이슈 #20008 전에는 빌드 실행 서비스 `j`·사이트 대장 `x` 둘이었고, PORTAL 이 `ext:build` 칸을 이어 사람이 고친 글자를 지킨다). 폼 이름은 `hkext_<id>` 다.
 
 겹침 검사, 저장, `/keys` 표는 `hotkeys.slots()`(화면과 바로가기)를 돈다. 팔레트는 같은 탭으로 열므로 `hotkeys.screens()`(화면만)를 그대로 돈다. chord 는 `target=_blank` 줄을 새 탭(`window.open`)으로 연다. 플러그인 메뉴는 바로가기 글자를 가져가지 못한다.
 
@@ -4213,3 +4260,23 @@ md 는 `mdrender.md_html` 로 렌더해 관제소 셸(문서 메뉴) 안에 낸�
 - **새 이슈 판**(`newissue.project_field`) — 「프로젝트」 접이에 「팀」 묶음(팀 프로젝트)이 맨 위, 「개인」 묶음이 그 아래다.
   칸 이름 `project` 는 `issues.create_core` 가 읽어 만들 때 팀 판정을 세운다(팀 프로젝트를 고르면 서버 번호로 생긴다).
   JS 길(`web/newissue.js`)은 고른 칸만 `project` 로 싣는다.
+
+## 사외 길 응답의 사내 주소 — 내보낼 때 바꾼다(이슈 #2294 판 F)
+
+저장된 글(알림 `url`, 이슈 로그·본문, 결정 카드, 리포트 HTML 등)에는 관제소 절대 주소(`config.OPS_SVC_BASE`, 옛 주소
+`LEGACY_OPS_BASES`)가 글자로 박혀 있어, 사외 길로 연 화면에서 그대로 내면 VPN 없이는 안 열리는 사내 주소로 간다. 그래서 저장된
+글은 고치지 않고, 사외 길 요청(`config.request_is_relay()`)의 응답이 나가는 세 자리에서만 바꾼다 — 본문은
+`console.Handler._send_bytes`(압축 전에 바꾸고 길이는 바꾼 뒤로 단다), `Location` 은 `send_header`(`ui.addr` 뒤),
+흘려 보내는 응답은 `_plugin_stream` 의 쪽마다다. 바꾸는 함수는 `config.outside_rewrite`(본문)와 `outside_rewrite_url`(`Location`)
+이고, 글 형식(`text/*`·JSON·JS·NDJSON·manifest·svg)만 손대며 그림·영상·내려받기 바이너리는 그대로 둔다. 주소는 바로 뒤 글자가
+호스트·포트에 이어질 수 없는 글자(`[0-9A-Za-z._:-]` 밖)이거나 끝일 때만 바꾸므로 `:8097` 이 `:80971` 을 삼키지 않는다. 바뀐 값은
+사외 절대 주소 `<사외 origin><접두>`(`config.request_outside_base()` — origin 은 `relay_client` 가 `tlsserve.RelayAddr.origin` 으로
+요청마다 넘기고 `_bind_relay_base` 가 접두와 함께 심는다)라 「링크 복사」로 옮겨도 열린다. 사내 전용 주소(code-server
+`CODE_SERVER_BASE`, 관제소 호스트의 미리보기 `PREVIEW_PORT`, 터미널 `console.ttyd_base()`)는 사외로 넘기지 않으므로
+`<사외 주소>/offsite/<호스트:포트>/…` 로 바꾸고, 그 라우트(`console.offsite_page`)가 「이 링크는 사내 망 전용이라 사외 길에서는
+열 수 없다」와 원래 주소(복사 단추)를 보인다. 호스트:포트가 그 목록에 없으면 404 라 아무 주소나 띄우는 자리가 되지 않는다. 안내
+화면도 사외 응답이라 바꾸기를 지나므로 원래 주소의 `:` 를 글자 참조로 적어 다시 바뀌지 않게 한다. 사내 요청은 바이트 하나 안
+바뀐다. 거꿀도 있다 — 사외 화면의 고치기 폼은 바뀐 글을 싣고 오므로, 사외 POST 의 본문은 라우트보다 먼저
+`Handler._relay_unrewrite_body` 가 읽어 사외 주소를 `OPS_SVC_BASE` 로, `<사외 주소>/offsite/<호스트:포트>` 를 원래 사내 전용
+origin 으로 되돌린다(`config.outside_unrewrite_body` — 폼은 푼 값, multipart 는 파일 아닌 칸, JSON·`text/*` 는 글 전체이고 파일은
+손대지 않는다). 그래서 저장된 글에는 사외 주소가 박히지 않는다. 시험은 `tests/test_relay_rewrite.py` 다.

@@ -35,6 +35,12 @@ NOTE = {"counting": ("progress_activity", "30일 연 날을 세는 중이다 —
 DAYS_SR = {"counting": "세는 중", "failed": "못 셌다"}
 CUT = "폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥"
 OFF_TITLE = "꺼진 화면은 칸 수와 폰 하단 탭에서 세지 않는다"
+# 첫 화면(이슈 #20010) — 서버와 `web/mymenu.js` 가 같은 글을 쓴다(시험이 짝을 잰다)
+HOME_ON = "첫 화면으로"
+HOME_OFF = "첫 화면 풀기"
+HOME_BADGE = "첫 화면"
+HOME_TAIL_ON = "관제소 주소와 홈 화면 앱을 열면 이 화면이 뜬다"
+HOME_TAIL_OFF = "행 ⋯ 메뉴의 「첫 화면으로」로 고른다"
 
 
 def _hidden(flag):
@@ -62,8 +68,9 @@ def _days_cell(st, p):
     return f'<span class="mm-days{" lo" if not n else ""}">{n}일</span>'
 
 
-def _row(p, info, st):
-    """한 화면 행 — 두 목록 어디서든 같은 HTML. `info` 가 None 이면 꺼진 행(콘솔이 모르는 경로 — 이름 자리에 경로 글자)."""
+def _row(p, info, st, home_p=""):
+    """한 화면 행 — 두 목록 어디서든 같은 HTML. `info` 가 None 이면 꺼진 행(콘솔이 모르는 경로 — 이름 자리에 경로 글자).
+    `home_p` 는 저장된 첫 화면 경로 — 그 행에 「첫 화면」 표지가 서고 행 메뉴 끝 칸이 「첫 화면 풀기」다(이슈 #20010)."""
     off = info is None
     label, icon_name, gpath, glabel, i = (p, "", None, None, None) if off else info
     days = str(st["days"].get(p, 0)) if st["state"] == "ok" else ""
@@ -76,16 +83,28 @@ def _row(p, info, st):
     return (f'<li class="mm-row{" off" if off else ""}" data-p="{ui.esc(p)}" data-label="{lb}" data-days="{days}"{home}>'
             f'<span class="mm-hdl" aria-hidden="true" title="끌어서 순서 바꾸기">{ui.icon("drag_indicator")}</span>'
             f'<span class="mm-ic">{ui.icon(icon_name) if icon_name else ""}</span>'
-            f'<span class="mm-nm"><span class="mm-lb">{lb}</span>{status}</span>'
+            f'<span class="mm-nm"><span class="mm-lb">{lb}</span>{status}'
+            f'<span class="mm-homeb"{_hidden(p != home_p)}>{ui.icon("flag")}{HOME_BADGE}</span></span>'
             f'<kbd class="mm-hk">{"g " + ui.esc(letter) if letter else ""}</kbd>'
             + _days_cell(st, p)
             + f'<button type="button" class="btn sm ghost" data-act="out" aria-label="{lb} 내 메뉴에서 빼기">빼기</button>'
             f'<details class="rowmenu"><summary aria-label="{lb} 옮기기"{ui.tip("옮기기 — 위로·아래로·맨 위로·맨 아래로")}>'
-            f'{ui.icon("more_horiz")}</summary><div class="rmenu">{ui.MOVE_ITEMS}</div></details>'
+            f'{ui.icon("more_horiz")}</summary><div class="rmenu">{ui.MOVE_ITEMS}'
+            f'<button type="button" class="mi mm-homemi" data-act="home">{HOME_OFF if p == home_p else HOME_ON}</button>'
+            '</div></details>'
             f'<button type="button" class="btn sm ghost" data-act="in" aria-label="{lb} 내 메뉴에 넣기">넣기</button></li>')
 
 
-def _mine_card(saved, by_path, st):
+def _home_line(saved, by_path, home_p):
+    """첫 화면 줄(이슈 #20010) — 고른 화면이 서 있으면 그 이름, 아니면 「지금」(고르지 않음). JS 가 초안대로 다시 쓴다."""
+    on = home_p and home_p in saved and home_p in by_path
+    name = ui.esc(by_path[home_p][0]) if on else "지금"
+    tail = HOME_TAIL_ON if on else HOME_TAIL_OFF
+    return (f'<p class="mm-home">{ui.icon("flag")}<span>첫 화면 <b class="mm-homen">{name}</b>'
+            f'<span class="mm-homet"> — {tail}</span></span></p>')
+
+
+def _mine_card(saved, by_path, st, home_p=""):
     standing = [p for p in saved if p in by_path]
     n_off = len(saved) - len(standing)
     empty = not saved
@@ -108,7 +127,7 @@ def _mine_card(saved, by_path, st):
         if on and shown == TAB_SLOTS and len(standing) > TAB_SLOTS:     # 다섯째 서는 행 바로 앞(꺼진 행은 세지 않는다)
             rows.append(f'<li class="mm-cut" aria-hidden="true">{CUT}</li>')
         shown += on
-        rows.append(_row(p, by_path.get(p), st))
+        rows.append(_row(p, by_path.get(p), st, home_p))
     lst = f'<ol class="mm-list" data-list="mine" aria-label="내 메뉴 — 순서대로"{_hidden(empty)}>{"".join(rows)}</ol>'
     nav = "·".join(label for _p, label, _i in ui.NAV)
     blank = (f'<div class="mm-empty"{_hidden(not empty)}>'
@@ -117,7 +136,8 @@ def _mine_card(saved, by_path, st):
              f'폰 하단 탭은 {ui.esc(nav)}이 된다.</p><div class="mm-sug"></div></div>')
     foot = (f'<div class="mm-cfoot"{_hidden(empty)}>'
             '<button type="button" class="btn sm ghost mm-quiet" data-act="clear">모두 빼기</button></div>')
-    return f'<div class="card mm-card" data-card="mine">{note}{head}{preview}{lst}{blank}{foot}</div>'
+    return (f'<div class="card mm-card" data-card="mine">{note}{head}{preview}{_home_line(saved, by_path, home_p)}'
+            f'{lst}{blank}{foot}</div>')
 
 
 def _rest_card(saved, groups, st):
@@ -147,7 +167,8 @@ def _toast(query):
     saved = (query.get("saved") or [""])[0]
     if saved == "1" and mymenu._PREV is not None:
         prev = ui.esc(json.dumps(list(mymenu._PREV), ensure_ascii=False))
-        return (f'<div class="toast mm-toast" role="status" data-prev="{prev}"><span>내 메뉴를 저장했다</span>'
+        return (f'<div class="toast mm-toast" role="status" data-prev="{prev}" data-prev-home="{ui.esc(mymenu._PREV_HOME)}">'
+                '<span>내 메뉴를 저장했다</span>'
                 '<button type="button" data-act="undo">되돌리기</button></div>')
     if saved == "undo":
         return '<div class="toast mm-toast" role="status" data-ms="4000"><span>되돌렸다 — 저장 전 메뉴</span></div>'
@@ -158,6 +179,7 @@ def render_page(token, query, log_path):
     """고치기 화면 한 장. `query` 는 `parse_qs` 꼴. 팀 모드에서는 부르지 않는다(콘솔이 404 로 가른다)."""
     st = menu_days.state(log_path)
     saved = list(ui.first_tier())
+    home_p = ui._HOME if ui._HOME in saved else ""
     # 모집단 차례 `i` 는 묶음을 건너 이어 센다 — 빼기가 행을 제 묶음 안 제자리로 돌려놓는 열쇠다.
     # 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)은 후보에서 뺀다 — 「도구 모두」 전용이다.
     flat, n = [], 0
@@ -167,14 +189,15 @@ def render_page(token, query, log_path):
         n += len(items)
     by_path = {p: (lb, ic, gpath, glabel, i) for gpath, glabel, _gic, items in flat for i, (p, lb, ic) in items}
     root = (f'<section class="mm" data-state="{ui.esc(st["state"])}" '
-            f'data-saved="{ui.esc(json.dumps(saved, ensure_ascii=False))}" data-sug-min="{SUGGEST_MIN}" '
+            f'data-saved="{ui.esc(json.dumps(saved, ensure_ascii=False))}" data-home="{ui.esc(home_p)}" '
+            f'data-sug-min="{SUGGEST_MIN}" '
             f'data-days-url="{ui.base()}{DAYS_PATH}">')
     body = (f'<style>{ui.MYMENU_CSS}</style>' + root
             + f'<div class="crumbs"><a href="{ui.base()}/settings">설정</a></div>'
             f'<p class="mm-lead"><span class="mm-long">{LEAD_LONG}</span>{LEAD_SHORT}</p>'
             f'<noscript><p class="mm-nojs">{NOSCRIPT}</p></noscript>'
             + _period(st)
-            + _mine_card(saved, by_path, st)
+            + _mine_card(saved, by_path, st, home_p)
             + _rest_card(saved, flat, st)
             + _save_bar(token)
             + "</section>" + _toast(query)
@@ -186,16 +209,18 @@ def render_page(token, query, log_path):
 def handle_save(form):
     """저장 요청 한 건 → `(상태, 글)`. `form` 은 `parse_qs` 꼴(값은 목록). `p` 는 차례 있는 반복 필드, `n` 은 그 수다 —
     `n` 이 없거나 숫자가 아니거나 `len(p)` 와 다르면 목록 꼴이 깨진 것이라 한 행도 안 쓰고 400 이다(설계 6.8).
+    `home` 은 첫 화면 한 칸(빈 값은 고르지 않음, 이슈 #20010).
     저장 규칙은 `mymenu.save` 가 쥔다: 거절은 `ValueError`(400 + 이유 한 줄), DB 오류는 500 「DB 오류」."""
     p = list(form.get("p") or [])
     n = (form.get("n") or [""])[0]
+    home = (form.get("home") or [None])[0]      # 첫 화면(이슈 #20010) — 칸이 없으면 None(지금 첫 화면을 남는 대로 둔다)
     # 길이 상한 먼저 — 4300 자리를 넘는 숫자 글은 int() 가 ValueError 를 낸다(try 밖이라 500)
     if not n.isascii() or not n.isdigit() or len(n) > 6 or int(n) != len(p):
         return 400, "목록 수가 맞지 않는다"
     try:
         conn = tracker.connect()
         try:
-            mymenu.save(conn, p)
+            mymenu.save(conn, p, home)
         finally:
             conn.close()
     except ValueError as e:

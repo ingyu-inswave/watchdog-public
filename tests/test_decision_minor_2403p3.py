@@ -147,7 +147,11 @@ try {
     const ms = f && f.querySelector('[data-dp-msg]'), r = f && f.querySelector('input[type=radio][value="2"]');
     return { old: !!(f && f._old), prog: !!pr && !pr.hidden && !!pr.querySelector('.bar') && !!pr.querySelector('[data-dp-abort]'),
              go: go ? [go.textContent, go.disabled] : null, msg: ms ? ms.textContent : '', picked2: !!(r && r.checked),
-             tiles: f ? f.querySelectorAll('[data-dp-tiles] .dp-pic').length : -1 }; });
+             tiles: f ? f.querySelectorAll('[data-dp-tiles] .dp-pic').length : -1,
+             /* 입력 표지(이슈 #20004 설계 2.6) — 원본 행 머리 표지·보내는 중 칸·토스트 */
+             mark: [].map.call(document.querySelectorAll('.nw-todo .rp-row .fr-mark'), (m) => m.textContent),
+             pend: localStorage.getItem('wd.pendans'),
+             toast: (document.querySelector('.nx-toast span') || {}).textContent || null }; });
   /* 사람이 행을 눌러 판을 열고, 보기 2를 고르고 그림 한 장을 붙여 보낸다 — 올리기는 붙들려 있다 */
   await page.click('.rp-row .rp-cue');
   await page.click('.rp-panel .dp-opt:has(input[value="2"])');
@@ -158,8 +162,10 @@ try {
   for (let i = 0; i < 50 && !release; i++) await page.waitForTimeout(50);
   out.before = await panel();
   /* 다른 결정의 유예가 끝나 손댈 것을 다시 받는 사이 이 행이 한 번 빠졌다 돌아온다 — rowpanel 이 「이미 답했다」 판을 새로 짓는다 */
+  /* 서버가 다시 그린 행은 표지가 없다 — 옮겨 붙이는 행 글에서도 뗀다 */
   await page.evaluate(() => { document.querySelector('.rp-panel form.dp')._old = 1;
-    const r = document.querySelector('.nw-todo .rp-row'); window._rowHtml = r.outerHTML; r.remove(); });
+    const r = document.querySelector('.nw-todo .rp-row'), c = r.cloneNode(true);
+    c.querySelectorAll('.fr-mark').forEach((m) => m.remove()); window._rowHtml = c.outerHTML; r.remove(); });
   await page.waitForTimeout(100);
   out.goneLine = await page.evaluate(() => !!document.querySelector('.rp-panel .rp-gone'));
   await page.evaluate(() => document.querySelector('.nw-todo').insertAdjacentHTML('beforeend', window._rowHtml));
@@ -208,7 +214,8 @@ def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
                        acts_html=decision_panel.acts("TOK", iid, rows),
                        info_html=decision_panel.render("TOK", ISSUE, rows, prior={}),
                        attrs=f' data-kind="ask" data-iid="{iid}"' + rowpanel.FULL + rowpanel.KEEP)
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS))
+    # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
     page = f'<!doctype html><meta charset="utf-8"><body><section class="nw-todo">{row}</section>{scripts}</body>'
     (tmp_path / "p.json").write_text(json.dumps({"iid": iid, "did": did, "page": page,
                                                  "png": base64.b64encode(PNG).decode()}), encoding="utf-8")
@@ -217,10 +224,19 @@ def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
-    assert got["before"] == {"old": False, "prog": True, "go": ["보내는 중", True], "msg": "", "picked2": True, "tiles": 1}
+    b = got["before"]
+    pend = json.loads(b.pop("pend"))
+    assert b == {"old": False, "prog": True, "go": ["보내는 중", True], "msg": "", "picked2": True, "tiles": 1,
+                 "mark": ["답함 · 보내는 중"], "toast": None}
+    assert [(x["iid"], x["did"]) for x in pend] == [(iid, did)]
     assert got["goneLine"] is True
-    assert got["redrawn"] == {"old": False, "prog": True, "go": ["보내는 중", True], "msg": "", "picked2": True, "tiles": 1}
+    r = got["redrawn"]
+    assert json.loads(r.pop("pend")) == pend
+    # 다시 그린 원본 행에 표지를 새로 달지는 않는다(올리기 시작 때 한 번) — 칸은 그대로다
+    assert r == {"old": False, "prog": True, "go": ["보내는 중", True], "msg": "", "picked2": True, "tiles": 1,
+                 "mark": [], "toast": None}
     f = got["failed"]
+    assert f["mark"] == [] and f["pend"] is None and f["toast"] == "못 보냈다 — 다시 눌러 주세요"
     assert f["old"] is False and f["prog"] is False and f["go"] == ["다시 보내기", False] and f["picked2"] and f["tiles"] == 1
     assert f["msg"].startswith("warning보내지 못했다 — 관제소가 거절했다. ")   # 아이콘 글자 + 실패 글
     assert got["postsAfterFail"] == 1

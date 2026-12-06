@@ -189,7 +189,8 @@ class Page:
     페이지 함수는 `fn(path, params, token=...) -> (code, body, ctype)` 다(`db_page.handle` 꼴).
     GET 의 params 는 쿼리, POST 는 폼 본문이고 둘 다 `urllib.parse.parse_qs` 결과다. ctype 이
     None 이면 body 는 HTML 화면이다. GET 의 body 가 바이트 조각을 내는 이터레이터면 콘솔이
-    헤더를 보낸 뒤 조각마다 흘려 보낸다(스트림 — SSE 등). POST 는 콘솔이 폼 필드 `token` 을
+    헤더를 보낸 뒤 조각마다 흘려 보낸다(스트림 — SSE 등). **조각은 줄(이벤트) 단위로 끊어 낸다** — 사외 길 요청이면
+    콘솔이 조각마다 주소 바꾸기(`config.outside_rewrite`)를 따로 걸어, 주소 하나가 두 조각에 걸치면 못 바꾼다. POST 는 콘솔이 폼 필드 `token` 을
     먼저 재고, 403 과 413 은 `resp` 형식(html·plain·json)으로 낸다. `kind` 는 `routes.KINDS` 의
     "exact", "prefix"(GET 만), "pred"(POST 만 — `path` 자리가 술어 함수다)다.
 

@@ -340,6 +340,16 @@ def test_ask_hit_skips_issue_whose_open_decisions_are_all_parked(conn):
     assert (h["word"], h["wait_min"], h["q"]) == ("결정 1건", 10, "새 결정")
 
 
+def test_ask_hit_answered_decision_left_on_session_row_is_none(conn):
+    """답한 결정이 세션 행의 「결정 대기」 10초 동안 「결정 1건」으로 되살아나지 않는다(이슈 #20004 설계 2.4)."""
+    a = _mk(conn, "답한 결정만")
+    d = tracker.add_decision(conn, a, title="고를 것", body="b", options=["A", "B"])
+    tracker.answer_decision(conn, d, answer="A", answer_opt=1, by="user")
+    (r,) = _rows([_issue(a, "doing")], [_sess(a, "wait", "decision")], [], {})
+    assert r["action"]["kind"] == "answer" and int(r.get("decisions") or 0) == 0
+    assert na.ask_hit(conn, r, NOW) is None
+
+
 def test_ask_hit_session_with_decision_folds_into_one_row(conn):
     a = _mk(conn, "a")
     (r,) = _rows([_issue(a, "doing")], [_sess(a, "wait", "blocked", wait_min=12, detail="빌드 대기 중")], [], {a: 1})

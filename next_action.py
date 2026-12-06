@@ -179,7 +179,8 @@ def pending_decisions(conn, iid):
 def ask_hit(conn, r, now):
     """흐름의 답 기다림 행(`now == "ask"`) → 후보. 답하기 행인데 열린 결정이 모두 밀어 둔 것이면 None — 밀어 둔
     결정은 「다음 할 일」 맨 위에 서지 않고 할 일 화면의 「밀어 둔 결정 N건」 끝 줄로 간다. 흐름 행 자체(작업 흐름
-    화면·이슈 목록 알약)는 종전대로 밀어 둔 결정도 센다."""
+    화면·이슈 목록 알약)는 종전대로 밀어 둔 결정도 센다. 열린 결정도 흐름 행의 결정 수도 0 이면 None — 세션 행이
+    「결정 대기」로 남은 10초 동안 답한 결정이 되살아나지 않게(이슈 #20004)."""
     a = r.get("action") or {}
     act = a.get("kind") or "reply"
     dc = int(r.get("decisions") or 0)
@@ -188,7 +189,9 @@ def ask_hit(conn, r, now):
         decs = pending_decisions(conn, iid)
         if iid is not None and not decs and tracker.decisions(conn, iid, state="open"):
             return None
-        word = f"결정 {len(decs) or dc or 1}건"
+        if not decs and not dc:
+            return None
+        word = f"결정 {len(decs) or dc}건"
         wait = _minutes(min((d["created"] for d in decs), default=""), now) if decs else r.get("wait_min")
     else:
         word = _ASK_WORD.get(r.get("kind") or "", "세션 물음")

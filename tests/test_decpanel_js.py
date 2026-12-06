@@ -148,6 +148,22 @@ def test_decpanel_partial_failure_wiring():
         assert s in js, s
 
 
+
+def test_answer_marks_and_keeps_row_until_saved():
+    """이슈 #20004 설계 2.6 — 누른 즉시 「보내는 중」 표지(행은 접지 않고 유예만), 결정마다 다른 화면 칸, 저장되면 「저장됨」 뒤
+    접기, 아무것도 안 받아졌으면 「못 보냈다 — 다시 눌러 주세요」."""
+    src = str(ui.DECPANEL_JS)
+    assert "keep:true" in src.replace(" ", "")
+    for s in ("wdFresh", "pendPut", "pendDone", "'sending'", "'saved'", "못 보냈다 — 다시 눌러 주세요"):
+        assert s in src, s
+    assert "o.keep" in str(ui.SWIPE_JS)
+    # 그림 답(sendPhotos)도 같은 표지·칸 — 받아지면 「저장됨」 2초 뒤 알림, 실패·멈춤이면 표지를 걷고 칸을 비운다(fix 1)
+    send = src[src.index("function sendPhotos(key,form,go){"):src.index("/* 주 단추(원본·판·시트 어디든)")]
+    for s in ("mark('sending')", "fr('pendPut',iid,d)", "fr('pendDone',did)", "mark('saved',new Date())", "},SAVED_MS);",
+              "if(!keep)mark(null)", "toast(FAIL)"):
+        assert s in send, s
+    assert "if(sent==='beacon'){unpend(true);" in src
+
 _M15 = {"did": "15", "kind": "opt", "prop": "3", "sq": "3", "nq": 1, "def": {}}
 
 
@@ -204,6 +220,7 @@ async function open(pageHtml, opts, listBody){
     const req = route.request(), u = new URL(req.url());
     if (u.origin !== ORIGIN) return route.abort();
     if (req.method() === 'POST') { log.posts.push({ path: u.pathname, body: req.postData() || '' });
+      if (log.cut) return route.abort();
       return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>ok</p>' }); }
     log.gets.push(u.pathname);
     if (u.pathname === `/issues/${IID}/panel`) return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: log.gone ? P.panelGone : P.panel });
@@ -221,6 +238,11 @@ async function open(pageHtml, opts, listBody){
 const n = (log, p) => log.gets.filter((x) => x === p).length;
 const toast = (page) => page.evaluate(() => { const t = document.querySelector('.nx-toast span'); return t ? t.textContent : null; });
 const PANEL = `/issues/${IID}/panel`, DESK = { viewport: { width: 1280, height: 900 } };
+/* 입력 표지(이슈 #20004 설계 2.6) — 결정 자리 머리의 표지 글·다른 탭 알약 수·보내는 중 칸 */
+const marks = (pg) => pg.evaluate(() => { const r = document.querySelector('[data-pane=detail] [data-dp-root]');
+  return { mark: r ? [].map.call(r.querySelectorAll('.fr-mark'), (m) => m.textContent) : null,
+           pills: r ? r.querySelectorAll('.fr-pend').length : null, pend: localStorage.getItem('wd.pendans') }; });
+async function untilEval(pg, f){ for (let i = 0; i < 60; i++) { if (await pg.evaluate(f)) return; await wait(50); } }
 async function desk(){
   const o = await open(P.desk, DESK);
   await until(() => n(o.log, PANEL) >= 1); await o.page.clock.runFor(100);
@@ -236,9 +258,16 @@ try {
     out.picked = await page.textContent(go);
     await page.click(go); await page.clock.runFor(400);
     out.folded = await page.evaluate(() => getComputedStyle(document.querySelector('[data-pane=detail] [data-dp-root]')).display);
+    out.sending = await marks(page);
     out.deferToast = await toast(page);
     out.postsDuringUndo = log.posts.length;
     await page.clock.runFor(10500);
+    await until(() => log.posts.length >= 1);
+    await untilEval(page, () => !!document.querySelector('[data-pane=detail] [data-dp-root] .fr-mark.ok'));
+    out.saved = await marks(page);
+    out.savedShown = await page.evaluate(() => getComputedStyle(document.querySelector('[data-pane=detail] [data-dp-root]')).display);
+    out.panelGetsBeforeFold = n(log, PANEL);
+    await page.clock.runFor(2100);
     await until(() => n(log, PANEL) >= 2 && n(log, '/issues/flow') >= 1);
     await wait(200); await page.clock.runFor(50);
     out.posts = log.posts; out.panelGets = n(log, PANEL); out.listGets = n(log, '/issues/flow');
@@ -253,6 +282,30 @@ try {
     await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
     await page.click('.nx-toast button'); await page.clock.runFor(11000); await wait(300);
     out.undo = { posts: log.posts.length, panelGets: n(log, PANEL), shown: await page.evaluate(() =>
+      getComputedStyle(document.querySelector('[data-pane=detail] [data-dp-root]')).display !== 'none'), marks: await marks(page) };
+    await ctx.close(); }
+  /* 다른 탭(같은 브라우저) — 그 탭의 같은 결정 자리에 알약, 누른 탭은 표지 하나만(알약과 겹쳐 서지 않는다). 되돌리면 둘 다 걷힌다 */
+  { const { ctx, page, log } = await desk();
+    const p2 = await ctx.newPage(); await p2.goto(ORIGIN + '/issues');
+    await p2.waitForSelector('[data-pane=detail] [data-dp-root] [data-dp-go]');
+    await page.click('[data-pane=detail] .dp-opt:has(input[value="2"])');
+    await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
+    await untilEval(p2, () => !!document.querySelector('[data-pane=detail] [data-dp-root] .fr-pend'));
+    out.otherTab = { mine: await marks(page), other: await marks(p2) };
+    await page.click('.nx-toast button'); await page.clock.runFor(100);
+    await untilEval(p2, () => !document.querySelector('[data-pane=detail] [data-dp-root] .fr-pend'));
+    out.otherTabUndo = { mine: await marks(page), other: await marks(p2) };
+    await ctx.close(); }
+  /* 끊김 — 아무것도 안 받아졌다: 표지·칸을 걷고 「못 보냈다 — 다시 눌러 주세요」, 결정 자리는 그대로 */
+  { const { ctx, page, log } = await desk();
+    log.cut = true;
+    await page.click('[data-pane=detail] .dp-opt:has(input[value="2"])');
+    await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
+    await page.clock.runFor(10500);
+    await until(() => log.posts.length >= 1);
+    await untilEval(page, () => !document.querySelector('[data-pane=detail] [data-dp-root] .fr-mark'));
+    await wait(100);
+    out.cut = { toast: await toast(page), marks: await marks(page), shown: await page.evaluate(() =>
       getComputedStyle(document.querySelector('[data-pane=detail] [data-dp-root]')).display !== 'none') };
     await ctx.close(); }
   /* 복제본 안의 뿌리 표식은 뿌리가 아니다 — 시트(`.sheet`)에 든 판의 주 단추를 눌러도 이 파일은 보내지 않는다 */
@@ -286,6 +339,8 @@ try {
     await page.clock.runFor(400);
     out.phoneFolded = await page.evaluate(() => getComputedStyle(document.querySelector('.wf-row')).display);
     await page.clock.runFor(10500);
+    await until(() => log.posts.length >= 1); await wait(200);
+    await page.clock.runFor(2100);
     await until(() => n(log, '/issues/flow') >= 1);
     out.phone = { posts: log.posts.map((p) => p.path), panelGets: n(log, PANEL), listGets: n(log, '/issues/flow') };
     await ctx.close(); }
@@ -354,7 +409,8 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     lst = (f'<div data-pane="list"><div class="wf-row" data-nav-item data-key="issue-{iid}">'
            f'<a class="wf-go" data-nav-main href="/issues/{iid}">#{iid}</a></div>'
            f'<div class="wf-row" data-nav-item data-key="issue-90"><a class="wf-go" data-nav-main href="/issues/90">#90</a></div></div>')
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECPANEL_JS, ui.FLOW_JS))
+    # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다 — 진짜 차례대로
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
     desk = f'<!doctype html><meta charset="utf-8"><div>{lst}<div data-pane="detail" hidden></div></div>{scripts}'
     board = decision_panel.render("TOK", issue, rows, prior={}, back="flow") + decision_panel.go(iid, rows)
     phone_list = (f'<div data-pane="list"><div class="wf-row" data-nav-item '
@@ -371,8 +427,14 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert got["first"] == "물음 1개 중 0개 골랐다" and got["picked"] == "고른 대로 답하기"
-    assert got["folded"] == "none" and got["deferToast"].startswith(f"#{iid} 고른 대로 답했다 — ")
+    # 이슈 #20004 설계 2.6 — 유예 동안 접지 않고 머리에 「보내는 중」 표지 하나(같은 자리의 다른 탭 알약은 서지 않는다), 칸에 그 결정
+    assert got["folded"] != "none" and got["deferToast"].startswith(f"#{iid} 고른 대로 답했다 — ")
+    assert got["sending"]["mark"] == ["답함 · 보내는 중"] and got["sending"]["pills"] == 0
+    assert [(x["iid"], x["did"]) for x in json.loads(got["sending"]["pend"])] == [(iid, did)]
     assert got["postsDuringUndo"] == 0
+    # 받아지면 「저장됨 HH:MM」·칸 비움, 2초 동안은 접지도 다시 받지도 않는다
+    assert re.fullmatch(r"저장됨 \d\d:\d\d", got["saved"]["mark"][0]) and len(got["saved"]["mark"]) == 1
+    assert got["saved"]["pend"] is None and got["savedShown"] != "none" and got["panelGetsBeforeFold"] == 1
     (post,) = got["posts"]
     assert post["path"] == f"/decisions/{did}/answer"
     assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("opt", "2")]
@@ -380,9 +442,14 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 「지금」 화면 「방금 처리」에서 「결정 다시 열기」"
     assert got["recent"] == [[iid, "answer", [did]]]
     assert got["boardBack"] is True                               # 다시 받은 패널(사본 서버는 같은 판을 낸다)
-    assert got["undo"] == {"posts": 0, "panelGets": 1, "shown": True}
+    assert got["undo"] == {"posts": 0, "panelGets": 1, "shown": True, "marks": {"mark": [], "pills": 0, "pend": None}}
+    assert got["otherTab"]["mine"]["mark"] == ["답함 · 보내는 중"] and got["otherTab"]["mine"]["pills"] == 0
+    assert got["otherTab"]["other"]["mark"] == [] and got["otherTab"]["other"]["pills"] == 1
+    assert got["otherTabUndo"]["mine"] == {"mark": [], "pills": 0, "pend": None}
+    assert got["otherTabUndo"]["other"]["pills"] == 0
+    assert got["cut"] == {"toast": "못 보냈다 — 다시 눌러 주세요", "marks": {"mark": [], "pills": 0, "pend": None}, "shown": True}
     assert got["clone"] == {"posts": 0, "toast": None}
-    assert got["phoneFolded"] == "none"
+    assert got["phoneFolded"] != "none"
     assert got["phone"] == {"posts": [f"/decisions/{did}/answer"], "panelGets": 0, "listGets": 1}
     assert got["goneLocked"] == {"line": "이미 답했다 — 다른 곳에서", "locked": True, "dirty": False}
     assert got["goneAfterPick"]["locked"] is True and got["gonePosts"] == 0
@@ -494,7 +561,7 @@ def test_photo_wiring_skips_grace_and_uses_shared_sender():
     assert "XMLHttpRequest" not in ui.DECCARD_JS and "X.upload({" in ui.DECCARD_JS
     # 리뷰 반영 — 열림 확인에서 모두 「이미 답했다」면 받은 척하지 않는다(토스트 GONE·판을 둔 채 목록만 다시 받는다), 일부면 토스트에
     # 그 수를 붙인다. 열림 확인 중 [그만]은 보내는 중 표식을 바로 걷는다(다시 누르면 다시 간다)
-    aft = js[js.index("function after(){"):js.index("function halt(){")]
+    aft = js[js.index("function after(){"):js.index("function halt(")]
     gate = aft.index("if(!sent.length&&!rest.length){")
     assert "toast(X.GONE)" in aft[gate:aft.index("return;", gate)] and gate < aft.index("Sh.close('act')")
     assert "건은 이미 답해 보내지 않았다" in aft

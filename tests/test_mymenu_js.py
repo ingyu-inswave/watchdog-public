@@ -33,7 +33,7 @@ def _node(body):
 
 def test_parses_and_runs_without_a_document():
     assert _node("console.log(JSON.stringify(Object.keys(M).sort()))") == sorted(
-        ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "badge", "failConn", "failReject", "body", "reason"])
+        ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "msgHome", "badge", "failConn", "failReject", "body", "reason"])
 
 
 def test_josa():

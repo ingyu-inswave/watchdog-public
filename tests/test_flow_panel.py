@@ -112,7 +112,7 @@ def _open_decision_ids(iid):
 
 
 def _boards(h):
-    return re.findall(r'<section class="wf-dec" data-dp-root aria-label="열린 결정">(.*?)</section>', h, re.S)
+    return re.findall(r'<section class="wf-dec" data-dp-root data-ask-iid="\d+" aria-label="열린 결정">(.*?)</section>', h, re.S)
 
 
 def test_panel_decision_area_is_the_shared_decision_board(no_sessions):

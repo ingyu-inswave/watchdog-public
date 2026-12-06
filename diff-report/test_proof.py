@@ -854,6 +854,21 @@ def test_xpath_selector_dotdot_keeps_independence(tmp_path, monkeypatch):
     assert prov['ok'], prov['reason']
 
 
+def test_selector_regexes_do_not_backtrack_on_escaped_quotes():
+    """#20009 — 작은따옴표 안에 `awk "…\\$1…"` 가 이어진 긴 셸 명령(확인자의 ssh 묶음)에서 선택자 정규식이
+    역슬래시마다 두 갈래로 되짚어 끝나지 않았다(옛 꼴은 이 단위 20개에 0.7초, 2개 늘 때마다 4배). 이스케이프
+    갈래와 한 글자 갈래가 겹치지 않아야 따옴표 많은 긴 글도 곧 끝난다. 선택자가 없는 글이니 그대로여야 한다."""
+    unit = 'awk "{print \\$1}"; '
+    texts = ["ssh h '" + unit * 60 + "'\n",
+             "ssh h 'xpath=" + unit * 60 + "\n",           # 닫는 따옴표 없는 XPath 몸
+             'cat [href^="' + '\\$1 ' * 60 + '\n']         # 닫는 따옴표 없는 CSS 속성 값
+    for t in texts:
+        start = time.monotonic()
+        assert P._XPATH.sub('', t) == t and P._CSS_ATTR.sub('', t) == t
+        assert P._drop_selectors(t) == t
+        assert time.monotonic() - start < 1, t[:40]
+
+
 @pytest.mark.parametrize('cmd', [
     "cat 'sub/../../2/result.json'",                  # 따옴표 안 상대경로 — 선택자가 아니다
     'cat xpath=../../after/1.png',                    # 따옴표 밖 — 셸 낱말이다

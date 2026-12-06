@@ -90,7 +90,7 @@ def test_decision_row_carries_the_shared_board_and_its_primary():
         conn.close()
     assert r["board"]["issue"]["id"] == iid
     h = fv.row_html(r, token="T")
-    assert re.search(r' data-lp data-dp-root data-rp-full data-rp-keep>', h)
+    assert re.search(rf' data-lp data-dp-root data-rp-full data-rp-keep data-ask-iid="{iid}">', h)   # #20004 2.6 보내는 중 자리
     tail = _hidden_tail(h)
     assert _lines(h) == ["답하기", fv.SHEET_TALK, fv.SHEET_OPEN]
     pri = re.search(r'<div class="rp-p" data-rp-primary>(<button[^>]*>)', tail).group(1)
@@ -359,11 +359,23 @@ try {
       return r ? { display: getComputedStyle(r).display, same: !!r.__held } : null; }, 'issue-' + IID);
     out.sentSheet = (await sheet(page)).on;
     out.folded = (await row()).display;
-    await page.evaluate((k) => { document.querySelector(`[data-pane=list] [data-key="${k}"]`).__held = 1; }, 'issue-' + IID);
+    /* 입력 표지(이슈 #20004 설계 2.6) — 행은 유예 동안 접지 않는다. 보이는 「보내는 중」은 행 상태 칸의 알약이고(web/fresh.js),
+       행 머리 표지는 숨은 판 머리(p.dp-it)에 선다. 받아지면 그 표지가 「저장됨 HH:MM」이 되고 2초 뒤 접힌다 */
+    const marks = () => page.evaluate((k) => { const r = document.querySelector(`[data-pane=list] [data-key="${k}"]`);
+      const vis = (x) => x.getClientRects().length > 0;
+      return { pills: [...r.querySelectorAll('.fr-pend')].map((x) => [x.textContent, vis(x)]),
+               marks: [...r.querySelectorAll('.fr-mark')].map((x) => [x.textContent, vis(x)]) }; }, 'issue-' + IID);
+    out.sending = await marks();
+    await page.evaluate((k) => { const r = document.querySelector(`[data-pane=list] [data-key="${k}"]`); r.__held = 1; window.__heldRow = r; }, 'issue-' + IID);
     out.deferToast = await toast(page);
     await page.clock.runFor(6000); await wait(300);                  /* 유예 안에서 30초 갱신 자리를 지난다 */
     out.during = { posts: log.posts.length, listGets: n(log, '/issues/flow'), row: await row() };
-    await page.clock.runFor(4500); await until(() => log.posts.length >= 1 && n(log, '/issues/flow') >= 2);
+    await page.clock.runFor(4500); await until(() => log.posts.length >= 1);
+    await until(() => page.evaluate((k) => !!document.querySelector(`[data-pane=list] [data-key="${k}"] .fr-mark.ok`), 'issue-' + IID));
+    out.saved = { ...(await marks()), row: await row(), listGets: n(log, '/issues/flow') };
+    await page.clock.runFor(2100);
+    out.foldedAfter = await page.evaluate(() => window.__heldRow.style.height);   /* 2초 뒤 그 행을 접는다(높이 0 으로) */
+    await until(() => n(log, '/issues/flow') >= 2);
     out.posts = log.posts; out.listGets = n(log, '/issues/flow');
     await ctx.close(); }
   /* 데스크톱 — 길게 눌러도 시트가 없고 오른쪽 판(rowpanel.js 의 aside#rp-panel)도 서지 않는다 */
@@ -431,10 +443,17 @@ def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
     assert got["swapped"] is True                                    # 30초 갱신이 목록을 갈았다
     assert got["kept"]["on"] and got["kept"]["checked"] == "2"
     assert got["kept"]["foot"] == [{"text": "고른 대로 답하기", "disabled": False}]
-    assert got["sentSheet"] is False and got["folded"] == "none"
+    # 이슈 #20004 설계 2.6 — 「접기는 저장된 뒤로 미룬다」: 유예 동안 행은 보이고 상태 칸에 「답함 · 보내는 중」 알약 하나
+    assert got["sentSheet"] is False and got["folded"] != "none"
+    assert got["sending"] == {"pills": [["답함 · 보내는 중", True]], "marks": [["답함 · 보내는 중", False]]}
     assert got["deferToast"].startswith(f"#{iid} 고른 대로 답했다 — ")
     assert got["during"]["posts"] == 0 and got["during"]["listGets"] == 1    # 유예 중 30초 갱신은 목록을 안 받는다
-    assert got["during"]["row"] == {"display": "none", "same": True}        # 접힌 그 행이 그대로다
+    assert got["during"]["row"]["display"] != "none" and got["during"]["row"]["same"] is True   # 그 행이 그대로다(갈리지 않았다)
+    # 받아지면 칸이 비어 알약이 걷히고 표지는 「저장됨 HH:MM」, 2초 동안은 접지도 목록을 다시 받지도 않는다
+    sv = got["saved"]
+    assert sv["pills"] == [] and len(sv["marks"]) == 1 and re.fullmatch(r"저장됨 \d\d:\d\d", sv["marks"][0][0])
+    assert sv["row"]["display"] != "none" and sv["listGets"] == 1
+    assert got["foldedAfter"] == "0px"
     (post,) = got["posts"]
     assert post["path"] == f"/decisions/{did}/answer"
     assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("opt", "2")]

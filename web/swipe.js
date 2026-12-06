@@ -194,7 +194,9 @@
        o.sentText(기본 「이미 보냈다」)로 바꾼다 — 돌아와서 누른 되돌리기가 아무 일도 안 하는 거짓말을 막는다. beacon 은 답을
        못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다).
        o.posts([{action,data}…], 이슈 #2349 결정 판)를 주면 폼 대신 그 목록을 차례로 보낸다(beacon 은 모두 바로). o.text 에 '{s}' 가
-       있으면 토스트가 남은 초를 센다. */
+       있으면 토스트가 남은 초를 센다.
+       o.keep 이 참이면 행을 접지 않고 유예만 건다(되돌리기·거절에 되살릴 것도 없다) — 결정 판이 「보내는 중」 표지를 단 행을 두고
+       저장된 뒤에 스스로 접는다(이슈 #20004 설계 2.6). */
   var pend=null;
   function home(path){return String(path||'').replace(new RegExp('/+$'),'');}   /* 끝 빗금은 같다 */
   function backHere(r){
@@ -242,7 +244,7 @@
     if(pend)send(pend,'now');
     var row=o.row||form.closest('[data-swipe-l],[data-swipe-r]');
     var p={posts:o.posts||[{action:form.action,data:new URLSearchParams(new FormData(form))}],o:o,done:false,
-           restore:row?fold(row,o):function(){}};
+           restore:row&&!o.keep?fold(row,o):function(){}};
     pend=p;
     p.timer=setTimeout(function(){send(p,'timer');},T.undo);
     var text=o.text||'';

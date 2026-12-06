@@ -5,6 +5,7 @@ import collections.abc
 import gc
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -54,6 +55,7 @@ import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞�
 import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
+import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
 import issue_file  # noqa: E402
 import issue_file_view  # noqa: E402
 import issue_report  # noqa: E402
@@ -151,6 +153,11 @@ def ttyd_base():
     term = plugin_registry.PROVIDERS.get("terminal")
     return (term.base() or "") if term is not None else ""
 
+
+# 터미널 주소는 사내 전용이다 — 사외 길 응답에서 `/offsite/` 안내로 바뀐다(사외 링크 설계 3.3). 부를 때 이 모듈 전역을
+# 찾는 람다라 시험이 `ttyd_base` 를 갈아 끼우면 그대로 먹는다.
+config.register_internal_origin(lambda: ttyd_base())
+
 # `/favicon.ico` 를 200 으로 답하기 위한 자리표시 아이콘(이슈 #579 3항) —
 # 브라우저가 페이지마다 자동으로 두드리는데 지금은 404(text/html)라 접근
 # 로그가 그 잡음으로 덮인다. `assets/` 에 아이콘 파일을 두지 않는 이유:
@@ -195,6 +202,13 @@ ABSORBED = {
 
 # 옛 `/calendar?…` 질의 가운데 일정 보기(`/plan?view=…`)가 그대로 받는 이름 — `remember`·`d` 는 버린다
 CALENDAR_CARRY = ("view", "off", "src")
+
+
+def entry_nav(headers):
+    """바깥에서 연 쪽 이동인가(이슈 #20010) — 주소창·북마크·홈 화면 앱 실행은 브라우저가 `Sec-Fetch-Site: none` 을 싣고,
+    앱 안 링크·폼 이동은 `same-origin` 이다(Fetch Metadata). 쪽 이동(`Sec-Fetch-Mode: navigate`)만 센다 — fetch 는 아니다.
+    머리가 없으면(https 가 아닌 원격 주소·옛 브라우저) 거짓이라 종전처럼 지금 화면이 선다(`next_action.human_get` 과 같은 기댐)."""
+    return headers.get("Sec-Fetch-Site") == "none" and headers.get("Sec-Fetch-Mode") == "navigate"
 
 
 def absorbed_dest(path, query):
@@ -295,6 +309,11 @@ def _local_queue_loop(*, wait=time.sleep, interval=LOCAL_QUEUE_SEC):
 def _search_indexer():
     """본문 색인기 데몬 스레드(이슈 #1382). 원천은 `indexer.sources` 가 고른다. 검색 경로는 색인을 짓지 않는다 — 짓는 쪽은 이 스레드와 `talk-index` 타이머의 1회 실행뿐이다."""
     return indexer.start_thread()
+
+
+def _fresh_watcher():
+    """화면 신선도 감시기 데몬 스레드(이슈 #20004 설계 2.3). 트래커 DB 의 커밋을 변경 번호로 바꿔 `/fresh` 긴 대기를 깨운다. 읽기만 한다."""
+    return changes.start_thread(tracker.DB_PATH)
 
 
 def _gc_tune():
@@ -2631,8 +2650,11 @@ def _plugin_stream(handler, code, chunks, ctype):
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         try:
+            # 사외 길이면 쪽마다 관제소 절대 주소를 사외 주소로 바꾼다(사외 링크 설계 3.1). 쪽은 줄(이벤트) 단위라는 것이 플러그인
+            # 스트림 계약이다(`plugin_registry.Page`) — 주소가 두 쪽에 걸치면 못 바꾼다
+            relay = config.request_is_relay() and config.outside_text_type(ctype or "text/html")
             for chunk in chunks:
-                handler.wfile.write(chunk)
+                handler.wfile.write(config.outside_rewrite(chunk, ctype or "text/html") if relay else chunk)
                 handler.wfile.flush()
         except OSError:
             pass
@@ -2893,6 +2915,49 @@ def handle_confirm(name, token, params=None):
     return 200, ui.page("확인 필요", body, active=back or "/infra")
 
 
+# 사내 전용 링크 안내(이슈 #2294 사외 링크 설계 3.3). 사외 길 응답은 code-server·미리보기·터미널 origin 을
+# `/offsite/<호스트:포트>` 로 바꿔 내고(`config.outside_rewrite`), 이 화면이 이유와 원래 주소를 보인다. 호스트:포트는
+# 사내 전용 origin 목록(`config.offsite_origin`)에 든 것만 받는다 — 목록 밖은 404 라 아무 주소나 띄우는 자리가 안 된다.
+_OFFSITE_HOSTPORT = re.compile(r"(?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
+
+
+def offsite_target(path, query=""):
+    """`/offsite/<호스트:포트>/<나머지>` → 원래 사내 주소(목록 밖·꼴이 틀리면 None). 스킴은 목록의 origin 것을 따른다."""
+    if not path.startswith(config.OFFSITE_PATH):
+        return None
+    hostport, sep, rest = path[len(config.OFFSITE_PATH):].partition("/")
+    if not _OFFSITE_HOSTPORT.fullmatch(hostport):
+        return None
+    origin = config.offsite_origin(hostport)
+    if origin is None:
+        return None
+    target = origin + sep + rest + (f"?{query}" if query else "")
+    if any(ord(c) < 0x21 or ord(c) == 0x7F for c in target):
+        return None
+    return target
+
+
+def offsite_page(path, query=""):
+    """(상태, 본문) — 사내 망 전용 링크 안내 화면. 원래 주소의 `:` 는 글자 참조(`&#58;`)로 적는다 — 이 화면도 사외 길
+    응답이라 `_send_bytes` 의 바꾸기를 타는데, 글자 그대로면 원래 주소가 다시 `/offsite/` 로 바뀌어 보인다. 브라우저는
+    참조를 풀어 보이고 복사하므로 사람에게는 원래 주소 그대로다."""
+    target = offsite_target(path, query)
+    if target is None:
+        return 404, _not_found(path)
+    shown = ui.esc(target).replace(":", "&#58;")
+    copy_js = ("var i=document.getElementById('offsite-url');i.select();"
+               "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
+               ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
+    body = ('<div class="card">'
+            '<p>이 링크는 사내 망 전용이라 사외 길에서는 열 수 없다.</p>'
+            '<p class="meta">사내 망(VPN 포함)에 붙은 기기에서 아래 원래 주소를 열어라.</p>'
+            f'<p><code>{shown}</code></p>'
+            f'<p><input id="offsite-url" type="text" readonly value="{shown}" style="width:100%"></p>'
+            f'<div class="btns"><button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
+            '</div>')
+    return 200, ui.page("사내 망 전용 링크", body)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_bytes(self, code, data, ctype=None, headers=()):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
@@ -2915,6 +2980,8 @@ class Handler(BaseHTTPRequestHandler):
                 if k.lower() == "content-type":
                     ct = v
                     break
+        # 사외 길 요청이면 저장된 글 속 관제소 절대 주소를 사외 주소로(사외 링크 설계 3.1) — 압축 **전**, 길이는 바꾼 뒤로
+        data = config.outside_rewrite(data, ct)
         compressible = gzip_type(ct)
         accept = self.headers.get("Accept-Encoding")
         if should_gzip(ct, len(data), accept):
@@ -3016,13 +3083,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_header(self, keyword, value):
         """응답 헤더 한 줄. `Location` 만 손댄다 — 앱 경로(`/…`)에 `config.BASE_PATH` 접두를 붙이는 **단 한 자리**다
-        (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다."""
+        (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다.
+        사외 길 요청이면 관제소 절대 주소도 사외 주소로 바꾼다(`config.outside_rewrite_url`, 사외 링크 설계 3.1)."""
         if keyword.lower() == "location":
-            value = ui.addr(value)
+            value = config.outside_rewrite_url(ui.addr(value))
         super().send_header(keyword, value)
 
     def _send(self, code, body):
-        self._send_bytes(code, body.encode(), "text/html; charset=utf-8")
+        # 화면·조각은 캐시에서 옛 값으로 다시 서지 않는다(#20004 설계 2.1) — 자산·미디어는 `_send_bytes` 직접
+        self._send_bytes(code, body.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
 
     def _redirect(self, loc):
         """302 한 건 — Location 과 감사 로그까지. do_GET 은 끝이 `_send` 라 302 를
@@ -3120,24 +3189,55 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._route_fn(route)(u, length)
 
+    def _relay_unrewrite_body(self, length):
+        """사외 길 POST 의 본문을 라우트보다 **먼저** 읽어, 보낸 글 속 사외 주소를 사내 주소로 되돌린다(`config.outside_unrewrite_body`
+        — 사외 링크 설계 3.5 「저장된 글은 그대로」). 사외 화면의 고치기 폼은 응답 바꾸기로 바뀐 글을 싣고 오므로, 되돌리지 않으면
+        저장할 때 사외 주소·`/offsite/` 가 DB 에 박힌다. 모든 POST 본문(표 라우트·플러그인 폼·옛 사슬·`/perm`)이 이 뒤에서
+        `self.rfile.read(length)` 로 읽으니 여기 한 자리다. 413 판정 **뒤**에 부른다(상한 넘는 본문을 읽지 않게). 바뀐 길이를 돌려주고
+        `Content-Length` 머리도 고친다. 본문이 끊겨 왔으면 손대지 않는다 — 라우트의 「끊김」 판정(`len(data) == length`)이 그대로다."""
+        if not length or not config.request_is_relay():
+            return length
+        data = self.rfile.read(length)
+        new = data if len(data) != length else config.outside_unrewrite_body(data, self.headers.get("Content-Type", ""))
+        self._sock_rfile, self.rfile = self.rfile, io.BytesIO(new)
+        if new is data:
+            return length
+        self.headers.replace_header("Content-Length", str(len(new)))
+        return len(new)
+
+    def finish(self):
+        """`_relay_unrewrite_body` 가 갈아 끼운 경우 원래 소켓 읽기 파일도 닫는다."""
+        try:
+            super().finish()
+        finally:
+            src = self.__dict__.pop("_sock_rfile", None)
+            if src is not None:
+                try:
+                    src.close()
+                except OSError:
+                    pass
+
     def _bind_relay_base(self):
         """사외 길(중계)로 온 요청이면 그 요청의 접두(`<사이트 접두>/c/<아이디>`)를 이 스레드에 심는다 — 화면·`Location`·자산 주소가
         `config.base_path()` 로 읽는다(판 F 3.8). 중계가 아닌 요청은 `None` 이라 사이트 접두 그대로다. 서버는 접두를 뗀 앱 경로를
         넘기므로 라우트는 그대로다. 짝(지움)은 `do_GET`·`do_POST` 의 `finally` 가 맡는다."""
         prefix = tlsserve.relay_prefix(self)
-        config.set_request_base(prefix)
+        config.set_request_base(prefix, tlsserve.relay_origin(self))   # 바깥 origin 도 함께 — 지우면 둘 다 지워진다
         _REQ.via = "relay" if prefix is not None else ""    # `_log` 의 ` via=relay` 꼬리 — 출처 주소가 아니라 이 판정 하나로
 
     def do_GET(self):
         """GET 라우트. 본체는 `_do_get` — 여기는 요청의 「누구」를 심고 지우는 짝만 맡는다(`do_POST` 와 같다)."""
         auth.bind_request(self.headers)
         self._bind_relay_base()
+        # 화면 신선도 번호는 요청 들머리에서 잡는다(이슈 #20004 설계 2.3) — 그린 뒤에 재면 그리는 사이의 쓰기를 놓친다.
+        changes.begin()
         try:
             self._do_get()
         finally:
             config.set_request_base(None)
             _REQ.via = ""
             auth.clear()
+            changes.end()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
 
     def _do_get(self):
@@ -3164,6 +3264,11 @@ class Handler(BaseHTTPRequestHandler):
                 if out is None:
                     return
                 code, body = out
+            elif u.path == "/" and not u.query and entry_nav(self.headers) and ui.home_path() != "/":
+                # 첫 화면(이슈 #20010) — 바깥에서 연 관제소 주소만 고른 화면으로 보낸다. 앱 안 「지금」 링크(`/`)는
+                # 같은 출처라 아래 갈래로 가서 지금 화면이 선다. 질의 붙은 `/`(담기 뒤 `?added=`)도 지금 화면이다.
+                self._redirect(ui.home_path())
+                return
             elif u.path == "/":
                 # 루트는 코어 지금 화면이다(이슈 #1214) — google 이 켜져 있어도 표에 `/` 행이 없다(옛 오늘 화면은
                 # 걷었고 `/today` 는 `/` 로 302 한다, #2348 판 4).
@@ -3173,6 +3278,13 @@ class Handler(BaseHTTPRequestHandler):
                                                            nx=(q.get("nx") or [""])[0])
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"지금 화면 조회 실패: {e}", title="지금", active="/")
+            elif u.path == changes.PATH:
+                # 화면 신선도 긴 대기(이슈 #20004 설계 2.3). 토큰을 보지 않는다 — 변경 낱말과 이슈 번호만 나가고 본문은 안 나간다.
+                code, obj = changes.reply(q)
+                self._send_bytes(code, b"" if obj is None else json.dumps(obj).encode(),
+                                 "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
             elif u.path == retention_page.PATH:
                 # 보관 현황(이슈 #2325) — 보관 정책 대장과 마지막 측정. 읽기만 한다(그 모듈 머리말).
                 try:
@@ -4493,6 +4605,9 @@ class Handler(BaseHTTPRequestHandler):
                     _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                     return
                 body = out
+            elif u.path.startswith(config.OFFSITE_PATH):
+                # 사내 전용 링크 안내(사외 링크 설계 3.3) — 사외 길 응답이 code-server·미리보기·터미널 주소를 이리로 바꿔 낸다
+                code, body = offsite_page(u.path, u.query)
             elif (u.path in ("/o", "/o/") or u.path.startswith("/o/")) \
                     and not config.CODE_SERVER_BASE:
                 # code-server 주소가 없으면(site.toml `code.server_url`) 열 곳이 없다 — 빈 base 로
@@ -5753,6 +5868,7 @@ class Handler(BaseHTTPRequestHandler):
                 # HTML 을 주면 셸 출력에 태그가 찍히고, /api 는 JSON 을 읽는다.
                 self._send_error(413, msg, post_resp_kind(u.path))
                 return
+            length = self._relay_unrewrite_body(length)
             route = POST_ROUTES.resolve("POST", u.path)
             if route is not None:
                 # 표가 받은 라우트(이슈 #737) — 413 은 위에서 이미 갈랐다.
@@ -6548,6 +6664,7 @@ def main():
     _local_queue()
     _team_sync()
     _search_indexer()
+    _fresh_watcher()
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한
     # 평문 폴백은 두지 않는다(tlsserve.load_context_or_exit docstring). 루프백 바인드만은
     # 인증서 없이 평문으로 뜬다(이슈 #1050 — tlsserve.context_for_bind).

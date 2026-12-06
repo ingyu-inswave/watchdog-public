@@ -63,14 +63,14 @@ def test_chrome_context_default_on_and_thread_local():
 
 def test_chrome_false_marks_body_for_css():
     """리뷰 Important 1 — 요소만 걷으면 CSS 가 그 요소를 위해 비워 둔 자리가 남는다.
-    표식은 body 클래스 하나고, chrome 켬은 종전과 **글자 하나까지 같은** `<body>` 다."""
+    표식은 body 클래스 하나고, 크롬 켬·끔은 class 만 다르고 신선도 속성(이슈 #20004)은 같은 `<body>` 다."""
     def body_tag(h):
         # 통짜 검색은 못 쓴다 — CSS 가 `<style>` 로 통째로 실려서 되돌림 규칙의
         # `nochrome` 글자가 chrome 켬 화면에도 늘 들어 있다. 재는 것은 body 태그다.
         return re.search(r"<body[^>]*>", h).group(0)
 
-    assert body_tag(ui.page("x", "", chrome=False)) == '<body class="nochrome">'
-    assert body_tag(ui.page("x", "", chrome=True)) == "<body>"
+    assert body_tag(ui.page("x", "", chrome=False)).startswith('<body class="nochrome" data-fresh-seq=')
+    assert body_tag(ui.page("x", "", chrome=True)).startswith("<body data-fresh-seq=")
 
 
 def test_css_reverts_space_reserved_for_chrome():

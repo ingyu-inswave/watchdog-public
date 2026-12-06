@@ -59,6 +59,7 @@ CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
     "config", "sitecfg", "ui", "tlsserve", "routes",
     "cache", "defaults", "settings_page",
+    "changes",                           # 화면 신선도 감시기·/fresh 긴 대기(이슈 #20004)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
     "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)

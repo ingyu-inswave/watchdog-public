@@ -799,7 +799,7 @@ def test_stale_dev_letter_in_saved_map_blocks_nothing():
     saved = dict(hotkeys.factory())
     saved["/dev"] = "x"
     assert hotkeys.validate(saved) == []
-    saved["ext:ledger"] = "8"            # x 는 #1015 부터 사이트 대장 바로가기의 공장값
+    saved["ext:ledger"] = "8"            # 저장된 표에 걷힌 바로가기 칸(사이트 대장, #20008 에 걷혔다)이 남은 꼴
     saved["/issues"] = "x"
     assert hotkeys.validate(saved) == []
     assert "/dev" not in ui.HOTKEY_DEFAULTS

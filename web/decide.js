@@ -18,6 +18,14 @@
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function ico(n,cls){return '<span class="msr'+(cls?' '+cls:'')+'" aria-hidden="true">'+n+'</span>';}
   function hap(){try{if(navigator.vibrate)navigator.vibrate(10);}catch(e){}}
+  /* 입력 표지(#20004 설계 2.6) — 보내는 중 칸은 셸의 fresh.js(window.wdFresh)가 쥔다. 이 스크립트가 셸보다 먼저 실리니
+     부를 때마다 있는지 본다(처리기 안이라 그때는 있다). */
+  function fr(name,a,b){var F=window.wdFresh;if(F&&typeof F[name]==='function'){try{F[name](a,b);}catch(e){}}}
+  function pendAll(p,on){
+    var iid=p.card.getAttribute('data-iid');
+    p.rows.forEach(function(r){var d=r.getAttribute('data-did');if(on)fr('pendPut',iid,d);else fr('pendDone',d);});
+  }
+  function hm(t){var d=new Date(t),z=function(n){return (n<10?'0':'')+n;};return z(d.getHours())+':'+z(d.getMinutes());}
   function rowOf(card,did){return card.querySelector('.drow[data-did="'+did+'"]');}
   function title(r){var t=r.querySelector('.dec-t');return t?t.textContent:'';}
   function bulkInputs(card){return card?card.querySelectorAll('form.bulkf input[name=d]'):[];}
@@ -67,7 +75,7 @@
       if(!r.querySelector('.pendline')){
         var q=r.querySelector('.qs');
         var p=document.createElement('p');p.className='pendline';
-        p.innerHTML=ico('check_circle')+'<span>제안대로 답함 — 아직 보내기 전 · '+esc(q?q.textContent:'')+'</span>';
+        p.innerHTML=ico('check_circle')+'<span>답함 · 보내는 중 · '+esc(q?q.textContent:'')+'</span>';
         r.appendChild(p);
       }
     });
@@ -83,6 +91,7 @@
       +'<button type="button" class="btn" data-undo>'+ico('undo')+'되돌리기</button>';
     document.body.appendChild(t);
     pend={form:f,card:card,rows:rows,left:grace,toast:t,line:line};
+    pendAll(pend,true);
     pend.tick=setInterval(function(){
       if(!pend)return;pend.left=Math.max(0,pend.left-1);
       var cds=document.querySelectorAll('.cd');for(var i=0;i<cds.length;i++)cds[i].textContent=pend.left;
@@ -99,6 +108,7 @@
   function undo(){
     var p=clear();if(!p)return;
     hap();
+    pendAll(p,false);
     p.rows.forEach(function(r){r.classList.remove('pend');});
     if(p.line&&p.line.parentNode)p.line.parentNode.removeChild(p.line);
     p.form.hidden=false;
@@ -115,6 +125,8 @@
       try{fetch(p.form.action,{method:'POST',body:new URLSearchParams(new FormData(p.form)),credentials:'same-origin',
                                keepalive:true});}catch(e){}
     }
+    /* 기기를 떠났다 — 보내는 중 칸에서 뺀다(가려진 채 남는 화면이 「보내는 중」으로 영영 바쁘지 않게) */
+    pendAll(p,false);
     /* 이미 보냈다 — 「되돌리기」를 남기지 않는다. 되돌리는 길은 기록의 「다시 열기」다(결정 25). */
     p.rows.forEach(function(r){
       var pl=r.querySelector('.pendline'),q=r.querySelector('.qs');
@@ -136,8 +148,10 @@
       .then(function(r){return r.json().catch(function(){return {};}).then(function(j){
         if(!r.ok){var er=new Error((j&&j.error)||('HTTP '+r.status));er.server=true;throw er;}return j;});})
       .then(function(j){
+        pendAll(p,false);
+        var now=Date.now();
         var addr={};p.rows.forEach(function(r){addr[r.getAttribute('data-did')]=r.getAttribute('data-addr')||'';});
-        var res={iid:p.card.getAttribute('data-iid'),at:Date.now(),wait:p.card.getAttribute('data-wait'),
+        var res={iid:p.card.getAttribute('data-iid'),at:now,saved:now,wait:p.card.getAttribute('data-wait'),
                  ok:(j.ok||[]).map(function(id){return addr[id]||String(id);}),
                  fail:(j.fail||[]).map(function(x){return {id:x.id,why:x.why,addr:addr[x.id]||''};}),
                  left:j.open_left,resume:j.resume||''};
@@ -147,6 +161,7 @@
       .catch(function(e){
         /* 못 보냈다 — 보류분은 아직 열린 채다. 결정마다 「못 보냄」 + 「다시 보내기」(결정 19). 이유는 서버가 준 말
            (403 토큰·413 상한 등), 응답이 없으면 연결이 끊긴 것이다. */
+        pendAll(p,false);
         var why=(e&&e.server?e.message+'.':'연결이 끊겼다.')+' 답은 아직 열린 채다.';
         p.rows.forEach(function(r){r.classList.remove('pend');markFail(r,why);});
         if(p.line&&p.line.parentNode)p.line.parentNode.removeChild(p.line);
@@ -162,7 +177,7 @@
     r.classList.add('failed');
     var q=r.querySelector('.qs'),def=r.querySelector('form.def');
     var e=document.createElement('div');e.className='err';e.setAttribute('role','alert');
-    e.innerHTML='<span>제안 「'+esc(q?q.textContent:'')+'」을 보내지 못했다 — '+esc(why)+'</span>';
+    e.innerHTML='<span>못 보냈다 — 다시 눌러 주세요 · 제안 「'+esc(q?q.textContent:'')+'」 — '+esc(why)+'</span>';
     if(def){
       var f=def.cloneNode(true);f.className='retry';
       var b=f.querySelector('button');if(b){b.textContent='다시 보내기';b.removeAttribute('title');b.removeAttribute('data-tip');}
@@ -188,7 +203,8 @@
     var box=card.querySelector('.resbox');if(!box)return;
     var h='';
     if(res.ok&&res.ok.length)h+='<p class="res ok">'+ico('check_circle')+'<span>'+res.ok.length+'건 답함: '
-      +res.ok.map(esc).join(' · ')+(document.querySelector('section.tlsec')?' — 아래 기록으로 옮겼다':'')+'</span></p>';
+      +res.ok.map(esc).join(' · ')+(document.querySelector('section.tlsec')?' — 아래 기록으로 옮겼다':'')
+      +(res.saved?' · 저장됨 '+hm(res.saved):'')+'</span></p>';
     if(res.fail&&res.fail.length)h+='<p class="res bad">'+ico('report_problem')+'<span>'+res.fail.length+'건 못 보냄: '
       +res.fail.map(function(x){return esc(x.addr||x.id);}).join(' · ')+' — 아래에서 「다시 보내기」</span></p>';
     if(res.left===0)h+='<p class="res">'+ico('play_circle')+'<span>'+resumeText(res)+'</span></p>';

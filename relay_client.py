@@ -12,7 +12,7 @@
 - **받기** `REQ` 마다 `verify_req` 를 지난 것만 핸들러에 넣는다 — 서명·주인·스트림 번호 증가·요청줄·스위치. 틀리면 그 스트림만
   `CANCEL <사유>` 하고 ops.log 에 한 줄, 한 연결에서 세 번 틀리면 연결을 닫는다. `login`·`prefix` 는 101 머리와, `user_id` 는
   그 연결에서 서명이 맞은 첫 `REQ` 값과 계속 같아야 한다(머리를 새로 만들지 않는다).
-- **넣기** 서명이 맞은 요청마다 `socket.socketpair()` 를 만들어 한쪽을 `tlsserve.Server.serve_inproc` 에 `RelayAddr(스트림, 접두)`
+- **넣기** 서명이 맞은 요청마다 `socket.socketpair()` 를 만들어 한쪽을 `tlsserve.Server.serve_inproc` 에 `RelayAddr(스트림, 접두, origin)`
   로 넘기고, 다른 쪽에 요청줄·머리·본문을 쓰고 응답을 `http.client.HTTPResponse` 로 읽어 `RESP_*` 로 보낸다. 본문은 창(512 KiB)을
   지켜 흘린다. 스트림 하나가 막혀도 읽기 스레드는 소켓에 쓰지 않으므로 다른 스트림이 서 있지 않는다.
 - **상태** `status()` 가 메모리의 상태 하나를 낸다 — `off`·`connecting`·`up`·`down`·`taken`·`waiting_grant`·`token_refused`·
@@ -172,6 +172,15 @@ def outside_base(conn=None):
         owner = _read_switch()[1]
     owner = (owner or "").strip().lower()
     return f"{base}/c/{owner}" if base and owner else ""
+
+
+def _origin(u):
+    """서버 주소(`urlsplit` 결과)의 바깥 origin `scheme://호스트[:포트]` — netloc 이 아니라 호스트·포트로 짓는다(주소에
+    사용자 정보 `user:pw@` 가 섞여 있어도 응답 글로 새지 않게)."""
+    host = u.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}" + (f":{u.port}" if u.port else "")
 
 
 # ── 설정 읽기·쓰기 ────────────────────────────────────────
@@ -353,7 +362,7 @@ class _Stream:
     def _main(self):
         link, sid = self.link, self.id
         try:
-            link.client.srv.serve_inproc(self.b, tlsserve.RelayAddr(sid, link.prefix))
+            link.client.srv.serve_inproc(self.b, tlsserve.RelayAddr(sid, link.prefix, link.origin))
             self.a.sendall(self._request_bytes())         # 머리가 먼저다 — 본문 쓰기 스레드는 그 뒤에 시작한다(REQ_END 가 먼저 닿아도 머리 앞에서 쓰기를 닫지 않게)
             threading.Thread(target=self._write_body, name=f"relay-body-{sid}", daemon=True).start()
             resp = http.client.HTTPResponse(self.a, method=self.method)
@@ -402,6 +411,7 @@ class _Link:
         self.conn_id, self.key, self.login, self.prefix = conn_id, key, login, prefix
         self.user_id = None
         self.outside = ""
+        self.origin = ""          # 사외 길의 바깥 origin(`https://<서버 호스트>`) — 요청마다 `RelayAddr.origin` 으로 넘긴다
         self.last_stream = 0
         self.bad = 0
         self.streams = {}
@@ -757,7 +767,8 @@ class RelayClient:
             return None
         key = relayproto.conn_key(relayproto.token_hash(token), conn_id, server_nonce, nonce)
         link = _Link(self, sock, chan, conn_id=conn_id, key=key, login=login, prefix=prefix)
-        link.outside = f"{u.scheme}://{u.netloc}{prefix}"
+        link.origin = _origin(u)
+        link.outside = link.origin + prefix
         return link
 
     def _owner_changed(self, sock, chan, owner, login):

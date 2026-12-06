@@ -102,7 +102,7 @@ _GUARD_HOSTS = _REAL_REMOTE_HOSTS | _TEAM_HOSTS
 
 # 옛 관제소 주소(이슈 #1050) — 사이트 설정이 없는 스위트에선 `config.LEGACY_OPS_BASES` 가 비어 있다.
 # 접기(`config.upgrade_console_url`)를 재는 테스트는 이 fixture 로 문서용 대역의 옛 origin 하나를 세운다.
-LEGACY_TEST_BASE = "http://192.0.2.8:8097"
+LEGACY_TEST_BASE = helpers.LEGACY_TEST_BASE
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def legacy_console_base(monkeypatch):
 
 # code-server 주소(이슈 #1050) — 사이트 설정이 없으면 비어서 열기·편집 링크가 안 그려진다.
 # 그 링크를 재는 테스트는 이 fixture 로 문서용 대역 주소를 세운다(파일 전체면 `pytestmark`).
-TEST_CODE_SERVER_BASE = "https://192.0.2.9:8443"
+TEST_CODE_SERVER_BASE = helpers.TEST_CODE_SERVER_BASE
 
 
 @pytest.fixture
@@ -126,7 +126,7 @@ def code_server_base(monkeypatch):
 # 골든은 https 관제소에서 떴으므로 그 테스트는 이 fixture 로 https 주소를 세운다. 모듈 여럿이
 # `from config import OPS_SVC_BASE` 로 이름째 들고 있어 config 만 바꾸면 안 먹는다 — 같은 값을
 # 든 모듈을 모두 바꾼다.
-TEST_OPS_BASE = "https://192.0.2.8:8097"
+TEST_OPS_BASE = helpers.TEST_OPS_BASE
 
 
 @pytest.fixture
@@ -142,7 +142,7 @@ def https_console_base(monkeypatch):
 
 
 # code-server 바로가기(이슈 #1051) — 사이트 설정이 없으면 드로어 바로가기는 켠 플러그인의 것(edgesquare 의
-# 빌드 실행 서비스·사이트 대장)뿐이다. site.toml `[[links]]` 의 첫 줄(`code`, `/o`, 글자 k)에 기대는
+# 팀 포털 PORTAL)뿐이다. site.toml `[[links]]` 의 첫 줄(`code`, `/o`, 글자 k)에 기대는
 # 테스트는 이 fixture 로 그 줄을 맨 앞에 세운다.
 TEST_CODE_LINK = ("code", "code-server", "/o", "k")
 
@@ -1159,8 +1159,8 @@ def _no_coord_deliver_thread(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_console_threads(monkeypatch):
-    """콘솔이 뜰 때 띄우는 데몬 스레드 둘 — 대기 일 고리(`console._local_queue`, 15초)와 본문 색인기
-    (`console._search_indexer`, 이슈 #1382) — 를 띄우지 않고
+    """콘솔이 뜰 때 띄우는 데몬 스레드들 — 대기 일 고리(`console._local_queue`, 15초)·본문 색인기
+    (`console._search_indexer`, 이슈 #1382)·화면 신선도 감시기(`console._fresh_watcher`, 이슈 #20004) 등 — 를 띄우지 않고
     부른 이름만 센다(이슈 #1159). `console.main()` 을 부르는 시험이
     진짜 스레드를 띄우면 그 시험이 끝난 뒤에도 남아 뒤 시험의 임시 DB 를 처리한다(때 지난 `stop` 일이면 진짜
     `claude stop` 까지 간다). 고리를 재는 시험은 `helpers._REAL_LOCAL_QUEUE` 로 되돌린다."""
@@ -1171,6 +1171,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_team_sync", lambda: started.append("team-sync"))
     # 본문 색인기(이슈 #1382) — 두 모드 모두 뜬다. 진짜 스레드가 남으면 뒤 시험의 임시 색인 자리를 짓는다.
     monkeypatch.setattr(console, "_search_indexer", lambda: started.append("search-indexer"))
+    # 화면 신선도 감시기(이슈 #20004) — 진짜 스레드가 남으면 끝난 시험의 임시 DB 를 0.5초마다 계속 연다.
+    monkeypatch.setattr(console, "_fresh_watcher", lambda: started.append("fresh-watcher"))
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를
     # 통째로 얼린다. 부른 이름만 센다.
     monkeypatch.setattr(console, "_gc_tune", lambda: started.append("gc-tune"))

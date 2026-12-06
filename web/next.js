@@ -40,14 +40,28 @@
   }
   applyMore(document);
 
-  /* 다시 받기 — 조각 뿌리의 data-src */
-  function refetch(node){
-    var src=node&&node.getAttribute('data-src');if(!src)return Promise.resolve();
+  /* 다시 받기 — 조각 뿌리의 data-src. 받은 조각이 「모으는 중」(`data-refetch`)이면 1·2·4·8·16초 뒤 다시 받는다 —
+     쓰기 뒤 세션 목록 캐시를 지우면(이슈 #20004 설계 2.4) 미는 변경이 부른 다시 받기가 이 자리로 떨어지는데, 첫 로드의
+     백오프(web/frag.js)는 여기서 돌지 않아 손댈 것이 「모으는 중」에 멈췄다(#20004 독립 확인). 끝내 못 받으면 frag.js 와
+     같은 「못 읽었다 · 새로고침」 글. 그사이 새 다시 받기가 자리를 바꿨으면(isConnected 거짓) 옛 줄은 멈춘다.
+     이미 채워진 조각이 서 있으면 「모으는 중」으로 바꾸지 않고 둔 채 다시 받는다 — 바꾸면 답하지 않은 결정 행까지 1초쯤
+     통째로 비었다(#20004 독립 확인 2회차). 그동안 답한 행이 1초쯤 남지만 미는 변경 합격선(5초) 안이다 */
+  function refetch(node,k){
+    k=k||0;
+    var src=node&&node.getAttribute('data-src');if(!src||!node.isConnected)return Promise.resolve();
     return fetch(src,{credentials:'same-origin',cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error(r.status);return r.text();
     }).then(function(h){
       var t=document.createElement('template');t.innerHTML=h;
-      var n=t.content.firstElementChild;if(n&&node.isConnected)node.replaceWith(n);
+      var n=t.content.firstElementChild;if(!n||!node.isConnected)return;
+      var wait=n.hasAttribute('data-refetch');
+      if(wait&&k<5&&!node.hasAttribute('data-refetch')){setTimeout(function(){refetch(node,k+1);},1000*Math.pow(2,k));return;}
+      node.replaceWith(n);
+      if(!wait)return;
+      if(k<5){setTimeout(function(){refetch(n,k+1);},1000*Math.pow(2,k));return;}
+      var g=n.querySelector('[data-giveup]');
+      if(g){g.textContent=g.getAttribute('data-giveup')+' · ';var a=document.createElement('a');a.href='';
+        a.textContent='새로고침';g.appendChild(a);}
     }).catch(function(){});
   }
   window.nxRefetch=refetch;   /* 결정 판(web/decpanel.js)이 답을 보낸 뒤 손댈 것을 다시 받는다 — 복사본을 두지 않는다 */
@@ -155,7 +169,7 @@
     if(p.d>=T.pull){
       buzz();
       if(el)el.innerHTML='<span class="msr" aria-hidden="true">refresh</span> 새로 읽는 중';
-      Promise.all(parts().map(refetch)).then(function(){if(el)el.remove();});
+      Promise.all(parts().map(function(n){return refetch(n);})).then(function(){if(el)el.remove();});
     }else if(el){el.remove();}
   }
   /* 손가락은 터치 이벤트로 받는다 — 맨 위에서 아래로 끄는 손가락은 브라우저 스크롤이 가져가 pointer 쪽은 pointercancel 로
@@ -182,9 +196,9 @@
      (이슈 상세 머리 한 줄)에는 멈춤 행 밀기도 없다 */
   function recentAdd(iid,kind,extra){if(window.esqRecent)window.esqRecent.add(iid,kind,extra);}
 
-  /* ④ bfcache 복귀 — 당기기와 같은 세 조각(빈칸 14) */
-  window.addEventListener('pageshow',function(e){
-    if(!e.persisted)return;
-    parts().forEach(refetch);
-  });
+  /* ④ 다시 받기 — 당기기와 같은 세 조각(빈칸 14). 뒤로가기(bfcache)·탭 복귀·미는 변경 때 web/fresh.js 가 이 hook 을
+     부른다(이슈 #20004 설계 2.7). 제 pageshow 처리기는 두지 않는다 — 둘이 겹치면 조각을 두 번 받는다. fresh.js 가 이
+     파일보다 늦게 실리므로 이름 공간을 지우지 않고 잇는다. 지금 화면에서만 건다 — 이 파일을 함께 싣는 이슈 상세는 세 조각이
+     없어(빈 hook 이 되면 상세가 영영 안 바뀐다) hook 없이 fresh.js 의 reload 를 받는다 */
+  if(nowPage())(window.wdFresh=window.wdFresh||{}).refresh=function(){parts().forEach(function(n){refetch(n);});};
 })();

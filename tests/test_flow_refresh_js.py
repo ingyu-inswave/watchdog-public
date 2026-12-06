@@ -497,6 +497,23 @@ def test_answered_board_keeps_unsent_compose_text_and_only_locks_the_board():
     assert got["clean"]["panels"] == 1 and got["clean"]["swapped"] == 1
 
 
+def test_fresh_hook_refreshes_in_place_and_keeps_the_open_panel():
+    """미는 변경(이슈 #20004, web/fresh.js 가 부르는 `wdFresh.refresh`) — 맨 `/issues` 는 reload 하지 않고 30초 갱신과 같은
+    길로 목록과 고른 행의 패널을 다시 받는다. 고른 행이 첫 행이 아니어도(주소에 없다) 그 행이 고른 채 남는다."""
+    got = _run(r"""
+      var w = boot({hash: '#sel=issue-8'}); w.runTimers(); await flush();
+      w.reply(w.last(/\/panel$/), 'PANEL:8:send,log'); await flush();
+      var r = {hook: typeof (w.win.wdFresh && w.win.wdFresh.refresh)};
+      var n = w.calls.length;
+      w.win.wdFresh.refresh('push'); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-7,issue-8'); await flush();
+      r.urls = w.calls.slice(n).map(function(c){ return c.url; });
+      r.sel = w.list.rows.filter(function(x){ return x.classList.contains('sel'); }).map(function(x){ return x.key; });
+      return r;
+    """)
+    assert got == {"hook": "function", "urls": ["/issues/flow", "/issues/8/panel"], "sel": ["issue-8"]}
+
+
 def test_failed_refresh_keeps_the_list_and_shows_time_retry_and_reason():
     """판단 31 — 목록 받기가 끊기거나(연결·5xx) 목록이 아닌 조각(경고 상자)이 오면 목록은 그대로 두고, 목록 칸 앞에 경고 한 장:
     「새 목록을 받지 못했다 — 아래는 HH:MM 에 받은 목록이다」(마지막으로 받은 시각 — 쪽 첫 그림도 한 번) + 「다시 받기」 + 「까닭」

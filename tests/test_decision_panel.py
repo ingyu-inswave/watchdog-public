@@ -48,7 +48,7 @@ def test_bundle_radios_prechecked_and_tagged():
     assert h.count('dp-sug">제안') == 2
     assert not re.search(r"\sid=", h) and " for=" not in h          # `data-iid=`·`data-did=` 는 id 속성이 아니다
     assert h.startswith('<form class="dp" data-dkey="dec-7" data-iid="7"') and 'action="/decisions"' in h
-    assert '<input type="hidden" name="back" value="now">' in h and '<p class="dp-it">#7 빌드 확인 화면</p>' in h
+    assert '<input type="hidden" name="back" value="now">' in h and '<p class="dp-it" data-fr-head>#7 빌드 확인 화면</p>' in h
     assert 'data-kind="bundle"' in h and 'data-prop="b"' in h
 
 

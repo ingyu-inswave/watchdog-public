@@ -157,6 +157,11 @@
   })();
 
   function icon(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+  /* 입력 표지(이슈 #20004 설계 2.6) — web/fresh.js 의 window.wdFresh(pendPut·pendDone·pure.hhmm). 셸 번들이 이 파일 뒤에 실리니
+     부를 때마다 찾는다. 유예를 걸면 같은 브라우저의 다른 화면·탭 결정 행에 「답함 · 보내는 중」이 서고, 되돌리기·실패·받음에 걷힌다 */
+  function fr(name, a, b){ var F = window.wdFresh; if (F && typeof F[name] === 'function') { try { F[name](a, b); } catch (x) {} } }
+  function hm(at){ var F = window.wdFresh; return F && F.pure && F.pure.hhmm ? F.pure.hhmm(at) : at.toTimeString().slice(0, 5); }
+  var FAIL = '못 보냈다 — 다시 눌러 주세요', SAVED_MS = 2000;
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
   var mb = X.mb;
   function $(s, el){ return (el || card) ? (el || card).querySelector(s) : null; }
@@ -166,6 +171,7 @@
   /* 끝난 결정 — 쓰던 것을 비운다(그림 주소도 푼다). gone: 다른 곳에서 이미 답해 보내지 않았다 */
   function finish(did, gone){
     var d = D[did];
+    fr('pendDone', did);
     if (d && d.grace) clearInterval(d.grace.iv);
     if (d) d.imgs.forEach(function(im){ try { if (im.url) URL.revokeObjectURL(im.url); } catch (x) {} });
     var n = blank(); n.done = true; n.gone = !!gone;
@@ -367,7 +373,8 @@
     if (qn) qn.hidden = !(qnote && cqUp);
     /* 알림 줄 — 실패(판단 21)·멈춤·그림 아닌 파일 */
     var msg = '';
-    if (d.failed) msg += msgHtml('bad', icon('warning'), X.failText(d.failed, n));
+    /* 앞머리가 「못 보냈다」를 이미 말한다 — 공용 글의 같은 앞말은 여기서만 뗀다(web/decsend.js 는 공유 판도 쓴다) */
+    if (d.failed) msg += msgHtml('bad', icon('warning'), FAIL + ' · ' + X.failText(d.failed, n).replace(/^보내지 못했다 — /, ''));
     else if (d.stopped) msg += msgHtml('info', icon('info'), X.STOP);
     if (d.msg) msg += msgHtml('warn', icon('warning'), d.msg);
     if (wmsg) msg += msgHtml('bad', icon('warning'), wmsg);
@@ -392,15 +399,16 @@
       prog.hidden = !d.sending;
       if (d.sending) progress(d);
     }
-    /* 유예(판단 17) — 답 줄 자리에 선다 */
+    /* 유예(판단 17) — 답 줄 자리에 선다. 누른 때부터 「답함 · 보내는 중」(이슈 #20004 설계 2.6), 받아지면 2초 「저장됨 HH:MM」 */
     var gr = $('[data-dc-grace]');
     if (gr) {
       gr.hidden = !gg;
       /* 시간이 다 되어 보내는 중이면 되돌리기를 걷는다 — 이미 나간 답을 되돌리는 척하지 않는다 */
-      var how = gg ? '<b>' + esc(gg.how) + '</b> 답함' + (gg.skipped ? ' · 손댄 ' + gg.skipped + '건은 빠짐' : '') : '';
-      if (gg) setHtml(gr, gg.sent ? icon('schedule') + '<span class="t">' + how + ' · 보내는 중</span>'
+      var how = gg ? '<b>' + esc(gg.how) + '</b> 답함 · 보내는 중' + (gg.skipped ? ' · 손댄 ' + gg.skipped + '건은 빠짐' : '') : '';
+      if (gg) setHtml(gr, gg.saved ? icon('check') + '<span class="t">저장됨 ' + esc(hm(gg.saved)) + '</span>'
+        : gg.sent ? icon('schedule') + '<span class="t">' + how + '</span>'
         : icon('schedule') + '<span class="t">' + how + ' · <b class="num dc-left-s">'
-        + left(gg) + '</b>초 뒤 보낸다</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>');
+        + left(gg) + '</b>초 안에 되돌리기</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>');
     }
     var row = $('.dc-row'), sendP = $('[data-dc-send]'), seg = $('[data-dc-seg]'), why = $('[data-dc-why]');
     [row, sendP].forEach(function(el){ if (el) el.hidden = !!gg; });
@@ -672,6 +680,7 @@
     var job = {accept: p.accept, url: p.accept ? acceptUrl() : answerUrl(k.m.did),
                pairs: [['token', token()]].concat(p.accept ? [['d', p.d]] : p.pairs)};
     d.failed = ''; d.stopped = false; d.msg = null;
+    fr('pendPut', iid, k.m.did);
     if (d.imgs.length) upload(k.m.did, d, job);
     else grace(k.m.did, d, job, k.L.t.replace(/ ?답하기.*$/, ''));
     paint();
@@ -698,7 +707,7 @@
       if (Date.now() >= g.until) {
         clearInterval(g.iv);
         /* 유예 동안 그림이 붙어 상한을 넘었으면 보내지 않고 막는 줄(2회차 판단 13 — 그 유예는 취소로 본다) */
-        if (over(d)) { d.grace = null; if (curDid === did) toLimit(); else footLock(); return; }
+        if (over(d)) { d.grace = null; fr('pendDone', did); if (curDid === did) toLimit(); else footLock(); return; }
         post(did, d, g); return;
       }
       if (curDid === did) { var el = $('.dc-left-s'); if (el) el.textContent = String(left(g)); }
@@ -709,6 +718,7 @@
     if (!g || g.sent) return;
     if (g.bulk) { bulkUndo(g); return; }
     clearInterval(g.iv); d.grace = null;
+    fr('pendDone', did);
     if (curDid === did) paint();
   }
   function post(did, d, g){
@@ -813,6 +823,7 @@
     if (!s) return;
     if (!s.end) s.end = 'stop';
     d.sending = null; d.stopped = true;
+    fr('pendDone', did);
     if (s.h) s.h.stop();
     if (curDid === did) paint(); else footLock();
   }
@@ -820,10 +831,21 @@
     var d = st(did);
     if (d.grace) { clearInterval(d.grace.iv); d.grace = null; }
     d.sending = null; d.failed = why;
+    fr('pendDone', did);
     if (curDid === did) paint(); else footLock();
   }
-  /* 받아졌다 — 그 결정의 쓰던 것을 비우고 카드를 다시 받아 다음 열린 결정으로. 다 답했으면 접고 한 줄 */
+  /* 받아졌다 — 유예 줄 자리에 「저장됨 HH:MM」을 2초 보인 뒤(이슈 #20004 설계 2.6, 그동안 그 결정은 잠긴 채다) `settle` */
   function accepted(did){
+    var d = st(did);
+    fr('pendDone', did);
+    if (d.grace) clearInterval(d.grace.iv);
+    d.sending = null;
+    var g = d.grace = {sent: true, saved: new Date(), how: '', iv: 0, until: 0};
+    if (curDid === String(did)) paint(); else footLock();
+    setTimeout(function(){ if (D[did] === d && d.grace === g) settle(did); }, SAVED_MS);
+  }
+  /* 그 결정의 쓰던 것을 비우고 카드를 다시 받아 다음 열린 결정으로. 다 답했으면 접고 한 줄 */
+  function settle(did){
     finish(did, false);
     var wasCur = curDid === String(did), ta = $('[data-dc-text]');
     if (ta && curDid && !wasCur) st(curDid).text = ta.value;
@@ -854,7 +876,7 @@
     B.dids.forEach(function(did){ var a = artOf(did), m = metaOf(a); pairs.push(['d', plan(m, pick(m, entriesOf(a)), {}).d]); });
     var g = bulkG = {bulk: true, until: Date.now() + secs * 1000, dids: B.dids, skipped: B.skipped, how: '제안대로 ' + B.dids.length + '건',
                      job: {accept: true, url: acceptUrl(), pairs: pairs}, iv: 0, sent: false};
-    B.dids.forEach(function(did){ var d = st(did); d.failed = ''; d.stopped = false; d.msg = null; d.grace = g; });
+    B.dids.forEach(function(did){ var d = st(did); d.failed = ''; d.stopped = false; d.msg = null; d.grace = g; fr('pendPut', iid, did); });
     g.iv = setInterval(function(){
       if (bulkG !== g) { clearInterval(g.iv); return; }
       if (Date.now() >= g.until) { clearInterval(g.iv); bulkPost(g); return; }
@@ -866,7 +888,7 @@
   function bulkUndo(g){
     clearInterval(g.iv);
     if (bulkG === g) bulkG = null;
-    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) d.grace = null; });
+    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) d.grace = null; fr('pendDone', did); });
     paint();
   }
   function bulkPost(g){
@@ -884,16 +906,25 @@
   function bulkFail(g, why){
     if (bulkG !== g) return;
     bulkG = null;
-    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) { d.grace = null; d.failed = why; } });
+    g.dids.forEach(function(did){ var d = D[did]; if (d && d.grace === g) { d.grace = null; d.failed = why; } fr('pendDone', did); });
     paint();
   }
-  /* 받은 것은 비우고, 「이미 답했다」는 다른 곳에서 답한 것으로(그 장에 알림 줄), 그 밖의 거절은 그 장에 실패 글. 그리고 카드를
-     다시 받아 지금 장이 끝났으면 다음 열린 결정으로, 다 답했으면 한 줄(`accepted` 와 같은 흐름) */
+  /* 응답을 받았다 — 다른 화면 칸에서 모두 빼고, 받아진 것이 하나라도 있으면 유예 줄 자리에 「저장됨 HH:MM」을 2초 보인 뒤
+     (`accepted` 와 같은 규칙, 이슈 #20004 설계 2.6) `bulkSettle` */
   function bulkDone(g, r, j){
     if (bulkG !== g) return;
-    bulkG = null;
     var ok = (j.ok || []).map(String), why = {};
     (j.fail || []).forEach(function(x){ why[String(x.id)] = x.why; });
+    g.dids.forEach(function(did){ fr('pendDone', did); });
+    if (!g.dids.some(function(did){ return ok.indexOf(did) >= 0; })) { bulkSettle(g, r, j, ok, why); return; }
+    g.saved = new Date();
+    paint();
+    setTimeout(function(){ if (bulkG === g) bulkSettle(g, r, j, ok, why); }, SAVED_MS);
+  }
+  /* 받은 것은 비우고, 「이미 답했다」는 다른 곳에서 답한 것으로(그 장에 알림 줄), 그 밖의 거절은 그 장에 실패 글. 그리고 카드를
+     다시 받아 지금 장이 끝났으면 다음 열린 결정으로, 다 답했으면 한 줄(`settle` 과 같은 흐름) */
+  function bulkSettle(g, r, j, ok, why){
+    bulkG = null;
     var any = false;
     g.dids.forEach(function(did){
       var d = st(did);

@@ -238,6 +238,16 @@ def test_flow_box_scales_inherited_text_and_shell_md_and_anchors_floats():
     assert "#sessionchat.talk.fzpop .tk-fz{display:inline-flex}" in css
 
 
+def test_decision_card_goal_and_see_follow_body_step_and_autosize_is_off():
+    """이슈 #20006 — 대화 결정 카드의 목적 줄·볼 것 알약은 셸 공용 13px 고정 대신 본문 단계(`--fs-body`, `--fz` 비례)를 따르고,
+    셸 body 는 접두·접두 없는 text-size-adjust 둘 다 100% 로 둬 폰 브라우저 글자 자동 확대를 끈다. 셸 공용 규칙(이슈 화면 카드도 씀)은 13px 그대로."""
+    assert "#sessionchat.talk .dc .dgoal,#sessionchat.talk .dc .dsee a{font-size:var(--fs-body)}" in ui.TALK_CSS
+    body = ui.CSS.split("\nbody{", 1)[1].split("}", 1)[0]
+    assert "-webkit-text-size-adjust:100%" in body
+    assert re.search(r"(?<![-\w])text-size-adjust:100%", body)
+    assert ".dgoal{margin:0 0 4px;font-size:13px;" in ui.CSS
+
+
 
 def test_head_buttons_step_reset_and_show_then_hide_the_size():
     """머리 단추 셋과 표시 알약 — [+] 한 단계, 가운데는 14px 로, 알약 글은 「글자 nnpx」이고 1000ms 뒤 빈다."""

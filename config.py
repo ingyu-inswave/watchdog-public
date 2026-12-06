@@ -183,14 +183,24 @@ def base_path():
     return BASE_PATH if v is None else v
 
 
-def set_request_base(value):
-    """이 스레드의 요청 접두를 심는다(`None` 이면 지운다)."""
+def set_request_base(value, origin=""):
+    """이 스레드의 요청 접두를 심는다(`None` 이면 지운다). `origin` 은 사외 길의 바깥 origin(`https://<서버 호스트>` —
+    `tlsserve.RelayAddr.origin`)이고 접두와 함께 심고 함께 지운다(사외 링크 설계 3.2)."""
     _RB.value = value
+    _RB.origin = (origin or "") if value is not None else ""
 
 
 def request_is_relay():
     """이 스레드에 요청 접두가 심겨 있나 — 사외 길(중계)로 온 요청이다."""
     return getattr(_RB, "value", None) is not None
+
+
+def request_outside_base():
+    """사외 길 요청의 바깥 절대 주소 `<origin><접두>`(예 `https://esqdev.inswave.kr/watchdog/c/alice`). origin 을 모르면
+    접두만 준다(루트 상대 주소로 떨어진다). 사외 길 요청이 아니면 빈 값 — 설정 DB 를 열지 않고 스레드 값만 읽는다."""
+    if not request_is_relay():
+        return ""
+    return (getattr(_RB, "origin", "") or "") + base_path()
 
 
 def _site_cookie_secure():
@@ -461,6 +471,207 @@ PREVIEW_DOC_ROOT = "webapp-manager/src/main/resources/ui/WebContent"
 # `codecache.evict` 가 스냅샷을 지울 때 같은 칸을 함께 지운다.
 CODE_PREVIEW_ROOT = os.environ.get("WATCHDOG_CODE_PREVIEW",
                                    os.path.expanduser("~/.watchdog/code-preview"))
+
+
+# ── 사외 길 응답 바꾸기(이슈 #2294 판 F 링크 설계 3.1·3.3) ───────────────────────────────────────────────
+# 저장된 글(DB)에는 관제소 절대 주소(`OPS_SVC_BASE`·`LEGACY_OPS_BASES`)가 글자로 박혀 있어 사외 길 화면에서 사내 주소로 샌다.
+# 출처를 고치지 않고 **응답이 나가는 자리**(`console.Handler._send_bytes`·`send_header` 의 Location·`_plugin_stream`)에서 사외
+# 요청일 때만 바꾼다. 사내 요청은 바이트 하나 안 바뀐다. 사내 전용 주소(code-server·미리보기·터미널)는 넘기지 않고 콘솔의
+# `/offsite/<호스트:포트>/…` 안내 화면으로 바꾼다. 경계는 주소 바로 뒤 글자가 호스트·포트에 이어질 수 없는 글자이거나 끝일 때만
+# 이다 — `:8097` 이 `:80971` 을 삼키지 않는다(`upgrade_console_url` 은 문자열 하나 전체라 `/?#` 만 보지만 본문 속 주소는
+# 따옴표·`<`·빈칸으로도 끝난다).
+OUTSIDE_TEXT_TYPES = ("text/", "application/json", "application/javascript", "application/xml",
+                      "application/x-ndjson", "image/svg+xml", "application/manifest+json")
+OFFSITE_PATH = "/offsite/"
+_HOST_TAIL = rb"(?![0-9A-Za-z._:-])"
+# 사내 전용 origin 을 더 내는 자리 — config 가 console 을 import 하지 않도록 콘솔이 import 때 `console.ttyd_base` 를 건다.
+_INTERNAL_ORIGIN_SOURCES = []
+
+
+def register_internal_origin(fn):
+    """사내 전용 origin 을 내는 인자 없는 함수를 건다(부를 때마다 읽는다 — 빈 값·예외는 목록에서 빠진다)."""
+    if fn not in _INTERNAL_ORIGIN_SOURCES:
+        _INTERNAL_ORIGIN_SOURCES.append(fn)
+
+
+def _origin_of(url):
+    """`scheme://netloc` — http·https 주소가 아니면 빈 값."""
+    try:
+        p = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if p.scheme not in ("http", "https") or not p.netloc or "@" in p.netloc:
+        return ""
+    return f"{p.scheme}://{p.netloc}"
+
+
+def console_bases():
+    """사외 주소로 바꿀 관제소 절대 주소들 — `OPS_SVC_BASE` 와 옛 주소(`LEGACY_OPS_BASES`), 끝 `/` 를 떼고 중복 없이."""
+    out = []
+    for b in (OPS_SVC_BASE, *LEGACY_OPS_BASES):
+        b = (b or "").strip().rstrip("/")
+        if _origin_of(b) and b not in out:
+            out.append(b)
+    return tuple(out)
+
+
+def internal_only_origins():
+    """사외 길로 넘기지 않는 사내 전용 origin — `CODE_SERVER_BASE`, `OPS_SVC_BASE` 호스트의 `PREVIEW_PORT`, 걸린 함수
+    (`console.ttyd_base`). 빈 값과 관제소 주소 자신은 뺀다."""
+    cands = [CODE_SERVER_BASE]
+    ops = _origin_of(OPS_SVC_BASE)
+    if ops:
+        p = urllib.parse.urlsplit(ops)
+        host = p.hostname or ""
+        if host:
+            host = f"[{host}]" if ":" in host else host
+            cands.append(f"{p.scheme}://{host}:{PREVIEW_PORT}")
+    for fn in list(_INTERNAL_ORIGIN_SOURCES):
+        try:
+            cands.append(fn() or "")
+        except Exception:  # noqa: BLE001 — 제공자 결함이 응답을 죽이지 않는다
+            continue
+    bases = set(console_bases())
+    out = []
+    for c in cands:
+        o = _origin_of(c)
+        if o and o not in out and o not in bases:
+            out.append(o)
+    return tuple(out)
+
+
+def offsite_origin(hostport):
+    """`/offsite/<호스트:포트>` 의 호스트:포트가 사내 전용 origin 의 것이면 그 origin, 아니면 None — 목록 밖은 안 보인다
+    (안내 화면이 아무 주소나 띄우는 열린 링크 자리가 되지 않게)."""
+    for o in internal_only_origins():
+        if o.split("://", 1)[1] == hostport:
+            return o
+    return None
+
+
+_PLAN_CACHE = {}
+
+
+def _rewrite_plan(bases, internals):
+    """(정규식, 빨리 거르는 바늘, 사내 전용 origin → 호스트:포트 바이트) — 주소 묶음마다 한 번 짓는다."""
+    key = (bases, internals)
+    plan = _PLAN_CACHE.get(key)
+    if plan is None:
+        alts = sorted({*bases, *internals}, key=len, reverse=True)
+        rx = re.compile(b"(?:" + b"|".join(re.escape(a.encode()) for a in alts) + b")" + _HOST_TAIL)
+        needles = set()
+        for a in alts:
+            netloc = a.split("://", 1)[1].split("/", 1)[0]
+            host = re.sub(r":\d*$", "", netloc) if not netloc.endswith("]") else netloc
+            needles.add(host.encode())
+        offs = {o.encode(): o.split("://", 1)[1].encode() for o in internals}
+        plan = (rx, tuple(needles), offs)
+        if len(_PLAN_CACHE) > 16:
+            _PLAN_CACHE.clear()
+        _PLAN_CACHE[key] = plan
+    return plan
+
+
+def outside_text_type(ctype):
+    """바꾸기 대상 글 형식인가 — 그림·영상·내려받기 바이너리는 손대지 않는다."""
+    ct = (ctype or "").split(";", 1)[0].strip().lower()
+    return bool(ct) and ct.startswith(OUTSIDE_TEXT_TYPES)
+
+
+def _rewrite(data, outside):
+    bases, internals = console_bases(), internal_only_origins()
+    if not bases and not internals:
+        return data
+    rx, needles, offs = _rewrite_plan(bases, internals)
+    if not any(n in data for n in needles):
+        return data
+    ob = outside.encode()
+
+    def rep(m):
+        hp = offs.get(m.group(0))
+        return ob if hp is None else ob + OFFSITE_PATH.encode() + hp
+    return rx.sub(rep, data)
+
+
+def outside_rewrite(data, ctype):
+    """사외 길 요청의 응답 본문에서 관제소 절대 주소를 사외 절대 주소(`request_outside_base()`)로, 사내 전용 origin 을
+    `<사외 주소>/offsite/<호스트:포트>` 로 바꾼다. 사외 요청이 아니거나 글 형식이 아니면 받은 그대로 돌려준다."""
+    if not request_is_relay() or not isinstance(data, (bytes, bytearray)) or not data or not outside_text_type(ctype):
+        return data
+    return _rewrite(bytes(data), request_outside_base())
+
+
+def outside_unrewrite(text):
+    """`outside_rewrite` 의 거꿀 — 사외 길 요청이 **보낸 글**(폼 값 등)에서 사외 주소(`request_outside_base()`, origin 을
+    모르면 접두만)를 `OPS_SVC_BASE` 로, `<사외 주소>/offsite/<호스트:포트>` 를 원래 사내 전용 origin 으로 되돌린다(목록 안의
+    호스트:포트만). 사외 화면의 고치기 폼은 바뀐 글을 싣고 오니, 되돌리지 않으면 저장된 글에 사외 주소가 박힌다(설계 3.5).
+    경계는 같은 규칙이다. 사외 요청이 아니면 받은 그대로."""
+    if not request_is_relay() or not isinstance(text, str) or not text:
+        return text
+    out = request_outside_base()
+    if not out or out not in text:
+        return text
+    offs = {o.split("://", 1)[1]: o for o in internal_only_origins()}
+    alt = "|".join(re.escape(h) for h in sorted(offs, key=len, reverse=True))
+    lead = r"(?<![0-9A-Za-z._:/-])" if out.startswith("/") else ""
+    rx = re.compile(lead + re.escape(out) + (f"(?:{re.escape(OFFSITE_PATH)}({alt}))?" if alt else "")
+                    + r"(?![0-9A-Za-z._:-])")
+    ops = OPS_SVC_BASE.rstrip("/")
+    return rx.sub(lambda m: offs[m.group(1)] if alt and m.group(1) else ops, text)
+
+
+_MP_BOUNDARY = re.compile(r'boundary=(?:"([^"]+)"|([^;\s]+))', re.I)
+
+
+def outside_unrewrite_body(data, ctype):
+    """사외 길 요청 본문 바이트에 `outside_unrewrite` 를 건다 — 폼(urlencoded)은 **푼 값**에, multipart 는 파일이 아닌 칸
+    (`filename` 없는 부분)의 글에, JSON·`text/*` 는 글 전체에. 그 밖(파일·바이너리·형식 없는 본문)은 손대지 않는다. 바뀐 것이
+    없으면 받은 객체 그대로다(본문 바이트를 다시 짓지 않는다)."""
+    if not request_is_relay() or not data:
+        return data
+    ct = (ctype or "").split(";", 1)[0].strip().lower()
+    if ct == "application/x-www-form-urlencoded":
+        try:
+            pairs = urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)
+        except (UnicodeDecodeError, ValueError):
+            return data
+        new = [(k, outside_unrewrite(v)) for k, v in pairs]
+        return data if new == pairs else urllib.parse.urlencode(new).encode()
+    if ct.startswith("multipart/"):
+        m = _MP_BOUNDARY.search(ctype or "")
+        if not m:
+            return data
+        delim = b"--" + (m.group(1) or m.group(2)).encode("latin-1", "replace")
+        parts = data.split(delim)
+        changed = False
+        for i, part in enumerate(parts):
+            head, sep, body = part.partition(b"\r\n\r\n")
+            if not sep or b"filename=" in head.lower():
+                continue
+            try:
+                text = body.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            fixed = outside_unrewrite(text)
+            if fixed != text:
+                parts[i] = head + sep + fixed.encode("utf-8")
+                changed = True
+        return delim.join(parts) if changed else data
+    if ct == "application/json" or ct.startswith("text/"):
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+        fixed = outside_unrewrite(text)
+        return data if fixed == text else fixed.encode("utf-8")
+    return data
+
+
+def outside_rewrite_url(value):
+    """`outside_rewrite` 의 문자열 하나판 — `Location` 값 몫(형식 판정 없이 사외 요청이면 바꾼다)."""
+    if not request_is_relay() or not isinstance(value, str) or not value:
+        return value
+    return _rewrite(value.encode("utf-8", "surrogateescape"), request_outside_base()).decode("utf-8", "surrogateescape")
 
 # EdgeSquare 문서 산출 자리(`DOCS_REPO`·`DOCS_ROOT`)는 문서 제공자 `plugins/edgesquare/esq_docs.py` 가
 # 갖는다(판 D #998) — 환경변수 이름(`WATCHDOG_DOCS_REPO`·`WATCHDOG_DOCS_ROOT`)은 그대로다.

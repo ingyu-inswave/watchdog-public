@@ -223,6 +223,7 @@ def test_talk_card_strings_use_tokens_only():
     import ui
     css = ui.TALK_CSS
     block = css[css.index("#sessionchat.talk .sc-decslot"):css.index("#sessionchat.talk .dc-in{")]
+    block = re.sub(r"/\*.*?\*/", "", block, flags=re.S)       # 주석의 이슈 번호(#20006 등)는 색 값이 아니다
     assert not re.search(r"#[0-9a-fA-F]{3,6}\b|rgb\(", block)
     assert talkview.DEC_GO_LINK == "결정 카드 펴기"
 

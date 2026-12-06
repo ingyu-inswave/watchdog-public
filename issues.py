@@ -1550,7 +1550,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         body += ui.toast(f"#{added} 담김 — 보기", f"/issues/{added}")
     # 자동 갱신 없음 — 빠른등록·거르기 입력이 날아가면 안 된다(ui.page 주석의 규칙). 거르기 칸이 받는 몸통 조각은 갱신이
     # 아니라 사람이 친 글의 결과다.
-    return ui.page("이슈", body, active="/issues",
+    return ui.page("이슈", body, active="/issues", fresh="issues decisions",
                    subtitle="열 때마다 수집 · 자동 갱신 없음(입력 보호)")
 
 
@@ -3989,7 +3989,7 @@ def _side_settings(token, row, back, projs, linked, team=None):
         return (f'<details class="kvr" data-keep="iset-{key}"><summary>'
                 f'<span class="k">{label}</span><span class="v">{value}</span>'
                 f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
-                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post">'
+                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay>'
                 + ui.hidden("token", token) + ui.hidden("back", back)
                 + "".join(ui.hidden("set", n) for n in names) + fields
                 + '<div class="btns"><button type="submit" class="btn sm"'
@@ -4050,18 +4050,24 @@ def _side_settings(token, row, back, projs, linked, team=None):
                    + _fld("약속일", f'<input type="date" name="promised" '
                                   f'value="{ui.esc(row["promised"] or "")}">'),
                    "dates", ("due", "promised")))
-    return ('<section class="sblk kv" id="iset" aria-label="설정">'
+    # `data-sheet-target` — 폰에서 `#iset:target` 이 아래 시트로 뜰 때 fresh.js 가 「열린 시트」로 세는 표지(이슈 #20004).
+    # 해시 앵커(`#idec` 등)는 시트가 아니라 안 단다.
+    return ('<section class="sblk kv" id="iset" aria-label="설정" data-sheet-target>'
             '<div class="isethead"><b>설정</b>'
-            '<a class="btn ghost sm" href="#_">닫기</a></div>'
+            '<a class="btn ghost sm" href="#_" data-sheet>닫기</a></div>'
             + "".join(rows) + '</section>')
 
 
 def _chip_row(row, href="#iset", lead=""):
     """폰·좁은 화면의 머리 아래 칩 줄(이슈 #1080) — 누르면 설정 블록(`#iset`)으로 간다. 작업 흐름 상세 패널은
     상세 쪽의 그 블록(`/issues/<id>#iset`)을 준다(이슈 #1082 — 패널은 설정 사이드바를 싣지 않는다).
-    `lead` 는 맨 앞에 서는 칩(이슈 #1556 「요건」 칩, `req_card.chip`) — 이미 그린 마크업이다."""
+    `lead` 는 맨 앞에 서는 칩(이슈 #1556 「요건」 칩, `req_card.chip`) — 이미 그린 마크업이다.
+    같은 화면의 시트(`#…`)로 가는 칩만 `data-sheet` 를 단다 — fresh.js 가 `location.replace` 로 열어 기록을 안 늘린다
+    (이슈 #20004 설계 2.5). 흐름 패널의 `/issues/<id>#iset` 은 다른 주소라 그대로 둔다."""
+    sheet = " data-sheet" if href.startswith("#") else ""
+
     def chip(k, v):
-        return f'<a class="ichip" href="{ui.addr(ui.esc(href))}"><span class="k">{k}</span> {v}</a>'
+        return f'<a class="ichip" href="{ui.addr(ui.esc(href))}"{sheet}><span class="k">{k}</span> {v}</a>'
     bits = [chip("상태", ui.esc(tracker.STATE_LABEL.get(row["state"], row["state"]))),
             chip("우선순위", ui.esc(tracker.PRIO_LABEL.get(row["prio"], row["prio"]))),
             chip("크기", ui.esc(row["size"] or "미지정")),
@@ -4079,9 +4085,11 @@ def composer_tabs(name, tabs, extra=""):
     `innerHTML` 로 끼우는 자리에서도 돌게). tabs: [(이름, 본문, 종류)] 이고 첫 탭이 기본이다. 종류는 pane 의
     `cp-<종류>` class 다 — 자리(`cpN`, CSS 가 쓴다) 대신 이것으로 찾는다(`web/flow.js` 의 탭 되살리기).
     name 은 문서 안에서 겹치지 않는 라디오 이름이다."""
+    # 라디오에 `data-fresh-ignore`(이슈 #20004) — 탭을 고른 것은 친 글이 아니라, 안 달면 둘째 탭을 고른 화면이 fresh.js 에
+    # 늘 「친 것 있음」으로 굳어 스스로 다시 받지 않는다. 감싸는 `.composer` 에 달면 그 안 textarea 의 친 글까지 빠진다.
     radios = "".join(
         f'<input type="radio" class="ctab" name="{name}" id="{name}-{n}"'
-        f'{" checked" if n == 1 else ""} aria-label="{lb}">'
+        f'{" checked" if n == 1 else ""} aria-label="{lb}" data-fresh-ignore>'
         for n, (lb, _h, _k) in enumerate(tabs, 1))
     labels = "".join(f'<label for="{name}-{n}">{lb}</label>'
                      for n, (lb, _h, _k) in enumerate(tabs, 1))
@@ -4097,7 +4105,7 @@ def _composer(token, row, back, talk_line=""):
     (`talkview.talk_go`, 세션이 있을 때만 한 줄)이 탭 위에 서서 그리로 간다."""
     iid = row["id"]
     log = ("댓글·결정 기록",
-           f'<form action="{ui.base()}/issues/{iid}/log" method="post">'
+           f'<form action="{ui.base()}/issues/{iid}/log" method="post" data-stay>'
            + ui.hidden("token", token) + ui.hidden("back", back)
            + '<textarea name="text" rows="3" '
              'placeholder="댓글·결정 — 여러 줄 가능" autocomplete="off" data-wd-compose></textarea>'
@@ -4708,7 +4716,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         # 옛 해시 넘김(이슈 #2245 대응표 17) — 세션 대화가 이 면에 있던 때의 `#sessionchat` 링크는 대화 면으로
                         + "<script>(function(){var a=document.querySelector('nav.faces a[href$=\"/talk\"]');"
                           "if(location.hash==='#sessionchat'&&a)location.replace(a.href);})()</script>",
-                        active="/issues")
+                        active="/issues", fresh=f"issue:{row['id']}")
 
 
 # 조각은 coord-launch 로만 띄운다(이슈 #841 spec 8) — `parent` 와 즉시 발사(`now`)를 같이 달라는
@@ -5441,6 +5449,9 @@ def handle_state(iid, form):
                 if warn is not None:
                     return warn
             ok = tracker.update(conn, iid, state=new_state)
+            if ok:
+                import sessionlist  # 함수 안 — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
+                sessionlist.drop_list_cache()
             # 선행 해제 재료(이슈 #192 Task 5) — done 전이일 때만, 그리고
             # update **성공 뒤**에 모은다(handle_close_api 와 같은 순서
             # 논거). 수집 실패는 [] 로 접고 전이 자체는 그대로 살린다 —
@@ -5532,6 +5543,8 @@ def handle_set(iid, form):
                      "다른 칸은 그대로다 — 상세에서 다시 골라라.")
             + _back_card(iid),
             active="/issues"), ""
+    import sessionlist  # 함수 안 — handle_state 와 같은 이유
+    sessionlist.drop_list_cache()
     return 200, "", detail_loc(iid, back)
 
 

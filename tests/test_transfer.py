@@ -96,6 +96,17 @@ def test_vary_is_declared_even_when_the_client_refuses():
             assert h.get("Vary") == "Accept-Encoding", ae
 
 
+def test_html_and_fragments_through_send_are_no_store():
+    """`_send` 를 타는 화면·조각은 뒤로가기·디스크 캐시에서 옛 값으로 다시 서지 않는다(이슈 #20004 설계 2.1).
+    자산은 그대로 immutable 이다(`test_assets_are_immutable_and_revalidate_to_304`)."""
+    import next_view
+    with LiveConsole() as c:
+        for path in ("/settings", "/issues", next_view.PATH):
+            s, h, _b = _raw(c, path)
+            assert s == 200, path
+            assert h.get("Cache-Control") == "no-store", path
+
+
 # ── ② 셸 자산 외부화 ────────────────────────────────────────────────────
 
 _REF = re.compile(r'(?:href|src)="(/assets/[^"]+)"')
@@ -148,8 +159,8 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
     # 조각이 조용히 빠지면 빨개진다(14번째 NAVFOLD_JS #717 · 판 G 가 CALDRAG_JS 를 google 플러그인으로 내 13
     # · 화면 마킹 MARK_JS #1120 으로 14 · 검색 창 SEARCH_JS·SEARCHWIN_JS #1409 로 16 · 늘 실리는 키 바탕 KBDBASE_JS #2345 로 17
     # · 끔에서도 사는 Ctrl+K PALETTE_JS 가 키 자산에서 옮겨 와 18 — #2345 판단 28
-    # · 로드맵 끌기 TRACKDRAG_JS 가 로드맵과 함께 걷혀 17 — #2348 판 3)
-    assert len(ui.SHELL_JS_PARTS) == 17
+    # · 로드맵 끌기 TRACKDRAG_JS 가 로드맵과 함께 걷혀 17 — #2348 판 3 · 신선도 FRESH_JS #20004 로 18)
+    assert len(ui.SHELL_JS_PARTS) == 18
 
 
 def test_assets_are_immutable_and_revalidate_to_304():
