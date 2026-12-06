@@ -4,7 +4,9 @@ tests/live/keys.mjs 가 잰다 — 여기는 문자열·렌더·저장 계약만
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -996,27 +998,33 @@ def test_keys_page_has_filter_and_two_switches():
     html = keys_page.render_page("T")
     body = _form_part(html)
     assert body.count("data-wd-filter") == 1
-    assert 'aria-keyshortcuts="f"' in body and 'aria-label="단축키 거르기"' in body
-    assert 'placeholder="키나 하는 일로 거른다 — 예: 답, Esc, 코드"' in body
+    # 공용 거르기 칸(이슈 #20007 판 3) — 안내 글 = 읽는 이름 「키·하는 일 거르기」, 센 것 「키」, 주소 q 를 채운다
+    assert 'aria-keyshortcuts="f"' in body and 'aria-label="키·하는 일 거르기"' in body
+    assert 'placeholder="키·하는 일 거르기"' in body and 'data-unit="키"' in body
+    assert 'value="답"' in _form_part(keys_page.render_page("T", query={"q": ["답"]}))
+    # 거르는 동안 접히는 카드 둘(켜고 끄기·고칠 수 있는 키)과 고정 키 카드 안 0건 줄
+    assert body.count('<div class="card" data-wd-fhide>') == 2 and 'data-wd-fzero data-subj="키가"' in body
     assert 'name="hk_enabled" value="1" checked' in body
     assert 'name="hk_promo" value="1" checked' in body
     assert "같은 키는 하루 한 번" in body
     assert len(re.findall(r'class="btn pri"', body)) == 1
-    assert len(re.findall(r'class="btn[ "]', body)) == 2                      # 저장(pri) + 공장값으로(ghost, 테두리)
+    # 저장(pri) + 공장값으로(ghost, 테두리) — 0건 줄의 검색 창 링크(a.btn.ghost, 숨은 채)는 폼 단추가 아니다
+    assert len(re.findall(r'<button[^>]*class="btn[ "]', body)) == 2
     assert 'class="btn ghost" name="reset"' in body
     assert ui.KEYS_PAGE_JS in html                                            # 거르기 스크립트는 키 자산 밖(끔에서도 돈다)
+    assert html.index(ui.FILTERBOX_JS) < html.index(ui.KEYS_PAGE_JS)          # 공용 모듈이 앞
 
 
 def test_keys_page_filter_kbd_only_when_on():
     """칸 안 <kbd>f</kbd> 는 단축키 켬일 때만(판단 28 — 끄면 칸 안 f 도 꺼진다)."""
     on = _form_part(keys_page.render_page("T"))
-    assert re.search(r"data-wd-filter[^>]*>\s*<kbd>f</kbd>", on)
+    assert re.search(r"data-wd-filter[^>]*>.*?<kbd>f</kbd></div>", on)        # 칸 상자 끝(지우기 단추 뒤)
     ui.set_hotkeys(hotkeys.factory(), False)
     try:
         off = _form_part(keys_page.render_page("T"))
     finally:
         ui.set_hotkeys(hotkeys.factory(), True)
-    assert "<kbd>f</kbd>" not in off.split("data-wd-filter")[1].split("</label>")[0]
+    assert "<kbd>f</kbd>" not in off.split("data-wd-filter")[1].split("</div>")[0]
     # 읽는 이의 키 알림도 같은 조건이다 — 끄면 f 가 먹지 않는다(#2345 리뷰)
     assert 'aria-keyshortcuts="f"' in on and 'aria-keyshortcuts="f"' not in off
 
@@ -1131,11 +1139,25 @@ def test_keys_page_save_busy_label():
 
 
 def test_keys_page_filter_script_contract():
-    """거르기 — 고정 키 줄만 숨기고(접이는 치면 열린다) g 글자 칸은 그대로, 0건 문구, Enter 는 폼을 보내지 않는다."""
+    """거르기 — 고정 키 줄만 숨기고(접이는 치면 열린다) g 글자 칸은 그대로. 이슈 #20007 판 3 부터 칸 일은 공용 모듈
+    (web/filterbox.js): 0건 줄은 `filter_zero("키가")`, Enter 는 `top` → false 라 폼을 보내지도 검색 창을 열지도 않는다
+    (모듈이 Enter 의 기본 동작을 늘 막는다). **맞춤 규칙 바뀜** — 통째 글 하나 → 띄어 쓴 낱말 모두(`wdFilter.match`)."""
     js = ui.KEYS_PAGE_JS
-    for needle in ("[data-wd-filter]", "에 맞는 키가 없다 — 거르기를 지우면 전체가 보인다", "'Enter'", "preventDefault",
-                   "details", ".open="):
+    for needle in ("[data-wd-filter]", "W.mount(q,{apply:apply,top:function(){return false;}", "W.match(t,[],hay(p,head))",
+                   "details", ".open=", "[data-wd-fzero]"):
         assert needle in js, needle
+    assert "에 맞는 키가 없다" not in js and "createElement('p')" not in js   # 옛 0건 줄은 걷었다
+    # 저장 오류 화면(POST /keys/save 응답)에선 주소에 q 를 안 싣는다 — 실으면 GET /keys/save?q=… 기록이 새로고침에 404
+    assert "url:function(){return !/\\/keys\\/save$/.test(location.pathname);}" in js
+    if shutil.which("node"):                                                    # 두 상태 — 저장 오류 화면만 막고 /keys 는 싣는다
+        f = "function(){return !/\\/keys\\/save$/.test(location.pathname);}"
+        out = subprocess.run(["node", "-e", "var u=" + f + ";var r=[];['/keys','/watchdog/keys/save','/keys/save']"
+                              ".forEach(function(p){global.location={pathname:p};r.push(u());});console.log(JSON.stringify(r))"],
+                             capture_output=True, text=True, check=True).stdout
+        assert json.loads(out) == [True, False, False]
+    fb = ui.FILTERBOX_JS
+    i = fb.index("} else if (e.key === 'Enter') {")
+    assert "e.preventDefault();" in fb[i:i + 80] and "if (h === false) return;" in fb
     assert "hkin" not in js and "hk_" not in js                              # g 글자 칸은 건드리지 않는다
 
 

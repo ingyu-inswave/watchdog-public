@@ -110,10 +110,13 @@ def test_href_without_sid():
 
 def test_filter_inputs(db):                         # 번호 앞부분 일치·제목 부분 일치(대소문자 무시)·와일드카드는 글자
     ids = lambda q: [r.iid for r in talklist.rows(db, verdicts={}, have=HAVE, q=q)[0]]
-    assert ids("#10") == ids("10") == ids(" 10 ") == ids(" # 10 ") and ids("10")
+    assert ids("#10") == ids("10") == ids(" 10 ") and ids("10")
+    # 이슈 목록 칸과 같은 낱말 모두 규칙(이슈 #20007 판 3, `tracker.filter_match`) — 「# 10」은 낱말 둘이라 「#」도 제목에 들어야 한다
+    assert ids(" # 10 ") == []
     assert ids("#101") == [101]
     assert ids("%") == [] and ids("_") == [] and ids("메뉴") == [101]       # 101 제목에 「메뉴」
     assert ids("ALPHA") == [102]
+    assert ids("메뉴 정리") == [101] and ids("정리 메뉴") == [101] and ids("메뉴 갱신") == []   # 낱말 모두(차례 무관)
 
 
 def test_mine_is_last_sent_text(db):                # issue_session_chat 의 마지막 글

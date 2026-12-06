@@ -469,6 +469,7 @@ import re
 import urllib.parse
 
 import chat_ui
+import ui  # noqa: E402
 
 
 def _m(n, days_ago, hh, sender_id="users/1", sender="홍길동 <h@example.com>", **extra):
@@ -486,7 +487,8 @@ def _argv_value(argv, flag):
 def _markup(body):
     """화면 전용 CSS·JS 를 걷어 낸 본문. 그 두 상수는 B 가 채우는 값이라 `data-msg`·
     `chat-older-bar` 같은 글자가 스크립트 안에 섞여 마크업 검사를 흐린다."""
-    return body.replace(chat_ui.CHAT_CSS, "").replace(f"<script>{chat_ui.CHAT_JS}</script>", "")
+    return (body.replace(chat_ui.CHAT_CSS, "").replace(f"<script>{chat_ui.CHAT_JS}</script>", "")
+            .replace(f"<script>{ui.FILTERBOX_JS}</script>", ""))
 
 
 def _classes_by_msg(body):
@@ -544,11 +546,15 @@ def test_spaces_fragment_sorted_by_last_active_with_filter(monkeypatch):
     body = chat.render_spaces_fragment(selected="spaces/MID", now=now)
     assert re.findall(r'href="/assist/chat\?space=([^&"]*)', body) == [
         "spaces/NEW", "spaces/MID", "spaces/OLD", "spaces/NONE"]
-    assert '<input type="search" class="chat-spacefilter"' in body
-    assert '<div class="rows chat-spaces">' in body
-    assert '<p class="meta chat-spaces-none" hidden>' in body
+    # 공용 거르기 칸(이슈 #20007 판 3) — 빈 채로 그리고(글은 화면 스크립트가 주소 q 에서), 기본 엔진의 목록 뿌리를 단다
+    assert ui.filter_box("공간 이름", "공간", keys=("f",), lst="[data-wd-spaces]") in body
+    assert 'placeholder="공간 이름 거르기"' in body and 'value=""' in body
+    assert '<div class="rows chat-spaces" data-wd-spaces>' in body
+    assert ui.filter_zero("공간이") in body and "chat-spaces-none" not in body
     assert re.findall(r'class="row chat-space sel" href="/assist/chat\?space=([^&"]*)', body) == ["spaces/MID"]
-    assert 'data-label="dm: kim"' in body                  # 거르기는 소문자로 대조한다
+    # 행 = 기본 엔진의 거르는 줄(data-title — 대소문자는 모듈이 무시한다) · 칠할 이름(data-wd-name) · 방을 옮겨도 q 가 남는 링크
+    assert 'data-title="DM: Kim" data-keepq ' in body
+    assert body.count("data-keepq") == 4 and body.count('<span class="chat-space-name" data-wd-name>') == 4
     assert '<span class="chat-space-type">DM</span>' in body
     assert '<span class="chat-space-type">그룹</span>' in body
     assert f'<time class="chat-space-at" datetime="{_at(0)}">오늘 10:00</time>' in body
@@ -702,6 +708,8 @@ def test_page_without_space_still_carries_chat_ui_assets(monkeypatch):
     raw = chat.render_page("tok", {})
     assert chat_ui.CHAT_CSS in raw and f"<script>{chat_ui.CHAT_JS}</script>" in raw
     assert '<div class="chat-cols">' in raw and "/fragment/chat-spaces" in raw
+    # 공용 거르기 모듈이 화면 스크립트 앞(adopt 가 조각의 칸에 wdFilter.mount 를 부른다)
+    assert raw.index(f"<script>{ui.FILTERBOX_JS}</script>") < raw.index(f"<script>{chat_ui.CHAT_JS}</script>")
 
 
 def test_older_fragment_returns_chunk_through_route(monkeypatch):

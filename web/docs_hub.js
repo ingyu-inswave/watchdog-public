@@ -1,13 +1,16 @@
 /* 문서 허브 거르기(이슈 #1619, #1611 판단 기록 결정 7·9·17·18·24·30·33·34·36·38) — `docs_page.render_index` 가 화면 끝에
    인라인으로 싣는다. 행은 서버가 다 그렸고 이 스크립트는 숨기고 칠하고 거른 절 줄만 짓는다(스크립트가 없으면 거르지 않은 허브).
-   - 맞음: 공백으로 가른 조각이 모두 들어 있으면 맞다. 글자 정리는 검색 창과 같은 함수(`window._srch.normQ` — 셸 번들의
-     search.js)다. 문서는 「제목 + 파일 이름」에서, 절은 「문서 제목 + 절 머리」에서 찾되 조각 하나는 절 머리에 있어야 한다
+   - 칸은 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3)이고 공용 모듈(`window.wdFilter`, web/filterbox.js — 이 스크립트
+     앞에 실린다)에 엔진만 넘긴다. 지우기·Esc(한 번에 지우고 한 번 더에 초점을 뺀다)·주소 `?q=`(replaceState)·칸 안 「문서·절
+     n건」(보이는 문서 줄 + 거른 절 줄)은 모듈 몫이다. 세는 줄은 치는 동안에도 편수 그대로다(칸 안 수가 대신한다).
+   - 맞음: 공백으로 가른 조각이 모두 들어 있으면 맞다(공용 규칙 `wdFilter.match`, 판단 45). 글자 정리는 검색 창과 같은
+     함수(`window._srch.normQ` — 셸 번들의 search.js)를 앞에 둔다. 문서는 「제목 + 파일 이름」에서, 절은 「문서 제목 + 절 머리」에서 찾되 조각 하나는 절 머리에 있어야 한다
      (결정 24 — 절이 문서 제목을 물려받는다). 제목이 맞은 안내서는 절 줄을 가리지 않고 맞은 글자만 칠한다. 다른 문서의 맞은
      절은 문서 아래에 6줄, 넘으면 「절 N개 더 보기」. 매뉴얼 칸은 벌 이름과 키로만 거른다. 한 줄 설명은 찾지 않는다.
-   - 칸에 친 말은 `?q=` 로 주소에 싣는다(replaceState — 이력에 쌓지 않는다). 펼친 절·더 보기·감사 기록 펼침은
-     `history.state.dh` 에 둔다 — 문서를 읽고 뒤로 돌아오면 그대로다(결정 18).
+   - 펼친 절·더 보기·감사 기록 펼침은 `history.state.dh` 에 둔다 — 문서를 읽고 뒤로 돌아오면 그대로다(결정 18).
    - 키(결정 36): 위·아래로 줄 옮기기(문서 줄·거른 절 줄·「더 보기」·매뉴얼 칸), Enter 고른 줄 열기(고른 줄이 없으면 본문에서
-     찾기), Esc 한 번에 지우고 한 번 더에 초점을 뺀다. `/` 는 keys.js 가 `data-wd-find` 칸으로 보낸다. 치면 맨 위 줄이 골라진다. 폰에서는 고른 줄을 칠하지 않는다.
+     찾기 — 글이 있으면 모듈의 `top` 이, 빈 칸이면 이 스크립트의 칸 안 키가 한다). `/` 는 keys.js 가 `data-wd-find` 칸으로,
+     `f` 는 `data-wd-filter` 칸으로 보낸다. 치면 맨 위 줄이 골라진다. 폰에서는 고른 줄을 칠하지 않는다.
    - 폰(프로필 5절 판정)에서 안내서 절 줄은 「N ∨」 단추로 그 자리에서 편다. 제목이 맞으면 저절로 펴진다.
    - 「본문에서 찾기」(결정 17·30, 이슈 #2203): 세는 줄 끝과 0건 상자의 단추. 치는 동안 글(「본문에서 「…」 찾기」)과 주소의 q 를
      갈아 끼운다. 누르면 같은 화면에서 검색 창을 문서 탭으로 연다(`window._sw.open`) — 창이 없으면 단추 주소(페이지 꼴)로 간다. */
@@ -27,10 +30,9 @@
     if (!root) return;
     var inp = root.querySelector('[data-dh-q]');
     if (!inp) return;
-    var clr = root.querySelector('[data-dh-clear]'), kbd = root.querySelector('[data-dh-k]'),
-        meta = root.querySelector('[data-dh-meta]'), hint = root.querySelector('[data-dh-hint]'),
+    var hint = root.querySelector('[data-dh-hint]'), W = window.wdFilter,
         zero = root.querySelector('[data-dh-zero]'), con = root.querySelector('[data-dh-console]'),
-        brand = root.querySelector('[data-dh-brand]'), meta0 = meta ? meta.innerHTML : '';
+        brand = root.querySelector('[data-dh-brand]');
     var bodies = [].slice.call(root.querySelectorAll('[data-dh-body]'));
     var mq = window.matchMedia ? window.matchMedia('(max-width:1179px) and (pointer:coarse)') : null;
     function phone(){ return !!(mq && mq.matches); }
@@ -40,7 +42,13 @@
       return String(s == null ? '' : s).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
     }
     function terms(q){ return norm(q).split(' ').filter(Boolean); }
-    function hasAll(s, T){ for (var i = 0; i < T.length; i++) if (s.indexOf(T[i]) < 0) return false; return T.length > 0; }
+    /* 낱말 모두 — 공용 규칙(`wdFilter.match`)에 정리한 글자를 넘긴다. 모듈이 없으면 같은 뜻의 부분 일치 */
+    function hasAll(s, T){
+      if (!T.length) return false;
+      if (W) return W.match(T.join(' '), [], s);
+      for (var i = 0; i < T.length; i++) if (s.indexOf(T[i]) < 0) return false;
+      return true;
+    }
     function hasAny(s, T){ for (var i = 0; i < T.length; i++) if (s.indexOf(T[i]) >= 0) return true; return false; }
     function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
     /* 맞은 글자 칠 — 정리한 글자와 원문의 길이가 같을 때만 자리를 옮겨 쓴다(NFKC 가 길이를 바꾸면 칠하지 않는다) */
@@ -86,13 +94,6 @@
     var st = (history.state && history.state.dh) || {}, open = st.open || {}, more = st.more || {}, rec = st.rec;
     function save(){
       try { var s = Object.assign({}, history.state || {}); s.dh = {open: open, more: more, rec: rec}; history.replaceState(s, ''); } catch (_) {}
-    }
-    function keepQ(q){
-      try {
-        var u = new URL(location.href);
-        if (q) u.searchParams.set('q', q); else u.searchParams.delete('q');
-        history.replaceState(history.state, '', u.pathname + u.search + u.hash);
-      } catch (_) {}
     }
     function hitRows(d, hits, T){
       var show = more[d.name] ? hits : hits.slice(0, 6), h = '';
@@ -178,10 +179,7 @@
       });
       if (brand) brand.hidden = typing && !nBrand && cells.length > 0;
       var none = typing && !nDoc && !nBrand;
-      if (meta) meta.innerHTML = typing ? '<b>문서 ' + nDoc + ' · 절 ' + nSec + (nBrand ? ' · 매뉴얼 ' + nBrand : '') + '</b>' : meta0;
       if (hint) hint.hidden = !typing || none;
-      if (clr) clr.hidden = !cur;
-      if (kbd) kbd.hidden = !!cur;
       if (zero){
         zero.hidden = !none;
         all(zero, '[data-dh-zq]').forEach(function(s){ s.textContent = cur.trim(); });
@@ -190,7 +188,13 @@
       if (none && brand) brand.hidden = true;
       if (!keepSel){ sel = typing ? 0 : -1; moved = false; }
       paintSel(false);
-      keepQ(cur.trim() ? cur : '');
+      return {n: nDoc + nSec};
+    }
+    /* Enter(결정 36) — 고른 줄을 열고, 없으면 본문에서 찾는다 */
+    function enter(){
+      var list = navs();
+      if (enterAct(sel, list.length) === 'open') list[sel].click();
+      else toBody();
     }
     /* 0건 문구의 매뉴얼 몫 — 제공자가 그린 칸에서 센다(핵심은 제공자 이름을 모른다) */
     (function(){
@@ -203,9 +207,9 @@
       zb.hidden = false;
     })();
 
-    inp.addEventListener('input', function(){ apply(inp.value); });
+    /* 칸 안 키 — 공용 모듈보다 먼저 단다. ↑↓ 와 빈 칸 Enter 는 여기서 끝내고, Esc·글이 있는 Enter 는 모듈이 한다 */
     inp.addEventListener('keydown', function(e){
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
       var k = e.key, list;
       if (k === 'ArrowDown' || k === 'ArrowUp'){
         list = navs();
@@ -214,18 +218,12 @@
         else sel = Math.max(0, sel - 1);
         moved = true;
         paintSel(true);
-      } else if (k === 'Enter'){
-        list = navs();
-        if (enterAct(sel, list.length) === 'open') list[sel].click();
-        else toBody();
-      } else if (k === 'Escape' || k === 'Esc'){
-        if (inp.value){ inp.value = ''; apply(''); }
-        else if (inp.blur) inp.blur();
+      } else if (k === 'Enter' && !inp.value.trim()){
+        enter();
       } else return;
       e.preventDefault();
       e.stopPropagation();
     });
-    if (clr) clr.addEventListener('click', function(){ inp.value = ''; apply(''); inp.focus(); });
     root.addEventListener('click', function(e){
       var b = e.target.closest && e.target.closest('[data-dh-body]');
       if (b && window._sw && window._sw.open && !(e.ctrlKey || e.metaKey || e.shiftKey || e.button)){
@@ -256,7 +254,11 @@
       g.el.addEventListener('toggle', function(){ if (!terms(cur).length){ rec = g.el.open; save(); } });
     });
     if (mq && mq.addEventListener) mq.addEventListener('change', function(){ paintSel(false); });
-    apply(inp.value, false);
+    /* 0건 줄은 이 화면 몫(`data-dh-zero` — 단추가 「본문에서 찾기」)이라 모듈의 공용 0건 줄은 없다(zero → null) */
+    if (W) W.mount(inp, {apply: function(q){ return apply(q, false); }, top: function(){ enter(); return false; },
+                         zero: function(){ return null; }});
+    else inp.addEventListener('input', function(){ apply(inp.value); });
+    if (!W || !inp.value.trim()) apply(inp.value, false);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

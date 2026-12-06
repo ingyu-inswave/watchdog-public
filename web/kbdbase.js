@@ -3,8 +3,10 @@
    키 자산(keys.js — 켬일 때만 실린다)보다 먼저 돌고, 그 문서 keydown 듣개보다 먼저 달린다.
      · 행 모집단(ROWSEL·rowEntry·rows …) — keys.js 에서 글자 그대로 옮겼다. j/k 가 걷는 행과 거르기 칸 ↓ 가 가는
        행이 같은 판정이어야 해서(ESQD-141) 한 곳에만 둔다. keys.js 는 window._kb0 에서 받아 쓴다.
-     · Esc 복귀(판단 26) — 글 칸·거르기 칸에서 Esc 는 들어오기 전 자리로 포커스를 돌린다(지금까지는 blur 로 body).
-     · 거르기 칸([data-wd-filter]) 안 ↓·Enter(판단 27) — 걸린 첫 행으로 가기·열기.
+     · Esc 복귀(판단 26) — 글 칸에서 Esc 는 들어오기 전 자리로 포커스를 돌린다(지금까지는 blur 로 body). 목록 거르기 칸
+       ([data-wd-filter])의 Esc 는 공용 모듈(web/filterbox.js, 이슈 #20007 판 3 판단 28) 몫이다 — 한 번 지우고 두 번째에 칸을
+       나간다. 모듈이 칸 자리에서 기본 동작을 막으므로 여기는 비킨다(모듈을 안 붙인 칸만 글 칸처럼 복귀).
+     · 거르기 칸([data-wd-filter]) 안 ↓·Enter(판단 27) — 걸린 첫 행으로 가기·열기. 모듈을 붙인 칸의 Enter 는 모듈이 먼저 막는다.
      · a.kjump — 겹친 칸으로 뛰는 링크(/keys).
      · 키 글자 읽기 ch(e)(한글 자판은 물리 자리로)와 Shift 두 번(검색 창) — keys.js 에서 옮겼다. Ctrl+K(palette.js, 셸
        번들에서 이 조각 바로 뒤)도 ch 로 읽는다. 판단 28 이 이 둘을 끔에서도 남는 키로 정했다.
@@ -155,8 +157,6 @@
     if(!isEdit(t)||(t.closest&&t.closest(LAYER)))return;
     var el=t.closest(EDIT);
     e.preventDefault();
-    /* 거르기 칸 — 거르기 값은 둔 채 걸린 첫 행으로(없으면 아래 차례) */
-    if(el.matches('[data-wd-filter]')){var f=firstRow();if(f){focusRow([f],0);return;}}
     back(el);
   }
   /* 거르기 칸 안 ↓ = 걸린 첫 행으로, Enter = 그 행 열기(판단 27). 걸린 행이 없으면 아무것도 안 하고 막지도 않는다

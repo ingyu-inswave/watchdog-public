@@ -8,11 +8,13 @@
 (토글·경로 파서·토큰 게이트)만 잰다.
 """
 import datetime as _dt
+import re
 import subprocess
 
 import batch
 import notify
 import tracker
+import ui
 from helpers import (LiveConsole, clocks_in, fake_job, fake_sessions,
                      mark_catalog_registered, no_sessions)
 
@@ -1410,3 +1412,30 @@ def test_merge_hook_last_reads_last_runs(conn, monkeypatch):
     assert [x["name"] for x in out] == ["공개 발행", "둘째 훅"]
     assert out[1] == {"name": "둘째 훅", "at": None, "ok": None}
     assert batch.merge_hook_last(conn, "nope") == []
+
+
+# ── 거르기 칸(이슈 #20007 판 4) ────────────────────────────────────────────
+
+def test_batch_page_has_a_filter_box_tile_names_and_folds_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    conn = tracker.connect()
+    mark_catalog_registered(conn)
+    tracker.batch_job_create(conn, "a", "cut-gate-effect", '가 <"잡">')
+    tracker.batch_job_create(conn, "b", "issue-steward", "나잡")
+    conn.close()
+    with LiveConsole() as lc:                                   # 라우트가 주소 q 를 넘긴다
+        code, html = lc.get("/batch?q=%20%3C%EA%B0%80%3E%20")
+    assert code == 200
+    body = html[html.index('<div class="fbox-bar">'):]
+    inp = re.search(r"<input [^>]*data-wd-filter[^>]*>", body).group(0)
+    assert 'value="&lt;가&gt;"' in inp and 'data-unit="배치"' in inp and 'placeholder="배치 이름 거르기"' in inp
+    assert 'data-wd-lst="[data-wd-tiles]"' in inp
+    assert 'data-title="가 &lt;&quot;잡&quot;&gt;"' in body and 'data-title="나잡"' in body
+    assert body.count('<span class="bt-name" data-wd-name ') == 2
+    # 차례: 칸 → 격자 → 0건 줄 → 접는 절(새 잡 카드·설명 줄) → 공용 모듈 → 화면 엔진
+    marks = ['<div class="tilegrid" data-wd-tiles>', '<div class="fbox-zero" data-wd-fzero data-subj="배치가" hidden>',
+             '<div data-wd-fhide><details class="card"><summary>새 잡 만들기', batch.SESSION_RESULT_NOTE,
+             f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>']
+    at = [body.index(m) for m in marks]
+    assert at == sorted(at), at
+    assert 'value=""' in re.search(r"<input [^>]*data-wd-filter[^>]*>", batch.render_page("t", now=THU)).group(0)

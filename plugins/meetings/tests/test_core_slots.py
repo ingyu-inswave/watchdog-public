@@ -123,6 +123,15 @@ def test_post_action_redirects_with_location(monkeypatch):
     assert (st, loc) == (302, f"/meetings/{MID}")
 
 
+def test_list_route_passes_the_filter_text(monkeypatch):
+    """주소 `q` 가 거르기 칸 글로 간다(이슈 #20007 판 4)."""
+    got = []
+    monkeypatch.setattr(meetings, "render_list_page", lambda token, q="": got.append(q) or "목록")
+    with LiveConsole() as lc:
+        assert lc.get("/meetings?q=%EC%A3%BC%EA%B0%84")[0] == lc.get("/meetings")[0] == 200
+    assert got == ["주간", ""]
+
+
 def test_missing_clip_is_the_core_not_found_page():
     """녹음 조각 갈래는 플러그인으로 갔고 404 본문은 핵심과 같은 `ui.not_found_page` 다."""
     path = f"/meetings/{MID}/clip/0.wav"

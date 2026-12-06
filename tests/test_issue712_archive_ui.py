@@ -202,8 +202,8 @@ def test_shelf_chip_turns_off_the_all_chip(conn):
     한다 — 보관함은 다른 화면이지 전체의 부분집합이 아니다."""
     on = issues._filter_chips(conn, None, None, None, None, archived=True)
     i_all = on.index("전체")
-    assert 'class="chip on"' not in on[max(0, i_all - 60):i_all]
+    assert 'class="chip on"' not in on[max(0, i_all - 120):i_all]
     # 꺼진 상태에선 「전체」가 켜져 있어야 한다(반대 방향 대조군).
     off = issues._filter_chips(conn, None, None, None, None)
     j = off.index("전체")
-    assert 'class="chip on"' in off[max(0, j - 60):j]
+    assert 'class="chip on"' in off[max(0, j - 120):j]

@@ -72,7 +72,7 @@ def test_page_shows_one_row_with_count_badge(conn, sent, monkeypatch):
         _put(conn, f"2026-10-21T1{m}:00:00", "⛔ 프리플라이트 차단: #782 야간 봇", kind="launch_blocked",
              issue_id=782)
     html = notifications.render_page("t")
-    assert html.count("프리플라이트 차단: #782 야간 봇") == 1 and "⛔" not in html   # 제목 머리 이모지는 화면에서 뗀다(이슈 #2308 판 3)
+    assert html.count(">프리플라이트 차단: #782 야간 봇") == 1 and "⛔" not in html   # 제목 머리 이모지는 화면에서 뗀다(이슈 #2308 판 3)
     assert "×4" in html
     assert "미확인 요구 1건" in html
 

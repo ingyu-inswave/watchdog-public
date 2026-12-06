@@ -184,7 +184,7 @@ def _fixed_card(today):
             '<p class="meta">입력란 밖에서 듣는다. 한글 모드에서도 자판 자리로 '
             '판정한다. Ctrl·Alt 가 붙은 키는 브라우저 몫이다(표에 적힌 것은 예외, '
             'Ctrl+K 는 입력란 안에서도 듣는다).</p>'
-            f"<div>{body}</div></div>")
+            f"<div>{body}{ui.filter_zero('키가')}</div></div>")
 
 
 def render_page(token, *, errors=(), values=None, enabled=None, promo=None, changed=(), query=None, today=None):
@@ -204,20 +204,18 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
     label = _labels()
     bad = {p for p, _why in errors}
     body = ""
-    # 맨 위 거르기 칸(판단 19·21) — 고정 키 줄을 치는 대로 거른다(keys_page.js). 칸 안 f 와 읽는 이의 키 알림
-    # (aria-keyshortcuts)은 단축키 켬일 때만(판단 28 — 끄면 f 가 먹지 않는다).
-    on = ui.hotkeys_on()
-    body += ('<label>' + ui.icon("filter_list")
-             + '<input type="search" data-wd-filter aria-label="단축키 거르기"' + (' aria-keyshortcuts="f"' if on else "")
-             + ' placeholder="키나 하는 일로 거른다 — 예: 답, Esc, 코드" autocomplete="off" spellcheck="false">'
-             + ("<kbd>f</kbd>" if on else "") + "</label>")
+    # 맨 위 거르기 칸(판단 19·21) — 고정 키 줄을 치는 대로 거른다(keys_page.js). 공용 거르기 칸(`ui.filter_box`, 이슈 #20007
+    # 판 3) — 칸 안 f 와 읽는 이의 키 알림(aria-keyshortcuts)은 단축키 켬일 때만(판단 28 — 끄면 f 가 먹지 않는다), 친 글은
+    # 주소 `q` 에 남는다(4절). 거르는 동안 「켜고 끄기」와 고칠 수 있는 키 카드는 접힌다(`data-wd-fhide`).
+    q = ((query or {}).get("q") or [""])[0][:200]
+    body += ui.filter_box("키·하는 일", "키", q=q, keys=("f",))
     if errors:
         title, detail = reject_text(errors, label, changed)
         body += f'<div class="alert" role="alert"><b>{ui.icon("report_problem")}{ui.esc(title)}</b>{detail}</div>'
     done = saved_line(query)
     if done and not errors:
         body += f'<p role="status">{ui.icon("check_circle")}<span>{ui.esc(done)}</span></p>'
-    body += ('<div class="card"><h2>켜고 끄기</h2>'
+    body += ('<div class="card" data-wd-fhide><h2>켜고 끄기</h2>'
              '<label><input type="checkbox" name="hk_enabled" value="1"' + (" checked" if enabled else "")
              + '><span>단축키 사용<span class="meta">끄면 글자 하나짜리 키가 모두 쉬고 레일 글자·칸 안 안내·툴팁의 키가 '
              '사라진다. 레일 맨 아래 「단축키 꺼짐 — 켜기」가 이 화면으로 돌아오는 길이다. Ctrl+K·Shift 두 번·행 메뉴의 화살표는 '
@@ -273,7 +271,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
     # 단추는 고칠 수 있는 카드 끝이다(#760 G6-11) — 읽기 전용 고정 키 표 뒤(문서 맨 끝)에 있어 폰에서 글자 하나 고치고
     # 1,900px 을 내려가야 했다. 채운 단추는 「저장」 하나(판단 19), 「공장값으로」는 테두리(ghost)이고 바꾼 글자를 전부
     # 덮어쓰므로 누르기 전에 한 번 묻는다. 짝에 `.wide` 를 주지 않는다(이슈 #395 C2 — 한쪽이 줄 전체 폭을 요구해 폰 문서가 넘쳤다).
-    body += ('<div class="card"><h2>화면 이동 — <kbd>g</kbd> 다음 글자</h2>'
+    body += ('<div class="card" data-wd-fhide><h2>화면 이동 — <kbd>g</kbd> 다음 글자</h2>'
              '<p class="meta">영문 소문자(g 제외)·숫자·, . ; 한 글자. '
              '화면·바로가기끼리 겹치면 저장되지 않는다. 비우면 글자 없음. '
              '바로가기는 새 탭으로 연다.</p>'
@@ -289,7 +287,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
              + "".join(f"<li>{ui.esc(n)}</li>" for n in NOTES) + "</ul></div>")
     body = (f'<form method="post" action="{ui.base()}/keys/save">'
             f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
-            + body + f'</form><script>{ui.KEYS_PAGE_JS}</script>')
+            + body + f'</form><script>{ui.FILTERBOX_JS}</script><script>{ui.KEYS_PAGE_JS}</script>')
     return ui.page("단축키", body, active="/keys",
                    subtitle="입력란 밖에서 듣는다(Ctrl+K 는 안에서도) · ? 로 언제든")
 

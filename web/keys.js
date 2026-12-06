@@ -453,9 +453,10 @@
     t.focus();t.select();return true;
   }
   /* f — 이 화면의 거르기 칸(#2345 판단 21·22). 거르기 칸 표식([data-wd-filter] — 이슈 화면·/keys) → 코드 블롭의 「파일 안
-     찾기」(#codef, #717 눈 게이트 4차) → 코드 첫 화면 찾기 칸([data-wd-find], #1374) 차례로 처음 보이는 칸. 없으면 아무 일 없음. */
+     찾기」(#codef, #717 눈 게이트 4차) → 코드 첫 화면 찾기 칸([data-wd-find], #1374) 차례로 처음 보이는 칸. 없으면 아무 일 없음.
+     키 없는 거르기 칸([data-wd-nokey] — 대화 목록 부품, #20007 판 3)은 건너뛴다. */
   function focusFind(){
-    var qs=[document.querySelectorAll('[data-wd-filter]'),[document.getElementById('codef')],document.querySelectorAll('[data-wd-find]')];
+    var qs=[document.querySelectorAll('[data-wd-filter]:not([data-wd-nokey])'),[document.getElementById('codef')],document.querySelectorAll('[data-wd-find]')];
     for(var i=0;i<qs.length;i++)for(var j=0;j<qs[i].length;j++){
       var t=qs[i][j];
       if(vis(t)){t.focus();if(t.select)t.select();return true;}

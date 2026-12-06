@@ -160,6 +160,19 @@ def test_unreadable_folder_keeps_filter_and_points_to_code_view(tmp_path, monkey
     assert "data-dh-q" in html                                        # 찾기 칸은 남는다(결정 17)
 
 
+def test_hub_box_is_the_shared_filter_box(folder):
+    """이슈 #20007 판 3 — 칸은 공용 거르기 칸(`ui.filter_box("문서·절 이름", "문서·절", keys=("f", "/"))`). 옛 `dh-bar`·지우기·
+    `/` kbd 는 걷었고, 공용 모듈이 화면 엔진 앞에 실린다. 세는 줄은 치는 동안 안 바뀐다(「문서 N · 절 M」 바꾸기를 걷었다)."""
+    html = docs_page.render_index("머지")
+    tag = re.search(r'<input type="search" data-wd-filter[^>]*>', html).group(0)
+    assert "data-wd-find" in tag and "data-dh-q" in tag and 'data-unit="문서·절"' in tag and 'value="머지"' in tag
+    assert 'placeholder="문서·절 이름 거르기"' in tag and "name=" not in tag
+    assert "dh-bar" not in html and "data-dh-clear" not in html and "data-dh-k" not in html
+    assert html.index(ui.FILTERBOX_JS) < html.index(ui.DOCS_HUB_JS)
+    js = ui.DOCS_HUB_JS
+    assert "W.mount(inp," in js and "'<b>문서 '" not in js and "history.replaceState(history.state, '', u." not in js
+
+
 def test_query_is_kept_in_the_box_and_escaped(folder):
     html = docs_page.render_index('머지 "큐"<b>')
     assert 'value="머지 &quot;큐&quot;&lt;b&gt;"' in html and "<b>\"" not in html
@@ -244,9 +257,10 @@ def test_hub_has_body_search_button_and_zero_hint(folder):
 
 
 def test_hub_zero_heading_has_no_particle_and_no_flex_gaps(folder):
-    """리뷰 반영 — 0건 머리는 친 말 뒤에 조사를 붙이지 않는다(「스냅숏가」). 머리(`h3`)는 flex·gap 8px 이라 글과 칸이
-    따로 놓이면 낫표 안에 빈칸이 보였다 — 글 전체를 한 덩어리(span 하나)로 싼다."""
+    """리뷰 반영 — 0건 머리는 친 말 뒤에 받침 따라 갈리는 조사(「스냅숏가」)를 붙이지 않는다. 머리(`h3`)는 flex·gap 8px 이라
+    글과 칸이 따로 놓이면 낫표 안에 빈칸이 보였다 — 글 전체를 한 덩어리(span 하나)로 싼다. 이슈 #20007 판 3 부터 글꼴은 공용
+    0건 줄과 같은 「「q」에 맞는 …」(「에」는 받침과 상관없다)."""
     html = docs_page.render_index("스냅숏")
     head = html.split('data-dh-zero hidden>', 1)[1].split("</h3>", 1)[0]
-    assert head == "<h3><span>「<span data-dh-zq></span>」 — 이름에 맞는 문서나 절이 없다</span>"
+    assert head == "<h3><span>「<span data-dh-zq></span>」에 맞는 문서나 절이 없다</span>"
     assert "」가 든" not in html

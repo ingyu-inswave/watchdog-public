@@ -80,13 +80,10 @@ def _norm(q):
     return (q.isascii() and q.isdigit()), q.casefold()
 
 
-def _match(iid, title, q):
-    is_num, t = _norm(q)
-    if not t:
-        return True
-    if is_num and str(iid).startswith(t):
-        return True
-    return t in (title or "").casefold()
+def _match(iid, title, q, members=()):
+    """거르기 판정 — 이슈 목록 칸과 같은 규칙(`tracker.filter_match`, 이슈 #20007 판 3 판단 45): 띄어 쓴 낱말 **모두**가
+    제목에 들거나, 번호꼴 낱말(`12`·`#12`)은 표시 번호·구성원 번호 가운데 하나가 그 숫자로 시작하면 맞는다."""
+    return tracker.filter_match(q, title, (iid, *members))
 
 
 def _sessions(conn):
@@ -154,7 +151,6 @@ def gone(conn, iid, *, verdicts, have):
 
 SESSIONS_PATH = "/sessions"
 TOP_MAX = 3                        # 메뉴 시트 꼴(`top`)의 줄 수 상한
-FILTER_HINT = "번호·제목"
 END_ROUNDS = "이슈 없는 세션 — 세션별 보기에서"
 # 끝 줄 「모두 보기」는 이슈 목록으로 간다(이슈 #2417 판단 26) — 대화 찾기·열기는 이슈 목록 행에서 한다.
 # `web/sheet.js` 의 `talkAll` 이 같은 글을 쓴다(test_sheet_talk 가 잰다).
@@ -210,9 +206,9 @@ def _empty(flt, conn, verdicts, have):
             return (f'<div class="tl-empty"><p class="empty">#{int(t)} 은 보관 기간이 지나 대화가 없다'
                     f' (마지막 세션 {ui.esc(last[5:10])})</p>'
                     f'<a class="tl-act" href="{ui.base()}/issues/{int(t)}">#{int(t)} 정보 면 열기</a></div>')
-    return (f'<div class="tl-empty"><p class="empty">「{ui.esc(flt.strip())}」에 맞는 대화가 없다</p>'
-            # 이 링크는 펼침 판 안에서만 보이고 펼침 판 스크립트가 `data-tl-clear` 로 가로챈다 — 주소는 스크립트가 없을 때 몫
-            f'<a class="tl-act" href="{ui.base()}{ALL_HREF}" data-tl-clear>거르기 지우기</a></div>')
+    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추는 거르기 모듈(web/filterbox.js)이 그 자리에서
+    # 창을 연다(창이 없으면 검색 쪽 주소로 간다). 거르기 지우기는 칸 안 지우기 단추·Esc 가 한다
+    return f'<div class="tl-empty">{ui.filter_zero("대화가", q=flt)}</div>'
 
 
 def _end(dropped, n_orphans, flt):
@@ -260,7 +256,7 @@ def _pin_material(conn, now):
 
 def _pin_match(r, flt):
     """고정 행 거르기 — 표시 이슈 번호·제목, 그리고 사슬 구성원 번호(이슈 목록 `tracker.filter_match` 처럼)."""
-    return _match(r["iid"], r.get("title"), flt) or any(_match(m, "", flt) for m in (r.get("member_ids") or ()))
+    return _match(r["iid"], r.get("title"), flt, r.get("member_ids") or ())
 
 
 def _pins(conn, flt, now):
@@ -279,6 +275,11 @@ def _pins(conn, flt, now):
         return [], set()
     skip = {int(r["iid"]) for r in pins} | {int(m) for r in pins for m in (r.get("member_ids") or ())}
     return html, skip
+
+
+def _total(n, flt):
+    """첫 쪽 맨 앞 표지 — 이 글(`data-q`)로 센 대화 수(고정 행 포함, 판단 45). 칸 안 「대화 n건」이 읽는다(web/talklist.js)."""
+    return f'<i hidden data-wd-total="{int(n)}" data-q="{ui.esc(flt.strip())}"></i>'
 
 
 def render_list(q, *, now=None):
@@ -306,8 +307,8 @@ def render_list(q, *, now=None):
             rs = [r for r in rs if r.iid not in skip]
             if not pins and not rs:
                 if flt.strip():
-                    return stale + _empty(flt, conn, verdicts, have)
-                return stale + ui.empty("대화가 없다") + _end(dropped, orphans(sl_rows), flt)
+                    return _total(0, flt) + stale + _empty(flt, conn, verdicts, have)
+                return _total(0, flt) + stale + ui.empty("대화가 없다") + _end(dropped, orphans(sl_rows), flt)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
@@ -323,7 +324,7 @@ def render_list(q, *, now=None):
             if left > 0 else _end(dropped, orphans(sl_rows), flt))
     if pg:                                     # 뒤 쪽은 묶음 머리 없이 줄과 꼬리만 — 글이 「더 보기」 단추 자리에 들어간다
         return "".join(cell(r) for r in chunk) + tail
-    out = stale
+    out = _total(len(pins) + len(rs), flt) + stale
     if pins:
         out += (f'<section class="sl-grp sl-pin tl-grp"><h2 class="sl-sec">고정 <b>{len(pins)}</b></h2>'
                 f'<div class="sl-list tl-list">{"".join(pins)}</div></section>')
@@ -343,10 +344,11 @@ def render_list(q, *, now=None):
 
 def panel(flt, first, *, rid="tl"):
     """거르기 칸과 목록 칸 한 벌(`window.WDTalk.mount` 의 뿌리) — `first` 는 처음 조각. 뿌리 이름이 기본(`tl`)이면 페이지 로드 때
-    저절로 붙는다(그 꼴로 쓰던 `/sessions` 「대화」 보기는 #2417 로 걷었다). 대화 면 머리의 펼침 판은 다른 이름을 줘서 열 때 붙인다."""
+    저절로 붙는다(그 꼴로 쓰던 `/sessions` 「대화」 보기는 #2417 로 걷었다). 대화 면 머리의 펼침 판은 다른 이름을 줘서 열 때 붙인다.
+
+    칸은 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3) — 키 없음(`f` 가 안 온다, Q17)·주소에 안 남김(`url=False`). 화면
+    엔진(web/talklist.js)이 찾는 `data-tl-q` 를 꼬리로 단다."""
     return (f'<div id="{rid}" class="tl-root" data-src="{ui.base()}{SESSIONS_PATH}/talk">'
-            f'<label class="tl-q">{ui.icon("filter_list")}'
-            f'<input type="search" data-tl-q value="{ui.esc(flt)}" placeholder="{FILTER_HINT}"'
-            f' aria-label="대화 거르기 — 번호·제목, 치는 대로" autocomplete="off"></label>'
-            f'<div class="tl-body" data-tl-list>{first}</div></div>')
+            + ui.filter_box("번호·제목", "대화", q=flt, keys=(), url=False, attrs="data-tl-q")
+            + f'<div class="tl-body" data-tl-list>{first}</div></div>')
 

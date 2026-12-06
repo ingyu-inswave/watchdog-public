@@ -47,7 +47,7 @@ def test_issue_row_sheet_lines_in_order_without_decision():
     assert 'href="/issues/5#launch"' in tail and 'href="/issues/5/talk"' in tail and 'href="/issues/5"' in tail
     assert h.count("data-nav-main") == 1                       # Enter 표적은 본문 링크 하나
     assert h.index('<div class="wf-a">') < h.index('<div class="rp-acts" hidden>')
-    assert '<span class="wf-t" data-lp-t>' in h and '<span class="wf-st" data-lp-m ' in h
+    assert '<span class="wf-t" data-lp-t data-wd-name>' in h and '<span class="wf-st" data-lp-m ' in h
 
 
 def test_round_end_row_adds_next_round_line_before_talk():

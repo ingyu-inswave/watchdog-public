@@ -120,23 +120,40 @@ def _set_job(**job):
 def test_o_order_find_status_view_summary_worktrees_teammates(pair):
     _create_view(pair)
     html = codepick.render()
-    marks = ['class="pkfind"', 'data-fs-slot="state_html"', 'data-g="view"', 'class="row pksum"',
+    marks = ['data-wd-filter', 'data-fs-slot="state_html"', 'data-g="view"', 'class="row pksum"',
              'data-g="wt"', 'data-g="other"', 'id="pkmates-edge"', 'data-g="mine"']
     pos = [html.index(m) for m in marks]
     assert pos == sorted(pos), list(zip(marks, pos))
     assert "원격 브랜치 목록" in html and "지금 받기" in html
 
 
-def test_o_has_no_autofocus_and_field_is_name_q(pair):
+def test_o_zero_line_is_the_shared_one_right_after_the_box(pair):
+    """0건(이슈 #20007 판 3 판단 29) — 칸 바로 뒤 공용 0건 줄 하나(「워크트리가」, 숨은 채)가 글과 검색 창 단추를 말하고,
+    칸마다 빈 상태(`data-fempty`)는 받기 상태와 「지금 받기」만 든다(옛 「「q」 — … 어디에도 없다」 줄은 없다). 어느 탭에도
+    걸린 줄이 없을 때만 켜는 것은 codepick.js `zero` 몫이다."""
+    html = codepick.render()
+    box = html.index("data-wd-fbox")
+    z = html.index('<div class="fbox-zero" data-wd-fzero data-subj="워크트리가" hidden>')
+    assert box < z < html.index('pkpane" data-i=') and html.count('<div class="fbox-zero"') == 1
+    assert '<span data-fq>' not in html and '— 워크트리 이름 어디에도 없다.</p>' not in html
+    assert "zero:function()" in ui.CODEPICK_JS and "anyHit" in ui.CODEPICK_JS
+
+
+def test_o_has_no_autofocus_and_field_is_filter_box(pair):
+    """칸은 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3) — 이름이 없고(`name=q` 를 뗐다) `/` 는 `data-wd-find`,
+    `f` 는 `data-wd-filter` 로 온다. 쪽은 보이는 찾기 칸 화면(`findbox`)이라 머리 검색 단추의 `/` 표식이 없다."""
     html = codepick.render(q="meritz")
-    tag = re.search(r'<input id="pkq"[^>]*>', html).group(0)
-    assert 'name="q"' in tag and 'type="search"' in tag and 'class="pkfind"' in tag
+    tag = re.search(r'<input type="search" data-wd-filter[^>]*>', html).group(0)
+    assert "name=" not in tag and "data-wd-find" in tag and 'data-unit="워크트리"' in tag
+    assert 'placeholder="워크트리·브랜치 거르기"' in tag and 'aria-label="워크트리·브랜치 거르기"' in tag
     assert 'value="meritz"' in tag and f'data-delay="{remotebranch.FIND_DELAY_MS}"' in tag
+    assert "찾기</label>" not in html and "pkfind" not in html                 # 옛 「찾기」 레이블 칸이 없다
     assert not re.search(r"<[^>]*\sautofocus[\s>=]", html) and ".focus()" not in ui.CODEPICK_JS
-    assert "input[name=q]" in ui.KEYS_JS                       # `/` → focusSearch 가 이 칸을 찾는다(C34)
+    assert "input[data-wd-find]" in ui.KEYS_JS                 # `/` → focusSearch 가 이 칸을 찾는다(C34)
+    assert html.index(ui.FILTERBOX_JS) < html.index(ui.CODEFIND_JS) < html.index(ui.CODEPICK_JS)
     # 칸은 폼 밖이다 — Enter 가 아무것도 보내지 않는다
-    assert html.rfind("<form", 0, html.index('id="pkq"')) < html.rfind("</form>", 0, html.index('id="pkq"')) \
-        or "<form" not in html[:html.index('id="pkq"')]
+    i = html.index("data-wd-filter")
+    assert html.rfind("<form", 0, i) < html.rfind("</form>", 0, i) or "<form" not in html[:i]
 
 
 def test_main_checkout_pill_replaces_star(pair):
@@ -371,7 +388,7 @@ def test_route_o_passes_q_and_fetched_and_kicks(pair, monkeypatch):
     with LiveConsole() as c:
         code, html = c.get("/o?q=meritz&fetched=edge:0")
     assert code == 200 and kicked == [KEY]
-    assert re.search(r'<input id="pkq"[^>]*value="meritz"', html)
+    assert re.search(r'<input type="search" data-wd-filter[^>]*value="meritz"', html)
 
 
 # ── node: 맞춤 규칙·거르기(결정 5·20, Review Focus 4) ─────────────────────────
@@ -396,6 +413,11 @@ out.local_br = M('feat', ['i13-feat','x'], {local:true});
 out.local_no = M('팀원', ['i13-feat','x'], {local:true});
 out.across   = M('meritz팀원', ['for-meritz','팀원','']);
 out.empty    = M('  ', ['a','b']);
+out.num_hash = M('#13', ['i13-feat','x'], {local:true});
+out.num_pre  = M('#10', ['worktree-i1055-console-ux','a','b']);
+out.num_mid  = M('#55', ['worktree-i1055-console-ux','a','b']);
+out.num_subj = M('#1374', ['for-x','a','고침 #1374 끝']);
+out.num_auth = M('#7', ['for-x','user7','b']);
 console.log(JSON.stringify(out));
 """)
     o = _node(js)
@@ -408,6 +430,13 @@ console.log(JSON.stringify(out));
     assert not o["local_no"]["ok"]                                       # 로컬 줄은 이름만 본다
     assert not o["across"]["ok"]                                         # 칸 사이를 걸치는 말은 안 맞는다
     assert o["empty"]["ok"] and o["empty"]["name"]
+    # 이슈 #20007 판 3 — 공용 거르기 칸 규칙(판단 45)의 「번호 앞자리」가 더해졌다: 번호꼴 말(`#13`)은 이름 칸의 숫자 덩이가
+    # 그 숫자로 시작하면 맞는다(전에는 `#` 까지 글자로 찾아 브랜치 이름에선 늘 안 맞았다). 칠하기는 `#` 를 뗀 숫자
+    assert o["num_hash"]["ok"] and o["num_hash"]["name"] and o["num_hash"]["marks"] == [[1, 3]]
+    assert o["num_pre"]["ok"] and o["num_pre"]["name"]                    # 1055 가 10 으로 시작 — 앞자리
+    assert not o["num_mid"]["ok"]                                         # 1055 가운데의 55 는 앞자리가 아니다
+    assert o["num_subj"]["ok"] and not o["num_subj"]["name"]              # 제목의 「#1374」 글자는 예전처럼 글자로 맞는다
+    assert not o["num_auth"]["ok"]                                        # 번호는 이름 칸에서만 — 작성자의 숫자는 아니다
 
 
 _DOM = r"""
@@ -458,8 +487,9 @@ console.log(JSON.stringify(out));
     assert o["fold"] is False and o["more"] == "2"
     pick = ui.CODEPICK_JS
     i = pick.index("find.addEventListener('keydown'")
-    assert "if(e.isComposing||e.keyCode===229)return;" in pick[i:i + 200]
-    assert "find.addEventListener('input',function(){filter(find.value);});" in pick   # 조합 중에도 거른다
+    assert "if(e.isComposing||e.keyCode===229||" in pick[i:i + 200]
+    # 거르기는 공용 모듈(web/filterbox.js)의 input 듣개가 조합 중에도 `apply` 를 부른다(이슈 #20007 판 3)
+    assert "apply:function(q){filter(q,keeping);" in pick and "inp.addEventListener('input', run);" in ui.FILTERBOX_JS
     wire_src = ui.CODEFIND_JS[ui.CODEFIND_JS.index("function wire("):ui.CODEFIND_JS.index("function vis(")]
     assert "isComposing" not in wire_src                       # 거르기는 조합 중에도 돈다(랜딩 칸 안 키만 비킨다)
 
@@ -474,9 +504,12 @@ def test_codepick_js_field_keys_and_outside_contract():
     i = js.index("find.addEventListener('keydown'")
     field = js[i:js.index("});", i)]
     assert "k==='ArrowDown'" in field and "k==='ArrowUp'" in field and "open(rows()[ri])" in field
-    # Esc: 값이 있으면 비우고, 빈 칸이면 칸을 떠난다
-    assert "if(find.value){find.value='';filter('');}" in field and "find.blur()" in field
+    # Esc 는 공용 모듈 몫(이슈 #20007 판 3) — 값이 있으면 비우고, 빈 칸이면 칸을 떠난다
+    assert "Escape" not in field and "if (inp.value) set(''); else inp.blur();" in ui.FILTERBOX_JS
     assert "e.preventDefault();e.stopPropagation();" in field
+    # Enter: 빈 칸은 칸 안 키가, 글이 있으면 모듈의 `top` 이 고른 줄을 연다(워크트리는 replace 그대로 — 모듈에 주소를 안 넘긴다)
+    assert "k==='Enter'&&!String(find.value||'').trim()" in field
+    assert "top:function(){open(rows()[ri]);return false;}" in js
     # Enter 의 갈래: 원격 줄은 변경 화면(href), 워크트리는 code-server(replace)
     assert "if(r.getAttribute('data-nav')==='push')location.href=h;" in js and "else location.replace(h);" in js
     # 치면 맨 위가 골라진다
@@ -488,9 +521,11 @@ def test_codepick_js_field_keys_and_outside_contract():
 
 
 def test_q_restored_from_url_via_replace_state():
+    """주소 `q` 는 공용 거르기 모듈(web/filterbox.js)이 replaceState 로 고치고(이슈 #20007 판 3), 되살리기는 서버가 칸 값으로
+    그린 것을 모듈이 붙일 때 거른다(`test_route_o_passes_q_and_fetched_and_kicks`)."""
     js = ui.CODEPICK_JS
-    assert "history.replaceState" in js and "URLSearchParams(location.search).get('q')" in js
-    assert "u.searchParams.set('q',q)" in js and "u.searchParams.delete('q')" in js
+    assert "history.replaceState" not in js and "history.replaceState(history.state, ''" in ui.FILTERBOX_JS
+    assert "window.wdFilter.mount(find," in js
     # 「지금 받기」 뒤 돌아올 곳도 친 값을 따른다
     assert "form.pkfetch input[name=back]" in js
 
@@ -514,19 +549,20 @@ El.prototype.querySelectorAll=function(s){
   return this.walk().filter(function(x){return want.every(function(c){return x.cls.indexOf(c)>=0;});});};
 El.prototype.querySelector=function(s){return this.querySelectorAll(s)[0]||null;};
 El.prototype.closest=function(s){for(var e=this;e;e=e.parent){if(s==='[hidden],details:not([open])'&&e.hidden)return e;}return null;};
-var tab=new El(['pktab'],{'data-label':'edge'}),pane=new El(['pkpane']),find=new El(['pkfind']),docL={};
+El.prototype.hasAttribute=function(k){return k in this.attrs;};
+var tab=new El(['pktab'],{'data-label':'edge'}),pane=new El(['pkpane']),find=new El([],{'data-wd-filter':'','data-unit':'워크트리'}),docL={};
 var document={querySelectorAll:function(s){return s==='.pktab'?[tab]:s==='.pkpane'?[pane]:[];},
-  querySelector:function(s){return s==='input.pkfind'?find:null;},
+  querySelector:function(s){return s==='[data-wd-filter]'?find:null;},
   addEventListener:function(t,f){(docL[t]=docL[t]||[]).push(f);}};
 var window={addEventListener:function(){},WDFind:{terms:function(q){return String(q||'').split(/\s+/).filter(Boolean);},
   wire:function(){return {apply:function(){return pane.querySelectorAll('.pkrow').length;},refresh:function(){}};}}};
-var location={href:'http://h/o',search:''},history={state:null,replaceState:function(){}};
+var location={href:'http://h/o',pathname:'/o',search:'',hash:''},history={state:null,replaceState:function(){}};
 function fill(names){
   pane.kids.forEach(function(k){k.parent=null;});pane.kids=[];
   names.forEach(function(n){pane.appendChild(new El(['pkrow'],{'data-ref':'origin/'+n}));});
 }
 fill(['for-a','for-b','for-c']);
-""" + ui.CODEPICK_JS + r"""
+""" + ui.FILTERBOX_JS + ui.CODEPICK_JS + r"""
 function type(v){find.value=v;find.listeners.input.forEach(function(f){f({});});}
 function key(k){var ev={key:k,preventDefault:function(){},stopPropagation:function(){}};find.listeners.keydown.forEach(function(f){f(ev);});}
 function swap(){(docL['wd:fetch-swapped']||[]).forEach(function(f){f({detail:{el:pane,frag:{}}});});}

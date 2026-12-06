@@ -1,11 +1,14 @@
-/* 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount(root)`. 뿌리 안의 거르기 칸(`input[data-tl-q]`)은 치는 대로(250ms 늦춰,
-   Enter 없음 — 판단 39) `root.dataset.src?q=` 로 목록 조각을 받아 목록 칸(`[data-tl-list]`)을 갈고, 「더 보기」
+/* 대화 목록(이슈 #2348 판 1) — `window.WDTalk.mount(root)`. 뿌리 안의 거르기 칸(`input[data-tl-q]`, 공용 `ui.filter_box`)은
+   공용 거르기 모듈(`window.wdFilter`, web/filterbox.js — 이 스크립트 앞에 실린다, 이슈 #20007 판 3)에 붙는다 — 지우기·Esc·수·
+   0건 줄·검색 창은 모듈이 하고, 여기는 치는 대로(150ms 쉰 뒤) `root.dataset.src?q=` 로 목록 조각을 받아 목록 칸
+   (`[data-tl-list]`)을 가는 일(`server`)과 수(`apply` — 받은 조각 맨 앞 표지 `data-wd-total`, 그 표지의 `data-q` 가 지금 글일
+   때만), Enter 로 남은 맨 위 행 열기(`top` — 행이 없으면 모듈이 검색 창)만 넘긴다. 칸은 주소에 안 남긴다(`data-wd-nourl`). 「더 보기」
    (`button[data-tl-more]`)는 `&p=N` 을 받아 그 단추 자리에 줄을 붙인다. 폰(`(pointer:coarse)`)에서 행을 길게 누르면
    (500ms · 8px 움직이면 취소 · 진동 10ms — 판단 38) 시트(`window.esqSheet`)가 대화 면·정보 면을 연다(웹 터미널 줄은 이슈 #2395 에서 걷었다).
    목록과 줄은 서버가 그린다 — 여기서는 갈아 끼우기만 한다. 페이지 로드 때 `#tl` 에 저절로 붙는다. */
 (function(){
   if (window.WDTalk) return;
-  var HOLD_MS = 500, MOVE_PX = 8, BUZZ_MS = 10, WAIT_MS = 250, PENDING_MS = 5000;
+  var HOLD_MS = 500, MOVE_PX = 8, BUZZ_MS = 10, PENDING_MS = 5000;
 
   function tlEsc(s){
     return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; });
@@ -16,7 +19,7 @@
     if (root._tl) return root._tl;
     var api = root._tl = {load: function(){}};          /* 대화 면 펼침 판이 처음 조각을 받을 때 `load` 를 부른다 */
     var input = root.querySelector('input[data-tl-q]'), list = root.querySelector('[data-tl-list]');
-    var src = root.dataset.src, seq = 0, timer = null, retry = null, hold = null;
+    var src = root.dataset.src, seq = 0, retry = null, hold = null;
     if (!list || !src) return api;
 
     function url(extra){
@@ -33,7 +36,7 @@
     function load(){
       var my = ++seq;
       clearTimeout(retry);
-      fetch(url(''), {credentials: 'same-origin'})
+      return fetch(url(''), {credentials: 'same-origin'})
         .then(function(r){ if (!r.ok) throw new Error(r.status); return r.text(); })
         .then(function(t){
           if (my !== seq) return;                       /* 늦게 온 옛 응답은 버린다 */
@@ -58,27 +61,38 @@
         .catch(function(){ btn.disabled = false; });
     }
 
-    function clear(){
-      if (input) { input.value = ''; input.focus(); }
-      load();
+    /* 칸 안 수 — 받은 조각이 그 글로 센 수(고정 행 포함)일 때만. 받는 중이면 수를 비운다 */
+    function count(q){
+      var t = list.querySelector('[data-wd-total]');
+      return {n: t && (t.getAttribute('data-q') || '') === q ? parseInt(t.getAttribute('data-wd-total'), 10) || 0 : null};
     }
 
-    if (input) {
-      input.addEventListener('input', function(){
-        clearTimeout(timer);
-        timer = setTimeout(load, WAIT_MS);
-      });
-      input.addEventListener('keydown', function(e){
-        if (e.key === 'Enter') e.preventDefault();      /* Enter 없음 — 치는 대로 걸러진다 */
+    /* Enter(설계 2.2) — 남은 맨 위 행을 연다. 행 클릭과 같은 길(`click()`)이라 판·시트도 행을 고를 때처럼 접힌다. 행이 없으면
+       null → 모듈이 검색 창을 연다. 목록이 아직 그 글의 조각이 아니면(치자마자 Enter) 그 글로 받고 나서 고른다 */
+    function topRow(){
+      var rs = list.querySelectorAll('a.tl-row[data-iid]');
+      for (var i = 0; i < rs.length; i++) if (!rs[i].hidden) return rs[i];
+      return null;
+    }
+    function top(q){
+      var pick = function(){ var a = topRow(); if (!a) return null; a.click(); return false; };
+      if (count(q).n !== null) return pick();
+      return load().then(pick);
+    }
+
+    if (input && window.wdFilter) {
+      window.wdFilter.mount(input, {
+        apply: count,
+        server: function(){ return load(); },
+        top: top,
+        zero: function(){ return list.querySelector('[data-wd-fzero]'); }
       });
     }
 
     root.addEventListener('click', function(e){
       var t = e.target;
       var m = t.closest && t.closest('button[data-tl-more]');
-      if (m && root.contains(m)) { e.preventDefault(); more(m); return; }
-      var c = t.closest && t.closest('[data-tl-clear]');
-      if (c && root.contains(c)) { e.preventDefault(); clear(); }
+      if (m && root.contains(m)) { e.preventDefault(); more(m); }
     });
 
     /* ── 폰: 행 길게 누르기 → 시트 ── */
@@ -215,8 +229,16 @@
       e.preventDefault();
       if (mode) close(true); else open();
     });
+    /* 거르기 칸 안의 Esc 는 칸 몫이다(공용 모듈 — 한 번 지우고 두 번째에 칸에서 나간다, 이슈 #20007 판 3 판단 28) — 판은
+       칸 밖의 Esc 에만 닫는다(칸에서 나간 뒤 한 번 더). 캡처 단계라 칸 듣개보다 먼저 돈다 — 여기서 비키지 않으면 첫 Esc 가
+       글 대신, 두 번째 Esc 가 칸 나가기 대신 판을 닫는다 */
     document.addEventListener('keydown', function(e){
-      if (mode && e.key === 'Escape') { e.preventDefault(); close(true); }
+      if (!mode || e.key !== 'Escape' || e.isComposing) return;
+      var t = e.target;
+      if (t && t.matches && t.matches('input[data-wd-filter]')) return;
+      /* 위에 검색 창이 떠 있으면(0건 줄 단추가 연다) 그 Esc 는 창을 닫는 것 하나다 — 판까지 한 번에 닫지 않는다 */
+      if (window._sw && window._sw.isOpen && window._sw.isOpen()) return;
+      e.preventDefault(); close(true);
     }, true);
     document.addEventListener('pointerdown', function(e){      /* 판 밖 누름 — 시트는 껍데기가 스크림으로 닫는다 */
       if (mode !== 'panel') return;

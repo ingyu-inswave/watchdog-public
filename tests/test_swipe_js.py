@@ -396,6 +396,9 @@ def test_sheet_back_button_closes_detail():
     assert "history.pushState({esqSheet:1}" in js and "'popstate'" in js
     assert "how==='act'" in js and "stale" in js
     assert re.search(r"function swapDetail\(html, ?opts\)", js)
+    # 시트 위에 쌓인 남의 칸(폰 검색 창 `{sw:1}`)이 걷혀 시트 칸에 내려앉은 뒤로 가기는 시트를 닫지 않는다(#20007 판 3)
+    pop = js[js.index("window.addEventListener('popstate'"):]
+    assert pop.index("history.state.esqSheet) return;") < pop.index("closeSheet('pop')")
 
 
 def test_sheet_swap_detail_drops_full_for_plain_detail():

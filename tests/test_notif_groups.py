@@ -33,9 +33,11 @@ def test_group_head_uses_the_now_row_and_returns_to_the_inbox():
     d = na.decide([_fail(7)])
     nx = {"next": {7: dict(d, iid=7)}, "sess": "ok"}
     html = notifications._group(7, [_r(1, 7), _r(2, 7, read=True)], nx, {7: "제목"}, {7}, token="tok")
-    assert html.startswith('<div class="nx ngrp" data-iid="7" data-kind="fail">')
+    assert html.startswith('<div class="nx ngrp" data-iid="7" data-kind="fail" data-ids="7" data-title="제목">')
     assert 'class="nx-row"' in html and "재시도" in html
     assert f'name="back" value="{flow.NOTIF_BACK}"' in html          # 재시도·내리기 뒤 알림함으로
+    assert html.count('<a class="nx-t" data-wd-name ') == html.count("data-wd-name") == 1     # 칠할 이름은 묶음 머리뿐(#20007)
+    assert html.count("data-title") == 1                                # 묶음 하나가 거르기의 한 줄이다
     assert "data-nav-item" not in html                                  # j/k 한 걸음 = 묶음 하나
     assert "알림 2건 · 안 읽음 1" in html
 
@@ -50,7 +52,7 @@ def test_report_head_seen_form_comes_back_to_the_inbox():
 
 def test_group_without_next_action_folds_to_one_dim_line():
     html = notifications._group(3, [_r(1, 3)], {"next": {}, "sess": "ok"}, {3: "끝난 일"}, {3}, token="tok")
-    assert html.startswith('<details class="nx ngrp none" data-iid="3">')
+    assert html.startswith('<details class="nx ngrp none" data-iid="3" data-ids="3" data-title="끝난 일">')
     assert "지금 할 일 없음 · 알림 1건 · 안 읽음 1" in html
     assert 'href="/issues/3?back=/notifications">#3 끝난 일</a>' in html
 

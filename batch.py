@@ -4466,8 +4466,8 @@ def _job_card(token, job, scheds, runs, now, saved=False, raced=False,
     name = ui.esc(job["name"])
     return (
         f'<article class="card bt{"" if job["enabled"] else " off"}" '
-        f'tabindex="{0 if first else -1}" data-key="job-{job["id"]}">'
-        f'<div class="bt-h"><span class="bt-name" title="{name}">{name}</span>'
+        f'tabindex="{0 if first else -1}" data-key="job-{job["id"]}" data-title="{name}">'
+        f'<div class="bt-h"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
         f'{run_btn}{toggle}</div>'
         f'<div class="bt-pills">{pill}{kind}</div>'
         + (_saved_banner(job, scheds, now) if saved else "")
@@ -4519,7 +4519,7 @@ def _new_job_card(token):
         + f'>{ui.icon("add")} 잡 만들기</button></div></form></details>')
 
 
-def render_page(token, now=None, saved=None, raced=None, gated=None):
+def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
     now = now or tracker._now()
     _ensure_plugin_jobs()
     try:
@@ -4555,17 +4555,20 @@ def render_page(token, now=None, saved=None, raced=None, gated=None):
     on = sum(1 for j in jobs if j["enabled"])
     # 잡 타일 격자(#1078) — 타일 하나하나가 키 층의 항목이다(j/k·↑↓ 는 줄, ← → 는 좌우). 새 잡
     # 만들기 폼은 격자 밖이다.
-    cards_html = '<div class="tilegrid">' + "".join(cards) + '</div>'
+    # 거르기 칸(이슈 #20007 판 4)은 타일을 이름으로 거른다(web/listfind.js). 격자 밖 절은 거르는 동안 접는다(`data-wd-fhide`).
+    cards_html = ('<div class="fbox-bar">' + ui.filter_box("배치 이름", "배치", q=q, lst="[data-wd-tiles]") + '</div>'
+                  '<div class="tilegrid" data-wd-tiles>' + "".join(cards) + '</div>' + ui.filter_zero("배치가"))
 
     import plugin_registry  # 함수 안에서 싣는다 — `_ensure_plugin_jobs` 와 같다
-    body = cards_html + _new_job_card(token) + (
+    body = cards_html + '<div data-wd-fhide>' + _new_job_card(token) + (
         '<p class="meta">배치는 10분마다 도는 <code>batch.timer</code> 가 이 표를 '
         '읽어 실행한다. <b>무엇을 띄우는지는 코드</b>(<code>batch.py</code> 의 '
         '<code>CATALOG</code>)가 들고, <b>언제 몇 번 도는지는 이 화면</b>이 든다.'
         '</p>'
         + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p>'
         # 맨 아래 줄은 조각 자리(이슈 #1051) — edgesquare 가 143 야간 봇 리포트 줄을 꽂는다.
-        + plugin_registry.render_fragments("batch.footer"))
+        + plugin_registry.render_fragments("batch.footer")
+        + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>')
     return ui.page("배치", body, active="/batch",
                    subtitle=f'{on}/{len(jobs)}개 켜짐 · 10분마다 확인')
 

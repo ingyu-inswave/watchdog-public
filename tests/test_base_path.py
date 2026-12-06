@@ -608,11 +608,29 @@ def _plain_console(monkeypatch):
 # 바꾸기 전 HTML 이 옛 지문(5a8cd3…)과 같고, 전후 차이가 그 자리·두 스크립트 줄뿐임을 견줘 확인했다.
 # 판 2 머지 전 리뷰 반영(빈 고정 자리 뒤 절의 맨 위 간격 규칙 — shell.css, sheet.js 주석)이 세 화면을 다시 찍었다. 바꾸기 전
 # HTML 이 앞 지문과 같고, 차이가 shell·sheet 자산 해시 두 줄뿐임을 견줘 확인했다.
+# #20007 판 3 작업 1(거르기 칸 공용 꼴 `.fbox` — shell.css, keys.js `focusFind` 의 `data-wd-nokey` 건너뛰기)이 세 화면을 다시 찍었다.
+# 바꾸기 전 HTML 이 앞 지문과 같고, 차이가 shell·keys 자산 해시 두 줄뿐임을 견줘 확인했다.
+# #20007 판 3 작업 2·3(칩 그리는 함수 둘 — 나눔 단추에 check·data-keepq, 이슈 세 보기 거르기 칸을 공용 `ui.filter_box` 로,
+# 0건 줄을 `ui.filter_zero` 로, 쪽 끝 인라인에 web/filterbox.js 를 issuefind.js 앞에)이 세 화면을 다시 찍었다. 작업 1 커밋(a71fb1a)의
+# HTML 이 앞 지문과 같고, 차이가 shell 자산 해시·나눔 단추 줄·거르기 칸·0건 줄·인라인 두 스크립트뿐임을 견줘 확인했다.
+# #20007 판 3 작업 7(검색 창이 거르기 칸 글로 열림 — searchwin.js, 키 바탕 Esc 정리 — kbdbase.js: 셸 자산 해시)과 이슈 칠하기
+# 자리(차례별 행 `.wf-t` 의 data-wd-name, issuefind.js `names`)가 세 화면을 다시 찍었다. 작업 5 커밋(6e4722f)과 지금 트리를 같은
+# 자리(git 밖 사본)에서 찍어 견줘, 차이가 shell 자산 해시 한 줄·행의 data-wd-name·인라인 issuefind.js 의 names 뿐임을 확인했다.
+# #20007 판 3 라이브 하네스 수리(칸 안 수 천 단위 쉼표 — 인라인 filterbox.js, 상태별 0건 줄 — 인라인 issuefind.js, 상세 시트가
+# 먼저 먹은 Esc 를 비킴 — sheet.js 자산 해시)가 세 화면을 다시 찍었다. d436c5f 를 git 밖 사본에서 찍어 앞 지문과 같음을 보고,
+# 지금 트리와 견줘 차이가 sheet 자산 해시 한 줄과 인라인 두 스크립트뿐임을 확인했다.
+# 이어서 sheet.js 의 뒤로 가기(시트 칸 위에 쌓인 폰 검색 창 칸이 걷힌 것은 시트를 닫지 않음)가 세 화면을 다시 찍었다 — 0a22891
+# 사본이 앞 지문과 같고, 차이가 sheet 자산 해시 한 줄뿐임을 견줘 확인했다.
+# 판 3 머지 전 리뷰 반영(인라인 filterbox.js — 다시 붙일 때 빠진 칸 칠하기 버림·Shift+Enter 비킴, 인라인 issuefind.js 주석)이
+# `/issues` 만 다시 찍었다 — 8846e25 사본이 앞 지문과 같고, 차이가 그 두 인라인 스크립트 줄뿐임을 견줘 확인했다.
+# #20007 판 4 작업 1(네 목록의 거른 행 숨김·칸 감싸개 `.fbox-bar` — shell.css, 나눠 싣는 목록 엔진 `paged`·`eng.url` 글자 꼴 — 인라인
+# filterbox.js)이 세 화면을 다시 찍었다 — 6d217bc 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 인라인
+# 스크립트뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "6674dfe83bd93b8df63d65a793713905d3d56accc4175a7e18d045b9593f3ad8"),
-    "/issues": (200, "9da51b0ab31760b8d458319e3d9f7200c124062b1d2a9cf5352ad79e6a03d3bd"),
-    "/settings": (200, "8196d52cd0911d5690957e92fe60d194959e7bf7a48bd5e146afd358d681107b"),
+    "/": (200, "60db55889aef8f0b1ff7f2d64c25af0fb1e11abde0599adccdc6b8c787453cd3"),
+    "/issues": (200, "679fc05458137364f2ce7cb4d50b6840521ab93ecacd583c6778a3d2664e932b"),
+    "/settings": (200, "ff8d846e157fc71814cd2b1cb43815a395ca0a36486c83e6a95f0e78bb7a7337"),
 }
 
 

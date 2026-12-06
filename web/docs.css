@@ -12,19 +12,7 @@
 .dh .msr{font-size:20px;vertical-align:middle;flex:none}
 .dh [hidden]{display:none!important}
 
-/* ── 찾기 칸과 세는 줄 ── */
-.dh-bar{display:flex;align-items:center;gap:8px;height:48px;padding:0 8px 0 12px;background:var(--surface);
-  border:1px solid var(--control-border);border-radius:8px}
-.dh-bar:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
-.dh-bar>.msr{color:var(--muted)}
-/* 전역 `input[type=search]`(테두리·바탕·여백)를 이기는 특이도 — 칸의 테두리는 `.dh-bar` 가 갖는다 */
-.dh-bar input.dh-q{flex:1;min-width:0;height:40px;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--text);
-  font-family:inherit;font-size:16px;line-height:1.5;font-weight:400;outline:0}
-.dh-q::placeholder{color:var(--muted);opacity:1}
-.dh-q::-webkit-search-cancel-button{display:none}
-.dh-clr{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;
-  border-radius:4px;background:transparent;color:var(--muted);cursor:pointer;flex:none}
-.dh-clr:hover{background:var(--surface-2);color:var(--text)}
+/* ── 찾기 칸과 세는 줄 ── 칸은 공용 `.fbox`(ui.filter_box, 셸 CSS — 이슈 #20007 판 3) */
 .dh-sub{display:flex;align-items:center;gap:12px;min-height:40px;margin:4px 0 8px;padding:0 0 0 4px}
 .dh-meta{flex:1;min-width:0;font-size:12px;color:var(--muted)}
 .dh-meta b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
@@ -159,10 +147,7 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 
 /* ── 폰(프로필 5절 판정 하나) ── */
 @media (max-width:1179px) and (pointer:coarse){
-  .dh-bar{padding:0 0 0 12px}
-  .dh-bar kbd,.dh-hint{display:none}
-  .dh-bar input.dh-q{height:44px}
-  .dh-clr{width:44px;height:44px}
+  .dh-hint{display:none}
   .dh-sub{min-height:44px}
   .dh-sub .dh-body{line-height:44px}
   .dh-gh{height:48px}

@@ -5,6 +5,7 @@
 """
 import re
 import sqlite3
+import urllib.parse
 
 import auth
 import flow
@@ -200,6 +201,7 @@ _CSS = ('<style>'
         '.nchips .chip.on{background:var(--sel-bg);color:var(--text);border-color:var(--accent)}'
         '.nchips .chip .msr{font-size:16px;line-height:1}'
         '.nmore{display:contents}'
+        '[data-wd-nmore][hidden]{display:none}'
         '.nmore>summary{list-style:none;cursor:pointer}'
         '.nmore>summary::-webkit-details-marker{display:none}'
         '.nmore-list{position:absolute;left:0;right:0;top:100%;z-index:30;margin-top:4px;padding:12px 16px;'
@@ -223,47 +225,50 @@ _CSS = ('<style>'
         '</style>')
 
 
-def _qs(kinds):
-    """고른 종류 → 쿼리 조각(`kind=a&kind=b`). 비면 빈 글(「모두」)."""
-    return "&".join(f"kind={k}" for k in kinds)
+def _href(kinds, q="", n=0):
+    """알림함 주소 — 줄 상한 `n`, 고른 종류(`kind=a&kind=b`, 비면 「모두」), 거르기 글 `q`. 글의 꼴은 거르기 모듈 `enc` 와 같다
+    (`~` 까지 %XX — `ui.filter_zero`). 화면의 링크는 `data-keepq` 를 함께 달아 치는 동안 모듈이 글을 고친다(이슈 #20007 판 4)."""
+    ps = ([f"n={n}"] if n else []) + [f"kind={k}" for k in kinds]
+    if q:
+        ps.append("q=" + urllib.parse.quote(q, safe="").replace("~", "%7E"))
+    return "/notifications" + ("?" + "&".join(ps) if ps else "")
 
 
-def _chips(kinds):
+def _chips(kinds, q=""):
     """「모두」 + 칩 넷 + 「갈래 더」(판단 9·17). 처음 열면 「모두」다(결정 2308.1 답 3 — 모든 갈래가 섞여 보인다).
     켜진 칩은 `check` 아이콘 + `--sel-bg`. 칩에 수를 달지 않는다. 고른 종류 묶음이 칩 하나와 같을 때 그 칩이 켜지고,
     그 밖의 고름(체크 목록에서 고른 것, 칩 밖 종류 하나의 옛 즐겨찾기 `?kind=merge`)은 「갈래 더」가 켜진다 — 칩 종류 하나의 옛
-    즐겨찾기는 `parse_kinds` 가 이미 그 칩 묶음으로 접었다."""
+    즐겨찾기는 `parse_kinds` 가 이미 그 칩 묶음으로 접었다. 칩은 거르기 글 `q` 와 AND 라 주소가 그 글을 지닌다."""
     sel = set(kinds)
-    out = [_chip("모두", (), not sel)]
+    out = [_chip("모두", (), not sel, q)]
     on_chip = False
     for name, ks in CHIPS:
         on = bool(sel) and sel == set(ks)
         on_chip = on_chip or on
-        out.append(_chip(name, ks, on))
-    out.append(_more_box(kinds, bool(sel) and not on_chip))
+        out.append(_chip(name, ks, on, q))
+    out.append(_more_box(kinds, bool(sel) and not on_chip, q))
     return f'<div class="chips nchips">{"".join(out)}</div>'
 
 
-def _chip(label, kinds, on):
-    href = "/notifications" + (f"?{_qs(kinds)}" if kinds else "")
-    mark = ui.icon("check") if on else ""
-    cur = ' aria-current="true"' if on else ""
-    return (f'<a class="chip{" on" if on else ""}"{cur} href="{ui.addr(ui.esc(href))}">'
-            f"{mark}{ui.esc(label)}</a>")
+def _chip(label, kinds, on, q=""):
+    return ui.filter_chip(label, _href(kinds, q), on, keepq=True)
 
 
-def _more_box(kinds, on):
-    """「갈래 더」 단추(`filter_list`) — 누르면 칩 넷이 안 덮는 종류 전부의 체크 목록이 뜬다(GET 폼, `?kind=` 반복). 고른
-    종류 가운데 목록 쪽 것은 미리 체크돼 있다. 폼은 고른 칩 종류를 싣지 않는다 — 체크 목록은 「이 종류들만 보기」다."""
+def _more_box(kinds, on, q=""):
+    """「갈래 더」 단추 — 누르면 칩 넷이 안 덮는 종류 전부의 체크 목록이 뜬다(GET 폼, `?kind=` 반복). 고른 종류 가운데 목록
+    쪽 것은 미리 체크돼 있고, 접힌 채로도 그 수를 「갈래 더 · 3」으로 말한다. 아이콘은 없다 — `filter_list` 는 거르기 칸의
+    것이다(이슈 #20007 판단 37). 폼은 고른 칩 종류를 싣지 않는다 — 체크 목록은 「이 종류들만 보기」다. 거르기 글은 숨은 칸이 싣는다."""
     sel = set(kinds)
+    picked = sum(1 for k in more_kinds() if k in sel)
     boxes = "".join(
         f'<label><input type="checkbox" name="kind" value="{ui.esc(k)}"{" checked" if k in sel else ""}>'
         f'{ui.esc(_label(k))}</label>' for k in more_kinds())
-    head = f'{ui.icon("check") if on else ""}{ui.icon("filter_list")}갈래 더'
+    head = f'{ui.icon("check") if on else ""}갈래 더' + (f" · {picked}" if picked else "")
     return (f'<details class="nmore"><summary class="chip{" on" if on else ""}">{head}</summary>'
             f'<form class="nmore-list" method="get" action="{ui.base()}/notifications">'
+            f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
             f'<fieldset class="nmore-g" aria-label="더 볼 갈래">{boxes}</fieldset>'
-            f'<div class="btns"><a class="btn ghost" href="{ui.base()}/notifications">모두 보기</a>'
+            f'<div class="btns"><a class="btn ghost" href="{ui.esc(ui.addr(_href((), q)))}" data-keepq>모두 보기</a>'
             '<button type="submit" class="btn ghost">고른 갈래 보기</button></div></form></details>')
 
 
@@ -275,19 +280,19 @@ def _filter_name(kinds):
     return "·".join(_label(k) for k in kinds)
 
 
-def _filter_line(kinds):
+def _filter_line(kinds, q=""):
     """켜진 거르기와 해제 링크 한 줄(#760 G1-9·G1-12). 필터가 걸렸다는 말은 이 줄 하나가 한다(머리 부제는 이슈 #2308 에서
     걷었다) — 칩 줄 바로 앞이라 필터를 말하는 자리와 바꾸는 자리가 붙는다. 「모두」에선 안 그린다."""
     if not kinds:
         return ""
     return (f'<p class="meta">{ui.esc(_filter_name(kinds))} 알림만 보는 중 · '
-            f'<a href="{ui.base()}/notifications">해제</a></p>')
+            f'<a href="{ui.esc(ui.addr(_href((), q)))}" data-keepq>해제</a></p>')
 
 
-def _more_link(kinds, n):
-    href = f"/notifications?n={n + PAGE}" + (f"&{_qs(kinds)}" if kinds else "")
-    return ('<div class="btns"><a class="btn ghost wide" '
-            f'href="{ui.addr(ui.esc(href))}">더 보기(다음 {PAGE})</a></div>')
+def _more_link(kinds, n, q=""):
+    """거르는 동안은 거른 결과의 다음 쪽이다(이슈 #20007 판단 40). 친 글과 목록이 안 맞은 동안은 `web/listfind.js` 가 숨긴다."""
+    return ('<div class="btns" data-wd-nmore><a class="btn ghost wide" '
+            f'href="{ui.esc(ui.addr(_href(kinds, q, n + PAGE)))}" data-keepq>더 보기(다음 {PAGE})</a></div>')
 
 
 # 본문 미리보기 길이. **후보를 뽑는 자리와 화면에 내는 자리가 같은 글이라야
@@ -412,16 +417,20 @@ def _row(r, known=frozenset(), *, grouped=False):
 
     제목은 머리 이모지를 뗀 글이다(`strip_emoji` — 화면에서만). 상세 줄의 내용은 한 줄이다:
     `시각 · 종류 · 상태 낱말 · #N · 본문`. 본문에 제 줄을 주지 마라(리뷰 1차 Important 2). 이슈별 묶음
-    안(`grouped`)에서는 `#N` 을 뺀다 — 묶음 머리가 이미 그 이슈다."""
+    안(`grouped`)에서는 `#N` 을 뺀다 — 묶음 머리가 이미 그 이슈다.
+
+    거르기 칸이 보는 재료(`data-title`·`data-wd-name`, 이슈 #20007 판 4)는 묶음 밖 행에만 단다 — 묶음은 통째로 한 줄이다."""
     br = branch_of(r["kind"])
     name, icon = BRANCHES[br]
+    title = ui.esc(strip_emoji(r["title"]))
+    find, mark = ("", "") if grouped else (f' data-title="{title}"', " data-wd-name")
     unread = "" if r.get("is_read") else " unread"
     body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
     st = status_word(r)
-    return (f'<div class="row nrow{unread}" data-branch="{br}">'
+    return (f'<div class="row nrow{unread}" data-branch="{br}"{find}>'
             f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
             f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
-            f'<div class="row-name">{ui.esc(strip_emoji(r["title"]))}{_fold_badge(r)}</div></a>'
+            f'<div class="row-name"{mark}>{title}{_fold_badge(r)}</div></a>'
             f'<div class="row-detail">{ui.ts(r["at"])} · '
             f'{ui.esc(_label(r["kind"]))}'
             f'{" · " + st if st else ""}'
@@ -490,7 +499,9 @@ def _count_text(rows):
 
 def _group(iid, rows, nx, titles, known, *, token):
     """이슈 하나의 묶음. 할 일이 있으면 머리 행(「지금」 행과 같은 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
-    세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다."""
+    세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다.
+    거르기 칸은 묶음 뿌리의 번호·이슈 제목을 보고 머리 이름을 칠한다(이슈 #20007 판 4)."""
+    find = f' data-ids="{iid}" data-title="{ui.esc(titles.get(iid) or "")}"'
     title = f"#{iid} {titles.get(iid) or ''}".rstrip()
     href = f"/issues/{iid}?back=/notifications"
     items = "".join(_row(r, known, grouped=True) for r in rows)
@@ -498,10 +509,10 @@ def _group(iid, rows, nx, titles, known, *, token):
     d = nx["next"].get(iid) if nx else None
     if d is not None:
         # j/k 한 걸음은 묶음 하나다(묶음 뿌리가 `[data-rows] > *`) — 머리 행이 제 걸음(`data-nav-item`)을 또 가지면
-        # 같은 묶음에서 두 번 선다.
-        head = next_view.row_html(d, token=token,
-                                  back=flow.NOTIF_BACK).replace(" data-nav-item", "", 1)
-        return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}">{head}'
+        # 같은 묶음에서 두 번 선다. 칠할 이름 표지도 여기서 단다 — 「지금」 화면의 같은 행은 글자 그대로 둔다.
+        head = (next_view.row_html(d, token=token, back=flow.NOTIF_BACK)
+                .replace(" data-nav-item", "", 1).replace('<a class="nx-t"', '<a class="nx-t" data-wd-name', 1))
+        return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}"{find}>{head}'
                 f'<p class="ngrp-n meta">{count}</p>{items}</div>')
     if nx is None:
         why = "지금 할 일을 읽지 못했다"
@@ -510,12 +521,12 @@ def _group(iid, rows, nx, titles, known, *, token):
     else:
         why = None
     if why:
-        return (f'<div class="nx ngrp none" data-iid="{iid}"><div class="ngrp-s">'
-                f'<a class="nx-t" href="{ui.addr(href)}">{ui.esc(title)}</a>'
+        return (f'<div class="nx ngrp none" data-iid="{iid}"{find}><div class="ngrp-s">'
+                f'<a class="nx-t" data-wd-name href="{ui.addr(href)}">{ui.esc(title)}</a>'
                 f'<span class="meta">{ui.esc(why)} · {count}</span></div>{items}</div>')
     # 접힌 묶음도 제목은 이슈로 가는 링크다 — j/k 가 접힌 묶음에서 숨은 알림 행 링크를 집지 않게 summary 안에 둔다.
-    return (f'<details class="nx ngrp none" data-iid="{iid}"><summary class="ngrp-s">'
-            f'<a class="nx-t" href="{ui.addr(href)}">{ui.esc(title)}</a>'
+    return (f'<details class="nx ngrp none" data-iid="{iid}"{find}><summary class="ngrp-s">'
+            f'<a class="nx-t" data-wd-name href="{ui.addr(href)}">{ui.esc(title)}</a>'
             f'<span class="meta">지금 할 일 없음 · {count}</span></summary>{items}</details>')
 
 
@@ -536,59 +547,105 @@ EMPTY_FILTER = "고른 갈래에 알림이 없다 — 「모두」를 누르면 
 LOAD_FAIL = "알림을 읽지 못했다"
 
 
-def _load_fail(kinds, err):
+def _load_fail(kinds, err, q=""):
     """적재 실패 한 줄(이슈 #2308 판 3, 구현자 몫 「알림 적재 실패」) — 칩 줄은 살리고(어디를 보던 중인지 남는다) 목록
-    자리에 사유 한 줄과 다시 읽을 길을 둔다. 설정 폼은 설정도 못 읽었으니 안 그린다."""
+    자리에 사유 한 줄과 다시 읽을 길을 둔다. 설정 폼은 설정도 못 읽었으니 안 그린다. 거르기 칸도 안 그린다(거를 목록이
+    없다) — 글은 주소와 링크가 지닌다."""
     why = str(err) or err.__class__.__name__
-    href = "/notifications" + (f"?{_qs(kinds)}" if kinds else "")
     return ui.page("알림", "".join([
-        _CSS, _filter_line(kinds), _chips(kinds),
+        _CSS, _filter_line(kinds, q), _chips(kinds, q),
         f'<p class="meta nfail" role="alert">{ui.icon("warning")} {LOAD_FAIL} — {ui.esc(why)} · '
-        f'<a href="{ui.addr(ui.esc(href))}">다시 읽기</a></p>']), active="/notifications")
+        f'<a href="{ui.esc(ui.addr(_href(kinds, q)))}" data-keepq>다시 읽기</a></p>']), active="/notifications")
 
 
-def render_page(token, *, kind="", n=PAGE):
+def _find(conn, rows, q):
+    """거르기 글에 맞는 행과 그 묶음 수(이슈 #20007 판 4, 판단 45). 이슈 묶음에 드는 행은 이슈 번호·제목으로, 묶음 밖 행은 화면에
+    보이는 첫 줄(머리 이모지 뗀 제목)로 맞춘다 — 본문은 검색 창 몫이다. 규칙은 `tracker.filter_match` 한 벌이라 화면 맞춤
+    (web/filterbox.js `match`)과 같은 답이다."""
+    meta = tracker.issue_meta_map(conn, {int(r["issue_id"]) for r in rows if r.get("issue_id")})
+
+    def hit(r):
+        iid = int(r["issue_id"]) if r.get("issue_id") else None
+        if iid in meta:
+            return tracker.filter_match(q, meta[iid]["title"], (iid,))
+        return tracker.filter_match(q, strip_emoji(r["title"]))
+
+    rows = [r for r in rows if hit(r)]
+    return rows, len(grouped(rows, meta))
+
+
+def _list_inner(conn, token, kinds, n, q, me):
+    """목록 뿌리(`[data-wd-nlist]`)의 안쪽 — 거르기 칸이 통째로 갈아 끼우는 조각이다. 맨 앞 표지는 이 목록을 거른 글(`data-q`)과
+    그 글로 센 묶음 수(글이 없으면 빈 글, `talklist._total` 과 같은 꼴)다. DB 예외는 그대로 올린다."""
+    total = ""
+    if q:
+        # 실린 줄 밖까지 걸려야 해 상한 없이 읽는다(원장은 30일 보존). 2026-12 실측 접은 5,935행 0.04초.
+        rows, total = _find(conn, notify.recent(conn, kind=kinds, limit=-1, notice=None, user=me, fold=True), q)
+    else:
+        # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
+        # 같은 날 같은 제목은 한 줄로 접는다(이슈 #1321) — 목록과 미확인 수가 같은 줄 단위다.
+        rows = notify.recent(conn, kind=kinds, limit=n + 1, notice=None, user=me, fold=True)
+    more = len(rows) > n
+    rows = rows[:n]
+    out = [f'<i hidden data-wd-total="{total}" data-q="{ui.esc(q)}"></i>']
+    if rows:
+        # 이슈 참조 확인은 **conn 을 쥔 채 한 번**(이슈 #715) — 화면에 그릴 행만 본다.
+        meta = issue_meta(conn, rows)
+        # 묶음 머리(이슈 #1327 2라운드) — 묶을 이슈가 있을 때만 판정을 모은다(세션 목록·대화 기록을 읽는 일이다).
+        titles = _titles(rows, meta)
+        nx = next_by_issue(conn) if titles else None
+        # 알림 행은 .rows 밖에 서서 j/k 모집단에 못 들었다 — 자식 하나하나가 행인
+        # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
+        # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
+        out.append('<div data-rows style="display:contents">'
+                   + _list_html(rows, set(meta), nx, titles, token=token) + '</div>')
+        if more:
+            out.append(_more_link(kinds, n, q))
+    elif not q:
+        # 빈 상태 한 줄 — 무엇을 보던 중이고 무엇을 하면 되는지(구현자 몫).
+        out.append(ui.empty(EMPTY_FILTER if kinds else EMPTY_ALL))
+    out.append(ui.filter_zero("알림이", "" if rows else q))
+    return "".join(out)
+
+
+def render_list_fragment(token, *, kind="", n=PAGE, q=""):
+    """`/notifications?frag=list` — 거르기 칸이 치고 쉴 때 받는 목록 조각(web/listfind.js). 실패는 예외 그대로 올린다 — 라우트가
+    500 을 내고 화면은 앞 목록을 지킨다."""
+    conn = tracker.connect()
+    try:
+        return _list_inner(conn, token, parse_kinds(kind), n, (q or "").strip(), auth.acting_user())
+    finally:
+        conn.close()
+
+
+def render_page(token, *, kind="", n=PAGE, q=""):
     """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다). 비면 「모두」 — 처음 열면 모든 갈래가 섞여
     보인다(결정 2308.1 답 3). 옛 기본 목록(요구만 + 아래 접힌 통지 묶음, 이슈 #534)은 이 답으로 걷었다 — 「모두」가 통지까지
-    한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다."""
+    한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다. `q` 는 거르기 칸의 글이다(이슈 #20007
+    판 4) — 칩과 AND 이고 머리 카드 수에는 안 건다(판단 40)."""
     kinds = parse_kinds(kind)
+    q = (q or "").strip()
     me = auth.acting_user()          # 개인 콘솔은 None — 개인 사람 하나
     try:
         conn = tracker.connect()
         try:
-            # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
-            # 같은 날 같은 제목은 한 줄로 접는다(이슈 #1321) — 목록과 미확인 수가 같은 줄 단위다.
-            rows = notify.recent(conn, kind=kinds, limit=n + 1, notice=None, user=me, fold=True)
+            listing = _list_inner(conn, token, kinds, n, q, me)
             pref = notify.load_pref(conn, me)
             unread = notify.unread_count(conn, user=me, fold=True)
-            more = len(rows) > n
-            rows = rows[:n]
-            # 이슈 참조 확인은 **conn 을 쥔 채 한 번**(이슈 #715).
-            meta = issue_meta(conn, rows)
-            known = set(meta)
-            # 묶음 머리(이슈 #1327 2라운드) — 묶을 이슈가 있을 때만 판정을 모은다(세션 목록·대화 기록을 읽는 일이다).
-            titles = _titles(rows, meta)
-            nx = next_by_issue(conn) if titles else None
+            notices = notify.unread_count(conn, notice=True, user=me, fold=True) if unread else 0
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return _load_fail(kinds, e)
+        return _load_fail(kinds, e, q)
     # 「모두 읽음」은 **머리**에 있다(이슈 #240 E3-17) — 200건 아래 y=20,533
     # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
-    body = [_CSS, _head(token, unread), _filter_line(kinds), _chips(kinds)]
-    if rows:
-        # 알림 행은 .rows 밖에 서서 j/k 모집단에 못 들었다 — 자식 하나하나가 행인
-        # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
-        # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
-        body.append('<div data-rows style="display:contents">'
-                    + _list_html(rows, known, nx, titles, token=token) + '</div>')
-        if more:
-            body.append(_more_link(kinds, n))
-    else:
-        # 빈 상태 한 줄 — 무엇을 보던 중이고 무엇을 하면 되는지(구현자 몫).
-        body.append(ui.empty(EMPTY_FILTER if kinds else EMPTY_ALL))
-    body.append(_warn_if_restrictive(pref))
-    body.append(_pref_form(token, pref))
+    body = [_CSS, _head(token, unread, notices, q),
+            '<div class="fbox-bar">', ui.filter_box("이슈 번호·제목", "알림 묶음", q=q, lst="[data-wd-nlist]"), '</div>',
+            _filter_line(kinds, q), _chips(kinds, q),
+            f'<div data-wd-nlist>{listing}</div>',
+            # 목록 밖 절(경고 줄·설정)은 거르는 동안 접는다
+            f'<div data-wd-fhide>{_warn_if_restrictive(pref)}{_pref_form(token, pref)}</div>',
+            f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>']
     # 머리에는 제목만 선다(이슈 #2308 판단 1·2). 켜진 종류는 칩 줄 앞 `_filter_line`(「결정 알림만 보는 중 · 해제」)이
     # 말한다 — 옛 부제 「결정만」은 같은 말을 머리에 한 번 더 세웠다(#760 G1-12 가 부제로 옮긴 뒤 G1-9 가 본문 줄을 더했다).
     # 수는 머리 카드 한 자리가 말한다.
@@ -613,7 +670,7 @@ def _warn_if_restrictive(pref):
                     "아래 설정에서 되돌릴 수 있다")
 
 
-def _head(token, unread):
+def _head(token, unread, notices=0, q=""):
     """머리 카드 — 「미확인 요구 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전
     `/notifications/read` + `all=1` 그대로다(`handle_read`).
 
@@ -627,17 +684,20 @@ def _head(token, unread):
         return ""
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">미확인 요구 {unread}건</span></div>'
-            + _read_all_form(token) + '</div>')
+            + _read_all_form(token, unread + notices, q) + '</div>')
 
 
-def _read_all_form(token):
+def _read_all_form(token, n, q=""):
+    """거르는 동안은 대상 수를 단추 글에 박는다(「543건 모두 읽음」, 이슈 #20007 판단 41) — 동작은 거른 것만이 아니라 전부다.
+    `n` 은 이 동작이 읽음으로 바꾸는 미확인 요구와 통지의 합이고, 단위는 머리 카드·목록과 같은 접은 줄이다. 치고 지우는 동안의
+    글은 `web/listfind.js` 가 `data-n` 으로 바꾼다."""
     return (f'<form method="post" action="{ui.base()}/notifications/read" '
             'style="margin:0">'
             f'{ui.hidden("token", token)}{ui.hidden("all", "1")}'
             # 높이는 공용 `.btn` 이 정한다 — 터치 44px 하한은 shell.css 의 coarse 블록이, 마우스 32px 은
             # #1077 크기 토큰이 준다(인라인 44px 은 데스크톱에서 혼자 큰 버튼이 됐다)
             '<button type="submit" class="btn ghost wide">'
-            f'{ui.icon("check")} 모두 읽음</button>'
+            f'{ui.icon("check")} <span data-wd-readall data-n="{n}">{f"{n:,}건 " if q else ""}모두 읽음</span></button>'
             "</form>")
 
 

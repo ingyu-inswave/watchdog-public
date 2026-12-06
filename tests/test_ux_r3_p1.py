@@ -241,7 +241,7 @@ def test_g1_12_kind_page_subtitle_names_the_filter_and_offers_a_clear():
     # 머리 부제 「결정만」은 걷었다(이슈 #2308) — 필터를 말하는 자리는 칩 줄 앞 한 줄 하나다
     assert '<p class="sub">' not in html
     assert re.search(r'<p class="meta">결정 알림만 보는 중 · '
-                     r'<a href="/notifications">해제</a></p>', html)
+                     r'<a href="/notifications" data-keepq>해제</a></p>', html)
     # 해제 줄은 칩 줄 바로 앞 — 필터를 말하는 자리와 바꾸는 자리가 붙는다
     assert html.index(">해제</a>") < html.index('class="chips nchips"')
 

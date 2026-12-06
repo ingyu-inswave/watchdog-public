@@ -172,10 +172,12 @@ def test_correspondence_rows_present(world, monkeypatch):
         11: "열 워크트리가 없다" in empty_o,
         13: bool(view_url) and "remote-view-edge" in view_url and codeopen.url("remote-view-edge") == "/o/remote-view-edge",
         14: 'href="/o" target="_blank" rel="noopener" data-hk="k">code-server<' in drawer,
-        15: "input[name=q],input[data-wd-find]" in ui.KEYS_JS and 'name="q"' in om and "data-wd-find" in land,
+        # /o 칸은 공용 거르기 칸이라 이름이 없고 `data-wd-find` 로 `/` 가 온다(이슈 #20007 판 3)
+        15: "input[name=q],input[data-wd-find]" in ui.KEYS_JS and "data-wd-find" in om and "data-wd-find" in land,
         16: ui.HOTKEY_DEFAULTS.get("/code") == "v",
         17: '<div class="cardgrid wide" id="lgrid"' in land,
-        18: land.count('name="ref"') == 1 and ">열기</button>" in land and 'action="/code"' in land,
+        # 「열기」 단추는 뗐다 — Enter 가 같은 일(이슈 #20007 판 3 결정 이력 6)
+        18: land.count('name="ref"') == 1 and 'enterkeyhint="go"' in land and 'action="/code"' in land,
         19: codeview.landing_target("", "", "1") == (KEY, "develop"),
         20: 'data-ref="i13-feat"' in held and "워크트리 i13-feat" in held and " · 이 판 " in held and "미커밋 " in held,
         21: 'class="row lbase"' in land and 'href="/code/edge/develop/tree"' in land and ">변경 보기</a>" in land,

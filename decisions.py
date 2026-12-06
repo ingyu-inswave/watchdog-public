@@ -2036,10 +2036,7 @@ def render_page(token, q):
             f'(최근 {REVERT_DAYS}일) — '
             f'<a href="{ui.base()}/decisions?f=revert">되돌릴 수 있음</a></p>')
 
-    chips = "".join(
-        f'<a class="chip{" on" if f == v else ""}" '
-        f'href="{ui.base()}/decisions{"?f=" + v if v else ""}">{ui.esc(label)}</a>'
-        for v, label in _FILTERS)
+    chips = "".join(ui.filter_chip(label, "/decisions" + ("?f=" + v if v else ""), f == v) for v, label in _FILTERS)
     # 답 폼 스크립트(`web/decide.js`)는 폼이 서는 보기만 — 열림 보기는 목록만이라 싣지 않는다(이슈 #2403 판단 1)
     # 기록 보기(「되돌릴 수 있음」·「전체」·「만료」)의 답 그림 줄은 누르면 같은 화면 덮개로 연다(이슈 #2403 판단 25, `web/talkmedia.js`)
     return ui.page("결정", f'<div class="chips">{chips}</div>'

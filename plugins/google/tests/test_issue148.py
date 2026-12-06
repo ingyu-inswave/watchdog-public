@@ -293,9 +293,10 @@ class TestRender:
         # 되돌아간다. `remember=1` 은 탭만의 `plan.view` 저장 표식(이슈 #189 8항 → #2348 판 3)
         assert ('<a class="chip" href="/plan?view=week&amp;remember=1" data-seg="week"'
                 ' data-phone-href="/plan?view=week">주</a>') in html
-        # 나눔 단추(이슈 #2308 판 3) — 고른 칸만 `on`(`--sel-bg`)·`aria-current`, 채운 강조 단추가 아니다
+        # 나눔 단추(이슈 #2308 판 3) — 고른 칸만 `on`(`--sel-bg`)·`aria-current`·글 앞 check(#20007), 채운 강조 단추가 아니다
         assert ('<a class="chip on" href="/plan?view=month&amp;remember=1" data-seg="month"'
-                ' data-phone-href="/plan?view=month" aria-current="page">월</a>') in html
+                ' data-phone-href="/plan?view=month" aria-current="page">'
+                '<span class="msr" aria-hidden="true">check</span>월</a>') in html
         # 같은 뷰의 ◀▶ 는 off 를 이어 간다
         assert 'href="/plan?view=month&off=4"' in html
         assert 'href="/plan?view=month&off=2"' in html

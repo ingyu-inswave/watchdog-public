@@ -72,10 +72,10 @@ def test_turn_filter_guide_line_is_first_and_opens_search_window():
     guide = '<a class="wf-guide" href="/search?q=%EB%8C%80%ED%99%94%20%EB%A9%B4" data-sw-q="대화 면" data-search="/search?q=">'
     assert guide in h and h.index(guide) < h.index('<section class="wf-b"')
     assert "본문까지 찾기 — 검색 창에서 「대화 면」" in h
-    # 거르지 않을 때도 길잡이·0건 줄은 숨긴 채 선다 — 화면 거르기가 서버 조각 전에 켠다
+    # 거르지 않을 때도 길잡이·0건 줄(공용 `ui.filter_zero`, 이슈 #20007 판 3)은 숨긴 채 선다 — 화면 거르기가 서버 조각 전에 켠다
     plain = _filtered("")
-    assert '<div class="wf-guides" data-guides hidden>' in plain and '<p class="empty" data-nomatch hidden>' in plain
-    assert '<div class="wf-guides" data-guides>' in h and '<p class="empty" data-nomatch hidden>' in h
+    assert '<div class="wf-guides" data-guides hidden>' in plain and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in plain
+    assert '<div class="wf-guides" data-guides>' in h and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in h
 
 
 def test_turn_filter_guide_leads_with_the_made_view_line_and_its_count():
@@ -86,13 +86,13 @@ def test_turn_filter_guide_leads_with_the_made_view_line_and_its_count():
     assert made and made.group(1) == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
     assert '끝난 이슈까지 만든 순에서 보기<span data-mn data-mq="대화 면"> — 1,234건</span>' in made.group(2)
     assert "format_list_bulleted" in made.group(2)
-    assert made.start() < h.index("data-sw-q=") < h.index('<section class="wf-b"')      # 맨 앞, 「본문까지 찾기」 앞
+    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「본문까지 찾기」 앞
     assert "data-mn" not in _filtered("대화 면")                         # 못 셈 — 수 없이 줄만
     assert "끝난 이슈까지 만든 순에서 보기</span>" in _filtered("대화 면")
     assert "data-made" in _filtered("")                                  # 숨은 길잡이 상자 안에 서 있다(스크립트가 켠다)
     # 0건이어도 그 줄이 끝난 이슈까지 본다
     none = _filtered("없는말", made_n=3)
-    assert "data-nomatch>" in none and "— 3건" in none
+    assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>' in none and "— 3건" in none
     # 만든 순·상태별 길잡이엔 이 줄이 없다
     assert "data-made" not in fv.guide("대화")
 
@@ -153,7 +153,8 @@ def test_wait_more_line_counts_the_made_open_view_not_the_bucket(monkeypatch):
 
 def test_turn_filter_no_match_is_one_line_plus_guide():
     h = _filtered("없는말")
-    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
+    assert '<p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
+    assert "검색 창에서 「없는말」 찾기" in h and "본문까지 찾기" not in h        # 0건 줄 단추가 「본문까지 찾기」 일을 한다
     assert '<section class="wf-b"' not in h and fv.EMPTY not in h
 
 
@@ -225,7 +226,7 @@ def test_issue_page_has_no_merge_strip(monkeypatch):
 
 def _segs(h):
     seg = h[h.index('wf-seg'):h.index("</div>", h.index('wf-seg'))]
-    return re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>([^<]+)</a>', seg)
+    return re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+)</a>', seg)
 
 
 def test_toolbar_segments_three_with_grouping_tooltips_and_q():
@@ -268,7 +269,9 @@ def test_toolbar_filter_field_contract():
     field = re.search(r"<input [^>]*data-wd-filter[^>]*>", h).group(0)
     assert 'name=' not in field and "data-wd-find" not in field          # `/` 가 가로채지 않는다(판단 49)
     assert 'value="ab"' in field and 'data-view="list"' in field
-    assert "번호·제목으로 거르기 — 본문은 검색 창" in field
+    # 공용 칸(`ui.filter_box`, 이슈 #20007 판 3) — 안내 글은 「번호·제목 거르기」 한 문형, 본문 안내는 0건 줄 단추가 맡는다
+    assert 'placeholder="번호·제목 거르기" aria-label="번호·제목 거르기"' in field and 'data-unit="이슈"' in field
+    assert 'class="fbox" role="search" data-wd-fbox' in h
     assert ui.icon("filter_list") in h
     jump = re.search(r'data-jump="([^"]+)"', field).group(1)
     rx = re.compile(html.unescape(jump), re.I)
@@ -286,6 +289,7 @@ def test_old_head_link_and_view_chips_are_gone(monkeypatch):
     for h in (fv.render_page("TOK"), issues.render_issues_page("TOK")):
         assert "wf-views" not in h and h.count('href="/field"') == 1 and "btns end" not in h
         assert ui.ISSUEFIND_JS in h
+        assert h.index(ui.FILTERBOX_JS) < h.index(ui.ISSUEFIND_JS)          # 공용 거르기 모듈이 이슈 엔진 앞에
 
 
 # ── 상태별: 같은 칸, 목록 몸통 조각 ─────────────────────────────────────────
@@ -358,9 +362,11 @@ def test_flow_js_refresh_carries_the_filter_and_typing_does_not_block_it():
 def test_issuefind_js_has_no_console_path_literals_and_core_pieces():
     js = ui.ISSUEFIND_JS
     assert "fetch('/" not in js and "'/issues" not in js and "'/search" not in js
-    for needle in ("history.replaceState(", "frag=rows", "DEBOUNCE = 150", "window._sw.open(null, {q: q})",
-                   "data-drag", "window._wfRefresh", "data-sw-q"):
+    # 주소·쉬는 시간·지우기는 공용 모듈(web/filterbox.js) 몫이다 — 엔진은 그 모듈에 붙는다(이슈 #20007 판 3)
+    for needle in ("window.wdFilter", "F.mount(inp", "frag=rows", "window._sw.open(null, {q:", "data-drag", "window._wfRefresh",
+                   "data-sw-q", "data-wd-total", "api.flush()"):
         assert needle in js, needle
+    assert "history.replaceState(" not in js and "DEBOUNCE" not in js
 
 
 
@@ -418,7 +424,7 @@ def test_rows_carry_ids_and_title_for_the_on_screen_filter():
     conn.close()
     lst = issues.render_issues_page("TOK", frag=True)
     assert f'data-key="issue-{a}" data-ids="{a}" data-title="상태별 행"' in lst and "코끼리" not in lst
-    assert '<div class="wf-guides" data-guides hidden>' in lst and 'data-nomatch hidden' in lst
+    assert '<div class="wf-guides" data-guides hidden>' in lst and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in lst
 
 
 def test_list_body_shows_the_guide_line_when_filtered():
@@ -427,7 +433,26 @@ def test_list_body_shows_the_guide_line_when_filtered():
     conn.close()
     f = issues.render_issues_page("TOK", q="가나다", frag=True)
     assert '<div class="wf-guides" data-guides>' in f and 'data-sw-q="가나다"' in f
-    assert 'data-nomatch hidden' in f                                    # 상태별 0건은 서버 빈 카드 몫
+    assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in f                                                   # 걸린 행이 있으면 숨은 채
+    assert 'data-q="가나다" data-wd-total="1"' in f                      # 이 글로 센 미결 행 수(판단 45)
+
+
+def test_list_body_zero_for_the_filter_text_is_the_shared_zero_line():
+    """상태별도 거르기 글이 0건이면 공용 0건 줄(판단 29) — 서버 빈 카드는 안 선다. 완료만 걸렸거나 요건 거르기면 카드가
+    말하고 뿌리에 `data-wd-nozero`(이슈 엔진이 0건 줄을 안 켠다). 칩만 걸린 빈 목록은 카드 그대로."""
+    conn = tracker.connect()
+    new_issue(conn, "가나다 하나", tags="t1")
+    d = new_issue(conn, "끝난 일")
+    tracker.update(conn, d, state="done")
+    conn.close()
+    f = issues.render_issues_page("TOK", q="zzz없음", frag=True)
+    assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「zzz없음」에 맞는 이슈가 없다</p>' in f
+    assert '<p class="empty">' not in f and "data-wd-nozero" not in f and 'data-wd-total="0"' in f
+    done = issues.render_issues_page("TOK", q="끝난", frag=True)
+    assert "data-wd-nozero" in done and "조건에 맞는 미결 이슈가 없다" in done
+    assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in done
+    chip = issues.render_issues_page("TOK", tag="없는태그", frag=True)
+    assert "조건에 맞는 이슈가 없다" in chip and "data-wd-nozero" not in chip
 
 
 def test_guide_line_has_one_text_span_marked_for_the_script():

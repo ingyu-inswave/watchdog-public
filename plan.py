@@ -33,6 +33,7 @@ localStorage `cal-view-phone` 이 기억한다(`_phone_view_js`). 보기 계약�
 """
 import datetime
 import itertools
+import html
 import json
 import math
 import re
@@ -973,15 +974,11 @@ def view_bar(view, views, *, scan=False, keep="", cap=""):
     out = ""
     if views:
         on_key = GANTT if scan else view
-        segs = ""
-        for key, label in [(v.key, v.label) for v in views] + [(GANTT, "간트")]:
-            on = key == on_key
-            segs += (f'<a class="chip{" on" if on else ""}"'
-                     f' href="{ui.base()}/plan?view={ui.esc(key)}&amp;remember=1{keep}"'
-                     f' data-seg="{ui.esc(key)}" data-phone-href="{ui.base()}/plan?view={ui.esc(key)}{keep}"'
-                     + (' aria-current="page"' if on else "") + f'>{ui.esc(label)}</a>')
-        # data-tabs — 본문 포커스의 ← → 가 보기를 오간다(keys.js viewTab, #1179)
-        out += f'<div class="chips wf-seg" data-tabs role="navigation" aria-label="보기">{segs}</div>'
+        raw = html.unescape(keep)     # `ui.view_bar` 가 주소를 이스케이프한다 — 이스케이프한 꼬리를 날 글로 되돌려 넘긴다
+        # 공용 보기 바꾸기 줄(`ui.view_bar` — data-tabs 로 본문 ← → 가 보기를 오간다, keys.js viewTab #1179)
+        out += ui.view_bar([(f"/plan?view={key}&remember=1{raw}", label, key == on_key,
+                             f'data-seg="{ui.esc(key)}" data-phone-href="{ui.base()}/plan?view={ui.esc(key)}{keep}"')
+                            for key, label in [(v.key, v.label) for v in views] + [(GANTT, "간트")]])
     if not scan and view == GANTT:
         out += ('<details class="rowmenu wf-tools"><summary aria-label="보기 더"' + ui.tip("진단 — 비슷한 이슈·정체")
                 + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'

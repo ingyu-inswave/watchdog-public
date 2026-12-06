@@ -255,13 +255,15 @@ def test_g4_16_changes_subtitle_and_search_head_do_not_repeat(repo):
 # ── G4-19 랜딩 ref 칸 · 기준 폼 단추 ───────────────────────────────────────
 
 def test_g4_19_landing_ref_input_is_empty_and_buttons_are_not_search(repo):
-    # 카드마다 칸이던 것이 카드 위 칸 하나가 됐다(이슈 #1374 결정 58) — 칸은 비어 있고 단추는 돋보기가 아닌 「열기」다.
+    # 카드마다 칸이던 것이 카드 위 칸 하나가 됐다(이슈 #1374 결정 58) — 칸은 비어 있다. 「열기」 단추는 공용 거르기 칸으로
+    # 갈며 뗐고(이슈 #20007 판 3 결정 이력 6 — Enter 가 같은 일) 칸 안 단추는 지우기(close) 하나뿐, 돋보기 단추는 없다.
     body = codeview.handle("/code", {}).body
     base = config.MERGE_REPOS["edge"]["base"]
     form = re.search(r'<form method="get" action="/code" class="lfind" data-lform>.*?</form>', body).group(0)
-    assert 'name="ref" value=""' in form
+    assert re.search(r'name="ref"[^>]*value=""', form)
     assert f'title="비우고 Enter 면 EdgeSquare 의 {base}"' in form
-    assert re.search(r'class="[^"]*\bmsr\b[^"]*"[^>]*>\s*search\b', form) is None and ">열기</button>" in form
+    assert re.search(r'class="[^"]*\bmsr\b[^"]*"[^>]*>\s*search\b', form) is None and "열기</button>" not in form
+    assert form.count("<button") == 1 and "data-wd-fclear" in form
     # 빈 칸 제출은 여전히 base 로 간다 — 숨은 `go=1`(parse_qs 가 빈 `ref=` 를 지운다), 옛 `repo=` 주소도.
     assert dict(codeview.handle("/code", {"go": ["1"]}).headers)["Location"] == f"/code/edge/{base}/changes"
     r = codeview.handle("/code", {"repo": ["edge"], "ref": [""]})

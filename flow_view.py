@@ -144,7 +144,6 @@ MADE_HREF = "/issues?view=made"         # 만든 순 보기(이슈 #2344 판 2 �
 SEGMENTS = (("turn", "/issues", "차례별", "차례별 — 다음에 누가 움직이나로 묶음"),
             ("made", MADE_HREF, "만든 순", "만든 순 — 이슈 번호(만든 차례)대로"),
             ("list", LIST_HREF, "상태별", "상태별 — 저장된 상태로 묶음"))
-FILTER_PLACEHOLDER = "번호·제목으로 거르기 — 본문은 검색 창"
 LEGEND = "원판 세션 · 고리 머지 · 칸에 대면 단계 이름"
 # 행 누르는 법(#2280 판단 88) — 폰은 탭이 상세·길게 누름이 시트, 1180px 이상은 누름이 패널·두 번 누름이 상세(flow.js)
 LEGEND_TOUCH = "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트"
@@ -202,32 +201,27 @@ def toolbar(view, q="", *, find=True, menu_extra=None):
     """이슈 화면 도구줄(이슈 #2344) — 나눔 단추 · ⋯ · 거르기 칸. `view` 는 `turn`(차례별)·`made`(만든 순)·`list`(상태별)·
     `chains`(사슬). menu_extra: ⋯ 맨 앞에 설 그 보기만의 항목 [(이름, 주소)](`_more_menu`).
 
-    나눔 단추는 칩 줄(`.chips[data-tabs]` 의 `a.chip`)이라 키 층의 ← → 가 칸 사이를 걷고 본문 ← → 가 앞·뒤 보기로 간다
-    (#1179). 칸 주소는 거르기 글 `q` 를 싣고, `data-base` 는 글을 뺀 주소다 — 치는 동안 `issuefind.js` 가 그것으로 다시 단다.
+    나눔 단추는 보기 바꾸기 줄(`ui.view_bar`)이라 키 층의 ← → 가 칸 사이를 걷고 본문 ← → 가 앞·뒤 보기로 간다
+    (#1179). 칸 주소는 거르기 글 `q` 를 싣고 `data-keepq` 라 치는 동안 거르기 모듈(web/filterbox.js)이 글을 고쳐 단다.
+    `data-base` 는 글을 뺀 주소다(그대로 둔다).
     사슬 보기에서는 아무 칸도 눌린 채가 아니고(나가는 길) 거르기 칸이 없다 — 사슬 보기는 거르기를 모른다(판단 47).
     `.wf-bar` 로 감싸는 까닭: 칩 줄이 `.top` 바로 뒤에 서면 셸의 서브탭 규칙(`body > .top + .chips`)이 잡는다.
 
     find=False 면 거르기 칸을 그리지 않는다 — 거르기 스크립트가 안 실리는 쪽(차례별을 못 만든 경고 쪽)의 칸은 죽은 칸이다.
 
-    거르기 칸은 `data-wd-filter` 를 단다 — 키 층 `f` 가 이 칸으로 오고(판단 49), `name=q`·`data-wd-find` 가 아니어서 `/` 는
-    그대로 관제소 검색 창이다. 서버로 내는 폼이 아니다(치는 대로 거른다, Enter 를 기다리지 않는다 — 판단 4)."""
+    거르기 칸은 공용 칸(`ui.filter_box`, 이슈 #20007 판 3)이다 — 키 층 `f` 가 이 칸으로 오고(판단 49), 이름이 없고
+    `data-wd-find` 가 아니어서 `/` 는 그대로 관제소 검색 창이다. 서버로 내는 폼이 아니다(치는 대로 거른다 — 판단 4).
+    「본문은 검색 창」 안내는 0건 줄(`ui.filter_zero`)의 단추가 맡는다(판단 26). 화면 엔진(`issuefind.js`)이 읽는 `data-view`·
+    `data-jump` 를 꼬리로 단다."""
     q = (q or "").strip() if view != "chains" else ""
-    segs = ""
-    for key, href, name, tip in SEGMENTS:
-        on = key == view
-        segs += (f'<a class="chip{" on" if on else ""}" href="{ui.esc(ui.addr(_with_q(href, q)))}"'
-                 f' data-base="{ui.esc(ui.addr(href))}"' + (' aria-current="page"' if on else "")
-                 + ui.tip(tip) + f'>{ui.esc(name)}</a>')
-    out = (f'<div class="chips wf-seg" data-tabs role="navigation" aria-label="보기">{segs}</div>'
+    keep = " data-keepq" if view != "chains" else ""
+    out = (ui.view_bar([(_with_q(href, q), name, key == view,
+                         f'data-base="{ui.esc(ui.addr(href))}"{keep}' + ui.tip(tip))
+                        for key, href, name, tip in SEGMENTS])
            + _more_menu(view, menu_extra))
     if view != "chains" and find:
-        out += ('<label class="wf-find">' + ui.icon("filter_list")
-                + '<input type="search" data-wd-filter'
-                + f' data-view="{ui.esc(view)}" data-jump="{ui.esc(_jump_re())}" value="{ui.esc(q)}"'
-                + f' autocomplete="off" enterkeyhint="go" placeholder="{ui.esc(FILTER_PLACEHOLDER)}"'
-                + ' aria-label="이슈 거르기 — 번호와 제목">'
-                + '<button type="button" class="wf-fx" data-clear aria-label="거르기 비우기"' + ui.tip("거르기 비우기")
-                + (" hidden" if not q else "") + f'>{ui.icon("close")}</button></label>')
+        out += ui.filter_box("번호·제목", "이슈", q=q, keys=("f",),
+                             attrs=f'data-view="{ui.esc(view)}" data-jump="{ui.esc(_jump_re())}"')
     if view != "chains":
         # 「새 이슈」(이슈 #2344 판 3, 판단 22) — 도구줄 오른쪽 테두리 단추. 판은 세 쪽이 도구줄 뒤에 싣는 `newissue.block` 이다.
         # 1180px 아래는 CSS 가 숨긴다 — 폰·좁은 창은 FAB 「새 이슈」(r1 점검 문항 28)
@@ -523,7 +517,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
     return (f'<div class="{cls}"{" hidden data-wover" if over else ""}'
             f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}{ask}{pin_attr}>'
             f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
-            f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t>{head}</span>'
+            f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t data-wd-name>{head}</span>'
             f'{rep_cell(row)}{fu_line(row)}{cells(row)}'
             f'<span class="wf-st" data-lp-m title="{ui.esc(row["status"])}">{tail(row)}</span>{_cost(row)}</a>'
             f'<div class="wf-a">{act}{menu}</div>{sheet}</div>')
@@ -677,7 +671,8 @@ def _sheet(row, *, token="", now=None):
 def filter_attrs(row):
     """거르기 칸이 화면에서 곧바로 거를 재료(이슈 #2344) — `data-ids`(행 번호와 사슬 구성원 번호, 띄어 씀 — 서버의
     `render_list(q=)` 가 보는 번호와 같다)와 `data-title`(제목). 이슈 없는 행은 번호가 없다. 서버 조각이 올 때까지
-    `issuefind.js` 가 같은 규칙(`tracker.filter_match`)으로 이 두 값만 본다 — 본문은 안 싣는다."""
+    `issuefind.js` 가 같은 규칙(`tracker.filter_match`)으로 이 두 값만 본다 — 본문은 안 싣는다. 걸린 낱말을 칠할 자리는 행의
+    `data-wd-name`(차례별은 `.wf-t`, 만든 순은 `.mv-t1`, 상태별은 이름 링크와 └ 줄 링크 — 이슈 #20007 판 3, web/filterbox.js 칠하기)."""
     ids = [] if row["free"] else [row["iid"], *(m for m in (row.get("member_ids") or ()) if m != row["iid"])]
     return f' data-ids="{" ".join(str(i) for i in ids)}" data-title="{ui.esc(row["title"])}"'
 
@@ -710,8 +705,10 @@ def _halt_row(label, why, now):
 
 
 def guide(q, nomatch=False, *, made=False, made_n=None):
-    """거를 때 맨 앞 길잡이 줄(판단 41)과 0건 줄(판단 33) — 거르기 칸은 번호·제목만 보니 본문은 관제소 검색 창으로 넘긴다.
-    링크는 검색 쪽 주소라 스크립트가 없어도 가고, `issuefind.js` 가 그 자리에서 검색 창을 그 글로 연다(`data-sw-q`).
+    """거를 때 맨 앞 길잡이 줄(판단 41)과 0건 줄(이슈 #20007 판 3 — 공용 `ui.filter_zero("이슈가")`) — 거르기 칸은 번호·제목만
+    보니 본문은 관제소 검색 창으로 넘긴다. 링크는 검색 쪽 주소라 스크립트가 없어도 가고, 그 자리에서 검색 창을 그 글로 연다
+    (`data-sw-q` — 길잡이 줄은 `issuefind.js`, 0건 줄은 web/filterbox.js). 0건이면 「본문까지 찾기」 줄은 안 선다 — 0건 줄의
+    「검색 창에서 「q」 찾기」 단추가 같은 일이다(결정 이력 4: 결과가 있을 때만 맨 앞 줄).
 
     made: 차례별만 — 「본문까지 찾기」 앞에 「끝난 이슈까지 만든 순에서 보기 — n건」 줄(판단 7·41, 링크 `data-made`)을 세운다.
     차례별 최근 끝남은 `flow.DONE_CAP` 건뿐이라 거른 결과가 적어도 끝난 이슈에 더 있을 수 있다. 링크는 `data-keepq` 라 치는
@@ -720,22 +717,21 @@ def guide(q, nomatch=False, *, made=False, made_n=None):
     None(못 셈)이면 수 자리 없이 줄만 선다.
 
     거르지 않을 때(`q` 빔)도 숨긴 채(`hidden`) 선다 — 서버 조각이 오기 전에 스크립트가 치는 대로 켜고 글을 고친다. 자리는
-    data 속성(`data-guides`·`data-nomatch`·`data-search` — 검색 주소의 앞부분, 경로 접두 포함 — ·`data-gt` 글 자리)으로 찾는다.
+    data 속성(`data-guides`·`data-wd-fzero`·`data-search` — 검색 주소의 앞부분, 경로 접두 포함 — ·`data-gt` 글 자리)으로 찾는다.
     글 자리를 `span` 으로 찾으면 앞의 아이콘 span 이 잡혀 글이 아이콘 글꼴로 커다랗게 섰다.
 
-    차례별 0건(`made` 이고 `nomatch`, 이슈 #2417 판단 32)은 다음 걸음 하나만 둔다 — 만든 순 전체에도 없으면(`made_n == 0`)
-    0건 줄에 「끝난 이슈까지 찾아봤다」를 붙이고 「본문까지 찾기」만, 있거나 못 셌으면(None) 「끝난 이슈까지 만든 순에서 보기」만.
-    빠진 줄은 다음 서버 조각(치는 대로 150ms 뒤)이 다시 세운다. 0건 줄 글은 `issuefind.js` 가 치는 대로 쓰는 글과 같다."""
+    차례별 0건(`made` 이고 `nomatch`, 이슈 #2417 판단 32)은 다음 걸음을 하나 더 둔다 — 만든 순 전체에도 없으면(`made_n == 0`)
+    길잡이 자리에 「끝난 이슈까지 찾아봤다」 한 줄(`data-gnote`), 있거나 못 셌으면(None) 「끝난 이슈까지 만든 순에서 보기」.
+    빠진 줄은 다음 서버 조각(치는 대로 150ms 뒤)이 다시 세운다. 0건 줄 글은 web/filterbox.js 가 치는 대로 쓰는 글과 같다."""
     q = q or ""
-    none = f"「{ui.esc(q)}」에 맞는 이슈가 없다"
     show_made = show_search = True
-    if made and nomatch:
-        if made_n == 0:
-            none += " — 끝난 이슈까지 찾아봤다"
+    note = ""
+    if nomatch:
+        show_search = False
+        if made and made_n == 0:
             show_made = False
-        else:
-            show_search = False
-    line = ""
+            note = f'<p class="wf-gnote" data-gnote>{ui.icon("check")}<span>끝난 이슈까지 찾아봤다</span></p>'
+    line = note
     if made and show_made:
         n = f'<span data-mn data-mq="{ui.esc(q)}"> — {made_n:,}건</span>' if made_n is not None and q else ""
         line = (f'<a class="wf-guide" href="{ui.esc(ui.addr(_with_q(MADE_HREF, q)))}" data-keepq data-made>'
@@ -744,8 +740,9 @@ def guide(q, nomatch=False, *, made=False, made_n=None):
         line += (f'<a class="wf-guide" href="{ui.esc(ui.addr("/search?q=" + urllib.parse.quote(q, safe="")))}"'
                  f' data-sw-q="{ui.esc(q)}" data-search="{ui.esc(ui.addr("/search?q="))}">'
                  f'{ui.icon("search")}<span data-gt>본문까지 찾기 — 검색 창에서 「{ui.esc(q)}」</span></a>')
-    return (f'<p class="empty" data-nomatch{"" if nomatch else " hidden"}>{none}</p>'
-            f'<div class="wf-guides" data-guides{"" if q else " hidden"}>{line}</div>')
+    return (ui.filter_zero("이슈가", q=q if nomatch else "")
+            # 줄이 하나도 없으면(만든 순·상태별 0건) 빈 상자를 세우지 않는다
+            + f'<div class="wf-guides" data-guides{"" if q and line else " hidden"}>{line}</div>')
 
 
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None):
@@ -1116,7 +1113,7 @@ def render_page(token, *, now=None, q=""):
             # 패널 기록의 답 그림 줄(이슈 #2403 판단 25) — 누르면 같은 화면 덮개. 패널은 innerHTML 로 끼니 쪽에 미리 싣는다
             + f"<script>{ui.TALKMEDIA_JS}</script>"
             # 패널의 머지 진행 띠(이슈 #1328) — 패널은 innerHTML 로 끼니 받는 스크립트를 쪽에 미리 싣는다
-            + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
+            + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
     return ui.page(TITLE, body, active="/issues", subtitle=sub, fresh="issues decisions")
 
 

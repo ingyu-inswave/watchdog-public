@@ -411,8 +411,8 @@ def test_all_chip_not_active_when_kind_filter_set():
     conn = tracker.connect()
     tracker.create(conn, "급한", kind="urgent", size="M")
     html = issues.render_issues_page("tok", kind="urgent")
-    all_chip = re.search(r'<a class="([^"]*)" href="[^"]*">전체</a>', html)
-    urgent_chip = re.search(r'<a class="([^"]*)" href="[^"]*">긴급</a>', html)
+    all_chip = re.search(r'<a class="([^"]*)"[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?전체</a>', html)
+    urgent_chip = re.search(r'<a class="([^"]*)"[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?긴급</a>', html)
     assert all_chip is not None and urgent_chip is not None
     assert "on" not in all_chip.group(1).split()
     assert "on" in urgent_chip.group(1).split()
@@ -1167,7 +1167,7 @@ def test_issue_list_marks_running_session(monkeypatch):
     rows = {}
     for part in re.split(r'<div class="row[ "]', html)[1:]:
         for iid in (a, b, c):
-            if f'/issues/{iid}">#{iid} ' in part:
+            if f'/issues/{iid}" data-wd-name>#{iid} ' in part:
                 rows[iid] = part
     assert "세션 실행중" in rows[a]
     assert "세션" not in rows[b].split("</div>")[3]

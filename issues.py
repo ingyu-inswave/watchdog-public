@@ -298,6 +298,8 @@ TAG_SHOW = 6
 # 상위 WAIT_FOLD_AFTER 건만 편다.
 WAIT_FOLD_AFTER = 20
 SESSIONS_SHOW = 3
+# 상태별 목록 조회 상한(`tracker.list_issues` 의 기본과 같은 값) — 닿으면 거르기 칸 수가 「n건+」다(`render_issues_page`)
+LIST_LIMIT = 200
 # `[태그]` 로 시작하는 기계 기록은 한 줄로 얇게 그린다(로그의 95%, 2026-09-29
 # tracker.db 실측 6,451/6,797건). 결정 물음과 답은 사람이 읽고 답할 글이라 제
 # 모양을 둔다. 사람이 콘솔 폼에 쓴 글(src_kind=web)과 태그 없는 자유 문장도 같다.
@@ -794,7 +796,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
             name_id, name_title = root_id, root_title
             name_pill = req_pill if r.get("_root_is_req") else ""
             tree_line = (f'<div class="row-tree">└ '
-                         f'<a href="{ui.base()}/issues/{r["id"]}">#{r["id"]} '
+                         f'<a href="{ui.base()}/issues/{r["id"]}" data-wd-name>#{r["id"]} '
                          f'{ui.esc(r["title"])}</a>{req_pill if is_req else ""}</div>')
             hidden_open = (r.get("_open_n") or 1) - 1
             if hidden_open:
@@ -1003,13 +1005,14 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # data-key — 포커스 복원 열쇠(#1077, web/scroll_keep.js `_focusKeep`). 제출로 다시 그려진
         # 목록에서 같은 이슈 행에 포커스가 돌아온다.
         # data-ids·data-title — 거르기 칸이 서버 몸통 조각이 오기 전에 화면에서 곧바로 거를 재료(이슈 #2344). 접힌 사슬은
-        # 굵은 시작점과 └ 표시 이슈 둘 다 싣는다(둘 다 행에 보인다)
+        # 굵은 시작점과 └ 표시 이슈 둘 다 싣는다(둘 다 행에 보인다). 걸린 낱말을 칠할 자리는 두 링크의 `data-wd-name`(이슈 #20007
+        # 판 3 — web/filterbox.js 칠하기, 이슈 엔진 `names`)
         fids = " ".join(dict.fromkeys(str(x) for x in (r["id"], r.get("_root_id")) if x))
         ftitle = " ".join(dict.fromkeys(t for t in (r.get("title") or "", r.get("_root_title") or "") if t))
         out += (f'<div class="row{dcls}{fcls}" data-key="issue-{r["id"]}" data-ids="{fids}" data-title="{ui.esc(ftitle)}"{rid}>'
                 f'{drag}<div class="row-main">'
                 f'<div class="row-name">{pin_mark}'
-                f'<a href="{ui.base()}/issues/{name_id}">#{name_id} {name_title}</a>{name_pill}'
+                f'<a href="{ui.base()}/issues/{name_id}" data-wd-name>#{name_id} {name_title}</a>{name_pill}'
                 f'</div>{tree_line}{crumb}'
                 f'<div class="row-detail">{detail}</div></div>'
                 f'{toggle}{menu}{verdict_cell}</div>')
@@ -1094,9 +1097,8 @@ def team_line(conn):
 def _chip(label, params, on):
     # 모든 칸이 비거나 `q` 하나뿐이면 `view=list` 를 싣는다(이슈 #1082·#2344) — 맨 `/issues`·`/issues?q=` 는 차례별이라
     # 「전체」·보관함 끄기·병합 모드 끄기·후속 펼치기 끄기가 상태별에서 차례별로 튄다(`list_back` 과 같은 규칙)
-    href = _list_href(params)
-    return (f'<a class="chip{" on" if on else ""}" href="{ui.addr(ui.esc(href))}">'
-            f'{ui.esc(label)}</a>')
+    # 칩 꼴은 공용 거르기 칩(`ui.filter_chip` — 켜진 칩 앞 `check`, 이슈 #20007 판 3)
+    return ui.filter_chip(label, _list_href(params), on)
 
 
 def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
@@ -1265,7 +1267,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                                    project=project, owner=owner,
                                    archived=True if archived else None,
                                    owner_user=auth.acting_user(),
-                                   req_only=req_only, team=team)
+                                   req_only=req_only, team=team, limit=LIST_LIMIT)
+        capped = len(rows) >= LIST_LIMIT   # 상한에 닿았다 — 더 있을 수 있다(아래 `data-wd-total` 주석)
         # 보관함은 사슬을 안 접는다 — 상태 필터와 같은 이유다. 접으면 대표 행이
         # **보관되지 않은** 구성원일 수 있어, 보관함이 보관 아닌 것을 보여 준다.
         # 「요건」 거르기(이슈 #1556)도 같은 이유로 안 접는다 — 요건이 사슬 시작점이면 대표 행은 요건 아닌 후속이다.
@@ -1456,6 +1459,12 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # 미결이 비면 빈 문구 카드다 — 예전엔 드래그가 켜져 있으면 구획 소제목만 남은
     # 빈 카드를 그려 완료 행을 끌어 되돌릴 착지로 썼는데(이슈 #138), 완료 행은 이제
     # 「완료」 줄로 접혀 끌 행이 없다(이슈 #2344 판단 35).
+    # 거르기 글(`q`)이 0건으로 만든 빈 목록(이슈 #20007 판 3, 판단 29) — 서버 빈 카드 대신 공용 0건 줄(`ui.filter_zero`)이
+    # 말한다(어느 목록이든 같은 꼴). 완료만 걸렸거나(아래 「완료」 줄이 그 건을 가리킨다) 요건 거르기(제 글 「요건이 없다」)면
+    # 카드가 그대로 말하고 뿌리에 `data-wd-nozero` 를 달아 이슈 엔진이 0건 줄을 켜지 않게 한다. 칩이 하나라도 걸린 빈 목록도
+    # (글이 함께 걸렸어도) 카드 몫이다 — 0건 줄은 글만 탓하고, 카드의 「필터·검색 풀고 전체 보기」 한 번에 다 푸는 길이 사라진다
+    chips_on = bool(state or tag or kind or project or owner or team or archived)
+    qzero = bool(q) and not live_rows and not done_rows and not req_only and not chips_on
     if live_rows:
         rows_html = issue_rows(live_rows, token, back,
                                reorder=can_reorder, live=live, merge=merge,
@@ -1520,8 +1529,9 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
             head, note = "미결 이슈가 없다", done_note
         else:
             head, note = "아직 이슈가 없다", "위 빠른등록으로 담는다"
-        body += (f'<div class="card">{ui.empty(head)}'
-                 f'<p class="meta" style="text-align:center">{note}</p></div>')
+        if not qzero:
+            body += (f'<div class="card">{ui.empty(head)}'
+                     f'<p class="meta" style="text-align:center">{note}</p></div>')
     if done_rows or (can_reorder and live_rows):
         # 완료는 줄 하나(이슈 #2344 판단 35) — 접이 카드(이슈 #70 1항)는 2천 행을
         # 한 덩이로 펼쳐 「마냥 스크롤」이 됐다. 끝난 이슈는 만든 순 「끝남」이
@@ -1541,13 +1551,18 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                  + ' — 만든 순 「끝남」에서 만든 날로 묶어 본다</span></a>'
                  + ('<div class="rows"></div>' if can_reorder else "") + '</div>')
     # 뿌리 표지 둘 — `data-q` 는 이 몸통이 어느 글로 걸렀는지, `data-drag` 는 끌기 목록인지(거르기 칸이 끌기 목록은 갈아
-    # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「본문까지 찾기」)은 맨 앞에 서고
-    # 0건 줄은 서버 몫이 빈 카드라 숨긴 채 둔다 — 화면 거르기가 0건일 때만 스크립트가 켠다
-    dq = (f' data-q="{ui.esc(q)}"' if q else "") + (" data-drag" if can_reorder else "")
-    body = f'<div class="iss-list" data-pane="ilist"{dq}>{flow_view.guide(q or "")}{body}</div>'
+    # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「본문까지 찾기」)과 0건 줄
+    # (`ui.filter_zero`)은 맨 앞에 선다 — 0건 줄은 `qzero` 일 때 보이는 채로, 아니면 숨긴 채(위 `qzero` 주석)
+    # `data-wd-total` — 이 글로 센 미결 행 수(판단 45). 거르기 칸 「이슈 n건」이 서버 수를 쓴다(완료는 「완료」 줄 몫).
+    # 조회가 상한(`LIST_LIMIT`)에 닿았으면 센 수가 전체가 아니다 — 표지를 빼서 엔진이 화면 수 + 「+」(「n건+」)로 말하게 한다
+    total = "" if capped else f' data-wd-total="{len(live_rows)}"'
+    dq = ((f' data-q="{ui.esc(q)}"{total}' if q else "")
+          + (" data-wd-nozero" if q and not live_rows and not qzero else "")
+          + (" data-drag" if can_reorder else ""))
+    body = f'<div class="iss-list" data-pane="ilist"{dq}>{flow_view.guide(q or "", nomatch=qzero)}{body}</div>'
     if frag:
         return body
-    body = top + body + f"<script>{ui.ISSUEFIND_JS}</script>"
+    body = top + body + f"<script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script>"
     if added:
         # 빠른등록 302 의 ?added=<id> — 담겼다는 토스트(지금 화면도 같은 피드백).
         body += ui.toast(f"#{added} 담김 — 보기", f"/issues/{added}")

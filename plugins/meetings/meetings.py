@@ -740,14 +740,30 @@ def _attendees_of(mid):
     return parts
 
 
-def render_list_page(token):
+def _find_attrs(m, name):
+    """거르기 칸이 볼 행 재료(이슈 #20007 판 4) — 화면 이름, 파일명 제목, 회의 번호, 날짜. 화면 날짜는 「3일 전」 같은 상대 표기라
+    그 글자로는 못 찾는다 — 원문 날짜와 사람이 치는 꼴(「12월 3일」·「12/3」·「12-3」)을 함께 싣는다. 참석자는 안 싣는다."""
+    created = str(m.get("created") or "")
+    d = re.match(r"\d{4}-(\d\d)-(\d\d)", created)
+    when = created
+    if d:
+        mo, day = int(d.group(1)), int(d.group(2))
+        when = f"{d.group(0)} {mo}월 {day}일 {mo}/{day} {mo}-{day}"
+    no = m["no"] if isinstance(m.get("no"), int) else None
+    title = m.get("title") or ""
+    parts = [name, "" if title == name else title, "" if no is None else f"M{no}", when]
+    return (("" if no is None else f' data-ids="{no}"')
+            + f' data-title="{ui.esc(" ".join(str(p) for p in parts if p))}"')
+
+
+def render_list_page(token, q=""):
     opts = "".join(f'<option value="{v}">{ui.esc(t)}</option>' for v, t in _ENC_CHOICES)
     items = list_meetings()
     # 업로드 폼은 접어둔다 — 이 화면의 1차 용도는 열람이고, 폼을 펼쳐두면
     # 첫 화면을 통째로 먹는다(2026-08-13 사용자 피드백). 단 회의록이 하나도
     # 없으면 다음 행동이 업로드뿐이라 그때만 펼친 채로 시작한다.
     form = (
-        f'<details class="card"{"" if items else " open"}>'
+        f'<details class="card"{" data-wd-fhide" if items else " open"}>'
         f'<summary>{ui.icon("mic")} STT 업로드</summary>'
         f'<form action="{ui.base()}/meetings/upload" method="post">'
         f'{ui.hidden("token", token)}'
@@ -796,8 +812,9 @@ def render_list_page(token):
             # 확인 여부(사람 상태)가 목록에서 필요한 구분이다(2026-08-13 사용자
             # 피드백: "어느 건이 확인해야 하는 건인지 구분이 안 된다").
             how = _reviewed_how(m["id"], m, extracted)
-            main = (f'<div class="row-name">{ui.esc(name)}</div>'
-                    f'<div class="row-detail">{detail}</div>{marks}')
+            main = (f'<div class="row-name" data-wd-name>{ui.esc(name)}</div>'
+                    f'<div class="row-detail" data-wd-name>{detail}</div>{marks}')
+            find = _find_attrs(m, name)
             # 확인 필요·손 마킹 확인 알약은 그 자리에서 누르는 토글 버튼이다
             # (2026-08-13 사용자 요청: 목록에서 확인 처리 + 되돌리기). 폼은 <a>
             # 안에 못 들어가니 그 행만 div 로 바꾸고 본문만 상세 링크로 남긴다.
@@ -825,7 +842,7 @@ def render_list_page(token):
             if toggle:
                 kind, label, mode, tip = toggle
                 rows += (
-                    '<div class="row">'
+                    f'<div class="row"{find}>'
                     f'<a class="row-main" href="{ui.base()}/meetings/{m["id"]}">{main}</a>'
                     f'<form action="{ui.base()}/meetings/{m["id"]}/reviewed" method="post">'
                     f'{ui.hidden("token", token)}{ui.hidden("next", "list")}'
@@ -834,14 +851,18 @@ def render_list_page(token):
                     '</button></form></div>')
             else:
                 rows += (
-                    f'<a class="row" href="{ui.base()}/meetings/{m["id"]}">'
+                    f'<a class="row" href="{ui.base()}/meetings/{m["id"]}"{find}>'
                     f'<div class="row-main">{main}</div>{pill}</a>')
         listing = ('<div class="card"><div class="card-head">'
                    f'<span class="card-title">회의록 {len(items)}</span></div>'
-                   f'<div class="rows">{rows}</div></div>')
+                   f'<div class="rows" data-wd-meets>{rows}</div>{ui.filter_zero("회의록이")}</div>'
+                   f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>')
+        # 칸은 업로드 카드 위다 — 그 카드는 거르는 동안 접히므로(`data-wd-fhide`) 아래에 두면 첫 글자에 칸이 위로 튄다
+        box = '<div class="fbox-bar">' + ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]") + '</div>'
     else:
         listing = f'<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
-    return ui.page("회의록", form + listing, active="/meetings")
+        box = ""                               # 거를 것이 없다
+    return ui.page("회의록", box + form + listing, active="/meetings")
 
 
 def _fmt_ts(sec):

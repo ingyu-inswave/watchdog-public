@@ -149,8 +149,11 @@ def test_filter_narrows(fake_rows):
 
 def test_empty_filter_echoes_value(fake_rows):      # 판단 77
     html = talklist.render_list({"q": ["9999"]}, now=NOW)
-    assert "「9999」에 맞는 대화가 없다" in _text(html) and "거르기 지우기" in html and "data-tl-clear" in html
-    assert "view=talk" not in html and 'href="/issues" data-tl-clear' in html          # 옛 대화 보기 주소를 걷었다(#2417)
+    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「거르기 지우기」 대신 「검색 창에서 「q」 찾기」(지우기는 칸 안 단추·Esc)
+    assert "「9999」에 맞는 대화가 없다" in _text(html) and "검색 창에서 「9999」 찾기" in html and 'data-sw-q="9999"' in html
+    assert "data-tl-clear" not in html and "거르기 지우기" not in html
+    assert "view=talk" not in html                                                   # 옛 대화 보기 주소를 걷었다(#2417)
+    assert html.startswith('<i hidden data-wd-total="0" data-q="9999"></i>')       # 칸 안 「대화 0건」 표지
     assert "<script" not in talklist.render_list({"q": ["<script>x"]}, now=NOW)         # 되울림은 이스케이프
 
 
@@ -505,11 +508,14 @@ def test_console_routes(monkeypatch):
 
 def test_js_contract():
     js = ui.TALKLIST_JS
-    for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-tl-clear", "data-pending",
-              "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면"):
+    for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-pending",
+              "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면",
+              "window.wdFilter.mount(input", "data-wd-total"):
         assert s in js, s
     assert "tlTerm" not in js                                            # 시트의 웹 터미널 줄은 걷었다(#2395)
-    assert "HOLD_MS = 500" in js and "MOVE_PX = 8" in js and "BUZZ_MS = 10" in js and "WAIT_MS = 250" in js
+    # 쉬는 시간·지우기는 공용 거르기 모듈(150ms, 이슈 #20007 판 3) 몫이다
+    assert "HOLD_MS = 500" in js and "MOVE_PX = 8" in js and "BUZZ_MS = 10" in js
+    assert "WAIT_MS" not in js and "data-tl-clear" not in js
     assert "'/sessions" not in js and '"/sessions' not in js            # 주소는 서버가 그린 data-src·href 에서 읽는다(경로 접두 글자 없음)
 
 

@@ -220,8 +220,8 @@ def test_issue_rows_rep_row_render():
     rows = tracker.collapse_chains(conn, tracker.list_issues(conn))
     conn.close()
     html = issues.issue_rows(rows, "tok", "/issues", reorder=True)
-    assert f'<div class="row-name"><a href="/issues/{a}">' in html  # 메인
-    assert f'<div class="row-tree">└ <a href="/issues/{b}">' in html  # 현재 판
+    assert f'<div class="row-name"><a href="/issues/{a}" data-wd-name>' in html  # 메인
+    assert f'<div class="row-tree">└ <a href="/issues/{b}" data-wd-name>' in html  # 현재 판
     assert f'action="/issues/{b}/state"' in html    # 원탭 대상 = 자식(복원)
     assert f'data-rid="{a}"' in html                # 드래그는 root rank
     assert "외 1건 미완" in html                    # open 2건 중 표시 밖 1건

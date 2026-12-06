@@ -515,7 +515,7 @@ def test_seven_lists_carry_markers():
     # 머지 큐(이슈 #2413 판 1) — 절마다 목록 하나, 자식 하나하나가 행(`merge_rows_view`)
     assert '<div class="mq-list" data-rows>' in _src("merge_rows_view.py")
     # 배치는 타일 격자다(#1078) — 타일 자체가 항목이고(.tilegrid > *), 첫 타일만 Tab 이 닿는다
-    assert '<div class="tilegrid">' in _src("batch.py")
+    assert '<div class="tilegrid" data-wd-tiles>' in _src("batch.py")
     assert '<div class="mq-item" id="{key}" tabindex="-1"' in _src("merge_rows_view.py")
     assert 'tabindex="{0 if first else -1}" data-key="job-' in _src("batch.py")
     # 비서 일정(판 G 가 google 플러그인으로 옮겼다) — 이슈 #2308 부터 공용 행 → 판 부품이라 행 자체가 항목(`data-nav-item`)이다
@@ -636,9 +636,9 @@ def test_batch_job_cards_are_walkable_and_the_new_job_card_is_outside():
     c.close()
     html = batch.render_page("T", now="2026-08-20T08:00:00")
     # 타일 격자(#1078) — 격자의 자식 하나하나가 잡 타일이고, Tab 은 첫 타일에만 닿는다(나머지는 -1)
-    grid = html[html.index('<div class="tilegrid">'):]
+    grid = html[html.index('<div class="tilegrid" data-wd-tiles>'):]
     grid = grid[:grid.index('<details class="card"><summary>새 잡 만들기')]   # 만들기 폼은 격자 밖이다
-    tabs = re.findall(r'<article class="card bt[^"]*" tabindex="(-?\d)" data-key="job-\d+">', grid)
+    tabs = re.findall(r'<article class="card bt[^"]*" tabindex="(-?\d)" data-key="job-\d+" data-title="[^"]+">', grid)
     assert len(tabs) >= 2 and tabs[0] == "0" and set(tabs[1:]) == {"-1"}, tabs
     assert grid.count("<article") == len(tabs)
 
@@ -853,6 +853,11 @@ def test_kbdbase_escape_yields():
     esc = js[js.index("function onEsc("):]
     assert "e.defaultPrevented" in esc and "isComposing" in esc
     assert "dialog, .sw-layer, .sw-sheet, [data-swpage]" in js
+    # 거르기 칸의 Esc 는 공용 모듈(web/filterbox.js — 한 번 지움·두 번 칸 나감, 이슈 #20007 판 3 판단 28) 몫이다. 키 바탕은
+    # 「값 둔 채 첫 행으로」 갈래를 지웠다 — 모듈이 칸 자리에서 먼저 막고(defaultPrevented) 여기는 비킨다
+    on_esc = js[js.index("function onEsc("):js.index("function onFilterKey(")]
+    assert "data-wd-filter" not in on_esc and "firstRow" not in on_esc
+    assert "e.preventDefault();" in _js("filterbox.js") and "inp.blur()" in _js("filterbox.js")
 
 
 def test_kbdbase_back_falls_back_to_sel():

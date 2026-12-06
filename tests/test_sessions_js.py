@@ -216,4 +216,4 @@ def test_refresh_url_keeps_the_rounds_view_so_a_reload_stays_on_the_list():
       NEXT = new N('frag').add(fold([item('a')]));
     """)
     assert got["url"] == "/sessions?view=rounds"
-    assert "view=rounds" in ui.SESSIONS_JS and "history.replaceState(null, '', '/sessions' +" in ui.SESSIONS_JS
+    assert "view=rounds" in ui.SESSIONS_JS and "history.replaceState(null, '', slAddr(slQ()))" in ui.SESSIONS_JS

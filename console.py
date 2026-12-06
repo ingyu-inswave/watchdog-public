@@ -3455,7 +3455,8 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, batch.render_page(auth.page_token(),
                                                         saved=saved,
                                                         raced=raced,
-                                                        gated=gated)
+                                                        gated=gated,
+                                                        q=(q.get("q") or [""])[0])
                 except Exception as e:
                     code, body = 200, _page(f"배치 조회 실패: {e}",
                                             title="배치", active="/batch")
@@ -4466,16 +4467,18 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, _page(f"단축키 조회 실패: {e}",
                                             title="단축키", active="/keys")
             elif u.path == "/notifications":
+                # `frag=list` 는 거르기 칸이 받는 목록 조각이다(이슈 #20007 판 4) — 실패는 500 이라야 화면이 앞 목록을 지킨다.
+                nfrag = (q.get("frag") or [""])[0] == "list"
                 try:
                     # 고른 종류는 여럿이다(`?kind=` 반복·쉼표, 이슈 #2308 판 3) — 모르는 값은 `parse_kinds` 가 버린다.
-                    code, body = 200, notifications.render_page(
+                    code, body = 200, (notifications.render_list_fragment if nfrag else notifications.render_page)(
                         auth.page_token(),
                         kind=notifications.parse_kinds(q.get("kind") or []),
-                        n=notifications.parse_n((q.get("n") or [""])[0]))
+                        n=notifications.parse_n((q.get("n") or [""])[0]),
+                        q=(q.get("q") or [""])[0])
                 except Exception as e:
-                    code, body = 200, _page(f"알림함 조회 실패: {e}",
-                                            title="알림",
-                                            active="/notifications")
+                    code, body = ((500, ui.alert(notifications.LOAD_FAIL, str(e) or e.__class__.__name__)) if nfrag
+                                  else (200, _page(f"알림함 조회 실패: {e}", title="알림", active="/notifications")))
             elif u.path == "/todos":
                 # 내 할 일(이슈 #1478) — 리포트 「당신이 할 일」이 「했다」를 누를 때까지 남는 자리.
                 try:

@@ -92,7 +92,7 @@ class BasedJS(str):
 _WEB_BASE_EDITS = {
     "sessions.js": (
         ("  window._sl = 1;", "  window._sl = 1;\n  var WDB = @B@;"),
-        ("history.replaceState(null, '', '/sessions' +", "history.replaceState(null, '', WDB + '/sessions' +"),
+        ("return '/sessions?' + qs.join('&')", "return WDB + '/sessions?' + qs.join('&')"),
         ("fetch('/sessions/steps?s='", "fetch(WDB + '/sessions/steps?s='"),
         ("root.dataset.list || '/sessions/list'", "root.dataset.list || WDB + '/sessions/list'"),
     ),
@@ -259,6 +259,14 @@ PINSORT_JS = _web("pinsort.js")
 # 이슈 화면 거르기 칸(이슈 #2344) — 차례별·상태별 쪽 끝 인라인. 주소를 지금 쪽 주소(`location.pathname`)에서 만들어 경로 접두
 # 글자가 없으므로 `_web` 이다.
 ISSUEFIND_JS = _web("issuefind.js")
+
+# 목록 거르기 칸 공용 모듈(이슈 #20007 판 3) — `window.wdFilter`(match·words·mount·basic·paged). 칸(`filter_box`)을 그리는 화면이 화면 엔진
+# **앞**에 인라인으로 싣는다(두 번 실려도 한 벌). 주소는 지금 쪽 주소와 0건 줄 링크에서 만들어 경로 접두 글자가 없으므로 `_web` 이다.
+FILTERBOX_JS = _web("filterbox.js")
+
+# 목록 화면의 거르기 엔진(이슈 #20007 판 4) — 배치·회의록·알림이 `FILTERBOX_JS` 뒤에 인라인으로 싣는다. `data-wd-lst` 가 있는 칸마다
+# 목록 뿌리의 data 속성에 맞는 엔진을 붙인다. 조각 주소는 지금 쪽 주소에서 만들어 `_web` 이다.
+LISTFIND_JS = _web("listfind.js")
 
 # 만든 순 보기(이슈 #2344 판 2) — 상태 고르기 칸·날짜로 가기·다음 100건·받는 중·못 받음, 거르기 칸이 부르는 몸통 맞춤
 # (`window._mvRefresh`). `made_view.render_page` 끝 인라인, `ISSUEFIND_JS` 앞. 조각 주소는 뿌리 `data-mv-src`(경로 접두 포함)에서
@@ -2139,6 +2147,87 @@ def not_found_page(path):
             f'<p class="meta"><a href="{base()}/">{icon("radar")} 지금으로</a> '
             f'<a href="{base()}/search">{icon("search")} 검색</a></p></div>')
     return page(BRAND, body)
+
+
+# 기본 엔진의 목록 뿌리 선택자 — data 속성 선택자 하나만(`[data-wd-spaces]`·`[data-x="y"]`). 클래스·태그에 기대지 않는다
+_FBOX_LST = re.compile(r'\[data-[a-z0-9-]+(?:="[^"\\]*")?\]')
+
+
+def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attrs=""):
+    """목록 거르기 칸 한 벌(이슈 #20007 판 3, 시안 판단 25~31) — 짝 모듈은 `web/filterbox.js`(`FILTERBOX_JS`).
+
+    `what` 은 안내 글 앞말이다 — placeholder 와 aria-label 이 같은 「{what} 거르기」이고 보이는 레이블은 없다(판단 26).
+    `unit` 은 칸 안 수 「{unit} n건」의 센 것(판단 27)이라 input 의 `data-unit` 에 싣는다. `keys` 는 `("f",)`·`("f", "/")`·`()` —
+    `/` 가 있으면 `data-wd-find`(keys.js `focusSearch` 가 온다), 비면 `data-wd-nokey`(`f` 도 안 온다). 단축키 켬
+    (`hotkeys_on`)일 때만 `aria-keyshortcuts` 와 칸 오른쪽 `<kbd>f</kbd>`(글이 있으면 숨는다)를 단다. `name` 은 폼 안 칸의
+    이름이고 비면 달지 않는다 — 이름이 `q` 면 `/` 가 칸으로 샌다(`focusSearch`). `url=False` 면 `data-wd-nourl`(주소에 안 남김).
+    `lst` 는 기본 엔진의 목록 뿌리(data 속성 선택자만 — 아니면 ValueError), `attrs` 는 화면 엔진이 쓰는 data 속성 꼬리다."""
+    keys = tuple(keys)
+    if keys not in ((), ("f",), ("f", "/")):
+        raise ValueError(f"거르기 칸 키는 (), ('f',), ('f', '/') 가운데 하나다: {keys!r}")
+    if lst and not _FBOX_LST.fullmatch(lst):
+        raise ValueError(f"거르기 칸 목록 뿌리는 data 속성 선택자 하나다: {lst!r}")
+    q = (q or "").strip()
+    label = esc(f"{what} 거르기")
+    on = hotkeys_on() and bool(keys)
+    attrs = (attrs or "").strip()
+    inp = ('<input type="search" data-wd-filter' + f' data-unit="{esc(unit)}"'
+           + (f' name="{esc(name)}"' if name else "")
+           + (" data-wd-find" if "/" in keys else "")
+           + ("" if keys else " data-wd-nokey")
+           + ("" if url else " data-wd-nourl")
+           + (f' data-wd-lst="{esc(lst)}"' if lst else "")
+           + (f' aria-keyshortcuts="{esc(" ".join(keys))}"' if on else "")
+           + f' value="{esc(q)}" placeholder="{label}" aria-label="{label}"'
+           + ' autocomplete="off" spellcheck="false" enterkeyhint="go"'
+           + (" " + attrs if attrs else "") + ">")
+    clear = ('<button type="button" data-wd-fclear aria-label="거르기 지우기"' + tip("거르기 지우기 (Esc)")
+             + ("" if q else " hidden") + f">{icon('close')}</button>")
+    kbd = f'<kbd{" hidden" if q else ""}>f</kbd>' if on else ""
+    return (f'<div class="fbox" role="search" data-wd-fbox>{icon("filter_list")}{inp}'
+            f'<output data-wd-fcount aria-live="polite"></output>{clear}{kbd}</div>')
+
+
+def filter_zero(subj, q=""):
+    """거르기 0건 줄(판단 29) — 「「q」에 맞는 {subj} 없다」 + 「검색 창에서 「q」 찾기」 단추 하나. `q` 가 비면 숨은 채이고 글은
+    `web/filterbox.js` 가 친 글로 채운다. `q` 를 주면(서버가 그 글로 거른 몸통이 이미 0건) 같은 글을 넣어 보이는 채로 낸다 —
+    모듈이 채우는 글과 글자까지 같다. `subj` 는 조사까지 붙인 센 것(「이슈가」·「문서나 절이」). 검색 쪽 주소는 여기서만
+    만든다(`data-search` — 모듈은 콘솔 경로 글자를 안 든다)."""
+    q = (q or "").strip()
+    if not q:
+        return (f'<div class="fbox-zero" data-wd-fzero data-subj="{esc(subj)}" hidden><p data-wd-fzt></p>'
+                f'<a class="btn ghost" data-sw-q="" href="{esc(url("/search?q="))}" data-search="{esc(url("/search?q="))}">'
+                '검색 창에서 찾기</a></div>')
+    qq = urllib.parse.quote(q, safe="").replace("~", "%7E")    # 모듈 `enc` 와 같은 꼴(`~` 까지 %XX)
+    return (f'<div class="fbox-zero" data-wd-fzero data-subj="{esc(subj)}"><p data-wd-fzt>「{esc(q)}」에 맞는 {esc(subj)} 없다</p>'
+            f'<a class="btn ghost" data-sw-q="{esc(q)}" href="{esc(url("/search?q=" + qq))}" data-search="{esc(url("/search?q="))}">'
+            f'검색 창에서 「{esc(q)}」 찾기</a></div>')
+
+
+def filter_chip(label, href, on, *, n=None, keepq=False, attrs=""):
+    """거르기 칩 한 개(이슈 #20007 판 3, 시안 판단 33·44) — 목록을 좁히는 갈래 링크. `href` 는 콘솔 안 경로(접두는 여기서
+    붙인다 — `addr`)이고 주소 키 이름은 화면이 정한 그대로다(판단 33). 켜진 칩은 `aria-current="true"` 에 글 앞 `check`
+    아이콘(색만이 아니라 아이콘으로 고름을 말한다). `n` 이 있으면 글 뒤 수(`.mv-n`, 천 단위 쉼표), `keepq` 면 `data-keepq`
+    (치는 동안 거르기 칸 글이 칩 주소에 실린다 — web/filterbox.js), `attrs` 는 그 밖의 속성 꼬리(이미 이스케이프한 글)."""
+    attrs = (attrs or "").strip()
+    return (f'<a class="chip{" on" if on else ""}"' + (' aria-current="true"' if on else "")
+            + f' href="{esc(addr(href))}"' + (" data-keepq" if keepq else "")
+            + (" " + attrs if attrs else "") + ">"
+            + (icon("check") if on else "") + esc(label)
+            + (f' <span class="mv-n">{int(n):,}</span>' if n is not None else "") + "</a>")
+
+
+def view_bar(segs, *, label="보기"):
+    """보기 바꾸기 줄(이슈 #20007 판 3, 시안 판단 33·44) — 같은 목록을 다른 꼴로 보는 나눔 단추 줄. 칩 줄
+    (`.chips[data-tabs]` 의 `a.chip`)이라 키 층의 ← → 가 칸 사이를 걷고 본문 ← → 가 앞·뒤 보기로 간다(#1179).
+    `segs` 는 `(href, name, on, attrs)` 목록 — `href` 는 콘솔 안 경로(접두는 여기서), `attrs` 는 그 칸의 속성 꼬리(이미
+    이스케이프한 글 — `data-seg`·`data-base`·`data-phone-href`·툴팁). 켜진 칸은 `aria-current="page"` 에 글 앞 `check`."""
+    out = ""
+    for href, name, on, attrs in segs:
+        attrs = (attrs or "").strip()
+        out += (f'<a class="chip{" on" if on else ""}" href="{esc(addr(href))}"' + (" " + attrs if attrs else "")
+                + (' aria-current="page"' if on else "") + ">" + (icon("check") if on else "") + esc(name) + "</a>")
+    return f'<div class="chips wf-seg" data-tabs role="navigation" aria-label="{esc(label)}">{out}</div>'
 
 
 def tip(text):

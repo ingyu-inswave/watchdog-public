@@ -60,7 +60,8 @@ CHAT_CSS = """<style>
   .chat-noroom{display:none}
 }
 /* ── 공간 목록 ─────────────────────────────────────────────── */
-.chat-spacefilter{margin:6px 0 2px;padding:8px 10px}
+/* 공간 거르기 칸은 공용 `.fbox`(ui.filter_box, 이슈 #20007 판 3) — 카드 머리 아래 숨 한 줄만 여기서 */
+.chat-cols .fbox{margin:6px 0 2px}
 /* 목록 뒤에 수집 밑줄(.meta)이 온다 — `.rows` 의 음수 아래여백(-11px)은 카드의
    마지막 목록을 전제한 값이라 그대로 두면 밑줄이 마지막 행 위로 올라탄다. */
 .chat-spaces.rows{margin:6px -12px 0;border-bottom:1px solid var(--border);overflow-y:auto}
@@ -209,29 +210,14 @@ CHAT_JS = ui.BasedJS("""
   function up(el,sel){return el&&el.closest?el.closest(sel):null;}
   function has(el,cls){return !!(el&&el.classList&&el.classList.contains(cls));}
 
-  var filterQ='';
-  function filterSpaces(inp){
-    var card=up(inp,'.card')||document,q=(inp.value||'').trim().toLowerCase(),shown=0;
-    var rows=card.querySelectorAll('.chat-space');
-    for(var i=0;i<rows.length;i++){
-      var ok=!q||(rows[i].getAttribute('data-label')||'').toLowerCase().indexOf(q)>=0;
-      rows[i].hidden=!ok;if(ok)shown++;
-    }
-    var none=card.querySelector('.chat-spaces-none');
-    if(none)none.hidden=!(q&&!shown);
+  /* 공간 거르기는 공용 칸(ui.filter_box + web/filterbox.js 기본 엔진, 이슈 #20007 판 3) — 지우기·Esc·수·0건 줄·Enter(맨 위
+     공간 열기)·주소 q 는 모듈 몫이다. 조각이 캐시·뒤 갱신으로 바꿔 끼워지므로 새 칸이 올 때마다 여기서 붙이고, 칸은 빈 채로
+     오니 글은 주소 q 에서 되살린다(set → 행 거르기 + 쉰 뒤 행 링크의 q 고침). */
+  function urlQ(){
+    try{return (new URLSearchParams(location.search).get('q')||'').trim();}catch(_){return '';}
   }
-  document.addEventListener('input',function(e){
-    if(!has(e.target,'chat-spacefilter'))return;
-    filterQ=e.target.value;filterSpaces(e.target);
-  });
-  document.addEventListener('keydown',function(e){
-    var t=e.target;
-    if(!has(t,'chat-spacefilter')||e.key!=='Enter'||e.isComposing||e.keyCode===229)return;
-    var rows=(up(t,'.card')||document).querySelectorAll('.chat-space');
-    for(var i=0;i<rows.length;i++)if(!rows[i].hidden){e.preventDefault();rows[i].click();return;}
-  });
   function adopt(){
-    var inp=document.querySelector('.chat-spacefilter');
+    var inp=document.querySelector('.chat-cols [data-wd-filter]');
     if(!inp||inp.hasAttribute('data-chat-seen'))return;
     inp.setAttribute('data-chat-seen','1');
     var sel=document.querySelector('.chat-spaces .chat-space.sel'),box=up(sel,'.chat-spaces');
@@ -239,7 +225,8 @@ CHAT_JS = ui.BasedJS("""
       var d=sel.getBoundingClientRect().top-box.getBoundingClientRect().top;
       if(d<0||d+sel.offsetHeight>box.clientHeight)box.scrollTop+=d-(box.clientHeight-sel.offsetHeight)/2;
     }
-    if(filterQ&&!inp.value){inp.value=filterQ;filterSpaces(inp);}
+    var f=window.wdFilter&&window.wdFilter.mount(inp),q=urlQ();
+    if(f&&q&&!inp.value)f.set(q);
   }
   adopt();
   var cols=document.querySelector('.chat-cols');

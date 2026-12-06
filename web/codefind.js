@@ -1,6 +1,8 @@
 /* 치는 대로 거르기의 맞춤 규칙 하나(이슈 #1374 — spec 5.5, 결정 5·20·21·46). /o(`codepick.js`)와 /code 랜딩이 같이 쓴다.
    - match(q, fields, opts) → {ok, name, marks, fmarks}: 대소문자 무시 부분 일치이고 띄어 쓴 말이 모두 들어야 한다.
-     fields[0] 이 이름이다. 원격 줄(기본)은 이름·작성자·제목 어느 칸에서 맞아도 걸리고, `name` 은 모든 말이 이름에서
+     번호꼴 말(`12`·`#12`)은 이름 칸의 숫자 덩이(`i1374-x` 의 1374) 가운데 하나가 그 숫자로 시작해도 맞는다 — 공용 거르기
+     칸 규칙(`wdFilter.match`·`tracker.filter_match`, 이슈 #20007 판 3 판단 45)과 같은 「번호 앞자리」이고 칠하기는 `#` 를
+     뗀 숫자로 한다. fields[0] 이 이름이다. 원격 줄(기본)은 이름·작성자·제목 어느 칸에서 맞아도 걸리고, `name` 은 모든 말이 이름에서
      맞았는지(정렬 앞)다. opts.local(로컬 줄)이면 모든 칸이 이름이라 말이 모두 그 칸들에서 맞아야 걸린다. 칸 사이를
      걸치는 말은 맞지 않는다. marks 는 이름 칸의 [시작, 끝] 구간, fmarks 는 칸마다의 구간이다.
    - paint(el, marks): el 의 원문 글자(처음 칠할 때 data-t 에 둔다)에 구간을 <mark> 로 칠한다. 빈 구간이면 원문으로.
@@ -16,16 +18,18 @@
      상한 둘(랜딩 「다른 브랜치」, 결정 46·83): `data-more` 줄은 안 칠 때 숨고(펼침 5 + 접이 15 밖), 묶음의 `data-find-max`
      는 칠 때 보이는 줄 수 상한이다 — 넘으면 `[data-fover]`(안의 `[data-fovern]` 에 걸린 수)가 선다. hits 는 상한 앞의
      걸린 수다.
-   - landing(root): /code 랜딩(결정 23·24·58·59·60·78, 27). root 의 칸 `[data-wd-find]` 하나가 카드(`[data-lcard]`)마다
+   - landing(root): /code 랜딩(결정 23·24·58·59·60·78, 27). root 의 칸(공용 거르기 칸 `[data-wd-filter]`, 이슈 #20007 판 3)
+     하나가 공용 모듈(`window.wdFilter`, web/filterbox.js — 이 스크립트 앞에 실린다)에 붙어 카드(`[data-lcard]`)마다
      wire 를 부르고, 카드 머리 `[data-lhit]`(「N개 걸림」 = 브랜치 + 파일), 걸린 것 없는 카드의 `[data-lnone]` 한 줄,
      두 카드 모두 없을 때 카드 위 `[data-lempty]` 하나(카드는 `[data-lbody]` 를 걷어 머리만)를 켜고 끈다. 친 동안
      `[data-lgrid]` 에 `data-typing` 을 달아 줄의 저장소 이름(`.lrepo`)이 선다. 위·아래는 두 카드의 보이는 줄
-     (`[data-repo]`)을 화면 순서로 오가고 치면 맨 위가 골라진다. 제출(Enter·「열기」)은 GET 폼 그대로이고 골라진 줄이
+     (`[data-repo]`)을 화면 순서로 오가고 치면 맨 위가 골라진다. 제출(Enter — 빈 칸이어도)은 GET 폼 그대로이고 골라진 줄이
      ref 줄(`data-ref`)이면 `[data-lpick]` 에 `<키>:<ref>` 를 싣는다 — 저장소는 서버가 정한다. 골라진 줄이 파일 줄이거나
      안 친 채 위·아래로 고른 줄이면 그 줄의 주소로 간다. 파일 찾기: 카드의 `data-lfiles-q`(앱 경로)에 `&q=` 를 붙여
      root 의 data-files-delay 뒤 GET 하고, 응답 머리 X-Total 이 그 카드 파일 수, 본문이 `[data-lfiles]` 에 들어간다
-     (data-files-min 자 밑이면 묻지 않고 `[data-lshort]` 가 선다, X-Pending 이면 수를 모르는 채로 둔다). 친 값은 `?q=`
-     로 replaceState 하고 「지금 받기」 폼의 `[data-lback]` 도 그 주소로 고친다. 받기 조각을 갈아 끼우면(`wd:fetch-swapped`,
+     (data-files-min 자 밑이면 묻지 않고 `[data-lshort]` 가 선다, X-Pending 이면 수를 모르는 채로 둔다). 주소 `?q=`·지우기·
+     Esc·칸 안 수(「브랜치 n건」 — 두 카드의 걸린 브랜치·워크트리 줄 합)·0건 줄(`[data-lempty]` 안 `[data-wd-fzero]`)은 모듈이
+     하고, 여기는 「지금 받기」 폼의 `[data-lback]` 을 친 값으로 고친다. 받기 조각을 갈아 끼우면(`wd:fetch-swapped`,
      detail.el = 카드) 다시 걸러 친 값과 고른 줄을 지킨다.
    - lists(root): 변경 화면의 「이 목록 거르기」(결정 55). root 안 `[data-lfilt]` 덩이마다 칸 `[data-lfin]` 의 input
      이벤트마다(지연 0, 조합 중에도) 덩이 안 `[data-lf]`(값 = 경로) 줄을 같은 맞춤 규칙(띄어 쓴 말 모두, 대소문자 무시)으로
@@ -45,11 +49,16 @@
   function match(q,fields,opts){
     var T=terms(q),fs=(fields||[]).map(function(f){return String(f==null?'':f);});
     var local=!!(opts&&opts.local),names=local?fs:fs.slice(0,1);
-    var nl=names.join(SEP).toLowerCase(),al=fs.join(SEP).toLowerCase(),ok=true,name=true;
+    var nl=names.join(SEP).toLowerCase(),al=fs.join(SEP).toLowerCase(),ok=true,name=true,nums=nl.match(/\d+/g)||[];
     if(!T.length)return {ok:true,name:true,marks:[],fmarks:fs.map(function(){return [];})};
-    T.forEach(function(t){if(al.indexOf(t)<0)ok=false;if(nl.indexOf(t)<0)name=false;});
+    T.forEach(function(t){
+      var m=/^#?(\d+)$/.exec(t),num=!!m&&nums.some(function(d){return d.indexOf(m[1])===0;});
+      if(!num&&al.indexOf(t)<0)ok=false;
+      if(!num&&nl.indexOf(t)<0)name=false;
+    });
     if(local&&!name)ok=false;
-    var fm=fs.map(function(f){return ok?marksIn(f,T):[];});
+    var P=T.map(function(t){var m=/^#(\d+)$/.exec(t);return m?m[1]:t;});
+    var fm=fs.map(function(f){return ok?marksIn(f,P):[];});
     return {ok:ok,name:ok&&name,marks:fm[0]||[],fmarks:fm};
   }
   function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
@@ -137,7 +146,7 @@
     return true;
   }
   function landing(root){
-    var inp=root.querySelector('[data-wd-find]'),form=root.querySelector('[data-lform]'),
+    var inp=root.querySelector('[data-wd-filter]'),form=root.querySelector('[data-lform]'),
         pickIn=root.querySelector('[data-lpick]'),grid=root.querySelector('[data-lgrid]')||root,
         top=root.querySelector('[data-lempty]'),B=window.WD_BASE||'',
         min=+(root.getAttribute('data-files-min')||0),fdelay=+(root.getAttribute('data-files-delay')||0),
@@ -217,12 +226,8 @@
           });
       },fdelay);
     }
+    /* 주소 `q` 는 공용 모듈이 고친다 — 여기는 「지금 받기」 뒤 돌아올 자리만 */
     function keepQ(q){
-      try{
-        var u=new URL(location.href);
-        if(q)u.searchParams.set('q',q);else u.searchParams.delete('q');
-        history.replaceState(history.state,'',u.pathname+u.search+u.hash);
-      }catch(e){}
       all(root,'[data-lback]').forEach(function(b){b.value=/*app*/'/code'+(q?'?q='+encodeURIComponent(q):'');});
     }
     function filter(q,kept){
@@ -242,31 +247,50 @@
       if(!h){var a=r.querySelector&&r.querySelector('[href]');h=a&&a.getAttribute('href');}
       return h||'';
     }
-    inp.addEventListener('input',function(){filter(inp.value);});
+    /* 골라진 줄이 파일 줄이거나 안 친 채 고른 줄이면 그 주소로 — 그때 true. 아니면 GET 폼이 그대로 간다(`pick` 을 싣고) */
+    function jump(){
+      var s=sel(),h=(s&&(!typing()||!s.getAttribute('data-ref')))?target(s):'';
+      if(h){location.href=h;return true;}
+      paint();
+      return false;
+    }
+    function send(){
+      if(!form)return;
+      if(form.requestSubmit)form.requestSubmit();
+      else if(!jump()&&form.submit)form.submit();
+    }
+    /* 칸 안 키 — 공용 모듈보다 먼저 단다(같은 칸의 듣개는 단 차례로 돈다). ↑↓ 는 여기, Esc 는 모듈. Enter 는 글이 있으면 모듈이
+       `top` 으로 부르고(→ send), 빈 칸 Enter 는 모듈이 안 받으니 여기서 폼을 보낸다(「비우고 Enter 면 첫 저장소 기준」) */
     inp.addEventListener('keydown',function(e){
       if(e.isComposing||e.keyCode===229)return;
       var k=e.key,n=rows().length;
       if(k==='ArrowDown'){if(typing()||moved)ri=Math.min(n-1,ri+1);else ri=0;moved=true;paint();}
       else if(k==='ArrowUp'){ri=Math.max(0,ri-1);moved=true;paint();}
-      else if(k==='Escape'||k==='Esc'){
-        if(inp.value){inp.value='';filter('');}
-        else if(inp.blur)inp.blur();
-      }
+      else if(k==='Enter'&&!String(inp.value||'').trim()&&!e.ctrlKey&&!e.metaKey&&!e.altKey)send();
       else return;
       e.preventDefault();e.stopPropagation();
     });
-    if(form)form.addEventListener('submit',function(e){
-      var s=sel(),h=(s&&(!typing()||!s.getAttribute('data-ref')))?target(s):'';
-      if(h){e.preventDefault();location.href=h;return;}
-      paint();
-    });
+    if(form)form.addEventListener('submit',function(e){if(jump())e.preventDefault();});
+    /* 공용 거르기 모듈(web/filterbox.js, 이슈 #20007 판 3) — 치는 순간 거르기(`apply`)와 칸 안 수(두 카드의 걸린 브랜치·
+       워크트리 줄 합, 늦게 오는 파일 줄은 뺀다 — 카드 머리 「N개 걸림」이 센다), 지우기·Esc·주소 `q`·0건 줄은 모듈 몫 */
+    var W=window.wdFilter,api=null,keeping=false;
+    function swapped(){if(api){keeping=true;try{api.run();}finally{keeping=false;}}else filter(inp.value,true);}
     if(doc&&doc.addEventListener)doc.addEventListener('wd:fetch-swapped',function(e){
       var d=e.detail||{};
-      cards.forEach(function(c){if(c.el===d.el){c.w.refresh();filter(inp.value,true);}});
+      cards.forEach(function(c){if(c.el===d.el){c.w.refresh();swapped();}});
     });
     var q0='';
     try{q0=new URLSearchParams(location.search).get('q')||'';}catch(e){}
-    if(q0||inp.value){if(q0)inp.value=q0;filter(inp.value);}else paint();
+    if(q0&&!inp.value)inp.value=q0;
+    if(W)api=W.mount(inp,{
+      apply:function(q){
+        filter(q,keeping);
+        return {n:cards.reduce(function(s,c){return s+c.br;},0)};
+      },
+      top:function(){send();return false;},
+      zero:function(){return top?top.querySelector('[data-wd-fzero]'):null;}
+    });
+    if(!String(inp.value||'').trim())paint();
     return {filter:filter,rows:rows,sel:sel,cards:cards};
   }
   function lists(root){

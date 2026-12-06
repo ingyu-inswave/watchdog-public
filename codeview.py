@@ -3857,13 +3857,13 @@ def render_landing(q):
     cards = [_landing_card(spec, fetched_no=fetched.get(key)) for key, spec in repos]
     body = (_landing_find(qv) + _landing_empty(repos)
             + f'<div class="cardgrid wide" id="lgrid" data-lgrid aria-live="polite">{"".join(cards)}</div>'
-            f'<p class="meta" id="lkeys">찾기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
-            f'칸 밖에서: / 찾기 칸</p>')
+            f'<p class="meta" id="lkeys">거르기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
+            f'칸 밖에서: f · / 거르기 칸</p>')
     page = (f'<div data-land data-files-min="{remotebranch.FILE_FIND_MIN}" '
             f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}">{body}</div>'
             + _LANDING_STYLE + _landing_remote_style()
             + f'<script>{ui.FETCHPOLL_JS}</script>'
-            + f'<script>{ui.CODEFIND_JS}</script>')
+            + f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>')
     # 저장소 카드는 넓은 칸 격자에 나란히(#1078) — 안의 브랜치 행이 키 층의 항목이라 .tilegrid 가 아니다.
     sub = f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다"
     # 보이는 찾기 칸(`data-wd-find`)이 서는 화면 — 머리 검색 단추의 `/` 표식을 뗀다(이슈 #1619, #1611 결정 31).
@@ -3888,27 +3888,28 @@ def _landing_remote_style():
 
 
 def _landing_find(q):
-    """카드 위 칸 하나(결정 58) — GET `/code`, `name=ref`, 숨은 `go=1`·`pick`, 「열기」 하나. `/` 는 `data-wd-find` 로
-    이 칸에 온다(keys.js `focusSearch`). 자동 포커스하지 않는다."""
+    """카드 위 칸 하나(결정 58) — GET `/code`, `name=ref`, 숨은 `go=1`·`pick`. 칸은 공용 거르기 칸(`ui.filter_box`, 이슈
+    #20007 판 3 결정 이력 6)이라 보이는 「찾기」 레이블과 「열기」 단추가 없다 — Enter(`enterkeyhint=go`)가 같은 일이고 빈 칸
+    Enter 도 폼을 보낸다(web/codefind.js). `/` 는 `data-wd-find`(keys.js `focusSearch`), `f` 는 `data-wd-filter` 로 이 칸에
+    온다. 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js) 몫이다. 자동 포커스하지 않는다."""
     first = next(iter(config.MERGE_REPOS.values()), None) or {}
-    ph = f"브랜치·파일 이름 일부, 작성자, 커밋 제목, sha — {_repos_word()}에서"
     tip = f'비우고 Enter 면 {first.get("label", "")} 의 {first.get("base", "")}'
+    attrs = (f'data-delay="{remotebranch.FIND_DELAY_MS}" aria-controls="lgrid" aria-describedby="lkeys" '
+             f'title="{ui.esc(tip)}"')
     return (f'<div class="card lfindcard"><form method="get" action="{ui.base()}/code" class="lfind" data-lform>'
-            f'<label for="lq">찾기</label>'
-            f'<input id="lq" type="search" name="ref" value="{ui.esc(q)}" data-wd-find autocomplete="off" '
-            f'spellcheck="false" placeholder="{ui.esc(ph)}" title="{ui.esc(tip)}" '
-            f'data-delay="{remotebranch.FIND_DELAY_MS}" aria-controls="lgrid" aria-describedby="lkeys">'
-            f'<input type="hidden" name="go" value="1"><input type="hidden" name="pick" value="" data-lpick>'
-            f'<button type="submit" class="btn">열기</button></form></div>')
+            + ui.filter_box("브랜치·파일·커밋", "브랜치", q=q, keys=("f", "/"), name="ref", attrs=attrs)
+            + '<input type="hidden" name="go" value="1"><input type="hidden" name="pick" value="" data-lpick>'
+            '</form></div>')
 
 
 def _landing_empty(repos):
-    """두 저장소 모두 걸린 것이 없을 때 카드 위 하나(결정 44 r6) — 「지금 받기」 하나가 두 저장소를 받는다."""
+    """두 저장소 모두 걸린 것이 없을 때 카드 위 하나(결정 44 r6) — 첫 줄은 공용 0건 줄(`ui.filter_zero` — 「「q」에 맞는
+    브랜치가 없다」와 검색 창 단추, 이슈 #20007 판 3 결정 이력 6), 그 아래 받기 상태와 「지금 받기」 하나(두 저장소를 받는다)."""
     import codepick                 # 순환 회피
     stamps = " · ".join(f'{ui.esc(spec["label"])} {fetchstate.status_html(key, notes=False)}' for key, spec in repos)
     return ('<div class="card lempty" data-lempty hidden role="status">'
-            f'<p>「<span data-fq></span>」 — {_repos_word(len(repos))}의 브랜치·파일 이름, 작성자, 커밋 제목 어디에도 없다.</p>'
-            f'<p class="stamp">{stamps}. 방금 올린 브랜치면 받아 와야 보인다.</p>'
+            + ui.filter_zero("브랜치가")
+            + f'<p class="stamp">{stamps}. 방금 올린 브랜치면 받아 와야 보인다.</p>'
             f'{codepick._fetch_form("", back="/code", cls="lfetch", back_attr=" data-lback")}</div>')
 
 
@@ -4064,9 +4065,7 @@ def _branch_row(key, lead, r, wt_paths, probes=None, *, base=False, more=False):
 
 _LANDING_STYLE = ('<style>'
                   '.lfindcard{padding:10px 12px}'
-                  '.lfind{display:flex;align-items:center;gap:8px;margin:0}'
-                  '.lfind label{font-size:12px;color:var(--muted);flex:none}'
-                  '.lfind input[type=search]{flex:1;min-width:0;margin:0}'
+                  '.lfind{display:flex;align-items:center;margin:0}'
                   '[data-lcard] .card-head .grow,.lbody .grow{flex:1}'
                   '.lbody .sect{flex-wrap:wrap}.lbody .sect .t{white-space:nowrap}'
                   '.lbody .sect .sub{flex:none;font-weight:400}'
@@ -4086,7 +4085,7 @@ _LANDING_STYLE = ('<style>'
                   '.lfiles mark{background:var(--mark-bg);color:var(--text);font-weight:600;border-radius:2px;padding:0}'
                   '.lfile .row-detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
                   '@media (max-width:599px){.lfile .row-detail{white-space:normal;overflow-wrap:anywhere}}'
-                  '.lempty p{margin:0 0 8px}.lempty form{margin:0}'
+                  '.lempty p{margin:0 0 8px}.lempty form{margin:0}.lempty>.fbox-zero{padding:0 0 4px}'
                   '[data-lempty][hidden],[data-lbody][hidden],[data-lhit][hidden],[data-lnone][hidden],'
                   '[data-lwait][hidden],[data-lshort][hidden],[data-lfiles][hidden]{display:none!important}'
                   '</style>')

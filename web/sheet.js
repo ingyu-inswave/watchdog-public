@@ -405,9 +405,11 @@
     rowFull = f;
     fill(html); sheet.scrollTop = 0; return true;
   }
+  /* 뒤로 가기가 내려앉은 칸이 이 시트의 칸(`esqSheet`)이면 그 위에 쌓였던 남의 칸(폰 검색 창 `{sw:1}` — 0건 줄 단추가
+     시트 위에 연다)이 걷힌 것이다 — 시트는 그대로 둔다(이슈 #20007 판 3: 검색 창을 닫으면 대화 목록 시트까지 닫혔다) */
   window.addEventListener('popstate', function(){
     if (backing) { backing = false; return; }
-    if (det && isOpen()) { closeSheet('pop'); return; }
+    if (det && isOpen()) { if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
     if (stale && !isOpen()) { stale = false; history.back(); }
   });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
@@ -797,10 +799,11 @@
   }
   window.addEventListener('pointerup', endAll);
   window.addEventListener('pointercancel', cancel);
-  /* 상세 시트의 Esc — 메뉴 시트에는 걸지 않는다(종전 그대로) */
+  /* 상세 시트의 Esc — 메뉴 시트에는 걸지 않는다(종전 그대로). 시트 안에서 먼저 먹은 Esc(`defaultPrevented` — 글이 든 거르기
+     칸의 지우기, 이슈 #20007 판 3 판단 31)는 그쪽 몫이라 닫지 않는다 */
   document.addEventListener('keydown', function(e){
     if(!det)return;
-    if (e.key==='Escape' && isOpen()) { e.preventDefault(); closeSheet(); }
+    if (e.key==='Escape' && !e.defaultPrevented && isOpen()) { e.preventDefault(); closeSheet(); }
   });
   /* 닫기 튕김의 손맛 값은 web/swipe.js 한 곳에서 읽는다(상세 시트는 그 파일이 열기 때문에 늘 있다) */
   function feel(){ return (window.esqSwipe && window.esqSwipe.T) || { flingV: 120, flingMin: 60 }; }

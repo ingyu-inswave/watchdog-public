@@ -160,6 +160,15 @@ def test_window_opens_with_shift_shift_ctrl_k_slash_and_button():
         ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
 
 
+def test_window_opens_with_visible_filter_box_text():
+    """판단 39·결정 이력 8(이슈 #20007 판 3) — 글을 주지 않은 열기는 보이는 목록 거르기 칸(`[data-wd-filter]`)의 글로 창을 채우고
+    탭은 「전체」(글을 준 열기와 같은 규칙). 숨은 칸(offsetParent 없음)은 안 본다 — 칸이 비면 지난 질의 그대로."""
+    win = _web("searchwin.js")
+    assert "if (v && fs[i].offsetParent !== null) return v;" in win
+    assert "var oq = opt && opt.q != null ? opt.q : (filterText() || null);" in win
+    assert "st.tab = tab || (oq != null ? 'all' : last.tab) || 'all';" in win
+
+
 def test_ctrl_k_opens_actions_tab():
     """결정 3 — Ctrl+K 는 같은 창의 「동작」(이 행·이 화면·관제소 화면·새 이슈). 창이 「동작」으로 떠 있으면 닫는다."""
     pal, win = _web("palette.js"), _web("searchwin.js")

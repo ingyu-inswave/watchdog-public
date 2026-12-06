@@ -17,7 +17,7 @@
 경로는 `codeopen` 과 같은 계약이다 — URL 에 실리는 경로는 `git worktree list` 의
 값이지 입력이 아니다(이 화면은 입력을 아예 안 받는다).
 
-**찾기 칸과 원격 묶음**(이슈 #1374 — spec 5.5, 결정 21·47·56·62·66). 칸 하나(`input.pkfind`, `name=q`)가 저장소마다의
+**찾기 칸과 원격 묶음**(이슈 #1374 — spec 5.5, 결정 21·47·56·62·66). 칸 하나(공용 거르기 칸 `ui.filter_box`, 이슈 #20007 판 3)가 저장소마다의
 칸을 브라우저에서 거른다(`web/codefind.js` 의 맞춤 규칙, `web/codepick.js`). 저장소 칸 순서는 받기 상태 줄 → 결과
 문장 → 원격 보기 줄(+보관 줄) → 팀원 요약 줄(칠 때 숨김) → 워크트리 → 「기타 (detached)」 → 팀원 묶음 → 내 원격 브랜치
 묶음(칠 때만)이다. 원격 쪽은 머지 저장소로 등록된 저장소에만 서고, 팀원 묶음은 팀원 브랜치가 있을 때만 선다(결정 9).
@@ -522,12 +522,12 @@ def _wt_groups(rows):
 
 
 def _empty_html(key):
-    """결정 44 — 칠 때 이 저장소에 걸린 것이 없으면 머리를 걷고 이것만 선다. 저장소 키가 없으면 받기 글·단추가 없다."""
+    """결정 44 — 칠 때 이 저장소에 걸린 것이 없으면 머리를 걷고 이것만 선다. 「「q」에 맞는 워크트리가 없다」 글과 검색 창
+    단추는 칸 바로 아래 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3 판단 29 — `render`)이 말하고, 여기는 받기 상태와
+    「지금 받기」만 남는다(`/code` 첫 화면 0건 카드와 같은 꼴). 저장소 키가 없으면 남는 것이 없어 빈 글이다."""
     if not key:
-        return ('<div class="pkempty" data-fempty hidden role="status">'
-                '<p>「<span data-fq></span>」 — 워크트리 이름 어디에도 없다.</p></div>')
+        return ""
     return ('<div class="pkempty" data-fempty hidden role="status">'
-            '<p>「<span data-fq></span>」 — 워크트리·브랜치 이름, 작성자, 마지막 커밋 제목 어디에도 없다.</p>'
             f'<p class="stamp">{fetchstate.status_html(key, notes=False)}. 방금 올린 브랜치면 받아 와야 보인다.</p>'
             f'{_fetch_form(key)}</div>')
 
@@ -580,9 +580,7 @@ _STYLE = ('<style>'
           'background:none;color:inherit;font:inherit;cursor:pointer}'
           '.pktab.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}'
           '.pkcnt{font-weight:400;font-variant-numeric:tabular-nums}'
-          '.pkfindbar{display:flex;align-items:center;gap:8px;margin:0 0 8px}'
-          '.pkfindbar label{font-size:12px;color:var(--muted);flex:none}'
-          '.pkfindbar input{flex:1;min-width:0;margin:0}'
+          '.pick>.fbox{margin:0 0 8px}'
           '.pkpane{display:none}.pkpane.on{display:block}'
           # 거른 줄은 `hidden` 속성으로 숨는다 — `.pkrow{display:flex}` 가 UA 의 [hidden] 를 이기므로 되찾는다
           '.pkpane [hidden]{display:none!important}'
@@ -636,21 +634,22 @@ def render(repos=None, *, empty="등록된 저장소에서 워크트리 목록�
     heads = [f'<button type="button" class="pktab" role="tab" data-i="{ti}" data-label="{ui.esc(t["label"])}">'
              f'{_tab_inner(t["label"])}</button>' for ti, t in enumerate(ts)]
     panes = [_pane(ti, t, fetched=got) for ti, t in enumerate(ts)]
-    ph = "워크트리·브랜치 이름 일부, 작성자, 커밋 제목" if remote else "워크트리 이름 일부"
-    find = (f'<div class="pkfindbar"><label for="pkq">찾기</label>'
-            f'<input id="pkq" class="pkfind" name="q" type="search" autocomplete="off" spellcheck="false" '
-            f'value="{ui.esc(q)}" placeholder="{ph}" data-delay="{remotebranch.FIND_DELAY_MS}" '
-            f'aria-describedby="pkkeys"></div>')
-    keys = ("찾기 칸에서: 위·아래 화살표 고르기 · Enter 열기(워크트리는 code-server"
+    # 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3) — 이름 없음(`name=q` 를 뗐다, `/` 는 `data-wd-find` 로 온다).
+    # 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js), ↑↓·Enter 는 codepick.js
+    find = ui.filter_box("워크트리·브랜치", "워크트리", q=q, keys=("f", "/"),
+                         attrs=f'data-delay="{remotebranch.FIND_DELAY_MS}" aria-describedby="pkkeys"')
+    keys = ("거르기 칸에서: 위·아래 화살표 고르기 · Enter 열기(워크트리는 code-server"
             + (", 브랜치는 변경 화면" if remote else "") + ") · Esc 비우기. 칸 밖에서: Enter/Space 열기 · "
-            "1~9 워크트리 바로 열기 · 좌·우 화살표 저장소 · / 찾기 칸")
-    scripts = f'<script>{ui.CODEFIND_JS}</script>'
+            "1~9 워크트리 바로 열기 · 좌·우 화살표 저장소 · f · / 거르기 칸")
+    scripts = f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>'
     if remote:
         scripts += f'<script>{ui.FETCHPOLL_JS}</script>'
+    # 0건 줄(판단 29)은 칸 바로 뒤 하나 — 모든 탭 어디에도 걸린 것이 없을 때만 선다(codepick.js `zero`)
     body = ('<div class="card pick">'
             f'<div class="pktabs" role="tablist">{"".join(heads)}</div>'
-            f'{find}{"".join(panes)}'
+            f'{find}{ui.filter_zero("워크트리가")}{"".join(panes)}'
             f'<p class="meta" id="pkkeys">{keys}</p>'
             '</div>'
             f'{_STYLE}{_STYLE_REMOTE if remote else ""}{scripts}<script>{ui.CODEPICK_JS}</script>')
-    return ui.page("code-server 열기", body)
+    # 보이는 찾기 칸(`data-wd-find`)이 서는 화면 — 머리 검색 단추의 `/` 표식을 뗀다(/code 랜딩과 같다)
+    return ui.page("code-server 열기", body, findbox=True)

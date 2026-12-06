@@ -1005,7 +1005,7 @@ def test_list_issue_derived_reviewed_is_not_a_button(monkeypatch, tmp_path):
     html = meetings.render_list_page("TOK")
     assert '<span class="msr" aria-hidden="true">check_circle</span> 이슈로 확인' in html   # #760 G6-26
     assert f'action="/meetings/{mid}/reviewed"' not in html
-    assert f'<a class="row" href="/meetings/{mid}">' in html
+    assert f'<a class="row" href="/meetings/{mid}"' in html
 
 
 def test_extracted_mids_none_on_db_failure(monkeypatch, tmp_path):

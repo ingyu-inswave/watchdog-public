@@ -107,10 +107,12 @@ def test_landing_one_field_above_cards_name_ref_and_go(land):
     assert len(forms) == 1                                              # 카드마다 칸이 아니라 하나
     f = forms[0]
     tag = re.search(r'<input[^>]*name="ref"[^>]*>', f).group(0)
-    assert 'type="search"' in tag and "data-wd-find" in tag and 'value=""' in tag
+    assert 'type="search"' in tag and "data-wd-find" in tag and "data-wd-filter" in tag and 'value=""' in tag
     assert f'data-delay="{remotebranch.FIND_DELAY_MS}"' in tag
     assert '<input type="hidden" name="go" value="1">' in f and 'name="pick" value=""' in f and "data-lpick" in f
-    assert 'name="repo"' not in f and f.count("<button") == 1 and ">열기</button>" in f
+    # 공용 거르기 칸(이슈 #20007 판 3 결정 이력 6) — 「찾기」 레이블·「열기」 단추가 없고 단추는 칸 안 지우기 하나
+    assert 'name="repo"' not in f and "<label" not in f and "열기</button>" not in f
+    assert f.count("<button") == 1 and "data-wd-fclear" in f and 'placeholder="브랜치·파일·커밋 거르기"' in tag
     assert html.count('name="ref"') == 1
     assert html.index("data-lform") < html.index('data-lcard="edge"') < html.index('data-lcard="claude"')
     assert "브랜치·파일 이름 일부를 치면 두 저장소에서 바로 걸러진다" in html
@@ -125,7 +127,7 @@ def test_landing_wording_follows_repo_count(land, monkeypatch):
     for gone in ("두 저장소", "두 카드"):
         assert gone not in html, gone
     assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in html
-    assert "「<span data-fq></span>」 — 저장소의 브랜치·파일 이름, 작성자, 커밋 제목 어디에도 없다" in html
+    assert 'data-wd-fzero data-subj="브랜치가"' in html                 # 0건 줄은 공용 줄(이슈 #20007 판 3)
     assert "위·아래 화살표 줄 고르기" in html
 
 
@@ -347,7 +349,9 @@ def test_landing_fragment_group_html(land):
 def test_landing_empty_states_and_fetch_forms(land):
     html = _markup(_body({"q": ["hanacard"]}))
     top = html[html.index("data-lempty"):html.index('id="lgrid"')]
-    assert "두 저장소의 브랜치·파일 이름, 작성자, 커밋 제목 어디에도 없다" in top
+    # 첫 줄은 공용 0건 줄(이슈 #20007 판 3 결정 이력 6) — 글은 거르기 모듈이 친 글로 채운다, 받기 줄은 그 아래 그대로
+    assert 'class="fbox-zero" data-wd-fzero data-subj="브랜치가" hidden' in top and "검색 창에서 찾기</a>" in top
+    assert top.index("data-wd-fzero") < top.index('class="stamp"') < top.index('action="/code/fetch"')
     text = re.sub(r"<[^>]+>", "", top)
     assert ("EdgeSquare 마지막 받기" in text or "EdgeSquare 받은 기록이 없다" in text) and "claude-home " in text
     # 카드 위 「지금 받기」 하나는 두 저장소를 받는다(repo 칸이 비었다)
@@ -420,14 +424,21 @@ function sel(el,s){
 }
 El.prototype.querySelectorAll=function(s){return sel(this,s);};
 El.prototype.querySelector=function(s){return sel(this,s)[0]||null;};
-var RST=global.setTimeout;var window={};var timers=[];setTimeout=function(f){timers.push(f);return timers.length;};
+var RST=global.setTimeout;var window={};var timers=[],tms=[];setTimeout=function(f,ms){timers.push(f);tms.push(ms);return timers.length;};
 clearTimeout=function(){};
+/* 공용 거르기 모듈(web/filterbox.js)이 싣는 자리 — 문서 단위 듣개·[data-wd-fhide] 찾기. 쉬는 시간(150ms) 타이머는 tick() 이 돌린다 */
+var document={addEventListener:function(){},querySelectorAll:function(){return [];},querySelector:function(){return null;}};
+function tick(){var t=timers;timers=[];tms=[];t.forEach(function(f){f();});}
 """
+
+def _js():
+    """랜딩 칸은 공용 거르기 칸(이슈 #20007 판 3) — 모듈을 화면 엔진 앞에 싣는다(실제 쪽과 같은 차례)."""
+    return ui.FILTERBOX_JS + ui.CODEFIND_JS
 
 
 def test_landing_js_cross_card_updown_and_pick():
-    js = _DOM + ui.CODEFIND_JS + r"""
-var hist=[];var location={href:'http://h/code',search:''};
+    js = _DOM + _js() + r"""
+var hist=[];var location={href:'http://h/code',pathname:'/code',search:'',hash:''};
 var history={state:null,replaceState:function(s,t,u){hist.push(u);}};
 function grp(card,gid,rows){
   var g=new El({'data-fgrp':'local','data-open':'0','data-find-open':'0','data-g':gid}),h=new El({'data-fhead':''});
@@ -441,28 +452,30 @@ function card(key){
   return {el:c,key:key,hit:hit,body:body,none:none};
 }
 var root=new El({'data-land':'','data-files-min':'2','data-files-delay':'150'}),
-    form=new El({'data-lform':''},'FORM'),inp=new El({'data-wd-find':'','data-delay':'0'},'INPUT'),
+    form=new El({'data-lform':''},'FORM'),inp=new El({'data-wd-filter':'','data-wd-find':'','data-unit':'브랜치','data-delay':'0'},'INPUT'),
     pick=new El({'data-lpick':''},'INPUT'),top=new El({'data-lempty':''}),grid=new El({'data-lgrid':''});
 root.appendChild(form);form.appendChild(inp);form.appendChild(pick);root.appendChild(top);root.appendChild(grid);
 var E=card('edge'),C=card('claude');grid.appendChild(E.el);grid.appendChild(C.el);
 var e1=grp(E,'base',[['develop']]), e2=grp(E,'other',[['for-1055x'],['old-x']]),
     c1=grp(C,'held',[['worktree-i1055-console-ux']]);
+/* 칸 상자(ui.filter_box) — 모듈이 수 자리를 여기서 찾는다 */
+var fbox=new El({'data-wd-fbox':''}),fcount=new El({'data-wd-fcount':''});fbox.appendChild(fcount);inp.parentElement=fbox;
 var L=window.WDFind.landing(root),out={};
 function type(v){inp.value=v;inp.listeners.input.forEach(function(f){f({target:inp});});}
 function key(k,comp){var ev={key:k,isComposing:!!comp,pd:false,preventDefault:function(){this.pd=true;},stopPropagation:function(){}};
   inp.listeners.keydown.forEach(function(f){f(ev);});return ev;}
 function submit(){var ev={pd:false,preventDefault:function(){this.pd=true;}};form.listeners.submit.forEach(function(f){f(ev);});return ev;}
-type('1055');
+type('1055');tick();
 out.pick0=pick.value; out.on0=e2[0].classList.contains('on');
-out.hits=[E.hit.textContent,C.hit.textContent]; out.hitHidden=E.hit.hidden;
+out.hits=[E.hit.textContent,C.hit.textContent]; out.hitHidden=E.hit.hidden; out.count=fcount.textContent;
 key('ArrowDown'); out.pick1=pick.value; out.on1=c1[0].classList.contains('on');
 key('ArrowDown'); out.pick2=pick.value;                                      // 끝에서 멈춘다
 key('ArrowUp',true); out.compose=pick.value;                                 // 조합 중 키는 비킨다
 var s=submit(); out.submitPd=s.pd; out.submitPick=pick.value;
 out.typing=grid.hasAttribute('data-typing'); out.hist=hist[hist.length-1];
 type('develop'); out.noneC=C.none.hidden; out.noneE=E.none.hidden; out.fq=C.none.kids[0].textContent;
-type('zzz'); out.top=top.hidden; out.bodies=[E.body.hidden,C.body.hidden]; out.zero=E.hit.textContent;
-var esc=key('Escape'); out.cleared=inp.value; out.topAfter=top.hidden; out.typing2=grid.hasAttribute('data-typing');
+type('zzz'); out.top=top.hidden; out.bodies=[E.body.hidden,C.body.hidden]; out.zero=E.hit.textContent; out.count0=fcount.textContent;
+var esc=key('Escape'); tick(); out.cleared=inp.value; out.topAfter=top.hidden; out.typing2=grid.hasAttribute('data-typing');
 out.pickIdle=pick.value; out.histIdle=hist[hist.length-1];
 key('ArrowDown'); key('ArrowDown'); var s2=submit(); out.idlePd=s2.pd; out.idleHref=location.href;
 console.log(JSON.stringify(out));
@@ -470,6 +483,7 @@ console.log(JSON.stringify(out));
     o = _node(js)
     assert o["pick0"] == "edge:for-1055x" and o["on0"] is True                 # 치면 맨 위(EdgeSquare 카드)가 골라진다
     assert o["hits"] == ["1개 걸림", "1개 걸림"] and o["hitHidden"] is False
+    assert o["count"] == "브랜치 2건"                                          # 칸 안 수 = 두 카드의 걸린 줄 합(이슈 #20007 판 3)
     assert o["pick1"] == "claude:worktree-i1055-console-ux" and o["on1"] is True   # 카드를 넘는다(결정 60)
     assert o["pick2"] == "claude:worktree-i1055-console-ux"
     assert o["compose"] == "claude:worktree-i1055-console-ux"
@@ -477,19 +491,22 @@ console.log(JSON.stringify(out));
     assert o["typing"] is True and o["hist"] == "/code?q=1055"
     assert o["noneC"] is False and o["noneE"] is True and o["fq"] == "develop"   # 걸린 것 없는 카드는 한 줄
     assert o["top"] is False and o["bodies"] == [True, True] and o["zero"] == "0개 걸림"   # 둘 다 비면 카드 위 하나
+    assert o["count0"] == "브랜치 0건"
     assert o["cleared"] == "" and o["topAfter"] is True and o["typing2"] is False
     assert o["pickIdle"] == "" and o["histIdle"] == "/code"
     assert o["idlePd"] is True and o["idleHref"] == "/code/edge/for-1055x/changes"   # 안 친 채 고른 줄은 그 주소로
 
 
 def test_landing_js_files_fetch_after_delay_and_min_chars():
-    js = _DOM + ui.CODEFIND_JS + r"""
-var location={href:'http://h/code',search:''};var history={state:null,replaceState:function(){}};
+    # 파일 찾기 쉬는 시간은 300 — 거르기 모듈의 주소 맞춤 타이머(150ms)와 가르려고
+    js = _DOM + _js() + r"""
+var location={href:'http://h/code',pathname:'/code',search:'',hash:''};var history={state:null,replaceState:function(){}};
+function ft(){return tms.filter(function(m){return m===300;}).length;}
 var asked=[];
 function fetch(u){asked.push(u);return Promise.resolve({ok:true,headers:{get:function(k){return k==='X-Total'?'4':null;}},
   text:function(){return Promise.resolve('<a data-repo="edge" data-lfile href="/f">f</a>');}});}
-var root=new El({'data-land':'','data-files-min':'2','data-files-delay':'150'}),
-    inp=new El({'data-wd-find':'','data-delay':'0'},'INPUT'),grid=new El({'data-lgrid':''}),top=new El({'data-lempty':''}),
+var root=new El({'data-land':'','data-files-min':'2','data-files-delay':'300'}),
+    inp=new El({'data-wd-filter':'','data-wd-find':'','data-delay':'0'},'INPUT'),grid=new El({'data-lgrid':''}),top=new El({'data-lempty':''}),
     c=new El({'data-lcard':'edge','data-lfiles-q':'/code/files?repo=edge'}),hit=new El({'data-lhit':''}),
     body=new El({'data-lbody':''}),files=new El({'data-lfiles':''}),wait=new El({'data-lwait':''}),
     short=new El({'data-lshort':''}),none=new El({'data-lnone':''});
@@ -498,9 +515,9 @@ body.appendChild(none);body.appendChild(wait);body.appendChild(short);body.appen
 window.WDFind.landing(root);
 function type(v){inp.value=v;inp.listeners.input.forEach(function(f){f({target:inp});});}
 var out={};
-type('a'); out.short=short.hidden; out.timers=timers.length; out.none=none.hidden; out.top=top.hidden;
-type('ap'); out.wait=wait.hidden; out.top2=top.hidden; out.timers2=timers.length; out.asked0=asked.length;
-timers[timers.length-1]();
+type('a'); out.short=short.hidden; out.timers=ft(); out.none=none.hidden; out.top=top.hidden;
+type('ap'); out.wait=wait.hidden; out.top2=top.hidden; out.timers2=ft(); out.asked0=asked.length;
+timers[tms.lastIndexOf(300)]();
 RST(function(){
   out.asked=asked; out.hit=hit.textContent; out.files=files.hidden; out.wait2=wait.hidden;
   console.log(JSON.stringify(out));
@@ -509,7 +526,7 @@ RST(function(){
     o = _node(js)
     assert o["short"] is False and o["timers"] == 0                             # 2자 밑이면 묻지 않는다
     assert o["none"] is True and o["top"] is False                              # 카드 하나뿐이라 카드 위가 말한다
-    assert o["wait"] is False and o["top2"] is True and o["timers2"] == 1 and o["asked0"] == 0   # 150ms 뒤에
+    assert o["wait"] is False and o["top2"] is True and o["timers2"] == 1 and o["asked0"] == 0   # 쉬는 시간 뒤에
     assert o["asked"] == ["/code/files?repo=edge&q=ap"]
     assert o["hit"] == "4개 걸림" and o["files"] is False and o["wait2"] is True
 
@@ -517,10 +534,10 @@ RST(function(){
 def test_landing_js_swap_keeps_selected_row_by_identity():
     """C34(라이브 측정) — 받기 조각이 줄을 갈아 끼운 뒤에는 같은 자리가 아니라 같은 줄(`data-repo`·`data-ref`)을 다시
     고른다. 새 브랜치가 맨 위에 끼어도 고른 줄이 이웃 줄로 미끄러지지 않고, 그 줄이 사라지면 자리를 지킨다."""
-    js = _DOM + ui.CODEFIND_JS + r"""
-var location={href:'http://h/code',search:''};var history={state:null,replaceState:function(){}};
-var docL=[];var document={addEventListener:function(t,f){if(t==='wd:fetch-swapped')docL.push(f);}};
-var root=new El({'data-land':''}),inp=new El({'data-wd-find':'','data-delay':'0'},'INPUT'),
+    js = _DOM + _js() + r"""
+var location={href:'http://h/code',pathname:'/code',search:'',hash:''};var history={state:null,replaceState:function(){}};
+var docL=[];document.addEventListener=function(t,f){if(t==='wd:fetch-swapped')docL.push(f);};
+var root=new El({'data-land':''}),inp=new El({'data-wd-filter':'','data-wd-find':'','data-delay':'0'},'INPUT'),
     pick=new El({'data-lpick':''},'INPUT'),grid=new El({'data-lgrid':''}),
     c=new El({'data-lcard':'edge'}),body=new El({'data-lbody':''});
 root.appendChild(inp);root.appendChild(pick);root.appendChild(grid);grid.appendChild(c);c.appendChild(body);
@@ -546,3 +563,34 @@ console.log(JSON.stringify(out));
     assert o["before"] == ["origin/for-c"] and o["pick0"] == "edge:origin/for-c"
     assert o["after"] == ["origin/for-c"] and o["pick1"] == "edge:origin/for-c"   # 새 줄이 위에 끼어도 같은 줄
     assert len(o["gone"]) == 1                                                     # 사라지면 자리를 지킨다(끝으로 당김)
+
+
+def test_landing_js_enter_sends_form_typed_or_empty():
+    """「열기」 단추를 뗀 뒤(이슈 #20007 판 3 결정 이력 6) — 글이 있는 Enter 는 공용 모듈의 `top` 이, 빈 칸 Enter 는 랜딩
+    칸 안 키가 GET 폼을 보낸다(`requestSubmit` — 제출 듣개가 고른 줄을 판정한다). 모듈은 검색 창을 열지 않는다."""
+    js = _DOM + _js() + r"""
+var location={href:'http://h/code',pathname:'/code',search:'',hash:''};var history={state:null,replaceState:function(){}};
+var root=new El({'data-land':''}),form=new El({'data-lform':''},'FORM'),
+    inp=new El({'data-wd-filter':'','data-wd-find':'','data-delay':'0'},'INPUT'),pick=new El({'data-lpick':''},'INPUT'),
+    grid=new El({'data-lgrid':''}),c=new El({'data-lcard':'edge'}),body=new El({'data-lbody':''}),
+    g=new El({'data-fgrp':'local','data-open':'0','data-find-open':'0'}),h=new El({'data-fhead':''});
+root.appendChild(form);form.appendChild(inp);form.appendChild(pick);root.appendChild(grid);grid.appendChild(c);
+c.appendChild(body);body.appendChild(g);g.appendChild(h);
+h.appendChild(new El({'data-f':'i13-feat','data-ref':'i13-feat','data-repo':'edge','href':'/x'},'A'));
+var sent=[],sw=0;window._sw={open:function(){sw++;}};
+form.requestSubmit=function(){var ev={pd:false,preventDefault:function(){this.pd=true;}};
+  form.listeners.submit.forEach(function(f){f(ev);});sent.push([inp.value,pick.value,ev.pd]);};
+window.WDFind.landing(root);
+function key(k){var ev={key:k,pd:false,preventDefault:function(){this.pd=true;},stopPropagation:function(){}};
+  inp.listeners.keydown.forEach(function(f){f(ev);});return ev;}
+var out={};
+out.emptyPd=key('Enter').pd; out.empty=sent.slice();
+inp.value='#13';inp.listeners.input.forEach(function(f){f({});});
+out.typedPd=key('Enter').pd; out.all=sent; out.sw=sw;
+console.log(JSON.stringify(out));
+"""
+    o = _node(js)
+    assert o["emptyPd"] is True and o["empty"] == [["", "", False]]          # 빈 칸 — 폼 그대로(서버가 첫 저장소 기준)
+    # 글 — 번호 앞자리 규칙으로 i13-feat 이 걸려 골라지고 pick 을 싣고 폼 그대로
+    assert o["typedPd"] is True and o["all"][1] == ["#13", "edge:i13-feat", False]
+    assert o["sw"] == 0

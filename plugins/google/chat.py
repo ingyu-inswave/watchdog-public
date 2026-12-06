@@ -443,25 +443,29 @@ def _space_row(r, selected, now):
     # title 은 전문(#760 G1-26) — 이름 칸이 말줄임(`.chat-space-name`)이라 1024·1280
     # 목록에서 35행 중 19행이 잘렸는데 전문을 볼 길이 없었다(말줄임 + title 관례).
     # href 뒤에 둔다 — 고른 행 찾기가 `class=… href=` 순서에 기댄다.
+    # 거르기는 공용 칸(web/filterbox.js 기본 엔진, 이슈 #20007 판 3)이 `data-title` 로 하고 칠하기는 `data-wd-name` 자리다.
+    # `data-keepq` — 치는 동안 행 주소에 거르기 글(`q`)이 실려 방을 옮겨도 거르기가 남는다(결정 이력 7).
     return (f'<a class="row chat-space{" sel" if name == selected else ""}" '
-            f'href="{ui.addr(ui.esc(_room_url(name, label)))}" data-label="{ui.esc(label.lower())}" '
+            f'href="{ui.addr(ui.esc(_room_url(name, label)))}" data-title="{ui.esc(label)}" data-keepq '
             f'title="{ui.esc(label)}">'
-            f'<span class="row-main"><span class="chat-space-name">{ui.esc(label)}</span> '
+            f'<span class="row-main"><span class="chat-space-name" data-wd-name>{ui.esc(label)}</span> '
             f'<span class="chat-space-type">{ui.esc(TYPE_LABEL.get(kind, kind))}</span></span>'
             f'<time class="chat-space-at" datetime="{ui.esc(raw)}">'
             f'{ui.esc(activity_label(raw, now))}</time></a>')
 
 
 def render_spaces_fragment(fresh=False, selected="", now=None):
-    """공간 목록 카드(fragment, 10분 캐시) — 최근 활동순 + 이름 거르기 입력(거르기는
-    화면 스크립트가 `data-label` 로 한다). 실패는 alert 카드 — 낡은 값을 현재로 안 읽게."""
+    """공간 목록 카드(fragment, 10분 캐시) — 최근 활동순 + 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3).
+    칸은 빈 채로 그린다 — 조각이 캐시·뒤 갱신으로 갈려 서므로 글은 화면 스크립트(`chat_ui.CHAT_JS` 의 `adopt`)가
+    주소 `q` 에서 되살리고 `web/filterbox.js` 기본 엔진이 `[data-wd-spaces]` 안 `data-title` 행을 거른다.
+    실패는 alert 카드 — 낡은 값을 현재로 안 읽게."""
     rows, age, err, refreshing = cache.cached(SPACES_FRAG, fetch_spaces, fresh, ttl=600)
     now = _now_kst(now)
     if rows:
-        body = ('<input type="search" class="chat-spacefilter" placeholder="이름 거르기" '
-                'aria-label="공간 이름 거르기"><div class="rows chat-spaces">'
+        body = (ui.filter_box("공간 이름", "공간", keys=("f",), lst="[data-wd-spaces]")
+                + '<div class="rows chat-spaces" data-wd-spaces>'
                 + "".join(_space_row(r, selected, now) for r in _by_activity(rows))
-                + '</div><p class="meta chat-spaces-none" hidden>맞는 공간이 없다.</p>')
+                + '</div>' + ui.filter_zero("공간이"))
     else:
         body = '<p class="meta">공간이 없다.</p>'
     # 백그라운드 갱신 뒤 바꿔 끼울 때도 고른 공간 표시(`sel`)가 남게 selected 를 싣는다
@@ -580,8 +584,9 @@ def render_page(token, q, fresh=False):
              '공간을 고르면 대화가 여기 열린다.</div></div>')
     # 화면 전용 CSS·JS 는 셸 번들(ui.SHELL_JS_PARTS)이 아니라 이 본문에 싣는다 — 번들에
     # 넣으면 모든 화면이 짐을 진다. 공간 거르기는 공간을 고르기 전에도 돌아야 해 늘 싣는다.
+    # 공용 거르기 모듈(`ui.FILTERBOX_JS`)은 화면 스크립트 앞 — `adopt` 가 조각의 칸에 `wdFilter.mount` 를 부른다.
     return ui.page("채팅", chat_ui.CHAT_CSS + toast + f'<div class="chat-cols">{left}{right}</div>'
-                   f"<script>{chat_ui.CHAT_JS}</script>", active="/assist")
+                   f"<script>{ui.FILTERBOX_JS}</script><script>{chat_ui.CHAT_JS}</script>", active="/assist")
 
 
 def _issue_datalist(conn):

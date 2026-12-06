@@ -49,7 +49,7 @@ def _wrap(fn):
 
 
 def _list(path, q, token=""):
-    return 200, meetings.render_list_page(token), None
+    return 200, meetings.render_list_page(token, (q.get("q") or [""])[0]), None
 
 
 def _meeting_get(path, q, token=""):

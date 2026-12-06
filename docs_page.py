@@ -536,8 +536,8 @@ def _body_button(q, cls="dh-body"):
 
 
 def _count_line(docs, status, q=""):
-    """찾기 칸 아래 줄(결정 30, 판단 기록 11절) — 치기 전에는 편수와 판, 치는 중에는 스크립트가 「문서 N · 절 M」으로
-    바꾼다. 고친 날 기록이 있을 때만 「고친 날 기준 …」을 붙인다. 오른쪽 끝이 「본문에서 찾기」 단추다."""
+    """찾기 칸 아래 줄(결정 30, 판단 기록 11절) — 편수와 판. 고친 날 기록이 있을 때만 「고친 날 기준 …」을 붙인다. 오른쪽
+    끝이 「본문에서 찾기」 단추다. 치는 중의 수는 칸 안 「문서·절 n건」이 말하고 이 줄은 안 바뀐다(이슈 #20007 판 3)."""
     gen = str(status.get("generated") or "")
     when = f" · 고친 날 기준 {gen[5:16]}" if re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}", gen) else ""
     text = f"관제소 문서 {len(docs)}편 · 콘솔과 함께 배포된 판{when}" if docs else "관제소 문서 0편"
@@ -558,16 +558,14 @@ def render_index(q=""):
     nsec = sum(len(docsections.doc_info(os.path.join(CONSOLE_DIR, d["name"])).sections) for d in docs)
     status = load_status()
     q = str(q or "")[:200]
-    kbd = "" if not ui.hotkeys_on() else f'<kbd data-dh-k{" hidden" if q else ""}>/</kbd>'
-    bar = ('<div class="dh-bar">' + ui.icon("filter_list")
-           + f'<input class="dh-q" type="search" data-dh-q data-wd-find value="{ui.esc(q)}"'
-           ' placeholder="문서·절 이름으로 거르기" aria-label="문서·절 이름으로 거르기" autocomplete="off" spellcheck="false">'
-           f'<button class="dh-clr" type="button" data-dh-clear title="지우기 (Esc)" aria-label="지우기"'
-           f'{"" if q else " hidden"}>{ui.icon("close")}</button>{kbd}</div>')
-    # 머리(`h3`)는 flex·gap 이라 글과 칸을 span 하나로 싼다(따로 놓이면 낫표 안에 빈칸이 보인다). 친 말 뒤에 조사를 붙이지
-    # 않는다 — 받침에 따라 「가/이」가 갈린다.
+    # 공용 거르기 칸(`ui.filter_box`, 이슈 #20007 판 3) — 지우기·Esc·주소 `q`·칸 안 「문서·절 n건」은 공용 모듈
+    # (web/filterbox.js), 화면 엔진(web/docs_hub.js)은 꼬리 `data-dh-q` 로 칸을 찾는다. `/` 는 `data-wd-find`, `f` 는
+    # `data-wd-filter` 로 온다.
+    bar = ui.filter_box("문서·절 이름", "문서·절", q=q, keys=("f", "/"), attrs="data-dh-q")
+    # 머리(`h3`)는 flex·gap 이라 글과 칸을 span 하나로 싼다(따로 놓이면 낫표 안에 빈칸이 보인다). 친 말 뒤 「에」는 받침과
+    # 상관없이 붙는다 — 공용 0건 줄(`ui.filter_zero`)과 같은 글꼴이고 단추만 「본문에서 찾기」 그대로다(결정 이력 5).
     zero = ('<div class="dh-empty" data-dh-zero hidden>'
-            '<h3><span>「<span data-dh-zq></span>」 — 이름에 맞는 문서나 절이 없다</span></h3>'
+            '<h3><span>「<span data-dh-zq></span>」에 맞는 문서나 절이 없다</span></h3>'
             f'<p>관제소 문서 {len(docs)}편의 제목·파일 이름과 절 머리 {nsec}개에서 찾았다.'
             '<span data-dh-zb hidden> <span data-dh-zbt></span> <span data-dh-zbn></span>건은 벌 이름만 거른다'
             '(그 안은 벌마다 자체 검색).</span> 본문 속 낱말은 검색 창이 찾는다.</p>'
@@ -575,5 +573,5 @@ def render_index(q=""):
     brand_html = f'<section class="dh-brand" id="brand" data-dh-brand>{brand}</section>' if brand else ""
     body = (f'<style>{ui.DOCS_CSS}</style><div class="dh" data-dh>{bar}{_count_line(docs, status, q)}'
             f'{brand_html}{_console_block(docs, status)}{zero}</div>'
-            f'<script>{ui.DOCS_HUB_JS}</script>')
+            f'<script>{ui.FILTERBOX_JS}</script><script>{ui.DOCS_HUB_JS}</script>')
     return ui.page("문서", body, active="/docs", findbox=True)

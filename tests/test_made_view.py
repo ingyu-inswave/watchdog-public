@@ -56,7 +56,7 @@ def _rows(h):
 
 def test_segments_three_made_in_the_middle():
     h = fv.toolbar("made", q="대화")
-    segs = re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>([^<]+)</a>', h)
+    segs = re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+)</a>', h)
     assert [s[4] for s in segs] == ["차례별", "만든 순", "상태별"]
     assert [s[2] for s in segs] == ["/issues", "/issues?view=made", "/issues?view=list"]
     assert segs[1][1] == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94"
@@ -67,7 +67,7 @@ def test_segments_three_made_in_the_middle():
 
 def test_menu_has_order_flip_and_no_legend(seeded):
     h = _page(q="대화")
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="wf-find"')]
+    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
     first = re.search(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)
     assert first.group(2) == "만든 순을 오래된 번호부터"
     assert html.unescape(first.group(1)) == "/issues?view=made&order=asc&q=%EB%8C%80%ED%99%94"
@@ -80,7 +80,7 @@ def test_menu_has_order_flip_and_no_legend(seeded):
 
 def test_state_chips_with_counts_and_select(seeded):
     h = _page(state="done")
-    chips = re.findall(r'<a class="mv-chip( on)?" href="([^"]+)" data-keepq[^>]*>([^<]+) <span class="mv-n">([\d,]+)</span>', h)
+    chips = re.findall(r'<a class="chip( on)?"(?: aria-current="true")? href="([^"]+)" data-keepq[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+) <span class="mv-n">([\d,]+)</span>', h)
     assert [(c[2], c[3]) for c in chips[:6]] == [("전체", "3"), ("진행", "1"), ("대기", "1"), ("보류", "0"),
                                                 ("끝남", "1"), ("보관", "0")]
     assert [bool(c[0]) for c in chips[:6]] == [False, False, False, False, True, False]
@@ -175,8 +175,11 @@ def test_next_100_line_and_chunk(monkeypatch):
 def test_empty_lines(seeded):
     h = _page(q="회의실 예약")
     assert 'class="mv-tbl"' not in h and 'class="mv-row"' not in h
-    assert '<p class="empty" data-nomatch>「회의실 예약」에 맞는 이슈가 없다</p>' in h
-    assert 'data-sw-q="회의실 예약"' in h and "본문까지 찾기" in h and 'data-q="회의실 예약"' in h
+    # 0건 줄은 공용 `ui.filter_zero`(이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추가 「본문까지 찾기」 일을 한다
+    assert '<p data-wd-fzt>「회의실 예약」에 맞는 이슈가 없다</p>' in h and "<span data-gt>" not in h
+    assert 'data-sw-q="회의실 예약"' in h and "검색 창에서 「회의실 예약」 찾기" in h
+    assert 'data-q="회의실 예약" data-wd-total="0"' in h
+    assert '<div class="wf-guides" data-guides hidden></div>' in h          # 줄이 없으면 빈 길잡이 상자를 안 세운다
     h = _page(state="hold")
     assert "이 거르기에 맞는 이슈가 없다" in h and 'class="mv-tbl"' not in h
     assert '<div class="wf-guides" data-guides hidden>' in h
@@ -292,12 +295,12 @@ def test_done_order_on_line_and_menu(processed):
     back = re.search(r'<a href="([^"]+)" data-keepq>만든 순으로</a>', line)
     assert html.unescape(back.group(1)) == "/issues?view=made&state=done&q=%EB%8C%80%ED%99%94"
     assert h.index('class="mv-f"') < h.index('class="mv-ord"') < h.index('class="mv-head"')       # 거르기 줄 아래
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="wf-find"')]
+    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
     items = re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)
     assert [i[1] for i in items] == ["만든 순으로"]
     # 만든 순에서는 번호 차례 뒤집기 옆에 「처리된 순으로」 — 날짜는 처리 날과 뜻이 달라 뺀다
     h = _page(q="대화", **{"from": "2026-12-03"})
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="wf-find"')]
+    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
     items = [(html.unescape(u), n) for u, n in re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)]
     assert items == [("/issues?view=made&from=2026-12-03&order=asc&q=%EB%8C%80%ED%99%94", "만든 순을 오래된 번호부터"),
                      ("/issues?view=made&order=done&q=%EB%8C%80%ED%99%94", "처리된 순으로")]
@@ -311,7 +314,7 @@ def test_done_order_from_chips_and_more_keep_the_order(processed, monkeypatch):
     h = _page(order="done", **{"from": "2026-12-03"})
     assert [re.search(r'data-id="(\d+)"', r).group(1) for r in _rows(h)] == [str(a), str(b)]      # 처리 날 12-03 과 그 앞
     assert "12-03 이전 · " in h
-    chips = re.findall(r'<a class="mv-chip( on)?" href="([^"]+)" data-keepq[^>]*>([^<]+) <span class="mv-n">([\d,]+)</span>',
+    chips = re.findall(r'<a class="chip( on)?"(?: aria-current="true")? href="([^"]+)" data-keepq[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+) <span class="mv-n">([\d,]+)</span>',
                        _page(order="done"))
     assert [(x[2], x[3]) for x in chips[:6]] == [("전체", "3"), ("진행", "1"), ("대기", "1"), ("보류", "0"), ("끝남", "1"),
                                                 ("보관", "0")]

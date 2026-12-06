@@ -1336,18 +1336,16 @@ def _view_chips(slug, view, path="", alt_ok=True):
     목록을 가리킨다**(리뷰 Important 2) — 방금 커밋한 워크트리는 `git status` 가
     0건이라 그 링크가 404 였고, 그 404 화면엔 폴링 앵커가 없어 관전이 그 자리에서
     멈췄다. 자리를 비운 사람 눈엔 죽은 화면과 구분되지 않는다."""
-    out = []
+    segs = []
     for key, label in VIEWS:
-        cls = "chip on" if key == view else "chip"
         v = None if key == VIEW_ALL else key
         to_file = bool(path) and (key == view or alt_ok)
         href = url(slug, "f", path, view=v) if to_file else url(slug, view=v)
         # 목록으로 떨어지는 칩은 **글자로** 말한다(#760 G5-12) — 종전 「↗」+hover 툴팁은
         # 터치에서 외부 링크로 읽혔다. 화면 글의 「갈래」는 브랜치로 읽혀 「보기」로 쓴다.
         hint = "" if to_file or not path else ui.tip("이 보기엔 이 파일이 없다 — 목록으로")
-        out.append(f'<a class="{cls}" href="{ui.addr(ui.esc(href))}"{hint}>{ui.esc(label)}'
-                   f'{"" if to_file or not path else " (목록)"}</a>')
-    return f'<div class="chips" data-tabs>{"".join(out)}</div>'   # 본문 ← → 로 보기 전환(#1179)
+        segs.append((href, label + ("" if to_file or not path else " (목록)"), key == view, hint))
+    return ui.view_bar(segs)   # 공용 보기 바꾸기 줄 — data-tabs 로 본문 ← → 보기 전환(#1179)
 
 
 # ── 목록 화면 `/live` ─────────────────────────────────────────────────────

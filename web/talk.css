@@ -427,7 +427,7 @@ body:has(#sessionchat.talk){padding:0}
   background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
 #sessionchat.talk .tk-tlp[hidden]{display:none}
 #sessionchat.talk .tk-tlp .tl-root{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
-#sessionchat.talk .tk-tlp .tl-q{flex:none;margin-bottom:8px}
+#sessionchat.talk .tk-tlp .tl-root>.fbox{flex:none;margin-bottom:8px}
 #sessionchat.talk .tk-tlp .tl-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 @media (max-width:1179px) and (pointer:coarse){
   #sessionchat.talk .tk-tlp{position:fixed;top:auto;right:0;bottom:0;left:0;width:auto;height:92vh;height:92dvh;max-height:none;

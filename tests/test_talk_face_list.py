@@ -118,7 +118,9 @@ var btn = El('btn', {dataset: {iid: '7'}});
 btn.attrs['aria-expanded'] = 'false';
 var sheetOpen = false, sheetCall = null, sheetRoot = null, moCbs = [];
 var sheetEl = {};
-var window = {MutationObserver: function(cb){ moCbs.push(cb); this.observe = function(){}; this.disconnect = function(){}; }};
+var engs = [];                                            // 공용 거르기 모듈 대역 — 판이 넘긴 엔진만 모은다
+var window = {MutationObserver: function(cb){ moCbs.push(cb); this.observe = function(){}; this.disconnect = function(){}; },
+  wdFilter: {mount: function(i, e){ engs.push(e); }}};
 var document = {
   querySelector: function(s){ return s === '.tk-tlp' ? wrap : s === 'button.tk-tl' ? btn : s === '.sheet .tk-tls .tl-root' ? sheetRoot : s === '.sheet' ? sheetEl : null; },
   getElementById: function(){ return null; },
@@ -168,6 +170,71 @@ def test_desktop_panel_opens_loads_each_time_and_closes_with_escape():
     assert got["esc"] == [True, "false", "btn"]          # Esc 는 단추로 초점을 돌려준다
     assert got["outside"] == [True, "false"]
     assert got["reopen"] == 3                            # 열 때마다 새로 받는다 — 세 번 열었으니 세 번(옛 내용은 응답이 올 때까지 둔다)
+
+
+def test_escape_in_the_filter_box_is_the_box_s_not_the_panel_s():
+    """거르기 칸 안의 Esc 는 글이 있든 없든 칸 몫(공용 모듈 — 한 번 지우고 두 번째에 칸을 나간다, 이슈 #20007 판 3 판단 28) —
+    판은 캡처 단계에서 비킨다. 칸 밖(칸을 나간 뒤)의 Esc 가 판을 닫는다."""
+    got = _node("""
+      var r = {}, box = {value: '대화', matches: function(s){ return s === 'input[data-wd-filter]'; }}, pd = 0;
+      click();
+      fire('keydown', {key: 'Escape', target: box, preventDefault: function(){ pd++; }});
+      r.filled = [wrap.hidden, pd];
+      box.value = '';
+      fire('keydown', {key: 'Escape', target: box, preventDefault: function(){ pd++; }});
+      r.empty = [wrap.hidden, pd];
+      fire('keydown', {key: 'Escape', preventDefault: function(){ pd++; }});
+      r.outside = [wrap.hidden, pd, focused.slice(-1)[0]];
+      return r;
+    """)
+    assert got["filled"] == [False, 0]
+    assert got["empty"] == [False, 0]
+    assert got["outside"] == [True, 1, "btn"]
+
+
+def test_escape_while_the_search_window_is_up_closes_only_the_window():
+    """0건 줄 단추가 판 위에 검색 창을 연다 — 그때의 Esc 는 창을 닫는 것 하나다(창이 제 칸에서 받는다). 판은 비키고, 창이 닫힌
+    뒤의 Esc 가 판을 닫는다(이슈 #20007 판 3 라이브 하네스 — 한 Esc 가 창과 판을 함께 닫아 칸이 사라졌다)."""
+    got = _node("""
+      var r = {}, up = true, pd = 0;
+      window._sw = {isOpen: function(){ return up; }};
+      click();
+      fire('keydown', {key: 'Escape', target: {matches: function(){ return false; }}, preventDefault: function(){ pd++; }});
+      r.up = [wrap.hidden, pd];
+      up = false;
+      fire('keydown', {key: 'Escape', preventDefault: function(){ pd++; }});
+      r.down = [wrap.hidden, pd];
+      return r;
+    """)
+    assert got["up"] == [False, 0]
+    assert got["down"] == [True, 1]
+
+
+def test_enter_opens_the_top_remaining_row_else_search_window():
+    """Enter(설계 2.2) — 남은 맨 위 행을 행 클릭과 같은 길로 연다(판이 행 고름처럼 접힌다). 숨은 행은 건너뛰고, 행이 없으면
+    null(모듈이 검색 창). 목록이 아직 그 글의 조각이 아니면 그 글로 받은 뒤 고른다(이슈 #20007 판 3 리뷰)."""
+    got = _node("""
+      var r = {}, clicks = [], total = null, rs = [];
+      function row(n, hid){ var a = El(n, {hidden: !!hid, dataset: {iid: n}});
+        a.click = function(){ clicks.push(n); fire('click', {target: {closest: function(){ return a; }}}); }; return a; }
+      list.querySelector = function(s){ return s === '[data-wd-total]' ? total : null; };
+      list.querySelectorAll = function(s){ return s === 'a.tl-row[data-iid]' ? rs : []; };
+      wrap.contains = function(t){ return t === wrap || t === home || t === input || rs.indexOf(t) >= 0; };
+      click();
+      var eng = engs[0];
+      total = El('t', {attrs: {'data-q': '대화', 'data-wd-total': '2'}});
+      rs = [row('5', true), row('8'), row('9')];
+      r.hit = [eng.top('대화'), clicks.slice(), wrap.hidden];
+      click(); rs = [];
+      r.none = [eng.top('대화'), wrap.hidden];
+      input.value = '새 글';                                     // 칸의 글(모듈이 top 에 넘기는 글과 같다)
+      var before = fetches.length, p = eng.top('새 글');           // 아직 옛 글의 조각 — 받고 나서 고른다
+      r.stale = [typeof p.then, fetches.length - before, fetches.slice(-1)[0]];
+      return r;
+    """)
+    assert got["hit"] == [False, ["8"], True]          # 숨은 5 건너뜀 · 행 클릭 길 · 판이 접힌다
+    assert got["none"] == [None, False]                # 행이 없으면 검색 창(모듈) — 판은 그대로
+    assert got["stale"] == ["function", 1, "/wd/sessions/talk?q=%EC%83%88%20%EA%B8%80"]
 
 
 def test_phone_opens_the_full_height_sheet_and_esc_closes_it():

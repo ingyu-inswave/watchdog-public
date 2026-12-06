@@ -65,6 +65,7 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
 import argparse
 import ast
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -77,6 +78,7 @@ sys.dont_write_bytecode = True      # 원본 저장소에 __pycache__ 를 남기
 HERE = os.path.dirname(os.path.abspath(__file__))
 WD = os.path.dirname(HERE)          # 관제소 디렉터리
 sys.path.insert(0, WD)
+import fullslots  # noqa: E402
 import pubgate  # noqa: E402
 
 PLUGINS_DEST = "tools/watchdog-plugins"   # 프로젝트 레포에서 플러그인이 서는 자리
@@ -354,6 +356,14 @@ def copy_for_pytest(src, dest):
     return dest
 
 
+def parallel_args(name):
+    """core 레인의 병렬 인자 — 한 프로세스로는 약 30분이라 한도(`PYTEST_TIMEOUT_SEC`)에 걸렸다(이슈 #20016). 발행은 게이트
+    밖 전체 시험이라 워커 수는 `fullslots` 의 상한이다. xdist 가 없는 기계는 직렬로 돈다."""
+    if name != "core" or importlib.util.find_spec("xdist") is None:
+        return []
+    return ["-n", str(fullslots.WORKERS)]
+
+
 def _pytest(name, cwd, targets, env, work, idx):
     """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다."""
     base = os.path.join(work, f"b{idx}")
@@ -361,14 +371,16 @@ def _pytest(name, cwd, targets, env, work, idx):
     os.makedirs(tmp, exist_ok=True)
     full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1"}
     try:
-        p = subprocess.run([sys.executable, "-m", "pytest", *targets, "-q", "-rfE", "--color=no",
-                            "-p", "no:cacheprovider", f"--basetemp={base}"],
+        p = subprocess.run([sys.executable, "-m", "pytest", *targets, *parallel_args(name), "-q", "-rfE",
+                            "--color=no", "-p", "no:cacheprovider", f"--basetemp={base}"],
                            cwd=cwd, env=full, capture_output=True, text=True, timeout=PYTEST_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
         return False, f"pytest {name} · 빨강 · 타임아웃({PYTEST_TIMEOUT_SEC}초)"
     text = (p.stdout or "") + (p.stderr or "")
     lines = [l for l in text.strip().splitlines() if l.strip()]
-    tail = lines[-1].strip("= ").strip() if lines else "(출력 없음)"
+    # 요약 줄(「N passed … in M초」)을 찾아 싣는다 — 시험이 흘린 서버 로그가 출력 끝에 올 수 있다
+    tail = next((l for l in reversed(lines) if re.search(r"\b\d+ \w+.* in \d+\.\d+s\b", l)),
+                lines[-1] if lines else "(출력 없음)").strip("= ").strip()
     ok = p.returncode == 0 and "passed" in text
     first = ""
     if not ok:

@@ -1,5 +1,8 @@
 """web/issuefind.js — 이슈 거르기 칸의 행동(이슈 #2344) — node 위 가짜 DOM 으로 실제 스크립트를 돌린다.
 
+이슈 #20007 판 3 부터 칸 일(주소·`data-keepq`·지우기·Esc·수·0건 줄·Enter 의 검색 창)은 공용 모듈(web/filterbox.js)이 하고
+issuefind.js 는 이슈 엔진(apply·server·top)이다 — 시험은 실제처럼 모듈을 앞에 함께 싣는다. 나눔 단추는 `data-keepq` 로 고쳐진다.
+
 지키는 것:
 - 치고 150ms 쉬면 주소(`replaceState`)·나눔 단추 주소·빠른 등록의 돌아올 자리에 `q` 를 싣고, 상태별은 목록 몸통 조각
   (`…&frag=rows`)을 받아 갈아 낀다. 받은 몸통이 끌기 목록(`data-drag`)이면 갈지 않고 쪽을 새로 연다.
@@ -22,6 +25,7 @@ function row(id, shown, title, over){
   if (over) a['data-wover'] = '';                 /* 대기 「모두」 줄 뒤에 숨은 채 선 행(서버가 hidden 으로 싣는다) */
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
+    hasAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k); },
     closest: function(){ return null; }, matches: function(){ return false; },
     querySelectorAll: function(){ return [{getAttribute: function(){ return '/issues/' + id; }}]; }};
   Object.defineProperty(r, 'offsetParent', {get: function(){ return r.hidden || !shown ? null : {}; }});
@@ -31,13 +35,19 @@ function halt(){ return {hidden: false, key: 'halt-A'}; }
 function boot(o){
   var W = {timers: [], tid: 0, calls: [], url: null, nav: null, replaced: null, swapped: 0, sw: null, refreshed: 0};
   var clr = {hidden: true, listeners: {}, addEventListener: function(t, f){ this.listeners[t] = f; }};
+  var out = {textContent: ''};
+  /* 칸 상자(ui.filter_box) — 모듈이 수 자리·지우기 단추를 여기서 찾는다 */
+  var box = {querySelector: function(s){ return s === '[data-wd-fclear]' ? clr : s === '[data-wd-fcount]' ? out : null; }};
   var inp = {value: o.value || '', listeners: {},
-    getAttribute: attrs({'data-view': o.view, 'data-jump': '(?:^#?([0-9]{1,9})\\.([0-9]{1,9})$)|(?:^#([0-9]{1,9})$)'}),
+    getAttribute: attrs({'data-view': o.view, 'data-unit': '이슈',
+                         'data-jump': '(?:^#?([0-9]{1,9})\\.([0-9]{1,9})$)|(?:^#([0-9]{1,9})$)'}),
+    hasAttribute: function(){ return false; },
     addEventListener: function(t, f){ this.listeners[t] = f; },
-    parentElement: {querySelector: function(){ return clr; }},
-    focus: function(){}, setSelectionRange: function(){}};
+    closest: function(s){ return s === '[data-wd-fbox]' ? box : null; }, parentElement: box,
+    focus: function(){}, blur: function(){}, setSelectionRange: function(){}};
+  /* 나눔 단추 — 서버 그림처럼 `data-keepq` 를 단 링크(모듈이 q 를 고친다) */
   var segs = ['/issues', '/issues?view=list'].map(function(b){
-    var a = {href: b, getAttribute: function(k){ return k === 'data-base' ? b : a.href; }, setAttribute: function(k, v){ a.href = v; }};
+    var a = {tagName: 'A', href: b, getAttribute: function(k){ return k === 'data-base' ? b : a.href; }, setAttribute: function(k, v){ a.href = v; }};
     return a;
   });
   var back = {value: '/issues?view=list', closest: function(){ return null; }};
@@ -55,23 +65,27 @@ function boot(o){
       querySelector: function(s){ return s === '[data-gt]' ? span : s === 'span' ? icon : null; },
       querySelectorAll: function(s){ return s === 'span' ? [icon, span] : s === '[data-gt]' ? [span] : []; }};
     halts = halts || [];
+    var guides = {hidden: !q, children: [guideA], querySelector: function(s){ return s === 'a[data-sw-q]' ? guideA : null; }};
+    /* 0건 줄(ui.filter_zero) — 글 자리(data-wd-fzt)를 모듈이 채운다 */
+    var fzt = {textContent: ''};
+    var fzero = {hidden: true, fzt: fzt, getAttribute: function(k){ return k === 'data-subj' ? '이슈가' : null; },
+      querySelector: function(s){ return s === '[data-wd-fzt]' ? fzt : null; }};
     return {rows: rows, halts: halts, at: at, children: [],
       getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(at, k) ? at[k] : null; },
       setAttribute: function(k, v){ at[k] = v; }, removeAttribute: function(k){ delete at[k]; },
-      nomatch: {hidden: true, textContent: ''}, guides: {hidden: !q}, guideA: guideA,
+      fzero: fzero, guides: guides, guideA: guideA,
       /* 차례별 길잡이 「끝난 이슈까지 만든 순에서 보기 — n건」의 수 자리(서버가 센 글 data-mq)와 대기 「모두」 줄 */
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
         : s === '[data-wmore]' ? [this.wmore] : rows; },
       querySelector: function(s){
-        if (s === '[data-nomatch]') return this.nomatch;
+        if (s === '[data-wd-fzero]') return this.fzero;
         if (s === '[data-mn]') return this.mn;
         if (s === '[data-guides]') return this.guides;
-        if (s === '[data-sw-q]') return this.guideA;
         var m = /issue-(\d+)/.exec(s); return rows.filter(function(r){ return m && r.key === 'issue-' + m[1]; })[0] || null; },
       replaceWith: function(n){ W.root = n; W.swapped++; },
       matches: function(s){ return s === '[data-pane=ilist]'; },
-      hasAttribute: function(a){ return a === 'data-drag' && !!this.drag; }};
+      hasAttribute: function(a){ return a === 'data-drag' ? !!this.drag : Object.prototype.hasOwnProperty.call(at, a); }};
   }
   W.mkRoot = mkRoot;
   W.root = mkRoot(o.rootQ || '', o.rows || [], o.halts);
@@ -85,9 +99,8 @@ function boot(o){
       return null;
     },
     querySelectorAll: function(s){
-      if (s === '[data-tabs] a[data-base]') return segs;
       if (s === 'form input[name=back]') return [back];
-      if (s === '[data-keepq]') return keepq;
+      if (s === '[data-keepq]') return segs.concat(keepq);
       return [];
     },
     createElement: function(){ return {set innerHTML(h){ var r = W.mkRoot('', []); r.drag = /DRAG/.test(h); r.html = h; this.content = {firstElementChild: r}; }}; }};
@@ -114,21 +127,21 @@ function boot(o){
   function fetch(url){ W.calls.push(url); return Promise.resolve({ok: true, text: function(){ return Promise.resolve(o.reply || 'ROOT'); }}); }
   var store = {};
   var ss = {getItem: function(k){ return store[k] || null; }, setItem: function(k, v){ store[k] = v; }, removeItem: function(k){ delete store[k]; }};
-  new Function('window', 'document', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'sessionStorage', SRC)(
+  new Function('window', 'document', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'sessionStorage', FB + '\n' + SRC)(
     win, doc, loc, hist, fetch,
     function(f){ var id = ++W.tid; W.timers.push({id: id, f: f}); return id; },
     function(id){ W.timers = W.timers.filter(function(t){ return t.id !== id; }); }, ss);
   W.type = function(v){ inp.value = v; inp.listeners.input(); };
   W.enter = function(){ inp.listeners.keydown({key: 'Enter', preventDefault: function(){}}); };
   W.tick = function(){ var t = W.timers; W.timers = []; t.forEach(function(x){ x.f(); }); };
-  W.segs = segs; W.back = back; W.clr = clr; W.store = store; W.keepq = keepq; W.win = win;
+  W.segs = segs; W.back = back; W.clr = clr; W.out = out; W.store = store; W.keepq = keepq; W.win = win;
   return W;
 }
 """
 
 
 def _run(scenario):
-    return _node(f"var SRC = {json.dumps(ui.ISSUEFIND_JS)};\n" + _HARNESS
+    return _node(f"var SRC = {json.dumps(ui.ISSUEFIND_JS)}, FB = {json.dumps(ui.FILTERBOX_JS)};\n" + _HARNESS
                  + "(async function(){\n" + scenario + "\n})().then(function(r){"
                    "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e);"
                    " process.exit(3); });")
@@ -242,23 +255,26 @@ def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
       var w = boot({view: 'turn', rows: rows, halts: [halt()]}), r = {};
       function snap(){ var R = w.root; return {hid: R.rows.map(function(x){ return x.hidden; }), halt: R.halts[0].hidden,
         lq: R.getAttribute('data-lq'), guide: R.guides.hidden, text: R.guideA.span.textContent,
-        href: R.guideA.getAttribute('href'), nomatch: R.nomatch.hidden, fetched: w.refreshed + w.calls.length}; }
+        href: R.guideA.getAttribute('href'), nomatch: R.fzero.hidden, gline: !!R.guideA.hidden, out: w.out.textContent,
+        fetched: w.refreshed + w.calls.length}; }
       w.type('대화'); r.word = snap();
       w.type('2'); r.num = snap();
       w.type('abc 무관'); r.words = snap();
-      w.type('없는말'); r.none = snap(); r.noneText = w.root.nomatch.textContent;
+      w.type('없는말'); r.none = snap(); r.noneText = w.root.fzero.fzt.textContent;
       w.type(''); r.clear = snap();
       return r;
     """)
     assert got["word"] == {"hid": [False, True, True], "halt": True, "lq": "대화", "guide": False,
                            "text": "본문까지 찾기 — 검색 창에서 「대화」", "href": "/search?q=%EB%8C%80%ED%99%94",
-                           "nomatch": True, "fetched": 0}
-    assert got["num"]["hid"] == [True, False, False]                     # 번호 앞자리 2 → #2·#23
+                           "nomatch": True, "gline": False, "out": "이슈 1건", "fetched": 0}
+    assert got["num"]["hid"] == [True, False, False] and got["num"]["out"] == "이슈 2건"   # 번호 앞자리 2 → #2·#23
     assert got["words"]["hid"] == [True, True, False]
     assert got["none"]["hid"] == [True, True, True] and got["none"]["nomatch"] is False
+    assert got["none"]["gline"] is True and got["none"]["out"] == "이슈 0건"   # 0건 줄 단추가 「본문까지 찾기」 일을 한다
     assert got["noneText"] == "「없는말」에 맞는 이슈가 없다"
     assert got["clear"]["hid"] == [False, False, False] and got["clear"]["halt"] is False
     assert got["clear"]["guide"] is True and got["clear"]["lq"] is None and got["clear"]["fetched"] == 0
+    assert got["clear"]["out"] == "" and got["clear"]["nomatch"] is True
 
 
 def test_enter_right_after_typing_picks_from_the_rows_filtered_on_screen():
@@ -280,7 +296,7 @@ def test_local_filter_rewrites_the_one_guide_line_after_a_server_filtered_list()
       w.type('없을법한낱말zz');
       var a = w.root.guideA;
       return {icon: a.icon.textContent, text: a.span.textContent, q: a.getAttribute('data-sw-q'),
-              href: a.getAttribute('href'), nomatch: w.root.nomatch.hidden};
+              href: a.getAttribute('href'), nomatch: w.root.fzero.hidden};
     """)
     assert got == {"icon": "search", "text": "본문까지 찾기 — 검색 창에서 「없을법한낱말zz」", "q": "없을법한낱말zz",
                    "href": "/search?q=%EC%97%86%EC%9D%84%EB%B2%95%ED%95%9C%EB%82%B1%EB%A7%90zz", "nomatch": False}
@@ -342,3 +358,46 @@ def test_turn_filter_on_screen_hides_the_stale_made_count_and_reveals_hidden_wai
     assert got["same"] == {"hid": [False, False, True], "mn": False, "wmore": True}
     assert got["other"] == {"hid": [True, False, True], "mn": True, "wmore": True}
     assert got["clear"] == {"hid": [False, True, True], "mn": True, "wmore": False}
+
+
+def test_count_uses_server_total_for_the_same_text_else_screen_count_plus():
+    """판단 45 — 더 받는 목록(만든 순·상태별)의 칸 안 수는 서버 몸통 뿌리의 `data-wd-total`(그 글로 센 전체 수)을 그 뿌리의
+    `data-q` 가 지금 글과 같을 때만 쓰고, 아니면 화면 수 + 「+」. 차례별은 화면 수 그대로다. 상태별도 그 글의 0건이면 0건 줄을
+    켜고(판단 29), 뿌리에 `data-wd-nozero`(완료만 걸림·요건 거르기 — 서버 빈 카드 몫)가 서면 켜지 않는다."""
+    got = _run(r"""
+      var r = {};
+      var w = boot({view: 'made', rootQ: '대화', rows: [row(1, true, '대화 가')]});
+      w.root.setAttribute('data-wd-total', '240');
+      w.type('대화'); r.same = w.out.textContent;
+      w.type('대화 가'); r.other = w.out.textContent;
+      w = boot({view: 'list', rootQ: '없는', rows: []});
+      w.root.setAttribute('data-wd-total', '0');
+      w.type('없는'); r.list0 = [w.out.textContent, w.root.fzero.hidden];
+      w = boot({view: 'list', rootQ: '끝난', rows: []});
+      w.root.setAttribute('data-wd-total', '0'); w.root.setAttribute('data-wd-nozero', '');
+      w.type('끝난'); r.listNo = [w.out.textContent, w.root.fzero.hidden];
+      w = boot({view: 'turn', rows: [row(1, true, '대화 가'), row(2, true, '대화 나')]});
+      w.type('대화'); r.turn = w.out.textContent;
+      return r;
+    """)
+    assert got == {"same": "이슈 240건", "other": "이슈 1건+", "list0": ["이슈 0건", False], "listNo": ["이슈 0건", True],
+                   "turn": "이슈 2건"}
+
+
+def test_names_are_the_name_spots_of_the_rows_left_on_screen():
+    """칠하기 자리(이슈 #20007 판 3) — 이슈 엔진의 `names` 는 걸려 남은(숨지 않은) 행 안 `[data-wd-name]` 만 돌려준다. 모듈이 그
+    원소의 글에서 걸린 낱말을 `wd-filter`(--mark-bg)로 칠한다. 숨은 행의 이름은 칠하지 않는다."""
+    spy = "\nvar _m = window.wdFilter.mount; window.wdFilter.mount = function(i, e){ window._eng = e; return _m(i, e); };"
+    got = _node(f"var SRC = {json.dumps(ui.ISSUEFIND_JS)}, FB = {json.dumps(ui.FILTERBOX_JS + spy)};\n" + _HARNESS + r"""
+      (async function(){
+        var rows = [row(1, true, '대화 면 고치기'), row(2, true, '머지 큐 손보기'), row(3, true, '대화 목록')];
+        rows.forEach(function(x, i){ x.nm = {id: i + 1};
+          x.querySelectorAll = function(s){ return s === '[data-wd-name]' ? [x.nm] : []; }; });
+        var w = boot({view: 'turn', rows: rows}), r = {};
+        w.type('대화');
+        r.word = w.win._eng.names().map(function(e){ return e.id; });
+        w.type('');
+        r.clear = w.win._eng.names().map(function(e){ return e.id; });
+        return r;
+      })().then(function(r){ console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });""")
+    assert got == {"word": [1, 3], "clear": [1, 2, 3]}

@@ -138,3 +138,52 @@ def test_meetings_enc_select_leaves_look_to_shared_rule():
 def test_meeting_list_review_pill_takes_focus():
     with open(meetings.__file__, encoding="utf-8") as f:
         assert '<span class="pill ok" tabindex="0"' in f.read()
+
+
+# ── 거르기 칸(이슈 #20007 판 4) ─────────────────────────────────────────────
+
+def _row_tag(html, mid):
+    """그 회의 행(`.row`)의 여는 태그 — 본문만 링크인 행(확인 단추)도 통째 링크인 행도."""
+    i = html.index(f'/meetings/{mid}"')
+    j = html.rindex('class="row"', 0, i)
+    return html[j:html.index(">", j)]
+
+
+def test_list_filter_box_stands_above_the_upload_card_it_folds():
+    mid = _done_meeting(subject='주간 "회의"')
+    html = meetings.render_list_page("T", ' "주간" ')
+    inp = re.search(r"<input [^>]*data-wd-filter[^>]*>", html).group(0)
+    assert 'value="&quot;주간&quot;"' in inp and 'placeholder="회의 제목·날짜 거르기"' in inp and 'data-unit="회의록"' in inp
+    marks = ['<div class="fbox-bar">', '<details class="card" data-wd-fhide><summary>', '<div class="rows" data-wd-meets>',
+             f'/meetings/{mid}"', 'data-wd-fzero data-subj="회의록이" hidden>',
+             f'<script>{meetings.ui.FILTERBOX_JS}</script><script>{meetings.ui.LISTFIND_JS}</script>']
+    at = [html.index(m) for m in marks]
+    assert at == sorted(at), at
+    assert '<div class="row-name" data-wd-name>주간 &quot;회의&quot;</div><div class="row-detail" data-wd-name>' in html
+
+
+def test_list_rows_carry_name_file_title_number_and_typed_dates(monkeypatch):
+    mid = _done_meeting(subject="분기 점검")
+    meta = meetings.load_meta(mid)
+    meta.update(created="2026-12-03 10:00", no=98)
+    meetings._write_meta(mid, meta)
+    monkeypatch.setattr(meetings, "_attendees_of", lambda m: "홍길동")
+    want = 'data-ids="98" data-title="분기 점검 20260922_162121_베타은행poc시연 M98 2026-12-03 12월 3일 12/3 12-3"'
+    html = meetings.render_list_page("T")
+    assert "홍길동" in html                                      # 참석자는 보이되 거르는 글에는 없다(설계 2.2)
+    assert want in _row_tag(html, mid)                          # 본문만 링크인 행(확인 단추)
+    monkeypatch.setattr(meetings, "_extracted_mids", lambda: {mid})
+    assert want in _row_tag(meetings.render_list_page("T"), mid)    # 통째 링크인 행(이슈로 확인)
+
+
+def test_list_row_attrs_without_subject_number_or_readable_date():
+    assert meetings._find_attrs({"title": "파일", "created": "언젠가"}, "파일") == ' data-title="파일 언젠가"'
+    assert (meetings._find_attrs({"title": "<b>", "created": None, "no": 7}, "이름")
+            == ' data-ids="7" data-title="이름 &lt;b&gt; M7"')
+
+
+def test_list_without_meetings_has_no_filter_box(monkeypatch):
+    monkeypatch.setattr(meetings, "list_meetings", lambda: [])
+    html = meetings.render_list_page("T", "글")
+    assert "data-wd-fbox" not in html and meetings.ui.LISTFIND_JS not in html
+    assert '<details class="card" open><summary>' in html

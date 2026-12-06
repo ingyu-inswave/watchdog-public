@@ -9,6 +9,7 @@ import datetime as dt
 import json
 import os
 import sys
+import urllib.parse
 from typing import NamedTuple
 
 import cache
@@ -325,6 +326,7 @@ GROUP_HEAD = (("wait", "나를 기다림", "내가 움직여야 넘어갑니다"
               ("unknown", "상태 모름", "못 물어봐서 묶지 못했습니다"),
               ("ended", "끝난 세션", "최근 {days}일"))
 EMPTY = "도는 세션도 최근 3일 안에 끝난 세션도 없다"
+EMPTY_RECENT = "최근 3일에는 맞는 세션이 없다"     # 거른 글이 3일 창엔 없고 「더 보기」(14일)에는 있거나 아직 모른다
 RM_NOTE = ('<p class="sl-rm">이 기기는 움직임 줄이기가 켜져 있어 일하는 중 표시가 멈춰 보입니다</p>')
 
 
@@ -691,6 +693,11 @@ def list_rows(conn, *, now=None, more=False):
     return rows, notes
 
 
+def _find_text(r):
+    """거르기 칸(이슈 #20007 판 4)이 보는 글 — 세션 id 앞 8자와 제목. 이슈 번호는 글이 아니라 번호(`data-ids`)로 맞춘다."""
+    return f'{r["key"]} {r["title"]}'
+
+
 def _row_html(r, open_html=None):
     head = (f'<a href="{ui.base()}/issues/{int(r["iid"])}">#{int(r["iid"])}</a> {ui.esc(r["title"])}'
             if r["iid"] is not None
@@ -712,9 +719,10 @@ def _row_html(r, open_html=None):
     cost_title = f' title="{ui.esc(COST_PENDING_TITLE)}"' if r["cost"] == COST_PENDING else ""
     op = open_html is not None
     return (f'<div class="sl-item{" open" if op else ""}" data-key="{ui.esc(r["key"])}"'
-            f' data-grp="{ui.esc(r["group"])}">'
+            f' data-grp="{ui.esc(r["group"])}" data-ids="{"" if r["iid"] is None else int(r["iid"])}"'
+            f' data-title="{ui.esc(_find_text(r))}">'
             f'<div class="sl-row" role="button" tabindex="0" aria-expanded="{"true" if op else "false"}">'
-            f'{dot}<span class="sl-t">{head}</span>'
+            f'{dot}<span class="sl-t" data-wd-name>{head}</span>'
             f'<span class="sl-cost"{cost_title}>{ui.esc(r["cost"])}</span>'
             f'<span class="sl-s">{ui.esc(nth)}{status}</span>'
             f'<span class="sl-run">{ui.esc(r["run"])}</span>'
@@ -726,9 +734,48 @@ def _is_old_relaunch(r):
     return r["kind"] == "relaunch" and (r["wait_min"] or 0) > OLD_RELAUNCH_MIN
 
 
-def render_list(rows, *, more_hidden, more=False, open_key="", open_html=None):
-    """묶음 넷(빈 묶음은 안 그린다)과 「더 보기 N ▸」. `open_key` 행은 펼친 채(`open_html`)로 그린다.
-    3일 창 밖의 흐름 전용 행(`flow_only`, 이슈 #1117)은 그리지 않는다 — 「더 보기」가 센다."""
+def _matches(r, q):
+    return not r.get("flow_only") and tracker.filter_match(q, _find_text(r), (r["iid"],))
+
+
+def _narrow(rows, hidden, more, q, now):
+    """거르기 글 `q` 로 좁힌 목록(이슈 #20007 판 4) → (행, 「더 보기」 수, 전체 수, 모으는 중인가). 글이 없으면 받은
+    그대로이고 전체 수는 None 이다.
+
+    전체는 「더 보기」가 닿는 끝, 곧 14일 목록에서 걸린 수다 — 지금 창(3일)만 세면 칸의 0 이 무엇을 셌는지 알 수 없다(판단 45).
+    14일 목록이 없으면 전체 수는 None(칸은 「n건+」)이고, 숨긴 행이 있으면 「더 보기」 수도 None 이다(수 없이 그린다).
+
+    14일 목록은 기다리지 않는다(`wait=False`) — 캐시는 답·상태 바꾸기마다 지워지고(`drop_list_cache`) 첫 조립은 수십 초까지
+    간다(2026-12-07 DB 사본 실측 34초, 세션 제공자 없이). 기다리면 3일 안의 행까지 늦고, 치다 쉴 때마다 같은 조립이 겹쳐 돈다."""
+    if not q:
+        return rows, hidden, None, False
+    mine = [r for r in rows if _matches(r, q)]
+    if more:
+        return mine, 0, len(mine), False
+    unknown = None if hidden else 0
+    try:
+        (wide, _notes, _hidden), note = _assembled(True, now, wait=False)
+    except Exception as e:  # noqa: BLE001 — 지금 창의 행은 그대로 낸다, 전체 수만 모른다
+        print(f"[sessionlist] 거르기 전체 수 못 셈: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return mine, unknown, None, False
+    state = list_state(note)
+    if state != "ok":
+        return mine, unknown, None, state == "pending"
+    n = sum(1 for r in wide if _matches(r, q))
+    return mine, max(0, n - len(mine)), max(n, len(mine)), False
+
+
+def _mark(total, q, pending=False):
+    """목록 안쪽 맨 앞 표지 — 이 조각이 거른 글(`data-q`)과 그 글로 센 전체 수(안 셌거나 못 셌으면 빈 글). `talklist._total` 과
+    같은 꼴이고 칸 안 「세션 n건」이 읽는다(web/filterbox.js `paged`). `pending` 이면 전체를 아직 모으는 중이라 화면이 5초 뒤 다시 받는다."""
+    return (f'<i hidden data-wd-total="{"" if total is None else int(total)}" data-q="{ui.esc(q)}"'
+            f'{" data-pending" if pending else ""}></i>')
+
+
+def render_list(rows, *, more_hidden, more=False, open_key="", open_html=None, q="", total=None):
+    """묶음 넷(빈 묶음은 안 그린다)과 「더 보기 N ▸」(`more_hidden` 이 None 이면 수 없이). `open_key` 행은 펼친 채(`open_html`)로
+    그린다. 3일 창 밖의 흐름 전용 행(`flow_only`, 이슈 #1117)은 그리지 않는다 — 「더 보기」가 센다.
+    `q`·`total` 은 거르기 글과 전체 수다(행은 `_narrow` 가 이미 좁혔다). 거르는 동안 「오래 끊긴 회차」는 열린 채로 그린다."""
     rows = [r for r in rows if not r.get("flow_only")]
     html = chips = ""
     for g, name, mean in GROUP_HEAD:
@@ -741,7 +788,7 @@ def render_list(rows, *, more_hidden, more=False, open_key="", open_html=None):
         body = "".join(_row_html(r, open_html if r["key"] == open_key else None)
                        for r in mine if r["key"] not in old_keys)
         if old:
-            op = " open" if any(r["key"] == open_key for r in old) else ""
+            op = " open" if q or any(r["key"] == open_key for r in old) else ""
             body += (f'<details class="sl-old"{op}><summary>{OLD_FOLD.format(n=len(old))}</summary>'
                      + "".join(_row_html(r, open_html if r["key"] == open_key else None) for r in old)
                      + "</details>")
@@ -751,11 +798,19 @@ def render_list(rows, *, more_hidden, more=False, open_key="", open_html=None):
     if chips:
         # 맨 위 묶음 요약 칩(이슈 #1040) — 끝난 세션이 길 때 수를 먼저 보고 그 묶음으로 내려간다
         html = f'<div class="sl-chips" role="navigation" aria-label="묶음">{chips}</div>' + html
-    if not rows:
+    none = bool(q) and not rows and total == 0
+    if not rows and not q:
         html += ui.empty(EMPTY)
-    if more_hidden:
-        html += f'<p class="sl-more"><a href="{ui.base()}/sessions?more=1">더 보기 {int(more_hidden)} ▸</a></p>'
-    return html
+    # 이 글로 거른 결과의 꼬리 — 글을 고친 뒤 새 조각이 올 때까지 web/sessions.js 가 숨긴다(옛 글의 다음 쪽이다)
+    tail = ui.empty(EMPTY_RECENT) if q and not rows and not none else ""
+    if more_hidden or more_hidden is None:
+        # `more` 가 있으면 옛 대화 주소로 읽히지 않는다(`talklist.legacy_redirect`) — `view=rounds` 없이 글을 실어도 된다
+        qs = "&q=" + urllib.parse.quote(q, safe="").replace("~", "%7E") if q else ""
+        num = "" if more_hidden is None else f" {int(more_hidden)}"
+        tail += f'<p class="sl-more"><a data-keepq href="{ui.base()}/sessions?more=1{ui.esc(qs)}">더 보기{num} ▸</a></p>'
+    if tail:
+        html += f'<div data-sl-tail>{tail}</div>'
+    return html + ui.filter_zero("세션이", q if none else "")
 
 
 def _assembled(more, now, *, wait=True):
@@ -844,13 +899,15 @@ def _more(q):
 
 
 def render_list_fragment(q, *, now=None):
-    """30초 재조회 조각(web/sessions.js) — `#sl` 안쪽만. 실패는 조각 모양 alert."""
-    more = _more(q)
+    """30초 재조회와 거르기 칸의 서버 맞춤이 함께 받는 조각(web/sessions.js) — `#sl` 안쪽만, `q` 로 거른다. 실패는 조각 모양
+    alert 이고 표지는 그때도 싣는다(표지 없는 답은 다른 쪽이 온 것이라 화면이 버린다)."""
+    more, flt = _more(q), _q1(q, "q").strip()
     try:
         (rows, notes, hidden), stale = _assembled(more, now)
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
-        return ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__)
-    return stale + render_list(rows, more_hidden=hidden, more=more)
+        return _mark(None, flt) + ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__)
+    rows, hidden, total, pending = _narrow(rows, hidden, more, flt, now)
+    return _mark(total, flt, pending) + stale + render_list(rows, more_hidden=hidden, more=more, q=flt, total=total)
 
 
 def _q1(q, k):
@@ -929,7 +986,8 @@ def _opened(token, q, rows, *, now):
         return key, ui.alert("단계를 불러오지 못했다", str(e) or e.__class__.__name__), ""
     if any(r["key"] == row["key"] for r in rows):
         return row["key"], frag, ""
-    found = (f'<section class="sl-grp sl-found"><h2 class="sl-sec">찾은 회차 <b>1</b>'
+    # 위 여백은 여기서 준다 — 목록 안쪽 맨 앞이 거르기 표지라 `.sl-grp:first-child` 가 안 걸린다
+    found = (f'<section class="sl-grp sl-found" style="margin-top:4px"><h2 class="sl-sec">찾은 회차 <b>1</b>'
              f' <span>· 목록 밖 회차</span></h2><div class="sl-list" data-rows>'
              + _row_html(row, frag) + "</div></section>")
     return row["key"], None, found
@@ -1001,7 +1059,7 @@ def handle_launch(form):
 
 
 def render_page(token, q, *, now=None):
-    more = _more(q)
+    more, flt = _more(q), _q1(q, "q").strip()
     try:
         (rows, notes, hidden), stale = _assembled(more, now)
     except Exception as e:  # noqa: BLE001 — 행을 만들 수 없으니 화면 전체 대신 경고 하나(spec 7)
@@ -1009,13 +1067,15 @@ def render_page(token, q, *, now=None):
                        active="/sessions")
     # 흐름 전용 행(3일 창 밖, 이슈 #1117)은 이 화면 목록에 없다 — `?s=` 로 연 그 회차가 「찾은 회차」로 서게 펼침 판단과
     # 목록 그림에 같은 걸러진 목록을 준다(결정 답 뒤 `decisions._back` 이 이 주소로 돌려보낸다)
-    rows = [r for r in rows if not r.get("flow_only")]
+    rows, hidden, total, pending = _narrow([r for r in rows if not r.get("flow_only")], hidden, more, flt, now)
+    # 거른 글에 안 맞는 `?s=` 행도 「찾은 회차」로 그려 둔다 — 화면이 숨겼다가 글을 지우면 제자리로 옮긴다(web/sessions.js)
     open_key, open_html, found = _opened(token, q, rows, now=now)
     # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 세션은 서랍 「도구 모두」로 간다. 「대화 · 세션별」 나눔은
     # 이슈 #2417 판단 5 로 걷었다(맨 `/sessions` 가 늘 세션별이다)
     body = (RM_NOTE + "".join(ui.alert(*n) for n in notes)
-            + f'<div id="sl" data-token="{ui.esc(token)}"'
-              f' data-list="{ui.base()}/sessions/list{"?more=1" if more else ""}">' + stale + found
-            + render_list(rows, more_hidden=hidden, more=more, open_key=open_key, open_html=open_html)
-            + f"</div><script>{ui.SESSIONS_JS}</script>")
+            + '<div class="fbox-bar">' + ui.filter_box("세션·이슈", "세션", q=flt, lst="[data-wd-sl]") + '</div>'
+            + f'<div id="sl" data-wd-sl data-token="{ui.esc(token)}"'
+              f' data-list="{ui.base()}/sessions/list{"?more=1" if more else ""}">' + _mark(total, flt, pending) + stale + found
+            + render_list(rows, more_hidden=hidden, more=more, open_key=open_key, open_html=open_html, q=flt, total=total)
+            + f"</div><script>{ui.FILTERBOX_JS}</script><script>{ui.SESSIONS_JS}</script>")
     return ui.page("세션", body, active="/sessions")

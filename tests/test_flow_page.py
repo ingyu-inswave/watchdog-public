@@ -120,7 +120,7 @@ def test_row_body_is_one_link_to_detail_and_the_enter_target():
     assert go, h
     body = go.group(1)
     assert body.startswith('<span class="wf-ic"><svg class="wf-ring"')
-    assert '<span class="wf-t" data-lp-t><span class="id">#3</span> 긴 제목</span>' in body
+    assert '<span class="wf-t" data-lp-t data-wd-name><span class="id">#3</span> 긴 제목</span>' in body
     assert body.index('class="wf-t"') < body.index('class="wf-cells"') < body.index('class="wf-st"')
     assert h.count("data-nav-main") == 1
     hidden = h[h.index('<div class="wf-a">'):]
@@ -438,8 +438,9 @@ def test_toolbar_segments_and_active():
     h = fv.toolbar("list")
     seg = h[h.index("wf-seg"):h.index("</div>", h.index("wf-seg"))]
     assert re.findall(r'href="([^"]+)"', seg) == ["/issues", "/issues?view=made", "/issues?view=list"]
-    assert re.findall(r'>([^<]+)</a>', seg) == ["차례별", "만든 순", "상태별"]
-    assert '<a class="chip on" href="/issues?view=list" data-base="/issues?view=list" aria-current="page"' in seg
+    assert re.findall(r'>([^<]+)</a>', seg) == ["차례별", "만든 순", "상태별"]       # 켜진 칸의 check 는 span 안
+    assert re.search(r'<a class="chip on" href="/issues\?view=list" data-base="/issues\?view=list"[^>]* aria-current="page">'
+                     r'<span class="msr" aria-hidden="true">check</span>상태별</a>', seg)
     assert seg.count("chip on") == 1
 
 
@@ -971,18 +972,22 @@ def test_done_row_css_contract():
 
 
 def test_no_match_shows_one_next_step():
-    """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 한 줄 + 다음 걸음 하나. 만든 순 전체에도 없으면(made_n 0)
-    「끝난 이슈까지 찾아봤다」 + 「본문까지 찾기」, 있으면 「끝난 이슈까지 만든 순에서 보기 — n건」만. 못 셌으면(None) 만든 순 줄만."""
+    """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 0건 줄(공용 `ui.filter_zero` — 「검색 창에서 「q」 찾기」
+    단추, 이슈 #20007 판 3) + 다음 걸음 하나. 만든 순 전체에도 없으면(made_n 0) 「끝난 이슈까지 찾아봤다」 한 줄, 있으면 「끝난
+    이슈까지 만든 순에서 보기 — n건」. 못 셌으면(None) 만든 순 줄. 0건이면 「본문까지 찾기」 줄은 없다(0건 줄 단추가 같은 일)."""
     rows = _rows([_issue(1, title="대화 면 고치기")])
+    zero_line = ('<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>'
+                 '<a class="btn ghost" data-sw-q="없는말" href="/search?q=%EC%97%86%EB%8A%94%EB%A7%90" data-search="/search?q=">'
+                 '검색 창에서 「없는말」 찾기</a></div>')
     zero = fv.render_list(rows, token="TOK", q="없는말", made_n=0)
-    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다 — 끝난 이슈까지 찾아봤다</p>' in zero
-    assert "본문까지 찾기 — 검색 창에서 「없는말」" in zero and "data-made" not in zero
+    assert zero_line in zero and "끝난 이슈까지 찾아봤다" in zero and "data-made" not in zero
     three = fv.render_list(rows, token="TOK", q="없는말", made_n=3)
-    assert '<p class="empty" data-nomatch>「없는말」에 맞는 이슈가 없다</p>' in three
-    assert "끝난 이슈까지 만든 순에서 보기<span" in three and "— 3건" in three and "data-sw-q" not in three
+    assert zero_line in three and "끝난 이슈까지 찾아봤다" not in three
+    assert "끝난 이슈까지 만든 순에서 보기<span" in three and "— 3건" in three
     unknown = fv.render_list(rows, token="TOK", q="없는말")
-    assert "data-made" in unknown and "data-sw-q" not in unknown
+    assert zero_line in unknown and "data-made" in unknown
     for h in (zero, three, unknown):
-        assert '<section class="wf-b"' not in h and h.count('class="wf-guide"') == 1
+        assert '<section class="wf-b"' not in h and "본문까지 찾기" not in h and h.count('data-sw-q=') == 1
+    assert three.count('class="wf-guide"') == unknown.count('class="wf-guide"') == 1 and 'class="wf-guide"' not in zero
     hit = fv.render_list(rows, token="TOK", q="대화", made_n=0)        # 0건이 아니면 길잡이 두 줄 그대로
-    assert "data-made" in hit and "data-sw-q" in hit and "data-nomatch hidden" in hit
+    assert "data-made" in hit and "본문까지 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit

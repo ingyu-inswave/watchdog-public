@@ -32,9 +32,9 @@ def test_collapsed_row_leads_with_root_and_indents_current():
     tracker.update(conn, a, state="done")
     conn.close()
     html = issues.render_issues_page("TOK")
-    assert (f'<div class="row-name"><a href="/issues/{a}">#{a} 메인</a>'
+    assert (f'<div class="row-name"><a href="/issues/{a}" data-wd-name>#{a} 메인</a>'
             in html)
-    assert (f'<div class="row-tree">└ <a href="/issues/{b}">#{b} 후속1</a>'
+    assert (f'<div class="row-tree">└ <a href="/issues/{b}" data-wd-name>#{b} 후속1</a>'
             in html)
     assert "↳ 부모" not in html                   # 브레드크럼은 트리 줄로 대체
     assert f'action="/issues/{b}/state"' in html

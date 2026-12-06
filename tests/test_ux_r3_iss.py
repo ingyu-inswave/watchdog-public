@@ -221,12 +221,48 @@ def test_g2_22_filter_or_search_miss_offers_a_way_out():
     conn = tracker.connect()
     tracker.create(conn, "열린 일", size="M", tags="a")
     conn.close()
-    for kw in ({"tag": "없는태그"}, {"q": "zzz-없음"}):
-        html = issues.render_issues_page("TOK", **kw)
-        card = _empty_card(html)
-        assert "조건에 맞는 이슈가 없다" in card, kw
-        assert 'href="/issues?view=list"' in card, kw
-        assert "아직 이슈가 없다" not in html, kw
+    html = issues.render_issues_page("TOK", tag="없는태그")
+    card = _empty_card(html)
+    assert "조건에 맞는 이슈가 없다" in card
+    assert 'href="/issues?view=list"' in card
+    assert "아직 이슈가 없다" not in html
+    # 거르기 글만의 0건은 공용 0건 줄이 말한다(이슈 #20007 판 3, 판단 29) — 푸는 길은 칸의 지우기 단추
+    html = issues.render_issues_page("TOK", q="zzz-없음")
+    assert "「zzz-없음」에 맞는 이슈가 없다" in html and '<p class="empty">' not in html
+    assert "아직 이슈가 없다" not in html
+
+
+def test_g2_22_chip_plus_text_miss_keeps_the_card_not_the_zero_row():
+    """칩(태그)과 글이 함께 걸린 0건 — 공용 0건 줄은 글만 탓하고 「필터·검색 풀고 전체 보기」 한 번에 다 푸는 길을 잃는다.
+    카드가 말하고 뿌리에 `data-wd-nozero` 가 서서 엔진도 0건 줄을 켜지 않는다(이슈 #20007 판 3 리뷰). 글만의 0건은 그대로 0건 줄."""
+    conn = tracker.connect()
+    tracker.create(conn, "열린 일", size="M", tags="a")
+    conn.close()
+    html = issues.render_issues_page("TOK", tag="a", q="zzz-없음")
+    card = _empty_card(html)
+    assert "조건에 맞는 이슈가 없다" in card and 'href="/issues?view=list"' in card and "필터·검색 풀고 전체 보기" in card
+    root = re.search(r'<div class="iss-list"[^>]*>', html).group(0)
+    assert "data-wd-nozero" in root
+    assert "「zzz-없음」에 맞는 이슈가 없다" not in html          # 0건 줄은 숨은 빈 틀(글 없음)
+    assert re.search(r'<div class="fbox-zero" data-wd-fzero[^>]*hidden>', html)
+    # 반대 상태 — 글만의 0건은 공용 0건 줄이 보이고 카드·nozero 가 없다
+    html = issues.render_issues_page("TOK", q="zzz-없음")
+    root = re.search(r'<div class="iss-list"[^>]*>', html).group(0)
+    assert "「zzz-없음」에 맞는 이슈가 없다" in html and '<p class="empty">' not in html
+    assert "data-wd-nozero" not in root
+
+
+def test_capped_list_drops_server_total_so_the_count_reads_plus(monkeypatch):
+    """조회 상한에 닿은 목록 — 센 수가 전체가 아니라 `data-wd-total` 을 빼서 엔진이 「n건+」로 말한다. 상한 아래면 수를 싣는다."""
+    conn = tracker.connect()
+    for i in range(3):
+        tracker.create(conn, f"상한 일 {i}", size="M")
+    conn.close()
+    root = lambda h: re.search(r'<div class="iss-list"[^>]*>', h).group(0)   # noqa: E731
+    assert 'data-wd-total="3"' in root(issues.render_issues_page("TOK", q="상한"))
+    monkeypatch.setattr(issues, "LIST_LIMIT", 3)
+    r = root(issues.render_issues_page("TOK", q="상한"))
+    assert 'data-q="상한"' in r and "data-wd-total" not in r
 
 
 def test_g2_22_filter_that_only_matches_done_says_so():

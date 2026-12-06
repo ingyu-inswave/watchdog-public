@@ -1412,7 +1412,7 @@ def render_page(token, iid, *, session="", agents, registry):
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
     tl_panel = _tl_panel()
-    tl_js = f"<script>{ui.TALKLIST_JS}</script>"
+    tl_js = f"<script>{ui.FILTERBOX_JS}</script><script>{ui.TALKLIST_JS}</script>"
     chip = (f'<div class="tk-chip">{ui.esc(SESSION_CHIP.format(sid8=session))} · '
             f'<a href="{ui.base()}/issues/{iid}/talk">{ALL_FLOW}</a></div>' if session else "")
     dock = ('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'

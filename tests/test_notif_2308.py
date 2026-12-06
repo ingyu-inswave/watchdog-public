@@ -45,7 +45,7 @@ def test_emoji_is_stripped_on_screen_but_stored_and_sent_text_is_unchanged(monke
     assert sent and sent[0]["title"] == "🧭 결정 필요: #12 길 고르기"   # 폰(ntfy)으로 나간 글 그대로
     html = notifications.render_page("tok")
     assert "🧭" not in html
-    assert '<div class="row-name">결정 필요: #12 길 고르기</div>' in html
+    assert '<div class="row-name" data-wd-name>결정 필요: #12 길 고르기</div>' in html
 
 
 def test_strip_emoji_covers_the_measured_heads_and_keeps_text_heads():
@@ -110,9 +110,9 @@ def test_first_open_is_all_and_chips_have_no_counts():
     chips = _chip_row(html)
     labels = re.findall(r'<a class="chip[^"]*"[^>]*>(?:<span class="msr"[^>]*>check</span>)?([^<]+)</a>', chips)
     assert labels == ["모두", "결정", "리포트", "막힘", "머지 실패"]
-    assert '<a class="chip on" aria-current="true" href="/notifications"><span class="msr" aria-hidden="true">check</span>모두</a>' in chips
+    assert '<a class="chip on" aria-current="true" href="/notifications" data-keepq><span class="msr" aria-hidden="true">check</span>모두</a>' in chips
     assert not re.search(r"\d", "".join(labels))                       # 칩에 수가 없다(판단 17)
-    assert "filter_list</span>갈래 더" in chips
+    assert '<summary class="chip">갈래 더</summary>' in chips           # 아이콘은 거르기 칸의 것이다(이슈 #20007 판단 37)
 
 
 def test_more_list_holds_every_remaining_kind_and_all_kinds_stay_reachable():
@@ -132,7 +132,7 @@ def test_chip_filters_two_kinds_and_lights_only_that_chip():
     assert "결정 하나" in html and "결정 재개" in html and "머지 끝" not in html
     chips = _chip_row(html)
     assert chips.count('class="chip on"') == 1
-    assert 'href="/notifications?kind=decision&amp;kind=decision_resume"><span class="msr" aria-hidden="true">check</span>결정</a>' in chips
+    assert 'href="/notifications?kind=decision&amp;kind=decision_resume" data-keepq><span class="msr" aria-hidden="true">check</span>결정</a>' in chips
     assert "결정 알림만 보는 중" in html
 
 
@@ -210,6 +210,6 @@ def test_load_failure_is_one_line_with_the_reason(monkeypatch):
     monkeypatch.setattr(notify, "recent", boom)
     html = notifications.render_page("tok", kind=("decision", "decision_resume"))
     assert f"{notifications.LOAD_FAIL} — database is locked" in html
-    assert 'href="/notifications?kind=decision&amp;kind=decision_resume">다시 읽기</a>' in html
+    assert 'href="/notifications?kind=decision&amp;kind=decision_resume" data-keepq>다시 읽기</a>' in html
     assert '<div class="chips nchips">' in html                     # 칩 줄은 산다
     assert "알림 설정" not in html

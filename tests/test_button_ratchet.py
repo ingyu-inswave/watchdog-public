@@ -24,7 +24,7 @@ _SMALL = {"ghost", "sm", "stop", "danger", "icon"}
 # 남은 wide 는 실제로 채우는 폼의 제출 단추다.
 BASELINE = {
     "batch.py": (3, 3),
-    "codeview.py": (8, 0),
+    "codeview.py": (7, 0),               # 이슈 #20007 판 3 — /code 첫 화면 「열기」를 공용 거르기 칸으로 갈며 뗐다
     "console.py": (2, 2),
     # 이슈 #1326 결정 6·8 — 결정 대기 카드의 「모두 제안대로」. 시안 r1b 가 정한 화면의 유일한 채운 단추(이슈에 하나)다.
     "decisions.py": (1, 0),

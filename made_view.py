@@ -169,7 +169,7 @@ def row_html(r, today, *, done=False):
             f' title="#{iid} {ui.esc(r["title"])}">'
             f'<span class="mv-ic {cls}">{ui.icon(icon)}</span>'
             f'<span class="mv-no">{iid}</span>'
-            f'<span class="mv-ti"><span class="mv-t1"><span class="mv-hn">#{iid}</span> {ui.esc(r["title"])}</span>'
+            f'<span class="mv-ti"><span class="mv-t1" data-wd-name><span class="mv-hn">#{iid}</span> {ui.esc(r["title"])}</span>'
             f'<span class="mv-t2">{tail(r, today, done=done)}</span></span>'
             f'<span class="mv-st {cls}">{word}</span>'
             f'<span class="mv-rp">{int(r["reports"]) if r.get("reports") else ""}</span>'
@@ -210,9 +210,7 @@ def more_html(p, got):
 
 
 def _chip(p, key, name, n):
-    on = p["st"] == key
-    return (f'<a class="mv-chip{" on" if on else ""}" href="{ui.esc(ui.addr(href(p, st=key)))}" data-keepq'
-            + (' aria-current="true"' if on else "") + f'>{ui.esc(name)} <span class="mv-n">{int(n):,}</span></a>')
+    return ui.filter_chip(name, href(p, st=key), p["st"] == key, n=n, keepq=True)
 
 
 def filters_html(p, chips, today):
@@ -224,21 +222,20 @@ def filters_html(p, chips, today):
     opts = "".join(f'<option value="{ui.esc(ui.addr(href(p, st=k)))}" data-keepq'
                    + (" selected" if p["st"] == k else "") + f'>{ui.esc(name)} {int(count[k]):,}</option>'
                    for k, name in CHIPS)
-    rep = (f'<a class="mv-chip{" on" if p["report"] else ""}" href="{ui.esc(ui.addr(href(p, report=not p["report"])))}"'
-           f' data-keepq aria-pressed="{"true" if p["report"] else "false"}">리포트 있음'
-           f' <span class="mv-n">{int(chips["report"]):,}</span></a>')
+    rep = ui.filter_chip("리포트 있음", href(p, report=not p["report"]), p["report"], n=chips["report"], keepq=True,
+                         attrs=f'aria-pressed="{"true" if p["report"] else "false"}"')
     keep = "".join(ui.hidden(k, v) for k, v in urllib.parse.parse_qsl(query(p, offset=0, **{"from": ""}))
                    if k != "q")
     since = f'{p["from"][5:]} {"이후" if p["order"] == "asc" else "이전"}부터' if p["from"] else "날짜로 가기"
     go = "날짜로 가기 — 그날 " + ("처리한" if p["order"] == "done" else "만든") + " 이슈부터"
     date = (f'<form class="mv-date" method="get" action="{ui.base()}/issues" data-mv-date>{keep}'
             + f'<input type="hidden" name="q" value="{ui.esc(p["q"])}" data-keepq>'
-            + f'<label class="mv-chip{" on" if p["from"] else ""}"{ui.tip(go)}>'
+            + f'<label class="chip{" on" if p["from"] else ""}"{ui.tip(go)}>'
             + f'{ui.icon("event")}<span>{ui.esc(since)}</span>'
             + f'<input type="date" name="from" value="{ui.esc(p["from"])}" max="{ui.esc(today)}"'
             + f' aria-label="{ui.esc(go)}"></label></form>')
     return (f'<div class="mv-f"><div class="mv-chips" role="group" aria-label="상태">{chip_row}</div>'
-            f'<label class="mv-chip mv-pick"><span class="mv-vh">상태</span>'
+            f'<label class="chip mv-pick"><span class="mv-vh">상태</span>'
             f'<select data-mv-state aria-label="상태">{opts}</select></label>{rep}{date}</div>')
 
 
@@ -285,7 +282,8 @@ def pane(p, got, today):
                 + more_html(p, got))
     else:
         body = "" if q else '<p class="empty">이 거르기에 맞는 이슈가 없다</p>'
-    return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}"' if q else "")
+    # data-wd-total — 이 글(`data-q`)로 센 전체 수(판단 45, 머리 줄 수와 같다). 거르기 칸 「이슈 n건」이 서버 수를 쓴다
+    return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}" data-wd-total="{int(got["total"])}"' if q else "")
             + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
             + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + body
             + flow_view.guide(q, nomatch=bool(q) and not rows) + "</div>")
@@ -435,5 +433,5 @@ def render_page(qs, *, today=None, token=""):
     body = (flow_view._sink_band() + bar
             + f'<div class="mv-cols" data-mv-cols>{pane(p, got, today)}'
               '<aside class="mv-side" data-mv-side hidden tabindex="-1" aria-label="고른 이슈"></aside></div>'
-            + f"<script>{ui.MADELIST_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>")
+            + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>")
     return ui.page(flow_view.TITLE, body, active="/issues")

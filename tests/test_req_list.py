@@ -22,7 +22,8 @@ def _new(conn, title, **kw):
 def _chip_hrefs(html):
     """{칩 글: (href 쿼리 사전, 켜짐 여부)} — `_chip` 이 낸 `<a class="chip…">` 만."""
     out = {}
-    for cls, href, label in re.findall(r'<a class="chip( on)?" href="([^"]*)">([^<]*)</a>', html):
+    # 켜진 칩은 aria-current 와 글 앞 check 아이콘을 단다(`ui.filter_chip`, 이슈 #20007 판 3)
+    for cls, href, label in re.findall(r'<a class="chip( on)?"(?: aria-current="true")? href="([^"]*)">(?:<span class="msr" aria-hidden="true">check</span>)?([^<]*)</a>', html):
         q = parse_qs(urlparse(_html.unescape(href)).query)
         out[_html.unescape(label)] = ({k: v[0] for k, v in q.items()}, bool(cls))
     return out
@@ -46,7 +47,7 @@ def _search_form(html):
 def test_req_chip_sits_after_states_before_archive(conn):
     html = issues.render_issues_page(TOK)
     first_row = html.split('<div class="chips scrollx">', 1)[1].split("</div>", 1)[0]
-    labels = [_html.unescape(x) for x in re.findall(r'<a class="chip(?: on)?" href="[^"]*">([^<]*)</a>', first_row)]
+    labels = [_html.unescape(x) for x in re.findall(r'<a class="chip(?: on)?"(?: aria-current="true")? href="[^"]*">(?:<span class="msr" aria-hidden="true">check</span>)?([^<]*)</a>', first_row)]
     states = [tracker.STATE_LABEL[s] for s in tracker.STATES]
     assert labels[:len(states) + 3] == ["전체"] + states + ["요건", "보관함"]
     assert "요건만" not in html
@@ -235,7 +236,7 @@ def test_empty_req_search_clears_query_keeps_req(conn):
 
 def test_other_empty_states_unchanged(conn):
     assert "아직 이슈가 없다" in issues.render_issues_page(TOK)
-    assert "조건에 맞는 이슈가 없다" in issues.render_issues_page(TOK, q="없는말")
+    assert "「없는말」에 맞는 이슈가 없다" in issues.render_issues_page(TOK, q="없는말")   # 공용 0건 줄(#20007 판 3)
 
 
 # ── 콘솔 배선: `req=1` 만 켠다 ───────────────────────────────────────────────────────────

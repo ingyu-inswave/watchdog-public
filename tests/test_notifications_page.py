@@ -513,7 +513,7 @@ def test_page_all_lists_demands_and_notices_in_one_list():
     html = notifications.render_page("tok")
     assert 'id="notices"' not in html
     assert html.index("답이 필요하다") < html.index("머지 끝났다")      # 새것 먼저
-    assert '<a class="chip on" aria-current="true" href="/notifications">' in html   # 「모두」 켜짐
+    assert '<a class="chip on" aria-current="true" href="/notifications" data-keepq>' in html   # 「모두」 켜짐
 
 
 def test_page_badge_counts_demands_only():

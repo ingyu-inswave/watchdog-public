@@ -37,7 +37,7 @@ def _seg(html):
 def test_wrapper_is_the_plan_page_with_the_calendar_lit():
     html = calendar_page.render_page("T", view_raw="month", today=TODAY)
     assert "<title>" in html and "일정" in html.split("</title>")[0]
-    assert re.findall(r'aria-current="page">([^<]+)<', _seg(html)) == ["월"]
+    assert re.findall(r'aria-current="page"><span class="msr" aria-hidden="true">check</span>([^<]+)<', _seg(html)) == ["월"]
 
 
 def test_no_link_points_at_the_old_calendar_screen():

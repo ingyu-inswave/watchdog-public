@@ -160,10 +160,11 @@ def test_new_class_names_do_not_collide():
     """wf- 이름은 이 판이 처음 쓴다 — 다른 CSS 본문(셸·화면 모듈)과 JS 에 같은 이름이 없어야 한다.
 
     예외는 도구줄 셋(`wf-bar`·`wf-seg`·`wf-tools`)이다 — 일정 화면의 보기 나눔(`plan.view_bar`, #2348 판 3)이 셸 CSS 를
-    새로 짓지 않고 같은 꼴을 쓴다. 허용은 `plan.py` 하나, 이 셋뿐이다(그 밖의 이름·파일은 그대로 겹침 금지)."""
+    새로 짓지 않고 같은 꼴을 쓴다. 허용은 `plan.py` 의 이 셋과, 보기 바꾸기 줄 공용 함수(`ui.view_bar`, #20007 판 3)의
+    `wf-seg` 뿐이다(그 밖의 이름·파일은 그대로 겹침 금지)."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cells", "wf-cx", "wf-mark"} <= mine
-    shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}}
+    shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}, "ui.py": {"wf-seg"}}
     others = []
     for f in sorted(WD.glob("*.py")) + sorted((WD / "web").glob("*.js")) + sorted((WD / "web").glob("*.css")):
         if f.name in ("flow_view.py", "shell.css"):

@@ -131,7 +131,7 @@ def test_more_param_extends_and_ends():
     _seed_notifs(60)
     html = notifications.render_page("tok", n=100)
     assert _rows(html) == 60 and "알림 009" in html and "알림 000" in html
-    assert "더 보기" not in html
+    assert "더 보기(다음" not in html
 
 
 def test_more_link_keeps_kind():

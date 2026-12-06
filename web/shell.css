@@ -990,6 +990,10 @@ form input[type=checkbox]{width:auto;margin-top:0}
   text-decoration:none;font-weight:600;
 }
 .chip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+/* 칩 앞 아이콘 자리(이슈 #20007 판 3, 시안 판단 33) — `ui.filter_chip`·`ui.view_bar` 는 켜진 칩 글 앞에 `check` 를 단다
+   (고름을 색만이 아니라 아이콘으로). 아이콘을 든 칩만 글과 한 줄로 세운다 — 글만 든 칩의 꼴은 종전 그대로 */
+.chip:has(>.msr){display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.chip>.msr{font-size:16px;line-height:1}
 /* 한 줄 가로 스크롤 칩 줄(이슈 #240 E3-14) — 폰에서만. /issues 상태 칩 두 줄
    (94px)이 첫 행을 밀던 자리. 스크롤바는 숨기되 스크롤은 산다. */
 @media (max-width:700px){
@@ -3390,8 +3394,10 @@ details.tlmore[open]>summary{margin-bottom:2px}
    (단추는 글 폭, 칸 32px), 폰·터치는 단추가 폭 전부(칸마다 44px 높이)이고 거르기 칸이 둘째 줄 전부다. 나눔 단추는 칩 줄
    (`.chips[data-tabs] a.chip` — 키 층 ← →)이라 셸 칩 모양을 여기서 덮는다. */
 .wf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
-.wf-bar>.wf-seg{flex:none;flex-wrap:nowrap;gap:0;margin:0;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
-.wf-seg>.chip{display:flex;align-items:center;justify-content:center;min-height:32px;box-sizing:border-box;padding:0 14px;
+.wf-seg{flex-wrap:nowrap;gap:0;width:fit-content;max-width:100%;box-sizing:border-box;border:1px solid var(--control-border);
+  border-radius:8px;overflow:hidden}
+.wf-bar>.wf-seg{flex:none;margin:0}
+.wf-seg>.chip{display:flex;align-items:center;justify-content:center;gap:4px;min-height:32px;box-sizing:border-box;padding:0 14px;
   border:0;border-left:1px solid var(--control-border);border-radius:0;background:var(--surface);color:var(--text);
   font-size:14px;font-weight:400;white-space:nowrap}
 .wf-seg>.chip:first-child{border-left:0}
@@ -3410,28 +3416,55 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .wf-legend-b{padding:4px 12px 8px;font-size:12.5px;line-height:18px;color:var(--muted);white-space:normal;max-width:260px}
 .wf-legend-b p{margin:4px 0 0}
 .wf-legend-b kbd{font:600 11.5px/16px ui-monospace,monospace;padding:0 4px;border:1px solid var(--border);border-radius:4px}
-.wf-find{display:flex;align-items:center;flex:1 1 240px;max-width:480px;min-width:0;height:32px;box-sizing:border-box;
-  border:1px solid var(--control-border);border-radius:8px;background:var(--surface)}
-.wf-find:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
-.wf-find>.msr{flex:none;margin:0 8px 0 10px;color:var(--muted);font-size:18px}
-.wf-find>input[type=search]{flex:1;width:auto;min-width:0;height:100%;min-height:0;margin:0;padding:0;border:0;border-radius:0;
-  background:none;outline:0;box-shadow:none}
-.wf-find>input[type=search]::-webkit-search-cancel-button{display:none}
-.wf-fx{flex:none;display:flex;align-items:center;justify-content:center;width:32px;height:100%;padding:0;border:0;
-  background:none;color:var(--muted);cursor:pointer}
-.wf-fx[hidden]{display:none}
-.wf-fx .msr{font-size:18px}
+/* 거르기 칸은 공용 `.fbox`(ui.filter_box, 이슈 #20007 판 3) — 도구줄 안에서는 남는 폭을 받고 480px 까지 */
+.wf-bar>.fbox{flex:1 1 240px;width:auto;max-width:480px}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   .wf-bar>.wf-seg{flex:1 1 0;min-width:0}
   .wf-seg>.chip{flex:1 1 0;min-width:0;min-height:44px;padding:0 8px}
   .wf-bar>.wf-tools>summary{min-width:44px;min-height:44px}
   .wf-bar>.wf-tools .rmenu{left:auto;right:0}
-  .wf-find{flex:1 1 100%;max-width:none;height:44px}
-  .wf-fx{width:44px}
+  .wf-bar>.fbox{flex:1 1 100%;max-width:none}
   .rowmenu .rmenu summary.mi{min-height:44px}
 }
+/* 목록 거르기 칸 공용 꼴(이슈 #20007 판 3, 시안 판단 26~31·34) — `ui.filter_box`·`ui.filter_zero`·web/filterbox.js. 높이 터치 44 ·
+   마우스 32(데스크톱 480px 까지), 폰 전체 폭, 모서리 4px, 테두리 `--control-border`, 붙박이 없음. 칸 안 오른쪽에 「센 것 n건」(글이
+   있을 때만)·지우기 단추(글이 있을 때만)·`f` 힌트(글이 없을 때만). 칠하기는 Custom Highlight `wd-filter`(바탕 `--mark-bg`) */
+.fbox{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-width:0;height:44px;padding:0 0 0 12px;
+  border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text)}
+.fbox:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
+.fbox>.msr{flex:none;color:var(--muted);font-size:20px}
+.fbox>input[type=search]{flex:1;width:auto;min-width:0;height:100%;min-height:0;margin:0;padding:0;border:0;border-radius:0;
+  background:transparent;outline:0;box-shadow:none;color:var(--text);font-family:inherit;font-weight:inherit;font-size:16px;letter-spacing:0}
+.fbox>input[type=search]::placeholder{color:var(--muted)}
+.fbox>input[type=search]::-webkit-search-cancel-button{display:none}
+.fbox>output{flex:none;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.fbox>button{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:42px;padding:0;border:0;
+  border-radius:0 4px 4px 0;background:transparent;color:var(--muted);cursor:pointer}
+.fbox>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.fbox>kbd{flex:none}
+.fbox>output:empty,.fbox>button[hidden],.fbox>kbd[hidden]{display:none}
+.fbox:not(:has(>button:not([hidden]))){padding-right:12px}
+@media (pointer:coarse){.fbox>kbd{display:none}}
+@media (pointer:fine) and (min-width:1180px){
+  .fbox{height:32px;max-width:480px}
+  .fbox>input[type=search]{font-size:14px}
+  .fbox>button{width:32px;height:30px}
+  .fbox>.msr{font-size:18px}
+}
+.fbox-zero{padding:16px 4px;font-size:14px;line-height:1.5;color:var(--muted)}
+.fbox-zero p{margin:0 0 8px;color:var(--text)}
+.fbox-zero .btn{min-height:44px}
+@media (pointer:fine) and (min-width:1180px){.fbox-zero .btn{min-height:32px}}
+/* 화면 맨 바깥에 서는 칸의 감싸개(판 4) — 데스크톱의 `body > *` 칼럼 상한이 칸의 480px 을 이기므로 칸을 body 직계로 두지 않는다 */
+.fbox-bar{margin-bottom:8px}
+/* 거르기가 숨긴 자리 — 0건 줄·목록 밖 절. 꼴이 grid·flex 면 [hidden] 기본 규칙을 이긴다(기본 엔진의 행은 그 화면 CSS 몫) */
+.fbox-zero[hidden],[data-wd-fhide][hidden]{display:none}
+::highlight(wd-filter){background-color:var(--mark-bg);color:var(--text)}
 /* 화면 거르기(issuefind.js)가 숨긴 행 — 행은 grid·flex 라 [hidden] 기본 규칙을 이긴다 */
 .wf-row[hidden],.wf-fold[hidden],.iss-list .row[hidden]{display:none}
+/* 판 4 네 목록(배치 타일·회의록 행·알림 묶음과 행·세션 행과 묶음)의 거른 행 — 같은 까닭 */
+.tilegrid>[data-title][hidden],[data-wd-meets] .row[hidden],[data-wd-nlist] [data-title][hidden],
+#sl .sl-item[hidden],#sl .sl-grp[hidden]{display:none}
 /* 거를 때 맨 앞 길잡이 줄(판단 41) — 「본문까지 찾기 — 검색 창에서 「…」」. 목록 카드와 같은 상자에 링크 한 줄 */
 .wf-guides{margin:0 0 4px;background:var(--surface);border:1px solid var(--border);border-radius:11px;box-shadow:var(--shadow)}
 .wf-guide{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;font-size:13.5px;text-decoration:none;
@@ -3441,20 +3474,24 @@ details.tlmore[open]>summary{margin-bottom:2px}
    40)도 같은 줄 꼴이다 — 줄 사이 금. flex 가 [hidden] 기본 규칙을 이겨 숨김을 따로 건다 */
 .wf-guide+.wf-guide,.wf-bl>.wf-guide{border-top:1px solid var(--border)}
 .wf-guide[hidden],.wf-guide [hidden]{display:none}
+/* 차례별 0건에 만든 순 전체에도 없을 때 길잡이 자리 한 줄 「끝난 이슈까지 찾아봤다」(링크 아님) */
+.wf-gnote{display:flex;align-items:center;gap:10px;min-height:40px;margin:0;padding:0 12px;font-size:13.5px;color:var(--muted)}
+.wf-gnote>.msr{flex:none;font-size:18px}
 /* 만든 순 보기(이슈 #2344 판 2, 판단 12~17·32·33·36·38) — made_view: 거르기 줄(1180px 이상 상태 칩 여섯, 그 아래 고르기 칸 하나 +
    「리포트 있음」·「날짜로 가기」), 머리 줄, 표(열 머리 32px 위에 붙음 · 만든 날 머리 32px 그 아래 붙음 · 행 40px), 1180px 아래
    두 줄 행(마우스 48px · 터치 64px). 표 틀에 overflow:hidden 을 두지 않는다 — 머리들의 sticky 가 풀린다. 색은 토큰만. */
 .mv{min-width:0;font-size:14px;line-height:1.5}
 .mv-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}
 .mv-chips{display:flex;flex-wrap:wrap;gap:8px}
-.mv-chip{position:relative;display:inline-flex;align-items:center;gap:4px;min-height:32px;box-sizing:border-box;padding:0 12px;
-  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-size:14px;
-  font-weight:400;line-height:1.2;text-decoration:none;white-space:nowrap;cursor:pointer}
-.mv-chip.on{background:var(--sel-bg);border-color:var(--accent);font-weight:600}
-.mv-chip:focus-visible,.mv-chip:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
-.mv-chip .msr{font-size:18px}
+/* 칩은 셸 `.chip`(공용 거르기 칩 `ui.filter_chip`, 이슈 #20007 판 3) — 줄 안에서 높이 32·글과 수를 한 줄로만 맞춘다.
+   「상태」 고르기 칸·「날짜로 가기」도 같은 칩 꼴(label) */
+.mv-f .chip{position:relative;display:inline-flex;align-items:center;gap:4px;min-height:32px;box-sizing:border-box;
+  line-height:1.2;white-space:nowrap;cursor:pointer}
+.mv-f .chip:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+.mv-f .chip>.msr{font-size:16px}
 .mv-n{font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
-.mv-pick{display:none;padding:0 0 0 8px}
+.chip.on>.mv-n{color:inherit}
+.mv-f .mv-pick{display:none;padding:0 0 0 8px}
 .mv-pick select{width:auto;min-height:0;height:30px;margin:0;padding:0 28px 0 4px;border:0;border-radius:0;
   background-color:transparent;color:var(--text);font-size:14px;font-weight:600;line-height:1.2;cursor:pointer;outline:0}
 .mv-date{display:contents}
@@ -3506,7 +3543,7 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .mv-row[hidden],.mv-day[hidden],.mv-tbl[hidden],.mv-chips[hidden]{display:none}
 @media (max-width:1179px){
   .mv-chips{display:none}
-  .mv-pick{display:inline-flex}
+  .mv-f .mv-pick{display:inline-flex}
   .mv-th{display:none}
   .mv-day{top:0}
   .mv-rows>.mv-day:first-child{border-radius:8px 8px 0 0}
@@ -3516,7 +3553,7 @@ details.tlmore[open]>summary{margin-bottom:2px}
   .mv-t2{display:block}
 }
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
-  .mv-chip{min-height:44px}
+  .mv-f .chip{min-height:44px}
   .mv-pick select{height:42px}
   .mv-more,.mv-state{min-height:48px}
   .mv-ord a{display:inline-flex;align-items:center;min-height:44px;padding:0}
@@ -4824,9 +4861,7 @@ html.sw-open{overflow:hidden}
    아이콘 · 「#번호 제목」 · 꼬리(상태 낱말 · 세션 n · 시각), 폰에서만 셋째 칸 「나: …」(판단 76 — 데스크톱 꼬리는 240px 까지).
    누르는 자리는 터치 44px·마우스 32px(판단 38). */
 .tl-seg{margin:0 0 10px}
-.tl-q{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:0 10px;min-height:44px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--muted)}
-.tl-q input{flex:1;min-width:0;min-height:40px;border:0;background:transparent;color:var(--text);outline:0}
-.tl-q:focus-within{outline:2px solid var(--text);outline-offset:1px}
+.tl-root>.fbox{margin:0 0 12px}
 .tl-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:10px;row-gap:1px;align-items:center;min-height:44px;padding:8px 12px;box-sizing:border-box;color:var(--text);text-decoration:none;border-top:1px solid var(--border);-webkit-touch-callout:none}
 .tl-row:first-child{border-top:0}
 .tl-row:hover{background:var(--surface-2)}
@@ -4872,7 +4907,7 @@ html.sw-open{overflow:hidden}
 .tk-tlp .tl-s,.tk-tls .tl-s{display:block}
 .tk-tlp .tl-go,.tk-tls .tl-go{justify-self:auto}
 .tk-tlp .tl-all .tl-ic,.tk-tls .tl-all .tl-ic,.tk-tlp .tl-orph .tl-ic,.tk-tls .tl-orph .tl-ic{grid-row:1}
-@media (pointer:fine){.tl-row,.tl-more,.tl-act{min-height:32px}.tl-q{min-height:36px}.tl-q input{min-height:32px}}
+@media (pointer:fine){.tl-row,.tl-more,.tl-act{min-height:32px}}
 /* 행 → 판(이슈 #2308 판 2, 공용 부품 `rowpanel.py`·`web/rowpanel.js`) — 목록 한 건은 누르는 자리 하나다. 머리 아이콘(단추 꼴
    없음) · 두 줄(제목 14/400, 꼬리 12) · 끝 `chevron_right`(`--muted`, 누르는 자리 아님). 동작은 숨은 `.rp-acts` 에 있고 판(폰 상세
    시트 · 데스크톱 오른쪽 판)이 줄로 보인다. 색은 의미 토큰만, 간격은 4의 배수. 맡길 거리·할 일·비서가 쓰고 #2280 이 이어 쓴다. */

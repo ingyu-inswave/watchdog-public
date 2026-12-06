@@ -104,7 +104,8 @@ def test_issues_missing_explicit_address_neither_jumps_nor_shows_a_card():
 def test_issues_filter_field_hands_number_addresses_to_the_server():
     # 「#번호는 바로 간다」는 거르기 칸 Enter 가 맡는다(이슈 #2344 구현자 몫) — 칸이 번호 주소 꼴을 들고 있다
     assert 'data-jump="' in issues.render_issues_page("tok")
-    assert "location.href = here(q)" in ui.ISSUEFIND_JS
+    # 번호 주소 꼴의 Enter 는 그 글을 실은 쪽 주소로(이슈 #20007 판 3 — 이슈 엔진의 top 이 돌려주고 공용 모듈이 간다)
+    assert "if (JUMP.test(q)) return here(q);" in ui.ISSUEFIND_JS
 
 
 def test_search_hits_carry_the_card_and_data_go_on_the_all_tab_only():

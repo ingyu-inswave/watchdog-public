@@ -1407,6 +1407,15 @@
     cur = new SW(document.getElementById('sw-win'), 'win');
   }
   function isOpen(){ return !!(layer && !layer.hidden); }
+  /* 보이는 목록 거르기 칸의 글(앞뒤 공백 뗌) — 없으면 '' */
+  function filterText(){
+    var fs = document.querySelectorAll('[data-wd-filter]');
+    for (var i = 0; i < fs.length; i++){
+      var v = (fs[i].value || '').trim();
+      if (v && fs[i].offsetParent !== null) return v;
+    }
+    return '';
+  }
   /* 창을 연다(결정 1·2·19·43) — 지난 질의·종류가 고른 채 남고(같은 브라우저 탭 안), 「사본까지」는 열 때마다 꺼진다 */
   function open(tab, opt){
     ensure();
@@ -1416,8 +1425,11 @@
     if (opening){
       back = a && a !== document.body ? a : null;
       sw.acts = window._palette && window._palette.collect ? window._palette.collect(back) : [];
-      st.q = opt && opt.q != null ? opt.q : (last.q || '');
-      st.tab = tab || (opt && opt.q != null ? 'all' : last.tab) || 'all';
+      /* 화면의 목록 거르기 칸(ui.filter_box, 이슈 #20007 판 3)에 글이 있으면 그 글로 연다 — 거르던 낱말을 그대로 넓게 찾는
+         길이다(판단 39). 글을 준 열기(opt.q)처럼 탭은 「전체」(결정 이력 8). 보이는(offsetParent) 칸만 — 숨은 판의 칸은 안 본다 */
+      var oq = opt && opt.q != null ? opt.q : (filterText() || null);
+      st.q = oq != null ? oq : (last.q || '');
+      st.tab = tab || (oq != null ? 'all' : last.tab) || 'all';
       var so = savedOpts();
       st.inc = false; st.filters = false; st.filt = so.filt; st.over = {}; st.bo = boFrom(so.bo); st.path = savedPath(); st.moved = false; st.noAlt = false; st.hi = -1; st.via = null;
       sw.pathIn.value = st.path;

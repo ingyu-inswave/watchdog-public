@@ -7,7 +7,7 @@
 `tmp_path` 의 bare 저장소, 상태 파일·고객사 목록도 `tmp_path` 다. 자식 env 는 빈 HOME·임시 git 설정·
 임시 TMPDIR 이라 이 머신의 `~/.watchdog`·원본 저장소·`/tmp` 를 건드리지 않는다.
 
-실제 발행 트리의 레인 (1) 은 수집만 한다(결정 이력 — 전체 실행 약 5분은 `bin/publish --dry-run` 이 잰다).
+실제 발행 트리의 레인 (1) 은 수집만 한다(결정 이력 — 전체 실행 약 6분은 `bin/publish --dry-run` 이 잰다).
 이 파일도 발행 트리라 게이트 셋에 걸리는 글자를 적지 않는다(고객사 견본은 지어낸 이름을 조각으로 잇는다).
 """
 import datetime
@@ -1036,3 +1036,42 @@ def test_red_reason_names_first_failure_timeout_and_gate():
         "pytest core tests/test_a.py::t 외 1건; pytest scrub 타임아웃(1800초)"
     assert publish.red_reason(["게이트 비밀 0", "게이트 리터럴 2", "게이트 고객사 건너뜀(목록 없음)"]) == "게이트 리터럴 2"
     assert publish.red_reason([]) == "이유 줄 없음"
+
+
+def _fake_pytest_run(monkeypatch, publish, stdout, stderr="", rc=0):
+    """`_pytest` 가 부르는 자식을 가짜로 — 부른 인자를 모은다."""
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, rc, stdout, stderr)
+
+    monkeypatch.setattr(publish.subprocess, "run", fake_run)
+    return calls
+
+
+def test_core_lane_runs_in_parallel_within_worker_cap(tmp_path, monkeypatch):
+    """core 는 `fullslots.WORKERS` 워커로 나눠 돈다 — 한 프로세스로는 약 30분이라 한도(1800초)에 걸렸다(이슈 #20016).
+    짧은 diff-report 와 플러그인 레인은 그대로 직렬이고, xdist 가 없는 기계는 core 도 직렬이다."""
+    import fullslots
+    publish = _load_publish()
+    calls = _fake_pytest_run(monkeypatch, publish, "1 passed in 0.01s\n")
+    monkeypatch.setattr(publish.importlib.util, "find_spec", lambda name: object())
+    for i, name in enumerate(("core", "diff-report", f"plugin-{PROJ}")):
+        assert publish._pytest(name, str(tmp_path), ["tests/"], {}, str(tmp_path), i)[0]
+    core, *rest = calls
+    assert core[core.index("-n") + 1] == str(fullslots.WORKERS)
+    assert all("-n" not in argv for argv in rest)
+
+    monkeypatch.setattr(publish.importlib.util, "find_spec", lambda name: None)
+    assert publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 3)[0]
+    assert "-n" not in calls[-1]
+
+
+def test_pytest_line_carries_summary_not_server_noise(tmp_path, monkeypatch):
+    """결과 줄은 pytest 요약(건수와 걸린 시간)이다 — 시험이 stderr 로 흘린 서버 로그가 끝에 와도(이슈 #20016)."""
+    publish = _load_publish()
+    _fake_pytest_run(monkeypatch, publish, "....\n10 passed, 2 skipped in 301.50s (0:05:01)\n",
+                     "2026-12-06T22:43:25 GET /c/alice/x -> raw\n")
+    ok, line = publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 0)
+    assert ok and line == "pytest core · 초록 · 10 passed, 2 skipped in 301.50s (0:05:01)"
