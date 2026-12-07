@@ -43,6 +43,7 @@ import fileview
 import gitlog
 import hotkeys
 import nameindex
+import reserve
 import symbols
 import textindex
 import tracker
@@ -328,13 +329,15 @@ def _prune_defs_trees(root):
 
 def issue_items(conn, day=None):
     """이슈 항목(키 `i:<번호>`, 종류 rec). 보관 중인 이슈는 팔레트(`palette.items`)와 같은 절로 뺀다 — 끝난
-    이슈는 남긴다(제목으로 찾는 것이 이 원천의 몫이다, 결정 이력 29)."""
+    이슈는 남긴다(제목으로 찾는 것이 이 원천의 몫이다, 결정 이력 29). 본문은 예약(`reserve.state_word`)을 알 열림·진행만
+    읽는다 — 끝난 이슈 2천여 건의 본문까지 읽으면 5ms 가 20ms 다(2026-12-07 실측)."""
     clause, d = tracker.archive_visible(day)
-    rows = conn.execute("SELECT id, title, state, updated FROM issue_task WHERE 1=1" + clause, (d,)).fetchall()
+    rows = conn.execute("SELECT id, title, state, updated, CASE WHEN state IN ('open','doing') THEN body END"
+                        " FROM issue_task WHERE 1=1" + clause, (d,)).fetchall()
     out = []
     for r in rows:
         iid, title = int(r[0]), r[1] or ""
-        state = tracker.STATE_LABEL.get(r[2], r[2] or "")
+        state = reserve.state_word({"state": r[2], "body": r[4]})
         out.append(Item(f"i:{iid}", "rec", "issue", title, "", f"#{iid} · {state}" if state else f"#{iid}",
                         f"/issues/{iid}", None, r[3]))
     return out

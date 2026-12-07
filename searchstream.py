@@ -348,10 +348,10 @@ def _index_rows(ctx, kinds, grades=None):
     return res, hits, (" · ".join(notes) or None)
 
 
-def _text_tail(h):
-    """관제소 행의 상세 — 이슈는 상태, 리포트는 그 이슈 번호, 플러그인 파일 갈래는 갈래 이름."""
+def _text_tail(h, words):
+    """관제소 행의 상세 — 이슈는 상태 낱말(`search.issue_words`), 리포트는 그 이슈 번호, 플러그인 파일 갈래는 갈래 이름."""
     if h.kind == textindex.KIND_ISSUE:
-        return search.tracker.STATE_LABEL.get(h.meta.get("state")) or None
+        return words.get(h.key) or None
     if h.kind == textindex.KIND_REPORT:
         pair = search._report_pair(h)
         return f"이슈 #{pair[0]}" if pair else None
@@ -376,6 +376,7 @@ def _text(ctx):
     res, hits, error = _index_rows(ctx, kinds, grades)
     alive = search._existing_reports(
         [p for p in (search._report_pair(h) for h in hits if h.kind == textindex.KIND_REPORT) if p])
+    words = search.issue_words(hits)
     items = []
     for h in hits:
         if (h.grade >= 2 and not want_body) or (h.grade < 2 and not want_rec):
@@ -383,7 +384,7 @@ def _text(ctx):
         if h.kind == textindex.KIND_REPORT and search._report_pair(h) not in alive:
             continue
         items.append(row(kind=h.kind, key=h.key, title=h.title, hl=_hl(h.title, ctx.chunks), loc=h.snip,
-                         tail=_text_tail(h), href=h.href, grade=h.grade, copies=h.copies, when=h.when or None))
+                         tail=_text_tail(h, words), href=h.href, grade=h.grade, copies=h.copies, when=h.when or None))
         ctx.partial.append(items[-1])
     return items, _index_asof(res, kinds), error
 

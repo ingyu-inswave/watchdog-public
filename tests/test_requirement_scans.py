@@ -225,8 +225,8 @@ def test_requirement_with_own_merge_keeps_other_holds(conn):
     conn.commit()
     ready, held = batch.push_waiters(conn)
     why = {h["id"]: h["hold_why"] for h in held}
-    assert held_state not in _ids(ready) and why[held_state] == "hold 판이라"
-    assert no_launch not in _ids(ready) and why[no_launch] == "띄우지 말라고 넘긴 판이라"
+    assert held_state not in _ids(ready) and why[held_state] == "사람이 보류했다"
+    assert no_launch not in _ids(ready) and why[no_launch] == "띄우지 말라고 넘긴 판이다"
 
 
 def test_resume_on_push_logs_new_hold_reason(conn, monkeypatch):
@@ -237,7 +237,7 @@ def test_resume_on_push_logs_new_hold_reason(conn, monkeypatch):
     monkeypatch.setattr(batch.repos, "repo_key_for", lambda c, i: "edge")
     batch.resume_on_push(repo="edge", tip="b" * 40)
     logs = [t for (t,) in conn.execute("SELECT text FROM issue_log WHERE issue_id=? ORDER BY id", (r,))]
-    assert any(t.startswith("[push 재개 보류]") and "요건이고 자기 머지 기록이 없어 깨우지 않는다" in t
+    assert any(t.startswith("[push 재개 보류]") and "요건이고 자기 머지 기록이 없다 — 깨우지 않는다" in t
                for t in logs), logs
 
 

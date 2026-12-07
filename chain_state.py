@@ -231,10 +231,10 @@ def _slot_gone(conn, row, tags):
 
 def _waits_gone(conn, row):
     """기다리던 사건이 모두 사라졌거나 이미 끝났으면 (까닭, 기록 글 목록, 마지막 움직임), 하나라도 올 수 있으면 None. push 는 판정에
-    git 이 들어 안 본다 — 세 번 실패하면 태그가 떨어져 B1 로 드러난다. 보류인 동안은 안 깨우는 것이 맞아 보지 않는다."""
+    git 이 들어 안 본다 — 세 번 실패하면 태그가 떨어져 B1 로 드러난다."""
     tags = _tags(row)
     waits = [t for t in tags if t in WAIT_TAGS]
-    if not waits or "wait:push" in waits or row.get("state") == "hold":
+    if not waits or "wait:push" in waits:
         return None
     why, notes, moved = "", [], row.get("updated") or ""
     for t in waits:
@@ -259,10 +259,15 @@ def _b4(conn, row, now):
     return {"code": "B4", "why": why, "miss": _clip(" · ".join(notes)), "at": moved}
 
 
+def _human_hold(conn, row):
+    """사람이 세운 보류인가 — 판 2 앞의 기계가 세운 기다림 보류(`pan_ledger.wait_hold_is_ours`)는 아니다."""
+    return row.get("state") == "hold" and not pan_ledger.wait_hold_is_ours(conn, row["id"])
+
+
 def broken_reason(conn, row, *, live, today=None):
-    """B1~B4 중 먼저 맞는 것 — {"code","why","miss","at"}, 없으면 None. `live` 가 None 이면 판정하지 않는다. 예약이 있으면 B1 만
-    본다(다음 발사가 정해진 이슈는 머지 뒤나 끊긴 회차 뒤에 안 떠도 끊김이 아니다)."""
-    if live is None or row.get("state") == "done":
+    """B1~B4 중 먼저 맞는 것 — {"code","why","miss","at"}, 없으면 None. `live` 가 None 이거나 사람이 보류했으면 판정하지 않는다(멈춘
+    것은 끊긴 것이 아니다). 예약이 있으면 B1 만 본다(다음 발사가 정해진 이슈는 머지 뒤나 끊긴 회차 뒤에 안 떠도 끊김이 아니다)."""
+    if live is None or row.get("state") == "done" or _human_hold(conn, row):
         return None
     now, resv = _dt.datetime.now(), reserve.of(conn, row, today)
     b1 = _b1(conn, row, resv)
@@ -279,8 +284,8 @@ def _days_since(stamp, now):
 
 
 def kind_of(conn, row, *, live, today=None):
-    """갈래 판정 — `specs/2026-12-07-reserve-diagnose-design.md` 3절 표의 순서, 먼저 맞는 줄이 이긴다. 사람 보류만 표와 달리 아직
-    맨 뒤다(판 2 — 지금은 발사 실패도 보류로 세워, 앞으로 올리면 #1736 꼴이 숨는다).
+    """갈래 판정 — `specs/2026-12-07-reserve-diagnose-design.md` 3절 표의 순서, 먼저 맞는 줄이 이긴다. 자동 발사 문
+    (`launchgate`)과 같은 말을 해야 한다 — 화면이 「다음 push 뒤」라는데 문이 날짜까지 막으면 사람은 안 올 것을 기다린다.
 
     {"kind","word","short","why","miss","broken","resv"}. `word` 는 화면 낱말(「예약 12-13」·「띄울 차례」), `short` 는 목록 행에서 그 뒤에
     잇는 짧은 까닭(없으면 "", `row_text` 가 잇는다), `why` 는 계보 카드와 CLI 의 까닭 글이다. `broken` 은 kind 가 broken·archived·
@@ -300,8 +305,7 @@ def kind_of(conn, row, *, live, today=None):
 
     def out_broken(b):
         word, short = BROKEN_WORD[b["code"]]
-        return out("broken", b["why"] + (" · 보류 중" if row.get("state") == "hold" else ""), b["miss"], b, word,
-                   short.format(md=b["at"][5:10], why=b["why"]))
+        return out("broken", b["why"], b["miss"], b, word, short.format(md=b["at"][5:10], why=b["why"]))
 
     # 1 ask
     decs = tracker.unanswered_decisions(conn, iid)
@@ -325,49 +329,54 @@ def kind_of(conn, row, *, live, today=None):
     if until > today:
         br = broken_reason(conn, row, live=live, today=today)
         return out("archived", f"{until[5:]} 까지 보관", br["miss"] if br else "", br)
-    # 6 broken B1
+    tags = _tags(row)
+    waits = [t for t in tags if t in WAIT_TAGS]
+    # 6 held (사람 보류) — 날짜나 사건을 기다리던 이슈면 그 예약은 보류를 풀 때까지 멈춘다
+    if _human_hold(conn, row):
+        paused = reserve.of_body(row.get("body"), today)
+        what = paused.at[5:] if paused else "·".join(WAIT_TAGS[t] for t in waits)
+        short = f"{what} 예약 멈춤" if what else ""
+        return out("held", "보류" + (f" · {short}" if short else ""), short=short)
+    # 7 broken B1
     b1 = _b1(conn, row, resv) if judge else None
     if b1:
         return out_broken(b1)
-    tags = _tags(row)
-    # 7 held (태그)
+    # 8 held (태그)
     if tracker.NO_LAUNCH_TAG in tags:
         return out("held", "띄우지 말라고 넘긴 판", word=MANUAL_WORD)
-    # 8 wait — 기다리던 것이 더는 안 오면 broken B4. 날짜 예약이 있으면 다음에 뜨는 때가 그 날짜라 끊김이 아니고 아래 9·10 이
-    # 받는다(올 수 있는 사건은 날짜보다 먼저라 wait 그대로다). 보류인 이슈는 그 사건이 와도 안 깨우므로 예약이라 부르지 않는다
-    waits = [WAIT_TAGS[t] for t in tags if t in WAIT_TAGS]
-    if waits and row.get("state") == "hold":
-        if resv is None:
-            short = f"{'·'.join(waits)} 예약 멈춤"
-            return out("held", f"보류 · {short}", short=short)
-    elif waits and not (resv is not None and _waits_gone(conn, row)):
+    # 9 wait — 앞날 예약이 있으면 문이 push·남의 머지·자리를 날짜까지 막는다. 자기 머지를 기다린다고 건 것만 예약을 이기므로, 그
+    # 머지가 아직 올 수 있을 때만 wait 이고 아니면 날짜(11)다. 지난 예약은 사건을 안 막는다. 기다리던 것이 더는 안 오면 broken
+    # B4 인데, 날짜가 있으면 다음에 뜨는 때가 그 날짜라 아래 10·11 이 받는다
+    if waits and resv is not None and not resv.past:
+        own = "wait:merge" in waits and _self_awaited(conn, iid) is not None and _merge_gone(conn, row) is None
+        waits = ["wait:merge"] if own else []
+    if waits and not (resv is not None and _waits_gone(conn, row)):
         b4 = _b4(conn, row, _dt.datetime.now()) if judge else None
         if b4:
             return out_broken(b4)
-        info = _wait_info(conn, row, tags)
+        info = _wait_info(conn, row, waits)
         word = (f"예약 · {', '.join(f'#{i}' for i in info['ids'])} 머지되면" if info["ids"] else WAIT_WORD[info["tag"]])
         days = _days_since(row.get("updated"), _dt.datetime.now())
-        return dict(out("wait", f"{'·'.join(waits)} 기다림 · 태그 뒤 갱신 {days}일", word=word), wait=info)
-    # 9 past · 10 resv — 산 세션이 있는지 모르면 지난 예약이라고도 예약이라고도 하지 않는다
+        said = "·".join(WAIT_TAGS[t] for t in waits)
+        return dict(out("wait", f"{said} 기다림 · 태그 뒤 갱신 {days}일", word=word), wait=info)
+    # 10 past · 11 resv — 산 세션이 있는지 모르면 지난 예약이라고도 예약이라고도 하지 않는다
     if resv is not None and (judge or not resv.past):
         return out("past" if resv.past else "resv", f"판 {resv.pan}/{resv.n} · {_clip(reserve.tail(resv))}",
                    word=reserve.word(resv, today), short=reserve.tail(resv))
     if judge:
-        # 11 close
+        # 12 close
         body = row.get("body") or ""
         pans = pan_ledger.parse_ledger(body) if pan_ledger.BEGIN in body else None
         b = _b2(conn, row) or _b3(conn, row, live, _dt.datetime.now())
         if pans and not pan_ledger.unfinished(pans):
             said = f"{len(pans)}판 모두 끝남"
             return out("close", said, broken=b, short=said)
-        # 12 broken B2·B3
+        # 13 broken B2·B3
         if b:
             return out_broken(b)
-    # 13 held (state) — 날짜가 있으면 그 예약은 보류를 풀 때까지 멈춘다
+    # 옛 기다림 보류인데 장부에 기다림이 없다 — 사람이 세운 것은 아니지만 문이 안 띄운다
     if row.get("state") == "hold" and resv is None:
-        paused = reserve.of_body(row.get("body"), today)
-        short = f"{paused.at[5:]} 예약 멈춤" if paused else ""
-        return out("held", "보류" + (f" · {short}" if short else ""), short=short)
+        return out("held", "보류")
     # 14 idle
     return out("idle", "세션 끝남 · 다음 회차 없음" if _sessions(conn, iid) else "아직 안 띄움")
 

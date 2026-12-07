@@ -485,10 +485,17 @@ def _origin_reason(conn, row):
 
 
 def _mark_reason(conn, row, rounds, logs):
-    """「사람이 띄울 판」 표식 줄(결정 22, 가장 앞 갈래). 이어붙이기 판은 가장 새 `[잔여]` 로그와 그 출처 세션, 새 번호
-    후속은 이슈 출처 칸과 부모를 쓴다."""
-    tail = "자동으로 띄우지 말라고 했다. 띄우면 이 표시는 떨어진다"
-    rem = next((e for e in logs if (e.get("text") or "").startswith("[잔여]")), None)
+    """「사람이 띄울 판」 표식 줄(결정 22, 가장 앞 갈래). 승인 대기열이 띄우다 실패해 단 표식이면 그 실패를 말한다(이슈 #20018).
+    이어붙이기 판은 가장 새 `[잔여]` 로그와 그 출처 세션, 새 번호 후속은 이슈 출처 칸과 부모를 쓴다. 앞의 둘은 나중에
+    남은 쪽이 표식을 단 쪽이다."""
+    off = "띄우면 이 표시는 떨어진다"
+    tail = f"자동으로 띄우지 말라고 했다. {off}"
+    head, end = issues.LAUNCH_READY_FAIL_HEAD, issues.LAUNCH_READY_FAIL_TAIL
+    rem = next((e for e in logs if (e.get("text") or "").startswith("[잔여]")
+                or ((e.get("text") or "").startswith(head) and e["text"].endswith(end))), None)      # 새것부터
+    if rem is not None and rem["text"].startswith(head):
+        what = " ".join(rem["text"][len(head):-len(end)].split())[:160].rstrip()
+        return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 관제소가 띄우다 실패했다: {what}. {off}"
     if rem is not None:
         n = _round_of(rounds, rem.get("src_session") or "", rem.get("src_session") or "")
         who = f"{n}회차 세션" if n else (f"세션 {rem['src_session']}" if rem.get("src_session") else "세션")
@@ -914,7 +921,7 @@ def turn_text(ctx, today=None):
     if k == "past":
         if r.why == reserve.WHY_STALE:
             return f"지난 예약 — {r.at[5:]} 에 떴는데 날짜가 그대로다", f"판 {r.pan} 이 안 끝난 채 남았다. {n}회차를 띄울 차례다"
-        why = "그날 깨운 기록이 없다" if r.why == reserve.WHY_MISSED else r.why
+        why = f"그날 깨운 기록이 없다 · 다음 {reserve.WAKE_AT} 에 뜬다" if r.why == reserve.WHY_MISSED else r.why
         return f"지난 예약 — {r.at[5:]} {reserve.WAKE_AT} 에 못 떴다", f"까닭: {why}. {n}회차를 띄울 차례다"
     if k == "close":
         return f"다 끝났는데 안 닫혔다 — {t['short']}", "남은 판도 예약도 없어 저절로 돌지 않는다. 결과를 보고 닫는다"

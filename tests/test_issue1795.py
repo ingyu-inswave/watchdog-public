@@ -326,7 +326,7 @@ def _launch_row(conn, iid, skip=1, model="opus", effort="high"):
 def _resume_seen(conn, monkeypatch, pan):
     seen = {}
 
-    def fake(conn_, iid, opts, auto_next=False, why=""):
+    def fake(conn_, iid, opts, auto_next=False, why="", by=""):
         seen[iid] = {k: (opts or {}).get(k) for k in ("skip_perms", "model", "effort")}
         return "launched (가짜)"
     monkeypatch.setattr(issues, "_auto_launch", fake)

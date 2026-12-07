@@ -296,6 +296,8 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
     `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
     쓴다(못 읽으면 빈 맵·시각 없음 — 막힘·터미널 넘김 판정은 「모름」).
 
+    5. 거두기 함수에 `flush` 속성이 있으면 끝에 한 번 부른다(`_flush`, 이슈 #2428) — 거둘 표지를 모아 한 번에 보내는 발송처(웹 푸시)의 자리다.
+
     `kinds` 는 후보 종류를 `RETRACT_KINDS` 안에서 좁힌다 — 결정에 답한 직후의 거두기(`clear_decisions_soon`)가
     `("decision",)` 만 본다."""
     kinds = tuple(k for k in kinds if k in RETRACT_KINDS)
@@ -342,7 +344,20 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
             out.append(f"거둠 {seq} {row['kind']} {row['title'][:60]}")
         except Exception as e:  # noqa: BLE001 — 한 행의 고장이 나머지 행을 막지 않는다
             out.append(f"거두기 건너뜀 n{row['id']}: {type(e).__name__}: {e}")
+    _flush(fns)
     return out
+
+
+def _flush(fns):
+    """모아 둔 거두기를 지금 보낸다. 거둘 행이 없던 쓸기에서도 부른다 — 지난번에 못 보낸 것이 남았을 수 있다."""
+    for name, fn in fns:
+        go = getattr(fn, "flush", None)
+        if go is None:
+            continue
+        try:
+            go()
+        except Exception as e:  # noqa: BLE001 — 남은 표지는 다음 쓸기가 다시 보낸다
+            print(f"[retract] {name} 모아 거두기 실패: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def _clear_decisions_now():

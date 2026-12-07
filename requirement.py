@@ -19,6 +19,7 @@ import json
 import os
 import re
 
+import reserve
 import tracker
 
 # 거절문에 싣는 열린 요건 수 — 한 줄 거절문이 화면 한 장을 먹으면 읽히지 않는다.
@@ -378,7 +379,7 @@ def _one_line(text, limit=LINE_CHARS):
 def digest(conn, req_id):
     """요건 하나를 평문 한 장으로 묶는다 — 머리(요건 제목·요청자·받는 사람), 그 아래 달린 이슈를 만든 순서대로.
 
-    이슈마다 `#번호 제목 [상태]` 한 줄(상태는 화면과 같은 이름 `tracker.STATE_LABEL`), 그 이슈의 최신 리포트 판정 한 줄(있을 때), 사람이 답한 결정(있을 때)이 붙는다.
+    이슈마다 `#번호 제목 [상태]` 한 줄(상태는 화면과 같은 이름 `reserve.state_word`), 그 이슈의 최신 리포트 판정 한 줄(있을 때), 사람이 답한 결정(있을 때)이 붙는다.
     열린 결정과 자동·세션이 정한 결정은 안 나온다. 아직 없는 조각(묶음·발송)의 절은 찍지 않는다 — 그 절은 그 조각이
     들어올 때 더한다. 요건이 아니거나 없으면 ValueError."""
     row = tracker.get(conn, req_id)
@@ -387,13 +388,13 @@ def digest(conn, req_id):
     out = [f"#{row['id']} {_one_line(row['title'])}",
            f"요청자: {row['requester'] or '(없음)'}",
            f"받는 사람: {row['recipient'] or '(없음)'}"]
-    kids = list(conn.execute("SELECT id, title, state FROM issue_task WHERE req_id=? ORDER BY created, id",
+    kids = list(conn.execute("SELECT id, title, state, body FROM issue_task WHERE req_id=? ORDER BY created, id",
                              (req_id,)))
     verdicts = tracker.latest_verdicts_map(conn, [k["id"] for k in kids])
     if kids:
         out.append("")
     for k in kids:
-        out.append(f"#{k['id']} {_one_line(k['title'])} [{tracker.STATE_LABEL.get(k['state'], k['state'])}]")
+        out.append(f"#{k['id']} {_one_line(k['title'])} [{reserve.state_word(k)}]")
         if (verdicts.get(k["id"]) or "").strip():
             out.append(f"  리포트: {_one_line(verdicts[k['id']])}")
         for d in tracker.decisions(conn, k["id"], state="answered"):
@@ -671,7 +672,7 @@ def card_data(conn, iid):
     `kind` 는 요건 자신이면 `requirement`, 요건에 달렸으면 `attached`(값은 그 요건의 것), 둘 다 아니면 `suggest`
     (조건은 `_suggest`)다. 키:
     - `req_id`·`req_title`(제안이면 None·빈 글), `requester`, `recipient`
-    - `issues`: 달린 이슈 `{"id","title","status"}` 번호순, `open_count`: 그 가운데 완료 아닌 수
+    - `issues`: 달린 이슈 `{"id","title","status","word"}` 번호순(`word` 는 상태 낱말 `reserve.state_word`), `open_count`: 그 가운데 완료 아닌 수
     - `questions_state`: 가장 최근 점검 결과가 없으면 `none`, 물음 0개를 포함해 읽었으면 `ok`, 못 읽거나 꼴이
       어긋나면 `broken`. 가장 최근은 그 요건의 점검 기록(이슈 첨부, 이슈 #1975)과 옛 리포트 묶음의 점검 결과 가운데
       `created` 가 늦은 하나다 — 같은 시각이면 기록이 이긴다
@@ -696,8 +697,8 @@ def card_data(conn, iid):
     req = row if row["is_req"] else tracker.get(conn, rid)
     if req is None:
         return None
-    kids = [{"id": r["id"], "title": r["title"], "status": r["state"]} for r in conn.execute(
-        "SELECT id, title, state FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS))]
+    kids = [{"id": r["id"], "title": r["title"], "status": r["state"], "word": reserve.state_word(r)} for r in conn.execute(
+        "SELECT id, title, state, body FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS))]
     reports = list(conn.execute(
         "SELECT r.id, r.issue_id, r.title, r.created, r.no_change_reason FROM issue_report r"
         " JOIN issue_task i ON i.id=r.issue_id"

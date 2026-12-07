@@ -28,6 +28,21 @@ def test_four_blocks_and_boundaries():
     assert "본부장 회신 대기" in body                        # 막힘 사유
 
 
+def test_a_reservation_stands_with_the_held_ones_and_says_its_date():
+    """기다림 인계는 이제 보류를 안 쓴다(이슈 #20018) — 예약 이슈는 「진행 중」·「대기열」이 아니라 보류가 서던 묶음에 선다."""
+    body = ("<!-- 이정표:시작 -->\n## 판 장부\n\n### 판 1/1 — 지켜보기\n크기: M\n상태: 기다림 2026-08-20 — 이레 뒤\n\n"
+            "<!-- 이정표:끝 -->\n")
+    rows = [_row(id=3, title="하는중", state="doing"), _row(id=5, title="사람이 멈춤", state="hold"),
+            _row(id=7, title="날짜를 기다림", state="doing", body=body), _row(id=8, title="열린 예약", body=body)]
+    _, text = report.build_report(rows, {7: "마지막 기록"}, "2026-08-13")
+    blocks = {b.split("\n")[0]: b for b in text.split("\n\n")}
+    assert "#3 " in blocks["## 진행 중"] and "#7 " not in blocks["## 진행 중"]
+    assert blocks["## 대기열(순서대로)"].strip().endswith("없음.")
+    held = blocks["## 막힘"].strip().split("\n")[1:]
+    assert held == ["- [일반] #5 사람이 멈춤", "- [일반] #7 날짜를 기다림 — 예약 08-20 · 마지막 기록",
+                    "- [일반] #8 열린 예약 — 예약 08-20"]
+
+
 def test_empty_blocks_say_none():
     subject, body = report.build_report([], {}, "2026-08-13")
     assert body.count("없음.") == 4

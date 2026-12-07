@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 import batch
+import launchgate
 import decisions
 import issues
 import tracker
@@ -91,36 +92,42 @@ def test_no_confirm_warning_for_boundary(conn):
     assert len(sent) == 1 and DETAIL in sent[0]
 
 
-def test_overdue_boundary_holds_issue_detail_does_not(conn):
-    """기한 넘긴 경계 결정은 기본값 없는 결정처럼 이슈를 보류로 내린다 — 답 없는 채 다음 발사가 안 뜬다."""
+def _blocked(conn, iid):
+    row = tracker.get(conn, iid)
+    assert row["state"] == "open"                # 보류는 사람만 세운다(이슈 #20018)
+    return launchgate.decision_blocked(conn, row)
+
+
+def test_overdue_boundary_blocks_issue_detail_does_not(conn):
+    """기한 넘긴 경계 결정은 기본값 없는 결정처럼 이슈의 자동 발사를 막는다 — 답 없는 채 다음 발사가 안 뜬다."""
     held = _issue(conn)
     _dec(conn, held, BOUNDARY)
     free = _issue(conn)
     _dec(conn, free, DETAIL)
     batch.apply_decision_defaults()
     batch.hold_undecided_issues(emit_fn=lambda *a, **k: (True, ""))
-    assert tracker.get(conn, held)["state"] == "hold"
-    assert tracker.get(conn, free)["state"] == "open"
+    assert _blocked(conn, held) and not _blocked(conn, free)
     assert any("경계 결정" in r["text"] and "[발사 차단]" in r["text"]
                for r in tracker.logs(conn, held))
 
 
-def test_boundary_before_deadline_does_not_hold(conn):
+def test_boundary_before_deadline_does_not_block(conn):
     iid = _issue(conn)
     _dec(conn, iid, BOUNDARY, ago=10)
     batch.hold_undecided_issues(emit_fn=lambda *a, **k: (True, ""))
-    assert tracker.get(conn, iid)["state"] == "open"
+    assert not _blocked(conn, iid)
 
 
-def test_human_answer_releases_boundary_hold(conn):
+def test_human_answer_frees_a_boundary_block(conn):
     iid = _issue(conn)
     did = _dec(conn, iid, BOUNDARY)
     batch.hold_undecided_issues(emit_fn=lambda *a, **k: (True, ""))
-    assert tracker.get(conn, iid)["state"] == "hold"
+    assert _blocked(conn, iid)
     code, _msg, _loc = decisions.handle_answer(did, {"opt": "1"})
     assert code == 200
+    assert not _blocked(conn, iid)
     batch.hold_undecided_issues(emit_fn=lambda *a, **k: (True, ""))
-    assert tracker.get(conn, iid)["state"] == "open"
+    assert not _blocked(conn, iid)
 
 
 def test_closed_issue_boundary_expires_detail_confirms(conn):

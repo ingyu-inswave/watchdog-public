@@ -764,11 +764,42 @@ def test_t03_handle_decided_does_not_launch(conn, launches):
     assert code == 200 and launches == [] and TAG in _tags(conn, iid)
 
 
-def test_t05_our_hold_launches_on_the_release_tick_not_on_the_answer(
-        conn, launches):
+def test_t05_a_blocked_issue_launches_on_the_answer_and_only_once(conn, launches):
+    """막힘이 상태를 안 쓰므로 답한 순간 뜬다(이슈 #20018) — 배치가 푸는 tick 을 안 기다리고, 그 tick 은 또 띄우지 않는다."""
     iid, dids = _ready(conn)
     tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
     assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
+    assert tracker.get(conn, iid)["state"] == "open"
+    decisions.handle_answer(dids[0], {"opt": ["1"]})
+    assert len(launches) == 1 and TAG not in _tags(conn, iid)
+    assert _events(conn, iid, "decision_unblock") == 1
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
+    assert len(launches) == 1 and _events(conn, iid, "decision_unblock") == 1
+
+
+def test_t05_a_failed_answer_launch_is_not_retried_by_the_tick(conn, sent, monkeypatch):
+    """답으로 띄운 것이 실패하면 표식을 되살리고 사람에게 넘긴다. 푸는 tick 이 같은 답으로 한 번 더 띄우면 「떠 있을 수도 있다」는
+    실패 뒤에 세션이 둘 선다."""
+    tried = []
+    monkeypatch.setattr(issues, "_auto_launch", lambda c, i, *a, **k: tried.append(i) or
+                        "launch-failed: timed out — 세션은 떠 있을 수도 있다")
+    iid, dids = _ready(conn)
+    tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
+    decisions.handle_answer(dids[0], {"opt": ["1"]})
+    n = len(sent)
+    assert tried == [iid] and TAG in _tags(conn, iid)
+    batch.hold_undecided_issues(emit_fn=SILENT)
+    assert tried == [iid] and len(sent) == n
+
+
+def test_t05_an_old_decision_hold_launches_on_the_release_tick_not_on_the_answer(
+        conn, launches):
+    """판 2 앞의 코드가 세운 보류 — 답은 기다리고, 배치가 보류를 풀며 띄운다."""
+    iid, dids = _ready(conn, state="hold")
+    tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
+    tracker.add_event(conn, "decision_block", issue_id=iid, detail=f"{dids[0]}:x")
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
     decisions.handle_answer(dids[0], {"opt": ["1"]})
     assert launches == [] and TAG in _tags(conn, iid)
     assert _logs(conn, iid)[0].startswith("[결정 재개 대기] 보류 중")
@@ -836,7 +867,8 @@ def test_t08_auto_confirm_after_the_human_answer_blocks_the_release_launch(
     _push_notified(conn, b, PAST)
     assert batch.apply_decision_defaults() == 1         # 마지막은 자동 확정
     assert tracker.last_answer_source(conn, iid) == "default-auto"
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 1)
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)      # 자동 확정이 부른 재개가 이미 풀었다
+    assert _events(conn, iid, "decision_unblock") == 1
     assert launches == [] and TAG in _tags(conn, iid)
 
 
@@ -1127,17 +1159,16 @@ def test_c1_push_resume_does_not_revive_marker(conn, monkeypatch, tmp_path):
     assert TAG not in tags and "wait:push" not in tags
 
 
-def test_i1_human_released_hold_launches_next_tick(conn, launches):
-    """I1 — 사람이나 CLI 가 우리 보류를 먼저 열림으로 되돌려도 되돌림
-    tick 이 재개를 판정한다."""
+def test_i1_a_block_settled_without_the_answer_path_launches_next_tick(conn, launches):
+    """I1 — 답 경로가 재개를 못 부른 채 막던 결정이 없어져도(답만 저장됐거나 남은 결정을 거뒀다) 푸는 tick 이 재개를
+    판정한다."""
     iid, dids = _ready(conn)
     tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
     assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
     _answer(conn, dids[0])
     assert launches == []
     before = _events(conn, iid, "decision_unblock")
-    assert tracker.update(conn, iid, state="open")   # 사람/CLI 가 먼저 푼다
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 1)
     assert len(launches) == 1
     assert _events(conn, iid, "decision_unblock") == before + 1
     assert TAG not in _tags(conn, iid)
@@ -1145,17 +1176,15 @@ def test_i1_human_released_hold_launches_next_tick(conn, launches):
     assert len(launches) == 1                        # 한 tick 더 — 발사는 그대로
 
 
-def test_i1_unmarked_human_released_hold_untouched(conn, launches):
-    """I1 양 상태 — 표식이 없으면 사람이 먼저 푼 보류도 종전대로 건드리지
-    않는다."""
+def test_i1_an_unmarked_block_is_freed_without_a_launch(conn, launches):
+    """I1 양 상태 — 표식이 없으면 푸는 사건만 남고 띄우지 않는다."""
     iid, dids = _ready(conn, tags="")
     tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
     assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
     _answer(conn, dids[0])
     before = _events(conn, iid, "decision_unblock")
-    assert tracker.update(conn, iid, state="open")
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
-    assert _events(conn, iid, "decision_unblock") == before
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 1)
+    assert _events(conn, iid, "decision_unblock") == before + 1
     assert launches == []
 
 
@@ -1292,7 +1321,7 @@ def test_decision_resume_waits_for_own_merge(conn, launches):
 
 def test_n3_release_tick_is_idempotent_when_marker_stays_batch_release(
         conn, launches):
-    """N3 — 배치 해제 갈래(우리 보류를 배치가 되돌린다)에서 재개가
+    """N3 — 푸는 tick 의 재개가
     no-opts 로 발사하지 못하면 알리고 표식을 뗀다(이슈 #1047). 그 뒤 tick 이
     같은 재개를 다시 시도하지 않는다."""
     iid, dids = _ready(conn, launch=False)
@@ -1314,15 +1343,14 @@ def test_n3_release_tick_is_idempotent_when_marker_stays_batch_release(
 
 def test_n3_release_tick_is_idempotent_when_marker_stays_human_release(
         conn, launches):
-    """N3 — 사람이 먼저 푼 보류 갈래(수리 C)에서도 재개가 no-opts 로
+    """N3 — 사람이 옛 기계 보류를 먼저 푼 갈래(수리 C)에서도 재개가 no-opts 로
     발사하지 못하면 표식을 떼고, 그 뒤 tick 이 다시 시도하지 않는다."""
-    iid, dids = _ready(conn, launch=False)
-    tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
+    iid, dids = _ready(conn, launch=False, state="hold")
+    tracker.add_event(conn, "decision_block", issue_id=iid, detail=f"{dids[0]}:x")
     _answer(conn, dids[0])
     assert launches == []
     assert tracker.update(conn, iid, state="open")   # 사람/CLI 가 먼저 푼다
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 1)
     assert TAG not in _tags(conn, iid)             # no-opts 도 표식을 뗀다(#1047)
     assert launches == []
     n_events = _events(conn, iid, "decision_unblock")
@@ -1550,19 +1578,18 @@ def test_i883_via_session_answer_on_an_archived_issue_drops_the_marker(
     assert TAG not in _tags(conn, iid) and launches == []
 
 
-def test_i883_via_session_answer_on_our_hold_drops_the_marker_at_the_answer(
+def test_i883_via_session_answer_on_a_blocked_issue_drops_the_marker_at_the_answer(
         conn, launches):
-    """보류 이슈도 같다 — 출처 갈래가 보류 갈래보다 앞이라 표식은 답에서 떨어지고, 보류를 푸는
-    tick 은 표식 없음으로 조용히 지나간다(발사도, 두 번째 「안 함」 로그도 없다)."""
+    """막힌 이슈도 같다 — 표식은 답에서 떨어지고, 다음 tick 은 조용히 지나간다(발사도, 두 번째 「안 함」 로그도 없다)."""
     iid, dids = _ready(conn)
     tracker.mark_decision_notified(conn, dids[0], at=_ago(PAST))
     assert batch.hold_undecided_issues(emit_fn=SILENT) == (1, 0)
     decisions.handle_answer(dids[0], {"opt": ["1"], "via": ["session"]})
     assert TAG not in _tags(conn, iid) and launches == []
-    assert tracker.get(conn, iid)["state"] == "hold"
+    assert _events(conn, iid, "decision_unblock") == 1
     assert [t for t in _logs(conn, iid) if t.startswith("[결정 재개")] == [
         VIA_DROPPED]
-    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 1)
+    assert batch.hold_undecided_issues(emit_fn=SILENT) == (0, 0)
     assert tracker.get(conn, iid)["state"] == "open" and launches == []
     assert [t for t in _logs(conn, iid) if t.startswith("[결정 재개")] == [
         VIA_DROPPED]
@@ -1625,10 +1652,10 @@ def test_i883_the_real_cli_path_reaches_the_resume_as_user_via_session(
     assert VIA_DROPPED in _logs(conn, iid)
 
 
-def test_i1481_decision_answer_launches_no_launch_issue_as_manual(conn, launches):
-    """`--no-launch` 로 멈춘 판(표식 `hold:no-launch`)도 사람의 결정 답이 방아쇠면 지나간다 — `manual=True`(이슈 #1481)."""
+def test_i1481_decision_answer_launches_no_launch_issue(conn, launches):
+    """`--no-launch` 로 멈춘 판(표식 `hold:no-launch`)도 사람의 결정 답이 방아쇠면 지나간다(이슈 #1481)."""
     iid, dids = _ready(conn, tags=f"{TAG},{tracker.NO_LAUNCH_TAG}")
     _answer(conn, dids[0])
     status, _line = _resume(conn, iid)
     assert status == "launched"
-    assert len(launches) == 1 and launches[0].get("manual") is True
+    assert len(launches) == 1 and launches[0]["by"] == "answer"

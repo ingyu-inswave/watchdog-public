@@ -124,10 +124,9 @@ OUTSIDE_TAG = "판밖"
 COORD_TAG = "조정"
 # 손으로만 띄울 판(이슈 #1481) — 세션이 `issue-followup --no-launch` 로 「띄우지 말라」고 넘긴 이슈에 붙는다. 붙어
 # 있으면 어느 자동 길(닫기 뒤 다음 판·이어달리기·인계 후속·push·머지 재개·승인 대기열)도 그 이슈를 안 띄우고
-# (`issues._auto_launch` 가 거절하고, 대기열은 칩이 사람 차례라 고르지 않는다), 사람이 손으로 띄우면 떨어진다
-# (`issues._mark_doing`). 자식은 물려받지 않는다(`issues._strip_wait`). 사람 손 발사로 치는 자동 발사 길은
-# `_auto_launch(manual=True)` 를 넘기는 자리뿐이다(결정 답 재개·코드 코멘트 발사). 세션 목록 다시 띄우기는 자동 발사
-# 길이 아니라 손 발사 길(`issues._quick_launch`)을 탄다(이슈 #1487).
+# (자동 발사 문 `launchgate` 가 막고, 대기열은 칩이 사람 차례라 고르지 않는다), 사람이 손으로 띄우면 떨어진다
+# (`issues._mark_doing`). 자식은 물려받지 않는다(`issues._strip_wait`). `_auto_launch` 를 지나면서도 사람 손이 방아쇠라
+# 이 표식을 안 보는 길은 둘이다 — 결정 답 재개(`by="answer"`)와 코드 코멘트 발사(`by="hand"`).
 NO_LAUNCH_TAG = "hold:no-launch"
 # 위임 처분 「등록만」으로 만든 이슈의 표식(이슈 #1963, 설계 6.3) — `NO_LAUNCH_TAG` 와 함께 붙고 다음 위임 처분 요약
 # 뒤에 풀린다. 이름의 정본은 `disposition.HOLD_TAG` 이고 값은 여기 하나다 — `triage_chip` 이 이 글자를 보는데
@@ -2213,6 +2212,27 @@ def recent_by_title(conn, title, within_sec=10):
     return r["id"] if r else None
 
 
+# 보류로 들어가고 나온 사건(이슈 #20018) — detail 은 누가 했는지(`_hold_hand`)다. `update` 가 상태가 정말 바뀔 때만 남긴다(병합 해제가
+# 되살린 보류도 이 길이다). 팀 받기는 행위자를 몰라 안 남긴다. 마지막 것이 `hold_on` 이면 사람이 세운 보류로 읽힌다
+# (`pan_ledger.wait_hold_is_ours`·`batch._decision_hold_is_ours`) — 기계는 보류를 쓰지 않는다.
+HOLD_ON_EV, HOLD_OFF_EV = "hold_on", "hold_off"
+
+
+def _hold_hand():
+    """지금 이 쓰기의 손 — 「사람」(화면, 또는 세션 칸이 빈 CLI)·「세션 <id8>」(`bin/console post` 는 번호가 없어 「세션」)·「관제소 <출처>」."""
+    import auth  # 지연 import — auth 가 tracker 를 싣는다
+    kind, _detail, session = _src_now()
+    if kind == "session" or (kind in ("web", "cli") and (session or auth.session_caller())):
+        return f"세션 {session}".rstrip()
+    return "사람" if kind in ("web", "cli") else f"관제소 {kind}"
+
+
+def released_state(conn, iid):
+    """사람이 보류를 「열림으로」 풀 때 갈 상태(이슈 #20018) — 회차가 있었으면 진행, 없으면 열림. 돌던 이슈를 열림으로 풀면 담당이
+    클로드일 때 승인 대기열이 새 일감처럼 집는다."""
+    return "doing" if sessions_for(conn, iid) else "open"
+
+
 def update(conn, iid, *, expect=None, commit=True, **fields):
     """_EDITABLE 안의 필드만 고친다. 허용 목록 밖 값이면 아무것도 안 바꾸고 False.
 
@@ -2513,6 +2533,8 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
             _event(conn, "close", iid)
         elif prev_state == "done":
             _event(conn, "reopen", iid)
+        if "hold" in (prev_state, fields["state"]):
+            _event(conn, HOLD_ON_EV if fields["state"] == "hold" else HOLD_OFF_EV, iid, detail=_hold_hand())
     if commit:
         conn.commit()
     return cur.rowcount > 0
@@ -3073,54 +3095,46 @@ def launch_queue(conn, limit=2):
     고르는 것이 어긋날 자리가 생긴다. **사람이 읽는 칩과 기계가 보는 조건이
     같은 것**이 이 설계의 요점이다."""
     # 보관분은 이 큐에 안 든다(이슈 #712). **여기가 유일한 자리는 아니다** —
-    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열하나이다(2026-11-15,
-    # 호출문 기준 — 정의·주석 속 언급은 뺐다). 개수와 자리별 게이트는 이
-    # 목록 한 곳에 적고 다른 주석은 여기를 가리킨다 — 주석마다 개수를 박아
-    # 두면 자리가 늘 때 어긋난다(이슈 #759).
-    #   ① 승인 발사 `issues.launch_ready_now`(이슈 #914) — 관리인 승인(`steward.act`)·판정 칸
-    #      「클로드」(`handle_row_verdict`)·tick(`batch.fill_launch_queue`)이 부른다. 게이트는 이
+    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열하나이다(호출문 기준).
+    # 자리마다 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 `by` 가 다르다. 문이 길마다 무엇을
+    # 보는지는 `launchgate._SEES` 가 정본이고, 여기는 **어느 자리가 어느 길인지**를
+    # 센다. 개수와 자리별 게이트는 이 목록 한 곳에 적고 다른 주석은 여기를 가리킨다
+    # (이슈 #759). 자리가 늘면 `tests/test_launchgate.py` 가 짚는다.
+    #   ① `by="queue"` 승인 발사 `issues.launch_ready_now`(이슈 #914) — 관리인 승인(`steward.act`)·
+    #      판정 칸 「클로드」(`handle_row_verdict`)·tick(`batch.fill_launch_queue`)이 부른다. 게이트는 이
     #      함수의 조건(열림·담당 클로드·칩 🟢·보관·조각 아님)에 동시 상한(`launch.queue_cap`)과
     #      대기열 순번을 더한 것이고, 발사 바로 앞에서 조정 이슈가 아닌 이슈를 open→doing 으로
-    #      선점한다(같은 이슈 둘 발사 방지, 최종 리뷰 I-1). `launched` 가 아니면 보류로 내린다(사람
-    #      차례) — 조정 이슈의 일시 결과(`coord.retry_later`)는 빼고.
-    #   ② push 재개 `batch.resume_on_push`
-    #   ③ 머지 재개 `batch._launch_waiter` — `batch.resume_on_merge`(착지 때)와 `batch.retry_missed_wakes`(못 전한
-    #      깨우기를 머지 워커 tick 이 다시 민다, 이슈 #20031)가 부르고, 둘 다 `merge_waiters` 가 고른 이슈만 띄운다.
-    #   ④ 결정 재개 `batch.resume_on_decision`
-    #   ⑤ 닫기의 다음 판 `issues.handle_close_api`
-    #   ⑥ 합격선 안 이어달리기 `issues._continue_round`(`_handoff_continue`·`_handoff_wait_merge` 가 부른다)
-    #      — ①~⑥ 은 보관·보류를 저마다 거른다.
-    #   ⑦ 인계 후속 `issues.handle_handoff_api` — 방금 만든 열린 이슈에 띄워
-    #      거를 것이 없다.
-    #   ⑧ 코드 코멘트 발사 `console._launch_for_comment`(이슈 #746) — /code
-    #      화면에서 보내는 경로이고 보관·보류·상태 게이트가 **없다**.
-    #   ⑨ 판 밖 발사 `issues._spawn_fire`(이슈 #768) — 입구가 둘이다.
+    #      선점한다(같은 이슈 둘 발사 방지, 최종 리뷰 I-1). 실패하면 `hold:no-launch` 를 달고 열림으로 되돌린다(사람
+    #      차례) — 조정 이슈의 일시 결과(`coord.retry_later`)와 문에 막힌 것(`launch-held`)은 빼고.
+    #   ② `by="event"` push 재개 `batch.resume_on_push` — `push_waiters` 가 먼저 묻는다.
+    #   ③ `by="event"` 남의 머지 재개 `batch._launch_waiter` — `batch.resume_on_merge`(착지 때)와 `batch.retry_missed_wakes`(못 전한
+    #      깨우기를 머지 워커 tick 이 다시 민다, 이슈 #20031)가 부르고, 둘 다 `merge_waiters` 가 먼저 묻는다(미완 선행은
+    #      그쪽이 머지된 이슈를 빼고 따로 센다).
+    #   ④ `by="answer"` 결정 재개 `batch.resume_on_decision` — 보관·보류는 사유를 로그에 남기려고 먼저 거른다.
+    #   ⑤ `by="event"` 닫기의 다음 판 `issues.handle_close_api` — 먼저 묻고 안 쏜 까닭을 응답에 싣는다.
+    #   ⑥ `by="own"` 합격선 안 이어달리기 `issues._continue_round`(`_handoff_continue`·`_handoff_wait_merge` 가 부른다)
+    #   ⑦ `by="event"` 인계 후속 `issues.handle_handoff_api` — 방금 만든 열린 이슈다.
+    #   ⑧ `by="hand"` 코드 코멘트 발사 `console._launch_for_comment`(이슈 #746) — 사람이 /code
+    #      화면에서 보낸 것이라 문을 지나지 않는다.
+    #   ⑨ `by="event"` 판 밖 발사 `issues._spawn_fire`(이슈 #768) — 입구가 둘이다.
     #      `issues.handle_spawn_api` 는 방금 등록한 열린 S 이슈만 띄운다 —
     #      대상 게이트는 open·S·세션 없음·담당(owner) 없음·등록 세션 일치,
     #      호출 세션이 비면 추가로 issue-new CLI 가 등록한 이슈만이다(접면
-    #      리뷰 F9, 담당 게이트는 최종 리뷰 FR-M2). 보류(hold)는 그 open
-    #      조건에 이미 걸리지만, 보관은 이 게이트가 따로 안 본다 — 방금
-    #      등록해 발사 호출이 바로 뒤따르는 이슈라 그 사이 보관될 시간이
-    #      없어 해당이 안 될 뿐이다(최종 리뷰 FR-M4). `batch.resume_on_slot`
-    #      은 `slot_waiters` 가 보관·세션·open 아닌 것과, S 아닌 크기·담당
-    #      (owner) 있는 것을 거른다(컨트롤러 룰링 F1a). 둘 다 옵션은 설정의
+    #      리뷰 F9, 담당 게이트는 최종 리뷰 FR-M2). `batch.resume_on_slot`
+    #      은 `slot_waiters` 가 보관·세션·open 아닌 것, S 아닌 크기·담당
+    #      (owner) 있는 것(컨트롤러 룰링 F1a), 문에 막힌 것을 거른다. 둘 다 옵션은 설정의
     #      판 밖 발사 값이다.
-    #   ⑩ 조각 발사 `issues.handle_coord_launch_api`(이슈 #841, `bin/coord-launch`)
+    #   ⑩ `by="own"` 조각 발사 `issues.handle_coord_launch_api`(이슈 #841, `bin/coord-launch`)
     #      — 게이트는 `coord.launch_gate` 1~4단계(조각이 열림이고 보관 중이 아님·
     #      부모 원장의 「대기」행·모델 칸과 합격선·의존)와 `sessguard.check_start`
-    #      다. 보관은 ①~⑥ 과 같은 식(`archived_until > 오늘`)으로 거른다(최종 리뷰
-    #      I-3). 쉬는 세션도 정지하지 않고 거절한다. 옵션은 원장의 model·effort
+    #      다. 쉬는 세션도 정지하지 않고 거절한다. 옵션은 원장의 model·effort
     #      이고 사슬 백스톱은 조각이라 건너뛴다.
-    #   ⑪ 같은 이슈 머지 재개 `batch._wake_same_issue`(이슈 #1779 D2-2, `batch.resume_on_merge` 의
-    #      `_resume_self` 가 부른다) — 닫힘·보류는 `_resume_self` 가, 회차 백스톱·보관은 이 함수가
-    #      거르고 `hold:no-launch` 는 `_auto_launch` 가 거절한다. 옵션은 `_decision_resume_opts` 다.
-    #      날짜 깨우기 `batch.wake_waiting_pans`(이슈 #1779 D3, 배치 잡 「판 깨우기」)도 이 함수로 띄운다 — 닫힘은 그
-    #      함수가 거르고, 판 기다림이 세운 보류(`pan_ledger.wait_hold_is_ours`)만 열림으로 **되돌린 뒤** 부른다. 사람이
-    #      세운 보류·결정 차단 보류는 깨우지 않는다.
-    #   (이슈 #1487 전의 ⑪ 세션 목록 「띄우기 ▸」 `sessionlist.handle_launch` 는 이슈 #1487 에서 이 함수를 떠났다 — 다음 회차
-    #      후보 판정 뒤 이슈 상세 머리 줄의 한 번 누름과 같은 손 발사 길 `issues._quick_launch` 를 탄다.)
-    # 머지 전 리뷰가 이 주석의 옛 문안("유일한 자리")을 믿고 셋만 막아 둔
-    # 것을 잡았다 — 초록 5,910건이 그 둘을 못 봤다.
+    #   ⑪ `batch._wake_same_issue`(이슈 #1779) — 부르는 쪽이 길을 넘긴다. 옵션은 `_decision_resume_opts` 다.
+    #      착지 깨우기 `batch._resume_self` 는 자기 머지를 기다린다고 건 이슈면 `by="own"`, 판 장부만 있으면
+    #      `by="event"` 다(닫힘·보류는 그 함수가 거른다). 날짜 깨우기 `batch.wake_waiting_pans`(배치 잡 「판 깨우기」)는
+    #      `by="date"` 다 — 판 기다림이 세운 옛 보류(`pan_ledger.wait_hold_is_ours`)만 진행으로 되돌린 뒤 부른다.
+    #   세션 목록 「띄우기 ▸」(`sessionlist.handle_launch`)와 이슈 상세의 한 번 누름은 이 함수가 아니라 손 발사 길
+    #   `issues._quick_launch` 를 탄다(이슈 #1487) — 문을 지나지 않는다.
     arch, arch_day = archive_visible()
     # 조각은 담당이 claude 여도 이 큐에 안 든다(이슈 #841 최종 리뷰 I-1). 큐는 `coord.launch_gate` 를 안 타서
     # 사람이 판정 칸에서 「클로드」를 누른 조각을 원장의 「대기」·model·effort 도, 앞 조각의 머지 확인도 없이
@@ -3427,10 +3441,11 @@ def set_plan_days(conn, iid, days):
 def plan_rows(conn, done_since):
     """일정 화면의 세 절 — (실적, 예측 큐, 미지정). SQL 은 여기(tracker) 한
     곳에 둔다. 실적 = done_since 이후 완료(오름차순 — 시간이 왼→오른쪽으로
-    흐르는 화면이라 목록도 그 순서가 맞다). 예측 큐 = open·doing 이면서 제외
-    아님, 정본 정렬(rank 우선). 미지정 = 일정제외 또는 보류(hold) — 보류는
-    상태가 이미 '지금 안 한다'를 말하므로 편성에 안 태운다. 요건(`is_req`)은 두 절 모두에서 뺀다(이슈 #1556) — 요건의
-    일은 달린 이슈에 있어, 요건까지 세면 용량을 두 번 쓴다."""
+    흐르는 화면이라 목록도 그 순서가 맞다). 예측 큐 = open·doing 이면서 제외도 장부 예약도
+    아님, 정본 정렬(rank 우선). 미지정 = 일정제외, 보류(hold), 장부 예약(`reserve.row_date`, 이슈 #20018) — 보류와 예약은
+    이미 '지금 안 한다'를 말하므로 편성에 안 태운다(넣으면 몇 주 뒤 할 일이 용량을 먹어 뒤 막대를 다 민다). 요건(`is_req`)은
+    두 절 모두에서 뺀다(이슈 #1556) — 요건의 일은 달린 이슈에 있어, 요건까지 세면 용량을 두 번 쓴다."""
+    import reserve     # 지연 import — reserve 가 tracker 를 싣는다
     done = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state='done' AND done_at>=?"
         " ORDER BY done_at ASC", (done_since,))]
@@ -3439,20 +3454,17 @@ def plan_rows(conn, done_since):
     #
     # **미지정 절로 옮기지도 않는다**(사용자 결정). 보관의 기본값은 "안
     # 보인다"이지 "다른 칸에 선다"가 아니다 — 미지정은 사람이 일정에서 뺀
-    # 것(`sched='off'`)과 보류를 담는 칸이라, 보관분이 거기 서면 화면이
+    # 것(`sched='off'`)과 보류·예약을 담는 칸이라, 보관분이 거기 서면 화면이
     # 보관을 일정제외의 사촌으로 말하게 된다. 보관분을 보는 자리는 보관함
-    # 하나다(`list_issues(archived=True)`). 그래서 절이 `off` 에도 붙는다 —
-    # `off` 의 조건(`state='hold'`)은 보관과 배타가 아니어서, 큐에만 걸면
-    # 보류인 채 보관한 행이 정확히 미지정 절로 흘러든다.
+    # 하나다(`list_issues(archived=True)`). 그래서 절이 두 칸을 가르기 앞에 붙는다 —
+    # 보류는 보관과 배타가 아니어서, 큐에만 걸면 보류인 채 보관한 행이 정확히 미지정 절로 흘러든다.
     # `done`(실적)은 안 건드린다 — 지나온 기록이라 가리면 총계가 갈린다.
     arch, arch_day = archive_visible()
-    queue = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state IN ('open','doing')"
-        " AND is_req=0 AND sched<>'off'" + arch + _ORDER, (arch_day,))]
-    off = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE is_req=0 AND (state='hold'"
-        " OR (state IN ('open','doing') AND sched='off'))" + arch + _ORDER,
-        (arch_day,))]
+    queue, off = [], []
+    for r in conn.execute("SELECT * FROM issue_task WHERE state IN ('open','doing','hold')"
+                          " AND is_req=0" + arch + _ORDER, (arch_day,)):
+        r = dict(r)
+        (off if r["state"] == "hold" or r["sched"] == "off" or reserve.row_date(r) else queue).append(r)
     return done, queue, off
 
 
@@ -5512,7 +5524,7 @@ def triage_chip(row, open_decisions, open_deps):
 
     입력은 셋이다 — 이슈 행(dict/Row), 그 이슈의 **열린** 결정 목록,
     그 이슈의 **미종결이고 proposed=0 인** dep id 목록. 뒤의 둘은 호출자가
-    일괄 조회로 넘긴다(open_blockers_map 이 이미 N+1 없이 있다).
+    일괄 조회로 넘긴다(open_blockers_map 이 이미 N+1 없이 있다). 행에 본문이 없으면 예약(1-3)만 못 본다.
 
     판정 순서가 곧 계약이다. 위에서부터 처음 맞는 것이 답이다."""
     state = (row["state"] or "") if not isinstance(row, dict) else row.get("state", "")
@@ -5524,13 +5536,13 @@ def triage_chip(row, open_decisions, open_deps):
     if state == "hold":
         return "mine", "보류"
     # 1-1. 팀 콘솔로 옮기는 중(태그 `hold:migrate`, 이슈 #1165 A8). 어느 발사 길도 이 이슈를 안 띄운다 — 🟢 로
-    #      세우면 대기열 tick 이 선점(open→doing)한 뒤 그 거절을 「[발사 실패]」 보류로 내려, export 가 담고 seal 이
-    #      「옮기기 직전 상태」로 적을 상태를 기계가 바꾼다. 담당·결정보다 위인 것은 옮기기가 끝나야 풀리기 때문이다.
+    #      세우면 대기열 tick 이 선점(open→doing)했다가 그 거절로 `hold:no-launch` 를 달고 열림으로 되돌려, export 가
+    #      담고 seal 이 「옮기기 직전 상태」로 적을 것을 기계가 바꾼다. 담당·결정보다 위인 것은 옮기기가 끝나야 풀리기 때문이다.
     tagset = set(norm_tags(tags).split(",")) if tags else set()
     if MIGRATE_HOLD_TAG in tagset:
         return "wait", "옮기는 중"
     # 1-2. 세션이 띄우지 말라고 넘긴 판(태그 `hold:no-launch`, 이슈 #1481) — 사람이 띄울 차례다. 🟢 로 세우면 대기열
-    #      tick 이 고르고 `_auto_launch` 거절을 「[발사 실패]」 보류로 내린다(1-1 과 같은 까닭). 담당이 비어도 판정보다
+    #      tick 이 10분마다 골랐다 막힌다. 담당이 비어도 판정보다
     #      먼저 이 사유를 보인다 — 세션이 일부러 멈춘 판이라, 판정만 보고 「클로드」를 누르면 표식이 떨어진 채 뜬다.
     # 1-2a. 위임 처분 「등록만」이 띄우지 않고 둔 판(태그 `위임대기`, 이슈 #1963 설계 6.3)이고 담당이 비었으면
     #       판정 차례다 — 1-2 갈래로 「사람이 띄울 판」을 세우면 위임 처분 요약의 링크(`/issues?tag=위임대기`)가 연
@@ -5541,6 +5553,16 @@ def triage_chip(row, open_decisions, open_deps):
         return "untriaged", "위임 처분 요약 대기"
     if NO_LAUNCH_TAG in tagset:
         return "mine", "사람이 띄울 판"
+    # 1-3. 장부 예약(이슈 #20018) — 그날 관제소가 띄우고, 지난 예약은 사람이 누른다. 어느 쪽도 대기열 몫이 아니고 판정할
+    #      것도 없어 담당보다 먼저 본다. 열린 결정이 있으면 아래로 넘긴다 — 답할 것이 예약에 가려지면 안 된다(사슬 판정도
+    #      결정이 먼저다). 장부만 읽으므로 깨움 기록까지 보는 화면 판정(`chain_state.kind_of`)은 따로다.
+    body = _row_get(row, "body") if state != "done" and not open_decisions else ""
+    if body:
+        import reserve     # 지연 import — reserve 가 tracker 를 싣는다
+        today = today_str()
+        resv = reserve.of_body(body, today)
+        if resv is not None:
+            return "wait", reserve.word(resv, today)
     # 2. 판정 전에는 나머지를 안 본다 — 먼저 할 일은 판정이다.
     if not owner:
         return "untriaged", ""

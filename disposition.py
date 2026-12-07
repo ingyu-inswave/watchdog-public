@@ -90,6 +90,14 @@ def session_hand():
     return tracker.src_kind_now() == "cli" or auth.session_caller()
 
 
+def from_session():
+    """지금 요청이 클로드 세션에서 왔나 — 세션 호출(`bin/console post`)이거나 출처에 세션 칸이 찼다(`issue-*`). `session_hand`
+    와 달리 사람 터미널이 친 `issue-*` 는 세션이 아니다(세션 칸이 비었다). 사람만 세우는 보류를 세션이 거는지 여기로 가른다
+    (이슈 #20018)."""
+    import auth
+    return auth.session_caller() or bool(tracker.src_planted()[2])
+
+
 def session_refusal(iid):
     """세션 손 거절 글 — 이슈 화면 409·CLI 평문 409 가 같은 글을 쓴다."""
     return (f"#{iid} 은 위임 처분으로 등록돼 다음 위임 처분 요약 뒤에 풀린다 — 세션은 띄우지 않는다. "
@@ -925,7 +933,7 @@ def _defang(text):
     ① 판 밖 등록 물음(`tracker.REGISTER_ASK_RE`)으로 읽히면 그 이슈의 닫기 게이트가 처리 줄을 요구한다 — `[판 밖 등록]`
     글자를 빼고, 그래도 걸리는 자리는 `…` 로 접는다(걸린 자리는 늘 두 글자 넘게 길어 고리는 끝난다). ② 경계 낱말
     (`decisions.BOUNDARY_WORDS` — `decisions.is_boundary` 가 보는 그 목록)이 있으면 자동 확정이 못 닫아 기한 뒤
-    `batch.hold_undecided_issues` 가 그 이슈를 보류로 끌어간다 — 낱말마다 `…` 로 바꾼다. `…` 는 어느 쪽 글자도
+    `batch.hold_undecided_issues` 가 그 이슈의 자동 발사를 막는다 — 낱말마다 `…` 로 바꾼다. `…` 는 어느 쪽 글자도
     아니라 바꿈이 새 걸림을 만들지 않는다."""
     import decisions
     text = (text or "").replace(SELF_TITLE, "").strip()

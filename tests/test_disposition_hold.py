@@ -92,7 +92,7 @@ def test_web_manual_launch_releases_and_logs_revert(conn, held_issue, fake_run):
 def test_non_web_launch_drops_tag_without_revert_line(conn, held_issue, fake_run):
     """사람 손이 아닌 발사(결정 답 재개 등 배치 출처)는 표식만 떼고 되돌림으로 세지 않는다."""
     tracker.set_src("batch", "t")
-    out = issues._auto_launch(conn, held_issue, {}, manual=True)
+    out = issues._auto_launch(conn, held_issue, {}, by="answer")
     assert out.startswith("launched")
     assert disposition.HOLD_TAG not in _tags(conn, held_issue)
     assert _reverts(conn, held_issue) == []
@@ -147,7 +147,7 @@ def test_judge_claude_without_room_still_releases_once(conn, held_issue, fake_ru
 
 
 def test_auto_launch_refuses_held_issue(conn, held_issue, fake_run):
-    assert issues._auto_launch(conn, held_issue, {}).startswith("launch-skipped")
+    assert issues._auto_launch(conn, held_issue, {}).startswith("launch-held")
     assert fake_run == []
 
 

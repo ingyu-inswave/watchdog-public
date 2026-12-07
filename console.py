@@ -1632,8 +1632,8 @@ def _launch_for_comment(conn, iid, text=""):
     """코멘트를 이슈 로그에 먼저 적은 뒤 부른다 — 발사 프롬프트가 최근 로그 10줄을 싣는다.
 
     auto_next 는 직전 발사 행의 값을 물려받아 박제만 한다(이슈 #759 — 이어발사 게이트 셋이 그 값을
-    읽던 것은 이슈 #1481 에서 걷었다). 사람이 보낸 코멘트가 방아쇠라 띄우지 말라고 넘긴 판도
-    지나간다(`manual=True`) — 뜨면 그 표식은 떨어진다.
+    읽던 것은 이슈 #1481 에서 걷었다). 사람이 보낸 코멘트가 방아쇠라 자동 발사 문(`launchgate`)을
+    지나지 않는다(`by="hand"`) — 띄우지 말라고 넘긴 판도 뜨고, 뜨면 그 표식은 떨어진다.
 
     조정 이슈(이슈 #841)는 새 세션을 띄우지 않고 현재 조정자를 부른다 — 코멘트 글(`text`,
     codesend 가 로그에 적은 글)을 사람 말로 싣는다(`issues._coord_launch`). `_auto_launch` 의
@@ -1647,11 +1647,11 @@ def _launch_for_comment(conn, iid, text=""):
         else:
             r = issues._auto_launch(conn, iid, last,
                                     auto_next=bool((last or {}).get("auto_next")),
-                                    why="코드 코멘트", manual=True)
+                                    why="코드 코멘트", by="hand")
     except Exception as e:  # noqa: BLE001
         return False, str(e) or e.__class__.__name__
     r = str(r or "")
-    return not r.startswith(("launch-blocked", "launch-failed", "launch-skipped")), r
+    return not r.startswith("launch-"), r
 
 
 def _wake_guard(conn, bg, resume):
@@ -1814,6 +1814,9 @@ _FEED_KIND = {"create": ("note_add", "등록"),
               "close": ("check_circle", "닫힘"),
               "reopen": ("undo", "재개"),
               "report": ("description", "리포트"),
+              "hold_on": ("pause_circle", "보류"),
+              "hold_off": ("play_circle", "보류 풀림"),
+              "resv_on": ("access_time", "예약"),
               "cleanup": ("delete", "정리")}
 # rocket_launch·autorenew·delete_sweep·timeline·info 는 MSR subset 에 없다
 # (assets/msr-icons.txt 실측, 이슈 #34) — send·refresh·delete·access_time·

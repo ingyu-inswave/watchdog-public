@@ -18,6 +18,7 @@ import pytest
 
 import batch
 import hold_review
+import launchgate
 import tracker
 
 SILENT = (lambda *a, **k: (True, ""))
@@ -221,8 +222,8 @@ def test_issue_with_open_decision_is_not_asked(conn):
 
 
 def test_manual_reopen_is_not_reheld(conn):
-    """답 없이 손으로 연 이슈 — 같은 tick 에서 재고 결정을 거둬 기한 넘긴 결정의 보류 규칙이 안 끌어내린다.
-    거두기를 빼면(변이) `hold_undecided_issues` 가 다시 보류로 내린다."""
+    """답 없이 손으로 연 이슈 — 같은 tick 에서 재고 결정을 거둬 기한 넘긴 결정의 발사 차단이 안 걸린다.
+    거두기를 빼면(변이) `hold_undecided_issues` 가 발사를 막는다."""
     iid = _hold(conn, 40)
     _, (did,) = hold_review.ask(emit_fn=SILENT)
     past = _ago(1)
@@ -232,7 +233,7 @@ def test_manual_reopen_is_not_reheld(conn):
     assert hold_review.apply_answers() == (0, 0, 1)
     assert tracker.get_decision(conn, did)["state"] == "dropped"
     batch.hold_undecided_issues(emit_fn=SILENT)
-    assert tracker.get(conn, iid)["state"] == "open"
+    assert tracker.get(conn, iid)["state"] == "open" and not launchgate.block_marked(conn, iid)
     assert hold_review.apply_answers() == (0, 0, 0)      # 멱등
 
 

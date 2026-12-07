@@ -96,7 +96,7 @@ def test_sample_decision_is_not_a_register_ask(conn):
 
 
 def test_sample_decision_auto_confirms(conn):
-    """기본값 1 이 기존 자동 확정 타이머에 걸리는 결정이어야 한다 — 아니면 기한 뒤 대상 이슈가 보류로 끌려간다."""
+    """기본값 1 이 기존 자동 확정 타이머에 걸리는 결정이어야 한다 — 아니면 기한 뒤 대상 이슈의 자동 발사가 막힌다."""
     import decisions
     origin = new_issue(conn, "발견처")
     _registered(conn, origin, "평범한 일")
@@ -106,8 +106,8 @@ def test_sample_decision_auto_confirms(conn):
 
 @pytest.mark.parametrize("word", ["합격선", "원칙", "규칙", "예외"])
 def test_sample_decision_is_not_a_boundary(conn, word):
-    """경계 낱말이 든 요지·근거도 경계 결정이 되지 않는다 — 경계 결정은 자동 확정이 못 닫아 기한 뒤 대상 이슈를
-    보류로 끌어간다(`batch.hold_undecided_issues`). 등록만(대상 이슈)과 기록만(감사 이슈) 둘 다."""
+    """경계 낱말이 든 요지·근거도 경계 결정이 되지 않는다 — 경계 결정은 자동 확정이 못 닫아 기한 뒤 대상 이슈의
+    자동 발사를 막는다(`batch.hold_undecided_issues`). 등록만(대상 이슈)과 기록만(감사 이슈) 둘 다."""
     import decisions
     assert word in decisions.BOUNDARY_WORDS
     origin = new_issue(conn, "발견처")

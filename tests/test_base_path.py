@@ -636,11 +636,13 @@ def _plain_console(monkeypatch):
 # 찍었다 — main(4433610) 사본이 앞 지문과 같고, 차이가 셸 자산 해시 두 줄과 그 두 조각뿐임을 견줘 확인했다(머지 큐 2257 게이트 red 수리).
 # #20020(권한 요청 화면 — shell.css)이 세 화면을 다시 찍었다 — 1521d0e 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을 견줘
 # 확인했다(#2406 수리 — main 이 5deea82 부터 빨갰다).
+# #2428(상태 카드 — `webpush.js`)이 세 화면을 다시 찍었다 — main(40cce6c)에서 그 파일만 앞 커밋 것으로 되돌리면 앞 지문과 같아, 차이가
+# 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2271 게이트 red 수리 — main 이 40cce6c 부터 빨갰다).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "fcb6dfcb6b483e18e8124534b908e0c9a62566ff7dee5b1c5cc47f152be49648"),
-    "/issues": (200, "28934b78c69f22c6a5cd781e54beb6b3c239165f359ed084509b281077152336"),
-    "/settings": (200, "f9fbd0e3582946ea4983f0e2eb33b1a1caec6b62cffcc327c91096c545f93f31"),
+    "/": (200, "098a31aed2673449fd06f77525282e9b5296d86d4ce0b52e239eb7d649580ce1"),
+    "/issues": (200, "bf0e72e5a22fbd46db001dff07815153e6138bb86b897cc3b7dee164e740c162"),
+    "/settings": (200, "8d0ba3f452db14916dba6f2cd62529ad28873e63dd75731fd1071463986758bf"),
 }
 
 

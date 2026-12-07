@@ -15,6 +15,7 @@ import sqlite3
 import urllib.parse
 
 import project_file   # 첨부 카드·파일 정리(순환 없음 — project_file 은 projects 를 안 쓴다)
+import reserve
 import tracker
 import ui
 from mdrender import md_html
@@ -569,7 +570,7 @@ def _issues_card(row, rows):
         return (f'<a class="row" href="{ui.base()}/issues/{r["id"]}">'
                 '<div class="row-main">'
                 f'<div class="row-name">#{r["id"]} {ui.esc(r["title"])} '
-                f'{ui.pill("idle", tracker.STATE_LABEL.get(r["state"], ""))}'
+                f'{ui.pill("idle", reserve.state_word(r))}'
                 f'</div><div class="row-detail">'
                 f'갱신 {ui.ts(r["updated"])}{due}</div>'
                 '</div></a>')

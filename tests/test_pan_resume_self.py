@@ -475,8 +475,8 @@ def test_backstop_stops_self_wake(conn, launches, registry, chats):
 
 
 def test_no_launch_hold_tag_blocks_self_wake(conn, registry, chats, monkeypatch):
-    """`--no-launch --wait-merge` 가 단 `hold:no-launch` 는 착지 깨우기도 막는다 — 진짜 `_auto_launch` 가 거절한다
-    (controller 룰링 4). 사유는 같은 이슈 줄에 남는다."""
+    """`--no-launch --wait-merge` 가 단 `hold:no-launch` 는 착지 깨우기도 막는다. 사유는 같은 이슈 줄에 남고,
+    막힌 것은 실패가 아니다(이슈 #20018)."""
     fired = []
     monkeypatch.setattr(dispatch, "run_claude", lambda *a, **k: fired.append(a) or "x")
     iid = _issue(conn, body=SCOPE_BODY, tags=tracker.NO_LAUNCH_TAG)
@@ -486,7 +486,7 @@ def test_no_launch_hold_tag_blocks_self_wake(conn, registry, chats, monkeypatch)
     n, _ = r
     assert n == 0 and fired == []
     lines = _self_lines(conn, iid)
-    assert len(lines) == 1 and " · blocked — launch-skipped: 띄우지 말라고 넘긴 판이다" in lines[0], lines
+    assert len(lines) == 1 and " · held — 띄우지 말라고 넘긴 판이다" in lines[0], lines
 
 
 def test_archived_issue_not_launched(conn, launches, registry, chats):
@@ -498,7 +498,19 @@ def test_archived_issue_not_launched(conn, launches, registry, chats):
     n, _ = r
     assert n == 0 and launches == []
     lines = _self_lines(conn, iid)
-    assert len(lines) == 1 and " · blocked — 미발사 — 2999-01-01 까지 보관 중이다" in lines[0], lines
+    assert len(lines) == 1 and " · held — 01-01 까지 보관 중이다" in lines[0], lines
+
+
+def test_self_wait_blocked_by_the_gate_is_put_back(conn, launches, registry, chats):
+    """문에 막힌 자기 대기는 되돌린다 — 태그만 떨어지면 보관이 풀린 뒤 이 이슈를 깨울 것도 드러낼 것도 없다."""
+    iid = _issue(conn, body=SCOPE_BODY)
+    assert tracker.archive(conn, iid, "2999-01-01")
+    _self_wait(conn, iid)
+    _land(conn, iid, pan=0)
+    _resume(conn, iid, pan=0)
+    assert launches == []
+    assert "wait:merge" in tracker.get(conn, iid)["tags"].split(",")
+    assert issues.self_merge_waiting(conn, iid) and batch._awaited_rid(conn, iid) == 1
 
 
 def test_existing_handoff_body_kept_under_head(conn, launches, registry, chats):

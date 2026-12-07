@@ -41,6 +41,7 @@ import hold_review  # 보류 재고(이슈 #1325) — hold_review 는 batch 를 
 import issue_triage
 import issues     # 판 밖 발사·결정 재개·승인 대기열(이슈 #914 fill_launch_queue).
                    # issues 는 batch 를 import 하지 않으므로 순환이 안 생긴다(컨트롤러 R16 재확인).
+import launchgate  # 자동 발사 문(이슈 #20018) — launchgate 는 batch 를 모른다
 import notify
 import pan_ledger  # 착지 때 같은 이슈 깨우기의 대상 판별(이슈 #1779 D2-2) — pan_ledger 는 batch 를 모른다
 import peersock   # 발사분 없는 이슈의 결정 답 전달(이슈 #1047)
@@ -2270,7 +2271,7 @@ def settle_closed_issue_decisions(now=None):
 def _decision_blocks_launch(conn, row, now_dt):
     """이 결정 한 건이 지금 그 이슈의 발사를 막는가 — **한 술어, 두 쓰임**.
 
-    내림(보류로)과 되돌림(열림으로)이 같은 판정을 봐야 한 tick 안에서 서로를
+    막기와 풀기가 같은 판정을 봐야 한 tick 안에서 서로를
     뒤집지 않는다. 네 조건: ① 아직 열려 있고 ② 자동 확정이 못 닫고(`decisions.auto_confirmable` 이 거짓 —
     기본값이 없거나 경계 결정이다. 참이면 `apply_decision_defaults` 가 확정한다 — 저쪽 몫이다) ③ 기한을 넘겼고
     ④ 이슈가 살아 있다.
@@ -2304,51 +2305,52 @@ def _decision_blocks_launch(conn, row, now_dt):
             and _decision_issue_live(conn, row))
 
 
+# 상태를 안 쓰는 차단이 남기는 `decision_block` detail 의 머리(이슈 #20018) — 뒤는 옛 꼴 그대로 `<결정>:<알린 시각>` 이다.
+# 이 머리가 없는 사건만 옛 코드가 보류를 함께 세운 것이다.
+DECISION_BLOCK_OPEN = "open:"
+
+
 def _decision_hold_is_ours(conn, iid):
-    """지금 이 이슈의 보류를 **이 잡이** 걸었나.
+    """지금 이 이슈의 보류를 **옛 코드의 이 잡이** 걸었나 — 지금은 보류를 쓰지 않는다(이슈 #20018). 남은 옛 보류를 풀 때만 쓴다.
 
-    사람이 스스로 내린 보류를 자동으로 풀어 버리면 그 사람의 판단이 조용히
-    사라진다 — 그걸 가르는 것이 마커 하나뿐이라, 마지막 마커가 `decision_
-    block` 인지 `decision_unblock` 인지로 본다. "`decision_block` 행이 있나"
-    로만 보면 한 번 차단됐다 풀린 이슈는 **그 뒤 사람이 내린 보류까지** 우리
-    것으로 읽힌다(옛 기록은 안 지워진다 — `session_event` 는 append-only 감사
-    기록이다).
+    사람이 스스로 내린 보류를 자동으로 풀어 버리면 그 사람의 판단이 조용히 사라진다. 그래서 마지막 사건이 `decision_block` 이고
+    그 사건이 상태를 안 쓰는 지금 꼴(`DECISION_BLOCK_OPEN`)이 아닐 때만 우리 것이다. 지금 꼴의 차단 뒤에 선 보류는 사람이나
+    다른 PC(팀 받기)가 세운 것이다. 사람이 옛 보류를 열었다 다시 세운 것은 그 뒤의 `hold_on` 이 가른다.
+    "`decision_block` 행이 있나"로만 보면 한 번 차단됐다 풀린 이슈는 **그 뒤 사람이 내린
+    보류까지** 우리 것으로 읽힌다(`session_event` 는 append-only 감사 기록이다).
 
-    `ORDER BY id DESC` 다. `at` 은 초 단위라 같은 tick 안의 차단·해제가 같은
-    문자열이 돼 순서가 뒤집힌다 — id 는 AUTOINCREMENT 라 단조롭다."""
+    `ORDER BY id DESC` 다. `at` 은 초 단위라 같은 tick 안의 차단·해제가 같은 문자열이 돼 순서가 뒤집힌다 — id 는
+    AUTOINCREMENT 라 단조롭다."""
     row = conn.execute(
-        "SELECT kind FROM session_event WHERE issue_id=?"
-        " AND kind IN ('decision_block','decision_unblock')"
-        " ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
-    return row is not None and row["kind"] == "decision_block"
+        "SELECT kind, detail FROM session_event WHERE issue_id=?"
+        " AND kind IN ('decision_block','decision_unblock',?,?)"
+        " ORDER BY id DESC LIMIT 1", (iid, tracker.HOLD_ON_EV, tracker.HOLD_OFF_EV)).fetchone()
+    return (row is not None and row["kind"] == "decision_block"
+            and not (row["detail"] or "").startswith(DECISION_BLOCK_OPEN))
 
 
 def hold_undecided_issues(now=None, emit_fn=None):
     """기본값 **없는** 결정(과 기본값이 있어도 자동 확정이 못 닫는 경계 결정, 이슈 #1474)이 기한을 넘기면
-    그 이슈를 보류로 내리고, 막던 결정이 정리되면 되돌린다. (내린 수, 되돌린 수) 반환.
+    그 이슈의 자동 발사를 막고, 막던 결정이 정리되면 푼다. (막은 수, 푼 수) 반환.
 
     **기한은 `DECISION_AUTO_MINUTES` 하나다 — 두 번째 손잡이를 만들지 않았다.**
     같은 기한이 결과만 가른다: 기본값이 있으면 확정되고(`apply_decision_
-    defaults`), 없으면 이슈가 보류로 간다. 기본값 없는 결정은 되돌리기 어려운
+    defaults`), 없으면 막힌다. 기본값 없는 결정은 되돌리기 어려운
     행동이 몰려 있어 자동 확정 영구 제외인데(`decisions.confirm_default`),
     그 결과 **기한 동작이 아예 없어** 결정이 열린 채로 일이 계속 굴러갔다
     (2026-09-13 라이브 실측: 그런 결정 4건이 열려 있었고, 그중 사람에게 실제로
     닿은 1건(#497)이 사흘째였다 — 나머지 3건은 아래 백필 갈래다).
 
-    **보류(`hold`)를 쓴다 — `blocked` 는 이슈 상태가 아니다**(`tracker.STATES`
-    는 open·doing·hold·done 넷이고 `blocked` 는 세션 상태이자 알림 종류다).
-    `hold` 면 `tracker.claude_queue`(`state='open'` 만 본다)에서 빠져 자동
-    발사가 멎고, 모든 화면이 이미 그리며, 되돌리기가 한 줄이다.
+    **이슈 상태는 쓰지 않는다**(이슈 #20018 — 보류는 사람만 세운다). 막힘의 원본은 사건 `decision_block`·`decision_unblock`
+    이고 자동 발사 길은 문(`launchgate.decision_blocked`)으로 그것을 읽는다. 상태가 안 바뀌므로 「이미 막혔나」도 그
+    사건(`launchgate.block_marked`)으로 본다 — 안 보면 tick 마다 사건·로그·알림이 쌓인다.
 
-    **내림과 되돌림을 한 잡·한 tick 에 둔다.** 되돌림이 늦어야 10분
-    (`systemd/batch.timer.in` 이 `OnCalendar=*:0/10`)인데, 그 값이 규칙 주인을
-    하나로 두는 대가다 — 이슈 #404 Ruling R20 이 이 저장소에서 규칙 하나를 두
-    군데가 나눠 가졌을 때 무슨 일이 났는지 적어 뒀다(한 사본이 죽은 코드가
-    됐고 그걸 지키는 테스트만 초록이었다). 답 즉시 푸는 길(HTTP 응답 안에서
-    같이 풀기)은 두 번째 주인을 만드는 길이라 안 열었다."""
+    **막기와 풀기를 한 잡·한 tick 에 둔다.** 답한 순간 문은 이미 풀려 있고(남은 결정을 함께 본다) 표식 달린 이슈는 답 경로의
+    재개가 그 자리에서 띄우며 푸는 사건도 남긴다. 여기는 답 경로를 안 거치고 정리된 것(거둔 결정, 표식 없는 이슈, 다른 상태의
+    이슈)을 줍는다. 푸는 사건은 이슈 상태와 상관없이 남긴다 — 안 남기면 나중에 다시 열린 이슈의 새 결정이 기한 전에 막힌다."""
     emit = emit_fn or notify.emit_detail
     now_dt = _parse_now(now or tracker._now())
-    held = released = launches = 0
+    blocked = released = launches = 0
     conn = tracker.connect()
     try:
         blocking = {}
@@ -2358,38 +2360,31 @@ def hold_undecided_issues(now=None, emit_fn=None):
             if _decision_blocks_launch(conn, row, now_dt):
                 blocking.setdefault(row["issue_id"], []).append(row)
 
-        # ── 내린다 ──────────────────────────────────────────────────
+        # ── 막는다 ──────────────────────────────────────────────────
         for iid, rows in sorted(blocking.items()):
             issue = tracker.get(conn, iid)
-            if issue is None or issue["state"] != "open":
+            if issue is None or issue["state"] != "open" or launchgate.block_marked(conn, iid):
                 # **`doing` 은 건드리지 않는다.** 세션이 그 이슈를 지금 붙들고
-                # 있어서, 보류로 뒤집으면 ① 화면이 "멈춰 있다"고 거짓을 말하고
-                # ② 정작 도는 세션은 안 멈춘다(사용자가 "세션을 멈춘다"를 명시
+                # 있고, 문도 진행은 안 막는다(사용자가 "세션을 멈춘다"를 명시
                 # 기각했다 — 이 판이 막는 것은 *다음* 발사다). 그 세션이 끝나
                 # 이슈가 `open` 으로 돌아오면 다음 tick 이 집는다.
                 #
-                # 이미 `hold` 인 이슈도 지나친다 — 누가 내렸든 다시 내릴 것이
-                # 없고, 여기서 우리 마커를 찍으면 **사람이 내린 보류를 나중에
-                # 우리가 푼다**. `done` 은 두 겹으로 막힌다 — 여기 `!= "open"`
-                # 과 `_decision_blocks_launch` 의 `_decision_issue_live` 다
-                # (변이 실측: 한 겹만 떼면 그물이 안 빨개진다. 겹친 것을 알고
-                # 두는 것이지 잊고 둔 게 아니라 적어 둔다).
+                # `hold` 도 지나친다 — 보류가 이미 발사를 막는다. `done` 은 두
+                # 겹으로 막힌다 — 여기 `!= "open"` 과 `_decision_blocks_launch`
+                # 의 `_decision_issue_live` 다.
                 continue
             row = rows[0]              # 가장 먼저 물은 것 — 알림이 그리 데려간다
-            if not tracker.update(conn, iid, state="hold"):
-                continue
             key = f'{row["id"]}:{row["notified_at"]}'
-            tracker.add_event(conn, "decision_block", issue_id=iid, detail=key)
+            tracker.add_event(conn, "decision_block", issue_id=iid, detail=DECISION_BLOCK_OPEN + key)
             import decisions as dmod  # 지연 import
             what = "경계 결정(합격선·원칙·규칙·예외)" if dmod.is_boundary(row) else "기본값 없는 결정"
             tracker.add_log(
                 conn, iid,
                 f'[발사 차단] {what}이 기한({DECISION_AUTO_MINUTES}분)을 '
-                f'넘겨 보류로 내렸다 — "{row["title"]}". 답하면 다음 배치 tick'
-                '(≤10분)에 열림으로 되돌아온다.')
-            # 알림이 막혀도(조용시간·음소거) 보류는 선다 — 보류가 본 동작이고
+                f'넘겨 자동 발사를 막는다 — "{row["title"]}". 답하면 풀린다.')
+            # 알림이 막혀도(조용시간·음소거) 차단은 선다 — 차단이 본 동작이고
             # 알림은 통지다. dedup 키에 라운드(`notified_at`)를 넣는 이유는
-            # `warn_decision_defaults` 와 같다: 되돌린 뒤 두 번째 차단이 옛
+            # `warn_decision_defaults` 와 같다: 푼 뒤 두 번째 차단이 옛
             # 키에 씹히면 안 된다.
             durl = f'{OPS_SVC_BASE}/decisions?d={row["id"]}'
             emit("launch_blocked",
@@ -2400,13 +2395,36 @@ def hold_undecided_issues(now=None, emit_fn=None):
                  issue_id=iid, tags=["no_entry"],
                  dedup=f'decision_block:{key}',
                  actions=_decision_actions(row, durl))
-            held += 1
+            blocked += 1
 
-        # ── 되돌린다(같은 tick, 같은 주인) ──────────────────────────
-        # 결정 재개(이슈 #580) 뒤따름 — 되돌림 루프의 두 갈래가 같은 모양으로
-        # 부른다(호출 순서·로그·예외 처리는 기존 갈래 그대로, 접면 리뷰 I1).
-        def _resume_after_release(iid):
-            nonlocal launches
+        # ── 푼다(같은 tick, 같은 주인) ──────────────────────────────
+        marked = conn.execute(
+            "SELECT issue_id FROM session_event WHERE kind='decision_block' AND id IN (SELECT MAX(id) FROM session_event"
+            " WHERE kind IN ('decision_block','decision_unblock') AND issue_id IS NOT NULL GROUP BY issue_id) AND "
+            + tracker.mine_clause(conn, "session_event.issue_id") + " ORDER BY issue_id").fetchall()
+        for r in marked:
+            iid = r["issue_id"]
+            if iid in blocking:
+                continue               # 아직 막는 결정이 남았다
+            issue = tracker.get(conn, iid)
+            if issue is None:
+                continue
+            old = False
+            if issue["state"] == "hold":
+                if pan_ledger.wait_hold_is_ours(conn, iid):
+                    # 옛 기다림 보류 — 푸는 사건을 지금 남기면 가장 최근 사건이 그것으로 바뀌어 날짜 깨우기가 이 보류를
+                    # 사람 것으로 읽는다. 그 보류가 풀린 뒤의 tick 이 남긴다.
+                    continue
+                old = _decision_hold_is_ours(conn, iid)
+                if old and not tracker.update(conn, iid, state="open", expect={"state": "hold"}):
+                    continue
+            tracker.add_event(conn, "decision_unblock", issue_id=iid,
+                              detail="막던 결정이 정리됐다")
+            if issue["state"] != "open" and not old:
+                continue               # 진행·닫힘·사람 보류 — 푸는 사건만 남긴다
+            tracker.add_log(conn, iid, "[발사 차단 해제] 기한 넘긴 미결정이 없어졌다 — "
+                            + ("보류를 풀어 열림으로 되돌렸고 " if old else "") + "발사가 다시 열린다.")
+            released += 1
             try:
                 status, _line = resume_on_decision(
                     conn, iid, by=tracker.last_answer_source(conn, iid),
@@ -2417,43 +2435,9 @@ def hold_undecided_issues(now=None, emit_fn=None):
             except Exception as e:  # noqa: BLE001
                 print(f"[batch] decision-resume #{iid} 실패: {e}",
                       file=sys.stderr, flush=True)
-
-        for r in conn.execute(
-                "SELECT DISTINCT issue_id FROM session_event"
-                " WHERE kind='decision_block' AND issue_id IS NOT NULL AND "
-                + tracker.mine_clause(conn, "session_event.issue_id")):
-            iid = r["issue_id"]
-            if iid in blocking:
-                continue               # 아직 막는 결정이 남았다
-            issue = tracker.get(conn, iid)
-            if issue is None or issue["state"] != "hold":
-                # 사람이나 CLI 가 우리 보류를 먼저 열림으로 되돌린 경우도
-                # 여기서 재개를 판정한다(접면 리뷰 I1) — 상태는 이미 그 손이
-                # 바꿨으니 다시 쓰지 않고, [발사 차단 해제] 로그와 released 도
-                # 배치가 푼 게 아니므로 남기지 않는다. 표식 없는 이슈·open 이
-                # 아닌 이슈·우리 보류가 아닌 이슈는 종전대로 조용히 건너뛴다.
-                if (issue is not None and issue["state"] == "open"
-                        and tracker.WAIT_DECISION_TAG
-                        in (issue["tags"] or "").split(",")
-                        and _decision_hold_is_ours(conn, iid)):
-                    tracker.add_event(conn, "decision_unblock", issue_id=iid,
-                                      detail="사람이 보류를 먼저 풀었다")
-                    _resume_after_release(iid)
-                continue
-            if not _decision_hold_is_ours(conn, iid):
-                continue
-            if not tracker.update(conn, iid, state="open"):
-                continue
-            tracker.add_event(conn, "decision_unblock", issue_id=iid,
-                              detail="막던 결정이 정리됐다")
-            tracker.add_log(conn, iid,
-                            "[발사 차단 해제] 기한 넘긴 미결정이 없어져 열림으로 "
-                            "되돌렸다 — 발사가 다시 열린다.")
-            released += 1
-            _resume_after_release(iid)
     finally:
         conn.close()
-    return held, released
+    return blocked, released
 
 
 def _repo_tip(key):
@@ -2561,9 +2545,7 @@ def resume_on_push(now=None, tip=None, repo=None):
         waiting = [r for r in waiting if _push_carries_merge(conn, r["id"], tip)]
         for row in held:
             tracker.add_log(conn, row["id"],
-                            f"[push 재개 보류] origin/develop {tip[:7]} 감지 — "
-                            f"{row['hold_why']} 깨우지 않는다(태그 유지, 발사는 "
-                            "풀린 뒤 다음 push)")
+                            _push_held_text(tip, row["hold_why"]))
             lines.append(f"#{row['id']} {row['hold_why']} — 깨우지 않음")
         for row in waiting[:PUSH_RESUME_MAX]:
             iid = row["id"]
@@ -2578,7 +2560,13 @@ def resume_on_push(now=None, tip=None, repo=None):
             opts = _resume_opts(conn, iid)
             line = issues._auto_launch(conn, iid, opts,
                                        auto_next=bool(opts.get("auto_next")),
-                                       why="push 재개")
+                                       why="push 재개", by="event")
+            held_why = launchgate.held_why(line)
+            if held_why is not None:
+                # 고른 뒤 막혔다(그새 예약을 걸었다) — 실패가 아니라 연속 실패 셈(`_push_fail_streak`)에 들지 않는다.
+                tracker.add_log(conn, iid, _push_held_text(tip, held_why))
+                lines.append(f"#{iid} {held_why} — 깨우지 않음")
+                continue
             lines.append(f"#{iid} {line}")
             # 태그 제거·성공 로그는 **발사 결과를 안 뒤에만**(독립 리뷰
             # Important) — 먼저 떼면 launch-blocked/failed 갈래에서 재개
@@ -2660,6 +2648,12 @@ def scan_pushes(now=None):
 
 
 PUSH_WAIT_LOG = "[push 재개 대기]"
+
+
+def _push_held_text(tip, why):
+    """push 가 왔는데 문에 막혀 깨우지 않은 줄 — 고를 때와 발사 바로 앞이 같은 글이다."""
+    return (f"[push 재개 보류] origin/develop {tip[:7]} 감지 — {why} — 깨우지 않는다"
+            "(태그 유지, 발사는 풀린 뒤 다음 push)")
 
 
 def _latest_merge(conn, iid):
@@ -2781,7 +2775,7 @@ def _push_resume_off(conn, iid, line):
     return True
 
 
-REQ_HOLD_WHY = "요건이고 자기 머지 기록이 없어"
+REQ_HOLD_WHY = "요건이고 자기 머지 기록이 없다"
 
 
 def _req_held(conn, row) -> bool:
@@ -2798,7 +2792,7 @@ def _req_held(conn, row) -> bool:
 
 
 def push_waiters(conn):
-    """`wait:push` 태그가 붙은 재개 대기 이슈 — (깨울 것, 보류라 안 깨울 것).
+    """`wait:push` 태그가 붙은 재개 대기 이슈 — (깨울 것, 막혀서 안 깨울 것).
 
     `merge_waiters` 와 **같은 모양**이다. 두 축이 같은 룰링을 따르는지는
     나란히 놓고 봐야 알 수 있어 함수도 나란히 둔다.
@@ -2809,18 +2803,16 @@ def push_waiters(conn):
       이슈가 push 한 번에 깨어나 사람이 "지금은 안 본다"고 정한 것을 기계가
       뒤집는다. 보류와 달리 조용히 빼도 영구 대기가 아니다 — 돌아올 날이
       이미 정해져 있다.
-    · `hold` 는 깨우지 않되 **조용히 빼지 않는다**(독립 리뷰 F1). 기한 넘긴
-      미결정으로 보류된 이슈가 push 한 번에 깨어나면 사람이 답하지 않은 결정
-      위에서 작업이 이어지고, 발사 성공이 `wait:push` 태그까지 소모해 재개
-      의사 자체가 증발한다. 그래서 호출자가 로그·요약에 남기게 따로 돌려준다
-      — 결정이 답해져 `open` 으로 돌아오면 **다음** push 가 집는다.
-    · 세션이 띄우지 말라고 넘긴 판(`hold:no-launch`, 이슈 #1481)도 `hold` 와 같이
-      보류 목록이다 — 사람이 손으로 띄우면 표식이 떨어지고 그 뒤 push 가 집는다.
+    · 자동 발사 문(`launchgate`, `by="event"`)에 막힌 것은 깨우지 않되 **조용히 빼지
+      않는다**(독립 리뷰 F1) — 사람 보류, 띄우지 말라고 넘긴 판, 결정 차단, 앞날 예약이다.
+      깨우면 사람이 답하지 않은 결정 위에서 작업이 이어지고 발사 성공이 `wait:push` 태그까지
+      소모해 재개 의사가 증발한다. 그래서 호출자가 로그·요약에 남기게 따로 돌려준다 — 막은
+      것이 풀리면 **다음** push 가 집는다.
     · 요건(`is_req=1`, 이슈 #1556)도 보류 목록이다 — 요건은 일감이 아니라 깨우지 않지만, 일하던 이슈를 요건으로
       올린 뒤 남은 `wait:push` 를 조용히 빼면 재개 의사가 기록 없이 사라진다. 일은 달린 이슈에서 한다.
       **단 자기 머지 기록이 있는 요건은 일감으로 보고 깨운다**(`_req_held`, 이슈 #2225) — 요건 이슈 자신이 판을
       짜고 머지한 경우가 있고, 요건 표시는 풀릴 일이 없어 보류하면 push 마다 보류 줄만 쌓인다.
-    보류 행마다 `hold_why` 에 사유를 싣는다(`merge_waiters` 와 같은 칸)."""
+    막힌 행마다 `hold_why` 에 사유를 싣는다(`merge_waiters` 와 같은 칸)."""
     arch, arch_day = tracker.archive_visible()
     mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
@@ -2831,12 +2823,9 @@ def push_waiters(conn):
         tags = (r["tags"] or "").split(",")
         if WAIT_PUSH_TAG not in tags:
             continue
-        if _req_held(conn, r):
-            held.append({**r, "hold_why": REQ_HOLD_WHY})
-        elif r["state"] == "hold":
-            held.append({**r, "hold_why": "hold 판이라"})
-        elif tracker.NO_LAUNCH_TAG in tags:
-            held.append({**r, "hold_why": "띄우지 말라고 넘긴 판이라"})
+        why = REQ_HOLD_WHY if _req_held(conn, r) else launchgate.block(conn, r, by="event")
+        if why:
+            held.append({**r, "hold_why": why})
         else:
             waiting.append(r)
     return waiting, held
@@ -2852,7 +2841,9 @@ def slot_waiters(conn):
     (`me`·`claude`)이나 size 가 S 가 아닌 것도 뺀다 — 병합(`tracker.
     merge_register` 가 태그를 합집합하고 size 는 원본 중 최댓값을 쓴다)·
     분할(크기를 바꾸며 태그는 남긴다)·수동 태그 편집이 두 표식을 비 S·담당
-    있는 이슈에 남길 수 있는데, 태그만 보면 그 판정·크기를 기계가 건너뛴다."""
+    있는 이슈에 남길 수 있는데, 태그만 보면 그 판정·크기를 기계가 건너뛴다.
+    자동 발사 문(`launchgate`)에 막힌 것도 같다 — tick 이 10분마다 다시 보므로
+    로그 없이 뺀다."""
     arch, arch_day = tracker.archive_visible()
     mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
@@ -2862,7 +2853,8 @@ def slot_waiters(conn):
     return [r for r in rows
             if want <= set((r["tags"] or "").split(","))
             and r["size"] == "S" and not (r["owner"] or "")
-            and not tracker.sessions_for(conn, r["id"])]
+            and not tracker.sessions_for(conn, r["id"])
+            and not launchgate.block(conn, r, by="event")]
 
 
 def resume_on_slot(now=None):
@@ -2873,7 +2865,9 @@ def resume_on_slot(now=None):
     로그·알림이다. 표식은 **발사 전에** 조건부로 뗀다(`claim_issue_tag` —
     tick 이 겹쳐도 한쪽만 띄운다). 발사가 실패해도 되달지 않는다: 10분마다
     같은 실패를 재시도하며 알림이 쌓이는 것보다, 로그와 알림 한 통으로 사람에게
-    넘기는 쪽이 싸다(spec §7-3·§11). 에이전트 조회 실패는 fail-open 이다
+    넘기는 쪽이 싸다(spec §7-3·§11). 떼고 나서 문에 막힌 것(`launch-held`)만
+    되단다 — 실패가 아니고, 막은 것이 풀린 뒤 다시 볼 것은 이 표식뿐이다.
+    에이전트 조회 실패는 fail-open 이다
     (`issues._spawn_live_count`). now 는 시그니처 통일용(안 쓴다).
 
     **대기가 없으면 상한 계산으로 가지 않는다**(최종 리뷰 FR-M8) —
@@ -2899,6 +2893,8 @@ def resume_on_slot(now=None):
             lines.append(f"#{row['id']} {line}")
             if line.startswith("launched"):
                 launched += 1
+            elif line.startswith(launchgate.HELD_HEAD):
+                tracker.add_issue_tag(conn, row["id"], tracker.WAIT_SLOT_TAG)
     finally:
         conn.close()
     return launched, " · ".join(lines)
@@ -2918,16 +2914,16 @@ def fill_launch_queue(now=None):
 
     **세션 수를 모르면 안 띄운다** — 조회가 실패하면(`issues._launch_agents()` 가 None) 0 으로
     읽지 않고 이번 tick 은 접는다(이유는 요약에 실린다). 0 으로 읽으면 매 tick 이 상한만큼
-    또 얹어 상한이 무너지고, 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 보류로
-    내려간다.
+    또 얹어 상한이 무너지고, 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 사람
+    몫으로 넘어간다.
 
-    **한 tick 은 이슈를 최대 한 건만 보류로 내린다** — `launch_ready_now` 가 이슈를 보류로 내린
+    **한 tick 은 이슈를 최대 한 건만 사람에게 넘긴다** — `launch_ready_now` 가 「사람이 띄울 판」 표식을 단
     줄(`launch-failed`·`launch-blocked`·`launch-skipped`, 곧 `launch-` 로 시작하는 줄)이 나오면
     거기서 멈추고 나머지는 다음 tick 이 다시 시도한다. ssh·원격 래퍼 고장의 `launch-failed`,
     레지스트리 조회 실패·프리플라이트 자원 부족의 `launch-blocked` 처럼 체계적인 실패는 건마다
-    같은 줄이 돌아오고, 그때마다 보류(사람 차례)와 알림이 한 건씩 쌓이기 때문이다. 보류로 안
-    내린 줄은 멈추지 않는다 — `대기 — …` 줄(선점을 놓친 「대기 — 그새 다른 발사가 잡았거나
-    담당·상태가 바뀌었다」도 여기다)과 조정 이슈의 일시 줄(`launch_ready_now` 항목 7 과 같은 판정이다:
+    같은 줄이 돌아오고, 그때마다 사람 차례와 알림이 한 건씩 쌓이기 때문이다. 표식을 안
+    단 줄은 멈추지 않는다 — `대기 — …` 줄(선점을 놓친 「대기 — 그새 다른 발사가 잡았거나
+    담당·상태가 바뀌었다」와 문에 막힌 「대기 — 12-13 예약이다」도 여기다)과 조정 이슈의 일시 줄(`launch_ready_now` 항목 7 과 같은 판정이다:
     `coord.retry_later` 는 접두만 보므로 조정 이슈인지까지 본다). 한 건의 예외는 `[발사 시도 예외]`
     줄(`issues.launch_exception_line` — 이슈 로그에도 남는다)로 남기고 나머지를 이어 간다. now 는
     시그니처 통일용(안 쓴다)."""
@@ -2961,7 +2957,7 @@ def fill_launch_queue(now=None):
                 live += 1
             elif (line.startswith("launch-")
                   and not (coord.is_coord(dict(row)) and coord.retry_later(line))):
-                break          # `launch_ready_now` 가 이 이슈를 보류로 내렸다 — 이번 tick 은 여기까지
+                break          # `launch_ready_now` 가 이 이슈를 사람에게 넘겼다 — 이번 tick 은 여기까지
     finally:
         conn.close()
     return launched, " · ".join(lines)
@@ -2979,8 +2975,8 @@ def steward_expire(now=None):
 
 
 def merge_waiters(conn, issue_id, rid=0):
-    """`wait:merge` 로 #issue_id 의 머지를 기다리는 이슈들(id 순), (열린 것,
-    hold 인 것) 두 목록.
+    """`wait:merge` 로 #issue_id 의 머지를 기다리는 이슈들(id 순), (깨울 것,
+    막혀서 안 깨울 것) 두 목록.
 
     대상은 그 이슈를 기다린다고 **이어진** 이슈 — 자식(parent_id)과, 그 이슈를
     확정 선행(issue_dep, proposed=0)으로 건 후행이다. 태그를 다는 자동 경로
@@ -2993,10 +2989,9 @@ def merge_waiters(conn, issue_id, rid=0):
     를 내거나, agents 조회 실패(fail-open) 땐 산 세션 위에 둘째 세션이 뜬다.
     남의 사슬 이슈는 같은 태그가 있어도 안 건드린다(이벤트에 주어가 있다).
 
-    두 번째 목록(보류)은 깨우지 않는 대기자다 — 행마다 `hold_why` 에 사유를
-    싣는다. ① `hold` 는 사람이 세운 판이라 깨우지 않는다(close 의 다음 판
-    가드와 같은 원칙 — 머지 축은 발사 시각이 사람 손 밖이라 그 의미가 더
-    크다). ② 머지된 이슈 말고도 미완 확정 선행이 남은 대기자는 아직 띄우지
+    두 번째 목록은 깨우지 않는 대기자다 — 행마다 `hold_why` 에 사유를
+    싣는다. ① 자동 발사 문(`launchgate`, `by="event"`)에 막힌 것 — 사람 보류,
+    띄우지 말라고 넘긴 판, 결정 차단, 앞날 예약이다. ② 머지된 이슈 말고도 미완 확정 선행이 남은 대기자는 아직 띄우지
     않는다 — 그 선행이 머지되면 그때 이 함수가 다시 고른다(머지된 이슈는
     워커가 도는 시점에 아직 done 이 아닐 수 있어 셈에서 뺀다). 둘 다 조용히
     빼면 영구 대기라 호출자가 로그로 남기게 따로 돌려준다.
@@ -3021,24 +3016,22 @@ def merge_waiters(conn, issue_id, rid=0):
             continue
         if issues.self_merge_waiting(conn, r["id"]):
             # 자기 머지를 기다리는 판(이슈 #1779 D2-3)은 부모·선행 머지에 먼저 깨지 않는다 — 깨우는 것은 제 머지다.
-            held.append({**r, "hold_why": "자기 머지 대기라"})
+            held.append({**r, "hold_why": "제 머지는 이미 들어왔다 — 사람이 띄울 차례다"
+                         if issues.self_merge_landed(conn, r["id"]) else "자기 머지를 기다린다"})
             continue
         awaits = _awaits_other(conn, r["id"], issue_id, rid)
         if awaits:
             held.append({**r, "awaits": awaits, "hold_why": f"기다리는 요청은 큐 {awaits['id']}"
-                         f"(#{awaits['issue_id']} {awaits['branch']})라"})
+                         f"(#{awaits['issue_id']} {awaits['branch']})다"})
             continue
         if _req_held(conn, r):
             # 요건(이슈 #1556)은 깨우지 않되 조용히 빼지 않는다 — `push_waiters` 와 같은 이유. 자기 머지 기록이 있는
             # 요건은 일감으로 보고 아래 판정으로 보낸다(이슈 #2225).
             held.append({**r, "hold_why": REQ_HOLD_WHY})
             continue
-        if r["state"] == "hold":
-            held.append({**r, "hold_why": "hold 판이라"})
-            continue
-        if tracker.NO_LAUNCH_TAG in (r["tags"] or "").split(","):
-            # 세션이 띄우지 말라고 넘긴 판(이슈 #1481) — 사람이 손으로 띄울 차례다.
-            held.append({**r, "hold_why": "띄우지 말라고 넘긴 판이라"})
+        why = launchgate.block(conn, r, by="event")
+        if why:
+            held.append({**r, "hold_why": why})
             continue
         others = [d[0] for d in conn.execute(
             "SELECT d.dep_id FROM issue_dep d JOIN issue_task b ON b.id=d.dep_id "
@@ -3046,7 +3039,7 @@ def merge_waiters(conn, issue_id, rid=0):
             "AND b.state<>'done' ORDER BY d.dep_id", (r["id"], issue_id))]
         if others:
             held.append({**r, "hold_why": "미완 선행 "
-                         + " ".join(f"#{d}" for d in others) + " 이 남아"})
+                         + " ".join(f"#{d}" for d in others) + " 이 남았다"})
             continue
         waiting.append(r)
     return waiting, held
@@ -3115,12 +3108,12 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
         for row in held:
             why = row["hold_why"]
             if row.get("awaits"):
-                tracker.add_log(conn, row["id"], f"[머지 대기 유지] {where} 머지 완료({sha[:7]}) — {why} "
+                tracker.add_log(conn, row["id"], f"[머지 대기 유지] {where} 머지 완료({sha[:7]}) — {why} — "
                                                  "깨우지 않는다(그 요청이 착지하면 깨운다)")
                 continue
             tracker.add_log(conn, row["id"],
                             f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — "
-                            f"{why} 깨우지 않는다(태그 유지)")
+                            f"{why} — 깨우지 않는다(태그 유지)")
             lines.append(f"#{row['id']} {why} — 깨우지 않음")
         for row in waiting[:PUSH_RESUME_MAX]:
             iid = row["id"]
@@ -3144,6 +3137,9 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                 (_held_notify if how == "held" else _missed_notify)(conn, iid, line)
                 continue
             ok, line = _launch_waiter(conn, iid, issue_id, sha, where, caller)
+            if (held_why := launchgate.held_why(line)) is not None:
+                lines.append(f"#{iid} {held_why} — 깨우지 않음")
+                continue
             lines.append(f"#{iid} {line}")
             launched += ok
         over = waiting[PUSH_RESUME_MAX:]
@@ -3163,7 +3159,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     finally:
         if own:
             conn.close()
-    shown = self_outcome if self_outcome != SELF_RESUME_SKIP else ""
+    shown = "" if self_outcome in SELF_RESUME_QUIET else self_outcome
     notes = lines + ([f"#{issue_id} 같은 이슈 {shown}"] if shown else [])
     if notes:
         notify.emit("merge_resume", f"머지 재개: {where} ({sha[:7]})",
@@ -3174,12 +3170,13 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
 
 
 def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller: str = "") -> tuple[bool, str]:
-    """머지 대기자 하나를 새 세션으로 띄우고 로그·태그를 정리한다 — (떴나, 발사 한 줄)."""
+    """머지 대기자 하나를 새 세션으로 띄우고 로그·태그를 정리한다 — (떴나, 발사 한 줄). 고른 뒤 발사 문에 막혔으면
+    (`launchgate.held_why` 가 그 줄을 안다, 이슈 #20018) 실패가 아니라 보류 줄을 남기고 태그를 둔다."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
     opts = _merge_resume_opts(conn, iid, merged_id)
     line = issues._auto_launch(conn, iid, opts,
                                auto_next=bool(opts.get("auto_next")),
-                               why="머지 재개",
+                               why="머지 재개", by="event",
                                # 곧 멈출 세션 하나뿐이면 그 세션을 가드에서 빼고 인계 잠금으로 띄운다 — 없으면 종전 호출 그대로
                                **({"caller": caller, "lease_kind": "continue"} if caller else {}))
     ok = line.startswith("launched")
@@ -3188,6 +3185,8 @@ def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller:
         # wait:decision 을 스냅숏 쓰기가 되살리는 사고를 막는다(접면 리뷰 C1③).
         tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
         tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 세션 자동 발사")
+    elif (held_why := launchgate.held_why(line)) is not None:
+        tracker.add_log(conn, iid, f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — {held_why} — 깨우지 않는다(태그 유지)")
     else:
         tracker.add_log(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]})"
                                    f" — {line[:150]} (태그 유지, 발사는 관제소에서)")
@@ -3264,6 +3263,9 @@ def retry_missed_wakes(conn) -> dict:
             out["waiting"] += 1
         else:
             ok, line = _launch_waiter(conn, iid, src, sha, where, caller)
+            if launchgate.held_why(line) is not None:     # 막은 것이 풀린 뒤의 tick 이 다시 민다 — 그만두지 않는다
+                out["waiting"] += 1
+                continue
             if not ok:
                 _note_missed_wake(conn, iid, "gave-up", src, sha, branch, rid)
                 _missed_notify(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {line[:150]}")
@@ -3280,6 +3282,9 @@ SELF_RESUME_OK = ("launched", "delivered")
 # 같은 착지를 다시 민 것(판 3 Task 16-3) — 이미 깨웠으니 띄우지 않았다. 실패가 아니라 할 일이 없었던 것이라 머지 워커는
 # 같은 이슈 꼬리를 달지 않고(`merge_worker._resume_waiters`) 머지 재개 알림에도 싣지 않는다.
 SELF_RESUME_SKIP = "skipped"
+# 자동 발사 문(`launchgate`)에 막혀 안 띄웠다(이슈 #20018) — 까닭은 같은 이슈 줄에 남는다. 이것도 실패가 아니다.
+SELF_RESUME_HELD = "held"
+SELF_RESUME_QUIET = (SELF_RESUME_SKIP, SELF_RESUME_HELD)
 _HEX_SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 
 
@@ -3416,12 +3421,12 @@ def _wake_waiter_live(conn, iid: int, text: str) -> tuple[str, str, str]:
     return "delivered", f"산 세션 {bg} 에 깨우기 글을 전했다 — 새 세션은 띄우지 않는다", ""
 
 
-def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = "",
+def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text: str = "",
                      unknown_head: str = SELF_RESUME_TAG) -> tuple[str, str]:
-    """머지가 착지한 이슈 자신을 깨운다(이슈 #1779 D2-2) — (outcome, 줄).
+    """머지가 착지한 이슈 자신이나 날짜가 된 이슈를 깨운다(이슈 #1779 D2-2·D3) — (outcome, 줄).
 
-    outcome 은 `launched`·`delivered`·`blocked`·`backstop`·`unknown` 이다. 줄은 여기서 이슈 로그에 남긴 줄(머리
-    `[`)이거나 발사 한 줄(`_auto_launch` 의 반환 — 로그는 부르는 쪽이 남긴다)이다.
+    outcome 은 `launched`·`delivered`·`held`·`blocked`·`backstop`·`unknown` 이다. 줄은 여기서 이슈 로그에 남긴 줄(머리
+    `[`)이거나 발사 한 줄(`_auto_launch` 의 반환 — 로그는 부르는 쪽이 남긴다)이고, `held` 면 막은 까닭이다.
 
     순서: 레지스트리를 못 읽으면 띄우지 않는다(`unknown`, fail-closed — 발사 가드와 같은 쪽). 그 줄의 머리는
     `unknown_head` 로 부르는 쪽이 정한다 — 착지 깨우기는 기본값 `[머지 재개] 같은 이슈 —`, 날짜 깨우기는
@@ -3429,10 +3434,11 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = ""
     (`handed_off_bgs`) 밖의 산 세션이 있으면 띄우지 않고 그 세션에 글을 전한다 — 결정 재개가 쓰는 산 세션 전달
     (`_decision_live_session` → `dispatch.post_chat`)이다. 전하는 글은 `live_text`(비면 `head`)다 — 산 세션은 제 워크트리에서
     잇는 세션이라 발사 머리의 되살리기 줄을 받으면 안 된다(최종 리뷰 I2). 그 세션이 이 이슈 뒤 다른 이슈로 옮겼거나 소켓이 없거나
-    전달이 실패하거나 글이 그 세션의 승인 창에 걸렸으면(이슈 #2132, 사람에게 알림 한 통) 전한 것이 아니라 `blocked` 다(매일 점검이 그 줄을 센다). 그다음 관문은 회차 백스톱·보관이고(보류는
-    부르는 쪽이 이미 걸렀다), 넘긴 세션이 정확히 하나 살아 있으면 `caller` 로 가드에서 빼고 정지가 큐에 없으면 넣는다.
+    전달이 실패하거나 글이 그 세션의 승인 창에 걸렸으면(이슈 #2132, 사람에게 알림 한 통) 전한 것이 아니라 `blocked` 다(매일
+    점검이 그 줄을 센다). 그다음이 자동 발사 문(`launchgate`, 길은 `by`)이다 — 막히면 로그도 `[잔여 본문]` 도 없이 `held` 다.
+    그다음이 회차 백스톱이고, 넘긴 세션이 정확히 하나 살아 있으면 `caller` 로 가드에서 빼고 정지가 큐에 없으면 넣는다.
     그 뒤 `head` 를 이번 인계(있으면 빈 줄 하나 뒤)와 함께 `[잔여 본문]` 으로 남기고 `issues._auto_launch` 로 띄운다 —
-    산 세션 하나 가드·프리플라이트·인계 잠금·`hold:no-launch` 거절은 그 안에 있다."""
+    산 세션 하나 가드·프리플라이트·인계 잠금은 그 안에 있다."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
 
     def log(text):
@@ -3456,14 +3462,12 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = ""
             _held_notify(conn, iid, line)
             return "blocked", line
         return "delivered", log(f"{SELF_RESUME_TAG} 산 세션 {bg} 에 전했다")
+    held = launchgate.block(conn, tracker.get(conn, iid), by=by)
+    if held:
+        return SELF_RESUME_HELD, held
     rounds = issues.rounds_since_landing(conn, iid)
     if rounds >= issues.MAX_AUTO_CHAIN:
         return "backstop", issues.backstop_skip(conn, iid, rounds)
-    row = tracker.get(conn, iid)
-    if row is not None and (row["archived_until"] or "") > tracker.today_str():
-        # 보관 관문(`issues._continue_round` 와 같은 글) — `_auto_launch` 는 보관을 보지 않는다.
-        return "blocked", (f"미발사 — {row['archived_until']} 까지 보관 중이다"
-                           "(기한이 차면 판정 큐로 돌아온다, 발사는 그 뒤 관제소에서)")
     mine = [s["bg"] for s in live if s["bg"] in handed]
     caller = mine[0] if len(mine) == 1 else ""
     if caller and caller not in _queued_stop_bgs(conn, iid):
@@ -3475,10 +3479,13 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, live_text: str = ""
     issues._log_continue_body(conn, iid, head + (f"\n\n{cur['body']}" if cur else ""))
     last, _src = _decision_resume_opts(conn, iid)
     try:
-        line = issues._auto_launch(conn, iid, last, auto_next=bool(last.get("auto_next")), why=why,
+        line = issues._auto_launch(conn, iid, last, auto_next=bool(last.get("auto_next")), why=why, by=by,
                                    caller=caller, lease_kind="continue" if caller else "")
     except sqlite3.Error as e:
         line = f"launch-failed: DB 조회 실패({e}) — 발사는 관제소에서"
+    held = launchgate.held_why(line)
+    if held is not None:
+        return SELF_RESUME_HELD, held
     return ("launched" if line.startswith("launched") else "blocked"), line
 
 
@@ -3509,13 +3516,17 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
     """머지가 착지한 이슈 자신의 다음 회차(이슈 #1779 D2-2) — (outcome, 남긴 로그 줄), 대상이 아니면 ("", "").
 
     대상은 열린(`open`·`doing`) 이슈 가운데 (가) 판 장부가 있거나 (나) 자기 머지를 기다리는(`self_merge_waiting`)
-    이슈다. 닫힌 이슈와 보류(기다림이나 사람이 세운 것)는 깨우지 않는다. 합격선만 있고 기다린다는 말이 없는 이슈는
+    이슈다. 닫힌 이슈와 보류는 깨우지 않는다. 합격선만 있고 기다린다는 말이 없는 이슈는
     종전처럼 깨우지 않는다 — 그 세션이 착지 뒤에도 일을 잇는지 모른다.
+
+    **앞날 예약은 (가)를 막고 (나)에는 진다**(이슈 #20018) — 문의 길이 (가)는 `event`, (나)는 `own` 이다. (가)가 예약에 막히면
+    산 세션에도 전하지 않고 `· held — 12-13 예약이다, 띄우지 않았다` 한 줄만 남긴다. 그날까지 할 일이 없는 이슈라 전할 것이
+    없다. 그 밖의 까닭(보관·결정 차단·띄우지 말라고 넘긴 판)은 새 회차만 막고 산 세션에는 전한다.
 
     자기 대기는 **발사 앞에서** `wait:merge` 를 선점한다(`tracker.claim_issue_tag`). 다시 재기
     (`issues._handoff_wait_merge`)가 같은 착지를 같이 볼 수 있어서다 — 한 문장 조건부 UPDATE 라 한쪽만 이긴다. 이기면
     `self_merge_woken` 을 남기고 깨운다. 지면 저쪽이 이미 띄웠으니 자기 대기만으로는 띄우지 않되, 장부가 있으면 (가)로
-    깨운다(겹발사는 `sessguard` 의 산 세션 하나 가드가 막는다). 이긴 뒤 발사가 막혀도 태그는 되돌리지 않는다 — 남긴 줄의
+    깨운다(겹발사는 `sessguard` 의 산 세션 하나 가드가 막는다). 발사 문에 막히면(`held`) 대기를 되돌리고, 그 밖의 막힘은 되돌리지 않는다 — 남긴 줄의
     outcome 이 그 사실을 적고 매일 점검이 줍는다.
 
     자기 대기는 기다리기로 한 요청(`_awaited_rid`)을 채우는 착지에만 선점한다(`_lands_awaited` — 같은 번호, 같은 브랜치
@@ -3540,18 +3551,28 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
         tracker.add_log(conn, iid, text)
         return SELF_RESUME_SKIP, text
     ledger = bool(pan_ledger.parse_ledger(row["body"] or ""))
-    awaited = _awaited_rid(conn, iid)
+    awaited, by = _awaited_rid(conn, iid), "event"
     if issues.self_merge_waiting(conn, iid) and _lands_awaited(conn, rid, awaited):
         if tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG):
             tracker.add_event(conn, issues.SELF_WOKEN_EV, issue_id=iid)
+            by = "own"
         elif not ledger:
             return "", ""
     elif not ledger:
         return "", ""
-    outcome, line = _wake_same_issue(conn, iid, _self_resume_head(pan, short, branch, base), why=SELF_RESUME_WHY,
-                                     live_text=_self_resume_live(iid, pan, short))
+    booked = launchgate.booked(conn, row) if by == "event" else ""
+    outcome, line = (SELF_RESUME_HELD, booked) if booked else _wake_same_issue(
+        conn, iid, _self_resume_head(pan, short, branch, base), why=SELF_RESUME_WHY, by=by,
+        live_text=_self_resume_live(iid, pan, short))
     text = f"{SELF_RESUME_TAG} {where} · {outcome}"
-    if outcome in ("launched", "blocked") and not line.startswith("["):
+    if outcome == SELF_RESUME_HELD:
+        text += f" — {line}, 띄우지 않았다"
+        if by == "own" and tracker.add_issue_tag(conn, iid, WAIT_MERGE_TAG):
+            # 보관 같은 것에 막혔다 — 위에서 쓴 자기 대기를 되돌린다. 안 되돌리면 막은 것이 풀린 뒤 무엇을 기다리던 이슈인지
+            # 남지 않아 조용히 묻힌다. 되돌리면 사슬 판정이 「기다리던 머지가 안 옴」으로 사람 앞에 세운다. 적는 번호는 방금 들어온
+            # 요청이다 — 기다리던 번호는 같은 브랜치의 옛 실패일 수 있고, 「이미 들어왔다」(`issues.self_merge_landed`)를 이것으로 가른다.
+            tracker.add_event(conn, issues.SELF_WAIT_EV, issue_id=iid, detail=str(rid or awaited or ""))
+    elif outcome in ("launched", "blocked") and not line.startswith("["):
         text += f" — {line[:150]}"
     tracker.add_log(conn, iid, text)
     return outcome, text
@@ -3608,10 +3629,14 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     깨운다. 그 가운데 아직 안 깨운 첫 판 하나만 본다 — 로그에 `[판 깨움] 판 k 날짜` 줄이 있으면 그 판은 깨웠다(같은
     이슈·판·날짜는 한 번, 세션이 새 날짜로 다시 기다리면 그 날짜에 또 깨운다).
 
-    보류(`hold`)인 이슈는 그 보류가 판 기다림 때문에 세운 것(`pan_ledger.wait_hold_is_ours`)일 때만 열림으로 되돌리고
-    사건 `pan_wait_unblock` 을 남긴 뒤 깨운다 — 사람이 세운 보류와 결정 차단 보류는 깨우지 않고(매일 점검이 올린다)
-    로그도 안 남겨 다음 실행이 다시 본다. 깨우기는 `_wake_same_issue`(산 세션이 있으면 글, 없으면 `issues._auto_launch`
-    — 발사 관문을 모두 탄다)이고, 결과를 `[판 깨움] 판 k 날짜 — <outcome>` 로 남긴다.
+    보류(`hold`)인 이슈는 그 보류가 판 기다림 때문에 세운 것(`pan_ledger.wait_hold_is_ours`)일 때만 진행으로 되돌리고
+    사건 `pan_wait_unblock` 을 남긴 뒤 깨운다 — 열림으로 되돌리면 안 떴을 때 새 일감처럼 선다. 사람이 세운 보류와 결정 차단
+    보류는 깨우지 않고(매일 점검이 올린다) 로그도 안 남겨 다음 실행이 다시 본다. 깨우기는 `_wake_same_issue`(산 세션이
+    있으면 글, 없으면 `issues._auto_launch` — 발사 관문을 모두 탄다)이고, 결과를 `[판 깨움] 판 k 날짜 — <outcome>` 로 남긴다.
+
+    문에 막힌 것(`held` — 보관·열린 결정·미완 선행·띄우지 말라고 넘긴 판)은 깨운 것이 아니라 그 줄을 남기지 않는다 — 막은
+    것이 풀린 다음 실행이 깨운다(이슈 #20018). 프리플라이트 막힘과 회차 백스톱은 깨운 것으로 남는다 — 날마다 되풀이해 띄우지
+    않고 지난 예약으로 서서 사람이 누른다.
 
     이슈마다 격리한다 — 한 이슈에서 예외가 나면 `[판 깨움 실패] 판 k 날짜 — error: …` 를 그 이슈에 남기고 다음 이슈로
     간다(id 순이라 안 막으면 한 이슈가 날마다 뒤 이슈를 다 막는다). 그 줄은 깨운 머리가 아니라 다음 실행이 다시 깨운다.
@@ -3619,13 +3644,13 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     다시 깨운다.
 
     요약의 「판 깨움 n건」은 깨운 판 수이고 「전달」은 그 가운데 산 세션에 글로 전한 수, 「막힘」은 띄우지도 전하지도
-    못한 수(`blocked`·`backstop`·`unknown`·예외)다."""
+    못한 수(`blocked`·`backstop`·`unknown`·예외)다. 「막혀서 미룸」(`held`)은 깨운 수에 들지 않는다."""
     own = conn is None
     if own:
         conn = tracker.connect()
     try:
         today = (now or tracker._now())[:10]
-        woken = delivered = blocked = human = 0
+        woken = delivered = blocked = held = human = 0
         rows = conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND body LIKE ? AND "
                             + tracker.mine_clause(conn, "issue_task.id")      # 팀 이슈는 내 담당만(판 C 3.9)
                             + " ORDER BY id", (f"%{pan_ledger.BEGIN}%",)).fetchall()
@@ -3641,12 +3666,12 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
                 continue
             try:
                 if row["state"] == "hold":
-                    if not tracker.update(conn, iid, state="open", expect={"state": "hold"}):
+                    if not tracker.update(conn, iid, state="doing", expect={"state": "hold"}):
                         continue          # 그새 사람이 상태를 바꿨다 — 그 손이 이긴다
                     tracker.add_event(conn, pan_ledger.WAIT_UNBLOCK_EV, issue_id=iid)
                 reqs = tracker.merge_reqs_for(conn, iid)
                 outcome, line = _wake_same_issue(conn, iid, _pan_wake_head(iid, p, reqs[-1] if reqs else None),
-                                                 why=PAN_WAKE_WHY, live_text=_pan_wake_live(iid, p),
+                                                 why=PAN_WAKE_WHY, by="date", live_text=_pan_wake_live(iid, p),
                                                  unknown_head=f"{pan_ledger.WAKE_FAIL_TAG} 판 {p.k} {p.date} —")
             except Exception as e:                       # noqa: BLE001 — 한 이슈가 뒤 이슈를 막지 않게
                 if conn.in_transaction:
@@ -3659,11 +3684,14 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
                 except sqlite3.Error:
                     pass
                 continue
+            if outcome == SELF_RESUME_HELD:
+                held += 1
+                continue
             woken += 1
             if outcome == "unknown":
                 # 레지스트리를 못 읽은 날은 깨운 것이 아니다 — `_wake_same_issue` 가 `unknown_head` 머리로 남긴 실패 줄
                 # (`[판 깨움 실패] 판 k 날짜 — 세션 확인 실패…`) 하나뿐이라 깨운 머리가 없고 다음 실행이 다시 깨운다.
-                # 막힘·백스톱은 깨운 것으로 남는다(계획 그대로 — 매일 점검이 그 줄을 줍는다).
+                # 막힘·백스톱은 깨운 것으로 남는다(매일 점검이 그 줄을 줍는다).
                 blocked += 1
                 continue
             text = f"{WAKE_TAG} 판 {p.k} {p.date} — {outcome}"
@@ -3674,7 +3702,8 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
                 delivered += 1
             elif outcome != "launched":
                 blocked += 1
-        return True, f"판 깨움 {woken}건 · 전달 {delivered} · 막힘 {blocked} · 사람 보류라 안 깨움 {human}"
+        return True, (f"판 깨움 {woken}건 · 전달 {delivered} · 막힘 {blocked} · 막혀서 미룸 {held} · "
+                      f"사람 보류라 안 깨움 {human}")
     finally:
         if own:
             conn.close()
@@ -3961,12 +3990,17 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
             return "waiting", _log(f"[결정 재개 대기] 남은 결정 {left}건 — "
                                    "모두 답하면 발사한다")
         return "waiting", ""
+    if (source != "hold-release" and row["state"] != "hold"
+            and launchgate.block_marked(conn, iid)):
+        # 답이 마지막 결정을 닫았고 재개는 여기서 한 번 판정한다 — 푸는 사건도 여기서 남긴다. 안 남기면 다음 tick 이 같은
+        # 답으로 또 띄워 본다(「세션은 떠 있을 수도 있다」는 실패 뒤면 둘이 선다). 보류는 tick 몫이다(옛 기계 보류를 거기서 푼다).
+        tracker.add_event(conn, "decision_unblock", issue_id=iid, detail="마지막 결정이 닫혔다")
     # 대기 태그가 달린 판은 이벤트 전에 띄우지 않는다 — 닫기 API 의
     # `not nxt_wait` 와 같은 원칙(접면 리뷰 C1①). 이 자리는 열린 결정이
     # 0건일 때만 오지만, 우리 보류였던 이슈는 답 경로와 되돌림 tick 이
     # 각각 이 행에 닿아 대기 로그가 두 줄일 수 있다(재리뷰 N4). `merge` 는
     # 자기 머지 대기(`issues.self_merge_waiting`, 이슈 #1779 D2-3 — 제 머지
-    # 착지가 깨운다)이거나, 부모가 있고 그 머지가 아직 성사되지 않았을 때만
+    # 착지가 깨운다. 막힌 채 이미 들어온 것 `self_merge_landed` 은 빼고)이거나, 부모가 있고 그 머지가 아직 성사되지 않았을 때만
     # 기다린다 — 그 밖은 깨울 이벤트가 다시 오지 않는 낡은 태그라
     # 지나친다(재리뷰 N1, 로그 없음). `push` 는 다음 push 가 같은 판을 다시
     # 집어 스스로 풀리므로 조건 없이 기다린다.
@@ -3974,7 +4008,7 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
     if kind == "push":
         return "waiting", _log("[결정 재개 대기] wait:push 가 함께 달려 "
                                "있다 — push 재개가 발사한다")
-    if kind == "merge" and (issues.self_merge_waiting(conn, iid) or (
+    if kind == "merge" and not issues.self_merge_landed(conn, iid) and (issues.self_merge_waiting(conn, iid) or (
             row["parent_id"] and not issues._merge_already_landed(conn, row["parent_id"]))):
         return "waiting", _log("[결정 재개 대기] wait:merge 가 함께 달려 "
                                "있다 — 머지 재개가 발사한다")
@@ -4036,6 +4070,8 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
                                "집는다")
     if row["state"] == "hold":
         if _decision_hold_is_ours(conn, iid):
+            # 옛 결정 차단 보류만 여기로 온다. 상태를 안 쓰는 차단(`open`)은 이 답으로 막는 결정이 없어져
+            # (`launchgate.decision_blocked`) 아래 보통 길로 바로 뜬다.
             # 발사분이 없으면 tick 을 기다려도 발사할 수 없다 — 약속하지 않고 바로 아래
             # `no-opts` 와 같은 처리로 간다(이슈 #1047, 실측 #1041). 조정 이슈는 발사분 없이도
             # 조정자 호출로 뜨므로 종전대로 기다린다.
@@ -4072,11 +4108,11 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
         if st == "held":
             # 승인 창에 걸렸다(이슈 #2132) — 그 산 세션이 있으니 띄워도 재발사 가드가 막는다. 알림은 넣는 쪽이 이미 보냈다.
             return st, line
-    # 사람의 답이 방아쇠다 — 띄우지 말라고 넘긴 판도 지나간다(이슈 #1481, `manual`). 그 판은 대개
+    # 사람의 답이 방아쇠다 — 띄우지 말라고 넘긴 판도 앞날 예약도 지나간다(`by="answer"`). 그 판은 대개
     # 세션이 `--no-launch` 로 잔여만 남기고 결정 답을 기다리며 멈춘 바로 그 판이다.
     result = issues._auto_launch(conn, iid, opts,
                                  auto_next=bool(opts.get("auto_next")),
-                                 why=DECISION_RESUME_WHY, manual=True)
+                                 why=DECISION_RESUME_WHY, by="answer")
     if result.startswith("launched"):
         # 판에 정한 모델·effort 가 발사분을 이겼으면 출처에 덧붙인다(이슈 #1400) — 권한 우회·알림은 여전히 발사분
         # 몫이라 출처를 갈아 끼우지 않고 꼬리만 단다. 조정 이슈 갈래는 판에 정한 값을 안 쓴다(`_coord_launch`).
@@ -4094,6 +4130,9 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
         _decision_resume_notify(iid, row["title"], line)
         return "launched", line
     tracker.add_issue_tag(conn, iid, tag)
+    held = launchgate.held_why(result)
+    if held is not None:                 # 답하는 사이 보류·보관이 섰다 — 실패가 아니다
+        return "skipped", _log(f"[결정 재개 안 함] {held} — 표식은 그대로 둔다, 풀고 관제소에서 발사해라")
     line = _log(f"[결정 재개 실패] {result[:150]} (표식 유지, 발사는 "
                 "관제소에서)")
     _decision_resume_notify(iid, row["title"], line)
@@ -5083,7 +5122,7 @@ if __name__ == "__main__":
               flush=True)
     try:
         # 닫혔거나 지워진 이슈에 열린 채 남은 결정(이슈 #570) — 위 셋과 아래
-        # 보류는 살아 있는 이슈만 보므로 대상이 겹치지 않는다. 결정 잡을 한데
+        # 발사 차단은 살아 있는 이슈만 보므로 대상이 겹치지 않는다. 결정 잡을 한데
         # 모아 둔 자리다.
         _settled, _expired = settle_closed_issue_decisions(_now_arg)
         if _settled or _expired:
@@ -5103,11 +5142,11 @@ if __name__ == "__main__":
         print(f"[batch] hold-review 실패: {_e}", file=sys.stderr, flush=True)
     try:
         # 기본값 **없는** 결정의 기한 동작(이슈 #534) — 확정 **뒤**다. 앞에
-        # 두면 방금 확정될 결정이 아직 열려 있어, 같은 tick 이 이슈를 내렸다
-        # 바로 다음 tick 에 되돌리는 왕복이 생긴다.
+        # 두면 방금 확정될 결정이 아직 열려 있어, 같은 tick 이 이슈를 막았다
+        # 바로 다음 tick 에 푸는 왕복이 생긴다.
         _blocked, _freed = hold_undecided_issues(_now_arg)
         if _blocked or _freed:
-            print(f"[batch] decision-hold: 보류 {_blocked}건 · 해제 {_freed}건",
+            print(f"[batch] decision-hold: 막음 {_blocked}건 · 해제 {_freed}건",
                   file=sys.stderr, flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] decision-hold 실패: {_e}", file=sys.stderr,

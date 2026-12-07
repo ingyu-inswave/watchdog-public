@@ -61,7 +61,7 @@ def test_past_line_keeps_the_launch_button(conn, alive):                        
     d = _day(-3)
     i = _mk(conn, f"기다림 {d} — 재기", state="doing", sessions=1)
     line, _f = _head(conn, i)
-    assert _txt(line)[:2] == [f"지난 예약 — {d[5:]} 08:00 에 못 떴다", "까닭: 그날 깨운 기록이 없다. 2회차를 띄울 차례다"]
+    assert _txt(line)[:2] == [f"지난 예약 — {d[5:]} 08:00 에 못 떴다", "까닭: 그날 깨운 기록이 없다 · 다음 08:00 에 뜬다. 2회차를 띄울 차례다"]
     assert len(_launch_forms(line)) == 1 and 'class="btn sm"' in line and "k-past" in line
     tracker.add_log(conn, i, f"{pan_ledger.WAKE_TAG} 판 1 {d} — launched")
     assert _txt(_head(conn, i)[0])[0] == f"지난 예약 — {d[5:]} 에 떴는데 날짜가 그대로다"
@@ -88,13 +88,17 @@ def test_event_reservation_line(conn, alive):                                   
 
 
 def test_blocked_launch_line_never_ran(conn, alive):                                  # noqa: F811
-    """#1736 — 보류에 한 번도 안 돈 이슈도 「보류 중」이 아니라 띄울 차례다."""
-    i = _mk(conn)
-    tracker.add_log(conn, i, "[발사 실패] launch-blocked: 프리플라이트 실패 — x")
-    tracker.update(conn, i, state="hold")
+    """#1736 — 발사가 막힌 이슈는 열림 + 「사람이 띄울 판」 표식이고(`issues.launch_ready_now`), 한 번도 안 돌았어도 띄울 차례다.
+    사람이 보류하면 그 말이 먼저다."""
+    i = _mk(conn, tags=tracker.NO_LAUNCH_TAG)
+    tracker.add_log(conn, i, "[발사 실패] launch-blocked: 프리플라이트 실패 — x — 사람 차례")
     line, _f = _head(conn, i)
     assert _txt(line)[0] == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "보류 중" not in line
+    assert "관제소가 띄우다 실패했다: launch-blocked" in line
     assert len(_launch_forms(line)) == 1 and "멈춤" not in line
+    tracker.update(conn, i, state="hold")
+    line, _f = _head(conn, i)
+    assert "보류 중 — 띄우면 보류가 풀린다" in line and "띄울 차례" not in line
 
 
 def test_landed_line_does_not_fill_the_launch_button(conn, alive):                    # noqa: F811

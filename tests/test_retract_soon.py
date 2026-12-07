@@ -142,6 +142,32 @@ def test_answer_is_not_held_by_a_slow_or_dead_sink(conn, clears, monkeypatch):
     assert _cleared(conn, nid) is None
 
 
+def test_sweep_flushes_once_after_all_clears(conn, clears, monkeypatch):
+    """모아 보내는 거두기(`fn.flush`, 이슈 #2428)는 표지를 다 넘긴 뒤 한 번 부른다. 거둘 행이 없어도 부르고, 실패가 쓸기를 안 깬다."""
+    _ready(conn)
+    seen = []
+
+    def fn(seq):
+        seen.append(seq)
+        return True
+    fn.flush = lambda: seen.append("flush")
+    monkeypatch.setattr(notify, "_CLEARERS", {"ntfy": fn})
+    iid = new_issue(conn, "둘")
+    dids = [tracker.add_decision(conn, iid, title=t, body="b", options=["가", "나"]) for t in ("a", "b")]
+    nids = [_sent_decision_note(conn, d, iid) for d in dids]
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    retract.sweep(conn, agents_state={})
+    assert seen == [f"n{n}" for n in nids] + ["flush"]
+    retract.sweep(conn, agents_state={})
+    assert seen[-2:] == ["flush", "flush"]
+
+    def boom():
+        raise OSError("x")
+    fn.flush = boom
+    assert retract.sweep(conn, agents_state={}) == []
+
+
 def test_no_thread_without_a_clearer():
     """켠 발송처에 거두기 함수가 없으면(시험 기본, discord) 스레드를 안 띄운다."""
     assert retract.clear_decisions_soon() is None

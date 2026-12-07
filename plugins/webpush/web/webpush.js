@@ -133,13 +133,14 @@
   }
 
   /* ── 앱을 열 때 거두기(W4) — 기기에 떠 있는 관제소 알림(표지 `n<원장 id>`) 가운데 원장에서 이미 거둔 것을 닫는다.
-     푸시로 거두는 길(`closeTags`)은 다음 알림이 갈 때까지 기다리므로, 그 사이 화면을 열면 여기서 먼저 닫는다 ── */
+     푸시로 거두는 길(`closeTags`)은 폰에 늦게 닿을 수 있어, 그 사이 화면을 열면 여기서 먼저 닫는다. 상태 카드(`wd.status`)는
+     답할 결정이 없을 때 닫는다(이슈 #2428) ── */
   async function closeResolved(){
     if (!supported() || !tok()) return;
     var r = await reg();
     if (!r) return;
     if (r.active) r.active.postMessage({type: 'wp-flush'});      /* 폰이 못 보낸 수신·탭 기록을 지금 보낸다 */
-    var shown = (await r.getNotifications()).filter(function(n){ return /^n\d+$/.test(n.tag || ''); });
+    var shown = (await r.getNotifications()).filter(function(n){ return /^(n\d+|wd\.status)$/.test(n.tag || ''); });
     if (!shown.length) return;
     var j = await post('/webpush/resolved', {tags: shown.map(function(n){ return n.tag; }).join(',')});
     var done = j.ok && Array.isArray(j.tags) ? j.tags : [];

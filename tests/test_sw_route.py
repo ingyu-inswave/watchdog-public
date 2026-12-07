@@ -71,6 +71,28 @@ def test_sw_push_closes_tags_then_always_shows():
     assert got == [["close", "n1"], ["show", "제목", "n9", icon, 1]] + [["show", "관제소", "", icon, 0]] * 3
 
 
+_CARD = ("var card = function(id, t){ return function(){ return {title: t, body: 'b', tag: 'wd.status', eventId: id, closeTags: ['n1']}; }; };"
+         "self.registration.showNotification = async function(t, o){"
+         " open = open.filter(function(n){ return n.tag !== o.tag; });"
+         " open.push({tag: o.tag, title: t, body: o.body, data: o.data, close: function(){ log.push(['close', o.tag]); }});"
+         " log.push(['show', t, !!o.silent]); };")
+
+
+def test_sw_status_card_replaces_silently_and_keeps_the_newer_count():
+    """상태 카드(이슈 #2428)는 소리 없이 바꾸고, 늦게 온 옛 카드는 떠 있는 새 건수를 안 덮는다. 다른 알림은 소리가 난다."""
+    got = _sw(_CARD + "await push(card('100', '2건')); await push(card('99', '3건')); await push(card('101', '1건'));"
+              "await push(function(){ return {title: 'x', tag: 'n9'}; });")
+    assert [g for g in got if g[0] == "show"] == [["show", "2건", True], ["show", "2건", True], ["show", "1건", True],
+                                                  ["show", "x", False]]
+
+
+def test_sw_status_card_is_not_shown_while_console_is_focused():
+    """관제소 창이 앞에 있으면 카드는 안 띄우고 거두기만 한다. 다른 알림은 그대로 띄운다."""
+    win = "[{url: 'https://wd.example/wd/', focused: true}]"
+    got = _sw(_CARD + "await push(card('100', '2건')); await push(function(){ return {title: 'x', tag: 'n9'}; });", win)
+    assert got == [["close", "n1"], ["show", "x", False]]
+
+
 def test_sw_click_opens_body_button_or_home():
     data = "{url: 'https://wd.example/wd/issues/1', actionUrls: {a1: 'https://wd.example/wd/decisions?d=1&o=1'}}"
     assert _sw(f"await click('', {data}); await click('a1', {data}); await click('', {{}});") == [

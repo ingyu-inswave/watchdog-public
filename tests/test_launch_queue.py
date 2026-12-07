@@ -443,7 +443,7 @@ def test_fill_launch_queue_one_failure_does_not_stop_the_rest(conn, monkeypatch)
 def test_fill_launch_queue_launches_nothing_when_the_agents_lookup_fails(
         conn, monkeypatch, _isolate_dispatch_run_claude):
     """`claude agents` 조회가 실패하면(None) 살아 있는 세션 수를 모른다 — 0 으로 읽으면 매 tick 이 상한만큼
-    또 얹어 상한이 무너지고, 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 보류로 내려간다.
+    또 얹어 상한이 무너지고, 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 사람 몫으로 넘어간다.
     모르면 이번 tick 은 안 띄운다 — 상태·로그는 그대로이고 이유만 요약에 실린다. 조회는 이 경우에도 tick 당
     한 번이고, 조회가 돌아온 다음 tick 이 다시 센다."""
     ready = _claude_issue(conn, "승인됨 — 조회가 돌아오면 뜬다")
@@ -469,11 +469,11 @@ def test_fill_launch_queue_launches_nothing_when_the_agents_lookup_fails(
     "launch-blocked: 프리플라이트 실패 — 디스크 (자원 복구 후 발사는 관제소에서)",
     "launch-skipped: 사슬이 12단 — 폭주 백스톱(MAX_AUTO_CHAIN=12), 발사는 관제소에서",
 ], ids=["failed", "blocked", "skipped"])
-def test_fill_launch_queue_stops_at_the_first_line_that_held_an_issue(conn, monkeypatch, line):
-    """`launch_ready_now` 가 이슈를 보류로 내린 줄(`launch-failed`·`launch-blocked`·`launch-skipped`)이 나오면 이번 tick 은
+def test_fill_launch_queue_stops_at_the_first_failed_launch(conn, monkeypatch, line):
+    """`launch_ready_now` 가 이슈를 사람 차례로 넘긴 줄(`launch-failed`·`launch-blocked`·`launch-skipped`)이 나오면 이번 tick 은
     거기서 멈춘다 — 체계적 실패(ssh·원격 래퍼 고장, 레지스트리 조회 실패·프리플라이트 자원 부족)는 건마다 같은 줄이
-    돌아오고 그때마다 보류와 알림이 쌓이므로, 한 tick 은 이슈를 최대 한 건만 사람 차례로 내리고 나머지는 다음 tick 이
-    다시 시도한다. 조정 이슈가 아닌 이슈의 `launch-blocked` 도 보류라 멈춘다(`coord.retry_later` 는 접두만 보므로
+    돌아오고 그때마다 사람 몫과 알림이 쌓이므로, 한 tick 은 이슈를 최대 한 건만 사람 차례로 넘기고 나머지는 다음 tick 이
+    다시 시도한다. 조정 이슈가 아닌 이슈의 `launch-blocked` 도 그래서 멈춘다(`coord.retry_later` 는 접두만 보므로
     조정 이슈인지까지 봐야 한다)."""
     first = _claude_issue(conn, "먼저")
     second = _claude_issue(conn, "다음")
@@ -488,10 +488,10 @@ def test_fill_launch_queue_stops_at_the_first_line_that_held_an_issue(conn, monk
     n, msg = batch.fill_launch_queue()
     assert n == 0 and tried == [first]
     assert msg.startswith(f"#{first} {line}") and f"#{second} " not in msg
-    assert tracker.get(conn, first)["state"] == "hold"
-    assert tracker.get(conn, second)["state"] == "open"
+    assert (tracker.get(conn, first)["state"], tracker.get(conn, first)["tags"]) == ("open", tracker.NO_LAUNCH_TAG)
+    assert (tracker.get(conn, second)["state"], tracker.get(conn, second)["tags"]) == ("open", "")
     assert not [e for e in tracker.logs(conn, second) if e["text"].startswith("[발사 실패]")]
-    outcome[0] = "launched · deadbeef (승인 대기열 자동 발사)"      # 다음 tick — 첫 건은 보류라 대기열에서 빠졌다
+    outcome[0] = "launched · deadbeef (승인 대기열 자동 발사)"      # 다음 tick — 첫 건은 사람이 띄울 판이라 대기열에서 빠졌다
     n, msg = batch.fill_launch_queue()
     assert n == 1 and tried == [first, second]
 
@@ -512,8 +512,8 @@ def test_fill_launch_queue_goes_on_past_a_coordinator_issue_the_console_could_no
     assert len(_isolate_dispatch_run_claude) == 1
 
 
-def test_fill_launch_queue_stops_after_a_coordinator_issue_that_was_really_held(conn, monkeypatch):
-    """조정 이슈라고 통째로 면제하는 것이 아니다 — 소켓·못 깨웠다 같은 진짜 실패는 `launch_ready_now` 가 보류로 내리므로
+def test_fill_launch_queue_stops_after_a_coordinator_issue_that_really_failed(conn, monkeypatch):
+    """조정 이슈라고 통째로 면제하는 것이 아니다 — 소켓·못 깨웠다 같은 진짜 실패는 `launch_ready_now` 가 사람에게 넘기므로
     그 줄에서 멈춘다(면제는 `launch_ready_now` 항목 7 의 일시 줄뿐이다)."""
     coordinator = _claude_issue(conn, "큰 일", tags="조정")
     plain = _claude_issue(conn, "다음")
@@ -526,7 +526,8 @@ def test_fill_launch_queue_stops_after_a_coordinator_issue_that_was_really_held(
     monkeypatch.setattr(issues, "_auto_launch", fake)
     n, msg = batch.fill_launch_queue()
     assert n == 0 and tried == [coordinator]
-    assert tracker.get(conn, coordinator)["state"] == "hold"
+    assert tracker.NO_LAUNCH_TAG in tracker.get(conn, coordinator)["tags"].split(",")
+    assert tracker.get(conn, coordinator)["state"] == "open"
     assert tracker.get(conn, plain)["state"] == "open"
 
 

@@ -1171,8 +1171,8 @@ def test_card_requirement_lists_attached_issues_and_fields(conn):
     got = requirement.card_data(conn, req)
     assert got["kind"] == "requirement" and got["req_id"] == req
     assert got["requester"] == "백운학" and got["recipient"] == "박상도"
-    assert got["issues"] == [{"id": a, "title": "가", "status": tracker.get(conn, a)["state"]},
-                             {"id": b, "title": "나", "status": "done"}]
+    assert got["issues"] == [{"id": a, "title": "가", "status": tracker.get(conn, a)["state"], "word": "열림"},
+                             {"id": b, "title": "나", "status": "done", "word": "완료"}]
     assert got["suggest_count"] == 0 and got["questions"] == [] and got["questions_from"] is None
     assert got["rounds"] == []
     assert got["req_title"] == "요건" and got["questions_state"] == "none" and got["decisions_open"] == 0

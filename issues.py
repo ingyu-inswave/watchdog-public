@@ -35,6 +35,7 @@ import issue_file
 import issue_file_view
 import issue_report
 import issue_summary
+import launchgate  # 자동 발사 문(이슈 #20018) — launchgate 는 issues 를 안 부른다
 import ledger
 import links
 import merge_band  # 머지 진행 띠(이슈 #1328) — merge_band 는 issues 를 안 부른다
@@ -213,10 +214,11 @@ def _team_locked_fail(iid, e):
                         + _back_card(iid), active="/issues"), ""
 
 
-def _pill_for(row):
+def _pill_for(row, word=""):
+    """저장된 상태의 알약 — `word` 는 상태 이름 대신 쓸 낱말이다(색은 상태 그대로)."""
     kind = {"open": "idle", "doing": "warn", "hold": "idle", "done": "ok"}
     return ui.pill(kind.get(row["state"], "idle"),
-                   tracker.STATE_LABEL.get(row["state"], row["state"]))
+                   word or tracker.STATE_LABEL.get(row["state"], row["state"]))
 
 
 def _src_frag(row):
@@ -2590,6 +2592,20 @@ def _session_close_refusal(iid, route):
         f'닫기는 {bin_}/issue-close {iid} "<한 줄 요약>" --end <완료|절단|인계> · '
         f'후속 인계는 {bin_}/issue-followup {iid} "<제목>" --body-file <잔여.md>')
         + _back_card(iid), active="/issues"), ""
+
+
+def _session_hold_refusal(iid, was, to) -> str:
+    """세션이 이슈를 보류로 바꾸려 하면 거절 글, 아니면 ''(이슈 #20018). 보류는 사람만 세운다 — 세션이 기다리는 것은 날짜나
+    사건이고, 보류로 두면 아무도 다시 안 띄운다. 앞 상태(`was`)가 이미 보류면 거는 것이 아니다(편집 폼은 지금 상태를 되보낸다).
+    상태를 바꾸는 네 길(`issue set`·상태 폼·사이드바·편집 폼)이 아무것도 쓰기 전에 부른다."""
+    if to != "hold" or was in (None, "hold") or not disposition.from_session():
+        return ""
+    return (f"보류는 사람만 세운다 — #{iid} 를 바꾸지 않았다(이슈 #20018). 기다리는 것이면 "
+            f'{cli_bin_for(auth.current())}/issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>" --pan <판>')
+
+
+def _hold_refused_page(iid, why):
+    return 409, ui.page("이슈", ui.alert("세션은 보류를 걸지 못한다", why) + _back_card(iid), active="/issues"), ""
 
 
 def _register_ask_gate(conn, iid, form, action):
@@ -5451,6 +5467,8 @@ def handle_update(iid, form):
         try:
             prev_row = tracker.get(conn, iid)
             prev_state = prev_row["state"] if prev_row else None
+            if why := _session_hold_refusal(iid, prev_state, new_state):
+                return _hold_refused_page(iid, why)
             team_was = _team_was(conn, iid) if prev_row else None
             if new_state == "done" and prev_state not in (None, "done"):
                 refused = _session_close_refusal(iid, "편집 폼 저장(/issues/<N>)")
@@ -5592,8 +5610,10 @@ def handle_state(iid, form):
     try:
         conn = tracker.connect()
         try:
+            prev = tracker.get(conn, iid)
+            if why := _session_hold_refusal(iid, prev and prev["state"], new_state):
+                return _hold_refused_page(iid, why)
             if new_state == "done":
-                prev = tracker.get(conn, iid)
                 if prev is not None and prev["state"] != "done":
                     refused = _session_close_refusal(iid, "상태 폼(/issues/<N>/state)")
                     if refused is not None:
@@ -5601,6 +5621,8 @@ def handle_state(iid, form):
                 warn = _register_ask_gate(conn, iid, form, "state")
                 if warn is not None:
                     return warn
+            if new_state == "open" and prev is not None and prev["state"] == "hold":
+                new_state = tracker.released_state(conn, iid)
             ok = tracker.update(conn, iid, state=new_state)
             if ok:
                 import sessionlist  # 함수 안 — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
@@ -5656,6 +5678,8 @@ def handle_set(iid, form):
             prev = tracker.get(conn, iid)
             if prev is None:
                 return 404, ui.page("이슈", ui.empty("없는 이슈다"), active="/issues"), ""
+            if why := _session_hold_refusal(iid, prev["state"], fields.get("state")):
+                return _hold_refused_page(iid, why)
             if "assignee" in fields:
                 why = _assignee_refusal(conn, iid, fields["assignee"])
                 if why:
@@ -5670,6 +5694,8 @@ def handle_set(iid, form):
                 warn = _register_ask_gate(conn, iid, form, "set")
                 if warn is not None:
                     return warn
+            if fields.get("state") == "open" and prev["state"] == "hold":
+                fields["state"] = tracker.released_state(conn, iid)
             if fields:
                 saved = tracker.update(conn, iid, **fields)
                 if (saved and fields.get("state") == "done"
@@ -6284,12 +6310,15 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                     # 거절하지만 여기서 먼저 걸러 안 쏜 이유를 응답·알림에 말한다(보관과 같은 까닭) —
                     # 2026-09-18 #670 의 `--no-launch` 후속 #671 을 바로 뒤 `issue-close 670` 이 띄웠다.
                     nxt_manual = tracker.NO_LAUNCH_TAG in (nxt["tags"] or "").split(",")
+                    # ⑥ 나머지 까닭(사람 보류·결정 차단·앞날 예약)은 문(`launchgate`)이 말한다(이슈 #20018).
+                    nxt_held = "" if nxt_has_sess or nxt_wait or nxt_arch or nxt_manual else (
+                        launchgate.block(conn, tracker.get(conn, nxt["id"]), by="event") or "")
                     if (not nxt_has_sess and not nxt_wait and not nxt_arch
-                            and not nxt_manual and nxt["state"] == "open"):
+                            and not nxt_manual and not nxt_held and nxt["state"] == "open"):
                         try:
                             launched = _auto_launch(conn, nxt["id"],
                                                     last_launch0 or last0,
-                                                    why="다음 판 이어발사")
+                                                    why="다음 판 이어발사", by="event")
                         except sqlite3.Error as e:
                             launched = (f"launch-failed: DB 조회 실패({e}) — "
                                         "발사는 관제소에서")
@@ -6310,6 +6339,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                             f"\nnext-archived: {nxt['archived_until']} 까지 "
                             "보관 중이라 발사하지 않았다 — 기한이 차면 판정 "
                             "큐로 돌아온다")
+                    if nxt_held:
+                        next_line += f"\nnext-held: {nxt_held} — 발사하지 않았다"
                     if launched:
                         next_line += "\n" + launched
                     # 알림 문구 분기(독립 리뷰 I1) — 이미 세션이 붙은 판에
@@ -6331,6 +6362,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                         # 일을 줄이는 대신 늘린다(`remind` 에 같은 판단이 있다).
                         note_body = (f"{nxt['archived_until']} 까지 보관 중이다 "
                                      "— 기한이 차면 판정 큐로 돌아온다")
+                    elif nxt_held:
+                        note_body = f"{nxt_held} — 띄우지 않았다"
                     else:
                         note_body = "이전 판이 닫혔다 — 확인 후 발사해라"
                     next_note = (nxt["id"], nxt["title"], note_body)
@@ -8186,6 +8219,17 @@ def self_merge_waiting(conn, iid: int) -> bool:
     return last is not None and last["kind"] == SELF_WAIT_EV
 
 
+def self_merge_landed(conn, iid: int) -> bool:
+    """자기 머지 대기가 서 있는데 그 머지는 이미 들어왔나(이슈 #20018) — 발사 문에 막혀 `batch._resume_self` 가 되돌린 대기다.
+
+    그 착지는 다시 오지 않는다. 「올 머지」로 읽으면 사람의 답이 영영 안 올 것을 기다리고, 나중에 건 예약을 다음 머지가 이긴다."""
+    if not self_merge_waiting(conn, iid):
+        return False
+    rid = _last_merge_wait(conn, iid)["detail"] or ""
+    req = tracker.merge_req(conn, int(rid)) if rid.isdigit() else None
+    return req is not None and req["state"] == "merged"
+
+
 def awaited_open_request(conn, iid: int) -> dict | None:
     """`merge-request --wait` 로 기다리는 머지 요청 행(이슈 #2360) — 아직 열려 있을 때만, 아니면 None.
 
@@ -8296,37 +8340,17 @@ def _continue_round(conn, iid, bg):
     sess = tracker.sessions_for(conn, iid)
     last = sess[0] if sess else {}
     row = tracker.get(conn, iid)
-    # **보류가 맨 앞이다**(재리뷰). 여기는 `_auto_launch` 를 부르는 자리 중
-    # 하나다(자리 목록과 자리별 게이트는 `tracker.launch_queue` 주석). 큐
-    # `tracker.launch_queue` · 머지 `merge_waiters` · 닫기 다음 판의
-    # `state == "open"` 가드 · push `push_waiters` · 결정 재개
-    # `batch.resume_on_decision`(이슈 #580)은 저마다 `hold` 를 거르고, 인계
-    # 후속은 방금 만든 열린 이슈라 거를 것이 없지만, 코드 코멘트 발사
-    # (`console._launch_for_comment`)는 거르지 않는다. 여기만 안 막으면
-    # 세션은 뜨는데 `_mark_doing(auto=True)` 가 상태를 안 덮어 **화면은
-    # "보류"인데 세션은 도는** 자기모순이 난다. 이 판의 태스크 5 가 기계로
-    # hold 를 만들기 시작하면서 도달률이 올라갔다 — 실측 2026-09-13: 세션이
-    # 붙었는데 상태가 `doing` 이 아닌(= 보류 잡이 내릴 수 있는) 열린 이슈가
-    # 라이브에 5건이고 그중 하나는 `auto_next=1` 이다.
-    if row is not None and row["state"] == "hold":
-        line = ("미발사 — 이 이슈는 보류(hold)다(막는 결정에 답하면 "
-                "풀린다, 발사는 그 뒤 관제소에서)")
-    elif row is not None and (row["archived_until"] or "") > tracker.today_str():
-        # 보관 게이트(재리뷰 N3). 방아쇠가 밤중의 배치가 아니라 이 이슈에
-        # 붙어 도는 세션이지만, 결과는 바로 위 `hold` 갈래가 막는 것과 같은
-        # 자기모순이다 — **화면에는 없는데 세션은 돈다.** 이 게이트가 선
-        # 자리와 없는 자리는 `tracker.launch_queue` 주석 한 곳이 센다 —
-        # 주석마다 개수를 단언하면 코드와 어긋나고(이슈 #712 사고의 뿌리),
-        # 그 조합을 남기지 않는다.
-        line = (f"미발사 — {row['archived_until']} 까지 보관 중이다"
-                "(기한이 차면 판정 큐로 돌아온다, 발사는 그 뒤 관제소에서)")
+    # 문(`launchgate`)이 맨 앞이다 — 보류나 보관 위로 띄우면 화면은 멈췄다고 하는데 세션은 돈다(`_mark_doing(auto=True)` 는
+    # 보류를 안 덮는다). 회차 백스톱보다 앞인 것은 막힌 이슈에 백스톱 로그·알림을 남기지 않으려는 것이다.
+    if held := launchgate.block(conn, row, by="own"):
+        line = f"미발사 — {held}(발사는 관제소에서)"
     elif (rounds := rounds_since_landing(conn, iid)) >= MAX_AUTO_CHAIN:
         # 회차는 마지막 머지 착지 뒤만 센다(이슈 #1779 D5, `rounds_since_landing`).
         line = backstop_skip(conn, iid, rounds)
     else:
         try:
             line = _auto_launch(conn, iid, last_launch or last,
-                                why="합격선 안 이어달리기",
+                                why="합격선 안 이어달리기", by="own",
                                 caller=bg, lease_kind="continue")
         except sqlite3.Error as e:
             line = (f"launch-failed: DB 조회 실패({e}) — 잔여는 기록됐다, "
@@ -8334,33 +8358,32 @@ def _continue_round(conn, iid, bg):
     return line
 
 
-def _reopen_closed_for_round(conn, iid, title) -> str:
+def _reopen_closed_for_round(conn, iid, title, state="open") -> str:
     """닫힌(`done`) 이슈에 다음 회차를 이어붙이면 그 이슈를 다시 연다(이슈 #1863) — 응답에 실을 한 줄, 안 열었으면 ''.
 
     닫은 뒤 사람이 같은 세션에 새 지시를 주면 세션은 닫힌 합격선 이슈에 `issue-followup` 을 친다. 닫힌 채 두면
     `tracker.add_issue_tag` 가 `wait:merge` 를 안 붙이고, 착지 깨우기(`batch._resume_self`)·push 재개
     (`batch.push_waiters`)도 닫힌 이슈를 건너뛰어, 응답은 「띄운다」고 찍는데 아무것도 안 뜬다(#1833). 열기는
     `tracker.update` 라 reopen 사건이 남는다. 이어붙이기 갈래의 거절(409)을 다 지난 뒤에 부른다 — 거절한 호출이
-    이슈를 열어 두면 안 된다."""
+    이슈를 열어 두면 안 된다. 날짜를 기다리는 인계는 `state="doing"` 으로 연다 — 열림이면 승인 대기열이 집을 일감으로 선다."""
     row = tracker.get(conn, iid)
     if row is None or row["state"] != "done":
         return ""
-    tracker.update(conn, iid, state="open")
+    tracker.update(conn, iid, state=state)
     tracker.add_log(conn, iid, f"[다시 열기] 닫힌 이슈에 다음 회차를 이어붙였다 — {title}")
     return "다시 열었다 — 닫힌 이슈에 다음 회차를 이어붙였다"
 
 
-def _wait_merge_refusal(row) -> str:
-    """같은 이슈 `--wait-merge` 를 받지 않는 갈래(이슈 #1863) — 거절 글, 받으면 ''. 보류는 사람이 답해야 풀리고 보관은
-    기한까지 화면에서 빠진 이슈라, 착지 깨우기(`batch._resume_self`·`_wake_same_issue`)가 띄우지 않는다. 받아 두면
-    「띄운다」고 찍고 안 띄운다."""
-    if row["state"] == "hold":
-        return ("--wait-merge 거절 — 이 이슈는 보류(hold)다. 착지해도 다음 회차를 띄우지 않으니 기다림을 걸지 않았다 "
-                "(막는 결정에 답해 보류를 푼 뒤 다시 쳐라) — 아무것도 남기지 않았다")
-    if (row["archived_until"] or "") > tracker.today_str():
-        return (f"--wait-merge 거절 — 이 이슈는 {row['archived_until']} 까지 보관 중이다. 착지해도 다음 회차를 띄우지 "
-                "않으니 기다림을 걸지 않았다(보관을 푼 뒤 다시 쳐라) — 아무것도 남기지 않았다")
-    return ""
+def _wait_merge_refusal(conn, row) -> str:
+    """같은 이슈 `--wait-merge` 를 받지 않는 갈래(이슈 #1863) — 거절 글, 받으면 ''. 착지 깨우기와 같은 문(`launchgate`, 자기
+    머지 대기는 `own`)이 막는 이슈다. 받아 두면 「띄운다」고 찍고 안 띄운다. 띄우지 말라고 넘긴 표식은 묻지 않는다 — 이 명령이
+    그 표식을 떼거나(`--no-launch` 면) 일부러 단다."""
+    tags = ",".join(t for t in (row["tags"] or "").split(",") if t != tracker.NO_LAUNCH_TAG)
+    why = launchgate.block(conn, {**row, "tags": tags}, by="own")
+    if not why:
+        return ""
+    return (f"--wait-merge 거절 — {why}. 착지해도 다음 회차를 띄우지 않으니 기다림을 걸지 않았다"
+            "(막은 것을 푼 뒤 다시 쳐라) — 아무것도 남기지 않았다")
 
 
 def _handoff_continue(conn, iid, title, body, launch, do_push, bg, preset=None):
@@ -8371,11 +8394,8 @@ def _handoff_continue(conn, iid, title, body, launch, do_push, bg, preset=None):
     로그는 시각이 함께 남아 회차 순서도 읽힌다. 제목만이 아니라 `--body-file`
     본문까지 남기는 이유는 `_log_continue_body` 참조(독립 리뷰 I4).
 
-    자동 발사 게이트는 **셋**이다. 먼저 `hold` — 여기도 `_auto_launch` 를
-    부르는 자리(자리 목록은 `tracker.launch_queue` 주석)라, 안 막으면 보류
-    이슈 위로 다음 회차가 뜬다(재리뷰).
-    그다음이 **보관**이다(이슈 #712): 화면에는 없는데 세션은 도는, `hold` 와
-    같은 부류의 자기모순을 막는다. 마지막이 폭주 백스톱이다(독립 리뷰 I3) —
+    자동 발사 게이트는 **둘**이다(`_continue_round`). 먼저 자동 발사 문(`launchgate`, `by="own"`) —
+    사람 보류·보관·결정 차단 위로 다음 회차를 띄우지 않는다. 그다음이 폭주 백스톱이다(독립 리뷰 I3) —
     `_auto_launch` 의 사슬 길이로는 못 잰다. 이어붙이기는 같은 id 로 부르니
     사슬이 안 자란다(실측: 16회 연속 이어달리기에 사슬 길이 1, 발사 16회).
     이 갈래의 깊이는 사슬이 아니라 **회차 수**다 — 마지막 머지 착지 뒤의 회차만 센다(이슈 #1779 D5).
@@ -8467,7 +8487,7 @@ def _handoff_wait_merge(conn, iid, title, body, bg, preset=None, launch=""):
     응답 첫 줄은 `_handoff_continue` 와 같은 `continue #<iid>` 다 — `bin/issue-followup` 이 이 줄을 보고
     owner·dep 를 건너뛴다(새 이슈가 없다). preset·`launch='0'` 은 `_handoff_continue` 와 같은 뜻이다 — 판에
     정한 발사 옵션은 착지 때 깨우는 발사가 쓰고, `--no-launch` 표식은 그 깨우기도 막는다."""
-    refusal = _wait_merge_refusal(tracker.get(conn, iid))
+    refusal = _wait_merge_refusal(conn, tracker.get(conn, iid))
     if refusal:
         return 409, refusal
     reqs = tracker.merge_reqs_for(conn, iid)
@@ -8574,9 +8594,10 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     판 있음 검사도 거기서 한다 — 조건 글이 한 줄이 아니면 400). 그 판을 그 날짜에 이미 깨웠으면(`pan_ledger.pan_woken`)
     400 이다 — 깨운 (판, 날짜)는 다시 깨우지 않으니 받으면 영영 안 깬다.
 
-    그 뒤 옛 `hold:no-launch` 표식을 떼고 `[잔여] {title}`·`[잔여 본문]` 을 남기고, 남은 판(`unfinished`)이 모두 기다림이면 이슈를 보류로 내리고 사건
-    `pan_wait_block`(detail `<판>:<날짜>`)을 남기고 부른 세션의 정지를 예약한다(`_handoff_wait_merge` 와 같은 규칙).
-    할 수 있는 판이 남았으면 보류로 내리지 않고 정지도 예약하지 않는다 — 그 세션이 다음 판을 잇는다. 응답 첫 줄은
+    그 뒤 닫힌 이슈면 진행으로 다시 열고(닫힌 채면 깨우기가 안 본다) 옛 `hold:no-launch` 표식을 떼고 `[잔여] {title}`·
+    `[잔여 본문]` 을 남긴다. 남은 판(`unfinished`)이 모두 기다림이면 사건 `resv_on`(detail `<판>:<날짜>`)을 남기고 부른 세션의
+    정지를 예약한다(`_handoff_wait_merge` 와 같은 규칙). 이슈 상태는 쓰지 않는다 — 보류는 사람만 세운다(이슈 #20018). 이미
+    사람이 보류한 이슈면 그 사실을 응답에 싣는다. 할 수 있는 판이 남았으면 정지를 예약하지 않는다 — 그 세션이 다음 판을 잇는다. 응답 첫 줄은
     `continue #<iid>` 다(`bin/issue-followup` 이 owner·dep 를 건너뛴다)."""
     import hold_review     # 지연 import — hold_review 는 issues 를 함수 안에서만 부른다(순환 없음)
     row = tracker.get(conn, iid)
@@ -8616,6 +8637,7 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     code, text = pan_ledger.apply(conn, iid, k, f"기다림 {day} — {cond}")
     if code != 200:
         return code, f"{text}\n— 아무것도 남기지 않았다"
+    reopened = _reopen_closed_for_round(conn, iid, title, state="doing")
     if preset:
         tracker.update(conn, iid, **preset)
     # 새 의사가 자기 옛 `--no-launch` 표식을 이긴다(`_handoff_continue` 와 같은 까닭) — 안 떼면 그날 발사가 거절된다(#2118).
@@ -8623,17 +8645,20 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     tracker.add_log(conn, iid, f"[잔여] {title}")
     _log_continue_body(conn, iid, body)
     out = [f"continue #{iid} — {OPS_SVC_BASE}/issues/{iid}"]
-    rest = pan_ledger.unfinished(pan_ledger.parse_ledger(tracker.get(conn, iid)["body"] or ""))
+    row = tracker.get(conn, iid)
+    rest = pan_ledger.unfinished(pan_ledger.parse_ledger(row["body"] or ""))
     nxt = next((p for p in rest if p.state != "기다림"), None)
     if nxt is not None:
-        out.append(f"판 {k} 기다림 — 이어서 판 {nxt.k} 를 하라(보류로 내리지 않았다)")
+        out.append(f"판 {k} 기다림 — 이어서 판 {nxt.k} 를 하라")
+        out += [reopened] if reopened else []
         out.append("이 이슈는 닫지 마라 — 합격선을 다 채웠을 때 닫는다")
         return 200, "\n".join(out)
-    tracker.update(conn, iid, state="hold")
-    tracker.add_event(conn, pan_ledger.WAIT_BLOCK_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{day}")
+    tracker.add_event(conn, pan_ledger.RESV_ON_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{day}")
     scheduled, stop_line = _stop_caller(conn, iid, bg)
-    out.append(f"hold — 판 {k} 를 {day} 에 다시 띄운다." + (_STOPPING if scheduled else "")
-               + _preset_note(tracker.get(conn, iid)))
+    out.append(f"예약 — 판 {k} 를 {day} 에 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row))
+    if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid):
+        out.append("사람이 보류했다 — 풀어야 그날 뜬다")
+    out += [reopened] if reopened else []
     out.append(stop_line)
     out.append("이 이슈는 닫지 마라 — 합격선을 다 채웠을 때 닫는다")
     return 200, "\n".join(out)
@@ -8903,7 +8928,7 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                     "됐을 수 있다. 재등록하지 말고 관제소에서 확인해라"])
             if do_launch:
                 try:
-                    out.append(_auto_launch(conn, new_id, last_launch or last))
+                    out.append(_auto_launch(conn, new_id, last_launch or last, by="event"))
                 except sqlite3.Error as e:
                     # _auto_launch 내부 SELECT 실패 — 발사 여부만 불명이다.
                     out.append(f"launch-failed: DB 조회 실패({e}) — 후속 "
@@ -8966,16 +8991,15 @@ def _inherited_skip_perms(last, d):
 
 def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                  prompt_override="", perm_mode="", caller="", lease_kind="",
-                 skip_perms_override=None, use_preset=True, manual=False):
+                 skip_perms_override=None, use_preset=True, by="event"):
     """후속 이슈에 새 세션 자동 발사(이슈 #30 추가요건 — "끝날 때까지").
     why(이슈 #107 7항)는 push 재개(batch.resume_on_push)가 같은 발사 경로를 쓰기 위한
     매듭이다. auto_next 는 새 발사 행에 박제만 한다 — 넘기는 세 길(닫기 뒤 다음 판·
     이어달리기·인계 후속)이 그 값을 게이트로 읽던 것을 이슈 #1481 에서 걷었다.
 
-    **띄우지 말라고 넘긴 판(`hold:no-launch`, 이슈 #1481)은 거절한다** — `manual=True` 만
-    지나간다. manual 은 사람 손이 방아쇠인 길이다(결정 답 재개 `batch.resume_on_decision`·
-    코드 코멘트 발사 `console._launch_for_comment`). 그 길로 뜨면 `_mark_doing` 이 표식을 뗀다. 세션 목록 다시
-    띄우기(`sessionlist.handle_launch`)는 이 함수가 아니라 손 발사 길(`_quick_launch`)을 탄다(이슈 #1487).
+    **by 는 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 이름이다** — 부르는 자리마다의 값은
+    `tracker.launch_queue` 주석이 정본이다. 고르는 쪽이 이미 물었어도 발사 바로 앞에서 한 번 더 묻고, 막히면
+    `launch-held: <까닭>` 을 돌려준다. 막힌 것은 실패가 아니라 로그도 알림도 남기지 않는다.
 
     prompt_override(이슈 #142 2항 — 예약 발사): 예약 시점에 사람이 직접 고친
     프롬프트가 있으면 그 본문을 쓴다(빈 값이 기본 — session_prompt 재생성).
@@ -9064,9 +9088,8 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     held = _migrate_hold_line(new_row)
     if held:
         return held
-    if not manual and new_row and tracker.NO_LAUNCH_TAG in (new_row.get("tags") or "").split(","):
-        return (f"launch-skipped: 띄우지 말라고 넘긴 판이다(태그 {tracker.NO_LAUNCH_TAG}) — "
-                "발사는 관제소에서")
+    if held := launchgate.block(conn, new_row, by=by):
+        return launchgate.held_line(held)
     if coord.is_coord(new_row):
         # 사슬 백스톱보다 앞이다 — 백스톱은 트리 전체를 세서 조각이 11개면 조정 이슈의 결정
         # 재개까지 launch-skipped 가 된다. 가드보다도 앞이다 — 아니면 쉬는 조정자가 「쉬는
@@ -9583,7 +9606,7 @@ def handle_coord_launch_api(frag, caller):
 
     6단계: 원장의 model·effort 로 `_auto_launch` 를 부른다 — `skip_perms=1`·`notify=1`·`auto_next=0`(조각은
     서로를 잇지 않는다), 방향은 do. 조각은 사슬 백스톱을 건너뛰고 발사문에 조각 꼬리를 싣는다(`_auto_launch`).
-    성공 줄은 `launched` 로 시작한다. 그 밖(`launch-blocked`·`launch-failed`·`launch-skipped`)은 줄을 그대로
+    성공 줄은 `launched` 로 시작한다. 그 밖(`launch-held`·`launch-blocked`·`launch-failed`·`launch-skipped`)은 줄을 그대로
     409 로 싣는다.
 
     7단계: 띄웠으면 조정 이슈와 조각 이슈에 `[조정] 조각 #N 발사(model·effort)` 를 남긴다. 세션은 이미 떴으니 이
@@ -9605,7 +9628,7 @@ def handle_coord_launch_api(frag, caller):
             # 시점의 명시 선택이다. 판에 정한 값을 태우면 아래 7단계 로그 「발사(model·effort)」가 거짓이 된다.
             line = _auto_launch(conn, frag, {"model": model, "effort": effort,
                                              "skip_perms": 1, "notify": 1},
-                                auto_next=False, why="조정 발사", use_preset=False)
+                                auto_next=False, why="조정 발사", use_preset=False, by="own")
             if not line.startswith("launched"):
                 return 409, {"ok": False, "msg": line}
             note = f"{coord.CALL_LOG_TAG} 조각 #{frag} 발사({model}·{effort})"
@@ -9637,6 +9660,11 @@ def _not_ready_reason(conn, row):
     return "보관 중이거나 조정 조각이다"
 
 
+# 승인 대기열 발사가 실패해 사람에게 넘긴 줄 — 이슈 상세의 까닭 줄(`next_view._mark_reason`)이 이 꼴로 「사람이 띄울 판」 표식을
+# 누가 달았는지 가른다.
+LAUNCH_READY_FAIL_HEAD, LAUNCH_READY_FAIL_TAIL = "[발사 실패]", " — 사람 차례"
+
+
 def launch_ready_now(conn, iid, why, *, live=None):
     """승인된 이슈 한 건의 발사를 지금 시도한다(이슈 #914 spec 4.3). 한 줄을 돌려준다.
 
@@ -9648,7 +9676,7 @@ def launch_ready_now(conn, iid, why, *, live=None):
     2. 대기열 조건(열림·담당 클로드·칩 🟢·보관·조각 아님)을 못 채우면 그 까닭으로
        「대기」다. 선행 미완료·결정 남음이 여기서 걸린다.
     3. 살아 있는 클로드 세션 수를 모르면(`claude agents` 조회 실패) 「대기 — 살아 있는 세션 수를
-       모른다」 — 안 띄우고 상태도 안 바꾼다(보류가 아니다, 조회가 돌아오면 다음 호출이 센다).
+       모른다」 — 안 띄우고 아무것도 안 바꾼다(조회가 돌아오면 다음 호출이 센다).
        센 수가 있으면 상한 − 세션 수가 0 이하일 때 「대기 — 자리 없음」.
     4. 대기열에서 이 이슈보다 앞선 🟢 가 빈 자리를 다 차지하면 「대기 — 순번」 —
        즉시 시도가 대기열 순서(`_QUEUE_ORDER`)를 새치기하지 않는다.
@@ -9671,19 +9699,25 @@ def launch_ready_now(conn, iid, why, *, live=None):
        없는 큐 발사, `auto_next=False` 는 박제값일 뿐 게이트가 아니다(이슈 #1481 — 이 세션이
        넘기면 다음 세션은 이 값과 상관없이 뜬다), `skip_perms_override=True` 는
        사람 없는 세션이 권한 프롬프트 앞에 서지 않게 하는 것이다.
-    7. `launched` 가 아니면(`launch-failed`·`launch-blocked`·`launch-skipped`) 보류로
-       내리고 `[발사 실패] <줄> — 사람 차례` 를 남긴다(계획 P1). 선점한 이슈는 진행에서
-       보류로 내려간다. 이 두 쓰기의 예외는 아래 예외 계약을 탄다. 셋 다 문구가 「발사는
-       관제소에서」이고, `launch-blocked` 는 나올 때마다 차단 알림을 낸다 — 상태를 안
-       바꾸면 tick 이 10분마다 같은 알림을 쌓는다. **조정 이슈의 일시 결과는 예외다** —
+    7. `launched` 가 아니면(`launch-failed`·`launch-blocked`·`launch-skipped`) 「사람이 띄울 판」
+       표식(`tracker.NO_LAUNCH_TAG`)을 달고, 선점한 이슈를 진행에서 열림으로 되돌리고,
+       `[발사 실패] <줄> — 사람 차례` 를 남긴다(계획 P1, 이슈 #20018 — 보류는 사람만 세운다).
+       **표식이 먼저다** — 거꾸로면 열림·표식 없음인 틈에 다른 tick 이 같은 이슈를 집는다. 되돌림은
+       조건부라 그새 사람이 바꾼 상태는 안 덮는다. 이 쓰기들의 예외는 아래 예외 계약을 탄다. 셋 다 문구가 「발사는
+       관제소에서」이고, `launch-blocked` 는 나올 때마다 차단 알림을 낸다 — 표식이
+       없으면 tick 이 10분마다 같은 알림을 쌓는다. 사람이 띄우면 표식은 떨어진다. **조정 이슈의 일시 결과는 예외다** —
        `_auto_launch` 가 조정 이슈를 `_coord_launch` 로 일찍 돌려보내 그 알림 자리를 안
        탄다. `coord.retry_later` 가 말하는 줄(방금 띄웠다·깨우는 중·인계 중의
        `launch-blocked`, 콘솔에 못 물어봄 — tick 은 콘솔 밖이라 조정자를 콘솔 경유로
-       부른다)은 알림 없이 다음 호출이 다시 시도하는 몫이라, 보류도 로그도 없이 줄만
+       부른다)은 알림 없이 다음 호출이 다시 시도하는 몫이라, 표식도 로그도 없이 줄만
        돌려주고 다음 tick 이 다시 시도한다. 조정 이슈의 그 밖의 실패(소켓·못 깨웠다·
-       콘솔이 낸 예외)는 일반 이슈처럼 보류로 내린다.
+       콘솔이 낸 예외)는 일반 이슈처럼 표식을 단다.
 
-    선점의 부수효과: 발사가 실패해 보류로 내려간 이슈도, 예외로 끝나 열림으로 되돌린 이슈도
+    8. 문에 막힌 줄(`launch-held`, 이슈 #20018)은 실패가 아니다 — 고른 뒤에 막는 것이 생겼다(그새 예약을
+       걸었다). 선점만 열림으로 되돌리고 표식도 로그도 없이 「대기 — <까닭>」을 돌려준다. 다음 tick 은 칩이
+       그 이슈를 안 고른다.
+
+    선점의 부수효과: 발사가 실패해 표식을 단 이슈도, 예외로 끝나 열림으로 되돌린 이슈도
     `started_at`(첫 착수 시각)이 이 시도 시각으로 박힌다. 선점이 진행 전이라서이고, COALESCE
     라 나중의 진짜 착수가 그 값을 덮지 않는다.
 
@@ -9693,22 +9727,22 @@ def launch_ready_now(conn, iid, why, *, live=None):
 
     **예외 계약**: 예외(`_auto_launch` 의 sqlite 예외 등)는 삼키지 않고 호출자에게 올린다.
     세 호출자는 저마다 감싸되 줄은 한 도우미(`launch_exception_line`)로 만든다. 선점 뒤의 예외는
-    두 자리에서 난다. `_auto_launch` 자신과, 위 7 의 보류 쓰기(`update`·`add_log`)다(재리뷰 2 I-1).
+    두 자리에서 난다. `_auto_launch` 자신과, 위 7 의 쓰기(`add_issue_tag`·`update`·`add_log`)다(재리뷰 2 I-1).
     어느 쪽이든 올리기 전에 선점을 푼다(`_unclaim_if_no_new_session`, 최종 리뷰 FR6). 실패한 시도의
     열린 트랜잭션을 되돌리고, 이번 시도 전후로 이슈의 세션 행(`issue_session`) 수가 늘지
     않았으면 진행을 열림으로 조건부 되돌린다(`expect={"state": "doing", "owner": "claude"}`,
-    그새 남이 바꾼 것은 안 덮는다 — 보류가 커밋된 뒤 로그만 죽었으면 보류 그대로다). 이슈는
-    대기열에 남아 다음 tick 이 다시 띄운다. 선점이 생기기 전의 자가 치유와 같다. `_auto_launch`
+    그새 남이 바꾼 것은 안 덮는다). 표식을 달기 전에 죽었으면 이슈는
+    대기열에 남아 다음 tick 이 다시 띄우고, 표식이 커밋된 뒤면 사람이 띄울 판으로 남는다. 선점이 생기기 전의 자가 치유와 같다. `_auto_launch`
     의 현실의 예외는 세션을 띄우기 전에 난다. 가드가 쓰는 `[정지 후 발사]` 로그가 잠금에 걸리는
     경우가 그렇다. 띄운 뒤의 단계(`_mark_doing`, `add_session`, `_resolve_sid`)는 예외를 올리지
     않는다. 행 수가 늘었으면 세션이 뜬 것이라 진행으로 둔다.
-    풀지 않는 경우가 하나 있다. 상태 쓰기(`update`)가 죽었는데 그 실패 줄이 세션이 떴을 수도 있다고
+    풀지 않는 경우가 하나 있다. 위 7 의 쓰기가 죽었는데 그 실패 줄이 세션이 떴을 수도 있다고
     말하면(`_spawn_ruled_out` 가 아니라고 한다 — `launch-failed: rc=0` 과 `run_claude` 예외 줄, 최종
     리뷰 FR11) 진행으로 둔다. 되돌리면 다음 tick 이 같은 이슈를 또 띄우는데 중복이 미실행보다 비싸다.
     도우미의 줄이 세션을 확인하라고 말한다.
     남는 중복 위험은 둘이다. 세션이 떴는데 그 행 쓰기가 sqlite 밖의 예외(프로그래밍 오류)로
     죽으면 행이 없어 되돌리고, 다음 tick 이 같은 이슈를 또 띄운다. 0 아닌 rc 인데 실제로는 세션이
-    떴으면(수동 발사·배치도 안 떴다고 읽는 경우다) 보류 쓰기까지 죽었을 때 같은 일이 난다.
+    떴으면(수동 발사·배치도 안 떴다고 읽는 경우다) 표식 쓰기까지 죽었을 때 같은 일이 난다.
     되돌림 단계의 sqlite 오류는 삼킨다. 그때 이슈는 진행으로 남고 도우미의 줄이 세션을
     확인하라고 말한다. 되돌려도 `started_at` 은 선점이 박은 시도 시각 그대로다(위
     부수효과)."""
@@ -9741,12 +9775,19 @@ def launch_ready_now(conn, iid, why, *, live=None):
     line = ""
     try:
         line = _auto_launch(conn, iid, None, auto_next=False, why=why,
-                            skip_perms_override=True)
+                            skip_perms_override=True, by="queue")
+        held = launchgate.held_why(line)
+        if held is not None:
+            if claim:
+                tracker.update(conn, iid, state="open", expect={"state": "doing", "owner": "claude"})
+            return f"대기 — {held}"
         if not line.startswith("launched"):
             if coord.is_coord(row) and coord.retry_later(line):
                 return line
-            tracker.update(conn, iid, state="hold")
-            tracker.add_log(conn, iid, f"[발사 실패] {line} — 사람 차례")
+            tracker.add_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)      # 되돌리기보다 먼저다(위 7)
+            if claim:
+                tracker.update(conn, iid, state="open", expect={"state": "doing", "owner": "claude"})
+            tracker.add_log(conn, iid, f"{LAUNCH_READY_FAIL_HEAD} {line}{LAUNCH_READY_FAIL_TAIL}")
     except Exception:
         # 실패 줄이 세션이 떴을 수도 있다고 말하면 되돌리지 않는다(예외 계약).
         if claim and (not line or _spawn_ruled_out(line)):
@@ -9757,9 +9798,9 @@ def launch_ready_now(conn, iid, why, *, live=None):
 
 def _spawn_ruled_out(line):
     """`_auto_launch` 의 비발사 줄이 이번 시도가 세션을 띄우지 않았다고 확정하나(`launch_ready_now` 의 예외
-    계약, 최종 리뷰 FR11). 보류 쓰기가 죽었을 때 선점을 열림으로 되돌려도 되는지의 잣대다.
+    계약, 최종 리뷰 FR11). 표식 쓰기가 죽었을 때 선점을 열림으로 되돌려도 되는지의 잣대다.
 
-    - `launch-skipped`·`launch-blocked` — 사슬 백스톱·가드·프리플라이트가 `dispatch.run_claude` 앞에서
+    - `launch-held`·`launch-skipped`·`launch-blocked` — 문·사슬 백스톱·가드·프리플라이트가 `dispatch.run_claude` 앞에서
       돌려준 줄이다.
     - `launch-failed: rc=N`(N 이 0 아님) — ssh·wrapper 가 실패를 돌려줬다. 수동 발사의 「발사 실패」와 배치
       `_launch` 가 rc 실패를 다루는 방식과 같다.
@@ -9768,13 +9809,13 @@ def _spawn_ruled_out(line):
     알 수 없다), rc 가 없는 `launch-failed` 는 `run_claude` 가 예외로 끝난 것이다(ssh 20초 타임아웃 등 — 그 줄이
     「세션은 떠 있을 수도 있다」고 말한다). 모르는 줄도 여기다. 되돌리면 다음 tick 이 같은 이슈를 또 띄우는데,
     중복이 미실행보다 비싸다(`batch._launch` 의 ssh 타임아웃 주석)."""
-    if line.startswith(("launch-skipped", "launch-blocked")):
+    if line.startswith((launchgate.HELD_HEAD, "launch-skipped", "launch-blocked")):
         return True
     return line.startswith("launch-failed: rc=") and not line.startswith("launch-failed: rc=0 ")
 
 
 def _unclaim_if_no_new_session(conn, iid, rows_before):
-    """선점 뒤 시도(`_auto_launch` 나 비발사 줄 뒤 보류 쓰기)가 예외로 끝났을 때 선점을 푼다(`launch_ready_now` 의
+    """선점 뒤 시도(`_auto_launch` 나 비발사 줄 뒤 표식·되돌림 쓰기)가 예외로 끝났을 때 선점을 푼다(`launch_ready_now` 의
     예외 계약, 최종 리뷰 FR6).
 
     실패한 시도의 열린 트랜잭션을 먼저 되돌린다. 조건부 쓰기(`update(expect=)`)는 열린 트랜잭션 안에서
@@ -9816,7 +9857,8 @@ def launch_exception_line(conn, iid, e):
     - 진행인데 세션 기록(`issue_session`)이 없다 — 세션이 떴을 수도 있어 일부러 진행으로 두었거나
       (FR11), 선점을 되돌리지 못했다(되돌림 단계의 sqlite 오류). 어느 쪽이든 세션이 떴는지 모른다.
       시스템 탭에서 확인하라고, 다시 띄우면 중복이 될 수 있다고 말한다.
-    - 열림·담당 클로드 — 대기열에 남아 tick 이 다시 띄운다.
+    - 열림·담당 클로드 — 대기열에 남아 tick 이 다시 띄운다. 「사람이 띄울 판」 표식이 섰으면(표식을 단 뒤 로그만 죽었다)
+      대기열이 안 집으므로 사람에게 띄우라고 말한다.
     - 그 밖 — 지금 상태와 담당(세션 기록이 있으면 그 수까지)을 있는 그대로 적는다.
 
     읽기 전에 실패한 시도가 남긴 반쪽 쓰기(열린 트랜잭션)를 되돌린다. 세 호출자 모두 시도 전에 제
@@ -9837,7 +9879,9 @@ def launch_exception_line(conn, iid, e):
             state = ("진행으로 잡혔다 — 세션이 떴는지 시스템 탭에서 확인해라"
                      "(다시 띄우면 중복이 될 수 있다)")
         elif row["state"] == "open" and row["owner"] == "claude":
-            state = "대기열에 남아 tick 이 다시 띄운다"
+            state = ("사람이 띄울 판으로 남겼다 — 관제소에서 띄워라"
+                     if tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",")
+                     else "대기열에 남아 tick 이 다시 띄운다")
         else:
             state = (f"지금 상태 {row['state']} · 담당 {row['owner'] or '빈칸'}"
                      + (f" · 세션 기록 {recorded}건" if recorded else ""))
@@ -10006,8 +10050,9 @@ def _spawn_notify(row, origin, opts, line):
     `_auto_launch` 가 재발사 차단·프리플라이트 차단 자리에서 이미
     `launch_blocked` 알림을 보냈다. 여기서 또 `spawn` 실패 알림까지 겹치면
     같은 막힘 하나에 두 통이 뜬다. `launch-failed`·`launch-skipped` 는
-    `_auto_launch` 가 알림을 안 보내는 줄이라 그대로 `spawn` 실패 알림을 낸다."""
-    if line.startswith("launch-blocked"):
+    `_auto_launch` 가 알림을 안 보내는 줄이라 그대로 `spawn` 실패 알림을 낸다.
+    문에 막힌 `launch-held` 는 실패가 아니라 안 보낸다(이슈 #20018)."""
+    if line.startswith(("launch-blocked", launchgate.HELD_HEAD)):
         return
     iid = row["id"]
     where = f"발견처 #{origin} · " if origin else ""
@@ -10040,7 +10085,7 @@ def _spawn_fire(conn, row, why):
     opts = _spawn_opts(conn)
     try:
         line = _auto_launch(conn, row["id"], opts, auto_next=False, why=why,
-                            skip_perms_override=True)
+                            skip_perms_override=True, by="event")
     except sqlite3.Error as e:
         line = (f"launch-failed: DB 조회 실패({e}) — 이슈는 등록됐다, "
                 "발사는 관제소에서")
@@ -10407,15 +10452,15 @@ def _live_claude_active_count(conn, agents=_UNSET):
     이슈가 doing 에 남으면, DB 상태만 보는 상한은 그 자리를 영원히 슬롯
     하나로 센다 — `doing→open` 되돌림이 이 저장소 어디에도 없다
     (`batch.sweep_finished` 는 세션만 멎고 이슈 상태는 안 건드리고,
-    `batch.py`:1809 의 hold→open 되돌림은 결정 보류 전용이다).
+    `batch.hold_undecided_issues` 의 hold→open 되돌림은 옛 결정 차단 보류 전용이다).
     죽은 doing 이 둘이면 이 상한이 늘 0 — spec §7 은 애초에 "살아 있는
     bg 세션이 동시 상한에 닿았을 때"라고 썼다, DB 상태가 아니라.
 
     **`agents` 조회가 실패했으면(None) 0 이 아니라 None(모름)을 돌려준다** — 호출자는 이번에는
     안 띄운다(이슈 #914 spec 8, 상한은 동시 실행이 기계를 터뜨리지 않게 하려는 것이다). 0 으로
     접으면 매 tick 이 「자리가 상한 전부」로 읽어 이미 도는 세션 위에 상한만큼을 또 얹고(승인
-    대기열이 빌 때까지), 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 보류로
-    내려간다. **DB 상태로 되접어 세지도 않는다** — 위 문단의 버그("DB 상태를 액면 그대로 믿어
+    대기열이 빌 때까지), 같은 ssh 가 끊긴 날에는 발사가 줄줄이 실패해 승인된 이슈가 사람
+    몫으로 넘어간다. **DB 상태로 되접어 세지도 않는다** — 위 문단의 버그("DB 상태를 액면 그대로 믿어
     죽은 세션이 상한을 영원히 잠근다")가 그대로 되살아난다. 모르면 센 척하지 않고 모른다고
     돌려주며, 조회가 돌아오면 다음 호출이 바로 센다. `{}` 는 조회는 됐고 산 세션이 없다는 0 이다.
     `agents` 를 넘기면(이미 조회한 호출자 — tick) 다시 안 묻는다."""
@@ -11291,9 +11336,12 @@ def _mark_doing(conn, iid, row=None, auto=False, keep_decision_mark=False):
         # 이 안 지워진 채 남는다 — 세션이 이미 떠 있는데 "자리를 기다린다"는
         # 낡은 표식이 목록에 남으면 안 된다.
         tracker.claim_issue_tag(conn, iid, tracker.WAIT_SLOT_TAG)
-        # 띄우지 말라고 넘긴 표식(이슈 #1481)도 뗀다 — 자동 길은 `_auto_launch` 가 막으므로 여기까지 온 발사는
+        # 띄우지 말라고 넘긴 표식(이슈 #1481)도 뗀다 — 자동 길은 문(`launchgate`)이 막으므로 여기까지 온 발사는
         # 사람 손(이슈 상세 띄우기·결정 답·코드 코멘트·다시 띄우기)이다. 사람이 띄웠으면 그 판은 더는 사람 몫이 아니다.
         tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
+        # 막힌 채 들어온 자기 머지의 대기도 뗀다(이슈 #20018) — 그 일을 이을 세션이 떴다. 아직 안 들어온 머지의 대기는 둔다.
+        if self_merge_landed(conn, iid):
+            tracker.claim_issue_tag(conn, iid, "wait:merge")
         # 위임 처분 「등록만」 판의 표식(이슈 #1963 설계 6.3)도 뗀다 — 자동 길은 `hold:no-launch` 로, 세션 손 발사는
         # `handle_session_launch` 가 막으므로 여기 온 것은 사람 손이거나 사람이 이미 판정·답한 뒤의 발사다. 사람(web)
         # 손이면 `[위임 되돌림]` 줄을 남긴다(`disposition.release_by_hand`).
@@ -11700,7 +11748,10 @@ def handle_api_update(iid, form):
     (재현: 리포트 0건·미응답 결정 1건 이슈가 200 으로 done). 게이트를 여기에 한 벌 더 두지 않고
     거절하는 이유는 둘이 갈라지기 때문이다 — 닫는 길은 하나로 남긴다. 이미 done 인 이슈에 같은
     값을 보내는 요청은 닫기가 아니라 통과한다(close 재시도와 같은 멱등). 사람 화면의 완료
-    길(상태 폼·사이드바·편집 폼)은 이 경로가 아니라 영향이 없다. 그물 `tests/test_issue1488.py`."""
+    길(상태 폼·사이드바·편집 폼)은 이 경로가 아니라 영향이 없다. 그물 `tests/test_issue1488.py`.
+
+    **세션이 보류로 바꾸는 요청은 409 다**(이슈 #20018, `_session_hold_refusal`) — 다른 칸도 쓰지 않는다. 세션 머리가 빈 사람
+    터미널의 `issue set --state hold` 는 그대로 된다."""
     fields = {k: _f(form, k) for k in API_SET_FIELDS if k in form}
     # 판에 정한 발사 옵션(이슈 #1400, `bin/issue set --model --effort`) — `-` 가 지우기라 API_SET_FIELDS 처럼
     # 그대로 넘기지 않고 `launch_preset_fields` 로 바꾼다. 목록 밖이면 무엇이 틀렸는지 한 줄로 400 이다.
@@ -11742,6 +11793,8 @@ def handle_api_update(iid, form):
                     f"상태 done 은 부분 갱신(issue set)으로 못 바꾼다 — #{iid} 를 닫지 않았다. "
                     "닫기는 리포트·미응답 결정·종료 유형 게이트를 거치는 issue-close 가 정본이다:\n"
                     f'  {bin_}/issue-close {iid} "<한 줄 요약>" --end <완료|절단|인계>')})
+            if why := _session_hold_refusal(iid, cur["state"], fields.get("state")):
+                return _json(409, {"error": why})
             if ("tags" in fields and disposition.is_held(cur) and not disposition.by_hand()
                     and disposition.HOLD_TAG not in tracker.norm_tags(fields["tags"]).split(",")):
                 # 「위임대기」 표식을 떼면 띄움 막기를 비껴간다(이슈 #1963) — 떼는 것은 위임 처분 요약(풀림)과 사람

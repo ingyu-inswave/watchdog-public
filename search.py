@@ -40,6 +40,7 @@ import gitlog
 import jump
 import plugin_registry
 import projects
+import reserve
 import searchq
 import symbols
 import textindex
@@ -295,6 +296,31 @@ def _existing_reports(pairs):
     return {(int(r[0]), int(r[1])) for r in got} & set(pairs)
 
 
+def issue_words(hits):
+    """이슈 행(색인 Hit)들의 상태 낱말 `{키: 낱말}` — 안 끝난 것만 이슈 행을 읽어 장부 예약이면 「예약 12-13」이다(이슈 #20018,
+    보류도 읽는다 — 색인이 따라오기 전에 예약으로 옮긴 이슈를 보류라고 하지 않게).
+    색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 50행, 1~2ms
+    (2026-12-07 실측)이고 열린 이슈가 없으면 DB 를 안 연다. 연결은 `_existing_reports` 와 같은 읽기 전용이다."""
+    hits = [h for h in hits if h.kind == textindex.KIND_ISSUE]
+    out = {h.key: tracker.STATE_LABEL.get(h.meta.get("state"), "") for h in hits}
+    live = {int(h.key[2:]): h.key for h in hits if h.meta.get("state") in ("open", "doing", "hold") and h.key[2:].isdecimal()}
+    if not live:
+        return out
+    try:
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(tracker.DB_PATH)}?mode=ro", uri=True,
+                               timeout=tracker.BUSY_TIMEOUT_SEC)
+        conn.row_factory = sqlite3.Row
+        try:
+            for r in conn.execute("SELECT id, state, body FROM issue_task WHERE id IN (%s)"
+                                  % ",".join("?" * len(live)), list(live)):
+                out[live[r["id"]]] = reserve.state_word(r)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
 def _report_pair(h):
     try:
         _r, iid, rid = h.key.split(":")
@@ -303,11 +329,12 @@ def _report_pair(h):
         return None
 
 
-def _console_row(h):
-    """색인 행 → 갈래 행 사전(`_hit`). 순위는 색인의 것 그대로이고 `score` 는 등급을 뒤집은 값이다(클수록 위)."""
+def _console_row(h, words):
+    """색인 행 → 갈래 행 사전(`_hit`). `words` 는 `issue_words` 의 상태 낱말이다. 순위는 색인의 것 그대로이고
+    `score` 는 등급을 뒤집은 값이다(클수록 위)."""
     snip = h.snip or ""
     if h.kind == textindex.KIND_ISSUE:
-        detail = tracker.STATE_LABEL.get(h.meta.get("state"), "") + (" · " + snip if snip else "")
+        detail = " · ".join(x for x in (words.get(h.key), snip) if x)
     elif h.kind == textindex.KIND_REPORT:
         detail = _report_detail(h.meta.get("iid") or (_report_pair(h) or (0,))[0], snip)
     else:
@@ -501,10 +528,11 @@ def search_all(q, limit=MAX_PER_KIND, *, code=True):
                 hits = ids + hits
         pairs = [p for p in (_report_pair(h) for h in hits if h.kind == textindex.KIND_REPORT) if p]
         alive = _existing_reports(pairs)
+        words = issue_words(hits)
         for h in hits:
             if h.kind == textindex.KIND_REPORT and _report_pair(h) not in alive:
                 continue
-            row = _console_row(h)
+            row = _console_row(h, words)
             if row["kind"] in out and len(out[row["kind"]]) < limit:
                 out[row["kind"]].append(row)
     if not code:

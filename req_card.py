@@ -104,9 +104,9 @@ def _btn(label, tip=""):
     return f'<button type="submit" class="btn sm ghost"{ui.tip(tip)}>{ui.esc(label)}</button>'
 
 
-def _pill(status):
+def _pill(k):
     import issues                               # issues 가 이 모듈을 import 한다 — 순환을 부를 때로 미룬다
-    return issues._pill_for({"state": status})  # 같은 열 계보 카드와 같은 알약(판단 25)
+    return issues._pill_for({"state": k["status"]}, k.get("word"))  # 같은 열 계보 카드와 같은 알약(판단 25), 예약은 「예약 12-13」
 
 
 def _datalist(list_id, reqs):
@@ -255,7 +255,7 @@ def _questions_block(d):
 
 def _issue_row(k):
     return (f'<a class="rq-row" href="{ui.url(_issue_path(k["id"]))}"><span class="no">#{int(k["id"])}</span>'
-            f'<span class="tx">{ui.esc(k["title"])}</span>{_pill(k["status"])}</a>')
+            f'<span class="tx">{ui.esc(k["title"])}</span>{_pill(k)}</a>')
 
 
 def _issues_block(d):

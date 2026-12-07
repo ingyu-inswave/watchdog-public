@@ -84,6 +84,62 @@ def test_send_carries_close_tags_and_drops_only_on_success(monkeypatch, tmp_path
         assert "closeTags" not in f.seen[-1]["body"]
 
 
+def _decision():
+    """열린 결정 하나 — (이슈 번호, 결정 번호)."""
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "결정 있는 이슈", size="S")
+        return iid, tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"])
+    finally:
+        conn.close()
+
+
+def test_flush_sends_one_status_card_with_the_queue(monkeypatch, tmp_path):
+    """거둘 것이 있을 때만 고정 표지 카드 한 장을 보낸다 — 건수는 열린 결정 수, 실패면 대기열이 남는다(이슈 #2428)."""
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        wpsend.flush()
+        assert f.seen == []                                    # 거둘 것이 없으면 안 보낸다
+        assert wpsend.clear("n1") and wpsend.clear("n2")
+        f.answers[("POST", "/send")] = (503, {"code": "X"})
+        wpsend.flush()
+        assert wpsend.queued() == ["n1", "n2"]
+        f.answers[("POST", "/send")] = (200, {"eventId": "1", "candidateCount": 1})
+        wpsend.flush()
+        b = f.seen[-1]["body"]
+        assert b["closeTags"] == ["n1", "n2"] and wpsend.queued() == []
+        assert b["notification"]["tag"] == wpsend.STATUS_TAG and b["notification"]["title"] == "답할 결정 없음"
+        assert b["notification"]["url"].endswith("/decisions")
+        _decision()
+        wpsend.clear("n3")
+        wpsend.flush()
+        assert f.seen[-1]["body"]["notification"]["title"] == "답할 결정 1건"
+        assert len(f.seen) == 3
+
+
+def test_status_tag_is_not_a_push_service_topic():
+    """서버는 `[A-Za-z0-9_-]{1,32}` 표지를 `Topic` 으로도 싣는다 — 카드가 그 꼴이면 폰이 꺼진 사이 앞 카드의 거두기가 사라진다."""
+    import re
+    assert wpsend.TAG_RE.fullmatch(wpsend.STATUS_TAG) and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", wpsend.STATUS_TAG)
+
+
+def test_new_decision_note_closes_the_status_card(monkeypatch, tmp_path):
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = (200, {"eventId": "1", "candidateCount": 1})
+        for i in range(25):
+            wpsend.clear(f"n{i}")
+        assert wpsend.send_note(dict(NOTE, kind="decision")) is True
+        assert f.seen[-1]["body"]["closeTags"] == [wpsend.STATUS_TAG] + [f"n{i}" for i in range(19)]
+        assert wpsend.queued() == [f"n{i}" for i in range(19, 25)]      # 못 실은 표지는 남는다
+
+
+def test_resolved_returns_status_card_only_without_open_decisions():
+    assert wpsend.resolved_tags([wpsend.STATUS_TAG]) == [wpsend.STATUS_TAG]
+    _decision()
+    assert wpsend.resolved_tags([wpsend.STATUS_TAG]) == []
+
+
 def test_resolved_returns_only_cleared_rows():
     conn = tracker.connect()
     try:

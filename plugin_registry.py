@@ -335,7 +335,8 @@ class Reg:
 
     def sink_clear(self, name, fn):
         """발송처 `name` 의 거두기 함수(이슈 #2354) — `fn(seq) -> bool` 이 해소된 알림을 치운다. 이름은 이 플러그인이
-        먼저 `sink` 로 등록한 발송처여야 한다(남의 발송처에 거두기를 붙이지 않는다)."""
+        먼저 `sink` 로 등록한 발송처여야 한다(남의 발송처에 거두기를 붙이지 않는다). `fn.flush` 가 있으면 쓸기가 끝날 때
+        인자 없이 한 번 부른다(이슈 #2428) — 표지를 모아 한 번에 보내는 발송처가 쓴다."""
         if not callable(fn):
             raise ValueError(f"{name}: 거두기 함수가 아니다: {fn!r}")
         if not any(name == n for n, _ in self.sinks):

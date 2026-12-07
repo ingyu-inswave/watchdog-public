@@ -16,7 +16,8 @@
 길이 이것이다. **닫기(`--state done`)는 이 길이 아니다** — 서버가 열린 이슈의
 done 전이를 400 으로 거절하고(이슈 #1488) 닫기 게이트(리포트·미응답 결정·
 종료 유형)를 거치는 `issue-close <N> "<요약>" --end <완료|절단|인계>` 를
-안내한다. 이미 done 인 이슈에 같은 값을 다시 보내는 것만 통과한다.
+안내한다. 이미 done 인 이슈에 같은 값을 다시 보내는 것만 통과한다. **보류(`--state hold`)는 사람 터미널에서만 된다** —
+세션이 걸면 서버가 409 로 거절하고 예약 명령(`issue-followup … --wait-until`)을 알려 준다(이슈 #20018).
 
 `--owner claude`(이슈 #703)는 이 CLI 가 항상 web 이 아니므로 서버
 (`tracker.update`)가 결정적으로 제안(owner_hint)으로 접는다 — 거절이
@@ -153,7 +154,7 @@ def main(argv):
     p_set.add_argument("--prio", help="high|normal|low (서버 tracker.PRIOS)")
     p_set.add_argument("--due", help="YYYY-MM-DD. 빈 문자열이면 해제")
     p_set.add_argument("--promised", help="YYYY-MM-DD. 빈 문자열이면 해제")
-    p_set.add_argument("--state", help="open|doing|hold — 닫기(done)는 issue-close(이슈 #1488)")
+    p_set.add_argument("--state", help="open|doing|hold — hold 는 사람 터미널만(이슈 #20018), 닫기(done)는 issue-close(이슈 #1488)")
     p_set.add_argument("--maint", choices=["0", "1"])
     p_set.add_argument("--support-url", dest="support_url",
                        help="기술지원 등록 URL(https?://). 빈 문자열이면 해제")

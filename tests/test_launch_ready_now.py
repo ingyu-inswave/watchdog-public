@@ -1,6 +1,6 @@
 """#914 Task 3 — 발사 함수 하나(spec 4.3)와 판정 칸 「클로드」(spec 4.6). 최종 리뷰 I-1 — 발사 앞 선점과
 예외 줄 도우미(`launch_exception_line`). 최종 리뷰 FR6 — 선점 뒤 예외의 되돌림. 재리뷰 2 I-1(FR9·FR11) — 비발사
-줄 뒤 보류 쓰기의 예외와 그 반대 면."""
+줄 뒤 표식 쓰기의 예외와 그 반대 면. #20018 — 실패한 이슈는 보류가 아니라 열림 + `hold:no-launch` 다."""
 import sqlite3
 import subprocess
 import threading
@@ -11,6 +11,7 @@ import batch
 import coord
 import dispatch
 import issues
+import launchgate
 import preflight
 import sessguard
 import steward
@@ -32,6 +33,12 @@ def _ready(conn, title="승인됨", **kw):
         return tracker.create(conn, title, size="S", owner="claude", **kw)
     finally:
         tracker.clear_src()
+
+
+def _face(conn, iid):
+    """(상태, 담당, 「사람이 띄울 판」 표식이 섰나)."""
+    row = tracker.get(conn, iid)
+    return row["state"], row["owner"], tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",")
 
 
 @pytest.fixture
@@ -156,13 +163,55 @@ def test_a_live_count_from_the_caller_skips_the_agents_query(conn, launches, mon
     "launch-blocked: 프리플라이트 실패 — 디스크 (자원 복구 후 발사는 관제소에서)",
     "launch-skipped: 사슬이 12단 — 폭주 백스톱(MAX_AUTO_CHAIN=12), 발사는 관제소에서",
 ])
-def test_a_failed_launch_holds_the_issue_for_a_person(conn, monkeypatch, line):
-    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: line)
-    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+def test_a_failed_launch_leaves_the_issue_open_for_a_person(conn, monkeypatch, line):
+    """보류는 사람만 세운다(이슈 #20018) — 실패한 이슈는 열림으로 돌아가고 「사람이 띄울 판」 표식이 선다. 표식이 없으면 tick 이
+    10분마다 같은 실패를 되풀이한다."""
+    tried = []
+    monkeypatch.setattr(issues, "_auto_launch", lambda c, i, *a, **k: tried.append(i) or line)
+    monkeypatch.setattr(issues, "_launch_agents", lambda: {})
     iid = _ready(conn)
     assert issues.launch_ready_now(conn, iid, "t") == line
-    assert tracker.get(conn, iid)["state"] == "hold"
+    assert _face(conn, iid) == ("open", "claude", True)
     assert f"[발사 실패] {line} — 사람 차례" in [e["text"] for e in tracker.logs(conn, iid)]
+    assert tracker.launch_queue(conn, limit=None) == [] and batch.fill_launch_queue() == (0, "")
+    assert tried == [iid]
+    assert launchgate.block(conn, tracker.get(conn, iid), by="event") == "띄우지 말라고 넘긴 판이다"
+
+
+def test_the_mark_goes_on_before_the_claim_is_undone(conn, monkeypatch):
+    """거꾸로면 열림·담당 클로드·표식 없음인 틈이 생겨 그 사이 tick 이 같은 이슈를 집는다."""
+    iid = _ready(conn)
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: _RC_FAILED)
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    seen, real = [], tracker.update
+
+    def spy(c, i, **kw):
+        if kw.get("state") == "open":
+            seen.append(_face(c, i))
+        return real(c, i, **kw)
+    monkeypatch.setattr(tracker, "update", spy)
+    issues.launch_ready_now(conn, iid, "t")
+    assert seen == [("doing", "claude", True)] and _face(conn, iid) == ("open", "claude", True)
+
+
+def test_a_failed_launch_does_not_overwrite_a_state_a_person_set_meanwhile(conn, monkeypatch):
+    """ssh 발사는 20초까지 걸린다 — 그 사이 사람이 보류하거나 닫았으면 그 손이 이긴다."""
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    for state in ("hold", "done"):
+        iid = _ready(conn, state)
+        monkeypatch.setattr(issues, "_auto_launch",
+                            lambda c, i, *a, _s=state, **k: tracker.update(c, i, state=_s) and _RC_FAILED)
+        issues.launch_ready_now(conn, iid, "t")
+        assert tracker.get(conn, iid)["state"] == state
+
+
+def test_a_gate_held_line_undoes_the_claim_without_the_mark(conn, monkeypatch):
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: launchgate.held_line("12-13 예약이다"))
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    iid = _ready(conn)
+    assert issues.launch_ready_now(conn, iid, "t") == "대기 — 12-13 예약이다"
+    assert _face(conn, iid) == ("open", "claude", False)
+    assert not [e for e in tracker.logs(conn, iid) if e["text"].startswith("[발사 실패]")]
 
 
 @pytest.mark.parametrize("line, held", [
@@ -171,22 +220,22 @@ def test_a_failed_launch_holds_the_issue_for_a_person(conn, monkeypatch, line):
     ("launch-failed: 1세대 이슈 조정 세션 cccccccc 소켓 — 거부", True),
     ("launch-failed: 1세대 이슈 조정 세션 cccccccc 를 못 깨웠다 — 소켓 거부", True),
 ], ids=["blocked", "console-unreachable", "socket", "wake-failed"])
-def test_a_coordinator_issue_is_held_only_when_the_launch_failed(conn, monkeypatch, line, held):
+def test_a_coordinator_issue_is_marked_only_when_the_launch_failed(conn, monkeypatch, line, held):
     """조정 이슈의 일시 결과(`coord.retry_later` — 방금 띄웠다·깨우는 중·인계 중의 `launch-blocked` 와 콘솔에
-    못 물어봄)는 알림도 안 내고 다음 호출이 다시 시도하는 몫이다. 보류로 내리면 그 재시도가 막히므로 줄만
-    돌려주고 상태·로그는 그대로 둔다. 소켓·못 깨웠다 같은 실패는 일반 이슈처럼 보류로 내린다."""
+    못 물어봄)는 알림도 안 내고 다음 호출이 다시 시도하는 몫이다. 표식을 달면 그 재시도가 막히므로 줄만
+    돌려주고 상태·로그는 그대로 둔다. 소켓·못 깨웠다 같은 실패는 일반 이슈처럼 「사람이 띄울 판」이 된다."""
     monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: line)
     monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
     iid = _ready(conn, "큰 일", tags="조정")
     assert issues.launch_ready_now(conn, iid, "t") == line
-    assert tracker.get(conn, iid)["state"] == ("hold" if held else "open")
+    assert _face(conn, iid) == ("open", "claude", held)
     logged = [e["text"] for e in tracker.logs(conn, iid) if e["text"].startswith("[발사 실패]")]
     assert logged == ([f"[발사 실패] {line} — 사람 차례"] if held else [])
 
 
 def test_a_console_that_cannot_be_reached_does_not_hold_a_coordinator_issue(conn, monkeypatch):
     """tick(`batch.service`)은 콘솔 밖이라 조정 이슈를 `coord.call_via_console` 로 부른다 — 콘솔 재시작과 tick 이
-    겹쳐도 준비된 조정 이슈를 보류로 내리지 않는다. 실제 `_auto_launch`·`_coord_launch` 경로이고 conftest 가
+    겹쳐도 준비된 조정 이슈를 사람 차례로 넘기지 않는다. 실제 `_auto_launch`·`_coord_launch` 경로이고 conftest 가
     콘솔 호출만 막는다(실패 줄을 돌려준다). `claude agents` 조회는 성공·산 세션 없음으로 돌려놓는다."""
     monkeypatch.setattr(issues, "_launch_agents", lambda: {})
     iid = _ready(conn, "큰 일", tags="조정")
@@ -443,8 +492,8 @@ def test_a_coordinator_issue_is_never_claimed_but_a_plain_issue_is(conn, monkeyp
     assert not [e for e in tracker.logs(conn, coordinator) if e["text"].startswith("[발사 실패]")]
 
 
-def test_a_failed_launch_after_the_claim_is_held_with_the_attempt_as_its_start(conn, monkeypatch):
-    """선점 뒤 발사가 실패하면 진행에서 보류로 내려간다(사람 차례). 알려진 부수효과 — 첫 착수 시각은 이 시도
+def test_a_failed_launch_after_the_claim_keeps_the_attempt_as_its_start(conn, monkeypatch):
+    """선점 뒤 발사가 실패하면 진행에서 열림으로 돌아간다(사람 차례). 알려진 부수효과 — 첫 착수 시각은 이 시도
     시각으로 남는다(선점이 진행 전이다)."""
     line = "launch-failed: rc=1 x — 후속 이슈는 등록됐다, 발사는 관제소에서"
     monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: line)
@@ -452,7 +501,7 @@ def test_a_failed_launch_after_the_claim_is_held_with_the_attempt_as_its_start(c
     iid = _ready(conn)
     assert issues.launch_ready_now(conn, iid, "t") == line
     row = tracker.get(conn, iid)
-    assert row["state"] == "hold" and row["started_at"]
+    assert row["state"] == "open" and row["started_at"]
 
 
 @pytest.mark.parametrize("old_rows", [0, 1], ids=["first-attempt", "old-session-row"])
@@ -539,21 +588,21 @@ def test_a_failed_revert_leaves_the_issue_doing_and_the_original_exception_goes_
             == f"[발사 시도 예외] RuntimeError: 발사 전 — {_CLAIMED}")
 
 
-# ── 비발사 줄 뒤 보류 쓰기의 예외(재리뷰 2 I-1 — 최종 리뷰 FR9·FR11) ─────
+# ── 비발사 줄 뒤 표식·되돌림 쓰기의 예외(재리뷰 2 I-1 — 최종 리뷰 FR9·FR11) ─────
 
 _RC_FAILED = "launch-failed: rc=255 ssh: connect to host tower port 22 — 후속 이슈는 등록됐다, 발사는 관제소에서"
 
 
-def _hold_write_locked(monkeypatch):
-    """보류 쓰기(`update(state="hold")`)가 쓰기를 연 뒤 잠금에 걸리게 한다. 선점·되돌림 쓰기는 그대로 간다."""
-    real_update = tracker.update
+def _mark_write_locked(monkeypatch):
+    """표식 쓰기(`add_issue_tag(hold:no-launch)`)가 쓰기를 연 뒤 잠금에 걸리게 한다. 선점·되돌림 쓰기는 그대로 간다."""
+    real = tracker.add_issue_tag
 
-    def hold_locked(c, i, **kw):
-        if kw.get("state") == "hold":
+    def mark_locked(c, i, tag):
+        if tag == tracker.NO_LAUNCH_TAG:
             c.execute("UPDATE issue SET updated=updated WHERE id=?", (i,))
             raise sqlite3.OperationalError("database is locked")
-        return real_update(c, i, **kw)
-    monkeypatch.setattr(tracker, "update", hold_locked)
+        return real(c, i, tag)
+    monkeypatch.setattr(tracker, "add_issue_tag", mark_locked)
 
 
 def _failed_then_launched(monkeypatch, line):
@@ -573,14 +622,14 @@ def _failed_then_launched(monkeypatch, line):
     "launch-blocked: 프리플라이트 실패 — 디스크 (자원 복구 후 발사는 관제소에서)",
     "launch-skipped: 사슬이 12단 — 폭주 백스톱(MAX_AUTO_CHAIN=12), 발사는 관제소에서",
 ], ids=["rc-failed", "blocked", "skipped"])
-def test_a_hold_write_that_dies_after_a_no_spawn_line_returns_the_issue_to_the_queue(conn, monkeypatch, line):
-    """비발사 줄 뒤 보류 쓰기가 잠금으로 죽어도, 이번 시도가 세션을 안 띄운 것이 분명한 줄이면(`run_claude` 앞에서
+def test_a_mark_write_that_dies_after_a_no_spawn_line_returns_the_issue_to_the_queue(conn, monkeypatch, line):
+    """비발사 줄 뒤 표식 쓰기가 잠금으로 죽어도, 이번 시도가 세션을 안 띄운 것이 분명한 줄이면(`run_claude` 앞에서
     돌아온 줄, 0 아닌 rc) 선점을 열림으로 되돌리고 원래 예외를 올린다(재리뷰 2 I-1). 되돌리지 않으면 세션 없는
     진행으로 대기열을 떠나 아무도 다시 띄우지 않는다. tick 의 줄은 대기열에 남는다고 말하고, 다음 tick 이 그 이슈를
     한 번 띄운다."""
     iid = _ready(conn)
     sent = _failed_then_launched(monkeypatch, line)
-    _hold_write_locked(monkeypatch)
+    _mark_write_locked(monkeypatch)
     want = f"[발사 시도 예외] OperationalError: database is locked — {_QUEUED}"
     assert batch.fill_launch_queue() == (0, f"#{iid} {want}")
     row = tracker.get(conn, iid)
@@ -597,13 +646,13 @@ def test_a_hold_write_that_dies_after_a_no_spawn_line_returns_the_issue_to_the_q
     "(시스템 탭 확인)",
     "launch-failed: rc=0 ok — 후속 이슈는 등록됐다, 발사는 관제소에서",
 ], ids=["raised", "rc0-no-id"])
-def test_a_hold_write_that_dies_after_a_maybe_spawned_line_leaves_the_issue_doing(conn, monkeypatch, line):
-    """실패 줄이 세션이 떴을 수도 있다고 말하면(`run_claude` 가 끝을 못 본 예외 줄, rc 0 인데 id 를 못 읽은 줄) 보류
+def test_a_mark_write_that_dies_after_a_maybe_spawned_line_leaves_the_issue_doing(conn, monkeypatch, line):
+    """실패 줄이 세션이 떴을 수도 있다고 말하면(`run_claude` 가 끝을 못 본 예외 줄, rc 0 인데 id 를 못 읽은 줄) 표식
     쓰기가 죽어도 선점을 되돌리지 않는다 — 되돌리면 다음 tick 이 같은 이슈를 또 띄우는데, 중복이 미실행보다 비싸다
     (최종 리뷰 FR11). 이슈는 진행으로 남고 줄은 세션을 확인하라고 하며, 다음 tick 은 그 이슈를 안 띄운다."""
     iid = _ready(conn)
     sent = _failed_then_launched(monkeypatch, line)
-    _hold_write_locked(monkeypatch)
+    _mark_write_locked(monkeypatch)
     want = f"[발사 시도 예외] OperationalError: database is locked — {_CLAIMED}"
     assert batch.fill_launch_queue() == (0, f"#{iid} {want}")
     row = tracker.get(conn, iid)
@@ -617,9 +666,9 @@ def test_a_hold_write_that_dies_after_a_maybe_spawned_line_leaves_the_issue_doin
     _RC_FAILED,
     "launch-failed: rc=0 ok — 후속 이슈는 등록됐다, 발사는 관제소에서",
 ], ids=["no-spawn", "maybe-spawned"])
-def test_a_log_that_dies_after_the_hold_is_committed_keeps_the_hold(conn, monkeypatch, line):
-    """보류가 커밋된 뒤 `[발사 실패]` 로그만 죽으면 줄 갈래와 상관없이 이슈는 보류 그대로다 — 되돌림은 진행일 때만
-    쓰고(조건부 쓰기), 떴을 수 있는 줄은 아예 안 되돌린다. 열린 트랜잭션은 줄을 만드는 도우미까지 거치면 남지
+def test_a_log_that_dies_after_the_mark_is_committed_keeps_the_mark(conn, monkeypatch, line):
+    """표식과 되돌림이 커밋된 뒤 `[발사 실패]` 로그만 죽으면 줄 갈래와 상관없이 이슈는 열림·표식 그대로다 — 대기열이 안
+    집으므로 예외 줄도 「tick 이 다시 띄운다」고 하지 않는다. 열린 트랜잭션은 줄을 만드는 도우미까지 거치면 남지
     않는다(세 호출자가 다 거친다)."""
     iid = _ready(conn)
     monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: line)
@@ -635,9 +684,9 @@ def test_a_log_that_dies_after_the_hold_is_committed_keeps_the_hold(conn, monkey
     with pytest.raises(sqlite3.OperationalError) as got:
         issues.launch_ready_now(conn, iid, "t")
     assert (issues.launch_exception_line(conn, iid, got.value)
-            == "[발사 시도 예외] OperationalError: database is locked — 지금 상태 hold · 담당 claude")
+            == "[발사 시도 예외] OperationalError: database is locked — 사람이 띄울 판으로 남겼다 — 관제소에서 띄워라")
     assert not conn.in_transaction
-    assert tracker.get(conn, iid)["state"] == "hold"
+    assert _face(conn, iid) == ("open", "claude", True)
 
 
 def test_an_unknown_failure_line_counts_as_maybe_spawned():
@@ -652,7 +701,7 @@ def test_an_unknown_failure_line_counts_as_maybe_spawned():
     ("rc0-no-id", False), ("raised", False),
 ])
 def test_the_spawn_judge_reads_the_lines_the_real_launch_writes(conn, monkeypatch, face, ruled_out):
-    """보류 쓰기가 죽었을 때 선점을 되돌릴지는 `_spawn_ruled_out` 가 실패 줄로 정하고, 그 줄은 `_auto_launch` 가
+    """표식 쓰기가 죽었을 때 선점을 되돌릴지는 `_spawn_ruled_out` 가 실패 줄로 정하고, 그 줄은 `_auto_launch` 가
     만든다 — 실제 경로가 내는 줄로 잰다(줄 모양이 바뀌면 여기서 빨개진다). `run_claude` 앞에서 돌아온 줄(사슬
     백스톱·가드·프리플라이트)과 0 아닌 rc 는 안 띄웠다. rc 0 인데 id 를 못 읽었거나 `run_claude` 가 예외로 끝나면
     떴을 수도 있다(수동 발사가 같은 두 경우를 「세션이 떠 있을 수도 있다」로 다룬다)."""

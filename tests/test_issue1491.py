@@ -150,12 +150,23 @@ def test_person_browser_form_still_closes(live, conn):
 
 
 def test_session_non_close_state_change_passes(live, conn, monkeypatch):
-    """막는 것은 완료 전이 하나 — 세션의 다른 상태 변경은 그대로 닿는다."""
+    """막는 것은 완료와 보류(아래) 둘 — 세션의 다른 상태 변경은 그대로 닿는다."""
+    _as_session(monkeypatch)
+    iid = _open_issue(conn)
+    code, out, err = _cli([f"/issues/{iid}/state", "state=doing"])
+    assert code == 0, (out, err)
+    assert _state(conn, iid) == "doing"
+
+
+def test_session_hold_is_refused_and_told_how_to_wait(live, conn, monkeypatch):
+    """보류는 사람만 세운다(이슈 #20018) — 세션에게는 예약 명령이 끝까지 보여야 한다. 사람 화면의 보류는 그대로다."""
     _as_session(monkeypatch)
     iid = _open_issue(conn)
     code, out, err = _cli([f"/issues/{iid}/state", "state=hold"])
-    assert code == 0, (out, err)
-    assert _state(conn, iid) == "hold"
+    assert code != 0 and _state(conn, iid) == "open"
+    assert f'issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>" --pan <판>' in err
+    status, _, _ = live.post(f"/issues/{iid}/state", {"state": "hold"}, token="tok")
+    assert status == 302 and _state(conn, iid) == "hold"
 
 
 def test_session_repost_on_done_issue_is_not_refused(live, conn, monkeypatch):

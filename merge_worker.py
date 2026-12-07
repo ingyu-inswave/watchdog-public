@@ -3634,9 +3634,9 @@ def _resume_waiters(conn, row, sha):
                                     rid=dict(row).get("id") or 0)
         n, summary = res
         own = getattr(res, "own", "")      # 같은 이슈 깨우기 outcome(이슈 #1779 D2-2) — 두 칸만 주는 대역은 ""
-        if own == batch.SELF_RESUME_SKIP:
-            # 같은 착지를 다시 밀었다(`_settle_by_row` 재개) — 이미 깨웠으니 실패도 성공도 아니다. 그 줄은 `_resume_self`
-            # 가 남겼다(판 3 Task 16-3).
+        if own in batch.SELF_RESUME_QUIET:
+            # 같은 착지를 다시 밀었거나(`_settle_by_row` 재개) 예약·보관 같은 까닭으로 안 띄우는 것이 맞는 이슈다 —
+            # 실패도 성공도 아니다. 그 줄은 `_resume_self` 가 남겼다.
             own = ""
         if summary or own:
             # n==0 인데 요약이 있으면 전부 막힘·실패·보류다 — 성공 접두로

@@ -34,7 +34,7 @@ def ids(monkeypatch):
             tracker.add_event(c, pan_ledger.WAIT_BLOCK_EV, issue_id=i, detail=f"1:{_day(6)}")
     mk("late", _body(f"기다림 {_day(9)} — 늦은 조건"), "doing")
     mk("held", _body(f"기다림 {_day(6)} — 이레 지켜보기"), "hold", ours=True)
-    mk("close", _body("끝남 abc1234"), "hold")
+    mk("close", _body("끝남 abc1234"), "hold", ours=True)           # #1520 꼴 — 옛 기계 보류. 사람 보류면 「보류」가 먼저다
     mk("mine", _body(f"기다림 {_day(6)} — 재기"), "hold")
     mk("doing", state="doing")
     mk("open")

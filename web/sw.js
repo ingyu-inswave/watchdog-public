@@ -3,7 +3,8 @@
    `{접두}/` 이고 등록은 웹 푸시 플러그인 화면 스크립트가 한다. 본문에 비밀이 없다 — 토큰 없이 열린다.
 
    push 평문은 팀 웹 푸시 서버(EdgeSquare)가 싣는 `{v, eventId, title, body, tag?, url?, actions?, closeTags?}` 다. 못 읽거나
-   객체가 아니면 빈 객체로 보고 **알림은 늘 띄운다**(userVisibleOnly 구독 — 안 띄우면 브라우저가 구독을 거둔다).
+   객체가 아니면 빈 객체로 보고 **알림은 늘 띄운다**(userVisibleOnly 구독 — 안 띄우면 브라우저가 구독을 거둔다). 예외는 상태
+   카드(`wd.status`, 이슈 #2428) 하나다 — 관제소 창이 앞에 있으면 거두기만 하고 안 띄운다(브라우저가 그때는 알림을 요구하지 않는다).
    관측(수신·탭·단추·거둔 수)은 `{접두}/webpush/event` 에 GET 한 줄로 알린다 — 서비스 워커에는 콘솔 토큰이 없어 토큰 검사
    POST 를 못 쓴다. 플러그인이 꺼져 404 여도 알림 동작은 같다. 폰이 관제소에 못 닿으면 기록을 캐시 `wp-events` 에 두었다가 다음
    알림·탭·앱 열기 때 폰이 겪은 시각(`t`)과 함께 보낸다 — 버리면 「안 온 알림」과 「기록만 빠진 알림」이 안 갈린다. */
@@ -65,6 +66,17 @@ self.addEventListener('message', function(event){
   if (event.data && event.data.type === 'wp-flush') event.waitUntil(flushEvents());
 });
 
+/* 상태 카드 「답할 결정 N건」의 고정 표지 — `plugins/webpush/wpsend.py` 의 STATUS_TAG 와 같은 값 */
+var STATUS = 'wd.status';
+
+/* 발송 번호(시각 순 정수 글)가 b 보다 뒤인가 — 19자리라 숫자로 못 바꾼다 */
+function later(a, b){ return a.length !== b.length ? a.length > b.length : a > b; }
+
+async function focused(){
+  var wins = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+  return wins.some(function(w){ return w.focused; });
+}
+
 async function onPush(event){
   var data;
   try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
@@ -91,7 +103,20 @@ async function onPush(event){
   };
   if (data.tag) opts.tag = String(data.tag);
   if (ICON) opts.icon = ICON;
-  await self.registration.showNotification(typeof data.title === 'string' && data.title ? data.title : '관제소', opts);
+  var title = typeof data.title === 'string' && data.title ? data.title : '관제소', show = true;
+  if (opts.tag === STATUS) {
+    opts.silent = true;
+    try {
+      var cards = await self.registration.getNotifications({tag: STATUS});
+      if (await focused()) {
+        cards.forEach(function(n){ n.close(); });
+        show = false;
+      } else if (cards.length && later(String((cards[0].data || {}).eventId || ''), opts.data.eventId)) {
+        title = cards[0].title; opts.body = cards[0].body; opts.data = cards[0].data;      /* 늦게 온 옛 카드 — 떠 있는 새 건수를 지킨다 */
+      }
+    } catch (e) { /* 못 재면 받은 대로 띄운다 */ }
+  }
+  if (show) await self.registration.showNotification(title, opts);
   await seen({type: 'push', eventId: String(data.eventId || ''), tag: String(data.tag || ''), closed: closed,
               maxActions: self.Notification && Notification.maxActions !== undefined ? Notification.maxActions : -1});
 }

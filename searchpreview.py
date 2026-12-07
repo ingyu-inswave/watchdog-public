@@ -33,6 +33,7 @@ import config
 import docs_page
 import fileview
 import livediff
+import reserve
 import textindex
 import tracker
 import ui
@@ -217,7 +218,7 @@ def _issue(iid, rid=None):
                 out.append(_meta(f"리포트 · {rep.get('created') or ''}"))
             out.append(_meta(f"이슈 #{iid} {it['title']}"))
         else:
-            out.append(_meta(tracker.STATE_LABEL.get(it.get("state"), it.get("state") or "")))
+            out.append(_meta(reserve.state_word(it)))
         body = " ".join((it.get("body") or "").split())
         if body:
             out.append(f"<p>{_esc(body[:BODY_CHARS])}{'…' if len(body) > BODY_CHARS else ''}</p>")

@@ -188,11 +188,12 @@ def test_made_after_ignores_other_ledger_changes(conn):
     assert not reserve.made_after(conn, iid, f"{_day(-1)}T00:00:00", lid)
 
 
-def test_made_after_reads_the_block_event(conn):
+@pytest.mark.parametrize("ev", [pan_ledger.RESV_ON_EV, pan_ledger.WAIT_BLOCK_EV])
+def test_made_after_reads_the_booking_event(conn, ev):
     """같은 날짜로 다시 건 기다림은 장부 로그가 없고(무동작) 사건만 남는다."""
     iid = _issue(conn, _wait(6))
     lid = tracker.add_log(conn, iid, "[발사 실패] x")
-    tracker.add_event(conn, pan_ledger.WAIT_BLOCK_EV, issue_id=iid, detail=f"1:{_day(6)}")
+    tracker.add_event(conn, ev, issue_id=iid, detail=f"1:{_day(6)}")
     assert reserve.made_after(conn, iid, f"{_day(-1)}T00:00:00", lid)
     assert not reserve.made_after(conn, iid, f"{_day(1)}T00:00:00", lid)
 

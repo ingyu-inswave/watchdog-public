@@ -22,6 +22,7 @@ import disposition
 import hold_review
 import issue_triage
 import issues
+import launchgate
 import merge_worker
 import pan_ledger
 import preflight
@@ -608,7 +609,7 @@ def _site_hold_undecided(conn, mp):
     for iid in WORLD:
         _decision(conn, iid, notified=_ago(batch.DECISION_AUTO_MINUTES + 1))
     batch.hold_undecided_issues(emit_fn=lambda *a, **kw: (True, ""))
-    return {i for i in WORLD if tracker.get(conn, i)["state"] == "hold"}
+    return {i for i in WORLD if launchgate.decision_blocked(conn, tracker.get(conn, i))}
 
 
 def _site_settle_closed(conn, mp):

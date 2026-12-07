@@ -16,10 +16,10 @@
 늦은 쪽이다. 현 상태 유지로 답하면 할 일은 없고 그 답 시각부터 다시 센다. `tracker.add_log`·
 `add_decision` 은 `updated` 를 안 올리므로 묻는 일 자체가 시계를 밀지 않는다.
 
-**재고 결정은 기본값 없는 결정이라 보류 밖에서는 `batch.hold_undecided_issues` 의 「기한 넘긴 결정 → 보류」에
+**재고 결정은 기본값 없는 결정이라 보류 밖에서는 `batch.hold_undecided_issues` 의 「기한 넘긴 결정 → 발사 차단」에
 걸린다.** 그래서 두 자리를 막는다 — ① 열린 결정이 이미 있는 보류는 묻지 않는다(그 물음이 이미 사람을 기다리고,
-결정 차단 보류의 풀림은 그 함수 몫이다) ② 답 없이 보류에서 풀린 이슈(사람이 손으로 열었다)의 열린 재고 결정은
-`apply_answers` 가 같은 tick 에서 그 함수보다 먼저 거둔다 — 안 거두면 손으로 연 이슈가 10분 안에 다시 보류로 끌려간다.
+옛 결정 차단 보류의 풀림은 그 함수 몫이다) ② 답 없이 보류에서 풀린 이슈(사람이 손으로 열었다)의 열린 재고 결정은
+`apply_answers` 가 같은 tick 에서 그 함수보다 먼저 거둔다 — 안 거두면 손으로 연 이슈의 발사가 10분 안에 막힌다.
 
 적용은 **마지막 재고 결정 하나만**, 그리고 **답한 뒤 아무도 이슈를 안 건드렸을 때만**
 (`updated <= answered_at`) 한다. 사람이 그새 손으로 상태를 바꿨으면 그 손이 이긴다 — 옛 답으로
@@ -85,10 +85,12 @@ def candidates(conn, now=None):
     return out
 
 
-def question(days, touched, owner=""):
-    """결정 한 줄. 제목은 첫 「—」 앞(`REVIEW_TITLE`)이고 보기 둘에 현 상태 유지가 더해진다.
-    담당이 클로드면 다시 열자마자 승인 대기열(`batch.fill_launch_queue`)이 세션을 띄우므로 보기에 적는다."""
-    reopen = "열림으로 돌린다" + ("(담당이 클로드라 곧 세션이 뜬다)" if owner == "claude" else "")
+def question(days, touched, owner="", to="open"):
+    """결정 한 줄. 제목은 첫 「—」 앞(`REVIEW_TITLE`)이고 보기 둘에 현 상태 유지가 더해진다. `to` 는 다시 열면 갈 상태
+    (`tracker.released_state`)다. 열림으로 가고 담당이 클로드면 다시 열자마자 승인 대기열(`batch.fill_launch_queue`)이 세션을
+    띄우므로 보기에 적는다."""
+    reopen = (f"{tracker.STATE_LABEL[to]}으로 돌린다"
+              + ("(담당이 클로드라 곧 세션이 뜬다)" if owner == "claude" and to == "open" else ""))
     return (f"{tracker.DECISION_PREFIX} {REVIEW_TITLE} — {days}일째 그대로(마지막 손댐 "
             f"{touched.date().isoformat()}) · 현 상태 유지로 답하면 {REVIEW_DAYS}일이 지난 뒤 첫 월요일에 "
             f"다시 묻는다 · {OPT_CLOSE}) 닫기 — 절단으로 닫는다 {OPT_REOPEN}) 다시 열기 — {reopen} · "
@@ -105,7 +107,7 @@ def ask(now=None, emit_fn=None):
     try:
         asked = []
         for row, days, touched in candidates(conn, now):
-            text = question(days, touched, row["owner"] or "")
+            text = question(days, touched, row["owner"] or "", tracker.released_state(conn, row["id"]))
             lid = tracker.add_log(conn, row["id"], text)
             did = issues.decision_from_log(conn, row["id"], lid, text)
             if did is not None:
@@ -171,10 +173,11 @@ def apply_answers(now=None):
                     tracker.add_log(conn, iid, f"{LOG_HEAD} 답(닫기)대로 절단으로 닫았다")
                     closed += 1
                 else:
-                    if not tracker.update(conn, iid, state="open",
+                    to = tracker.released_state(conn, iid)
+                    if not tracker.update(conn, iid, state=to,
                                           expect={"state": "hold"}, commit=False):
                         continue
-                    tracker.add_log(conn, iid, f"{LOG_HEAD} 답(다시 열기)대로 열림으로 돌렸다")
+                    tracker.add_log(conn, iid, f"{LOG_HEAD} 답(다시 열기)대로 {tracker.STATE_LABEL[to]}으로 돌렸다")
                     reopened += 1
             except Exception:
                 conn.rollback()

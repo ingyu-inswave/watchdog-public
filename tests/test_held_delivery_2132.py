@@ -267,11 +267,11 @@ def test_wake_same_issue_held_is_blocked_not_delivered(conn, cli, sent, monkeypa
     monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
     monkeypatch.setattr(sessguard, "live_bound", lambda c, i, rows: [{"bg": SID[:8], "sid": SID}])
     monkeypatch.setattr(batch, "handed_off_bgs", lambda c, i: set())
-    outcome, line = batch._wake_same_issue(conn, iid, "판 2 끝남 — 이어라", why="t", live_text="[관제소] 판 2 가 착지했다 — 이어라")
+    outcome, line = batch._wake_same_issue(conn, iid, "판 2 끝남 — 이어라", why="t", by="event", live_text="[관제소] 판 2 가 착지했다 — 이어라")
     assert outcome == "blocked"
     assert line == f"{batch.SELF_RESUME_TAG} 산 세션 {SID[:8]} 에 보냈지만 {batch.HELD_NOTE}"
     assert len(sent) == 1
     cli["mode"] = "recv"
-    assert batch._wake_same_issue(conn, iid, "h", why="t", live_text="[관제소] 판 3 이 착지했다 — 이어라")[0] == "delivered"
+    assert batch._wake_same_issue(conn, iid, "h", why="t", by="event", live_text="[관제소] 판 3 이 착지했다 — 이어라")[0] == "delivered"
 
 

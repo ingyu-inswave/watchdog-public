@@ -118,22 +118,22 @@ def test_manual_launch_drops_the_marker(monkeypatch):
     assert _tags(conn, iid) == ["proj"]
 
 
-def test_auto_launch_refuses_marker_unless_manual(monkeypatch):
+def test_auto_launch_refuses_marker_unless_by_hand(monkeypatch):
     conn = tracker.connect()
     iid = tracker.create(conn, "띄우지 말 판", tags=TAG, size="M")
     calls = []
     monkeypatch.setattr(issues.dispatch, "run_claude", _fake_run(calls))
     monkeypatch.setattr(issues.dispatch, "agents", lambda: [])
     out = issues._auto_launch(conn, iid, {})
-    assert out.startswith("launch-skipped:") and calls == []
+    assert out.startswith("launch-held:") and calls == []
     assert TAG in _tags(conn, iid)
-    out = issues._auto_launch(conn, iid, {}, manual=True)
+    out = issues._auto_launch(conn, iid, {}, by="hand")
     assert out.startswith("launched") and len(calls) == 1
     assert TAG not in _tags(conn, iid)
 
 
 def test_same_issue_continue_no_launch_tags_the_issue(monkeypatch):
-    """이어붙이기 `--no-launch` 는 그 이슈에 표식을 단다 — 결정 답 재개(manual)만 띄운다."""
+    """이어붙이기 `--no-launch` 는 그 이슈에 표식을 단다 — 결정 답 재개만 띄운다."""
     conn = tracker.connect()
     iid = tracker.create(conn, "합격선 판",
                          body=issues.apply_scope("", "이번 판은 A 를 닫는다\n- B 는 밖"), size="M")

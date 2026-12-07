@@ -2012,9 +2012,10 @@ def test_every_open_decision_reaches_a_terminal_state(conn):
     bare_row = tracker.get_decision(conn, bare)
     assert batch._decision_blocks_launch(conn, bare_row, now_dt)
     assert batch._decision_blocks_launch(conn, tracker.get_decision(conn, boundary), now_dt)
-    # 술어뿐 아니라 실제 레인(hold_undecided_issues)이 이슈를 보류로
-    # 내렸는지까지 확인한다 — 술어와 소비자가 갈라지면 여기서 잡힌다.
-    assert tracker.get(conn, iid)["state"] == "hold"
+    # 술어뿐 아니라 실제 레인(hold_undecided_issues)이 이슈의 발사를
+    # 막았는지까지 확인한다 — 술어와 소비자가 갈라지면 여기서 잡힌다.
+    import launchgate
+    assert launchgate.decision_blocked(conn, tracker.get(conn, iid))
 
 
 # --- Task 10 Fix round 1 — 닫힌·삭제된 이슈의 결정은 알림도 확정도 안 한다 ---
@@ -2235,10 +2236,10 @@ def test_settle_reopen_base_reads_only_this_decisions_latest(conn):
 def test_settle_leaves_decisions_of_live_issues_alone(conn):
     """열린 이슈의 결정은 깨움·예고·확정·발사 차단의 몫이다.
 
-    **살아 있음은 `open` 이 아니라 `done` 이 아님이다**(리뷰 I2 M26). `hold` 는
-    기본값 없는 결정이 막아 `hold_undecided_issues` 가 내려둔 상태라, 거기서
-    결정을 만료시키면 다음 tick 이 "막던 결정이 정리됐다"며 이슈를 다시 열어 답도
-    없이 발사한다. `doing` 은 지금 도는 세션의 질문이다."""
+    **살아 있음은 `open` 이 아니라 `done` 이 아님이다**(리뷰 I2 M26). 기본값 없는
+    결정이 막아 `hold_undecided_issues` 가 발사를 막은 이슈에서 결정을 만료시키면
+    다음 tick 이 "막던 결정이 정리됐다"며 답도 없이 발사한다. `hold` 는 사람이 세운
+    보류다. `doing` 은 지금 도는 세션의 질문이다."""
     for state in ("open", "hold", "doing"):
         iid = _issue(conn, f"{state} 이슈", state=state)
         notified = tracker.add_decision(conn, iid, title=f"{state} 알린 서술형",
@@ -2782,8 +2783,8 @@ def test_add_decision_appends_status_quo_option(conn):
 
 def test_add_decision_leaves_default_opt_untouched(conn):
     """`default_opt` 는 자동확정용 값이자 **에스컬레이션 스위치**다 —
-    `_decision_blocks_launch` 의 조건 ②가 「없다」이고, 없어야 기한 뒤 발사를
-    막고 이슈를 보류로 내려 사람에게 넘긴다. 전부에 박으면 그 경로가 꺼진다."""
+    `_decision_blocks_launch` 의 조건 ②가 「없다」이고, 없어야 기한 뒤 자동 발사를
+    막아 사람에게 넘긴다. 전부에 박으면 그 경로가 꺼진다."""
     iid = _issue(conn)
     did = tracker.add_decision(conn, iid, title="t", body="b",
                                options=["가", "나"])

@@ -152,7 +152,7 @@ def test_resume_on_merge_skips_hold_child_but_says_so(conn, monkeypatch):
     monkeypatch.setattr(issues, "_auto_launch",
                         lambda *a, **kw: pytest.fail("hold 판이 발사됐다"))
     n, summary = batch.resume_on_merge(parent, "abc1234")
-    assert n == 0 and f"#{held} hold" in summary
+    assert n == 0 and f"#{held} 사람이 보류했다" in summary
     assert tracker.get(conn, held)["tags"] == "wait:merge"    # 태그 유지
     assert tracker.get(conn, held)["state"] == "hold"
     assert any(t.startswith("[머지 재개 보류]")

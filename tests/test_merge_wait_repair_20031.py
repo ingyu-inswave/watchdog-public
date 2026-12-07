@@ -133,7 +133,7 @@ def test_same_issue_wake_skips_idle_repair_for_the_working_session(conn, launche
     tracker.add_session(conn, iid, "merge-1-x", "", BG, skip_perms=1, origin="repair")
     _reg(BG)
     _reg(OTHER, status="busy")
-    outcome, _line = batch._wake_same_issue(conn, iid, "머리", why="t")
+    outcome, _line = batch._wake_same_issue(conn, iid, "머리", why="t", by="own")
     assert outcome == "delivered" and [s for s, _t in chats] == [f"/run/t/{OTHER}.sock"]
 
 

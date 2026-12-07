@@ -11,8 +11,9 @@ POST — 토큰 머리를 싣는다)와 절대 주소가 아닌 단추는 싣지
 반환은 bool 이다(`notify._dispatch` 계약). 200 만 참이고 그 밖(4xx·5xx·연결 실패·설정·토큰 없음)은 거짓 — 발송처는 원장 실패
 사유 칸에 글을 못 넣으므로(`notify.ERR_KEY` 는 `_dispatch` 만 쓴다) `HTTP <상태> <코드>` 는 stderr(journal) 한 줄로 남긴다.
 
-거두기(W4, `clear`)는 바로 보내지 않고 대기열 `~/.watchdog/webpush-close.json` 에 표지를 두었다가 다음 발송의 `closeTags` 로
-싣는다 — 알림 없는 푸시는 서버가 받지 않는다. 그래서 보낼 알림이 없으면 거두기도 기다린다.
+거두기(W4, `clear`)는 대기열 `~/.watchdog/webpush-close.json` 에 표지를 두고, 쓸기 끝의 `flush` 가 상태 카드(표지 `wd.status`,
+「답할 결정 N건」) 한 장을 보내며 `closeTags` 로 싣는다(이슈 #2428). 알림 없는 푸시는 서버가 받지 않아 카드가 그 자리를 채운다.
+그 전에 나가는 다른 알림도 대기열을 함께 싣는다.
 
 관측 로그(`record_event`)는 서비스 워커가 알리는 수신·탭을 `~/.watchdog/webpush-events.log` 에 JSON 한 줄씩 붙인다(W7 실측 재료).
 """
@@ -37,6 +38,9 @@ TTL = 86400
 PAYLOAD_MAX = 3993              # 서버가 재는 평문 상한(바이트) — eventId 자리에 19자리를 넣어 센다
 PAYLOAD_MARGIN = 160            # 서버 평문의 키 이름·순서 차이에 대한 여유
 DEFAULT_TITLE = "관제소"
+# 상태 카드의 고정 표지(`web/sw.js`·`web/webpush.js` 와 같은 값). 점이 든 까닭: 서버는 `[A-Za-z0-9_-]` 만인 표지를 푸시 서비스의
+# `Topic` 으로도 싣고, 그러면 폰이 꺼진 사이 앞 카드가 뒤 카드로 바뀌어 앞 카드의 `closeTags` 가 사라진다.
+STATUS_TAG = "wd.status"
 TAG_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _CTRL = re.compile(r"[\x00-\x1f]")
 
@@ -137,8 +141,8 @@ def build(note, close_tags=()):
 
 
 # ── 거두기 대기열(이슈 #2406 W4) ──────────────────────────────────────────────
-# 웹 푸시는 알림 없는 푸시를 받지 않는다(서버 계약) — 그래서 해소된 알림의 표지를 바로 보내지 않고 대기열에 두었다가 다음
-# 발송의 `closeTags` 로 싣는다. 콘솔·tick·배치가 다 이 파일을 만지므로 `fcntl.flock` 아래에서만 읽고 쓴다.
+# 웹 푸시는 알림 없는 푸시를 받지 않는다(서버 계약) — 그래서 해소된 알림의 표지를 대기열에 두었다가 쓸기 끝의 상태 카드나
+# 그보다 먼저 나가는 알림의 `closeTags` 로 싣는다. 콘솔·tick·배치가 다 이 파일을 만지므로 `fcntl.flock` 아래에서만 읽고 쓴다.
 QUEUE_PATH = os.path.expanduser("~/.watchdog/webpush-close.json")     # env `WATCHDOG_WEBPUSH_QUEUE` 가 이긴다(부를 때 읽는다)
 QUEUE_MAX = 100
 
@@ -176,7 +180,7 @@ def queued(path=None):
 
 def clear(seq, path=None):
     """거두기 함수(`retract.sweep` 이 부른다) — 표지 `seq` 를 대기열에 더하고 True. 같은 표지는 한 번만, 100개를 넘으면 오래된
-    것부터 버린다. True 가 「거둠 접수」다 — 웹 푸시는 다음 발송이 실어 간다. 설정·토큰이 없으면 이 발송처로 나간 알림도 없으니
+    것부터 버린다. True 가 「거둠 접수」다 — 쓸기 끝의 `flush` 나 다음 발송이 실어 간다. 설정·토큰이 없으면 이 발송처로 나간 알림도 없으니
     거둘 것이 없어 대기열을 안 만지고 True 다 — `sweep` 은 켠 거두기 함수가 모두 참이어야 `cleared_at` 을 적어, 여기서 False 를
     주면 ntfy 가 이미 거둔 행을 tick 마다 다시 쏜다."""
     if not isinstance(seq, str) or not TAG_RE.fullmatch(seq):
@@ -209,20 +213,49 @@ def _close_done(tags):
         print(f"[webpush] 거두기 대기열을 못 고쳤다: {type(e).__name__}", file=sys.stderr)
 
 
+def _pending():
+    """밀어 두지 않은 열린 결정 수 — 첫 화면 타일과 같은 수."""
+    import tracker
+    conn = tracker.connect()
+    try:
+        return tracker.pending_decision_total(conn)
+    finally:
+        conn.close()
+
+
+def flush():
+    """대기열에 거둘 표지가 있으면 상태 카드 한 장을 보내 지금 거둔다(이슈 #2428) — `retract.sweep` 이 끝에 한 번 부른다.
+
+    카드는 고정 표지라 다시 보내면 앞 카드를 바꾼다(소리 없음 — `web/sw.js`). 한 번에 20개까지 싣고 남은 것은 다음 쓸기가
+    싣는다. 실패하면 대기열이 남는다."""
+    c = wpapi.conf()
+    if c.missing() or not wpapi.read_token(c.token_file) or not _close_tags():
+        return
+    import config
+    n = _pending()
+    send({"title": f"답할 결정 {n}건" if n else "답할 결정 없음", "body": "처리된 알림을 치웠습니다",
+          "url": f"{config.OPS_SVC_BASE.rstrip('/')}/decisions", "prio": 3, "seq": STATUS_TAG}, c)
+
+
+clear.flush = flush
+
+
 RESOLVED_MAX = 100
 _SEQ_RE = re.compile(r"n(\d{1,18})")
 
 
 def resolved_tags(tags):
-    """떠 있는 알림 표지 가운데 원장에서 이미 거둔(`notification.cleared_at` 이 찬) 것 — 앱을 열 때 화면이 닫는다. 원장만 읽는다."""
+    """떠 있는 알림 표지 가운데 원장에서 이미 거둔(`notification.cleared_at` 이 찬) 것 — 앱을 열 때 화면이 닫는다. 원장만 읽는다.
+    상태 카드는 답할 결정이 없을 때만 돌려준다."""
     import tracker
+    status = [STATUS_TAG] if STATUS_TAG in tags and not _pending() else []
     ids = []
     for t in tags[:RESOLVED_MAX]:
         m = _SEQ_RE.fullmatch(t) if isinstance(t, str) else None
         if m:
             ids.append(int(m.group(1)))
     if not ids:
-        return []
+        return status
     conn = tracker.connect()
     try:
         marks = ",".join("?" * len(ids))
@@ -230,13 +263,16 @@ def resolved_tags(tags):
             f"SELECT id FROM notification WHERE cleared_at IS NOT NULL AND id IN ({marks})", ids)}
     finally:
         conn.close()
-    return [f"n{i}" for i in ids if i in got]
+    return [f"n{i}" for i in ids if i in got] + status
 
 
 def send(note, c=None):
-    """note 한 건 발송 → `{ok, status, code, eventId, candidateCount}`. 성공일 때만 실은 거둘 표지를 지운다."""
+    """note 한 건 발송 → `{ok, status, code, eventId, candidateCount}`. 성공일 때만 실은 거둘 표지를 지운다.
+    새 결정 알림은 떠 있는 상태 카드도 닫는다 — 카드의 건수가 그 순간 낡는다."""
     c = c or wpapi.conf()
     tags = [] if c.missing() else _close_tags()      # 설정이 없으면 대기열 파일도 안 만진다
+    if note.get("kind") == "decision":
+        tags = [STATUS_TAG] + tags[:MAX_CLOSE - 1]
     r = wpapi.send(c, build(note, tags))
     out = {"ok": r.ok, "status": r["status"], "code": r["code"],
            "eventId": str(r["data"].get("eventId") or ""), "candidateCount": r["data"].get("candidateCount")}

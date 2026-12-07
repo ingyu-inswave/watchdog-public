@@ -227,7 +227,7 @@ def test_merge_waiters_holds_self_waiting_child(conn):
     plain = tracker.create(conn, "보통 자식", size="M", tags="wait:merge", parent_id=parent)
     waiting, held = batch.merge_waiters(conn, parent)
     assert [r["id"] for r in waiting] == [plain]
-    assert [(r["id"], r["hold_why"]) for r in held] == [(selfw, "자기 머지 대기라")]
+    assert [(r["id"], r["hold_why"]) for r in held] == [(selfw, "자기 머지를 기다린다")]
 
 
 def test_plain_issue_wait_merge_still_makes_child(conn, monkeypatch):

@@ -392,7 +392,7 @@ _VIA_CONSOLE_FAIL = "launch-failed: 콘솔에 못 물어봄 — "
 def retry_later(line):
     """조정자 호출(`call`·`call_via_console`)의 결과 줄이 호출자가 그냥 다시 부르면 되는 일시 상태인가 —
     `launch-blocked`(방금 띄웠다·깨우는 중·인계 중)와 콘솔에 못 물어봄(`_VIA_CONSOLE_FAIL`)이다. 둘 다 알림을
-    안 내고 다음 호출이 다시 시도하는 몫이라, 부른 쪽이 이슈를 보류로 내리지 않는다(이슈 #914)."""
+    안 내고 다음 호출이 다시 시도하는 몫이라, 부른 쪽이 이슈를 사람 차례로 넘기지 않는다(이슈 #914)."""
     return line.startswith(("launch-blocked", _VIA_CONSOLE_FAIL))
 
 
@@ -616,7 +616,7 @@ def check_stalled(conn, *, now=None, registry=None, alert=None):
     `coord-launch` 는 형제 조각 다섯을 의존 미해결로 붙들었다.
 
     후보는 아래가 모두 참인 조각이다. 부모가 열린 조정 이슈다(`tracker.coord_fragments`). 열림·진행이다 —
-    보류는 사람·배치가 건 것이다. 보관 중이 아니다(`launch_gate` 와 같은 경계, 오늘은 `now` 의 날짜다). 머지
+    보류는 사람이 건 것이다. 보관 중이 아니다(`launch_gate` 와 같은 경계, 오늘은 `now` 의 날짜다). 머지
     요청이 있고 가장 최근 것이 merged 다. 열린 결정이 없다 — 있으면 결정 파이프라인 몫이다. `STALL_WAIT_TAGS`
     가 없다. 열린 인계 잠금이 없다. 묶인 산 세션이 없다(`sessguard.live_bound` — 쉬는 세션도 산 것이다).
 

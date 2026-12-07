@@ -482,19 +482,22 @@ def handle_api(iid: int, k: str, value: str) -> tuple[int, str]:
         return 500, f"저장하지 못했다: {e}"
 
 
-# ── 기다림 보류(Task 12) ──────────────────────────────────────────────
+# ── 예약 사건과 옛 기다림 보류 ─────────────────────────────────────────
 
-# 판 기다림 때문에 이슈를 보류로 내렸다·풀었다(이슈 #1779 D3) — 판 3 의 매일 점검이 이 글자로 센다.
-# 내림은 `issues._handoff_wait_until`(남은 판이 모두 기다림일 때), 풀림은 `batch.wake_waiting_pans` 가 남긴다.
+# 남은 판이 모두 기다림이 됐다 — `issues._handoff_wait_until` 이 남긴다(detail `<판>:<날짜>`). 이슈 상태는 쓰지 않는다(이슈 #20018).
+# 아래 옛 이름을 다시 쓰지 마라 — 사람 보류 위에 세션이 예약을 걸면 그 보류가 우리 것으로 읽혀 그날 풀린다.
+RESV_ON_EV = "resv_on"
+# 판 기다림 때문에 이슈를 보류로 내렸다·풀었다(이슈 #1779 D3). 내림은 더 쓰지 않는다 — 옛 기록으로 남은 보류를 가르는 데만 읽는다.
+# 풀림은 `batch.wake_waiting_pans` 가 그 옛 보류를 풀며 남긴다.
 WAIT_BLOCK_EV, WAIT_UNBLOCK_EV = "pan_wait_block", "pan_wait_unblock"
-# 보류를 세우고 푸는 사건 넷 — 결정 차단 보류(`batch.hold_undecided_issues`)도 같은 보류 칸을 쓴다.
-_HOLD_EVS = (WAIT_BLOCK_EV, WAIT_UNBLOCK_EV, "decision_block", "decision_unblock")
+# 보류의 주인을 가르는 사건 — 옛 기다림 보류, 결정 차단(`batch.hold_undecided_issues`), 상태가 보류로 들어가고 나온 것(`tracker.update`).
+_HOLD_EVS = (WAIT_BLOCK_EV, WAIT_UNBLOCK_EV, "decision_block", "decision_unblock", tracker.HOLD_ON_EV, tracker.HOLD_OFF_EV)
 
 
 def wait_hold_is_ours(conn, iid: int) -> bool:
-    """이 이슈의 보류가 판 기다림 때문에 세운 것인가 — 보류를 세우고 푸는 사건(`pan_wait_block`·`pan_wait_unblock`·
-    `decision_block`·`decision_unblock`) 가운데 가장 최근 것이 `pan_wait_block` 이다. 순서는 행 번호로 잰다(시각은 초
-    단위라 같은 초를 못 가른다). 사건이 없는 보류는 사람이 세운 것이라 False — 날짜 깨우기가 그 보류를 풀지 않는다."""
+    """이 이슈의 보류가 옛 코드가 판 기다림 때문에 세운 것인가 — 위 사건 가운데 가장 최근 것이 `pan_wait_block` 이다. 순서는 행
+    번호로 잰다(시각은 초 단위라 같은 초를 못 가른다). 옛 보류는 그 뒤에 `hold_on` 이 없다 — 사람이 열었다 다시 세웠으면 있어
+    사람 것이다. 사건이 없는 보류도 사람이 세운 것이라 False — 날짜 깨우기가 그 보류를 풀지 않는다."""
     last = conn.execute(
         f"SELECT kind FROM session_event WHERE issue_id=? AND kind IN ({','.join('?' * len(_HOLD_EVS))})"
         " ORDER BY id DESC LIMIT 1", (iid, *_HOLD_EVS)).fetchone()

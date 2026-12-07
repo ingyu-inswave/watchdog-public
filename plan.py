@@ -40,6 +40,7 @@ import re
 import sqlite3
 import urllib.parse
 
+import reserve
 import tracker
 import ui
 
@@ -1131,7 +1132,8 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
     # 일정 미지정 — 접수·대기만 그린다(막대 없음 = 편성 안 됨의 시각화)
     off_rows = ""
     for r in off:
-        why = ("보류" if r["state"] == "hold" else "제외")
+        booked = reserve.row_date(r)      # 제외까지 된 예약도 날짜를 말한다 — 「복귀」가 서서 제외는 보인다
+        why = reserve.state_word(r) if booked or r["state"] == "hold" else "제외"
         # 편성 안 된 행에도 마감은 정할 수 있어야 한다 — 막대가 없으니
         # 유령 ○ 는 오늘 자리에 세운다(창 밖이면 clamp 가 끝을 잡는다).
         inner = _lifecycle_marks(r, start, days, None, None, "",
@@ -1139,7 +1141,7 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
                                  ghost_at=(t - start).days + 0.5) + marks
         act = ('<div class="rowact"><div class="rabtns">'
                + (_sched_btn(r, token, "auto", "복귀", back)
-                  if r["state"] != "hold" else "")
+                  if r["state"] != "hold" and r["sched"] == "off" else "")
                + '</div></div>')
         off_rows += _row(r, inner, act=act,
                          num=why, back=back)
@@ -1370,7 +1372,8 @@ def handle_scan_act(form):
     act=epic    ids,rep — 대표 외 구성원 parent 를 rep 로 일괄. 이미 부모
                 있는 구성원은 건너뛴다(기존 계보 보존).
     act=stale   sids,verdict(done|hold) — 정체 재고 일괄 전이. done 은
-                handle_state 와 같은 선행 해제 알림을 낸다."""
+                handle_state 와 같은 선행 해제 알림을 낸다. 세션이 hold 를
+                보내면 아무것도 안 쓰고 409 다(보류는 사람만 세운다)."""
     back = "/plan?tab=scan"
     act = _fv(form, "act")
     unblocked_emits = []
@@ -1455,6 +1458,12 @@ def handle_scan_act(form):
                         sid_ints.add(int(s))
                     except ValueError:
                         pass
+                # 세션이 건 보류는 여기서도 거절한다(이슈 #20018) — 하나라도 걸리면 아무 이슈도 안 바꾼다
+                import issues  # 순환 회피(모듈 상단 금지)
+                for iid in sorted(sid_ints):
+                    cur = tracker.get(conn, iid)
+                    if refused := issues._session_hold_refusal(iid, cur and cur["state"], verdict):
+                        return 409, _scan_fail("바꾸지 않았다", refused)[1], ""
                 for iid in sorted(sid_ints):
                     ok = tracker.update(conn, iid, state=verdict)
                     if verdict == "done" and ok:

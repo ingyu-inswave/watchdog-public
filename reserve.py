@@ -14,7 +14,7 @@ import tracker
 
 WAKE_AT = "08:00"                  # 배치 「판 깨우기」 시각(`batch.CATALOG["pan-wake"]`) — 같은 값인지 시험이 잰다
 COND_HEAD = "뜨면 먼저: "           # 조건은 떠서 처음 잴 것이지 떠야 할 조건이 아니다 — 차야 뜨는 것처럼 읽히지 않게 붙인다
-WHY_MISSED = "그날 안 떴다"
+WHY_MISSED = f"그날 안 떴다 · 다음 {WAKE_AT} 에 뜬다"     # 안 깨운 기다림은 막은 것이 풀리면 다음 실행이 띄운다
 WHY_STALE = "떴는데 날짜가 그대로다"
 WHY_BLOCKED = "그날 못 떴다"
 WHY_BACKSTOP = "회차가 너무 많아 멈췄다"
@@ -86,14 +86,14 @@ def _woken_why(note):
 
 
 def made_after(conn, iid, at, log_id):
-    """발사 실패 기록(`at`, 이슈 로그 번호 `log_id`)보다 나중에 기다림을 걸었나 — 장부 상태 로그나 `pan_wait_block` 사건.
+    """발사 실패 기록(`at`, 이슈 로그 번호 `log_id`)보다 나중에 기다림을 걸었나 — 장부 상태 로그나 예약 사건(옛 이름 `pan_wait_block` 포함).
     로그끼리는 같은 초를 행 번호로 가른다. 사건도 보는 까닭: 같은 날짜로 다시 걸면 장부가 안 바뀌어 로그가 없다."""
     head = f"{pan_ledger.LOG_TAG} 판 "
     return conn.execute(
         "SELECT 1 FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? AND instr(text, '→ 기다림 ')>0"
         " AND (at>? OR (at=? AND id>?)) UNION ALL "
-        "SELECT 1 FROM session_event WHERE issue_id=? AND kind=? AND at>=? LIMIT 1",
-        (iid, len(head), head, at, at, log_id, iid, pan_ledger.WAIT_BLOCK_EV, at)).fetchone() is not None
+        "SELECT 1 FROM session_event WHERE issue_id=? AND kind IN (?,?) AND at>=? LIMIT 1",
+        (iid, len(head), head, at, at, log_id, iid, pan_ledger.RESV_ON_EV, pan_ledger.WAIT_BLOCK_EV, at)).fetchone() is not None
 
 
 # ── 낱말 — 화면과 CLI 가 예약을 부르는 말은 여기 하나다 ─────────────────────
@@ -107,6 +107,23 @@ def word(resv, today):
     if resv.at == (_dt.date.fromisoformat(today) + _dt.timedelta(days=1)).isoformat():
         return f"예약 내일 {WAKE_AT}"
     return f"예약 {resv.at[5:]}"
+
+
+def row_date(row):
+    """열림·진행 행의 장부 예약 날짜 — 예약이 아니거나 본문이 없는 행이면 "". 본문과 상태만 읽는다(순수)."""
+    if row["state"] not in ("open", "doing"):
+        return ""
+    waits = _waits(tracker._row_get(row, "body"))
+    return waits[0].date if waits else ""
+
+
+def state_word(row):
+    """상태만 말하는 자리(찾기·프로젝트·요건·일정·보고)의 낱말 — 장부 예약이면 「예약 12-13」, 그 밖은 저장된 상태 이름.
+
+    오늘을 안 보므로 「내일」·「지난 예약」이라고 말하지 않는다 — 이름 색인처럼 한 번 지어 여러 날 쓰는 자리도 이 낱말을 싣는다.
+    깨움 기록과 산 세션까지 본 글은 `chain_state.kind_of` 다."""
+    at = row_date(row)
+    return f"예약 {at[5:]}" if at else tracker.STATE_LABEL.get(row["state"], row["state"] or "")
 
 
 def tail(resv):

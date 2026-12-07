@@ -562,6 +562,26 @@ def test_first_launch_new_number_follow_up_mark_reason(conn, alive):
     assert "> 띄우기</button>" in line
 
 
+@pytest.mark.parametrize("later", ["", "잔여"])
+def test_mark_reason_tells_a_failed_launch_from_a_session_that_said_no(conn, alive, monkeypatch, later):
+    """승인 대기열이 띄우다 실패해도 같은 표식이 선다(이슈 #20018) — 그때 「넘긴 세션이 띄우지 말라고 했다」는 거짓이다.
+    나중에 세션이 `--no-launch` 로 넘겼으면 그 세션 말이다."""
+    tracker.set_src("web", "판정 칸")
+    a = tracker.create(conn, "승인됨", size="S", owner="claude")
+    tracker.clear_src()
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: "launch-blocked: 프리플라이트 실패 — 파일이 없다")
+    issues.launch_ready_now(conn, a, "t")
+    if later:
+        tracker.add_log(conn, a, "[잔여] 회신 초안", src=("cli", "issue-followup", "aaaaaaaa"))
+    why = re.search(r'<p class="why">(.*?)</p>', _head(conn, a)[0]).group(1)
+    if later:
+        assert "남은 일 「회신 초안」을 넘기며 자동으로 띄우지 말라고 했다" in why and "실패" not in why
+    else:
+        assert why.startswith("사람이 띄울 판 — ") and "말라고" not in why
+        assert why.endswith(" 에 관제소가 띄우다 실패했다: launch-blocked: 프리플라이트 실패 — 파일이 없다. 띄우면 이 표시는 떨어진다")
+
+
 def test_unreach_pending_then_measured_by_the_fragment_and_cached(conn, alive, monkeypatch):
     """위 + 자원 확인 중 → 조각이 늦게 재 경고 줄, 120초 캐시, 「다시 재기」는 캐시를 건너뛴다(결정 6·28)."""
     res = [{"kind": "tcp", "label": "code.claude.com:443", "host": "code.claude.com", "port": 443}]
@@ -1070,12 +1090,15 @@ def test_chainact_idle_without_warnings_says_round(conn, alive):
 
 
 def test_chainact_hold_shows_visible_note(conn, alive, monkeypatch):
-    """보류 중 끊김 — 단추 위 보이는 글 「띄우면 보류가 풀린다」(판단 29)."""
+    """보류 중 끊김 — 단추 위 보이는 글 「띄우면 보류가 풀린다」(판단 29). 사람 보류는 끊김보다 앞이라(이슈 #20018) 카드에 띄우기
+    자리가 없고, 옛 기계 보류만 여기 선다."""
     _unreach(monkeypatch)
     a = tracker.create(conn, "보류 끊김", size="M", body="~/.local/state/esqdash/state.json")
     tracker.update(conn, a, state="hold")
     _b1(conn, a)
     nv._UNREACH.clear()
+    assert nv.render_chainact(conn, a, token="T") == ""
+    tracker.add_event(conn, "pan_wait_block", issue_id=a)
     h = nv.render_chainact(conn, a, token="T")
     assert '<p class="cs-note">띄우면 보류가 풀린다</p>' in h
     assert h.index("warnrow") < h.index("cs-note") < h.index("<form")

@@ -206,17 +206,16 @@ def test_milestone_session_does_not_move_to_doing(conn, monkeypatch):
 def test_auto_launch_does_not_erase_a_hold(conn, monkeypatch):
     """**자동 갈래는 사람이 세운 hold 를 안 덮는다**(독립 리뷰 I2, 재현됨).
 
-    `_auto_launch` 를 부르는 자리는 대개 발사 전에 `hold` 를 거르지만(자리 목록과
-    자리별 게이트는 `tracker.launch_queue` 주석 — 코드 코멘트 발사는 거르지 않는다)
-    `_auto_launch` 는 진입점이 여럿인 공용 함수라 **이 한 겹이 마지막 그물**
-    이다 — 새 진입점이 가드를 잊어도 표식만은 지킨다. 표식까지 지워지면 "왜
+    자동 길은 문(`launchgate`)이 보류 위로 안 띄운다. 문을 안 지나는 코드 코멘트 발사
+    (`by="hand"`)는 뜨되 보류 표식은 지킨다 — **이 한 겹이 마지막 그물**이다. 표식까지 지워지면 "왜
     보류였는지"가 화면에서 증발하고, 그건 손으로 되살릴 수 있는 종류가
     아니다(무엇이 hold 였는지 기억해 내야 한다)."""
     _ok_launch(monkeypatch)
     capture_notes(monkeypatch)
     iid = tracker.create(conn, "이슈", body="본문", size="M")
     tracker.update(conn, iid, state="hold")
-    assert issues._auto_launch(conn, iid, {}).startswith("launched")
+    assert issues._auto_launch(conn, iid, {}).startswith("launch-held")
+    assert issues._auto_launch(conn, iid, {}, by="hand").startswith("launched")
     assert tracker.get(conn, iid)["state"] == "hold"
 
 
