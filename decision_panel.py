@@ -491,7 +491,7 @@ def _card_article(token, iid, row, m, *, cur, wait_tag=False):
 
 def _card_ans(iid, cur_row, m):
     """답 줄 칸(판단 14·15·16·20·21·33) — 카드에 하나, 지금 보이는 장의 결정에 붙는다(처음 글은 첫 열린 결정 것). 자리만 두고
-    동작은 대화 화면 스크립트가 단다: 질문 카드 알림·실패/경고 줄·고른 그림 칸·막대·유예 줄·「보낼 답」·두 갈래·[+] 서랍."""
+    동작은 대화 화면 스크립트가 단다: 질문 카드 알림·실패/경고 줄·고른 그림 칸·이미 답한 장의 한 줄·「보낼 답」·두 갈래·[+] 서랍."""
     addr = f'{iid}.{int(_g(cur_row, "seq", 0))}'
     label, locked = card_go(m)
     why = CARD_WHY_BUNDLE if m["bundle"] else CARD_WHY
@@ -504,7 +504,6 @@ def _card_ans(iid, cur_row, m):
             f'<p class="dc-note info" data-dc-heic hidden>{ui.icon("info")}<span></span></p>'
             '<p class="dc-cap" data-dc-cap></p>'
             '<div class="dc-tiles" data-dc-tiles></div></div>'
-            '<div class="dc-prog" data-dc-prog role="status" hidden></div>'
             '<div class="dc-grace" data-dc-grace role="status" hidden></div>'
             f'<p class="dc-send" data-dc-send>결정 <span class="num dc-addr">{addr}</span> 에 보낼 답 — '
             f'<b>{ui.esc(card_send(m))}</b></p>'

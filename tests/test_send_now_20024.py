@@ -1,16 +1,11 @@
 """결정 답 유예 중 한 번 더 누르면 바로 보낸다(이슈 #20024) — 네 자리(결정 판 엔진 `web/swipe.js`, 이슈 상세 일괄 `web/decide.js`, 대화 카드
 낱장과 「제안대로 n건」 `web/deccard.js`). 첫 누름 직후 0.6초의 둘째 누름은 치지 않고, 바로 보내기·시간 만료·떠날 때 beacon 이 겹쳐도
-답은 한 번만 나간다. 결정 판의 같은 자리 단추는 tests/test_decpanel_js.py 의 브라우저 시험이 잰다."""
-import json
-import os
+답은 한 번만 나간다. 결정 판의 같은 자리 단추는 tests/test_decpanel_js.py,
+대화 카드는 tests/test_deccard_close_20050.py 의 브라우저 시험이 잰다."""
 import re
-import subprocess
 
 import ui
-from test_deccard_2403 import conn, live  # noqa: F401 — fixture
-from test_decide_inline import _seeded_issue
 from test_decide_js import _run as _decide
-from test_decision_minor_2403p3 import PW, needs_browser
 from test_swipe_defer_js import _POSTS
 from test_swipe_defer_js import _run as _swipe
 
@@ -77,7 +72,7 @@ def test_sends_survive_leaving_right_after_the_press():
       [['/a','x=1'],['/b',big]].forEach(function(q){ S.defer(form('/f',''), {posts:[{action:q[0],data:q[1]}], text:'t'}); W.advance(10000); });
       return W.calls.map(function(c){ return c.o.keepalive; });""")
     assert r == [True, False]
-    assert str(ui.DECCARD_JS).count("keepalive: small(") == 3 and "credentials:'same-origin',keepalive:true," in ui.DECIDE_JS
+    assert str(ui.DECCARD_JS).count("keepalive: small(") == 2 and "credentials:'same-origin',keepalive:true," in ui.DECIDE_JS
 
 
 def test_other_deferred_actions_have_no_send_now():
@@ -102,73 +97,3 @@ def test_detail_bulk_second_press_sends_once():
     assert r["fast"] == 0 and r["posts"] == 1 and r["beacons"] == 0
     assert r["html"].index("data-now") < r["html"].index("data-undo")          # 처음 누른 자리가 줄 맨 앞이다
     assert "초 뒤 보낸다 · 한 번 더 누르면 바로" in r["html"]
-
-
-_CARD_JS = r"""
-import { chromium } from '__PW__';
-import fs from 'fs';
-const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), O = 'https://wd.test', out = {};
-const b = await chromium.launch(), wait = (ms) => new Promise((r) => setTimeout(r, ms));
-async function open() {
-  const ctx = await b.newContext({ viewport: { width: 390, height: 844 } }), log = { posts: [], hold: false, release: null };
-  await ctx.route('**/*', async (route) => {
-    const q = route.request(), u = new URL(q.url());
-    if (q.method() === 'POST') { log.posts.push(u.pathname); return route.fulfill({ status: 200, contentType: 'application/json',
-      body: JSON.stringify({ ok: new URLSearchParams(q.postData()).getAll('d').map((x) => +x.split(':')[0]), fail: [] }) }); }
-    if (u.pathname.endsWith('/talk/deccard')) { if (log.hold) await new Promise((r) => { log.release = r; });
-      return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.card }); }
-    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.page });
-  });
-  const page = await ctx.newPage(); await page.clock.install();
-  await page.addInitScript(() => { window.__b = []; navigator.sendBeacon = (u) => { window.__b.push(u); return true; }; });
-  await page.goto(`${O}/issues/${P.iid}/talk#dec-${P.did}`);
-  await page.waitForSelector('#deccard:not([hidden])');
-  await page.clock.pauseAt(new Date(Date.now() + 60000));
-  return { page, log, ctx, hit: (s) => page.evaluate((s) => { const x = document.querySelector(s); if (x && !x.hidden) x.click(); return !!x; }, s) };
-}
-const txt = (page, s) => page.evaluate((s) => { const x = document.querySelector(s); return x && !x.hidden ? x.textContent : null; }, s);
-try {
-  { const { page, log, ctx, hit } = await open();              /* 낱장 — 빠른 두 번, 둘째 누름, 그 뒤 만료와 떠남 */
-    await hit('[data-dc-go]'); out.line = await txt(page, '[data-dc-grace]');
-    await page.clock.runFor(500); await hit('[data-dc-now]'); await wait(150); out.fast = log.posts.length;
-    await page.clock.runFor(200); await hit('[data-dc-now]'); await hit('[data-dc-now]'); await wait(300);
-    out.one = log.posts.length; out.saved = await txt(page, '[data-dc-grace]');
-    await page.clock.runFor(1000); await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-    await page.clock.runFor(20000); await wait(200);
-    out.end = [log.posts.length, await page.evaluate(() => window.__b.length)]; await ctx.close(); }
-  { const { page, log, ctx, hit } = await open();              /* 열림을 재는 중에 떠난다 — beacon 하나, 잰 뒤 POST 없음 */
-    await hit('[data-dc-go]'); await page.clock.runFor(700); log.hold = true; await hit('[data-dc-now]'); await wait(150);
-    out.sending = await txt(page, '[data-dc-grace]');
-    await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); window.dispatchEvent(new Event('pagehide')); });
-    log.hold = false; log.release(); await wait(250); await page.clock.runFor(20000); await wait(100);
-    out.leave = [log.posts.length, await page.evaluate(() => window.__b.length)]; await ctx.close(); }
-  { const { page, log, ctx, hit } = await open();              /* 「제안대로 n건」 — 같은 머리 단추가 「지금 보내기」 */
-    await hit('[data-dc-all]'); out.bulkBtn = await txt(page, '[data-dc-all]'); out.bulkLine = await txt(page, '[data-dc-grace]');
-    await page.clock.runFor(300); await hit('[data-dc-all]'); await wait(100); out.bulkFast = log.posts.length;
-    await page.clock.runFor(400); await hit('[data-dc-all]'); await wait(50); await hit('[data-dc-all]'); await wait(200);
-    await page.evaluate(() => window.dispatchEvent(new Event('pagehide'))); await page.clock.runFor(1500); await wait(100);
-    out.bulk = [log.posts.length, await page.evaluate(() => window.__b.length)]; await ctx.close(); }
-} finally { await b.close(); }
-console.log(JSON.stringify(out));
-"""
-
-
-@needs_browser
-def test_talk_card_second_press_sends_once_in_a_browser(conn, live, tmp_path):  # noqa: F811
-    iid, ids = _seeded_issue(conn)
-    _code, card = live.get(f"/issues/{iid}/talk/deccard")
-    page = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f'<div id="sessionchat" class="talk" data-iid="{iid}"><div class="sc-midslot"></div><div class="sc-decslot">{card}</div></div>'
-            f"<script>{ui.DECSEND_JS}</script><script>{ui.DECCARD_JS}</script>")
-    (tmp_path / "p.json").write_text(json.dumps({"iid": iid, "did": ids[2], "card": card, "page": page}), encoding="utf-8")
-    js = tmp_path / "card.mjs"
-    js.write_text(_CARD_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
-    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120)
-    assert p.returncode == 0, p.stderr
-    got = json.loads(p.stdout.strip().splitlines()[-1])
-    assert "10초 뒤 보냄 · 한 번 더 누르면 바로" in got["line"] and "보내는 중" not in got["line"]
-    assert got["line"].index("되돌리기") < got["line"].index("지금 보내기")
-    assert got["fast"] == 0 and got["one"] == 1 and "저장됨" in got["saved"] and got["end"] == [1, 0]
-    assert "보내는 중" in got["sending"] and "되돌리기" not in got["sending"] and got["leave"] == [0, 1]
-    assert got["bulkBtn"] == "지금 보내기" and "지금 보내기" not in got["bulkLine"] and "되돌리기" in got["bulkLine"]
-    assert got["bulkFast"] == 0 and got["bulk"] == [1, 0]

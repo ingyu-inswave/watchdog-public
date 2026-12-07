@@ -305,19 +305,19 @@ def test_a_keep_column_survives_the_sweep(sweep_state, stops, no_tmux, monkeypat
     assert batch.sweep_finished(T_MUCH_LATER)[0] == 1 and stops == ["bbbbbbbb"]
 
 
-# ── 범위: 관제소를 경유해 뜬 세션만 ─────────────────────────────────────
+# ── 범위: 15분 유예는 관제소를 경유해 뜬 세션만 ─────────────────────────
 
-def test_a_session_we_did_not_launch_is_left_alone(sweep_state, stops, no_tmux,
-                                                   monkeypatch):
-    """사람이 터미널에서 직접 띄운 `claude --bg` 는 무인 정리 대상이 아니다 —
-    자동 회수의 근거가 "그 머신에 있다" 뿐이면 넓이가 판단을 앞선다."""
+def test_a_session_we_did_not_launch_outlives_the_short_grace(sweep_state, stops, no_tmux,
+                                                              monkeypatch):
+    """사람이 터미널에서 직접 띄운 `claude --bg` 는 15분 유예를 안 탄다(하루 유예는
+    `test_session_sweep_quiet.py`)."""
     monkeypatch.setattr(tracker, "owned_bg_ids",
                         lambda conn, days=7: {"aaaaaaaa"})
     _agents(monkeypatch, [_agent("aaaaaaaa"), _agent("bbbbbbbb")])
     batch.sweep_finished(T0)
     n, _ = batch.sweep_finished(T_LATE)
     assert n == 1 and stops == ["aaaaaaaa"]
-    # 남의 세션은 박제에도 안 실린다 — 실으면 박제가 머신 전체로 자란다
+    # 직접 띄운 세션의 시계는 다른 칸(`free`)이다
     assert sorted(_seen(sweep_state)) == ["aaaaaaaa"]
 
 

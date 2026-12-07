@@ -57,11 +57,8 @@ def test_existing_rows_default_to_launch():
 
 
 def test_attached_session_is_not_swept():
-    """붙인 세션은 자동 정리 화이트리스트에 안 든다.
-
-    `docs/sessions.md`: "사람이 터미널에서 직접 claude --bg 로 띄운 세션은
-    자동 회수 대상이 아니다 — 자동 회수의 근거가 '그 머신에 있다' 뿐이면
-    넓이가 판단을 앞선다."""
+    """붙인 세션은 15분 자동 정리 화이트리스트에 안 든다 — 사람이 직접 띄운 세션은 마치고 하루
+    조용할 때만 멈춘다(이슈 #20055, `docs/sessions.md`)."""
     conn = _conn()
     iid = _mk(conn)
     tracker.add_session(conn, iid, "i1x1", "", "aaaa1111")
@@ -69,7 +66,7 @@ def test_attached_session_is_not_swept():
     owned = tracker.owned_bg_ids(conn)
     conn.close()
     assert "aaaa1111" in owned, "발사분은 여전히 정리 대상이다"
-    assert "bbbb2222" not in owned, "붙인 세션이 무인 정리 대상이 되었다"
+    assert "bbbb2222" not in owned, "붙인 세션이 15분 정리 대상이 되었다"
 
 
 def test_attached_session_not_in_verdict_queue():

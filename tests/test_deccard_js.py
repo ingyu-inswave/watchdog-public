@@ -208,21 +208,20 @@ def test_card_script_guards_sends():
     js = ui.DECCARD_JS
     assert "이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다" in ui.DECSEND_JS and "var GONE = X.GONE;" in js
     assert "function check(did, then){ X.check(src(), did, then); }" in js
-    assert "function check(did, then)" in js and "check(did, function(ok, html)" in js
     assert js.count("check(did,") >= 2                                  # 유예 끝(post)과 그림 XHR 앞(upload)
-    assert "if (d.done || busy(d) || k.L.off) return;" in js
+    assert "if (d.done || busy(d) || k.L.off || Date.now() - lastGo < AGAIN) return;" in js
     assert "'Accept': 'application/json'" in js and "/decisions/accept-proposals" in js
-    leave = js[js.index("function leave(){"):js.index("function refresh(){")]
-    assert "refetch(" not in leave and "accepted(" not in leave and "stale = true" in leave
-    adopt = js[js.index("function adopt(html){"):js.index("function firstOpen(")]
-    assert "slotEl.innerHTML" not in adopt and "'.dc-head', '.dc-cards'" in adopt   # 답 칸(파일 입력)은 갈지 않는다
+    leave = js[js.index("function leave(){"):js.index("'beforeunload'")]
+    assert "refetch(" not in leave and "settle(" not in leave and "stale = true" in leave
+    adopt = js[js.index("function adopt(html, t0, soft){"):js.index("function firstOpen(")]
+    assert "slotEl.innerHTML" not in adopt and "replaceChild(n, o)" in adopt   # 답 칸(파일 입력)은 갈지 않는다
 
 
 
 def test_card_grace_says_sending_and_saved():
-    """이슈 #20004 설계 2.6 — 유예 줄은 나가기 전 「N초 뒤 보냄」(이슈 #20024), 나가면 「답함 · 보내는 중」, 받아지면 2초 「저장됨 HH:MM」, 실패 글 앞머리, 다른 화면 칸."""
+    """이슈 #20004 설계 2.6 — 카드 밖 줄(이슈 #20050)은 나가기 전 「N초 뒤 보냄」(이슈 #20024), 나가면 「답함 · 보내는 중」, 받아지면 2초 「저장됨 HH:MM」, 실패 글 앞머리, 다른 화면 칸."""
     src = str(ui.DECCARD_JS)
-    for s in ("답함 · 보내는 중", "초 뒤 보냄 · 한 번 더 누르면 바로", "저장됨 ", "pendPut", "pendDone", "못 보냈다 — 다시 눌러 주세요"):
+    for s in ("보내는 중", "</b>초 뒤 보냄", "저장됨 ", "pendPut", "pendDone", "못 보냈다 — 다시 눌러 주세요"):
         assert s in src, s
     assert "초 안에 되돌리기" not in src
     # 앞머리가 「못 보냈다」를 말하니 공용 실패 글의 같은 앞말은 이 한 자리에서만 뗀다(web/decsend.js 는 그대로)
@@ -283,11 +282,10 @@ def test_card_script_pan3_pieces():
     js = ui.DECCARD_JS
     assert "redirect: 'manual'" in js and "opaqueredirect" in js
     assert ".dc-foot button:not(.wait-sw)" in js
-    leave = js[js.index("function leave(){"):js.index("function refresh(){")]
-    assert "bulkG" in leave and "beacon(bg.job)" in leave
+    assert "beacon(g.job)" in js[js.index("function leave(){"):js.index("'beforeunload'")]
     assert "다음 결정 #' + nx" in js and "WDB + '/issues/' + nx + '/talk#dec'" in js
     assert "lastNext = card.getAttribute('data-next')" in js
-    assert "' · 손댄 ' + gg.skipped + '건은 빠짐'" in js and "' — 손댄 ' + B.skipped + '건은 빠짐'" in js
+    assert "' · 손댄 ' + g.skipped + '건은 빠짐'" in js and "' — 손댄 ' + B.skipped + '건은 빠짐'" in js
 
 
 # ── 판 3 그림 손맛 ④(판단 22·23·32·40, 2회차 판단 10~13) ─────────────────────

@@ -323,9 +323,9 @@ CREATE TABLE IF NOT EXISTS issue_session (
 CREATE INDEX IF NOT EXISTS idx_sess_issue ON issue_session(issue_id);
 -- 붙인 (이슈, 세션) 쌍의 유일성은 `_migrate` 가 건다 — 조건에 쓰는 두 칸
 -- (bg_id·origin)이 ALTER 로 붙는 칸이라 여기(표 생성 전)서는 못 만든다.
--- 관제소가 띄운 백그라운드 세션의 id 원장(2026-08-24). **자동 정리의 범위가
--- 이 표다** — 여기 없는 세션은 사람이 터미널에서 직접 띄운 것으로 보고 무인
--- 회수 대상에서 뺀다. 기록 지점을 `dispatch.run_claude` 한 곳으로 둔 이유는
+-- 관제소가 띄운 백그라운드 세션의 id 원장(2026-08-24). **15분 자동 정리의 범위가
+-- 이 표다** — 여기 없는 세션은 사람이 터미널에서 직접 띄운 것으로 보고 마친 뒤
+-- 하루 조용할 때만 멈춘다(이슈 #20055). 기록 지점을 `dispatch.run_claude` 한 곳으로 둔 이유는
 -- 발사 경로가 다섯이나 되고(배치·이슈·콘솔 /claude-run·ntfy·머지 리페어)
 -- 앞으로 더 생길 수 있는데, 경로마다 기록을 심으면 **빠뜨린 경로의 세션이
 -- 영구히 안 닫히고 그 증상이 눈에 안 띈다**(독립 리뷰 2차 Critical).
@@ -1105,8 +1105,8 @@ _MIGRATE_COLS = {
         # 'commit'=커밋 훅이 붙임 · 'inherit'=이어달리기 승계 ·
         # 'repair'=머지 워커가 띄운 수리 세션(이슈 #841).
         # **자동 정리 화이트리스트(owned_bg_ids)와 판정 큐(pending_verdicts)는
-        # 'launch' 만 읽는다** — 손으로 띄운 세션은 관제소가 회수할 근거가 없고
-        # (docs/sessions.md 의 경계), 그 세션의 결과는 사람이 대화로 이미 봤다.
+        # 'launch' 만 읽는다** — 손으로 띄운 세션은 사람이 다시 말을 걸 세션이라 하루를
+        # 기다리고(docs/sessions.md), 그 세션의 결과는 사람이 대화로 이미 봤다.
         ("origin", "TEXT NOT NULL DEFAULT 'launch'"),
         ("attached_at", "TEXT NOT NULL DEFAULT ''"),
         # 사람 칸(팀 콘솔 P3, 이슈 #1157) — 발사한 사람과 발사가 간 실행기. NULL·'' = 개인 모드의 그 사람·로컬.
@@ -6052,7 +6052,7 @@ def attach_session(conn, iid, bg_id, meta, origin="attach"):
 
     `add_session` 과 갈린다: 저건 **관제소가 방금 띄운** 세션의 발사 기록이라
     발사 옵션을 박제하고 `bg_launch` 원장과 짝을 이룬다. 이건 사람이 손으로
-    띄운 세션을 사후에 잇는 것이라 옵션이 없고 원장에도 안 들어간다(무인
+    띄운 세션을 사후에 잇는 것이라 옵션이 없고 원장에도 안 들어간다(15분
     정리 대상이 아니다 — `owned_bg_ids` 는 `origin='launch'` 만 읽는다).
 
     `created` 에 **세션이 실제로 시작한 시각**을 넣는다(붙인 시각이 아니다).
@@ -7365,13 +7365,12 @@ def owned_bg_ids(conn, days=7):
     """**관제소를 경유해 뜬** bg id 집합 — 배치 발사분(`batch_run.detail`) +
     이슈 발사분(`issue_session.bg_id`).
 
-    자동 정리(`batch.sweep_finished`)의 화이트리스트다. 사람이 터미널에서 직접
-    `claude --bg` 로 띄운 세션은 여기 안 들어와 무인 정리 대상이 아니다 — 화면의
-    "끝난 세션 N개 정리" 버튼은 종전대로 전역이다(사람이 그 순간 의도해서 누른다).
+    자동 정리(`batch.sweep_finished`)가 끝난 지 15분 뒤에 멈추는 세션이다. 사람이 터미널에서
+    직접 `claude --bg` 로 띄운 세션은 여기 안 들어와, 마치고 하루 동안 조용할 때만 멈춘다(이슈 #20055).
 
     `days` 로 창을 좁히는 이유는 **id 재사용**이다. id8 은 세션 uuid 앞 8자라
     충돌이 원리적으로 가능한데, 이 표들은 발사 이력을 영구 보관한다 — 창이 없으면
-    반년 전 배치 세션과 우연히 같은 id 로 뜬 남의 세션이 정리 대상이 된다. done 인
+    반년 전 배치 세션과 우연히 같은 id 로 뜬 남의 세션이 15분 만에 꺼진다. done 인
     채 며칠씩 남는 세션은 없으니 7일이면 넉넉하다."""
     since = (_dt.datetime.fromisoformat(_now()[:19])
              - _dt.timedelta(days=days)).isoformat(timespec="seconds")
@@ -7388,7 +7387,7 @@ def owned_bg_ids(conn, days=7):
             out.add(m.group(1))
     # ③ 이슈 발사분 — **origin='launch' 만이다**. 붙인 세션(attach/commit/
     # inherit)은 관제소가 띄운 것이 아니라 사람이 터미널에서 띄운 것이라
-    # 무인 회수 대상이 아니다(이슈 #378).
+    # 15분 정리에 넣지 않는다(이슈 #378).
     for r in conn.execute(
             "SELECT bg_id FROM issue_session WHERE created>=? AND bg_id<>''"
             " AND origin='launch'", (since,)):

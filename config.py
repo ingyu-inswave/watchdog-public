@@ -1359,10 +1359,8 @@ def code_repo(key):
     """코드 읽기 갈래(통합검색의 심볼·파일·코드 본문과 그 색인기)가 읽을 저장소 명세 사본 또는 None — `merge_repo(key)` 그대로다."""
     return merge_repo(key)
 
-# 끝난 세션 자동 정리(batch.sweep_finished) — 직전 tick 에서 done 이던 bg id 를
-# 박제하는 자리. **유예 1틱이 이 파일 하나로 산다**: 두 tick 연속 done 인 것만
-# 정리하므로, 막 끝난 세션에 사람이 `터미널` 로 붙어 후속을 지시할 10~20분이
-# 남는다. 파일이 없으면(첫 가동·손으로 지움) 그 tick 은 기준선만 잡고 아무것도
+# 끝난 세션 자동 정리(batch.sweep_finished)의 시계를 박제하는 자리 — `seen` 은 관제소가
+# 띄운 세션(유예 15분), `free` 는 사람이 직접 띄운 세션(24시간, 이슈 #20055)이다. 파일이 없으면(첫 가동·손으로 지움) 그 tick 은 기준선만 잡고 아무것도
 # 안 멈춘다 — 옛 done 을 소급해 쓸어가지 않는다.
 SWEEP_STATE_PATH = os.path.expanduser("~/.watchdog/sweep-state.json")
 # `bin/issue-close --keep-session` 이 "이 세션은 살려 둬" 를 남기는 자리(빈 파일

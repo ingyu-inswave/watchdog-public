@@ -83,12 +83,14 @@ def proc_start(pid):
 
 
 def registry_rows(read_start=None, broken=None):
-    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, waiting_for, sock, cwd}]. 폴더를 못 읽으면 RegistryError.
+    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, waiting_for, sock, cwd, kind, spare}]. 폴더를 못 읽으면 RegistryError.
 
     `status_at` 은 등록부의 `statusUpdatedAt`(그 상태가 된 시각, epoch 밀리초)이고 없거나 깨졌으면 0 이다 —
     이슈 상세 머리 줄과 세션 칸이 「쉬는 중 · N분째」를 이 값 하나로 잰다(이슈 #1487 결정 7·21).
     `waiting_for` 는 등록부의 `waitingFor`(`status` 가 `waiting` 일 때 무엇을 기다리나 — 권한 요청이면 `permission prompt`, 2.1.337
     실측)이고 없으면 빈 글이다(이슈 #20020). `cwd` 는 세션이 지금 도는 폴더이고 없으면 빈 글이다(이슈 #20028).
+    `kind` 는 `bg`(백그라운드)·`interactive`(사람 터미널), `spare` 는 데몬이 미리 띄워 둔 예비 프로세스 표식이다(이슈 #20052). 예비도
+    여기서는 빼지 않는다 — 일을 막 받은 세션을 죽은 것으로 세면 가드가 둘째 세션을 띄운다. 숨기는 것은 `sessionlist` 몫이다.
 
     산 것: pid 프로세스가 있고 시작 시각이 `procStart` 와 같다(다르면 pid 를 재사용한
     남의 프로세스다). 시작 시각을 못 읽으면 산 것으로 친다 — 틀리면 거절 쪽으로 틀린다.
@@ -132,7 +134,8 @@ def registry_rows(read_start=None, broken=None):
         out.append({"sid": sid, "bg": str(r.get("jobId") or sid[:8]), "pid": pid,
                     "status": str(r.get("status") or ""), "status_at": status_at,
                     "waiting_for": str(r.get("waitingFor") or ""),
-                    "sock": str(r.get("messagingSocketPath") or ""), "cwd": str(r.get("cwd") or "")})
+                    "sock": str(r.get("messagingSocketPath") or ""), "cwd": str(r.get("cwd") or ""),
+                    "kind": str(r.get("kind") or ""), "spare": r.get("spare") is True})
     return out
 
 

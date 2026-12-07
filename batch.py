@@ -4204,12 +4204,13 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
 #      없는 닫기(`issues.handle_close_api`), 옛 파일을 지우는 쪽은 아래 prune 과 그
 #      닫기의 CLI(`bin/issue-close`)다 — 고칠 때 셋 다 보라.
 #
-# **범위는 관제소를 경유해 뜬 세션이다**(`tracker.owned_bg_ids` — 배치 발사분
-# `batch_run.detail` + 이슈 발사분 `issue_session.bg_id`). 사람이 터미널에서 직접
-# `claude --bg` 로 띄운 세션은 무인 정리 대상이 아니다: 자동으로 회수할 근거가
-# "그 머신에 있다" 뿐이면 넓이가 판단을 앞선다. 화면의 "끝난 세션 N개 정리"
-# 버튼은 종전대로 전역이다 — 사람이 그 순간 의도해서 누르는 것이니까.
-# 화이트리스트 조회 실패는 **fail-closed**(정리 자체를 접는다).
+# **누가 띄웠나로 유예가 갈린다.** 관제소를 경유해 뜬 세션(`tracker.owned_bg_ids`)은
+# `SWEEP_GRACE_MIN`, 사람이 직접 띄운 백그라운드 세션은 마치고 `SWEEP_QUIET_HOURS` 동안
+# 조용할 때다(이슈 #20055 — 사람이 고른 범위다). 직접 띄운 쪽은 사람이 다시 말을 걸
+# 세션이라 더 엄하게 본다(`sweep_quiet_targets`): 등록부로 쉬는 중임과 마지막으로 움직인
+# 때를 알 수 있어야 하고, 하나라도 모르면 두고 본다. 두 시계는 박제 칸도 따로다(`seen`·`free`) —
+# 세션이 한쪽에서 다른 쪽으로 넘어갈 때 앞 시계를 물려받아 바로 꺼지지 않게.
+# 발사 이력 조회 실패는 **fail-closed**(정리 자체를 접는다) — 누가 띄웠는지 못 가른다.
 #
 # 세션이 스스로 예약하는 정리(`bin/issue-close` 가 콘솔에 넣는 120초 뒤 `stop` 일)와 겹치지 않는다 —
 # 이미 멈춘 세션은 목록에서 사라져 대상이 안 된다. `--keep-session` 은 칸 하나로 두 경로를 함께 막는다.
@@ -4218,6 +4219,8 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True):
 # 처음 done 으로 본 뒤 이만큼 지나야 멈춘다. tick 이 10분이라 실제 유예는
 # 15~25분 — 끝난 결과를 폰으로 열어 읽고 후속을 정하기에 필요한 시간으로 잡았다.
 SWEEP_GRACE_MIN = 15
+# 사람이 직접 띄운 세션이 마치고 이만큼 조용해야 멈춘다(이슈 #20055).
+SWEEP_QUIET_HOURS = 24
 
 
 def _sweep_keep_ids():
@@ -4230,8 +4233,9 @@ def _sweep_keep_ids():
 
 def _sweep_kept_ids(conn, days=7):
     """세션 행의 살려 둠 칸(`issue_session.keep`)이 켜진 bg id 집합(이슈 #1159). 창은 `tracker.owned_bg_ids` 와
-    같은 7일이다 — id8 은 재사용될 수 있어 옛 행의 칸이 새 세션을 불사로 만들면 안 된다."""
-    since = (_parse_now(tracker._now()) - _dt.timedelta(days=days)).isoformat(timespec="seconds")
+    같은 7일이다 — id8 은 재사용될 수 있어 옛 행의 칸이 새 세션을 불사로 만들면 안 된다. `days=None` 은 창 없이 읽는다 —
+    관제소가 띄운 세션도 7일이 지나면 `owned_bg_ids` 에서 빠져 하루 유예 쪽으로 넘어오는데, 살려 둠까지 같이 잊으면 꺼진다."""
+    since = "" if days is None else (_parse_now(tracker._now()) - _dt.timedelta(days=days)).isoformat(timespec="seconds")
     return {r[0] for r in conn.execute("SELECT bg_id FROM issue_session WHERE keep=1 AND bg_id<>''"
                                        " AND created>=?", (since,))}
 
@@ -4263,9 +4267,8 @@ def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
     유예를 새로 세는 게 아니라, 이미 지난 시간이 그대로 이어져야 한다.
 
     `owned` 는 관제소를 경유해 뜬 id 집합(`tracker.owned_bg_ids`). **여기 없는
-    세션은 박제에도 안 싣는다** — 남의 세션 시계를 재 둘 이유가 없고, 실으면
-    박제가 그 머신의 모든 done 세션으로 계속 자란다. `None` 은 '전부 우리 것'
-    이라 읽는다(순수 함수만 따로 시험하는 자리)."""
+    세션은 이 박제에 안 싣는다** — 그쪽 시계는 `sweep_quiet_targets` 가 따로 잰다.
+    `None` 은 '전부 우리 것' 이라 읽는다(순수 함수만 따로 시험하는 자리)."""
     now_dt = _parse_now(now or tracker._now())
     done = {a["id"] for a in claude_run.finished(rows)}
     if owned is not None:
@@ -4288,8 +4291,56 @@ def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
     return targets, keep_out
 
 
+def _quiet_since(reg):
+    """등록부 행(`sessguard.registry_rows`)이 쉬기 시작한 때. 쉬는 중이 아니거나(`busy`·`waiting`, 백그라운드 명령이
+    도는 `shell`), 예비 프로세스거나, 행이나 시각이 없으면 None — 조용한지 모르는 세션은 끄지 않는다."""
+    if not reg or reg["spare"] or reg["status"] != "idle" or reg["status_at"] <= 0:
+        return None
+    try:
+        return _dt.datetime.fromtimestamp(reg["status_at"] / 1000)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def sweep_quiet_targets(seen, rows, registry, attached=(), keep=(), owned=(), now=None):
+    """(이번에 멈출 `{id: 쉬기 시작한 때}`, 다음 tick 에 넘길 박제) — 사람이 직접 띄운 세션 몫(이슈 #20055), 순수.
+
+    박제는 `sweep_targets` 와 같은 `{id: ISO 시각}` 인데, 시각이 '처음 done 으로 본 때' 와 등록부의 '쉬기 시작한 때'
+    중 늦은 쪽이다. 앞의 것만 보면 tick 사이에 일하고 다시 끝난 세션을 못 알아보고, 뒤의 것만 보면 배포 뒤 첫 tick 이
+    이미 하루 지난 세션을 한꺼번에 끈다. `attached`·`keep` 은 `sweep_targets` 처럼 박제에는 남고 멈추지만 않는다."""
+    now_dt = _parse_now(now or tracker._now())
+    regs = {r["bg"]: r for r in registry}
+    keep_out, targets = {}, {}
+    for bg_id in sorted({a["id"] for a in claude_run.finished(rows)} - set(owned)):
+        quiet = _quiet_since(regs.get(bg_id))
+        if quiet is None:
+            continue
+        try:
+            first = _parse_now((seen or {}).get(bg_id) or now_dt)
+        except ValueError:
+            first = now_dt                  # 박제 손상 — 유예가 느는 쪽으로 접는다
+        since = max(first, quiet)
+        keep_out[bg_id] = since.isoformat(timespec="seconds")
+        if bg_id in attached or bg_id in keep:
+            continue
+        if now_dt - since >= _dt.timedelta(hours=SWEEP_QUIET_HOURS):
+            targets[bg_id] = quiet
+    return targets, keep_out
+
+
+def _still_quiet(bg_id, quiet):
+    """멈추기 직전에 등록부를 다시 읽는다 — 판정한 뒤 사람이 말을 걸었으면 False. 못 읽어도 False 다."""
+    try:
+        return any(r["bg"] == bg_id and _quiet_since(r) == quiet for r in sessguard.registry_rows())
+    except sessguard.RegistryError:
+        return False
+
+
 def sweep_finished(now=None):
     """끝난 세션 자동 정리. (멈춘 수, 한 줄 요약) 반환.
+
+    관제소가 띄운 세션은 `sweep_targets`, 사람이 직접 띄운 세션은 `sweep_quiet_targets` 가 고른다. 등록부를 못 읽으면
+    뒤쪽만 접고 그 박제를 그대로 둔다 — 앞쪽은 등록부를 안 쓴다.
 
     **조회 실패는 '없다'로 접지 않는다**(dispatch.agents 계약) — 그때는 상태
     박제도 건너뛴다. 시각 기반 유예라 낡은 박제가 유예를 줄이지는 않는다.
@@ -4313,6 +4364,7 @@ def sweep_finished(now=None):
         try:
             owned = tracker.owned_bg_ids(conn)
             kept = _sweep_kept_ids(conn)
+            kept_ever = _sweep_kept_ids(conn, days=None)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -4321,22 +4373,31 @@ def sweep_finished(now=None):
         return 0, f"발사 이력 조회 실패 — 정리 건너뜀: {e}"[:200]
     live_ids = {a["id"] for a in rows}
     _sweep_keep_prune(live_ids)
-    prev = state.load(SWEEP_STATE_PATH)
-    prev = prev.get("seen", {}) if isinstance(prev, dict) else {}
-    if not isinstance(prev, dict):
-        prev = {}
+    saved = state.load(SWEEP_STATE_PATH)
+    prev, prev_free = ((saved.get(k) if isinstance(saved, dict) else None) for k in ("seen", "free"))
+    prev = prev if isinstance(prev, dict) else {}
+    prev_free = prev_free if isinstance(prev_free, dict) else {}
     # 살려 둠은 칸과 옛 표식 파일 둘 다다(열린 결정 4 — 옛 파일은 한 판 동안 함께 읽는다).
+    marks = _sweep_keep_ids()
     targets, seen = sweep_targets(prev, rows, attached=attached,
-                                  keep=_sweep_keep_ids() | kept, owned=owned, now=now)
+                                  keep=marks | kept, owned=owned, now=now)
     stopped, failed = [], []
-    for bg_id in targets:
+    try:
+        quiet, free = sweep_quiet_targets(prev_free, rows, sessguard.registry_rows(), attached=attached,
+                                          keep=marks | kept_ever, owned=owned, now=now)
+    except sessguard.RegistryError as e:
+        quiet, free = {}, prev_free
+        failed.append(f"세션 등록부 조회 실패 — 직접 띄운 세션은 건너뜀: {e}")
+    for bg_id in targets + list(quiet):
+        if bg_id in quiet and not _still_quiet(bg_id, quiet[bg_id]):
+            continue
         try:
             ok, out = dispatch.stop_session(bg_id)
         except Exception as e:                              # noqa: BLE001
             ok, out = False, str(e)
         (stopped if ok else failed).append(bg_id if ok else f"{bg_id}: {out}")
     try:
-        state.save(SWEEP_STATE_PATH, {"seen": seen})
+        state.save(SWEEP_STATE_PATH, {"seen": seen, "free": free})
     except OSError as e:
         # 박제 실패는 정리를 되돌리지 못한다(이미 멈췄다) — 사실만 말한다.
         # `state.save` 는 tmp+replace 라 **옛 파일이 그대로 살아남는다**: 다음
@@ -4349,9 +4410,17 @@ def sweep_finished(now=None):
         try:
             conn = tracker.connect()
             try:
-                tracker.add_event(conn, "cleanup",
-                                  detail=f"자동 {len(stopped)}개: "
-                                         + " ".join(stopped))
+                ours = [b for b in stopped if b not in quiet]
+                if ours:
+                    tracker.add_event(conn, "cleanup",
+                                      detail=f"자동 {len(ours)}개: "
+                                             + " ".join(ours))
+                # 직접 띄운 세션은 하나씩 적는다 — 사람이 나중에 "내 세션이 왜 꺼졌나" 를 이름으로 찾는다
+                names = {a["id"]: a["name"] for a in rows}
+                for b in (b for b in stopped if b in quiet):
+                    tracker.add_event(conn, "cleanup", bg_id=b,
+                                      detail=f"자동: 직접 띄운 세션 「{names.get(b) or b}」 — 일을 마치고 "
+                                             f"{SWEEP_QUIET_HOURS}시간 동안 조용해서 껐다(대화 기록은 남아 다시 열 수 있다)")
             finally:
                 conn.close()
         except Exception as e:                              # noqa: BLE001
