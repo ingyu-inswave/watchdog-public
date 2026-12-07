@@ -27,14 +27,18 @@ import merge_worker
 import tracker
 
 WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
-        "unc": "확인 불가"}
+        "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림"}
 LANE_WORD = {"halt": "정지", "unc": "확인 불가", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
              "ok": "쉼"}
 UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
-# 손댈 것에 서는 실패(판단 38) — 수리 중·재등록됨은 다른 손이 맡았고, 해소됨은 끝났다.
-NEEDS_FAIL_KEYS = ("failed", "repair_idle", "repair_held")
-# 오늘 끝남에 서는 해소 안 된 실패 — 손은 이미 갔지만 아직 머지는 아니다(날짜 무관).
-DONE_FAIL_KEYS = ("repairing", "reregistered")
+# 손댈 것에 서는 실패(판단 38 「사람이 손대야 하는 것만」) — 재등록됨은 다른 손이 맡았고, 해소됨·이미 들어감은 끝났다.
+NEEDS_FAIL_KEYS = ("failed", "repair_idle", "repair_held", "repair_over")
+# 도는 중 · 차례에 서는 실패(이슈 #20030) — 사람 손은 필요 없지만 일이 끝나지 않았다. 판단 38 은 수리 중을 오늘 끝남에
+# 두었는데, 끝난 일 목록이라 사람이 못 찾고 CPU 와 프로세스를 보고 있었다.
+LIVE_FAIL_KEYS = ("repairing", "repair_wait")
+LIVE_FAIL_KIND = {"repairing": "fix", "repair_wait": "fixw"}
+# 오늘 끝남에 서는 해소 안 된 실패 — 뒤 요청이 이어받았다(날짜 무관). 이미 들어간 실패(`landed`)는 오늘 것만 선다.
+DONE_FAIL_KEYS = ("reregistered",)
 # 「배포 전」이 줄 꼬리에 서는 문턱(판단 36) — 근거 없는 경험값이다(12-04 실측 머지→배포 6분). 그 전에는 행 꼬리만.
 DEPLOY_LATE_MIN = 10
 TIMEOUT_TEXT = "시한 초과(부하 의심)"
@@ -265,27 +269,21 @@ def _queue_item(facts, r, pos, sigpos=None):
     return _item(facts, r, "queue", " · ".join(parts), time, sig=row_sig(facts, r, sigpos))
 
 
-def _repair_tail(rep):
-    key = (rep or {}).get("key")
-    mins = (rep or {}).get("mins")
-    if key == "repair_idle":
-        return "수리 세션이 답을 기다린다" + (f"(쉰 지 {mins}분)" if mins is not None else "")
-    if key == "repair_held":
-        return "산 세션이 있어 수리 발사 보류"
-    return ""
-
-
 def _fail_why(facts, r):
     brief = (facts.get("briefs") or {}).get(r["id"]) or {}
     why = TIMEOUT_TEXT if brief.get("kind") == merge_progress.FAIL_KIND_TIMEOUT else (
         _first_line(r.get("detail")) or "사유 없음")
+    if why.startswith("충돌:"):              # 뒤는 git 출력이라 꼬리 두 줄을 다 먹는다 — 전문은 판·시트에 있다
+        why = why.split(" — ", 1)[0]
     return (f"{brief['stage']} 단계 · " if brief.get("stage") else "") + why
 
 
 def _fail_item(facts, r, pos=None):
+    """해소 안 된 실패 행 — 꼬리는 수리 상태가 먼저, 사유가 뒤다(이슈 #20030 — 사유가 앞이면 두 줄에서 상태가 잘린다)."""
     rep = (facts.get("repairs") or {}).get(int(r["id"]))
-    tail = " · ".join(x for x in (_fail_why(facts, r), _repair_tail(rep)) if x)
-    return _item(facts, r, "fail", tail, _when(r["updated"], facts["now"]), sig=row_sig(facts, r, pos))
+    tail = " · ".join(x for x in (merge_queue.repair_text(rep), _fail_why(facts, r)) if x)
+    return _item(facts, r, LIVE_FAIL_KIND.get((rep or {}).get("key"), "fail"), tail, _when(r["updated"], facts["now"]),
+                 sig=row_sig(facts, r, pos))
 
 
 def _unc_item(facts, r, pos=None):
@@ -302,7 +300,8 @@ def _wait_item(facts, r, pos=None):
 
 def live_items(facts):
     """→ `{"needs": [item], "live": [item]}`. 손댈 것 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`) + 확인 불가
-    (판 2 — 그 시각으로 줄 선다), 바뀐 때 내림. 도는 중·차례 = 도는 행(id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
+    (판 2 — 그 시각으로 줄 선다), 바뀐 때 내림. 도는 중·차례 = 도는 행(id 오름) 다음 수리 중·머지 기다림 실패
+    (`LIVE_FAIL_KEYS`, id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
     rows = facts["rows"]
     repairs = facts.get("repairs") or {}
     unc = facts.get("uncertain") or {}
@@ -312,6 +311,8 @@ def live_items(facts):
                reverse=True)
     pos = merge_queue.lane_positions(rows)
     running = sorted((r for r in rows if r["state"] == "running" and not _is_unc(facts, r)), key=lambda r: r["id"])
+    fixing = [r for k in LIVE_FAIL_KEYS for r in sorted(rows, key=lambda r: r["id"])
+              if r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") == k]
 
     def need(r):
         if r["state"] == "waiting":
@@ -320,14 +321,15 @@ def live_items(facts):
     queued = sorted((r for r in rows if r["state"] == "approved"),
                     key=lambda r: (_lane_order(_repo(r)), _repo(r), tracker.merge_lane_key(r)))
     return {"needs": [need(r) for r in needs],
-            "live": [_run_item(facts, r, pos) for r in running]
+            "live": [_run_item(facts, r, pos) for r in running] + [_fail_item(facts, r, pos) for r in fixing]
             + [_queue_item(facts, r, pos.get(int(r["id"]), 1), pos) for r in queued]}
 
 
 def live_head(live):
-    r = sum(1 for x in live if x["kind"] == "run")
-    q = sum(1 for x in live if x["kind"] == "queue")
-    return f"도는 중 {r} · 차례 {q} · 시각은 보통 시간으로 셈"
+    n = {k: sum(1 for x in live if x["kind"] == k) for k in ("run", "fix", "fixw", "queue")}
+    fix = n["fix"] + n["fixw"]               # 수리 중과 머지를 기다리는 수리를 한 수로 — 폰에서 절 제목이 접히지 않게
+    return " · ".join([f"도는 중 {n['run']}"] + ([f"수리 {fix}"] if fix else [])
+                      + [f"차례 {n['queue']}", "보통 시간으로 셈" if fix else "시각은 보통 시간으로 셈"])
 
 
 # ── 오늘 끝남 ────────────────────────────────────────────────────────────────
@@ -375,9 +377,8 @@ def _done_fail_tail(rep, resolver):
     key = (rep or {}).get("key")
     if resolver is not None:
         return f"해소됨 — 큐 {resolver} 머지"
-    if key == "repairing":
-        mins = rep.get("mins")
-        return "수리 중 — " + (f"세션 {mins}분째" if mins is not None else "세션이 도는 중")
+    if key == "landed":
+        return "이미 들어감 — 다른 요청에 얹혀 머지됨"
     if key == "reregistered":
         return f"다시 등록 — 큐 {rep['later']}"
     return "실패"
@@ -402,9 +403,9 @@ def _done_head(facts, resolved):
 def done_items(facts, progress, *, show_all=False):
     """오늘 끝남 → `{"items": [item], "more": int, "head": str}`(판단 17). `progress` 는 `{rid: merge_progress 행}`.
 
-    기본: 오늘 머지 + 해소 안 된 실패 가운데 수리 중·재등록됨(날짜 무관), 바뀐 때 내림. 실패는 자르지 않고 남는 자리
+    기본: 오늘 머지 + 해소 안 된 실패 가운데 재등록됨(날짜 무관)·이미 들어감(오늘 것), 바뀐 때 내림. 실패는 자르지 않고 남는 자리
     (`CLOSED_SHOWN` − 실패 수)에 오늘 머지를 채운다 — `more` 는 못 실은 오늘 머지 수(「오늘 N건 더」). 해소된 실패는 해소한 머지가 오늘 행이면 그 행 `folded` 에, 아니면 안 보인다. `show_all`: 머지·취소·
-    해소된 실패·수리 중/재등록됨 실패 모두 제 행, 자르지 않고 묶지 않는다."""
+    해소된 실패·재등록됨·이미 들어간 실패 모두 제 행, 자르지 않고 묶지 않는다."""
     now = facts["now"]
     today = now.strftime("%Y-%m-%d")
     rows = facts["rows"]
@@ -416,11 +417,13 @@ def done_items(facts, progress, *, show_all=False):
         return (repairs.get(int(r["id"])) or {}).get("key")
     if show_all:
         pick = [r for r in rows if r["state"] in ("merged", "canceled")
-                or (r["state"] == "failed" and (int(r["id"]) in resolved or rkey(r) in DONE_FAIL_KEYS))]
+                or (r["state"] == "failed" and (int(r["id"]) in resolved or rkey(r) in DONE_FAIL_KEYS + ("landed",)))]
         folded = {}
     else:
         pick = [r for r in rows if (r["state"] == "merged" and str(r.get("updated") or "")[:10] == today)
-                or (r["state"] == "failed" and int(r["id"]) not in resolved and rkey(r) in DONE_FAIL_KEYS)]
+                or (r["state"] == "failed" and int(r["id"]) not in resolved
+                    and (rkey(r) in DONE_FAIL_KEYS
+                         or (rkey(r) == "landed" and str(r.get("updated") or "")[:10] == today)))]
         shown = {int(r["id"]) for r in pick if r["state"] == "merged"}
         folded = {}
         for fid, mid in sorted(resolved.items()):

@@ -54,8 +54,10 @@ import merge_worker
 import notify
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
 import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — sessguard 는 이 모듈을 안 부른다
+import sessionlist   # 끝난 수리 세션의 잡 상태(이슈 #20030) — sessionlist 는 이 모듈을 안 부른다
 import textlinks
 import tracker
+import transcript    # 수리 세션 대화 기록 자리(이슈 #20030)
 import ui
 import work          # 확인 불가 일 읽기(이슈 #2413 판 2) — work 는 표준 라이브러리만 부른다
 from config import OPS_SVC_BASE
@@ -861,6 +863,13 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
                     + _btn_form(r["id"], "dismiss", token, "내리기",
                                "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
                     + '</div>')
+        elif rkey == "landed":
+            # 재시도를 안 그린다 — 브랜치 끝이 이미 base 에 있어 다시 밀면 빈 머지 커밋만 생긴다(이슈 #20030)
+            btns = (f'<p class="meta">브랜치 끝이 이미 {ui.esc(r["base"])} 에 들어 있다 — 다른 요청에 얹혀 머지됐으니 '
+                    '재시도가 없다.</p><div class="btns end">'
+                    + _btn_form(r["id"], "dismiss", token, "내리기",
+                               "delete_outline", ghost=True, undo=f"큐 {r['id']} 를 내렸다")
+                    + '</div>')
         elif rkey == "reregistered":
             # 재시도를 안 그린다 — 같은 브랜치의 뒤 요청이 이 일을 이어받았다(큐에 서 있거나 그것도 실패). 재시도하면 같은 브랜치 요청이 둘이
             # 되고, 앞의 것이 머지되면 뒤의 것은 빈 머지 커밋이 된다. 그쪽 카드로 가는 링크와 내리기만 남긴다.
@@ -1221,9 +1230,12 @@ _REPAIR_PILL = {
     "repairing": ("warn", "수리 중", "progress_activity"),
     "repair_idle": ("warn", "수리 멈춤", "build"),     # `pause_circle` 은 줄 「정지」 하나만(#2413 판 3)
     "repair_held": ("warn", "수리 보류", "snooze"),
+    "repair_wait": ("idle", "머지 기다림", "schedule"),
+    "repair_over": ("bad", "수리 끝남 · 재등록 안 됨", ""),
+    "landed": ("idle", "실패(이미 들어감)", ""),
 }
 # 사람이 아직 볼 실패 — 해소됨·재등록됨은 뺀다(그 일은 이미 다른 요청이 맡았다). 요약 카드의 「실패 N건」이 이것을 센다.
-OPEN_FAIL_KEYS = ("repairing", "repair_idle", "repair_held", "failed")
+OPEN_FAIL_KEYS = ("repairing", "repair_wait", "repair_idle", "repair_held", "repair_over", "failed")
 # 뒤 요청이 이 상태면 그 일을 이어받은 것이다 — 실패도 든다(수리 세션이 다시 등록한 요청이 또 실패한 사슬: 앞 행까지
 # 「실패」로 남으면 한 일이 두 건으로 세이고 앞 행 재시도가 같은 브랜치 시도를 겹친다, 이슈 #1217 리뷰). 머지됨은
 # ① 해소가, 취소는 사람이 손을 뗀 것이라 뺀다.
@@ -1245,19 +1257,56 @@ def _repair_label(rid):
     return (f"merge-{int(rid)}-", f"subexec-{int(rid)}-")
 
 
+def _live_of(s, live_rows):
+    """세션 행의 산 등록부 행 또는 None — 맞추는 규칙은 `sessguard.live_bound` 와 같다(bg 또는 sid)."""
+    bg, sid = s.get("bg_id") or "", s.get("claude_sid") or ""
+    if not bg:
+        return None
+    return next((x for x in live_rows if x["bg"] == bg or (sid and x["sid"] == sid)), None)
+
+
+def _awaited_req(rid, rows, later):
+    """기다리는 요청 `rid` 의 지금 → (큐 번호, 상태). 그 요청이 실패했고 같은 브랜치가 다시 올랐으면 그 뒤 요청이다
+    (`batch.resume_on_merge` 도 뒤 요청의 착지에 깨운다). 행이 없으면 (rid, "")."""
+    by_id = {int(x["id"]): x for x in rows}
+    t = by_id.get(int(rid))
+    if t is None:
+        return int(rid), ""
+    key = (_repo_of(t), t["branch"], t["base"])
+    if t["state"] == "failed":
+        if later.get(key, 0) > int(rid):
+            t = by_id[later[key]]
+        else:
+            merged = [int(x["id"]) for x in rows if x["state"] == "merged" and int(x["id"]) > int(rid)
+                      and (_repo_of(x), x["branch"], x["base"]) == key]
+            if merged:
+                t = by_id[min(merged)]
+    return int(t["id"]), t["state"]
+
+
 def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), now=None, *,
-                 superseded=None, later=None):
+                 superseded=None, later=None, in_base=None, waits=None, last_fn=None):
     """failed 행 `r` 의 수리 상태 → `{"key": …}`(failed 가 아니면 None). 순수 판정이라 화면도 시험도 이 함수 하나다.
 
-    우선순위: ① `superseded` — 뒤 요청이 이미 머지됨(`superseded_fn`) ② `reregistered` — 같은 (저장소·브랜치·base) 의
-    뒤 요청이 그 일을 이어받음(큐에 살아 있거나 그것도 실패 — `later_req_map`), `later` 에 그 큐 번호 ③ `repairing` — 이 요청의 수리 세션(`sess_rows` 가운데
-    `origin='repair'` 이고 이름이 `merge-{id}-` 또는 옛 `subexec-{id}-` 로 시작)이 산 세션 목록(`live_rows`)에 있고 쉬는 중이 아님, `mins` 는 시작부터
-    분 ④ `repair_idle` — 같은 세션이 살아 있으나 쉬는 중(status `idle`), `mins` 는 쉰 지 분 ⑤ `repair_held` — 산 세션이
-    있어 수리 발사가 보류됨(`held_ids` 에 이 id) ⑥ `failed`.
+    위에서부터 먼저 맞는 것이 이긴다(이슈 #1217, 갈래를 늘린 것은 이슈 #20030):
+    `superseded` — 뒤 요청이 이미 머지됨(`superseded_fn`).
+    `reregistered` — 같은 (저장소·브랜치·base) 의 뒤 요청이 그 일을 이어받음(큐에 살아 있거나 그것도 실패 —
+    `later_req_map`), `later` 에 그 큐 번호.
+    `landed` — 브랜치 끝이 이미 base 에 들었다(`in_base(r)` 가 True). 다른 브랜치에 얹혀 착지한 실패다(큐 2253).
+    `repairing` — 이 요청의 수리 세션(`origin='repair'` 이고 이름이 `merge-{id}-` 또는 옛 `subexec-{id}-`)이나, 그 세션이
+    끝난 뒤 이 이슈에 새로 뜬 세션(`relay`: 머지 재개가 띄운 세션)이 산 채로 일한다. `mins` 는 시작부터, `last` 는 대화
+    기록의 마지막 활동부터 분.
+    `repair_wait` — 세션은 쉬거나 끝났고, `merge-request --wait` 로 기다리는 요청(`waits[큐 번호]`)이 아직 큐에 있다.
+    그 요청이 머지되면 관제소가 깨운다 — 사람이 할 일이 없다. `wait` 에 그 큐 번호.
+    `repair_idle` — 수리 세션이 살아 있으나 멈췄다: 쉬는 중(`idle`)이거나 물음을 띄웠다(`waiting`, `ask` 는 권한이면
+    `perm`, 아니면 `ask`). `mins` 는 그렇게 된 지 분.
+    `repair_held` — 산 세션이 있어 수리 발사가 보류됨(`held_ids`). 그 세션을 알면 `bg`.
+    `repair_over` — 수리 세션이 끝났는데 다시 등록되지 않았다. `last` 는 마지막 활동부터 분.
+    `failed` — 수리 세션이 뜬 적 없다. 재료를 못 읽어 모르면 `unread` 가 붙는다.
 
-    `live_rows` 가 None 이면(레지스트리를 못 읽었다) ③④를 건너뛴다 — 틀려도 덜 말하는 쪽으로 틀린다. 산 세션을
-    맞추는 규칙은 `sessguard.live_bound`·`issues.reg_status` 와 같다(bg 또는 sid). `superseded`·`later` 는 화면이 한 번
-    만든 것을 넘기는 자리다 — 안 주면 `rows` 로 만든다."""
+    기다리던 요청이 이미 끝났으면 `repair_idle`·`repair_over` 에 `waited`(큐 번호, 상태)가 붙는다.
+    `live_rows` 가 None(레지스트리를 못 읽었다)이거나 `sess_rows` 가 None(재료를 통째로 못 읽었다)이면 세션 갈래를
+    건너뛴다 — 틀려도 덜 말하는 쪽으로 틀린다. `superseded`·`later` 는 화면이 한 번 만든 것을 넘기는 자리다."""
     if r.get("state") != "failed":
         return None
     if now is None:
@@ -1266,48 +1315,124 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
     if sup(r):
         return {"key": "superseded"}
     later = later_req_map(rows) if later is None else later
+    rid, iid = int(r["id"]), int(r["issue_id"])
     nxt = later.get((_repo_of(r), r["branch"], r["base"]), 0)
-    if nxt > int(r["id"]):
+    if nxt > rid:
         return {"key": "reregistered", "later": nxt}
+    if in_base is not None and in_base(r) is True:
+        return {"key": "landed"}
+    last_fn = last_fn or (lambda bg, sid: None)
+
+    def newest(s):
+        return str(s.get("created") or ""), int(s.get("id") or 0)
+    bound = sorted((s for s in sess_rows or () if int(s.get("issue_id") or 0) == iid and s.get("bg_id")),
+                   key=newest, reverse=True)
+    mine = [s for s in bound if s.get("origin") == "repair" and str(s.get("tmux") or "").startswith(_repair_label(rid))]
+
+    def base(s, x=None):
+        sid = (x or {}).get("sid") or s.get("claude_sid") or ""
+        at = last_fn(s["bg_id"], sid)
+        out = {"bg": s["bg_id"], "issue": iid}
+        if at is not None:
+            out["last"] = _minutes_since(at.isoformat(), now)
+        return out
+    wait = None
+    if (waits or {}).get(rid):
+        wait = _awaited_req(waits[rid], rows, later)
+    waiting = wait is not None and wait[1] in tracker.MERGE_OPEN_STATES
+    ended = {"waited": wait} if wait is not None and not waiting else {}
     if live_rows is not None:
-        label = _repair_label(r["id"])
-        mine = sorted((s for s in sess_rows
-                       if s.get("origin") == "repair" and int(s.get("issue_id") or 0) == int(r["issue_id"])
-                       and str(s.get("tmux") or "").startswith(label)),
-                      key=lambda s: (str(s.get("created") or ""), int(s.get("id") or 0)), reverse=True)
-        for s in mine:
-            bg, sid = s.get("bg_id") or "", s.get("claude_sid") or ""
-            if not bg:
-                continue
-            x = next((x for x in live_rows if x["bg"] == bg or (sid and x["sid"] == sid)), None)
-            if x is None:
-                continue
-            base = {"bg": bg, "issue": int(r["issue_id"])}
-            if x.get("status") != "idle":
-                return dict(base, key="repairing", mins=_minutes_since(s.get("created"), now))
+        live = [(s, x) for s, x in ((s, _live_of(s, live_rows)) for s in mine) if x is not None]
+        for s, x in live:
+            if x.get("status") not in ("idle", "waiting"):
+                return dict(base(s, x), key="repairing", mins=_minutes_since(s.get("created"), now))
+        if live:
+            s, x = live[0]
+            if waiting and x.get("status") == "idle":
+                return dict(base(s, x), key="repair_wait", wait=wait[0])
             mins = None
             if x.get("status_at"):
                 mins = _minutes_since(_dt.datetime.fromtimestamp(x["status_at"] / 1000).isoformat(), now)
-            return dict(base, key="repair_idle", mins=mins)
-    if int(r["id"]) in held_ids:
-        return {"key": "repair_held"}
+            out = dict(base(s, x), key="repair_idle", mins=mins, **ended)
+            if x.get("status") == "waiting":
+                out["ask"] = "perm" if str(x.get("waiting_for") or "").startswith("permission") else "ask"
+            return out
+        # 수리 세션이 끝난 뒤 이 이슈에 새로 뜬 세션 — 머지 재개·사람이 띄운 다음 회차가 이 일을 이어받았다
+        for s in bound if mine else ():
+            x = _live_of(s, live_rows)
+            if x is not None and newest(s) > newest(mine[0]) and x.get("status") not in ("idle", "waiting"):
+                return dict(base(s, x), key="repairing", relay=True, mins=_minutes_since(s.get("created"), now))
+    if rid in held_ids:
+        s = next((s for s in bound if _live_of(s, live_rows or ()) is not None), None)
+        return dict({"bg": s["bg_id"], "issue": iid} if s else {}, key="repair_held")
+    if waiting and mine:
+        return dict(base(mine[0]), key="repair_wait", wait=wait[0])
+    if sess_rows is None or (mine and live_rows is None):
+        return dict({"bg": mine[0]["bg_id"], "issue": iid} if mine else {}, key="failed", unread=True)
+    if mine:
+        return dict(base(mine[0]), key="repair_over", **ended)
     return {"key": "failed"}
 
 
-def repair_inputs(conn, rows, superseded=None):
-    """`repair_state` 의 재료 → (수리 세션 행, 산 세션 목록 | None, 보류 중인 큐 번호) — 화면 한 장에 한 번.
+def _repair_waits(conn, cand):
+    """`merge-request --wait` 로 남의 머지를 기다리는 실패 → {큐 번호: 기다리는 큐 번호}. 이슈에 `wait:merge` 표식이 남아
+    있고 마지막 머지 대기 사건이 충돌 대기(`issues.CONFLICT_WAIT_EV`)이며 그 실패 뒤에 남은 것만이다 — 앞 실패의 대기는
+    이 행의 일이 아니다."""
+    import issues     # 지연 import — `_blocked_by_prediction` 과 같은 자리
+    out = {}
+    for r in cand:
+        row = tracker.get(conn, r["issue_id"])
+        if row is None or batch.WAIT_MERGE_TAG not in (row["tags"] or "").split(","):
+            continue
+        ev = conn.execute("SELECT kind, detail, at FROM session_event WHERE issue_id=? AND kind IN (?,?,?)"
+                          " ORDER BY id DESC LIMIT 1", (r["issue_id"], issues.SELF_WAIT_EV, issues.SELF_WOKEN_EV,
+                                                         issues.CONFLICT_WAIT_EV)).fetchone()
+        if (ev is not None and ev["kind"] == issues.CONFLICT_WAIT_EV and (ev["detail"] or "").isdecimal()
+                and str(ev["at"]) >= str(r["updated"] or "")):
+            out[int(r["id"])] = int(ev["detail"])
+    return out
 
-    물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-11-06: 실패 86건 가운데 85건이 해소됨) — 그런 행이 없으면
-    DB 도 레지스트리도 안 읽는다. 레지스트리는 수리 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`)
+
+_LAST_MEMO = {}        # 기록 파일 → (그때의 `transcript.stamp`, 마지막 활동)
+
+
+def _session_last(bg, sid):
+    """그 세션 대화 기록에서 시각이 적힌 마지막 줄의 시각(지역) 또는 None. 파일 시각(mtime)은 쓰지 않는다 — 프로세스가
+    끝날 때 붙는 기록 줄이 30분 뒤로 옮긴다(수리 세션 28c1e258: 마지막 활동 11:00, mtime 11:30). 파일이 그대로면 다시
+    읽지 않는다(조각이 4초마다 부른다). 끝난 세션은 세션 행에 sid 가 빈 일이 있어(수리 세션 행) 잡 `state.json` 에서 푼다."""
+    if not sid:
+        job = sessionlist.job_state(bg)
+        sid = str(job.get("sessionId") or "") if isinstance(job, dict) else ""
+    path = transcript.path_for(sid) if sid else None
+    if not path:
+        return None
+    stamp = transcript.stamp(path, "")
+    hit = _LAST_MEMO.get(path)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    z = sessionlist._transcript_last(sid)
+    at = sessionlist.utc_to_kst(z) if z else None
+    if len(_LAST_MEMO) > 64:
+        _LAST_MEMO.clear()
+    _LAST_MEMO[path] = (stamp, at)
+    return at
+
+
+def repair_inputs(conn, rows, superseded=None):
+    """`repair_state` 의 재료 → (이슈에 묶인 세션 행, 산 세션 목록 | None, 보류 중인 큐 번호, 기다리는 요청) — 화면 한 장에
+    한 번.
+
+    물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-12-07: 실패 200건 가운데 2건) — 그런 행이 없으면
+    DB 도 레지스트리도 안 읽는다. 레지스트리는 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`)
     None 이다. 보류는 `merge_worker._held`(큐 번호로 `[머지 수리 보류]` 줄을 잇고 뒤의 `[머지 수리 재개]` 를 본다)."""
     sup = superseded or superseded_fn(rows)
     later = later_req_map(rows)
     cand = [r for r in rows if r["state"] == "failed" and not sup(r)
             and later.get((_repo_of(r), r["branch"], r["base"]), 0) <= int(r["id"])]
     if not cand:
-        return [], None, frozenset()
+        return [], None, frozenset(), {}
     sess = [s for iid in dict.fromkeys(int(r["issue_id"]) for r in cand)
-            for s in tracker.sessions_for(conn, iid) if s.get("origin") == "repair"]
+            for s in tracker.sessions_for(conn, iid) if s.get("origin") in sessguard.BOUND_ORIGINS]
     live = None
     if sess:
         try:
@@ -1315,36 +1440,80 @@ def repair_inputs(conn, rows, superseded=None):
         except sessguard.RegistryError:
             live = None
     held = frozenset(int(r["id"]) for r in cand if merge_worker._held(conn, r))
-    return sess, live, held
+    return sess, live, held, _repair_waits(conn, cand)
 
 
-def repair_map(conn, rows, now=None, superseded=None):
-    """failed 행마다 `repair_state` → {큐 번호: 상태}. 재료를 못 읽으면 판정은 「실패」 쪽으로 접힌다."""
+def repair_map(conn, rows, now=None, superseded=None, in_base=None):
+    """failed 행마다 `repair_state` → {큐 번호: 상태}. 재료를 못 읽으면 판정은 「실패」 쪽으로 접힌다.
+
+    `in_base` 는 「브랜치 끝이 base 에 들었나」다. 기본은 화면이 잰 값만 읽는 `branch_in_base_peek` 이고(조각 길은 git 을
+    치지 않는다), 화면(`_page_parts`)만 `branch_in_base` 를 준다 — 해소되지도 재등록되지도 않은 실패마다
+    `IN_BASE_TTL_S` 에 한 번(실측 2026-12-07: 2건, 한 건 12~18ms)."""
     sup = superseded or superseded_fn(rows)
     try:
-        sess, live, held = repair_inputs(conn, rows, sup)
+        sess, live, held, waits = repair_inputs(conn, rows, sup)
     except Exception:                                   # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다(실패로 접힌다)
-        sess, live, held = [], None, frozenset()
+        sess, live, held, waits = None, None, frozenset(), {}
     later = later_req_map(rows)
-    return {int(r["id"]): repair_state(r, rows, sess, live, held, now, superseded=sup, later=later)
+    return {int(r["id"]): repair_state(r, rows, sess, live, held, now, superseded=sup, later=later,
+                                       in_base=in_base or branch_in_base_peek, waits=waits, last_fn=_session_last)
             for r in rows if r["state"] == "failed"}
 
 
-def _repair_note(repair):
-    """수리 상태 한 줄(수리 중·수리 멈춤·수리 보류) — 그 밖이면 빈 글. 세션 링크는 이슈 화면이다(머리에 산 세션이 선다)."""
-    key = (repair or {}).get("key")
-    if key not in ("repairing", "repair_idle", "repair_held"):
-        return ""
-    if key == "repair_held":
-        return '<p class="meta mq-repair">산 세션이 있어 수리 발사를 보류했다 — 그 세션이 끝나면 다시 띄운다.</p>'
-    link = (f'<a href="{ui.addr("/issues/%d" % int(repair["issue"]))}">'
-            f'세션 {ui.esc(str(repair["bg"])[:8])}</a>')
-    mins = repair.get("mins")
+def _ago(mins):
+    return "방금" if not mins else f"{merge_band.dur(mins * 60)} 전"
+
+
+def repair_text(rep, full=False):
+    """수리 상태 한 줄 — 행 꼬리(`merge_rows`)와 판·시트(`_repair_note`, `full`)가 같이 쓴다(이슈 #20030). 세션과 무관한
+    상태(해소됨·재등록됨·이미 들어감)는 빈 글이다. 끝난 세션의 마지막 활동은 `full` 에만 — 행 꼬리는 두 줄에서 잘린다."""
+    rep = rep or {}
+    key, mins, last = rep.get("key"), rep.get("mins"), rep.get("last")
+    act = f" · 마지막 활동 {_ago(last)}" if last is not None else ""
+    waited = ""
+    if rep.get("waited"):
+        rid, st = rep["waited"]
+        waited = f" · 기다리던 큐 {rid} " + {"merged": "머지됨", "failed": "실패", "canceled": "취소됨"}.get(st, "없음")
     if key == "repairing":
-        text = f"수리 세션 {mins}분째" if mins is not None else "수리 세션이 도는 중"
-    else:
-        text = "수리 세션이 답을 기다린다" + (f" · 쉰 지 {mins}분" if mins is not None else "")
-    return f'<p class="meta mq-repair">{text} · {link}</p>'
+        who = "이어받은 세션" if rep.get("relay") else "수리 세션"
+        return (f"{who} {merge_band.dur(mins * 60)}째" if mins else f"{who} 도는 중") + act
+    if key == "repair_wait":
+        return f"수리 멈춤 — 큐 {rep['wait']} 머지를 기다린다"
+    if key == "repair_idle":
+        what = {"perm": "권한 답을", "ask": "물음의 답을"}.get(rep.get("ask"), "답을")
+        return f"수리 세션이 멈춰 {what} 기다린다" + (f"({merge_band.dur(mins * 60)}째)" if mins else "") + waited
+    if key == "repair_held":
+        return (f"산 세션 {str(rep['bg'])[:8]} 때문에" if rep.get("bg") else "산 세션이 있어") + " 수리 발사 보류"
+    if key == "repair_over":
+        return "수리 세션이 끝났는데 재등록 안 됨" + waited + (act if full else "")
+    if key == "failed":
+        return "수리 세션 상태를 못 읽음" if rep.get("unread") else "수리 세션이 뜬 적 없음"
+    return ""
+
+
+# 판·시트에서 상태 글 아래 서는 「그래서 사람은」 한 줄
+_REPAIR_NEXT = {
+    "repairing": "고치면 세션이 같은 브랜치를 다시 등록한다.",
+    "repair_wait": "그 요청이 머지되면 관제소가 이 이슈를 깨워 다시 등록하게 한다.",
+    "repair_idle": "대화에서 답하면 이어 간다.",
+    "repair_held": "그 세션이 끝나면 관제소가 수리 세션을 띄운다.",
+    "repair_over": "사람 손이 필요하다 — 대화를 읽고 이어 가게 하거나 재시도한다.",
+    "failed": "사람 손이 필요하다 — 이슈에서 세션을 띄우거나 재시도한다.",
+}
+
+
+def _repair_note(repair):
+    """판·시트의 수리 상태 — 상태 한 줄, 그 세션 대화로 가는 링크(이슈 대화 면의 그 회차 자리), 다음 할 일 한 줄."""
+    text = repair_text(repair, full=True)
+    if not text:
+        return ""
+    link = ""
+    if repair.get("bg"):
+        bg8 = str(repair["bg"])[:8]
+        link = (f' · <a href="{ui.base()}/issues/{int(repair["issue"])}/talk#s-{ui.esc(bg8)}">'
+                f'세션 {ui.esc(bg8)} 대화 보기</a>')
+    return (f'<p class="meta mq-repair">{ui.esc(text)}{link}</p>'
+            f'<p class="meta">{ui.esc(_REPAIR_NEXT[repair["key"]])}</p>')
 
 
 # ── 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 판 1 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음) ──────────────────
@@ -1402,7 +1571,8 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
     halt_meta = {k: merge_worker._halt_meta(conn, k) for k in halts}
     by_id = {int(r["id"]): r for r in rows}
     needs_fail = [r for r in rows if r["state"] == "failed"
-                  and (repairs.get(int(r["id"])) or {}).get("key") in merge_rows.NEEDS_FAIL_KEYS]
+                  and (repairs.get(int(r["id"])) or {}).get("key") in
+                  merge_rows.NEEDS_FAIL_KEYS + merge_rows.LIVE_FAIL_KEYS]
     meta_rows = [by_id[int(m["row"])] for m in halt_meta.values() if m and int(m["row"]) in by_id]
     brief_rows = list({int(r["id"]): r for r in needs_fail + meta_rows}.values())
     title_ids = [int(r["issue_id"]) for r in rows if r["state"] in ("waiting", "approved", "running")]
@@ -2182,8 +2352,9 @@ _IN_BASE_MEMO = {}
 def branch_in_base(row):
     """요청 행의 브랜치 끝이 그 저장소 로컬 base 에 이미 들었나 — True·False, 못 재면 None.
 
-    `git merge-base --is-ancestor <branch> <base>` 의 rc 0 이 「들었다」, 1 이 「안 들었다」다. 등록 밖 저장소·
-    지워진 브랜치·git 오류는 None(모른다)이라 부르는 쪽은 「아직 안 든 실패」로 남긴다 — 모르는 것을 해소됐다고
+    `git merge-base --is-ancestor <branch> <base>` 의 rc 0 이 「들었다」, 1 이 「안 들었다」다. 브랜치가 지워졌으면 등록 때
+    끝(`head_sha`)으로 한 번 더 묻는다 — 얹혀 착지한 브랜치는 정리가 지운다(이슈 #20030). 등록 밖 저장소·
+    그 sha 도 모르는 브랜치·git 오류는 None(모른다)이라 부르는 쪽은 「아직 안 든 실패」로 남긴다 — 모르는 것을 해소됐다고
     숨기면 사람이 다시 올려야 할 일이 사라진다."""
     key = (_repo_of(row), row.get("branch"), row.get("base"), row.get("id"))
     now = time.monotonic()
@@ -2195,6 +2366,8 @@ def branch_in_base(row):
     if spec is not None and row.get("branch") and row.get("base"):
         try:
             rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", row["branch"], row["base"], timeout=10)
+            if rc not in (0, 1) and row.get("head_sha"):
+                rc, _out = _git(spec["path"], "merge-base", "--is-ancestor", row["head_sha"], row["base"], timeout=10)
             got = True if rc == 0 else False if rc == 1 else None
         except (OSError, subprocess.SubprocessError, ValueError):
             got = None
@@ -2202,6 +2375,12 @@ def branch_in_base(row):
         _IN_BASE_MEMO.clear()
     _IN_BASE_MEMO[key] = (now, got)
     return got
+
+
+def branch_in_base_peek(row):
+    """`branch_in_base` 가 남긴 값만 읽는다(나이 무관, 없으면 None) — git 을 치지 않는 조각 길(4초·30초 받기) 몫이다."""
+    hit = _IN_BASE_MEMO.get((_repo_of(row), row.get("branch"), row.get("base"), row.get("id")))
+    return hit[1] if hit is not None else None
 
 
 def open_failures(rows, *, in_base=None):
@@ -2369,7 +2548,7 @@ def _page_parts(conn, token, rows, halts, now, show_all):
     `GET /api/merge` 의 `lane_pos` 와 같은 셈이다."""
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
     sup = superseded_fn(rows)
-    repairs = repair_map(conn, rows, now, sup)
+    repairs = repair_map(conn, rows, now, sup, in_base=branch_in_base)
     facts = queue_facts(conn, now, rows=rows, halts=halts, repairs=repairs, pending_fn=push_pending_cached,
                         shown=rows if show_all else ())
     by_id = {int(r["id"]): r for r in rows}
@@ -2413,7 +2592,7 @@ def _page_parts(conn, token, rows, halts, now, show_all):
                            deployed=marks.get(repo, {}).get("state", {}).get(int(r["id"])),
                            lane_pos=lanepos.get(int(r["id"])), now=now,
                            uncertain=facts["uncertain"].get(int(r["id"])))
-    live_bodies = {f'mq{it["id"]}': detail(it["row"]) + (fail_steps(it["row"]) if it["kind"] == "fail" else "")
+    live_bodies = {f'mq{it["id"]}': detail(it["row"]) + (fail_steps(it["row"]) if it["row"]["state"] == "failed" else "")
                    for it in live["needs"] + live["live"]}
     for ln in lanes:
         window, running = _push_ctx(ln["key"]) if push_spec(ln["key"]) else ((True, ""), "")

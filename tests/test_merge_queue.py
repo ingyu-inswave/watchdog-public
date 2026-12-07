@@ -1208,8 +1208,10 @@ def test_repair_state_priority_six_branches():
     assert st(rows[0], rows, [_rs(1)], [], frozenset({1}), now=NOW_1217) == {"key": "repair_held"}
     # 산 세션이 보류보다 앞선다(보류 뒤 재개된 수리 세션이 일하는 중)
     assert st(rows[0], rows, [_rs(1)], [_live("busy")], frozenset({1}), now=NOW_1217)["key"] == "repairing"
-    # ⑥ 그 밖 — 실패
-    assert st(rows[0], rows, [_rs(1)], [], now=NOW_1217) == {"key": "failed"}
+    # ⑥ 수리 세션이 끝났는데 다시 등록되지 않았다 — 뜬 적 없는 실패와 갈린다(이슈 #20030)
+    assert st(rows[0], rows, [_rs(1)], [], now=NOW_1217) == {"key": "repair_over", "bg": BG_1217, "issue": 7}
+    # ⑦ 그 밖 — 수리 세션이 뜬 적 없다
+    assert st(rows[0], rows, [], [], now=NOW_1217) == {"key": "failed"}
     # failed 가 아니면 판정이 없다
     assert st(_mr(3, "approved"), [_mr(3, "approved")]) is None
 
@@ -1227,6 +1229,116 @@ def test_repair_state_matches_only_this_requests_repair_session():
     # 수리가 둘이면(보류 뒤 다시 띄움) 산 쪽을 본다
     old = _rs(1, bg="deadbeef", created="2026-11-06T12:49:00")
     assert st(rows[0], rows, [_rs(1), old], [_live("busy", bg="deadbeef")], now=NOW_1217)["bg"] == "deadbeef"
+
+
+def test_repair_state_waiting_for_another_merge():
+    """`merge-request --wait` 뒤 — 상대가 큐에 있으면 세션이 죽었어도 머지 기다림, 착지했으면 사람 손(이슈 #20030, 큐 2255)."""
+    st = merge_queue.repair_state
+    me = _mr(1, "failed")
+
+    def at(target, live, **kw):
+        rows = [me, target, *kw.pop("more", [])]
+        return st(me, rows, [_rs(1)], live, now=NOW_1217, waits={1: 3}, **kw)
+    for live in ([], [_live("idle")]):
+        got = at(_mr(3, "approved", branch="other"), live)
+        assert (got["key"], got["wait"], got["bg"]) == ("repair_wait", 3, BG_1217)
+    assert at(_mr(3, "approved", branch="other"), [_live("busy")])["key"] == "repairing"
+    got = at(_mr(3, "merged", branch="other"), [])
+    assert (got["key"], got["waited"]) == ("repair_over", (3, "merged"))
+    got = at(_mr(3, "merged", branch="other"), [_live("idle")])
+    assert (got["key"], got["waited"]) == ("repair_idle", (3, "merged"))
+    # 상대가 실패한 뒤 같은 브랜치가 다시 올랐으면 그 요청을 본다(12-07 의 2257 → 2258)
+    failed = _mr(3, "failed", branch="other")
+    assert at(failed, [], more=[_mr(5, "running", branch="other")])["wait"] == 5
+    assert at(failed, [], more=[_mr(5, "merged", branch="other")])["waited"] == (5, "merged")
+    assert at(failed, [])["waited"] == (3, "failed")
+
+
+def test_repair_state_who_acts_now():
+    st = merge_queue.repair_state
+    rows = [_mr(1, "failed")]
+    # 물음을 띄우고 선 세션은 도는 중이 아니다
+    ask = dict(_live("waiting", at=NOW_1217 - _dt1217.timedelta(minutes=4)), waiting_for="permission prompt")
+    got = st(rows[0], rows, [_rs(1)], [ask], now=NOW_1217)
+    assert (got["key"], got["ask"], got["mins"]) == ("repair_idle", "perm", 4)
+    # 백그라운드 작업이 도는 세션(`shell`)은 일하는 중이다
+    assert st(rows[0], rows, [_rs(1)], [_live("shell")], now=NOW_1217)["key"] == "repairing"
+    # 수리 세션이 끝난 뒤 이 이슈에 새로 뜬 세션이 이어받았다 — 앞서 떠 있던 세션은 이어받은 것이 아니다
+    nxt = dict(_rs(1, bg="cafecafe", origin="launch", created="2026-11-06T13:20:00"), id=99, tmux="#7 2회")
+    got = st(rows[0], rows, [_rs(1), nxt], [_live("busy", bg="cafecafe")], now=NOW_1217)
+    assert (got["key"], got["relay"], got["bg"], got["mins"]) == ("repairing", True, "cafecafe", 10)
+    old = dict(nxt, created="2026-11-06T12:00:00")
+    assert st(rows[0], rows, [_rs(1), old], [_live("busy", bg="cafecafe")], now=NOW_1217)["key"] == "repair_over"
+    # 보류는 막고 선 세션을 짚는다
+    got = st(rows[0], rows, [old], [_live("busy", bg="cafecafe")], frozenset({1}), now=NOW_1217)
+    assert got == {"key": "repair_held", "bg": "cafecafe", "issue": 7}
+    # 마지막 활동
+    last = {BG_1217: NOW_1217 - _dt1217.timedelta(minutes=3)}
+    got = st(rows[0], rows, [_rs(1)], [_live("busy")], now=NOW_1217, last_fn=lambda bg, sid: last.get(bg))
+    assert got["last"] == 3
+    # 재료를 통째로 못 읽었으면 「뜬 적 없다」고 말하지 않는다
+    assert st(rows[0], rows, None, None, now=NOW_1217) == {"key": "failed", "unread": True}
+    assert merge_queue.repair_text({"key": "failed", "unread": True}) == "수리 세션 상태를 못 읽음"
+
+
+def test_repair_state_landed_only_when_git_says_so():
+    st = merge_queue.repair_state
+    rows = [_mr(1, "failed")]
+    for verdict, key in ((True, "landed"), (False, "failed"), (None, "failed")):
+        assert st(rows[0], rows, now=NOW_1217, in_base=lambda r, v=verdict: v, live_rows=[])["key"] == key
+
+
+def test_dead_repair_session_waiting_merge_reads_db(conn, monkeypatch):
+    """12-07 현장 그대로: 수리 세션이 `--wait` 를 걸고 끝났다 — 상대가 큐에 있는 동안과 착지한 뒤가 다르다."""
+    import batch
+    import issues
+    monkeypatch.setattr(merge_queue, "worker_alive", lambda repo=None: False)
+    iid = tracker.create(conn, "이슈", size="M")
+    other = tracker.create(conn, "앞선 이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
+    tgt = tracker.merge_req_create(conn, other, "i8-x", "초록")
+    tracker.merge_req_mark(conn, tgt, "approved", "자동 처리 대기")
+    tracker.add_session(conn, iid, f"merge-{rid}-i7-fix", "", BG_1217, origin="repair")
+    tracker.add_event(conn, issues.CONFLICT_WAIT_EV, issue_id=iid, detail=str(tgt))
+    tracker.add_issue_tag(conn, iid, batch.WAIT_MERGE_TAG)
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+    html = merge_queue.render_page("T")
+    live = html[html.index('data-sec="live"'):html.index("</section>", html.index('data-sec="live"'))]
+    assert f'id="mq{rid}"' in live and f"수리 멈춤 — 큐 {tgt} 머지를 기다린다" in live
+    assert f'<a href="/issues/{iid}/talk#s-{BG_1217}">세션 {BG_1217} 대화 보기</a>' in live
+    tracker.merge_req_mark(conn, tgt, "merged", "abc1234")
+    html = merge_queue.render_page("T")
+    needs = html[html.index('data-sec="needs"'):html.index("</section>", html.index('data-sec="needs"'))]
+    assert f'id="mq{rid}"' in needs and f"재등록 안 됨 · 기다리던 큐 {tgt} 머지됨" in needs
+
+
+def test_landed_failure_leaves_needs_and_fragment_never_calls_git(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-ride", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", "게이트 종료코드 1")
+    monkeypatch.setattr(merge_queue, "_IN_BASE_MEMO", {})
+    calls = []
+
+    def git(path, *a, **k):
+        calls.append(a)
+        return (0, "") if a[:2] == ("merge-base", "--is-ancestor") else (1, "")
+    monkeypatch.setattr(merge_queue, "_git", git)
+
+    def asked():
+        return len([a for a in calls if a[:2] == ("merge-base", "--is-ancestor") and a[2] == "i7-ride"])
+    # 화면이 아직 안 쟀으면 조각은 모른다 — git 을 치지 않고 손댈 것에 둔다
+    frag = merge_queue.live_slot_html(conn, token="T")
+    assert asked() == 0 and 'data-sec="needs"' in frag
+    html = merge_queue.render_page("T")
+    assert asked() == 1 and '<section class="mq-sec" data-sec="needs"' not in html
+    card = _card(html, rid)
+    assert "이미 들어감" in card and f"/merge/{rid}/retry" not in card and f"/merge/{rid}/dismiss" in card
+    # 잰 값은 화면을 다시 열어도, 조각에서도 다시 쓴다
+    merge_queue.render_page("T")
+    assert 'data-sec="needs"' not in merge_queue.live_slot_html(conn, token="T")
+    assert asked() == 1
 
 
 def _card(html, rid):
@@ -1279,18 +1391,20 @@ def test_repairing_failure_pill_names_the_live_session(conn, monkeypatch):
     card = _card(html, rid)
     assert ('<span class="pill warn"><span class="msr" aria-hidden="true">progress_activity</span> 수리 중</span>'
             in card)
-    assert re.search(r'수리 세션 \d+분째 · <a href="/issues/%d">세션 %s</a>' % (iid, BG_1217), card)
+    assert re.search(r'수리 세션 [^<]*<a href="/issues/%d/talk#s-%s">세션 %s 대화 보기</a>' % (iid, BG_1217, BG_1217), card)
+    live = html[html.index('data-sec="live"'):html.index("</section>", html.index('data-sec="live"'))]
+    assert f'id="mq{rid}"' in live and "· 수리 1 ·" in live, "수리 중은 도는 중 · 차례에 선다(이슈 #20030)"
     # 재시도·내리기는 그대로 — 수리 세션이 고쳐 다시 등록하기 전까지 사람이 고를 수 있다
     assert f"/merge/{rid}/retry" in card
     # 쉬면 「수리 멈춤」
     write_session(sessguard.root(), sid, pid=11, status="idle")
     card = _card(merge_queue.render_page("T"), rid)
-    assert "수리 멈춤</span>" in card and "수리 세션이 답을 기다린다" in card
+    assert "수리 멈춤</span>" in card and "수리 세션이 멈춰 답을 기다린다" in card
     # 레지스트리를 못 읽으면 덜 말하는 쪽 — 그냥 「실패」
     monkeypatch.setattr(sessguard, "registry_rows",
                         lambda *a, **k: (_ for _ in ()).throw(sessguard.RegistryError("x")))
     card = _card(merge_queue.render_page("T"), rid)
-    assert '<span class="pill bad">실패</span>' in card and "mq-repair" not in card
+    assert '<span class="pill bad">실패</span>' in card and "수리 세션 상태를 못 읽음" in card
 
 
 def test_held_failure_pill_reads_the_held_log_line(conn):
@@ -1299,7 +1413,7 @@ def test_held_failure_pill_reads_the_held_log_line(conn):
     tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
     tracker.add_log(conn, iid, f"[머지 수리 보류] i7-fix (큐 {rid} · 머지 충돌) — 산 세션 있음")
     card = _card(merge_queue.render_page("T"), rid)
-    assert "수리 보류</span>" in card and "산 세션이 있어 수리 발사를 보류했다" in card
+    assert "수리 보류</span>" in card and "산 세션이 있어 수리 발사 보류" in card
     # 재개 줄이 뒤에 오면 보류가 풀린다
     tracker.add_log(conn, iid, f"[머지 수리 재개] i7-fix (큐 {rid})")
     card = _card(merge_queue.render_page("T"), rid)
@@ -2236,10 +2350,10 @@ def test_fail_sheet_carries_before_retry(conn, monkeypatch):
         return real(c, *a, **k)
     monkeypatch.setattr(tracker, "merge_reqs", counting)
 
-    def boom(*_a, **_k):
-        raise AssertionError("git 판정을 쳤다")
-    monkeypatch.setattr(merge_queue, "branch_in_base", boom)
+    asked = []
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: asked.append(r["id"]))
     html = merge_queue.render_page("T")
+    assert asked == [rid], "git 판정은 해소 안 된 실패마다 한 번이다(이슈 #20030)"
     body = mq_item(html, rid)
     assert "<b>다시 돌리기 전에</b>" in body
     assert f"에서 큐 {run} 가 도는 중" in body

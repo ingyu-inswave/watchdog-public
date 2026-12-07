@@ -2588,8 +2588,8 @@ direct push 는 실패를 봉합하지 않는다. non-fast-forward 에 pull, mer
 - **줄 상태 우선**(판단 34): 정지 > 확인 불가(판 2) > 도는 중 > 머지 뒤 작업 > 차례 기다림 > 쉼. 머지 뒤 작업은 명시 `--repo` 워커
   (`merge_queue.worker_lanes`)나 배포 락으로만 가른다 — `--repo` 없는 옛 워커는 모든 저장소에 참이라 쓰면 세 줄이 다 깜박인다.
   정지한 줄의 수리 행은 `repair_row`(정지 meta 의 이슈, 정지 행보다 큰 id), meta 가 없으면 「누가 세웠는지 모름」.
-- **손댈 것 실패**는 `repair_state` 가 `NEEDS_FAIL_KEYS`(`failed`·`repair_idle`·`repair_held`)인 행만. 수리 중·재등록됨은
-  오늘 끝남(`DONE_FAIL_KEYS`), 해소됨은 오늘 머지에 묶이거나(`resolver_map`) 기본 화면에서 숨는다.
+- **손댈 것 실패**는 `repair_state` 가 `NEEDS_FAIL_KEYS`(`failed`·`repair_idle`·`repair_held`·`repair_over`)인 행만. 수리 중·머지를
+  기다리는 수리는 도는 중·차례(`LIVE_FAIL_KEYS`, 이슈 #20030), 재등록됨은 오늘 끝남(`DONE_FAIL_KEYS`), 이미 들어간 실패(`landed`)는 오늘 것만 오늘 끝남, 해소됨은 오늘 머지에 묶이거나(`resolver_map`) 기본 화면에서 숨는다.
 - **행 = 단추 + template**(판 2). `item_html`·`lane_html` 은 머리 단추(`.mq-row`)와 시트·판 몸통 `<template class="mq-sheet">`
   (`sheet_head` 머리 + 지금 몸통)를 싣고, 행에 상태 서명 `data-mpsig`(`row_sig`·줄 `sig` — 이미 모은 facts 의 순수 계산)를 단다.
 - **조각 몸통.** `body=None` 이면 template 몸통이 빈 자리(`data-mpbody="0"`)다 — 4초 조각이 링크 재료

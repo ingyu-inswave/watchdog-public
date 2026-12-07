@@ -141,8 +141,33 @@ def test_needs_and_live_split():
                5: {"key": "reregistered", "later": 11}, 6: {"key": "superseded"}}
     out = merge_rows.live_items(_facts(rows=rows, repairs=repairs, bands={7: _run_band()}))
     assert [x["id"] for x in out["needs"]] == [3, 2, 1]
-    assert [x["id"] for x in out["live"]] == [7, 10, 8]
-    assert merge_rows.live_head(out["live"]) == "도는 중 1 · 차례 2 · 시각은 보통 시간으로 셈"
+    # 수리 중(4)은 오늘 끝남이 아니라 도는 중 · 차례에 선다(이슈 #20030) — 도는 행 뒤, 차례 앞
+    assert [x["id"] for x in out["live"]] == [7, 4, 10, 8]
+    assert merge_rows.live_head(out["live"]) == "도는 중 1 · 수리 1 · 차례 2 · 보통 시간으로 셈"
+
+
+def test_repair_rows_place_by_who_must_act():
+    """사람 손이 필요한 수리 상태만 손댈 것, 일이 이어지는 것은 도는 중 · 차례, 이미 들어간 것은 오늘 끝남(이슈 #20030)."""
+    rows = [_mr(i, "failed", branch=f"f{i}", updated="2026-12-04T10:00:00") for i in range(1, 8)]
+    rows.append(_mr(8, "failed", branch="f8", updated="2026-12-03T10:00:00"))
+    repairs = {1: {"key": "repairing", "mins": 52, "last": 3}, 2: {"key": "repair_wait", "wait": 2258},
+               3: {"key": "repair_idle", "mins": 5, "ask": "perm"}, 4: {"key": "repair_held", "bg": "d4de07fb"},
+               5: {"key": "repair_over", "last": 35, "waited": (2258, "merged")}, 6: {"key": "failed"},
+               7: {"key": "landed"}, 8: {"key": "landed"}}
+    f = _facts(rows=rows, repairs=repairs)
+    out = merge_rows.live_items(f)
+    assert [(x["id"], x["kind"], x["word"]) for x in out["live"]] == [(1, "fix", "수리 중"), (2, "fixw", "머지 기다림")]
+    assert sorted(x["id"] for x in out["needs"]) == [3, 4, 5, 6]
+    tail = {x["id"]: x["tail"] for x in out["live"] + out["needs"]}
+    assert tail[1].startswith("수리 세션 52분째 · 마지막 활동 3분 전 · ")
+    assert tail[2].startswith("수리 멈춤 — 큐 2258 머지를 기다린다 · ")
+    assert tail[3].startswith("수리 세션이 멈춰 권한 답을 기다린다(5분째) · ")
+    assert tail[4].startswith("산 세션 d4de07fb 때문에 수리 발사 보류 · ")
+    assert tail[5].startswith("수리 세션이 끝났는데 재등록 안 됨 · 기다리던 큐 2258 머지됨 · ")
+    assert tail[6].startswith("수리 세션이 뜬 적 없음 · ")
+    done = merge_rows.done_items(f, {})["items"]
+    assert [(x["id"], x["tail"]) for x in done] == [(7, "이미 들어감 — 다른 요청에 얹혀 머지됨")], "어제 것은 안 쌓인다"
+    assert {x["id"] for x in merge_rows.done_items(f, {}, show_all=True)["items"]} == {7, 8}
 
 
 def test_fail_item_tail():
@@ -152,13 +177,17 @@ def test_fail_item_tail():
         f = _facts(rows=[row], briefs={1: brief}, repairs={1: repair or {"key": "failed"}})
         return _by_id(merge_rows.live_items(f)["needs"], 1)
     x = it({"stage": "jsTest", "kind": "빨강"})
-    assert (x["tail"], x["time"], x["kind"], x["word"]) == ("jsTest 단계 · 게이트 종료코드 1", "13:42", "fail", "실패")
-    assert it({"stage": "pytest", "kind": "시한 초과"})["tail"] == "pytest 단계 · 시한 초과(부하 의심)"
-    assert it({"stage": None, "kind": "빨강"})["tail"] == "게이트 종료코드 1"
-    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_idle", "mins": 10})["tail"].endswith(
-        " · 수리 세션이 답을 기다린다(쉰 지 10분)")
-    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_held"})["tail"].endswith(
-        " · 산 세션이 있어 수리 발사 보류")
+    # 수리 상태가 사유보다 앞이다(이슈 #20030) — 두 줄 꼬리에서 상태가 잘리면 화면만 보고 못 안다
+    no = "수리 세션이 뜬 적 없음 · "
+    assert (x["tail"], x["time"], x["kind"], x["word"]) == (no + "jsTest 단계 · 게이트 종료코드 1", "13:42", "fail", "실패")
+    assert it({"stage": "pytest", "kind": "시한 초과"})["tail"] == no + "pytest 단계 · 시한 초과(부하 의심)"
+    assert it({"stage": None, "kind": "빨강"})["tail"] == no + "게이트 종료코드 1"
+    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_idle", "mins": 10})["tail"] == (
+        "수리 세션이 멈춰 답을 기다린다(10분째) · 게이트 종료코드 1")
+    assert it({"stage": None, "kind": "빨강"}, {"key": "repair_held"})["tail"] == (
+        "산 세션이 있어 수리 발사 보류 · 게이트 종료코드 1")
+    row["detail"] = "충돌: main 와 머지 실패 — abort 했다: Auto-merging a.py\nCONFLICT"
+    assert it({"stage": "준비", "kind": "빨강"})["tail"] == no + "준비 단계 · 충돌: main 와 머지 실패"
 
 
 def test_wait_item():
@@ -236,15 +265,15 @@ def test_done_open_failures_and_canceled():
                21: {"key": "reregistered", "later": 12}}
     f = _facts(rows=rows, repairs=repairs)
     out = merge_rows.done_items(f, {})
-    assert [x["id"] for x in out["items"]] == [21, 20]
-    assert _by_id(out["items"], 20)["tail"] == "수리 중 — 세션 3분째"
+    assert [x["id"] for x in out["items"]] == [21], "수리 중(20)은 끝난 일이 아니다(이슈 #20030)"
     assert _by_id(out["items"], 21)["tail"] == "다시 등록 — 큐 12"
     assert all(x["kind"] == "fail" for x in out["items"])
     out = merge_rows.done_items(f, {}, show_all=True)
     c = _by_id(out["items"], 22)
     assert (c["kind"], c["word"], c["tail"]) == ("off", "취소", "사람이 취소")
     assert _by_id(out["items"], 23)["tail"] == "취소"
-    assert _by_id(out["items"], 20)["time"] == "12-03 09:00", "오늘이 아닌 행은 날짜를 붙인다"
+    assert 20 not in [x["id"] for x in out["items"]]
+    assert _by_id(merge_rows.live_items(f)["live"], 20)["time"] == "12-03 09:00", "오늘이 아닌 행은 날짜를 붙인다"
 
 
 # ── 줄 행(작업 3) ────────────────────────────────────────────────────────────
@@ -354,7 +383,7 @@ def test_done_more_counts_only_todays_merges():
     many = [_mr(100 + i, "merged", branch=f"m{i}", updated=f"2026-12-04T1{i % 10}:0{i % 6}:00") for i in range(17)]
     fails = [_mr(1, "failed", branch="f1", updated="2026-12-03T09:00:00"),
              _mr(2, "failed", branch="f2", updated="2026-12-03T08:00:00")]   # 오래된 실패도 잘리지 않는다
-    repairs = {1: {"key": "repairing", "mins": 3}, 2: {"key": "reregistered", "later": 99}}
+    repairs = {1: {"key": "reregistered", "later": 98}, 2: {"key": "reregistered", "later": 99}}
     out = merge_rows.done_items(_facts(rows=many + fails, repairs=repairs), {})
     ids = [x["id"] for x in out["items"]]
     assert len(ids) == 15 and 1 in ids and 2 in ids
