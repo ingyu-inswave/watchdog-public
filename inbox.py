@@ -923,21 +923,14 @@ def _mark_lines(text):
 
 
 def _repo_fold(conn, row):
-    """`(띄우기 줄과 「바꾸기」 목록, 띄울 수 있나)`(pan2 결정 80) — 목록은 기술지원 시작과 같고 폼 칸은 `repo` 다. 안 고른 조각은 고른
-    행이 없어 칸도 안 간다. 펴고 접는 것은 `details` 라 스크립트가 없어도 된다. 못 띄우면 편 채 서고, 스크립트(`web/inbox.js`)가 고른
-    저장소의 줄(`template`)로 갈아 끼우며 단추를 푼다. 스크립트가 없으면 `noscript` 단추가 고른 값을 보낸다."""
+    """`(띄우기 줄과 「바꾸기」 목록, 띄울 수 있나)` — 그림은 `repo_pick.fold` 다. 스크립트(`web/inbox.js`)가 고른 저장소의 줄로 갈아 끼우며
+    단추를 풀고, 스크립트가 없으면 `noscript` 단추가 고른 값을 보낸다."""
     judged = repo_state.judge_all(conn)
     st = repo_pick.resolve(conn, row, judged)
     stop = bool(repo_pick.blocked(st))
-    change = '<span class="rk-btn"><span class="rk-open">바꾸기</span><span class="rk-shut">접기</span></span>'
-    picks = (repo_pick.options(judged, st["picked"], tails=repo_pick.team_tails(conn, judged), name="repo", box=True) if judged else
-             f'<p class="rk-tail">등록된 저장소가 없다. <a href="{ui.url("/repos")}">저장소 화면 열기</a></p>')
-    lines = "".join(f'<template data-ib-line="{ui.esc(j["key"])}">'
-                    + repo_pick.launch_line({**st, "key": j["key"], "repo": j, "picked": j["key"]}, change) + "</template>"
-                    for j in judged if j["can_launch"])
-    alone = '<noscript><button type="submit" class="rk-btn rk-save">고른 저장소에서 띄우기</button></noscript>' if stop and lines else ""
-    return (f'<details class="rk-fold"{" open" if stop else ""}><summary class="rk-card">{repo_pick.launch_line(st, change)}</summary>'
-            f'{picks}{alone}{lines}</details>'), not stop
+    alone = ('<noscript><button type="submit" class="rk-btn rk-save">고른 저장소에서 띄우기</button></noscript>'
+             if stop and any(j["can_launch"] for j in judged) else "")
+    return repo_pick.fold(st, judged, repo_pick.team_tails(conn, judged), extra=alone), not stop
 
 
 def render_detail(token, iid):

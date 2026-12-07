@@ -2,7 +2,10 @@
 (function(){
   var KEY='wd.recent',MAX=8,SHOW=2;
   var top=document.querySelector('.top');if(!top)return;
-  var u=new URL(location.href);u.searchParams.delete('chrome');var here=u.pathname+u.search;
+  var u=new URL(location.href);u.searchParams.delete('chrome');
+  /* 저장소 화면의 채운 새 이슈 판(`?new=…&for=…`, 이슈 #20028)은 화면이 아니라 하던 일이다 — 칩이 맡긴 글을 다시 열지 않게 뗀다 */
+  if(/\/repos$/.test(u.pathname)){u.searchParams.delete('new');u.searchParams.delete('for');}
+  var here=u.pathname+u.search;
   var h1=top.querySelector('h1');
   var raw=top.getAttribute('data-recent')||(h1?h1.textContent:'');
   /* **자르기는 한 번, 저장 전에.** 아래 겹침 필터가 저장된 `t` 와 견주는데,

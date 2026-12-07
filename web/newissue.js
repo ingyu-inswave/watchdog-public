@@ -4,7 +4,9 @@
    끌기만 — 상태별 행 끌기와 겹치지 않게). 보내기는 `fetch` 한 번(`POST /issues/new`, multipart, `fmt=json`)이고 실패하면 판이 파일을
    들고 그 번호로 이어 한다(`/issues/<N>/file`·`/issues/<N>/session`, `fmt=json`). 쓰던 글은 `sessionStorage`(탭 동안).
    JS 가 없으면 폼이 그대로 302 로 간다 — 이 스크립트가 없을 때 판은 `:target`(`#new`)이 세운다(`html.ni-js` 가 그 규칙을 끈다).
-   주소는 폼 `action`(경로 접두를 품는다)에서 접두 `B` 를 읽어 만든다. 서버가 주는 `talk`·`loc` 은 접두 없는 앱 경로다. */
+   주소는 폼 `action`(경로 접두를 품는다)에서 접두 `B` 를 읽어 만든다. 서버가 주는 `talk`·`loc`·`home` 은 접두 없는 앱 경로다.
+   저장소 화면(`/repos?new=…`, 이슈 #20028)은 같은 폼에 글과 저장소를 채워 싣는다(`data-ni-preset`). 그때는 ① 쓰던 글을 그 판만의 이름으로
+   두고 ② 닫으면 저장소 화면으로 가고(`data-ni-home`) ③ 담기를 마치면 답의 `home` 으로 간다. `data-ni-pc` 면 「담기만」 하나다. */
 (function(){
   'use strict';
   var W = window;
@@ -45,7 +47,14 @@
     return '#' + iid + (launch ? ' 은 담겼고 세션은 아직 띄우지 않았다. ' : ' 은 담겼다. ') +
       '파일 ' + failed.length + '개를 올리지 못했다 — ' + names;
   }
-  W.WdNewIssuePure = {midName: midName, sizeLabel: sizeLabel, mbLabel: mbLabel, limits: limits, titleOf: titleOf, failText: failText};
+  /* 쓰던 글·첨부 수의 열쇠 — 채워 온 판은 어느 저장소의 무엇이고 무슨 글로 왔나까지 이름이다. 이슈 화면의 글과 안 섞이고, 서버가 만든
+     글이 달라지면 옛 글을 되살리지 않는다 */
+  function draftKeys(preset, filled){
+    var tail = preset == null ? '' : ':' + preset + ':' + filled;
+    return ['wd-new-draft' + tail, 'wd-new-files' + tail];
+  }
+  W.WdNewIssuePure = {midName: midName, sizeLabel: sizeLabel, mbLabel: mbLabel, limits: limits, titleOf: titleOf, failText: failText,
+                      draftKeys: draftKeys};
 
   var doc = W.document;
   var F = doc && doc.getElementById ? doc.getElementById('new') : null;
@@ -59,12 +68,13 @@
   var alertBox = $('[data-ni-alert]'), bt = $('[data-ni-bt]'), fold = $('.ni-fold');
   var MAXF = +F.getAttribute('data-max-file'), MAXT = +F.getAttribute('data-max-total'), MAXN = +F.getAttribute('data-max-n');
   var NOTE_MAX = +F.getAttribute('data-note-max') || 200;
-  var KD = 'wd-new-draft', KF = 'wd-new-files', KT = 'wd-new-toast';
+  var PRE = F.getAttribute('data-ni-preset'), preset = PRE !== null, PC = F.hasAttribute('data-ni-pc');
+  var KEYS = draftKeys(PRE, T.defaultValue), KD = KEYS[0], KF = KEYS[1], KT = 'wd-new-toast';
   /* 접이 둘은 JS 쪽에서 누름 단추로 — 폼의 첫 submit 단추가 되면 Ctrl+Enter·암묵 제출이 「다듬어 담기」를 누른다 */
   F.querySelectorAll('.ni-fb button').forEach(function(b){ b.type = 'button'; });
   var files = [];          /* {f, name, size, url, note, up, why} — up: 올림, why: 서버가 못 올린 사유 */
   var mode = 'edit';       /* edit · sending · fail(첨부 실패 — 이슈 있음) · lfail(띄우기 실패) · net(답 없음) */
-  var want = '', iid = 0, opened = false, lastAct = '';
+  var want = '', iid = 0, opened = false, lastAct = '', home = '';      /* home: 담긴 뒤 돌아갈 저장소 화면(첨부를 이어 올린 뒤에도 쓴다) */
 
   function ss(k, v){ try { if (v === undefined) return W.sessionStorage.getItem(k); if (v === null) W.sessionStorage.removeItem(k); else W.sessionStorage.setItem(k, v); } catch (e) {} return null; }
   function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
@@ -100,6 +110,8 @@
       bt.innerHTML = '<a class="ni-btn pri" data-ni-open-issue href="' + esc(B + alertBox.getAttribute('data-loc')) + '">이슈 열기</a>';
     } else if (mode === 'net') {
       bt.innerHTML = '<button class="ni-btn pri" type="button" data-ni-act="resend">' + ic('refresh') + '다시 보내기</button>';
+    } else if (PC) {
+      bt.innerHTML = '<button class="ni-btn pri" type="submit" data-ni-act="save">담기만</button>';
     } else {
       /* 제출 단추는 주 단추 하나 — 글 칸 Ctrl+Enter(keys.js 가 폼의 첫 submit 단추를 누른다)가 「담고 세션 시작」이다 */
       bt.innerHTML = '<button class="ni-btn" type="button" data-ni-act="save">담기만</button>' +
@@ -111,7 +123,7 @@
     F.querySelectorAll('.ni-fb button').forEach(function(b){ b.disabled = busy || mode !== 'edit'; });
     pick.disabled = busy || mode === 'lfail';
     F.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (lost) { var n = +(ss(KF) || 0); lost.hidden = !(n && !files.length && mode === 'edit'); lost.textContent = '새로 고침 전에 넣었던 첨부 ' + n + '개는 다시 넣는다'; }
+    if (lost) { var n = +(ss(KF) || 0); lost.hidden = !(n && !files.length && mode === 'edit'); lost.textContent = (preset ? '앞서' : '새로 고침 전에') + ' 넣었던 첨부 ' + n + '개는 다시 넣는다'; }
   }
   function say(msg, loc){
     if (msg) alertBox.setAttribute('data-msg', msg); else alertBox.removeAttribute('data-msg');
@@ -137,7 +149,7 @@
     var fab = doc.getElementById('fabtog'); if (fab) fab.checked = false;
     if (!opened) {
       opened = true; F.classList.add('on'); root.classList.add('ni-open');
-      if (!T.value) { var d = ss(KD); if (d) T.value = d; }
+      var d = preset || !T.value ? ss(KD) : ''; if (d) T.value = d;
       draw();
     }
     setHash(true);
@@ -145,6 +157,10 @@
   }
   function close(){
     if (!opened) return;
+    if (preset) {                 /* 쪽을 떠난다 — 보내는 중이면 끊기므로 안 닫고, 이미 담겼으면 그 알림이 서는 주소로 간다 */
+      if (mode !== 'sending') W.location.replace(home ? B + home : F.getAttribute('data-ni-home'));
+      return;
+    }
     opened = false; F.classList.remove('on'); root.classList.remove('ni-open'); setHash(false);
     if (mode === 'lfail' || mode === 'net') { mode = 'edit'; say(''); drawSteps(null); draw(); }
     var b = doc.querySelector('[data-wd-new]'); if (b && b.offsetParent) try { b.focus(); } catch (e) {}
@@ -181,12 +197,18 @@
   }
   function finishSaved(r){
     var t = r.title || titleOf(T.value);
-    clearDraft(); close();
+    clearDraft();
+    if (home) { W.location.replace(B + home); return; }      /* 알림은 그 화면이 주소의 `added` 로 낸다 */
+    close();
     ss(KT, JSON.stringify({text: '#' + r.issue + ' 「' + t.slice(0, 40) + '」 을 담았다 — 보기', href: B + '/issues/' + r.issue}));
     /* 목록을 새로 받는다 — 쪽을 다시 읽고 알림은 다음 쪽이 띄운다(새 이슈는 차례별 대기·만든 순 맨 위, 판단 30) */
     W.location.replace(W.location.pathname + W.location.search);
   }
-  function launched(r){ clearDraft(); ss(KT, null); W.location.href = B + r.talk; }
+  function launched(r){
+    clearDraft(); ss(KT, null);
+    if (preset) W.location.replace(B + r.talk);      /* 대화에서 뒤로 가면 같은 글이 채워진 판이 아니라 저장소 화면이다 */
+    else W.location.href = B + r.talk;
+  }
   function launchFail(r){
     /* 이슈는 이미 담겼다 — 쓰던 글·첨부를 비운다. 남겨 두면 판을 닫았다 다시 열고 「담기만」을 눌러 같은 이슈가
        또 생겼다(머지 전 리뷰 Important 1). clearDraft 가 mode 를 edit 로 되돌리므로 그 뒤에 lfail 로 둔다 */
@@ -245,12 +267,18 @@
     if (a === 'toclaude') fd.append('to_claude', '1');
     // 묶을 프로젝트(이슈 #2294 판 C — 합류한 콘솔에만 칸이 선다). 고른 것만 싣는다.
     Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]:checked'), function(c){ fd.append('project', c.value); });
+    /* 저장소 화면에서 연 판의 칸 — 저장소는 고른 라디오이거나 숨은 칸이다 */
+    Array.prototype.forEach.call(F.querySelectorAll('input[name=repo]:checked:not(:disabled),input[type=hidden][name=repo],input[name=home],input[name=home_key]'),
+      function(c){ fd.append(c.name, c.value); });
     files.forEach(function(x){ fd.append('files', x.f, x.name); fd.append('note', x.note || ''); });
     var st = stepList(files.length, a === 'launch');
     drawSteps(st); draw();
     post(F.getAttribute('action'), fd).then(function(r){
       if (!r || !r.issue) { mode = 'edit'; drawSteps(null); say((r && r.why) || '담지 못했다'); draw(); return; }
-      iid = r.issue; st[0][1] = 1;
+      iid = r.issue; home = r.home || ''; st[0][1] = 1;
+      /* 채운 글은 주소의 이름에서 다시 나온다 — 담긴 뒤 새로 고치거나 뒤로 와도 같은 판이 또 서지 않게 쿼리를 뗀다. `home` 을 그대로 넣으면
+         닫을 때의 이동이 같은 주소가 되어 쪽을 다시 받지 않는다 */
+      if (home) W.history.replaceState(null, '', F.getAttribute('data-ni-home').split('#')[0]);
       applyUpload(files, r);
       if (files.length) st[1][1] = (r.failed || []).length ? -1 : 1;
       if ((r.failed || []).length) { drawSteps(st); failState(); return; }
@@ -362,6 +390,17 @@
   });
   W.addEventListener('hashchange', function(){ if (W.location.hash === '#new') open(); });
 
+  /* 저장소를 바꾸면 접이 머리를 그 저장소의 띄우기 줄(`template`, `repo_pick.fold`)로 갈아 끼운다 — `web/inbox.js` 와 같은 꼴. 새로 고치면
+     브라우저가 고른 행을 되살린 뒤(`pageshow`) 다시 정한다 */
+  var rf = F.querySelector('.rk-fold');
+  function repoLine(){
+    var on = rf.querySelector('input[name=repo]:checked:not(:disabled)'); if (!on) return;
+    Array.prototype.forEach.call(rf.querySelectorAll('template[data-ib-line]'), function(t){
+      if (t.getAttribute('data-ib-line') === on.value) rf.querySelector('summary').replaceChildren(t.content.cloneNode(true));
+    });
+  }
+  if (rf) { rf.addEventListener('change', repoLine); W.addEventListener('pageshow', function(){ setTimeout(repoLine, 0); }); }
+
   W.WdNewIssue = {open: open, close: close, isOpen: function(){ return opened; }};
 
   /* 다음 쪽 알림(「담기만」 뒤 쪽을 다시 읽었다) — 셸 토스트 꼴(ui.toast) */
@@ -376,5 +415,5 @@
       setTimeout(function(){ if (el.parentNode) el.parentNode.removeChild(el); }, 4000);
     } catch (e) {}
   }
-  if (W.location.hash === '#new') open(); else draw();
+  if (preset || W.location.hash === '#new') open(); else draw();
 })();

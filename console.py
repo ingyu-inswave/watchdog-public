@@ -79,7 +79,7 @@ import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
 import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
 import repos_page  # noqa: E402 — 저장소 화면(#20028)
-import repos_steps  # noqa: E402 — 저장소 더하기·묶기·끄고 켜기의 걸음(#20028)
+import repos_steps  # noqa: E402 — 저장소 더하기·묶기·끄고 켜기, 프로젝트 기본의 걸음(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
 import talkmedia  # noqa: E402 — 대화 면 미디어 형식 가름·리포트 대표 그림(이슈 #2245 판 3)
@@ -2646,8 +2646,8 @@ POST_ROUTES = routes.Registry([
     # 사외 길에서도 받는다(결정 48 — 막는 것은 더하기·묶기·켜기다).
     routes.Route("POST", "exact", repos_page.CHECK_PATH, "_post_repos_check",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/repos/check"),
-    # 저장소 더하기·묶기·끄고 켜기의 걸음(이슈 #20028 판 3) — `Accept: application/json` 이면 JSON, 아니면 그 걸음의 온전한 쪽이나 302.
-    # 사외 길에서는 끄기(`/repos/off`·`/repos/disable`)만 받는다(`repos_steps.handle`).
+    # 저장소 더하기·묶기·끄고 켜기와 프로젝트 기본의 걸음(이슈 #20028) — `Accept: application/json` 이면 JSON, 아니면 그 걸음의 온전한 쪽이나
+    # 302. 사외 길에서는 끄기와 프로젝트 기본만 받는다(`repos_steps.OUTSIDE_OK`).
     *(routes.Route("POST", "exact", p, "_post_repos_step",
                    auth="field", body="form", resp="html", max_bytes=4 * 1024, name=p) for p in repos_steps.PATHS),
     # 이슈의 저장소 고르기(이슈 #20028 판 2) — `Accept: application/json` 이면 JSON, 아니면 302 로 그 이슈. 사외 길에서도 받는다.
@@ -3407,7 +3407,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == repos_page.PATH:
                 # 저장소(이슈 #20028) — 등록된 저장소에서 무엇이 되고 안 되면 왜인가. 읽기만 하고 git 을 안 부른다. 판정 실패는
                 # `render_page` 가 화면 안에서 말한다
-                code, body = 200, repos_page.render_page(auth.page_token())
+                code, body = 200, repos_page.render_page(auth.page_token(), q)
             elif u.path == dashboard_page.PATH:
                 # 대시보드(이슈 #2386) — 셸과 뼈대. 본문은 아래 갈래가 다시 세서 낸다(`data-frag`)
                 try:
@@ -5787,8 +5787,8 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_repos_step(self, u, length):
-        """POST /repos/find·preview·add·bind·enable·off·disable — 몸통은 `repos_steps.handle`(이슈 #20028). 토큰은 본문 필드라 여기서
-        잰다. 빈 경로도 적은 것이라 폼을 빈 값까지 읽는다."""
+        """POST /repos/find·preview·add·bind·enable·off·disable·project·default — 몸통은 `repos_steps.handle`(이슈 #20028). 토큰은 본문
+        필드라 여기서 잰다. 빈 경로도 적은 것이고 빈 키는 「정하지 않음」이라 폼을 빈 값까지 읽는다."""
         want_json = "application/json" in self.headers.get("Accept", "")
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         form = urllib.parse.parse_qs(raw, keep_blank_values=True)
@@ -5806,7 +5806,7 @@ class Handler(BaseHTTPRequestHandler):
         elif "list" in obj:
             code = 302
             self.send_response(302)
-            self.send_header("Location", f"{repos_page.PATH}#repo-{obj['key']}")
+            self.send_header("Location", f"{repos_page.PATH}#{obj['row']}")
             self.end_headers()
         else:
             self._send(code, repos_steps.render_page(obj))

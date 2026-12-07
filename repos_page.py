@@ -8,13 +8,16 @@ git 을 부르지 않고 DB 에 쓰지 않는다(결정 62) — 연결을 `query
 보인다. 점검하는 동안의 글과 아이콘도 행과 판에 이미 들어 있어, 스크립트는 `rs-busy` 를 달기만 한다(결정 43). 점검은
 `handle_check` 하나가 받는다.
 
-손잡이: 목록 뿌리 `data-repos`, 행 `data-key="repo-<키>"`, 점검 폼 `data-repo-check="<키>"`, 「모두 점검」 `data-repo-check-all`.
-더하기, 폴더 고르기, 끄고 켜기는 여는 단추만 여기 있다(`go_form`). 그 뒤의 걸음은 `repos_steps` 가 그린다.
+손잡이: 목록 뿌리 `data-repos`, 행 `data-key="repo-<키>"`(안 고른 이슈 행은 `unpicked`, 주소 조각도 같은 이름이다), 점검 폼 `data-repo-check="<키>"`, 「모두 점검」 `data-repo-check-all`.
+더하기, 폴더 고르기, 끄고 켜기, 프로젝트 기본은 여는 단추만 여기 있다(`go_form`). 그 뒤의 걸음은 `repos_steps` 가 그린다.
+새 이슈로 맡기거나 담는 단추는 주소 `?new=<키>&for=<이름>#new` 로 가는 링크다(`new_link`). 그 쿼리일 때만 글이 채워진 새 이슈 판과 그
+스크립트가 실린다(`newissue.preset`) — 쿼리가 없으면 이 화면의 `n`·빠른 액션 단추·끌어 놓기는 다른 화면과 같다.
 결정 번호는 `specs/2026-12-07-repos-screen-mockups/decisions.md`, 글과 꼴은 같은 폴더의 `work/app.js`·`app.css` 가 정본이다.
 """
 import datetime as _dt
 import sys
 import time
+import urllib.parse
 
 import fetchstate
 import merge_rows
@@ -27,6 +30,8 @@ import ui
 PATH = "/repos"
 CHECK_PATH = "/repos/check"
 FIND_PATH, PREVIEW_PATH, OFF_PATH = "/repos/find", "/repos/preview", "/repos/off"      # 걸음을 여는 길 — 받는 쪽은 `repos_steps`
+PROJECT_PATH = "/repos/project"
+UNPICKED = "unpicked"                                # 「저장소를 안 고른 이슈」 행의 `data-key` 이자 주소 조각
 FAIL_TEXT = "저장소를 읽지 못했다"
 
 # 상태 여섯 갈래(결정 7) → 아이콘·색. 빨강은 「세션을 못 띄운다」, 노랑은 「세션은 뜨지만 그 뒤가 막혔다」, 회색 시계는 「기다리면 된다」.
@@ -60,6 +65,15 @@ def _link(href, label_html, cls):
     return f'<a class="{cls}" href="{ui.addr(ui.esc(href))}">{label_html}</a>'
 
 
+PC_LABEL = "PC 에서 할 일로 담기"
+
+
+def new_link(key, want, label, cls="rs-btn"):
+    """글이 채워진 새 이슈 판을 여는 링크 — 주소에는 이름만 싣는다. `label` 이 HTML 이면 부른 쪽이 이스케이프한다."""
+    q = urllib.parse.urlencode({k: v for k, v in (("new", key), ("for", want)) if v})
+    return _link(f"{PATH}?{q}#new", label, cls)
+
+
 def _fold(title, body_html):
     return (f'<details class="rs-fold"><summary><span>{ui.esc(title)}</span>{ui.icon("expand_more")}</summary>'
             f'{body_html}</details>')
@@ -74,16 +88,23 @@ def outside():
     return bool(repos.outside_refusal("add"))
 
 
-def go_form(path, token, fields, inner_html):
-    """걸음으로 가는 폼 — 스크립트는 `data-repo-go` 를 잡아 같은 판에서 바꾸고, 없으면 답이 온전한 쪽이다."""
+def go_form(path, token, fields, inner_html, attrs=""):
+    """걸음으로 가는 폼 — 스크립트는 `data-repo-go` 를 잡아 같은 판에서 바꾸고, 없으면 답이 온전한 쪽이다. `attrs` 는 폼에 더 달 속성."""
     hidden = "".join(f'<input type="hidden" name="{k}" value="{ui.esc(v)}">' for k, v in {"token": token, **fields}.items())
-    return f'<form method="post" action="{ui.url(path)}" data-repo-go>{hidden}{inner_html}</form>'
+    return f'<form method="post" action="{ui.url(path)}" data-repo-go{attrs}>{hidden}{inner_html}</form>'
 
 
 def waiting(html, text):
     """평소 글과, 보낸 동안 대신 서는 글(폼의 `rs-send` 가 켠다)."""
     return (f'<span class="rs-id">{html}</span><span class="rs-wt" role="status">{ui.icon(STATE["run"][0])}'
             f'{ui.esc(text)}</span>')
+
+
+def go_row(path, token, fields, name, tail_html, text):
+    """누르면 다음 걸음으로 가는 두 줄 행(`ul.rs-rows` 의 한 칸) — `text` 는 보낸 동안의 글."""
+    return go_form(path, token, fields, (
+        f'<button type="submit" class="rs-fr"><span><b>{ui.esc(name)}</b><span class="rs-tail">{waiting(tail_html, text)}</span></span>'
+        f'{ui.icon("chevron_right")}</button>'))
 
 
 SAY = '<p class="rs-say" role="alert" data-repo-say></p>'               # 보내다 생긴 오류가 서는 자리(스크립트가 채운다)
@@ -159,6 +180,8 @@ def _fix_box(f, j=None, token=""):
         btns += '<span class="rs-tail">폴더 고르기는 사내 화면에서만 된다</span>' if outside() else _pick_form(j, token)
     if f["cmd"]:
         btns += f'<button type="button" class="rs-btn rs-copy" data-copy="{ui.esc(f["cmd"])}">명령 복사</button>'
+    if f["todo"]:
+        btns += new_link(j["key"], f["todo"]["id"], PC_LABEL if f["todo"]["pc"] else "세션에 맡기기")
     if f["go"]:
         btns += _link(f["go"][1], ui.esc(f["go"][0]), "rs-btn")
     raw = (f'<details class="rs-raw"><summary>검사 결과 원문</summary><code class="rs-cmd">{ui.esc(f["raw"])}</code></details>'
@@ -226,10 +249,12 @@ def _registry(j):
 
 
 def _info(j, token, now):
-    """판과 시트의 내용(결정 11) — 점검 → 손볼 것 → 열린 이슈 → 되는 일 → 사람 없이 도는 일 → 등록 정보 → 끄기·켜기."""
+    """판과 시트의 내용(결정 11) — 점검 → 손볼 것 → 열린 이슈와 새 이슈(결정 36) → 되는 일 → 사람 없이 도는 일 → 등록 정보 → 끄기·켜기."""
     n = j["open_issues"]
     go = (_link(f"/issues?view=list&tag=repo:{j['key']}", f"<b>열린 이슈 {n}건 보기</b>{ui.icon('chevron_right')}", "rs-go")
           if n else "")
+    if j["can_launch"]:
+        go += new_link(j["key"], "", f"<b>이 저장소에 새 이슈 맡기기</b>{ui.icon('chevron_right')}", "rs-go")
     return (f'<div class="rs-k">{_check_form(j, token, now)}{_status(j, token)}{go}{_facts(j)}'
             f'<div class="rs-folds">{_auto(j)}{_registry(j)}</div>{_power(j, token)}</div>')
 
@@ -339,26 +364,35 @@ def _default_head(d, key, n):
                          f'<span class="rs-key">{ui.esc(d["key"])}</span><span class="rs-tail">{word}전체 기본. {say}</span></p></div>')
 
 
-def default_html(judged, facts):
-    """「저장소를 안 고른 이슈」 절(결정 23) — 보기만 한다. `facts` 는 `repo_state.collect` 의 값(`default`·`unpicked`·`projects`)."""
+def follow(name):
+    """「전체 기본 <이름> 을 따른다」 — `name` 이 빈 글이면(기본이 없다) 「전체 기본을 따른다」."""
+    return f"전체 기본 {repo_state.josa(name, '을', '를')} 따른다" if name else "전체 기본을 따른다"
+
+
+def default_html(judged, facts, token):
+    """「저장소를 안 고른 이슈」 절(결정 23) — 프로젝트 줄을 누르면 그 기본을 고르는 걸음이다. 전체 기본은 보이기만 한다. `facts` 는
+    `repo_state.collect` 의 값(`default`·`unpicked`·`projects`)."""
     by = {j["key"]: j for j in judged}
     title, tail, head = _default_head(by.get(facts["default"]), facts["default"], facts["unpicked"])
-    picked = [(name, by[k]["name"] if k in by else k) for name, k in facts["projects"] if k]
-    rest = [name for name, k in facts["projects"] if not k]
-    info = '<div class="rs-k">' + head + _note("프로젝트에 기본을 정하면 그 프로젝트의 이슈는 그쪽이 먼저다. 이슈에서 직접 고른 것이 가장 먼저다.")
-    if picked:
-        info += (f'<h3 class="rs-sub">기본을 정한 프로젝트 {len(picked)}</h3><ul class="rs-cmds">'
-                 + "".join(f'<li><b>{ui.esc(p)}</b><span class="rs-tail"><b class="rs-c-off">{ui.esc(r)}</b> · 이 프로젝트의 기본</span></li>'
-                           for p, r in picked) + "</ul>")
-    info += '<div class="rs-folds">'
+    base = by[facts["default"]]["name"] if facts["default"] in by else facts["default"]
+
+    def rows(picked):
+        return '<ul class="rs-rows">' + "".join(
+            "<li>" + go_row(PROJECT_PATH, token, {"project": p}, name, (
+                f'<b class="rs-c-off">{ui.esc(by[k]["name"] if k in by else k)}</b> · 이 프로젝트의 기본' if k
+                else ui.esc(f"{base} · 전체 기본을 따름" if base else "전체 기본을 따름")), "여는 중") + "</li>"
+            for p, name, k in facts["projects"] if bool(k) is picked) + "</ul>"
+    own = sum(1 for _p, _name, k in facts["projects"] if k)
+    rest = len(facts["projects"]) - own
+    info = '<div class="rs-k" data-repo-unpicked>' + head + _note("프로젝트에 기본을 정하면 그 프로젝트의 이슈는 그쪽이 먼저다. 이슈에서 직접 고른 것이 가장 먼저다.")
+    if own:
+        info += f'<h3 class="rs-sub">기본을 정한 프로젝트 {own}</h3>{rows(True)}'
+    info += SAY + '<div class="rs-folds">'
     if rest:
-        info += _fold(f"나머지 프로젝트 {len(rest)}", _note("기본을 정하지 않아 전체 기본을 따른다.") + '<ul class="rs-names">'
-                      + "".join(f"<li>{ui.esc(p)}</li>" for p in rest) + "</ul>")
-    info += (_note("프로젝트 기본은 PC 명령으로 정한다.")
-             + f'<code class="rs-cmd">{ui.esc("watchdog repo set-default --project <프로젝트> <키>")}</code>'
-             + _note("전체 기본은 PC 의 설정 파일에서 정한다. 여기서 바꾸면 멈춘 머지 큐가 풀린 것처럼 보일 수 있어 보이기만 한다.")
+        info += _fold((repo_state.josa(base, "을", "를") if base else "전체 기본을") + f" 따르는 프로젝트 {rest}", rows(False))
+    info += (_note("전체 기본은 PC 의 설정 파일에서 정한다. 여기서 바꾸면 멈춘 머지 큐가 풀린 것처럼 보일 수 있어 보이기만 한다.")
              + "</div></div>")
-    row = rowpanel.row(key="unpicked", icon="", icon_html="", info_html=info, cls="rs-r rs-def", attrs=rowpanel.FULL,
+    row = rowpanel.row(key=UNPICKED, icon="", icon_html="", info_html=info, cls="rs-r rs-def", attrs=rowpanel.FULL,
                        title_html=f'<span class="rs-nm"><b>{ui.esc(title)}</b></span><span class="rs-pt">저장소를 안 고른 이슈</span>',
                        tail_html=f'<span class="rs-tl rs-mt">{tail}</span>')
     return (f'<section class="rs-sec"><div class="rs-sh"><h2>저장소를 안 고른 이슈</h2></div>'
@@ -384,7 +418,7 @@ def content(token):
     finally:
         conn.close()
     judged = [repo_state.judge(key, facts) for key in facts["repos"]]
-    return judged, render_list(judged, token, now=facts["now"]) + (default_html(judged, facts) if judged else "")
+    return judged, render_list(judged, token, now=facts["now"]) + (default_html(judged, facts, token) if judged else "")
 
 
 def handle_check(form, token):
@@ -412,16 +446,36 @@ _NOSCRIPT = ('<noscript><style>.rs .rs-r{flex-wrap:wrap}.rs .rs-r .rp-info{displ
 
 
 def shell(body, tail=""):
-    """이 화면의 틀 — 걸음의 온전한 쪽(`repos_steps.render_page`)은 스크립트(`tail`) 없이 쓴다."""
-    return ui.page("저장소", f'<style>{ui.REPOS_CSS}</style><div class="rs"><div class="rs-wrap">{body}</div></div>{tail}', active=PATH)
+    """이 화면의 틀 — 걸음의 온전한 쪽(`repos_steps.render_page`)은 스크립트(`tail`) 없이 쓴다. 저장소 고르기의 스타일은 프로젝트 기본을
+    고르는 걸음과 새 이슈 판이 쓴다."""
+    return ui.page("저장소", f'<style>{ui.REPOS_CSS}{ui.REPOPICK_CSS}</style><div class="rs"><div class="rs-wrap">{body}</div></div>{tail}', active=PATH)
 
 
-def render_page(token=""):
-    """`GET /repos` — 화면 한 장."""
+def _new_sheet(judged, token, q):
+    """주소가 청한 새 이슈 판 — 청하지 않았거나, 모르는 키나 이름이거나, 그새 풀린 손볼 것이면 빈 글이다."""
+    key, want = ((q.get(k) or [""])[0] for k in ("new", "for"))
+    if not (key or want):
+        return ""
+    import newissue              # 늦은 import — newissue 가 issues 를 싣는다
+    p = newissue.preset(judged, key, want)
+    return newissue.block(token, PATH, p) if p else ""
+
+
+def _added(q):
+    """방금 담은 이슈의 알림 — 숫자만 받는다. 쿼리는 셸(`web/toast_url.js`)이 주소에서 지운다."""
+    n = (q.get("added") or [""])[0]
+    return ui.toast(f"#{int(n)} 담김 — 보기", f"/issues/{int(n)}?back={PATH}") if n.isdecimal() and len(n) < 10 else ""
+
+
+def render_page(token="", q=None):
+    """`GET /repos` — 화면 한 장. `q` 는 주소의 쿼리(`parse_qs` 꼴)로 `new`·`for`·`added` 를 읽는다."""
+    q, new = q or {}, ""
     try:
-        body = content(token)[1]
+        judged, body = content(token)
+        new = _new_sheet(judged, token, q)
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
         print(f"[repos] 저장소 판정 실패: {type(e).__name__}: {e}", file=sys.stderr)
         body = _failed(e)
     # 행 → 판: 밀기 엔진(폰 상세 시트)이 먼저, 그다음 판 스크립트(`todos.render_page` 관용)
-    return shell(body, f"{_NOSCRIPT}<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.REPOS_JS}</script>")
+    return shell(body, f"{_NOSCRIPT}{_added(q)}<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
+                       f"<script>{ui.REPOS_JS}</script>{new}")

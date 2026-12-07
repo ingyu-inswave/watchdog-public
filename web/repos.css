@@ -121,10 +121,11 @@
   overflow-wrap:anywhere}
 .rs-go{display:flex;align-items:center;gap:12px;min-height:48px;box-sizing:border-box;margin:0 -16px;padding:0 16px;
   border-top:1px solid var(--border);border-bottom:1px solid var(--border);color:var(--text);text-decoration:none}
+.rs-go+.rs-go{border-top:0}
 .rs-go b{flex:1;min-width:0}
 .rs-go>.msr,.rs-fact>.msr{font-size:20px;line-height:1;color:var(--muted)}
 .rs-sub{margin:0;padding:12px 0 4px;font-size:14px;font-weight:600;line-height:1.5}
-.rs-facts,.rs-cmds,.rs-names{list-style:none;margin:0 -16px;padding:0}
+.rs-facts,.rs-cmds{list-style:none;margin:0 -16px;padding:0}
 .rs-facts>li+li,.rs-cmds>li+li{border-top:1px solid var(--border)}
 .rs-fact{display:grid;grid-template-columns:20px 48px minmax(0,1fr) 20px;column-gap:12px;align-items:center;min-height:var(--rs-tap);
   box-sizing:border-box;padding:8px 16px;color:var(--text);text-decoration:none}
@@ -134,8 +135,6 @@
 .rs-cmds>li{padding:8px 16px}
 .rs-cmds>li>b{display:block}
 .rs-cmds .rs-cmd{margin-top:4px}
-.rs-names{padding:0 0 8px}
-.rs-names>li{padding:4px 16px}
 .rs-note{margin:0;padding:8px 0;font-size:12px;color:var(--muted)}
 .rs-folds{margin:8px -16px 0;padding:0 16px;border-top:1px solid var(--border)}
 .rs-fold{margin:0 -16px;padding:0 16px;border-bottom:1px solid var(--border)}
@@ -177,6 +176,8 @@
 @media (hover:hover){.rs-step .rs-ib:hover{background:var(--surface-2)}}
 .rs-rows{list-style:none;margin:0 -16px 8px;padding:0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
 .rs-rows>li+li{border-top:1px solid var(--border)}
+.rs-rows form{margin:0}
+.rs-fold>.rs-rows{margin-bottom:0;border-bottom:0}
 .rs-fr{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;box-sizing:border-box;margin:0;padding:8px 16px;border:0;background:none;
   color:var(--text);font-family:inherit;font-size:14px;line-height:1.5;text-align:left}
 .rs-fr>:first-child{flex:1;min-width:0}
@@ -196,7 +197,11 @@ button.rs-fr:disabled{cursor:default}
 .rs-step .rs-lb input{display:block;width:100%;min-height:var(--rs-tap);box-sizing:border-box;margin:0;padding:4px 12px;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text);line-height:1.5}
 .rs-step .rs-lb input[aria-invalid=true]{border-color:var(--danger)}
-.rs-last{margin-bottom:12px}
+/* 프로젝트 기본 고르기(`repo_pick.options`) — 목록은 판 끝까지 간다. 판과 시트는 스크립트가 있을 때만 서므로 단추는 화살표로 옮길 때만 보인다 */
+.rs-step .rk-picks{margin:0 -16px}
+.rs-step .rk-save{margin:12px 0}
+:is(.rp-panel,.sheet) .rk-form:not(.rk-keyed) .rk-save{display:none}
+.rs-last{margin:8px 0 12px}
 [data-repo-end]{display:block}
 .rs-line{margin:0 -16px;border-top:1px solid var(--border)}
 .rs-says{list-style:none;margin:0;padding:0}
@@ -230,6 +235,10 @@ button.rs-fr:disabled{cursor:default}
 .rs-page{max-width:560px;box-sizing:border-box;margin:8px auto 16px;padding:8px 16px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .rs-page .rs-foot{position:static}                      /* 문서가 굴러 하단 탭이 덮는다 */
 @media (max-width:767px){.rs-page{border-width:1px 0;border-radius:0}}
+
+/* 새 이슈 판(`newissue.block`) — 손볼 것에서 온 판의 저장소 줄. 담은 뒤의 알림은 폰에서 함께 열리는 시트 위에 선다 */
+.ni-repo b{font-weight:600}
+.rs~.toast{z-index:71}
 
 /* 빈 목록 */
 .rs-empty{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:560px;margin:48px auto;padding:0 16px;text-align:center}

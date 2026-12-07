@@ -369,6 +369,7 @@ def test_목록은_등록_순이고_못_띄우면_잠근다(w):
 
 
 def test_새로_만들_때는_안_고름도_미리_고른_것도_없다(w):
+    assert ">정하지 않음</b>" in repo_pick.options([], "", none="둘째 줄", none_name="정하지 않음")
     html = repo_pick.options(repo_state.judge_all(w), None, name="repo", box=True)
     assert [g[0] for g in items(html)] == ["aa", "bb", "off", "nt", "aa-fork"] and not any(g[3] for g in items(html))
     assert 'name="repo"' in html and "rk-box" in html

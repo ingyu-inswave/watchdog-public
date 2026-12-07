@@ -655,11 +655,15 @@ def _plain_console(monkeypatch):
 # 같은 판의 지금 화면 진단 판(shell.css·sheet.js, `/` 와 `/issues` 의 인라인 swipe.js, `/` 의 now·rowpanel·next·recent_done·diag)이 다시 찍었다 —
 # 577b8c6 사본이 앞 지문과 같고, 차이가 자산 해시 두 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
 # main(#20024·#20027·#20028·#20041, 뒤에 #20026·#20028 판 2·#20043)을 합친 뒤와 리뷰 수정(`/` 의 인라인 diag.js), 층 이름 폭과 고정 행 빈 칸(shell.css 두 줄) 뒤에 한 번씩 더 찍었다.
+# #20028 판 4(저장소 화면에서 여는 새 이슈 판 — 인라인 newissue.js)가 `/issues` 만 다시 찍었다 — 그 파일만 main(97b66dd) 것으로 되돌리면
+# 앞 지문과 같아, 차이가 그 스크립트뿐임을 확인했다.
+# 같은 판의 머지 전 리뷰(담긴 뒤 주소의 쿼리 떼기 — 인라인 newissue.js·recent.js)가 세 화면을 다시 찍었다 — 두 파일만 되돌리면 앞 지문과 같음을 확인했다.
+# main(#20018 판 3)을 합친 뒤 한 번 더 찍었다 — 두 파일만 main(63de4d4) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "db03abae0b4d0dc4c04c8658845f6e28be5cc164eee6b4c3975ceb31b6252802"),
-    "/issues": (200, "0d9c6b9d129544f3200c3c256ad778f9f6f6868e61b447a0fbff827eb1af4d8b"),
-    "/settings": (200, "d16e572a2ef6118567db9a514c19765d1272059fa8542a1fce6e2800a1dea9a2"),
+    "/": (200, "27bc4c591fa7ae5717d0485943e13817aad34469b821d4b93e052f9fca4279be"),
+    "/issues": (200, "67f9044bfbc168246a59ef5631a1c3f4d548ae885b803fbb3f62640134c0b423"),
+    "/settings": (200, "521915e37907a542bd061dddaf885f0f15dfda1b98f16efbfb2c3f9baa98ae4e"),
 }
 
 

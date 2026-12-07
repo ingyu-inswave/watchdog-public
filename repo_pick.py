@@ -4,7 +4,8 @@
 내고(쪽마다 한 번 재어 `judged` 로 넘긴다) 저장은 `repos.pick` 이 한다. 여기서는 그 값을 이슈 하나에 맞춰 풀어 글로 옮긴다.
 
 - 값: `resolve`(목록 화면의 행마다 쓰는 가벼운 것)와 `state`(이슈 하나 — 산 세션, 기술지원, 팀까지). `blocked`·`launch_line` 은 둘 다 받는다.
-- 글과 그림: `blocked`(못 띄우는 까닭), `origin_text`(출처와 팀), `launch_line`(띄우기 줄), `options`(라디오 목록), `form`(이슈의 고르기 폼)
+- 글과 그림: `blocked`(못 띄우는 까닭), `origin_text`(출처와 팀), `launch_line`(띄우기 줄), `options`(라디오 목록), `fold`(띄우기 줄과 그
+  아래 펴지는 목록), `form`(이슈의 고르기 폼)
 - 길: `POST /issues/<N>/repo` 의 몸통 `handle_post`. 다른 화면이 바꾸고 이슈로 보낸 길(`?repoed=<앞 키>&repoed_kind=open|launched`)의
   알림은 `moved_note` 가 낸다
 
@@ -220,10 +221,10 @@ def launch_line(st, change=""):
     return f'<div class="rk-line"><span class="rk-tail">{line}</span>{change}{state_note(st)}</div>'
 
 
-def options(judged, current, *, tails=None, none=None, name="key", box=False):
+def options(judged, current, *, tails=None, none=None, none_name="안 고름", name="key", box=False):
     """저장소 라디오 목록 — 등록 순이고 세션을 못 띄우는 저장소는 까닭과 함께 잠근다(결정 28·37). `current` 는 고른 키(빈 글은
     「안 고름」, None 은 아직 아무것도 안 고른 것), `tails` 는 팀 꼬리(`team_tails`), `none` 은 「안 고름」의 둘째 줄(None 이면 그 줄이
-    없다 — 새로 만드는 자리), `name` 은 폼 칸 이름, `box` 는 테두리를 두른 꼴이다."""
+    없다 — 새로 만드는 자리)이고 `none_name` 은 그 줄의 이름, `name` 은 폼 칸 이름, `box` 는 테두리를 두른 꼴이다."""
     def row(key, title, tail_html, locked=False):
         return (f'<li><label class="rk-pick{" rk-no" if locked else ""}"><input type="radio" name="{ui.esc(name)}"'
                 f' value="{ui.esc(key)}"{" checked" if key == current else ""}{" disabled" if locked else ""}>'
@@ -235,8 +236,22 @@ def options(judged, current, *, tails=None, none=None, name="key", box=False):
         out += row(j["key"], j["name"], (ui.esc(j["path"]) if j["state"] == "ok" else _state_html(j["key"], j))
                    + (f" · {ui.esc(team)}" if team else ""), not j["can_launch"])
     if none is not None:
-        out += row("", "안 고름", ui.esc(none))
+        out += row("", none_name, ui.esc(none))
     return f'<ul class="rk-picks{" rk-box" if box else ""}" role="radiogroup" aria-label="저장소">{out}</ul>'
+
+
+def fold(st, judged, tails, *, extra=""):
+    """남의 폼 안에 서는 띄우기 줄과 「바꾸기」 목록(pan2 결정 80) — 인박스의 띄우기와 새 이슈 판이 같이 쓴다. 폼 칸은 `repo` 이고 안
+    골랐으면 칸이 없다. 펴고 접는 것은 `details` 라 스크립트가 없어도 된다. 못 띄우면 편 채 선다. 줄마다의 `template` 은 고르면
+    스크립트가 머리에 갈아 끼울 것이다. `st` 는 `resolve` 의 값, `extra` 는 목록 뒤에 둘 HTML."""
+    change = '<span class="rk-btn"><span class="rk-open">바꾸기</span><span class="rk-shut">접기</span></span>'
+    picks = (options(judged, st["picked"], tails=tails, name="repo", box=True) if judged else
+             f'<p class="rk-tail">등록된 저장소가 없다. <a href="{ui.url("/repos")}">저장소 화면 열기</a></p>')
+    lines = "".join(f'<template data-ib-line="{ui.esc(j["key"])}">'
+                    + launch_line({**st, "key": j["key"], "repo": j, "picked": j["key"]}, change) + "</template>"
+                    for j in judged if j["can_launch"])
+    return (f'<details class="rk-fold"{" open" if blocked(st) else ""}><summary class="rk-card">{launch_line(st, change)}</summary>'
+            f'{picks}{extra}{lines}</details>')
 
 
 def form(st, judged, token):

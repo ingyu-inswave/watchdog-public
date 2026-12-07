@@ -5,10 +5,13 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import ui
+
+ui_web = Path(ui.__file__).resolve().parent / "web"
 
 
 def call(expr, pre=""):
@@ -23,9 +26,10 @@ def call(expr, pre=""):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-def test_주소_조각에서_저장소_키를_읽는다():
-    got = call("['#repo-edge','repo-a-b2','#repo-%65dge','#repo-','#unpicked','','#repo-a\"]','#repo-%E0%A4%A','#lane-edge'].map(R.hashKey)")
-    assert got == ["edge", "a-b2", "edge", "", "", "", "", "", ""]
+def test_주소_조각에서_열_행을_읽는다():
+    got = call("['#repo-edge','repo-a-b2','#repo-%65dge','#unpicked','#repo-unpicked','#repo-','#unpicked2','','#repo-a\"]','#repo-%E0%A4%A',"
+               "'#lane-edge'].map(R.hashRow)")
+    assert got == ["repo-edge", "repo-a-b2", "repo-edge", "unpicked", "repo-unpicked", "", "", "", "", "", ""]
 
 
 VIEWS = """
@@ -76,7 +80,7 @@ def test_모두_점검의_알림은_하나다():
 
 # ── 걸음(판 3) ────────────────────────────────────────────────────────
 
-DONE, STEP, REFUSED = {"ok": True, "key": "aa", "list": "<x>"}, {"ok": True, "step": "<s>"}, {"ok": False, "step": "<s>", "error": "까닭"}
+DONE, STEP, REFUSED = {"ok": True, "row": "repo-aa", "list": "<x>"}, {"ok": True, "step": "<s>"}, {"ok": False, "step": "<s>", "error": "까닭"}
 
 
 def verdicts(cases):
@@ -104,8 +108,99 @@ def test_끊기면_읽기와_쓰기를_다르게_말한다():
 def test_쓰는_길을_안다():
     import repos_steps
     got = call(f"{json.dumps([*repos_steps.PATHS, '/wd/c/abc/repos/add', '/repos/check', ''])}.map(R.writes)")
-    assert got == [False, False, True, True, True, False, True, True, False, False]
+    assert got == [False, False, True, True, True, False, True, False, True, True, False, False]
 
 
 def test_확인_칸은_목록_끝이_바닥_칸_위로_보여야_열린다():
     assert call("[[700,650],[659,650],[658,650],[100,650]].map(function(a){return R.ended(a[0],a[1])})") == [False, False, True, True]
+
+
+# ── 프로젝트 기본(판 4) ───────────────────────────────────────────────
+
+PICK = r"""
+var H={},calls=[],reply=null,tick=function(){return new Promise(function(r){setTimeout(r,20)})};
+function cls(){var s={};return {add:function(c){s[c]=1},remove:function(c){delete s[c]},has:function(c){return !!s[c]},
+  toggle:function(c,v){if(v)s[c]=1;else delete s[c]}}}
+function FormData(f){return [['project','p1'],['key',f.radios.filter(function(r){return r.checked})[0].value]]}
+function fetch(u,o){calls.push([u,String(o.body)]);
+  return reply===null?Promise.reject(new Error('끊김')):Promise.resolve({json:function(){return Promise.resolve(reply)}})}
+function radio(v,on){return {type:'radio',value:v,checked:on,defaultChecked:on,closest:function(s){return s==='form[data-repo-now]'?form:null}}}
+var said={textContent:'',scrollIntoView:function(){}},save={disabled:false,focus:function(){},hasAttribute:function(){return false}};
+var step={matches:function(){return true},querySelector:function(){return said},querySelectorAll:function(){return [save]}};
+var form={now:true,at:{action:'/repos/default'},radios:[radio('aa',true),radio('bb',false)],classList:cls(),
+  matches:function(s){return s==='form[data-repo-go]'||this.now&&s==='form[data-repo-now]'},
+  getAttribute:function(k){return this.at[k]},setAttribute:function(k,v){this.at[k]=v},
+  reset:function(){this.radios.forEach(function(r){r.checked=r.defaultChecked})},
+  querySelector:function(s){return s==='[data-repo-say]'?said:save},closest:function(s){return s==='.rs-k'?step:null}};
+var document={addEventListener:function(k,f){(H[k]=H[k]||[]).push(f)},readyState:'loading',querySelectorAll:function(){return []},
+  querySelector:function(){return {querySelector:function(){return step}}}};
+var location={hash:''},window={addEventListener:function(){},fetch:fetch,esqRowPanel:{}},esqRowPanel=window.esqRowPanel;
+function fire(k,e){(H[k]||[]).forEach(function(f){f(e)})}
+function choose(i){form.radios.forEach(function(r,n){r.checked=n===i});fire('change',{target:form.radios[i]})}
+function on(){return form.radios.filter(function(r){return r.checked})[0].value}
+"""
+
+
+def pick(steps):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — repos.js 동작 검사를 건너뛴다")
+    js = PICK + str(ui.REPOS_JS) + "\n(async function(){var o={};" + steps + "\nconsole.log(JSON.stringify(o));process.exit(0);})();"
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_고르는_걸음은_누르면_바로_보내고_화살표는_보내지_않는다():
+    o = pick("""
+        fire('keydown',{key:'ArrowDown',target:form.radios[0]});choose(1);await tick();o.moved=calls.length;o.keyed=form.classList.has('rk-keyed');
+        var n=0;fire('submit',{target:form,preventDefault:function(){n++}});o.sent=calls.slice();o.stopped=n;await tick();
+        fire('pointerdown',{});choose(1);o.busy=[form.at['aria-busy'],save.disabled];o.tap=calls.length;choose(0);o.twice=calls.length;
+    """)
+    assert (o["moved"], o["keyed"], o["stopped"]) == (0, True, 1)
+    assert o["sent"] == [["/repos/default", "project=p1&key=bb"]]                  # 단추나 Enter
+    assert (o["tap"], o["twice"], o["busy"]) == (2, 2, ["true", True])               # 보내는 동안의 누름은 한 번 더 안 간다
+
+
+def test_고르기가_안_되면_앞_값으로_돌아가_같은_행을_다시_누를_수_있다():
+    """고른 라디오를 다시 누르면 `change` 가 안 난다 — 앞 값으로 돌려야 다시 보낼 수 있다."""
+    o = pick("""
+        choose(1);await tick();o.cut=[on(),said.textContent,form.classList.has('rk-keyed')];
+        reply={ok:false,error:'까닭'};fire('keydown',{key:'ArrowDown',target:form.radios[0]});choose(1);
+        fire('submit',{target:form,preventDefault:function(){}});await tick();o.no=[on(),said.textContent,form.classList.has('rk-keyed')];
+    """)
+    assert o == {"cut": ["aa", "연결이 끊겨 됐는지 모른다. 화면을 새로 열어 확인한다", False], "no": ["aa", "까닭", False]}
+
+
+def test_다른_걸음의_폼은_실패해도_적은_값을_지키고_값이_바뀌어도_안_보낸다():
+    o = pick("""
+        form.now=false;form.radios[1].checked=true;form.radios[0].checked=false;
+        fire('submit',{target:form,preventDefault:function(){}});await tick();o.on=on();
+        fire('change',{target:{type:'checkbox',closest:function(){return null}}});o.n=calls.length;
+    """)
+    assert o == {"on": "bb", "n": 1}
+
+
+@pytest.mark.parametrize("url,want", [
+    ("http://h/repos?new=edge&for=decl#new", "/repos"), ("http://h/c/me/repos?new=edge", "/c/me/repos"),
+    ("http://h/issues?new=1&for=2", "/issues?new=1&for=2")])
+def test_최근_화면은_채운_새_이슈_판을_기억하지_않는다(url, want):
+    """주소에서 글이 다시 나오므로 칩이 쿼리까지 기억하면 맡긴 일을 또 맡긴다. 다른 화면의 쿼리는 그대로다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — recent.js 동작 검사를 건너뛴다")
+    js = ("var box={};var localStorage={getItem:function(k){return box[k]||null},setItem:function(k,v){box[k]=v}};"
+          "var top={querySelector:function(){return {textContent:'저장소'}},getAttribute:function(){return ''},appendChild:function(){}};"
+          "var document={querySelector:function(){return top}};"
+          f"var location=new URL({json.dumps(url)});(function(){{" + (ui_web / "recent.js").read_text(encoding="utf-8")
+          + "})();console.log(JSON.parse(box['wd.recent'])[0].p);")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip() == want
+
+
+def test_채운_판은_담긴_뒤_주소의_쿼리를_뗀다():
+    """`home` 을 받은 뒤, 실패 갈래(첨부·띄우기)로 갈리기 전이다. 브라우저 동작은 사본 콘솔에서 밟았다."""
+    js = (ui_web / "newissue.js").read_text(encoding="utf-8")
+    at = js.index("W.history.replaceState(null, '', F.getAttribute('data-ni-home').split('#')[0])")
+    assert js.index("home = r.home || ''") < at < js.index("applyUpload(files, r);")

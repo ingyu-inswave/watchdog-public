@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import config  # noqa: E402
 import repos  # noqa: E402
 import tracker  # noqa: E402
 
@@ -449,6 +450,44 @@ def test_add_links_project_and_set_default(conn):
         repos.set_default(conn, "없는프로젝트", "r1")
     repos.set_default(conn, "proj", "")
     assert tracker.project_get(conn, "proj")["default_repo"] == ""
+
+
+def test_화면에서_프로젝트_기본을_정하고_바꾸고_푼다(conn, monkeypatch):
+    """고른 값으로 그 프로젝트의 안 고른 이슈가 풀린다. 못 고르는 저장소와 없는 프로젝트는 아무것도 안 쓴다."""
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "r1")
+    pid = tracker.project_create(conn, "proj", "프로젝트")
+    for key in ("r1", "r2", "nt"):
+        repos.add(conn, key, github=f"o/{key}", base="main")
+    monkeypatch.setattr(repos, "launch_path", lambda c, key, **kw: key if key != "nt" else (_ for _ in ()).throw(
+        repos.NoLaunchRepo("길게", "폴더 신뢰가 없다")))
+    iid, own = tracker.create(conn, "안 고름", size="S"), tracker.create(conn, "고름", size="S", tags="repo:r1")
+    for i in (iid, own):
+        conn.execute("INSERT INTO issue_project(issue_id, project_id) VALUES(?,?)", (i, pid))
+    conn.commit()
+
+    def now():
+        return repos.repo_key_for(conn, iid), repos.repo_key_for(conn, own), tracker.project_get(conn, "proj")["updated"]
+    for key, changed in (("r2", True), ("r2", False), ("r1", True), ("", True), ("", False), ("r2", True)):
+        was = now()
+        assert repos.pick_default(conn, "proj", key) is changed
+        assert now()[:2] == (key or "r1", "r1") and (changed or now() == was) and not conn.in_transaction
+    was = now()
+    for project, key, err in (("proj", "zz", repos.PickRefused), ("proj", "nt", repos.PickRefused), ("없다", "r1", ValueError), ("", "", ValueError)):
+        with pytest.raises(err) as e:
+            repos.pick_default(conn, project, key)
+        assert getattr(e.value, "code", None) == {"zz": 400, "nt": 409}.get(key) and now() == was and not conn.in_transaction
+    repos.set_default(conn, "proj", "nt")                                # CLI 는 못 띄우는 저장소도 받고, 화면도 그 값을 그대로 두는 것은 된다
+    assert repos.pick_default(conn, "proj", "nt") is False and now()[0] == "nt"
+
+
+def test_프로젝트_기본_목록은_키와_이름을_낸다(conn):
+    repos.add(conn, "r1", github="o/n", base="main")
+    for key, name in (("pb", "나"), ("pa", "가"), ("pd", "다"), ("pe", "라")):
+        tracker.project_create(conn, key, name)
+    for key in ("pb", "pd"):
+        repos.set_default(conn, key, "r1")
+    conn.execute("UPDATE project SET state='done' WHERE key IN ('pd', 'pe')")
+    assert repos.project_defaults(conn) == [("pa", "가", ""), ("pb", "나", "r1"), ("pd", "다", "r1")]      # 끝난 것은 기본이 있을 때만
 
 
 def test_disable_keeps_row(conn):

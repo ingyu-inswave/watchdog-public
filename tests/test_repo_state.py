@@ -177,7 +177,7 @@ def test_계약_열쇠가_상태와_무관하게_같다(w):
         assert set(j) == want
         assert list(j["caps"]) == ["session", "merge", "push", "deploy", "code"]
         for f in j["fixes"]:
-            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "go", "pick"}
+            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "go", "pick", "todo"}
 
 
 def test_홈_아래_경로는_물결로(w, monkeypatch):
@@ -1001,3 +1001,78 @@ def test_낡은_머지_사전을_믿지_않는다(w):
     assert set(config.MERGE_REPOS) == set(helpers.FAKE_MERGE_REPOS)
     js = repo_state.judge_all(w.conn, claude_json=str(w.cj))
     assert [(j["key"], j["state"]) for j in js] == [("aa", "fix")]
+
+
+# ── 손볼 것을 이슈로(판 4, 결정 38) ───────────────────────────────────
+
+def todo_of(j, at=0):
+    return j["fixes"][at]["todo"]
+
+
+def test_신뢰는_PC_에서_할_일이다(w):
+    path = w.repo("aa", trust=False)
+    assert todo_of(w.judge("aa")) == {"id": "trust", "title": "이름-aa 폴더 신뢰하기", "pc": True,
+                                      "body": f"PC 에서 한 번 실행하고 신뢰를 고른다.\n\ncd {path} && claude"}
+
+
+def test_깨진_선언은_세션에_맡기고_못_띄우면_PC_일이다(w):
+    w.repo("aa", manifest("가나", "이상한 줄"))
+    w.repo("bb", "x = = 1", trust=False)
+    w.conn.execute("UPDATE repo SET manifest_path='ops/wd.toml' WHERE key='aa'")
+    a, b = w.judge("aa"), w.judge("bb")
+    t = todo_of(a)
+    assert (t["id"], t["title"], t["pc"]) == ("decl", "aa 선언 파일 고치기", False)
+    assert t["body"] == (f"ops/wd.toml 검사가 실패한다: {a['fixes'][0]['raw']}\n"
+                         "develop 에 머지할 브랜치를 만든다. 머지 큐가 막혀 있으니 머지와 push 는 사람에게 넘긴다.")
+    assert [(f["todo"]["id"], f["todo"]["pc"]) for f in b["fixes"]] == [("trust", True), ("decl", True)]
+    assert todo_of(b, 1)["body"].startswith(repos.DEFAULT_MANIFEST + " 검사가 실패한다: ")
+
+
+def test_사이트_설정은_PC_에서_고친다(w, monkeypatch):
+    w.repo("aa")
+    monkeypatch.setattr(config, "_repo_overrides", lambda key: {"gate": {"cmd": ["x"]}})
+    assert todo_of(w.judge("aa")) == {"id": "site", "title": "이름-aa 사이트 설정 고치기", "pc": True,
+                                      "body": "덮기 칸 밖: gate.cmd\nPC 에서 사이트 설정의 [repos.aa] 절을 고친다."}
+
+
+@pytest.mark.parametrize("trust", [True, False])
+def test_남의_push_작업은_임자가_있으면_선언을_고친다(w, monkeypatch, trust):
+    w.repo("fork", manifest("포크", BATCH), trust=trust)
+    w.job(monkeypatch, path=w.repo("orig", manifest("제품", BATCH)))
+    assert todo_of(w.judge("fork"), -1) == {
+        "id": "push", "title": "포크 선언의 push 고치기", "pc": not trust,
+        "body": '.watchdog/repo.toml 의 [push] 를 how = "direct", after_merge = true 로 바꾼다.\n'
+                f"지금은 배치 작업 {JOB} 로 적혀 있고, 그 작업은 제품 원본을 민다."}
+
+
+def test_남의_push_작업에_임자가_없으면_PC_에서_폴더를_맞춘다(w, monkeypatch):
+    w.repo("aa", manifest("가나", BATCH))
+    w.job(monkeypatch, path=w.tmp / "old-place")
+    j = w.judge("aa")
+    assert todo_of(j) == {"id": "job", "title": "가나 배치 작업 폴더 맞추기", "pc": True, "body": j["fixes"][0]["lines"][1]}
+
+
+def test_다른_데서_푸는_손볼_것에는_할_일이_없다(w, monkeypatch):
+    """기다리면 됨, 머지 멈춤, 확인 불가, 배치 꺼짐, 폴더 고르기, 아직 점검 안 함."""
+    w.repo("gone", folder=False)
+    w.repo("loose", bind=False)
+    w.repo("halt", manifest("가", BATCH))
+    w.job(monkeypatch, enabled=False)
+    w.halt("halt")
+    w.uncertain("halt")
+    w.repo("wait")
+    iid, rid = w.halt("wait")
+    w.req("wait", "running", iid)
+    w.repo("new")
+    w.conn.execute("UPDATE executor_repo SET reported_at='', manifest_ok=0, manifest_text='' WHERE repo_key='new'")
+    got = {k: w.judge(k)["fixes"] for k in ("gone", "loose", "halt", "wait", "new")}
+    assert [len(x) for x in got.values()] == [1, 1, 3, 1, 1]
+    assert {f["todo"] and f["todo"]["id"] for x in got.values() for f in x} == {None}
+
+
+def test_더하기_전의_모습에서도_할_일을_짓는다(w):
+    """미리 보기가 주는 등록 짝에는 선언 자리 칸이 없다."""
+    path = w.repo("aa", trust=False)
+    row, er = repos.pairs(w.conn)[0]
+    facts = w.facts(pairs=[({k: v for k, v in row.items() if k != "manifest_path"}, dict(er, manifest_text="x = = 1"))])
+    assert [f["todo"]["id"] for f in repo_state.judge("aa", facts)["fixes"]] == ["trust", "decl"] and path.exists()

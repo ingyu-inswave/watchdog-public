@@ -153,6 +153,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
             jobs.add(push["job"])
         items[key] = {
             "name": names[key], "github": row["github"] or "", "base": row["base"], "enabled": bool(row["enabled"]),
+            "manifest": row.get("manifest_path") or repos.DEFAULT_MANIFEST,
             "team": bool(row.get("team")), "redirect": row.get("merge_redirect") or "",
             "path": path, "exists": bool(path) and os.path.isdir(path), "real": os.path.realpath(path) if path else "",
             "trusted": bool(path) and repos.trusted(path, claude_json),
@@ -177,7 +178,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
                      "path": owners[j], "real": os.path.realpath(os.path.expanduser(owners[j])) if owners[j] else ""}
                  for j in sorted(jobs)},
         "open": tracker.open_tag_counts(conn, [repos.REPO_TAG_PREFIX + k for k in items]),
-        # 저장소를 안 고른 이슈(결정 23) — 전체 기본으로 오는 열린 이슈 수와 프로젝트마다의 기본(`(이름, 키)`, 안 정했으면 빈 키).
+        # 저장소를 안 고른 이슈(결정 23) — 전체 기본으로 오는 열린 이슈 수와 프로젝트마다의 기본(`repos.project_defaults`).
         "unpicked": repos.unpicked_open(conn), "projects": repos.project_defaults(conn),
     }
 
@@ -221,8 +222,17 @@ def _cap(t, href=""):
     return {"s": s, "cell": cell, "text": text, "href": href}
 
 
-def _fix(kind, title, lines, *, raw="", cmd="", go=None, pick=False):
-    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "go": go, "pick": pick}
+def _fix(kind, title, lines, *, raw="", cmd="", go=None, pick=False, todo=None):
+    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "go": go, "pick": pick, "todo": todo}
+
+
+def _todo(fid, r, what, body, *, pc=False):
+    """손볼 것을 이슈로 담을 때의 글(결정 38). `pc` 는 사람이 PC 에서 할 일인가 — 세션을 못 띄우는 저장소면 늘 그렇다."""
+    return {"id": fid, "title": f"{r['name']} {what}", "body": body, "pc": pc or not _can_launch(r)}
+
+
+def _can_launch(r):
+    return r["enabled"] and r["exists"] and r["trusted"]
 
 
 # ------------------------------------------------------------------ 갈래마다의 판정 — 저마다 (되는 일, [(손볼 것, 낱말, 꼬리)])
@@ -246,11 +256,13 @@ def _session(r, shown):
              "PC 에서 폴더를 되살린 뒤 점검한다. 옮겼다면 옮긴 폴더를 고른다."],
             pick=True), NO_LAUNCH, "폴더 없음")]
     if not r["trusted"]:
+        cmd = f"cd {_shell(r['path'], shown)} && claude"
         return ("bad", "안 됨", "폴더 신뢰가 없다"), [(_fix(
             "bad", "세션을 못 띄운다",
             ["Claude 가 이 폴더를 믿는다는 확인을 아직 받지 않았다.",
              "PC 에서만 풀 수 있다. 아래 명령을 한 번 실행해 신뢰를 고른 뒤 「점검 다시」를 누른다."],
-            cmd=f"cd {_shell(r['path'], shown)} && claude"), NO_LAUNCH, "폴더 신뢰 없음")]
+            cmd=cmd, todo=_todo("trust", r, "폴더 신뢰하기", f"PC 에서 한 번 실행하고 신뢰를 고른다.\n\n{cmd}", pc=True)),
+            NO_LAUNCH, "폴더 신뢰 없음")]
     return ("ok", "됨", f"{shown} 에서 뜬다"), []
 
 
@@ -275,14 +287,17 @@ def _blocked(key, r, push_stopped, batch_runs):
     title = "머지 · push · 코드 보기가 막혔다" if push_stopped else "머지 · 코드 보기가 막혔다"
     halted = "잘못된 명령이 돌지 않게 " + ("세웠다. 배치 push 는 그대로 돈다." if batch_runs else "전부 세웠다.")
     if repos.is_override_error(r["why"]):
-        return _fix("fix", title, [f"{repos.human_error(raw)}. {halted}",
-                                   f"PC 에서 사이트 설정의 [repos.{key}] 절을 고친다."], raw=raw), "사이트 설정 오류"
+        how = f"PC 에서 사이트 설정의 [repos.{key}] 절을 고친다."
+        return _fix("fix", title, [f"{repos.human_error(raw)}. {halted}", how], raw=raw,
+                    todo=_todo("site", r, "사이트 설정 고치기", f"{raw}\n{how}", pc=True)), "사이트 설정 오류"
     if not r["probed_at"]:
         return _fix("fix", title, ["폴더는 묶었지만 선언 파일을 아직 읽지 않았다.", "「점검 다시」를 누른다."]), "아직 점검하지 않았다"
     return _fix("fix", title, [
         f"{repos.human_error(raw)}. {halted}",
         "세션에 맡기면 고친 브랜치까지 만든다. 머지 큐도 막혀 있어 마지막 머지와 push 는 PC 에서 사람이 한다."],
-        raw=raw), "선언 파일 깨짐"
+        raw=raw, todo=_todo("decl", r, "선언 파일 고치기", (
+            f"{r['manifest']} 검사가 실패한다: {raw}\n"
+            f"{r['base']} 에 머지할 브랜치를 만든다. 머지 큐가 막혀 있으니 머지와 push 는 사람에게 넘긴다."))), "선언 파일 깨짐"
 
 
 def _repair_why(x):
@@ -390,12 +405,17 @@ def _push(key, r, facts, stop):
     if foreign:
         owner = next((o["name"] for o in facts["repos"].values() if o["real"] == j["real"]), "")
         whose = f"{owner} 원본을" if owner else f"다른 폴더({_short(j['path'], facts['home'])})를"
+        # 임자가 없으면 폴더가 어긋난 것이다 — 선언을 바꾸면 배치 게이트를 건너뛴다
+        how = ("선언의 push 를 「머지 뒤 바로」로 바꾼다." if owner else
+               f"PC 에서 배치 작업 {job} 의 폴더 설정을 이 저장소의 폴더({_short(r['path'], facts['home'])})에 맞춘다. 선언은 그대로 둔다.")
+        todo = (_todo("push", r, "선언의 push 고치기", (
+            f"{r['manifest']} 의 [push] 를 how = \"direct\", after_merge = true 로 바꾼다.\n"
+            f"지금은 배치 작업 {josa(job, '으로', '로')} 적혀 있고, 그 작업은 {whose} 민다.")) if owner else
+                _todo("job", r, "배치 작업 폴더 맞추기", how, pc=True))
         return ("bad", "안 됨", "이 저장소를 밀지 않는다"), [(_fix(
             "fix", "머지한 코드가 GitHub 에 올라가지 않는다",
             [f"선언에 적힌 push 작업은 {whose} 미는 작업이다. 이 저장소의 커밋은 PC 에만 쌓인다."
-             + (" 원본이 두 번 밀리지는 않는다." if owner else ""),
-             "선언의 push 를 「머지 뒤 바로」로 바꾼다." if owner else      # 임자가 없으면 폴더가 어긋난 것이다 — 선언을 바꾸면 배치 게이트를 건너뛴다
-             f"PC 에서 배치 작업 {job} 의 폴더 설정을 이 저장소의 폴더({_short(r['path'], facts['home'])})에 맞춘다. 선언은 그대로 둔다."]),
+             + (" 원본이 두 번 밀리지는 않는다." if owner else ""), how], todo=todo),
             "push 안 됨", "머지까지만 된다")]
     if j["made"] and j["enabled"] and j["when"]:
         return ("ok", "배치", _batch_text(j["when"]) + (" 그대로 돈다" if stop else "")), []
@@ -468,7 +488,7 @@ def judge(key, facts):
     - `can_launch` 세션이 뜨는가 — 켜짐, 묶은 폴더, 폴더가 있음, 신뢰
     - `caps` 되는 일 다섯(`session`·`merge`·`push`·`deploy`·`code`) → `s`(`ok`·`wait`·`bad`·`none`)·`cell`(표)·`text`(시트)·`href`
     - `fixes` 무거운 차례 → `kind`(`bad`·`fix`·`wait`)·`title`·`lines`·`raw`(검사 원문)·`cmd`(PC 명령)·`go`(단추 글, 주소)·
-      `pick`(폴더를 골라 푼다)
+      `pick`(폴더를 골라 푼다)·`todo`(이슈로 맡기거나 담을 일 — `id`·`title`·`body`·`pc`(PC 에서 할 일), 없으면 None)
     - `auto` 사람 없이 도는 일, `probed_at` 마지막 점검, `open_issues` 보관을 뺀 열린 이슈 수
 
     주소(`href`·`go`)에는 사외 접두가 없다 — 그리는 쪽이 `ui.addr` 로 싼다."""
@@ -504,10 +524,10 @@ def judge(key, facts):
         "enabled": r["enabled"], "trusted": r["trusted"], "redirect": r["redirect"],
         "folder": r["exists"], "manifest_ok": r["manifest_ok"], "sha": r["sha"],
         "default": key == facts["default"], "unpicked": facts["unpicked"] if key == facts["default"] else 0,
-        "projects": [name for name, k in facts["projects"] if k == key],
+        "projects": [name for _p, name, k in facts["projects"] if k == key],
         "state": state, "word": word, "tail": tail,
         "more": sum(1 for f, _w, _t in found[1:] if f["kind"] != "wait"),
-        "can_launch": r["enabled"] and r["exists"] and r["trusted"],
+        "can_launch": _can_launch(r),
         "caps": {"session": _cap(session),
                  "merge": _cap(merge, f"/merge#lane-{key}" if not stop and merge[0] != "none" else ""),
                  "push": _cap(push), "deploy": _cap(deploy), "code": _cap(code, "" if stop else f"/code/{key}")},

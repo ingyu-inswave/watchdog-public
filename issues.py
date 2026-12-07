@@ -92,7 +92,9 @@ BACKS = ("/", "/issues", "/plan", "/plan?tab=scan",
          # 맡길 거리(이슈 #1228) — 정리하러·나중에·열기가 돌아오는 자리
          "/delegate",
          # 할 일(이슈 #1478) — 카드의 이슈 링크가 `?back=/todos` 를 싣는다
-         "/todos")
+         "/todos",
+         # 저장소(이슈 #20028) — 거기서 만든 이슈의 뒤로
+         "/repos")
 
 # 출처 링크 허용 접두 — esc 는 속성 탈출을 막지만 `javascript:` 는 못 막고, 이
 # DB 는 cron·Claude 세션도 써서 유입 경로가 없어도 값싼 방어다. 내부 경로("/")에
@@ -5088,13 +5090,15 @@ def handle_create(form):
     return 200, "", back
 
 
-def create_core(conn, form, *, src_detail="빠른등록 폼"):
+def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
     """`handle_create` 의 담기 알맹이 → (iid, 거절 사유, 귀띔). 사유가 있으면 아무것도 안 만들었다(iid None).
 
     다듬어 담기(`refine`)의 재해석 발사는 여기서 하지 않는다 — 부르는 쪽 몫이다. 새 이슈 판의 한 번 길
     (`newissue.handle_post`, 이슈 #2344 판 3)은 첨부를 다 올린 **뒤에** 띄워야 그 세션 프롬프트에 첨부 줄이 실린다
     (r1 점검 문항 23). `parent`+`now` 거절은 `handle_create` 가 연결 앞에서 먼저 잰다(새 이슈 판은 두 칸을 싣지 않는다).
-    `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다."""
+    `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다. `repo` 는 저장소를 정해 주는
+    화면이 준 키다(이슈 #20028, 빈 글은 「어느 저장소도 아니다」) — 주면 폼의 태그가 빈 글이어도 등록 기본 태그로 안 돌아가고, 제목이 같아도
+    저장소가 다른 이슈는 다른 일이라 10초 가드가 안 잡는다. None 이면 그런 화면이 아니다."""
     to_claude = _f(form, "to_claude") == "1"
     parent_raw = _f(form, "parent").strip()
     parent = None
@@ -5116,7 +5120,7 @@ def create_core(conn, form, *, src_detail="빠른등록 폼"):
     d = defaults.load(conn, "issue")
     tags, why = repos.resolve_new_repo(
         conn, sid=sid, cli=(kind, detail) == ("cli", "issue-new"), parent_id=parent,
-        tags=_f(form, "tags") or d["issue.tags"])
+        tags=_f(form, "tags") or (d["issue.tags"] if repo is None else ""))
     if why:
         return None, why, ""
     # 묶을 프로젝트(이슈 #2294 판 C 3.6) — 폼 칸 `project`(여럿)는 id 나 키다(`bin/issue-new --project <키>`).
@@ -5125,6 +5129,8 @@ def create_core(conn, form, *, src_detail="빠른등록 폼"):
     if why:
         return None, why, "프로젝트 키를 확인해라"
     iid = tracker.recent_by_title(conn, _f(form, "title"))
+    if iid is not None and repo is not None and repos.issue_tag_repo(conn, iid) != repo:
+        iid = None
     if iid is None:
         # 출처(이슈 #619 A2) — `bin/issue-new` 가 헤더로 심어 둔 `cli`
         # 는 덮지 않는다. 이 라우트 하나를 브라우저 폼과 CLI 가 나눠

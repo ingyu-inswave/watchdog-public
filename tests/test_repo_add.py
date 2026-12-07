@@ -808,6 +808,7 @@ def test_끄기는_행을_남기고_전체_기본은_확인을_받는다(w):
 
 
 def test_끄기_글의_재료(w, monkeypatch):
+    monkeypatch.setattr(tracker, "_now", lambda _at=tracker._now(): _at)            # 끄고 켠 뒤 `updated` 까지 견준다 — 초가 넘어가면 흔들렸다
     push = '[push]\nhow = "batch"\njob = "fake-push"\n'
     w.registered()
     path = w.registered("two", "Two", text=GOOD.format(label="둘", base="main") + push)

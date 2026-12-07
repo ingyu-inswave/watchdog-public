@@ -31,6 +31,8 @@ import tracker
 
 KEY_RE = tracker.PROJECT_KEY_RE
 DEFAULT_MANIFEST = ".watchdog/repo.toml"
+# 선언의 가장 작은 꼴 — 화면의 안내와 새 이슈의 글이 같이 쓴다. 시험이 검증기에 넣어 본다
+MIN_MANIFEST = 'schema = 1\n[repo]\nbase = "main"\n[gate]\ncmd = ["bin/test"]\n'
 GIT_TIMEOUT = 15
 
 # git 인자로 들어가는 값 — `-` 로 시작하면 옵션으로 읽히고, 공백·`:` 은 `<rev>:<path>` 를 흐린다.
@@ -546,10 +548,10 @@ def unpicked_open(conn):
 
 
 def project_defaults(conn):
-    """`[(프로젝트 이름, 기본 저장소 키 또는 빈 글)]` — 이름 순. 끝난 프로젝트는 기본을 정해 둔 것만 든다(그 이슈는 지금도 그쪽이
+    """`[(프로젝트 키, 이름, 기본 저장소 키 또는 빈 글)]` — 이름 순. 끝난 프로젝트는 기본을 정해 둔 것만 든다(그 이슈는 지금도 그쪽이
     먼저다)."""
-    return [(r["name"], r["default_repo"]) for r in conn.execute(
-        "SELECT name, default_repo FROM project WHERE state='active' OR default_repo<>'' ORDER BY name")]
+    return [(r["key"], r["name"], r["default_repo"]) for r in conn.execute(
+        "SELECT key, name, default_repo FROM project WHERE state='active' OR default_repo<>'' ORDER BY name")]
 
 
 def tag_repo(tags):
@@ -747,6 +749,21 @@ def pick(conn, iid, key, *, where, undo=False):
         tracker.add_log(conn, iid, f"{PICK_HEAD} {label(prev)} → {label(key)} — {where}", commit=False)
     tracker.team_gained(conn, iid, team_was)
     return {"prev": prev, "key": key, "changed": True}
+
+
+def pick_default(conn, project_key, key):
+    """화면에서 프로젝트의 기본 저장소를 정한다(빈 글이면 푼다) → 바뀌었나. 지금 값과 같으면 아무것도 안 쓴다 — 그 저장소가 그새 세션을
+    못 띄우게 됐어도 그대로 두는 것은 된다. 없는 프로젝트는 `ValueError`, 못 고르는 저장소는 `PickRefused` 이고 그때도 쓴 것이 없다.
+    커밋하므로 거래 밖에서 부른다. CLI(`set_default`)는 못 띄우는 저장소도 받는다."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        p = tracker.project_get(conn, project_key)
+        if p and p["default_repo"] == key:
+            return False
+        if p and key:
+            check_pick(conn, key)
+        set_default(conn, project_key, key)
+    return True
 
 
 def _pick_label(conn, iid):

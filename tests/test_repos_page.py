@@ -27,8 +27,12 @@ def cap(s="ok", cell="됨", text="된다", href=""):
     return {"s": s, "cell": cell, "text": text, "href": href}
 
 
-def fix(kind="fix", title="제목", lines=("까닭", "고칠 길"), raw="", cmd="", go=None, pick=False):
-    return {"kind": kind, "title": title, "lines": list(lines), "raw": raw, "cmd": cmd, "go": go, "pick": pick}
+def fix(kind="fix", title="제목", lines=("까닭", "고칠 길"), raw="", cmd="", go=None, pick=False, todo=None):
+    return {"kind": kind, "title": title, "lines": list(lines), "raw": raw, "cmd": cmd, "go": go, "pick": pick, "todo": todo}
+
+
+def todo(fid="decl", pc=False, title="할 일", text="할 말"):
+    return {"id": fid, "title": title, "body": text, "pc": pc}
 
 
 def judged(key="aa", **over):
@@ -116,7 +120,7 @@ def test_막힌_칸의_색은_무거움을_따른다():
 
 def test_판_차례_정상():
     html = info(repos_page.row_html(judged(), "tok", now=NOW))
-    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "되는 일",
+    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "이 저장소에 새 이슈 맡기기", "되는 일",
           "~/aa 에서 뜬다", "사람 없이 도는 일 2", "bin/t --all", "등록 정보", "own/aa")
     assert 'href="/issues?view=list&amp;tag=repo:aa"' in html
     assert 'href="/merge#lane-aa"' in html and 'href="/code/aa"' in html
@@ -185,7 +189,7 @@ def test_이름과_명령을_이스케이프한다():
                auto=[{"when": evil, "what": evil, "cmd": evil + "\n둘째"}],
                caps={"session": cap(cell=evil, text=evil)})
     html = repos_page.render_list([j], "tok", now=NOW) + repos_page.default_html(
-        [j], {"default": "aa", "unpicked": 1, "projects": [(evil, "aa"), (evil, "")]})
+        [j], {"default": "aa", "unpicked": 1, "projects": [(evil, evil, "aa"), (evil, evil, ""), (evil, evil, evil)]}, evil)
     assert "<script" not in html and "&lt;script&gt;" in html
 
 
@@ -214,22 +218,28 @@ def test_빈_목록은_표_머리_없이_더하기_하나만():
 # ── 저장소를 안 고른 이슈 ─────────────────────────────────────────────
 
 def test_안_고른_이슈_행과_판():
-    facts = {"default": "aa", "unpicked": 30, "projects": [("가", ""), ("나", "bb"), ("다", "")]}
-    html = repos_page.default_html([judged("aa", default=True), judged("bb")], facts)
+    facts = {"default": "aa", "unpicked": 30, "projects": [("p1", "가", ""), ("p2", "나", "bb"), ("p3", "다", "")]}
+    html = repos_page.default_html([judged("aa", default=True), judged("bb")], facts, "tok")
     assert "이름-aa 에서 뜬다" in html and "열린 이슈 30건" in html
     order(info(html), "안 고른 열린 이슈 30건이 여기서 뜬다", "기본을 정한 프로젝트 1", "<b>나</b>", "이름-bb",
-          "나머지 프로젝트 2", ">가<", ">다<")
-    assert 'data-key="unpicked"' in html and "<form" not in html
-    assert "기본을 정한 프로젝트" not in repos_page.default_html([judged("aa")], {**facts, "projects": [("가", "")]})
+          "이름-aa 를 따르는 프로젝트 2", ">가<", ">다<", "전체 기본은 PC 의 설정 파일에서 정한다")
+    assert 'data-key="unpicked"' in html and "set-default" not in html and "PC 명령" not in html
+    assert re.findall(r'action="([^"]*)" data-repo-go><input type="hidden" name="token" value="tok"><input type="hidden" name="project" value="(\w+)">',
+                      html) == [("/repos/project", "p2"), ("/repos/project", "p1"), ("/repos/project", "p3")]
+    assert html.count("이 프로젝트의 기본") == 1 and html.count("이름-aa · 전체 기본을 따름") == 2
+    assert "기본을 정한 프로젝트" not in repos_page.default_html([judged("aa")], {**facts, "projects": [("p1", "가", "")]}, "tok")
+    all_own = repos_page.default_html([judged("aa")], {**facts, "projects": [("p1", "가", "zz")]}, "tok")
+    assert "따르는 프로젝트" not in all_own and "zz</b> · 이 프로젝트의 기본" in all_own
 
 
 def test_안_고른_이슈의_기본이_못_뜨거나_없으면_그렇게_말한다():
     facts = {"default": "aa", "unpicked": 3, "projects": []}
-    stuck = repos_page.default_html([judged("aa", state="off", word="꺼짐", can_launch=False)], facts)
+    stuck = repos_page.default_html([judged("aa", state="off", word="꺼짐", can_launch=False)], facts, "tok")
     assert "에서 뜬다" not in stuck and "꺼짐" in stuck and "3건이 여기 걸려 있다" in stuck
-    gone = repos_page.default_html([judged("bb")], facts)
+    gone = repos_page.default_html([judged("bb")], facts, "tok")
     assert "전체 기본 저장소 aa: 등록돼 있지 않다" in gone and "에서 뜬다" not in gone
-    assert "전체 기본 저장소가 없다" in repos_page.default_html([judged("bb")], {**facts, "default": ""})
+    none = repos_page.default_html([judged("bb")], {**facts, "default": "", "projects": [("p1", "가", "")]}, "tok")
+    assert "전체 기본 저장소가 없다" in none and "전체 기본을 따르는 프로젝트 1" in none
 
 
 # ── 화면 ──────────────────────────────────────────────────────────────
@@ -269,7 +279,8 @@ def test_걸음을_여는_단추의_자리(world):
     b = body(repos_page.render_page("tok"))
     order(b, "data-repo-add", 'data-key="repo-aa"', "등록 정보", "이 저장소 끄기", 'data-key="repo-bb"', "폴더가 없다", "폴더 고르기")
     assert b.count("폴더 고르기") == 1 and b.count('action="/repos/off"') == 2
-    for text in ("다시 켜기", "새 이슈", "세션에 맡기기", "할 일로 담기", "사외에서", "disabled"):
+    assert b.count("이 저장소에 새 이슈 맡기기") == 1                                  # 세션이 뜨는 `aa` 만
+    for text in ("다시 켜기", "세션에 맡기기", "할 일로 담기", "사외에서", "disabled"):
         assert text not in b, text
 
 
@@ -346,6 +357,81 @@ def test_사외_접두에서_링크가_접두를_단다(world):
     assert 'action="/wd/c/abc/repos/check"' in b and 'href="/wd/c/abc/issues?view=list&amp;tag=repo:aa"' in b
     assert 'href="/wd/c/abc/merge#lane-aa"' in b and 'href="/wd/c/abc/code/aa"' in b
     assert [u for u in re.findall(r'(?:href|action)="(/[^"]*)"', b) if not u.startswith("/wd/c/abc/")] == []
+
+
+# ── 새 이슈로 맡기기(판 4, 결정 31·36·38) ─────────────────────────────
+
+def test_손볼_것의_할_일_단추():
+    j = judged("a-b", can_launch=False, fixes=[fix("bad", cmd="cd x", todo=todo("trust", True)), fix(todo=todo("decl")), fix()])
+    html = info(repos_page.row_html(j, "t", now=NOW))
+    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=trust#new">PC 에서 할 일로 담기</a>' in html
+    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=decl#new">세션에 맡기기</a>' in html
+    assert html.count("#new") == 2 and "새 이슈 맡기기" not in html
+    fine = info(repos_page.row_html(judged("a-b", open_issues=0), "t", now=NOW))
+    assert '<a class="rs-go" href="/repos?new=a-b#new"><b>이 저장소에 새 이슈 맡기기</b>' in fine
+
+
+def new_sheet(html):
+    m = re.search(r'<form id="new".*?</form><a class="ni-scrim"[^>]*>', html, re.S)
+    return m and m.group(0)
+
+
+def test_쿼리일_때만_새_이슈_판과_스크립트가_선다(world):
+    with LiveConsole() as c:
+        plain, got = c.get("/repos")[1], c.get("/repos?new=aa")[1]
+    assert new_sheet(plain) is None and ui.NEWISSUE_JS not in plain
+    assert new_sheet(got) and ui.NEWISSUE_JS in got
+    assert plain.count(ui.REPOPICK_CSS) == got.count(ui.REPOPICK_CSS) == 1      # 프로젝트 기본을 고르는 걸음도 쓴다
+    assert 'name="back" value="/repos"' in new_sheet(got)
+
+
+@pytest.mark.parametrize("q", [
+    {"new": ["zz"]}, {"new": ["bb"]}, {"new": ["aa"], "for": ["trust"]}, {"new": ["aa"], "for": ["<i>"]}, {"for": ["trust"]},
+    {"new": ["zz"], "for": ["manifest"]}, {"new": ["aa"], "for": ["manifest"]}, {"new": ["<script>x"]}, {}])
+def test_모르는_키와_이름이나_풀린_손볼_것이면_판_없이_선다(world, q):
+    """`bb` 는 폴더가 없어 새 이슈를 못 맡긴다. `aa` 에는 손볼 것이 없다."""
+    html = repos_page.render_page("tok", q)
+    assert new_sheet(html) is None and "2곳" in html and "<script>x" not in html
+
+
+def test_채운_글은_지금_판정에서_온다(world, tmp_path):
+    q = {"new": ["aa"], "for": ["trust"]}
+    (tmp_path / ".claude.json").write_text("{}")
+    f = new_sheet(repos_page.render_page("tok", q))
+    assert "aa&lt;i&gt; 폴더 신뢰하기\nPC 에서 한 번 실행하고 신뢰를 고른다.\n\ncd ~/aa &amp;&amp; claude</textarea>" in f and "<i>" not in f
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {str(tmp_path / "aa"): {"hasTrustDialogAccepted": True}}}))
+    assert new_sheet(repos_page.render_page("tok", q)) is None
+
+
+def test_담은_뒤의_알림은_숫자만_받는다(world):
+    def toast(v):
+        return re.findall(r'<div class="toast">.*?</div>', repos_page.render_page("tok", {"added": [v]}))
+    assert toast("12") == ['<div class="toast"><a href="/issues/12?back=/repos">#12 담김 — 보기</a></div>']
+    assert [toast(v) for v in ("", "x", "1<b>", "-1", "9" * 40)] == [[]] * 5
+    assert "keys=['added']" in ui.TOAST_URL_JS                             # 새로 고침에 다시 안 서게 하는 것은 셸이다
+
+
+def test_판을_여는_길도_쓰지_않고_git_을_안_부른다(world, tmp_path, monkeypatch):
+    (tmp_path / ".claude.json").write_text("{}")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("명령을 불렀다"))
+    repos_page.render_page("tok")
+    was = world.execute("PRAGMA data_version").fetchone()[0]
+    for q in ({"new": ["aa"], "for": ["trust"]}, {"for": ["manifest"]}, {"new": ["aa"], "added": ["3"]}):
+        repos_page.render_page("tok", q)
+    assert new_sheet(repos_page.render_page("tok", {"for": ["manifest"]}))
+    assert world.execute("PRAGMA data_version").fetchone()[0] == was
+
+
+def test_판도_사외_접두를_단다(world):
+    config.set_request_base("/wd/c/abc")
+    try:
+        html = repos_page.render_page("tok", {"new": ["aa"], "added": ["3"]})
+    finally:
+        config.set_request_base(None)
+    f = new_sheet(html)
+    assert 'action="/wd/c/abc/issues/new"' in f and f.count('href="/wd/c/abc/repos#repo-aa"') == 2
+    assert 'href="/wd/c/abc/repos?new=aa#new"' in html and 'href="/wd/c/abc/issues/3?back=/repos"' in html
+    assert [u for u in re.findall(r'(?:href|action|data-ni-home)="(/[^"]*)"', f) if not u.startswith("/wd/c/abc/")] == []
 
 
 def test_메뉴_자리와_단축키와_아이콘(world):

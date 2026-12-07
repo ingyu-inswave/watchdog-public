@@ -6,10 +6,13 @@
 3. urlencoded 종전 길(빠른등록·CLI 꼴 그대로)과 그 413 상한(넓어지지 않는다).
 4. `/issues/<N>/file`·`/issues/<N>/session` 의 `fmt=json` 이어 하기, 다듬어 담기는 첨부 뒤에 띄운다, 클로드에게는 owner.
 5. 세 보기가 판 폼·「새 이슈」 단추·스크립트를 싣고 상태별 쪽의 접힌 빠른등록은 없다. 키 층·FAB 가 판을 연다.
-6. `web/newissue.js` 의 DOM 없는 조각(가운데 줄임·크기 글자·한도·첫 줄 제목) — node 위에서.
+6. 저장소 화면에서 여는 판(이슈 #20028 판 4) — 채운 글과 저장소 줄, `repo` 칸의 태그와 거절, 돌아갈 주소.
+7. `web/newissue.js` 의 DOM 없는 조각(가운데 줄임·크기 글자·한도·첫 줄 제목) — node 위에서.
 
 발사는 `dispatch.run_claude` 대역이다 — 실제 세션은 띄우지 않는다(루트 conftest 가 진짜 발사를 이미 끊는다)."""
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 
@@ -19,11 +22,15 @@ import console
 import defaults
 import dispatch
 import flow_view
+import helpers
 import issue_file
 import issues
 import made_view
 import newissue
 import preflight
+import repo_pick
+import repos
+import repos_page
 import sessguard
 import tracker
 import ui
@@ -349,6 +356,180 @@ def test_css_section_present():
     assert "width:440px" in css.split("/* 새 이슈 판")[1]
 
 
+# ── 저장소 화면에서 여는 판(이슈 #20028 판 4) ─────────────────────────────────
+
+def judged(key="aa", *todos, can=True, name=None, path=None):
+    """판정 사전에서 판이 읽는 칸만."""
+    return {"key": key, "name": name or f"이름-{key}", "path": path or f"~/{key}", "can_launch": can, "state": "ok" if can else "nolaunch",
+            "word": "세션 못 띄움", "tail": "", "more": 0, "caps": {"session": {"text": "폴더 신뢰가 없다"}},
+            "fixes": [{"todo": None}] + [{"todo": t} for t in todos]}
+
+
+TRUST = {"id": "trust", "title": "가 폴더 신뢰하기", "body": "실행한다\n\ncd ~/aa && claude", "pc": True}
+DECL = {"id": "decl", "title": "가 선언 고치기", "body": "고친다", "pc": False}
+
+
+def _sheet(p, tails=None):
+    return newissue.sheet("TOK", "/repos", defaults.factory("launch"), preset=p, tails=tails)
+
+
+def test_안_채운_판은_종전과_바이트까지_같다():
+    """이슈 화면의 판은 저장소 줄을 얹기 전(2ecc586)에 찍은 지문 그대로다. 판을 일부러 고치는 날 새로 찍는다."""
+    html = newissue.sheet("TOK", "/issues", defaults.factory("launch"))
+    assert hashlib.sha256(html.encode()).hexdigest() == "ee48b34726e766635185851d9e02345a4846bee13c900c9a429ca3339c957b1e"
+    for mark in ("data-ni-preset", "data-ni-pc", 'name="repo"', 'name="home"', "rk-"):
+        assert mark not in html
+    assert ui.REPOPICK_CSS not in newissue.block("TOK", "/issues")
+
+
+def test_채울_것은_판정에서만_나온다():
+    js = [judged("aa", DECL), judged("bb", TRUST, can=False)]
+    got = newissue.preset(js, "aa", "")
+    assert (got["text"], got["pc"], got["repo"]["key"]) == ("", False, "aa")
+    got = newissue.preset(js, "bb", "trust")
+    assert (got["text"], got["pc"]) == ("가 폴더 신뢰하기\n실행한다\n\ncd ~/aa && claude", True)
+    got = newissue.preset(js, "", "manifest")
+    assert got["repo"] is None and got["pc"] and got["text"].endswith(repos.MIN_MANIFEST.strip())
+    for key, want in (("bb", ""), ("aa", "trust"), ("zz", ""), ("zz", "decl"), ("", ""), ("", "decl"), ("aa", "manifest"), ("zz", "manifest")):
+        assert newissue.preset(js, key, want) is None, (key, want)
+
+
+def test_맡기기_판은_저장소를_바꿀_수_있다():
+    js = [judged("aa"), judged("bb"), judged("cc", can=False)]
+    html = _sheet(newissue.preset(js, "aa", ""), {"bb": "팀 이슈로 만든다"})
+    row = html[html.index('<details class="rk-fold">'):html.index('<div class="ni-drop"')]      # 첨부 칸 앞, 접힌 채
+    assert html.index("</textarea>") < html.index("rk-fold")
+    assert re.findall(r'<input type="radio" name="repo" value="(\w+)"([^>]*)>', row) == [("aa", " checked"), ("bb", ""), ("cc", " disabled")]
+    assert re.findall(r'<template data-ib-line="(\w+)">', row) == ["aa", "bb"] and "팀 이슈로 만든다" in row
+    assert 'type="hidden" name="repo"' not in html
+    assert 'data-ni-preset="aa/"' in html and "data-ni-pc" not in html and "담고 세션 시작" in html and "다듬어 담기" in html
+    assert 'name="home" value="repos"' in html and 'name="home_key" value="aa"' in html
+    assert re.findall(r'href="([^"]*)" data-ni-close', html) == ["/repos#repo-aa"] * 2
+    assert newissue.REPOS_PATH == repos_page.PATH
+
+
+def test_손볼_것에서_온_판은_저장소가_글이다():
+    html = _sheet(newissue.preset([judged("aa", DECL)], "aa", "decl"), {"aa": "팀 이슈로 만든다"})
+    assert 'type="hidden" name="repo" value="aa"' in html and 'type="radio"' not in html
+    text = " ".join(re.sub(r"<[^>]+>", " ", html[html.index("ni-repo"):html.index('<div class="ni-drop"')]).split())
+    assert text.endswith("저장소 이름-aa aa ~/aa · 팀 이슈로 만든다")
+    assert "담고 세션 시작" in html and "다른 방식으로 담기" in html and ">가 선언 고치기\n고친다</textarea>" in html
+
+
+def test_PC_에서_할_일은_담기만_된다():
+    html = _sheet(newissue.preset([judged("bb", TRUST, can=False)], "bb", "trust"))
+    assert "data-ni-pc" in html and html.count('type="submit"') == 1
+    assert '<button class="ni-btn pri" type="submit" data-ni-act="save">담기만</button>' in html
+    assert newissue.PC_NOTE in html and "띄우기 기본값" not in html and "다른 방식으로 담기" not in html
+    assert "cd ~/aa &amp;&amp; claude</textarea>" in html
+
+
+def test_채운_판은_이름과_글을_이스케이프한다():
+    evil = '</textarea><script>"x'
+    for want, j in (("", judged("aa", name=evil, path=evil)), ("decl", judged("aa", {**DECL, "title": evil, "body": evil}, name=evil, path=evil))):
+        html = _sheet(newissue.preset([j], "aa", want), {"aa": evil})
+        assert "<script" not in html and html.count("</textarea>") == 1 and "&lt;script&gt;" in html
+
+
+@pytest.fixture
+def two(conn, tmp_path, monkeypatch):
+    """`aa` 는 세션이 뜨고 `nt` 는 폴더 신뢰가 없다."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("aa", "nt"):
+        (tmp_path / key).mkdir()
+        repos.add(conn, key, github=f"own/{key}", base="main", label=f"이름-{key}")
+        repos.bind(conn, key, "local", str(tmp_path / key))
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {str(tmp_path / "aa"): {"hasTrustDialogAccepted": True}}}))
+    return conn
+
+
+def _tags(conn, iid):
+    return tracker.get(conn, iid)["tags"].split(",")
+
+
+def test_고른_저장소가_태그로_붙고_기본_태그는_남는다(token, two, no_launch):
+    for base, want in (("", ["repo:nt"]), ("가,나", ["가", "나", "repo:nt"]), ("가,repo:aa,나,repo:bb", ["가", "repo:nt", "나"])):
+        tracker.setting_set(two, "issue.tags", base)
+        with LiveConsole() as c:
+            st, r = _json(c, "/issues/new", [("text", f"담기 {base}"), ("repo", "nt")])
+        assert st == 200 and r["ok"] and sorted(_tags(two, r["issue"])) == sorted(want) and "home" not in r
+        assert repos.repo_key_for(two, r["issue"]) == "nt"
+
+
+def test_고른_저장소_폴더에서_뜬다(token, two, launches, tmp_path, monkeypatch):
+    monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)
+    with LiveConsole() as c:
+        _st, r = _json(c, "/issues/new", [("text", "띄우기"), ("repo", "aa"), ("launch", "1")])
+    assert r["launched"] is True and [str(k["cwd"]) for k in launches] == [str(tmp_path / "aa")]
+
+
+@pytest.mark.parametrize("how", [("launch", "1"), ("refine", "1")])
+def test_못_띄우는_저장소로_띄우기는_만들기_전에_거절한다(token, two, no_launch, how):
+    n = _count(two)
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "띄우기"), ("repo", "nt"), how])
+        st2, _h, page = _post(c, "/issues/new", [("token", "tok"), ("text", "띄우기"), ("repo", "nt"), how])
+    assert (st, r) == (409, {"ok": False, "why": "이름-nt 에서 세션을 못 띄운다 — 폴더 신뢰가 없다. 아무것도 만들지 않았다"})
+    assert st2 == 409 and "폴더 신뢰가 없다. 아무것도 만들지 않았다" in page
+    assert _count(two) == n
+
+
+@pytest.mark.parametrize("more", [[], [("launch", "1")]])
+def test_모르는_저장소는_400_이고_아무것도_안_만든다(token, two, no_launch, more):
+    n = _count(two)
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "담기"), ("repo", "zz<b>"), *more])
+    assert st == 400 and r["why"] == "모르는 저장소다: zz<b> — 아무것도 만들지 않았다" and _count(two) == n
+
+
+def test_제목이_같아도_저장소가_다르면_다른_이슈다(token, two):
+    with LiveConsole() as c:
+        a, b, b2, none = (_json(c, "/issues/new", [("text", "같은 제목"), *([("repo", k)] if k else [])])[1]["issue"] for k in ("aa", "nt", "nt", ""))
+    assert a != b and b2 == b and none == b                        # 저장소를 안 준 요청의 가드는 종전 그대로다
+    assert (_tags(two, a), _tags(two, b)) == (["repo:aa"], ["repo:nt"])
+
+
+def test_저장소_화면에서_온_판은_그_화면으로_돌아간다(token, two, no_launch):
+    """주소의 키는 사람이 바꾼 저장소(`nt`)가 아니라 온 저장소(`aa`)다. 등록 전이거나 모르는 키면 조각이 없다."""
+    home = [("home", "repos"), ("home_key", "aa"), ("back", "/repos")]
+    with LiveConsole() as c:
+        _s, r = _json(c, "/issues/new", [("text", "하나"), ("repo", "nt"), *home])
+        _s, bad = _json(c, "/issues/new", [("text", "첨부 실패"), ("repo", "nt"), *home], [("files", "z.txt", b"")])
+        _s, none = _json(c, "/issues/new", [("text", "둘"), ("home", "repos"), ("home_key", "")])
+        _s, odd = _json(c, "/issues/new", [("text", "셋"), ("home", "repos"), ("home_key", 'x"\r\nA: b')])
+        st, h, _b = _post(c, "/issues/new", [("token", "tok"), ("text", "스크립트 없이"), ("repo", "nt"), *home])
+    assert r["home"] == f"/repos?added={r['issue']}#repo-aa" and r["loc"] == f"/issues/{r['issue']}?back=/repos"
+    assert bad["ok"] is False and bad["home"] == f"/repos?added={bad['issue']}#repo-aa"
+    assert none["home"] == f"/repos?added={none['issue']}" and odd["home"] == f"/repos?added={odd['issue']}"
+    assert st == 302 and re.fullmatch(r"/repos\?added=\d+#repo-aa", h["location"])
+
+
+def test_선언_없는_폴더의_할_일에는_등록_기본_태그의_저장소도_안_붙는다(token, two, no_launch):
+    """판이 「안 고름 · 아직 등록하지 않은 저장소다」라고 말했다. 저장소 화면의 칸이 없는 요청은 종전 그대로 기본 태그를 받는다."""
+    bare = [("home", "repos"), ("home_key", "")]
+    with LiveConsole() as c:
+        for n, (base, want) in enumerate((("가,repo:aa,나", "가,나"), ("repo:aa", ""), ("", ""), ("가", "가"))):
+            tracker.setting_set(two, "issue.tags", base)
+            got = _json(c, "/issues/new", [("text", f"선언 {n}"), *bare])[1]["issue"]
+            assert tracker.get(two, got)["tags"] == want, base
+            plain = _json(c, "/issues/new", [("text", f"그냥 {n}")])[1]["issue"]
+            assert tracker.get(two, plain)["tags"] == base
+        tracker.setting_set(two, "issue.tags", "repo:aa")
+        tagged, kept, again = (_json(c, "/issues/new", [("text", "같은 제목"), *more])[1]["issue"] for more in ([], bare, bare))
+        st, h, _b = _post(c, "/issues/new", [("token", "tok"), ("text", "스크립트 없이"), *bare])
+    assert tagged != kept == again                                         # 저장소가 달린 앞 이슈는 다른 일이다
+    assert st == 302 and tracker.get(two, int(h["location"].split("=")[1]))["tags"] == ""
+
+
+def test_저장소_화면으로_되돌아가는_주소를_받는다():
+    assert issues.safe_back("/repos") == "/repos" and issues.safe_back("/repos/x") == "/issues"
+
+
+def test_이슈_화면_판은_저장소_꼬리를_안_읽는다(conn, monkeypatch):
+    monkeypatch.setattr(repo_pick, "team_tails", lambda *a, **k: pytest.fail("이슈 화면 판이 저장소를 읽었다"))
+    newissue.block("TOK", "/issues")
+
+
 # ── 5. 순수 조각(node) ────────────────────────────────────────────────────────
 
 def _pure(expr):
@@ -419,3 +600,9 @@ def test_clear_draft_unchecks_projects():
     cd = js[js.index("function clearDraft"):js.index("/* ── 첨부 ── */")]
     assert "input[name=\"project\"]" in cd and ".checked = false" in cd
     assert "[data-ni-projects]" in cd and ".open = false" in cd
+
+
+def test_쓰던_글의_열쇠는_판마다_다르다():
+    assert _pure("draftKeys(null, '')") == ["wd-new-draft", "wd-new-files"]
+    keys = [_pure(f"draftKeys({json.dumps(p)}, {json.dumps(t)})")[0] for p, t in (("aa/", ""), ("bb/", ""), ("aa/trust", "가"), ("aa/trust", "나"))]
+    assert len({*keys, "wd-new-draft"}) == 5
