@@ -475,7 +475,7 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
     """충돌이 예측된 등록(이슈 #1539) — 행을 만들지 않는다. (코드, 글).
 
     `wait` 이고 다른 이슈의 상대가 있으면 이 이슈가 그 상대 이슈를 선행으로 기다리게 하고 `wait:merge` 를 단다 —
-    상대가 머지되면 워커의 머지 재개(`batch.resume_on_merge`)가 이 이슈를 깨운다 — 산 세션이면 그 세션에 글을 넣고(이슈 #2371),
+    그 요청이 머지되면 워커의 머지 재개(`batch.resume_on_merge`)가 이 이슈를 깨운다(이슈 #2360) — 산 세션이면 그 세션에 글을 넣고(이슈 #2371),
     없으면 세션을 다시 띄운다. 새로 뜬 세션이 할 일은 발사
     프롬프트의 로그 창에 실리는 `[머지 충돌 예측 — 대기]` 줄이 말한다. 나머지는 로그 한 줄 + 409 다 — 로그를 남기는
     이유는 같다: 이 응답을 받은 세션이 끝난 뒤 다음에 뜨는 세션이 왜 등록이 안 됐는지 읽어야 한다.
@@ -484,6 +484,7 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
     대개 닫힌 이슈 위에서 뜬다(등록이 곧 인계라 세션이 등록 직후 닫는다 — 11-06 #1524 실측). 다시 열지 않으면 연속 수리의
     실제 자리에서 `--wait` 가 늘 거절된다. 머지가 아직 안 끝났으니 열림이 사실이기도 하다. 선행 쪽은 `done` 이어도
     건다(`allow_done`): 기다릴 상대 이슈도 같은 이유로 대개 이미 `done` 이다."""
+    import issues     # 지연 import — `_track_kind` 와 같은 자리
     iid = row["id"]
     target = merge_predict.wait_target(pred, iid) if pred["status"] == "queue_conflict" else None
     halt = _halt_line(conn, repo)
@@ -500,6 +501,10 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
             # 조건부로 연다 — 그새 사람이 상태를 바꿨으면 덮지 않는다(그때는 그 상태 그대로 둔다)
             if tracker.update(conn, iid, state="open", end_kind="", expect={"state": "done"}):
                 tracker.add_log(conn, iid, "[머지 충돌 예측 — 대기] 완료였던 이슈를 다시 열었다 — 머지 재개는 열린 이슈만 깨운다")
+        if why is None:
+            # 무엇을 기다리는지 남긴다(이슈 #2360) — 머지 재개가 이 요청이 아닌 착지를 거른다. 표식보다 먼저다: 사건 없는
+            # 표식은 선행 이슈의 아무 머지에나 깬다.
+            tracker.add_event(conn, issues.CONFLICT_WAIT_EV, issue_id=iid, detail=str(target["rid"]))
         if why is None and not (tracker.add_issue_tag(conn, iid, batch.WAIT_MERGE_TAG)
                                 or batch.WAIT_MERGE_TAG in (tracker.get(conn, iid)["tags"] or "").split(",")):
             why = "wait:merge 표식을 달지 못했다(그새 이슈가 닫혔다)"

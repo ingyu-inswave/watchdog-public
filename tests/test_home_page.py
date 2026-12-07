@@ -125,6 +125,30 @@ def test_root_stays_now_when_not_chosen(monkeypatch):
     assert st == 200 and loc == "" and "<h1>지금" in body
 
 
+# ── 여는 길 기록(이슈 #20025) ──
+
+def test_nav_mark_keeps_known_words_only():
+    hdr = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-User": "?1", "Sec-CH-UA-Mobile": "?1"}
+    assert console.nav_mark(hdr, "h:1", "") == "site:cross-site,mode:navigate,user:1,ref:-,reload:0,mobile:1"
+    bad = console.nav_mark({"Sec-Fetch-Site": "x ua=headless", "Cache-Control": "max-age=0"}, "h:1", "")
+    assert bad == "site:other,mode:-,user:0,ref:-,reload:1,mobile:0"
+    for ref, base, want in (("https://h:1/issues?q=secret", "", "in"), ("https://o/issues", "", "out"), ("https://[", "", "out"),
+                            ("https://h:1/w/c/a/issues", "/w/c/a", "in"), ("https://h:1/w/portal", "/w/c/a", "out")):
+        got = console.nav_mark({"Referer": ref}, "h:1", base)
+        assert f",ref:{want}," in got and "secret" not in got, ref
+
+
+def test_root_log_line_carries_nav_tail_only_for_root(tmp_path, monkeypatch):
+    log = tmp_path / "nav.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    with LiveConsole() as lc:
+        lc.get_raw("/", headers=OUTSIDE)
+        lc.get_raw("/favicon.ico", headers=OUTSIDE)
+    root, other = log.read_text().splitlines()[:2]
+    assert re.match(r"^\S+ \S+ GET / hdr_token=N -> 200 nav=site:none,mode:navigate,", root), root
+    assert "nav=" not in other
+
+
 # ── 고치기 화면 ──
 
 def _page(monkeypatch, home):

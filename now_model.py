@@ -51,7 +51,8 @@ def next_pans(conn, iid, cap=CHAIN_CAP):
     sql = _NEXT_SQL + clause + " ORDER BY id"
     out, seen, cur = [], {int(iid)}, int(iid)
     while len(out) < cap:
-        r = next((x for x in conn.execute(sql, (cur, cur, cur, day)) if not _outside_idle(x, cur)), None)
+        r = next((x for x in conn.execute(sql, (cur, cur, cur, day))
+                  if not _outside_idle(x, cur) and not _awaits_elsewhere(conn, x, cur)), None)
         if r is None or r["id"] in seen:
             break
         seen.add(r["id"])
@@ -80,6 +81,16 @@ def _outside_idle(row, cur):
     뺀다(이슈 #1799, `next_pans`)."""
     return (row["parent_id"] == cur and tracker.is_outside(row)
             and WAIT_MERGE not in (row["tags"] or "").split(","))
+
+
+def _awaits_elsewhere(conn, row, cur):
+    """`merge-request --wait` 로 `cur` 아닌 이슈의 머지 요청을 기다리는 행인가 — `cur` 가 머지돼도 깨지 않으니(이슈 #2360,
+    `batch.merge_waiters`) 「끝나면 →」에서 뺀다. 지난 `--wait` 의 선행이 남아 앞서 기다렸던 이슈 밑에도 걸린다."""
+    if WAIT_MERGE not in (row["tags"] or "").split(","):
+        return False
+    import issues     # 지연 import — issues 가 화면 모듈을 끌고 온다
+    req = issues.awaited_open_request(conn, row["id"])
+    return req is not None and req["issue_id"] != cur
 
 
 def last_sessions(conn, ids):

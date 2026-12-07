@@ -480,6 +480,30 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk>.sc-body .md h6{margin:calc(var(--zk) * 10) 0 calc(var(--zk) * 4)}
 #sessionchat.talk>.sc-body .md hr{margin:calc(var(--zk) * 8) 0}
 #sessionchat.talk>.sc-body .md pre:not(.cblk pre){margin:calc(var(--zk) * 7) 0;padding-top:calc(var(--zk) * 9);padding-bottom:calc(var(--zk) * 9)}
+/* 흐름 안에 남은 고정 크기 글자(이슈 2327) — 셸 `.pill`(11.5px)을 쓰는 첨부 파일 알약·「지워진 파일」, 셸 `code`·`.meta`(12px)를 쓰는
+   본문 속 코드와 「배경 작업 끝 알림」, 셸 `.btn.sm` 을 쓰는 [다 보기]가 57% 에서도 100% 크기로 튀었다. 100% 는 셸 값 그대로다.
+   파일 알약은 터치 높이 44 도 같은 비율로 줄되 `--hit` 24px 이 받친다. 그림·영상·음성 칸과 재생 단추(44px)는 글자가 아니라
+   내용과 조작이라 크기 조절을 안 따른다(이슈 2326 의 「그림·영상은 그대로」와 같은 줄). 알약이 글자와
+   함께 커지면 긴 파일 이름이 폰 폭을 넘으므로(48자 이름 171% 에서 621px) 줄 폭을 넘을 때만 이름을 접는다 — 첨부 칸 320px 상한은
+   그림·영상 몫이라 파일 알약에서는 푼다 */
+#sessionchat.talk>.sc-body .pill{font-size:calc(var(--zk) * 11.5);padding:calc(var(--zk) * 2) calc(var(--zk) * 8)}
+#sessionchat.talk>.sc-body .tm-file{padding:calc(var(--zk) * 6) calc(var(--zk) * 11);gap:calc(var(--zk) * 4);margin-top:calc(var(--zk) * 4);
+  max-width:100%;white-space:normal;overflow-wrap:anywhere;border-radius:calc(var(--zk) * 22)}
+#sessionchat.talk>.sc-body .tm-file>*{flex:none}
+#sessionchat.talk>.sc-body .tm-att:has(>.tm-file){width:auto}
+#sessionchat.talk>.sc-body code,#sessionchat.talk>.sc-body .ln.other .meta{font-size:var(--fs-meta)}
+/* 누르는 줄·단추의 높이도 같다 — 「발사 글」 접힘 줄, [앞 회차 불러오기], [다 보기], 「HANDOFF 보기」. 세 갈래(기본·터치·넓은 창 마우스)는
+   셸 `.btn`·`.btn.sm`·`summary` 가 그 갈래에서 주는 값이다 */
+#sessionchat.talk>.sc-body details.turn>summary{min-height:max(var(--hit),var(--rowz))}
+#sessionchat.talk>.sc-body .older .btn{min-height:calc(var(--zk) * 40);padding-top:calc(var(--zk) * 9);padding-bottom:calc(var(--zk) * 9)}
+#sessionchat.talk>.sc-body .more200>.btn{font-size:calc(var(--zk) * 13.5);min-height:calc(var(--zk) * 34);padding-top:calc(var(--zk) * 5);padding-bottom:calc(var(--zk) * 5)}
+@media (pointer:coarse){
+  #sessionchat.talk>.sc-body :is(.tm-file,.older .btn,.more200>.btn,.ho>summary){min-height:max(var(--hit),calc(var(--zk) * 44))}
+}
+@media (pointer:fine) and (min-width:1180px){
+  #sessionchat.talk>.sc-body .older .btn{min-height:calc(var(--zk) * 32);padding-top:calc(var(--zk) * 5);padding-bottom:calc(var(--zk) * 5);line-height:calc(var(--zk) * 20)}
+  #sessionchat.talk>.sc-body .more200>.btn{font-size:calc(var(--zk) * 12.5);min-height:calc(var(--zk) * 28);padding-top:calc(var(--zk) * 3);padding-bottom:calc(var(--zk) * 3);line-height:calc(var(--zk) * 20)}
+}
 /* 폰 흐름의 도구 이력은 보조 줄(이슈 2342) — 묶음 머리는 터치 `--rowz`(48) 대신 28 기준으로 서고 글자·아이콘은 도구 한 줄과 같은
    `--fs-meta` 다(100% 에서 12px, 세션 글 13.5px 아래). 누름 바닥 `--hit` 24px(WCAG 2.5.8)은 그대로 받친다. 세션 글 덩어리는 위아래
    바깥 여백과 첫·끝 문단 여백을 2 로 줄여 덩어리 사이가 좁아진다. 이어 쓴 세션 글(`.cont` — 서버 `talkview.render_items` 가

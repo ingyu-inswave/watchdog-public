@@ -8030,22 +8030,43 @@ def _merge_already_landed(conn, iid):
 # 자기 머지 대기(이슈 #1779 D2-3)의 사건 이름 — 판 3 의 매일 점검이 이 글자로 센다. 대기는 `_handoff_wait_merge` 가,
 # 깸은 착지 때 같은 이슈를 깨우는 머지 재개(Task 9)가 남긴다.
 SELF_WAIT_EV, SELF_WOKEN_EV = "self_merge_wait", "self_merge_woken"
+# 충돌 상대의 머지를 기다리기로 한 사건(이슈 #2360) — `merge-request --wait`(`merge_queue._blocked_by_prediction`)가 남기고
+# detail 은 기다리는 머지 요청 번호다. 깸 사건은 없다 — 그 요청이 열려 있는 동안만 뜻이 있다(`awaited_open_request`).
+CONFLICT_WAIT_EV = "conflict_merge_wait"
+
+
+def _last_merge_wait(conn, iid: int):
+    """이 이슈의 머지 대기 사건 가운데 가장 최근 것(`kind`·`detail`), 없으면 None. 태그 `wait:merge` 하나를 두 대기가 같이
+    쓰므로 나중에 건 쪽이 지금 뜻이다. 순서는 행 번호로 잰다 — 시각은 초 단위라 같은 초의 대기·깸을 못 가른다."""
+    return conn.execute(
+        "SELECT kind, detail FROM session_event WHERE issue_id=? AND kind IN (?,?,?) ORDER BY id DESC LIMIT 1",
+        (iid, SELF_WAIT_EV, SELF_WOKEN_EV, CONFLICT_WAIT_EV)).fetchone()
 
 
 def self_merge_waiting(conn, iid: int) -> bool:
-    """이슈가 **자기** 머지 착지를 기다리나(이슈 #1779 D2-3) — 태그 `wait:merge` 가 있고, 이 이슈의 사건
-    `self_merge_wait`·`self_merge_woken` 가운데 가장 최근 것이 `self_merge_wait` 다.
+    """이슈가 **자기** 머지 착지를 기다리나(이슈 #1779 D2-3) — 태그 `wait:merge` 가 있고, 이 이슈의 머지 대기 사건
+    가운데 가장 최근 것(`_last_merge_wait`)이 `self_merge_wait` 다.
 
     태그만으로는 못 가른다. `merge-request --wait` 가 같은 태그를 이슈 자신에 달아 「선행 이슈 M 의 머지를
-    기다린다」를 뜻하고(사건 없음), 태그만 보면 M 을 기다리는 이슈가 자기 옛 머지 착지에 깬다. 사건 순서는 행 번호로
-    잰다 — 시각은 초 단위라 같은 초의 대기·깸을 못 가른다."""
+    기다린다」를 뜻하고(사건은 `conflict_merge_wait`), 태그만 보면 M 을 기다리는 이슈가 자기 옛 머지 착지에 깬다."""
     row = tracker.get(conn, iid)
     if row is None or "wait:merge" not in (row["tags"] or "").split(","):
         return False
-    last = conn.execute(
-        "SELECT kind FROM session_event WHERE issue_id=? AND kind IN (?,?) ORDER BY id DESC LIMIT 1",
-        (iid, SELF_WAIT_EV, SELF_WOKEN_EV)).fetchone()
-    return last is not None and last[0] == SELF_WAIT_EV
+    last = _last_merge_wait(conn, iid)
+    return last is not None and last["kind"] == SELF_WAIT_EV
+
+
+def awaited_open_request(conn, iid: int) -> dict | None:
+    """`merge-request --wait` 로 기다리는 머지 요청 행(이슈 #2360) — 아직 열려 있을 때만, 아니면 None.
+
+    None 은 「거를 근거가 없다」다: 사건이 없거나(`--dep`+`wait:merge` 로 건 대기, 고치기 전의 `--wait`) 마지막 대기가 자기
+    머지 대기이거나 그 요청이 끝났다(착지·실패·취소). 끝난 요청으로 거르면 실패 뒤 새 번호로 다시 올린 요청이나, 그 요청
+    착지 때 못 깨운 대기자의 다음 착지를 놓쳐 영영 선다. 태그는 부르는 쪽이 본다."""
+    last = _last_merge_wait(conn, iid)
+    if last is None or last["kind"] != CONFLICT_WAIT_EV or not (last["detail"] or "").isdigit():
+        return None
+    req = tracker.merge_req(conn, int(last["detail"]))
+    return req if req is not None and req["state"] in tracker.MERGE_OPEN_STATES else None
 
 
 def _landed_merge_wait_note(conn, iid, bin_):

@@ -211,6 +211,30 @@ def entry_nav(headers):
     return headers.get("Sec-Fetch-Site") == "none" and headers.get("Sec-Fetch-Mode") == "navigate"
 
 
+_NAV_SITES = ("none", "same-origin", "same-site", "cross-site")
+_NAV_MODES = ("navigate", "cors", "no-cors", "same-origin", "websocket")
+
+
+def nav_mark(headers, host, base):
+    """`/` 를 어느 길로 열었나(이슈 #20025) — `ops.log` 꼬리 ` nav=…` 의 값. 요청 머리는 무엇이든 들어올 수 있어 정해진 낱말만
+    적고(없으면 `-`, 낯선 값은 `other`) `Referer` 는 주소를 남기지 않고 자리만 적는다 — `-` 없음, `in` 이 관제소(`host` 의 접두
+    `base` 아래), `out` 그 밖. `reload` 는 새로고침 때 브라우저가 싣는 `Cache-Control`, `mobile` 은 폰 브라우저의 `Sec-CH-UA-Mobile` 이다."""
+    def word(name, known):
+        v = (headers.get(name) or "").strip().lower()
+        return v if v in known else ("other" if v else "-")
+    ref = headers.get("Referer") or ""
+    if ref:
+        try:
+            r = urllib.parse.urlsplit(ref)
+            ref = "in" if host and r.netloc == host and (r.path or "/").startswith(base + "/") else "out"
+        except ValueError:
+            ref = "out"
+    fresh = (headers.get("Cache-Control") or "").strip().lower() in ("max-age=0", "no-cache")
+    return (f"site:{word('Sec-Fetch-Site', _NAV_SITES)},mode:{word('Sec-Fetch-Mode', _NAV_MODES)},"
+            f"user:{int(headers.get('Sec-Fetch-User') == '?1')},ref:{ref or '-'},"
+            f"reload:{int(fresh)},mobile:{int(headers.get('Sec-CH-UA-Mobile') == '?1')}")
+
+
 def absorbed_dest(path, query):
     """흡수된 `path`(`ABSORBED` 의 키)가 보낼 주소. 질의를 옮기는 흡수는 `/chat`·`/calendar` 둘이다.
     `/chat` — 질의에 빈 값이 아닌 `space` 가 있으면 방 화면 `/assist/chat?` 뒤에 질의를 **원문 그대로** 붙인다.
@@ -235,9 +259,11 @@ def _log(method, path, tok_hdr, code):
     """감사 로그(토큰 값 미기록 — 존재 여부만). UA 원문은 기록하지 않는다 —
     요청 헤더라 무엇이든 들어올 수 있고, 필요한 것은 거를지 말지뿐이다(이슈
     #731) — `HeadlessChrome` 이 있으면 줄 끝(` -> {code}` 뒤)에 ` ua=headless`
-    만 붙인다. 줄 머리 모양은 그대로다 — 열람률 측정 스크립트(views.py·
+    만 붙인다. `/` 요청에는 ` nav=…`(`nav_mark`)도 붙는다. 줄 머리 모양은 그대로다 — 열람률 측정 스크립트(views.py·
     follow.py)가 머리부터 re.match 한다."""
     suffix = " ua=headless" if "HeadlessChrome" in getattr(_REQ, "ua", "") else ""
+    if getattr(_REQ, "nav", ""):                 # `/` 를 어느 길로 열었나(`nav_mark`, 이슈 #20025)
+        suffix = " nav=" + _REQ.nav + suffix
     if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
         suffix = " via=relay" + suffix
     path = permask.redact(path)            # 권한 창 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
@@ -3235,7 +3261,7 @@ class Handler(BaseHTTPRequestHandler):
             self._do_get()
         finally:
             config.set_request_base(None)
-            _REQ.via = ""
+            _REQ.via = _REQ.nav = ""
             auth.clear()
             changes.end()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
@@ -3244,6 +3270,10 @@ class Handler(BaseHTTPRequestHandler):
         _REQ.ua = self.headers.get("User-Agent", "")
         try:
             u = urllib.parse.urlparse(self.path)
+            if u.path == "/":
+                origin = tlsserve.relay_origin(self) or ""
+                _REQ.nav = nav_mark(self.headers, urllib.parse.urlsplit(origin).netloc or self.headers.get("Host", ""),
+                                    config.base_path())
             ui.set_request_path(_app_path(u.path))   # 서브탭 aria-current 의 page/true 가르기(이슈 #2308) — 요청마다 덮어쓴다
             q = urllib.parse.parse_qs(u.query)
             # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.

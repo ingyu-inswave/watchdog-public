@@ -3633,7 +3633,8 @@ details.tlmore[open]>summary{margin-bottom:2px}
 /* 새 이슈 판(이슈 #2344 판 3, 판단 22~30·45, r1 점검 문항 27·28) — newissue.sheet 의 `form#new.ni` 와 web/newissue.js. 세 보기가
    같은 판 하나를 쓴다: 1180px 이상은 화면 오른쪽에 붙는 판(폭 440px, 위아래 꽉, 판 안 스크롤), 그 아래는 아래 시트 92% + 가림막.
    JS 가 없으면 `#new`(:target)가 판을 세우고, JS 가 있으면(`html.ni-js`) `.on` 만 세운다 — replaceState 로 해시를 떼도 :target 은
-   안 풀리는 브라우저가 있어 두 규칙을 가른다. 누르는 자리는 마우스 32px·터치 44px(판 바닥 단추는 터치 48px). 색은 토큰만. */
+   안 풀리는 브라우저가 있어 두 규칙을 가른다. 누르는 자리는 마우스 32px·터치 44px(판 바닥 단추는 터치 48px). 색은 토큰만.
+   판 규칙은 `form.ni` 로 쓴다 — 맨 `.ni` 는 코드 색칠(pygments)의 `span.ni` 에 걸려 `#731` 같은 글자를 숨긴다(이슈 #20023). */
 .ni-new{display:none;align-items:center;gap:6px;min-height:32px;box-sizing:border-box;margin-left:auto;padding:0 12px;
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-size:14px;
   text-decoration:none;white-space:nowrap}
@@ -3641,20 +3642,20 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .ni-new:hover{background:var(--surface-2)}
 .ni-new:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @media (min-width:1180px){.ni-new{display:inline-flex}}
-.ni{display:none;position:fixed;z-index:72;flex-direction:column;box-sizing:border-box;min-height:0;margin:0;
+form.ni{display:none;position:fixed;z-index:72;flex-direction:column;box-sizing:border-box;min-height:0;margin:0;
   background:var(--surface);color:var(--text);font-size:14px;line-height:1.5;--ni-ctl:32px}
 html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .ni-scrim{display:none;position:fixed;inset:0;z-index:71;background:var(--scrim)}
 @media (min-width:1180px){
-  .ni{top:0;right:0;bottom:0;width:440px;border-left:1px solid var(--border);box-shadow:var(--pop-shadow)}
+  form.ni{top:0;right:0;bottom:0;width:440px;border-left:1px solid var(--border);box-shadow:var(--pop-shadow)}
 }
 @media (max-width:1179px){
-  .ni{left:0;right:0;bottom:0;height:92vh;height:92dvh;border-top:1px solid var(--border);border-radius:16px 16px 0 0;
+  form.ni{left:0;right:0;bottom:0;height:92vh;height:92dvh;border-top:1px solid var(--border);border-radius:16px 16px 0 0;
     box-shadow:var(--pop-shadow);padding-bottom:env(safe-area-inset-bottom)}
   html:not(.ni-js) .ni:target+.ni-scrim,.ni.on+.ni-scrim{display:block}
   html.ni-open,html.ni-open body{overflow:hidden}
 }
-@media (pointer:coarse){.ni{--ni-ctl:44px}}
+@media (pointer:coarse){form.ni{--ni-ctl:44px}}
 .ni-h{display:flex;align-items:flex-start;gap:12px;padding:16px;flex:none}
 .ni-hx{flex:1;min-width:0}
 .ni-h h2{margin:0;font-size:16px;font-weight:600;line-height:1.5}

@@ -2978,7 +2978,7 @@ def steward_expire(now=None):
     return (1, title) if title else (0, "")
 
 
-def merge_waiters(conn, issue_id):
+def merge_waiters(conn, issue_id, rid=0):
     """`wait:merge` 로 #issue_id 의 머지를 기다리는 이슈들(id 순), (열린 것,
     hold 인 것) 두 목록.
 
@@ -2999,7 +2999,12 @@ def merge_waiters(conn, issue_id):
     크다). ② 머지된 이슈 말고도 미완 확정 선행이 남은 대기자는 아직 띄우지
     않는다 — 그 선행이 머지되면 그때 이 함수가 다시 고른다(머지된 이슈는
     워커가 도는 시점에 아직 done 이 아닐 수 있어 셈에서 뺀다). 둘 다 조용히
-    빼면 영구 대기라 호출자가 로그로 남기게 따로 돌려준다."""
+    빼면 영구 대기라 호출자가 로그로 남기게 따로 돌려준다.
+
+    ③ `merge-request --wait` 로 다른 요청을 기다리는 대기자도 깨우지 않는다(이슈 #2360, `_awaits_other`) — `rid` 는
+    착지한 머지 요청 번호다(0 이면 모른다). 선행은 `--wait` 마다 쌓여, 이슈만 보면 앞서 기다렸던 이슈의 아무 머지에나
+    깨고 태그까지 떼여 진짜 대기가 풀린다. 이 행에는 `awaits`(기다리는 요청 행)가 더 실린다 — 막힌 것이 아니라 제 머지가
+    아직 안 온 것이라 부르는 쪽이 실패로 세지 않는다."""
     # 보관 중인 것은 깨우지 않는다(이슈 #712, push 축과 같은 이유). 머지는
     # 발사 시각이 사람 손 밖이라 그 의미가 더 크다 — 바로 아래 `hold` 를
     # 따로 돌려주는 것과 달리, 보관은 **돌아올 날이 이미 정해져 있어** 영구
@@ -3017,6 +3022,11 @@ def merge_waiters(conn, issue_id):
         if issues.self_merge_waiting(conn, r["id"]):
             # 자기 머지를 기다리는 판(이슈 #1779 D2-3)은 부모·선행 머지에 먼저 깨지 않는다 — 깨우는 것은 제 머지다.
             held.append({**r, "hold_why": "자기 머지 대기라"})
+            continue
+        awaits = _awaits_other(conn, r["id"], issue_id, rid)
+        if awaits:
+            held.append({**r, "awaits": awaits, "hold_why": f"기다리는 요청은 큐 {awaits['id']}"
+                         f"(#{awaits['issue_id']} {awaits['branch']})라"})
             continue
         if _req_held(conn, r):
             # 요건(이슈 #1556)은 깨우지 않되 조용히 빼지 않는다 — `push_waiters` 와 같은 이유. 자기 머지 기록이 있는
@@ -3040,6 +3050,19 @@ def merge_waiters(conn, issue_id):
             continue
         waiting.append(r)
     return waiting, held
+
+
+def _awaits_other(conn, iid: int, merged_issue: int, rid: int) -> dict | None:
+    """`merge-request --wait` 를 건 대기자 `iid` 가 이 착지 말고 다른 요청을 기다리면 그 요청 행, 아니면 None(이슈 #2360).
+
+    기다리는 요청이 열려 있을 때만 거른다(`issues.awaited_open_request`). 착지 번호를 모르면(`rid` 0 — 팀 받기가 전하는
+    남의 PC 머지) 기다리는 요청의 이슈인지로 가른다."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    req = issues.awaited_open_request(conn, iid)
+    if req is None:
+        return None
+    mine = _lands_awaited(conn, rid, req["id"]) if rid else req["issue_id"] == merged_issue
+    return None if mine else req
 
 
 class MergeResume(tuple):
@@ -3075,7 +3098,9 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     건 세션은 살아 있어 발사가 늘 `launch-blocked` 로 끝났다. 넣었으면 태그를 떼고 `.delivered` 로 센다. 못 넣었으면 태그를
     두고 `[머지 재개 실패]` 를 남긴다(승인 창에 걸렸으면 사람 알림 한 통 더).
     `pan`(머지 요청의 판 번호, 없으면 0)·`base`(머지 기준 브랜치)는 그 앞머리 글에만 쓴다. `rid` 는 착지한 머지 요청
-    번호다(0 이면 모른다) — 자기 대기는 기다리기로 한 그 요청의 착지에만 깬다(`_resume_self`).
+    번호다(0 이면 모른다) — 자기 대기는 기다리기로 한 그 요청의 착지에만 깬다(`_resume_self`). `merge-request --wait` 로
+    다른 요청을 기다리는 대기자도 그렇다(이슈 #2360) — 태그를 둔 채 그 이슈 로그에 `[머지 대기 유지]` 한 줄만 남기고
+    요약·알림에는 싣지 않는다. 실패 머리로 적으면 이슈 화면이 「자동 길이 못 띄운」 판으로 읽는다.
     `wake_self=False` 면 같은 이슈 깨우기를 건너뛴다(`.own` 은 "") — 팀 받기가 남의 PC 의 머지 완료 줄로 부를 때다
     (이슈 #2294 판 5 결함 1, `teamapply.run_after`). 머지된 이슈 자신은 머지한 PC 의 워커가 이미 봤다.
 
@@ -3086,9 +3111,13 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     launched, delivered, lines = 0, 0, []
     where = f"#{issue_id} {branch}".strip()
     try:
-        waiting, held = merge_waiters(conn, issue_id)
+        waiting, held = merge_waiters(conn, issue_id, rid)
         for row in held:
             why = row["hold_why"]
+            if row.get("awaits"):
+                tracker.add_log(conn, row["id"], f"[머지 대기 유지] {where} 머지 완료({sha[:7]}) — {why} "
+                                                 "깨우지 않는다(그 요청이 착지하면 깨운다)")
+                continue
             tracker.add_log(conn, row["id"],
                             f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — "
                             f"{why} 깨우지 않는다(태그 유지)")

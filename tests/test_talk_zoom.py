@@ -401,3 +401,24 @@ def test_flow_row_heights_and_gaps_follow_the_font_size():
     assert "#sessionchat.talk>.sc-body .ln:not(.tool):not(.day):not(.mine):not(.end){padding-top:calc(var(--zk) * 4)" in css
     # 아이콘 위 2px 도 같다 — 도구 줄 아이콘은 셸이 0 으로 두므로(`.ln.tool>.msr`) 빼야 100% 에서 1px 내려가지 않는다(독립 확인 회차 1)
     assert "#sessionchat.talk>.sc-body .ln:not(.tool)>.msr{margin-top:calc(var(--zk) * 2)}" in css
+
+
+def test_flow_file_pill_and_leftover_fixed_text_follow_the_font_size():
+    """이슈 #2327 — 첨부 파일 알약은 셸 `.pill`(11.5px, 터치 높이 44)을 그대로 써서 57% 에서도 100% 크기로 튀었다. 흐름 안 알약·
+    본문 속 코드·「배경 작업 끝 알림」·[다 보기] 글자를 `--zk`(100% 에서 1px) 비율로 — 터치 누름 높이는 24px 아래로 안 내린다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    flow = "#sessionchat.talk>.sc-body "
+    assert flow + ".pill{font-size:calc(var(--zk) * 11.5);padding:calc(var(--zk) * 2) calc(var(--zk) * 8)}" in css
+    chip = css.split(flow + ".tm-file{", 1)[1].split("}")[0]
+    assert "padding:calc(var(--zk) * 6) calc(var(--zk) * 11)" in chip and "gap:calc(var(--zk) * 4)" in chip
+    # 커진 알약의 긴 이름은 줄 폭을 넘을 때만 접는다(첨부 칸 320px 상한은 그림·영상 몫)
+    assert "max-width:100%;white-space:normal;overflow-wrap:anywhere" in chip
+    assert flow + ".tm-att:has(>.tm-file){width:auto}" in css
+    # 같은 무게라 알약 기본 줄보다 뒤여야 누르는 알약 여백(6·11)이 이긴다
+    assert css.index(flow + ".pill{") < css.index(flow + ".tm-file{")
+    coarse = css.split("@media (pointer:coarse){")[1:]
+    tap = flow + ":is(.tm-file,.older .btn,.more200>.btn,.ho>summary){min-height:max(var(--hit),calc(var(--zk) * 44))}"
+    assert any(tap in blk for blk in coarse)
+    assert flow + "details.turn>summary{min-height:max(var(--hit),var(--rowz))}" in css
+    assert flow + "code," + flow + ".ln.other .meta{font-size:var(--fs-meta)}" in css
+    assert flow + ".more200>.btn{font-size:calc(var(--zk) * 13.5);min-height:calc(var(--zk) * 34)" in css
