@@ -193,7 +193,7 @@ def _render(monkeypatch, pending, err="", window=(True, ""), running=""):
                         lambda repo="edge": (pending, err))
     monkeypatch.setattr(merge_queue, "push_window", lambda now=None: window)
     monkeypatch.setattr(merge_queue, "running_push_session",
-                        lambda jid: running)
+                        lambda jid, agents=None: running)
     return merge_queue.render_page("tok")
 
 
@@ -273,7 +273,7 @@ def test_help_sentence_replaced(monkeypatch):
 def test_pushed_and_raced_banners(monkeypatch):
     monkeypatch.setattr(merge_queue, "push_pending", lambda repo="edge": (0, ""))
     monkeypatch.setattr(merge_queue, "push_window", lambda now=None: (True, ""))
-    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid: "")
+    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid, agents=None: "")
     assert "지금 push 세션을 띄웠다" in merge_queue.render_page("t", pushed=True)
     assert "방금 먼저" in merge_queue.render_page("t", raced=True)
     plain = merge_queue.render_page("t")
@@ -295,6 +295,41 @@ def test_running_push_session_reads_last_run_and_agents(monkeypatch):
     assert batch.running_push_session(jid) == ""
     monkeypatch.setattr(dispatch, "agents", lambda: [])
     assert batch.running_push_session(jid) == ""
+
+
+def test_running_push_session_uses_given_agents_list(monkeypatch):
+    """화면 길은 콘솔 캐시를 함수로 준다 — 주면 ssh 를 안 탄다(이슈 #20060). 그 함수가 던지면 지금처럼 ""."""
+    conn = tracker.connect()
+    jid = _job_row(conn, ("0,1,2,3,4", "09:00"))
+    tracker.batch_mark_run(conn, jid, None, "", True, "세션 deadbeef 발사", consume=False)
+    conn.close()
+    monkeypatch.setattr(dispatch, "agents", lambda: (_ for _ in ()).throw(AssertionError("화면 길이 ssh 를 쳤다")))
+    rows = [{"id": "deadbeef", "kind": "background", "state": "working"}]
+    assert batch.running_push_session(jid, agents=lambda: rows) == "deadbeef"
+    assert merge_queue.running_push_session(jid, agents=lambda: rows) == "deadbeef"
+    rows[0]["state"] = "done"
+    assert batch.running_push_session(jid, agents=lambda: rows) == ""
+
+    def unknown():
+        raise RuntimeError("못 물어봄")
+    rows[0]["state"] = "working"
+    assert batch.running_push_session(jid, agents=unknown) == ""
+
+
+def test_render_page_hands_agents_to_the_push_lane(monkeypatch):
+    seen = []
+    monkeypatch.setattr(merge_queue, "push_pending", lambda repo="edge": (3, ""))
+    monkeypatch.setattr(merge_queue, "push_window", lambda now=None: (True, ""))
+    monkeypatch.setattr(merge_queue, "running_push_session",
+                        lambda jid, agents=None: seen.append(agents) or "deadbeef")
+
+    def fn():
+        return []
+    body = merge_queue.render_page("tok", agents=fn)
+    assert seen and all(a is fn for a in seen) and not _has_push_button(body, "edge")
+    seen.clear()
+    merge_queue.render_page("tok")
+    assert seen and all(a is None for a in seen)      # 함수를 안 주면 지금처럼 그 자리에서 묻는다
 
 
 def test_running_push_session_skips_folded_and_failed_rows(monkeypatch):
@@ -372,7 +407,7 @@ def test_render_page_fetches_at_most_once_a_minute(monkeypatch):
         return (0, "") if args[0] == "fetch" else (0, "3\n")
     monkeypatch.setattr(merge_queue, "_git", _git)
     monkeypatch.setattr(merge_queue, "push_window", lambda now=None: (True, ""))
-    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid: "")
+    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid, agents=None: "")
     a = merge_queue.render_page("tok")
     b = merge_queue.render_page("tok")
     assert "대기 커밋 3건" in a and "대기 커밋 3건" in b
@@ -438,7 +473,7 @@ def test_render_does_not_ask_the_window_for_a_windowless_repo(monkeypatch):
     monkeypatch.setattr(merge_queue, "push_window",
                         lambda now=None: (calls.append(1), (True, ""))[1])
     monkeypatch.setattr(merge_queue, "push_pending", lambda repo="edge": (3, ""))
-    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid: "")
+    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid, agents=None: "")
     merge_queue.render_page("tok")
     assert len(calls) == 1, "창을 보는 저장소는 edge 하나뿐이다"
 

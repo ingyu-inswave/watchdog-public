@@ -179,7 +179,8 @@ def test_shell_wiring_strings():
     assert ui.FRESH_JS in ui.SHELL_JS_PARTS and ui.SHELL_JS_PARTS[-1] == ui.FRESH_JS
     for s in ("pageshow", "visibilitychange", "pagehide", "/fresh?since=", "wait=1", "AbortController",
               "새 변경 있음 · 눌러서 새로 고침", "location.reload()", "wd.freshnote", "data-fresh-ignore",
-              "hasFocus", "'blur'", "'focus'", "data-sheet-target", "data-fresh-ok", "data-fresh-hold"):
+              "hasFocus", "'blur'", "'focus'", "data-sheet-target", "data-fresh-ok", "data-fresh-hold",
+              "/fresh?move=", "first-contentful-paint", "keepalive:true"):
         assert s in src, s
     assert "graceOn" in ui.KEYS_JS
 
@@ -221,3 +222,63 @@ def test_mark_wiring_strings():
         assert s in src, s
     assert "답함 · 보내는 중" in ui.DECIDE_JS and "못 보냈다 — 다시 눌러 주세요" in ui.DECIDE_JS
     assert "pendPut" in ui.DECIDE_JS and "pendDone" in ui.DECIDE_JS
+
+
+# ── 재는 줄(이슈 #20060 설계 2.1) ─────────────────────────────────────────────────
+
+def test_move_words_and_line():
+    assert _call('P.movePage("/", "")') == "now"
+    assert _call('P.movePage("/issues", "")') == "issues"
+    assert _call('P.movePage("/issues/12", "")') == "issue"
+    assert _call('P.movePage("/w/c/a/issues/12/talk", "/w/c/a")') == "talk"      # 사외 길 접두를 뗀다
+    assert _call('P.movePage("/w/c/a", "/w/c/a")') == "now"
+    assert _call('P.movePage("/issues/12/report", "")') == "other"
+    for p in ("merge", "decisions", "code"):
+        assert _call(f'P.movePage("/{p}", "")') == p
+    assert _call('P.moveHow("back_forward", false)') == "back"
+    assert _call('P.moveHow("reload", false)') == "reload"
+    assert _call('P.moveHow("prerender", false)') == "open"
+    assert _call('P.moveHow("navigate", true)') == "back"
+    assert _call('P.moveHow("reload", false, true)') == "auto"      # 스스로 건 다시 받기는 사람 다시 받기와 가른다
+    assert _call('P.moveHow("navigate", false, true)') == "open"
+    assert _call('P.moveMark("issue", "open", false, 120.4, 41.6)') == "page:issue,how:open,bf:0,paint:120,ttfb:42"
+    assert _call('P.moveMark("issue", "back", true, null, -1)') == "page:issue,how:back,bf:1,paint:-,ttfb:-"
+    assert _call('P.moveMark("now", "open", false, 600000.6, NaN)') == "page:now,how:open,bf:0,paint:-,ttfb:-"
+
+
+# 성능 API 와 답하는 fetch 를 단 위층 창 — 재는 줄(이슈 #20060). 답에 kinds:['*'] 를 실어도 다시 받기가 안 불려야 한다.
+_MOVE_PRE = r"""
+var refreshed = 0;
+window.location.pathname = '/w/issues/12'; window.WD_BASE = '/w';
+window.performance = {getEntriesByType: function(t){ return t === 'navigation' ? [{type: 'navigate', responseStart: 41.6}] : []; },
+                      getEntriesByName: function(n){ return n === 'first-contentful-paint' ? [{startTime: 120.4}] : []; },
+                      now: function(){ return 1016; }};
+window.wdFresh = {refresh: function(){ refreshed++; }};
+globalThis.fetch = window.fetch = function(u){ calls.push(u); return Promise.resolve({status: 200, json: function(){
+  return Promise.resolve({seq: 9, boot: 'z', kinds: ['*'], iids: [], wait: 1}); }}); };
+"""
+
+
+def _live_move(pre, steps):
+    return _node(_LIVE + pre + str(ui.FRESH_JS) + "\n(async function(){ var o = {};\n" + steps
+                 + "\nconsole.log(JSON.stringify(o)); })();")
+
+
+def test_move_line_once_per_show_and_never_refreshes():
+    o = _live_move(_MOVE_PRE, """
+        await tick(); o.first = calls.slice(); o.refreshFirst = refreshed;
+        (H.win.pageshow || []).forEach(function(f){ f({persisted: true, timeStamp: 1000}); });
+        await tick(); o.after = calls.slice(); o.refreshed = refreshed;
+        (H.win.pageshow || []).forEach(function(f){ f({persisted: false}); });
+        await tick(); o.final = calls.length;
+    """)
+    m1 = "/w/fresh?move=page%3Aissue%2Chow%3Aopen%2Cbf%3A0%2Cpaint%3A120%2Cttfb%3A42"
+    m2 = "/w/fresh?move=page%3Aissue%2Chow%3Aback%2Cbf%3A1%2Cpaint%3A16%2Cttfb%3A-"
+    assert o["first"] == [m1] and o["refreshFirst"] == 0     # 한 줄, 답은 안 읽는다, 긴 대기 없음
+    assert o["after"] == [m1, m2] and o["refreshed"] == 1    # 되살아남 한 줄 — 다시 받기 1번은 pageshow 몫이다
+    assert o["final"] == 2                                   # 되살아나지 않은 pageshow 는 안 싣는다
+
+
+def test_move_line_only_from_top_window():
+    o = _live_move(_MOVE_PRE + "window.top = {};", "await tick(); o.n = calls.length;")
+    assert o == {"n": 0}                                     # 패널 iframe(chrome=0)은 안 싣는다

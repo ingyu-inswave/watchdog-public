@@ -6,13 +6,16 @@
 """
 import datetime as dt
 import os
+import random
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
+import config  # noqa: E402
 import merge_rows  # noqa: E402
 import merge_worker  # noqa: E402
+import tracker  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 4, 15, 0, 0)
 
@@ -203,6 +206,74 @@ def test_resolver_map_first_merge_after_failure():
             _mr(4, "failed", branch="y", detail=merge_worker.BRANCH_ABSENT_HEAD + "y"),
             _mr(6, "merged", branch="y", repo="claude", base="main")]
     assert merge_rows.resolver_map(rows) == {3: 5, 4: 6}
+
+
+def _resolver_map_ref(rows):
+    """옛 `merge_rows.resolver_map`(이슈 #20060 전) — 새 함수가 같은 답을 내는지 대는 자."""
+    sup = merge_rows.merge_queue.superseded_fn(rows)
+    merged = [r for r in rows if r["state"] == "merged"]
+    out = {}
+    for f in rows:
+        if not sup(f):
+            continue
+        fid = int(f["id"])
+        same = [int(m["id"]) for m in merged if int(m["id"]) > fid
+                and (merge_rows._repo(m), m["branch"], m["base"]) == (merge_rows._repo(f), f["branch"], f["base"])]
+        if not same:
+            same = [int(m["id"]) for m in merged if int(m["id"]) > fid and m["branch"] == f["branch"]
+                    and merge_rows._repo(m) != merge_rows._repo(f)]
+        if same:
+            out[fid] = min(same)
+    return out
+
+
+def test_resolver_map_matches_reference_on_edge_rows():
+    a = merge_worker.BRANCH_ABSENT_HEAD
+    rows = [
+        _mr(1, "failed", branch="x"), _mr(5, "merged", branch="x"), _mr(8, "merged", branch="x"),   # 뒤 머지 가운데 가장 작은 것
+        _mr(9, "merged", branch="t"), _mr(10, "failed", branch="t"),                                # 머지가 실패보다 앞 — 해소 아님
+        _mr(4, "failed", branch="y", detail=a + "y"), _mr(7, "merged", branch="y", repo="watchdog", base="main"),
+        _mr(6, "merged", branch="y", repo="claude", base="main"),                                   # 다른 저장소 여럿 — 가장 작은 것
+        _mr(11, "failed", branch="z", detail=a + "z"), _mr(12, "merged", branch="z", repo="claude"),
+        _mr(15, "merged", branch="z"),                                                              # 같은 키가 있으면 같은 키가 이긴다
+        _mr(20, "failed", branch="w", detail=a + "w"), _mr(22, "merged", branch="w", base="main"),  # 같은 저장소 다른 base — 아님
+        _mr(30, "failed", branch="v", repo=""), _mr(31, "merged", branch="v", repo=config.MERGE_REPO_DEFAULT),  # 빈 저장소 = 기본값
+        _mr(40, "failed", branch="u"), _mr(41, "merged", branch="u", repo="claude"),                # 브랜치 없음 사유가 아니면 남의 저장소 머지는 아님
+        _mr(50, "canceled", branch="x"), _mr(51, "waiting", branch="x"),
+    ]
+    assert merge_rows.resolver_map(rows) == _resolver_map_ref(rows) == {1: 5, 4: 6, 11: 15, 30: 31}
+
+
+def test_resolver_map_matches_reference_on_random_rows():
+    rnd = random.Random(20060)
+    for _ in range(400):
+        rows = [{"id": i, "state": rnd.choice(["merged", "failed", "failed", "canceled", "waiting"]),
+                 "repo": rnd.choice(["", "edge", "claude", "watchdog"]), "branch": rnd.choice(["a", "b", "c"]),
+                 "base": rnd.choice(["main", "develop"]),
+                 "detail": rnd.choice(["", merge_worker.BRANCH_ABSENT_HEAD + " x", "게이트 종료코드 1"])}
+                for i in range(1, rnd.randint(1, 40))]
+        rnd.shuffle(rows)
+        assert merge_rows.resolver_map(rows) == _resolver_map_ref(rows), rows
+
+
+def test_resolver_map_matches_reference_on_copy():
+    """라이브 DB 사본의 모든 행 — `MQ_COPY_DB` 가 있을 때만(`tests/test_merge_queue.py` 의 조각 시간 시험과 같은 손잡이)."""
+    path = os.environ.get("MQ_COPY_DB")
+    if not path:
+        pytest.skip("MQ_COPY_DB 없음 — 라이브 사본에서만 잰다")
+    c = tracker.connect(path)
+    try:
+        rows = tracker.merge_reqs(c)
+    finally:
+        c.close()
+    assert merge_rows.resolver_map(rows) == _resolver_map_ref(rows)
+
+
+def test_done_items_uses_given_resolver(monkeypatch):
+    rows = [_mr(3, "failed", branch="x"), _mr(5, "merged", branch="x")]
+    monkeypatch.setattr(merge_rows, "resolver_map", lambda rows: (_ for _ in ()).throw(AssertionError("다시 셌다")))
+    out = merge_rows.done_items(_facts(rows=rows), {}, resolved={3: 5})
+    assert [it["folded"] for it in out["items"] if it["id"] == 5] == [[3]]
 
 
 def _sup(*ids):

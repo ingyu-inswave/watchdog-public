@@ -244,6 +244,18 @@ def test_render_page_lists_requests(conn):
     assert "머지 실행" not in html
 
 
+def test_page_counts_resolvers_once(conn, monkeypatch):
+    """오늘 끝남은 두 번 고르지만 해소 맵은 화면 한 장에 한 번 센다(이슈 #20060 설계 2.2)."""
+    import merge_rows
+    real, calls = merge_rows.resolver_map, []
+    monkeypatch.setattr(merge_rows, "resolver_map", lambda rows: calls.append(1) or real(rows))
+    iid = tracker.create(conn, "이슈", size="M")
+    tracker.merge_req_mark(conn, tracker.merge_req_create(conn, iid, "i-x", "초록"), "failed", "게이트 종료코드 1")
+    tracker.merge_req_mark(conn, tracker.merge_req_create(conn, iid, "i-x", "초록"), "merged", "")
+    merge_queue.render_page("T")
+    assert calls == [1]
+
+
 def test_card_shows_queue_id_and_reserves_hash_for_issues(conn):
     """요청 id 는 `큐 N`, `#` 은 이슈 번호 전용(2026-09-14) — 그 전엔 카드 어디에도
     요청 id 가 없어 사람이 "372" 를 찾을 곳이 없었다. 양 상태로 잰다: 큐 id 가

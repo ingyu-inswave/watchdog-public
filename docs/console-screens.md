@@ -123,6 +123,9 @@
 - **곧바로** — `wait` 가 없으면 `since` 뒤에 쌓인 것의 합 `{boot, seq, kinds, iids, wait:1}` 을 낸다. 탭이 보이게 되는 순간 한 번 묻는 데 쓴다.
 - **긴 대기** — `wait=1` 이면 자리를 잡고 최대 20초 기다려, 바뀌면 같은 JSON 을, 안 바뀌면 304 를 낸다. 304 면 화면은 곧바로 다시 잇는다.
 - **자리 없음** — 자리(8개)를 못 잡으면 곧바로 200 + `wait=0` 을 낸다. 화면은 그 답을 받아 5초 간격 묻기로 내려간다.
+- **재는 줄**(이슈 #20060) — `?move=page:<낱말>,how:<open|back|reload|auto>,bf:<0|1>,paint:<ms|->,ttfb:<ms|->`(다섯 칸, 이 차례, ms 는 0~600000 정수). `auto` 는 이 스크립트가 스스로 건 다시 받기(되살아난 뒤·탭 복귀·밀려온 변경 — `sessionStorage` `wd.move.auto` 표지)로 다시 실린 줄이라 사람이 누른 `reload` 와 가른다. 화면 낱말은 `now`·`issues`·`issue`·`talk`·`merge`·`decisions`·`code`·`other` 다. 서버는 `changes.move_mark` 로 정해진 낱말과 정수로만 다시 지어 `ops.log` 그 줄 꼬리 ` move=` 로 남기고, 꼴이 틀리면 ` move=bad` 하나로만 적는다. `/fresh` 줄은 질의를 적지 않는다. 사외 길로 온 줄은 같은 줄에 ` via=relay` 가 선다. 읽는 도구는 `tests/live/nav_report.py` 다.
+  - 처음 실림(`web/fresh.js`, `load` 한 번에 한 줄) — `how` 는 Navigation Timing `type`(`back_forward`→back, `reload`→reload, 그 밖→open), `bf:0`, `paint` 는 `first-contentful-paint` 의 `startTime`(아직 없으면 0.5초 간격 10번까지 다시 보고 끝내 없으면 `-`), `ttfb` 는 navigation 항목의 `responseStart`.
+  - 되살아남(`pageshow` persisted 한 번에 한 줄) — `how:back,bf:1`, `paint` 는 `pageshow` 의 `timeStamp` 에서 다음 그림(rAF 뒤 setTimeout 0)까지, `ttfb:-`. 위층 창만 싣고(패널 iframe 은 안 싣는다) 답은 읽지 않는다.
 
 긴 대기는 **보이고 포커스가 있는 위층 창**(`window.top === window`, `document.hasFocus()`, 낱말이 있는 화면)만 잇는다. 셸 번들은 패널 iframe(`chrome=0`)에도 실리고, 콘솔이 HTTP/1.0 이라 연결 하나가 호스트당 연결 상한(6)을 모든 창·탭과 `talk/flow`·세션 대화 기다림이 나눠 쓰기 때문이다. 데스크톱 Chrome 은 가려진 창도 `visible` 이라 보임만으로 가르면 창마다 연결을 하나씩 쥔다 — 그래서 포커스로 가른다(브라우저 하나에 긴 대기 하나). 가려지거나 `pagehide` 면 끊고, 창이 포커스를 잃으면(`blur`, 포커스가 이 문서 안 iframe 으로 간 것은 빼고) 끊는다. 포커스를 받으면(`focus`) 탭 복귀와 같이 곧바로 한 번 묻고 다시 잇는다. 폰은 보이면 곧 포커스라 그대로다. iframe 은 뒤로가기·탭 복귀만 하고, 부모가 다시 받으면 같이 새로 뜬다.
 

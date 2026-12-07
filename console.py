@@ -279,12 +279,18 @@ def _log(method, path, tok_hdr, code):
     요청 헤더라 무엇이든 들어올 수 있고, 필요한 것은 거를지 말지뿐이다(이슈
     #731) — `HeadlessChrome` 이 있으면 줄 끝(` -> {code}` 뒤)에 ` ua=headless`
     만 붙인다. `/` 요청에는 ` nav=…`(`nav_mark`)도 붙는다. 줄 머리 모양은 그대로다 — 열람률 측정 스크립트(views.py·
-    follow.py)가 머리부터 re.match 한다."""
+    follow.py)가 머리부터 re.match 한다. `/fresh?move=` 요청에는 ` move=…`(`changes.move_mark`, 재는 줄 — 이슈 #20060)가
+    붙고, `/fresh` 줄은 질의를 적지 않는다. 꼬리 차례는 ` via=relay` → ` nav=`/` move=` → ` ua=headless` 다."""
     suffix = " ua=headless" if "HeadlessChrome" in getattr(_REQ, "ua", "") else ""
+    if getattr(_REQ, "move", ""):                # 화면이 실은 이동 시간(`changes.move_mark`, 이슈 #20060)
+        suffix = " move=" + _REQ.move + suffix
     if getattr(_REQ, "nav", ""):                 # `/` 를 어느 길로 열었나(`nav_mark`, 이슈 #20025)
         suffix = " nav=" + _REQ.nav + suffix
     if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
         suffix = " via=relay" + suffix
+    if path.partition("?")[0] == changes.PATH:
+        # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
+        path = changes.PATH
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     try:
         with open(OPS_LOG, "a") as f:
@@ -1470,6 +1476,20 @@ def _agents_shown():
     if age >= _AGENTS_TTL:
         _agents_refresh_bg(min_gap=_AGENTS_TTL)
     return rows, ""
+
+
+def _merge_agents():
+    """`/merge` 의 「도는 push 세션」 판정 재료(이슈 #20060) — 화면을 세우지 않는다. 캐시가 `PANEL_AGENTS_AGE` 안이면 그대로
+    쓰고, `_AGENTS_TTL` 보다 낡았거나 비었으면 요청 밖에서 갱신만 건다. `_agents_shown` 과 달리 **비었을 때도 기다리지
+    않는다** — 폰 알림에서 곧바로 연 `/merge` 가 ssh 왕복을 기다리지 않게(리뷰 Minor 1). 비었으면 던져 판정
+    (`batch.running_push_session`)이 지금처럼 ""(단추를 세움)로 접힌다 — push 를 실제로 거는 길은 이것을 안 쓰고 그 자리에서
+    묻는다(`batch.push_session_idle`). 행은 `dispatch.agents()` 와 같은 꼴의 목록이다."""
+    rows, age = peek_agents(max_age=PANEL_AGENTS_AGE)
+    if rows is None or age >= _AGENTS_TTL:
+        _agents_refresh_bg(min_gap=_AGENTS_TTL)
+    if rows is None:
+        raise RuntimeError("세션 목록 캐시가 비었다 — 요청 밖에서 데운다")
+    return list(rows.values())
 
 
 AGENTS_WARM_AGE = 20        # 목록 조각은 30초마다 온다 — 두 번 사이에 `PANEL_AGENTS_AGE`(60초)를 넘지 않게
@@ -3368,7 +3388,7 @@ class Handler(BaseHTTPRequestHandler):
             self._do_get()
         finally:
             config.set_request_base(None)
-            _REQ.via = _REQ.nav = ""
+            _REQ.via = _REQ.nav = _REQ.move = ""
             auth.clear()
             changes.end()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
@@ -3419,6 +3439,7 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, _page(f"지금 화면 조회 실패: {e}", title="지금", active="/")
             elif u.path == changes.PATH:
                 # 화면 신선도 긴 대기(이슈 #20004 설계 2.3). 토큰을 보지 않는다 — 변경 낱말과 이슈 번호만 나가고 본문은 안 나간다.
+                _REQ.move = changes.move_mark((q.get("move") or [""])[0])   # 재는 줄(이슈 #20060) — 꼬리는 `_log` 가 붙인다
                 code, obj = changes.reply(q)
                 self._send_bytes(code, b"" if obj is None else json.dumps(obj).encode(),
                                  "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
@@ -3614,7 +3635,8 @@ class Handler(BaseHTTPRequestHandler):
                         auth.page_token(),
                         pushed=(q.get("pushed") or [""])[0] == "1",
                         raced=(q.get("raced") or [""])[0] == "1",
-                        show_all=(q.get("all") or [""])[0] == "1")
+                        show_all=(q.get("all") or [""])[0] == "1",
+                        agents=_merge_agents)
                 except Exception as e:
                     code, body = 200, _page(f"머지 큐 조회 실패: {e}",
                                             title="머지 큐", active="/merge")

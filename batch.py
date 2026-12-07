@@ -272,14 +272,17 @@ def steward_has_work(manual=False):
 _PUSH_RUN_SCAN = 20
 
 
-def running_push_session(jid):
+def running_push_session(jid, agents=None):
     """진행 중인 배치 push 세션의 bg id — 없으면 "". **조회 실패도 ""** 다(fail-open — 못 물어봤다고 버튼을
     감추거나 발사를 접으면 그 push 는 영영 못 당긴다). 판정: 그 잡의 최근 이력에서 **가장 최근 발사 줄**
     (`LAUNCH_DETAIL_FMT`, 접힘·실패 행은 건너뛴다)의 세션이 목록에 있고 `claude_run.finished` 가 아니다.
 
     머지 큐 카드(버튼 감춤)와 발사 게이트 `push_session_idle` 이 같은 판정을 본다(이슈 #2059) — 판정이 머지
     큐에만 있던 동안 배치 「지금 실행」이 같은 게이트 실행에 두 번째 세션을 붙였다. `merge_queue` 가 batch 를
-    import 하므로 판정은 이쪽에 산다(반대 방향이면 순환이다)."""
+    import 하므로 판정은 이쪽에 산다(반대 방향이면 순환이다).
+
+    `agents` — 살아 있는 세션 행 목록을 내는 함수(`dispatch.agents` 꼴, 못 물어봤으면 던진다). 안 주면 지금 묻는다: 발사
+    게이트(`push_session_idle`)는 늘 지금 묻고, 머지 큐 화면만 콘솔 캐시를 준다(이슈 #20060)."""
     if jid is None:
         return ""
     try:
@@ -291,7 +294,7 @@ def running_push_session(jid):
         bg = next((b for b in (tracker.launch_bg_id(r["detail"]) for r in rows) if b), "")
         if not bg:
             return ""
-        live = [a for a in dispatch.agents() if a.get("id") == bg]
+        live = [a for a in (agents or dispatch.agents)() if a.get("id") == bg]
         if not live or claude_run.finished(live):
             return ""
         return bg

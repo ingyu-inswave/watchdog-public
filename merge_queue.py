@@ -2149,11 +2149,11 @@ def push_direct(repo):
     return rc == 0, text[-600:]
 
 
-def running_push_session(jid):
+def running_push_session(jid, agents=None):
     """진행 중인 배치 push 세션의 bg id — 없으면 "". 판정의 정본은 `batch.running_push_session` 이다(이슈
     #2059 — 발사 게이트 `push_session_idle` 이 같은 판정으로 세 입구를 접는다). 여기는 카드가 버튼을 감추는
     표시에만 쓴다. 이름을 남긴 까닭: 카드 시험이 이 자리를 대역으로 바꾼다."""
-    return batch.running_push_session(jid)
+    return batch.running_push_session(jid, agents=agents)
 
 
 def _push_card(token, repo, pending, err, window, running):
@@ -2411,12 +2411,12 @@ def open_failures(rows, *, in_base=None):
     return out
 
 
-def _push_ctx(key):
+def _push_ctx(key, agents=None):
     """(근무 창, 도는 push 세션) — 「지금 push」 행 재료. **창을 안 보는 저장소엔 `push_window()` 를 아예 안 부른다**:
     그 저장소와 무관한 주말 경고가 뜨는 것이 #477 6항이 고친 오독이고, 덤으로 `holiday_guard.py` subprocess 도 한 번
     덜 돈다. 배치 갈래만 도는 세션을 본다."""
     spec = push_spec(key) or {}
-    running = (running_push_session(batch.catalog_job_id(spec.get("job")))
+    running = (running_push_session(batch.catalog_job_id(spec.get("job")), agents=agents)
                if spec.get("how") == "batch" else "")
     return (push_window() if spec.get("window") else (True, "")), running
 
@@ -2546,7 +2546,7 @@ def _done_section(rows, done, bodies, show_all):
                                         _done_more(done["more"], len(rows), show_all))
 
 
-def _page_parts(conn, token, rows, halts, now, show_all):
+def _page_parts(conn, token, rows, halts, now, show_all, agents=None):
     """화면 한 장의 재료와 몸통 — (줄+손댈 것+도는 중·차례 자리, 오늘 끝남 절). 연결 하나에서 한 번씩 읽는다.
 
     몸통 재료는 **화면 한 장에 한 번**(이슈 #715): 참조 확인(`known_refs`)은 그리는 행의 글만, 브랜치 맵은 그 행의
@@ -2561,12 +2561,13 @@ def _page_parts(conn, token, rows, halts, now, show_all):
     by_id = {int(r["id"]): r for r in rows}
     # 오늘 끝남은 두 번 고른다 — 첫 번은 그릴 행과 묶일 실패를 알려고, 그 행의 실패 요약·제목·게이트 시간을 읽은 뒤
     # 둘째 번이 꼬리를 쓴다(고르기는 순수 함수라 싸다).
-    first = merge_rows.done_items(facts, {}, show_all=show_all)
+    resolved = merge_rows.resolver_map(rows)
+    first = merge_rows.done_items(facts, {}, show_all=show_all, resolved=resolved)
     folded = [by_id[f] for it in first["items"] for f in it["folded"] if f in by_id]
     facts["briefs"].update(merge_progress.fail_briefs(conn, folded))
     facts["titles"].update(tracker.issue_titles(conn, [int(it["issue"]) for it in first["items"]]))
     progress = tracker.merge_progress_map(conn, [it["id"] for it in first["items"] if it["kind"] == "ok"])
-    done = merge_rows.done_items(facts, progress, show_all=show_all)
+    done = merge_rows.done_items(facts, progress, show_all=show_all, resolved=resolved)
     live = merge_rows.live_items(facts)
     lanes = merge_rows.lane_rows(facts)
     drawn = [it["row"] for it in live["needs"] + live["live"] + done["items"]] + folded
@@ -2602,7 +2603,7 @@ def _page_parts(conn, token, rows, halts, now, show_all):
     live_bodies = {f'mq{it["id"]}': detail(it["row"]) + (fail_steps(it["row"]) if it["row"]["state"] == "failed" else "")
                    for it in live["needs"] + live["live"]}
     for ln in lanes:
-        window, running = _push_ctx(ln["key"]) if push_spec(ln["key"]) else ((True, ""), "")
+        window, running = _push_ctx(ln["key"], agents=agents) if push_spec(ln["key"]) else ((True, ""), "")
         live_bodies[f'lane-{ln["key"]}'] = _lane_detail(token, ln, facts, window, running, load)
     done_bodies = {}
     for it in done["items"]:
@@ -2615,13 +2616,16 @@ def _page_parts(conn, token, rows, halts, now, show_all):
             _done_section(rows, done, done_bodies, show_all))
 
 
-def render_page(token, pushed=False, raced=False, show_all=False):
+def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
     """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
 
     맨 위 요약 카드와 머리 부제는 걷었다(판단 2) — 수는 절 머리·줄 행 「차례 N」·도는 행이 한 번씩 말한다. 행을
     누르면 지금 카드 몸통이 데스크톱은 오른쪽 판(`aside.mq-panel`), 폰은 셸 상세 시트에 선다(판 2 — 같은 POST 손잡이,
     확인은 둘째 걸음). 줄 + 손댈 것 + 도는 중·차례는 `queue` 띠 자리라 4초·30초마다 다시 받고, 오늘 끝남·접힌 줄은
-    30초 갱신 몫이다. 고른 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 고른다(`web/mq.js`)."""
+    30초 갱신 몫이다. 고른 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 고른다(`web/mq.js`).
+
+    `agents` — 콘솔이 주는 세션 목록 읽기(`console._merge_agents`). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로
+    캐시를 못 읽는다(이슈 #20060)."""
     try:
         conn = tracker.connect()
         try:
@@ -2640,7 +2644,7 @@ def render_page(token, pushed=False, raced=False, show_all=False):
     try:
         conn = tracker.connect()
         try:
-            live, done = _page_parts(conn, token, rows, halts, now, show_all)
+            live, done = _page_parts(conn, token, rows, halts, now, show_all, agents=agents)
         finally:
             conn.close()
     except Exception as e:                              # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다

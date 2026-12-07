@@ -665,11 +665,12 @@ def _plain_console(monkeypatch):
 # #20064(사외 길 그림 다시 받기 — shell.css, `/issues` 의 인라인 그림 스크립트)가 세 화면을 다시 찍었는데 골든을 안 고쳤다. 이슈 #20068 이
 # 「돌아올 날」 select 의 날짜를 지문에서 지우며(`_undate_archive`) 다시 찍었다 — acb3e0e 사본의 `/issues` 를 전날 날짜로 되돌리면 앞 지문과
 # 바이트까지 같고, acb3e0e 와 16ba2ff 사본의 차이가 shell 자산 해시 한 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
+# #20060 판 1(재는 줄 — 셸 스크립트 fresh.js)이 세 화면을 다시 찍었다 — fresh.js 만 main(0a70971) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "7656a01ddd0edc3a2c06471be29db4f0d1f55064efe9fea43826a8dbaac26eee"),
-    "/issues": (200, "7a1e88c881a9b837d5283b2424e0cfab44ec3a476bb638a2e7ede5e6d02b1a46"),
-    "/settings": (200, "a327c075a20db141daa88e0ae383e73e051bc1c38b60503b1bb4e524c03a90d9"),
+    "/": (200, "e42846470c0bc5f35243b2c67a0761e748c2f29be2ea132be2cb1a4aa95e7952"),
+    "/issues": (200, "fcfaed7f880aaaba06d247e10912c64e7db4d0de5e25fb724de50dbae1bb4d20"),
+    "/settings": (200, "09754d05e3a07650b37e2e613bf85d52e5cdcf431df5f8f5515b69adc756be84"),
 }
 
 

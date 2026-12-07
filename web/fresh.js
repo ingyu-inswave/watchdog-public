@@ -1,10 +1,11 @@
 /* 화면 신선도(이슈 #20004 설계 2.2) — 셸 번들 끝 조각이라 ui.page() 를 쓰는 모든 화면에 실린다.
-   하는 일은 넷이다.
+   하는 일은 다섯이다.
      1. 뒤로가기 복귀 — pageshow 의 persisted 면 다시 받는다(body 속성 유무와 상관없이).
      2. 탭 복귀 — 보이게 되면 GET /fresh?since= 를 한 번 묻고, 이 화면이 보는 변경이 그새 있었으면 다시 받는다.
      3. 서버가 미는 변경 — 보이고 포커스가 있는 위층 창(패널 iframe 은 아니다)만 &wait=1 긴 대기를 잇는다. 가려지거나 포커스를
         잃으면 끊고, 포커스를 받으면 한 번 묻고 다시 잇는다(데스크톱 창마다 연결을 쥐지 않게).
      4. 화면이 보는 변경 — <body data-fresh="issues decisions issue:12"> 낱말(셸이 data-fresh-seq·data-fresh-boot 와 함께 싣는다).
+     5. 재는 줄 — 위층 창이 화면이 선 뒤·되살아날 때 GET /fresh?move= 한 줄(이슈 #20060).
    다시 받기는 화면이 건 window.wdFresh.refresh(why) 를 부르고, 없으면 location.reload() 다. 바쁜 화면(친 글·포커스·
    열린 시트·보내는 중·숫자 키 답 유예·2초 안 손가락/스크롤)은 미루고 머리 아래에 「새 변경 있음」 줄을 세운다. 한가해지면
    (3초 잇달아) 스스로 다시 받는다. 다시 받기는 5초에 한 번까지로 묶는다(밀려온 변경 여럿은 한 번).
@@ -18,7 +19,7 @@
 (function(){
   var F=window.wdFresh=window.wdFresh||{};   /* 화면 스크립트가 먼저 refresh 를 걸었어도 지우지 않는다 */
   var GAP_MS=5000,TOUCH_MS=2000,IDLE_MS=3000,RETRY_MS=5000,TICK_MS=1000;
-  var NOTE='wd.freshnote',AT='wd.fresh.at',PEND='wd.pendans',PEND_MS=60000;
+  var NOTE='wd.freshnote',AT='wd.fresh.at',AUTO='wd.move.auto',PEND='wd.pendans',PEND_MS=60000;
 
   /* ── 순수 판정 ── */
   function words(s){
@@ -135,9 +136,34 @@
     return out;
   }
 
+  /* 재는 줄(이슈 #20060 설계 2.1) — 화면 낱말·이동 방식·한 줄 글. 서버 changes.move_mark 가 같은 목록으로 다시 거른다 */
+  var MOVE_PAGES=[['now',/^\/$/],['issues',/^\/issues$/],['issue',/^\/issues\/\d+$/],['talk',/^\/issues\/\d+\/talk$/],
+                  ['merge',/^\/merge$/],['decisions',/^\/decisions$/],['code',/^\/code$/]];
+  function movePage(path,base){
+    var p=String(path||'/');
+    if(base&&(p===base||p.indexOf(base+'/')===0))p=p.slice(base.length)||'/';
+    for(var i=0;i<MOVE_PAGES.length;i++)if(MOVE_PAGES[i][1].test(p))return MOVE_PAGES[i][0];
+    return 'other';
+  }
+  /* auto — 이 스크립트가 건 다시 받기(되살아난 뒤·탭 복귀·밀려온 변경)로 다시 실린 것. 사람이 누른 다시 받기와 가른다 */
+  function moveHow(type,persisted,auto){
+    if(persisted||type==='back_forward')return 'back';
+    if(type==='reload')return auto?'auto':'reload';
+    return 'open';
+  }
+  function moveMs(v){
+    if(typeof v!=='number'||!isFinite(v))return '-';
+    var n=Math.round(v);
+    return n>=0&&n<=600000?String(n):'-';
+  }
+  function moveMark(page,how,bf,paint,ttfb){
+    return 'page:'+page+',how:'+how+',bf:'+(bf?1:0)+',paint:'+moveMs(paint)+',ttfb:'+moveMs(ttfb);
+  }
+
   F.pure={words:words,wants:wants,dirty:dirty,busyWhy:busyWhy,delay:delay,step:step,shouldWait:shouldWait,
           focusBusy:focusBusy,sheetTarget:sheetTarget,
           stayResult:stayResult,markText:markText,pendLoad:pendLoad,pendPut:pendPut,pendDrop:pendDrop,hhmm:hhmm,
+          movePage:movePage,moveHow:moveHow,moveMark:moveMark,
           GAP_MS:GAP_MS,TOUCH_MS:TOUCH_MS,IDLE_MS:IDLE_MS,PEND_MS:PEND_MS};
   F.FAIL='못 보냈다 — 다시 눌러 주세요';
 
@@ -274,6 +300,7 @@
     if(typeof F.refresh==='function'){
       try{F.refresh(w);}catch(e){if(window.console)console.warn('fresh',e);}
     }else{
+      try{sessionStorage.setItem(AUTO,here());}catch(e){}   /* 다시 실린 문서의 재는 줄이 how:auto 로 적게 */
       window.location.reload();
     }
   }
@@ -566,9 +593,45 @@
   window.addEventListener('pagehide',stop);
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
+    moveBack(e);
     F.check('back');
     if(visible())loop();
   });
+
+  /* ── 재는 줄(이슈 #20060 설계 2.1) — 위층 창에서 화면이 선 뒤 한 번, 되살아날 때마다 한 번 GET /fresh?move= 를 싣는다.
+     since·boot·wait 를 싣지 않아 긴 대기를 안 타고, 답은 읽지 않는다(번호를 갈지도 다시 받기를 청하지도 않는다).
+     성능 API 가 없는 창(시험의 가짜 창·옛 브라우저)은 싣지 않는다 ── */
+  function perf(){try{var p=window.performance;return p&&p.getEntriesByType?p:null;}catch(e){return null;}}
+  function sendMove(mark){
+    try{
+      fetch((window.WD_BASE||'')+'/fresh?move='+encodeURIComponent(mark),
+            {cache:'no-store',credentials:'same-origin',keepalive:true}).catch(function(){});
+    }catch(e){}
+  }
+  var MOVE_TRIES=10,MOVE_GAP=500;   /* 첫 그림이 아직 없으면(가려진 채 열린 탭) 0.5초마다 10번 더 보고 paint:- 로 싣는다 */
+  function moveFirst(n){
+    var p=perf();
+    if(!p||!window.fetch||!isTop())return;
+    var fcp=p.getEntriesByName?p.getEntriesByName('first-contentful-paint')[0]:null;
+    if(!fcp&&n<MOVE_TRIES){setTimeout(function(){moveFirst(n+1);},MOVE_GAP);return;}
+    var nav=p.getEntriesByType('navigation')[0]||{},auto=false;
+    try{auto=sessionStorage.getItem(AUTO)===here();sessionStorage.removeItem(AUTO);}catch(e){}
+    sendMove(moveMark(movePage(window.location.pathname,window.WD_BASE||''),moveHow(nav.type,false,auto),false,
+                      fcp?fcp.startTime:null,nav.responseStart));
+  }
+  /* 되살아남 — 누른 순간은 문서가 모른다. pageshow 에서 다음 그림까지를 싣고 서버 첫 바이트는 없다(ttfb:-) */
+  function moveBack(e){
+    var p=perf();
+    if(!p||!window.fetch||!isTop())return;
+    var t0=e&&typeof e.timeStamp==='number'?e.timeStamp:null;
+    var raf=window.requestAnimationFrame||function(f){setTimeout(f,0);};
+    raf(function(){setTimeout(function(){
+      sendMove(moveMark(movePage(window.location.pathname,window.WD_BASE||''),'back',true,
+                        t0==null||!p.now?null:p.now()-t0,null));
+    },0);});
+  }
+  if(document.readyState==='complete')setTimeout(function(){moveFirst(0);},0);
+  else window.addEventListener('load',function(){setTimeout(function(){moveFirst(0);},0);});
 
   if(visible())loop();
 })();

@@ -15,6 +15,7 @@ lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소
 
 꼬리(`tail`)에는 앞머리 「큐 N · 저장소 · 」가 없다 — 그리는 쪽이 붙인다(판단 5, 한 곳).
 """
+import bisect
 import datetime as _dt
 import math
 
@@ -336,21 +337,37 @@ def live_head(live):
 
 def resolver_map(rows):
     """{해소된 실패 rid: 해소한 머지 rid} — `superseded_fn` 이 참인 실패마다 같은 (저장소·브랜치·base) 에서 그 실패보다
-    큰 id 가운데 가장 작은 머지, 없으면(「브랜치가 없다」 갈래, 이슈 #1760) 다른 저장소 같은 브랜치의 그런 머지."""
+    큰 id 가운데 가장 작은 머지, 없으면(「브랜치가 없다」 갈래, 이슈 #1760) 다른 저장소 같은 브랜치의 그런 머지.
+    머지 행을 (저장소·브랜치·base) 와 브랜치→저장소로 먼저 묶어 id 를 정렬해 두고 이분 탐색으로 찾는다(이슈 #20060 — 실패마다 머지 행 전부를 훑던 제곱 셈)."""
     sup = merge_queue.superseded_fn(rows)
-    merged = [r for r in rows if r["state"] == "merged"]
+    by_key, by_branch = {}, {}
+    for m in rows:
+        if m["state"] != "merged":
+            continue
+        mid = int(m["id"])
+        by_key.setdefault((_repo(m), m["branch"], m["base"]), []).append(mid)
+        by_branch.setdefault(m["branch"], {}).setdefault(_repo(m), []).append(mid)
+    for ids in by_key.values():
+        ids.sort()
+    for per in by_branch.values():
+        for ids in per.values():
+            ids.sort()
+
+    def after(ids, fid):
+        i = bisect.bisect_right(ids, fid)
+        return ids[i] if i < len(ids) else None
     out = {}
     for f in rows:
         if not sup(f):
             continue
         fid = int(f["id"])
-        same = [int(m["id"]) for m in merged if int(m["id"]) > fid
-                and (_repo(m), m["branch"], m["base"]) == (_repo(f), f["branch"], f["base"])]
-        if not same:
-            same = [int(m["id"]) for m in merged if int(m["id"]) > fid and m["branch"] == f["branch"]
-                    and _repo(m) != _repo(f)]
-        if same:
-            out[fid] = min(same)
+        hit = after(by_key.get((_repo(f), f["branch"], f["base"]), ()), fid)
+        if hit is None:
+            hits = [h for repo, ids in by_branch.get(f["branch"], {}).items() if repo != _repo(f)
+                    for h in (after(ids, fid),) if h is not None]
+            hit = min(hits) if hits else None
+        if hit is not None:
+            out[fid] = hit
     return out
 
 
@@ -400,17 +417,18 @@ def _done_head(facts, resolved):
     return out
 
 
-def done_items(facts, progress, *, show_all=False):
+def done_items(facts, progress, *, show_all=False, resolved=None):
     """오늘 끝남 → `{"items": [item], "more": int, "head": str}`(판단 17). `progress` 는 `{rid: merge_progress 행}`.
 
     기본: 오늘 머지 + 해소 안 된 실패 가운데 재등록됨(날짜 무관)·이미 들어감(오늘 것), 바뀐 때 내림. 실패는 자르지 않고 남는 자리
     (`CLOSED_SHOWN` − 실패 수)에 오늘 머지를 채운다 — `more` 는 못 실은 오늘 머지 수(「오늘 N건 더」). 해소된 실패는 해소한 머지가 오늘 행이면 그 행 `folded` 에, 아니면 안 보인다. `show_all`: 머지·취소·
-    해소된 실패·재등록됨·이미 들어간 실패 모두 제 행, 자르지 않고 묶지 않는다."""
+    해소된 실패·재등록됨·이미 들어간 실패 모두 제 행, 자르지 않고 묶지 않는다.
+    `resolved` — 부르는 쪽이 이미 센 `resolver_map(facts["rows"])`(화면 한 장에 두 번 부르는 `_page_parts`)."""
     now = facts["now"]
     today = now.strftime("%Y-%m-%d")
     rows = facts["rows"]
     repairs = facts.get("repairs") or {}
-    resolved = resolver_map(rows)
+    resolved = resolver_map(rows) if resolved is None else resolved
     progress = progress or {}
 
     def rkey(r):

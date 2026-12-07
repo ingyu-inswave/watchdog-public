@@ -130,7 +130,7 @@ def test_top_cards_fold_into_one_status_card_with_small_buttons(monkeypatch):
     from helpers import mq_item
     monkeypatch.setattr(merge_queue, "push_pending", lambda repo="edge": (3, ""))
     monkeypatch.setattr(merge_queue, "push_window", lambda now=None: (True, ""))
-    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid: "")
+    monkeypatch.setattr(merge_queue, "running_push_session", lambda jid, agents=None: "")
     html = merge_queue.render_page("T")
     fold = html[html.index('data-fold="auto"'):]
     fold = fold[:fold.index("</details>")]

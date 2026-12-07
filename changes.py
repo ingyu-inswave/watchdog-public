@@ -21,6 +21,9 @@
 쓰지 않는다.
 
 표준 라이브러리만 쓰고 프로젝트 모듈을 import 하지 않는다 — `ui.py` 가 이 모듈을 import 한다.
+
+재는 줄(이슈 #20060 설계 2.1) — `GET /fresh?move=` 는 화면이 자기 이동 시간을 싣는 질의다. `move_mark` 가 정해진
+낱말과 범위 안 정수로 다시 짓고 콘솔 `_log` 가 `ops.log` 꼬리 ` move=` 로 남긴다. 답(`reply`)은 그대로다.
 """
 import os
 import sqlite3
@@ -41,6 +44,13 @@ BOOT = uuid.uuid4().hex[:8]
 SLOTS = threading.BoundedSemaphore(WAIT_SLOTS)
 
 PERM_STALE_S = 60                # `permask.SEEN_STALE_SEC` 와 같은 값(그물 `tests/test_changes.py`) — 이 모듈은 프로젝트 모듈을 못 싣는다
+
+# 재는 줄(이슈 #20060) — 화면 낱말·이동 방식은 `web/fresh.js` 의 `F.pure.movePage`·`moveHow` 와 같은 글자다.
+MOVE_PAGES = ("now", "issues", "issue", "talk", "merge", "decisions", "code", "other")
+MOVE_HOWS = ("open", "back", "reload", "auto")   # auto — fresh.js 가 스스로 건 다시 받기
+MOVE_MAX_MS = 600000
+MOVE_MAX_LEN = 120
+_MOVE_KEYS = ["page", "how", "bf", "paint", "ttfb"]
 
 _PERM_SQL = ("SELECT id, session_id, COALESCE(seen_at, created_at), expires_at FROM perm_ask"
              " WHERE can_answer=0 AND state='pending'")
@@ -240,6 +250,30 @@ def start_thread(path):
     th = threading.Thread(target=_loop, args=(_W,), name="fresh-watcher", daemon=True)
     th.start()
     return th
+
+
+def move_mark(raw):
+    """`/fresh?move=` 값을 정해진 낱말과 범위 안 정수로 다시 짓는다 — 받은 글을 되울리지 않는다.
+    빈 값이면 `""`, 꼴이 틀리면 `"bad"` 하나."""
+    if not raw:
+        return ""
+    if len(raw) > MOVE_MAX_LEN:
+        return "bad"
+    cells = [c.partition(":") for c in raw.split(",")]
+    if [k for k, _, _ in cells] != _MOVE_KEYS:
+        return "bad"
+    page, how, bf, paint, ttfb = (v for _, _, v in cells)
+    if page not in MOVE_PAGES or how not in MOVE_HOWS or bf not in ("0", "1"):
+        return "bad"
+    ms = []
+    for v in (paint, ttfb):
+        if v == "-":
+            ms.append(v)
+        elif v.isascii() and v.isdigit() and len(v) <= 6 and int(v) <= MOVE_MAX_MS:   # isdecimal 은 전각 숫자를 받는다
+            ms.append(str(int(v)))
+        else:
+            return "bad"
+    return f"page:{page},how:{how},bf:{bf},paint:{ms[0]},ttfb:{ms[1]}"
 
 
 def reply(q, w=None, slots=None, *, budget=WAIT_S):

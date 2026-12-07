@@ -1166,3 +1166,31 @@ def test_agents_shown_does_not_wait_when_rows_are_recent(monkeypatch):
     finally:
         console._agents_cache.clear()
         console._agents_cache.update(saved)
+
+
+def test_merge_agents_reads_the_cache_and_never_waits(monkeypatch):
+    """`/merge` 의 「도는 push 세션」 재료는 콘솔 세션 캐시다(이슈 #20060). 비었거나 낡았으면 요청 밖 갱신만 걸고 묻지 않는다 —
+    비었으면 던져 판정이 ""로 접힌다(리뷰 Minor 1)."""
+    row = {"id": "deadbeef", "kind": "background", "state": "working"}
+    kicks = []
+    monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: kicks.append(min_gap))
+    monkeypatch.setattr(console, "_agents_or_none", lambda: pytest.fail("/merge 는 묻느라 기다리지 않는다"))
+    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"deadbeef": row}, 1))
+    assert console._merge_agents() == [row] and kicks == []
+    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"deadbeef": row}, console._AGENTS_TTL + 1))
+    assert console._merge_agents() == [row] and kicks == [console._AGENTS_TTL]
+    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (None, None))
+    with pytest.raises(RuntimeError, match="비었다"):
+        console._merge_agents()
+    assert kicks == [console._AGENTS_TTL, console._AGENTS_TTL]
+
+
+def test_merge_route_passes_the_cache_reader(monkeypatch):
+    import merge_queue
+    from helpers import LiveConsole
+    seen = {}
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    monkeypatch.setattr(merge_queue, "render_page", lambda token, **kw: seen.update(kw) or "<p>mq</p>")
+    with LiveConsole() as c:
+        code, _html = c.get("/merge?all=1")
+    assert code == 200 and seen["agents"] is console._merge_agents and seen["show_all"] is True

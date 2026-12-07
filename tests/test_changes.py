@@ -1,4 +1,5 @@
 """화면 신선도 감시기(이슈 #20004 설계 2.3) — 다른 연결의 쓰기를 낱말·이슈 번호·seq 로 바꾸는지."""
+import re
 import threading
 
 import pytest
@@ -222,3 +223,51 @@ def test_question_cards_are_not_permission_requests(db):
 def test_stale_threshold_is_the_one_permask_uses():
     import permask
     assert changes.PERM_STALE_S == permask.SEEN_STALE_SEC
+
+
+# ── 재는 줄(이슈 #20060 설계 2.1) — `GET /fresh?move=` 를 걸러 `ops.log` 꼬리로 ──────────────
+
+def test_move_mark_keeps_only_known_words_and_bounded_numbers():
+    ok = "page:issue,how:open,bf:0,paint:120,ttfb:42"
+    assert changes.move_mark(ok) == ok
+    assert changes.move_mark("page:issue,how:back,bf:1,paint:16,ttfb:-") == "page:issue,how:back,bf:1,paint:16,ttfb:-"
+    assert changes.move_mark("page:now,how:open,bf:0,paint:007,ttfb:0") == "page:now,how:open,bf:0,paint:7,ttfb:0"
+    assert changes.move_mark("") == ""
+    assert changes.move_mark("page:merge,how:auto,bf:0,paint:90,ttfb:30") == "page:merge,how:auto,bf:0,paint:90,ttfb:30"
+    for bad in ("page:x,how:open,bf:0,paint:1,ttfb:1", "page:now,how:open,bf:2,paint:1,ttfb:1",
+                "page:now,how:open,bf:0,paint:600001,ttfb:1", "page:now,how:open,bf:0,paint:１２,ttfb:1",
+                "page:now,how:open,bf:0,paint:1,ttfb:1,x:1", "how:open,page:now,bf:0,paint:1,ttfb:1",
+                "page:now,how:open,bf:0,paint:1 ua=headless,ttfb:1", "page:now,how:open,bf:0,paint:1,ttfb:1" + "0" * 200):
+        assert changes.move_mark(bad) == "bad", bad
+
+
+def test_fresh_line_drops_query_and_carries_move_tail(tmp_path, monkeypatch):
+    import console
+    from helpers import LiveConsole
+    from test_transfer import _raw
+    log = tmp_path / "ops.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    with LiveConsole() as c:
+        _raw(c, "/fresh?move=page%3Aissue%2Chow%3Aback%2Cbf%3A0%2Cpaint%3A84%2Cttfb%3A31")
+        _raw(c, "/fresh?move=page%3Aissue%20ua%3Dheadless")
+        _raw(c, f"/fresh?since=0&boot={changes.BOOT}")
+    a, b, d = log.read_text().splitlines()
+    assert re.match(r"^\S+ \S+ GET /fresh hdr_token=N -> 200 move=page:issue,how:back,bf:0,paint:84,ttfb:31$", a), a
+    assert b.endswith("GET /fresh hdr_token=N -> 200 move=bad"), b
+    assert d.endswith("GET /fresh hdr_token=N -> 200"), d          # 앞 요청의 꼬리가 새지 않고, 질의는 안 적힌다
+    assert "since=" not in log.read_text()
+
+
+def test_log_tail_order_and_fresh_query_strip(tmp_path, monkeypatch):
+    import console
+    log = tmp_path / "ops.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    console._REQ.via, console._REQ.move = "relay", "page:now,how:open,bf:0,paint:9,ttfb:3"
+    try:
+        console._log("GET", "/fresh?since=1&boot=b&wait=1", False, 500)     # 예외 갈래도 같은 길
+    finally:
+        console._REQ.via = console._REQ.move = ""
+    console._log("GET", "/issues?q=1", False, 200)
+    a, b = log.read_text().splitlines()
+    assert a.endswith("GET /fresh hdr_token=N -> 500 via=relay move=page:now,how:open,bf:0,paint:9,ttfb:3"), a
+    assert b.endswith("GET /issues?q=1 hdr_token=N -> 200"), b             # 다른 경로는 질의를 그대로 적는다
