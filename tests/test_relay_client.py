@@ -238,6 +238,7 @@ class Env:
         self.db = str(tmp_path / "console.db")
         tracker.connect(self.db).close()
         monkeypatch.setattr(relay_client, "_db_path", lambda: self.db)
+        monkeypatch.setattr(relay_client, "LIVE_DB", self.db, raising=False)
         monkeypatch.setattr(relay_client, "SWITCH_POLL_SEC", 0.05)
         monkeypatch.setattr(relay_client, "LIVE_POLL_SEC", 0.05)
         self.token = FAKE_TOKEN
@@ -409,6 +410,27 @@ def test_ten_failures_then_300():
     for fails in (10, 11, 40):
         assert relay_client.next_delay(9, code=0, error="", alive_sec=0, fails=fails, rand=0.5) == 300
     assert relay_client.next_delay(8, code=0, error="", alive_sec=0, fails=9, rand=0.5) == 60
+
+
+def test_copy_db_does_not_take_the_live_relay(env, monkeypatch):
+    """사본 DB 로 뜬 콘솔은 켜짐 설정과 토큰이 있어도 팀 서버에 잇지 않는다(이슈 #2406). 같은 토큰이라 서버가 산 콘솔의 연결을 닫고
+    바꾸고, 그러면 폰의 알림 기록과 탭이 사본으로 간다. 운영 DB 자리면 그대로 잇는다."""
+    env.url = "https://relay.example.test/watchdog"
+    env.set(True)
+    calls = []
+
+    def refuse(*a):
+        calls.append(a)
+        raise OSError("refused")
+    monkeypatch.setattr(relay_client, "LIVE_DB", env.db + ".live")
+    c = env.start(connect=refuse)
+    assert wait_until(lambda: c.status()["reason"], 5), c.status()
+    assert c.status()["state"] == "down" and "사본 DB" in c.status()["reason"]
+    assert calls == []
+    c.stop(2.0)
+    monkeypatch.setattr(relay_client, "LIVE_DB", env.db)
+    env.start(connect=refuse)
+    assert wait_until(lambda: calls, 5)
 
 
 def test_ten_failures_then_300_in_loop(env):

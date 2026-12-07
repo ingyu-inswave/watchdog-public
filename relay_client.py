@@ -22,6 +22,7 @@
 import http.client
 import io
 import json
+import os
 import queue
 import random
 import re
@@ -43,6 +44,7 @@ import tracker
 
 K_ENABLED = "relay.enabled"
 K_OWNER = "relay.owner_login"
+LIVE_DB = os.path.expanduser("~/.watchdog/tracker.db")     # 이 자리가 아닌 DB 로 뜬 콘솔은 사본이다 — 사외 길을 열지 않는다
 
 SWITCH_POLL_SEC = 5.0        # 연결이 없을 때 스위치를 읽는 주기
 LIVE_POLL_SEC = 2.0          # 산 연결 동안 감시 스레드가 스위치·토큰을 읽는 주기
@@ -699,6 +701,10 @@ class RelayClient:
             port = u.port or 80
         else:
             return self._fail("down", f"서버 주소가 https 가 아니다({base}) — 루프백 말고는 평문으로 잇지 않는다")
+        if not sitecfg.is_loopback(u.hostname) and os.path.realpath(_db_path()) != os.path.realpath(LIVE_DB):
+            # 운영 DB 를 떠 간 사본에는 켜짐 설정이 그대로 있고 토큰 파일도 같다. 이으면 서버가 산 콘솔의 연결을 닫고 바꿔 폰이 사본에
+            # 닿는다(2026-12-07 실측 — 폰의 알림 탭과 수신 기록이 시험용 사본 콘솔로 갔다, 이슈 #2406)
+            return self._fail("down", "사본 DB 로 뜬 콘솔이다 — 산 콘솔의 사외 길을 빼앗지 않게 잇지 않는다")
         where = f"{u.hostname}:{port}"
         try:
             sock = self._connect(u.scheme, u.hostname, port)
