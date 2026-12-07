@@ -861,10 +861,12 @@ def test_selector_regexes_do_not_backtrack_on_escaped_quotes():
     unit = 'awk "{print \\$1}"; '
     texts = ["ssh h '" + unit * 60 + "'\n",
              "ssh h 'xpath=" + unit * 60 + "\n",           # 닫는 따옴표 없는 XPath 몸
-             'cat [href^="' + '\\$1 ' * 60 + '\n']         # 닫는 따옴표 없는 CSS 속성 값
+             'cat [href^="' + '\\$1 ' * 60 + '\n',         # 닫는 따옴표 없는 CSS 속성 값
+             "s.replace('" + unit * 60 + '\n',             # 닫는 따옴표 없는 글 바꾸기 첫 인자
+             's.replace(/' + '[a]\\/b' * 200 + '\n']       # 닫는 / 없는 정규식
     for t in texts:
         start = time.monotonic()
-        assert P._XPATH.sub('', t) == t and P._CSS_ATTR.sub('', t) == t
+        assert P._XPATH.sub('', t) == t and P._CSS_ATTR.sub('', t) == t and P._MASK.sub('', t) == t
         assert P._drop_selectors(t) == t
         assert time.monotonic() - start < 1, t[:40]
 
@@ -881,6 +883,49 @@ def test_selector_regexes_do_not_backtrack_on_escaped_quotes():
 def test_dotdot_beside_an_xpath_word_still_breaks(tmp_path, monkeypatch, cmd):
     """#2227 이 푼 것은 따옴표 글 맨 앞이나 `>>` 다음의 XPath 선택자와 CSS 속성 선택자의 따옴표 값뿐이다 —
     그 밖의 `..` 는 그대로 깨짐이다."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {rd}; cd {rd}; {cmd}'})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+def test_masking_text_in_a_replace_call_keeps_independence(tmp_path, monkeypatch):
+    """#20018 판 3 의 1·4·7회차 확인자의 모양 — 요청 본문을 찍을 때 토큰을 가리는 글 바꾸기 호출의 바꿀 글
+    `'token=..'` 은 화면에 찍을 글이지 경로가 아니다(#20057). JS 의 replace·replaceAll 과 파이썬의 re.sub,
+    셸 큰따옴표 안의 이스케이프 따옴표, 회차 경로를 품은 파일 내용(Write)까지 같다."""
+    _, rd = _round_paths(tmp_path)
+    js = ("p.on('request',r=>{if(r.method()=='POST')console.log(r.url(),"
+          "r.postData()?.replace(/token=[^&]+/,'token=..'))});\n"
+          "console.log((q.postData()||'').replace(/token=[^&]*/g, \"token=..\").slice(0,300));\n"
+          "console.log(u.replace(/[/?]token=[^/&]+&/, `?token=..&`), u.replaceAll('token=abc', 'token=..'));\n")
+    py = r'''python3 -c "import re,sys; print(re.sub(r'value=\"[0-9a-f]{20,}\"','value=..',sys.stdin.read()))"'''
+    uses = [('Bash', {'command': f"cat > /tmp/chk/p.mjs <<'EOF'\n{js}EOF\n"
+                                 f"{P.CAPTURE_CMD} run --out {rd}/a.json -- node /tmp/chk/p.mjs {rd}"}),
+            ('Bash', {'command': f'cat {rd}/a.json | {py}'}),
+            ('Bash', {'command': f'ls {rd}; ' + r'node -e "console.log(t.replace(/token=[^&]+/,\"token=..\"))"'}),
+            ('Write', {'file_path': f'{rd}/s.mjs', 'content': f"const OUT = '{rd}';\n{js}"})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(rd))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    'cd ..; cat 2/result.json',
+    'X=..; cat $X/$X/after/1.png',
+    "export 'D=..'; cat $D/2/result.json",                       # 따옴표로 싼 셸 대입
+    "env 'D=..' sh -c 'cat $D/2/result.json'",                   # 명령 인자
+    "cat 'token=..'/../after/1.png",                             # 닫는 따옴표에 경로가 붙었다
+    '''node -e "spawnSync('env',['D=..','sh','-c','cat x'])"''',  # 코드 속 명령 인자
+    '''node -e "spawnSync('make', 'D=..')"''',
+    '''node -e "f(s.replace(/x/,'y'), 'D=..')"''',               # 바꾸기 호출 밖의 인자
+    '''node -e "cat(s.replace(/x/,'a=../../after/1.png'))"''',   # 바꿀 글이 경로다
+    '''node -e "cat(s.replace(/x/,'a=..' + '/2/result.json'))"''',  # 바꿀 글에 경로를 잇는다
+    '''node -e "cat(s.replace(/x/,'..'))"''',                    # 이름 없는 `..` 는 그대로 경로다
+])
+def test_dotdot_beside_masking_text_still_breaks(tmp_path, monkeypatch, cmd):
+    """#20057 이 푼 것은 글 바꾸기 호출의 바꿀 글이 통째로 `<낱말>=..` 일 때뿐이다 — 그 밖의 `..` 는 그대로
+    깨짐이다."""
     _, rd = _round_paths(tmp_path)
     d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {rd}; cd {rd}; {cmd}'})],
                     cwd=str(tmp_path / 'wt'))
