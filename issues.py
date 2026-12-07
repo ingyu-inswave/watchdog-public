@@ -291,7 +291,8 @@ def _continue_summary(text):
     전문은 접이 안에 그대로 산다."""
     rest = text[len(CONTINUE_BODY_TAG):]
     first = next((ln.strip() for ln in rest.splitlines() if ln.strip()), "")
-    return f"{CONTINUE_BODY_TAG} {projects._plain(re.sub(r'^#+\s*', '', first))}"
+    plain = projects._plain(re.sub(r'^#+\s*', '', first))
+    return f"{CONTINUE_BODY_TAG} {plain}"
 
 
 # 태그 칩을 접기 전에 보이는 수(이슈 #240 E3-1) — 그 뒤는 「N개 더」 접이.
@@ -1094,7 +1095,7 @@ def team_line(conn):
     try:
         st = ts.status(conn)
     except sqlite3.Error as e:
-        return (f'<a class="teamline warn" href="{ui.addr(ui.esc('/team'))}">{ui.icon("sync")} '
+        return (f'<a class="teamline warn" href="{ui.addr(ui.esc("/team"))}">{ui.icon("sync")} '
                 f'{ui.esc("팀 서버 — 상태를 못 읽었다: " + _exc_line(e))}</a>')
     when = _team_hm(st["last_pull"], tracker.today_str())
     if st["state"] == "ok":
@@ -1103,7 +1104,7 @@ def team_line(conn):
         head = st["state_label"] + (f" · 마지막 맞춤 {when}" if when else "")
     blocked = len(st["held"]) + sum(1 for p in st["pending"] if p["state"] == "held")
     text = f"팀 서버 — {head} · 보낼 것 {st['outbox']}" + (f" · 막힌 줄 {blocked}" if blocked else "")
-    return (f'<a class="teamline{" warn" if st["warn"] else ""}" href="{ui.addr(ui.esc('/team'))}"{ui.tip("팀 동기화 상태 — /team")}>'
+    return (f'<a class="teamline{" warn" if st["warn"] else ""}" href="{ui.addr(ui.esc("/team"))}"{ui.tip("팀 동기화 상태 — /team")}>'
             f'{ui.icon("sync")} {ui.esc(text)}</a>')
 
 

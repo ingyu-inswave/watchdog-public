@@ -1781,8 +1781,8 @@ def _uncommitted_card(spec, ref):
         rows.append(f'<div class="row"><a class="row-main" href="{ui.addr(ui.esc(href))}">'
                     f'<div class="row-name">{_status_pill(c.code)} '
                     f'{ui.esc(c.path)}</div>'
-                    f'{f"<div class=\"row-detail\">{detail}</div>" if detail else ""}'
-                    f'</a></div>')
+                    + (f'<div class="row-detail">{detail}</div>' if detail else "")
+                    + '</a></div>')
     note = ""
     if ch.truncated:
         note = ui.alert("목록을 잘랐다", f"미커밋 {ch.total:,}개 중 앞 {livediff.LIST_MAX}개만 보인다.",
@@ -1847,8 +1847,8 @@ def render_changes(spec, ref, sha, q):
     if mb == sha and ref == base:
         # 랜딩 첫 행(본 체크아웃의 trunk)·ref 폼 기본값이 여기로 온다 — base 자신에게
         # "base 를 바꿔라" 는 경고는 틀린 조언이다(리뷰 Important 2). 중립 문구로.
-        main = (f'<div class="card">{ui.empty(f"{ref} 은 base 자신이라 갈라진 커밋이 없다 — "
-                                              f"트리·검색 칩, 또는 아래 미커밋 카드로")}</div>')
+        none = ui.empty(f"{ref} 은 base 자신이라 갈라진 커밋이 없다 — 트리·검색 칩, 또는 아래 미커밋 카드로")
+        main = f'<div class="card">{none}</div>'
     elif mb == sha:
         main = ui.alert("갈라진 커밋이 없다",
                         f"기준 {base} 와 갈라진 커밋이 없다 — 이 ref 가 base 뒤에 있다.",
@@ -2155,8 +2155,9 @@ def _remote_changes(spec, ref, sha, q):
                  url(key, ref, "changes", **{"from": frm_last, "to": to, "mode": "last"})))
     tabs.append(("base", f"{base_name} 에서 갈라진 뒤", f"{n_base:,}파일",
                  url(key, ref, "changes", **{"from": mb_b or "", "to": to, "mode": "base", "base": base_raw})))
+    on = ' aria-current="true"'
     seg = ('<div class="seg" role="group" aria-label="무엇과 비교하나">'
-           + "".join(f'<a href="{ui.addr(ui.esc(h))}"{" aria-current=\"true\"" if m == mode else ""}>'
+           + "".join(f'<a href="{ui.addr(ui.esc(h))}"{on if m == mode else ""}>'
                      f'{ui.esc(name)} <span class="n">· {ui.esc(n)}</span></a>' for m, name, n, h in tabs)
            + '</div>')
 
@@ -5077,8 +5078,8 @@ def _changed_scope(repo_key, ref, base, snap):
     # 와 같은 말이 아니다** — 바뀌긴 했는데 이 스냅샷이 안 담는 자리다. 같은
     # 문구로 뭉개면 "그 디렉터리엔 없다" 는 거짓 결론을 준다.
     if not files:
-        return [], (f'<div class="card">{ui.empty(f"{base} 대비 바뀐 {changed:,}개 "
-                                                  f"파일이 모두 이 스냅샷 밖이다")}</div>')
+        none = ui.empty(f"{base} 대비 바뀐 {changed:,}개 파일이 모두 이 스냅샷 밖이다")
+        return [], f'<div class="card">{none}</div>'
     if len(files) > CHANGED_MAX_FILES:
         return None, (f'<p class="meta">변경 파일이 {len(files):,}개로 '
                       f'{CHANGED_MAX_FILES}개를 넘는다 — 스코프를 적용하지 않았다. '

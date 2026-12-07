@@ -1316,7 +1316,7 @@ def fu_block(row):
         return f'<p class="pk-note wf-sess">{note}</p>'
     fups = row.get("fups") or []
     lines = "".join(
-        f'<a class="pk-line" href="{ui.esc(ui.url(f"/issues/{int(f["id"])}"))}"><span class="pk-lt">'
+        f'<a class="pk-line" href="{ui.esc(ui.url("/issues/%d" % int(f["id"])))}"><span class="pk-lt">'
         f'<b>#{int(f["id"])}</b> <span class="nw-k st-{ui.esc(f["tone"])}">{ui.esc(f["word"])}</span>'
         f' · {ui.esc(f.get("title") or "")}</span></a>' for f in fups)
     if not fups:

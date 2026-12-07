@@ -870,7 +870,7 @@ def handle_launch(iid, form):
         except repos.PickRefused as e:
             return e.code, ui.page("인박스", ui.alert(
                 "띄우지 않았다", repo_pick.refusal_text(e, "아무것도 만들지 않았다"), "저장소를 바꾸거나 고친 뒤 다시 띄운다")
-                + f'<p class="meta"><a href="{ui.addr(f"/inbox/{row["id"]}")}">이 조각으로 돌아가기</a></p>', active="/inbox"), ""
+                + f'<p class="meta"><a href="{ui.addr("/inbox/%s" % row["id"])}">이 조각으로 돌아가기</a></p>', active="/inbox"), ""
         row = _idea_row(conn, iid)
         prompt = gather(conn, iid)
         marks = is_any_mark_group(row)

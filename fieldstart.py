@@ -392,7 +392,7 @@ def handle_form(form):
         kind = "launched" if obj["launched"] else "open"
         tail = "" if prev is None else "?" + urllib.parse.urlencode({"repoed": prev, "repoed_kind": kind})
         return 302, "", f"/issues/{int(obj['issue'])}{tail}"
-    back = (f'<p class="meta"><a href="{ui.addr(f"/issues/{int(obj["issue"])}")}">이슈 #{int(obj["issue"])} 열기</a>'
+    back = (f'<p class="meta"><a href="{ui.addr("/issues/%d" % int(obj["issue"]))}">이슈 #{int(obj["issue"])} 열기</a>'
             " — 이슈는 남아 있다.</p>" if obj.get("issue") else "")
     changed = f"저장소는 {_to(obj['repo_name'])} 바뀌어 있다. " if prev is not None else ""
     if obj.get("maybe"):

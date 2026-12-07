@@ -123,7 +123,7 @@ def _later_form(r, token, *, sw=False):
     폰 왼쪽 밀기가 이 폼을 누른다(`data-sw="later"`, 행의 `data-swipe-l="later"`)."""
     day = issues._archive_default()
     mark = ' data-sw="later"' if sw else ""
-    return (f'<form class="dlg-later" method="post" action="{ui.addr(f"/issues/{r["id"]}/archive")}"{mark}>'
+    return (f'<form class="dlg-later" method="post" action="{ui.addr("/issues/%s/archive" % r["id"])}"{mark}>'
             + ui.hidden("token", token) + ui.hidden("until", day) + ui.hidden("back", PATH)
             + f'<button type="submit" class="mi">{ui.icon("snooze")}나중에 — {ui.esc(day[5:])} 까지 보관</button></form>')
 
@@ -325,7 +325,7 @@ def _ready(m, token, bundle, fill):
         if tidy:
             n = (m.get("counts") or {}).get("tidy", len(tidy))
             body = (f'<div class="dlg-empty"><p>지금 바로 맡길 이슈가 없다. 사람이 먼저 정리할 것 {int(n)}건 가운데 맨 위부터 '
-                    f'정리하면 여기로 온다.</p>{_tidy_btn(tidy[0], fill=True, label=f"#{tidy[0]["id"]} 정리하러")}</div>')
+                    f'정리하면 여기로 온다.</p>{_tidy_btn(tidy[0], fill=True, label="#%s 정리하러" % tidy[0]["id"])}</div>')
         else:
             body = '<div class="dlg-empty"><p>지금 바로 맡길 이슈가 없다</p></div>'
         return runs + body

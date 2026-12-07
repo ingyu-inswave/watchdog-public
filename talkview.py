@@ -238,7 +238,8 @@ def _hist_parts(iid, ev):
             icon = _MERGED_ICON.get(row.get("state"), "account_tree")
         return icon, tone, head + tail
     if k == "child":
-        return "label", "acc", (f'후속 등록 · {_a(f"{base}/issues/{int(row["id"])}", f"#{int(row["id"])}")} '
+        cid = int(row["id"])
+        return "label", "acc", (f'후속 등록 · {_a(f"{base}/issues/{cid}", f"#{cid}")} '
                                 f'{ui.esc(row.get("title") or "")}')
     if k == "round_end":
         took = timeline._dur(timeline.norm(row.get("created")), ev.get("at"))
@@ -476,7 +477,8 @@ def render_items(iid, f, *, token, keys=None):
             out.append(_hist_line(keys(_hist_key(ev)), ev["kind"], icon, tx, ev.get("at"), tone=tone, attrs=_attrs(it)))
         elif kind == "attach":
             r = it["row"]
-            tx = (f'첨부 · {_a(f"{ui.base()}/issues/{int(iid)}/file/{int(r["id"])}", ui.esc(r.get("name") or ""))}'
+            href = f"{ui.base()}/issues/{int(iid)}/file/{int(r['id'])}"
+            tx = (f'첨부 · {_a(href, ui.esc(r.get("name") or ""))}'
                   f' · {ui.esc(issue_file._size_label(int(r.get("bytes") or 0)))}') + _attach_media(iid, r)
             out.append(_hist_line(keys(it["key"]), "attach", "attach_file", tx, r.get("created"), attrs=_attrs(it)))
         elif kind == "seam":

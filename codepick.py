@@ -421,7 +421,8 @@ def _view_html(rm, view):
                         "report_problem") + " "
         last = remoteview.load(key).get("last_job") or {}
         if last.get("state") == "failed":
-            side = (f'<a class="pkside" href="{ui.esc(ui.url(f"/o/remote-view/{key}?job={int(last["no"])}"))}" '
+            href = f"/o/remote-view/{key}?job={int(last['no'])}"
+            side = (f'<a class="pkside" href="{ui.esc(ui.url(href))}" '
                     f'title="실패 화면을 다시 연다">까닭 보기</a>')
     cur_name = _short(cur.get("branch"))
     gone = ""

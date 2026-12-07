@@ -241,7 +241,7 @@ def options(judged, current, *, tails=None, none=None, name="key", box=False):
 
 def form(st, judged, token):
     """이슈의 고르기 폼 — 시트와 설정 칸이 같이 쓴다. 스크립트가 있으면 누르는 즉시 저장하고 단추를 숨긴다(결정 26). `st` 는 `state` 의 값."""
-    return (f'<form class="rk-form" method="post" action="{ui.url(f"/issues/{st["iid"]}/repo")}" data-repo-pick>'
+    return (f'<form class="rk-form" method="post" action="{ui.url("/issues/%s/repo" % st["iid"])}" data-repo-pick>'
             + ui.hidden("token", token) + options(judged, st["picked"], tails=st["tails"], none=_none_text(st["base"]))
             + '<button type="submit" class="rk-btn rk-save">이 저장소로 바꾸기</button></form>')
 

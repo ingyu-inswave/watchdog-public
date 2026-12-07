@@ -123,7 +123,8 @@ def lane_html(lane, body=None):
 def lanes_section(lanes, bodies=None):
     """줄 절 — 저장소마다 한 행. `data-rows` 를 달지 않는다(판단 41 — j/k 는 목록 행만)."""
     bodies = bodies or {}
-    head = "".join(f'<span{" class=\"r\"" if h == "차례" else ""}>{h}</span>' for h in CELL_HEAD)
+    right = ' class="r"'
+    head = "".join(f'<span{right if h == "차례" else ""}>{h}</span>' for h in CELL_HEAD)
     return ('<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h">줄</div>'
             f'<div class="mq-lanehead" aria-hidden="true">{head}</div>'
             + "".join(lane_html(ln, bodies.get(f'lane-{ln["key"]}')) for ln in lanes)

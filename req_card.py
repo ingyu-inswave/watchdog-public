@@ -348,13 +348,13 @@ def attached_card(token, iid, d, back, open_reqs):
         # 물음이 다른 이슈의 점검이면 그 번호를 끝에 단다 — 없으면 제 점검으로 읽힌다(#1975 판단 58)
         other = (f' · <a href="{ui.url(_issue_path(qf["issue"]))}">#{int(qf["issue"])}</a>'
                  if int(qf["issue"]) != int(iid) else "")
-        lead = (f'받는 사람 물음 <a href="{ui.url(_issue_path(rid, '#req'))}">{len(d["questions"])}개</a>'
-                if d["questions"] else f'<a href="{ui.url(_issue_path(rid, '#req'))}">새 받는 사람 물음 없음</a>')
+        lead = (f'받는 사람 물음 <a href="{ui.url(_issue_path(rid, "#req"))}">{len(d["questions"])}개</a>'
+                if d["questions"] else f'<a href="{ui.url(_issue_path(rid, "#req"))}">새 받는 사람 물음 없음</a>')
         qline = (f'<p class="rq-note">{lead} · {STAGE_LABEL[qf["stage"]]} '
                  f'{ui.esc(ui.fmt_dt(qf["at"]))}{other}</p>')
     elif st == "broken":
         qline = (f'<p class="rq-note rq-warn">{ui.icon("warning")} 받는 사람 물음을 읽지 못했다 — '
-                 f'<a href="{ui.url(_issue_path(rid, '#req'))}">요건 카드</a></p>')
+                 f'<a href="{ui.url(_issue_path(rid, "#req"))}">요건 카드</a></p>')
     else:
         qline = '<p class="rq-note">받는 사람 점검 아직 없음</p>'
     list_id = f"rq-open-{int(iid)}"
@@ -369,7 +369,7 @@ def attached_card(token, iid, d, back, open_reqs):
     return ('<div class="card rq" id="req">'
             f'<div class="card-head"><span class="card-title">{ui.icon("assignment")} 요건</span>'
             f'<span class="rq-cnt">이슈 {len(d["issues"])} · 열린 {d["open_count"]}</span></div>'
-            f'<a class="rq-reqlink" href="{ui.url(_issue_path(rid, '#req'))}"><span class="no">#{int(rid)}</span>'
+            f'<a class="rq-reqlink" href="{ui.url(_issue_path(rid, "#req"))}"><span class="no">#{int(rid)}</span>'
             f'<span class="tx">{ui.esc(d["req_title"])}</span></a>'
             f'<p class="rq-note">요청자 {who_name(d["requester"])} · 받는 사람 '
             f'{ui.esc(d["recipient"]) if d["recipient"].strip() else _none()}</p>'

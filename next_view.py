@@ -1092,7 +1092,8 @@ def render_line(got, *, token, frag=""):
     fr = f' data-frag="{ui.addr(ui.esc(frag))}"' if (frag and (sess == "pending" or pending_pf)) else ""
     if frag and sess == "pending":      # 세션 목록을 짓는 동안이면 조각도 「확인 중」이다 — 다 지을 때까지 물러서며 다시 받는다(`web/frag.js`)
         fr += f' data-refetch="{ui.addr(ui.esc(frag))}"'
-    fr += f' data-src="{ui.addr(f"/issues/{int(issue["id"])}/{LINE_ACTION}")}" data-rk-part="line"'
+    src = f"/issues/{int(issue['id'])}/{LINE_ACTION}"
+    fr += f' data-src="{ui.addr(src)}" data-rk-part="line"'
     br = ctx["branch"]
     if br == "coord":
         return _coord_line(got, token=token, fr=fr)
