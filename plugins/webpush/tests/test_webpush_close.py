@@ -8,6 +8,7 @@ _PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _PLUGIN)
 sys.path.insert(0, os.path.dirname(os.path.dirname(_PLUGIN)))    # 핵심
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # wpfake
+import pytest  # noqa: E402
 import tracker  # noqa: E402
 import wpfake  # noqa: E402
 import wppage  # noqa: E402
@@ -99,3 +100,39 @@ def test_resolved_returns_only_cleared_rows():
     code, body, _ = wppage.resolved("", {"tags": [",".join(tags)]})
     assert (code, json.loads(body)) == (200, {"ok": True, "tags": [f"n{ids[1]}"]})
     assert wpsend.resolved_tags([]) == []
+
+
+_OPEN_JS = r"""
+const fs = require('fs'), vm = require('vm');
+let shown = ['n1', 'n2'], on = {}, posts = [];
+const note = t => ({tag: t, close: () => { shown = shown.filter(x => x !== t); }});
+const reg = {active: null, getNotifications: async () => shown.map(note)};
+const doc = {hidden: false, getElementById: () => null, querySelector: () => ({getAttribute: () => 'tok'}),
+             addEventListener: (k, f) => { on[k] = f; }};
+const win = {isSecureContext: true, PushManager: 1, Notification: 1};
+const box = {window: win, document: doc, localStorage: {getItem: () => null}, URLSearchParams, Date, Promise,
+  Notification: {permission: 'granted'}, navigator: {serviceWorker: {getRegistration: async () => reg}},
+  fetch: async (u, o) => { if (o && o.method === 'POST') posts.push(u); return {json: async () => ({ok: true, tags: ['n1', 'n3']})}; }};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), box);
+const tick = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const out = [];
+  await tick(); out.push(shown.join());
+  shown.push('n3'); doc.hidden = true; on.visibilitychange(); await tick(); out.push(shown.join());
+  doc.hidden = false; on.visibilitychange(); await tick(); out.push(shown.join());
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_앱을_열_때와_뒤에_있던_앱이_앞으로_올_때_거둔_알림을_닫는다():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — webpush.js 동작 검사를 건너뛴다")
+    js = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "webpush.js")
+    p = subprocess.run([node, "-e", _OPEN_JS, js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    # 로드 때 n1 을 닫는다 · 가려질 때는 안 닫는다 · 다시 보일 때 n3 을 닫는다
+    assert json.loads(p.stdout) == ["n2", "n2,n3", "n2"]

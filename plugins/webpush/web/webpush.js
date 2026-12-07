@@ -1,7 +1,7 @@
 (function(){
   /* 웹 푸시 구독(이슈 #2406 W2) — 웹 푸시 플러그인의 전 화면 스크립트. 화면 `/webpush` 의 카드(`#webpush-card`)가 있으면 상태 줄과
      「구독」·「해지」·「시험 알림」 단추를 맡고, 어느 화면에서든 이미 구독한 기기면 같은 구독을 서버에 가끔 다시 올린다(끝점이 바뀌었을 수 있다 —
-     같은 기기 키는 서버가 갈아 끼운다). 앱을 열 때 원장에서 이미 거둔 알림이 기기에 떠 있으면 닫는다(W4).
+     같은 기기 키는 서버가 갈아 끼운다). 앱을 열거나 뒤에 있던 앱이 앞으로 올 때 원장에서 이미 거둔 알림이 기기에 떠 있으면 닫는다(W4).
      서비스 워커는 콘솔의 고정 주소 `{접두}/sw.js`, 범위 `{접두}/` 다. 아이콘은 카드가 준 192px 앱 아이콘 자산 경로를 등록 쿼리로 넘긴다.
      기기 난수(8자)는 이 브라우저 `localStorage` 에 둔다 — 기기 키는 서버가 `<접두>-<난수>` 로 짓는다. 남이 쓰는 키(409
      `DEVICE_KEY_TAKEN`)면 난수를 새로 뽑아 한 번 더 시도한다. 브라우저는 팀 웹 푸시 서버에 닿지 않는다(모두 관제소 라우트). */
@@ -138,15 +138,25 @@
     if (!supported() || !tok()) return;
     var r = await reg();
     if (!r) return;
+    if (r.active) r.active.postMessage({type: 'wp-flush'});      /* 폰이 못 보낸 수신·탭 기록을 지금 보낸다 */
     var shown = (await r.getNotifications()).filter(function(n){ return /^n\d+$/.test(n.tag || ''); });
     if (!shown.length) return;
     var j = await post('/webpush/resolved', {tags: shown.map(function(n){ return n.tag; }).join(',')});
     var done = j.ok && Array.isArray(j.tags) ? j.tags : [];
-    shown.forEach(function(n){ if (done.indexOf(n.tag) >= 0) n.close(); });
+    var closed = shown.filter(function(n){ return done.indexOf(n.tag) >= 0; });
+    closed.forEach(function(n){ n.close(); });
+    /* 관측 한 줄 — 열 때 떠 있던 표지(`action`)와 닫은 표지(`tag`)·수 */
+    var join = function(a){ return a.map(function(n){ return n.tag; }).join(','); };
+    await fetch(B + '/webpush/event?' + new URLSearchParams({type: 'open', tag: join(closed), action: join(shown),
+      closed: String(closed.length), t: String(Date.now())}), {cache: 'no-store', credentials: 'same-origin'});
   }
 
   window.esqWebPush = {B: B, paint: paint, post: post, current: current, reg: reg};
   wire();
   refresh().catch(function(){});
   closeResolved().catch(function(){});
+  /* 설치한 앱은 대개 새로 로드되지 않고 뒤에 있던 화면이 앞으로 온다 — 그때도 「앱을 연 것」으로 보고 거둔다 */
+  document.addEventListener('visibilitychange', function(){
+    if (!document.hidden) closeResolved().catch(function(){});
+  });
 })();

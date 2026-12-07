@@ -85,3 +85,38 @@ def test_sw_click_moves_open_window_or_falls_back():
     assert _sw(f"await click('', {data});", ok) == [["move", "https://wd.example/wd/issues/1"], ["focus"]]
     bad = "[{url: 'https://wd.example/wd/', navigate: async function(){ throw new Error('막힘'); }}]"
     assert _sw(f"await click('', {data});", bad) == [["open", "https://wd.example/wd/issues/1"]]
+
+
+_CACHE = r"""
+var boxed = [];                      /* 캐시 `wp-events` 대역 — 넣은 차례대로 */
+globalThis.caches = {open: async function(){ return {
+  put: async function(u){ boxed.push(u); }, keys: async function(){ return boxed.map(function(u){ return {url: u}; }); },
+  delete: async function(k){ boxed = boxed.filter(function(u){ return u !== k.url; }); }}; }};
+var net = 0;                                      /* net: 0 못 닿음, 그 밖은 HTTP 상태 */
+fetch = async function(u){ if (!net) throw new Error('불통');
+  log.push(['sent', new URL(u).searchParams.get('eventId'), /^\d{13}$/.test(new URL(u).searchParams.get('t'))]); return {status: net}; };
+function ev(id){ return push(function(){ return {title: id, eventId: id}; }); }
+log.sent = function(){ return log.filter(function(x){ return x[0] === 'sent'; }); };
+"""
+
+
+def _sw_events(script):
+    return _sw(_CACHE + script + "log.splice(0, log.length, log.sent(), boxed.length);")
+
+
+def test_sw_keeps_events_when_console_unreachable_and_sends_later():
+    """못 닿으면 기록을 남기고, 다음 알림 때 오래된 것부터 폰이 겪은 시각과 함께 보낸다(이슈 #2406 실기기 실측)."""
+    assert _sw_events("await ev('1'); await ev('2');") == [[], 2]
+    assert _sw_events("await ev('1'); await ev('2'); net = 200; await ev('3');") == [
+        [["sent", "1", True], ["sent", "2", True], ["sent", "3", True]], 0]
+
+
+def test_sw_flushes_on_page_message_and_drops_rejected_but_keeps_5xx():
+    assert _sw_events("await ev('1'); net = 200; await fire('message', {data: {type: 'wp-flush'}});") == [[["sent", "1", True]], 0]
+    assert _sw_events("net = 404; await ev('1');") == [[["sent", "1", True]], 0]      # 플러그인 꺼짐 — 쌓지 않는다
+    assert _sw_events("net = 502; await ev('1');") == [[["sent", "1", True]], 1]
+
+
+def test_sw_event_box_is_capped():
+    got = _sw_events("for (var i = 0; i < 60; i++) await ev(String(i)); net = 200; await fire('message', {data: {type: 'wp-flush'}});")
+    assert len(got[0]) == 50 and got[0][0][1] == "10" and got[1] == 0

@@ -1,4 +1,5 @@
 """웹 푸시 발송처(이슈 #2406 W3) — note → 서버 몸통의 꼴, 반환값, 관측 로그."""
+import datetime
 import json
 import os
 import sys
@@ -133,6 +134,17 @@ def test_record_event_fixed_fields_and_cut(tmp_path):
     assert set(rows[0]) == {"at", "type", "eventId", "tag", "action", "closed", "maxActions"}
     assert (rows[0]["closed"], rows[0]["maxActions"]) == (2, 2) and "secret" not in p.read_text()
     assert len(rows[1]["action"]) == 100 and rows[1]["closed"] is None
+
+
+def test_record_event_open_and_phone_time(tmp_path):
+    """`open`(앱 열 때 거두기)도 남고, 폰이 겪은 때 `t`(ms)는 `phoneAt` 으로 — 꼴이 아니면 칸이 없다."""
+    p = tmp_path / "ev.log"
+    ms = 1796600000000
+    assert wpsend.record_event({"type": ["open"], "tag": ["n1"], "action": ["n1,n2"], "closed": ["1"], "t": [str(ms)]}, path=str(p))
+    assert wpsend.record_event({"type": ["push"], "t": ["12x"]}, path=str(p))
+    a, b = [json.loads(x) for x in p.read_text().splitlines()]
+    assert (a["type"], a["tag"], a["action"], a["closed"]) == ("open", "n1", "n1,n2", 1)
+    assert a["phoneAt"] == datetime.datetime.fromtimestamp(ms / 1000).isoformat(timespec="seconds") and "phoneAt" not in b
 
 
 def test_record_event_halves_when_over_cap(tmp_path, monkeypatch):

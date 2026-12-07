@@ -43,7 +43,7 @@ _CTRL = re.compile(r"[\x00-\x1f]")
 EVENTS_PATH = os.path.expanduser("~/.watchdog/webpush-events.log")    # env `WATCHDOG_WEBPUSH_EVENTS` 가 이긴다(부를 때 읽는다)
 EVENTS_MAX = 1024 * 1024        # 넘으면 앞 절반을 버린다
 EVENT_FIELDS = ("type", "eventId", "tag", "action", "closed", "maxActions")
-EVENT_TYPES = ("push", "click")
+EVENT_TYPES = ("push", "click", "open")      # open — 화면을 열 때 떠 있던 알림과 닫은 알림(webpush.js)
 EVENT_TEXT_MAX = 100
 EVENT_QUERY_MAX = 4096
 
@@ -274,6 +274,9 @@ def _event_line(params, now=None):
             entry[k] = int(v) if re.fullmatch(r"-?\d{1,4}", v) else None
         else:
             entry[k] = v
+    t = one("t")                      # 폰이 겪은 때(ms) — 기록이 밀렸다가 오면 `at`(받은 때)과 벌어진다
+    if re.fullmatch(r"\d{13}", t):
+        entry["phoneAt"] = datetime.datetime.fromtimestamp(int(t) / 1000).isoformat(timespec="seconds")
     return entry
 
 

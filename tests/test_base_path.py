@@ -630,11 +630,13 @@ def _plain_console(monkeypatch):
 # 찍었다 — 1b05ed9 사본이 앞 지문과 같고, 차이가 그 두 조각뿐임을 견줘 확인했다(#20019 머지 게이트 수리).
 # #20023(새 이슈 판 규칙을 `form.ni` 로 좁힘 — shell.css)이 세 화면을 다시 찍었다 — 6645b9b 사본이 앞 지문과 같고, 차이가 shell 자산
 # 해시 한 줄뿐임을 견줘 확인했다(머지 큐 2247 게이트 red 수리 — main 이 c92d66f 부터 빨갰다).
+# #2406 앱 되살리기 거두기와 밀린 기록(`webpush.js`)이 세 화면을 다시 찍었다 — 그 파일만 main 것으로 되돌리면 앞 지문과 같아, 차이가
+# 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2253 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "51bcbc89856dac18bef54f6a98f116f95a687083aa927d7e8d64c4ec997724ed"),
-    "/issues": (200, "5ab5b69c2150adef433431da97ccd97a2f861046be8220b3993a54743a72fb29"),
-    "/settings": (200, "9974a9ce2e688758f7a9a366e30bee33d02e88c53372ce0dbb9e90cc526df62e"),
+    "/": (200, "4b64231c096cc4d05401e4ba19d67bcb4e1a37118ee83aeceaddad767e72e510"),
+    "/issues": (200, "49f6009713c919119c919ffa845e99c37b09df5f86e316c6c28a9f38e11519ba"),
+    "/settings": (200, "c28e69dc59c6aae7bda835e5a01e2d584eb65622945f110b907add5bc9ece0d0"),
 }
 
 
