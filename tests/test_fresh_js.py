@@ -282,3 +282,120 @@ def test_move_line_once_per_show_and_never_refreshes():
 def test_move_line_only_from_top_window():
     o = _live_move(_MOVE_PRE + "window.top = {};", "await tick(); o.n = calls.length;")
     assert o == {"n": 0}                                     # 패널 iframe(chrome=0)은 안 싣는다
+
+
+# ── 되살아난 뒤 다시 받기(이슈 #20060 판 2) ─────────────────────────────────────────
+
+def test_cached_back_is_a_back_forward_served_from_cache():
+    """뒤로가기 캐시를 놓친 뒤로가기 — 이동 방식이 back_forward 이고 본문이 캐시에서 왔을 때만."""
+    rows = [
+        ({"type": "back_forward", "deliveryType": "cache", "transferSize": 300}, True),
+        ({"type": "back_forward", "deliveryType": "", "transferSize": 0}, True),
+        ({"type": "back_forward", "transferSize": 0}, True),
+        ({"type": "back_forward", "deliveryType": "", "transferSize": 5120}, False),   # 서버에서 받았다
+        ({"type": "back_forward"}, False),                                             # transferSize 없는 옛 브라우저
+        ({"type": "navigate", "deliveryType": "cache", "transferSize": 0}, False),
+        ({"type": "reload", "transferSize": 0}, False),
+    ]
+    for nav, want in rows:
+        assert _call(f"P.cachedBack({json.dumps(nav)})") is want, nav
+    assert _call("P.cachedBack(null)") is False and _call("P.cachedBack(undefined)") is False
+
+
+def test_step_without_last_skips_the_gap_but_not_busy():
+    """nogap 은 `step` 에 last=null 을 넘기는 것 — 5초 묶음은 건너뛰고 바쁨은 그대로 줄이다."""
+    assert _call('P.step("", null, 3000, false)') == {"act": "refresh", "delay": 0}
+    assert _call('P.step("", 1000, 3000, false)') == {"act": "refresh", "delay": 3000}   # 같은 순간 묶음이면 기다린다
+    for w in ("dirty", "focus", "sheet", "pending", "grace"):
+        assert _call(f'P.step("{w}", null, 3000, false)') == {"act": "bar", "delay": 0}, w
+
+
+# 값이 남는 sessionStorage — 마지막 다시 받기 시각(wd.fresh.at)을 미리 심는다
+_SS_PRE = r"""
+var _ss = {};
+sessionStorage = {getItem: function(k){ return k in _ss ? _ss[k] : null; },
+                  setItem: function(k, v){ _ss[k] = String(v); }, removeItem: function(k){ delete _ss[k]; }};
+var refreshed = 0, barShown = 0;
+window.wdFresh = {refresh: function(){ refreshed++; }};
+var _el = {setAttribute: function(){}, addEventListener: function(){}, appendChild: function(){}};
+document.createElement = function(t){ if (t === 'div') barShown++; return _el; }; document.body.insertBefore = function(){};
+function show(){ (H.win.pageshow || []).forEach(function(f){ f({persisted: true, timeStamp: 1}); }); }
+"""
+
+
+def test_restored_page_refreshes_now_despite_recent_touch_and_refresh():
+    """떠나기 전 누른 손가락(2초 안)과 방금 다시 받은 시각(5초 안)이 문서와 함께 되살아나도 바로 다시 받는다."""
+    o = _live_move(_SS_PRE, """
+        _ss['wd.fresh.at'] = JSON.stringify({p: '/x', t: Date.now()});
+        fire(H.doc, 'pointerdown');
+        show(); await tick(); o.refreshed = refreshed; o.bar = barShown;
+    """)
+    assert o == {"refreshed": 1, "bar": 0}
+
+
+def test_restored_refresh_leaves_the_five_second_window_closed():
+    """되살아난 뒤 다시 받기는 5초 묶음을 열지 않는다 — 떠날 때 beacon 으로 나간 답이 그 받기보다 늦게 닿아 곧이어 밀려온
+    변경도 바로 받는다(신선도 하네스 s3a). 그 밖의 다시 받기는 지금처럼 묶음을 연다."""
+    o = _live_move(_SS_PRE, """
+        show(); await tick(); o.at = _ss['wd.fresh.at'] || null;
+        window.wdFresh.check('push'); await tick(); o.after = refreshed;
+        window.wdFresh.check('push'); await tick(); o.at2 = !!_ss['wd.fresh.at'];
+    """)
+    assert o == {"at": None, "after": 2, "at2": True}
+
+
+def test_restored_page_clears_a_pending_timer_and_refreshes_once():
+    """5초 묶음에 걸려 잡혀 있던 다시 받기는 지우고 0 으로 다시 건다 — 한 번만 받는다."""
+    o = _live_move(_SS_PRE, """
+        _ss['wd.fresh.at'] = JSON.stringify({p: '/x', t: Date.now()});
+        window.wdFresh.check('push'); await tick(); o.before = refreshed;
+        show(); await tick(); o.after = refreshed;
+    """)
+    assert o == {"before": 0, "after": 1}
+
+
+def test_restored_page_still_defers_to_the_bar_when_typing():
+    """친 글이 있으면 되살아나도 다시 받지 않고 「새 변경 있음」 줄을 세운다."""
+    o = _live_move(_SS_PRE, """
+        var ta = {tagName: 'TEXTAREA', value: '친 글', defaultValue: ''};
+        document.querySelectorAll = function(q){ return q.indexOf('textarea') >= 0 ? [ta] : []; };
+        show(); await tick(); o.refreshed = refreshed; o.bar = barShown;
+        console.log(JSON.stringify(o)); process.exit(0);   // 줄의 한가함 재기(setInterval)가 node 를 붙든다
+    """)
+    assert o == {"refreshed": 0, "bar": 1}
+
+
+def _nav_pre(nav):
+    return (r"""
+window.performance = {getEntriesByType: function(t){ return t === 'navigation' ? [""" + json.dumps(nav) + r"""] : []; },
+                      getEntriesByName: function(n){ return n === 'first-contentful-paint' ? [{startTime: 120.4}] : []; },
+                      now: function(){ return 1016; }};
+globalThis.fetch = window.fetch = function(u){ calls.push(u); return Promise.resolve({status: 200, json: function(){
+  return Promise.resolve({seq: 0, boot: 'b', kinds: [], iids: [], wait: 1}); }}); };
+""" + _SS_PRE)
+
+
+def test_cached_back_on_first_load_refreshes_once_after_the_move_line():
+    """뒤로가기 캐시를 놓쳐 캐시 저장본으로 실린 뒤로가기는 첫 실림에서 다시 받는다 — 재는 줄은 지금처럼 how:back·bf:0."""
+    o = _live_move(_nav_pre({"type": "back_forward", "transferSize": 0, "responseStart": 3}), """
+        _ss['wd.fresh.at'] = JSON.stringify({p: '/x', t: Date.now()});
+        await tick(); o.calls = calls.slice(); o.refreshed = refreshed;
+    """)
+    assert o["refreshed"] == 1
+    assert len(o["calls"]) == 1 and "how%3Aback%2Cbf%3A0" in o["calls"][0]
+
+
+def test_server_served_back_or_open_does_not_refresh_on_load():
+    for nav in ({"type": "back_forward", "transferSize": 4096, "responseStart": 30},
+                {"type": "navigate", "transferSize": 0, "responseStart": 30}):
+        o = _live_move(_nav_pre(nav), "await tick(); o.refreshed = refreshed;")
+        assert o == {"refreshed": 0}, nav
+
+
+def test_restore_wiring_strings():
+    src = str(ui.FRESH_JS)
+    i = src.index("window.addEventListener('pageshow'")
+    handler = src[i:src.index("});", i)]
+    assert "lastTouch=null" in handler and "F.check('back',false,true)" in handler
+    assert src.count("F.check('back',false,true)") == 2          # pageshow 와 첫 실림(backCheck)
+    assert "cachedBack(nav)" in src

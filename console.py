@@ -114,6 +114,7 @@ import mymenu_page  # noqa: E402 — 내 메뉴 고치기 화면·저장·셈 JS
 import keys_page  # noqa: E402
 import keyuse  # noqa: E402 — 키 사용 날 기록(이슈 #2346)
 import relay_client  # noqa: E402 — 사외 길 나가는 연결 스레드(이슈 #2294 판 F 작업 7)
+import relayproto  # noqa: E402 — 쪽 이동 화면 캐시 머리 `NAV_CACHE`·`NAV_VARY`(이슈 #20060 판 2)
 import teamapi  # noqa: E402 — 사외 길을 켤 때 서버가 아는 내 아이디(`GET /me`, 이슈 #2294 판 F 작업 8)
 import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
@@ -3112,7 +3113,7 @@ def offsite_page(path, query=""):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send_bytes(self, code, data, ctype=None, headers=()):
+    def _send_bytes(self, code, data, ctype=None, headers=(), vary=None):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
 
         라우트마다 손으로 gzip 을 붙이면 새 라우트가 조용히 무압축으로 빠진다.
@@ -3122,6 +3123,7 @@ class Handler(BaseHTTPRequestHandler):
         `Vary: Accept-Encoding` 은 **압축을 실제로 했는지와 무관하게** 압축
         대상 형식이면 붙인다 — 안 붙이면 중간 캐시가 gzip 응답을 identity 만
         받는 클라이언트에게 그대로 먹인다.
+        `vary` 를 주면 그 값을 같은 한 줄로 낸다(`Vary` 두 줄 금지 — 쪽 이동 화면, 이슈 #20060).
 
         `ctype` 을 안 주면 `headers` 안의 Content-Type 을 읽는다(첨부처럼
         내려받기 헤더 묶음이 타입까지 들고 오는 경로 몫). 길이를 미리 못 정하는
@@ -3151,7 +3153,7 @@ class Handler(BaseHTTPRequestHandler):
         if enc:
             self.send_header("Content-Encoding", enc)
         if compressible:
-            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Vary", vary or "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -3243,7 +3245,15 @@ class Handler(BaseHTTPRequestHandler):
         super().send_header(keyword, value)
 
     def _send(self, code, body):
-        # 화면·조각은 캐시에서 옛 값으로 다시 서지 않는다(#20004 설계 2.1) — 자산·미디어는 `_send_bytes` 직접
+        # GET 쪽 이동(`Sec-Fetch-Mode: navigate` — 문서와 패널 iframe)은 `private, no-cache` + `Vary` 세 낱말: 저장하되
+        # 쓸 때마다 묻고, 뒤로가기 캐시로 되살아난다(이슈 #20060 판 2). 그 밖(조각·`Sec-Fetch-*` 없는 브라우저)은
+        # 캐시에서 옛 값으로 다시 서지 않게 `no-store`(#20004 설계 2.1) — 자산·미디어는 `_send_bytes` 직접.
+        # POST 폼 결과 화면도 navigate 지만 `no-store` 다 — 저장되면 뒤로 와서 fresh.js 의 다시 받기가 「양식 다시 제출」로
+        # 번져 hard 동작(`/confirm` → `POST /op`)을 다시 묻는다(머지 전 리뷰)
+        if self.command == "GET" and (self.headers.get("Sec-Fetch-Mode") or "").strip().lower() == "navigate":
+            self._send_bytes(code, body.encode(), "text/html; charset=utf-8",
+                             (("Cache-Control", relayproto.NAV_CACHE),), vary=relayproto.NAV_VARY)
+            return
         self._send_bytes(code, body.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
 
     def _redirect(self, loc):

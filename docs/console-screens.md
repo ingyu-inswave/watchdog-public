@@ -96,7 +96,7 @@
 
 ### 응답 캐시와 다시 받기 길
 
-- **`no-store` 범위** — `console.Handler._send`(HTML·조각을 내는 헬퍼)가 `Cache-Control: no-store` 를 단다. 지금 조각(`/now/next`)·머지 띠·`/issues/chains` 같은 조각도 이 헬퍼를 타서 같이 붙는다. 밖에 둔 것은 자산(`/assets/…` immutable)·미디어·docs, `_send` 를 안 타는 HTML(리포트 열람은 자체 CSP, ctype 을 직접 준 플러그인 화면), permask 단독 화면(이미 `no-store`)이다. Chrome 이 `no-store` 화면을 뒤로가기 캐시에 넣는 경우가 있어도 `pageshow` 의 `persisted` 처리가 받는다.
+- **`no-store` 범위** — `console.Handler._send`(HTML·조각을 내는 헬퍼)가 요청에 따라 캐시 머리를 가른다(이슈 #20060 판 2). GET 쪽 이동(`Sec-Fetch-Mode: navigate` — 문서와 패널 iframe 둘 다)이면 `Cache-Control: private, no-cache` 와 `Vary: Accept-Encoding, Sec-Fetch-Mode, Sec-Fetch-Dest` 한 줄(값은 `relayproto.NAV_CACHE`·`NAV_VARY`), 그 밖(조각 `fetch`·`Sec-Fetch-*` 를 안 보내는 브라우저·POST 폼 결과 화면)은 지금처럼 `no-store` 다. POST 결과가 저장되면 뒤로 와서 다시 받기가 「양식 다시 제출」로 번진다. 까닭: 화면 자신의 `no-store` 가 뒤로가기 캐시를 막고 있었고, `Vary` 의 두 낱말은 같은 출처 스크립트가 `only-if-cached`·`force-cache` 로 저장된 화면을 꺼내는 길을 막는다(Chrome 155 실측) — 머리 없는 브라우저에선 그 막음이 안 서므로 `no-store` 를 그대로 받는다. 지금 조각(`/now/next`)·머지 띠·`/issues/chains` 같은 조각도 이 헬퍼를 타지만 `fetch` 로 받으니 `no-store` 갈래다. 밖에 둔 것은 자산(`/assets/…` immutable)·미디어·docs, `_send` 를 안 타는 HTML(리포트 열람은 자체 CSP, ctype 을 직접 준 플러그인 화면), permask 단독 화면(이미 `no-store`)이다. 되살아난 화면은 `fresh.js` 의 `pageshow` `persisted` 처리가 5초 묶음을 건너뛰고 다시 받는다.
 - **`data-fresh` 낱말** — `ui.page(fresh="…")` 가 `<body>` 에 `data-fresh` 를 싣는다. 낱말은 공백으로 나눈다. `issues` 는 이슈 행 변경(생성·상태·크기·태그·삭제), `decisions` 는 결정이 열리거나 답해지거나 다시 열리거나 밀어 두기·되올림, `perms` 는 권한 요청이 열리거나 닫히거나 훅의 맥박이 끊기거나 돌아옴, `issue:<번호>` 는 그 이슈의 행·결정·권한 요청 변경이다. 낱말이 없는 화면은 미는 변경을 안 보고, 뒤로가기·탭 복귀 때 다시 받기만 한다. `<body>` 는 낱말과 상관없이 늘 `data-fresh-seq`·`data-fresh-boot` 를 싣는다(그릴 때의 변경 번호 — 그려진 뒤 첫 대기 전에 생긴 변경을 놓치지 않는다).
 
 | 화면 | `data-fresh` | 다시 받기 |

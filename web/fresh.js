@@ -1,6 +1,8 @@
 /* 화면 신선도(이슈 #20004 설계 2.2) — 셸 번들 끝 조각이라 ui.page() 를 쓰는 모든 화면에 실린다.
    하는 일은 다섯이다.
-     1. 뒤로가기 복귀 — pageshow 의 persisted 면 다시 받는다(body 속성 유무와 상관없이).
+     1. 뒤로가기 복귀 — pageshow 의 persisted 면 다시 받는다(body 속성 유무와 상관없이). 떠나기 전 손가락 시각은 지우고
+        5초 묶음은 이 한 번 건너뛴다(F.check 의 nogap). 뒤로가기 캐시를 놓쳐 HTTP 캐시 저장본으로 실린 뒤로가기
+        (F.pure.cachedBack)도 첫 실림에서 같게 다시 받는다(이슈 #20060 판 2). 친 글·시트 같은 바쁨은 지금처럼 줄로 미룬다.
      2. 탭 복귀 — 보이게 되면 GET /fresh?since= 를 한 번 묻고, 이 화면이 보는 변경이 그새 있었으면 다시 받는다.
      3. 서버가 미는 변경 — 보이고 포커스가 있는 위층 창(패널 iframe 은 아니다)만 &wait=1 긴 대기를 잇는다. 가려지거나 포커스를
         잃으면 끊고, 포커스를 받으면 한 번 묻고 다시 잇는다(데스크톱 창마다 연결을 쥐지 않게).
@@ -159,11 +161,17 @@
   function moveMark(page,how,bf,paint,ttfb){
     return 'page:'+page+',how:'+how+',bf:'+(bf?1:0)+',paint:'+moveMs(paint)+',ttfb:'+moveMs(ttfb);
   }
+  /* 뒤로가기 캐시를 놓친 뒤로가기(이슈 #20060 판 2) — 그때 Chrome 은 HTTP 캐시 저장본을 서버에 묻지 않고 쓴다(no-cache 여도).
+     본문이 캐시에서 왔으면 옛 화면일 수 있다. transferSize 가 없는 옛 브라우저는 모른다(false) */
+  function cachedBack(nav){
+    if(!nav||nav.type!=='back_forward')return false;
+    return nav.deliveryType==='cache'||(typeof nav.transferSize==='number'&&nav.transferSize===0);
+  }
 
   F.pure={words:words,wants:wants,dirty:dirty,busyWhy:busyWhy,delay:delay,step:step,shouldWait:shouldWait,
           focusBusy:focusBusy,sheetTarget:sheetTarget,
           stayResult:stayResult,markText:markText,pendLoad:pendLoad,pendPut:pendPut,pendDrop:pendDrop,hhmm:hhmm,
-          movePage:movePage,moveHow:moveHow,moveMark:moveMark,
+          movePage:movePage,moveHow:moveHow,moveMark:moveMark,cachedBack:cachedBack,
           GAP_MS:GAP_MS,TOUCH_MS:TOUCH_MS,IDLE_MS:IDLE_MS,PEND_MS:PEND_MS};
   F.FAIL='못 보냈다 — 다시 눌러 주세요';
 
@@ -294,9 +302,12 @@
 
   /* ── 다시 받기 ── */
   var rTimer=0;
-  function run(w,forced){
+  function run(w,forced,nogap){
     if(!forced&&why()){showBar(w);return;}   /* 기다리는 사이 바빠졌다 */
-    markAt();hideBar();
+    /* 되살아난 뒤 다시 받기(nogap)는 5초 묶음을 열지 않는다 — 떠날 때 beacon 으로 나간 답(decide.js)이 이 받기보다 늦게
+       닿으면 곧이어 밀려온 변경이 5초를 기다려 옛 상태가 선다(신선도 하네스 s3a, 이슈 #20060 판 2) */
+    if(!nogap)markAt();
+    hideBar();
     if(typeof F.refresh==='function'){
       try{F.refresh(w);}catch(e){if(window.console)console.warn('fresh',e);}
     }else{
@@ -304,14 +315,15 @@
       window.location.reload();
     }
   }
-  F.check=function(w,forced){
-    var st=step(forced?'':why(),lastAt(),Date.now(),!!forced);
+  /* nogap — 5초 묶음을 이 한 번 건너뛴다(되살아난 뒤, 이슈 #20060 판 2). 바쁨은 그대로 줄로 미룬다 */
+  F.check=function(w,forced,nogap){
+    var st=step(forced?'':why(),nogap?null:lastAt(),Date.now(),!!forced);
     if(st.act==='bar'){showBar(w);return;}
     if(rTimer){
-      if(!forced)return;     /* 이미 잡힌 다시 받기에 묶는다 */
-      clearTimeout(rTimer);
+      if(!forced&&!nogap)return;     /* 이미 잡힌 다시 받기에 묶는다 */
+      clearTimeout(rTimer);          /* 줄을 눌렀거나 되살아났다 — 지금 다시 건다 */
     }
-    rTimer=setTimeout(function(){rTimer=0;run(w,!!forced);},st.delay);
+    rTimer=setTimeout(function(){rTimer=0;run(w,!!forced,!!nogap);},st.delay);
   };
 
   /* ── 쓰기 뒤 같은 주소 기록을 쌓지 않기(설계 2.5) ── */
@@ -593,8 +605,9 @@
   window.addEventListener('pagehide',stop);
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
+    lastTouch=null;            /* 떠나기 전 누른 손가락이 되살아나 「바쁨」으로 읽히지 않게 */
     moveBack(e);
-    F.check('back');
+    F.check('back',false,true);
     if(visible())loop();
   });
 
@@ -630,8 +643,16 @@
                         t0==null||!p.now?null:p.now()-t0,null));
     },0);});
   }
-  if(document.readyState==='complete')setTimeout(function(){moveFirst(0);},0);
-  else window.addEventListener('load',function(){setTimeout(function(){moveFirst(0);},0);});
+  /* 뒤로가기 캐시를 놓친 뒤로가기 — 본문이 HTTP 캐시에서 왔으면 되살아난 것과 같이 다시 받는다(재는 줄은 먼저, how:back·bf:0) */
+  function backCheck(){
+    var p=perf(),nav=null;
+    if(!p)return;
+    try{nav=p.getEntriesByType('navigation')[0];}catch(e){nav=null;}
+    if(cachedBack(nav))F.check('back',false,true);
+  }
+  function firstShow(){moveFirst(0);backCheck();}
+  if(document.readyState==='complete')setTimeout(firstShow,0);
+  else window.addEventListener('load',function(){setTimeout(firstShow,0);});
 
   if(visible())loop();
 })();

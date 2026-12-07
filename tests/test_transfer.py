@@ -96,15 +96,74 @@ def test_vary_is_declared_even_when_the_client_refuses():
             assert h.get("Vary") == "Accept-Encoding", ae
 
 
+def _vary_lines(c, path, headers):
+    """`Vary` 줄을 **줄 단위로** — `dict(getheaders())` 는 두 줄을 하나로 덮어 중복을 못 본다."""
+    port = c.srv.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    conn.request("GET", path, headers=headers)
+    r = conn.getresponse()
+    r.read()
+    out = [v for k, v in r.getheaders() if k.lower() == "vary"]
+    conn.close()
+    return out
+
+
 def test_html_and_fragments_through_send_are_no_store():
-    """`_send` 를 타는 화면·조각은 뒤로가기·디스크 캐시에서 옛 값으로 다시 서지 않는다(이슈 #20004 설계 2.1).
-    자산은 그대로 immutable 이다(`test_assets_are_immutable_and_revalidate_to_304`)."""
+    """쪽 이동이 아닌 요청(머리 없음·`fetch` 의 `cors`)으로 `_send` 를 타는 화면·조각은 캐시에서 옛 값으로 다시 서지
+    않는다(이슈 #20004 설계 2.1). `Sec-Fetch-*` 를 안 보내는 브라우저도 이 갈래다 — `Vary` 로 막는 길이 그런 브라우저에선
+    안 열리므로 `no-store` 를 그대로 받는다(#20060 판 2). 자산은 그대로 immutable 이다
+    (`test_assets_are_immutable_and_revalidate_to_304`)."""
     import next_view
     with LiveConsole() as c:
         for path in ("/settings", "/issues", next_view.PATH):
-            s, h, _b = _raw(c, path)
-            assert s == 200, path
-            assert h.get("Cache-Control") == "no-store", path
+            for hdrs in ({}, {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}):
+                s, h, _b = _raw(c, path, dict(hdrs))
+                assert s == 200, (path, hdrs)
+                assert h.get("Cache-Control") == "no-store", (path, hdrs)
+                assert _vary_lines(c, path, dict(hdrs)) == ["Accept-Encoding"], (path, hdrs)
+
+
+def test_navigations_get_no_cache_and_one_vary_line():
+    """쪽 이동(`Sec-Fetch-Mode: navigate`)은 문서든 패널 iframe 이든 `private, no-cache` + 세 낱말 `Vary` 한 줄
+    (이슈 #20060 판 2) — 화면 자신의 `no-store` 가 뒤로가기 캐시를 막고 있었다. 패널 틀 하나라도 `no-store` 면
+    문서 전체가 뒤로가기 캐시에서 빠지므로 iframe 도 같은 머리다. `Vary` 가 두 줄이면 중계·중간 캐시가 어느 줄을
+    볼지 갈리므로 줄은 하나다. 값은 중계(`relayproto.response_headers`)가 글자 그대로 견주는 상수다."""
+    import next_view
+    import relayproto
+    assert relayproto.NAV_CACHE == "private, no-cache"
+    assert relayproto.NAV_VARY == "Accept-Encoding, Sec-Fetch-Mode, Sec-Fetch-Dest"
+    with LiveConsole() as c:
+        for path in ("/settings", "/issues", next_view.PATH):
+            for dest in ("document", "iframe"):
+                for ae in ("gzip", ""):
+                    hdrs = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": dest}
+                    if ae:
+                        hdrs["Accept-Encoding"] = ae
+                    s, h, _b = _raw(c, path, dict(hdrs))
+                    assert s == 200, (path, hdrs)
+                    assert h.get("Cache-Control") == relayproto.NAV_CACHE, (path, hdrs)
+                    assert _vary_lines(c, path, dict(hdrs)) == [relayproto.NAV_VARY], (path, hdrs)
+
+
+def test_post_form_results_stay_no_store_even_on_navigate():
+    """순수 HTML 폼 제출도 `Sec-Fetch-Mode: navigate` 지만 결과 화면은 `no-store` 다(이슈 #20060 판 2 머지 전 리뷰).
+    저장되면 뒤로 왔을 때 fresh.js 의 다시 받기가 「양식 다시 제출」로 번져 `/confirm` → `POST /op` 같은 hard 동작을
+    다시 묻는다. 토큰 없는 `POST /op` 는 아무것도 실행하지 않고 `_send` 로 거절 화면을 낸다."""
+    with LiveConsole() as c:
+        port = c.srv.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("POST", "/op", body="name=x&confirm=1",
+                     headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+                              "Content-Type": "application/x-www-form-urlencoded"})
+        r = conn.getresponse()
+        r.read()
+        cc = r.getheader("Cache-Control")
+        vary = [v for k, v in r.getheaders() if k.lower() == "vary"]
+        status, ctype = r.status, r.getheader("Content-Type") or ""
+        conn.close()
+    assert ctype.startswith("text/html"), (status, ctype)
+    assert cc == "no-store", (status, cc)
+    assert vary == ["Accept-Encoding"], vary
 
 
 # ── ② 셸 자산 외부화 ────────────────────────────────────────────────────

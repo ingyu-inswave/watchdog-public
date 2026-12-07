@@ -39,6 +39,13 @@ K_WINDOW = 8
 KINDS = {REQ: "REQ", REQ_BODY: "REQ_BODY", REQ_END: "REQ_END", RESP_HEAD: "RESP_HEAD",
          RESP_BODY: "RESP_BODY", RESP_END: "RESP_END", CANCEL: "CANCEL", K_WINDOW: "WINDOW"}
 
+# 쪽 이동(`Sec-Fetch-Mode: navigate`) 화면 HTML 의 캐시 머리(이슈 #20060 판 2) — 콘솔 `Handler._send` 가 내고 중계
+# (`response_headers`)가 글자 그대로 견준다. 중계는 콘솔 모듈을 import 하지 않으므로 값은 여기 두고 콘솔이 가져간다.
+# `no-cache` 는 저장하되 쓸 때마다 묻는다 — 화면 자신의 `no-store` 가 뒤로가기 캐시를 막고 있었다. `Vary` 의 두 낱말은
+# 같은 출처 스크립트가 `fetch(…, {cache:'only-if-cached'})` 로 저장된 화면을 꺼내는 길을 막는다(스크립트는 그 값을 못 꾸민다).
+NAV_CACHE = "private, no-cache"
+NAV_VARY = "Accept-Encoding, Sec-Fetch-Mode, Sec-Fetch-Dest"
+
 OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x1, 0x2, 0x8, 0x9, 0xA
 
 _CLOSE_REASON_MAX = 123  # 제어 프레임 내용 125 - 코드 2
@@ -403,10 +410,24 @@ def request_headers(pairs):
             if (lk := k.lower()) not in REQ_DROP and lk not in hop and not lk.startswith(REQ_DROP_PREFIX)]
 
 
+def _nav_page(pairs):
+    """콘솔이 쪽 이동 화면 머리를 **글자 그대로** 낸 HTML 인가 — `Content-Type: text/html…` 이고 `Cache-Control` 이 정확히
+    `NAV_CACHE`, `Vary` 가 정확히 `NAV_VARY` 한 줄씩이다(이슈 #20060 판 2). 조금이라도 다르면 아니다."""
+    def vals(name):
+        return [v for k, v in pairs if k.lower() == name]
+    ct = vals("content-type")
+    return (len(ct) == 1 and ct[0].strip().lower().startswith("text/html")
+            and vals("cache-control") == [NAV_CACHE] and vals("vary") == [NAV_VARY])
+
+
 def response_headers(pairs, app_path):
-    """콘솔 응답 머리 → 브라우저로 넘길 머리. `/assets/` 밖은 `Cache-Control: no-store` 로 덮는다."""
+    """콘솔 응답 머리 → 브라우저로 넘길 머리. `/assets/` 밖은 `Cache-Control: no-store` 로 덮는다.
+
+    예외 하나(이슈 #20060 판 2): 콘솔이 쪽 이동 화면 머리(`NAV_CACHE` + `NAV_VARY`)를 정확히 그 값으로 낸 HTML 은 그대로
+    넘긴다 — 뒤로가기 캐시로 되살아나게. 덮던 까닭(같은 출처 다른 앱이 브라우저 캐시에서 콘솔 화면을 꺼내 읽기, 사외 길 설계
+    3.5)은 `Vary` 의 `Sec-Fetch-Mode`·`Sec-Fetch-Dest` 가 막는다(스크립트의 `fetch` 는 그 값을 꾸밀 수 없다)."""
     out = [[k, v] for k, v in pairs if k.lower() not in RESP_DROP]
-    if not app_path.startswith("/assets/"):
+    if not app_path.startswith("/assets/") and not _nav_page(out):
         out = [p for p in out if p[0].lower() != "cache-control"] + [["Cache-Control", "no-store"]]
     return out
 

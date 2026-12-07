@@ -921,6 +921,19 @@ def test_response_header_filter(run):                      # A9
     b.close()
 
 
+def test_nav_page_cache_heads_pass_through_the_relay(run):   # A9 예외(이슈 #20060 판 2)
+    """콘솔이 쪽 이동 화면 머리(`NAV_CACHE` + `NAV_VARY`)를 낸 HTML 은 중계 끝까지 그 두 머리 그대로 간다."""
+    def fn(c, sid, req):
+        c.respond(sid, 200, [("Content-Length", "2"), ("Content-Type", "text/html; charset=utf-8"),
+                             ("Cache-Control", relayproto.NAV_CACHE), ("Vary", relayproto.NAV_VARY)], b"ok")
+    _open(run, fn)
+    b = _browse(run, "/c/alice/issues")
+    assert (b.status, b.read_all()) == (200, b"ok")
+    assert [v for k, v in b.hlist if k.lower() == "cache-control"] == [relayproto.NAV_CACHE]
+    assert [v for k, v in b.hlist if k.lower() == "vary"] == [relayproto.NAV_VARY]
+    b.close()
+
+
 def test_response_header_injection_is_dropped(run):
     def fn(c, sid, req):
         c.respond(sid, 200, [("Content-Length", "0"), ("X-Evil", "a\r\nSet-Cookie: x=1"), ("X-Wide", "한글"),

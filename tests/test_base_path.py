@@ -666,11 +666,12 @@ def _plain_console(monkeypatch):
 # 「돌아올 날」 select 의 날짜를 지문에서 지우며(`_undate_archive`) 다시 찍었다 — acb3e0e 사본의 `/issues` 를 전날 날짜로 되돌리면 앞 지문과
 # 바이트까지 같고, acb3e0e 와 16ba2ff 사본의 차이가 shell 자산 해시 한 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
 # #20060 판 1(재는 줄 — 셸 스크립트 fresh.js)이 세 화면을 다시 찍었다 — fresh.js 만 main(0a70971) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
+# #20060 판 2(되살아난 뒤 다시 받기 — 셸 스크립트 fresh.js)가 세 화면을 다시 찍었다 — fresh.js 만 main(f06154d) 것으로 되돌리면 main 의 지문과 같음을 확인했다(되살아난 뒤 받기가 5초 묶음을 열지 않게 고친 뒤 다시 찍음).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "e42846470c0bc5f35243b2c67a0761e748c2f29be2ea132be2cb1a4aa95e7952"),
-    "/issues": (200, "fcfaed7f880aaaba06d247e10912c64e7db4d0de5e25fb724de50dbae1bb4d20"),
-    "/settings": (200, "09754d05e3a07650b37e2e613bf85d52e5cdcf431df5f8f5515b69adc756be84"),
+    "/": (200, "4274015891a8abef32d0cc6a73ef30f8a20e34be3a65f79fa399750841c51861"),
+    "/issues": (200, "1317b62c09aa616cd0e685c9b1963a68cc11e42ebb559b2e93104c7667926d09"),
+    "/settings": (200, "3660f539bc2d9fb4be421147be9a6ad6dfc672c94523e103dfc4c6e2f8e83b20"),
 }
 
 

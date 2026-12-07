@@ -467,6 +467,37 @@ def test_response_headers_filter_and_no_store():
     assert relayproto.response_headers([("Content-Type", "x")], "/") == [["Content-Type", "x"], ["Cache-Control", "no-store"]]
 
 
+_NAV = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", relayproto.NAV_CACHE),
+        ("Vary", relayproto.NAV_VARY), ("Content-Length", "10")]
+
+
+def test_response_headers_pass_the_exact_nav_page_heads():
+    """콘솔이 쪽 이동 화면 머리를 정확히 그 값으로 낸 HTML 은 두 머리를 그대로 넘긴다(이슈 #20060 판 2) — 뒤로가기 캐시."""
+    assert relayproto.NAV_CACHE == "private, no-cache"
+    assert relayproto.NAV_VARY == "Accept-Encoding, Sec-Fetch-Mode, Sec-Fetch-Dest"
+    assert relayproto.response_headers(_NAV, "/issues") == [list(p) for p in _NAV]
+    gz = _NAV + [("Content-Encoding", "gzip")]
+    assert relayproto.response_headers(gz, "/") == [list(p) for p in gz]
+
+
+@pytest.mark.parametrize("pairs", [
+    [p for p in _NAV if p[0] != "Vary"],                                                  # Vary 빠짐
+    [p if p[0] != "Vary" else ("Vary", "Accept-Encoding") for p in _NAV],                 # Vary 다름
+    [p if p[0] != "Vary" else ("Vary", "Accept-Encoding, Sec-Fetch-Mode") for p in _NAV],
+    _NAV + [("Vary", "Cookie")],                                                          # Vary 두 줄
+    [p if p[0] != "Cache-Control" else ("Cache-Control", "no-cache") for p in _NAV],      # no-cache 만
+    [p if p[0] != "Cache-Control" else ("Cache-Control", "private, no-cache, max-age=60") for p in _NAV],
+    [p for p in _NAV if p[0] != "Cache-Control"],                                         # 캐시 머리 없음
+    [p if p[0] != "Content-Type" else ("Content-Type", "application/json") for p in _NAV],  # HTML 아님
+    [p for p in _NAV if p[0] != "Content-Type"],
+])
+def test_response_headers_near_miss_nav_heads_are_overwritten(pairs):
+    """글자가 조금이라도 다르면 지금처럼 `no-store` 로 덮는다 — `Vary` 는 원래대로 넘긴다."""
+    got = relayproto.response_headers(pairs, "/issues")
+    assert [v for k, v in got if k.lower() == "cache-control"] == ["no-store"]
+    assert [v for k, v in got if k.lower() == "vary"] == [v for k, v in pairs if k.lower() == "vary"]
+
+
 @pytest.mark.parametrize("m,t,ok", [("GET", "/", True), ("POST", "/x?y=1", True), ("HEAD", "/", False),
     ("PUT", "/", False), ("get", "/", False), ("GET", "//evil", False), ("GET", "x", False), ("GET", "", False),
     ("GET", "/a\r\nB: c", False), ("GET", "/a\x7f", False), ("GET", "/a\x00", False), ("GET", "/a b", True)])
