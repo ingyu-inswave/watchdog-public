@@ -1901,8 +1901,10 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None):
         msg = f"{label} 큐를 다시 돌린다. {behind} — 원인을 봤을 때만 푼다."
     return (ui.alert(f"{label} 머지 큐가 정지했다 — 아무것도 안 밀고 있다",
                      halted,
-                     "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 "
-                     "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다")
+                     ("원 저장소를 따라 받다 충돌하면 그 뒤 머지도 같은 자리에서 막혀 "
+                      if f" {merge_worker.SYNC_HALT} — " in (halted or "")
+                      else "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 ")
+                     + "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다")
             + '<div class="card">' + note
             + _confirm_form(f"/merge/resume?repo={repo}", token, f"{label} 정지 해제 — 큐 다시 돌리기",
                             "play_circle", msg, ghost=bool(repair))

@@ -184,12 +184,16 @@
      바꿔도 잠긴 채다 */
   function stale(el){var g=el.closest(ROOT+',.sheet');return !!(g&&g.querySelector('.rp-gone'));}
   /* 한 결정 이슈의 주 단추(원본·판·시트 모두)를 쓸 폼의 상태로 맞춘다 */
+  var waits={};   /* 결정 열쇠 → 유예 중이거나 보내는 중인 지연 실행(swipe.js `defer` 가 돌려준 것) */
   function sync(key,root){
     var form=formFor(key,root);if(!form)return null;
-    var L=look(form),lb=label(L.blocks);
+    var L=look(form),lb=label(L.blocks),w=waits[key];
+    /* 유예 중이면 같은 단추가 「지금 보내기」다(이슈 #20024) — 그 답은 이미 떠 두었으니 보기는 잠근다 */
+    if(w)lb=w.done?{text:w.saved?'저장됨':'보내는 중',disabled:true}:{text:'지금 보내기',disabled:false};
     [].forEach.call(document.querySelectorAll('[data-dp-go][data-dkey="'+cssv(key)+'"]'),function(b){
       b.textContent=lb.text;b.disabled=lb.disabled||stale(b);
     });
+    [].forEach.call(document.querySelectorAll('form.dp[data-dkey="'+cssv(key)+'"]'),function(f){f.inert=!!w;});
     return {form:form,L:L,lb:lb};
   }
   function dim(c){
@@ -231,6 +235,7 @@
     e.preventDefault();
     var S=window.esqSwipe,key=go.getAttribute('data-dkey');
     if(stale(go)){if(S)S.toast('이미 답했다 — 다른 곳에서');return;}
+    if(S&&waits[key]){S.now(waits[key]);return;}   /* 유예 중 한 번 더 — 기다리지 않고 보낸다(이슈 #20024) */
     var st=sync(key,row);if(!st||!S)return;
     if(st.lb.disabled){S.toast(st.lb.text);return;}
     var refetch=rp?refetchTodo:function(){if(window._wfAnswered)window._wfAnswered(row);};
@@ -254,7 +259,7 @@
     var dids=meta.filter(function(m,i){return done(blocks[i]);}).map(function(m){return +m.did;});
     var word=form.getAttribute('data-word')||'',todo=row.closest('.nw-todo');
     var fly=[];list.forEach(function(q){(q.dids||[]).forEach(function(d){flying[d]=1;fly.push(d);});});
-    function land(){fly.forEach(function(d){delete flying[d];});}
+    function land(){fly.forEach(function(d){delete flying[d];});delete waits[key];sync(key);}
     /* 보내는 중 표지를 걷고 다른 화면 칸에서 뺀다(되돌리기·거절·끊김·저장 — 저장은 표지를 「저장됨」으로 바꾼 뒤 칸만 뺀다) */
     function unpend(clear){if(clear)fr('mark',row,null);fly.forEach(function(d){fr('pendDone',d);});}
     var nums=[todo&&todo.querySelector('.nw-cnt')];
@@ -264,8 +269,9 @@
     fly.forEach(function(d){fr('pendPut',iid,d);});
     /* row 는 유예 동안 접지 않는다(keep) — 지금 쪽은 행, 이슈 화면 데스크톱은 패널의 결정 자리, 폰은 시트의 원본 행. 저장된 뒤
        2초 「저장됨」을 보이고 접는다 */
-    window.esqSwipe.defer(form,{row:row,keep:true,posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
-      text:'#'+iid+' '+how+' 답했다 — {s}초 안에 되돌리기',sentText:'#'+iid+' 답을 이미 보냈다',
+    waits[key]=window.esqSwipe.defer(form,{row:row,keep:true,now:true,onGo:function(){sync(key);},posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
+      /* 데스크톱 「지금」 쪽은 판이 다음 행으로 넘어가 누른 자리가 다른 결정이다 — 「한 번 더 누르면」을 말하지 않는다 */
+      text:'#'+iid+' '+how+' 답했다 — {s}초 뒤 보냄'+(rp&&!S.phone()?'':' · 한 번 더 누르면 바로'),sentText:'#'+iid+' 답을 이미 보냈다',
       onUndo:function(){land();unpend(true);},
       /* 거절·끊김(리뷰 I2) — 받아진 POST 의 결정은 기억하고 「방금 처리」에 싣고, 판이 서버 상태를 보이게 손댈 것을 다시 받는다.
          아무것도 안 받아졌으면 엔진의 「행을 되살렸다」 글 대신 다시 누르라고 한다(일부만이면 엔진의 「일부만 보냈다」를 둔다) */
@@ -278,11 +284,15 @@
       },
       onSent:function(sent){
         land();fly.forEach(function(d){gone[d]=1;});
+        /* 「저장됨」을 보이는 동안 주 단추가 다시 답하기로 돌아가지 않게 잠가 둔다 */
+        var sv=sent==='beacon'?null:{done:true,saved:true};
+        if(sv){waits[key]=sv;sync(key);}
         if(window.esqRecent)window.esqRecent.add(iid,'answer',{dids:dids});
         /* 떠나는 중(beacon) — 답을 못 받으니 「저장됨」이라 하지 않고 지금 접는다 */
         if(sent==='beacon'){unpend(true);if(row.isConnected)S.fold(row,{nums:nums});return;}
         fr('mark',row,'saved',new Date());unpend(false);
         setTimeout(function(){
+          if(waits[key]===sv){delete waits[key];sync(key);}
           if(row.isConnected)S.fold(row,{nums:nums});   /* 그새 목록이 다시 그려졌으면 옛 행은 없다 */
           if(S.pending())return;   /* 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다(걷으면 그 유예가 그 자리에서 나간다) */
           S.toast('#'+iid+' 답을 보냈다 — '+(word==='답하면 세션이 이어 뜬다'?'세션이 이어 뜬다. ':'')
@@ -291,6 +301,7 @@
         },SAVED_MS);
       }});
     delete live[key];
+    sync(key);
     /* 데스크톱 지금 쪽 — 판이 같은 절의 다음 행으로 간다. 없으면 빈 판 글(판단 54 ⑥) */
     if(rp&&!S.phone()&&window.esqRowPanel){
       var n=nextRow(row);
@@ -430,7 +441,7 @@
   }
   /* 그림 더하기 — 그림이 아닌 파일은 빼고 경고 줄(판단 22) */
   function addPics(form,did,list){
-    var q=pic(form,did),X=window.esqDecSend;if(q.sending)return;
+    var q=pic(form,did),X=window.esqDecSend;if(q.sending||waits[form.getAttribute('data-dkey')])return;   /* 유예 중인 답에는 그림이 타지 않는다 */
     var others=[];
     [].forEach.call(list||[],function(f){
       if(X?X.isImage(f):/^image\//.test(f.type||'')){
@@ -603,6 +614,7 @@
   window.addEventListener('click',function(e){
     var t=e.target,go=t&&t.closest&&t.closest('[data-dp-go]');if(!go||e.button)return;
     var key=go.getAttribute('data-dkey');if(!key)return;
+    if(waits[key])return;   /* 유예 중이면 「지금 보내기」다 */
     var form=formFor(key,rootOf(go));if(!form||!hasPhotos(form))return;
     e.preventDefault();e.stopPropagation();
     if(stale(go)){if(window.esqSwipe)window.esqSwipe.toast('이미 답했다 — 다른 곳에서');return;}

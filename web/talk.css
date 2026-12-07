@@ -402,6 +402,10 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-grace .msr{color:var(--muted)}
 #sessionchat.talk .dc-grace .t{flex:1;min-width:0}
 #sessionchat.talk .dc-grace b{font-weight:400}
+/* 낱장 유예(이슈 #20024) — 글 한 줄 아래 되돌리기는 왼쪽 끝, 「지금 보내기」는 보내기 단추가 있던 오른쪽 끝 */
+#sessionchat.talk .dc-grace.two{flex-wrap:wrap}
+#sessionchat.talk .dc-grace.two .t{flex:1 1 calc(100% - 40px)}
+#sessionchat.talk .dc-grace.two [data-dc-now]{margin-left:auto;min-height:44px}
 /* [되돌리기]·[그만] — 채운 단추는 카드에 하나(답 줄 보내기, 판단 39)라 옅은 단추로, 제 폭만 */
 #sessionchat.talk .dc-ans .btn{flex:none;width:auto;min-width:var(--tap);min-height:var(--tap);margin:0;padding:0 12px;
   border:1px solid var(--control-border);font-size:var(--fs-body);font-weight:400}

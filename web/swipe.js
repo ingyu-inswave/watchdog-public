@@ -12,7 +12,7 @@
      화면 본문을 가로로 밀면 「지금」 묶음 서브탭의 옆 화면으로 넘어가고, 세션 첫 화면에서 밀 수 있는 첫 행이 한 번 살짝 밀려
      보인다(`hint(sel)`, Task 5). 동작 줄이기면 dur() 가 0 이라 넘김·시트·행 돌아오기가 즉시이고 힌트는 건너뛴다. */
   if(window.esqSwipe)return;
-  var T={swipe:0.5,flingV:120,flingMin:60,undo:10000,dur:300,pull:80,resist:0.5,slop:8,edge:20,buzz:10,hold:500};
+  var T={swipe:0.5,flingV:120,flingMin:60,undo:10000,again:600,dur:300,pull:80,resist:0.5,slop:8,edge:20,buzz:10,hold:500};
   var EASE='cubic-bezier(0.2,0,0,1)';        /* 자리 안 움직임 */
   var EASE_IN='cubic-bezier(0.05,0.7,0.1,1)'; /* 들어오는 것(시트 열기) */
   var PHONE='(max-width:1179px) and (pointer:coarse)';
@@ -125,16 +125,19 @@
      다시 쓰는 동안은 role 을 떼고 aria-live 를 끈다. 토스트가 걷히면 되풀이도 걷는다 */
   var toastEl=null,toastTimer=0,toastTick=0;
   function left(until){return Math.max(0,Math.ceil((until-Date.now())/1000));}
-  function toast(text,undo,until){
+  /* now 를 주면(이슈 #20024) 「지금 보내기」 단추를 하나 더 단다 — 폰에서는 시트 주 단추가 있던 바닥 자리에 선다(CSS `.nx-now`) */
+  function toast(text,undo,until,now){
     if(pend&&toastEl&&toastEl===pend.el)send(pend,'now');   /* 지연 동작의 토스트가 걷히면 되돌릴 길이 없다 — 그 자리에서 보낸다 */
     if(toastEl)toastEl.remove();clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;
-    var t=document.createElement('div');t.className='toast nx-toast';t.setAttribute('role','status');
+    var t=document.createElement('div');t.className='toast nx-toast'+(now?' nx-now':'');t.setAttribute('role','status');
     var tick=!!until&&String(text).indexOf('{s}')>=0;
     function say(){return tick?String(text).split('{s}').join(String(left(until))):text;}
     var s=document.createElement('span');s.textContent=say();t.appendChild(s);
     function gone(){t.remove();if(toastEl===t){toastEl=null;clearInterval(toastTick);toastTick=0;}}
     if(undo){var b=document.createElement('button');b.type='button';b.textContent='되돌리기';
       b.addEventListener('click',function(){gone();undo();});t.appendChild(b);}
+    if(now){var nb=document.createElement('button');nb.type='button';nb.className='now';nb.setAttribute('data-now','');nb.textContent='지금 보내기';
+      nb.addEventListener('click',now);t.appendChild(nb);}
     document.body.appendChild(t);toastEl=t;
     if(tick)toastTick=setInterval(function(){
       if(toastEl!==t)return;
@@ -197,35 +200,45 @@
        o.posts([{action,data}…], 이슈 #2349 결정 판)를 주면 폼 대신 그 목록을 차례로 보낸다(beacon 은 모두 바로). o.text 에 '{s}' 가
        있으면 토스트가 남은 초를 센다.
        o.keep 이 참이면 행을 접지 않고 유예만 건다(되돌리기·거절에 되살릴 것도 없다) — 결정 판이 「보내는 중」 표지를 단 행을 두고
-       저장된 뒤에 스스로 접는다(이슈 #20004 설계 2.6). */
+       저장된 뒤에 스스로 접는다(이슈 #20004 설계 2.6).
+       o.now 가 참이면(결정 답, 이슈 #20024) 토스트에 「지금 보내기」가 서고, 같은 일을 `now(p)` 로도 부른다 — 남은 시간을 기다리지 않고
+       보낸다. 첫 누름 뒤 T.again 안의 둘째 누름은 빠른 두 번 누름이라 치지 않는다. o.onGo() 는 보내기 시작할 때(beacon 빼고) 부른다. */
   var pend=null;
   function home(path){return String(path||'').replace(new RegExp('/+$'),'');}   /* 끝 빗금은 같다 */
   function backHere(r){
     if(!r.redirected)return false;
     try{return home(new URL(r.url,location.href).pathname)===home(location.pathname);}catch(x){return false;}
   }
+  function beam(list){
+    list.forEach(function(q){
+      var ok=false;
+      try{ok=navigator.sendBeacon&&navigator.sendBeacon(q.action,q.data);}catch(x){ok=false;}
+      if(!ok){try{fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,keepalive:true});}catch(x){}}
+    });
+  }
+  var PART='일부만 보냈다 — 남은 답을 다시 보내라';
+  function small(d){return String(d).length<60000;}   /* keepalive 본문 상한은 64KB — 넘는 글은 보통 fetch 로 */
+  var going=[];   /* 차례로 보내는 중인 것 — 떠나면 아직 안 나간 뒤 POST 를 beacon 으로 낸다 */
+  function land(p){going=going.filter(function(x){return x!==p;});}
   function send(p,how){
     if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
     if(how==='beacon'){   /* beacon 은 답을 못 받는다 — 모두 바로 보낸다 */
-      p.posts.forEach(function(q){
-        var ok=false;
-        try{ok=navigator.sendBeacon&&navigator.sendBeacon(q.action,q.data);}catch(x){ok=false;}
-        if(!ok){try{fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,keepalive:true});}catch(x){}}
-      });
+      beam(p.posts);
       if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');
       if(p.o.onSent)p.o.onSent(how);
       return;
     }
-    /* 타이머·바로 보내기는 문서가 살아 있을 때만 탄다 — keepalive 를 달지 않는다(keepalive 리다이렉트는 끝까지 잰 시험이 없고, 떠날 때는 leave() 가
-       beacon 으로 보낸다). 여러 POST(o.posts, 이슈 #2349 결정 판)는 차례로 — 앞 것이 성공(backHere)해야 다음을 보내고, 하나라도
+    /* 보내자마자 떠나도 잃지 않게 keepalive 로 보낸다(이슈 #20024 — 없으면 연결을 맺는 중에 떠난 요청을 브라우저가 거둔다. 나간 것으로 친
+       POST 는 leave() 가 다시 내지 않는다). 여러 POST(o.posts, 이슈 #2349 결정 판)는 차례로 — 앞 것이 성공(backHere)해야 다음을 보내고, 하나라도
        거절이면 거기서 멈추고 fail. 앞 것이 이미 받아졌으면(k>0) 「행을 되살렸다」가 아니라 일부만 보냈다고 말하고, 받아진 것은
        남은 목록(p.posts)에서 뺀다 — onFail({sent, left}) 를 받은 쪽이 화면을 서버 상태로 다시 받는다(리뷰 I2).
        돌아온 주소의 `nx=refused`(지금 화면 표식 — `decisions.handle_accept_proposals` 가 받지 않은 결정이 있을 때 단다)도 거절이다 */
-    var i=0,PART='일부만 보냈다 — 남은 답을 다시 보내라';
+    if(p.o.onGo)p.o.onGo();
+    p.i=0;going.push(p);
     (function next(){
-      if(i>=p.posts.length){if(p.o.onSent)p.o.onSent(how);return;}
-      var k=i,q=p.posts[i++];
-      fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow'}).then(function(r){
+      if(p.i>=p.posts.length){land(p);if(p.o.onSent)p.o.onSent(how);return;}
+      var k=p.i,q=p.posts[p.i++];
+      fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow',keepalive:small(q.data)}).then(function(r){
         if(!backHere(r)){fail(p,k,k?PART:'서버가 받지 않았다 — 행을 되살렸다');return;}
         if(nxOf(r)==='refused'){fail(p,k,'받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다');return;}
         next();
@@ -235,7 +248,11 @@
   function nxOf(r){try{return new URL(r.url,location.href).searchParams.get('nx')||'';}catch(x){return '';}}
   /* ok: 받아진 POST 수(앞에서부터) */
   function fail(p,ok,text){
-    var sent=p.posts.slice(0,ok||0);p.posts=p.posts.slice(ok||0);
+    land(p);
+    /* 떠날 때 beacon 으로 낸 뒤 POST(q.beamed)도 나간 것이다 — 남은 것으로 돌려주면 다시 눌러 두 번 간다 */
+    var sent=p.posts.filter(function(q,j){return j<(ok||0)||q.beamed;});
+    p.posts=p.posts.filter(function(q,j){return j>=(ok||0)&&!q.beamed;});
+    if(!ok&&sent.length)text=PART;
     p.restore();
     toast(text);
     if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts});
@@ -244,7 +261,7 @@
     o=o||{};
     if(pend)send(pend,'now');
     var row=o.row||form.closest('[data-swipe-l],[data-swipe-r]');
-    var p={posts:o.posts||[{action:form.action,data:new URLSearchParams(new FormData(form))}],o:o,done:false,
+    var p={at:Date.now(),posts:o.posts||[{action:form.action,data:new URLSearchParams(new FormData(form))}],o:o,done:false,
            restore:row&&!o.keep?fold(row,o):function(){}};
     pend=p;
     p.timer=setTimeout(function(){send(p,'timer');},T.undo);
@@ -252,11 +269,21 @@
     toast(text,function(){
       if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
       p.restore();if(o.onUndo)o.onUndo();
-    },text.indexOf('{s}')>=0?Date.now()+T.undo:0);
+    },text.indexOf('{s}')>=0?Date.now()+T.undo:0,o.now?function(){now(p);}:null);
     p.el=toastEl;
     return p;
   }
-  function leave(){if(pend)send(pend,'beacon');}
+  /* 지금 보내기 — 보냈으면 참. 이미 나갔거나(시간 만료·떠남) 되돌렸거나 첫 누름 직후면 아무것도 안 한다 */
+  function now(p){
+    if(!p||p.done||Date.now()-p.at<T.again)return false;
+    buzz();send(p,'now');
+    if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;}
+    return true;
+  }
+  function leave(){
+    if(pend)send(pend,'beacon');
+    going.forEach(function(p){var rest=p.posts.slice(p.i);p.i=p.posts.length;rest.forEach(function(q){q.beamed=true;});beam(rest);});
+  }
   document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')leave();});
   window.addEventListener('pagehide',leave);
   /* 우리 화면이 떠나게 하는 것(링크 누름·폼 제출·화면 넘기기)이면 문서가 살아 있을 때 보낸다 — 떠나는 중(pagehide)에 쏜 beacon 은
@@ -272,11 +299,11 @@
       return !(u.pathname===location.pathname&&u.search===location.search&&u.hash);}catch(x){return false;}
   }
   window.addEventListener('click',function(e){
-    if(!pend||e.defaultPrevented||!e.target||!e.target.closest)return;
+    if((!pend&&!going.length)||e.defaultPrevented||!e.target||!e.target.closest)return;
     if(leaves(e.target.closest('a[href]'),e))leave();
   });
   window.addEventListener('submit',function(e){
-    if(!pend||e.defaultPrevented)return;
+    if((!pend&&!going.length)||e.defaultPrevented)return;
     var f=e.target;if(f&&f.target&&f.target!=='_self')return;
     leave();
   });
@@ -564,5 +591,5 @@
   window.addEventListener('pageshow',function(e){if(!e.persisted||!gone)return;var r=gone;gone=null;settle(r);});
 
   window.esqSwipe={T:T,PHONE:PHONE,phone:phone,still:still,dur:dur,buzz:buzz,EASE:EASE,EASE_IN:EASE_IN,bind:bind,
-                   toast:toast,fold:fold,defer:defer,pending:function(){return !!pend;},detail:detail,hint:hint};
+                   toast:toast,fold:fold,defer:defer,now:now,pending:function(){return !!pend;},detail:detail,hint:hint};
 })();

@@ -321,19 +321,24 @@ def discover(iid):
     """(rows, note) — 등록된 저장소에서 접두가 이 이슈를 가리키는 커밋.
 
     rows 는 `render_card` 가 그대로 받는 꼴이고, note 는 **못 읽은 저장소가
-    있을 때만** 채워지는 한 줄이다(fail-open: 조용히 적게 내지 않는다)."""
+    있을 때만** 채워지는 한 줄이다(fail-open: 조용히 적게 내지 않는다).
+
+    **저장소 사이 같은 sha 는 한 줄이다**(이슈 #2420) — 포크는 원 저장소 커밋을 그대로 갖고 있어 접지 않으면 원
+    저장소 커밋이 두 줄로 선다. 따라 받는 저장소(`[sync]` 선언)를 나중에 훑어 원 저장소 줄이 이긴다."""
     try:
         iid = int(iid)
     except (TypeError, ValueError):
         return [], ""
-    found, bad = [], []
-    for key in sorted(config.MERGE_REPOS):
+    found, bad, seen = [], [], set()
+    for key in sorted(config.MERGE_REPOS, key=lambda k: (bool(config.MERGE_REPOS[k].get("sync")), k)):
         rows, err = _cached_repo_rows(key, config.MERGE_REPOS[key])
         if err:
             label = (config.MERGE_REPOS[key].get("label") or key)
             bad.append(f"{label}({err})")
             continue
-        found += [r for r in rows if iid in (r.get("issues") or [])]
+        mine = [r for r in rows if iid in (r.get("issues") or []) and r["sha"] not in seen]
+        seen.update(r["sha"] for r in mine)
+        found += mine
     found.sort(key=lambda r: (r.get("at") or ""), reverse=True)
     note = ("자동 수집이 불완전하다 — 못 읽은 저장소: " + " · ".join(bad)
             if bad else "")

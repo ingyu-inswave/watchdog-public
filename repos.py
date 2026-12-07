@@ -560,7 +560,7 @@ def _tasks(items, where, *, extra=()):
 
 
 def _check(m, base):
-    _keys(m, "", ("schema", "repo", "gate", "submit", "push", "deploy", "code", "jobs", "on"),
+    _keys(m, "", ("schema", "repo", "gate", "sync", "submit", "push", "deploy", "code", "jobs", "on"),
           ("schema", "repo", "gate"))
     _type(_is_int(m["schema"]) and m["schema"] == 1, "schema", "1")
 
@@ -607,6 +607,17 @@ def _check(m, base):
         _type(_str_list(sc["marks"], nonempty=True), "gate.skip_check.marks", "비지 않은 문자열 목록")
         if "timeout" in sc:
             _type(_is_int(sc["timeout"]) and sc["timeout"] > 0, "gate.skip_check.timeout", "양의 정수")
+
+    if "sync" in m:
+        # 포크 저장소 — 머지 큐가 게이트 전에 원 저장소(`ref`)를 base 로 따라 받는다(이슈 #2420, `merge_worker.run_sync`).
+        # `ref` 는 원격 추적 이름이다 — 충돌인지 재는 것도 브랜치가 충돌을 풀어 왔는지 재는 것도 이 이름으로 한다.
+        sy = m["sync"]
+        _keys(sy, "sync", ("cmd", "ref", "timeout"), ("cmd", "ref"))
+        _type(_str_list(sy["cmd"], nonempty=True), "sync.cmd", "비지 않은 문자열 목록")
+        _type(isinstance(sy["ref"], str) and bool(_BASE_RE.match(sy["ref"])) and "/" in sy["ref"].strip("/"),
+              "sync.ref", "<원격>/<브랜치>")
+        if "timeout" in sy:
+            _type(_is_int(sy["timeout"]) and sy["timeout"] > 0, "sync.timeout", "양의 정수")
 
     if "submit" in m:
         # 팀 제출 게이트(P5). 개인 모드는 이 절을 읽지 않지만 schema 안이라 막지는 않는다.
@@ -690,6 +701,7 @@ def validate_manifest(text, *, base):
 
 
 SKIP_CHECK_TIMEOUT_DEFAULT = 300   # `[gate.skip_check]` timeout 기본(초, 이슈 #2285)
+SYNC_TIMEOUT_DEFAULT = 300         # `[sync]` timeout 기본(초, 이슈 #2420)
 SUBMIT_TIMEOUT_DEFAULT = 5400       # `[submit]` 이 있을 때 timeout 기본(초)
 SUBMIT_TIMEOUT_FALLBACK = 1200      # `[submit]` 이 없어 `[gate]` 를 쓸 때 timeout(초)
 
@@ -901,7 +913,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -942,6 +954,9 @@ def spec_of(repo_row, er_row, overrides):
         sc = g["skip_check"]
         spec["skip_check"] = {"cmd": list(sc["cmd"]), "cwd": sc.get("cwd", ""), "marks": tuple(sc["marks"]),
                               "timeout": sc.get("timeout", SKIP_CHECK_TIMEOUT_DEFAULT)}
+    if "sync" in m:
+        sy = m["sync"]
+        spec["sync"] = {"cmd": list(sy["cmd"]), "ref": sy["ref"], "timeout": sy.get("timeout", SYNC_TIMEOUT_DEFAULT)}
     p = m.get("push")
     if p and p["how"] != "none":
         spec["push"] = {"how": p["how"], "window": p.get("window", False)}

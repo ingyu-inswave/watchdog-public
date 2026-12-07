@@ -272,7 +272,7 @@ def _fail_kind(row, p):
     if (p.get("gate_timeout") or detail.startswith("게이트 타임아웃")
             or "남은 예산 안에 끝나지 않았다" in detail):
         return FAIL_KIND_TIMEOUT
-    if detail.startswith(merge_worker._HOLDS_PREFIX):
+    if detail.startswith((merge_worker._HOLDS_PREFIX, merge_worker._SYNC_HOLDS_PREFIX)):
         return FAIL_KIND_HOLD
     return FAIL_KIND_RED
 

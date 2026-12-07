@@ -68,6 +68,7 @@ Material Symbols Rounded 한 벌을 self-host subset 으로 쓴다([`icons.md`](
 |---|---|---|
 | 행 밀기 문턱 | 행 폭 50%, 또는 초당 120px 이상으로 60px 이상 움직인 튕김 | Android ItemTouchHelper 기본값(50%, 120dp/s). 60px 바닥은 스친 손가락을 거르는 시제품 값 |
 | 되돌리기 유예 | 10초. 서버 호출은 10초 뒤, 화면이 가려지면 `sendBeacon` 으로 바로 보낸다 | Compose M3 Snackbar 길게 10초. 10초만으로 WCAG 2.2.1 이 풀리지는 않는다: 토스트가 유일한 복구 길이면 시간 제한 문제가 남아, 바깥에 영향을 주는 동작에는 토스트 밖 복구 길이 낫다(1213 판 5 가 정한다) |
+| 지금 보내기 | 결정 답의 유예 중 처음 누른 자리를 한 번 더 누르면 바로 보낸다. 첫 누름 뒤 600ms 안의 둘째 누름은 치지 않는다(`swipe.js` `T.again`, `deccard.js`·`decide.js` `AGAIN`) | 빠른 두 번 누름이 유예를 건너뛰지 않게 하는 값. 공식 값 없음(이슈 #20024). 이어 실행·보관·할 일의 유예에는 없다 |
 | 전환 | 300ms | M3 duration medium2 |
 | 곡선 | 자리 안 움직임(화면 넘김, 행 돌아오기, 시트 닫기) `cubic-bezier(0.2,0,0,1)`, 들어오는 것(시트 열기) `cubic-bezier(0.05,0.7,0.1,1)` | M3 standard, emphasized decelerate |
 | 길게 누르기 | 500ms, 8px 방향 판정이 나면 취소 | Android 400ms, iOS 0.5초 |

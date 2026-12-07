@@ -107,7 +107,7 @@ def test_engine_defer_api_and_leave_beacon():
     assert "setTimeout(function(){send(p,'timer');},T.undo)" in js
     assert "if(pend)send(pend,'now')" in js                         # Review Focus 2 — 앞 것은 둘째 밀기 순간 보낸다
     assert "if(pend&&toastEl&&toastEl===pend.el)send(pend,'now')" in js   # 다른 알림(봤음·요건 카드)이 토스트를 걷어도 보낸다
-    assert "navigator.sendBeacon(q.action,q.data)" in js and "p.posts.forEach(function(q){" in js   # 여러 POST(#2349)도 beacon 은 모두
+    assert "navigator.sendBeacon(q.action,q.data)" in js and "beam(p.posts);" in js   # 여러 POST(#2349)도 beacon 은 모두
     assert "addEventListener('visibilitychange'" in js and "addEventListener('pagehide',leave)" in js
     assert "new URLSearchParams(new FormData(form))" in js and "redirect:'follow'" in js
     assert "'보내지 못했다 — 행을 되살렸다'" in js and "'서버가 받지 않았다 — 행을 되살렸다'" in js
@@ -331,14 +331,14 @@ def test_second_pointer_puts_the_paged_body_back():
 
 def test_pending_action_is_sent_before_our_own_navigation():
     """I4 — 떠나는 중(pagehide)의 beacon 은 잃을 수 있다. 우리가 일으키는 이동(화면 넘기기·링크 누름·폼 제출)은 문서가 살아
-    있을 때 보내고, fetch 길(타이머·바로)은 문서가 살아 있을 때만 타므로 keepalive 를 달지 않는다(재리뷰 Important — keepalive
-    리다이렉트를 끝까지 도는 시험이 없고 Playwright 가로채기에선 promise 가 안 끝났다)."""
+    있을 때 보낸다. fetch 길(타이머·바로)은 keepalive 다 — 「지금 보내기」 직후 떠나면 보통 fetch 는 연결을 맺다 거둬진다. 리다이렉트를
+    끝까지 따라 「저장됨」에 닿는 것은 실제 콘솔에서 쟀다(이슈 #20024)."""
     js = ui.SWIPE_JS
-    assert "body:q.data,redirect:'follow'}).then(" in js and "redirect:'follow',keepalive" not in js
+    assert "body:q.data,redirect:'follow',keepalive:small(q.data)}).then(" in js   # 보내자마자 떠나도 잃지 않는다(이슈 #20024)
     assert "setTimeout(function(){leave();location.assign(p.href);},dur());" in js
-    assert "window.addEventListener('click',function(e){\n    if(!pend||e.defaultPrevented" in js
+    assert "window.addEventListener('click',function(e){\n    if((!pend&&!going.length)||e.defaultPrevented" in js
     assert "if(leaves(e.target.closest('a[href]'),e))leave();" in js
-    assert "window.addEventListener('submit',function(e){\n    if(!pend||e.defaultPrevented)return;" in js
+    assert "window.addEventListener('submit',function(e){\n    if((!pend&&!going.length)||e.defaultPrevented)return;" in js
 
 
 def test_zoomed_viewport_does_not_page_and_releases_touch_action():

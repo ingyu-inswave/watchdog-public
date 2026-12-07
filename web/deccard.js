@@ -168,6 +168,10 @@
   function fr(name, a, b){ var F = window.wdFresh; if (F && typeof F[name] === 'function') { try { F[name](a, b); } catch (x) {} } }
   function hm(at){ var F = window.wdFresh; return F && F.pure && F.pure.hhmm ? F.pure.hhmm(at) : at.toTimeString().slice(0, 5); }
   var FAIL = '못 보냈다 — 다시 눌러 주세요', SAVED_MS = 2000;
+  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이라 「지금 보내기」로 치지 않는다(web/swipe.js T.again 과 같은 값, 이슈 #20024) */
+  var AGAIN = 600;
+  /* 보내자마자 떠나도 잃지 않게 keepalive(이슈 #20024). 본문 상한이 64KB 라 긴 글은 보통 fetch 로 */
+  function small(b){ return String(b).length < 60000; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
   var mb = X.mb;
   function $(s, el){ return (el || card) ? (el || card).querySelector(s) : null; }
@@ -405,16 +409,21 @@
       prog.hidden = !d.sending;
       if (d.sending) progress(d);
     }
-    /* 유예(판단 17) — 답 줄 자리에 선다. 누른 때부터 「답함 · 보내는 중」(이슈 #20004 설계 2.6), 받아지면 2초 「저장됨 HH:MM」 */
+    /* 유예(판단 17) — 답 줄 자리에 선다. 아직 안 나갔으니 「N초 뒤 보냄」이고(이슈 #20024) 나가면 「보내는 중」, 받아지면 2초
+       「저장됨 HH:MM」. 「지금 보내기」는 보내기 단추가 있던 오른쪽 끝, 되돌리기는 왼쪽 끝이다. 「제안대로 n건」은 누른 머리 단추가
+       「지금 보내기」가 되니(`allBtn`) 여기에는 되돌리기만 둔다 */
     var gr = $('[data-dc-grace]');
     if (gr) {
       gr.hidden = !gg;
       /* 시간이 다 되어 보내는 중이면 되돌리기를 걷는다 — 이미 나간 답을 되돌리는 척하지 않는다 */
-      var how = gg ? '<b>' + esc(gg.how) + '</b> 답함 · 보내는 중' + (gg.skipped ? ' · 손댄 ' + gg.skipped + '건은 빠짐' : '') : '';
+      var how = gg ? '<b>' + esc(gg.how) + '</b> ' + (gg.sent ? '답함 · 보내는 중' : '답함') + (gg.skipped ? ' · 손댄 ' + gg.skipped + '건은 빠짐' : '') : '';
       if (gg) setHtml(gr, gg.saved ? icon('check') + '<span class="t">저장됨 ' + esc(hm(gg.saved)) + '</span>'
         : gg.sent ? icon('schedule') + '<span class="t">' + how + '</span>'
         : icon('schedule') + '<span class="t">' + how + ' · <b class="num dc-left-s">'
-        + left(gg) + '</b>초 안에 되돌리기</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>');
+        + left(gg) + '</b>초 뒤 보냄 · 한 번 더 누르면 바로</span><button type="button" class="btn ghost" data-dc-undo>되돌리기</button>'
+        + (gg.bulk ? '' : '<button type="button" class="btn pri" data-dc-now>지금 보내기</button>'));
+      gr.classList.toggle('two', !!gg && !gg.sent && !gg.bulk);
+      if (!gg || !gg.bulk) gr.style.minHeight = '';
     }
     var row = $('.dc-row'), sendP = $('[data-dc-send]'), seg = $('[data-dc-seg]'), why = $('[data-dc-why]');
     [row, sendP].forEach(function(el){ if (el) el.hidden = !!gg; });
@@ -466,6 +475,12 @@
   function allBtn(){
     var b = $('[data-dc-all]');
     if (!b) return;
+    /* 그 유예가 도는 동안은 같은 자리의 같은 단추가 「지금 보내기」다(이슈 #20024) */
+    if (bulkG && !bulkG.sent) {
+      b.hidden = false; b.textContent = '지금 보내기'; b.title = '남은 시간을 기다리지 않고 지금 보낸다';
+      return;
+    }
+    b.style.minWidth = '';
     var B = bulkNow(), n = B.dids.length;
     b.hidden = !n || !!bulkG;
     if (!n) return;
@@ -721,17 +736,27 @@
   /* 그림 없는 답 — 10초 되돌리기. 넘기거나 접어도 그 결정에서 돈다 */
   function grace(did, d, job, how){
     var secs = +(card && card.getAttribute('data-grace')) || 10;
-    var g = d.grace = {until: Date.now() + secs * 1000, job: job, how: how, iv: 0};
+    /* sent: 유예가 끝났다, out: 답이 기기를 떠났다(열림 확인 뒤 POST 또는 beacon) */
+    var g = d.grace = {at: Date.now(), until: Date.now() + secs * 1000, job: job, how: how, iv: 0, sent: false, out: false};
+    /* 유예를 끝내고 보낸다 — 시간 만료와 「지금 보내기」가 같은 길이라 겹쳐도 한 번만 나간다 */
+    g.go = function(){
+      if (g.sent || d.grace !== g) return;
+      clearInterval(g.iv);
+      /* 유예 동안 그림이 붙어 상한을 넘었으면 보내지 않고 막는 줄(2회차 판단 13 — 그 유예는 취소로 본다) */
+      if (over(d)) { d.grace = null; fr('pendDone', did); if (curDid === did) toLimit(); else footLock(); return; }
+      post(did, d, g);
+    };
     g.iv = setInterval(function(){
       if (d.grace !== g) { clearInterval(g.iv); return; }
-      if (Date.now() >= g.until) {
-        clearInterval(g.iv);
-        /* 유예 동안 그림이 붙어 상한을 넘었으면 보내지 않고 막는 줄(2회차 판단 13 — 그 유예는 취소로 본다) */
-        if (over(d)) { d.grace = null; fr('pendDone', did); if (curDid === did) toLimit(); else footLock(); return; }
-        post(did, d, g); return;
-      }
+      if (Date.now() >= g.until) { g.go(); return; }
       if (curDid === did) { var el = $('.dc-left-s'); if (el) el.textContent = String(left(g)); }
     }, 250);
+  }
+  /* 「지금 보내기」(이슈 #20024) — 낱장 유예는 지금 장의 것, 「제안대로 n건」은 머리 단추가 넘긴다 */
+  function now(g){
+    if (!g || g.sent || !g.go || Date.now() - g.at < AGAIN) return;
+    try { if (navigator.vibrate) navigator.vibrate(10); } catch (x) {}
+    g.go();
   }
   function undo(did){
     var d = st(did), g = d.grace || bulkG;
@@ -745,11 +770,13 @@
     g.sent = true;
     if (curDid === did) paint();
     check(did, function(ok, html){
-      if (d.grace !== g) return;
+      if (d.grace !== g || g.out) return;          /* 재는 동안 화면을 떠나 beacon 으로 이미 나갔다(`leave`) */
       if (ok === false) { goneAway(did, html); return; }
+      g.out = true;
       if (g.job.accept) { proposals(did, d, g); return; }
       var ac = window.AbortController ? new AbortController() : null;
-      fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: new URLSearchParams(g.job.pairs), redirect: 'follow',
+      var body = new URLSearchParams(g.job.pairs);
+      fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: body, redirect: 'follow', keepalive: small(body),
                         signal: ac ? ac.signal : undefined}).then(function(r){
         if (r.redirected && r.ok && landed(r.url)) { if (ac) ac.abort(); accepted(did); return; }
         return r.text().then(function(t){ failed(did, causeOf(r.status, t)); });
@@ -759,7 +786,7 @@
   /* 손대지 않은 제안 — `accept-proposals` 를 JSON 으로(결정별 성패). 「이미 답했다」면 다른 곳에서 답한 것이다 */
   function proposals(did, d, g){
     fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: new URLSearchParams(g.job.pairs),
-                      headers: {'Accept': 'application/json'}}).then(function(r){
+                      keepalive: small(new URLSearchParams(g.job.pairs)), headers: {'Accept': 'application/json'}}).then(function(r){
       return r.json().then(function(j){
         if (r.ok && (j.ok || []).indexOf(+did) >= 0) { accepted(did); return; }
         var f = (j.fail || []).filter(function(x){ return String(x.id) === String(did); })[0];
@@ -787,8 +814,9 @@
     }
     Object.keys(D).forEach(function(did){
       var d = D[did], g = d.grace;
-      if (!g || g.sent) return;
-      clearInterval(g.iv); g.sent = true;
+      /* 「지금 보내기」 직후 떠나면 열림을 재는 중이라 답이 아직 안 나갔을 수 있다 — 나간 표는 `out` 이다. 저장됨 표시 중이면 job 이 없다 */
+      if (!g || g.bulk || g.out || !g.job) return;
+      clearInterval(g.iv); g.sent = g.out = true;
       beacon(g.job);
       finish(did, false);
       var a = artOf(did);
@@ -894,16 +922,22 @@
     if (ta && curDid) st(curDid).text = ta.value;
     var secs = +(card && card.getAttribute('data-grace')) || 10, pairs = [['token', token()]];
     B.dids.forEach(function(did){ var a = artOf(did), m = metaOf(a); pairs.push(['d', plan(m, pick(m, entriesOf(a)), {}).d]); });
-    var g = bulkG = {bulk: true, until: Date.now() + secs * 1000, dids: B.dids, skipped: B.skipped, how: '제안대로 ' + B.dids.length + '건',
+    var g = bulkG = {bulk: true, at: Date.now(), until: Date.now() + secs * 1000, dids: B.dids, skipped: B.skipped, how: '제안대로 ' + B.dids.length + '건',
                      job: {accept: true, url: acceptUrl(), pairs: pairs}, iv: 0, sent: false};
     B.dids.forEach(function(did){ var d = st(did); d.failed = ''; d.stopped = false; d.msg = null; d.grace = g; fr('pendPut', iid, did); });
+    g.go = function(){ if (g.sent || bulkG !== g) return; clearInterval(g.iv); bulkPost(g); };
     g.iv = setInterval(function(){
       if (bulkG !== g) { clearInterval(g.iv); return; }
-      if (Date.now() >= g.until) { clearInterval(g.iv); bulkPost(g); return; }
+      if (Date.now() >= g.until) { g.go(); return; }
       var cd = curDid ? D[curDid] : null, el = $('.dc-left-s');
       if (el && (!cd || !cd.grace || cd.grace === g)) el.textContent = String(left(g));   /* 지금 장이 낱장 유예면 그 초를 덮지 않는다 */
     }, 250);
+    /* 답 줄이 유예 줄로 낮아지면 바닥에 붙은 카드의 머리가 내려온다 — 그만큼 유예 줄을 키워 머리 단추를 누른 자리에 둔다 */
+    var all = $('[data-dc-all]'), gr = $('[data-dc-grace]'), top0 = all ? all.getBoundingClientRect().top : 0;
+    if (all) all.style.minWidth = all.offsetWidth + 'px';      /* 글이 짧아져도 누른 자리가 단추 안이다 */
     paint();
+    var gap = all ? all.getBoundingClientRect().top - top0 : 0;
+    if (gr && gap > 0) gr.style.minHeight = (gr.offsetHeight + gap) + 'px';
   }
   function bulkUndo(g){
     clearInterval(g.iv);
@@ -915,7 +949,7 @@
     g.sent = true;
     paint();
     fetch(g.job.url, {method: 'POST', credentials: 'same-origin', body: new URLSearchParams(g.job.pairs),
-                      headers: {'Accept': 'application/json'}}).then(function(r){
+                      keepalive: small(new URLSearchParams(g.job.pairs)), headers: {'Accept': 'application/json'}}).then(function(r){
       return r.text().then(function(t){
         var j;
         try { j = JSON.parse(t); } catch (x) { j = {error: causeOf(r.status, t)}; }
@@ -1013,7 +1047,7 @@
     }
     if (!card || !card.contains(t)) return;
     if ((b = t.closest('[data-dc-fold]'))) { fold(true); return; }
-    if ((b = t.closest('[data-dc-all]'))) { bulkGo(); return; }
+    if ((b = t.closest('[data-dc-all]'))) { if (bulkG) now(bulkG); else bulkGo(); return; }
     if ((b = t.closest('.wait-sw'))) { e.preventDefault(); waitToggle(b); return; }
     if ((b = t.closest('[data-dc-pg]'))) {
       var all = arts(), i = all.indexOf(cur()) + (+b.getAttribute('data-dc-pg'));
@@ -1038,6 +1072,7 @@
       return;
     }
     if ((b = t.closest('[data-dc-abort]'))) { stop(curDid); return; }
+    if ((b = t.closest('[data-dc-now]'))) { now(st(curDid).grace); return; }
     if ((b = t.closest('[data-dc-undo]'))) { undo(curDid); return; }
     if ((b = t.closest('[data-dc-go]'))) { send(); return; }
   });

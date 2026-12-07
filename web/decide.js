@@ -13,7 +13,9 @@
   if(window._wdDecide)return;
   window._wdDecide=1;
   var KEY='wd.decres';
-  var pend=null;          /* {form, card, rows, timer, tick, left, toast} */
+  var pend=null;          /* {form, card, rows, timer, tick, left, toast, line, at} */
+  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이라 「지금 보내기」로 치지 않는다(web/swipe.js T.again 과 같은 값, 이슈 #20024) */
+  var AGAIN=600;
 
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function ico(n,cls){return '<span class="msr'+(cls?' '+cls:'')+'" aria-hidden="true">'+n+'</span>';}
@@ -61,7 +63,7 @@
 
   /* ---- 유예 ---- */
   function barText(card,n,left){
-    return '<b>'+n+'건</b> 제안대로 답함 · <b class="cd">'+left+'</b>초 뒤 보낸다 · '+sessionClause(card);
+    return '<b>'+n+'건</b> 제안대로 답함 · <b class="cd">'+left+'</b>초 뒤 보낸다 · 한 번 더 누르면 바로 · '+sessionClause(card);
   }
   function start(f){
     var card=f.closest('.dz');if(!card||pend)return;
@@ -70,33 +72,49 @@
     if(!rows.length)return;
     var grace=parseInt(card.getAttribute('data-grace'),10);if(!(grace>=0))grace=10;
     hap();
+    var top0=topOf(f),w0=f.offsetWidth||0;
     rows.forEach(function(r){
       r.classList.add('pend');
       if(!r.querySelector('.pendline')){
         var q=r.querySelector('.qs');
         var p=document.createElement('p');p.className='pendline';
-        p.innerHTML=ico('check_circle')+'<span>답함 · 보내는 중 · '+esc(q?q.textContent:'')+'</span>';
+        p.innerHTML=ico('check_circle')+'<span><span class="st">답함 · 곧 보냄</span> · '+esc(q?q.textContent:'')+'</span>';
         r.appendChild(p);
       }
+      setSt(r,'답함 · 곧 보냄');   /* 못 보낸 뒤 다시 누르면 앞 줄이 남아 있다 */
     });
     var bulk=card.querySelector('.bulk');
     f.hidden=true;
     var line=document.createElement('div');line.className='pendbar';
-    line.innerHTML='<span class="meta">'+barText(card,rows.length,grace)+'</span>'
-      +'<button type="button" class="btn ghost" data-undo>'+ico('undo')+'되돌리기</button>';
+    /* 처음 누른 자리(줄 맨 앞)에 「지금 보내기」, 되돌리기는 줄 끝으로 떼어 놓는다(이슈 #20024) */
+    line.innerHTML='<button type="button" class="btn primary" data-now>지금 보내기</button>'
+      +'<button type="button" class="btn ghost" data-undo>'+ico('undo')+'되돌리기</button>'
+      +'<span class="meta">'+barText(card,rows.length,grace)+'</span>';
     var meta=bulk.querySelector('.bulkm');if(meta)meta.hidden=true;
     bulk.appendChild(line);
+    /* 위 행들이 접혀 줄이 올라간 만큼 벌려 단추가 누른 자리에 그대로 서게 한다 */
+    var gap=top0-topOf(line);
+    if(gap>0)line.style.marginTop=gap+'px';
+    var nb=line.querySelector('[data-now]');
+    if(nb&&w0)nb.style.minWidth=w0+'px';   /* 글이 짧아져도 누른 자리가 단추 안이다 */
     var t=document.createElement('div');t.className='dz dz-toast';t.setAttribute('role','status');
     t.innerHTML='<span>'+rows.length+'건 제안대로 답함 · <b class="cd">'+grace+'</b>초 뒤 보낸다</span>'
       +'<button type="button" class="btn" data-undo>'+ico('undo')+'되돌리기</button>';
     document.body.appendChild(t);
-    pend={form:f,card:card,rows:rows,left:grace,toast:t,line:line};
+    pend={form:f,card:card,rows:rows,left:grace,toast:t,line:line,at:Date.now()};
     pendAll(pend,true);
     pend.tick=setInterval(function(){
       if(!pend)return;pend.left=Math.max(0,pend.left-1);
       var cds=document.querySelectorAll('.cd');for(var i=0;i<cds.length;i++)cds[i].textContent=pend.left;
     },1000);
     pend.timer=setTimeout(function(){send();},grace*1000);
+  }
+  function setSt(r,t){var s=r.querySelector('.pendline .st');if(s)s.textContent=t;}
+  function topOf(el){return el.getBoundingClientRect?el.getBoundingClientRect().top:0;}
+  /* 지금 보내기 — 유예를 기다리지 않는다. `send` 가 보류분을 먼저 비우니 시간 만료·beacon 과 겹쳐도 한 번만 나간다 */
+  function now(){
+    if(!pend||Date.now()-pend.at<AGAIN)return;
+    hap();send();
   }
   function clear(){
     if(!pend)return null;
@@ -133,6 +151,7 @@
       if(pl)pl.innerHTML=ico('check_circle')+'<span>제안대로 답함 — 보냈다 · '+esc(q?q.textContent:'')+'</span>';
     });
     if(p.line){
+      if(p.line.style)p.line.style.marginTop='';
       p.line.innerHTML='<span class="meta">'+ico('check_circle')+' '+p.rows.length
         +'건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」</span>';
     }
@@ -141,9 +160,11 @@
     var p=clear();if(!p)return;
     var meta=p.line.querySelector('.meta');
     if(meta)meta.innerHTML=ico('progress_activity','spin')+' '+p.rows.length+'건 보내는 중';
-    var b=p.line.querySelector('[data-undo]');if(b)b.remove();
+    ['[data-undo]','[data-now]'].forEach(function(s){var b=p.line.querySelector(s);if(b)b.remove();});
+    p.rows.forEach(function(r){setSt(r,'답함 · 보내는 중');});
     var body=new URLSearchParams(new FormData(p.form));
-    fetch(p.form.action,{method:'POST',body:body,credentials:'same-origin',
+    /* keepalive — 「지금 보내기」 직후 떠나도 잃지 않는다(이슈 #20024). 일괄 본문은 결정 번호뿐이라 64KB 상한에 닿지 않는다 */
+    fetch(p.form.action,{method:'POST',body:body,credentials:'same-origin',keepalive:true,
                          headers:{'Accept':'application/json'}})
       .then(function(r){return r.json().catch(function(){return {};}).then(function(j){
         if(!r.ok){var er=new Error((j&&j.error)||('HTTP '+r.status));er.server=true;throw er;}return j;});})
@@ -264,6 +285,8 @@
   document.addEventListener('click',function(e){
     var u=e.target.closest&&e.target.closest('[data-undo]');
     if(u){e.preventDefault();undo();return;}
+    var w=e.target.closest&&e.target.closest('.pendbar [data-now]');
+    if(w){e.preventDefault();now();return;}
     var j=e.target.closest&&e.target.closest('[data-jump]');
     if(j)openDec(j.getAttribute('data-jump'));
   });

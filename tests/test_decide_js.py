@@ -225,14 +225,14 @@ _PENDLINES = ("w.rows.map(function(r){ var p = r.children.filter(function(c){ re
 
 
 def test_bulk_marks_rows_sending_and_undo_drops_pending():
-    """#20004 설계 2.6 — 누른 즉시 행 글이 「답함 · 보내는 중」이고 결정마다 보내는 중 칸에 든다. 되돌리기는 칸에서 뺀다."""
+    """#20004 설계 2.6 — 누른 즉시 행 글이 「답함 · 곧 보냄」(나가면 「보내는 중」, 이슈 #20024)이고 결정마다 보내는 중 칸에 든다. 되돌리기는 칸에서 뺀다."""
     r = _run("var w = boot(SRC);" + _FRESH_STUB + """
       w.submit(w.form);
       var pl = """ + _PENDLINES + """;
       var put = log.slice();
       w.emit(w.doc, 'click', {target: w.undoBtn()});
       return {pl: pl, put: put, after: log.slice(put.length)};""")
-    assert all("답함 · 보내는 중" in p for p in r["pl"]), r["pl"]
+    assert all("답함 · 곧 보냄" in p for p in r["pl"]), r["pl"]
     assert r["put"] == ["put 7 11", "put 7 13"]
     assert r["after"] == ["done 11", "done 13"]
 
@@ -274,4 +274,4 @@ def test_result_line_shows_saved_time():
 def test_bulk_without_fresh_namespace_still_works():
     """decide.js 는 셸보다 먼저 실린다 — window.wdFresh 가 없어도 일괄은 그대로 돈다."""
     r = _run("var w = boot(SRC); w.submit(w.form); return {pl: " + _PENDLINES + ", armed: w.armed()};")
-    assert r["armed"] == [10000] and all("답함 · 보내는 중" in p for p in r["pl"])
+    assert r["armed"] == [10000] and all("답함 · 곧 보냄" in p for p in r["pl"])

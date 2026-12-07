@@ -136,6 +136,7 @@ _HOLD_RE = re.compile(rf'^보류\(([0-9]+)/{HOLD_LIMIT}\): (.*)\Z', re.S)
 # 로그의 괄호 설명을 가른다 — index.lock 경합의 설명은 이 경우에 맞지 않는다. 「원격」 을
 # 말하지 않는다: 게이트 도중 브랜치가 움직인 보류는 원격이 없는 저장소(claude-home)에서도 난다.
 _HOLDS_PREFIX = f"경합: 게이트가 {HOLD_LIMIT}회 연속 보류됐다"
+_SYNC_HOLDS_PREFIX = f"경합: 따라 받기가 {HOLD_LIMIT}회 연속 보류됐다"      # 이슈 #2420
 # 원격 인프라 실패 뒤 타워 로컬 한 번이 게이트를 판정했다는 표지의 머리(`_fallback_note`).
 # 머지 워커의 로컬 폴백은 따로 기록 파일을 두지 않고 머지 큐에 남는다 — 이 표지가 없으면
 # 143 이 계속 실패해 모든 머지가 타워에서 돌아도 머지 큐와 이슈 로그만으로는 알 수 없다.
@@ -319,6 +320,15 @@ def repo_gate_budget(key):
     except Exception:                                  # noqa: BLE001 — 선언 탐침 실패는 기본 시한으로 눕힌다
         spec = None
     return gate_budget(spec)
+
+
+def repo_sync_budget(key):
+    """저장소 키 → 따라 받기 시한(초, `[sync]` timeout). 선언이 없거나 못 읽으면 0(이슈 #2420)."""
+    try:
+        spec = config.MERGE_REPOS.get(key or config.MERGE_REPO_DEFAULT) or {}
+    except Exception:                                  # noqa: BLE001 — `repo_gate_budget` 과 같은 이유
+        return 0
+    return (spec.get("sync") or {}).get("timeout") or 0
 
 
 def valid_repo_key(repo):
@@ -874,7 +884,8 @@ def drain(limit=50, repo=None):
                 # 첫 행은 늘 선다 — 시한이 상한보다 긴 선언은 검증기가 아니라 이 자리가 막을 일이 아니다.
                 # 맨 앞 행에서 멈추고 뒤의 짧은 예산 행을 건너뛰어 집지 않는다 — 저장소 안 FIFO 를 지킨다.
                 # 여유(300초)는 실측값이 아니라 마지막 행의 게이트 밖 시간·패스 끝 작업을 덮는 안전망 몫이다.
-                if took and (_clock() - drain_t0) + repo_gate_budget(repo) + DRAIN_WALL_MARGIN_SEC > DRAIN_WALL_SEC:
+                if took and (_clock() - drain_t0) + repo_gate_budget(repo) + repo_sync_budget(repo) \
+                        + DRAIN_WALL_MARGIN_SEC > DRAIN_WALL_SEC:
                     out["deferred"] = row["id"]
                     break
                 # 배포가 끼었으면 이 프로세스(옛 코드)로 더 집지 않는다 — `_deploy_after_drain` 머리말.
@@ -907,7 +918,7 @@ def drain(limit=50, repo=None):
                 except Exception as e:  # noqa: BLE001 — 큐를 죽이는 것보다 낫다
                     verdict, summary = "error", _crash_summary(e)
                     _fail_crashed_row(conn, row, summary)
-                if verdict == "gate_red":
+                if verdict in HALT_VERDICTS:
                     # 정지 자체는 `process` 가 이미 걸었다(Fix B) — verdict
                     # 를 만드는 곳에 불변식을 두어야 `drain` 을 안 거치는
                     # 수동 경로(`POST /merge/<id>/run`)도 같이 지켜진다.
@@ -1086,15 +1097,20 @@ def _halt_reason(conn, repo):
         return ""  # 조회 실패로 큐를 세우진 않는다 — 정지는 명시 기록이 근거다
 
 
-def _set_halt(conn, row, summary):
-    """게이트 red 정지를 DB 에 박는다 — 무엇이 세웠는지까지 적는다.
+# 줄을 세우는 verdict(`_halt_and_repair`)와 정지 문안에 적는 이름 — 화면(`merge_queue._halt_card`)이 이름으로 설명을 가른다.
+HALT_VERDICTS = ("gate_red", "sync_conflict")
+GATE_HALT, SYNC_HALT = "게이트 red", "따라 받기 충돌"
+
+
+def _set_halt(conn, row, summary, what=GATE_HALT):
+    """정지를 DB 에 박는다 — 무엇이 세웠는지(`what`: 게이트 red·따라 받기 충돌)까지 적는다.
 
     사람이 화면에서 해제할 때 "무엇을 해제하는지" 를 알아야 한다 — 브랜치와
     실패 사유가 없으면 해제 버튼이 그냥 '모르는 것을 푸는' 버튼이 된다.
 
     **그 행의 저장소만 세운다**(이슈 #170) — 키가 `halt_key(repo)` 다."""
     when = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    text = (f'{when} · 큐 {row["id"]} #{row["issue_id"]} {row["branch"]} 게이트 red — '
+    text = (f'{when} · 큐 {row["id"]} #{row["issue_id"]} {row["branch"]} {what} — '
             f'{(summary or "")[:200]}')
     repo = _repo_key(row)
     # **정지를 건 이슈를 구조로 남긴다**(이슈 #1527, 설계 6장) — 자동 해제(`_auto_release`)와 연속 빨강
@@ -2747,6 +2763,50 @@ def run_skip_check(spec, branch, rid=None):
         _cleanup_temp_worktree(repo_path, temp)
 
 
+def run_sync(spec, branch, rid=None):
+    """게이트 전에 원 저장소를 base 로 따라 받는다(`[sync]` 선언, 이슈 #2420) → (갈래, 요약).
+
+    base 체크아웃에서 선언한 명령(포크의 `bin/upstream-sync --no-push`)을 돈다. 갈래는 넷이다.
+    - `ok` 따라 받았거나 이미 최신이다. 요약은 명령의 마지막 줄이다.
+    - `skip` 충돌하지만 브랜치가 `ref` 를 이미 담았다. 충돌을 브랜치에서 풀어 온 것이라 따라 받기 없이 게이트로 간다.
+      이 갈래가 없으면 푼 브랜치도 base 에서 같은 충돌을 다시 만나 큐가 풀리지 않는다.
+    - `conflict` base 와 `ref` 가 충돌한다.
+    - `hold` 그 밖(네트워크, 더티 트리, 시한)이다. 요약은 `보류:` 로 시작한다.
+
+    **충돌은 명령의 종료코드가 아니라 `merge-tree` 로 잰다** — `bin/upstream-sync` 는 「로컬 base 와 origin 이 갈라졌다」
+    에도 충돌과 같은 1 을 낸다. 그것을 충돌로 읽으면 풀 충돌이 없는 수리 세션이 뜨고 큐가 선다."""
+    sy, repo_path, base = spec["sync"], spec["path"], spec["base"]
+    argv, ref = list(sy["cmd"]), sy["ref"]
+
+    def merging():
+        return _git(repo_path, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0
+    if merging():
+        # 이 명령이 만든 것이 아니다 — 남이 풀던 머지를 아래 뒷정리가 되돌리면 안 된다.
+        return "hold", f"보류: {repo_path} 에 끝나지 않은 머지(MERGE_HEAD)가 있다 — 정리한 뒤 다시 집는다"
+    try:
+        p = _run_gate_cmd(argv, cwd=repo_path, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=sy["timeout"])
+        rc, text = p.returncode, (p.stdout or "") + (p.stderr or "")
+    except subprocess.TimeoutExpired as e:
+        rc, text = 124, _as_text(e.stdout) + _as_text(e.stderr) + f'\n시간 초과({sy["timeout"]}초) — {repo_path} 에 반쯤 바뀐 파일이 남았는지 확인해라'
+    except OSError as e:
+        rc, text = 127, f"{e.__class__.__name__}: {e}"
+    tail = ([ln.strip() for ln in text.splitlines() if ln.strip()] or ["출력 없음"])[-1][:150]
+    if rc == 0:
+        return "ok", tail
+    _save_gate_log(rid, text)
+    if merging():
+        _git(repo_path, "merge", "--abort")            # 머지 도중 끊겼다 — 남기면 다음 머지가 모두 막힌다
+    if rc == 1:
+        rc_t, out, _err = _git(repo_path, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, ref)
+        if rc_t == 1:
+            if base_is_merged(repo_path, ref, branch):
+                return "skip", f"{ref} 따라 받기는 건너뛰었다 — 브랜치가 이미 담았다"
+            files = [x for x in out.splitlines()[1:] if x.strip()]
+            more = f" 외 {len(files) - 5}건" if len(files) > 5 else ""
+            return "conflict", f'{SYNC_HALT}: {ref} 를 {base} 에 merge 하지 못했다 — {", ".join(files[:5])}{more}'
+    return "hold", f'보류: {ref} 를 따라 받지 못했다(종료코드 {rc}) — {tail}'
+
+
 # process() 가 그대로 받아들이는 상태 — drain 이 approved 를 집어 running 으로
 # 올린 뒤 process 를 부르므로 이 둘이 곧 "지금 처리해도 되는" 문턱이다.
 MERGE_PROCESSABLE_STATES = ("approved", "running")
@@ -2771,7 +2831,7 @@ def process(rid, prev_detail=_UNSET):
 
 # 조각 사건이 되는 끝난 결과 — held(보류)는 다시 집히므로 사건이 아니다.
 _COORD_FINAL = {"ok": "merge", "failed": "merge_fail", "conflict": "merge_fail",
-                "gate_red": "merge_fail", "contention": "merge_fail",
+                "gate_red": "merge_fail", "sync_conflict": "merge_fail", "contention": "merge_fail",
                 "error": "merge_fail"}
 
 
@@ -2781,8 +2841,8 @@ MERGE_LOCAL_LEASE_SEC = GATE_TIMEOUT_SEC + 600
 
 
 def merge_local_lease_sec(repo_key):
-    """그 저장소 `merge_local` 일의 임대(초) — 게이트 시한(`repo_gate_budget`) + 600."""
-    return repo_gate_budget(repo_key) + 600
+    """그 저장소 `merge_local` 일의 임대(초) — 게이트 시한(`repo_gate_budget`) + 따라 받기 시한(포크만) + 600."""
+    return repo_gate_budget(repo_key) + repo_sync_budget(repo_key) + 600
 
 # 처리기가 `done` 으로 적는 verdict — 보류(held)는 실패가 아니라 다음 tick 에 맡긴 것이다.
 _LOCAL_DONE_VERDICTS = ("ok", "held")
@@ -3104,7 +3164,8 @@ def _coord_after(rid, verdict, summary):
 def _process(rid, prev_detail=_UNSET):
     """한 항목을 끝까지 처리한다. (ok, 요약, verdict).
 
-    verdict 로 큐 진행을 가른다 — "conflict" 는 다음으로, "gate_red" 는 정지,
+    verdict 로 큐 진행을 가른다 — "conflict" 는 다음으로, "gate_red" 와
+    "sync_conflict"(포크가 원 저장소를 따라 받다 충돌, 이슈 #2420)는 정지,
     "contention"(이슈 #551 — index.lock·더티 트리 경합, 충돌 아님)은 conflict
     처럼 다음으로 가되 수리 세션 없이 재등록만 청하고,
     "held" 는 approved 로 되돌려 다음 tick 에 맡긴다(단, 아래 상태 문턱에
@@ -3190,6 +3251,20 @@ def _process(rid, prev_detail=_UNSET):
                 _notify(row, "머지 보류", reason)
             return False, reason, "held"
         repo_path = spec["path"]
+        # **포크는 게이트 전에 원 저장소를 따라 받는다**(이슈 #2420) — base 가 움직이면 아래 `base_is_merged` 와 게이트가
+        # 따라 받은 base 를 본다. 그래서 precheck 뒤, base 를 처음 읽기 앞이다.
+        sync_note = ""
+        if spec.get("sync"):
+            _mark(conn, rid, "running", f'{spec["sync"]["ref"]} 를 따라 받는 중')
+            kind, summary = run_sync(spec, row["branch"], rid)
+            if kind == "hold":
+                held, _k, reason = _hold_next(conn, rid, row, prev_detail, summary)
+                return held or _fail_holds(conn, rid, row, reason, why=_SYNC_HOLDS_WHY, prefix=_SYNC_HOLDS_PREFIX)
+            if kind == "conflict":
+                _mark(conn, rid, "failed", summary)
+                _log(conn, row["issue_id"], f'[머지 실패] {row["branch"]} — {summary[:400]}')
+                return _halt_and_repair(conn, rid, row, summary, "sync_conflict")
+            sync_note = summary
         gate_note = ""                                 # 로컬 폴백 표지 — 폴백이 아니면 빈 값
         gated = None                                   # 게이트한 M(run_gate) — 게이트를 건너뛰면 None
         msg = (f'[#{row["issue_id"]}] 머지: {row["branch"]} — 관제소 머지 큐'
@@ -3279,29 +3354,7 @@ def _process(rid, prev_detail=_UNSET):
                 _log(conn, row["issue_id"],
                      f'[머지 실패] {row["branch"]} — {summary[:400]}')
                 if verdict == "gate_red":
-                    # **정지는 verdict 가 만들어지는 여기서 건다**(최종 리뷰
-                    # Fix B). 예전엔 `drain` 만 걸었는데 `POST
-                    # /merge/<id>/run`(수동 API 경로)은 `drain` 을 안 거치고
-                    # 이 함수로 곧장 온다. 그 경로에선 수리 세션 프롬프트가
-                    # "이 실패로 머지 큐 전체가 정지했다 — `/merge` 에서
-                    # '정지 해제' 를 눌러라" 라고 말하는데 `merge.halted` 는
-                    # 비어 있어 배너도 그 버튼도 렌더되지 않는다. 사람을
-                    # 없는 버튼으로 보내는 셈이다.
-                    #
-                    # `launch_repair` 보다 **먼저** 걸어야 프롬프트의 그
-                    # 문장이 발사 시점에 참이다(수리 세션은 발사되자마자
-                    # 화면을 볼 수 있다).
-                    reds = _set_halt(conn, row, summary)
-                    if reds is not None and reds >= REPAIR_RED_LIMIT:
-                        # **같은 이슈가 연달아 빨강이다**(이슈 #1527) — 수리 세션을 또 띄우면 빨강·수리가 끝없이 돈다.
-                        # 정지는 그대로 두고 사람을 부른다. 로그 머리는 「자동 길이 띄우지 못하고 남긴 로그」 목록
-                        # (`next_view.AUTO_MISS_HEADS`)에 있는 것을 쓴다.
-                        _log(conn, row["issue_id"],
-                             f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — 같은 이슈 {reds}회 연속 빨강, '
-                             "수리 세션을 더 띄우지 않는다 — 사람 판단 필요")
-                        _notify(row, "수리 연속 빨강",
-                                f'#{row["issue_id"]} 수리 {reds}회 연속 빨강 — 사람 판단 필요', kind="merge_fail")
-                        return False, summary, verdict
+                    return _halt_and_repair(conn, rid, row, summary, verdict)
                 launch_repair(row, verdict, summary)
                 return False, summary, verdict
             # 초록 — 로컬 폴백이 판정했으면 그 표지를 `[머지 완료]` 줄까지 옮긴다(이슈
@@ -3316,7 +3369,7 @@ def _process(rid, prev_detail=_UNSET):
             _record_flaky(conn, row, (gated or {}).get("flaky"))
         else:
             _progress_skip(conn, rid)                  # 게이트 건너뜀(이슈 #1328 D7)
-        done_tail = f" · {gate_note}" if gate_note else ""
+        done_tail = "".join(f" · {n}" for n in (sync_note, gate_note) if n)
         # 실패 행 몫(이슈 #823 8.1). 재시도는 게이트를 새로 돌아 새 표지를 얻지만 이 실패의
         # 표지는 여기서 잃으면 어디에도 없다. 옛 failed 행의 표지를 DB 에서 찾아 재시도의
         # [머지 완료] 에 되살리는 것은 판 밖이다.
@@ -3362,7 +3415,8 @@ def _process(rid, prev_detail=_UNSET):
             if gated is not None or checked is not None else {}
         # **커밋 목록은 머지 전에 걷는다**(이슈 #139) — 머지 뒤엔
         # `base..branch` 가 비어 아무것도 안 나온다. 박는 건 성사된 뒤다.
-        pending, pending_err = branch_commits(repo_path, row["base"], target)
+        pending, pending_err = branch_commits(repo_path, row["base"], target,
+                                              **({"exclude": spec["sync"]["ref"]} if spec.get("sync") else {}))
         # **게이트한 M 이 있으면 base 를 M 으로 fast-forward 한다**(이슈 #1137) — base 가
         # 게이트를 시작할 때의 끝 그대로일 때만이다. 그러면 base 에 들어가는 트리가 게이트한
         # 트리 자체다. 그사이 base 가 움직였으면 `_base_move_plan` 이 가른다: 끼어든 커밋이
@@ -3570,15 +3624,49 @@ def _hold_next(conn, rid, row, prev_detail, summary):
     return (False, detail, "held"), k, reason
 
 
-def _fail_holds(conn, rid, row, reason):
+# 따라 받기(이슈 #2420)의 세 번째 보류 — 게이트 탓이라고 적으면 사람이 없는 게이트 사고를 찾는다.
+_SYNC_HOLDS_WHY = f"원 저장소 따라 받기 {HOLD_LIMIT}회 연속 보류(네트워크, 더티 트리, 갈라진 base 등), 충돌 아님"
+
+
+def _fail_holds(conn, rid, row, reason, why=_HOLDS_WHY, prefix=_HOLDS_PREFIX):
     """세 번째 연속 보류 — 게이트 경로의 경합 갈래와 같은 뒤처리(failed · 로그 · 알림 한 번,
     큐 정지도 수리 세션도 없다 — 고칠 것이 없고 재등록이 답이다)."""
-    summary = f"{_HOLDS_PREFIX} — {reason}"
+    summary = f"{prefix} — {reason}"
     _mark(conn, rid, "failed", summary)
     _log(conn, row["issue_id"],
-         f'[머지 실패] {row["branch"]} — 경합({_HOLDS_WHY}) — 재등록하라: {summary[:120]}')
+         f'[머지 실패] {row["branch"]} — 경합({why}) — 재등록하라: {summary[:120]}')
     _notify(row, "머지 경합", _contention_notice(row, summary))
     return False, summary, "contention"
+
+
+def _halt_and_repair(conn, rid, row, summary, verdict):
+    """그 저장소 줄을 세우고 수리 세션을 띄운다(`HALT_VERDICTS`) → `_process` 의 결과. 행을 failed 로 내리고 로그를
+    남기는 것은 부른 쪽이 먼저 한다."""
+    # **정지는 verdict 가 만들어지는 여기서 건다**(최종 리뷰
+    # Fix B). 예전엔 `drain` 만 걸었는데 `POST
+    # /merge/<id>/run`(수동 API 경로)은 `drain` 을 안 거치고
+    # 이 함수로 곧장 온다. 그 경로에선 수리 세션 프롬프트가
+    # "이 실패로 머지 큐 전체가 정지했다 — `/merge` 에서
+    # '정지 해제' 를 눌러라" 라고 말하는데 `merge.halted` 는
+    # 비어 있어 배너도 그 버튼도 렌더되지 않는다. 사람을
+    # 없는 버튼으로 보내는 셈이다.
+    #
+    # `launch_repair` 보다 **먼저** 걸어야 프롬프트의 그
+    # 문장이 발사 시점에 참이다(수리 세션은 발사되자마자
+    # 화면을 볼 수 있다).
+    reds = _set_halt(conn, row, summary, SYNC_HALT if verdict == "sync_conflict" else GATE_HALT)
+    if reds is not None and reds >= REPAIR_RED_LIMIT:
+        # **같은 이슈가 연달아 빨강이다**(이슈 #1527) — 수리 세션을 또 띄우면 빨강·수리가 끝없이 돈다.
+        # 정지는 그대로 두고 사람을 부른다. 로그 머리는 「자동 길이 띄우지 못하고 남긴 로그」 목록
+        # (`next_view.AUTO_MISS_HEADS`)에 있는 것을 쓴다.
+        _log(conn, row["issue_id"],
+             f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — 같은 이슈 {reds}회 연속 빨강, '
+             "수리 세션을 더 띄우지 않는다 — 사람 판단 필요")
+        _notify(row, "수리 연속 빨강",
+                f'#{row["issue_id"]} 수리 {reds}회 연속 빨강 — 사람 판단 필요', kind="merge_fail")
+        return False, summary, verdict
+    launch_repair(row, verdict, summary)
+    return False, summary, verdict
 
 
 def _wait_held(conn, rid, row, summary, prev_detail):
@@ -3686,7 +3774,7 @@ def _log(conn, iid, line):
         pass  # 머지는 이미 사실 — 로그 실패로 실패를 말하면 재실행을 부른다
 
 
-def branch_commits(repo_path, base, branch):
+def branch_commits(repo_path, base, branch, exclude=""):
     """`base..branch` 의 커밋들 → (entries, 실패 사유 or None).
 
     **머지 전에 걷어야 한다** — 머지가 끝나면 그 범위는 비어(브랜치가 base
@@ -3702,8 +3790,11 @@ def branch_commits(repo_path, base, branch):
 
     조회 실패를 빈 목록과 **가르는** 이유: 둘 다 "행이 0건"으로 끝나지만
     뜻이 다르다(이미 머지된 브랜치는 정상적으로 0건이다). 사유를 되돌려야
-    이슈 로그가 '커밋이 없었다' 와 '못 걷었다' 를 구분해 말한다."""
-    rc, out, err = _git(repo_path, *commits.log_argv([f"{base}..{branch}"]))
+    이슈 로그가 '커밋이 없었다' 와 '못 걷었다' 를 구분해 말한다.
+
+    `exclude` 는 빼고 걷을 ref 다(이슈 #2420) — 포크가 원 저장소 충돌을 브랜치에서 풀어 오면 `base..branch` 에 밀린 원
+    저장소 커밋이 모두 들어와, 남의 커밋이 이 이슈 것으로 박히거나 상한(200건)을 넘어 제 커밋까지 안 박힌다."""
+    rc, out, err = _git(repo_path, *commits.log_argv([f"{base}..{branch}", *([f"^{exclude}"] if exclude else [])]))
     if rc != 0:
         return [], (f"git log {base}..{branch} 실패(rc={rc}): "
                     f"{err or out or '원인 불명'}")
@@ -4022,6 +4113,20 @@ def repair_prompt(row, verdict, detail):
         # 알림·화면이 사람에게 보이는 안내다. 이슈 #551: 옛 문안이 없는
         # 충돌을 풀라고 시켰다.
         return common + _contention_guidance(row, pan_arg)
+    release = ("수리했으면 같은 이슈 번호로 재등록해라. 그 행의 큐 게이트가 초록으로 머지되면 "
+               "정지가 저절로 풀린다. 사람의 '정지 해제' 버튼도 그대로 있다.")
+    if verdict == "sync_conflict":
+        ref = ((spec or {}).get("sync") or {}).get("ref") or "원 저장소 ref"
+        fetch = "git fetch " + ref.replace("/", " ", 1)
+        test = ("바꾼 곳의 표적 시험을 돌려라. 전체 시험은 큐가 머지 트리에서 한 번 돈다. "
+                if spec and spec.get("gate_ledger") else f"`{gate}` 를 돌려 초록을 확인해라. ")
+        return common + (
+            f"할 일: 이 저장소는 포크라 큐가 게이트 전에 원 저장소 `{ref}` 를 `{base}` 로 따라 받는데, 거기서 충돌했다. "
+            "이 브랜치 탓이 아닐 수 있다. **이 실패로 이 저장소의 머지 큐가 정지했다.** 충돌은 이 브랜치에서 푼다 — "
+            f"워크트리에서 `git merge {base}` 로 base 를 먼저 합치고, `{fetch}` 뒤 `git merge {ref}` 를 해 충돌을 "
+            f"해결하고 커밋해라(rebase 하지 마라). {test}재등록 직전에 `{fetch}` 를 한 번 더 해 `{ref}` 가 움직였으면 "
+            f"다시 merge 해라 — 큐는 브랜치가 지금의 `{ref}` 를 담고 있을 때만 따라 받기를 건너뛰고 게이트로 간다. "
+            "충돌 해결의 판단 근거를 이슈 로그에 한 줄 남겨라. ") + release
     red = (
         "할 일: base 와 합친 머지 커밋의 게이트가 red 다. **이 실패로 이 저장소의 머지 "
         "큐가 정지했다** — 같은 저장소의 다른 대기 항목도 밀리지 않고 막혀 "
@@ -4029,9 +4134,7 @@ def repair_prompt(row, verdict, detail):
         "브랜치만의 문제가 아니다) 이 브랜치와의 조합이 red 인지 판정하고, 결과를 "
         "이슈에 적어라. ")
     # 같은 이슈의 초록 머지가 정지를 푼다(이슈 #1527, `_auto_release`).
-    return common + red + (
-        "수리했으면 같은 이슈 번호로 재등록해라. 그 행의 큐 게이트가 초록으로 머지되면 "
-        "정지가 저절로 풀린다. 사람의 '정지 해제' 버튼도 그대로 있다.")
+    return common + red + release
 
 
 def _contention_guidance(row, pan_arg=""):
@@ -4067,6 +4170,7 @@ def _contention_notice(row, detail):
 _REPAIR_TITLE = {
     "conflict": "머지 충돌",
     "gate_red": "머지 게이트 red",
+    "sync_conflict": "따라 받기 충돌",
     "contention": "머지 경합",
 }
 

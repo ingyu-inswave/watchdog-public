@@ -124,7 +124,7 @@ def test_posts_base_prefix():
 
 def test_decpanel_wiring():
     js = str(ui.DECPANEL_JS)
-    for s in ("[data-dp-go]", "esqSwipe.defer(", "posts:", "{s}초 안에 되돌리기", "esqRowPanel.open(",
+    for s in ("[data-dp-go]", "esqSwipe.defer(", "posts:", "{s}초 뒤 보냄", "esqRowPanel.open(",
               "손댈 것을 다 끝냈다", "data-dirty", "esqRecent.add(", "window.nxRefetch", "rp-gone",
               "이미 답했다 — 다른 곳에서", "결정 다시 열기", "new URLSearchParams("):
         assert s in js, s
@@ -345,7 +345,7 @@ try {
     out.phone = { posts: log.posts.map((p) => p.path), panelGets: n(log, PANEL), listGets: n(log, '/issues/flow') };
     await ctx.close(); }
   /* 리뷰 I1 — 유예 중인 결정이 답할 수 있는 꼴로 다시 서도 두 번째 누름은 POST 를 또 보내지 않는다. 데스크톱: 답 → 다른 행 누름 →
-     처음 행으로 돌아와 아직 열린 판을 새로 받음 → 다시 고르고 주 단추 */
+     처음 행으로 돌아와 아직 열린 판을 새로 받음 → 보기는 잠겼고 주 단추가 「지금 보내기」라 처음 답이 바로 나간다(이슈 #20024) */
   { const { ctx, page, log } = await desk();
     await page.click('[data-pane=detail] .dp-opt:has(input[value="2"])');
     await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
@@ -355,14 +355,17 @@ try {
     await page.click(`[data-key="issue-${IID}"] [data-nav-main]`);
     await until(() => n(log, PANEL) >= 2); await wait(100); await page.clock.runFor(50);
     await page.waitForSelector('[data-pane=detail] [data-dp-root] [data-dp-go]');
-    await page.click('[data-pane=detail] .dp-opt:has(input[value="1"])');
-    await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
     const t1 = await toast(page);
+    const again = await page.evaluate(() => { const r = document.querySelector('[data-pane=detail] [data-dp-root]');
+      return [r.querySelector('[data-dp-go]').textContent, r.querySelector('form.dp').inert]; });
+    await page.clock.runFor(700);
+    await page.click('[data-pane=detail] [data-dp-go]'); await wait(200);
+    const soon = log.posts.length;
     await page.clock.runFor(10500); await wait(300); await page.clock.runFor(11000); await wait(300);
     /* 토스트는 남은 초를 세므로 글 앞머리와 되돌리기 단추로 같은 유예 토스트인지 본다 */
     const head = (t) => String(t || '').split(' — ')[0];
     out.twiceDesk = { posts: log.posts.map((p) => [p.path, p.body]), toasts: [head(t0), head(t1)],
-                      undoAfter: /초 안에 되돌리기$/.test(t1 || '') };
+                      again, soon };
     await ctx.close(); }
   /* 폰: 시트로 답 → 유예 중 거르기 칸이 목록을 강제로 다시 받아 접힌 행이 열린 새 행으로 갈림 → 새 행에서 다시 답 */
   { const { ctx, page, log } = await open(P.phone, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, P.phoneList);
@@ -390,7 +393,7 @@ def _no_sessions(monkeypatch):
 @needs_browser
 def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions, tmp_path):
     """이슈 화면(#2344 판 4) — 패널의 결정 자리(`[data-dp-root]`)가 원본 뿌리다. 데스크톱: 보기를 고르면 주 단추 글이 바뀌고,
-    누르면 판이 접히고 「n초 안에 되돌리기」, 10초 뒤 `back=flow` 로 POST, 받아지면 패널·목록을 다시 받는다(flow.js
+    누르면 판이 접히고 「n초 뒤 보냄」, 10초 뒤 `back=flow` 로 POST, 받아지면 패널·목록을 다시 받는다(flow.js
     `_wfAnswered`)·「방금 처리」 기록. 되돌리기는 판을 되살리고 아무것도 안 보낸다. 시트 복제 안의 표식은 뿌리가 아니다.
     폰: 행이 원본 뿌리면 행을 접고 목록만 다시 받는다."""
     import decision_panel
@@ -453,9 +456,10 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert got["phone"] == {"posts": [f"/decisions/{did}/answer"], "panelGets": 0, "listGets": 1}
     assert got["goneLocked"] == {"line": "이미 답했다 — 다른 곳에서", "locked": True, "dirty": False}
     assert got["goneAfterPick"]["locked"] is True and got["gonePosts"] == 0
-    # 리뷰 I1 — 유예 중 같은 결정의 두 번째 답은 보내지 않는다(처음 답 하나만 · 유예 토스트는 그대로 — 새 토스트가 유예를 걷지 않는다)
+    # 리뷰 I1 — 유예 중 같은 결정의 두 번째 답은 보내지 않는다. 한 번 더 누르면 처음 답 하나가 바로 나간다(이슈 #20024)
     first = [f"/decisions/{did}/answer", "token=TOK&back=flow&opt=2"]
-    assert got["twiceDesk"] == {"posts": [first], "toasts": [f"#{iid} 고른 대로 답했다"] * 2, "undoAfter": True}
+    assert got["twiceDesk"] == {"posts": [first], "toasts": [f"#{iid} 고른 대로 답했다"] * 2,
+                                "again": ["지금 보내기", True], "soon": 1}
     assert got["twicePhone"] == {"swapped": True, "posts": [first]}
 
 
