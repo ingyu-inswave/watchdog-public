@@ -3087,8 +3087,8 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     워커가 한 번만 성공시킨다. 완화책 세 겹도 같다: ① 대상은 태그 + 계보로
     좁혀지고(merge_waiters) ② 발사마다 로그가 남고 ③ 상한(PUSH_RESUME_MAX).
     태그 제거는 **발사 결과를 안 뒤에만** — 실패 갈래는 태그를 유지해 사람이
-    보게 하되, 다음 머지가 오지 않는 이슈라 push 재개와 달리 자동 재시도는
-    없다(로그·알림이 그 자리를 채운다).
+    보게 하되, 발사 실패는 다음 머지가 오지 않는 이슈라 push 재개와 달리 자동
+    재시도가 없다(로그·알림이 그 자리를 채운다).
 
     대기 후속을 깨운 뒤 머지된 이슈 **자신**의 다음 회차를 본다(이슈 #1779 D2-2, `_resume_self`) — 위
     `merge_waiters` 가 자신을 빼는 까닭(등록 세션이 아직 살아 있다)은 넘긴 세션을 가드에서 빼는 것으로 푼다.
@@ -3096,7 +3096,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     이슈 로그에 남겼으니 부르는 쪽(머지 워커)은 머리를 고르고 짧은 꼬리만 붙인다. 알림 본문에는 한 칸으로 싣는다.
     대기 후속에 산 세션이 있으면 띄우지 않고 그 세션에 깨우기 글을 넣는다(이슈 #2371, `_wake_waiter_live`) — `--wait` 를
     건 세션은 살아 있어 발사가 늘 `launch-blocked` 로 끝났다. 넣었으면 태그를 떼고 `.delivered` 로 센다. 못 넣었으면 태그를
-    두고 `[머지 재개 실패]` 를 남긴다(승인 창에 걸렸으면 사람 알림 한 통 더).
+    두고 `[머지 재개 실패]` 와 사람 알림 한 통을 남기고, 머지 워커 tick 이 다시 민다(`retry_missed_wakes`, 이슈 #20031).
     `pan`(머지 요청의 판 번호, 없으면 0)·`base`(머지 기준 브랜치)는 그 앞머리 글에만 쓴다. `rid` 는 착지한 머지 요청
     번호다(0 이면 모른다) — 자기 대기는 기다리기로 한 그 요청의 착지에만 깬다(`_resume_self`). `merge-request --wait` 로
     다른 요청을 기다리는 대기자도 그렇다(이슈 #2360) — 태그를 둔 채 그 이슈 로그에 `[머지 대기 유지]` 한 줄만 남기고
@@ -3138,31 +3138,14 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                 continue
             if how:
                 lines.append(f"#{iid} {how} — {why_text}")
-                tracker.add_log(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why_text}"
-                                           " (태그 유지, 그 세션에서 이어라)")
-                if how == "held":
-                    _held_notify(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why_text}")
+                line = f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why_text}"
+                tracker.add_log(conn, iid, f"{line} {MISSED_TAIL[how]}")
+                _note_missed_wake(conn, iid, how, issue_id, sha, branch, rid)
+                (_held_notify if how == "held" else _missed_notify)(conn, iid, line)
                 continue
-            opts = _merge_resume_opts(conn, iid, issue_id)
-            line = issues._auto_launch(conn, iid, opts,
-                                       auto_next=bool(opts.get("auto_next")),
-                                       why="머지 재개",
-                                       # 곧 멈출 세션 하나뿐이면 그 세션을 가드에서 빼고 인계 잠금으로 띄운다 — 없으면 종전 호출 그대로
-                                       **({"caller": caller, "lease_kind": "continue"} if caller else {}))
+            ok, line = _launch_waiter(conn, iid, issue_id, sha, where, caller)
             lines.append(f"#{iid} {line}")
-            if line.startswith("launched"):
-                launched += 1
-                # 스냅숏(row["tags"]) 덮어쓰기 대신 조건부 제거 —
-                # `_auto_launch` 성공 갈래의 `_mark_doing` 이 이미 뗀
-                # wait:decision 을 스냅숏 쓰기가 되살리는 사고를 막는다
-                # (접면 리뷰 C1③).
-                tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
-                tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료"
-                                           f"({sha[:7]}) — 세션 자동 발사")
-            else:
-                tracker.add_log(conn, iid,
-                                f"[머지 재개 실패] {where} 머지 완료({sha[:7]})"
-                                f" — {line[:150]} (태그 유지, 발사는 관제소에서)")
+            launched += ok
         over = waiting[PUSH_RESUME_MAX:]
         if over:
             lines.append(f"상한 {PUSH_RESUME_MAX}건 초과 — "
@@ -3188,6 +3171,104 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                     url=f"{OPS_SVC_BASE}/issues",
                     tags=["arrows_clockwise"])
     return MergeResume(launched, " · ".join(lines), self_outcome, delivered)
+
+
+def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller: str = "") -> tuple[bool, str]:
+    """머지 대기자 하나를 새 세션으로 띄우고 로그·태그를 정리한다 — (떴나, 발사 한 줄)."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    opts = _merge_resume_opts(conn, iid, merged_id)
+    line = issues._auto_launch(conn, iid, opts,
+                               auto_next=bool(opts.get("auto_next")),
+                               why="머지 재개",
+                               # 곧 멈출 세션 하나뿐이면 그 세션을 가드에서 빼고 인계 잠금으로 띄운다 — 없으면 종전 호출 그대로
+                               **({"caller": caller, "lease_kind": "continue"} if caller else {}))
+    ok = line.startswith("launched")
+    if ok:
+        # 스냅숏(row["tags"]) 덮어쓰기 대신 조건부 제거 — `_auto_launch` 성공 갈래의 `_mark_doing` 이 이미 뗀
+        # wait:decision 을 스냅숏 쓰기가 되살리는 사고를 막는다(접면 리뷰 C1③).
+        tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+        tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 세션 자동 발사")
+    else:
+        tracker.add_log(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]})"
+                                   f" — {line[:150]} (태그 유지, 발사는 관제소에서)")
+    return ok, line
+
+
+# 산 세션에 못 전한 머지 깨우기(이슈 #20031) — `session_event` 의 종류. detail 은 JSON `{how, src, sha, branch, rid}` 이고
+# how 는 `failed`(소켓)·`held`(승인 창)·`gave-up`(다시 밀다 발사까지 실패했다 — 더 시도하지 않는다)다.
+MISSED_WAKE_EV = "merge_wake_missed"
+MISSED_TAIL = {"failed": "(태그 유지, 5분마다 다시 전한다)", "held": "(태그 유지, 그 세션이 끝나면 새 세션을 띄운다)"}
+
+
+def _note_missed_wake(conn, iid: int, how: str, src: int, sha: str, branch: str, rid: int) -> None:
+    tracker.add_event(conn, MISSED_WAKE_EV, issue_id=iid, detail=json.dumps(
+        {"how": how, "src": int(src), "sha": sha, "branch": branch, "rid": int(rid or 0)}, ensure_ascii=False))
+
+
+def _missed_wake(conn, iid: int) -> dict | None:
+    """다시 밀 깨우기 — 이 이슈의 머지 대기 사건 가운데 가장 최근 것이 못 전한 깨우기일 때만, 아니면 None. 그 뒤에 새로 건
+    대기, 새 세션, 새 머지 요청이 있으면 누군가 이미 이은 것이라 None 이다."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    r = conn.execute("SELECT kind, at, detail FROM session_event WHERE issue_id=? AND kind IN (?,?,?,?)"
+                     " ORDER BY id DESC LIMIT 1",
+                     (iid, issues.SELF_WAIT_EV, issues.SELF_WOKEN_EV, issues.CONFLICT_WAIT_EV,
+                      MISSED_WAKE_EV)).fetchone()
+    if r is None or r["kind"] != MISSED_WAKE_EV:
+        return None
+    m = json.loads(r["detail"])
+    if m["how"] == "gave-up":
+        return None
+    moved = conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>? UNION ALL"
+                         " SELECT 1 FROM merge_request WHERE issue_id=? AND created>=? LIMIT 1",
+                         (iid, r["at"], iid, r["at"])).fetchone()
+    return None if moved else m
+
+
+def retry_missed_wakes(conn) -> dict:
+    """산 세션에 못 전한 머지 깨우기를 다시 민다(이슈 #20031) — 머지 워커 tick(5분)이 부른다. 센 값 dict 를 돌려준다.
+
+    그 머지는 다시 착지하지 않으니 여기서 밀지 않으면 `wait:merge` 가 영영 남는다. 대상은 `_missed_wake` 가 있고 지금도
+    `merge_waiters` 가 깨울 것으로 고르는 이슈다(보류·보관·미완 선행·남의 담당은 거기서 빠진다). 산 세션이 있으면 다시
+    전하고, 없으면 띄운다. 아직 못 전하면 로그도 알림도 없이 다음 tick 을 기다린다 — 첫 실패 때 이미 알렸다. 승인 창에
+    걸린 글(`held`)은 세션이 이미 쥐고 있어 살아 있는 동안 다시 넣지 않는다. 발사는 한 번만 시도한다(`gave-up`)."""
+    out = {"delivered": 0, "launched": 0, "failed": 0, "waiting": 0}
+    ids = [r["issue_id"] for r in conn.execute(
+        "SELECT DISTINCT e.issue_id FROM session_event e JOIN issue_task t ON t.id=e.issue_id"
+        " WHERE e.kind=? AND t.state<>'done' ORDER BY e.issue_id", (MISSED_WAKE_EV,)).fetchall()]
+    for iid in ids:
+        m = _missed_wake(conn, iid)
+        if m is None or iid not in {r["id"] for r in merge_waiters(conn, m["src"], m["rid"])[0]}:
+            continue
+        src, sha, branch, rid = m["src"], m["sha"], m["branch"], m["rid"]
+        try:
+            live = sessguard.live_bound(conn, iid, sessguard.registry_rows())
+        except sessguard.RegistryError:
+            out["waiting"] += 1
+            continue
+        if live and m["how"] == "held":
+            out["waiting"] += 1
+            continue
+        where = f"#{src} {branch}".strip()
+        how, why, caller = _wake_waiter_live(conn, iid, _waiter_live_text(iid, src, sha[:10]))
+        if how == "delivered":
+            tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+            tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 다시 시도해 {why}")
+            out["delivered"] += 1
+        elif how == "held":
+            line = f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why}"
+            tracker.add_log(conn, iid, f"{line} {MISSED_TAIL[how]}")
+            _note_missed_wake(conn, iid, how, src, sha, branch, rid)
+            _held_notify(conn, iid, line)
+            out["waiting"] += 1
+        elif how:
+            out["waiting"] += 1
+        else:
+            ok, line = _launch_waiter(conn, iid, src, sha, where, caller)
+            if not ok:
+                _note_missed_wake(conn, iid, "gave-up", src, sha, branch, rid)
+                _missed_notify(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {line[:150]}")
+            out["launched" if ok else "failed"] += 1
+    return out
 
 
 # 착지 때 같은 이슈 깨우기(이슈 #1779 D2-2)의 로그 머리 — 판 3 의 매일 점검이 이 글자로 센다.
@@ -3280,12 +3361,12 @@ def _post_to_live(conn, iid: int, others: list, text: str) -> tuple[str, str, st
     """이 이슈의 산 세션(`others` — `sessguard.live_bound` 행 가운데 글을 받을 세션들)에 글 한 통 — (how, bg, err).
 
     how 는 `delivered`·`held`(넣었지만 받는 세션의 승인 창에 걸렸다, 이슈 #2132)·`failed` 다. 받을 소켓은 결정 재개와 같은
-    `_decision_live_session` 이 고르고, 그 세션이 `others` 가운데 하나일 때만 넣는다 — 다른 세션(이 이슈 뒤 다른 이슈로
-    옮긴 세션, 곧 멈출 세션)을 가리키면 `failed`(「그 세션의 소켓을 못 찾았다」)다. `bg` 는 로그에 적을 세션이다.
+    `_decision_live_session` 이 `others` 가운데서만 고른다 — 쉬는 수리 세션이 더 새 행이어도 일하는 세션이 받는다. 넣을 곳이
+    없으면(이 이슈 뒤 다른 이슈로 옮긴 세션, 소켓 없는 세션) `failed`(「그 세션의 소켓을 못 찾았다」)다. `bg` 는 로그에 적을 세션이다.
     착지 깨우기(`_wake_same_issue`)와 머지 대기자 깨우기(`_wake_waiter_live`, 이슈 #2371)가 같이 쓴다."""
     bg = others[0]["bg"]
-    target = _decision_live_session(conn, iid)
     keys = {s["bg"] for s in others} | {s["sid"] for s in others if s.get("sid")}
+    target = _decision_live_session(conn, iid, keys)
     if not target or not target.get("sock") or not ({target["bg"], target.get("sid")} & keys):
         return "failed", bg, "그 세션의 소켓을 못 찾았다"
     try:
@@ -3662,41 +3743,55 @@ def _held_notify(conn, iid, line):
                 body=line[:400], url=f"{OPS_SVC_BASE}/issues/{iid}", issue_id=iid, tags=["warning"])
 
 
-def _decision_live_session(conn, iid):
+def _missed_notify(conn, iid, line):
+    """머지 깨우기를 산 세션에 못 전했거나 다시 밀다 발사까지 실패했다는 알림 한 통(이슈 #20031) — 주소가 기다리는 이슈다."""
+    row = tracker.get(conn, iid)
+    notify.emit("merge_resume", f"머지 재개 못 전함: #{iid} {(row['title'] if row else '')}",
+                body=line[:400], url=f"{OPS_SVC_BASE}/issues/{iid}", issue_id=iid, tags=["warning"])
+
+
+def _decision_live_session(conn, iid, only=None):
     """이 이슈의 결정 답을 넣을 산 세션 — {bg, sid, sock, status} 또는 None(이슈 #1047 설계서 4.2).
 
-    이 이슈의 세션 행을 최신 순으로 보고(`claude_sid` 가 찬 행만, 출처는 가리지 않는다 —
-    `commit` 도 넣는다. 재발사 가드의 `sessguard.BOUND_ORIGINS` 가 `commit` 을 빼는 것은 발사
+    이 이슈의 세션 행을 최신 순으로 보고(출처는 가리지 않는다 — `commit` 도 넣는다. 재발사 가드의 `sessguard.BOUND_ORIGINS` 가 `commit` 을 빼는 것은 발사
     가드의 몫이고, 여기는 「답을 기다리는 세션이 누구인가」를 묻는다) CLI 레지스트리에 살아
     있는 첫 세션을 고른다. **그 세션이 이 이슈 뒤에 다른 이슈에 붙었으면 고르지 않는다** —
     일을 옮긴 세션에 이 답을 넣으면 엉뚱한 작업에 끼어든다. 붙은 시각은 `attached_at`(발사
     행처럼 비었으면 `created`)이고 같으면 id 가 큰 쪽이 나중이다.
+
+    산 세션은 `claude_sid` 로 찾고, 그 칸이 비었거나 레지스트리에 없으면 `bg_id` 로 찾는다(이슈 #20031) —
+    `sessguard.live_bound` 와 같은 규칙이다. 머지 수리 행은 `claude_sid` 가 늘 비어, sid 로만 찾으면 가드는 산 세션이라
+    하는데 여기는 소켓을 못 찾는다. `only`(bg·sid 집합)를 주면 그 세션들 가운데서만 고른다.
 
     레지스트리를 못 읽으면(`RegistryError`) 「못 찾음」으로 접는다 — 재발사 가드와 달리 여기서
     틀린 결과는 알림 한 통이라 닫힌 쪽으로 틀릴 이유가 없다."""
     when = "COALESCE(NULLIF(attached_at,''), created)"
     rows = conn.execute(
         f"SELECT id, bg_id, claude_sid, {when} w FROM issue_session"
-        " WHERE issue_id=? AND claude_sid<>'' ORDER BY created DESC, id DESC", (iid,)).fetchall()
-    seen = set()
+        " WHERE issue_id=? AND (claude_sid<>'' OR bg_id<>'') ORDER BY created DESC, id DESC", (iid,)).fetchall()
+    seen, by_bg = set(), None
     for r in rows:
-        sid = r["claude_sid"]
-        if sid in seen:
+        sid, bg = r["claude_sid"], r["bg_id"]
+        if (sid, bg) in seen or (only is not None and not {sid, bg} & only):
             continue
-        seen.add(sid)
+        seen.add((sid, bg))
         moved = conn.execute(
-            f"SELECT 1 FROM issue_session WHERE claude_sid=? AND issue_id<>?"
-            f" AND ({when}>? OR ({when}=? AND id>?)) LIMIT 1",
-            (sid, iid, r["w"], r["w"], r["id"])).fetchone()
+            "SELECT 1 FROM issue_session WHERE ((claude_sid<>'' AND claude_sid=?) OR (bg_id<>'' AND bg_id=?))"
+            f" AND issue_id<>? AND ({when}>? OR ({when}=? AND id>?)) LIMIT 1",
+            (sid, bg, iid, r["w"], r["w"], r["id"])).fetchone()
         if moved:
             continue
         try:
-            reg = peersock.lookup(sid)
-        except peersock.RegistryError:
+            reg = peersock.lookup(sid) if sid else None
+            if not reg and bg:
+                if by_bg is None:
+                    by_bg = {x["bg"]: x for x in sessguard.registry_rows() if x["sid"] and x["sock"]}
+                reg = by_bg.get(bg)
+                sid = reg["sid"] if reg else sid
+        except (peersock.RegistryError, sessguard.RegistryError):
             return None
         if reg and reg["sock"]:
-            return {"bg": r["bg_id"] or sid[:8], "sid": sid, "sock": reg["sock"],
-                    "status": reg["status"]}
+            return {"bg": bg or sid[:8], "sid": sid, "sock": reg["sock"], "status": reg["status"]}
     return None
 
 

@@ -228,7 +228,7 @@ def test_other_live_session_gets_chat_not_launch(conn, launches, registry, chats
     iid = _issue(conn)
     _live(registry, BG)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
     _land(conn, iid)
     r = _resume(conn, iid)
     n, summary = r
@@ -246,7 +246,7 @@ def test_live_text_without_pan_uses_landing_sentence(conn, launches, registry, c
     iid = _issue(conn)
     _live(registry, BG)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
     _land(conn, iid, pan=0)
     _resume(conn, iid, pan=0)
     assert len(chats) == 1
@@ -282,7 +282,7 @@ def test_delivery_target_is_never_a_handed_off_session(conn, launches, registry,
     _live(registry, BG)
     _live(registry, OTHER)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": f"/tmp/{BG}.sock", "status": "idle"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": f"/tmp/{BG}.sock", "status": "idle"})
     _land(conn, iid)
     r = _resume(conn, iid)
     assert r.own == "blocked"
@@ -294,7 +294,7 @@ def test_chat_failure_logs_delivery_failure(conn, launches, registry, monkeypatc
     iid = _issue(conn)
     _live(registry, BG)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "idle"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "idle"})
 
     def _boom(sock, text, **k):
         raise peersock.PeerError("연결 거절")
@@ -312,7 +312,7 @@ def test_chat_without_socket_is_a_delivery_failure(conn, launches, registry, cha
     """산 세션의 소켓을 못 찾으면(또는 다른 세션을 가리키면) 전한 것이 아니다 — `blocked`."""
     iid = _issue(conn)
     _live(registry, BG)
-    monkeypatch.setattr(batch, "_decision_live_session", lambda c, i: None)
+    monkeypatch.setattr(batch, "_decision_live_session", lambda c, i, only=None: None)
     _land(conn, iid)
     r = _resume(conn, iid)
     n, _ = r
@@ -554,7 +554,7 @@ def _arrange(conn, monkeypatch, registry, outcome):
     elif outcome in ("delivered", "blocked"):
         _live(registry, BG)
         monkeypatch.setattr(batch, "_decision_live_session",
-                            lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
+                            lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
         if outcome == "blocked":
             def _boom(sock, text, **k):
                 raise peersock.PeerError("연결 거절")
@@ -680,7 +680,7 @@ def test_replay_after_blocked_retries(conn, launches, registry, chats, monkeypat
     iid = _issue(conn)
     _live(registry, BG)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
 
     def _boom(sock, text, **k):
         raise peersock.PeerError("연결 거절")
@@ -697,7 +697,7 @@ def test_replay_after_delivered_is_skipped(conn, launches, registry, chats, monk
     iid = _issue(conn)
     _live(registry, BG)
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
+                        lambda c, i, only=None: {"bg": BG, "sid": f"sid-{BG}", "sock": "/tmp/s.sock", "status": "busy"})
     _land(conn, iid)
     assert _resume(conn, iid).own == "delivered"
     assert _resume(conn, iid).own == "skipped"

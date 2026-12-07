@@ -4766,8 +4766,18 @@ def main(argv):
                 result["held_repairs"] = sweep_held_repairs(conn)
             finally:
                 conn.close()
-        except Exception as e:  # noqa: BLE001 — 마지막 단계다. 새면 위 단계 보고까지 잃는다
+        except Exception as e:  # noqa: BLE001 — 새면 위 단계 보고까지 잃는다
             result["held_repair_error"] = f"{e.__class__.__name__}: {e}"
+        # 산 세션에 못 전한 머지 깨우기 다시 밀기(이슈 #20031) — 위 단계들과 독립이다.
+        try:
+            import batch  # 지연 import — `_resume_waiters` 와 같은 이유
+            conn = tracker.connect()
+            try:
+                result["missed_wakes"] = batch.retry_missed_wakes(conn)
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 — 마지막 단계다. 새면 위 단계 보고까지 잃는다
+            result["missed_wake_error"] = f"{e.__class__.__name__}: {e}"
         print(result)
         return 0
     print(drain(repo=repo))

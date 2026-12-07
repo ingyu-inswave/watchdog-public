@@ -67,7 +67,7 @@ def _live(registry, bg=BG, status="idle"):
 
 def _sock_of(monkeypatch, bg=BG):
     monkeypatch.setattr(batch, "_decision_live_session",
-                        lambda c, i: {"bg": bg, "sid": f"sid-{bg}", "sock": f"/tmp/{bg}.sock", "status": "idle"})
+                        lambda c, i, only=None: {"bg": bg, "sid": f"sid-{bg}", "sock": f"/tmp/{bg}.sock", "status": "idle"})
 
 
 def _pair(conn):
@@ -141,7 +141,7 @@ def test_socket_pointing_elsewhere_is_failure(conn, registry, launches, chats, m
     """소켓 찾기가 이 이슈의 산 세션이 아닌 곳(다른 이슈로 옮긴 세션)을 가리키면 넣지 않는다."""
     rival, waiter = _pair(conn)
     _live(registry)
-    monkeypatch.setattr(batch, "_decision_live_session", lambda c, i: None)
+    monkeypatch.setattr(batch, "_decision_live_session", lambda c, i, only=None: None)
     batch.resume_on_merge(rival, SHA, conn=conn)
     assert chats == [] and launches == []
     assert "wait:merge" in _tags(conn, waiter)

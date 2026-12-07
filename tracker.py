@@ -3084,7 +3084,8 @@ def launch_queue(conn, limit=2):
     #      선점한다(같은 이슈 둘 발사 방지, 최종 리뷰 I-1). `launched` 가 아니면 보류로 내린다(사람
     #      차례) — 조정 이슈의 일시 결과(`coord.retry_later`)는 빼고.
     #   ② push 재개 `batch.resume_on_push`
-    #   ③ 머지 재개 `batch.resume_on_merge`
+    #   ③ 머지 재개 `batch._launch_waiter` — `batch.resume_on_merge`(착지 때)와 `batch.retry_missed_wakes`(못 전한
+    #      깨우기를 머지 워커 tick 이 다시 민다, 이슈 #20031)가 부르고, 둘 다 `merge_waiters` 가 고른 이슈만 띄운다.
     #   ④ 결정 재개 `batch.resume_on_decision`
     #   ⑤ 닫기의 다음 판 `issues.handle_close_api`
     #   ⑥ 합격선 안 이어달리기 `issues._continue_round`(`_handoff_continue`·`_handoff_wait_merge` 가 부른다)
