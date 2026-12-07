@@ -1,4 +1,4 @@
-"""권한 창 폰 답 훅(`perm-ask.py`)과 heredoc 안 `$$(` 막기 훅(`heredoc-dollar-guard.py`) — 이슈 #1992.
+"""권한 요청 폰 답 훅(`perm-ask.py`)과 heredoc 안 `$$(` 막기 훅(`heredoc-dollar-guard.py`) — 이슈 #1992.
 
 훅은 진짜 프로세스로 돌린다(stdin JSON → stdout). 관제소는 가짜 로컬 http 서버(갈래별 응답)와 진짜 콘솔(`LiveConsole`,
 끝에서 끝 한 번)이다. 지키는 것: 포그라운드(env `CLAUDE_JOB_DIR` 없음)·서버 접속 실패·토큰 없음·만들기 실패는 출력 없이
@@ -69,8 +69,11 @@ class Fake:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass                # 훅이 먼저 끝났다
 
             def do_POST(self):
                 n = int(self.headers.get("Content-Length") or 0)
@@ -127,6 +130,30 @@ def _env(tmp_path, base, job_dir, **extra):
     return env
 
 
+_PROCS = []
+
+
+@pytest.fixture(autouse=True)
+def reap_hooks():
+    """`_start` 로 띄운 훅은 시험이 중간에 실패해도 여기서 끝내고 거둔다 — 남으면 몇 시간씩 관제소에 묻는다."""
+    yield
+    while _PROCS:
+        p = _PROCS.pop()
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+
+
+def _start(env, data, cmd=(sys.executable, PERM_ASK)):
+    """훅 프로세스를 띄워 입력을 넣고 돌려준다."""
+    p = subprocess.Popen(list(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    _PROCS.append(p)
+    p.stdin.write(json.dumps(data))
+    p.stdin.close()
+    p.stdin = None                                                             # `communicate` 가 닫힌 stdin 을 다시 비우지 않게
+    return p
+
+
 def _run(env, data=INPUT, timeout=60):
     p = subprocess.run([sys.executable, PERM_ASK], input=json.dumps(data), env=env, capture_output=True,
                        text=True, timeout=timeout)
@@ -156,7 +183,7 @@ def test_allow_when_the_server_says_allow(tmp_path, job):
         assert (method, path, headers["X-Watchdog-Token"]) == ("POST", "/api/perm", TOKEN)
         sent = json.loads(body)
         assert sent == {"session_id": SID, "session_name": "probe1992", "agent_type": "general-purpose",
-                        "cwd": "/tmp/w", "tool_name": "Bash", "tool_input": INPUT["tool_input"]}
+                        "cwd": "/tmp/w", "tool_name": "Bash", "tool_input": INPUT["tool_input"], "watch": 1}
         assert [s[1] for s in fake.seen[1:]] == ["/api/perm/7"] * 3
     finally:
         fake.close()
@@ -265,14 +292,11 @@ def test_end_to_end_with_the_real_console(tmp_path, job, monkeypatch):
     monkeypatch.setattr(notify, "_now", lambda: "2026-11-22T10:00:00")
     sent = capture_notes(monkeypatch)
     with LiveConsole() as lc:
-        p = subprocess.Popen([sys.executable, PERM_ASK], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, env=_env(tmp_path, lc.base, job))
-        p.stdin.write(json.dumps(INPUT))
-        p.stdin.close()
+        p = _start(_env(tmp_path, lc.base, job), INPUT)
         deadline = time.monotonic() + 20
         while not sent and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert sent and sent[0]["kind"] == "perm_ask" and sent[0]["title"] == "권한 창: probe1992"
+        assert sent and sent[0]["kind"] == "perm_ask" and sent[0]["title"] == "권한 요청: probe1992"
         path = urllib.parse.urlsplit(sent[0]["url"]).path
         page = urllib.request.urlopen(lc.base + path, timeout=10).read().decode()
         assert TOKEN not in page and "$$(id)" in page
@@ -296,7 +320,8 @@ def test_card_answer_from_the_panel_continues_the_turn(tmp_path, job):
     try:
         d = _decision(_run(_env(tmp_path, fake.base, job), data=CARD_IN))
         assert d == {"behavior": "allow", "updatedInput": dict(CARD_IN["tool_input"], answers={"A와 B 중?": "B"})}
-        assert json.loads(fake.seen[0][3])["can_answer"] is True
+        body = json.loads(fake.seen[0][3])
+        assert body["can_answer"] is True and "watch" not in body
     finally:
         fake.close()
 

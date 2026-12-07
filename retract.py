@@ -9,7 +9,7 @@
 `resolved` 는 spec 5절 표의 모양만 판정하고, 표에 안 맞는 모양은 전부 거짓이다.
 
 이슈 #2355(spec `specs/2026-12-04-ntfy-retract-four-design.md`)가 판정 없음이던 네 모양에 판정을 더했다 — 플러그인이
-등록한 판정(`notify.resolver_for`, Claude 로그인 만료·마감 임박), 권한 창 터미널 넘김, 묶음 결정 알림, 머지 뒤 push·
+등록한 판정(`notify.resolver_for`, Claude 로그인 만료·마감 임박), 권한 요청 마감(터미널 넘김), 묶음 결정 알림, 머지 뒤 push·
 배포 실패. 원장에 근거가 없던 둘(묶음 결정·머지 뒤 실패)은 발송 때 `notification.refs` 에 근거를 싣는다."""
 import datetime
 import json
@@ -109,17 +109,18 @@ def _watch_fail(conn, row):
 
 
 def _perm_ask(conn, row, now, agents_state, agents_at):
-    dedup = row["dedup"] or ""
-    if dedup.startswith("perm_ask:"):
-        r = conn.execute("SELECT state, expires_at FROM perm_ask WHERE id=?",
-                         (_int(dedup.split(":", 1)[1]),)).fetchone()
-        return r is None or r["state"] != "pending" or r["expires_at"] <= now
-    if dedup.startswith("perm_ask_expired:") and row["url"]:      # 질문 카드 마감
-        r = conn.execute("SELECT answers FROM perm_ask WHERE id=?",
-                         (_int(dedup.split(":", 1)[1]),)).fetchone()
+    """첫 알림·다시 알림은 요청이 끝났을 때(`permask.is_gone` — 맥박은 5분까지 봐준다), 마감 알림은 이슈 카드면 늦은 답이나 이슈
+    닫힘, 그 밖(터미널 넘김)이면 세션으로 잰다. 이슈 카드의 마감 알림만 원장에 이슈가 실린다(`permask._notify_card_expired`)."""
+    head, _, tail = (row["dedup"] or "").partition(":")
+    rid = _int(tail)
+    if head in ("perm_ask", "perm_ask_again"):
+        import permask      # 지연 import — 화면 모듈(`ui`)을 끌고 온다
+        return permask.is_gone(conn, rid, datetime.datetime.fromisoformat(now))
+    if head == "perm_ask_expired" and row["issue_id"] is not None:
+        r = conn.execute("SELECT answers FROM perm_ask WHERE id=?", (rid,)).fetchone()
         return (r is not None and r["answers"] != "") or _issue_done(conn, row["issue_id"])
-    if dedup.startswith("perm_ask_expired:"):                     # url 없는 터미널 넘김(이슈 #2355)
-        return _handover(conn, row, now, _int(dedup.split(":", 1)[1]), agents_state, agents_at)
+    if head == "perm_ask_expired":
+        return _handover(conn, row, now, rid, agents_state, agents_at)
     return False
 
 
@@ -138,10 +139,10 @@ def _map_fresh(row, now, agents_at):
 
 
 def _handover(conn, row, now, rid, agents_state, agents_at):
-    """권한 창 30분 터미널 넘김 — `perm_ask.session_id` 의 앞 8자(알림 본문 `claude attach <id8>`)로 잇는다.
+    """권한 요청 마감 뒤 터미널 넘김 — `perm_ask.session_id` 의 앞 8자(알림 본문 `claude attach <id8>`)로 잇는다.
 
     관제소가 아는 세션(`tracker.session_of_sid` 행이 있다)만 판정한다 — 모르는 세션·빈 세션 id 는 판정 없음.
-    맵이 새것이면(`_map_fresh`) 그 세션을 쥐고 있을 때(상태가 무엇이든 — 권한 창에 선 세션은 턴 안이라 `working`
+    맵이 새것이면(`_map_fresh`) 그 세션을 쥐고 있을 때(상태가 무엇이든 — 승인을 기다리는 세션은 턴 안이라 `working`
     으로 보인다) 거두지 않고, 없으면 끝났다(해소). 맵이 비었거나 낡았으면 「모름」이라 세션의 이슈가 `done` 일 때만
     거둔다."""
     r = conn.execute("SELECT session_id FROM perm_ask WHERE id=?", (rid,)).fetchone()

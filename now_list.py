@@ -206,8 +206,17 @@ def _ask(d, token, m, hidden):
         tail.append(f'<span class="num">{ui.esc(age)}</span>')
     talk = (now_view._talk_href({"iid": iid, "bg8": h.get("bg8") or ""}) if iid is not None
             else f'/sessions?s={h.get("bg8") or ""}')
-    # 주 동작은 대화 보기다 — 웹 터미널 「터미널에서 답하기」는 걷었다(이슈 #2395)
+    # 주 동작은 대화 보기다 — 웹 터미널 「터미널에서 답하기」는 걷었다(이슈 #2395). 권한 요청은 승인 화면이 주 동작이고 꼬리에
+    # 명령 한 줄과 함께 걸린 일(열린 결정)을 덧붙인다(이슈 #20020)
     main, lines = _a(talk, ui.icon("forum"), "대화 보기"), ""
+    if d["action"]["kind"] == "perm":
+        main, lines = _a(h["href"], ui.icon(sl.PERM_ICON), sl.PERM_LABEL), main
+        if h.get("dec_iid") is not None:
+            lines += _a(f'/issues/{int(h["dec_iid"])}#idec', ui.icon("call_split"), "결정에 답하기")
+    if (h.get("row") or {}).get("kind") == "perm":
+        tail += [ui.esc(x) for x in h.get("also") or ()]
+        if h.get("q"):
+            tail.append(f'<code>{ui.esc(h["q"])}</code>')
     key = f"nw-ask-{iid}" if iid is not None else f'nw-ask-{h.get("bg8") or ""}'
     title = _title(iid, h.get("title") or "") if iid is not None else ui.esc(h.get("title") or h.get("bg8") or "")
     return _row("ask", key, iid, _ic("warn", ui.icon("contact_support")), title, " · ".join(tail),

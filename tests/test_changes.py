@@ -171,3 +171,54 @@ def test_console_get_takes_the_stamp_before_routing(monkeypatch):
         _s, body = c.get("/infra")
     assert calls == [None]
     assert 'data-fresh-seq="1" data-fresh-boot="abcd1234"' in body
+
+
+# ── 권한 요청(이슈 #20020) ──
+
+def _perm_stamp(t):
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t))
+
+
+def test_permission_requests_push_when_they_open_die_and_close(db):
+    """열림·맥박 끊김·닫힘은 낱말 `perms` 와 그 세션의 이슈 번호를 낸다. 맥박을 적는 커밋은 내지 않는다. 맥박 끊김은 커밋이 없어도
+    회차가 시계로 알아본다."""
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+    tracker.add_session(c, iid, "i1", claude_sid="sid-1", bg_id="b1")
+    t = [1_800_000_000]
+    w = changes.Watcher(p, boot="b0", clock=lambda: t[0])
+    assert w.poll() is False
+
+    def put(sql, *a):
+        c.execute(sql, a)
+        c.commit()
+    put("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, state) VALUES('h',?,?,'sid-1','Bash','pending')",
+        _perm_stamp(t[0]), _perm_stamp(t[0] + 3 * 86400))
+    assert w.poll() is True and w.since(0, "b0")["kinds"] == ["perms"] and w.since(0, "b0")["iids"] == [iid]
+    t[0] += 50
+    put("UPDATE perm_ask SET seen_at=?", _perm_stamp(t[0]))
+    assert w.poll() is False
+    t[0] += changes.PERM_STALE_S
+    assert w.poll() is False
+    t[0] += 1
+    assert w.poll() is True and w.poll() is False                   # 쓰기 없이 끊겼다, 한 번만
+    put("UPDATE perm_ask SET seen_at=?", _perm_stamp(t[0]))
+    assert w.poll() is True                                         # 맥박이 돌아왔다
+    put("UPDATE perm_ask SET state='deny', answered_at=?", _perm_stamp(t[0]))
+    assert w.poll() is True and w.stamp()[1] == 4
+    assert w.since(3, "b0") == {"boot": "b0", "seq": 4, "kinds": ["perms"], "iids": [iid]}
+
+
+def test_question_cards_are_not_permission_requests(db):
+    p, c = db
+    w = _armed(p)
+    c.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, state, can_answer)"
+              " VALUES('h','2099-01-01T09:00:00','2099-01-01T09:30:00','s','AskUserQuestion','pending',1)")
+    c.commit()
+    assert w.poll() is False
+
+
+def test_stale_threshold_is_the_one_permask_uses():
+    import permask
+    assert changes.PERM_STALE_S == permask.SEEN_STALE_SEC

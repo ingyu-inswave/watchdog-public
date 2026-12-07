@@ -45,7 +45,9 @@ def page(path, params, token=""):
         '</div>'
         '<div class="card"><div class="card-head"><span class="card-title">알아 둘 것</span></div>'
         '<p class="meta">기기마다 따로 구독한다. 알림은 관제소 알림과 같은 것이 이 기기에도 온다. '
-        '알림 권한을 거절했으면 브라우저 사이트 설정에서 다시 허용해야 한다.</p></div>')
+        '알림 권한을 거절했으면 브라우저 사이트 설정에서 다시 허용해야 한다.</p>'
+        '<p class="meta">평소 여는 바로가기로 들어와서 구독한다. 사내 주소와 사외 주소는 브라우저에 서로 다른 앱이라, 한쪽에서 구독하면 '
+        '다른 쪽을 열 때는 끝난 일의 알림이 바로 닫히지 않고 다음 알림이 올 때 닫힌다.</p></div>')
     return 200, ui.page("웹 푸시", body, active="/settings"), None
 
 

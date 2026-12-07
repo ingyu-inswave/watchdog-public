@@ -75,7 +75,7 @@ def test_sw_click_opens_body_button_or_home():
     data = "{url: 'https://wd.example/wd/issues/1', actionUrls: {a1: 'https://wd.example/wd/decisions?d=1&o=1'}}"
     assert _sw(f"await click('', {data}); await click('a1', {data}); await click('', {{}});") == [
         ["open", "https://wd.example/wd/issues/1"], ["open", "https://wd.example/wd/decisions?d=1&o=1"],
-        ["open", "https://wd.example/wd/"]]
+        ["open", "https://wd.example/wd/?open=1"]]          # 갈 곳 없는 알림 — 고른 첫 화면(이슈 #20025)
 
 
 def test_sw_click_moves_open_window_or_falls_back():

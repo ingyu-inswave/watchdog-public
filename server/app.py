@@ -214,7 +214,7 @@ def app_path(path, base):
 
 def log_path(path, base=""):
     """서버 stderr 로그에 적을 경로 — `/c/` 아래(사람 콘솔 넘기기)는 `/c/<아이디>/<첫 마디>` 까지만 적는다. 둘째 마디 뒤에는
-    권한 창 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294)."""
+    승인 화면 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294)."""
     p = app_path(path, base)
     if p.startswith("/c/"):
         return path[:len(path) - len(p)] + "/".join(p.split("/", 4)[:4])

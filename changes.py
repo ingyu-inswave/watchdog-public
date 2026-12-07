@@ -10,6 +10,9 @@
 - 결정 변경: 결정 테이블엔 트리거가 없어 열린 결정 집합(`id, issue_id, deferred_at IS NULL`)과 답 수
   (`COUNT(answered_at)`)를 앞 것과 비교한다 → 낱말 `decisions` 와 바뀐 이슈 번호. 밀어 두기는 `deferred_at` 만
   바꾸므로 집합에 그 칸을 넣어야 잡힌다.
+- 권한 요청 변경(이슈 #20020): 열린 요청 집합(`perm_ask` 의 권한 요청 가운데 마감 전이고 훅의 맥박이 `PERM_STALE_S` 안인 것)을 앞
+  것과 비교한다 → 낱말 `perms` 와 그 세션의 이슈 번호. 맥박이 끊기는 것은 쓰기가 아니라 시간이 지나는 일이라, 아는 요청이 있는 동안은
+  커밋이 없어도 회차마다 시계로 다시 본다. 맥박을 적는 커밋은 집합을 안 바꾸니 낱말이 없다.
 - 로그만 바뀐 것(`tbl='log'`)은 낱말을 만들지 않는다 — 세션이 쉼 없이 로그를 써서 화면이 쉼 없이 다시 받게 된다.
 
 바뀐 것이 있으면 `seq` 를 하나 올리고 고리(최근 `KEEP` 건)에 `(seq, kinds, iids)` 를 넣고 기다리는 요청을 깨운다.
@@ -37,11 +40,19 @@ BOOT = uuid.uuid4().hex[:8]
 # 긴 대기 자리(`console._WAIT_SLOTS` 와 같은 꼴, 자기 몫). 못 잡으면 곧바로 `wait=0` 으로 답해 화면이 짧은 묻기로 내린다.
 SLOTS = threading.BoundedSemaphore(WAIT_SLOTS)
 
+PERM_STALE_S = 60                # `permask.SEEN_STALE_SEC` 와 같은 값(그물 `tests/test_changes.py`) — 이 모듈은 프로젝트 모듈을 못 싣는다
+
+_PERM_SQL = ("SELECT id, session_id, COALESCE(seen_at, created_at), expires_at FROM perm_ask"
+             " WHERE can_answer=0 AND state='pending'")
+_PERM_IID_SQL = "SELECT issue_id FROM issue_session WHERE claude_sid=? OR bg_id=? ORDER BY id DESC LIMIT 1"
 _DEC_SQL = "SELECT id, issue_id, deferred_at IS NULL FROM issue_decision WHERE state='open'"
 
 
 class Watcher:
-    def __init__(self, path, *, keep=KEEP, boot=BOOT):
+    def __init__(self, path, *, keep=KEEP, boot=BOOT, clock=time.time):
+        self._clock = clock
+        self._asks = []                 # 표에서 아직 pending 인 권한 요청 [(id, 세션 id, 맥박, 마감)]
+        self._open_asks = None          # 앞 회차에 열려 있던 것 {id: 세션 id}
         self.path = path
         self.boot = boot
         self.seq = 0
@@ -79,15 +90,22 @@ class Watcher:
         c = self._open()
         dv = c.execute("PRAGMA data_version").fetchone()[0]
         if dv == self._dv:
-            return False
+            if not self._asks:
+                return False
+            kinds, iids = self._perm_diff(c)
+            if kinds:
+                self._push(kinds, iids)
+            return bool(kinds)
         self._dv = dv
+        self._asks = [tuple(r) for r in c.execute(_PERM_SQL)]
         top = c.execute("SELECT COALESCE(MAX(seq),0) FROM search_journal").fetchone()[0]
         decs = {(r[0], r[1], bool(r[2])) for r in c.execute(_DEC_SQL)}
         answered = c.execute("SELECT COUNT(answered_at) FROM issue_decision").fetchone()[0]
         if self._jseq is None:
             self._jseq, self._decs, self._answered = top, decs, answered
+            self._perm_diff(c)
             return False
-        kinds, iids = set(), set()
+        kinds, iids = self._perm_diff(c)
         rows = c.execute("SELECT seq, rid FROM search_journal WHERE seq > ? AND tbl IN ('issue','issue+logs')",
                          (self._jseq,)).fetchall()
         lo = c.execute("SELECT MIN(seq) FROM search_journal WHERE seq > ?", (self._jseq,)).fetchone()[0]
@@ -106,6 +124,20 @@ class Watcher:
         self._push(kinds, iids)
         return True
 
+    def _perm_diff(self, c):
+        """열린 권한 요청이 앞 회차와 달라졌나 → (낱말 집합, 이슈 번호 집합). 첫 회차는 바탕만 잡는다."""
+        t = self._clock()
+        now, seen = (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(x)) for x in (t, t - PERM_STALE_S))
+        was, self._open_asks = self._open_asks, {i: s for i, s, beat, exp in self._asks if exp > now and beat >= seen}
+        if was is None or was == self._open_asks:
+            return set(), set()
+        iids = set()
+        for sid in {s for i, s in (was.items() ^ self._open_asks.items()) if s}:
+            r = c.execute(_PERM_IID_SQL, (sid, sid[:8])).fetchone()
+            if r is not None and r[0] is not None:
+                iids.add(r[0])
+        return {"perms"}, iids
+
     def fail(self):
         """회차가 넘어졌다 — 연결과 바탕을 버린다. 바탕을 잡은 뒤였으면 `ALL` 로 한 번 올려 화면이 다시 받게 한다.
 
@@ -117,7 +149,8 @@ class Watcher:
                     self._conn.close()
                 except sqlite3.Error:
                     pass
-            self._conn = self._dv = self._jseq = self._decs = self._answered = None
+            self._conn = self._dv = self._jseq = self._decs = self._answered = self._open_asks = None
+            self._asks = []
         if had:
             self._push({ALL}, ())
 

@@ -1,8 +1,8 @@
-"""사외 길 켜고 끄기 — 설정 화면 칸·`/relay/*` 라우트·`bin/relay`·권한 창 Referer(이슈 #2294 판 F 작업 8).
+"""사외 길 켜고 끄기 — 설정 화면 칸·`/relay/*` 라우트·`bin/relay`·승인 화면 Referer(이슈 #2294 판 F 작업 8).
 
 지키는 것: CLI 에 `on` 이 없다 · 켜기는 확인 화면을 한 번 거치고 그 사이 설정이 안 바뀐다 · 확인 단계는 서버에 **다시** 물어 받은 아이디가
 폼의 `login` 과 같을 때만 켠다 · 서버가 안 닿으면 켜지 않는다 · 중계로 온 요청으로는 못 켠다(끄기는 된다) · `/relay/status` 는 헤더 토큰
-JSON · 설정 화면 칸이 아홉 상태마다 제 글을 낸다 · 권한 창 화면의 Referrer-Policy 는 `same-origin`.
+JSON · 설정 화면 칸이 아홉 상태마다 제 글을 낸다 · 승인 화면의 Referrer-Policy 는 `same-origin`.
 """
 import importlib.machinery
 import importlib.util
@@ -314,7 +314,7 @@ def test_settings_page_has_the_card(live):
     assert page.count('action="/settings/save"') == 1                    # 저장 폼은 여전히 하나
 
 
-# ── 권한 창 Referer ──────────────────────────────────────────────────────────
+# ── 승인 화면 Referer ──────────────────────────────────────────────────────────
 
 def test_permask_referrer_same_origin():
     assert ("Referrer-Policy", "same-origin") in permask.PAGE_HEADERS

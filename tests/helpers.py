@@ -589,19 +589,21 @@ def js_function_decls(js):
     return out
 
 
-def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock=""):
+def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0):
     """가짜 CLI 세션 레지스트리 파일(`<root>/<pid>.json`) — sessguard·coord 테스트용(이슈 #841).
 
     산 판정은 `/proc` 를 읽으므로 테스트는 `sessguard.proc_start` 도 함께 바꾼다
-    (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`)."""
+    (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`). `waiting_for`(무엇을 기다리나)와 `status_at`(그 상태가
+    된 때, epoch 밀리초)은 줄 때만 싣는다."""
     import json
     import os
+    extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at)) if v}
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, f"{pid}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"pid": pid, "sessionId": sid, "procStart": proc_start,
                    "status": status, "kind": "bg", "jobId": sid[:8],
-                   "messagingSocketPath": sock}, f)
+                   "messagingSocketPath": sock, **extra}, f)
     return path
 
 

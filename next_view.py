@@ -132,6 +132,8 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
         if act == "answer":
             return _link(f'/issues/{h.get("dec_iid") or h["iid"]}#idec', "답하기", ui.icon("call_split"),
                          "이슈 상세의 결정 카드에서 답한다", filled=filled, main=True), ""
+        if act == "perm":
+            return _link(h["href"], d["action"]["label"], ui.icon(sl.PERM_ICON), sl.PERM_TIP, filled=filled, main=True), ""
         # 「reply」(세션 물음)는 웹 터미널 붙기 단추였다 — 걷었다(이슈 #2395). 세션을 보는 화면으로 연다
         href = f'/issues/{h["iid"]}' if h.get("iid") is not None else f'/sessions?s={h.get("bg8") or ""}'
         return _link(href, "열기", ui.icon("open_in_new"), "세션을 보는 화면을 연다", filled=filled, main=True), ""
@@ -547,9 +549,10 @@ def _branch(ctx, got):
     if sess != "ok":
         return "sess"
     # 계획 승인 뒤 턴을 끝낸 설계 회차(이슈 #1537) — 턴 끝 보고가 세션 물음으로 서도 그 물음은 이 판의 완료다. 열린
-    # 결정(「결정 N건」)과 머지 실패·계정은 그대로 앞선다
+    # 결정(「결정 N건」)·권한 요청과 머지 실패·계정은 그대로 앞선다
     if live is not None and live.get("design") and (
-            k in ("", "stall", "rep") or (k == "ask" and (d["hit"].get("act") or "reply") != "answer")):
+            k in ("", "stall", "rep") or (k == "ask" and (d["hit"].get("act") or "reply") != "answer"
+                                          and (d["hit"].get("row") or {}).get("kind") != "perm")):
         return "design"
     if k and k != "stall":
         return "other"

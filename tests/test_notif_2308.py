@@ -87,13 +87,13 @@ def test_branch_chips_and_icon_branches_agree():
 
 def test_row_head_icon_and_tail_kind_word():
     _store("merge_fail", "머지 게이트 red", sent=1)
-    _store("perm_ask", "권한 창: m98", sent=1, at="2026-12-03T10:01:00")
+    _store("perm_ask", "권한 요청: m98", sent=1, at="2026-12-03T10:01:00")
     html = notifications.render_page("tok")
     fail = _row_html(html, "머지 게이트 red")
     assert '<span class="nic" title="갈래: 실패"><span class="msr" aria-hidden="true">warning</span></span>' in fail
     assert '<div class="row-detail">' in fail and "· 머지 실패" in fail          # 꼬리 줄이 같은 말을 글로
-    other = _row_html(html, "권한 창: m98")
-    assert '>notifications</span>' in other and "· 권한 창" in other
+    other = _row_html(html, "권한 요청: m98")
+    assert '>notifications</span>' in other and "· 권한 요청" in other
 
 
 # ── 칩 ────────────────────────────────────────────────────────────────────

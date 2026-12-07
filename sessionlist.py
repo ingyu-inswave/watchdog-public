@@ -185,7 +185,7 @@ class Signals(NamedTuple):
     live: object             # True·False·None(레지스트리 못 물어봄)
     open_decisions: tuple    # ((결정 id, 물은 시각), …) — 이 회차 창 안의 답 없는 것
     block: object            # transcript.block 값, ""=살아 있지 않아 안 봄, None=대화 기록 못 읽음
-    block_min: object        # 대화 기록 마지막 행 뒤 분(권한 창·물음·붙들림 상태 줄)
+    block_min: object        # 대화 기록 마지막 행 뒤 분(물음·붙들림 상태 줄). 권한 요청은 등록부가 그 상태가 된 뒤 분
     tempo: str               # 잡 state.json tempo, ""=잡 폴더 없음, JOB_BROKEN=깨짐
     detail: str              # 잡 state.json detail(세션이 쓴 상태 한 줄)
     relaunch: bool
@@ -208,7 +208,10 @@ class Verdict(NamedTuple):
 
 
 def verdict(s):
-    """spec 5.3·7절. 위에서부터 먼저 맞는 것이 이긴다."""
+    """spec 5.3·7절. 위에서부터 먼저 맞는 것이 이긴다. 권한 요청은 열린 결정보다 앞이다 — 결정은 세션이 일하면서도 열려 있지만
+    권한 요청은 일을 세운다(이슈 #20020). 결정 수는 흐름 행의 `decisions` 로 남는다."""
+    if s.live and s.block == "perm":
+        return Verdict("wait", "perm")
     if s.open_decisions:
         return Verdict("wait", "decision")
     if s.live is None:
@@ -256,7 +259,7 @@ def _limit_resets(sid):
     return ((transcript.limit_hit(transcript.tail_rows(path)) or {}).get("resets", "")) if path else ""
 
 
-def _block_of(sid, *, status, tempo, now):
+def _block_of(sid, *, status, tempo, now, waiting_for="", status_at=0):
     path = transcript.path_for(sid) if sid else None
     if not path:
         return None, None
@@ -266,7 +269,9 @@ def _block_of(sid, *, status, tempo, now):
         return None, None
     rows = transcript.tail_rows(path)
     kind = transcript.block(rows, live=True, status=status,
-                            state="blocked" if tempo == "blocked" else "", asked=True)
+                            state="blocked" if tempo == "blocked" else "", asked=True, waiting_for=waiting_for)
+    if kind == "perm" and status_at:          # subagent 의 요청이면 부모 기록의 마지막 행은 그 전 일이다
+        return kind, _mins(now, dt.datetime.fromtimestamp(status_at / 1000, KST).replace(tzinfo=None))
     last = next((r.get("timestamp") for r in reversed(rows) if r.get("timestamp")), "")
     return kind, _mins(now, utc_to_kst(last))
 
@@ -302,7 +307,9 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
     detail = str((job or {}).get("detail") or "") if isinstance(job, dict) else ""
     block, block_min = "", None
     if live:
-        block, block_min = _block_of(rnd.sid, status=(reg or {}).get("status", ""), tempo=tempo, now=now)
+        block, block_min = _block_of(rnd.sid, status=(reg or {}).get("status", ""), tempo=tempo, now=now,
+                                     waiting_for=(reg or {}).get("waiting_for", ""),
+                                     status_at=(reg or {}).get("status_at", 0))
     sub = isinstance(job, dict) and "local_agent" in ((job.get("inFlight") or {}).get("kinds") or [])
     jst = JOB_BROKEN if job == JOB_BROKEN else str((job or {}).get("state") or "")
     ended = ended_shape(job) if live is False else ""
@@ -370,6 +377,15 @@ def run_text(m, live):
     return dur_text(m) + ("째" if live else "")
 
 
+PERM_WORD = "권한 요청"
+PERM_LABEL, PERM_ICON = "승인 화면", "lock_open"     # 행 동작의 이름과 아이콘 — 지금·이슈·할 일·세션 목록이 같이 쓴다
+PERM_TIP = "명령 전문을 읽고 승인하거나 거절하는 화면을 연다"
+
+
+def perm_status(m):
+    return f"{PERM_WORD} · 답 기다림 {dur_text(m)}"
+
+
 def status_line(v, s, row):
     """행 둘째 줄 상태(spec 4.3 표). 손으로 쓴 말 없이 판정·신호·단계 요약에서만 만든다."""
     k = v.kind
@@ -383,8 +399,10 @@ def status_line(v, s, row):
             return f"{ph + ' ' if ph else ''}결정 · 답 기다림 {dur_text(row.get('open_decision_min'))}"
         if k == "card":
             return f"질문 카드 · 답 기다림 {dur_text(row.get('open_card_min'))}"
-        if k in ("perm", "ask"):
-            return f"{'권한 창' if k == 'perm' else '물음'} · 답 기다림 {dur_text(s.block_min)}"
+        if k == "perm":
+            return perm_status(s.block_min)
+        if k == "ask":
+            return f"물음 · 답 기다림 {dur_text(s.block_min)}"
         if k == "held":
             return f"대화 글 승인 기다림 {dur_text(s.block_min)}"
         if k == "blocked":
@@ -478,7 +496,7 @@ def _wait_min(v, sig, row):
 
 
 def _sort_key(r):
-    """나를 기다림 안: 답이 필요한 행(결정·카드·권한 창·물음·붙들림·막힘)이 먼저 오래 기다린 순, 그 뒤
+    """나를 기다림 안: 답이 필요한 행(결정·카드·권한 요청·물음·붙들림·막힘)이 먼저 오래 기다린 순, 그 뒤
     「다음 회차 띄우기 기다림」(끊긴 회차, #1117)이 최근에 끊긴 순(이슈 #1031) — 오래 끊긴 것은 맨 아래 접힘으로 간다."""
     g = r["group"]
     if g == "wait":
@@ -541,7 +559,7 @@ def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now):
 
 def wait_bar(bar):
     """나를 기다림 행의 막대에 「지금 칸」을 강조색(`w`)으로 세운다(이슈 #1031). 이미 `w` 칸이 있으면(열린
-    결정·카드) 그대로. 없으면(띄우기 기다림·막힘·권한 창 등) 지금 칸(`c`)이 있으면 그 칸을, 없으면 마지막
+    결정·카드) 그대로. 없으면(띄우기 기다림·막힘·권한 요청 등) 지금 칸(`c`)이 있으면 그 칸을, 없으면 마지막
     근거 단계까지에서 첫 빈 칸(`t`)을, 빈 칸이 없으면 마지막 근거 단계의 마지막 칸을 바꾼다. 근거 단계가 없으면(모두 점선) 아무 칸도 바꾸지 않는다.
     **원본을 고치지 않는다** — 단계는 캐시된 값일 수 있다."""
     if any("w" in cells for _n, cells in bar):
@@ -586,7 +604,10 @@ def _row(conn, c, now):
            "wait_min": None, "steps": None, "g": _dot(c),
            # 끝난 모양(이슈 #1117) — 작업 흐름이 구획을 가르는 근거. flow_only 는 3일 창 밖이지만 흐름이 쓰는 행
            "ended": sig.ended, "last_state": sig.last_state, "job": sig.job, "job_at": _iso(sig.job_at),
-           "last_at": _iso(sig.last_at), "detail": sig.detail, "flow_only": False}
+           "last_at": _iso(sig.last_at), "detail": sig.detail, "flow_only": False,
+           # 권한 요청(이슈 #20020) — `perm` 은 열린 요청(`with_perms` 가 캐시 밖에서 입힌다), `at` 은 이 행을 만든 시각, `after` 는
+           # 권한 요청이 풀린 뒤의 이 행(등록부만 보고 perm 이라 한 행에만)
+           "perm": None, "at": _iso(now), "after": None}
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
     if asked:
@@ -607,7 +628,55 @@ def _row(conn, c, now):
         info["open_card_min"] = sig.block_min
     row["status"] = status_line(v, sig, info)
     row["wait_min"] = _wait_min(v, sig, info)
+    if v == ("wait", "perm"):
+        s2 = sig._replace(block="busy", tempo="active" if sig.tempo == "blocked" else sig.tempo)
+        row["after"] = _row(conn, c._replace(sig=s2, v=verdict(s2)), now)
     return row
+
+
+# ── 열린 권한 요청 입히기(이슈 #20020) ─────────────────────────────────────────
+
+PERM_LAG_S = 5                   # 답이 저장된 뒤 훅이 읽고(3초마다 묻는다) 등록부가 바뀌기까지
+PERM_UNDER = ("card", "held", "limit")      # 이 물음이 먼저인 행에는 안 입힌다(`transcript.block` 의 차례와 같다)
+
+
+def with_perms(conn, rows, now=None):
+    """세션 행들에 열린 권한 요청(`permask.open_by_sid`, 조회 한 번)을 입힌 새 목록. **캐시 밖에서** 입힌다 — 행은 10초 넘게 묵을 수
+    있는데 요청은 그 사이에 열리고 닫히고 맥박이 끊긴다.
+    - 열린 요청이 있는 세션은 등록부가 `busy` 라 해도(subagent 의 요청, 훅이 기다리는 동안) `perm` 이고 기다린 분은 요청을 만든 때부터다.
+      `perm` 칸에 승인 화면 경로(`path`, 못 찾으면 빈 글)와 명령 한 줄(`line`)을 싣는다.
+    - 열린 요청 없이 `perm` 인 행(등록부가 그렇게 말했다)은 그대로 두되, 그 행을 만들기 전이나 막 뒤(`PERM_LAG_S`)에 이 세션의 요청이
+      답을 받았거나 닫혔으면 등록부가 늦은 것이라 풀린 뒤의 행(`after`)으로 바꾼다.
+    못 읽으면 입히지 않은 행을 그대로 낸다 — 이 줄 하나가 목록을 죽이지 않는다."""
+    import permask                  # 함수 안 — permask 가 알림·화면 모듈을 끌고 온다
+    if not any(r.get("sid") for r in rows):
+        return rows
+    at = (now or dt.datetime.now()).replace(microsecond=0)
+    try:
+        asks = permask.open_by_sid(conn, now=at)
+        stale = [r["sid"] for r in rows if r.get("after") and r["sid"] and r["sid"] not in asks]
+        closed = permask.closed_at(conn, stale) if stale else {}
+        out, touched = [], False
+        for r in rows:
+            a = asks.get(r.get("sid") or "")
+            if a is not None and (r["live"] or r["group"] == "unknown") and r["kind"] not in PERM_UNDER:
+                m = max(0, _mins(at, kst(a["created_at"])) or 0)
+                r = dict(r, group="wait", kind="perm", g="wait", status=perm_status(m), wait_min=m, bar=wait_bar(r["bar"]),
+                         perm={"id": a["id"], "path": permask.perm_path(conn, a["id"]), "line": permask.one_line(a)})
+                touched = True
+            elif r.get("after") and closed.get(r["sid"]) and kst(r["at"]) and \
+                    kst(closed[r["sid"]]) >= kst(r["at"]) - dt.timedelta(seconds=PERM_LAG_S):
+                r, touched = r["after"], True
+            out.append(r)
+    except Exception as e:  # noqa: BLE001
+        print(f"[sessionlist] 열린 권한 요청을 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return rows
+    return _ordered(out) if touched else rows
+
+
+def _ordered(rows):
+    order = {g: i for i, (g, _n, _m) in enumerate(GROUP_HEAD)}
+    return sorted(rows, key=lambda r: (order[r["group"]], _sort_key(r)))
 
 
 def list_rows_with_hidden(conn, *, now=None, more=False):
@@ -659,8 +728,7 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
     # 맡긴다. 손으로 세면 숨긴 상태 모름 회차가 같은 이슈의 끝난 행을 밀어내는 경우(행이 바뀌기만 한다)를 놓친다.
     # 흐름 전용 행(flow_only)은 그 화면에 안 서므로 「더 보기」 몫이다
     hidden = len(latest_ended_per_issue(out + hid)) - sum(1 for r in out if not r["flow_only"])
-    order = {g: i for i, (g, _n, _m) in enumerate(GROUP_HEAD)}
-    out.sort(key=lambda r: (order[r["group"]], _sort_key(r)))
+    out = _ordered(out)
     if out and all(r["cost"] == COST_PENDING for r in out):
         notes.append(("비용 못 읽음", "mangru 세션 색인에 행이 없거나 못 읽었다",
                       f"「{COST_PENDING}」은 0원이 아니다"))
@@ -840,6 +908,18 @@ def render_list(rows, *, more_hidden, more=False, open_key="", open_html=None, q
 
 
 def _assembled(more, now, *, wait=True):
+    """`_assembled_base` 의 행에 열린 권한 요청을 입힌 것(`with_perms`) — 세션 행을 읽는 화면은 모두 이것을 부른다."""
+    (rows, notes, hidden), stale = _assembled_base(more, now, wait=wait)
+    if any(r.get("live") or r.get("group") == "unknown" for r in rows):
+        conn = tracker.connect()
+        try:
+            rows = with_perms(conn, rows, now)
+        finally:
+            conn.close()
+    return (rows, notes, hidden), stale
+
+
+def _assembled_base(more, now, *, wait=True):
     """((행, 알림, 숨긴 수), 낡음 알림 HTML). `now` 를 준 호출(시험)은 캐시를 건너뛴다. 캐시 10초(spec 6.2) —
     만료 뒤 갱신은 백그라운드 스레드라 fetch 가 자기 연결을 열고 닫는다. 실패는 캐시하지 않는다.
     백그라운드 갱신이 계속 실패하면 캐시는 낡은 값을 조용히 낸다 — 그때는 나이가 유일한 신호라(cache.py
@@ -953,12 +1033,21 @@ def _open_step(q):
     return int(step) if step.isdecimal() and len(step) < 4 else None
 
 
+def _perm_box(row):
+    """펼친 조각 머리의 권한 요청 한 줄 — 명령과 「승인 화면」. 승인·거절은 그 화면에서만 한다. 주소를 모르면 빈 글."""
+    p = row.get("perm") or {}
+    if not p.get("path"):
+        return ""
+    return (f'<p class="sl-perm"><code>{ui.esc(p.get("line") or "")}</code>'
+            f'<a class="btn sm" href="{ui.esc(ui.addr(p["path"]))}"{ui.tip(PERM_TIP)}>{ui.icon(PERM_ICON)} {PERM_LABEL}</a></p>')
+
+
 def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     """판정 재료 하나 → (행, 펼친 조각 HTML). 웹 터미널 「터미널 ▸」·「답하기 ▸」 단추는 걷었다(이슈 #2395)."""
     import links
     import sessionsteps
-    row = _row(conn, c, now)
-    head = "".join(ui.alert(*n) for n in notes)
+    row = with_perms(conn, [_row(conn, c, now)], now)[0]
+    head = "".join(ui.alert(*n) for n in notes) + _perm_box(row)
     if c.rnd.iid is None:
         return row, head + ui.empty("이슈 없는 세션이라 단계가 없다")
     watch = ""

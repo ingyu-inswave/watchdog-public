@@ -1,6 +1,6 @@
 """판정 없음으로 남긴 네 모양의 해소 판정(이슈 #2355, spec `specs/2026-12-04-ntfy-retract-four-design.md`).
 
-원장 칸 `notification.refs`(발송 때 싣는 판정 근거)와 `retract.resolved` 의 네 갈래 — ① 플러그인 판정 등록 ② 권한 창
+원장 칸 `notification.refs`(발송 때 싣는 판정 근거)와 `retract.resolved` 의 네 갈래 — ① 플러그인 판정 등록 ② 권한 요청
 터미널 넘김 ③ 묶음 결정 알림 ④ 머지 뒤 push·배포 실패 — 를 임시 DB 로 잰다. 원칙은 「모르면 거두지 않는다」다."""
 import json
 import sqlite3
@@ -125,14 +125,14 @@ def test_bundled_refs_only_count_for_the_bundle_url(conn):
     assert _res(conn, row) is False
 
 
-# ── Task 3: ② 권한 창 30분 터미널 넘김(url 없음) — perm_ask.session_id → id8 · 이슈 ─────────────
+# ── Task 3: ② 권한 요청 마감 뒤 터미널 넘김(원장에 이슈 없음) — perm_ask.session_id → id8 · 이슈 ─────────────
 
 SID = "2d1e42a0-1111-2222-3333-444455556666"
 
 
 def _handover(conn, sid=SID, with_session=True):
-    """터미널 넘김 알림 행과 그 세션의 이슈. `permask._notify_expired` 꼴 — url·issue_id 없음."""
-    iid = new_issue(conn, "권한 창 이슈")
+    """터미널 넘김 알림 행과 그 세션의 이슈. `permask._notify_expired` 꼴 — 주소는 이슈 대화 면이고 issue_id 는 없다."""
+    iid = new_issue(conn, "권한 요청 이슈")
     if with_session:
         conn.execute("INSERT INTO issue_session(issue_id,tmux,claude_sid,bg_id,created) VALUES(?,?,?,?,?)",
                      (iid, "t", sid, sid[:8], AT))
@@ -140,7 +140,8 @@ def _handover(conn, sid=SID, with_session=True):
     cur = conn.execute("INSERT INTO perm_ask(key_hash,created_at,expires_at,state,session_id) VALUES(?,?,?,?,?)",
                        (f"h{n}", AT, AT, "expired", sid))
     conn.commit()
-    row = _note(conn, "perm_ask", "권한 창 30분 지나 터미널로 넘김: s", dedup=f"perm_ask_expired:{cur.lastrowid}")
+    row = _note(conn, "perm_ask", "권한 요청 마감 지남: s", url=f"https://c/issues/{iid}/talk",
+                dedup=f"perm_ask_expired:{cur.lastrowid}")
     return row, iid
 
 
@@ -160,7 +161,7 @@ def _hres(conn, row, agents, at=FRESH):
 
 def test_handover_resolved_when_the_session_left_a_fresh_state_map(conn):
     row, _iid = _handover(conn)
-    assert _hres(conn, row, {"2d1e42a0": "working"}) is False     # 권한 창에 선 세션은 턴 안이라 working 으로 보인다
+    assert _hres(conn, row, {"2d1e42a0": "working"}) is False     # 승인을 기다리는 세션은 턴 안이라 working 으로 보인다
     assert _hres(conn, row, {"2d1e42a0": "idle"}) is False         # 맵에 있으면 상태가 무엇이든 거두지 않는다
     assert _hres(conn, row, {"ffff0000": "working"}) is True       # 세션이 끝났다
 
@@ -186,7 +187,7 @@ def test_handover_resolved_by_done_issue_only_when_a_fresh_map_does_not_hold_the
 def test_handover_without_a_session_id_or_ask_row_is_never_resolved(conn):
     row, _iid = _handover(conn, sid="")
     assert _hres(conn, row, {"ffff0000": "working"}) is False      # 빈 id 는 「맵에 없다」로 읽으면 안 된다
-    gone = _note(conn, "perm_ask", "권한 창 30분 지나 터미널로 넘김: s", dedup="perm_ask_expired:99999")
+    gone = _note(conn, "perm_ask", "권한 요청 마감 지남: s", dedup="perm_ask_expired:99999")
     assert _hres(conn, gone, {"ffff0000": "working"}) is False
 
 

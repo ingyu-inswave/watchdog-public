@@ -43,7 +43,7 @@ NOTIFICATION_KIND = {"decision": "ask", "report_ask": "ask", "blocked": "ask", "
                      "report_done": "rep", "session_end": "rep", "chain_done": "rep"}
 
 # 세션 물음 종류 → 갈래 행의 이름(흐름 `_WAIT_TEXT` 와 같은 낱말, 「물음」만 세션 물음으로 — 결정 30 시안)
-_ASK_WORD = {"card": "질문 카드", "perm": "권한 창", "ask": "세션 물음", "held": "글 승인 기다림",
+_ASK_WORD = {"card": "질문 카드", "perm": sl.PERM_WORD, "ask": "세션 물음", "held": "글 승인 기다림",
              "limit": "계정 한도로 멈춤", "blocked": "막힘", "stopped": "세션 물음 · 세움"}
 _SENT_RE = re.compile(r"(.+?[.!?。？！])(\s|$)")
 _SINCE_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
@@ -144,7 +144,7 @@ def _transcript_rows(sid):
 
 def asked_text(conn, r, act, word):
     """답 기다림 행의 「물은 말」(결정 30) — 결정은 첫 열린 결정 제목(여럿이면 「외 N건」), 질문 카드는 열린
-    AskUserQuestion 의 첫 물음, 물음은 마지막 assistant 글의 첫 문장, 권한 창은 도구 이름, 막힘은 세션이 남긴 상태
+    AskUserQuestion 의 첫 물음, 물음은 마지막 assistant 글의 첫 문장, 권한 요청은 명령 한 줄, 막힘은 세션이 남긴 상태
     한 줄. 못 읽으면 빈 글(줄째 없다)."""
     if act == "answer":
         iid = (r.get("action") or {}).get("dec_iid") or r.get("iid")
@@ -159,6 +159,8 @@ def asked_text(conn, r, act, word):
         return (sess.get("detail") or "").strip()[:DETAIL_CUT * 2]
     if kind in ("held", "limit"):
         return ""
+    if kind == "perm" and (sess.get("perm") or {}).get("line"):
+        return sess["perm"]["line"]
     try:
         import transcript
         rows = _transcript_rows(sess.get("sid") or "")
@@ -167,8 +169,11 @@ def asked_text(conn, r, act, word):
         if kind == "card":
             return transcript.card_question(rows)
         if kind == "perm":
-            t = transcript._open_tool(rows)
-            return f"도구 {t[0]}" if t else ""
+            t = transcript._open_tool(rows)          # 등록부만 아는 요청 — 부모 기록에 열린 도구가 없으면(subagent) 모른다
+            if not t:
+                return ""
+            gist = transcript.tool_gist(t[0], t[1])
+            return gist if t[0] == "Bash" and gist else f"{t[0]} {gist}".strip()
         last = next((x for x in reversed(rows) if transcript._wanted(x) and x.get("type") == "assistant"
                      and any(s.strip() for s in transcript._texts(x))), None)
         return _first_sentence("\n".join(transcript._texts(last))) if last else ""
@@ -206,6 +211,7 @@ def ask_hit(conn, r, now):
     also = [f"결정 {dc}건"] if act != "answer" and dc else []
     return {"kind": "ask", "iid": r.get("iid"), "title": r.get("title") or "", "free": bool(r.get("free")),
             "bg": a.get("bg") or "", "bg8": r.get("bg8") or "", "act": act, "dec_iid": a.get("dec_iid"),
+            "href": a.get("href") or "",
             "word": word, "wait_min": wait, "q": asked_text(conn, r, act, word), "also": also, "row": r}
 
 

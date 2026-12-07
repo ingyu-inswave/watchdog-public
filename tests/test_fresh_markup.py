@@ -71,8 +71,9 @@ def test_screens_declare_what_they_watch(seeded):
     (그래도 `data-fresh-seq` 는 다 낸다)."""
     iid, _did = seeded
     # 맨 `/issues` 는 차례별(flow_view), 쿼리가 실리면 상태별 목록(issues.render_issues_page) — 둘 다 목록이다
-    want = {"/": "issues decisions", "/issues": "issues decisions", "/issues?view=list": "issues decisions",
-            "/decisions": "decisions",
+    # 권한 요청(`perms`, 이슈 #20020)은 세션 상태를 그리는 화면이 본다 — 지금은 스스로 다시 받는 때가 이것뿐이다
+    want = {"/": "issues decisions perms", "/issues": "issues decisions perms", "/issues?view=list": "issues decisions perms",
+            "/decisions": "decisions", "/todos": "perms",
             "/inbox": "issues decisions", "/plan": "issues", f"/issues/{iid}": f"issue:{iid}"}
     with LiveConsole() as lc:
         for path, words in want.items():

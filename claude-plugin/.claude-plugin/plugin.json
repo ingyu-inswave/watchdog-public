@@ -1,6 +1,6 @@
 {
   "name": "watchdog",
-  "version": "0.20261206.28",
+  "version": "0.20261207.41",
   "description": "관제소가 띄운 세션이 쓰는 스킬(session-report·handoff·field-wrapup), 에이전트 셋(independent-checker·recipient-checker·code-reviewer), 훅 아홉, 명령(handoff-relay·ctx·watchdog 심)",
   "author": {
     "name": "watchdog"

@@ -121,9 +121,10 @@ var PH = {busy: ['지금 보내면 도는 도구가 끝난 뒤 이 턴에 끼어
           gone: ['보내면 세션을 이어 띄운다 — Ctrl+Enter 로 보낸다', '보내면 이어 띄운다'],
           waking: ['지금 보내면 관제소가 들고 있다가 앞 글 다음에 넘긴다', '앞 글 다음에 읽힌다'],      /* 결정 25 */
           card: ['카드와 따로 가는 글 — Ctrl+Enter 로 보낸다', '카드와 따로 가는 글']};
-PH.perm = PH.card;
+PH.perm = ['권한 요청과 따로 가는 글 — Ctrl+Enter 로 보낸다', '따로 가는 글'];
 PH.relay = ['다음 회차에 보낼 글', '다음 회차에 보낼 글'];      /* 대화 면 인계 중(#2245 Task 9) */
 var HINT_CARD = '이 글은 카드 답이 아니다 — 카드가 끝난 뒤 읽힌다',
+    HINT_PERM = '이 글은 권한 요청의 답이 아니다 — 승인·거절은 승인 화면에서 한다',
     HINT_OFF = '관제소에 닿지 않는 동안 보내면 실패할 수 있다 — 실패하면 글은 칸에 그대로 남는다',
     HINT_UNKNOWN = '상태를 모른 채 보낸다 — 살아 있으면 바로, 멈췄으면 이어 띄운다';
 /* 못 불러옴(결정 35, 시안 `ALERT_FETCH`) — 기록 위 알림 상자와 「상태 모름」 지금 줄 */
@@ -168,7 +169,7 @@ function lateNote(name, j){
     return '「멈춤 취소」가 늦었다 — 턴은 ' + at + ' 에 이미 섰다. 이어 가려면 글을 보낸다';
   if (name === 'stop' && j.late === 'idle')
     return '「멈춤」이 늦었다 — 세션은 ' + (j.at ? clock(j.at, true) + ' 에 ' : '') + '이미 쉬고 있다';
-  if (name === 'stop' && j.late === 'waiting') return '「멈춤」이 늦었다 — 세션은 카드·권한 확인을 기다리는 중이다';
+  if (name === 'stop' && j.late === 'waiting') return '「멈춤」이 늦었다 — 세션은 카드·권한 요청의 답을 기다리는 중이다';
   if (j.late === 'gone') return '「' + esc(HANDLE[name]) + '」' + (name === 'stop' ? '이' : '가') + ' 늦었다 — 세션은 이미 꺼졌다';
   if (name === 'resend' && j.late === 'resent') return '「다시 보내기」가 늦었다 — 이 글은 이미 아래에 다시 보냈다';
   if (name === 'withdraw' && j.late === 'failed')
@@ -795,7 +796,7 @@ function bind(root){
   }
   function hints(){
     if (!form) return;
-    var t = off ? HINT_OFF : (block === 'card' || block === 'perm') ? HINT_CARD
+    var t = off ? HINT_OFF : block === 'card' ? HINT_CARD : block === 'perm' ? HINT_PERM
       : (block === 'unknown' || block === 'shell') ? HINT_UNKNOWN : '';
     if (!t && !hint) return;
     if (!hint) {
@@ -1491,12 +1492,12 @@ function bind(root){
   function openConfirm(c){ confirmC = c; drawConfirm(); fold(); }
   function closeConfirm(){ confirmC = null; drawConfirm(); fold(); }
 
-  /* 작성칸 접기(결정 17) — 카드·권한 확인(`data-block` 또는 붙박이의 `.cq`)이나 확인 칸이 서면 폼을 숨기고 한 줄 단추를
+  /* 작성칸 접기(결정 17) — 카드·권한 요청(`data-block` 또는 붙박이의 `.cq`)이나 확인 칸이 서면 폼을 숨기고 한 줄 단추를
      보인다. 펴면 접을 까닭이 걷힐 때까지 편 채다. 쓰던 글·고른 파일이 있거나 글 칸에 초점이 있으면 접지 않는다 */
   function fold(){
     if (!unfoldBtn) return;
     var cardUp = block === 'card' || block === 'perm' || !!(midslot && midslot.querySelector('.cq'));
-    var why = cardUp ? 'card' : confirmC ? 'plain' : '';
+    var why = block === 'perm' ? 'perm' : cardUp ? 'card' : confirmC ? 'plain' : '';
     if (!why) unfolded = false;
     else if (why !== foldWhy && !unfolded && (String(ta.value || '').trim() || files.length || document.activeElement === ta))
       unfolded = true;                                /* 쓰던 글을 숨기지 않는다 — 카드가 서는 순간 쓰고 있었다 */
@@ -1640,7 +1641,7 @@ function bind(root){
      파일도 없고, 잠기지 않았다. 순수 함수(`scBar.stopMode`) */
   function stopWanted(busy, stopBtn, text, nfiles, lockd){ return !!(busy && stopBtn && !text && !nfiles && !lockd); }
   if (win) win.scBar = {subtitle: subText, stopMode: stopWanted};
-  /* 숨은 지금 줄에서 상태 — 카드·권한 확인이 서면 「답 기다림」(경고 색) */
+  /* 숨은 지금 줄에서 상태 — 카드·권한 요청이 서면 「답 기다림」(경고 색) */
   function nowParts(){
     if (q1(midslot, '.cq')) return {w: '답 기다림', tone: 'warn', el: ''};
     var n = q1(midslot, '.now');

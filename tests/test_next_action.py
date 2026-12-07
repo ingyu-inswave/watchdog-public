@@ -366,7 +366,7 @@ def test_asked_text_reads_card_question_and_last_sentence(monkeypatch, conn):
         {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "범위는?\n자세히"}]}}]}}]
     monkeypatch.setattr(na, "_transcript_rows", lambda sid: card)
     assert na.asked_text(conn, dict(r, kind="card"), "reply", "질문 카드") == "범위는?"
-    assert na.asked_text(conn, dict(r, kind="perm"), "reply", "권한 창") == "도구 AskUserQuestion"
+    assert na.asked_text(conn, dict(r, kind="perm"), "reply", "권한 요청") == "AskUserQuestion"
     assert na.asked_text(conn, dict(r, kind="held"), "reply", "x") == ""
 
 

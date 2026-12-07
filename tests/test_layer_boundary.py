@@ -77,7 +77,7 @@ CORE_MODULES = frozenset({
     # 핵심 — 알림함과 알림 단일 경로
     "notify", "notifications", "todos",
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
-    "permask",                           # 권한 창 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
+    "permask",                           # 권한 요청 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
     "tracker", "issues", "decisions",
     "teamrange",                         # 팀 번호대 상한의 유일한 자리 — 서버와 콘솔이 함께 싣는다(#2294)

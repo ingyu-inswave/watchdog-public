@@ -57,8 +57,8 @@ def test_perm_deadline_moves_the_stamp_once_without_any_write(conn, tmp_path):
         iid = sd.issue_with_session(conn)
         path = tmp_path / f"{sd.SID}.jsonl"
         path.write_text(td.lines([td.answer("x")]))
-        conn.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, state)"
-                     " VALUES('h','2099-01-01T09:00:00','2099-01-01T09:30:00',?,'Bash','pending')", (sd.SID,))
+        conn.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, state, can_answer)"
+                     " VALUES('h','2099-01-01T09:00:00','2099-01-01T09:30:00',?,'AskUserQuestion','pending',1)", (sd.SID,))
         deadline = time.mktime(time.strptime("2099-01-01T09:30:00", "%Y-%m-%dT%H:%M:%S"))
         early, early2, at, after = deadline - 60, deadline - 1, deadline, deadline + 60
         before = conn.total_changes
@@ -153,3 +153,29 @@ def test_stamp_moves_on_ctl_marker_and_wake_board(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(sessionwake, "_version", sessionwake.version() + 1)
     seen.append(st())
     assert len(set(seen)) == len(seen) and st() == seen[-1]
+
+
+def test_stamp_moves_when_a_permission_request_opens_dies_comes_back_and_closes(conn, tmp_path):
+    """이슈 #20020 — 맥박 끊김은 쓰기가 없어도 도장을 옮기고, 맥박을 다시 적기만 한 것(같은 상태)은 안 옮긴다."""
+    import permask
+    with sd.pinned_tz("Asia/Seoul"):
+        iid = sd.issue_with_session(conn)
+        path = tmp_path / f"{sd.SID}.jsonl"
+        path.write_text(td.lines([td.answer("x")]))
+        t0 = time.mktime(time.strptime("2099-01-01T09:00:00", "%Y-%m-%dT%H:%M:%S"))
+
+        def st(sec):
+            return sessionchat.fragment_stamp(conn, iid, sd.SID, path=str(path), sids=[sd.SID], reg=[sd.reg()], now=t0 + sec)
+        none = st(0)
+        conn.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, state)"
+                     " VALUES('h','2099-01-01T09:00:00','2099-01-04T09:00:00',?,'Bash','pending')", (sd.SID,))
+        up = st(1)
+        conn.execute("UPDATE perm_ask SET seen_at='2099-01-01T09:00:30'")
+        assert none != up == st(90) != (dead := st(91))
+        conn.execute("UPDATE perm_ask SET seen_at='2099-01-01T09:02:00'")
+        assert st(121) == up != dead
+        conn.execute("UPDATE perm_ask SET state='allow', answered_at='2099-01-01T09:02:10'")
+        just = st(131)
+        later = st(131 + sessionchat.PERM_FRESH_S)
+        assert len({up, dead, just, later}) == 4            # 답을 읽는 몇 초가 지나면 등록부 말을 다시 따른다
+        assert permask.SEEN_STALE_SEC == 60

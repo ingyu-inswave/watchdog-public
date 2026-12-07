@@ -110,7 +110,7 @@ def test_fragment_ask_row_material(monkeypatch, clock):
     row = _row(h, "ask-1261")
     assert "<b>세션 물음</b> 이슈 1261" in row and "terminal" not in row and 'target="_blank"' not in row
     assert 'href="/issues/1261"' in row and "열기" in row           # 웹 터미널 「답하기」 대신 세션을 보는 화면(#2395)
-    assert "세션 물음·권한 창·결정 — 답해야 세션이 간다" in h
+    assert "세션 물음·권한 요청·결정 — 답해야 세션이 간다" in h
 
 
 def test_fragment_pending_never_empty(monkeypatch, clock):

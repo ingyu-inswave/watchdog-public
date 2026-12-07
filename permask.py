@@ -1,28 +1,41 @@
-"""권한 창 폰 답(이슈 #1992) — 백그라운드 세션이 권한 창에 서면 폰으로 묻고 사람이 답한다.
+"""권한 요청 폰 답(이슈 #1992·#20020) — 백그라운드 세션이 사람 승인을 기다리면 폰으로 묻고 사람이 답한다.
 
 세션 훅(`claude-plugin/hooks/perm-ask.py`, `PermissionRequest`)이 `POST /api/perm` 으로 요청 한 건을 만들면 이 모듈이
 `perm_ask` 표에 행을 넣고 1회용 키를 만들어 알림(종류 `perm_ask`)을 낸다. 알림이 여는 화면 `GET /perm/<키>` 에서
 사람이 명령 전문을 보고 승인·거절하면(`POST /perm/<키>/answer`) 훅이 `GET /api/perm/<id>` 로 그 답을 읽어 세션에 낸다.
-30분(`TTL_SEC`) 안에 답이 없으면 훅이 `POST /api/perm/<id>/expire` 로 닫고 터미널 창으로 넘긴다 — 두 번째 알림이 붙는
-명령(`claude attach <id8>`)을 알린다. 첫 알림이 폰에 가지 않았으면(조용시간·음소거·발송 실패) 요청을 그 자리에서 닫고
-만들기 응답의 `notified` 를 거짓으로 돌려준다 — 훅은 기다리지 않고 바로 터미널 창으로 넘긴다(아무도 모르는 30분 붙잡기 방지).
-단 조용시간에 막힌 것은 닫지 않는다(이슈 #20002) — 마감을 조용시간 끝 + 30분(`quiet_deadline`)으로 늘려 사람이 깬 뒤 화면에서
-답하게 하고, 조용시간이 끝날 때 밤사이 묶음(`tick.check_quiet_release`)이 열린 요청을 이슈 번호와 명령 한 줄로 싣는다.
+
+권한 요청의 수명:
+- **훅이 기다리는 동안 열려 있다.** 만들기 본문에 `watch`(먼저 끝난 요청을 스스로 닫는 훅의 표지)가 있으면 마감은 `MAX_TTL_SEC`(3일)
+  하나이고, 폰 알림이 안 갔어도(조용시간·음소거·발송 실패) 닫지 않는다 — 화면이 그 요청을 보이고, 폰에는 `tick.check_perm_asks` 가
+  한 번 더 낸다(`notify_again`).
+- **표지가 없는 옛 훅의 요청은 짧다.** 옛 훅은 터미널 답을 모른 채 마감까지 맥박을 잇는다. 그래서 마감이 `TTL_SEC`(30분)이고, 조용시간에
+  막혔으면 조용시간 끝 + 30분이다(`quiet_deadline`, 이슈 #20002, 상한 `OLD_TTL_SEC`). 그 밖의 까닭으로 폰에 안 갔으면 바로 닫는다.
+- **맥박이 열림을 정한다.** 훅의 `GET /api/perm/<id>` 가 칸 `seen_at` 을 적는다(`_beat`). `SEEN_STALE_SEC`(60초) 넘게 낡으면
+  듣는 훅이 없는 것이라 `expired`(까닭 `GONE_REASON`)로 읽고 답도 안 받는다. 표의 상태는 그대로라 맥박이 다시 오면 `pending`
+  으로 돌아온다(콘솔 재시작).
+- **먼저 끝난 요청은 훅이 닫는다.** 훅이 세션 기록에서 그 도구 호출의 결과를 보거나 등록부에서 본 세션의 권한 창이 닫힌 것을 보면
+  `POST /api/perm/<id>/terminal` 에 까닭을 싣는다(`CLOSE_REASONS` — 터미널에서 답했다, Claude Code 가 거절했다). 훅이 멈춤 신호(터미널
+  Esc, 세션 멈춤)를 받거나 Claude 가 죽은 것을 보아도 같은 길로 바로 닫는다(세션이 더 기다리지 않는다). 맥박은 훅이 그럴 틈도 없이
+  죽었을 때의 그물이다. 이미 승인·거절한 행이면 답은 두고 칸 `late_why` 에 까닭만 적어 화면이 「승인이 늦었다」·「거절이 늦었다」고
+  말한다(`closed_text`).
+- **마감에는 터미널만 남는다.** 훅이 마감(서버가 준 `ttl_sec` 이나 훅 자신의 상한)에 `POST /api/perm/<id>/expire` 로 닫으면 이슈
+  대화 면을 여는 알림이 간다.
 
 지키는 것:
 - **키 원문은 표에 두지 않는다** — sha256 hex(`key_hash`)만 둔다. 원문은 만들기 응답과 알림 주소에 실리므로 알림
-  원장(`notification.url`)과 ntfy 캐시에는 남는다. 이 모듈은 승인을 만들지 않지만, 같은 계정의 세션이 그 원장이나
-  설정을 읽고 건드리는 것까지 막지는 못한다.
-- **키 하나는 한 번만 답한다** — 답하기는 `state='pending' AND expires_at > 지금` 조건의 한 문장 UPDATE 다.
+  원장(`notification.url`)과 ntfy 캐시에는 남는다(`perm_path` 가 그 원장에서 승인 화면 경로를 읽는다). 이 모듈은 승인을 만들지
+  않지만, 같은 계정의 세션이 그 원장이나 설정을 읽고 건드리는 것까지 막지는 못한다.
+- **키 하나는 한 번만 답한다** — 답하기는 `OPEN_SQL`(열린 요청) 조건의 한 문장 UPDATE 다.
 - **만료는 답을 덮지 않는다** — 만료하기도 `state='pending'` 조건의 한 문장 UPDATE 다. 마감 직전에 들어온 답이 이긴다.
 - **공유 토큰은 알림과 화면에 없다** — 화면은 셸(`ui.page`)을 쓰지 않는 단독 HTML 이다(셸은 마킹 토글에 토큰을 싣는다).
 - 개인 모드만이다. 팀 모드에서 다섯 경로는 콘솔이 404 로 닫는다(`owns`).
 
 질문 카드(이슈 #2112 설계 5.6): 훅이 `AskUserQuestion` 요청에 `can_answer: true` 를 실으면 행의 `can_answer` 가 1 이다.
-그 세션이 관제소 이슈에 붙어 있으면(`issue_card`) 폰 알림이 안 가도 요청을 닫지 않고(만들기 응답 `wait` 참), 알림·마감
+마감은 `TTL_SEC`(30분)이고 맥박 판정은 걸지 않는다. 폰 알림이 안 갔으면 그 자리에서 닫고 만들기 응답의 `wait` 가 거짓이라
+훅이 바로 터미널 창으로 넘긴다. 단 그 세션이 관제소 이슈에 붙어 있으면(`issue_card`) 닫지 않고(`wait` 참), 알림·마감
 알림은 그 이슈 대화 면(`/issues/<id>/talk#s-<sid8>`, 이슈 #2245)을 연다. 대화 면은 `answer_card`(한 문장 UPDATE)로
 답을 `answers` 에 싣고, 훅은 터미널에서 먼저 답한 것을 보면 `POST /api/perm/<id>/terminal`(`close_terminal`, 알림
-없음)로 닫는다. 권한 창 화면과 권한 답(`answer`)은 카드 행에 승인을 붙이지 못한다.
+없음)로 닫는다. 승인 화면과 권한 답(`answer`)은 카드 행에 승인을 붙이지 못한다.
 """
 import datetime
 import hashlib
@@ -30,6 +43,7 @@ import html
 import json
 import re
 import secrets
+import sqlite3
 import urllib.parse
 
 import config
@@ -38,20 +52,35 @@ import tracker
 import transcript
 import ui
 
-TTL_SEC = 1800                  # 답을 기다리는 시간(평시)
-QUIET_GRACE_SEC = 1800          # 조용시간에 생긴 요청은 조용시간 끝 + 이만큼까지 연다(이슈 #20002)
-MAX_TTL_SEC = 12 * 3600         # 열어 두는 상한 — 훅의 timeout(`hooks.json` 43260초)보다 짧아야 한다
+TTL_SEC = 1800                  # 질문 카드와 옛 훅(`watch` 표지 없음)이 만든 권한 요청의 마감
+QUIET_GRACE_SEC = 1800          # 옛 훅의 요청이 조용시간에 막혔으면 조용시간 끝 + 이만큼까지 연다(이슈 #20002)
+OLD_TTL_SEC = 12 * 3600         # 그렇게 늘린 마감의 상한 — 옛 훅의 timeout(43260초)보다 짧아야 한다
+MAX_TTL_SEC = 3 * 24 * 3600     # 권한 요청의 마감 — 훅 상한(`PERM_ASK_MAX_SEC`)과 timeout(`hooks.json`)보다 짧아야 한다
+SEEN_WRITE_SEC = 10             # 맥박을 이만큼 낡았을 때만 적는다(훅은 3초마다 묻는다)
+SEEN_STALE_SEC = 60             # 맥박이 이보다 낡으면 듣는 훅이 없다 — 닫힌 것으로 읽고 답을 안 받는다
+SEEN_GONE_SEC = 300             # 폰 알림을 거두는 문턱 — 배포로 콘솔이 1분 넘게 쉬어도 산 요청의 알림을 안 내린다
+AGAIN_PRIO = 4                  # 두 번째 알림의 중요도(첫 알림과 같다)
+AGAIN_SEC = 1800                # 첫 알림이 닿은 지 이만큼 답이 없으면 한 번 더 낸다
 TOOL_INPUT_MAX = 64 * 1024      # 도구 입력 JSON 글 상한(넘으면 잘라 표시)
 REASON_MAX = 200                # 거절 사유 상한
 UA_MAX = 300
 FIELD_MAX = {"session_id": 200, "session_name": 200, "agent_type": 200, "cwd": 2000, "tool_name": 200}
 BODY_HEAD = 120                 # 알림 본문에 싣는 명령 앞 글자 수
 MAX_BODY_BYTES = 1024 * 1024    # `POST /api/perm` 본문 상한 — 콘솔 라우트 표가 읽는다
+TERM_BODY_BYTES = 4096          # `POST /api/perm/<id>/terminal` 본문 상한
 STATES = ("pending", "allow", "deny", "expired")
 DECISIONS = ("allow", "deny")
 TRUNC_MARK = "\n…(잘림)"
 ASK_TOOL = "AskUserQuestion"        # 답을 받는 질문 카드 도구(이슈 #2112)
-TERMINAL_REASON = "터미널에서 답함"   # 훅이 터미널 답을 보고 닫은 행의 사유
+TERMINAL_REASON = "터미널에서 답함"             # 훅이 터미널 답을 보고 닫은 행의 사유
+DENIED_REASON = "Claude Code 가 거절함"        # 훅이 자동 거절(사람 답이 제때 없음)을 보고 닫은 행의 사유
+GONE_REASON = "세션이 더 기다리지 않음"          # 훅이 멈춤 신호를 받고 닫은 행, 맥박이 끊겨 닫힌 것으로 읽은 행(`_effective`)의 사유
+CLOSE_REASONS = {"answered": TERMINAL_REASON, "denied": DENIED_REASON, "gone": GONE_REASON}     # `/terminal` 본문의 `why` → 사유
+
+# 답을 받을 수 있는 행의 조건 — 읽는 쪽(`_effective`)과 답하는 UPDATE 가 어긋나지 않게 한 짝으로 둔다(`_is_open` 과 같은 뜻,
+# 그물 `tests/test_permask_life.py`). 맥박 판정은 권한 요청(`can_answer=0`)에만 건다. 이름 붙은 자리 값은 `_open_args`.
+OPEN_SQL = ("state='pending' AND expires_at > :now"
+            " AND (can_answer=1 OR COALESCE(seen_at, created_at) >= :seen)")
 
 _KEY = r"[A-Za-z0-9_-]{16,64}"
 PAGE_RE = re.compile(rf"/perm/({_KEY})")
@@ -59,6 +88,7 @@ ANSWER_RE = re.compile(rf"/perm/({_KEY})/answer")
 API_STATE_RE = re.compile(r"/api/perm/(\d{1,9})")
 API_EXPIRE_RE = re.compile(r"/api/perm/(\d{1,9})/expire")
 API_TERM_RE = re.compile(r"/api/perm/(\d{1,9})/terminal")
+_PATH_END_RE = re.compile(rf"/perm/{_KEY}\Z")
 _REDACT_RE = re.compile(r"(/perm/)[^/?#]+")
 STAMP = "%Y-%m-%dT%H:%M:%S"
 
@@ -129,7 +159,8 @@ def _row(conn, sql, args):
 
 
 def get(conn, rid, now=None):
-    """id 로 한 행(dict) — `state` 는 지금 본 상태다(`pending` 인데 마감이 지났으면 `expired`). 없으면 None."""
+    """id 로 한 행(dict) — `state` 는 지금 본 상태다(`pending` 인데 마감이 지났거나 맥박이 끊겼으면 `expired`,
+    `_effective`). 없으면 None."""
     row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (int(rid),))
     return _effective(row, now)
 
@@ -141,29 +172,53 @@ def by_key(conn, key, now=None):
     return _effective(_row(conn, "SELECT * FROM perm_ask WHERE key_hash=?", (key_hash(key),)), now)
 
 
-def _effective(row, now):
-    if row is None:
-        return None
-    if row["state"] == "pending" and row["expires_at"] <= _stamp(now or _now()):
+def _open_args(at, stale=SEEN_STALE_SEC):
+    """`OPEN_SQL` 의 자리 값 — 지금(`now`)과, 이보다 앞선 맥박은 끊긴 것으로 치는 시각(`seen`)."""
+    return {"now": _stamp(at), "seen": _stamp(at - datetime.timedelta(seconds=stale))}
+
+
+def _is_open(row, args):
+    """`OPEN_SQL` 의 파이썬 짝."""
+    return (row["state"] == "pending" and row["expires_at"] > args["now"]
+            and bool(row["can_answer"] or (row["seen_at"] or row["created_at"]) >= args["seen"]))
+
+
+def _effective(row, now, stale=SEEN_STALE_SEC):
+    """표의 행 → 지금 본 행. 열린 요청이 아닌 `pending` 은 `expired` 로 읽고, 마감 전인데 맥박이 끊긴 것이면 까닭
+    `GONE_REASON` 을 붙인다(마감 지남은 까닭이 빈 글). 읽기만 한다."""
+    if row is None or row["state"] != "pending":
+        return row
+    args = _open_args(now or _now(), stale)
+    if not _is_open(row, args):
         row["state"] = "expired"
+        if row["expires_at"] > args["now"]:
+            row["reason"] = GONE_REASON
     return row
+
+
+def is_gone(conn, rid, now=None):
+    """폰 알림을 거둬도 되나(`retract`) — 행이 없거나, 닫혔거나, 마감이 지났거나, 권한 요청의 맥박이 `SEEN_GONE_SEC` 넘게
+    끊겼다. 화면과 답하기의 문턱(`SEEN_STALE_SEC`)보다 길다 — 콘솔이 배포로 쉬는 동안 산 요청의 알림을 내리면 사람에게 남는
+    것이 없다."""
+    row = _effective(_row(conn, "SELECT * FROM perm_ask WHERE id=?", (int(rid),)), now, SEEN_GONE_SEC)
+    return row is None or row["state"] != "pending"
 
 
 def open_request(conn, fields, *, now=None):
     """요청 한 건을 넣고 첫 알림을 낸다 → `(id, key, expires_at, notified)`. `fields` 는 훅 입력의 칸들(dict)이다.
-    키는 이 반환값에만 실린다 — 표에는 해시만 들어간다. 첫 알림이 폰에 가지 않았으면(`notified` 거짓) 요청을 바로
-    `expired` 로 닫는다(두 번째 알림 없이) — 훅은 기다리지 않고 터미널 창으로 넘기고, 나중에 알림함에서 그 주소를
-    열어도 답이 허공으로 가지 않는다. 단 이슈 카드(`issue_card`)는 알림이 안 가도 닫지 않는다 — 이슈 패널이 답할 수
-    있다(이슈 #2112 설계 5.6-2). 조용시간에 막힌 권한 창(질문 카드 아님)도 닫지 않고 마감을 `quiet_deadline` 으로 늘린다
-    (이슈 #20002) — 그때 돌려주는 `expires_at` 은 늘린 마감이다. `fields["can_answer"]` 가 정확히 참이고 도구가 `ASK_TOOL`
-    일 때만 `can_answer=1` 이다."""
+    키는 이 반환값에만 실린다 — 표에는 해시만 들어간다. `fields["watch"]` 가 있는 권한 요청은 알림이 안 갔어도 열어 둔다. 질문
+    카드와 옛 훅의 권한 요청(`watch` 없음)은 첫 알림이 폰에 안 갔으면(`notified` 거짓) 바로 `expired` 로 닫는다 — 훅은 기다리지 않고
+    터미널 창으로 넘기고, 나중에 알림함에서 그 주소를 열어도 답이 허공으로 가지 않는다. 안 닫는 것은 둘이다: 이슈 카드(`issue_card` —
+    이슈 패널이 답할 수 있다, 이슈 #2112 설계 5.6-2)와 조용시간에 막힌 옛 훅의 권한 요청(마감을 `quiet_deadline` 으로 늘리고, 돌려주는
+    `expires_at` 도 그 마감이다). `fields["can_answer"]` 가 정확히 참이고 도구가 `ASK_TOOL` 일 때만 질문 카드(`can_answer=1`)다."""
     at = now or _now()
-    exp = at + datetime.timedelta(seconds=TTL_SEC)
     key = secrets.token_urlsafe(24)
     tool_name = _text(fields.get("tool_name"), FIELD_MAX["tool_name"])
     tool_input = fields.get("tool_input")
     vals = {k: _text(fields.get(k), n) for k, n in FIELD_MAX.items()}
     can_answer = 1 if fields.get("can_answer") is True and tool_name == ASK_TOOL else 0
+    watched = not can_answer and bool(fields.get("watch"))
+    exp = at + datetime.timedelta(seconds=MAX_TTL_SEC if watched else TTL_SEC)
     cur = conn.execute(
         "INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, session_name, agent_type, cwd,"
         " tool_name, tool_input, command, state, can_answer) VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?)",
@@ -172,10 +227,10 @@ def open_request(conn, fields, *, now=None):
     conn.commit()
     rid = cur.lastrowid
     notified, gate = _notify_ask(conn, rid, key)
-    if not notified and issue_card(conn, _row(conn, "SELECT * FROM perm_ask WHERE id=?", (rid,))) is None:
-        late = quiet_deadline(conn, at) if gate == "quiet" and not can_answer else None
-        if late is not None:        # 조용시간 권한 창 — 닫지 않고 사람이 깬 뒤까지 연다(이슈 #20002, 질문 카드는 아니다)
-            exp = late
+    if not (notified or watched) and issue_card(conn, _row(conn, "SELECT * FROM perm_ask WHERE id=?", (rid,))) is None:
+        longer = quiet_deadline(conn, at) if gate == "quiet" and not can_answer else None
+        if longer is not None:
+            exp = longer
             conn.execute("UPDATE perm_ask SET expires_at=? WHERE id=? AND state='pending'", (_stamp(exp), rid))
         else:
             conn.execute("UPDATE perm_ask SET state='expired', answered_at=? WHERE id=? AND state='pending'",
@@ -185,51 +240,103 @@ def open_request(conn, fields, *, now=None):
 
 
 def quiet_deadline(conn, at):
-    """`at` 이 조용시간 안이면 늘린 마감(조용시간 끝 + `QUIET_GRACE_SEC`, `at + MAX_TTL_SEC` 상한), 밖이면 None. 조용시간은
+    """`at` 이 조용시간 안이면 늘린 마감(조용시간 끝 + `QUIET_GRACE_SEC`, `at + OLD_TTL_SEC` 상한), 밖이면 None. 조용시간은
     알림 설정(`notify.load_pref` 의 `quiet_from`·`quiet_to`)이고, 같은 값이면 조용시간이 없다(`notify.in_quiet`)."""
     try:
         pref = notify.load_pref(conn)
         start = notify._hm(pref.get("quiet_from"), notify._hm(notify.DEFAULTS["quiet_from"], 0))
         end = notify._hm(pref.get("quiet_to"), notify._hm(notify.DEFAULTS["quiet_to"], 0))
-    except Exception:  # noqa: BLE001 — 설정을 못 읽으면 늘리지 않는다(지금처럼 바로 닫는다)
+    except Exception:  # noqa: BLE001 — 설정을 못 읽으면 늘리지 않는다
         return None
     if not notify.in_quiet(at.hour * 60 + at.minute, start, end):
         return None
     stop = at.replace(hour=end // 60, minute=end % 60, second=0)
     if stop <= at:
         stop += datetime.timedelta(days=1)
-    return min(stop + datetime.timedelta(seconds=QUIET_GRACE_SEC), at + datetime.timedelta(seconds=MAX_TTL_SEC))
+    return min(stop + datetime.timedelta(seconds=QUIET_GRACE_SEC), at + datetime.timedelta(seconds=OLD_TTL_SEC))
 
 
-def open_asks(conn, *, now=None):
-    """아직 답을 기다리는 권한 창 요청(질문 카드 빼고, 마감 전 `pending`) → `[{id, iid, name, line}]`(오래된 것부터).
-    `iid` 는 세션이 붙은 관제소 이슈 번호(없으면 None), `line` 은 명령 한 줄(앞 `BODY_HEAD` 자, Bash 가 아니면 도구 이름)."""
-    out = []
-    for r in conn.execute("SELECT * FROM perm_ask WHERE state='pending' AND can_answer=0 AND expires_at > ?"
-                          " ORDER BY id", (_stamp(now or _now()),)):
-        row = dict(r)
-        cmd = row["command"]
-        out.append({"id": row["id"], "iid": tracker.issue_of_sid(conn, row.get("session_id") or ""),
-                    "name": _name_of(row),
-                    "line": " ".join(cmd.split())[:BODY_HEAD] if cmd else (row["tool_name"] or "도구")})
+def open_rows(conn, *, now=None):
+    """답을 기다리는 권한 요청 행(질문 카드 빼고, 맥박 있는 것) — 오래된 것부터."""
+    return [dict(r) for r in conn.execute(f"SELECT * FROM perm_ask WHERE can_answer=0 AND {OPEN_SQL} ORDER BY id",
+                                          _open_args(now or _now()))]
+
+
+def open_by_sid(conn, *, now=None):
+    """세션 id → 그 세션의 열린 권한 요청 행(dict, `get` 과 같은 칸). 한 세션에 여럿이면 가장 오래 기다린 것이다 — 그것에
+    답하면 다음 것이 그 자리에 온다. 세션 id 가 빈 행은 뺀다."""
+    out = {}
+    for row in open_rows(conn, now=now):
+        if row["session_id"]:
+            out.setdefault(row["session_id"], row)
     return out
+
+
+def closed_at(conn, sids):
+    """세션 id → 그 세션의 권한 요청이 마지막으로 닫힌 시각(답·자동 거절·그만 기다림). 닫힌 것이 없는 세션은 빠진다."""
+    sids = [s for s in dict.fromkeys(sids) if s]
+    if not sids:
+        return {}
+    marks = ",".join("?" * len(sids))
+    return {r[0]: r[1] for r in conn.execute(
+        f"SELECT session_id, MAX(answered_at) FROM perm_ask WHERE can_answer=0 AND state<>'pending' AND session_id IN ({marks})"
+        " GROUP BY session_id HAVING MAX(answered_at) IS NOT NULL", sids)}
+
+
+def one_line(row):
+    """화면 행이 보일 명령 한 줄 — Bash 는 명령, 그 밖은 도구 이름과 입력 요지. 앞 `BODY_HEAD` 자이고 더 있으면 「…」가 붙는다."""
+    cmd = row["command"]
+    if not cmd:
+        try:
+            gist = transcript.tool_gist(row["tool_name"], json.loads(row["tool_input"] or "{}"))
+        except (ValueError, TypeError, AttributeError):
+            gist = ""
+        cmd = f'{row["tool_name"] or "도구"} {gist}'
+    text = " ".join(cmd.split())
+    return text if len(text) <= BODY_HEAD else text[:BODY_HEAD].rstrip() + "…"
+
+
+def recent_of(conn, sids, *, now=None, limit=5):
+    """이 세션들의 요청 행(질문 카드 포함, `get` 과 같은 꼴 — 지금 본 상태) 새것부터 — 새 `limit` 건과 표에 아직 `pending` 인 것
+    전부. 앞선 요청이 새 요청들에 밀려도 열려 있으면 빠지지 않는다."""
+    sids = [s for s in sids if s]
+    if not sids:
+        return []
+    marks = ",".join("?" * len(sids))
+    at = now or _now()
+    return [_effective(dict(r), at) for r in conn.execute(
+        f"SELECT * FROM perm_ask WHERE session_id IN ({marks}) AND (state='pending' OR id IN"
+        f" (SELECT id FROM perm_ask WHERE session_id IN ({marks}) ORDER BY id DESC LIMIT ?)) ORDER BY id DESC",
+        (*sids, *sids, int(limit)))]
+
+
+def perm_path(conn, rid):
+    """그 요청의 승인 화면 경로 `/perm/<키>`(콘솔 접두 없음) — 첫 알림이 원장(`notification.url`)에 실은 주소에서 읽는다. 키
+    원문이 남은 자리가 거기뿐이다. 원장 행이 없거나 승인 화면 주소가 아니면(이슈 카드는 대화 면) 빈 글."""
+    r = conn.execute("SELECT url FROM notification WHERE dedup=? ORDER BY id DESC LIMIT 1",
+                     (f"perm_ask:{int(rid)}",)).fetchone()
+    url = str(r["url"] or "") if r is not None else ""
+    if url.startswith("//") or not url.startswith(("https://", "http://", "/")):
+        return ""
+    m = _PATH_END_RE.search(urllib.parse.urlsplit(url).path)
+    return m.group(0) if m else ""
 
 
 def answer(conn, key, decision, reason="", ua="", *, now=None):
     """키로 답한다 → `(바꿨나, 사유)`. 사유는 성공이면 빈 글, 실패면 `missing`(없는 키)·`answered`(이미 답함)·
-    `expired`(마감 지남)·`bad`(결정이 allow·deny 가 아님). 바꾸는 것은 한 문장 UPDATE 하나다. 질문 카드 행
-    (`can_answer=1`)은 이 길로 바뀌지 않는다 — 카드 답은 `answer_card` 하나다(설계 5.6-7)."""
+    `expired`(닫혔거나 마감이 지났거나 맥박이 끊겼다)·`bad`(결정이 allow·deny 가 아님). 바꾸는 것은 한 문장
+    UPDATE 하나다. 질문 카드 행(`can_answer=1`)은 이 길로 바뀌지 않는다 — 카드 답은 `answer_card` 하나다(설계 5.6-7)."""
     if decision not in DECISIONS:
         return False, "bad"
     if not isinstance(key, str) or re.fullmatch(_KEY, key) is None:
         return False, "missing"
-    at = _stamp(now or _now())
+    at = now or _now()
     why = (reason or "").strip()[:REASON_MAX] if decision == "deny" else ""
     h = key_hash(key)
     cur = conn.execute(
-        "UPDATE perm_ask SET state=?, reason=?, answered_at=?, answered_ua=?"
-        " WHERE key_hash=? AND state='pending' AND can_answer=0 AND expires_at > ?",
-        (decision, why, at, _text(ua, UA_MAX), h, at))
+        "UPDATE perm_ask SET state=:state, reason=:why, answered_at=:now, answered_ua=:ua"
+        f" WHERE key_hash=:key AND can_answer=0 AND {OPEN_SQL}",
+        {"state": decision, "why": why, "ua": _text(ua, UA_MAX), "key": h, **_open_args(at)})
     conn.commit()
     if cur.rowcount == 1:
         return True, ""
@@ -290,11 +397,15 @@ def answer_card(conn, rid, answers, *, ua="panel", now=None):
     return False, "expired"
 
 
-def close_terminal(conn, rid, *, now=None):
-    """훅이 터미널에서 먼저 답한 것을 보고 닫는다 — `pending` 이면 `expired` + 사유 `TERMINAL_REASON`. 알림은 없다.
-    이미 답이 있으면 그대로 둔다. → 지금 `(state, reason)`, 없는 id 면 None."""
+def close_terminal(conn, rid, why="answered", *, now=None):
+    """훅이 그 도구 호출이 이미 끝난 것을 보고 닫는다 — `pending` 이면 `expired` + 사유(`CLOSE_REASONS`, 모르는 `why` 는 터미널
+    답). 알림은 없다. 이미 답이 있으면 그 답과 거절 사유를 둔다. 다만 권한 요청이면 칸 `late_why` 에 까닭을 적는다 — 승인이든
+    거절이든 닿기 전에 끝나 쓰이지 않았다(화면이 `closed_text` 로 말한다). 훅은 제가 세션에 낸 답에는 이 길을 부르지 않는다. → 지금 `(state, reason)`, 없는 id 면 None."""
+    reason = CLOSE_REASONS.get(why, TERMINAL_REASON) if isinstance(why, str) else TERMINAL_REASON
     conn.execute("UPDATE perm_ask SET state='expired', reason=?, answered_at=? WHERE id=? AND state='pending'",
-                 (TERMINAL_REASON, _stamp(now or _now()), int(rid)))
+                 (reason, _stamp(now or _now()), int(rid)))
+    conn.execute("UPDATE perm_ask SET late_why=? WHERE id=? AND state IN ('allow','deny') AND can_answer=0 AND late_why=''",
+                 (reason, int(rid)))
     conn.commit()
     row = _row(conn, "SELECT state, reason FROM perm_ask WHERE id=?", (int(rid),))
     return None if row is None else (row["state"], row["reason"])
@@ -426,6 +537,12 @@ def _name_of(row):
     return row.get("session_name") or (row.get("session_id") or "")[:8] or "세션"
 
 
+def _line(row):
+    """알림 본문 한 줄 — 명령 앞 `BODY_HEAD` 자, Bash 가 아니면 도구 이름."""
+    cmd = row["command"]
+    return " ".join(cmd.split())[:BODY_HEAD] if cmd else (row["tool_name"] or "도구")
+
+
 def _talk_path(conn, iid, row):
     """이슈 대화 면 경로(이슈 #2245). 카드 행의 세션이 붙은 세션 행(`tracker.session_of_sid` — `issue_card` 가 이슈를
     고른 그 행)을 찾으면 그 회차 자리(`#s-<sid8>`)로 간다. sid8 은 대화 면 실의 열쇠와 같다(bg, 없으면 claude sid 앞
@@ -435,45 +552,56 @@ def _talk_path(conn, iid, row):
     return f"/issues/{int(iid)}/talk" + (f"#s-{urllib.parse.quote(sid8, safe='')}" if sid8 else "")
 
 
+def session_path(conn, row):
+    """그 세션을 보는 자리 → `(경로, 링크 이름)`. 관제소 이슈에 붙었으면 이슈 대화 면의 그 회차, 아니면 세션 목록의 그 세션,
+    세션 id 도 없으면 세션 목록."""
+    sid = row.get("session_id") or ""
+    iid = tracker.issue_of_sid(conn, sid)
+    if iid is not None:
+        return _talk_path(conn, iid, row), f"이슈 #{iid} 대화로"
+    return "/sessions" + (f"?s={urllib.parse.quote(sid[:8], safe='')}" if sid else ""), "세션 목록으로"
+
+
 def issue_talk_url(conn, iid, row):
     """이슈 대화 면 공개 주소(이슈 #2112·#2245) — 이슈 카드 알림이 연다."""
     return config.console_url(config.OPS_SVC_BASE, _talk_path(conn, iid, row))
 
 
 def _notify_ask(conn, rid, key):
-    """첫 알림 → `(폰에 보냈나, 게이트)`. 조용시간·음소거·발송 실패·예외는 거짓이고, 게이트는 원장 사유(`quiet` 등, 예외면
-    `error`)다. 이슈 카드는 이슈 대화 면을 연다(설계 5.6-7)."""
+    """첫 알림 → `(폰에 보냈나, 게이트)`. 조용시간·음소거·발송 실패·예외는 거짓이고, 게이트는 원장 사유(`quiet` 등, 예외면 `error`)다.
+    이슈 카드는 이슈 대화 면을 연다(설계 5.6-7)."""
     row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (rid,))
-    cmd = row["command"]
-    body = " ".join(cmd.split())[:BODY_HEAD] if cmd else (row["tool_name"] or "도구")
     try:
         iid = issue_card(conn, row)
         if iid is None:
-            url, title = page_url(key), f"권한 창: {_name_of(row)}"
+            url, title = page_url(key), f"권한 요청: {_name_of(row)}"
         else:
             url, title = issue_talk_url(conn, iid, row), f"질문 카드: {_name_of(row)}"
-        sent, _gate = notify.emit_detail(
-            "perm_ask", title, body=body, url=url, prio=4, burst=False, issue_id=iid,
+        sent, gate = notify.emit_detail(
+            "perm_ask", title, body=_line(row), url=url, prio=4, burst=False, issue_id=iid,
             dedup=f"perm_ask:{rid}", actions=[{"action": "view", "label": "열기", "url": url}], conn=conn)
-    except Exception:  # noqa: BLE001 — 알림을 못 냈으면 폰으로 답할 사람이 없다
+    except Exception:  # noqa: BLE001 — 알림을 못 냈으면 폰에는 안 간 것이다
         return False, "error"
-    return bool(sent), _gate or ""
+    return bool(sent), gate or ""
 
 
-def _extended(row):
-    """조용시간으로 마감을 늘린 행인가 — 마감이 만든 시각 + `TTL_SEC` 보다 뒤다."""
-    try:
-        made = datetime.datetime.strptime(row["created_at"], STAMP)
-        return datetime.datetime.strptime(row["expires_at"], STAMP) > made + datetime.timedelta(seconds=TTL_SEC)
-    except (KeyError, TypeError, ValueError):
-        return False
+def notify_again(conn, row, *, first=False, now=None):
+    """답이 없는 권한 요청을 알린다(`first` 면 폰에 처음 닿는 알림이라 첫 알림의 dedup 을 쓴다 — 30분 뒤 다시 알림이 남는다) → `(폰에 보냈나, 게이트)`. 언제 낼지는 `tick.check_perm_asks` 가 정한다. 주소는 승인
+    화면이고, 원장에서 그 주소를 못 찾으면 그 세션을 보는 자리다."""
+    at = now or _now()
+    url = config.console_url(config.OPS_SVC_BASE, perm_path(conn, row["id"]) or session_path(conn, row)[0])
+    return notify.emit_detail(
+        "perm_ask", f"권한 요청 — {_waited(row, at)}째 답 없음: {_name_of(row)}", body=_line(row), url=url, prio=AGAIN_PRIO,
+        burst=False, dedup=f"perm_ask{'' if first else '_again'}:{row['id']}", dedup_sent_only=True,
+        actions=[{"action": "view", "label": "열기", "url": url}], now=at.isoformat(timespec="seconds"), conn=conn)
 
 
 def _notify_expired(conn, row):
+    """마감 알림 — 훅이 더 듣지 않아 이제 터미널에서만 답한다. 그 세션을 보는 자리를 연다."""
     id8 = (row.get("session_id") or "")[:8]
-    head = "권한 창 30분 지나" if not _extended(row) else f"권한 창 마감({str(row.get('expires_at'))[11:16]}) 지나"
-    notify.emit_detail("perm_ask", f"{head} 터미널로 넘김: {_name_of(row)}",
-                       body=f"claude attach {id8}" if id8 else "세션에 붙어 답하라", prio=4, burst=False,
+    notify.emit_detail("perm_ask", f"권한 요청 마감 지남: {_name_of(row)}",
+                       body="이제 터미널에서만 답한다" + (f" — claude attach {id8}" if id8 else ""),
+                       url=config.console_url(config.OPS_SVC_BASE, session_path(conn, row)[0]), prio=4, burst=False,
                        dedup=f"perm_ask_expired:{row['id']}", conn=conn)
 
 
@@ -489,9 +617,8 @@ def _notify_card_expired(conn, row, iid):
 
 def api_create(conn, raw):
     """`POST /api/perm` 본문(JSON 바이트) → `(code, obj)`. obj 는 `{"id","key","expires_at","ttl_sec","notified","wait"}`
-    — `wait` 는 `notified` 이거나 이슈 카드(이슈 패널이 답할 수 있다)이거나 조용시간이라 열어 둔 요청일 때 참이다. 거짓이면
-    요청은 이미 닫혔고 훅은 바로 터미널 창으로 넘긴다. `ttl_sec` 는 만든 때부터 마감까지 초다(평시 `TTL_SEC`, 조용시간이면
-    조용시간 끝 + 30분까지)."""
+    — `wait` 는 요청이 열려 있나다(무엇이 열려 있나는 `open_request`). 거짓이면 요청은 이미 닫혔고 훅은 바로 터미널 창으로 넘긴다.
+    `ttl_sec` 는 만든 때부터 마감까지 초다(`watch` 를 실은 권한 요청 `MAX_TTL_SEC`, 그 밖 `TTL_SEC` 나 늘린 마감)."""
     try:
         data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except (ValueError, UnicodeDecodeError):
@@ -500,8 +627,8 @@ def api_create(conn, raw):
         return 400, {"error": "본문은 JSON 객체다"}
     at = _now()
     rid, key, exp, notified = open_request(conn, data, now=at)
-    row = get(conn, rid)
-    wait = notified or issue_card(conn, row) is not None or (row is not None and row["state"] == "pending")
+    row = get(conn, rid, now=at)
+    wait = row is not None and row["state"] == "pending"
     ttl = int((datetime.datetime.strptime(exp, STAMP) - at).total_seconds())
     return 200, {"id": rid, "key": key, "expires_at": exp, "ttl_sec": ttl, "notified": notified, "wait": wait}
 
@@ -514,11 +641,32 @@ def _answers_of(row):
     return got if isinstance(got, dict) else {}
 
 
+def _beat(conn, row, at):
+    """이 요청을 기다리는 훅이 지금 물었다 — 맥박이 `SEEN_WRITE_SEC` 넘게 낡았으면 적는다. 마감 전 `pending` 권한 요청만이라
+    닫힌 행이 되살아나지 않는다. 못 적어도(DB 잠김) 답 읽기는 막지 않는다. 쓸 일이 없으면 쓰기 잠금도 안 잡는다(3초마다 온다)."""
+    edge = _stamp(at - datetime.timedelta(seconds=SEEN_WRITE_SEC))
+    if row["can_answer"] or row["state"] != "pending" or (row["seen_at"] or row["created_at"]) >= edge:
+        return
+    try:
+        conn.execute("UPDATE perm_ask SET seen_at=:now WHERE id=:id AND can_answer=0 AND state='pending'"
+                     " AND expires_at > :now", {"now": _stamp(at), "id": row["id"]})
+        conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
+
+
 def api_state(conn, rid):
-    """`GET /api/perm/<id>` → `{"state","reason","answers"}` — `answers` 는 패널이 카드에 낸 답(dict, 없으면 `{}`)."""
-    row = get(conn, rid)
+    """`GET /api/perm/<id>` → `{"state","reason","answers"}` — `answers` 는 패널이 카드에 낸 답(dict, 없으면 `{}`). 묻는 쪽은
+    그 요청을 기다리는 훅 하나다. 그래서 맥박을 먼저 적고 판정한다 — 콘솔이 쉬는 동안 낡은 맥박으로 판정하면 돌아온 훅이
+    「닫혔다」를 듣는다."""
+    at = _now()
+    row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (int(rid),))
     if row is None:
         return 404, {"error": "없는 요청"}
+    _beat(conn, row, at)
+    row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (int(rid),))
+    row["seen_at"] = _stamp(at)
+    row = _effective(row, at)
     return 200, {"state": row["state"], "reason": row["reason"], "answers": _answers_of(row)}
 
 
@@ -529,9 +677,14 @@ def api_expire(conn, rid):
     return 200, {"state": got[0], "reason": got[1]}
 
 
-def api_terminal(conn, rid):
-    """`POST /api/perm/<id>/terminal` → `(code, obj)`. 훅이 터미널 답을 보고 부른다(`close_terminal`, 알림 없음)."""
-    got = close_terminal(conn, rid)
+def api_terminal(conn, rid, raw=b""):
+    """`POST /api/perm/<id>/terminal` → `(code, obj)`. 훅이 그 호출이 이미 끝난 것을 보고 부른다(`close_terminal`, 알림 없음).
+    본문은 JSON `{"why": "answered"|"denied"|"gone"}` 이고, 빈 본문(질문 카드·옛 훅)과 못 읽는 본문은 터미널 답이다."""
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError:
+        data = {}
+    got = close_terminal(conn, rid, data.get("why", "answered") if isinstance(data, dict) else "answered")
     if got is None:
         return 404, {"error": "없는 요청"}
     return 200, {"state": got[0], "reason": got[1]}
@@ -546,6 +699,26 @@ PAGE_HEADERS = (("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"
                                             " base-uri 'none'; frame-ancestors 'none'"))
 
 STATE_WORD = {"allow": "승인함", "deny": "거절함", "expired": "만료됨", "pending": "답 기다림"}
+_ANSWER_WORD = {"allow": "승인", "deny": "거절"}
+_LATE_NOTE = {DENIED_REASON: "{0}이 닿기 전에 Claude Code 가 이미 거절했다. 이 {0}은 쓰이지 않았고 명령은 돌지 않았다.",
+              TERMINAL_REASON: "{0}이 닿기 전에 터미널에서 이미 답했다. 이 {0}은 쓰이지 않았다.",
+              GONE_REASON: "{0}이 닿기 전에 세션이 이 요청을 그만 기다렸다. 이 {0}은 쓰이지 않았다."}
+_CLOSED_NOTE = {DENIED_REASON: "사람 답이 제때 없어 Claude Code 가 거절했다. 명령은 돌지 않았고, 지금은 승인을 받지 않는다.",
+                GONE_REASON: "이 요청을 듣는 세션이 없어 지금은 답을 받지 않는다."}
+
+
+def closed_text(row):
+    """닫힌 요청을 사람에게 말하는 글 → `(낱말, 설명)`. `row` 는 지금 본 상태의 행(`get`·`by_key`)이고 설명은 없으면 빈 글이다.
+    답한 행에 `late_why` 가 적혀 있으면 그 답이 늦은 것이다(`close_terminal`)."""
+    state, reason = row["state"], row.get("reason") or ""
+    if state in DECISIONS and row.get("late_why") in _LATE_NOTE:
+        word = _ANSWER_WORD[state]
+        return f"{word}이 늦었다", _LATE_NOTE[row["late_why"]].format(word)
+    if state == "expired" and reason in (TERMINAL_REASON, DENIED_REASON, GONE_REASON):
+        return reason, _CLOSED_NOTE.get(reason, "")
+    if state == "expired" and not row.get("can_answer"):
+        return "마감 지남", "이제 터미널에서만 답한다."
+    return STATE_WORD.get(state, state), ""
 
 _CSS = (":root{color-scheme:light dark;--bg:#fafafa;--fg:#1b1b1f;--muted:#5f6368;--card:#fff;--line:#d9dbe0;"
         "--ok:#1a7f37;--bad:#c62828}"
@@ -579,21 +752,32 @@ def _hm(stamp):
     return (stamp or "")[11:19] or "-"
 
 
+def _waited(row, at):
+    """만든 뒤 지난 시간 — `12분`·`3시간 5분`·`1일 2시간`."""
+    try:
+        m = int((at - datetime.datetime.strptime(row["created_at"], STAMP)).total_seconds()) // 60
+    except ValueError:
+        m = 0
+    m = max(0, m)
+    if m < 60:
+        return f"{m}분"
+    h, m = divmod(m, 60)
+    if h < 24:
+        return f"{h}시간" + (f" {m}분" if m else "")
+    d, h = divmod(h, 24)
+    return f"{d}일" + (f" {h}시간" if h else "")
+
+
 def render_pending(conn, row, key, now=None):
     """열린 요청의 답하는 화면. 폼은 `POST /perm/<키>/answer` 로 간다(키는 `_KEY` 꼴만 와서 그대로 싣는다). 질문 카드
     (`can_answer`) 행은 승인 폼 대신 이슈 패널로 가라는 안내만 낸다 — 승인은 터미널 대화상자를 띄울 뿐이다(설계 5.6-7)."""
     if row.get("can_answer"):
         return _render_card(conn, row, now)
     at = now or _now()
-    try:
-        left = int((datetime.datetime.strptime(row["expires_at"], STAMP) - at).total_seconds())
-    except ValueError:
-        left = 0
-    left = max(0, left)
     esc = html.escape
     cmd = row["command"]
     shown = cmd or row["tool_input"]
-    body = (f'<h1>권한 창: {esc(_name_of(row))}</h1>'
+    body = (f'<h1>권한 요청: {esc(_name_of(row))}</h1>'
             '<p class="meta">세션이 사람 승인을 기다린다. 명령 전문을 읽고 답하라.</p>'
             '<div class="card"><dl>'
             f'<dt>세션</dt><dd>{esc(_name_of(row))}</dd>'
@@ -602,13 +786,13 @@ def render_pending(conn, row, key, now=None):
             f'<dt>도구</dt><dd>{esc(row["tool_name"] or "-")}</dd>'
             '</dl></div>'
             f'<div class="card"><pre class="cmd">{esc(shown)}</pre></div>'
-            f'<p class="meta">남은 시간 {left // 60}분 {left % 60}초 · {esc(_hm(row["expires_at"]))} 에 닫힌다</p>'
+            f'<p class="meta">{esc(_waited(row, at))}째 기다린다 · {esc(row["expires_at"][5:16].replace("T", " "))} 에 닫힌다</p>'
             f'<form method="post" action="{ui.base()}/perm/{esc(key)}/answer" class="card">'
             '<input type="text" name="reason" maxlength="200" placeholder="거절 사유(선택)" aria-label="거절 사유">'
             '<div class="acts"><button type="submit" name="decision" value="allow" class="allow">승인</button>'
             '<button type="submit" name="decision" value="deny" class="deny">거절</button></div></form>'
             f'<details class="card"><summary>도구 입력 전문</summary><pre>{esc(row["tool_input"])}</pre></details>')
-    return _doc("권한 창", body)
+    return _doc("권한 요청", body)
 
 
 def _render_card(conn, row, now):
@@ -636,36 +820,46 @@ def _render_card(conn, row, now):
     return _doc("질문 카드", body)
 
 
-def render_closed(row, head=""):
-    """답했거나 만료된 요청 — 상태·시각·세션 이름만. 명령 전문은 더 보이지 않는다."""
+def render_closed(conn, row, head="", note=""):
+    """답했거나 닫힌 요청 — 상태·까닭·시각·세션 이름과 그 세션을 보는 링크만. 명령 전문은 더 보이지 않는다. `note` 는 까닭 설명이
+    없을 때 쓰는 글이다."""
     esc = html.escape
-    word = STATE_WORD.get(row["state"], row["state"])
-    when = row.get("answered_at") or row.get("expires_at") or ""
-    body = (f'<h1>{esc(head or "권한 창")}</h1>'
-            f'<div class="card"><p class="big">{esc(word)}</p><dl>'
-            f'<dt>세션</dt><dd>{esc(_name_of(row))}</dd>'
-            f'<dt>시각</dt><dd>{esc(when.replace("T", " "))}</dd></dl></div>')
-    return _doc("권한 창", body)
+    word, why = closed_text(row)
+    note = why or note
+    when = row.get("answered_at") or ((row.get("seen_at") or row.get("created_at")) if row.get("reason") == GONE_REASON
+                                      else row.get("expires_at")) or ""
+    path, name = session_path(conn, row)
+    kind = "질문 카드" if row.get("can_answer") else "권한 요청"
+    body = (f'<h1>{esc(head or kind)}</h1>'
+            f'<div class="card"><p class="big">{esc(word)}</p>'
+            + (f'<p>{esc(note)}</p>' if note else "")
+            + f'<dl><dt>세션</dt><dd>{esc(_name_of(row))}</dd>'
+            f'<dt>시각</dt><dd>{esc(when.replace("T", " "))}</dd></dl></div>'
+            f'<p><a href="{ui.base()}{esc(path)}">{esc(name)}</a></p>')
+    return _doc(kind, body)
 
 
 def render_missing():
-    return _doc("권한 창", '<h1>열 수 없는 주소다</h1><p class="meta">주소를 다시 확인하라.</p>')
+    return _doc("권한 요청", '<h1>열 수 없는 주소다</h1><p class="meta">주소를 다시 확인하라.</p>')
 
 
 def answer_page(conn, key, decision, reason, ua, *, now=None):
     """`POST /perm/<키>/answer` 한 건 → `(code, html)`. 성공 200, 없는 키 404, 결정 값이 틀리면 400(아직 열린
-    요청이면 답하는 화면을 다시 낸다), 이미 답했거나 만료면 409."""
+    요청이면 답하는 화면을 다시 낸다), 이미 답했거나 닫혔으면 409. 답은 훅이 몇 초 뒤 받아 가므로 그 사이 터미널에서 먼저 답했을
+    수 있다 — 성공 화면이 그렇게 말한다."""
     ok, why = answer(conn, key, decision, reason, ua, now=now)
     row = by_key(conn, key, now=now)
     if row is None:
         return 404, render_missing()
     if ok:
-        return 200, render_closed(row, "승인했다" if row["state"] == "allow" else "거절했다")
+        word = _ANSWER_WORD[row["state"]]
+        return 200, render_closed(conn, row, f"{word}했다", "세션이 몇 초 안에 받아 간다. 그 전에 터미널에서 답했거나 이 명령이"
+                                                           f" 끝났으면 이 {word}은 쓰이지 않는다.")
     if why == "bad":
         if row["state"] == "pending":
             return 400, render_pending(conn, row, key, now=now)
-        return 400, render_closed(row)
-    return 409, render_closed(row, "이미 답했거나 만료된 요청이다")
+        return 400, render_closed(conn, row)
+    return 409, render_closed(conn, row, "이미 답한 요청이다" if why == "answered" else "닫힌 요청이라 답을 받지 않았다")
 
 
 def view_page(conn, key, *, now=None):
@@ -675,4 +869,4 @@ def view_page(conn, key, *, now=None):
         return 404, render_missing()
     if row["state"] == "pending":
         return 200, render_pending(conn, row, key, now=now)
-    return 200, render_closed(row)
+    return 200, render_closed(conn, row)

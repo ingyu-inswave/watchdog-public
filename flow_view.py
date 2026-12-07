@@ -287,7 +287,8 @@ def action(row, *, token="", compact=True):
 
     답하기는 상세의 결정 카드(`#idec`)로 간다. 1180px 이상에서 패널이 서면 `flow.js` 가 이 링크(목록 행의 숨은 원본이든
     패널 상태 줄의 것이든)를 가로채 패널의 결정 판(첫 보기 줄)에 포커스를 준다. 좁은 화면과 패널 전에는 상세가 그 자리다.
-    질문 카드·권한 창 행(reply)과 도는 세션 행(terminal)은 웹 터미널에 붙던 자리다 — 터미널 단추를 걷어(이슈 #2395) 그 세션을
+    권한 요청 행(perm)은 승인 화면으로 바로 간다 — 승인·거절은 그 화면에서만 한다(이슈 #20020).
+    질문 카드·물음 행(reply)과 도는 세션 행(terminal)은 웹 터미널에 붙던 자리다 — 터미널 단추를 걷어(이슈 #2395) 그 세션을
     보는 화면을 여는 「열기」다."""
     a = row["action"]
     k, iid, bg = a["kind"], a["iid"], a.get("bg") or ""
@@ -296,6 +297,9 @@ def action(row, *, token="", compact=True):
         # 열린 결정이 사슬의 다른 구성원에 있으면 그 이슈의 결정 카드로(`dec_iid`)
         return _link(row, f'/issues/{a.get("dec_iid") or iid}#idec', a["label"], "call_split", "열린 결정에 답한다",
                      **kw)
+    if k == "perm":
+        import sessionlist as sl
+        return _link(row, a["href"], a["label"], sl.PERM_ICON, sl.PERM_TIP, **kw)
     if k in ("terminal", "reply"):
         href = f"/issues/{iid}" if iid is not None else f"/sessions?s={bg[:8]}"
         return _link(row, href, "열기", "open_in_new", "세션을 보는 화면을 연다", **kw)
@@ -1129,7 +1133,7 @@ def render_page(token, *, now=None, q=""):
             + f"<script>{ui.TALKMEDIA_JS}</script>"
             # 패널의 머지 진행 띠(이슈 #1328) — 패널은 innerHTML 로 끼니 받는 스크립트를 쪽에 미리 싣는다
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script>")
-    return ui.page(TITLE, body, active="/issues", subtitle=sub, fresh="issues decisions")
+    return ui.page(TITLE, body, active="/issues", subtitle=sub, fresh="issues decisions perms")
 
 
 # ── 상세 패널(태스크 7) ─────────────────────────────────────────────────────

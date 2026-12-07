@@ -63,7 +63,7 @@ def send_note(note):
 
     note 에 `"actions"` 키가 있으면(`notify.emit_detail(actions=…)`) 「이슈 열기」 단추를
     걷고 그 단추만 싣는다 — ntfy 상한인 3개까지, 빈 목록이면 `actions` 키 없이. 그 단추 가운데 note 주소를 여는
-    `view` 단추가 있으면 몸통 탭(`click`)도 그 주소로 단다 — 권한 창 알림(이슈 #1992)이 「열기」 단추와 몸통 탭
+    `view` 단추가 있으면 몸통 탭(`click`)도 그 주소로 단다 — 권한 요청 알림(이슈 #1992)이 「열기」 단추와 몸통 탭
     둘 다로 화면을 연다. 복구 단추처럼 주소가 다른 단추만 있으면 몸통 탭은 옛것 그대로 없다."""
     has_actions = "actions" in note
     p = build_note(note["title"], note.get("body", ""),

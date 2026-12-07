@@ -589,7 +589,7 @@ def render_page(token, now=None):
     # 손짓·유예 — 밀기 엔진이 먼저(`now_view.render_page` 관용), 행 ⋯ 메뉴 닫기는 「지금」 화면과 같은 rowmenu.js
     scripts = (f"<script>{ui.ROWMENU_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
                f"<script>{ui.TODOS_JS}</script>")
-    return ui.page("할 일", body + scripts, active="/todos")
+    return ui.page("할 일", body + scripts, active="/todos", fresh="perms")
 
 
 # ── 조각 `GET /todos/next?part=top|rep`(이슈 #2145) — 다섯 갈래(답 기다림·머지 실패·멈춤·계정·안 본 리포트)와 머지 큐
@@ -603,7 +603,7 @@ FRAG_REUSE_S = 2                    # 두 자리가 한 번 모은 재료를 나
 # `next_view._LAST` 와 따로 둔다 — 「지금」 카드의 마지막 값과 엮지 않는다
 _FRAG = {}
 # 묶음 머리 설명 — 답 기다림·안 본 리포트는 시안 index.html 글, 머지 실패·멈춤·계정은 시안에 행이 없어 같은 꼴로 지었다
-_DESC = {"ask": "세션 물음·권한 창·결정 — 답해야 세션이 간다",
+_DESC = {"ask": "세션 물음·권한 요청·결정 — 답해야 세션이 간다",
          "fail": "머지 게이트에서 떨어진 요청 — 오래된 실패 먼저",
          "stall": "띄우거나 닫아야 넘어가는 이슈 — 최근에 멈춘 것 먼저",
          "acct": "다시 로그인해야 하는 Claude 계정",
@@ -654,7 +654,8 @@ def _iss_title(h):
 
 
 def _ask_row(d, token, at):
-    """답 기다림 — 앞머리는 물은 말 「…」, 없으면 상태 낱말(판단 25). 주 동작은 「지금」 카드와 같은 [답하기]·[열기]."""
+    """답 기다림 — 앞머리는 물은 말 「…」, 없으면 상태 낱말(판단 25). 권한 요청은 앞머리가 늘 「권한 요청」이고 명령 한 줄이 뒤를
+    잇는다 — 명령만 서면 무엇을 하라는 줄인지 안 읽힌다(이슈 #20020). 주 동작은 「지금」 카드와 같은 [답하기]·[승인 화면]·[열기]."""
     import flow
     import next_view
     import todos_model
@@ -671,8 +672,10 @@ def _ask_row(d, token, at):
     detail = (f'<dl><dt>물은 말</dt><dd>{ui.esc(q or "—")}</dd><dt>상태</dt><dd>{ui.esc(state)}</dd>' + _also_dd(d)
               + (f'<dt>이슈</dt><dd>{_issue_dd(iid, h.get("title"))}</dd>' if iid is not None else "") + '</dl>')
     iss = "" if iid is not None or not bg8 else f'<a href="{ui.addr(ui.esc(f"/sessions?s={bg8}"))}">{ui.esc(bg8)}</a>'
-    return hub_row(kind="ask", key=f"ask-{iid}" if iid is not None else f"ask-{bg8}",
-                   lead=f"「{q}」" if q else (h.get("word") or ""), text_html=ui.esc(h.get("title") or bg8),
+    lead, text = f"「{q}」" if q else (h.get("word") or ""), ui.esc(h.get("title") or bg8)
+    if (h.get("row") or {}).get("kind") == "perm":
+        lead, text = h["word"], (f"<code>{ui.esc(q)}</code> " if q else "") + text
+    return hub_row(kind="ask", key=f"ask-{iid}" if iid is not None else f"ask-{bg8}", lead=lead, text_html=text,
                    iid=iid, wait=wait, wait_title=wait_title, main_html=main, sec_html=sec, menu_html=menu,
                    detail_html=detail, title=_iss_title(h), iss_html=iss)
 

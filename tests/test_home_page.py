@@ -126,6 +126,7 @@ def test_root_redirects_outside_entry_to_home(monkeypatch):
         for hdr in (OUTSIDE, _nav("cross-site")):        # 주소창, 안드로이드 바로가기·다른 앱
             st, loc, _b = lc.get_raw("/", headers=hdr)
             assert (st, loc) == (302, "/merge"), hdr
+        assert lc.get_raw("/?open=1", headers=INSIDE)[:2] == (302, "/merge")   # 갈 곳 없는 알림을 눌렀다(sw.js)
         # 앱 안 「지금」 탭·머리 없는 요청·질의 붙은 `/` 는 지금 화면
         for path, hdr in (("/", INSIDE), ("/", None), ("/?added=3", OUTSIDE)):
             st, loc, body = lc.get_raw(path, headers=hdr)
@@ -136,8 +137,9 @@ def test_root_stays_now_when_not_chosen(monkeypatch):
     monkeypatch.setattr(ui, "_MINE", MINE)
     monkeypatch.setattr(ui, "_HOME", "")
     with LiveConsole() as lc:
-        st, loc, body = lc.get_raw("/", headers=OUTSIDE)
-    assert st == 200 and loc == "" and "<h1>지금" in body
+        for path in ("/", "/?open=1"):
+            st, loc, body = lc.get_raw(path, headers=OUTSIDE)
+            assert st == 200 and loc == "" and "<h1>지금" in body, path
 
 
 # ── 여는 길 기록(이슈 #20025) ──

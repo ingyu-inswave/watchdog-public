@@ -834,8 +834,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
         ctls = (_one(conn, f"SELECT MAX(id), MAX(updated) FROM session_ctl WHERE sid IN ({marks})", sids),
                 [tuple(r) for r in conn.execute(f"SELECT state, COUNT(*), SUM(id) FROM session_ctl WHERE sid IN ({marks})"
                                                 " GROUP BY state ORDER BY state", sids)])
-    perms = [(r["id"], "expired" if r["late"] else r["state"], r["answered_at"], r["answered_ua"])
-             for r in sessionchat._perm_rows(conn, sids, now)]
+    perms = sessionchat.perm_stamp(conn, sids, now)
     th = next((t for t in reversed(ths) if recv and t["sid"] == recv), None)
     mine = sessionchat._reg_of(registry, recv, th["bg"] if th else "") if recv else {}
     head = "?" if mine is None else (str(mine.get("status") or "") if mine else "-")

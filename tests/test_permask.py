@@ -1,4 +1,4 @@
-"""권한 창 폰 답 — 요청 표·1회용 키·답하기·만료·알림(이슈 #1992, `permask`).
+"""권한 요청 폰 답 — 요청 표·1회용 키·답하기·만료·알림(이슈 #1992, `permask`).
 
 지키는 것: 키 원문은 표에 없다 · 키 하나는 한 번만 답한다 · 마감 뒤 답은 실패한다 · 만료는 답을 덮지 않는다 · 만료 알림은
 실제로 만료시켰을 때 한 번만 · 거절 사유는 앞뒤 공백을 걷고 200자 · 알림은 종류 `perm_ask` 이고 주소에 키가 실리며 공유
@@ -22,7 +22,7 @@ T0 = datetime.datetime(2026, 11, 22, 10, 0, 0)
 CMD = "cat > /tmp/x.sh <<'EOF'\necho $$(date)\nEOF\n" + "x" * 300
 FIELDS = {"session_id": "abcdef12-3456-7890-abcd-ef1234567890", "session_name": "probe1992",
           "agent_type": "general-purpose", "cwd": "/tmp/work", "tool_name": "Bash",
-          "tool_input": {"command": CMD, "description": "시험"}}
+          "tool_input": {"command": CMD, "description": "시험"}, "watch": 1}
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def _make(conn, now=T0, fields=FIELDS):
 
 def test_create_keeps_only_the_key_hash(conn, sent):
     rid, key, exp = _make(conn)
-    assert exp == "2026-11-22T10:30:00"
+    assert exp == permask._stamp(T0 + datetime.timedelta(seconds=permask.MAX_TTL_SEC))
     row = dict(conn.execute("SELECT * FROM perm_ask WHERE id=?", (rid,)).fetchone())
     assert row["key_hash"] == hashlib.sha256(key.encode()).hexdigest()
     assert all(key not in str(v) for v in row.values())
@@ -61,7 +61,7 @@ def test_first_notification_carries_key_url_not_token(conn, sent):
     assert len(sent) == 1
     n = sent[0]
     url = config.console_url(config.OPS_SVC_BASE, f"/perm/{key}")
-    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "권한 창: probe1992", url, 4)
+    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "권한 요청: probe1992", url, 4)
     assert n["body"] == " ".join(CMD.split())[:120]
     assert n["actions"] == [{"action": "view", "label": "열기", "url": url}]
     assert TOKEN not in json.dumps(n, ensure_ascii=False)
@@ -87,7 +87,9 @@ def test_answer_once_only(conn, sent):
 
 def test_answer_after_expiry_fails(conn, sent):
     rid, key, _ = _make(conn)
-    late = T0 + datetime.timedelta(seconds=permask.TTL_SEC)
+    late = T0 + datetime.timedelta(seconds=permask.MAX_TTL_SEC)
+    conn.execute("UPDATE perm_ask SET seen_at=?", (permask._stamp(late),))      # 훅은 아직 묻는다 — 마감만으로 닫힌다
+    conn.commit()
     assert permask.answer(conn, key, "allow", now=late) == (False, "expired")
     assert permask.get(conn, rid, now=late)["state"] == "expired"
     assert permask.get(conn, rid, now=T0)["state"] == "pending"        # 표는 그대로 — 읽기는 쓰지 않는다
@@ -105,7 +107,7 @@ def test_expire_never_overwrites_an_answer(conn, sent):
     rid, key, _ = _make(conn)
     assert permask.answer(conn, key, "deny", "  위험한 명령  ", now=T0)[0]
     assert permask.expire(conn, rid, now=T0) == ("deny", "위험한 명령")
-    assert [n["title"] for n in sent] == ["권한 창: probe1992"]          # 만료 알림 없음
+    assert [n["title"] for n in sent] == ["권한 요청: probe1992"]          # 만료 알림 없음
 
 
 def test_expire_notifies_once_when_it_expires(conn, sent):
@@ -114,8 +116,10 @@ def test_expire_notifies_once_when_it_expires(conn, sent):
     assert permask.expire(conn, rid, now=T0) == ("expired", "")
     assert permask.answer(conn, key, "allow", now=T0) == (False, "expired")
     titles = [n["title"] for n in sent]
-    assert titles == ["권한 창: probe1992", "권한 창 30분 지나 터미널로 넘김: probe1992"]
-    assert sent[1]["body"] == "claude attach abcdef12" and sent[1]["url"] == "" and sent[1]["prio"] == 4
+    assert titles == ["권한 요청: probe1992", "권한 요청 마감 지남: probe1992"]
+    # 이제 터미널에서만 답한다 — 옛 훅은 자기 상한(12시간)에 부르므로 글에 마감 길이가 없다. 이슈가 없으면 세션 목록을 연다.
+    assert sent[1]["body"] == "이제 터미널에서만 답한다 — claude attach abcdef12" and sent[1]["prio"] == 4
+    assert sent[1]["url"] == config.console_url(config.OPS_SVC_BASE, "/sessions?s=abcdef12")
     assert conn.execute("SELECT dedup FROM notification ORDER BY id DESC").fetchone()[0] == f"perm_ask_expired:{rid}"
     assert permask.expire(conn, 99999, now=T0) is None
 
@@ -141,7 +145,7 @@ def test_tool_input_is_capped(conn, sent):
 def test_kind_is_a_demand_with_a_label():
     import notifications
     assert "perm_ask" in notify.KINDS and "perm_ask" not in notify.NOTICE_KINDS
-    assert notifications.KIND_LABEL["perm_ask"] == "권한 창"
+    assert notifications.KIND_LABEL["perm_ask"] == "권한 요청"
 
 
 def test_pages_never_carry_the_token(conn, sent):
@@ -149,7 +153,8 @@ def test_pages_never_carry_the_token(conn, sent):
     code, page = permask.view_page(conn, key, now=T0)
     assert code == 200 and TOKEN not in page and "<script" not in page
     assert f'action="/perm/{key}/answer"' in page
-    assert "echo $$(date)" in page and "승인" in page and "거절" in page and "남은 시간 30분 0초" in page
+    assert "echo $$(date)" in page and "승인" in page and "거절" in page and "권한 요청: probe1992" in page
+    assert "0분째 기다린다 · 11-25 10:00 에 닫힌다" in page
     code, page = permask.answer_page(conn, key, "allow", "", "UA", now=T0)
     assert code == 200 and "승인했다" in page and TOKEN not in page
     code, page = permask.view_page(conn, key, now=T0)
@@ -168,10 +173,10 @@ def test_redact_hides_the_key():
     assert permask.redact("/issues/7") == "/issues/7"
 
 
-@pytest.mark.parametrize("gate", ["mute", "fail"])
-def test_not_notified_closes_the_request_at_once(conn, monkeypatch, gate):
-    """첫 알림이 폰에 안 갔으면(음소거·발송 실패) 만들기가 `notified` 거짓을 돌려주고 요청을 바로 닫는다 —
-    두 번째 알림은 없고, 나중에 알림함에서 주소를 열어도 답이 들어가지 않는다. 조용시간은 닫지 않는다(`test_permask_quiet`)."""
+@pytest.mark.parametrize("gate", ["mute", "quiet", "fail"])
+def test_not_notified_request_stays_open(conn, monkeypatch, gate):
+    """첫 알림이 폰에 안 갔어도(음소거·조용시간·발송 실패) 권한 요청은 닫지 않는다(이슈 #20020) — 화면이 그 요청을 보이고 사람이
+    거기서 답한다. `wait` 가 참이라 훅이 기다린다."""
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     calls = []
 
@@ -181,19 +186,18 @@ def test_not_notified_closes_the_request_at_once(conn, monkeypatch, gate):
             raise RuntimeError("ntfy down")
         return False, gate
     monkeypatch.setattr(notify, "emit_detail", fake_emit)
+    monkeypatch.setattr(permask, "_now", lambda: T0)
     code, obj = permask.api_create(conn, json.dumps(FIELDS).encode())
-    assert code == 200 and obj["notified"] is False
+    assert code == 200 and obj["notified"] is False and obj["wait"] is True
     assert calls == [f"perm_ask:{obj['id']}"]
-    assert permask.get(conn, obj["id"], now=T0)["state"] == "expired"
-    assert permask.answer(conn, obj["key"], "allow", now=T0) == (False, "expired")
-    assert permask.expire(conn, obj["id"], now=T0)[0] == "expired"
-    assert calls == [f"perm_ask:{obj['id']}"]
+    assert permask.get(conn, obj["id"], now=T0)["state"] == "pending"
+    assert permask.answer(conn, obj["key"], "allow", now=T0) == (True, "")
 
 
 def test_create_reports_notified(conn, sent):
     code, obj = permask.api_create(conn, json.dumps(FIELDS).encode())
-    assert code == 200 and obj["notified"] is True and obj["ttl_sec"] == permask.TTL_SEC
-    assert permask.get(conn, obj["id"], now=T0)["state"] == "pending"
+    assert code == 200 and obj["notified"] is True and obj["ttl_sec"] == permask.MAX_TTL_SEC
+    assert permask.get(conn, obj["id"])["state"] == "pending"
 
 
 def test_page_escapes_markup_in_command_and_input(conn, sent):

@@ -1893,7 +1893,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     `/` 표식이 둘이면 누르기 전에 어디에 설지 모른다. 쓰는 곳은 `/docs` 허브와 `/code` 랜딩·찾기 화면이고, 안 쓰는
     화면은 글자 하나까지 종전과 같다.
 
-    fresh(이슈 #20004 설계 2.2-4·2.7): 이 화면이 보는 변경 낱말 — `issues`·`decisions`·`issue:<번호>` 를 공백으로
+    fresh(이슈 #20004 설계 2.2-4·2.7): 이 화면이 보는 변경 낱말 — `issues`·`decisions`·`perms`(권한 요청)·`issue:<번호>` 를 공백으로
     나눈다. `<body>` 는 늘 그릴 때의 기동 id·변경 번호(`changes.stamp()`)를 `data-fresh-seq`·`data-fresh-boot` 로 싣고,
     값이 있으면 그 뒤에 `data-fresh` 를 붙인다. `web/fresh.js` 가 이 셋을 읽는다.
 

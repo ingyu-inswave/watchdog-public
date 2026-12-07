@@ -1308,19 +1308,24 @@ _LIVE_RANK = ("blocked", "working")
 def _live_by_issue(conn, agents):
     """{이슈 id: 대표 세션 state} — 목록 화면의 세션 표식(이슈 #25 5항).
 
-    `agents` 가 None(조회 실패)이면 빈 dict: 표식이 없는 화면은 '세션 없음'이
+    `agents` 가 None(조회 실패)이면 권한 요청 표식만 남는다: 표식이 없는 화면은 '세션 없음'이
     아니라 '표식 없음'으로 읽히므로 조용해도 거짓말이 아니다. done 세션은
     표식하지 않는다 — 목록에 늘 붙어 있으면 표식이 신호가 아니라 배경이 된다."""
-    if not agents:
-        return {}
-    live = {i: a["state"] for i, a in agents.items() if a["state"] in _LIVE_RANK}
-    if not live:
-        return {}
+    live = {i: a["state"] for i, a in (agents or {}).items() if a["state"] in _LIVE_RANK}
     out = {}
-    for iid, bg_ids in tracker.issues_with_sessions(conn, live).items():
+    for iid, bg_ids in (tracker.issues_with_sessions(conn, live) if live else {}).items():
         states = [live[b] for b in bg_ids if b in live]
         if states:
             out[iid] = min(states, key=_LIVE_RANK.index)
+    # 열린 권한 요청이 가장 앞이다(이슈 #20020) — subagent 의 요청은 agents 가 working 이라고 한다
+    import permask
+    try:
+        for sid in permask.open_by_sid(conn):
+            iid = tracker.issue_of_sid(conn, sid)
+            if iid is not None:
+                out[iid] = "perm"
+    except sqlite3.Error:
+        pass                            # 표식 하나가 목록을 죽이지 않는다
     return out
 
 
@@ -1654,7 +1659,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         body += ui.toast(f"#{added} 담김 — 보기", f"/issues/{added}")
     # 자동 갱신 없음 — 빠른등록·거르기 입력이 날아가면 안 된다(ui.page 주석의 규칙). 거르기 칸이 받는 몸통 조각은 갱신이
     # 아니라 사람이 친 글의 결과다.
-    return ui.page("이슈", body, active="/issues", fresh="issues decisions",
+    return ui.page("이슈", body, active="/issues", fresh="issues decisions perms",
                    subtitle="열 때마다 수집 · 자동 갱신 없음(입력 보호)")
 
 
@@ -3175,6 +3180,7 @@ def _one_project_block(proj, sibs, ms, ppl, files=()):
 SESSION_STATE_PILL = {
     "working": ("ok", "실행중"),
     "blocked": ("warn", "입력 대기"),
+    "perm": ("warn", "권한 요청"),       # agents 값이 아니라 열린 요청(`permask.open_by_sid`)이 정한다
     "done": ("idle", "완료"),
 }
 
@@ -3219,6 +3225,15 @@ def design_round_done(conn, iid, s):
         return transcript.plan_approved(tail) and not transcript._held(tail)
     except Exception:  # noqa: BLE001 — 판정 재료를 못 읽으면 지금 갈래 그대로
         return False
+
+
+def with_perm_asks(conn, reg):
+    """등록부 행들에 열린 권한 요청 표식(`perm`)을 단 새 목록 — 세션 칸 알약의 재료다. 등록부를 못 읽었으면(None) 그대로."""
+    if not reg:
+        return reg
+    import permask
+    asks = permask.open_by_sid(conn)
+    return [dict(r, perm=r.get("sid") in asks) for r in reg]
 
 
 def reg_word(status):
@@ -3283,7 +3298,12 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
         finished = row is None or row.get("state") == claude_run.DONE_STATE
     live = reg_status(reg, bg_id, r.get("claude_sid") or "")
     if live is not None:
-        badge = ui.pill("idle" if live["status"] == "idle" else "ok", reg_word(live["status"]))
+        # 권한 요청(이슈 #20020) — `perm` 은 열린 요청이 있는 세션의 행에 상세가 단다(`with_perm_asks`)
+        import transcript
+        if live.get("perm") or transcript.perm_wait(live["status"], live.get("waiting_for")):
+            badge = session_pill("perm")
+        else:
+            badge = ui.pill("idle" if live["status"] == "idle" else "ok", reg_word(live["status"]))
     sess_links = ""
     # 발사 직후 agents 조회가 실패했으면 claude_sid 가 비어 있다 — 살아 있는
     # 목록에 그 세션이 있으면 여기서 채운다(화면이 스스로 낫는다).
@@ -4450,11 +4470,13 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 이슈 #1487 — 같은 머리 줄이 「띄울 차례」·산 세션 상태(등록부)·경고 줄을 그리고, 그 바로 아래(줄 밖, 머리 카드 안)에
     # 「옵션 바꿔 띄우기」 접이가 선다. 등록부는 한 번 읽어 머리 줄과 세션 칸 알약이 같이 쓴다(결정 21).
     reg = _registry_once()
+    cell_reg = reg[0]
     lfold = ""
     try:
         import next_view                # 늦은 import — next_view 가 이 모듈을 import 한다
         lconn = tracker.connect()
         try:
+            cell_reg = with_perm_asks(lconn, cell_reg)
             next_line, lfold = next_view.render_head_for(lconn, iid, token=token,
                                                          look=look, fresh=fresh, registry=reg)
         finally:
@@ -4749,7 +4771,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 렌더(_propose_card 가 빈 문자열로 접는다).
     propose_card = _propose_card(token, row, back)
     session_card = _session_launch_card(token, row, sessions, agents,
-                                        back=back, dflt=launch_dflt, parts="list", reg=reg[0])
+                                        back=back, dflt=launch_dflt, parts="list", reg=cell_reg)
     if agents_error:
         session_card = ui.alert("세션 상태를 못 물어봤다", agents_error,
                                 "뱃지가 없는 것이 '끝났다'가 아니다") + session_card

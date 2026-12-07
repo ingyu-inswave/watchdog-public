@@ -755,7 +755,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
 
 def plan_approved(rows):
     """마지막 `ExitPlanMode` 가 승인됐고 그 뒤로 도구를 부르지 않았나(이슈 #1537) — 「승인 → 마지막 글」만 참이다.
-    승인 결과가 「You can now start coding」이라 세션이 구현을 시작하거나 질문 카드·권한 창을 열 수 있는데, 그 회차는
+    승인 결과가 「You can now start coding」이라 세션이 구현을 시작하거나 질문 카드·권한 요청을 열 수 있는데, 그 회차는
     설계 끝이 아니다(머지 전 리뷰 Important 1). 답이 아직 없거나(승인 대기) 거절됐거나 호출이 꼬리에 없으면 거짓이다.
     턴이 끝났는지는 여기서 보지 않는다."""
     last = None
@@ -907,8 +907,14 @@ def card_question(rows):
     return next((x.strip() for x in q.splitlines() if x.strip()), "")
 
 
-def block(rows, *, live, status, state, asked):
-    """spec 7.3. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만."""
+def perm_wait(status, waiting_for):
+    """등록부가 「권한 요청을 기다린다」고 말하나(이슈 #20020) — subagent 의 요청은 부모 기록에 열린 도구가 없어 이것이 근거다."""
+    return status == "waiting" and str(waiting_for or "").startswith("permission")
+
+
+def block(rows, *, live, status, state, asked, waiting_for=""):
+    """spec 7.3. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만. `waiting_for` 는 등록부가
+    말한 기다림의 까닭(`sessguard.registry_rows`)이다."""
     if asked and not live:
         return "gone"
     if _held(rows):
@@ -922,7 +928,7 @@ def block(rows, *, live, status, state, asked):
         return "idle"
     if status == "busy":
         return "busy"
-    if t and status == "waiting":
+    if status == "waiting" and (t or perm_wait(status, waiting_for)):
         return "perm"
     last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
     if state == "blocked" and last is not None and last.get("type") == "assistant" and _texts(last):
@@ -949,10 +955,12 @@ def _ends_with_say(rows):
     return bool(last and last.get("type") == "assistant" and any(t.strip() for t in _texts(last)))
 
 
-def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, pending=False, waking_t0=None, stop=False,
-             killing=False):
+def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm_open=False, perm_answered=False, pending=False,
+             waking_t0=None, stop=False, killing=False):
     """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). 위에서부터 먼저 맞는 것이 이긴다.
-    `reg` 는 그 세션 레지스트리 행(`status`·`status_at`), `{}` 는 산 행 없음, None 은 못 읽음. `waking_t0` 는 이 세션의
+    `perm_open` 은 이 세션(그 안의 subagent 포함)의 권한 요청이 승인 화면에서 답을 기다리나 — 등록부가 `busy` 여도 `perm` 이다(이슈
+    #20020). `perm_pending` 은 그 요청이 닫혔어도 보기를 그릴 행이 있나, `perm_answered` 는 방금 답을 받아 등록부의 기다림이 늦었나다.
+    `reg` 는 그 세션 레지스트리 행(`status`·`status_at`·`waiting_for`), `{}` 는 산 행 없음, None 은 못 읽음. `waking_t0` 는 이 세션의
     깨우기 일이 도는 동안 그 `waking` 행의 만든 시각(epoch ms) — 산 행이 없어도, 등록된 뒤 일이 `sent` 를 쓰기까지도
     「깨우는 중」이다. `stop` 은 멈춤 표식이 있나, `killing` 은 끄기 요청 뒤 산 행이 아직 있나(`sessionctl.killing`).
     → `{kind, tool, turn_t0, at, pending, limit, sub}` — 시각은 모두 epoch 밀리초 또는 None, `tool` 은 `open_tool_at` 꼴.
@@ -978,8 +986,14 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, pend
     t, st = open_tool_at(rows), reg.get("status") or ""
     if t and t["name"] == ASK_TOOL:
         return K("card", tool=t)
+    if perm_open:
+        return K("perm", tool=t if st == "waiting" else None)
+    if st == "waiting" and perm_answered:
+        return busy("")
     if st == "waiting":
-        return K("perm" if perm_pending else "perm_term", tool=t) if t else K("wait")
+        if t:
+            return K("perm" if perm_pending else "perm_term", tool=t)
+        return K("perm_term" if perm_wait(st, reg.get("waiting_for")) else "wait")
     if st == "idle" and ask_state == "blocked" and _ends_with_say(rows):
         return K("ask")
     if _held(rows):

@@ -634,11 +634,13 @@ def _plain_console(monkeypatch):
 # 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2253 게이트 red 수리).
 # #20018 판 1(예약 — shell.css 와 셸 스크립트, `/` 인라인 next.js 의 예약 절 펼침, `/issues` 머리 요약의 「예약 0」)이 세 화면을 다시
 # 찍었다 — main(4433610) 사본이 앞 지문과 같고, 차이가 셸 자산 해시 두 줄과 그 두 조각뿐임을 견줘 확인했다(머지 큐 2257 게이트 red 수리).
+# #20020(권한 요청 화면 — shell.css)이 세 화면을 다시 찍었다 — 1521d0e 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을 견줘
+# 확인했다(#2406 수리 — main 이 5deea82 부터 빨갰다).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "d01a087fd664ba61eab196536edb118c767934bf5afa343292b040f48af312b2"),
-    "/issues": (200, "6450d3828e543a6d4e785530ce3b208a77ebaa323c0c590e90229036deb433c6"),
-    "/settings": (200, "7135500d44db88e45b8cd41e9409ec21d50c69926478847ff903d89046adb748"),
+    "/": (200, "fcb6dfcb6b483e18e8124534b908e0c9a62566ff7dee5b1c5cc47f152be49648"),
+    "/issues": (200, "28934b78c69f22c6a5cd781e54beb6b3c239165f359ed084509b281077152336"),
+    "/settings": (200, "f9fbd0e3582946ea4983f0e2eb33b1a1caec6b62cffcc327c91096c545f93f31"),
 }
 
 

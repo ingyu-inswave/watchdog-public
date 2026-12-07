@@ -47,11 +47,11 @@ def _transcript(rows, sid=SID):
 
 @pytest.mark.parametrize("v,sig,want", [
     (("wait", "card"), {}, "질문 카드 · 답 기다림 20분"),
-    (("wait", "perm"), {"block_min": 7}, "권한 창 · 답 기다림 7분"),
+    (("wait", "perm"), {"block_min": 7}, "권한 요청 · 답 기다림 7분"),
     (("wait", "held"), {"block_min": 3}, "대화 글 승인 기다림 3분"),
     (("wait", "blocked"), {"quiet_min": 12, "detail": "사람 확인 필요"}, "막힘 12분째 · 사람 확인 필요"),
     (("wait", "relaunch"), {}, "끊김 5분째 — 다음 회차 띄워야 함"),     # 나를 기다림의 띄우기는 끊긴 회차뿐(#1117)
-    (("wait", "perm"), {"block_min": 125}, "권한 창 · 답 기다림 2시간 5분"),
+    (("wait", "perm"), {"block_min": 125}, "권한 요청 · 답 기다림 2시간 5분"),
     (("wait", "blocked"), {"quiet_min": 1500}, "막힘 1일 1시간째"),
     (("work", "quiet"), {"quiet_min": 60}, "조용함 1시간째"),
     (("work", "sub"), {"quiet_min": 2880}, "하위 작업 기다림 2일째 · 남은 6"),

@@ -71,7 +71,7 @@ import merge_gate_view  # noqa: E402 — 게이트 로그 보기(이슈 #1328 �
 import notifications  # noqa: E402
 import todos  # noqa: E402
 import pan_ledger  # noqa: E402 — 판 장부 상태 바꾸기(이슈 #1779)
-import permask  # noqa: E402 — 권한 창 폰 답(이슈 #1992)
+import permask  # noqa: E402 — 권한 요청 폰 답(이슈 #1992)
 import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래가 자리를 잡기 전에 거른다(이슈 #2112)
 import plugin_registry  # noqa: E402
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
@@ -204,6 +204,9 @@ ABSORBED = {
 CALENDAR_CARRY = ("view", "off", "src")
 
 
+HOME_OPEN = "open=1"      # 갈 곳 없는 알림을 눌렀을 때 서비스 워커(`web/sw.js` 의 `home`)가 `/` 에 다는 질의 — 첫 화면으로 보낸다
+
+
 def ref_place(headers, host, base):
     """`Referer` 의 자리 — `-` 없음, `in` 이 관제소(`host` 의 접두 `base` 아래), `out` 그 밖(사외 길의 팀 포털도 여기다)."""
     ref = headers.get("Referer") or ""
@@ -278,7 +281,7 @@ def _log(method, path, tok_hdr, code):
         suffix = " nav=" + _REQ.nav + suffix
     if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
         suffix = " via=relay" + suffix
-    path = permask.redact(path)            # 권한 창 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
+    path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     try:
         with open(OPS_LOG, "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {method} {path} "
@@ -2488,15 +2491,16 @@ POST_ROUTES = routes.Registry([
     # 세션 알림(이슈 #1153) — `bin/notify` 가 먼저 여기로 부탁하고, 못 닿으면 같은 프로세스로 보낸다.
     routes.Route("POST", "exact", "/api/notify", "_post_api_notify",
                  auth="header", body="form", resp="json", name="/api/notify"),
-    # 권한 창 폰 답(이슈 #1992) — 세션 훅(`perm-ask.py`)이 요청을 만들고 마감에 닫는다. 답하기(`/perm/<키>/answer`)는 키가 자격이라 표 밖 갈래다.
+    # 권한 요청 폰 답(이슈 #1992) — 세션 훅(`perm-ask.py`)이 요청을 만들고 마감에 닫는다. 답하기(`/perm/<키>/answer`)는 키가 자격이라 표 밖 갈래다.
     routes.Route("POST", "exact", "/api/perm", "_post_api_perm",
                  auth="header", body="json", resp="json", max_bytes=permask.MAX_BODY_BYTES,
                  name="/api/perm"),
     routes.Route("POST", "pred", permask.is_expire_call, "_post_api_perm_expire",
                  auth="header", body="none", resp="json", name="/api/perm/<id>/expire"),
-    # 질문 카드를 터미널에서 먼저 답했다(이슈 #2112) — 훅이 행을 조용히 닫는다.
+    # 그 도구 호출이 이미 끝났다(이슈 #2112·#20020) — 훅이 행을 조용히 닫는다. 본문은 비거나 까닭 JSON 이다.
     routes.Route("POST", "pred", permask.is_terminal_call, "_post_api_perm_terminal",
-                 auth="header", body="none", resp="json", name="/api/perm/<id>/terminal"),
+                 auth="header", body="json", resp="json", max_bytes=permask.TERM_BODY_BYTES,
+                 name="/api/perm/<id>/terminal"),
     # 저장소 등록(이슈 #1153) — `bin/repo` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
     routes.Route("POST", "prefix", "/api/repos/", "_post_api_repos",
                  auth="header", body="form", resp="json", name="/api/repos/<action>"),
@@ -3308,7 +3312,7 @@ class Handler(BaseHTTPRequestHandler):
                 if out is None:
                     return
                 code, body = out
-            elif u.path == "/" and not u.query and entry and ui.home_path() != "/":
+            elif u.path == "/" and (u.query == HOME_OPEN or (not u.query and entry)) and ui.home_path() != "/":
                 # 첫 화면(이슈 #20010) — 바깥에서 연 관제소 주소만 고른 화면으로 보낸다(`entry_nav`). 앱 안 「지금」 링크(`/`)는
                 # 이 관제소 화면에서 온 것이라 아래 갈래로 가서 지금 화면이 선다. 질의 붙은 `/`(담기 뒤 `?added=`)도 지금 화면이다.
                 self._redirect(ui.home_path())
@@ -4347,10 +4351,10 @@ class Handler(BaseHTTPRequestHandler):
                 # 30초 자동 재조회 조각(web/sessions.js) — 목록 묶음만. 펼친 행은 JS 가 그대로 둔다.
                 code, body = 200, sessionlist.render_list_fragment(q)
             elif u.path.startswith("/perm/"):
-                self._get_perm_page(u)           # 권한 창 답하는 화면(이슈 #1992) — 토큰 없이, 키가 자격
+                self._get_perm_page(u)           # 권한 요청에 답하는 화면(이슈 #1992) — 토큰 없이, 키가 자격
                 return
             elif u.path == "/api/perm" or u.path.startswith("/api/perm/"):
-                self._get_api_perm(u)            # 권한 창 상태(이슈 #1992) — 헤더 토큰
+                self._get_api_perm(u)            # 권한 요청 상태(이슈 #1992) — 헤더 토큰
                 return
             elif u.path == "/api/issues" or u.path.startswith("/api/issues/"):
                 # 세션·스크립트 계약(이슈 #189 6항, bin/issue) — 토큰은 헤더
@@ -5120,7 +5124,7 @@ class Handler(BaseHTTPRequestHandler):
             return body
 
     def _perm_db(self, fn, *args):
-        """권한 창 한 건을 DB 하나로 처리한다 → `fn(conn, *args)` 의 값. 예외는 부르는 쪽이 접는다."""
+        """권한 요청 한 건을 DB 하나로 처리한다 → `fn(conn, *args)` 의 값. 예외는 부르는 쪽이 접는다."""
         conn = tracker.connect()
         try:
             return fn(conn, *args)
@@ -5128,7 +5132,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def _post_api_perm(self, u, length):
-        """POST /api/perm — 권한 창 요청 만들기(이슈 #1992). 헤더 토큰은 표가 이미 쟀다. 본문은 훅 입력 JSON, 응답은
+        """POST /api/perm — 권한 요청 만들기(이슈 #1992). 헤더 토큰은 표가 이미 쟀다. 본문은 훅 입력 JSON, 응답은
         `{"id","key","expires_at","ttl_sec","notified","wait"}` — 키는 이 응답에만 실린다."""
         data = self.rfile.read(length) if length else b""
         if len(data) != length:
@@ -5155,11 +5159,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
     def _post_api_perm_terminal(self, u, length):
-        """POST /api/perm/<id>/terminal — 훅이 질문 카드의 터미널 답을 보고 부른다(이슈 #2112). 알림 없이 닫는다. 응답
-        `{"state","reason"}`(답이 이미 있으면 그 답)."""
+        """POST /api/perm/<id>/terminal — 훅이 그 도구 호출이 이미 끝난 것을 보고 부른다(이슈 #2112·#20020). 본문은 비거나 JSON
+        `{"why"}` 다. 알림 없이 닫는다. 응답 `{"state","reason"}`(답이 이미 있으면 그 답)."""
         rid = int(permask.API_TERM_RE.fullmatch(u.path).group(1))
+        raw = self.rfile.read(length) if length else b""
         try:
-            code, obj = self._perm_db(permask.api_terminal, rid)
+            code, obj = self._perm_db(permask.api_terminal, rid, raw)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             code, obj = 500, {"error": f"닫지 못했다: {e.__class__.__name__}"}
@@ -5167,7 +5172,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
     def _get_api_perm(self, u):
-        """GET /api/perm/<id> — 훅이 3초마다 답을 읽는다. 헤더 토큰을 여기서 잰다(GET 사슬의 `/api/` 관례)."""
+        """GET /api/perm/<id> — 훅이 3초마다 답을 읽고, 그것이 요청의 맥박이다(`permask.api_state`). 헤더 토큰을 여기서 잰다
+        (GET 사슬의 `/api/` 관례). 아직 답이 없는 응답은 감사 로그에 안 적는다 — 권한 요청 하나가 3일까지 기다려 줄이 수만이 된다."""
         if not auth.header_ok(self.headers):
             _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
             self._send_json(403, '{"error": "토큰 불일치"}')
@@ -5181,7 +5187,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 code, obj = 500, {"error": f"읽지 못했다: {e.__class__.__name__}"}
-        _log("GET", self.path, True, code)
+        if code != 200 or obj.get("state") != "pending":
+            _log("GET", self.path, True, code)
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
     def _send_perm_page(self, method, code, body):
@@ -5934,7 +5941,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._run_post_route(route, u, length)
                 return
             if u.path.startswith("/perm/"):
-                # 권한 창 답하기(이슈 #1992) — 토큰 없는 유일한 POST 갈래다. 키가 자격이고 `/perm/<키>/answer` 꼴만
+                # 권한 요청에 답하기(이슈 #1992) — 토큰 없는 유일한 POST 갈래다. 키가 자격이고 `/perm/<키>/answer` 꼴만
                 # 받는다(그 밖은 404). 다른 경로가 이 갈래로 토큰 없이 열리지 않는다는 그물은 tests/test_permask_console.py.
                 self._post_perm_answer(u, length)
                 return

@@ -22,7 +22,8 @@ var ICON = (function(){
   } catch (e) { return ''; }
 })();
 
-function home(){ return self.registration.scope; }
+/* 갈 곳 없는 알림이 여는 주소 — 고른 첫 화면(이슈 #20025). 워커가 연 이동은 앱 안 링크와 머리가 같아 서버가 못 가르므로 표지를 단다 */
+function home(){ return self.registration.scope + '?open=1'; }
 
 var EV_BOX = 'wp-events', EV_MAX = 50;
 

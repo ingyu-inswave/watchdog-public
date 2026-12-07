@@ -887,7 +887,7 @@ CREATE TABLE IF NOT EXISTS merge_submission (
   created TEXT NOT NULL, updated TEXT NOT NULL,
   hold_at TEXT, gate_work TEXT, uncertain TEXT);
 CREATE INDEX IF NOT EXISTS idx_merge_submission_open ON merge_submission(executor, repo, state);
--- perm_ask: 권한 창 폰 답(이슈 #1992, `permask`) — 백그라운드 세션이 권한 창에 선 요청 한 건. 1회용 키는 sha256
+-- perm_ask: 권한 요청 폰 답(이슈 #1992, `permask`) — 백그라운드 세션이 사람 승인을 기다리는 요청 한 건. 1회용 키는 sha256
 --   hex(`key_hash`)만 두고 원문은 저장하지 않는다. state: pending → allow | deny | expired. 시각은 `_now()` 꼴(로컬).
 --   개인 모드에서만 행이 생긴다.
 CREATE TABLE IF NOT EXISTS perm_ask (
@@ -900,9 +900,12 @@ CREATE TABLE IF NOT EXISTS perm_ask (
   command TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT '',
   answered_at TEXT, answered_ua TEXT NOT NULL DEFAULT '',
-  answers TEXT NOT NULL DEFAULT '', can_answer INTEGER NOT NULL DEFAULT 0);
+  answers TEXT NOT NULL DEFAULT '', can_answer INTEGER NOT NULL DEFAULT 0, seen_at TEXT,
+  late_why TEXT NOT NULL DEFAULT '');
 -- answers·can_answer(이슈 #2112 설계 5.6) — 질문 카드(AskUserQuestion)의 패널 답(JSON 글)과 「답을 받을 수 있는
 --   카드 요청」 표지. 칸이 answered_ua 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
+-- seen_at(이슈 #20020) — 이 요청을 기다리는 훅이 마지막으로 물은 시각(맥박, 권한 요청만). 아직 안 물었으면 NULL 이고 created_at 으로 읽는다.
+-- late_why(이슈 #20020) — 사람 답(allow·deny)이 닿기 전에 요청이 끝난 까닭(`permask.CLOSE_REASONS` 의 글). 비었으면 늦지 않았다.
 -- session_ctl: 세션 대화 패널의 멈춤·끄기 요청 기록(이슈 #2112 설계 5.7, `sessionctl`). kind stop|kill, state
 --   asked → cleared(풀림 1, 사람 행동 라우트) | cancelled(멈춤 취소) | failed(끄기 요청이 안 닿음). 문이 지운 풀림 2 와
 --   세션 끝은 행을 안 고친다 — 멈춤이 걸려 있는지의 정본은 표식 파일이다. turn_prompt_id 는 그때 열린 턴의 key(없으면
@@ -1258,10 +1261,12 @@ _MIGRATE_COLS = {
     "human_todo": (
         ("done_login", "TEXT NOT NULL DEFAULT ''"),
     ),
-    # 질문 카드 답(이슈 #2112) — CREATE TABLE 끝과 같은 차례. 옛 행은 빈 답·권한 요청(0)으로 남는다.
+    # 질문 카드 답(이슈 #2112)과 훅 맥박·늦은 답 까닭(이슈 #20020) — CREATE TABLE 끝과 같은 차례. 옛 행은 빈 답·권한 요청(0)·맥박 없음이다.
     "perm_ask": (
         ("answers", "TEXT NOT NULL DEFAULT ''"),
         ("can_answer", "INTEGER NOT NULL DEFAULT 0"),
+        ("seen_at", "TEXT"),
+        ("late_why", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_dep": (
         # AI 제안 의존(이슈 #703) — 1 이면 아직 사람이 승인 안 한 제안이다.

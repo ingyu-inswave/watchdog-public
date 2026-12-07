@@ -1,4 +1,4 @@
-"""권한 창 폰 답 — 콘솔 경로 넷(이슈 #1992). 진짜 소켓(`LiveConsole`)으로 라우트 사슬을 지난다.
+"""권한 요청 폰 답 — 콘솔 경로 넷(이슈 #1992). 진짜 소켓(`LiveConsole`)으로 라우트 사슬을 지난다.
 
 지키는 것: `/api/perm*` 셋은 헤더 토큰 없이 403 · `/perm/<키>` GET 과 `/perm/<키>/answer` POST 는 토큰 없이 되고 틀린 키는
 404 · 답한 뒤 GET 화면에 명령 전문이 없다 · 화면·로그에 공유 토큰과 키가 새지 않는다 · 토큰 없이 열리는 POST 는
@@ -21,7 +21,7 @@ FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 CMD = "bash -c 'cat <<EOF\n$$(id)\nEOF'"
 HOOK_INPUT = {"session_id": "0f0e0d0c-1111-4222-8333-944455556666", "session_name": "probe",
               "agent_type": "Explore", "cwd": "/tmp/w", "tool_name": "Bash",
-              "tool_input": {"command": CMD, "description": "d"}}
+              "tool_input": {"command": CMD, "description": "d"}, "watch": 1}
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def _create(lc):
     s, _h, text = lc.request("POST", "/api/perm", _tok(JSON), json.dumps(HOOK_INPUT).encode())
     assert s == 200, text
     obj = json.loads(text)
-    assert set(obj) == {"id", "key", "expires_at", "ttl_sec", "notified", "wait"} and obj["ttl_sec"] == permask.TTL_SEC
+    assert set(obj) == {"id", "key", "expires_at", "ttl_sec", "notified", "wait"} and obj["ttl_sec"] == permask.MAX_TTL_SEC
     assert obj["notified"] is True
     return obj
 
@@ -95,7 +95,7 @@ def test_page_and_answer_without_token(live):
     assert s == 200 and "거절했다" in page and TOKEN not in page
     assert _state(lc, obj["id"]) == (200, {"state": "deny", "reason": "위험", "answers": {}})
     s, _h, page = _answer(lc, key, "allow")                                    # 두 번째 답은 거절 화면
-    assert s == 409 and "이미 답했거나 만료된 요청" in page
+    assert s == 409 and "이미 답한 요청" in page
     assert _state(lc, obj["id"])[1]["state"] == "deny"
     s, _h, page = lc.request("GET", f"/perm/{key}")
     assert s == 200 and "거절함" in page and "$$(id)" not in page and "probe" in page
@@ -122,7 +122,7 @@ def test_expire_route(live):
     s, _h, text = lc.request("POST", f"/api/perm/{obj['id']}/expire", _tok())
     assert (s, json.loads(text)) == (200, {"state": "expired", "reason": ""})
     assert _answer(lc, obj["key"], "allow")[0] == 409
-    assert [n["title"] for n in sent][-1].startswith("권한 창 30분 지나 터미널로 넘김")
+    assert [n["title"] for n in sent][-1].startswith("권한 요청 마감 지남")
     s, _h, _t = lc.request("POST", "/api/perm/999999/expire", _tok())
     assert s == 404
 
@@ -140,6 +140,34 @@ def test_terminal_route_needs_the_header_token(live):
     assert len(sent) == 1                                                       # 첫 알림뿐 — 닫기는 조용하다
     s, _h, _t = lc.request("POST", "/api/perm/999999/terminal", _tok())
     assert s == 404
+
+
+@pytest.mark.parametrize("body,reason", [
+    (b'{"why": "answered"}', permask.TERMINAL_REASON), (b'{"why": "denied"}', permask.DENIED_REASON),
+    (b'{"why": "gone"}', permask.GONE_REASON),
+    (b'{"why": "new-word"}', permask.TERMINAL_REASON), (b'{"why": ["denied"]}', permask.TERMINAL_REASON),
+    (b"[1]", permask.TERMINAL_REASON), (b"not json", permask.TERMINAL_REASON)])
+def test_terminal_route_reads_the_reason(live, body, reason):
+    """본문은 JSON `{"why"}` 다(이슈 #20020). 모르는 값·못 읽는 본문은 터미널 답으로 읽는다."""
+    lc, _sent = live
+    obj = _create(lc)
+    s, _h, text = lc.request("POST", f"/api/perm/{obj['id']}/terminal", _tok(JSON), body)
+    assert (s, json.loads(text)) == (200, {"state": "expired", "reason": reason})
+    s, _h, _t = lc.request("POST", f"/api/perm/{obj['id']}/terminal", _tok(JSON), b"x" * (permask.TERM_BODY_BYTES + 1))
+    assert s == 413
+
+
+def test_pending_polls_stay_out_of_the_ops_log(live):
+    """3초마다 오는 「아직 답 없음」은 감사 로그에 안 적는다 — 요청 하나가 3일을 기다린다. 답이 실린 응답은 적는다."""
+    lc, _sent = live
+    obj = _create(lc)
+    for _ in range(3):
+        _state(lc, obj["id"])
+    _answer(lc, obj["key"], "allow")
+    _state(lc, obj["id"])
+    with open(console.OPS_LOG, encoding="utf-8") as f:
+        log = f.read()
+    assert log.count("GET /api/perm/") == 1
 
 
 def test_only_the_answer_route_is_open_without_a_token(live):

@@ -1,5 +1,5 @@
 {
-  "description": "관제소 세션 훅 아홉 — 붙은 이슈 주입, 코드 코멘트 우편함, 워크트리 삭제 가드(옛 settings.json 배치 그대로), 권한 창 폰 답과 heredoc 안 $$( 막기(이슈 #1992), 관제소 멈춤 문(이슈 #2112), 팀 규칙 한 겹(이슈 #2294 판 D)",
+  "description": "관제소 세션 훅 아홉 — 붙은 이슈 주입, 코드 코멘트 우편함, 워크트리 삭제 가드(옛 settings.json 배치 그대로), 권한 요청 폰 답과 heredoc 안 $$( 막기(이슈 #1992), 관제소 멈춤 문(이슈 #2112), 팀 규칙 한 겹(이슈 #2294 판 D)",
   "hooks": {
     "SessionStart": [
       {
@@ -102,8 +102,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\"",
-            "timeout": 43260
+            "command": "test -f \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\" && exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/perm-ask.py\"",
+            "timeout": 259260
           }
         ]
       }

@@ -607,7 +607,7 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>"
              f"<script>{ui.NEXT_JS}</script>"
              f"<script>{ui.MERGE_BAND_JS}</script>")
-    return ui.page(TITLE, body, active="/", fresh="issues decisions")
+    return ui.page(TITLE, body, active="/", fresh="issues decisions perms")
 
 
 def render_cards_fragment(token, *, now=None):

@@ -1318,33 +1318,34 @@ def _reg_of(reg, sid, bg=""):
     return next((x for x in reg if (bg and x.get("bg") == bg) or (sid and x.get("sid") == sid)), {})
 
 
+PERM_FRESH_S = 10                  # 권한 요청에 답한 뒤 이만큼은 등록부의 「기다림」이 늦은 것이다(훅은 3초마다 묻는다)
+
+
 def _perm_rows(conn, sids, now):
-    """이 세션들의 권한 물음(`perm_ask`) — id 새것부터 5개. `late` 는 기한이 지났는데 아직 안 닫힌 것
-    (`expired` 이거나 `pending` 인데 `expires_at <= 지금`, `now` 는 epoch 초). `created_at` 은 지금 줄의
-    「권한 확인」 판정(열린 도구 뒤에 만든 행인가)이, `session_id`·`tool_name`·`tool_input`·`command` 는 붙박이의
-    권한 확인 보기·카드 마감·다른 세션 줄이 쓴다. 카드 칸(`can_answer`·`answers`·`reason`·`answered_ua`, 이슈 #2112 판 2)도
-    싣는다 — 도장은 `answered_ua` 로 늦은 답의 잡기(`permask.claim_late`)를 같은 초 마감 뒤에도 본다. 읽기만 한다."""
-    sids = [x for x in sids if x]
-    if not sids:
+    """이 세션들의 요청(`perm_ask` — 권한 요청과 질문 카드) 행, 새것부터(`permask.recent_of`). `state` 는 **지금 본 상태**다 — 마감이
+    지났거나 훅의 맥박이 끊긴 권한 요청은 표에 `pending` 이어도 `expired` 다(이슈 #20020). `late` 는 닫혔나(`expired`), `fresh` 는 사람이
+    방금 답해(`PERM_FRESH_S`) 세션이 아직 그 답을 읽는 중일 수 있나다. `now` 는 epoch 초. 도장은 `answered_ua` 로 늦은 카드 답의
+    잡기(`permask.claim_late`)를 같은 초 마감 뒤에도 본다. 읽기만 한다."""
+    if not any(sids):
         return []
     import permask
-    here = time.strftime(permask.STAMP, time.localtime(now))
-    rows = conn.execute(
-        "SELECT id, state, answered_at, expires_at, created_at, session_id, tool_name, tool_input, command, can_answer,"
-        " answers, reason, answered_ua FROM perm_ask WHERE session_id IN (%s)"
-        " ORDER BY id DESC LIMIT 5" % ",".join("?" * len(sids)), sids).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["late"] = d["state"] == "expired" or (d["state"] == "pending" and d["expires_at"] <= here)
-        out.append(d)
+    out = permask.recent_of(conn, list(sids), now=datetime.datetime.fromtimestamp(int(now)))
+    for d in out:
+        d["late"] = d["state"] == "expired"
+        e = transcript._local_epoch(d["answered_at"]) if d["state"] in permask.DECISIONS else None
+        d["fresh"] = e is not None and now - e < PERM_FRESH_S
     return out
+
+
+def perm_stamp(conn, sids, now):
+    """도장에 넣는 요청 재료 — 요청이 열리거나 닫히거나 맥박이 끊기거나 답이 읽힐 때가 지나면 바뀐다. 대화 면 도장(`talkview`)도 쓴다."""
+    return [(r["id"], r["state"], r["answered_at"], r["answered_ua"], r["fresh"]) for r in _perm_rows(conn, sids, now)]
 
 
 def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     """조각이 달라졌나를 싸게 재는 도장(이슈 #2112). 같은 도장이면 같은 조각이다 — 기다림 요청이 0.2초마다
     다시 재서 달라졌을 때만 조각을 다시 그린다. 앞부분이 그 세션의 등록부 `status`(산 행 없음 `-`, 목록을
-    못 읽음 `?`)라 바깥이 busy→idle 도 앞부분만으로 읽는다. SELECT 다섯(글 행 집계·상태 요약·권한 물음·멈춤 끄기 요청 둘)과
+    못 읽음 `?`)라 바깥이 busy→idle 도 앞부분만으로 읽는다. SELECT 다섯(글 행 집계·상태 요약·권한 요청과 질문 카드·멈춤 끄기 요청 둘)과
     `stat`·`listdir`(멈춤 표식·cap 포함), 깨우기 일 판 번호(메모리)뿐이고 아무것도 쓰지 않는다 — GET 안에서 돈다.
     `now` 는 epoch 초(기본 지금)."""
     mine = _reg_of(reg, sid)
@@ -1364,8 +1365,7 @@ def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     states = conn.execute(
         "SELECT state, COUNT(*), SUM(id) FROM issue_session_chat WHERE issue_id=? AND sid=? GROUP BY state ORDER BY state",
         (int(iid), sid)).fetchall()
-    perms = [(r["id"], "expired" if r["late"] else r["state"], r["answered_at"], r["answered_ua"])
-             for r in _perm_rows(conn, list(sids), time.time() if now is None else now)]
+    perms = perm_stamp(conn, list(sids), time.time() if now is None else now)
     agent = _agent_of(sid, agents)
     # 멈춤·끄기 요청(설계 5.7) — 마지막 id·MAX(updated) 에 상태 요약을 더한다(같은 초 asked→failed 도 옮긴다, F11 꼴)
     ctl = conn.execute("SELECT MAX(id), MAX(updated) FROM session_ctl WHERE sid=?", (sid,)).fetchone()
@@ -1707,7 +1707,7 @@ def _tool_media(e, *, iid, sid, sent):
 
 def _tool_html(e, *, key, now_kind, now_tool_id, cut=False, card=False, gist=transcript.tool_gist, sid="", iid=None,
                sent=None):
-    """도구 한 줄(시안 `lnTool`). 열린 카드는 「질문 카드」·첫 물음 header·「아래에서 답한다」, 기다리는 권한 확인은
+    """도구 한 줄(시안 `lnTool`). 열린 카드는 「질문 카드」·첫 물음 header·「아래에서 답한다」, 기다리는 권한 요청은
     「아래에서 확인」, 오류는 「오류」. `.out`(입력 전문 + 결과 앞 OUT_MAX 줄)은 늘 싣고 CSS 가 `.open` 일 때만 보인다.
     `cut` 은 끊긴 턴(끝 행 없음 + 등록부에 산 행 없음)이다 — 결과 없는 도구는 도는 것이 아니라 「끊김」이다(R15, 판단 글.
     레지스트리와 기록이 어긋나면 레지스트리를 따른다).
@@ -2083,21 +2083,25 @@ def render_log(rows, chats, lads, *, iid, files, alive, now_kind="", now_tool_id
 
 
 def _open_perm(conn, sid, tool, now):
-    """열린 도구 `tool` 을 붙든 이 세션의 권한 물음 행 — 이 세션의 마지막 `perm_ask` 행이 그 도구 시각에 또는 뒤에
-    만들어졌고 아직 답이 없으면(`pending`, 기한 지남 `late` 포함 — 마감이 지나 닫힌 `expired` 도 든다) 그 행, 아니면
-    None. 지금 줄의 「권한 확인」 판정과 권한 확인 보기·카드 마감이 이 한 행을 함께 쓴다 — 대기 행만 보면 마감 지난
-    행이 「권한 확인(터미널)」로 떨어져 「마감 지남」을 못 그린다(설계 결정 40)."""
-    if not tool:
-        return None
-    prow = next(iter(_perm_rows(conn, [sid], now)), None)
-    if not prow or not (prow["state"] == "pending" or prow["late"]):
-        return None
-    te = transcript._epoch(tool["ts"])
-    ce = transcript._local_epoch(prow["created_at"])
-    return prow if te is not None and ce is not None and ce >= int(te) else None
+    """이 세션이 붙들고 있는 권한 요청 → `(행 | None, 방금 답했나)`. 지금 줄의 「권한 요청」 판정과 그 보기가 이 한 행을 함께 쓴다.
+    - 열린 요청이 있으면 가장 오래 기다린 것이다. 부모 기록에 열린 도구가 없어도(subagent 의 요청) 그렇다(이슈 #20020).
+    - 없으면 열린 도구 `tool` 뒤에 만들어져 답 없이 닫힌 마지막 요청(마감·맥박 끊김) — 등록부가 아직 기다린다고 하면 「기다림이
+      끝났다」를 그린다(설계 결정 40). 터미널 답과 자동 거절은 끝난 일이라 뺀다.
+    - 둘째 값은 마지막 요청에 사람이 방금 답했나다 — 그동안 등록부의 「기다림」은 늦은 값이다."""
+    import permask
+    rows = [r for r in _perm_rows(conn, [sid], now) if not r["can_answer"]]
+    still = [r for r in rows if r["state"] == "pending"]
+    if still:
+        return still[-1], False
+    last = rows[0] if rows else None
+    if last is None or last["state"] != "expired" or not tool:
+        return None, bool(last and last["fresh"])
+    te, ce = transcript._epoch(tool["ts"]), transcript._local_epoch(last["created_at"])
+    mine = te is not None and ce is not None and ce >= int(te)
+    return (last if mine and last["reason"] not in (permask.TERMINAL_REASON, permask.DENIED_REASON) else None), False
 
 
-# ── 붙박이: 지금 줄·질문 카드·권한 확인·다른 세션 기다림(이슈 #2112 설계 5.2·5.12, 시안 `nowLine`·`cardBlock`·
+# ── 붙박이: 지금 줄·질문 카드·권한 요청·다른 세션 기다림(이슈 #2112 설계 5.2·5.12, 시안 `nowLine`·`cardBlock`·
 # `permBlock`·`panel`) ──────────────────────────────────────────────────────
 # 지금 줄의 [멈춤]·[멈춤 취소]·[세션 끄기]는 판 2(Task 9a)가 달았다. [답 보내기]·「다른 답」·「하나도 안 고름」·작성칸 접기는
 # 판 2 가 카드 자리(이음매 주석)에 단다.
@@ -2134,7 +2138,7 @@ NOW_TEXT = {
     "held": "승인 대기 — accept 없이 뜬 옛 세션이다. 승인은 이 패널 밖 — PC 터미널에서 claude attach 로 붙어 하거나 새로 띄운다",
     "ask": "세션이 글로 물었다 — 아래 칸에 답을 쓴다",
     "wait": "무엇을 묻는지 아직 기록에 안 보인다 — 계속 안 보이면 PC 터미널에서 claude attach 로 붙어 본다",
-    "perm_term": "권한 확인을 기다린다 — 이 물음은 권한 창에 안 왔다. PC 터미널에서 claude attach 로 붙어 답한다",
+    "perm_term": "권한 요청을 기다린다 — 이 요청은 승인 화면이 없다. PC 터미널에서 claude attach 로 붙어 답한다",
     "unknown": "상태를 아직 못 받았다",
     "new": "막 떴다 — 상태가 아직 안 왔다. 보낸 글은 뜨는 대로 읽는다",
     "shell": "백그라운드 작업(셸 명령·subagent)을 기다리는 중 — 끝나면 세션이 이어 간다",
@@ -2193,14 +2197,14 @@ def _up(ms):
 
 
 def _is_late(row, now):
-    """권한 물음 행의 마감이 지났나 — 닫혔거나(`expired`) 닫히지 않은 채 기한이 지났거나(`late`, `_perm_rows` 행만 단다)
+    """요청 행의 마감이 지났나 — 닫혔거나(`expired`) 닫히지 않은 채 기한이 지났거나(`late`, `_perm_rows` 행만 단다)
     마감 시각이 지금보다 앞이다. 카드 행(`permask.card_of`)은 `late` 칸 없이 지금 본 상태(`expired`)로 온다."""
     e = transcript._local_epoch(row["expires_at"])
     return bool(row.get("late")) or row.get("state") == "expired" or (e is not None and e <= now)
 
 
 def _due_html(row, now):
-    """권한 물음 행의 마감(시안 `dueHtml`) — 남았으면 「마감까지 <b></b>」(남은 분·초는 패널 JS 가 `data-t0` 로 센다 — 지금
+    """질문 카드 행의 마감(시안 `dueHtml`) — 남았으면 「마감까지 <b></b>」(남은 분·초는 패널 JS 가 `data-t0` 로 센다 — 지금
     시각으로 채우면 지문이 시각을 따라 움직인다, R20), 지났으면 「마감 지남 · HH:MM」. 마감을 못 읽으면 ''."""
     e = transcript._local_epoch(row["expires_at"])
     if e is None:
@@ -2213,17 +2217,9 @@ def _due_html(row, now):
             '마감까지 <b></b></span>')
 
 
-def _link_btn(href, label, tip, cls="btn sm ghost"):
-    """다른 화면을 여는 단추(`open_in_new`) — 주소가 없으면 ''."""
-    if not href:
-        return ""
-    return (f'<a class="{cls}" href="{ui.addr(ui.esc(href))}" target="_blank" rel="noopener" title="{ui.esc(tip)}">'
-            f'{ui.icon("open_in_new")}{label}</a>')
-
-
 def _now_html(nl):
     """지금 줄 하나(시안 `nowLine`) — `data-kind` 는 지금 줄 종류다(합격 측정이 `.now[data-kind]` 를 잰다).
-    기다림·권한 확인(터미널)·승인 대기 줄의 웹 터미널 [답하기]·[터미널] 단추는 걷었다(이슈 #2395).
+    기다림·권한 요청(터미널)·승인 대기 줄의 웹 터미널 [답하기]·[터미널] 단추는 걷었다(이슈 #2395).
     작업 중 갈래(`sub`)는 이름과 글만 바꾼다: 끄는 중은 단추 없음, 멈추는 중은 [멈춤 취소]·[세션 끄기], 그 밖 작업 중은
     [멈춤]. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
     kind, sub = nl["kind"], nl.get("sub") or ""
@@ -2500,19 +2496,11 @@ def _card_html(tool, prow, *, now, mode):
             + f'{tabs}</div>{"".join(panes)}<div class="cq-act">{act}</div></div>')
 
 
-def _perm_url(conn, rid):
-    """알림 원장이 그 권한 물음에 실은 권한 창 주소(`permask._notify_ask`) — 없거나 주소 꼴이 아니면 ''."""
-    row = conn.execute("SELECT url FROM notification WHERE dedup=? ORDER BY id DESC LIMIT 1",
-                       (f"perm_ask:{rid}",)).fetchone()
-    url = str(row[0] or "") if row else ""
-    if url.startswith("//"):                    # 프로토콜 상대 주소는 받지 않는다
-        return ""
-    return url if url.startswith(("https://", "http://", "/")) else ""
-
-
 def _perm_html(conn, prow, *, now):
-    """권한 확인 보기(시안 `permBlock`) — 무엇을 허락해 달라는지 전문을 보인다. 승인은 이 패널 밖(권한 창)이고,
-    마감이 지나면 권한 창 기다림이 끝났다고 말하고 단추를 내린다(웹 터미널 [터미널] 단추는 이슈 #2395 에서 걷었다)."""
+    """권한 요청 보기(시안 `permBlock`) — 무엇을 허락해 달라는지 전문을 보인다. 승인·거절은 이 패널 밖(승인 화면)이고,
+    승인 화면이 더 받지 않으면 그렇다고 말하고 단추를 내린다(웹 터미널 [터미널] 단추는 이슈 #2395 에서 걷었다)."""
+    import permask
+    import sessionlist as sl        # 함수 안 — 행 동작의 이름·아이콘만 빌린다
     try:
         inp = json.loads(prow["tool_input"] or "{}")
     except ValueError:
@@ -2520,18 +2508,22 @@ def _perm_html(conn, prow, *, now):
     desc = inp.get("description") if isinstance(inp, dict) else None
     cmd = prow["command"] or (json.dumps(inp, ensure_ascii=False, indent=2) if isinstance(inp, dict) and inp
                               else str(prow["tool_input"] or ""))
-    due = _due_html(prow, now)
     late = _is_late(prow, now)
-    note = ('<div class="cq-note"><b>권한 창의 기다림이 끝났다.</b> 세션이 아직 이 명령을 기다리면 터미널 대화상자에 '
-            '남아 있다. 승인은 이 패널 밖이다.</div>' if late else "")
+    since = transcript._local_epoch(prow["created_at"])
+    due = "" if late or since is None else f'<span class="due">기다린 지 {_up(since * 1000)}</span>'
+    path = "" if late else permask.perm_path(conn, prow["id"])
+    note = ('<div class="cq-note"><b>승인 화면이 더 받지 않는다.</b> 세션이 아직 이 명령을 기다리면 터미널 대화상자에 '
+            '남아 있다 — PC 터미널에서 claude attach 로 붙어 답한다.</div>' if late else "")
     meta = ("이 블록은 세션이 이 기다림을 벗어나면(다음 일로 가거나 꺼지면) 기록의 한 줄로 내려간다." if late
-            else "세션이 이 명령을 돌려도 되는지 묻는다. 승인·거절은 이 패널 밖이다 — 권한 창에서 한다.")
-    btn = ("" if late
-           else _link_btn(_perm_url(conn, prow["id"]), "권한 창", "알림이 여는 관제소 권한 창", cls="btn sm"))
-    return (f'<div class="cq perm{" late" if late else ""}" data-tid="p:{prow["id"]}" role="group" aria-label="권한 확인"><div class="cq-head">'
+            else "명령 전문을 읽고 승인하거나 거절하는 자리는 승인 화면이다." if path
+            else "승인 화면 주소를 찾지 못했다 — PC 터미널에서 claude attach 로 붙어 답한다.")
+    btn = (f'<a class="btn sm" href="{ui.esc(ui.addr(path))}" title="{sl.PERM_TIP}">{ui.icon(sl.PERM_ICON)}{sl.PERM_LABEL}</a>'
+           if path else "")
+    who = (f'<p class="meta">이 세션이 띄운 서브에이전트({ui.esc(prow["agent_type"])})가 묻는다</p>' if prow.get("agent_type") else "")
+    return (f'<div class="cq perm{" late" if late else ""}" data-tid="p:{prow["id"]}" role="group" aria-label="권한 요청"><div class="cq-head">'
             f'<div class="cq-top"><span class="k">{ui.icon("contact_support")}나를 기다림</span>'
-            f'<span class="h2">권한 확인 · {ui.esc(prow["tool_name"] or "도구")}</span>{due}</div>{note}</div>'
-            '<div class="pm-body">' + (f'<p class="desc">{ui.esc(desc)}</p>' if isinstance(desc, str) and desc else "")
+            f'<span class="h2">권한 요청 · {ui.esc(prow["tool_name"] or "도구")}</span>{due}</div>{note}</div>'
+            f'<div class="pm-body">{who}' + (f'<p class="desc">{ui.esc(desc)}</p>' if isinstance(desc, str) and desc else "")
             + f'<pre class="cmdbox">{ui.esc(cmd)}</pre></div>'
             f'<div class="cq-act"><span class="meta">{meta}</span><span class="btns">{btn}</span></div></div>')
 
@@ -2560,11 +2552,11 @@ def _killdata_html(kd):
 
 
 def render_mid(conn, nl, *, prow, now, keys, killdata=None, late=None):
-    """붙박이 가운데(`.sc-mid`, 열쇠 `mid`) — 질문 카드·권한 확인 보기가 서면 지금 줄 자리를 차지하고, 아니면 지금 줄.
+    """붙박이 가운데(`.sc-mid`, 열쇠 `mid`) — 질문 카드·권한 요청 보기가 서면 지금 줄 자리를 차지하고, 아니면 지금 줄.
     패널 JS 가 `.sc-midslot` 으로 옮겨 지문이 바뀔 때만 바꾼다. 배경 서브에이전트 줄은 지문 밖(`render_sub`)이다 — 판 2
     카드는 대화형이라 서브에이전트 도구가 바뀔 때마다 카드 노드가 갈리면 초점이 흔들린다. `killdata`(`kill_data`)가 있으면
     끄기 확인 칸이 읽는 숨은 칸을 지문 안에 싣는다. `prow` 는 카드면 그 카드의 답을 받는
-    행(`_card_row`), 권한 확인이면 `_open_perm` 행이다. `late`(`_late_card`)가 있으면 지금 줄이 카드가 아니고
+    행(`_card_row`), 권한 요청이면 `_open_perm` 행이다. `late`(`_late_card`)가 있으면 지금 줄이 카드가 아니고
     `LATE_HIDDEN_KINDS`(종료됨·새 세션·깨우는 중)도 「끄는 중」도 아닐 때 그 카드를 `late` 꼴로 그린다(결정 19, R8)."""
     if nl["kind"] == "card" and nl.get("tool"):
         view = _card_html(nl["tool"], prow, now=now, mode=card_mode(prow))
@@ -2601,22 +2593,26 @@ def _owait_what(row, due):
             closes = time.strftime("%H:%M:%S", time.localtime(due))
             tick = f' · <span class="due" data-t0="{int(due * 1000)}" data-tk="due" aria-live="off" title="{closes} 에 마감"></span>'
         return (f"질문 카드 · 물음 {n}개" if n else "질문 카드") + tick
-    return ui.esc(f"권한 확인 · {row['tool_name'] or '도구'}")
+    return ui.esc(f"권한 요청 · {row['tool_name'] or '도구'}")
 
 
 def _owait_html(conn, pairs, sid, reg_rows, now):
-    """다른 세션 줄(설계 5.12, 시안 `owait`) — 같은 이슈의 다른 세션 가운데 등록부 `waiting` 만 센다. 하나면 이름과
+    """다른 세션 줄(설계 5.12, 시안 `owait`) — 같은 이슈의 다른 세션 가운데 등록부가 `waiting` 이거나 열린 권한 요청이 있는 산 세션을
+    센다(subagent 의 요청은 훅이 기다리는 동안 등록부가 `busy` 다). 하나면 이름과
     무엇을 묻는지, 둘 이상이면 개수. [그 세션 보기]는 마감이 이른 쪽(`data-sid`). 등록부를 못 읽었으면 ''."""
     if reg_rows is None:
         return ""
-    waits = []
+    waits, opens = [], {}
+    for x in _perm_rows(conn, [s for s, _r in pairs if s != sid], now):
+        if x["state"] == "pending":
+            opens.setdefault(x["session_id"], x)
     for s, r in pairs:
         if s == sid:
             continue
         row = _reg_of(reg_rows, s, r.get("bg_id") or "")
-        if not row or row.get("status") != "waiting":
+        p = opens.get(s)
+        if not row or not (row.get("status") == "waiting" or (p and not p["can_answer"])):
             continue
-        p = next((x for x in _perm_rows(conn, [s], now) if x["state"] == "pending" and not x["late"]), None)
         due = transcript._local_epoch(p["expires_at"]) if p else None
         waits.append((due if due is not None else float("inf"), s, str(r.get("tmux") or s[:8]), p, due))
     if not waits:
@@ -2700,12 +2696,13 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     if not full:
         return v
     tool = transcript.open_tool_at(rows)
-    prow = _open_perm(conn, sid, tool, now)
+    prow, answered = _open_perm(conn, sid, tool, now)
     # 깨우는 중 — `waking` 행, 또는 등록부에 다시 섰지만 아직 안 읽은 이어 띄운 글(사다리 까닭 `waking`, D7). 시작은 그 행 created
     wake_row = next((c for c in reversed(chats) if c.get("state") == "waking"
                      or (lads.get(c.get("mid")) or {}).get("ctx") == "waking"), None) if job else None
     wake_e = transcript._local_epoch(wake_row["created"]) if wake_row else None
     nl = transcript.now_line(rows, reg=mine_reg, has_file=has_file, ask_state=ask_state, perm_pending=prow is not None,
+                             perm_open=prow is not None and prow["state"] == "pending", perm_answered=answered,
                              pending=any(x["st"] in ("sent", "recv") for x in lads.values()),
                              waking_t0=None if wake_e is None else int(wake_e * 1000),
                              stop=sessionctl.marker(sid) is not None,

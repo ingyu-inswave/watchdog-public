@@ -2,6 +2,7 @@
 
 원장 칸 `notification.cleared_at`, 해소 판정 `retract.resolved`, 쓸기 `retract.sweep` 을 임시 DB 로 잰다.
 진짜 ntfy 로는 안 보낸다 — 거두기 함수는 기록기를 `notify._CLEARERS` 에 꽂는다(루트 conftest 가 테스트마다 비운다)."""
+import datetime
 import sqlite3
 
 import tracker
@@ -161,30 +162,45 @@ def test_latest_slot_watch_fail_resolved_by_later_recovery_of_the_same_head(conn
 
 # 권한 요청 — dedup perm_ask:<id>
 
-def _perm(conn, state="pending", expires="2026-12-04T10:40:00", answers=""):
+def _perm(conn, state="pending", expires="2026-12-04T10:40:00", answers="", seen=None, card=0):
     cur = conn.execute(
-        "INSERT INTO perm_ask(key_hash,created_at,expires_at,state,answers) VALUES(?,?,?,?,?)",
-        (f"h{conn.execute('SELECT COUNT(*) FROM perm_ask').fetchone()[0]}", AT, expires, state, answers))
+        "INSERT INTO perm_ask(key_hash,created_at,expires_at,state,answers,seen_at,can_answer) VALUES(?,?,?,?,?,?,?)",
+        (f"h{conn.execute('SELECT COUNT(*) FROM perm_ask').fetchone()[0]}", AT, expires, state, answers, seen, card))
     conn.commit()
     return cur.lastrowid
 
 
-def test_perm_ask_resolved_when_answered_or_expired(conn):
-    rid = _perm(conn)
-    row = _note(conn, "perm_ask", "권한 창: s", url=f"{BASE}/perm/k", dedup=f"perm_ask:{rid}")
+@pytest.mark.parametrize("family", ["perm_ask", "perm_ask_again"])
+def test_perm_ask_resolved_when_answered_or_expired(conn, family):
+    rid = _perm(conn, seen=NOW)
+    row = _note(conn, "perm_ask", "권한 요청: s", url=f"{BASE}/perm/k", dedup=f"{family}:{rid}")
     assert _res(conn, row) is False
     conn.execute("UPDATE perm_ask SET state='allow' WHERE id=?", (rid,))
     conn.commit()
     assert _res(conn, row) is True
-    late = _perm(conn, expires=NOW)                  # 아직 pending 이지만 마감이 지났다
-    assert _res(conn, _note(conn, "perm_ask", "권한 창: s", dedup=f"perm_ask:{late}")) is True
+    late = _perm(conn, expires=NOW, seen=NOW)        # 아직 pending 이지만 마감이 지났다
+    assert _res(conn, _note(conn, "perm_ask", "권한 요청: s", dedup=f"{family}:{late}")) is True
+
+
+@pytest.mark.parametrize("family", ["perm_ask", "perm_ask_again"])
+@pytest.mark.parametrize("ago,want", [(60, False), (61, False), (300, False), (301, True)])
+def test_perm_ask_heartbeat_gets_five_minutes_before_retraction(conn, family, ago, want):
+    """콘솔이 배포로 1분 넘게 쉬면 맥박이 끊긴다 — 그 사이 알림을 내리면 산 요청이 폰에서 사라진다(이슈 #20020)."""
+    seen = (datetime.datetime.fromisoformat(NOW) - datetime.timedelta(seconds=ago)).isoformat(timespec="seconds")
+    rid = _perm(conn, seen=seen)
+    assert _res(conn, _note(conn, "perm_ask", "권한 요청: s", dedup=f"{family}:{rid}")) is want
+
+
+def test_card_notification_ignores_the_heartbeat(conn):
+    rid = _perm(conn, card=1)                        # 만든 지 5분 넘었고 맥박이 없다
+    assert _res(conn, _note(conn, "perm_ask", "질문 카드: s", dedup=f"perm_ask:{rid}")) is False
 
 
 def test_perm_ask_resolved_when_row_is_gone(conn):
-    assert _res(conn, _note(conn, "perm_ask", "권한 창: s", dedup="perm_ask:99999")) is True
+    assert _res(conn, _note(conn, "perm_ask", "권한 요청: s", dedup="perm_ask:99999")) is True
 
 
-# 권한 요청 — 질문 카드 마감 perm_ask_expired:<id>(url 있음)
+# 권한 요청 — 질문 카드 마감 perm_ask_expired:<id>(원장에 이슈가 실린다)
 
 def test_card_expired_resolved_by_answer_or_done_issue(conn):
     iid = new_issue(conn, "카드 이슈")
@@ -204,10 +220,10 @@ def test_card_expired_resolved_by_answer_or_done_issue(conn):
 
 
 def test_terminal_handover_is_never_resolved(conn):
-    """`perm_ask_expired` 의 터미널 넘김(url 없음)은 답(`answers`)으로는 거두지 않는다 — 세션으로만 잇는다(이슈 #2355,
+    """`perm_ask_expired` 의 터미널 넘김(원장에 이슈 없음, 주소는 있을 수 있다)은 답(`answers`)으로는 거두지 않는다 — 세션으로만 잇는다(이슈 #2355,
     `test_retract_four.py`). 세션 id 가 없으면 판정 없음."""
     rid = _perm(conn, state="allow", answers="{}")
-    row = _note(conn, "perm_ask", "권한 창 30분 지나 터미널로 넘김: s", dedup=f"perm_ask_expired:{rid}")
+    row = _note(conn, "perm_ask", "권한 요청 마감 지남: s", url=f"{BASE}/sessions", dedup=f"perm_ask_expired:{rid}")
     assert _res(conn, row) is False
 
 

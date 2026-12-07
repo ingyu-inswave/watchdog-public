@@ -5,9 +5,9 @@
 `check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
-tick(등록 순) ③ 핵심 일곱 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
-(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 조용시간 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각
-감시 → 조정 사건 찌르기. 일곱은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+tick(등록 순) ③ 핵심 여덟 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
+(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) → 조용시간
+digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기. 여덟은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
 배달된다.
 
 timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
@@ -181,7 +181,10 @@ def check_quiet_release(conn, now=None, emit_fn=None):
 
     한 행은 한 묶음이다. 낮 묶음(`check_notice_digest`)이 돌 때(받는 방식이 낮 묶음인 종류 `notify.digest_kinds`
     가 있고 칸 `digest_at` 이 있을 때)는 그 종류의 밤 행(`gate='quiet'`)을 그쪽이 세므로 여기선 나머지만 센다.
-    낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다."""
+    낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다.
+
+    아직 열린 권한 요청의 행도 안 센다 — 그 요청은 같은 회차에 제 알림이 따로 나간다(`check_perm_asks`). 남는 것이 없으면
+    묶음도 없다."""
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
     pref = notify.load_pref(conn)
@@ -198,32 +201,72 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     since = (datetime.datetime.fromisoformat(at)
              - datetime.timedelta(days=1)).isoformat(timespec="seconds")
     held = sorted(notify.digest_kinds(pref)) if pref["digest_at"] else []
-    if held:
-        n = conn.execute(
-            "SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=? AND kind NOT IN ("
-            + ",".join("?" * len(held)) + ")", (since, *held)).fetchone()["c"]
-    else:
-        n = conn.execute("SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?",
-                         (since,)).fetchone()["c"]
+    own = [f"perm_ask:{r['id']}" for r in _perm_asks_to_phone(conn, pref, at)]
+    n = conn.execute(
+        "SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?"
+        f" AND kind NOT IN ({','.join('?' * len(held))}) AND dedup NOT IN ({','.join('?' * len(own))})",
+        (since, *held, *own)).fetchone()["c"]
     if not n:
         return
-    lines = _open_perm_lines(conn, at)
-    emit(kind="quiet_digest", title=f"밤사이 {n}건",
-         body="\n".join(["조용시간에 막힌 알림이 있다", *lines]),
+    emit(kind="quiet_digest", title=f"밤사이 {n}건", body="조용시간에 막힌 알림이 있다",
          url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"])
 
 
-def _open_perm_lines(conn, at):
-    """밤사이 묶음 본문에 붙일 열린 권한 창 요청 줄(이슈 #20002) — 「권한 창 #<이슈>: <명령 한 줄>」(이슈가 없으면 세션 이름).
-    조용시간에 막힌 요청은 마감이 조용시간 끝 + 30분이라 이 묶음이 나갈 때 아직 열려 있고, 사람은 이 줄을 보고 이슈 화면이나
-    알림함의 권한 창에서 답한다. 못 읽으면 빈 목록(묶음은 그대로 나간다)."""
-    try:
-        import permask
-        asks = permask.open_asks(conn, now=datetime.datetime.fromisoformat(at[:19]))
-    except Exception as e:  # noqa: BLE001
-        print(f"[tick] 열린 권한 요청을 못 읽었다(묶음은 나간다): {e}", file=sys.stderr)
+PERM_LAST_SEC = 300     # 마감이 이만큼도 안 남은 권한 요청은 다시 알리지 않는다(tick 한 주기) — 마감 알림과 나란히 울린다
+
+
+def _perm_asks_to_phone(conn, pref, at):
+    """지금 폰에 따로 알릴 수 있는 열린 권한 요청 행들. 조용시간·음소거·최소 중요도에 막히거나 낮 묶음으로 받게 했으면 빈 목록이다.
+    마감이 `PERM_LAST_SEC` 안인 요청도 뺀다 — 곧 마감 알림이 간다. 못 읽어도 빈 목록이다 — 밤사이 묶음은 그대로 나간다."""
+    import permask
+    mode = notify.deliver_of("perm_ask", pref)
+    if mode in ("off", "digest") or notify.gate_of("perm_ask", permask.AGAIN_PRIO, at[11:16], dict(pref, mute_kinds=())):
         return []
-    return [f"권한 창 {'#' + str(a['iid']) if a['iid'] else a['name']}: {a['line']}" for a in asks]
+    here = datetime.datetime.fromisoformat(at[:19])
+    last = (here + datetime.timedelta(seconds=PERM_LAST_SEC)).isoformat(timespec="seconds")
+    try:
+        return [r for r in permask.open_rows(conn, now=here) if r["expires_at"] > last]
+    except Exception as e:  # noqa: BLE001
+        print(f"[tick] 열린 권한 요청을 못 읽었다: {e}", file=sys.stderr)
+        return []
+
+
+def check_perm_asks(conn, now=None):
+    """답이 없는 권한 요청을 폰에 알린다(이슈 #20020, `permask.notify_again`) → 로그 줄 목록.
+
+    둘을 본다 — 첫 알림이 지금 폰에 없으면(조용시간·발송 실패로 안 갔거나 거둬졌다) 첫 알림을 낸다. 첫 알림이 닿은 지
+    `permask.AGAIN_SEC`(30분)이 지났으면 다시 알림을 한 번 낸다. 그래서 밤에 선 요청도 조용시간 끝에 한 번, 30분 뒤 한 번 더 간다.
+    맥박이 끊긴 요청과 닫힌 요청은 뺀다(`permask.open_rows`). 거둔 행은 안 센다 — 콘솔이 오래 쉬어
+    거둬졌으면 맥박이 돌아온 뒤 거둘 때마다 한 번 되살린다.
+
+    보낼 수 없는 때(조용시간·음소거 등)에는 시도하지 않는다 — 시도마다 원장에 막힌 행이 하나씩 남아 밤새 쌓이고, 막힌 시도는 보낸
+    것도 아니다. 발송이 실패하면 `permask.AGAIN_SEC` 뒤에 다시 한다(발송처가 없는 자리에서 3일 동안 5분마다 행이 쌓이지 않게).
+    갓 만든 요청은 첫 알림이 아직 나가는 중일 수 있어 1분은 기다린다."""
+    import permask
+    at = now or datetime.datetime.now().isoformat(timespec="seconds")
+    here = datetime.datetime.fromisoformat(at[:19])
+    due = (here - datetime.timedelta(seconds=permask.AGAIN_SEC)).isoformat(timespec="seconds")
+    fresh = (here - datetime.timedelta(seconds=60)).isoformat(timespec="seconds")
+    out = []
+    for row in _perm_asks_to_phone(conn, notify.load_pref(conn), at):
+        if row["created_at"] > fresh:
+            continue
+        first, again = (conn.execute("SELECT MAX(at) at FROM notification WHERE dedup=? AND sent=1 AND cleared_at IS NULL",
+                                     (f"{head}:{row['id']}",)).fetchone()["at"] for head in ("perm_ask", "perm_ask_again"))
+        if again or (first or "") > due:
+            continue
+        # 만든 뒤에 시도했다가 실패한 것(만들 때의 첫 시도는 빼고) — 30분 안이면 쉰다
+        made = datetime.datetime.fromisoformat(row["created_at"])
+        tried = conn.execute("SELECT MAX(at) at FROM notification WHERE dedup IN (?,?) AND sent=0 AND at > ?",
+                             (f"perm_ask:{row['id']}", f"perm_ask_again:{row['id']}",
+                              (made + datetime.timedelta(seconds=59)).isoformat(timespec="seconds"))).fetchone()["at"]
+        if (tried or "") > due:
+            continue
+        # 다시 알림까지 갔다가 거둬진 요청은 다시 알림 하나로 되살린다 — 첫 알림부터 다시 세면 쉴 때마다 둘씩 간다
+        told = conn.execute("SELECT 1 FROM notification WHERE dedup=? AND sent=1", (f"perm_ask_again:{row['id']}",)).fetchone()
+        sent, why = permask.notify_again(conn, row, first=not first and told is None, now=here)
+        out.append(f"권한 요청 {row['id']} 다시 알림: {'보냄' if sent else why or '발송 실패'}")
+    return out
 
 
 def check_notice_digest(conn, now=None, emit_fn=None):
@@ -348,6 +391,17 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 알림 거두기 실패: {e}", file=sys.stderr)
+    # 답 없는 권한 요청 다시 알리기(이슈 #20020) — 거두기 뒤라야 방금 내린 알림을 「폰에 없다」로 읽고, 조용시간 digest 앞이라야 밤에
+    # 온 요청이 묶음보다 먼저 제 알림으로 간다.
+    try:
+        conn = tracker.connect()
+        try:
+            for line in check_perm_asks(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 권한 요청 다시 알리기 실패: {e}", file=sys.stderr)
     # 조용시간 해제 digest — 억제분이 있었을 때만 한 건. 이어서 낮 통지 묶음(칸마다 한 건, 쌓인 게 있을 때만).
     # 앞의 실패가 뒤를 삼키지 않게 따로 가둔다.
     try:

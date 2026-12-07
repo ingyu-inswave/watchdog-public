@@ -1,5 +1,5 @@
 # tests/test_sessionchat_dock.py
-"""세션 대화 붙박이(이슈 #2112 Task 7) — 지금 줄·질문 카드·권한 확인 보기·다른 세션 기다림."""
+"""세션 대화 붙박이(이슈 #2112 Task 7) — 지금 줄·질문 카드·권한 요청 보기·다른 세션 기다림."""
 import html as H
 import json
 
@@ -278,20 +278,20 @@ def test_perm_view_shows_full_command_and_the_ledger_link(conn, tmp_path, monkey
                  "'https://c/perm/KEYKEYKEYKEYKEYKEY', ?)", (f"perm_ask:{rid}",))
     html = _frag(conn, iid, [td.tool_use("Bash", "b", {"command": "rm -rf /tmp/x"}, ts=T(3))], tmp_path, monkeypatch,
                  status="waiting")
-    assert "권한 확인 · Bash" in html and '<pre class="cmdbox">rm -rf /tmp/x</pre>' in html and "임시 지우기" in html
-    assert 'href="https://c/perm/KEYKEYKEYKEYKEYKEY"' in html
+    assert "권한 요청 · Bash" in html and '<pre class="cmdbox">rm -rf /tmp/x</pre>' in html and "임시 지우기" in html
+    assert 'href="/perm/KEYKEYKEYKEYKEYKEY"' in html and "승인 화면</a>" in html
     assert f'class="cq perm" data-tid="p:{rid}"' in html          # 같은 보기일 때만 JS 가 스크롤을 옮긴다(리뷰 Important 1)
 
 
 def test_perm_view_past_its_deadline_is_a_late_block(conn, tmp_path, monkeypatch):
-    """마감이 지나 닫힌 행(expired)도 이 기다림의 행이다 — 「권한 확인(터미널)」로 떨어지지 않고 마감 지남 판이다.
+    """마감이 지나 닫힌 행(expired)도 이 기다림의 행이다 — 「권한 요청(터미널)」로 떨어지지 않고 「더 받지 않는다」 판이다.
     웹 터미널 [터미널] 단추는 걷었다(이슈 #2395) — 마감 지난 판엔 단추가 없다."""
     iid = sd.issue_with_session(conn)
     _perm(conn, state="expired", expires="2026-09-30T11:21:00")
     html = _frag(conn, iid, [td.tool_use("Bash", "b", {"command": "rm -rf /tmp/x"}, ts=T(3))], tmp_path, monkeypatch,
                  status="waiting")
-    assert 'data-block="perm"' in html and 'class="cq perm late"' in html and "<b>마감 지남</b>" in html
-    assert "권한 창의 기다림이 끝났다." in html and "권한 창</a>" not in html
+    assert 'data-block="perm"' in html and 'class="cq perm late"' in html
+    assert "승인 화면이 더 받지 않는다." in html and "승인 화면</a>" not in html
     assert "터미널</a>" not in html and ":8098" not in html
 
 
@@ -309,7 +309,7 @@ def test_other_waiting_sessions_name_what_and_count(conn, tmp_path, monkeypatch)
     iid = sd.issue_with_session(conn)
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=sd.SID2, bg_id="feedbeef")
     _perm(conn, sid=sd.SID2, tool="AskUserQuestion", inp=ASK, command="", created="2026-09-25T20:20:00",
-          expires="2026-09-25T20:58:05")
+          expires="2026-09-25T20:58:05", can_answer=1)
     reg = [sd.reg(status="idle"), sd.reg(sid=sd.SID2, bg="feedbeef", status="waiting", pid=4343)]
     html = _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle", reg=reg)
     assert (f'다른 세션 「i{iid}x2」 — 질문 카드 · 물음 1개 · <span class="due" data-t0="1790337485000" data-tk="due" '
@@ -372,7 +372,7 @@ def test_head_fingerprint_does_not_move_with_the_clock(conn, tmp_path, monkeypat
     iid = sd.issue_with_session(conn)
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=sd.SID2, bg_id="feedbeef")
     _perm(conn, sid=sd.SID2, tool="AskUserQuestion", inp=ASK, command="", created="2026-09-25T20:20:00",
-          expires="2026-09-25T20:58:05")
+          expires="2026-09-25T20:58:05", can_answer=1)
     reg = [sd.reg(status="idle"), sd.reg(sid=sd.SID2, bg="feedbeef", status="waiting", pid=4343)]
     sd.rows_file(tmp_path, monkeypatch, [td.answer("x")])
 
@@ -395,7 +395,7 @@ def test_tick_cells_are_not_live_inside_live_regions(conn, tmp_path, monkeypatch
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=sd.SID2, bg_id="feedbeef")
     _perm(conn, tool="AskUserQuestion", inp=ASK, command="", can_answer=1)
     _perm(conn, sid=sd.SID2, tool="AskUserQuestion", inp=ASK, command="", created="2026-09-25T20:20:00",
-          expires="2026-09-25T20:58:05", key="h2")
+          expires="2026-09-25T20:58:05", key="h2", can_answer=1)
     reg = [sd.reg(status="busy"), sd.reg(sid=sd.SID2, bg="feedbeef", status="waiting", pid=4343)]
     busy = _frag(conn, iid, [td.turn_user("일", "p1", ts=T(1)), td.tool_use("Bash", "b", {"command": "x"}, ts=T(3))],
                  tmp_path, monkeypatch, status="busy", reg=reg)
@@ -408,7 +408,7 @@ def test_tick_cells_are_not_live_inside_live_regions(conn, tmp_path, monkeypatch
 
 
 def test_perm_url_refuses_protocol_relative(conn, tmp_path, monkeypatch):
-    """T7 — 원장 url 이 `//evil/…` 이면 프로토콜 상대 주소라 다른 호스트로 나간다 — `[권한 창]` 링크를 안 낸다."""
+    """T7 — 원장 url 이 `//evil/…` 이면 프로토콜 상대 주소라 다른 호스트로 나간다 — [승인 화면] 링크를 안 낸다."""
     iid = sd.issue_with_session(conn)
     conn.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, session_id, tool_name, tool_input, command, state)"
                  " VALUES('h','2026-09-30T11:20:04','2026-09-30T11:50:04',?,'Bash',?,'rm -rf /tmp/x','pending')",
@@ -418,7 +418,7 @@ def test_perm_url_refuses_protocol_relative(conn, tmp_path, monkeypatch):
                  "'//evil/perm/KEYKEYKEYKEYKEYKEY', ?)", (f"perm_ask:{rid}",))
     html = _frag(conn, iid, [td.tool_use("Bash", "b", {"command": "rm -rf /tmp/x"}, ts=T(3))], tmp_path, monkeypatch,
                  status="waiting")
-    assert "권한 확인 · Bash" in html and "evil" not in html and "권한 창</a>" not in html
+    assert "권한 요청 · Bash" in html and "evil" not in html and "승인 화면</a>" not in html
 
 
 def test_sub_line_is_keyed_apart_from_the_mid(conn, tmp_path, monkeypatch):
@@ -451,3 +451,59 @@ def test_stamp_moves_when_a_late_answer_claims_the_row_in_the_same_second(conn, 
     before = stamp()
     conn.execute("UPDATE perm_ask SET answers='{}', answered_ua='panel-msg' WHERE id=?", (rid,))
     assert stamp() != before
+
+
+# ── 권한 요청(이슈 #20020) ──
+
+PERM_AT = "2026-09-25T20:27:05"           # `sd.NOW`(20:30:05) 3분 전
+
+
+def _live_perm(conn, *, seen="2026-09-25T20:30:00", **kw):
+    """훅이 지금 듣는 권한 요청과 그 알림 원장 행 → id."""
+    rid = _perm(conn, created=PERM_AT, expires="2026-09-28T20:27:05", inp={"command": "grep -rn x ."}, command="grep -rn x .", **kw)
+    conn.execute("UPDATE perm_ask SET seen_at=?, agent_type='general-purpose' WHERE id=?", (seen, rid))
+    conn.execute("INSERT INTO notification(at, kind, title, url, dedup) VALUES(?,'perm_ask','t','https://c/perm/KEYKEYKEYKEYKEYKEY', ?)",
+                 (PERM_AT, f"perm_ask:{rid}"))
+    return rid
+
+
+def test_subagent_request_takes_the_now_line_while_the_registry_is_busy(conn, tmp_path, monkeypatch):
+    """subagent 의 요청 — 등록부는 `busy`, 부모 기록에 열린 도구가 없다. 지금 줄 자리에 명령 전문과 [승인 화면]이 선다."""
+    iid = sd.issue_with_session(conn)
+    _live_perm(conn)
+    html = _frag(conn, iid, [td.answer("맡겼다")], tmp_path, monkeypatch, status="busy")
+    mid = _mid(html)
+    assert 'data-block="perm"' in html and "권한 요청 · Bash</span>" in mid and "서브에이전트(general-purpose)가 묻는다" in mid
+    assert '<pre class="cmdbox">grep -rn x .</pre>' in mid and 'href="/perm/KEYKEYKEYKEYKEYKEY"' in mid
+    assert "기다린 지 <b" in mid and 'data-tk="due"' not in mid
+
+
+def test_request_without_a_listening_hook_falls_off_the_now_line(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    _live_perm(conn, seen="2026-09-25T20:29:04")                       # 61초 전 — 듣는 훅이 없다
+    busy = _frag(conn, iid, [td.answer("맡겼다")], tmp_path, monkeypatch, status="busy")
+    assert 'data-block="busy"' in busy and "/perm/" not in busy
+    reg = [dict(sd.reg(status="waiting"), waiting_for="permission prompt")]
+    wait = _frag(conn, iid, [td.answer("맡겼다")], tmp_path, monkeypatch, status="waiting", reg=reg)
+    assert 'data-block="perm_term"' in wait and "권한 요청을 기다린다" in wait and "/perm/" not in wait
+
+
+def test_answered_request_is_not_called_unreachable_while_the_registry_is_late(conn, tmp_path, monkeypatch):
+    """승인한 뒤 훅이 답을 읽기까지 몇 초 — 등록부는 아직 `waiting` 이지만 「승인 화면이 없다」고 하지 않는다."""
+    iid = sd.issue_with_session(conn)
+    _live_perm(conn, state="allow", answered_at="2026-09-25T20:30:02")
+    rows = [td.tool_use("Bash", "b", {"command": "grep -rn x ."}, ts="2026-09-25T11:27:04.000Z")]
+    html = _frag(conn, iid, rows, tmp_path, monkeypatch, status="waiting")
+    assert 'data-block="busy"' in html and "승인 화면이 없다" not in html
+    conn.execute("UPDATE perm_ask SET answered_at='2026-09-25T20:29:00'")
+    assert 'data-block="perm_term"' in _frag(conn, iid, rows, tmp_path, monkeypatch, status="waiting")
+
+
+def test_other_session_with_a_subagent_request_heads_the_panel(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=sd.SID2, bg_id="feedbeef")
+    reg = [sd.reg(status="idle"), sd.reg(sid=sd.SID2, bg="feedbeef", status="busy", pid=4343)]
+    assert "다른 세션" not in _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle", reg=reg)
+    _live_perm(conn, sid=sd.SID2)
+    html = _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle", reg=reg)
+    assert f"다른 세션 「i{iid}x2」 — 권한 요청 · Bash" in html and f'data-sid="{sd.SID2}"' in html

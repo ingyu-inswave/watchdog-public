@@ -28,7 +28,7 @@ def test_send_note_without_url_has_no_action_button(monkeypatch):
 
 
 def test_send_note_view_action_on_note_url_also_sets_body_tap(monkeypatch):
-    """권한 창 알림(이슈 #1992) — 단추가 note 주소를 여는 view 면 몸통 탭도 그 주소다. 주소가 다른 단추(복구 단추)만
+    """권한 요청 알림(이슈 #1992) — 단추가 note 주소를 여는 view 면 몸통 탭도 그 주소다. 주소가 다른 단추(복구 단추)만
     있으면 몸통 탭은 옛것 그대로 없다."""
     sent = []
     monkeypatch.setattr(publish, "publish", lambda p, **kw: sent.append(p) or True)

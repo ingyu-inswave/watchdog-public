@@ -3075,7 +3075,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .sc-sl .sl-u.bad{color:var(--danger)}
 #sessionchat .sc-sl .sl-a{color:var(--ok)}
 #sessionchat .sc-sl .sl-r{color:var(--danger)}
-/* 질문 카드·권한 확인 — 머리와 답 줄은 카드 안에서 붙박이, 본문은 접지 않고 카드 안에서 스크롤 */
+/* 질문 카드·권한 요청 — 머리와 답 줄은 카드 안에서 붙박이, 본문은 접지 않고 카드 안에서 스크롤 */
 #sessionchat .cq{border:1px solid var(--control-border);border-radius:8px;display:block;max-height:var(--cardmax);overflow:auto;
   overscroll-behavior:contain;background:var(--surface)}
 #sessionchat .cq-head{position:sticky;top:0;z-index:1;background:var(--surface);display:grid;gap:4px;padding:4px 12px;border-bottom:1px solid var(--border)}
@@ -3110,9 +3110,9 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   border-top:1px solid var(--border);background:var(--surface);margin-top:8px}
 #sessionchat .cq-act .meta{flex:1 1 160px;min-width:0;margin:0}
 #sessionchat .cq-act .btns{display:flex;gap:8px;margin:0 0 0 auto}
-/* 권한 확인 — 무엇을 허락해 달라는지 전문을 보인다. 승인 단추는 없다(권한 창으로 간다) */
+/* 권한 요청 — 무엇을 허락해 달라는지 전문을 보인다. 승인 단추는 없다(승인 화면으로 간다) */
 #sessionchat .pm-body{padding:8px 12px 0;display:grid;gap:4px}
-#sessionchat .pm-body .desc{margin:0}
+#sessionchat .pm-body .desc,#sessionchat .pm-body>.meta{margin:0}
 #sessionchat .cmdbox{margin:0;padding:8px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;font-family:var(--mono);
   font-size:var(--fs-meta);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
 /* 판 2(이슈 #2112 Task 9b) — 시안 2회차 확정 규칙. 채운 단추는 카드의 「답 보내기」 하나(.pri), 위험한 길은 붉은 테두리(.risk).
@@ -3142,7 +3142,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .confirm ul{margin:0;padding-left:16px;display:grid;gap:4px}
 #sessionchat .confirm .acts{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 #sessionchat .confirm q{font-family:var(--mono);font-size:var(--fs-code)}
-/* 카드·권한 확인·끄기 확인이 선 동안 작성칸은 한 줄 단추로 접힌다(결정 17, 시안 `.cmp-fold`) — 패널 JS 가 글자를 채우고 연다 */
+/* 카드·권한 요청·끄기 확인이 선 동안 작성칸은 한 줄 단추로 접힌다(결정 17, 시안 `.cmp-fold`) — 패널 JS 가 글자를 채우고 연다 */
 #sessionchat .sc-unfold{display:flex;align-items:center;justify-content:flex-start;gap:4px;width:100%;min-height:var(--tap);padding:0 12px;
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-size:var(--fs-code);
   font-weight:var(--w-strong);cursor:pointer}
@@ -5260,6 +5260,10 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .sl-ended .sl-bar i.d{background:var(--sl-seg-dim)}
 .sl-more{margin:8px 2px 0;font-size:13px}
 /* 펼친 자리 — 행 바로 밑 형제라 위끝 = 누른 행 아래끝 */
+/* 펼친 세션의 권한 요청 한 줄(이슈 #20020) — 명령은 한 줄로 자르고(전문은 승인 화면) 좁으면 단추가 아래 줄로 간다 */
+.sl-perm{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
+.sl-perm code{flex:1 1 220px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sl-perm .btn{flex:none}
 .sl-ex{padding:2px 12px 10px 36px;min-width:0;overflow-wrap:anywhere;font-size:13px}
 .sl-rds{font-size:12px;color:var(--muted);margin:4px 0}
 .sl-phs,.sl-steps{list-style:none;margin:0;padding:0}

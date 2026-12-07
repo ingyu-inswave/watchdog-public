@@ -66,7 +66,7 @@
 | 부모 없는 이슈를 새로 열거나 등록 즉시 세션을 띄울 때(--now) | 「`bin/issue-new`」 |
 | 이슈 필드를 CLI 로 읽고 고칠 때 | 「`bin/issue`」 |
 | 사람 화면 전용 POST 동작을 CLI 로 보낼 때 | 「`bin/console`」 |
-| 무인 세션의 권한 모드(perms 슬롯)를 고치거나 권한 확인에 막혔을 때 | 「`bin/subexec-claude-run`」 |
+| 무인 세션의 권한 모드(perms 슬롯)를 고치거나 권한 요청에 막혔을 때 | 「`bin/subexec-claude-run`」 |
 | 브라우저가 있어야 재는 손 게이트를 돌리거나 고칠 때 | 「`tests/live/*.mjs`」 |
 | Claude 계정 사용량을 읽거나 이 머신의 로그인 계정을 전환할 때 | 「`watchdog-personal/claude_accounts/` 의 `claude_usage.py`·`claude_usage_page.py`·`bin/claude-account`」 |
 
@@ -114,11 +114,11 @@
 | `console.py` | 웹 front-door(wg0:8097)다. 대시보드, 제어, claude-run, 세션을 맡는 상주 프로세스다. **응답 gzip**(이슈 #356)은 `_send_bytes` 한 자리에서 하고 SSE 는 명시적으로 뺀다. 사외 길 요청이면 같은 자리(압축 전)와 `send_header` 의 `Location`, `_plugin_stream` 의 쪽마다 관제소 절대 주소를 사외 주소로 바꾸고, 사내 전용 링크는 `/offsite/<호스트:포트>/…` 안내 화면(`offsite_page`)으로 보낸다(이슈 #2294 판 F). | 「전송량을 줄이는 응답 gzip 과 셸 자산」 절, [`console-screens.md`](console-screens.md) 「사외 길 응답의 사내 주소」 |
 | `routes.py` | **콘솔 라우트 표**(이슈 #737)다. 경로 → 핸들러에 메타 네 칸(`auth`, `body`, `max_bytes`, `resp`)을 붙인다. `console.GET_ROUTES`, `POST_ROUTES` 를 먼저 보고 못 찾으면 옛 if/elif 사슬이 받는다. 우선순위는 정확 > 접두 > 술어이고, 겹치는 접두와 두 술어 동시 적중은 거절한다. 행동 보존 그물은 `tests/test_route_characterization.py` 골든(허용 목록 `ALLOW`)이다. | 없음 |
 | `ui.py` | 화면 공통 껍데기(디자인 토큰, 부품)다. 하단 탭 `NAV` 와 2단 탭 `SUBNAV` 의 SOT 이고, `page(chrome=)` 와 `PANEL_JS`(spec §3, 요청 쿼리 `chrome=0`)도 여기 있다. **셸 CSS/JS 는 인라인이 아니라 내용주소 자산**이다(이슈 #356, `shell.<sha12>.css`). | `ui.py` 절, 「전송량을 줄이는 응답 gzip 과 셸 자산」 절 |
-| `changes.py` | **화면 신선도 감시기**(이슈 #20004)다. 콘솔 데몬 스레드 `fresh-watcher` 가 트래커 DB 의 커밋을 변경 번호 `seq` 와 낱말(`issues`·`decisions`)로 바꾸고, `GET /fresh` 긴 대기가 그 번호를 낸다. 감시기는 읽기만 하고 아무것도 쓰지 않는다. `ui.page` 가 import 한다(그래서 프로젝트 모듈을 import 하지 않는다). | 「화면 신선도 감시기」 절 |
+| `changes.py` | **화면 신선도 감시기**(이슈 #20004)다. 콘솔 데몬 스레드 `fresh-watcher` 가 트래커 DB 의 커밋을 변경 번호 `seq` 와 낱말(`issues`·`decisions`·`perms`)로 바꾸고, `GET /fresh` 긴 대기가 그 번호를 낸다. 감시기는 읽기만 하고 아무것도 쓰지 않는다. `ui.page` 가 import 한다(그래서 프로젝트 모듈을 import 하지 않는다). | 「화면 신선도 감시기」 절 |
 | `mdrender.py` | **마크다운 미니 렌더러**(이슈 #961 판 B)다. `md_html(text)` 는 먼저 이스케이프하고 표, 목록, 코드만 그린다. mangru 의 `ai_sessions` 에 있던 것을 핵심으로 올렸다. 이슈 본문, 요약, 회의록, 세션 턴을 그리는 모듈이 이 한 벌을 쓴다(`grep -l mdrender` 가 답한다). 선택 인자 `anchors`(이슈 #1619)는 관제소 문서 화면만 켠다 — 머리글 id 와 같은 문서 안 `[글](#닻)` 링크를 단다. 선택 인자 `fence`(이슈 #2245 판 2)는 이슈 대화 면만 켠다 — 코드 울타리마다 여는 줄 첫 낱말과 escape 하지 않은 원문을 받아 HTML 을 돌려주고, None 이면 옛 `<pre><code>` 꼴이다. 둘 다 안 주면 출력이 글자 하나까지 그대로다(`tests/test_docsections.py`). | 없음 |
 | `docsections.py` | **관제소 문서 절 가르기와 절 주소**(이슈 #1619, #1611 설계 4.2·6.1)다. md 는 `##`·`###`(펜스 안 `#` 제외, 판정은 `mdrender.HEADING_RE` 와 같다), 안내서 html 은 `<h2>` 에서 자르고, 주소는 GitHub 꼴(`slug`, `Slugger`)이다. `/docs` 허브(절 수·절 링크·거르기)와 md 문서 화면(머리 id·목차)이 쓰고, 판 2 의 본문 색인기가 같은 함수를 부른다 — 두 곳에 다시 짓지 마라. `doc_info` 는 파일 서명으로 결과를 쥔다. `indexer` 의 `html_plain`·`_file_sig` 는 부를 때 import 한다(색인기가 이 모듈을 import 하면 순환이다). | `/docs` 관제소 문서 묶음 절(console-screens.md) |
 | `hotkeys.py` | **`g` 코드 화면 이동 글자의 공장값, 검증, 저장, 읽기**를 맡는다(이슈 #349). | `hotkeys.py` 절 |
-| `mymenu.py` | **개인 모드 「내 메뉴」 저장값 `menu.mine`(고른 화면 경로 배열 JSON)의 적재, 엄격한 저장, 기동 데우기**를 맡는다(이슈 #1647). 적재는 관대하고(모르는 경로는 남긴다) 저장은 하나라도 걸리면 한 행도 안 쓴다. 읽기는 `ui._MINE` 프로세스 캐시이고, 직전 저장값 하나를 메모리에 둔다. 첫 화면 `menu.home`(내 메뉴 안의 한 화면, 빈 값은 지금 화면)도 같은 저장에서 쓰고 `ui._HOME` 에 싣는다 — 관제소 주소를 바깥에서 열면 `console` 이 그 화면으로 302 하고, 앱 안 「지금」 링크는 그대로 지금이다(이슈 #20010). 바깥 판정은 `console.entry_nav` 다 — 주소창(`none`)만이 아니라 안드로이드 홈 화면 바로가기(`cross-site`)와 사외 길의 팀 포털 「열기」(같은 출처지만 `Referer` 가 접두 밖)도 바깥이다. 어느 길로 열었는지는 `ops.log` 의 `/` 줄 끝 ` nav=…` 에 남는다(이슈 #20025). | 없음(머리말이 정본) |
+| `mymenu.py` | **개인 모드 「내 메뉴」 저장값 `menu.mine`(고른 화면 경로 배열 JSON)의 적재, 엄격한 저장, 기동 데우기**를 맡는다(이슈 #1647). 적재는 관대하고(모르는 경로는 남긴다) 저장은 하나라도 걸리면 한 행도 안 쓴다. 읽기는 `ui._MINE` 프로세스 캐시이고, 직전 저장값 하나를 메모리에 둔다. 첫 화면 `menu.home`(내 메뉴 안의 한 화면, 빈 값은 지금 화면)도 같은 저장에서 쓰고 `ui._HOME` 에 싣는다 — 관제소 주소를 바깥에서 열면 `console` 이 그 화면으로 302 하고, 앱 안 「지금」 링크는 그대로 지금이다(이슈 #20010). 바깥 판정은 `console.entry_nav` 다 — 주소창(`none`)만이 아니라 안드로이드 홈 화면 바로가기(`cross-site`)와 사외 길의 팀 포털 「열기」(같은 출처지만 `Referer` 가 접두 밖)도 바깥이다. 어느 길로 열었는지는 `ops.log` 의 `/` 줄 끝 ` nav=…` 에 남는다(이슈 #20025). 갈 곳 없는 알림을 누르면 서비스 워커가 `/?open=1` 을 열고 같은 첫 화면으로 간다. | 없음(머리말이 정본) |
 | `menu_days.py` | **고치기 화면의 「30일 연 날」 셈**을 맡는다(이슈 #1647 설계 6.7). 정의는 순수 함수 `open_days` 하나다(GET·상태 200·`hdr_token=N`·`ua=headless` 없음·질의 뗀 경로가 화면 경로와 같음·어제까지 30일). `cache.cached_nowait` 뒤에서 돌아 화면은 셈을 기다리지 않는다. | 없음(머리말이 정본) |
 | `mymenu_page.py` | **개인 모드 `/settings/menu` 「내 메뉴」 고치기 화면, 저장 라우트(평문 ok), 30일 셈 JSON**을 맡는다(이슈 #1647). 모든 화면 행을 서버가 한 번씩 그리고 `web/mymenu.js` 가 두 목록 사이로 옮긴다. | 없음(머리말이 정본) |
 | `keys_page.py` | `/keys` 단축키 화면이다. 설명이 곧 설정이다(`?` 겹침 바닥 링크의 목적지 — 화면 꼴은 [`console-screens.md`](console-screens.md) 「`/keys` 단축키」 「화면 꼴」, 이슈 #2345). 전체 폼(`_form=keys`)과 부분 POST 를 가르는 표식은 settings_page 와 같은 규칙이고, 부적합이 하나라도 있으면 한 행도 안 쓰고 알림 카드를 낸다. | 없음 |
@@ -141,7 +141,7 @@
 | 파일 | 책임 | 상세 |
 |---|---|---|
 | `plugin_registry.py` | **플러그인 등록부**(이슈 #929)다. 핵심 밖 기능을 디렉터리 하나로 붙이는 자리다. 찾는 곳은 `plugins/` 와 바깥 경로(`config.plugin_path`. env `WATCHDOG_PLUGIN_PATH` 키가 있으면 그 값, 없으면 site.toml `plugins.path`, 이슈 #1050)이고, 켤 목록은 `WATCHDOG_PLUGINS` → `config.PLUGINS_ENABLED` 순으로 읽는다. 둘 다 없으면 찾은 것을 전부 켠다(바깥 경로도 포함, 결정 947.14). 실패한 플러그인만 끄고(등록은 한꺼번에 넣는다), 켜진 디렉터리는 sys.path 끝에 얹힌다. 알림함 기록은 import 가 아니라 `console.main` 의 `report` 가 한다.<br>플러그인이 받는 창구 `Reg` 에는 `sink(이름, 함수)` 가 있어 알림 발송처를 등록한다(이름은 `[a-z][a-z0-9_]*`, 겹치면 거절). `load_sinks()` 는 켠 플러그인의 발송처만 싣고 라우트와 메뉴는 버린다. 콘솔 밖 프로세스가 `notify._dispatch` 를 통해 부른다. `prepare_paths()` 는 등록 없이 켠 플러그인 디렉터리만 `sys.path` 에 올린다.<br>`provider(자리, 객체)` 는 핵심이 묻기만 하는 자리에 답을 꽂는다(⑦, 이슈 #961). 자리 이름과 요구 메서드는 `PROVIDER_SLOTS` 가 정하고(`sessions`, `docs`, `infra`, `meeting_jump`, 그리고 이슈 #1051 의 `terminal` — `base()` 가 ttyd 주소), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.<br>`fragment(자리, 함수)` 의 자리는 `FRAGMENT_SLOTS` 가 연다. 이슈 #1051 이 둘을 더했다. `infra.hub` 는 `/infra` 화면 타일 바로 뒤 카드(home 의 워크스페이스 ttyd 타일)이고, `batch.footer` 는 배치 화면 맨 아래 줄(edgesquare 의 143 야간 봇 문단)이다. 이슈 #1214 가 `now.tokens`(지금 화면 토큰 칩, `place` 는 `"head"`·`"card"`, Claude 계정 플러그인이 채운다)와 `now.tiles`(지금 머리의 신호 띠)를 더했는데, 신호 띠 자리 `now.tiles` 와 오늘 화면 요약 카드 자리 `home.tile` 은 그 화면과 함께 걷었다(#2348 판 4). 콘솔이 플러그인에 넘기는 문맥(`CONSOLE_CTX`)도 같은 판에서 키 집합이 비었다 — 이음매만 남았다.<br>`link(id, 라벨, URL, hotkey=)` 는 드로어 「바로가기」 한 줄이다(이슈 #1051, 결정 1049.11). site.toml `[[links]]` 가 먼저 서고 플러그인 등록 순으로 뒤에 붙는다. 꼴과 글자 겹침은 메뉴와 같은 자리(`ui.add_ext_links`)에서 재고, 걸리면 그 플러그인을 끈다. 링크가 하나도 없으면 드로어는 「바로가기」 머리를 그리지 않는다.<br>`prefix(접두, 함수)` 는 경로 한 갈래를 통째로 받는 GET 접두 행이다(판 B Task 7). 함수 계약은 `get` 과 같고, 접두는 `/` 로 시작하고 `/` 로 끝나는 두 글자 이상이다. 끝 `/` 를 요구하는 까닭은 접두 행이 옛 사슬보다 먼저 맞아 사슬의 맨 경로(`/ai` 흡수 리다이렉트)까지 삼키기 때문이다. 페이지 함수의 body 가 바이트 조각 이터레이터면 콘솔(`_plugin_stream`)이 헤더 뒤 조각마다 write 와 flush 를 한다. 헤더가 나간 뒤의 예외는 500 으로 돌리지 않으며, 끝에 이터레이터의 `close()` 를 늘 부른다.<br>`view(화면, key, 라벨, 함수, after=None)` 은 코어 화면 하나(지금은 `/plan`, `VIEW_SCREENS`)의 나눔 단추에 보기 칸을 더한다(이슈 #2348 판 3). 함수는 `render(token, q, today=None) -> 본문 HTML 조각`이고, 코어 보기 이름(`RESERVED_VIEWS`, `/plan` 은 `gantt`)·다른 플러그인 key 와 겹치거나 모르는 `after` 면 그 플러그인을 끈다. 화면 쪽은 `screen_views(화면)` 으로 읽는다. | 없음 |
-| `tick.py` | **주기 작업 자리(⑤)와 핵심 tick 러너**(판 D, 판 C)다. 감시 timer 의 진입점이다(유닛 `watchdog.service`, `WATCHDOG_PLUGIN_PATH` 로 개인 플러그인을 찾는다). 플러그인은 `reg.tick(이름, fn)` 으로 일을 건다. `tick.main()` 은 켠 플러그인의 화면 밖 자리(일, 발송처, 동작 목록, 알림 해소 판정 — 이슈 #2355)를 싣고, 등록된 일을 한 번씩 돈 뒤 핵심 점검 일곱을 하나씩 가둬 돈다. 첫째가 자체 점검(`selfcheck.run`, 이슈 #1051)이다. 상시 슬롯 실패 알림 #421 이 이 길이다(상세 [`monitoring.md`](monitoring.md)).<br>세션 막힘과 종료 감지(`check_agents`, 스펙 D)는 `claude agents --json` 스냅샷을 비교해(`~/.watchdog/agents-state.json`, `config.AGENTS_STATE_PATH`) notify=1 세션만 알린다. `check_agents` 바로 뒤에는 해소된 폰 알림 거두기(`retract.sweep`, 이슈 #2354 — 「`notify.py`」 절)가 돈다. 조용시간 해제 digest(`check_quiet_release`), 낮 통지 묶음(`check_notice_digest`, 이슈 #1231)과 인계 잠금 정리(`sessguard.resolve_leases`)도 여기서 돈다.<br>멈춘 조각 감시(이슈 #883)는 인계 잠금 정리 뒤, `poke_coord_mail` 앞에서 `coord.check_stalled` 를 부른다. 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면 이슈 조정자 우편에 멈춤 사건(`stall`) 한 건과 사람 알림 한 건을 남긴다. 우편만 쓰고, 보내기는 찌르기가 콘솔에 맡긴다. | [`coordinator.md`](coordinator.md) 4절 |
+| `tick.py` | **주기 작업 자리(⑤)와 핵심 tick 러너**(판 D, 판 C)다. 감시 timer 의 진입점이다(유닛 `watchdog.service`, `WATCHDOG_PLUGIN_PATH` 로 개인 플러그인을 찾는다). 플러그인은 `reg.tick(이름, fn)` 으로 일을 건다. `tick.main()` 은 켠 플러그인의 화면 밖 자리(일, 발송처, 동작 목록, 알림 해소 판정 — 이슈 #2355)를 싣고, 등록된 일을 한 번씩 돈 뒤 핵심 점검 여덟을 하나씩 가둬 돈다. 첫째가 자체 점검(`selfcheck.run`, 이슈 #1051)이다. 상시 슬롯 실패 알림 #421 이 이 길이다(상세 [`monitoring.md`](monitoring.md)).<br>세션 막힘과 종료 감지(`check_agents`, 스펙 D)는 `claude agents --json` 스냅샷을 비교해(`~/.watchdog/agents-state.json`, `config.AGENTS_STATE_PATH`) notify=1 세션만 알린다. `check_agents` 바로 뒤에는 해소된 폰 알림 거두기(`retract.sweep`, 이슈 #2354 — 「`notify.py`」 절)가, 그 뒤에는 답 없는 권한 요청 다시 알리기(`check_perm_asks`, 이슈 #20020 — 「`permask.py`」 절)가 돈다. 조용시간 해제 digest(`check_quiet_release` — 제 알림이 따로 나가는 열린 권한 요청은 건수에서 뺀다), 낮 통지 묶음(`check_notice_digest`, 이슈 #1231)과 인계 잠금 정리(`sessguard.resolve_leases`)도 여기서 돈다.<br>멈춘 조각 감시(이슈 #883)는 인계 잠금 정리 뒤, `poke_coord_mail` 앞에서 `coord.check_stalled` 를 부른다. 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면 이슈 조정자 우편에 멈춤 사건(`stall`) 한 건과 사람 알림 한 건을 남긴다. 우편만 쓰고, 보내기는 찌르기가 콘솔에 맡긴다. | [`coordinator.md`](coordinator.md) 4절 |
 | `ops.py` | **동작 목록 자리(⑧, 판 C)**다. 이름 → (티어, 실행) 허용 목록이다. 핵심 동작은 relay 셋이고 플러그인은 `reg.op(name, spec)` 으로 더한다(spec 계약은 모듈 머리말). 파라미터 검증(`int`, `pid`, `track`, `text`, 검증 함수)도 여기 하나다. `dispatch.resolve` 가 묻는 유일한 표다. KeyError 는 미등록뿐이고, 동작 함수 안에서 난 KeyError 는 RuntimeError 로 올린다. 플러그인 동작 이름이 핵심이나 다른 플러그인 이름과 겹치면 `check` 가 그 묶음을 거절한다. | 없음 |
 | `prompt_pieces.py` | **프롬프트 조각 자리(⑨, 판 C)**다. 발사 프롬프트의 「사람에게 알려라」 셸 한 줄(`notify_cmd`)을 낸다. 기본은 `bin/notify` 이고 플러그인은 `reg.prompt_piece` 로 바꿔 낀다. 정적 글의 표식은 `fill` 이 바꾼다.<br>기계 자리표시 셋(`MACHINE`, 이슈 #1052·#1153)은 두 번에 나눠 채운다. 발사문·대화 글은 f-string 이든 정적 글이든 `{wd_bin}`(`config.CLI_BIN`)·`{wd_dir}`(`DEPLOY_DIR or WD_DIR`)·`{wd_ctx}`(`CTX_CMD`)를 쓰고, 콘솔 쪽 `fill` 은 이 셋을 남긴다. 실행기(`dispatch` 의 launch·resume·chat 처리기)가 실행 직전 `fill_machine` 으로 채우고, 채운 뒤 홑중괄호 `{wd_…}` 가 남으면 그 일은 `refused` 다. 사람 글(이슈 제목·본문·로그·합격선·원장·대화 글)을 끼우는 자리는 `protect` 가 겹중괄호로 감싸 글자 그대로 남긴다. 화면·CLI 출력·HTTP 응답으로만 나가는 안내는 `config.CLI_BIN` 을 바로 잇는다. | [`deploy.md`](deploy.md) 「관제소 디렉터리와 배포 자리」 |
 | `sessionref.py` | **세션 제공자 자리**(⑦, 이슈 #961)다. 핵심 화면이 세션 대화 링크를 걸거나 지난 세션을 찾을 때 부르는 창구다. `get()` 이 등록된 제공자를 감싸 내고(메서드가 던지면 빈 값으로 접는다), 없으면 `NULL`(링크 없음)이다. 메서드 여덟은 `METHODS` 에 있다. 콘솔 밖 프로세스에는 제공자가 없다. | 없음 |
@@ -157,7 +157,7 @@
 | `todos_model.py` | **`/todos` 의 재료**(이슈 #2145)다. HTML 을 만들지 않는 순수 데이터 모듈이다. 일곱 갈래의 순서와 이름(`KINDS`·`NAMES`), 기다린 시간 글(`wait_text`·`minutes_since`), 리포트 할 일을 이슈별로 붙이는 정렬(`group_todos`), 내 차례 이슈 행과 접는 줄의 수(`mine_issues` — 열린 결정이 있는 이슈는 뺀다), 밀어 둔 결정(`deferred_decisions`)과 그 가운데 이슈가 답 기다림 행에 서지 않은 것(`deferred_outside`)을 낸다. 앞 다섯 갈래의 후보는 `next_action.collect` 가 모으므로 여기서 다시 계산하지 않는다. 이 모듈은 레이어 경계 목록(`CORE_MODULES`)에 들어 있다. | [`console-screens.md`](console-screens.md) 「`/todos` 할 일」 절 |
 | `web/todos.js` | **`/todos` 의 화면 동작**(이슈 #2145)이다. 조각이 끼워질 때 갈래 띠를 다시 그리고(규칙은 `todos.band_html` 과 같다), 조각 직후 450ms 는 행 안 누름을 버리고, 마우스 펼침과 폰 상세 시트(`esqSwipe.detail`)를 달고, [했다]·[봤음]·「모두 했다」와 왼쪽 밀기를 공통 밀기 엔진의 10초 유예(`esqSwipe.defer`)로 보낸다. 유예 중에는 조각 다시 받기를 미루고, 끼워진 조각에서 접힌 행을 다시 접는다. 주기 새로고침은 없다. `web/swipe.js` 다음에 `ui.TODOS_JS` 로 실린다. | [`console-screens.md`](console-screens.md) 「`/todos` 할 일」 절 |
 | `web/todos.css` | **`/todos` 의 스타일**(이슈 #2145)이다. 이름은 모두 `.td-` 접두이고 변수는 `.td` 안에만 건다(글자 14px/1.5, 행·띠 48px, 단추 마우스 32px·터치 44px). 색은 `web/shell.css` 토큰만 쓴다. `ui.TODOS_CSS` 로 실리고, 고아 파일 그물(`tests/test_web_assets.py`)에 든다. | [`console-screens.md`](console-screens.md) 「`/todos` 할 일」 절 |
-| `permask.py` | **권한 창 폰 답**(이슈 #1992)이다. 백그라운드 세션이 권한 창에 서면 세션 훅 `claude-plugin/hooks/perm-ask.py`(`PermissionRequest`)가 `POST /api/perm` 으로 요청을 만들고, 이 모듈이 표 `perm_ask` 에 행을 넣고 1회용 키를 만들어 알림(종류 `perm_ask`, prio 4)을 낸다. 사람은 알림이 여는 `GET /perm/<키>` 에서 승인·거절하고, 훅은 `GET /api/perm/<id>` 로 답을 읽어 세션에 낸다. 개인 모드만이다. | `permask.py` 절 |
+| `permask.py` | **권한 요청 폰 답**(이슈 #1992·#20020)이다. 백그라운드 세션이 사람 승인을 기다리면 세션 훅 `claude-plugin/hooks/perm-ask.py`(`PermissionRequest`)가 `POST /api/perm` 으로 요청을 만들고, 이 모듈이 표 `perm_ask` 에 행을 넣고 1회용 키를 만들어 알림(종류 `perm_ask`, prio 4)을 낸다. 사람은 알림이 여는 `GET /perm/<키>` 에서 승인·거절하고, 훅은 `GET /api/perm/<id>` 로 답을 읽어 세션에 낸다. 요청은 훅이 묻는 동안(맥박 `seen_at`) 열려 있고, 호출이 먼저 끝나면 훅이 까닭과 함께 닫는다. 개인 모드만이다. | `permask.py` 절 |
 | `bin/notify` | **발송처와 무관한 알림 CLI**(이슈 #949)다. `bin/notify "<제목>" [--body <본문>] [--url <링크>] [--prio <1~5>] [--kind done\|ask] [--issue <N>]`(중요도 기본 3). `--kind` 는 세션 리포트 갈래다(이슈 #1236). `done` 은 완료 리포트(`report_done`), `ask` 는 결정·확인 요청(`report_ask`)이고 없으면 `other` 다. `--kind` 를 틀리면 stderr 한 줄을 남기고 갈래 없이(`other`) 보낸다. `--issue` 가 없으면 제목 머리의 `#N` 을 이슈로 읽는다(`notify.issue_from_title`, 0 이하 번호도 없는 것으로 친다). 먼저 관제소 `POST /api/notify`(`console._post_api_notify`, 헤더 토큰, 폼 `title`·`body`·`url`·`prio`·`kind`·`issue` — 1~5 밖 정수는 끝으로 붙이고 정수가 아니면 400, `kind` 가 `done`·`ask`·빈 값 밖이거나 `issue` 가 양의 정수·빈 값 밖이면 400)로 부탁해 콘솔 프로세스가 `notify.emit(종류, …, issue_id=…)` 를 부른다(이슈 #1153). `kind`·`issue` 는 준 것만 싣는다. 토큰은 env `WATCHDOG_TOKEN` → `~/.watchdog/token` 이다. 토큰이 없거나 요청을 보내기 전에 닿지 못하면(`URLError`) 같은 프로세스에서 `notify.emit` 을 부른다. 콘솔의 거절(HTTP 4xx·5xx)과 보낸 뒤 응답 없음(읽기 시간 초과)은 다시 보내면 중복이라 폴백하지 않고 stderr 한 줄만 남긴다. 종료 코드는 항상 0 이다. 알림이 실패해도 세션이 막히면 안 되기 때문이다. 세션 셸에는 `WATCHDOG_NOTIFY_SINKS` 가 없어도 site.toml `notify.sinks` 를 따른다(이슈 #1050). `tools/phone-say/phone-say` 도 이 CLI 를 거친다(이슈 #1231). 관제소 토큰과 이 파일이 있는 머신에서는 `--link` 가 `notify "<제목>" --body <링크> --url <링크>`, `--alert` 가 `notify "<텍스트>"` 가 되어 아래 규칙(조용시간, 몰림)이 걸리고 기록이 남는다. 이 길의 성공 줄은 「관제소에 넘김」이다. 이 CLI 는 늘 0 으로 끝나서 폰에 닿았는지는 모른다. 토큰이 없는 머신과 `PHONE_SAY_DIRECT` 를 준 호출만 ntfy 에 직접 발행한다. 세션 지시문의 `phone-say` 는 판 C 가 이것으로 바꾼다. | 없음 |
 
 #### 세션 발사와 세션 대화
@@ -342,7 +342,7 @@ bin/issue-followup <부모> "<제목>" [--body-file …] [--no-launch] [--outsid
 | `codepick.py` | **code-server 워크트리 선택 창**(`/o`, 이슈 #1015)이다. 저장소 탭(←→)과 최근 순 목록(↑↓, Enter/Space, 1~9)으로 고른다. 목록은 본체가 맨 위, 다음이 브랜치 워크트리, 끝이 「기타」(detached)다. 정렬은 reflog 본문 시각(첫 줄과 끝 줄 중 늦은 쪽)으로 한다. 파일 mtime 은 저장소 이전이나 일괄 작업으로 수십 개가 같은 분으로 뭉친다(2026-10-12 실측). 드로어 「바로가기」의 code-server 항목(`g k`)이 이리 온다. 바로가기 글자는 `ui.EXT_HOTKEY_DEFAULTS` 와 `hotkeys.slots()` 에 있다(팔레트용 `screens()` 와 따로). 이슈 #1374 로 맨 위에 찾기 칸(`name=q`, 치는 대로 거름)이 서고, 개인 모드에서는 받기 상태 줄, 원격 보기 줄, 팀원 요약 줄, 팀원 브랜치 묶음과 내 원격 브랜치 묶음이 더해졌다. 원격 줄을 누르면 변경 화면이고, 원격 보기를 바꾸는 것은 줄 안 단추(POST) 하나다. 원격 보기 워크트리는 「기타」에서 빠져 원격 보기 줄이 된다. | [`console-screens.md`](console-screens.md) 「`/o` 찾기 칸과 원격 브랜치」 |
 | `gitlog.py` | **커밋과 범위 뷰**(`/git/<repo>/<rev>`, 이슈 #331)다. 폰에서 IDE 없이 커밋 1건, 범위, 머지 커밋을 읽는다. | `gitlog.py` 절 |
 | `diff-report/` | **결과 리포트 도구**(세션 리포트, 증거 자리, 캡처)다. 콘솔은 그 렌더 함수(`render_diff` 등)를 `gitlog`·`codeview` 의 `DIFF_REPORT_DIR`(`WD_DIR/diff-report`)에서 싣고, 배포 사본도 `diff-report/*.py`(테스트 빼고)를 옮긴다(이슈 #1052). 저장소의 옛 자리 `tools/diff-report/` 는 디렉터리로 남아 테스트가 아닌 열한 개를 새 자리의 파일 심링크로 둔다. `serve` 의 서빙 자리 `served/`·`.run/` 은 `~/.watchdog/diff-report/` 아래다(이슈 #1106 — 옛 자리의 지난 리포트는 첫 `serve` 가 옮겨 싣는다). 테스트 레인은 `bin/claude-test` 의 `diff-report` 다. | [`diff-report/CLAUDE.md`](../diff-report/CLAUDE.md) |
-| `claude-plugin/`·`.claude-plugin/` | **세션 쪽 플러그인 `watchdog`**(5단계 판 B, 이슈 #1106)다. 관제소가 띄운 세션이 쓰는 스킬 셋(`session-report`·`handoff`, 현장 기술지원 하루를 후속으로 정리하는 `field-wrapup` — 이슈 #1934, 자료 모음·요건 본문 구획·사이트 회신 초안은 `bin/field-wrapup`), 에이전트 셋(`independent-checker`, 받는 사람 점검의 `recipient-checker` — 이슈 #1556, 도구는 Read·Glob·Write 뿐, T3 머지 전 리뷰의 `code-reviewer` — 이슈 #2294 판 D 후보 7, 작성자 개인 에이전트에서 이 호스트 사실을 뺀 사본), 훅 아홉(팀 규칙 `team-rules.py` 는 이슈 #2294 판 D — SessionStart `startup\|clear\|compact`·SubagentStart 에 `rules/team-rules.md`(결정 2294.21~35 의 「넣는다」만 추린 열 절, 8,000자 이하) 를 JSON 으로 싣고 관제소가 없어도 낸다, 끄기 `WATCHDOG_TEAM_RULES=off`, `hooks/hooks.json` — 권한 창 폰 답 `perm-ask.py` 와 heredoc 안 `$$(` 막기는 이슈 #1992, 관제소 멈춤 문 `session-stop-gate.sh`·`session-stop.py` 는 이슈 #2112 — PreToolUse 매처 없이 표식 파일 확인 하나, 표식이 있으면 deny + `continue:false`, 표식 뒤 사람이 친 글로 연 턴만 문이 푼다. SessionStart 의 `session-issue-context.py` 가 관제소 있는 머신에서 `<session-ctl>/<sid>/cap` 에 문 판 번호를 쓴다), 명령 셋(`handoff-relay`·`ctx`, 그리고 관제소 트리의 디스패처로 넘기는 `watchdog` 심)을 Claude Code 플러그인으로 싣는다. 트리 뿌리의 `.claude-plugin/marketplace.json` 이 `./claude-plugin` 을 가리키는 디렉터리 마켓이라 발행 레포에서도 같은 꼴이다. 디렉터리 마켓 플러그인은 배포 사본 자리에서 그대로 실린다(판 D 3.5) — 배포가 `claude-plugin/` 을 바꿔 끼우면 이미 도는 세션의 훅도 새 스크립트를 부르므로 **훅 스크립트는 옛 세션의 입력 꼴도 받게 짓는다**. 플러그인 자리가 관제소 트리라는 보장은 없어 관제소는 `watchdog` 명령 자리에서 찾는다(`lib/wdtree.py` — PATH, 그다음 홈 아래 `.local/bin` 링크. 비로그인 셸은 PATH 에 그 자리가 없을 때가 있다) — 못 찾으면 훅은(팀 규칙 훅만 빼고) 출력 없이 0 이다. 테스트는 `tests/test_claude_plugin.py`·`test_plugin_relay.py`·`test_plugin_ctx.py`·`test_session_stop_gate.py`. | 판 B 계획 「플러그인 `claude-plugin/`」 절 |
+| `claude-plugin/`·`.claude-plugin/` | **세션 쪽 플러그인 `watchdog`**(5단계 판 B, 이슈 #1106)다. 관제소가 띄운 세션이 쓰는 스킬 셋(`session-report`·`handoff`, 현장 기술지원 하루를 후속으로 정리하는 `field-wrapup` — 이슈 #1934, 자료 모음·요건 본문 구획·사이트 회신 초안은 `bin/field-wrapup`), 에이전트 셋(`independent-checker`, 받는 사람 점검의 `recipient-checker` — 이슈 #1556, 도구는 Read·Glob·Write 뿐, T3 머지 전 리뷰의 `code-reviewer` — 이슈 #2294 판 D 후보 7, 작성자 개인 에이전트에서 이 호스트 사실을 뺀 사본), 훅 아홉(팀 규칙 `team-rules.py` 는 이슈 #2294 판 D — SessionStart `startup\|clear\|compact`·SubagentStart 에 `rules/team-rules.md`(결정 2294.21~35 의 「넣는다」만 추린 열 절, 8,000자 이하) 를 JSON 으로 싣고 관제소가 없어도 낸다, 끄기 `WATCHDOG_TEAM_RULES=off`, `hooks/hooks.json` — 권한 요청 폰 답 `perm-ask.py` 와 heredoc 안 `$$(` 막기는 이슈 #1992, 관제소 멈춤 문 `session-stop-gate.sh`·`session-stop.py` 는 이슈 #2112 — PreToolUse 매처 없이 표식 파일 확인 하나, 표식이 있으면 deny + `continue:false`, 표식 뒤 사람이 친 글로 연 턴만 문이 푼다. SessionStart 의 `session-issue-context.py` 가 관제소 있는 머신에서 `<session-ctl>/<sid>/cap` 에 문 판 번호를 쓴다), 명령 셋(`handoff-relay`·`ctx`, 그리고 관제소 트리의 디스패처로 넘기는 `watchdog` 심)을 Claude Code 플러그인으로 싣는다. 트리 뿌리의 `.claude-plugin/marketplace.json` 이 `./claude-plugin` 을 가리키는 디렉터리 마켓이라 발행 레포에서도 같은 꼴이다. 디렉터리 마켓 플러그인은 배포 사본 자리에서 그대로 실린다(판 D 3.5) — 배포가 `claude-plugin/` 을 바꿔 끼우면 이미 도는 세션의 훅도 새 스크립트를 부르므로 **훅 스크립트는 옛 세션의 입력 꼴도 받게 짓는다**. 플러그인 자리가 관제소 트리라는 보장은 없어 관제소는 `watchdog` 명령 자리에서 찾는다(`lib/wdtree.py` — PATH, 그다음 홈 아래 `.local/bin` 링크. 비로그인 셸은 PATH 에 그 자리가 없을 때가 있다) — 못 찾으면 훅은(팀 규칙 훅만 빼고) 출력 없이 0 이다. 테스트는 `tests/test_claude_plugin.py`·`test_plugin_relay.py`·`test_plugin_ctx.py`·`test_session_stop_gate.py`. | 판 B 계획 「플러그인 `claude-plugin/`」 절 |
 | `codecache.py` | **ref 스냅샷 캐시**(이슈 #341)다. `git archive <sha>` 로 `~/.watchdog/code-cache/<repo>/<sha>/` 에 푼다(이진 제외, 1.3초, 340MB). ripgrep 검색(`grep`, `path_hits`, `mark`)은 6~51ms 다. | `codecache.py` 절 |
 | `codeview.py` | **코드 탐색 `/code`**(이슈 #341)다. 임의 ref 즉시 검색(`CODE_JS` 150ms 디바운스와 순번), 뷰어 5종, 파일 기준 log/blame/pick/diff 가 있다. repo 는 키만, ref 는 단일형만(괄호 든 원격 이름은 목록 소속 대조로만, 이슈 #1374), path 는 `.files` 안만 받는다(fail-closed). 화면은 읽기 전용이다. 코멘트 보내기는 `codesend`, 받기(`/code/fetch`)는 `fetchstate`, 본 기록 POST(`/code/seen/*`)는 `codeseen` 몫이다. 이슈 #1374 로 랜딩이 찾기 칸 하나와 묶음(기준·팀원·내 워크트리·다른 브랜치·최근 연 스냅샷·파일)이 됐고, 같은 이름 로컬이 없는 원격 브랜치의 변경 화면은 비교 칸(본 뒤 올라온 것·마지막 커밋·갈라진 뒤)과 본 기록을 갖는다. | `codeview.py` 절 |
 | `pathrule.py` | **경로 규칙**(이슈 #2294 판 B 3.1) — 상대 경로 정규형(`norm_path`·`NotFound`, `gitlog.NotFound` 와 한 클래스)과 내어 줄 타입 표(`IMAGE_TYPES`·`PREVIEW_TYPES`·`_ext`). 화면이 없다. `codeview` 가 다시 내보내고 리포트 묶음이 쓴다. | [`specs/2026-12-03-team-shape-pan-b-server-module.md`](../specs/2026-12-03-team-shape-pan-b-server-module.md) 3.1 |
@@ -744,7 +744,7 @@ gzip 후). 첫 방문은 여기에 화면 본문 2~20KB 가 붙고, 재방문은
 
 해소된 폰 알림은 거둔다(이슈 #2354, `retract.py`). `_send_row` 가 원장 행 번호로 만든 표지 `n<id>` 를 note 의 `seq` 에 싣고, ntfy 발송처가 그 값을 `sequence_id` 로 보낸다. tick 은 `check_agents` 바로 뒤에 `retract.sweep` 을 돌린다. 요구 다섯 종류(`decision`, `watch_fail`, `perm_ask`, `blocked`, `merge_fail`) 가운데 해소된 알림을 발송처의 거두기 함수로 치우고 `notification.cleared_at` 에 그 시각을 적는다. 거두기 함수는 발송처 표와 같은 규칙의 `register_clearers`·`clearer` 표에 있고, 플러그인은 자기 발송처 이름으로 `reg.sink_clear` 를 부른다. ntfy 는 `PUT <서버>/<토픽>/<표지>/clear` 라 폰 알림판에서만 치우고 앱 기록은 읽음으로 남는다. 거두기가 실패한 행은 다음 tick 이 다시 본다. 해소 판정은 `retract.resolved` 하나가 원장 행의 칸으로 한다. 판정 표에 안 맞는 모양(이슈 없는 push 실패, 실행기 꺼짐, 머지 확인 불가, 근거 없이 나간 옛 행 등)은 거두지 않는다. 잘못 거두면 사람이 할 일이 폰에서 사라지기 때문이다. 세션 막힘은 상태 맵이 그 세션을 막혔다고 하면 거두지 않고, 맵이 비면 이슈가 닫혔을 때만 거둔다. 머지 실패는 이슈 상태로 거두지 않는다(등록 때 이슈가 닫힌다). 거둔 행은 dedup(`_seen`)에 세지 않는다. 한 번 실패한 거두기 함수는 그 회차에서 더 안 부르고, 회차당 50행까지만 거둔다. 표지 없이 나간 옛 행은 가리킬 수 없어서, 첫 tick 이 그때의 최대 id 를 설정 `notify.clear_from_id` 에 적고 그 뒤 행만 본다. 보는 창은 7일이다.
 
-판정 없음으로 남았던 네 모양은 이슈 #2355 가 판정을 더했다(spec `specs/2026-12-04-ntfy-retract-four-design.md`). 원장에 근거가 없는 것은 발송 때 싣는다 — `emit`·`emit_detail` 의 `refs`(dict)가 원장 칸 `notification.refs` 에 JSON 글로 적힌다(게이트에 막힌 행도). 묶음 결정 알림(`hold_review.ask`·`disposition._run_sample`, url `/decisions`)은 `{"decisions": [...]}` 를 싣고 그 결정이 모두 열려 있지 않으면 거둔다. 머지 워커 알림(`merge_worker._notify`)은 `{"merge_request": id}` 를 싣는다 — 라벨 `push 실패` 는 그 머지 sha 가 `origin/<base>` 의 조상이면, `배포 실패` 는 배포하는 저장소이고 배포 표(`deploymark`)가 그 sha 를 「배포됨」으로 가르면 거둔다. 권한 창 터미널 넘김(url 없음)은 `perm_ask.session_id` 앞 8자가 새 상태 맵에서 빠졌으면 거둔다 — 맵 파일 mtime(성공 조회마다 다시 쓴다)이 알림 뒤이고 지금에서 2 tick 안일 때만 새 맵이고, 비었거나 낡은 맵이면 그 세션의 이슈가 `done` 일 때만 거둔다. 관제소가 모르는 세션은 판정 없음이다. 판정 재료를 플러그인만 아는 알림은 플러그인이 판정을 등록한다 — `reg.notify_resolver(dedup 접두, fn(row, now))` 가 `register_resolvers`·`resolver_for`(가장 긴 접두) 표에 들고, `retract.resolved` 가 거두기 종류 행에서 그것을 먼저 부른다(True 만 해소, 예외는 판정 없음). tick 은 화면 밖 종류 `resolvers` 로 싣는다. 개인 플러그인 `claude_accounts` 가 `claude-relogin:`·`claude-deadline:` 두 접두를 건다(마감은 두 칸 이상 뒤로 옮겨졌을 때만 해소). 콘솔 적재는 접두 겹침을 발송처를 넣기 전에 검사한다(`check_resolvers`). 깨진 근거·git 실패·시한 초과는 판정 없음이다.
+판정 없음으로 남았던 네 모양은 이슈 #2355 가 판정을 더했다(spec `specs/2026-12-04-ntfy-retract-four-design.md`). 원장에 근거가 없는 것은 발송 때 싣는다 — `emit`·`emit_detail` 의 `refs`(dict)가 원장 칸 `notification.refs` 에 JSON 글로 적힌다(게이트에 막힌 행도). 묶음 결정 알림(`hold_review.ask`·`disposition._run_sample`, url `/decisions`)은 `{"decisions": [...]}` 를 싣고 그 결정이 모두 열려 있지 않으면 거둔다. 머지 워커 알림(`merge_worker._notify`)은 `{"merge_request": id}` 를 싣는다 — 라벨 `push 실패` 는 그 머지 sha 가 `origin/<base>` 의 조상이면, `배포 실패` 는 배포하는 저장소이고 배포 표(`deploymark`)가 그 sha 를 「배포됨」으로 가르면 거둔다. 권한 요청의 첫 알림과 다시 알림(`perm_ask:`·`perm_ask_again:`)은 요청이 닫혔거나 마감이 지났거나 맥박이 5분 넘게 끊겼을 때 거둔다(`permask.is_gone` — 화면의 60초보다 길어 배포로 콘솔이 쉬는 동안 산 요청의 알림을 안 내린다). 마감 알림 가운데 이슈 카드의 것(원장에 이슈가 실린다)은 늦은 답이나 이슈 닫힘으로, 그 밖의 터미널 넘김은 `perm_ask.session_id` 앞 8자가 새 상태 맵에서 빠졌으면 거둔다 — 맵 파일 mtime(성공 조회마다 다시 쓴다)이 알림 뒤이고 지금에서 2 tick 안일 때만 새 맵이고, 비었거나 낡은 맵이면 그 세션의 이슈가 `done` 일 때만 거둔다. 관제소가 모르는 세션은 판정 없음이다. 판정 재료를 플러그인만 아는 알림은 플러그인이 판정을 등록한다 — `reg.notify_resolver(dedup 접두, fn(row, now))` 가 `register_resolvers`·`resolver_for`(가장 긴 접두) 표에 들고, `retract.resolved` 가 거두기 종류 행에서 그것을 먼저 부른다(True 만 해소, 예외는 판정 없음). tick 은 화면 밖 종류 `resolvers` 로 싣는다. 개인 플러그인 `claude_accounts` 가 `claude-relogin:`·`claude-deadline:` 두 접두를 건다(마감은 두 칸 이상 뒤로 옮겨졌을 때만 해소). 콘솔 적재는 접두 겹침을 발송처를 넣기 전에 검사한다(`check_resolvers`). 깨진 근거·git 실패·시한 초과는 판정 없음이다.
 
 ## `notifications.py`
 
@@ -763,52 +763,94 @@ gzip 후). 첫 방문은 여기에 화면 본문 2~20KB 가 붙고, 재방문은
 
 ## `permask.py`
 
-`permask.py` 는 백그라운드 세션의 권한 창을 폰으로 묻고 답을 세션에 돌려주는 모듈이다(이슈 #1992). 경로, 키, 훅을
-고칠 때 읽는다. 사람이 쓰는 법은 [`console-guide-4-watch.html`](console-guide-4-watch.html) 「세션이 권한 창에서 멈추면」이다.
+`permask.py` 는 백그라운드 세션의 권한 요청을 폰으로 묻고 답을 세션에 돌려주는 모듈이다(이슈 #1992·#20020). 경로, 키, 훅을
+고칠 때 읽는다. 사람이 쓰는 법은 [`console-guide-4-watch.html`](console-guide-4-watch.html#perm) 에 있다.
 
 경로는 다섯이다.
 
 | 경로 | 자격 | 하는 일 |
 |---|---|---|
 | `POST /api/perm` | 헤더 토큰(라우트 표) | 훅 입력 JSON 으로 요청을 만든다. 응답 `{"id","key","expires_at","ttl_sec","notified","wait"}` 에만 키가 실린다 |
-| `GET /api/perm/<id>` | 헤더 토큰(GET 사슬) | `{"state","reason","answers"}`. `pending` 인데 마감이 지났으면 `expired` 로 읽는다. `answers` 는 패널이 카드에 낸 답(없으면 `{}`) |
-| `POST /api/perm/<id>/expire` | 헤더 토큰(라우트 표) | 훅이 마감에 부른다. `pending` 일 때만 `expired` 로 바꾸고 두 번째 알림(`claude attach <id8>`, 이슈 카드면 이슈 패널)을 낸다 |
-| `POST /api/perm/<id>/terminal` | 헤더 토큰(라우트 표) | 훅이 질문 카드를 터미널에서 먼저 답한 것을 보고 부른다. `pending` 일 때만 `expired` + 사유 「터미널에서 답함」, 알림 없음 |
+| `GET /api/perm/<id>` | 헤더 토큰(GET 사슬) | `{"state","reason","answers"}`. 훅이 3초마다 묻고 그것이 맥박이다. `answers` 는 패널이 카드에 낸 답(없으면 `{}`). 「아직 답 없음」은 감사 로그에 안 적는다 |
+| `POST /api/perm/<id>/expire` | 헤더 토큰(라우트 표) | 훅이 마감에 부른다. `pending` 일 때만 `expired` 로 바꾸고 마감 알림을 낸다 |
+| `POST /api/perm/<id>/terminal` | 헤더 토큰(라우트 표) | 훅이 그 도구 호출이 이미 끝난 것을 보고 부른다. 본문 JSON 의 `why` 는 `answered`·`denied`·`gone` 이고, 빈 본문(질문 카드·옛 훅)과 모르는 값은 `answered` 다. 알림 없음 |
 | `GET /perm/<키>`, `POST /perm/<키>/answer` | 키 | 답하는 화면과 답하기. 표 밖 갈래이고, 토큰 없이 받는 POST 는 이것 하나다 |
 
-지키는 것은 다섯이다. 시험은 `tests/test_permask.py`·`test_permask_console.py`·`test_perm_ask_hook.py` 가 잰다.
+권한 요청(`can_answer=0`)은 훅이 기다리는 동안 열려 있다.
+
+- 훅이 만들기 본문에 `watch: 1` 을 실으면 마감은 3일(`MAX_TTL_SEC`) 하나다. 이 표지는 먼저 끝난 요청을 스스로 닫는 훅이라는 뜻이다. 훅 상한(`PERM_ASK_MAX_SEC` 기본 259230초)과 `hooks.json` timeout(259260초)이 그보다 길다. Claude
+  Code 는 훅 timeout 을 2^31ms 로만 묶는다(2.1.337 실측). 옛 timeout 을 들고 도는 세션은 제 상한에서 `/expire` 를 치므로 마감 알림은
+  마감 길이를 말하지 않는다.
+- 표지가 있는 요청은 폰 알림이 안 갔어도(조용시간·음소거·발송 실패) 닫지 않고 `wait` 는 참이다.
+- 표지가 없는 요청은 이미 도는 세션의 옛 훅이 만든 것이다. 옛 훅은 터미널 답을 모른 채 마감까지 맥박을 이으므로 마감이 30분(`TTL_SEC`)이다.
+  조용시간에 막혔으면 조용시간 끝 + 30분이고(`quiet_deadline`, 이슈 #20002, 상한 `OLD_TTL_SEC` 12시간), 그 밖의 까닭으로 폰에 안 갔으면
+  바로 닫고 `wait` 가 거짓이다.
+- 맥박은 칸 `seen_at` 이다. `api_state` 가 10초 넘게 낡았을 때만 적고(`_beat`), 60초(`SEEN_STALE_SEC`) 넘게 끊기면 듣는 훅이 없는
+  것이라 `expired`(까닭 `GONE_REASON`)로 읽고 답도 안 받는다. 표의 상태는 안 바꾸므로 콘솔 재시작 뒤 훅이 다시 물으면 열린다.
+  `api_state` 는 맥박을 적은 뒤에 판정한다. 읽는 조건(`_is_open`)과 답하는 UPDATE 의 조건(`OPEN_SQL`)은 한 짝이고 시험이 같은지 잰다.
+- 먼저 끝난 요청은 훅이 닫는다. 본 세션에서 위험한 삭제로 의심한 명령은 2분 무응답이면 Claude Code 가 스스로 거절하는데, 그 뒤에도
+  훅은 살아 있다. 훅의 `CallWatch` 가 세션 기록에서 이름과 입력이 같은 `tool_use` 의 `tool_result` 를 찾아 까닭을 알린다. 기록은 본
+  세션이면 `transcript_path`, subagent 면 그 옆 폴더의 `subagents/agent-<agent_id>.jsonl` 이다. 훅이 시작할 때의 파일 크기로 앞서 돈
+  같은 명령을 가리고, 나란한 같은 호출은 다 끝나야 닫는다. 새로 붙은 줄만 읽는다.
+- 터미널에서 승인한 명령이 오래 돌면 그동안 기록에는 결과가 없다. 그래서 본 세션의 요청이면 훅의 `DialogWatch` 가 세션 등록부
+  (`<설정 자리>/sessions/<Claude pid>.json`)의 `status` 도 본다. `waiting` 을 한 번 본 뒤 다른 상태가 4초(`LEFT_SEC`) 넘게 이어지면
+  `answered` 로 닫는다. 4초는 줄 선 권한 창 둘 사이의 깜빡임을 거르는 값이고, 묻는 간격까지 더해 실측 8초쯤 걸린다. 등록부를 못 읽거나
+  `sessionId` 가 다르면 판정하지 않는다. subagent 의 요청(`agent_id`)은 훅이 기다리는 내내 등록부가 `busy` 라 보지 않는다 — 터미널에서
+  승인한 subagent 의 명령은 결과가 기록에 와야 닫힌다.
+- 훅은 부모 pid 가 바뀌었는지도 물을 때마다 본다. 바뀌었으면 Claude 가 신호를 줄 틈 없이 죽은 것(SIGKILL·OOM)이라 `gone` 으로 닫고
+  끝난다. 안 보면 고아가 된 훅이 맥박을 3일 동안 잇는다.
+- 훅은 서버의 답(승인·거절)을 내기 직전에도 셋을 한 번 더 본다. 등록부가 막 `waiting` 을 벗어났으면 정해질 때까지 몇 초 더 본다. 이미
+  끝났으면 답을 내지 않고 `/terminal` 을 친다. 그때 행의 답과 거절 사유는 그대로 두고 칸 `late_why` 에 까닭만 적혀, 화면이 「승인이
+  늦었다」·「거절이 늦었다」고 말한다. 훅이 세션에 낸 답에는 `/terminal` 을 치지 않는다.
+- 터미널에서 Esc 로 거절하면 하네스가 훅에 SIGTERM 을 보낸다. 훅의 `StopGuard` 가 기록을 한 번 더 보고 `/terminal` 을 시한 2초로 친 뒤
+  출력 없이 0 으로 끝난다(아직 결과가 없으면 `gone`, SIGHUP·SIGINT 도 같다). 행이 바로 닫혀 늦게 누른 승인이 안 들어가고, 이미 답한
+  행이면 위와 같이 늦은 답이 된다. 맥박 60초는 훅이 SIGKILL 로 죽었을 때의 몫이다. `hooks.json` 은 이 훅을 `exec` 로 부른다 — `/bin/sh` 가 dash 면
+  `test … && python3 …` 의 셸이 남아 신호를 받고 훅은 못 받는다. 부모 pid 를 Claude 로 읽는 것도 `exec` 에 기댄다.
+- 닫힌 화면의 글은 `closed_text` 하나가 정한다: 터미널에서 답함(`TERMINAL_REASON`), Claude Code 가 거절함(`DENIED_REASON`), 세션이 더
+  기다리지 않음(`GONE_REASON`), 마감 지남(까닭 빈 글), 승인·거절이 늦었다(답한 행 + `late_why`). 답한 화면과 닫힌 화면에는 그 세션을 보는
+  링크(`session_path` — 이슈 대화 면의 그 회차, 이슈가 없으면 `/sessions?s=<id8>`)가 붙는다. 마감 알림도 같은 자리를 연다.
+- 답이 없으면 `tick.check_perm_asks` 가 알린다(`notify_again`). 첫 알림이 지금 폰에 없으면(안 갔거나 거둬졌다) 첫 알림을 내고(dedup
+  `perm_ask:<id>`), 닿은 지 30분(`AGAIN_SEC`)이 지났으면 다시 알림을 한 번 낸다(dedup `perm_ask_again:<id>`). 밤에 선 요청은 조용시간 끝과 그 30분 뒤에 간다. 콘솔이 5분 넘게 쉬어 다시 알림까지 거둬졌으면
+  맥박이 돌아온 뒤 한 번 더 낸다(거둘 때마다 한 번). 마감이 5분(`tick.PERM_LAST_SEC`)도 안 남았으면 안 낸다 — 곧 마감 알림이 간다. 조용시간·음소거·낮 묶음·최소 중요도에 막힐 때는
+  시도하지 않아 원장에 막힌 행이 안 쌓이고, 발송이 실패하면 30분 뒤에 다시 한다.
+- 화면이 쓰는 함수: `open_by_sid`(세션 id → 가장 오래 기다린 열린 요청 행), `open_rows`(열린 요청 행들), `recent_of`(세션들의 요청을 지금
+  본 상태로 — 대화 면), `closed_at`(세션 id → 마지막으로 닫힌 시각), `one_line`(명령 한 줄), `perm_path`(요청 → 승인 화면 경로
+  `/perm/<키>`, 첫 알림의 원장 주소에서 읽는다). 표의 `state` 를 바로 읽지 않는다 — 훅이 죽은 요청이 3일 동안 `pending` 으로 보인다.
+- 세션 목록·지금·이슈·할 일 화면에 서는 길은 `sessionlist.with_perms` 하나다. 세션 목록 행(10초 캐시)을 **읽을 때마다** 열린 요청을 한 번
+  조회해 입히므로(`_assembled`), 캐시가 묵어도 요청이 열리고 닫히는 것은 바로 보인다. 열린 요청이 있는 산 세션은 등록부가 `busy` 여도
+  `perm` 이고 `perm` 칸에 승인 화면 경로와 명령 한 줄이 실린다. 질문 카드·글 승인·계정 한도에 걸린 행에는 안 입힌다. 열린 요청이 없는데
+  등록부가 `permission prompt` 를 기다린다고 하면(`transcript.perm_wait`) 그대로 `perm` 이되 경로가 없어 행 동작은 「열기」다. 다만 그
+  행을 만들기 전이나 막 뒤(5초)에 요청이 닫혔으면 등록부가 늦은 것이라 풀린 뒤의 행(`after`)으로 바꾼다.
+- 열려 있던 화면은 신선도 감시기의 낱말 `perms` 로 안다(「화면 신선도 감시기」 절).
+
+지키는 것은 다음이다. 시험은 `tests/test_permask.py`·`test_permask_life.py`·`test_permask_quiet.py`·`test_permask_console.py`·
+`test_perm_ask_hook.py`·`test_perm_ask_watch.py` 가 잰다.
 
 - 키 원문은 `perm_ask` 표에 두지 않는다. sha256 hex 만 두고, 감사 로그(`ops.log`)에서도 `console._log` 가 `/perm/<key>` 로
   걷는다. 원문이 남는 자리는 만들기 응답과 알림 주소(알림 원장 `notification.url` 포함)뿐이다.
-- 답하기와 만료하기는 각각 한 문장 UPDATE 다. 답하기는 `state='pending' AND expires_at > 지금`, 만료하기는 `state='pending'`
-  조건이라 키 하나는 한 번만 답하고, 마감 직전에 들어온 답을 만료가 덮지 않는다.
+- 답하기와 만료하기는 각각 한 문장 UPDATE 다. 답하기는 `OPEN_SQL`, 만료하기는 `state='pending'` 조건이라 키 하나는 한 번만 답하고,
+  마감 직전에 들어온 답을 만료가 덮지 않는다.
 - 화면은 셸(`ui.page`)을 쓰지 않는 단독 HTML 이다. 셸은 마킹 토글에 공유 토큰을 싣기 때문이다. 응답에는
   `Cache-Control: no-store`, `Referrer-Policy: same-origin`(같은 출처에만 Referer 가 간다 — 사외 길의 문지기가 그 Referer 로 접두를 대조한다)와 스크립트를 막는 CSP 가 붙는다. 답한 뒤에는 명령 전문을 내지 않는다.
 - 훅은 서버 상태가 정확히 `allow` 일 때만 allow 를 낸다. 포그라운드 세션(env `CLAUDE_JOB_DIR` 없음), 관제소를 못 찾음, 토큰 없음,
-  요청 실패, 예외는 모두 출력 없이 0 이라 지금처럼 터미널 창이 뜬다. 토큰과 주소는 `bin/notify` 와 같은 `config.cli_token` 이다.
-- 첫 알림이 폰에 가지 않으면(음소거·발송 실패) 만들기 응답의 `notified` 가 거짓이고 요청은 그 자리에서 `expired` 로
-  닫힌다. 훅은 기다리지 않고 출력 없이 끝나 바로 터미널 창이 뜬다 — 아무도 모르는 30분 붙잡기를 하지 않는다.
-- 조용시간에 막힌 권한 창(질문 카드 아님)은 닫지 않는다(이슈 #20002). 마감이 조용시간 끝 + 30분(`quiet_deadline`, 상한
-  `MAX_TTL_SEC` 12시간)으로 늘고 `wait` 가 참이라 훅이 그때까지 기다린다 — 훅 timeout 은 그래서 43260초다(Claude Code 는 훅
-  timeout 을 2^31ms 로만 묶는다, 2.1.337 실측). 조용시간이 끝날 때 밤사이 묶음(`tick.check_quiet_release`)이 열린 요청을
-  `권한 창 #<이슈>: <명령 한 줄>` 줄로 싣는다(`open_asks`). 만료 알림 제목은 늘린 행이면 「권한 창 마감(HH:MM) 지나」다.
-  밤 03:20 요청이 즉시 닫혀 세션이 4시간 넘게 터미널 대화상자에 서 있던 일(perm_ask 111)이 계기다.
+  요청 실패, 예외는 모두 출력 없이 0 이라 터미널 창이 뜬다. 토큰과 주소는 `bin/notify` 와 같은 `config.cli_token` 이다.
 - 훅의 마감은 서버가 준 `ttl_sec`(상대값)을 먼저 쓰고, 없을 때만 `expires_at` 을 읽는다.
 - 세션 이름은 `$CLAUDE_JOB_DIR/state.json` 의 `name`, 없으면 `respawnFlags` 의 `--name` 다음 값, 없으면 `session_id` 앞 8자다.
 
-같은 판에 예방 훅 `heredoc-dollar-guard.py`(`PreToolUse`, matcher `Bash`)가 들어왔다. heredoc 연산자 뒤에 `$$(` 가 있는
-명령은 내장 안전 검사가 권한 창을 띄우므로 실행 전에 막고 Write 도구로 쓰라는 사유를 돌려준다.
+같은 훅 묶음의 예방 훅 `heredoc-dollar-guard.py`(`PreToolUse`, matcher `Bash`)는 heredoc 연산자 뒤에 `$$(` 가 있는 명령을 실행 전에
+막고 Write 도구로 쓰라는 사유를 돌려준다. 내장 안전 검사가 그 꼴에 사람 승인을 묻기 때문이다.
 
 질문 카드(이슈 #2112 설계 5.6)는 같은 표·같은 경로를 넓혀 쓴다.
 
-- 표 `perm_ask` 끝에 칸 둘이 붙는다. `answers`(패널 답 JSON 글, 기본 빈 글)와 `can_answer`(0/1)다. 옛 DB 는 `_MIGRATE_COLS`
+- 표 `perm_ask` 의 칸 둘을 쓴다. `answers`(패널 답 JSON 글, 기본 빈 글)와 `can_answer`(0/1)다. 옛 DB 는 `_MIGRATE_COLS`
   가 같은 차례로 더한다. 훅이 `AskUserQuestion` 요청에 `can_answer: true`(정확히 참)를 실을 때만 1 이다.
 - 이슈 카드는 `can_answer` 이고 세션이 관제소 이슈에 붙은(`tracker.issue_of_sid`) 행이다(`permask.issue_card`). 폰 알림이 안
-  가도 닫지 않고 만들기 응답의 `wait` 가 참이라 훅이 기다린다. 이슈에 안 붙은 카드는 지금처럼 닫힌다.
+  가도 닫지 않고 만들기 응답의 `wait` 가 참이라 훅이 기다린다. 이슈에 안 붙은 카드는 폰 알림이 안 갔으면 그 자리에서 `expired` 로
+  닫히고 훅은 바로 터미널 창으로 넘긴다. 마감은 30분(`TTL_SEC`)이고 맥박 판정은 걸지 않는다.
 - 이슈 카드의 알림 제목은 「질문 카드: <이름>」이고 주소는 그 이슈 대화 면의 그 회차 자리(`/issues/<id>/talk#s-<sid8>`,
   이슈 #2245 — sid8 은 `tracker.session_of_sid` 가 찾은 세션 행의 bg, 없으면 claude sid 앞 8자로 대화 면 실의 열쇠와
   같다), 알림 원장 `issue_id` 는 그 이슈다. 마감 알림도 「질문 카드 30분 — 세션이 답을 기다리며 턴을 끝냈다」로 같은
-  자리를 연다. 권한 창 화면의 「이슈 #N 화면 열기」도 같은 자리다.
+  자리를 연다. `/perm/<키>` 화면의 「이슈 #N 화면 열기」도 같은 자리다.
 - 패널 답은 `answer_card` 한 문장 UPDATE(`state='pending' AND can_answer=1 AND expires_at > 지금`)다. 0행이면 사유
   `answered`·`terminal`·`expired`·`missing` 을 돌려준다. 카드 행은 `open_card` 가 세션 id 와 질문 글(`questions`)로 찾는다.
 - 카드 행 찾기의 한 규칙은 `card_of(conn, sid, rows)` 다. 기록의 마지막 턴(꼬리 턴 포함) 마지막 도구가 `AskUserQuestion` 이면 그
@@ -1350,9 +1392,10 @@ int 칸의 `coerce` 는 그 키의 `choices(key)` 로 값을 잰다. 예전엔 i
 
 `changes.py` 는 쓰기 경로마다 알림을 다는 대신 **DB 를 보는 감시기 하나**를 둔다. batch·tick·merge_worker·CLI 도 DB 에 직접 쓰므로 콘솔 프로세스 안의 쓰기만 잡아서는 모자란다.
 
-- **읽는 것** — 전용 읽기 전용 sqlite 연결로 0.5초(`POLL_S`)마다 `PRAGMA data_version` 을 읽는다. 값은 다른 연결의 커밋마다 바뀌므로 어느 프로세스의 쓰기든 잡는다. 바뀐 회차에만 아래 셋을 묻는다.
+- **읽는 것** — 전용 읽기 전용 sqlite 연결로 0.5초(`POLL_S`)마다 `PRAGMA data_version` 을 읽는다. 값은 다른 연결의 커밋마다 바뀌므로 어느 프로세스의 쓰기든 잡는다. 바뀐 회차에만 아래를 묻는다.
   - 이슈 행 변경: `search_journal`(이미 있는 트리거)에서 앞서 본 `seq` 뒤의 `tbl IN ('issue','issue+logs')` 행 → 낱말 `issues` 와 이슈 번호.
   - 결정 변경: 결정 테이블엔 트리거가 없어 열린 결정 집합(`id, issue_id, deferred_at IS NULL`)과 답 수(`COUNT(answered_at)`)를 앞 회차와 견준다 → 낱말 `decisions` 와 바뀐 이슈 번호. 밀어 두기는 `deferred_at` 만 바꾸므로 집합에 그 칸을 넣어야 잡힌다.
+  - 권한 요청 변경(이슈 #20020): 열린 권한 요청 집합을 앞 회차와 견준다 → 낱말 `perms` 와 그 세션의 이슈 번호. 맥박(`seen_at`)만 바뀐 커밋은 집합이 같아 낱말이 없다. 맥박 끊김은 쓰기가 아니라 시간이 지나는 일이라, 아는 요청이 있는 동안은 `data_version` 이 그대로여도 회차마다 시계로 다시 본다. 문턱 `PERM_STALE_S` 는 `permask.SEEN_STALE_SEC` 의 사본이다(이 모듈은 프로젝트 모듈을 못 싣는다, 시험이 같은지 잰다).
   - 일지가 앞이 잘린 채 이어지면(`sj_prune`) 무엇이 바뀌었는지 모르니 `*` 를 낸다.
 - **로그만 바뀐 것(`tbl='log'`)은 낱말을 만들지 않는다.** 세션이 쉼 없이 로그를 써서 화면이 쉼 없이 다시 받게 된다. 로그 변화를 보여 주는 화면은 제 갱신(대화 면의 `talk/flow` 긴 대기 등)을 쓴다.
 - **고리** — 바뀐 회차마다 `seq` 를 하나 올리고 최근 256건(`KEEP`)의 `(seq, kinds, iids)` 를 고리에 넣어 기다리는 요청을 깨운다. `since(seq, boot)` 는 그 뒤에 쌓인 것의 합이다.
@@ -1558,7 +1601,7 @@ fid 포함)에 남아 대화 패널에 보인다. 예외는 올리지 않는다 
 
 ### stamp 가 담는 값
 
-stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분은 그 세션의 등록부 `status` 이고, 산 행이 없으면 `-`, 등록부를 못 읽었으면 `?` 다. 그래서 기다리는 요청이 앞부분만 보고 busy→idle 을 안다. 뒷부분은 조각이 기대는 값 전부를 sha1 앞 16자로 줄인 것이다. 기록 파일의 `(mtime_ns, 크기)`, 이 이슈 세션들의 등록부 `status`·`status_at`, 이 세션 글 행의 개수·마지막 `updated`·마지막 id, 권한 물음 다섯 줄의 id·상태(기한이 지났으면 `expired`)·답한 시각·답한 곳(`answered_ua` — 늦은 답의 잡기가 마감과 같은 초여도 옮긴다), 끝나지 않은 서브에이전트 기록의 `(mtime_ns, 크기)`, agents 행의 `state`, 이 세션 `session_ctl` 행의 마지막 id·`MAX(updated)`·상태별 개수(같은 초 전이도 옮긴다), 멈춤 표식 `mtime_ns`·멈춤 문 유무(`sessionctl.stamp`), 깨우기 일 판 번호(`sessionwake.version`, 콘솔 메모리)가 든다. 파일과 status 만 보면 resume 갈래로 보낸 글이 세션이 파일을 쓸 때까지 안 보이고, 권한 물음이나 state 변화도 놓친다. 모두 SELECT 와 `stat` 으로 얻으므로 「GET 은 아무것도 쓰지 않는다」는 그대로다. 클라이언트에게는 불투명한 문자열이라 그대로 돌려보내기만 하면 된다.
+stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분은 그 세션의 등록부 `status` 이고, 산 행이 없으면 `-`, 등록부를 못 읽었으면 `?` 다. 그래서 기다리는 요청이 앞부분만 보고 busy→idle 을 안다. 뒷부분은 조각이 기대는 값 전부를 sha1 앞 16자로 줄인 것이다. 기록 파일의 `(mtime_ns, 크기)`, 이 이슈 세션들의 등록부 `status`·`status_at`, 이 세션 글 행의 개수·마지막 `updated`·마지막 id, 요청(`perm_ask` — 새 다섯 건과 아직 `pending` 인 것 전부)의 id·지금 본 상태(마감이 지났거나 훅의 맥박이 끊긴 권한 요청은 쓰기가 없어도 `expired`)·답한 시각·답한 곳(`answered_ua` — 늦은 답의 잡기가 마감과 같은 초여도 옮긴다)·방금 답했나(`sessionchat.perm_stamp`), 끝나지 않은 서브에이전트 기록의 `(mtime_ns, 크기)`, agents 행의 `state`, 이 세션 `session_ctl` 행의 마지막 id·`MAX(updated)`·상태별 개수(같은 초 전이도 옮긴다), 멈춤 표식 `mtime_ns`·멈춤 문 유무(`sessionctl.stamp`), 깨우기 일 판 번호(`sessionwake.version`, 콘솔 메모리)가 든다. 파일과 status 만 보면 resume 갈래로 보낸 글이 세션이 파일을 쓸 때까지 안 보이고, 권한 요청이나 state 변화도 놓친다. 모두 SELECT 와 `stat` 으로 얻으므로 「GET 은 아무것도 쓰지 않는다」는 그대로다. 클라이언트에게는 불투명한 문자열이라 그대로 돌려보내기만 하면 된다.
 
 대화 면 흐름 조각(`talk/flow`)은 세션 하나가 아니라 이슈 한 벌을 재는 다른 도장을 쓴다 — 「`talkflow.py`·`talkview.py`」 절 「대화 면 도장」.
 
@@ -1577,9 +1620,9 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
 | `gone` | 등록부에 산 행이 없고 기록 파일이 있다 | 종료됨 | 「HH:MM:SS 에 꺼졌다 — 보내면 이어 띄운다(읽기까지 30초쯤)」 |
 | `new` | 산 행도 기록 파일도 없다 | 상태 모름 | 「막 떴다 — 상태가 아직 안 왔다. 보낸 글은 뜨는 대로 읽는다」 |
 | `card` | 열린 도구가 `AskUserQuestion` | 나를 기다림 | 질문 카드 보기가 지금 줄 자리를 차지한다 |
-| `perm` | `waiting` + 열린 도구 + 그 도구 시각 뒤에 만든 이 세션의 마지막 `perm_ask` 행에 답이 없다(마감 지남 포함) | 나를 기다림 | 권한 확인 보기가 지금 줄 자리를 차지한다 |
-| `perm_term` | `waiting` + 열린 도구 + 그런 행이 없다 | 나를 기다림 | 「권한 확인을 기다린다 — 이 물음은 권한 창에 안 왔다. PC 터미널에서 claude attach 로 붙어 답한다」 |
-| `wait` | `waiting` + 열린 도구가 없다 | 나를 기다림 | 「무엇을 묻는지 아직 기록에 안 보인다 — 계속 안 보이면 PC 터미널에서 claude attach 로 붙어 본다」 |
+| `perm` | 이 세션의 권한 요청이 열려 있다 — 등록부가 `busy` 이고 부모 기록에 열린 도구가 없어도다(서브에이전트의 요청). 또는 `waiting` + 열린 도구 + 그 도구 시각 뒤에 만든 마지막 요청이 답 없이 닫혔다(마감·맥박 끊김) | 나를 기다림 | 권한 요청 보기가 지금 줄 자리를 차지한다 |
+| `perm_term` | `waiting` + (열린 도구 또는 등록부 `waiting_for` 가 `permission…`) + 그런 행이 없다. 사람이 방금 답했으면(`PERM_FRESH_S` 10초) 등록부가 늦은 것이라 `busy` 다 | 나를 기다림 | 「권한 요청을 기다린다 — 이 요청은 승인 화면이 없다. PC 터미널에서 claude attach 로 붙어 답한다」 |
+| `wait` | `waiting` + 열린 도구가 없고 무엇을 기다리는지 모른다 | 나를 기다림 | 「무엇을 묻는지 아직 기록에 안 보인다 — 계속 안 보이면 PC 터미널에서 claude attach 로 붙어 본다」 |
 | `ask` | `idle` + 목록 state `blocked` + 마지막 행이 세션 글 | 나를 기다림 | 「세션이 글로 물었다 — 아래 칸에 답을 쓴다」 |
 | `held` | 마지막 「Held peer message」 뒤에 「Released」 가 없다 | 나를 기다림 | 「승인 대기 — accept 없이 뜬 옛 세션이다. …」 |
 | `limit` | `transcript.limit_hit` | 계정 한도 | 「계정 한도로 섰다 — 한도가 풀리면 이어 띄운다」 |
@@ -1590,7 +1633,7 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
 | `idle` | `idle` | 쉬는 중 | 「HH:MM:SS 턴 끝 — 보내면 바로 읽는다」(시각은 마지막 턴의 끝 행 — `turn_duration` 이나 터미널 Esc 행 — 이고, 마지막 턴에 끝 행이 아직 없으면 시각 없이 「보내면 바로 읽는다」), 보낸 글이 아직 안 읽혔으면 「보낸 글을 세션에 넘기는 중 — …」 |
 | `shell` | `shell` | 상태 모름 | 「셸 상태 — 관제소가 뜻을 모르는 상태다」 |
 
-지금 줄의 [답하기]·[터미널]과 마감 지난 권한 확인 보기의 [터미널]은 웹 터미널 단추라 걷었다(#2395) — ttyd-term 은 11-14 부터 꺼져 있고 다시 켜지 않는다. 초는 서버가 시작 시각만 `data-t0`(epoch ms, `data-tk="up"`)로 싣고 화면이 센다. 마감도 같다(`data-tk="due"`).
+지금 줄의 [답하기]·[터미널]과 닫힌 권한 요청 보기의 [터미널]은 웹 터미널 단추라 걷었다(#2395) — ttyd-term 은 11-14 부터 꺼져 있고 다시 켜지 않는다. 초는 서버가 시작 시각만 `data-t0`(epoch ms, `data-tk="up"`)로 싣고 화면이 센다. 마감도 같다(`data-tk="due"`).
 
 판 2 갈래(`now_line` 의 `sub`)는 설계 5.2 표 차례다 — 깨우는 중은 판 1 차례(카드·기다림·글로 물음·승인 대기·한도) 앞이고, 멈추는 중(busy + 표식)이 끄는 중 위다. 끄는 중은 busy 가 아니어도(쉬는 세션을 끄는 중) 선다. 작업 중 갈래는 이름과 글만 바뀌고 아이콘·색은 작업 중 그대로다. 단추는 `data-act`(`stop`·`unstop`·`kill`)다. `.sc-mid` 안에 끄기 확인 칸 자료 `.sc-killdata`(숨김, `sessionchat.kill_data`)가 지문 안에 실린다 — `data-unread` 는 기록 큐에 남은 글(`transcript.unread_queue`, `{mid, who, text}` — 배경 작업 끝 알림은 사람 글이 아니라 뺀다)과 관제소가 들고 있는 `held` 글(앞 40자), `data-tool` 은 도는 도구 이름, `data-gate` 는 멈춤 문(`cap`)이 있나다.
 
@@ -1601,12 +1644,12 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
   - `team`: 판 1 보기 그대로 — 보기 잠김(`disabled`), 알림 줄 `CARD_NOTE_TERM`, [답하기](터미널).
   팀 아닌 꼴은 보기를 잠그지 않고, 여러 개 고름 끝에 「하나도 안 고름」(`__none`), 물음마다 「다른 답」(`__other` + `input.other`)을 둔다. 단추는 닫혀(`disabled`) 그리고 답 줄은 「보기를 고르면 「답 보내기」가 열린다」다 — 패널 JS 가 고른 것을 보고 연다. 같은 카드인지는 `data-tid="c:<도구 id>"`, 보기 묶음은 `name="cq-<도구 id>-<물음 차례>"`·`data-q` 다.
 - 마감 뒤 카드는 붙박이에 남는다(결정 19, `sessionchat._late_card`). 마지막 턴의 마지막 도구 항목이 마감 deny(`is_error`) 결과로 닫힌 카드이고 그 행이 `late` 꼴이며 늦은 답이 아직 잡지 않았으면, 지금 줄이 카드도 종료됨·새 세션·깨우는 중·끄는 중도 아닐 때 `late` 꼴로 지금 줄 자리를 차지한다. 새 턴이 열리거나 세션이 꺼지거나 답을 보내면 내린다 — 시간만으로는 안 내린다. Esc 로 끊긴 카드는 `card_of` 가 `allow` 행일 때만 카드로 내므로(R8) 늦은 카드가 되지 않는다.
-- 권한 확인 보기는 설명(`tool_input.description`)과 명령 전문(`perm_ask.command`, 비면 `tool_input`)이고, 단추는 알림 원장이 실은 권한 창 주소(`notification.dedup = perm_ask:<id>`)다. 마감이 지났으면 권한 창 기다림이 끝났다고 말하고 단추를 내린다(옛 [터미널]은 #2395 에서 걷었다).
+- 권한 요청 보기는 설명(`tool_input.description`)과 명령 전문(`perm_ask.command`, 비면 `tool_input`)이고, 서브에이전트의 요청이면 그렇다고 한 줄 적는다. 마감 대신 기다린 시간을 센다. 단추는 [승인 화면](`permask.perm_path`) 하나이고 승인·거절 단추는 없다. 닫혔는데 등록부가 아직 기다리면 승인 화면이 더 받지 않는다고 말하고 단추를 내린다(옛 [터미널]은 #2395 에서 걷었다).
 - 지금 줄 바로 아래에 안 끝난 배경 서브에이전트 한 줄 「배경 서브에이전트 N개 · <설명> › <도구> <요지>」가 선다(쉬는 중에도, 종료됨은 빼고). 툴팁에 모든 설명이다. 조각의 `.sc-subx`(`render_sub`, 열쇠 `sub`)이고 `.sc-mid` 지문 밖이라, 패널 JS 가 따로 `.sc-subslot` 으로 옮긴다 — 서브에이전트 도구가 바뀌어도 카드 노드가 안 갈린다. 못 불러옴(「상태 모름」) 동안은 걷었다가 다시 닿으면 되돌린다.
 - 같은 `.sc-subx` 에 터미널 statusline 값 한 줄(`.sc-sl` — 모델·effort · 컨텍스트 · 5시간 · 7일 % · +/- 줄)이 선다(이슈 #2301). 재료는 `~/.claude/statusline-command.sh` 가 렌더마다 덮어쓰는 입력 JSON(`${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-input-<sid>.json`, 시험은 `WATCHDOG_STATUSLINE_DIR`)이고 `sessionchat.statusline_of` 가 읽는다. 같은 머신 세션만 파일이 있다 — 다른 머신 세션·종료됨에는 줄이 없다. 쓰는 도중 읽어 깨진 JSON 은 그 세션의 지난 값으로 버티고, 파일 안 `session_id` 가 다르면(env 로 물러난 남의 세션) 안 쓴다. 두 도장(`fragment_stamp`·`talkview.flow_stamp`)이 **보이는 값 튜플**(`statusline_key` = `_sl_view`)을 싣는다 — 이 파일은 기록보다 늦게 덮어써져, 빼면 턴 끝 직후 마지막 값이 쉬는 세션에서 다음 활동까지 안 그려진다(#2301 리뷰). 파일 mtime·내용을 그대로 싣지 않는 것은 `cost.total_duration_ms` 가 벽시계로 늘어 3초마다 다시 그리게 되기 때문이다. 한도 툴팁은 풀리는 시각만 싣는다(남은 시간은 그린 뒤 굳어 낡는다).
 - 머리 칸 `.sc-headx`(`render_head`)에는 「전체 기록」과 다른 세션 줄이 선다. 같은 이슈의 다른 세션 가운데 등록부 `waiting` 만 센다. 하나면 「다른 세션 「<이름>」 — <무엇>」, 둘 이상이면 「다른 세션 N개가 나를 기다린다」이고 [그 세션 보기](`data-sid`)는 마감이 이른 쪽이다. <무엇>은 그 세션의 대기 `perm_ask` 행으로만 채운다 — 다른 세션 기록은 읽지 않는다.
 
-판 1 은 보기만이었다. 지금 줄의 [멈춤]·[멈춤 취소]·[세션 끄기]와 질문 카드 답은 판 2 가 달았다. 권한 확인 승인은 권한 창에서 한다. 패널은 붙박이 자리로 알림 줄 `.sc-noteslot`(결정 59)·끄기 확인 칸 `.sc-confirmslot`(결정 21)을 지금 줄 자리 앞에, 접힌 작성칸 단추 `.sc-unfold`(결정 17)를 폼 앞에 비워 두고 패널 JS 가 채운다.
+판 1 은 보기만이었다. 지금 줄의 [멈춤]·[멈춤 취소]·[세션 끄기]와 질문 카드 답은 판 2 가 달았다. 권한 요청에는 승인 화면에서 답한다. 패널은 붙박이 자리로 알림 줄 `.sc-noteslot`(결정 59)·끄기 확인 칸 `.sc-confirmslot`(결정 21)을 지금 줄 자리 앞에, 접힌 작성칸 단추 `.sc-unfold`(결정 17)를 폼 앞에 비워 두고 패널 JS 가 채운다.
 
 ### 폴링
 
@@ -1623,7 +1666,7 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
 
 받기가 실패하면 기다리지 않고 5초 뒤 폴링 한 번이다. 그 답의 `data-wait` 가 다음 갈래를 정한다. 그린 기록이 있으면 기록 위에 「대화를 못 불러왔다」 상자(원문은 `title`, [지금 다시 보기])를 두고 지금 줄을 「상태 모름 · 관제소에 닿지 못해 세션 상태를 모른다」로 바꾼다. 다시 닿으면 둘 다 걷는다. 그린 기록이 없으면 오류 줄에 원문을 적는다.
 
-그리기는 첫 조각(과 `.sc-log` 없는 옛 꼴)만 통째로 갈아 끼우고, 그 뒤로는 `.sc-log` 의 줄을 열쇠·지문으로 맞춘다(`window.scMerge`). 같은 줄은 노드째 두어 펼침·초점이 그대로이고 `role="alert"` 상자도 다시 읽히지 않는다. 지문이 다른 줄은 펼침(`details`·도구 줄 `.open`)·고른 보기·「다른 답」 글을 옮겨 받고, 보는 물음·카드 안 스크롤은 같은 카드(`.cq[data-tid]`, 질문 카드 `c:<도구 id>`·권한 확인 `p:<행 id>`)일 때만 옮긴다. 세션을 바꾸면 머리 칸과 지금 줄 자리를 걷고 「불러오는 중」을 둔다. `.sc-headx`·`.sc-mid`·`.sc-subx` 는 패널의 `.sc-headslot`·`.sc-midslot`·`.sc-subslot` 으로 옮기되 지문이 같으면 두고, `data-sessions` 로 세션 고르기 상자의 줄을 「이름 · 상태」로 고친다. 작성칸 안내는 `data-block` 을 따라(작업 중·종료됨) 바뀌고, 카드·권한 확인·상태 모름·못 불러옴일 때는 작성칸 아래 힌트가 선다. 초 칸(`data-tk`)은 뿌리마다 1초 주기로 세고 그린 직후에도 한 번 센다. 떨어진 뿌리는 주기를 걷는다.
+그리기는 첫 조각(과 `.sc-log` 없는 옛 꼴)만 통째로 갈아 끼우고, 그 뒤로는 `.sc-log` 의 줄을 열쇠·지문으로 맞춘다(`window.scMerge`). 같은 줄은 노드째 두어 펼침·초점이 그대로이고 `role="alert"` 상자도 다시 읽히지 않는다. 지문이 다른 줄은 펼침(`details`·도구 줄 `.open`)·고른 보기·「다른 답」 글을 옮겨 받고, 보는 물음·카드 안 스크롤은 같은 카드(`.cq[data-tid]`, 질문 카드 `c:<도구 id>`·권한 요청 `p:<행 id>`)일 때만 옮긴다. 세션을 바꾸면 머리 칸과 지금 줄 자리를 걷고 「불러오는 중」을 둔다. `.sc-headx`·`.sc-mid`·`.sc-subx` 는 패널의 `.sc-headslot`·`.sc-midslot`·`.sc-subslot` 으로 옮기되 지문이 같으면 두고, `data-sessions` 로 세션 고르기 상자의 줄을 「이름 · 상태」로 고친다. 작성칸 안내는 `data-block` 을 따라(작업 중·종료됨) 바뀌고, 카드·권한 요청·상태 모름·못 불러옴일 때는 작성칸 아래 힌트가 선다. 초 칸(`data-tk`)은 뿌리마다 1초 주기로 세고 그린 직후에도 한 번 센다. 떨어진 뿌리는 주기를 걷는다.
 
 스크롤은 기록 끝이 보이는 아래 끝(가장 가까운 스크롤 조상의 아래 끝과 붙박이 위 끝 가운데 위쪽)에서 48px(`SC_BOTTOM_PX`) 안이었으면 그린 뒤 따라 내린다. 아니면 자리를 지키고 「새 줄 N개」 칩(`.sc-newc`, 누르면 맨 아래로)을 띄우고, 기록이 화면에 걸쳐 있으면 뿌리에 `data-scrolled="1"` 을 단다. 손으로 맨 아래까지 내려도(문서의 `scroll` capture) 칩과 표지를 걷는다. 흐름 상세 패널의 30초 갱신(`web/flow.js` `dirty()`)은 이 표지, 처음 값과 다르게 고른 보기, 확인 칸이 있으면 패널을 갈지 않는다 — 칩만으로는 막지 않는다(기록이 화면 밖일 때 뜬 칩). 첫 조각과 세션을 바꾼 뒤의 첫 조각은 스크롤을 건드리지 않는다.
 
@@ -1631,7 +1674,7 @@ stamp 는 `<상태>|<해시>` 꼴이다(`sessionchat.fragment_stamp`). 앞부분
 
 판 2 손잡이(설계 5.10)는 모두 `data-act` 단추이고 패널 JS 의 `op(이름, 자료)` 하나가 `POST /issues/<id>/sessionchat/<조작>`(폼 토큰·`sid` + 자료, urlencoded, `Accept: application/json`)을 부른다. 한 번에 조작 하나이고 누른 단추는 답이 올 때까지 닫는다. 조작이 도는 동안 세션을 바꿨으면 돌아온 결과(알림 줄·작성칸에 남길 글)는 버린다 — 옛 세션의 답 글이 새 세션 작성칸에 앉지 않는다. [멈춤]은 `stop`(응답 `nogate` 면 곧바로 끄기 확인 칸, 첫 줄이 결정 42 까닭), [멈춤 취소]는 `stop/cancel`, [세션 끄기]는 확인 칸을 거쳐 `kill`, 카드 [답 보내기]는 `card`(`picks` JSON — 물음마다 `labels` 는 고른 차례, 「다른 답」 `other`, 「하나도 안 고름」 `none`), [끄고 답 보내기]는 확인 칸을 거쳐 `kill-answer`(2xx 가 아닌 응답에 `keep` 이 있으면 — 안 꺼짐 409 든 끈 뒤 보내기 거절이든 — 그 글을 작성칸에 남기고 서버 글을 오류 줄에. 쓰던 글이 있으면 지우지 않고 그 뒤에 빈 줄 하나 두고 덧붙인다), [다시 보내기]·[거두기]는 `resend`·`withdraw`(`mid`)다. 응답은 셋으로 가른다. 안 닿음(fetch 예외 또는 5xx)은 지금 줄을 그대로 두고 알림 줄 「<손잡이> 요청이 관제소에 닿지 못했다 — 세션은 하던 대로 일한다. 「<손잡이>」을(를) 다시 누른다」다(조사는 이름 끝 받침을 따른다). 늦음(200 + `late`)은 그 사건을 알림 줄에 적는다 — 멈춤 취소 늦음(서버가 준 로컬 시각), 먼저 답한 카드(누가·언제·여기서 고른 답 — 고른 것은 지우지 않는다), 이미 꺼짐·이미 다시 보냄·이미 전달 안 됨(거둘 것이 없다)이다. 거두기가 늦으면(`delivered`) 알림 줄 대신 그 글 뜻 줄 머리에 「거두지 못했다 — 이미 세션에 넘어갔다(<at>). 」를 그 글 사다리가 「답함」이 될 때까지 다시 그릴 때마다 붙인다. 오류(4xx `{"error"}`)는 서버 글 그대로다. 그 밖과 늦음은 곧바로 다시 받는다. 응답에 `mid` 가 있으면(새 글이 기록에 섰다) 5xx 라도 닿은 것이다 — 서버 글을 싣고 다시 받는다. 보내기 응답이 `unstopped` 이고 직전 지금 줄이 「멈추는 중」이면 「멈춤을 풀고 이 글을 지금 턴에 넣었다 — …」다. 알림 줄(`.sc-noteslot .dnote`)은 띄운 뒤 첫 조각이 기준 상태를 잡고 그 뒤 조각의 `data-stamp` 앞부분(상태)이 바뀌면 걷힌다 — 띄운 직후 조각은 그 사건(먼저 답함·이미 섬)을 이미 담고 와서, 바로 비교하면 알림 줄이 곧바로 사라진다.
 
-끄기 확인 칸(`.sc-confirmslot .confirm`, 결정 21)은 지금 줄 조각의 `.sc-killdata` 로 잃는 것을 줄마다 적는다(도는 도구, 안 읽은 글 N건과 앞 40자 — 다른 세션 글은 보낸 쪽 이름을 앞에). 그 목록은 조각이 읽은 기록 꼬리에서 센 것이라 「(지금 보이는 것 기준)」을 붙인다 — 끄기는 기록 전체를 본다. 조각이 바뀌면 열린 확인 칸 글도 새 자료로 고친다. 카드는 보기 바뀜마다 답 줄(「고른 답: …」, 물음이 여럿이면 「물음 N개 중 M개 답함 — 남은 물음 [이름]」)과 단추 열림을 고친다 — 물음마다 하나 이상(여러 개 고름은 「하나도 안 고름」도), 「다른 답」은 글이 있어야 답이다. 「하나도 안 고름」은 다른 보기와 서로 푼다. 고른 차례는 JS 상태(`pickOrder[tid][qi]`)라 카드 노드가 갈려도 남고, 갈린 노드에는 carry 가 고른 보기·「다른 답」 글을 옮기고(옛 노드 안에 초점이 있었으면 새 노드의 같은 칸 — 「다른 답」은 `data-q`, 보기는 이름·값 짝 — 으로 초점과 고른 범위도 옮긴다 — 서버가 「다른 답」 칸을 숨긴 채 그려 카드 맞추기가 칸을 편 뒤에 한다, 숨은 칸엔 초점이 안 간다, #2112 합격 측정 D1) 그 뒤 「다른 답」 칸·물음 표시·단추를 다시 맞춘다. 카드 안이 넘치면 답 줄에 「카드 안에서 아래로 내리면 보기가 더 있다」(`.cue`)가 선다. 카드·권한 확인(`data-block` 또는 붙박이의 `.cq`)이나 확인 칸이 서면 작성칸(`.sc-form`)을 숨기고 `.sc-unfold` 를 「카드와 따로 글 쓰기」/「글 쓰기」로 보인다(결정 17). 펴면 접을 까닭이 걷힐 때까지 편 채다. 까닭이 서는 순간 쓰던 글·고른 파일이 있거나 글 칸에 초점이 있으면 접지 않는다. 작성칸 안내는 깨우는 중이면 「지금 보내면 관제소가 들고 있다가 앞 글 다음에 넘긴다」(결정 25), 카드면 「카드와 따로 가는 글」이다.
+끄기 확인 칸(`.sc-confirmslot .confirm`, 결정 21)은 지금 줄 조각의 `.sc-killdata` 로 잃는 것을 줄마다 적는다(도는 도구, 안 읽은 글 N건과 앞 40자 — 다른 세션 글은 보낸 쪽 이름을 앞에). 그 목록은 조각이 읽은 기록 꼬리에서 센 것이라 「(지금 보이는 것 기준)」을 붙인다 — 끄기는 기록 전체를 본다. 조각이 바뀌면 열린 확인 칸 글도 새 자료로 고친다. 카드는 보기 바뀜마다 답 줄(「고른 답: …」, 물음이 여럿이면 「물음 N개 중 M개 답함 — 남은 물음 [이름]」)과 단추 열림을 고친다 — 물음마다 하나 이상(여러 개 고름은 「하나도 안 고름」도), 「다른 답」은 글이 있어야 답이다. 「하나도 안 고름」은 다른 보기와 서로 푼다. 고른 차례는 JS 상태(`pickOrder[tid][qi]`)라 카드 노드가 갈려도 남고, 갈린 노드에는 carry 가 고른 보기·「다른 답」 글을 옮기고(옛 노드 안에 초점이 있었으면 새 노드의 같은 칸 — 「다른 답」은 `data-q`, 보기는 이름·값 짝 — 으로 초점과 고른 범위도 옮긴다 — 서버가 「다른 답」 칸을 숨긴 채 그려 카드 맞추기가 칸을 편 뒤에 한다, 숨은 칸엔 초점이 안 간다, #2112 합격 측정 D1) 그 뒤 「다른 답」 칸·물음 표시·단추를 다시 맞춘다. 카드 안이 넘치면 답 줄에 「카드 안에서 아래로 내리면 보기가 더 있다」(`.cue`)가 선다. 카드·권한 요청(`data-block` 또는 붙박이의 `.cq`)이나 확인 칸이 서면 작성칸(`.sc-form`)을 숨기고 `.sc-unfold` 를 「카드와 따로 글 쓰기」/「글 쓰기」로 보인다(결정 17). 펴면 접을 까닭이 걷힐 때까지 편 채다. 까닭이 서는 순간 쓰던 글·고른 파일이 있거나 글 칸에 초점이 있으면 접지 않는다. 작성칸 안내는 깨우는 중이면 「지금 보내면 관제소가 들고 있다가 앞 글 다음에 넘긴다」(결정 25), 카드면 「카드와 따로 가는 글」이다.
 
 ### 승인 창과 이미지 권한
 
@@ -2952,7 +2995,7 @@ python3 worktree_archive.py <워크트리> [--base develop] [--issue N]
 
 ## `bin/subexec-claude-run`
 
-claude-run 의 타깃 쪽 launcher 다. 타워 `~/bin/` 에 설치되고 ssh 로 불린다. 마지막 인자인 perms 슬롯은 `skip`, `plan`, `-` 셋 중 하나다. 무인 세션의 권한 모드를 고치거나, 무인 세션이 권한 확인에 막혔을 때 이 절을 읽는다.
+claude-run 의 타깃 쪽 launcher 다. 타워 `~/bin/` 에 설치되고 ssh 로 불린다. 마지막 인자인 perms 슬롯은 `skip`, `plan`, `-` 셋 중 하나다. 무인 세션의 권한 모드를 고치거나, 무인 세션이 권한 요청에 막혔을 때 이 절을 읽는다.
 
 ### perms 슬롯의 계약
 

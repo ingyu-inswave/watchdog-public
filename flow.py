@@ -85,7 +85,7 @@ NO_MERGE_CLOSED = "요청 없이 닫힌 이슈"
 # 띄우기(첫 발사, 세운 회차, 7일 지난 회차 끝)는 「띄우기」로 남는다.
 ACTION_LABEL = {"answer": "답하기", "reply": "답하기", "terminal": "터미널", "launch": "띄우기",
                 "relaunch": "다시 띄우기", "open": "열기", "approve": "승인", "retry": "재시도", "log": "로그",
-                "report": "리포트"}
+                "report": "리포트", "perm": sl.PERM_LABEL}
 
 # 최신 요청 상태 → 네 호(대기, 등록, 진행, 완료). 실패는 실패한 칸(진행)에 ✕, 취소는 등록 칸에 사선(§3.3 머지 칸 표)
 _ARCS = {"waiting": ("d", "w", "u", "u"), "approved": ("d", "r", "u", "u"), "running": ("d", "d", "c", "u"),
@@ -95,7 +95,7 @@ _MERGE_NOW = {"waiting": "등록", "approved": "등록", "running": "진행", "f
               "canceled": "등록"}
 _ACTIVE = ("waiting", "approved", "running")
 _GROUP_RANK = {"wait": 0, "work": 1, "unknown": 2, "ended": 3}
-_WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm": "권한 창", "ask": "물음",
+_WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm": sl.PERM_WORD, "ask": "물음",
               "held": "글 승인 기다림", "limit": "계정 한도로 멈춤", "blocked": "막힘", "relaunch": "끊김"}
 _TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
              "wait:slot": "자리 기다림"}
@@ -302,6 +302,11 @@ def _turn_is_mine(issue, last_user, viewer):
     return not names or viewer in names
 
 
+def _perm_href(srow):
+    """열린 권한 요청의 승인 화면 경로 — 요청이 없거나 주소를 모르면 빈 글(그때 행 동작은 「열기」다, 이슈 #20020)."""
+    return ((srow or {}).get("perm") or {}).get("path") or ""
+
+
 def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blockers, round_start=None,
                    dec_iid=None, branch=None, mine_turn=True, sess_pending=False):
     """이슈 행 하나. round_start: 사슬의 가장 늦은 회차 시작 시각. 닫힌 사슬은 모두 최근 끝남 후보이고, 몇 개를
@@ -402,10 +407,12 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     act, rest = None, ""
     if bucket == "me":
         # 사람 일이 여럿이면 다시 띄우기가 맨 뒤다 — 끊긴 회차보다 답, 승인, 재시도가 먼저다(오래 끊긴 회차 접이에
-        # 그런 행이 숨으면 안 된다). 질문 카드·권한 창·물음·글 승인은 터미널에 붙어 답한다(「답하기」, 아이콘 terminal)
+        # 그런 행이 숨으면 안 된다). 질문 카드·물음·글 승인은 그 세션을 여는 자리로 간다(reply), 권한 요청은 승인 화면이다(perm)
         if group == "wait" and not relaunch:
             rest = _wait_text(srow)
             act = {"decision": "answer", "blocked": "open"}.get(kind, "reply")
+            if kind == "perm" and _perm_href(srow):
+                act = "perm"
         elif asked:
             # 물음으로 끝난 턴을 세웠다 — 터미널에 붙으면 끝난 대화도 다시 열려 답한다(spec 1113 §4.2)
             rest, act = _spaced("물음 · 세움", _age(end_min)), "reply"
@@ -471,7 +478,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
                  else "cut" if relaunch else "next" if round_done else "stopped" if stopped else "none")
     elif bucket == "resv":
         now_k, stall = "resv", ""
-    elif bucket == "me" and act in ("answer", "reply", "open"):
+    elif bucket == "me" and act in ("answer", "reply", "open", "perm"):
         now_k, stall = "ask", ""
     elif group in ("work", "unknown"):                   # 산 세션(턴 끝 조용함 포함)
         now_k, stall = "run", ""
@@ -495,8 +502,9 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
               "report": report_id[0] if act == "report" else None,
               # 리포트 주소는 그 리포트를 가진 구성원 이슈 아래다(`/issues/<그 이슈>/report/<id>` — 이슈 경계 검사)
               "report_iid": report_id[1] if act == "report" else None,
-              # 열린 결정이 사슬의 다른 구성원에 있으면 「답하기」는 그 이슈 상세의 결정 카드로 간다
-              "dec_iid": (dec_iid or issue["id"]) if act == "answer" else None}
+              # 열린 결정이 사슬의 다른 구성원에 있으면 「답하기」는 그 이슈 상세의 결정 카드로 간다. 권한 요청에 밀린 결정도 싣는다
+              "dec_iid": (dec_iid or issue["id"]) if act == "answer" or (act == "perm" and dc) else None,
+              "href": _perm_href(srow) if act == "perm" else ""}
     return {"key": f"issue-{issue['id']}", "iid": issue["id"], "title": issue.get("title") or "",
             "free": False, "root_id": issue.get("_root_id") or issue["id"], "state": rep_state,
             "done_at": last_done if closed else "",           # 닫힘 층 정렬(늦게 닫힌 순) — 구성원 닫힌 시각 최댓값
@@ -561,8 +569,8 @@ def _done_defaults():
 def _sess(srow):
     if srow is None:
         return None
-    # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30)
-    return {k: srow.get(k) for k in ("key", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail")}
+    # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). perm: 열린 권한 요청
+    return {k: srow.get(k) for k in ("key", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm")}
 
 
 def _free_row(srow):
@@ -574,14 +582,14 @@ def _free_row(srow):
     else:
         status = _join("단계 모름", _work_text(srow))
     bg = srow.get("bg") or ""
+    act = "terminal" if not me else "perm" if _perm_href(srow) else "reply"
     return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True,
             "root_id": None, "state": "", "done_at": "", "bucket": "me" if me else "run",
             "slices": slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
             "center": "w" if me else "", "prior_fails": 0, "req_n": 0, "req": None, "fail_rid": None,
             "decisions": 0, "step": "단계 모름", "status": status, "hot": me,
-            # 내 차례(물음에 걸린 산 세션)면 이슈 행처럼 「답하기」 — 같은 터미널 붙기다(독립 확인 지적)
-            "action": {"kind": "reply" if me else "terminal", "label": ACTION_LABEL["reply" if me else "terminal"],
-                       "iid": None, "bg": bg,
+            # 내 차례(물음에 걸린 산 세션)면 이슈 행처럼 「답하기」(독립 확인 지적), 권한 요청이면 승인 화면
+            "action": {"kind": act, "label": ACTION_LABEL[act], "iid": None, "bg": bg, "href": _perm_href(srow),
                        "rid": None, "report": None, "report_iid": None, "dec_iid": None},
             "session": _sess(srow), "kind": kind, "issue": None, "old_relaunch": False, "evidence": {},
             "layer": "", "end_at": "", "next_bg": None, "branch": None,

@@ -256,7 +256,7 @@ def test_issueless_waiting_session_is_my_turn_sorted_by_wait():
     s = _sess(None, "wait", "perm", bg="ffffffff", wait_min=4)
     got = _rows([_issue(1)], [s, _sess(1, "wait", "decision", steps=_phases(설계="w"), wait_min=1)])
     assert [r["key"] for r in got] == ["bg-ffffffff", "issue-1"]          # 오래 기다린 것 먼저
-    assert got[0]["center"] == "w" and got[0]["status"] == "단계 모름 · 권한 창 4분"
+    assert got[0]["center"] == "w" and got[0]["status"] == "단계 모름 · 권한 요청 4분"
 
 
 def test_issueless_working_session_sorts_after_issue_rows():
@@ -299,14 +299,15 @@ def test_recent_done_uses_latest_chain_member_close():
 def test_done_row_action_is_latest_report_else_open():
     i = _issue(5, "done", done_at=TODAY + "T09:00:00")
     assert _one([i], reports={5: 42})["action"] == {"kind": "report", "label": "리포트", "iid": 5, "bg": "",
-                                                     "rid": None, "report": 42, "report_iid": 5, "dec_iid": None}
+                                                     "rid": None, "report": 42, "report_iid": 5, "dec_iid": None,
+                                                     "href": ""}
     r = _one([i])
     assert r["action"]["kind"] == "open" and r["status"] == "닫힘 · 6시간 전"
 
 
 # ── 행 동작과 상태 글 ───────────────────────────────────────────────────────
 
-# 질문 카드·권한 창·물음·글 승인은 터미널에 붙어 답한다(reply, 「답하기」), 멈춘 회차는 「다시 띄우기」(#1116)
+# 질문 카드·물음·글 승인은 그 세션을 여는 자리로 간다(reply), 승인 화면 주소를 모르는 권한 요청도 그렇다(`test_perm_screens`), 멈춘 회차는 「다시 띄우기」(#1116)
 @pytest.mark.parametrize("kind,act", [("decision", "answer"), ("card", "reply"), ("perm", "reply"),
                                       ("ask", "reply"), ("held", "reply"), ("relaunch", "relaunch"),
                                       ("blocked", "open")])

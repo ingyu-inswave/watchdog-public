@@ -2,7 +2,7 @@
 
 지키는 것: 옛 표에 칸 둘이 붙는다 · 이슈에 붙은 세션의 카드는 폰이 조용해도 기다린다(안 붙은 카드는 지금처럼 닫힌다) ·
 패널 답은 한 번만 이기고 진 쪽에 이긴 쪽을 알린다 · 터미널 닫기는 알림이 없고 늦은 패널 답을 이긴다 · 카드는 질문 글로
-찾는다 · 이슈 카드 알림·마감 알림은 이슈 대화 면의 그 회차 자리를 연다 · 권한 창 화면과 권한 답 길로는 카드에 승인을 붙이지 못한다.
+찾는다 · 이슈 카드 알림·마감 알림은 이슈 대화 면의 그 회차 자리를 연다 · 승인 화면과 권한 답 길로는 카드에 승인을 붙이지 못한다.
 시각은 모두 지금 기준 상대값이다(절대 날짜 금지).
 """
 import datetime
@@ -23,7 +23,7 @@ ASK = {"questions": [{"header": "A/B", "question": "A와 B 중?", "multiSelect":
                       "options": [{"label": "A (Recommended)", "description": "a"}, {"label": "B", "description": "b"}]}]}
 CARD = {"session_id": sd.SID, "session_name": "s", "tool_name": "AskUserQuestion", "tool_input": ASK, "can_answer": True}
 
-# 옛 `perm_ask`(이슈 #1992) — 칸 둘(answers·can_answer)이 없던 꼴.
+# 옛 `perm_ask`(이슈 #1992) — 칸 넷(answers·can_answer·seen_at·late_why)이 없던 꼴.
 OLD_PERM_ASK = """CREATE TABLE perm_ask (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key_hash TEXT NOT NULL UNIQUE,
@@ -42,7 +42,7 @@ def _now():
 
 @pytest.fixture
 def quiet(monkeypatch):
-    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (False, "quiet"))     # 조용시간 — 폰에 안 갔다
+    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (False, "mute"))     # 음소거 — 폰에 안 갔다
 
 
 @pytest.fixture
@@ -60,22 +60,23 @@ def test_migrate_adds_the_card_columns(tmp_path):
     old.execute("INSERT INTO perm_ask(key_hash, created_at, expires_at, tool_name) VALUES ('h', ?, ?, 'Bash')",
                 (permask._stamp(at), permask._stamp(at + datetime.timedelta(minutes=30))))
     old.commit()
-    assert {"answers", "can_answer"}.isdisjoint({r[1] for r in old.execute("PRAGMA table_info(perm_ask)")})
+    assert {"answers", "can_answer", "seen_at", "late_why"}.isdisjoint({r[1] for r in old.execute("PRAGMA table_info(perm_ask)")})
     old.close()
     conn = tracker.connect(path)
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(perm_ask)")]
-        assert cols[-2:] == ["answers", "can_answer"]
-        row = conn.execute("SELECT answers, can_answer FROM perm_ask").fetchone()
-        assert (row["answers"], row["can_answer"]) == ("", 0)
+        assert cols[-4:] == ["answers", "can_answer", "seen_at", "late_why"]
+        row = conn.execute("SELECT answers, can_answer, seen_at, late_why FROM perm_ask").fetchone()
+        assert (row["answers"], row["can_answer"], row["seen_at"], row["late_why"]) == ("", 0, None, "")
+        assert permask.get(conn, 1, now=at)["state"] == "pending"              # 맥박 없는 옛 행은 만든 시각으로 읽는다
     finally:
         conn.close()
-    assert [c for c, _ in tracker._MIGRATE_COLS["perm_ask"]] == ["answers", "can_answer"]
+    assert [c for c, _ in tracker._MIGRATE_COLS["perm_ask"]] == ["answers", "can_answer", "seen_at", "late_why"]
 
 
 def test_fresh_table_has_the_columns_in_the_same_order(conn):
     cols = [r[1] for r in conn.execute("PRAGMA table_info(perm_ask)")]
-    assert cols[-2:] == ["answers", "can_answer"]
+    assert cols[-4:] == ["answers", "can_answer", "seen_at", "late_why"]
 
 
 def test_issue_of_sid_reads_claude_sid_or_bg_prefix(conn):
@@ -102,16 +103,15 @@ def test_unattached_card_closes_like_before(conn, quiet):
     assert obj["wait"] is False and permask.get(conn, obj["id"])["state"] == "expired"
 
 
-def test_can_answer_needs_true_and_the_card_tool(conn, quiet, monkeypatch):
-    # 시계는 정오 — 조용시간(22:00~07:30)이면 Bash 권한 창은 닫히지 않고 아침까지 열린다(이슈 #20002, test_permask_quiet).
-    monkeypatch.setattr(permask, "_now", lambda: _now().replace(hour=12, minute=0, second=0))
+def test_can_answer_needs_true_and_the_card_tool(conn, quiet):
+    """질문 카드가 아니면 권한 요청이다 — 폰에 안 갔어도 열려 있고 마감이 다르다."""
     sd.issue_with_session(conn)
     for fields in (dict(CARD, can_answer="true"), dict(CARD, can_answer=1),
                    dict(CARD, tool_name="Bash", tool_input={"command": "ls"})):
-        code, obj = permask.api_create(conn, json.dumps(fields).encode())
-        assert obj["wait"] is False
+        code, obj = permask.api_create(conn, json.dumps(dict(fields, watch=1)).encode())
+        assert obj["wait"] is True and obj["ttl_sec"] == permask.MAX_TTL_SEC
         row = permask.get(conn, obj["id"])
-        assert (row["can_answer"], row["state"]) == (0, "expired")
+        assert (row["can_answer"], row["state"]) == (0, "pending")
 
 
 def test_answer_card_wins_once_and_reports_who_won(conn, quiet):
@@ -216,7 +216,7 @@ def test_issue_card_notification_opens_the_talk_face_at_the_round(conn, phone):
 def test_unattached_card_notification_keeps_the_perm_page(conn, phone):
     code, obj = permask.api_create(conn, json.dumps(CARD).encode())
     n = phone[-1]
-    assert n["url"] == permask.page_url(obj["key"]) and n["title"] == "권한 창: s"
+    assert n["url"] == permask.page_url(obj["key"]) and n["title"] == "권한 요청: s"
 
 
 def test_issue_card_expiry_says_answer_in_the_issue(conn, phone):
@@ -236,7 +236,19 @@ def test_permission_expiry_still_hands_to_the_terminal(conn, phone):
     rid = permask.api_create(conn, json.dumps({"session_id": sd.SID, "session_name": "s", "tool_name": "Bash",
                                                 "tool_input": {"command": "ls"}}).encode())[1]["id"]
     permask.expire(conn, rid)
-    assert phone[-1]["title"] == "권한 창 30분 지나 터미널로 넘김: s"
+    assert phone[-1]["title"] == "권한 요청 마감 지남: s"
+
+
+def test_permission_expiry_opens_the_issue_talk_face(conn, phone):
+    """마감 뒤에는 터미널에서만 답한다 — 알림은 승인 화면이 아니라 그 이슈 대화 면의 그 회차를 연다."""
+    iid = sd.issue_with_session(conn)
+    obj = permask.api_create(conn, json.dumps({"session_id": sd.SID, "session_name": "s", "tool_name": "Bash",
+                                               "tool_input": {"command": "ls"}}).encode())[1]
+    assert phone[-1]["url"] == permask.page_url(obj["key"])
+    permask.expire(conn, obj["id"])
+    n = phone[-1]
+    assert n["url"] == config.console_url(config.OPS_SVC_BASE, f"/issues/{iid}/talk#s-{sd.BG}")
+    assert "터미널에서만" in n["body"] and "30분" not in n["title"] + n["body"] and "3일" not in n["title"] + n["body"]
 
 
 def test_card_page_has_no_approve_button(conn, phone):

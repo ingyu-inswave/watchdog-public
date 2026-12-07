@@ -904,7 +904,7 @@ def test_plan_approved_reads_the_last_exit_plan_mode_result():
     again = _plan_rows(APPROVED) + [{"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "toolu_plan2", "name": "ExitPlanMode", "input": {}}]}}]
     assert transcript.plan_approved(again) is False
-    # 승인 뒤 다른 도구를 불렀으면(구현 시작·질문 카드·권한 창) 설계 끝이 아니다(머지 전 리뷰 Important 1)
+    # 승인 뒤 다른 도구를 불렀으면(구현 시작·질문 카드·권한 요청) 설계 끝이 아니다(머지 전 리뷰 Important 1)
     card = _plan_rows(APPROVED) + [{"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion", "input": {}}]}}]
     assert transcript.plan_approved(card) is False
