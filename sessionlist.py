@@ -201,6 +201,8 @@ class Signals(NamedTuple):
     limit_resets: str = ""   # 마지막 assistant 줄이 계정 한도 글이면 그 재설정 글(그대로), 아니면 "" — 끝난 세션도 싣는다
     turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
     sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
+    rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052)
+    stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션(대화형은 사람이 터미널에서 쓰는 것이라 아니다)
 
 
 class Verdict(NamedTuple):
@@ -222,6 +224,8 @@ def verdict(s):
             return Verdict("wait", s.block)
         if s.tempo == "blocked":
             return Verdict("wait", "blocked")
+        if s.rest:
+            return Verdict("ended", "rest")
         if s.block is None:
             return Verdict("unknown", "transcript")
         if s.tempo == JOB_BROKEN:
@@ -339,10 +343,14 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
     if live is False and latest and issue and issue.get("state") != "done" and not issue_live:
         relaunch, turn = next_turn(conn, issue, machine, now.date().isoformat())
         relaunch = relaunch and issue.get("state") in OPEN_STATES
+    free = bool(live) and rnd.iid is None
+    rest = (free and jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
+            and not (job.get("inFlight") or {}).get("queued"))
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
                    _limit_resets(rnd.sid) if block == "limit" else "", turn,
-                   _sub_min(rnd.sid, quiet, now) if live and sub else None)
+                   _sub_min(rnd.sid, quiet, now) if live and sub else None,
+                   rest, free and reg.get("kind") == "bg")
 
 
 # ── 목록 화면(spec 4.1~4.3, 6.2) ────────────────────────────────────────────
@@ -436,6 +444,8 @@ def status_line(v, s, row):
         return (s.detail or "일하는 중") + tail
     if v.group == "unknown":
         return "상태 모름 — 세션이 살았는지 못 물어봤다" if k == "registry" else "대화 기록 못 읽음"
+    if k == "rest":
+        return "끝남" + (f" · {s.detail}" if s.detail else "")
     if s.turn and k != "stopped":           # 다음에 무엇이 일어나나가 마지막 단계 이름보다 먼저다
         return f"끝남 · {s.turn}"
     if k == "machine":
@@ -542,9 +552,16 @@ def live_rows(rows, notes, state="ok"):
     return [{"bg": r.get("bg") or "", "sid": r.get("sid") or "", "status": ""} for r in rows if r.get("live")]
 
 
+def _is_spare(r):
+    """일을 안 받은 예비 프로세스인가(이슈 #20052) — 등록부 `spare` 이고 잡 상태가 없다. 명령줄(`claude bg-spare`)로는 못 가른다 —
+    예비가 일을 받아 된 진짜 세션도 명령줄이 그대로다. 표식이 늦게 빠져도 잡이 있으면 세션이다."""
+    return bool(r.get("spare")) and job_state(r["bg"]) is None
+
+
 def _registry(notes):
+    """산 세션의 등록부 행(예비 프로세스는 뺀다) — 못 읽으면 None 과 알림."""
     try:
-        return sessguard.registry_rows()
+        return [r for r in sessguard.registry_rows() if not _is_spare(r)]
     except sessguard.RegistryError as e:
         notes.append((REGISTRY_FAIL, str(e) or e.__class__.__name__,
                       "끝난 세션으로 보이는 것이 아니라 상태 모름 칸에 둔다"))
@@ -570,7 +587,8 @@ def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now):
     mrow = mangru.get(rnd.sid) if rnd.sid else None
     end = None
     if v.group in ("ended", "unknown") or v == ("wait", "relaunch"):
-        end = ended_at(rnd, mrow)
+        # 마치고 쉬는 산 세션은 잡 타임라인 마지막 줄의 때다(`flow._end_at` 과 같은 근거)
+        end = (v.kind == "rest" and (sig.last_at or sig.job_at)) or ended_at(rnd, mrow)
     return _Ctx(rnd, issue, mine, sig, v, mrow, end)
 
 
@@ -632,7 +650,7 @@ def _row(conn, c, now):
            "last_at": _iso(sig.last_at), "detail": sig.detail, "flow_only": False,
            # 권한 요청(이슈 #20020) — `perm` 은 열린 요청(`with_perms` 가 캐시 밖에서 입힌다), `at` 은 이 행을 만든 시각, `after` 는
            # 권한 요청이 풀린 뒤의 이 행(등록부만 보고 perm 이라 한 행에만)
-           "perm": None, "at": _iso(now), "after": None}
+           "perm": None, "at": _iso(now), "after": None, "stop": sig.stop}
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
     if asked:
@@ -648,7 +666,8 @@ def _row(conn, c, now):
                    run=run_text((steps.get("wait") or {}).get("run_min") or 0, bool(sig.live)))
     else:
         st = utc_to_kst((c.mrow or {}).get("started_at")) if c.mrow else None
-        row["run"] = run_text(_mins(now, st), True) if st and sig.live else ""
+        to = c.end if v.kind == "rest" and c.end else now
+        row["run"] = run_text(_mins(to, st), v.kind != "rest") if st and sig.live else ""
     if info.get("open_card_min") is None:
         info["open_card_min"] = sig.block_min
     row["status"] = status_line(v, sig, info)
@@ -737,7 +756,8 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
     out, hid = [], []
     for rnd, issue, mine in cand:
         c = _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs, mangru=mangru, now=now)
-        if c.v.group in ("ended", "unknown") and c.end is not None and c.end < cutoff:
+        # 마치고 쉬는 산 세션은 며칠이 지나도 남긴다 — 프로세스가 자리를 쥐고 있고, 끌 자리가 이 행이다(이슈 #20052)
+        if c.v.group in ("ended", "unknown") and c.v.kind != "rest" and c.end is not None and c.end < cutoff:
             if c.v in NEXT_ROUND:
                 # 열린 이슈의 최신 회차는 3일 칼을 받지 않는다(이슈 #1117, spec 1113 §4.1 f1) — 14일 후보 창 안이면
                 # 작업 흐름이 「최근 끝남」·대기에 싣는다. 세션 목록 화면은 지금처럼 그리지 않는다(`render_list`)
@@ -800,6 +820,17 @@ def context_for(conn, key, *, now=None):
     mangru = sessionref_by_id([rnd.sid] if rnd.sid else [])
     return _context(conn, rnd, None, [rnd], registry=registry, live_bgs=live_bgs,
                     mangru=mangru, now=now), notes
+
+
+def is_resting(bg):
+    """이슈 없는 이 세션이 **지금** 일을 마치고 쉬나 — 화면의 「끝남」과 같은 판정을 새로 잰다. CLI 목록의 `state` 는 백그라운드 셸이
+    도는 세션도 `done` 이라 이 자리에 못 쓴다(펼친 화면의 끄기 폼은 몇 시간 묵을 수 있다)."""
+    conn = tracker.connect()
+    try:
+        got = context_for(conn, bg)
+    finally:
+        conn.close()
+    return got is not None and got[0].v.kind == "rest"
 
 
 def sessionref_by_id(sids):
@@ -1068,6 +1099,39 @@ def _perm_box(row):
             f'<a class="btn sm" href="{ui.esc(ui.addr(p["path"]))}"{ui.tip(PERM_TIP)}>{ui.icon(PERM_ICON)} {PERM_LABEL}</a></p>')
 
 
+STOP_LABEL = "세션 끄기"
+STOP_PATH = "/sessions/stop"
+
+
+def stop_ask(row):
+    """끄기 전에 묻는 글 — 세션이 지금 무엇을 하는지부터 말한다."""
+    g, k = row.get("group"), row.get("kind")
+    if k == "rest":
+        what = "일을 마친 세션이다."
+    elif g == "wait":
+        what = "답을 기다리는 세션이다. 끄면 하던 일이 여기서 멈춘다."
+    elif (g, k) == ("work", "quiet"):
+        what = "일을 마치지 않았고 지금은 조용하다. 끄면 하던 일이 멈춘다."
+    elif g == "work":
+        what = "지금 일하는 중이다. 끄면 하던 일이 멈춘다."
+    else:
+        what = "일하는 중인지 확인하지 못했다. 일하는 중이면 하던 일이 멈춘다."
+    return f'「{row.get("title") or row.get("bg") or ""}」 — {what} 대화 기록은 남는다. 끌까?'
+
+
+def stop_form(row, token, *, back="", cls=""):
+    """이슈 없는 백그라운드 세션의 끄기 폼(이슈 #20052) — 이슈 목록 시트와 세션 화면이 같이 쓴다. 끌 수 없는 행은 빈 글.
+    `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`)."""
+    if not row.get("stop"):
+        return ""
+    ask = ui.esc(json.dumps(stop_ask(row), ensure_ascii=False))
+    btn = f' class="{cls}"' if cls else ""
+    return (f'<form class="sl-stop" action="{ui.addr(STOP_PATH)}" method="post" onsubmit="return confirm({ask})">'
+            + ui.hidden("token", token) + ui.hidden("bg_id", row["bg"]) + (ui.hidden("back", back) if back else "")
+            + ui.hidden("seen", "rest" if row.get("kind") == "rest" else "live")
+            + f'<button type="submit"{btn}>{ui.icon("stop_circle")} {STOP_LABEL}</button></form>')
+
+
 def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     """판정 재료 하나 → (행, 펼친 조각 HTML). 웹 터미널 「터미널 ▸」·「답하기 ▸」 단추는 걷었다(이슈 #2395)."""
     import links
@@ -1075,7 +1139,8 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     row = with_perms(conn, [_row(conn, c, now)], now)[0]
     head = "".join(ui.alert(*n) for n in notes) + _perm_box(row)
     if c.rnd.iid is None:
-        return row, head + ui.empty("이슈 없는 세션이라 단계가 없다")
+        left = f'<p>{ui.esc(c.sig.detail)}</p>' if c.sig.detail else ""
+        return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + stop_form(row, token, cls="btn sm danger")
     watch = ""
     if c.v == ("work", "quiet"):
         # 관전 링크는 브랜치 바로가기 묶음에서 얻는다(이슈 #1119, spec 1113 §4.7) — 폴더 이름으로 슬러그를 지어 내면

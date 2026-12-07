@@ -112,7 +112,8 @@
   // name=opt 값이 실리지 않는다. 뒤로 가기로 돌아온 화면(bfcache)은 다시 누를 수 있게 푼다.
   var busy = [];
   root.addEventListener('submit', function(e){
-    var box = e.target && e.target.closest ? e.target.closest('.sl-launch, .sl-dec') : null;
+    if (e.defaultPrevented) return;            // 끄기 확인에서 「취소」 — 잠그면 다시 못 누른다
+    var box = e.target && e.target.closest ? e.target.closest('.sl-launch, .sl-dec, .sl-stop') : null;
     if (!box) return;
     if (box.dataset.busy) { e.preventDefault(); return; }
     box.dataset.busy = '1';

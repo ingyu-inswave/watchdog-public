@@ -112,7 +112,8 @@ def cells(row):
     """압축 1 의 아홉 칸 — 세션 다섯, 틈, 머지 넷. 이슈 없는 세션은 단계 모름 띠 하나, 머지 축이 없으면 「—」 칸."""
     out = ['<span class="wf-cells" aria-hidden="true">']
     if row.get("free"):
-        out.append('<i class="wf-cx wf-band wf-s-g" title="단계 모름 · 이슈도 원장도 없는 세션"></i>')
+        st, tip = ("d", "끝남") if row["bucket"] == "done" else ("g", "단계 모름")
+        out.append(f'<i class="wf-cx wf-band wf-s-{st}" title="{tip} · 이슈도 원장도 없는 세션"></i>')
     else:
         out += [f'<i class="wf-cx wf-s-{ui.esc(c["state"])}" title="{ui.esc(_title(c))}"></i>' for c in row["slices"]]
     out.append('<i class="wf-zg"></i>')
@@ -514,7 +515,8 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
             if row.get("issue") else "")
     # 끝난 행(최근 끝남이고 산 세션이 없다)은 초록 고리를 회색으로 내린다(이슈 #1139 마크 6) — 끝난 일의 초록이
     # 내 차례의 호박·진행 중의 파랑보다 먼저 눈에 걸렸다. 산 세션이 붙은 회차 끝 행은 아직 움직일 수 있어 그대로 둔다
-    done = row["bucket"] == "done" and not (row.get("session") or {}).get("live")
+    # 이슈 없는 끝난 행은 프로세스가 남아 있어도 마친 일이다(이슈 #20052)
+    done = row["bucket"] == "done" and (row["free"] or not (row.get("session") or {}).get("live"))
     # 최근 끝남 판정 행(`d`)은 제목 뒤에 리포트 칸·후속 줄이 서고(이슈 #2417 판단 19), 후속 줄이 서는 행(`has-fu`)은 폰에서
     # 셋째 줄만큼 높다. 꼬리는 `tail` 그대로다(#2415 꼬리를 다시 그리지 않는다)
     cls = "wf-row" + (" done" if done else "") + (" d" if _recent_done(row) else "") + (" has-fu" if _has_fu(row) else "")
@@ -654,7 +656,7 @@ def _sheet(row, *, token="", now=None):
       그 행은 판의 원본 뿌리라 `data-dp-root`(web/decpanel.js 가 시트 주 단추 → 원본 누름을 받아 10초 유예로 보낸다)와
       `rowpanel.FULL`(시트 92%)·`rowpanel.KEEP` 표식을 단다. 주 단추는 `decision_panel.go`.
     - 줄: 행 동작(흐름 동작 차례 그대로 — 패널처럼 늘 아이콘+글), 「다음 회차 띄우기」(회차 끝 행), 「세션에 보내기」(이슈 대화 면,
-      가장 나중 세션 자리 `talk_href`), 「이슈 열기」. 이슈 없는 세션 행은 행 동작 하나. 이슈 행 덧줄 끝에 「세션 n번 띄움 · 나: …」
+      가장 나중 세션 자리 `talk_href`), 「이슈 열기」. 이슈 없는 세션 행은 행 동작과, 백그라운드 세션이면 「세션 끄기」(이슈 #20052). 이슈 행 덧줄 끝에 「세션 n번 띄움 · 나: …」
       (이슈 #2417 판단 8·9, 결정 판이 있으면 판 뒤). 최근 기록·작성칸은 싣지 않는다(상세의 몫).
     - 최근 끝남 판정 행(이슈 #2417 판단 24, 결정 판이 없을 때): `_done_sheet` — 후속 → 리포트 → (다음 회차) → 세션에 보내기 →
       이슈 열기, 판정에서 나온 주 단추 하나, 덧줄은 후속·리포트·첨부·세션 줄.
@@ -680,7 +682,11 @@ def _sheet(row, *, token="", now=None):
     lines = ("" if row.get("turn") and row["action"]["kind"] == "open"
              else action(row, token=token, compact=False).replace(" data-nav-main", ""))
     sess = ""
-    if not row["free"]:
+    if row["free"]:
+        import flow
+        import sessionlist as sl
+        lines += sl.stop_form({**(row.get("session") or {}), "title": row["title"]}, token, back=flow.BACK)
+    else:
         iid = row["iid"]
         if row.get("next_bg"):
             lines += _round_form(row, token)
@@ -846,9 +852,13 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
                 old = [r for r in part if r.get("old")]
                 body += (layer_head(v) + "".join(row_html(r, **kw) for r in part if not r.get("old"))
                          + _fold(old, f"wf-old-{key}", f"7일 넘은 {vname} {len(old)}건", open=bool(q), **kw))
-            # 판정 없는 최근 끝남 행은 흐름이 만들지 않는다 — 생기더라도 버리지 않고 층 뒤에 선다
+            # 판정 없는 행은 마치고 쉬는 이슈 없는 세션이다(이슈 #20052) — 층이 있으면 제 머리를 세워 앞 층의 것으로 읽히지 않게 한다
             keys = {v[0] for v in flow.VERDICTS}
-            body += "".join(row_html(r, **kw) for r in mine if r.get("verdict") not in keys)
+            rest = [r for r in mine if r.get("verdict") not in keys]
+            if rest and body:
+                body += (f'<div class="wf-layer l-end" role="heading" aria-level="3">{ui.icon("check_circle")}'
+                         '<span class="nm"><b>이슈 없는 세션</b> <span>· 마치고 쉬는 중</span></span></div>')
+            body += "".join(row_html(r, **kw) for r in rest)
         else:
             body = "".join(row_html(r, **kw) for r in mine)
         more = ""

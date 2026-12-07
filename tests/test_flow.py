@@ -647,7 +647,8 @@ def test_turn_ended_live_session_older_than_seven_days_is_running_with_terminal(
 
 
 def test_issueless_rows_keep_todays_rule():
-    """이슈 없는 bg 행은 이 규칙 밖이다 — 턴이 끝나도 진행 중, 물음이면 내 차례(닫을 이슈가 없다)."""
+    """이슈 없는 bg 행은 이 규칙 밖이다 — 세션 목록이 일하는 중이라 하면 진행 중, 물음이면 내 차례다. 마친 세션은 세션 목록의
+    `rest` 판정이 정한다(tests/test_free_session_stop.py)."""
     got = _rows([], [_turn_done(None, bg="ffff0001"), _sess(None, "wait", "ask", bg="ffff0002", wait_min=3)])
     assert {r["key"]: r["bucket"] for r in got} == {"bg-ffff0001": "run", "bg-ffff0002": "me"}
 

@@ -1889,24 +1889,43 @@ def handle_sessions_stop(form):
     이슈와 무관한 세션도 있다). 대신 **살아 있는 목록에 실제로 있는 백그라운드
     세션만** 받는다 — 형식 검증(is_bg_id)만으로 통과시키면 폼 조작으로 임의의
     8자 16진값을 ssh 너머로 보낼 수 있고, 대화형까지 허용하면 사람이 지금
-    터미널에서 쓰고 있는 세션을 끌 수 있다."""
+    터미널에서 쓰고 있는 세션을 끌 수 있다.
+
+    등록부에서 사라진 것을 보고(`sessguard.stop_confirm`) 세션 목록 캐시를 버린 뒤 누른 화면으로 돌아간다(`back`, 이슈 #20052) —
+    돌아간 화면에 그 행이 남지 않게. `seen=rest` 는 확인 글이 「마친 세션」이라 말했다는 뜻이라, 그새 일을 시작했으면 끄지 않는다."""
+    import flow
+    import sessguard
+    import sessionlist
     bg_id = (form.get("bg_id") or [""])[0]
     if not claude_run.is_bg_id(bg_id):
         return 400, _page("세션 id 형식이 아니다", active="/sessions"), ""
     try:
+        back = flow.back_loc(form) or "/sessions?view=rounds"
+        seen = (form.get("seen") or [""])[0]
         row = live_agents(force=True).get(bg_id)
+        reg = next((r for r in sessguard.registry_rows() if r["bg"] == bg_id), None) if row is None else None
+        if reg and reg["kind"] == "interactive":       # CLI 목록은 대화형 행에 id 가 없어 여기까지 온다 — 「끝났다」는 거짓말이다
+            return 403, _page(f"대화형 세션은 여기서 못 끈다: {bg_id}", active="/sessions"), ""
+        if row is None and seen and reg is None:
+            sessionlist.drop_list_cache()      # 두 번 눌렀거나 스스로 끝났다 — 바라던 결과라 막다른 안내 없이 돌아간다
+            return 200, "", back
         if row is None:
             return 200, _page(f"이미 끝난 세션이다: {bg_id}", active="/sessions"), ""
         if row["kind"] != BG_KIND:
             return 403, _page(f"대화형 세션은 여기서 못 끈다: {bg_id}",
                               active="/sessions"), ""
-        ok, out = dispatch.stop_session(bg_id)
+        if seen == "rest" and not sessionlist.is_resting(bg_id):
+            sessionlist.drop_list_cache()
+            return 409, _page("끄지 않았다 — 그새 세션이 다시 일을 시작했다. 목록을 새로 열어 지금 상태를 보고 정한다",
+                              active="/sessions"), ""
+        ok, out = sessguard.stop_confirm(bg_id)
     except Exception as e:  # noqa: BLE001 — 종료됐는지 알 수 없는 상태를 그대로 말한다
         return 200, _page(f"종료됐는지 알 수 없다: {e}", active="/sessions"), ""
     invalidate_agents()
+    sessionlist.drop_list_cache()
     if not ok:
         return 200, _page(f"종료됐는지 알 수 없다: {out}", active="/sessions"), ""
-    return 200, "", "/sessions?view=rounds"
+    return 200, "", back
 
 
 def _sweep_session_ctl():

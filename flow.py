@@ -570,24 +570,30 @@ def _sess(srow):
     if srow is None:
         return None
     # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). perm: 열린 권한 요청
-    return {k: srow.get(k) for k in ("key", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm")}
+    # stop: 화면에서 끌 수 있는 이슈 없는 백그라운드 세션(이슈 #20052)
+    return {k: srow.get(k) for k in ("key", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm", "stop")}
 
 
-def _free_row(srow):
-    """이슈 없는 산 세션 — 단계 모름 다섯 조각, 머지 축 없음."""
+def _free_row(srow, now=None):
+    """이슈 없는 산 세션 — 단계 모름 다섯 조각, 머지 축 없음. 일을 마치고 쉬는 것(`rest`, 이슈 #20052)은 최근 끝남에 「끝남 · 언제 ·
+    세션이 남긴 상태」로 서고 「지금」의 돌고 있음에는 안 든다. 판정(`verdict`)은 없다 — 이슈의 뒷일이 아니라 층 뒤에 선다."""
     me = srow.get("group") == "wait"
     kind = srow.get("kind", "")
-    if me:
+    rest = kind == "rest"
+    end = (srow.get("ended_at") or "") if rest else ""
+    if rest:
+        status = _join("끝남", _ago(end, now), srow.get("detail") or "")
+    elif me:
         status = _join("단계 모름", _wait_text(srow))
     else:
         status = _join("단계 모름", _work_text(srow))
     bg = srow.get("bg") or ""
     act = "terminal" if not me else "perm" if _perm_href(srow) else "reply"
     return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True,
-            "root_id": None, "state": "", "done_at": "", "bucket": "me" if me else "run",
-            "slices": slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
+            "root_id": None, "state": "", "done_at": end, "bucket": "me" if me else "done" if rest else "run",
+            "slices": [_cell(n, "d", "세션 끝남") for n in SESSION_PHASES] if rest else slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
             "center": "w" if me else "", "prior_fails": 0, "req_n": 0, "req": None, "fail_rid": None,
-            "decisions": 0, "step": "단계 모름", "status": status, "hot": me,
+            "decisions": 0, "step": "끝남" if rest else "단계 모름", "status": status, "hot": me,
             # 내 차례(물음에 걸린 산 세션)면 이슈 행처럼 「답하기」(독립 확인 지적), 권한 요청이면 승인 화면
             "action": {"kind": act, "label": ACTION_LABEL[act], "iid": None, "bg": bg, "href": _perm_href(srow),
                        "rid": None, "report": None, "report_iid": None, "dec_iid": None},
@@ -595,7 +601,7 @@ def _free_row(srow):
             "layer": "", "end_at": "", "next_bg": None, "branch": None,
             "wait_min": srow.get("wait_min"), "cost": srow.get("cost") or "", "run": srow.get("run") or "",
             # 「지금」 갈래(이슈 #1214) — 이슈 없는 산 세션은 물음이면 답 기다림, 그 밖은 돌고 있음
-            "now": "ask" if me else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
+            "now": "ask" if me else "" if rest else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
             "sstatus": srow.get("status") or "", "last_at": _end_at(srow) or srow.get("start") or "",
             "member_ids": [], "bg8": bg[:8], "pending": False, "turn": None, "stall_late": False, **_done_defaults()}
 
@@ -803,7 +809,7 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     by_sess, by_req, frees = {}, {}, []
     for s in sess_rows:
         if s.get("iid") is None:
-            if s.get("group") in ("wait", "work", "unknown"):
+            if s.get("group") in ("wait", "work", "unknown") or s.get("kind") == "rest":
                 frees.append(s)
             continue
         if s["iid"] in owner:
@@ -836,7 +842,7 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
                               superseded=superseded, now=now, viewer=viewer, sess_users=sess_users)
     out += _exception_rows(exceptions or (), merges, dcounts, reports, blockers, pending, superseded=superseded,
                            now=now, viewer=viewer, sess_users=sess_users)
-    out += [_free_row(s) for s in frees]
+    out += [_free_row(s, now) for s in frees]
     _attach_done(out, ffacts=ffacts or {}, followups=followups or {}, team=team or set(), blockers=blockers,
                  sess_pending=sess_pending, now=now)
     order = {i["id"]: n for n, i in enumerate(issues)}

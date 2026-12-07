@@ -91,7 +91,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 - 화면: `/infra` 현황 대시보드(`snapshot.json`, 30초 자동 갱신 — 2026-08-11 이전엔
   `/`). `/claude-run` 은 이슈 #354로 내비 등재가 빠지고 `/inbox` 로 302 한다.
   `/sessions` 는 세션 목록(이슈 #1024)이다(`/sessions/stop`·`/cleanup` POST 는
-  남고 화면 단추는 없다) — 상세 [`docs/console-screens.md`](docs/console-screens.md). 감사: `~/.watchdog/ops.log`.
+  남는다 — 끄기 단추는 이슈 없는 백그라운드 세션에만 선다) — 상세 [`docs/console-screens.md`](docs/console-screens.md). 감사: `~/.watchdog/ops.log`.
 
 ### ntfy 명령 채널(`subexec.py`, claude-cmd 토픽 구독)
 
