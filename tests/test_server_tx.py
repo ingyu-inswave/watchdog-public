@@ -28,7 +28,8 @@
 | `people.add` | 147 | — | — | 미뤄진다 |
 | `people.bind_github` | 131 | 129(사람 없음, 곧 ValueError) | — | 되돌리면 `Abort` |
 | `people.by_github`·`get`·`by_login`·`list_people` | — | — | — | 읽기만 |
-| `people.set_disabled`·`set_role` → `_begin` | 218·197·182 | 220·199 | 183 | **안 부른다** — 「트랜잭션 안의 트랜잭션」. `server/people_srv.py` 가 날 SQL 로 대신한다 |
+| `people.set_disabled`·`set_role` → `_begin` | 218·197·182 | 220·199 | 183 | **안 부른다** — 「트랜잭션 안의 트랜잭션」. `server/people_srv.py` 가 아래 둘과 날 SQL 로 대신한다 |
+| `people.put_role`·`guard_last_admin`·`login_admin_count` | — | — | — | 검사와 쓰기만 — 트랜잭션은 부르는 쪽 |
 
 수가 바뀌면 `test_sites_are_as_listed` 가 빨개진다 — 위 표와 `DeferCommit` 의 가정(안의 commit 은 미뤄도 되고, 안의
 rollback 은 트랜잭션 전체를 버리는 신호다)을 다시 읽고 고쳐라."""
@@ -87,6 +88,9 @@ SITES = {
     ("people", "get"): (0, 0, 0),
     ("people", "by_login"): (0, 0, 0),
     ("people", "list_people"): (0, 0, 0),
+    ("people", "put_role"): (0, 0, 0),
+    ("people", "guard_last_admin"): (0, 0, 0),
+    ("people", "login_admin_count"): (0, 0, 0),
     ("people", "set_disabled"): (2, 1, 1),
     ("people", "set_role"): (2, 1, 1),
 }

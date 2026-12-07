@@ -659,3 +659,158 @@ def test_login_round_trip_keeps_root_and_admin_home_apart(run):
         assert code == 302
         nxt = urllib.parse.parse_qs(urllib.parse.urlsplit(r.getheader("Location")).query)["next"]
         assert nxt == [path] and webauth.safe_next(nxt[0]) == path
+
+
+# ── 관리자만(이슈 #20049) ─────────────────────────────────────────────
+
+ADMIN_SCREENS = ("/repos", "/projects", "/settings", "/people")
+ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/token", "/logout"))) + (
+    ("/people/admin", {"id": "4", "on": "1"}),)                 # 4 = bob — 팀원이 스스로를 올리는 길
+
+
+def _person(run, uid):
+    c = db.connect()
+    try:
+        return people_srv.get(c, uid)
+    finally:
+        c.close()
+
+
+def test_admin_posts_cover_every_admin_route():
+    """관리 화면에 POST 길이 늘면 아래 거절 시험에도 들어야 한다."""
+    want = {r.pattern for r in portal.routes() if r.method == "POST" and r.pattern.startswith(ADMIN_SCREENS)}
+    assert want == {p for p, _f in ADMIN_POSTS}
+
+
+def test_member_sees_only_own_token_screen(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    bob = run.login(run.bob)
+    for path in ("/", "/?admin=1", "/token"):
+        code, _, text = bob.get(path)
+        assert code == 200 and 'href="/token"' in text, path
+        for p in ADMIN_SCREENS:
+            assert f'href="{p}"' not in text, (path, p)
+    assert "관리자(alice)" in bob.get("/")[2]
+    alice = run.login(run.alice).get("/")[2]
+    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/token",)) and "관리자가 없어" not in alice
+
+
+@pytest.mark.parametrize("path", ADMIN_SCREENS)
+def test_member_get_of_admin_screen_is_403_with_reason(run, path):
+    people_srv.set_admin(run.conn, run.alice, True)
+    code, _, text = run.login(run.bob).get(path)
+    assert code == 403 and "관리자만 쓰는 화면" in text and "alice" in text
+    assert "<form" not in text.split("<main>")[1]
+    assert run.login(run.alice).get(path)[0] == 200
+
+
+@pytest.mark.parametrize("path,form", ADMIN_POSTS)
+def test_member_post_to_admin_route_is_403_and_writes_nothing(run, path, form):
+    people_srv.set_admin(run.conn, run.alice, True)
+    bob = run.login(run.bob)
+    before, people_before = run.journal(), people_srv.list_people(run.conn)
+    code, _, text = bob.post(path, form)
+    assert code == 403 and "관리자만 쓰는 화면" in text
+    assert run.journal() == before and people_srv.list_people(run.conn) == people_before
+
+
+def test_member_keeps_token_and_logout(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    bob = run.login(run.bob)
+    code, _, text = bob.post("/token/new", {"label": "타워"})
+    assert code == 200 and "wdc_" in text
+    tid = conntoken.list_for(run.conn, run.bob)[0]["id"]
+    assert bob.post("/token/relay/ask", {"token_id": tid})[0] == 200
+    assert bob.post("/token/relay/grant", {"token_id": tid})[0] == 303
+    assert bob.post("/token/relay/revoke", {})[0] == 303
+    assert bob.post("/token/revoke", {"id": tid})[0] == 303
+    assert bob.post("/logout", {})[0] == 303
+
+
+def test_without_any_admin_everyone_manages_until_first_is_named(run):
+    """역할을 안 쓰던 서버를 올린 직후 — 아무도 못 들어가는 순간이 없고, 첫 관리자를 정하면 그때부터 갈린다."""
+    bob, _alice = run.login(run.bob), run.login(run.alice)
+    assert "아직 관리자가 없어" in bob.get("/")[2] and "아직 관리자가 없어" in bob.get("/people")[2]
+    before = run.journal()
+    code, r, _ = bob.post("/people/admin", {"id": run.alice, "on": "1"})
+    assert code == 303 and r.getheader("Location") == portal.ADMIN_HOME      # 남을 정했으니 나는 이제 팀원이다
+    (row,) = run.journal()[len(before):]
+    assert (row["entity"], row["op"], row["entity_id"], row["by_login"], row["via"]) == (
+        "person", "upsert", "alice", "bob", "web")
+    assert json.loads(row["fields"]) == ["role"] and set(json.loads(row["data"])) == {"login", "name", "disabled"}
+    assert bob.get("/people")[0] == 403 and run.login(run.alice).get("/people")[0] == 200
+
+
+def test_admin_names_and_drops_admins_but_not_the_last(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    alice = run.login(run.alice)
+    for path, form in (("/people/admin", {"id": run.alice, "on": "0"}), ("/people/toggle", {"id": run.alice, "off": "1"})):
+        before = run.journal()
+        code, _, text = alice.post(path, form)
+        assert code == 409 and "마지막 관리자" in text, path
+        assert run.journal() == before
+    me = _person(run, run.alice)
+    assert me["admin"] and not me["disabled"]
+    run.login(run.bob)
+    assert alice.post("/people/admin", {"id": run.bob, "on": "1"})[0] == 303 and _person(run, run.bob)["admin"]
+    before = run.journal()
+    assert alice.post("/people/admin", {"id": run.bob, "on": "1"})[0] == 303 and run.journal() == before   # 이미 그 상태
+    code, r, _ = alice.post("/people/admin", {"id": run.alice, "on": "0"})
+    assert code == 303 and r.getheader("Location") == portal.ADMIN_HOME and not _person(run, run.alice)["admin"]
+    assert alice.get("/settings")[0] == 403                                  # 산 세션도 다음 요청부터 팀원이다
+
+
+def test_disabled_admin_does_not_count_as_the_other_admin(run):
+    for uid in (run.alice, run.bob):
+        people_srv.set_admin(run.conn, uid, True)
+    people_srv.set_disabled(run.conn, run.bob, True)
+    code, _, text = run.login(run.alice).post("/people/admin", {"id": run.alice, "on": "0"})
+    assert code == 409 and "마지막 관리자" in text
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_portal_names_only_people_who_have_logged_in_and_are_on(run, named):
+    """잘못 적은 아이디나 꺼진 사람을 정하면 나머지가 모두 막히고 포털에서 못 되돌린다 — 관리자가 있든 없든 거절하고 단추도 없다."""
+    if named:
+        people_srv.set_admin(run.conn, run.alice, True)
+    alice = run.login(run.alice)
+    typo = people_srv.add(run.conn, "carl-typo")["id"]
+    run.login(run.bob)
+    people_srv.set_disabled(run.conn, run.bob, True)
+    before = run.journal()
+    for uid, why in ((typo, "로그인한 적이 없다"), (run.bob, "꺼져 있다")):
+        code, _, text = alice.post("/people/admin", {"id": uid, "on": "1"})
+        assert code == 409 and why in text and not _person(run, uid)["admin"]
+    assert run.journal() == before
+    text = alice.get("/people")[2]
+    assert text.count('action="/people/admin"') == 1 and text.count('action="/people/toggle"') == 3
+
+
+def test_member_token_reads_the_sync_api(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    _tid, token = conntoken.issue(run.conn, run.bob, "타워")
+    major, minor = app.version_pair()
+    for p in ("me", "repos", "projects", "settings", "people", "changes?after=0"):
+        code, _, text = run.anon().get(f"/api/v1/{p}", headers={"Authorization": f"Bearer {token}",
+                                                                "X-Watchdog-Version": f"{major}.{minor}"})
+        assert code == 200, (p, text)
+
+
+@pytest.mark.parametrize("form,code", [({"id": "x", "on": "1"}, 400), ({"id": "2", "on": ""}, 400),
+                                       ({"id": "999", "on": "1"}, 404)])
+def test_person_admin_rejects_bad_forms(run, form, code):
+    assert run.login(run.alice).post("/people/admin", form)[0] == code
+
+
+def test_member_relay_line_points_at_admin_not_settings(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    text = run.login(run.bob).get("/")[2]
+    assert "사외 길이 꺼져 있음 — 관리자(alice)가 켠다" in text
+
+
+def test_member_root_still_goes_to_linked_console(rrun):
+    people_srv.set_admin(rrun.conn, rrun.bob, True)
+    alice = _linked(rrun)
+    code, r, _ = alice.get("/")
+    assert code == 302 and r.getheader("Location") == "/c/alice/"
+    assert alice.get("/settings")[0] == 403

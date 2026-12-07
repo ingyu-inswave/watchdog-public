@@ -126,8 +126,8 @@ def login_admin_count(conn, *, excluding=None):
         " AND github_login<>'' AND id IS NOT ?", (excluding,)).fetchone()[0]
 
 
-def _guard_last_admin(conn, uid, what):
-    """`uid` 가 로그인할 수 있는 관리자이고 그 말고는 없으면 LastAdminError(R23)."""
+def guard_last_admin(conn, uid, what):
+    """`uid` 가 로그인할 수 있는 관리자이고 그 말고는 없으면 LastAdminError(R23). 부르는 쪽이 쓰기 트랜잭션을 연다."""
     me = conn.execute("SELECT role, disabled, github_login FROM user WHERE id=? AND kind='person'",
                       (uid,)).fetchone()
     if me is None or me["role"] != "admin" or me["disabled"] or not me["github_login"]:
@@ -143,17 +143,22 @@ def _begin(conn):
     conn.execute("BEGIN IMMEDIATE")
 
 
-def set_role(conn, uid, role):
-    """역할을 바꾼다. 로그인할 수 있는 마지막 관리자를 멤버로 내리는 것은 LastAdminError(R23)."""
+def put_role(conn, uid, role):
+    """`set_role` 의 검사와 쓰기만 — 트랜잭션은 부르는 쪽이 연다(서버의 `tx()` 안, `server/people_srv.py`)."""
     if role not in ROLES:
         raise ValueError(f"역할은 {ROLES} 중 하나여야 한다: {role!r}")
+    if role != "admin":
+        guard_last_admin(conn, uid, "마지막 관리자는 내릴 수 없다")
+    cur = conn.execute("UPDATE user SET role=? WHERE id=? AND kind='person'", (role, uid))
+    if cur.rowcount == 0:
+        raise ValueError(f"사람이 없다: {uid}")
+
+
+def set_role(conn, uid, role):
+    """역할을 바꾼다. 로그인할 수 있는 마지막 관리자를 멤버로 내리는 것은 LastAdminError(R23)."""
     _begin(conn)
     try:
-        if role != "admin":
-            _guard_last_admin(conn, uid, "마지막 관리자는 멤버로 내릴 수 없다")
-        cur = conn.execute("UPDATE user SET role=? WHERE id=? AND kind='person'", (role, uid))
-        if cur.rowcount == 0:
-            raise ValueError(f"사람이 없다: {uid}")
+        put_role(conn, uid, role)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -168,7 +173,7 @@ def set_disabled(conn, uid, flag):
     _begin(conn)
     try:
         if flag:
-            _guard_last_admin(conn, uid, "마지막 관리자는 끌 수 없다")
+            guard_last_admin(conn, uid, "마지막 관리자는 끌 수 없다")
         cur = conn.execute("UPDATE user SET disabled=? WHERE id=? AND kind='person'",
                            (1 if flag else 0, uid))
         if cur.rowcount == 0:

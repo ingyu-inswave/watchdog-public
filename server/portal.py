@@ -8,15 +8,18 @@
 | 팀 레포 `/repos` | 목록, 더하기(키·이름표·GitHub `owner/name`·base·묶을 팀 프로젝트), 켜고 끄기 | `repo` `upsert` |
 | 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
-| 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 끄고 켜기(마지막 사람 보호) | `person` `upsert` |
+| 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 끄고 켜기, 관리자 정하고 내리기(마지막 사람·마지막 관리자 보호) | `person` `upsert` |
 | 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
   POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
+- **관리자만(이슈 #20049).** 앞의 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「내 연결 토큰」만 메뉴와 첫 화면
+  목록에 서고, 나머지는 GET 이든 POST 든 403 과 까닭 한 장이다. 모두에게 여는 화면은 `OPEN_SCREENS` 하나에 적는다 — 새 화면은
+  적지 않으면 관리자만이다. 관리자가 아직 없으면 켜진 사람 모두가 쓰고 그렇다고 화면에 적는다.
 - **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
   `tx()` 에 넣는다. 바뀐 것이 없으면 아무것도 쓰지 않는다. 설정은 키마다 제 폼이 있다(한 번에 한 키).
 - **로그인**은 지금 팀 콘솔의 길(`/login`, `/auth/github/start`, `/auth/github/callback`, `/logout`)을 옮겼다. 사람 목록에
-  없는 GitHub 계정은 `/login?err=not-allowed` 다. 첫 사람은 셸에서 `watchdog-server user add <아이디>`.
+  없는 GitHub 계정은 `/login?err=not-allowed` 다. 첫 사람은 셸에서 `watchdog-server user add <아이디> --admin`.
 - **사외 길(판 F).** 토큰 줄마다 「사외 길 허용」(→ 확인 화면 → 허용)·「거두기」 단추(`relay_cell`)가 서고, 뿌리 화면에
   내 콘솔의 사외 길 상태 한 줄이 선다. 쓰기는 `server.relay.grant`·`revoke_grant` 가 하고(커밋 뒤 허브 닫기·`relay.log`)
   허용은 변경 일지에 행을 남기지 않는다(`relay_grant` 는 동기화 대상이 아니다). 쿠키 세션 + 폼 CSRF — Bearer 로는 못 연다.
@@ -48,13 +51,15 @@ SCREENS = (
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
     ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 사외 길 스위치"),
-    ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 끄고 켜기"),
+    ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 끄고 켜기, 관리자 정하기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
 )
 
+OPEN_SCREENS = frozenset(("/token",))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
+
 LOGIN_ERROR_TEXT = {
-    "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 포털을 쓰는 사람에게 아이디를 넣어 달라고 하라"
-                   "(첫 사람은 서버 머신의 셸에서 watchdog-server user add <아이디>).",
+    "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 관리자에게 아이디를 넣어 달라고 하라"
+                   "(첫 사람은 서버 머신의 셸에서 watchdog-server user add <아이디> --admin).",
     "github": "GitHub 로그인에 실패했다 — 잠시 뒤 다시 시도하라.",
 }
 
@@ -121,13 +126,19 @@ code{font-family:ui-monospace,monospace;font-size:13px}
 """
 
 
+def screens_for(conn, sess):
+    """그 사람에게 서는 화면 줄 — 관리자는 다섯, 팀원은 `OPEN_SCREENS` 만."""
+    admin = people_srv.can_admin(conn, sess.user_id)
+    return [s for s in SCREENS if admin or s[0] in OPEN_SCREENS]
+
+
 def page(conn, title, body, *, sess=None, active=""):
-    """한 화면의 HTML — 머리(팀 이름표·다섯 화면·로그인한 사람과 로그아웃)와 본문."""
+    """한 화면의 HTML — 머리(팀 이름표·쓸 수 있는 화면·로그인한 사람과 로그아웃)와 본문."""
     label = settings.get(conn, "team.label")
     head = f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>'
     if sess is not None:
         nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}</a>'
-                      for p, n, _d in SCREENS)
+                      for p, n, _d in screens_for(conn, sess))
         who = (f'<span class="who"><span>{esc(sess.login)}</span>'
                + form("/logout", sess, '<button type="submit">로그아웃</button>') + '</span>')
         head += f"<nav>{nav}</nav>{who}"
@@ -176,14 +187,32 @@ def first(form_, key):
     return ((form_.get(key) or [""])[0] or "").strip()
 
 
+def admin_names(conn):
+    """화면에 적을 관리자 아이디들 — `alice, bob`."""
+    return ", ".join(people_srv.admin_logins(conn))
+
+
+def admin_refusal(conn, sess, path):
+    """관리자만 쓰는 화면인데 이 사람이 관리자가 아니면 까닭을 적은 403, 써도 되면 None."""
+    if path in OPEN_SCREENS or people_srv.can_admin(conn, sess.user_id):
+        return None
+    body = ('<div class="card err"><p>관리자만 쓰는 화면이다 — 팀 설정, 사람, 저장소, 프로젝트를 고칠 일은 관리자'
+            f'({esc(admin_names(conn))})에게 부탁하라.</p></div>'
+            f'<p><a href="{esc(href("/token"))}">내 연결 토큰</a></p>')
+    return html_response(403, page(conn, "관리자만", body, sess=sess))
+
+
 def screen(render, active):
-    """GET 화면 — 세션이 없으면 로그인으로. `render(conn, sess, req)` → (본문, 제목)."""
+    """GET 화면 — 세션이 없으면 로그인으로, 관리자만 쓰는 화면이면 403. `render(conn, sess, req)` → (본문, 제목)."""
     def handler(req):
         conn = db.connect()
         try:
             sess = webauth.session(conn, req.headers)
             if sess is None:
                 return redirect("/login?next=" + urllib.parse.quote(req.path, safe=""), code=302)
+            refused = admin_refusal(conn, sess, active)
+            if refused is not None:
+                return refused
             body, title = render(conn, sess, req, "")
             return html_response(200, page(conn, title, body, sess=sess, active=active))
         finally:
@@ -193,7 +222,7 @@ def screen(render, active):
 
 
 def action(work, render, active, *, back):
-    """POST 폼 — 세션과 CSRF 를 대조한 뒤 `work(conn, sess, form)` 을 부른다. 그것이 `Response` 를 내면 그대로,
+    """POST 폼 — 세션과 CSRF, 관리자만 쓰는 화면이면 역할까지 대조한 뒤 `work(conn, sess, form)` 을 부른다. 그것이 `Response` 를 내면 그대로,
     None 이면 `back` 화면으로 303. `Refused` 는 그 화면을 오류와 함께 다시 그린다."""
     def handler(req):
         conn = db.connect()
@@ -203,6 +232,9 @@ def action(work, render, active, *, back):
             if not webauth.form_ok(sess, first(form_, CSRF_FIELD)):
                 return html_response(403, page(conn, "거절", error_card(
                     "폼 확인값이 맞지 않는다 — 화면을 새로 열고 다시 보내라(로그인이 끝났으면 다시 로그인)."), sess=sess))
+            refused = admin_refusal(conn, sess, active)
+            if refused is not None:
+                return refused
             try:
                 out = work(conn, sess, form_)
             except Refused as e:
@@ -247,14 +279,25 @@ def root(req):
         conn.close()
 
 
+def _role_line(conn, sess):
+    """첫 화면의 관리자 한 줄 — 관리자가 없을 때와 팀원일 때만 글이 있다."""
+    names = admin_names(conn)
+    if not names:
+        return ('<p class="meta">아직 관리자가 없어 켜진 사람 모두가 관리 화면을 쓴다 — '
+                f'<a href="{esc(href("/people"))}">사람</a>에서 관리자를 정한다.</p>')
+    if not people_srv.can_admin(conn, sess.user_id):
+        return f'<p class="meta">팀 설정, 사람, 저장소, 프로젝트는 관리자({esc(names)})가 고친다.</p>'
+    return ""
+
+
 def render_root(conn, sess, req, error):
     items = "".join(f'<div class="row"><a href="{esc(href(p))}"><b>{esc(n)}</b></a><p class="meta">{esc(d)}</p></div>'
-                    for p, n, d in SCREENS)
+                    for p, n, d in screens_for(conn, sess))
     facts = (f'서버 판 <code>{esc(app.version())}</code> · 세대 <code>{esc(db.epoch(conn) or "(없음)")}</code>'
              f' · 순번 <code>{journal.head(conn)}</code> · 허용 최저 호환 <code>{_min_compat(conn)}</code>')
     return (f'<div class="card"><h1>관제소 서버</h1><p class="meta">{facts}</p>'
             '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p>'
-            f'<p class="meta">{relay_line(conn, sess)}</p></div>'
+            f'{_role_line(conn, sess)}<p class="meta">{relay_line(conn, sess)}</p></div>'
             f'{error_card(error)}<div class="card">{items}</div>'), "관제소 서버"
 
 
@@ -468,16 +511,26 @@ def render_people(conn, sess, req, error):
         last = p["last_login"] or "로그인한 적 없음"
         toggle = form("/people/toggle", sess, hidden("id", p["id"]) + hidden("off", "0" if p["disabled"] else "1")
                       + f'<button type="submit">{"켜기" if p["disabled"] else "끄기"}</button>')
-        rows.append(f'<div class="row"><b>{esc(p["login"])}</b>{esc(me)} {esc(p["name"])}{on}'
+        role = pill("ok", "관리자") if p["admin"] else pill("idle", "팀원")
+        grant = ""
+        if p["admin"] or people_srv.can_be_named(p):
+            grant = form("/people/admin", sess, hidden("id", p["id"]) + hidden("on", "0" if p["admin"] else "1")
+                         + f'<button type="submit">{"관리자에서 내리기" if p["admin"] else "관리자로 정하기"}</button>')
+        rows.append(f'<div class="row"><b>{esc(p["login"])}</b>{esc(me)} {esc(p["name"])}{on}{role}'
                     f'<p class="meta">넣은 때 {esc(p["created"])} · 마지막 로그인 {esc(last)}'
-                    f' · 콘솔 판 {_console_cell(conn, p["id"], minimum)}</p>{toggle}</div>')
+                    f' · 콘솔 판 {_console_cell(conn, p["id"], minimum)}</p>{grant}{toggle}</div>')
     add = form("/people/add", sess,
                field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
                + field("이름(선택)", '<input type="text" name="name">')
                + '<button type="submit" class="primary">사람 넣기</button>')
+    rule = ("관리자만 팀 설정, 사람, 저장소, 프로젝트를 고치고 팀원에게는 「내 연결 토큰」만 보인다. 마지막 관리자는 내리거나 끌 수 없다. "
+            "관리자로 정할 수 있는 사람은 켜져 있고 한 번은 로그인한 사람이다."
+            if people_srv.admin_logins(conn) else
+            "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「내 연결 토큰」만 보인다.")
     return (f'<div class="card"><h1>사람</h1>'
             '<p class="meta">끈 사람은 포털에 못 들어오고 그 사람의 연결 토큰도 곧바로 닫힌다. '
             '켜진 사람이 하나뿐이면 끌 수 없다.</p>'
+            f'<p class="meta">{rule}</p>'
             f'{error_card(error)}{"".join(rows)}</div>'
             f'<div class="card"><h2>넣기</h2>{add}'
             '<p class="meta">숫자 GitHub id 는 그 사람의 첫 로그인이 묶는다.</p></div>'), "사람"
@@ -508,10 +561,25 @@ def person_toggle(conn, sess, form_):
     try:
         people_srv.set_disabled(conn, int(raw), first(form_, "off") == "1",
                                 also=_person_journal(conn, sess, ["disabled"]))
-    except people_srv.LastPersonError as e:
+    except (people_srv.LastPersonError, people.LastAdminError) as e:
         raise Refused(409, str(e)) from None
     except people_srv.NotFound as e:
         raise Refused(404, str(e)) from None
+    return None
+
+
+def person_admin(conn, sess, form_):
+    raw, on = first(form_, "id"), first(form_, "on")
+    if not raw.isdecimal() or on not in ("0", "1"):
+        raise Refused(400, "사람 번호나 값이 아니다")
+    try:
+        people_srv.set_admin(conn, int(raw), on == "1", seen_only=True, also=_person_journal(conn, sess, ["role"]))
+    except (people.LastAdminError, people_srv.NotSeenError) as e:
+        raise Refused(409, str(e)) from None
+    except people_srv.NotFound as e:
+        raise Refused(404, str(e)) from None
+    if not people_srv.can_admin(conn, sess.user_id):      # 나를 내렸다 — 사람 화면은 이제 403 이라 첫 화면으로
+        return redirect(ADMIN_HOME)
     return None
 
 
@@ -530,6 +598,8 @@ def console_path(sess):
 def relay_line(conn, sess):
     """첫 화면의 내 콘솔 사외 길 한 줄(HTML) — 서버 스위치 꺼짐 · 허용 없음 · 허용만 · 연결 있음."""
     if not relay.enabled(conn):
+        if not people_srv.can_admin(conn, sess.user_id):
+            return f"내 콘솔: 서버의 사외 길이 꺼져 있음 — 관리자({esc(admin_names(conn))})가 켠다"
         return f'내 콘솔: 서버의 사외 길이 꺼져 있음 — <a href="{esc(href("/settings"))}">팀 설정</a>에서 켬'
     granted = relay.grant_of(conn, sess.user_id)
     if granted is None:
@@ -717,7 +787,8 @@ def routes():
         *pair("/repos", render_repos, (("/add", repo_add), ("/toggle", repo_toggle))),
         *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
         *pair("/settings", render_settings, (("", setting_save),)),
-        *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle))),
+        *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle),
+                                          ("/admin", person_admin))),
         *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke),
                                          ("/relay/ask", relay_ask), ("/relay/grant", relay_grant),
                                          ("/relay/revoke", relay_revoke))),

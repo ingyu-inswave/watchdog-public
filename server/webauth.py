@@ -1,7 +1,8 @@
 """포털 로그인 — 쿠키 세션과 GitHub 로그인 웹 흐름(이슈 #2294 판 B 3.2, `auth.py` 의 쿠키·OAuth 절에서 옮겼다).
 
 서버의 권한 검사는 하나다 — 「로그인했거나(쿠키) 토큰이 살아 있는(`server/conntoken.py`) **켜진 사람**인가」.
-역할(`user.role`)은 읽지 않는다(결정 10). 포털 화면은 쿠키 세션과 폼 CSRF 를 거친다.
+역할(`user.role`)은 여기서 읽지 않는다 — 관리 화면 넷만 포털이 `people_srv.can_admin` 으로 더 가른다(이슈 #20049).
+포털 화면은 쿠키 세션과 폼 CSRF 를 거친다.
 
 판 F 에게 공개하는 것: 쿠키 이름 `COOKIE`(`wd_session`)·`OAUTH_COOKIE`(`wd_oauth`)와
 `session_user(headers) -> (user_id, login) | None`. 판 F 의 `/c/` 가 이것으로 사람을 가리고 넘길 요청에서 그 쿠키를

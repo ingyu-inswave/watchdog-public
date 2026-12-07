@@ -10,7 +10,7 @@
   `need(값)` 으로 같은 `Abort` 를 낸다.
 - **안에서 `BEGIN IMMEDIATE` 를 스스로 여는 함수는 `tx()` 안에서 부르지 않는다** — 「트랜잭션 안의 트랜잭션」 오류다.
   `people._begin`(`set_role`·`set_disabled`)과 `tracker._seed_people` 이 그렇다. 앞의 것은 `server/people_srv.py` 가
-  날 SQL 로 대신하고, 뒤의 것은 `tracker.connect` 안에서 `tx()` 밖에 돈다. 서버가 부르는 함수 목록과 그 안의
+  `people.put_role` 과 날 SQL 로 대신하고, 뒤의 것은 `tracker.connect` 안에서 `tx()` 밖에 돈다. 서버가 부르는 함수 목록과 그 안의
   commit·rollback·BEGIN 자리는 `tests/test_server_tx.py` 머리에 있다.
 - 잠금을 `tracker.BUSY_TIMEOUT_SEC` 동안 못 잡으면 `DbBusy`(503), 디스크 쓰기 실패는 `IoError`(500) — 둘 다 트랜잭션을
   버려 반쯤 쓴 상태를 남기지 않는다(3.14).
@@ -288,7 +288,7 @@ def status(conn):
     for t in teamrange.CEILINGS:
         tables[t] = {"next": next_id(conn, t) if has(t) else None, "first": first.get(t, 1), "ceiling": caps[t]}
     people = [dict(r) for r in conn.execute(
-        "SELECT id, kind, github_login, disabled FROM user ORDER BY id")] if has("user") else []
+        "SELECT id, kind, github_login, disabled, role FROM user ORDER BY id")] if has("user") else []
     return {"epoch": tracker.setting_get(conn, EPOCH_KEY, "") if has("setting") else "",
             "head": head(conn) if has("team_change") else 0,
             "tables": tables, "people": people}

@@ -3,7 +3,7 @@
 `tests/test_auth.py`·`tests/test_github_login.py`·`tests/test_people*.py` 의 팀 모드 경우 가운데 서버로 옮긴 몫 —
 쿠키 세션(만료·사람 꺼짐·갱신 간격·해시만 저장), GitHub 로그인 흐름(state 대조·첫 로그인 묶기·사람 목록 밖 거절·
 GitHub 실패·토큰 글이 어디에도 안 남음), 사람 끄기와 마지막 사람 보호 — 를 서버 모듈(`server/webauth.py`·
-`server/people_srv.py`·`server/conntoken.py`)에 대고 다시 쓴다. 역할은 접었으므로(결정 10) 관리자·멤버 갈래는 없다.
+`server/people_srv.py`·`server/conntoken.py`)에 대고 다시 쓴다. 관리자·팀원 갈래는 포털만 가른다(`tests/test_server_portal.py`, 이슈 #20049).
 GitHub 는 가짜 `urlopen` 이다 — 네트워크 0."""
 import hashlib
 import io
@@ -521,7 +521,7 @@ def test_cli_user_add_uses_people_srv(tmp_path):
     assert p.returncode == 0 and "carol" in p.stdout, p.stderr
     p = run("user", "add", "CAROL")
     assert p.returncode == 1 and "이미" in p.stderr
-    assert "\tperson\tcarol\t0" in run("status").stdout
+    assert "\tperson\tcarol\t0\tmember" in run("status").stdout
     # 사람 넣기는 포털과 같은 일지 한 행을 남긴다(작업 6) — 셸이라 by_login 은 비고 via 는 cli
     c = db.connect_ro(str(tmp_path / ".watchdog-server" / "tracker.db"))
     try:
@@ -531,3 +531,38 @@ def test_cli_user_add_uses_people_srv(tmp_path):
     assert [(r["entity"], r["op"], r["entity_id"], r["by_login"], r["via"]) for r in rows] == [
         ("person", "upsert", "carol", "", "cli")]
     assert json.loads(rows[0]["data"]) == {"login": "carol", "name": "캐롤", "disabled": 0}
+
+
+def test_cli_user_admin_names_and_drops(tmp_path):
+    """첫 관리자를 정하는 셸 길(이슈 #20049) — 서버를 띄우기 전에 DB 에 쓴다. 쓰기마다 일지 한 행."""
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WATCHDOG_")}
+    env["HOME"] = str(tmp_path)
+    bin_ = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "watchdog-server")
+
+    def run(*args):
+        return subprocess.run([sys.executable, bin_, *args], capture_output=True, text=True, env=env, timeout=120)
+
+    def rows():
+        c = db.connect_ro(str(tmp_path / ".watchdog-server" / "tracker.db"))
+        try:
+            return [tuple(r) for r in c.execute("SELECT entity_id, via, fields FROM team_change ORDER BY seq")]
+        finally:
+            c.close()
+
+    assert run("init").returncode == 0
+    assert run("user", "add", "carol").returncode == 0
+    assert run("user", "add", "dave", "--admin").returncode == 0
+    out = run("status").stdout
+    assert "\tcarol\t0\tmember" in out and "\tdave\t0\tadmin" in out
+    p = run("user", "admin", "CAROL")
+    assert p.returncode == 0 and "carol — 관리자" in p.stdout and "carol, dave" in p.stdout, p.stderr
+    assert rows()[-1] == ("carol", "cli", '["role"]')
+    n = len(rows())
+    assert run("user", "admin", "carol").returncode == 0 and len(rows()) == n       # 이미 관리자 — 안 쓴다
+    assert run("user", "admin", "dave", "--off").returncode == 0
+    p = run("user", "admin", "carol", "--off")
+    assert p.returncode == 1 and "마지막 관리자" in p.stderr
+    p = run("user", "admin", "nobody")
+    assert p.returncode == 1 and "사람 목록에 없는" in p.stderr

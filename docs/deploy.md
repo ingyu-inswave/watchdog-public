@@ -321,7 +321,7 @@ import 하지 않습니다(`tests/test_server_boundary.py`). API 계약과 DB �
 
 ```bash
 <관제소>/bin/watchdog-server init                  # 스키마·세대·[server.first_ids] 시작 번호·씨앗 사람 끄기. 두 번 쳐도 같습니다
-<관제소>/bin/watchdog-server user add <GitHub 아이디>   # 첫 사람. 숫자 id 는 첫 로그인이 묶습니다
+<관제소>/bin/watchdog-server user add <GitHub 아이디> --admin   # 첫 사람이자 첫 관리자. 숫자 id 는 첫 로그인이 묶습니다
 <관제소>/bin/watchdog-server units --install       # 바뀔 유닛과 diff 만 찍습니다
 <관제소>/bin/watchdog-server units --install --yes # 쓰고 daemon-reload, 백업 timer 켜기
 systemctl --user enable --now watchdog-server.service
@@ -358,11 +358,11 @@ systemctl --user enable --now watchdog-server.service
 | 화면 | 하는 일 |
 |---|---|
 | `/` | 내 콘솔이 사외 길로 이어져 있으면 `/c/<아이디>/` 로 보냅니다. 아니면 아래 첫 화면을 내고 「내 콘솔」 줄에 까닭(서버 스위치 꺼짐, 허용 안 함, 콘솔이 켜지 않음)을 적습니다 |
-| `/?admin=1` | 관리 첫 화면. 다섯 화면으로 가는 목록, 서버 판·세대·순번. 콘솔로 보내지 않습니다 |
+| `/?admin=1` | 관리 첫 화면. 쓸 수 있는 화면으로 가는 목록(관리자는 다섯, 팀원은 「내 연결 토큰」), 서버 판·세대·순번. 콘솔로 보내지 않습니다 |
 | `/repos` | 팀 레포 목록·더하기·켜고 끄기 |
 | `/projects` | 팀 프로젝트 목록·더하기·이름·상태·브리프 고치기(지우지 않고 상태 `done` 으로 둡니다) |
 | `/settings` | 팀 설정 `team.label`·`team.version_lag`·`relay.enabled` |
-| `/people` | 사람 넣기, 끄고 켜기(마지막 사람은 끄지 못합니다) |
+| `/people` | 사람 넣기, 끄고 켜기, 관리자 정하고 내리기(마지막 사람은 끄지 못하고 마지막 관리자는 내리거나 끄지 못합니다) |
 | `/token` | 내 연결 토큰 — 콘솔이 서버에 닿을 때 싣는 `wdc_` 글. 평문은 발급 때 한 번만 보입니다 |
 
 설치한 앱이나 바깥 링크로 서버 첫 주소를 열면 내 관제소가 뜨게 한 것입니다(이슈 #20046). 관리 화면은 콘솔 메뉴 「바로가기」의
@@ -370,6 +370,23 @@ systemctl --user enable --now watchdog-server.service
 늦게 올라가도 옛 서버가 같은 첫 화면을 내게 하려는 것입니다.
 
 포털의 쓰기는 모두 변경 일지에 한 행씩 남습니다.
+
+**관리자와 팀원(이슈 #20049).** `/repos`·`/projects`·`/settings`·`/people` 은 관리자만 씁니다. 팀원에게는 메뉴와 첫 화면 목록에
+「내 연결 토큰」만 서고, 네 화면을 주소로 열거나 폼을 보내면 까닭과 관리자 아이디가 적힌 403 입니다. API(`/api/v1/`), 연결 토큰,
+사외 길은 역할을 보지 않으므로 팀원의 콘솔 연결과 동기화는 그대로입니다. 역할 칸은 `user.role` 이고, 콘솔로 가는 사람 행에는
+싣지 않습니다.
+
+관리자가 한 명도 없으면 켜진 사람 모두가 네 화면을 쓰고 화면에 그렇다고 적힙니다. 역할을 안 쓰던 서버를 올린 직후에 아무도
+못 들어가는 순간이 없게 한 것입니다. 첫 관리자는 포털 「사람」의 「관리자로 정하기」나 서버 머신의 셸에서 정합니다. 포털은 켜져 있고
+한 번은 로그인한 사람만 받습니다. 잘못 적은 아이디가 하나뿐인 관리자가 되면 모두가 막히기 때문입니다. 셸은 새 서버의 첫 사람도
+정해야 해서 그것을 보지 않습니다. 역할을 안 쓰던 서버를 올릴 때는 새 코드를 받은 뒤 서버를 다시 띄우기 전에 셸에서 정하면 모두가
+관리 화면을 쓰는 시간이 없습니다(옛 서버는 역할을 읽지 않습니다).
+
+```bash
+<관제소>/bin/watchdog-server user admin <GitHub 아이디>         # 관리자로 정합니다(서버가 떠 있어도, 멈춰 있어도 됩니다)
+<관제소>/bin/watchdog-server user admin <GitHub 아이디> --off   # 내립니다. 마지막 관리자는 거절합니다
+<관제소>/bin/watchdog-server status                             # 사람 행의 끝 칸이 역할입니다
+```
 
 ### 콘솔에서 서버로 닿기
 
@@ -553,7 +570,8 @@ same-origin` 을 그대로 붙입니다. 2026-12-06 headless Chrome 으로 한 �
 1. `systemctl --user stop watchdog-server.service`
 2. 스냅숏의 `tracker.db` 와 `reports`·`files` 트리를 서버 자리(`~/.watchdog-server/`)로 복사합니다.
 3. `<관제소>/bin/watchdog-server new-epoch` — 세대를 바꿉니다. 바꾸지 않으면 되돌린 뒤의 변경을 콘솔이 못 받습니다.
-   콘솔은 다음 받기에서 410 `epoch_changed` 를 받고 처음부터 다시 받습니다.
+   콘솔은 다음 받기에서 410 `epoch_changed` 를 받고 처음부터 다시 받습니다. 관리자를 정하기 전의 스냅숏이면 관리자가 없는 상태로
+   돌아가니 `watchdog-server status` 로 역할을 보고 `user admin <아이디>` 로 다시 정합니다.
 4. `systemctl --user start watchdog-server.service`
 
 **복원 연습.** 스냅숏을 다른 디렉터리에 풀고 `WATCHDOG_SITE`·`WATCHDOG_TRACKER_DB`·`WATCHDOG_REPORTS_DIR`·`WATCHDOG_FILES_DIR` 를

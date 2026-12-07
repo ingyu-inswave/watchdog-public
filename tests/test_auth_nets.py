@@ -164,7 +164,10 @@ def _role_hits(rel, tree):
 
 def test_no_role_string_compare():
     bad = []
-    for rel, tree in _sources():
+    server = [(p.relative_to(WD).as_posix(), ast.parse(p.read_text(encoding="utf-8")))
+              for p in [*sorted((WD / "server").rglob("*.py")), WD / "bin" / "watchdog-server"]]
+    assert len(server) > 5
+    for rel, tree in _sources() + server:
         bad += _role_hits(rel, tree)
     assert not bad, ("people.py 밖에서 역할 문자열을 비교한다:\n  " + "\n  ".join(bad)
                      + "\n사람 집합은 `people.is_admin(행)` 을 써라")
