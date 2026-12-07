@@ -203,10 +203,12 @@ def _save_if_current(name, gen0, rows):
         return True
 
 
-def _refresh_async(name, fetch):
+def _refresh_async(name, fetch, lag=0.0):
     """fetch→save 를 데몬 스레드로. 실패는 조용히 버린다 — 화면엔 이미 스테일이
     나가 있고, '언제 수집됐는지' 나이 표시가 실패의 정직한 신호다(다음 방문이
-    다시 kick 한다). 키가 이미 갱신 중이면 아무것도 안 한다."""
+    다시 kick 한다). 키가 이미 갱신 중이면 아무것도 안 한다.
+    `lag` 초를 쉬고 시작한다 — 파이썬 일이 무거운 수집은 이 갱신을 부른 요청과 GIL 을 다퉈 그 화면을 늦춘다(이슈 #20027).
+    세대는 쉰 뒤에 읽는다. 쉬는 사이 온 invalidate 는 수집 전이라 버릴 까닭이 없다."""
     with _INFLIGHT_LOCK:
         if name in _INFLIGHT:
             return
@@ -214,7 +216,11 @@ def _refresh_async(name, fetch):
         gen0 = _GEN.get(name, 0)
 
     def run():
+        nonlocal gen0
         try:
+            if lag:
+                time.sleep(lag)
+                gen0 = _gen(name)
             rows = fetch()
             _save_if_current(name, gen0, rows)
             with _INFLIGHT_LOCK:
@@ -237,20 +243,21 @@ def _refresh_async(name, fetch):
             _INFLIGHT.discard(name)
 
 
-def cached_nowait(name, fetch, ttl=TTL_SEC):
+def cached_nowait(name, fetch, ttl=TTL_SEC, lag=0.0):
     """`cached` 와 같되 **캐시가 아예 없을 때** 동기 fetch 대신 백그라운드 수집을 걸고 None 을 준다(이슈 #1082).
     첫 방문이 수집 시간(세션 목록 조립 4~5초)을 통째로 기다리지 않게 하는 자리다 — 부르는 쪽은 None 이면 빈 값과
     「모으는 중」 알림으로 그리고, 다음 조회가 채워진 값을 받는다. 낡은 값이라도 있으면 `cached` 그대로다(SWR)."""
     if load(name, ttl=float("inf")) is None:
         _refresh_async(name, fetch)
         return None
-    return cached(name, fetch, ttl=ttl)
+    return cached(name, fetch, ttl=ttl, lag=lag)
 
 
-def cached(name, fetch, fresh=False, ttl=TTL_SEC):
+def cached(name, fetch, fresh=False, ttl=TTL_SEC, lag=0.0):
     """(rows, age_sec|None, err|None, refreshing). age None = 방금 라이브.
     `ttl` 은 신선 판정 초(기본 TTL_SEC) — 짧은 값이 필요한 키(머지 큐의 대기
-    커밋 수, 60초)가 자기 값을 준다. 스테일 fallback 은 ttl 과 무관하다.
+    커밋 수, 60초)가 자기 값을 준다. 스테일 fallback 은 ttl 과 무관하다. `lag` 은 낡은 값을 낼 때 백그라운드 갱신을
+    몇 초 늦출지다(`_refresh_async`) — 캐시가 없어 기다리는 수집은 늦추지 않는다.
 
     상태 지도:
     - TTL 내 캐시 → (rows, age, None, False). 그대로 낸다.
@@ -271,7 +278,7 @@ def cached(name, fetch, fresh=False, ttl=TTL_SEC):
             return got[0], got[1], None, False
         got = load(name, ttl=float("inf"))
         if got is not None:
-            _refresh_async(name, fetch)
+            _refresh_async(name, fetch, lag)
             return got[0], got[1], None, True
     gen0 = _gen(name)
     try:

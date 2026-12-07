@@ -3291,6 +3291,7 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
     bg_id = r.get("bg_id") or ""
     badge = ""
     finished = False
+    live = reg_status(reg, bg_id, r.get("claude_sid") or "")
     if agents is not None:
         row = agents.get(bg_id) if bg_id else None
         badge = session_pill(row["state"]) if row else ui.pill("idle", "종료됨")
@@ -3311,8 +3312,9 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
         # 있는데 파싱 결과가 빈" 상태가 드리프트의 신호가 못 된다. 드리프트가
         # 실제로 나면 세션 목록 자체가 통째로 비어 눈에 띄고, `claude stop`
         # 은 ssh 로 남는다 — 그 값을 치르기로 한 판단이다(#106 결정 로그).
-        finished = row is None or row.get("state") == claude_run.DONE_STATE
-    live = reg_status(reg, bg_id, r.get("claude_sid") or "")
+        # 목록에 없어도 이 기기 등록부에 산 세션이면 안 끝났다 — 목록은 60초까지 낡은 것일 수 있어(`console._agents_shown`,
+        # 이슈 #20027) 배치가 방금 띄운 세션이 아직 없다. 그때 알약만 「일하는 중」이고 「종료」가 없는 줄을 만들지 않는다.
+        finished = live is None if row is None else row.get("state") == claude_run.DONE_STATE
     if live is not None:
         # 권한 요청(이슈 #20020) — `perm` 은 열린 요청이 있는 세션의 행에 상세가 단다(`with_perm_asks`)
         import transcript
@@ -4494,7 +4496,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         try:
             cell_reg = with_perm_asks(lconn, cell_reg)
             next_line, lfold = next_view.render_head_for(lconn, iid, token=token,
-                                                         look=look, fresh=fresh, registry=reg)
+                                                         look=look, fresh=fresh, registry=reg, probe=probe)
         finally:
             lconn.close()
     except Exception as e:  # noqa: BLE001
@@ -4777,8 +4779,9 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     dec_card = decision_card(token, row["id"], back)
     # 작성칸(이슈 #1080)은 타임라인 바로 아래다 — 댓글·결정 기록 / 후속 등록 탭 둘, 기록이 기본. 세션이 있으면 그 위에
     # 「대화 면에서 보내기」 한 줄(이슈 #2245 — 세션에 보내기는 대화 면이 맡는다).
+    found, found_note = commits.discover(row["id"])     # 화면 한 장에 한 번 — 타임라인과 문서 칸이 같이 쓴다
     tl_sec = ('<section class="tlsec" aria-label="기록">'
-              + timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log,
+              + timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log, found=(found, found_note),
                                  src_frag=_src_frag(row), editlog=editlog, agents=agents,
                                  keep=(("back", "issue"), ("iback", back)))
               + _composer(token, row, back, talkview.talk_go(row["id"], sessions, agents))
@@ -4856,8 +4859,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 「이 판의 문서」 칸(이슈 #1331)이 본문 열 맨 위다 — 결과 리포트 카드(#1297)를 흡수했다. 리포트는 타임라인
     # 사건만으로는 뒤에 사건이 TL_RECENT 건 넘게 붙으면 「이전 기록」 접기에 묻혔고(#1290), 본문 아래에 두면 긴
     # 본문(#1316, 3589자)에서 첫 화면 밖이었다. 사이드가 아니라 본문 열인 이유: 1000px 아래에서 사이드는 타임라인
-    # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 120초 캐시라 타임라인이 다시 불러도 git 을 또 치지 않는다.
-    found, found_note = commits.discover(row["id"])
+    # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 위 타임라인이 쓴 것을 그대로 쓴다.
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
     docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock)
     main = (code_card + promote_card + docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec

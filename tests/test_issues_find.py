@@ -257,7 +257,7 @@ def test_toolbar_menu_items():
         "원판 세션 · 고리 머지 · 칸에 대면 단계 이름",
         "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 이슈 열기 · "
         "<kbd>.</kbd> 행 메뉴",
-        "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트",
+        "폰: 누르면 대화(세션이 없던 이슈는 정보) · 오른쪽으로 밀면 정보 · 길게 누르면 동작 시트",
         "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"]
     for v in ("list", "chains", "made"):
         other = fv.toolbar(v)

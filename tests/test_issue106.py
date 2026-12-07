@@ -219,6 +219,14 @@ def test_kill_button_hidden_for_finished_session():
     assert "/session/kill" not in html
 
 
+def test_kill_button_kept_when_registry_knows_a_session_the_list_misses():
+    """세션 목록은 60초까지 낡을 수 있다(이슈 #20027) — 배치가 방금 띄워 목록에 없는 세션도 등록부에 살아 있으면 안 끝났다."""
+    reg = [{"bg": "abc12345", "sid": "s1", "status": "busy"}]
+    html = issues._session_row(1, "T", _srow(), {}, "이슈", reg=reg)
+    assert "종료됨" not in html and "/session/kill" in html
+    assert "/session/kill" not in issues._session_row(1, "T", _srow(), {"abc12345": _agent("done")}, "이슈", reg=reg)
+
+
 def test_kill_button_hidden_for_done_state():
     """'완료' 상태로 남아 있는 세션도 끝난 것이다 — 화이트리스트(done)만."""
     html = issues._session_row(1, "T", _srow(), {"abc12345": _agent("done")},

@@ -391,3 +391,36 @@ def test_background_refresh_does_not_leak_into_next_test(tmp_path):
                        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
     assert "2 passed" in r.stdout
+
+
+def test_lag_starts_the_refresh_after_the_caller_is_done():
+    """낡은 값을 낸 뒤의 갱신을 `lag` 초 늦춘다(이슈 #20027) — 무거운 조립이 부른 화면과 GIL 을 다투지 않게. 늦추는
+    동안 온 조회는 새 스레드를 띄우지 않고, 쉬는 사이의 invalidate 는 수집 전이라 새 값을 버리지 않는다."""
+    cache.save("klag", ["옛값"])
+    _expire("klag")
+    calls = []
+
+    def fetch():
+        calls.append(cache.time.monotonic())
+        return ["새값"]
+
+    t0 = cache.time.monotonic()
+    assert cache.cached("klag", fetch, lag=0.3)[0] == ["옛값"]
+    assert cache.cached_nowait("klag", fetch, lag=0.3)[0] == ["옛값"]
+    assert calls == []
+    cache.invalidate("klag")
+    _drain()
+    assert len(calls) == 1 and calls[0] - t0 >= 0.3
+    assert cache.load("klag")[0] == ["새값"]
+
+
+def test_session_list_refresh_waits_for_the_page(monkeypatch):
+    """세션 목록의 뒤 갱신은 두 길(기다림·안 기다림) 모두 `LIST_LAG_S` 만큼 늦게 시작한다(이슈 #20027)."""
+    import sessionlist
+    lags = []
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch, lag=0.0: lags.append((name, lag)))
+    cache.save("sl-list-0", [[], [], 0])
+    _expire("sl-list-0")
+    sessionlist._assembled_base(False, None, wait=False)
+    sessionlist._assembled_base(False, None, wait=True)
+    assert sessionlist.LIST_LAG_S > 0 and lags == [("sl-list-0", sessionlist.LIST_LAG_S)] * 2

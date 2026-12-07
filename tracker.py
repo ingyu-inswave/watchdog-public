@@ -1332,6 +1332,9 @@ def _migrate(conn):
     # 요건 묶음 조회(이슈 #1556) — req_id 가 ALTER 로 붙는 칸이라 SCHEMA 가 아니라 여기서 세운다
     # (SCHEMA 에 두면 옛 DB 를 여는 첫 순간 `no such column` 으로 접속이 죽는다, 아래 _IDX_ATTACHED 와 같은 이유).
     conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_req ON issue(req_id)")
+    # 사슬 걷기(`chain_of`·`track_of`)의 자식 찾기 `WHERE parent_id=?` — 색인이 없으면 이슈마다 표를 통째로 훑어 차례별 보기
+    # 한 장이 0.7초를 여기서 썼다(이슈 #20027). parent_id 도 ALTER 로 붙은 칸이라 위와 같은 까닭으로 여기서 세운다
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_issue_parent ON issue(parent_id)")
     # **붙인** (이슈, 세션) 쌍은 하나다(이슈 #378, 독립 리뷰 Important 7).
     # `attach_session` 의 멱등 계약이 SELECT→INSERT 라 그 사이가 원자적이지
     # 않은데, 콘솔은 ThreadingHTTPServer(console.py:3512)이고 커밋 훅은

@@ -582,12 +582,13 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
     return f'<div class="tl" role="group" aria-label="시간순 기록">{body}</div>{warn}'
 
 
-def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=None, keep=()):
+def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=None, keep=(), found=None):
     """상세가 부르는 입구 — 조립(DB), 회차 부품(git 범위 검증), 렌더를 한 번에. 연결은 제 것을 연다
     (`verdict.render_session_cards` 와 같은 관용 — 상세의 연결은 렌더 전에 닫힌다).
 
-    log_item·dec_log·keep: `render` 의 같은 이름 인자."""
-    found, note = commits.discover(iid)
+    log_item·dec_log·keep: `render` 의 같은 이름 인자. found: 부르는 쪽이 이미 물은 `commits.discover` 의 답 `(행, 사유)` —
+    한 화면이 저장소별 커밋 캐시(JSON)를 두 번 풀지 않게(이슈 #20027)."""
+    found, note = found if found is not None else commits.discover(iid)
     commits.remember(iid, found)       # 대화 면 흐름 조각이 읽는다(그 GET 은 discover 를 안 부른다)
     conn = tracker.connect()
     try:

@@ -68,7 +68,9 @@ def _repo(key):
     """등록된 저장소 경로 또는 None."""
     if not isinstance(key, str) or not tracker.PROJECT_KEY_RE.match(key):
         return None
-    spec = config.merge_repo(key)
+    # 경로 글자 하나만 읽는다 — `config.merge_repo` 의 사본(deepcopy)을 안 쓴다. 이슈 화면 한 장이 워크트리마다
+    # 이 길을 타 사본을 1,375번 떴다(0.06초, 이슈 #20027)
+    spec = config.MERGE_REPOS.get(key)
     p = (spec or {}).get("path") or ""
     return p or None
 
@@ -79,6 +81,11 @@ def path_for(key):
     if not repo or not codeopen.SLUG_RE.match(slug(key)):
         return None
     return os.path.join(repo, ".worktrees", slug(key))
+
+
+def view_paths():
+    """등록 저장소의 원격 보기 자리 realpath 모음 — 워크트리 여럿을 한 번에 거를 때 쓴다(하나는 `key_of_path`)."""
+    return {os.path.realpath(p) for p in (path_for(k) for k in list(config.MERGE_REPOS.keys())) if p}
 
 
 def key_of_path(path):

@@ -856,12 +856,34 @@ def encode_addr_header(value):
     return ", ".join(out)
 
 
+def gmail_inline_ids(html, inline_images):
+    """--inline 이름을 Gmail 자체 꼴(`ii_…`)로 바꾼다 → (고친 HTML, [(id, 파일경로)]).
+
+    Gmail 웹은 IMAP 으로 넣은 초안을 열 때 다시 저장하면서 이 꼴이 아닌 cid 그림 파트를 버린다.
+    Content-ID 와 X-Attachment-Id 가 같은 `ii_…` 값이면 남는다(2026-12-04 실측, 이슈 #2369).
+    실측한 id 는 영문자와 숫자뿐이라 다른 글자는 뺀다.
+    """
+    ids, out = {}, []
+    for n, (name, filepath) in enumerate(inline_images, 1):
+        base = re.sub(r"[^A-Za-z0-9]", "", name.removeprefix("ii_"))
+        new = f"ii_{base or n}"
+        while any(new == used for used, _ in out):
+            new += f"x{n}"
+        ids.setdefault(name, new)
+        out.append((new, filepath))
+    # 긴 이름부터 + 뒤 경계 — chart1 이 chart10 의 앞부분을 먹지 않는다
+    names = "|".join(re.escape(k) for k in sorted(ids, key=len, reverse=True))
+    html = re.sub(rf"cid:({names})(?=[\"'\s>)]|$)", lambda m: f"cid:{ids[m[1]]}", html)
+    return html, out
+
+
 def build_message(config, to, subject, body, cc=None, attachments=None, html=None, inline_images=None):
     if attachments or html or inline_images:
         msg = MIMEMultipart("mixed")
         if html:
             # inline 이미지가 있으면 related로 HTML+이미지를 묶는다
             if inline_images:
+                html, inline_images = gmail_inline_ids(html, inline_images)
                 related = MIMEMultipart("related")
                 alt = MIMEMultipart("alternative")
                 alt.attach(MIMEText(body, "plain", "utf-8"))
@@ -875,6 +897,7 @@ def build_message(config, to, subject, body, cc=None, attachments=None, html=Non
                         ext = "jpeg"
                     img = MIMEImage(img_data, _subtype=ext)
                     img.add_header("Content-ID", f"<{cid}>")
+                    img.add_header("X-Attachment-Id", cid)
                     img.add_header("Content-Disposition", "inline", filename=os.path.basename(filepath))
                     related.attach(img)
                 msg.attach(related)

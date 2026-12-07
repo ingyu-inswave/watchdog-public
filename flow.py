@@ -1002,14 +1002,17 @@ def _issue_rows(conn, ids):
     return [dict(r) for r in conn.execute(f"SELECT * FROM issue_task WHERE id IN ({marks}) ORDER BY id", ids)]
 
 
-def _done_material(conn, issues, *, today, exceptions=True):
+def _done_material(conn, issues, *, today, exceptions=True, also=()):
     """끝난 행 재료(이슈 #2417) — `{"exceptions", "followups", "ffacts", "team"}`. `collect(done_facts=True)` 와 `one` 이
     같이 쓴다. issues: `_members` 가 달린 사슬 대표 행.
 
     예외 행(판단 13)은 사슬마다 `exception_ids` 로 고르고 `issue_task` 행을 한 번에 읽는다(조각·보관은 빠진다). 후속은 닫힌
     사슬 대표와 예외 행의 것이다 — 대표는 자식·`[인계]` 로그 모두, 닫힌 사슬의 다른 구성원은 사슬 밖을 가리키는 `[인계]`
     로그 후속만 보탠다(그 구성원은 제 행이 없어 로그 후속이 사라지면 「끝」으로 잘못 선다). 팀 번호대 행은 후속을 읽지
-    않는다(판단 34 — 로그·리포트는 팀 서버가 든다)."""
+    않는다(판단 34 — 로그·리포트는 팀 서버가 든다).
+
+    also: 사슬 대표 말고 제 행으로 서는 열린 구성원 id(`_hidden_members`, 이슈 #20018) — 사실(`ffacts`)과 팀만 읽는다. 빠지면 그
+    행이 「세션 0번」이 되어 눌러도 대화로 안 간다(이슈 #20027)."""
     tree = donefacts.tree(conn) if exceptions else {}
     exc_ids = []
     if exceptions:
@@ -1019,7 +1022,7 @@ def _done_material(conn, issues, *, today, exceptions=True):
                 exc_ids += exception_ids(ms, tree, rep_id=i["id"], today=today)
     exc = [r for r in _issue_rows(conn, exc_ids) if r.get("state") == "done"]
     shown = [i["id"] for i in issues]
-    team = donefacts.team_ids(conn, shown + [e["id"] for e in exc])
+    team = donefacts.team_ids(conn, shown + [e["id"] for e in exc] + list(also))
     closed = [i for i in issues if (i.get("_rep_state") or i.get("state")) == "done" and i["id"] not in team]
     src = {m["id"] for i in closed for m in _members(i)} | {e["id"] for e in exc if e["id"] not in team}
     raw = donefacts.followups(conn, src)
@@ -1034,7 +1037,7 @@ def _done_material(conn, issues, *, today, exceptions=True):
         fu[i["id"]] = sorted(mine.items())
     fu = {k: v for k, v in fu.items() if v}
     fids = {f for v in fu.values() for f, _v in v}
-    ffacts = donefacts.facts(conn, set(shown) | {e["id"] for e in exc} | fids)
+    ffacts = donefacts.facts(conn, set(shown) | {e["id"] for e in exc} | fids | set(also))
     return {"exceptions": exc, "followups": fu, "ffacts": ffacts, "team": team}
 
 
@@ -1096,11 +1099,11 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
     for i in issues:
         i["_members"] = members.get(idx.get(i["id"], (i["id"],))[0]) or None
     ids = [m["id"] for i in issues for m in _members(i)]
-    material = _done_material(conn, issues, today=today) if done_facts else {}
-    # 후속 낱말의 「선행 #N 기다림」은 담긴 행이 없는 후속도 읽는다 — 선행 지도에 후속 id 를 더한다
-    bids = ids + _fu_ids(material) + [e["id"] for e in material.get("exceptions", ())]
     attach_turns(conn, issues, live, today, taken)
     member_issues = _hidden_members(conn, issues, live, today, taken, doing=include_doing)
+    material = _done_material(conn, issues, today=today, also=member_issues) if done_facts else {}
+    # 후속 낱말의 「선행 #N 기다림」은 담긴 행이 없는 후속도 읽는다 — 선행 지도에 후속 id 를 더한다
+    bids = ids + _fu_ids(material) + [e["id"] for e in material.get("exceptions", ())]
     return {"issues": issues, "sess_rows": srows, "merges": merges,
             "dcounts": tracker.open_decision_counts(conn), "pending": tracker.open_decision_counts(conn, pending_only=True),
             "today": today, "now": now,
@@ -1120,7 +1123,7 @@ def build(conn, *, now=None, viewer=None):
     return attach_shortcuts(rows(**got), probe), notes, stale
 
 
-def one(conn, iid, *, now=None, viewer=None, exc=False):
+def one(conn, iid, *, now=None, viewer=None, exc=False, probe=None):
     """상세 패널의 행 하나 — `iid` 가 든 사슬 하나만 조립한다(목록 전체를 짓지 않는다, 예산 §5.4). 없는 이슈는 None.
 
     목록과 같은 재료(세션 목록 캐시, 전체 머지 요청 — 해소 판정이 전체를 본다)에 같은 `rows` 를 돌린다. 오래전에
@@ -1129,7 +1132,8 @@ def one(conn, iid, *, now=None, viewer=None, exc=False):
 
     exc: 참이면(패널 전용) `iid` 가 닫힌 사슬 접기 예외 구성원일 때 — 닫혔고 접은 대표가 iid 가 아니다 — 대표 행 대신
     iid 자신의 예외 행을 낸다(판단 13). 표시 이슈 뒤에 숨은 열린 구성원이 제 차례로 선 행(`_hidden_members`)도 그 이슈 것이다.
-    거짓(기본, `next_action`)은 지금과 같다."""
+    거짓(기본, `next_action`)은 지금과 같다.
+    probe: 화면 한 장의 워크트리 조회 한 벌(`links.Probe`) — 이슈 상세가 제 것을 넘겨 git 을 두 벌 부르지 않는다."""
     taken = sl.list_taken() if now is None else None
     (srows, notes, _hidden), stale = sl._assembled(False, now, wait=False)   # 목록과 같다 — 첫 기동엔 세션 없이
     live = sl.live_rows(srows, notes, sl.list_state(stale))
@@ -1146,7 +1150,7 @@ def one(conn, iid, *, now=None, viewer=None, exc=False):
     ids = [m["id"] for m in _members(rep)]
     today = now.strftime("%Y-%m-%d")
     merges = tracker.merge_reqs(conn)
-    probe = links.Probe()
+    probe = probe if probe is not None else links.Probe()
     dcounts = tracker.open_decision_counts(conn)
     common = dict(today=today, now=now, reports=tracker.latest_report_ids(conn, ids),
                   viewer=viewer, sess_users=last_session_users(conn) if viewer is not None else {},

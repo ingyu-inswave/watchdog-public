@@ -253,6 +253,20 @@ def test_unknown_sessions_never_make_my_turn(board, notes, stale):
     assert {_by(got, past)["bucket"], _by(got, close)["bucket"]} == {"me"}
 
 
+def test_hidden_member_row_knows_its_sessions(board):
+    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 눌러도 대화로 안 간다(이슈 #20027)."""
+    c = tracker.connect()
+    a = tracker.create(c, "앞", size="S")
+    b = tracker.create(c, "뒤", size="M", parent_id=a, body=_ledger("상태: 끝남 abc1234"))
+    tracker.add_session(c, b, "t", bg_id="11110000aaaa", claude_sid="11110000-aaaa-4aaa-8aaa-000000000000")
+    tracker.update(c, a, state="doing")
+    got = flow.collect(c, branches=False, done_facts=True)
+    assert [i["id"] for i in got["issues"]] == [a] and list(got["member_issues"]) == [b]
+    row = _by(_build(c, done_facts=True), b)
+    assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.taps_talk(row)
+    assert row["talk_href"] == f"/issues/{b}/talk#s-11110000"
+
+
 def test_reserved_doing_member_is_not_a_member_stall(board):
     """표시 이슈가 아닌 진행 구성원도 예약이면 지금 화면의 멈춤이 아니다."""
     c = tracker.connect()

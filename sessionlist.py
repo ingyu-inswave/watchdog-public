@@ -338,6 +338,7 @@ _WAIT_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림",
               tracker.NO_LAUNCH_TAG: "사람이 띄울 판"}
 ENDED_DAYS, MORE_DAYS = 3, 14
 LIST_TTL_S = 10
+LIST_LAG_S = 1.0                 # 낡은 목록의 뒤 갱신은 부른 화면이 나간 뒤에 — 조립이 CPU 0.6~1.4초라 같이 돌면 이슈 화면이 두 배로 늦다(#20027)
 STALE_AFTER_S = 60              # 이보다 낡은 목록 값은 나이를 알린다(만료 직후 SWR 은 조용히)
 GROUP_HEAD = (("wait", "나를 기다림", "내가 움직여야 넘어갑니다"),
               ("work", "일하는 중", "세션이 혼자 하는 중"),
@@ -613,7 +614,7 @@ def _row(conn, c, now):
     if asked:
         info["open_decision_min"] = _mins(now, min(asked))
     if rnd.iid is not None:
-        steps = sessionsteps.steps_for(conn, rnd, live=bool(sig.live), now=now)
+        steps = sessionsteps.steps_for(conn, rnd, live=bool(sig.live), now=now, mrow=c.mrow)
         if v == ("wait", "relaunch"):
             steps = with_stop_wait(steps, now)
         info.update({k: steps.get(k) for k in ("remaining", "soon", "last_phase",
@@ -938,7 +939,7 @@ def _assembled_base(more, now, *, wait=True):
         return fetch(), ""
     name = f"sl-list-{int(more)}"
     if not wait:
-        hit = cache.cached_nowait(name, fetch, ttl=LIST_TTL_S)
+        hit = cache.cached_nowait(name, fetch, ttl=LIST_TTL_S, lag=LIST_LAG_S)
         if hit is None:
             fails = cache.fail_info(name)
             if fails and fails[0] >= PENDING_FAIL_N:
@@ -946,7 +947,7 @@ def _assembled_base(more, now, *, wait=True):
             return ([], [], 0), PENDING
         got, age, err, _refreshing = hit
         return got, stale_note(age, err)
-    got, age, err, _refreshing = cache.cached(name, fetch, ttl=LIST_TTL_S)
+    got, age, err, _refreshing = cache.cached(name, fetch, ttl=LIST_TTL_S, lag=LIST_LAG_S)
     return got, stale_note(age, err)
 
 

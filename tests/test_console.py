@@ -1115,3 +1115,54 @@ def test_peek_agents_reports_the_age_it_found():
     finally:
         console._agents_cache.clear()
         console._agents_cache.update(saved)
+
+
+def test_issue_list_warms_agents_and_issue_screens_do_not_wait(monkeypatch):
+    """배선(이슈 #20027) — 목록 쪽과 30초 조각은 20초 지난 세션 상태를 뒤에서 데우고, 이슈·대화 화면은 60초 안 캐시로 그린다."""
+    import time
+
+    import tracker
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    conn = tracker.connect()
+    iid = tracker.create(conn, "느린 이슈", size="S")
+    conn.close()
+    asked, bg = [], []
+    monkeypatch.setattr(console, "live_agents", lambda force=False: asked.append(1) or {})
+    monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0, **kw: bg.append(min_gap))
+    saved = dict(console._agents_cache)
+    try:
+        with LiveConsole() as live:
+            for path, age, warm in (("/issues", 5, False), ("/issues", 25, True), ("/issues/flow", 5, False),
+                                    ("/issues/flow", 25, True), ("/issues/flow", 300, True)):
+                bg.clear()
+                console._agents_cache.update({"rows": {"a": {"id": "a", "state": "working"}}, "at": time.time() - age, "err": None})
+                assert live.get(path)[0] == 200 and bool(bg) is warm, (path, age, bg)
+            for path in (f"/issues/{iid}", f"/issues/{iid}/talk"):
+                asked.clear()
+                console._agents_cache.update({"rows": {}, "at": time.time() - 30, "err": None})
+                assert live.get(path)[0] == 200 and not asked, path
+    finally:
+        console._agents_cache.clear()
+        console._agents_cache.update(saved)
+
+
+def test_agents_shown_does_not_wait_when_rows_are_recent(monkeypatch):
+    """읽는 화면은 60초 안 캐시로 그리고 8초 넘었으면 뒤에서 갱신한다(이슈 #20027). 비었으면(발사·종료 직후) 묻는다."""
+    import time
+    asked, bg = [], []
+    monkeypatch.setattr(console, "live_agents", lambda force=False: asked.append(1) or {"new": {}})
+    monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: bg.append(min_gap))
+    saved = dict(console._agents_cache)
+    try:
+        for age, want_bg in ((2, []), (30, [console._AGENTS_TTL])):
+            console._agents_cache.update({"rows": {"a": {}}, "at": time.time() - age, "err": None})
+            assert console._agents_shown() == ({"a": {}}, "") and not asked and bg == want_bg
+        console._agents_cache.update({"at": time.time() - console.PANEL_AGENTS_AGE - 5})
+        assert console._agents_shown() == ({"new": {}}, "") and len(asked) == 1
+        console._agents_cache.update({"at": time.time()})
+        console.invalidate_agents()
+        assert console._agents_shown() == ({"new": {}}, "") and len(asked) == 2
+    finally:
+        console._agents_cache.clear()
+        console._agents_cache.update(saved)

@@ -164,12 +164,13 @@ def worktrees():
     그대로 두어 `/o/remote-view-<키>` 302 는 산다."""
     import remoteview
     trunks = _trunk_map()
+    views = remoteview.view_paths()
     seen = {}
     for repo in config.CODE_OPEN_REPOS:
         base = trunks.get(os.path.realpath(repo), "")
         for slug, paths in codeopen.worktree_map([repo]).items():
             for p in paths:
-                if remoteview.key_of_path(p):
+                if os.path.realpath(p) in views:
                     continue
                 seen.setdefault(slug, []).append(WT(slug, p, repo, base))
     return {slug: rows[0] for slug, rows in seen.items() if len(rows) == 1}

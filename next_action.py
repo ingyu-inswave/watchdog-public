@@ -419,10 +419,11 @@ def valid_since(s):
     return s if isinstance(s, str) and _SINCE_RE.fullmatch(s) else None
 
 
-def for_issue(conn, iid, *, now=None, viewer=None, user=None, seen_override=None):
+def for_issue(conn, iid, *, now=None, viewer=None, user=None, seen_override=None, probe=None):
     """상세 머리 한 줄의 재료 — `{"next": decide 결과 또는 None, "sess", "issue", "run": 산 세션 행 또는 None,
     "row": 흐름 행 또는 None, "seen": 지금 열람 시각}`. 이 쪽의 열람을 적기 **전에** 부른다(B5 — 착지한 그 화면에는 「리포트 열기」가 선다).
-    seen_override: 조각이 다시 그릴 때 쓰는 「이 쪽을 열기 전」 열람 시각(빈 글이면 연 적 없음)."""
+    seen_override: 조각이 다시 그릴 때 쓰는 「이 쪽을 열기 전」 열람 시각(빈 글이면 연 적 없음).
+    probe: 부르는 화면의 워크트리 조회 한 벌(`flow.one`)."""
     issue = tracker.get(conn, iid)
     if issue is None:
         return None
@@ -432,7 +433,7 @@ def for_issue(conn, iid, *, now=None, viewer=None, user=None, seen_override=None
     who = reader(conn, user if user is not None else viewer)
     hits, run, row = [], None, None
     if sess == "ok":
-        row = flow.one(conn, iid, now=now, viewer=viewer)
+        row = flow.one(conn, iid, now=now, viewer=viewer, probe=probe)
         if row is not None:
             if row.get("now") == "ask":
                 hits += [h for h in (ask_hit(conn, row, at),) if h is not None]

@@ -145,8 +145,8 @@ SEGMENTS = (("turn", "/issues", "차례별", "차례별 — 다음에 누가 움
             ("made", MADE_HREF, "만든 순", "만든 순 — 이슈 번호(만든 차례)대로"),
             ("list", LIST_HREF, "상태별", "상태별 — 저장된 상태로 묶음"))
 LEGEND = "원판 세션 · 고리 머지 · 칸에 대면 단계 이름"
-# 행 누르는 법(#2280 판단 88) — 폰은 탭이 상세·길게 누름이 시트, 1180px 이상은 누름이 패널·두 번 누름이 상세(flow.js)
-LEGEND_TOUCH = "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트"
+# 행 누르는 법(#2280 판단 88, 이슈 #20027) — 폰은 탭이 대화·길게 누름이 시트, 1180px 이상은 누름이 패널·두 번 누름이 상세(flow.js)
+LEGEND_TOUCH = "폰: 누르면 대화(세션이 없던 이슈는 정보) · 오른쪽으로 밀면 정보 · 길게 누르면 동작 시트"
 LEGEND_DESK = "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"
 # 구획 색 — 머리 점과 개수 알약이 같이 쓴다(spec 1113 §4.3). 내 차례 호박, 진행 중 강조색, 최근 끝남 초록, 대기 회색.
 # 머리 아이콘은 없다(§4.5 규칙 4 — 같은 아이콘이 행 동작과 뜻을 다퉜다)
@@ -485,10 +485,12 @@ SHEET_UNPIN = "고정 해제"
 
 
 def row_html(row, *, token="", over=False, now=None, pin=False):
-    """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 이슈 상세 —
-    이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
+    """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 세션을 띄운 적이
+    있는 이슈는 대화 면 — `taps_talk`, 없던 이슈는 이슈 상세, 이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
     꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
-    40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다 — 이슈 상세(판단 42).
+    40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다. 대화 주소를 실은 링크(`data-tap="talk"`)는 1180px 이상에서
+    `web/flow.js` 가 누르는 순간 이슈 상세(`data-go-info`)로 돌린다 — 두 번 누름·Enter 는 이슈 상세다(판단 42). 서버가 대화
+    주소를 싣는 까닭은 폰에서 스크립트가 돌기 전에 누른 것도 대화로 가야 해서다(이슈 #20027).
 
     행 동작과 `.` 행 메뉴(`.wf-a`)는 DOM 에만 남고 CSS 가 숨긴다 — `.` 키가 연 메뉴만 보인다. 행 동작은 `data-nav-main` 을
     떼고 싣는다. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`).
@@ -502,7 +504,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
         head = f'<span class="free">이슈 없음</span> {ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
         full = title
     else:
-        href = f'/issues/{row["iid"]}'
+        href = _talk(row) if taps_talk(row) else f'/issues/{row["iid"]}'
         head = f'<span class="id">#{row["iid"]}</span> {ui.esc(title)}'
         full = f'#{row["iid"]} {title}'
     # 흐름 전용 인자(이슈 #1117·#1119) — 회차 끝 행에만 「다음 회차 띄우기」, 브랜치가 있는 행엔 바로가기 묶음(§4.7).
@@ -517,9 +519,11 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
     # 셋째 줄만큼 높다. 꼬리는 `tail` 그대로다(#2415 꼬리를 다시 그리지 않는다)
     cls = "wf-row" + (" done" if done else "") + (" d" if _recent_done(row) else "") + (" has-fu" if _has_fu(row) else "")
     # 내 차례·진행 중·최근 끝남 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376 → #2417 판단 11·25). 대화 주소는 가장
-    # 나중 세션 자리까지(`talk_href`). 대기 행·이슈 없는 행·정지 행은 안 민다
+    # 나중 세션 자리까지(`talk_href`). 누르면 대화인 행은 대기 행이어도 민다 — 정보로 한 번에 가는 길이 오른쪽 밀기다(#20027).
+    # 세션이 없던 대기 행·이슈 없는 행·정지 행은 안 민다
     go = (swipe_go_attrs(row["iid"], row.get("talk_href") or "")
-          if row["bucket"] in GO_BUCKETS and not row["free"] else "")
+          if not row["free"] and (row["bucket"] in GO_BUCKETS or taps_talk(row)) else "")
+    tap = ' data-tap="talk"' if taps_talk(row) else ""
     act = action(row, token=token).replace(" data-nav-main", "")
     lp, sheet = _sheet(row, token=token, now=now)
     # 답하기 행은 결정을 기다리는 이슈 번호를 싣는다 — 다른 탭의 「답함 · 보내는 중」 알약 자리(#20004 2.6)
@@ -534,7 +538,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
                f' data-iid="{iid}">{ui.icon("drag_indicator")}</span>')
     return (f'<div class="{cls}"{" hidden data-wover" if over else ""}'
             f' data-nav-item data-key="{ui.esc(row["key"])}"{filter_attrs(row)}{go}{lp}{ask}{pin_attr}>'
-            f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(href))}" data-nav-main title="{ui.esc(full)}">'
+            f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(href))}"{tap} data-nav-main title="{ui.esc(full)}">'
             f'<span class="wf-ic">{ring(row)}</span><span class="wf-t" data-lp-t data-wd-name>{head}</span>'
             f'{rep_cell(row)}{fu_line(row)}{cells(row)}'
             f'<span class="wf-st" data-lp-m title="{ui.esc(row["status"])}">{tail(row)}</span>{_cost(row)}</a>'
@@ -547,6 +551,12 @@ SHEET_OPEN = "이슈 열기"
 SHEET_ROUND = "다음 회차 띄우기"
 SHEET_REPORT = "리포트 열기"
 GO_BUCKETS = ("me", "run", "done")       # 밀어 가기 행의 구획(이슈 #2417 판단 11)
+
+
+def taps_talk(row):
+    """누르면 대화 면이 열리는 행인가(이슈 #20027 결정 2) — 세션을 한 번이라도 띄운 이슈 행. 구획과 산 세션은 안 본다. `sess_n` 은
+    끝난 행 재료(`flow.collect(done_facts=True)`)를 실은 행에만 있고, 없던 이슈는 볼 대화가 없어 정보다."""
+    return not row["free"] and int(row.get("sess_n") or 0) > 0
 
 
 def _talk(row):
@@ -1069,10 +1079,11 @@ def talk_top(top, *, now=None):
 # 계속 숨고 행 Enter 가 상세로 간다. 머지 큐 띠(`GET /merge/strip`)는 이 쪽에서 뺐다(이슈 #2344 판단 3) — 사람이 움직일
 # 머지는 「내 차례」 행(승인 대기·실패는 그 이슈 행, 정지는 정지 행)이고 머지 큐 화면은 ⋯ 「머지 큐 열기」로 간다.
 DETAIL_SLOT = '<aside class="wf-detail" data-pane="detail" aria-label="선택한 이슈" hidden></aside>'
-# 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11) — 폰 판정에서만 `web/flow.js` 가 `hidden` 을 떼고, 「알았다」가 열쇠
+# 행을 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027 — 앞의 「대화 탭이 빠졌다」 #2417 판단 11 자리) — 폰 판정에서만 `web/flow.js` 가 `hidden` 을 떼고, 「알았다」가 열쇠
 # `HINT_KEY` 에 '1' 을 적는다(JS 와 같은 글 — 시험이 둘을 맞춰 본다). 30초 조각 밖에 서서 갱신이 다시 그리지 않는다
-TALK_HINT = "대화 탭이 빠졌다 — 이슈 행을 왼쪽으로 밀면 그 대화, 메뉴의 「이어 가는 대화」에서도 연다"
-HINT_KEY = "wd:talk-hint"
+# 앞 알림을 닫은 사람에게도 한 번 보이게 열쇠가 다르다
+TALK_HINT = "이제 행을 누르면 대화가 열린다 — 정보는 대화 머리를 누르거나 행을 오른쪽으로 민다"
+HINT_KEY = "wd:tap-talk-hint"
 
 
 def talk_hint():

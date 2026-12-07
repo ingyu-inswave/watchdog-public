@@ -1447,6 +1447,30 @@ def _agents_or_none():
         return None, (str(e) or e.__class__.__name__)
 
 
+def _agents_shown():
+    """읽는 화면(이슈 상세, 대화 면, 대화 흐름 첫 그리기)용 — `_agents_or_none` 과 같은 (행, 사유)이되 묻느라 화면을 세우지
+    않는다(이슈 #20027: 이슈와 대화를 오갈 때마다 8초 지난 캐시가 ssh 왕복 0.3~0.5초를 기다리게 했다). 캐시가
+    `PANEL_AGENTS_AGE` 안이면 그대로 쓰고, `_AGENTS_TTL` 보다 낡았으면 요청 밖에서 갱신만 건다. **캐시가 비었을 때만
+    기다린다** — 이 콘솔이 띄우거나 끈 직후(`invalidate_agents`)에 옛 값을 그리지 않기 위해서다. 배치·머지 워커가 띄운 것은
+    캐시를 못 비우지만 등록부(`reg_status`)가 바로 안다."""
+    rows, age = peek_agents(max_age=PANEL_AGENTS_AGE)
+    if rows is None:
+        return _agents_or_none()
+    if age >= _AGENTS_TTL:
+        _agents_refresh_bg(min_gap=_AGENTS_TTL)
+    return rows, ""
+
+
+AGENTS_WARM_AGE = 20        # 목록 조각은 30초마다 온다 — 두 번 사이에 `PANEL_AGENTS_AGE`(60초)를 넘지 않게
+
+
+def _agents_warm():
+    """이슈 목록(쪽·30초 조각)이 다음에 열 이슈·대화 화면을 위해 세션 상태를 요청 밖에서 데운다(이슈 #20027) — 기다리지 않는다."""
+    rows, age = peek_agents(max_age=PANEL_AGENTS_AGE)
+    if rows is None or age >= AGENTS_WARM_AGE:
+        _agents_refresh_bg(min_gap=_AGENTS_TTL)
+
+
 def _agents_fresh_or_none():
     """`_agents_or_none` 과 같지만 캐시를 건너뛰고 지금 묻는다 — 마킹 보내기가 찍은 뒤 세션이 아직 사는지 볼 때(이슈 #1181)."""
     try:
@@ -1521,7 +1545,7 @@ def _wait_reply(q, *, stamp, draw, valid=True):
     busy→idle 이면 요청 밖 스레드가 다시 묻는다(R23). 연결은 갈래마다 하나다."""
     stamp_in = (q.get("stamp") or [""])[0]
     if (q.get("wait") or [""])[0] != "1":
-        agents, agents_err = _agents_or_none()
+        agents, agents_err = _agents_shown()
         reg, reg_err = _registry_or_none()
         conn = tracker.connect()
         try:
@@ -3676,6 +3700,9 @@ class Handler(BaseHTTPRequestHandler):
                     # 캐시를 빌린다. 거르기 글 `q` 하나만 실린 주소도 차례별이다(이슈 #2344 — 거르기 칸이 주소에 남긴다).
                     # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)이다 — 엔진이 읽고 화면은 그대로다.
                     # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`·빠른 등록 `added`) 아래 상태별 목록이다.
+                    # 목록 다음에 여는 것은 대개 이슈나 대화다 — 그 화면이 쓸 세션 상태를 요청 밖에서 미리 데운다(`_agents_shown`,
+                    # 이슈 #20027). 이 화면은 기다리지 않는다.
+                    _agents_warm()
                     try:
                         code, body = 200, flow_view.render_page(auth.page_token(), q=iq)
                     except Exception as e:  # noqa: BLE001
@@ -3714,7 +3741,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/issues/flow":
                 # 작업 흐름 목록 조각(이슈 #1082 태스크 8) — web/flow.js 가 30초마다, 거르기 칸이 치는 대로(`q`, 이슈 #2344)
                 # 받아 간다. `/issues/` 접두 갈래(숫자 id) 앞에 둔다. 실패는 조각 모양 경고 하나(flow.js 는 목록 뿌리가
-                # 아니면 안 바꾼다).
+                # 아니면 안 바꾼다). 목록에 머물다 이슈를 열어도 기다리지 않게 여기서도 데운다(이슈 #20027).
+                _agents_warm()
                 code, body = 200, flow_view.render_list_fragment(auth.page_token(),
                                                                   q=(q.get("q") or [""])[0])
             elif (u.path.startswith("/issues/") and "/report/" in u.path
@@ -3975,7 +4003,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 대화 면 페이지(이슈 #2245 설계 6.1) — 머리 줄·빈 흐름 틀·바닥 칸. 흐름은 페이지 JS 가 `talk/flow` 로 받는다.
                     # 정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아 메모를 채우고(`render_page`), 응답 뒤 열람을 적는다
                     # (이슈 #1327 B4 — 대화 면을 연 것도 그 이슈를 본 것이다).
-                    agents, _agents_err = _agents_or_none()
+                    agents, _agents_err = _agents_shown()
                     reg, _reg_err = _registry_or_none()
                     code, body = talkview.render_page(auth.page_token(), iid, session=(q.get("session") or [""])[0],
                                                       agents=agents, registry=reg)
@@ -4107,7 +4135,7 @@ class Handler(BaseHTTPRequestHandler):
                     #
                     # 위 두 화면과 같은 얼굴로 접는다 — 상세만 500 이면 같은
                     # 장애에 화면마다 다른 결과가 나온다.
-                    agents, agents_error = _agents_or_none()
+                    agents, agents_error = _agents_shown()
                     # editlog(이슈 #142 3항) — 숫자 밖 값은 0(편집 없음)으로
                     # 접는다: 404 로 죽이면 손으로 만든 낡은 링크가 상세
                     # 전체를 막는다.

@@ -3,7 +3,8 @@
 - 1180px 이상: 마우스 누름 = 그 행의 패널을 열고 행을 고른다(.sel, 주소는 그대로). 두 번 누름 = 이슈 상세.
   Enter(keys.js 가 행 본문 링크 `[data-nav-main]` 을 합성 누름) = 이슈 상세. 수정 키 누름은 링크대로(가로채지 않는다).
   머지 정지 행은 행이 아니라 머지 큐로 간다.
-- 더 좁으면 누름은 링크 그대로 상세다(폰 길게 누름 시트는 따로).
+- 더 좁으면 누름은 링크 그대로다 — 세션을 띄운 적이 있는 이슈 행(`data-tap="talk"`)은 대화 면, 없던 이슈 행은 상세(이슈 #20027).
+  그 행도 넓은 화면의 두 번 누름·Enter·Ctrl 누름은 상세다(폰 길게 누름 시트는 따로).
 Playwright·node 가 없으면 건너뛴다(test_decpanel_js.py 와 같은 길)."""
 import json
 import os
@@ -12,7 +13,7 @@ import subprocess
 import flow_view as fv
 import ui
 from test_decpanel_js import PW, needs_browser
-from test_flow_page import NOW, _issue, _rows
+from test_flow_page import NOW, _fact, _issue, _rows
 
 _JS = r"""
 import { chromium } from '__PW__';
@@ -90,13 +91,44 @@ try {
     await page.waitForURL('**/merge');
     out.halt = new URL(page.url()).pathname;
     await ctx.close(); }
-  /* 좁은 화면 — 누름은 링크 그대로 상세, 패널 요청 없음 */
+  /* 좁은 화면 — 세션 없던 행의 누름은 링크 그대로 상세, 패널 요청 없음 */
   { const { ctx, page, gets } = await open(1000);
     out.h1000 = await heights(page);
     out.ctl1000 = await shownCtl(page);
     await page.click(go('issue-8'));
     await page.waitForURL('**/issues/8');
     out.narrow = { path: new URL(page.url()).pathname, panels: gets.filter((g) => g.endsWith('/panel')).length };
+    await ctx.close(); }
+  /* 세션을 띄운 적이 있는 행(#20027) — 좁은 화면 누름·Enter 는 대화, 넓은 화면 두 번 누름·Enter·Ctrl 누름은 상세.
+     스크립트가 돌기 전 누름(JS 끔)도 폰에서 대화다 */
+  const at = (page) => { const u = new URL(page.url()); return u.pathname + u.hash; };
+  const enter9 = async (p) => {
+    for (let i = 0; i < 6; i++) {
+      await p.keyboard.press('j');
+      if (await p.evaluate(() => !!document.activeElement.closest('[data-key="issue-9"]'))) return p.keyboard.press('Enter'); }
+    throw new Error('j 로 issue-9 에 닿지 못했다'); };
+  for (const [name, width, extra, act] of [
+    ['talkTap', 390, { hasTouch: true, isMobile: true }, (p) => p.tap(go('issue-9'))],
+    ['talkNoJs', 390, { hasTouch: true, isMobile: true, javaScriptEnabled: false }, (p) => p.tap(go('issue-9'))],
+    ['talkNarrow', 1000, null, (p) => p.click(go('issue-9'))],
+    ['talkNarrowEnter', 1000, null, enter9],
+    ['infoDbl', 1280, null, (p) => p.dblclick(go('issue-9'))],
+    ['infoEnter', 1280, null, enter9],
+  ]) {
+    const { ctx, page } = await open(width, extra);
+    await act(page);
+    await page.waitForURL('**/issues/9**', { timeout: 8000 }).catch((e) => { throw new Error(name + ': ' + e.message); });
+    out[name] = at(page);
+    await ctx.close(); }
+  { const { ctx, page } = await open(1280);
+    await page.evaluate(() => window.addEventListener('click', (e) => e.preventDefault()));
+    await page.click(go('issue-9'), { modifiers: ['Control'] });
+    const href = () => page.getAttribute(go('issue-9'), 'href');
+    out.ctrlHref = await href();
+    /* 넓은 화면에서 정보로 돌려 둔 링크는 창을 좁히면 다시 대화다 */
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await page.click(go('issue-9'), { modifiers: ['Control'] });
+    out.backHref = await href();
     await ctx.close(); }
   /* 폰(1179↓·coarse) — 두 줄 64px */
   { const { ctx, page } = await open(390, { hasTouch: true, isMobile: true });
@@ -110,7 +142,8 @@ console.log(JSON.stringify(out));
 
 @needs_browser
 def test_wide_click_opens_panel_double_click_and_enter_open_detail(tmp_path):
-    rows = _rows([_issue(7, title="일곱"), _issue(8, title="여덟")], dcounts={7: 1, 8: 1})
+    rows = _rows([_issue(7, title="일곱"), _issue(8, title="여덟"), _issue(9, title="아홉")], dcounts={7: 1, 8: 1, 9: 1},
+                 ffacts={9: {**_fact(9, sess_n=1), "sid8": "abcd1234"}})
     lst = ('<div data-pane="list">' + fv._halt_row("develop", "", NOW)
            + "".join(fv.row_html(r, token="T") for r in rows) + "</div>")
     scripts = "".join(f"<script>{s}</script>" for s in (ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
@@ -130,6 +163,10 @@ def test_wide_click_opens_panel_double_click_and_enter_open_detail(tmp_path):
     assert got["enter"] == "/issues/8"
     assert got["halt"] == "/merge"
     assert got["narrow"] == {"path": "/issues/8", "panels": 0}
+    talk = "/issues/9/talk#s-abcd1234"
+    assert [got[k] for k in ("talkTap", "talkNoJs", "talkNarrow", "talkNarrowEnter")] == [talk] * 4, got
+    assert [got[k] for k in ("infoDbl", "infoEnter", "ctrlHref")] == ["/issues/9"] * 3, got
+    assert got["backHref"] == talk
     # 행 본문 높이(판단 30) — 한 줄 40 · 마우스 좁은 창 두 줄 48 · 폰 두 줄 64. 두 줄 꼴(grid)에 flex 꼴의 gap 12px 이 줄 사이로
     # 새면 59·67 이 된다(사본 콘솔 live 실측으로 잡혔다, 이슈 #2344 판 4)
     assert got["h1280"] == [40] and got["h1000"] == [48] and got["h390"] == [64], got
@@ -204,7 +241,58 @@ def test_arrow_right_from_a_row_enters_the_panel_decision_board(tmp_path):
     assert got == {"board": "board", "back": {"key": "issue-7", "picked": False}, "plain": "first"}
 
 
-# ── 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11) ─────────────────────────
+_FIND_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ORIGIN = 'https://wd.test';
+const out = {};
+const b = await chromium.launch();
+try {
+  for (const width of [390, 1280]) for (const q of ['일곱', '여덟', '아홉']) {
+    const ctx = await b.newContext({ viewport: { width, height: 900 } });
+    await ctx.route('**/*', (route) => {
+      const u = new URL(route.request().url());
+      if (u.origin !== ORIGIN) return route.abort();
+      return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: u.pathname === '/issues' ? P.page : '<p>쪽</p>' });
+    });
+    const page = await ctx.newPage();
+    await page.goto(ORIGIN + '/issues');
+    await page.fill('[data-wd-filter]', q);
+    await page.press('[data-wd-filter]', 'Enter');
+    await page.waitForURL((u) => /^\/issues\/\d+/.test(u.pathname), { timeout: 8000 });
+    const u = new URL(page.url());
+    out[width + ' ' + q] = u.pathname + u.hash;
+    await ctx.close();
+  }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_filter_enter_goes_where_the_row_goes(tmp_path):
+    """거르기 칸 Enter(이슈 #20027 리뷰) — 누르면 대화인 행은 본문 링크가 `/talk` 라, 주소 글로 찾으면 숨은 행 동작(`#launch`, 결정이
+    사슬의 다른 이슈에 있으면 그 이슈의 `#idec`)이 잡혔다. 넓은 화면은 이슈 상세, 좁은 화면은 행 누름과 같은 대화다."""
+    chain = [{"id": 6, "state": "doing", "done_at": None}, {"id": 7, "state": "doing", "done_at": None}]
+    rows = _rows([dict(_issue(7, "doing", title="일곱"), _members=chain), _issue(8, title="여덟"), _issue(9, title="아홉")],
+                 dcounts={6: 1}, ffacts={7: {**_fact(7, "doing", sess_n=1), "sid8": "abcd1234"},
+                                         8: {**_fact(8, sess_n=1), "sid8": "bbbb1234"}, 9: _fact(9)})
+    assert "/issues/6#idec" in "".join(fv.row_html(r, token="T") for r in rows)       # 잡히면 안 되는 링크가 실제로 있다
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FLOW_JS, ui.FILTERBOX_JS, ui.ISSUEFIND_JS))
+    page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style>{fv.toolbar("turn")}'
+            f'<div>{fv.render_list(rows, token="T", now=NOW)}<div data-pane="detail" hidden></div></div>{scripts}')
+    (tmp_path / "p.json").write_text(json.dumps({"page": page}), encoding="utf-8")
+    js = tmp_path / "find.mjs"
+    js.write_text(_FIND_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == {
+        "390 일곱": "/issues/7/talk#s-abcd1234", "390 여덟": "/issues/8/talk#s-bbbb1234", "390 아홉": "/issues/9",
+        "1280 일곱": "/issues/7", "1280 여덟": "/issues/8", "1280 아홉": "/issues/9"}
+
+
+# ── 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027, 앞은 #2417 판단 11) ─────────────────────────
 
 def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
     monkeypatch.setattr(fv, "_build", lambda now: ([], [], ""))
@@ -214,11 +302,11 @@ def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
     hint = (f'<div class="wf-hint" data-talk-hint hidden>{ui.icon("forum")}<span>{fv.TALK_HINT}</span>'
             '<button type="button" data-hint-x>알았다</button></div>')
     assert hint in page
-    assert fv.TALK_HINT == "대화 탭이 빠졌다 — 이슈 행을 왼쪽으로 밀면 그 대화, 메뉴의 「이어 가는 대화」에서도 연다"
+    assert fv.TALK_HINT == "이제 행을 누르면 대화가 열린다 — 정보는 대화 머리를 누르거나 행을 오른쪽으로 민다"
     assert page.index('<div class="wf-bar">') < page.index("data-talk-hint") < page.index('<div class="wf-cols">')
     # 30초 조각(목록 뿌리) 밖이라 갱신이 다시 그리지 않는다
     assert "data-talk-hint" not in fv.render_list([], token="T")
-    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:talk-hint"
+    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:tap-talk-hint"
 
 
 _HINT_JS = r"""
@@ -254,7 +342,7 @@ try {
     out.first = await shown(page);
     await page.click('[data-hint-x]');
     out.afterX = await shown(page);
-    out.stored = await page.evaluate(() => localStorage.getItem('wd:talk-hint'));
+    out.stored = await page.evaluate(() => localStorage.getItem('wd:tap-talk-hint'));
     await page.reload(); await page.waitForTimeout(50);
     out.again = await shown(page);
     out.errs = errs;
@@ -276,7 +364,7 @@ console.log(JSON.stringify(out));
 
 @needs_browser
 def test_talk_hint_shows_once_on_phone_and_remembers_dismiss(tmp_path):
-    """폰 판정에서만 한 번 보이고, 「알았다」가 열쇠 하나(`wd:talk-hint`)에 '1' 을 적어 다시 열어도 안 뜬다. 데스크톱은 숨은
+    """폰 판정에서만 한 번 보이고, 「알았다」가 열쇠 하나(`wd:tap-talk-hint`)에 '1' 을 적어 다시 열어도 안 뜬다. 데스크톱은 숨은
     채. 저장소가 던지면 알림은 보이고 닫으면 그 쪽에서만 숨는다 — 오류 없이."""
     rows = _rows([_issue(7, title="일곱")])
     lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"

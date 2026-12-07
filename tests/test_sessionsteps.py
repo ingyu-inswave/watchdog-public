@@ -236,9 +236,54 @@ def test_steps_for_caches_ended_round_and_never_caches_failures(monkeypatch):
         calls = []
         real = ss.load_inputs
         monkeypatch.setattr(ss, "load_inputs", lambda *a, **k: calls.append(1) or real(*a, **k))
+        monkeypatch.setattr(ss, "_ledger_for", lambda *a, notes, **k: notes.append("git 기록을 못 읽었다 — rc=128"))
         ss.steps_for(conn, rnd, live=False, now=NOW)
         ss.steps_for(conn, rnd, live=False, now=NOW)
-        assert len(calls) == 2            # 대화 기록이 없어 notes 가 생긴다 → 저장하지 않는다
+        assert len(calls) == 2            # git 을 못 읽은 조립은 저장하지 않는다
+    finally:
+        conn.close()
+
+
+def test_steps_for_keeps_noted_ended_round_for_five_minutes(monkeypatch):
+    """재료는 다 읽었는데 대화 기록이 없는 끝난 회차 — 다시 조립해도 같은 답이라 5분 둔다(이슈 #20027). 영구는 아니다."""
+    import cache
+    import tracker
+    monkeypatch.setattr(config, "MERGE_REPOS", {})
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "기록 없음", size="M")
+        conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id)"
+                     " VALUES (?,?,?,?,?)", (iid, "t", "", "2026-10-12T09:00:00", "bbbbbbbb"))
+        conn.commit()
+        rnd = sl.rounds_of(conn, iid)[0]
+        calls = []
+        real = ss.load_inputs
+        monkeypatch.setattr(ss, "load_inputs", lambda *a, **k: calls.append(1) or real(*a, **k))
+        first = ss.steps_for(conn, rnd, live=False, now=NOW)
+        assert first["notes"] and ss.steps_for(conn, rnd, live=False, now=NOW) == first and len(calls) == 1
+        load = cache.load
+        monkeypatch.setattr(cache, "load", lambda n, ttl=0: (load(n, ttl=ttl)[0], ss.NOTED_TTL_S))
+        ss.steps_for(conn, rnd, live=False, now=NOW)
+        assert len(calls) == 2
+    finally:
+        conn.close()
+
+
+def test_steps_for_uses_given_mangru_row(monkeypatch):
+    """목록이 준 mangru 행을 쓰고 회차마다 다시 묻지 않는다. None(물었는데 없음)도 준 값이다 — 색인 전으로 센다."""
+    import tracker
+    sid, _calls = _clean_ended_round(monkeypatch, mangru=True)
+    monkeypatch.setattr(ss.sessionref, "get", lambda: (_ for _ in ()).throw(AssertionError("asked")))
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "준 행", size="M")
+        conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id)"
+                     " VALUES (?,?,?,?,?)", (iid, "t", sid, "2026-10-12T09:00:00", "eeeeeeee"))
+        conn.commit()
+        rnd = sl.rounds_of(conn, iid)[0]
+        assert ss.load_inputs(conn, rnd, live=False, now=NOW, mrow=None).mangru_ok is False
+        row = {"session_id": sid, "estimated_cost_usd": 1.0, "sub_cost_usd": 0.0}
+        assert ss.load_inputs(conn, rnd, live=False, now=NOW, mrow=row).mangru == row
     finally:
         conn.close()
 

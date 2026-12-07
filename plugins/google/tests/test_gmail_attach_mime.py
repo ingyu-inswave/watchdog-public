@@ -58,3 +58,52 @@ def test_inline_and_attachment_together(tmp_path):
     got = _attachments(tmp_path, ["x.png"], html="<img src='cid:x'>",
                        inline_images=[("x", str(img))])
     assert got["x.png"].get_content_type() == "image/png"
+
+
+def _inline(tmp_path, names, html):
+    """(파싱한 HTML, 인라인 파트 목록). Gmail 웹이 초안을 다시 저장해도 남기는 것은
+    Content-ID 와 X-Attachment-Id 가 같은 `ii_…` 인 파트뿐이다(2026-12-04 실측, 이슈 #2369)."""
+    img = tmp_path / "x.png"
+    img.write_bytes(PNG)
+    msg = gmail.build_message(CONFIG, "", "제목", "본문", html=html,
+                              inline_images=[(n, str(img)) for n in names])
+    parsed = email.message_from_bytes(msg.as_bytes())
+    body = next(p for p in parsed.walk() if p.get_content_type() == "text/html")
+    parts = [p for p in parsed.walk() if p.get_content_disposition() == "inline"]
+    for p in parts:
+        assert p["Content-ID"] == f"<{p['X-Attachment-Id']}>"
+    return body.get_payload(decode=True).decode(), [p["X-Attachment-Id"] for p in parts]
+
+
+def test_inline_uses_gmail_own_shape(tmp_path):
+    html, ids = _inline(tmp_path, ["sync-flow"], '<img src="cid:sync-flow">')
+    assert ids == ["ii_syncflow"]
+    assert html == '<img src="cid:ii_syncflow">'
+
+
+def test_inline_name_that_is_prefix_of_another(tmp_path):
+    html, ids = _inline(tmp_path, ["chart1", "chart10"],
+                        "<img src='cid:chart10'><img src=cid:chart1>")
+    assert ids == ["ii_chart1", "ii_chart10"]
+    assert html == "<img src='cid:ii_chart10'><img src=cid:ii_chart1>"
+
+
+def test_inline_already_gmail_shape_is_kept(tmp_path):
+    html, ids = _inline(tmp_path, ["ii_logo"], '<img src="cid:ii_logo">')
+    assert ids == ["ii_logo"]
+    assert html == '<img src="cid:ii_logo">'
+
+
+def test_inline_ids_stay_distinct_after_cleanup(tmp_path):
+    """기호를 빼면 같아지거나 비는 이름도 서로 다른 그림을 가리킨다."""
+    html, ids = _inline(tmp_path, ["a-b", "ab", "그림", "표"],
+                        '<img src="cid:a-b"><img src="cid:ab">'
+                        '<img src="cid:그림"><img src="cid:표">')
+    assert len(set(ids)) == 4
+    assert all(i.startswith("ii_") and i.isascii() and len(i) > 3 for i in ids)
+    assert html == "".join(f'<img src="cid:{i}">' for i in ids)
+
+
+def test_inline_leaves_unknown_cid_alone(tmp_path):
+    html, _ = _inline(tmp_path, ["a"], '<img src="cid:a"><img src="cid:other">')
+    assert html == '<img src="cid:ii_a"><img src="cid:other">'

@@ -35,6 +35,7 @@ SESSION_DECIDED = "session-decided"
 DONE_STATES = ("d", "s")
 SOON_PHASES = ("리포트", "머지")
 LIVE_TTL_S = 15
+NOTED_TTL_S = 300                 # 끝난 회차의 알림 붙은 조립(대화 기록 없음, 원장 줄 못 읽음) — 5분 뒤 다시 본다
 _WT_MARKS = ("/.claude/worktrees/", "/.worktrees/")
 
 
@@ -496,7 +497,10 @@ def _ledger_for(conn, rnd, issue, *, live, notes, merges=()):
     return None
 
 
-def load_inputs(conn, rnd, *, live, now):
+_ASK = object()                   # 「부른 쪽이 mangru 행을 안 줬다 — 직접 묻는다」(None 은 「물었는데 없다」)
+
+
+def load_inputs(conn, rnd, *, live, now, mrow=_ASK):
     notes = []
     path = transcript.path_for(rnd.sid) if rnd.sid else None
     scan = transcript.scan(path) if path else None
@@ -507,9 +511,10 @@ def load_inputs(conn, rnd, *, live, now):
     cmts = sorted((c for c in tracker.commits_for(conn, rnd.iid) if _in_round(rnd, c.get("at") or "")),
                   key=lambda c: (c["at"], c["id"]))       # tracker.commits_in_session 과 같은 at 비교·순서
     ledger = _ledger_for(conn, rnd, issue, live=live, notes=notes, merges=mrgs)
-    rows = sessionref.get().by_id([rnd.sid]) if rnd.sid else {}
+    if mrow is _ASK:
+        mrow = sessionref.get().by_id([rnd.sid]).get(rnd.sid) if rnd.sid else None
     return Inputs(rnd, live, now, scan, decs, reps, mrgs, cmts, ledger, notes,
-                  rows.get(rnd.sid), bool(rows) or not rnd.sid)
+                  mrow, mrow is not None or not rnd.sid)
 
 
 # ── 캐시 ────────────────────────────────────────────────────────────────────
@@ -525,21 +530,25 @@ def _fingerprint(conn, rnd):
     return f"{st}|{d['n']}:{d['m']}|{m['n']}:{m['u']}|{r['n']}|{rnd.end}"
 
 
-def steps_for(conn, rnd, *, live, now=None):
+def steps_for(conn, rnd, *, live, now=None, mrow=_ASK):
     """끝난 회차는 영구 캐시(키: 세션 id + 대화 기록 크기·수정 시각 + 결정·머지·리포트 지문),
-    도는 회차는 15초. **실패는 캐시하지 않는다** — notes 가 있으면 저장하지 않는다(spec 6.2).
+    도는 회차는 15초. **읽기 실패는 캐시하지 않는다** — git 을 못 읽은 조립(`inp.notes`)은 저장하지 않는다(spec 6.2).
+    재료는 다 읽었는데 알림이 붙은 끝난 회차(대화 기록이 지워짐, 원장 줄 모양)는 다시 조립해도 같은 답이라 `NOTED_TTL_S`
+    만 둔다 — 저장하지 않던 때는 그런 회차 37개가 목록을 열 때마다 git 을 다시 불렀다(이슈 #20027). 대화 기록이나
+    세션 id 가 나중에 생기면 키가 바뀐다.
     mangru 가 아직 색인하지 않은 끝난 회차(`mangru_ok` 거짓)도 저장하지 않는다 — 지문에 mangru 가 없어
-    비용·끝난 시각이 「없음」으로 영영 얼어붙는다."""
+    비용·끝난 시각이 「없음」으로 영영 얼어붙는다. mrow: 목록이 한 번에 물어 둔 mangru 행(없었으면 None) — 안 주면
+    회차마다 묻는데, 하위 에이전트 합을 세느라 물음 하나가 약 16ms 다."""
     now = now or dt.datetime.now()
     # 키 머리 `ss3-` — 막대(`summary_of`)가 바뀌면 영구 캐시된 끝난 회차가 옛 막대를 계속 낸다. 조립 결과의
     # 모양이나 근거 규칙을 바꾸면 이 머리를 올린다(이슈 #1031 `ss-` → `ss2-`, #1082 리포트 근거 `ss2-` → `ss3-`).
     key = "ss3-" + hashlib.sha1(f"{rnd.sid or rnd.bg}|{live}|{_fingerprint(conn, rnd)}".encode()).hexdigest()[:24]
     hit = cache.load(key, ttl=LIVE_TTL_S if live else float("inf"))
-    if hit is not None:
+    if hit is not None and (live or not hit[0].get("notes") or hit[1] < NOTED_TTL_S):
         return hit[0]
-    inp = load_inputs(conn, rnd, live=live, now=now)
+    inp = load_inputs(conn, rnd, live=live, now=now, mrow=mrow)
     out = assemble(inp)
-    if not out["notes"] and (live or inp.mangru_ok):
+    if not inp.notes and (live or inp.mangru_ok):
         cache.save(key, out)
     return out
 

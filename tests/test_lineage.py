@@ -31,6 +31,7 @@ def test_migration_adds_columns_to_old_db():
     """parent_id·발사 옵션 컬럼이 없는 옛 DB 도 connect 한 번으로 채워진다
     (_MIGRATE_COLS 경로 — 무중단 추가)."""
     conn = tracker.connect()
+    conn.execute("DROP INDEX idx_issue_parent")      # 옛 DB 에는 칸도 색인도 없다 — SQLite 는 색인이 걸린 칸을 지우지 못한다
     for tbl, col in (("issue", "parent_id"), ("issue_session", "auto_next"),
                      ("issue_session", "ctx_max"), ("issue_session", "model"),
                      ("issue_session", "effort"), ("issue_session", "skip_perms"),
@@ -71,6 +72,17 @@ def test_chain_walk_up_and_down():
     assert tracker.chain_root_id(conn, a) == a
     assert [r["id"] for r in tracker.chain_of(conn, b)] == [a, b, c]
     conn.close()
+
+
+def test_chain_children_lookup_uses_index():
+    """사슬 걷기의 자식 찾기는 이슈 표를 통째로 훑지 않는다(이슈 #20027) — 목록 한 장이 이 조회를 사슬 구성원마다 부른다."""
+    conn = tracker.connect()
+    try:
+        plan = " ".join(r["detail"] for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM issue_task WHERE parent_id=? ORDER BY id", (1,)))
+    finally:
+        conn.close()
+    assert "idx_issue_parent" in plan and "SCAN" not in plan, plan
 
 
 def test_chain_cycle_does_not_hang():

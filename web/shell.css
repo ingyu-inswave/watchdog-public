@@ -3730,7 +3730,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-danger{color:var(--danger)}
 .wf-danger .msr{margin-right:6px;font-size:16px;vertical-align:-3px}
 .wf-cols{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
-/* 대화 탭이 빠졌다는 한 번 알림(이슈 #2417 판단 11, flow_view.talk_hint) — 폰 판정에서만 flow.js 가 hidden 을 뗀다 */
+/* 행을 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027, flow_view.talk_hint) — 폰 판정에서만 flow.js 가 hidden 을 뗀다 */
 .wf-hint{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;
   background:var(--surface);font-size:12px;line-height:18px;color:var(--text)}
 .wf-hint[hidden]{display:none}

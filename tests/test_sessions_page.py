@@ -249,7 +249,7 @@ def _served(monkeypatch, age, err=None):
     rows = [{"key": "eeeeeeee", "bg": "eeeeeeee", "sid": "", "iid": None, "title": "낡은 행", "n": 0, "gen": 0,
              "group": "work", "kind": "working", "status": "일하는 중", "cost": "—", "run": "", "bar": [],
              "start": "", "ended_at": "", "live": True, "wait_min": None, "steps": None}]
-    monkeypatch.setattr(cache, "cached", lambda name, fetch, fresh=False, ttl=0: ([rows, [], 0], age, err, True))
+    monkeypatch.setattr(cache, "cached", lambda name, fetch, fresh=False, ttl=0, lag=0: ([rows, [], 0], age, err, True))
 
 
 @pytest.mark.parametrize("age,err,want", [

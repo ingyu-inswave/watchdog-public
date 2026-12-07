@@ -638,11 +638,13 @@ def _plain_console(monkeypatch):
 # 확인했다(#2406 수리 — main 이 5deea82 부터 빨갰다).
 # #2428(상태 카드 — `webpush.js`)이 세 화면을 다시 찍었다 — main(40cce6c)에서 그 파일만 앞 커밋 것으로 되돌리면 앞 지문과 같아, 차이가
 # 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2271 게이트 red 수리 — main 이 40cce6c 부터 빨갰다).
+# #20027(행을 누르면 대화 — 인라인 flow.js·issuefind.js, 한 번 알림과 「칸 읽는 법」 글, shell.css 주석)이 세 화면을 다시 찍었다 — main(a369db7) 사본이
+# 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 글·스크립트뿐임을 견줘 확인했다. #2428 지문 위에 한 번 더 찍었다(main f3c448a 를 합친 뒤).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "098a31aed2673449fd06f77525282e9b5296d86d4ce0b52e239eb7d649580ce1"),
-    "/issues": (200, "bf0e72e5a22fbd46db001dff07815153e6138bb86b897cc3b7dee164e740c162"),
-    "/settings": (200, "8d0ba3f452db14916dba6f2cd62529ad28873e63dd75731fd1071463986758bf"),
+    "/": (200, "e22ea636711340f6460215482bc931658f47a8450fa4967fe7522f296ff62012"),
+    "/issues": (200, "71449f8acb0a089ddcbd30a61e00b5dff91aee14c8efcfec0a5721b442f484ea"),
+    "/settings": (200, "19eefa764e164f99b1169b618f944502f696a6b6bf2082cf2d7e48f2826f03ba"),
 }
 
 

@@ -1146,9 +1146,9 @@ def line_frag_path(iid, seen, *, fresh=False, look=""):
 
 
 def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, measure=False, registry=None,
-          force_pf=False):
+          force_pf=False, probe=None):
     kw = flow_viewer()
-    got = na.for_issue(conn, iid, now=now, seen_override=seen_override, **kw)
+    got = na.for_issue(conn, iid, now=now, seen_override=seen_override, probe=probe, **kw)
     if got is None:
         return None, ""
     seen = got.get("seen") if seen_override is None else seen_override
@@ -1172,10 +1172,10 @@ def render_line_for(conn, iid, *, token, now=None, seen_override=None, look="", 
     return render_line(got, token=token, frag=frag)
 
 
-def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None):
+def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None, probe=None):
     """상세 쪽이 부른다 — (머리 줄, 「옵션 바꿔 띄우기」 접이). 열람을 적기 전에 계산한다(B5). 없는 이슈면 빈 글 둘.
     닿지 않는 자원은 캐시에 있을 때만 그리고, 없으면 「확인 중」으로 두어 조각이 늦게 잰다(결정 28)."""
-    got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry)
+    got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry, probe=probe)
     if got is None:
         return "", ""
     return (render_line(got, token=token, frag=frag),
