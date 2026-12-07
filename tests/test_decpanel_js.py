@@ -32,7 +32,7 @@ var window = {addEventListener: noop};
 
 
 def _call(expr):
-    src = str(ui.DECPANEL_JS)
+    src = str(ui.DECSEND_JS) + str(ui.DECPANEL_JS)      # 채울 칸·일괄 단추 글은 보내기 공용에 있다
     return _node(_HARNESS + src + "\nvar P = window.esqDecPanel;\nconsole.log(JSON.stringify(" + expr + "));")
 
 
@@ -73,53 +73,108 @@ def test_label_many():
     assert _label([_B, dict(_B, changed=True)]) == {"text": "고른 대로 답하기 (결정 2)", "disabled": False}
 
 
-_M11 = {"did": "11", "kind": "bundle", "prop": "b", "sq": "", "nq": 2, "def": {"b0": "0", "b1": "1"}}
-_M12 = {"did": "12", "kind": "opt", "prop": "2", "sq": "3", "nq": 1, "def": {"opt": "2"}}
+_M11 = {"did": "11", "kind": "bundle", "sug": "0,1", "sq": "", "nq": 2}
+_M12 = {"did": "12", "kind": "opt", "sug": "2", "sq": "3", "nq": 1}
 _TB = [["token", "T"], ["back", "now"]]
 
 
-def test_posts_accept_proposals_when_untouched():
-    got = _posts([_M11], _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["note", ""]])
-    assert len(got) == 1
-    action, data = got[0]
-    assert action == "/issues/7/decisions/accept-proposals"
-    assert ("d", "11:b") in data and ("token", "T") in data and ("back", "now") in data
-    raw = _call(f"P.posts({json.dumps([_M11])}, {json.dumps(_TB + [['d11_b0', '0'], ['d11_b1', '1']])}, 'T', 7, 'now')")
-    assert "d=11%3Ab" in raw[0]["data"]
+_ANS = "/issues/7/decisions/answers"
 
 
-def test_posts_answer_when_changed():
-    got = _posts([_M11], _TB + [["d11_b0", "1"], ["d11_b1", "0"]])
-    assert got == [("/decisions/11/answer", [("token", "T"), ("back", "now"), ("b0", "1"), ("b1", "0")])]
-    got = _posts([_M11], _TB + [["d11_b0", "1"], ["d11_b1", "0"], ["note", "고칠 곳"]])
-    assert ("note", "고칠 곳") in got[0][1]
-    # 제안 그대로여도 덧붙인 글이 있으면 answer 로 간다 — accept-proposals 는 글을 못 싣는다
-    got = _posts([_M11], _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["note", "왜"]])
-    assert got[0][0] == "/decisions/11/answer" and ("note", "왜") in got[0][1]
+def _one(entries):
+    """`answers` 본문에서 token·back 뒤의 칸들."""
+    assert entries[:2] == [("token", "T"), ("back", "now")]
+    return entries[2:]
 
 
-def test_posts_status_quo_and_single_text():
-    got = _posts([_M12], _TB + [["d12_opt", "2"], ["d12_sq", "3"]])
-    assert got == [("/decisions/12/answer", [("token", "T"), ("back", "now"), ("opt", "3"), ("sq", "1")])]
-    got = _posts([_M12], _TB + [["d12_opt", "2"], ["note", "왜"]])
-    assert got == [("/decisions/12/answer", [("token", "T"), ("back", "now"), ("opt", "2"), ("text", "왜")])]
-    free = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}}
-    got = _posts([free], _TB + [["d13_text", " 이렇게 "]])
-    assert got == [("/decisions/13/answer", [("token", "T"), ("back", "now"), ("text", "이렇게")])]
-    assert _posts([free], _TB + [["d13_text", "  "]]) == []
+def test_posts_one_answers_request_for_every_kind():
+    """이슈 #20056 판단 26 — 그림 없는 답은 몇 건이든, 제안 그대로여도, 하나여도 `answers` 요청 하나다. 칸 이름은 `d<id>_` + 한 건 답의 칸."""
+    free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
+    en = _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["d12_opt", "1"], ["d13_text", " 이렇게 "], ["d15_sq", "3"], ["note", ""]]
+    got = _posts([_M11, _M12, free, _M15], en)
+    assert [a for a, _ in got] == [_ANS]
+    assert _one(got[0][1]) == [("d", "11"), ("d11_b0", "0"), ("d11_b1", "1"), ("d", "12"), ("d12_opt", "1"),
+                               ("d", "13"), ("d13_text", "이렇게"), ("d", "15"), ("d15_opt", "3"), ("d15_sq", "1")]
+    got = _posts([_M12], _TB + [["d12_opt", "2"]])                   # 하나여도 같다
+    assert got == [(_ANS, [("token", "T"), ("back", "now"), ("d", "12"), ("d12_opt", "2")])]
 
 
-def test_posts_mixed_two_decisions():
-    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
-    got = _posts([_M11, _M12, m14], _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["d12_opt", "1"]])
-    assert [a for a, _ in got] == ["/issues/7/decisions/accept-proposals", "/decisions/12/answer"]
-    assert ("d", "11:b") in got[0][1] and ("d", "14:") not in got[0][1]
-    assert ("opt", "1") in got[1][1]
+def test_posts_note_goes_where_the_server_reads_it():
+    """덧붙인 글은 묶음이면 `note`, 나머지는 `text` — 끝점은 `note` 를 `b0…` 와 함께일 때만 읽는다."""
+    free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
+    en = _TB + [["d11_b0", "1"], ["d11_b1", "0"], ["d12_opt", "2"], ["d13_text", "이렇게"], ["d15_sq", "3"], ["note", "왜"]]
+    (_a, data), = _posts([_M11, _M12, free, _M15], en)
+    assert ("d11_note", "왜") in data and ("d12_text", "왜") in data and ("d13_text", "이렇게 — 왜") in data
+    assert ("d15_text", "왜") in data and "d12_note" not in dict(data)
+
+
+def test_posts_leave_out_what_is_not_picked():
+    """일부만 골라도 고른 것만 나간다(판단 32). 덜 고른 묶음과 빈 글은 고른 것이 아니다."""
+    m14 = {"did": "14", "kind": "opt", "sug": "", "sq": "", "nq": 1}
+    free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
+    (_a, data), = _posts([_M11, _M12, m14, free], _TB + [["d11_b0", "0"], ["d12_opt", "1"], ["d13_text", "  "]])
+    assert [v for k, v in data if k == "d"] == ["12"]
+    assert _posts([_M11, free], _TB + [["d11_b0", "0"], ["d13_text", "  "]]) == []
+
+
+def test_posts_split_only_over_the_beacon_limit():
+    """본문이 60,000자를 넘을 때만 결정 단위로 나눈다(구현 계약 「떠날 때」) — beacon 은 64KB 를 넘으면 통째로 버려진다."""
+    frees = [{"did": str(d), "kind": "free", "sug": "", "sq": "", "nq": 1} for d in (21, 22, 23)]
+    en = _TB + [[f"d{d}_text", "가" * 3000] for d in (21, 22, 23)]           # 한 글자가 9자로 늘어 결정마다 27,000자
+    out = _call(f"P.posts({json.dumps(frees)}, {json.dumps(en)}, 'T', 7, 'now')")
+    assert [p["dids"] for p in out] == [[21, 22], [23]] and all(len(p["data"]) < 60000 for p in out)
+    assert all(p["action"] == _ANS and p["data"].startswith("token=T&back=now&d=") for p in out)
 
 
 def test_posts_base_prefix():
     out = _call(f"P.posts({json.dumps([_M12])}, {json.dumps(_TB + [['d12_opt', '1']])}, 'T', 7, 'now', '/wd')")
-    assert out[0]["action"] == "/wd/decisions/12/answer"
+    assert out[0]["action"] == "/wd/issues/7/decisions/answers"
+
+
+def _state(m, en, **kw):
+    return f"P.state({json.dumps(dict(m, **kw))}, {json.dumps(en)})"
+
+
+def _fills(m, en, **kw):
+    return _call(f"P.fills({json.dumps(dict(m, **kw))}, {_state(m, en, **kw)})")
+
+
+def test_fills_only_empty_questions_of_suggested_decisions():
+    """이슈 #20056 판단 15·16·21 — 빈 물음만 채운다. 사람이 다른 보기·글·그림·현 상태 유지로 답한 결정, 다 고른 결정, 밀어 둔 결정,
+    제안 없는 결정은 건드리지 않는다."""
+    assert _fills(_M12, _TB) == {"opt": "2"} and _fills(_M15, _TB) == {"sq": "3"}
+    assert _fills(_M11, _TB) == {"b0": "0", "b1": "1"}
+    assert _fills(_M11, _TB + [["d11_b0", "1"]]) == {"b1": "1"}              # 사람이 바꾼 물음은 두고 나머지만
+    assert _fills(_M12, _TB + [["d12_opt", "1"]]) is None
+    assert _fills(_M12, _TB + [["d12_sq", "3"]]) is None
+    assert _fills(_M11, _TB + [["d11_b0", "1"], ["d11_b1", "0"]]) is None
+    assert _fills(_M12, _TB, imgs=1) is None and _fills(_M12, _TB, parked=True) is None
+    assert _fills(dict(_M12, sug=""), _TB) is None
+    only_sq = {"did": "16", "kind": "free", "sug": "1", "sq": "1", "nq": 1}
+    assert _fills(only_sq, _TB) == {"sq": "1"} and _fills(only_sq, _TB + [["d16_text", "글"]]) is None
+
+
+def test_head_button_words_match_the_server():
+    import decision_panel as dp
+    assert _call("P.headLabel(3, 1)") == {"act": "fill", "text": dp.FILL.format(n=3), "tip": dp.FILL_TIP.format(n=3)}
+    assert _call("P.headLabel(0, 2)") == {"act": "clear", "text": dp.UNFILL.format(n=2), "tip": dp.UNFILL_TIP}
+    assert _call("P.headLabel(0, 0)") is None
+
+
+def test_first_label_matches_the_server():
+    """서버가 그린 처음 글(`go_label`)과 스크립트가 같은 폼에서 다시 지은 글이 같다 — 어긋나면 판을 여는 순간 단추가 바뀐다."""
+    import decision_panel as dp
+    from test_decision_panel import AT, DFLT, PLAIN, REC, SEED, _row
+    cases = [[_row(DFLT)], [_row(REC)], [_row(PLAIN)], [_row(SEED)], [_row(SEED), _row(DFLT, did=12)],
+             [_row(DFLT), _row(REC, did=12, deferred_at=AT)]]
+    for rows in cases:
+        html, blocks = dp.render("T", {"id": 7, "title": "t"}, rows, prior={}), []
+        en = [[n, v] for n, v in re.findall(r'<input type="(?:radio|checkbox)" name="(\w+)" value="(\w+)"[^>]* checked', html)]
+        for tag in re.findall(r'<fieldset class="dp-d"[^>]*>', html):
+            a = dict(re.findall(r'data-(\w+)="([^"]*)"', tag))
+            blocks.append(_state({k: a[k] for k in ("did", "kind", "sug", "sq", "nq")}, en))
+        text, locked = dp.go_label(dp.models(rows))
+        assert _call(f"P.label([{','.join(blocks)}])") == {"text": text, "disabled": locked}
 
 
 def test_decpanel_wiring():
@@ -132,19 +187,18 @@ def test_decpanel_wiring():
 
 def test_posts_carry_their_decision_ids():
     """리뷰 I2(a) — POST 마다 그 POST 가 답하는 결정 id 를 단다. 일부만 받아졌을 때 받아진 결정을 다시 보내지 않는 데 쓴다."""
-    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
-    out = _call(f"P.posts({json.dumps([_M11, _M12, m14])}, "
+    m14 = {"did": "14", "kind": "opt", "sug": "", "sq": "", "nq": 1}
+    out = _call(f"P.posts({json.dumps([_M11, dict(_M12, imgs=1), m14])}, "
                 f"{json.dumps(_TB + [['d11_b0', '0'], ['d11_b1', '1'], ['d12_opt', '1'], ['d14_opt', '2']])}, 'T', 7, 'now')")
-    assert [p["dids"] for p in out] == [[11], [12], [14]]
+    assert [p["dids"] for p in out] == [[11, 14], [12]]
 
 
 def test_decpanel_partial_failure_wiring():
     """리뷰 I2(a) — 엔진의 onFail({sent, left}) 를 받아 받아진 결정을 기억하고(`gone`), 손댈 것을 다시 받는다. 다시 누르면
-    받아진 결정은 POST 목록에서 뺀다 — `handle_answer` 는 열린 결정인지 보지 않는다(`bin/issue-answer` 가 답한 결정을 고쳐
-    답하는 길이라 서버에서 막지 않았다)."""
+    받아진 결정은 POST 목록에서 뺀다. 서버가 일부만 거절했으면(`refused`) 엔진의 「받지 않은 답이 있다」를 덮지 않는다(이슈 #20056)."""
     js = str(ui.DECPANEL_JS)
     for s in ("onFail:function(r){", "gone[d]=1", "filter(function(m){return !gone[+m.did]&&!flying[+m.did];})",
-              "dids:q.dids", "window.nxRefetch(document.querySelector('.nw-todo[data-src]'))"):
+              "dids:q.dids", "if(!ds.length&&!(r&&r.refused))S.toast(FAIL);", "window.nxRefetch(document.querySelector('.nw-todo[data-src]'))"):
         assert s in js, s
 
 
@@ -164,12 +218,12 @@ def test_answer_marks_and_keeps_row_until_saved():
         assert s in send, s
     assert "if(sent==='beacon'){unpend(true);" in src
 
-_M15 = {"did": "15", "kind": "opt", "prop": "3", "sq": "3", "nq": 1, "def": {}}
+_M15 = {"did": "15", "kind": "opt", "sug": "3", "sq": "3", "nq": 1}
 
 
 def test_status_quo_proposal_counts_as_proposal():
     """리뷰 I1 — 제안이 현 상태 유지(서버가 그 상자를 미리 켠다)면 주 단추는 서버 `go_label` 과 같은 「현 상태 유지로 답하기」,
-    결정 여럿이면 「제안대로」에 들고, 덧붙인 글이 없으면 accept-proposals 로 `d=15:3` 을 보낸다."""
+    결정 여럿이면 「제안대로」에 든다. 보낼 때는 그 번호와 `sq=1` 이다."""
     en = _TB + [["d15_sq", "3"]]
     one = _call(f"P.label([P.state({json.dumps(_M15)}, {json.dumps(en)})])")
     assert one == {"text": "현 상태 유지로 답하기", "disabled": False}
@@ -177,9 +231,7 @@ def test_status_quo_proposal_counts_as_proposal():
     two = _call(f"P.label([P.state({json.dumps(_M11)}, {json.dumps(en2)}), P.state({json.dumps(_M15)}, {json.dumps(en2)})])")
     assert two == {"text": "제안대로 답하기 (결정 2)", "disabled": False}
     got = _posts([_M15], en)
-    assert got == [("/issues/7/decisions/accept-proposals", [("token", "T"), ("back", "now"), ("d", "15:3")])]
-    got = _posts([_M15], en + [["note", "왜"]])
-    assert got == [("/decisions/15/answer", [("token", "T"), ("back", "now"), ("opt", "3"), ("sq", "1"), ("text", "왜")])]
+    assert got == [(_ANS, [("token", "T"), ("back", "now"), ("d", "15"), ("d15_opt", "3"), ("d15_sq", "1")])]
     # 상자를 끄면 아무것도 안 고른 것이다 — 잠긴다
     off = _call(f"P.label([P.state({json.dumps(_M15)}, {json.dumps(_TB)})])")
     assert off == {"text": "물음 1개 중 0개 골랐다", "disabled": True}
@@ -413,7 +465,7 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
            f'<a class="wf-go" data-nav-main href="/issues/{iid}">#{iid}</a></div>'
            f'<div class="wf-row" data-nav-item data-key="issue-90"><a class="wf-go" data-nav-main href="/issues/90">#90</a></div></div>')
     # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다 — 진짜 차례대로
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
     desk = f'<!doctype html><meta charset="utf-8"><div>{lst}<div data-pane="detail" hidden></div></div>{scripts}'
     board = decision_panel.render("TOK", issue, rows, prior={}, back="flow") + decision_panel.go(iid, rows)
     phone_list = (f'<div data-pane="list"><div class="wf-row" data-nav-item '
@@ -439,8 +491,8 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert re.fullmatch(r"저장됨 \d\d:\d\d", got["saved"]["mark"][0]) and len(got["saved"]["mark"]) == 1
     assert got["saved"]["pend"] is None and got["savedShown"] != "none" and got["panelGetsBeforeFold"] == 1
     (post,) = got["posts"]
-    assert post["path"] == f"/decisions/{did}/answer"
-    assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("opt", "2")]
+    assert post["path"] == f"/issues/{iid}/decisions/answers"
+    assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("d", str(did)), (f"d{did}_opt", "2")]
     assert got["panelGets"] == 2 and got["listGets"] == 1
     assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 「지금」 화면 「방금 처리」에서 「결정 다시 열기」"
     assert got["recent"] == [[iid, "answer", [did]]]
@@ -453,11 +505,11 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert got["cut"] == {"toast": "못 보냈다 — 다시 눌러 주세요", "marks": {"mark": [], "pills": 0, "pend": None}, "shown": True}
     assert got["clone"] == {"posts": 0, "toast": None}
     assert got["phoneFolded"] != "none"
-    assert got["phone"] == {"posts": [f"/decisions/{did}/answer"], "panelGets": 0, "listGets": 1}
+    assert got["phone"] == {"posts": [f"/issues/{iid}/decisions/answers"], "panelGets": 0, "listGets": 1}
     assert got["goneLocked"] == {"line": "이미 답했다 — 다른 곳에서", "locked": True, "dirty": False}
     assert got["goneAfterPick"]["locked"] is True and got["gonePosts"] == 0
     # 리뷰 I1 — 유예 중 같은 결정의 두 번째 답은 보내지 않는다. 한 번 더 누르면 처음 답 하나가 바로 나간다(이슈 #20024)
-    first = [f"/decisions/{did}/answer", "token=TOK&back=flow&opt=2"]
+    first = [f"/issues/{iid}/decisions/answers", f"token=TOK&back=flow&d={did}&d{did}_opt=2"]
     assert got["twiceDesk"] == {"posts": [first], "toasts": [f"#{iid} 고른 대로 답했다"] * 2,
                                 "again": ["지금 보내기", True], "soon": 1}
     assert got["twicePhone"] == {"swapped": True, "posts": [first]}
@@ -484,7 +536,7 @@ def test_photo_mode_is_by_rule():
     assert pm(_M11, _TB + [["d11_b0", "0"]], touched=True) == "free"
     assert pm(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]]) == "free"
     assert pm(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]], touched=True) == "attach"
-    free = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}}
+    free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
     assert pm(free, _TB + [["d13_text", "글"]], touched=True) == "free"
     assert "touched:f.hasAttribute('data-touched')" in ui.DECPANEL_JS and "tb.setAttribute('data-touched','1')" in ui.DECPANEL_JS
 
@@ -508,18 +560,18 @@ def test_label_photo_block_done_and_names():
     # 결정 여럿 — 그림만 붙인 블록도 다 된 것으로 센다, 그림 블록이 섞이면 「제안대로」가 아니다
     en = _TB + [["d11_b0", "0"], ["d11_b1", "1"]]
     assert lb([st(_M11, en), st(_M12, en, imgs=1)]) == {"text": "고른 대로 답하기 (결정 2)", "disabled": False}
-    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
+    m14 = {"did": "14", "kind": "opt", "sug": "", "sq": "", "nq": 1}
     assert lb([st(_M11, _TB), st(m14, _TB, imgs=1)]) == {"text": "답하기 (결정 2 중 1)", "disabled": False}
 
 
-def test_posts_photo_block_is_marked_and_never_accepted():
-    """그림 블록은 늘 그 결정의 answer 하나에 `img` 표시 — accept-proposals 묶음에서 빠지고(지금 `same(s)&&!note` 자리), `back` 을
+def test_posts_photo_block_is_marked_and_goes_alone():
+    """그림 블록은 늘 그 결정의 answer 하나에 `img` 표시 — `answers` 요청에 싣지 않고(이슈 #20056 판단 25), `back` 을
     싣지 않는다(서버가 결정 화면으로 돌려보내야 받아짐을 읽는다). 「덧붙임」(사람이 고름)이면 보기 칸 + 덧붙인 글, 「보기 대신」
     (손대지 않은 제안·덜 고름)이면 글만 — 제안 번호를 싣지 않는다."""
     en = _TB + [["d11_b0", "0"], ["d11_b1", "1"], ["d12_opt", "2"]]
     # 손대지 않은 제안 + 그림 — 보기 대신: opt 없이 그림(과 글)만
     got = _img_posts([_M11, dict(_M12, imgs=2)], en)
-    assert got == [("/issues/7/decisions/accept-proposals", [("token", "T"), ("back", "now"), ("d", "11:b")], False),
+    assert got == [(_ANS, [("token", "T"), ("back", "now"), ("d", "11"), ("d11_b0", "0"), ("d11_b1", "1")], False),
                    ("/decisions/12/answer", [("token", "T")], True)]
     got = _img_posts([dict(_M12, imgs=1)], _TB + [["d12_opt", "2"], ["note", "이 그림처럼"]])
     assert got == [("/decisions/12/answer", [("token", "T"), ("text", "이 그림처럼")], True)]
@@ -529,7 +581,7 @@ def test_posts_photo_block_is_marked_and_never_accepted():
     got = _img_posts([dict(_M12, imgs=1, touched=True)], _TB + [["d12_opt", "1"]])
     assert got == [("/decisions/12/answer", [("token", "T"), ("opt", "1")], True)]
     # 보기 대신 — 고른 보기 없음이면 글만(그림만이면 빈 칸 — 서버가 「(그림으로 답했다)」로 받는다)
-    m14 = {"did": "14", "kind": "opt", "prop": "", "sq": "", "nq": 1, "def": {}}
+    m14 = {"did": "14", "kind": "opt", "sug": "", "sq": "", "nq": 1}
     assert _img_posts([dict(m14, imgs=1)], _TB) == [("/decisions/14/answer", [("token", "T")], True)]
     assert _img_posts([dict(m14, imgs=1)], _TB + [["note", "왜"]]) == [("/decisions/14/answer", [("token", "T"), ("text", "왜")], True)]
     # 묶음을 다 고르지 않았으면 보기 대신 — 물음 칸을 싣지 않는다
@@ -541,7 +593,7 @@ def test_posts_photo_block_is_marked_and_never_accepted():
     got = _img_posts([dict(_M12, imgs=1, touched=True)], _TB + [["d12_sq", "3"], ["note", "왜"]])
     assert got == [("/decisions/12/answer", [("token", "T"), ("opt", "3"), ("sq", "1"), ("text", "왜")], True)]
     # 자유 글 결정 — 그 칸 글과 덧붙인 글을 잇는다
-    free = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}, "imgs": 1}
+    free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1, "imgs": 1}
     assert _img_posts([free], _TB + [["d13_text", "이렇게"], ["note", "덧"]]) \
         == [("/decisions/13/answer", [("token", "T"), ("text", "이렇게 — 덧")], True)]
 

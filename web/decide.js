@@ -1,4 +1,4 @@
-/* 결정 바로 답하기(이슈 #1326) — 「모두 제안대로」 유예·되돌리기·beacon, 묶음 고침, 「결정 대기에서 답하기」.
+/* 결정 바로 답하기(이슈 #1326) — 「제안대로 n건 보내기」 유예·되돌리기·beacon, 묶음 고침, 「결정 대기에서 답하기」.
    정본은 specs/2026-10-27-decide-inline-mockups/decisions.md(결정 8·13·19·24·25·27·28)와 구현 계약이다.
    - 일괄 단추는 바로 보내지 않는다. 카드의 data-grace 초(서버 상수 decisions.BULK_GRACE_SECONDS) 동안 줄과 토스트에
      「되돌리기」를 세우고, 끝나면 같은 폼을 fetch(JSON)로 한 번 보낸다. 결과는 sessionStorage 에 두고 새로 그린다 —
@@ -31,32 +31,69 @@
   function rowOf(card,did){return card.querySelector('.drow[data-did="'+did+'"]');}
   function title(r){var t=r.querySelector('.dec-t');return t?t.textContent:'';}
   function bulkInputs(card){return card?card.querySelectorAll('form.bulkf input[name=d]'):[];}
+  function graceOf(card){var g=parseInt(card.getAttribute('data-grace'),10);return g>=0?g:10;}
   function sessionClause(card){
     return card.getAttribute('data-wait')==='1'?'마지막 답이 나가면 세션을 이어 띄운다'
       :'다 답해도 세션은 띄우지 않는다(이어 발사 꺼짐)';
   }
 
-  /* 일괄에 드는 결정 수와 빠지는 이유를 다시 센다(결정 7·19·27) — 고친 묶음·못 보낸 결정은 폼에서 빠진다. */
+  /* 사람이 이 결정에 쓰던 글이 있다 — 일괄이 제안으로 덮으면 그 글을 잃는다(이슈 #20056 「손댄 답을 덮지 않는다」) */
+  var WROTE='input[name="text"],input[name="note"]';
+  function wrote(r){
+    var a=r.querySelectorAll(WROTE);
+    for(var i=0;i<a.length;i++)if((a[i].value||'').trim())return true;
+    return false;
+  }
+  /* 일괄을 보낸 뒤 화면을 다시 읽어도 빠진 결정에 쓰던 글과 고친 조합이 남게 한다 — 칸이 autocomplete=off 라 브라우저는 안 되살린다 */
+  function keepTouched(card,skip){
+    var out={},rs=card.querySelectorAll('.drow');
+    for(var i=0;i<rs.length;i++){
+      var r=rs[i];if(skip.indexOf(r)>=0||!(wrote(r)||r.classList.contains('edited')))continue;
+      var v={},a=r.querySelectorAll(WROTE),c=r.querySelectorAll('input[type=radio]:checked');
+      for(var j=0;j<a.length;j++)if(a[j].value)v[a[j].name]=a[j].value;
+      for(var k=0;k<c.length;k++)v[c[k].name]=c[k].value;
+      out[r.getAttribute('data-did')]=v;
+    }
+    return out;
+  }
+  function putTouched(card,t){
+    Object.keys(t||{}).forEach(function(did){
+      var r=rowOf(card,did);if(!r)return;
+      Object.keys(t[did]).forEach(function(n){
+        var v=t[did][n];
+        if(n==='text'||n==='note'){var x=r.querySelector('input[name="'+n+'"]');if(x)x.value=v;return;}
+        var c=r.querySelector('input[name="'+n+'"][value="'+v+'"]');
+        if(c){c.checked=true;onRadio(c);}
+      });
+      var d=r.querySelector('details.more');if(d)d.open=true;
+    });
+  }
+
+  /* 일괄에 드는 결정 수와 빠지는 이유를 다시 센다(결정 7·19·27) — 고친 묶음·쓰던 글이 있는 결정·못 보낸 결정은 폼에서 빠진다. */
   function refresh(card){
     var f=card.querySelector('form.bulkf');if(!f)return;
-    var ins=bulkInputs(card),n=0,ed=[],bad=[];
+    var ins=bulkInputs(card),n=0,ed=[],bad=[],wr=[];
     for(var i=0;i<ins.length;i++){
       var r=rowOf(card,ins[i].getAttribute('data-did'));
-      var out=!!(r&&(r.classList.contains('edited')||r.classList.contains('failed')));
+      var out=!!(r&&(r.classList.contains('edited')||r.classList.contains('failed')||wrote(r)));
       ins[i].disabled=out;
       if(!out)n++;
       else if(r.classList.contains('failed'))bad.push(r);
-      else ed.push(r);
+      else if(r.classList.contains('edited'))ed.push(r);
+      else wr.push(r);
     }
     var btn=f.querySelector('button[type=submit]');
-    btn.textContent=n>=2?'모두 제안대로':'제안대로';
+    /* 글은 서버(decisions._bulk_html)와 같다 — 「보내기」는 나가는 단추, 건수는 나갈 답의 수다(#20056 판단 14·31) */
+    btn.textContent=n?'제안대로 '+n+'건 보내기':'보낼 답이 없다';
     btn.disabled=!n;
     var m=card.querySelector('.bulkm');if(!m)return;
     /* 덮는 목록이 줄의 위(이슈 상세)인지 아래(`/decisions` 묶음 카드, 이슈 #2389)인지는 서버가 data-where 로 준다 */
-    var bn=m.querySelector('.bn');if(bn)bn.textContent=(m.getAttribute('data-where')||'위')+' '+n+'건을 보이는 제안대로 한 번에 답한다';
+    var bn=m.querySelector('.bn');if(bn)bn.textContent=n?(m.getAttribute('data-where')||'위')+'에 보이는 답 '+n+'건이 나간다 · '+graceOf(card)+'초 안에 되돌릴 수 있다'
+      :'제안대로 나갈 답이 없다';
     var link=function(rs){return rs.map(function(r){return '<a href="#'+r.id+'" data-jump="'+r.getAttribute('data-did')+'">'+esc(title(r))+'</a>';}).join(', ');};
     var x='';
     if(ed.length)x+=' · '+link(ed)+'은 고친 조합이라 빠진다 — 「이 조합으로 답」으로 보낸다';
+    if(wr.length)x+=' · '+link(wr)+'은 쓰던 글이 있어 빠진다 — 그 결정에서 보낸다';
     if(bad.length)x+=' · '+link(bad)+'은 「다시 보내기」로';
     var bx=m.querySelector('.bx');if(bx)bx.innerHTML=x;
   }
@@ -67,10 +104,14 @@
   }
   function start(f){
     var card=f.closest('.dz');if(!card||pend)return;
+    var was=f.querySelector('button[type=submit]').textContent;
+    refresh(card);
+    /* 보이던 건수와 나갈 건수가 다르면 보내지 않고 새 건수를 보인다 — 사람이 본 수만 나간다 */
+    if(was&&f.querySelector('button[type=submit]').textContent!==was)return;
     var ins=bulkInputs(card),rows=[];
     for(var i=0;i<ins.length;i++)if(!ins[i].disabled){var r=rowOf(card,ins[i].getAttribute('data-did'));if(r)rows.push(r);}
     if(!rows.length)return;
-    var grace=parseInt(card.getAttribute('data-grace'),10);if(!(grace>=0))grace=10;
+    var grace=graceOf(card);
     hap();
     var top0=topOf(f),w0=f.offsetWidth||0;
     rows.forEach(function(r){
@@ -175,7 +216,7 @@
         var res={iid:p.card.getAttribute('data-iid'),at:now,saved:now,wait:p.card.getAttribute('data-wait'),
                  ok:(j.ok||[]).map(function(id){return addr[id]||String(id);}),
                  fail:(j.fail||[]).map(function(x){return {id:x.id,why:x.why,addr:addr[x.id]||''};}),
-                 left:j.open_left,resume:j.resume||''};
+                 left:j.open_left,resume:j.resume||'',touched:keepTouched(p.card,p.rows)};
         try{sessionStorage.setItem(KEY,JSON.stringify(res));}catch(e){}
         location.reload();
       })
@@ -248,6 +289,7 @@
       if(tl)tl.parentNode.insertBefore(card,tl);else chips.parentNode.insertBefore(card,chips.nextSibling);
     }
     (res.fail||[]).forEach(function(x){var r=rowOf(card,x.id);if(r)markFail(r,x.why||'');});
+    putTouched(card,res.touched);
     result(card,res);
     refresh(card);
   }
@@ -292,6 +334,11 @@
   });
   document.addEventListener('change',function(e){
     var t=e.target;if(t&&t.type==='radio'&&/^b\d+$/.test(t.name||''))onRadio(t);
+  });
+  document.addEventListener('input',function(e){
+    var t=e.target;if(!t||!t.matches||!t.matches(WROTE))return;
+    /* 유예 중에는 보낼 목록이 이미 정해졌다 — 바꾸면 줄이 말한 건수와 나가는 답이 어긋난다 */
+    var card=t.closest('.dz');if(card&&!(pend&&pend.card===card))refresh(card);
   });
   window.addEventListener('pagehide',function(){if(pend)beacon();});
   /* 뒤로 가기 캐시에서 돌아오면 보낸 뒤의 옛 화면이다 — 다시 그린다 */

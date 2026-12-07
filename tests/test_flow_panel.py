@@ -201,7 +201,7 @@ def test_panel_stage_carries_the_row_menu_with_flow_extras(no_sessions, monkeypa
     monkeypatch.setattr(issues, "_row_menu", spy)
     _code, h = fv.render_panel("TOK", iid, now=NOW)
     assert seen == {"iid": iid, "token": "TOK", "back": "/issues", "round_bg": "abcd1234",
-                    "shortcuts": [("코드", "/code/x", "difference")]}
+                    "shortcuts": [("코드", "/code/x", "difference")], "turn": None}
     stage = h[h.index('class="wf-stage'):]
     stage = stage[:stage.index("</div>")]
     assert stage.endswith('<details class="rowmenu">SPY</details>')

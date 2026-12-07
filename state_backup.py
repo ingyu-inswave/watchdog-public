@@ -29,12 +29,6 @@
   이 저장소는 전부 **"메타는 DB, 본문은 파일"** 구조라(`issue_file.py`·
   `issue_report.py` 머리말) DB 만 담으면 행은 살아 돌아오는데 링크가 전부 죽는다
   — 리포트 422행이 열리지 않는 상태가 "백업이 있다" 보다 나쁘다.
-- `~/.watchdog/gtasks-map.db` — 트래커 이슈 → Google Tasks task id 매핑(32KB, 448행).
-  **tracker.db 에서 재생성할 수 없다**: task id 는 구글이 발급해 이 파일에만 산다.
-  잃은 채 `gtasks-sync.timer` 가 한 번 돌면 `gtasks_core.plan_ops` 가 매핑 없는
-  이슈를 전부 `insert` 로 판정해(그 함수 72~74행) 열린 이슈 수만큼 **중복 task 가
-  구글에 다시 깔리고**, 옛 task 는 "매핑에 없는 task 는 절대 안 건드린다" 규칙에
-  걸려 영영 남는다. 32KB 짜리를 빼서 얻을 게 없다.
 - **얼어붙은 이력 트리**: `nightly/`(야간 리포트 29일치 13.6MB)·`docs-stale/`(문서 낡음
   리포트 27일치 1.44GB) — 위 문단. 2026-10-15 실측.
 
@@ -130,28 +124,19 @@ BACKUP_DIR = _site_backup_dir()
 # 목적지에 뜬 실측이 3초였다(목적지 `/dev/sda2` 도 SSD 다).
 KEEP_DAYS = 14
 
-# `plugins/google/gapi/gtasks.py` 의 `MAP_DB` 와 **같은 값을 여기 다시 적는다.**
-# 그 모듈을 import 하지 않는 이유는 `gtasks_core.py` 머리말이 못박은 그대로다 —
-# `gtasks.py` 는 구글 API 를 import 하므로 왓치독 테스트 스위트(시스템 python3)가
-# 통째로 깨진다. 값이 갈라지면 백업이 **없는 파일을 담았다고 보고**하므로
-# `tests/test_state_backup.py` 가 두 파일의 리터럴을 대조한다(import 없이 정규식).
-GTASKS_MAP_PATH = os.path.expanduser("~/.watchdog/gtasks-map.db")
-
 # 얼어붙은 이력(머리말) — 쓰던 야간 잡이 143 으로 옮겨 가 타워에는 이 경로를 든 모듈이 없다.
 # 그래서 여기 적는다. 테스트는 `conftest._isolate_state_backup` 이 임시 경로로 돌린다.
 NIGHTLY_DIR = os.path.expanduser("~/.watchdog/nightly")
 DOCS_STALE_DIR = os.path.expanduser("~/.watchdog/docs-stale")
 
-# 행 수를 대조할 표 — **DB 마다 다르다.** 전수가 아니라 "껍데기가 아님"을 재는
+# 행 수를 대조할 표 — **DB 마다 다르다**(`sources()` 의 넷째 칸). 전수가 아니라 "껍데기가 아님"을 재는
 # 최소 집합이다: `integrity_check` 는 페이지 구조만 보므로 **빈 DB 도 ok 를 낸다.**
 # tracker 는 이슈 본문·이력·리포트 메타·머지 이력·프로젝트 판본이 서로 다른 쓰기
-# 경로를 타므로 다섯이면 "한 경로만 담겼다" 는 사고를 잡는다. gtasks 매핑은 표가
-# 둘뿐이라 `map` 하나면 된다 — **여기를 비워 두면 그 DB 는 행 수 대조를 아예 안
-# 받는다**(초판이 그랬다: 요약이 `gtasks-map.db(32,768B · )` 로 비어 나왔다 —
-# 빈 사본이 그대로 통과했을 것이다).
+# 경로를 타므로 다섯이면 "한 경로만 담겼다" 는 사고를 잡는다. DB 를 하나 더 담으면
+# 그 DB 의 표를 따로 적어라 — **비워 두면 그 DB 는 행 수 대조를 아예 안 받아** 빈
+# 사본이 그대로 통과한다.
 VERIFY_TABLES = ("issue", "issue_log", "issue_report", "merge_request",
                  "project_rev")
-GTASKS_VERIFY_TABLES = ("map",)
 
 # sqlite 가 다른 쓰기를 기다리는 상한. 백업은 읽기 트랜잭션만 열지만 WAL 에서도
 # writer-writer 가 아닌 **스키마 잠금**은 남는다. 야간이라 넉넉히 준다.
@@ -180,7 +165,6 @@ def _core_sources():
     """핵심 대상 — 플러그인 백업 이름 검사(`plugin_registry._backups_check`)도 이 이름들을 읽는다."""
     return [
         ("db", "tracker.db", tracker.DB_PATH, VERIFY_TABLES),
-        ("db", "gtasks-map.db", GTASKS_MAP_PATH, GTASKS_VERIFY_TABLES),
         # 본문 트리 — DB 의 메타가 가리키는 실물. 스냅샷 안 이름은 원본
         # 디렉토리 이름과 같게 둔다(RESTORE.md 의 `cp` 가 그대로 읽힌다).
         ("tree", "files", issue_file.FILES_DIR, ()),
@@ -193,7 +177,7 @@ def _core_sources():
 
 
 # 팀 서버(이슈 #2294 판 B 3.12)가 담는 것 — DB 와 그 DB 가 가리키는 본문 두 트리뿐이다. `_core_sources` 의 나머지
-# (`gtasks-map.db`·`nightly`·`docs-stale` 는 `~/.watchdog` 아래로 박혀 있고, `project-files` 도 그 아래가 기본이다)와
+# (`nightly`·`docs-stale` 는 `~/.watchdog` 아래로 박혀 있고, `project-files` 도 그 아래가 기본이다)와
 # 플러그인 몫은 서버에 없는 자리라 담지 않는다. `bin/backup-state --server` 가 `backup(targets=server_sources())` 로 부른다.
 # 대조 표에 `team_change`(서버 변경 일지)를 넣는다 — 서버의 쓰기는 모두 그 표에 한 행을 남기므로 빈 일지가 곧 껍데기다.
 SERVER_VERIFY_TABLES = ("issue", "issue_log", "issue_report", "team_change")
@@ -214,7 +198,7 @@ def server_sources():
 # 담은 DB 의 원본 경로(`meta`)를 쓴다.
 CONSOLE_RESTORE = {
     "title": "관제소 상태 저장소",
-    "stop": ("console.service subexec.service", "batch.timer gtasks-sync.timer"),
+    "stop": ("console.service subexec.service", "batch.timer"),
     "db": "~/.watchdog/tracker.db",
     "after_copy": (),
     "skipped": (
@@ -642,7 +626,7 @@ def _judge_degradation(meta, base):
     """스냅샷 meta 를 기준선과 견준다 — 퇴화 사유 리스트(없으면 `[]`).
 
     **절대 기대치가 아니라 회귀로 잰다.** "`sources()` 에 있는데 디스크에 없으면
-    실패" 로 만들면 갓 깐 관제소(`memos/` 도 `gtasks-map.db` 도 아직 없다)가 매일
+    실패" 로 만들면 갓 깐 관제소(`memos/` 도 `reports/` 도 아직 없다)가 매일
     밤 빨개지고, 그러면 아무도 그 경보를 안 본다 — 양치기 소년이 된 경보는 없는
     것보다 나쁘다. 그래서 **이 설치가 이미 담아 본 적 있는 것**보다 못 담았을
     때만 운다.

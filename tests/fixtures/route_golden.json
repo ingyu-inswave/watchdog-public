@@ -382,6 +382,11 @@
    "marker": "관제소 | 없는 리포트 — 지워졌거나 본문 파일이 사라졌다",
    "status": 404
   },
+  "GET /issues/{id}/resv [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
   "GET /issues/{id}/session [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 없는 경로",
@@ -2516,6 +2521,36 @@
    "ctype": "text/html",
    "marker": "관제소 · 요건",
    "status": 400
+  },
+  "POST /issues/{id}/resv [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/resv [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/resv [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
+  "POST /issues/{id}/resv/ [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 토큰 불일치",
+   "status": 403
+  },
+  "POST /issues/{id}/resv/ [huge]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 본문이 NKB 상한을 넘는다 — 저장되지 않았다",
+   "status": 413
+  },
+  "POST /issues/{id}/resv/ [token]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
   },
   "POST /issues/{id}/sched [anon]": {
    "ctype": "text/html",

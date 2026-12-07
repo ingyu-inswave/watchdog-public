@@ -74,6 +74,7 @@ import pan_ledger  # noqa: E402 — 판 장부 상태 바꾸기(이슈 #1779)
 import permask  # noqa: E402 — 권한 요청 폰 답(이슈 #1992)
 import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래가 자리를 잡기 전에 거른다(이슈 #2112)
 import plugin_registry  # noqa: E402
+import resv_view  # noqa: E402 — 예약 창(이슈 #20018)
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
@@ -745,6 +746,8 @@ def parse_issue_path(path):
                                         # 이슈 #20018 판 3 — 지금 화면 시트가 받는 진단 조각(GET 만.
                                         # POST 는 동작 표에 칸이 없어 404 다).
                                         "diag",
+                                        # 이슈 #20018 판 4 — 예약 창(GET 화면과 조각, POST 는 동작 표).
+                                        "resv",
                                         # 이슈 #2294 판 5 결함 7 — 「팀으로 올리기」 카드 조각(GET 만.
                                         # POST 는 동작 표에 칸이 없어 404 다).
                                         "promotecard",
@@ -1665,7 +1668,7 @@ def _launch_for_comment(conn, iid, text=""):
 
     auto_next 는 직전 발사 행의 값을 물려받아 박제만 한다(이슈 #759 — 이어발사 게이트 셋이 그 값을
     읽던 것은 이슈 #1481 에서 걷었다). 사람이 보낸 코멘트가 방아쇠라 자동 발사 문(`launchgate`)을
-    지나지 않는다(`by="hand"`) — 띄우지 말라고 넘긴 판도 뜨고, 뜨면 그 표식은 떨어진다.
+    지나지 않는다(`by="hand"`) — 사람이 띄울 판도 뜨고, 뜨면 그 표식은 떨어진다.
 
     조정 이슈(이슈 #841)는 새 세션을 띄우지 않고 현재 조정자를 부른다 — 코멘트 글(`text`,
     codesend 가 로그에 적은 글)을 사람 말로 싣는다(`issues._coord_launch`). `_auto_launch` 의
@@ -2253,6 +2256,9 @@ COMMIT_LINE_MAX_BYTES = 512
 # codesend.ITEMS_MAX·NOTE_MAX·SNIP_CHARS 가 그 상한의 SOT — 2 MiB 는 이 최대치
 # 실측(≈1.4 MiB)에 JSON/폼 오버헤드 여유를 더한 값이다.
 CODE_SEND_MAX_POST_BYTES = 2 * 1024 * 1024
+# 결정 여럿의 답을 한 요청으로 받는다(이슈 #20056) — 한 건 폼 상한(64KB)을 묶음에 그대로 씌우면 따로 보낼 때는 받던 긴 글들이
+# 한꺼번에 보내면 통째로 413 이 된다(한글은 urlencoded 로 한 글자가 9바이트다).
+DECISION_ANSWERS_MAX_POST_BYTES = 1024 * 1024
 
 # 이슈 화면 세션 대화 보내기(이슈 #769) — 이미지는 첨부와 같은 총량 상한이고, 글
 # 8,000자(UTF-8 최대 32KB)와 multipart 경계 몫을 64KB 로 더 얹는다.
@@ -2340,9 +2346,24 @@ def accept_proposals_iid(path):
 
 
 def is_accept_proposals(path):
-    """POST /issues/<id>/decisions/accept-proposals — 「모두 제안대로」(이슈 #1326, 구현 계약). 화면의 폼·fetch 는
+    """POST /issues/<id>/decisions/accept-proposals — 「제안대로 n건 보내기」(이슈 #1326, 구현 계약). 화면의 폼·fetch 는
     urlencoded, 화면이 가려질 때의 `sendBeacon(FormData)` 는 multipart 로 온다 — 둘 다 토큰은 본문 필드다."""
     return accept_proposals_iid(path) is not None
+
+
+_ANSWERS_RE = re.compile(r"/issues/(\d{1,9})/decisions/answers")
+
+
+def answers_iid(path):
+    """POST /issues/<id>/decisions/answers(이슈 #20056) → 이슈 번호, 아니면 None. `accept_proposals_iid` 와 같은 자리다."""
+    m = _ANSWERS_RE.fullmatch(path or "")
+    return int(m.group(1)) if m and m.group(1).isascii() else None
+
+
+def is_answers(path):
+    """POST /issues/<id>/decisions/answers — 고른 답 여럿을 한 번에(`decisions.handle_answers`). 본문 꼴은
+    `accept-proposals` 와 같다(urlencoded, 떠날 때의 beacon 은 multipart, 토큰은 본문 필드)."""
+    return answers_iid(path) is not None
 
 
 def is_sessionchat_mark(path):
@@ -2624,10 +2645,14 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_sessionchat_op, "_post_sessionchat_op",
                  auth="field", body="form", resp="json",
                  name="/issues/<id>/sessionchat/<op>"),
-    # 「모두 제안대로」(이슈 #1326) — `Accept: application/json` 이면 결정별 성패 JSON, 아니면 303 으로 상세.
+    # 「제안대로 n건 보내기」(이슈 #1326) — `Accept: application/json` 이면 결정별 성패 JSON, 아니면 303 으로 상세.
     routes.Route("POST", "pred", is_accept_proposals, "_post_accept_proposals",
                  auth="field", body="form", resp="html",
                  name="/issues/<id>/decisions/accept-proposals"),
+    # 고른 답 여럿을 한 번에(이슈 #20056) — 응답은 위와 같은 꼴.
+    routes.Route("POST", "pred", is_answers, "_post_decision_answers",
+                 auth="field", body="form", resp="html", max_bytes=DECISION_ANSWERS_MAX_POST_BYTES,
+                 name="/issues/<id>/decisions/answers"),
     # 기술지원 시작 화면 폼(이슈 #2022) — 띄웠거나 산 세션이 있으면 그 이슈 상세로 302, 그 밖은 알림 화면.
     routes.Route("POST", "exact", fieldstart.START_PATH, "_post_field_start",
                  auth="field", body="form", resp="html", name="/field/start"),
@@ -2858,6 +2883,7 @@ ISSUE_FORM_ACTIONS = {
     "verdict": "handle_row_verdict",
     "summary": "handle_summary",              # 요약설명(이슈 #552)
     "seen": "handle_seen",                    # 다음 할 일 「봤음」(이슈 #1327 결정 28)
+    "resv": "handle_resv",                    # 예약 걸기·변경·취소(이슈 #20018 판 4)
 }
 
 # 폼으로 오면 안 되는 동작 → 400 안내문. 제 갈래(raw·multipart 라우트)가 따로
@@ -4021,6 +4047,16 @@ class Handler(BaseHTTPRequestHandler):
                     # 않는다. `measure=1` 이면 본문 자원을 지금 잰다(조각이 스스로 이어 받는 둘째 요청).
                     code, html = next_view.render_diag_fragment(auth.page_token(), iid,
                                                                 measure=(q.get("measure") or [""])[0] == "1")
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == next_view.RESV_ACTION:
+                    # 예약 창(이슈 #20018 판 4) — 링크를 새 탭으로 열거나 스크립트가 없으면 화면 한 장, `frag=1` 이면 web/resv.js 가 창에
+                    # 싣는 조각. 읽기만 한다.
+                    code, html = resv_view.render(auth.page_token(), iid, (q.get("do") or [""])[0], (q.get("back") or [""])[0],
+                                                  frag=(q.get("frag") or [""])[0] == "1")
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -5979,7 +6015,15 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_accept_proposals(self, u, length):
-        """POST /issues/<id>/decisions/accept-proposals — 토큰은 본문 필드라 여기서 잰다. 본문은 urlencoded(폼·fetch)
+        """POST /issues/<id>/decisions/accept-proposals — 「제안대로 n건 보내기」."""
+        self._decisions_bulk(u, length, decisions.handle_accept_proposals, accept_proposals_iid(u.path))
+
+    def _post_decision_answers(self, u, length):
+        """POST /issues/<id>/decisions/answers — 고른 답 여럿을 한 번에(이슈 #20056)."""
+        self._decisions_bulk(u, length, decisions.handle_answers, answers_iid(u.path))
+
+    def _decisions_bulk(self, u, length, handle, iid):
+        """한 이슈의 결정 여럿에 답하는 두 끝점의 몸 — 토큰은 본문 필드라 여기서 잰다. 본문은 urlencoded(폼·fetch)
         또는 multipart(`sendBeacon(FormData)`)다. 응답은 `_sessionchat_reply` 처럼 Accept 로 가른다 — JSON 이면
         결정별 성패, 아니면 303 으로 상세(JS 없는 폼 제출이 그대로 돈다)."""
         want_json = "application/json" in self.headers.get("Accept", "")
@@ -5990,10 +6034,12 @@ class Handler(BaseHTTPRequestHandler):
             form = form or {}
         else:
             form = urllib.parse.parse_qs(data.decode("utf-8", "replace"))
-        if not auth.form_ok((form.get("token") or [""])[0]):
+        if len(data) != length:
+            code, obj, loc = 400, {"error": "본문이 끊겼다 — 답하지 않았다"}, None      # 잘린 글로 결정을 닫지 않는다
+        elif not auth.form_ok((form.get("token") or [""])[0]):
             code, obj, loc = 403, {"error": "토큰 불일치"}, None
         else:
-            code, obj, loc = decisions.handle_accept_proposals(accept_proposals_iid(u.path), form)
+            code, obj, loc = handle(iid, form)
         if want_json or not loc:
             if not want_json:
                 self._send(code, _page(obj.get("error") or "보내지 못했다", active="/issues"))

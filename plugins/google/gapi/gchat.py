@@ -13,7 +13,7 @@
 
 사전 설정: GCP 프로젝트(gcal 과 동일)에서 Google Chat API 사용 설정 + Chat API
 「구성」 탭에 앱 등록 후 auth. 클라이언트는 gcal_credentials.json 공유, 토큰은
-gchat_token.json 별도(scope 를 섞으면 기존 gcal/gtasks 재동의가 필요 — gdrive 선례).
+gchat_token.json 별도(scope 를 섞으면 기존 gcal 재동의가 필요 — gdrive 선례).
 읽기 전용 scope 만 요청한다 — 이 도구로는 보낼 수 없다.
 """
 import argparse

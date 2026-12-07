@@ -132,7 +132,7 @@ def test_rep_row_report_seen_and_swipe():
 def test_stall_row_keeps_old_actions():
     h = _rows_html({"stall": [_d(_stall(890, "cut"))]}, token="T")
     assert 'action="/sessions/launch"' in h and 'name="back" value="now"' in h and 'name="s" value="abcd1234"' in h
-    assert "/issues/890/archive" in h and "12일째 멈춤" in h and 'class="bad"' in h and "이어 실행" in h
+    assert "/issues/890/archive" in h and "12일째 멈춤" in h and 'class="bad"' in h and "다시 띄우기" in h
     h = _rows_html({"stall": [_d(_stall(893, "next", 3 * 60))]}, token="T")
     assert 'name="state" value="open"' in h and 'name="state" value="done"' in h and "3시간째 멈춤" in h
     h = _rows_html({"stall": [_d(_stall(1139, "none"))]}, token="T")
@@ -403,7 +403,7 @@ def test_token_header_and_headless_and_fragments_do_not_count(lc, conn):
 
 
 def test_script_fetch_following_a_redirect_does_not_count_as_a_view(lc, conn):
-    """이슈 #1229 최종 리뷰 I3 — 밀기 지연 실행(web/swipe.js)의 fetch 는 이어 실행 거절 302 를 따라 이슈 상세를 GET 한다.
+    """이슈 #1229 최종 리뷰 I3 — 밀기 지연 실행(web/swipe.js)의 fetch 는 다시 띄우기 거절 302 를 따라 이슈 상세를 GET 한다.
     fetch 는 리다이렉트를 따라가도 `Sec-Fetch-Dest: empty` 라 열람이 아니다. 주소창·링크 이동(`document`)과 패널 틀(`iframe`)은
     열람이고, 머리가 없는 요청(Fetch Metadata 가 안 붙는 주소)도 종전대로 열람이다."""
     a = _mk(conn, "a")
@@ -535,7 +535,7 @@ def test_first_launch_line_option_line_and_hidden_fields_equal_manual_opts(conn,
     assert _hidden(body) == {"token": "T", "model": o["model"], "effort": o["effort"], "ctx_max": str(o["ctx_max"]),
                              "skip_perms": "1", "notify": "1", "perm_mode": "-", "mode": o["mode"], "prompt": "",
                              "prompt_base": "", "quick": "1", "pf_seen": "", "back": ""}
-    assert re.findall(r'class="(btn[^"]*)"', line) == ["btn sm"] and "> 띄우기</button>" in line
+    assert re.findall(r'class="(btn[^"]*)"', line) == ["btn sm", "btn sm ghost nx-b"] and "> 띄우기</button>" in line
     assert "restart_alt" not in line and "stop_first" not in line
     # 접이 — 같은 옵션이 처음 값, 한 번 누름(quick)과 그린 경고 종류, 판부터 짜기
     assert fold.startswith('<details class="lfold">') and "옵션 바꿔 띄우기" in fold and "expand_more" in fold
@@ -655,7 +655,7 @@ def test_in_progress_issue_whose_round_ended_is_due_not_stalled(conn, alive):
     assert _first(line) == "띄울 차례 · 1회차 끝남" and _second(line) == "2회차를 띄울 차례다" and "멈춤" not in line
     (action, _at, body), = _launch_forms(line)
     assert action == f"/issues/{a}/session" and _hidden(body)["back"] == "" and _hidden(body)["quick"] == "1"
-    assert re.findall(r'class="(btn[^"]*)"', line) == ["btn sm"] and "> 다시 띄우기</button>" in line and fold
+    assert re.findall(r'class="(btn[^"]*)"', line) == ["btn sm", "btn sm ghost nx-b"] and "> 다시 띄우기</button>" in line and fold
 
 
 def test_ended_round_with_the_mark_uses_the_mark_reason(conn, alive):
@@ -790,7 +790,7 @@ def test_fail_line_after_the_last_session_row(conn, alive, tail, maybe):
         assert "떠 있을 수도 있다" not in _txt(line).split("확정하지 못했다")[1].split("세션이")[0]
     else:
         assert "띄우지 못했다" in line and "세션 목록" not in line
-        assert "> 띄우기</button>" in line and re.findall(r'class="(btn[^"]*)"', line) == ["btn sm"]
+        assert "> 띄우기</button>" in line and re.findall(r'class="(btn[^"]*)"', line) == ["btn sm", "btn sm ghost nx-b"]
 
 
 def test_fail_line_disappears_after_a_newer_session_row(conn, alive):
@@ -1101,7 +1101,7 @@ def test_chainact_broken_wait_issue_measures_warnings_and_says_anyway(conn, aliv
 
 
 def test_chainact_idle_without_warnings_says_round(conn, alive):
-    """쉬는 중(첫 회차) — 경고가 없으면 「1회차 띄우기」, `pf_seen` 빈 값(판단 4)."""
+    """대기(첫 회차) — 경고가 없으면 「1회차 띄우기」, `pf_seen` 빈 값(판단 4)."""
     a = tracker.create(conn, "아직 안 띄움", size="M", body="그냥 글")
     h = nv.render_chainact(conn, a, token="T")
     (_a, attrs, body), = _launch_forms(h)
@@ -1126,7 +1126,7 @@ def test_chainact_hold_shows_visible_note(conn, alive, monkeypatch):
 
 
 def test_chainact_hidden_cases(conn, alive, monkeypatch):
-    """판단 2·8 — 끊김·쉬는 중이 아닌 갈래, 산 세션, 조정 이슈, 세션 등록부를 못 읽음, 닫힘이면 빈 글(자리를 걷는다)."""
+    """판단 2·8 — 끊김·띄울 차례·대기가 아닌 갈래, 산 세션, 조정 이슈, 세션 등록부를 못 읽음, 닫힘이면 빈 글(자리를 걷는다)."""
     run = tracker.create(conn, "도는 중", size="M")
     _live(conn, alive, run, status="busy")
     assert nv.render_chainact(conn, run, token="T") == ""
@@ -1139,7 +1139,7 @@ def test_chainact_hidden_cases(conn, alive, monkeypatch):
     assert nv.render_chainact(conn, done, token="T") == ""
     co = tracker.create(conn, "조정", size="M", tags=tracker.COORD_TAG)
     assert nv.render_chainact(conn, co, token="T") == ""
-    idle = tracker.create(conn, "쉬는 중", size="M")
+    idle = tracker.create(conn, "아직 안 띄움", size="M")
     assert _launch_forms(nv.render_chainact(conn, idle, token="T"))
     assert nv.render_chainact(conn, idle, token="T", registry=(None, "등록부 깨짐")) == ""    # live_unknown
     assert nv.render_chainact(conn, 999999, token="T") is None
@@ -1147,7 +1147,7 @@ def test_chainact_hidden_cases(conn, alive, monkeypatch):
 
 def test_chainact_route_and_failure(lc, conn, monkeypatch):
     """조각 길 — 200 + 폼, 없는 이슈 404, 판정이 터지면 500(`web/frag.js` 가 머리 줄 링크를 그린다). POST 는 받지 않는다."""
-    a = tracker.create(conn, "쉬는 중", size="M", body="그냥 글")
+    a = tracker.create(conn, "아직 안 띄움", size="M", body="그냥 글")
     code, body = lc.get(f"/issues/{a}/chainact")
     assert code == 200 and body.startswith('<div class="cs-act">') and "> 1회차 띄우기</button>" in body
     assert _seen(a) is None                                                      # 조각은 열람으로 세지 않는다

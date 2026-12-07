@@ -344,12 +344,12 @@ def test_keys_js_contract_strings():
             "case '7':case '8':case '9':\n"
             "          e.preventDefault();if(answerRow"
             "('button[name=opt][value=\"'+c+'\"]:not(.sq)'))used('num');break;") in js   # 답을 골랐을 때만 센다(#2346)
-    # 판단 32(#2345) — 숫자 키로 친 답만 바로 보내지 않는다: answerRow 는 선택지 단추(name=opt)를 10초 유예(grace)에 넘기고,
-    # 보내기는 유예가 끝나거나 Enter 일 때 유예 쪽이 한다. d·u(form.def·form.rev, 이름 없는 단추)는 이 판 전처럼 바로 보낸다.
+    # 판단 32(#2345)·33(#20056) — 숫자 키로 친 답과 권장만 있는 결정의 d 는 바로 보내지 않는다: answerRow 는 그 단추(slow)를
+    # 10초 유예(grace)에 넘기고, 보내기는 유예가 끝나거나 Enter 일 때 유예 쪽이 한다. 그 밖의 d·u 는 바로 보낸다.
     # 마우스 「이걸로 답」은 폼 그대로라 바로 간다. 실제로 갈리는지는 test_keys_layer_js 의 node 시험이 잰다.
     body = js[js.index("function answerRow("):]
     body = body[:body.index("\n  }\n")]
-    assert "if(bs[i].name==='opt')grace(bs[i]);else submitForm(bs[i]);return true;" in body
+    assert "if(slow(bs[i]))grace(bs[i]);else submitForm(bs[i]);return true;" in body
     assert "pagehide" in js and "visibilitychange" in js
 
 

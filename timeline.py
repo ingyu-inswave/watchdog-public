@@ -23,6 +23,7 @@ import commits
 import gatelog
 import gitlog
 import issue_report_view
+import reserve
 import sessionlist
 import sessionref
 import tracker
@@ -315,7 +316,7 @@ def _dec_open(iid, d, text, anchor):
     그려 유일한 답 자리가 못 된다. 링크는 카드의 그 결정으로 옮기며 선택지 접이를 연다(`web/decide.js`, JS 가 없으면
     이동만). 로그 원문(고치기 연필)과 알림 딥링크 자리(`id="log<id>"`)는 이 줄에 남는다."""
     import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
-    p = dmod.decision_model(d)["proposal"]
+    p = dmod.decision_model(d)["suggest"]
     state = f'답 대기 · 제안 {ui.esc(p["short"])}' if p else "답 대기 · 직접 답할 결정"
     src = (f'<details class="tdq-src"><summary>세션이 남긴 원문</summary><div class="tdq-b">{text}</div></details>'
            if text else "")
@@ -470,7 +471,7 @@ def _child_line(e):
                 f'<span class="who">후속 등록</span> <a href="{ui.base()}/issues/{int(c["id"])}">#{int(c["id"])}</a>'
                 f' {ui.esc(c["title"])} '
                 + ui.pill(_CHILD_DOT.get(c["state"], "idle"),
-                          tracker.STATE_LABEL.get(c["state"], c["state"]))
+                          reserve.state_word(c))
                 + when(e["at"]), tone="acc")
 
 

@@ -140,7 +140,7 @@ def test_svg_is_not_served_inline(place):
 # ── 비밀 그물(#1409 머지 전 리뷰 2) ──────────────────────────────────────────
 
 _WD_SECRETS = ("tls/console.key", "tls/console.crt", "token", "executor.toml", "executor/session-tokens/abcd1234",
-               "site.toml", "google/gtasks_token.json", "jira-cred", "service-token", "github-login-secret",
+               "site.toml", "google/gcal_token.json", "jira-cred", "service-token", "github-login-secret",
                "app-secret.txt", "prod.env", ".env", "id.pem", "x.key", "iptime_pw", "claude-accounts/edge01/cred.json",
                # 관제소 DB·사람 설정(#1642) — 0644 라 이름 꼴만 잡는다
                "tracker.db", "tracker.db-wal", "tracker.db-shm", "issues.db", "Ops.DB", "tracker.db.bak-i146", "tracker.db.before-restore",

@@ -51,19 +51,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # `scope_below`·`auto_next` 를 다시 쟀다 — 옛 줄로 되돌리면 main 값과 같다.
 # #2416 이 「사람에게 물을 때」 절(--goal·--see·이슈 안 이름 규칙)과 판 밖 등록 예시(--goal)를 고쳐 열두 값을 모두
 # 다시 쟀다.
+# #20018 이 장부 없는 이슈의 날짜 기다림 줄(`issues._wait_line`)을 더해 `plain`·`scope`·`spawned`·`scope_below`·`auto_next` 를
+# 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "a65be9edc961746e"),
-    "scope": ({"scope": "- 안: x"}, "adee327d3dc57ded"),
+    "plain": ({}, "b88bce78207d8b7a"),
+    "scope": ({"scope": "- 안: x"}, "23dbee213c49465b"),
     "next_pan": ({"next_pan": 8}, "d1cfa3b46e9abb91"),
     "fragment": ({"fragment_of": 900}, "89836d8001cae4cb"),
     "plan": ({"perm_mode": "plan"}, "36f491a6947505c3"),
     "probe": ({"mode": "probe"}, "1893e53a05faf57c"),
     "design": ({"mode": "design"}, "a6c95c4fe45f1228"),
-    "spawned": ({"spawned": True}, "4595b596ff5038ad"),
+    "spawned": ({"spawned": True}, "a5bd7a2c471d3bff"),
     "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "c15b123234897d90"),
     "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "4a29eea47d9bcb98"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "d10817a0ed0c996f"),
-    "auto_next": ({"auto_next": True}, "a65be9edc961746e"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "256273e7b6f25936"),
+    "auto_next": ({"auto_next": True}, "b88bce78207d8b7a"),
 }
 
 

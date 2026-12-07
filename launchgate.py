@@ -16,7 +16,7 @@ _HELD_TAIL = " (발사는 관제소에서)"
 #   date    자기 날짜라 예약이 막지 않는다
 #   event   기본값 결정을 열어 둔 채 잇는 것이 정상 길이라 열린 결정을 안 본다. 선행은 머지 대기자 고르기가 따로 본다
 #   own     세션이 방금 밝힌 뜻이거나 자기 머지를 기다린 것이라 예약까지 이긴다
-#   answer  사람의 답이 방아쇠라 띄우지 말라고 넘긴 판도 지나간다
+#   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다
 #   hand    사람이 누른 띄우기다
 _SEES = {
     "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
@@ -56,8 +56,8 @@ def _why(key, conn, row, by, today):
     if key == "arch":
         until = row["archived_until"] or ""
         return f"{until[5:]} 까지 보관 중이다" if until > today else ""
-    if key == "manual":
-        return "띄우지 말라고 넘긴 판이다" if tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",") else ""
+    if key == "manual":         # 넘긴 세션, 발사 실패, 예약 취소가 같은 표식을 단다 — 셋에 다 맞는 말만 한다(`diagnose.mark_by` 가 가른다)
+        return "사람이 띄울 판이다" if tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",") else ""
     if key == "ask":
         left = tracker.unanswered_decisions(conn, iid)
         return f"답을 기다리는 결정이 있다({iid}.{left[0]['seq']})" if left else ""

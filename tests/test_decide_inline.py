@@ -275,7 +275,7 @@ def test_bundle_selection_from_form():
 # --- T4 일괄 끝점 `POST /issues/<id>/decisions/accept-proposals`(구현 계약) ------------
 
 def _seeded_issue(conn):
-    """시안 시드 이슈 — 결정 넷(묶음 1 · 직접 답할 결정 1 · 숫자 기본값 2)."""
+    """시안 시드 이슈 — 결정 넷(묶음 1 · 글 권장만 있는 결정 1 · 숫자 기본값 2)."""
     import issues
     iid = tracker.create(conn, "결정 화면 시험 — 묶음 결정 넷", size="S")
     for t in open(_SEED_LINES, encoding="utf-8").read().splitlines():
@@ -288,7 +288,7 @@ def _bulk_fields(conn, ids):
     import decisions as dmod
     out = []
     for did in ids:
-        p = dmod.decision_model(tracker.get_decision(conn, did))["proposal"]
+        p = dmod.decision_model(tracker.get_decision(conn, did))["suggest"]
         out.append(f"{did}:{'b' if p['kind'] == 'bundle' else p['opt']}")
     return out
 
@@ -319,7 +319,7 @@ def test_accept_proposals_answers_each_and_logs_one_line(conn, monkeypatch):
     assert tracker.get_decision(conn, d2)["state"] == "open"
     logs = [e["text"] for e in tracker.logs(conn, iid) if e["text"].startswith("[모두 제안대로]")]
     assert logs == [f"[모두 제안대로] 3건 — {iid}.1 · {iid}.3 · {iid}.4"]
-    assert resumed == [(iid, {"by": "user", "source": "answer"})]     # 재개는 끝에 한 번
+    assert resumed == [(iid, {"by": "user", "source": "answer", "dids": [d1, d3, d4]})]     # 재개는 끝에 한 번
 
 
 def test_accept_proposals_skips_answered_changed_and_foreign(conn, monkeypatch):
@@ -330,16 +330,18 @@ def test_accept_proposals_skips_answered_changed_and_foreign(conn, monkeypatch):
     d1, d2, d3, d4 = ids
     other = tracker.create(conn, "남의 이슈", size="S")
     fd = tracker.add_decision(conn, other, title="남", body="b", options=["가", "나"], default_opt=1)
+    none = tracker.add_decision(conn, iid, title="제안 없음", body="", options=["가", "나"])
     tracker.answer_decision(conn, d3, answer="2) 표지 없이", answer_opt=2, by="user")
     code, obj, _loc = dmod.handle_accept_proposals(iid, {"d": [
         f"{d3}:1",          # 이미 답했다 — 덮지 않는다
         f"{d4}:1",          # 화면이 본 제안(1)과 서버의 제안(3)이 다르다
-        f"{d2}:1",          # 제안이 없는 결정(직접 답할 결정)
+        f"{d2}:2",          # 글 권장(1)과 다른 번호
+        f"{none}:1",        # 제안이 없는 결정(직접 답할 결정)
         f"{fd}:1",          # 남의 이슈 결정
         "x:1",              # 형식 밖
     ]})
     assert code == 200 and obj["ok"] == []
-    assert [f["id"] for f in obj["fail"]] == [d3, d4, d2, fd]
+    assert [f["id"] for f in obj["fail"]] == [d3, d4, d2, none, fd]
     assert tracker.get_decision(conn, d3)["answer_opt"] == 2
     assert tracker.get_decision(conn, d4)["state"] == "open"
     assert tracker.get_decision(conn, fd)["state"] == "open"
@@ -454,17 +456,20 @@ def _card(conn, iid):
 def test_card_orders_proposals_bulk_then_direct(conn):
     """결정 21 — 「제안이 있는 결정 N」 → 일괄 줄 → 「직접 답할 결정 N」. 일괄 단추는 이슈에 하나(결정 6)."""
     iid, ids = _seeded_issue(conn)
+    none = tracker.add_decision(conn, iid, title="제안 없음", body="", options=["가", "나"])
     h = _card(conn, iid)
-    a, bulk, b = h.index("제안이 있는 결정 3"), h.index("모두 제안대로</button>"), h.index("직접 답할 결정 1</h3>")
-    assert a < h.index(f'id="d{ids[0]}"') < h.index(f'id="d{ids[3]}"') < bulk < b < h.index(f'id="d{ids[1]}"')
-    assert h.count("모두 제안대로</button>") == 1 and h.count('class="btn primary') == 1
+    btn = "제안대로 4건 보내기</button>"
+    a, bulk, b = h.index("제안이 있는 결정 4"), h.index(btn), h.index("직접 답할 결정 1</h3>")
+    assert a < h.index(f'id="d{ids[0]}"') < h.index(f'id="d{ids[3]}"') < bulk < b < h.index(f'id="d{none}"')
+    assert h.count(btn) == 1 and h.count('class="btn primary') == 1
     assert 'class="card dz"' in h and 'id="idec"' in h and 'data-grace="10"' in h
-    # 일괄 폼은 화면이 「든다」고 보인 결정만 싣는다(결정 7) — 직접 답할 결정(2번)은 없다
-    form = h[h.index('class="bulkf"'):h.index("모두 제안대로</button>")]
+    # 일괄 폼은 화면이 「든다」고 보인 결정만 싣는다(결정 7) — 글 권장만 있는 2번도 들고(#20056 판단 1) 제안 없는
+    # 결정은 없다
+    form = h[h.index('class="bulkf"'):h.index(btn)]
     assert f'action="/issues/{iid}/decisions/accept-proposals"' in h
     assert f'value="{ids[0]}:b"' in form and f'value="{ids[2]}:1"' in form and f'value="{ids[3]}:3"' in form
-    assert f'value="{ids[1]}:' not in form
-    assert "은 직접 답할 결정이라 빠진다" in h and "다 답해도 세션은 띄우지 않는다(이어 발사 꺼짐)" in h
+    assert f'value="{ids[1]}:1"' in form and f'value="{none}:' not in form
+    assert "은 제안이 없어 빠진다" in h and "다 답해도 세션은 띄우지 않는다(이어 발사 꺼짐)" in h
 
 
 def test_proposal_row_collapses_to_one_line(conn):
@@ -497,14 +502,18 @@ def test_status_quo_has_no_number(conn):
 
 def test_direct_answer_row_is_expanded_with_reason(conn):
     """결정 4·7·16 — 제안 없는 결정은 「직접 답할 결정」 알약 + 이유 한 줄 + 배경 전문 + 선택지 펼침."""
-    iid, ids = _seeded_issue(conn)
-    r2 = _row_html(_card(conn, iid), ids[1])
-    assert "직접 답할 결정</span>" in r2 and "priority_high" in r2
-    assert "세션은 1번을 권하지만 기본값을 두지 않았다 — 눈으로 승인할 결정이라 「모두 제안대로」에 들지 않는다." in r2
-    assert '<span class="lbl2">배경</span> 실측(10-23): dnf install python3.11' in r2
-    assert "details class=\"more\"" not in r2                       # 접지 않는다
-    assert '<span class="dtag rec">세션 권장</span>' in r2
-    assert "제안대로 답</button>" not in r2
+    import issues
+    iid = tracker.create(conn, "제안 없음", size="S")
+    t = (f"{tracker.DECISION_PREFIX} 벽지 무늬 — 창이 북쪽이다 — 1) 줄무늬 (권장) 2) 민무늬 (권장) 3) 꽃무늬"
+         " · 기본값(답 없으면): 없음 — 기다린다")
+    issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, t), t)
+    r = _row_html(_card(conn, iid), tracker.decisions(conn, iid)[0]["id"])
+    assert "직접 답할 결정</span>" in r and "priority_high" in r
+    assert "세션이 제안을 남기지 않았다" in r and "하나를 골라 답한다" in r
+    assert '<span class="lbl2">배경</span> 창이 북쪽이다' in r
+    assert "details class=\"more\"" not in r                        # 접지 않는다
+    assert r.count('<span class="dtag rec">세션 권장</span>') == 2     # 권장이 둘이면 제안이 아니다(#20056 판단 2)
+    assert "제안대로 답</button>" not in r
 
 
 def test_bundle_row_radios_and_combination_answer(conn):
@@ -537,13 +546,30 @@ def test_wait_switch_states(conn):
 
 
 def test_single_proposal_button_name(conn):
-    """결정 10 — 제안이 1건이면 「제안대로」."""
+    """한 건이어도 단추는 몇 건이 나가는지 말한다(#20056 판단 14)."""
     iid = tracker.create(conn, "한 건", size="S")
     import issues
     t = f"{tracker.DECISION_PREFIX} 리포트 파일 위치 — 1) evidence/ 아래 2) docs/ 아래 · 기본값(답 없으면): 1"
     issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, t), t)
     h = _card(conn, iid)
-    assert ">제안대로</button>" in h and "모두 제안대로" not in h
+    assert ">제안대로 1건 보내기</button>" in h and "모두 제안대로" not in h
+
+
+def test_parked_decision_stays_out_of_bulk(conn):
+    """#20056 판단 21·30 — 밀어 둔 결정은 제안이 있어도 일괄에 안 든다. 따로 묶여 하나씩은 답할 수 있고, 일괄 줄이 그대로 둔다고
+    말한다. 되올리면 다시 든다. 밀어 둔 것뿐이면 일괄 단추가 없다."""
+    iid, ids = _seeded_issue(conn)
+    assert tracker.defer_decision(conn, ids[0], True)
+    h = _card(conn, iid)
+    form = h[h.index('class="bulkf"'):h.index("제안대로 3건 보내기</button>")]
+    assert f'data-did="{ids[0]}"' not in form and all(f'data-did="{i}"' in form for i in ids[1:])
+    assert "제안이 있는 결정 3</h3>" in h and "은 그대로 둔다" in h[h.index("bulkm"):]
+    assert h.index("밀어 둔 결정 1</h3>") < h.index(f'id="d{ids[0]}"') and "제안대로 답" in h[h.index("밀어 둔 결정 1</h3>"):]
+    assert tracker.defer_decision(conn, ids[0], False)
+    assert "제안대로 4건 보내기</button>" in _card(conn, iid) and "밀어 둔 결정" not in _card(conn, iid)
+    for i in ids:
+        tracker.defer_decision(conn, i, True)
+    assert "bulkf" not in _card(conn, iid) and "밀어 둔 결정 4</h3>" in _card(conn, iid)
 
 
 def test_no_bulk_when_no_proposal(conn):
@@ -558,7 +584,7 @@ def test_no_bulk_when_no_proposal(conn):
 
 def test_decisions_page_open_view_is_a_list_without_forms(conn):
     """이슈 #2403 판단 1·39 — /decisions 열림 보기는 목록만이다(결정 14·#2389 의 같은 결정 행·일괄 줄은 걷었다). 답 폼·일괄
-    줄·채운 단추가 없고, 이슈 줄은 대화 화면 결정 카드로 간다. 답 단추·「모두 제안대로」는 이슈 상세 결정 카드에 그대로다."""
+    줄·채운 단추가 없고, 이슈 줄은 대화 화면 결정 카드로 간다. 답 단추·「제안대로 n건 보내기」는 이슈 상세 결정 카드에 그대로다."""
     import decisions as dmod
     iid, ids = _seeded_issue(conn)
     h = dmod.render_page("tok", {})

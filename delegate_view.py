@@ -285,7 +285,7 @@ def _run_line(b):
     if k == "run":
         st = f'<span class="st run">{ui.icon("progress_activity")}묶음 도는 중</span>'
     elif k == "stall":
-        st = (f'<a class="st bad" href="{ui.addr("/")}">{ui.icon("warning")}묶음 멈춤 — 지금 화면에서 이어 실행</a>')
+        st = (f'<a class="st bad" href="{ui.addr("/")}">{ui.icon("warning")}묶음 멈춤 — 지금 화면에서 다시 띄우기</a>')
     elif k == "pending":
         st = '<span class="st">묶음 — 세션 상태 모으는 중</span>'
     else:

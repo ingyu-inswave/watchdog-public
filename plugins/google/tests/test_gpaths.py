@@ -51,7 +51,7 @@ def test_legacy_file_is_used_when_state_missing(gp):
 
 
 def test_state_path_when_neither_exists(gp):
-    assert gp.state_path("gtasks_token.json") == os.path.join(gp.STATE_DIR, "gtasks_token.json")
+    assert gp.state_path("gchat_token.json") == os.path.join(gp.STATE_DIR, "gchat_token.json")
 
 
 def test_state_dir_default_is_watchdog_google(tmp_path, monkeypatch):

@@ -230,6 +230,12 @@ def unfinished(pans: list[Pan]) -> list[Pan]:
     return [p for p in pans if p.state not in _DONE_STATES]
 
 
+def all_waiting(pans: list[Pan]) -> list[Pan]:
+    """안 끝난 판이 모두 기다림이면 그 판들, 아니면 [] — 비지 않으면 장부가 예약이다(`reserve`)."""
+    left = unfinished(pans)
+    return left if all(p.state == "기다림" for p in left) else []
+
+
 def current(pans: list[Pan]) -> Pan | None:
     """진행 판, 없으면 state 가 "" 인 첫 판."""
     return (next((p for p in pans if p.state == "진행"), None)
@@ -416,9 +422,22 @@ def _line(p: Pan) -> str:
     return f"- 판 {p.k}/{p.n}{name} — {describe(p)}"
 
 
-def apply(conn, iid: int, k: int, value: str) -> tuple[int, str]:
+def _end_row_resv(conn, iid: int, before: list[Pan], after: list[Pan], *, commit: bool = True) -> None:
+    """장부가 바뀌어 뜻을 잃은 이슈 행 예약을 비운다(이슈 #20018). 장부가 예약이면 장부가 이기고, 남으면 장부 예약이 끝난 뒤 옛 날짜가
+    되살아난다. 마지막 판이 끝났으면 닫을 차례라 그날 뜰 일이 없다. 이미 다 끝난 장부 위의 예약은 사람이 그 뒤에 잡은 것이라 둔다."""
+    if all_waiting(after):
+        tracker.resv_clear(conn, iid, commit=commit)
+    elif unfinished(before) and not unfinished(after):
+        gone = tracker.resv_clear(conn, iid, commit=commit)
+        if gone:
+            tracker.add_log(conn, iid, f"{LOG_TAG} 판이 모두 끝나 {gone[0][5:]} 예약을 걷었다", commit=commit)
+
+
+def apply(conn, iid: int, k: int, value: str, *, commit: bool = True) -> tuple[int, str]:
     """판 k 의 상태 줄을 `value` 로 바꾼다(`없음` 이면 지운다). 근거가 없으면 409, 문법 밖이면 400 평문.
-    바꾸면 이슈 로그에 `LOG_TAG` 한 줄. 같은 값이면 쓰지도 로그를 남기지도 않는다."""
+    바꾸면 이슈 로그에 `LOG_TAG` 한 줄. 같은 값이면 쓰지도 로그를 남기지도 않는다.
+    장부가 예약이 됐거나 마지막 판이 끝났으면 이슈 행에 적은 예약은 비운다(`_end_row_resv`).
+    `commit=False` 면 커밋하지 않는다 — 부르는 쪽(`resvact`)이 쓰기 잠금을 쥐고 다른 쓰기와 묶는다."""
     row = tracker.get(conn, iid)
     if row is None:
         return 404, f"없는 이슈다: #{iid}"
@@ -461,9 +480,10 @@ def apply(conn, iid: int, k: int, value: str) -> tuple[int, str]:
     after = parse_ledger(new_body)
     now = next(p for p in after if p.k == k)
     if new_body != body:
-        if not tracker.update(conn, iid, body=new_body):
+        if not tracker.update(conn, iid, body=new_body, commit=commit):
             return 500, f"본문을 바꾸지 못했다: #{iid}"
-        tracker.add_log(conn, iid, f"{LOG_TAG} 판 {k}: {describe(target)} → {describe(now)}")
+        tracker.add_log(conn, iid, f"{LOG_TAG} 판 {k}: {describe(target)} → {describe(now)}", commit=commit)
+    _end_row_resv(conn, iid, pans, after, commit=commit)
     return 200, "\n".join([f"pan #{iid} 판 {k}: {describe(now)}"] + [_line(p) for p in after])
 
 
@@ -484,7 +504,8 @@ def handle_api(iid: int, k: str, value: str) -> tuple[int, str]:
 
 # ── 예약 사건과 옛 기다림 보류 ─────────────────────────────────────────
 
-# 남은 판이 모두 기다림이 됐다 — `issues._handoff_wait_until` 이 남긴다(detail `<판>:<날짜>`). 이슈 상태는 쓰지 않는다(이슈 #20018).
+# 예약이 섰다 — 남은 판이 모두 기다림이 됐거나(`issues._handoff_wait_until`) 사람이 잡았다(`resvact`). detail 은 `<판>:<날짜>`, 장부 없는
+# 예약은 `0:<날짜>` 다. 이슈 상태는 쓰지 않는다(이슈 #20018).
 # 아래 옛 이름을 다시 쓰지 마라 — 사람 보류 위에 세션이 예약을 걸면 그 보류가 우리 것으로 읽혀 그날 풀린다.
 RESV_ON_EV = "resv_on"
 # 판 기다림 때문에 이슈를 보류로 내렸다·풀었다(이슈 #1779 D3). 내림은 더 쓰지 않는다 — 옛 기록으로 남은 보류를 가르는 데만 읽는다.
@@ -579,9 +600,11 @@ def mark_landed(conn, mr_row, sha: str) -> str:
         return ""
     if not tracker.update(conn, iid, body=new_body):
         return _cannot("본문을 바꾸지 못했다")
-    now = next(p for p in parse_ledger(new_body) if p.k == k)
+    after = parse_ledger(new_body)
+    now = next(p for p in after if p.k == k)
     line = f"{LOG_TAG} 판 {k}: {describe(target)} → {describe(now)} (큐 {mr_row['id']} 착지)"
     tracker.add_log(conn, iid, line)
+    _end_row_resv(conn, iid, pans, after)
     return line
 
 

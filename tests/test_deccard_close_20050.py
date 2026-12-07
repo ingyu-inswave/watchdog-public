@@ -1,5 +1,8 @@
 """결정 답을 보내면 대화 결정 카드가 바로 닫힌다(이슈 #20050) — 열린 결정이 더 있으면 바로 다음 장, 없으면 카드를 닫고 그 답은 카드 밖
-줄(`.dc-outs`)에서 10초 되돌리기·지금 보내기·올린 양·저장됨·못 보냄을 보인다. 실제 스크립트를 브라우저에서 시계를 멈춰 놓고 잰다."""
+줄(`.dc-outs`)에서 10초 되돌리기·지금 보내기·올린 양·저장됨·못 보냄을 보인다. 실제 스크립트를 브라우저에서 시계를 멈춰 놓고 잰다.
+
+장마다 바로 보내는 길이라 밀어 두지 않은 결정은 하나이고 나머지 둘은 밀어 두었다 — 여럿을 골라 한 번에 보내는 길(이슈 #20056)과 「제안대로
+고르기」는 tests/test_deccard_answer_all_20056.py 가 잰다."""
 import json
 import os
 import subprocess
@@ -81,17 +84,6 @@ const S = {
     await t.page.evaluate(() => window.dispatchEvent(new Event('pagehide'))); await t.run(20000);
     r.posts = t.log.posts.length; r.end = await t.st(); return [t, r];
   },
-  async bulk() {                                                   /* 제안대로 3건 — 바로 닫히고, 되돌리면 누른 장이 다시 선다 */
-    const t = await open('#dec-' + B); const r = {};
-    await t.hit('[data-dc-all]'); r.closed = await t.st(); await t.hit('[data-dc-undo]'); r.undo = await t.st();
-    await t.run(700); t.log.say = 'half'; await t.hit('[data-dc-all]'); await t.run(10100); r.half = await t.st();
-    await t.run(2100); r.after = await t.st(); await t.hit('[data-dc-reopen]'); r.reopen = await t.st(); r.posts = t.log.posts.length; return [t, r];
-  },
-  async touched() {                                                /* 손댄 결정이 남으면 카드는 그 장으로 */
-    const t = await open(); const r = {};
-    await t.page.evaluate((d) => document.querySelector(`input[name=d${d}_opt][value="2"]`).click(), C);
-    await t.hit('[data-dc-all]'); r.st = await t.st(); return [t, r];
-  },
   async fail() {                                                   /* 끊김 — 어느 결정인지와 까닭, 다시 열면 쓰던 답 그대로 */
     const t = await open(); const r = {}; t.log.say = 'bad';
     await t.page.fill('[data-dc-text]', '내 글'); await t.hit('[data-dc-go]'); await t.run(10100); r.bad = await t.st();
@@ -105,7 +97,8 @@ const S = {
   },
   async leave() {                                                  /* 줄 셋이 도는 중에 떠난다 — 저마다 beacon 하나, 뒤에 다시 안 나간다 */
     const t = await open(); const r = {};
-    await t.hit('[data-dc-go]'); await t.run(700); await t.hit('[data-dc-go]'); await t.run(700);
+    await t.hit('[data-dc-go]'); await t.run(700); await t.page.evaluate((d) => document.querySelector(`input[name=d${d}_opt][value="1"]`).click(), B);
+    await t.hit('[data-dc-go]'); await t.run(700);
     await t.page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); window.dispatchEvent(new Event('pagehide')); });
     r.st = await t.st(); t.log.done.add(A); t.log.done.add(B); await t.run(20000); r.end = await t.st(); r.posts = t.log.posts.length; return [t, r];
   },
@@ -141,6 +134,8 @@ console.log(JSON.stringify(out));
 def got(conn, live, tmp_path):  # noqa: F811
     iid = tracker.create(conn, "결정 셋", size="S")
     ids = [tracker.add_decision(conn, iid, title=t, body="배경", options=["가 안", "나 안"], default_opt=1) for t in ("첫째", "둘째", "셋째")]
+    for did in ids[1:]:
+        tracker.defer_decision(conn, did, True)
     conn.commit()
     _code, card = live.get(f"/issues/{iid}/talk/deccard")
     page = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
@@ -175,16 +170,6 @@ def test_card_closes_at_once_and_the_row_outside_carries_the_answer(got):
     w = r["now"]
     assert not w["closed"]["on"] and w["fast"] == 0 and "저장됨" in w["saved"]["rows"][0] and w["saved"]["btns"] == [[]]
     assert w["posts"] == 1 and w["end"]["beacons"] == 0 and w["end"]["rows"] == [] and w["end"]["end"].startswith("결정 3건 답함")
-
-    k = r["bulk"]
-    assert not k["closed"]["on"] and k["closed"]["rows"] == ["제안대로 3건 답함 10초 뒤 보냄"]
-    assert (k["undo"]["did"], k["undo"]["rows"], k["undo"]["left"]) == (b, [], "3")
-    assert "제안대로 1건 저장됨" in "".join(k["half"]["rows"])
-    assert [x.split(" — ")[0] for x in k["after"]["rows"]] == [f"{n(2)} 「둘째」 다른 곳에서 이미 답했다", f"{n(3)} 「셋째」 못 보냈다"]
-    assert "제안이 바뀌었다" in k["after"]["rows"][1]
-    assert k["reopen"]["did"] == c and "제안이 바뀌었다" in k["reopen"]["msg"] and k["posts"] == 1
-
-    assert r["touched"]["st"]["did"] == c and r["touched"]["st"]["rows"] == ["제안대로 2건 답함 · 손댄 1건은 빠짐 10초 뒤 보냄"]
 
     f = r["fail"]
     assert f["bad"]["rows"] == [f"{n(1)} 「첫째」 못 보냈다 — 서버가 막았다"] and f["bad"]["did"] == b and f["stays"] == 1

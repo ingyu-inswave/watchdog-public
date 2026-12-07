@@ -72,11 +72,11 @@ def test_sends_survive_leaving_right_after_the_press():
       [['/a','x=1'],['/b',big]].forEach(function(q){ S.defer(form('/f',''), {posts:[{action:q[0],data:q[1]}], text:'t'}); W.advance(10000); });
       return W.calls.map(function(c){ return c.o.keepalive; });""")
     assert r == [True, False]
-    assert str(ui.DECCARD_JS).count("keepalive: small(") == 2 and "credentials:'same-origin',keepalive:true," in ui.DECIDE_JS
+    assert "keepalive: small(body)" in ui.DECCARD_JS and "keepalive: !plain && small(body)" in ui.DECCARD_JS and "credentials:'same-origin',keepalive:true," in ui.DECIDE_JS
 
 
 def test_other_deferred_actions_have_no_send_now():
-    """밀기 동작(이어 실행·보관·할 일)은 합격선 밖이다 — `now` 를 안 주면 단추도 없다."""
+    """밀기 동작(다시 띄우기·보관·할 일)은 합격선 밖이다 — `now` 를 안 주면 단추도 없다."""
     r = _swipe("""var S = boot(SRC); S.defer(form('/f',''), {text:'t'});
       return W.body.children[0].children.map(function(x){ return x.textContent; });""")
     assert r == ["t", "되돌리기"]

@@ -469,8 +469,11 @@ class _Link:
         with self._lk:
             if not self.closed_reason:
                 self.closed_reason = "ended"
+            why = self.closed_reason
             live = list(self.streams.values())
             self.streams.clear()
+        # 연결이 닫히면 받던 요청이 모두 끊긴다 — 그 사실이 기록에 없으면 사외 길 브라우저의 실패를 콘솔 기록으로 가를 수 없다(이슈 #20064)
+        self.client._note(f"사외 길 연결이 닫혔다({why}) — 받던 요청 {len(live)}건을 끊었다")
         for st in live:
             st.abort()
         try:

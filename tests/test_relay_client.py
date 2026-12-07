@@ -597,6 +597,8 @@ def test_three_bad_sigs_close_link(env):
     assert env.calls == []
     assert [link.cancel_why(s) for s in (1, 2, 3)] == ["bad_sig"] * 3
     assert state_is(c, "down")
+    # 연결 닫힘과 그때 끊은 요청 수가 ops.log 에 남는다(이슈 #20064 — 닫힘이 기록에 없어 사외 길 그림 실패를 못 갈랐다)
+    assert wait_until(lambda: any(line.startswith("사외 길 연결이 닫혔다(bad_requests)") for line in env.logs))
 
 
 def test_user_id_change_over_the_wire_cancelled(env):

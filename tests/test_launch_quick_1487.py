@@ -543,12 +543,12 @@ def test_marked_round_is_ended_machine_and_its_stall_is_none(conn, marked):
 
 
 def test_marked_round_now_row_links_instead_of_posting(conn, marked):
-    """둘째 — 지금 다음 할 일 행의 「이어 실행」은 POST 가 아니라 `/issues/N#launch` 링크다(상세 발사 폼)."""
+    """둘째 — 지금 다음 할 일 행의 「다시 띄우기」는 POST 가 아니라 `/issues/N#launch` 링크다(상세 발사 폼)."""
     r = now_model.build(conn, now=NOW)["stall"][0]
     d = na.decide([{"kind": "stall", "iid": marked, "title": r["title"], "wait_min": r.get("stall_min"), "row": r}])
     d["iid"] = marked
     h = nv.row_html(d, token="T")
-    assert f'href="/issues/{marked}#launch"' in h and 'action="/sessions/launch"' not in h
+    assert f'href="/issues/{marked}#launch"' in h and 'action="/sessions/launch"' not in h and "다시 띄우기" in h
 
 
 def test_stale_sessions_launch_post_now_goes_to_the_head_line(conn, marked, monkeypatch):

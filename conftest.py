@@ -673,15 +673,11 @@ def _isolate_state_backup(tmp_path, monkeypatch):
     담는 쪽도 격리가 필요하다: `backup()` 은 `tracker.DB_PATH`·
     `issue_file.FILES_DIR` 을 **호출 시점에** 읽으므로(그 모듈의 `sources()`)
     위의 `_isolate_tracker_db`·`_isolate_files_dir` 이 이미 원본을 임시로
-    돌려놓지만, **목적지와 `GTASKS_MAP_PATH` 는 이 픽스처 말고는 아무도 안
-    막는다.** 매핑 DB 는 google 플러그인 도구(`plugins/google/gapi/gtasks.py`)의 파일이라 왓치독
-    쪽 autouse 가 하나도 안 걸려 있다 — 안 막으면 그물이 이 머신의 실제 구글
-    Tasks 매핑 446행을 읽고, 그 순간 결과가 머신 상태에 매인다."""
+    돌려놓지만, **목적지와 얼어붙은 이력 트리는 이 픽스처 말고는 아무도 안
+    막는다.**"""
     monkeypatch.setattr(state_backup, "BACKUP_DIR",
                         str(tmp_path / "backup-test"))
-    monkeypatch.setattr(state_backup, "GTASKS_MAP_PATH",
-                        str(tmp_path / "gtasks-map-test.db"))
-    # 얼어붙은 이력 트리(이슈 #1096)도 같은 처지다 — 쓰던 잡이 143 으로 가 이 경로를 든 다른 모듈이
+    # 얼어붙은 이력 트리(이슈 #1096) — 쓰던 잡이 143 으로 가 이 경로를 든 다른 모듈이
     # 없으니, 안 막으면 시드가 라이브 `~/.watchdog/nightly`·`docs-stale` 에 파일을 떨군다.
     monkeypatch.setattr(state_backup, "NIGHTLY_DIR", str(tmp_path / "nightly-test"))
     monkeypatch.setattr(state_backup, "DOCS_STALE_DIR", str(tmp_path / "docs-stale-test"))

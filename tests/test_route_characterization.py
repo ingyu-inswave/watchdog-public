@@ -186,6 +186,12 @@ for _p in ("/issues/flow", "/issues/{id}/panel", "/merge/strip"):
 # ── 이슈 #20018 판 3: 진단 조각 신설 — 들이기 전엔 404 였다 ──
 ALLOW["GET /issues/{id}/diag [anon]"] = ("#20018 — 지금 화면 시트의 진단 조각", {"status": 200, "ctype": "text/html"})
 
+# ── 이슈 #20018 판 4: 예약 창 신설 — 들이기 전엔 GET·POST 다 404 였다. 빈 폼은 모르는 동작이라 400 까닭 화면이다 ──
+ALLOW["GET /issues/{id}/resv [anon]"] = ("#20018 — 예약 창", {"status": 200, "ctype": "text/html", "marker": "관제소 · 예약 띄우기"})
+for _p in ("resv", "resv/"):
+    ALLOW[f"POST /issues/{{id}}/{_p} [token]"] = ("#20018 — 예약 걸기·변경·취소",
+                                                   {"status": 400, "ctype": "text/html", "marker": "관제소 · 예약"})
+
 # ── 이슈 #1180: 「이 이슈로 돌아가기」가 카드 속 전폭 단추에서 글 링크(`<p class="meta">`)로 — 오류 화면에
 # 첫 `<div class="card">` 가 없어져 표식이 제목만 남는다. 상태·형식은 그대로다 ──
 for _k, _t, _st in (("archive", "이슈", 400), ("archive/", "이슈", 400), ("attach-form", "이슈", 404),
@@ -237,6 +243,8 @@ GET_PATHS = [
     "/sessions/talk",
     # 이슈 #20018 판 3 — 지금 화면 시트의 진단 조각. 골든 값은 들이기 전 코드의 응답(404)이다
     "/issues/{id}/diag",
+    # 이슈 #20018 판 4 — 예약 창. 골든 값은 들이기 전 코드의 응답(404)이다
+    "/issues/{id}/resv",
     # 이슈 #2406 W1 — 서비스 워커. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sw.js",
 ]
@@ -290,7 +298,7 @@ POST_FORM = [
     "/issues/{id}/next", "/issues/{id}/date", "/issues/{id}/sched",
     "/issues/{id}/parent", "/issues/{id}/reinterpret", "/issues/{id}/pin", "/issues/{id}/req",
     "/issues/{id}/merge-rollback", "/issues/{id}/followup",
-    "/issues/{id}/delete", "/issues/{id}/dep", "/issues/{id}/verdict",
+    "/issues/{id}/delete", "/issues/{id}/dep", "/issues/{id}/verdict", "/issues/{id}/resv",
     "/issues/{id}/summary", "/issues/{id}/archive", "/issues/{id}/unarchive",
     "/issues/{id}/split", "/issues/{id}/no-such-action", "/issues",
     "/meetings/upload", "/meetings/m1/rerun", "/meetings/m1/delete",

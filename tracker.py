@@ -414,6 +414,7 @@ CREATE INDEX IF NOT EXISTS idx_merge_new ON issue_merge(new_issue_id);
 CREATE TABLE IF NOT EXISTS issue_merge_src (
   merge_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
   prev_state TEXT NOT NULL,
+  resv_at TEXT NOT NULL DEFAULT '', resv_cond TEXT NOT NULL DEFAULT '', resv_woke TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (merge_id, issue_id));
 CREATE TABLE IF NOT EXISTS project (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1065,6 +1066,13 @@ _MIGRATE_COLS = {
         ("assignee", "TEXT NOT NULL DEFAULT ''"),
         ("closed_login", "TEXT NOT NULL DEFAULT ''"),
         ("sync_seq", "INTEGER"),
+        # 장부 없는 예약(이슈 #20018) — 그날 08:00 에 관제소가 띄운다. resv_at='YYYY-MM-DD'('' = 없음) · resv_cond=뜨면 먼저 잴 것
+        # (비어도 된다) · resv_woke=깨웠는데 안 뜬 까닭(`blocked: …`·`backstop`, '' = 아직 안 깨웠다). 판 장부로 말할 수 있는 예약은
+        # 장부에 있고 둘이 함께 있으면 장부가 이긴다(`reserve`). 쓰는 함수는 `resv_set`·`resv_clear`·`resv_woke` 셋뿐이다 — `_EDITABLE`
+        # 에 넣으면 날짜 꼴 검사가 우회된다. 이 PC 의 칸이라 팀 서버와 주고받지 않는다(`teamschema.SHARED_ISSUE_FIELDS` 에 없다).
+        ("resv_at", "TEXT NOT NULL DEFAULT ''"),
+        ("resv_cond", "TEXT NOT NULL DEFAULT ''"),
+        ("resv_woke", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 로그 출처(이슈 #619 7단계) — `issue_log` 에는 행위자 칸이 **전혀** 없어서,
     # 사람이 상세 화면에서 친 로그와 세션이 `bin/issue-log` 로 남긴 로그가 DB
@@ -1267,6 +1275,12 @@ _MIGRATE_COLS = {
         ("can_answer", "INTEGER NOT NULL DEFAULT 0"),
         ("seen_at", "TEXT"),
         ("late_why", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    # 합칠 때 원본에 서 있던 장부 없는 예약(이슈 #20018) — 원본이 닫히며 비므로 롤백이 여기서 되살린다. 옛 행은 빈 값(예약 없음)이다.
+    "issue_merge_src": (
+        ("resv_at", "TEXT NOT NULL DEFAULT ''"),
+        ("resv_cond", "TEXT NOT NULL DEFAULT ''"),
+        ("resv_woke", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_dep": (
         # AI 제안 의존(이슈 #703) — 1 이면 아직 사람이 승인 안 한 제안이다.
@@ -2497,6 +2511,8 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
             sets.append("rank=?")
             vals.append(None)
             if prev_state != "done":
+                # 장부 없는 예약도 같은 까닭으로 비운다(이슈 #20018) — 몇 달 뒤 다시 연 이슈가 옛 날짜로 뜨면 안 된다.
+                sets.append("resv_at='', resv_cond='', resv_woke=''")
                 # 재개 대기 표식 넷과 손 발사 표식(`WAIT_TAGS_DROPPED_ON_DONE` — 결정 재개
                 # `wait:decision`·push 재개 `wait:push`·머지 재개
                 # `wait:merge`·판 밖 발사 대기 `wait:slot`, 띄우지 말라는
@@ -2589,8 +2605,8 @@ def set_owner_hint(conn, iid, hint="claude"):
     return None
 
 
-def add_issue_tag(conn, iid, tag):
-    """태그 하나를 조건부로 붙인다 — 붙였으면 True(이슈 #580).
+def add_issue_tag(conn, iid, tag, *, commit=True):
+    """태그 하나를 조건부로 붙인다 — 붙였으면 True(이슈 #580). `commit=False` 면 부르는 쪽 트랜잭션에 든다(`claim_issue_tag` 도 같다).
 
     이미 있거나 이슈가 `done` 이면 아무것도 안 바꾸고 False 다. 비교는 `instr`
     로 쉼표까지 끼운 태그 전체를 본다 — `LIKE` 는 ASCII 대소문자를 안 가리고
@@ -2602,11 +2618,12 @@ def add_issue_tag(conn, iid, tag):
         " ELSE tags || ',' || ? END"
         " WHERE id = ? AND instr(',' || tags || ',', ',' || ? || ',') = 0"
         " AND state <> 'done'", (tag, tag, iid, tag))
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 
-def claim_issue_tag(conn, iid, tag):
+def claim_issue_tag(conn, iid, tag, *, commit=True):
     """태그 하나를 조건부로 뗀다 — 뗐으면 True(이슈 #580, 설계서 8.1 선점).
 
     한 문장짜리 조건부 UPDATE 라 두 연결이 같은 태그를 떼면 한쪽만 1행을
@@ -2618,7 +2635,8 @@ def claim_issue_tag(conn, iid, tag):
         " ',' || ? || ',', ','), ',')"
         " WHERE id = ? AND instr(',' || tags || ',', ',' || ? || ',') > 0",
         (tag, iid, tag))
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 
@@ -3170,7 +3188,8 @@ def launch_queue(conn, limit=2):
     #   ⑪ `batch._wake_same_issue`(이슈 #1779) — 부르는 쪽이 길을 넘긴다. 옵션은 `_decision_resume_opts` 다.
     #      착지 깨우기 `batch._resume_self` 는 자기 머지를 기다린다고 건 이슈면 `by="own"`, 판 장부만 있으면
     #      `by="event"` 다(닫힘·보류는 그 함수가 거른다). 날짜 깨우기 `batch.wake_waiting_pans`(배치 잡 「판 깨우기」)는
-    #      `by="date"` 다 — 판 기다림이 세운 옛 보류(`pan_ledger.wait_hold_is_ours`)만 진행으로 되돌린 뒤 부른다.
+    #      `by="date"` 다 — 기다림 판의 날짜와 이슈 행에 적은 예약(이슈 #20018)을 같은 자리가 띄운다. 판 기다림이 세운
+    #      옛 보류(`pan_ledger.wait_hold_is_ours`)만 진행으로 되돌린 뒤 부른다.
     #   세션 목록 「띄우기 ▸」(`sessionlist.handle_launch`)와 이슈 상세의 한 번 누름은 이 함수가 아니라 손 발사 길
     #   `issues._quick_launch` 를 탄다(이슈 #1487) — 문을 지나지 않는다.
     arch, arch_day = archive_visible()
@@ -3368,6 +3387,38 @@ def _clear_returned_archive(conn, iid, day=None):
         (int(iid), day or today_str()))
 
 
+def resv_set(conn, iid, at, cond, *, commit=True):
+    """장부 없는 예약을 적는다(이슈 #20018) — 세 칸을 한 번에 쓰고 `resv_woke` 는 비운다. 썼으면 True, 정규형 날짜가 아니거나 없는
+    이슈면 False. 걸어도 되는 이슈와 날짜인지는 부르는 쪽이 본다."""
+    if not _is_day(at):
+        return False
+    cur = conn.execute("UPDATE issue SET resv_at=?, resv_cond=?, resv_woke='', updated=? WHERE id=?",
+                       (at, cond or "", _now(), int(iid)))
+    if commit:
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def resv_clear(conn, iid, *, at=None, commit=True):
+    """장부 없는 예약을 비우고 앞 값 `(날짜, 조건)` 을 준다. 없었으면 아무것도 안 쓰고 None. 읽은 그 날짜일 때만 비운다 — 둘이 함께
+    부르면 한쪽만 값을 받고, 그새 다시 잡은 예약은 안 지운다. `at` 을 주면 예약이 그 날짜일 때만이다."""
+    r = conn.execute("SELECT resv_at, resv_cond FROM issue WHERE id=? AND resv_at<>''", (int(iid),)).fetchone()
+    if r is None or (at is not None and r["resv_at"] != at):
+        return None
+    cur = conn.execute("UPDATE issue SET resv_at='', resv_cond='', resv_woke='', updated=? WHERE id=? AND resv_at=?",
+                       (_now(), int(iid), r["resv_at"]))
+    if commit:
+        conn.commit()
+    return (r["resv_at"], r["resv_cond"]) if cur.rowcount else None
+
+
+def resv_woke(conn, iid, at, why):
+    """`at` 예약을 깨웠는데 안 뜬 까닭을 적는다 — 그 날짜가 그대로일 때만. 적었으면 True."""
+    cur = conn.execute("UPDATE issue SET resv_woke=?, updated=? WHERE id=? AND resv_at=?", (why, _now(), int(iid), at))
+    conn.commit()
+    return cur.rowcount > 0
+
+
 def set_sched(conn, iid, mode):
     """일정제외/복귀. mode: '' = 자동 편성, 'off' = 제외. 밖은 False."""
     if mode not in SCHED_MODES:
@@ -3479,8 +3530,8 @@ def set_plan_days(conn, iid, days):
 def plan_rows(conn, done_since):
     """일정 화면의 세 절 — (실적, 예측 큐, 미지정). SQL 은 여기(tracker) 한
     곳에 둔다. 실적 = done_since 이후 완료(오름차순 — 시간이 왼→오른쪽으로
-    흐르는 화면이라 목록도 그 순서가 맞다). 예측 큐 = open·doing 이면서 제외도 장부 예약도
-    아님, 정본 정렬(rank 우선). 미지정 = 일정제외, 보류(hold), 장부 예약(`reserve.row_date`, 이슈 #20018) — 보류와 예약은
+    흐르는 화면이라 목록도 그 순서가 맞다). 예측 큐 = open·doing 이면서 제외도 예약도
+    아님, 정본 정렬(rank 우선). 미지정 = 일정제외, 보류(hold), 예약(`reserve.row_date`, 이슈 #20018) — 보류와 예약은
     이미 '지금 안 한다'를 말하므로 편성에 안 태운다(넣으면 몇 주 뒤 할 일이 용량을 먹어 뒤 막대를 다 민다). 요건(`is_req`)은
     두 절 모두에서 뺀다(이슈 #1556) — 요건의 일은 달린 이슈에 있어, 요건까지 세면 용량을 두 번 쓴다."""
     import reserve     # 지연 import — reserve 가 tracker 를 싣는다
@@ -5387,12 +5438,12 @@ def remove_dep(conn, iid, dep_id, *, commit=True):
 
 
 def deps_of(conn, iid):
-    """선행 전부(상태 포함) — 상세 카드·프롬프트용. 보관분도 그대로 실린다
+    """선행 전부 — 상세 카드·프롬프트용. 본문과 `resv_at` 은 예약 낱말(`reserve.state_word`)의 재료다. 보관분도 그대로 실린다
     (이슈 #712) — 의존은 사실이라 보관 여부로 달라지지 않는다. 조각이 선행으로 걸려
     있으면 `issue_task` 뷰가 자동으로 걸러 조각 제목이 카드·발사
     프롬프트에 안 실린다(코드리뷰 공급 스윕)."""
     return list(conn.execute(
-        "SELECT i.id, i.title, i.state FROM issue_dep d "
+        "SELECT i.id, i.title, i.state, i.body, i.resv_at FROM issue_dep d "
         "JOIN issue_task i ON i.id = d.dep_id WHERE d.issue_id=? ORDER BY i.id",
         (iid,)))
 
@@ -5402,7 +5453,7 @@ def dependents_of(conn, iid):
     보관분도 그대로 실린다(이슈 #712, `deps_of` 와 같은 이유).
     조각은 `issue_task` 뷰가 거른다(deps_of 와 같은 이유)."""
     return list(conn.execute(
-        "SELECT i.id, i.title, i.state FROM issue_dep d "
+        "SELECT i.id, i.title, i.state, i.body, i.resv_at FROM issue_dep d "
         "JOIN issue_task i ON i.id = d.issue_id WHERE d.dep_id=? ORDER BY i.id",
         (iid,)))
 
@@ -5543,8 +5594,8 @@ def issue_meta_map(conn, ids):
     제목이 사라지고 `/recent` 가 그 행을 `#N(삭제됨)` 으로 잘못 그린다 —
     이건 회귀지 수리가 아니다.
 
-    (주의: `search.py:_logs`·`gtasks_core.py:read_issues` 는 겉보기엔
-    같은 "표 직독"이지만 **목적이 반대**다 — 그 둘은 `kind` 를 직접 봐서
+    (주의: `indexer.py:_tracker_docs` 는 겉보기엔
+    같은 "표 직독"이지만 **목적이 반대**다 — 그쪽은 `kind` 를 직접 봐서
     조각을 **걸러 낸다**. 이 함수는 조각을 **통과시킨다**. 유추 근거로
     쓰지 마라 — 리뷰가 실측으로 잡은 오류.)
 
@@ -5588,7 +5639,7 @@ def triage_chip(row, open_decisions, open_deps):
     tagset = set(norm_tags(tags).split(",")) if tags else set()
     if MIGRATE_HOLD_TAG in tagset:
         return "wait", "옮기는 중"
-    # 1-2. 세션이 띄우지 말라고 넘긴 판(태그 `hold:no-launch`, 이슈 #1481) — 사람이 띄울 차례다. 🟢 로 세우면 대기열
+    # 1-2. 사람이 띄울 판(태그 `hold:no-launch`, 이슈 #1481 — 세션이 그렇게 넘겼거나 예약을 취소했다). 🟢 로 세우면 대기열
     #      tick 이 10분마다 골랐다 막힌다. 담당이 비어도 판정보다
     #      먼저 이 사유를 보인다 — 세션이 일부러 멈춘 판이라, 판정만 보고 「클로드」를 누르면 표식이 떨어진 채 뜬다.
     # 1-2a. 위임 처분 「등록만」이 띄우지 않고 둔 판(태그 `위임대기`, 이슈 #1963 설계 6.3)이고 담당이 비었으면
@@ -5600,14 +5651,13 @@ def triage_chip(row, open_decisions, open_deps):
         return "untriaged", "위임 처분 요약 대기"
     if NO_LAUNCH_TAG in tagset:
         return "mine", "사람이 띄울 판"
-    # 1-3. 장부 예약(이슈 #20018) — 그날 관제소가 띄우고, 지난 예약은 사람이 누른다. 어느 쪽도 대기열 몫이 아니고 판정할
+    # 1-3. 예약(이슈 #20018) — 그날 관제소가 띄우고, 지난 예약은 사람이 누른다. 어느 쪽도 대기열 몫이 아니고 판정할
     #      것도 없어 담당보다 먼저 본다. 열린 결정이 있으면 아래로 넘긴다 — 답할 것이 예약에 가려지면 안 된다(사슬 판정도
-    #      결정이 먼저다). 장부만 읽으므로 깨움 기록까지 보는 화면 판정(`chain_state.kind_of`)은 따로다.
-    body = _row_get(row, "body") if state != "done" and not open_decisions else ""
-    if body:
+    #      결정이 먼저다). 이슈 행만 읽으므로 장부의 깨움 기록까지 보는 화면 판정(`chain_state.kind_of`)은 따로다.
+    if state != "done" and not open_decisions:
         import reserve     # 지연 import — reserve 가 tracker 를 싣는다
         today = today_str()
-        resv = reserve.of_body(body, today)
+        resv = reserve.of_row(row, today)
         if resv is not None:
             return "wait", reserve.word(resv, today)
     # 2. 판정 전에는 나머지를 안 본다 — 먼저 할 일은 판정이다.
@@ -6901,8 +6951,8 @@ def merge_register(conn, src_ids, title, body):
     mid = cur.lastrowid
     for r in rows:
         conn.execute(
-            "INSERT INTO issue_merge_src(merge_id,issue_id,prev_state)"
-            " VALUES(?,?,?)", (mid, r["id"], r["state"]))
+            "INSERT INTO issue_merge_src(merge_id,issue_id,prev_state,resv_at,resv_cond,resv_woke)"
+            " VALUES(?,?,?,?,?,?)", (mid, r["id"], r["state"], r["resv_at"], r["resv_cond"], r["resv_woke"]))
     conn.commit()
     names = " ".join(f'#{r["id"]}' for r in rows)
     log_line = f"[병합] {names} 를 병합해 생성"
@@ -6919,6 +6969,7 @@ def merge_register(conn, src_ids, title, body):
 
 def merge_of(conn, new_issue_id):
     """new_issue_id 가 병합 결과면 {"id","at","srcs":[{issue_id,prev_state,
+    resv(합칠 때의 장부 없는 예약 (날짜, 조건, 깨웠는데 안 뜬 까닭)),
     title(현재, 지워졌으면 None)}]}, 아니면 None."""
     m = conn.execute(
         "SELECT * FROM issue_merge WHERE new_issue_id=? ORDER BY id DESC"
@@ -6927,10 +6978,11 @@ def merge_of(conn, new_issue_id):
         return None
     srcs = []
     for s in conn.execute(
-            "SELECT issue_id, prev_state FROM issue_merge_src WHERE merge_id=?"
+            "SELECT issue_id, prev_state, resv_at, resv_cond, resv_woke FROM issue_merge_src WHERE merge_id=?"
             " ORDER BY issue_id", (m["id"],)):
         row = get(conn, s["issue_id"])
         srcs.append({"issue_id": s["issue_id"], "prev_state": s["prev_state"],
+                     "resv": (s["resv_at"], s["resv_cond"], s["resv_woke"]),
                      "title": row["title"] if row else None})
     return {"id": m["id"], "at": m["at"], "srcs": srcs}
 
@@ -6948,6 +7000,9 @@ def merge_rollback(conn, new_issue_id):
     사라져 롤백 길이 없어지는 상태는 만들어지지 않는다. 병합 이슈에 딸린
     리포트·첨부 **파일** 정리는 호출자 몫(delete() 관례와 같다).
 
+    장부 없는 예약(이슈 #20018)은 원본이 아직 닫혀 있을 때만 되살린다 — 사람이 손으로 다시 연 원본은 그 뒤의 예약이 이긴다. 날짜가
+    이미 지났으면 지난 예약으로 세운다. 그대로 되살리면 다음 08:00 이 몇 달 전 날짜로 띄운다.
+
     병합 이슈가 팀 이슈면 아무것도 바꾸기 전에 `TeamRecordLocked` 다(이슈 #2294 판 C 3.3) — 원본만 복원되고 지우기가
     막히는 반쪽 롤백을 만들지 않는다."""
     refuse_team_locked(conn, "issue", new_issue_id)
@@ -6956,13 +7011,22 @@ def merge_rollback(conn, new_issue_id):
         return None, "병합 기록이 없다 — 이 이슈는 병합 결과가 아니다"
     restored = []
     for s in m["srcs"]:
-        if get(conn, s["issue_id"]) is None:
+        row = get(conn, s["issue_id"])
+        if row is None:
             continue
+        at, cond, woke = s["resv"]
+        back = bool(at) and row["state"] == "done"
+        if back:
+            # 상태보다 먼저(까닭이 없으면 한 커밋) — 예약 없이 열린 순간이 있으면 승인 대기열이 그 이슈를 집는다.
+            resv_set(conn, s["issue_id"], at, cond, commit=False)
+            if woke or at < today_str():
+                resv_woke(conn, s["issue_id"], at, woke or "blocked: 합치기를 풀 때 이미 지난 날짜였다")
         if update(conn, s["issue_id"], state=s["prev_state"]):
             restored.append(s["issue_id"])
             add_log(conn, s["issue_id"],
                     f"[병합 롤백] #{new_issue_id} 병합 해제 — "
-                    f"{STATE_LABEL.get(s['prev_state'], s['prev_state'])} 상태로 복원")
+                    f"{STATE_LABEL.get(s['prev_state'], s['prev_state'])} 상태로 복원"
+                    + (f", {at[5:]} 예약도 되살림" if back else ""))
     try:
         delete(conn, new_issue_id)
     except sqlite3.Error as e:

@@ -107,16 +107,16 @@ def session_refusal(iid):
 SESSION_REFUSAL_HINT = "사람이 이슈 화면에서 띄우면 풀린다"
 
 
-def release_by_hand(conn, iid):
+def release_by_hand(conn, iid, *, commit=True):
     """띄우는 길이 부른다 — `HOLD_TAG` 를 떼고, 뗐고 사람 손이면 `REVERT_LINE` 을 그 이슈에 남긴다. 뗐으면 True.
 
     떼기는 조건부 UPDATE(`tracker.claim_issue_tag`)라 판정 칸 「클로드」와 뒤이은 발사(`issues._mark_doing`)가
     둘 다 불러도 줄은 하나다. 사람 손이 아닌 발사(배치 tick·결정 답 재개)는 표식만 떼고 되돌림으로 세지 않는다
-    — 그 발사의 방아쇠(판정·답)는 이미 사람 손에서 지나갔다."""
-    if not tracker.claim_issue_tag(conn, iid, HOLD_TAG):
+    — 그 발사의 방아쇠(판정·답)는 이미 사람 손에서 지나갔다. 날짜를 잡은 것도 띄우기로 친다(`resvact`, `commit=False`)."""
+    if not tracker.claim_issue_tag(conn, iid, HOLD_TAG, commit=commit):
         return False
     if by_hand():
-        tracker.add_log(conn, iid, REVERT_LINE)
+        tracker.add_log(conn, iid, REVERT_LINE, commit=commit)
     return True
 
 

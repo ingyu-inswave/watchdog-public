@@ -17,6 +17,7 @@ import next_view as nv
 import pan_ledger
 import preflight
 import reserve
+import resvact
 import team_fixture
 import tracker
 import work
@@ -129,6 +130,10 @@ def _off(d):
     return [e.name for e in d.ev if e.off]
 
 
+def _labels(d):
+    return [f"{f.kind} {f.label}" for f in d.fixes]
+
+
 def _chg(fix):
     return {name: (a, b) for name, a, b in fix.changes}
 
@@ -207,7 +212,7 @@ def _check_close(conn, iid, fix, end="완료"):
 
 # ── 예약 ────────────────────────────────────────────────────────────────────
 
-def test_dated_reservation_is_folded_with_no_fix(conn, tmp_path, monkeypatch):                  # #2294 꼴
+def test_dated_reservation_is_folded(conn, tmp_path, monkeypatch):                  # #2294 꼴
     iid = _issue(conn, state="doing", body=_pans(DONE, _until(6)), rounds=2)
     _merge(conn, iid, "merged", 2)
     _job(tmp_path, "b0000002", "done")
@@ -215,7 +220,7 @@ def test_dated_reservation_is_folded_with_no_fix(conn, tmp_path, monkeypatch):  
     _row, ctx = _ctx(conn, iid)
     assert (d.first, d.second) == nv.turn_text(ctx, TODAY.isoformat())
     assert d.first.endswith("에 다시 돈다 — 2판 중 1판 남음")
-    assert not d.open and _off(d) == [] and d.fixes == () and d.ok == "예약이 켜져 있고 막는 것이 없다"
+    assert not d.open and _off(d) == [] and _labels(d) == ["edit 예약 변경", "now 지금 띄우기"] and d.ok == "예약이 켜져 있고 막는 것이 없다"
     assert _ev(d, "판 장부")[1:3] == ("2판 중 1판 끝남", f"판 2/2 「판2」 — 기다림 {_day(6)[5:]}")
     assert _ev(d, "이슈 상태")[1:3] == ("진행", "화면은 「예약」으로 부른다")
     assert _ev(d, "산 세션").value == "없음" and _ev(d, "산 세션").note.startswith("2회차 세션(b0000002)이 ") \
@@ -224,6 +229,50 @@ def test_dated_reservation_is_folded_with_no_fix(conn, tmp_path, monkeypatch):  
     assert _ev(d, "예약").value == f"{_wd(_day(6))} 08:00 · 3회차" and "뜨면 먼저: 이레 지켜보기" in _ev(d, "예약").note
     monkeypatch.setattr(preflight, "extract_resources", lambda body: [{"kind": "tcp", "label": "h:1", "host": "h", "port": 1}])
     assert _of(conn, iid).ok == "예약이 켜져 있다"                                    # 본문 자원을 안 쟀으면 장담하지 않는다
+
+
+@pytest.mark.parametrize("body", ["", _pans("", "")], ids=["no-ledger", "two-open"])
+def test_row_reservation_evidence(conn, body):
+    """장부 없이 적은 예약 — 근거 줄은 장부의 날짜라고 하지 않고, 조건이 비었으면 그 자리도 없다."""
+    iid = _issue(conn, state="doing", body=body)
+    tracker.resv_set(conn, iid, _day(6), "")
+    d = _of(conn, iid)
+    assert (d.kind, _off(d), d.ok) == ("resv", [], "예약이 켜져 있고 막는 것이 없다")
+    assert _ev(d, "예약")[1:3] == (f"{_wd(_day(6))} 08:00 · 1회차", reserve.ROW_DATE)
+    assert _ev(d, "판 장부").value == ("2판 중 0판 끝남" if body else "없음")
+    tracker.resv_set(conn, iid, _day(6), "재기")
+    assert _ev(_of(conn, iid), "예약").note == f"{reserve.ROW_DATE} · 뜨면 먼저: 재기"
+
+
+@pytest.mark.parametrize("delta,woke", [(-3, ""), (0, "backstop"), (-1, "blocked: 자원")])
+def test_launching_uses_up_a_past_row_reservation(conn, delta, woke):
+    """장부 없는 예약은 띄우면 끝난다 — 장부의 기다림처럼 「다음 08:00 에 또 뜬다」고 하지 않는다."""
+    iid = _issue(conn, state="doing", rounds=1)
+    tracker.resv_set(conn, iid, _day(delta), "재기")
+    if woke:
+        tracker.resv_woke(conn, iid, _day(delta), woke)
+    d = _of(conn, iid)
+    assert d.kind == "past" and "예약" not in _chg(d.fixes[0])
+    assert _check_launch(conn, iid, d.fixes[0])["kind"] == "idle" and tracker.get(conn, iid)["resv_at"] == ""
+
+
+def test_booking_does_not_hide_the_last_record(conn):
+    for body in ("", _pans(DONE, "")):
+        iid = _issue(conn, state="doing", body=body)
+        _log(conn, iid, "남은 일은 셋이다", 1)
+        assert resvact.book(conn, iid, _day(6), "재기", was="")[0] == 200
+        assert _of(conn, iid).record[1] == "남은 일은 셋이다"
+        assert resvact.cancel(conn, iid, was=_day(6))[0] == 200
+        assert _of(conn, iid).record[1] == "남은 일은 셋이다"
+
+
+def test_held_row_reservation_comes_back_when_released(conn):
+    iid = _issue(conn, state="hold")
+    tracker.resv_set(conn, iid, _day(6), "")
+    d = _of(conn, iid)
+    assert d.second == f"{_day(6)[5:]} 예약은 보류를 풀 때까지 뜨지 않는다"
+    assert _ev(d, "예약").value == f"{_wd(_day(6))} 08:00 · 멈춤"
+    assert _chg(d.fixes[0])["예약"] == ("멈춤", f"{_wd(_day(6))} 08:00 에 1회차")
 
 
 def test_reservation_that_would_be_blocked_says_so(conn):                          # #1393·#1556
@@ -253,7 +302,7 @@ def test_event_reservation(conn, tag, value, ok):
     d = _of(conn, iid)
     assert d.first == (f"#{up} {nv._hex_josa(f'#{up}')} 머지되면 돈다" if tag == "wait:merge" else "다음 push 뒤에 돈다")
     assert _ev(d, "예약").value == (f"#{up} " if tag == "wait:merge" else "") + value
-    assert (d.ok, d.open, d.fixes) == (ok, False, ())
+    assert (d.ok, d.open, _labels(d)) == (ok, False, ["cancel 예약 취소", "now 지금 띄우기"])
 
 
 def test_past_reservation_opens_on_the_reservation_row_and_launch_keeps_it(conn):
@@ -261,8 +310,9 @@ def test_past_reservation_opens_on_the_reservation_row_and_launch_keeps_it(conn)
     d = _of(conn, iid)
     assert d.first == f"지난 예약 — {_day(-3)[5:]} 08:00 에 못 떴다" and d.open and _off(d) == ["예약"]
     assert _ev(d, "예약")[1:3] == (f"{_wd(_day(-3))} 08:00 · 지남", reserve.WHY_MISSED)
-    fix, = d.fixes
-    assert (fix.kind, fix.label) == ("launch", "다시 띄우기") and _chg(fix)["예약"] == ("", "다음 08:00 에 또 뜬다")
+    assert _labels(d) == ["launch 다시 띄우기", "book 다시 예약"]
+    fix = d.fixes[0]
+    assert _chg(fix)["예약"] == ("", "다음 08:00 에 또 뜬다")
     assert "이슈 상태" not in _chg(fix)                                             # 이미 진행이라 안 바뀐다
     _check_launch(conn, iid, fix)
 
@@ -375,8 +425,9 @@ def test_blocked_launch_quotes_the_log(conn):                                   
     assert _ev(d, "산 세션").note.endswith(
         "자동 발사가 막힌 뒤 아무도 안 띄웠다 — launch-failed: rc=2 refused: 담당이 아니다(담당 없음) — 후속 이슈는 등록됐다")
     assert _ev(d, "예약")[1:3] == ("없음", "자동 발사는 다시 시도하지 않는다") and d.record[1] == B1
-    fix, = d.fixes
-    assert fix.label == "띄우기" and _chg(fix)["이슈 상태"] == ("열림", "진행")
+    assert _labels(d) == ["launch 띄우기", "book 예약 띄우기"]
+    fix = d.fixes[0]
+    assert _chg(fix)["이슈 상태"] == ("열림", "진행")
     _check_launch(conn, iid, fix)
 
 
@@ -390,7 +441,7 @@ def test_blocked_launch_with_a_push_wait_will_run_again(conn):
     """띄워도 `wait:push` 는 안 떨어진다 — 다음 push 가 회차를 하나 더 띄운다."""
     iid = _issue(conn, tags="wait:push")
     _log(conn, iid, "[push 재개 실패] launch-blocked: 막힘", 5)
-    fix, = _of(conn, iid).fixes
+    fix = _of(conn, iid).fixes[0]
     assert _chg(fix)["예약"] == ("", "다음 push 뒤에 또 뜬다")
     assert _check_launch(conn, iid, fix)["kind"] == "wait"
 
@@ -400,7 +451,7 @@ def test_blocked_launch_with_an_older_date_will_run_again(conn):
     _log(conn, iid, "[발사 실패] launch-blocked: 막힘", 0)
     d = _of(conn, iid)
     assert d.first.startswith("띄울 차례")
-    assert _ev(d, "예약").note == f"{_day(6)[5:]} 이 와도 안 뜬다 — 띄우지 말라고 넘긴 판"
+    assert _ev(d, "예약").note == f"{_day(6)[5:]} 이 와도 안 뜬다 — 사람이 띄울 판"
     assert _chg(d.fixes[0])["예약"] == ("", f"{_day(6)[5:]} 에 또 뜬다")              # 띄우면 표식이 떨어진다
     assert _check_launch(conn, iid, d.fixes[0])["kind"] == "resv"
 
@@ -456,7 +507,7 @@ def test_hand_over_without_launch(conn):
     d = _of(conn, iid)
     assert d.first == "사람이 띄울 판 — 넘긴 세션이 띄우지 말라고 했다" and not d.open and _off(d) == []
     assert "띄우면 이 표시는 떨어진다" in d.second and not d.second.startswith("사람이 띄울 판")
-    assert _ev(d, "예약").note == f"{_day(6)[5:]} 이 와도 안 뜬다 — 띄우지 말라고 넘긴 판"
+    assert _ev(d, "예약").note == f"{_day(6)[5:]} 이 와도 안 뜬다 — 사람이 띄울 판"
     assert _chg(d.fixes[0])["예약"] == ("", f"{_day(6)[5:]} 에 또 뜬다")
     _check_launch(conn, iid, d.fixes[0])
 
@@ -467,6 +518,7 @@ def test_mark_left_by_a_failed_launch_is_my_turn(conn):
     _log(conn, iid, f"{issues.LAUNCH_READY_FAIL_HEAD} launch-skipped: 산 세션{issues.LAUNCH_READY_FAIL_TAIL}", 2)
     d = _of(conn, iid)
     assert d.first == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "관제소가 띄우다 실패했다" in d.second and d.ok == ""
+    assert _ev(d, "이슈 상태").note == "자동 발사가 막혔다"
 
 
 def test_archived(conn):
@@ -669,6 +721,278 @@ def test_console_that_left_the_team_cannot_launch(team):
     tracker.setting_set(team, "team.state", "left")
     fix, = _of(team, 150).fixes
     assert fix.changes == () and fix.hint
+
+
+# ── 창에서 하는 동작 — 바뀌는 것의 뒤 값은 정말 하고 난 뒤의 값이다 ─────────
+
+PLACES = {"ledger": lambda n: {"body": _pans(DONE, _until(n))}, "row": lambda n: {}}
+
+
+def _reserved(conn, place, n=6, **kw):
+    iid = _issue(conn, state="doing", **PLACES[place](n), **kw)
+    if place == "row":
+        tracker.resv_set(conn, iid, _day(n), "이레 지켜보기")
+    return iid
+
+
+def _plan(conn, iid, do, now=NOW):
+    row, ctx = _ctx(conn, iid)
+    before = list(conn.iterdump())
+    p = diagnose.plan(conn, row, ctx, do, today=TODAY.isoformat(), now=now)
+    assert list(conn.iterdump()) == before
+    return p
+
+
+def _check_moved(conn, iid, chg, was_bucket):
+    """「이슈 목록」 줄의 앞뒤 = 정말 하기 앞뒤의 묶음. 줄이 없으면 안 옮겼다."""
+    assert chg.get("이슈 목록", (was_bucket,) * 2) == (was_bucket, _bucket(conn, iid)), chg
+
+
+def _check_book(conn, iid, fix, at):
+    chg, seen, old, rounds = _chg(fix), _bucket(conn, iid), reserve.of(conn, tracker.get(conn, iid)), len(tracker.sessions_for(conn, iid))
+    assert resvact.book(conn, iid, at, "", was=old.at if old else "")[0] == 200
+    row = tracker.get(conn, iid)
+    new = reserve.of(conn, row)
+    was = f"{_wd(old.at)} 08:00" + (" · 지남" if old.past else "") if old else "없음"
+    assert chg["예약"][0] == ("" if was == chg["예약"][1] else was)
+    assert chg["예약"][1] == f"{_wd(new.at)} 08:00" + (f" · 판 {new.pan}" if new.at != at else "")
+    assert chain_state.kind_of(conn, row, live=set())["kind"] == "resv" and chg["뜨는 것"][1].startswith(f"{rounds + 1}회차 · ")
+    _check_moved(conn, iid, chg, seen)
+    return chg
+
+
+def _wake(conn, iid):
+    """그날 아침의 깨우기를 정말 돌린다 → 뜬 세션 행."""
+    import batch
+    at = reserve.of(conn, tracker.get(conn, iid)).at
+    batch.wake_waiting_pans(now=f"{at}T08:00:00", conn=conn)
+    return tracker.sessions_for(conn, iid)[0]
+
+
+@pytest.mark.parametrize("mk", [
+    lambda c: _issue(c), lambda c: _issue(c, state="doing", rounds=2), lambda c: _issue(c, state="doing", body=_pans(DONE, ""), rounds=1),
+    lambda c: _issue(c, body=_pans("", "")), lambda c: _issue(c, tags=tracker.NO_LAUNCH_TAG),
+    lambda c: _issue(c, state="doing", body=_pans(_until(6)), tags=tracker.NO_LAUNCH_TAG)],
+    ids=["first", "ended", "one-pan", "two-pans", "manual", "manual-dated"])
+def test_booking_promises_tomorrow_and_where_the_row_goes(conn, mk):
+    iid = mk(conn)
+    d = _of(conn, iid)
+    assert _labels(d)[1] == "book 예약 띄우기"
+    chg = _check_book(conn, iid, d.fixes[1], _day(1))
+    assert chg["예약"][1] == f"{_wd(_day(1))} 08:00" and chg["이슈 목록"][1] == "예약"
+
+
+def test_booking_a_blocked_launch(conn):
+    iid = _issue(conn)
+    _log(conn, iid, B1, 5)
+    assert _check_book(conn, iid, _of(conn, iid).fixes[1], _day(1))["이슈 목록"] == ("내 차례", "예약")
+    assert _of(conn, iid).kind == "resv"
+
+
+def test_booking_a_wait_that_will_not_come_drops_the_stale_wait(conn):
+    up = _issue(conn, title="닫힌 앞 이슈", state="done")
+    iid = _issue(conn, tags="wait:merge", parent_id=up)
+    conn.execute("UPDATE issue SET updated=?, done_at=CASE WHEN id=? THEN ? END WHERE id IN (?,?)", (_ts(5), up, _ts(5), up, iid))
+    conn.commit()
+    fix = _of(conn, iid).fixes[1]
+    assert resvact.book(conn, iid, _day(1), "", was="")[0] == 200
+    assert fix.kind == "book" and _of(conn, iid).kind == "resv"
+
+
+def test_booking_again_after_a_missed_date(conn):
+    iid = _issue(conn, state="doing", body=_pans(_until(-3)), rounds=1)
+    chg = _check_book(conn, iid, _of(conn, iid).fixes[1], _day(1))
+    assert chg["예약"] == (f"{_wd(_day(-3))} 08:00 · 지남", f"{_wd(_day(1))} 08:00") and chg["이슈 목록"] == ("내 차례", "예약")
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_changing_starts_from_the_date_it_has(conn, place):
+    iid = _reserved(conn, place, rounds=1)
+    chg = _chg(_of(conn, iid).fixes[0])
+    assert chg["예약"] == ("", f"{_wd(_day(6))} 08:00") and "이슈 목록" not in chg
+    _check_book(conn, iid, _of(conn, iid).fixes[0], _day(6))
+
+
+def test_another_waiting_pan_that_comes_first_is_the_answer(conn):
+    """두 판이 함께 기다리면 늦춘 판보다 다른 판이 먼저 뜬다 — 창은 그 날짜를 말한다."""
+    iid = _issue(conn, state="doing", body=_pans(_until(3), _until(6)))
+    p = _plan(conn, iid, "edit")
+    assert (p.old.pan, p.other.at, p.other.pan) == (1, _day(6), 2)
+    assert resvact.book(conn, iid, _day(9), "", was=_day(3))[0] == 200
+    assert reserve.of(conn, tracker.get(conn, iid))[:3] == (_day(6), "이레 지켜보기", 2)
+    assert _plan(conn, _issue(conn), "book").other is None
+
+
+def test_what_will_run_ignores_the_manual_only_settings(conn):
+    """자동 길은 설정의 권한 모드와 방향을 안 본다 — 「뜨는 것」은 그날 정말 뜨는 옵션이고, 「지금 띄우기」는 손 발사의 옵션이다."""
+    for k, v in (("launch.perm_mode", "plan"), ("launch.mode", "probe"), ("launch.skip_perms", "1"), ("launch.ctx_max", "25")):
+        tracker.setting_set(conn, k, v)
+    iid = _reserved(conn, "row")
+    d = _of(conn, iid)
+    will, hand = _chg(d.fixes[0])["뜨는 것"][1], _chg(d.fixes[1])["옵션"][1]
+    assert "권한 모드" not in will and "조사만" not in will and will.endswith("권한 확인 생략") and "권한 모드 plan" in hand
+    s = _wake(conn, iid)
+    assert will == f"1회차 · {s['model']} · {s['effort'] or 'effort 기본'} · 컨텍스트 {s['ctx_max']}%" + (" · 폰 알림" if s["notify"] else "") \
+        + (" · 권한 확인 생략" if s["skip_perms"] else "")
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_canceling_leaves_it_for_a_person(conn, place):
+    iid = _reserved(conn, place, rounds=1)
+    fix, seen = _plan(conn, iid, "cancel").fix, _bucket(conn, iid)
+    assert _chg(fix)["예약"] == (f"{_wd(_day(6))} 08:00", "없음 — 내가 띄울 때까지 안 뜬다") and _chg(fix)["이슈 목록"] == ("예약", "대기")
+    assert resvact.cancel(conn, iid, was=_day(6))[0] == 200
+    _check_moved(conn, iid, _chg(fix), seen)
+    d = _of(conn, iid)
+    assert d.kind == "manual" and d.first == "사람이 띄울 판 — 내가 띄울 때까지 안 뜬다" and "세션이" not in d.first + d.second + d.ok
+    assert d.second.endswith(f"에 예약({_day(6)[5:]})을 취소했다. 띄우면 이 표시는 떨어진다")
+    assert _ev(d, "이슈 상태").note == "예약을 취소했다" and d.ok == "예약을 취소해 저절로 뜨지 않는다" and not d.open
+    assert _labels(d) == ["launch 다시 띄우기", "book 예약 띄우기"]
+
+
+def test_a_later_hand_over_takes_the_mark_back(conn):
+    """취소한 뒤 다시 넘긴 세션이 단 표식이면 그 세션이 했다고 말한다."""
+    iid = _issue(conn, tags=tracker.NO_LAUNCH_TAG)
+    _log(conn, iid, f"{reserve.CANCEL_HEAD} 12-13", 5)
+    _log(conn, iid, "[잔여] 남은 일", 2)
+    assert "넘긴 세션이" in _of(conn, iid).first
+
+
+def test_canceling_an_event_reservation(conn):
+    iid = _issue(conn, tags="wait:push")
+    fix, seen = _of(conn, iid).fixes[0], _bucket(conn, iid)
+    assert _chg(fix)["예약"] == ("다음 push 뒤", "없음 — 내가 띄울 때까지 안 뜬다")
+    assert resvact.cancel(conn, iid, was="")[0] == 200
+    _check_moved(conn, iid, _chg(fix), seen)
+    assert _of(conn, iid).kind == "manual"
+
+
+def test_canceling_supersedes_an_older_launch_failure(conn):
+    """막힌 이슈에 예약을 걸었다 취소했다 — 「끊김」이 되살아나지 않고 사람이 띄울 판이다. 취소한 뒤의 실패는 선다."""
+    iid = _issue(conn)
+    _log(conn, iid, B1, 5)
+    assert resvact.book(conn, iid, _day(6), "", was="")[0] == 200 and resvact.cancel(conn, iid, was=_day(6))[0] == 200
+    assert _of(conn, iid).kind == "manual" and _bucket(conn, iid) == "대기"
+    tracker.add_log(conn, iid, B1)
+    assert (_of(conn, iid).kind, _of(conn, iid).code, _bucket(conn, iid)) == ("broken", "B1", "내 차례")
+    other = _issue(conn)                                     # 표식이 떨어졌으면 취소가 실패를 가리지 않는다
+    _log(conn, other, B1, 5)
+    tracker.add_log(conn, other, f"{reserve.CANCEL_HEAD} 12-13")
+    assert _of(conn, other).code == "B1"
+
+
+def test_launching_before_a_ledger_date_keeps_it(conn):
+    iid = _reserved(conn, "ledger", rounds=1)
+    chg = _chg(_of(conn, iid).fixes[1])
+    assert chg["예약"] == ("", f"{_wd(_day(6))} 08:00 그대로 — 그날 또 뜬다") and chg["먼저 잴 것"] == ("", "이레 지켜보기")
+    _press_launch(conn, iid)
+    assert chg["세션"] == ("없음", "2회차") and reserve.of(conn, tracker.get(conn, iid)).at == _day(6)
+
+
+def test_launching_before_a_row_date_uses_it_up(conn):
+    iid = _reserved(conn, "row")
+    chg = _chg(_of(conn, iid).fixes[1])
+    assert chg["예약"] == (f"{_wd(_day(6))} 08:00", "쓴 것으로 끝난다")
+    _press_launch(conn, iid)
+    assert reserve.of(conn, tracker.get(conn, iid)) is None
+
+
+@pytest.mark.parametrize("n", [3, -1])
+def test_a_booked_day_over_a_waiting_pan(conn, n):
+    """기다림 판이 섞인 장부 위의 예약 — 그날까지 그 판도 안 뜬다. 먼저 띄우면 예약은 끝나고 그 판이 제 날짜로 돌아온다."""
+    import batch
+    iid = _issue(conn, state="doing", body=_pans(DONE, _until(n), "", ""))
+    p = _plan(conn, iid, "book")
+    assert _chg(p.fix)["예약"] == ("없음", f"{_wd(_day(1))} 08:00") and p.other is None
+    assert resvact.book(conn, iid, _day(6), "재기", was="")[0] == 200
+    assert _of(conn, iid).first.startswith(_day(6)[5:]) and _plan(conn, iid, "edit").other is None
+    batch.wake_waiting_pans(now=f"{_day(max(n, 0))}T08:00:00", conn=conn)
+    assert tracker.sessions_for(conn, iid) == [] and tracker.get(conn, iid)["resv_at"] == _day(6)
+    when = _day(n)[5:] if n > 0 else "다음 08:00"
+    assert _chg(_of(conn, iid).fixes[1])["예약"] == (f"{_wd(_day(6))} 08:00", f"쓴 것으로 끝난다 · 판 2 의 기다림은 {when} 에 깨운다")
+    _press_launch(conn, iid)
+    batch.wake_waiting_pans(now=f"{_day(max(n, 1))}T08:00:00", conn=conn)
+    assert pan_ledger.pan_woken(conn, iid, 2, _day(n))
+
+
+def test_launching_before_a_row_date_does_not_promise_a_pan_already_woken(conn):
+    iid = _issue(conn, state="doing", body=_pans(DONE, _until(-1), "", ""))
+    tracker.resv_set(conn, iid, _day(6), "")
+    tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {_day(-1)} — launched")
+    assert _chg(_of(conn, iid).fixes[1])["예약"][1] == "쓴 것으로 끝난다"
+
+
+def test_launching_before_an_event_keeps_waiting_for_it(conn):
+    push = _issue(conn, tags="wait:push")
+    assert _chg(_of(conn, push).fixes[1])["예약"] == ("", "다음 push 뒤에 또 뜬다")
+    _press_launch(conn, push)
+    assert "wait:push" in tracker.get(conn, push)["tags"]
+
+
+def test_a_blank_condition_is_not_something_to_measure(conn):
+    iid = _issue(conn, state="doing", body=_pans(_until(6, reserve.COND_BLANK)))
+    assert "먼저 잴 것" not in _chg(_of(conn, iid).fixes[1])
+
+
+def test_windows_say_why_they_cannot(conn):
+    """주소로 바로 열 수 있는 창이라 지금 할 수 없으면 까닭을 말한다."""
+    plain, done, held = _issue(conn), _issue(conn, state="done"), _issue(conn, state="hold")
+    for iid, do, why in ((plain, "edit", "지금은 예약이 없다"), (plain, "cancel", "지금은 예약이 없다"), (done, "now", "닫힌 이슈다"),
+                         (done, "book", "닫힌 이슈다"), (held, "book", "사람이 보류했다"), (held, "cancel", "지금은 예약이 없다")):
+        fix = _plan(conn, iid, do).fix
+        assert fix.changes == () and fix.hint.startswith(why), (do, fix)
+
+
+def _wake_job(conn):
+    import batch
+    batch.ensure_catalog_jobs(conn)
+    return tracker.batch_job_by_key(conn, "pan-wake")["id"]
+
+
+@pytest.mark.parametrize("how", ["off", "no-schedule", "deleted"])
+def test_reservations_do_not_run_when_the_waker_is_off(conn, how):
+    """「판 깨우기」가 안 돌면 그날이 와도 안 뜬다 — 예약 줄이 어긋남이고 결론이 그렇게 말한다."""
+    iid, jid = _reserved(conn, "ledger"), _wake_job(conn)
+    assert _of(conn, iid).kind == "resv" and _off(_of(conn, iid)) == []
+    conn.execute({"off": "UPDATE batch_job SET enabled=0 WHERE id=?", "no-schedule": "DELETE FROM batch_schedule WHERE job_id=?",
+                  "deleted": "DELETE FROM batch_job WHERE id=?"}[how], (jid,))
+    conn.commit()
+    d = _of(conn, iid)
+    assert d.first == f"{_day(6)[5:]} 이 와도 안 뜬다 — 판 깨우기가 꺼져 있다" and d.open and _off(d) == ["예약"] and d.ok == ""
+    assert _ev(d, "예약").note == f"{_day(6)[5:]} 이 와도 안 뜬다 — 판 깨우기가 꺼져 있다"
+    assert _labels(d) == ["edit 예약 변경", "now 지금 띄우기"]
+    assert _chg(d.fixes[1])["예약"][1] == f"{_wd(_day(6))} 08:00 그대로 — 판 깨우기가 꺼져 있다"
+    assert _plan(conn, _issue(conn), "book").stop == "판 깨우기가 꺼져 있다"
+    missed = _issue(conn, state="doing", body=_pans(_until(-3)), rounds=1)
+    d = _of(conn, missed)
+    assert "다음 08:00" not in d.second + _ev(d, "예약").note + str(_chg(d.fixes[0])) and "판 깨우기가 꺼져 있다" in d.second
+    _hold(conn, iid)
+    assert _chg(_of(conn, iid).fixes[0])["예약"] == ("멈춤", "저절로 안 뜬다 — 판 깨우기가 꺼져 있다")
+
+
+@pytest.mark.parametrize("state, why", [("wait", resvact.TEAM_RISING), ("promoting", resvact.TEAM_RISING), ("held", resvact.TEAM_STUCK)])
+def test_an_issue_on_its_way_to_the_team_says_why_it_cannot_be_booked(team, state, why):
+    iid = _issue(team)
+    team.execute("INSERT INTO team_pending(issue_id, at, op_id, body, state) VALUES(?, '', 'op', '{}', ?)", (iid, state))
+    team.commit()
+    fix = _of(team, iid).fixes[1]
+    assert (fix.kind, fix.changes, fix.hint) == ("book", (), why) and _plan(team, iid, "book").fix.hint == why
+    assert _of(team, _issue(team)).fixes[1].changes
+
+
+def test_team_issue_is_booked_only_where_the_ledger_can_hold_it(team):
+    """팀 이슈는 남은 판이 하나일 때만 — 이슈 행의 칸은 이 PC 에만 남는다. 담당이 비었으면 거는 사람이 담당이 된다."""
+    team_fixture.team_issue(team, 150, size="S", tags="repo:edge", assignee="")
+    fix = _of(team, 150).fixes[1]
+    assert (fix.kind, fix.changes, fix.hint) == ("book", (), resvact.TEAM_NO_PAN)
+    team_fixture.team_issue(team, 151, size="S", tags="repo:edge", assignee="", body=_pans(""))
+    fix = _of(team, 151).fixes[1]
+    assert _chg(fix)["담당"] == ("없음", "나")
+    _check_book(team, 151, fix, _day(1))
+    assert tracker.get(team, 151)["assignee"] == "alice"
+    team_fixture.team_issue(team, 152, size="S", tags="repo:edge", assignee="bob", body=_pans(_until(6)))
+    edit, now = _of(team, 152).fixes
+    assert edit.changes == () and edit.hint == "담당이 아니다(담당 bob)" and _chg(now)["담당"] == ("bob", "나")
 
 
 # ── 그물 ────────────────────────────────────────────────────────────────────

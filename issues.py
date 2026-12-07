@@ -47,7 +47,9 @@ import repo_pick  # 저장소 고르기(이슈 #20028) — repo_pick 은 issues 
 import repo_state
 import repos
 import requirement  # 요건 줄(이슈 #1556) — 새 이슈를 어느 요건에 달지, requirement 는 issues 를 안 부른다
+import reserve    # 예약 낱말 — reserve 는 issues 를 안 부른다
 import req_card  # 요건 카드 그리기(이슈 #1556) — req_card 는 issues 를 부를 때만 늦게 부른다
+import resvact    # 예약 걸기와 취소(이슈 #20018) — resvact 는 issues 를 안 부른다
 import projects   # D-day 알약 재사용(순환 없음 — projects 는 issues 를 안 쓴다)
 import notify
 import pan_ledger  # 판 장부(이슈 #1779) — 다시 등록 때 상태 줄을 옮긴다. pan_ledger 는 issues 를 안 부른다
@@ -476,7 +478,7 @@ def _proposed_dep_chips(iid, proposed):
 STATE_TO = {"open": "열림으로", "doing": "진행으로", "hold": "보류로", "done": "완료로"}
 
 
-def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
+def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None, turn=None):
     """행 메뉴(⋯, `.` 키) 한 벌 — 이슈 목록 행(`issue_rows`)과 작업 흐름 행(`flow_view.render_list`)이 같이 쓴다
     (이슈 #1082). 항목은 전부 기존 엔드포인트(state·next·archive·pin)다. `reorder` 면 옮기기 넷을 끝에 단다
     (data-rid 가 붙는 행만 — 순서를 모르는 화면은 끈다).
@@ -485,6 +487,7 @@ def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
     round_bg: 회차 끝 행의 회차 bg(앞 8자). 주면 「다음 회차 띄우기」(`/sessions/launch`, `back=flow`)를 단다.
     shortcuts: 브랜치 바로가기 묶음 [(라벨, href, 아이콘)](이슈 #1119, `links.branch_entries`). 메뉴 끝에 링크 줄로
       단다 — 행의 주 동작은 그대로 하나다(1055 판단 2). 묶음이 그 순간 열리는 것만 내므로 여기서 거르지 않는다.
+    turn: 예약 행의 갈래(`kind` 가 `resv`·`wait` — 흐름 행의 `turn`, 상태별 보기의 `_turn`). 주면 예약 창을 여는 두 줄을 단다(이슈 #20018).
     닫기는 따로 두지 않는다 — 맨 위 「완료로」가 같은 동작이다."""
     st = r["state"]
     _au = r.get("archived_until") or ""
@@ -515,6 +518,9 @@ def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
                   f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
                   f'<button type="submit" class="mi">'
                   f'{ui.icon("arrow_right_alt")} 다음으로</button></form>')
+    if turn:
+        import next_view     # 함수 안 — next_view 가 이 모듈을 싣는다(순환)
+        items += next_view.resv_links(r["id"], turn["kind"], back=back, cls="mi")
     # 보관(이슈 #712 태스크 B) — **기한을 같이 정한다**. 기한 없는
     # 보관은 안 만든다(사용자 결정 2026-09-21): 그러면 아카이브가
     # 느린 「안 함」이 되어, 판정을 미룬 것이 판정을 내린 것처럼
@@ -866,7 +872,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 예약 행은 날짜 차례라 손으로 옮기지 않는다(이슈 #20018) — 손잡이도 순위 열쇠(`data-rid`)도 옮기기 줄도 없다.
         # 고정 구획에 선 예약 행은 고정 차례로 끈다
         movable = reorder and not (resv and sect_key == RESV_STATE)
-        menu = "" if merge else _row_menu(r, token, back, reorder=movable)
+        menu = "" if merge else _row_menu(r, token, back, reorder=movable, turn=r["_turn"] if _is_resv(r) else None)
         if merge:
             toggle = ("" if r["state"] == "done" else
                       f'<input type="checkbox" name="merge_ids" '
@@ -1041,6 +1047,8 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
     # 행 메뉴 JS 는 컨테이너마다 실리지만 window._rowmenu 가드로 리스너는 한
     # 번만 선다(행 목록을 그리는 곳마다 실려 한 화면에 여러 번 실릴 수 있다).
     js = f"<script>{ui.ROWMENU_JS}</script>" if not merge else ""
+    if any(_is_resv(r) for r in rows):          # 예약 행의 메뉴가 여는 창 — 두 번 실려도 한 번만 선다(window.wdResv)
+        js += f"<script>{ui.RESV_JS}</script>"
     return f'<div class="rows"{attrs}>{out}</div>{js}'
 
 
@@ -2037,6 +2045,12 @@ def _stop_block(iid, lead, again="세션을"):
             ' — `result:` 줄로 끝내지 마라.\n')
 
 
+def _wait_line(iid):
+    """판 장부 없는 이슈의 날짜 기다림 한 줄(이슈 #20018) — 장부가 있으면 장부 절(`pan_ledger.prompt_block`)이 `--pan` 까지 말한다."""
+    return (f'- 세션이 기다릴 수 없는 조건(며칠 지켜보기 등)이 남았으면 `{{wd_bin}}/issue-followup {iid} "<제목>" --wait-until <날짜> '
+            '--cond "<조건>"` 으로 넘기고 멈춰라 — 그날 관제소가 같은 이슈를 다시 띄운다. 닫지 않는다.\n')
+
+
 def _merge_block(iid, waits="followup"):
     """「## 머지와 대기」 절 — 머지 큐 등록과 후속 대기 깃발(이슈 #1674). `waits` 가 갈래마다 다르다 —
     'followup'(기본 갈래: 후속에 깃발을 단다), 'outside'(합격선 갈래: `--wait-merge` 는 새 번호를 따고 `--wait-push` 는 같은 이슈에 잇는다 —
@@ -2220,7 +2234,8 @@ def followup_block(iid, ctx_max, auto_next, next_pan=None, perm_mode="",
     if ledger:
         handover = ledger + '\n' + handover    # 장부 절도 줄바꿈으로 끝난다 — 이웃 절처럼 빈 줄 하나로 띄운다
         spawn = _SPAWN_LEDGER_LINE + spawn
-    return ('\n\n' + handover + stop + _merge_block(iid, waits) + _decision_ask(bin_, iid)
+    wait = '' if ledger or waits == 'none' else _wait_line(iid)      # 조각은 거절되고, 다음 판이 있으면 잔여는 그 판 몫이다
+    return ('\n\n' + handover + stop + _merge_block(iid, waits) + wait + _decision_ask(bin_, iid)
             + '\n## 판 밖 발견\n' + spawn + _budget_block(ctx_max))
 
 
@@ -2609,8 +2624,7 @@ def _session_hold_refusal(iid, was, to) -> str:
     상태를 바꾸는 네 길(`issue set`·상태 폼·사이드바·편집 폼)이 아무것도 쓰기 전에 부른다."""
     if to != "hold" or was in (None, "hold") or not disposition.from_session():
         return ""
-    return (f"보류는 사람만 세운다 — #{iid} 를 바꾸지 않았다(이슈 #20018). 기다리는 것이면 "
-            f'{cli_bin_for(auth.current())}/issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>" --pan <판>')
+    return f"보류는 사람만 세운다 — #{iid} 를 바꾸지 않았다(이슈 #20018). 기다리는 것이면 {resvact.followup_hint(iid)}"
 
 
 def _hold_refused_page(iid, why):
@@ -3167,7 +3181,7 @@ def _one_project_block(proj, sibs, ms, ppl, files=()):
     else:
         brief = "(브리프 없음 — 마무리 때 처음 채워라)"
     sib_lines = "\n".join(
-        f'- #{r["id"]} {r["title"]} ({tracker.STATE_LABEL.get(r["state"], "")})'
+        f'- #{r["id"]} {r["title"]} ({reserve.state_word(r)})'
         for r in sibs[:PROMPT_SIBS_MAX]) or "(없음)"
     if len(sibs) > PROMPT_SIBS_MAX:
         sib_lines += (f'\n(외 {len(sibs) - PROMPT_SIBS_MAX}건 — '
@@ -3751,7 +3765,7 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
     - 「기록 원문」은 `raw`(`chain_raw_lines`)에 원래 줄이 있으면 400자까지(판단 12·13). 「다시」는 터미널 괄호를 title 로(14),
       HANDOFF.md 낱말이 링크이고(19), 다시 줄이 HANDOFF 머리로 시작하지 않을 때만 「인계 HANDOFF.md」 줄을 둔다.
     - 이 쪽 이슈는 알약과 까닭 한 줄만 보이고 나머지는 접이 `.cs-more` 안이다(이슈 #20018 판단 39, `web/lineage.js` 가 `#lineage` 로 오면 편다).
-    - 이 쪽 이슈가 끊김·쉬는 중이면 띄우기 자리(`_chain_act_slot`, 판단 3), 도는 중이면 세션 칸 링크(판단 9).
+    - 이 쪽 이슈가 끊김·띄울 차례·대기면 띄우기 자리(`_chain_act_slot`, 판단 3), 도는 중이면 세션 칸 링크(판단 9).
     - `err`(판정 예외 한 줄)가 있으면 실패 상자와 「다시 받기」(판단 23). 세션 모름 줄 뒤에도 「다시 받기」(판단 24).
     사슬이 다 닫혔거나 `state` 가 없으면 ''. act=False 면 띄우기 자리를 그리지 않는다(조정 이슈)."""
     if err:
@@ -4149,7 +4163,7 @@ def decision_card(token, iid, back, *, keep=(), data_key="", anchor=True):
     on = issue is not None and tracker.WAIT_DECISION_TAG in (
         issue["tags"] or "").split(",")
     # `id="idec"` — 작업 흐름 행의 「답하기」가 이리로 온다(이슈 #1082, 좁은 화면과 상세 패널 전).
-    # 카드 꼴(제안 목록 → 「모두 제안대로」 → 직접 답할 결정)은 `decisions.decision_area`(이슈 #1326).
+    # 카드 꼴(제안 목록 → 「제안대로 n건 보내기」 → 직접 답할 결정)은 `decisions.decision_area`(이슈 #1326).
     # 패널(keep 에 back=flow)에서 누른 토글은 흐름으로 돌아온다 — 상세로 튀지 않게(`flow.back_loc`)
     return dmod.decision_area(token, iid, rows, on=on, keep=keep, data_key=data_key, anchor=anchor,
                               toggle_back="flow" if dict(keep).get("back") == "flow" else "detail", ctx=ctx)
@@ -4485,7 +4499,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         open_chain = (tracker.open_chain_members(conn, iid)
                       if row and row["state"] == "done" else [])
         # 결정 바로 답하기 스크립트(이슈 #1326)는 결정이 한 번이라도 있던 이슈에만 싣는다 — 다 답한 뒤에도
-        # 「모두 제안대로」 결과 줄을 세워야 해서 열린 결정 수로 가르지 않는다.
+        # 「제안대로 n건 보내기」 결과 줄을 세워야 해서 열린 결정 수로 가르지 않는다.
         has_decisions = bool(row) and conn.execute(
             "SELECT 1 FROM issue_decision WHERE issue_id=? LIMIT 1", (iid,)).fetchone() is not None
         # 요약설명 카드(이슈 #552) — 이력과 낡음 판정 재료를 같은 conn 에서 읽는다.
@@ -4967,7 +4981,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
                         + toast + repo_note + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
                         + f"<script>{ui.REPOPICK_JS}</script><script>{ui.MERGE_BAND_JS}</script>"
-                        + f"<script>{ui.LAUNCH_JS}</script><script>{ui.DIAG_JS}</script><script>{ui.REQ_CARD_JS}</script>"
+                        + f"<script>{ui.LAUNCH_JS}</script><script>{ui.DIAG_JS}</script><script>{ui.RESV_JS}</script><script>{ui.REQ_CARD_JS}</script>"
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script>"
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
                         + f"<script>{ui.TALKMEDIA_JS}</script>"
@@ -5784,7 +5798,8 @@ def handle_state(iid, form):
                     if end:      # 종료 유형 없이 닫으면 로그 줄이 없어 취소 줄이 짝을 잃는다
                         undo = {"undo": "1", "state": prev_state, "tags": ",".join(dropped),
                                 "rank": "" if prev["rank"] is None else str(prev["rank"]),
-                                "closed": _last_close(conn, iid), "as": end}
+                                "closed": _last_close(conn, iid), "as": end,
+                                "resv": prev["resv_at"], "resv_cond": prev["resv_cond"]}
                 elif prev_state == "hold" and _f(form, "state") == "open":
                     said = f"보류를 풀었다 — {STATE_TO[new_state]} 갔다"
                 else:
@@ -5822,15 +5837,15 @@ def _state_db_fail(e, as_json):
 def _undo_close(iid, form):
     """상태 폼의 `undo=1` — 방금 닫은 것을 취소한다(이슈 #20018 판 3). 칸은 닫기 답의 `undo` 그대로다: `state` 닫기 전 상태,
     `tags` 닫을 때 떨어진 태그, `rank` 닫기 전 순위, `closed` 닫기 사건 번호(`_last_close`),
-    `as` 그때 고른 끝난 방식(빈 칸은 폼에서 빠진다). 방식까지 보는 까닭: 팀 동기화는 닫기 사건을 안 남겨, 팀원이 다시 열고 다르게 닫은 것을
-    사건 번호만으로는 못 가른다(같은 방식으로 다시 닫은 것은 못 가른다).
+    `as` 그때 고른 끝난 방식, `resv`·`resv_cond` 닫을 때 비운 장부 없는 예약(빈 칸은 폼에서 빠진다). 방식까지 보는 까닭: 팀 동기화는
+    닫기 사건을 안 남겨, 팀원이 다시 열고 다르게 닫은 것을 사건 번호만으로는 못 가른다(같은 방식으로 다시 닫은 것은 못 가른다).
 
-    이슈가 아직 그 닫기로 닫혀 있을 때만 되살린다(아니면 409). 화면이 보낸 값이라 다시 거른다 — 모르는 상태나 순위는 400,
-    닫기가 떼는 태그(`tracker.WAIT_TAGS_DROPPED_ON_DONE`) 밖의 것은 버린다. 닫은 뒤 붙은 태그와 새로 매긴 순위는 남는다.
+    이슈가 아직 그 닫기로 닫혀 있을 때만 되살린다(아니면 409). 화면이 보낸 값이라 다시 거른다 — 모르는 상태나
+    순위, 날짜 꼴이 아닌 예약은 400, 닫기가 떼는 태그(`tracker.WAIT_TAGS_DROPPED_ON_DONE`) 밖의 것은 버린다. 닫은 뒤 붙은 태그와 새로 매긴 순위는 남는다.
     종료 유형은 `tracker.update` 가 비운다 — 닫기 전 이슈에는 종료 유형이 없다."""
     back = safe_back(_f(form, "back"))
     as_json = _f(form, "fmt") == "json"
-    to, rank, closed = _f(form, "state"), _f(form, "rank"), _f(form, "closed")
+    to, rank, closed, resv = _f(form, "state"), _f(form, "rank"), _f(form, "closed"), _f(form, "resv")
     try:
         conn = tracker.connect()
         try:
@@ -5840,7 +5855,7 @@ def _undo_close(iid, form):
             if refused is not None:
                 return refused
             if (to not in tracker.STATES or to == "done" or not closed
-                    or not re.fullmatch(r"(-?[0-9]{1,9})?", rank)):
+                    or not re.fullmatch(r"(-?[0-9]{1,9})?", rank) or (resv and not tracker._is_day(resv))):
                 return _state_refused(iid, as_json, 400, "취소할 값이 맞지 않다", "아무것도 바꾸지 않았다.")
             # 쓰기 잠금을 쥐고 다시 읽는다 — 닫기 사건과 지금 태그를 본 뒤 쓸 때까지 남이 못 바꾼다. 한 트랜잭션인 까닭은
             # 하나 더다: 「사람이 띄울 판」 표식 없이 열린 순간이 있으면 승인 대기열이 그 이슈를 집는다.
@@ -5854,6 +5869,8 @@ def _undo_close(iid, form):
             tracker.update(conn, iid, state=to, tags=",".join(tags), commit=False)
             if rank:
                 conn.execute("UPDATE issue SET rank=? WHERE id=? AND rank IS NULL", (int(rank), iid))
+            if resv:
+                tracker.resv_set(conn, iid, resv, resvact.clean_cond(_f(form, "resv_cond")), commit=False)
             tracker.add_log(conn, iid, UNDO_LOG, commit=False)
             conn.commit()
             import sessionlist  # 함수 안 — handle_state 와 같은 이유
@@ -6528,7 +6545,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                     # 거기서 가리면 다음 판이 아예 없는 것처럼 보인다. 여기
                     # 조건절에만 걸어 안내는 살리고 발사만 접는다.
                     nxt_arch = (nxt["archived_until"] or "") > tracker.today_str()
-                    # ⑤ 세션이 띄우지 말라고 넘긴 판이 아님(이슈 #1481). `_auto_launch` 도 같은 표식으로
+                    # ⑤ 사람이 띄울 판이 아님(이슈 #1481 — 세션이 그렇게 넘겼거나 사람이 예약을 취소했다). `_auto_launch` 도 같은 표식으로
                     # 거절하지만 여기서 먼저 걸러 안 쏜 이유를 응답·알림에 말한다(보관과 같은 까닭) —
                     # 2026-09-18 #670 의 `--no-launch` 후속 #671 을 바로 뒤 `issue-close 670` 이 띄웠다.
                     nxt_manual = tracker.NO_LAUNCH_TAG in (nxt["tags"] or "").split(",")
@@ -6551,8 +6568,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                         next_line += (f"\nnext-wait: {nxt_wait} 대기 판 — 발사하지 "
                                       f"않았다({nxt_wait} 감지 시 자동 재개)")
                     if nxt_manual and not launched:
-                        next_line += ("\nnext-manual: 띄우지 말라고 넘긴 판이라(--no-launch) "
-                                      "발사하지 않았다 — 사람이 관제소에서 띄운다")
+                        next_line += ("\nnext-manual: 사람이 띄울 판이라(hold:no-launch) "
+                                      "발사하지 않았다 — 관제소에서 띄운다")
                     if nxt_arch and not launched:
                         # 안 쏜 이유를 말한다 — 조용히 빼면 닫은 세션이
                         # "왜 다음 판이 안 떴지" 를 매번 다시
@@ -6575,7 +6592,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                         note_body = (f"{nxt_wait} 대기 판이다 — {nxt_wait} "
                                      "감지 시 자동 재개한다")
                     elif nxt_manual:
-                        note_body = "띄우지 말라고 넘긴 판이다 — 확인 후 발사해라"
+                        note_body = "사람이 띄울 판이다 — 확인 후 발사해라"
                     elif nxt_arch:
                         # 발사만 접고 이 분기를 안 고치면 `else` 로 떨어져
                         # **폰이 "확인 후 발사해라"로 찌른다**(재리뷰 N1) —
@@ -7582,6 +7599,12 @@ def handle_seen(iid, form):
     """POST /issues/<id>/seen — 다음 할 일 「봤음」(이슈 #1327 결정 28). 몸통은 `next_view.handle_seen`."""
     import next_view                    # 늦은 import — next_view 가 이 모듈을 import 한다
     return next_view.handle_seen(iid, form)
+
+
+def handle_resv(iid, form):
+    """POST /issues/<id>/resv — 예약 걸기·변경·취소(이슈 #20018 판 4). 몸통은 `resv_view.handle_post`."""
+    import resv_view                    # 늦은 import — resv_view 가 이 모듈을 import 한다
+    return resv_view.handle_post(iid, form)
 
 
 def handle_archive(iid, form):
@@ -8806,11 +8829,14 @@ _WAIT_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: str, preset=None) -> tuple[int, str]:
-    """판 장부 이슈의 `--wait-until <날짜> --cond "<조건>" --pan <판>` — 세션이 기다릴 수 없는 조건이 남은 판을 그
+    """`--wait-until <날짜> --cond "<조건>" [--pan <판>]` — 세션이 기다릴 수 없는 조건이 남은 판을 그
     날짜까지 기다림으로 둔다(이슈 #1779 D3). 그날 배치 잡 「판 깨우기」(`batch.wake_waiting_pans`)가 같은 이슈를 다시
     띄운다. 새 번호는 따지 않는다.
 
-    검사는 쓰기 앞에서 다 한다 — 장부가 없으면 409, `until` 이 비면 오늘 + `hold_review.REVIEW_DAYS`(날짜로 말할 수
+    판 장부가 없으면 이슈 행에 적는다(`resvact.put`, 이슈 #20018) — `pan` 을 주면 400, 팀 이슈는 그 칸이 이 PC 에만 남아 409 다. 팀으로
+    올라갈 차례인 이슈도 409 다. 나머지(잔여 로그, 닫힌 이슈 다시 열기, 정지 예약)는 장부 쪽과 같다.
+
+    검사는 쓰기 앞에서 다 한다 — `until` 이 비면 오늘 + `hold_review.REVIEW_DAYS`(날짜로 말할 수
     없는 조건도 다시 잴 날이 있어야 한다), 꼴이 아니거나 지난 날짜면 400, `cond` 가 비면 400, 판은 `pan` 이거나 지금
     진행 판이고 둘 다 없으면 409. 상태 줄 쓰기와 `[판 장부]` 로그는 `issue-pan` 과 같은 `pan_ledger.apply` 다(문법·
     판 있음 검사도 거기서 한다 — 조건 글이 한 줄이 아니면 400). 그 판을 그 날짜에 이미 깨웠으면(`pan_ledger.pan_woken`)
@@ -8824,9 +8850,9 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     import hold_review     # 지연 import — hold_review 는 issues 를 함수 안에서만 부른다(순환 없음)
     row = tracker.get(conn, iid)
     pans = pan_ledger.parse_ledger(row["body"] or "")
-    if not pans:
-        return 409, (f"판 장부가 없다 — 기다림(--wait-until)은 판 장부 이슈에서 쓴다. 아무것도 남기지 않았다\n"
-                     f"{cli_bin_for(auth.current())}/issue-milestone {iid} --file <장부.md>")
+    pan = (pan or "").strip()
+    if not pans and pan:
+        return 400, "판 장부가 없다 — --pan 을 빼고 다시 쳐라(이슈 전체가 그날 다시 뜬다). 아무것도 남기지 않았다"
     today = tracker.today_str()
     day = (until or "").strip()
     if not day:
@@ -8842,8 +8868,9 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     cond = (cond or "").strip()
     if not cond:
         return 400, "--cond 가 비었다 — 무엇을 기다리는지(다시 잴 조건)를 적는다. 아무것도 남기지 않았다"
-    pan = (pan or "").strip()
-    if pan:
+    if not pans:
+        k = 0
+    elif pan:
         if not pan.isdecimal():
             return 400, f"--pan 은 판 번호다: {pan!r} — 아무것도 남기지 않았다"
         k = int(pan)
@@ -8852,12 +8879,18 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
         if doing is None:
             return 409, "진행 판이 없다 — --pan 으로 기다릴 판을 정하라. 아무것도 남기지 않았다"
         k = doing.k
-    if pan_ledger.pan_woken(conn, iid, k, day):
+    if pans and pan_ledger.pan_woken(conn, iid, k, day):
         # 깨운 (판, 날짜)는 다시 깨우지 않는다 — 받으면 그 기다림은 영영 안 깬다(보류 재고도 기다림 판은 안 묻는다).
         # `apply` 도 거절하지만 글자까지 같은 값은 무동작으로 받으므로, 그대로 다시 기다리는 세션을 여기서 막는다.
         return 400, f"{pan_ledger.woken_refusal(k, day)}. 아무것도 남기지 않았다"
-    code, text = pan_ledger.apply(conn, iid, k, f"기다림 {day} — {cond}")
+    code, text = (pan_ledger.apply(conn, iid, k, f"기다림 {day} — {cond}") if pans
+                  else resvact.put(conn, iid, day, cond, bg=bg or ""))
     if code != 200:
+        if text == resvact.TEAM_NO_PAN:
+            text += f"\n판 장부를 먼저 등록하라: {cli_bin_for(auth.current())}/issue-milestone {iid} --file <장부.md>"
+        elif text in (resvact.TEAM_RISING, resvact.TEAM_STUCK):      # 산 세션이 묶인 이슈는 안 올라간다(`teampromote._ready`)
+            text += ("\n이 세션이 끝나야 올라간다 — 기다리지 말고 다시 잴 날짜와 조건을 남기고 멈춰라: "
+                     f"{cli_bin_for(auth.current())}/issue-log {iid} \"<날짜와 조건>\"")
         return code, f"{text}\n— 아무것도 남기지 않았다"
     reopened = _reopen_closed_for_round(conn, iid, title, state="doing")
     if preset:
@@ -8868,16 +8901,17 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     _log_continue_body(conn, iid, body)
     out = [f"continue #{iid} — {OPS_SVC_BASE}/issues/{iid}"]
     row = tracker.get(conn, iid)
-    rest = pan_ledger.unfinished(pan_ledger.parse_ledger(row["body"] or ""))
+    rest = pan_ledger.unfinished(pan_ledger.parse_ledger(row["body"] or "") or [])
     nxt = next((p for p in rest if p.state != "기다림"), None)
     if nxt is not None:
         out.append(f"판 {k} 기다림 — 이어서 판 {nxt.k} 를 하라")
         out += [reopened] if reopened else []
         out.append("이 이슈는 닫지 마라 — 합격선을 다 채웠을 때 닫는다")
         return 200, "\n".join(out)
-    tracker.add_event(conn, pan_ledger.RESV_ON_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{day}")
+    if pans:                           # 장부 없는 예약의 사건은 `resvact.put` 이 예약과 함께 남겼다
+        tracker.add_event(conn, pan_ledger.RESV_ON_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{day}")
     scheduled, stop_line = _stop_caller(conn, iid, bg)
-    out.append(f"예약 — 판 {k} 를 {day} 에 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row))
+    out.append(f"예약 — {f'판 {k} 를 ' if pans else ''}{day} 에 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row))
     if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid):
         out.append("사람이 보류했다 — 풀어야 그날 뜬다")
     out += [reopened] if reopened else []
@@ -8974,9 +9008,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     바로 이어 뜨는 발사가 그 값을 써야 한다. `-` 는 지우기, 빈 값은 안 건드림이다. 목록 밖이면 아무것도 만들거나
     남기기 전에 400 이다.
 
-    wait_until·cond·pan(이슈 #1779 D3, `bin/issue-followup --wait-until [<날짜>] --cond "<조건>" --pan <판>`)은 **판을
-    날짜까지 기다리게 한다**(`_handoff_wait_until`). wait_until 은 날짜이거나 값 없이 쓴 `1`(오늘 + 28일)이다. 판 장부
-    이슈에서만 쓰고 새 번호를 따지 않는다. 다른 넘김 축(`wait_push`·`wait_merge`·`outside`·`replace`·`launch='0'`)과
+    wait_until·cond·pan(이슈 #1779 D3, `bin/issue-followup --wait-until [<날짜>] --cond "<조건>" --pan <판>`)은 **판이나
+    장부 없는 이슈를 날짜까지 기다리게 한다**(`_handoff_wait_until`). wait_until 은 날짜이거나 값 없이 쓴 `1`(오늘 + 28일)이다.
+    새 번호를 따지 않는다. 다른 넘김 축(`wait_push`·`wait_merge`·`outside`·`replace`·`launch='0'`)과
     같이 주거나 wait_until 없이 cond·pan 만 주면 아무것도 남기기 전에 400 이다."""
     bin_ = cli_bin_for(auth.current())
     title = (title or "").strip()
@@ -9030,8 +9064,8 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                                  + split_refusal(iid, bin_) + "\n"
                                  "다시 등록하려면 남은 판을 끝남·안 함으로 적은 뒤 --replace 를 다시 쳐라")
             if wait_until:
-                # 날짜 기다림(이슈 #1779 D3) — 판 장부가 없으면 `_handoff_wait_until` 이 409 로 거절한다(합격선만 있는
-                # 이슈도 기다릴 판이 없다). 새 번호를 따는 길로 떨어지지 않게 갈래보다 먼저 가른다.
+                # 날짜 기다림(이슈 #1779 D3) — 판 장부가 있든 없든 같은 이슈가 기다린다(이슈 #20018). 새 번호를 따는 길로
+                # 떨어지지 않게 갈래보다 먼저 가른다.
                 try:
                     return _handoff_wait_until(conn, iid, title, body, bg,
                                                "" if wait_until == "1" else wait_until, cond, pan, preset=preset)
@@ -9677,7 +9711,7 @@ def _hm(stamp):
     return stamp
 
 
-def manual_launch_opts(conn, iid, row=None):
+def manual_launch_opts(conn, iid, row=None, *, auto=False):
     """사람이 한 번 눌러 띄울 때 쓸 옵션과 그 출처(이슈 #1487 결정 3·18·20).
 
     `{model, effort, ctx_max, notify, skip_perms, perm_mode, mode, src_text, round, preset}`. 칸마다 사슬을 탄다 —
@@ -9691,7 +9725,9 @@ def manual_launch_opts(conn, iid, row=None):
     `src_text` 는 옵션 줄에 적을 출처다: 「설정 기본값」, 「모델·effort 는 판에 정함, 나머지는 <발사분 글 또는
     설정 기본값>」, 「이 이슈 발사분(N회차, MM-DD HH:MM)」(N 은 그 행이 이 이슈 세션 행 가운데 몇째인지), 「조상 #N
     발사분」. `round` 는 이번에 띄우면 몇 회차인지다(이 이슈 세션 행 수 + 1 — 발사 라벨 `i<id>x<회차>` 와 같은 셈).
-    `preset` 은 모델·effort 가 판에 정한 값에서 왔는지다(세션 화면 「다시 띄우기」가 `[발사 옵션]` 로그 한 줄을 가른다)."""
+    `preset` 은 모델·effort 가 판에 정한 값에서 왔는지다(세션 화면 「다시 띄우기」가 `[발사 옵션]` 로그 한 줄을 가른다).
+
+    auto: 관제소가 그날 띄울 때의 값(`_auto_launch`) — 자동 길은 설정의 권한 모드와 방향을 안 본다(이슈 #20018 예약 창)."""
     import batch     # 지연 import — batch 가 issues 를 함수 안에서 부른다(순환 없음)
     if row is None:
         row = tracker.get(conn, iid)
@@ -9708,10 +9744,10 @@ def manual_launch_opts(conn, iid, row=None):
         ctx_max = d["launch.ctx_max"]
         skip_perms = 1 if d["launch.skip_perms"] else 0
     notify_flag = 1 if last.get("notify", d["launch.notify"]) else 0
-    perm_mode = d["launch.perm_mode"] if d["launch.perm_mode"] in claude_run.PERM_MODES else ""
+    perm_mode = d["launch.perm_mode"] if d["launch.perm_mode"] in claude_run.PERM_MODES and not auto else ""
     if perm_mode:
         skip_perms = 0
-    mode = d["launch.mode"] if d["launch.mode"] in SESSION_MODES else "do"
+    mode = d["launch.mode"] if d["launch.mode"] in SESSION_MODES and not auto else "do"
     if perm_mode == "plan" and mode == "do":
         mode = "design"
     sessions = tracker.sessions_for(conn, iid)
@@ -11588,6 +11624,12 @@ def _mark_doing(conn, iid, row=None, auto=False, keep_decision_mark=False):
         # `handle_session_launch` 가 막으므로 여기 온 것은 사람 손이거나 사람이 이미 판정·답한 뒤의 발사다. 사람(web)
         # 손이면 `[위임 되돌림]` 줄을 남긴다(`disposition.release_by_hand`).
         disposition.release_by_hand(conn, iid)
+        # 장부 없는 예약은 쓴 것으로 끝난다(이슈 #20018) — 남으면 그날 한 번 더 뜬다. 장부의 기다림은 세션이 조건을 재고 스스로 바꾼다.
+        used = tracker.resv_clear(conn, iid, commit=False)
+        if used:
+            if used[0] > tracker.today_str():
+                tracker.add_log(conn, iid, f"{resvact.BOOK_HEAD} {used[0][5:]} 예약은 그 전에 떠서 끝났다", commit=False)
+            conn.commit()
         if row is None:
             row = tracker.get(conn, iid)
         if row is None or row["state"] == "doing":

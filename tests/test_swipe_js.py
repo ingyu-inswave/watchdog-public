@@ -107,16 +107,16 @@ def test_engine_defer_api_and_leave_beacon():
     assert "setTimeout(function(){send(p,'timer');},T.undo)" in js
     assert "if(pend)send(pend,'now')" in js                         # Review Focus 2 — 앞 것은 둘째 밀기 순간 보낸다
     assert "if(pend&&toastEl&&toastEl===pend.el)send(pend,'now')" in js   # 다른 알림(봤음·요건 카드)이 토스트를 걷어도 보낸다
-    assert "navigator.sendBeacon(q.action,q.data)" in js and "beam(p.posts);" in js   # 여러 POST(#2349)도 beacon 은 모두
-    assert "addEventListener('visibilitychange'" in js and "addEventListener('pagehide',leave)" in js
+    assert "navigator.sendBeacon(q.action,q.data)" in js and "p.posts.forEach(beam);" in js   # 여러 POST(#2349)도 beacon 은 모두
+    assert "addEventListener('visibilitychange'" in js and "addEventListener('pagehide',function(){leave(true);})" in js
     assert "new URLSearchParams(new FormData(form))" in js and "redirect:'follow'" in js
     assert "'보내지 못했다 — 행을 되살렸다'" in js and "'서버가 받지 않았다 — 행을 되살렸다'" in js
-    # 성공 = PRG 리다이렉트가 민 그 화면(경로)으로 돌아왔다(이어 실행 거절도 302 다 — 아래 서버 대조 시험)
+    # 성공 = PRG 리다이렉트가 민 그 화면(경로)으로 돌아왔다(다시 띄우기 거절도 302 다 — 아래 서버 대조 시험)
     assert "home(new URL(r.url,location.href).pathname)===home(location.pathname)" in js and "if(!r.redirected)return false;" in js
     assert "if(!backHere(r)){" in js and "if(k||!p.o.why){fail(p,k,k?PART:NOTOOK);return;}" in js      # 거절 — `why` 를 준 쪽만 까닭을 말한다(#20028)
     assert "look=" not in js.split("var pend=null;")[1]                   # 거절 표시 글자에 기대지 않는다
     # beacon 으로 보낸 뒤 되돌리기 토스트를 남기지 않는다(돌아와 누른 되돌리기가 아무것도 안 하는 거짓말)
-    assert "if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');" in js
+    assert "var mine=toastEl&&toastEl===p.el;" in js and "if(mine)toast(p.o.sentText||'이미 보냈다');" in js
     assert "t.className='toast nx-toast'" in js                     # 요건 카드·봤음과 같은 알림 하나
 
 
@@ -194,9 +194,9 @@ def test_deferred_success_returns_to_the_swiped_page_and_refusals_do_not(monkeyp
     # 보관 거절(없는 이슈)은 리다이렉트가 아니다
     code, _body, loc = issues.handle_archive(999999, {"until": [day], "back": ["/"]})
     assert code == 404 and not loc
-    # 이어 실행(back=now) — 성공은 `/`
+    # 다시 띄우기(back=now) — 성공은 `/`
     assert flow.back_loc({"back": ["now"]}) == "/"
-    # 이어 실행 거절·띄우기 실패 — `look=` 가 있든(regerr·notnext·live·pf) 없든(anchor=True: 정지 뒤 새 경고·띄우기 실패) 모두
+    # 다시 띄우기 거절·띄우기 실패 — `look=` 가 있든(regerr·notnext·live·pf) 없든(anchor=True: 정지 뒤 새 경고·띄우기 실패) 모두
     # 이슈 머리 줄 `/issues/N` 이다. 성공 띄우기 표시(`launched=`)도 이 손잡이는 쓰지 않지만 `/` 가 아님을 함께 둔다
     for kw in ({"look": "regerr"}, {"look": "notnext"}, {"look": "live"}, {"look": "pf"}, {"anchor": True},
                {"launched": "5e0a1229"}):
@@ -335,7 +335,7 @@ def test_pending_action_is_sent_before_our_own_navigation():
     있을 때 보낸다. fetch 길(타이머·바로)은 keepalive 다 — 「지금 보내기」 직후 떠나면 보통 fetch 는 연결을 맺다 거둬진다. 리다이렉트를
     끝까지 따라 「저장됨」에 닿는 것은 실제 콘솔에서 쟀다(이슈 #20024)."""
     js = ui.SWIPE_JS
-    assert "body:q.data,redirect:'follow',keepalive:small(q.data)}).then(" in js   # 보내자마자 떠나도 잃지 않는다(이슈 #20024)
+    assert "body:q.data,redirect:'follow',keepalive:!q.plain&&small(q.data)}).then(" in js   # 보내자마자 떠나도 잃지 않는다(이슈 #20024)
     assert "setTimeout(function(){leave();location.assign(p.href);},dur());" in js
     assert "window.addEventListener('click',function(e){\n    if((!pend&&!going.length)||e.defaultPrevented" in js
     assert "if(leaves(e.target.closest('a[href]'),e))leave();" in js

@@ -66,7 +66,9 @@ def test_decide_ask_beats_everything_and_keeps_its_own_also_first():
 
 def test_decide_empty_is_none_and_action_names():
     assert na.decide([]) is None and na.decide(None) is None
-    assert na.decide([{"kind": "stall"}])["action"]["label"] == "이어 실행"
+    assert na.decide([{"kind": "stall"}])["action"]["label"] == "띄우기"
+    for row in ({"stall": "cut"}, {"stall": "none", "rerun": True}):
+        assert na.decide([{"kind": "stall", "row": row}])["action"]["label"] == "다시 띄우기"
     assert na.decide([{"kind": "rep"}])["action"]["label"] == "리포트 열기"
     assert na.decide([{"kind": "acct"}])["action"]["label"] == "계정 화면"
     assert na.decide([{"kind": "ask", "act": "answer"}])["action"] == {"kind": "answer", "label": "답하기"}

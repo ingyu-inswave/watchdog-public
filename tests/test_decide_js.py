@@ -1,4 +1,4 @@
-"""web/decide.js 의 행동(이슈 #1326 결정 8·25·28, 구현 계약) — 「모두 제안대로」 유예·되돌리기·beacon.
+"""web/decide.js 의 행동(이슈 #1326 결정 8·25·28, 구현 계약) — 「제안대로 n건 보내기」 유예·되돌리기·beacon.
 
 node 위에서 가짜 DOM·fetch·타이머로 스크립트를 실제로 돌린다(test_sessionchat_js.py 와 같은 방식).
 가짜 원소는 스크립트가 쓰는 선택자만 사전(`sel`·`all`·`up`)으로 답한다. node 가 없으면 건너뛴다."""
@@ -275,3 +275,79 @@ def test_bulk_without_fresh_namespace_still_works():
     """decide.js 는 셸보다 먼저 실린다 — window.wdFresh 가 없어도 일괄은 그대로 돈다."""
     r = _run("var w = boot(SRC); w.submit(w.form); return {pl: " + _PENDLINES + ", armed: w.armed()};")
     assert r["armed"] == [10000] and all("답함 · 곧 보냄" in p for p in r["pl"])
+
+
+def test_typed_answer_is_not_covered_by_bulk(tmp_path, monkeypatch):
+    """이슈 #20056 「손댄 답을 덮지 않는다」 — 정보 면에서 「선택지 밖 답」에 글을 쓰면 그 결정은 일괄에서 빠지고 건수가 준다. 지우면
+    다시 든다. 일괄을 보낸 뒤 화면을 다시 읽어도 쓰던 글이 남는다. 진짜 카드를 크로미움으로 잰다."""
+    import pathlib
+    import decisions
+    import issues
+    import tracker
+    pw = pathlib.Path.home() / "git/EdgeSquare/tests/e2e/node_modules/playwright"
+    if not pw.is_dir() or not shutil.which("node"):
+        pytest.skip("playwright 없음")
+    conn = tracker.connect(tmp_path / "t.db")
+    iid = tracker.create(conn, "글 쓰던 결정", size="S")
+    for t in ("첫째", "둘째"):
+        x = f"{tracker.DECISION_PREFIX} {t} — 1) 가로 간다 — 가가 된다 (권장, 쉽다) 2) 나로 간다 — 나가 된다 · 기본값(답 없으면): 없음 — 기다린다"
+        issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, x), x)
+    rows = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? ORDER BY seq", (iid,)).fetchall()
+    a, b = [r["id"] for r in rows]
+    html = decisions.decision_area("TOK", iid, rows, on=False)
+    js = (pathlib.Path(__file__).parent.parent / "web/decide.js").read_text()
+    page = tmp_path / "p.html"
+    page.write_text(f"<!doctype html><meta charset=utf-8><body>{html}<script>{js}</script></body>")
+    run = tmp_path / "r.cjs"
+    run.write_text("""
+const { chromium } = require(%s), fs = require('fs');
+(async () => {
+  const b = await chromium.launch(), p = await b.newPage(), posts = [], html = fs.readFileSync(%s, 'utf8');
+  await p.route('http://t.test/**', r => {
+    if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'text/html', body: html });
+    posts.push(r.request().postData());
+    return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: [%d], fail: [], open_left: 1, resume: '' }) });
+  });
+  await p.goto('http://t.test/');
+  const btn = () => p.locator('form.bulkf button').textContent(), box = '#dfree%d input[name=text]', out = [await btn()];
+  await p.evaluate(() => document.querySelectorAll('details').forEach(d => { d.open = true; }));
+  await p.fill(box, '내가 쓴 답'); out.push(await btn(), await p.locator('.bx').textContent());
+  await p.fill(box, ''); out.push(await btn());
+  await p.fill(box, '내가 쓴 답');
+  await p.click('form.bulkf button'); await p.waitForTimeout(700);
+  await Promise.all([p.waitForNavigation(), p.click('[data-now]')]);
+  out.push(await p.inputValue(box), await btn());
+  console.log(JSON.stringify({ out, posts })); await b.close();
+})().catch(e => { console.error(e); process.exit(1); });
+""" % (json.dumps(str(pw)), json.dumps(str(page)), b, a))
+    r = subprocess.run(["node", str(run)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    o = got["out"]
+    assert o[:2] == ["제안대로 2건 보내기", "제안대로 1건 보내기"] and "첫째은 쓰던 글이 있어 빠진다" in o[2]
+    assert o[3] == "제안대로 2건 보내기"
+    assert len(got["posts"]) == 1 and f"d={b}%3A1" in got["posts"][0] and f"d={a}%3A" not in got["posts"][0]
+    assert o[4:] == ["내가 쓴 답", "제안대로 1건 보내기"]
+
+
+def test_refresh_words_match_the_server(monkeypatch):
+    """이슈 #20056 판단 14·31 — 빠진 결정이 생기면 `refresh` 가 단추와 건수 글을 다시 쓴다. 서버가 처음 그린 글과 같은 꼴이다."""
+    import re
+    import decisions
+    monkeypatch.setattr(decisions, "BULK_GRACE_SECONDS", 7)
+
+    def server(n):
+        a = [({"id": k, "seq": k, "title": "t"}, {"suggest": {"kind": "opt", "opt": 1}}) for k in range(n)]
+        h = decisions._bulk_html("tok", 7, a, [], on=False, kept="")
+        return [re.search(r"<button[^>]*>(.*?)</button>", h).group(1), re.search(r'class="bn">(.*?)</span>', h).group(1)]
+    r = _run("""
+      var w = boot(SRC, {grace: '7'}), api = w.win._wdDecideApi, f = w.form.sel['button[type=submit]'],
+          bn = w.card.sel['.bulkm'].sel['.bn'], out = [];
+      function say(){ api.refresh(w.card); out.push([f.textContent, bn.textContent, f.disabled]); }
+      say();
+      w.rows[0].classList.add('edited'); say();
+      w.rows[1].classList.add('failed'); say();
+      return out;""")
+    assert [x[:2] for x in r[:2]] == [server(2), server(1)]
+    assert r[0][0] == "제안대로 2건 보내기" and "위에 보이는 답 2건이 나간다 · 7초 안에" in r[0][1]
+    assert r[2][0] == "보낼 답이 없다" and r[2][2] is True and "0건" not in r[2][1]

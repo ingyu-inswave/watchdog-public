@@ -1,4 +1,4 @@
-"""결정 화면 바로 가기(이슈 #2389) — `/decisions` 묶음 카드의 「모두 제안대로」·대화 면 입구, 대화 면의 열린 결정 입구."""
+"""결정 화면 바로 가기(이슈 #2389) — `/decisions` 묶음 카드의 「제안대로 n건 보내기」·대화 면 입구, 대화 면의 열린 결정 입구."""
 import pytest
 
 import tracker
@@ -31,7 +31,7 @@ def test_group_head_links_to_talk_face(conn):
 
 def test_decisions_screen_has_no_bulk_now(conn):
     """이슈 #2403 판단 1·39 — 결정 화면 열림 보기는 목록만이라 #2389 의 묶음 일괄 줄이 없다(밀어 둔 구역·전체 보기도).
-    「모두 제안대로」는 이슈 상세 결정 카드에 그대로다(`test_issue_detail_bulk_keeps_its_words`)."""
+    「제안대로 n건 보내기」는 이슈 상세 결정 카드에 그대로다(`test_issue_detail_bulk_keeps_its_words`)."""
     import decisions as dmod
     iid, ids = _seeded_issue(conn)
     assert "bulkf" not in dmod.render_page("tok", {})
@@ -54,11 +54,11 @@ def test_accept_proposals_back_decisions_returns_there(conn, monkeypatch):
 
 
 def test_issue_detail_bulk_keeps_its_words(conn):
-    """이슈 상세 결정 카드는 종전 글 그대로 — 덮는 목록이 위다."""
+    """이슈 상세 결정 카드는 덮는 목록이 위다."""
     import issues
     iid, _ids = _seeded_issue(conn)
     h = issues.decision_card("tok", iid, "/issues")
-    assert 'data-where="위"' in h and "위 3건을 보이는 제안대로 한 번에 답한다" in h
+    assert 'data-where="위"' in h and "위에 보이는 답 4건이 나간다 · 10초 안에 되돌릴 수 있다" in h
 
 
 def test_decide_js_reads_where_and_restores_on_decisions():

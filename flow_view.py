@@ -520,7 +520,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
     # 흐름 전용 인자(이슈 #1117·#1119) — 회차 끝 행에만 「다음 회차 띄우기」, 브랜치가 있는 행엔 바로가기 묶음(§4.7).
     # 상태별 보기(`?view=list`)의 행 메뉴는 이 인자를 안 받는다(f3)
     menu = (issues._row_menu(row["issue"], token, "/issues", round_bg=row.get("next_bg"),
-                             shortcuts=row.get("shortcuts"))
+                             shortcuts=row.get("shortcuts"), turn=row.get("turn"))
             if row.get("issue") else "")
     # 끝난 행(최근 끝남이고 산 세션이 없다)은 초록 고리를 회색으로 내린다(이슈 #1139 마크 6) — 끝난 일의 초록이
     # 내 차례의 호박·진행 중의 파랑보다 먼저 눈에 걸렸다. 산 세션이 붙은 회차 끝 행은 아직 움직일 수 있어 그대로 둔다
@@ -699,6 +699,9 @@ def _sheet(row, *, token="", now=None):
         iid = row["iid"]
         if row.get("next_bg"):
             lines += _round_form(row, token)
+        if row.get("turn"):                     # 예약 행 — 행 메뉴와 같은 창 둘(이슈 #20018). 폰은 이 시트가 행 메뉴 자리다
+            import next_view
+            lines += next_view.resv_links(iid, row["turn"]["kind"], back="/issues", cls="mi")
         lines += _pin_form(row, token)          # 고정·고정 해제(이슈 #20011)
         lines += _a(_talk(row), "forum", SHEET_TALK) + _a(f"/issues/{iid}", "article", SHEET_OPEN)
         sess = f'<p class="wf-si">{ui.esc(_sess_line(row))}</p>'     # 「세션 n번 띄움 · 나: …」(판단 8·9)
@@ -1158,7 +1161,7 @@ def render_page(token, *, now=None, q=""):
                           notes="".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=halts, now=now, made_n=_made_n(q), wait_n=None if q else _wait_n())
             + DETAIL_SLOT + "</div>"
-            + f"<script>{ui.FLOW_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
+            + f"<script>{ui.FLOW_JS}</script><script>{ui.RESV_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"
             # 패널의 결정 판(이슈 #2344 판 4, #2280 판단 64) — 엔진(swipe) 뒤. 「방금 처리」 기록(recent_done)은 이 화면에 자리가
@@ -1304,7 +1307,7 @@ def render_panel(token, iid, *, agents=None, now=None):
             f'<h2 class="wf-dt"><a href="{ui.base()}/issues/{rid}">{ui.esc(row["title"])}</a></h2>')
     # 행 메뉴(⋯) — 목록 행의 ⋯ 이 보이지 않게 되어(#2280 꼴, 판 4) 같은 메뉴를 패널 행 동작 옆에 단다(기능을 잃지 않는 덧붙임)
     menu = (issues._row_menu(row["issue"], token, "/issues", round_bg=row.get("next_bg"),
-                             shortcuts=row.get("shortcuts"))
+                             shortcuts=row.get("shortcuts"), turn=row.get("turn"))
             if row.get("issue") else "")
     stage = (f'<div class="wf-stage{hot}" data-nav-item>'
              f'<span class="wf-what">{ui.esc(row["status"])}</span>'
@@ -1352,7 +1355,7 @@ def fu_block(row):
 def _panel_decisions(conn, token, row):
     """패널의 열린 결정 자리(#2280 판단 42·64, 이슈 #2344 판 4) — 지금 화면과 같은 공유 결정 판(`decision_panel.render`).
     사슬 구성원마다 열린 결정이 있는 이슈 하나에 판 하나(`.wf-dec[data-dp-root]` — 폼 · 판 줄 · 주 단추 `[data-dp-go]`).
-    결정 판의 보내기 단위(`accept-proposals`)가 이슈 하나라 구성원 이슈를 한 폼에 섞지 않는다 — 한 이슈의 결정 여럿은 한 판에
+    결정 판의 보내기 단위(`/issues/<id>/decisions/answers`)가 이슈 하나라 구성원 이슈를 한 폼에 섞지 않는다 — 한 이슈의 결정 여럿은 한 판에
     결정마다 덩이다(판단 82). 판은 패널이 원본이라 `web/decpanel.js` 가 `[data-dp-root]` 를 뿌리로 받아 보낸다(10초 유예,
     판단 83). 답의 복귀는 `back=flow`. 밀어 둔 결정도 싣는다 — 모두 밀어 둔 것이면 판 머리에 그 표지와 「되올리기」 줄."""
     import decision_panel

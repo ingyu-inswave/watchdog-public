@@ -6,7 +6,8 @@
      `back` 이 있으면 서버가 다른 화면으로 돌려보내 받아짐을 못 읽는다(`decisions._back`).
      보내기 바로 앞 확인(`check`): `handle_answer` 는 열린 결정인지 보지 않아 두 번 가면 덮어쓴다 — 대화 카드 조각을 다시 받아 그
      결정이 아직 열렸을 때만 보낸다. 실패·멈춤·이미 답함 글(판단 21 문구)도 여기 하나다.
-     싣는 차례: 이 파일이 먼저, 그다음 deccard.js·decpanel.js(둘 다 보낼 때 `window.esqDecSend` 를 읽는다). */
+     「제안대로 고르기」가 채울 칸(`fills`)과 머리 일괄 단추 글(`headLabel`)도 두 화면이 같은 규칙이라 여기 하나다(이슈 #20056).
+     싣는 차례: 이 파일이 먼저, 그다음 deccard.js·decpanel.js(둘 다 실리자마자 `window.esqDecSend` 를 읽는다). */
   if (window.esqDecSend) return;
 
   var STOP = '올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다';
@@ -119,7 +120,31 @@
   /* 미리보기를 못 그린 칸 속(아이콘은 부르는 쪽이 앞에 붙인다) — 형식 굵게 · 크기 */
   function npHtml(f){ return '<b>' + fmtOf(f) + '</b><span>' + mb((f && f.size) || 0) + '</span>'; }
 
-  window.esqDecSend = {landed: landed, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage,
+  /* ── 제안대로 고르기(이슈 #20056 판단 14~17·22·32) ── */
+  /* 이 결정에서 채울 칸 {필드: 값}, 없으면 null(판단 15·16) — 밀어 두지 않았고 제안이 있고 아직 다 고르지 않은 결정만. 묶음은 물음
+     단위라 사람이 고른 물음은 두고 빈 물음만 채운다. 다른 보기·현 상태 유지·글·그림이 있으면 이미 사람이 답한 것이라 덮지 않는다.
+     제안이 현 상태 유지면 그 상자({sq: 번호})다. m: {sq, parked}, b: {kind, n, prop(제안이 있다), propv(제안 값 — 서버 `data-sug`),
+     picked, fields(고른 칸), sq, text, imgs} — 공유 판 `state`, 대화 카드 `pick` 이 짓는다 */
+  function fills(m, b){
+    if (m.parked || !b.prop || b.text || b.imgs > 0 || b.sq || (b.kind !== 'free' && b.picked >= b.n)) return null;
+    if (b.kind === 'bundle') {
+      var out = {}, v = b.propv.split(',');
+      for (var i = 0; i < b.n; i++) if (b.fields['b' + i] == null) out['b' + i] = v[i];
+      return out;
+    }
+    return m.sq && String(m.sq) === b.propv ? {sq: b.propv} : {opt: b.propv};
+  }
+  /* 머리 일괄 단추(서버 `decision_panel.FILL`·`UNFILL` 과 같은 글) — fill: 채울 결정 수, filled: 채운 물음이 있는 결정 수, one: 결정이
+     하나뿐이라 건수를 말하지 않는다(대화 카드의 묶음 결정). 더 채울 것이 있으면 고르기가 먼저다. 둘 다 없으면 null(숨긴다) */
+  function headLabel(fill, filled, one){
+    if (fill) return {act: 'fill', text: one ? '제안대로 고르기' : '제안대로 ' + fill + '건 고르기',
+                      tip: (one ? '빈 물음을' : '빈 결정 ' + fill + '건을') + ' 세션 제안으로 고르고 보낼 답을 보인다 — 아직 보내지 않는다'};
+    if (filled) return {act: 'clear', text: one ? '채운 것 비우기' : '채운 ' + filled + '건 비우기',
+                        tip: '제안으로 채운 것만 비운다 — 직접 고르고 쓴 답은 그대로다'};
+    return null;
+  }
+
+  window.esqDecSend = {fills: fills, headLabel: headLabel, landed: landed, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage,
                        mb: mb, STOP: STOP, GONE: GONE, CUT: CUT, limitsOf: limitsOf, overText: overText, countText: countText,
                        isHeic: isHeic, fmtOf: fmtOf, heicNote: heicNote, npHtml: npHtml, NOPREV: NOPREV};
 })();

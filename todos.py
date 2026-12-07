@@ -135,7 +135,7 @@ TODO_DESC = "세션 리포트의 「당신이 할 일」 — 끝냈으면 「했
 MINE_DESC = "판정할 차례 → 사람이 띄울 판 → 내가 함, 안에서는 최근에 바뀐 것 먼저"
 # 내 차례 사유 → 할 것(판단 26) — 펼침과 단추 `title` 에 선다
 _MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 판 — 클로드·내가·안 함 가운데 고른다",
-             "사람이 띄울 판": "세션이 띄우지 말라고 넘긴 판 — 상세의 발사 줄에서 경고를 보고 띄운다",
+             "사람이 띄울 판": "내가 띄울 때까지 안 뜬다 — 상세의 발사 줄에서 경고를 보고 띄운다",
              "내가 함": "담당이 나다 — 상세에서 이어 한다"}
 _FAILED = "failed"     # `band_html` counts 값 — 그 골격 묶음을 못 읽었다(「못 읽음」)
 _SPIN = '<span class="msr spin" aria-hidden="true">progress_activity</span>'
@@ -717,7 +717,7 @@ def _back_todos(fields):
 
 
 def _stall_row(d, token):
-    """멈춤 — [이어 실행]과 보조(대기로·보관·닫기)는 지금 카드와 같은 폼, 돌아올 곳만 /todos. 왼쪽 밀기는 보조 첫 폼."""
+    """멈춤 — [다시 띄우기]와 보조(대기로·보관·닫기)는 지금 카드와 같은 폼, 돌아올 곳만 /todos. 왼쪽 밀기는 보조 첫 폼."""
     import chain_state
     import flow
     import next_view

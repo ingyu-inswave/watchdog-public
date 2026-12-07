@@ -189,15 +189,17 @@
      defer(form, o): o.row(밀린 행, 없으면 폼을 품은 표식 행)를 접고 토스트 o.text + 되돌리기를 띄운다. 폼 값은 지금 떠 둔다.
        되돌리기 → 행을 펼치고 아무것도 안 보낸다(o.onUndo). 10초 → fetch POST 하고 리다이렉트를 따라간다.
        성공은 「PRG 리다이렉트가 **민 그 화면**(경로 — 쿼리·조각은 빼고 견준다)으로 돌아왔다」 하나다. 밀기 동작 다섯의 성공은
-       모두 그 화면으로 돌아온다(맡기기 `/delegate?gave=N`, 나중에 `back=/delegate`, 대기로·보관 `back=/`, 이어 실행
+       모두 그 화면으로 돌아온다(맡기기 `/delegate?gave=N`, 나중에 `back=/delegate`, 대기로·보관 `back=/`, 다시 띄우기
        `back=now` → `/`). 거절은 리다이렉트가 아니거나(맡기기 409·200 오류 화면, 상태·보관의 오류 화면) 다른 곳으로 간다 —
-       이어 실행은 거절·띄우기 실패를 모두 이슈 머리 줄 `/issues/N…#launch` 로 302 하고(`issues._launch_loc` — `look=` 가
+       다시 띄우기는 거절·띄우기 실패를 모두 이슈 머리 줄 `/issues/N…#launch` 로 302 하고(`issues._launch_loc` — `look=` 가
        붙기도 안 붙기도 한다), 로그인이 끊겼으면 로그인 화면이다. 거절이면 행을 되살리고 「서버가 받지 않았다 — 행을
        되살렸다」(`o.why(거절 화면 HTML)` 이 글을 내면 그 글), 연결이 끊겼으면 「보내지 못했다 — 행을 되살렸다」(o.onFail). 보냈으면 o.onSent(how) — how 'timer'|'now'|'beacon'.
        기다리는 중에 다른 defer 가 오면 앞 것은 그 자리에서 보낸다(되돌리기 기회는 마지막 하나 — 토스트는 하나다).
        기다리는 중에 화면을 떠나면(visibilitychange hidden·pagehide) sendBeacon 으로 바로 보내고, 토스트를 되돌리기 없는
        o.sentText(기본 「이미 보냈다」)로 바꾼다 — 돌아와서 누른 되돌리기가 아무 일도 안 하는 거짓말을 막는다. beacon 은 답을
-       못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다).
+       못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다). 브라우저가 beacon 을 안 받으면(상한 64KB 는 하나가 아니라 나가는 중인
+       것의 합이다 — 이슈 #20056 실측) 문서가 살아 있을 때는 그 몫을 보통 fetch 로 보내 결과를 보고, 떠나는 중(pagehide)이면 안 나간 것으로
+       되돌린다(onFail).
        o.posts([{action,data}…], 이슈 #2349 결정 판)를 주면 폼 대신 그 목록을 차례로 보낸다(beacon 은 모두 바로). o.text 에 '{s}' 가
        있으면 토스트가 남은 초를 센다.
        o.keep 이 참이면 행을 접지 않고 유예만 건다(되돌리기·거절에 되살릴 것도 없다) — 결정 판이 「보내는 중」 표지를 단 행을 두고
@@ -210,49 +212,56 @@
     if(!r.redirected)return false;
     try{return home(new URL(r.url,location.href).pathname)===home(location.pathname);}catch(x){return false;}
   }
-  function beam(list){
-    list.forEach(function(q){
-      var ok=false;
-      try{ok=navigator.sendBeacon&&navigator.sendBeacon(q.action,q.data);}catch(x){ok=false;}
-      if(!ok){try{fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,keepalive:true});}catch(x){}}
-    });
+  /* 떠날 때 하나를 내놓는다 — 브라우저가 받았으면 beamed, 아니면 plain(keepalive 도 같은 상한을 쓰니 빼고 보낸다. beacon 이 아예 없는
+     브라우저만 keepalive 로) */
+  function beam(q){
+    var ok=false;
+    try{ok=!!(navigator.sendBeacon&&navigator.sendBeacon(q.action,q.data));}catch(x){ok=false;}
+    if(ok)q.beamed=true;else q.plain=!!navigator.sendBeacon;
   }
   var PART='일부만 보냈다 — 남은 답을 다시 보내라',NOTOOK='서버가 받지 않았다 — 행을 되살렸다';
   function small(d){return String(d).length<60000;}   /* keepalive 본문 상한은 64KB — 넘는 글은 보통 fetch 로 */
   var going=[];   /* 차례로 보내는 중인 것 — 떠나면 아직 안 나간 뒤 POST 를 beacon 으로 낸다 */
   function land(p){going=going.filter(function(x){return x!==p;});}
-  function send(p,how){
+  /* dying: 문서가 내려가는 중(pagehide) — 보통 fetch 를 걸어도 살아남지 못한다 */
+  function send(p,how,dying){
     if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
     if(how==='beacon'){   /* beacon 은 답을 못 받는다 — 모두 바로 보낸다 */
-      beam(p.posts);
-      if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');
-      if(p.o.onSent)p.o.onSent(how);
-      return;
+      p.posts.forEach(beam);
+      var mine=toastEl&&toastEl===p.el;
+      if(p.posts.every(function(q){return q.beamed;})){
+        if(mine)toast(p.o.sentText||'이미 보냈다');
+        if(p.o.onSent)p.o.onSent(how);
+        return;
+      }
+      if(dying){fail(p,0,'보내지 못했다 — 행을 되살렸다');return;}
+      if(mine){toast('보내는 중');p.busy=toastEl;}
     }
     /* 보내자마자 떠나도 잃지 않게 keepalive 로 보낸다(이슈 #20024 — 없으면 연결을 맺는 중에 떠난 요청을 브라우저가 거둔다. 나간 것으로 친
        POST 는 leave() 가 다시 내지 않는다). 여러 POST(o.posts, 이슈 #2349 결정 판)는 차례로 — 앞 것이 성공(backHere)해야 다음을 보내고, 하나라도
        거절이면 거기서 멈추고 fail. 앞 것이 이미 받아졌으면(k>0) 「행을 되살렸다」가 아니라 일부만 보냈다고 말하고, 받아진 것은
        남은 목록(p.posts)에서 뺀다 — onFail({sent, left}) 를 받은 쪽이 화면을 서버 상태로 다시 받는다(리뷰 I2).
-       돌아온 주소의 `nx=refused`(지금 화면 표식 — `decisions.handle_accept_proposals` 가 받지 않은 결정이 있을 때 단다)도 거절이다 */
-    if(p.o.onGo)p.o.onGo();
+       돌아온 주소의 `nx=refused`(지금 화면 표식 — `decisions.handle_answers` 가 받지 않은 결정이 있을 때 단다)도 거절이다 */
+    if(p.o.onGo&&how!=='beacon')p.o.onGo();
     p.i=0;going.push(p);
     (function next(){
-      if(p.i>=p.posts.length){land(p);if(p.o.onSent)p.o.onSent(how);return;}
+      while(p.i<p.posts.length&&p.posts[p.i].beamed)p.i++;     /* 떠날 때 beacon 이 받은 것 */
+      if(p.i>=p.posts.length){land(p);if(p.busy&&p.busy===toastEl)toast(p.o.sentText||'이미 보냈다');if(p.o.onSent)p.o.onSent(how);return;}
       var k=p.i,q=p.posts[p.i++];
-      fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow',keepalive:small(q.data)}).then(function(r){
+      fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow',keepalive:!q.plain&&small(q.data)}).then(function(r){
         if(!backHere(r)){
           if(k||!p.o.why){fail(p,k,k?PART:NOTOOK);return;}
           r.text().then(p.o.why).catch(function(){return '';}).then(function(t){fail(p,k,t||NOTOOK);});
           return;
         }
-        if(nxOf(r)==='refused'){fail(p,k,'받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다');return;}
+        if(nxOf(r)==='refused'){fail(p,k,'받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다',true);return;}
         next();
       },function(){fail(p,k,k?PART:'보내지 못했다 — 행을 되살렸다');});
     })();
   }
   function nxOf(r){try{return new URL(r.url,location.href).searchParams.get('nx')||'';}catch(x){return '';}}
-  /* ok: 받아진 POST 수(앞에서부터) */
-  function fail(p,ok,text){
+  /* ok: 받아진 POST 수(앞에서부터), refused: 서버가 일부 결정만 받지 않았다(`nx=refused`) — 그 POST 의 나머지 결정은 받아졌다 */
+  function fail(p,ok,text,refused){
     land(p);
     /* 떠날 때 beacon 으로 낸 뒤 POST(q.beamed)도 나간 것이다 — 남은 것으로 돌려주면 다시 눌러 두 번 간다 */
     var sent=p.posts.filter(function(q,j){return j<(ok||0)||q.beamed;});
@@ -260,7 +269,7 @@
     if(!ok&&sent.length)text=PART;
     p.restore();
     toast(text);
-    if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts});
+    if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts,refused:!!refused});
   }
   function defer(form,o){
     o=o||{};
@@ -285,12 +294,14 @@
     if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;}
     return true;
   }
-  function leave(){
-    if(pend)send(pend,'beacon');
-    going.forEach(function(p){var rest=p.posts.slice(p.i);p.i=p.posts.length;rest.forEach(function(q){q.beamed=true;});beam(rest);});
+  function leave(dying){
+    var was=going.slice();
+    if(pend)send(pend,'beacon',dying);
+    /* 차례로 보내던 것의 뒤 몫 — beacon 이 안 받은 것은 앞 것이 끝난 뒤 제 차례에 나간다 */
+    was.forEach(function(p){p.posts.slice(p.i).forEach(function(q){if(!q.beamed)beam(q);});});
   }
   document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')leave();});
-  window.addEventListener('pagehide',leave);
+  window.addEventListener('pagehide',function(){leave(true);});
   /* 우리 화면이 떠나게 하는 것(링크 누름·폼 제출·화면 넘기기)이면 문서가 살아 있을 때 보낸다 — 떠나는 중(pagehide)에 쏜 beacon 은
      잃을 수 있다(task-3 실측). 다른 처리가 막은(defaultPrevented) 누름·새 탭·같은 쪽 조각 이동은 떠나지 않으니 그대로 기다린다.
      창(window) 거품 단계라 화면 스크립트의 처리가 먼저 끝난 뒤에 본다. */

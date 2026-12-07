@@ -174,8 +174,7 @@ def _leak_scan_roots():
 
     판 F(이슈 #1021)에서 구글 도구가 `plugins/google/gapi/` 로 들어와 관제소 뿌리의
     재귀 걷기 안에 들었다. 그래서 `tools/gmail` 뿌리는 뺐다 — 남은 도구(gdrive 류)는
-    tracker.db 를 읽지 않고, 두면 옛 자리 심링크(`tools/gmail/gtasks_core.py`)를 옛
-    경로 키로 한 번 더 읽는다. 발행 트리(4단계)에서도 트리 밖 경로를 보지 않는다."""
+    tracker.db 를 읽지 않는다. 발행 트리(4단계)에서도 트리 밖 경로를 보지 않는다."""
     return [_wd_dir()]
 
 
@@ -238,7 +237,7 @@ def test_no_new_raw_list_queries():
 
     **코드리뷰 라운드 2 수리(2026-09-05) — 그물의 세 번째 사각: 범위.**
     옛 스캐너는 `os.listdir(tools/watchdog)` **최상위 한 겹**만 훑었다
-    (65파일). 그래서 옛 자리 `tools/gmail/gtasks_core.py` 가 kind 필터 없이
+    (65파일). 그래서 옛 자리 `tools/gmail/gtasks_core.py`(구글 할 일 미러, 이슈 #1030 에서 걷음)가 kind 필터 없이
     `FROM issue` 를 치는 것을 **원리적으로 못 봤다** — 프로젝트 CLAUDE.md
     는 그 모듈을 관제소 구성요소로 등재하고 테스트도 여기 왓치독 스위트에
     사는데도. 그 사각에서 조각이 5분 주기로 구글 할 일에 미러됐고 라이브
@@ -261,21 +260,13 @@ def test_no_new_raw_list_queries():
         # 테스트(test_fragment_log_hidden_from_search·test_deleted_issue_log_still_
         # shows_fallback, `test_indexer.py::test_idea_fragment_logs_are_not_indexed`)가 지킨다.
         ("tools/watchdog/indexer.py", "_tracker_docs"),
-        # 구글 할 일 단방향 미러의 입력. `mode=ro` 접속이라 **뷰를 못
-        # 쓴다** — 뷰가 아직 없는 DB(마이그레이션 전 사본)에서
-        # OperationalError 로 미러 사이클 자체가 멈춘다. 그래서 `search.
-        # _logs` 와 같은 계약으로 `kind` 를 직접 본다. 정확성은 자체 회귀
-        # 테스트(test_gtasks_core.py::test_read_issues_excludes_fragments)
-        # 가 지킨다 — 필터를 지우면 그 테스트가 RED 다.
-        ("tools/watchdog/plugins/google/gapi/gtasks_core.py", "read_issues"),
         # 이슈 #703 Task 7 — `_titles`(recent.py)가 예전에 id 마다 부르던
         # `tracker.get`(=`SELECT * FROM issue WHERE id=?`, 이 표를 직접
         # 봄)을 배치 조회로 옮긴 것뿐이다 — 동작을 그대로 유지했다.
         # `issue_task` 로 좁히면 조각(kind='idea')이 가리키는 이벤트의
         # 제목이 사라져 처리 사건 행이 "삭제됨"으로 잘못 그려진다
         # (회귀, 수리 아님 — 컨트롤러 판정, Task 7 리뷰가 실측으로 확인).
-        # **주의**: 위 `_logs`·`read_issues` 항목과 목적이 반대다 — 그
-        # 둘은 조각을 걸러 내려고 표를 직접 보고, 이 함수는 조각을
+        # **주의**: 위 `_tracker_docs` 항목과 목적이 반대다 — 그쪽은 조각을 걸러 내려고 표를 직접 보고, 이 함수는 조각을
         # 통과시키려고 직접 본다. 유추 근거로 삼지 마라. 정확성은
         # `tests/test_end_kind_render.py::test_recent_shows_fragment_
         # title_not_deleted_via_raw_issue_table` 가 지킨다(조각 사건을 실제로
@@ -352,5 +343,3 @@ def test_leak_net_actually_reaches_the_gapi_dir():
     reached = [p for p in scanned if p.startswith(gapi + os.sep)]
     assert reached, ("그물이 plugins/google/gapi/ 를 한 파일도 안 훑는다 — "
                      f"뿌리: {_leak_scan_roots()}")
-    # Critical-1 이 숨어 있던 바로 그 파일이 범위 안이어야 한다.
-    assert os.path.join(gapi, "gtasks_core.py") in scanned

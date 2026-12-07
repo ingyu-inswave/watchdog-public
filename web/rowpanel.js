@@ -128,7 +128,7 @@
   });
   /* 바닥의 주 동작 — 결론의 첫 단추. 닫기가 잠겨 있으면(끝난 방식을 안 골랐다) 누르지 않고 고르는 자리로 간다 */
   function latePrimary(){
-    var b=late.foot.querySelector('.dg-foot button');if(!b)return false;
+    var b=late.foot.querySelector('.dg-foot button,.dg-foot a');if(!b)return false;      /* 예약 행의 첫 단추는 창을 여는 링크다 */
     if(b.disabled){var i=late.slot.querySelector('input[name=end]');if(i)i.focus();return false;}
     lastRun=Date.now();b.focus({preventScroll:true});b.click();return true;      /* 잠긴 단추가 초점을 놓으면 web/diag.js 가 「취소」로 옮긴다 */
   }

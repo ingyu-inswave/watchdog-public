@@ -308,8 +308,9 @@ ROWPANEL_JS = _web("rowpanel.js")
 # POST 목록을 엔진 유예(`esqSwipe.defer`)로 보낸다. 지금 쪽 스크립트 차례는 SWIPE → ROWPANEL → DECPANEL → NEXT. 주소 접두는
 # `window.WD_BASE` 로 읽어 `_web` 이다.
 DECPANEL_JS = _web("decpanel.js")
-# 결정 그림 답 보내기 공용(이슈 #2403 판 2) — XHR multipart·받아짐 판정·열림 확인·실패 글(`window.esqDecSend`). 공유 결정 판
-# (`DECPANEL_JS`)과 대화 결정 카드(`DECCARD_JS`)가 보낼 때 읽으니 둘보다 **먼저** 싣는다. 주소 접두는 `window.WD_BASE` 로 읽어 `_web`.
+# 결정 답 공용(이슈 #2403 판 2) — 그림 답 XHR multipart·받아짐 판정·열림 확인·실패 글과 「제안대로 고르기」가 채울 칸·단추 글(이슈 #20056)
+# (`window.esqDecSend`). 공유 결정 판(`DECPANEL_JS`)과 대화 결정 카드(`DECCARD_JS`)가 실리자마자 읽으니 둘보다 **먼저** 싣는다. 주소 접두는
+# `window.WD_BASE` 로 읽어 `_web`.
 DECSEND_JS = _web("decsend.js")
 
 # 계보 카드 착지(이슈 #1956 I11) — `/issues/<번호>#lineage` 로 온 상세 쪽에서 카드 머리를 위로 올리고 초점을 제목에 둔다.
@@ -333,11 +334,15 @@ LAUNCH_JS = _web("launch.js")
 # 인라인이고 지금 화면의 시트가 받는 조각(`/issues/N/diag?on=now`)에도 걸린다. 주소는 폼·속성에서 읽어 `_web` 이다.
 DIAG_JS = _web("diag.js")
 
+# 예약 창(이슈 #20018 판 4, `resv_view.py`) — `a[data-resv]` 를 누르면 그 주소의 조각을 받아 `<dialog>` 로 띄우고(데스크톱 오른쪽 판, 폰 아래
+# 시트) 고른 날짜에 단추와 표를 맞추고 `fmt=json` 으로 보낸다. 이슈 상세, 이슈 목록, 지금 화면 끝 인라인. 주소는 링크와 폼에서 읽어 `_web` 이다.
+RESV_JS = _web("resv.js")
+
 # 요건 카드(이슈 #1556) — 조작 폼(`form[data-rq]`)을 `fmt=json` 으로 가로채 셸 되돌리기 알림(`web/next.js` 의 `nxToast`)을 달고
 # 사이드 열·칩 줄을 다시 받는다. JSON 이 실패하면 폼 그대로 보낸다(PRG). 「물음 전문 펼치기」 단추도 여기다. 이슈 상세 끝 인라인.
 REQ_CARD_JS = _web("req_card.js")
 
-# 결정 바로 답하기(이슈 #1326) — 「모두 제안대로」 유예·되돌리기·beacon, 묶음 고침, 「결정 대기에서 답하기」. 듣기는 document 에
+# 결정 바로 답하기(이슈 #1326) — 「제안대로 n건 보내기」 유예·되돌리기·beacon, 묶음 고침, 「결정 대기에서 답하기」. 듣기는 document 에
 # 위임하므로 나중에 끼우는 카드(작업 흐름 상세 패널)에도 걸린다. 이슈 상세·작업 흐름·/decisions 끝 인라인. 주소는 폼의 action
 # 을 읽어 경로 접두 글자가 없어 `_web` 이다.
 DECIDE_JS = _web("decide.js")

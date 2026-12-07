@@ -6,7 +6,8 @@
 `next_view` 는 함수 안에서 싣는다.
 
 「누르면 바뀌는 것」은 약속이다. 상태·담당·회차를 쓰는 함수(`issues._mark_doing`·`teamsync.take_over`·`tracker.update`·`tracker.released_state`)가
-바뀌면 `tests/test_diagnose.py` 가 그 동작을 정말 해 보고 짚는다."""
+바뀌면 `tests/test_diagnose.py` 가 그 동작을 정말 해 보고 짚는다. 예약을 걸고 바꾸고 취소하는 것과 예약보다 먼저 띄우는 것(`WINDOW`)은
+창(`resv_view`)에서 하고 그 표도 창이 보인다."""
 import datetime as _dt
 from typing import NamedTuple
 
@@ -20,6 +21,7 @@ import pan_ledger
 import preflight
 import repo_pick
 import reserve
+import resvact
 import sessionlist
 import tracker
 
@@ -27,10 +29,14 @@ EV_NAMES = ("판 장부", "이슈 상태", "산 세션", "열린 결정", "머�
 UNKNOWN_FIRST = "모른다 — 세션이 살았는지 못 읽었다"
 # 관제소가 저절로 남기는 로그의 머리 — 마지막 기록은 사람이나 세션이 쓴 글이어야 남은 일을 말한다. 「보류 옮김」은 2026-12-07 에 보류
 # 8건을 한 번에 옮긴 명령의 줄이다 — 안 거르면 그 이슈들의 남은 일이 이 줄에 가린다
-MACHINE = ("[커밋 기록]", "[워크트리", "[머지 완료]", "[push]", "[배포]", "[머지 재개]", "[분류 제안]", "[보류 옮김]", "[발사 옵션]")
+MACHINE = ("[커밋 기록]", "[워크트리", "[머지 완료]", "[push]", "[배포]", "[머지 재개]", "[분류 제안]", "[보류 옮김]", "[발사 옵션]",
+           "[판 장부]", "[예약")      # 예약을 걸고 바꾸고 깨운 줄(`resvact`·`batch.ROW_WAKE_TAG`)과 그때 함께 남는 장부 줄
 RECORD_MAX = 400
 WHEN_DONE = {"merged": "착지", "failed": "실패", "canceled": "취소"}
 CLOSE_HINT = "끝난 방식을 고르면 닫을 수 있다"
+WAKE_OFF = "판 깨우기가 꺼져 있다"                   # 배치 「판 깨우기」가 안 돌면 어느 날짜 예약도 안 뜬다
+WINDOW = {"book": "예약 띄우기", "edit": "예약 변경", "now": "지금 띄우기", "cancel": "예약 취소"}      # 창에서 하는 동작과 창 이름
+USED = "쓴 것으로 끝난다"                            # 먼저 띄우면 남지 않는 예약
 _LAUNCH_KINDS = ("broken", "past", "idle", "manual")
 _LINE_LAUNCH = ("first", "ended", "stall")         # 머리 줄이 띄우기 단추를 두는 갈래(`next_view._branch`)
 _NOT_MINE = "담당이 아니다"                        # `teamsync.launch_check` 의 담당 거절 — 사람이 누르면 넘겨받아 지나간다
@@ -44,7 +50,7 @@ class Ev(NamedTuple):
 
 
 class Fix(NamedTuple):
-    kind: str          # launch(`POST /issues/N/session`) · close · unhold(`POST /issues/N/state`)
+    kind: str          # launch(`POST /issues/N/session`) · close · unhold(`POST /issues/N/state`) · `WINDOW` 의 넷(창을 연다)
     label: str
     changes: tuple     # 누르면 바뀌는 것 ((이름, 앞 값 또는 "", 뒤 값), …). 비면 눌러도 안 되고 `hint` 가 까닭이다
     pre: str           # close 가 골라 둘 끝난 방식(`tracker.END_KINDS`) — "" 이면 사람이 골라야 눌린다
@@ -78,19 +84,15 @@ class _C(NamedTuple):
     decs: list         # 답 안 한 결정
     logs: list         # 새것부터
     refusal: str       # 자동 발사의 담당 거절(`teamsync.launch_check`), 없으면 ""
+    wake: str          # 배치 「판 깨우기」가 안 돌면 `WAKE_OFF`, 돌면 ""
 
 
 def of(conn, row, ctx, *, today=None, now=None):
     """이슈 행(dict)과 `next_view.launch_ctx` 재료 → `Diag`. `now`(datetime)와 `today`(YYYY-MM-DD)는 시험이 준다.
 
     예약 줄의 「떠도 막힌다」는 본문 자원을 쟀을 때만 안다(`ctx["pf"]["unreach"]`) — 안 쟀으면 막는 것이 없다고 장담하지 않는다."""
-    now = now or _dt.datetime.now()
-    today = today or now.strftime("%Y-%m-%d")
-    kind = _kind(row, ctx)
-    turn = (ctx.get("turn") or {}) if kind not in ("unknown", "coord") else {}
-    c = _C(conn, row, ctx, kind, turn, (turn.get("broken") or {}).get("code", "") if kind == "broken" else "", today, now,
-           pan_ledger.parse_ledger(row.get("body") or "") or [], tracker.merge_reqs_for(conn, row["id"]),
-           tracker.unanswered_decisions(conn, row["id"]), tracker.logs(conn, row["id"]), _auto_refusal(conn, row["id"]))
+    c = _collect(conn, row, ctx, today, now)
+    kind = c.kind
     first, second = _conclude(c)
     ev = tuple(Ev(name, *got) for name, got in zip(EV_NAMES, (
         _ev_pans(c), _ev_state(c), _ev_session(c), _ev_decision(c), _ev_merge(c), _ev_resv(c))))
@@ -99,8 +101,20 @@ def of(conn, row, ctx, *, today=None, now=None):
                 kind, c.code)
 
 
+def _collect(conn, row, ctx, today, now):
+    import batch            # 함수 안 — 배치 잡 표를 아는 모듈은 `batch` 와 `tracker` 둘뿐이다(`tests/test_batch_eff_net.py`)
+    now = now or _dt.datetime.now()
+    kind = _kind(row, ctx)
+    turn = (ctx.get("turn") or {}) if kind not in ("unknown", "coord") else {}
+    return _C(conn, row, ctx, kind, turn, (turn.get("broken") or {}).get("code", "") if kind == "broken" else "",
+              today or now.strftime("%Y-%m-%d"), now,
+              pan_ledger.parse_ledger(row.get("body") or "") or [], tracker.merge_reqs_for(conn, row["id"]),
+              tracker.unanswered_decisions(conn, row["id"]), tracker.logs(conn, row["id"]), _auto_refusal(conn, row["id"]),
+              WAKE_OFF if batch.catalog_off(conn, "pan-wake") else "")
+
+
 def _kind(row, ctx):
-    """`ctx` 가 이미 정한 갈래의 이름 — `chain_state` 의 갈래에 manual(띄우지 말라고 넘긴 판)·done·unknown·coord 를 더한 것."""
+    """`ctx` 가 이미 정한 갈래의 이름 — `chain_state` 의 갈래에 manual(사람이 띄울 판)·done·unknown·coord 를 더한 것."""
     if ctx.get("coord"):
         return "coord"
     if ctx.get("reg_err"):
@@ -175,6 +189,10 @@ def _conclude(c):
                 f"{nv.sess_name(lv['n'], lv['bg8'])}이 아직 떠 있다" if lv else "")
     if k == "run":
         return _run_text(c)
+    if k == "resv" and c.wake:
+        return f"{t['resv'].at[5:]} 이 와도 안 뜬다 — {c.wake}", f"배치 화면에서 켜야 {nv._round_no(ctx)}회차가 저절로 뜬다. 지금 띄울 수도 있다"
+    if k == "past" and c.wake and t["resv"].why == reserve.WHY_MISSED:
+        return nv.turn_text(ctx, c.today)[0], f"까닭: {c.wake}. {nv._round_no(ctx)}회차를 띄울 차례다"
     if k in ("resv", "wait", "past", "close", "broken"):
         return nv.turn_text(ctx, c.today)
     if k == "ask":
@@ -191,8 +209,11 @@ def _conclude(c):
         return _held_text(c)
     if k == "manual":
         why = nv._mark_reason(c.conn, c.row, ctx["rounds"], c.logs).removeprefix(f"{chain_state.MANUAL_WORD} — ")
-        if _mark_by_failure(c.logs):
+        by = mark_by(c.logs)[0]
+        if by == "fail":
             return "띄울 차례 — 자동 발사가 " + ("막혔다" if ran else "막혀 한 번도 안 돌았다"), why
+        if by == "cancel":
+            return f"{chain_state.MANUAL_WORD} — 내가 띄울 때까지 안 뜬다", why
         return f"{chain_state.MANUAL_WORD} — 넘긴 세션이 띄우지 말라고 했다", why
     if _queued(c):
         return _idle_first(ran), "승인 대기열에 있다. 자리가 나면 관제소가 띄운다"
@@ -244,15 +265,18 @@ def _held_text(c):
     return first, f"{what} 예약은 보류를 풀 때까지 뜨지 않는다" if what else "풀 때까지 뜨지 않는다"
 
 
-def _mark_by_failure(logs):
-    """「사람이 띄울 판」 표식을 승인 대기열의 발사 실패가 달았나 — `next_view._mark_reason` 과 같은 로그 잣대다."""
+def mark_by(logs):
+    """「사람이 띄울 판」 표식을 누가 달았나 — (`session`·`fail`·`cancel`, 그 로그). 이어붙이기 판의 `[잔여]`, 승인 대기열의 발사 실패,
+    사람의 예약 취소 가운데 나중 것이다. 셋 다 없으면 ("", None) — 새 번호 후속으로 넘긴 세션이 달았다."""
     for e in logs:                          # 새것부터
         text = e["text"] or ""
         if text.startswith("[잔여]"):
-            return False
+            return "session", e
         if text.startswith(issues.LAUNCH_READY_FAIL_HEAD) and text.endswith(issues.LAUNCH_READY_FAIL_TAIL):
-            return True
-    return False
+            return "fail", e
+        if text.startswith(reserve.CANCEL_HEAD):
+            return "cancel", e
+    return "", None
 
 
 def _queued(c):
@@ -292,7 +316,9 @@ def _ev_state(c):
         return value, "화면은 「예약」으로 부른다", False
     if k == "archived":
         return value, f"{c.row['archived_until'][5:]} 까지 보관", False
-    return value, "띄우지 말라고 넘긴 판" if k == "manual" else "", False
+    if k == "manual":
+        return value, {"cancel": "예약을 취소했다", "fail": "자동 발사가 막혔다"}.get(mark_by(c.logs)[0], "띄우지 말라고 넘긴 판"), False
+    return value, "", False
 
 
 def _ev_session(c):
@@ -350,9 +376,11 @@ def _ev_merge(c):
     return value, f"{at} · 열린 요청 없음", False
 
 
-def _date_block(c):
-    """그날이 와도 자동으로 못 뜨는 까닭 — 발사 문(`launchgate`)과 팀 담당."""
-    return (launchgate.block(c.conn, c.row, by="date", today=c.today) or c.refusal).removesuffix("이다")
+def _date_block(c, row=None):
+    """그날이 와도 자동으로 못 뜨는 까닭 — 발사 문(`launchgate`), 팀 담당, 꺼진 「판 깨우기」. `row` 는 예약을 걸고 난 뒤의 행이다(담당은
+    그때 나다)."""
+    why = launchgate.block(c.conn, row or c.row, by="date", today=c.today) or ("" if row else c.refusal) or c.wake
+    return why.removesuffix("이다")
 
 
 def _pf_block(c):
@@ -379,16 +407,18 @@ def _ev_resv(c):
         return _ev_no_resv(c)
     stop = _date_block(c)
     if r.past:
-        return f"{_day(r.at)} {reserve.WAKE_AT} · 지남", r.why if k == "past" or not stop else f"안 뜬다 — {stop}", k == "past"
+        why = f"그날 안 떴다 · {c.wake}" if c.wake and r.why == reserve.WHY_MISSED else r.why
+        return f"{_day(r.at)} {reserve.WAKE_AT} · 지남", why if k == "past" or not stop else f"안 뜬다 — {stop}", k == "past"
     value = f"{_day(r.at)} {reserve.WAKE_AT}" + ("" if k == "run" else f" · {next_view._round_no(c.ctx)}회차")
     if stop:
-        return value, f"{r.at[5:]} 이 와도 안 뜬다 — {stop}", False
+        return value, f"{r.at[5:]} 이 와도 안 뜬다 — {stop}", k == "resv" and stop == WAKE_OFF
     late = f"오늘 {reserve.WAKE_AT} 은 지났다 · 다음 {reserve.WAKE_AT} 에 뜬다" if _missed(r, c) else ""
-    return value, " · ".join(x for x in (_pf_block(c), late, "판 장부의 날짜", reserve.tail(r)) if x), False
+    src = "판 장부의 날짜" if r.pan else reserve.ROW_DATE
+    return value, " · ".join(x for x in (_pf_block(c), late, src, reserve.tail(r)) if x), False
 
 
 def _ev_paused(c):
-    r = reserve.of_body(c.row.get("body"), c.today)
+    r = reserve.of_row(c.row, c.today)
     if r is not None:
         return f"{_day(r.at)} {reserve.WAKE_AT} · 멈춤", "보류를 풀면 되살아난다", False
     what = c.turn["short"].removesuffix(" 예약 멈춤")
@@ -449,14 +479,15 @@ def _ok(c):
         mine = "내가 세운 보류가 예약보다 앞선다" if c.turn["short"] else "보류는 풀 때까지 그대로 선다"
         return f"{mine}. 고칠 것은 없다"
     return {"run": "세션이 살아 있고 나를 기다리는 물음이 없다", "idle": "끊긴 것도 막힌 것도 없다",
-            "manual": "" if _mark_by_failure(c.logs) else "넘긴 세션이 띄우기를 사람에게 맡겼다",
+            "manual": {"fail": "", "cancel": "예약을 취소해 저절로 뜨지 않는다"}.get(
+                mark_by(c.logs)[0], "넘긴 세션이 띄우기를 사람에게 맡겼다"),
             "archived": "" if c.turn.get("broken") else "보관한 이슈라 목록에서 숨어 있다"}.get(k, "")
 
 
 # ── 고치는 동작 ─────────────────────────────────────────────────────────────
 
 def _fixes(c):
-    """고치는 동작 — 산 세션이 있거나 있는지 모르면 없다(산 세션 위에 또 띄우지 않는다). 예약·사건 예약의 동작은 판 4 다."""
+    """고치는 동작 — 산 세션이 있거나 있는지 모르면 없다(산 세션 위에 또 띄우지 않는다). 띄울 수 없는 이슈에는 예약도 안 권한다."""
     k = c.kind
     if c.ctx.get("live") or k in ("unknown", "coord", "done", "run", "ask"):
         return ()
@@ -466,7 +497,14 @@ def _fixes(c):
         return (_fix_close(c, "완료"),)
     if c.code == "B2":
         return _fix_close(c, ""), _fix_launch(c)
-    if k in _LAUNCH_KINDS or (k in ("dep", "archived", "merge") and c.ctx.get("branch") in _LINE_LAUNCH):
+    if k == "resv":
+        return _fix_book(c, "edit"), _fix_now(c)
+    if k == "wait":
+        return _fix_cancel(c), _fix_now(c)
+    if k in _LAUNCH_KINDS:
+        launch = _fix_launch(c)
+        return (launch, _fix_book(c, "book", "다시 예약" if k == "past" else "")) if launch.changes else (launch,)
+    if (k in ("dep", "archived", "merge") and c.ctx.get("branch") in _LINE_LAUNCH):
         return (_fix_launch(c),)
     return ()
 
@@ -495,11 +533,12 @@ def _fix_launch(c):
 
 
 def _launched_row(c):
-    """손으로 띄운 뒤의 이슈 행 — `issues._mark_doing` 이 바꾸는 상태와 떼는 꼬리표."""
+    """손으로 띄운 뒤의 이슈 행 — `issues._mark_doing` 이 바꾸는 상태와 떼는 꼬리표, 비우는 장부 없는 예약."""
     gone = {tracker.WAIT_DECISION_TAG, tracker.WAIT_SLOT_TAG, tracker.NO_LAUNCH_TAG}
     if issues.self_merge_landed(c.conn, c.row["id"]):
         gone.add("wait:merge")
-    return dict(c.row, state="doing", tags=",".join(t for t in chain_state._tags(c.row) if t not in gone))
+    return dict(c.row, state="doing", resv_at="", resv_cond="", resv_woke="",
+                tags=",".join(t for t in chain_state._tags(c.row) if t not in gone))
 
 
 def _left_resv(c):
@@ -519,16 +558,138 @@ def _left_resv(c):
                    f"{who} {next_view._hex_josa(who)} 머지되면 또 뜬다" if who else "이 이슈의 머지가 들어가면 또 뜬다")
     if r is not None and (not r.past or _missed(r, c)):
         day = f"다음 {reserve.WAKE_AT}" if _missed(r, c) else r.at[5:]
-        stop = launchgate.block(c.conn, row, by="date", today=c.today)
+        stop = launchgate.block(c.conn, row, by="date", today=c.today) or c.wake
         out.append(f"{r.at[5:]} 그대로 — {stop}" if stop else f"{day} 에 또 뜬다")
     return " · ".join(out)
+
+
+# ── 창에서 하는 동작(`resv_view`) ───────────────────────────────────────────
+
+def at_text(day):
+    """「12-13(일) 08:00」."""
+    return f"{_day(day)} {reserve.WAKE_AT}"
+
+
+def _booked_row(c, old, at):
+    """그날로 예약한 뒤의 이슈 행 — `resvact._write` 가 바꾸는 장부나 칸과 떼는 표식."""
+    pan = reserve.target_pan(c.pans, old)
+    gone = {tracker.NO_LAUNCH_TAG} | (set(chain_state.WAIT_TAGS) if chain_state._b4(c.conn, c.row, c.now) else set())
+    row = dict(c.row, tags=",".join(t for t in chain_state._tags(c.row) if t not in gone))
+    if pan is None:
+        return dict(row, resv_at=at, resv_cond="", resv_woke="")
+    return dict(row, body=pan_ledger.set_status(row["body"], pan.k, f"기다림 {at} — {reserve.COND_BLANK}"))
+
+
+def _moved(c, turn):
+    """갈래가 `turn` 으로 바뀌면 이슈 목록(차례별)의 묶음이 어디로 가나 — [("이슈 목록", 앞, 뒤)]. 제 행이 없거나 고정했거나 그대로면 [],
+    세션 목록을 모으는 중이라 지금 묶음을 모르면 [] 다."""
+    frow, name = c.ctx.get("row") or {}, {k: label for k, label, _m in flow.BUCKETS}
+    if frow.get("iid") != c.row["id"] or c.row.get("pinned") or frow.get("pin") or frow.get("pending"):
+        return []
+    to = flow.bucket_if(c.conn, c.row, {"short": "", "broken": None, **turn}, now=c.now)
+    return [] if to == frow["bucket"] else [("이슈 목록", name[frow["bucket"]], name[to])]
+
+
+def _fix_book(c, kind, label=""):
+    """예약 걸기(`book`)와 변경(`edit`). 약속하는 날짜는 창이 처음 고른 것이다 — 걸기는 내일, 변경은 지금 날짜. 함께 기다리는 다른 판의
+    날짜가 더 이르면 뒤 값은 그 판의 날짜다."""
+    import next_view as nv
+    old, label = reserve.of(c.conn, c.row, c.today), label or WINDOW[kind]
+    why = resvact.blocked(c.conn, c.row, old)
+    if why:
+        return Fix(kind, label, (), "", why)
+    at = old.at if kind == "edit" and old else (_dt.date.fromisoformat(c.today) + _dt.timedelta(days=1)).isoformat()
+    first = reserve.of(c.conn, _booked_row(c, old, at), c.today)
+    was = at_text(old.at) + (" · 지남" if old.past else "") if old else "없음"
+    to = at_text(first.at) + (f" · 판 {first.pan}" if first.at != at else "")
+    opts = nv.opt_words(issues.manual_launch_opts(c.conn, c.row["id"], c.row, auto=True), html=False)
+    out = [("예약", "" if was == to else was, to), ("뜨는 것", "", f"{nv._round_no(c.ctx)}회차 · {opts}")]
+    if not c.row.get("assignee") and tracker.teamsync_for_issue(c.conn, c.row["id"]) is not None:
+        out.append(("담당", "없음", "나"))
+    return Fix(kind, label, (*out, *_moved(c, {"kind": "resv", "word": "", "resv": first})), "", "")
+
+
+def _pan_next(c):
+    """장부 없는 예약을 먼저 쓰면 제 날짜로 돌아오는 기다림 판(`reserve.row_leads` 가 풀린다) — 「판 2 의 기다림은 12-10 에 깨운다」, 없으면 ""."""
+    if c.wake or not reserve.row_leads(c.row, c.pans):
+        return ""
+    waits = [p for p in c.pans if p.state == "기다림" and not pan_ledger.pan_woken(c.conn, c.row["id"], p.k, p.date)]
+    if not waits:
+        return ""
+    p = min(waits, key=lambda x: x.date)
+    late = p.date < c.today or p.date == c.today and c.now.strftime("%H:%M") >= reserve.WAKE_AT
+    return f"판 {p.k} 의 기다림은 {f'다음 {reserve.WAKE_AT}' if late else p.date[5:]} 에 깨운다"
+
+
+def _resv_words(c):
+    """지금 예약을 부르는 말 — 「12-13(일) 08:00」·「#2306 머지되면」, 둘 다면 잇는다."""
+    old = reserve.of(c.conn, c.row, c.today)
+    waits = [c.turn["word"]] if c.kind == "wait" else [chain_state.WAIT_WORD[t] for t in resvact.waits_of(c.row)]
+    return " · ".join([w.removeprefix("예약 · ") for w in waits] + ([at_text(old.at)] if old else []))
+
+
+def _fix_cancel(c):
+    why = resvact.cancel_blocked(c.conn, c.row)
+    if why:
+        return Fix("cancel", WINDOW["cancel"], (), "", why)
+    moved = _moved(c, {"kind": "held", "word": chain_state.MANUAL_WORD, "resv": None})
+    return Fix("cancel", WINDOW["cancel"], (("예약", _resv_words(c), "없음 — 내가 띄울 때까지 안 뜬다"), *moved), "", "")
+
+
+def _fix_now(c):
+    """예약보다 먼저 띄우기 — 바뀌는 것은 띄우기와 같고 예약 줄이 더 자세하다. 장부의 날짜는 남아 그날 또 뜨고, 장부 없는 예약은 쓴 것으로
+    끝난다(결정 20018.2)."""
+    f, old = _fix_launch(c), reserve.of(c.conn, c.row, c.today)
+    if not f.changes:
+        return f._replace(kind="now", label=WINDOW["now"])
+    out, left, words = [x for x in f.changes if x[0] != "예약"], _left_resv(c), _resv_words(c)
+    if c.kind == "resv" and left:
+        again = f"다음 {reserve.WAKE_AT} 에 또 뜬다" if _missed(old, c) else "그날 또 뜬다"
+        out.insert(1, ("예약", "", f"{at_text(old.at)} 그대로 — {c.wake or again}"))
+    elif left:
+        out.insert(1, ("예약", "", left))
+    elif words:
+        out.insert(1, ("예약", words, " · ".join(x for x in (USED, _pan_next(c)) if x)))
+    cond = resvact.clean_cond(old.cond) if old else ""
+    return Fix("now", WINDOW["now"], (*out, *([("먼저 잴 것", "", cond)] if cond else ())), "", "")
+
+
+class Plan(NamedTuple):
+    """창이 그릴 재료(`resv_view`)."""
+    c: object
+    fix: object        # `WINDOW` 의 Fix — 바뀌는 것이 비면 할 수 없고 `hint` 가 까닭이다
+    old: object        # 지금 예약(`reserve.Resv`) 또는 None
+    other: object      # 함께 기다리는 다른 판의 가장 이른 예약 — 이보다 늦게 잡아도 이 날짜에 먼저 뜬다. 없으면 None
+    stop: str          # 걸어도 그날 못 뜨는 까닭, 없으면 ""
+
+
+def plan(conn, row, ctx, do, *, today=None, now=None):
+    """창 하나의 재료. `ctx` 는 `of` 와 같다. 주소로 바로 열 수 있어 지금 할 수 없는 동작이면 그 까닭을 준다."""
+    c = _collect(conn, row, ctx, today, now)
+    old, why = reserve.of(conn, row, c.today), ""
+    if row["state"] != "done" and (do == "edit" and old is None or do == "cancel" and old is None and not resvact.waits_of(row)):
+        why = "지금은 예약이 없다. 그새 떴거나 다른 곳에서 취소했다"
+    elif do == "now" and (c.kind in ("done", "coord", "unknown") or ctx.get("live")):
+        why = "닫힌 이슈다" if c.kind == "done" else _conclude(c)[0]
+    if why:
+        return Plan(c, Fix(do, WINDOW[do], (), "", why), old, None, "")
+    if do == "now":
+        return Plan(c, _fix_now(c), old, None, "")
+    if do == "cancel":
+        return Plan(c, _fix_cancel(c), old, None, "")
+    fix = _fix_book(c, do)
+    if not fix.changes:
+        return Plan(c, fix, old, None, "")
+    last = "9999-12-31"
+    first = reserve.of(conn, _booked_row(c, old, last), c.today)
+    return Plan(c, fix, old, first if first.at != last else None, _date_block(c, _booked_row(c, old, last)))
 
 
 def _fix_unhold(c):
     """보류 풀기 — 푼 뒤의 갈래는 상태만 바꾼 행으로 `chain_state.kind_of` 에 다시 묻는다."""
     row = dict(c.row, state=tracker.released_state(c.conn, c.row["id"]))
     out = [("이슈 상태", _state(c.row), _state(row))]
-    paused = reserve.of_body(c.row.get("body"), c.today) is not None or bool(c.turn["short"])
+    paused = reserve.of_row(c.row, c.today) is not None or bool(c.turn["short"])
     if paused:
         out.append(("예약", "멈춤", _after_unhold(c, row)))
     return Fix("unhold", "보류 풀기", tuple(out), "", "")
@@ -540,6 +701,8 @@ def _after_unhold(c, row):
     if t["kind"] == "wait":
         return f"{t['word'].removeprefix('예약 · ')} {n}회차"
     r = t["resv"]
+    if c.wake and (t["kind"] == "resv" or t["kind"] == "past" and _missed(r, c)):
+        return f"저절로 안 뜬다 — {c.wake}"
     if t["kind"] in ("resv", "past") and _missed(r, c):
         return f"다음 {reserve.WAKE_AT} 에 {n}회차"
     if t["kind"] == "resv":

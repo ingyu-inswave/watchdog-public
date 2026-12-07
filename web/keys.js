@@ -107,6 +107,7 @@
     var b=d.querySelector('.rmenu button:not([disabled]), .rmenu a[href]');
     if(b)b.focus();
   }
+  function slow(b){return b.name==='opt'||!!(b.form&&b.form.getAttribute('data-src')==='rec');}
   function answerRow(sel){
     /* 결정 행(이슈 #404 R14)은 .quickdone 처럼 폼이 하나가 아니라 선택지
        수만큼 + 기본값 + 되돌림이 각각 딴 폼이다 — 눌린 키에 맞는 셀렉터로
@@ -116,10 +117,11 @@
     /* 보이는 버튼만(이슈 #1077 숫자 키 가드) — 행 안의 접힌 단계 패널(/sessions)에 든 결정 버튼도
        선택자에 걸린다. 첫 일치를 그냥 누르면 사람이 보지 않은 결정에 답이 간다. */
     var bs=r.row.querySelectorAll(sel);
-    /* 숫자 키 답(선택지 단추 name=opt)만 바로 보내지 않는다(#2345 판단 32) — 10초 유예에 넘기고, 보내기는 유예가 끝나거나 Enter 일 때
-       유예 쪽이 한다. d(form.def 「제안대로 답」)·u(form.rev 되돌림)는 이 판 전처럼 바로 보낸다 — 계약은 숫자 키만 유예한다.
+    /* 숫자 키 답(선택지 단추 name=opt)은 바로 보내지 않는다(#2345 판단 32) — 10초 유예에 넘기고, 보내기는 유예가 끝나거나 Enter 일 때
+       유예 쪽이 한다. d(form.def 「제안대로 답」)도 글 권장만 있는 결정(data-src=rec)이면 같은 10초다 — 세션이 기다리라고 한 결정이
+       키 하나로 바로 나가지 않게(#20056 판단 33). 기본값이 있는 결정의 d 와 u(form.rev 되돌림)는 바로 보낸다.
        고른 단추가 있으면 true — 숫자 답 사용 날(#2346 used('num'))은 고른 때 센다. */
-    for(var i=0;i<bs.length;i++)if(shown(bs[i])){if(bs[i].name==='opt')grace(bs[i]);else submitForm(bs[i]);return true;}
+    for(var i=0;i<bs.length;i++)if(shown(bs[i])){if(slow(bs[i]))grace(bs[i]);else submitForm(bs[i]);return true;}
   }
   /* ↑↓←→(이슈 #1077) — 처리했으면 true, 아니면 false 를 돌려 브라우저 기본(스크롤)에 맡긴다.
      포커스가 본문이나 항목·탭 줄 안일 때만 걷는다. 메뉴가 열렸거나 방향키를 제 것으로 쓰는 부품이
@@ -841,7 +843,7 @@
         if(e.key===' '&&!inEdit(e)&&spaceTarget())e.preventDefault();
         if(!/^Arrow(Up|Down|Left|Right)$/.test(e.key))return;
       }
-      if(document.querySelector('dialog.nover[open]'))return;   /* 알림 판이 덮인 동안도 쉰다(이슈 #20043) */
+      if(document.querySelector('dialog.nover[open],dialog.rsv[open]'))return;   /* 알림 판(이슈 #20043)과 예약 창(이슈 #20018)이 덮인 동안도 쉰다 */
       if(help&&help.open)return;   /* 겹침 도움말이 떠 있는 동안 뒤 화면 키는 쉰다(닫기는 Esc·? — dialog 가 받는다) */
       var mod=e.ctrlKey||e.metaKey,el=e.target,editing=inEdit(e);
       /* ; 표지가 떠 있는 동안 — 글자는 표지만 먹는다(집합 밖 글자는 버린다), Esc 는 거둔다. Ctrl·Alt 조합은 거두고 제 길로 */
@@ -934,7 +936,7 @@
         case '?':e.preventDefault();used('?');showHelp();break;   /* 이 화면의 키 겹침(#1077) — 전체는 그 안의 /keys 링크 */
         case '[':e.preventDefault();subtab(-1);break;
         case ']':e.preventDefault();subtab(1);break;
-        /* 결정 행 답(이슈 #404 R14) — d 는 form.def(기본값), u 는 form.rev
+        /* 결정 행 답(이슈 #404 R14) — d 는 form.def(제안), u 는 form.rev
            (되돌림), 1~9 는 그 번호의 button[name=opt]. 0 은 아무 것도
            안 한다(선택지가 10개 이상일 일이 없다). */
         case 'd':e.preventDefault();answerRow('form.def button[type=submit]');break;

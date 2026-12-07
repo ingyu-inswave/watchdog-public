@@ -18,8 +18,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import batch
 import hold_review
 import issues
+import launchgate
+import pan_check
 import pan_ledger
 import reserve
+import resvact
+import team_fixture
 import tracker
 from config import OPS_SVC_BASE
 
@@ -77,7 +81,7 @@ def no_launch(monkeypatch):
 def wakes(monkeypatch):
     seen = []
 
-    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head=""):
+    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head=""):
         seen.append({"iid": iid, "head": head, "why": why, "live": live_text, "by": by,
                      "state": tracker.get(conn, iid)["state"]})
         return "launched", "launched · zzzz9999"
@@ -234,15 +238,71 @@ def test_wait_until_past_date_or_empty_cond_refused(conn, no_launch, until, cond
     assert _logs(conn, iid) == before and _events(conn, iid) == []
 
 
-def test_wait_until_without_ledger_refused(conn, no_launch):
-    plain = _issue(conn, "판 장부 없는 본문")
-    scoped = _issue(conn, issues.apply_scope("", "합격선\n- 밖: 다른 일"))
-    for iid in (plain, scoped):
-        before = _logs(conn, iid)
-        code, text = issues.handle_handoff_api(iid, "기다림", "본문", bg=BG, wait_until=_in(3), cond=COND, pan="1")
-        assert code == 409, text
-        assert _logs(conn, iid) == before
-        assert conn.execute("SELECT COUNT(*) FROM issue_task WHERE parent_id=?", (iid,)).fetchone()[0] == 0
+# 장부 없는 이슈(이슈 #20018) — 이슈 행에 적고 나머지는 장부 쪽과 같다
+
+@pytest.mark.parametrize("state", ["open", "doing"])
+@pytest.mark.parametrize("body", ["판 장부 없는 본문", issues.apply_scope("", "합격선\n- 밖: 다른 일")], ids=["plain", "scoped"])
+def test_wait_until_without_a_ledger_books_the_issue(conn, no_launch, state, body):
+    iid = _issue(conn, body, state=state)
+    tracker.add_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
+    day = _in(10)
+    code, text = issues.handle_handoff_api(iid, "한 주 본다", "인계문 본문", bg=BG, wait_until=day, cond=COND)
+    assert code == 200, text
+    lines = text.splitlines()
+    assert lines[0] == f"continue #{iid} — {OPS_SVC_BASE}/issues/{iid}"
+    assert lines[1] == f"예약 — {day} 에 다시 띄운다. 이 세션은 곧 정지한다"
+    assert any(ln.startswith("stop-work: #") for ln in lines) and lines[-1].startswith("이 이슈는 닫지 마라")
+    row = tracker.get(conn, iid)
+    assert (row["resv_at"], row["resv_cond"], row["state"], row["body"], row["tags"]) == (day, COND, state, body, "")
+    assert _events(conn, iid) == [(pan_ledger.RESV_ON_EV, BG, f"0:{day}")] and _stops(conn, iid) == [BG]
+    logs = _logs(conn, iid)
+    assert logs.count("[잔여] 한 주 본다") == logs.count(f"{issues.CONTINUE_BODY_TAG} 인계문 본문") == 1
+    assert f"[예약] {day[5:]} 에 띄운다 — {COND}" in logs
+    assert conn.execute("SELECT COUNT(*) FROM issue_task WHERE parent_id=?", (iid,)).fetchone()[0] == 0
+
+
+def test_wait_until_without_a_ledger_defaults_and_rebooks(conn, no_launch):
+    iid = _issue(conn, "")
+    code, text = issues.handle_handoff_api(iid, "기다림", "", bg=BG, wait_until="1", cond="둘\n줄")
+    want = _in(hold_review.REVIEW_DAYS)
+    assert code == 200 and (tracker.get(conn, iid)["resv_at"], tracker.get(conn, iid)["resv_cond"]) == (want, "둘 줄"), text
+    assert issues.handle_handoff_api(iid, "기다림", "", bg=BG, wait_until=_in(0), cond=COND)[0] == 200     # 오늘도 장부처럼 받는다
+    assert f"[예약] {want[5:]} → {_in(0)[5:]} — {COND}" in _logs(conn, iid)
+
+
+def test_wait_until_without_a_ledger_reopens_a_closed_issue_and_keeps_a_human_hold(conn, no_launch):
+    done, held = _issue(conn, ""), _issue(conn, "", state="hold")
+    tracker.update(conn, done, state="done", end_kind="완료")
+    code, text = issues.handle_handoff_api(done, "다시 잰다", "", bg=BG, wait_until=_in(5), cond=COND)
+    row = tracker.get(conn, done)
+    assert code == 200 and "다시 열었다" in text and (row["state"], row["resv_at"], row["end_kind"]) == ("doing", _in(5), "")
+    code, text = issues.handle_handoff_api(held, "기다림", "", bg=BG, wait_until=_in(5), cond=COND)
+    assert code == 200 and "사람이 보류했다 — 풀어야 그날 뜬다" in text.splitlines() and tracker.get(conn, held)["state"] == "hold"
+
+
+@pytest.mark.parametrize("scene,code,word", [
+    ({"pan": "1"}, 400, "판 장부가 없다"), ({"until": "2020-01-01"}, 400, "보다 앞이다"), ({"until": "12/09"}, 400, "날짜 꼴"),
+    ({"cond": " "}, 400, "--cond 가 비었다"), ({"tags": tracker.MIGRATE_HOLD_TAG}, 409, "옮기는 중"),
+    ({"tags": tracker.COORD_TAG}, 409, "조정 이슈"), ({"team": True}, 409, resvact.TEAM_NO_PAN),
+    ({"rising": "wait"}, 409, resvact.TEAM_RISING), ({"rising": "held"}, 409, resvact.TEAM_STUCK)])
+def test_wait_until_without_a_ledger_refusals_write_nothing(conn, no_launch, scene, code, word):
+    if scene.get("team"):
+        team_fixture.joined(conn)
+        iid = team_fixture.team_issue(conn, 301, size="S", state="doing", assignee="alice")
+    else:
+        iid = _issue(conn, "")
+        tracker.update(conn, iid, tags=scene.get("tags", ""), state="done")
+    if scene.get("rising"):
+        team_fixture.joined(conn)
+        conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body, state) VALUES(?, '', 'op', '{}', ?)", (iid, scene["rising"]))
+        conn.commit()
+    before = list(conn.iterdump())
+    got, text = issues.handle_handoff_api(iid, "기다림", "본문", bg=BG, wait_until=scene.get("until", _in(3)),
+                                          cond=scene.get("cond", COND), pan=scene.get("pan", ""))
+    assert got == code and word in text and "아무것도 남기지 않았다" in text, text
+    assert ("issue-milestone" in text) == bool(scene.get("team")) and list(conn.iterdump()) == before
+    # 산 세션이 있으면 안 올라간다 — 올라가기를 기다리지 말고 남기고 멈추라고 한다
+    assert (f"issue-log {iid} " in text) == bool(scene.get("rising"))
 
 
 def test_wait_until_without_pan_needs_a_doing_pan(conn, no_launch):
@@ -427,7 +487,7 @@ def test_wake_counts_outcomes(conn, monkeypatch):
     outs = iter([("delivered", "[x]"), ("blocked", "launch-blocked: 자원"), ("backstop", "[이어가기 백스톱]"),
                  ("held", "12-20 까지 보관 중이다")])
     monkeypatch.setattr(batch, "_wake_same_issue",
-                        lambda conn, iid, head, *, why, by, live_text="", unknown_head="": next(outs))
+                        lambda conn, iid, head, *, why, by, live_text="", unknown_head="", live_head="": next(outs))
     a, b, c, d = (_waiting(conn, "2026-12-09") for _ in range(4))
     ok, line = batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
     assert ok and line == "판 깨움 3건 · 전달 1 · 막힘 2 · 막혀서 미룸 1 · 사람 보류라 안 깨움 0"
@@ -435,6 +495,243 @@ def test_wake_counts_outcomes(conn, monkeypatch):
     assert any(t.startswith("[판 깨움] 판 2 2026-12-09 — blocked") for t in _logs(conn, b))
     assert "[판 깨움] 판 2 2026-12-09 — backstop" in _logs(conn, c)
     assert not any(t.startswith(batch.WAKE_TAG) for t in _logs(conn, d))        # 막혀서 미룬 것은 깨운 것이 아니다
+
+
+# ── 이슈 행에 적은 예약 깨우기(이슈 #20018) ────────────────────────────
+
+def _row_waiting(conn, day, cond=COND, body="", state="doing"):
+    iid = _issue(conn, body, state=state)
+    assert tracker.resv_set(conn, iid, day, cond)
+    return iid
+
+
+def _row(conn, iid):
+    r = tracker.get(conn, iid)
+    return r["resv_at"], r["resv_woke"]
+
+
+@pytest.mark.parametrize("cond", [COND, ""])
+def test_row_reservation_is_woken_on_its_date(conn, wakes, cond):
+    iid = _row_waiting(conn, "2026-12-09", cond)
+    later, missed = _row_waiting(conn, "2026-12-10"), _row_waiting(conn, "2026-12-06", state="open")
+    ok, line = batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert ok and line == "판 깨움 2건 · 전달 0 · 막힘 0 · 막혀서 미룸 0 · 사람 보류라 안 깨움 0"
+    assert [(w["iid"], w["why"], w["by"]) for w in wakes] == [(iid, "판 깨우기", "date"), (missed, "판 깨우기", "date")]
+    head = wakes[0]["head"]
+    tail = (f" 먼저 이것을 잰다: {COND}. 아직이면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" --wait-until <새 날짜> "
+            "--cond \"<조건>\"` 로 날짜를 다시 잡는다.") if cond else ""
+    assert head == "예약한 날짜(2026-12-09)가 됐다. 남은 일을 이어라." + tail and "판" not in head
+    assert wakes[0]["live"].startswith(head + "\n지금 자리에서 이어라")
+    assert "[예약 깨움] 12-09 — launched" in _logs(conn, iid) and _row(conn, iid) == ("", "")
+    assert _row(conn, later) == ("2026-12-10", "")
+
+
+def test_row_wake_head_has_the_restore_line_and_protects_the_condition(conn, wakes):
+    import prompt_pieces
+    iid = _row_waiting(conn, "2026-12-09", "{wd_nope} 가 오면")
+    assert tracker.merge_req_create(conn, iid, "i1-new", "초록", base="main")
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert wakes[0]["head"].endswith("\n" + batch._restore_line("i1-new", "main"))
+    filled = prompt_pieces.fill_machine(wakes[0]["head"], {"wd_bin": "/b", "wd_dir": "/d", "wd_ctx": "c"})
+    assert "잰다: {wd_nope} 가 오면." in filled and "`/b/issue-followup" in filled
+
+
+def test_the_woken_round_gets_commands_it_can_run(conn, monkeypatch):
+    """`[잔여 본문]` 은 발사문에서 사람 글로 감싸여 실행기가 안 채운다 — 명령 자리는 남기기 앞에서 채우고, 사람이 적은 조건은 글자 그대로다."""
+    import prompt_pieces
+    import sessguard
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: "launched · zzzz")
+    for iid, cmd in ((_row_waiting(conn, "2026-12-09", "{wd_nope} 가 오면"), "issue-followup"),
+                     (_issue(conn, _ledger("상태: 끝남 abc1234", "상태: 기다림 2026-12-09 — {wd_nope} 가 오면"), state="doing"), "issue-pan")):
+        batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+        body = issues._current_handoff(iid)["body"]
+        assert "{wd_bin}" not in body and f"`{prompt_pieces.paths()['wd_bin']}/{cmd} {iid}" in body and "{wd_nope} 가 오면" in body
+
+
+@pytest.mark.parametrize("out,log,left,again", [
+    (("launched", "launched · zz"), "[예약 깨움] 12-09 — launched", ("", ""), False),
+    (("delivered", "[x]"), "[예약 깨움] 12-09 — delivered", ("", ""), False),
+    (("blocked", "launch-blocked: 자원이 없다"), "[예약 깨움] 12-09 — blocked: launch-blocked: 자원이 없다",
+     ("2026-12-09", "blocked: launch-blocked: 자원이 없다"), False),
+    (("blocked", "[예약 깨움] 산 세션 …"), "[예약 깨움] 12-09 — blocked", ("2026-12-09", "blocked"), False),
+    (("backstop", "launch-skipped: 회차"), "[예약 깨움] 12-09 — backstop", ("2026-12-09", "backstop"), False),
+    (("held", "12-20 까지 보관 중이다"), None, ("2026-12-09", ""), True),
+    (("unknown", "[예약 깨움 실패] …"), None, ("2026-12-09", ""), True),
+    (RuntimeError("소켓이 터졌다"), "[예약 깨움 실패] 12-09 — error: RuntimeError: 소켓이 터졌다", ("2026-12-09", ""), True)],
+    ids=["launched", "delivered", "blocked", "blocked-live", "backstop", "held", "unknown", "error"])
+def test_row_wake_outcomes(conn, monkeypatch, out, log, left, again):
+    """뜨거나 전했으면 예약이 끝나고, 막힘과 백스톱은 까닭을 남겨 되풀이하지 않으며, 나머지는 다음 실행이 다시 깨운다."""
+    calls = []
+
+    def _wake(conn, iid, head, **k):
+        calls.append((k["unknown_head"], k["live_head"]))
+        if isinstance(out, Exception):
+            raise out
+        return out
+    monkeypatch.setattr(batch, "_wake_same_issue", _wake)
+    iid = _row_waiting(conn, "2026-12-09")
+    before = _logs(conn, iid)
+    ok, line = batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    name = "error" if isinstance(out, Exception) else out[0]
+    held, good = int(name == "held"), int(name in ("launched", "delivered"))
+    assert ok and line == (f"판 깨움 {1 - held}건 · 전달 {int(name == 'delivered')} · 막힘 {1 - held - good} · 막혀서 미룸 {held} · "
+                           "사람 보류라 안 깨움 0")
+    assert calls == [("[예약 깨움 실패] 12-09 —", "[예약 깨움] 12-09 —")]
+    assert _logs(conn, iid) == ([log] if log else []) + before and _row(conn, iid) == left
+    batch.wake_waiting_pans(now="2026-12-09T08:10:00", conn=conn)          # 같은 날 또, 그리고 다음 날
+    batch.wake_waiting_pans(now="2026-12-10T08:00:00", conn=conn)
+    assert len(calls) == (3 if again else 1)
+
+
+def test_one_failing_row_does_not_stop_the_next(conn, monkeypatch):
+    seen = []
+
+    def _wake(conn, iid, head, **k):
+        seen.append(iid)
+        if iid == bad:
+            raise RuntimeError("x")
+        return "launched", "launched · z"
+    monkeypatch.setattr(batch, "_wake_same_issue", _wake)
+    bad, good = _row_waiting(conn, "2026-12-09"), _row_waiting(conn, "2026-12-09")
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert seen == [bad, good] and _row(conn, good) == ("", "")
+
+
+def test_row_on_a_human_hold_is_counted_and_left(conn, wakes):
+    iid, done = _row_waiting(conn, "2026-12-09", state="hold"), _row_waiting(conn, "2026-12-09")
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (done,))
+    conn.commit()
+    _ok, line = batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert wakes == [] and line.endswith("판 깨움 0건 · 전달 0 · 막힘 0 · 막혀서 미룸 0 · 사람 보류라 안 깨움 1")
+    assert _row(conn, iid) == ("2026-12-09", "") and not any("깨움" in t for t in _logs(conn, iid))
+
+
+def test_the_ledger_wins_over_the_row_when_waking(conn, wakes):
+    """장부가 예약이면 행의 날짜로 깨우지 않는다. 할 판이 남은 장부 위의 행 날짜는 깨운다."""
+    _row_waiting(conn, "2026-12-09", body=_ledger("상태: 끝남 abc1234", "상태: 기다림 2026-12-20 — 장부"))
+    both = _row_waiting(conn, "2026-12-09", body=_ledger("", ""))
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert [w["iid"] for w in wakes] == [both]
+
+
+def _mixed(day):
+    """기다림 판과 손 안 댄 판이 섞인 장부 — 장부만으로는 예약이 아니라 사람이 잡은 날짜는 이슈 행에 선다."""
+    rows = ("상태: 끝남 abc1234", f"상태: 기다림 {day} — 장부 조건", "", "")
+    return ("머리 글\n<!-- 이정표:시작 -->\n## 판 장부\n\n"
+            + "".join(f"### 판 {k}/4 — 판{k}\n크기: M\n{s}\n\n" for k, s in enumerate(rows, 1)) + "<!-- 이정표:끝 -->\n")
+
+
+def _wake_on(conn, n):
+    return batch.wake_waiting_pans(now=f"{_in(n)}T08:00:00", conn=conn)[1]
+
+
+def test_a_person_booked_day_comes_before_an_older_waiting_pan(conn, wakes):
+    """기다림 판이 먼저 뜨면 그 발사가 사람이 잡은 날짜와 조건을 지운다. 예약을 쓴 뒤에는 그 판도 제 규칙대로 깬다."""
+    iid = _issue(conn, _mixed(_in(3)), state="doing")
+    tracker.set_src("web", "POST /issues/1/resv", "")
+    try:
+        assert resvact.book(conn, iid, _in(9), COND, was="")[0] == 200
+    finally:
+        tracker.clear_src()
+    for n in (3, 4, 8):
+        assert _wake_on(conn, n).startswith("판 깨움 0건")
+    assert wakes == [] and _row(conn, iid) == (_in(9), "") and not any("깨움" in t for t in _logs(conn, iid))
+    assert _wake_on(conn, 9).startswith("판 깨움 1건")
+    assert len(wakes) == 1 and wakes[0]["head"].startswith(f"예약한 날짜({_in(9)})가 됐다") and COND in wakes[0]["head"]
+    assert _wake_on(conn, 10).startswith("판 깨움 1건") and wakes[1]["head"].startswith(f"판 2 의 기다림 날짜({_in(3)})가 됐다")
+
+
+@pytest.mark.parametrize("out", ["blocked", "backstop"])
+def test_a_waiting_pan_wakes_again_after_the_booked_day_failed(conn, monkeypatch, out):
+    seen = []
+    monkeypatch.setattr(batch, "_wake_same_issue", lambda conn, iid, head, **k: seen.append(head) or (out, "launch-x: 자원"))
+    iid = _row_waiting(conn, _in(9), body=_mixed(_in(3)))
+    _wake_on(conn, 9)
+    assert len(seen) == 1 and seen[0].startswith("예약한 날짜") and _row(conn, iid)[1].startswith(out)
+    _wake_on(conn, 10)
+    assert len(seen) == 2 and seen[1].startswith("판 2 의 기다림 날짜")
+
+
+def test_a_waiting_pan_without_a_booked_day_wakes_on_its_own_date(conn, wakes):
+    """거꾸로 — 예약이 없거나 장부가 예약이면(행에 남은 날짜는 가려진다) 판의 날짜가 깨운다."""
+    plain = _issue(conn, _mixed(_in(3)), state="doing")
+    both = _row_waiting(conn, _in(9), body=_ledger("상태: 끝남 abc1234", f"상태: 기다림 {_in(3)} — 장부"))
+    _wake_on(conn, 3)
+    assert [w["iid"] for w in wakes] == [plain, both] and all(w["head"].startswith("판 2 의") for w in wakes)
+
+
+def test_canceling_the_booked_day_keeps_the_waiting_pan_from_launching(conn, monkeypatch):
+    import sessguard
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+    iid = _issue(conn, _mixed(_in(3)), state="doing", bound=False)
+    assert tracker.resv_set(conn, iid, _in(9), COND) and resvact.cancel(conn, iid, was=_in(9))[0] == 200
+    for n in (3, 9, 10):
+        assert _wake_on(conn, n).startswith("판 깨움 0건 · 전달 0 · 막힘 0 · 막혀서 미룸 1")
+    assert tracker.sessions_for(conn, iid) == []
+
+
+def test_a_ledger_date_moved_while_the_one_before_it_launches(conn, monkeypatch):
+    seen = []
+
+    def _wake(conn, iid, head, **k):
+        seen.append(iid)
+        body = pan_ledger.set_status(tracker.get(conn, second)["body"], 2, f"기다림 2026-12-20 — {COND}")
+        tracker.update(conn, second, body=body)
+        return "launched", "launched · z"
+    monkeypatch.setattr(batch, "_wake_same_issue", _wake)
+    first, second = _waiting(conn, "2026-12-09"), _waiting(conn, "2026-12-09")
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert seen == [first]
+
+
+@pytest.mark.parametrize("how", ["moved", "canceled"])
+def test_a_row_changed_while_the_one_before_it_launches(conn, monkeypatch, how):
+    """앞 이슈를 띄우는 사이 사람이 뒤 이슈의 날짜를 옮기거나 취소했다 — 처음 고른 목록으로 띄우지 않는다."""
+    seen = []
+
+    def _wake(conn, iid, head, **k):
+        seen.append(iid)
+        if how == "moved":
+            tracker.resv_set(conn, second, "2026-12-20", COND)
+        else:
+            tracker.resv_clear(conn, second)
+        return "launched", "launched · z"
+    monkeypatch.setattr(batch, "_wake_same_issue", _wake)
+    first, second = _row_waiting(conn, "2026-12-09"), _row_waiting(conn, "2026-12-09")
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert seen == [first] and _row(conn, second)[0] == ("2026-12-20" if how == "moved" else "")
+
+
+@pytest.mark.parametrize("out", ["delivered", "blocked", "backstop"])
+def test_a_date_booked_while_waking_is_not_touched(conn, monkeypatch, out):
+    def _wake(conn, iid, head, **k):
+        tracker.resv_set(conn, iid, "2026-12-20", "새로 잡은 것")
+        return out, "[x]"
+    monkeypatch.setattr(batch, "_wake_same_issue", _wake)
+    iid = _row_waiting(conn, "2026-12-09")
+    batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
+    assert _row(conn, iid) == ("2026-12-20", "")
+
+
+def test_row_wake_heads_are_not_launch_failures():
+    """걸리면 못 뜬 예약이 지난 예약이 아니라 발사 실패(B1)로 선다."""
+    for head in (batch.ROW_WAKE_TAG, batch.ROW_WAKE_FAIL_TAG, resvact.BOOK_HEAD, resvact.CANCEL_HEAD):
+        assert not f"{head} 12-09".startswith(pan_check.LAUNCH_MISS_HEADS)
+
+
+def test_a_canceled_row_is_not_woken(conn, monkeypatch):
+    """취소한 이슈는 그날이 와도, 승인 대기열의 tick 이 와도 안 뜬다."""
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("띄웠다")))
+    day = _in(2)
+    for body in ("", _ledger("상태: 끝남 abc1234", f"상태: 기다림 {day} — {COND}")):
+        iid = _row_waiting(conn, day, body=body, state="open")
+        conn.execute("UPDATE issue SET owner='claude' WHERE id=?", (iid,))
+        conn.commit()
+        assert resvact.cancel(conn, iid, was=day)[0] == 200
+        assert batch.wake_waiting_pans(now=f"{day}T08:00:00", conn=conn)[1].startswith("판 깨움 0건")
+        assert batch.fill_launch_queue()[0] == 0
+        assert launchgate.block(conn, tracker.get(conn, iid), by="date") == "사람이 띄울 판이다"
 
 
 # ── 배치 카탈로그·발사문·닫기 거절문 ─────────────────────────────────────
@@ -465,6 +762,17 @@ def test_prompt_block_teaches_wait_until():
             '--cond "<조건>" --pan <판>` 으로 넘긴다 — 그날 관제소가 같은 이슈를 다시 띄운다. 날짜로 말할 수 없는 '
             '조건이면 다시 잴 날짜(기본 28일 뒤)를 단다.\n') in text
     assert pan_ledger.prompt_block("장부 없는 본문", 7) == ""
+
+
+def test_the_tail_teaches_wait_until_without_a_ledger():
+    """장부가 있으면 장부 절이 `--pan` 까지 말한다. 조각과 다음 판이 있는 이슈는 잔여를 다른 데로 넘긴다."""
+    line = ('- 세션이 기다릴 수 없는 조건(며칠 지켜보기 등)이 남았으면 `{wd_bin}/issue-followup 7 "<제목>" --wait-until <날짜> '
+            '--cond "<조건>"` 으로 넘기고 멈춰라')
+    for kw in ({}, {"scope": "합격선"}):
+        assert issues.followup_block(7, 50, True, **kw).count("--wait-until") == 1 and line in issues.followup_block(7, 50, True, **kw)
+    assert line not in issues.followup_block(7, 50, True, ledger=pan_ledger.prompt_block(_ledger(), 7))
+    for kw in ({"fragment_of": 3}, {"next_pan": 9}, {"mode": "probe"}, {"mode": "design"}):
+        assert "--wait-until" not in issues.followup_block(7, 50, True, **kw)
 
 
 def test_close_gate_line3_names_wait_until_with_pan(conn):
@@ -625,7 +933,7 @@ def test_wake_tag_has_one_definition():
 def test_one_failing_issue_does_not_stop_the_rest_and_is_retried(conn, monkeypatch):
     calls = []
 
-    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head=""):
+    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head=""):
         calls.append(iid)
         if iid == bad and len(calls) == 1:
             raise RuntimeError("소켓이 터졌다")

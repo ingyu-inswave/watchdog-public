@@ -221,7 +221,7 @@ def test_arrow_right_from_a_row_enters_the_panel_decision_board(tmp_path):
     고른 행으로 돌아온다. 판이 없으면 종전대로 패널 첫 항목(두 상태)."""
     rows = _rows([_issue(7, title="일곱"), _issue(8, title="여덟")], dcounts={7: 1, 8: 1})
     lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.DECPANEL_JS, ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.KBDBASE_JS, ui.KEYS_JS))
     page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style>'
             f'<div>{lst}<div data-pane="detail" hidden></div></div>{scripts}')
     first = '<a data-nav-item data-probe="first" href="/issues/{0}">#{0}</a>'

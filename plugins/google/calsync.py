@@ -4,7 +4,6 @@
 `extendedProperties.private.esq`)만 고치고 지운다. 표식 없는 이벤트는 사람이
 폰의 구글 캘린더 앱에서 직접 만든 것일 수 있어, 읽어서 그리되 절대 건드리지
 않는다 — 이게 없으면 조정이 "관제소에 없는 건 삭제" 로 남의 일정을 지운다.
-gtasks 의 단방향 계약을 소유권 축으로 넓힌 자리다.
 
 구글과 말하는 자는 `plugins/google/gapi/gcal.py` 하나다(전용 venv). 관제소는
 표준 라이브러리만 쓰므로 왕복은 subprocess 다 — `assist._run` 과 같은 방식.

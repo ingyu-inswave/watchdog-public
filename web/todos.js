@@ -11,7 +11,7 @@
      ④ 10초 유예 — [했다]·[봤음]·「모두 했다」 폼 제출과 왼쪽 밀기는 모두 `esqSwipe.defer` 로 보낸다(판단 8, 데스크톱 단추도
         같은 길). 행을 접고 묶음 머리 수·띠 칩 수를 줄이고, 되돌리기·거절이면 모두 돌린다. 엔진의 성공 판정은 「PRG 리다이렉트가
         이 화면으로 돌아왔다」라 `fmt=json` 을 붙이지 않는다(붙이면 200 JSON 이 거절로 읽혀 행이 되살아난다).
-        멈춤 행 밀기(오른쪽 이어 실행·왼쪽 대기로/보관)는 「지금」(web/next.js)과 같은 갈래다.
+        멈춤 행 밀기(오른쪽 다시 띄우기·왼쪽 대기로/보관)는 「지금」(web/next.js)과 같은 갈래다.
      ⑤ 유예 중 조각 — 기다리는 동작이 있으면 이 스크립트의 조각 다시 받기를 미룬다. frag.js 의 다시 받기(`data-refetch`)가
         그 사이 끼워 넣었으면 접힌 행과 같은 `data-key` 의 행을 다시 접는다(시안 12절 6).
      ⑥ 띠 칩 누름 — 그 묶음으로 부드럽게(움직임 줄이기면 바로) 뛴다. 띠는 sticky — 머리 막대가 붙박이면 그 높이만큼 내린다.
@@ -21,7 +21,7 @@
   if(window._td)return;window._td=1;
   var S=window.esqSwipe,root=document.querySelector('.td');if(!S||!root)return;
   var GUARD=450,FIVE=['ask','fail','stall','acct','rep'];
-  var STALL={resume:{label:'이어 실행',icon:'play_arrow',cls:'go',word:'이어 실행 — 10초 뒤 다음 회차를 띄운다'},
+  var STALL={resume:{label:'다시 띄우기',icon:'play_arrow',cls:'go',word:'다시 띄우기 — 10초 뒤 다음 회차를 띄운다'},
              park:{label:'대기로',icon:'pause',cls:'put',word:'대기로 둔다'},
              archive:{label:'보관',icon:'inventory_2',cls:'put',word:'보관한다'}};
   function json(s,d){try{return JSON.parse(s);}catch(e){return d;}}

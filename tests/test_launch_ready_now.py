@@ -175,7 +175,7 @@ def test_a_failed_launch_leaves_the_issue_open_for_a_person(conn, monkeypatch, l
     assert f"[발사 실패] {line} — 사람 차례" in [e["text"] for e in tracker.logs(conn, iid)]
     assert tracker.launch_queue(conn, limit=None) == [] and batch.fill_launch_queue() == (0, "")
     assert tried == [iid]
-    assert launchgate.block(conn, tracker.get(conn, iid), by="event") == "띄우지 말라고 넘긴 판이다"
+    assert launchgate.block(conn, tracker.get(conn, iid), by="event") == "사람이 띄울 판이다"
 
 
 def test_the_mark_goes_on_before_the_claim_is_undone(conn, monkeypatch):

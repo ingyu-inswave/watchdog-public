@@ -397,6 +397,6 @@ def test_no_launch_waiter_is_held_not_launched(conn, legacy, launched, monkeypat
     batch.resume_on_push(tip=A, repo="edge")
     n, _ = batch.resume_on_push(tip=B, repo="edge")
     assert n == 0 and launched == []
-    assert any("[push 재개 보류]" in e["text"] and "띄우지 말라고" in e["text"]
+    assert any("[push 재개 보류]" in e["text"] and "사람이 띄울 판이다" in e["text"]
                for e in tracker.logs(conn, iid))
     assert tracker.NO_LAUNCH_TAG in tracker.get(conn, iid)["tags"]

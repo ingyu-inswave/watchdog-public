@@ -275,14 +275,18 @@ def _free_row(free, old=False):
 
 
 def _resv_row(r, hidden):
-    """예약 행 하나 — 누르면 그 이슈로 간다(판 없음). 예약은 그냥 두는 것이 기본이라 밀기도 동작도 없다(이슈 #20018 판단 13·34)."""
+    """예약 행 하나 — 누르면 판과 시트가 이 이슈의 진단을 그때 받아 세우고(멈춤 행 `now_list._stall` 과 같다) 바닥에 「예약 변경」·「지금 띄우기」가
+    선다. 예약은 그냥 두는 것이 기본이라 밀기는 없다(이슈 #20018 판단 13·34)."""
+    import next_view      # 함수 안 — next_view 가 이 모듈을 싣는다
     iid, t = int(r["iid"]), r["turn"]
     word, rest = flow_view.word_rest(r, "예약")
     ic = ui.icon("account_tree") if t["tag"] == "wait:merge" else ui.icon("event")
     return rowpanel.row(key=f"resv-{iid}", icon="", icon_html=f'<span class="nw-ic st-acc">{ic}</span>',
                         title_html=_run_title(r), tail_html=f'<span class="nw-k st-acc">{ui.esc(word)}</span>'
-                        + (f" · {ui.esc(rest)}" if rest else ""), href=f"/issues/{iid}",
-                        attrs=f' data-kind="resv" data-iid="{iid}"' + (" hidden" if hidden else ""))
+                        + (f" · {ui.esc(rest)}" if rest else ""),
+                        acts_html=rowpanel.acts(_line(f"/issues/{iid}", ui.icon("article"), "이슈 열기"), ""),
+                        info_html=rowpanel.late(f"/issues/{iid}/{next_view.DIAG_ACTION}?on=now", "진단을 읽는 중", iid),
+                        attrs=f' data-kind="resv" data-iid="{iid}"{rowpanel.FULL}' + (" hidden" if hidden else ""))
 
 
 def _resv_sect(rows):
@@ -621,7 +625,7 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
              f"<script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>"
              f"<script>{ui.NEXT_JS}</script>"
-             f"<script>{ui.DIAG_JS}</script>"
+             f"<script>{ui.DIAG_JS}</script><script>{ui.RESV_JS}</script>"
              f"<script>{ui.MERGE_BAND_JS}</script>")
     return ui.page(TITLE, body, active="/", fresh="issues decisions perms")
 

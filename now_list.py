@@ -36,7 +36,7 @@ def _issue_dec(conn, iid, rows):
 
 def gather(conn, *, now=None, viewer=None, user=None, snap=None):
     """손댈 것 재료 — `{"card": next_action.card(now_facts(...)), "dec": {결정 이슈 id: {"rows", "issue", "prior", "live",
-    "wait_tag"}}, "deferred": [{"iid", "issue", "rows", "prior"}], "chains": {멈춤 이슈 id: next_pans}, "at"}`.
+    "wait_tag", "parked"(판에 싣지 않은 밀어 둔 결정 수)}}, "deferred": [{"iid", "issue", "rows", "prior"}], "chains": {멈춤 이슈 id: next_pans}, "at"}`.
     `dec` 는 답 기다림 행 가운데 답하기(`answer`) 행의 결정 이슈마다, `deferred` 는 밀어 둔 결정 가운데 그 이슈가 답 기다림 행에
     서지 않은 것(이슈별, 처음 밀어 둔 차례). 경고 갈래 재료는 `now_model.problems`(push peek 없이)."""
     card = na.card(na.now_facts(conn, now=now, viewer=viewer, user=user, problems=now_model.problems(conn, snap)))
@@ -57,7 +57,7 @@ def gather(conn, *, now=None, viewer=None, user=None, snap=None):
             continue
         sess = (h.get("row") or {}).get("session") or {}
         dec[int(diid)] = {"rows": rows, "issue": issue, "prior": prior, "live": sess.get("group") in LIVE_GROUPS,
-                          "wait_tag": wait_tag}
+                          "wait_tag": wait_tag, "parked": sum(1 for r in tracker.unanswered_decisions(conn, diid) if r["deferred_at"])}
     deferred, seen = [], set()
     for x in todos_model.deferred_outside(todos_model.deferred_decisions(conn), ask_iids):
         iid = x["iid"]
@@ -141,6 +141,8 @@ def _stall_tail(r):
     if r.get("ran"):        # 회차가 보통으로 끝났다 — 멈춘 것이 아니라 띄울 차례다(결정 20018.5)
         word, rest = chain_state.round_end(r["ran"])
         return f'{_k("warn", word)} · {ui.esc(rest)}'
+    if r.get("manual"):     # 예약을 취소했거나 띄우지 말라고 넘겼다 — 멈춘 것이 아니라 내가 띄우면 된다(이슈 #20018)
+        return _k("warn", chain_state.MANUAL_WORD)
     m = r.get("stall_min")
     if r.get("stall_src") == "issue":
         head = "세션 기록 없음"
@@ -175,7 +177,7 @@ def _stall(d, token, m, hidden):
     chain = chain.split('<div class="nw-next">')[0]       # 판에는 긴 꼴(`.nw-chain`)만(판단 77)
     info = rowpanel.late(f"/issues/{iid}/{next_view.DIAG_ACTION}?on=now", "진단을 읽는 중", iid) + chain
     k = (r.get("turn") or {}).get("kind")
-    icon = (_ic("warn", ui.icon("play_arrow")) if r.get("ran") else
+    icon = (_ic("warn", ui.icon("play_arrow")) if r.get("ran") or r.get("manual") else
             _ic("bad", ui.icon("event") if k == "past" else ui.icon("pause_circle")))
     return _row("stall", f"nw-stall-{iid}", iid, icon, _title(iid, h["title"]), _stall_tail(r),
                 rowpanel.acts(lines + _issue_line(iid), "") + resume, info, extra_attrs=swipe + rowpanel.FULL, hidden=hidden)
@@ -185,14 +187,14 @@ def _decision(d, token, dm, hidden, *, deferred=False):
     """결정 행 — 판 덧줄이 결정 판(`decision_panel.render`), 판 줄·주 동작이 `decision_panel.acts`. 폰 시트는 92%·판 보존."""
     issue, rows = dm["issue"], dm["rows"]
     iid = int(issue["id"])
-    live, wait_tag = dm.get("live", False), dm.get("wait_tag", False)
+    live, wait_tag, parked = dm.get("live", False), dm.get("wait_tag", False), dm.get("parked", 0)
     age = "" if deferred else na.age_text((d or {}).get("hit", {}).get("wait_min"))
     info = decision_panel.render(token, issue, rows, prior=dm.get("prior") or {}, live=live, wait_tag=wait_tag,
-                                 deferred=deferred)
+                                 deferred=deferred, parked=parked)
     ic = _ic("mute", ui.icon("snooze")) if deferred else _ic("warn", ui.icon("contact_support"))
     return _row("deferred" if deferred else "ask", f'nw-{"dfr" if deferred else "ask"}-{iid}', iid, ic,
                 _title(iid, issue.get("title") or ""),
-                decision_panel.tail(rows, live=live, wait_tag=wait_tag, age=age),
+                decision_panel.tail(rows, live=live, wait_tag=wait_tag, age=age, parked=parked),
                 decision_panel.acts(token, iid, rows, deferred=deferred), info,
                 extra_attrs=rowpanel.FULL + rowpanel.KEEP + f' data-ask-iid="{iid}"', hidden=hidden)
 

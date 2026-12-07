@@ -20,14 +20,14 @@ TOOLS = str(claude_home_root() / "tools")             # claude-home 의 tools(�
 # 옛 자리 → gapi 의 파일. 옛 자리 심링크였고 전환(이슈 #2294 판 A 2단계)에서 지웠다 — 없음을 잰다.
 OLD_PLACES = {
     os.path.join("gmail", n + ".py"): n + ".py"
-    for n in ("gcal_core", "gtasks_core", "gpaths")
+    for n in ("gcal_core", "gpaths")
 }
 OLD_PLACES[os.path.join("lib", "html2text.py")] = "html2text.py"
-# 진입 스크립트 넷은 심링크가 아니라 대리 파일이다(이슈 #2294 판 A, spec 3.5 ㄱ) — claude-home 이 관제소 트리를
+# 진입 스크립트 셋은 심링크가 아니라 대리 파일이다(이슈 #2294 판 A, spec 3.5 ㄱ) — claude-home 이 관제소 트리를
 # `wdtree` 규칙으로만 찾게, 세 줄짜리 파일이 `wdfacade.load("<트리 안 상대경로>", globals())` 로 진짜 파일을 싣는다.
-OLD_PROXIES = {os.path.join("gmail", n + ".py"): n + ".py" for n in ("gmail", "gcal", "gchat", "gtasks")}
+OLD_PROXIES = {os.path.join("gmail", n + ".py"): n + ".py" for n in ("gmail", "gcal", "gchat")}
 
-SCRIPTS_WITH_SECRETS = ("gmail.py", "gcal.py", "gchat.py", "gtasks.py")
+SCRIPTS_WITH_SECRETS = ("gmail.py", "gcal.py", "gchat.py")
 # 옛 자리(`tools/gmail`, `tools/lib`)는 claude-home 의 관제소 트리 밖이다 — 작업 체크아웃 밖 사본(공개 레포)에서는 옛
 # 자리를 재는 셋을 건너뛰고, 작업 체크아웃에서 없으면 빨강이다(4단계 판 A · 이슈 #2294 판 A, 루트 conftest `_needs_places`).
 _needs_old_places = needs_claude_home("tools", "gmail")
@@ -36,8 +36,8 @@ CALLERS = ("assist.py", "calsync.py", "chat.py", "mail_drafts.py", "weekly_repor
 
 @_needs_old_places
 def test_old_symlinks_are_gone():
-    """옛 자리 심링크(라이브러리 셋·`html2text`)는 전환에서 지웠다(이슈 #2294 판 A 2단계) — 되살아나면 claude-home 이
-    지운 관제소 자리를 가리킨다. 부르는 진입 스크립트 넷만 대리 파일로 남는다(아래)."""
+    """옛 자리 심링크(라이브러리 둘·`html2text`)는 전환에서 지웠다(이슈 #2294 판 A 2단계) — 되살아나면 claude-home 이
+    지운 관제소 자리를 가리킨다. 부르는 진입 스크립트 셋만 대리 파일로 남는다(아래)."""
     for old in OLD_PLACES:
         assert not os.path.lexists(os.path.join(TOOLS, old)), f"{old} 옛 심링크가 되살아났다"
 
@@ -58,7 +58,7 @@ def test_google_gapi_dir_holds_the_scripts(monkeypatch):
     import importlib
     import google_gapi
     assert os.path.realpath(google_gapi.GAPI_DIR) == os.path.realpath(GAPI)
-    for name in ("gcal.py", "gmail.py", "gchat.py", "gtasks.py"):
+    for name in ("gcal.py", "gmail.py", "gchat.py"):
         assert os.path.isfile(os.path.join(google_gapi.GAPI_DIR, name)), name
     monkeypatch.delenv("WATCHDOG_GOOGLE_GAPI", raising=False)
     try:

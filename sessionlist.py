@@ -297,13 +297,13 @@ def _sub_min(sid, quiet, now):
 
 def next_turn(conn, issue, machine, today):
     """산 회차가 없는 열린 이슈의 최신 회차가 다음 회차 후보인가와 예약 낱말 — (후보인가, 「예약 12-13」·「지난 예약 11-27」·
-    「닫을 차례」 또는 ""). 판정은 사슬(`chain_state.kind_of`)의 갈래를 그대로 읽고, 대기 꼬리표(`machine`)도 판 장부도 없는 이슈는
-    묻지 않는다(늘 후보다).
+    「닫을 차례」 또는 ""). 판정은 사슬(`chain_state.kind_of`)의 갈래를 그대로 읽고, 대기 꼬리표(`machine`)도 판 장부도 이슈 행에
+    적은 예약도 없는 이슈는 묻지 않는다(늘 후보다).
 
     - 대기 꼬리표가 남아도 끊김이면 후보다(이슈 #1969). 발사가 실패한 뒤에도 꼬리표는 남으므로, 꼬리표만 보고 「기계가 이어
       띄운다」고 읽으면 아무도 안 띄우는 이슈가 세션 목록·흐름·`/sessions/launch` 에서 다시 띄울 길을 잃는다.
     - 예약(그날 관제소가 띄운다)과 닫을 차례(남은 판이 없다)는 후보가 아니다(이슈 #20018). 지난 예약은 사람이 띄울 차례라 후보다."""
-    if not machine and pan_ledger.BEGIN not in (issue.get("body") or ""):
+    if not machine and not issue.get("resv_at") and pan_ledger.BEGIN not in (issue.get("body") or ""):
         return True, ""
     import chain_state      # 함수 안 — chain_state 가 이 모듈을 싣는다(순환)
     k = chain_state.kind_of(conn, issue, live=set(), today=today)

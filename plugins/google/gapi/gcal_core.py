@@ -1,8 +1,7 @@
 """gcal 순수 로직 — 구글 API·네트워크 import 금지.
 
 이 파일이 구글 의존을 갖는 순간 왓치독 테스트 스위트(시스템 python3)에서
-import 가 깨진다. API 호출·OAuth 는 전부 gcal.py 쪽이다(gtasks_core 와 같은
-계약).
+import 가 깨진다. API 호출·OAuth 는 전부 gcal.py 쪽이다.
 """
 import argparse
 import os

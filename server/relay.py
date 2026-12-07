@@ -666,7 +666,11 @@ def fetch_ok(method, headers, prefix, base):
     """같은 출처 판정(설계 3.6) — 브라우저가 보내는 `Sec-Fetch-*` 와 `Referer` 로 다른 사이트가 시킨 요청을 거른다.
 
     `none`(주소창·북마크)은 통과, `cross-site`·`same-site` 는 최상위 이동(`GET`+`navigate`)만, `same-origin` 은 `Referer` 가
-    이 사람 접두 아래이거나 포털(접두 `/c/` 밖)일 때만. 머리가 없으면 거절한다."""
+    이 사람 접두 아래이거나 포털(접두 `/c/` 밖)일 때만. `Sec-Fetch-Site` 가 없으면 거절한다.
+
+    `Referer` 가 아예 없는 `same-origin` 은 화면을 통째로 여는 `GET`(`navigate`+`document`)만 받는다 — 주소창으로 연 화면이
+    `pushState` 등으로 주소 기록을 바꾸면 크롬이 「뒤로」 요청을 그렇게 보낸다(이슈 #20062). `iframe` 도 `navigate` 라
+    `Sec-Fetch-Dest` 까지 봐야 같은 출처의 다른 앱이 틀에 띄워 읽는 길이 안 열린다."""
     site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
     if site == "none":
         return True
@@ -674,9 +678,11 @@ def fetch_ok(method, headers, prefix, base):
         return method == "GET" and (headers.get("Sec-Fetch-Mode") or "").strip().lower() == "navigate"
     if site != "same-origin":
         return False
-    path = urllib.parse.urlsplit(headers.get("Referer") or "").path
-    if not path:
-        return False
+    referer = (headers.get("Referer") or "").strip()
+    if not referer:
+        return (method == "GET" and (headers.get("Sec-Fetch-Mode") or "").strip().lower() == "navigate"
+                and (headers.get("Sec-Fetch-Dest") or "").strip().lower() == "document")
+    path = urllib.parse.urlsplit(referer).path
     if path == prefix or path.startswith(prefix + "/"):
         return True
     return path.startswith(base + "/") and not path.startswith(base + "/c/")
@@ -781,6 +787,20 @@ def gate(handler, req):
                 pass
 
 
+def _fetch_note(headers):
+    """⑥ 거절 줄의 까닭 — 판정이 읽은 `Sec-Fetch-*` 세 값과 `Referer` 가 있었나(주소는 남기지 않는다)."""
+    def h(k):
+        return (headers.get(k) or "-").strip().lower() or "-"
+    ref = "ref" if (headers.get("Referer") or "").strip() else "noref"
+    return f"site={h('Sec-Fetch-Site')} mode={h('Sec-Fetch-Mode')} dest={h('Sec-Fetch-Dest')} {ref}"
+
+
+def _deny_log(login, method, tail, code, why):
+    """문지기가 콘솔에 넘기지 않고 돌려보낸 요청 한 줄(이슈 #20064) — `deny <방법> <첫 칸> <코드> <까닭>`. 거절이 기록에 없으면
+    사외 길에서 무엇이 막혔는지 콘솔 기록(닿은 요청만 남는다)으로는 가를 수 없다. 로그인 전 차례(①~⑤)는 남기지 않는다."""
+    log_line(login, "deny", f"{method} {_first_segment(tail)} {code} {why}")
+
+
 def _gate(handler, req, out):
     method = req.method
     if not enabled():                                                  # ① 스위치 꺼짐(아이콘보다 먼저 — B5)
@@ -805,9 +825,11 @@ def _gate(handler, req, out):
         return handler._send(_not_found())
     prefix = handler.base + "/c/" + idseg
     if not fetch_ok(method, handler.headers, prefix, handler.base):    # ⑥ 같은 출처
+        _deny_log(idseg, method, tail, 403, _fetch_note(handler.headers))
         return handler._send(_text(403, "다른 사이트가 시킨 요청이라 받지 않는다"))
     link = HUB.get(user_id)                                            # ⑦ 콘솔 연결
     if link is None:
+        _deny_log(idseg, method, tail, 503, "no_link")
         return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
     target = tail + ("?" + query if query else "")
     if not relayproto.target_ok(method, target):
@@ -822,8 +844,10 @@ def _gate(handler, req, out):
         stream = link.open_stream(                                     # ⑧ 스트림 32 — REQ 까지 보낸다
             lambda sid: _req_payload(link, sid, method, target, user_id, n, handler.headers))
     except Busy:
+        _deny_log(idseg, method, tail, 503, "busy")
         return handler._send(_text(503, "동시에 열 수 있는 요청(32)을 넘었다 — 잠시 뒤 다시", (("Retry-After", "2"),)))
     except Gone:
+        _deny_log(idseg, method, tail, 503, "gone")
         return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
     except HeadTooBig:
         refused = _text(431, "요청 머리가 너무 크다")

@@ -65,7 +65,7 @@ def _touched(issue, review):
 def candidates(conn, now=None):
     """물을 이슈 — `[(이슈 행, 그대로인 일수, 손댄 시각)]`, 오래된 순. 보관 중인 이슈는 뺀다
     (사람이 일부러 치운 것이다). 열린 결정이 하나라도 있으면 뺀다 — 재고 결정이든 다른 결정이든 이미 사람
-    답을 기다리는 물음이 있다(머리말 ①). 판 장부에 기다림 판이 하나라도 있으면 뺀다(이슈 #1779 D3) — 그 보류는 날짜를
+    답을 기다리는 물음이 있다(머리말 ①). 판 장부에 기다림 판이 하나라도 있거나 이슈 행에 예약이 있으면 뺀다(이슈 #1779 D3) — 그 보류는 날짜를
     정해 기다리는 중이고 그날 「판 깨우기」(`batch.wake_waiting_pans`)가 같은 이슈를 다시 띄운다."""
     now_dt = _now_dt(now)
     sql = "SELECT * FROM issue_task WHERE state='hold' AND is_req=0"
@@ -75,7 +75,7 @@ def candidates(conn, now=None):
     for row in conn.execute(sql + clause + mine + " ORDER BY updated", (day,)):
         if tracker.unanswered_decisions(conn, row["id"]):
             continue
-        if any(p.state == "기다림" for p in pan_ledger.parse_ledger(row["body"] or "") or []):
+        if row["resv_at"] or any(p.state == "기다림" for p in pan_ledger.parse_ledger(row["body"] or "") or []):
             continue
         review = _last_review(conn, row["id"])
         touched = _touched(row, review)

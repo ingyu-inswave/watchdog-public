@@ -12,6 +12,7 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.parse
 
 import defaults
 import diagnose
@@ -176,22 +177,21 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
 
 
 def _stall_resumes(r):
-    """멈춤 행의 「이어 실행」이 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다). 닫을 차례 행은 아니다."""
+    """멈춤 행의 「다시 띄우기」가 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다). 닫을 차례 행은 아니다."""
     return (r.get("stall") or "none") in ("cut", "next", "stopped") and not now_view.stall_closing(r)
 
 
 def _stall_main(r, token, *, filled=False, back=flow.NOW_BACK, sw=False):
-    """멈춤 주 동작 「이어 실행」(B7) — 지금 멈춤 카드 행과 같은 갈래. sw: 폼에 밀기 동작 `data-sw="resume"` 을 단다.
+    """멈춤 주 동작 「다시 띄우기」(돈 회차가 없으면 「띄우기」) — 지금 멈춤 카드 행과 같은 갈래. sw: 폼에 밀기 동작 `data-sw="resume"` 을 단다.
     닫을(닫을지 정할) 차례 행은 이슈를 여는 링크다 — 띄우기를 주 동작으로 두지 않는다(이슈 #20018)."""
     iid = r["iid"]
     if now_view.stall_closing(r):
         return _link(f"/issues/{iid}", "열기", ui.icon("open_in_new"), "이슈를 열어 결과를 보고 닫는다", filled=filled, main=True)
     if _stall_resumes(r):
-        return _post("/sessions/launch", token, "이어 실행", ui.icon("play_arrow"), "멈춘 회차의 다음 회차를 띄운다",
+        return _post("/sessions/launch", token, na.launch_word(r), ui.icon("play_arrow"), "멈춘 회차의 다음 회차를 띄운다",
                      fields=(("iid", str(iid)), ("s", r.get("bg8") or ""), ("back", back)),
                      filled=filled, main=True, form_attrs=' data-sw="resume"' if sw else "")
-    # 사슬 갈래로 선 멈춤(이슈 #20018)은 한 번도 안 돈 이슈일 수 있다 — 이을 회차가 없으니 「띄우기」다
-    return _link(f"/issues/{iid}#launch", "띄우기" if r.get("turn") else "이어 실행", ui.icon("play_arrow"),
+    return _link(f"/issues/{iid}#launch", na.launch_word(r), ui.icon("play_arrow"),
                  "세션을 띄워 이 이슈를 맡긴다 — 상세의 발사 폼", filled=filled, main=True)
 
 
@@ -501,14 +501,16 @@ def _origin_reason(conn, row):
 
 def _mark_reason(conn, row, rounds, logs):
     """「사람이 띄울 판」 표식 줄(결정 22, 가장 앞 갈래). 승인 대기열이 띄우다 실패해 단 표식이면 그 실패를 말한다(이슈 #20018).
-    이어붙이기 판은 가장 새 `[잔여]` 로그와 그 출처 세션, 새 번호 후속은 이슈 출처 칸과 부모를 쓴다. 앞의 둘은 나중에
-    남은 쪽이 표식을 단 쪽이다."""
+    이어붙이기 판은 가장 새 `[잔여]` 로그와 그 출처 세션, 새 번호 후속은 이슈 출처 칸과 부모를 쓴다. 사람이 예약을
+    취소해 단 것이면 그렇게 말한다. 로그가 있으면 나중에 남은 쪽이 표식을 단 쪽이다(`diagnose.mark_by`)."""
     off = "띄우면 이 표시는 떨어진다"
     tail = f"자동으로 띄우지 말라고 했다. {off}"
     head, end = issues.LAUNCH_READY_FAIL_HEAD, issues.LAUNCH_READY_FAIL_TAIL
-    rem = next((e for e in logs if (e.get("text") or "").startswith("[잔여]")
-                or ((e.get("text") or "").startswith(head) and e["text"].endswith(end))), None)      # 새것부터
-    if rem is not None and rem["text"].startswith(head):
+    by, rem = diagnose.mark_by(logs)
+    if by == "cancel":
+        what = rem["text"][len(reserve.CANCEL_HEAD):].strip()
+        return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 예약({what})을 취소했다. {off}"
+    if by == "fail":
         what = " ".join(rem["text"][len(head):-len(end)].split())[:160].rstrip()
         return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 관제소가 띄우다 실패했다: {what}. {off}"
     if rem is not None:
@@ -687,7 +689,7 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
         blocked = []
         for b in pf["blocked"]:
             brow = tracker.get(conn, b)
-            blocked.append((int(b), tracker.STATE_LABEL.get((brow or {}).get("state"), "") if brow else ""))
+            blocked.append((int(b), reserve.state_word(brow) if brow else ""))
         res = _resources(row.get("body"))
         unreach = []
         if res:
@@ -923,8 +925,9 @@ def turn_text(ctx, today=None):
     again = "다시 돈다" if ran else "돈다"
     if k == "resv":
         day = WEEKDAYS[dt.date.fromisoformat(r.at).weekday()] + "요일"
-        return (f"{_resv_day(r.at, today or tracker.today_str())} 에 {again} — {r.n}판 중 {r.left}판 남음",
-                f"판 {r.pan} · {day} {reserve.WAKE_AT} 에 {n}회차가 뜬다. 지금 할 일은 없다")
+        left, pan = (f" — {r.n}판 중 {r.left}판 남음", f"판 {r.pan} · ") if r.pan else ("", "")     # 장부 없는 예약은 판을 말하지 않는다
+        return (f"{_resv_day(r.at, today or tracker.today_str())} 에 {again}{left}",
+                f"{pan}{day} {reserve.WAKE_AT} 에 {n}회차가 뜬다. 지금 할 일은 없다")
     if k == "wait":
         tag, ids = t["wait"]["tag"], t["wait"]["ids"]
         if tag == "wait:push":
@@ -997,8 +1000,9 @@ def _dg_ev(d):
     return f'<div class="dg-ev">{ok}<dl>{rows}</dl></div>'
 
 
-def _dg_changes(ctx, fix, many):
-    """「누르면 바뀌는 것」 — 동작마다 한 묶음. 동작이 둘이면 어느 단추의 것인지 머리가 말한다. 옵션 줄은 접이를 펴면 「아래 칸의 값」이다."""
+def dg_changes(ctx, fix, many):
+    """「누르면 바뀌는 것」 — 동작마다 한 묶음. 동작이 둘이면 어느 단추의 것인지 머리가 말한다. 띄우기의 옵션 줄은 접이를 펴면 「아래 칸의 값」이다.
+    예약 창(`resv_view`)도 이 표를 쓴다 — 고른 날짜와 글을 따라 바뀌는 줄은 `data-rs-to`·`data-rs-cond`(web/resv.js)다."""
     if not fix.changes:
         return ""
     rows = ""
@@ -1009,17 +1013,50 @@ def _dg_changes(ctx, fix, many):
                      '<span class="when-open" hidden>아래 칸의 값으로 띄운다</span></dd>')
             continue
         end = " data-dg-to" if fix.kind == "close" and name == "이슈 상태" else ""
-        rows += f"<dt>{ui.esc(name)}</dt><dd>" + (
+        dd = {"예약": " data-rs-to", "먼저 잴 것": " data-rs-cond"}.get(name, "") if fix.kind in ("book", "edit") else ""
+        rows += f"<dt>{ui.esc(name)}</dt><dd{dd}>" + (
             f'{ui.esc(was)} {ui.icon("arrow_right_alt")}<span class="sr">에서</span><b{end}>{ui.esc(to)}</b>' if was
             else f"<span>{ui.esc(to)}</span>") + "</dd>"
     head = f'「{fix.label}」 단추를 누르면 바뀌는 것' if many else "누르면 바뀌는 것"
     return f'<div class="dg-chg"><h3>{ui.esc(head)}</h3><dl>{rows}</dl></div>'
 
 
+def _fix_icon(kind):
+    if kind == "book":
+        return ui.icon("event")
+    if kind == "edit":
+        return ui.icon("edit")
+    if kind == "cancel":
+        return ui.icon("event_busy")
+    return ui.icon("play_arrow")
+
+
 def _dg_dead(fix):
     """눌러도 안 되는 동작 — 잠긴 단추와 그 까닭."""
-    return (f'<button type="button" class="btn sm ghost nx-b" disabled>{ui.icon("play_arrow")} {ui.esc(fix.label)}</button>'
+    return (f'<button type="button" class="btn sm ghost nx-b" disabled>{_fix_icon(fix.kind)} {ui.esc(fix.label)}</button>'
             f'<span class="dg-hint">{ui.esc(fix.hint)}</span>')
+
+
+WINDOW_TIP = {"book": "날짜를 정해 두면 그날 아침에 관제소가 띄운다", "edit": "예약한 날짜와 뜨면 먼저 잴 것을 바꾸거나 예약을 취소한다",
+              "now": "예약한 때를 기다리지 않고 띄운다 — 바뀌는 것을 먼저 보여 준다", "cancel": "예약을 취소한다 — 내가 띄울 때까지 안 뜬다"}
+
+
+def window_href(iid, do, back=""):
+    """예약 창의 주소(이슈 #20018 판 4, `resv_view`) — 스크립트가 없거나 새 탭이면 그 주소가 화면 한 장이다. `back` 은 끝나고 돌아갈 화면이고
+    비면 그 이슈다."""
+    return f"/issues/{int(iid)}/{RESV_ACTION}?do={do}" + ("&back=" + urllib.parse.quote(back, safe="/") if back else "")
+
+
+def window_link(iid, do, label="", *, back="", cls="btn sm ghost nx-b"):
+    """예약 창을 여는 링크 — `data-resv` 를 web/resv.js 가 받아 그 자리에 창을 띄운다."""
+    return (f'<a class="{cls}" data-resv href="{ui.esc(ui.addr(window_href(iid, do, back)))}"{ui.tip(WINDOW_TIP[do])}>'
+            f'{_fix_icon(do)} {ui.esc(label or diagnose.WINDOW[do])}</a>')
+
+
+def resv_links(iid, kind, *, back, cls):
+    """목록의 행 메뉴와 폰 시트가 예약 행에 다는 두 줄 — 날짜 예약은 변경, 사건 예약은 취소이고 둘 다 「지금 띄우기」가 선다. 예약이 아니면 ""."""
+    first = {"resv": "edit", "wait": "cancel"}.get(kind)
+    return "".join(window_link(iid, do, back=back, cls=cls) for do in (first, "now")) if first else ""
 
 
 def _dg_close(ctx, fix, token, *, many, back, filled=True, foot=False):
@@ -1036,7 +1073,7 @@ def _dg_close(ctx, fix, token, *, many, back, filled=True, foot=False):
     form = (f'<form class="dg-close" id="dgc-{iid}" action="{ui.addr(f"/issues/{iid}/state")}" method="post" data-dg-do="close">'
             + ui.hidden("token", token) + ui.hidden("state", "done") + ui.hidden("was", ctx["state"]) + ui.hidden("back", back)
             + f'<fieldset class="dg-end"><legend>{leg}</legend><div class="opts">{opts}</div></fieldset>'
-            + _dg_changes(ctx, fix, many) + ("" if foot else f'<div class="dg-go">{btn}</div>') + "</form>")
+            + dg_changes(ctx, fix, many) + ("" if foot else f'<div class="dg-go">{btn}</div>') + "</form>")
     return form, btn if foot else ""
 
 
@@ -1045,9 +1082,14 @@ def _dg_unhold(ctx, fix, token, *, back):
                  fields=(("state", "open"), ("was", ctx["state"]), ("back", back)), main=True, form_attrs=' data-dg-do="unhold"')
 
 
+def _in_place(d):
+    """그 자리에서 누르는 고치는 동작 — 창을 여는 것은 아니다. 예약처럼 창만 있는 갈래는 멀쩡한 줄 그대로 접혀 있고 넓어지지 않는다."""
+    return [f for f in d.fixes if f.kind not in diagnose.WINDOW]
+
+
 def _dg_record(d):
     """마지막 기록 — 남은 일을 읽고 고르라고 단추 앞에 둔다. 장부가 다 끝난 이슈는 기록에서 찾을 남은 일이 없고, 고를 것이 없으면 안 보인다."""
-    if d.record is None or d.kind == "close" or not (d.fixes or d.kind == "unknown"):
+    if d.record is None or d.kind == "close" or not (_in_place(d) or d.kind == "unknown"):
         return ""
     return f'<div class="dg-rec"><b>{ui.esc(d.record[0])}</b><p>{ui.esc(d.record[1])}</p></div>'
 
@@ -1056,7 +1098,7 @@ def _dg_reason(ctx, d):
     """까닭 줄(#1487 결정 22) — 결론 둘째 문장이나 마지막 기록이 이미 말한 것은 다시 말하지 않는다."""
     text = ctx.get("reason") or ""
     said = re.split("띄우지 못했다 — |띄우다 실패했다: ", text, maxsplit=1)[-1].split(". 띄우면 이 표시는", 1)[0][:40]
-    if not text or d.second and d.second in text or d.fixes and d.record and said in " ".join(d.record[1].split()):
+    if not text or d.second and d.second in text or _in_place(d) and d.record and said in " ".join(d.record[1].split()):
         return ""
     return f'<p class="why">{ui.esc(text)}</p>'
 
@@ -1064,13 +1106,16 @@ def _dg_reason(ctx, d):
 def _dg_fixes(ctx, d, token, *, filled=True, back=("/issues", ""), foot=False):
     """고치는 자리 — (줄 글 자리에 설 HTML, 단추 자리에 설 HTML). back: (상태 폼, 띄우기 폼)의 돌아올 곳."""
     body = go = ""
-    many = len(d.fixes) > 1
+    many = len(_in_place(d)) > 1
     for i, f in enumerate(d.fixes):
+        if f.kind in diagnose.WINDOW:
+            go += window_link(ctx["iid"], f.kind, f.label, back="/" if back[1] else "") if f.changes else _dg_dead(f)
+            continue
         if f.kind == "close":
             form, btn = _dg_close(ctx, f, token, many=many, back=back[0], filled=filled, foot=foot)
             body, go = body + form, go + btn
             continue
-        body += _dg_changes(ctx, f, many)
+        body += dg_changes(ctx, f, many)
         if f.kind == "unhold":
             go += _dg_unhold(ctx, f, token, back=back[0])
         elif not f.changes:
@@ -1110,7 +1155,7 @@ def _own_head(ctx, *, token, fr):
     sm = f'<span class="dg-c{inline}"><span class="dg-f">{ui.esc(d.first)}</span> {_dg_second(d.second)}</span>'
     alert = ctx.get("fail") or (br == "busy" and ctx.get("look") == "busy")
     return _root(ctx, _dg_kind(ctx), sm, _dg_ev(d), what + (f'<div class="dg-b">{rec}{body}</div>' if rec or body else ""), go, fr,
-                 cls="dg-own" + (" dg-fx" if d.fixes else "") + ("" if d.open else " dg-q"), opened=d.open, role="alert" if alert else "status")
+                 cls="dg-own" + (" dg-fx" if _in_place(d) else "") + ("" if d.open else " dg-q"), opened=d.open, role="alert" if alert else "status")
 
 
 def _again(ctx):
@@ -1122,10 +1167,11 @@ def _again(ctx):
 
 def _taken_head(got, ctx, kind, what, sub, go, *, token, fr, fixable=True):
     """머리를 다른 할 일(답 기다림·머지 실패·계정·안 본 리포트)이나 조정 이슈가 차지한 줄 — 그 글과 단추가 그대로 앞서고, 결론은 편 근거의
-    첫 줄이다(설계 5절). 고치는 단추는 어긋난 이슈에만 낸다 — 멀쩡하면 앞선 할 일이 먼저다. 세션 상태를 모르면(`sess`) 안 낸다."""
+    첫 줄이다(설계 5절). 고치는 단추는 어긋난 이슈와 예약에만 낸다(예약은 접힌 안에 선다) — 멀쩡하면 앞선 할 일이 먼저다. 세션 상태를
+    모르면(`sess`) 안 낸다."""
     d = ctx["diag"]
     fix = ""
-    if d.open and fixable and got["sess"] == "ok":
+    if (d.open or d.kind in flow.TURN_RESV) and fixable and got["sess"] == "ok":
         body, btn = _dg_fixes(ctx, d, token, filled=False)
         fix = _dg_record(d) + body + (f'<div class="dg-go">{btn}</div>' if btn else "")
     inner = (f'<div class="dg-in"><p class="dg-c"><span class="dg-f">{ui.esc(d.first)}</span>{_dg_second(d.second)}</p>'
@@ -1326,6 +1372,7 @@ def render_line_fragment(token, iid, *, seen=None, fresh=False, look=""):
 # ── 지금 화면의 시트와 판(이슈 #20018 판 3) ────────────────────────────────
 
 DIAG_ACTION = "diag"                 # 조각 `GET /issues/<id>/diag?on=now`
+RESV_ACTION = "resv"                 # 예약 창 `GET /issues/<id>/resv?do=` 과 보내기 `POST`(`resv_view`)
 
 
 def render_diag_for(conn, iid, *, token, measure=False, registry=None):
@@ -1390,7 +1437,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
     동작은 바뀌지 않고, 사람이 누를 때만 띄운다. 경고(닿지 않는 본문 자원·선행 미완)는 갈래와 상관없이 지금 잰다(`force_pf`,
     `measure`) — 그린 경고 종류가 `pf_seen` 에 실리고, 경고가 있으면 「그래도 N회차 띄우기」다(판단 3·4).
 
-    이 이슈의 사슬 갈래가 끊김·쉬는 중이 아니면, 그리고 머리 줄도 띄우기가 없는 때(접이 없음 — 산 세션·조정 이슈·세션을
+    이 이슈의 사슬 갈래가 끊김·띄울 차례·대기가 아니면, 그리고 머리 줄도 띄우기가 없는 때(접이 없음 — 산 세션·조정 이슈·세션을
     확인하지 못함, 판단 8)나 세션을 못 띄우는 저장소면 '' 다(`web/frag.js` 가 자리를 걷는다). 없는 이슈면 None. registry: `(산 세션 행들, 못 읽은 사유)`."""
     import sessguard
     row = tracker.get(conn, iid)

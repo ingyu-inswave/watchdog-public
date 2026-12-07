@@ -218,17 +218,22 @@ def _ctx_block(h):
 
 _NODEF = (f"{tracker.DECISION_PREFIX} 눈 승인 — 시안을 보고 고른다 — "
           "1) 승인 — 그대로 간다 (권장, 시안 확인) 2) 고친다 — 다시 묻는다 · 기본값(답 없으면): 없음 — 기다린다")
+_NOREC = _NODEF.replace(" (권장, 시안 확인)", "")
 _WITHDEF = (f"{tracker.DECISION_PREFIX} 리포트 자리 — 증거판이 읽을 자리를 정한다 — "
             "1) evidence 아래 — 증거판이 찾는다 2) docs 아래 — 매뉴얼에 실린다 · 기본값(답 없으면): 1 · 증거판")
 
 
-def test_context_renders_open_for_direct_decision_on_both_screens(conn):
+@pytest.mark.parametrize("text,before,after", [
+    (_NOREC, 'class="dec-h"', 'class="why-out"'),              # 직접 답할 결정 — 머리 바로 아래, 이유 줄·배경보다 앞
+    (_NODEF, 'class="quick"', 'class="totalk"'),               # 글 권장만 있는 결정 — 제안 줄 아래, 「다르게 고르기」 밖(#20056)
+])
+def test_context_renders_open_without_default_on_both_screens(conn, text, before, after):
     import decisions as dmod
     import issues
     iid = tracker.create(conn, "그리기", size="S")
     _log(conn, iid, f"요약 — 문서 {_URL}", at="2026-11-05T10:00:00")
     _log(conn, iid, "안 할 것 — <b>둘</b>", at="2026-11-05T10:00:01")
-    row = _dec(conn, iid, at="2026-11-05T10:00:02", text=_NODEF)
+    row = _dec(conn, iid, at="2026-11-05T10:00:02", text=text)
     # 결정 화면 열림 보기는 목록만이라(이슈 #2403 판단 1) 답 폼이 서는 「전체」 보기에서 잰다
     for h in (issues.decision_card("tok", iid, "/issues"), dmod.render_page("tok", {"f": ["all"]})):
         part = h.split(f'id="d{row["id"]}"', 1)[1]
@@ -236,8 +241,9 @@ def test_context_renders_open_for_direct_decision_on_both_screens(conn):
         assert blk.startswith('<details class="ctx" open><summary>세션이 함께 남긴 글 2줄</summary>')
         assert f'<li>요약 — 문서 <a href="{_URL}" target="_blank" rel="noopener">{_URL}</a></li>' in blk
         assert "<li>안 할 것 — &lt;b&gt;둘&lt;/b&gt;</li>" in blk
-        # 결정 머리 바로 아래 — 이유 줄·배경보다 앞
-        assert part.index('<details class="ctx"') < part.index('class="why-out"') < part.index('class="bgfull"')
+        ctx = part.index('<details class="ctx"')
+        assert part.index(before) < ctx < part.index(after) and ctx < part.index('class="bgfull"')
+        assert 'class="more"' not in part[:part.index('class="bgfull"')]
 
 
 def test_context_renders_inside_more_after_background_for_proposal(conn):
@@ -270,7 +276,7 @@ def test_decision_area_without_context_still_renders(conn):
     _dec(conn, iid, at="2026-11-05T10:00:01", text=_NODEF)
     rows = tracker.decisions(conn, iid, state="open")
     h = dmod.decision_area("tok", iid, rows, on=False)
-    assert 'class="ctx"' not in h and "직접 답할 결정 1" in h
+    assert 'class="ctx"' not in h and "제안이 있는 결정 1" in h
 
 
 # --- §5.4 묶음 블록 — 배경 있는 승인 묶음 ------------------------------------------------------
@@ -312,6 +318,7 @@ def test_bundle_with_background_parses(conn):
     assert b["picks"] is None
     m = dmod.decision_model(row)
     assert m["proposal"] is None and m["pre"] == b["pre"]
+    assert (m["suggest"]["kind"], m["suggest"]["picks"], m["suggest"]["src"]) == ("bundle", [0] * 6, "rec")
 
 
 def test_bundle_without_background_unchanged(conn):
@@ -334,8 +341,7 @@ def test_background_bundle_card_preselects_and_explains(conn):
     assert r.count('role="radiogroup"') == 6
     for i in range(6):
         assert f'<input type="radio" name="b{i}" value="0" checked required>' in r
-    assert '<p class="why-out">세션이 권하는 조합을 미리 골라 두었다 — 보고 「이 조합으로 답」</p>' in r
-    assert "세션은 1번을 권하지만" not in r
+    assert "제안대로 답</button>" in r and "why-out" not in r       # 물음마다 권장이 하나씩이라 제안이 있는 결정이다(#20056)
     # 배경은 문장마다 한 줄이다(이슈 #2373) — 두 문장이라 목록으로 선다
     assert ('<div class="bgfull"><span class="lbl2">배경</span> <ul class="bgl">'
             '<li>지난 열흘 세션이 올린 결정 172건') in r

@@ -111,7 +111,8 @@ def test_close_records_how_it_ended(conn, clock, end, said):
     assert _texts(conn, iid)[0] == f"[{end}] 화면에서 닫음" and _kinds(conn, iid)[-1] == "close"
     assert code == 200 and got == {"ok": True, "said": said, "undo": {
         "undo": "1", "state": "doing", "tags": "wait:merge,hold:no-launch", "rank": "7",
-        "closed": str(conn.execute("SELECT MAX(id) FROM session_event WHERE issue_id=?", (iid,)).fetchone()[0]), "as": end}}
+        "closed": str(conn.execute("SELECT MAX(id) FROM session_event WHERE issue_id=?", (iid,)).fetchone()[0]), "as": end,
+        "resv": "", "resv_cond": ""}}
 
 
 def test_close_without_scripts_goes_back(conn):
@@ -277,6 +278,52 @@ def test_undo_brings_everything_back(conn, clock, was):
     assert "reopen" in _kinds(conn, iid)
 
 
+# 장부 없는 예약(이슈 #20018)
+
+def _resv(conn, iid):
+    r = tracker.get(conn, iid)
+    return r["resv_at"], r["resv_cond"], r["resv_woke"]
+
+
+@pytest.mark.parametrize("close", [
+    lambda iid, conn: _js(iid, state="done", end="완료", was="doing"), lambda iid, conn: _post(iid, state="done", back="/issues"),
+    lambda iid, conn: tracker.update(conn, iid, state="done", title="고침")], ids=["end", "form", "update"])
+def test_every_close_clears_the_row_reservation(conn, close):
+    """몇 달 뒤 다시 연 이슈가 옛 날짜로 뜨면 안 된다. 이미 닫힌 이슈에 또 쓰는 것은 닫기가 아니다."""
+    iid = _issue(conn)
+    tracker.resv_set(conn, iid, "2026-12-20", "조건")
+    tracker.resv_woke(conn, iid, "2026-12-20", "backstop")
+    close(iid, conn)
+    assert tracker.get(conn, iid)["state"] == "done" and _resv(conn, iid) == ("", "", "")
+    tracker.update(conn, iid, state="open")
+    assert _resv(conn, iid) == ("", "", "")
+
+
+@pytest.mark.parametrize("state", ["open", "hold"])
+def test_other_moves_keep_the_row_reservation(conn, state):
+    iid = _issue(conn)
+    tracker.resv_set(conn, iid, "2026-12-20", "조건")
+    tracker.update(conn, iid, state=state)
+    assert _resv(conn, iid) == ("2026-12-20", "조건", "")
+
+
+@pytest.mark.parametrize("cond", ["이레 지켜보기", ""])
+def test_undo_brings_the_row_reservation_back(conn, cond):
+    iid = _issue(conn)
+    tracker.resv_set(conn, iid, "2026-12-20", cond)
+    undo = _js(iid, state="done", end="완료", was="doing")[1]["undo"]
+    assert (undo["resv"], undo["resv_cond"]) == ("2026-12-20", cond)
+    assert _js(iid, **undo)[0] == 200 and _resv(conn, iid) == ("2026-12-20", cond, "")
+
+
+def test_undo_cleans_the_condition_and_ignores_one_without_a_date(conn):
+    a, b = _issue(conn), _issue(conn)
+    undo = [_js(i, state="done", end="완료", was="doing")[1]["undo"] for i in (a, b)]
+    assert _js(a, **{**undo[0], "resv": "2026-12-20", "resv_cond": " 첫 줄\r\n둘째 줄 "})[0] == 200
+    assert _js(b, **{**undo[1], "resv_cond": "조건만"})[0] == 200
+    assert _resv(conn, a) == ("2026-12-20", "첫 줄 둘째 줄", "") and _resv(conn, b) == ("", "", "")
+
+
 def test_undo_without_rank_or_tags(conn):
     """순위도 떨어진 태그도 없던 이슈 — 빈 칸은 폼에서 사라진다."""
     iid = _issue(conn, tags="관제소", rank=None)
@@ -320,7 +367,7 @@ def test_undo_takes_only_the_tags_a_close_drops(conn):
 
 @pytest.mark.parametrize("bad", [
     {"state": "done"}, {"state": "deleted"}, {"state": ""}, {"rank": "첫째"}, {"rank": "1.5"}, {"rank": "٣"},
-    {"rank": "9" * 30}, {"closed": ""}])
+    {"rank": "9" * 30}, {"closed": ""}, {"resv": "내일"}, {"resv": "20261220"}, {"resv": "2026-02-30"}])
 def test_undo_refuses_values_it_did_not_give(conn, bad):
     iid = _issue(conn)
     undo = _js(iid, state="done", end="완료", was="doing")[1]["undo"]

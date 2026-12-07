@@ -83,7 +83,7 @@ def _case(conn, key):
         assert tracker.archive(conn, iid, _day(13))
         return iid, f"{_md(13)} 까지 보관 중이다"
     if key == "manual":
-        return _issue(conn, tags=tracker.NO_LAUNCH_TAG), "띄우지 말라고 넘긴 판이다"
+        return _issue(conn, tags=tracker.NO_LAUNCH_TAG), "사람이 띄울 판이다"
     if key == "ask":
         iid = _issue(conn)
         _decide(conn, iid)
@@ -133,7 +133,7 @@ def test_unknown_path_is_a_key_error(conn):
 
 
 def test_reasons_come_in_the_planned_order(conn):
-    """둘 넘게 막으면 앞 까닭이 이긴다 — 보류, 보관, 띄우지 말라고 넘긴 판, 결정, 선행, 예약."""
+    """둘 넘게 막으면 앞 까닭이 이긴다 — 보류, 보관, 사람이 띄울 판, 결정, 선행, 예약."""
     dep = _issue(conn, title="선행")
     iid = _issue(conn, state="hold", tags=tracker.NO_LAUNCH_TAG, body=_body(6))
     tracker.archive(conn, iid, _day(13))
@@ -147,8 +147,19 @@ def test_reasons_come_in_the_planned_order(conn):
                  lambda: tracker.update(conn, dep, state="done")):
         undo()
         seen.append(_block(conn, iid, "queue"))
-    assert seen == ["사람이 보류했다", f"{_md(13)} 까지 보관 중이다", "띄우지 말라고 넘긴 판이다",
+    assert seen == ["사람이 보류했다", f"{_md(13)} 까지 보관 중이다", "사람이 띄울 판이다",
                     f"답을 기다리는 결정이 있다({iid}.1)", f"선행 #{dep} 가 안 끝났다", f"{_md(6)} 예약이다"]
+
+
+@pytest.mark.parametrize("body", ["", _ledger("진행")], ids=["no-ledger", "ledger"])
+@pytest.mark.parametrize("delta, woke, why, held", [
+    (6, "", "{} 예약이다", {"queue", "event"}), (0, "", "{} 예약이다", {"queue", "event"}),
+    (-3, "", "지난 예약이다({})", {"queue"}), (0, "backstop", "지난 예약이다({})", {"queue"})])
+def test_a_row_reservation_stops_the_same_paths(conn, body, delta, woke, why, held):
+    """이슈 행에 적은 예약도 장부 예약과 같은 길을 같은 말로 막는다 — 할 판이 남은 장부 위에서도 그렇다."""
+    iid = _issue(conn, state="doing", body=body)
+    assert tracker.resv_set(conn, iid, _day(delta), "조건") and (not woke or tracker.resv_woke(conn, iid, _day(delta), woke))
+    assert {by: _block(conn, iid, by) for by in BYS} == {by: why.format(_md(delta)) if by in held else None for by in BYS}
 
 
 def test_past_reservation_stops_only_the_queue(conn):
@@ -285,7 +296,7 @@ def _wake(conn, delta):
 
 
 def _woken(conn, iid):
-    return [t for t in _logs(conn, iid) if t.startswith(pan_ledger.WAKE_TAG)]
+    return [t for t in _logs(conn, iid) if t.startswith((pan_ledger.WAKE_TAG, batch.ROW_WAKE_TAG))]
 
 
 # ── `_auto_launch` 의 마지막 물음 ─────────────────────────────────────
@@ -306,9 +317,23 @@ def test_hand_launch_passes_everything(conn, fired, registry):
 
 # ── 날짜가 왔는데 막혔다(facts F-3·F-4) ───────────────────────────────
 
-def _blocked_scene(conn, key):
+PLACES = ("ledger", "row")             # 예약이 적힌 자리 — 판 장부의 기다림 판, 이슈 행의 칸(판 4)
+
+
+def _due(conn, place, *, bg="", state="doing"):
+    iid = _issue(conn, state=state, body=_body(0) if place == "ledger" else "", bg=bg)
+    if place == "row":
+        assert tracker.resv_set(conn, iid, _day(0), "조건")
+    return iid
+
+
+def _done_line(place, outcome):
+    return f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — {outcome}" if place == "ledger" else f"{batch.ROW_WAKE_TAG} {_md(0)} — {outcome}"
+
+
+def _blocked_scene(conn, key, place="ledger"):
     """날짜가 오늘이고 까닭 하나가 막는 예약 이슈와 그것을 푸는 손."""
-    iid = _issue(conn, state="doing", body=_body(0), bg=OLD_BG)
+    iid = _due(conn, place, bg=OLD_BG)
     if key == "arch":
         tracker.archive(conn, iid, _day(5))
         return iid, lambda: tracker.unarchive(conn, iid)
@@ -323,17 +348,93 @@ def _blocked_scene(conn, key):
     return iid, lambda: tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
 
 
+@pytest.mark.parametrize("place", PLACES)
 @pytest.mark.parametrize("key", ["arch", "ask", "dep", "manual"])
-def test_a_blocked_date_is_not_spent_and_launches_on_the_run_after_unblocking(conn, fired, registry, key):
-    iid, undo = _blocked_scene(conn, key)
+def test_a_blocked_date_is_not_spent_and_launches_on_the_run_after_unblocking(conn, fired, registry, key, place):
+    iid, undo = _blocked_scene(conn, key, place)
     before = _logs(conn, iid)
     assert _wake(conn, 0) == "판 깨움 0건 · 전달 0 · 막힘 0 · 막혀서 미룸 1 · 사람 보류라 안 깨움 0"
     assert fired == [] and _logs(conn, iid) == before             # 깨움 줄도 `[잔여 본문]` 도 없다
     assert _wake(conn, 1).startswith("판 깨움 0건") and fired == []
     undo()
     assert _wake(conn, 2) == "판 깨움 1건 · 전달 0 · 막힘 0 · 막혀서 미룸 0 · 사람 보류라 안 깨움 0"
-    assert fired == [iid] and _woken(conn, iid) == [f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — launched"]
+    assert fired == [iid] and _woken(conn, iid) == [_done_line(place, "launched")]
     assert _wake(conn, 3).startswith("판 깨움 0건") and fired == [iid]
+
+
+@pytest.mark.parametrize("state", ["open", "doing"])
+def test_a_row_reservation_launches_once_and_is_used_up(conn, fired, registry, state):
+    """한 번도 안 띄운 이슈도 뜬다 — 옵션은 설정 기본이다. 뜬 예약은 끝나고, 그날 떴으니 「그 전에 떴다」는 줄은 없다."""
+    iid = _due(conn, "row", state=state)
+    assert _wake(conn, 0).startswith("판 깨움 1건 · 전달 0 · 막힘 0") and fired == [iid]
+    row = tracker.get(conn, iid)
+    assert (row["state"], row["resv_at"], row["resv_cond"], row["resv_woke"]) == ("doing", "", "", "")
+    assert _woken(conn, iid) == [_done_line("row", "launched")] and not any(t.startswith("[예약] ") for t in _logs(conn, iid))
+    assert any(t.startswith(f"{issues.CONTINUE_BODY_TAG} 예약한 날짜({_day(0)})가 됐다") for t in _logs(conn, iid))
+    assert _wake(conn, 0).startswith("판 깨움 0건") and _wake(conn, 1).startswith("판 깨움 0건") and fired == [iid]
+
+
+def _kind(conn, iid):
+    return chain_state.kind_of(conn, tracker.get(conn, iid), live=set())
+
+
+def test_a_row_that_could_not_launch_is_a_past_reservation(conn, fired, registry, monkeypatch):
+    """진짜 `_auto_launch` 의 프리플라이트 막힘 — 발사 실패(B1)가 아니라 지난 예약이고, 날마다 되풀이해 띄우지 않는다."""
+    monkeypatch.setattr(issues.preflight, "check_body", lambda body: ([{"kind": "http", "ok": False}], "자원이 안 닿는다"))
+    iid = _due(conn, "row", bg=OLD_BG)
+    assert _wake(conn, 0).startswith("판 깨움 1건 · 전달 0 · 막힘 1") and fired == []
+    got = _kind(conn, iid)
+    assert (got["kind"], got["word"], got["short"]) == ("past", f"지난 예약 {_md(0)}", "프리플라이트 실패")
+    assert tracker.get(conn, iid)["resv_woke"].startswith("blocked: launch-blocked: 프리플라이트 실패")
+    assert _wake(conn, 1).startswith("판 깨움 0건")
+
+
+def test_a_row_stopped_by_the_backstop_is_a_past_reservation(conn, fired, registry, monkeypatch):
+    monkeypatch.setattr(issues, "rounds_since_landing", lambda conn, iid: issues.MAX_AUTO_CHAIN)
+    iid = _due(conn, "row")
+    _wake(conn, 0)
+    _wake(conn, 1)
+    assert fired == [] and _woken(conn, iid) == [_done_line("row", "backstop")]
+    assert (_kind(conn, iid)["kind"], _kind(conn, iid)["short"]) == ("past", reserve.WHY_BACKSTOP)
+
+
+def test_a_row_the_live_session_could_not_hear_is_a_past_reservation(conn, fired, registry, monkeypatch):
+    """산 세션에 못 전했다 — 착지 깨우기의 머리로 적으면 「전달 실패」가 끊김(B1)으로 읽힌다."""
+    monkeypatch.setattr(batch, "_decision_live_session", lambda conn, iid, only=None: None)
+    iid = _due(conn, "row", bg=BG)
+    _live(registry)
+    assert _wake(conn, 0).startswith("판 깨움 1건 · 전달 0 · 막힘 1") and fired == []
+    assert any("전달 실패" in t and t.startswith(batch.ROW_WAKE_TAG) for t in _logs(conn, iid))
+    assert _kind(conn, iid)["kind"] == "past" and tracker.get(conn, iid)["resv_woke"] == "blocked"
+
+
+def test_registry_outage_leaves_the_row_for_the_next_run(conn, fired, monkeypatch):
+    def _rows(*a, **k):
+        raise sessguard.RegistryError("폴더를 못 읽음")
+    monkeypatch.setattr(sessguard, "registry_rows", _rows)
+    iid = _due(conn, "row")
+    assert _wake(conn, 0).startswith("판 깨움 1건 · 전달 0 · 막힘 1") and _woken(conn, iid) == []
+    assert _logs(conn, iid)[0] == f"{batch.ROW_WAKE_FAIL_TAG} {_md(0)} — 세션 확인 실패, 띄우지 않음: 폴더를 못 읽음"
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+    _wake(conn, 1)
+    assert fired == [iid]
+
+
+# ── 쓰인 예약 — 날짜 앞에 떴다 ────────────────────────────────────────
+
+@pytest.mark.parametrize("by,state", [(b, s) for b in ("hand", "own", "answer") for s in ("open", "doing")] + [("hand", "hold")])
+def test_a_launch_before_the_date_uses_the_row_reservation(conn, fired, registry, by, state):
+    """남으면 그날 한 번 더 뜬다. 이미 진행이거나 자동 길이 보류를 만나 이르게 돌아가는 갈래에서도 비운다."""
+    iid = _issue(conn, state=state)
+    tracker.resv_set(conn, iid, _day(6), "조건")
+    assert issues._auto_launch(conn, iid, {}, by=by).startswith("launched")
+    assert tracker.get(conn, iid)["resv_at"] == "" and _logs(conn, iid).count(f"[예약] {_md(6)} 예약은 그 전에 떠서 끝났다") == 1
+
+
+def test_a_ledger_reservation_survives_an_early_launch(conn, fired, registry):
+    iid = _issue(conn, state="doing", body=_body(6))
+    assert issues._auto_launch(conn, iid, {}, by="hand").startswith("launched")
+    assert reserve.of(conn, tracker.get(conn, iid)).at == _day(6) and not any("[예약]" in t for t in _logs(conn, iid))
 
 
 def test_old_machine_hold_is_released_to_doing_even_when_blocked(conn, fired, registry):
@@ -348,14 +449,16 @@ def test_old_machine_hold_is_released_to_doing_even_when_blocked(conn, fired, re
     assert fired == [iid]
 
 
-def test_a_live_session_hears_the_date_even_when_the_gate_would_hold(conn, fired, registry, chats):
+@pytest.mark.parametrize("place", PLACES)
+def test_a_live_session_hears_the_date_even_when_the_gate_would_hold(conn, fired, registry, chats, place):
     """산 세션이 있으면 문을 묻지 않고 전한다 — 그 세션이 조건을 재고 판을 잇는다."""
-    iid = _issue(conn, state="doing", body=_body(0), bg=BG)
+    iid = _due(conn, place, bg=BG)
     _decide(conn, iid)
     _live(registry)
     assert _wake(conn, 0).startswith("판 깨움 1건 · 전달 1")
     assert fired == [] and len(chats) == 1
-    assert _woken(conn, iid) == [f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — delivered"]
+    assert _woken(conn, iid)[0] == _done_line(place, "delivered")
+    assert _wake(conn, 1).startswith("판 깨움 0건") and len(chats) == 1 and tracker.get(conn, iid)["resv_at"] == ""
 
 
 def test_missed_reservation_says_when_it_launches_next(conn):
@@ -564,9 +667,12 @@ def _approved(conn, **kw):
         tracker.clear_src()
 
 
+@pytest.mark.parametrize("place", ["ledger", "row"])
 @pytest.mark.parametrize("delta,word", [(6, "예약"), (-3, "지난 예약")])
-def test_queue_never_picks_a_reservation(conn, delta, word):
-    iid = _approved(conn, body=_body(delta))
+def test_queue_never_picks_a_reservation(conn, delta, word, place):
+    iid = _approved(conn, body=_body(delta) if place == "ledger" else "")
+    if place == "row":
+        tracker.resv_set(conn, iid, _day(delta), "")
     row, chip = tracker.get(conn, iid), ("wait", f"{word} {_md(delta)}")
     assert tracker.triage_chip(row, [], []) == chip
     assert tracker.triage_chip({**row, "owner": ""}, [], []) == chip                # 담당을 묻기 앞이다
@@ -580,6 +686,9 @@ def test_chip_ignores_the_reservation_of_closed_and_held_rows_and_a_missing_body
     assert tracker.triage_chip(row, [], []) == ("ready", "")
     assert tracker.triage_chip({**row, "state": "hold"}, [], []) == ("mine", "보류")
     assert tracker.triage_chip({"state": "open", "owner": "claude", "tags": ""}, [], []) == ("ready", "")
+    row = {"state": "done", "owner": "claude", "tags": "", "body": "", "resv_at": _day(6)}
+    assert tracker.triage_chip(row, [], []) == ("ready", "")
+    assert tracker.triage_chip({**row, "state": "hold"}, [], []) == ("mine", "보류")
 
 
 def test_queue_held_at_the_last_moment_gives_the_claim_back(conn, monkeypatch):
@@ -624,7 +733,7 @@ def test_close_keeps_the_words_for_no_launch(conn, fired, registry, monkeypatch)
     capture_notes(monkeypatch)
     a, _b = _chain(conn, tags=tracker.NO_LAUNCH_TAG)
     out = issues.handle_close_api(a, "판 1 끝", end="완료")[1]
-    assert "next-manual: 띄우지 말라고 넘긴 판이라" in out and "next-held" not in out and fired == []
+    assert "next-manual: 사람이 띄울 판이라" in out and "next-held" not in out and fired == []
 
 
 @pytest.mark.parametrize("key", ["hold", "arch", "dblock"])

@@ -29,7 +29,7 @@ def _member(iid, title, state="open", role="", cur=False, outside=False, depth=0
             "cur": cur, "outside": outside, "end": ""}
 
 
-def _open(iid, title, role, kind="idle", why="쉬는 중", **kw):
+def _open(iid, title, role, kind="idle", why="대기", **kw):
     d = {"id": iid, "title": title, "state": "open", "role": role, "kind": kind,
          "word": chain_state.KIND_WORD[kind], "why": why, "miss": "", "restart": "", "handoff": "",
          "next": [], "at": ""}
@@ -111,7 +111,7 @@ def _state_for(a, b, *, kind="broken", role_b="tail", **over):
     st = {"root": {"id": a, "title": "뿌리 이슈", "state": "done"},
           "members": [_member(a, "뿌리 이슈", state="done", role="root"),
                       _member(b, "후속", role=role_b, cur=True, depth=1)],
-          "open": [_open(b, "후속", role_b, kind=kind, why=BROKEN_WHY if kind == "broken" else "쉬는 중",
+          "open": [_open(b, "후속", role_b, kind=kind, why=BROKEN_WHY if kind == "broken" else "대기",
                          miss=MISS if kind == "broken" else "", restart=RESTART if kind == "broken" else "")],
           "done": False, "live_unknown": False}
     st.update(over)
@@ -198,10 +198,10 @@ def test_card_shows_every_open_line_tails_first():
     st = _state_for(a, b, kind="idle", role_b="mid")
     st["members"].append(_member(9001, "꼬리", role="tail", depth=2))
     st["open"] = [_open(9001, "꼬리", "tail", kind="ask", why="결정 1건 답 기다림"),
-                  _open(b, "후속", "mid", kind="idle", why="쉬는 중")]
+                  _open(b, "후속", "mid", kind="idle", why="대기")]
     html = _render(a, b, st)
     assert html.index("꼬리 #9001") < html.index(f"중간 #{b}")
-    assert "결정 기다림" in html and "쉬는 중" in html
+    assert "결정 기다림" in html and "대기" in html
     assert '<a class="cs-who" href="/issues/9001#lineage">꼬리 #9001</a>' in html   # 현재 이슈가 아니면 그 쪽 계보(판단 17)
     assert f'<b class="cs-who">중간 #{b}</b>' in html                                # 이 쪽 이슈는 굵게
 
@@ -213,7 +213,7 @@ def test_card_ask_pill_class_and_idle_pill_class():
     st["open"] = [_open(9001, "꼬리", "tail", kind="ask", why="결정 1건"), _open(b, "후속", "mid")]
     html = _render(a, b, st)
     line = html[html.index('class="chain-state"'):html.index('<div class="rows">')]
-    assert '<span class="pill idle">쉬는 중</span>' in line
+    assert '<span class="pill idle">대기</span>' in line
     assert 'pill warn">결정 기다림' in line            # 상세가 「답 대기」에 쓰는 warn(timeline.py)
 
 
@@ -251,10 +251,10 @@ def test_card_handoff_head_of_restart_is_the_only_link():
 def test_card_live_unknown_never_says_broken_and_shows_why_as_is():
     a, b = _pair()
     st = _state_for(a, b, kind="idle")
-    st["open"][0]["why"] = "쉬는 중 (세션 확인 불가)"
+    st["open"][0]["why"] = "대기 (세션 확인 불가)"
     st["live_unknown"] = True
     html = _render(a, b, st)
-    assert ">끊김</span>" not in html and "쉬는 중 (세션 확인 불가)" in html   # 알약은 없다(안내 줄 글에는 낱말이 든다)
+    assert ">끊김</span>" not in html and "대기 (세션 확인 불가)" in html   # 알약은 없다(안내 줄 글에는 낱말이 든다)
 
 
 def test_card_live_unknown_adds_cli_unknown_line():
@@ -347,9 +347,9 @@ def test_detail_renders_state_line_for_idle_tail():
     tracker.update(conn, a, state="done")
     conn.close()
     _code, html = issues.render_issue_detail("TOK", b)
-    assert 'class="chain-state"' in html and "쉬는 중" in _block(html)
+    assert 'class="chain-state"' in html and "대기" in _block(html)
     assert f"꼬리 #{b}" not in _block(html)                 # 열린 구성원이 이 쪽 하나(판단 16)
-    # 이 쪽 쉬는 중 — 띄우기 자리 첫 그림은 「띄우기 전 확인 중」뿐이고 폼이 없다(판단 3)
+    # 이 쪽 대기 — 띄우기 자리 첫 그림은 「띄우기 전 확인 중」뿐이고 폼이 없다(판단 3)
     block = _block(html)
     assert f'<div class="cs-act" data-frag="/issues/{b}/chainact"' in block and "띄우기 전 확인 중" in block
     assert "<form" not in block
@@ -571,7 +571,7 @@ def test_ask_and_dep_restart_links_and_quiet_kinds_have_nothing():
 
 
 def test_act_slot_only_for_broken_and_idle_on_own_page():
-    """판단 2·7 — 띄우기 자리는 이 쪽 이슈가 끊김·쉬는 중일 때만. 다른 구성원 줄에는 없다."""
+    """판단 2·7 — 띄우기 자리는 이 쪽 이슈가 끊김·대기일 때만. 다른 구성원 줄에는 없다."""
     a, b = _pair()
     for kind in ("broken", "idle"):
         st = _state_for(a, b, kind=kind)

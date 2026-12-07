@@ -35,7 +35,7 @@ SERVER_BACKUP_DIR = "~/.watchdog-server-backup"
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="backup-state",
-        description="관제소 상태 저장소(tracker.db·첨부·gtasks 매핑) 스냅샷.")
+        description="관제소 상태 저장소(tracker.db·첨부) 스냅샷.")
     ap.add_argument("--keep-days", type=int, default=None,
                     help=f"보존 일수(기본 {state_backup.KEEP_DAYS})")
     ap.add_argument("--no-prune", action="store_true",

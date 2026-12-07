@@ -417,6 +417,7 @@
     }
     e.stopPropagation();
     if (b) { e.preventDefault(); play(b); return; }
+    if (a.classList.contains('tm-fail')) { e.preventDefault(); refetch(a, true); return; }
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || (e.button && e.button !== 0)) return;
     if (!a.getAttribute('data-shot')) return;
     if (openFrom(a)) e.preventDefault();
@@ -454,8 +455,59 @@
     if (t && t.matches && t.matches('a.tm-shot') && t.getAttribute('data-shot')) {
       e.preventDefault();
       e.stopPropagation();
-      openFrom(t);
+      if (t.classList.contains('tm-fail')) refetch(t, true);
+      else openFrom(t);
     }
+  }, true);
+
+  /* ── 못 받은 그림(이슈 #20064) ── 흐름 그림 칸의 `<img>` 가 실패하면(사외 길 연결이 잠깐 끊기는 등) 깨진 아이콘을 두지 않는다.
+     한 번은 RETRY_MS 뒤 저절로 다시 받고, 그래도 실패하면 칸이 「다시 받기」 단추가 된다(`a.tm-shot.tm-fail` — 누르거나 Enter 면
+     덮개 대신 다시 받는다). 다시 받을 때는 주소 끝에 `r=<n>` 을 붙여 브라우저가 실패한 결과를 다시 쓰지 않게 한다(서버는 모르는
+     쿼리를 버린다). `error` 는 거품이 없어 잡기 단계로 받는다. 열쇠 맞추기(`sessionchat.js` merge)는 같은 줄의 노드를 그대로 두므로
+     이 상태도 갱신에 살아남는다 */
+  var RETRY_MS = 2000;
+  function bust(src, n){
+    var s = String(src || '').replace(/([?&])r=\d+(&|$)/, function(_m, p, q){ return q ? p : ''; });
+    return s + (s.indexOf('?') < 0 ? '?' : '&') + 'r=' + n;
+  }
+  function refetch(a, byHand){
+    var im = a.querySelector('img');
+    if (!im) return;
+    var n = (parseInt(a.getAttribute('data-tries') || '0', 10) || 0) + 1;
+    a.setAttribute('data-tries', String(n));
+    if (byHand) a.setAttribute('data-hand', '1');
+    a.classList.remove('tm-fail');
+    a.removeAttribute('aria-label');
+    var x = a.querySelector('.tm-failx');
+    if (x) x.parentNode.removeChild(x);
+    im.setAttribute('src', bust(im.getAttribute('src'), n));
+  }
+  function failed(a){
+    a.classList.add('tm-fail');
+    a.setAttribute('aria-label', '그림을 못 받았다 — 다시 받기');
+    if (a.querySelector('.tm-failx')) return;
+    var x = document.createElement('span');
+    x.setAttribute('class', 'tm-failx');
+    x.innerHTML = '<span class="msr" aria-hidden="true">refresh</span><span class="tm-failw">다시 받기</span>';
+    a.appendChild(x);
+  }
+  document.addEventListener('error', function(e){
+    var im = e.target;
+    if (!im || im.tagName !== 'IMG' || !im.closest) return;
+    var a = im.closest('a.tm-shot');
+    if (!a || a.querySelector('img') !== im) return;
+    if (!a.getAttribute('data-tries') && !a.getAttribute('data-hand')) {
+      a.setAttribute('data-tries', '0');
+      setTimeout(function(){ if (a.isConnected !== false && !a.classList.contains('tm-fail')) refetch(a, false); }, RETRY_MS);
+      return;
+    }
+    failed(a);
+  }, true);
+  document.addEventListener('load', function(e){
+    var im = e.target;
+    if (!im || im.tagName !== 'IMG' || !im.closest) return;
+    var a = im.closest('a.tm-shot');
+    if (a && a.classList.contains('tm-fail')) { a.classList.remove('tm-fail'); var x = a.querySelector('.tm-failx'); if (x) x.parentNode.removeChild(x); }
   }, true);
 
   /* ── 미디어(거품이 없어 잡기 단계로) ── 길이는 브라우저가 얻은 값으로 「m:ss」, 음성 진행 막대·단추는 재생 상태를 따른다 */

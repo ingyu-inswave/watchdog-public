@@ -167,7 +167,7 @@ def candidates(conn, now=None, *, live=None, doc_texts=None) -> dict[str, list[d
         left = pan_ledger.unfinished(pans)
         if not left or _children_own(conn, r["id"], pans):
             continue
-        if reserve.of_body(r["body"], today) is not None:      # 예약 — 그날까지 안 움직이는 것이 맞다. 지난 날짜는 b 가 올린다
+        if reserve.of_row(r, today) is not None:      # 예약 — 그날까지 안 움직이는 것이 맞다. 지난 날짜는 b 가 올린다
             continue
         if any(t.startswith("wait:") for t in _tags(r)):
             continue
@@ -197,7 +197,12 @@ def candidates(conn, now=None, *, live=None, doc_texts=None) -> dict[str, list[d
         for p in ledger[iid] or []:
             if p.state == "기다림" and p.date < today:
                 woke = pan_ledger.pan_woken(conn, iid, p.k, p.date)
+                if not woke and reserve.row_leads(r, ledger[iid]):      # 사람이 잡은 날짜까지 일부러 안 깨웠다 — 그 날짜는 아래가 본다
+                    continue
                 add("b", r, f"판 {p.k} {p.date} {'깨웠는데 날짜 그대로' if woke else '깨움 없음'}")
+        resv = reserve.of_row(r, today)
+        if resv is not None and not resv.pan and resv.at < today:      # 장부 없이 이슈 행에 적은 예약
+            add("b", r, f"{resv.at} {'깨웠는데 안 떴다' if r['resv_woke'] else '깨움 없음'}")
         # c·e. 태그엔 시각이 없어 갱신 시각으로 잰다.
         upd = r["updated"] or ""
         if WAIT_MERGE in tags and upd < _iso(at - _dt.timedelta(days=OLD_WAIT_DAYS)):

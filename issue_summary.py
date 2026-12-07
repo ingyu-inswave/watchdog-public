@@ -24,6 +24,7 @@ import subprocess
 import threading
 
 import claude_run
+import reserve
 import tracker
 import ui
 from mdrender import md_html
@@ -247,7 +248,7 @@ def _lines(title, items):
 
 
 def _ref(r):
-    return f'#{r["id"]} {r["title"]} [{tracker.STATE_LABEL.get(r["state"], r["state"])}]'
+    return f'#{r["id"]} {r["title"]} [{reserve.state_word(r)}]'
 
 
 def _meta_section(snap):
@@ -259,7 +260,7 @@ def _meta_section(snap):
         SECTION_TITLES[0],
         f'- 번호: #{iss["id"]}',
         f'- 제목: {iss["title"]}',
-        f'- 상태: {tracker.STATE_LABEL.get(iss["state"], iss["state"])}',
+        f'- 상태: {reserve.state_word(iss)}',
         f'- 우선순위: {tracker.PRIO_LABEL.get(iss["prio"], iss["prio"])}',
         f'- 태그: {iss.get("tags") or "없음"}',
         f'- 마감: {iss.get("due") or "없음"}',

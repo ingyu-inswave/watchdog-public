@@ -13,8 +13,8 @@ import types
 
 import pytest
 
-# 경로는 이 파일 기준 상대다 — test_gtasks_core.py 머리의 #354 사고와 같은 이유로, 워크트리에서
-# 돌려도 본 체크아웃의 모듈을 물면 고친 코드를 한 줄도 안 잰다.
+# 경로는 이 파일 기준 상대다 — `~` 로 박으면 워크트리에서 돌려도 본 체크아웃의 모듈을 물어 고친 코드를
+# 한 줄도 안 잰다(이슈 #354 실측: 필터를 넣었는데 RED 가 안 떴다).
 GAPI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gapi")
 
 _FAKE_GOOGLE = {

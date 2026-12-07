@@ -417,6 +417,15 @@
     show(true);
   }
   window._wfFollow = follow;
+  /* 예약 창(web/resv.js)에서 예약을 걸거나 바꿨다 — 한 일을 알리고 목록과 고른 패널을 다시 받는다 */
+  document.addEventListener('wd:diag', function(e){
+    e.preventDefault();
+    if (window.wdFresh && window.wdFresh.toast) window.wdFresh.toast('#' + e.detail.iid + ' ' + e.detail.said);
+    var r = selRow(), mine = !!r && WIDE.matches, had = pane().contains(document.activeElement);
+    if (mine && dirty()) load(r, null, true);
+    else if (mine) { loaded = ''; load(r, had ? function(){ focusIn(pane().querySelector('details.rowmenu summary') || pane()); } : null); }
+    refreshList(false, mine);
+  });
   window._wfRefresh = function(){ return refreshList(true); };
   /* 미는 변경·뒤로가기·탭 복귀(이슈 #20004, 셸의 web/fresh.js) — reload 대신 30초 갱신과 같은 길로 제자리에서 받는다. 고른 행은
      주소에 없어 reload 하면 열린 패널이 첫 행으로 돌아간다. 비강제라 받는 사이 바빠졌으면 갈지 않고, 패널도 다시 받되 안 낸 글은

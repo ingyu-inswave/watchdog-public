@@ -300,7 +300,8 @@ var document = {documentElement: {classList: CL()}, body: body, activeElement: b
 var W = {addEventListener: noop};
 var location = {hash: '', pathname: '/decisions', search: ''};
 function btn(name, value, cls, text){
-  var f = {className: cls, getAttribute: function(){ return '/decisions/1/' + (cls === 'rev' ? 'reopen' : 'answer'); },
+  var f = {className: cls, getAttribute: function(k){ return k === 'data-src' ? f.src || null
+             : '/decisions/1/' + (cls === 'rev' ? 'reopen' : 'answer'); },
            querySelector: function(q){ return q === 'button[type=submit]' ? b : null; },
            requestSubmit: function(){ sent.push(cls + ':' + (name || '-') + ':' + (value || '-')); }};
   var b = {name: name, value: value, form: f, disabled: false, textContent: text, closest: function(){ return null; }};
@@ -339,7 +340,7 @@ def _run_keys(body):
 
 
 def test_d_and_u_submit_at_once_numbers_wait():
-    """판단 32 — 유예는 숫자 키만이다. `d`(제안대로 답)·`u`(되돌림)는 이 판 전처럼 누르는 즉시 보내고, 숫자는 상태 줄에 10초를
+    """판단 32 — 기본값이 있는 결정의 `d`(제안대로 답)와 `u`(되돌림)는 이 판 전처럼 누르는 즉시 보내고, 숫자는 상태 줄에 10초를
     세며 보내지 않는다(Enter 가 지금 보낸다)."""
     r = _run_keys("""
 var out = {};
@@ -353,6 +354,22 @@ console.log(JSON.stringify(out));
     assert r["u"] == ["rev:-:-"]
     assert r["two"] == [] and "2번 「나」로 답한다" in r["twoLine"] and "<b>10</b>초 뒤 보낸다" in r["twoLine"]
     assert r["enter"] == ["ch:opt:2"]
+
+
+def test_d_waits_for_recommendation_only():
+    """이슈 #20056 판단 33 — 기본값이 없고 글 권장만 있는 결정(`data-src="rec"`)의 `d` 는 숫자 키처럼 10초를 기다린다. Esc 는
+    되돌리고 Enter 는 지금 보낸다."""
+    r = _run_keys("""
+var out = {};
+DEF.form.src = 'rec';
+key('d', 'KeyD'); out.d = sent.slice(); out.line = line();
+key('Escape', 'Escape'); out.esc = sent.slice(); out.undo = line();
+key('d', 'KeyD'); key('Enter', 'Enter'); out.enter = sent.slice();
+console.log(JSON.stringify(out));
+""")
+    assert r["d"] == [] and "<b>10</b>초 뒤 보낸다" in r["line"]
+    assert r["esc"] == [] and "답을 되돌렸다" in r["undo"]
+    assert r["enter"] == ["def:-:-"]
 
 
 def test_esc_closes_pending_g_before_grace():

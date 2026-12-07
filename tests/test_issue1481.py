@@ -151,7 +151,7 @@ def test_waiters_hold_no_launch_rows():
     q = tracker.create(conn, "그냥 푸시 대기", tags=batch.WAIT_PUSH_TAG, size="M")
     ready, held = batch.push_waiters(conn)
     assert [r["id"] for r in ready] == [q]
-    assert [r["id"] for r in held] == [p] and "띄우지 말라고" in held[0]["hold_why"]
+    assert [r["id"] for r in held] == [p] and held[0]["hold_why"] == "사람이 띄울 판이다"
 
     parent = tracker.create(conn, "부모", size="M")
     m = tracker.create(conn, "머지 대기", parent_id=parent,

@@ -4,10 +4,10 @@
      「지금」(web/next.js·web/decpanel.js)이 같이 쓴다 — 그 셋보다 먼저 실린다. 밀기 엔진(web/swipe.js)은 이 파일을 모른다.
        window.esqRecent.add(iid, kind, extra) — kind 'give'|'later'|'resume'|'park'|'archive'|'answer'|'seen'.
          extra 는 기록에 함께 담는다 — answer 의 `dids`(답한 결정 id 목록), seen 의 `prev`(봤음 전 값). draw() — 자리를 다시 그린다.
-     맡길 거리 자리: 단추 줄 — 맡김·이어 실행 → 대화 보기, 나중에(보관) → 되살리기(보관 해제 폼 — 토큰은 이 화면의 폼에서 읽는다),
+     맡길 거리 자리: 단추 줄 — 맡김·다시 띄우기 → 대화 보기, 나중에(보관) → 되살리기(보관 해제 폼 — 토큰은 이 화면의 폼에서 읽는다),
      대기로·보관 → 이슈 열기.
      지금 자리(`data-rp="1"`, 이슈 #2349 판단 54·56·78): 절 「방금 처리」 + 기록마다 한 줄 행(`.rp-row.rp-1` — 아이콘 check, 「낱말 #N」,
-     꼬리 HH:MM, 숨은 `.rp-acts` 판 줄). 행 누름은 web/rowpanel.js 가 문서 위임으로 받아 판·시트를 연다. 판 줄: 맡김·이어 실행 →
+     꼬리 HH:MM, 숨은 `.rp-acts` 판 줄). 행 누름은 web/rowpanel.js 가 문서 위임으로 받아 판·시트를 연다. 판 줄: 맡김·다시 띄우기 →
      대화 보기·이슈 열기, 나중에 → 되살리기(맡길 거리와 같은 폼 — back 은 자리의 data-back), 대기로·보관 → 이슈 열기, 답함 → 대화 보기·결정마다 「결정 다시 열기 — 답을 되돌린다」
      (POST /decisions/<did>/reopen)·이슈 열기, 봤음 → 「안 봄으로」(POST /issues/N/seen undo=1·prev)·이슈 열기. 바깥 POST 는 모두
      back=now(지금으로 돌아온다).

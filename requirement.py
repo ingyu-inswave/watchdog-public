@@ -388,7 +388,7 @@ def digest(conn, req_id):
     out = [f"#{row['id']} {_one_line(row['title'])}",
            f"요청자: {row['requester'] or '(없음)'}",
            f"받는 사람: {row['recipient'] or '(없음)'}"]
-    kids = list(conn.execute("SELECT id, title, state, body FROM issue_task WHERE req_id=? ORDER BY created, id",
+    kids = list(conn.execute("SELECT id, title, state, body, resv_at FROM issue_task WHERE req_id=? ORDER BY created, id",
                              (req_id,)))
     verdicts = tracker.latest_verdicts_map(conn, [k["id"] for k in kids])
     if kids:
@@ -698,7 +698,7 @@ def card_data(conn, iid):
     if req is None:
         return None
     kids = [{"id": r["id"], "title": r["title"], "status": r["state"], "word": reserve.state_word(r)} for r in conn.execute(
-        "SELECT id, title, state, body FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS))]
+        "SELECT id, title, state, body, resv_at FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS))]
     reports = list(conn.execute(
         "SELECT r.id, r.issue_id, r.title, r.created, r.no_change_reason FROM issue_report r"
         " JOIN issue_task i ON i.id=r.issue_id"

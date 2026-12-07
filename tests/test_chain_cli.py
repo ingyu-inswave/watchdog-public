@@ -150,7 +150,7 @@ def test_format_chain_lines_are_omitted_when_empty_and_next_is_listed():
 def test_format_chain_shapes_single_done_multi_tail_and_unknown():
     one = {"root": {"id": 5, "title": "홀로", "state": "open"},
            "members": [{"id": 5, "title": "홀로", "state": "open", "depth": 0, "role": "tail", "cur": True, "outside": False}],
-           "open": [{"id": 5, "title": "홀로", "state": "open", "role": "tail", "kind": "idle", "word": "쉬는 중",
+           "open": [{"id": 5, "title": "홀로", "state": "open", "role": "tail", "kind": "idle", "word": "대기",
                      "why": "아직 안 띄움", "miss": "", "restart": "첫 회차 띄우기 (issue-launch 5)", "handoff": "", "next": []}],
            "done": False, "live_unknown": True}
     text = chain_cli.format_chain(one)
@@ -182,12 +182,12 @@ def test_format_chain_shapes_single_done_multi_tail_and_unknown():
 def test_format_list_one_line_per_chain():
     tail = {"id": 1653, "title": "구현", "state": "open", "role": "tail", "kind": "broken", "word": "끊김",
             "why": "자동 발사가 막힌 뒤 아무도 안 띄움", "miss": "x", "restart": "", "handoff": "", "next": []}
-    idle = dict(tail, id=20, kind="idle", word="쉬는 중", why="아직 안 띄움")
+    idle = dict(tail, id=20, kind="idle", word="대기", why="아직 안 띄움")
     chains = [{"root": {"id": 1649, "title": "설계", "state": "done"}, "tails": [tail], "broken_mid": []},
               {"root": {"id": 20, "title": "홀로", "state": "open"}, "tails": [idle], "broken_mid": []}]
     lines = chain_cli.format_list(chains).splitlines()
     assert lines == ["끊김 #1653  사슬 #1649→#1653 · 자동 발사가 막힌 뒤 아무도 안 띄움",
-                     "쉬는 중 #20  사슬 #20 · 아직 안 띄움"]
+                     "대기 #20  사슬 #20 · 아직 안 띄움"]
     # 꼬리는 평온한데 중간이 끊겼으면 그 중간이 줄 머리다
     mid = dict(tail, id=30, role="mid")
     calm = dict(idle, id=31)

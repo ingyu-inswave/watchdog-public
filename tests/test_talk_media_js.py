@@ -763,3 +763,35 @@ def test_footer_hint_line_and_its_css_shows_only_on_phone():
     assert ".tm-ov-hint{flex:1;" in shell and "font-size:var(--fs-meta,12px)" in shell.split(".tm-ov-hint{")[1].split("}")[0]
     wide = "".join(b.split("\n}")[0] for b in shell.split("@media (min-width:1180px),(pointer:fine){")[1:])
     assert ".tm-ov-hint{display:none}" in wide
+
+
+# ── 못 받은 그림(이슈 #20064) ────────────────────────────────────────────────
+
+def test_failed_shot_retries_once_then_becomes_retry_cell():
+    """그림이 실패하면 2초 뒤 한 번 주소 끝 `r=1` 로 다시 받고, 또 실패하면 칸이 「다시 받기」가 된다. 그 칸을 누르면 덮개 대신
+    `r=2` 로 다시 받고, 받으면 칸이 그림으로 돌아온다."""
+    r = _run("boot(); var im = a1.querySelector('img'); fire('error', im);"
+             " var s0 = [timers.length, timers[0].ms, a1.classList.contains('tm-fail')]; tick();"
+             " var s1 = [im.getAttribute('src'), a1.classList.contains('tm-fail')]; fire('error', im);"
+             " var x = a1.querySelector('.tm-failx');"
+             " var s2 = [a1.classList.contains('tm-fail'), !!x, x && x._html.indexOf('다시 받기') >= 0, a1.getAttribute('aria-label')];"
+             " var p = fire('click', a1);"
+             " var s3 = [p, !!body.querySelector('.tm-ov'), im.getAttribute('src'), a1.classList.contains('tm-fail'), !!a1.querySelector('.tm-failx')];"
+             " fire('error', im); var s4 = a1.classList.contains('tm-fail'); fire('load', im);"
+             " var s5 = [a1.classList.contains('tm-fail'), !!a1.querySelector('.tm-failx')];"
+             " console.log(JSON.stringify([s0, s1, s2, s3, s4, s5]));")
+    assert r == [[1, 2000, False],
+                 ["/issues/7/talk/img?sid=s&tid=t1&n=1&r=1", False],
+                 [True, True, True, "그림을 못 받았다 — 다시 받기"],
+                 [True, False, "/issues/7/talk/img?sid=s&tid=t1&n=1&r=2", False, False],
+                 True,
+                 [False, False]]
+
+
+def test_failed_shot_enter_retries_and_other_shots_still_open_overlay():
+    """실패 칸의 Enter 는 덮개를 열지 않고 다시 받는다(쿼리 없는 첨부 주소는 `?r=`). 다른 칸은 그대로 덮개를 연다."""
+    r = _run("boot(); var im = a3.querySelector('img'); fire('error', im); tick(); fire('error', im);"
+             " a3.focus(); var p = fire('keydown', a3, {key: 'Enter'});"
+             " var s = [p, !!body.querySelector('.tm-ov'), im.getAttribute('src')]; openAt(a1);"
+             " console.log(JSON.stringify([s, talkMedia.isOpen()]));")
+    assert r == [[True, False, "/issues/7/file/3/img?r=2"], True]

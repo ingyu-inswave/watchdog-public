@@ -246,7 +246,7 @@ def test_wait_push_is_wait_not_broken(conn):
 def test_no_launch_tag_is_held(conn):
     iid = _issue(conn, tags=tracker.NO_LAUNCH_TAG)
     k = _kind(conn, iid)
-    assert k["kind"] == "held" and "띄우지 말라고" in k["why"]
+    assert (k["kind"], k["word"], k["why"]) == ("held", "사람이 띄울 판", "띄울 때까지 안 뜬다")
 
 
 def test_hold_state_is_held(conn):
@@ -717,12 +717,12 @@ def test_chain_state_import_stays_light():
 def test_open_chains_ranks_by_any_tail_or_broken_mid(conn):
     ask = _issue(conn)
     tracker.add_decision(conn, ask, title="q", body="b", options=["가", "나"])
-    # 둘째 꼬리가 끊긴 사슬 — 첫 꼬리는 쉬는 중이다
+    # 둘째 꼬리가 끊긴 사슬 — 첫 꼬리는 아직 안 띄웠다
     r1 = _issue(conn)
     _child(conn, r1)
     t2 = _child(conn, r1, session=True, session_age_h=3)
     _log(conn, t2, B1_BLOCKED, 1)
-    # 끊긴 중간이 있는 사슬 — 꼬리는 쉬는 중이다
+    # 끊긴 중간이 있는 사슬 — 꼬리는 아직 안 띄웠다
     r2 = _issue(conn, session=True, session_age_h=3)
     _log(conn, r2, B1_BLOCKED, 1)
     _child(conn, r2)
@@ -762,7 +762,7 @@ def test_b1_fail_words_are_what_the_writers_write():
     src = open(os.path.join(os.path.dirname(chain_state.__file__), "batch.py"), encoding="utf-8").read()
     writers = {
         "발사 실패": r'f"\[push 재개 끔\] 연속 \{PUSH_FAIL_OFF\}회 발사 실패',
-        "전달 실패": r'f"\{SELF_RESUME_TAG\} 산 세션 \{[^}]+\} 전달 실패',
+        "전달 실패": r'f"\{live_head\} 산 세션 \{[^}]+\} 전달 실패',       # 기본 머리는 `SELF_RESUME_TAG`, 이슈 행의 예약만 제 머리다
         "세션 확인 실패": r'f"\{unknown_head\} 세션 확인 실패, 띄우지 않음',
     }
     for w in chain_state.B1_FAIL_WORDS:

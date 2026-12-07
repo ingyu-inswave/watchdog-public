@@ -39,7 +39,7 @@ def next_pans(conn, iid, cap=CHAIN_CAP):
     """`iid` 다음에 이어지는 판들(가까운 판부터) — `[{"id", "title", "auto"}]`. `auto` 는 그 판에 `wait:merge` 가
     있나(머지되면 자동 이어 실행). `auto` 가 아니고 앞 판이 닫히거나 push 되면 기계가 띄우는 판이면 `"follow"` 가
     더 붙는다 — `"push"`(`wait:push`) 또는 `"close"`(앞 판의 열린 자식, 세션 없음 — 닫기가 다음 판을 이어 띄운다, 이슈 #1481).
-    세션이 띄우지 말라고 넘긴 판(`hold:no-launch`)과 자식 아닌 후행에는 안 붙는다(사람이 띄운다). 판에 발사 옵션을 정해 뒀으면 `"launch": "opus·high"` 가 더 붙는다(이슈 #1400 —
+    사람이 띄울 판(`hold:no-launch`)과 자식 아닌 후행에는 안 붙는다(사람이 띄운다). 판에 발사 옵션을 정해 뒀으면 `"launch": "opus·high"` 가 더 붙는다(이슈 #1400 —
     없으면 키 자체가 없다). 한 걸음마다 가장 작은 id 하나만 따라가고, 이미 본 판이 오면 멈춘다.
 
     이 판의 판 밖 후속(자식이면서 `tracker.OUTSIDE_TAG` — `issue-followup --outside`, 이슈 #1799)은 제 트랙을 시작해

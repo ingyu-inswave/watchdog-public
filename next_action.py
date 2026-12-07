@@ -79,6 +79,11 @@ def decide(hits):
             "kinds": kinds}
 
 
+def launch_word(r):
+    """멈춤 행의 띄우는 동작 이름 — 머리 줄과 같은 말이다(`diagnose._fix_launch`). 돈 회차가 있으면 「다시 띄우기」, 없으면 「띄우기」."""
+    return flow.ACTION_LABEL["relaunch" if r.get("rerun") or (r.get("stall") or "none") != "none" else "launch"]
+
+
 def _action(h):
     k = h["kind"]
     if k == "ask":
@@ -90,7 +95,7 @@ def _action(h):
         t = (h.get("row") or {}).get("turn") or {}
         if flow.closing(t.get("kind"), t.get("code")):
             return {"kind": "open", "label": flow.ACTION_LABEL["open"]}
-        return {"kind": "resume", "label": "이어 실행"}
+        return {"kind": "resume", "label": launch_word(h.get("row") or {})}
     if k == "acct":
         return {"kind": "account", "label": "계정 화면"}
     if k == "warn":
@@ -463,7 +468,7 @@ _VIEW_DESTS = ("document", "iframe", "frame", "nested-document")
 def human_get(headers, ua=""):
     """열람으로 셀 GET 인가 — 토큰 머리(`X-Watchdog-Token`, 세션·CLI)와 헤드리스 브라우저는 사람이 아니다(B4).
 
-    스크립트의 fetch 도 사람이 아니다 — 밀기 지연 실행(web/swipe.js)은 리다이렉트를 따라가므로 이어 실행 거절이 이슈 상세
+    스크립트의 fetch 도 사람이 아니다 — 밀기 지연 실행(web/swipe.js)은 리다이렉트를 따라가므로 다시 띄우기 거절이 이슈 상세
     GET 으로 끝나는데, 그걸 열람으로 세면 「서버가 받지 않았다」만 본 사람의 안 본 리포트가 다음 할 일에서 사라진다(#1229).
     fetch 는 리다이렉트를 따라가도 `Sec-Fetch-Dest: empty` 다. 머리가 없으면(https 가 아닌 원격 주소 — Fetch Metadata 는
     안전한 주소에만 붙는다) 종전대로 사람으로 센다."""

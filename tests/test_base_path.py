@@ -659,11 +659,17 @@ def _plain_console(monkeypatch):
 # 앞 지문과 같아, 차이가 그 스크립트뿐임을 확인했다.
 # 같은 판의 머지 전 리뷰(담긴 뒤 주소의 쿼리 떼기 — 인라인 newissue.js·recent.js)가 세 화면을 다시 찍었다 — 두 파일만 되돌리면 앞 지문과 같음을 확인했다.
 # main(#20018 판 3)을 합친 뒤 한 번 더 찍었다 — 두 파일만 main(63de4d4) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
+# #20018 판 4(예약 창 — shell.css, 셸 스크립트 keys.js, `/` 와 `/issues` 의 인라인 resv.js, `/` 의 diag·rowpanel 과 `/issues` 의 flow)가 세 화면을
+# 다시 찍었다 — 0bb751f 사본이 앞 지문과 같고, 차이가 자산 해시 두 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
+# 이어 낱말 「다시 띄우기」가 `/` 와 `/issues` 를 다시 찍었다 — 인라인 swipe.js 와 recent_done.js 의 주석뿐이고, 둘만 e8f7a30 것으로 되돌리면 앞 지문과 같다.
+# #20064(사외 길 그림 다시 받기 — shell.css, `/issues` 의 인라인 그림 스크립트)가 세 화면을 다시 찍었는데 골든을 안 고쳤다. 이슈 #20068 이
+# 「돌아올 날」 select 의 날짜를 지문에서 지우며(`_undate_archive`) 다시 찍었다 — acb3e0e 사본의 `/issues` 를 전날 날짜로 되돌리면 앞 지문과
+# 바이트까지 같고, acb3e0e 와 16ba2ff 사본의 차이가 shell 자산 해시 한 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "27bc4c591fa7ae5717d0485943e13817aad34469b821d4b93e052f9fca4279be"),
-    "/issues": (200, "67f9044bfbc168246a59ef5631a1c3f4d548ae885b803fbb3f62640134c0b423"),
-    "/settings": (200, "521915e37907a542bd061dddaf885f0f15dfda1b98f16efbfb2c3f9baa98ae4e"),
+    "/": (200, "7656a01ddd0edc3a2c06471be29db4f0d1f55064efe9fea43826a8dbaac26eee"),
+    "/issues": (200, "7a1e88c881a9b837d5283b2424e0cfab44ec3a476bb638a2e7ede5e6d02b1a46"),
+    "/settings": (200, "a327c075a20db141daa88e0ae383e73e051bc1c38b60503b1bb4e524c03a90d9"),
 }
 
 
@@ -678,6 +684,16 @@ def _loaded_plugins():
     return sorted(r.name for r in console.PLUGINS if r.state == "loaded")
 
 
+def _undate_archive(raw):
+    """`/issues` 행 메뉴의 보관 「돌아올 날」 select(`issues._archive_options`)는 오늘 날짜에서 1주·1달·3달 뒤를 센다 — 날이 바뀌면
+    지문이 바뀌어 전날 찍은 골든이 다음 날 아침부터 발행·게이트를 빨갛게 했다(이슈 #20068, 12-08 05:50 부터). 그 select 안의 날짜만
+    지운다 — 보기 글(「1주 뒤」 등)과 기본 선택은 지문에 남는다."""
+    def strip(m):
+        blk = re.sub(rb'value="\d{4}-\d\d-\d\d"', b'value=""', m.group(0))
+        return re.sub(rb' \xc2\xb7 \d{1,2}/\d{1,2}</option>', b' \xc2\xb7 </option>', blk)
+    return re.sub(rb'<select name="until">.*?</select>', strip, raw, flags=re.S)
+
+
 def _golden_bytes(lc, cookie):
     """세 화면의 (상태, 본문 sha256). 일부 화면은 처음 열 때 비동기 캐시(세션 목록 등)가 차는 중이라 본문이 한 번 바뀐다 —
     같은 지문이 연달아 두 번 나올 때까지 받아 굳은 값을 잰다."""
@@ -690,6 +706,7 @@ def _golden_bytes(lc, cookie):
             raw = body if isinstance(body, bytes) else body.encode()
             raw = re.sub(rb'data-mpnow="\d+"', b'data-mpnow="0"', raw)       # 머지 큐 띠가 지금 시각(초)을 싣는다 — 이것만 시계다
             raw = re.sub(rb'data-fresh-boot="[^"]*"', b'data-fresh-boot=""', raw)  # 기동 id 는 프로세스마다 다르다(이슈 #20004)
+            raw = _undate_archive(raw)                                            # 「돌아올 날」 보기는 오늘에서 센다(이슈 #20068)
             cur = (status, hashlib.sha256(raw).hexdigest())
             if cur == prev:
                 break

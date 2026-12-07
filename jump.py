@@ -70,7 +70,7 @@ def is_explicit(text):
 def _issue(conn, n):
     # 인박스 조각(kind='idea')은 뷰에 없어 대상이 아니다. 보관분은 가리지 않는다 —
     # 번호를 알고 가는 길이다.
-    r = conn.execute("SELECT id, title, state, assignee, body FROM issue_task WHERE id=?",
+    r = conn.execute("SELECT id, title, state, assignee, body, resv_at FROM issue_task WHERE id=?",
                      (n,)).fetchone()
     if r is None:
         return None

@@ -302,6 +302,28 @@ def test_gather_skips_answer_row_without_issue(monkeypatch):
         conn.close()
 
 
+def test_ask_row_word_counts_parked_decisions_left_off_the_board(monkeypatch):
+    """이슈 #20056 판단 35 — 지금 화면 판은 밀어 둔 결정을 싣지 않는다. 그래도 세션은 그것까지 답해야 뜨니 수를 따로 재어 꼬리와
+    판 낱말이 같이 말한다. 남은 하나의 기본값은 지금처럼 미리 고른다."""
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "밀어 둔 것이 섞인 판", size="S")
+        for t, park in (("열린 것", False), ("밀어 둔 것", True)):
+            did = tracker.add_decision(conn, iid, title=t, body="b", options=["가", "나"], default_opt=1)
+            if park:
+                tracker.defer_decision(conn, did, True)
+        tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
+        hit = {"kind": "ask", "iid": iid, "dec_iid": iid, "title": "밀어 둔 것이 섞인 판"}
+        monkeypatch.setattr(na, "now_facts", lambda conn, **kw: {})
+        monkeypatch.setattr(na, "card", lambda facts: {"rows": {"ask": [{"hit": hit, "action": {"kind": "answer"}}]}, "at": ""})
+        dm = now_list.gather(conn)["dec"][iid]
+    finally:
+        conn.close()
+    assert [r["title"] for r in dm["rows"]] == ["열린 것"] and dm["parked"] == 1
+    h = now_list._decision({"hit": hit}, "T", dm, False)
+    assert h.count("밀어 둔 1건도 답해야 이어 뜬다") == 2 and h.count(" checked") == 1 and "data-dp-all" not in h
+
+
 def test_problems_matches_side():
     conn = tracker.connect()
     try:

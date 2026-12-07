@@ -1,5 +1,6 @@
 """web/deccard.js 의 순수 함수(이슈 #2403 판 1 Task 2, 판단 14·15·16·29) — 갈래 기본값(`modeOf`), 보내기 이름(`goLabel`), 보낼 칸
-(`fields` — web/decpanel.js `posts` 의 결정 한 건 꼴과 같은가), 「보낼 답 —」 글(`sendText`).
+(`fields` — web/decpanel.js `posts` 의 결정 한 건 꼴과 같은가), 「보낼 답 —」 글(`sendText`), 여럿을 한 번에 보낼 때의 글과 채울 결정
+(`bulkOf`·`sumText`·`allText`·`whatText`, 이슈 #20056).
 
 test_decpanel_js.py 와 같은 방식 — node 위에서 `window`·`document` 를 빈 값을 주는 최소 가짜로 두고 스크립트를 실은 뒤
 `window.esqDecCard` 를 부른다(뿌리 `#sessionchat` 이 없으니 화면 층은 묶이지 않는다). node 가 없으면 건너뛴다. 화면 동작(펴기·넘기기·
@@ -34,13 +35,13 @@ var window = {addEventListener: noop};
 
 
 def _call(expr):
-    src = _HARNESS + str(ui.DECCARD_JS) + "\nvar C = window.esqDecCard;\n"
+    src = _HARNESS + str(ui.DECSEND_JS) + str(ui.DECCARD_JS) + "\nvar C = window.esqDecCard;\n"
     return _node(src + "console.log(JSON.stringify(" + expr + "));")
 
 
-_OPT = {"did": "12", "kind": "opt", "prop": "2", "sq": "3", "nq": 1, "def": {"opt": "2"}}
-_BUN = {"did": "11", "kind": "bundle", "prop": "b", "sq": "", "nq": 2, "def": {"b0": "0", "b1": "1"}}
-_FREE = {"did": "13", "kind": "free", "prop": "", "sq": "", "nq": 1, "def": {}}
+_OPT = {"did": "12", "kind": "opt", "sug": "2", "sq": "3", "nq": 1}
+_BUN = {"did": "11", "kind": "bundle", "sug": "0,1", "sq": "", "nq": 2}
+_FREE = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
 
 
 def _look(m, entries, chosen="", touched=False, draft=False):
@@ -75,7 +76,7 @@ def test_go_label_follows_shared_panel_rules_without_draft():
     assert _look(_OPT, [["d12_opt", "2"]])["L"] == {"t": "제안대로 답하기", "off": False}
     assert _look(_OPT, [["d12_opt", "1"]], touched=True)["L"] == {"t": "고른 대로 답하기", "off": False}
     assert _look(_OPT, [["d12_sq", "3"]], touched=True)["L"] == {"t": "현 상태 유지로 답하기", "off": False}
-    assert _look(dict(_OPT, prop=""), [])["L"] == {"t": "물음 1개 중 0개 골랐다", "off": True}
+    assert _look(dict(_OPT, sug=""), [])["L"] == {"t": "물음 1개 중 0개 골랐다", "off": True}
     assert _look(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]])["L"] == {"t": "제안대로 답하기 (물음 2)", "off": False}
     assert _look(_BUN, [["d11_b0", "1"], ["d11_b1", "1"]], touched=True)["L"] == {"t": "고른 대로 답하기 (물음 2)", "off": False}
     assert _look(_BUN, [["d11_b0", "1"]], touched=True)["L"] == {"t": "물음 2개 중 1개 골랐다", "off": True}
@@ -85,7 +86,7 @@ def test_go_label_follows_shared_panel_rules_without_draft():
 
 
 def test_status_quo_proposal_untouched_is_status_quo_label():
-    m = dict(_OPT, prop="3")
+    m = dict(_OPT, sug="3")
     assert _look(m, [["d12_sq", "3"]])["L"] == {"t": "현 상태 유지로 답하기", "off": False}
 
 
@@ -98,7 +99,7 @@ def test_first_label_matches_what_the_server_drew():
         assert word in ui.DECCARD_JS
     # 제안 없는 한 물음 — 서버 `go_label` 은 「물음 1개 중 0개 골랐다」(잠김), JS 도 같은 글
     assert "물음 {_nq(m)}개 중 0개 골랐다" in src
-    assert _look(dict(_OPT, prop="", def_=None), [])["L"]["t"] == "물음 1개 중 0개 골랐다"
+    assert _look(dict(_OPT, sug=""), [])["L"]["t"] == "물음 1개 중 0개 골랐다"
 
 
 def _fields(m, entries, mode, text="", imgs=0):
@@ -107,19 +108,17 @@ def _fields(m, entries, mode, text="", imgs=0):
 
 
 def _panel(meta, entries, note=""):
-    """decpanel.js `posts` 가 같은 결정에 지은 POST 하나 — (길 'accept'|'answer', 칸(token·back 뺌))."""
-    src = _HARNESS + str(ui.DECPANEL_JS) + "\nvar P = window.esqDecPanel;\n"
+    """decpanel.js 가 같은 결정에 지은 답 칸 — 판은 늘 `answers` 요청이라(이슈 #20056) 앞머리 `d<id>_` 를 떼면 한 건 답의 칸이다."""
+    src = _HARNESS + str(ui.DECSEND_JS) + str(ui.DECPANEL_JS) + "\nvar P = window.esqDecPanel;\n"
     ent = entries + ([["note", note]] if note else [])
     out = _node(src + f"console.log(JSON.stringify(P.posts({json.dumps([meta])}, {json.dumps(ent)}, 'T', 7, 'now')));")
-    assert len(out) == 1, out
-    act = out[0]["action"]
-    assert act.endswith("/answer") or act == "/issues/7/decisions/accept-proposals", act
-    return ("accept" if act.endswith("accept-proposals") else "answer",
-            [[k, v] for k, v in urllib.parse.parse_qsl(out[0]["data"]) if k not in ("token", "back")])
+    assert [p["action"] for p in out] == ["/issues/7/decisions/answers"]
+    head = f"d{meta['did']}_"
+    return [[k[len(head):], v] for k, v in urllib.parse.parse_qsl(out[0]["data"]) if k.startswith(head)]
 
 
 def _plan(m, entries, mode, text="", imgs=0):
-    """카드의 보낼 길 — (길, 칸)으로 `_panel` 과 같은 꼴."""
+    """카드의 보낼 길 — (길 'accept'|'answer', 칸)."""
     p = _call(f"(function(){{var s = C.pick({json.dumps(m)}, {json.dumps(entries)});"
               f"return C.plan({json.dumps(m)}, s, {{mode: {json.dumps(mode)}, text: {json.dumps(text)}, imgs: {imgs}}});}})()")
     return ("accept", [["d", p["d"]]]) if p["accept"] else ("answer", p["pairs"])
@@ -133,17 +132,24 @@ def _plan(m, entries, mode, text="", imgs=0):
     (_OPT, [["d12_sq", "3"]], "그대로 둔다"),
     (_BUN, [["d11_b0", "1"], ["d11_b1", "0"]], ""),
     (_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], "고칠 곳"),
-    # 손대지 않은 제안·글 없음 → accept-proposals 한 건(서버가 열린 결정에만 답한다 — 오래 편 카드·beacon 도 덮어쓰지 않는다)
-    (_OPT, [["d12_opt", "2"]], ""),
-    (_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], ""),
-    (dict(_OPT, prop="3"), [["d12_sq", "3"]], ""),   # 제안이 현 상태 유지 — 그 상자가 켜진 채
 ])
 def test_plan_matches_the_shared_panel_post(meta, entries, note):
-    """덧붙임(또는 글 없는 답)의 길과 칸은 공유 판 `posts` 의 결정 한 건과 같다 — 손대지 않은 제안은 accept-proposals
-    `d=<id>:<번호|b>`, 그 밖은 answer: 현 상태 유지 `opt+sq=1(+text)`, 묶음 `b0..(+note)`, 한 물음 `opt(+text)`."""
-    assert _plan(meta, entries, "attach", note) == _panel(meta, entries, note)
+    """덧붙임(또는 글 없는 답)의 칸은 공유 판 `posts` 의 결정 한 건과 같다 — 현 상태 유지 `opt+sq=1(+text)`, 묶음 `b0..(+note)`,
+    한 물음 `opt(+text)`."""
+    assert _plan(meta, entries, "attach", note) == ("answer", _panel(meta, entries, note))
     if not note:   # 글이 없으면 갈래는 쓰이지 않는다
-        assert _plan(meta, entries, "free") == _panel(meta, entries)
+        assert _plan(meta, entries, "free") == ("answer", _panel(meta, entries))
+
+
+@pytest.mark.parametrize("meta,entries,d", [
+    (_OPT, [["d12_opt", "2"]], "12:2"),
+    (_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], "11:b"),
+    (dict(_OPT, sug="3"), [["d12_sq", "3"]], "12:3"),   # 제안이 현 상태 유지 — 그 상자가 켜진 채
+])
+def test_plan_untouched_proposal_takes_accept_proposals(meta, entries, d):
+    """하나짜리 카드에서 고른 것이 제안 그대로이고 글이 없음 → accept-proposals 한 건 `d=<id>:<번호|b>`(서버가 열린 결정에만 답한다 — 오래 편 카드·beacon 도
+    덮어쓰지 않는다). 공유 판은 이 길을 쓰지 않는다."""
+    assert _plan(meta, entries, "attach") == _plan(meta, entries, "free") == ("accept", [["d", d]])
 
 
 def test_plan_with_images_never_takes_accept_proposals():
@@ -154,8 +160,8 @@ def test_plan_with_images_never_takes_accept_proposals():
 
 
 def test_free_decision_text_matches_the_shared_panel():
-    assert _plan(_FREE, [], "free", " 이렇게 ") == _panel(_FREE, [["d13_text", " 이렇게 "]])
-    assert _fields(_FREE, [], "free", " 이렇게 ") == _panel(_FREE, [["d13_text", " 이렇게 "]])[1]
+    assert _plan(_FREE, [], "free", " 이렇게 ") == ("answer", _panel(_FREE, [["d13_text", " 이렇게 "]]))
+    assert _fields(_FREE, [], "free", " 이렇게 ") == _panel(_FREE, [["d13_text", " 이렇게 "]])
 
 
 def test_instead_sends_text_only_and_image_only_sends_nothing():
@@ -175,7 +181,7 @@ def test_send_text_matches_server_card_send():
     assert st(_OPT, [["d12_opt", "2"]], ["후속 이슈로"]) == "후속 이슈로 (제안)"
     assert st(_OPT, [["d12_opt", "1"]], ["이 판에서"]) == "이 판에서"
     assert st(_OPT, [["d12_sq", "3"]], [], "현 상태 유지") == "현 상태 유지"
-    assert st(dict(_OPT, prop=""), [], []) == "고른 보기 없음"
+    assert st(dict(_OPT, sug=""), [], []) == "고른 보기 없음"
     assert st(_BUN, [["d11_b0", "0"]], ["넣는다"]) == "물음 2개 중 1개 골랐다"
     assert st(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], ["넣는다", "뺀다"]) == "넣는다 · 뺀다"
 
@@ -211,7 +217,7 @@ def test_card_script_guards_sends():
     assert js.count("check(did,") >= 2                                  # 유예 끝(post)과 그림 XHR 앞(upload)
     assert "if (d.done || busy(d) || k.L.off || Date.now() - lastGo < AGAIN) return;" in js
     assert "'Accept': 'application/json'" in js and "/decisions/accept-proposals" in js
-    leave = js[js.index("function leave(){"):js.index("'beforeunload'")]
+    leave = js[js.index("function leave(dying){"):js.index("'beforeunload'")]
     assert "refetch(" not in leave and "settle(" not in leave and "stale = true" in leave
     adopt = js[js.index("function adopt(html, t0, soft){"):js.index("function firstOpen(")]
     assert "slotEl.innerHTML" not in adopt and "replaceChild(n, o)" in adopt   # 답 칸(파일 입력)은 갈지 않는다
@@ -235,57 +241,92 @@ def _bulk(items):
 
 
 def _it(m, entries, **kw):
-    out = {"m": m, "entries": entries, "open": True, "parked": False, "draft": False, "busy": False}
+    out = {"m": m, "entries": entries, "todo": True, "text": False, "imgs": 0}
     out.update(kw)
     return out
 
 
-_OPT2 = {"did": "14", "kind": "opt", "prop": "1", "sq": "", "nq": 1, "def": {"opt": "1"}}
-_SQP = {"did": "15", "kind": "opt", "prop": "3", "sq": "3", "nq": 1, "def": {"sq": "3"}}
+_OPT2 = {"did": "14", "kind": "opt", "sug": "1", "sq": "", "nq": 1}
+_SQP = {"did": "15", "kind": "opt", "sug": "3", "sq": "3", "nq": 1}
 
 
-def test_bulk_counts_untouched_proposals_only():
-    """「제안대로 n건」(판단 13) — 제안 그대로·글 그림 없음만 든다. 보기를 바꾼 것·글이나 그림을 쓴 것은 「손댄」 수로."""
-    got = _bulk([_it(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]]), _it(_OPT, [["d12_opt", "2"]]),
-                 _it(_OPT2, [["d14_opt", "1"]]), _it(_SQP, [["d15_sq", "3"]])])
-    assert got == {"dids": ["11", "12", "14", "15"], "skipped": 0}
-    got = _bulk([_it(_BUN, [["d11_b0", "1"], ["d11_b1", "1"]]),          # 묶음 물음 하나를 바꿨다
-                 _it(_OPT, [["d12_opt", "1"]]),                           # 보기를 바꿨다
-                 _it(_OPT2, [["d14_opt", "1"]], draft=True),              # 글·그림을 썼다
-                 _it(_SQP, [["d15_sq", "3"]])])
-    assert got == {"dids": ["15"], "skipped": 3}
-    # 바꿨다가 제안으로 되돌렸으면 제안 그대로다 — 덮어쓸 사람 답이 없다
-    assert _bulk([_it(_OPT, [["d12_opt", "2"]])]) == {"dids": ["12"], "skipped": 0}
-    # 다 고르지 않은 묶음(물음 하나를 비웠다)은 손댄 것
-    assert _bulk([_it(_BUN, [["d11_b0", "0"]])]) == {"dids": [], "skipped": 1}
+def test_bulk_fills_only_what_the_person_left_empty():
+    """「제안대로 n건 고르기」(이슈 #20056 판단 15·16) — 빈 결정만 채운다. 다른 보기·글·그림이 있으면 사람이 답한 것이라 두고, 묶음은 빈
+    물음만 채운다. 제안이 현 상태 유지면 그 상자다."""
+    got = _bulk([_it(_BUN, []), _it(_OPT, []), _it(_OPT2, []), _it(_SQP, [])])
+    assert got == [{"did": "11", "f": {"b0": "0", "b1": "1"}}, {"did": "12", "f": {"opt": "2"}},
+                   {"did": "14", "f": {"opt": "1"}}, {"did": "15", "f": {"sq": "3"}}]
+    got = _bulk([_it(_BUN, [["d11_b0", "1"]]), _it(_OPT, [["d12_opt", "1"]]), _it(_OPT2, [], text=True), _it(_SQP, [], imgs=1)])
+    assert got == [{"did": "11", "f": {"b1": "1"}}]
+    assert _bulk([_it(_OPT, [["d12_opt", "2"]]), _it(_OPT, [["d12_sq", "3"]])]) == []          # 이미 다 골랐다
 
 
-def test_bulk_leaves_out_parked_busy_answered_and_no_proposal_without_counting_them_touched():
-    got = _bulk([_it(_OPT, [["d12_opt", "2"]], parked=True),               # 밀어 둠
-                 _it(_OPT2, [["d14_opt", "1"]], busy=True),                # 유예·보내는 중
-                 _it(_SQP, [["d15_sq", "3"]], open=False),                 # 답함
-                 _it(_FREE, [], draft=True),                               # 제안 없음
-                 _it(dict(_OPT, did="16", prop="", def_={}), [])])
-    assert got == {"dids": [], "skipped": 0}
+def test_bulk_leaves_out_parked_answered_and_no_suggestion():
+    assert _bulk([_it(dict(_OPT, parked=True), []), _it(_OPT2, [], todo=False), _it(_FREE, []), _it(dict(_OPT, sug=""), [])]) == []
 
 
 def test_word_of_matches_server_session_word():
+    """머리 낱말은 밀어 둔 결정 수까지 서버와 같다(이슈 #20056 판단 35)."""
     import decision_panel as dp
     for live in (False, True):
         for wait in (False, True):
-            assert _call(f"C.wordOf({json.dumps(live)}, {json.dumps(wait)})") == dp.session_word(live, wait)
+            for n in (0, 1, 3):
+                assert _call(f"C.wordOf({json.dumps(live)}, {json.dumps(wait)}, {n})") == dp.session_word(live, wait, n)
+
+
+def test_sum_and_send_words():
+    """고른 수 줄(판단 11)과 보내기 단추(판단 20) — 밀어 둔 것이라도 남으면 「고른 n건만」이다."""
+    import decision_panel as dp
+    assert _call("C.sumText({n: 3, k: 0, done: 0, one: 0})") == dp.CARD_SUM.format(n=3, k=0)
+    assert _call("C.sumText({n: 3, k: 1, done: 1, one: 0})") == "3건 중 1건 골랐다 · 답함 1"
+    assert _call("C.sumText({n: 3, k: 3, done: 0, one: 0})") == "3건 다 골랐다"
+    assert _call("C.sumText({n: 1, k: 1, done: 0, one: 6})") == "물음 6개 다 골랐다"
+    assert _call("[C.allText(3, 0), C.allText(2, 1), C.allText(0, 3)]") == ["답 3건 보내기", "고른 2건만 보내기", "보낼 답이 없다"]
+
+
+def _what(**kw):
+    o = {"n": 3, "stay": 0, "part": False, "imgs": [], "live": False, "wait": True, "secs": 10}
+    o.update(kw)
+    return _call(f"C.whatText({json.dumps(o)})")
+
+
+def test_what_happens_when_sent():
+    """판단 20·25 — 산 세션이 있으면 전한다, 없으면 이어 발사가 무엇을 기다리나. 그림이 섞이면 「한 번에」라고 하지 않는다."""
+    undo = "10초 안에 되돌릴 수 있다"
+    assert _what(live=True) == f"3건을 한 번에 세션에 전한다. {undo}"
+    assert _what(live=True, n=1) == f"답을 세션에 전한다. {undo}"
+    assert _what(live=True, wait=False) == f"3건을 한 번에 세션에 전한다. {undo}"                   # 산 세션이면 스위치와 상관없다(문항 17)
+    assert _what() == f"다 답하면 세션이 이어 뜬다. {undo}"
+    assert _what(n=2, stay=1, part=True) == f"나머지 1건까지 답해야 세션이 이어 뜬다. {undo}"
+    assert _what(n=2, stay=1) == f"밀어 둔 1건까지 답해야 세션이 이어 뜬다. {undo}"
+    assert _what(wait=False, stay=1, part=True) == f"답은 다음 회차가 읽는다. {undo}"
+    assert _what(live=True, imgs=["7.3"]) == f"그림 답(7.3)은 바로 올려 세션에 따로 전하고, 나머지 2건은 {undo}"
+    assert _what(imgs=["7.3"]) == f"다 답하면 세션이 이어 뜬다. 그림 답(7.3)은 바로 올리고, 나머지 2건은 {undo}"
+    assert _what(n=1, live=True, imgs=["7.3"]) == "그림 답(7.3)은 바로 올려 세션에 전한다"
+    assert _what(n=0) == ""
+
+
+def test_head_button_words_for_a_lone_bundle_match_the_server():
+    import decision_panel as dp
+    assert _send("S.headLabel(1, 0, true)") == {"act": "fill", "text": dp.FILL_ONE, "tip": dp.FILL_ONE_TIP}
+    assert _send("S.headLabel(0, 1, true)") == {"act": "clear", "text": dp.UNFILL_ONE, "tip": dp.UNFILL_TIP}
+
+
+def test_feel_constants_sit_at_the_top_of_the_card_script():
+    """손맛 값은 `deccard.js` 머리의 상수다(이슈 #20056 문항 25) — 값은 설계의 「손맛 값 표」."""
+    top = ui.DECCARD_JS[:ui.DECCARD_JS.index("/* ── 순수 함수 ── */")]
+    for s in ("AUTO = true", "DWELL = 200", "TRANS = 300", "SHIFT = 24", "cubic-bezier(0.05,0.7,0.1,1)", "AGAIN = 600", "SLOP = 8", "VIB = 10"):
+        assert s in top, s
 
 
 def test_card_script_pan3_pieces():
-    """스위치는 화면을 떠나지 않는다(302 를 따라가지 않는 fetch), 스위치는 보내는 중 잠금에서 빠진다, 「제안대로 n건」은 같은 되돌리기
-    엔진과 떠날 때 beacon, 다 답함 줄은 「다음 결정 #번호」(`data-next`, 주소 접두 WDB)."""
+    """스위치는 화면을 떠나지 않는다(302 를 따라가지 않는 fetch), 스위치는 보내는 중 잠금에서 빠진다, 떠날 때 beacon, 다 답함 줄은 「다음 결정 #번호」(`data-next`, 주소 접두 WDB)."""
     js = ui.DECCARD_JS
     assert "redirect: 'manual'" in js and "opaqueredirect" in js
     assert ".dc-foot button:not(.wait-sw)" in js
-    assert "beacon(g.job)" in js[js.index("function leave(){"):js.index("'beforeunload'")]
+    assert "beacon(job.url, b.body)" in js[js.index("function leave(dying){"):js.index("'beforeunload'")]
     assert "다음 결정 #' + nx" in js and "WDB + '/issues/' + nx + '/talk#dec'" in js
     assert "lastNext = card.getAttribute('data-next')" in js
-    assert "' · 손댄 ' + g.skipped + '건은 빠짐'" in js and "' — 손댄 ' + B.skipped + '건은 빠짐'" in js
 
 
 # ── 판 3 그림 손맛 ④(판단 22·23·32·40, 2회차 판단 10~13) ─────────────────────
@@ -374,7 +415,7 @@ def test_number_key_drops_a_chosen_free_mode_before_sending():
     src = (ROOT / "web" / "deccard.js").read_text(encoding="utf-8") if "ROOT" in globals() else \
         (__import__("pathlib").Path(__file__).resolve().parents[1] / "web" / "deccard.js").read_text(encoding="utf-8")
     i = src.index("if (act === 'lock') return;")
-    j = src.index("send();", i)
+    j = src.index("if (!many && !hold) send();", i)
     body = src[i:j]
     assert "d.touched = true;" in body
     assert "if (d.mode === 'free') d.mode = '';" in body

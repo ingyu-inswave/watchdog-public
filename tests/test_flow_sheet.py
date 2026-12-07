@@ -455,8 +455,8 @@ def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
     assert sv["row"]["display"] != "none" and sv["listGets"] == 1
     assert got["foldedAfter"] == "0px"
     (post,) = got["posts"]
-    assert post["path"] == f"/decisions/{did}/answer"
-    assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("opt", "2")]
+    assert post["path"] == f"/issues/{iid}/decisions/answers"
+    assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("d", str(did)), (f"d{did}_opt", "2")]
     assert got["listGets"] == 2                                      # 받아진 뒤 목록만 다시 받는다(패널 없음)
     assert got["desk"] == {"sheet": False, "rpPanel": False}
     assert got["space"] == {"prevented": False, "open": 0}       # 숨은 접이를 열지도, 키를 삼키지도 않는다

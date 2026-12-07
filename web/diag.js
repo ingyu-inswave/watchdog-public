@@ -193,5 +193,6 @@
   }).observe(document.documentElement,{childList:true,subtree:true});
   /* 조각을 새로 여는 쪽(시트·판)이 부른다 — 앞에 열었을 때의 알림과 고른 방식을 새 조각에 잇지 않는다. 보내는 중인 것은 둔다 */
   function forget(n){if(busy[n])return;delete note[n];delete pick[n];tries[n]=0;}
-  window.wdDiag={apply:apply,again:again,forget:forget};
+  /* 이 이슈에 한 일을 밖(예약 창 web/resv.js)에서 했다 — j 는 `{ok, said}`. 닫기와 똑같이 남기고 다시 받는다 */
+  window.wdDiag={apply:apply,again:again,forget:forget,said:function(n,j){lock(n,true);return done(n,j);}};
 })();

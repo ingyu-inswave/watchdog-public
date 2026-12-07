@@ -1122,6 +1122,9 @@ details.tdq-src>summary::before{margin-right:2px}
 .dz .addr{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums;margin-right:4px}
 .dz .quick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:4px}
 .dz .qprop{flex:1 1 240px;min-width:0}
+/* 제안한 답의 결과 전문(이슈 #20056 판단 31) — 글이 길면 단추가 가운데로 내려가지 않게 위로 붙인다 */
+.dz .qres{font-size:var(--fs-3);color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.dz .quick:has(.qres){align-items:flex-start}
 .dz .memo{font-size:var(--fs-3);color:var(--muted);margin-top:4px}
 .dz .why-out{font-size:var(--fs-3);margin-top:4px}
 .dz .bgd{margin-top:8px;font-size:var(--fs-3);color:var(--muted)}
@@ -1184,12 +1187,13 @@ details.tdq-src>summary::before{margin-right:2px}
   font-weight:650;color:var(--accent);text-decoration:none}
 .dz .srcd{font-size:var(--fs-3);color:var(--muted)}
 .dz .srcd p{margin-top:4px;color:var(--text);white-space:pre-wrap}
-/* 결정과 함께 남긴 글(이슈 #1498 §5.3) — 직접 답할 결정은 펴진 채, 제안이 있는 결정은 「다르게 고르기」 안 */
+/* 결정과 함께 남긴 글(이슈 #1498 §5.3) — 기본값이 있는 결정만 「다르게 고르기」 안, 나머지는 펴진 채 */
 .dz .ctx{margin-top:8px;font-size:var(--fs-3);color:var(--muted)}
 .dz .ctx>summary{display:inline-flex;align-items:center;min-height:24px;text-decoration:underline;text-underline-offset:2px}
 .dz .ctx ul{margin:4px 0 0;padding-left:20px;display:grid;gap:4px;color:var(--text)}
 /* 유예·보내는 중·못 보냄(결정 8·18·19) — `web/decide.js` 가 단다 */
-.dz .drow.pend .quick,.dz .drow.pend .memo,.dz .drow.pend .more,.dz .drow.pend .why-out{display:none}
+.dz .drow.pend .quick,.dz .drow.pend .memo,.dz .drow.pend .more,.dz .drow.pend .why-out,
+.dz .drow.pend>.bgfull,.dz .drow.pend>.ctx{display:none}
 .dz .pendline{display:none;align-items:center;gap:8px;font-size:var(--fs-3);color:var(--muted);margin-top:4px}
 .dz .drow.pend .pendline{display:flex}
 .dz .pendline .msr{color:var(--ok)}
@@ -4466,6 +4470,7 @@ dialog.lconfirm.on::backdrop{opacity:1}
 .dg-foot .btn.sm,.dgn .btn.sm{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:0 12px;border-radius:8px;
   font-size:14px;font-weight:600;line-height:1.2;white-space:nowrap}
 .dg-foot .btn.sm{width:100%}
+.dg-foot>a.btn.sm{width:auto}      /* 예약 창을 여는 링크는 옆 단추와 한 줄에 선다 */
 .dg-foot .btn.sm .msr{font-size:18px}
 .dg-foot .dg-hint{flex:1 1 100%;order:-1}
 .dgn .what .why{font-size:14px;color:var(--muted);margin-top:8px}
@@ -4499,6 +4504,7 @@ dialog.lconfirm.on::backdrop{opacity:1}
   .nx-line:is(.dg-own,.dg-tk)>:is(.what,.dg-note,.go){grid-column:1/-1}
   .nx-line:is(.dg-own,.dg-tk)>.what{grid-row:2}
   .nx-line:is(.dg-own,.dg-tk)>.go{grid-row:3;margin:8px 0 4px;justify-content:flex-start}
+  .nx-line:is(.dg-own,.dg-tk):has(>.what:empty)>.go{grid-row:2}      /* 줄 글이 없으면 빈 둘째 칸에 저장소 칸이 먼저 앉는다 */
   .nx-line .dg-t,.nx-line .dg-d{grid-column:1/-1}
   .nx-line .dg-d>.dg-t .dg-c:not(:has(>.dg-f)),.nx-line .dg-d>.dg-t .dg-c .dg-f{display:block;padding-left:32px}
   .nx-line .dg-d>.dg-t .dg-c.dg-inl{padding-left:32px}
@@ -4507,6 +4513,66 @@ dialog.lconfirm.on::backdrop{opacity:1}
   .nx-line .dg-go>.dg-hint{flex:1 1 100%}
 }
 @media (prefers-reduced-motion:reduce){.dg-m .msr{transition:none}}
+/* 예약 창(이슈 #20018 판 4, `resv_view.py`·web/resv.js) — 데스크톱은 오른쪽 판, 폰은 아래 시트(92%). 고르는 줄과 「누르면 바뀌는 것」은 위 진단의
+   `.dg-end`·`.dg-chg` 그대로다. `.rsv-pg` 는 같은 내용을 화면 한 장으로 연 것. 새 색 값 없음 */
+dialog.rsv{position:fixed;inset:0 0 0 auto;margin:0;border:0;padding:0;width:min(420px,100vw);max-width:none;height:100dvh;max-height:none;
+  background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);overflow-y:auto;overscroll-behavior:contain;
+  opacity:0;transform:translateX(24px);transition:opacity var(--t-med) var(--ease-in),transform var(--t-med) var(--ease-in)}
+dialog.rsv.on{opacity:1;transform:none}
+dialog.rsv::backdrop{background:var(--scrim);opacity:0;transition:opacity var(--t-med) var(--ease-std)}
+dialog.rsv.on::backdrop{opacity:1}
+.rsv-in{box-sizing:border-box;min-height:100%;padding:16px 24px 24px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rsv-pg{max-width:480px}
+.rsv-pg .rsv-in{padding:0}
+.rsv-pg .rsv-foot{position:static}
+.rsv-in p,.rsv-in form{margin:0}
+.rsv-h{display:flex;align-items:flex-start;gap:12px}
+.rsv-h>:first-child{flex:1;min-width:0}
+.rsv-k{font-size:12px;color:var(--muted)}
+.rsv-h h2{margin:0;font-size:16px;font-weight:600;line-height:1.5;color:var(--text)}
+.rsv-h h2:focus{outline:none}
+.rsv-h h2 .num{color:var(--muted)}
+.rsv-x{flex:none;display:inline-flex;align-items:center;min-height:32px;margin-right:-8px;padding:0 8px;border-radius:8px;color:var(--muted);
+  font-weight:600;text-decoration:none}
+.rsv-x:hover{background:var(--surface-2);color:var(--text)}
+.rsv-day{display:none;padding:4px 12px 12px 40px}
+.rsv .opts:has(input[value=pick]:checked)>.rsv-day,.rsv-pg .opts:has(input[value=pick]:checked)>.rsv-day{display:block;background:var(--sel-bg)}
+.rsv-day input,.rsv-ck textarea{box-sizing:border-box;width:100%;margin:0;padding:4px 8px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-family:inherit;font-size:16px;line-height:1.5}
+.rsv-day input{min-height:36px}
+.rsv-ck{display:block;margin:12px 0 0}
+.rsv-ck>span{font-size:12px;font-weight:600;color:var(--muted)}
+.rsv-ck textarea{display:block;margin-top:4px;min-height:60px;max-height:160px;resize:vertical;field-sizing:content}
+.rsv-in .dg-chg dt:empty+dd{font-size:12px;line-height:18px;color:var(--muted)}
+.rsv-in .rsv-why{margin-top:4px;font-size:12px;line-height:18px;color:var(--muted)}
+.rsv-in .rsv-no{margin-top:16px}
+.rsv-in .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.rsv-in .warnrow,.rsv-in .errrow{display:flex;gap:8px;align-items:flex-start;margin-top:8px;color:var(--warn)}
+.rsv-in .errrow{color:var(--danger)}
+.rsv-in .warnrow .t,.rsv-in .errrow .t{color:var(--text)}
+.rsv-foot{position:sticky;bottom:0;margin-top:12px;padding:8px 0;background:var(--surface)}
+.rsv-foot .btn:not(.nx-b){display:flex;align-items:center;justify-content:center;gap:4px;width:100%;min-height:36px;padding:0 12px;border-radius:8px;
+  font-size:14px;font-weight:600;line-height:1.2}
+.rsv-foot .btn .msr{font-size:20px}
+.rsv-foot .btn[disabled]{background:var(--surface-2);color:var(--muted);border:1px solid var(--border);opacity:1;cursor:not-allowed}
+.rsv-err{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-bottom:8px;padding:8px 12px;border-radius:8px;background:var(--danger-bg)}
+.rsv-err>.msr{font-size:20px;color:var(--danger)}
+.rsv-err .t{flex:1;min-width:0}
+.rsv-cx{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;margin:0;padding:0 4px;border:0;border-top:1px solid var(--border);background:none;
+  color:var(--danger);font-family:inherit;font-size:14px;line-height:1.5;text-align:left;cursor:pointer}
+.rsv-cx:hover{background:var(--danger-bg)}
+.rsv-cx .msr{font-size:20px}
+.rsv-in :is(.rsv-x,.btn,.rsv-cx,input,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:700px),(max-width:1179px) and (pointer:coarse){
+  dialog.rsv{inset:auto 0 0 0;width:100%;height:auto;max-height:92dvh;border-radius:12px 12px 0 0;opacity:1;transform:translateY(100%)}
+  .rsv-in{padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+}
+@media (pointer:coarse){
+  .rsv-x{min-height:44px;margin-top:-8px}
+  .rsv-day input{min-height:44px}
+  .rsv-foot .btn:not(.nx-b),.rsv-cx{min-height:48px}
+}
+@media (prefers-reduced-motion:reduce){dialog.rsv,dialog.rsv::backdrop{transition:none}}
 /* 알림함 이슈별 묶음(이슈 #1327 2라운드) — 머리 행은 「지금」 행(.nx-row) 그대로다. 묶음 안 알림 행은 머리 글 자리
    (아이콘 20px + 간격 12px)만큼 들여 「이 이슈의 알림」으로 읽히게 한다. 할 일 없는 묶음은 흐린 한 줄(summary)로 접힌다 */
 .ngrp{border-top:1px solid var(--border)}
@@ -5224,6 +5290,13 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp{margin:0}
 .dp .dp-it{margin:0 0 8px;font-size:12px;color:var(--muted)}
 .dp .dp-snz{margin:0 0 8px;font-size:12px;color:var(--muted)}
+/* 판 머리 — 결정이 둘 이상이면 이슈 줄 오른쪽에 「제안대로 n건 고르기」(이슈 #20056 판단 32). 주 단추와 겨루지 않게 테두리 단추다 */
+.dp-top{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.dp .dp-top .dp-it{flex:1;min-width:0;margin:0}
+.dp-all{flex:none;min-height:32px;margin:0;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-family:inherit;font-size:13px;line-height:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.dp-all:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (pointer:coarse){.dp-all{min-height:44px}}
 .dp-d{margin:0;padding:0;border:0;min-width:0}
 .dp-d+.dp-d{margin-top:16px}
 .dp-dt{padding:0;font-weight:600}
@@ -5267,7 +5340,7 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-note summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 4px;border-top:1px solid var(--border);cursor:pointer}
 .dp-note summary .msr{color:var(--muted);font-size:20px}
 .dp-note textarea{box-sizing:border-box;width:100%;min-height:88px;padding:8px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text)}
-.dp .dp-send{margin:12px 0 0}
+.dp .dp-send{margin:12px 0 0;scroll-margin:16px 0 80px}   /* 아래 80px — 폰 시트 바닥에 붙은 주 단추가 채운 뒤 굴러온 줄을 가리지 않게 */
 .dp-send b{color:var(--text)}
 @media (max-width:1179px) and (pointer:coarse){
   .dp-opt,.dp-act,.dp-note summary{min-height:56px}
@@ -5310,6 +5383,8 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-pic .x .msr{font-size:16px}
 .dp-pic .x:focus-visible .dot{outline:2px solid var(--accent);outline-offset:2px}
 @media (pointer:coarse){.dp-pic .x{top:-18px;right:-18px;width:44px;height:44px}}
+/* 잠긴 주 단추 — 여럿이면 판이 빈 채 열려 늘 잠긴 채 시작한다(이슈 #20056). 이슈 화면 패널(`.wf-dgo`)과 같은 꼴 */
+.rp-panel .rp-pri:disabled,.sd-foot .sd-b.sd-pri:disabled{background:var(--surface-2);color:var(--muted);cursor:default}
 form.dp[inert]{opacity:.6}   /* 유예 중 — 보낼 답은 이미 떠 두었다(이슈 #20024) */
 .dp-d.dp-busy .dp-q:not(.dp-pics){pointer-events:none;opacity:.6}
 .dp-tray.dp-sending .dp-pic .x{display:none}
@@ -5347,6 +5422,14 @@ form.dp[inert]{opacity:.6}   /* 유예 중 — 보낼 답은 이미 떠 두었�
   background:color-mix(in srgb, var(--photo-bg) 72%, transparent);color:var(--photo-ink)}
 .dgot-gone{margin:4px 0 0;font-size:12px;color:var(--muted)}
 .drow .dgot{margin-top:4px}
+/* 못 받은 그림 칸(이슈 #20064) — `web/talkmedia.js` 가 한 번 저절로 다시 받고도 실패한 `a.tm-shot` 에 `.tm-fail` 과 `.tm-failx` 를
+   단다. 깨진 아이콘·alt 글자 대신 점선 칸 안 「다시 받기」(누르면 덮개 대신 다시 받는다). 48px 답 그림 칸에서는 아이콘만 선다 */
+a.tm-shot.tm-fail{display:flex;align-items:center;justify-content:center;min-height:64px;min-width:96px;box-sizing:border-box;
+  border:1px dashed var(--control-border);border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;text-decoration:none}
+a.tm-shot.tm-fail>img{display:none}
+.tm-failx{display:inline-flex;align-items:center;gap:4px;font-size:13px}
+.dgot>a.tm-shot.tm-fail{min-height:0;min-width:0}
+.dgot>a.tm-shot.tm-fail .tm-failw{display:none}
 /* 그림 덮개(#2245 판 3, 판단 15·16 — 이슈 #2403 판 2 가 대화 면 CSS 에서 옮겼다: 결정 화면 기록 보기·정보 면 기록의 답 그림 줄도 연다) — `web/talkmedia.js` 가 `document.body` 에 다는 `<dialog>` 하나라 흐름 뿌리 밖이다(고르개에
    `#sessionchat` 머리가 없다). 바탕·글자·선은 사진 토큰(두 테마 같은 값), 단추는 44px, 무대는 브라우저 손짓을 끈다(`touch-action:none`
    — 넘기기·키우기·닫기는 스크립트 몫). 그림 이동·배율은 스크립트가 `transform` 으로, 움직임 줄이기면 전환 0. 막(`::backdrop`)은

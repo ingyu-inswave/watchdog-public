@@ -150,6 +150,16 @@ def test_a_skips_a_reserved_issue(conn):
     assert _ids(found, "a") == [mixed] and _ids(found, "b") == [late]
 
 
+def test_a_skips_an_issue_reserved_in_its_row(conn):
+    """할 판이 여럿이라 이슈 행에 적은 예약도 같다 — 앞날이면 조용하고, 지난 날짜는 b 가 맡는다."""
+    resv, late, stall = (_issue(conn, _ledger("", ""), state="doing", session=True) for _ in range(3))
+    assert tracker.resv_set(conn, resv, _day(6), "") and tracker.resv_set(conn, late, _day(-1), "")
+    for i in (resv, late, stall):
+        _age(conn, i, 2)
+    found = _check(conn)
+    assert _ids(found, "a") == [stall] and _ids(found, "b") == [late]
+
+
 def test_a_registry_unreadable_skips_a(conn, monkeypatch):
     iid = _issue(conn, _ledger(), session=True)
     _age(conn, iid, 2)
@@ -194,6 +204,33 @@ def test_b_woken_but_date_unchanged(conn):
     found = _check(conn)
     assert _ids(found, "b") == [iid]
     assert "깨웠는데 날짜 그대로" in _why(found, "b", iid)
+
+
+def test_b_row_reservation_passed(conn):
+    """장부 없이 적은 날짜도 지나면 올린다. 장부가 예약이면 장부가 이기므로 행의 옛 날짜는 안 올린다."""
+    missed, woken, ahead, both = (_issue(conn) for _ in range(4))
+    for i, n in ((missed, -1), (woken, -1), (ahead, 0), (both, -1)):
+        assert tracker.resv_set(conn, i, _day(n), COND)
+    assert tracker.resv_woke(conn, woken, _day(-1), "blocked: 저장소가 잠겼다")
+    conn.execute("UPDATE issue SET body=? WHERE id=?", (_ledger("상태: 안 함 1.1", f"상태: 기다림 {_day(6)} — {COND}"), both))
+    conn.commit()
+    found = _check(conn)
+    assert _ids(found, "b") == [missed, woken]
+    assert _why(found, "b", missed) == f"{_day(-1)} 깨움 없음" and _why(found, "b", woken) == f"{_day(-1)} 깨웠는데 안 떴다"
+
+
+def test_b_leaves_a_pan_that_waits_for_the_booked_day(conn):
+    """사람이 잡은 날짜가 기다림 판보다 앞서면 그 판은 일부러 안 깨운 것이다. 예약이 끝났거나 이미 깨운 판은 종전대로 올린다."""
+    body = _ledger("", f"상태: 기다림 {_day(-2)} — {COND}")
+    ahead, late, failed, woken = (_issue(conn, body) for _ in range(4))
+    for i, n in ((ahead, 4), (late, -1), (failed, -1), (woken, 4)):
+        assert tracker.resv_set(conn, i, _day(n), COND)
+    assert tracker.resv_woke(conn, failed, _day(-1), "backstop")
+    _log(conn, woken, f"{pan_ledger.WAKE_TAG} 판 2 {_day(-2)} — launched")
+    found = _check(conn)
+    assert _ids(found, "b") == [late, failed, woken] and _why(found, "b", late) == f"{_day(-1)} 깨움 없음"
+    assert _why(found, "b", failed) == f"판 2 {_day(-2)} 깨움 없음 · {_day(-1)} 깨웠는데 안 떴다"
+    assert _why(found, "b", woken) == f"판 2 {_day(-2)} 깨웠는데 날짜 그대로"
 
 
 def test_b_wait_date_today_or_later_is_fine(conn):

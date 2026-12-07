@@ -1,6 +1,6 @@
-# google 플러그인 gapi 스크립트(gcal·gchat·gtasks)의 venv 재현 목록 — 이슈 #1021 판 F.
+# google 플러그인 gapi 스크립트(gcal·gchat)의 venv 재현 목록 — 이슈 #1021 판 F.
 # 판은 2026-10-12 타워의 옛 ~/.claude/tools/gmail/.venv(python 3.13.7)에 깔린 그대로다.
-# venv 는 ../bin/setup-venv 가 ~/.watchdog/google/venv 에 만든다. gmail.py·gcal_core·gtasks_core·
+# venv 는 ../bin/setup-venv 가 ~/.watchdog/google/venv 에 만든다. gmail.py·gcal_core·
 # gpaths·html2text 는 표준 라이브러리만 쓴다.
 certifi==2026.2.25
 cffi==2.0.0

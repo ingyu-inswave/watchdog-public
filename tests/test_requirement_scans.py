@@ -226,7 +226,7 @@ def test_requirement_with_own_merge_keeps_other_holds(conn):
     ready, held = batch.push_waiters(conn)
     why = {h["id"]: h["hold_why"] for h in held}
     assert held_state not in _ids(ready) and why[held_state] == "사람이 보류했다"
-    assert no_launch not in _ids(ready) and why[no_launch] == "띄우지 말라고 넘긴 판이다"
+    assert no_launch not in _ids(ready) and why[no_launch] == "사람이 띄울 판이다"
 
 
 def test_resume_on_push_logs_new_hold_reason(conn, monkeypatch):

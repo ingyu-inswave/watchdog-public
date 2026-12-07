@@ -2,7 +2,7 @@
 
 계약은 `specs/2026-11-19-chain-list-mockups/decisions.md` 5절(D1~D18)·13절·14절이다. 재는 것:
 - 화면 줄의 `data-line` 순서열이 `chain_cli.format_list(open_chains(...))` 줄과 글자까지 같다(D4·I16) — 끊김·결정 기다림·
-  쉬는 중·그 밖이 모두 든 경우와 빈 경우
+  띄울 차례·대기, 그 밖이 모두 든 경우와 빈 경우
 - 공용 함수(`head_item`·`chain_span`·`list_line`)로 꺼낸 뒤에도 CLI 글이 그대로다
 - 묶음 넷·요약 줄·알약·시각·「사슬 #…」 규칙(D5·D9·D13·R5·R7·I7)
 - 빈 상태(I8)·세션 모름(`UNKNOWN_LINE`)·판정 실패(I1·I6)
@@ -60,7 +60,7 @@ def _broken(conn, iid):
 
 
 def _four_buckets(conn):
-    """끊김 둘(하나는 두 단 사슬), 결정 기다림 하나, 쉬는 중 둘, 그 밖 둘(보류·보류 태그) — 단독 사슬과 여러 단 사슬이 섞인다."""
+    """끊김 둘(하나는 두 단 사슬), 결정 기다림 하나, 안 띄운 둘, 그 밖 둘(보류·보류 태그) — 단독 사슬과 여러 단 사슬이 섞인다."""
     root = _issue(conn, "설계")
     tail = _issue(conn, "구현 <b>굵게</b> & 꼬리", parent=root)
     tracker.update(conn, root, state="done")
@@ -69,8 +69,8 @@ def _four_buckets(conn):
     _broken(conn, lone_broken)
     ask = _issue(conn, "물음")
     tracker.add_decision(conn, ask, title="q", body="b", options=["가", "나"])
-    idle1 = _issue(conn, "쉬는 하나")
-    idle2 = _issue(conn, "쉬는 둘")
+    idle1 = _issue(conn, "안 띄운 하나")
+    idle2 = _issue(conn, "안 띄운 둘")
     held = _issue(conn, "보류", state="hold")
     nolaunch = _issue(conn, "띄우지 말 것", tags=tracker.NO_LAUNCH_TAG)
     return {"root": root, "tail": tail, "lone": lone_broken, "ask": ask, "idle": (idle1, idle2),
@@ -90,7 +90,7 @@ def _frag(conn, live=frozenset(), now=NOW):
 def test_cli_helpers_are_public_and_format_list_is_unchanged():
     tail = {"id": 1653, "title": "구현", "state": "open", "role": "tail", "kind": "broken", "word": "끊김",
             "why": "자동 발사가 막힌 뒤 아무도 안 띄움", "miss": "x", "restart": "", "handoff": "", "next": [], "at": ""}
-    calm = dict(tail, id=31, kind="idle", word="쉬는 중", why="아직 안 띄움")
+    calm = dict(tail, id=31, kind="idle", word="대기", why="아직 안 띄움")
     mid = dict(tail, id=30, role="mid")
     c = {"root": {"id": 29, "title": "r", "state": "done"}, "tails": [calm], "broken_mid": [mid]}
     assert chain_cli.head_item(c)["id"] == 30
@@ -111,7 +111,7 @@ def test_rows_equal_format_list_in_content_and_order(conn):
     assert _lines(h) == cli
     kinds = [c.split(" #")[0] for c in cli]
     assert kinds[:2] == ["띄울 차례", "띄울 차례"] and kinds[2] == "결정 기다림"
-    assert {"쉬는 중", "보류"} <= set(kinds)
+    assert {"대기", "보류"} <= set(kinds)
 
 
 def test_rows_link_to_lineage_anchor_of_the_head_item(conn):
@@ -128,13 +128,13 @@ def test_buckets_summary_and_pills(conn):
     h = _frag(conn)
     heads = re.findall(r'<h2 class="cl-g"[^>]*>(.*?)</h2>', h)
     names = [re.sub(r"<[^>]+>", "", x).replace("warning", "").split()[0] for x in heads]
-    assert names == ["멈춤", "결정", "쉬는", "그"]
+    assert names == ["멈춤", "결정", "띄울", "그"]
     assert 'class="msr' in heads[0] and "warning" in heads[0]          # 멈춤 머리에만 아이콘(R8)
     assert all("warning" not in x for x in heads[1:])
     summary = re.search(r'<p class="cl-sum">(.*?)</p>', h).group(1)
     text = re.sub(r"<[^>]+>", "", summary)
     assert "열린 사슬 7" in text and "멈춤 2" in text and "결정 기다림 1" in text
-    assert "쉬는 중 2" in text and "그 밖 2" in text
+    assert "띄울 차례·대기 2" in text and "그 밖 2" in text
     assert "15:50 기준" in text and "새로고침" in text
     assert "터미널 watchdog chain 과 같은 판정, 같은 순서다." in h
     # 갈래가 하나뿐인 두 묶음 줄엔 알약이 없고, 섞인 「멈춤」·「그 밖」은 줄마다 알약(R7, 이슈 #20018)
@@ -180,10 +180,10 @@ def test_reservation_rows_say_the_same_word_as_the_cli(conn):
 
 
 def test_zero_buckets_are_dropped_but_broken_zero_stays(conn):
-    _issue(conn, "쉬는 하나")
+    _issue(conn, "안 띄운 하나")
     h = _frag(conn)
     text = re.sub(r"<[^>]+>", "", re.search(r'<p class="cl-sum">(.*?)</p>', h).group(1))
-    assert "멈춤 0" in text and "쉬는 중 1" in text
+    assert "멈춤 0" in text and "띄울 차례·대기 1" in text
     assert "결정 기다림" not in text and "그 밖" not in text
     heads = re.findall(r'<h2 class="cl-g"', h)
     assert len(heads) == 1
@@ -202,7 +202,7 @@ def test_empty_state(conn):
 
 
 def test_unknown_registry_line(conn):
-    _issue(conn, "쉬는 하나")
+    _issue(conn, "안 띄운 하나")
     h = _frag(conn, live=None)
     assert chain_state.UNKNOWN_LINE in h
     assert _lines(h) == chain_cli.format_list(chain_state.open_chains(conn, live=None)).splitlines()
@@ -211,7 +211,7 @@ def test_unknown_registry_line(conn):
 
 
 def test_default_live_reads_registry_once_and_none_means_unknown(conn, monkeypatch):
-    _issue(conn, "쉬는 하나")
+    _issue(conn, "안 띄운 하나")
     calls = []
     monkeypatch.setattr(chain_state, "live_ids", lambda c, ids: calls.append(list(ids)) or None)
     h = chain_view.render_fragment(conn=conn, now=NOW)
@@ -280,7 +280,7 @@ def test_page_is_skeleton_with_fragment_slot():
 
 def test_routes(conn, monkeypatch):
     monkeypatch.setattr(chain_state, "live_ids", lambda c, ids: set())
-    a = _issue(conn, "쉬는 하나")
+    a = _issue(conn, "안 띄운 하나")
     with LiveConsole() as c:
         s, body = c.get("/issues?view=chains")
         assert s == 200 and flow_view.toolbar("chains") in body

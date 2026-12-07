@@ -60,7 +60,7 @@ function boot(src){
   function FD(f){ this.form = f; }
   function USP(fd){ this.s = fd && fd.form ? fd.form.data : ''; }
   USP.prototype.toString = function(){ return this.s; };
-  var nav = {sendBeacon: function(url, data){ W.beacons.push([url, String(data)]); return true; }, vibrate: function(){}};
+  var nav = {sendBeacon: function(url, data){ if ((W.no || []).indexOf(url) >= 0) return false; W.beacons.push([url, String(data)]); return true; }, vibrate: function(){}};
   var loc = {href: 'https://h/', pathname: '/'};
   var ss = {getItem: function(){ return '1'; }, setItem: function(){}};
   var DateX = {now: function(){ return W.now; }};
@@ -219,6 +219,51 @@ def test_countdown_toast_rewrites_seconds_every_250ms():
     assert r["role0"] == "status"                    # 읽어 주기는 처음 한 번
     assert r["role1"] is None and r["live1"] == "off"
     assert r["gone"] and r["intervals"] == 0         # 토스트가 걷히면 되풀이 타이머도 걷는다
+
+
+def test_refused_beacon_is_sent_plainly_and_its_result_is_heard():
+    """beacon 이 안 받은 몫(나가는 중인 것의 합이 64KB 를 넘었다, 이슈 #20056)은 문서가 살아 있을 때 keepalive 없는 요청으로 보낸다 — 받아지면
+    끝까지 보낸 것, 끊기면 그 몫만 안 나간 것이다."""
+    r = _run(f"""
+      var S = boot(SRC), out = {{}};
+      for (var how of ['ok', 'cut']) {{
+        W.no = ['/b']; W.calls = []; W.beacons = []; W.sent = []; var left = null;
+        S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'t', sentText:'이미 보냈다!', onSent:function(h){{ W.sent.push(h); }}, onFail:function(r){{ left = r; }}}});
+        W.doc.visibilityState = 'hidden'; W.doc.listeners.visibilitychange[0]();
+        var mid = [W.beacons.map(function(b){{ return b[0]; }}), W.calls.map(function(c){{ return [c.url, !!c.o.keepalive]; }}), W.sent.slice(), W.toastText()];
+        if (how === 'ok') W.calls[0].res({{redirected:true, url:'https://h/'}}); else W.calls[0].rej(new Error('x'));
+        await flush();
+        out[how] = {{mid: mid, sent: W.sent, left: left && [left.sent.map(function(q){{ return q.action; }}), left.left.map(function(q){{ return q.action; }})], toast: W.toastText()}};
+      }}
+      return out;""")
+    for how in ("ok", "cut"):
+        assert r[how]["mid"][:3] == [["/a"], [["/b", False]], []] and r[how]["mid"][3] != "이미 보냈다!"
+    assert r["ok"]["sent"] == ["beacon"] and r["ok"]["left"] is None and r["ok"]["toast"] == "이미 보냈다!"
+    assert r["cut"]["sent"] == [] and r["cut"]["left"] == [["/a"], ["/b"]] and r["cut"]["toast"].startswith("일부만 보냈다")
+
+
+def test_refused_beacon_while_unloading_is_kept_not_lost():
+    """떠나는 중(pagehide)이면 보통 요청도 살아남지 못한다 — 안 나간 것으로 돌려준다."""
+    r = _run(f"""
+      var S = boot(SRC), left = null; W.no = ['/a', '/b'];
+      S.defer(form('/f', 'z=0'), {{posts:{_POSTS}, text:'t', onSent:function(h){{ W.sent.push(h); }}, onFail:function(r){{ left = r.left.map(function(q){{ return q.action; }}); }}}});
+      W.win.listeners.pagehide[0]({{type:'pagehide'}});
+      return {{calls: W.calls.length, sent: W.sent, left: left, toast: W.toastText()}};""")
+    assert r == {"calls": 0, "sent": [], "left": ["/a", "/b"], "toast": "보내지 못했다 — 행을 되살렸다"}
+
+
+def test_refused_beacon_while_sending_in_order_goes_next():
+    """차례로 보내는 중 떠남 — beacon 이 받은 뒤 몫은 건너뛰고, 안 받은 몫은 앞 것이 끝난 뒤 그대로 나간다."""
+    r = _run("""
+      var S = boot(SRC); W.no = ['/b'];
+      S.defer(form('/f', 'z=0'), {posts:[{action:'/a',data:'x=1'},{action:'/b',data:'y=2'},{action:'/c',data:'z=3'}], text:'t', onSent:function(h){ W.sent.push(h); }});
+      W.advance(10000); W.doc.visibilityState = 'hidden'; W.doc.listeners.visibilitychange[0]();
+      var early = W.calls.length;
+      W.calls[0].res({redirected:true, url:'https://h/'}); await flush();
+      var mid = W.calls.map(function(c){ return c.url; });
+      W.calls[1].res({redirected:true, url:'https://h/'}); await flush();
+      return {early: early, mid: mid, n: W.calls.length, beacons: W.beacons.map(function(b){ return b[0]; }), sent: W.sent};""")
+    assert r == {"early": 1, "mid": ["/a", "/b"], "n": 2, "beacons": ["/c"], "sent": ["timer"]}
 
 
 def test_plain_toast_has_no_countdown():

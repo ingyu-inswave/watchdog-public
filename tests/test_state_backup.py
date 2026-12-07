@@ -1,7 +1,7 @@
 """상태 저장소 야간 백업(이슈 #531) — `state_backup.py` + `bin/backup-state`.
 
 라이브 자리는 `conftest.py` 의 autouse `_isolate_state_backup` 이 뗀다(목적지 +
-gtasks 매핑 경로). 원본 쪽은 이미 있던 `_isolate_tracker_db`·`_isolate_files_dir`
+얼어붙은 이력 트리). 원본 쪽은 이미 있던 `_isolate_tracker_db`·`_isolate_files_dir`
 이 뗀다 — **이 파일은 라이브 `~/.watchdog` 를 읽지도 쓰지도 않는다.**
 
 재는 것은 다섯이다:
@@ -122,20 +122,6 @@ def _seed_trees():
     return made
 
 
-def _seed_gtasks_map(rows=3):
-    path = state_backup.GTASKS_MAP_PATH
-    conn = sqlite3.connect(path)
-    try:
-        conn.execute("CREATE TABLE map (issue_id INTEGER PRIMARY KEY, "
-                     "task_id TEXT NOT NULL)")
-        conn.executemany("INSERT INTO map VALUES (?,?)",
-                         [(i, f"task-{i}") for i in range(rows)])
-        conn.commit()
-    finally:
-        conn.close()
-    return path
-
-
 # ── 1. 뜬 사본이 진짜 복원 가능한가 ────────────────────────────────────────
 
 def test_backup_copy_opens_and_matches_source_row_counts():
@@ -184,7 +170,7 @@ def test_sources_covers_every_body_tree_the_db_points_at():
     trees = tuple(n for k, n, _p, _t in state_backup.sources() if k == "tree")
     assert trees == EXPECTED_TREES
     dbs = tuple(n for k, n, _p, _t in state_backup.sources() if k == "db")
-    assert dbs == ("tracker.db", "gtasks-map.db")
+    assert dbs == ("tracker.db",)
 
 
 def test_each_tree_reads_its_path_from_the_module_that_owns_it():
@@ -270,30 +256,11 @@ def test_a_torn_copy_in_any_tree_fails_the_backup(monkeypatch):
     assert target in str(e.value)
 
 
-def test_backup_includes_gtasks_map_when_present():
-    """32KB 짜리지만 tracker.db 에서 재생성할 수 없는 유일한 짝이다 —
-    잃으면 다음 sync 가 열린 이슈 수만큼 구글 task 를 중복 생성한다."""
+def test_tracker_db_is_verified_against_its_tables():
+    """표 목록이 비면 그 DB 는 행 수 대조를 아예 안 받는다 — 빈 사본이 `integrity_check` 만으로 통과한다."""
     _seed_db()
-    _seed_gtasks_map(rows=5)
-    out = state_backup.backup()
-
-    copy = os.path.join(out, "gtasks-map.db")
-    conn = sqlite3.connect(f"file:{copy}?mode=ro", uri=True)
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM map").fetchone()[0] == 5
-    finally:
-        conn.close()
-
-
-def test_each_db_is_verified_against_its_own_tables():
-    """대조 표는 **DB 마다 다르다.** tracker 의 표 목록을 gtasks 매핑에 들이대면
-    겹치는 표가 하나도 없어 그 DB 는 행 수 대조를 아예 안 받는다 — 빈 사본이
-    `integrity_check` 만으로 통과한다(초판이 그랬다)."""
-    _seed_db()
-    _seed_gtasks_map(rows=7)
     out = state_backup.backup()
     meta = json.load(io.open(os.path.join(out, "meta.json"), encoding="utf-8"))
-    assert meta["sources"]["gtasks-map.db"]["rows"] == {"map": 7}
     assert set(meta["sources"]["tracker.db"]["rows"]) == set(
         state_backup.VERIFY_TABLES)
 
@@ -311,7 +278,7 @@ def test_a_missing_expected_table_fails_the_backup(tmp_path):
 
 
 def test_backup_reports_missing_optional_sources_as_absent_not_as_success():
-    """첨부·매핑이 아직 없는 머신(갓 깐 관제소)에서도 백업은 성공해야 하고,
+    """첨부가 아직 없는 머신(갓 깐 관제소)에서도 백업은 성공해야 하고,
     **없는 것을 담았다고 말하면 안 된다** — meta 는 실제로 담은 것만 말한다."""
     _seed_db()
     out = state_backup.backup()
@@ -319,7 +286,6 @@ def test_backup_reports_missing_optional_sources_as_absent_not_as_success():
     for name in EXPECTED_TREES:
         assert meta["sources"][name] is None, name
         assert not os.path.exists(os.path.join(out, name))
-    assert meta["sources"]["gtasks-map.db"] is None
     assert meta["sources"]["tracker.db"]["ok"] is True
 
 
@@ -331,13 +297,11 @@ def test_restore_md_carries_a_command_for_every_thing_it_took():
     모른다. 담은 것 전부에 명령이 한 줄씩 있어야 한다."""
     _seed_db()
     made = _seed_trees()
-    _seed_gtasks_map()
     out = state_backup.backup()
     text = io.open(os.path.join(out, "RESTORE.md"), encoding="utf-8").read()
 
     assert "systemctl --user stop console.service" in text
-    for name in ("tracker.db", "gtasks-map.db"):
-        assert f"cp {os.path.join(out, name)} " in text, name
+    assert f"cp {os.path.join(out, 'tracker.db')} " in text
     for name, (src_root, _n) in made.items():
         assert f"cp -rn {os.path.join(out, name)}/. {src_root}/" in text, name
     assert "담지 않은 것" in text
@@ -631,7 +595,7 @@ def _drop_tree(name):
 def test_a_fresh_machine_with_no_prior_snapshot_is_quiet():
     """**양치기 소년 방지 — 이 그물이 없으면 판정을 절대 기대치로 되돌리게 된다.**
 
-    갓 깐 관제소에는 `memos/` 도 `gtasks-map.db` 도 없다. 그걸 결함으로 세면
+    갓 깐 관제소에는 `memos/` 도 `reports/` 도 없다. 그걸 결함으로 세면
     매일 밤 타이머가 빨개지고, 몇 주 뒤엔 사람이 그 빨강을 배경음으로 듣는다 —
     진짜 소실이 왔을 때 울릴 종이 그때 이미 없다. 견줄 기준선이 없으면 조용한
     것이 옳다."""
@@ -998,23 +962,6 @@ def test_a_source_that_is_still_there_but_unreadable_is_still_fatal(monkeypatch)
 
 
 # ── 경로·상수 드리프트 그물 ────────────────────────────────────────────────
-
-def test_gtasks_map_path_matches_the_owning_module():
-    """`plugins/google/gapi/gtasks.py` 를 **import 하지 않고** 리터럴만 대조한다 — 그
-    모듈은 구글 API 를 import 해서 이 스위트(시스템 python3)를 통째로 깨뜨린다
-    (`gtasks_core.py` 머리말). 값이 갈라지면 백업이 없는 파일을 담았다고
-    보고하므로, 복제한 상수에는 이 대조가 반드시 붙어야 한다."""
-    gtasks = os.path.join(WD, "plugins", "google", "gapi", "gtasks.py")
-    assert os.path.isfile(gtasks), gtasks
-    src = io.open(gtasks, encoding="utf-8").read()
-    m = re.search(r'^MAP_DB\s*=\s*os\.path\.expanduser\("([^"]+)"\)',
-                  src, re.M)
-    assert m, "gtasks.py 의 MAP_DB 리터럴을 못 찾았다 — 형태가 바뀌었으면 이 그물도 고쳐라"
-    mine = re.search(r'^GTASKS_MAP_PATH\s*=\s*os\.path\.expanduser\("([^"]+)"\)',
-                     io.open(os.path.join(WD, "state_backup.py"),
-                             encoding="utf-8").read(), re.M)
-    assert mine and mine.group(1) == m.group(1)
-
 
 # 얼어붙은 이력 트리(이슈 #1096)의 **수집 시점** 경로 — 위 `_DEFAULTS` 와 같은 이유로 여기서 잡는다.
 # 서빙 루트 대조(`_DEFAULTS` 순회)에는 넣지 않는다: 그 대조가 재는 것은 백업 목적지 쪽이다.

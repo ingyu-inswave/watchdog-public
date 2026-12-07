@@ -4,7 +4,7 @@
 git 을 돌리지 않는다. `issues`·`batch`·`flow`·`now_model` 은 이 모듈 머리에서 싣지 않는다 — `pan_check` 가 이 모듈을
 싣기 때문이다(순환 방지).
 
-예약(`resv`)과 지난 예약(`past`)은 판 장부에서 계산한다(`reserve`, 이슈 #20018). 흐름, 지금, 머리 줄, 계보 카드, `watchdog chain`
+예약(`resv`)과 지난 예약(`past`)은 판 장부와 이슈 행의 날짜에서 계산한다(`reserve`, 이슈 #20018). 흐름, 지금, 머리 줄, 계보 카드, `watchdog chain`
 이 같은 말을 쓰게 갈래의 낱말도 여기서 낸다 — `kind_of` 의 `word`·`short` 와 `row_text`.
 
 `live` 는 산 세션이 있는 이슈 번호 집합이다. **None 은 「레지스트리를 못 읽었다」** — 그때 run·broken·past·close 는 판정하지 않고
@@ -28,7 +28,7 @@ KINDS = ("ask", "run", "merge", "dep", "archived", "broken", "held", "wait", "pa
 # 갈래의 기본 낱말. 화면은 이슈마다 더 정한 `kind_of` 의 `word` 를 쓴다(「예약 12-13」·「띄울 차례」)
 KIND_WORD = {"ask": "결정 기다림", "run": "도는 중", "merge": "머지 큐", "dep": "선행 기다림", "archived": "보관",
              "broken": "끊김", "held": "보류", "wait": "예약", "past": "지난 예약", "resv": "예약", "close": "닫을 차례",
-             "idle": "쉬는 중"}
+             "idle": "대기"}
 # 끊김 코드마다 (낱말, 짧은 까닭) — 누가 무엇을 할 차례인지로 부른다. 한 번도 안 돈 이슈에 「끊김」은 거짓이다. {md} 는 끊긴 날
 BROKEN_WORD = {"B1": ("띄울 차례", "자동 발사가 막힘"), "B2": ("닫을지 정할 차례", "머지됨 {md}"),
                "B3": ("띄울 차례", "회차가 끊김"), "B4": ("띄울 차례", "{why}")}
@@ -101,7 +101,8 @@ def _stamp(d):
 
 
 def _b1(conn, row, resv):
-    """발사 실패 뒤 재발사 없음 — 실패 줄 L 의 본문(`miss`)과 시각. 실패 뒤에 예약을 잡았으면 그 예약이 다음 발사라 끊김이 아니다."""
+    """발사 실패 뒤 재발사 없음 — 실패 줄 L 의 본문(`miss`)과 시각. 실패 뒤에 예약을 잡았으면 그 예약이 다음 발사라 끊김이
+    아니고, 그 예약을 취소했으면 사람이 띄울 판이다."""
     iid, last = row["id"], None
     for lg in conn.execute("SELECT id, at, text FROM issue_log WHERE issue_id=? ORDER BY at, id", (iid,)):
         text = lg["text"] or ""
@@ -115,6 +116,8 @@ def _b1(conn, row, resv):
     if last is None or pan_check.session_after(conn, iid, last[0]):
         return None
     if resv is not None and reserve.made_after(conn, iid, last[0], last[2]):
+        return None
+    if tracker.NO_LAUNCH_TAG in _tags(row) and reserve.canceled_after(conn, iid, last[0], last[2]):
         return None
     return {"code": "B1", "why": B1_WHY, "miss": _clip(last[1]), "at": last[0]}
 
@@ -334,7 +337,7 @@ def kind_of(conn, row, *, live, today=None):
     waits = [t for t in tags if t in WAIT_TAGS]
     # 6 held (사람 보류) — 날짜나 사건을 기다리던 이슈면 그 예약은 보류를 풀 때까지 멈춘다
     if _human_hold(conn, row):
-        paused = reserve.of_body(row.get("body"), today)
+        paused = reserve.of_row(row, today)
         what = paused.at[5:] if paused else "·".join(WAIT_TAGS[t] for t in waits)
         short = f"{what} 예약 멈춤" if what else ""
         return out("held", "보류" + (f" · {short}" if short else ""), short=short)
@@ -344,7 +347,7 @@ def kind_of(conn, row, *, live, today=None):
         return out_broken(b1)
     # 8 held (태그)
     if tracker.NO_LAUNCH_TAG in tags:
-        return out("held", "띄우지 말라고 넘긴 판", word=MANUAL_WORD)
+        return out("held", "띄울 때까지 안 뜬다", word=MANUAL_WORD)      # 누가 단 표식이든 맞는 말 — 가르는 것은 `diagnose.mark_by` 다
     # 9 wait — 앞날 예약이 있으면 문이 push·남의 머지·자리를 날짜까지 막는다. 자기 머지를 기다린다고 건 것만 예약을 이기므로, 그
     # 머지가 아직 올 수 있을 때만 wait 이고 아니면 날짜(11)다. 지난 예약은 사건을 안 막는다. 기다리던 것이 더는 안 오면 broken
     # B4 인데, 날짜가 있으면 다음에 뜨는 때가 그 날짜라 아래 10·11 이 받는다
@@ -362,7 +365,8 @@ def kind_of(conn, row, *, live, today=None):
         return dict(out("wait", f"{said} 기다림 · 태그 뒤 갱신 {days}일", word=word), wait=info)
     # 10 past · 11 resv — 산 세션이 있는지 모르면 지난 예약이라고도 예약이라고도 하지 않는다
     if resv is not None and (judge or not resv.past):
-        return out("past" if resv.past else "resv", f"판 {resv.pan}/{resv.n} · {_clip(reserve.tail(resv))}",
+        src = f"판 {resv.pan}/{resv.n}" if resv.pan else reserve.ROW_DATE
+        return out("past" if resv.past else "resv", " · ".join(x for x in (src, _clip(reserve.tail(resv))) if x),
                    word=reserve.word(resv, today), short=reserve.tail(resv))
     if judge:
         # 12 close

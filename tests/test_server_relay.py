@@ -633,6 +633,7 @@ def test_import_cycle_free_from_any_module_first(first, tmp_path):
 # ══ 작업 5 — 문지기와 넘기기 `/c/<아이디>/…` ══════════════════════════
 
 P, B = "/watchdog/c/alice", "/watchdog"
+NAV = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
 
 
 @pytest.mark.parametrize("method,h,ok", [
@@ -651,6 +652,18 @@ P, B = "/watchdog/c/alice", "/watchdog"
     ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h/team/x"}, False),
     ("GET", {"Sec-Fetch-Site": "same-origin"}, False),
     ("GET", {}, False),
+    # 주소창으로 연 화면이 주소 기록을 바꾼 뒤 「뒤로」 — 화면을 통째로 여는 GET 만 Referer 없이 받는다(이슈 #20062)
+    ("GET", {"Sec-Fetch-Site": "same-origin", **NAV}, True),
+    ("POST", {"Sec-Fetch-Site": "same-origin", **NAV}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h/esq/", **NAV}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h/support/x", **NAV}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h/team/x", **NAV}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h/watchdog/c/bob/x", **NAV}, False),
+    ("GET", {"Sec-Fetch-Site": "same-origin", "Referer": "https://h", **NAV}, False),
+    ("GET", NAV, False),
 ])
 def test_fetch_metadata_matrix(method, h, ok):
     assert relay.fetch_ok(method, h, P, B) is ok
@@ -792,6 +805,30 @@ def test_no_link_is_503_owner_only(run):
     b = _browse(run, "/c/alice/", user="bob")               # 주인이 아니면 연결이 있든 없든 404
     assert b.status == 404
     b.close()
+
+
+def _deny_lines():
+    try:
+        return [ln.split(" ", 1)[1] for ln in open(relay.log_path(), encoding="utf-8").read().splitlines() if " deny " in ln]
+    except OSError:
+        return []
+
+
+def test_gate_refusals_leave_a_deny_line(run):              # 이슈 #20064 — 콘솔에 닿지 않은 거절도 relay.log 에 남는다
+    b = _browse(run, "/c/alice/issues/9/talk/img?sid=SECRET", site="same-origin",
+                headers=[("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")])
+    assert b.status == 403
+    b.close()
+    b = _browse(run, "/c/alice/issues")                       # 콘솔 연결 없음
+    assert b.status == 503
+    b.close()
+    b = _browse(run, "/c/alice/issues", user="bob")           # 로그인 차례(⑤)의 404 는 남기지 않는다
+    assert b.status == 404
+    b.close()
+    assert wait_until(lambda: len(_deny_lines()) >= 2)
+    assert _deny_lines() == ["alice deny GET /issues 403 site=same-origin mode=no-cors dest=image noref",
+                             "alice deny GET /issues 503 no_link"]
+    assert "SECRET" not in open(relay.log_path(), encoding="utf-8").read()
 
 
 def test_switch_off_is_404(run_off):
@@ -989,6 +1026,7 @@ def test_33rd_stream_is_503(run):
         assert b.status == 503
         b.close()
         assert len(c.frames_of(relayproto.REQ)) == relayproto.MAX_STREAMS
+        assert wait_until(lambda: "alice deny GET /over 503 busy" in "\n".join(_deny_lines()))   # 이슈 #20064
     finally:
         for x in conns:
             x.close()

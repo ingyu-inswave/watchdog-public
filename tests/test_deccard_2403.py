@@ -98,6 +98,23 @@ def test_list_issue_in_both_sections_keeps_distinct_keys(conn):
     assert f'data-key="park-{iid}"' in fold and f'href="/issues/{iid}/talk#dec-{pd}"' in fold
 
 
+def test_list_word_counts_the_parked_decision_of_the_same_issue(conn):
+    """이슈 #20056 판단 35 — 이어 발사를 기다리는 이슈에 밀어 둔 결정이 남았으면 목록의 두 줄 모두 그것도 답해야 뜬다고 말한다.
+    밀어 둔 것뿐인 이슈는 그것이 마지막 열린 결정이라 「답하면 이어 뜬다」다."""
+    iid = tracker.create(conn, "두 구역 이슈", size="S")
+    tracker.add_decision(conn, iid, title="열린 것", body="b", options=["가", "나"])
+    tracker.defer_decision(conn, tracker.add_decision(conn, iid, title="밀어 둔 것", body="b", options=["가", "나"]), True)
+    conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.WAIT_DECISION_TAG, iid))
+    conn.commit()
+    h = dmod.render_page("tok", {})
+    assert h.count("밀어 둔 1건도 답해야 이어 뜬다") == 2 and "답하면 세션이 이어 뜬다" not in h
+    only = tracker.create(conn, "밀어 둔 것뿐", size="S")
+    tracker.defer_decision(conn, tracker.add_decision(conn, only, title="혼자", body="b", options=["가", "나"]), True)
+    conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.WAIT_DECISION_TAG, only))
+    conn.commit()
+    assert dmod.render_page("tok", {}).count("답하면 세션이 이어 뜬다") == 1
+
+
 def test_question_card_rows_take_the_same_list_shape(monkeypatch):
     monkeypatch.setattr(dmod, "question_cards", lambda conn: [
         {"iid": 2389, "title": "카드 이슈", "question": "합격선을 이렇게?", "late": True, "path": "/issues/2389/talk#s-abcd1234"}])
@@ -140,12 +157,9 @@ def test_card_fragment_orders_by_seq_and_carries_panel_field_names(conn, live):
     assert [int(_attr(a, "data-did")) for a in arts] == ids                    # seq 오름차순(판단 30)
     assert [" hidden" in a for a in arts] == [False, True, True, True]          # 처음 보이는 장은 첫 열린 결정
     b, free, one, three = arts
-    assert _attr(b, "data-kind") == "bundle" and _attr(b, "data-prop") == "b" and _attr(b, "data-nq") == "3"
-    assert re.search(rf'name="d{ids[0]}_b0" value="\d+" data-head="[^"]*" checked', h)        # 제안 조합을 미리 고름
-    assert _attr(free, "data-prop") == ""
-    assert not re.search(rf'name="d{ids[1]}_opt"[^>]* checked', h)                          # 제안 없으면 비워 둔다
-    assert _attr(one, "data-prop") == "1" and _attr(one, "data-kind") == "opt"
-    assert re.search(rf'name="d{ids[2]}_opt" value="1" data-head="[^"]*" checked', h)
+    assert _attr(b, "data-kind") == "bundle" and re.fullmatch(r"\d,\d,\d", _attr(b, "data-sug")) and _attr(b, "data-nq") == "3"
+    assert " checked" not in h                                                  # 여럿이면 기본값도 미리 고르지 않는다(이슈 #20056 판단 8)
+    assert _attr(one, "data-sug") == "1" and _attr(one, "data-kind") == "opt" and _attr(one, "data-dflt") == "1"
     # 스크립트가 읽지 않는 장 속성은 싣지 않는다(리뷰 반영)
     for gone in ("data-fields", "data-go=", "data-go-off", "data-send=", "data-deferred"):
         assert gone not in "".join(arts), gone
@@ -153,7 +167,7 @@ def test_card_fragment_orders_by_seq_and_carries_panel_field_names(conn, live):
     # 머리 「1 / 4」·남은 4건, 아래 줄 밀어 두기·이슈 정보, 답 줄 부품
     assert '<b class="dc-i">1</b> / <span class="dc-n">4</span>' in h and '<span class="dc-left num">4</span>건' in h
     assert f'action="/decisions/{ids[0]}/defer"' in h and "밀어 두기" in h and f'href="/issues/{iid}">' in h
-    assert f'placeholder="결정 {iid}.1 에 답할 글"' in h and 'accept="image/*,.heic,.heif" multiple' in h
+    assert f'aria-label="결정 {iid}.1 에 답할 글" placeholder="{iid}.1 에 답할 글"' in h and 'accept="image/*,.heic,.heif" multiple' in h
     assert 'capture="environment"' in h and 'data-dc-go' in h and 'data-mode="free"' in h and 'data-mode="attach"' in h
     assert 'class="btn primary"' not in h and 'name="token" value="tok"' in h
 
@@ -234,18 +248,18 @@ def _section(h):
     return h[:h.index(">") + 1]
 
 
-def test_card_bulk_button_counts_untouched_proposals_and_skips_parked(conn, live):
-    """머리 「제안대로 n건」(판단 13) — 서버의 처음 n 은 열렸고 밀어 두지 않았고 제안이 있는 결정 수(손댄 것을 빼는 것은 스크립트)."""
-    iid, ids = _seeded_issue(conn)                     # 묶음(제안) · 직접 답할 결정 · 숫자 제안 1 · 숫자 제안 3
+def test_card_bulk_button_counts_suggestions_and_skips_parked(conn, live):
+    """머리 「제안대로 n건 고르기」(이슈 #20056 판단 15) — 서버의 처음 n 은 열렸고 밀어 두지 않았고 제안이 있는 결정 수다."""
+    iid, ids = _seeded_issue(conn)
+    n = sum(1 for r in tracker.unanswered_decisions(conn, iid) if dp.model(r)["has_prop"])
     h = live.get(f"/issues/{iid}/talk/deccard")[1]
     btn = re.search(r'<button type="button" class="dc-all" data-dc-all[^>]*>([^<]*)</button>', h)
-    assert btn and btn.group(1) == "제안대로 3건"
-    assert 'title="손대지 않은 제안 3건을 한 번에 답한다 — 10초 안에 되돌릴 수 있다"' in btn.group(0)
+    assert btn and btn.group(1) == dp.FILL.format(n=n) and f'title="{dp.FILL_TIP.format(n=n)}"' in btn.group(0)
     pg = h[h.index('<div class="dc-pg"'):h.index('<div class="dc-cards">')]
     assert "data-dc-all" in pg                                                   # 넘기기 줄 안(머리)
     tracker.defer_decision(conn, ids[3], True)
     h = live.get(f"/issues/{iid}/talk/deccard")[1]
-    assert ">제안대로 2건</button>" in h
+    assert f">{dp.FILL.format(n=n - 1)}</button>" in h
     arts = {int(_attr(a, "data-did")): a for a in _articles(h)}
     assert _attr(arts[ids[3]], "data-parked") == "1" and _attr(arts[ids[2]], "data-parked") is None
 
@@ -269,7 +283,7 @@ def test_card_wait_switch_in_foot_off_and_on(conn, live):
     assert 'name="back" value="detail"' in foot and 'role="switch" aria-checked="false"' in foot
     assert '<span class="swst">꺼짐</span>' in foot
     assert 'data-wait="0"' in _section(h) and 'data-live="0"' in _section(h)
-    assert '<span class="dc-word">답은 다음 회차가 읽는다</span>' in h
+    assert '<span class="dc-word">답은 다음 회차가 읽는다</span>' in h            # 여럿이라 숨은 채지만 하나만 남으면 이 글이 선다
     tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
     h = live.get(f"/issues/{iid}/talk/deccard")[1]
     assert 'role="switch" aria-checked="true"' in h and '<span class="swst on">켜짐</span>' in h

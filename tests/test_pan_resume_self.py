@@ -486,7 +486,7 @@ def test_no_launch_hold_tag_blocks_self_wake(conn, registry, chats, monkeypatch)
     n, _ = r
     assert n == 0 and fired == []
     lines = _self_lines(conn, iid)
-    assert len(lines) == 1 and " · held — 띄우지 말라고 넘긴 판이다" in lines[0], lines
+    assert len(lines) == 1 and " · held — 사람이 띄울 판이다" in lines[0], lines
 
 
 def test_archived_issue_not_launched(conn, launches, registry, chats):

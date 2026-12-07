@@ -110,13 +110,24 @@ def test_cut_row_keeps_launch_and_archive_swipes():
 def test_never_run_row_has_no_round_to_swipe():
     """#1736 — 한 번도 안 돈 이슈는 다음 회차가 없어 밀어 띄우지 않는다. 띄우기는 진단의 바닥 단추다."""
     tag, h = _stall_html(_one([_t(1, B1, "open")]))
-    assert "data-swipe-r" not in tag and 'data-swipe-l="archive"' in tag and "이어 실행" not in h
+    assert "data-swipe-r" not in tag and 'data-swipe-l="archive"' in tag and "다시 띄우기" not in h
+
+
+@pytest.mark.parametrize("turn,state,sess,word", [
+    (B1, "open", [], "띄우기"), (B1, "open", [_done_round(1)], "다시 띄우기"), (PAST, "doing", [], "띄우기"), (CUT, "doing", [], "다시 띄우기"),
+    (CUT, "doing", [_sess(1, "wait", "relaunch", wait_min=9)], "다시 띄우기"), (dict(_turn("idle", "대기", ""), ran=2), "doing", [], "다시 띄우기"),
+    (dict(_turn("idle", "대기", ""), ran=0), "doing", [], "띄우기")])
+def test_launch_button_is_named_like_the_head_line(turn, state, sess, word):
+    """돈 회차가 있으면 「다시 띄우기」, 없으면 「띄우기」 — 폼이든 상세로 가는 링크든 같다."""
+    (r,) = _part([_one([_t(1, turn, state)], sess)])["stall"]
+    assert na.decide([na.stall_hit(r)])["action"]["label"] == word
+    assert re.sub(r"<[^>]+>", "", next_view._stall_main(r, "T")).split("play_arrow")[-1].strip() == word
 
 
 # ── 회차가 보통으로 끝난 진행 이슈(결정 20018.5) ─────────────────────────────────
 
 def _idle(ran):
-    return dict(_turn("idle", "쉬는 중", ""), ran=ran)
+    return dict(_turn("idle", "대기", ""), ran=ran)
 
 
 @pytest.mark.parametrize("sess", [[_done_round(1)], [_sess(1, "ended", "stopped")], [_sess(1, "wait", "relaunch", wait_min=9)], []])
@@ -187,7 +198,7 @@ def test_list_layer_detail_and_now_share_one_word(conn):
     k = chain_state.kind_of(conn, tracker.get(conn, i), live=set())
     assert (k["kind"], k["ran"], k["word"]) == ("idle", 2, "띄울 차례")
     unknown = chain_state.kind_of(conn, tracker.get(conn, i), live=None)      # 세션을 못 읽으면 어느 화면도 끝났다고 하지 않는다
-    assert (unknown["kind"], unknown["ran"], unknown["word"]) == ("idle", 0, "쉬는 중")
+    assert (unknown["kind"], unknown["ran"], unknown["word"]) == ("idle", 0, "대기")
     assert diagnose._idle_first(2) == " · ".join(chain_state.round_end(2)) == "띄울 차례 · 2회차 끝남"
     assert flow.VERDICTS[0][:2] == ("launch", chain_state.round_end(2)[0])
 
@@ -218,12 +229,13 @@ def test_reserved_section_stands_below_running():
     assert h.startswith('<div class="nw-c" data-src="/now/cards"') and h.index("돌고 있음") < h.index(">예약 ")
     sect = h[h.index("<h2>예약"):]
     assert sect.startswith('<h2>예약 <span class="nw-cnt">6</span></h2>')
-    links = re.findall(r'<a class="rp-row rp-2"[^>]*>', sect)
-    assert len(links) == 6 and [("hidden" in x) for x in links] == [False] * 3 + [True] * 3
-    assert 'href="/issues/1"' in links[0] and "data-swipe" not in sect and "rp-acts" not in sect and "<form" not in sect
+    got = re.findall(r'<div class="rp-row rp-2"[^>]*>', sect)
+    assert len(got) == 6 and [(" hidden" in x) for x in got] == [False] * 3 + [True] * 3
+    # 누르면 판이 열리고 진단은 그때 받는다 — 밀기와 폼은 없고 줄은 「이슈 열기」 하나다(#20018 판 4)
+    assert 'data-rp-src="/issues/1/diag?on=now"' in sect and "data-swipe" not in sect and "<form" not in sect and sect.count('class="mi"') == 6
     assert '<span class="nw-k st-acc">예약 10-20</span> · 뜨면 먼저: 조건' in sect
     assert 'data-more="resv"' in sect and "예약 3건 더 보기" in sect
-    first, last = sect.split("<a ")[1], sect.split("<a ")[6]
+    first, last = sect.split('<div class="rp-row')[1], sect.split('<div class="rp-row')[6]
     assert ">event<" in first and ">account_tree<" in last and "· #9 머지되면" in last
 
 

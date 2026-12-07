@@ -297,7 +297,7 @@ def _existing_reports(pairs):
 
 
 def issue_words(hits):
-    """이슈 행(색인 Hit)들의 상태 낱말 `{키: 낱말}` — 안 끝난 것만 이슈 행을 읽어 장부 예약이면 「예약 12-13」이다(이슈 #20018,
+    """이슈 행(색인 Hit)들의 상태 낱말 `{키: 낱말}` — 안 끝난 것만 이슈 행을 읽어 예약이면 「예약 12-13」이다(이슈 #20018,
     보류도 읽는다 — 색인이 따라오기 전에 예약으로 옮긴 이슈를 보류라고 하지 않게).
     색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 50행, 1~2ms
     (2026-12-07 실측)이고 열린 이슈가 없으면 DB 를 안 연다. 연결은 `_existing_reports` 와 같은 읽기 전용이다."""
@@ -311,7 +311,7 @@ def issue_words(hits):
                                timeout=tracker.BUSY_TIMEOUT_SEC)
         conn.row_factory = sqlite3.Row
         try:
-            for r in conn.execute("SELECT id, state, body FROM issue_task WHERE id IN (%s)"
+            for r in conn.execute("SELECT id, state, body, resv_at FROM issue_task WHERE id IN (%s)"
                                   % ",".join("?" * len(live)), list(live)):
                 out[live[r["id"]]] = reserve.state_word(r)
         finally:

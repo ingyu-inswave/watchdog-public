@@ -1,6 +1,6 @@
 """구글 도구의 자리(이슈 #1021 판 F) — 콘솔의 google 층 모듈이 구글 스크립트를 부를 때 보는 곳.
 
-구글과 말하는 스크립트(`gcal.py`, `gmail.py`, `gchat.py`, `gtasks.py`)는 이 파일 옆 `gapi/` 에
+구글과 말하는 스크립트(`gcal.py`, `gmail.py`, `gchat.py`)는 이 파일 옆 `gapi/` 에
 산다. 그것을 subprocess 로 부르는 모듈 다섯(`assist`, `calsync`, `chat`, `mail_drafts`,
 `weekly_report`)은 판 G 가 이 모듈과 함께 `plugins/google/` 로 옮겼고, 이 모듈 하나로 자리를 받는다.
 
