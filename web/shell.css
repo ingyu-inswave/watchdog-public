@@ -5507,4 +5507,5 @@ form[action$="/keys/save"] .card>ul>li+li{margin-top:8px}
   form[action$="/keys/save"] .rows>.row:has(>small){min-height:64px}
   form[action$="/keys/save"] .rows .hkin input[type=text]{height:44px}
   form[action$="/keys/save"] .rows .row>small>span{white-space:normal}
+  form[action$="/keys/save"] .btns>.btn{min-height:44px}
 }
