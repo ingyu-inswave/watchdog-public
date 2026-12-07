@@ -225,6 +225,15 @@ def test_quick_keeps_the_back_param(conn, alive, launches):
     assert loc == f"/issues/{iid}?back=/issues%3Fview%3Dlist&launched={NEW_BG}"
 
 
+def test_quick_from_the_now_panel_stays_on_the_now_page(conn, alive, launches):
+    """이슈 #20018 판 3 — 지금 화면의 진단 판에서 띄우면(`back=now`) 그 화면에 남고, 못 띄우면 까닭을 말하는 머리 줄로 간다."""
+    iid = tracker.create(conn, "지금 화면에서", size="M")
+    assert issues.handle_session_launch(iid, _qform(back="now")) == (200, "", "/")
+    _add_live(conn, alive, iid, "bbbbbbbb-0000", 4242)
+    _c, _b, loc = issues.handle_session_launch(iid, _qform(back="now"))
+    assert loc.startswith(f"/issues/{iid}?") and "look=live" in loc and loc.endswith("#launch") and len(launches) == 1
+
+
 def test_quick_live_idle_session_refuses_without_stopping(conn, alive, monkeypatch):
     iid = tracker.create(conn, "산 세션", size="M")
     _add_live(conn, alive, iid, SID_A, 11, status="idle")
@@ -632,7 +641,7 @@ def test_fold_submit_meeting_an_unseen_warning_keeps_the_edits_and_shows_the_war
     보이고, 아무것도 안 뜬다."""
     a, b = held_with_blocker
     line, fold = nv.render_head_for(conn, a, token="T")
-    assert "보류 중" in line and "warnrow" not in line
+    assert "앞 이슈가 끝나야 풀린다" in line and "warnrow" not in line
     fields = _fold_form(fold)
     assert fields["pf_seen"] == "" and fields["quick"] == "1"
     _no_launch(monkeypatch)
@@ -797,6 +806,7 @@ def probe_state(alive, head_ok, monkeypatch):
 def test_look_pf_after_the_cache_said_reachable_draws_the_warning(conn, probe_state, monkeypatch):
     """리뷰 Important 2 — 캐시가 「닿음」인 채 자원이 끊기면 서버는 `look=pf` 로 돌려보낸다. 돌아간 머리 줄은 캐시를 믿지
     않고(첫 그림은 「확인 중」 — 재지 않는다) 조각이 다시 재서 경고를 그린다. 같은 `look=pf` 가 경고 없이 되풀이되지 않는다."""
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))      # 임시 DB 에는 등록된 저장소가 없어 띄우기가 잠긴다
     a = tracker.create(conn, "자원 있음", size="M", body="h:1")
     _cache(a, "h:1", OK)
     line, _fold = nv.render_head_for(conn, a, token="T")
@@ -836,8 +846,9 @@ def test_server_measure_is_written_to_the_head_line_cache(conn, probe_state, mon
     assert "본문 자원 1건에 지금 닿지 않는다" in line and "확인 중" not in line
 
 
-def test_cache_unreachable_but_server_reachable_anyway_launches_once(conn, probe_state, launches):
+def test_cache_unreachable_but_server_reachable_anyway_launches_once(conn, probe_state, launches, monkeypatch):
     """반대 상태 — 캐시는 「안 닿음」(경고·「그래도 띄우기」)인데 누른 순간 서버가 재니 닿는다: 꼭 한 번 띄운다."""
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))      # 임시 DB 에는 등록된 저장소가 없어 띄우기가 잠긴다
     a = tracker.create(conn, "자원 있음", size="M", body="h:1")
     _cache(a, "h:1", DOWN)
     line, _fold = nv.render_head_for(conn, a, token="T")

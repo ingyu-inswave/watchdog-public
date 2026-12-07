@@ -183,6 +183,9 @@ for _p in ("/issues/flow", "/issues/{id}/panel", "/merge/strip"):
     ALLOW[f"GET {_p} [anon]"] = ("#1082 — 작업 흐름 조각(목록, 상세 패널, 머지 띠)",
                                  {"status": 200, "ctype": "text/html"})
 
+# ── 이슈 #20018 판 3: 진단 조각 신설 — 들이기 전엔 404 였다 ──
+ALLOW["GET /issues/{id}/diag [anon]"] = ("#20018 — 지금 화면 시트의 진단 조각", {"status": 200, "ctype": "text/html"})
+
 # ── 이슈 #1180: 「이 이슈로 돌아가기」가 카드 속 전폭 단추에서 글 링크(`<p class="meta">`)로 — 오류 화면에
 # 첫 `<div class="card">` 가 없어져 표식이 제목만 남는다. 상태·형식은 그대로다 ──
 for _k, _t, _st in (("archive", "이슈", 400), ("archive/", "이슈", 400), ("attach-form", "이슈", 404),
@@ -232,6 +235,8 @@ GET_PATHS = [
     "/issues/flow", "/issues/{id}/panel", "/merge/strip",
     # 이슈 #2348 — 대화 목록 조각. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sessions/talk",
+    # 이슈 #20018 판 3 — 지금 화면 시트의 진단 조각. 골든 값은 들이기 전 코드의 응답(404)이다
+    "/issues/{id}/diag",
     # 이슈 #2406 W1 — 서비스 워커. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sw.js",
 ]

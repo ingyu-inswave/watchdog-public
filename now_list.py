@@ -7,6 +7,7 @@
 결정 행의 판은 `decision_panel` 이 짓고 `web/decpanel.js` 가 보낸다. 판정은 `next_action`(갈래 하나), 그림은 여기 — 아이콘 이름은
 `ui.icon("이름")` 글자 그대로 쓴다(`icon_scan`). 바깥 영향 POST 는 모두 `back=now` 꼴(`flow.NOW_BACK` 등)을 싣는다 — 유예
 엔진의 성공 판정이 「`/` 로 돌아온 리다이렉트」다."""
+import chain_state
 import decision_panel
 import flow
 import gatelog
@@ -137,6 +138,9 @@ def _stall_tail(r):
         if t["kind"] == "past":
             return f'{_k("bad", t["word"])} · {ui.esc(t["short"])}'
         return f'{_k("bad", "멈춤")} · {now_view._stall_meta(r)}'
+    if r.get("ran"):        # 회차가 보통으로 끝났다 — 멈춘 것이 아니라 띄울 차례다(결정 20018.5)
+        word, rest = chain_state.round_end(r["ran"])
+        return f'{_k("warn", word)} · {ui.esc(rest)}'
     m = r.get("stall_min")
     if r.get("stall_src") == "issue":
         head = "세션 기록 없음"
@@ -150,31 +154,31 @@ def _stall_tail(r):
 
 
 def _stall(d, token, m, hidden):
+    """멈춤 행 — 누르면 판과 시트가 이 이슈의 진단(`/issues/N/diag?on=now`)을 그때 받아 세운다(이슈 #20018 판 3). 결론과 바닥 단추(띄우기·
+    닫기)는 그 조각의 것이라 행은 보관·보류로·이슈 열기만 든다. 여기서 행마다 진단하지 않는다 — 밀기는 흐름이 이미 아는 갈래로 정한다:
+    왼쪽은 늘 보관, 오른쪽은 다음 회차를 한 번에 띄울 수 있을 때만이고 닫을 차례에는 없다."""
     h = d["hit"]
-    r, iid = h["row"], h["iid"]
-    main = next_view._stall_main(r, token, sw=True)
-    secs = now_view._stall_secondary(r, token)
-    left = now_view.stall_left(r, secs)
-    lines = ""
-    for i, (label, ic, href, fields, _tip) in enumerate(secs):
-        if label == "닫기":
-            ic = ui.icon("check_circle")
-        lines += now_view._form(href, token, fields, label, ic, cls="mi", sw=left if i == 0 else "")
-    ready = _a(f"/issues/{int(iid)}#launch", ui.icon("launch"), "발사 준비 화면")
-    if (r.get("turn") or {}).get("kind") == "close":
-        lines, main = _issue_line(iid), lines           # 닫을 차례는 닫기와 이슈 열기뿐이다(이슈 #20018)
-    elif now_view.stall_closing(r):
-        lines, main = lines + ready, _issue_line(iid)   # 머지가 들어간 뒤 — 이슈를 보고 닫을지 정한다
-    else:
-        lines += ready + _issue_line(iid)
-    swipe = f' data-swipe-l="{left}"' if left else ""
+    r, iid = h["row"], int(h["iid"])
+    label, ic, href, fields, _tip = now_view.stall_archive(iid)
+    lines = now_view._form(href, token, fields, label, ic, cls="mi", sw="archive")
+    state = (r.get("issue") or {}).get("state") or ""
+    if state != "hold":
+        # `was` — 목록을 받은 뒤 다른 곳에서 닫힌 이슈를 보류로 되살리지 않는다(`issues.handle_state` 가 409 로 말한다)
+        lines += now_view._form(f"/issues/{iid}/state", token, (("state", "hold"), *((("was", state),) if state else ()), ("back", "/")),
+                                "보류로", ui.icon("snooze"), cls="mi")
+    swipe, resume = ' data-swipe-l="archive"', ""
     if next_view._stall_resumes(r):
+        # 오른쪽 밀기가 보낼 폼 — 판의 줄이 아니라서 `.rp-acts` 밖이다
         swipe += ' data-swipe-r="resume"'
+        resume = f'<div hidden>{next_view._stall_main(r, token, sw=True)}</div>'
     chain = now_view.chain_html((m.get("chains") or {}).get(iid) or ())
     chain = chain.split('<div class="nw-next">')[0]       # 판에는 긴 꼴(`.nw-chain`)만(판단 77)
-    ic = ui.icon("event") if (r.get("turn") or {}).get("kind") == "past" else ui.icon("pause_circle")
-    return _row("stall", f"nw-stall-{iid}", iid, _ic("bad", ic), _title(iid, h["title"]),
-                _stall_tail(r), rowpanel.acts(lines, main), chain, extra_attrs=swipe, hidden=hidden)
+    info = rowpanel.late(f"/issues/{iid}/{next_view.DIAG_ACTION}?on=now", "진단을 읽는 중", iid) + chain
+    k = (r.get("turn") or {}).get("kind")
+    icon = (_ic("warn", ui.icon("play_arrow")) if r.get("ran") else
+            _ic("bad", ui.icon("event") if k == "past" else ui.icon("pause_circle")))
+    return _row("stall", f"nw-stall-{iid}", iid, icon, _title(iid, h["title"]), _stall_tail(r),
+                rowpanel.acts(lines + _issue_line(iid), "") + resume, info, extra_attrs=swipe + rowpanel.FULL, hidden=hidden)
 
 
 def _decision(d, token, dm, hidden, *, deferred=False):

@@ -742,6 +742,9 @@ def parse_issue_path(path):
                                         # HANDOFF.md 읽기 화면(GET)은 위 "handoff" 칸을
                                         # 함께 쓴다 — 그 POST 는 CLI 라우트(is_handoff_call).
                                         "chainact",
+                                        # 이슈 #20018 판 3 — 지금 화면 시트가 받는 진단 조각(GET 만.
+                                        # POST 는 동작 표에 칸이 없어 404 다).
+                                        "diag",
                                         # 이슈 #2294 판 5 결함 7 — 「팀으로 올리기」 카드 조각(GET 만.
                                         # POST 는 동작 표에 칸이 없어 404 다).
                                         "promotecard",
@@ -4008,6 +4011,16 @@ class Handler(BaseHTTPRequestHandler):
                         auth.page_token(), iid, seen=(seen_q[0] if seen_q else "") if seen_q is not None else None,
                         fresh=(q.get("fresh") or [""])[0] == "1",
                         look=(q.get("look") or [""])[0])
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == next_view.DIAG_ACTION:
+                    # 진단 조각(이슈 #20018 판 3) — 지금 화면의 시트와 오른쪽 판이 행을 누를 때 받는다. 읽기만 하고 열람으로 세지
+                    # 않는다. `measure=1` 이면 본문 자원을 지금 잰다(조각이 스스로 이어 받는 둘째 요청).
+                    code, html = next_view.render_diag_fragment(auth.page_token(), iid,
+                                                                measure=(q.get("measure") or [""])[0] == "1")
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,

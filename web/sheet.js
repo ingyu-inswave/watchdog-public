@@ -361,7 +361,9 @@
     }
     if (det) {
       /* 상세 표식(높이)은 내려가는 움직임이 끝난 뒤 걷는다 — 바로 걷으면 내려가는 동안 높이가 툭 바뀐다 */
+      var gone = det.onClose;
       det = null; hold = null;
+      if (gone) gone(how);
       clearTimeout(closeSheet._t);
       closeSheet._t = setTimeout(plain, 320);
     }
@@ -373,11 +375,12 @@
     var mt = document.getElementById('mtog'); if (mt) mt.checked = false;
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
     if (det && hist) { hist = false; stale = true; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
+    if (det && det.onClose) det.onClose('menu');
     det = null; hold = null;             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
     plain();
     peek = g; fill(html); show(); return true;
   }
-  /* esqSheet.open(html, {full, onSide, hold, label}) — hold: 시트를 연 손가락(pointerId)이 아직 눌려 있다(길게 누르기).
+  /* esqSheet.open(html, {full, onSide, onClose, hold, label}) — hold: 시트를 연 손가락(pointerId)이 아직 눌려 있다(길게 누르기).
      그 손가락의 pointerup 이 바깥(스크림)에 떨어져도 닫지 않고, 뒤따르는 click 하나를 삼킨다. */
   function openDetail(html, opts){
     if (!html) return false;
@@ -386,7 +389,7 @@
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
     clearTimeout(closeSheet._t);
     peek = null;
-    det = { onSide: typeof opts.onSide === 'function' ? opts.onSide : null };
+    det = { onSide: typeof opts.onSide === 'function' ? opts.onSide : null, onClose: typeof opts.onClose === 'function' ? opts.onClose : null };
     hold = opts.hold != null ? opts.hold : null;
     sheet.classList.add('sdet'); sheet.classList.toggle('full', !!opts.full); rowFull = !!opts.full;
     sheet.setAttribute('aria-label', opts.label || '행 자세히');

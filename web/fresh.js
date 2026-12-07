@@ -200,7 +200,8 @@
   function sheetOpen(){
     if(document.querySelector('dialog[open]'))return true;
     var ds=document.querySelectorAll('details[open]');
-    for(var i=0;i<ds.length;i++)if(ds[i].querySelector('form'))return true;
+    /* 처음부터 펴 두는 접이(`data-fresh-ok`, 이슈 #20018 진단)는 연 시트가 아니다 — 세면 그 화면은 영영 스스로 다시 받지 않는다 */
+    for(var i=0;i<ds.length;i++)if(!ds[i].hasAttribute('data-fresh-ok')&&ds[i].querySelector('form'))return true;
     var h=window.location.hash;
     if(h&&h.length>1){
       try{
@@ -214,7 +215,9 @@
     try{var k=window._keyActs;return !!(k&&k.graceOn&&k.graceOn());}catch(e){return false;}
   }
   function state(){
-    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,grace:graceOn()||Date.now()<holdTo,
+    /* `data-fresh-hold` — 다시 읽으면 사라지는 것이 서 있다(닫은 자리의 「취소」, 거절 글. web/diag.js) */
+    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,
+            grace:graceOn()||Date.now()<holdTo||!!document.querySelector('[data-fresh-hold]'),
             touchAgo:lastTouch==null?null:Date.now()-lastTouch};
   }
   function why(){try{return busyWhy(state());}catch(e){return '';}}

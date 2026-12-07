@@ -282,14 +282,12 @@ def test_line_report_has_open_and_seen():
     assert 'href="/issues/1315/report/1207"' in h and 'data-seen="1315"' in h and 'data-src="/issues/1318/todoline"' in h
 
 
-def test_line_none_variants():
-    h = nv.render_line(_got(state="done"), token="T")
-    assert "지금 할 일 없음 — 완료 · " in h and 'class="nx-line none"' in h and "btn" not in h
-    assert 'id="launch" tabindex="-1"' in h
-    # 산 세션은 「세션이 돌고 있다」가 아니라 등록부 말이다(이슈 #1487 결정 7) — 재료(launch)가 없으면 등록부를 모르니
-    # 산 세션 없는 열린 이슈로 그린다: 「띄울 차례」
+def test_line_without_a_diagnosis_keeps_the_launch_button():
+    """진단을 못 만들어도(재료 없음·예외) 줄과 띄우기는 선다 — 근거 자리는 못 읽었다고 말한다."""
     h = nv.render_line(_got(), token="T")
-    assert "아직 띄운 세션이 없다 — 1회차를 띄울 차례" in h and "세션이 돌고 있다" not in h
+    assert "진단을 읽지 못했다" in h and "근거를 읽지 못했다" in h and "1회차를 띄울 차례" in h and "> 띄우기</button>" in h
+    h = nv.render_line(_got(state="done"), token="T")
+    assert "진단을 읽지 못했다" in h and "data-launch" not in h and 'id="launch" tabindex="-1"' in h
 
 
 def test_line_pending_sessions():
@@ -299,24 +297,12 @@ def test_line_pending_sessions():
     assert "세션 물음은 확인 중" in h and "리포트 열기" in h
 
 
-def test_line_stall_filled_resume():
-    # 멈춤 갈래는 「이어 실행」(`/sessions/launch`) 대신 「다시 띄우기」 한 번 누름이다(이슈 #1487 대응표) — 날 수는 「지금」
-    # 멈춤 행과 같은 셈(결정 25)
-    got = _got(_d(_stall(890, "cut", 3 * 60)), iid=890)
-    h = nv.render_line(_lctx(got, rounds=[_rnd(1, "abcd1234")], opts=dict(OPTS, round=2)), token="T")
-    assert "멈춤 · 1회차 세션(abcd1234) 10-02 09:00 종료됨 · 3시간째 — 2회차를 띄울 차례" in _txt(h)
-    assert "다시 띄우기" in h and "이어 실행" not in h and re.findall(r'class="(btn[^"]*)"', h) == ["btn sm"]
-    # 상세에서 누른 단추는 「지금」으로 가지 않는다(리뷰) — 복귀 표식이 비어 띄우기 기본 목적지로 간다
-    assert 'action="/issues/890/session"' in h and 'name="back" value=""' in h and 'value="now"' not in h
-    assert 'name="quick" value="1"' in h and "/sessions/launch" not in h
-
-
 def test_detail_page_shows_line_instead_of_decision_pill(conn):
     import issues
     a = _mk(conn, "결정 이슈")
     tracker.add_decision(conn, a, title="고를 것", body="b")
     code, h = issues.render_issue_detail("T", a)
-    assert code == 200 and 'class="nx-line"' in h and "결정 1건이 답을 기다린다" in h and "「고를 것」" in h
+    assert code == 200 and 'class="nx-line dg-tk"' in h and "결정 1건이 답을 기다린다" in h and "「고를 것」" in h
     head = h[h.index('class="card id-head"'):h.index('class="id-sub"') + 400]
     assert "결정 1</span>" not in head
     assert h.index('class="nx-line') < h.index('class="id-sub"')
@@ -339,7 +325,7 @@ def test_detail_page_has_one_retry_form_for_a_failed_merge(conn):
     code, h = issues.render_issue_detail("T", a)
     assert code == 200 and h.count(f'action="/merge/{rid}/retry"') == 1
     line = h[h.index('class="nx-line'):]
-    line = line[:line.index('</div></div>') + 12]
+    line = line[:line.index('<details class="lfold"')]
     assert "머지 실패 · " in line and "아래 머지 띠에서 게이트 로그·재시도" in line and f"큐 {rid}" in line
     assert "/merge/" not in line and "<form" not in line
     assert h.index('class="nx-line') < h.index(f'data-mpk="head:{a}"')
@@ -515,12 +501,22 @@ def _hidden(form_html):
     return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', form_html))
 
 
+def _first(h):
+    """결론 첫 문장."""
+    return re.search(r'<span class="dg-f">(.*?)</span>', h).group(1)
+
+
+def _second(h):
+    m = re.search(r'<span class="dg-s">(.*?)</span>', h)
+    return m.group(1) if m else ""
+
+
 def _launch_forms(h):
     return [(a, at, body) for a, at, body in _forms(h) if "data-launch" in at]
 
 
 def test_first_launch_line_option_line_and_hidden_fields_equal_manual_opts(conn, alive):
-    """회차 없음·산 세션 없음·열림 — 「아직 띄운 세션이 없다 — 1회차를 띄울 차례」 + 까닭(출처) + 옵션 줄, 채운 「띄우기」.
+    """회차 없음·산 세션 없음·열림 — 「대기 — 아직 안 띄웠다」 + 까닭(출처) + 옵션 줄, 채운 「띄우기」.
     단추 숨은 칸은 `manual_launch_opts` 그대로다(결정 3·18)."""
     tracker.setting_set(conn, "launch.effort", "high")
     tracker.setting_set(conn, "launch.ctx_max", "30")
@@ -528,10 +524,9 @@ def test_first_launch_line_option_line_and_hidden_fields_equal_manual_opts(conn,
     tracker.setting_set(conn, "launch.notify", "1")
     a = tracker.create(conn, "첫 이슈", size="M", src=("cli", "issue-new", "808bf4c3"))
     line, fold = _head(conn, a)
-    t = _txt(line)
     assert 'id="launch" tabindex="-1"' in line and 'data-kind="launch"' in line
-    assert "아직 띄운 세션이 없다 — 1회차를 띄울 차례" in t
-    assert '<p class="why">대화 세션 808bf4c3 이 ' in line and "에 등록했다" in line
+    assert _first(line) == "대기 — 아직 안 띄웠다"
+    assert _second(line).startswith("대화 세션 808bf4c3 이 ") and _second(line).endswith("에 등록했다") and 'class="why"' not in line
     assert ('<span class="when-closed">opus · high · 컨텍스트 30% · 폰 알림 · <b class="danger">권한 확인 생략</b> — '
             '설정 기본값</span><span class="when-open" hidden>아래 칸의 값으로 띄운다</span>') in line
     (action, attrs, body), = _launch_forms(line)
@@ -557,9 +552,9 @@ def test_first_launch_new_number_follow_up_mark_reason(conn, alive):
     k = tracker.create(conn, "후속", size="M", parent_id=p, tags=tracker.NO_LAUNCH_TAG,
                        src=("child", f"#{p} 인계 후속", "0d544bc7"))
     line, _fold = _head(conn, k)
-    assert "아직 띄운 세션이 없다 — 1회차를 띄울 차례" in _txt(line)
-    why = re.search(r'<p class="why">(.*?)</p>', line).group(1)
-    assert why.startswith(f"사람이 띄울 판 — #{p} 의 1회차 세션(0d544bc7)이 ")
+    assert _first(line) == "사람이 띄울 판 — 넘긴 세션이 띄우지 말라고 했다"
+    why = _second(line)
+    assert why.startswith(f"#{p} 의 1회차 세션(0d544bc7)이 ")
     assert why.endswith("에 인계 후속으로 등록하며 자동으로 띄우지 말라고 했다. 띄우면 이 표시는 떨어진다")
     assert "> 띄우기</button>" in line
 
@@ -576,12 +571,13 @@ def test_mark_reason_tells_a_failed_launch_from_a_session_that_said_no(conn, ali
     issues.launch_ready_now(conn, a, "t")
     if later:
         tracker.add_log(conn, a, "[잔여] 회신 초안", src=("cli", "issue-followup", "aaaaaaaa"))
-    why = re.search(r'<p class="why">(.*?)</p>', _head(conn, a)[0]).group(1)
+    line = _head(conn, a)[0]
     if later:
-        assert "남은 일 「회신 초안」을 넘기며 자동으로 띄우지 말라고 했다" in why and "실패" not in why
+        assert "남은 일 「회신 초안」을 넘기며 자동으로 띄우지 말라고 했다" in line and "띄우다 실패" not in line
     else:
-        assert why.startswith("사람이 띄울 판 — ") and "말라고" not in why
-        assert why.endswith(" 에 관제소가 띄우다 실패했다: launch-blocked: 프리플라이트 실패 — 파일이 없다. 띄우면 이 표시는 떨어진다")
+        # 까닭은 마지막 기록의 원문이 말한다 — 줄 글이 같은 말을 또 하지 않는다
+        assert _first(line) == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "말라고" not in line and 'class="why"' not in line
+        assert "launch-blocked: 프리플라이트 실패 — 파일이 없다" in line[line.index('class="dg-rec"'):line.index('class="dg-chg"')]
 
 
 def test_unreach_pending_then_measured_by_the_fragment_and_cached(conn, alive, monkeypatch):
@@ -649,27 +645,42 @@ def test_no_unsplit_warning_for_a_multi_pan_milestone_issue(conn, alive):
     assert _hidden(_launch_forms(line)[0][2])["pf_seen"] == "" and 'name="pf_seen" value=""' in fold
 
 
-def test_stall_line_with_the_mark_uses_the_mark_reason(conn, alive):
-    """멈춤 + 사람이 띄울 판(넘긴 세션이 끝남) — 까닭 줄이 표식 줄로 바뀌고 채운 「다시 띄우기」(결정 11·22)."""
-    got = _got(_d(_stall(890, "none", 2 * 1440)), iid=890)
-    reason = "사람이 띄울 판 — 1회차 세션이 10-02 09:00 에 남은 일 「x」을 넘기며 자동으로 띄우지 말라고 했다. 띄우면 이 표시는 떨어진다"
-    h = nv.render_line(_lctx(got, rounds=[_rnd(1, "abcd1234")], opts=dict(OPTS, round=2), mark=True, reason=reason),
-                       token="T")
-    assert "2일째 — 2회차를 띄울 차례" in _txt(h) and f'<p class="why">{reason}</p>' in h and "> 다시 띄우기</button>" in h
+def test_in_progress_issue_whose_round_ended_is_due_not_stalled(conn, alive):
+    """회차가 보통으로 끝난 진행 이슈 — 「멈춤」이 아니라 「띄울 차례 · N회차 끝남」이다(결정 20018.5). 단추는 「다시 띄우기」 한 번 누름이고
+    상세에서 누른 것은 「지금」으로 가지 않는다(이슈 #1487 대응표)."""
+    a = tracker.create(conn, "끝난 회차", size="M")
+    tracker.add_session(conn, a, "s1", "", "a0000001")
+    tracker.update(conn, a, state="doing")
+    line, fold = _head(conn, a)
+    assert _first(line) == "띄울 차례 · 1회차 끝남" and _second(line) == "2회차를 띄울 차례다" and "멈춤" not in line
+    (action, _at, body), = _launch_forms(line)
+    assert action == f"/issues/{a}/session" and _hidden(body)["back"] == "" and _hidden(body)["quick"] == "1"
+    assert re.findall(r'class="(btn[^"]*)"', line) == ["btn sm"] and "> 다시 띄우기</button>" in line and fold
+
+
+def test_ended_round_with_the_mark_uses_the_mark_reason(conn, alive):
+    """끝난 회차 + 사람이 띄울 판 — 둘째 문장이 표식의 까닭이고 채운 「다시 띄우기」(결정 11·22). 같은 말이 줄 글에 또 서지 않는다."""
+    a = tracker.create(conn, "넘긴 판", size="M", tags=tracker.NO_LAUNCH_TAG)
+    tracker.add_session(conn, a, "s1", "", "abcd1234")
+    tracker.update(conn, a, state="doing")
+    tracker.add_log(conn, a, "[잔여] 회신 초안", src=("cli", "issue-followup", "abcd1234"))
+    line, _f = _head(conn, a)
+    assert _first(line) == "사람이 띄울 판 — 넘긴 세션이 띄우지 말라고 했다"
+    assert _second(line).startswith("1회차 세션이 ") and "남은 일 「회신 초안」을 넘기며" in _second(line)
+    assert 'class="why"' not in line and "> 다시 띄우기</button>" in line
 
 
 def test_ended_open_round_with_sessions_and_auto_miss_reason(conn, alive):
-    """builder check 2 — 열림 · 회차 있음 · 산 세션 없음: 「N회차 세션(bg) 시각 종료됨 — N+1회차를 띄울 차례」, 채운
-    「다시 띄우기」. 까닭은 마지막 세션 행 뒤 자동 길이 남긴 로그 가운데 가장 새것(결정 22)."""
+    """열림 · 회차 있음 · 산 세션 없음인데 자동 길이 못 띄웠다 — 「띄울 차례 · N회차 끝남」, 채운 「다시 띄우기」.
+    까닭은 막힌 기록의 원문이다(시안 판단 22)."""
     a = tracker.create(conn, "끝난 회차", size="M")
     tracker.add_session(conn, a, "s1", "", "a0000001")
     conn.execute("UPDATE issue_session SET created='2026-10-12T09:00:00' WHERE issue_id=?", (a,))
     conn.commit()
     tracker.add_log(conn, a, "[프리플라이트 차단] x: no route — 원인을 고친 뒤 관제소에서 발사")
     line, fold = _head(conn, a)
-    t = _txt(line)
-    assert "1회차 세션(a0000001) 10-12 09:00 종료됨 — 2회차를 띄울 차례" in t and "멈춤" not in t
-    assert "자동 길이 띄우지 못했다 — [프리플라이트 차단] x: no route" in line
+    assert _first(line) == "띄울 차례 · 1회차 끝남" and "1회차 세션(a0000001) · 10-12 09:00 시작" in line and "멈춤" not in line
+    assert "[프리플라이트 차단] x: no route" in line[line.index('class="dg-rec"'):line.index('class="dg-chg"')] and line.count('class="why"') == 0
     assert "> 다시 띄우기</button>" in line and 'data-round="2"' in line and fold
     # 그보다 오래된 로그는 까닭이 아니다
     b = tracker.create(conn, "로그가 먼저", size="M")
@@ -680,11 +691,15 @@ def test_ended_open_round_with_sessions_and_auto_miss_reason(conn, alive):
     assert '<p class="why">' not in _head(conn, b)[0]
 
 
-def test_hold_line_has_no_button_and_only_the_fold(conn, alive):
+def test_hold_line_offers_to_release_it(conn, alive):
     a = tracker.create(conn, "보류", size="M")
     tracker.update(conn, a, state="hold")
     line, fold = _head(conn, a)
-    assert "보류 중 — 띄우면 보류가 풀린다" in line and "<form" not in line and fold.startswith('<details class="lfold"')
+    assert _first(line).startswith("보류 — ") and not _launch_forms(line) and fold.startswith('<details class="lfold"')
+    (action, attrs, body), = _forms(line)
+    assert action == f"/issues/{a}/state" and 'data-dg-do="unhold"' in attrs and "보류 풀기" in body
+    assert _hidden(body) == {"token": "T", "state": "open", "was": "hold", "back": "/issues"}
+    assert 'class="btn sm ghost nx-b"' in body                     # 일부러 한 일이라 테두리 단추다(시안 5절)
 
 
 def test_doing_with_a_resume_wait_tag_says_it_comes_back_by_itself(conn, alive):
@@ -696,12 +711,13 @@ def test_doing_with_a_resume_wait_tag_says_it_comes_back_by_itself(conn, alive):
 
 
 def test_idle_live_session_line_stop_button_and_stop_fold(conn, alive):
-    """쉬는 중(물음 없음) — 「N회차 세션(bg)이 쉬는 중 · N분째 · 남긴 물음 없음」 + 「다시 띄우면 N+1회차: …」, 「대화 보기」와
+    """쉬는 중(물음 없음) — 「쉬는 중 — N회차 세션(bg)이 턴을 끝내고 기다린다」와 마지막 움직임 + 「다시 띄우면 N+1회차: …」, 「대화 보기」와
     테두리 빨강 「멈추고 다시 띄우기」(`stop_first=1`), 접이는 「멈추고 이 옵션으로 띄우기」(결정 7)."""
     a = tracker.create(conn, "쉬는 세션", size="M")
     _live(conn, alive, a, status="idle", mins=12)
     line, fold = _head(conn, a)
-    assert "1회차 세션(aaaaaaaa)이 쉬는 중 · 12분째 · 남긴 물음 없음" in line and 'data-kind="run"' in line
+    assert _first(line) == "쉬는 중 — 1회차 세션(aaaaaaaa)이 턴을 끝내고 기다린다" and _second(line) == "마지막 움직임 12분 전"
+    assert 'data-kind="run"' in line
     assert '<span class="when-closed">다시 띄우면 2회차: ' in line and "대화 보기" in line
     (action, attrs, body), = _launch_forms(line)
     assert _hidden(body)["stop_first"] == "1" and _hidden(body)["quick"] == "1"
@@ -714,13 +730,13 @@ def test_idle_live_session_line_stop_button_and_stop_fold(conn, alive):
     assert "이 옵션으로 띄우기</button>" in fold and "play_arrow</span> 이 옵션으로" not in fold
 
 
-def test_idle_live_session_with_the_mark_drops_no_question_and_shows_the_mark(conn, alive):
-    """쉬는 중 + 사람이 띄울 판(같은 이슈 이어붙이기) — 「남긴 물음 없음」 대신 표식 까닭 줄, 확인 첫 문장이 바뀐다."""
+def test_idle_live_session_with_the_mark_shows_the_mark(conn, alive):
+    """쉬는 중 + 사람이 띄울 판(같은 이슈 이어붙이기) — 표식 까닭 줄이 서고 확인 첫 문장이 바뀐다."""
     a = tracker.create(conn, "이어붙이기", size="M", tags=tracker.NO_LAUNCH_TAG)
     _live(conn, alive, a, status="idle", mins=4)
     tracker.add_log(conn, a, "[잔여] 회신 초안 고치기", src=("cli", "issue-followup", "aaaaaaaa"))
     line, _fold = _head(conn, a)
-    assert "1회차 세션(aaaaaaaa)이 쉬는 중 · 4분째<" in line and "남긴 물음 없음" not in line
+    assert _first(line).startswith("쉬는 중 — ")
     why = re.search(r'<p class="why">(.*?)</p>', line).group(1)
     assert why.startswith("사람이 띄울 판 — 1회차 세션이 ") and "에 남은 일 「회신 초안 고치기」을 넘기며" in why
     assert why.endswith("자동으로 띄우지 말라고 했다. 띄우면 이 표시는 떨어진다")
@@ -732,21 +748,22 @@ def test_busy_live_session_line_has_only_the_talk_button_and_no_fold(conn, alive
     a = tracker.create(conn, "일하는 세션", size="M")
     _live(conn, alive, a, status="busy", mins=1)
     line, fold = _head(conn, a)
-    assert "1회차 세션(aaaaaaaa)이 일하는 중 · 1분째" in line and "대화 보기" in line
+    assert _first(line) == "도는 중 — 1회차 세션(aaaaaaaa)이 일한다" and _second(line) == "마지막 움직임 1분 전" and "대화 보기" in line
     assert "<form" not in line and fold == "" and "세션이 돌고 있다" not in line
     # `shell`·`waiting` 도 일하는 중이다(계획 빈칸 2)
     for st in ("shell", "waiting", ""):
         b = tracker.create(conn, f"상태 {st}", size="M")
         sid = f"cccccc{len(st):02d}-1111-4222-8333-944455556666"
         _live(conn, alive, b, status=st, mins=0, sid=sid, pid=5000 + len(st))
-        assert "이 일하는 중 · 방금" in _head(conn, b)[0]
+        h = _head(conn, b)[0]
+        assert _first(h).startswith("도는 중 — ") and _second(h) == "마지막 움직임 방금"
 
 
 def test_look_busy_says_restarted_and_the_cannot_row(conn, alive):
     a = tracker.create(conn, "다시 시작", size="M")
     _live(conn, alive, a, status="busy", mins=3)
     line, fold = _head(conn, a, look="busy")
-    assert "1회차 세션(aaaaaaaa)이 일하는 중 · 방금 다시 시작" in line and 'role="alert"' in line
+    assert _first(line).startswith("도는 중 — ") and 'role="alert"' in line
     assert ('<p class="errrow"><span class="msr" aria-hidden="true">report_problem</span><span><b>못 함</b> '
             '<span class="t">멈추고 다시 띄우기를 하지 못했다 — 누르는 사이 일을 다시 시작해 멈추지 않았고, 아무것도 띄우지 '
             '않았다</span></span></p>') in line and fold == ""
@@ -755,7 +772,8 @@ def test_look_busy_says_restarted_and_the_cannot_row(conn, alive):
 def test_registry_failure_says_unknown_with_the_fold(conn, alive):
     a = tracker.create(conn, "등록부 못 읽음", size="M")
     line, fold = _head(conn, a, registry=(None, "/x: 없음"))
-    assert "지금 할 일 모름 — 세션 상태를 못 읽었다" in line and "<form" not in line and fold
+    assert _first(line) == "모른다 — 세션이 살았는지 못 읽었다" and "<form" not in line and fold
+    assert '<details class="dg-d" data-fresh-ok open>' in line and "data-dg-again" in line and "/x: 없음" in line
 
 
 @pytest.mark.parametrize("tail,maybe", [(" · 떠 있을 수도 있다", True), ("", False)])
@@ -764,7 +782,7 @@ def test_fail_line_after_the_last_session_row(conn, alive, tail, maybe):
     a = tracker.create(conn, "실패", size="M")
     tracker.add_log(conn, a, f"{issues.LAUNCH_FAIL_HEAD} 실행기 응답이 20초를 넘었다{tail}")
     line, _f = _head(conn, a)
-    assert "아직 띄운 세션이 없다 — 1회차를 띄울 차례" in line and '<p class="errrow">' in line and ">실패</b>" in line
+    assert _first(line) == "대기 — 아직 안 띄웠다" and '<p class="errrow">' in line and ">실패</b>" in line
     assert 'role="alert"' in line and "실행기 응답이 20초를 넘었다" in line
     if maybe:
         assert "띄우기를 확정하지 못했다" in line and 'href="/sessions?view=rounds">세션 목록</a>에서 먼저 본다' in line
@@ -795,7 +813,7 @@ def test_look_line_once(conn, alive, look, text):
     """한 번 설명(결정 19 첫째) — 그 상태의 줄 + 한 줄. 쿼리에서만 오고 저장하지 않는다(새로 그리면 없다)."""
     a = tracker.create(conn, "돌아온 띄우기", size="M")
     line, _f = _head(conn, a, look=look)
-    assert f'<p class="why look">{text}</p>' in line and "1회차를 띄울 차례" in line
+    assert f'<p class="why look">{text}</p>' in line and _first(line) == "대기 — 아직 안 띄웠다"
     assert "why look" not in _head(conn, a)[0]
     assert "why look" not in _head(conn, a, look="bogus")[0]
 
@@ -817,7 +835,7 @@ def test_look_pf_draws_warnings_even_under_another_branch(conn, alive):
     tracker.add_dep(conn, a, b)
     tracker.update(conn, a, state="done")
     line, fold = _head(conn, a)
-    assert "지금 할 일 없음 — 완료 · " in line and "warnrow" not in line and 'name="pf_seen" value=""' in fold
+    assert _first(line).startswith("끝났다 — ") and "warnrow" not in line and 'name="pf_seen" value=""' in fold
     line, fold = _head(conn, a, look="pf")
     assert "warnrow" in line and 'name="pf_seen" value="blocked"' in fold
 
@@ -826,7 +844,7 @@ def test_closed_issue_has_the_fold_only(conn, alive):
     a = tracker.create(conn, "닫힘", size="M")
     tracker.update(conn, a, state="done")
     line, fold = _head(conn, a)
-    assert "지금 할 일 없음 — 완료 · " in line and "<form" not in line and "이 옵션으로 띄우기" in fold
+    assert _first(line).startswith("끝났다 — ") and "<form" not in line and "이 옵션으로 띄우기" in fold
 
 
 def test_coordinator_issue_has_no_launch_and_its_form_in_the_fold(conn, alive):
@@ -863,7 +881,7 @@ def test_detail_page_places_the_fold_outside_the_line_and_names_rounds(conn, ali
     line = head[ls:fs]
     assert ls < fs and "lfold" not in line and line.endswith("</div></div>")
     assert h.count('id="launch"') == 1 and h.count('<details class="lfold"') == 1
-    assert "2회차 세션(aaaaaaaa)이 쉬는 중 · 5분째" in line
+    assert _first(line).startswith("쉬는 중 — 2회차 세션(aaaaaaaa)이")
     assert ">2회차 · lbl<" in h and ">1회차 · 옛 회차<" in h
     assert '<span class="pill idle">쉬는 중</span>' in h
     assert '· <b class="danger">권한 확인 생략</b>' in h and "⚠권한생략" not in h
@@ -953,7 +971,7 @@ def test_design_round_done_line_offers_the_implementation_round(conn, alive, des
     """승인 뒤 턴을 끝낸 설계 회차(등록부는 쉬는 중이 아님) — 「설계 끝」과 까닭, 「구현 회차 띄우기」(멈추고 띄운다)."""
     _live(conn, alive, design["iid"], status="waiting", mins=4, add_row=False)
     line, fold = _head(conn, design["iid"])
-    assert "설계 끝 — 1회차 세션(aaaaaaaa)이 계획 승인을 받고 멈췄다 · 4분째" in line
+    assert _first(line) == "설계 끝 — 1회차 세션(aaaaaaaa)이 계획 승인을 받고 멈췄다" and _second(line) == "마지막 움직임 4분 전"
     assert "아래 단추가 설계 세션을 멈추고 구현 회차를 띄운다" in line and "일하는 중" not in line
     assert '<span class="when-closed">구현 회차로 2회차: ' in line
     (action, attrs, body), = _launch_forms(line)
@@ -965,7 +983,7 @@ def test_design_round_done_line_offers_the_implementation_round(conn, alive, des
 def test_design_round_idle_registry_also_reads_as_design_done(conn, alive, design):
     _live(conn, alive, design["iid"], status="idle", mins=2, add_row=False)
     line, _fold = _head(conn, design["iid"])
-    assert "설계 끝 — " in line and "쉬는 중" not in line
+    assert _first(line).startswith("설계 끝 — ")
 
 
 @pytest.mark.parametrize("change", ["pending", "rejected", "working", "busy", "not_plan", "older_round", "card_after"])
@@ -1156,7 +1174,7 @@ def test_wait_tag_with_b1_broken_head_line_is_launch_not_by_itself(conn, alive):
     _b1(conn, a)
     line, fold = _head(conn, a)
     assert "저절로" not in line and "종료됨 — 2회차를 띄울 차례" in line
-    assert '<p class="why">' in line and "자동 길이 띄우지 못했다 — [결정 재개 실패] launch-blocked" in line
+    assert "[결정 재개 실패] launch-blocked" in line[line.index('class="dg-rec"'):line.index('class="dg-chg"')]
     (action, _attrs, _body), = _launch_forms(line)
     assert action == f"/issues/{a}/session" and fold
     # 대기 꼬리표만 있고 끊김이 아니면(막힘 줄 뒤 세션이 떴다) 머지를 기다리는 예약이다(이슈 #20018)

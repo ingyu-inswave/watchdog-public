@@ -15,6 +15,7 @@
 import datetime as _dt
 import urllib.parse
 
+import chain_state
 import codestage
 import codestage_view
 import flow_view
@@ -137,6 +138,8 @@ def _stall_meta(r):
     t = r.get("turn")
     if t:       # 사슬 갈래가 정한 멈춤 — 「회차가 끊김 · 띄울 차례」(이슈 #20018 판단 17)
         return " · ".join(_nb(ui.esc(x)) for x in (t["short"], t["word"]) if x)
+    if r.get("ran"):        # 회차가 보통으로 끝났다 — 세 화면이 같은 말로 부른다(결정 20018.5)
+        return " · ".join(_nb(ui.esc(x)) for x in chain_state.round_end(r["ran"]))
     m = r.get("stall_min")
     age = ui.esc(_stall_age(m))
     if m is not None and m >= now_model.STALL_RED_DAYS * 1440:
@@ -162,13 +165,18 @@ def _form(action, token, fields, label, ic_html, *, cls, attrs="", sw=""):
             + f'<button type="submit" class="{cls}"{attrs}>{ic_html} {ui.esc(label)}</button></form>')
 
 
+def stall_archive(iid):
+    """멈춤 행의 「보관」 한 칸(라벨, 아이콘 html, 주소, 필드, 툴팁)."""
+    return ("보관", ui.icon("inventory_2"), f"/issues/{iid}/archive",
+            (("until", issues._archive_default()), ("back", "/")), f"{tracker.ARCHIVE_DEFAULT_DAYS}일 뒤 목록에 돌아온다")
+
+
 def _stall_secondary(r, token):
-    """멈춤 행의 보조 동작 [(라벨, 아이콘 html, 주소, 필드, 툴팁)] — 끊긴 회차는 보관, 그 밖은 대기로, 정상 종료는 닫기 더.
+    """할 일 화면과 알림함이 쓰는 멈춤 행의 보조 동작 [(라벨, 아이콘 html, 주소, 필드, 툴팁)] — 지금 화면은 진단이 정한다(`now_list._stall`). 끊긴 회차는 보관, 그 밖은 대기로, 정상 종료는 닫기 더.
     사슬 갈래가 정한 멈춤(이슈 #20018)은 상태가 대기·보류일 수도 있어 「대기로」 대신 보관이고, 머지가 들어간 뒤면 닫기 더, 판이
     다 끝난 것은 닫기 하나다."""
     iid, t = r["iid"], r.get("turn") or {}
-    park = ("보관", ui.icon("inventory_2"), f"/issues/{iid}/archive",
-            (("until", issues._archive_default()), ("back", "/")), f"{tracker.ARCHIVE_DEFAULT_DAYS}일 뒤 목록에 돌아온다")
+    park = stall_archive(iid)
     close = ("닫기", ui.icon("check"), f"/issues/{iid}/state", (("state", "done"), ("back", "/")), "이슈를 완료로 닫는다")
     if t:
         return [close] if t["kind"] == "close" else [park, close] if stall_closing(r) else [park]
@@ -613,6 +621,7 @@ def render_page(token, *, added=None, snap=None, now=None, nx=""):
              f"<script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>"
              f"<script>{ui.NEXT_JS}</script>"
+             f"<script>{ui.DIAG_JS}</script>"
              f"<script>{ui.MERGE_BAND_JS}</script>")
     return ui.page(TITLE, body, active="/", fresh="issues decisions perms")
 

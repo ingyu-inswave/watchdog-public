@@ -306,7 +306,7 @@ def action(row, *, token="", compact=True):
         return _link(row, href, "열기", "open_in_new", "세션을 보는 화면을 연다", **kw)
     if k == "relaunch":
         return _post(row, "/sessions/launch", token, a["label"], "play_circle",
-                     "끊긴 회차의 다음 회차를 띄운다 — 세션 목록의 「띄우기」와 같다",
+                     ("" if row.get("round_said") else "끊긴 회차의 ") + "다음 회차를 띄운다 — 세션 목록의 「띄우기」와 같다",
                      fields=(("iid", str(iid)), ("s", bg[:8])), **kw)
     if k == "launch":
         return _link(row, f"/issues/{iid}#launch", a["label"], "play_circle",
@@ -364,6 +364,9 @@ def word_rest(row, word):
     if row.get("turn") and row["bucket"] == "resv":
         head, _sep, rest = status.partition(" · ")
         return head, rest
+    if row.get("round_said"):                          # 「띄울 차례 · 4회차 끝남 · …」 — 어느 구획이든 낱말은 띄울 차례다
+        head, _sep, rest = status.partition(" · ")
+        return head, rest
     if status.startswith("보류 · "):                  # 「보류 · 12-09 예약 멈춤」 — 대기 묶음이어도 낱말은 보류다
         return "보류", status[5:]
     if status == word or status.startswith(word + " · "):
@@ -386,6 +389,12 @@ def tail(row):
     code = row.get("code")
     if code and row.get("bucket") == "done":
         import codestage_view
+        if row.get("round_said"):
+            # 「띄울 차례 · 4회차 끝남」이 먼저다 — 좁은 칸은 앞 낱말만 남는다. 단계는 그 뒤이고, 까닭 「닫거나 다음 회차를 정할 차례」는 같은 말이라 뺀다
+            word, ran, *rest = row["status"].split(" · ", 2)
+            return (f'<span class="nw-k st-warn">{ui.esc(word)}</span> · {ui.esc(ran)} · '
+                    + codestage_view.tail_html(dict(code, det="") if code.get("none") else code)
+                    + "".join(f" · {ui.esc(x)}" for x in rest))
         head, sep, rest = (row["status"] or "").partition(" · ")
         end = head + (" " + rest if sep else "")
         return codestage_view.tail_html(code) + (f" · {ui.esc(end)}" if end else "")
@@ -783,10 +792,10 @@ def guide(q, nomatch=False, *, made=False, made_n=None):
 
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None):
     """작업 흐름 목록 — 묶음 다섯(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 머리(`h2.wf-g`) 아래 카드
-    (`.wf-bl`) 하나에 행이 든다. 내 차례의 오래 끊긴 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 접고, 대기의
+    (`.wf-bl`) 하나에 행이 든다. 내 차례의 오래된 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 띄울 차례와 끊긴 회차로 나눠 접고, 대기의
     `issues.WAIT_FOLD_AFTER` 뒤는 숨기고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다(판단 40). 최근 끝남은 판정 층
-    셋(`flow.VERDICTS` — 띄울 일 남음 · 후속 확인 · 끝, 이슈 #2417 판단 12)으로 가르고 층이 하나뿐이어도 머리를 세운다. 7일
-    넘은 띄울 일 남음·후속 확인(`old`)은 그 층 끝 접이에 들고, 끝 판정 닫힘이 `flow.DONE_CAP` 개를 넘으면 끝에 「최근 처리에서
+    셋(`flow.VERDICTS` — 띄울 차례 · 후속 확인 · 끝, 이슈 #2417 판단 12)으로 가르고 층이 하나뿐이어도 머리를 세운다. 7일
+    넘은 띄울 차례·후속 확인(`old`)은 그 층 끝 접이에 들고, 끝 판정 닫힘이 `flow.DONE_CAP` 개를 넘으면 끝에 「최근 처리에서
     더 보기」를 단다. 구획 알약은 `bucket_counts`(접이 행 빼고, 정지 행 더해)다. 조각 갱신(태스크 8)이 이 함수의 출력을 통째로 바꿔 낀다. notes: 목록 머리 아래 알림 html(세션 목록의 낡음·조회 알림 — 조각이 함께
     갈아 끼우게 뿌리 안에 둔다). sub: 쪽 부제 글(묶음 수) — 조각을 받은 flow.js 가 `data-sub` 로 부제를 고친다.
 
@@ -798,6 +807,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     거르는 동안은 숨는다. now: 정지 시각을 오늘이면 `HH:MM`, 아니면 날짜까지 쓰는 기준.
     wait_n: 대기 「모두」 줄의 n — 누르면 서는 만든 순 「대기」의 수(`tracker.made_count(state="open")`, `_wait_n`). 구획 알약의 수와
     다르다 — 대기 구획에는 세션 없는 진행·보류 이슈도 들고, 줄은 누른 뒤 보일 수를 말한다. None(못 셈)이면 수 없이 「대기 모두」."""
+    import chain_state
     import flow
     import issues
     import sessionlist as sl
@@ -829,7 +839,11 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         if b == "me":
             old = [r for r in mine if r.get("old_relaunch")]
             body = stops + "".join(row_html(r, **kw) for r in mine if not r.get("old_relaunch"))
-            body += _fold(old, "wf-old", f"오래 끊긴 회차 {len(old)}건({sl.OLD_RELAUNCH_MIN // 1440}일 넘게)", **kw)
+            # 접이 이름도 안의 행과 같은 낱말이다 — 「띄울 차례 · N회차 끝남」인 행을 「끊긴 회차」로 묶지 않는다(결정 20018.5)
+            days = sl.OLD_RELAUNCH_MIN // 1440
+            said, cut = [r for r in old if r.get("round_said")], [r for r in old if not r.get("round_said")]
+            body += _fold(said, "wf-old-said", f"{days}일 넘은 {chain_state.LAUNCH_WORD} {len(said)}건", **kw)
+            body += _fold(cut, "wf-old", f"오래 끊긴 회차 {len(cut)}건({days}일 넘게)", **kw)
         elif b == "wait" and len(mine) > issues.WAIT_FOLD_AFTER and not q:
             # 대기 「모두」 줄(판단 40) — 제자리에서 펴지 않고 만든 순 「대기」로 넘긴다(날짜 머리·거르기·날짜로 가기가 있는 곳).
             # 뒤 행은 숨긴 채(`data-wover`) 싣는다 — 치는 순간 화면 거르기(`issuefind.js`)가 서버 조각을 기다리지 않고 맞는 행을
@@ -1024,7 +1038,7 @@ def _talk_top_row(row, fact, *, pin=False):
     # 흐름 행의 talk_href 는 재료 없이 지은 행(`done_facts=False`)이면 회차 자리(#s-)가 없다 — 읽어 온 사실의 sid8 이 먼저다
     href = _flow().talk_href(iid, sid8) if sid8 else (row.get("talk_href") or _flow().talk_href(iid, ""))
     status = row.get("status") or ""
-    if row["bucket"] in ("me", "run") and not row.get("turn"):
+    if row["bucket"] in ("me", "run") and not row.get("turn") and not row.get("round_said"):
         # 내 차례·진행 중은 단계 뒤 글만(「구현 · 도는 중」 → 「도는 중」, 이슈 #2417 판단 6 그대로)
         rest = status.split(" · ", 1)[1] if " · " in status else status
     else:
@@ -1300,7 +1314,7 @@ def render_panel(token, iid, *, agents=None, now=None):
     import made_view
     rblock = made_view.reports_block(rid, reps, rcount, issue["state"], issue.get("end_kind") or "",
                                      shown_now.strftime("%Y-%m-%d"))
-    chips = issues._chip_row(issue, href=f"/issues/{rid}#iset", word=(row["turn"] or {}).get("word"),
+    chips = issues._chip_row(issue, href=f"/issues/{rid}#iset", word=(row["turn"] or {}).get("word") or row.get("ended_word"),
                              repo=repo, repo_href=f"/issues/{rid}#irepo")
     body = (head + f'<div class="wf-chipline">{chips}{shortcut_icons(row)}</div>' + big_cells(row, now=shown_now) + mslot + stage + rblock
             + fu_block(row) + decs

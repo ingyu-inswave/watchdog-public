@@ -537,6 +537,13 @@ a.logedit{flex:none;color:var(--muted);padding:8px;display:flex;
 .cs-pend,.cs-note{margin:0 0 8px;font-size:12px;line-height:1.5;color:var(--muted)}
 .chain-state .cs-pend{margin:0}
 .cs-unknown{margin-left:0}
+/* 이 쪽 이슈의 줄은 알약과 까닭 한 줄만 — 같은 말을 머리 줄 진단이 하므로 나머지는 접는다(이슈 #20018 판단 39). `#lineage` 로 오면 편다 */
+.cs-more>summary{display:inline-flex;align-items:center;gap:4px;min-height:32px;list-style:none;font-size:12px;color:var(--muted);cursor:pointer;
+  border-radius:4px}
+.cs-more>summary::-webkit-details-marker{display:none}
+.cs-more>summary:hover{color:var(--text)}
+.cs-more>summary .msr{font-size:18px;vertical-align:0}
+.cs-more[open]>summary .msr{transform:rotate(180deg)}
 .cs-retry{margin:8px 0 0}
 .cs-act .btn.sm{min-height:32px}   /* 터치 44px 는 아래 단추 꼴 블록의 coarse 줄이 같이 진다 */
 /* 상세줄 링크(리포트 내려받기·세션 대화 등)는 글자가 12px 이라 손가락 표적이
@@ -3795,13 +3802,13 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-bl>:first-child{border-top:0;border-top-left-radius:7px;border-top-right-radius:7px}
 .wf-bl>:last-child{border-bottom-left-radius:7px;border-bottom-right-radius:7px}
 .wf-more{display:inline-block;margin:7px 2px 0;font-size:12px;font-weight:600;text-decoration:none}
-/* 최근 끝남의 판정 층 셋(이슈 #2417 판단 12·22·37) — 띄울 일 남음 --warn `launch` · 후속 확인 --accent `visibility` · 끝 --muted
+/* 최근 끝남의 판정 층 셋(이슈 #2417 판단 12·22·37) — 띄울 차례 --warn `launch` · 후속 확인 --accent `visibility` · 끝 --muted
    `check_circle`. 한 카드 안의 층 머리 24px·12px. 아이콘은 행 원판 자리(20px 칸)에 16px. 데스크톱은 아래 행 칸 이름 셋이 행의
    리포트 64px · 후속 240px · 꼬리 280px 기준폭으로 선다(flex 근사 — 행 꼬리 폭이 행마다 달라 픽셀까지 맞지는 않는다) */
 .wf-layer{display:flex;align-items:center;gap:12px;box-sizing:border-box;min-height:24px;padding:2px 12px;border-top:1px solid var(--border);
   background:var(--surface-2);font-size:12px;font-weight:700;line-height:20px;color:var(--muted)}
 .wf-layer>.msr{flex:none;width:20px;font-size:16px;line-height:1;text-align:center}
-.wf-layer .nm{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-layer .nm{flex:1 0 64px;min-width:64px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}      /* 오른쪽 판이 열려 좁아지면 열 이름이 준다 — 층 이름이 먼저다(#20018) */
 .wf-layer .nm>span{font-weight:400}
 .wf-layer .ch{flex:none;font-weight:400;white-space:nowrap}
 .wf-layer.l-launch .nm b,.wf-layer.l-launch>.msr{color:var(--warn)}
@@ -3854,6 +3861,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
   .wf-row.d .wf-rep{flex:0 0 64px;text-align:right}
   .wf-row.d .wf-fl{flex:0 1 240px;min-width:0}
   .wf-row.d .wf-st{flex:0 1 280px}
+  .wf-row[data-pin-iid].d :is(.wf-rep,.wf-fl).none{display:none}      /* 고정 행에는 열 이름이 없어 「없음 없음」이 뜻 없이 꼬리만 누른다(#20018) */
   .wf-layer .ch.n{flex:0 0 64px;text-align:right}
   .wf-layer .ch.n+.ch{flex:0 1 240px;min-width:0}
   .wf-layer .ch.n+.ch+.ch{flex:0 1 280px;min-width:0}
@@ -4356,6 +4364,149 @@ dialog.lconfirm.on::backdrop{opacity:1}
 @media (prefers-reduced-motion:reduce){
   .lfold::details-content,.lfold>summary .msr,dialog.lconfirm,dialog.lconfirm::backdrop,.toast.lt{transition:none}
 }
+/* 이슈 진단(이슈 #20018 판 3, 시안 specs/2026-12-07-reserve-diagnose-mockups) — 머리 줄이 결론이고 누르면 근거가 펴진다. 줄은 격자 하나다:
+   1 결론(summary) · 2 줄 글 · 3 단추 · 4 한 일 알림 · 5 근거. 접이 상자를 `display:contents` 로 풀어 근거만 맨 아래 칸에 앉힌다 — 고치는 자리가
+   결론과 근거 사이에 서고 접어도 남는다. `::details-content` 를 모르는 브라우저는 근거가 결론 바로 아래다(동작은 같다).
+   `.dg-own` 결론이 머리, `.dg-tk` 다른 할 일이 머리, `.dg-fx` 고치는 동작이 있음, `.dg-q` 멀쩡해서 접힌 채 시작. 새 색 값 없음. 글자 16·14·12px */
+.nx-line.dg-own,.nx-line.dg-tk{gap:0 12px;align-items:start;grid-template-rows:auto auto auto auto 1fr;font-size:14px}
+.nx-line.dg-own{grid-template-columns:20px minmax(0,1fr) auto;--dg1:2}
+.nx-line.dg-tk{grid-template-columns:auto 20px minmax(0,1fr) auto;--dg1:3}
+.nx-line.dg-own>.nx-ic,.nx-line.dg-tk>.nx-ic{grid-row:1;margin-top:6px}
+.nx-line.dg-tk>.lab{grid-row:1;line-height:32px}
+.nx-line .dg-d{grid-column:var(--dg1)/-1;min-width:0}
+.dg-t{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:0 8px;min-height:32px;padding:4px 0;list-style:none;
+  cursor:pointer;border-radius:4px}
+.dg-t::-webkit-details-marker{display:none}
+.dg-t:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dg-t>.dg-c:not(.dg-inl):has(>.dg-s){display:contents}
+.dg-c{margin:0;min-width:0;font-size:15px;line-height:24px}
+.nx-line.dg-own .dg-c .dg-f,.dg-in .dg-c .dg-f,.dgn .dg-c .dg-f{font-size:16px;font-weight:600;color:var(--text)}
+.dg-s{display:block;grid-column:1/-1;font-size:14px;line-height:21px;font-weight:400;color:var(--muted)}
+.dg-c.dg-inl .dg-s{display:inline;margin-left:8px}
+.dg-m{grid-column:2;grid-row:1;display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:12px;color:var(--muted);white-space:nowrap}
+.dg-m .msr{font-size:20px;vertical-align:0;transition:transform var(--t-med) var(--ease-std)}
+.dg-t:hover .dg-m{color:var(--text)}
+.dg-d[open]>.dg-t .dg-m .msr{transform:rotate(180deg)}
+.nx-line.dg-own>.what,.nx-line.dg-tk>.what{grid-column:var(--dg1);grid-row:2}
+.nx-line.dg-own>.what:empty,.nx-line.dg-tk>.what:empty,.nx-line.dg-own>.go:empty,.nx-line.dg-tk>.go:empty{display:none}
+.nx-line.dg-own>.what>p:first-child{margin-top:0}
+.nx-line:is(.dg-own,.dg-tk)>.rk-where{margin-top:8px}      /* 저장소 칸(#20028)은 고치는 단추 바로 아래다 */
+.nx-line.dg-own>.go,.nx-line.dg-tk>.go{grid-column:calc(var(--dg1) + 1);grid-row:1/span 2;min-height:32px}
+.nx-line>.dg-note{grid-column:var(--dg1,1)/-1;grid-row:4}
+@supports selector(::details-content){
+  .nx-line .dg-d{display:contents}
+  .nx-line .dg-t{grid-column:var(--dg1);grid-row:1}
+  .nx-line .dg-d::details-content{grid-column:var(--dg1)/-1;grid-row:5;min-width:0}
+}
+/* 고치는 자리가 보이는 동안 — 단추는 「누르면 바뀌는 것」 바로 아래로 내려오고, 옵션은 그 표가 말하므로 줄 글의 옵션 줄은 물러난다 */
+.nx-line.dg-q:not(:has(>.dg-d[open])) .dg-b{display:none}
+.nx-line.dg-fx:not(.dg-q)>.go,.nx-line.dg-fx:has(>.dg-d[open])>.go{grid-column:var(--dg1)/-1;grid-row:3;justify-content:flex-start;margin:12px 0 4px}
+.nx-line.dg-fx:not(.dg-q)>.what,.nx-line.dg-fx:has(>.dg-d[open])>.what{grid-column:var(--dg1)/-1}
+.nx-line.dg-fx:not(.dg-q) p.opt,.nx-line.dg-fx:has(>.dg-d[open]) p.opt{display:none}
+.dg-rec{margin-top:8px;padding:8px 12px;background:var(--surface);border-radius:8px}
+.dg-rec b{font-weight:600}
+.dg-rec p{margin:0;white-space:pre-line}
+.dg-end{border:0;padding:0;margin:12px 0 0;min-width:0}
+.dg-end legend{padding:0;font-size:12px;font-weight:600;color:var(--muted)}
+.dg-end .opts{display:flex;flex-direction:column;margin-top:4px;border-radius:8px;background:var(--surface);border:1px solid var(--control-border);
+  overflow:hidden}
+.dg-end label{display:flex;align-items:center;gap:12px;min-height:32px;margin:0;padding:4px 12px;font-size:14px;color:var(--text);cursor:pointer}
+.dg-end label+label{border-top:1px solid var(--border)}
+.dg-end input[type=radio]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.dg-end input[type=radio]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dg-end label:has(input:checked){background:var(--sel-bg)}
+.dg-end .n{font-weight:600}
+.dg-end .d{font-size:12px;color:var(--muted)}
+.dg-end label:has(input:checked) .d{color:var(--text)}
+.dg-chg{margin-top:12px}
+.dg-chg h3{margin:0;font-size:12px;font-weight:600;color:var(--muted)}
+.dg-chg dl,.dg-ev dl{display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 12px;margin:4px 0 0}
+.dg-chg dt,.dg-ev dt{font-size:12px;line-height:21px;color:var(--muted)}
+.dg-chg dd,.dg-ev dd{margin:0;min-width:0}
+.dg-chg dd>b:not(.danger){font-weight:600}
+.nx-line .what dd.opt{margin:0;font-size:14px;color:var(--text)}
+.dg-chg dd .msr{margin-right:4px;font-size:20px;color:var(--muted);vertical-align:-5px}
+.dg-go{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 4px}
+.dg-hint{font-size:12px;color:var(--muted)}
+.dg-ev{margin:12px 0 4px;padding-top:12px;border-top:1px solid var(--border)}
+.dg-ev dl{gap:8px 12px;margin:0}
+.dg-ev dd .s{display:block;font-size:12px;line-height:18px;color:var(--muted)}
+.dg-ev .off{color:var(--warn);font-weight:600}
+.dg-ev .off .msr{font-size:20px;vertical-align:-5px}
+.dg-ev .off~.s{color:var(--text)}
+.dg-ok,.dg-none{display:flex;gap:8px;margin:0 0 8px}
+.dg-ok .msr{flex:none;font-size:20px;color:var(--ok)}
+.dg-ok b{font-weight:600;color:var(--ok)}
+.dg-in{margin-top:8px;padding-top:12px;border-top:1px solid var(--border)}
+/* 한 일과 거절 — 닫은 자리의 「취소」는 시간 제한 없이 남고 쪽을 다시 읽으면 사라진다(web/diag.js) */
+.dg-note{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;margin:8px 0 4px;padding:4px 12px;min-height:32px;
+  background:var(--ok-bg);border-radius:8px;color:var(--text)}
+.dg-note .msr{font-size:20px}
+.dg-note>.msr{color:var(--ok)}
+.dg-note.bad{background:var(--danger-bg)}
+.dg-note.bad>.msr{color:var(--danger)}
+.dg-note .t{flex:1;min-width:0}
+/* 잠긴 단추 — 줄 바탕이 `--surface-2` 라 셸의 잠긴 색이 바탕에 묻힌다 */
+.nx-line .btn.sm:is([data-dg-go],[type=button])[disabled],.dg-foot .btn.sm[disabled]{background:var(--surface);color:var(--muted);opacity:1;
+  border:1px solid var(--border);cursor:not-allowed}
+.nx-line .sr,.dgn .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* 접이(「옵션 바꿔 띄우기」)를 펴면 근거 안 띄우기 단추도 물러난다 — 위 `.go` 규칙과 같은 까닭 */
+.id-head:has(>.lfold[open])>.nx-line .dg-go form[data-launch]{display:none}
+/* 시트와 오른쪽 판의 같은 진단(`/issues/N/diag?on=now`) — 처음부터 편 채, 단추는 바닥 `.dg-foot` */
+.dgn{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 12px;align-items:start;font-size:14px;line-height:1.5;color:var(--text);
+  word-break:keep-all;overflow-wrap:anywhere;letter-spacing:0}
+.dgn>:not(.nx-ic):not(.dg-c){grid-column:1/-1}
+.dgn>.nx-ic{margin-top:2px}
+.dgn form,.dgn p{margin:0}
+.dgn .dg-ok{margin:0 0 8px}
+.dgn .dg-rec{background:var(--surface-2)}
+.dg-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.dg-foot:empty{display:none}
+.dg-foot>form,.dg-foot>.btn.sm{flex:1 1 auto;margin:0}
+.dg-foot .btn.sm,.dgn .btn.sm{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:0 12px;border-radius:8px;
+  font-size:14px;font-weight:600;line-height:1.2;white-space:nowrap}
+.dg-foot .btn.sm{width:100%}
+.dg-foot .btn.sm .msr{font-size:18px}
+.dg-foot .dg-hint{flex:1 1 100%;order:-1}
+.dgn .what .why{font-size:14px;color:var(--muted);margin-top:8px}
+.dgn .what .warnrow,.dgn .what .errrow{display:flex;gap:8px;align-items:flex-start;margin-top:8px;color:var(--warn)}
+.dgn .what .errrow{color:var(--danger)}
+.dgn .what .warnrow .t,.dgn .what .errrow .t{color:var(--text)}
+.dgn .what .pend{margin-top:8px;color:var(--muted)}
+.dgn-fail{margin:0;color:var(--muted)}
+@media (min-width:1180px){
+  /* 넓은 창에서 고칠 것이 있으면 왼쪽 고치는 자리, 오른쪽 근거 */
+  .nx-line.dg-own.dg-fx:has(>.dg-d[open]){grid-template-columns:20px minmax(0,1fr) minmax(0,1fr)}
+  @supports selector(::details-content){
+    .nx-line.dg-own.dg-fx:has(>.dg-d[open])>:is(.what,.dg-note,.go){grid-column:2}
+    .nx-line.dg-own.dg-fx .dg-d[open]::details-content{grid-column:3;grid-row:1/-1}
+    .nx-line.dg-own.dg-fx .dg-d[open]>.dg-ev{margin:4px 0 4px 12px;padding:0 0 0 24px;border-top:0;border-left:1px solid var(--border)}
+  }
+}
+@media (pointer:coarse){
+  .cs-more>summary{min-height:44px}
+  .dg-t{min-height:44px;padding:8px 0}
+  .nx-line.dg-own>.nx-ic,.nx-line.dg-tk>.nx-ic{margin-top:10px}
+  .nx-line.dg-tk>.lab{line-height:40px}
+  .dg-end label{min-height:56px;padding:8px 12px}
+  .dg-end input[type=radio]{width:20px;height:20px}
+  .dg-foot .btn.sm,.dgn .btn.sm{min-height:48px}
+}
+@media (max-width:700px){
+  /* 폰 — 아이콘 옆은 결론 첫 문장뿐이고 그 아래는 모두 왼쪽 끝에서 시작한다 */
+  .nx-line.dg-own,.nx-line.dg-tk{grid-template-columns:20px minmax(0,1fr);grid-template-areas:none;--dg1:1}
+  .nx-line.dg-own>.nx-ic,.nx-line.dg-tk>.nx-ic{grid-area:1/1}
+  .nx-line:is(.dg-own,.dg-tk)>:is(.what,.dg-note,.go){grid-column:1/-1}
+  .nx-line:is(.dg-own,.dg-tk)>.what{grid-row:2}
+  .nx-line:is(.dg-own,.dg-tk)>.go{grid-row:3;margin:8px 0 4px;justify-content:flex-start}
+  .nx-line .dg-t,.nx-line .dg-d{grid-column:1/-1}
+  .nx-line .dg-d>.dg-t .dg-c:not(:has(>.dg-f)),.nx-line .dg-d>.dg-t .dg-c .dg-f{display:block;padding-left:32px}
+  .nx-line .dg-d>.dg-t .dg-c.dg-inl{padding-left:32px}
+  .nx-line .dg-d>.dg-t .dg-c.dg-inl .dg-f{display:inline;padding-left:0}
+  .nx-line .dg-go>.btn.sm{flex:1 1 auto}
+  .nx-line .dg-go>.dg-hint{flex:1 1 100%}
+}
+@media (prefers-reduced-motion:reduce){.dg-m .msr{transition:none}}
 /* 알림함 이슈별 묶음(이슈 #1327 2라운드) — 머리 행은 「지금」 행(.nx-row) 그대로다. 묶음 안 알림 행은 머리 글 자리
    (아이콘 20px + 간격 12px)만큼 들여 「이 이슈의 알림」으로 읽히게 한다. 할 일 없는 묶음은 흐린 한 줄(summary)로 접힌다 */
 .ngrp{border-top:1px solid var(--border)}
@@ -5051,7 +5202,23 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
   .sd-body .rp-info.sd-x dt{color:var(--muted);font-size:12px;line-height:21px}
   .sd-body .rp-info.sd-x dd{margin:0}
   .sd-body .rp-info.sd-x p{margin:0}
+  .sd-m.rp-dup{display:none}
+  /* 시트 아래 여백까지 덮는다 — 안 덮으면 긴 진단의 글이 바닥 단추 밑으로 비친다 */
+  .sheet.sdet:has(.sd-foot>.dg-foot:not(:empty)){padding-bottom:0}
+  .sheet.sdet:has(.sd-foot>.dg-foot)>.sd-body{padding-bottom:0}
+  .sd-foot:has(>.dg-foot){padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
 }
+/* 누를 때 받는 덧줄(이슈 #20018 판 3, web/rowpanel.js `lateFetch`) — 진단의 표는 판·시트 덧줄 표(56px)가 아니라 제 폭을 쓴다. 바닥이 비면 바닥
+   칸도 없고, 행의 꼬리가 결론과 같은 말이면 꼬리를 감춘다(`rp-dup`) */
+.rp-late.rp-late .dgn :is(.dg-chg,.dg-ev) dl{grid-template-columns:72px minmax(0,1fr)}
+.rp-late.rp-late .dgn .dg-chg dl{margin-top:4px}
+.rp-late.rp-late .dgn .dg-ev dl{gap:8px 12px}
+.rp-late.rp-late .dgn p.dg-ok{margin-bottom:8px}
+.rp-row[data-gone]{display:none}
+.rp-late .dgn-fail+.btn{margin-top:8px}
+.rp-ptail.rp-dup{visibility:hidden}
+:is(.rp-pfoot,.sd-foot)>.dg-foot{margin-top:0}
+:is(.rp-pfoot,.sd-foot):has(>.dg-foot:empty){display:none}
 /* 결정 판(이슈 #2349 Task 4, decision_panel.py) — 데스크톱 오른쪽 판과 폰 상세 시트 둘 다에서 쓰인다. 라디오·체크는 감싸는
    `<label class="dp-opt">` 한 줄(판은 복제본이라 id·for 를 못 쓴다), 고른 보기 머리는 굵게, 현 상태 유지를 켜면 위 물음이 흐려진다(.off) */
 .dp{margin:0}

@@ -40,6 +40,14 @@ def info(html):
     return f'<div class="rp-info" hidden>{html}</div>' if html else ""
 
 
+def late(path, text, iid):
+    """판 덧줄 가운데 눌렀을 때 받아 채울 자리(이슈 #20018 판 3, web/rowpanel.js `fetchLate`) — 이슈 진단 조각. `path` 는 접두 없는 콘솔 경로,
+    `text` 는 받는 동안의 글이다. 조각의 바닥 단추(`.dg-foot`)가 이 행의 주 동작이 되므로 `acts` 에 주 동작을 두지 않는다. 판이 열린
+    동안 목록이 다시 그려져도 판을 다시 짓지 않고, 행이 사라져도 닫지 않는다 — 닫은 자리의 「취소」가 거기 있다."""
+    return (f'<div class="rp-late" data-rp-src="{ui.esc(ui.addr(path))}" data-rp-iid="{int(iid)}" aria-live="polite">'
+            f'<p class="dgn-fail">{ui.esc(text)}</p></div>')
+
+
 def row(*, key, icon, title_html, tail_html, acts_html="", info_html="", cls="", attrs="", icon_html=None, href=""):
     """두 줄 행 하나. `title_html`·`tail_html`·`acts_html` 은 이미 이스케이프된 HTML 이다.
     `icon_html` 을 주면 그것이 머리 아이콘 자리에 선다(갈래 색을 품은 아이콘 등).

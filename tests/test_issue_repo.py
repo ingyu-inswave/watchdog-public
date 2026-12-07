@@ -304,7 +304,7 @@ def test_저장소_판정은_쪽마다_한_번이다(w, monkeypatch):
 def test_저장소를_못_재도_상세는_선다(w, monkeypatch):
     monkeypatch.setattr(repo_state, "judge_all", lambda conn, **kw: 1 / 0)
     html = detail(issue(w, "repo:bb"))
-    assert where(html) is None and ' id="irepo"' not in html and "띄울 차례" in text(part(html, "line"))
+    assert where(html) is None and ' id="irepo"' not in html and "아직 안 띄웠다" in text(part(html, "line"))
 
 
 def test_팀으로_올리기는_고른_뒤_다시_그리는_자리_안에_있다(w, monkeypatch):

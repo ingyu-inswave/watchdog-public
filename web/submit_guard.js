@@ -26,6 +26,7 @@ function launchBusy(f,stop){
   var who=(cur?cur+'회차 세션':'세션')+(bg?'('+bg+')':'');
   var t=stop?who+'을 멈추고 '+n+'회차를 띄우는 중 — 길면 35초':n+'회차를 띄우는 중 — 길면 20초';
   ln.dataset.busy='1';ln.setAttribute('aria-busy','true');
+  var dg=ln.querySelector('.dg-d');if(dg)dg.remove();      /* 결론은 누르기 전 이야기다(이슈 #20018 판 3) */
   var what=ln.querySelector('.what');
   if(what){what.textContent='';var p=document.createElement('p');p.textContent=t;what.appendChild(p)}
   var ic=ln.querySelector('.nx-ic');

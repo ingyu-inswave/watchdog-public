@@ -36,7 +36,8 @@ def _mk(conn, *status, state="open", sessions=0, tags="", **kw):
 
 
 def _txt(h):
-    return [re.sub(r"<[^>]+>", "", p) for p in re.findall(r"<p[^>]*>(.*?)</p>", h.split('class="what"')[1], re.S)]
+    """결론 두 문장."""
+    return re.findall(r'<span class="dg-[fs]">(.*?)</span>', h)
 
 
 @pytest.mark.parametrize("state", ["hold", "doing"])
@@ -73,7 +74,7 @@ def test_close_line_offers_close_and_no_launch(conn, alive):                    
     assert _txt(line) == ["다 끝났는데 안 닫혔다 — 3판 모두 끝남",
                           "남은 판도 예약도 없어 저절로 돌지 않는다. 결과를 보고 닫는다"]
     assert not _launch_forms(line) and f'action="/issues/{i}/state"' in line and 'name="state" value="done"' in line
-    assert "> 닫기</button>" in line and fold
+    assert "완료로 닫기" in line and fold
 
 
 def test_event_reservation_line(conn, alive):                                         # noqa: F811
@@ -93,12 +94,12 @@ def test_blocked_launch_line_never_ran(conn, alive):                            
     i = _mk(conn, tags=tracker.NO_LAUNCH_TAG)
     tracker.add_log(conn, i, "[발사 실패] launch-blocked: 프리플라이트 실패 — x — 사람 차례")
     line, _f = _head(conn, i)
-    assert _txt(line)[0] == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "보류 중" not in line
-    assert "관제소가 띄우다 실패했다: launch-blocked" in line
+    assert _txt(line)[0] == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "보류" not in line
+    assert "launch-blocked: 프리플라이트 실패" in line[line.index('class="dg-rec"'):]
     assert len(_launch_forms(line)) == 1 and "멈춤" not in line
     tracker.update(conn, i, state="hold")
     line, _f = _head(conn, i)
-    assert "보류 중 — 띄우면 보류가 풀린다" in line and "띄울 차례" not in line
+    assert _txt(line)[0].startswith("보류 — ") and "띄울 차례" not in line
 
 
 def test_landed_line_does_not_fill_the_launch_button(conn, alive):                    # noqa: F811
@@ -111,7 +112,8 @@ def test_landed_line_does_not_fill_the_launch_button(conn, alive):              
     line, _f = _head(conn, i)
     assert _txt(line)[:2] == ["닫을지 정할 차례 — 머지는 들어갔다",
                               f"{_day(-8)[5:]} 10:30 에 머지된 뒤 열려 있다. 저절로 다시 돌지 않는다"]
-    assert len(_launch_forms(line)) == 1 and 'class="btn sm"' not in line
+    (_a, _at, form), = _launch_forms(line)
+    assert 'class="btn sm"' not in form and "다시 띄우기" in form          # 채운 단추는 닫기다
 
 
 def test_open_decision_and_report_still_come_first(conn, alive):                      # noqa: F811
@@ -123,7 +125,7 @@ def test_open_decision_and_report_still_come_first(conn, alive):                
 def test_unknown_registry_never_says_past_or_close(conn, alive):                      # noqa: F811
     for st in (f"기다림 {_day(-3)} — 재기", "끝남 abc1234"):
         line, _f = _head(conn, _mk(conn, st), registry=(None, "등록부 깨짐"))
-        assert "지난 예약" not in line and "안 닫혔다" not in line and "세션 상태를 못 읽었다" in line
+        assert "지난 예약" not in line and "안 닫혔다" not in line and "세션이 살았는지 못 읽었다" in line and "<form" not in line
 
 
 def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):         # noqa: F811
@@ -132,7 +134,7 @@ def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):   
     tracker.add_log(conn, kid, "[발사 실패] launch-blocked: 프리플라이트 실패 — x")
     tracker.update(conn, root, state="done")
     line, _f = _head(conn, root)
-    assert "지금 할 일 없음 — 완료" in line and not _launch_forms(line)
+    assert _txt(line)[0].startswith("끝났다 — ") and not _launch_forms(line)
 
 
 # ── 머리 알약과 칩 ────────────────────────────────────────────────────────────
@@ -147,3 +149,14 @@ def test_head_pill_and_chip_use_the_list_word(conn, alive, status, word):       
     sub = h.split('<div class="id-sub">')[1].split("</span>")
     assert word in "".join(sub[:2]) and "보류" not in "".join(sub[:2])
     assert f'<span class="k">상태</span> {word}</a>' in h
+
+
+def test_head_pill_after_a_normal_round_end(conn, alive):                             # noqa: F811
+    """회차가 보통으로 끝난 진행 이슈는 알약도 「띄울 차례」다(결정 20018.5). 안 돈 이슈와 세션을 못 읽은 때는 저장된 상태다."""
+    i, never = _mk(conn, state="doing", sessions=2), _mk(conn, state="doing")
+    conn.commit()
+    for iid, live, want in ((i, set(), "띄울 차례"), (i, None, "진행"), (never, set(), "진행")):
+        st = issues.chain_state.build(conn, iid, live=live)
+        assert st["open"][0]["kind"] == "idle", st["open"]
+        pill = issues._head_pill(st, tracker.get(conn, iid))
+        assert want in pill and ("진행" in pill) == (want == "진행"), pill

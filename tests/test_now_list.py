@@ -103,6 +103,7 @@ def _rows(h):
 
 def _strip_hidden(row):
     """행 html 에서 숨은 `.rp-acts`·`.rp-info` 를 걷는다(그 둘은 판의 몫이다)."""
+    row = re.sub(r'<div hidden><form[^>]*data-sw="resume".*?</form></div>', "", row, flags=re.S)      # 오른쪽 밀기가 보낼 폼
     for cls in ("rp-acts", "rp-info"):
         while f'<div class="{cls}" hidden>' in row:
             s = row.index(f'<div class="{cls}" hidden>')
@@ -181,12 +182,14 @@ def test_stall_row_keeps_swipes_and_lines():
     (tag, row), = _rows(_render(_m([_stall(890, "cut")])))
     assert 'data-swipe-l="archive"' in tag and 'data-swipe-r="resume"' in tag
     assert row.count('data-sw="archive"') == 1 and row.count('data-sw="resume"') == 1
-    for s in ("이어 실행", "보관", "발사 준비 화면", 'href="/issues/890#launch"', "pause_circle", "이슈 열기"):
-        assert s in row, s
+    acts = row[row.index('<div class="rp-acts" hidden>'):row.index('data-sw="resume"')]
+    assert re.findall(r"</span> ([^<]+)</(?:button|a)>", acts) == ["보관", "보류로", "이슈 열기"] and "data-rp-primary" not in row
+    assert "pause_circle" in row and "data-rp-full" in tag
+    assert 'data-rp-src="/issues/890/diag?on=now" data-rp-iid="890"' in row      # 진단은 누를 때 받는다
     tail = re.search(r'<div class="rp-tail">(.*?)</div>', row).group(1)
     assert 'st-bad">멈춤<' in tail and "마지막 세션 10-02 09:00" in tail and "<b" in tail   # 7일 넘으면 굵게
     (tag, row), = _rows(_render(_m([_stall(893, "next", 3 * 60)])))
-    assert 'data-swipe-l="park"' in tag and "대기로" in row and "닫기" in row and "check_circle" in row
+    assert 'data-swipe-l="archive"' in tag and "대기로" not in row and "닫기" not in row
 
 
 def test_fail_row_confirm_and_danger(monkeypatch):

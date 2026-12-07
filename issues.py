@@ -471,6 +471,9 @@ def _proposed_dep_chips(iid, proposed):
         for d in deps)
 
 
+STATE_TO = {"open": "열림으로", "doing": "진행으로", "hold": "보류로", "done": "완료로"}
+
+
 def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
     """행 메뉴(⋯, `.` 키) 한 벌 — 이슈 목록 행(`issue_rows`)과 작업 흐름 행(`flow_view.render_list`)이 같이 쓴다
     (이슈 #1082). 항목은 전부 기존 엔드포인트(state·next·archive·pin)다. `reorder` 면 옮기기 넷을 끝에 단다
@@ -485,8 +488,8 @@ def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None):
     _au = r.get("archived_until") or ""
     # 조사(으로/로)는 받침 규칙이라 상태 라벨에 붙여 못 만든다 —
     # "완료으로" 가 된다. 라벨을 통째로 든다.
-    state_to = {"open": "열림으로", "doing": "진행으로",
-                "hold": "보류로", "done": "완료로"}
+    # 보류를 여는 것은 푸는 것이다 — 회차가 있었으면 진행, 없으면 열림으로 간다(`tracker.released_state`, 이슈 #20018).
+    state_to = {**STATE_TO, "open": "보류 풀기"} if st == "hold" else STATE_TO
     items = ""
     # 완료가 맨 위(이슈 #240 E3-8 — 폰은 ✓ 이 숨어 이 메뉴가 완료의
     # 유일한 길이라, 가장 잦은 전이를 첫 항목에 둔다). 나머지는 STATES
@@ -1293,13 +1296,14 @@ def _is_resv(r):
 
 
 def _turn_text(r):
-    """행의 상태 이름을 대신할 글 — 예약·지난 예약·닫을 차례·끊김과 예약이 멈춘 보류(`chain_state.row_text`), 그 밖은 "". 예약이지만
+    """행의 상태 이름을 대신할 글 — 예약·지난 예약·닫을 차례·끊김·회차가 보통으로 끝난 띄울 차례와 예약이 멈춘 보류(`chain_state.row_text`), 그 밖은 "". 예약이지만
     사슬의 다른 이슈가 돌아 예약 구획에 안 선 행은 저장된 상태 이름 뒤에 그 낱말을 잇는다(「진행 · 예약 12-13」)."""
     import flow
     t = r.get("_turn") or {}
     if r["state"] != "done" and t.get("kind") in flow.TURN_RESV and not _is_resv(r):
         return f'{tracker.STATE_LABEL.get(r["state"], r["state"])} · {t["word"]}'
-    if r["state"] == "done" or not (t.get("kind") in flow.TURN_RESV + flow.TURN_ME or (t.get("kind") == "held" and t["short"])):
+    if r["state"] == "done" or not (t.get("kind") in flow.TURN_RESV + flow.TURN_ME or chain_state.round_ended(t)
+                                or (t.get("kind") == "held" and t["short"])):
         return ""
     return chain_state.row_text(t)
 
@@ -2701,7 +2705,8 @@ def _current_handoff(iid):
 
     그 뒤에 닫기 줄(`[완료]`·`[절단]`·`[인계]` — `tracker.END_KINDS` 머리)이 있으면 그 인계문은 이미 지나간 회차라 None 이다
     (닫힌 이슈를 다시 열어 띄운 발사가 옛 인계를 「이번 회차」로 받지 않게). 조회 실패는 None — 회차 절이 없어도 발사는
-    된다(`_logs_block` 과 같은 격리 원칙). 본문은 로그에 저장된 그대로라 줄바꿈이 산다."""
+    된다(`_logs_block` 과 같은 격리 원칙). 본문은 로그에 저장된 그대로라 줄바꿈이 산다.
+    화면에서 닫았다가 취소한 줄(`UNDO_LOG` 바로 앞의 `CLOSE_LOG_TAIL` 줄)은 닫기로 치지 않는다 — 회차가 이어진다(이슈 #20018)."""
     try:
         conn = tracker.connect()
         try:
@@ -2711,8 +2716,15 @@ def _current_handoff(iid):
     except sqlite3.Error:
         return None
     ends = tuple(f"[{k}]" for k in tracker.END_KINDS)
+    undone = 0                              # 아직 짝을 못 만난 취소 줄
     for e in entries:                       # 최근이 위
         text = e["text"] or ""
+        if text == UNDO_LOG:
+            undone += 1
+            continue
+        if undone and text.startswith(ends) and text.endswith(CLOSE_LOG_TAIL):
+            undone -= 1
+            continue
         # 「[인계] 잔여를 후속 #N 로 넘김」 은 후속을 딴 기록이지 닫기 줄이 아니다(부모를 안 닫는 길도 쓴다).
         if text.startswith(ends) and not text.startswith(HANDOFF_MOVED_PREFIX):
             return None
@@ -3611,6 +3623,14 @@ CHAIN_KIND_PILL = {"broken": ("bad", "warning"), "ask": ("warn", ""), "past": ("
                    "wait": ("acc", "event"),
                    "close": ("warn", "check_circle")}
 
+
+def chain_pill(o):
+    """사슬 갈래 → 알약 (색, 아이콘). 쉬는 이슈는 회차가 돌았으면 사람이 띄울 차례라 눈에 띄고, 아직 안 띄웠으면 회색이다."""
+    if chain_state.round_ended(o):
+        return "warn", "play_arrow"
+    return CHAIN_KIND_PILL.get(o["kind"], ("idle", ""))
+
+
 # 계보 카드 상태 블록(이슈 #1964, 시안 `specs/2026-11-19-lineage-card-mockups/decisions.md`)의 낱말과 꼴.
 CHAIN_RAW_MAX = 400                         # 「기록 원문」에 그대로 보이는 글자 수(판단 12) — 넘으면 기록 딥링크
 CHAIN_RAW_MORE = "… 기록에서 전체 보기"
@@ -3634,6 +3654,7 @@ def chain_retry_path(iid):
     두 번째 누름도 새로 받는다(#1964 리뷰)."""
     return f"/issues/{int(iid)}?again={time.time_ns() // 1_000_000}#lineage"
 CHAIN_SESS_LINK = "세션 보기·종료"
+CHAIN_MORE = "기록과 이어 가는 길"
 HANDOFF_NAME = "HANDOFF.md"
 
 
@@ -3727,6 +3748,7 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
       `/issues/N#lineage` 링크(판단 17).
     - 「기록 원문」은 `raw`(`chain_raw_lines`)에 원래 줄이 있으면 400자까지(판단 12·13). 「다시」는 터미널 괄호를 title 로(14),
       HANDOFF.md 낱말이 링크이고(19), 다시 줄이 HANDOFF 머리로 시작하지 않을 때만 「인계 HANDOFF.md」 줄을 둔다.
+    - 이 쪽 이슈는 알약과 까닭 한 줄만 보이고 나머지는 접이 `.cs-more` 안이다(이슈 #20018 판단 39, `web/lineage.js` 가 `#lineage` 로 오면 편다).
     - 이 쪽 이슈가 끊김·쉬는 중이면 띄우기 자리(`_chain_act_slot`, 판단 3), 도는 중이면 세션 칸 링크(판단 9).
     - `err`(판정 예외 한 줄)가 있으면 실패 상자와 「다시 받기」(판단 23). 세션 모름 줄 뒤에도 「다시 받기」(판단 24).
     사슬이 다 닫혔거나 `state` 가 없으면 ''. act=False 면 띄우기 자리를 그리지 않는다(조정 이슈)."""
@@ -3741,7 +3763,7 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
     lone = len(state["open"]) == 1 and state["open"][0]["id"] == iid
     out = ""
     for o in state["open"]:
-        kind, ic = CHAIN_KIND_PILL.get(o["kind"], ("idle", ""))
+        kind, ic = chain_pill(o)
         mine = o["id"] == iid
         who = ""
         if not lone:
@@ -3752,20 +3774,23 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
         out += (f'<div class="cs-line" data-kind="{ui.esc(o["kind"])}"><p class="cs-head">{who}'
                 f'{ui.pill(kind, o["word"], ic=ic)} <span class="cs-why">{ui.esc(o["why"])}</span>'
                 + (f' <span class="cs-when">({ui.esc(when)})</span>' if when else "") + '</p>')
+        more = ""
         if o.get("miss"):                                    # 갈래와 무관 — CLI(`format_chain`)와 같은 조건
-            out += f'<p class="cs-sub"><span class="cs-k">기록 원문</span> {_chain_raw_html(o, raw)}</p>'
+            more += f'<p class="cs-sub"><span class="cs-k">기록 원문</span> {_chain_raw_html(o, raw)}</p>'
         with_handoff = False
         if o.get("restart"):
             body, title, with_handoff = _restart_html(o, known)
             tip = f' title="{ui.esc("터미널: " + title)}"' if title else ""
-            out += f'<p class="cs-sub"{tip}><span class="cs-k">다시</span> {body}</p>'
+            more += f'<p class="cs-sub"{tip}><span class="cs-k">다시</span> {body}</p>'
         if o.get("handoff") and not with_handoff:
-            out += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"])}</p>'
+            more += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"])}</p>'
         if mine and o["kind"] == "run":
-            out += f'<p class="cs-sub"><a href="#sessions">{CHAIN_SESS_LINK}</a></p>'
+            more += f'<p class="cs-sub"><a href="#sessions">{CHAIN_SESS_LINK}</a></p>'
         elif mine and act and o["kind"] in CHAIN_ACT_KINDS and not state.get("live_unknown"):
-            out += _chain_act_slot(o["id"])
-        out += "</div>"
+            more += _chain_act_slot(o["id"])
+        if mine and more:                                    # 머리 줄 진단이 같은 말을 한다(이슈 #20018 판단 39)
+            more = (f'<details class="cs-more" data-fresh-ok><summary>{ui.icon("expand_more")} {CHAIN_MORE}</summary>{more}</details>')
+        out += more + "</div>"
     if state.get("live_unknown"):
         retry = f' · <a href="{ui.base()}{chain_retry_path(iid)}">{CHAIN_RETRY}</a>' if iid is not None else ""
         out += f'<p class="cs-sub cs-unknown">{ui.esc(chain_state.UNKNOWN_LINE)}{retry}</p>'
@@ -3841,7 +3866,7 @@ def _chain_member_pill(state, r):
     o = next((x for x in (state or {}).get("open") or () if x["id"] == r["id"]), None)
     if o is None or r["state"] == "done":
         return _pill_for(r)
-    kind, ic = CHAIN_KIND_PILL.get(o["kind"], ("idle", ""))
+    kind, ic = chain_pill(o)
     return ui.pill(kind, o["word"], ic=ic)
 
 
@@ -3849,9 +3874,11 @@ TURN_PILL_KINDS = ("broken", "past", "close", "resv", "wait")       # 머리 알
 
 
 def _turn_of(state, row):
-    """이 이슈가 목록에서 예약·지난 예약·닫을 차례·끊김으로 불리면 그 사슬 판정(`chain_state.build` 의 열린 구성원), 아니면 None."""
+    """이 이슈가 목록에서 예약·지난 예약·닫을 차례·끊김·띄울 차례(회차가 보통으로 끝남)로 불리면 그 사슬 판정(`chain_state.build` 의 열린 구성원), 아니면 None."""
     o = next((x for x in (state or {}).get("open") or () if x["id"] == row["id"]), None)
-    return o if o is not None and row["state"] != "done" and o["kind"] in TURN_PILL_KINDS else None
+    if o is None or row["state"] == "done":
+        return None
+    return o if o["kind"] in TURN_PILL_KINDS or chain_state.round_ended(o) else None
 
 
 def _head_pill(state, row):
@@ -3859,7 +3886,7 @@ def _head_pill(state, row):
     o = _turn_of(state, row)
     if o is None:
         return _pill_for(row)
-    kind, ic = CHAIN_KIND_PILL[o["kind"]]
+    kind, ic = chain_pill(o)
     return ui.pill(kind, o["word"], ic="" if ic == "warning" else ic)      # 상세 안 경고 아이콘은 계보 카드 하나다(#1964 판단 30)
 
 
@@ -4938,7 +4965,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
                         + toast + repo_note + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
                         + f"<script>{ui.REPOPICK_JS}</script><script>{ui.MERGE_BAND_JS}</script>"
-                        + f"<script>{ui.LAUNCH_JS}</script><script>{ui.REQ_CARD_JS}</script>"
+                        + f"<script>{ui.LAUNCH_JS}</script><script>{ui.DIAG_JS}</script><script>{ui.REQ_CARD_JS}</script>"
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script>"
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
                         + f"<script>{ui.TALKMEDIA_JS}</script>"
@@ -5648,27 +5675,115 @@ def handle_update(iid, form):
     return 200, "", back
 
 
+CLOSED_AS = {"완료": "완료로 닫았다", "절단": "절단으로 닫았다", "인계": "인계로 닫았다"}      # `tracker.END_KINDS` → 화면 글
+CLOSE_LOG_TAIL = "] 화면에서 닫음"           # 앞은 `[` 과 종료 유형 — `_current_handoff` 가 취소 줄과 짝을 짓는다
+UNDO_LOG = "[닫기 취소] 화면에서 되돌림"
+
+
+def _last_close(conn, iid):
+    """마지막 닫기 사건 번호(글), 마지막이 다시 열기거나 없으면 "". 닫은 시각(`done_at`)을 안 쓰는 까닭: 팀 이슈는 동기화가
+    그 칸을 서버 값으로 덮어, 닫고 몇 초 뒤의 취소가 남의 닫기로 보인다. 이 사건 표는 이 관제소만 쓴다."""
+    r = conn.execute("SELECT id, kind FROM session_event WHERE issue_id=? AND kind IN ('close','reopen')"
+                     " ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
+    return str(r["id"]) if r is not None and r["kind"] == "close" else ""
+
+
+def _state_json(code, ok, said, **more):
+    """상태 폼의 `fmt=json` 답 — (코드, 글, "")."""
+    return code, json.dumps({"ok": ok, "said": said, **more}, ensure_ascii=False), ""
+
+
+def _state_refused(iid, as_json, code, title, why):
+    """아무것도 안 바꾼 까닭 한 벌 — JSON 이면 `{"ok": false, "said"}`, 아니면 경고 화면."""
+    if as_json:
+        return _state_json(code, False, f"{title} — {why}")
+    back = "" if code == 404 else _back_card(iid)
+    return code, ui.page("이슈", ui.alert(title, why) + back, active="/issues"), ""
+
+
+def _state_stale(iid, as_json, row):
+    """그새 다른 곳에서 바뀌었다(409). 지금 무엇인지 말한다."""
+    if row is None:
+        return _state_refused(iid, as_json, 404, "없는 이슈다", "그새 지워졌을 수 있다. 아무것도 바꾸지 않았다.")
+    now = tracker.STATE_LABEL.get(row["state"], row["state"])
+    return _state_refused(iid, as_json, 409, "그새 바뀌었다", f"지금은 「{now}」다. 아무것도 바꾸지 않았다.")
+
+
+def _state_session_refusal(iid, as_json, was, to, route, closing):
+    """세션이 부른 상태 폼의 거절(보류 걸기, 사람 완료 길) — 사람이면 None. 다른 거절보다 늘 먼저 본다."""
+    if why := _session_hold_refusal(iid, was, to):
+        return _state_json(409, False, why) if as_json else _hold_refused_page(iid, why)
+    refused = _session_close_refusal(iid, route) if closing else None
+    if refused is not None and as_json:
+        return _state_json(409, False, f"세션은 이 길로 이슈를 닫지 못한다 — issue-close {iid} 를 쓴다")
+    return refused
+
+
 def handle_state(iid, form):
+    """POST /issues/<id>/state — 상태 한 칸.
+
+    `state` 만 오면(행 메뉴, 목록, 달력) 성공도 실패도 `back` 으로 302 다. 진단의 닫기는 칸을 더 싣는다(이슈 #20018 판 3).
+
+    - `end` 는 종료 유형(`tracker.END_KINDS`), `was` 는 화면을 그릴 때의 상태다. 모르는 종료 유형은 400, 그새 바뀐 상태와
+      이미 닫힌 이슈를 또 닫는 것은 409 이고 아무것도 안 쓴다. `end` 로 닫으면 로그 「[완료] 화면에서 닫음」이 함께 남는다.
+    - `fmt=json` 이면 `{"ok", "said", "undo"}` 로 답한다. `undo` 는 `end` 로 닫을 때만 있고, 그대로 되보낼 폼 칸이다(`_undo_close`).
+      거절은 `{"ok": false, "said"}`, 판 밖 등록 경고가 서면 `{"ok": false, "page": true}` — 화면이 같은 폼을 보통으로
+      보내 경고 화면을 거친다."""
+    if _f(form, "undo") == "1":
+        return _undo_close(iid, form)
     back = safe_back(_f(form, "back"))
     new_state = _f(form, "state")
-    unblocked = []
+    end = _f(form, "end")
+    as_json = _f(form, "fmt") == "json"
+    checked = as_json or "end" in form or "was" in form
+    unblocked, undo, said = [], None, ""
     try:
         conn = tracker.connect()
         try:
             prev = tracker.get(conn, iid)
-            if why := _session_hold_refusal(iid, prev and prev["state"], new_state):
-                return _hold_refused_page(iid, why)
+            prev_state = prev["state"] if prev is not None else None
+            refused = _state_session_refusal(iid, as_json, prev_state, new_state, "상태 폼(/issues/<N>/state)",
+                                             new_state == "done" and prev_state not in (None, "done"))
+            if refused is not None:
+                return refused
+            if checked:
+                if prev is None:
+                    return _state_stale(iid, as_json, None)
+                if new_state not in tracker.STATES:
+                    return _state_refused(iid, as_json, 400, "모르는 상태다", "아무것도 바꾸지 않았다.")
+                if "end" in form and (end not in tracker.END_KINDS or new_state != "done"):
+                    return _state_refused(iid, as_json, 400, "끝난 방식이 맞지 않다",
+                                          "닫을 때 완료·절단·인계 가운데 하나를 고른다. 아무것도 바꾸지 않았다.")
+                if _f(form, "was", prev_state) != prev_state or new_state == prev_state == "done":
+                    return _state_stale(iid, as_json, prev)
             if new_state == "done":
-                if prev is not None and prev["state"] != "done":
-                    refused = _session_close_refusal(iid, "상태 폼(/issues/<N>/state)")
-                    if refused is not None:
-                        return refused
                 warn = _register_ask_gate(conn, iid, form, "state")
                 if warn is not None:
-                    return warn
-            if new_state == "open" and prev is not None and prev["state"] == "hold":
+                    return (200, json.dumps({"ok": False, "page": True}), "") if as_json else warn
+            if new_state == "open" and prev_state == "hold":
                 new_state = tracker.released_state(conn, iid)
-            ok = tracker.update(conn, iid, state=new_state)
+            if not checked:
+                ok = tracker.update(conn, iid, state=new_state)
+            else:
+                # 읽은 뒤 바뀐 것까지 조건부 쓰기가 막는다. 상태와 로그는 한 트랜잭션이다 — 하나만 남지 않는다.
+                ok = tracker.update(conn, iid, state=new_state, expect={"state": prev_state}, commit=False,
+                                    **({"end_kind": end} if end else {}))
+                if not ok:
+                    return _state_stale(iid, as_json, tracker.get(conn, iid))
+                if end:
+                    tracker.add_log(conn, iid, f"[{end}{CLOSE_LOG_TAIL}", commit=False)
+                if new_state == "done":
+                    said = CLOSED_AS.get(end, "닫았다")
+                    dropped = [t for t in (prev["tags"] or "").split(",") if t in tracker.WAIT_TAGS_DROPPED_ON_DONE]
+                    if end:      # 종료 유형 없이 닫으면 로그 줄이 없어 취소 줄이 짝을 잃는다
+                        undo = {"undo": "1", "state": prev_state, "tags": ",".join(dropped),
+                                "rank": "" if prev["rank"] is None else str(prev["rank"]),
+                                "closed": _last_close(conn, iid), "as": end}
+                elif prev_state == "hold" and _f(form, "state") == "open":
+                    said = f"보류를 풀었다 — {STATE_TO[new_state]} 갔다"
+                else:
+                    said = f"{STATE_TO[new_state]} 바꿨다"
+                conn.commit()
             if ok:
                 import sessionlist  # 함수 안 — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
                 sessionlist.drop_list_cache()
@@ -5684,9 +5799,65 @@ def handle_state(iid, form):
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return _db_fail(e)
+        return _state_db_fail(e, as_json)
     if unblocked:
         _emit_unblocked(unblocked, iid)
+    if as_json:
+        return _state_json(200, True, said, undo=undo)
+    return 200, "", back
+
+
+def _state_db_fail(e, as_json):
+    if as_json:
+        return _state_json(500, False, f"저장하지 못했다 — 아무것도 바뀌지 않았다({str(e) or e.__class__.__name__})")
+    return _db_fail(e)
+
+
+def _undo_close(iid, form):
+    """상태 폼의 `undo=1` — 방금 닫은 것을 취소한다(이슈 #20018 판 3). 칸은 닫기 답의 `undo` 그대로다: `state` 닫기 전 상태,
+    `tags` 닫을 때 떨어진 태그, `rank` 닫기 전 순위, `closed` 닫기 사건 번호(`_last_close`),
+    `as` 그때 고른 끝난 방식(빈 칸은 폼에서 빠진다). 방식까지 보는 까닭: 팀 동기화는 닫기 사건을 안 남겨, 팀원이 다시 열고 다르게 닫은 것을
+    사건 번호만으로는 못 가른다(같은 방식으로 다시 닫은 것은 못 가른다).
+
+    이슈가 아직 그 닫기로 닫혀 있을 때만 되살린다(아니면 409). 화면이 보낸 값이라 다시 거른다 — 모르는 상태나 순위는 400,
+    닫기가 떼는 태그(`tracker.WAIT_TAGS_DROPPED_ON_DONE`) 밖의 것은 버린다. 닫은 뒤 붙은 태그와 새로 매긴 순위는 남는다.
+    종료 유형은 `tracker.update` 가 비운다 — 닫기 전 이슈에는 종료 유형이 없다."""
+    back = safe_back(_f(form, "back"))
+    as_json = _f(form, "fmt") == "json"
+    to, rank, closed = _f(form, "state"), _f(form, "rank"), _f(form, "closed")
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.get(conn, iid)
+            refused = _state_session_refusal(iid, as_json, row["state"] if row is not None else None, to,
+                                             "닫기 취소(/issues/<N>/state undo=1)", True)
+            if refused is not None:
+                return refused
+            if (to not in tracker.STATES or to == "done" or not closed
+                    or not re.fullmatch(r"(-?[0-9]{1,9})?", rank)):
+                return _state_refused(iid, as_json, 400, "취소할 값이 맞지 않다", "아무것도 바꾸지 않았다.")
+            # 쓰기 잠금을 쥐고 다시 읽는다 — 닫기 사건과 지금 태그를 본 뒤 쓸 때까지 남이 못 바꾼다. 한 트랜잭션인 까닭은
+            # 하나 더다: 「사람이 띄울 판」 표식 없이 열린 순간이 있으면 승인 대기열이 그 이슈를 집는다.
+            conn.execute("BEGIN IMMEDIATE")
+            row = tracker.get(conn, iid)
+            if row is None or row["state"] != "done" or _last_close(conn, iid) != closed or row["end_kind"] != _f(form, "as"):
+                conn.rollback()
+                return _state_stale(iid, as_json, row)
+            tags = [t.strip() for t in _f(form, "tags").split(",")]
+            tags = [row["tags"] or ""] + [t for t in tags if t in tracker.WAIT_TAGS_DROPPED_ON_DONE]
+            tracker.update(conn, iid, state=to, tags=",".join(tags), commit=False)
+            if rank:
+                conn.execute("UPDATE issue SET rank=? WHERE id=? AND rank IS NULL", (int(rank), iid))
+            tracker.add_log(conn, iid, UNDO_LOG, commit=False)
+            conn.commit()
+            import sessionlist  # 함수 안 — handle_state 와 같은 이유
+            sessionlist.drop_list_cache()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _state_db_fail(e, as_json)
+    if as_json:
+        return _state_json(200, True, f"닫기를 취소했다 — {STATE_TO[to]} 돌아갔다", undo=None)
     return 200, "", back
 
 
@@ -11303,7 +11474,9 @@ def handle_session_launch(iid, form, preflight_origin=None):
             # 안 싣는다).
             opts = {"model": model, "effort": effort, "ctx_max": ctx_max, "notify": notify_flag,
                     "skip_perms": skip_perms, "perm_mode": perm_mode, "mode": mode}
-            back = safe_back(_f(form, "back"))
+            import flow     # 함수 안 — flow 가 이 모듈을 부른다(순환)
+            here = flow.back_loc(form)          # 지금 화면의 진단 판에서 눌렀다(`back=now`, 이슈 #20018) — 뜨면 그 화면에 남는다
+            back = here or safe_back(_f(form, "back"))
             if _f(form, "quick") == "1" and preflight_origin is None:
                 # 한 번 누름(이슈 #1487 결정 18·19) — 칸 검증은 위와 같고 응답 꼴만 다르다. 거절·경고·실패는 화면
                 # 대신 그 이슈 머리 줄로 302 한다(`_quick_launch`).
@@ -11314,7 +11487,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
                     fold_form=form if _f(form, "fold") == "1" else None)
                 if res is not None and res.kind == "confirm":
                     return 200, res.html, ""
-                return code, "", loc
+                return code, "", here if here and res is not None and res.kind == "ok" else loc
             stopped, note = True, ""
             if _f(form, "stop_first") == "1":
                 _dir, refused = _place(conn, iid)

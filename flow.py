@@ -11,7 +11,7 @@
   d 끝남 · c 하는 중 · w 내 차례, 답(머지 축에서는 승인 대기) · h 내 차례, 띄우기 · p 일부 · u 아직 · k 건너뜀 ·
   g 단계 모름 · q 머지 요청 전 · r 등록, 자동 차례 · ok 완료 · f 실패 · x 취소
 
-최근 끝남 행의 판정 키(이슈 #2417 판단 12·17) `verdict` — launch 띄울 일 남음 · check 후속 확인 · end 끝. 후속 낱말(`fups`,
+최근 끝남 행의 판정 키(이슈 #2417 판단 12·17) `verdict` — launch 띄울 차례 · check 후속 확인 · end 끝. 후속 낱말(`fups`,
 판단 16·5.1 표)에서만 나오고, 산 세션 없는 회차 끝은 launch 다. #2415 의 `layer`(round·closed)와는 따로 둔다.
 
 예약·지난 예약·닫을 차례·끊김(이슈 #20018)은 사슬 판정(`chain_state.kind_of`)이 정하고 여기서는 자리만 잡는다 — `collect`·
@@ -31,11 +31,11 @@ import tracker
 SESSION_PHASES = tracker.STEPS[:5]          # 여섯째 「머지」는 머지 축이 맡는다
 MERGE_STAGES = ("대기", "등록", "진행", "완료")
 # 구획 순서(이슈 #1116, spec 1113 §4.4) — 최근 끝남은 대기 위다. 결과 리포트로 바로 가는 자리가 대기 수십 행과 접기 뒤에
-# 묻혀 있었다. 예약(이슈 #20018)은 그 앞 — 회차가 막 끝난 예약 이슈가 「띄울 일 남음」에 서지 않게 최근 끝남보다 먼저 판정한다.
+# 묻혀 있었다. 예약(이슈 #20018)은 그 앞 — 회차가 막 끝난 예약 이슈가 「띄울 차례」 층에 서지 않게 최근 끝남보다 먼저 판정한다.
 BUCKETS = (("me", "내 차례", "내가 움직여야 넘어갑니다"),
            ("run", "진행 중", "세션이나 머지 게이트가 하는 중"),
            ("resv", "예약", "정한 때에 관제소가 띄웁니다"),
-           ("done", "최근 끝남", "회차가 끝나 다시 띄울 이슈와 최근에 닫힌 이슈 — 띄울 일 남음 · 후속 확인 · 끝"),
+           ("done", "최근 끝남", "회차가 끝나 다시 띄울 이슈와 최근에 닫힌 이슈 — 띄울 차례 · 후속 확인 · 끝"),
            ("wait", "대기", "아직 시작 전이거나 앞 일을 기다립니다"))
 # 최근 끝남에 싣는 닫힌 사슬 수. 그 밖은 구획 끝 「최근 처리에서 더 보기」(만든 순 「처리된 순」)로 넘긴다. 날짜로 자르지 않아
 # 아침에도 어제 닫힌 것이 보인다(옛 「끝남(오늘)」은 아침마다 비어 구획째 사라졌다).
@@ -43,10 +43,11 @@ DONE_CAP = 5
 # 재료를 모을 때 더 읽는 닫힌 이슈 수 — 사슬 구성원이 아직 열린 이슈는 닫힌 사슬이 아니라서 상한보다 넉넉히 읽는다
 DONE_FETCH = DONE_CAP * 4
 DONE_MORE_HREF = "/issues?view=made&order=done"   # 만든 순 「처리된 순」(#2348 판단 79 — 옛 `/recent` 를 흡수한 차례)
-# 최근 끝남의 판정 층 셋(이슈 #2417 판단 12·14·22·23) — (키, 이름, 짧은 뜻, 아이콘, 색 접미, 머리 title). 띄울 일 남음·후속
+# 최근 끝남의 판정 층 셋(이슈 #2417 판단 12·14·22·23) — (키, 이름, 짧은 뜻, 아이콘, 색 접미, 머리 title). 띄울 차례·후속
 # 확인은 7일 안 전부(넘은 것은 `old` 로 층 끝 접이), 끝은 늦게 닫힌 `DONE_CAP` 개. `layer`(#2415 가 읽는다)와 따로 둔다
-VERDICTS = (("launch", "띄울 일 남음", "7일 안 · 길게 눌러 띄우러 가기", "launch", "warn",
-             "띄울 일 남음 — 다시 띄우거나 후속을 띄울 차례 — 7일 안 전부, 7일 넘은 것은 접이에"),
+# 「띄울 차례」는 상세 머리 줄·지금 화면과 같은 낱말이다(결정 20018.5)
+VERDICTS = (("launch", chain_state.LAUNCH_WORD, "7일 안 · 길게 눌러 띄우러 가기", "launch", "warn",
+             f"{chain_state.LAUNCH_WORD} — 다시 띄우거나 후속을 띄워야 넘어간다 — 7일 안 전부, 7일 넘은 것은 접이에"),
             ("check", "후속 확인", "7일 안 · 길게 눌러 후속으로", "visibility", "acc",
              "후속 확인 — 열린 후속이 돌거나 기다린다 — 쫓아가 본다. 7일 안 전부, 7일 넘은 것은 접이에"),
             ("end", "끝", f"이어 할 일 없음 · 최근 {DONE_CAP}개", "check_circle", "mute",
@@ -460,6 +461,14 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     paused = bucket == "wait" and tk == "held" and bool(turn.get("short"))      # 「보류 · 12-09 예약 멈춤」
     if set_turn or paused:
         status = chain_state.row_text(turn)               # 앞머리 단계 이름 없이 — 글은 `chain_state` 한 곳이다
+    # 회차가 보통으로 끝난 이슈는 행도 「띄울 차례 · N회차 끝남」이라 한다(결정 20018.5) — 상세와 지금 화면이 그렇게 부르는 것과 같은
+    # 판정이다. 잡 폴더가 지워진 회차를 세션 목록은 끊김으로 세지만 사슬 판정이 끊김이 아니면 끊김이라 하지 않는다
+    ended = (chain_state.row_text(turn) if turn.get("ran") and chain_state.round_ended(turn)
+             and (not live_sess or relaunch) else "")
+    round_said = bool(ended) and ((bucket == "me" and act == "relaunch") or layer == "round"
+                                  or (bucket == "wait" and rest.startswith(("회차 끝", "세움"))))
+    if round_said and layer != "round":
+        status = _join(ended, _age(end_min) if bucket == "wait" else "")
 
     # 「지금」 갈래(이슈 #1214, spec 1213 §3.1 — 먼저 맞는 줄이 이긴다). 멈춤은 사슬 대표 상태가 아니라 **표시 이슈 자신의
     # state** 로 잰다 — 판 사슬(진행 판 뒤 대기 판들)은 대표 상태가 대기라 대표로 재면 진행 판이 멈춤에서 샌다(계획 D2).
@@ -494,7 +503,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
         status = _join("닫힘", _ago(last_done, now))
     elif layer == "round":
         # 회차 끝 시각(잡 updatedAt — 정렬과 같다)과 세션이 남긴 상태 한 줄(spec 1113 §4.4)
-        status = _join("회차 끝", _ago(_end_at(srow), now), (srow or {}).get("detail") or "")
+        status = _join(ended or "회차 끝", _ago(_end_at(srow), now), (srow or {}).get("detail") or "")
 
     bg = (srow or {}).get("bg") or ""
     action = {"kind": act, "label": ACTION_LABEL[act], "iid": issue["id"], "bg": bg,
@@ -507,6 +516,8 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
               "href": _perm_href(srow) if act == "perm" else ""}
     return {"key": f"issue-{issue['id']}", "iid": issue["id"], "title": issue.get("title") or "",
             "free": False, "root_id": issue.get("_root_id") or issue["id"], "state": rep_state,
+            "ended_word": chain_state.LAUNCH_WORD if ended else "",   # 패널의 상태 칩 — 상세의 칩(`issues._turn_of`)과 같은 낱말
+            "round_said": round_said,                         # 상태 글이 「띄울 차례 · N회차 끝남」으로 시작한다
             "done_at": last_done if closed else "",           # 닫힘 층 정렬(늦게 닫힌 순) — 구성원 닫힌 시각 최댓값
             # 최근 끝남의 층(round 회차 끝 · closed 닫힘, 다른 구획은 "")과 회차 끝 층 정렬 시각(잡 updatedAt)
             "layer": layer, "end_at": _end_at(srow) if layer == "round" else "",
@@ -533,6 +544,9 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "turn": _turn_cell(turn, issue, srow if own_round else None) if set_turn else None,
             # 사슬 갈래만으로 멈춤에 선 행(끊긴 회차도 세션 없는 진행도 아니다) — 안 본 리포트가 먼저다(`next_action.decide`)
             "stall_late": now_k == "stall" and turned and not relaunch and not idle_doing,
+            # 보통으로 끝난 회차 수 — 이 멈춤은 「띄울 차례 · N회차 끝남」이라 부른다(결정 20018.5). 안 돈 이슈는 0. 끊겼는지는
+            # 사슬 판정만 본다(상세와 같다) — 잡 폴더가 지워진 회차를 세션 목록은 끊김으로 세지만 여기서는 끊김이라고 하지 않는다
+            "ran": (turn.get("ran") or 0) if now_k == "stall" and tk == "idle" else 0,
             # 물음으로 세운 회차는 세운 뒤 지난 시간이 기다린 시간이다 — 내 차례 안에서 오래 기다린 순에 선다
             "wait_min": end_min if asked else (srow or {}).get("wait_min"), "cost": (srow or {}).get("cost") or "",
             "run": (srow or {}).get("run") or "",
@@ -603,7 +617,7 @@ def _free_row(srow, now=None):
             # 「지금」 갈래(이슈 #1214) — 이슈 없는 산 세션은 물음이면 답 기다림, 그 밖은 돌고 있음
             "now": "ask" if me else "" if rest else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
             "sstatus": srow.get("status") or "", "last_at": _end_at(srow) or srow.get("start") or "",
-            "member_ids": [], "bg8": bg[:8], "pending": False, "turn": None, "stall_late": False, **_done_defaults()}
+            "member_ids": [], "bg8": bg[:8], "pending": False, "turn": None, "stall_late": False, "ran": 0, **_done_defaults()}
 
 
 def _mins(at, now):
@@ -625,7 +639,7 @@ def _sort_key(r, order, now):
     if r["bucket"] == "resv":
         return (0, r["turn"]["at"] or "~", r["iid"])
     if r["bucket"] == "done":
-        # 판정 층 차례(띄울 일 남음 → 후속 확인 → 끝, 이슈 #2417), 층 안에서 7일 넘은 것(접이)은 뒤, 끝난 시각이 늦은 순
+        # 판정 층 차례(띄울 차례 → 후속 확인 → 끝, 이슈 #2417), 층 안에서 7일 넘은 것(접이)은 뒤, 끝난 시각이 늦은 순
         # (회차 끝은 잡 updatedAt, 닫힌 행은 닫힌 시각). 재료 없는 호출은 회차 끝이 launch·닫힘이 end 라 옛 두 층 차례와 같다
         at = r.get("end_at") if r.get("layer") == "round" else r.get("done_at")
         return (_VERDICT_RANK.get(r.get("verdict"), len(VERDICTS)), bool(r.get("old")), sl._neg(at or ""), pos)
@@ -798,7 +812,7 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     sess_pending: 세션 목록 첫 수집 중 — 진행 사슬은 진행 중에 「세션 상태 받는 중」(판단 30), doing 후속은 「진행 중」.
 
     최근 끝남의 끝(end) 판정 닫힌 행만 늦게 닫힌 `DONE_CAP` 개를 싣고, 실은 끝 행마다 잘린 수를 `closed_more` 에 단다(그림이
-    「더 보기」를 그린다). 띄울 일 남음·후속 확인은 자르지 않는다 — 7일 넘은 닫힌 행은 `old` 로 층 끝 접이에 든다."""
+    「더 보기」를 그린다). 띄울 차례·후속 확인은 자르지 않는다 — 7일 넘은 닫힌 행은 `old` 로 층 끝 접이에 든다."""
     reports, blockers, branches = reports or {}, blockers or {}, branches or {}
     sess_users = sess_users or {}
     superseded = merge_queue.superseded_fn(merges)
@@ -848,7 +862,7 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     order = {i["id"]: n for n, i in enumerate(issues)}
     rank = {b: n for n, (b, _l, _m) in enumerate(BUCKETS)}
     out.sort(key=lambda r: (rank[r["bucket"]],) + _sort_key(r, order, now))
-    # 상한은 끝 판정 닫힌 행에만 건다 — 회차 끝·띄울 일 남음·후속 확인은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다
+    # 상한은 끝 판정 닫힌 행에만 건다 — 회차 끝·띄울 차례·후속 확인은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다
     # (이슈 #1117 → #2417 판단 14)
     # 고정한 닫힌 이슈는 세지도 자르지도 않는다(이슈 #20011) — 고정 구획에 서는 행이라 늦게 닫힌 순 상한 밖이어도 남는다
     done = [r for r in out if r["bucket"] == "done" and r.get("layer") == "closed" and r.get("verdict") == "end"

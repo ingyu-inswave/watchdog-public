@@ -17,6 +17,9 @@
      스크립트의 처리(맡기기·했다 10초 유예, 나중에)를 그대로 타게. 판 안 누름은 복제본을 보내지 않는다: 목록이 다시 그려졌으면
      같은 `data-key` 의 새 행에서 누르고, 행이 없어졌으면 판을 닫는다(리뷰 I1 — 낡은 복제 폼이 유예 없이 나가던 길). 판이 쥔 행이
      문서에서 떨어지면 MutationObserver 가 같은 일을 미리 한다. 고를 칸이 있는 폼이면 복제한 폼이 제 값으로 보낸다.
+     누를 때 받는 덧줄(`.rp-late[data-rp-src]`, 이슈 #20018 판 3 — 멈춤 행의 이슈 진단)은 판이나 시트가 열릴 때 받아 그 자리에 싣고, 조각의
+     바닥 단추(`.dg-foot`)를 판·시트 바닥으로 옮긴다. 그 단추가 이 행의 주 동작이다(Enter 도). 닫기·취소는 web/diag.js 가 보낸다. 목록이
+     다시 그려져도 판을 다시 짓지 않고, 행이 사라져도 닫지 않는다(`lateSync`) — 닫은 자리의 「취소」가 판 안에 있다.
      `data-rp-confirm` 줄은 첫 누름에 글이 그 값(「한 번 더 누르면 지운다」)으로 바뀌고 두 번째 누름에 실행한다(판과 시트 모두). */
   if(window.esqRowPanel)return;
   var PHONE='(max-width:1179px) and (pointer:coarse)';
@@ -51,11 +54,11 @@
     return !!at&&Date.now()-at<GUARD_MS;
   }
   function keyOf(row){return row&&row.getAttribute('data-key');}
+  function rowBy(k){return k?document.querySelector('.rp-row[data-key="'+(window.CSS&&CSS.escape?CSS.escape(k):k)+'"]'):null;}
   /* 조각이 다시 끼워져 행이 바뀌었으면 같은 `data-key` 의 보이는 새 행 — 없으면 null */
   function refind(row){
     if(row&&row.isConnected)return row;
-    var k=keyOf(row);if(!k)return null;
-    var n=document.querySelector('.rp-row[data-key="'+(window.CSS&&CSS.escape?CSS.escape(k):k)+'"]');
+    var n=rowBy(keyOf(row));
     return n&&shown(n)&&!n.closest('.rp-panel')?n:null;
   }
 
@@ -65,6 +68,69 @@
     var ic=hit.querySelector('.msr');
     hit.innerHTML=(ic?ic.outerHTML:'')+esc(k.getAttribute('data-rp-confirm')||'한 번 더 누르면 실행한다');
     try{hit.focus();}catch(x){}
+  }
+
+  /* ── 누를 때 받는 덧줄(이슈 #20018 판 3) ── */
+  /* late: 지금 열린 판·시트의 자리 하나. 답은 그 자리가 아직 late 일 때만 싣는다 — 행을 빨리 옮기면 앞 행의 진단이 뒤 행 밑에 서지 않는다 */
+  var late=null;
+  function D(){return window.wdDiag||{};}
+  function lateOpen(box,row,tail,lines,foot){
+    lateClose();
+    var slot=box.querySelector('[data-rp-src]');if(!slot)return;
+    late={box:box,slot:slot,foot:foot,tail:tail,lines:lines,key:keyOf(row),iid:slot.getAttribute('data-rp-iid'),
+          said:tailOf(row),here:true,ctl:window.AbortController?new AbortController():null};
+    if(D().forget)D().forget(late.iid);      /* 앞에 열었을 때의 알림·고른 값을 잇지 않는다 */
+    lateFetch(late);
+  }
+  function lateFetch(me){
+    fetch(me.slot.getAttribute('data-rp-src'),{credentials:'same-origin',cache:'no-store',signal:me.ctl?me.ctl.signal:undefined}).then(function(r){
+      return r.text().then(function(h){return {ok:r.ok,html:h};});
+    }).then(function(x){
+      if(late!==me)return;
+      if(!x.ok){lateFail(me,x.html.indexOf('dgn-fail')>=0?x.html:'');return;}
+      me.slot.innerHTML=x.html;
+      var f=me.slot.querySelector('.dg-foot');
+      if(f){me.foot.innerHTML='';me.foot.appendChild(f);me.foot.hidden=false;}
+    }).catch(function(){if(late===me)lateFail(me,'');});
+  }
+  function lateFail(me,html){
+    me.slot.innerHTML=(html||'<p class="dgn-fail">진단을 읽지 못했다 — 관제소에 닿지 않는다</p>')
+      +'<button type="button" class="btn sm ghost nx-b" data-rp-again><span class="msr" aria-hidden="true">refresh</span> 다시 받기</button>';
+  }
+  /* 판을 닫으면 자리와 바닥 단추를 문서에서 뗀다 — 남으면 같은 id 의 폼이 둘이 되고, 고른 채 남은 칸이 화면 신선도(web/fresh.js)를
+     붙든다. 시트는 내려가는 동안(300ms) 보이므로 그 뒤에 뗀다 */
+  function lateClose(wait){
+    var me=late;late=null;if(!me)return;
+    if(me.ctl)me.ctl.abort();
+    var foot=me.foot.querySelector('.dg-foot'),root=me.slot.querySelector('[data-dg]');
+    if(root)root.removeAttribute('data-dg');      /* 이제 답을 받을 판이 없다 — 한 일은 알림이 말한다(web/now.js) */
+    me.slot.inert=true;if(foot)foot.inert=true;
+    var off=function(){me.slot.remove();if(foot)foot.remove();};
+    if(wait)setTimeout(off,350);else off();
+  }
+  function tailOf(row){var t=row&&row.querySelector('.rp-tail');return t?t.innerHTML:'';}
+  /* 목록이 다시 그려졌다 — 같은 열쇠의 행이 없으면(방금 닫아 뺀 행 `data-gone` 도) 행의 단추를 누르는 줄(보관·보류로)을 감추고 낡은 꼬리를 비운다. 돌아오면 되돌린다.
+     행의 말이 바뀌었거나 다른 곳에서 사라졌으면 진단도 다시 받는다(여기서 닫은 것은 web/diag.js 가 이미 다시 받았다) */
+  function lateSync(){
+    var me=late;if(!me||!me.slot.isConnected)return;
+    var f=me.slot.querySelector('.dg-f');
+    me.tail.classList.toggle('rp-dup',!!f&&f.textContent===me.tail.textContent);      /* 꼬리가 결론과 같은 말이면 한 번만 */
+    var row=rowBy(me.key),here=!!row&&!row.hasAttribute('data-gone'),said=here?tailOf(row):'';
+    if(here===me.here&&(!here||said===me.said))return;
+    me.here=here;me.said=here?said:me.said;
+    me.tail.innerHTML=said;
+    [].forEach.call(me.lines.children,function(k){if(k.matches('form'))k.hidden=!here;});
+    if(!me.slot.querySelector('[data-dg-undo]')&&D().again)D().again(me.iid);
+  }
+  document.addEventListener('click',function(e){
+    var b=e.target&&e.target.closest&&e.target.closest('[data-rp-again]');
+    if(b&&late&&late.slot.contains(b)){b.disabled=true;lateFetch(late);}
+  });
+  /* 바닥의 주 동작 — 결론의 첫 단추. 닫기가 잠겨 있으면(끝난 방식을 안 골랐다) 누르지 않고 고르는 자리로 간다 */
+  function latePrimary(){
+    var b=late.foot.querySelector('.dg-foot button');if(!b)return false;
+    if(b.disabled){var i=late.slot.querySelector('input[name=end]');if(i)i.focus();return false;}
+    lastRun=Date.now();b.focus({preventScroll:true});b.click();return true;      /* 잠긴 단추가 초점을 놓으면 web/diag.js 가 「취소」로 옮긴다 */
   }
 
   /* ── 오른쪽 판 ── */
@@ -88,7 +154,7 @@
   }
   function fill(row){
     var us=units(row),t=row.querySelector('.rp-t'),tl=row.querySelector('.rp-tail'),inf=row.querySelector('.rp-info');
-    P.tail.innerHTML=tl?tl.innerHTML:'';
+    P.tail.innerHTML=tl?tl.innerHTML:'';P.tail.classList.remove('rp-dup');
     P.title.innerHTML='';if(t)P.title.appendChild(strip(t.cloneNode(true)));
     P.info.innerHTML='';
     if(inf){var ki=strip(inf.cloneNode(true));ki.hidden=false;P.info.appendChild(ki);}
@@ -102,6 +168,7 @@
     });
     P.foot.hidden=!P.foot.firstChild;P.lines.hidden=!P.lines.firstChild;P.info.hidden=!P.info.firstChild;
     cur={row:row,units:us,key:keyOf(row)};
+    lateOpen(P.el,row,P.tail,P.lines,P.foot);
   }
   function isOpen(){return !!(P&&!P.el.hidden&&cur);}
   function focusRow(row){
@@ -127,15 +194,15 @@
     if(!P)return;
     var row=cur&&cur.row;cur=null;
     var had=P.el.contains(document.activeElement);
-    P.el.hidden=true;document.body.classList.remove('rp-on');
+    P.el.hidden=true;document.body.classList.remove('rp-on');lateClose();
     if(row){mark(row,false);if(back||had)focusRow(row);}
   }
   /* 고른 행 없는 빈 판(이슈 #2349 판단 40) — 판을 열고 글 한 줄만 싣는다. 행을 열면 `fill` 이 지운다 */
   function note(text){
     ensure();
     if(cur)mark(cur.row,false);
-    cur=null;
-    P.tail.innerHTML='';P.title.innerHTML='';P.lines.innerHTML='';P.foot.innerHTML='';
+    cur=null;lateClose();
+    P.tail.innerHTML='';P.tail.classList.remove('rp-dup');P.title.innerHTML='';P.lines.innerHTML='';P.foot.innerHTML='';
     P.info.innerHTML='<p class="rp-pnote">'+esc(text)+'</p>';
     P.info.hidden=false;P.lines.hidden=true;P.foot.hidden=true;
     P.el.hidden=false;document.body.classList.add('rp-on');
@@ -153,6 +220,10 @@
   function resync(){
     if(!isOpen()||cur.row.isConnected)return true;
     var n=refind(cur.row),keepIt=cur.row.hasAttribute('data-rp-keep');
+    if(late&&late.box===P.el){        /* 받아 온 진단은 그대로 두고 쥔 행만 옮긴다. 행이 없어도 닫지 않는다(`lateSync`) */
+      if(!n||busy(n))return false;
+      mark(n,true);cur={row:n,units:units(n),key:keyOf(n)};return true;
+    }
     if(keepIt){
       if(n&&!busy(n)){
         if(P.info.querySelector('.rp-gone')){open(n,true,quiet);return true;}   /* 사라졌던 행이 돌아왔다 — 잠근 판을 새로 짓는다 */
@@ -163,7 +234,7 @@
     if(n&&!busy(n)){open(n,true,quiet);return true;}   /* 다시 그려도 화면이 스스로 연 판의 Enter 막음(quiet)을 잇는다 */
     close(false);return false;
   }
-  if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();})
+  if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();if(late)lateSync();})
     .observe(document.documentElement,{childList:true,subtree:true});
   /* 판이 있는 행만 — 링크 행(`a.rp-row`)은 j/k 가 판을 옮겨 가는 자리가 아니다 */
   function visibleRows(){return [].filter.call(document.querySelectorAll('.rp-row:not(a)'),function(r){return shown(r)&&!r.closest('.rp-panel');});}
@@ -188,6 +259,7 @@
     },360);
   }
   function primary(){
+    if(late&&late.box===P.el)return latePrimary();
     if(P&&P.foot.querySelector('button[disabled]'))return false;   /* 잠긴 주 단추를 Enter 가 우회하지 않는다 */
     if(!resync())return false;
     var row=cur.row;if(busy(row))return false;
@@ -205,6 +277,7 @@
     var hit=t.closest(HIT);if(!hit||!k.contains(hit))return;
     if(k.hasAttribute('data-rp-confirm')&&!k.classList.contains('rp-armed')){e.preventDefault();arm(k,hit);return;}
     var idx=+k.getAttribute('data-rp-i'),pri=k.matches('[data-rp-primary]'),inputs=hasInputs(k);
+    if(late&&!cur.row.isConnected&&!refind(cur.row)&&hit.matches('a'))return;      /* 행이 사라졌다 — 「이슈 열기」는 링크 그대로 간다 */
     if(!inputs)e.preventDefault();
     if(!resync()){if(inputs)e.preventDefault();return;}
     var row=cur.row;
@@ -267,15 +340,16 @@
       var inPanel=!!(t&&t.closest&&t.closest('.rp-panel')),onRow=t===cur.row;
       if(!inPanel&&!onRow&&!body)return;
       if(e.repeat){if(e.key==='Enter'||/^[jk]$/.test(letter(e)))e.preventDefault();return;}
+      if(late&&e.key==='Enter'&&Date.now()-lastRun<GUARD_MS){e.preventDefault();return;}      /* 두 번 친 Enter 가 방금 닫은 것을 취소하지 않게 */
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}
-      if(!live)return;
+      if(!live&&!late)return;
       if(e.key==='Enter'){
         if(!enterIsPrimary(t))return;
         e.preventDefault();e.stopPropagation();if(Date.now()-lastRun>=GUARD_MS)primary();return;
       }
       if(e.shiftKey)return;
       var c=letter(e);
-      if(c==='j'||c==='k'){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}
+      if((c==='j'||c==='k')&&live&&shown(cur.row)){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}
       return;
     }
     /* 링크 행(`<a class="rp-row">`, `rowpanel.row1(href=…)`)은 판이 없다 — Enter 는 브라우저·셸 키(keys.js `enter`)가 링크로 따라간다 */
@@ -295,13 +369,19 @@
   try{if(localStorage.getItem(SWKEY))document.documentElement.classList.add('rp-swiped');}catch(x){}
 
   /* 폰 — 엔진의 상세 시트에 행 → 판 꼴을 알린다(탭·길게 누르기 모두). 이전·다음 넘김은 같은 절·카드 안 */
+  function lateSheet(box,row){
+    var body=box.querySelector('.sd-body'),foot=box.querySelector('.sd-foot');
+    if(!box.querySelector('[data-rp-src]')){lateClose();return;}
+    if(!foot){foot=document.createElement('div');foot.className='sd-foot';foot.hidden=true;body.appendChild(foot);}
+    lateOpen(box,row,box.querySelector('.sd-m'),box.querySelector('.sd-acts'),foot);
+  }
   var S=window.esqSwipe;
   if(S&&S.detail)S.detail('body','.rp-row',{title:'.rp-t',meta:'.rp-tail',extra:'.rp-info',acts:'',menu:UNITS,
                                             primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key',
-                                            full:'[data-rp-full]'});
+                                            full:'[data-rp-full]',open:lateSheet,close:function(){lateClose(true);}});
 
   /* 그 행을 연다 — 사람이 행을 누른 것과 같다(폰 판정이면 시트, 그 밖은 오른쪽 판) */
   function show(row){return sheetMode()?!!(S&&S.openRow&&S.openRow(row)):open(row);}
   window.esqRowPanel={show:show,open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
-                      primary:primary,note:note,swiped:swiped,enterIsPrimary:enterIsPrimary};
+                      primary:primary,note:note,sync:lateSync,swiped:swiped,enterIsPrimary:enterIsPrimary};
 })();

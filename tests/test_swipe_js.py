@@ -139,8 +139,9 @@ def test_next_js_uses_engine_toast_and_defers_stall_actions():
     assert "var toast=S.toast" in js and "window.nxToast=toast" in js
     assert "function toast(" not in js                              # 토스트는 엔진 한 곳
     assert "S.bind('.nw-todo','.rp-row[data-swipe-l],.rp-row[data-swipe-r]'," in js
-    for name in ("resume:", "park:", "archive:"):
+    for name in ("resume:", "archive:"):
         assert name in js, name
+    assert "park:" not in js and "label:'다시 띄우기'" in js         # 멈춤 행은 보관과 다시 띄우기뿐이다(이슈 #20018)
     assert "S.defer(f," in js
     # 봤음은 바로 적는다(결정 28) — 지연 경로에 들지 않는다
     assert "cls:'go',run:function(){seen(f);}" in js

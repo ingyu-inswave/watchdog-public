@@ -32,6 +32,7 @@ KIND_WORD = {"ask": "결정 기다림", "run": "도는 중", "merge": "머지 �
 # 끊김 코드마다 (낱말, 짧은 까닭) — 누가 무엇을 할 차례인지로 부른다. 한 번도 안 돈 이슈에 「끊김」은 거짓이다. {md} 는 끊긴 날
 BROKEN_WORD = {"B1": ("띄울 차례", "자동 발사가 막힘"), "B2": ("닫을지 정할 차례", "머지됨 {md}"),
                "B3": ("띄울 차례", "회차가 끊김"), "B4": ("띄울 차례", "{why}")}
+LAUNCH_WORD = "띄울 차례"
 MANUAL_WORD = "사람이 띄울 판"      # `hold:no-launch` — 세션 목록(`sessionlist._WAIT_WORD`)과 같은 말
 
 # 화면(계보 카드)과 CLI(`chain_cli`)가 함께 쓰는 문구(ROLE_WORD·UNKNOWN_LINE·KIND_RANK·clock_text)는 `chain_words` 에 있다(#1955).
@@ -291,7 +292,7 @@ def kind_of(conn, row, *, live, today=None):
     잇는 짧은 까닭(없으면 "", `row_text` 가 잇는다), `why` 는 계보 카드와 CLI 의 까닭 글이다. `broken` 은 kind 가 broken·archived·
     close 일 때만 찬다(뒤 둘은 끊김 흔적). `resv` 는 이 이슈의 예약(`reserve.Resv`)이거나 None 이고 **갈래와 상관없이** 실린다 —
     예약으로 부를지는 `kind` 로 정한다. dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
-    기다리는 것 `wait`(`_wait_info`)가 더 든다."""
+    기다리는 것 `wait`(`_wait_info`)가, idle 이면 돈 회차 수 `ran`(세션을 못 읽었으면 0 — 끝났다고 하지 않는다)이 더 든다."""
     iid = row["id"]
     today = today or tracker.today_str()
     note = f" · {UNKNOWN_NOTE}" if live is None else ""
@@ -377,8 +378,22 @@ def kind_of(conn, row, *, live, today=None):
     # 옛 기다림 보류인데 장부에 기다림이 없다 — 사람이 세운 것은 아니지만 문이 안 띄운다
     if row.get("state") == "hold" and resv is None:
         return out("held", "보류")
-    # 14 idle
-    return out("idle", "세션 끝남 · 다음 회차 없음" if _sessions(conn, iid) else "아직 안 띄움")
+    # 14 idle — 세션이 살았는지 모르면 띄울 차례라고 하지 않는다
+    ran = len(_sessions(conn, iid))
+    word, short = round_end(ran) if ran and judge else ("", "")
+    return dict(out("idle", "세션 끝남 · 다음 회차 없음" if ran else "아직 안 띄움", word=word, short=short),
+                ran=ran if judge else 0)
+
+
+def round_end(ran):
+    """회차가 보통으로 끝난 진행 이슈를 부르는 말(결정 20018.5) — (낱말, 짧은 까닭). 상세 머리 줄과 지금 화면이 같이 읽고, 목록은 낱말을 층
+    이름(`flow.VERDICTS`)으로 쓴다."""
+    return LAUNCH_WORD, f"{ran}회차 끝남"
+
+
+def round_ended(kind):
+    """회차가 보통으로 끝나 사람이 띄울 차례인 갈래인가(결정 20018.5) — 저장된 상태(진행) 대신 `round_end` 의 말로 부른다."""
+    return (kind or {}).get("kind") == "idle" and kind.get("word") == LAUNCH_WORD
 
 
 def row_text(kind):

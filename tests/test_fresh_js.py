@@ -179,7 +179,7 @@ def test_shell_wiring_strings():
     assert ui.FRESH_JS in ui.SHELL_JS_PARTS and ui.SHELL_JS_PARTS[-1] == ui.FRESH_JS
     for s in ("pageshow", "visibilitychange", "pagehide", "/fresh?since=", "wait=1", "AbortController",
               "새 변경 있음 · 눌러서 새로 고침", "location.reload()", "wd.freshnote", "data-fresh-ignore",
-              "hasFocus", "'blur'", "'focus'", "data-sheet-target"):
+              "hasFocus", "'blur'", "'focus'", "data-sheet-target", "data-fresh-ok", "data-fresh-hold"):
         assert s in src, s
     assert "graceOn" in ui.KEYS_JS
 

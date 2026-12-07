@@ -46,7 +46,7 @@ def test_reserved_bucket_stands_between_running_and_done():
 @pytest.mark.parametrize("state", ["doing", "hold", "open"])
 @pytest.mark.parametrize("sess", [[], [_done_round(1)], [_sess(1, "ended", "done")]])
 def test_reserved_issue_reads_the_same_whatever_its_state(state, sess):
-    """#2294 — 보류든 진행이든, 회차가 방금 끝났든 「예약」이다. 「띄울 일 남음」·「멈춤」·「보류」로 서지 않는다."""
+    """#2294 — 보류든 진행이든, 회차가 방금 끝났든 「예약」이다. 「띄울 차례」·「멈춤」·「보류」로 서지 않는다."""
     r = _one([_t(1, RESV, state)], sess, [_req(5, 1, "merged")])
     assert (r["bucket"], r["status"], r["now"], r["stall"]) == ("resv", "예약 10-20 · 뜨면 먼저: 조건", "resv", "")
     assert r["next_bg"] is None and r["verdict"] == ""          # 「다음 회차 띄우기」는 예약 이슈에 안 선다

@@ -46,6 +46,13 @@ def _seed_panel_issue():
 
 # ── 패널(태스크 7) ──────────────────────────────────────────────────────────
 
+def test_panel_state_chip_takes_the_word_of_a_round_that_ended(no_sessions, monkeypatch):
+    iid, one = _seed_panel_issue(), flow.one
+    monkeypatch.setattr(flow, "one", lambda *a, **k: dict(one(*a, **k), turn=None, ended_word="띄울 차례"))
+    _code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert '<span class="k">상태</span> 띄울 차례</a>' in h
+
+
 def test_panel_structure(no_sessions):
     iid = _seed_panel_issue()
     code, h = fv.render_panel("TOK", iid, now=NOW)

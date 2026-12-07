@@ -329,6 +329,10 @@ NEXT_JS = _web("next.js")
 # 읽어 경로 접두 글자가 없어 `_web` 이다. 누른 단추와 머리 줄 글(「띄우는 중」)은 셸의 `SUBMIT_GUARD_JS` 몫이다.
 LAUNCH_JS = _web("launch.js")
 
+# 이슈 진단(이슈 #20018 판 3) — 근거 접이·고른 끝난 방식 기억, 닫기·보류 풀기를 `fmt=json` 으로 보내기, 닫은 자리의 취소. 이슈 상세 끝
+# 인라인이고 지금 화면의 시트가 받는 조각(`/issues/N/diag?on=now`)에도 걸린다. 주소는 폼·속성에서 읽어 `_web` 이다.
+DIAG_JS = _web("diag.js")
+
 # 요건 카드(이슈 #1556) — 조작 폼(`form[data-rq]`)을 `fmt=json` 으로 가로채 셸 되돌리기 알림(`web/next.js` 의 `nxToast`)을 달고
 # 사이드 열·칩 줄을 다시 받는다. JSON 이 실패하면 폼 그대로 보낸다(PRG). 「물음 전문 펼치기」 단추도 여기다. 이슈 상세 끝 인라인.
 REQ_CARD_JS = _web("req_card.js")

@@ -718,6 +718,7 @@ def _back_todos(fields):
 
 def _stall_row(d, token):
     """멈춤 — [이어 실행]과 보조(대기로·보관·닫기)는 지금 카드와 같은 폼, 돌아올 곳만 /todos. 왼쪽 밀기는 보조 첫 폼."""
+    import chain_state
     import flow
     import next_view
     import now_view
@@ -733,7 +734,8 @@ def _stall_row(d, token):
     stamp = _stamp(r.get("stall_at"))
     src = r.get("stall_src") if r.get("stall_src") in _STALL_SINCE else "round"     # 기준 시각의 출처(`now_model.partition`)
     detail = f'<p>{now_view._stall_meta(r)}</p>' + (f'<dl>{_also_dd(d)}</dl>' if d.get("also") else "")
-    return hub_row(kind="stall", key=f"stall-{iid}", lead=(r.get("turn") or {}).get("word") or _STALL_WORD.get(r.get("stall"), "멈춤"),
+    return hub_row(kind="stall", key=f"stall-{iid}", lead=(r.get("turn") or {}).get("word") or
+                   (chain_state.LAUNCH_WORD if r.get("ran") else _STALL_WORD.get(r.get("stall"), "멈춤")),
                    text_html=ui.esc(h.get("title") or r.get("title") or ""), iid=iid,
                    wait=todos_model.wait_text(r.get("stall_min")), wait_title=f"{_STALL_SINCE[src]} {stamp}" if stamp else "",
                    main_html=main, sec_html=sec, menu_html=next_view._menu(next_view._open_item(iid)),

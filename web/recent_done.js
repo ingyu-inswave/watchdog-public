@@ -13,7 +13,7 @@
      back=now(지금으로 돌아온다).
      자리의 data-issues 는 접두 품은 이슈 주소 머리, data-back 은 되살리기 뒤 돌아올 곳이다. */
   if(window.esqRecent)return;
-  var KEY='dlg-recent',WORD={give:'맡김',later:'보관',resume:'이어 실행',park:'대기로',archive:'보관',answer:'답함',seen:'봤음'};
+  var KEY='dlg-recent',WORD={give:'맡김',later:'보관',resume:'다시 띄움',park:'대기로',archive:'보관',answer:'답함',seen:'봤음'};
   function list(){try{return JSON.parse(sessionStorage.getItem(KEY)||'[]')||[];}catch(e){return [];}}
   function save(l){try{sessionStorage.setItem(KEY,JSON.stringify(l.slice(0,5)));}catch(e){}}
   function add(iid,kind,extra){

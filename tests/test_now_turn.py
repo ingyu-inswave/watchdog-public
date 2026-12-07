@@ -14,6 +14,7 @@ import now_list
 import now_model
 import now_view
 import todos
+import tracker
 from test_flow import NOW, _ago_iso, _done_round, _issue, _one, _rows, _sess
 from test_flow_turn import B1, B2, CLOSE, PAST, RESV, WAIT, _t, _turn
 
@@ -78,36 +79,117 @@ def test_stall_row_says_why_and_whose_turn_without_times(turn, tail):
     assert "st-bad" in h.split('class="rp-txt"')[0]
 
 
-@pytest.mark.parametrize("state", ["open", "doing", "hold"])
-def test_close_row_offers_close_and_the_issue_only(state):
-    tag, h = _stall_html(_one([_t(1, CLOSE, state)]))
-    assert "data-swipe" not in tag
-    for no in ("이어 실행", "/sessions/launch", "#launch", "발사 준비", "대기로", "보관"):
+def _lines(h):
+    acts = h[h.index('<div class="rp-acts" hidden>'):h.index('<div class="rp-info" hidden>')]
+    return re.findall(r"</span> ([^<]+)</(?:button|a)>", acts.split("<div hidden>")[0])
+
+
+@pytest.mark.parametrize("turn,state", [(CLOSE, "open"), (CLOSE, "doing"), (CLOSE, "hold"), (B2, "open")])
+def test_rows_to_close_swipe_left_only_and_leave_the_buttons_to_the_diagnosis(turn, state):
+    """결론이 닫기인 행 — 오른쪽 밀기(띄우기)가 없고 왼쪽 「보관」만 있다. 닫기와 띄우기는 누를 때 받는 진단의 바닥 단추다."""
+    tag, h = _stall_html(_one([_t(1, turn, state)], [_done_round(1)]))
+    assert 'data-swipe-l="archive"' in tag and "data-swipe-r" not in tag and "data-rp-full" in tag
+    assert _lines(h) == ["보관", *(["보류로"] if state != "hold" else []), "이슈 열기"]
+    assert 'data-rp-src="/issues/1/diag?on=now"' in h and "data-rp-primary" not in h
+    for no in ("/sessions/launch", "#launch", "닫기", 'value="done"'):
         assert no not in h, no
-    primary = h.split("data-rp-primary>")[1]
-    assert 'action="/issues/1/state"' in primary and 'name="state" value="done"' in primary and "닫기" in primary
-    assert "이슈 열기" in h
 
 
-def test_landed_row_does_not_launch_first():
-    """머지가 들어간 뒤 열린 이슈 — 주 단추는 이슈 열기, 닫기는 줄로, 띄우기는 발사 준비 화면으로만 간다."""
-    tag, h = _stall_html(_one([_t(1, B2)], [_done_round(1)]))
-    assert "data-swipe-r" not in tag and 'data-swipe-l="archive"' in tag
-    assert "/sessions/launch" not in h and "닫기" in h and "발사 준비 화면" in h
-    assert "이슈 열기" in h.split("data-rp-primary>")[1] and h.count("이슈 열기") == 1
+def test_hold_line_carries_the_state_it_was_drawn_with():
+    _tag, h = _stall_html(_one([_t(1, B2, "open")]))
+    f = re.search(r'<form[^>]*action="/issues/1/state".*?</form>', h, re.S).group(0)
+    assert 'name="state" value="hold"' in f and 'name="was" value="open"' in f and "data-sw" not in f
 
 
 def test_cut_row_keeps_launch_and_archive_swipes():
     tag, h = _stall_html(_one([_t(1, CUT)], [_sess(1, "wait", "relaunch", wait_min=180)]))
     assert 'data-swipe-l="archive"' in tag and 'data-swipe-r="resume"' in tag
-    assert "/sessions/launch" in h.split("data-rp-primary>")[1] and "대기로" not in h
+    assert h.count('data-sw="resume"') == 1 and _lines(h) == ["보관", "보류로", "이슈 열기"]      # 밀기 폼은 판의 줄이 아니다
 
 
-def test_never_run_row_goes_to_the_launch_form():
-    """#1736 — 보류에 한 번도 안 돈 이슈는 다음 회차가 없어 이슈의 띄우기로 간다."""
-    tag, h = _stall_html(_one([_t(1, B1, "hold")]))
-    assert "data-swipe-r" not in tag and 'data-swipe-l="archive"' in tag
-    assert 'href="/issues/1#launch"' in h.split("data-rp-primary>")[1] and "이어 실행" not in h
+def test_never_run_row_has_no_round_to_swipe():
+    """#1736 — 한 번도 안 돈 이슈는 다음 회차가 없어 밀어 띄우지 않는다. 띄우기는 진단의 바닥 단추다."""
+    tag, h = _stall_html(_one([_t(1, B1, "open")]))
+    assert "data-swipe-r" not in tag and 'data-swipe-l="archive"' in tag and "이어 실행" not in h
+
+
+# ── 회차가 보통으로 끝난 진행 이슈(결정 20018.5) ─────────────────────────────────
+
+def _idle(ran):
+    return dict(_turn("idle", "쉬는 중", ""), ran=ran)
+
+
+@pytest.mark.parametrize("sess", [[_done_round(1)], [_sess(1, "ended", "stopped")], [_sess(1, "wait", "relaunch", wait_min=9)], []])
+def test_round_that_ended_is_called_the_same_word_as_the_detail(sess):
+    """멈춤이 아니라 「띄울 차례 · N회차 끝남」 — 끊겼는지는 사슬 판정만 본다(끊김이면 idle 이 아니다)."""
+    r = _one([_t(1, _idle(4), "doing")], sess)
+    assert (r["now"], r["ran"]) == ("stall", 4)
+    _tag, h = _stall_html(r)
+    assert _tail(h) == "띄울 차례 · 4회차 끝남" and "멈춤" not in h and "st-warn" in h.split('class="rp-txt"')[0]
+    (p,) = _part([r])["stall"]
+    assert re.sub(r"<[^>]+>", "", now_view._stall_meta(p)) == "띄울 차례 · 4회차 끝남"
+    assert "띄울 차례" in todos._stall_row(dict(na.decide([na.stall_hit(p)]), iid=1), "T")
+
+
+@pytest.mark.parametrize("sess,bucket", [(_done_round(1), "done"), (_sess(1, "wait", "relaunch", wait_min=9), "me")])
+def test_list_row_says_the_same_word(sess, bucket):
+    """목록의 행 글도 「띄울 차례 · N회차 끝남」이다 — 최근 끝남의 「회차 끝」도, 잡 폴더가 지워져 세션 목록이 센 「끊김」도 아니다."""
+    import flow_view
+    said = dict(_turn("idle", "띄울 차례", "4회차 끝남"), ran=4)
+    r = _one([_t(1, said, "doing")], [sess])
+    assert r["bucket"] == bucket and r["status"].startswith("띄울 차례 · 4회차 끝남") and "끊김" not in r["status"]
+    assert flow_view.word_rest(r, "최근 끝남")[0] == "띄울 차례"                       # 고정 행과 대화 목록
+    code = {"k": "me", "word": "머지 요청 전", "det": "닫거나 다음 회차를 정할 차례", "none": True}
+    tail = re.sub(r"<[^>]+>", "", flow_view.tail(dict(r, code=code)))
+    assert tail.startswith("띄울 차례 · 4회차 끝남") and "정할 차례" not in tail
+    cut = _one([_t(1, _idle(0), "doing")], [sess])                                    # 세션을 못 읽었거나 안 돌았으면 종전 글
+    assert not cut["status"].startswith("띄울 차례") and not cut["round_said"]
+
+
+def test_by_state_row_and_panel_chip_say_the_same_word():
+    """상태별 보기의 행 글과 차례별 오른쪽 판의 상태 칩도 저장된 「진행」이 아니라 「띄울 차례」다. 안 돌았거나 세션을 못 읽으면 저장된 상태다."""
+    import issues
+    said = dict(_turn("idle", "띄울 차례", "4회차 끝남"), ran=4)
+    for state in ("doing", "open"):
+        assert issues._turn_text({"state": state, "_turn": said}) == "띄울 차례 · 4회차 끝남"
+    assert issues._turn_text({"state": "doing", "_turn": _idle(0)}) == ""
+    assert issues._turn_text({"state": "done", "_turn": said}) == ""
+    for sess in ([_done_round(1)], [_sess(1, "wait", "relaunch", wait_min=9)], []):
+        assert _one([_t(1, said, "doing")], sess)["ended_word"] == "띄울 차례"
+    assert _one([_t(1, _idle(0), "doing")], [_done_round(1)])["ended_word"] == ""
+
+
+def test_fold_of_old_rows_says_the_same_word():
+    """하루 넘은 행의 접이 이름도 행과 같은 낱말이다 — 안은 「띄울 차례」인데 접이만 「끊긴 회차」라고 하지 않는다."""
+    import flow_view
+    import sessionlist as sl
+    said = dict(_turn("idle", "띄울 차례", "4회차 끝남"), ran=4)
+    old = sl.OLD_RELAUNCH_MIN + 5
+    rows = [_one([_t(1, said, "doing")], [_sess(1, "wait", "relaunch", wait_min=old)]),
+            _one([_t(2, _idle(0), "doing")], [_sess(2, "wait", "relaunch", wait_min=old)])]
+    assert [(r["old_relaunch"], r["round_said"]) for r in rows] == [(True, True), (True, False)]
+    folds = re.findall(r'<summary[^>]*>([^<]+)<span class="ids"> — ([^<]+)</span>', flow_view.render_list(rows, token="T"))
+    assert folds == [("1일 넘은 띄울 차례 1건", "#1"), ("오래 끊긴 회차 1건(1일 넘게)", "#2")]
+
+
+def test_doing_issue_that_never_ran_stays_stalled():
+    r = _one([_t(1, _idle(0), "doing")])
+    assert r["ran"] == 0 and _tail(_stall_html(r)[1]).startswith("멈춤 · 세션 기록 없음")
+
+
+def test_list_layer_detail_and_now_share_one_word(conn):
+    import chain_state
+    import diagnose
+    i = tracker.create(conn, "회차 둘", size="S")
+    tracker.update(conn, i, state="doing")
+    for n in (1, 2):
+        tracker.add_session(conn, i, "t", bg_id=f"b000000{n}")
+    k = chain_state.kind_of(conn, tracker.get(conn, i), live=set())
+    assert (k["kind"], k["ran"], k["word"]) == ("idle", 2, "띄울 차례")
+    unknown = chain_state.kind_of(conn, tracker.get(conn, i), live=None)      # 세션을 못 읽으면 어느 화면도 끝났다고 하지 않는다
+    assert (unknown["kind"], unknown["ran"], unknown["word"]) == ("idle", 0, "쉬는 중")
+    assert diagnose._idle_first(2) == " · ".join(chain_state.round_end(2)) == "띄울 차례 · 2회차 끝남"
+    assert flow.VERDICTS[0][:2] == ("launch", chain_state.round_end(2)[0])
 
 
 def test_notification_head_row_for_close_opens_the_issue():

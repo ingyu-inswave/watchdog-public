@@ -2,7 +2,7 @@
   /* 다음 할 일(이슈 #1327) — 지금 화면의 손댈 것 절(#2349 부터 `now_list` 의 `.nw-todo`, 행은 공용 `.rp-row`)과 이슈 상세 머리 한 줄.
      ① 「N건 더 보기」 펼침을 갈래별로 sessionStorage 에 둔다(B11) — 다시 받아도 편 채로.
      ② 「봤음」은 누르는 순간 서버에 적고 그 전 값을 받는다. 토스트 10초 안의 되돌리기가 그 값으로 다시 적는다(결정 28).
-     ③ 폰 판정일 때만 안 본 리포트 행 왼쪽 밀기 = 봤음, 멈춤 행 밀기 = 이어 실행·대기로·보관(10초 뒤 보냄, 이슈 #1229),
+     ③ 폰 판정일 때만 안 본 리포트 행 왼쪽 밀기 = 봤음, 멈춤 행 밀기 = 다시 띄우기·보관(10초 뒤 보냄, 이슈 #1229),
         지금 화면 당겨서 새로고침(결정 19·20·38, 손맛 값 표).
         밀기는 공통 엔진 `web/swipe.js`(`window.esqSwipe`, 이슈 #1229)가 하고 여기는 행이 무엇을 하는지만 알려 준다.
         손맛 값 `T`·폰 판정·진동도 그쪽 한 곳이다 — swipe.js 가 이 파일보다 먼저 실린다.
@@ -102,10 +102,9 @@
   });
 
   /* ③-1 행 밀기(폰 판정일 때만 — 판정·문턱·띠는 엔진 몫). 표식은 서버가 다는 `data-swipe-l|r`(동작 이름), 그 동작의 폼은
-     행 안 `form[data-sw]`. 봤음은 누르는 순간 적는다(결정 28 — 되돌리기가 이전 값으로 다시 적는다). 멈춤 동작(이어 실행·대기로·
+     행 안 `form[data-sw]`. 봤음은 누르는 순간 적는다(결정 28 — 되돌리기가 이전 값으로 다시 적는다). 멈춤 동작(다시 띄우기·
      보관)은 엔진 `defer` 가 행을 접고 10초 뒤에 보낸다 — 그 안의 되돌리기면 아무것도 안 보낸다. */
-  var STALL={resume:{label:'이어 실행',icon:'play_arrow',cls:'go',word:'이어 실행 — 10초 뒤 다음 회차를 띄운다'},
-             park:{label:'대기로',icon:'pause',cls:'put',word:'대기로 둔다'},
+  var STALL={resume:{label:'다시 띄우기',icon:'play_arrow',cls:'go',word:'다시 띄우기 — 10초 뒤 다음 회차를 띄운다'},
              archive:{label:'보관',icon:'inventory_2',cls:'put',word:'보관한다'}};
   S.bind('.nw-todo','.rp-row[data-swipe-l],.rp-row[data-swipe-r]',function(row,dir){
     var name=row.getAttribute(dir==='l'?'data-swipe-l':'data-swipe-r');

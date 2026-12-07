@@ -11,6 +11,7 @@ import chain_cli  # noqa: E402
 import chain_state  # noqa: E402
 import issues  # noqa: E402
 import tracker  # noqa: E402
+import ui  # noqa: E402
 
 BROKEN_WHY = "자동 발사가 막힌 뒤 아무도 안 띄움"
 MISS = "[결정 재개 실패] launch-blocked: 프리플라이트 실패 — 경로 없음"
@@ -176,6 +177,20 @@ def test_card_single_issue_still_shows_state_line():
     assert '<div class="rows">' not in html           # 1건이면 목록은 여전히 없다
     assert 'class="chain-state"' in html and "끊김" in html and '<span class="cs-k">다시</span>' in html
     assert f"#{a}" not in _block(html)                 # 이 쪽 하나뿐 — 같은 번호를 두 번 말하지 않는다(판단 16)
+
+
+def test_own_line_folds_what_the_head_line_already_says():
+    """이 쪽 이슈는 알약과 까닭 한 줄만 보이고 기록 원문·다시·띄우기 자리는 접이 안이다(이슈 #20018 판단 39). 남의 줄은 그대로 편 채다."""
+    conn = tracker.connect()
+    a = _mk(conn, "뿌리")
+    b = _mk(conn, "후속", parent_id=a)
+    tracker.add_session(conn, b, "s", "", "a0000001")
+    conn.close()
+    block = _block(issues.render_issue_detail("TOK", b)[1])
+    fold = block[block.index('<details class="cs-more" data-fresh-ok>'):block.index("</details>")]
+    assert f'href="/issues/{a}#lineage"' in block and block.count("cs-more") == 1
+    assert 'class="cs-act"' in fold and 'class="cs-head"' not in fold and 'class="cs-k">다시</span>' in fold
+    assert "details.cs-more" in str(ui.LINEAGE_JS)                # `#lineage` 로 오면 편다
 
 
 def test_card_shows_every_open_line_tails_first():

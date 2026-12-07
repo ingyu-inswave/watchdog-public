@@ -12,7 +12,7 @@
 
 묶음은 넷 — 멈춤(끊김·지난 예약·닫을 차례, 이슈 #20018), 결정 기다림, 쉬는 중, 그 밖(`chain_state.KIND_RANK` 0·1·2·나머지).
 갈래가 하나뿐인 둘은 줄에 알약을 되풀이하지 않고, 갈래가 섞인 「멈춤」과 「그 밖」은 줄마다 계보 카드와 같은
-알약(`issues.CHAIN_KIND_PILL`)을 단다. CSS 는
+알약(`issues.chain_pill`)을 단다. CSS 는
 `web/shell.css` 「사슬 보기」 절."""
 import datetime as _dt
 import sqlite3
@@ -58,7 +58,7 @@ def rows(chains):
 
 def _pill(r):
     import issues                         # 지연 import — issues 는 무겁고, 알약 색 표는 계보 카드와 한 벌이다
-    kind, ic = issues.CHAIN_KIND_PILL.get(r["kind"], ("idle", ""))
+    kind, ic = issues.chain_pill(r)
     return ui.pill(kind, r["word"], ic=ic)
 
 

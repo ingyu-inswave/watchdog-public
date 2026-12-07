@@ -799,7 +799,7 @@ def _closed(iid, *, ago=dt.timedelta(hours=1)):
 
 
 def _verdict_rows():
-    """판정 셋이 하나씩 — 닫힌 #1(띄운 적 없는 후속 #2 → 띄울 일 남음), #3(도는 후속 #4 → 후속 확인), #5(후속 없음 → 끝)."""
+    """판정 셋이 하나씩 — 닫힌 #1(띄운 적 없는 후속 #2 → 띄울 차례), #3(도는 후속 #4 → 후속 확인), #5(후속 없음 → 끝)."""
     return _rows([_closed(1), _issue(2), _closed(3, ago=dt.timedelta(hours=2)), _issue(4, "doing"),
                   _closed(5, ago=dt.timedelta(hours=3))],
                  sess=[_sess(4, "work", "working")], followups={1: [(2, "부모 연결")], 3: [(4, "부모 연결")]},
@@ -828,7 +828,7 @@ def test_done_section_has_three_verdict_layers_in_order():
     assert sec.index("l-launch") < sec.index('data-key="issue-1"') < sec.index("l-check") \
         < sec.index('data-key="issue-3"') < sec.index("l-end") < sec.index('data-key="issue-5"')
     assert re.search(r'</h2><div class="wf-bl"><div class="wf-layer l-launch"', sec)
-    assert "띄울 일 남음 — 다시 띄우거나 후속을 띄울 차례 — 7일 안 전부, 7일 넘은 것은 접이에" in sec
+    assert "띄울 차례 — 다시 띄우거나 후속을 띄워야 넘어간다 — 7일 안 전부, 7일 넘은 것은 접이에" in sec
     assert flow.VERDICTS[2][2] == "이어 할 일 없음 · 최근 5개"
     assert not hasattr(flow, "LAYERS")                                         # 옛 두 층 표는 걷었다
 
@@ -855,7 +855,7 @@ def test_old_rows_fold_at_the_end_of_their_layer():
     fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-old-launch">'
                      r'<summary data-nav-item data-key="fold-wf-old-launch" tabindex="0">([^<]+)'
                      r'<span class="ids"> — ([^<]+)</span></summary>', sec)
-    assert fold and fold.group(1) == "7일 넘은 띄울 일 남음 2건" and fold.group(2) == "#1 · #3"
+    assert fold and fold.group(1) == "7일 넘은 띄울 차례 2건" and fold.group(2) == "#1 · #3"
     assert sec.index('data-key="issue-5"') < sec.index("wf-old-launch") < sec.index('data-key="issue-1"')
     # 거를 때는 펴서 맞는 행을 보인다(판단 35)
     hq = fv.render_list(rows, token="T", q="이슈")

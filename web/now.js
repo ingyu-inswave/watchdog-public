@@ -21,6 +21,23 @@
     PARTS.forEach(function(s){var n=document.querySelector(s);if(n)window.nxRefetch(n);});
   });
 
+  /* 진단 판에서 닫거나 취소했다(`wd:diag`, web/diag.js) — 네 조각을 다시 받는다. 열린 판·시트는 web/rowpanel.js 가 지킨다. 답이 오기 전에
+     판을 닫았으면 한 일과 거절을 알림으로 말한다(판 안의 「취소」는 없다 — 되돌리려면 이슈에서 연다) */
+  document.addEventListener('wd:diag',function(e){
+    var d=e.detail||{};
+    if(!document.querySelector('[data-dg="'+d.iid+'"]')&&window.nxToast)window.nxToast('#'+d.iid+' '+d.said);
+    if(d.ok)gone(d.iid,!!d.undo);
+    if(window.nxRefetch)PARTS.forEach(function(s){var n=document.querySelector(s);if(n)window.nxRefetch(n);});
+  });
+  /* 닫은 행은 그 자리에서 뺀다 — 다시 받기는 세션 목록을 새로 모으는 동안 옛 행을 둔다(web/next.js `refetch`). 취소하면 되돌린다 */
+  function gone(iid,on){
+    var row=document.querySelector('.nw-todo .rp-row[data-kind=stall][data-iid="'+iid+'"]'),c=document.querySelector('.nw-todo .nw-cnt');
+    if(!row||row.hasAttribute('data-gone')===on)return;
+    row.toggleAttribute('data-gone',on);
+    if(c)c.textContent=String(Math.max(0,parseInt(c.textContent,10)+(on?-1:1)));
+    if(window.esqRowPanel&&window.esqRowPanel.sync)window.esqRowPanel.sync();
+  }
+
   /* ② 데스크톱 첫 행 — 행을 한 번 세울 때까지 조각이 끼워질 때마다 본다. 첫 조각이 아직 모으는 중(`data-refetch`)이거나 0건이면
      다음 조각에서 다시 고른다(빈 판 글은 모으는 중이 아닐 때만). 사람이 판을 연 뒤(isOpen)면 고르지 않는다.
      스스로 연 판은 `open(row,true,true)` — 사람이 고르기 전 body Enter 를 주 동작으로 받지 않는다(web/rowpanel.js quiet, 리뷰 I3) */

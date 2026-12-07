@@ -194,7 +194,7 @@ def test_rowpanel_js_keys_take_priority_over_shell_keys_only_while_open():
     js = ui.ROWPANEL_JS
     assert "document.addEventListener('keydown',function(e){" in js and "},true);" in js
     assert "if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;" in js
-    assert "if(c==='j'||c==='k'){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}" in js
+    assert "if((c==='j'||c==='k')&&live&&shown(cur.row)){e.preventDefault();e.stopPropagation();step(c==='j'?1:-1);}" in js
     assert "if(!inPanel&&!onRow&&!body)return;" in js and "if(editable(t)||modal())return;" in js   # 리뷰 C1 — 판 밖 컨트롤·겹창은 비킨다
     assert "if(e.repeat)" in js and "Date.now()-lastRun>=GUARD_MS" in js                               # 리뷰 C2 — 반복·연타
     # 행동은 사본 콘솔 하네스 tests/live/rowpanel.mjs 가 잰다(되돌리기 Enter·도움말 위 키·반복 Enter·낡은 판)

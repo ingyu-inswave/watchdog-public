@@ -342,6 +342,11 @@
    "marker": "관제소 | 없는 경로",
    "status": 404
   },
+  "GET /issues/{id}/diag [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
   "GET /issues/{id}/file/1 [anon]": {
    "ctype": "text/html",
    "marker": "관제소 | 없는 첨부 — 지워졌거나 본문 파일이 사라졌다",

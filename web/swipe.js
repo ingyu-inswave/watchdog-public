@@ -318,7 +318,8 @@
        c.title 제목 링크 · c.meta 메타 줄 · c.extra 「그 밖에」 등 덧줄 · c.acts 행에 보이는 동작(주·보조 — 안 보이는 것은 뺀다) ·
        c.menu ⋯ 메뉴 항목 · c.group 시트 안 이전·다음이 도는 묶음(카드) · c.key 행을 다시 찾는 속성(조각이 다시 끼워졌을 때) ·
        c.primary 주 동작을 가리는 선택자(맨 아래 채운 단추로) · c.lines 나머지를 글 줄로(행 → 판 부품, web/rowpanel.js, 이슈 #2308) ·
-       c.full 이 선택자에 맞는 행은 시트를 92% 로 연다(결정 판, 이슈 #2349). 시트 안에 `[data-dirty]` 가 있으면 좌우 넘김을 멈춘다.
+       c.full 이 선택자에 맞는 행은 시트를 92% 로 연다(결정 판, 이슈 #2349) · c.open(시트, 행)은 시트를 채울 때마다(옆 행으로 넘길 때도),
+       c.close() 는 닫힐 때 부른다(이슈 #20018 — 누를 때 받는 덧줄). 시트 안에 `[data-dirty]` 가 있으면 좌우 넘김을 멈춘다.
      탭 = 폰 판정에서 행의 단추·링크·폼·summary 가 아닌 곳을 누르고 8px 안에서 뗀다 → 시트(제목·메타·덧줄·동작).
      길게 누르기 = 누른 뒤 T.hold 동안 8px 를 안 넘는다 → 진동 + 같은 시트를 동작 먼저로. 8px 를 넘으면(밀기·스크롤) 취소.
      시트의 동작은 행 동작을 **복제한 것**이고 탭이라 바로 실행한다(밀기의 10초 지연은 없다) — 누르면 시트를 닫고 행의 원래
@@ -395,11 +396,14 @@
     var i=list.indexOf(row),n=i<0?null:list[i+step];
     if(!n)return;
     S.swap(build(n,cur.d.c,cur.first),{full:!!(cur.d.c.full&&n.matches(cur.d.c.full))});
+    opened(n,cur.d.c);
   }
+  function opened(row,c){var s=c.open&&document.querySelector('.sheet.sdet');if(s)c.open(s,row);}
   function openFor(row,d,first,pid){
     var S=sheetApi();if(!S)return false;
     cur={d:d,first:first,row:row,acts:[]};
-    return S.open(build(row,d.c,first),{onSide:side,hold:pid,full:!!(d.c.full&&row.matches(d.c.full))});
+    if(!S.open(build(row,d.c,first),{onSide:side,onClose:d.c.close,hold:pid,full:!!(d.c.full&&row.matches(d.c.full))}))return false;
+    opened(row,d.c);return true;
   }
   /* 화면 스크립트가 행의 상세 시트를 연다(주소 조각으로 열기, web/rowpanel.js `show`) — 탭과 같은 시트다 */
   function openRow(row){var h=findDet(row);return !!h&&h.row===row&&openFor(row,h.d,false,null);}
@@ -440,7 +444,7 @@
          없으면 복제 폼을 보내지 않는다(유예 없이 바로 나가는 길) */
       if(cur.d.c.lines&&(!o||!o.isConnected)){
         var nr=refind();o=nr?rowActs(nr,cur.d.c)[+k.getAttribute('data-sd')]:null;
-        if(!o||!o.isConnected){e.preventDefault();return;}
+        if(!o||!o.isConnected){if(!hitc.matches('a[href]'))e.preventDefault();return;}   /* 링크 줄(「이슈 열기」)은 행이 없어도 그대로 간다 */
       }
       if(!o||!o.isConnected||k.querySelector('select,textarea,input:not([type=hidden]):not([type=submit]):not([type=button])'))return;   /* 복제본이 제 값으로 */
       var ks=[k].concat([].slice.call(k.querySelectorAll('button,a,input[type=submit]'))).filter(function(x){return x.matches('button,a,input[type=submit]');});
