@@ -14,6 +14,7 @@ import gitlog
 import issue_docs
 import notify
 import pan_ledger
+import reserve
 import sessguard
 import tracker
 from config import OPS_SVC_BASE
@@ -166,6 +167,8 @@ def candidates(conn, now=None, *, live=None, doc_texts=None) -> dict[str, list[d
         left = pan_ledger.unfinished(pans)
         if not left or _children_own(conn, r["id"], pans):
             continue
+        if reserve.of_body(r["body"], today) is not None:      # 예약 — 그날까지 안 움직이는 것이 맞다. 지난 날짜는 b 가 올린다
+            continue
         if any(t.startswith("wait:") for t in _tags(r)):
             continue
         if conn.execute(f"SELECT 1 FROM merge_request WHERE issue_id=? AND state IN "
@@ -271,7 +274,8 @@ def candidates(conn, now=None, *, live=None, doc_texts=None) -> dict[str, list[d
         else:
             for r in rows:
                 b = chain_state.kind_of(conn, r, live=alive, today=today)
-                if b["kind"] == "broken":
+                # 닫을 차례(이슈 #20018)도 머지 뒤 안 닫혔거나 끊긴 흔적이 있으면 종전대로 올린다
+                if b["kind"] in ("broken", "close") and b["broken"]:
                     add("l", r, b["broken"]["why"])
 
     for key in found:

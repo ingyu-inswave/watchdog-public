@@ -4,13 +4,16 @@
 문항 3), 조각 `GET /issues/made/rows`(같은 쿼리 + `offset`)가 「다음 100건」과 거르기 칸의 서버 맞춤·「다시 받기」를 준다. 캐시와
 30초 자동 갱신은 없다 — 훑는 중 행이 밀리지 않게(상태별 「자동 갱신 없음」과 같은 관용).
 
-주소(문항 5·6·10): `q`(번호 앞자리·제목 낱말) · `state=open|doing|hold|done` · `archived=1`(보관 — 상태가 아니라 기한 칸) ·
+주소(문항 5·6·10): `q`(번호 앞자리·제목 낱말) · `state=open|doing|resv|hold|done` · `archived=1`(보관 — 상태가 아니라 기한 칸) ·
 `report=1` · `from=YYYY-MM-DD` · `order=asc|done` · `offset` · `sel`(가벼운 판 자리 — 뿌리 `data-sel` 로 건넨다).
 
 차례는 셋이다: 최신 번호부터(기본), 오래된 번호부터(`order=asc`), 처리된 순(`order=done`, #2348 판단 79 — 옛 「최근 처리」
 화면을 흡수한 둘째 차례). 처리된 순은 처리(닫힘 · 리포트 · 머지 완료, `tracker.closed_daily` 정의)가 있은 이슈만 마지막 처리
 때 내림으로 세우고, 날 머리는 그 처리 날, 머리 꼬리는 그날 「닫힘 n · 리포트 n · 머지 n」(그날 전체 사건 수), `from` 도 처리 날
 기준이다. 거르기 줄 아래 「처리된 순 · 마지막 처리 때부터」 줄과 「만든 순으로」.
+
+예약(`state=resv`, 이슈 #20018)은 저장된 상태가 아니라 사슬 판정이다. 열린 이슈만 한 번 재어(`issues.reserved_turns`) 번호 묶음을
+조회에 넘기고, 행과 가벼운 판은 그 갈래의 낱말(「예약 12-13」)을 상태 자리에 쓴다. 진행·대기·보류 칸에는 예약 이슈가 안 선다.
 
 - `render_page(qs)` — 쪽. 도구줄(`flow_view.toolbar("made")`) 아래 몸통 뿌리 `[data-pane=made]`.
 - `render_rows(qs)` — 조각. `offset` 이 0 이면 몸통 뿌리째(거르기 칸 맞춤·다시 받기), 0 보다 크면 덧붙일 행 덩이
@@ -32,13 +35,14 @@ VIEW = "made"
 HREF = flow_view.MADE_HREF
 ROWS_PATH = "/issues/made/rows"
 PAGE = tracker.MADE_PAGE
-# 상태 칸 열쇠 → (낱말, 아이콘, 색 class) — 판단 14. 진행은 강조색, 끝남은 초록, 나머지는 흐린 글
+# 상태 칸 열쇠 → (낱말, 아이콘, 색 class) — 판단 14. 진행과 예약은 강조색, 끝남은 초록, 나머지는 흐린 글
 STATE = {"doing": ("진행", "progress_activity", "mv-acc"),
+         "resv": ("예약", "event", "mv-acc"),
          "open": ("대기", "schedule", "mv-mut"),
          "hold": ("보류", "pause_circle", "mv-mut"),
          "done": ("끝남", "check_circle", "mv-ok"),
          "arch": ("보관", "inventory_2", "mv-mut")}
-CHIPS = (("", "전체"), ("doing", "진행"), ("open", "대기"), ("hold", "보류"), ("done", "끝남"), ("arch", "보관"))
+CHIPS = (("", "전체"), *((k, STATE[k][0]) for k in tracker.MADE_STATES))
 _WEEK = "월화수목금토일"                 # `date.weekday()` 차례
 _END_QUIET = ("", "완료")                 # 꼬리에 안 쓰는 끝난 까닭(문항 12)
 ORDERS = ("desc", "asc", "done")          # 차례 셋 — `done` 은 처리된 순(#2348 판단 79)
@@ -50,7 +54,7 @@ def params(qs):
     """쿼리(`parse_qs` 꼴 {이름: [값]}) → 만든 순 거르기 dict. 모르는 값은 끈 것으로 본다."""
     def g(k):
         return ((qs.get(k) or [""])[0] or "").strip()
-    st = "arch" if g("archived") == "1" else (g("state") if g("state") in tracker.MADE_STATES[:4] else "")
+    st = "arch" if g("archived") == "1" else (g("state") if g("state") in tracker.MADE_STATES[:-1] else "")
     frm = g("from")
     return {"q": g("q"), "st": st, "report": g("report") == "1",
             "from": frm if tracker._MADE_DAY.fullmatch(frm) else "",
@@ -77,14 +81,26 @@ def href(p, **over):
 
 
 def fetch(p, *, today=None):
-    """`tracker.made_rows` 를 거르기 dict 로 부른다."""
+    """`tracker.made_rows` 를 거르기 dict 로 부른다. 예약 행에는 상태 자리에 설 낱말 `word` 를 싣는다."""
+    import issues                # 늦은 import — 보기 모듈은 issues 를 함수 안에서만 싣는다(`flow_view` 와 같다, 순환)
     conn = tracker.connect()
     try:
-        return tracker.made_rows(conn, q=p["q"], state=p["st"] if p["st"] != "arch" else None,
-                                 archived=p["st"] == "arch", report=p["report"], frm=p["from"] or None,
-                                 order=p["order"], offset=p["offset"], limit=PAGE, today=today)
+        turns = issues.reserved_turns(conn)
+        got = tracker.made_rows(conn, q=p["q"], state=p["st"] if p["st"] != "arch" else None,
+                                archived=p["st"] == "arch", report=p["report"], frm=p["from"] or None,
+                                order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns)
     finally:
         conn.close()
+    for r in got["rows"]:
+        if r["st"] == "resv":
+            r["word"] = turns[r["id"]]["word"]
+    return got
+
+
+def state_of(r):
+    """행이나 판 dict → (낱말, 아이콘, 색 class). 예약은 사슬 판정의 낱말(`word` — 「예약 12-13」)이 이름을 대신한다."""
+    word, icon, cls = STATE[r["st"]]
+    return r.get("word") or word, icon, cls
 
 
 # ── 글 꼴 ───────────────────────────────────────────────────────────────────
@@ -120,10 +136,10 @@ def proc_at(r):
 
 def tail(r, today, *, done=False):
     """두 줄 행의 둘째 줄(판단 17) — 「상태 · 끝난 때 · 리포트 n · 앞 #n」. 끝난 까닭은 빈 값·「완료」면 안 쓴다(문항 12).
-    진행은 시작 시각, 보관은 돌아오는 날을 끝난 때 자리에 쓴다(시안 `tail`).
+    진행은 시작 시각(예약은 날짜가 이미 서서 안 쓴다), 보관은 돌아오는 날을 끝난 때 자리에 쓴다(시안 `tail`).
     done: 처리된 순 — 「상태 · 처리 낱말 HH:MM · 리포트 n」(#2348 판단 79 의 줄 꼬리)."""
-    word, _ic, cls = STATE[r["st"]]
-    parts = [f'<b class="{cls}">{word}</b>']
+    word, _ic, cls = state_of(r)
+    parts = [f'<b class="{cls}">{ui.esc(word)}</b>']
     if done:
         w = proc_at(r)
         if w:
@@ -157,7 +173,7 @@ def row_html(r, today, *, done=False):
     한 벌의 표식을 CSS 가 두 꼴로 세운다. `title` 에 온 제목(판단 36). done: 처리된 순 — 끝난 때 칸에 마지막 처리(「닫힘 14:02」),
     둘째 줄은 `tail(done=True)`."""
     iid = int(r["id"])
-    word, icon, cls = STATE[r["st"]]
+    word, icon, cls = state_of(r)
     end = r.get("end_kind") or ""
     done_at = when(r.get("done_at"), today) if r["st"] == "done" else ""
     dtip = ui.tip(end) if done_at and end not in _END_QUIET else ""
@@ -171,7 +187,7 @@ def row_html(r, today, *, done=False):
             f'<span class="mv-no">{iid}</span>'
             f'<span class="mv-ti"><span class="mv-t1" data-wd-name><span class="mv-hn">#{iid}</span> {ui.esc(r["title"])}</span>'
             f'<span class="mv-t2">{tail(r, today, done=done)}</span></span>'
-            f'<span class="mv-st {cls}">{word}</span>'
+            f'<span class="mv-st {cls}"{ui.tip(r.get("word"))}>{ui.esc(word)}</span>'
             f'<span class="mv-rp">{int(r["reports"]) if r.get("reports") else ""}</span>'
             f'<span class="mv-dt"{dtip}>{ui.esc(done_at)}</span></a>')
 
@@ -214,7 +230,7 @@ def _chip(p, key, name, n):
 
 
 def filters_html(p, chips, today):
-    """거르기 줄(판단 13·38) — 1180px 이상은 상태 칩 여섯(수 포함), 그 아래는 고르기 칸(`select`) 하나. 옆에 「리포트 있음」,
+    """거르기 줄(판단 13·38) — 1180px 이상은 상태 칩 일곱(수 포함), 그 아래는 고르기 칸(`select`) 하나. 옆에 「리포트 있음」,
     끝에 「날짜로 가기」(기기 날짜 고르기 → `from=`). 칩 수는 `q`·`from` 만 건 수다(`tracker.made_rows`). 링크와 칸 값은
     거르기 글을 싣고 `data-keepq` 를 달아 치는 동안 `issuefind.js` 가 글을 고친다."""
     count = {"": chips["all"], **{k: chips[k] for k in tracker.MADE_STATES}}
@@ -337,8 +353,8 @@ def reports_block(iid, reports, count, state, end_kind, today):
 
 def _peek_status(d, today):
     """판 머리 둘째 줄 — 「진행 · 밀어 둔 결정 1 · 결정 답 기다림 1 · 12-03 10:30 시작 · 12-01 09:00 만듦」(판단 18·42)."""
-    word, _ic, cls = STATE[d["st"]]
-    parts = [f'<b class="{cls}">{word}</b>']
+    word, _ic, cls = state_of(d)
+    parts = [f'<b class="{cls}">{ui.esc(word)}</b>']
     held = sum(1 for x in d["decisions"] if x["deferred"])
     wait = len(d["decisions"]) - held
     if held:
@@ -368,7 +384,7 @@ def peek_html(d, today):
     """가벼운 판 한 장 — 뿌리 `.pk[data-pk=<번호>]`. 머리(상태 줄), 결정 덩이(줄마다 `snooze`/`contact_support` · 제목 ·
     「밀어 둠 · 답하기」, 상세의 결정 `#idec`), 리포트 덩이(`reports_block`), 이슈 덩이(대화 보기 · 이슈 열기 · 앞 이슈)."""
     iid = int(d["id"])
-    word, icon, cls = STATE[d["st"]]
+    word, icon, cls = state_of(d)
     body = ""
     if d["decisions"]:
         body += f'<h3 class="pk-sh">결정 <span class="pk-c">{len(d["decisions"])}</span></h3>' + "".join(
@@ -389,11 +405,15 @@ def peek_html(d, today):
 def render_peek(iid, *, today=None):
     """`GET /issues/<id>/peek` — (상태 코드, html). 없는 이슈는 404 에 같은 뿌리의 한 줄, 조회 실패는 500 글(화면은 판 자리에
     「받지 못했다」 줄을 세운다). 캐시 없음."""
+    import issues                # 늦은 import — `fetch` 와 같다
     today = today or tracker.today_str()
     try:
         conn = tracker.connect()
         try:
             d = tracker.peek(conn, iid, today=today)
+            turn = issues.reserved_turns(conn, iid=int(iid)).get(int(iid)) if d else None
+            if turn:
+                d.update(st="resv", word=turn["word"])
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 판 하나만 접는다(목록은 산다)

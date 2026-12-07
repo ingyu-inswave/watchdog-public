@@ -54,13 +54,19 @@
         return;
       }
     }
+    /* 예약 구획(이슈 #20018)은 놓는 자리가 아니다 — 머리까지는 진행 맨 끝이고(아래 `resv` 갈래), 행(`data-fixed`)은 건너뛰어
+       대기 맨 위에 선다. */
     var kids=Array.prototype.slice.call(list.children).filter(function(n){
       return n!==drag&&n.classList&&
-        (n.classList.contains('row')||n.classList.contains('sect'));
+        ((n.classList.contains('row')&&!n.hasAttribute('data-fixed'))||n.classList.contains('sect'));
     });
     for(var i=0;i<kids.length;i++){
       var n=kids[i],b=n.getBoundingClientRect();
       if(y>b.bottom)continue;
+      if(n.dataset.sect==='resv'){
+        if(n.previousSibling!==drag)list.insertBefore(drag,n);
+        return;
+      }
       if(n.classList.contains('sect')){
         if(n.nextSibling!==drag)list.insertBefore(drag,n.nextSibling);
         return;

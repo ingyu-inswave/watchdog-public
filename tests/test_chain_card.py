@@ -457,7 +457,7 @@ _GOLDEN_CLI = ('사슬 #1649 → #1653  (2단)\n'
                '     다시: HANDOFF.md 부터 읽기 → 막힌 원인부터 복구 → 관제소에서 띄우기 (issue-launch 1653)\n'
                '     인계: /w/.worktrees/i1653-x/HANDOFF.md\n'
                '     다음: #1700 다음 판 (자동 · opus)\n'
-               '※ 세션을 확인하지 못했다 — 도는 중·끊김은 판정하지 않았다')
+               '※ 세션을 확인하지 못했다 — 도는 중·끊김·지난 예약·닫을 차례는 판정하지 않았다')
 
 
 def test_format_chain_output_is_byte_identical_to_before():
@@ -569,6 +569,14 @@ def test_act_slot_only_for_broken_and_idle_on_own_page():
     assert "chainact" not in html and "<form" not in _block(html)
 
 
+def test_act_slot_of_reservation_kinds():
+    """이슈 #20018 — 지난 예약은 띄울 차례라 자리를 내고, 예약(그날 관제소가 띄운다)과 닫을 차례는 안 낸다."""
+    a, b = _pair()
+    for kind, has in (("past", True), ("resv", False), ("close", False)):
+        html = _render(a, b, _state_for(a, b, kind=kind))
+        assert (f'data-frag="/issues/{b}/chainact"' in html) is has, kind
+
+
 def test_coord_issue_has_no_act_slot():
     a, b = _pair()
     conn = tracker.connect()
@@ -616,6 +624,7 @@ def test_broken_pill_is_bad_everywhere():
     """판단 21 — 알약 표 한 줄. 사슬 보기 「그 밖」 줄도 이 표를 읽는다."""
     assert issues.CHAIN_KIND_PILL["broken"] == ("bad", "warning")
     assert issues.CHAIN_KIND_PILL["ask"] == ("warn", "")
+    assert issues.CHAIN_KIND_PILL["past"] == ("bad", "event") and issues.CHAIN_KIND_PILL["resv"] == ("acc", "event")
 
 
 # ---------------------------------------------------------------- HANDOFF 화면(판단 20)

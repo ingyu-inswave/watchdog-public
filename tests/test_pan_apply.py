@@ -238,3 +238,19 @@ def test_handle_api_rejects_bad_pan_number(conn):
     assert pl.handle_api(iid, "x", "진행")[0] == 400
     assert pl.handle_api(iid, "3", "기다림 2999-01-01 — 조건")[0] == 200
     assert _pans(conn, iid)[3].state == "기다림"
+
+
+# ── 이미 깨운 날짜(이슈 #20018) ────────────────────────────────────────
+
+def test_wait_on_an_already_woken_date_is_refused(conn):
+    """깨운 (판, 날짜)는 다시 깨우지 않는다 — `issue-followup --wait-until` 만 거절하고 `issue-pan` 은 받던 구멍."""
+    iid = _ledgered(conn)
+    today = tracker.today_str()
+    assert pl.apply(conn, iid, 3, f"기다림 {today} — 조건")[0] == 200
+    tracker.add_log(conn, iid, f"{pl.WAKE_TAG} 판 3 {today} — launched")
+    before = tracker.get(conn, iid)["body"], len(tracker.logs(conn, iid))
+    code, text = pl.apply(conn, iid, 3, f"기다림 {today} — 다른 조건")
+    assert code == 400 and "그 날짜는 이미 깨웠다" in text
+    assert pl.apply(conn, iid, 3, f"기다림 {today} — 조건")[0] == 200            # 글자까지 같은 값은 무동작
+    assert (tracker.get(conn, iid)["body"], len(tracker.logs(conn, iid))) == before
+    assert pl.apply(conn, iid, 2, f"기다림 {today} — 조건")[0] == 200            # 다른 판은 깨운 적이 없다

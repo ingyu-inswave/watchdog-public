@@ -60,8 +60,12 @@ def decide(hits):
     걸린 갈래 전부(LANES 순) — 행이 어느 갈래에 서든 머지 실패 수는 이것으로 센다(`merge_fail_count`). `also` 는 앞선 후보가 스스로 단
     덧말(세션 물음과 결정이 함께면 「결정 N건」, B8) 뒤에 나머지 갈래 이름을 LANES 순으로 한 번씩 잇는다. 경고·승인 대기 후보가
     없으면 LANES 순은 곧 ORDER 순이다.
-    동작 이름은 흐름의 `ACTION_LABEL` 과 같은 말이다(결정 25·26)."""
-    hs = sorted((h for h in hits or () if h.get("kind") in NAMES), key=lambda h: LANES.index(h["kind"]))
+    동작 이름은 흐름의 `ACTION_LABEL` 과 같은 말이다(결정 25·26).
+
+    `late` 를 단 멈춤 후보(`stall_hit` — 사슬 갈래만으로 선 멈춤, 이슈 #20018)는 안 본 리포트 뒤다 — 결과를 읽고 나서 띄우거나
+    닫는다."""
+    hs = sorted((h for h in hits or () if h.get("kind") in NAMES),
+                key=lambda h: len(LANES) if h.get("late") else LANES.index(h["kind"]))
     if not hs:
         return None
     top = hs[0]
@@ -83,6 +87,9 @@ def _action(h):
     if k == "fail":
         return {"kind": "retry", "label": flow.ACTION_LABEL["retry"]}
     if k == "stall":
+        t = (h.get("row") or {}).get("turn") or {}
+        if flow.closing(t.get("kind"), t.get("code")):
+            return {"kind": "open", "label": flow.ACTION_LABEL["open"]}
         return {"kind": "resume", "label": "이어 실행"}
     if k == "acct":
         return {"kind": "account", "label": "계정 화면"}
@@ -204,7 +211,7 @@ def ask_hit(conn, r, now):
 
 def stall_hit(r):
     return {"kind": "stall", "iid": r.get("iid"), "title": r.get("title") or "", "wait_min": r.get("stall_min"),
-            "row": r}
+            "late": bool(r.get("stall_late")), "row": r}
 
 
 def fail_hit(req, issue, now):
@@ -348,14 +355,16 @@ def now_facts(conn, *, now=None, viewer=None, user=None, problems=()):
 
 
 def _sort(k, entries):
-    """갈래 안 정렬(B8) — 답 기다림·멈춤은 오래 기다린 것 먼저(모르는 시각은 맨 뒤), 머지 실패는 오래된 실패 먼저,
+    """갈래 안 정렬(B8) — 답 기다림은 오래 기다린 것 먼저, 멈춤은 최근에 멈춘 것 먼저(이슈 #20018 판단 16 — 둘 다 모르는 시각은
+    맨 뒤), 머지 실패는 오래된 실패 먼저,
     계정은 이름 순, 안 본 리포트는 새것 먼저. 경고는 들어온 차례, 승인 대기는 오래된 것 먼저(#2349 판단 72)."""
     if k == "warn":
         entries.sort(key=lambda e: e["hit"].get("seq") or 0)
     elif k == "appr":
         entries.sort(key=lambda e: e["hit"].get("at") or "")
     elif k in ("ask", "stall"):
-        entries.sort(key=lambda e: (e["hit"].get("wait_min") is None, -(e["hit"].get("wait_min") or 0)))
+        sign = -1 if k == "ask" else 1
+        entries.sort(key=lambda e: (e["hit"].get("wait_min") is None, sign * (e["hit"].get("wait_min") or 0)))
     elif k == "fail":
         entries.sort(key=lambda e: e["hit"].get("at") or "")
     elif k == "acct":
@@ -421,7 +430,9 @@ def for_issue(conn, iid, *, now=None, viewer=None, user=None, seen_override=None
         if row is not None:
             if row.get("now") == "ask":
                 hits += [h for h in (ask_hit(conn, row, at),) if h is not None]
-            elif row.get("now") == "stall":
+            elif row.get("now") == "stall" and not row.get("stall_late"):
+                # 사슬 갈래만으로 선 멈춤은 머리 줄이 이 이슈 자신의 갈래로 따로 그린다(`next_view.launch_ctx`) — 여기 실으면
+                # 닫힌 구성원의 상세에도 열린 구성원의 차례가 선다
                 part = now_model.partition(
                     [row], now=at, last_sess=now_model.last_sessions(conn, row.get("member_ids") or ()),
                     updated=now_model._updated(conn, [row["iid"]]))

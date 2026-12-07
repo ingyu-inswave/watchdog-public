@@ -1,6 +1,6 @@
 """첫 화면 「지금」의 행 모델(이슈 #1214, spec 1213 §3.1·§7 판 1).
 
-「지금」은 카드 셋 — 답 기다림·멈춤·돌고 있음 — 과 결정·머지 한 줄, 문제 있을 때만 서는 경고 줄을 싣는다. **판정은
+「지금」은 카드 넷 — 답 기다림·멈춤·돌고 있음·예약(이슈 #20018) — 과 결정·머지 한 줄, 문제 있을 때만 서는 경고 줄을 싣는다. **판정은
 여기서 하지 않는다**: 행마다 어느 카드인지는 작업 흐름 행 계산(`flow._row_for_issue`)의 `now`·`stall` 칸이 정하고, 이
 모듈은 그 칸으로 가르고(`partition`), 멈춘 시각을 재고, 돌고 있는 판의 「끝나면 →」 다음 판을 걷는다(`next_pans`).
 
@@ -115,6 +115,8 @@ def _minutes(at, now):
 
 
 def _stall_at(row, last_sess, updated):
+    if row.get("turn"):                 # 사슬 갈래가 정한 멈춤(이슈 #20018) — 언제부터 내 차례였나를 그 갈래가 안다
+        return row["turn"]["at"], "turn"
     if row.get("last_at"):
         return row["last_at"], "round"
     sess = [last_sess[m] for m in row.get("member_ids") or () if m in last_sess]
@@ -124,10 +126,11 @@ def _stall_at(row, last_sess, updated):
 
 
 def partition(rows, *, now, last_sess, updated):
-    """흐름 행 → `{"ask", "stall", "run", "free"}`. 이슈 없는 행은 `free` 에 따로 모은다(돌고 있음 카드 끝 한 줄).
-    물음에 걸린 이슈 없는 세션은 답 기다림이다. 멈춤 행엔 `stall_at`·`stall_min`·`stall_src` 를 달고 오래 멈춘 것
-    먼저(모르는 시각은 맨 뒤), 나머지는 흐름 순서 그대로."""
-    out = {"ask": [], "stall": [], "run": [], "free": []}
+    """흐름 행 → `{"ask", "stall", "run", "free", "resv"}`. 이슈 없는 행은 `free` 에 따로 모은다(돌고 있음 카드 끝 한 줄).
+    물음에 걸린 이슈 없는 세션은 답 기다림이다. 멈춤 행엔 `stall_at`·`stall_min`·`stall_src` 를 달고 최근에 멈춘 것
+    먼저(모르는 시각은 맨 뒤, 이슈 #20018 판단 16 — 셋만 보이는 자리라 오래된 것이 새 멈춤을 가리지 않게), 나머지는 흐름
+    순서 그대로(예약은 이른 날짜 순)."""
+    out = {"ask": [], "stall": [], "run": [], "free": [], "resv": []}
     for r in rows:
         k = r.get("now") or ""
         if r.get("free"):
@@ -141,7 +144,7 @@ def partition(rows, *, now, last_sess, updated):
             r["stall_at"], r["stall_src"], r["stall_min"] = at, src, _minutes(at, now)
         if k in out:
             out[k].append(r)
-    out["stall"].sort(key=lambda r: (r["stall_min"] is None, -(r["stall_min"] or 0)))
+    out["stall"].sort(key=lambda r: (r["stall_min"] is None, r["stall_min"] or 0))
     return out
 
 
@@ -155,7 +158,7 @@ def _updated(conn, ids):
 
 def build(conn, *, now=None, viewer=None):
     """왼쪽 카드 조각의 재료 — `partition` 결과 + `sess`("ok"|"pending"|"failed") + `note`(세션 목록 알림 HTML) +
-    `at`(기준 시각). 돌고 있음 행마다 `next`(다음 판 목록). 세션 상태를 모르면 카드 넷은 모두 빈 목록이다."""
+    `at`(기준 시각). 돌고 있음 행마다 `next`(다음 판 목록). 세션 상태를 모르면 카드는 모두 빈 목록이다."""
     got = flow.collect(conn, now=now, viewer=viewer, include_doing=True, branches=False)
     notes, stale = got.pop("notes"), got.pop("stale")
     sess = sl.list_state(stale)
@@ -164,7 +167,7 @@ def build(conn, *, now=None, viewer=None):
     note = ("" if sess == "pending" else (stale or "")) + "".join(ui.alert(*x) for x in notes or ())
     at = now or dt.datetime.now()
     if sess != "ok":
-        return {"ask": [], "stall": [], "run": [], "free": [], "sess": sess, "note": note, "at": at}
+        return {"ask": [], "stall": [], "run": [], "free": [], "resv": [], "sess": sess, "note": note, "at": at}
     rows = flow.rows(**got)
     stall_ids = [m for r in rows if r.get("now") == "stall" for m in r.get("member_ids") or ()]
     stall_iids = [r["iid"] for r in rows if r.get("now") == "stall" and r.get("iid") is not None]

@@ -4,7 +4,10 @@
 git 을 돌리지 않는다. `issues`·`batch`·`flow`·`now_model` 은 이 모듈 머리에서 싣지 않는다 — `pan_check` 가 이 모듈을
 싣기 때문이다(순환 방지).
 
-`live` 는 산 세션이 있는 이슈 번호 집합이다. **None 은 「레지스트리를 못 읽었다」** — 그때 run·broken 은 판정하지 않고
+예약(`resv`)과 지난 예약(`past`)은 판 장부에서 계산한다(`reserve`, 이슈 #20018). 흐름, 지금, 머리 줄, 계보 카드, `watchdog chain`
+이 같은 말을 쓰게 갈래의 낱말도 여기서 낸다 — `kind_of` 의 `word`·`short` 와 `row_text`.
+
+`live` 는 산 세션이 있는 이슈 번호 집합이다. **None 은 「레지스트리를 못 읽었다」** — 그때 run·broken·past·close 는 판정하지 않고
 (거짓 끊김 방지) why 끝에 「· 세션 확인 불가」를 붙인다. 빈 집합은 「읽었고 산 것이 없다」다."""
 import datetime as _dt
 import glob as _glob
@@ -14,21 +17,29 @@ import re
 import config
 import pan_check
 import pan_ledger
+import reserve
 import sessguard
 import sessionlist
 import tracker
 import workledger
 from chain_words import KIND_RANK, ROLE_WORD, UNKNOWN_LINE, clock_text  # noqa: F401 — 화면·API 가 chain_state.<이름> 으로 읽는다
 
-KINDS = ("ask", "run", "merge", "dep", "archived", "broken", "held", "wait", "idle")
+KINDS = ("ask", "run", "merge", "dep", "archived", "broken", "held", "wait", "past", "resv", "close", "idle")
+# 갈래의 기본 낱말. 화면은 이슈마다 더 정한 `kind_of` 의 `word` 를 쓴다(「예약 12-13」·「띄울 차례」)
 KIND_WORD = {"ask": "결정 기다림", "run": "도는 중", "merge": "머지 큐", "dep": "선행 기다림", "archived": "보관",
-             "broken": "끊김", "held": "보류", "wait": "기다림", "idle": "쉬는 중"}
+             "broken": "끊김", "held": "보류", "wait": "예약", "past": "지난 예약", "resv": "예약", "close": "닫을 차례",
+             "idle": "쉬는 중"}
+# 끊김 코드마다 (낱말, 짧은 까닭) — 누가 무엇을 할 차례인지로 부른다. 한 번도 안 돈 이슈에 「끊김」은 거짓이다. {md} 는 끊긴 날
+BROKEN_WORD = {"B1": ("띄울 차례", "자동 발사가 막힘"), "B2": ("닫을지 정할 차례", "머지됨 {md}"),
+               "B3": ("띄울 차례", "회차가 끊김"), "B4": ("띄울 차례", "{why}")}
+MANUAL_WORD = "사람이 띄울 판"      # `hold:no-launch` — 세션 목록(`sessionlist._WAIT_WORD`)과 같은 말
 
 # 화면(계보 카드)과 CLI(`chain_cli`)가 함께 쓰는 문구(ROLE_WORD·UNKNOWN_LINE·KIND_RANK·clock_text)는 `chain_words` 에 있다(#1955).
 
 MISS_MAX = 120
 NEXT_SHOWN = 3                     # 열린 구성원마다 「다음」에 싣는 판 수 — `now_model.next_pans` 에 cap 으로 넘긴다
 CUT_DAYS = 14                      # B3 — 마지막 회차가 이 창 안이어야 끊김으로 친다
+SETTLE_MIN = 30                    # B3·B4 — 기록이 이 분 안에 움직였으면 아직 누가 손대는 중으로 본다(#20017 의 거짓 끊김)
 UNKNOWN_NOTE = "세션 확인 불가"
 # B1 의 실패 말 — 맨 「실패」 부분 문자열은 쓰지 않는다(#1955). `[머지 수리 보류] … (큐 N · 머지 실패(x))` 처럼 다른 줄 제목이나
 # `넘긴 세션 … 정지 예약 실패` 처럼 발사와 무관한 실패가 거짓 끊김을 냈다. 아래는 쓰는 쪽이 발사를 못 했을 때 남기는 말뿐이다 —
@@ -43,16 +54,22 @@ B1_TEAM_LAUNCH_HEAD = "[발사 실패] 일 #"
 # 따로 남기고(`[머지 재개 실패] #X … — launch-blocked: …`), X 자신의 깨우기 결과도 `batch.SELF_RESUME_TAG` 줄로 따로 남는다.
 B1_OTHERS_SUMMARY = re.compile(r"\[머지 재개 실패\] 대기 후속 \d+건 발사 — ")
 WAIT_TAGS = {"wait:merge": "머지", "wait:push": "push", "wait:slot": "자리"}
+WAIT_WORD = {"wait:push": "예약 · 다음 push 뒤", "wait:merge": "예약 · 머지되면", "wait:slot": "예약 · 자리가 나면"}
+# 머지 대기의 사건 이름 — `issues` 의 것과 같은 글자(싣지 않으려고 사본을 두고 시험이 잰다). 셋 가운데 가장 최근 것이 지금 뜻이다
+SELF_WAIT_EV, SELF_WOKEN_EV, CONFLICT_WAIT_EV = "self_merge_wait", "self_merge_woken", "conflict_merge_wait"
 MERGE_WORD = {"waiting": "대기", "approved": "승인", "running": "게이트 중"}
 B2_STATES = ("open", "doing", "hold")
 B1_WHY = "자동 발사가 막힌 뒤 아무도 안 띄움"
 B3_WHY = "마지막 회차가 끊김으로 끝남"
+B4_MERGE, B4_SLOT = "기다리던 머지가 안 옴", "기다리던 자리가 안 옴"
 _UNSET = object()                  # build·open_chains 의 live 기본값 — 생략하면 레지스트리를 직접 읽는다. 명시 None 은 「모름」
 HANDOFF_READ = "HANDOFF.md 부터 읽기 → "
 HANDOFF_DIRS = (".worktrees", os.path.join(".claude", "worktrees"))
 LAUNCH_AGAIN = "다음 회차 띄우기 (issue-launch {n})"
+LAUNCH_FIRST = "첫 회차 띄우기 (issue-launch {n})"
 RESTART_B1 = "막힌 원인부터 복구 → 관제소에서 띄우기 (issue-launch {n})"
 RESTART_B2 = '결과 리포트 뒤 닫기 (issue-close {n} "<요약>" --end 완료) — 다음 판이 있으면 닫기가 이어 띄운다'
+RESTART_CLOSE = '닫기 (issue-close {n} "<요약>" --end 완료)'
 
 
 def live_ids(conn, ids):
@@ -78,10 +95,14 @@ def _sessions(conn, iid):
                         (iid,)).fetchall()
 
 
-def _b1(conn, row):
-    """발사 실패 뒤 재발사 없음 — 실패 줄 L 의 본문(`miss`)과 시각."""
+def _stamp(d):
+    return d.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _b1(conn, row, resv):
+    """발사 실패 뒤 재발사 없음 — 실패 줄 L 의 본문(`miss`)과 시각. 실패 뒤에 예약을 잡았으면 그 예약이 다음 발사라 끊김이 아니다."""
     iid, last = row["id"], None
-    for lg in conn.execute("SELECT at, text FROM issue_log WHERE issue_id=? ORDER BY at, id", (iid,)):
+    for lg in conn.execute("SELECT id, at, text FROM issue_log WHERE issue_id=? ORDER BY at, id", (iid,)):
         text = lg["text"] or ""
         head = next((h for h in pan_check.LAUNCH_MISS_HEADS if text.startswith(h)), None)
         if head is None or B1_OTHERS_SUMMARY.match(text):
@@ -89,8 +110,10 @@ def _b1(conn, row):
         body = text[len(head):]               # 머리 이름(「[발사 실패]」)의 「실패」는 세지 않는다
         if (text.startswith(B1_TEAM_LAUNCH_HEAD) or any(w in body for w in B1_FAIL_WORDS)
                 or ("launch-skipped" in body and pan_check.CHAIN_BACKSTOP in body)):
-            last = (lg["at"], text)
+            last = (lg["at"], text, lg["id"])
     if last is None or pan_check.session_after(conn, iid, last[0]):
+        return None
+    if resv is not None and reserve.made_after(conn, iid, last[0], last[2]):
         return None
     return {"code": "B1", "why": B1_WHY, "miss": _clip(last[1]), "at": last[0]}
 
@@ -115,7 +138,8 @@ def _b2(conn, row):
 
 
 def _b3(conn, row, live, now):
-    """마지막 회차가 작업 중에 사라졌다 — 산 세션이 없고 잡 상태가 끊김 꼴이며 14일 안. 잡 폴더가 없거나 state.json 이 깨졌으면 끊김이 아니다."""
+    """마지막 회차가 작업 중에 사라졌다 — 산 세션이 없고 잡 상태가 끊김 꼴이며 14일 안. 잡 폴더가 없거나 state.json 이 깨졌거나
+    잡 기록이 `SETTLE_MIN` 분 안에 움직였으면 끊김이 아니다."""
     iid = row["id"]
     if iid in live:
         return None
@@ -123,21 +147,128 @@ def _b3(conn, row, live, now):
     if not sess:
         return None
     bg, at = sess[-1]["bg_id"], sess[-1]["created"]
-    if not bg or at < (now - _dt.timedelta(days=CUT_DAYS)).strftime("%Y-%m-%dT%H:%M:%S"):
+    if not bg or at < _stamp(now - _dt.timedelta(days=CUT_DAYS)):
         return None
     job = sessionlist.job_state(bg)
     if job is None or job == sessionlist.JOB_BROKEN:     # 폴더 없음·깨진 state.json 은 거짓 경보가 더 비싸다
         return None
     if sessionlist.ended_shape(job) != sessionlist.ENDED_CUT:
         return None
+    moved = [sessionlist.utc_to_kst(z) for z in (job.get("updatedAt"), sessionlist.timeline_last(bg)[0])]
+    if any(d and d >= now - _dt.timedelta(minutes=SETTLE_MIN) for d in moved):
+        return None
     return {"code": "B3", "why": B3_WHY, "miss": f"잡 {bg[:8]} 작업 중에 사라짐", "at": at}
 
 
-def broken_reason(conn, row, *, live):
-    """B1·B2·B3 중 먼저 맞는 것 — {"code","why","miss","at"}, 없으면 None. `live` 가 None 이면 판정하지 않는다."""
+def _awaited(conn, iid, ev):
+    """마지막 머지 대기 사건이 `ev` 면 그것이 기다리는 머지 요청 번호(모르면 0), 아니면 None — `issues._last_merge_wait` 와 같은
+    잣대다. 태그 `wait:merge` 하나를 자기 머지 대기와 `merge-request --wait`(이슈 #2360)가 같이 쓴다. 태그가 있을 때만 부른다."""
+    r = conn.execute("SELECT kind, detail FROM session_event WHERE issue_id=? AND kind IN (?,?,?) ORDER BY id DESC LIMIT 1",
+                     (iid, SELF_WAIT_EV, SELF_WOKEN_EV, CONFLICT_WAIT_EV)).fetchone()
+    if r is None or r["kind"] != ev:
+        return None
+    return int(r["detail"]) if (r["detail"] or "").isdecimal() else 0
+
+
+def _self_awaited(conn, iid):
+    """자기 머지를 기다리면 그 머지 요청 번호(모르면 0), 아니면 None(`issues.self_merge_waiting`)."""
+    return _awaited(conn, iid, SELF_WAIT_EV)
+
+
+def _merge_targets(conn, row):
+    """남의 머지를 기다리는 이슈의 대상(확정 선행과 부모, `batch.merge_waiters` 와 같다) — [(번호, 아직 머지할 수 있나, 마지막 움직임)].
+    열린 이슈는 이미 착지했어도 다시 머지할 수 있다. 지워진 대상은 안 센다."""
+    marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
+    return [(r["id"], r["state"] != "done" or bool(r["open_n"]), max(r["done_at"] or "", r["moved"] or ""))
+            for r in conn.execute(
+                "SELECT t.id, t.state, t.done_at, MAX(m.updated) AS moved, "
+                f"COALESCE(SUM(m.state IN ({marks})), 0) AS open_n "
+                "FROM issue_task t LEFT JOIN merge_request m ON m.issue_id=t.id "
+                "WHERE t.id=? OR t.id IN (SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0) "
+                "GROUP BY t.id ORDER BY t.id", (*tracker.MERGE_OPEN_STATES, row.get("parent_id"), row["id"]))]
+
+
+def _wait_info(conn, row, tags):
+    """사건 예약이 무엇을 기다리나 — {"tag", "ids"}. `ids` 는 아직 머지할 수 있는 대상 번호(자기 머지·push·자리는 [])."""
+    tag = next(t for t in WAIT_WORD if t in tags)           # push 가 가장 늦은 사건이라 먼저다
+    ids = []
+    if tag == "wait:merge" and _self_awaited(conn, row["id"]) is None:
+        ids = [i for i, alive, _at in _merge_targets(conn, row) if alive]
+        # `merge-request --wait` 로 건 요청이 열려 있으면 그 착지만 깨운다(`batch._awaits_other`)
+        req = tracker.merge_req(conn, _awaited(conn, row["id"], CONFLICT_WAIT_EV) or 0)
+        if req is not None and req["state"] in tracker.MERGE_OPEN_STATES and req["issue_id"] in ids:
+            ids = [req["issue_id"]]
+    return {"tag": tag, "ids": ids}
+
+
+def _merge_gone(conn, row):
+    """기다리던 머지가 더는 안 오나 — 오면 None, 안 오면 (기록 글, 마지막 움직임). 열린 자기 머지는 `kind_of` 가 먼저 본다."""
+    rid = _self_awaited(conn, row["id"])
+    if rid is not None:
+        req = tracker.merge_req(conn, rid) if rid else None
+        if req is None:
+            return f"기다리던 머지 요청 {rid or '?'} 이 없다", ""
+        marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
+        if conn.execute(f"SELECT 1 FROM merge_request WHERE repo=? AND branch=? AND state IN ({marks}) LIMIT 1",
+                        (req["repo"], req["branch"], *tracker.MERGE_OPEN_STATES)).fetchone():
+            return None                      # 수리 세션이 같은 브랜치를 다시 올렸다(다른 이슈 이름일 수 있다)
+        return f"기다리던 머지 요청 {rid} {req['state']}", req["updated"]
+    targets = _merge_targets(conn, row)
+    if any(alive for _i, alive, _at in targets):
+        return None
+    if not targets:
+        return "머지를 기다릴 선행도 부모도 없다", ""
+    return " ".join(f"#{i}" for i, _a, _at in targets) + " 닫힘 · 열린 머지 요청 없음", max(at for _i, _a, at in targets)
+
+
+def _slot_gone(conn, row, tags):
+    """판 밖 발사 자리 대기의 조건이 깨졌나(`batch.slot_waiters` 와 같은 잣대) — 깨지면 자리가 나도 안 뜬다."""
+    if (row.get("state") == "open" and row.get("size") == "S" and not row.get("owner") and not row.get("is_req")
+            and tracker.SPAWN_TAG in tags and not _sessions(conn, row["id"])):
+        return None
+    return "판 밖 발사 대기 조건이 깨졌다(열림·크기 S·담당 없음·세션 없음)", ""
+
+
+def _waits_gone(conn, row):
+    """기다리던 사건이 모두 사라졌거나 이미 끝났으면 (까닭, 기록 글 목록, 마지막 움직임), 하나라도 올 수 있으면 None. push 는 판정에
+    git 이 들어 안 본다 — 세 번 실패하면 태그가 떨어져 B1 로 드러난다. 보류인 동안은 안 깨우는 것이 맞아 보지 않는다."""
+    tags = _tags(row)
+    waits = [t for t in tags if t in WAIT_TAGS]
+    if not waits or "wait:push" in waits or row.get("state") == "hold":
+        return None
+    why, notes, moved = "", [], row.get("updated") or ""
+    for t in waits:
+        got = _merge_gone(conn, row) if t == "wait:merge" else _slot_gone(conn, row, tags)
+        if got is None:
+            return None
+        why = why or (B4_MERGE if t == "wait:merge" else B4_SLOT)
+        notes.append(got[0])
+        moved = max(moved, got[1])
+    return why, notes, moved
+
+
+def _b4(conn, row, now):
+    """기다리던 사건이 오지 않아 깨울 것이 없다(이슈 #20018). 방금 움직인 것은 깨우기·수리가 아직 손대는 중일 수 있어 `SETTLE_MIN`
+    분을 둔다(등록과 선행 반영도 HTTP 두 번이라 갓 만든 이슈는 잠깐 대상이 없다). 날짜 예약이 있으면 부르지 않는다."""
+    gone = _waits_gone(conn, row)
+    if gone is None:
+        return None
+    why, notes, moved = gone
+    if moved >= _stamp(now - _dt.timedelta(minutes=SETTLE_MIN)):
+        return None
+    return {"code": "B4", "why": why, "miss": _clip(" · ".join(notes)), "at": moved}
+
+
+def broken_reason(conn, row, *, live, today=None):
+    """B1~B4 중 먼저 맞는 것 — {"code","why","miss","at"}, 없으면 None. `live` 가 None 이면 판정하지 않는다. 예약이 있으면 B1 만
+    본다(다음 발사가 정해진 이슈는 머지 뒤나 끊긴 회차 뒤에 안 떠도 끊김이 아니다)."""
     if live is None or row.get("state") == "done":
         return None
-    return _b1(conn, row) or _b2(conn, row) or _b3(conn, row, live, _dt.datetime.now())
+    now, resv = _dt.datetime.now(), reserve.of(conn, row, today)
+    b1 = _b1(conn, row, resv)
+    if b1 or resv is not None:
+        return b1
+    return _b4(conn, row, now) or _b2(conn, row) or _b3(conn, row, live, now)
 
 
 def _days_since(stamp, now):
@@ -148,16 +279,29 @@ def _days_since(stamp, now):
 
 
 def kind_of(conn, row, *, live, today=None):
-    """갈래 판정 — spec 5.1 표의 순서 1~11, 먼저 맞는 줄이 이긴다.
-    {"kind","why","miss","broken"}. `broken` 은 kind 가 broken·archived(끊김 흔적을 `miss` 로 함께 싣는다)일 때만 찬다.
-    dep 이면 미완 선행 번호 목록 `deps` 가 더 든다 — `build` 가 선행을 다시 묻지 않게(#1955)."""
+    """갈래 판정 — `specs/2026-12-07-reserve-diagnose-design.md` 3절 표의 순서, 먼저 맞는 줄이 이긴다. 사람 보류만 표와 달리 아직
+    맨 뒤다(판 2 — 지금은 발사 실패도 보류로 세워, 앞으로 올리면 #1736 꼴이 숨는다).
+
+    {"kind","word","short","why","miss","broken","resv"}. `word` 는 화면 낱말(「예약 12-13」·「띄울 차례」), `short` 는 목록 행에서 그 뒤에
+    잇는 짧은 까닭(없으면 "", `row_text` 가 잇는다), `why` 는 계보 카드와 CLI 의 까닭 글이다. `broken` 은 kind 가 broken·archived·
+    close 일 때만 찬다(뒤 둘은 끊김 흔적). `resv` 는 이 이슈의 예약(`reserve.Resv`)이거나 None 이고 **갈래와 상관없이** 실린다 —
+    예약으로 부를지는 `kind` 로 정한다. dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
+    기다리는 것 `wait`(`_wait_info`)가 더 든다."""
     iid = row["id"]
     today = today or tracker.today_str()
     note = f" · {UNKNOWN_NOTE}" if live is None else ""
     is_live = live is not None and iid in live
+    judge = live is not None and row.get("state") != "done"
+    resv = reserve.of(conn, row, today)
 
-    def out(kind, why, miss="", broken=None):
-        return {"kind": kind, "why": why + note, "miss": miss, "broken": broken}
+    def out(kind, why, miss="", broken=None, word="", short=""):
+        return {"kind": kind, "word": word or KIND_WORD[kind], "short": short, "why": why + note, "miss": miss,
+                "broken": broken, "resv": resv}
+
+    def out_broken(b):
+        word, short = BROKEN_WORD[b["code"]]
+        return out("broken", b["why"] + (" · 보류 중" if row.get("state") == "hold" else ""), b["miss"], b, word,
+                   short.format(md=b["at"][5:10], why=b["why"]))
 
     # 1 ask
     decs = tracker.unanswered_decisions(conn, iid)
@@ -179,46 +323,74 @@ def kind_of(conn, row, *, live, today=None):
     # 5 archived
     until = row.get("archived_until") or ""
     if until > today:
-        br = broken_reason(conn, row, live=live)
+        br = broken_reason(conn, row, live=live, today=today)
         return out("archived", f"{until[5:]} 까지 보관", br["miss"] if br else "", br)
     # 6 broken B1
-    state_note = " · 보류 중" if row.get("state") == "hold" else ""
-    if live is not None:
-        b1 = _b1(conn, row) if row.get("state") != "done" else None
-        if b1:
-            return out("broken", b1["why"] + state_note, b1["miss"], b1)
+    b1 = _b1(conn, row, resv) if judge else None
+    if b1:
+        return out_broken(b1)
     tags = _tags(row)
     # 7 held (태그)
     if tracker.NO_LAUNCH_TAG in tags:
-        return out("held", "띄우지 말라고 넘긴 판")
-    # 8 wait
+        return out("held", "띄우지 말라고 넘긴 판", word=MANUAL_WORD)
+    # 8 wait — 기다리던 것이 더는 안 오면 broken B4. 날짜 예약이 있으면 다음에 뜨는 때가 그 날짜라 끊김이 아니고 아래 9·10 이
+    # 받는다(올 수 있는 사건은 날짜보다 먼저라 wait 그대로다). 보류인 이슈는 그 사건이 와도 안 깨우므로 예약이라 부르지 않는다
     waits = [WAIT_TAGS[t] for t in tags if t in WAIT_TAGS]
-    if waits:
+    if waits and row.get("state") == "hold":
+        if resv is None:
+            short = f"{'·'.join(waits)} 예약 멈춤"
+            return out("held", f"보류 · {short}", short=short)
+    elif waits and not (resv is not None and _waits_gone(conn, row)):
+        b4 = _b4(conn, row, _dt.datetime.now()) if judge else None
+        if b4:
+            return out_broken(b4)
+        info = _wait_info(conn, row, tags)
+        word = (f"예약 · {', '.join(f'#{i}' for i in info['ids'])} 머지되면" if info["ids"] else WAIT_WORD[info["tag"]])
         days = _days_since(row.get("updated"), _dt.datetime.now())
-        return out("wait", f"{'·'.join(waits)} 기다림 · 태그 뒤 갱신 {days}일")
-    # 9 broken B2·B3
-    if live is not None and row.get("state") != "done":
+        return dict(out("wait", f"{'·'.join(waits)} 기다림 · 태그 뒤 갱신 {days}일", word=word), wait=info)
+    # 9 past · 10 resv — 산 세션이 있는지 모르면 지난 예약이라고도 예약이라고도 하지 않는다
+    if resv is not None and (judge or not resv.past):
+        return out("past" if resv.past else "resv", f"판 {resv.pan}/{resv.n} · {_clip(reserve.tail(resv))}",
+                   word=reserve.word(resv, today), short=reserve.tail(resv))
+    if judge:
+        # 11 close
+        body = row.get("body") or ""
+        pans = pan_ledger.parse_ledger(body) if pan_ledger.BEGIN in body else None
         b = _b2(conn, row) or _b3(conn, row, live, _dt.datetime.now())
+        if pans and not pan_ledger.unfinished(pans):
+            said = f"{len(pans)}판 모두 끝남"
+            return out("close", said, broken=b, short=said)
+        # 12 broken B2·B3
         if b:
-            return out("broken", b["why"] + state_note, b["miss"], b)
-    # 10 held (state)
-    if row.get("state") == "hold":
-        return out("held", "보류")
-    # 11 idle
+            return out_broken(b)
+    # 13 held (state) — 날짜가 있으면 그 예약은 보류를 풀 때까지 멈춘다
+    if row.get("state") == "hold" and resv is None:
+        paused = reserve.of_body(row.get("body"), today)
+        short = f"{paused.at[5:]} 예약 멈춤" if paused else ""
+        return out("held", "보류" + (f" · {short}" if short else ""), short=short)
+    # 14 idle
     return out("idle", "세션 끝남 · 다음 회차 없음" if _sessions(conn, iid) else "아직 안 띄움")
+
+
+def row_text(kind):
+    """`kind_of` 결과 → 목록 행 글 한 줄(「예약 12-13 · 뜨면 먼저: …」·「띄울 차례 · 자동 발사가 막힘」)."""
+    return kind["word"] + (f" · {kind['short']}" if kind["short"] else "")
 
 
 # ------------------------------------------------------------ 사슬 결과
 
 def restart_text(kind, iid, *, had_session, handoff):
     """다시 시작할 지점 한 줄(spec 5.1 「재개 지점」). `kind` 는 `kind_of` 결과(dep 은 `deps` 번호 목록이 더 든다).
-    사람이 할 일이 없는 갈래(wait·merge·run·held)는 빈 글이고, 그때는 HANDOFF 안내도 붙이지 않는다."""
+    사람이 할 일이 없는 갈래(wait·resv·merge·run·held)는 빈 글이고, 그때는 HANDOFF 안내도 붙이지 않는다."""
     k = kind.get("kind")
     code = (kind.get("broken") or {}).get("code")
+    launch = (LAUNCH_AGAIN if had_session else LAUNCH_FIRST).format(n=iid)
     if k == "broken":
-        text = {"B1": RESTART_B1, "B2": RESTART_B2}.get(code, LAUNCH_AGAIN).format(n=iid)
-    elif k == "idle":
-        text = LAUNCH_AGAIN.format(n=iid) if had_session else f"첫 회차 띄우기 (issue-launch {iid})"
+        text = {"B1": RESTART_B1, "B2": RESTART_B2}[code].format(n=iid) if code in ("B1", "B2") else launch
+    elif k in ("idle", "past"):
+        text = launch
+    elif k == "close":
+        text = RESTART_CLOSE.format(n=iid)
     elif k == "ask":
         text = "결정에 답하기"
     elif k == "dep":
@@ -310,7 +482,7 @@ def build(conn, iid, *, live=_UNSET, now=None):
         k = kind_of(conn, r, live=live, today=today)
         handoff = find_handoff(r["id"])
         open_rows.append({"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
-                          "word": KIND_WORD[k["kind"]], "why": k["why"], "miss": k["miss"],
+                          "word": k["word"], "why": k["why"], "miss": k["miss"],
                           "restart": restart_text(k, r["id"], had_session=bool(_sessions(conn, r["id"])), handoff=handoff),
                           "handoff": handoff, "at": (k["broken"] or {}).get("at") or ""})
     if open_rows:
@@ -325,7 +497,8 @@ def build(conn, iid, *, live=_UNSET, now=None):
 
 def open_chains(conn, *, live=_UNSET):
     """열린 구성원이 있는 사슬(단독 이슈 포함, 보관분 포함)마다 {root, tails, broken_mid}. 레지스트리는 한 번만 읽는다.
-    정렬 — 꼬리와 끊긴 중간 전부 가운데 가장 앞서는 갈래가 broken, ask, idle, 나머지 순이고, 같은 갈래는 꼬리 id 내림차순(가장 큰 꼬리 기준)."""
+    `broken_mid` 는 끊김과 같은 순위(broken·past·close)인 중간 구성원이다.
+    정렬 — 꼬리와 끊긴 중간 전부 가운데 가장 앞서는 갈래가 broken·past·close, ask, idle, 나머지 순이고, 같은 갈래는 꼬리 id 내림차순(가장 큰 꼬리 기준)."""
     return open_chains_live(conn, live=live)[1]
 
 
@@ -342,7 +515,7 @@ def open_chains_live(conn, *, live=_UNSET):
         if b is None or not b["open"]:
             continue
         out.append({"root": b["root"], "tails": [o for o in b["open"] if o["role"] == "tail"],
-                    "broken_mid": [o for o in b["open"] if o["role"] == "mid" and o["kind"] == "broken"]})
+                    "broken_mid": [o for o in b["open"] if o["role"] == "mid" and KIND_RANK.get(o["kind"]) == 0]})
     out.sort(key=lambda c: (min([KIND_RANK.get(o["kind"], 3) for o in c["tails"] + c["broken_mid"]] or [3]),
                             -max([o["id"] for o in c["tails"]] or [0])))
     return live, out

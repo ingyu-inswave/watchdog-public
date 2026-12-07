@@ -150,7 +150,7 @@ LEGEND_TOUCH = "폰: 누르면 이슈 열기 · 길게 누르면 동작 시트"
 LEGEND_DESK = "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"
 # 구획 색 — 머리 점과 개수 알약이 같이 쓴다(spec 1113 §4.3). 내 차례 호박, 진행 중 강조색, 최근 끝남 초록, 대기 회색.
 # 머리 아이콘은 없다(§4.5 규칙 4 — 같은 아이콘이 행 동작과 뜻을 다퉜다)
-_BUCKET_TONE = {"me": "warn", "run": "acc", "done": "ok", "wait": "idle", "pin": "idle"}   # pin: 고정 구획(이슈 #20011)
+_BUCKET_TONE = {"me": "warn", "run": "acc", "resv": "acc", "done": "ok", "wait": "idle", "pin": "idle"}   # pin: 고정 구획(이슈 #20011)
 _FOLD_IDS = 5                            # 접이 손잡이에 미리 보여 줄 번호 수
 EMPTY = "열린 이슈도 도는 세션도 닫힌 이슈도 없다"
 
@@ -231,7 +231,7 @@ def toolbar(view, q="", *, find=True, menu_extra=None):
 
 
 def _pill(b, text):
-    """구획 색 알약 — `ui.pill` 은 ok·warn·bad·idle 넷뿐이라 진행 중의 강조색(`acc`)을 못 낸다."""
+    """구획 색 알약(`_BUCKET_TONE`)."""
     return f'<span class="pill {_BUCKET_TONE[b]}">{ui.esc(text)}</span>'
 
 
@@ -339,7 +339,7 @@ def swipe_go_attrs(iid, talk_href=""):
 
 
 # 꼬리 앞 낱말 색(#2280 판단 87) — 구획 → 지금 쪽 낱말 색 클래스(`.nw-k` + `.st-*`, `now_list._k` 와 같은 꼴)
-_TAIL_TONE = {"me": "warn", "run": "ok", "done": "ok", "wait": "mute"}
+_TAIL_TONE = {"me": "warn", "run": "ok", "resv": "acc", "done": "ok", "wait": "mute"}
 
 
 def tail_tone(row):
@@ -350,6 +350,20 @@ def tail_tone(row):
     if row.get("pending"):                 # 세션 목록 첫 수집 중 — 「세션 상태 받는 중」은 아직 모르는 값이다(판단 30)
         return "mute"
     return _TAIL_TONE[row["bucket"]]
+
+
+def word_rest(row, word):
+    """구획 낱말을 앞에 세우는 줄(대화 목록·지금 화면의 고정 행)의 (낱말, 나머지 글) — 흐름 상태 글에서 겹치는 앞 낱말을 한 번만
+    낸다. 예약 행은 「예약 12-13」이 곧 낱말이고, 사슬 판정이 낸 내 차례 행(「띄울 차례 · …」)은 글을 자르지 않는다(이슈 #20018)."""
+    status = row.get("status") or ""
+    if row.get("turn") and row["bucket"] == "resv":
+        head, _sep, rest = status.partition(" · ")
+        return head, rest
+    if status.startswith("보류 · "):                  # 「보류 · 12-09 예약 멈춤」 — 대기 묶음이어도 낱말은 보류다
+        return "보류", status[5:]
+    if status == word or status.startswith(word + " · "):
+        return word, status[len(word) + 3:]          # 「대기 · 대기」 막기
+    return word, status
 
 
 def _failed(row):
@@ -648,7 +662,9 @@ def _sheet(row, *, token="", now=None):
             fix = codestage_view.fix_lines(code.get("items"), at)
             head = codestage_view.issue_info(code, row.get("code_meta"), at)
         return " data-lp", rowpanel.acts(fix + "".join(lines), pri) + rowpanel.info(head + info)
-    lines = action(row, token=token, compact=False).replace(" data-nav-main", "")
+    # 예약·닫을 차례 행의 동작은 「열기」라 아래 「이슈 열기」와 같은 줄이다 — 하나만 싣는다(이슈 #20018)
+    lines = ("" if row.get("turn") and row["action"]["kind"] == "open"
+             else action(row, token=token, compact=False).replace(" data-nav-main", ""))
     sess = ""
     if not row["free"]:
         iid = row["iid"]
@@ -746,7 +762,7 @@ def guide(q, nomatch=False, *, made=False, made_n=None):
 
 
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None):
-    """작업 흐름 목록 — 묶음 넷(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 머리(`h2.wf-g`) 아래 카드
+    """작업 흐름 목록 — 묶음 다섯(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 머리(`h2.wf-g`) 아래 카드
     (`.wf-bl`) 하나에 행이 든다. 내 차례의 오래 끊긴 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 접고, 대기의
     `issues.WAIT_FOLD_AFTER` 뒤는 숨기고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다(판단 40). 최근 끝남은 판정 층
     셋(`flow.VERDICTS` — 띄울 일 남음 · 후속 확인 · 끝, 이슈 #2417 판단 12)으로 가르고 층이 하나뿐이어도 머리를 세운다. 7일
@@ -773,7 +789,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     stops = "" if q else "".join(_halt_row(lab, why, now or dt.datetime.now()) for lab, why in halts)
     out = []
     counts = bucket_counts(rows, halts_n=len(halts) if stops else 0, filtering=bool(q))      # 묶음 알약 — 정지 행도 센다, 접이 행은 뺀다
-    # 고정 구획(이슈 #20011) — 거른 뒤의 고정 행을 구획 넷 **앞**에 `pin_rank` 차례로 세우고 원래 구획에서는 뺀다. 행의
+    # 고정 구획(이슈 #20011) — 거른 뒤의 고정 행을 구획 **앞**에 `pin_rank` 차례로 세우고 원래 구획에서는 뺀다. 행의
     # bucket 은 그대로라 꼬리 낱말·행 동작이 산다(`flow.rows` 는 지금 화면도 쓰는 재료라 거기서 옮기지 않는다)
     # 차례 자는 상태별 목록과 같은 `tracker.pin_key`(행의 `pin_rank`, NULL 인 옛 고정은 앞) — 안정 정렬이라 같으면 흐름 차례
     pins = sorted((r for r in rows if r.get("pin")), key=tracker.pin_key)
@@ -841,7 +857,7 @@ def subtitle(rows, halts_n=0):
     """쪽 머리 줄 — 구획 알약과 같은 셈(`bucket_counts`, 판단 29)."""
     n = bucket_counts(rows, halts_n)
     pin = f'고정 {n["pin"]} · ' if n["pin"] else ""         # 고정 구획(이슈 #20011)이 있을 때만 앞에
-    return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
+    return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]} · 예약 {n["resv"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
 
 
 def pin_rows(conn, *, now=None, viewer=None):
@@ -939,13 +955,14 @@ def _made_n(q):
 
 
 def _wait_n():
-    """대기 「모두」 줄의 n — 만든 순 「대기」(`open` 이고 보관 아님)의 수(`tracker.made_count(state="open")`). 줄은 거르지 않을
-    때만 서니 거르기 글은 없다. 못 세면 None — 수 없이 줄만 선다."""
+    """대기 「모두」 줄의 n — 만든 순 「대기」(`open` 이고 보관도 예약도 아님)의 수(`tracker.made_count(state="open")`). 줄은 거르지
+    않을 때만 서니 거르기 글은 없다. 못 세면 None — 수 없이 줄만 선다."""
+    import issues
     import tracker
     try:
         conn = tracker.connect()
         try:
-            return tracker.made_count(conn, state="open")
+            return tracker.made_count(conn, state="open", resv=issues.reserved_turns(conn, state="open"))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -968,10 +985,10 @@ def render_list_fragment(token, *, now=None, q=""):
 
 # ── 메뉴 시트 「이어 가는 대화」(이슈 #2417 판단 6·26) ──────────────────────────
 # 대화 판정(`talklist.verdicts_of`)이 아니라 이 목록의 행에서 고른다 — 「내 차례」가 두 곳에서 갈리지 않게 한 원천에서 그린다.
-# 구획 → (줄 클래스 꼬리, 낱말, 낱말 색). 「나를 기다림」·「일하는 중」 낱말은 이 꼴에서 쓰지 않는다. 최근 끝남·대기는 고정 행
+# 구획 → (줄 클래스 꼬리, 낱말, 낱말 색). 「나를 기다림」·「일하는 중」 낱말은 이 꼴에서 쓰지 않는다. 예약·최근 끝남·대기는 고정 행
 # (이슈 #20011 판 2 D3)만 싣는다 — 대기의 꼬리는 `hold` 다(`tl-g-wait` 는 대화 목록 「나를 기다림」 색이라 겹치지 않게)
 TALK_TOP_WORD = {"me": ("me", "내 차례", "warn"), "run": ("run", "진행 중", "acc"),
-                 "done": ("done", "최근 끝남", "ok"), "wait": ("hold", "대기", "mute")}
+                 "resv": ("resv", "예약", "acc"), "done": ("done", "최근 끝남", "ok"), "wait": ("hold", "대기", "mute")}
 
 
 def _talk_top_row(row, fact, *, pin=False):
@@ -983,13 +1000,11 @@ def _talk_top_row(row, fact, *, pin=False):
     # 흐름 행의 talk_href 는 재료 없이 지은 행(`done_facts=False`)이면 회차 자리(#s-)가 없다 — 읽어 온 사실의 sid8 이 먼저다
     href = _flow().talk_href(iid, sid8) if sid8 else (row.get("talk_href") or _flow().talk_href(iid, ""))
     status = row.get("status") or ""
-    if row["bucket"] in ("me", "run"):
+    if row["bucket"] in ("me", "run") and not row.get("turn"):
         # 내 차례·진행 중은 단계 뒤 글만(「구현 · 도는 중」 → 「도는 중」, 이슈 #2417 판단 6 그대로)
         rest = status.split(" · ", 1)[1] if " · " in status else status
-    elif status == word or status.startswith(word + " · "):
-        rest = status[len(word) + 3:]          # 고정 대기·최근 끝남 행 — 낱말과 같은 앞 낱말만 한 번 뺀다(「대기 · 대기」 막기)
     else:
-        rest = status                          # 「닫힘 · 2시간 전」·「회차 끝 · …」은 통째로 둔다
+        word, rest = word_rest(row, word)      # 고정 행 — 「닫힘 · 2시간 전」·「회차 끝 · …」은 통째로 둔다
     mine = (fact or {}).get("mine") or ""
     cls = f"tl-row tl-g-{g}" + (" tl-pin" if pin else "")
     mark = (ui.icon("push_pin", fill=True) + " ") if pin else ""
@@ -997,7 +1012,7 @@ def _talk_top_row(row, fact, *, pin=False):
             f' data-tl-info="{ui.base()}/issues/{iid}">'
             f'<span class="tl-ic">{ring(row)}</span>'
             f'<span class="tl-t"><b class="tl-id">#{iid}</b> {ui.esc(row.get("title") or "")}</span>'
-            f'<span class="tl-m">{mark}<span class="tl-k nw-k st-{tone}">{word}</span>'
+            f'<span class="tl-m">{mark}<span class="tl-k nw-k st-{tone}">{ui.esc(word)}</span>'
             + (f' · {ui.esc(rest)}' if rest else "") + '</span>'
             + (f'<span class="tl-s">나: {ui.esc(mine)}</span>' if mine else "") + '</a>')
 
@@ -1259,7 +1274,7 @@ def render_panel(token, iid, *, agents=None, now=None):
     import made_view
     rblock = made_view.reports_block(rid, reps, rcount, issue["state"], issue.get("end_kind") or "",
                                      shown_now.strftime("%Y-%m-%d"))
-    body = (head + f'<div class="wf-chipline">{issues._chip_row(issue, href=f"/issues/{rid}#iset")}'
+    body = (head + f'<div class="wf-chipline">{issues._chip_row(issue, href=f"/issues/{rid}#iset", word=(row["turn"] or {}).get("word"))}'
             f'{shortcut_icons(row)}</div>' + big_cells(row, now=shown_now) + mslot + stage + rblock + fu_block(row) + decs
             + (f'<h3 class="wf-sub">최근 기록</h3>{tl}' if tl else "")
             + _panel_composer(token, rid, sessions, agents))

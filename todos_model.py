@@ -65,7 +65,8 @@ def mine_issues(conn, *, today=None):
     행은 보관되지 않은 안 끝난 이슈 가운데 위임 처분 요약 대기(판정할 차례)이거나, 칩이 「mine」이고 사유가 「보류」가
     아닌 것이다. **열린 결정이 있는 이슈는 뺀다** — 그 이슈는 답 기다림 갈래 몫이고, 사유 글(결정 제목)이 아니라
     열린 결정 행으로 가른다. 보류는 `hold_n` 으로 접고, 담당이 비어 있는 열린 이슈는 `none_n` 으로 접는다 — 둘 다
-    그 줄이 여는 목록(`tracker.list_issues`)과 같은 조회로 센다. `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순)."""
+    그 줄이 여는 목록(`issues.list_rows` — 예약을 뺀다, 이슈 #20018)과 같은 조회로 센다. `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순)."""
+    import issues as issues_view        # 함수 안 — issues 가 무겁고 순환을 피한다
     arch, arch_day = tracker.archive_visible(today)
     issues = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state<>'done'" + arch, (arch_day,))]
@@ -83,8 +84,8 @@ def mine_issues(conn, *, today=None):
     rows.sort(key=lambda x: x["updated"] or "", reverse=True)
     rows.sort(key=lambda x: _REASON_ORDER.get(x["why"], 3))
     return {"rows": rows,
-            "hold_n": len(tracker.list_issues(conn, state="hold")),
-            "none_n": len(tracker.list_issues(conn, owner="none", state="open")),
+            "hold_n": len(issues_view.list_rows(conn, state="hold")[0]),
+            "none_n": len(issues_view.list_rows(conn, owner="none", state="open")[0]),
             "deferred": deferred_decisions(conn)}
 
 

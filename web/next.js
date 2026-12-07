@@ -14,27 +14,28 @@
   var S=window.esqSwipe,T=S.T,EASE=S.EASE,phone=S.phone,dur=S.dur,buzz=S.buzz;
   function ss(k,v){try{if(v===undefined)return sessionStorage.getItem(k);if(v===null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,v);}catch(e){}return null;}
 
-  /* ① 펼침 */
+  /* ① 펼침 — 손댈 것의 갈래와 돌고 있음 조각의 예약 절(이슈 #20018) */
+  var MORE='.nw-todo [data-more],.nw-c [data-more]';
   function applyMore(root){
-    (root||document).querySelectorAll('.nw-todo [data-more]').forEach(function(b){
+    (root||document).querySelectorAll(MORE).forEach(function(b){
       var k=b.getAttribute('data-more');
       if(ss('nx-more-'+k)==='1')openMore(b,k);
     });
   }
   function openMore(b,k){
-    var card=b.closest('.nw-todo');if(!card)return;
+    var card=b.closest('.nw-todo,.nw-c');if(!card)return;
     card.querySelectorAll('.rp-row[data-kind="'+k+'"][hidden]').forEach(function(r){r.hidden=false;});
     b.setAttribute('aria-expanded','true');
     b.remove();
   }
   document.addEventListener('click',function(e){
-    var b=e.target.closest&&e.target.closest('.nw-todo [data-more]');if(!b)return;
+    var b=e.target.closest&&e.target.closest(MORE);if(!b)return;
     var k=b.getAttribute('data-more');ss('nx-more-'+k,'1');openMore(b,k);
   });
   if(window.MutationObserver){
     new MutationObserver(function(ms){
       for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++){
-        var n=ms[i].addedNodes[j];if(n.nodeType===1&&(n.matches('.nw-todo')||n.querySelector('.nw-todo')))applyMore(n.parentNode||document);
+        var n=ms[i].addedNodes[j];if(n.nodeType===1&&(n.matches('.nw-todo,.nw-c')||n.querySelector('.nw-todo,.nw-c')))applyMore(n.parentNode||document);
       }
     }).observe(document.documentElement,{childList:true,subtree:true});
   }

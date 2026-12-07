@@ -2247,9 +2247,9 @@ def tip(text):
 
 
 def pill(kind, text, ic=""):
-    """상태 알약. kind: ok|warn|bad|idle. 색과 함께 반드시 글자를 낸다.
+    """상태 알약. kind: ok|warn|bad|acc|idle(acc 는 강조색 — 예약, 이슈 #20018). 색과 함께 반드시 글자를 낸다.
     ic 는 MSR ligature 이름(옛 이모지 접두 자리 — 아이콘 판)."""
-    kind = kind if kind in ("ok", "warn", "bad", "idle") else "idle"
+    kind = kind if kind in ("ok", "warn", "bad", "acc", "idle") else "idle"
     ic_html = icon(ic) + " " if ic else ""
     return f'<span class="pill {kind}">{ic_html}{esc(text)}</span>'
 

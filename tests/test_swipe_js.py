@@ -417,7 +417,7 @@ def test_next_js_targets_the_now_todo_section():
     머리 한 줄(`.nx-line`)의 봤음 처리는 그대로다."""
     js = ui.NEXT_JS
     for needle in ("S.bind('.nw-todo'", '.rp-row[data-swipe-l="seen"]', "window.nxRefetch=refetch",
-                   "'.nw-todo [data-more]'", ".rp-row[data-kind=\"'+k+'\"][hidden]", "form.closest('.rp-row')",
+                   "'.nw-todo [data-more],.nw-c [data-more]'", ".rp-row[data-kind=\"'+k+'\"][hidden]", "form.closest('.rp-row')",
                    "recentAdd(iid,'seen',{prev:prev})", "document.querySelector('.nw-todo[data-src]')",
                    "form.closest('.nw-todo')||form.closest('.nx-line')", "matches('form[data-seen]')"):
         assert needle in js, needle

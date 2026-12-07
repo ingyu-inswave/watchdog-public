@@ -1,0 +1,145 @@
+"""이슈 상세 머리 줄의 예약·지난 예약·닫을 차례·끊김(이슈 #20018, 판 1 작업 6, 시안 5절) — 두 문장과 머리 알약·칩의 낱말.
+
+첫 문장이 언제 또는 누구 차례와 남은 것을, 둘째 문장이 까닭과 할 일을 말한다. 낱말은 목록과 같다."""
+import datetime as dt
+import re
+
+import pytest
+
+import issues
+import next_view as nv
+import pan_ledger
+import tracker
+from test_next_view import _head, _launch_forms, _ok_sessions, alive, conn  # noqa: F401 — 픽스처
+
+HEADS = "월화수목금토일"
+
+
+def _day(n):
+    return (dt.date.today() + dt.timedelta(days=n)).isoformat()
+
+
+def _body(*status):
+    pans = "".join(f"\n### 판 {i}/{len(status)} — 판 {i}\n크기: S\n상태: {s}\n" for i, s in enumerate(status, 1))
+    return f"{pan_ledger.BEGIN}\n## 판 장부\n크기: M\n판수: {len(status)}\n{pans}{pan_ledger.END}\n"
+
+
+def _mk(conn, *status, state="open", sessions=0, tags="", **kw):
+    i = tracker.create(conn, "트랙", size="M", body=_body(*status) if status else "", tags=tags, **kw)
+    if state != "open":
+        tracker.update(conn, i, state=state)
+        if state == "hold":
+            tracker.add_event(conn, pan_ledger.WAIT_BLOCK_EV, issue_id=i, detail="1:x")
+    for n in range(sessions):
+        tracker.add_session(conn, i, f"s{n}", "", f"a000000{n}")
+    return i
+
+
+def _txt(h):
+    return [re.sub(r"<[^>]+>", "", p) for p in re.findall(r"<p[^>]*>(.*?)</p>", h.split('class="what"')[1], re.S)]
+
+
+@pytest.mark.parametrize("state", ["hold", "doing"])
+def test_reserved_line_says_when_and_that_nothing_is_to_do(conn, alive, state):     # noqa: F811
+    d = _day(6)
+    i = _mk(conn, "끝남 abc1234", f"기다림 {d} — 이레 지켜보기", state=state, sessions=2)
+    line, fold = _head(conn, i)
+    week = HEADS[dt.date.fromisoformat(d).weekday()]
+    assert _txt(line) == [f"{d[5:]} 에 다시 돈다 — 2판 중 1판 남음",
+                          f"판 2 · {week}요일 08:00 에 3회차가 뜬다. 지금 할 일은 없다"]
+    assert 'data-kind="resv"' in line and "k-resv" in line and ">event<" in line
+    assert "<form" not in line and fold.startswith('<details class="lfold"')
+
+
+@pytest.mark.parametrize("n,when", [(0, "오늘 08:00"), (1, "내일 08:00")])
+def test_reserved_line_near_days(conn, alive, n, when):                              # noqa: F811
+    i = _mk(conn, f"기다림 {_day(n)} — 재기")
+    assert _txt(_head(conn, i)[0])[0] == f"{when} 에 돈다 — 1판 중 1판 남음"             # 한 번도 안 돈 이슈는 「다시」가 아니다
+
+
+def test_past_line_keeps_the_launch_button(conn, alive):                              # noqa: F811
+    d = _day(-3)
+    i = _mk(conn, f"기다림 {d} — 재기", state="doing", sessions=1)
+    line, _f = _head(conn, i)
+    assert _txt(line)[:2] == [f"지난 예약 — {d[5:]} 08:00 에 못 떴다", "까닭: 그날 깨운 기록이 없다. 2회차를 띄울 차례다"]
+    assert len(_launch_forms(line)) == 1 and 'class="btn sm"' in line and "k-past" in line
+    tracker.add_log(conn, i, f"{pan_ledger.WAKE_TAG} 판 1 {d} — launched")
+    assert _txt(_head(conn, i)[0])[0] == f"지난 예약 — {d[5:]} 에 떴는데 날짜가 그대로다"
+
+
+def test_close_line_offers_close_and_no_launch(conn, alive):                          # noqa: F811
+    i = _mk(conn, "끝남 abc1234", "끝남 abc1235", "끝남 abc1236", state="hold", sessions=1)
+    line, fold = _head(conn, i)
+    assert _txt(line) == ["다 끝났는데 안 닫혔다 — 3판 모두 끝남",
+                          "남은 판도 예약도 없어 저절로 돌지 않는다. 결과를 보고 닫는다"]
+    assert not _launch_forms(line) and f'action="/issues/{i}/state"' in line and 'name="state" value="done"' in line
+    assert "> 닫기</button>" in line and fold
+
+
+def test_event_reservation_line(conn, alive):                                         # noqa: F811
+    pre = tracker.create(conn, "선행", size="S")
+    i = _mk(conn, tags="wait:merge", parent_id=pre)
+    line, _f = _head(conn, i)
+    who = f"#{pre}"
+    assert _txt(line) == [f"{who} {nv._hex_josa(who)} 머지되면 돈다", "머지가 들어가는 대로 1회차가 뜬다. 지금 할 일은 없다"]
+    assert ">account_tree<" in line and "<form" not in line
+    p = _mk(conn, tags="wait:push")
+    assert _txt(_head(conn, p)[0])[0] == "다음 push 뒤에 돈다"
+
+
+def test_blocked_launch_line_never_ran(conn, alive):                                  # noqa: F811
+    """#1736 — 보류에 한 번도 안 돈 이슈도 「보류 중」이 아니라 띄울 차례다."""
+    i = _mk(conn)
+    tracker.add_log(conn, i, "[발사 실패] launch-blocked: 프리플라이트 실패 — x")
+    tracker.update(conn, i, state="hold")
+    line, _f = _head(conn, i)
+    assert _txt(line)[0] == "띄울 차례 — 자동 발사가 막혀 한 번도 안 돌았다" and "보류 중" not in line
+    assert len(_launch_forms(line)) == 1 and "멈춤" not in line
+
+
+def test_landed_line_does_not_fill_the_launch_button(conn, alive):                    # noqa: F811
+    i = _mk(conn, sessions=1)
+    conn.execute("UPDATE issue_session SET created=? WHERE issue_id=?", (_day(-9) + "T09:00:00", i))
+    rid = tracker.merge_req_create(conn, i, f"i{i}-x", "초록")
+    tracker.merge_req_mark(conn, rid, "merged")
+    conn.execute("UPDATE merge_request SET updated=? WHERE id=?", (_day(-8) + "T10:30:00", rid))
+    conn.commit()
+    line, _f = _head(conn, i)
+    assert _txt(line)[:2] == ["닫을지 정할 차례 — 머지는 들어갔다",
+                              f"{_day(-8)[5:]} 10:30 에 머지된 뒤 열려 있다. 저절로 다시 돌지 않는다"]
+    assert len(_launch_forms(line)) == 1 and 'class="btn sm"' not in line
+
+
+def test_open_decision_and_report_still_come_first(conn, alive):                      # noqa: F811
+    i = _mk(conn, f"기다림 {_day(6)} — 재기", state="doing", sessions=1)
+    tracker.add_decision(conn, i, title="q", body="b", options=["가", "나"])
+    assert 'data-kind="ask"' in _head(conn, i)[0]
+
+
+def test_unknown_registry_never_says_past_or_close(conn, alive):                      # noqa: F811
+    for st in (f"기다림 {_day(-3)} — 재기", "끝남 abc1234"):
+        line, _f = _head(conn, _mk(conn, st), registry=(None, "등록부 깨짐"))
+        assert "지난 예약" not in line and "안 닫혔다" not in line and "세션 상태를 못 읽었다" in line
+
+
+def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):         # noqa: F811
+    root = tracker.create(conn, "시작", size="S")
+    kid = tracker.create(conn, "후속", size="S", parent_id=root)
+    tracker.add_log(conn, kid, "[발사 실패] launch-blocked: 프리플라이트 실패 — x")
+    tracker.update(conn, root, state="done")
+    line, _f = _head(conn, root)
+    assert "지금 할 일 없음 — 완료" in line and not _launch_forms(line)
+
+
+# ── 머리 알약과 칩 ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("status,word", [(f"기다림 {_day(6)} — 재기", f"예약 {_day(6)[5:]}"), ("끝남 abc1234", "닫을 차례"),
+                                         (f"기다림 {_day(-3)} — 재기", f"지난 예약 {_day(-3)[5:]}")])
+def test_head_pill_and_chip_use_the_list_word(conn, alive, status, word):             # noqa: F811
+    i = _mk(conn, status, state="hold")
+    conn.commit()
+    h = issues.render_issue_detail("T", i)
+    h = h[1] if isinstance(h, tuple) else h
+    sub = h.split('<div class="id-sub">')[1].split("</span>")
+    assert word in "".join(sub[:2]) and "보류" not in "".join(sub[:2])
+    assert f'<span class="k">상태</span> {word}</a>' in h

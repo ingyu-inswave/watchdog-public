@@ -40,10 +40,16 @@ def info(html):
     return f'<div class="rp-info" hidden>{html}</div>' if html else ""
 
 
-def row(*, key, icon, title_html, tail_html, acts_html, info_html="", cls="", attrs="", icon_html=None):
+def row(*, key, icon, title_html, tail_html, acts_html="", info_html="", cls="", attrs="", icon_html=None, href=""):
     """두 줄 행 하나. `title_html`·`tail_html`·`acts_html` 은 이미 이스케이프된 HTML 이다.
-    `icon_html` 을 주면 그것이 머리 아이콘 자리에 선다(갈래 색을 품은 아이콘 등)."""
+    `icon_html` 을 주면 그것이 머리 아이콘 자리에 선다(갈래 색을 품은 아이콘 등).
+    `href` 를 주면(이슈 #20018) 행 요소가 `<a>` 라 판 없이 한 번 누름에 그 주소로 간다 — 규칙은 `row1` 의 `href` 와 같다."""
     ic = icon_html if icon_html is not None else ui.icon(icon)
+    if href:
+        return (f'<a class="rp-row rp-2{(" " + cls) if cls else ""}" href="{ui.addr(ui.esc(href))}" data-nav-item '
+                f'data-key="{ui.esc(key)}"{attrs}><span class="rp-ic" aria-hidden="true">{ic}</span>'
+                f'<div class="rp-txt"><div class="rp-t">{title_html}</div><div class="rp-tail">{tail_html}</div></div>'
+                f'<span class="msr rp-cue" aria-hidden="true">{CUE}</span></a>')
     return (f'<div class="rp-row rp-2{(" " + cls) if cls else ""}" data-nav-item data-key="{ui.esc(key)}"{attrs}{ARIA}>'
             f'<span class="rp-ic" aria-hidden="true">{ic}</span>'
             f'<div class="rp-txt"><div class="rp-t">{title_html}</div><div class="rp-tail">{tail_html}</div></div>'

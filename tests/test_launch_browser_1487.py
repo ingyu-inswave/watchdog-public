@@ -99,7 +99,7 @@ def test_phone_icon_less_line_stacks_buttons_under_the_text():
     assert '"what btn"' not in phone
     assert ".nx-line .go:empty{display:none}" in phone
     assert ".nx-line .go>form[data-stop-first]{flex:1}" in phone
-    assert ".k-rep,.k-launch{color:var(--accent)}" in css
+    assert ".k-rep,.k-launch,.k-resv,.k-evt{color:var(--accent)}" in css
 
 
 def test_fold_field_labels_drop_the_file_box_skeleton():

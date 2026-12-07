@@ -540,6 +540,17 @@ def test_rewait_on_already_woken_date_refused(conn, wakes, no_launch):
     assert code == 200, text
 
 
+def test_wait_until_takes_off_an_old_no_launch_mark(conn, no_launch):
+    """#2118 꼴(이슈 #20018) — 앞서 `--no-launch` 로 넘긴 표식이 남으면 그날 08:00 에 발사가 거절된다. 거절한 요청은 안 뗀다."""
+    iid = _issue(conn, _ledger("상태: 끝남 abc1234", "상태: 진행"))
+    tracker.add_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
+    code, _text = issues.handle_handoff_api(iid, "기다림", "", bg=BG, wait_until=_in(-1), cond=COND, pan="2")
+    assert code == 400 and tracker.NO_LAUNCH_TAG in tracker.get(conn, iid)["tags"]
+    code, text = issues.handle_handoff_api(iid, "기다림", "", bg=BG, wait_until=_in(3), cond=COND, pan="2")
+    assert code == 200, text
+    assert tracker.NO_LAUNCH_TAG not in tracker.get(conn, iid)["tags"]
+
+
 def test_first_wait_for_today_is_accepted_and_woken(conn, wakes, no_launch):
     today = datetime.date.today().isoformat()
     iid = _issue(conn, _ledger("상태: 끝남 abc1234", "상태: 진행"))

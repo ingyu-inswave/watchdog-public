@@ -131,14 +131,14 @@ def test_day_counts_cover_the_whole_filtered_set(db):
 
 def test_chip_counts_use_only_q_and_from(db):
     conn, a, _ = db
-    want = {"all": 8, "doing": 1, "open": 3, "hold": 1, "done": 2, "arch": 1, "report": 2}
+    want = {"all": 8, "doing": 1, "resv": 0, "open": 3, "hold": 1, "done": 2, "arch": 1, "report": 2}
     assert tracker.made_rows(conn, today=TODAY)["chips"] == want
     # 상태·리포트 거르기는 칩 수를 바꾸지 않는다
     assert tracker.made_rows(conn, state="done", report=True, today=TODAY)["chips"] == want
     assert tracker.made_rows(conn, q="대화", today=TODAY)["chips"] == {
-        "all": 2, "doing": 0, "open": 1, "hold": 0, "done": 1, "arch": 0, "report": 1}
+        "all": 2, "doing": 0, "resv": 0, "open": 1, "hold": 0, "done": 1, "arch": 0, "report": 1}
     assert tracker.made_rows(conn, frm="2026-12-02", today=TODAY)["chips"] == {
-        "all": 3, "doing": 0, "open": 2, "hold": 0, "done": 1, "arch": 0, "report": 1}
+        "all": 3, "doing": 0, "resv": 0, "open": 2, "hold": 0, "done": 1, "arch": 0, "report": 1}
 
 
 def test_empty_db_counts_are_zero():
@@ -225,7 +225,7 @@ def test_done_order_filters_from_chips_and_offset(proc):
     # 상태 칩 — 「전체」는 열린 채 리포트가 난 3 도 싣는다. 칩 수는 처리된 이슈 안에서
     got = tracker.made_rows(conn, order="done", state="done", today=TODAY)
     assert _ids(got) == [a[4], a[1]]
-    assert got["chips"] == {"all": 4, "doing": 0, "open": 2, "hold": 0, "done": 2, "arch": 0, "report": 2}
+    assert got["chips"] == {"all": 4, "doing": 0, "resv": 0, "open": 2, "hold": 0, "done": 2, "arch": 0, "report": 2}
     assert _ids(tracker.made_rows(conn, order="done", report=True, today=TODAY)) == [a[4], a[1]]
     assert _ids(tracker.made_rows(conn, order="done", q="대화", today=TODAY)) == [a[3], a[1]]
     got = tracker.made_rows(conn, order="done", limit=3, offset=2, today=TODAY)

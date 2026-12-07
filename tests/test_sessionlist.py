@@ -509,3 +509,66 @@ def test_handle_launch_refuses_done_round_while_another_round_lives(conn, monkey
     monkeypatch.setattr(issues, "_quick_launch", lambda *a, **k: pytest.fail("산 회차가 있는데 띄웠다"))
     code, _msg, loc = sl.handle_launch({"iid": [str(iid)], "back": ["flow"]})
     assert (code, loc) == (409, f"/issues/{iid}?look=notnext#launch")
+
+
+# ── 예약·닫을 차례는 다음 회차 후보가 아니다(이슈 #20018) ──
+
+def _ledger_issue(conn, status, state="doing"):
+    """판 하나짜리 장부 이슈 하나와 끝난 회차 하나."""
+    iid = tracker.create(conn, "트랙", size="M", body="<!-- 이정표:시작 -->\n### 판 1/1 — 판\n크기: M\n"
+                                                      f"상태: {status}\n<!-- 이정표:끝 -->\n")
+    tracker.update(conn, iid, state=state)
+    bg = f"d{iid:07d}"
+    _sess(conn, iid, bg, "2026-10-12T09:00:00")
+    _job(bg, {"state": "done", "updatedAt": "2026-10-12T03:00:00.000Z"})
+    return iid
+
+
+@pytest.mark.parametrize("state", ["doing", "hold"])
+def test_reserved_issue_is_not_a_next_round_candidate(conn, state):
+    iid = _ledger_issue(conn, "기다림 2026-10-18 — 이레 지켜보기", state)
+    tracker.add_event(conn, "pan_wait_block", issue_id=iid)
+    sig = _collect(conn, iid, registry=[])
+    assert not sig.relaunch and sl.verdict(sig) == ("ended", "done") and sig.turn == "예약 10-18"
+    assert sl.status_line(sl.verdict(sig), sig, {"last_phase": "리포트"}) == "끝남 · 예약 10-18"
+    rows, _n = sl.list_rows(conn, now=NOW)
+    assert [r["status"] for r in rows if r["iid"] == iid] == ["끝남 · 예약 10-18"]
+
+
+def test_human_hold_with_a_date_is_not_called_a_reservation(conn):
+    iid = _ledger_issue(conn, "기다림 2026-10-18 — 이레 지켜보기", "hold")
+    assert _collect(conn, iid, registry=[]).turn == ""
+
+
+def test_finished_ledger_is_not_a_next_round_candidate(conn):
+    sig = _collect(conn, _ledger_issue(conn, "끝남 abc1234"), registry=[])
+    assert not sig.relaunch and sig.turn == "닫을 차례"
+
+
+def test_past_reservation_is_a_candidate(conn):
+    """지난 예약은 사람이 띄울 차례다 — 후보이고, 정상 종료 회차의 줄이 그 말을 한다."""
+    sig = _collect(conn, _ledger_issue(conn, "기다림 2026-10-10 — 이레 지켜보기"), registry=[])
+    assert sig.relaunch and sl.verdict(sig) == ("ended", "next") and sig.turn == "지난 예약 10-10"
+    assert sl.status_line(sl.verdict(sig), sig, {"last_phase": "리포트"}) == "끝남 · 지난 예약 10-10"
+
+
+def test_reservation_after_a_blocked_wake_is_a_candidate(conn):
+    """예약을 잡은 뒤 발사가 막혔으면 사슬 판정이 끊김이라 후보로 남는다."""
+    iid = _ledger_issue(conn, "기다림 2026-10-18 — 이레 지켜보기")
+    tracker.add_log(conn, iid, B1_LINE)
+    sig = _collect(conn, iid, registry=[])
+    assert sig.relaunch and sig.turn == ""
+
+
+def test_unfinished_ledger_is_still_a_candidate(conn):
+    sig = _collect(conn, _ledger_issue(conn, "진행"), registry=[])
+    assert sig.relaunch and sl.verdict(sig) == ("ended", "next") and sig.turn == ""
+
+
+def test_launch_refuses_a_reserved_issue(conn, monkeypatch):
+    import issues
+    day = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+    iid = _ledger_issue(conn, f"기다림 {day} — 이레 지켜보기")
+    monkeypatch.setattr(sessguard, "registry_rows", lambda: [])
+    monkeypatch.setattr(issues, "_quick_launch", lambda *a, **k: pytest.fail("예약 이슈를 띄웠다"))
+    assert sl.handle_launch({"iid": [str(iid)]})[:3:2] == (409, f"/issues/{iid}?look=notnext#launch")

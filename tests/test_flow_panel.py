@@ -326,7 +326,7 @@ def test_list_fragment_root_is_the_list_with_counts(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None: (rows, [("알림 제목", "사유", "")], "<p>낡음</p>"))
     h = fv.render_list_fragment("TOK")
     assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" '
-                        'data-sub="내 차례 0 · 진행 중 0 · 최근 끝남 0 · 대기 1">')
+                        'data-sub="내 차례 0 · 진행 중 0 · 예약 0 · 최근 끝남 0 · 대기 1">')
     assert "알림 제목" in h and "<p>낡음</p>" in h and 'data-key="issue-1"' in h
     assert "<html" not in h and "<script" not in h
 

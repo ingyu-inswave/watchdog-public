@@ -119,7 +119,24 @@ def _stall_age(m):
     return f"{h}시간째 멈춤" if h else f"{mi}분째 멈춤"
 
 
+def stall_closing(r):
+    """이 멈춤 행이 띄울 것이 아니라 닫을(닫을지 정할) 차례인가(이슈 #20018, `flow.closing`)."""
+    import flow
+    t = r.get("turn") or {}
+    return flow.closing(t.get("kind"), t.get("code"))
+
+
+def stall_left(r, secs):
+    """멈춤 행의 왼쪽 밀기 동작 이름 — 보조 동작의 첫 폼이다. 닫기는 밀기에 두지 않는다."""
+    if not secs or secs[0][0] == "닫기":
+        return ""
+    return "archive" if secs[0][0] == "보관" else "park"
+
+
 def _stall_meta(r):
+    t = r.get("turn")
+    if t:       # 사슬 갈래가 정한 멈춤 — 「회차가 끊김 · 띄울 차례」(이슈 #20018 판단 17)
+        return " · ".join(_nb(ui.esc(x)) for x in (t["short"], t["word"]) if x)
     m = r.get("stall_min")
     age = ui.esc(_stall_age(m))
     if m is not None and m >= now_model.STALL_RED_DAYS * 1440:
@@ -146,12 +163,17 @@ def _form(action, token, fields, label, ic_html, *, cls, attrs="", sw=""):
 
 
 def _stall_secondary(r, token):
-    """멈춤 행의 보조 동작 [(라벨, 아이콘 html, 주소, 필드, 툴팁)] — 끊긴 회차는 보관, 그 밖은 대기로, 정상 종료는 닫기 더."""
-    iid = r["iid"]
+    """멈춤 행의 보조 동작 [(라벨, 아이콘 html, 주소, 필드, 툴팁)] — 끊긴 회차는 보관, 그 밖은 대기로, 정상 종료는 닫기 더.
+    사슬 갈래가 정한 멈춤(이슈 #20018)은 상태가 대기·보류일 수도 있어 「대기로」 대신 보관이고, 머지가 들어간 뒤면 닫기 더, 판이
+    다 끝난 것은 닫기 하나다."""
+    iid, t = r["iid"], r.get("turn") or {}
+    park = ("보관", ui.icon("inventory_2"), f"/issues/{iid}/archive",
+            (("until", issues._archive_default()), ("back", "/")), f"{tracker.ARCHIVE_DEFAULT_DAYS}일 뒤 목록에 돌아온다")
+    close = ("닫기", ui.icon("check"), f"/issues/{iid}/state", (("state", "done"), ("back", "/")), "이슈를 완료로 닫는다")
+    if t:
+        return [close] if t["kind"] == "close" else [park, close] if stall_closing(r) else [park]
     if r.get("stall") == "cut":
-        tip = f"{tracker.ARCHIVE_DEFAULT_DAYS}일 뒤 목록에 돌아온다"
-        return [("보관", ui.icon("inventory_2"), f"/issues/{iid}/archive",
-                 (("until", issues._archive_default()), ("back", "/")), tip)]
+        return [park]
     out = [("대기로", ui.icon("pause"), f"/issues/{iid}/state", (("state", "open"), ("back", "/")),
             "진행을 내리고 대기로 둔다")]
     if r.get("stall") == "next":
@@ -238,6 +260,30 @@ def _free_row(free):
                          acts_html=rowpanel.acts(lines, ""))
 
 
+def _resv_row(r, hidden):
+    """예약 행 하나 — 누르면 그 이슈로 간다(판 없음). 예약은 그냥 두는 것이 기본이라 밀기도 동작도 없다(이슈 #20018 판단 13·34)."""
+    iid, t = int(r["iid"]), r["turn"]
+    word, rest = flow_view.word_rest(r, "예약")
+    ic = ui.icon("account_tree") if t["tag"] == "wait:merge" else ui.icon("event")
+    return rowpanel.row(key=f"resv-{iid}", icon="", icon_html=f'<span class="nw-ic st-acc">{ic}</span>',
+                        title_html=_run_title(r), tail_html=f'<span class="nw-k st-acc">{ui.esc(word)}</span>'
+                        + (f" · {ui.esc(rest)}" if rest else ""), href=f"/issues/{iid}",
+                        attrs=f' data-kind="resv" data-iid="{iid}"' + (" hidden" if hidden else ""))
+
+
+def _resv_sect(rows):
+    """「돌고 있음」 아래 예약 절 — 이른 때부터 셋, 나머지는 「더 보기」. 0건이면 절이 없다."""
+    import next_action      # 함수 안 — 처음 보이는 수(`PER_KIND`)는 손댈 것의 갈래와 같은 값이다
+    if not rows:
+        return ""
+    cap = next_action.PER_KIND
+    body = "".join(_resv_row(r, i >= cap) for i, r in enumerate(rows))
+    if len(rows) > cap:
+        body += (f'<button type="button" class="nw-more" data-more="resv" aria-expanded="false">'
+                 f'예약 {len(rows) - cap}건 더 보기</button>')
+    return _sect(f'예약 <span class="nw-cnt">{len(rows)}</span>', body)
+
+
 def _sect(head_html, body, *, extra=""):
     return f'<section class="nw-sect"{extra}><div class="nw-head"><h2>{head_html}</h2></div>{body}</section>'
 
@@ -251,10 +297,8 @@ def _pin_row(r, token):
     lines = (_line(talk, ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
              + _line(f"/issues/{iid}", ui.icon("article"), "이슈 열기"))
     word = next((name for b, name, _m in flow.BUCKETS if b == r.get("bucket")), "")
+    word, status = flow_view.word_rest(r, word)
     tail = f'<span class="nw-k st-{flow_view.tail_tone(r)}">{ui.esc(word)}</span>' if word else ""
-    status = r.get("status") or ""
-    if word and (status == word or status.startswith(word + " · ")):
-        status = status[len(word) + 3:]           # 「대기 · 대기」처럼 상태 글 앞 낱말이 구획 낱말과 같으면 한 번만
     if status:
         tail += (" · " if tail else "") + ui.esc(status)
     attrs = f' data-iid="{iid}"' + flow_view.swipe_go_attrs(iid, talk)
@@ -288,7 +332,7 @@ def render_pins_fragment(token, *, now=None):
 
 
 def render_cards(m, *, token):
-    """돌고 있음 조각 — 뿌리 `<div class="nw-c">` 안에 절 하나(#2349 Task 7). 0건이어도 「도는 세션이 없다」와 맡길 거리
+    """돌고 있음 조각 — 뿌리 `<div class="nw-c">` 안에 절 하나(#2349 Task 7)와 그 아래 예약 절(이슈 #20018). 0건이어도 「도는 세션이 없다」와 맡길 거리
     고르기 줄로 남는다(빈칸 13). 답 기다림·멈춤은 손댈 것(`/now/next`)의 갈래다. 세션 상태가 `pending` 이면 행 대신 한 줄 +
     `data-refetch`."""
     sess = m.get("sess") or "ok"
@@ -303,7 +347,8 @@ def render_cards(m, *, token):
         rows = "".join(_run_row(r, token) for r in run) + _free_row(free)
         body += rows or ('<p class="nw-empty">도는 세션이 없다</p>'
                          f'<a class="nw-link" href="{ui.addr("/delegate")}">{ui.icon("outbox")} 맡길 거리 고르기</a>')
-    return f'<div class="nw-c" data-src="{ui.addr(CARDS_PATH)}"{refetch}>{_sect(head, body)}</div>'
+    resv = _resv_sect(m.get("resv") or []) if sess == "ok" else ""
+    return f'<div class="nw-c" data-src="{ui.addr(CARDS_PATH)}"{refetch}>{_sect(head, body)}{resv}</div>'
 
 
 # ── 오늘 끝남(#2349 Task 7, 판단 7·문항 18~21) ───────────────────────────────────

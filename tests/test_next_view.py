@@ -670,7 +670,7 @@ def test_doing_with_a_resume_wait_tag_says_it_comes_back_by_itself(conn, alive):
     tracker.add_session(conn, a, "s1", "", "a0000001")
     tracker.update(conn, a, state="doing", tags="wait:merge")
     line, fold = _head(conn, a)
-    assert "머지 기다림 — 끝나면 저절로 이어 뜬다" in line and "<form" not in line and fold
+    assert "머지가 들어가는 대로" in line and "<form" not in line and fold
 
 
 def test_idle_live_session_line_stop_button_and_stop_fold(conn, alive):
@@ -1134,10 +1134,10 @@ def test_wait_tag_with_b1_broken_head_line_is_launch_not_by_itself(conn, alive):
     assert '<p class="why">' in line and "자동 길이 띄우지 못했다 — [결정 재개 실패] launch-blocked" in line
     (action, _attrs, _body), = _launch_forms(line)
     assert action == f"/issues/{a}/session" and fold
-    # 대기 꼬리표만 있고 끊김이 아니면(막힘 줄 뒤 세션이 떴다) 종전대로 저절로 이어 뜬다
+    # 대기 꼬리표만 있고 끊김이 아니면(막힘 줄 뒤 세션이 떴다) 머지를 기다리는 예약이다(이슈 #20018)
     tracker.add_session(conn, a, "t2", "", "b0000002")
     line, _f = _head(conn, a)
-    assert "머지 기다림 — 끝나면 저절로 이어 뜬다" in line and not _launch_forms(line)
+    assert "머지가 들어가는 대로" in line and not _launch_forms(line)
 
 
 def test_wait_tag_with_b1_but_unread_registry_stays_wait(conn, alive):

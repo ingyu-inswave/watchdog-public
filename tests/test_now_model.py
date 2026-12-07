@@ -67,8 +67,8 @@ def test_partition_buckets_and_stall_order():
             _done_round(3, job_at=_ago_iso(days=12)), _done_round(4, bg="44440000", job_at=_ago_iso(hours=5))]
     got = now_model.partition(_rows(issues, sess), now=NOW, last_sess={}, updated={})
     assert [r["iid"] for r in got["run"]] == [1] and [r["iid"] for r in got["ask"]] == [2]
-    assert [r["iid"] for r in got["stall"]] == [3, 4]                       # 오래 멈춘 것 먼저
-    assert got["stall"][0]["stall_min"] == 12 * 1440 and got["stall"][0]["stall_src"] == "round"
+    assert [r["iid"] for r in got["stall"]] == [4, 3]                       # 최근에 멈춘 것 먼저(이슈 #20018 판단 16)
+    assert got["stall"][1]["stall_min"] == 12 * 1440 and got["stall"][1]["stall_src"] == "round"
 
 
 def test_partition_stall_time_falls_back_to_session_then_issue():

@@ -785,3 +785,340 @@ def test_members_depth_starts_at_zero_under_idea(conn):
     rows = chain_state.members(conn, a2)
     assert [(r["id"], r["_depth"]) for r in rows] == [(a, 0), (a2, 1)]
     assert [m["id"] for m in chain_state.build(conn, a2, live=set())["members"]] == [a, a2]
+
+
+# ---------------------------------------------------------------- #20018 — 예약·지난 예약·닫을 차례
+
+def _pans(*states):
+    """상태 글마다 판 하나인 장부 본문 — 빈 글은 손 안 댄 판."""
+    n = len(states)
+    return ("머리 글\n<!-- 이정표:시작 -->\n## 판 장부\n\n"
+            + "".join(f"### 판 {k}/{n} — 판{k}\n크기: M\n" + (f"상태: {s}\n" if s else "") + "\n"
+                      for k, s in enumerate(states, 1)) + "<!-- 이정표:끝 -->\n")
+
+
+DONE = "끝남 abc1234"
+
+
+def _until(delta, cond="이레 지켜보기"):
+    return f"기다림 {_day(delta)} — {cond}"
+
+
+def _ours(conn, iid):
+    tracker.add_event(conn, "pan_wait_block", issue_id=iid)
+
+
+@pytest.mark.parametrize("state", ["open", "doing", "hold"])
+def test_reserved_issue_is_resv_in_any_state(conn, tmp_path, monkeypatch, state):      # #2294 꼴
+    """머지가 착지했고 회차가 끊긴 꼴이어도 남은 판이 모두 기다림이면 예약이다."""
+    iid = _issue(conn, body=_pans(DONE, _until(6)), state=state, session=True, session_age_h=3)
+    _merge(conn, iid, "merged", age_h=2)
+    _job(tmp_path, monkeypatch, "b0000001", "working")
+    if state == "hold":
+        _ours(conn, iid)
+    for live in (frozenset(), None):                           # 앞날 예약은 세션 등록부를 못 읽어도 안다
+        k = _kind(conn, iid, live=live)
+        assert k["kind"] == "resv" and k["word"] == f"예약 {_day(6)[5:]}" and k["broken"] is None
+        assert (k["resv"].at, k["resv"].pan, k["resv"].left) == (_day(6), 2, 1)
+        assert k["short"] == "뜨면 먼저: 이레 지켜보기" and "판 2/2" in k["why"] and "보류" not in k["why"]
+
+
+def test_human_hold_with_a_date_stays_held(conn):
+    iid = _issue(conn, body=_pans(_until(6)), state="hold")
+    k = _kind(conn, iid)
+    assert k["kind"] == "held" and k["word"] == "보류" and k["resv"] is None
+    assert k["why"] == f"보류 · {_day(6)[5:]} 예약 멈춤" and k["short"] == f"{_day(6)[5:]} 예약 멈춤"
+
+
+def test_past_reservation(conn):
+    missed = _issue(conn, body=_pans(_until(-3)), state="doing")
+    k = _kind(conn, missed)
+    assert k["kind"] == "past" and k["word"] == f"지난 예약 {_day(-3)[5:]}" and k["resv"].past
+    assert k["short"] == k["resv"].why == "그날 안 떴다"
+    stale = _issue(conn, body=_pans(_until(0)), state="doing")
+    assert _kind(conn, stale)["kind"] == "resv"                # 오늘이고 아직 안 깨웠다
+    _log(conn, stale, f"[판 깨움] 판 1 {_day(0)} — launched", 0)
+    assert _kind(conn, stale)["kind"] == "past"
+    assert _kind(conn, stale, live={stale})["kind"] == "run"
+
+
+def test_past_and_close_need_the_registry(conn):
+    for body in (_pans(_until(-3)), _pans(DONE)):
+        k = _kind(conn, _issue(conn, body=body, state="doing"), live=None)
+        assert k["kind"] == "idle" and k["why"].endswith("세션 확인 불가")
+    ours = _issue(conn, body=_pans(_until(-3)), state="hold")      # 기계 보류는 이때도 사람 보류로 읽히지 않는다
+    _ours(conn, ours)
+    assert _kind(conn, ours, live=None)["kind"] == "idle"
+
+
+def test_all_pans_finished_is_close(conn):                                 # #1520 꼴
+    iid = _issue(conn, body=_pans(DONE, "안 함 1.1", DONE), state="hold", session=True, session_age_h=3)
+    _ours(conn, iid)
+    k = _kind(conn, iid)
+    assert k["kind"] == "close" and k["word"] == "닫을 차례" and k["short"] == "3판 모두 끝남" and k["broken"] is None
+    assert chain_state.row_text(k) == "닫을 차례 · 3판 모두 끝남"
+
+
+def test_close_beats_b2_and_keeps_its_trace(conn):
+    """머지 착지 뒤 안 닫힌 장부 이슈 — 갈래는 닫을 차례이고 B2 흔적은 아침 점검이 읽게 `broken` 에 남는다."""
+    iid = _issue(conn, body=_pans(DONE), session=True, session_age_h=3)
+    _merge(conn, iid, "merged", age_h=1)
+    k = _kind(conn, iid)
+    assert k["kind"] == "close" and k["broken"]["code"] == "B2"
+
+
+def test_closed_issue_is_never_one_of_the_new_kinds(conn):
+    for body in (_pans(DONE), _pans(_until(-3)), _pans(_until(3))):
+        iid = _issue(conn, body=body)
+        conn.execute("UPDATE issue SET state='done' WHERE id=?", (iid,))
+        conn.commit()
+        assert _kind(conn, iid)["kind"] == "idle"
+
+
+def test_order_of_the_new_kinds(conn):
+    """설계서 3절 표 — 결정, 선행, 보관, 사람이 띄울 판, 사건 대기가 예약보다 앞이다."""
+    body = _pans(_until(6))
+    ask = _issue(conn, body=body)
+    tracker.add_decision(conn, ask, title="q", body="b", options=["가", "나"])
+    dep = _issue(conn, body=body)
+    tracker.add_dep(conn, dep, _issue(conn))
+    arch = _issue(conn, body=body)
+    tracker.archive(conn, arch, _day(30))
+    manual = _issue(conn, body=body, tags=tracker.NO_LAUNCH_TAG)
+    push = _issue(conn, body=body, tags="wait:push")
+    assert [_kind(conn, i)["kind"] for i in (ask, dep, arch, manual, push)] == ["ask", "dep", "archived", "held", "wait"]
+    k = _kind(conn, manual)
+    assert k["word"] == "사람이 띄울 판" and k["resv"].at == _day(6)        # 그날이 와도 안 뜬다고 말할 재료
+
+
+def test_reservation_made_after_the_launch_failure_skips_b1(conn):
+    import pan_ledger
+    iid = _issue(conn, body=_pans("진행"), state="doing", session=True, session_age_h=3)
+    _log(conn, iid, B1_BLOCKED, 2)
+    assert _kind(conn, iid)["kind"] == "broken"
+    assert pan_ledger.apply(conn, iid, 1, _until(6))[0] == 200
+    assert _kind(conn, iid)["kind"] == "resv"
+    _log(conn, iid, B1_BLOCKED, 0)                                # 예약을 잡은 뒤 또 막혔다
+    assert _kind(conn, iid)["kind"] == "broken"
+
+
+def test_old_reservation_does_not_hide_b1(conn):
+    iid = _issue(conn, body=_pans(_until(6)), state="doing", session=True, session_age_h=3)
+    _log(conn, iid, B1_BLOCKED, 1)
+    assert _kind(conn, iid)["kind"] == "broken"
+
+
+def test_archived_reservation_has_no_cut_trace(conn, tmp_path, monkeypatch):
+    iid = _issue(conn, body=_pans(_until(6)), session=True, session_age_h=2)
+    _job(tmp_path, monkeypatch, "b0000001", "working")
+    tracker.archive(conn, iid, _day(30))
+    k = _kind(conn, iid)
+    assert k["kind"] == "archived" and k["broken"] is None
+
+
+# B3 유예 — 마지막 세션의 기록이 방금까지 움직였으면 끊김이 아니다(#20017 의 거짓 끊김)
+
+def _z(minutes):
+    at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+    return at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+@pytest.mark.parametrize("state_min, line_min, want", [(5, None, "idle"), (90, None, "broken"), (90, 5, "idle"),
+                                                       (90, 45, "broken"), (None, 5, "idle")])
+def test_b3_waits_until_the_job_record_is_quiet(conn, tmp_path, monkeypatch, state_min, line_min, want):
+    iid = _issue(conn, session=True, session_age_h=3)
+    _job(tmp_path, monkeypatch, "b0000001", "working")
+    st = {"state": "working"} | ({"updatedAt": _z(state_min)} if state_min is not None else {})
+    (tmp_path / "b0000001" / "state.json").write_text(json.dumps(st), encoding="utf-8")
+    if line_min is not None:
+        (tmp_path / "b0000001" / "timeline.jsonl").write_text(
+            json.dumps({"at": _z(line_min), "state": "working"}) + "\n", encoding="utf-8")
+    assert _kind(conn, iid)["kind"] == want
+
+
+# 기다리던 사건이 사라졌다(B4, 설계서 2절 끝) — 머지와 자리만 판정하고 push 는 안 본다
+
+def _old(conn, *iids):
+    """방금 생기거나 닫힌 꼴이 아니게 — 유예(`SETTLE_MIN`)를 지난 시각으로 민다."""
+    for i in iids:
+        conn.execute("UPDATE issue SET updated=?, done_at=CASE WHEN state='done' THEN ? END WHERE id=?",
+                     (_ts(3), _ts(3), i))
+    conn.commit()
+
+
+def _self_wait(conn, state, age_h=3):
+    import issues
+    iid = _issue(conn, tags="wait:merge", session=True, session_age_h=5)
+    rid = _merge(conn, iid, "waiting")
+    tracker.add_event(conn, issues.SELF_WAIT_EV, issue_id=iid, detail=str(rid))
+    tracker.merge_req_mark(conn, rid, state)
+    conn.execute("UPDATE merge_request SET updated=? WHERE id=?", (_ts(age_h), rid))
+    _old(conn, iid)
+    return iid, rid
+
+
+@pytest.mark.parametrize("state", ["failed", "canceled", "merged"])
+def test_self_merge_that_will_not_come_is_broken(conn, state):
+    iid, rid = _self_wait(conn, state)
+    k = _kind(conn, iid)
+    assert k["kind"] == "broken" and k["broken"]["code"] == "B4" and str(rid) in k["miss"]
+    assert chain_state.row_text(k) == "띄울 차례 · 기다리던 머지가 안 옴"
+    assert _kind(conn, iid, live=None)["kind"] == "wait"
+    fresh, _rid = _self_wait(conn, state, age_h=0)                 # 방금 끝난 요청 — 깨우기나 수리가 아직 손대는 중일 수 있다
+    k = _kind(conn, fresh)
+    assert k["kind"] == "wait" and k["word"] == "예약 · 머지되면"
+
+
+def test_self_merge_reregistered_on_the_same_branch_is_still_waited(conn):
+    iid, rid = _self_wait(conn, "failed")
+    assert tracker.merge_req_create(conn, _issue(conn), tracker.merge_req(conn, rid)["branch"], "초록")
+    assert _kind(conn, iid)["kind"] == "wait"
+
+
+def test_self_wait_without_a_request_row_is_broken(conn):
+    iid, rid = _self_wait(conn, "failed")
+    conn.execute("DELETE FROM merge_request WHERE id=?", (rid,))
+    conn.commit()
+    assert _kind(conn, iid)["kind"] == "broken"
+
+
+def test_others_merge_wait(conn):
+    """남의 머지 — 대상(부모·확정 선행)이 모두 닫혔고 열린 머지가 없을 때만 끊김이다. 착지했어도 열린 대상은 다시 머지할 수 있다."""
+    pre = _issue(conn)
+    iid = _child(conn, pre, tags="wait:merge")
+    _merge(conn, pre, "merged", age_h=3)
+    _old(conn, iid, pre)
+    k = _kind(conn, iid)
+    assert k["kind"] == "wait" and k["word"] == f"예약 · #{pre} 머지되면" and k["wait"] == {"tag": "wait:merge", "ids": [pre]}
+    tracker.update(conn, pre, state="done")
+    assert _kind(conn, iid)["kind"] == "wait"                      # 방금 닫혔다
+    _old(conn, iid, pre)
+    k = _kind(conn, iid)
+    assert k["kind"] == "broken" and k["broken"]["code"] == "B4" and f"#{pre}" in k["miss"]
+    _merge(conn, pre, "waiting")
+    assert _kind(conn, iid)["kind"] == "wait"
+
+
+def test_merge_wait_with_nothing_to_wait_for(conn):
+    iid = _issue(conn, tags="wait:merge")
+    assert _kind(conn, iid)["kind"] == "wait"                      # 등록과 선행 반영이 HTTP 두 번이라 갓 만든 이슈는 대상이 없다
+    _old(conn, iid)
+    assert _kind(conn, iid)["kind"] == "broken"
+    tracker.update(conn, iid, state="hold")
+    _old(conn, iid)
+    k = _kind(conn, iid)                                           # 보류인 동안은 사건이 와도 안 깨운다 — 예약도 끊김도 아니다
+    assert k["kind"] == "held" and chain_state.row_text(k) == "보류 · 머지 예약 멈춤"
+
+
+def test_leftover_wait_tag_on_our_hold_does_not_hide_the_date(conn):
+    """날짜 기다림으로 세운 보류는 push 가 아니라 날짜가 깨운다 — 남은 대기 태그보다 날짜 예약이다."""
+    iid = _issue(conn, body=_pans(_until(6)), state="hold", tags="wait:push")
+    _ours(conn, iid)
+    assert _kind(conn, iid)["kind"] == "resv"
+
+
+def test_slot_wait(conn):
+    both = f"{tracker.SPAWN_TAG},{tracker.WAIT_SLOT_TAG}"
+    ok, owned = _issue(conn, tags=both), _issue(conn, tags=both)
+    tracker.update(conn, owned, owner="me")
+    untagged = _issue(conn, tags=tracker.WAIT_SLOT_TAG)
+    ran = _issue(conn, tags=both, session=True, session_age_h=5)
+    _old(conn, ok, owned, untagged, ran)
+    assert [_kind(conn, i)["kind"] for i in (ok, owned, untagged, ran)] == ["wait", "broken", "broken", "broken"]
+    assert _kind(conn, ok)["word"] == "예약 · 자리가 나면"
+    assert chain_state.row_text(_kind(conn, ran)) == "띄울 차례 · 기다리던 자리가 안 옴"
+    import batch
+    assert [r["id"] for r in batch.slot_waiters(conn)] == [ok]     # 깨우는 쪽과 같은 잣대
+
+
+def test_push_wait_is_never_judged_gone(conn):
+    iid = _issue(conn, tags="wait:merge,wait:push")
+    _old(conn, iid)
+    k = _kind(conn, iid)
+    assert k["kind"] == "wait" and k["word"] == "예약 · 다음 push 뒤"
+
+
+def test_self_wait_event_names_match_the_writer():
+    import issues
+    assert ((chain_state.SELF_WAIT_EV, chain_state.SELF_WOKEN_EV, chain_state.CONFLICT_WAIT_EV)
+            == (issues.SELF_WAIT_EV, issues.SELF_WOKEN_EV, issues.CONFLICT_WAIT_EV))
+
+
+def test_waiting_for_anothers_request_after_my_own_failed(conn):
+    """#2360 — 제 머지가 실패한 뒤 `merge-request --wait` 로 남의 요청을 기다린다. 나중에 건 대기가 지금 뜻이라 끊김이 아니다."""
+    import batch
+    import issues
+    iid, _rid = _self_wait(conn, "failed")
+    pre, other = _issue(conn), _issue(conn)
+    rid = _merge(conn, pre, "running")
+    for dep in (pre, other):
+        tracker.update(conn, dep, state="done")
+        assert tracker.add_dep(conn, iid, dep, allow_done=True) is None
+    _merge(conn, other, "waiting")
+    assert _kind(conn, iid)["kind"] == "broken"                    # 대기 사건을 남기기 전 — 제 머지 실패가 지금 뜻이다
+    tracker.add_event(conn, issues.CONFLICT_WAIT_EV, issue_id=iid, detail=str(rid))
+    _old(conn, iid)
+    k = _kind(conn, iid)
+    assert (k["kind"], k["wait"]["ids"]) == ("wait", [pre])        # 기다리는 요청의 이슈만 말한다
+    assert [r["id"] for r in batch.merge_waiters(conn, pre, rid)[0]] == [iid] and not issues.self_merge_waiting(conn, iid)
+    tracker.merge_req_mark(conn, rid, "failed")                    # 그 요청이 끝나면 남은 대상이 깨운다
+    assert _kind(conn, iid)["wait"]["ids"] == [other]
+
+
+@pytest.mark.parametrize("day,kind", [(6, "resv"), (-3, "past")])
+@pytest.mark.parametrize("state", ["doing", "open"])
+def test_date_wins_over_a_merge_that_will_not_come(conn, day, kind, state):
+    """남은 판이 모두 기다림이면 낡은 wait:merge 가 남아도 날짜가 깨운다 — 보류일 때와 같은 답이다."""
+    iid, rid = _self_wait(conn, "failed")
+    tracker.update(conn, iid, body=_pans(_until(day)), state=state)
+    for age in (0, 3):                                             # 방금 끝난 요청이어도 다음에 뜨는 때는 그 날짜다
+        conn.execute("UPDATE merge_request SET updated=? WHERE id=?", (_ts(age), rid))
+        _old(conn, iid)
+        assert _kind(conn, iid)["kind"] == kind
+    assert chain_state.broken_reason(conn, tracker.get(conn, iid), live=set()) is None
+
+
+def test_possible_self_merge_still_wins_over_the_date(conn):
+    iid, rid = _self_wait(conn, "failed")
+    tracker.update(conn, iid, body=_pans(_until(6)))
+    assert tracker.merge_req_create(conn, _issue(conn), tracker.merge_req(conn, rid)["branch"], "초록")
+    _old(conn, iid)
+    assert _kind(conn, iid)["kind"] == "wait"                      # 설계 4절 — 자기 머지를 기다린다고 건 것이 이긴다
+    assert chain_state.broken_reason(conn, tracker.get(conn, iid), live=set()) is None
+
+
+# 낱말 표
+
+def test_words_of_broken_codes(conn, tmp_path, monkeypatch):
+    b1 = _issue(conn)
+    _log(conn, b1, B1_BLOCKED, 1)
+    b2 = _issue(conn, session=True, session_age_h=3)
+    _merge(conn, b2, "merged", age_h=1)
+    b3 = _issue(conn)
+    _session(conn, b3, 2, bg="b0000003")
+    _job(tmp_path, monkeypatch, "b0000003", "working")
+    got = [_kind(conn, i) for i in (b1, b2, b3)]
+    assert [chain_state.row_text(k) for k in got] == [
+        "띄울 차례 · 자동 발사가 막힘", f"닫을지 정할 차례 · 머지됨 {got[1]['broken']['at'][5:10]}", "띄울 차례 · 회차가 끊김"]
+
+
+def test_restart_text_of_the_new_kinds():
+    def rt(kind, had=True, broken=None):
+        return chain_state.restart_text({"kind": kind, "broken": broken}, 7, had_session=had, handoff="")
+    assert rt("resv") == ""
+    assert rt("past") == "다음 회차 띄우기 (issue-launch 7)" and rt("past", had=False) == "첫 회차 띄우기 (issue-launch 7)"
+    assert rt("close") == '닫기 (issue-close 7 "<요약>" --end 완료)'
+    assert rt("broken", had=False, broken={"code": "B4"}) == "첫 회차 띄우기 (issue-launch 7)"
+
+
+def test_open_chains_rank_past_and_close_with_broken(conn):
+    ask = _issue(conn)
+    tracker.add_decision(conn, ask, title="q", body="b", options=["가", "나"])
+    past = _issue(conn, body=_pans(_until(-3)))
+    close = _issue(conn, body=_pans(DONE))                          # 열린 자식을 둔 중간 — 끊긴 중간처럼 숨기지 않는다
+    kid = _child(conn, close)
+    resv = _issue(conn, body=_pans(_until(3)))
+    res = chain_state.open_chains(conn, live=set())
+    assert _chains_by_root(res) == [close, past, ask, resv]
+    assert [m["id"] for m in res[0]["broken_mid"]] == [close] and [t["id"] for t in res[0]["tails"]] == [kid]
+    assert [t["word"] for t in res[3]["tails"]] == [f"예약 {_day(3)[5:]}"]

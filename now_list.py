@@ -132,6 +132,11 @@ def _fail(d, token, hidden):
 
 
 def _stall_tail(r):
+    t = r.get("turn")
+    if t:       # 까닭과 누구 차례인지만 — 시각은 안 쓴다(이슈 #20018 판단 17). 지난 예약은 날짜가 곧 낱말이다
+        if t["kind"] == "past":
+            return f'{_k("bad", t["word"])} · {ui.esc(t["short"])}'
+        return f'{_k("bad", "멈춤")} · {now_view._stall_meta(r)}'
     m = r.get("stall_min")
     if r.get("stall_src") == "issue":
         head = "세션 기록 없음"
@@ -149,19 +154,26 @@ def _stall(d, token, m, hidden):
     r, iid = h["row"], h["iid"]
     main = next_view._stall_main(r, token, sw=True)
     secs = now_view._stall_secondary(r, token)
-    left = ("archive" if r.get("stall") == "cut" else "park") if secs else ""
+    left = now_view.stall_left(r, secs)
     lines = ""
     for i, (label, ic, href, fields, _tip) in enumerate(secs):
         if label == "닫기":
             ic = ui.icon("check_circle")
         lines += now_view._form(href, token, fields, label, ic, cls="mi", sw=left if i == 0 else "")
-    lines += _a(f"/issues/{int(iid)}#launch", ui.icon("launch"), "발사 준비 화면") + _issue_line(iid)
+    ready = _a(f"/issues/{int(iid)}#launch", ui.icon("launch"), "발사 준비 화면")
+    if (r.get("turn") or {}).get("kind") == "close":
+        lines, main = _issue_line(iid), lines           # 닫을 차례는 닫기와 이슈 열기뿐이다(이슈 #20018)
+    elif now_view.stall_closing(r):
+        lines, main = lines + ready, _issue_line(iid)   # 머지가 들어간 뒤 — 이슈를 보고 닫을지 정한다
+    else:
+        lines += ready + _issue_line(iid)
     swipe = f' data-swipe-l="{left}"' if left else ""
     if next_view._stall_resumes(r):
         swipe += ' data-swipe-r="resume"'
     chain = now_view.chain_html((m.get("chains") or {}).get(iid) or ())
     chain = chain.split('<div class="nw-next">')[0]       # 판에는 긴 꼴(`.nw-chain`)만(판단 77)
-    return _row("stall", f"nw-stall-{iid}", iid, _ic("bad", ui.icon("pause_circle")), _title(iid, h["title"]),
+    ic = ui.icon("event") if (r.get("turn") or {}).get("kind") == "past" else ui.icon("pause_circle")
+    return _row("stall", f"nw-stall-{iid}", iid, _ic("bad", ic), _title(iid, h["title"]),
                 _stall_tail(r), rowpanel.acts(lines, main), chain, extra_attrs=swipe, hidden=hidden)
 
 

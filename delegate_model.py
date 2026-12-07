@@ -30,7 +30,7 @@ HINT_NONE = "제안 없음"
 BUNDLE_STEPS = ("고친 이슈는 `bin/issue-close` 로 하나씩 닫는다.",
                 "할 일이 없는 이슈는 이유 한 줄과 함께 닫는다.",
                 "다 끝나면 이 묶음 이슈를 닫는다.")
-BUSY = ("stall", "run", "ask")  # 흐름 행 `now` 가 이 값이면 지금 화면 카드에 이미 선다(계획 D6)
+BUSY = ("stall", "run", "ask", "resv")  # 흐름 행 `now` 가 이 값이면 지금 화면 카드에 이미 선다(계획 D6)
 
 _PRIO_RANK = {"high": 0, "normal": 1}
 _IDS_RE = re.compile(r"^- #(\d+)\b", re.M)

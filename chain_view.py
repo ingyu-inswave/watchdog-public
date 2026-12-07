@@ -10,8 +10,9 @@
   자리를 바꾸지 않는다). 루트 원소는 하나다(`frag.js` 는 첫 원소만 끼운다).
 - `render_list(chains, at=…)` — 판정 결과를 HTML 로만 옮기는 순수 함수.
 
-묶음은 넷 — 끊김, 결정 기다림, 쉬는 중, 그 밖(`chain_state.KIND_RANK` 0·1·2·나머지). 갈래가 하나뿐인 앞 세 묶음은 줄에
-알약을 되풀이하지 않고, 갈래가 섞인 「그 밖」만 줄마다 계보 카드와 같은 알약(`issues.CHAIN_KIND_PILL`)을 단다. CSS 는
+묶음은 넷 — 멈춤(끊김·지난 예약·닫을 차례, 이슈 #20018), 결정 기다림, 쉬는 중, 그 밖(`chain_state.KIND_RANK` 0·1·2·나머지).
+갈래가 하나뿐인 둘은 줄에 알약을 되풀이하지 않고, 갈래가 섞인 「멈춤」과 「그 밖」은 줄마다 계보 카드와 같은
+알약(`issues.CHAIN_KIND_PILL`)을 단다. CSS 는
 `web/shell.css` 「사슬 보기」 절."""
 import datetime as _dt
 import sqlite3
@@ -25,9 +26,10 @@ CHAINS_HREF = "/issues?view=chains"     # ⋯ 「사슬 보기」(flow_view 의 
 FRAG_PATH = "/issues/chains"            # 목록 조각
 FRAG_TITLE = "열린 사슬"
 # (KIND_RANK 값, 묶음 이름, 머리 점·개수 알약 색). 3 은 「그 밖」 — KIND_RANK 에 없는 갈래 전부다.
-# 끊김은 「사람이 손대야 하는 실패」라 bad(--danger) — 계보 카드 알약과 같은 색(이슈 #1964 판단 21·22).
-BUCKETS = ((0, "끊김", "bad"), (1, "결정 기다림", "warn"), (2, "쉬는 중", "idle"), (3, "그 밖", "idle"))
+# 멈춤은 「사람이 손대야 하는 실패」라 bad(--danger) — 계보 카드의 끊김 알약과 같은 색(이슈 #1964 판단 21·22).
+BUCKETS = ((0, "멈춤", "bad"), (1, "결정 기다림", "warn"), (2, "쉬는 중", "idle"), (3, "그 밖", "idle"))
 REST_RANK = 3
+MIXED_RANKS = (0, REST_RANK)            # 갈래가 섞여 줄마다 알약을 다는 묶음
 GUIDE = "터미널 watchdog chain 과 같은 판정, 같은 순서다. 줄을 누르면 그 이슈의 계보 카드로 간다."
 FAIL_TITLE = "사슬을 읽지 못했다"
 FAIL_WHY = "GET /api/chains 와 같은 함수(chain_state.open_chains)가 실패했다"
@@ -90,7 +92,7 @@ def render_list(chains, *, at, live_unknown=False):
                 f'<a class="btn sm ghost" href="{ui.addr("/issues")}">{TO_FLOW}</a></div></div>')
     count = {b: sum(1 for r in rs if r["rank"] == b) for b, _n, _t in BUCKETS}
     items = [f'<span class="it">열린 사슬 <span class="n">{len(rs)}</span></span>']
-    # 끊김은 0 이어도 싣는다(「끊긴 것 없음」이 답이다), 나머지 0 묶음은 요약·머리 모두 뺀다(I7)
+    # 멈춤은 0 이어도 싣는다(「멈춘 것 없음」이 답이다), 나머지 0 묶음은 요약·머리 모두 뺀다(I7)
     items += [f'<span class="it">{ui.esc(name)} <span class="n">{count[b]}</span></span>'
               for b, name, _t in BUCKETS if b == 0 or count[b]]
     out = [f'<p class="cl-sum">{"".join(items)}{_at_line(at)}</p>', f'<p class="meta cl-guide">{GUIDE}</p>', unknown]
@@ -98,13 +100,13 @@ def render_list(chains, *, at, live_unknown=False):
         mine = [r for r in rs if r["rank"] == b]
         if not mine:
             continue
-        rest = b == REST_RANK
+        mixed = b in MIXED_RANKS
         ic = ui.icon("warning") + " " if b == 0 else ""
         out.append(f'<section class="cl-b" aria-label="{ui.esc(name)}">'
                    f'<h2 class="cl-g"><i class="cl-dot {tone}" aria-hidden="true"></i>{ic}{ui.esc(name)} '
                    f'{ui.pill(tone, str(len(mine)))}</h2>'
-                   f'<div class="cl-card{" cl-p" if rest else ""}">'
-                   + "".join(_row(r, with_pill=rest) for r in mine) + '</div></section>')
+                   f'<div class="cl-card{" cl-p" if mixed else ""}">'
+                   + "".join(_row(r, with_pill=mixed) for r in mine) + '</div></section>')
     return f'<div class="cl" aria-label="{FRAG_TITLE}">{"".join(out)}</div>'
 
 

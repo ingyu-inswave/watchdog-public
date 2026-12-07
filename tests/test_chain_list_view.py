@@ -110,7 +110,7 @@ def test_rows_equal_format_list_in_content_and_order(conn):
     h = _frag(conn)
     assert _lines(h) == cli
     kinds = [c.split(" #")[0] for c in cli]
-    assert kinds[:2] == ["끊김", "끊김"] and kinds[2] == "결정 기다림"
+    assert kinds[:2] == ["띄울 차례", "띄울 차례"] and kinds[2] == "결정 기다림"
     assert {"쉬는 중", "보류"} <= set(kinds)
 
 
@@ -128,21 +128,22 @@ def test_buckets_summary_and_pills(conn):
     h = _frag(conn)
     heads = re.findall(r'<h2 class="cl-g"[^>]*>(.*?)</h2>', h)
     names = [re.sub(r"<[^>]+>", "", x).replace("warning", "").split()[0] for x in heads]
-    assert names == ["끊김", "결정", "쉬는", "그"]
-    assert 'class="msr' in heads[0] and "warning" in heads[0]          # 끊김 머리에만 아이콘(R8)
+    assert names == ["멈춤", "결정", "쉬는", "그"]
+    assert 'class="msr' in heads[0] and "warning" in heads[0]          # 멈춤 머리에만 아이콘(R8)
     assert all("warning" not in x for x in heads[1:])
     summary = re.search(r'<p class="cl-sum">(.*?)</p>', h).group(1)
     text = re.sub(r"<[^>]+>", "", summary)
-    assert "열린 사슬 7" in text and "끊김 2" in text and "결정 기다림 1" in text
+    assert "열린 사슬 7" in text and "멈춤 2" in text and "결정 기다림 1" in text
     assert "쉬는 중 2" in text and "그 밖 2" in text
     assert "15:50 기준" in text and "새로고침" in text
     assert "터미널 watchdog chain 과 같은 판정, 같은 순서다." in h
-    # 앞 세 묶음 줄엔 알약이 없고 「그 밖」 줄마다 알약(R7)
+    # 갈래가 하나뿐인 두 묶음 줄엔 알약이 없고, 섞인 「멈춤」·「그 밖」은 줄마다 알약(R7, 이슈 #20018)
     cards = re.findall(r'<div class="cl-card[^"]*">(.*?)</div></section>', h, re.S)
     assert len(cards) == 4
-    assert all('class="pill' not in c for c in cards[:3])
-    rest_rows = re.findall(r'<a class="row chainrow".*?</a>', cards[3], re.S)
-    assert len(rest_rows) == 2 and all('class="pill' in r for r in rest_rows)
+    assert all('class="pill' not in c for c in cards[1:3])
+    for c in (cards[0], cards[3]):
+        got = re.findall(r'<a class="row chainrow".*?</a>', c, re.S)
+        assert len(got) == 2 and all('class="pill' in r for r in got)
     # 글은 모두 이스케이프된다
     assert "구현 &lt;b&gt;굵게&lt;/b&gt; &amp; 꼬리" in h and "<b>굵게</b>" not in h
 
@@ -159,11 +160,30 @@ def test_span_only_when_chain_is_bigger_and_time_only_when_broken(conn):
     assert not re.search(r"\(\d\d-\d\d \d\d:\d\d\)", rows[ids["ask"]])
 
 
+def test_reservation_rows_say_the_same_word_as_the_cli(conn):
+    """이슈 #20018 — 닫을 차례·지난 예약은 「멈춤」, 예약은 「그 밖」에 서고 알약 글이 CLI 줄 머리와 같다."""
+    import datetime
+
+    def ledger(status):
+        return f"<!-- 이정표:시작 -->\n### 판 1/1 — 판\n크기: M\n상태: {status}\n<!-- 이정표:끝 -->\n"
+    day = [(datetime.date.today() + datetime.timedelta(days=d)).isoformat() for d in (-3, 6)]
+    close = tracker.create(conn, "다 끝남", size="M", body=ledger("끝남 abc1234"))
+    past = tracker.create(conn, "지남", size="M", body=ledger(f"기다림 {day[0]} — 재기"))
+    resv = tracker.create(conn, "앞날", size="M", body=ledger(f"기다림 {day[1]} — 재기"))
+    h = _frag(conn)
+    cards = re.findall(r'<div class="cl-card[^"]*">(.*?)</div></section>', h, re.S)
+    assert len(cards) == 2 and f"/issues/{resv}#lineage" in cards[1]
+    assert "닫을 차례</span>" in cards[0] and f"지난 예약 {day[0][5:]}</span>" in cards[0]
+    assert f"예약 {day[1][5:]}</span>" in cards[1]
+    assert [ln.split("  사슬")[0] for ln in _lines(h)] == [
+        f"지난 예약 {day[0][5:]} #{past}", f"닫을 차례 #{close}", f"예약 {day[1][5:]} #{resv}"]
+
+
 def test_zero_buckets_are_dropped_but_broken_zero_stays(conn):
     _issue(conn, "쉬는 하나")
     h = _frag(conn)
     text = re.sub(r"<[^>]+>", "", re.search(r'<p class="cl-sum">(.*?)</p>', h).group(1))
-    assert "끊김 0" in text and "쉬는 중 1" in text
+    assert "멈춤 0" in text and "쉬는 중 1" in text
     assert "결정 기다림" not in text and "그 밖" not in text
     heads = re.findall(r'<h2 class="cl-g"', h)
     assert len(heads) == 1
@@ -348,13 +368,13 @@ def test_cli_list_output_is_byte_identical_to_the_old_implementation(conn):
 # ---------------------------------------------------------------- 끊김 색(이슈 #1964 판단 21·22)
 
 def test_broken_head_is_danger_and_ask_stays_warn(conn):
-    """끊김 머리 점·개수 알약은 `bad`, 머리 `warning` 색은 `--danger`. 결정 기다림은 `warn` 그대로."""
+    """멈춤 머리 점·개수 알약은 `bad`, 머리 `warning` 색은 `--danger`. 결정 기다림은 `warn` 그대로."""
     _four_buckets(conn)
     h = _frag(conn)
     heads = re.findall(r'<h2 class="cl-g"[^>]*>(.*?)</h2>', h)
     assert '<i class="cl-dot bad" aria-hidden="true"></i>' in heads[0] and '<span class="pill bad">2</span>' in heads[0]
     assert '<i class="cl-dot warn" aria-hidden="true"></i>' in heads[1] and '<span class="pill warn">1</span>' in heads[1]
-    assert chain_view.BUCKETS[0] == (0, "끊김", "bad") and chain_view.BUCKETS[1][2] == "warn"
+    assert chain_view.BUCKETS[0] == (0, "멈춤", "bad") and chain_view.BUCKETS[1][2] == "warn"
     import os
     css = open(os.path.join(os.path.dirname(chain_view.__file__), "web", "shell.css"), encoding="utf-8").read()
     assert ".cl-dot.bad{background:var(--danger)}" in css

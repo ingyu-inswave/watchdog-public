@@ -412,6 +412,7 @@ label.row{cursor:pointer}
   -webkit-touch-callout:none;cursor:grab;
   color:var(--muted);flex:none;padding:6px 2px;display:flex;align-items:center;
 }
+.drag-gap{visibility:hidden;flex:none;padding:6px 2px;display:flex}   /* 안 끌리는 예약 행(이슈 #20018) — 손잡이 폭만 비워 제목 줄을 맞춘다 */
 .row.dragging{opacity:.55;background:var(--surface-2)}
 /* 행 메뉴(⋯, 이슈 #142) — 상태 전환·고정·다음으로를 상세 없이 처리하는
    드롭다운. <details> 라 JS 없이도 열리고, 바깥 탭 닫기·하나만 열림은
@@ -3505,7 +3506,7 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .mv-ord b{font-weight:600}
 .mv-ord a{margin-left:auto;padding:4px 0}
 .mv-tbl{background:var(--surface);border:1px solid var(--border);border-radius:8px}
-.mv-th,.mv-row{display:grid;grid-template-columns:20px 48px minmax(0,1fr) 40px 48px 96px;gap:8px;align-items:center;padding:0 12px}
+.mv-th,.mv-row{display:grid;grid-template-columns:20px 48px minmax(0,1fr) 88px 48px 96px;gap:8px;align-items:center;padding:0 12px}
 .mv-th{position:sticky;top:0;z-index:3;height:32px;font-size:12px;color:var(--muted);background:var(--surface-2);
   border-radius:8px 8px 0 0;border-bottom:1px solid var(--border)}
 .mv-day{position:sticky;top:32px;z-index:2;display:flex;align-items:center;gap:4px;height:32px;padding:0 12px;
@@ -3524,7 +3525,7 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .mv-mut{color:var(--muted)}
 .mv-dng{color:var(--danger)}
 .mv-no,.mv-rp,.mv-dt{text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.mv-st{font-size:12px;font-weight:600;white-space:nowrap}
+.mv-st{overflow:hidden;font-size:12px;font-weight:600;white-space:nowrap;text-overflow:ellipsis}
 .mv-ti{min-width:0}
 .mv-t1{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:400}
 .mv-hn{display:none;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -3756,6 +3757,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .wf-dot.me{background:var(--warn)}
 .wf-dot.run{background:var(--accent)}
+.wf-dot.resv{background:var(--accent)}
 .wf-dot.done{background:var(--ok)}
 .wf-dot.wait{background:var(--muted)}
 .wf-dot.pin{background:var(--text)}   /* 고정 구획(이슈 #20011) — 구획 넷의 색과 겹치지 않게 글자색 */
@@ -4007,7 +4009,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .nw-fold>summary>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nw-fold[open]>summary .msr:last-child{transform:rotate(180deg)}
 @media (hover:hover){.nw-more:hover,.nw-link:hover,.nw-fold>summary:hover{background:var(--surface-2)}}
-.nw-sect>.nw-link:last-child,.nw-sect>.nw-fold:last-child{border-bottom:1px solid var(--border)}
+.nw-sect>.nw-link:last-child,.nw-sect>.nw-fold:last-child,.nw-sect>.nw-more:last-child{border-bottom:1px solid var(--border)}
 .nw-empty{margin:0;padding:12px 16px;background:var(--surface)}
 .nw-wait{margin:0;padding:12px 16px;background:var(--surface)}
 .nw-pg .nx-stale{margin:0 0 8px}
@@ -4024,7 +4026,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
   .nw-sect{border:1px solid var(--border);border-radius:8px;overflow:hidden}
   .nw-sect>.nw-head{margin:0;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
   .nw-sect>.nw-head+.rp-row,.nw-sect>.nw-head+.nw-wait+.rp-row,.nw-sect>.nw-head+.nx-stale+.rp-row{border-top:0}
-  .nw-sect>.rp-row:last-of-type,.nw-sect>.nw-link:last-child,.nw-sect>.nw-fold:last-child{border-bottom:0}
+  .nw-sect>.rp-row:last-of-type,.nw-sect>.nw-link:last-child,.nw-sect>.nw-fold:last-child,.nw-sect>.nw-more:last-child{border-bottom:0}
   /* 데스크톱 한 줄 행(판단 5) — 두 줄 행도 제목·꼬리를 한 줄에. 768 마우스 창(1180 미만)은 두 줄 64px 그대로 */
   .nw-pg .rp-2{min-height:40px;padding:0 16px}
   .nw-pg .rp-2 .rp-txt{display:flex;align-items:center;gap:12px}
@@ -4118,7 +4120,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .nx-line{line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;letter-spacing:0}
 .nx-ic{display:inline-flex;flex:none;color:var(--muted)}
 .nx-ic .msr{font-size:20px;line-height:1;font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}
-.k-ask,.k-acct{color:var(--warn)}.k-fail,.k-stall{color:var(--danger)}.k-rep,.k-launch{color:var(--accent)}
+.k-ask,.k-acct,.k-due,.k-close{color:var(--warn)}.k-fail,.k-stall,.k-past{color:var(--danger)}.k-rep,.k-launch,.k-resv,.k-evt{color:var(--accent)}
 .nx-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:12px 0;
   border-top:1px solid var(--border);position:relative;background:var(--surface)}
 .nx-row[hidden]{display:none}

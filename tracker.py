@@ -2788,9 +2788,10 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
 
 
 # 만든 순 보기(이슈 #2344 판 2, 판단 8·10·13·32, r1 점검 문항 10·12·13) — 한 번에 받는 행 수와 상태 칸 열쇠. 「보관」은 상태가
-# 아니라 기한 칸이다(`open` 이고 `archived_until > 오늘`) — 주소는 `archived=1`, 칸 열쇠는 `arch`.
+# 아니라 기한 칸이다(`open` 이고 `archived_until > 오늘`) — 주소는 `archived=1`, 칸 열쇠는 `arch`. 「예약」(`resv`)도 상태가 아니라
+# 사슬 판정이 낸 번호 묶음이다(이슈 #20018) — 부르는 쪽이 `issues.reserved_turns` 로 재어 넘긴다.
 MADE_PAGE = 100
-MADE_STATES = ("doing", "open", "hold", "done", "arch")
+MADE_STATES = ("doing", "resv", "open", "hold", "done", "arch")
 _MADE_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 # 처리된 순(`order="done"`, #2348 판단 79) — 「처리」는 `closed_daily` 와 같은 세 출처다(닫힘·리포트 사건 `session_event`, 착지한
 # 머지 `merge_request.state='merged'` 의 `updated`). 이슈마다 가장 늦은 한 건이 그 이슈의 「마지막 처리」다. 같은 초에 둘이면
@@ -2825,8 +2826,14 @@ def processed_by_kind(conn, days):
     return out
 
 
+def _resv_sql(resv):
+    """예약 번호 묶음 → 만든 순 조건. 재는 사이 닫힌 이슈는 「끝남」이라 상태를 한 번 더 본다. 번호는 정수로 굳혀 글에 바로 쓴다 —
+    한 쿼리의 여러 자리에 서서 인자로 넘기면 차례가 얽힌다."""
+    return f"(state<>'done' AND id IN ({','.join(str(int(i)) for i in sorted(resv))}))"
+
+
 def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
-              offset=0, limit=MADE_PAGE, today=None):
+              offset=0, limit=MADE_PAGE, today=None, resv=()):
     """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
 
     거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
@@ -2834,21 +2841,24 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     보관까지 든다(만든 순은 「모든 이슈」다 — 상태별의 「전체」와 다르다, 문항 10). `report` 는 리포트 1건 이상. `frm`(`YYYY-MM-DD`)은
     그날과 그 앞(내림) 또는 그날과 그 뒤(오름)에 만든 이슈만 — 꼴이 아니면 무시한다.
 
+    `resv` 는 예약인 이슈 번호(`issues.reserved_turns`)다. `state="resv"` 는 그 묶음만, 진행·대기·보류와 그 칩 수는 그 묶음을 뺀다.
+
     오늘은 파이썬에서 받아 바인딩한다(`archive_visible` 과 같은 계약 — 가짜-오늘을 미는 시험이 이 경계도 민다).
 
     `order="done"` 은 처리된 순이다(#2348 판단 79): 처리 사건(`_PROC_LAST` — 닫힘·리포트·머지 완료)이 있는 이슈만, 마지막 처리
     때(`pat`) 내림으로. 행에 `pat`·`pkind`(마지막 처리 갈래)가 붙고, `frm` 은 처리 날 기준(그날과 그 앞), `days` 의 열쇠도 처리
     날이다. 칩 수도 처리된 이슈 안에서 센다. `dayev` 는 이 조각 행이 선 처리 날마다 그날 사건 수(`processed_by_kind`).
 
-    돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`)·archived_until·created·started_at·done_at·end_kind·parent_id·
+    돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`·예약이면 `resv`)·archived_until·created·started_at·done_at·end_kind·parent_id·
     reports), `total`(거른 결과 전체 수), `remaining`(이 조각 뒤로 남은 수), `days`({만든 날: 건수} — 거른 결과 전체, 문항 13),
-    `chips`({`all`·상태 다섯·`report`: 수} — `q`·`frm` 만 건 같은 거르기, 판단 13). 쿼리 세 번(행·날짜·칩), 행마다 묻지 않는다."""
+    `chips`({`all`·`MADE_STATES`·`report`: 수} — `q`·`frm` 만 건 같은 거르기, 판단 13). 쿼리 세 번(행·날짜·칩), 행마다 묻지 않는다."""
     day = today or today_str()
-    st = "arch" if archived else (state if state in MADE_STATES[:4] else None)
+    st = "arch" if archived else (state if state in MADE_STATES[:-1] else None)
     frm = frm if frm and _MADE_DAY.fullmatch(frm) else None
     asc = order == "asc"
     done = order == "done"
     arch = "(state='open' AND archived_until IS NOT NULL AND archived_until>?)"
+    rsv = _resv_sql(resv)
     has_rep = "EXISTS(SELECT 1 FROM issue_report r WHERE r.issue_id=issue_task.id)"
     src = f" issue_task JOIN ({_PROC_LAST}) pl ON pl.issue_id=issue_task.id" if done else " issue_task"
     dcol = "substr(pl.pat,1,10)" if done else "substr(created,1,10)"
@@ -2864,11 +2874,13 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     if st == "arch":
         where += " AND " + arch
         wargs.append(day)
+    elif st == "resv":
+        where += " AND " + rsv
     elif st == "open":
-        where += " AND state='open'" + archive_visible(day)[0]
+        where += f" AND state='open' AND NOT {rsv}" + archive_visible(day)[0]
         wargs.append(day)
     elif st:
-        where += " AND state=?"
+        where += f" AND state=? AND NOT {rsv}"
         wargs.append(st)
     if report:
         where += " AND " + has_rep
@@ -2877,20 +2889,22 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
             "SELECT id, title, state, archived_until, created, started_at, done_at, end_kind, parent_id,"
             " (SELECT COUNT(*) FROM issue_report r WHERE r.issue_id=issue_task.id) AS reports,"
             + (" pl.pat AS pat, pl.pkind AS pkind," if done else "")
-            + f" {arch} AS is_arch FROM" + src + where
+            + f" {arch} AS is_arch, {rsv} AS is_resv FROM" + src + where
             + (" ORDER BY pl.pat DESC, id DESC" if done else " ORDER BY id " + ("ASC" if asc else "DESC"))
             + " LIMIT ? OFFSET ?",
             [day, *wargs, int(limit), max(0, int(offset or 0))]):
         d = dict(r)
-        d["st"] = "arch" if d.pop("is_arch") else d["state"]
+        is_arch, is_resv = d.pop("is_arch"), d.pop("is_resv")
+        d["st"] = "resv" if is_resv else "arch" if is_arch else d["state"]
         rows.append(d)
     days = {r["d"]: r["n"] for r in conn.execute(
         f"SELECT {dcol} AS d, COUNT(*) AS n FROM" + src + where + " GROUP BY d", wargs)}
     c = conn.execute(
         "SELECT COUNT(*) AS n_all,"
-        " COALESCE(SUM(state='doing'),0) AS n_doing,"
-        f" COALESCE(SUM(state='open' AND NOT {arch}),0) AS n_open,"
-        " COALESCE(SUM(state='hold'),0) AS n_hold,"
+        f" COALESCE(SUM(state='doing' AND NOT {rsv}),0) AS n_doing,"
+        f" COALESCE(SUM({rsv}),0) AS n_resv,"
+        f" COALESCE(SUM(state='open' AND NOT {rsv} AND NOT {arch}),0) AS n_open,"
+        f" COALESCE(SUM(state='hold' AND NOT {rsv}),0) AS n_hold,"
         " COALESCE(SUM(state='done'),0) AS n_done,"
         f" COALESCE(SUM({arch}),0) AS n_arch,"
         f" COALESCE(SUM({has_rep}),0) AS n_report FROM" + src + base,
@@ -2904,17 +2918,17 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     return out
 
 
-def made_count(conn, q="", *, state=None, today=None):
+def made_count(conn, q="", *, state=None, today=None, resv=()):
     """만든 순 「전체」에서 `q` 에 맞는 수 — `made_rows(q=q)["total"]` 와 같은 수를 COUNT 한 번으로(차례별 거르기 길잡이
     「끝난 이슈까지 만든 순에서 보기 — n건」, 이슈 #2344 판단 7·41). 행·날짜·칩 세 쿼리를 다 돌릴 까닭이 없다.
-    `state="open"` 이면 만든 순 「대기」 칸의 수(`open` 이고 보관 아님 — `made_rows(state="open")["total"]` 와 같다) — 차례별
+    `state="open"` 이면 만든 순 「대기」 칸의 수(`open` 이고 보관도 예약(`resv`)도 아님 — 같은 `resv` 를 준 `made_rows` 와 같다) — 차례별
     「대기 n건 모두 — 만든 순 「대기」」 줄의 n 이 누른 뒤 서는 쪽의 수와 같게(판단 40). `state="done"` 이면 만든 순 「끝남」 칸의 수
     (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게."""
     fsql, fargs = _filter_sql(q)
     sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + fsql, list(fargs)
     if state == "open":
         clause, day = archive_visible(today)
-        sql += " AND state='open'" + clause
+        sql += f" AND state='open' AND NOT {_resv_sql(resv)}" + clause
         args.append(day)
     elif state == "done":
         sql += " AND state='done'"

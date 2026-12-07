@@ -446,6 +446,8 @@ def apply(conn, iid: int, k: int, value: str) -> tuple[int, str]:
             today = tracker.today_str()
             if st["date"] < today:
                 return 409, f"기다림 날짜 {st['date']} 가 오늘({today})보다 앞이다"
+            if v != target.raw and pan_woken(conn, iid, k, st["date"]):     # 글자까지 같은 값은 바꾸는 것이 없어 지나간다
+                return 400, woken_refusal(k, st["date"])
         elif st["state"] == "끝남":
             why = check_done(conn, iid, pans, k, st["sha"])
             if why:
@@ -506,13 +508,23 @@ WAKE_TAG = "[판 깨움]"
 WAKE_FAIL_TAG = "[판 깨움 실패]"
 
 
+def wake_note(conn, iid: int, k: int, day: str) -> str | None:
+    """이 이슈 로그의 마지막 `[판 깨움] 판 k 날짜` 줄에서 그 머리 뒤 글(`launched`·`blocked: …` 따위). 깨운 적이 없으면 None."""
+    prefix = f"{WAKE_TAG} 판 {k} {day}"
+    r = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? ORDER BY id DESC LIMIT 1",
+                     (iid, len(prefix), prefix)).fetchone()
+    return None if r is None else r[0][len(prefix):].lstrip(" —")
+
+
 def pan_woken(conn, iid: int, k: int, day: str) -> bool:
     """이 이슈 로그에 `[판 깨움] 판 k 날짜` 로 시작하는 줄이 있나 — 같은 (이슈, 판, 날짜)는 한 번만 깨운다. 날짜 깨우기가
-    건너뛰는 잣대이자, 그 날짜로 다시 기다리기(`issues._handoff_wait_until`)를 거절하는 잣대다 — 둘이 갈리면 깨운 날짜로
+    건너뛰는 잣대이자, 그 날짜로 다시 기다리기(`apply`·`issues._handoff_wait_until`)를 거절하는 잣대다 — 둘이 갈리면 깨운 날짜로
     다시 건 기다림이 영영 안 깬다."""
-    prefix = f"{WAKE_TAG} 판 {k} {day}"
-    return conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? LIMIT 1",
-                        (iid, len(prefix), prefix)).fetchone() is not None
+    return wake_note(conn, iid, k, day) is not None
+
+
+def woken_refusal(k: int, day: str) -> str:
+    return f"그 날짜는 이미 깨웠다(판 {k} {day}) — 더 늦은 날짜로 다시 기다려라"
 
 
 # ── 착지 때 끝남 쓰기(Task 5) ─────────────────────────────────────────

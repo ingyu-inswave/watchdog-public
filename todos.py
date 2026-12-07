@@ -605,13 +605,13 @@ _FRAG = {}
 # 묶음 머리 설명 — 답 기다림·안 본 리포트는 시안 index.html 글, 머지 실패·멈춤·계정은 시안에 행이 없어 같은 꼴로 지었다
 _DESC = {"ask": "세션 물음·권한 창·결정 — 답해야 세션이 간다",
          "fail": "머지 게이트에서 떨어진 요청 — 오래된 실패 먼저",
-         "stall": "세션이 멈춘 채 진행 중인 이슈 — 오래 멈춘 것 먼저",
+         "stall": "띄우거나 닫아야 넘어가는 이슈 — 최근에 멈춘 것 먼저",
          "acct": "다시 로그인해야 하는 Claude 계정",
          "rep": "최근 24시간 리포트 가운데 그 뒤로 이슈를 안 연 것 — 새것 먼저"}
 # 멈춤 행 앞머리 — 멈춘 모양(`flow` 의 `stall` 칸) 낱말. 목록 밖(세션 없이 진행 등)은 「멈춤」
 _STALL_WORD = {"cut": "끊긴 회차", "next": "회차 끝남", "stopped": "세움"}
 # 멈춤 행 시간 칸 title 앞말 — 기준 시각 `stall_at` 은 마지막 세션이거나, 세션 기록이 없으면 이슈 마지막 변경이다
-_STALL_SINCE = {"round": "마지막 세션", "issue": "이슈 마지막 변경"}
+_STALL_SINCE = {"round": "마지막 세션", "issue": "이슈 마지막 변경", "turn": "내 차례가 된 때"}
 _HALT_NOTE = "정지가 풀려야 뒤 요청이 돈다 — 풀기는 머지 큐 화면"
 _GIVEUP = "세션 상태를 못 읽었다 — 답 기다림·멈춤은 지금 모른다"
 
@@ -723,14 +723,14 @@ def _stall_row(d, token):
     r = h["row"]
     main = next_view._stall_main(r, token, back=flow.TODOS_BACK, sw=True)
     secs = now_view._stall_secondary(r, token)
-    left = ("archive" if r.get("stall") == "cut" else "park") if secs else ""
+    left = now_view.stall_left(r, secs)
     sec = "".join(now_view._form(href, token, _back_todos(fields), label, ic, cls="btn sm ghost nx-b sec",
                                  attrs=ui.tip(tip), sw=left if i == 0 else "")
                   for i, (label, ic, href, fields, tip) in enumerate(secs))
     stamp = _stamp(r.get("stall_at"))
-    src = "issue" if r.get("stall_src") == "issue" else "round"     # 기준 시각의 출처(`now_model.partition`)
+    src = r.get("stall_src") if r.get("stall_src") in _STALL_SINCE else "round"     # 기준 시각의 출처(`now_model.partition`)
     detail = f'<p>{now_view._stall_meta(r)}</p>' + (f'<dl>{_also_dd(d)}</dl>' if d.get("also") else "")
-    return hub_row(kind="stall", key=f"stall-{iid}", lead=_STALL_WORD.get(r.get("stall"), "멈춤"),
+    return hub_row(kind="stall", key=f"stall-{iid}", lead=(r.get("turn") or {}).get("word") or _STALL_WORD.get(r.get("stall"), "멈춤"),
                    text_html=ui.esc(h.get("title") or r.get("title") or ""), iid=iid,
                    wait=todos_model.wait_text(r.get("stall_min")), wait_title=f"{_STALL_SINCE[src]} {stamp}" if stamp else "",
                    main_html=main, sec_html=sec, menu_html=next_view._menu(next_view._open_item(iid)),

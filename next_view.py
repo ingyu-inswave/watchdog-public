@@ -19,6 +19,7 @@ import issues
 import next_action as na
 import now_model
 import now_view
+import reserve
 import sessionlist as sl
 import tracker
 import ui
@@ -63,8 +64,14 @@ def _ic(kind, lit=True):
         ic = ui.icon("pause_circle")
     elif kind == "acct":
         ic = ui.icon("perm_identity")
-    elif kind == "launch":
-        ic = ui.icon("play_arrow")      # 「띄울 차례」 갈래 표식(이슈 #1487 아이콘 표)
+    elif kind in ("launch", "due"):
+        ic = ui.icon("play_arrow")      # 「띄울 차례」 갈래 표식(이슈 #1487 아이콘 표), `due` 는 끊긴 것이라 내 차례 색이다
+    elif kind in ("resv", "past"):
+        ic = ui.icon("event")           # 예약과 지난 예약 — 색으로 가른다(이슈 #20018 시안 9절)
+    elif kind == "evt":
+        ic = ui.icon("account_tree")    # 머지를 기다리는 예약
+    elif kind == "close":
+        ic = ui.icon("check_circle")
     else:
         ic = ui.icon("description")
     return f'<span class="nx-ic{" k-" + kind if lit else ""}">{ic}</span>'
@@ -152,18 +159,22 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
 
 
 def _stall_resumes(r):
-    """멈춤 행의 「이어 실행」이 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다)."""
-    return (r.get("stall") or "none") in ("cut", "next", "stopped")
+    """멈춤 행의 「이어 실행」이 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다). 닫을 차례 행은 아니다."""
+    return (r.get("stall") or "none") in ("cut", "next", "stopped") and not now_view.stall_closing(r)
 
 
 def _stall_main(r, token, *, filled=False, back=flow.NOW_BACK, sw=False):
-    """멈춤 주 동작 「이어 실행」(B7) — 지금 멈춤 카드 행과 같은 갈래. sw: 폼에 밀기 동작 `data-sw="resume"` 을 단다."""
+    """멈춤 주 동작 「이어 실행」(B7) — 지금 멈춤 카드 행과 같은 갈래. sw: 폼에 밀기 동작 `data-sw="resume"` 을 단다.
+    닫을(닫을지 정할) 차례 행은 이슈를 여는 링크다 — 띄우기를 주 동작으로 두지 않는다(이슈 #20018)."""
     iid = r["iid"]
+    if now_view.stall_closing(r):
+        return _link(f"/issues/{iid}", "열기", ui.icon("open_in_new"), "이슈를 열어 결과를 보고 닫는다", filled=filled, main=True)
     if _stall_resumes(r):
         return _post("/sessions/launch", token, "이어 실행", ui.icon("play_arrow"), "멈춘 회차의 다음 회차를 띄운다",
                      fields=(("iid", str(iid)), ("s", r.get("bg8") or ""), ("back", back)),
                      filled=filled, main=True, form_attrs=' data-sw="resume"' if sw else "")
-    return _link(f"/issues/{iid}#launch", "이어 실행", ui.icon("play_arrow"),
+    # 사슬 갈래로 선 멈춤(이슈 #20018)은 한 번도 안 돈 이슈일 수 있다 — 이을 회차가 없으니 「띄우기」다
+    return _link(f"/issues/{iid}#launch", "띄우기" if r.get("turn") else "이어 실행", ui.icon("play_arrow"),
                  "세션을 띄워 이 이슈를 맡긴다 — 상세의 발사 폼", filled=filled, main=True)
 
 
@@ -229,7 +240,7 @@ def row_html(d, *, token, hidden=False, back=flow.NOW_BACK):
                       + '</span>' for label, ic, href, fields, tip in secs)
         # 왼쪽 밀기는 보조 동작 첫 줄(끊긴 회차는 보관, 그 밖은 대기로) — 폰 문서에 있는 ⋯ 메뉴 쪽 폼에만 단다(`.nw-sec` 은
         # 데스크톱 판이라 같은 폼이 한 행에 둘 생기지 않게 비운다). 「닫기」는 밀기에 두지 않는다
-        left = ("archive" if r.get("stall") == "cut" else "park") if secs else ""
+        left = now_view.stall_left(r, secs)
         menu = _menu("".join(now_view._form(href, token, fields, label, ic, cls="mi", sw=left if i == 0 else "")
                              for i, (label, ic, href, fields, _tip) in enumerate(secs)) + _open_item(r["iid"]))
         if left:
@@ -331,7 +342,8 @@ AUTO_MISS_HEADS = (
     "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]")
 # 진행 + 이 꼬리표면 기다리는 자동 재개가 이어 띄운다 — 띄우기는 접이에서만(builder check 2). 사슬 판정이 끊김이면 띄우기 갈래다(#1969)
 RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot")
-LAUNCH_BRANCHES = ("first", "ended", "stall", "idle", "design")     # 경고 줄을 늘 그리는 갈래
+LAUNCH_BRANCHES = ("first", "ended", "stall", "broken", "past", "idle", "design")     # 경고 줄을 늘 그리는 갈래
+WEEKDAYS = "월화수목금토일"
 _MODE_WORD = {"design": "설계까지", "probe": "조사만"}
 # 한 번 누름이 띄우지 않고 돌려보낸 까닭(`?look=`) — 그 응답 한 번만 선다(결정 19 첫째, 계획 빈칸 1)
 LOOK_TEXT = {
@@ -545,6 +557,10 @@ def _branch(ctx, got):
         return "idle" if live["idle"] else "busy"
     if ctx["reg_err"]:
         return "regerr"
+    # 사슬 판정(이슈 #20018) — 목록과 같은 갈래를 이 이슈 자신으로 잰 것. 종전 멈춤·보류·대기보다 먼저다
+    tk = (ctx.get("turn") or {}).get("kind")
+    if tk in ("broken", "past", "resv", "close", "wait"):
+        return tk
     if k == "stall":
         return "stall"
     if state == "done":
@@ -552,7 +568,7 @@ def _branch(ctx, got):
     if state == "hold":
         return "hold"
     if state == "doing" and any(t in RESUME_WAITS for t in ctx["tags"]):
-        return "wait"
+        return "wait"                   # 사슬 판정이 없는 재료(`_blank_ctx`)
     if not ctx["rounds"]:
         return "first"
     if state == "open":
@@ -567,7 +583,7 @@ def _blank_ctx(got, *, look=""):
             "state": row.get("state") or "", "tags": tags, "mark": tracker.NO_LAUNCH_TAG in tags, "rounds": [],
             "fresh": False, "live": None, "reg_err": "", "opts": None, "pf": None, "show_pf": False, "pf_seen": "",
             "fail": None, "reason": "", "look_tail": "", "branch": "", "fold": True, "fold_stop": False,
-            "ended_at": "", "dflt": None, "row": got.get("row")}
+            "ended_at": "", "dflt": None, "row": got.get("row"), "turn": None}
 
 
 def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=None, now_ms=None, force_pf=False):
@@ -607,11 +623,11 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
                            "idle": s0["status"] == "idle", "status": s0["status"],
                            "min": max(0, (now_ms - at) // 60000) if at else None,
                            "design": issues.design_round_done(conn, iid, s0)}
+    if reg_rows is not None and row.get("state") != "done":
+        # 목록·계보 카드와 같은 사슬 판정 — 대기 꼬리표가 남았어도 끊김(발사 실패 뒤 아무도 안 띄움)이면 저절로 이어 뜨지
+        # 않으니 띄우기 갈래로 간다(이슈 #1969). 까닭 줄은 그 갈래의 `_miss_reason`(자동 길이 띄우지 못한 로그)이다
+        ctx["turn"] = _chain_turn(conn, row, reg_rows)
     br = _branch(ctx, got)
-    if br == "wait" and reg_rows is not None and _chain_kind(conn, row, reg_rows) == "broken":
-        # 대기 꼬리표가 남았어도 사슬 판정이 끊김(발사 실패 뒤 아무도 안 띄움)이면 저절로 이어 뜨지 않는다 — 계보 카드와 같은
-        # 판정을 읽어 띄우기 갈래로 보낸다(이슈 #1969). 까닭 줄은 그 갈래의 `_miss_reason`(자동 길이 띄우지 못한 로그)이다
-        br = "ended" if ctx["rounds"] else "first"
     ctx["branch"] = br
     # 접이 — 산 세션이 일하는 중이면 없다: 띄우면 거절된다. 쉬는 중이면 「멈추고 이
     # 옵션으로 띄우기」다(#1327 갈래 아래에서도 같다, spec 「상태별 머리 줄」)
@@ -624,7 +640,7 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
     flow_row = got.get("row") or {}
     ctx["ended_at"] = flow_row.get("last_at") or since
     logs = tracker.logs(conn, iid) if br in LAUNCH_BRANCHES else []
-    if br in ("first", "ended", "stall"):
+    if br in ("first", "ended", "stall", "broken", "past"):
         if ctx["mark"]:
             ctx["reason"] = _mark_reason(conn, row, ctx["rounds"], logs)
         elif ctx["rounds"]:
@@ -850,20 +866,93 @@ def _stall_text(ctx, h):
     return f'멈춤 · {now_view._nb(ui.esc(head))} · {now_view._nb(age)} — {ui.esc(f"{rnd}회차를 띄울 차례")}'
 
 
+def _round_no(ctx):
+    """다음에 뜰 회차 번호."""
+    return int((ctx.get("opts") or {}).get("round") or len(ctx["rounds"]) + 1)
+
+
+def _ended_text(ctx):
+    """「N회차 세션(bg) 시각 종료됨 — N+1회차를 띄울 차례」 — 회차가 없으면 「아직 띄운 세션이 없다 — 1회차를 …」."""
+    rnd = _round_no(ctx)
+    if not ctx["rounds"]:
+        return f"아직 띄운 세션이 없다 — {rnd}회차를 띄울 차례"
+    last, at = ctx["rounds"][-1], _hm(ctx.get("ended_at"))
+    return f'{sess_name(last["n"], last["bg"])}{" " + at if at else ""} 종료됨 — {rnd}회차를 띄울 차례'
+
+
+def _resv_day(at, today):
+    """예약 날짜 → 첫 문장의 때 — 「12-13」, 오늘·내일은 「오늘 08:00」·「내일 08:00」."""
+    if at == today:
+        return f"오늘 {reserve.WAKE_AT}"
+    if at == (dt.date.fromisoformat(today) + dt.timedelta(days=1)).isoformat():
+        return f"내일 {reserve.WAKE_AT}"
+    return at[5:]
+
+
+def turn_text(ctx, today=None):
+    """사슬 판정 갈래의 두 문장(이슈 #20018 시안 5절) — (언제 또는 누구 차례 — 남은 것, 까닭과 내가 할 일). 목록의 낱말(「띄울 차례」·
+    「닫을 차례」)은 머리 알약이 같이 말한다."""
+    t, n = ctx["turn"], _round_no(ctx)
+    k, r, ran = t["kind"], t.get("resv"), bool(ctx["rounds"])
+    again = "다시 돈다" if ran else "돈다"
+    if k == "resv":
+        day = WEEKDAYS[dt.date.fromisoformat(r.at).weekday()] + "요일"
+        return (f"{_resv_day(r.at, today or tracker.today_str())} 에 {again} — {r.n}판 중 {r.left}판 남음",
+                f"판 {r.pan} · {day} {reserve.WAKE_AT} 에 {n}회차가 뜬다. 지금 할 일은 없다")
+    if k == "wait":
+        tag, ids = t["wait"]["tag"], t["wait"]["ids"]
+        if tag == "wait:push":
+            return "다음 push 뒤에 돈다", f"push 가 끝나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
+        if tag == "wait:slot":
+            return "자리가 나면 돈다", f"자리가 나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
+        who = ", ".join(f"#{i}" for i in ids)
+        return (f"{who} {_hex_josa(who)} 머지되면 돈다" if who else "이 이슈의 머지가 들어가면 돈다",
+                f"머지가 들어가는 대로 {n}회차가 뜬다. 지금 할 일은 없다")
+    if k == "past":
+        if r.why == reserve.WHY_STALE:
+            return f"지난 예약 — {r.at[5:]} 에 떴는데 날짜가 그대로다", f"판 {r.pan} 이 안 끝난 채 남았다. {n}회차를 띄울 차례다"
+        why = "그날 깨운 기록이 없다" if r.why == reserve.WHY_MISSED else r.why
+        return f"지난 예약 — {r.at[5:]} {reserve.WAKE_AT} 에 못 떴다", f"까닭: {why}. {n}회차를 띄울 차례다"
+    if k == "close":
+        return f"다 끝났는데 안 닫혔다 — {t['short']}", "남은 판도 예약도 없어 저절로 돌지 않는다. 결과를 보고 닫는다"
+    code = t["broken"]["code"]
+    if code == "B2":
+        return f"{t['word']} — 머지는 들어갔다", f"{_hm(t['broken']['at'])} 에 머지된 뒤 열려 있다. 저절로 다시 돌지 않는다"
+    if code == "B1":
+        return f"{t['word']} — 자동 발사가 " + ("막혔다" if ran else "막혀 한 번도 안 돌았다"), _ended_text(ctx) if ran else ""
+    if code == "B3":
+        return f"{t['word']} — {len(ctx['rounds'])}회차가 일하다 끊겼다", _ended_text(ctx)
+    return f"{t['word']} — {t['short']}", _ended_text(ctx)
+
+
+def _turn_line(ctx, *, token, fr):
+    """예약·닫을 차례의 머리 줄 — 두 문장뿐이다. 예약은 그냥 두는 것이 기본이라 단추가 없고(띄우려면 아래 접이), 닫을 차례는 지금
+    화면과 같은 「닫기」 하나다."""
+    first, second = turn_text(ctx)
+    br = ctx["branch"]
+    kind = "evt" if br == "wait" and ctx["turn"]["wait"]["tag"] == "wait:merge" else "resv" if br == "wait" else br
+    inner = (f'<p>{ui.esc(first)}</p><p class="why">{ui.esc(second)}</p>'
+             + (_warn_rows(ctx) if ctx.get("show_pf") else "") + _look_row(ctx))
+    go = ("" if br != "close" else
+          _post(f'/issues/{ctx["iid"]}/state', token, "닫기", ui.icon("check_circle"), "이슈를 완료로 닫는다",
+                fields=(("state", "done"), ("back", "/issues")), filled=True, main=True))
+    return _root(ctx, kind, inner, go, fr)
+
+
 def _launch_line(got, ctx, *, token, fr):
-    """띄우기 갈래(첫 회차·끝난 회차·멈춤) — 줄 글 + 까닭 + 옵션 줄 + 경고 줄 + 실패 줄 + 한 번 설명, 단추 하나."""
+    """띄우기 갈래(첫 회차·끝난 회차·멈춤·끊김·지난 예약) — 줄 글 + 까닭 + 옵션 줄 + 경고 줄 + 실패 줄 + 한 번 설명, 단추 하나.
+    머지가 들어간 뒤 열린 이슈(닫을지 정할 차례)는 띄우기가 채운 단추가 아니다."""
     br, o = ctx["branch"], ctx.get("opts") or {}
-    rnd = int(o.get("round") or len(ctx["rounds"]) + 1)
-    if br == "stall":
+    sub, closing = "", False
+    if br in ("broken", "past"):
+        what, sub = map(ui.esc, turn_text(ctx))
+        closing = flow.closing(br, (ctx["turn"].get("broken") or {}).get("code"))
+        kind = "past" if br == "past" else "close" if closing else "due"
+    elif br == "stall":
         what, kind = _stall_text(ctx, got["next"]["hit"]), "stall"
-    elif br == "ended":
-        last = ctx["rounds"][-1]
-        at = _hm(ctx.get("ended_at"))
-        what = ui.esc(f'{sess_name(last["n"], last["bg"])}{" " + at if at else ""} 종료됨 — {rnd}회차를 띄울 차례')
-        kind = "launch"
     else:
-        what, kind = ui.esc(f"아직 띄운 세션이 없다 — {rnd}회차를 띄울 차례"), "launch"
-    inner = f"<p>{what}</p>"
+        what, kind = ui.esc(_ended_text(ctx)), "launch"
+    inner = f"<p>{what}</p>" + (f'<p class="why">{sub}</p>' if sub else "")
     if ctx.get("reason"):
         inner += f'<p class="why">{ui.esc(ctx["reason"])}</p>'
     if o:
@@ -873,7 +962,7 @@ def _launch_line(got, ctx, *, token, fr):
     maybe = bool((ctx.get("fail") or {}).get("maybe"))
     label = ("그래도 " + base) if (_has_warn(ctx) or maybe) else base
     go = (_remeasure(ctx) if (ctx.get("pf") or {}).get("unreach") else "") \
-        + _launch_btn(ctx, token, label, filled=not maybe)
+        + _launch_btn(ctx, token, label, filled=not maybe and not closing)
     return _root(ctx, kind, inner, go, fr, role="alert" if ctx.get("fail") else "status")
 
 
@@ -972,8 +1061,10 @@ def render_line(got, *, token, frag=""):
     br = ctx["branch"]
     if br == "coord":
         return _coord_line(got, token=token, fr=fr)
-    if br in ("first", "ended", "stall"):
+    if br in ("first", "ended", "stall", "broken", "past"):
         return _launch_line(got, ctx, token=token, fr=fr)
+    if br in ("resv", "close") or (br == "wait" and ctx.get("turn")):
+        return _turn_line(ctx, token=token, fr=fr)
     if br in ("idle", "busy"):
         return _live_line(ctx, token=token, fr=fr)
     if br == "design":
@@ -988,7 +1079,9 @@ def render_line(got, *, token, frag=""):
     if br == "closed":
         return _plain_line(ctx, f"지금 할 일 없음 — 완료 · {_hm(issue.get('done_at') or issue.get('updated'))}", fr)
     if br == "hold":
-        return _plain_line(ctx, "보류 중 — 띄우면 보류가 풀린다", fr)
+        t = ctx.get("turn") or {}
+        paused = f' · {t["short"]}' if t.get("kind") == "held" and t.get("short") else ""      # 「12-09 예약 멈춤」
+        return _plain_line(ctx, f"보류 중{paused} — 띄우면 보류가 풀린다", fr)
     if br == "wait":
         tag = next(t for t in ctx["tags"] if t in RESUME_WAITS)
         return _plain_line(ctx, f"{sl._WAIT_WORD.get(tag, tag)} — 끝나면 저절로 이어 뜬다", fr)
@@ -1117,12 +1210,12 @@ CHAINACT_HIDE = ("coord", "sess", "regerr")     # 머리 줄도 띄우기가 없
 HOLD_NOTE = "띄우면 보류가 풀린다"     # 손 발사는 보류를 진행으로 옮긴다(판단 29, 머리 줄 hold 갈래와 같은 글)
 
 
-def _chain_kind(conn, row, rows):
-    """이 이슈 하나의 사슬 갈래 — `chain_state.build` 와 같은 판정(`kind_of`)을, 등록부 행 `rows`(None 은 「못 읽었다」)로."""
+def _chain_turn(conn, row, rows):
+    """이 이슈 하나의 사슬 판정 — `chain_state.build` 와 같은 `kind_of` 를, 등록부 행 `rows`(None 은 「못 읽었다」)로."""
     import chain_state
     import sessguard
     live = None if rows is None else ({row["id"]} if sessguard.live_bound(conn, row["id"], rows) else set())
-    return chain_state.kind_of(conn, row, live=live)["kind"]
+    return chain_state.kind_of(conn, row, live=live)
 
 
 def render_chainact(conn, iid, *, token, now=None, registry=None):
@@ -1145,7 +1238,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
             rows, err = None, str(e) or "등록부를 못 읽었다"
     else:
         rows, err = registry
-    if row.get("state") == "done" or _chain_kind(conn, row, rows) not in issues.CHAIN_ACT_KINDS:
+    if row.get("state") == "done" or _chain_turn(conn, row, rows)["kind"] not in issues.CHAIN_ACT_KINDS:
         return ""
     # 머리 줄과 같은 등록부 읽기(`issues._registry_once`)
     got, _frag = _prep(conn, iid, now=now, measure=True, registry=(rows, err), force_pf=True)

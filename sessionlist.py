@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 import cache
 import claude_run
+import pan_ledger
 import sessguard
 import tracker
 import transcript
@@ -198,6 +199,7 @@ class Signals(NamedTuple):
     job_at: object = None    # 잡 state.json `updatedAt`(지역 시각 datetime) — 회차 끝 시각, 없으면 None
     last_at: object = None   # 잡 타임라인 마지막 줄 시각(지역 시각 datetime) — 조용함 판정과 같은 근거, 못 읽으면 None
     limit_resets: str = ""   # 마지막 assistant 줄이 계정 한도 글이면 그 재설정 글(그대로), 아니면 "" — 끝난 세션도 싣는다
+    turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
 
 
 class Verdict(NamedTuple):
@@ -226,7 +228,7 @@ def verdict(s):
             return Verdict("work", "quiet")
         return Verdict("work", "working")
     if s.relaunch:
-        # 다음 회차 후보(최신 회차·열린 이슈·꼬리표 없음 또는 사슬 끊김(#1969)·산 회차 없음) 가운데 끊긴 회차만 나를 기다림이다(이슈 #1117).
+        # 다음 회차 후보(최신 회차·열린 이슈·산 회차 없음·`next_turn`) 가운데 끊긴 회차만 나를 기다림이다(이슈 #1117).
         # 정상 종료는 결과를 보고 닫거나 다음 회차를 정할 회차(next), 세움은 세운 쪽이 까닭을 아는 회차다
         if s.ended == ENDED_STOPPED:
             return Verdict("ended", "stopped")
@@ -269,13 +271,20 @@ def _block_of(sid, *, status, tempo, now):
     return kind, _mins(now, utc_to_kst(last))
 
 
-def chain_broken(conn, issue):
-    """대기 꼬리표(`WAIT_TAGS`)가 남은 이슈라도 사슬 판정(`chain_state.kind_of`)이 끊김이면 참 — 다음 회차 후보로 친다(이슈
-    #1969). 사슬 판정은 발사 실패 뒤 재발사 없음(B1)을 대기 꼬리표보다 먼저 보므로, 꼬리표만 보고 「기계가 이어 띄운다」고
-    읽으면 아무도 안 띄우는 이슈가 세션 목록·흐름·`/sessions/launch` 에서 다시 띄울 길을 잃는다. 판정·갈래 순서는 그쪽
-    것을 그대로 읽는다. 산 회차가 없을 때만 부른다(`live=set()`)."""
+def next_turn(conn, issue, machine, today):
+    """산 회차가 없는 열린 이슈의 최신 회차가 다음 회차 후보인가와 예약 낱말 — (후보인가, 「예약 12-13」·「지난 예약 11-27」·
+    「닫을 차례」 또는 ""). 판정은 사슬(`chain_state.kind_of`)의 갈래를 그대로 읽고, 대기 꼬리표(`machine`)도 판 장부도 없는 이슈는
+    묻지 않는다(늘 후보다).
+
+    - 대기 꼬리표가 남아도 끊김이면 후보다(이슈 #1969). 발사가 실패한 뒤에도 꼬리표는 남으므로, 꼬리표만 보고 「기계가 이어
+      띄운다」고 읽으면 아무도 안 띄우는 이슈가 세션 목록·흐름·`/sessions/launch` 에서 다시 띄울 길을 잃는다.
+    - 예약(그날 관제소가 띄운다)과 닫을 차례(남은 판이 없다)는 후보가 아니다(이슈 #20018). 지난 예약은 사람이 띄울 차례라 후보다."""
+    if not machine and pan_ledger.BEGIN not in (issue.get("body") or ""):
+        return True, ""
     import chain_state      # 함수 안 — chain_state 가 이 모듈을 싣는다(순환)
-    return chain_state.kind_of(conn, issue, live=set())["kind"] == "broken"
+    k = chain_state.kind_of(conn, issue, live=set(), today=today)
+    ok = k["kind"] in ("broken", "past") if machine else k["kind"] not in ("resv", "close")
+    return ok, k["word"] if k["kind"] in ("resv", "past", "close") else ""
 
 
 def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
@@ -304,11 +313,13 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
     job_at = utc_to_kst(job.get("updatedAt")) if isinstance(job, dict) and job.get("updatedAt") else None
     tags = [t for t in ((issue or {}).get("tags") or "").split(",") if t]
     machine = next((t for t in tags if t in WAIT_TAGS), "")
-    relaunch = bool(live is False and latest and issue and issue.get("state") in OPEN_STATES
-                    and not issue_live and (not machine or chain_broken(conn, issue)))
+    relaunch, turn = False, ""
+    if live is False and latest and issue and issue.get("state") != "done" and not issue_live:
+        relaunch, turn = next_turn(conn, issue, machine, now.date().isoformat())
+        relaunch = relaunch and issue.get("state") in OPEN_STATES
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
-                   _limit_resets(rnd.sid) if block == "limit" else "")
+                   _limit_resets(rnd.sid) if block == "limit" else "", turn)
 
 
 # ── 목록 화면(spec 4.1~4.3, 6.2) ────────────────────────────────────────────
@@ -330,6 +341,7 @@ EMPTY_RECENT = "최근 3일에는 맞는 세션이 없다"     # 거른 글이 3
 RM_NOTE = ('<p class="sl-rm">이 기기는 움직임 줄이기가 켜져 있어 일하는 중 표시가 멈춰 보입니다</p>')
 
 
+ASSEMBLE_SLACK_S = 30            # 세션 목록 한 번 모으기(평시 4~5초)의 여유 — `list_taken`
 OLD_RELAUNCH_MIN = 1440          # 이보다 오래 끊긴 「다음 회차 띄우기 기다림」은 나를 기다림 맨 아래에 접는다
 # 「나를 기다림」의 띄우기 기다림은 끊긴 회차뿐이다(이슈 #1117) — 정상 종료·세움은 끝난 세션으로 갔다
 OLD_FOLD = "오래 끊긴 회차 {n} ▸"
@@ -389,6 +401,8 @@ def status_line(v, s, row):
         return (s.detail or "일하는 중") + tail
     if v.group == "unknown":
         return "상태 모름 — 세션이 살았는지 못 물어봤다" if k == "registry" else "대화 기록 못 읽음"
+    if s.turn and k != "stopped":           # 다음에 무엇이 일어나나가 마지막 단계 이름보다 먼저다
+        return f"끝남 · {s.turn}"
     if k == "machine":
         return f"끝남 · {_WAIT_WORD.get(s.machine_wait, s.machine_wait)}"
     if k == "stopped":
@@ -481,11 +495,23 @@ def _neg(s):
     return "".join(chr(0x10FFFF - ord(c)) for c in s or "")
 
 
+REGISTRY_FAIL = "세션이 살았는지 못 물어봤다"      # 등록부를 못 읽은 알림의 제목 — `live_rows` 가 이 글로 「모른다」를 안다
+
+
+def live_rows(rows, notes, state="ok"):
+    """세션 목록 행(`_assembled` 이 준 값) → 산 세션의 등록부 꼴 `[{"bg", "sid", "status"}]`(`sessguard.live_bound` 가 받는 꼴).
+    아직 못 모았거나(`state` 는 `list_state` 값) 등록부를 못 읽은 목록이면 None — 빈 목록은 「읽었고 산 것이 없다」다. 흐름이
+    등록부를 다시 읽지 않고 사슬 판정(`chain_state.kind_of`)에 산 세션을 넘기는 길이다(이슈 #20018)."""
+    if state != "ok" or any(n and n[0] == REGISTRY_FAIL for n in notes or ()):
+        return None
+    return [{"bg": r.get("bg") or "", "sid": r.get("sid") or "", "status": ""} for r in rows if r.get("live")]
+
+
 def _registry(notes):
     try:
         return sessguard.registry_rows()
     except sessguard.RegistryError as e:
-        notes.append(("세션이 살았는지 못 물어봤다", str(e) or e.__class__.__name__,
+        notes.append((REGISTRY_FAIL, str(e) or e.__class__.__name__,
                       "끝난 세션으로 보이는 것이 아니라 상태 모름 칸에 둔다"))
         return None
 
@@ -844,6 +870,14 @@ def _assembled(more, now, *, wait=True):
     return got, stale_note(age, err)
 
 
+def list_taken():
+    """세션 목록 캐시(`_assembled(False, None)`)를 모으기 시작한 때로 쳐도 되는 시각(지역 시각) — 캐시가 없으면 None. 캐시의 시각은
+    모으기가 끝난 때라 `ASSEMBLE_SLACK_S` 를 뺀다. 갱신이 계속 실패하면 몇 시간 전일 수 있다(`stale_note`). 목록을 읽기 **전에**
+    부른다 — 그 사이 새로 모아도 더 이른 시각이라 「모른다」 쪽으로만 틀린다."""
+    hit = cache.load("sl-list-0", ttl=float("inf"))
+    return None if hit is None else dt.datetime.now() - dt.timedelta(seconds=hit[1] + ASSEMBLE_SLACK_S)
+
+
 def drop_list_cache():
     """세션 목록 캐시(`_assembled` 의 `sl-list-0`·`sl-list-1`)를 지운다 — 답·밀어 두기·되돌리기·상태 바꾸기 같은
     쓰기가 성공한 뒤 부른다. 안 지우면 10초 캐시 동안 「결정 대기」 행이 옛 값으로 남는다(이슈 #20004 설계 2.4).
@@ -1003,7 +1037,7 @@ def handle_launch(form):
 
     이 손잡이는 세션 화면·차례별·행 더 보기·지금·알림함의 POST 단추가 같이 쓴다. 그 단추들은 경고 종류(`pf_seen`)를 싣지
     않으니 경고가 하나라도 서면 그 이슈 머리 줄로 302 한다(`look=pf`). 다음 회차 후보가 아니면(산 세션·대기 꼬리표·
-    닫힘·열린 결정 — 화면이 낡았을 수 있다. 대기 꼬리표가 남아도 사슬 판정이 끊김이면 후보다, `chain_broken`) `look=notnext`, 산 세션이면 `look=live`, 등록부를 못 읽으면 `look=regerr` 다.
+    닫힘·열린 결정 — 화면이 낡았을 수 있다. 대기 꼬리표가 남아도 사슬 판정이 끊김이면 후보이고, 예약과 닫을 차례는 후보가 아니다 — `next_turn`) `look=notnext`, 산 세션이면 `look=live`, 등록부를 못 읽으면 `look=regerr` 다.
     세션은 어느 경우에도 멈추지 않는다 — 멈추는 일은 머리 줄 「멈추고 다시 띄우기」와 확인 창을 거친다. 띄우다 실패하면
     `[띄우기 실패]` 로그 뒤 머리 줄로 간다. `[프리플라이트 차단]`·`[재발사 차단]` 로그와 폰 알림은 자동 길 몫이라 없다.
     성공은 눌렀던 화면으로 돌아간다(세션 화면은 그 회차, 작업 흐름은 `/issues`)."""

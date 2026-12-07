@@ -760,8 +760,11 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 요건(이슈 #1556)은 미판정 일감이 아니다 — 사용자가 전달했다고 판단할 때까지 열려 있는 것이 정상이라
         # 분류 칩도, 아래 판정 칸(클로드/내가/안 함)과 「N일 멈춤」 알약도 서지 않는다.
         is_req = bool(r.get("is_req"))
+        # 예약(이슈 #20018)도 미판정 일감이 아니다 — 때가 되면 관제소가 띄운다. 칩·판정 칸·「N일 멈춤」을 안 세운다
+        resv, turn_text = _is_resv(r), _turn_text(r)
         chip_badge = (f'{ui.icon(tracker.CHIP_ICON[chip])} {chip_txt}'
-                      if r["state"] != "done" and not is_req else "")
+                      if r["state"] != "done" and not is_req and not resv
+                      and not (turn_text and r["state"] == "hold") else "")     # 「닫을 차례 · … · 내 차례 보류」처럼 두 말을 하지 않는다
         size_badge = (f'{ui.esc(tracker.SIZE_LABEL[r["size"]])}'
                       if r.get("size") in tracker.SIZE_LABEL else "")
         # 접힌 사슬의 대표 행(collapse_chains 통과분)만 이 키들을 가진다 —
@@ -850,7 +853,10 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 전이(완료/되돌리기)가 두 탭이 되면 개선이 아니라 후퇴다. 메뉴 항목은
         # 전부 기존 엔드포인트(state·next·pin)를 그대로 쓴다 — 목록 전용 처리
         # 경로를 새로 파면 상세와 판정이 갈린다.
-        menu = "" if merge else _row_menu(r, token, back, reorder=reorder)
+        # 예약 행은 날짜 차례라 손으로 옮기지 않는다(이슈 #20018) — 손잡이도 순위 열쇠(`data-rid`)도 옮기기 줄도 없다.
+        # 고정 구획에 선 예약 행은 고정 차례로 끈다
+        movable = reorder and not (resv and sect_key == RESV_STATE)
+        menu = "" if merge else _row_menu(r, token, back, reorder=movable)
         if merge:
             toggle = ("" if r["state"] == "done" else
                       f'<input type="checkbox" name="merge_ids" '
@@ -859,7 +865,9 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 항상 같은 이슈를 말한다(구성으로 보장되는 불변식, 옛 M2 가드는 표시
         # 행이 root 로 고정이던 시절의 방어라 지금은 죽은 코드다).
         drag = rid = ""
-        if reorder:
+        if reorder and not movable:
+            drag, rid = f'<span class="drag-gap" aria-hidden="true">{ui.icon("drag_indicator")}</span>', " data-fixed"
+        if movable:
             drag = f'<span class="drag-h">{ui.icon("drag_indicator")}</span>'
             # **완료 행엔 data-rid 를 안 붙인다** — rid 가 곧 rank 제출 목록
             # (`ids`)의 원소라, 붙이면 완료 이슈가 순번을 받는다. 그러면 재열림
@@ -917,7 +925,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 조각·조정 이슈는 칸이 설 자리에서 칸 대신 알약이 선다(이슈 #841 최종 리뷰 I-1) — 칸을 그리는 조건은
         # 그대로고 거기서 조정 트리만 빠진다. 조각 여부는 호출자가 일괄 조회한 `coord_of` 가 말한다(행마다 부모를
         # 읽지 않는다).
-        judgeable = (chip == "untriaged" and not merge and not is_req
+        judgeable = (chip == "untriaged" and not merge and not is_req and not resv
                      and r["state"] not in ("done", "doing"))
         coord_pill = ""
         _frag_of = (coord_of or {}).get(r["id"])
@@ -993,7 +1001,8 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 상태 라벨은 **미판정 열림 행에서만** 뺀다(진단 1) — 「열림 · 미판정」은
         # 같은 말을 두 번 한다(미판정이면 열림인 것이 정의다). 진행·보류·완료는
         # 그 라벨이 미판정과 다른 사실이라 그대로 둔다.
-        st_label = ("" if (st == "open" and chip == "untriaged" and not is_req)
+        # 예약·닫을 차례처럼 사슬 판정이 정한 이슈는 저장된 상태 이름 대신 그 글이 선다 — 차례별 행과 같은 글이다(이슈 #20018)
+        st_label = (ui.esc(turn_text) if turn_text else "" if (st == "open" and chip == "untriaged" and not is_req)
                     else ui.esc(tracker.STATE_LABEL.get(st, st)))
         words = " · ".join(x for x in (
             st_label, prio, due, chip_badge, size_badge, kbadge, todaymark,
@@ -1124,8 +1133,10 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
                         "owner": owner},
                 not state and not tag and not kind and not project
                 and not owner and not archived and not req_only and not team)
-    for s in tracker.STATES:
-        out += tchip(tracker.STATE_LABEL[s],
+    chips = [(s, tracker.STATE_LABEL[s]) for s in tracker.STATES]
+    chips.insert(tracker.STATES.index("doing") + 1, (RESV_STATE, RESV_LABEL))
+    for s, label in chips:
+        out += tchip(label,
                      {"state": s, "tag": tag, "q": q, "kind": kind,
                       "project": project, "owner": owner, "req": rq}, state == s)
     # 「요건」 칩 — 상태 칩 뒤, 보관함 앞. 누르면 켜고 끈다(다른 축은 그대로 싣는다).
@@ -1222,6 +1233,72 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
             f'<div class="chips">{fold}</div></details>')
 
 
+RESV_STATE = "resv"                 # 상태별 보기의 「예약」 — 이슈 상태가 아니라 계산한 사실이라(이슈 #20018) 쿼리 값만 같은 자리를 쓴다
+RESV_LABEL = "예약"
+HOLD_EMPTY = ("내가 미룬 이슈가 없다",
+              "보류는 내가 일부러 미룬 이슈만 선다. 이슈의 행 메뉴에서 「보류로」를 누르면 여기로 온다.")
+RESV_EMPTY = ("예약한 이슈가 없다", "정한 날짜나 머지·push 를 기다려 관제소가 띄울 이슈가 여기 선다.")
+
+
+def list_rows(conn, *, state=None, **kw):
+    """상태별 보기가 싣는 행 — (행, 조회 상한에 닿았나). `state` 로 거르면 사슬 갈래까지 실어 예약을 가른다: 「예약」은 이슈 상태가
+    아니라 열린 세 상태에서 골라내고(이른 날짜 순), 열림·진행·보류에서는 예약을 뺀다. 이 목록으로 가는 링크의 수(할 일 화면의
+    보류·미정)도 이 함수로 센다 — 따로 세면 「보류 8」을 눌러 3건이 나온다. kw: `tracker.list_issues` 의 거르기(보는 사람은 늘 요청의 사람이다)."""
+    import flow     # 함수 안 — flow 가 sessionlist 를, sessionlist 가 이 모듈을 부른다(순환)
+    kw["owner_user"] = auth.acting_user()
+    rows, capped = [], False
+    for st in (("open", "doing", "hold") if state == RESV_STATE else (state,)):
+        part = tracker.list_issues(conn, state=st, limit=LIST_LIMIT, **kw)
+        capped = capped or len(part) >= LIST_LIMIT
+        rows += part
+    if state and state != "done":
+        _with_turns(conn, rows, chain=False)
+        rows = [r for r in rows if _is_resv(r) == (state == RESV_STATE)]
+        if state == RESV_STATE:
+            rows.sort(key=lambda r: flow.resv_key(r["_turn"], r["id"]))
+    return rows, capped
+
+
+def reserved_turns(conn, *, state=None, iid=None):
+    """예약인 열린 이슈 {번호: 갈래(`chain_state.kind_of` 결과)} — 만든 순 보기가 저장된 상태에서 예약을 가르는 재료다(이슈 #20018).
+    만든 순은 이슈마다 한 줄이라 상태로 거른 목록(`list_rows`)처럼 이슈 자신의 갈래로 잰다. 끝난 이슈는 예약일 수 없어 안 잰다 —
+    몇천 건 가운데 열린 것만 재고 나머지는 SQL 이 거른다. `state`·`iid` 는 잴 이슈를 좁힌다. 판정이 실패하면 빈 dict(저장된 상태로 선다)."""
+    sql, args = "SELECT * FROM issue_task WHERE state<>'done'", []
+    for col, val in (("state", state), ("id", iid)):
+        if val is not None:
+            sql += f" AND {col}=?"
+            args.append(val)
+    rows = _with_turns(conn, [dict(r) for r in conn.execute(sql, args)], chain=False)
+    return {r["id"]: r["_turn"] for r in rows if _is_resv(r)}
+
+
+def _with_turns(conn, rows, *, chain=True):
+    """목록 행마다 사슬 갈래를 `_turn` 으로, 예약 묶음에 설 것을 `_resv` 로 싣는다(이슈 #20018, `flow.mark_reserved`) — 차례별 보기와
+    같은 판정이다. 실패하면 싣지 않고 종전 상태 이름으로 선다(`render_issues_page` 의 다른 일괄조회와 같은 격리 관용)."""
+    import flow     # 함수 안 — 순환
+    try:
+        flow.mark_reserved(conn, rows, viewer=auth.acting_user(), chain=chain)
+    except sqlite3.Error as e:
+        print(f"[issues] 목록 예약 판정 실패: {_exc_line(e)}", file=sys.stderr, flush=True)
+    return rows
+
+
+def _is_resv(r):
+    return bool(r.get("_resv"))
+
+
+def _turn_text(r):
+    """행의 상태 이름을 대신할 글 — 예약·지난 예약·닫을 차례·끊김과 예약이 멈춘 보류(`chain_state.row_text`), 그 밖은 "". 예약이지만
+    사슬의 다른 이슈가 돌아 예약 구획에 안 선 행은 저장된 상태 이름 뒤에 그 낱말을 잇는다(「진행 · 예약 12-13」)."""
+    import flow
+    t = r.get("_turn") or {}
+    if r["state"] != "done" and t.get("kind") in flow.TURN_RESV and not _is_resv(r):
+        return f'{tracker.STATE_LABEL.get(r["state"], r["state"])} · {t["word"]}'
+    if r["state"] == "done" or not (t.get("kind") in flow.TURN_RESV + flow.TURN_ME or (t.get("kind") == "held" and t["short"])):
+        return ""
+    return chain_state.row_text(t)
+
+
 # 한 이슈에 여러 세션이 붙어 있으면 이 순서로 하나만 보여 준다 — 사람이 볼
 # 것은 "지금 내 차례인가"라, 돌고 있는 것보다 **막혀 있는 것**이 먼저다.
 # 앞에 있는 값이 이긴다(대표 선택은 `min(..., key=index)`).
@@ -1263,12 +1340,11 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 알림 경고 띠(이슈 #1108) — 연 연결로 한 번 잰다. 실패는 띠만 접는다(sink_health 가 삼킨다).
         # 팀 서버 머리 한 줄(이슈 #2294 판 C 3.8)이 그 뒤에 선다 — 합류하지 않았으면 빈 글.
         band = ui.sink_banner(notify.sink_health(conn)) + team_line(conn)
-        rows = tracker.list_issues(conn, state=state, tag=tag, q=q, kind=kind,
-                                   project=project, owner=owner,
-                                   archived=True if archived else None,
-                                   owner_user=auth.acting_user(),
-                                   req_only=req_only, team=team, limit=LIST_LIMIT)
-        capped = len(rows) >= LIST_LIMIT   # 상한에 닿았다 — 더 있을 수 있다(아래 `data-wd-total` 주석)
+        # capped: 상한에 닿았다 — 더 있을 수 있다(아래 `data-wd-total` 주석)
+        rows, capped = list_rows(conn, state=state, tag=tag, q=q, kind=kind,
+                                 project=project, owner=owner,
+                                 archived=True if archived else None,
+                                 req_only=req_only, team=team)
         # 보관함은 사슬을 안 접는다 — 상태 필터와 같은 이유다. 접으면 대표 행이
         # **보관되지 않은** 구성원일 수 있어, 보관함이 보관 아닌 것을 보여 준다.
         # 「요건」 거르기(이슈 #1556)도 같은 이유로 안 접는다 — 요건이 사슬 시작점이면 대표 행은 요건 아닌 후속이다.
@@ -1296,6 +1372,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                 # 태그·검색·프로젝트 필터+펼침은 구성원 일부만 보이는 트리가
                 # 나온다 — root 부재는 첫 자손 자리에 서고 크럼이 받는다.
                 rows = tracker.tree_annotate(conn, rows)
+        if not state:
+            _with_turns(conn, rows)         # 접은 뒤 표시 이슈로 잰다. 상태로 거른 목록은 `list_rows` 가 이미 실었다
         # 선행 대기 알약(이슈 #192) — 일괄 조회 한 번, 행마다 쿼리하지
         # 않는다. 실패는 이 카드만 접는다(_files_block·_logs_block 과 같은
         # 격리 관용 — 대기 알약 하나 못 그린다고 이슈 목록 전체가 죽으면
@@ -1397,21 +1475,27 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
             return r["state"]
         # 고정 구획 안 차례는 사람이 끈 순서(`pin_rank`, 이슈 #20011) — 안정 정렬이라 같은 값(옛 고정)은 종전 rank 차례다
         pin_g = sorted((r for r in live_rows if _pin(r)), key=tracker.pin_key)
-        doing_g = [r for r in live_rows
-                   if not _pin(r) and _rep(r) == "doing"]
-        wait_g = [r for r in live_rows
-                  if not _pin(r) and _rep(r) != "doing"]
-        live_rows = pin_g + doing_g + wait_g
+        # 예약(이슈 #20018 시안 판단 15) — 저장 값은 진행이나 보류여도 도는 것도 미룬 것도 아니라 둘에서 빼고 따로 세운다.
+        # 차례는 이른 날짜다(사람이 끄는 순위가 아니다)
+        import flow
+        resv_g = sorted((r for r in live_rows if not _pin(r) and _is_resv(r)),
+                        key=lambda r: flow.resv_key(r["_turn"], r["id"]))
+        rest = [r for r in live_rows if not _pin(r) and not _is_resv(r)]
+        doing_g = [r for r in rest if _rep(r) == "doing"]
+        wait_g = [r for r in rest if _rep(r) != "doing"]
+        live_rows = pin_g + doing_g + resv_g + wait_g
         # 빈 구획은 소제목도 안 낸다 — **드래그가 꺼진 화면에서만**(이슈 #124
         # 5항의 원 계약: 빈 제목만 있는 절 금지). 드래그가 켜진 기본 화면에선
         # 빈 구획도 세운다(이슈 #138): 소제목이 곧 착지 지점이라, 비어 있다고
         # 지우면 "진행 중인 게 하나도 없을 때는 진행으로 못 옮긴다"가 된다 —
         # 그 구멍이 정확히 이 판이 여는 기능의 첫 사용 상황이다.
+        # 예약은 놓는 자리가 아니라(`DRAG_BUCKETS` — 날짜를 못 받는다) 비면 안 세운다.
         sections = [(k, ic, lb, g) for k, ic, lb, g in
                     (("pin", "push_pin", "고정", pin_g),
                      ("doing", "play_circle", "진행", doing_g),
+                     (RESV_STATE, "event", RESV_LABEL, resv_g),
                      ("wait", "schedule", "대기", wait_g))
-                    if g or can_reorder]
+                    if g or (can_reorder and k != RESV_STATE)]
         done_rows.sort(key=_done_key, reverse=True)
     # 목록 화면의 하드코딩 "/issues" 세 곳(빠른등록·행 폼 둘) 전부가 이 값을 쓴다 —
     # 서로 다른 if 분기(각자 조건이 다르다) 안에 나눠 대입하면 한쪽만 도는 경로에서
@@ -1519,6 +1603,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                                    owner=owner, chrome=ui.chrome_on()))
             note = ('이슈 상세의 「요건으로 지정」이나 <code>issue-new --req new</code> 로 만든다<br>'
                     f'<a href="{ui.addr(off)}">요건 거르기 끄기</a>')
+        elif state in ("hold", RESV_STATE) and not (tag or q or kind or project or owner or req_only or team):
+            head, note = HOLD_EMPTY if state == "hold" else RESV_EMPTY      # 뜻이 바뀐 낱말을 빈 자리에서 알린다(판단 37)
         elif state or tag or q or kind or project or owner or req_only or team:
             clear = ui.esc(list_back(chrome=ui.chrome_on()))
             head = ("조건에 맞는 미결 이슈가 없다" if done_rows
@@ -3471,9 +3557,12 @@ def _followup_form(token, row):
 
 
 # 사슬 상태 줄(이슈 #1947, spec 5.5)의 알약 색 — 끊김은 「사람이 손대야 하는 실패」라 `bad`(--danger)에 아이콘을 얹고(#1964 판단
-# 21), 결정 기다림은 상세가 「답 대기」에 쓰는 색(timeline.py `warn`)을 그대로 쓴다. 나머지는 `idle`. 알약 종류는 ui.pill 의 넷
-# (ok·warn·bad·idle)뿐이다. 사슬 보기(`chain_view._pill`)도 이 표를 읽는다(#1956 D8).
-CHAIN_KIND_PILL = {"broken": ("bad", "warning"), "ask": ("warn", "")}
+# 21), 결정 기다림은 상세가 「답 대기」에 쓰는 색(timeline.py `warn`)을 그대로 쓴다. 예약은 강조색(이슈 #20018 시안 4절), 나머지는
+# `idle`. 사슬 보기(`chain_view._pill`)도 이 표를 읽는다(#1956 D8).
+# 지난 예약은 예약과 같은 날짜 아이콘에 색으로 가른다(이슈 #20018).
+CHAIN_KIND_PILL = {"broken": ("bad", "warning"), "ask": ("warn", ""), "past": ("bad", "event"), "resv": ("acc", "event"),
+                   "wait": ("acc", "event"),
+                   "close": ("warn", "check_circle")}
 
 # 계보 카드 상태 블록(이슈 #1964, 시안 `specs/2026-11-19-lineage-card-mockups/decisions.md`)의 낱말과 꼴.
 CHAIN_RAW_MAX = 400                         # 「기록 원문」에 그대로 보이는 글자 수(판단 12) — 넘으면 기록 딥링크
@@ -3482,7 +3571,7 @@ CHAIN_RAW_MORE = "… 기록에서 전체 보기"
 CHAIN_CLI_TAIL = re.compile(r"\s*\(((?:issue-launch|issue-close)[^)]*)\)")
 CHAIN_DEP_TEXT = re.compile(r"선행 #(\d+) 끝내기")
 CHAIN_ASK_TEXT = "결정에 답하기"
-CHAIN_ACT_KINDS = ("broken", "idle")       # 카드에 띄우기 자리를 다는 갈래(판단 2)
+CHAIN_ACT_KINDS = ("broken", "idle", "past")       # 카드에 띄우기 자리를 다는 갈래(판단 2) — 예약은 그날 관제소가, 닫을 차례는 닫기다
 CHAIN_ACT_PEND = "띄우기 전 확인 중"
 CHAIN_ACT_FAIL = "확인하지 못했다 — 머리 줄에서 띄우기"
 CHAIN_FAIL_TITLE = "사슬 상태를 읽지 못했다"
@@ -3707,6 +3796,24 @@ def _chain_member_pill(state, r):
         return _pill_for(r)
     kind, ic = CHAIN_KIND_PILL.get(o["kind"], ("idle", ""))
     return ui.pill(kind, o["word"], ic=ic)
+
+
+TURN_PILL_KINDS = ("broken", "past", "close", "resv", "wait")       # 머리 알약·칩이 저장된 상태 대신 부르는 갈래(이슈 #20018)
+
+
+def _turn_of(state, row):
+    """이 이슈가 목록에서 예약·지난 예약·닫을 차례·끊김으로 불리면 그 사슬 판정(`chain_state.build` 의 열린 구성원), 아니면 None."""
+    o = next((x for x in (state or {}).get("open") or () if x["id"] == row["id"]), None)
+    return o if o is not None and row["state"] != "done" and o["kind"] in TURN_PILL_KINDS else None
+
+
+def _head_pill(state, row):
+    """상세 머리의 상태 알약 — 목록과 같은 낱말(「예약 12-13」·「띄울 차례」·「닫을 차례」), 그 밖은 저장된 상태."""
+    o = _turn_of(state, row)
+    if o is None:
+        return _pill_for(row)
+    kind, ic = CHAIN_KIND_PILL[o["kind"]]
+    return ui.pill(kind, o["word"], ic="" if ic == "warning" else ic)      # 상세 안 경고 아이콘은 계보 카드 하나다(#1964 판단 30)
 
 
 def _chain_role_pills(state, rid):
@@ -4076,9 +4183,10 @@ def _side_settings(token, row, back, projs, linked, team=None):
             + "".join(rows) + '</section>')
 
 
-def _chip_row(row, href="#iset", lead=""):
+def _chip_row(row, href="#iset", lead="", word=""):
     """폰·좁은 화면의 머리 아래 칩 줄(이슈 #1080) — 누르면 설정 블록(`#iset`)으로 간다. 작업 흐름 상세 패널은
     상세 쪽의 그 블록(`/issues/<id>#iset`)을 준다(이슈 #1082 — 패널은 설정 사이드바를 싣지 않는다).
+    `word` 는 상태 칩이 저장된 상태 대신 부를 낱말(「예약 12-13」, 이슈 #20018 — `_turn_of`). 값을 고치는 곳(`#iset`)은 저장된 상태다.
     `lead` 는 맨 앞에 서는 칩(이슈 #1556 「요건」 칩, `req_card.chip`) — 이미 그린 마크업이다.
     같은 화면의 시트(`#…`)로 가는 칩만 `data-sheet` 를 단다 — fresh.js 가 `location.replace` 로 열어 기록을 안 늘린다
     (이슈 #20004 설계 2.5). 흐름 패널의 `/issues/<id>#iset` 은 다른 주소라 그대로 둔다."""
@@ -4086,7 +4194,7 @@ def _chip_row(row, href="#iset", lead=""):
 
     def chip(k, v):
         return f'<a class="ichip" href="{ui.addr(ui.esc(href))}"{sheet}><span class="k">{k}</span> {v}</a>'
-    bits = [chip("상태", ui.esc(tracker.STATE_LABEL.get(row["state"], row["state"]))),
+    bits = [chip("상태", ui.esc(word or tracker.STATE_LABEL.get(row["state"], row["state"]))),
             chip("우선순위", ui.esc(tracker.PRIO_LABEL.get(row["prio"], row["prio"]))),
             chip("크기", ui.esc(row["size"] or "미지정")),
             chip("부류", ui.esc(tracker.KIND_LABEL.get(row["kind"], row["kind"]))),
@@ -4445,7 +4553,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
             f'<span class="id-hacts">{edit_btn}{next_btn}{pin_btn}</span></div>'
             f'{next_line}{lfold}'
-            f'<div class="id-sub">{_pill_for(row)}{_team_mark_html(team_side)}{maint_pill}{open_pill}'
+            f'<div class="id-sub">{_head_pill(chain_st, row)}{_team_mark_html(team_side)}{maint_pill}{open_pill}'
             f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 '
             f'{ui.ts(row["updated"], both=True)}{_src_frag(row)}</p></div>'
             f'{support_line}{parent_line}{proj_line}{ms_line}{plan_line}{branch_line}{merge_slot}</div>')
@@ -4722,7 +4830,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
                         band + moved_note + pending_note + head
-                        + _chip_row(row, lead=req_card.chip(req_data))
+                        + _chip_row(row, lead=req_card.chip(req_data), word=(_turn_of(chain_st, row) or {}).get("word"))
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
                         + toast + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
@@ -8444,7 +8552,7 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     판 있음 검사도 거기서 한다 — 조건 글이 한 줄이 아니면 400). 그 판을 그 날짜에 이미 깨웠으면(`pan_ledger.pan_woken`)
     400 이다 — 깨운 (판, 날짜)는 다시 깨우지 않으니 받으면 영영 안 깬다.
 
-    그 뒤 `[잔여] {title}`·`[잔여 본문]` 을 남기고, 남은 판(`unfinished`)이 모두 기다림이면 이슈를 보류로 내리고 사건
+    그 뒤 옛 `hold:no-launch` 표식을 떼고 `[잔여] {title}`·`[잔여 본문]` 을 남기고, 남은 판(`unfinished`)이 모두 기다림이면 이슈를 보류로 내리고 사건
     `pan_wait_block`(detail `<판>:<날짜>`)을 남기고 부른 세션의 정지를 예약한다(`_handoff_wait_merge` 와 같은 규칙).
     할 수 있는 판이 남았으면 보류로 내리지 않고 정지도 예약하지 않는다 — 그 세션이 다음 판을 잇는다. 응답 첫 줄은
     `continue #<iid>` 다(`bin/issue-followup` 이 owner·dep 를 건너뛴다)."""
@@ -8481,12 +8589,15 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
         k = doing.k
     if pan_ledger.pan_woken(conn, iid, k, day):
         # 깨운 (판, 날짜)는 다시 깨우지 않는다 — 받으면 그 기다림은 영영 안 깬다(보류 재고도 기다림 판은 안 묻는다).
-        return 400, f"그 날짜는 이미 깨웠다(판 {k} {day}) — 더 늦은 날짜로 다시 기다려라. 아무것도 남기지 않았다"
+        # `apply` 도 거절하지만 글자까지 같은 값은 무동작으로 받으므로, 그대로 다시 기다리는 세션을 여기서 막는다.
+        return 400, f"{pan_ledger.woken_refusal(k, day)}. 아무것도 남기지 않았다"
     code, text = pan_ledger.apply(conn, iid, k, f"기다림 {day} — {cond}")
     if code != 200:
         return code, f"{text}\n— 아무것도 남기지 않았다"
     if preset:
         tracker.update(conn, iid, **preset)
+    # 새 의사가 자기 옛 `--no-launch` 표식을 이긴다(`_handoff_continue` 와 같은 까닭) — 안 떼면 그날 발사가 거절된다(#2118).
+    tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
     tracker.add_log(conn, iid, f"[잔여] {title}")
     _log_continue_body(conn, iid, body)
     out = [f"continue #{iid} — {OPS_SVC_BASE}/issues/{iid}"]

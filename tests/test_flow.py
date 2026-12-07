@@ -88,7 +88,7 @@ def test_buckets_order_and_membership():
     got = _rows(issues, sess)
     # 최근 끝남은 진행 중 다음, 대기 위다(이슈 #1116, spec 1113 §4.4)
     assert [(r["iid"], r["bucket"]) for r in got] == [(2, "me"), (1, "run"), (4, "done"), (3, "wait"), (5, "wait")]
-    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "done", "wait"]
+    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "resv", "done", "wait"]
     assert dict((b, n) for b, n, _m in flow.BUCKETS)["done"] == "최근 끝남"
 
 

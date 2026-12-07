@@ -55,7 +55,7 @@ def test_buckets_in_order_empty_bucket_not_drawn_and_mean_is_tooltip():
     ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
     assert ids == ["me", "run", "done"]                        # 대기 묶음은 비어 안 그린다
     for b, name, mean in flow.BUCKETS:
-        if b != "wait":
+        if b not in ("resv", "wait"):
             assert f'<h2 class="wf-g" title="{mean}">' in h and name in h
     assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록">')
     assert f'href="{fv.LIST_HREF}"' not in h                    # 상태별 보기로 가는 길은 목록 밖 보기 칩이다(spec 1113 §4.6)

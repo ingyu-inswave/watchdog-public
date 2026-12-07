@@ -138,6 +138,18 @@ def test_a_recent_log_wait_tag_or_open_merge_is_fine(conn):
     assert _ids(_check(conn), "a") == []
 
 
+def test_a_skips_a_reserved_issue(conn):
+    """이슈 #20018 — 남은 판이 모두 기다림이면 그날까지 안 움직이는 것이 맞다. 할 판이 섞여 있으면 여전히 멈춤이고, 지난 날짜는
+    b 가 맡는다."""
+    resv = _issue(conn, _ledger("상태: 안 함 1.1", f"상태: 기다림 {_day(6)} — {COND}"), state="doing", session=True)
+    late = _issue(conn, _ledger("상태: 안 함 1.1", f"상태: 기다림 {_day(-1)} — {COND}"), state="doing", session=True)
+    mixed = _issue(conn, _ledger("", f"상태: 기다림 {_day(6)} — {COND}"), state="doing", session=True)
+    for i in (resv, late, mixed):
+        _age(conn, i, 2)
+    found = _check(conn)
+    assert _ids(found, "a") == [mixed] and _ids(found, "b") == [late]
+
+
 def test_a_registry_unreadable_skips_a(conn, monkeypatch):
     iid = _issue(conn, _ledger(), session=True)
     _age(conn, iid, 2)
@@ -640,6 +652,15 @@ def test_l_why_is_the_broken_why_from_kind_of(conn):
     iid, _rid = _b2(conn)
     want = chain_state.kind_of(conn, tracker.get(conn, iid), live=set())["broken"]["why"]
     assert _why(_check(conn), "l", iid) == want
+
+
+def test_l_keeps_a_finished_ledger_left_open(conn):
+    """판이 다 끝난 장부 이슈의 갈래는 닫을 차례로 바뀌었지만(이슈 #20018) 머지 뒤 안 닫힌 것은 종전대로 올린다."""
+    iid, rid = _b2(conn)
+    tracker.update(conn, iid, body=_ledger("상태: 안 함 1.1", "상태: 안 함 1.2"))
+    assert _ids(_check(conn), "l") == [iid] and str(rid) in _why(_check(conn), "l", iid)
+    calm = _issue(conn, _ledger("상태: 안 함 1.1", "상태: 안 함 1.2"))
+    assert calm not in _ids(_check(conn), "l")
 
 
 def test_l_skips_live_session(conn):

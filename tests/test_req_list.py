@@ -48,7 +48,7 @@ def test_req_chip_sits_after_states_before_archive(conn):
     html = issues.render_issues_page(TOK)
     first_row = html.split('<div class="chips scrollx">', 1)[1].split("</div>", 1)[0]
     labels = [_html.unescape(x) for x in re.findall(r'<a class="chip(?: on)?"(?: aria-current="true")? href="[^"]*">(?:<span class="msr" aria-hidden="true">check</span>)?([^<]*)</a>', first_row)]
-    states = [tracker.STATE_LABEL[s] for s in tracker.STATES]
+    states = ["열림", "진행", "예약", "보류", "완료"]      # 「예약」은 상태가 아니라 계산한 사실이지만 같은 줄에 선다(이슈 #20018)
     assert labels[:len(states) + 3] == ["전체"] + states + ["요건", "보관함"]
     assert "요건만" not in html
 
