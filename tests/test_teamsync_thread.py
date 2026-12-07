@@ -17,6 +17,8 @@ import console
 import notifications
 import notify
 import team_fixture
+import team_page
+import teamapi
 import teamsync
 import tracker
 import helpers
@@ -166,6 +168,41 @@ def test_cycle_fetches_due_bodies(conn, monkeypatch):
     monkeypatch.setattr(teampull, "fetch_due", lambda c, **kw: calls.append(c) or 0)
     teamsync.run_cycle(conn, now=_t(0))
     assert calls == [conn]
+
+
+# ── 사본 DB(이슈 #20029) ──────────────────────────────────────────────
+
+def test_copy_db_never_talks_to_the_team_server(conn, monkeypatch):
+    """운영 DB 를 떠 간 사본에는 합류 설정이 그대로 있고 토큰 파일도 같다 — 루프백이 아닌 서버면 바퀴도, 거절 뒤 확인도, 다시
+    받기도, 서버 먼저 쓰기도, 합류도 망을 부르지 않는다. 보낼 칸과 끊김 표시는 그대로다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/changes", 200, EMPTY)
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example.test/watchdog")
+    _edit(conn)
+    for key, value in (("team.state", "ok"), ("team.state", "refused"), ("team.resync", "1")):
+        tracker.setting_set(conn, key, value)
+        assert teamsync.run_cycle(conn, now=_t(0)) == "copy"
+    tracker.setting_set(conn, "team.state", "ok")
+    r = teamsync.remote_first(conn, "POST", "/issues", op_id="x", json_bytes=b"{}")
+    assert not r.ok and r.reason == "down"                   # 못 닿은 콘솔과 같은 길 — 로컬 일은 그대로 돈다
+    rc, lines = teamsync.join(conn)
+    assert rc == 1 and "사본 DB" in lines[0]
+    assert api.calls == [] and _states(conn) == ["pending"]
+    assert teamsync.setting(conn, "team.down_tries") == ""
+    st = teamsync.status(conn)
+    assert (st["state"], st["state_label"]) == ("copy", "사본") and "사본 DB" in team_page.render(conn, token="t")
+
+
+def test_live_db_and_loopback_server_still_sync(conn, monkeypatch):
+    """운영 자리의 DB 는 바깥 서버와, 그 밖의 DB 는 루프백 서버와 그대로 맞춘다(`tests/live/sync-e2e.sh` 의 콘솔 A·B)."""
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/changes", 200, EMPTY)
+    monkeypatch.setattr(teamapi, "url", lambda: "http://127.0.0.1:9/watchdog")
+    assert teamsync.run_cycle(conn, now=_t(0)) == "ok"
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example.test/watchdog")
+    monkeypatch.setattr(teamapi, "LIVE_DB", tracker.DB_PATH)
+    assert teamsync.run_cycle(conn, now=_t(60)) == "ok" and len(api.calls) == 2
+    assert teamsync.status(conn, now=_t(60))["state"] == "ok"
 
 
 # ── 스레드 ────────────────────────────────────────────────────────────

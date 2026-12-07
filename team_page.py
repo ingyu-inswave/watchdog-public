@@ -32,7 +32,7 @@ NOTES = {
     "gone": "그 줄은 이미 막힌 줄이 아니다 — 그새 바뀌었다",
 }
 
-_PILL = {"ok": "ok", "down": "warn", "refused": "bad", "upgrade": "bad", "left": "idle"}
+_PILL = {"ok": "ok", "down": "warn", "refused": "bad", "upgrade": "bad", "left": "idle", "copy": "idle"}
 _PENDING_STATE = {"wait": "기다림 — 서버에 닿으면 올라간다", "promoting": "올리는 중", "held": "막힘"}
 _AGAIN = "그동안 로컬 쓰기와 세션은 그대로 돌고 쓴 것은 보낼 칸에 쌓인다 — 풀리면 곧바로 간다"
 
@@ -56,6 +56,9 @@ def _todo(st):
     elif state == "left":
         out.append(ui.alert("이 콘솔은 팀을 떠났다",
                             "팀 사본은 읽기 전용이다 — 다시 합류하려면 watchdog team join"))
+    elif state == "copy":
+        out.append(ui.alert("사본 DB 로 뜬 콘솔이라 팀 서버와 맞추지 않는다",
+                            "할 일은 없다 — 여기서 고친 팀 이슈는 이 사본에만 남는다"))
     if st.get("pull_stuck"):
         out.append(ui.alert(f"받기가 멈췄다 — 커서 {st['pull_fail']} 다음 서버 변경을 넣지 못한다",
                             "「지금 맞추기」로 다시 받아 보고, 계속되면 콘솔 로그의 [teampull] 줄에서 넣기 실패 까닭을 본다"))

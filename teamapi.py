@@ -32,6 +32,7 @@ API = "/api/v1"
 DEFAULT_TOKEN_FILE = "~/.watchdog/team-token"
 TOKEN_PREFIX = "wdc_"
 TIMEOUT = 15
+LIVE_DB = os.path.expanduser("~/.watchdog/tracker.db")     # 이 자리가 아닌 DB 로 뜬 콘솔은 사본이다(`is_copy`)
 CONNECT_TIMEOUT = 2      # 연결(TCP·TLS 맞잡기) 상한 — 요청의 기다림 상한(`timeout`)과 따로 잰다(spec 3.5 「연결 2초」)
 
 
@@ -90,6 +91,20 @@ def url():
     """서버 사이트의 뿌리(끝 `/` 없음) — 없으면 빈 값."""
     v = sitecfg.get("team.url")
     return str(v).strip().rstrip("/") if isinstance(v, str) else ""
+
+
+def is_copy(db):
+    """`db` 로 도는 콘솔이 바깥 팀 서버에 이으면 안 되는 사본인가 — DB 가 운영 자리(`LIVE_DB`)가 아니고 서버가 루프백이 아니다.
+
+    운영 DB 를 떠 간 사본에는 합류·사외 길 설정이 그대로 있고 토큰 파일도 같아, 이으면 산 콘솔 행세를 한다. 동기화(`teamsync`,
+    이슈 #20029)와 사외 길(`relay_client`, 이슈 #2406)이 이 잣대 하나를 쓴다. 시험 서버(루프백)와 주소 없음은 사본이어도 거짓."""
+    base = url()
+    if not base or os.path.realpath(db) == os.path.realpath(LIVE_DB):
+        return False
+    try:
+        return not sitecfg.is_loopback(urllib.parse.urlsplit(base).hostname)
+    except ValueError:
+        return True
 
 
 def token_file():

@@ -238,7 +238,7 @@ class Env:
         self.db = str(tmp_path / "console.db")
         tracker.connect(self.db).close()
         monkeypatch.setattr(relay_client, "_db_path", lambda: self.db)
-        monkeypatch.setattr(relay_client, "LIVE_DB", self.db, raising=False)
+        monkeypatch.setattr(teamapi, "LIVE_DB", self.db)
         monkeypatch.setattr(relay_client, "SWITCH_POLL_SEC", 0.05)
         monkeypatch.setattr(relay_client, "LIVE_POLL_SEC", 0.05)
         self.token = FAKE_TOKEN
@@ -422,13 +422,13 @@ def test_copy_db_does_not_take_the_live_relay(env, monkeypatch):
     def refuse(*a):
         calls.append(a)
         raise OSError("refused")
-    monkeypatch.setattr(relay_client, "LIVE_DB", env.db + ".live")
+    monkeypatch.setattr(teamapi, "LIVE_DB", env.db + ".live")
     c = env.start(connect=refuse)
     assert wait_until(lambda: c.status()["reason"], 5), c.status()
     assert c.status()["state"] == "down" and "사본 DB" in c.status()["reason"]
     assert calls == []
     c.stop(2.0)
-    monkeypatch.setattr(relay_client, "LIVE_DB", env.db)
+    monkeypatch.setattr(teamapi, "LIVE_DB", env.db)
     env.start(connect=refuse)
     assert wait_until(lambda: calls, 5)
 

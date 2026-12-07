@@ -17,6 +17,7 @@
 - **`team-sync` 스레드**(작업 5)는 콘솔 하나에 하나다 — `POLL_SEC` 마다(또는 `wake()` 로 곧바로) `run_cycle` 한 바퀴를
   돈다. 바퀴의 차례는 거절 → 다시 받기 → 끊김 → 보내기 → 올리기(`teampromote.auto_pending`) → 받기 → 본문이다. 받기 설정은 `team.cursor`·`team.head`·
   `team.last_pull`·`team.caught_up`(첫 따라잡기가 끝났다)·`team.orphans`(세대가 바뀐 뒤 서버에 없는 팀 기록).
+- **사본 DB**(`is_copy`, 이슈 #20029)면 바깥 서버를 부르지 않는다 — `can_talk` 이 거짓, `run_cycle` 이 `"copy"`, `api` 가 코드 0 이다.
 - **거절 풀기·합류·떠나기**(작업 11)는 `probe_me`(10분마다 `GET /me` 한 번, `recheck_now` 가 당긴다)·`join`·`leave` 다.
 
 맨 위에서는 표준 라이브러리와 뿌리 모듈(`tracker`·`teamapi`·`teamrange`)만 싣는다."""
@@ -91,10 +92,21 @@ def plus(now, sec):
 
 # ── 서버 부르기 ───────────────────────────────────────────────────────
 
+COPY_MSG = "사본 DB 로 뜬 콘솔이다 — 산 콘솔 이름으로 팀 서버와 맞추지 않는다"
+
+
+def is_copy(conn):
+    """이 연결의 DB 가 운영 자리가 아니고 서버가 루프백이 아닌가(`teamapi.is_copy`) — 떠 간 DB 에는 `team.pc`·`team.state=ok` 가
+    그대로 있고 토큰 파일도 같아, 맞추면 사본에서 고친 팀 이슈가 산 콘솔 이름으로 서버에 올라간다(이슈 #20029)."""
+    return teamapi.is_copy(conn.execute("PRAGMA database_list").fetchone()[2])
+
+
 def api(conn, method, path, *, json_bytes=None, data=None, ctype=None, query=None, timeout=15):
     """서버 끝점 하나 → `(코드, 사전 또는 바이트, 머리)`. 세대 머리를 싣고, `json_bytes` 는 그 바이트 그대로
     JSON 으로 보낸다. 상태(끊김·거절)는 고치지 않는다 — 그것은 `on_http_fail`. 주소가 설정되지 않았으면 못 닿음과
-    같이 코드 0."""
+    같이 코드 0. 사본 DB(`is_copy`)면 부르지 않고 코드 0 과 `error='copy'`."""
+    if is_copy(conn):
+        return 0, {"error": "copy", "message": COPY_MSG}, {}
     headers = {}
     ep = epoch(conn)
     if ep:
@@ -110,8 +122,9 @@ def api(conn, method, path, *, json_bytes=None, data=None, ctype=None, query=Non
 # ── 상태 ──────────────────────────────────────────────────────────────
 
 def can_talk(conn, now=None):
-    """보내기·받기를 해도 되나 — 합류했고, 거절 표시가 없고(`team.state` 가 `ok` 거나 비었다), 끊김 표시가 지났다."""
-    if not teamrange.joined(conn):
+    """보내기·받기를 해도 되나 — 합류했고, 거절 표시가 없고(`team.state` 가 `ok` 거나 비었다), 끊김 표시가 지났고,
+    사본 DB 가 아니다."""
+    if not teamrange.joined(conn) or is_copy(conn):
         return False
     if setting(conn, "team.state") not in ("", "ok"):
         return False
@@ -572,7 +585,7 @@ def _due_pull(conn, now):
 
 
 def run_cycle(conn, *, now=None):
-    """스레드 한 바퀴 → `"off"`(합류 안 함)·`"left"`·`"refused"`·`"upgrade"`·`"resync"`·`"down"`·`"stopped"`(이번
+    """스레드 한 바퀴 → `"off"`(합류 안 함)·`"left"`·`"copy"`(사본 DB)·`"refused"`·`"upgrade"`·`"resync"`·`"down"`·`"stopped"`(이번
     보내기가 410·거절·끊김을 만났다)·`"ok"`. 시험과 e2e 드라이버가 직접 부른다. 다시 받기 표시를 보내기보다 먼저
     본다 — `push_once` 의 0 은 까닭을 말하지 않는다. 끊김 동안은 망을 한 번도 부르지 않는다."""
     import teampromote  # 함수 안 — 맨 위는 뿌리 모듈만(위 머리말)
@@ -583,6 +596,8 @@ def run_cycle(conn, *, now=None):
     st = setting(conn, "team.state") or "ok"
     if st == "left":
         return "left"
+    if is_copy(conn):
+        return "copy"
     if st in ("refused", "upgrade"):
         if not (_due(conn, "team.recheck_at", now) and probe_me(conn, now=now)):
             return st                                       # 풀리면 이 바퀴에서 곧바로 쌓인 보낼 칸을 보낸다
@@ -787,7 +802,8 @@ def merge_refusal(conn, iid, repo_key):
 
 # ── 상태(작업 10, spec 3.8·3.10) ──────────────────────────────────────
 
-STATE_LABEL = {"ok": "맞음", "down": "끊김", "refused": "연결 거절", "upgrade": "갱신 필요", "left": "떠남"}
+STATE_LABEL = {"ok": "맞음", "down": "끊김", "refused": "연결 거절", "upgrade": "갱신 필요", "left": "떠남",
+               "copy": "사본"}
 WARN_DOWN_SEC = 600       # 끊김이 이만큼 넘으면 경고 색(마지막 맞춤에서 잰다)
 
 
@@ -811,8 +827,8 @@ def _issue_left(conn):
 def status(conn, *, now=None):
     """`/team` 과 `watchdog team status` 의 내용 한 벌 → 사전. 읽기만 한다(망을 부르지 않는다).
 
-    `state` 는 `ok`·`down`·`refused`·`upgrade`·`left`, `state_label` 은 「맞음」·「끊김」·「연결 거절」·「갱신 필요」·「떠남」
-    이다. `down` 은 거절 표시가 없고 끊김 기한(`team.down_until`)이 아직 안 지난 것이다. `outbox` 는 보낼 칸에 남은 줄
+    `state` 는 `ok`·`down`·`refused`·`upgrade`·`left`·`copy`, `state_label` 은 「맞음」·「끊김」·「연결 거절」·「갱신 필요」·
+    「떠남」·「사본」이다. `copy` 는 떠나지 않은 사본 DB(`is_copy`)다 — 떠 온 표지(끊김·거절)보다 앞선다. `down` 은 거절 표시가 없고 끊김 기한(`team.down_until`)이 아직 안 지난 것이다. `outbox` 는 보낼 칸에 남은 줄
     수(막힌 줄은 빼고 `held` 에 따로), `pending` 은 올라갈 차례(`team_pending`) 줄 전부, `conflicts` 는 `team_conflict`,
     `orphans` 는 세대가 바뀐 뒤 서버에 없는 팀 기록(`team.orphans`). `pull_stuck` 은 받기 넣기가 실패한 채(`team.pull_fail`)
     마지막 받기에서 `WARN_DOWN_SEC` 가 지난 것이다 — 보내기 성공(`mark_up`·`team.last_push`)이 끊김을 지워도 상태와
@@ -823,7 +839,9 @@ def status(conn, *, now=None):
     st = setting(conn, "team.state") or "ok"
     until = setting(conn, "team.down_until")
     now_s = now_str(now)
-    if st == "ok" and until and until > now_s:
+    if st != "left" and is_copy(conn):
+        st = "copy"
+    elif st == "ok" and until and until > now_s:
         st = "down"
     held = _rows(conn, "SELECT id, at, entity, row_id, issue_id, error, tries FROM sync_outbox"
                        " WHERE state='held' ORDER BY id")
@@ -951,6 +969,8 @@ def _me_ranges(body):
 
 def _join_fail(code, body):
     """`GET /me` 가 200 이 아닐 때의 한 줄 — 무엇을 고칠지는 `team check` 가 자세히 말한다."""
+    if isinstance(body, dict) and body.get("error") == "copy":
+        return f"합류하지 않았다 — {body['message']}"
     if code == 0:
         why = body.get("message", "") if isinstance(body, dict) else ""
         return f"합류하지 않았다 — 서버에 닿지 못했다({why}). 무엇을 고칠지는 watchdog team check 로 보라"

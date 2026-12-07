@@ -742,6 +742,8 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
         return True, gate
     if gate:
         return False, gate
+    if not url and issue_id:  # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
+        url = f"{config.OPS_SVC_BASE.rstrip('/')}/issues/{issue_id}"
     note = {"kind": kind, "title": title, "body": body, "url": url,
             "prio": _deliver_prio(mode, prio), "tags": list(tags or [])}
     if actions is not None:

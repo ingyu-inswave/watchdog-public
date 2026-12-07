@@ -122,6 +122,7 @@ def _triggers(conn):
 def test_401_and_426_pause_but_local_work_continues(conn, monkeypatch, code, state):
     api = team_fixture.FakeApi(monkeypatch, observe=True)
     monkeypatch.setattr(teamapi, "url", lambda: "https://team.test")
+    monkeypatch.setattr(teamapi, "LIVE_DB", tracker.DB_PATH)         # 운영 자리 — 사본이면 바깥 서버를 부르지 않는다(#20029)
     err = {"error": "bad_token" if code == 401 else "upgrade_required"}
     api.on("POST", f"/issues/{TEAM}", code, err)
     api.on("POST", f"/issues/{TEAM}", 200, {"issue": _issue_data(title="둘"), "fields": ["title"]})

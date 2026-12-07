@@ -127,6 +127,17 @@ def test_emit_hands_six_key_note_to_dispatch(monkeypatch):
     assert set(got) == {"kind", "title", "body", "url", "prio", "tags", "seq"}
 
 
+def test_emit_without_url_opens_the_issue_it_belongs_to(monkeypatch):
+    """주소 없이 보낸 알림도 이슈가 걸렸으면 누를 때 그 이슈가 열린다(이슈 #2406). 준 주소와 이슈 없는 알림은 그대로다."""
+    got = []
+    monkeypatch.setattr(notify, "_dispatch", lambda note: got.append(note["url"]) or True)
+    monkeypatch.setattr(notify.config, "OPS_SVC_BASE", "https://tower:8097/")
+    notify.emit("other", "이슈만", issue_id=12)
+    notify.emit("other", "주소도", issue_id=13, url="https://tower:8097/merge")
+    notify.emit("other", "둘 다 없음")
+    assert got == ["https://tower:8097/issues/12", "https://tower:8097/merge", ""]
+
+
 # ── 표지(이슈 #2354) — 발송 note 에 원장 행 번호를 싣는다(ntfy `sequence_id` 가 된다) ─────────────
 
 def test_send_row_marks_note_with_its_ledger_row(monkeypatch):
