@@ -941,15 +941,17 @@ def file_media_ids(path):
 
 # 그림을 인라인으로 내는 응답의 헤더(첨부 썸네일 `/file/<f>/img`, 이슈 #2245 판 3 의 기록 그림·리포트 대표) — 문서로
 # 해석되지 않게 막는다. 형식(Content-Type)은 늘 보낼 바이트의 `raster_type` 이다(`Handler._send_image`).
+# `sandbox` 에 `allow-same-origin` 을 둔다(이슈 #20043) — 없으면 그림만 연 창이 서비스 워커와 방문 기록에 안 잡혀 알림에서 돌아올
+# 길이 없다. 스크립트는 `default-src 'none'` 과 `allow-scripts` 없음으로 막힌 채다.
 INLINE_IMAGE_HEADERS = (("X-Content-Type-Options", "nosniff"),
-                        ("Content-Security-Policy", "default-src 'none'; sandbox"),
+                        ("Content-Security-Policy", "default-src 'none'; sandbox allow-same-origin"),
                         ("Content-Disposition", "inline"),
                         ("Cache-Control", "private, max-age=86400"))
 # 첨부 음성·영상(`/file/<f>/media`) — 구간 요청을 받는다(`Accept-Ranges` 는 `_send_media_file` 이 붙인다). CSP 는
 # 덧대기 방어다 — 음성·영상으로 가린 바이트만 내고 `nosniff` 도 있지만, 직접 열었을 때 문서로 돌 길을 하나 더 막는다.
 MEDIA_FILE_HEADERS = (("Cache-Control", "private, max-age=86400"),
                       ("X-Content-Type-Options", "nosniff"),
-                      ("Content-Security-Policy", "default-src 'none'; sandbox"),
+                      ("Content-Security-Policy", "default-src 'none'; sandbox allow-same-origin"),
                       ("Content-Disposition", "inline"))
 MEDIA_CHUNK = 64 * 1024      # 음성·영상 구간을 디스크에서 끊어 읽는 크기 — 파일 전체를 메모리에 올리지 않는다
 
@@ -2976,7 +2978,7 @@ def handle_confirm(name, token, params=None):
     # 여기서 기본값을 만들지 마라 — 그 갈래가 사라진다.
     back = op.get("back")
     go_back = ("" if back else
-               ' onclick="if(history.length-1){history.back();return false}"')
+               ' onclick="if(parent.esqNoteOver&amp;&amp;parent.esqNoteOver.shut(window))return false;if(history.length-1){history.back();return false}"')
     body = (
         f'{ui.alert("되돌리기 어려운 동작입니다", "확인하면 즉시 실행됩니다.")}'
         f'<div class="card"><form action="{ui.base()}/op" method="post">'

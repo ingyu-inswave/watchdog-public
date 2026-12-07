@@ -64,6 +64,7 @@ self.addEventListener('activate', function(event){ event.waitUntil(self.clients.
 /* 화면이 열리면 밀린 기록을 보내라고 부른다(`plugins/webpush/web/webpush.js`) */
 self.addEventListener('message', function(event){
   if (event.data && event.data.type === 'wp-flush') event.waitUntil(flushEvents());
+  if (event.data && event.data.type === 'wd-seen' && event.source) event.waitUntil(sawWin(event.source.id));
 });
 
 /* 상태 카드 「답할 결정 N건」의 고정 표지 — `plugins/webpush/wpsend.py` 의 STATUS_TAG 와 같은 값 */
@@ -122,19 +123,68 @@ async function onPush(event){
 }
 self.addEventListener('push', function(event){ event.waitUntil(onPush(event)); });
 
-/* 연다 — 같은 출처의 열린 창이 있으면 그 창을 옮기고 앞으로, 없거나 막히면 새 창 */
+/* 창에 「이 주소를 위에 덮어 띄워라」를 건넨다(`web/noteover.js`). 답을 기다리는 `wait(ms)` 를 준다 — 덮었으면 true, 못 덮거나 답이 없으면 false */
+var OVER_MS = 1500, KNOWN_MS = 8000;      /* `wd-seen` 을 보낸 창은 답할 스크립트가 있다 — 얼어 있던 폰 화면이 깨어날 때까지 더 기다린다 */
+function over(win, url){
+  var ch = new MessageChannel(), answer = new Promise(function(done){
+    ch.port1.onmessage = function(e){ ch.port1.close(); done(e.data === true); };
+  });
+  win.postMessage({type: 'wd-over', url: url}, [ch.port2]);
+  return function(ms){
+    return Promise.race([answer, new Promise(function(done){ setTimeout(function(){ ch.port1.close(); done(false); }, ms); })]);
+  };
+}
+
+/* 마지막으로 보던 창 — 화면이 앞에 올 때마다 `web/noteover.js` 가 알리고 창 id 만 적는다(워커는 수시로 꺼져 캐시에 둔다). `matchAll` 의
+   차례는 본 차례가 아니다(Chrome 155 실측) */
+var SEEN_BOX = 'wd-seen', SEEN_KEY = B + '/wd-seen';
+async function sawWin(id){
+  try { await (await caches.open(SEEN_BOX)).put(SEEN_KEY, new Response(String(id))); } catch (e) { /* 못 적으면 첫 창 */ }
+}
+async function seenId(){
+  try { var r = await (await caches.open(SEEN_BOX)).match(SEEN_KEY); return r ? await r.text() : ''; } catch (e) { return ''; }
+}
+function lastWin(wins, id){
+  function one(f){ return wins.filter(f)[0]; }
+  return one(function(w){ return w.focused && w.id === id; }) || one(function(w){ return w.focused; }) || one(function(w){ return w.id === id; })
+    || one(function(w){ return w.visibilityState === 'visible'; }) || wins[0] || null;
+}
+
+/* 관제소 안 주소인가 — 같은 출처이고 접두 안이다 */
+function inside(u){ return u.origin === self.location.origin && (u.pathname + '/').indexOf(B + '/') === 0; }
+
+/* 연다(이슈 #20043) — 마지막으로 보던 관제소 창(`lastWin`, iframe 은 뺀다)을 앞으로 가져와 그 위에 덮는다. 보던 화면은 안 바뀐다.
+   덮지 못하는 화면이면 그 창을 옮기고 `wd-moved` 로 알린다(`web/noteback.js` 가 「보던 화면으로」를 낸다). 창이 없거나 막히거나 다른
+   출처 주소면 새 창이다. 건네기가 앞으로 가져오기보다 먼저다 — 앞에 온 화면이 스스로 다시 받기(`web/fresh.js`) 전에 판이 선다. */
 async function openUrl(url){
-  var target = new URL(url || home(), self.location.origin).href;
-  var wins = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-  for (var i = 0; i < wins.length; i++) {
-    if (new URL(wins[i].url).origin !== self.location.origin) continue;
-    try {
-      var moved = await wins[i].navigate(target);
-      await (moved || wins[i]).focus();
-      return;
-    } catch (e) { break; }      /* navigate 가 막히면 새 창으로 */
+  var target = new URL(url || home(), self.location.origin), win = null, id = '';
+  if (inside(target)) {
+    var wins = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+    id = await seenId();
+    win = lastWin(wins.filter(function(w){ return w.frameType !== 'nested' && inside(new URL(w.url)); }), id);
   }
-  await self.clients.openWindow(target);
+  if (win) {
+    var wait = target.href === home() ? null : over(win, target.href), ms = win.id === id ? KNOWN_MS : OVER_MS;
+    try {
+      await win.focus();
+      if (wait && await wait(ms)) return;      /* 시한은 앞으로 온 뒤부터 잰다 */
+      var moved = await win.navigate(target.href);
+      if (moved) moved.postMessage({type: 'wd-moved'});
+      return;
+    } catch (e) { if (wait && await wait(0)) return; }      /* 막히면 새 창으로 — 이미 덮었으면 둘을 열지 않는다 */
+  }
+  /* 폰 앱은 새 창 대신 쓰던 창을 옮길 수 있다 — 앞 자리가 없으면 도착한 쪽이 단추를 안 낸다 */
+  var made = await self.clients.openWindow(target.href);
+  if (made) made.postMessage({type: 'wd-moved'});
+}
+
+/* 못 열었으면 알림을 소리 없이 되돌린다 — 누름 한 번의 허가를 `focus` 가 쓰면 새 창도 막혀(Chrome) 누른 알림만 사라진다 */
+async function tapped(n, url){
+  try { await openUrl(url); }
+  catch (e) {
+    await self.registration.showNotification(n.title || '관제소', {body: n.body || '', data: n.data, tag: n.tag || '', icon: n.icon || '',
+      actions: n.actions || [], silent: true});
+  }
 }
 
 self.addEventListener('notificationclick', function(event){
@@ -143,5 +193,5 @@ self.addEventListener('notificationclick', function(event){
   var url = event.action ? (d.actionUrls || {})[event.action] : d.url;
   var logged = seen({type: 'click', eventId: String(d.eventId || ''), tag: event.notification.tag || '',
                      action: event.action || 'body'});
-  event.waitUntil(Promise.all([logged, openUrl(url || home())]));
+  event.waitUntil(Promise.all([logged, tapped(event.notification, url || home())]));
 });

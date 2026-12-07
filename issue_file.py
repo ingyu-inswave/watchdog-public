@@ -15,7 +15,7 @@
 
 **예외 하나 — 대화 썸네일**(이슈 #769 spec 7.1). `/issues/<id>/file/<fid>/img` 는 앞
 바이트가 JPEG·PNG·GIF·WebP 일 때만 그 형식으로 인라인 서빙하고(`sessionchat.raster_type`),
-그 밖은 404 다. `nosniff` 와 `Content-Security-Policy: default-src 'none'; sandbox` 를 함께
+그 밖은 404 다. `nosniff` 와 `Content-Security-Policy: default-src 'none'; sandbox allow-same-origin` 를 함께
 단다. 문서로 해석될 응답을 한 번도 내지 않는 조건이라 위 원칙이 막으려던 표면이 안 열린다.
 
 multipart 파서를 직접 든다 — 브라우저 파일 업로드는 multipart/form-data 인데

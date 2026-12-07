@@ -34,8 +34,9 @@ CHUNK = 256 * 1024
 INLINE_TYPES = {"png": "image/png", "gif": "image/gif", "jpg": "image/jpeg", "jpeg": "image/jpeg",
                 "webp": "image/webp", "mp4": "video/mp4", "webm": "video/webm", "pdf": "application/pdf"}
 # 보이는 것도 내려받는 것도 이 문서 안에서 스크립트를 못 돌린다(PDF 뷰어·영상은 그대로 돈다).
+# `allow-same-origin` 은 알림에서 돌아올 자리로 잡히게 한다(이슈 #20043, `console.INLINE_IMAGE_HEADERS` 와 같다).
 RAW_HEADERS = (("X-Content-Type-Options", "nosniff"),
-               ("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'"),
+               ("Content-Security-Policy", "sandbox allow-same-origin; default-src 'none'; img-src 'self'; media-src 'self'"),
                ("Cache-Control", "no-store"))
 EDGE_MARK = "@edge/"
 

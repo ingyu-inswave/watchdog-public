@@ -5509,3 +5509,17 @@ form[action$="/keys/save"] .card>ul>li+li{margin-top:8px}
   form[action$="/keys/save"] .rows .row>small>span{white-space:normal}
   form[action$="/keys/save"] .btns>.btn{min-height:44px}
 }
+
+/* ── 알림 판(이슈 #20043, web/noteover.js·noteback.js) — 폰은 화면을 덮고 데스크톱은 가운데 판이다 ── */
+dialog.nover{width:100vw; height:100dvh; max-width:none; max-height:none; margin:0; padding:0; border:0;
+  background:var(--bg); color:var(--text); overflow:hidden}
+dialog.nover[open]{display:flex; flex-direction:column}
+dialog.nover::backdrop{background:rgba(0,0,0,.5)}
+.btn.nover-x,.btn.nback{background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.nover-x{flex:none; min-height:44px; margin:calc(6px + env(safe-area-inset-top)) 8px 6px; font-weight:600}
+.nover iframe{flex:1; min-height:0; width:100%; border:0; border-top:1px solid var(--border); background:var(--bg)}
+.nback{position:fixed; z-index:60; top:calc(6px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+  min-height:44px; box-shadow:var(--shadow); font-weight:600}
+@media (min-width:900px){
+  dialog.nover{width:min(860px,92vw); height:min(900px,92vh); margin:auto; border:1px solid var(--border); border-radius:12px}
+}

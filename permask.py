@@ -37,6 +37,7 @@
 답을 `answers` 에 싣고, 훅은 터미널에서 먼저 답한 것을 보면 `POST /api/perm/<id>/terminal`(`close_terminal`, 알림
 없음)로 닫는다. 승인 화면과 권한 답(`answer`)은 카드 행에 승인을 붙이지 못한다.
 """
+import base64
 import datetime
 import hashlib
 import html
@@ -692,11 +693,13 @@ def api_terminal(conn, rid, raw=b""):
 
 # ── 화면(토큰 없는 단독 HTML) ─────────────────────────────────────────────────
 
-# 응답 헤더 — 키가 든 주소가 캐시·다른 출처 Referer 로 새지 않게 한다(`same-origin` — 사외 길에서는 서버의 문지기가 같은 출처 Referer 로 접두를 대조해야 해서 `no-referrer` 가 아니다). 화면에 스크립트가 없어 스크립트는 통째로 막는다.
+# 응답 헤더 — 키가 든 주소가 캐시·다른 출처 Referer 로 새지 않게 한다(`same-origin` — 사외 길에서는 서버의 문지기가 같은 출처 Referer 로 접두를 대조해야 해서 `no-referrer` 가 아니다). 스크립트는 「보던 화면으로」 단추(`ui.NOTEBACK_JS`) 한 벌만 해시로 연다.
+# `frame-ancestors 'self'` 는 관제소 알림 판(`web/noteover.js`)이 이 화면을 덮어 띄우는 자리다(이슈 #20043).
+_SCRIPT_HASH = base64.b64encode(hashlib.sha256(ui.NOTEBACK_JS.encode()).digest()).decode()
 PAGE_HEADERS = (("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"),
                 ("X-Content-Type-Options", "nosniff"),
-                ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self';"
-                                            " base-uri 'none'; frame-ancestors 'none'"))
+                ("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{_SCRIPT_HASH}'; style-src 'unsafe-inline'; form-action 'self';"
+                                            " base-uri 'none'; frame-ancestors 'self'"))
 
 STATE_WORD = {"allow": "승인함", "deny": "거절함", "expired": "만료됨", "pending": "답 기다림"}
 _ANSWER_WORD = {"allow": "승인", "deny": "거절"}
@@ -737,7 +740,9 @@ _CSS = (":root{color-scheme:light dark;--bg:#fafafa;--fg:#1b1b1f;--muted:#5f6368
         "background:var(--bg);color:var(--fg)}"
         ".acts{display:flex;gap:10px;margin-top:10px}.acts button{flex:1;font:inherit;font-weight:600;"
         "padding:14px 0;border-radius:10px;border:0;color:#fff}"
-        ".allow{background:var(--ok)}.deny{background:var(--bad)}.big{font-size:1.1rem;font-weight:600}")
+        ".allow{background:var(--ok)}.deny{background:var(--bad)}.big{font-size:1.1rem;font-weight:600}"
+        ".nback{font:inherit;font-weight:600;min-height:44px;padding:8px 14px;margin:0 0 12px;border-radius:10px;"
+        "border:1px solid var(--line);background:var(--card);color:var(--fg)}")
 
 
 def _doc(title, body):
@@ -745,7 +750,7 @@ def _doc(title, body):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="referrer" content="same-origin">'
             f'<title>{html.escape(title)}</title><style>{_CSS}</style>'
-            f'<body><main>{body}</main></body></html>')
+            f'<body><main data-perm>{body}</main><script>{ui.NOTEBACK_JS}</script></body></html>')
 
 
 def _hm(stamp):

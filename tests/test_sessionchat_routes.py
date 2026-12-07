@@ -376,7 +376,7 @@ def test_thumbnail_serves_rasters_inline_with_guards(env, data, ctype):
             h = r.headers
     assert h["Content-Type"] == ctype
     assert h["X-Content-Type-Options"] == "nosniff"
-    assert h["Content-Security-Policy"] == "default-src 'none'; sandbox"
+    assert h["Content-Security-Policy"] == "default-src 'none'; sandbox allow-same-origin"
     assert h["Content-Disposition"] == "inline"
     assert h["Cache-Control"] == "private, max-age=86400"
 

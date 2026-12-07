@@ -1,11 +1,14 @@
 """서비스 워커 `/sw.js`(이슈 #2406 W1) — 고정 주소·js 형식·no-cache·토큰 없이 열린다. 본문은 `web/sw.js` 그대로이고
 비밀(토큰 머리 이름)이 없다."""
+import base64
+import hashlib
 import json
 import shutil
 import subprocess
 
 import pytest
 
+import permask
 import ui
 from helpers import LiveConsole
 
@@ -42,7 +45,7 @@ var self = {
     getNotifications: async function(q){ return open.filter(function(n){ return n.tag === q.tag; }); },
     showNotification: async function(t, o){ log.push(['show', t, o.tag || '', o.icon || '', o.actions.length]); }},
   clients: {claim: function(){}, matchAll: async function(){ return wins; },
-    openWindow: async function(u){ log.push(['open', u]); }}};
+    openWindow: async function(u){ log.push(['open', u]); if (self.used) throw new Error('누름 허가를 이미 썼다'); }}};
 var fetch = async function(){ throw new Error('관측 불통'); };
 function fire(k, e){ var p; e.waitUntil = function(x){ p = x; }; H[k](e); return p; }
 function push(read){ return fire('push', {data: read ? {json: read} : null}); }
@@ -100,13 +103,73 @@ def test_sw_click_opens_body_button_or_home():
         ["open", "https://wd.example/wd/?open=1"]]          # 갈 곳 없는 알림 — 고른 첫 화면(이슈 #20025)
 
 
-def test_sw_click_moves_open_window_or_falls_back():
-    data = "{url: 'https://wd.example/wd/issues/1'}"
-    ok = ("[{url: 'https://wd.example/wd/', navigate: async function(u){ log.push(['move', u]); return null; },"
-          " focus: async function(){ log.push(['focus']); }}]")
-    assert _sw(f"await click('', {data});", ok) == [["move", "https://wd.example/wd/issues/1"], ["focus"]]
-    bad = "[{url: 'https://wd.example/wd/', navigate: async function(){ throw new Error('막힘'); }}]"
-    assert _sw(f"await click('', {data});", bad) == [["open", "https://wd.example/wd/issues/1"]]
+def _win(wid, *, over="null", focused="false", frame="top-level", url="https://wd.example/wd/code/x", nav="return this;"):
+    """보던 창 대역 — `over` 는 덮기 요청에 줄 답(`null` 이면 답하지 않는다, 스크립트 없는 화면)."""
+    return (f"{{id: '{wid}', url: '{url}', frameType: '{frame}', focused: {focused}, visibilityState: 'hidden',"
+            f" postMessage: function(m, p){{ log.push(['{wid}', m.type]); var r = {over}; if (p && r !== null) p[0].postMessage(r); }},"
+            f" focus: async function(){{ log.push(['{wid}', 'focus']); self.used = true; return this; }},"
+            f" navigate: async function(u){{ log.push(['{wid}', 'move', u]); {nav} }}}}")
+
+
+_TO = "https://wd.example/wd/perm/k"
+_TAP = f"await click('', {{url: '{_TO}'}});"
+
+
+def test_sw_click_lays_over_the_viewed_window_without_moving_it():
+    """덮었다고 답하면 보던 창을 옮기지 않는다(이슈 #20043). iframe 과 접두 밖 창은 고르지 않는다."""
+    wins = "[" + ",".join([_win("f", frame="nested", over="true"), _win("o", url="https://wd.example/other", over="true"),
+                           _win("a", over="true")]) + "]"
+    assert _sw(_TAP, wins) == [["a", "wd-over"], ["a", "focus"]]
+
+
+def test_sw_click_moves_window_that_cannot_be_covered_and_says_so():
+    moved = [["a", "wd-over"], ["a", "focus"], ["a", "move", _TO], ["a", "wd-moved"]]
+    assert _sw(_TAP, "[" + _win("a") + "]") == moved                        # 답 없음(사진·리포트 원문)
+    assert _sw(_TAP, "[" + _win("a", over="false") + "]") == moved          # 못 덮는다고 답함
+    assert _sw(_TAP, "[" + _win("a", nav="throw new Error('막힘');") + "]") == (
+        moved[:3] + [["open", _TO], ["show", "관제소", "n9", "", 0]])      # 새 창도 막히면 알림을 되돌린다
+
+
+def test_sw_click_elsewhere_or_home():
+    """다른 출처·접두 밖 주소는 보던 창을 안 건드리고 새 창, 갈 곳 없는 알림(첫 화면)은 덮지 않고 옮긴다."""
+    win = "[" + _win("a", over="true") + "]"
+    for url in ("https://github.com/x", "https://wd.example/other"):
+        assert _sw(f"await click('', {{url: '{url}'}});", win) == [["open", url]]
+    assert ["a", "wd-over"] not in _sw("await click('', {});", win)
+
+
+def test_sw_click_picks_the_window_seen_last():
+    """`matchAll` 차례가 아니라 포커스 있는 창, 없으면 화면이 마지막으로 알린 창이다."""
+    seen = ("var kept = {}; globalThis.caches = {open: async function(n){ return {put: async function(k, r){ kept[n + k] = r; },"
+            " match: async function(k){ return kept[n + k] && kept[n + k].clone(); }, keys: async function(){ return []; }, delete: async function(){}}; }};"
+            "await fire('message', {data: {type: 'wd-seen'}, source: {id: 'b'}});")
+    a, b = _win("a", over="true"), _win("b", over="true")
+    assert _sw(seen + _TAP, f"[{a},{b}]")[0] == ["b", "wd-over"]
+    assert _sw(seen + _TAP, f"[{_win('a', over='true', focused='true')},{b}]")[0] == ["a", "wd-over"]
+    assert _sw(_TAP, f"[{a},{b}]")[0] == ["a", "wd-over"]                   # 적힌 창이 없으면 첫 창
+
+
+def test_note_over_takes_only_console_addresses():
+    """판은 같은 출처·같은 접두 안 주소만 연다 — 밖 주소와 스크립트 주소는 빈 글이다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    urls = ["https://wd.example/wd/perm/k", "https://wd.example/wd/decisions?d=1#dec-1", "https://evil.example/wd/", "//evil.example/wd/",
+            "https://wd.example/other", "https://wd.example/wdx/", "javascript:alert(1)", "data:text/html,x"]
+    js = ("var window = {WD_BASE: '/wd'};" + ui.NOTEOVER_JS + f"\nconsole.log(JSON.stringify({json.dumps(urls)}.map(function(u){{"
+          " return window.esqNoteOver.inner(u, 'https://wd.example/wd/issues/1'); })));")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == ["https://wd.example/wd/perm/k?chrome=0", "https://wd.example/wd/decisions?d=1&chrome=0#dec-1"] + [""] * 6
+
+
+def test_perm_page_runs_only_the_return_button_script():
+    """승인 화면의 CSP 는 「보던 화면으로」 스크립트 한 벌만 해시로 열고, 관제소 자신만 이 화면을 덮어 띄운다."""
+    csp = dict(permask.PAGE_HEADERS)["Content-Security-Policy"]
+    want = base64.b64encode(hashlib.sha256(ui.NOTEBACK_JS.encode()).digest()).decode()
+    assert f"script-src 'sha256-{want}';" in csp and "frame-ancestors 'self'" in csp and "default-src 'none'" in csp
+    page = permask.render_missing()
+    assert page.count("<script") == 1 and f"<script>{ui.NOTEBACK_JS}</script>" in page
 
 
 _CACHE = r"""

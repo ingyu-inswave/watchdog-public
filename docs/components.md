@@ -126,7 +126,7 @@
 | `keytable.py` | **키 표 하나**(이슈 #2345 판단 18)다. 키 설명이 세 곳(`helpRows`·`keys_page.FIXED`·`_keyActs.keys`)에 따로 적혀 어긋나던 것을 한 표로 모았다. `/keys` 고정 키(`keys_page.FIXED = fixed_rows()`)가 서버에서 읽고, `ui` 가 `as_json()` 을 키 자산 앞에 `window._WDKEYS=…;` 로 실어 `?` 겹침·툴팁 끝 키가 같은 표를 읽는다. 자료만 든다(`ui` 를 import 하지 않는다). | `keytable.py` 절 |
 | `web/kbdbase.js` | **늘 실리는 키 바탕**(이슈 #2345 판단 26·27·28)이다. 단축키를 꺼도 남아야 하는 키 — 글 칸·거르기 칸의 Esc 복귀, 거르기 칸(`[data-wd-filter]`) 안 ↓·Enter, `a.kjump` — 와 그것이 쓰는 행 모집단(`ROWSEL`·`rowEntry`·`rows` …)을 든다. 셸 번들(`SHELL_JS_PARTS`) 끝 조각 `ui.KBDBASE_JS` 라 키 자산보다 먼저 돌고, `keys.js` 는 모집단을 `window._kb0` 에서 받는다. | `web/kbdbase.js` 절 |
 | `web/fresh.js` | **화면 신선도 스크립트**(이슈 #20004)다. 셸 번들(`SHELL_JS_PARTS`) **맨 끝** 조각 `ui.FRESH_JS` 라 `ui.page` 를 쓰는 모든 화면에 실린다. 뒤로가기·탭 복귀 다시 받기, 보이고 포커스가 있는 위층 창의 `GET /fresh` 긴 대기, 바쁜 화면의 「새 변경 있음」 줄, `data-stay` 폼·`data-sheet` 링크, 입력 표지(「답함 · 보내는 중」·「저장됨」)와 다른 탭 알약을 맡는다. | 「화면 신선도 감시기」 절 · [`console-screens.md`](console-screens.md) 「신선도 규칙」 |
-| `web/sw.js` | **서비스 워커**(이슈 #2406 W1)다. 화면에 싣지 않고 콘솔이 고정 주소 `{접두}/sw.js` 로 낸다(`ui.SW_JS`, `text/javascript`·`no-cache`·토큰 없음 — 해시 자산 이름이면 배포마다 등록이 갈린다). 등록 범위는 `{접두}/` 이고 등록은 웹 푸시 플러그인 화면 스크립트가 한다. push 평문을 못 읽어도 알림은 늘 띄우고, `closeTags` 의 알림을 먼저 닫고, 상태 카드(`wd.status`)는 소리 없이 바꾸며(관제소 창이 앞에 있으면 안 띄운다), 탭·단추는 같은 출처 창을 옮기거나 새 창을 연다. 관측은 `{접두}/webpush/event` 에 GET 한 줄이다(서비스 워커엔 콘솔 토큰이 없다). 못 닿으면 캐시 `wp-events` 에 두었다가 다음 알림·탭·앱 열기 때 보낸다. 아이콘은 등록 쿼리 `icon`(같은 출처 `/assets/` 경로만)에서 받는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `web/sw.js` | **서비스 워커**(이슈 #2406 W1)다. 화면에 싣지 않고 콘솔이 고정 주소 `{접두}/sw.js` 로 낸다(`ui.SW_JS`, `text/javascript`·`no-cache`·토큰 없음 — 해시 자산 이름이면 배포마다 등록이 갈린다). 등록 범위는 `{접두}/` 이고 등록은 웹 푸시 플러그인 화면 스크립트가 한다. push 평문을 못 읽어도 알림은 늘 띄우고, `closeTags` 의 알림을 먼저 닫고, 상태 카드(`wd.status`)는 소리 없이 바꾸며(관제소 창이 앞에 있으면 안 띄운다), 탭·단추는 마지막으로 보던 창 위에 알림 화면을 덮고(`web/noteover.js`), 못 덮으면 그 창을 옮기거나 새 창을 연다(「알림을 눌렀을 때」 절). 관측은 `{접두}/webpush/event` 에 GET 한 줄이다(서비스 워커엔 콘솔 토큰이 없다). 못 닿으면 캐시 `wp-events` 에 두었다가 다음 알림·탭·앱 열기 때 보낸다. 아이콘은 등록 쿼리 `icon`(같은 출처 `/assets/` 경로만)에서 받는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
 | `palette.py` | 검색 창의 0층 자료와 옛 팔레트 자료(이슈 #780 → #1409)다. `GET /palette/items` 가 세 가지를 토큰 없는 JSON 으로 낸다. 화면 목록(`hotkeys.screens()` 순서, 배정 글자), 열린 이슈(open, doing, hold 를 /issues 정렬로, 보관분 제외), 번호 문법(`jump` 키, `jump.palette_patterns()` 가 준 정규식 원문)이다. `GET /search/layer0`(`layer0`, `no-store`)은 거기에 그 사람의 최근 연 것 50·최근 찾은 말 5·고름 사본을 더한다 — 창이 페이지 로드 뒤 한가할 때 한 번 받아 첫 글자부터 네트워크 없이 그린다. Ctrl+K 팔레트 창은 #1409 에서 걷었고 `web/palette.js` 는 검색 창 「동작」의 재료(이 행·이 화면의 버튼 모으기와 누르기)만 든다. keys 에셋에 이어 붙어 단축키를 켰을 때만 실린다. | [`console-screens.md`](console-screens.md) 「입구는 창 하나다」 |
 | `jump.py` | 번호 주소 해석기(이슈 #835)다. `PATTERNS` 표가 문법의 정본이고 팔레트 스크립트가 받는 정규식도 여기서 나온다. `resolve` 는 실제로 있는 대상만 `Target` 으로 낸다. 곧장 이동할지의 판정은 `_direct` 한 식이고, 화면들은 `lookup` 으로, 연결을 쥔 호출부는 `unique` 로 그 식에 닿는다. 부르는 자리는 `/go`, `/issues`, `/search` 와 `/search/hits`, `/palette/items` 다. | 없음 |
 | `icon_scan.py` | MSR 아이콘 이름 추출 규칙 **한 벌**이다. 재생성 스크립트와 테스트 게이트가 공유한다. 폰트가 가진 ligature 도 읽는다. | [`icons.md`](icons.md) |
@@ -764,6 +764,25 @@ gzip 후). 첫 방문은 여기에 화면 본문 2~20KB 가 붙고, 재방문은
   수가 없고 폭과 무관하게 감싼다. 행 머리 아이콘은 갈래 여섯(`BRANCHES`)이고, 제목 머리 이모지는 화면에서만 뗀다(이슈 #2308
   판 3 — 옛 33칩·0건 숨김·폰 가로 스크롤·접힌 통지 묶음은 걷었다). 상세는 [`console-screens.md`](console-screens.md)
   「알림함 갈래·거르기·꼬리 낱말」.
+
+## 알림을 눌렀을 때 (`web/sw.js`·`web/noteover.js`·`web/noteback.js`)
+
+알림을 눌러 승인이나 결정에 답한 뒤 보던 화면으로 한 번에 돌아오게 한다(이슈 #20043). 설치 앱 창의 `navigate-new`(#776)와 같은 뜻이다 —
+보던 화면이 말없이 사라지지 않는다.
+
+| 보던 창 | 하는 일 | 돌아오기 |
+|---|---|---|
+| 셸 스크립트가 있는 관제소 화면 | 워커가 `wd-over` 로 주소를 건네고, 화면이 `<dialog>` 안 iframe 으로 덮은 뒤 `true` 로 답한다 | 「닫고 보던 화면으로」·Esc·뒤로 가기·판 안 대화 면의 [‹]. 밑의 쪽은 떠나지 않아 스크롤과 쓰던 글이 그대로다 |
+| 스크립트가 없는 화면(사진, 리포트 원문, 제품 문서)과 스스로 새로 고치는 현황 화면 | 답이 없어(1.5초) 워커가 그 창을 옮기고 도착한 쪽에 `wd-moved` 를 보낸다 | 「← 보던 화면으로」. 방문 기록(Navigation API)에 앞 자리가 실제로 있을 때만 선다 |
+| 관제소 창이 없거나 다른 출처(사내 주소 앱과 사외 길 앱)뿐 | 새 창을 연다 | 없다. 브라우저가 다른 출처의 창을 워커에 안 보인다. 보던 앱은 그대로 남아 있어 앱 전환으로 돌아간다 |
+
+- 창이 여럿이면 마지막으로 보던 창이다. `clients.matchAll` 의 차례는 본 차례가 아니라서(Chrome 155 실측) 화면이 앞에 올 때마다 `wd-seen` 을
+  보내고 워커가 창 id 를 캐시 `wd-seen` 에 적는다. 포커스가 있는 창이 먼저다.
+- 적힌 창은 답할 스크립트가 있으니 앞으로 온 뒤 8초까지 기다린다(얼어 있던 폰 화면). 아무것도 못 열면 알림을 소리 없이 되돌린다.
+- 돌아갈 주소를 주소 칸이나 저장소에 싣지 않는다. 승인 키가 든 주소는 iframe `src` 와 방문 기록에만 있다.
+- 승인 화면의 CSP 는 `noteback.js` 한 벌만 해시로 열고 `frame-ancestors 'self'` 다. 그림·음성·영상 첨부의 `sandbox` 에는 `allow-same-origin` 이
+  있다 — 빼면 그 창이 워커와 방문 기록에 안 잡혀 돌아올 길이 없다(스크립트는 여전히 막힌다).
+- 하네스는 `tests/live/notify-return.mjs` 다. 안드로이드 앱의 뒤로 손짓과 얼었던 창 깨우기는 헤드리스로 못 잰다.
 
 ## `permask.py`
 

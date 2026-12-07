@@ -1686,11 +1686,15 @@ KBDBASE_JS = _web("kbdbase.js")
 # 번들보다 **먼저** 돌며 `window.wdFresh.refresh` 를 걸고(그래서 양쪽 다 `||{}` 로 잇는다), 숫자 키 답 유예는 키 자산
 # (keys.js, 번들 뒤)의 `window._keyActs.graceOn()` 을 그때그때 읽는다. 주소는 `window.WD_BASE`.
 FRESH_JS = _web("fresh.js")
+# 알림 탭의 두 짝(이슈 #20043) — `NOTEOVER_JS` 는 보던 화면 위에 알림 화면을 덮는 판, `NOTEBACK_JS` 는 덮지 못해 창을 옮겼을 때의
+# 「보던 화면으로」 단추다. 뒤엣것은 승인 화면(`permask`)도 인라인으로 싣는다.
+NOTEOVER_JS = _web("noteover.js")
+NOTEBACK_JS = _web("noteback.js")
 
 SHELL_JS_PARTS = (SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS, FRESH_JS)
+                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문 — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면 `CSS` 그대로(글자 하나까지 같다).

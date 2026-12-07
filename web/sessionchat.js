@@ -1719,6 +1719,9 @@ function bind(root){
   }
   /* [‹] — 같은 출처에서 왔으면 뒤로 가기(보던 목록 자리 그대로), 아니면 링크(이슈 목록) */
   if (bar.back) bar.back.addEventListener('click', function(e){
+    /* 알림 판 안이면 판을 닫는다(이슈 #20043) — iframe 의 뒤로 가기는 밑의 보던 화면을 떠나게 한다 */
+    var nover = win.parent && win.parent !== win && win.parent.esqNoteOver;
+    if (nover && nover.shut(win)) { e.preventDefault(); return; }
     var ref = '';
     try { ref = document.referrer ? new URL(document.referrer).origin : ''; } catch (x) { ref = ''; }
     if (ref && ref === win.location.origin && win.history && win.history.length > 1) { e.preventDefault(); win.history.back(); }

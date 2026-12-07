@@ -25,7 +25,7 @@ WEBM = b"\x1a\x45\xdf\xa3" + bytes(range(256)) * 40          # 10244 바이트 �
 OTHER_SID = "99999999-2222-4333-8444-555555555555"
 
 IMAGE_HEADERS = {"X-Content-Type-Options": "nosniff",
-                 "Content-Security-Policy": "default-src 'none'; sandbox",
+                 "Content-Security-Policy": "default-src 'none'; sandbox allow-same-origin",
                  "Content-Disposition": "inline",
                  "Cache-Control": "private, max-age=86400"}
 
@@ -191,7 +191,7 @@ def test_media_full_and_range(env):
         assert h["Content-Type"] == "video/webm" and h["Accept-Ranges"] == "bytes"
         assert h["Cache-Control"] == "private, max-age=86400"
         assert h["X-Content-Type-Options"] == "nosniff" and h["Content-Disposition"] == "inline"
-        assert h["Content-Security-Policy"] == "default-src 'none'; sandbox"     # 덧대기 방어(최종 리뷰 Minor 2)
+        assert h["Content-Security-Policy"] == "default-src 'none'; sandbox allow-same-origin"     # 덧대기 방어(최종 리뷰 Minor 2)
         assert "Content-Encoding" not in h
     assert head[0] == 206 and head[2] == WEBM[:2] and head[1]["Content-Range"] == f"bytes 0-1/{n}"
     assert head[1]["Content-Length"] == "2"

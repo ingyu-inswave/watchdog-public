@@ -15,6 +15,7 @@ import console  # noqa: F401 — 공유 토큰 원천(`auth.set_token_source`)�
 import notify
 import permask
 import tracker
+import ui
 from helpers import capture_notes
 
 TOKEN = "permask-shared-token-xyz"
@@ -151,7 +152,7 @@ def test_kind_is_a_demand_with_a_label():
 def test_pages_never_carry_the_token(conn, sent):
     _rid, key, _ = _make(conn)
     code, page = permask.view_page(conn, key, now=T0)
-    assert code == 200 and TOKEN not in page and "<script" not in page
+    assert code == 200 and TOKEN not in page and page.count("<script") == 1       # 「보던 화면으로」 한 벌(#20043)
     assert f'action="/perm/{key}/answer"' in page
     assert "echo $$(date)" in page and "승인" in page and "거절" in page and "권한 요청: probe1992" in page
     assert "0분째 기다린다 · 11-25 10:00 에 닫힌다" in page
@@ -208,5 +209,6 @@ def test_page_escapes_markup_in_command_and_input(conn, sent):
     _rid, key, _ = _make(conn, fields=fields)
     code, page = permask.view_page(conn, key, now=T0)
     assert code == 200
+    page = page.replace(f"<script>{ui.NOTEBACK_JS}</script>", "")          # 화면 자신의 한 벌(#20043)은 뺀다
     assert "<script>" not in page and "</pre><script>" not in page
     assert "&lt;/pre&gt;&lt;script&gt;" in page

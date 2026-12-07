@@ -841,6 +841,7 @@
         if(e.key===' '&&!inEdit(e)&&spaceTarget())e.preventDefault();
         if(!/^Arrow(Up|Down|Left|Right)$/.test(e.key))return;
       }
+      if(document.querySelector('dialog.nover[open]'))return;   /* 알림 판이 덮인 동안도 쉰다(이슈 #20043) */
       if(help&&help.open)return;   /* 겹침 도움말이 떠 있는 동안 뒤 화면 키는 쉰다(닫기는 Esc·? — dialog 가 받는다) */
       var mod=e.ctrlKey||e.metaKey,el=e.target,editing=inEdit(e);
       /* ; 표지가 떠 있는 동안 — 글자는 표지만 먹는다(집합 밖 글자는 버린다), Esc 는 거둔다. Ctrl·Alt 조합은 거두고 제 길로 */
