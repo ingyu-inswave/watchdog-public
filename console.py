@@ -77,6 +77,7 @@ import plugin_registry  # noqa: E402
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
+import repos_page  # noqa: E402 — 저장소 화면(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
 import talkmedia  # noqa: E402 — 대화 면 미디어 형식 가름·리포트 대표 그림(이슈 #2245 판 3)
@@ -2615,6 +2616,10 @@ POST_ROUTES = routes.Registry([
     # 「지금 받기」(이슈 #1374 — spec 5.3) — 받기가 끝날 때까지 기다린 뒤 303 으로 `back` + `fetched=`.
     routes.Route("POST", "exact", "/code/fetch", "_post_code_fetch",
                  auth="field", body="form", resp="html", name="/code/fetch"),
+    # 저장소 점검(이슈 #20028) — 원격에서 받고 선언을 다시 잰다. `Accept: application/json` 이면 JSON, 아니면 302 로 그 저장소의 판.
+    # 사외 길에서도 받는다(결정 48 — 막는 것은 더하기·묶기·켜기다).
+    routes.Route("POST", "exact", repos_page.CHECK_PATH, "_post_repos_check",
+                 auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/repos/check"),
     # 본 것 되돌리기·본 것으로 적기(이슈 #1374 — spec 5.4, 결정 89) — 303 으로 `back`.
     routes.Route("POST", "exact", "/code/seen/undo", "_post_code_seen",
                  auth="field", body="form", resp="html", name="/code/seen/undo"),
@@ -3366,6 +3371,10 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, retention_page.render_page(auth.page_token())
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
+            elif u.path == repos_page.PATH:
+                # 저장소(이슈 #20028) — 등록된 저장소에서 무엇이 되고 안 되면 왜인가. 읽기만 하고 git 을 안 부른다. 판정 실패는
+                # `render_page` 가 화면 안에서 말한다
+                code, body = 200, repos_page.render_page(auth.page_token())
             elif u.path == dashboard_page.PATH:
                 # 대시보드(이슈 #2386) — 셸과 뼈대. 본문은 아래 갈래가 다시 세서 낸다(`data-frag`)
                 try:
@@ -5704,6 +5713,32 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(303)
             self.send_header("Location", fetchstate.handle_post(form))
             self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_repos_check(self, u, length):
+        """POST /repos/check — 저장소 하나를 받고 잰다(이슈 #20028). 토큰은 본문 필드라 여기서 잰다. 받기 상한(20초) 동안 이 요청
+        스레드만 기다린다."""
+        want_json = "application/json" in self.headers.get("Accept", "")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치", "toast": "점검하지 못했다. 화면을 새로 열고 다시 누른다"}
+        else:
+            try:
+                code, obj = repos_page.handle_check(form, auth.page_token())
+            except Exception as e:  # noqa: BLE001 — 스크립트가 읽는 길이라 오류도 JSON 이다
+                traceback.print_exc()
+                code, obj = 500, {"ok": False, "error": f"점검하지 못했다: {e.__class__.__name__}", "toast": "점검하지 못했다"}
+        if want_json:
+            self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                             (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        elif code == 200:
+            code = 302
+            self.send_response(302)
+            self.send_header("Location", f"{repos_page.PATH}#repo-{obj['key']}")
+            self.end_headers()
+        else:
+            self._send(code, _page(obj["error"], active=repos_page.PATH))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_code_seen(self, u, length):

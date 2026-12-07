@@ -1077,6 +1077,8 @@ def _assemble():
             problems[key] = why
         else:
             out[key] = spec
+    if len(reg) > 1:
+        _rp.relabel(out, reg)                     # 이름이 겹친 것만 고친다 — 겹침은 꺼진 저장소와도 잰다(이슈 #20028 결정 10)
     # 한 번에 갈아 끼운다 — clear() 뒤 update() 전 틈에 다른 스레드(콘솔은 ThreadingHTTPServer)의
     # `merge_repo(k, fresh=True)` 가 빈 `_REG_KEYS` 를 보고 탐침 없이 사본을 돌려준다(리뷰 Important 1b).
     _PROBLEMS = problems
@@ -1299,6 +1301,7 @@ def _merge_repo_fresh(key):
                     (_LOCAL_EXECUTOR, key)).fetchone()
                 before = dict(before) if before else None
                 er = _rp.probe(conn, key, _LOCAL_EXECUTOR)
+                reg = _rp.pairs(conn, _LOCAL_EXECUTOR)
         finally:
             conn.close()
     except (sqlite3.Error, OSError) as e:
@@ -1309,6 +1312,8 @@ def _merge_repo_fresh(key):
         spec = MERGE_REPOS.get(key)
         return copy.deepcopy(spec) if spec is not None else None
     spec, why = _rp.spec_of(row, er, _repo_overrides(key))
+    if spec is not None:
+        _rp.relabel({key: spec}, reg)             # 조립과 같은 이름 — 안 맞추면 아래 비교가 늘 어긋나 사전을 매번 버린다
     cached = MERGE_REPOS.get(key) if isinstance(MERGE_REPOS, _ReposView) else None
     if _er_snapshot(before) != _er_snapshot(er) or cached != spec:
         repos_reload()

@@ -739,6 +739,8 @@ SUBNAV = {
                ("/batch", "배치", "play_circle"),
                # 보관 현황(이슈 #2325) — 정리 잡이 지키는 자리를 보는 화면이라 배치 바로 뒤다.
                ("/retention", "보관 현황", "data_usage"),
+               # 저장소(이슈 #20028) — 드물게 열지만 이름으로 찾을 수 있어야 한다. 설정 앞 칸이다(결정 3).
+               ("/repos", "저장소", "source"),
                ("/settings", "설정", "build"), ("/keys", "단축키", "keyboard")),
 }
 
@@ -788,6 +790,8 @@ HOTKEY_DEFAULTS = {
     "/infra": "f", "/batch": "b", "/retention": "4",
     # 대시보드(#2386)는 `5` — 소문자는 다 찼다(위 `/sessions` 주석).
     "/dashboard": "5",
+    # 저장소(#20028)는 `6` — 소문자는 다 찼다(위 `/sessions` 주석).
+    "/repos": "6",
     "/settings": ",", "/keys": "y",
 }
 
@@ -2085,6 +2089,10 @@ TALK_CSS = _web("talk.css")
 # 대시보드(`/dashboard`, 이슈 #2386) — `dashboard_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 표 칸 폭·차트 파생 토큰 넷·고른 행 바탕 10% 는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 DASHBOARD_CSS = _web("dashboard.css")
+# 저장소(`/repos`, 이슈 #20028) — `repos_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 표 칸 폭과
+# 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
+REPOS_CSS = _web("repos.css")
+REPOS_JS = _web("repos.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")

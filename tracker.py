@@ -2817,6 +2817,19 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
     return [dict(r) for r in conn.execute(sql, args)]
 
 
+def open_tag_counts(conn, tags):
+    """{태그: 열린 이슈 수} — `list_issues(tag=…)` 목록에서 끝난 것을 뺀 수와 같다(보관 중인 것도 빠진다). 목록은 `limit` 에
+    잘리므로 수는 여기서 센다(이슈 #20028 결정 36). 질의 하나다(태그 수와 무관)."""
+    tags = list(dict.fromkeys(tags))
+    if not tags:
+        return {}
+    clause, day = archive_visible()
+    sums = ", ".join(["SUM((','||tags||',') LIKE ?)"] * len(tags))
+    r = conn.execute(f"SELECT {sums} FROM issue_task WHERE state<>'done'" + clause,
+                     [*(f"%,{t},%" for t in tags), day]).fetchone()
+    return {t: int(r[i] or 0) for i, t in enumerate(tags)}
+
+
 # 만든 순 보기(이슈 #2344 판 2, 판단 8·10·13·32, r1 점검 문항 10·12·13) — 한 번에 받는 행 수와 상태 칸 열쇠. 「보관」은 상태가
 # 아니라 기한 칸이다(`open` 이고 `archived_until > 오늘`) — 주소는 `archived=1`, 칸 열쇠는 `arch`. 「예약」(`resv`)도 상태가 아니라
 # 사슬 판정이 낸 번호 묶음이다(이슈 #20018) — 부르는 쪽이 `issues.reserved_turns` 로 재어 넘긴다.
@@ -4423,6 +4436,15 @@ def merge_reqs(conn, state=None):
             (state,))]
     return [dict(r) for r in conn.execute(
         "SELECT * FROM merge_request ORDER BY id DESC")]
+
+
+def merge_counts(conn, since):
+    """{저장소 키: (머지된 수, 그중 `since` 뒤에 된 수)} — 머지한 적 있는 저장소만. 빈 저장소 칸은 기본 저장소다. 질의 하나."""
+    out = {}
+    for r in conn.execute("SELECT COALESCE(NULLIF(repo, ''), ?) AS k, COUNT(*) AS n, SUM(updated >= ?) AS m"
+                          " FROM merge_request WHERE state='merged' GROUP BY k", (config.MERGE_REPO_DEFAULT, since)):
+        out[r["k"]] = (int(r["n"]), int(r["m"] or 0))
+    return out
 
 
 def merge_last_merged_at(conn):

@@ -1,0 +1,149 @@
+/* 저장소(`/repos`, 이슈 #20028) — `repos_page.render_page` 가 그 화면에만 인라인으로 싣는다. 꼴은 시안
+   `specs/2026-12-07-repos-screen-mockups/work/app.css` 를 옮겼고 색은 셸(`web/shell.css`) 토큰 이름만 쓴다.
+   행은 `rowpanel.row`(`.rp-row.rp-2`)다. 좁으면 두 줄(이름·키 / 상태 낱말·꼬리), 넓으면 `.rp-txt`·`.rp-t`·`.rp-tail` 을
+   `display:contents` 로 풀어 여섯 칸 표가 된다. 판과 시트의 내용은 `.rs` 밖(복제본)이라 `rs-` 이름으로만 잡는다. */
+
+.rs{--rs-tap:44px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rs-k{--rs-tap:44px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:fine){.rs,.rs-k{--rs-tap:32px}}
+@media (max-width:767px){.rs{margin:0 -10px}}           /* 폰은 행이 화면 끝까지 간다 — 셸 body 의 좌우 10px 을 되돌린다 */
+.rs-wrap{max-width:1040px;margin:0 auto;container:rs / inline-size}
+.rs b,.rs-k b{font-weight:600}
+.rs-c-ok{color:var(--ok)}
+.rs-c-warn{color:var(--warn)}
+.rs-c-bad{color:var(--danger)}
+.rs-c-off{color:var(--muted)}
+.rs-c-run{color:var(--accent)}
+.rs-mt b.rs-c-off,.rs-tail b.rs-c-off,.rs-st b.rs-c-off{color:var(--text)}
+.rs-key{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-weight:400;color:var(--muted);white-space:nowrap}
+.rs-tail{display:block;font-size:12px;color:var(--muted)}
+.rs-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* 점검 중(결정 43) — 글과 아이콘은 늘 들어 있고 `rs-busy`(행, 판의 `.rs-k`)가 켠다. 앞 결과는 지우지 않는다 */
+.rs-run,.rs-und{display:none}
+.rs-undone .rs-und{display:inline}
+.rs-busy .rs-run{display:inline}
+.rs-busy .rs-idle{display:none}
+.rs-busy .rs-run .msr{animation:rs-spin 1s linear infinite}
+@keyframes rs-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.rs-busy .rs-run .msr{animation:none}}
+
+/* 절 */
+.rs-sum{margin:0;padding:0 16px;font-size:12px;color:var(--muted)}
+.rs-sec{margin:8px 0 16px}
+.rs-sh{display:flex;align-items:center;gap:8px;min-height:var(--rs-tap);padding:0 8px 4px 16px}
+.rs-sh h2{margin:0;font-size:14px;font-weight:600;line-height:1.5}
+.rs-aside{flex:1;min-width:0;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rs .rs-net{padding:0 16px 8px}
+.rs .rs-net:empty{display:none}
+.rs-list{background:var(--surface);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+
+/* 단추 — 글 단추(점검)와 테두리 단추(복사, 다른 화면) */
+.rs-txt,.rs-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--rs-tap);box-sizing:border-box;margin:0;
+  border-radius:8px;font-family:inherit;font-size:14px;font-weight:600;line-height:1.5;text-decoration:none;cursor:pointer}
+.rs-txt{flex:none;padding:4px 8px;border:0;background:none;color:var(--accent)}
+.rs-btn{padding:4px 12px;border:1px solid var(--control-border);background:var(--surface);color:var(--text)}
+.rs-txt:disabled{color:var(--muted);cursor:default}
+.rs-txt .msr,.rs-btn .msr{font-size:20px;line-height:1}
+@media (hover:hover){.rs-txt:enabled:hover,.rs-btn:hover{background:var(--surface-2)}}
+.rs-txt:focus-visible,.rs-btn:focus-visible,.rs-go:focus-visible,.rs-fact:focus-visible,.rs-fold>summary:focus-visible,
+.rs-raw>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.rs-btn.rs-copy{display:none}                          /* 폰에는 붙여 넣을 곳이 없다(결정 38) */
+@media (pointer:fine){.rs-btn.rs-copy{display:inline-flex}}
+
+/* 행(좁은 폭) */
+.rs .rs-r .rp-ic{width:20px;justify-content:center}
+.rs-nm{display:flex;align-items:baseline;gap:8px;min-width:0}
+.rs-nm b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rs .rs-busy .rp-tail,.rs .rs-undone .rp-tail{white-space:normal}
+.rs .rs-def .rp-ic,.rs-cell,.rs-pt,.rs-thead{display:none}
+
+/* 표 꼴 — 화면 768 이상이고 본문(컨테이너)이 560 이상일 때. 오른쪽 판이 열려 본문이 줄면 두 줄 꼴로 돌아간다 */
+@media (min-width:768px){
+  @container rs (min-width:560px){
+    .rs .rs-r:not(.rs-def),.rs-thead{display:grid;align-items:center;column-gap:8px;padding:0 16px;min-height:48px;
+      grid-template-columns:20px minmax(0,4fr) minmax(52px,1fr) minmax(72px,1.4fr) minmax(56px,1fr) minmax(52px,1fr) minmax(52px,1fr)}
+    .rs-thead{background:var(--surface);border-top:1px solid var(--border);font-size:12px;font-weight:600;color:var(--muted)}
+    .rs-th0{grid-column:1 / span 2}
+    .rs .rs-r:not(.rs-def) .rp-txt,.rs .rs-r:not(.rs-def) .rp-t,.rs .rs-r:not(.rs-def) .rp-tail{display:contents}
+    .rs .rs-r:not(.rs-def) .rs-mt,.rs .rs-r:not(.rs-def) .rp-cue{display:none}
+    .rs .rs-cell{position:relative;display:block;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .rs-cap{display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
+    .rs-cap .msr{font-size:16px;line-height:1}
+    .rs .rp-sel .rs-cap.rs-c-off>span:last-child,.rs .rp-sel .rs-key{color:var(--text)}
+    .rs .rs-def{min-height:56px}
+  }
+}
+
+/* 오른쪽 판 — 이 화면은 시안의 432px 을 쓴다(되는 일의 글과 명령이 360 에서 자주 접힌다). 제목과 닫기를 한 줄에 둔다 */
+.rp-panel{width:min(432px,100vw)}
+.rp-ph{position:absolute;top:16px;right:16px}
+.rp-panel .rp-ptitle{margin:0;padding-right:40px}
+@media (min-width:1180px){body.rp-on{padding-right:448px}}
+.rp-ptitle .rs-nm,.sd-t .rs-nm{flex-wrap:wrap}
+.rp-ptitle .rs-nm b{white-space:normal}
+.rp-ptitle .rs-nm:has(+ .rs-pt),.sd-t .rs-nm:has(+ .rs-pt){display:none}
+.rp-ptitle .rs-pt,.sd-t .rs-pt{display:inline}
+.rp-ptail .rs-tl{display:none}
+.sd-m:has(.rs-tl){display:none}
+.sheet .sd-head .sd-t:has(.rs-nm){font-size:16px}
+.sheet .sd-head .rs-nm b{font-size:16px;font-weight:600}
+
+/* 판·시트 안 — 선은 판 끝까지 간다(판과 시트의 좌우 여백 16px 을 되돌린다) */
+.rs-chk{display:flex;align-items:center;gap:8px;margin-right:-8px;padding-bottom:8px}
+.rs-chk form{margin:0}
+.rs-at{flex:1;min-width:0;font-size:12px;color:var(--muted)}
+.rs-st{display:flex;align-items:flex-start;gap:12px;padding-bottom:12px}
+.rs-st>span:first-child{flex:none;display:inline-flex}
+.rs-st .msr,.rs-fix h3 .msr{font-size:20px;line-height:1}
+.rs-fix{display:flex;flex-direction:column;gap:4px;margin:0 0 12px;padding:12px;border-radius:8px;background:var(--warn-bg);color:var(--text)}
+.rs-f-bad{background:var(--danger-bg)}
+.rs-f-wait{background:var(--surface-2)}
+.rs-fix h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600;line-height:1.5}
+.rs-fix h3>span{flex:none;display:inline-flex}
+.rs-fix p{margin:0}
+.rs-fix .rs-cmd{background:var(--surface)}
+.rs-fail{margin:8px 16px}
+.rs-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.rs-btns:not(:has(> :not(.rs-copy))){display:none}
+@media (pointer:fine){.rs-btns:not(:has(> :not(.rs-copy))){display:flex}}
+.rs-cmd{display:block;margin:0;padding:4px 8px;border-radius:4px;background:var(--surface-2);color:var(--text);
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:normal;
+  overflow-wrap:anywhere}
+.rs-go{display:flex;align-items:center;gap:12px;min-height:48px;box-sizing:border-box;margin:0 -16px;padding:0 16px;
+  border-top:1px solid var(--border);border-bottom:1px solid var(--border);color:var(--text);text-decoration:none}
+.rs-go b{flex:1;min-width:0}
+.rs-go>.msr,.rs-fact>.msr{font-size:20px;line-height:1;color:var(--muted)}
+.rs-sub{margin:0;padding:12px 0 4px;font-size:14px;font-weight:600;line-height:1.5}
+.rs-facts,.rs-cmds,.rs-names{list-style:none;margin:0 -16px;padding:0}
+.rs-facts>li+li,.rs-cmds>li+li{border-top:1px solid var(--border)}
+.rs-fact{display:grid;grid-template-columns:20px 48px minmax(0,1fr) 20px;column-gap:12px;align-items:center;min-height:var(--rs-tap);
+  box-sizing:border-box;padding:8px 16px;color:var(--text);text-decoration:none}
+.rs-fact>span:first-child{display:inline-flex}
+.rs-fact>span:first-child .msr{font-size:20px;line-height:1}
+@media (hover:hover){a.rs-fact:hover,.rs-go:hover{background:var(--surface-2)}}
+.rs-cmds>li{padding:8px 16px}
+.rs-cmds>li>b{display:block}
+.rs-cmds .rs-cmd{margin-top:4px}
+.rs-names{padding:0 0 8px}
+.rs-names>li{padding:4px 16px}
+.rs-note{margin:0;padding:8px 0;font-size:12px;color:var(--muted)}
+.rs-folds{margin:8px -16px 0;padding:0 16px;border-top:1px solid var(--border)}
+.rs-fold{margin:0 -16px;padding:0 16px;border-bottom:1px solid var(--border)}
+.rs-fold>summary{display:flex;align-items:center;gap:8px;min-height:var(--rs-tap);box-sizing:border-box;margin:0 -16px;padding:8px 16px;
+  list-style:none;font-weight:600;cursor:pointer}
+.rs-fold>summary>span:first-child{flex:1;min-width:0}
+.rs-fold>summary::-webkit-details-marker,.rs-raw>summary::-webkit-details-marker{display:none}
+.rs-fold>summary .msr{font-size:20px;line-height:1;color:var(--muted);transition:transform .3s cubic-bezier(0.2,0,0,1)}
+.rs-fold[open]>summary .msr{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.rs-fold>summary .msr{transition:none}}
+.rs-raw>summary{display:flex;align-items:center;min-height:var(--rs-tap);list-style:none;font-size:12px;color:var(--muted);text-decoration:underline;
+  cursor:pointer}
+.rp-pinfo dl.rs-kv,.sd-body .rp-info.sd-x dl.rs-kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:0 8px;margin:0;padding:0 0 8px}
+.rp-pinfo .rs-kv dt,.sd-body .rp-info.sd-x .rs-kv dt{padding:4px 0;font-size:14px;line-height:1.5;color:var(--muted)}
+.rs-kv dd{padding:4px 0}
+
+/* 빈 목록 */
+.rs-empty{display:flex;flex-direction:column;gap:8px;max-width:560px;margin:48px auto;padding:0 16px}
+.rs-empty h2{margin:0;font-size:16px;font-weight:600;line-height:1.5;text-align:center}
+.rs-empty p{margin:0 0 8px;color:var(--muted);text-align:center}

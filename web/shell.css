@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=97dbdedb08) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=39e39d9334) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;

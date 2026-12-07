@@ -1,0 +1,346 @@
+"""repos_page — `/repos` 저장소 화면(이슈 #20028 판 1 작업 2). 설계는 `specs/2026-12-07-repos-screen-mockups/decisions.md`.
+
+그리기는 손으로 지은 판정 사전으로 재고, 자료가 흐르는 길(판정 모듈, 콘솔 라우트, 사외 접두)은 임시 DB 로 잰다."""
+import datetime as dt
+import json
+import re
+import subprocess
+
+import pytest
+
+import config
+import icon_scan
+import merge_worker
+import repo_state
+import repos
+import repos_page
+import sessguard
+import tracker
+import ui
+from helpers import LiveConsole, write_session
+
+NOW = dt.datetime(2026, 12, 7, 11, 0, 0)
+AT = "2026-12-07T10:35:12"
+
+
+def cap(s="ok", cell="됨", text="된다", href=""):
+    return {"s": s, "cell": cell, "text": text, "href": href}
+
+
+def fix(kind="fix", title="제목", lines=("까닭", "고칠 길"), raw="", cmd="", go=None):
+    return {"kind": kind, "title": title, "lines": list(lines), "raw": raw, "cmd": cmd, "go": go}
+
+
+def judged(key="aa", **over):
+    caps = {"session": cap(text="~/aa 에서 뜬다"), "merge": cap(text="최근 30일 3건", href=f"/merge#lane-{key}"),
+            "push": cap(cell="바로", text="머지 뒤 바로"), "deploy": cap("none", "없음", "이 저장소는 쓰지 않는다"),
+            "code": cap(text="기본 브랜치 main", href=f"/code/{key}")}
+    caps.update(over.pop("caps", {}))
+    j = {"key": key, "name": f"이름-{key}", "github": f"own/{key}", "base": "main", "path": f"~/{key}", "team": False,
+         "enabled": True, "trusted": True, "redirect": "", "folder": True, "manifest_ok": True, "sha": "e74764f0123",
+         "default": False, "unpicked": 0, "projects": [], "state": "ok", "word": "작업 가능",
+         "tail": "세션 · 머지 · push · 코드", "more": 0, "can_launch": True, "caps": caps, "fixes": [],
+         "auto": [{"when": "머지할 때마다 도는 시험", "what": "머지 게이트", "cmd": "bin/t --all"},
+                  {"when": "시험이 실패하면", "what": "고치는 Claude 세션", "cmd": ""}],
+         "probed_at": AT, "open_issues": 4}
+    j.update(over)
+    return j
+
+
+def body(html):
+    """셸(메뉴·자산)을 뺀 이 화면 몫 — 스크립트와 스타일 글도 뺀다."""
+    b = html[html.index('<div class="rs"'):]
+    return re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", b, flags=re.S).split("<nav")[0]
+
+
+def info(html):
+    return html[html.index('class="rp-info"'):]
+
+
+def order(html, *marks):
+    at = [html.index(m) for m in marks]
+    assert at == sorted(at), dict(zip(marks, at))
+
+
+# ── 행 ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("state,word,icon,cls", [
+    ("ok", "작업 가능", "check_circle", "rs-c-ok"),
+    ("wait", "머지 고치는 중", "schedule", "rs-c-off"),
+    ("fix", "머지 막힘", "priority_high", "rs-c-warn"),
+    ("nolaunch", "세션 못 띄움", "warning", "rs-c-bad"),
+    ("off", "꺼짐", "pause_circle", "rs-c-off"),
+])
+def test_상태마다_낱말과_아이콘과_색(state, word, icon, cls):
+    html = repos_page.row_html(judged(state=state, word=word, tail="꼬리 글"), "tok", now=NOW)
+    head = html[:html.index('class="rp-info"')]
+    assert re.search(rf'class="rp-ic"[^>]*>.*?{cls}.*?>{icon}</span>', head)
+    assert f'<b class="{cls}">{word}</b> · 꼬리 글' in head
+
+
+def test_점검_중은_앞_결과를_남기고_표식으로만_켠다():
+    """여섯째 갈래(결정 43) — 스크립트가 `rs-busy` 만 달면 되게 글과 아이콘이 이미 행에 있다."""
+    idle = repos_page.row_html(judged(), "tok", now=NOW)
+    busy = repos_page.row_html(judged(), "tok", now=NOW, busy=True)
+    assert "rs-busy" not in idle and 'class="rp-row rp-2 rs-r rs-busy"' in busy
+    for html in (idle, busy):
+        order(html, "progress_activity", "점검 중</b>", "앞 점검", "작업 가능</b>")
+    assert ".rs-busy" in ui.REPOS_CSS
+
+
+def test_행은_이름과_키와_표_칸_다섯():
+    html = repos_page.row_html(judged("aa", more=2, tail="폴더 신뢰 없음"), "tok", now=NOW)
+    assert 'data-key="repo-aa"' in html and "data-nav-item" in html and "data-rp-full" in html
+    assert "<b>이름-aa</b>" in html and ">aa</span>" in html
+    assert "폴더 신뢰 없음 외 2" in html                              # 「외 n」은 화면이 붙인다
+    cells = html[:html.index('class="rp-info"')].split('<span class="rs-tl rs-cell')[1:]
+    assert [re.search(r'class="rs-vh">([^<]+)<', c).group(1).strip() for c in cells] == ["세션", "머지", "push", "배포", "코드"]
+    assert "바로" in cells[2] and "없음" in cells[3] and ">remove<" in cells[3]
+
+
+def test_막힌_칸의_색은_무거움을_따른다():
+    """세션은 빨강, 폴더가 있으면 나머지 막힘은 노랑, 폴더가 없으면 모두 빨강. 꺼진 저장소는 멈춤 표시다."""
+    caps = {"session": cap("bad", "안 됨", "폴더 신뢰가 없다"), "push": cap("bad", "안 됨", "이 저장소를 밀지 않는다")}
+
+    def colors(j):
+        return re.findall(r'class="rs-fact"[^>]*><span class="(rs-c-\w+)">', info(repos_page.row_html(j, "tok", now=NOW)))
+    assert colors(judged(state="nolaunch", caps=caps)) == ["rs-c-bad", "rs-c-ok", "rs-c-warn", "rs-c-off", "rs-c-ok"]
+    gone = {k: cap("bad", "안 됨", "폴더가 없다") for k in ("session", "merge", "push", "code")}
+    assert colors(judged(state="nolaunch", folder=False, caps=gone)) == ["rs-c-bad"] * 3 + ["rs-c-off", "rs-c-bad"]
+    off = repos_page.row_html(judged(state="off", enabled=False, caps={
+        k: cap("none", "꺼짐", "꺼져 있다") for k in ("session", "merge", "push", "code")}), "tok", now=NOW)
+    assert off.count(">pause_circle<") >= 8 and "꺼져 있다" in off
+
+
+# ── 판 ────────────────────────────────────────────────────────────────
+
+def test_판_차례_정상():
+    html = info(repos_page.row_html(judged(), "tok", now=NOW))
+    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "되는 일",
+          "~/aa 에서 뜬다", "사람 없이 도는 일 2", "bin/t --all", "등록 정보", "own/aa")
+    assert 'href="/issues?view=list&amp;tag=repo:aa"' in html
+    assert 'href="/merge#lane-aa"' in html and 'href="/code/aa"' in html
+    assert html.count("<details") == 2 and not re.search(r"<details[^>]* open", html)     # 둘 다 접혀 있다
+    assert "정상 · 커밋 e74764f<" in html and "개인 저장소" in html and "여기로 오지 않는다" in html
+
+
+def test_판_차례_손볼_것이_있으면_상태_줄이_없다():
+    j = judged(state="nolaunch", word="세션 못 띄움", tail="폴더 신뢰 없음", more=1, can_launch=False, fixes=[
+        fix("bad", "세션을 못 띄운다", cmd="cd ~/aa && claude"),
+        fix("fix", "머지가 막혔다", raw="schema 밖 키: a<b", go=("배치 화면 열기", "/batch")),
+        fix("wait", "기다리면 된다")])
+    html = info(repos_page.row_html(j, "tok", now=NOW))
+    order(html, "점검한 결과", "세션을 못 띄운다", "cd ~/aa &amp;&amp; claude", "머지가 막혔다", "기다리면 된다", "열린 이슈 4건 보기",
+          "되는 일")
+    assert 'class="rs-st"' not in html and "세션을 띄워 일을 맡길 수 있다" not in html
+    assert re.findall(r'class="rs-fix rs-f-(\w+)"', html) == ["bad", "fix", "wait"]
+    assert "<summary>검사 결과 원문</summary>" in html and "schema 밖 키: a&lt;b" in html
+    assert '<a class="rs-btn" href="/batch">배치 화면 열기</a>' in html
+    assert 'data-copy="cd ~/aa &amp;&amp; claude"' in html
+    # 「명령 복사」는 붙여 넣을 곳이 있는 기기에만 선다(결정 38)
+    css = re.sub(r"\s+", "", ui.REPOS_CSS)
+    assert ".rs-btn.rs-copy{display:none}" in css and "@media(pointer:fine){.rs-btn.rs-copy{display:inline-flex}" in css
+
+
+def test_점검_폼은_행마다_진짜_폼이다():
+    html = repos_page.row_html(judged("a-b"), "t<k", now=NOW)
+    m = re.search(r'<form method="post" action="/repos/check" data-repo-check="a-b"[^>]*>(.*?)</form>', html)
+    assert m and 'name="token" value="t&lt;k"' in m.group(1) and 'name="key" value="a-b"' in m.group(1)
+    assert 'type="submit"' in m.group(1)
+    assert "data-repo-check-all" in repos_page.render_list([judged()], "tok", now=NOW)
+
+
+def test_사람_없이_도는_일이_없을_때의_글():
+    none = {"auto": [], "manifest_ok": False, "state": "fix"}
+
+    def row(**kw):
+        return repos_page.row_html(judged(**kw), "t", now=NOW)
+    assert "지금은 사람 없이 도는 일이 없다" in row(caps={"push": cap("bad", "막힘")}, **none)
+    assert "지금 사람 없이 도는 것은 배치 push 하나다" in row(caps={"push": cap("ok", "배치")}, **none)
+    # 폴더가 없으면 선언 사본에 적힌 일도 돌지 않는다
+    gone = row(folder=False, caps={"push": cap("bad", "안 됨")})
+    assert "지금은 사람 없이 도는 일이 없다" in gone and "bin/t --all" not in gone
+
+
+def test_등록_정보의_갈래():
+    def row(**kw):
+        return repos_page.row_html(judged(**kw), "t", now=NOW)
+    html = row(default=True, unpicked=30, team=True, manifest_ok=False)
+    assert "30건이 여기서 뜬다" in html and "팀 저장소" in html and "<dd>깨짐</dd>" in html
+    unbound = row(path="", folder=False, trusted=False, probed_at="", sha="", manifest_ok=False)
+    assert "아직 모른다" in unbound and "아직 못 읽었다" in unbound and "아직 점검하지 않았다" in unbound
+    assert "프로젝트 2곳의 이슈가 여기로 온다" in row(projects=["가", "나"])
+    blocked = row(default=True, unpicked=30, can_launch=False)
+    assert "30건이 여기 걸려 있다" in blocked and "30건이 여기서 뜬다" not in blocked
+
+
+def test_열린_이슈가_없으면_그_줄도_없다():
+    assert "열린 이슈" not in repos_page.row_html(judged(open_issues=0), "t", now=NOW)
+
+
+def test_이름과_명령을_이스케이프한다():
+    evil = "<script>alert(1)</script>"
+    j = judged(name=evil, github=evil, base=evil, path=evil, sha=evil, redirect=evil, tail=evil, word=evil, projects=[evil],
+               fixes=[fix(title=evil, lines=[evil], raw=evil, cmd=evil, go=(evil, "/batch"))],
+               auto=[{"when": evil, "what": evil, "cmd": evil + "\n둘째"}],
+               caps={"session": cap(cell=evil, text=evil)})
+    html = repos_page.render_list([j], "tok", now=NOW) + repos_page.default_html(
+        [j], {"default": "aa", "unpicked": 1, "projects": [(evil, "aa"), (evil, "")]})
+    assert "<script" not in html and "&lt;script&gt;" in html
+
+
+# ── 목록 머리 ─────────────────────────────────────────────────────────
+
+def test_요약_줄과_점검_시각():
+    rows = [judged("aa"), judged("bb", state="wait", probed_at="2026-12-06T20:50:00"), judged("cc", state="nolaunch"),
+            judged("dd", state="fix"), judged("ee", state="off", enabled=False, probed_at="2026-11-01T09:00:00")]
+    html = repos_page.render_list(rows, "tok", now=NOW)
+    assert "5곳 · 세션 못 띄우는 곳 1 · 손볼 곳 1 · 기다리면 되는 곳 1 · 꺼짐 1" in html
+    assert ">12-06 20:50 점검<" in html                       # 켜진 것 가운데 가장 오래된 것, 오늘이 아니면 날짜까지
+    assert re.findall(r'data-key="repo-(\w+)"', html) == ["aa", "bb", "cc", "dd", "ee"]   # 등록 순
+    assert html.startswith("<div data-repos")
+    fine = repos_page.render_list([judged()], "tok", now=NOW)
+    assert "1곳 · 모두 일할 수 있다" in fine and ">10:35 점검<" in fine
+    never = repos_page.render_list([judged(), judged("bb", probed_at="")], "tok", now=NOW)
+    assert ">점검하지 않은 곳 1<" in never
+
+
+def test_빈_목록은_표_머리_없이_안내만():
+    html = repos_page.render_list([], "tok", now=NOW)
+    assert "등록된 저장소가 없다" in html and "watchdog repo add --key" in html and "watchdog repo bind" in html
+    assert "rs-thead" not in html and "모두 점검" not in html and html.startswith("<div data-repos")
+
+
+# ── 저장소를 안 고른 이슈 ─────────────────────────────────────────────
+
+def test_안_고른_이슈_행과_판():
+    facts = {"default": "aa", "unpicked": 30, "projects": [("가", ""), ("나", "bb"), ("다", "")]}
+    html = repos_page.default_html([judged("aa", default=True), judged("bb")], facts)
+    assert "이름-aa 에서 뜬다" in html and "열린 이슈 30건" in html
+    order(info(html), "안 고른 열린 이슈 30건이 여기서 뜬다", "기본을 정한 프로젝트 1", "<b>나</b>", "이름-bb",
+          "나머지 프로젝트 2", ">가<", ">다<")
+    assert 'data-key="unpicked"' in html and "<form" not in html
+    assert "기본을 정한 프로젝트" not in repos_page.default_html([judged("aa")], {**facts, "projects": [("가", "")]})
+
+
+def test_안_고른_이슈의_기본이_못_뜨거나_없으면_그렇게_말한다():
+    facts = {"default": "aa", "unpicked": 3, "projects": []}
+    stuck = repos_page.default_html([judged("aa", state="off", word="꺼짐", can_launch=False)], facts)
+    assert "에서 뜬다" not in stuck and "꺼짐" in stuck and "3건이 여기 걸려 있다" in stuck
+    gone = repos_page.default_html([judged("bb")], facts)
+    assert "전체 기본 저장소 aa: 등록돼 있지 않다" in gone and "에서 뜬다" not in gone
+    assert "전체 기본 저장소가 없다" in repos_page.default_html([judged("bb")], {**facts, "default": ""})
+
+
+# ── 화면 ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """저장소 둘(정상, 폴더 없음)이 등록된 임시 DB."""
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "aa")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "aa").mkdir()
+    (tmp_path / ".claude.json").write_text(json.dumps(
+        {"projects": {str(tmp_path / "aa"): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
+    conn = tracker.connect()
+    for key in ("aa", "bb"):
+        repos.add(conn, key, github=f"own/{key}", base="main")
+        repos.bind(conn, key, "local", str(tmp_path / key))
+        repos.store_probe(conn, "local", key, {"sha": "abc1234", "error": "", "trusted": True, "text":
+                          f'schema = 1\n[repo]\nlabel = "{key}<i>"\nbase = "main"\n[gate]\ncmd = ["bin/t"]\n'})
+    yield conn
+    conn.close()
+
+
+def test_화면이_판정을_그린다(world):
+    with LiveConsole() as c:
+        st, html = c.get("/repos")
+    assert st == 200
+    b = body(html)
+    assert "2곳 · 세션 못 띄우는 곳 1" in b and "aa&lt;i&gt;" in b and "<i>" not in b
+    assert re.findall(r'data-key="([\w-]+)"', b) == ["repo-aa", "repo-bb", "unpicked"]
+    assert "폴더가 없다" in b and "aa&lt;i&gt; 에서 뜬다" in b
+    at = [html.index(js) for js in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.REPOS_JS)]      # 밀기 엔진 → 판 → 이 화면
+    assert at == sorted(at)
+
+
+def test_이_판_밖의_단추가_없다(world):
+    b = body(repos_page.render_page("tok"))
+    for text in ("더하기", "끄기", "다시 켜기", "새 이슈", "세션에 맡기기", "할 일로 담기", "폴더 고르기"):
+        assert text not in b, text
+    assert "disabled" not in b
+
+
+def test_여는_길은_쓰지_않고_git_을_안_부른다(world, monkeypatch):
+    def boom(*a, **kw):
+        raise AssertionError(f"프로세스를 띄웠다: {a}")
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    real, seen = repo_state.collect, []
+
+    def spy(conn, **kw):
+        seen.append(conn.execute("PRAGMA query_only").fetchone()[0])
+        return real(conn, **kw)
+    monkeypatch.setattr(repo_state, "collect", spy)
+    assert "2곳" in repos_page.render_page("tok") and seen == [1]
+
+
+def test_머지를_고치는_세션은_열_때_등록부에서_읽는다(world, monkeypatch):
+    iid = tracker.create(world, "이슈", size="M")
+    rid = world.execute("INSERT INTO merge_request(issue_id,repo,branch,base,green,state,detail,created,updated)"
+                        " VALUES(?,'aa','b','main','초록','failed','',?,?)", (iid, AT, AT)).lastrowid
+    world.commit()
+    tracker.setting_set(world, merge_worker.halt_key("aa"), f"{AT} · 큐 {rid} 게이트 red")
+    tracker.setting_set(world, merge_worker.halt_meta_key("aa"),
+                        json.dumps({"issue": iid, "row": rid, "branch": "b", "reds": 1}))
+    sid = "abcd1234-1111-4222-8333-444444444444"
+    tracker.add_session(world, iid, f"merge-{rid}-b", "", sid[:8], origin="repair")
+    monkeypatch.setattr(sessguard, "proc_start", lambda pid: "100")
+    write_session(sessguard.root(), sid, status="busy")
+    b = body(repos_page.render_page("tok"))
+    assert "세션이 고치고 있다" in b and "사람이 봐야" not in b
+    write_session(sessguard.root(), sid, status="waiting")
+    b = body(repos_page.render_page("tok"))
+    assert "세션이 고치고 있다" not in b and "고치던 세션이 답을 기다린다" in b
+
+
+def test_읽기_실패는_없음과_다르게_말한다(world, monkeypatch, capsys):
+    def boom(*a, **kw):
+        raise RuntimeError("database is <locked>")
+    monkeypatch.setattr(repo_state, "collect", boom)
+    with LiveConsole() as c:
+        st, html = c.get("/repos")
+    b = body(html)
+    assert st == 200 and "저장소를 읽지 못했다" in b and "database is &lt;locked&gt;" in b
+    assert '<a class="rs-btn" href="/repos">' in b and "다시 읽기" in b and "등록된 저장소가 없다" not in b
+    assert "[repos]" in capsys.readouterr().err
+
+
+def test_사외_접두에서_링크가_접두를_단다(world):
+    iid = tracker.create(world, "이슈", size="S")
+    tracker.update(world, iid, tags="repo:aa")
+    config.set_request_base("/wd/c/abc")
+    try:
+        b = body(repos_page.render_page("tok"))
+    finally:
+        config.set_request_base(None)
+    assert 'action="/wd/c/abc/repos/check"' in b and 'href="/wd/c/abc/issues?view=list&amp;tag=repo:aa"' in b
+    assert 'href="/wd/c/abc/merge#lane-aa"' in b and 'href="/wd/c/abc/code/aa"' in b
+    assert [u for u in re.findall(r'(?:href|action)="(/[^"]*)"', b) if not u.startswith("/wd/c/abc/")] == []
+
+
+def test_메뉴_자리와_단축키와_아이콘(world):
+    items = [p for p, _l, _i in ui.SUBNAV["/infra"]]
+    assert items.index("/repos") == items.index("/settings") - 1
+    assert ui.GROUP["/repos"] == "/infra" and ui.HOTKEY_DEFAULTS["/repos"] == "6"
+    assert 'class="chip on" href="/repos" aria-current="page"' in repos_page.render_page("tok")
+    icons = {i for p, _l, i in ui.SUBNAV["/infra"] if p == "/repos"} | {i for i, _c in repos_page.STATE.values()} | {
+        i for i, _c in repos_page.FACT.values()}
+    assert icons <= icon_scan.manifest_names()
+    assert icons <= set(icon_scan.scan_sources())       # 글꼴을 다시 지어도 안 떨어진다
+
+
+def test_스타일은_토큰과_정한_크기만_쓴다():
+    css = re.sub(r"/\*.*?\*/", "", ui.REPOS_CSS, flags=re.S)
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", css)
+    assert set(re.findall(r"font-size:(\d+)px", css)) <= {"12", "14", "16", "20"}
+    assert set(re.findall(r"font-weight:(\d+)", css)) <= {"400", "600"}

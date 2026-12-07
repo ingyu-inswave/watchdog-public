@@ -396,6 +396,8 @@
     cur={d:d,first:first,row:row,acts:[]};
     return S.open(build(row,d.c,first),{onSide:side,hold:pid,full:!!(d.c.full&&row.matches(d.c.full))});
   }
+  /* 화면 스크립트가 행의 상세 시트를 연다(주소 조각으로 열기, web/rowpanel.js `show`) — 탭과 같은 시트다 */
+  function openRow(row){var h=findDet(row);return !!h&&h.row===row&&openFor(row,h.d,false,null);}
   function clearTp(){if(tp){clearTimeout(tp.timer);tp=null;}}
   document.addEventListener('pointerdown',function(e){
     clearTp();
@@ -591,5 +593,5 @@
   window.addEventListener('pageshow',function(e){if(!e.persisted||!gone)return;var r=gone;gone=null;settle(r);});
 
   window.esqSwipe={T:T,PHONE:PHONE,phone:phone,still:still,dur:dur,buzz:buzz,EASE:EASE,EASE_IN:EASE_IN,bind:bind,
-                   toast:toast,fold:fold,defer:defer,now:now,pending:function(){return !!pend;},detail:detail,hint:hint};
+                   toast:toast,fold:fold,defer:defer,now:now,pending:function(){return !!pend;},detail:detail,openRow:openRow,hint:hint};
 })();

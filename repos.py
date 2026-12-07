@@ -18,9 +18,11 @@ import copy
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import tomllib
 
 import config
@@ -174,6 +176,112 @@ def by_origin(conn, origin):
     return None, f"등록되지 않은 저장소다 (origin: {origin})"
 
 
+def pairs(conn, executor_id="local"):
+    """`[(등록 행, 그 실행기의 executor_repo 행 또는 None)]` — 등록 순, 꺼진 저장소도 든다. 질의 둘이다(저장소 수와 무관)."""
+    ers = {r["repo_key"]: dict(r) for r in
+           conn.execute("SELECT * FROM executor_repo WHERE executor_id=?", (executor_id,))}
+    return [(r, ers.get(r["key"])) for r in rows(conn)]
+
+
+# ------------------------------------------------------------------ 화면 이름(이슈 #20028 결정 10)
+
+def loose_manifest(text):
+    """선언 원문을 검증 없이 푼 사전 — 비었거나 TOML 이 아니면 None. 깨진 선언에서도 이름과 push 방식은 읽어야 하는 화면
+    몫이다. 명령을 여기서 꺼내 돌리지 마라(R6 — 깨진 선언은 막는다)."""
+    if not text:
+        return None
+    try:
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, TypeError):
+        return None
+
+
+def declared_label(er):
+    """저장된 선언 사본의 `[repo] label` — 선언이 깨졌거나 저장소가 꺼졌어도 읽는다. 없으면 빈 글."""
+    tbl = (loose_manifest((er or {}).get("manifest_text")) or {}).get("repo")
+    label = tbl.get("label") if isinstance(tbl, dict) else ""
+    return label if isinstance(label, str) else ""
+
+
+def _own_name(row, declared):
+    return declared or row.get("label") or row["key"]
+
+
+def display_names(rows):
+    """`[(repo 행, 선언 이름)]` → `{키: 화면 이름}`. 선언 이름(없으면 `repo.label`, 그것도 없으면 키)을 쓰고, 다른 저장소와
+    겹치면 GitHub 저장소 이름, 그것도 겹치면 `소유자/이름` 이다. `github` 칸에 적힌 글자 그대로 쓰고 겹침은 대소문자 없이
+    잰다. GitHub 주소가 없거나 주소까지 같으면 키로 가른다. 꺼진 저장소도 겹침에 든다 — 부르는 쪽이 다 넘긴다."""
+    own = {r["key"]: _own_name(r, d) for r, d in rows}
+    full = {r["key"]: (r.get("github") or "").strip() for r, _d in rows}
+    low = {k: v.casefold() for k, v in own.items()}
+    gh = {k: v.rsplit("/", 1)[-1] for k, v in full.items()}
+    clash = {k for k in own if any(low[o] == low[k] for o in own if o != k)}
+    out = {}
+    for k in own:
+        others = [o for o in own if o != k]
+        if k not in clash:
+            out[k] = own[k]
+        elif gh[k] and not any(gh[o].casefold() == gh[k].casefold() or (o not in clash and low[o] == gh[k].casefold())
+                               for o in others):
+            out[k] = gh[k]
+        elif "/" in full[k] and not any(full[o].casefold() == full[k].casefold() for o in others):
+            out[k] = full[k]
+        else:
+            out[k] = k
+    return out
+
+
+def relabel(specs, pairs):
+    """`specs`(키 → 명세)의 `label` 가운데 이름이 겹친 것만 `display_names` 로 고친다(그 자리에서). 안 겹치면 손대지 않는다 —
+    이름이 아예 없는 명세의 빈 `label` 도 그대로다. `pairs` 는 등록 전부의 `(등록 행, 실행기 행)` 이다."""
+    named = [(row, declared_label(er)) for row, er in pairs]
+    names = display_names(named)
+    for row, declared in named:
+        spec = specs.get(row["key"])
+        if spec is not None and names[row["key"]] != _own_name(row, declared):
+            spec["label"] = names[row["key"]]
+
+
+# ------------------------------------------------------------------ 검사 글을 사람 말로(이슈 #20028 8.8절)
+
+_SPEC_HEAD = "선언 오류: "          # `spec_of` 가 검증기 글 앞에 붙인다
+_OVERRIDE_HEAD = "덮기 칸 밖"        # `_overrides_remote` 의 글 머리
+_HUMAN = (
+    (r"schema 밖 키: (.+)", "선언 파일에 모르는 항목 「{0}」이 있다"),
+    (r"필수 키 없음: \[submit\] gate 에는 marks", "선언 파일의 submit 에 marks 가 없다"),
+    (r"필수 키 없음: push\.job", "선언 파일에 배치 push 작업 이름(push.job)이 없다"),
+    (r"필수 키 없음: (.+)", "선언 파일에 꼭 있어야 할 「{0}」이 없다"),
+    (_OVERRIDE_HEAD, "이 PC 의 사이트 설정(site.toml)이 바꿀 수 없는 값을 바꾸려 한다. "
+                     "고칠 곳은 선언이 아니라 사이트 설정이다"),
+    (r"형식 오류: (\S+)", "선언 파일의 「{0}」 값이 틀렸다"),
+    (r"키 중복: ", "선언 파일에 같은 이름의 작업이 둘 있다"),
+    (r"base 불일치: 선언 (\S+) ≠ 등록 (\S+)", "선언은 기본 브랜치가 {0} 인데 등록은 {1} 다"),
+    (r"TOML 오류", "선언 파일의 문법이 틀렸다"),
+    (r"선언 파일이 없다", "선언 파일이 없다"),
+    (r"origin/\S+ 를 못 읽었다", "기본 브랜치를 못 읽었다"),
+)
+
+
+def raw_error(err):
+    """`spec_of` 의 사유에서 붙인 머리를 벗긴 검증기 원문."""
+    return (err or "").removeprefix(_SPEC_HEAD)
+
+
+def is_override_error(err):
+    """사이트 설정 덮기(`[repos.<키>]`)가 틀린 사유인가 — 선언은 멀쩡하고 고칠 곳이 사이트 설정이다."""
+    return raw_error(err).startswith(_OVERRIDE_HEAD)
+
+
+def human_error(err):
+    """검증기·탐침의 사유를 화면 글로 옮긴다. 표에 없으면 「선언 파일을 못 읽었다」 — 원문은 화면이 접어서 함께 둔다."""
+    raw = raw_error(err)
+    for pat, text in _HUMAN:
+        m = re.match(pat, raw)
+        if m:
+            return text.format(*m.groups())
+    return "선언 파일을 못 읽었다"
+
+
 def store_probe(conn, executor_id, repo_key, measured, *, commit=True):
     """실행기가 잰 선언 값을 그 실행기의 `executor_repo` 행에 적고 그 행(사전)을 돌려준다.
 
@@ -240,12 +348,12 @@ def _public(conn, repo):
     return out
 
 
-def handle_api(action, form):
+def handle_api(action, form, *, by="cli:repo"):
     """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404.
 
     동작: add·list·show·check·enable·disable·set-default·bind·redirect(`url` 빈 값이면 푼다, 이슈 #1165). 쓰기 뒤에는 `config.repos_reload()` 로
     채운 사전을 버린다. `check` 는 `repo_probe` 일을 `work.run` 으로 돌려 `work` 에 행이 남게 한다(재기는 처리기,
-    쓰기와 채운 사전 버리기는 그 기록 몫)."""
+    쓰기와 채운 사전 버리기는 그 기록 몫). `by` 는 그 행에 남는 시킨 곳이다."""
     if action not in ("add", "list", "show", "check", "enable", "disable", "set-default", "bind",
                       "redirect"):
         return 404, {"error": f"모르는 동작: {action}"}
@@ -295,7 +403,7 @@ def handle_api(action, form):
         import work
         before = tracker._now()
         try:
-            work.run("repo_probe", payload, requested_by="cli:repo")
+            work.run("repo_probe", payload, requested_by=by)
         except work.Refused as e:
             return 400, {"error": str(e)}
         conn = tracker.connect()
@@ -311,6 +419,68 @@ def handle_api(action, form):
         return 200, {"repo_key": key, **row}
     except ValueError as e:
         return 400, {"error": str(e)}
+
+
+# ------------------------------------------------------------------ 화면의 점검(받고 나서 잰다)
+
+CHECK_FETCH_SEC = 20          # 다른 받기를 기다리는 시간까지 합친 상한 — 사외 길은 30초 안에 답 머리를 받아야 한다
+
+
+def _fetch_runner(limit):
+    """`fetchstate.fetch` 가 부를 git — 몇 번을 부르든 합쳐 `limit` 초다. 아무것도 묻지 않는다(터미널이 없는 새 세션, 비밀번호
+    물음 끔). 시간이 넘으면 git 이 띄운 ssh 까지 묶음째 끝낸다: 먼저 SIGTERM 이라야 git 이 ref 잠금 파일을 지우고 간다."""
+    end = time.monotonic() + limit
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
+    env.pop("SSH_ASKPASS", None)
+
+    def run(path, *args):
+        p = subprocess.Popen(["git", "-C", path, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env,
+                             start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=max(0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(p.pid, sig)
+                    p.communicate(timeout=1)
+                    break
+                except ProcessLookupError:
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            raise
+        return p.returncode, out
+    return run
+
+
+def check_now(key, *, runner=None):
+    """화면의 「점검 다시」(결정 52) — 원격에서 받고 나서 잰다. `(HTTP 코드, 사전)`.
+
+    재기는 CLI 와 같은 `handle_api("check")` 이고, 받기가 실패하거나 시간이 넘어도 한다. 꺼졌거나 선언이 깨진 저장소도 받으므로
+    명세를 묻는 `fetchstate.fetch_now` 를 쓰지 않는다. 사전은 `handle_api` 의 것에 둘을 더한다: `fetched`(받았나 — 폴더가 없어
+    안 받았으면 None), `recorded`(이번에 잰 값이 적혔나 — 거짓이면 나머지는 앞 점검의 값이다)."""
+    import fetchstate
+    conn = tracker.connect()
+    try:
+        if not get(conn, key):
+            return 400, {"error": f"등록되지 않은 저장소: {key}"}
+        path = (_er(conn, key, "local") or {}).get("local_path") or ""
+    finally:
+        conn.close()
+    fetched = None
+    if path and os.path.isdir(path):
+        try:
+            rc, _out = fetchstate.fetch(key, path, runner or _fetch_runner(CHECK_FETCH_SEC), wait=CHECK_FETCH_SEC)
+            fetched = rc == 0
+        except Exception as e:  # noqa: BLE001 — 못 받아도 받아 둔 선언으로 잰다
+            print(f"[repos] 점검 {key}: 못 받았다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            fetched = False
+    before = tracker._now()
+    code, obj = handle_api("check", {"key": key}, by="web:repos")
+    if code != 200:
+        return code, obj
+    return 200, {**obj, "fetched": fetched, "recorded": not path or (obj.get("reported_at") or "") >= before}
 
 
 # 이슈가 속한 저장소를 적는 태그 머리(이슈 #1709) — `repo:<키>`. `issue-new --repo` 가 단다.
@@ -343,6 +513,23 @@ def repo_key_for(conn, issue_id=None):
         if r:
             return r["default_repo"]
     return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or ""
+
+
+def unpicked_open(conn):
+    """저장소를 안 골라 전체 기본으로 오는 열린 이슈 수(보관 중인 것은 뺀다) — `repo_key_for` 가 ②·③ 까지 내려가는 이슈다:
+    `repo:` 태그도, 기본 저장소를 정한 프로젝트 연결도 없다."""
+    clause, day = tracker.archive_visible()
+    by_project = {r[0] for r in conn.execute(
+        "SELECT ip.issue_id FROM issue_project ip JOIN project p ON p.id=ip.project_id WHERE p.default_repo<>''")}
+    return sum(1 for r in conn.execute("SELECT id, tags FROM issue_task WHERE state<>'done'" + clause, (day,))
+               if r["id"] not in by_project and not tag_repo(r["tags"]))
+
+
+def project_defaults(conn):
+    """`[(프로젝트 이름, 기본 저장소 키 또는 빈 글)]` — 이름 순. 끝난 프로젝트는 기본을 정해 둔 것만 든다(그 이슈는 지금도 그쪽이
+    먼저다)."""
+    return [(r["name"], r["default_repo"]) for r in conn.execute(
+        "SELECT name, default_repo FROM project WHERE state='active' OR default_repo<>'' ORDER BY name")]
 
 
 def tag_repo(tags):

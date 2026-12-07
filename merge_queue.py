@@ -1525,11 +1525,12 @@ def _repair_note(repair):
 # 같은 `data-mpkeep` 의 옛 몸통을 옮겨 심는다). 몸통은 화면(`render_page`)이 30초마다 새로 그린다.
 
 
-def _halts(conn):
-    """정지한 저장소 → 사유. **레지스트리 전체**를 훑는다(행이 없는 저장소도 정지해 있을 수 있다 — `render_page`)."""
+def _halts(conn, keys=None):
+    """정지한 저장소 → 사유. **레지스트리 전체**를 훑는다(행이 없는 저장소도 정지해 있을 수 있다 — `render_page`).
+    `keys` 를 주면 그 저장소만 — 저장소 화면(`repo_state`)은 이 프로세스의 지연 사전이 아니라 등록 표의 키로 묻는다."""
     return {k: v for k, v in (
         (k, tracker.setting_get(conn, merge_worker.halt_key(k), ""))
-        for k in config.MERGE_REPOS) if v}
+        for k in (config.MERGE_REPOS if keys is None else keys)) if v}
 
 
 def _alive_for(alive, repo):
@@ -2439,7 +2440,8 @@ def _same_branch_merged(rows, r):
 def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
     """줄 행의 펼침 몸통(판·시트) — 확인 불가 풀기·정지 배너(`_halt_card`, 시한 초과면 그 한 줄) 다음에 줄 판 단계
     (판 3 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤, `merge_lane.steps_html`), 그 아래 상태 카드(push 행
-    `_push_card`·배포 행 `_deploy_row`·「지금 처리」 `_kick_form`). `load` 는 화면 길이 한 번 읽은 상태 줄 캐시다."""
+    `_push_card`·배포 행 `_deploy_row`·「지금 처리」 `_kick_form`), 맨 끝에 저장소 화면으로 가는 「저장소 정보」. `load` 는 화면 길이
+    한 번 읽은 상태 줄 캐시다."""
     key = lane["key"]
     out = ""
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
@@ -2478,7 +2480,10 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
         rows.append(f'<div class="meta mq-wait">{_kick_form(token, lane["kick"])}</div>')
     if rows:
         out += '<div class="card mq-status">' + "".join(rows) + "</div>"
-    return out
+    # 이 저장소에 무엇이 되고 안 되면 왜인가(이슈 #20028 결정 63) — 정지와 단계가 먼저라 맨 끝이다
+    import repos_page   # 지연 import — repos_page 가 merge_rows 를, merge_rows 가 이 모듈을 부른다
+    return out + (f'<a class="mq-repo" href="{ui.url(repos_page.PATH)}#repo-{ui.esc(key)}">저장소 정보'
+                  f'{ui.icon("chevron_right")}</a>')
 
 
 def _help_card(halts):

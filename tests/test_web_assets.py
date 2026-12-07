@@ -41,6 +41,7 @@ STYLES = {"CSS": "shell.css",
           "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
+          "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
           "MQ_CSS": "mq.css"}                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
 
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
@@ -63,6 +64,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "LAUNCH_JS",           # 이슈 #1487 — 머리 줄 띄우기(쉬는 세션 확인 창·토스트·도착 초점·다시 재기)
          "REQ_CARD_JS",         # 이슈 #1556 — 요건 카드 조작 되돌리기 알림·물음 전문 펼치기
          "MERGE_BAND_JS",       # 이슈 #1328 — 머지 진행 띠 묶음 받기·경과·갱신 끊김
+         "REPOS_JS",            # 이슈 #20028 — 저장소 화면 점검·주소 조각(#repo-<키>)으로 판 열기·「명령 복사」
          "MQ_JS",               # 이슈 #2413 — 머지 큐 행 펼침·주소 조각(#mq<id>·#lane-<키>)
          "FACETAB_JS",          # 이슈 #2245 — 정보 면 대화 탭 상태 30초 받기
          "TALKZOOM_JS",         # 이슈 #2245 판 2 — 대화 면 흐름 글자 크기(머리 단추·Ctrl+휠·두 손가락·기기 기억)

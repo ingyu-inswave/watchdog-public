@@ -28,7 +28,7 @@ _ERR_MAX = 160
 
 _MU = threading.Lock()      # _STATE·_LOCKS 를 지킨다(짧게만 쥔다)
 _LOCKS = {}                 # repo_key → 받기 잠금(같은 저장소 받기를 줄 세운다)
-_STATE = {}                 # repo_key → dict(no, ok_at, tried_at, err, running, result)
+_STATE = {}                 # repo_key → dict(no, ok_at, tried_at, err, miss_at, held_at, head, fail_head, running, result)
 
 # `screen` 이름 → 조각 함수(repo_key, 질의 dict) → JSON 에 더할 칸. /o·랜딩·변경 화면이 import 때 등록한다.
 SCREENS = {}
@@ -65,8 +65,8 @@ def _reset():
 
 def _st(repo_key):
     """그 저장소의 기록(_MU 를 쥔 채 부른다)."""
-    return _STATE.setdefault(repo_key, {"no": 0, "ok_at": "", "tried_at": "", "err": "",
-                                        "running": False, "result": Result()})
+    return _STATE.setdefault(repo_key, {"no": 0, "ok_at": "", "tried_at": "", "err": "", "miss_at": "", "held_at": "",
+                                        "head": "", "fail_head": "", "running": False, "result": Result()})
 
 
 def _lock(repo_key):
@@ -100,16 +100,35 @@ def _first_line(text):
     return line[:_ERR_MAX]
 
 
-def fetch(repo_key, path, runner):
+def fetch(repo_key, path, runner, *, wait=None):
     """받기 한 번 — `runner(path, "fetch", "-q", "origin")` 의 (rc, 출력)을 그대로 돌려준다.
 
     저장소별 잠금 안에서 앞 끝을 뜨고 → 「받는 중」 → 받기(ref 잠금 충돌이면 한 번 더) → 뒤 끝을 뜨고 →
     번호 +1·시각·결과를 적고 → ref 메모를 비운다. `runner` 가 던지면 실패로 적고 그대로 던진다
-    (`push_pending` 이 받아 fail-open 으로 접는다)."""
-    with _lock(repo_key):
+    (`push_pending` 이 받아 fail-open 으로 접는다).
+
+    `wait`(초)를 주면 다른 받기가 쥔 잠금을 그만큼만 기다린다 — 사람이 요청을 붙들고 있는 길(저장소 점검, 이슈 #20028)의 몫이다.
+    못 쥐면 못 받은 것으로 적고 `TimeoutError` 다. 기다리는 사이 그 받기가 성공했으면 방금 받은 것이라 다시 받지 않는다."""
+    lock, asked = _lock(repo_key), _iso(_now())
+    if not lock.acquire(blocking=False):
+        if not lock.acquire(timeout=-1 if wait is None else max(0, wait)):
+            with _MU:
+                st = _st(repo_key)
+                st["miss_at"] = st["miss_at"] or _iso(_now())
+            raise TimeoutError("다른 받기가 끝나지 않았다")
+        if wait is not None and state(repo_key)["ok_at"] >= asked:
+            lock.release()
+            return 0, ""
+    try:
         before = _tips(path)
+        head = _fetch_head(path)
+        got_at = _written_at(head)                          # 실패한 받기가 `FETCH_HEAD` 를 비우므로 치기 전에 읽는다
         with _MU:
-            _st(repo_key)["running"] = True
+            st = _st(repo_key)
+            if st["miss_at"] and got_at > max(st["miss_at"], st["fail_head"]):
+                st["miss_at"] = ""                          # 못 받은 뒤 콘솔 밖에서 받았다 — 이번에 실패하면 여기서 새로 센다
+            st["held_at"] = (st["held_at"] if st["miss_at"] else max(st["ok_at"], got_at)) or got_at
+            st["running"], st["head"] = True, head
         rc, out, exc = 1, "", None
         try:
             rc, out = runner(path, *_FETCH_ARGS)
@@ -129,8 +148,10 @@ def fetch(repo_key, path, runner):
             st["no"] += 1
             st["tried_at"] = now
             if ok:
-                st["ok_at"], st["err"] = now, ""
+                st["ok_at"], st["err"], st["miss_at"], st["fail_head"] = now, "", "", ""
             else:
+                st["fail_head"] = _written_at(head)         # ref 잠금 실패는 `FETCH_HEAD` 를 채운 채 남긴다 — 밖에서 받은 것이 아니다
+                st["miss_at"] = st["miss_at"] or now
                 st["err"] = _first_line(f"{exc.__class__.__name__}: {exc}" if exc is not None else out) \
                     or f"종료코드 {rc}"
             st["result"] = Result(no=st["no"], changed=changed, new=new, how="open", at=now, ok=ok)
@@ -139,6 +160,18 @@ def fetch(repo_key, path, runner):
         if exc is not None:
             raise exc
         return rc, out
+    finally:
+        lock.release()
+
+
+def miss(repo_key):
+    """`(못 받기 시작한 시각, 그때 들고 있던 것을 받은 시각)` — 마지막 성공 뒤 첫 실패다. 못 받은 적이 없으면 `("", "")`. 이 시각 뒤에
+    로컬 `origin/*` 을 읽은 값은 모두 그 전에 받아 둔 것이다. 이 콘솔 밖(사람의 터미널)에서 그 뒤에 받았으면 못 받은 것이 아니다.
+    git 을 부르지 않는다 — 화면을 그리는 길이 부른다."""
+    with _MU:
+        st = _STATE.get(repo_key)
+        got = (st["miss_at"], st["held_at"], st["head"], st["fail_head"]) if st else ("", "", "", "")
+    return ("", "") if not got[0] or _written_at(got[2]) > max(got[0], got[3]) else got[:2]
 
 
 def state(repo_key):
@@ -163,7 +196,8 @@ def result(repo_key):
         return st["result"] if st else Result()
 
 
-def _fetch_head_at(path):
+def _fetch_head(path):
+    """그 폴더의 `FETCH_HEAD` 자리, 못 찾으면 빈 글."""
     if not path or not os.path.isdir(path):
         return ""
     try:
@@ -173,11 +207,20 @@ def _fetch_head_at(path):
     p = out.strip()
     if rc != 0 or not p:
         return ""
-    p = p if os.path.isabs(p) else os.path.join(path, p)
+    return p if os.path.isabs(p) else os.path.join(path, p)
+
+
+def _written_at(head):
+    """`FETCH_HEAD` 를 쓴 시각 — 실패한 받기는 그 파일을 비우고 끝나므로 빈 파일은 받은 적이 없는 것으로 친다."""
     try:
-        return _iso(datetime.datetime.fromtimestamp(os.path.getmtime(p)))
+        st = os.stat(head)
     except OSError:
         return ""
+    return _iso(datetime.datetime.fromtimestamp(st.st_mtime)) if st.st_size else ""
+
+
+def _fetch_head_at(path):
+    return _written_at(_fetch_head(path))
 
 
 def last_ok_at(repo_key, path):

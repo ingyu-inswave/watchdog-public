@@ -24,10 +24,10 @@ SUBNAV = {
     '/issues': (('/issues', '이슈', 'sync'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
-    '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
+    '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
-HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
 # 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 한 줄이 「도구 모두」의 「세션」으로 선다.
 DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}

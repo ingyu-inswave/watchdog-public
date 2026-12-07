@@ -249,7 +249,7 @@
     if(!isOpen()||editable(t)||modal())return false;   /* 겹창(도움말·검색 창·시트)이 떠 있으면 그 창 몫이다 */
     var body=!t||t===document.body||t===document.documentElement,inPanel=!!(t&&t.closest&&t.closest('.rp-panel'));
     if(!inPanel&&t!==cur.row&&!body)return false;   /* 판 밖 단추·링크(토스트 「되돌리기」 등)의 Enter 는 그 단추 몫 */
-    if(inPanel&&t.closest(HIT))return false;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick) */
+    if(inPanel&&t.closest(HIT+',summary'))return false;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick, 접이는 펼침) */
     if(quiet&&body)return false;               /* 화면이 스스로 연 판 — 사람이 고르기 전 body Enter 는 주 동작이 아니다(리뷰 I3) */
     return true;
   }
@@ -300,6 +300,8 @@
                                             primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key',
                                             full:'[data-rp-full]'});
 
-  window.esqRowPanel={open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
+  /* 그 행을 연다 — 사람이 행을 누른 것과 같다(폰 판정이면 시트, 그 밖은 오른쪽 판) */
+  function show(row){return sheetMode()?!!(S&&S.openRow&&S.openRow(row)):open(row);}
+  window.esqRowPanel={show:show,open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
                       primary:primary,note:note,swiped:swiped,enterIsPrimary:enterIsPrimary};
 })();

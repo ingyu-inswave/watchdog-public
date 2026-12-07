@@ -642,11 +642,13 @@ def _plain_console(monkeypatch):
 # 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 글·스크립트뿐임을 견줘 확인했다. #2428 지문 위에 한 번 더 찍었다(main f3c448a 를 합친 뒤).
 # #20024(결정 답 「지금 보내기」 — shell.css·swipe.js 등 web 자산)가 세 화면을 다시 찍었다 — web/ 만 main(d420545) 것으로 되돌리면 앞 지문과
 # 같음을 확인했다.
+# #20028(저장소 화면)이 세 화면을 다시 찍었다 — main(d832e06) 사본이 앞 지문과 같고, 차이가 메뉴 「저장소」 칸, 셸 자산 해시(shell.css·
+# sheet.js), `/` 와 `/issues` 의 인라인 swipe.js·rowpanel.js 뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "19d65c0169d8564fed59f2c91b692611e871019f08bdf5fac5a57e7dcaa51fd5"),
-    "/issues": (200, "5b9239dffacd3e2eca50b653748be41dc76be774a600e72800e86e703784bc2e"),
-    "/settings": (200, "3e4d342eee18daeff572c19cc5abc7b7c9a71f5753eacdf3c6d454444d830982"),
+    "/": (200, "8163d379a6afcf90256b2d460796b6fd250aa4dbbabd63299ceaf8d4b0c4935e"),
+    "/issues": (200, "beb5357b65d4784c593e0ab2b6d8b770d88a849f6acc6f8c809e792de9dfa25b"),
+    "/settings": (200, "6aca8a27dc2fe122da69a1cce2c34da9e417f359d681144e7c0bbb06a65d3ba5"),
 }
 
 

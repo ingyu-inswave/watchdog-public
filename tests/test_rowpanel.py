@@ -266,7 +266,7 @@ def test_rowpanel_js_auto_opened_panel_ignores_body_enter():
     assert "function open(row,keep,auto){" in js and "quiet=!!auto;" in js
     # Enter 주 동작 판정은 `enterIsPrimary` 하나 — 판 키의 Enter 갈래와 decpanel.js 의 그림 판 가로채기가 같이 쓴다(#2403 판 3)
     f = js[js.index("function enterIsPrimary(t){"):js.index("/* 판 키(결정 2308.1)")]
-    assert "if(quiet&&body)return false;" in f and "if(inPanel&&t.closest(HIT))return false;" in f
+    assert "if(quiet&&body)return false;" in f and "if(inPanel&&t.closest(HIT+',summary'))return false;" in f
     assert "if(!isOpen()||editable(t)||modal())return false;" in f
     a = js.index("if(e.key==='Enter'){\n        if(!enterIsPrimary(t))return;")
     assert a < js.index("primary();", a)                                             # 주 동작보다 먼저 거른다

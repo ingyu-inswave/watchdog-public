@@ -39,6 +39,7 @@ def _constant_icons():
     import issues
     import merge_rows_view
     import notifications
+    import repos_page
     import searchui
     import talkview
     import ui
@@ -70,7 +71,9 @@ def _constant_icons():
             | {ic for ic, _w in dash_model.VERDICT.values()}
             | {dash_model.LOADING_ICON}
             # 머지 큐 행·줄 상태 아이콘(이슈 #2413) — `merge_rows_view.ICON` 딕트 룩업으로 그린다.
-            | set(merge_rows_view.ICON.values()))
+            | set(merge_rows_view.ICON.values())
+            # 저장소 화면의 상태와 되는 일(이슈 #20028) — `repos_page.STATE`·`FACT` 딕트의 (아이콘, 색) 첫 열.
+            | {ic for ic, _c in (*repos_page.STATE.values(), *repos_page.FACT.values())})
 
 
 # 개인 묶음 자리(`config.PERSONAL_SRC`, 이슈 #2294 판 A) — 빈 값이면 개인 묶음이 없는 체크아웃이라 건너뛴다.

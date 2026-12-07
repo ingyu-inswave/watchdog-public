@@ -585,6 +585,9 @@
       ptrEl.style.transform = 'translateY(10px) scale(1)';
     }
     haptic(10);
+    /* 화면이 `[data-ptr-press]` 를 단 단추를 두면 다시 읽는 대신 그 단추를 누른다(저장소 화면의 「모두 점검」, 이슈 #20028) */
+    var press = document.querySelector('[data-ptr-press]');
+    if (press) { ptrReset(); press.click(); return; }
     /* 화면이 `[data-ptr-go]` 를 두면 그 주소로 간다(비서는 `?fresh=1` — 조각이 SWR 캐시를 건너뛰고 새로 받는다, 이슈 #2348
        판단 32). 주소는 화면이 DOM 에 둔다 — 이 스크립트는 화면 경로를 들지 않는다 */
     var go = document.querySelector('[data-ptr-go]');
@@ -729,6 +732,13 @@
     }
     lpCancel(); pend = null;
   }, { passive: false });
+
+  /* 맨 위에서 아래로 끄는 손가락은 브라우저가 스크롤로 가져가 pointercancel 이 오고 당기기가 끊긴다(CDP 터치 실측, 이슈 #20028).
+     당기기가 시작됐으면(`pd`) 그 터치를 먹는다 — pointermove 가 같은 움직임의 touchmove 보다 먼저라 첫 터치부터 먹는다. 스크롤을
+     기다리게 하는 처리기라 당기기에 단추를 건 화면(`[data-ptr-press]`)에만 단다. */
+  if (document.querySelector('[data-ptr-press]')) {
+    document.addEventListener('touchmove', function(e){ if (pd && e.cancelable) e.preventDefault(); }, { passive: false });
+  }
 
   /* 상태마다 **자기 pointerId 만** 본다(독립 리뷰 I4). 이 저장소의 다른 드래그
      층 넷이 전부 `if(!g||e.pointerId!==g.pid)return` 으로 시작하는 것과 같은

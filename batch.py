@@ -83,6 +83,10 @@ _AT_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 # `seed_enabled: False` 는 그 잡을 **꺼진 채** 심는다(이슈 #1102). 플러그인 잡처럼 실은
 # 관제소마다 돌면 안 되는 일(소유자의 배치 push 등)에 쓴다 — 켜는 것은 그 관제소 사람이
 # 화면에서 한다. 이것도 처음 심을 때 한 번뿐이라, 이미 심은 관제소의 켜짐·꺼짐은 그대로다.
+#
+# `push_path` 는 배치 push 잡만 두는 선택 칸이다(이슈 #20028) — 그 잡의 지시문이 미는 폴더다. 저장소 화면이 등록
+# 저장소의 폴더와 대어 「이 잡이 이 저장소를 미나」를 정한다(선언의 `push.job` 이 같아도 폴더가 다르면 남의 것이다).
+# 실행기는 읽지 않는다. 없으면 임자를 따지지 않는다.
 _CUT_GATE_EFFECT_PAYLOAD = (
     "관제소 이슈 #536 — 절단 보류 게이트(#535)가 실제로 이득인지 재라.\n"
     "\n"
@@ -868,6 +872,36 @@ def catalog_job_id(catalog_key):
     except Exception:                                       # noqa: BLE001
         return None
     return job["id"] if job else None
+
+
+def push_owner_path(catalog_key):
+    """배치 push 잡이 미는 폴더(카탈로그 `push_path`, 적힌 글자 그대로). 칸이 없거나 모르는 키면 빈 글 — 임자를 모른다."""
+    return (CATALOG.get(catalog_key) or {}).get("push_path") or ""
+
+
+def job_states(conn):
+    """잡 전부의 켜짐과 켜진 스케줄 글 — 저장소 화면이 한 번에 읽는 자리(이슈 #20028). **읽기만 한다.**
+
+    `{"catalog": {카탈로그 키: 상태}, "key": {잡 키: 상태}}`, 상태는 `{"enabled": bool, "when": 글}` 이다. `when` 은
+    `_sched_summary` 꼴이고 켜진 스케줄이 없으면 빈 글이다. 같은 카탈로그 키의 잡이 둘이면 먼저 선 것(id 작은 쪽)이다 —
+    `tracker.batch_job_by_key` 와 같다. 질의 둘이다(잡 수와 무관)."""
+    scheds = {}
+    for s in tracker.batch_schedules(conn):
+        if s.get("enabled", 1):
+            scheds.setdefault(s["job_id"], []).append(s)
+    out = {"catalog": {}, "key": {}}
+    for row in sorted(tracker.batch_jobs(conn), key=lambda r: r["id"]):
+        mine = scheds.get(row["id"])
+        st = {"enabled": bool(row["enabled"]), "when": _sched_summary(mine) if mine else ""}
+        out["key"][row["key"]] = st
+        if row.get("catalog_key"):
+            out["catalog"].setdefault(row["catalog_key"], st)
+    return out
+
+
+def when_text(when):
+    """선언 작업의 `Task.when`(`((요일, "HH:MM"), …)`) → `_sched_summary` 글. 비면 빈 글."""
+    return _sched_summary([{"dow": dow, "at": at} for dow, at in when]) if when else ""
 
 
 def catalog_sched_text(catalog_key):

@@ -4646,6 +4646,19 @@ def _held_verdict(conn, row):
     return h[0] if h else None
 
 
+def held_sweeper(rows, days=HELD_REPAIR_DAYS, now=None):
+    """보류된 실패 행을 `sweep_held_repairs` 가 아직 집는가 — 행을 받아 참·거짓을 내는 함수. 저장소 화면(`repo_state`)도 이것으로
+    「기다리면 관제소가 띄운다」를 정한다. `rows` 는 머지 요청 전부다(취소된 뒤 요청도 앞 보류를 끝낸다)."""
+    cutoff = ((now or dt.datetime.now()) - dt.timedelta(days=days)).isoformat(timespec="seconds")
+
+    def lane(r):
+        return _repo_key(r), r.get("branch"), r.get("executor") or ""
+    latest = {}
+    for r in rows:
+        latest[lane(r)] = max(latest.get(lane(r), 0), r["id"])
+    return lambda r: (r.get("updated") or "") >= cutoff and latest.get(lane(r), 0) <= r["id"]
+
+
 def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     """가드에 막혀 보류된 수리 세션을, 막던 세션이 끝난 뒤 한 번 다시 띄운다(이슈 #959).
 
@@ -4664,16 +4677,9 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     대상에서 빼므로 발사가 워크트리 없음·rc≠0 으로 실패해도 다시 시도하지 않는다(그 실패는
     `launch_repair` 가 사람에게 알린다). 가드를 못 물었으면 띄우지 않는다(fail-closed)."""
     out = {"relaunched": 0, "waiting": 0, "deferred": 0, "reasons": []}
-    cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(
-        timespec="seconds")
-    latest = {}
-    for r in tracker.merge_reqs(conn):
-        key = (_repo_key(r), r.get("branch"), r.get("executor") or "")
-        latest[key] = max(latest.get(key, 0), r["id"])
+    sweeps = held_sweeper(tracker.merge_reqs(conn), days)
     for row in reversed(tracker.merge_reqs(conn, state="failed")):
-        if (row.get("updated") or "") < cutoff:
-            continue
-        if latest.get((_repo_key(row), row.get("branch"), row.get("executor") or ""), 0) > row["id"]:
+        if not sweeps(row):
             continue
         held = _held(conn, row)
         if held is None:

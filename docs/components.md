@@ -403,6 +403,9 @@ bin/issue-followup <부모> "<제목>" [--body-file …] [--no-launch] [--outsid
 | `merge_progress.py` | **머지 진행 모델**(이슈 #1328)이다. 이슈 머지 띠(`issue_bands`)·「지금」 요청 줄(`now_bands`)·게이트 로그 보기(`gate_view`·`read_chunk`)가 읽는 자료를 낸다. 재료는 워커가 남기는 `merge_progress`·`merge_stage` 표다. 그림은 그리지 않는다. | 「`gate_stages.py`·`merge_progress.py`」 |
 | `statusline_merge.py` | **상태 줄 머지 칸 수집기**(이슈 #1862)다. 도는 머지 요청의 진행률 재료와 게이트 장비 부하(1분 loadavg ÷ 코어 · 게이트 몫 CPU)를 캐시 JSON(`$XDG_RUNTIME_DIR/claude-statusline-merge.json`) 하나에 쓰고, DB 에는 쓰지 않는다. 관제소 화면도 `read_cache` 로 읽는다 — 머지 큐 줄 판의 「장비」 부하(#2413 판 3, 신선도는 그리는 쪽이 `PREV_MAX_SEC` 로 가른다). 원격 게이트 장비 이름은 `remote_host_names`. | 모듈 머리말 |
 | `repos.py` | **저장소 등록부**(팀 콘솔 P1, 이슈 #1153)다. 표 `repo`·`executor_repo` 를 읽고 쓰는 곳이 이 파일 하나다. 등록·해제·기본 저장소, 실행기별 폴더 묶기(`bind`), 선언 읽기와 검증(`read_manifest`·`validate_manifest`), 폴더 신뢰(`trusted`), 탐침(`probe`), 머지 명세 조립(`spec_of`), 발사 자리 고르기(`launch_cwd` — 못 풀면 `NoLaunchRepo` 로 거절, 이슈 #1155)를 한다. 선언 작업을 읽을 검증된 사본(`manifest`)과 이슈가 속한 저장소 고르기(`repo_key_for`)도 여기다(이슈 #1155). `repo_key_for` 는 이슈 태그 `repo:<키>` 를 프로젝트·site 기본값보다 먼저 본다(이슈 #1709). 세션이 새로 등록하는 이슈에 그 태그를 정해 주는 것은 `resolve_new_repo` 다(이슈 #2005) — 부모나 묶인 이슈의 태그를 잇고, 못 정하면 `--repo` 를 묻는다. 등록이 0 이면 머지 저장소 행도 0 이다. | `repos.py` 절 |
+| `repo_state.py` | **저장소 판정**(이슈 #20028)이다. 등록된 저장소마다 세션·머지·push·배포·코드 가운데 무엇이 되고, 안 되면 왜이고 무엇을 하면 되는지를 낸다. `collect` 가 DB 와 파일에서 재료를 한 번에 모으고 `judge` 가 그 재료만으로 정한다. git 을 부르지 않고 DB 에 쓰지 않는다. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
+| `repos_page.py` | **`/repos` 저장소 화면**(이슈 #20028)이다. `repo_state` 의 판정을 행과 판으로 옮기기만 한다. 본문(`_content`)은 화면과 점검 답(`handle_check`, `POST /repos/check`)이 같이 쓴다. 스타일은 `web/repos.css`, 스크립트는 `web/repos.js`. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
+| `web/repos.js` | 저장소 화면 스크립트(이슈 #20028)다. 점검(한 곳, 모두)을 보내 그 행과 열린 판만 바꾸고, `#repo-<키>` 로 판을 열고, 판의 「명령 복사」를 클립보드에 담는다. `ui.ROWPANEL_JS` 뒤에 `ui.REPOS_JS` 로 실린다. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
 | `bin/repo` | **저장소 등록부 CLI**(이슈 #1153)다. `add`·`list`·`show`·`check`·`enable`·`disable`·`set-default`·`redirect` → `POST /api/repos/<동작>`(`console._post_api_repos` → `repos.handle_api`, 헤더 토큰, 응답 JSON). DB 를 열지 않는다. `disable` 은 행을 지우지 않는다. 종료 코드는 0 성공, 1 실패(`check` 는 선언이 정상이 아니어도 1), 2 인자 오류다. `bind <체크아웃 경로>` 는 `origin` 주소를 `owner/name` 으로 줄여 등록된 저장소를 찾고 그 뿌리를 `local` 실행기에 묶는다(옛 `bin/executor repo`, 이슈 #2294). | `repos.py` 절 |
 | `work.py` | **일 표와 내장 실행기**(팀 콘솔 P1, 이슈 #1153)다. `run(kind, payload)` 가 같은 프로세스에서 처리기를 직접 부르며 그 과정을 `work` 표에 적는다. 일 종류는 닫힌 목록(`KINDS`)이고 목록 밖이나 처리기 없는 종류는 `refused` 다. started 임대는 종류마다 길이를 받고(`lease_sec`), 결과를 모르게 된 일은 `uncertain` 으로 내려 재거나 사람이 푼다(`expire`·`orphan`·`open_rows`·`settle`, 이슈 #1155). | `work.py` 절 |
 | `repo_jobs.py` | **저장소 선언 작업 해석과 `command` 처리기**(팀 콘솔 P2, 이슈 #1155)다. 선언의 `[[jobs]]`·`[[on.merge]]`·`[[on.push]]` 를 `Task` 로 풀고(`tasks_of`·`find`, 요일은 `parse_dow`), `work` 의 `command` 일을 처리한다(`run_command`). 배치 표를 모른다. 행 만들기와 발사는 `batch.py` 가 한다. | `repo_jobs.py` 절 |
@@ -948,6 +951,11 @@ tracker 를 import 하지 않는다. 쿼리는 화면 한 장에 한 번이다(`
 - 화면 조각은 `SCREENS[<화면>] = fn(key, q)` 로 등록한다(`o`·`landing`·`changes`). 쪽은 `web/fetchpoll.js` 가
   `data-fetchpoll`·`data-since` 를 단 칸에서 받기 번호가 바뀐 뒤 조각을 갈아 끼우고 `wd:fetch-swapped` 를 쏜다.
 - 화면을 그리는 GET 이 `kick(key)` 로 열 때 받기를 띄운다.
+- 저장소 점검(`repos.check_now`, 이슈 #20028)은 `fetch(…, wait=초)` 로 부른다. 다른 받기가 쥔 잠금을 그만큼만 기다리고, 못 쥐면
+  `TimeoutError` 다. 기다리는 사이 그 받기가 성공했으면 다시 받지 않는다.
+- `miss(key)` 는 마지막 성공 뒤 첫 실패 시각과 그때 들고 있던 것을 받은 시각이다. 실패한 `git fetch` 는 `FETCH_HEAD` 를 비우고
+  끝나므로 빈 `FETCH_HEAD` 의 수정 시각은 받은 시각으로 치지 않는다. 못 받은 뒤 콘솔 밖에서 받았으면(`FETCH_HEAD` 가 첫 실패보다
+  새것이다) 못 받은 기록을 거기서 새로 센다.
 
 ## `codeseen.py`
 

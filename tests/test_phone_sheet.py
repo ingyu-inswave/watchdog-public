@@ -246,6 +246,15 @@ def test_pull_to_refresh_follows_the_screens_go_address():
     assert fire.index("[data-ptr-go]") < fire.index("location.reload()")
 
 
+def test_pull_can_press_a_screen_button_instead_of_reloading():
+    """당기면 화면이 단 단추를 누른다(`[data-ptr-press]`, 저장소 화면의 「모두 점검」 — 이슈 #20028). 그 화면만 당기는 터치를 먹는다:
+    안 먹으면 브라우저가 스크롤로 가져가 pointercancel 이 오고, 모든 화면에서 먹으면 스크롤이 이 처리기를 기다린다."""
+    fire = ui.SHEET_JS[ui.SHEET_JS.index("function ptrFire"):]
+    assert fire.index("[data-ptr-press]") < fire.index("[data-ptr-go]") and "press.click(); return;" in fire
+    eat = ui.SHEET_JS[ui.SHEET_JS.index("if (document.querySelector('[data-ptr-press]')) {"):][:260]
+    assert "if (pd && e.cancelable) e.preventDefault()" in eat and "passive: false" in eat
+
+
 # ── 패널(chrome=False)에서는 통째로 빠진다 ───────────────────────────────
 
 SHEET_MARKS = ('class="sheetscrim"', 'class="sheet"', 'class="edgeband"',
