@@ -26,6 +26,7 @@ enabled = ["google", "ntfy"]
 | `google` | OAuth 클라이언트를 만들고 동의를 받는다. [`plugins/google/README.md`](../plugins/google/README.md) |
 | `meetings` | 음성 인식 도구를 깐다. 폰 녹음을 가져오려면 `[plugins.meetings] phone_ssh` 를 적는다. [`plugins/meetings/MEETINGS.md`](../plugins/meetings/MEETINGS.md) |
 | `ntfy` | `[plugins.ntfy] server` 에 닿을 수 있는 ntfy 서버 주소를 적고, `[notify] sinks` 에 `"ntfy"` 를 더한다 |
+| `webpush` | 사람이 `WEB_PUSH` 범위 연계 API 토큰을 토큰 파일(기본 `~/.watchdog/webpush-token`, 권한 600)에 쓴다. `[plugins.webpush]` 에 서버·업무 ID·웹 앱 ID 를 적고, `[notify] sinks` 와 `[plugins] enabled` 에 `"webpush"` 를 더한다. 기기마다 `/webpush` 화면에서 구독한다. [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
 | `edgesquare` | 아래 「바깥 경로」를 적는다 |
 
 ### 바깥 경로

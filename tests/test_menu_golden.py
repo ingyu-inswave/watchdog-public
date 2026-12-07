@@ -32,6 +32,8 @@ HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/d
 # 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 한 줄이 「도구 모두」의 「세션」으로 선다.
 DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'),)}
 EXT_HOTKEY_DEFAULTS = {'ext:code': 'k'}
+# 글자 없이 서는 바로가기 칸 — 웹 푸시 플러그인의 `/webpush` 바로가기(이슈 #2406 W2, `reg.link`). `/keys` 에 미배정 칸으로 선다.
+EXT_UNASSIGNED = {'ext:webpush': ''}
 _CODE_LINK = '[[links]]\nid = "code"\nlabel = "code-server"\nurl = "/o"\nhotkey = "k"\n'
 
 _CODE = (
@@ -69,7 +71,7 @@ def test_subnav_is_unchanged(menus):
 def test_hotkey_defaults_are_unchanged(menus):
     assert menus["hotkeys"] == HOTKEY_DEFAULTS
     assert menus["ext"] == EXT_HOTKEY_DEFAULTS
-    assert menus["factory"] == {**HOTKEY_DEFAULTS, **EXT_HOTKEY_DEFAULTS}
+    assert menus["factory"] == {**HOTKEY_DEFAULTS, **EXT_HOTKEY_DEFAULTS, **EXT_UNASSIGNED}
 
 
 def test_group_is_nav_plus_subnav(menus):

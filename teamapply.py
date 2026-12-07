@@ -513,10 +513,12 @@ def run_after(conn, ctx):
                 notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}",
                                    issue_id=iid)
             elif kind == "notify_decision":
+                import batch
                 _, title, body, iid, did = item
-                pushed, _gate = notify.emit_detail("decision", title, body=body or title,
-                                                   url=f"{config.OPS_SVC_BASE}/decisions?d={did}", prio=4,
-                                                   issue_id=iid, tags=["compass"])
+                durl = f"{config.OPS_SVC_BASE}/decisions?d={did}"
+                pushed, _gate = notify.emit_detail("decision", title, body=body or title, url=durl, prio=4,
+                                                   issue_id=iid, tags=["compass"],
+                                                   actions=batch.new_decision_actions(conn, did, durl))
                 if pushed:
                     tracker.mark_decision_notified(conn, did)
         except Exception as exc:  # noqa: BLE001 — 커밋 뒤 부가 일이라 넣기를 되돌리지 않는다

@@ -624,6 +624,11 @@
    "marker": "관제소 · 설정",
    "status": 200
   },
+  "GET /sw.js [anon]": {
+   "ctype": "text/html",
+   "marker": "관제소 | 없는 경로",
+   "status": 404
+  },
   "GET /verdict [anon]": {
    "ctype": "",
    "location": "/issues",

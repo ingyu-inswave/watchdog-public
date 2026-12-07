@@ -1,0 +1,152 @@
+(function(){
+  /* 웹 푸시 구독(이슈 #2406 W2) — 웹 푸시 플러그인의 전 화면 스크립트. 화면 `/webpush` 의 카드(`#webpush-card`)가 있으면 상태 줄과
+     「구독」·「해지」·「시험 알림」 단추를 맡고, 어느 화면에서든 이미 구독한 기기면 같은 구독을 서버에 가끔 다시 올린다(끝점이 바뀌었을 수 있다 —
+     같은 기기 키는 서버가 갈아 끼운다). 앱을 열 때 원장에서 이미 거둔 알림이 기기에 떠 있으면 닫는다(W4).
+     서비스 워커는 콘솔의 고정 주소 `{접두}/sw.js`, 범위 `{접두}/` 다. 아이콘은 카드가 준 192px 앱 아이콘 자산 경로를 등록 쿼리로 넘긴다.
+     기기 난수(8자)는 이 브라우저 `localStorage` 에 둔다 — 기기 키는 서버가 `<접두>-<난수>` 로 짓는다. 남이 쓰는 키(409
+     `DEVICE_KEY_TAKEN`)면 난수를 새로 뽑아 한 번 더 시도한다. 브라우저는 팀 웹 푸시 서버에 닿지 않는다(모두 관제소 라우트). */
+  if (window.esqWebPush) return;
+  var B = window.WD_BASE || '';
+  var DEV = 'wd.webpush.device', LAST = 'wd.webpush.refreshed', REFRESH_MS = 6 * 3600 * 1000;
+
+  function sget(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function sset(k, v){ try { localStorage.setItem(k, v); } catch (e) { /* 못 둬도 돈다 */ } }
+  function sdel(k){ try { localStorage.removeItem(k); } catch (e) { /* 그대로 */ } }
+  function tok(){ var el = document.querySelector('[data-token]'); return el ? el.getAttribute('data-token') || '' : ''; }
+  function supported(){ return !!(window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window); }
+  function fresh(){
+    var a = new Uint8Array(8), s = '', abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    (window.crypto || {}).getRandomValues ? crypto.getRandomValues(a) : a.forEach(function(_, i){ a[i] = Math.random() * 256; });
+    for (var i = 0; i < a.length; i++) s += abc[a[i] % abc.length];
+    return s;
+  }
+  function device(make){ var d = sget(DEV); if (!d && make) { d = fresh(); sset(DEV, d); } return d || ''; }
+  function b64(s){
+    var pad = '='.repeat((4 - (s.length % 4)) % 4), raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, function(c){ return c.charCodeAt(0); });
+  }
+  /* 그 구독이 지금 공개키로 받은 것인가 — 브라우저가 키를 안 알려 주면 그렇다고 본다 */
+  function sameKey(sub, key){
+    var k = sub.options && sub.options.applicationServerKey;
+    if (!k) return true;
+    var a = new Uint8Array(k), b = b64(key);
+    return a.length === b.length && a.every(function(v, i){ return v === b[i]; });
+  }
+  async function post(path, fields){
+    var t = tok(), body = new URLSearchParams(fields || {});
+    body.set('token', t);
+    var r = await fetch(B + path, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                                   body: body.toString(), credentials: 'same-origin'});
+    var j = null;
+    try { j = await r.json(); } catch (e) { j = null; }
+    return j && typeof j === 'object' ? j : {ok: false, code: 'HTTP_' + r.status};
+  }
+  function reg(){ return navigator.serviceWorker.getRegistration(B + '/'); }
+  async function register(icon){
+    await navigator.serviceWorker.register(B + '/sw.js' + (icon ? '?icon=' + encodeURIComponent(icon) : ''), {scope: B + '/'});
+    return navigator.serviceWorker.ready;
+  }
+  async function current(){
+    var r = await reg();
+    return r ? r.pushManager.getSubscription() : null;
+  }
+  async function putSub(sub){
+    var j = await post('/webpush/subscribe', {device: device(true), sub: JSON.stringify(sub.toJSON())});
+    if (!j.ok && j.code === 'DEVICE_KEY_TAKEN') {
+      sset(DEV, fresh());
+      j = await post('/webpush/subscribe', {device: device(true), sub: JSON.stringify(sub.toJSON())});
+    }
+    if (j.ok) sset(LAST, String(Date.now()));
+    return j;
+  }
+
+  /* ── 화면 `/webpush` 카드 ── */
+  var card = document.getElementById('webpush-card');
+  function el(sel){ return card ? card.querySelector(sel) : null; }
+  function msg(t){ var m = el('[data-wp-msg]'); if (m) m.textContent = t || ''; }
+  async function paint(){
+    var s = el('[data-wp-state]');
+    if (!s) return;
+    var word;
+    if (!supported()) word = '지원 안 됨 — 이 브라우저(또는 보안 연결이 아닌 창)는 웹 푸시를 받을 수 없다';
+    else if (Notification.permission === 'denied') word = '권한 거절 — 브라우저 사이트 설정에서 알림을 허용해야 한다';
+    else {
+      var sub = null;
+      try { sub = await current(); } catch (e) { sub = null; }
+      var d = device(false);
+      word = sub && d ? '구독됨 · 기기 키 끝 ' + d.slice(-8) : '구독 안 됨';
+    }
+    s.textContent = word;
+  }
+  async function subscribe(){
+    if (!supported()) { msg('이 브라우저는 웹 푸시를 받을 수 없다'); return; }
+    if (await Notification.requestPermission() !== 'granted') { msg('알림 권한이 허용되지 않았다'); return; }
+    var r = await register(card ? card.getAttribute('data-icon') || '' : '');
+    var key = await fetch(B + '/webpush/key', {cache: 'no-store', credentials: 'same-origin'}).then(function(x){ return x.json(); })
+      .catch(function(){ return {ok: false, code: 'NETWORK'}; });
+    if (!key.ok) { msg('공개키를 못 받았다 — ' + (key.code || '?')); return; }
+    var sub = await r.pushManager.getSubscription();
+    if (sub && !sameKey(sub, key.publicKey)) { await sub.unsubscribe(); sub = null; }   /* 서버 키가 바뀌었다 — 옛 키 구독에는 알림이 안 온다 */
+    if (!sub) sub = await r.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64(key.publicKey)});
+    var j = await putSub(sub);
+    msg(j.ok ? (j.created ? '구독했다' : '구독을 갈아 끼웠다') : '구독 등록 실패 — ' + (j.code || '?'));
+  }
+  async function unsubscribe(){
+    var d = device(false);
+    if (d) {
+      var j = await post('/webpush/unsubscribe', {device: d});
+      if (!j.ok) { msg('서버 구독 해지 실패 — ' + (j.code || '?')); return; }
+    }
+    var sub = null;
+    try { sub = await current(); } catch (e) { sub = null; }
+    if (sub) await sub.unsubscribe();
+    sdel(LAST);
+    msg('해지했다');
+  }
+  async function testSend(){
+    var j = await post('/webpush/test', {});
+    msg(j.ok ? '시험 알림 접수 — eventId ' + j.eventId + ' · 받을 기기 ' + j.candidateCount
+             : '시험 알림 실패 — ' + (j.status ? 'HTTP ' + j.status + ' ' : '') + (j.code || '?'));
+  }
+  var ACTS = {sub: subscribe, unsub: unsubscribe, test: testSend};
+  function wire(){
+    if (!card) return;
+    card.addEventListener('click', function(e){
+      var b = e.target.closest ? e.target.closest('[data-wp-act]') : null;
+      var fn = b && ACTS[b.getAttribute('data-wp-act')];
+      if (!fn) return;
+      b.disabled = true;
+      fn().catch(function(x){ msg('오류 — ' + (x && x.message || x)); })
+        .then(function(){ b.disabled = false; return paint(); });
+    });
+    paint();
+    /* 이미 등록한 기기면 지금 아이콘 주소로 다시 등록해 둔다(배포로 자산 이름이 바뀌었을 수 있다) */
+    if (supported()) reg().then(function(r){ if (r) return register(card.getAttribute('data-icon') || ''); }).catch(function(){});
+  }
+
+  /* ── 어느 화면에서든 — 구독한 기기면 가끔 같은 구독을 다시 올린다 ── */
+  async function refresh(){
+    if (!supported() || Notification.permission !== 'granted' || !tok() || !device(false)) return;
+    if (Date.now() - (+sget(LAST) || 0) < REFRESH_MS) return;
+    var sub = await current();
+    if (sub) await putSub(sub);
+  }
+
+  /* ── 앱을 열 때 거두기(W4) — 기기에 떠 있는 관제소 알림(표지 `n<원장 id>`) 가운데 원장에서 이미 거둔 것을 닫는다.
+     푸시로 거두는 길(`closeTags`)은 다음 알림이 갈 때까지 기다리므로, 그 사이 화면을 열면 여기서 먼저 닫는다 ── */
+  async function closeResolved(){
+    if (!supported() || !tok()) return;
+    var r = await reg();
+    if (!r) return;
+    var shown = (await r.getNotifications()).filter(function(n){ return /^n\d+$/.test(n.tag || ''); });
+    if (!shown.length) return;
+    var j = await post('/webpush/resolved', {tags: shown.map(function(n){ return n.tag; }).join(',')});
+    var done = j.ok && Array.isArray(j.tags) ? j.tags : [];
+    shown.forEach(function(n){ if (done.indexOf(n.tag) >= 0) n.close(); });
+  }
+
+  window.esqWebPush = {B: B, paint: paint, post: post, current: current, reg: reg};
+  wire();
+  refresh().catch(function(){});
+  closeResolved().catch(function(){});
+})();

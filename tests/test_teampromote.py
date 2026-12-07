@@ -443,6 +443,26 @@ def test_detail_survives_preview_failure(tmp_path, monkeypatch, srv):
             assert code == 200 and "글 목록이 아니다" not in page
             code, card = c.get(f"/issues/{iid}/promotecard")
         assert code == 200 and "팀으로 올리기 카드를 그리지 못했다" in card and "글 목록이 아니다" in card
+        assert "personal_values" in card and "싣지 않았다" not in card
+        assert 'name="confirm" value="1"' not in card
+    finally:
+        conn.close()
+
+
+def test_card_says_undeployed_when_scrub_rules_missing(tmp_path, monkeypatch, srv):
+    """비밀 거름 규칙 파일이 없는 트리(배포 누락, 이슈 #20019) — 카드는 막힌 채로 배포를 가리키고, 개인 값 규칙·DB 를
+    가리키지 않는다. 확인 폼도 없다."""
+    import pubgate
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        monkeypatch.setattr(pubgate, "_SCRUB", [])
+        monkeypatch.setattr(pubgate, "HERE", str(tmp_path / "no-scrub"))
+        with LiveConsole() as c:
+            code, card = c.get(f"/issues/{iid}/promotecard")
+        assert code == 200 and "팀으로 올리기 카드를 그리지 못했다" in card
+        assert "비밀 거름 규칙 파일이 없다" in card and "싣지 않았다" in card
+        assert "personal_values" not in card and "DB 를" not in card
         assert 'name="confirm" value="1"' not in card
     finally:
         conn.close()

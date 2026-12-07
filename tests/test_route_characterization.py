@@ -160,6 +160,9 @@ ALLOW["GET /fragment/dash-tiles [anon]"] = (
     "#2348 판 4 — 오늘 조각 걷음", {"status": 404, "ctype": "text/html",
                                     "marker": "관제소 | 없는 주소다 — /fragment/dash-tiles radar 지금으로 search 검색"})
 
+# ── 이슈 #2406 W1: 서비스 워커 `/sw.js` 신설 — 들이기 전엔 404 였다(골든 값은 손으로 넣은 들이기 전 응답, `/sessions/talk` 선례) ──
+ALLOW["GET /sw.js [anon]"] = ("#2406 — 서비스 워커", {"status": 200, "ctype": "text/javascript"})
+
 # ── 이슈 #1400: 이슈 JSON 에 판에 정한 발사 옵션 두 칸(`launch_model`·`launch_effort`)이 든다 —
 # `bin/issue set --model --effort` 의 응답이 고친 값을 그대로 보여야 한다 ──
 # 이슈 #1556: 요건 칸 셋(`is_req`·`req_id`·`recipient`)도 든다 — `bin/issue-req list` 가 읽는다.
@@ -229,6 +232,8 @@ GET_PATHS = [
     "/issues/flow", "/issues/{id}/panel", "/merge/strip",
     # 이슈 #2348 — 대화 목록 조각. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sessions/talk",
+    # 이슈 #2406 W1 — 서비스 워커. 골든 값은 들이기 전 코드의 응답(404)이다
+    "/sw.js",
 ]
 
 # GET 인데 헤더 토큰으로 갈리는 경로 — 토큰 있음/없음 둘 다 잰다.

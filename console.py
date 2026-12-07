@@ -4507,6 +4507,15 @@ class Handler(BaseHTTPRequestHandler):
                 _log("GET", self.path,
                      bool(self.headers.get("X-Watchdog-Token")), 200)
                 return
+            elif u.path == "/sw.js":
+                # 서비스 워커(이슈 #2406 W1) — 고정 주소라야 한다(해시 자산 이름이면 배포마다 등록이 갈린다). 브라우저가
+                # 갱신을 매번 확인하게 no-cache. 토큰 없이 연다 — 등록 요청은 쿠키가 없을 수 있고, 본문에 비밀이 없다.
+                self._send_bytes(
+                    200, ui.SW_JS.encode(), "text/javascript; charset=utf-8",
+                    (("Cache-Control", "no-cache"),) + _NOSNIFF)
+                _log("GET", self.path,
+                     bool(self.headers.get("X-Watchdog-Token")), 200)
+                return
             elif u.path.startswith("/assets/"):
                 # 정적 자산(이슈 #356). MSR 아이콘 폰트와 셸 CSS·JS 가 같은
                 # 허용목록을 지난다 — **이름이 목록에 없으면 404 라** 경로를

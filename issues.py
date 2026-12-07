@@ -6994,7 +6994,7 @@ PROMOTE_HITS_MAX = 50                 # 카드가 보이는 걸린 자리 줄 �
 def _team_up_data(conn, iid, *, preview=False):
     """팀으로 올리기(이슈 #2294 판 C 3.6)의 상세 재료 — 합류하지 않은 콘솔이면 None(`teampromote` 를 싣지도 않는다).
     {"pending": `team_pending` 줄(사전) 또는 None, "offer": 카드를 낼 이슈인가, "preview": 카드 재료 또는 None,
-    "error": 재료를 못 읽은 까닭}. 카드는 올라갈 차례 줄이 없거나 막혔을(`held`) 때만 낸다 — 기다리는 줄은 동기화
+    "error": 재료를 못 읽은 까닭, "undeployed": 그 까닭이 배포에서 빠진 규칙 파일인가}. 카드는 올라갈 차례 줄이 없거나 막혔을(`held`) 때만 낸다 — 기다리는 줄은 동기화
     스레드가 사람 확인 없이 올린다.
 
     `preview` 가 거짓(상세 첫 그림)이면 `teampromote.preview` 를 부르지 않는다 — 리포트 본문(최대 8 MiB 씩)을 모두
@@ -7003,7 +7003,7 @@ def _team_up_data(conn, iid, *, preview=False):
     if tracker._teamsync(conn) is None:
         return None
     import teampromote   # 늦은 import — 합류한 콘솔에서만
-    out = {"pending": None, "offer": False, "preview": None, "error": ""}
+    out = {"pending": None, "offer": False, "preview": None, "error": "", "undeployed": False}
     try:
         pend = conn.execute("SELECT state, error, new_id FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
         out["pending"] = dict(pend) if pend is not None else None
@@ -7012,7 +7012,9 @@ def _team_up_data(conn, iid, *, preview=False):
             out["preview"] = teampromote.preview(conn, iid)
     except Exception as e:  # noqa: BLE001 — 규칙(site 의 개인 값 목록)·줄을 못 읽어도 상세는 선다(카드 자리에 까닭)
         print(f"[issues] 팀으로 올리기 재료 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
-        out["error"] = _exc_line(e)
+        import pubgate
+        out["undeployed"] = isinstance(e, pubgate.ScrubMissing)
+        out["error"] = str(e) if out["undeployed"] else _exc_line(e)
     return out
 
 
@@ -7044,10 +7046,12 @@ def _promote_card_html(token, iid, back, data):
     """「팀으로 올리기」 카드 한 장 — 재료 실패면 까닭 상자, 미리 보기가 없으면 빈 글. 걸린 자리는
     `PROMOTE_HITS_MAX` 줄까지 보이고 나머지는 「외 N건」 한 줄이다(머리 알약은 모든 수)."""
     if data["error"]:
+        fix = ("배포(설치)가 이 파일을 싣지 않았다. 관제소를 다시 배포하거나 설치한 뒤 다시 열어라."
+               if data.get("undeployed") else
+               "개인 값 규칙(site 의 migrate.personal_values)이나 DB 를 확인한 뒤 다시 열어라.")
         return ('<div class="card">'
-                + ui.alert("팀으로 올리기 카드를 그리지 못했다", data["error"],
-                           "아무것도 올리지 않았다 — 개인 값 규칙(site 의 migrate.personal_values)이나 "
-                           "DB 를 확인한 뒤 다시 열어라.") + '</div>')
+                + ui.alert("팀으로 올리기 카드를 그리지 못했다", data["error"], f"아무것도 올리지 않았다 — {fix}")
+                + '</div>')
     p = data["preview"]
     if p is None:
         return ""
@@ -10078,11 +10082,18 @@ def handle_log(iid, form):
         # 딥링크(이슈 #404) — 결정이 여럿인 이슈에서 알림이 이슈 화면만
         # 열면 사람이 어느 줄이 방금 온 건지 다시 찾아야 한다.
         try:
+            import batch     # 지연 import — batch 가 issues 를 함수 안에서 부른다(순환 없음)
+            durl = f"{OPS_SVC_BASE}/decisions?d={did}"
+            conn = tracker.connect()
+            try:
+                actions = batch.new_decision_actions(conn, did, durl)     # 보기 단추(이슈 #2406 W5)
+            finally:
+                conn.close()
             pushed, _gate = notify.emit_detail(
                 "decision", f"🧭 결정 필요: #{iid} {title}".strip(),
                 body=text[len(tracker.DECISION_PREFIX):].strip()[:300] or text,
-                url=f"{OPS_SVC_BASE}/decisions?d={did}", prio=4,
-                issue_id=iid, tags=["compass"])
+                url=durl, prio=4,
+                issue_id=iid, tags=["compass"], actions=actions)
             if pushed:
                 # **도달했을 때만** 박는다 — 조용시간에 막힌 알림으로 시각을
                 # 남기면 자는 동안 1시간 타이머가 돌아 아침에 다 확정돼 있다.

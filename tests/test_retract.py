@@ -400,9 +400,12 @@ def test_one_row_error_skips_only_that_row(conn, clears, monkeypatch):
     assert any("행 하나 고장" in ln for ln in lines)
 
 
-def test_any_enabled_clearer_success_counts_and_errors_are_contained(conn, monkeypatch):
+def test_all_enabled_clearers_must_succeed_and_errors_are_contained(conn, monkeypatch):
+    """켠 거두기 함수가 둘이면 둘 다 거둬야 거둔 것이다(이슈 #2406) — 하나(ntfy)가 실패하면 다음 tick 이 다시 쏜다. 앞 행에서
+    실패해 이번 쓸기에서 빠진 발송처가 있으면 뒤 행도 거둔 것으로 적지 않는다."""
     _start(conn, 0)
-    row = _answered_decision(conn)
+    rows = [_answered_decision(conn) for _ in range(2)]
+    seqs = [f"n{r['id']}" for r in rows]
     calls = []
 
     def boom(seq):
@@ -410,7 +413,10 @@ def test_any_enabled_clearer_success_counts_and_errors_are_contained(conn, monke
     monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "a,b,discord")
     monkeypatch.setattr(notify, "_CLEARERS", {"a": boom, "b": lambda seq: calls.append(seq) or True})
     retract.sweep(conn, now=NOW, agents_state={})
-    assert calls == [f"n{row['id']}"] and _cleared(conn, row["id"]) == NOW
+    assert calls == seqs and all(_cleared(conn, r["id"]) is None for r in rows)
+    monkeypatch.setattr(notify, "_CLEARERS", {"a": lambda seq: True, "b": lambda seq: calls.append(seq) or True})
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert calls == seqs * 2 and all(_cleared(conn, r["id"]) == NOW for r in rows)
 
 
 def test_sweep_reads_agents_state_file_when_not_given(conn, clears, monkeypatch, tmp_path):

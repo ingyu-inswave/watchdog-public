@@ -626,11 +626,13 @@ def _plain_console(monkeypatch):
 # #20007 판 4 작업 1(네 목록의 거른 행 숨김·칸 감싸개 `.fbox-bar` — shell.css, 나눠 싣는 목록 엔진 `paged`·`eng.url` 글자 꼴 — 인라인
 # filterbox.js)이 세 화면을 다시 찍었다 — 6d217bc 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 인라인
 # 스크립트뿐임을 견줘 확인했다.
+# #2406 웹 푸시 플러그인(발행본 꼴에 새로 듦 — 드로어 「바로가기」 머리와 「웹 푸시」 링크, 플러그인 스크립트 한 줄)이 세 화면을 다시
+# 찍었다 — 1b05ed9 사본이 앞 지문과 같고, 차이가 그 두 조각뿐임을 견줘 확인했다(#20019 머지 게이트 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "60db55889aef8f0b1ff7f2d64c25af0fb1e11abde0599adccdc6b8c787453cd3"),
-    "/issues": (200, "679fc05458137364f2ce7cb4d50b6840521ab93ecacd583c6778a3d2664e932b"),
-    "/settings": (200, "ff8d846e157fc71814cd2b1cb43815a395ca0a36486c83e6a95f0e78bb7a7337"),
+    "/": (200, "036944cd812c85c6f5b4821123ad36f29ee8592fc7ed9a106b067a25370cab31"),
+    "/issues": (200, "f09806d1265d7bcc993ba324d1e12848ff175dbe6ed839f2b94d448a8f1c79a2"),
+    "/settings": (200, "5f428769168fd4172abb40d3ca8ed26d1b94d2158a8dac43b502c5e5daadebee"),
 }
 
 

@@ -70,7 +70,10 @@ def validate(mapping, keep_empty=()):
     """[(path, 이유)] — 비면 통과. mapping 은 path→글자(빈 문자열은 미배정).
     slots() 밖의 경로는 안 본다. 중복은 **양쪽** 경로가 오류에 실린다.
     `keep_empty` 의 경로는 빈 글자를 받는다 — 적재가 비워 둔 칸(load 의 「선점됐으면 미배정」)이다.
-    그 칸까지 미배정으로 거절하면 화면이 늘어난 사람은 켬/끔조차 저장 못 한다(#1434)."""
+    그 칸까지 미배정으로 거절하면 화면이 늘어난 사람은 켬/끔조차 저장 못 한다(#1434).
+    공장값이 없는 칸(글자 없이 등록한 바로가기 — `reg.link` 의 hotkey 생략)의 빈 글자도 받는다 — 거절하면 그 칸에
+    글자를 줬던 사람의 「공장값으로」가 막힌다."""
+    fac = factory()
     label = {p: l for p, l, _g in slots()}
     holders = {}
     for p, _l, _g in slots():
@@ -81,7 +84,7 @@ def validate(mapping, keep_empty=()):
     for p, _l, _g in slots():
         ch = mapping.get(p, "")
         if ch == "":
-            if p not in keep_empty:
+            if p not in keep_empty and fac[p]:
                 errors.append((p, "미배정"))
             continue
         if not HK_RE.match(ch):

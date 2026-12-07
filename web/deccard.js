@@ -129,8 +129,14 @@
     if (o.locked) return 'lock';
     return c === 'd' ? 'prop' : c;
   }
+  /* 여는 주소 조각(판단 9, 이슈 #2406 W5) — `#dec`·`#dec-<id>`·`#dec-<id>-o<보기 번호>`(알림 단추가 그 보기를 미리 고른 채 연다).
+     돌려줌: {did(''이면 첫 열린 결정), o(보기 번호, 없으면 0)} 또는 null(결정 카드 주소가 아니다) */
+  function hashOf(h){
+    var m = /^#dec(?:-(\d+)(?:-o(\d{1,3}))?)?$/.exec(h || '');
+    return m ? {did: m[1] || '', o: m[2] ? +m[2] : 0} : null;
+  }
   window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, bulkOf: bulkOf,
-                       wordOf: wordOf, keyOf: keyOf};
+                       wordOf: wordOf, keyOf: keyOf, hashOf: hashOf};
 
   /* ── 화면 ── */
   var root = document.getElementById ? document.getElementById('sessionchat') : null;
@@ -520,7 +526,7 @@
     if (dd) dd.textContent = done ? ' · ' + all.length + '건 중 ' + done + '건 답함' : '';
   }
   function clearHash(){
-    try { if (/^#dec(-\d+)?$/.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search); } catch (x) {}
+    try { if (hashOf(location.hash)) history.replaceState(history.state, '', location.pathname + location.search); } catch (x) {}
   }
 
   /* ── 펴기·접기(판단 9·10·45) ── */
@@ -617,14 +623,31 @@
       then(adopt(html));
     }).catch(function(){ fetching = false; then(null); });
   }
-  /* 연다 — want: 결정 id(`#dec-<id>`·흐름 줄) 또는 ''(첫 열린 결정), explicit: 사람이 눌렀다(질문 카드가 있으면 알림 줄) */
-  function openCard(want, explicit){
+  /* 알림 단추로 온 보기(이슈 #2406 W5, `#dec-<id>-o<n>`) — 그 보기를 미리 고른다. 답은 보내지 않는다(사람이 한 번 더 누른다).
+     사람이 이미 이 결정의 보기를 만졌거나 그 번호의 보기가 없으면(묶음 결정·범위 밖) 손대지 않는다. 고르는 규칙은 보기를 손으로
+     눌렀을 때(`change`)와 같다 — 현 상태 유지 상자와 다른 보기는 함께 켜지지 않는다 */
+  function preselect(did, o){
+    var a = artOf(did);
+    if (!o || !isOpen(a) || st(did).touched) return;
+    var rs = $$('input[type=radio]', a);
+    var t = rs.filter(function(r){ return (r.name === 'd' + did + '_opt' || r.name === 'd' + did + '_sq') && r.value === String(o); })[0];
+    if (!t) return;
+    var sq = /_sq$/.test(t.name);
+    rs.forEach(function(r){ if (r !== t && r.checked && (sq || /_sq$/.test(r.name))) r.checked = false; });
+    t.checked = true;
+    st(did).touched = true;
+    keepSel(a); store();
+  }
+  /* 연다 — want: 결정 id(`#dec-<id>`·흐름 줄) 또는 ''(첫 열린 결정), explicit: 사람이 눌렀다(질문 카드가 있으면 알림 줄),
+     o: 미리 고를 보기 번호(알림 단추 — 없으면 0) */
+  function openCard(want, explicit, o){
     if (fetching) return;
     refetch(function(ok){
       if (ok === false) return;
       if (ok === null && !card) return;           /* 못 받았고 그려 둔 카드도 없다 */
       var did = pickDid(want);
       if (!did) { allDone(lastN, card ? card.getAttribute('data-word') || '' : ''); return; }
+      if (o && String(did) === String(want)) preselect(did, o);
       show(did);
       /* 질문 카드가 서 있으면 질문 카드가 먼저(판단 10) — 주소로 온 것은 띠로 두고, 사람이 누른 것은 펴되 알림 줄을 단다 */
       if (cqUp && !explicit && !anyDraft()) { band(); return; }
@@ -632,10 +655,7 @@
       unfold(explicit);
     });
   }
-  function hashDid(){
-    var m = /^#dec(?:-(\d+))?$/.exec(location.hash || '');
-    return m ? {did: m[1] || ''} : null;
-  }
+  function hashDid(){ return hashOf(location.hash); }
 
   /* ── 그림 더하기(판단 22) ── */
   function add(list){
@@ -1136,7 +1156,7 @@
     if (open) paint();
   }
   if (midslot && window.MutationObserver) new MutationObserver(watchCq).observe(midslot, {childList: true, subtree: true});
-  window.addEventListener('hashchange', function(){ var h = hashDid(); if (h) openCard(h.did, false); });
+  window.addEventListener('hashchange', function(){ var h = hashDid(); if (h) openCard(h.did, false, h.o); });
 
   /* 처음 — 페이지가 그린 카드를 잡고, `#dec`·`#dec-<id>` 로 왔으면 편다 */
   card = slotEl.querySelector('section.dc');
@@ -1144,5 +1164,5 @@
   loadImgs();
   watchCq();
   var h0 = hashDid();
-  if (h0) openCard(h0.did, false);
+  if (h0) openCard(h0.did, false, h0.o);
 })();

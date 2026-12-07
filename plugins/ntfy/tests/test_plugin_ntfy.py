@@ -42,6 +42,19 @@ def test_send_note_view_action_on_note_url_also_sets_body_tap(monkeypatch):
     assert "click" not in sent[1] and sent[1]["actions"] == other
 
 
+def test_send_note_keeps_body_tap_with_decision_option_buttons(monkeypatch):
+    """결정 알림의 보기 단추(이슈 #2406 W5, `batch._decision_actions`) — 앞 두 보기 + 셋째 「결정 열기」(note 주소)라 몸통 탭이
+    선다. 단추 셋이 ntfy 상한(3) 안이다."""
+    import batch
+    url = "https://x/decisions?d=7"
+    acts = batch._decision_actions({"body": "b", "title": "t", "default_note": "", "default_opt": None,
+                                    "options": '["가", "나"]'}, url)
+    sent = []
+    monkeypatch.setattr(publish, "publish", lambda p, **kw: sent.append(p) or True)
+    assert publish.send_note({"title": "t", "body": "b", "url": url, "prio": 4, "tags": [], "actions": acts})
+    assert sent[0]["click"] == url and sent[0]["actions"] == acts
+
+
 def test_send_note_carries_sequence_id_from_note(monkeypatch):
     """표지(이슈 #2354) — note 의 `seq` 가 payload `sequence_id` 가 된다. 거두기(`clear`)가 그 값으로 가리킨다.
     `seq` 가 없으면 키도 없다(서버가 제 id 를 매긴다)."""

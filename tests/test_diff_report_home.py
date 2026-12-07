@@ -108,7 +108,7 @@ def test_deploy_copies_diff_report(tmp_path):
     dst.mkdir()
     for n in ("diff_report.py", "proof.py", "test_diff_report.py"):
         (src / "diff-report" / n).write_text(f"# {n}\n", encoding="utf-8")
-    (src / "diff-report" / "capture").write_text("# 실행 파일은 배포 집합 밖\n", encoding="utf-8")
+    (src / "diff-report" / "capture").write_text("# 이 블록 밖 — capture 는 path-files-list 가 싣는다\n", encoding="utf-8")
     r = _run_blocks(src, dst)
     assert r.returncode == 0, r.stderr
     assert sorted(os.listdir(dst / "diff-report")) == ["diff_report.py", "proof.py"]
@@ -125,7 +125,7 @@ def test_deploy_counts_diff_report_drift_and_residue():
     """diff-report 만 고친 머지도 배포로 세고(드리프트), 배포 사본에만 남은 diff-report 모듈은 잔재로 본다."""
     with open(SCRIPT, encoding="utf-8") as f:
         body = "\n".join(s for s in f.read().splitlines() if not s.lstrip().startswith("#"))
-    i = body.index('for f in "${drfiles[@]}"; do')
+    i = body.index('for f in "${drfiles[@]}" "${path_files[@]}"; do')
     assert body.index("changed=0") < i < body.index('if [ "$changed" -eq 0 ]')
     assert 'echo "갱신: $f"' in body[i:body.index("done", i)]
     residue = _block("residue-scan")

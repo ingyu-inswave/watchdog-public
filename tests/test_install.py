@@ -27,6 +27,7 @@ import tomllib
 
 import pytest
 import release
+import runtime_paths
 from team_server import ServerProc
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -242,8 +243,12 @@ def test_install_copies_cli_bin(installed):
         assert os.access(dst / rel, os.X_OK), rel
     for rel in ("diff-report/capture.mjs", "diff-report/proof.py", "console.py", "CLAUDE.md",
                 "claude-plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-                "systemd/console.service.in", "web/shell.css", "docs/deploy.md", "prompts"):
+                "systemd/console.service.in", "web/shell.css", "docs/deploy.md", "prompts",
+                "secret-scrub/scrub.py"):
         assert (dst / rel).exists(), rel
+    # 코드가 경로로 읽는 파일이 설치본에 다 있다(이슈 #20019) — 비밀 거름 규칙이 빠지면 「팀으로 올리기」 카드가 안 선다
+    # `server/` 는 뺀다 — 팀 서버는 배포 사본을 거치지 않고 저장소 트리에서 돈다(docs/deploy.md 「서버 모듈」).
+    assert runtime_paths.missing(HERE, str(dst), skip=("server/systemd",)) == []
     # 저장소 트리를 원본으로 삼는 둘은 배포 사본에 가지 않는다. 개인 플러그인 사본·lib 도 없다.
     for name in ("deploy-console", "install", "publish", "claude-test", "regen-msr-subset"):
         assert not (dst / "bin" / name).exists(), name
@@ -400,7 +405,7 @@ def test_install_loads_existing_deploy_fences():
     names = set(re.findall(r"\b(?:load_fence|run_fence) ([a-z][a-z-]*)", src))
     names |= set(re.findall(r"run_fence claude-plugin ([a-z-]+)", src))
     assert {"deploy-files", "static-assets", "diff-report-list", "residue-scan", "web-swap", "plugins-copy",
-            "diff-report-copy", "core-copy", "residue-rm", "watchdog-link", "claude-plugin",
+            "diff-report-copy", "path-files-list", "path-files-copy", "core-copy", "residue-rm", "watchdog-link", "claude-plugin",
             "plugin-register"} <= names
     lines = [s.strip() for s in open(DEPLOY, encoding="utf-8").read().splitlines()]
     for n in names:

@@ -126,6 +126,7 @@
 | `keytable.py` | **키 표 하나**(이슈 #2345 판단 18)다. 키 설명이 세 곳(`helpRows`·`keys_page.FIXED`·`_keyActs.keys`)에 따로 적혀 어긋나던 것을 한 표로 모았다. `/keys` 고정 키(`keys_page.FIXED = fixed_rows()`)가 서버에서 읽고, `ui` 가 `as_json()` 을 키 자산 앞에 `window._WDKEYS=…;` 로 실어 `?` 겹침·툴팁 끝 키가 같은 표를 읽는다. 자료만 든다(`ui` 를 import 하지 않는다). | `keytable.py` 절 |
 | `web/kbdbase.js` | **늘 실리는 키 바탕**(이슈 #2345 판단 26·27·28)이다. 단축키를 꺼도 남아야 하는 키 — 글 칸·거르기 칸의 Esc 복귀, 거르기 칸(`[data-wd-filter]`) 안 ↓·Enter, `a.kjump` — 와 그것이 쓰는 행 모집단(`ROWSEL`·`rowEntry`·`rows` …)을 든다. 셸 번들(`SHELL_JS_PARTS`) 끝 조각 `ui.KBDBASE_JS` 라 키 자산보다 먼저 돌고, `keys.js` 는 모집단을 `window._kb0` 에서 받는다. | `web/kbdbase.js` 절 |
 | `web/fresh.js` | **화면 신선도 스크립트**(이슈 #20004)다. 셸 번들(`SHELL_JS_PARTS`) **맨 끝** 조각 `ui.FRESH_JS` 라 `ui.page` 를 쓰는 모든 화면에 실린다. 뒤로가기·탭 복귀 다시 받기, 보이고 포커스가 있는 위층 창의 `GET /fresh` 긴 대기, 바쁜 화면의 「새 변경 있음」 줄, `data-stay` 폼·`data-sheet` 링크, 입력 표지(「답함 · 보내는 중」·「저장됨」)와 다른 탭 알약을 맡는다. | 「화면 신선도 감시기」 절 · [`console-screens.md`](console-screens.md) 「신선도 규칙」 |
+| `web/sw.js` | **서비스 워커**(이슈 #2406 W1)다. 화면에 싣지 않고 콘솔이 고정 주소 `{접두}/sw.js` 로 낸다(`ui.SW_JS`, `text/javascript`·`no-cache`·토큰 없음 — 해시 자산 이름이면 배포마다 등록이 갈린다). 등록 범위는 `{접두}/` 이고 등록은 웹 푸시 플러그인 화면 스크립트가 한다. push 평문을 못 읽어도 알림은 늘 띄우고, `closeTags` 의 알림을 먼저 닫고, 탭·단추는 같은 출처 창을 옮기거나 새 창을 연다. 관측은 `{접두}/webpush/event` 에 GET 한 줄이다(서비스 워커엔 콘솔 토큰이 없다). 아이콘은 등록 쿼리 `icon`(같은 출처 `/assets/` 경로만)에서 받는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
 | `palette.py` | 검색 창의 0층 자료와 옛 팔레트 자료(이슈 #780 → #1409)다. `GET /palette/items` 가 세 가지를 토큰 없는 JSON 으로 낸다. 화면 목록(`hotkeys.screens()` 순서, 배정 글자), 열린 이슈(open, doing, hold 를 /issues 정렬로, 보관분 제외), 번호 문법(`jump` 키, `jump.palette_patterns()` 가 준 정규식 원문)이다. `GET /search/layer0`(`layer0`, `no-store`)은 거기에 그 사람의 최근 연 것 50·최근 찾은 말 5·고름 사본을 더한다 — 창이 페이지 로드 뒤 한가할 때 한 번 받아 첫 글자부터 네트워크 없이 그린다. Ctrl+K 팔레트 창은 #1409 에서 걷었고 `web/palette.js` 는 검색 창 「동작」의 재료(이 행·이 화면의 버튼 모으기와 누르기)만 든다. keys 에셋에 이어 붙어 단축키를 켰을 때만 실린다. | [`console-screens.md`](console-screens.md) 「입구는 창 하나다」 |
 | `jump.py` | 번호 주소 해석기(이슈 #835)다. `PATTERNS` 표가 문법의 정본이고 팔레트 스크립트가 받는 정규식도 여기서 나온다. `resolve` 는 실제로 있는 대상만 `Target` 으로 낸다. 곧장 이동할지의 판정은 `_direct` 한 식이고, 화면들은 `lookup` 으로, 연결을 쥔 호출부는 `unique` 로 그 식에 닿는다. 부르는 자리는 `/go`, `/issues`, `/search` 와 `/search/hits`, `/palette/items` 다. | 없음 |
 | `icon_scan.py` | MSR 아이콘 이름 추출 규칙 **한 벌**이다. 재생성 스크립트와 테스트 게이트가 공유한다. 폰트가 가진 ligature 도 읽는다. | [`icons.md`](icons.md) |
@@ -460,6 +461,16 @@ bin/merge-status [--state S|open] [--issue N] [--repo K] [--all] [--json]
 | `plugins/ntfy/plugin.py` | **ntfy 플러그인 등록**(이슈 #949)이다. `register(reg)` 가 `reg.sink("ntfy", publish.send_note)` 하나만 등록한다. `publish.py`(발행 주소 `NTFY_BASE`, 환경변수 `WATCHDOG_NTFY`, 없으면 site.toml `[plugins.ntfy] server` — 비면 발행하지 않는다)와 `topics.py` 는 이 디렉터리에 있다. 콘솔 밖 프로세스는 `plugin_registry.load_headless(("sinks", …))` 로 같은 발송처를 얻는다. 폰 명령 채널의 회신은 `notify.sink("ntfy")` 로 이 함수를 직접 부른다. 켜는 값은 사이트 설정 `[notify] sinks` 이고, 유닛 일곱은 아직 같은 값을 `Environment=WATCHDOG_NOTIFY_SINKS=ntfy` 로도 준다(판 D 가 걷는다). | [`ntfy-channel.md`](ntfy-channel.md) |
 | `plugins/ntfy/publish.py` | ntfy 발행과 알림 발송처 `ntfy` 다. `send_note` 는 note 를 payload 로 바꾸고 note 의 `actions` 를 단추로 싣는다(`plugins/ntfy/plugin.py` 가 등록). **발행 실패 시 대체 경로는 없다.** 옛 `fallback_tts` 는 2026-08-11 에 제거했다. | [`ntfy-channel.md`](ntfy-channel.md) |
 | `plugins/ntfy/topics.py` | ntfy 발행 토픽(`TOPICS`: ask, watch)과 구독 URL 헬퍼다. 폰 명령 토픽 `claude-cmd` 는 home 이 구독만 하므로 `homeconf.CMD_URL` 에 있다. | [`ntfy-channel.md`](ntfy-channel.md) |
+
+#### webpush
+
+| 파일 | 책임 | 상세 |
+|---|---|---|
+| `plugins/webpush/plugin.py` | **웹 푸시 플러그인 등록**(이슈 #2406)이다. 화면 `/webpush`, 공개키·구독·해지·시험·거둔 표지 길, 관측 `GET /webpush/event`, 발송처 `webpush` 와 거두기 함수, 전 화면 스크립트 `webpush.js`, 드로어 바로가기 「웹 푸시」를 건다. 콘솔 밖 프로세스가 `load_headless` 로 발송처를 얻으므로 화면 모듈(`ui`)은 함수 안에서만 싣는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `plugins/webpush/wpapi.py` | 설정(`[plugins.webpush]`, env `WATCHDOG_WEBPUSH_<키>` 가 이긴다 — 부를 때 읽는다)과 팀 웹 푸시 서버 호출이다. 토큰은 부를 때마다 파일에서 읽고 머리 `X-ESQ-Api-Token` 으로만 싣는다. 모든 호출에 `edgeAppId`·`webAppId` 를 싣고 리다이렉트는 따르지 않는다. 결과는 `{status, code, data}`(status 0 = 못 불렀다 — `NO_CONFIG`·`NO_TOKEN`·`UNREACHABLE`). | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `plugins/webpush/wppage.py` | `/webpush` 화면과 브라우저가 부르는 길이다. 기기 키는 `<접두>-<브라우저 난수>` 로 서버가 짓고, 응답은 `{ok, code, …}` 만 싣는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `plugins/webpush/wpsend.py` | 발송처 `webpush`(note → 서버 `send` 몸통, 길이·제어 문자·주소·단추·평문 3993바이트 예산), 거두기 대기열(`~/.watchdog/webpush-close.json`, `flock`, 다음 발송의 `closeTags`), 원장 거둔 표지 조회, 관측 로그(`~/.watchdog/webpush-events.log`)다. 발송처는 원장 실패 사유 칸을 못 쓰므로 실패는 stderr 에 `HTTP <상태> <코드>` 로 남긴다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `plugins/webpush/web/webpush.js` | 전 화면 스크립트다. `/webpush` 카드의 구독·해지·시험 알림, 구독한 기기의 구독 다시 올리기, 앱 열 때 거둔 알림 닫기를 맡는다. | [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
 
 #### google
 

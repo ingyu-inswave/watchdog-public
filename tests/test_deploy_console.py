@@ -14,7 +14,11 @@ import re
 import shutil
 import subprocess
 
+import sys
+
 import pytest
+
+import runtime_paths
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "bin", "deploy-console")
@@ -230,6 +234,7 @@ GOLDEN = {
         "home/deploy/docs/",
         "home/deploy/plugins/",
         "home/deploy/prompts/",
+        "home/deploy/secret-scrub/",
         "home/deploy/web/",
     ],
 }
@@ -507,11 +512,11 @@ def test_successful_deploy_rerun_stays_unchanged(tmp_path, wd_template, tls_pki)
 
 
 def test_pending_marker_is_not_residue():
-    """미완 표식은 배포 사본 맨 위의 파일이다 — 잔재 검사(최상위 *.py·assets·diff-report, 옛 lib/)의 그물에 안 걸리는 이름이다."""
+    """미완 표식은 배포 사본 맨 위의 파일이다 — 잔재 검사(최상위 *.py·assets·diff-report·secret-scrub, 옛 lib/)의 그물에 안 걸리는 이름이다."""
     assert re.search(r'^deploy_pending="\$DST/DEPLOYED_FROM\.pending"$', SCRIPT_TEXT, re.M)
     scan = SCRIPT_TEXT[SCRIPT_TEXT.index("# >>> residue-scan"):SCRIPT_TEXT.index("# <<< residue-scan")]
     globs = re.findall(r'for g in "\$DST"/(\S+);', scan)
-    assert globs == ["*.py", "assets/*", "diff-report/*.py"], globs
+    assert globs == ["*.py", "assets/*", "diff-report/*.py", "secret-scrub/*"], globs
 
 
 def test_deployed_from_not_written_outside_git(tmp_path, wd_template, tls_pki):
@@ -612,3 +617,49 @@ def test_bad_installed_site_is_replaced_and_deploy_completes(tmp_path, wd_templa
     assert f"갱신: {installed}" in r.stdout and "Traceback" not in r.stderr
     assert installed.read_text(encoding="utf-8") == (box.personal / "site.toml").read_text(encoding="utf-8")
     assert r.stdout.splitlines()[-1].startswith("배포 완료")
+
+
+# ── 코드가 경로로 읽는 파일(이슈 #20019) ──────────────────────────────────────────────
+
+def _py_in(box, code):
+    """배포 사본을 작업 디렉터리로 파이썬 한 줄 — 원본 트리가 `sys.path` 에 없다."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "OPS_SVC_", "PYTHONPATH"))}
+    env.update(HOME=str(box.home), PYTHONDONTWRITEBYTECODE="1")
+    return subprocess.run([sys.executable, "-c", code], cwd=str(box.dst), env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_deployed_copy_has_every_file_read_by_path(tmp_path, wd_template, tls_pki):
+    """배포 사본의 코드가 제 트리에서 경로로 읽는 파일이 모두 실린다. 비밀 거름 규칙이 빠져 「팀으로 올리기」 카드가 안
+    그려졌고, 화면 마킹이 부르는 `capture` 도 빠져 있었다. `bin` 은 뺀다 — 사용자 머신은 `[paths] cli_bin` 이 저장소다."""
+    box = _personal_box(tmp_path, wd_template, tls_pki)
+    r = box.run(rules=box.rules("https://192.0.2.8:8097"))
+    assert r.returncode == 0, r.stderr
+    assert runtime_paths.missing(str(box.wd), str(box.dst), skip=("bin",)) == []
+    r = _py_in(box, "import os, pubgate, migrate; print(os.path.realpath(pubgate.scrub_module().__file__));"
+                    " print(sum(n.startswith('secret') for n, _ in migrate.text_rules(identity=[], personal=[])))")
+    assert r.returncode == 0, r.stderr
+    path, n = r.stdout.split()
+    assert path == os.path.realpath(box.dst / "secret-scrub" / "scrub.py") and int(n) > 0
+    r = _py_in(box, "import subprocess, sys, sessionchat;"
+                    " sys.exit(subprocess.run([sys.executable, sessionchat.CAPTURE, 'shot', '--help']).returncode)")
+    assert r.returncode == 0 and "--trust-spki" in r.stdout, r.stderr
+    assert sorted(os.listdir(box.dst / "secret-scrub")) == ["scrub.py"]      # 시험과 문서는 싣지 않는다
+
+
+def test_path_file_drift_and_residue(tmp_path, wd_template, tls_pki):
+    """경로로 읽는 파일 하나만 바뀌거나 빠져도 「변경 없음」으로 끝나지 않고, 원본에 없으면 배포가 쓰기 전에 선다."""
+    box = _personal_box(tmp_path, wd_template, tls_pki)
+    rules = box.rules("https://192.0.2.8:8097")
+    assert box.run(rules=rules).returncode == 0
+    for rel in ("secret-scrub/scrub.py", "diff-report/capture", "diff-report/capture.mjs"):
+        want = (box.wd / rel).read_bytes()
+        (box.dst / rel).unlink()
+        r = box.run(rules=rules)
+        assert r.returncode == 0 and f"갱신: {rel}" in r.stdout, (rel, r.stdout, r.stderr)
+        assert (box.dst / rel).read_bytes() == want
+    r = box.run(rules=rules)
+    assert r.returncode == 0 and "변경 없음 — 복사·재시작 생략" in r.stdout, r.stdout
+    (box.wd / "secret-scrub" / "scrub.py").unlink()
+    r = box.run(rules=rules)
+    assert r.returncode == 1 and "secret-scrub/scrub.py" in r.stderr
+    assert (box.dst / "secret-scrub" / "scrub.py").is_file()

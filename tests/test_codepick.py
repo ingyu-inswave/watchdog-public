@@ -201,8 +201,9 @@ def test_code_server_is_a_drawer_shortcut_to_the_picker(boot_cache):
 def test_drawer_ext_links_carry_data_hk(boot_cache):
     html = ui.drawer("/")
     for lid, _label, url in ui.EXT_LINKS:
-        ch = ui.EXT_HOTKEY_DEFAULTS[ui.ext_key(lid)]
-        assert f'href="{url}" target="_blank" rel="noopener" data-hk="{ch}"' in html
+        ch = ui.EXT_HOTKEY_DEFAULTS.get(ui.ext_key(lid), "")
+        hk = f' data-hk="{ch}"' if ch else ""       # 글자 없이 등록한 바로가기는 링크만 선다
+        assert f'href="{url}" target="_blank" rel="noopener"{hk}>' in html
 
 
 def test_ext_letters_are_unique_against_screens():

@@ -307,10 +307,16 @@ def plugin_dirs_outside_team(root, team=None):
 _SCRUB = []
 
 
+class ScrubMissing(FileNotFoundError):
+    """비밀 거름 규칙 파일이 이 트리에 없다 — 배포나 설치가 싣지 않았다. 규칙 없이 이어 가지 않는다."""
+
+
 def scrub_module():
-    """`<관제소>/secret-scrub/scrub.py` 를 경로로 싣는다(한 번)."""
+    """`<관제소>/secret-scrub/scrub.py` 를 경로로 싣는다(한 번). 파일이 없으면 `ScrubMissing` — 빈 규칙으로 넘기지 않는다."""
     if not _SCRUB:
         path = os.path.join(HERE, "secret-scrub", "scrub.py")
+        if not os.path.isfile(path):
+            raise ScrubMissing(f"비밀 거름 규칙 파일이 없다 — {path}")
         spec = importlib.util.spec_from_file_location("pubgate_scrub", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

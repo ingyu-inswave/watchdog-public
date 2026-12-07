@@ -1731,7 +1731,8 @@ def focus_redirect(q):
     """`/decisions?d=<id>`(알림·판 링크)가 열린 결정(밀어 둔 것 포함)을 가리키면 그 결정에서 대화 화면 결정 카드를 펴는 주소
     (`/issues/<iid>/talk#dec-<id>`, 이슈 #2403 판단 7·31), 열려 있지 않은 결정이면 기록에서 그 행에 초점을 둔 「전체」 보기
     (`/decisions?f=all&d=<id>`, 판단 7). 그 밖(형식 밖·18자리 넘는 수·없는 결정)은 None(지금처럼 결정 화면을 그린다). 열림
-    보기(`f` 빈 값)만 넘긴다 — 다른 보기는 기록을 훑는 자리다.
+    보기(`f` 빈 값)만 넘긴다 — 다른 보기는 기록을 훑는 자리다. 알림 보기 단추의 `&o=<n>`(이슈 #2406 W5)은 열린 결정일 때
+    `#dec-<id>-o<n>` 으로 옮겨 카드가 그 보기를 미리 고른다(`pick_option`).
 
     기대는 곳: 대화 결정 카드(`web/deccard.js`)는 답 POST 가 302(`_back` 기본 `/decisions?d=<id>`)를 따라 `/decisions` 경로에
     닿았는지로 받아짐을 잰다. 답한 결정의 `?d=` 를 다른 경로로 넘기면 그 판정이 깨진다(`?f=all` 은 같은 경로라 괜찮다)."""
@@ -1753,7 +1754,21 @@ def focus_redirect(q):
         return None
     if row["state"] != "open":
         return f"/decisions?f=all&d={did}"
-    return f'/issues/{int(row["issue_id"])}/talk#dec-{did}'
+    o = pick_option(q, row)
+    return f'/issues/{int(row["issue_id"])}/talk#dec-{did}' + (f"-o{o}" if o else "")
+
+
+def pick_option(q, row):
+    """알림 단추가 실은 보기 번호 `o`(이슈 #2406 W5, `batch._decision_actions`) — 1부터의 십진수이고 그 결정의 보기 수 안이며 묶음
+    결정이 아닐 때만 그 수, 그 밖(없음·형식 밖·범위 밖·묶음)은 0. 대화 결정 카드가 `#dec-<id>-o<n>` 을 보고 그 보기를 미리 고른 채
+    편다 — 답은 보내지 않는다(사람이 한 번 더 누른다)."""
+    raw = (q.get("o") or [""])[0]
+    if not raw.isdecimal() or len(raw) > 3:
+        return 0
+    n = int(raw)
+    if not 1 <= n <= len(tracker.decision_options(row)) or parse_bundle(row) is not None:
+        return 0
+    return n
 
 
 def _revert_row(token, row, *, locked=False, gone=()):

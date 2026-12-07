@@ -58,7 +58,7 @@ def world(tmp_path):
 def _run(src, dst, blocks):
     script = ("set -euo pipefail\n"
               f'SRC={str(src)!r}; DST={str(dst)!r}\n'
-              "static_assets=(assets/icon.svg)\nchanged=0\n"
+              "static_assets=(assets/icon.svg)\npath_files=(secret-scrub/scrub.py)\nchanged=0\n"
               + "\n".join(_block(b) for b in blocks)
               + '\necho "changed=$changed"; printf "R:%s\\n" "${residues[@]}"\n')
     return subprocess.run(["bash", "-c", script], cwd=src, capture_output=True,
@@ -90,6 +90,21 @@ def test_old_lib_dir_alone_counts_as_change_and_is_removed_whole(world):
     # 지운 뒤 다시 재면 잔재가 없다 — 「한 번」 지운다
     r = _run(src, dst, ["residue-scan"])
     assert "lib/" not in r.stdout and "changed=0" in r.stdout
+
+
+def test_secret_scrub_keeps_only_the_deployed_file(world):
+    """`secret-scrub/` 은 배포가 관리하는 자리다 — 목록에 없는 파일은 저장소가 지웠거나 뺀 것이면 치운다(이슈 #20019)."""
+    src, dst = world
+    for d in (src, dst):
+        (d / "secret-scrub").mkdir()
+        for n in ("scrub.py", "old_rules.py"):
+            (d / "secret-scrub" / n).write_text(n)
+    _git(src, "add", "-A")
+    _git(src, "commit", "-qm", "scrub")
+    r = _run(src, dst, ["residue-scan", "residue-rm"])
+    assert r.returncode == 0, r.stderr
+    assert "secret-scrub/old_rules.py" in _residues(r.stdout) and "secret-scrub/scrub.py" not in _residues(r.stdout)
+    assert os.listdir(dst / "secret-scrub") == ["scrub.py"]
 
 
 def test_scan_warns_but_keeps_hand_placed_files(world):

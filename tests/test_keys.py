@@ -45,8 +45,9 @@ def test_factory_covers_every_screen_with_a_unique_allowed_char():
     for p, label, _g in hotkeys.screens():
         assert fac[p], f"글자 없는 화면: {p} {label}"
         assert hotkeys.HK_RE.match(fac[p]), (p, fac[p])
-    assert len(set(fac.values())) == len(fac)
-    assert "g" not in fac.values()
+    letters = [ch for ch in fac.values() if ch]      # 바로가기는 글자 없이 설 수 있다(reg.link 의 hotkey 생략)
+    assert len(set(letters)) == len(letters)
+    assert "g" not in letters
     assert hotkeys.validate(fac) == []
 
 
@@ -78,6 +79,14 @@ def test_validate_flags_missing_screen_and_ignores_unknown_paths():
     m["/nowhere"] = "z"
     errs = dict(hotkeys.validate(m))
     assert errs == {"/plan": "미배정"}
+
+
+def test_link_without_factory_letter_accepts_empty(monkeypatch):
+    """글자 없이 등록한 바로가기(웹 푸시)가 있어도 공장값 표는 통과하고, 공장값이 있는 칸의 빈 글자는 그대로 거절이다."""
+    monkeypatch.setattr(ui, "EXT_LINKS", ui.EXT_LINKS + [("nokey", "글자 없음", "/nokey")])
+    fac = hotkeys.factory()
+    assert fac["ext:nokey"] == "" and hotkeys.validate(fac) == []
+    assert dict(hotkeys.validate({**fac, "/plan": ""})) == {"/plan": "미배정"}
 
 
 def test_form_name_maps_slashes():

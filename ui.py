@@ -256,6 +256,10 @@ FLOW_JS = _web_based("flow.js")
 # 뒤. 주소 접두는 `window.WD_BASE` 로 읽어 `_web` 이다.
 PINSORT_JS = _web("pinsort.js")
 
+# 서비스 워커(이슈 #2406 W1) — 화면에 싣지 않고 콘솔이 고정 주소 `{접두}/sw.js` 로 낸다(해시 자산 이름이 아니다 — 서비스
+# 워커 주소는 바뀌면 안 된다). 접두는 등록 범위(`registration.scope`)에서 읽어 `_web` 이다.
+SW_JS = _web("sw.js")
+
 # 이슈 화면 거르기 칸(이슈 #2344) — 차례별·상태별 쪽 끝 인라인. 주소를 지금 쪽 주소(`location.pathname`)에서 만들어 경로 접두
 # 글자가 없으므로 `_web` 이다.
 ISSUEFIND_JS = _web("issuefind.js")

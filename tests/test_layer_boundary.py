@@ -45,7 +45,7 @@ def _personal_layer(src, strict):
 def _personal():
     return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
 
-TEAM = ("edgesquare", "ntfy", "meetings", "google")
+TEAM = ("edgesquare", "ntfy", "meetings", "google", "webpush")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep")
 # 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`), 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165),

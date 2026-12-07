@@ -288,8 +288,8 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
     2. 시작점 `notify.clear_from_id` 가 비면 지금 `MAX(id)` 를 적고 이번엔 돌아간다 — 표지 없이 나간 옛 행에 거두기를
        쏘지 않는다(배포 뒤 첫 tick 이 적는다).
     3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다.
-    4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, 하나라도 True 면 `cleared_at = now`. 실패한 행은
-       다음 tick 이 다시 본다. 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
+    4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, **켠 거두기 함수가 모두** True 면 `cleared_at = now`. 하나라도 실패한 행은
+       다음 tick 이 다시 본다(이슈 #2406 — 웹 푸시는 대기열에 넣기만 해도 True 라, 하나만 봐서는 ntfy 재시도가 사라진다). 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
        `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다.
 
     `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
@@ -324,19 +324,17 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
             if not resolved(conn, row, now, agents_state, agents_at):
                 continue
             tried += 1
-            seq, ok = f"n{row['id']}", False
+            seq = f"n{row['id']}"
             for name, fn in list(live):
                 try:
                     done = bool(fn(seq))
                 except Exception as e:  # noqa: BLE001 — 발송처 하나의 실패가 다른 발송처를 막지 않는다
                     print(f"[retract] {name} 거두기 실패 {seq}: {type(e).__name__}: {e}", file=sys.stderr)
                     done = False
-                if done:
-                    ok = True
-                else:
+                if not done:
                     # 한 번 실패한 발송처는 이번 쓸기에서 더 안 친다 — 서버가 죽었으면 행마다 시한을 기다리게 된다.
                     live.remove((name, fn))
-            if not ok:
+            if len(live) < len(fns):        # 이 행이나 앞 행에서 실패한 발송처가 있다 — 그 발송처는 이 행을 아직 안 거뒀다
                 continue
             conn.execute("UPDATE notification SET cleared_at=? WHERE id=?", (now, row["id"]))
             conn.commit()

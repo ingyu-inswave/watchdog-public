@@ -1995,6 +1995,39 @@ def _decision_is_backfilled(conn, row):
     return (made - logged) >= _dt.timedelta(seconds=60)
 
 
+DECISION_BTN_LABEL_MAX = 30
+
+
+def _decision_actions(row, url):
+    """결정 알림의 단추(이슈 #2406 W5) — ntfy `view` 꼴 목록 또는 None(단추 없이 지금 그대로).
+
+    보기가 둘 이상이면 앞 두 보기를 `{url}&o=<보기 번호>`(결정 화면이 그 보기를 미리 고른 채 연다 — 답은 사람이 한 번 더
+    누른다) 단추로, 셋째로 결정 주소 그대로의 「결정 열기」를 단다. 셋째가 있어야 ntfy 발송처가 몸통 탭(`click`)을 지킨다
+    (note 주소와 같은 view 단추가 있을 때만 단다). 웹 푸시 발송처는 셋째를 빼고 앞 둘을 단추로 싣는다. 보기 이름은 `=>`·` — `
+    앞 글을 30자로 자른다. 묶음 결정(물음 여럿)이거나 보기가 없거나 하나면 None."""
+    import decisions as dmod  # 지연 import — apply_decision_defaults 와 같은 이유
+    opts = tracker.decision_options(row)
+    if len(opts) < 2 or dmod.parse_bundle(row) is not None:
+        return None
+    acts = []
+    for n, label in enumerate(opts[:2], 1):
+        short = re.split(r"=>| — ", label, maxsplit=1)[0].strip()[:DECISION_BTN_LABEL_MAX] or f"{n}번"
+        acts.append({"action": "view", "label": short, "url": f"{url}&o={n}"})
+    acts.append({"action": "view", "label": "결정 열기", "url": url})
+    return acts
+
+
+def new_decision_actions(conn, did, url):
+    """결정이 처음 뜰 때의 알림 단추(`issues.handle_log`·`teamapply`) — `_decision_actions` 와 같다. 단추를 못 만들면
+    stderr 한 줄을 남기고 None — 단추 때문에 첫 알림을 잃지 않는다."""
+    try:
+        row = tracker.get_decision(conn, did)
+        return _decision_actions(row, url) if row is not None else None
+    except Exception as e:  # noqa: BLE001 — 단추는 알림의 부가 기능
+        print(f"[batch] 결정 {did} 알림 단추를 못 만들었다: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
 def wake_quiet_decisions(now=None, emit_fn=None):
     """조용시간에 막혀 `notified_at` 이 비어 있는 열린 결정을 다시 민다.
     실제로 폰까지 간 수를 반환.
@@ -2043,12 +2076,14 @@ def wake_quiet_decisions(now=None, emit_fn=None):
                 continue
             issue = tracker.get(conn, row["issue_id"])
             rnd = _decision_notify_round(conn, row["id"])
+            durl = f'{OPS_SVC_BASE}/decisions?d={row["id"]}'
             pushed, _gate = emit(
                 "decision", f'🧭 결정 필요: #{row["issue_id"]} {issue["title"]}',
                 body=row["body"][:300],
-                url=f'{OPS_SVC_BASE}/decisions?d={row["id"]}', prio=4,
+                url=durl, prio=4,
                 issue_id=row["issue_id"], tags=["compass"],
-                dedup=f'decision_wake:{row["id"]}:{day}:{rnd}')
+                dedup=f'decision_wake:{row["id"]}:{day}:{rnd}',
+                actions=_decision_actions(row, durl))
             if pushed:
                 tracker.mark_decision_notified(
                     conn, row["id"], at=now_dt.isoformat(timespec="seconds"))
@@ -2094,13 +2129,15 @@ def warn_decision_defaults(now=None, emit_fn=None):
             if not _decision_issue_live(conn, row):
                 continue
             left = DECISION_AUTO_MINUTES - DECISION_WARN_MINUTES
+            durl = f'{OPS_SVC_BASE}/decisions?d={row["id"]}'
             pushed, _gate = emit(
                 "decision",
                 f'🧭 {left}분 뒤 기본값 확정: #{row["issue_id"]} {row["title"]}',
                 body=f'기본값 {row["default_opt"]}) 으로 확정된다 — 다르면 지금 답해라',
-                url=f'{OPS_SVC_BASE}/decisions?d={row["id"]}', prio=4,
+                url=durl, prio=4,
                 issue_id=row["issue_id"], tags=["compass"],
-                dedup=f'decision_warn:{key}', backoff=False)   # 기한 직전 마지막 알림이다 — 간격에 안 접는다(#1334)
+                dedup=f'decision_warn:{key}', backoff=False,   # 기한 직전 마지막 알림이다 — 간격에 안 접는다(#1334)
+                actions=_decision_actions(row, durl))
             if pushed:
                 tracker.add_event(conn, "decision_warn",
                                   issue_id=row["issue_id"], detail=key)
@@ -2354,13 +2391,15 @@ def hold_undecided_issues(now=None, emit_fn=None):
             # 알림은 통지다. dedup 키에 라운드(`notified_at`)를 넣는 이유는
             # `warn_decision_defaults` 와 같다: 되돌린 뒤 두 번째 차단이 옛
             # 키에 씹히면 안 된다.
+            durl = f'{OPS_SVC_BASE}/decisions?d={row["id"]}'
             emit("launch_blocked",
                  f'⛔ 발사 차단: #{iid} {issue["title"]}',
                  body=f'기한 넘긴 결정이 답을 기다린다 — {row["title"]}'
                       f'{" 외 %d건" % (len(rows) - 1) if len(rows) > 1 else ""}',
-                 url=f'{OPS_SVC_BASE}/decisions?d={row["id"]}', prio=4,
+                 url=durl, prio=4,
                  issue_id=iid, tags=["no_entry"],
-                 dedup=f'decision_block:{key}')
+                 dedup=f'decision_block:{key}',
+                 actions=_decision_actions(row, durl))
             held += 1
 
         # ── 되돌린다(같은 tick, 같은 주인) ──────────────────────────
