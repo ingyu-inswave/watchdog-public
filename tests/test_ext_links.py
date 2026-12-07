@@ -175,3 +175,24 @@ def test_reg_link_goes_through_host(tmp_path, plugin_import_state):
     res = plugin_registry.load_all(host, plugins_dir=str(tmp_path / "plugins"),
                                    env={"WATCHDOG_PLUGIN_PATH": ""}, configured=None)
     assert [r.state for r in res] == ["failed"] and "단축키" in res[0].reason
+
+
+def test_team_url_adds_admin_link_after_site_links(tmp_path):
+    """`[team] url` 이 있으면 「팀 서버 관리」가 사이트 바로가기 뒤에 글자 없이 선다(이슈 #20046)."""
+    got = _drawer(tmp_path, '[[links]]\nid = "docs"\nlabel = "문서"\nurl = "https://192.0.2.1/"\n\n'
+                            '[team]\nurl = "https://192.0.2.2/watchdog/"\n')
+    assert got["links"][:2] == [["docs", "문서", "https://192.0.2.1/"],
+                                ["team-admin", "팀 서버 관리", "https://192.0.2.2/watchdog/?admin=1"]]
+    assert "ext:team-admin" not in got["keys"]
+    assert 'href="https://192.0.2.2/watchdog/?admin=1" target="_blank"' in got["drawer"]
+
+
+@pytest.mark.parametrize("url", ["", "team.example.com"])
+def test_no_admin_link_without_usable_team_url(tmp_path, url):
+    got = _drawer(tmp_path, f'[team]\nurl = "{url}"\n')
+    assert "team-admin" not in [r[0] for r in got["links"]]
+
+
+def test_admin_path_is_the_same_on_console_and_server():
+    from server import portal
+    assert ui.TEAM_ADMIN_PATH == portal.ADMIN_HOME

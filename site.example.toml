@@ -162,7 +162,7 @@ id_ceiling = 0
 # wdc_ 로 시작, 권한 600)이고 빼면 아래 값이다. 토큰 자체는 여기 적지 않는다.
 # `bin/install --team-url <주소> --team-token-file <경로>` 가 이 절과 토큰 파일을 깐다(판 D).
 # [team]
-# url = "https://team.example.com/watchdog"
+# url = "https://team.example.com/watchdog"     # 적으면 메뉴 「바로가기」에 「팀 서버 관리」가 선다
 # token_file = "~/.watchdog/team-token"
 
 [field]

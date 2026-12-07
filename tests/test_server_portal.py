@@ -13,7 +13,7 @@ import pytest
 import config
 import sitecfg
 
-from server import api, app, conntoken, db, people_srv, settings, webauth
+from server import api, app, conntoken, db, people_srv, portal, settings, webauth
 
 
 class Client:
@@ -612,7 +612,50 @@ def test_root_relay_line_three_states(rrun):
     assert "허용됨(타워), 콘솔이 켜지 않음" in text and "열기" not in text
     console = rrun.console(rrun.tok_a)
     assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
-    _, _, text = me.get("/")
+    _, _, text = me.get(portal.ADMIN_HOME)
     assert re.search(r'이어짐\(타워, [^)]+부터\) — <a href="/c/alice/">열기</a>', text)
     _, _, other = bob.get("/")
     assert "허용 안 함" in other and "타워" not in other and "/c/alice/" not in other
+
+
+# ── 서버 첫 주소 → 내 콘솔(이슈 #20046) ────────────────────────────────
+
+def _linked(rrun):
+    me = rrun.login(rrun.alice)
+    me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
+    console = rrun.console(rrun.tok_a)
+    assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
+    return me
+
+
+def test_root_sends_linked_person_to_own_console_only(rrun):
+    me = _linked(rrun)
+    code, r, _ = me.get("/")
+    assert code == 302 and r.getheader("Location") == "/c/alice/" and r.getheader("Cache-Control") == "no-store"
+    assert rrun.login(rrun.bob).get("/")[0] == 200                  # 콘솔이 안 이어진 사람은 첫 화면
+
+
+def test_root_stays_with_reason_after_link_is_gone(rrun):
+    me = _linked(rrun)
+    me.post("/token/relay/revoke", {})
+    assert wait_until(lambda: _hub_info(rrun) is None)
+    code, _, text = me.get("/")
+    assert code == 200 and "허용 안 함" in text
+    assert me.post("/settings", {"key": "relay.enabled", "value": "0"})[0] == 303
+    code, _, text = me.get("/")
+    assert code == 200 and "서버의 사외 길이 꺼져 있음" in text
+
+
+def test_admin_home_never_bounces_and_header_points_there(rrun):
+    me = _linked(rrun)
+    for path in (portal.ADMIN_HOME, "/repos", "/settings"):
+        code, _, text = me.get(path)
+        assert code == 200 and f'class="brand" href="{portal.ADMIN_HOME}"' in text
+
+
+def test_login_round_trip_keeps_root_and_admin_home_apart(run):
+    for path in ("/", portal.ADMIN_HOME):
+        code, r, _ = run.anon().get(path)
+        assert code == 302
+        nxt = urllib.parse.parse_qs(urllib.parse.urlsplit(r.getheader("Location")).query)["next"]
+        assert nxt == [path] and webauth.safe_next(nxt[0]) == path

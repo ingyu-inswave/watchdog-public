@@ -1,7 +1,7 @@
 """관제소 포털 — 관리 다섯 화면과 로그인(이슈 #2294 판 B 3.8).
 
-포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 다섯이고 뿌리 `/` 가 그리로 가는 목록과 서버 판·
-세대·순번을 보인다.
+포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 다섯이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
+세대·순번을 보인다. 맨 뿌리 `/` 는 내 콘솔이 이어져 있으면 `/c/<아이디>/` 로 보내고, 아니면 첫 화면을 그대로 낸다(이슈 #20046).
 
 | 화면 | 하는 일 | 일지 |
 |---|---|---|
@@ -37,6 +37,9 @@ from server.app import Response, Route
 
 CSRF_FIELD = "token"
 VIA = "web"
+# 관리 첫 화면의 주소 — 맨 `/` 와 달리 내 콘솔로 보내지 않는다. 콘솔 메뉴의 「팀 서버 관리」도 이 주소다(`ui.TEAM_ADMIN_PATH`).
+# 새 경로가 아니라 쿼리인 까닭: 서버는 콘솔보다 늦게 올라가고, 이 쿼리를 모르는 옛 서버도 같은 첫 화면을 낸다(새 경로면 404).
+ADMIN_HOME = "/?admin=1"
 # GitHub `owner/name` — 원격 주소를 붙여 넣으면 `repos.github_of` 가 접는다.
 OWNER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 BASE_DEFAULT = "main"
@@ -121,7 +124,7 @@ code{font-family:ui-monospace,monospace;font-size:13px}
 def page(conn, title, body, *, sess=None, active=""):
     """한 화면의 HTML — 머리(팀 이름표·다섯 화면·로그인한 사람과 로그아웃)와 본문."""
     label = settings.get(conn, "team.label")
-    head = f'<a class="brand" href="{esc(href("/"))}">{esc(label)} 관제소 서버</a>'
+    head = f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>'
     if sess is not None:
         nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}</a>'
                       for p, n, _d in SCREENS)
@@ -221,6 +224,27 @@ def _journal(conn, sess):
 def _min_compat(conn):
     """판 문이 받는 가장 낮은 콘솔 호환 번호(서버 호환 − `team.version_lag`)."""
     return version_gate.minimum(app.version_pair(), settings.get(conn, "team.version_lag"))
+
+
+def _wants_admin(req):
+    return req.arg("admin") == "1"
+
+
+def root(req):
+    """`GET /` — 설치한 앱과 바깥 링크가 여는 첫 주소다(이슈 #20046). 내 콘솔이 이어져 있으면 그리로 보내고, 아니면 까닭이
+    적힌 관리 첫 화면을 낸다. `ADMIN_HOME` 은 늘 첫 화면이다. 로그인을 다녀와도 어느 쪽이었는지 `next` 로 잇는다."""
+    conn = db.connect()
+    try:
+        sess = webauth.session(conn, req.headers)
+        if sess is None:
+            nxt = ADMIN_HOME if _wants_admin(req) else "/"
+            return redirect("/login?next=" + urllib.parse.quote(nxt, safe=""), code=302)
+        if not _wants_admin(req) and relay.enabled(conn) and relay.HUB.get(sess.user_id) is not None:
+            return redirect(console_path(sess), code=302)
+        body, title = render_root(conn, sess, req, "")
+        return html_response(200, page(conn, title, body, sess=sess, active="/"))
+    finally:
+        conn.close()
 
 
 def render_root(conn, sess, req, error):
@@ -498,8 +522,15 @@ def relay_prefix_url(sess):
     return f"{conf.public_url()}/c/{sess.login.lower()}/"
 
 
+def console_path(sess):
+    """사외 길로 여는 내 콘솔의 앱 경로."""
+    return "/c/" + sess.login.lower() + "/"
+
+
 def relay_line(conn, sess):
-    """뿌리 화면의 내 콘솔 사외 길 한 줄(HTML) — 허용 없음 · 허용만 · 연결 있음."""
+    """첫 화면의 내 콘솔 사외 길 한 줄(HTML) — 서버 스위치 꺼짐 · 허용 없음 · 허용만 · 연결 있음."""
+    if not relay.enabled(conn):
+        return f'내 콘솔: 서버의 사외 길이 꺼져 있음 — <a href="{esc(href("/settings"))}">팀 설정</a>에서 켬'
     granted = relay.grant_of(conn, sess.user_id)
     if granted is None:
         return f'내 콘솔: 허용 안 함 — <a href="{esc(href("/token"))}">내 연결 토큰</a>에서 허용'
@@ -509,7 +540,7 @@ def relay_line(conn, sess):
     if info is None:
         return f"내 콘솔: 허용됨({esc(label)}), 콘솔이 켜지 않음"
     return (f'내 콘솔: 이어짐({esc(info["label"])}, {esc(info["since"])}부터) — '
-            f'<a href="{esc(href("/c/" + sess.login.lower() + "/"))}">열기</a>')
+            f'<a href="{esc(href(console_path(sess)))}">열기</a>')
 
 
 def relay_cell(conn, sess, tok):
@@ -682,7 +713,7 @@ def routes():
                              name=f"portal{(path + sub).replace('/', '-')}"))
         return out
     return [
-        Route("GET", "/", screen(render_root, "/"), name="portal-root"),
+        Route("GET", "/", root, name="portal-root"),
         *pair("/repos", render_repos, (("/add", repo_add), ("/toggle", repo_toggle))),
         *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
         *pair("/settings", render_settings, (("", setting_save),)),

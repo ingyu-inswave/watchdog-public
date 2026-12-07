@@ -29,6 +29,7 @@ import urllib.parse
 import changes
 import config
 import keytable
+import teamapi
 
 # 셸 스크립트·스타일 본문의 자리(이슈 #735·#738) — JS 블록은 `web/<이름>.js`, 공통 CSS 는
 # `web/shell.css` 에 살고 여기서는 파이썬 이름만 잇는다(`X_JS = _web("x.js")`). 이름을 남기는 이유는 두
@@ -1291,10 +1292,24 @@ def add_ext_links(items):
                 hotkeys_on(), hotkeys_promo())
 
 
+# 팀 서버의 관리 첫 화면(이슈 #20046) — `server.portal.ADMIN_HOME` 과 같은 값이다(콘솔과 서버는 서로를 싣지 않아 따로 적고
+# `tests/test_ext_links.py` 가 같음을 잰다). 서버 첫 주소는 내 콘솔로 보내므로 관리 화면은 이 메뉴로 들어간다.
+TEAM_ADMIN_ID = "team-admin"
+TEAM_ADMIN_LABEL = "팀 서버 관리"
+TEAM_ADMIN_PATH = "/?admin=1"
+
+
+def _team_link():
+    """사이트 `[team] url` 이 있으면 관리 화면 바로가기 한 줄 — 없거나 꼴이 틀리면 없다(주소 잘못은 `watchdog team check` 몫)."""
+    base = teamapi.url()
+    row = (TEAM_ADMIN_ID, TEAM_ADMIN_LABEL, base + TEAM_ADMIN_PATH, "")
+    return [row] if base.startswith(("http://", "https://")) else []
+
+
 def _check_site_links():
-    """site.toml 바로가기를 화면 글자와 서로에 대해 잰다 — 겹치면 기동 거부(조용한 폴백 금지)."""
+    """site.toml 바로가기를 화면 글자와 서로에 대해 잰다 — 겹치면 기동 거부(조용한 폴백 금지). 팀 서버 관리 줄이 그 뒤에 선다."""
     try:
-        links, keys, _todo = _link_plan(config.SITE_LINKS)
+        links, keys, _todo = _link_plan(list(config.SITE_LINKS) + _team_link())
     except ValueError as e:
         raise config.sitecfg.SiteError(
             f"site.toml 의 [[links]] — {config.sitecfg.site_path()}: {e}") from None
