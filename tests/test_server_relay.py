@@ -994,6 +994,81 @@ def test_33rd_stream_is_503(run):
             x.close()
 
 
+def test_parallel_requests_leave_in_stream_order(run, monkeypatch):      # 이슈 #20053 — 콘솔은 본 번호 이하를 재전송으로 거절한다
+    real, n = relayproto.sign, 24
+
+    def uneven(key, **f):                                    # 앞 번호일수록 서명이 늦다 — 번호와 REQ 가 묶이지 않으면 뒤집힌다
+        time.sleep(0.02 if f["stream"] % 2 else 0)
+        return real(key, **f)
+    monkeypatch.setattr(relayproto, "sign", uneven)
+    c = _open(run, _ok())
+    cookie = run.login(run.alice).cookie
+    codes = []
+
+    def one(i):
+        b = Raw(run.port, "GET", f"/c/alice/p{i}", [("Cookie", cookie), ("Sec-Fetch-Site", "none")])
+        codes.append(b.status)
+        b.close()
+    ts = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(20)
+    assert codes == [200] * n
+    assert [f[1] for f in c.frames_of(relayproto.REQ)] == list(range(1, n + 1))
+
+
+def test_slow_upload_does_not_hold_other_requests(run):      # 이슈 #20053 — 순서를 묶는 잠금은 본문을 기다리지 않는다
+    def fn(c, sid, req):
+        if req["method"] == "GET":
+            c.respond(sid, 200, [("Content-Length", "2")], b"ok")
+    c = _open(run, fn)
+    up = _browse(run, "/c/alice/upload", method="POST", headers=[("Content-Length", "1000000")],
+                 body=b"x" * relayproto.MAX_PAYLOAD, read_head=False)
+    assert wait_until(lambda: len(c.body_of(1)) == relayproto.MAX_PAYLOAD)          # 올리기는 시작했고 나머지 본문이 안 온다
+    t0 = time.monotonic()
+    b = _browse(run, "/c/alice/quick")
+    assert b.status == 200 and time.monotonic() - t0 < 5
+    b.close()
+    up.close()
+
+
+def test_stalled_req_send_still_counts_toward_the_limit():   # 이슈 #20053 — REQ 보내기가 막혀도 기다리는 요청은 32 를 안 넘는다
+    go = threading.Event()
+
+    class Stalled(FakeChan):
+        def send(self, kind, stream, payload=b""):
+            assert go.wait(20)
+            super().send(kind, stream, payload)
+    chan = Stalled()
+    link = claim(1, 1, chan=chan)
+    ts = [threading.Thread(target=link.open_stream, args=(lambda sid: b"{}",), daemon=True)
+          for _ in range(relayproto.MAX_STREAMS)]
+    for t in ts:
+        t.start()
+    try:
+        assert wait_until(lambda: len(link.streams) + link._opening == relayproto.MAX_STREAMS)
+        with pytest.raises(relay.Busy):
+            link.open_stream(lambda sid: b"{}")
+    finally:
+        go.set()
+    for t in ts:
+        t.join(10)
+    assert [s for _, s, _ in chan.sent] == list(range(1, relayproto.MAX_STREAMS + 1)) and link._opening == 0
+
+
+def test_req_head_too_big_is_431_and_frees_the_slot(run):
+    c = _open(run, _ok())
+    b = _browse(run, "/c/alice/x", headers=[(f"X-Big-{i}", "v" * 30000) for i in range(3)])
+    assert b.status == 431
+    b.close()
+    assert wait_until(lambda: relay.HUB.get(run.alice).streams == {})
+    b = _browse(run, "/c/alice/y")                           # 건너뛴 번호 뒤에도 다음 요청은 그대로 간다
+    assert b.status == 200
+    b.close()
+    assert len(c.frames_of(relayproto.REQ)) == 1
+
+
 def test_browser_leave_sends_cancel(run):                   # 리뷰 초점 5
     chunk = b"x" * 32768
 

@@ -46,8 +46,8 @@ def test_닫힌_판과_시트는_아예_안_본다():
     sel = call("(R.views(doc([]),'aa'),doc.sel)", VIEWS).split(",")
     assert sel == [".rp-panel:not([hidden]) .rs-k", ".sheet.on .rs-k"]
     js = re.sub(r"/\*.*?\*/", "", str(ui.REPOS_JS), flags=re.S)
-    assert js.count("esqRowPanel.") == 1 and "esqRowPanel.show(row)" in js[js.index("function fromHash"):]      # 여는 자리는 주소 조각뿐이다
-    assert "esqSheet" not in js
+    checks = js[js.index("var on={}"):js.index("var req=null")]                        # 점검 — 끝난 답이 판을 여는 일은 없다
+    assert "function checkAll" in checks and "esqRowPanel" not in checks and "esqSheet" not in checks
 
 
 def test_접이_이름은_수가_바뀌어도_같다():
@@ -72,3 +72,40 @@ def test_모두_점검의_알림은_하나다():
     got = call(f"{json.dumps([[a, a], [a, far, bad], [bad], []])}.map(R.tally)")
     assert got == ["2곳 점검했다", "2곳 점검했다. GitHub 에 못 닿은 1곳은 받아 둔 선언으로 봤다. 다 점검하지 못했다",
                    "다 점검하지 못했다", ""]
+
+
+# ── 걸음(판 3) ────────────────────────────────────────────────────────
+
+DONE, STEP, REFUSED = {"ok": True, "key": "aa", "list": "<x>"}, {"ok": True, "step": "<s>"}, {"ok": False, "step": "<s>", "error": "까닭"}
+
+
+def verdicts(cases):
+    got = call(f"{json.dumps(cases)}.map(function(c){{return R.verdict(c[0],c[1],c[2])}})")
+    return [(g["act"], g["why"]) for g in got]
+
+
+def test_걸음의_답은_보낸_때_보이던_것이_그대로일_때만_받는다():
+    assert verdicts([[STEP, False, True], [REFUSED, True, True], [{"ok": False, "error": "막힘"}, False, True]]) == [
+        ("step", ""), ("step", ""), ("tell", "막힘")]
+    assert verdicts([[STEP, False, False], [{"ok": False, "error": "막힘"}, False, False], [None, False, False]]) == [("", "")] * 3
+
+
+def test_쓰기의_답은_떠난_뒤에도_버리지_않는다():
+    """이미 일어난 일이라 목록은 새로 하고, 안 됐으면 알림으로 말한다."""
+    assert verdicts([[DONE, True, True], [DONE, True, False], [REFUSED, True, False]]) == [("done", ""), ("done", ""), ("say", "까닭")]
+
+
+def test_끊기면_읽기와_쓰기를_다르게_말한다():
+    assert verdicts([[None, False, True], [None, True, True], [None, True, False], [{}, True, True]]) == [
+        ("tell", "연결이 끊겼다. 다시 누른다"), ("tell", "연결이 끊겨 됐는지 모른다. 화면을 새로 열어 확인한다"),
+        ("say", "연결이 끊겨 됐는지 모른다. 화면을 새로 열어 확인한다"), ("tell", "하지 못했다. 다시 누른다")]
+
+
+def test_쓰는_길을_안다():
+    import repos_steps
+    got = call(f"{json.dumps([*repos_steps.PATHS, '/wd/c/abc/repos/add', '/repos/check', ''])}.map(R.writes)")
+    assert got == [False, False, True, True, True, False, True, True, False, False]
+
+
+def test_확인_칸은_목록_끝이_바닥_칸_위로_보여야_열린다():
+    assert call("[[700,650],[659,650],[658,650],[100,650]].map(function(a){return R.ended(a[0],a[1])})") == [False, False, True, True]

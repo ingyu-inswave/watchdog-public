@@ -537,10 +537,10 @@ def test_probe_retries_after_transient_git_show_failure(tmp_path, conn, monkeypa
     cj = _claude_json(tmp_path)
     real_git = repos._git
 
-    def flaky(path, *args):
+    def flaky(path, *args, **kw):
         if args and args[0] == "show":
             return 1, "", "fatal: 일시 실패"
-        return real_git(path, *args)
+        return real_git(path, *args, **kw)
 
     monkeypatch.setattr(repos, "_git", flaky)
     row = repos.probe(conn, "r1", claude_json=cj)

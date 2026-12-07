@@ -54,8 +54,8 @@ def rows(conn, *, enabled_only=False):
     return [dict(r) for r in conn.execute(sql)]
 
 
-def add(conn, key, *, github, base, label="", project_key="", manifest_path=DEFAULT_MANIFEST):
-    """등록. 키 형식 위반·중복·빈 base·모르는 프로젝트는 ValueError."""
+def add(conn, key, *, github, base, label="", project_key="", manifest_path=DEFAULT_MANIFEST, commit=True):
+    """등록. 키 형식 위반·중복·빈 base·모르는 프로젝트는 ValueError. `commit=False` 면 부른 쪽이 연 트랜잭션 안에 남긴다."""
     if not isinstance(key, str) or not KEY_RE.match(key):
         raise ValueError(f"저장소 키 형식이 아니다: {key!r}")
     if not isinstance(base, str) or not _BASE_RE.match(base):
@@ -75,14 +75,16 @@ def add(conn, key, *, github, base, label="", project_key="", manifest_path=DEFA
         "INSERT INTO repo (key, label, github, base, project_id, manifest_path, created, updated)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (key, label or "", github or "", base, pid, manifest_path, now, now))
-    conn.commit()
+    if commit:
+        conn.commit()
     return get(conn, key)
 
 
-def set_enabled(conn, key, on):
+def set_enabled(conn, key, on, *, commit=True):
     cur = conn.execute("UPDATE repo SET enabled=?, updated=? WHERE key=?",
                        (1 if on else 0, tracker._now(), key))
-    conn.commit()
+    if commit:
+        conn.commit()
     if not cur.rowcount:
         raise ValueError(f"등록되지 않은 저장소: {key}")
 
@@ -128,9 +130,10 @@ def _er(conn, key, executor_id):
     return dict(r) if r else None
 
 
-def bind(conn, key, executor_id, local_path, *, trusted=None):
+def bind(conn, key, executor_id, local_path, *, trusted=None, base="", commit=True):
     """`executor_repo` 행을 만들거나 경로를 바꾼다. 경로가 바뀌면 `manifest_sha` 를 비워 다음 탐침이
-    선언을 다시 읽게 한다. `trusted` 를 주면(실행기가 로컬에서 잰 값) 함께 적는다."""
+    선언을 다시 읽게 한다. `trusted` 를 주면(실행기가 로컬에서 잰 값) 함께 적는다. `base` 는 등록된 기본 브랜치가 비어 있을
+    때만 채운다(팀 서버가 보낸 행, 이슈 #20028 결정 55). `commit=False` 면 부른 쪽이 연 트랜잭션 안에 남긴다."""
     if not get(conn, key):
         raise ValueError(f"등록되지 않은 저장소: {key}")
     path = (local_path or "").strip()
@@ -144,7 +147,10 @@ def bind(conn, key, executor_id, local_path, *, trusted=None):
     if trusted is not None:
         conn.execute("UPDATE executor_repo SET trusted=? WHERE executor_id=? AND repo_key=?",
                      (1 if trusted else 0, executor_id, key))
-    conn.commit()
+    if base:
+        conn.execute("UPDATE repo SET base=?, updated=? WHERE key=? AND base=''", (base, tracker._now(), key))
+    if commit:
+        conn.commit()
 
 
 # `git@github.com:o/n.git` · `ssh://git@github.com/o/n.git` · `https://github.com/o/n(.git)` · ssh 별칭의 scp 꼴
@@ -155,10 +161,15 @@ _GH_RE = re.compile(r"^(?:git@github\.com:|ssh://git@github\.com/|https?://githu
                     r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
 
 
-def github_of(url):
-    """원격 주소 → 소문자 `owner/name`. 모르는 꼴이면 빈 문자열."""
+def github_name(url):
+    """원격 주소 → 주소에 적힌 대소문자 그대로의 `owner/name`(화면 이름의 재료, 이슈 #20028 결정 10). 모르는 꼴이면 빈 문자열."""
     m = _GH_RE.match((url or "").strip())
-    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def github_of(url):
+    """원격 주소 → 소문자 `owner/name`(같은 저장소인지 댈 때). 모르는 꼴이면 빈 문자열."""
+    return github_name(url).lower()
 
 
 def by_origin(conn, origin):
@@ -348,8 +359,17 @@ def _public(conn, repo):
     return out
 
 
+OUTSIDE_TEXT = "저장소 더하기·묶기·켜기는 사내 화면에서만 된다"
+
+
+def outside_refusal(action):
+    """사외 길(중계)로 온 요청이 하면 안 되는 동작인가 — 막는 글, 아니면 빈 글(이슈 #20028 결정 48). 사람 없이 도는 일을 늘리는
+    셋만 막는다. 화면 길과 `/api/repos/*` 가 같이 부른다 — 헤더 토큰은 사외에서도 API 에 닿는다."""
+    return OUTSIDE_TEXT if action in ("add", "bind", "enable") and config.request_is_relay() else ""
+
+
 def handle_api(action, form, *, by="cli:repo"):
-    """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404.
+    """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404, 사외에서 못 하는 동작은 403.
 
     동작: add·list·show·check·enable·disable·set-default·bind·redirect(`url` 빈 값이면 푼다, 이슈 #1165). 쓰기 뒤에는 `config.repos_reload()` 로
     채운 사전을 버린다. `check` 는 `repo_probe` 일을 `work.run` 으로 돌려 `work` 에 행이 남게 한다(재기는 처리기,
@@ -357,6 +377,8 @@ def handle_api(action, form, *, by="cli:repo"):
     if action not in ("add", "list", "show", "check", "enable", "disable", "set-default", "bind",
                       "redirect"):
         return 404, {"error": f"모르는 동작: {action}"}
+    if outside := outside_refusal(action):
+        return 403, {"error": outside}
     key = _form(form, "key")
     conn = tracker.connect()
     try:
@@ -1027,11 +1049,13 @@ def manifest(conn, key, executor_id="local"):
 
 # ------------------------------------------------------------------ 선언 읽기(git)
 
-def _git(path, *args):
-    """(rc, stdout, 오류 한 줄). 예외를 내지 않는다."""
+def _git(path, *args, offline=False):
+    """(rc, stdout, 오류 한 줄). 예외를 내지 않는다. `offline` 이면 부분 복제에서 없는 객체를 원격에서 몰래 받지 않는다 — 받으면
+    그 폴더의 `.git/config` 가 적은 명령까지 돈다."""
     try:
         r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT)
+                           encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT,
+                           env={**os.environ, "GIT_NO_LAZY_FETCH": "1"} if offline else None)
     except subprocess.TimeoutExpired:
         return 1, "", f"git 이 {GIT_TIMEOUT}초 안에 끝나지 않았다"
     except OSError as e:
@@ -1040,24 +1064,32 @@ def _git(path, *args):
     return r.returncode, r.stdout, first
 
 
-def _base_sha(local_path, base):
+def _base_sha(local_path, base, offline=False):
     """(sha, 오류). `origin/<base>` 의 끝 커밋."""
     if not os.path.isdir(local_path):
         return "", f"경로가 없다: {local_path}"
-    rc, out, err = _git(local_path, "rev-parse", "--verify", "--quiet", f"origin/{base}^{{commit}}")
+    rc, out, err = _git(local_path, "rev-parse", "--verify", "--quiet", f"origin/{base}^{{commit}}", offline=offline)
     sha = out.strip()
     if rc != 0 or not sha:
         return "", f"origin/{base} 를 못 읽었다" + (f": {err}" if err else "")
     return sha, ""
 
 
-def read_manifest(local_path, base, manifest_path):
+NOT_HERE = "선언 파일의 내용을 이 PC 에 아직 안 받았다"
+
+
+def read_manifest(local_path, base, manifest_path, *, offline=False):
     """`(sha, 원문, 오류)`. 선언은 `origin/<base>` 끝 커밋본에서만 읽는다 — sha 를 먼저 재고 그 sha 의
-    파일을 읽어, 두 git 호출 사이에 base 가 움직여도 sha 와 원문이 어긋나지 않는다. git 실패도 오류 글로."""
-    sha, err = _base_sha(local_path, base)
+    파일을 읽어, 두 git 호출 사이에 base 가 움직여도 sha 와 원문이 어긋나지 않는다. git 실패도 오류 글로.
+    `offline` 이면 원격에 안 간다. 부분 복제라 파일은 있는데 내용이 없으면 오류가 `NOT_HERE` 다."""
+    sha, err = _base_sha(local_path, base, offline)
     if err:
         return "", "", err
-    rc, out, gerr = _git(local_path, "show", f"{sha}:{manifest_path}")
+    rc, out, gerr = _git(local_path, "show", f"{sha}:{manifest_path}", offline=offline)
+    if rc != 0 and offline:
+        listed, name, _err = _git(local_path, "ls-tree", "--name-only", sha, "--", manifest_path, offline=True)
+        if listed != 0 or name.strip():
+            return sha, "", NOT_HERE
     if rc != 0:
         return sha, "", f"선언 파일이 없다: origin/{base}:{manifest_path}" + (f" ({gerr})" if gerr else "")
     return sha, out, ""

@@ -29,7 +29,12 @@
 @media (prefers-reduced-motion:reduce){.rs-busy .rs-run .msr{animation:none}}
 
 /* 절 */
-.rs-sum{margin:0;padding:0 16px;font-size:12px;color:var(--muted)}
+.rs-hd{display:flex;align-items:center;gap:8px;min-height:var(--rs-tap);padding:0 16px}
+.rs-hd form,.rs-empty form,.rs-btns form{margin:0}
+.rs-sum{flex:1;min-width:0;margin:0;font-size:12px;color:var(--muted)}
+.rs-band{display:flex;gap:12px;margin:8px 0 0;padding:12px 16px;background:var(--surface-2);border-top:1px solid var(--border);
+  border-bottom:1px solid var(--border)}
+.rs-band .msr{flex:none;font-size:20px;line-height:1;color:var(--muted)}
 .rs-sec{margin:8px 0 16px}
 .rs-sh{display:flex;align-items:center;gap:8px;min-height:var(--rs-tap);padding:0 8px 4px 16px}
 .rs-sh h2{margin:0;font-size:14px;font-weight:600;line-height:1.5}
@@ -43,11 +48,15 @@
   border-radius:8px;font-family:inherit;font-size:14px;font-weight:600;line-height:1.5;text-decoration:none;cursor:pointer}
 .rs-txt{flex:none;padding:4px 8px;border:0;background:none;color:var(--accent)}
 .rs-btn{padding:4px 12px;border:1px solid var(--control-border);background:var(--surface);color:var(--text)}
+.rs-pri{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.rs-dan{border-color:var(--danger);color:var(--danger)}
+.rs-wide{width:100%}
 .rs-txt:disabled{color:var(--muted);cursor:default}
+.rs-btn:disabled{border-color:var(--control-border);background:var(--surface-2);color:var(--muted);cursor:default}
 .rs-txt .msr,.rs-btn .msr{font-size:20px;line-height:1}
-@media (hover:hover){.rs-txt:enabled:hover,.rs-btn:hover{background:var(--surface-2)}}
+@media (hover:hover){.rs-txt:enabled:hover,.rs-btn:not(:disabled,.rs-pri):hover{background:var(--surface-2)}}
 .rs-txt:focus-visible,.rs-btn:focus-visible,.rs-go:focus-visible,.rs-fact:focus-visible,.rs-fold>summary:focus-visible,
-.rs-raw>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.rs-raw>summary:focus-visible,.rs-ib:focus-visible,.rs-fr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rs-btn.rs-copy{display:none}                          /* 폰에는 붙여 넣을 곳이 없다(결정 38) */
 @media (pointer:fine){.rs-btn.rs-copy{display:inline-flex}}
 
@@ -143,7 +152,86 @@
 .rp-pinfo .rs-kv dt,.sd-body .rp-info.sd-x .rs-kv dt{padding:4px 0;font-size:14px;line-height:1.5;color:var(--muted)}
 .rs-kv dd{padding:4px 0}
 
+/* 보낸 동안(`rs-send`, 폼) — 대신 서는 글과 도는 아이콘은 늘 들어 있다 */
+.rs-id,.rs-send .rs-wt{display:inline-flex;align-items:center;gap:4px}
+.rs-tail .rs-id{display:inline}
+.rs-wt,.rs-send .rs-id{display:none}
+.rs-tail .rs-wt{vertical-align:bottom}
+.rs-tail .rs-wt .msr{font-size:16px;line-height:1}
+.rs-send .rs-wt .msr{animation:rs-spin 1s linear infinite}
+@media (prefers-reduced-motion:reduce){.rs-send .rs-wt .msr{animation:none}}
+.rs-say,.rs-bad{margin:0;font-size:14px;color:var(--danger)}
+.rs-say:empty{display:none}
+.rs-end{display:flex;flex-direction:column;gap:4px;padding-top:12px}
+
+/* 걸음(`repos_steps`) — 제 머리를 품어 판, 시트, 온전한 쪽에 같은 것이 선다. 확인과 단추는 바닥에 붙는다 */
+.rs-step,.rs-step>form:has(>.rs-foot){display:flex;flex-direction:column;flex:1 0 auto;min-width:0;margin:0}
+.rs-step form{margin:0}
+.rs-step .rs-top{display:flex;align-items:center;gap:8px;min-height:var(--rs-tap);margin:0 -8px 8px 0;padding:0}
+.rs-top>form,.rs-top>a[data-repo-back]{margin-left:-8px}
+.rs-top h2{flex:1;min-width:0;margin:0;font-size:16px;font-weight:600;line-height:1.5}
+.rs-top h2:focus,[data-repo-one]:focus{outline:none}
+.rs-step .rs-ib{flex:none;display:inline-flex;align-items:center;justify-content:center;width:var(--rs-tap);height:var(--rs-tap);margin:0;padding:0;
+  border:0;border-radius:8px;background:none;color:var(--accent);text-decoration:none;cursor:pointer}
+.rs-ib .msr{font-size:20px;line-height:1}
+@media (hover:hover){.rs-step .rs-ib:hover{background:var(--surface-2)}}
+.rs-rows{list-style:none;margin:0 -16px 8px;padding:0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.rs-rows>li+li{border-top:1px solid var(--border)}
+.rs-fr{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;box-sizing:border-box;margin:0;padding:8px 16px;border:0;background:none;
+  color:var(--text);font-family:inherit;font-size:14px;line-height:1.5;text-align:left}
+.rs-fr>:first-child{flex:1;min-width:0}
+.rs-fr b{display:block}
+.rs-fr .rs-tail b{display:inline}
+.rs-fr>.msr{flex:none;font-size:20px;line-height:1;color:var(--muted)}
+button.rs-fr{cursor:pointer}
+button.rs-fr:disabled{cursor:default}
+@media (hover:hover){button.rs-fr:enabled:hover{background:var(--surface-2)}}
+.rs-rows .rs-raw{margin-top:-8px;padding:0 16px}
+.rs-rows .rs-raw[open]{padding-bottom:8px}
+.rs-field{display:flex;flex-direction:column;gap:4px;padding:8px 0}
+.rs-inl{display:flex;align-items:flex-end;gap:8px}
+.rs-inl .rs-btn{flex:none}
+.rs-lb{flex:1;min-width:0}
+.rs-lb>span{display:block;margin-bottom:4px;font-weight:600}
+.rs-step .rs-lb input{display:block;width:100%;min-height:var(--rs-tap);box-sizing:border-box;margin:0;padding:4px 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);line-height:1.5}
+.rs-step .rs-lb input[aria-invalid=true]{border-color:var(--danger)}
+.rs-last{margin-bottom:12px}
+[data-repo-end]{display:block}
+.rs-line{margin:0 -16px;border-top:1px solid var(--border)}
+.rs-says{list-style:none;margin:0;padding:0}
+.rs-says>li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:12px;padding:4px 0}
+.rs-says>li>span{display:inline-flex}
+.rs-says>li>span .msr{font-size:20px;line-height:1}
+.rs-says .rs-cmd{margin-top:4px}
+.rs-step dl.rs-kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:0 8px;margin:0;padding:8px 0}
+.rs-step .rs-kv dt{padding:4px 0;font-size:14px;line-height:1.5;color:var(--muted)}
+.rs-step .rs-kv dd{margin:0}
+.rs-foot{position:sticky;bottom:0;z-index:1;display:flex;flex-direction:column;gap:8px;margin:auto -16px 0;padding:12px 16px;
+  border-top:1px solid var(--border);background:var(--surface)}
+.rs-agree{display:flex;align-items:flex-start;gap:12px;min-height:var(--rs-tap);box-sizing:border-box;padding:4px 0;cursor:pointer}
+.rs-step .rs-agree input{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent)}
+.rs-lock,.rs-no .rs-yes{display:none}
+.rs-no .rs-lock{display:inline}
+.rs-agree.rs-no{color:var(--muted);cursor:default}
+.rp-panel:has(.rs-step)>.rp-ph,.rp-panel:has(.rs-step)>.rp-ptitle{display:none}
+.rp-panel>.rp-pinfo:has(>.rs-step){display:flex;flex-direction:column;flex:1 0 auto;margin:0}
+.rp-panel .rs-foot{bottom:-16px;padding-bottom:16px}
+/* 마우스를 쓰는 좁은 창은 판이 화면을 채운다 — 빠른 액션 단추가 바닥 칸의 단추를 가린다 */
+@media (max-width:767px){body:has(.rp-panel:not([hidden]) .rs-foot) :is(.fab,.fabtog){display:none}}
+@media (max-width:1179px) and (pointer:coarse){
+  .sheet.sdet:has(>.rs-step){display:flex;flex-direction:column}
+  .sheet>.shandle:has(+.rs-step){flex:none}
+  .sheet>.rs-step{padding:0 16px}
+  .sheet .rs-foot{bottom:calc(-10px - env(safe-area-inset-bottom,0px));padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+  /* 더한 저장소의 시트가 바로 열린다 — 알림이 그 밑에 깔리지 않게. 걸음에서는 바닥의 확인 칸을 가리므로 깔린 채 둔다 */
+  .sheet.on:not(:has(>.rs-step))~.nx-toast{z-index:71}
+}
+.rs-page{max-width:560px;box-sizing:border-box;margin:8px auto 16px;padding:8px 16px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.rs-page .rs-foot{position:static}                      /* 문서가 굴러 하단 탭이 덮는다 */
+@media (max-width:767px){.rs-page{border-width:1px 0;border-radius:0}}
+
 /* 빈 목록 */
-.rs-empty{display:flex;flex-direction:column;gap:8px;max-width:560px;margin:48px auto;padding:0 16px}
-.rs-empty h2{margin:0;font-size:16px;font-weight:600;line-height:1.5;text-align:center}
-.rs-empty p{margin:0 0 8px;color:var(--muted);text-align:center}
+.rs-empty{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:560px;margin:48px auto;padding:0 16px;text-align:center}
+.rs-empty h2{margin:0;font-size:16px;font-weight:600;line-height:1.5}
+.rs-empty p{margin:0 0 8px;color:var(--muted)}

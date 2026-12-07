@@ -9,8 +9,8 @@ git 을 부르지 않고 DB 에 쓰지 않는다(결정 62) — 연결을 `query
 `handle_check` 하나가 받는다.
 
 손잡이: 목록 뿌리 `data-repos`, 행 `data-key="repo-<키>"`, 점검 폼 `data-repo-check="<키>"`, 「모두 점검」 `data-repo-check-all`.
+더하기, 폴더 고르기, 끄고 켜기는 여는 단추만 여기 있다(`go_form`). 그 뒤의 걸음은 `repos_steps` 가 그린다.
 결정 번호는 `specs/2026-12-07-repos-screen-mockups/decisions.md`, 글과 꼴은 같은 폴더의 `work/app.js`·`app.css` 가 정본이다.
-더하기·끄고 켜기·세션에 맡기기는 다음 판이라 잠긴 단추로도 그리지 않는다.
 """
 import datetime as _dt
 import sys
@@ -26,6 +26,7 @@ import ui
 
 PATH = "/repos"
 CHECK_PATH = "/repos/check"
+FIND_PATH, PREVIEW_PATH, OFF_PATH = "/repos/find", "/repos/preview", "/repos/off"      # 걸음을 여는 길 — 받는 쪽은 `repos_steps`
 FAIL_TEXT = "저장소를 읽지 못했다"
 
 # 상태 여섯 갈래(결정 7) → 아이콘·색. 빨강은 「세션을 못 띄운다」, 노랑은 「세션은 뜨지만 그 뒤가 막혔다」, 회색 시계는 「기다리면 된다」.
@@ -68,6 +69,58 @@ def _note(text):
     return f'<p class="rs-note">{ui.esc(text)}</p>'
 
 
+def outside():
+    """사외 길로 연 화면인가 — 더하기·묶기·켜기를 잠근 채 보인다(결정 32). 정작 막는 것은 길이다(`repos_steps.handle`)."""
+    return bool(repos.outside_refusal("add"))
+
+
+def go_form(path, token, fields, inner_html):
+    """걸음으로 가는 폼 — 스크립트는 `data-repo-go` 를 잡아 같은 판에서 바꾸고, 없으면 답이 온전한 쪽이다."""
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{ui.esc(v)}">' for k, v in {"token": token, **fields}.items())
+    return f'<form method="post" action="{ui.url(path)}" data-repo-go>{hidden}{inner_html}</form>'
+
+
+def waiting(html, text):
+    """평소 글과, 보낸 동안 대신 서는 글(폼의 `rs-send` 가 켠다)."""
+    return (f'<span class="rs-id">{html}</span><span class="rs-wt" role="status">{ui.icon(STATE["run"][0])}'
+            f'{ui.esc(text)}</span>')
+
+
+SAY = '<p class="rs-say" role="alert" data-repo-say></p>'               # 보내다 생긴 오류가 서는 자리(스크립트가 채운다)
+FETCHING = "GitHub 에서 받는 중 · 길면 20초"
+
+
+def _pick_form(j, token):
+    return go_form(FIND_PATH, token, {"bind": j["key"]}, '<button type="submit" class="rs-btn">'
+                   f'{waiting("폴더 고르기", "찾는 중")}</button>')
+
+
+def _on_lock(j):
+    """「다시 켜기」를 잠그는 까닭, 없으면 빈 글 — 무엇이 돌지 보일 수 없으면 확인을 못 받는다(결정 57)."""
+    if outside():
+        return "다시 켜기는 사내 화면에서만 된다."
+    blind = "무엇이 돌지 보일 수 없다"
+    if not j["folder"]:
+        return f"{'폴더가 없어' if j['path'] else '이 PC 에 묶은 폴더가 없어'} {blind}. 폴더를 고른 뒤에 켤 수 있다."
+    if not j["probed_at"]:
+        return f"아직 점검하지 않아 {blind}. 점검한 뒤에 켤 수 있다."
+    return "" if j["manifest_ok"] else f"선언 파일이 깨져 {blind}. 고치고 점검한 뒤에 켤 수 있다."
+
+
+def _power(j, token):
+    """판 맨 끝 — 켜진 저장소는 「끄기」, 꺼진 저장소는 「다시 켜기」. 폴더가 없어 잠겼으면 그 옆에서 폴더를 고른다."""
+    if j["enabled"]:
+        act, why = go_form(OFF_PATH, token, {"key": j["key"]}, '<button type="submit" class="rs-btn rs-dan">'
+                           f'{waiting("이 저장소 끄기", "여는 중")}</button>'), ""
+    elif why := _on_lock(j):
+        act = ('<button type="button" class="rs-btn" disabled>다시 켜기</button>'
+               + (_pick_form(j, token) if not j["folder"] and not outside() else ""))
+    else:
+        act = go_form(PREVIEW_PATH, token, {"kind": "enable", "key": j["key"]}, '<button type="submit" class="rs-btn">'
+                      f'{waiting("다시 켜기", FETCHING)}</button>')
+    return f'<div class="rs-end"><div class="rs-btns">{act}</div>{_note(why) if why else ""}{SAY}</div>'
+
+
 def _busy_text(after=""):
     """「점검 중 · 앞 점검 」과 「점검하지 못했다 · 앞 점검 」 — 평소에는 감춘다. 앞은 `rs-busy`, 뒤는 `rs-undone` 이 켠다."""
     return (f'<span class="rs-run"><b class="{STATE["run"][1]}">점검 중</b> · {after}</span>'
@@ -100,8 +153,10 @@ def _check_form(j, token, now):
             + (_note(_held_text(held_at, now)) if held else ""))
 
 
-def _fix_box(f):
+def _fix_box(f, j=None, token=""):
     btns = ""
+    if f["pick"]:
+        btns += '<span class="rs-tail">폴더 고르기는 사내 화면에서만 된다</span>' if outside() else _pick_form(j, token)
     if f["cmd"]:
         btns += f'<button type="button" class="rs-btn rs-copy" data-copy="{ui.esc(f["cmd"])}">명령 복사</button>'
     if f["go"]:
@@ -111,13 +166,13 @@ def _fix_box(f):
     return (f'<div class="rs-fix rs-f-{f["kind"]}"><h3>{_ic(STATE[_FIX[f["kind"]]])}{ui.esc(f["title"])}</h3>'
             + "".join(f"<p>{ui.esc(x)}</p>" for x in f["lines"])
             + (f'<code class="rs-cmd">{ui.esc(f["cmd"])}</code>' if f["cmd"] else "") + raw
-            + (f'<div class="rs-btns">{btns}</div>' if btns else "") + "</div>")
+            + (f'<div class="rs-btns">{btns}</div>' if btns else "") + (SAY if f["pick"] else "") + "</div>")
 
 
-def _status(j):
+def _status(j, token):
     """손볼 것이 없을 때의 상태 줄 — 있으면 손볼 것 칸이 같은 말을 하므로 두지 않는다(3절)."""
     if j["fixes"]:
-        return "".join(_fix_box(f) for f in j["fixes"])
+        return "".join(_fix_box(f, j, token) for f in j["fixes"])
     say = "세션을 띄워 일을 맡길 수 있다" if j["enabled"] else "새 세션과 머지를 받지 않는다. 기록은 남아 있다"
     return (f'<div class="rs-st">{_ic(STATE[j["state"]])}<p><b class="{STATE[j["state"]][1]}">{ui.esc(j["word"])}</b>'
             f'<span class="rs-tail">{say}</span></p></div>')
@@ -133,15 +188,20 @@ def _facts(j):
     return f'<h3 class="rs-sub">되는 일</h3><ul class="rs-facts">{out}</ul>'
 
 
+def auto_list(auto):
+    """사람 없이 도는 일의 목록 — 판과 확인 화면이 같은 글을 보인다."""
+    return '<ul class="rs-cmds">' + "".join(
+        f'<li><b>{ui.esc(a["what"])}</b><span class="rs-tail">{ui.esc(a["when"])}</span>'
+        + (f'<code class="rs-cmd">{ui.esc(a["cmd"])}</code>' if a["cmd"] else "") + "</li>" for a in auto) + "</ul>"
+
+
 def _auto(j):
     """사람 없이 도는 일(결정 42·56). 꺼졌거나 선언이 깨졌으면 판정이 빈 목록을 내고, 배치 push 만 따로 돈다(8.4절). 폴더가 없으면
     선언 사본에 적힌 일도 돌지 않으므로 목록을 안 보인다."""
     if not j["auto"] or not j["folder"]:
         return _note("지금 사람 없이 도는 것은 배치 push 하나다." if j["caps"]["push"]["s"] == "ok"
                      else "지금은 사람 없이 도는 일이 없다.")
-    items = "".join(f'<li><b>{ui.esc(a["what"])}</b><span class="rs-tail">{ui.esc(a["when"])}</span>'
-                    + (f'<code class="rs-cmd">{ui.esc(a["cmd"])}</code>' if a["cmd"] else "") + "</li>" for a in j["auto"])
-    return _fold(f"사람 없이 도는 일 {len(j['auto'])}", f'<ul class="rs-cmds">{items}</ul>')
+    return _fold(f"사람 없이 도는 일 {len(j['auto'])}", auto_list(j["auto"]))
 
 
 def _unpicked_text(j):
@@ -152,22 +212,26 @@ def _unpicked_text(j):
     return f"프로젝트 {n}곳의 이슈가 여기로 온다" if n else "여기로 오지 않는다"
 
 
+def kv(rows):
+    return '<dl class="rs-kv">' + "".join(f"<dt>{k}</dt><dd>{ui.esc(v)}</dd>" for k, v in rows) + "</dl>"
+
+
 def _registry(j):
     decl = ("아직 못 읽었다" if not j["path"] or not j["probed_at"]
             else f"정상 · 커밋 {j['sha'][:7]}" if j["manifest_ok"] else "깨짐")
     rows = (("GitHub", j["github"] or "없음"), ("기본 브랜치", j["base"]), ("이 PC 의 폴더", j["path"] or "없음"),
             ("폴더 신뢰", "아직 모른다" if not j["path"] else "있음" if j["trusted"] else "없음"), ("선언 파일", decl),
             ("소속", "팀 저장소" if j["team"] else "개인 저장소"), ("안 고른 이슈", _unpicked_text(j)))
-    return _fold("등록 정보", '<dl class="rs-kv">' + "".join(f"<dt>{k}</dt><dd>{ui.esc(v)}</dd>" for k, v in rows) + "</dl>")
+    return _fold("등록 정보", kv(rows))
 
 
 def _info(j, token, now):
-    """판과 시트의 내용(결정 11) — 점검 → 손볼 것 → 열린 이슈 → 되는 일 → 사람 없이 도는 일 → 등록 정보."""
+    """판과 시트의 내용(결정 11) — 점검 → 손볼 것 → 열린 이슈 → 되는 일 → 사람 없이 도는 일 → 등록 정보 → 끄기·켜기."""
     n = j["open_issues"]
     go = (_link(f"/issues?view=list&tag=repo:{j['key']}", f"<b>열린 이슈 {n}건 보기</b>{ui.icon('chevron_right')}", "rs-go")
           if n else "")
-    return (f'<div class="rs-k">{_check_form(j, token, now)}{_status(j)}{go}{_facts(j)}'
-            f'<div class="rs-folds">{_auto(j)}{_registry(j)}</div></div>')
+    return (f'<div class="rs-k">{_check_form(j, token, now)}{_status(j, token)}{go}{_facts(j)}'
+            f'<div class="rs-folds">{_auto(j)}{_registry(j)}</div>{_power(j, token)}</div>')
 
 
 # ── 목록 ─────────────────────────────────────────────────────────────
@@ -215,21 +279,35 @@ def _net(judged, now):
     return who + _held_text(min(at for _n, at in held), now)
 
 
-def _empty():
-    """등록이 하나도 없다 — 더하기 단추는 다음 판이라 PC 명령 둘을 말한다."""
-    return ('<div data-repos><div class="rs-empty"><h2>등록된 저장소가 없다</h2>'
-            '<p>저장소를 하나 더해야 세션을 띄우고 머지를 받을 수 있다. 관제소가 도는 PC 에서 등록하고, 내려받은 폴더를 묶는다.</p>'
-            f'<code class="rs-cmd">{ui.esc("watchdog repo add --key <키> --github <소유자/이름> --base <브랜치>")}</code>'
-            f'<code class="rs-cmd">{ui.esc("watchdog repo bind <폴더>")}</code></div></div>')
+def _add_form(token, label, cls):
+    """더하기 단추 — 사외면 잠긴 채 서고 까닭은 띠(`_band`)가 말한다(결정 32)."""
+    face = ui.icon("add") + label
+    if outside():
+        return f'<button type="button" class="{cls}" disabled>{face}</button>'
+    return go_form(FIND_PATH, token, {}, f'<button type="submit" class="{cls}" data-repo-add>{waiting(face, "찾는 중")}</button>')
+
+
+def _band():
+    return (f'<p class="rs-band">{ui.icon("info")}<span>사외에서 연 화면이다. 더하기, 폴더 고르기, 다시 켜기는 사내 화면에서만 된다.'
+            "</span></p>" if outside() else "")
+
+
+def _empty(token):
+    """등록이 하나도 없다 — 다음 걸음 하나만 보인다."""
+    return (f'<div data-repos><div class="rs-hd"><p class="rs-sum">등록된 저장소가 없다</p></div>{_band()}'
+            '<div class="rs-empty"><h2>아직 일할 저장소가 없다</h2>'
+            '<p>저장소를 하나 더해야 세션을 띄우고 머지를 받을 수 있다.</p>'
+            f'{_add_form(token, "저장소 더하기", "rs-btn rs-pri")}</div></div>')
 
 
 def render_list(judged, token, *, now=None):
     """「등록된 저장소」 절(뿌리 `data-repos`) — 화면과 점검 답이 같이 쓴다. `judged` 는 `repo_state.judge_all` 의 값(등록 순)."""
     now = now or _dt.datetime.now()
     if not judged:
-        return _empty()
+        return _empty(token)
     heads = "".join(f"<span>{label}</span>" for _k, label in CAPS)
-    return (f'<div data-repos><p class="rs-sum">{ui.esc(_summary(judged))}</p>'
+    return (f'<div data-repos><div class="rs-hd"><p class="rs-sum">{ui.esc(_summary(judged))}</p>'
+            f'{_add_form(token, "더하기", "rs-btn")}</div>{_band()}'
             f'<section class="rs-sec"><div class="rs-sh"><h2>등록된 저장소</h2>'
             f'<span class="rs-aside">{ui.esc(_checked(judged, now))}</span>'
             f'<button type="button" class="rs-txt" data-repo-check-all data-ptr-press>{ui.icon("refresh")}모두 점검</button></div>'
@@ -297,8 +375,8 @@ def _failed(e):
             f'</details><div class="rs-btns"><a class="rs-btn" href="{ui.url(PATH)}">{ui.icon("refresh")}다시 읽기</a></div></div>')
 
 
-def _content(token):
-    """`(판정 목록, 본문)` — 화면과 점검 답이 같이 쓴다."""
+def content(token):
+    """`(판정 목록, 본문)` — 화면, 점검 답, 쓰기를 마친 답(`repos_steps`)이 같이 쓴다."""
     conn = tracker.connect()
     try:
         conn.execute("PRAGMA query_only=1")            # 여는 길은 쓰지 않는다(결정 62)
@@ -320,22 +398,30 @@ def handle_check(form, token):
     if code != 200:
         return code, {"ok": False, "key": key, "error": got["error"], "toast": f"점검하지 못했다. {got['error']}"}
     at = time.time_ns() // 1000
-    judged, content = _content(token)
+    judged, body = content(token)
     name = next((j["name"] for j in judged if j["key"] == key), key)
     ok, net = got["recorded"], got["fetched"] is not False
     toast = (f"{name} 점검하지 못했다" if not ok else f"{name} 점검했다" if net
              else f"{name} 점검했다. GitHub 에 못 닿아 받아 둔 선언으로 봤다")
-    return 200, {"ok": ok, "key": key, "net": net, "at": at, "list": content, "toast": toast}
+    return 200, {"ok": ok, "key": key, "net": net, "at": at, "list": body, "toast": toast}
+
+
+# 스크립트가 없으면 판이 열리지 않는다 — 판의 내용을 행 아래에 펴서 점검, 끄기, 켜기에 닿게 한다
+_NOSCRIPT = ('<noscript><style>.rs .rs-r{flex-wrap:wrap}.rs .rs-r .rp-info{display:block!important;flex:0 0 100%;min-width:0;'
+             'grid-column:1/-1;box-sizing:border-box;padding:0 16px 16px}.rs .rs-r .rp-cue{display:none}</style></noscript>')
+
+
+def shell(body, tail=""):
+    """이 화면의 틀 — 걸음의 온전한 쪽(`repos_steps.render_page`)은 스크립트(`tail`) 없이 쓴다."""
+    return ui.page("저장소", f'<style>{ui.REPOS_CSS}</style><div class="rs"><div class="rs-wrap">{body}</div></div>{tail}', active=PATH)
 
 
 def render_page(token=""):
     """`GET /repos` — 화면 한 장."""
     try:
-        content = _content(token)[1]
+        body = content(token)[1]
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
         print(f"[repos] 저장소 판정 실패: {type(e).__name__}: {e}", file=sys.stderr)
-        content = _failed(e)
-    body = (f'<style>{ui.REPOS_CSS}</style><div class="rs"><div class="rs-wrap">{content}</div></div>'
-            # 행 → 판: 밀기 엔진(폰 상세 시트)이 먼저, 그다음 판 스크립트(`todos.render_page` 관용)
-            f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.REPOS_JS}</script>")
-    return ui.page("저장소", body, active=PATH)
+        body = _failed(e)
+    # 행 → 판: 밀기 엔진(폰 상세 시트)이 먼저, 그다음 판 스크립트(`todos.render_page` 관용)
+    return shell(body, f"{_NOSCRIPT}<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.REPOS_JS}</script>")

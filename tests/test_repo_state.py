@@ -177,7 +177,7 @@ def test_계약_열쇠가_상태와_무관하게_같다(w):
         assert set(j) == want
         assert list(j["caps"]) == ["session", "merge", "push", "deploy", "code"]
         for f in j["fixes"]:
-            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "go"}
+            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "go", "pick"}
 
 
 def test_홈_아래_경로는_물결로(w, monkeypatch):
@@ -617,6 +617,7 @@ def test_폴더_없음_묶음_없음_신뢰_없음은_못_띄움(w):
     assert {(j["state"], j["word"], j["can_launch"]) for j in got.values()} == {("nolaunch", "세션 못 띄움", False)}
     assert [got[k]["tail"] for k in got] == ["폴더 없음", "묶은 폴더 없음", "폴더 신뢰 없음"]
     assert [got[k]["fixes"][0]["title"] for k in got] == ["폴더가 없다", "이 PC 에 묶은 폴더가 없다", "세션을 못 띄운다"]
+    assert [got[k]["fixes"][0]["pick"] for k in got] == [True, True, False]                     # 폴더를 골라 푸는 것
     assert {f["kind"] for j in got.values() for f in j["fixes"]} == {"bad"}
     assert got["dark"]["fixes"][0]["cmd"] == f"cd {dark} && claude"
     assert got["gone"]["fixes"][0]["lines"][0].startswith(f"{gone} 가 지금 이 PC 에 없다.")
@@ -800,6 +801,29 @@ def test_사람_없이_도는_일_목록(w, monkeypatch):
         {"when": "머지 뒤 · 꺼짐", "what": "요약", "cmd": "세션을 띄운다: 첫 줄"},
         {"when": "push 뒤 · 꺼짐", "what": "ci", "cmd": "관제소 플러그인 작업 proj.ci-check"},
     ]
+
+
+def test_원_저장소를_따라_받는_명령도_사람_없이_돈다(w):
+    """`[sync]`(이슈 #2420)는 머지 워커가 게이트 전에 돌린다 — 목록에 없으면 확인하지 않은 명령이 돈다."""
+    w.repo("aa", manifest("가나", "[sync]", 'cmd = ["bin/up", "--no-push"]', 'ref = "upstream/develop"'))
+    assert w.judge("aa")["auto"][0] == {"when": "머지할 때마다 시험 앞에서", "what": "원 저장소 따라 받기", "cmd": "bin/up --no-push"}
+
+
+def test_앞으로의_모습을_재면_아직_없는_작업은_꺼진_채_생긴다(w):
+    w.repo("aa", manifest("가나", "[[jobs]]", 'key = "warm"', 'action = "command"', 'run = ["x"]',
+                          "[[on.merge]]", 'key = "note"', 'action = "command"', 'run = ["y"]'))
+    tracker.batch_job_create(w.conn, "repo.aa.note", "", "note", enabled=False, repo_key="aa", trigger="merge")
+    assert [a["when"] for a in w.judge("aa")["auto"][-2:]] == ["시각 없음 · 꺼짐", "머지 뒤 · 꺼짐"]
+    assert [a["when"] for a in w.judge("aa", pairs=repos.pairs(w.conn))["auto"][-2:]] == [
+        "시각 없음 · 꺼진 채 생긴다", "머지 뒤 · 꺼짐"]
+
+
+def test_등록_짝을_밖에서_주면_그_모습으로_판정한다(w):
+    w.repo("aa")
+    (row, er), = repos.pairs(w.conn)
+    facts = w.facts(pairs=[(dict(row, enabled=0), er), (dict(row, key="bb", github="own/bb"), er)])
+    assert [repo_state.judge(k, facts)["state"] for k in ("aa", "bb")] == ["off", "ok"]
+    assert repo_state.judge("bb", facts)["name"] == "bb" and w.judge("aa")["state"] == "ok"
 
 
 def test_손으로_미는_push_는_사람_없이_도는_일이_아니다(w):

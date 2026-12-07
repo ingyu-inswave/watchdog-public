@@ -1,0 +1,492 @@
+"""저장소 더하기·묶기·끄고 켜기의 걸음 화면과 길(이슈 #20028 판 3 작업 2) — `repos_steps` 와 콘솔의 일곱 길.
+
+폴더와 GitHub 는 `tests/test_repo_add.py` 의 임시 홈과 맨 저장소다. 무엇이 되는지는 그 시험이 재고, 여기서는 그것이 화면 글과 길로 어떻게
+나오는지를 잰다."""
+import html as _html
+import json
+import re
+import urllib.parse
+
+import pytest
+
+import config
+import console
+import helpers
+import repo_add
+import repo_state
+import repos
+import repos_steps
+import tlsserve
+import ui
+from helpers import LiveConsole
+from test_repo_add import GOOD, JOBS, registry, table, w, with_conn  # noqa: F401 — `w` 는 픽스처다
+
+TOKEN = "repos-steps-token"
+JSON = {"Accept": "application/json"}
+ADDING = ("/repos/find", "/repos/preview", "/repos/add", "/repos/bind", "/repos/enable")
+
+
+@pytest.fixture
+def c(w, monkeypatch):                                          # noqa: F811
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    with LiveConsole() as live:
+        yield live
+
+
+@pytest.fixture
+def outside(monkeypatch):
+    monkeypatch.setattr(tlsserve, "relay_prefix", lambda h: "/wd/c/abc")
+
+
+def raw_post(c, path, fields=None, headers=JSON, token=TOKEN):
+    data = urllib.parse.urlencode({**(fields or {}), **({"token": token} if token else {})}).encode()
+    return c.request("POST", path, {"Content-Type": "application/x-www-form-urlencoded", **headers}, data)
+
+
+def post(c, path, fields=None, **kw):
+    code, _h, b = raw_post(c, path, fields, **kw)
+    return code, json.loads(b)
+
+
+def step(c, path, fields=None):
+    code, d = post(c, path, fields)
+    assert code == 200 and d["ok"] is True, d
+    return d["step"]
+
+
+def plain(html):
+    """화면에 읽히는 글 — 잠긴 동안·보낸 동안의 글과 아이콘 이름은 뺀다."""
+    html = re.sub(r'<span class="(?:rs-wt|rs-lock)".*?</span>(?=</|<)', "", html)
+    html = re.sub(r'<span class="msr"[^>]*>\w+</span>', "", html)
+    return " ".join(_html.unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def fields_of(html, path):
+    """그 길로 보내는 첫 폼의 칸들 — 브라우저가 실어 보내는 것과 같다."""
+    form = re.search(rf'<form method="post" action="[^"]*{re.escape(path)}".*?</form>', html, re.S).group(0)
+    return {k: _html.unescape(v) for k, v in re.findall(r'<input [^>]*?name="(\w+)"[^>]*?value="([^"]*)"', form) if k != "agree"}
+
+
+def preview(c, **kw):
+    return step(c, "/repos/preview", {"kind": "add", "path": "~/git/New", **kw})
+
+
+def off_row(key="old"):
+    with_conn(lambda conn: repos.set_enabled(conn, key, False))
+
+
+# ── 문 ────────────────────────────────────────────────────────────────
+
+def test_길마다_토큰을_잰다(c, w):                              # noqa: F811
+    w.registered()
+    was = registry()
+    assert set(repos_steps.PATHS) == {*ADDING, "/repos/off", "/repos/disable"}
+    for path in repos_steps.PATHS:
+        for tok in ("", "nope"):
+            code, d = post(c, path, {"key": "old", "kind": "enable", "agree": "1"}, token=tok)
+            assert code == 403 and d == {"ok": False, "error": "화면이 오래됐다. 새로 열고 다시 누른다"}, path
+            code, h, b = raw_post(c, path, {"key": "old"}, headers={}, token=tok)
+            assert code == 403 and h["content-type"].startswith("text/html") and "화면이 오래됐다" in b, path
+        assert raw_post(c, path, {"path": "x" * 5000})[0] == 413, path
+        assert console.post_max_bytes(path) == 4096
+    assert registry() == was
+
+
+def test_사외에서는_더하기_묶기_켜기의_모든_걸음이_막힌다(c, w, outside, monkeypatch):     # noqa: F811
+    w.registered()
+    w.folder()
+    off_row()
+    was = registry()
+    for name in ("find", "look", "preview", "parents"):
+        monkeypatch.setattr(repo_add, name, lambda *a, **k: pytest.fail("사외 요청이 폴더를 봤다"))
+    for path in ADDING:
+        for kind in ("add", "bind", "enable"):
+            code, d = post(c, path, {"kind": kind, "key": "old", "bind": "old", "path": "~/git/New", "agree": "1"})
+            assert code == 403 and d == {"ok": False, "error": repos.OUTSIDE_TEXT}, path
+        code, _h, b = raw_post(c, path, {"kind": "add"}, headers={})
+        assert code == 403 and repos.OUTSIDE_TEXT in b, path
+    assert registry() == was
+
+
+def test_사외에서도_끈다(c, w, outside):                        # noqa: F811
+    w.registered()
+    w.registered("two", "Two")
+    html = step(c, "/repos/off", {"key": "two"})
+    text = plain(html)
+    assert "여기서는 다시 켤 수 없다" in text and "사내 화면에서만 다시 켤 수 있다" in text
+    assert "폴더, 이슈, 머지 기록" in text and "기록. 다시 켤 수 있다" not in text
+    assert 'action="/wd/c/abc/repos/disable"' in html and 'href="/wd/c/abc/repos#repo-two"' in html
+    code, d = post(c, "/repos/disable", {"key": "two"})
+    assert code == 200 and d["toast"] == "이름-Two 를 껐다. 사내 화면에서 다시 켤 수 있다"
+    assert [r["enabled"] for r in table("repo")] == [1, 0]
+    assert raw_post(c, "/repos/disable", {"key": "two"}, headers={})[1]["location"] == "/wd/c/abc/repos#repo-two"
+
+
+def test_화면의_단추도_사외면_잠긴다(c, w, outside):            # noqa: F811
+    w.registered()
+    with_conn(lambda conn: repos.add(conn, "team", github="Own/New", base="main"))
+    page = c.get("/repos")[1]
+    assert re.search(r'<button type="button" class="rs-btn" disabled>[^/]*/span>더하기<', page)
+    assert "사외에서 연 화면이다. 더하기, 폴더 고르기, 다시 켜기는 사내 화면에서만 된다." in page
+    assert "/repos/find" not in page and "폴더 고르기는 사내 화면에서만 된다" in page and "/repos/off" in page
+    off_row()
+    page = c.get("/repos")[1]
+    assert "다시 켜기는 사내 화면에서만 된다." in page and "/repos/preview" not in page
+
+
+# ── 폴더 찾기 ─────────────────────────────────────────────────────────
+
+def test_찾은_폴더와_까닭을_보인다(c, w):                       # noqa: F811
+    w.registered()
+    w.folder()
+    w.folder("a<b>", "Own/ab", text=GOOD.format(label="x", base="main") + 'zz = "<i>"\n')
+    w.folder("none", text="")
+    was = registry()
+    html = step(c, "/repos/find")
+    text = plain(html)
+    assert "저장소 더하기" in text and "등록된 폴더 옆(~/git)에서 찾은 폴더다." in text
+    assert "New 더할 수 있음 · Own/New" in text and "none 선언 파일이 없다 · Own/none" in text
+    assert "a<b>" in text and "<b>b" not in html and "a&lt;b&gt;" in html and "<i>" not in html
+    assert html.count("data-repo-go") == 2 and "Old" not in text         # 되는 폴더 하나와 경로 칸. 등록된 폴더는 없다
+    assert "선언 파일이 없다고 나오면" in text and "data-repo-back" not in html and "GitHub 에서 받는 중" in html
+    assert fields_of(html, "/repos/preview") == {"token": TOKEN, "kind": "add", "path": "~/git/New"}
+    assert registry() == was
+
+
+@pytest.mark.parametrize("path,why", [("", "경로를 적는다"), ("git/New", "~ 나 / 로 시작하는 경로를 적는다"),
+                                      ("/etc", "내 홈 폴더 안의 폴더만 더한다"), ('~/<"x">', "그 폴더가 없다")])
+def test_적은_경로가_안_되면_까닭이_붙고_적은_글이_남는다(c, path, why):
+    html = step(c, "/repos/find", {"path": path})
+    assert "등록된 폴더가 없어 찾아볼 자리를 모른다. 경로를 적는다." in plain(html)
+    assert why in plain(html[html.index("data-repo-one"):])
+    assert fields_of(html, "/repos/find")["path"] == path and "/repos/preview" not in html and '<"x">' not in html
+
+
+def test_적은_경로가_되면_눌러_확인으로_간다(c, w):             # noqa: F811
+    w.folder(where=w.home / "far")
+    html = step(c, "/repos/find", {"path": "~/far/.watchdog"})
+    sent = fields_of(html[html.index("data-repo-one"):], "/repos/preview")
+    assert sent == {"token": TOKEN, "kind": "add", "path": "~/far", "typed": "1"}
+    back = fields_of(step(c, "/repos/preview", sent), "/repos/find")
+    assert back == {"token": TOKEN, "path": "~/far"}                      # 뒤로 가도 적은 것이 남는다
+
+
+def test_더할_폴더가_없으면_그렇게_말한다(c, w):                # noqa: F811
+    w.registered()
+    assert "등록된 폴더 옆(~/git)에는 더할 폴더가 없다. 아래에 경로를 적는다." in plain(step(c, "/repos/find"))
+
+
+def test_안내의_선언은_검증을_지난다():
+    assert repos.validate_manifest(repos_steps.MIN_MANIFEST, base="main")[1] == ""
+    assert len(repos_steps.MIN_MANIFEST.strip().splitlines()) == 5
+
+
+# ── 더하기 ────────────────────────────────────────────────────────────
+
+def test_확인_화면은_선언_글자와_남는_일을_보인다(c, w):        # noqa: F811
+    w.folder(text=GOOD.format(label="가<나>", base="main") + JOBS.replace("bin/w", "bin/w <x>"))
+    html = preview(c)
+    text = plain(html)
+    for part in ("가<나> 더하기", "더하면 사람 없이 도는 일 3", "머지 게이트", "bin/t --all", "고치는 Claude 세션", "bin/w <x>", "꺼진 채 생긴다",
+                 "main 커밋", "의 선언 파일에서 읽었다.", "더한 뒤 남는 일 1", "세션을 못 띄운다", "cd ~/git/New && claude", "GitHub Own/New",
+                 "이 PC 의 폴더 ~/git/New", "소속 개인 저장소", "일 3개가 이 PC 에서 사람 없이 돌아도 된다. 앞으로 main 에 머지되는 선언이 바뀌면"
+                 " 묻지 않고 따라 바뀌는 것도 안다."):
+        assert part in text, part
+    assert "<나>" not in html and "<x>" not in html and "못 닿았다" not in text
+    assert text.index("bin/w <x>") < text.index("의 선언 파일에서 읽었다") and html.index("bin/w") < html.index("data-repo-end")
+    sent = fields_of(html, "/repos/add")
+    assert set(sent) == {"token", "path", "seal", "key"} and sent["key"] == "new" and len(sent["seal"]) == 64
+    assert table("repo") == [] and " data-repo-go" in html and "disabled" not in html     # 확인 칸은 열린 채 나간다
+    assert re.search(r'<input type="checkbox" name="agree" value="1" required>', html)
+
+
+def test_남는_일과_도는_일은_판정_그대로다(c, w, monkeypatch):   # noqa: F811
+    w.folder()
+    real = repo_state.judge
+
+    def judge(key, facts):
+        return {**real(key, facts), "auto": [{"what": "ㄱ", "when": "ㄴ", "cmd": "ㄷ"}], "name": "판정 이름", "team": True,
+                "fixes": [repo_state._fix("wait", "ㄹ", ["ㅁ", "ㅂ"])]}
+    monkeypatch.setattr(repo_state, "judge", judge)
+    text = plain(preview(c))
+    for part in ("판정 이름 더하기", "사람 없이 도는 일 1 ㄱ ㄴ ㄷ", "남는 일 1 ㄹ ㅁ ㅂ", "팀 저장소"):
+        assert part in text, part
+
+
+def test_더하면_목록과_알림이_오고_판을_연다(c, w):             # noqa: F811
+    w.folder()
+    sent = fields_of(preview(c), "/repos/add")
+    code, d = post(c, "/repos/add", {**sent, "key": "my-new", "agree": "1"})
+    assert code == 200 and (d["ok"], d["key"], d["open"]) == (True, "my-new", True) and d["at"] > 0
+    assert d["toast"] == "이름-New 를 더했다. 세션을 띄우려면 폴더 신뢰가 남았다"
+    assert 'data-key="repo-my-new"' in d["list"] and 'data-repo-check="my-new"' in d["list"] and 'data-key="unpicked"' in d["list"]
+    assert [r["key"] for r in table("repo")] == ["my-new"] and table("executor_repo")[0]["manifest_ok"] == 1
+
+
+def test_믿는_폴더를_더하면_남은_말이_없다(c, w):               # noqa: F811
+    w.trust(w.folder())
+    html = preview(c)
+    assert "남는 일" not in html
+    assert post(c, "/repos/add", {**fields_of(html, "/repos/add"), "agree": "1"})[1]["toast"] == "이름-New 를 더했다"
+
+
+def test_확인_없이는_안_더한다(c, w):                           # noqa: F811
+    w.folder()
+    code, d = post(c, "/repos/add", fields_of(preview(c), "/repos/add"))
+    assert code == 400 and d["ok"] is False and repo_add.AGREE_TEXT in plain(d["step"]) and table("repo") == []
+
+
+@pytest.mark.parametrize("key,why", [("", repo_add.KEY_TEXT), ("a b", repo_add.KEY_TEXT), ("OLD", "이미 있는 키다: old")])
+def test_못_쓰는_키는_칸에_까닭이_붙고_적은_것과_확인이_남는다(c, w, key, why):   # noqa: F811
+    w.registered()
+    w.folder()
+    sent = fields_of(preview(c), "/repos/add")
+    code, d = post(c, "/repos/add", {**sent, "key": key, "agree": "1"})
+    html = d["step"]
+    assert code == 400 and html.count(_html.escape(why)) == 1 and 'aria-invalid="true"' in html
+    assert fields_of(html, "/repos/add") == {**sent, "key": key} and 'required checked' in html
+    assert len(table("repo")) == 1
+
+
+def test_본_뒤_선언이_바뀌었으면_새_목록을_다시_묻는다(c, w):    # noqa: F811
+    path = w.folder()
+    sent = {**fields_of(preview(c), "/repos/add"), "key": "mine"}
+    w.put("Own/New", GOOD.format(label="이름-New", base="main").replace("--all", "--other"))
+    helpers.git(path, "fetch", "-q", "origin")
+    code, d = post(c, "/repos/add", {**sent, "agree": "1"})
+    text = plain(d["step"])
+    assert code == 409 and "그새 선언이 바뀌었다 아무것도 더하지 않았다." in text and "bin/t --other" in text
+    assert " checked" not in d["step"] and table("repo") == []
+    now = fields_of(d["step"], "/repos/add")
+    assert now["key"] == "mine" and now["seal"] != sent["seal"]
+    assert post(c, "/repos/add", {**now, "agree": "1"})[0] == 200
+
+
+def test_확인_뒤에_폴더가_안_되면_적은_키를_들고_다시_읽는다(c, w):     # noqa: F811
+    path = w.folder()
+    sent = {**fields_of(preview(c), "/repos/add"), "key": "mine"}
+    path.rename(w.home / "git" / "Moved")
+    code, d = post(c, "/repos/add", {**sent, "agree": "1"})
+    assert code == 400 and "더할 수 없다 그 폴더가 없다" in plain(d["step"]) and "agree" not in d["step"]
+    again = fields_of(d["step"], "/repos/preview")
+    assert again == {"token": TOKEN, "kind": "add", "path": "~/git/New", "key": "mine"}
+    (w.home / "git" / "Moved").rename(path)
+    assert fields_of(step(c, "/repos/preview", again), "/repos/add")["key"] == "mine"
+
+
+def test_미리_보기가_안_되면_까닭과_원문을_보인다(c, w):        # noqa: F811
+    w.folder(text=GOOD.format(label="x", base="main") + "timeouts = 3\n")
+    html = preview(c)
+    assert "New 더하기" in plain(html) and "선언 파일에 모르는 항목 「gate.timeouts」이 있다" in plain(html)
+    assert "검사 결과 원문" in html and "/repos/add" not in html
+    assert post(c, "/repos/preview", {"kind": "zz"}) == (400, {"ok": False, "error": "모르는 동작: zz"})
+
+
+def test_원격에_못_닿으면_그렇게_말하고_더해진다(c, w):         # noqa: F811
+    w.folder()
+    (w.hub / "Own").rename(w.hub / "away")
+    html = preview(c)
+    assert "GitHub 에 못 닿았다." in plain(html) and "받아 둔 선언으로 본 결과다." in plain(html)
+    assert post(c, "/repos/add", {**fields_of(html, "/repos/add"), "agree": "1"})[0] == 200
+
+
+# ── 폴더 묶기 ─────────────────────────────────────────────────────────
+
+def test_안_묶은_저장소는_폴더를_골라_묶는다(c, w):             # noqa: F811
+    w.registered()
+    w.folder()
+    w.folder("Other")
+    with_conn(lambda conn: repos.add(conn, "team", github="Own/New", base="main", label="팀 것"))
+    page = c.get("/repos")[1]
+    assert fields_of(page.split('data-key="repo-team"')[1], "/repos/find") == {"token": TOKEN, "bind": "team"}
+    html = step(c, "/repos/find", {"bind": "team"})
+    assert "팀 것 폴더 고르기" in plain(html) and "New 묶을 수 있음 · Own/New" in plain(html) and "Other" not in html
+    assert "선언 파일이 없다고" not in html and 'href="/repos#repo-team" data-repo-back' in html
+    sent = fields_of(html, "/repos/preview")
+    assert sent == {"token": TOKEN, "kind": "bind", "path": "~/git/New", "key": "team"}
+    html = step(c, "/repos/preview", sent)
+    assert "이름-New 폴더 묶기 묶으면 사람 없이 도는 일 2" in plain(html) and "type=\"text\"" not in html
+    assert fields_of(html, "/repos/find") == {"token": TOKEN, "bind": "team"}
+    code, d = post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})
+    assert code == 200 and d["open"] is False and d["toast"] == "이름-New 를 ~/git/New 에 묶었다"
+    assert {r["repo_key"]: r["local_path"] for r in table("executor_repo")}["team"] == str(w.home / "git" / "New")
+
+
+def test_사라진_폴더는_옮긴_자리로_다시_묶는다(c, w):           # noqa: F811
+    w.registered().rename(w.home / "git" / "Moved")
+    page = c.get("/repos")[1]
+    assert "옮겼다면 옮긴 폴더를 고른다." in page and "watchdog repo bind" not in page
+    html = step(c, "/repos/find", {"bind": "old"})
+    assert "Moved 묶을 수 있음" in plain(html)
+    html = step(c, "/repos/preview", fields_of(html, "/repos/preview"))
+    assert post(c, "/repos/bind", fields_of(html, "/repos/bind"))[0] == 400
+    assert post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})[0] == 200
+    assert table("executor_repo")[0]["local_path"].endswith("/Moved")
+
+
+def test_꺼진_저장소를_묶을_때는_아직_안_돈다고_말한다(c, w):    # noqa: F811
+    w.folder()
+    with_conn(lambda conn: repos.add(conn, "team", github="Own/New", base="main"))
+    off_row("team")
+    row = c.get("/repos")[1].split('data-key="repo-team"')[1]
+    assert "이 PC 에 묶은 폴더가 없어 무엇이 돌지 보일 수 없다. 폴더를 고른 뒤에 켤 수 있다." in row and "disabled>다시 켜기<" in row
+    assert fields_of(row, "/repos/find")["bind"] == "team"
+    html = step(c, "/repos/preview", {"kind": "bind", "key": "team", "path": "~/git/New"})
+    assert "꺼져 있어 묶어도 아직 돌지 않는다. 다시 켜면 아래 일이 돈다. 다시 켜면 사람 없이 도는 일 2" in plain(html)
+    d = post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})[1]
+    assert d["toast"].endswith("묶었다. 다시 켜야 일이 돈다") and table("repo")[0]["enabled"] == 0
+
+
+def test_모르는_저장소는_말한다(c):
+    for path, fields in (("/repos/find", {"bind": "z<z>"}), ("/repos/off", {"key": "z<z>"}), ("/repos/disable", {"key": "z<z>"})):
+        assert post(c, path, fields) == (400, {"ok": False, "error": "등록되지 않은 저장소: z<z>"})
+        code, _h, b = raw_post(c, path, fields, headers={})
+        assert code == 400 and "z&lt;z&gt;" in b and "z<z>" not in b
+
+
+# ── 끄기와 다시 켜기 ──────────────────────────────────────────────────
+
+FACTS = {"key": "aa", "name": "가", "enabled": True, "team": False, "default": False, "open": 0, "unpicked": 0, "waiting": 0,
+         "running": 0, "batch": False, "next": ""}
+
+
+def off_text(**over):
+    return plain(repos_steps.off_html("t", {**FACTS, **over}))
+
+
+def test_끄기_글은_하는_일만_말한다():
+    text = off_text()
+    assert "새 세션이 안 뜬다. 새 머지 요청을 받지 않는다. 주기 작업과 머지 뒤 작업이 안 돌고, 코드 화면에서 빠진다." in text
+    assert "이미 도는 세션과 이미 시작한 작업 폴더, 이슈, 머지 기록. 다시 켤 수 있다" in text and text.endswith("가 끄기")
+    for word in ("전체 기본", "팀", "배치", "기다리는", "시험 중", "여기서는"):
+        assert word not in text, word
+    busy = off_text(open=6, waiting=2, running=1, batch=True, team=True)
+    assert "열린 이슈 6건이 여기 걸린다." in busy and "기다리는 2건은 차례가 오면 실패로 끝나고" in busy
+    assert "시험 중인 1건은 통과하면 머지까지 간다." in busy and "이미 시작한 작업, 배치 push 세션" in busy and "팀 포털에서 끈다" in busy
+    base = off_text(default=True, open=18, unpicked=30)
+    assert "전체 기본 저장소다" in base and "열린 이슈 18건, 저장소를 안 고른 이슈 30건이 여기 걸린다." in base
+    assert "배치 세션도 모두 안 뜬다" in base and "안 고른 이슈와 배치 세션까지 서는 것을 안다" in base
+    moves = off_text(default=True, open=18, unpicked=30, next="나")
+    assert "끄면 나 쪽으로 옮겨 간다" in moves and "배치 세션은 나 폴더에서 뜬다." in moves and "옮겨 가는 것을 안다" in moves
+    assert "모두 안 뜬다" not in moves and "30건" not in moves and "열린 이슈 18건이 여기 걸린다." in moves
+    assert "agree" not in repos_steps.off_html("t", FACTS) and 'name="agree"' in repos_steps.off_html("t", {**FACTS, "default": True})
+    gone = repos_steps.off_html("t", {**FACTS, "enabled": False, "name": "<i>"})
+    assert "이미 꺼져 있다." in gone and "/repos/disable" not in gone and "<i>" not in gone
+
+
+def test_전체_기본은_확인해야_꺼지고_행은_남는다(c, w):         # noqa: F811
+    w.registered()
+    row = c.get("/repos")[1].split('data-key="repo-old"')[1]
+    html = step(c, "/repos/off", fields_of(row, "/repos/off"))
+    assert table("repo")[0]["enabled"] == 1                                # 여는 것은 쓰지 않는다
+    sent = fields_of(html, "/repos/disable")
+    code, d = post(c, "/repos/disable", sent)
+    assert code == 400 and repo_add.OFF_AGREE_TEXT in plain(d["step"]) and table("repo")[0]["enabled"] == 1
+    code, d = post(c, "/repos/disable", {**sent, "agree": "1"})
+    assert code == 200 and d["toast"] == "이름-Old 를 껐다. 다시 켜려면 행을 누른다" and d["open"] is False
+    assert table("repo")[0]["enabled"] == 0 and len(table("executor_repo")) == 1 and "꺼짐" in d["list"]
+
+
+def test_켜기는_돌_일을_보이고_확인받는다(c, w):                # noqa: F811
+    w.registered()
+    off_row()
+    row = c.get("/repos")[1].split('data-key="repo-old"')[1]
+    html = step(c, "/repos/preview", fields_of(row, "/repos/preview"))
+    text = plain(html)
+    assert "이름-Old 다시 켜기 켜면 아래 일이 다시 사람 없이 돈다." in text and "켜면 사람 없이 도는 일 2" in text and "bin/t --all" in text
+    assert 'href="/repos#repo-old" data-repo-back' in html
+    sent = fields_of(html, "/repos/enable")
+    assert post(c, "/repos/enable", sent)[0] == 400 and table("repo")[0]["enabled"] == 0
+    code, d = post(c, "/repos/enable", {**sent, "agree": "1"})
+    assert code == 200 and d["toast"] == "이름-Old 를 다시 켰다" and table("repo")[0]["enabled"] == 1
+
+
+TOO = "안 고른 이슈의 세션과 관제소의 배치 세션도 이 폴더에서 사람 없이 뜬다"
+
+
+def test_전체_기본이_되면_안_고른_이슈와_배치_세션도_말한다(c, w, monkeypatch):     # noqa: F811
+    w.registered()
+    w.folder()
+    two = plain(preview(c))
+    assert TOO not in two and "일 2개가 이 PC" in two                         # 기본이 따로 있다
+    off_row()
+    on = plain(step(c, "/repos/preview", {"kind": "enable", "key": "old"}))
+    assert f"켜면 저장소를 {TOO}" in on and "일 2개와 안 고른 이슈, 배치 세션이 이 PC" in on
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+    assert f"더하면 저장소를 {TOO}" in plain(preview(c))                       # 기본이 없으면 이것이 기본이 된다
+
+
+def test_쓴_뒤_다시_그리지_못하면_저장은_됐다고_말한다(c, w, monkeypatch, capsys):      # noqa: F811
+    w.folder()
+    sent = fields_of(preview(c), "/repos/add")
+    monkeypatch.setattr(repos_steps.page, "content", lambda t: 1 / 0)
+    code, d = post(c, "/repos/add", {**sent, "agree": "1"})
+    assert code == 500 and d["error"].startswith("저장은 됐다") and len(table("repo")) == 1
+    assert "ZeroDivisionError" in capsys.readouterr().err
+
+
+def test_켤_수_없는_때는_단추가_잠기고_까닭을_말한다(c, w):      # noqa: F811
+    path = w.registered()
+    off_row()
+
+    def row():
+        return c.get("/repos")[1].split('data-key="repo-old"')[1].split('data-key="unpicked"')[0]
+    assert "disabled" not in row()
+    for sql, why in (("manifest_ok=0", "선언 파일이 깨져 무엇이 돌지 보일 수 없다. 고치고 점검한 뒤에 켤 수 있다."),
+                     ("reported_at=''", "아직 점검하지 않아 무엇이 돌지 보일 수 없다. 점검한 뒤에 켤 수 있다.")):
+        with_conn(lambda conn, sql=sql: (conn.execute(f"UPDATE executor_repo SET {sql}"), conn.commit()))
+        assert why in row() and "disabled>다시 켜기<" in row() and "/repos/preview" not in row() and "/repos/find" not in row()
+    path.rename(w.home / "git" / "Moved")
+    assert "폴더가 없어 무엇이 돌지 보일 수 없다. 폴더를 고른 뒤에 켤 수 있다." in row() and "/repos/find" in row()
+
+
+# ── 스크립트 없이 ─────────────────────────────────────────────────────
+
+def test_스크립트가_없으면_걸음마다_온전한_쪽이다(c, w):         # noqa: F811
+    w.registered()
+    w.folder()
+
+    def walk(path, fields):
+        code, h, b = raw_post(c, path, fields, headers={})
+        assert h["content-type"].startswith("text/html") and b.startswith("<!doctype html>") and "data-repo-step" in b
+        assert str(ui.REPOS_JS) not in b and "<title>" in b
+        return code, b
+    page = c.get("/repos")[1]
+    code, b = walk("/repos/find", fields_of(page, "/repos/find"))
+    assert code == 200
+    code, b = walk("/repos/preview", fields_of(b, "/repos/preview"))
+    sent = fields_of(b, "/repos/add")
+    assert code == 200 and walk("/repos/add", sent)[0] == 400
+    assert walk("/repos/add", {**sent, "seal": "x", "agree": "1"})[0] == 409
+    code, h, _b = raw_post(c, "/repos/add", {**sent, "agree": "1"}, headers={})
+    assert (code, h["location"]) == (302, "/repos#repo-new")
+    assert walk("/repos/off", {"key": "new"})[0] == 200
+    code, h, _b = raw_post(c, "/repos/disable", {"key": "new"}, headers={})
+    assert (code, h["location"]) == (302, "/repos#repo-new") and table("repo")[1]["enabled"] == 0
+
+
+def test_오류도_그_걸음이_읽을_수_있는_꼴이다(c, monkeypatch, capsys):
+    def boom(*a, **kw):
+        raise RuntimeError("비밀")
+    monkeypatch.setattr(repo_add, "find", boom)
+    code, d = post(c, "/repos/find")
+    assert code == 500 and d == {"ok": False, "error": "관제소 오류로 하지 못했다(RuntimeError). 다시 누른다"}
+    code, _h, b = raw_post(c, "/repos/find", headers={})
+    assert code == 500 and "관제소 오류로 하지 못했다" in b and "비밀" not in b
+    capsys.readouterr()
+
+
+def test_걸음은_읽기만_한다(c, w):                              # noqa: F811
+    """찾기·미리 보기·끄기 확인은 등록부에 쓰지 않는다 — 연결이 잠겨 있어 쓰려 하면 던진다."""
+    w.registered()
+    w.folder()
+    off_row()
+    was = registry()
+    step(c, "/repos/find", {"path": "~/git/New"})
+    preview(c)
+    step(c, "/repos/preview", {"kind": "enable", "key": "old"})
+    step(c, "/repos/off", {"key": "old"})
+    assert registry() == was
+    seen = []
+    repos_steps._read(lambda conn: seen.append(conn.execute("PRAGMA query_only").fetchone()[0]))
+    assert seen == [1]

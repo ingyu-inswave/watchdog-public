@@ -17,6 +17,9 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules")
 # 아이콘 하나만 든 단추·링크의 닫는 자리 — 앞이 여는 태그의 `>` 이고(f-string 이음 따옴표·줄바꿈 허용), 뒤가 곧 닫는 태그
 _ONLY = re.compile(r'>\s*(?:[\'"]\s*\n\s*f?[\'"])?\{ui\.icon\(\s*"([a-z_0-9]+)"\s*\)\}\s*</(button|a)>')
+# 아이콘 바로 앞이 속이 든 요소의 닫는 태그면(`…글</span>{icon}</button>`) 글이 있는 단추다 — 이름은 그 글이 낸다.
+# 빈 요소(`<span class="dot"></span>`)는 이름을 못 내므로 여기 안 걸리고 그물에 남는다
+_AFTER_TEXT = re.compile(r'[^>\s]\s*(?:</\w+>\s*)+$')
 
 
 def _product_py():
@@ -27,16 +30,21 @@ def _product_py():
                 yield os.path.join(dirpath, f)
 
 
-def _icon_only_controls():
-    """[(상대 경로, 아이콘, 여는 태그 조각)] — 여는 태그는 닫는 자리 앞의 마지막 `<button`/`<a ` 부터."""
+def _icon_only_in(src):
+    """[(아이콘, 여는 태그 조각)] — 여는 태그는 닫는 자리 앞의 마지막 `<button`/`<a ` 부터."""
     out = []
-    for p in _product_py():
-        src = open(p, encoding="utf-8").read()
-        for m in _ONLY.finditer(src):
-            tag = m.group(2)
-            start = src.rfind("<button" if tag == "button" else "<a ", 0, m.start() + 1)
-            out.append((os.path.relpath(p, HERE), m.group(1), src[start:m.start() + 1]))
+    for m in _ONLY.finditer(src):
+        start = src.rfind("<button" if m.group(2) == "button" else "<a ", 0, m.start() + 1)
+        opening = src[start:m.start() + 1]
+        if not _AFTER_TEXT.search(opening):
+            out.append((m.group(1), opening))
     return out
+
+
+def _icon_only_controls():
+    """[(상대 경로, 아이콘, 여는 태그 조각)] — 제품 코드 전체."""
+    return [(os.path.relpath(p, HERE), ic, opening) for p in _product_py()
+            for ic, opening in _icon_only_in(open(p, encoding="utf-8").read())]
 
 
 def test_icon_is_hidden_from_screen_readers():
@@ -51,6 +59,14 @@ def test_js_builders_of_the_same_markup_hide_the_icon_too():
         assert 'class="msr" aria-hidden="true">' in js, name
     src = open(livediff.__file__, encoding="utf-8").read()
     assert re.findall(r'<span class="msr"(?! aria-hidden="true")', src) == []
+
+
+def test_net_tells_icon_only_from_text_then_icon():
+    """글 뒤에 붙은 아이콘(저장소 폴더 줄)은 아이콘뿐인 단추가 아니다. 빈 요소 뒤의 아이콘은 여전히 아이콘뿐이다."""
+    icon = '{ui.icon("chevron_right")}</button>'
+    assert _icon_only_in('<button class="x"><span><b>{d}</b><span>{w}</span></span>' + icon) == []
+    assert len(_icon_only_in('<button class="x">' + icon)) == 1
+    assert len(_icon_only_in('<button class="x"><span class="dot"></span>' + icon)) == 1
 
 
 def test_icon_only_buttons_and_links_carry_aria_label():

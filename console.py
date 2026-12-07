@@ -79,6 +79,7 @@ import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
 import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
 import repos_page  # noqa: E402 — 저장소 화면(#20028)
+import repos_steps  # noqa: E402 — 저장소 더하기·묶기·끄고 켜기의 걸음(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
 import talkmedia  # noqa: E402 — 대화 면 미디어 형식 가름·리포트 대표 그림(이슈 #2245 판 3)
@@ -2623,6 +2624,10 @@ POST_ROUTES = routes.Registry([
     # 사외 길에서도 받는다(결정 48 — 막는 것은 더하기·묶기·켜기다).
     routes.Route("POST", "exact", repos_page.CHECK_PATH, "_post_repos_check",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/repos/check"),
+    # 저장소 더하기·묶기·끄고 켜기의 걸음(이슈 #20028 판 3) — `Accept: application/json` 이면 JSON, 아니면 그 걸음의 온전한 쪽이나 302.
+    # 사외 길에서는 끄기(`/repos/off`·`/repos/disable`)만 받는다(`repos_steps.handle`).
+    *(routes.Route("POST", "exact", p, "_post_repos_step",
+                   auth="field", body="form", resp="html", max_bytes=4 * 1024, name=p) for p in repos_steps.PATHS),
     # 이슈의 저장소 고르기(이슈 #20028 판 2) — `Accept: application/json` 이면 JSON, 아니면 302 로 그 이슈. 사외 길에서도 받는다.
     routes.Route("POST", "pred", repo_pick.is_pick_path, "_post_issue_repo",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/issues/<id>/repo"),
@@ -5747,6 +5752,32 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
         else:
             self._send(code, _page(obj["error"], active=repos_page.PATH))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_repos_step(self, u, length):
+        """POST /repos/find·preview·add·bind·enable·off·disable — 몸통은 `repos_steps.handle`(이슈 #20028). 토큰은 본문 필드라 여기서
+        잰다. 빈 경로도 적은 것이라 폼을 빈 값까지 읽는다."""
+        want_json = "application/json" in self.headers.get("Accept", "")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "화면이 오래됐다. 새로 열고 다시 누른다"}
+        else:
+            try:
+                code, obj = repos_steps.handle(u.path, form, auth.page_token())
+            except Exception as e:  # noqa: BLE001 — 스크립트가 읽는 길이라 오류도 JSON 이다
+                traceback.print_exc()
+                code, obj = 500, {"ok": False, "error": f"관제소 오류로 하지 못했다({e.__class__.__name__}). 다시 누른다"}
+        if want_json:
+            self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                             (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        elif "list" in obj:
+            code = 302
+            self.send_response(302)
+            self.send_header("Location", f"{repos_page.PATH}#repo-{obj['key']}")
+            self.end_headers()
+        else:
+            self._send(code, repos_steps.render_page(obj))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_issue_repo(self, u, length):

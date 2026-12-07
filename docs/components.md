@@ -407,7 +407,9 @@ bin/issue-followup <부모> "<제목>" [--body-file …] [--no-launch] [--outsid
 | `statusline_merge.py` | **상태 줄 머지 칸 수집기**(이슈 #1862)다. 도는 머지 요청의 진행률 재료와 게이트 장비 부하(1분 loadavg ÷ 코어 · 게이트 몫 CPU)를 캐시 JSON(`$XDG_RUNTIME_DIR/claude-statusline-merge.json`) 하나에 쓰고, DB 에는 쓰지 않는다. 관제소 화면도 `read_cache` 로 읽는다 — 머지 큐 줄 판의 「장비」 부하(#2413 판 3, 신선도는 그리는 쪽이 `PREV_MAX_SEC` 로 가른다). 원격 게이트 장비 이름은 `remote_host_names`. | 모듈 머리말 |
 | `repos.py` | **저장소 등록부**(팀 콘솔 P1, 이슈 #1153)다. 표 `repo`·`executor_repo` 를 읽고 쓰는 곳이 이 파일 하나다. 등록·해제·기본 저장소, 실행기별 폴더 묶기(`bind`), 선언 읽기와 검증(`read_manifest`·`validate_manifest`), 폴더 신뢰(`trusted`), 탐침(`probe`), 머지 명세 조립(`spec_of`), 발사 자리 고르기(`launch_cwd` — 못 풀면 `NoLaunchRepo` 로 거절, 이슈 #1155)를 한다. 선언 작업을 읽을 검증된 사본(`manifest`)과 이슈가 속한 저장소 고르기(`repo_key_for`)도 여기다(이슈 #1155). `repo_key_for` 는 이슈 태그 `repo:<키>` 를 프로젝트·site 기본값보다 먼저 본다(이슈 #1709). 세션이 새로 등록하는 이슈에 그 태그를 정해 주는 것은 `resolve_new_repo` 다(이슈 #2005) — 부모나 묶인 이슈의 태그를 잇고, 못 정하면 `--repo` 를 묻는다. 등록이 0 이면 머지 저장소 행도 0 이다. | `repos.py` 절 |
 | `repo_state.py` | **저장소 판정**(이슈 #20028)이다. 등록된 저장소마다 세션·머지·push·배포·코드 가운데 무엇이 되고, 안 되면 왜이고 무엇을 하면 되는지를 낸다. `collect` 가 DB 와 파일에서 재료를 한 번에 모으고 `judge` 가 그 재료만으로 정한다. git 을 부르지 않고 DB 에 쓰지 않는다. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
-| `repos_page.py` | **`/repos` 저장소 화면**(이슈 #20028)이다. `repo_state` 의 판정을 행과 판으로 옮기기만 한다. 본문(`_content`)은 화면과 점검 답(`handle_check`, `POST /repos/check`)이 같이 쓴다. 스타일은 `web/repos.css`, 스크립트는 `web/repos.js`. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
+| `repo_add.py` | **저장소 더하기·폴더 묶기·다시 켜기·끄기의 서버 몫**(이슈 #20028 판 3)이다. 등록된 폴더 옆의 git 폴더를 찾고(`find`·`look`), 더하면 사람 없이 돌 일을 `repo_state` 의 판정으로 미리 보이고(`preview`), 사람이 확인한 그대로 한 트랜잭션으로 쓴다(`commit`). 끄기는 `off_facts`·`turn_off`. 그리지 않고, 표는 `repos` 의 함수로만 쓴다. | 「`repo_add.py`」 |
+| `repos_page.py` | **`/repos` 저장소 화면**(이슈 #20028)이다. `repo_state` 의 판정을 행과 판으로 옮기기만 한다. 본문(`content`)은 화면, 점검 답(`handle_check`, `POST /repos/check`), 쓰기를 마친 답(`repos_steps`)이 같이 쓴다. 스타일은 `web/repos.css`, 스크립트는 `web/repos.js`. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
+| `repos_steps.py` | **저장소 더하기·폴더 고르기·끄고 켜기의 걸음 화면과 길**(이슈 #20028 판 3)이다. 폴더 찾기, 확인, 끄기 확인을 그리고 `POST /repos/find`·`preview`·`add`·`bind`·`enable`·`off`·`disable` 의 몸통(`handle`)이다. 무엇이 되는지는 `repo_add` 의 답을 옮긴다. 사외 길의 더하기·묶기·켜기를 여기서 막는다. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
 | `repo_pick.py` | **저장소 고르기 공용 부품**(이슈 #20028 판 2)이다. 이슈 하나가 어느 저장소 폴더로 풀리는지(`resolve`·`state`)를 `repo_state` 의 판정에 맞춰 풀고, 라디오 목록(`options`), 띄우기 줄(`launch_line`), 못 띄우는 까닭(`blocked`), 이슈의 고르기 폼(`form`)으로 옮긴다. 이슈 상세·기술지원 시작·인박스·맡길 거리가 같이 쓰고 그 화면들을 import 하지 않는다. 저장은 `repos.pick`(`POST /issues/<N>/repo`). 스타일은 `web/repopick.css`, 스크립트는 `web/repopick.js`(누르면 저장하고 `[data-rk-part]` 자리를 다시 그린 뒤 되돌리기 10초). | [`console-screens.md`](console-screens.md) 「어느 저장소 폴더에서 뜨나」 |
 | `web/repos.js` | 저장소 화면 스크립트(이슈 #20028)다. 점검(한 곳, 모두)을 보내 그 행과 열린 판만 바꾸고, `#repo-<키>` 로 판을 열고, 판의 「명령 복사」를 클립보드에 담는다. `ui.ROWPANEL_JS` 뒤에 `ui.REPOS_JS` 로 실린다. | [`console-screens.md`](console-screens.md) 「`/repos` 저장소」 절 |
 | `bin/repo` | **저장소 등록부 CLI**(이슈 #1153)다. `add`·`list`·`show`·`check`·`enable`·`disable`·`set-default`·`redirect` → `POST /api/repos/<동작>`(`console._post_api_repos` → `repos.handle_api`, 헤더 토큰, 응답 JSON). DB 를 열지 않는다. `disable` 은 행을 지우지 않는다. 종료 코드는 0 성공, 1 실패(`check` 는 선언이 정상이 아니어도 1), 2 인자 오류다. `bind <체크아웃 경로>` 는 `origin` 주소를 `owner/name` 으로 줄여 등록된 저장소를 찾고 그 뿌리를 `local` 실행기에 묶는다(옛 `bin/executor repo`, 이슈 #2294). | `repos.py` 절 |
@@ -1063,7 +1065,21 @@ tracker 를 import 하지 않는다. 쿼리는 화면 한 장에 한 번이다(`
 - 이슈가 속한 저장소는 `repo_key_for` 하나가 고른다. 순서는 이슈에 연결된 프로젝트를 연결 순서로 읽어 `default_repo` 가 빈 값이 아닌 첫 것, site `merge.default_repo`, `config.MERGE_REPO_DEFAULT` 다. 발사 자리(`launch_cwd`)와 `wait:push` 를 깨울 push(`batch.resume_on_push`)가 같이 쓴다. 둘이 갈리면 세션은 A 저장소에서 뜨는데 A 의 push 로는 안 깬다.
 - `launch_cwd` 에는 폴백 자리가 없다(이슈 #1155). 키가 등록돼 있고 켜져 있고 이 실행기에 경로가 묶여 있어야 하고, 실행기가 `local` 이면 묶인 경로가 지금 있는 디렉터리이고 Claude 의 폴더 신뢰(`trusted`)가 있어야 한다(저장소 하나를 재는 몸통은 `launch_path`). 아니면 `NoLaunchRepo` 로 거절한다. 없는 자리에서 띄우면 세션이 홈으로 떨어지거나 신뢰 프롬프트에 선다.
 - `trusted` 는 DB 를 열지 않는다. DB 없이 도는 `bin/repo bind` 와 `bin/install` 도 부른다.
+- 사외 길로 온 `add`·`bind`·`enable` 은 `handle_api` 가 연결을 열기 전에 403 으로 막는다(`outside_refusal`, 이슈 #20028 결정 48). 헤더 토큰은 사외에서도 API 에 닿으므로 화면 길만 막으면 우회로가 남는다. 사람 없이 도는 일을 줄이는 `disable` 은 된다.
 - 이 파일에는 저장소 키 리터럴과 개인 경로를 적지 않는다(`tests/test_layer_boundary.py::test_new_core_has_no_repo_literal`).
+
+## `repo_add.py`
+
+`repo_add.py` 는 저장소를 화면에서 더하고, 폴더를 묶고, 다시 켜고, 끄는 일의 서버 몫이다(이슈 #20028 판 3). 더할 수 없다는 글이 왜 나오는지, 확인한 것과 다른 명령이 돌 수 있는지 따질 때 읽는다. 결정 번호는 `specs/2026-12-07-repos-screen-mockups/decisions.md` 다.
+
+- 무인 실행이 시작되는 순간은 폴더 신뢰가 아니라 등록하고 묶고 켜는 순간이다. 그래서 세 동작은 `preview` 와 `commit` 두 걸음이고, 둘을 잇는 것이 `seal` 이다. 폴더의 실제 경로, GitHub 주소, 기본 브랜치, 선언 원문을 이은 sha256 이다. `commit` 은 폼의 주소나 브랜치를 받지 않고 로컬 `origin/<브랜치>` 에서 다시 읽어 댄다. 다르면 아무것도 쓰지 않고 409 와 새로 읽은 미리 보기를 준다. 커밋 sha 를 대지 않는 까닭은 바쁜 저장소에서 선언이 그대로인데도 막히기 때문이다(결정 53).
+- 확인 화면의 판정을 따로 짓지 않는다. 더하기·묶기·켜기를 마친 모습의 등록 짝을 `repo_state.collect(pairs=…)` 에 넣고 `judge` 를 부른다. 배치 행이 아직 없는 선언 작업은 이때만 「꺼진 채 생긴다」고 나온다(결정 17). 끄기의 「배치 push 는 그대로 도나」도 끈 모습을 같은 판정에 물은 답이다.
+- 원격에는 `preview` 만 간다(20초 상한, 결정 52). `find`·`look` 은 받아 둔 것으로 말하고 `commit` 은 본 것만 쓴다. 아직 키가 없는 폴더의 받기 기록(`fetchstate`)은 폴더의 실제 경로를 이름으로 쓴다.
+- 쓰기는 `BEGIN IMMEDIATE` 하나다. 같은 키, 같은 폴더, 같은 GitHub, 그새 바뀐 등록 행을 그 안에서 다시 보고 `repos.add`·`bind`·`store_probe`·`set_enabled` 를 `commit=False` 로 부른다. 적는 선언은 해시를 낸 그 글이다. `config.repos_reload()` 는 커밋한 뒤에만 부른다.
+- 찾는 자리는 묶인 폴더들의 부모 바로 아래 한 단이고 홈 안의 것만이다(결정 49). 홈은 부모에서 빠진다.
+- 화면은 선언 자리를 기본값(`.watchdog/repo.toml`)으로만 더한다. 다른 자리의 선언을 쓰는 포크는 지금처럼 `repo add --manifest-path` 로 등록한다. 그렇게 등록된 저장소를 묶고 켜는 것은 화면에서도 그 자리를 읽는다.
+
+찾기와 쓰기는 부분 복제(`--filter=blob:none`) 폴더에서도 원격에 안 간다. git 은 없는 객체를 몰래 받아 오고 그때 그 폴더 `.git/config` 의 ssh 명령이 돌므로 `GIT_NO_LAZY_FETCH=1` 로 막는다. 선언의 내용이 아직 없으면 찾기는 고를 수 있다고만 하고, 읽는 것은 원격에 가도 되는 `preview` 다.
 
 ## `work.py`
 

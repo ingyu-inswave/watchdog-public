@@ -27,8 +27,8 @@ def cap(s="ok", cell="됨", text="된다", href=""):
     return {"s": s, "cell": cell, "text": text, "href": href}
 
 
-def fix(kind="fix", title="제목", lines=("까닭", "고칠 길"), raw="", cmd="", go=None):
-    return {"kind": kind, "title": title, "lines": list(lines), "raw": raw, "cmd": cmd, "go": go}
+def fix(kind="fix", title="제목", lines=("까닭", "고칠 길"), raw="", cmd="", go=None, pick=False):
+    return {"kind": kind, "title": title, "lines": list(lines), "raw": raw, "cmd": cmd, "go": go, "pick": pick}
 
 
 def judged(key="aa", **over):
@@ -205,9 +205,9 @@ def test_요약_줄과_점검_시각():
     assert ">점검하지 않은 곳 1<" in never
 
 
-def test_빈_목록은_표_머리_없이_안내만():
+def test_빈_목록은_표_머리_없이_더하기_하나만():
     html = repos_page.render_list([], "tok", now=NOW)
-    assert "등록된 저장소가 없다" in html and "watchdog repo add --key" in html and "watchdog repo bind" in html
+    assert "등록된 저장소가 없다" in html and "저장소 더하기" in html and html.count('action="/repos/find"') == 1
     assert "rs-thead" not in html and "모두 점검" not in html and html.startswith("<div data-repos")
 
 
@@ -264,11 +264,31 @@ def test_화면이_판정을_그린다(world):
     assert at == sorted(at)
 
 
-def test_이_판_밖의_단추가_없다(world):
+def test_걸음을_여는_단추의_자리(world):
+    """머리에 「더하기」, 판 맨 끝에 「끄기」, 폴더가 없는 저장소의 손볼 것 칸에 「폴더 고르기」. 사외에서 잠기는 것은 test_repos_steps 가 잰다."""
     b = body(repos_page.render_page("tok"))
-    for text in ("더하기", "끄기", "다시 켜기", "새 이슈", "세션에 맡기기", "할 일로 담기", "폴더 고르기"):
+    order(b, "data-repo-add", 'data-key="repo-aa"', "등록 정보", "이 저장소 끄기", 'data-key="repo-bb"', "폴더가 없다", "폴더 고르기")
+    assert b.count("폴더 고르기") == 1 and b.count('action="/repos/off"') == 2
+    for text in ("다시 켜기", "새 이슈", "세션에 맡기기", "할 일로 담기", "사외에서", "disabled"):
         assert text not in b, text
-    assert "disabled" not in b
+
+
+def test_꺼진_저장소의_판_끝은_다시_켜기다():
+    def end(**kw):
+        return info(repos_page.row_html(judged(state="off", enabled=False, **kw), "tok", now=NOW)).split('class="rs-end"')[1]
+    fine = end()
+    assert 'action="/repos/preview"' in fine and 'name="kind" value="enable"' in fine and "disabled" not in fine and "끄기" not in fine
+    for kw, why, pick in (({"manifest_ok": False}, "선언 파일이 깨져", False), ({"folder": False}, "폴더가 없어", True),
+                          ({"folder": False, "path": ""}, "이 PC 에 묶은 폴더가 없어", True), ({"probed_at": ""}, "아직 점검하지 않아", False)):
+        html = end(**kw)
+        assert f"{why} 무엇이 돌지 보일 수 없다." in html and "disabled>다시 켜기<" in html, kw
+        assert "/repos/preview" not in html and ("폴더 고르기" in html) is pick, kw
+
+
+def test_스크립트가_없으면_판의_내용을_편다(world):
+    html = repos_page.render_page("tok")
+    css = re.search(r"<noscript><style>(.*?)</style></noscript>", html[html.index('<div class="rs"'):]).group(1)
+    assert ".rs .rs-r .rp-info{display:block!important" in css
 
 
 def test_여는_길은_쓰지_않고_git_을_안_부른다(world, monkeypatch):

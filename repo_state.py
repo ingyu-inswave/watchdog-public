@@ -63,15 +63,16 @@ def _declared_push(text):
     return None
 
 
-def _tasks(key, manifest, states, when_text):
+def _tasks(key, manifest, states, when_text, ahead):
     """선언 작업(`[[jobs]]`·`[[on.merge]]`·`[[on.push]]`)과 배치 행의 켜짐. 주기의 시각은 행의 스케줄이 이긴다 — 심은 뒤
-    스케줄은 배치 화면 몫이다(`batch.sync_repo_jobs`). 행이 아직 없으면 꺼진 것이다(꺼진 채 생긴다)."""
+    스케줄은 배치 화면 몫이다(`batch.sync_repo_jobs`). 행이 아직 없으면 꺼진 것이다. 앞으로의 모습을 재는 중이면(`ahead`) 그것을
+    「꺼진 채 생긴다」고 말한다(`born`, 결정 17)."""
     out = []
     for t in repo_jobs.tasks_of(manifest):
         st = states.get(repo_jobs.job_key(key, t.key)) or {}
         when = {"merge": "머지 뒤", "push": "push 뒤"}.get(t.trigger) or (
             _days(st.get("when") or when_text(t.when)) or "시각 없음")
-        out.append({"when": when, "on": bool(st.get("enabled")), "name": t.name, "action": t.action,
+        out.append({"when": when, "on": bool(st.get("enabled")), "born": ahead and not st, "name": t.name, "action": t.action,
                     "run": t.run, "prompt": t.prompt})
     return out
 
@@ -128,13 +129,16 @@ def _settle(conn, issue, rep, rows, halted, swept):
     return dict(rep, stuck="" if works or swept else "unswept")
 
 
-def collect(conn, *, claude_json=None, now=None):
-    """`judge` 의 재료 한 벌. `claude_json` 은 `.claude.json` 자리(없으면 기본 자리)."""
+def collect(conn, *, pairs=None, claude_json=None, now=None):
+    """`judge` 의 재료 한 벌. `claude_json` 은 `.claude.json` 자리(없으면 기본 자리). `pairs` 는 `repos.pairs` 꼴의 등록 전부다 — 안
+    주면 지금 등록을 읽고, 더하기·묶기·켜기·끄기의 확인 화면은 그것을 마친 모습을 준다(`repo_add`). 아직 안 적은 저장소도 같은
+    판정을 받는다."""
     import batch
     import merge_queue
     import merge_worker
     now = now or _dt.datetime.now().replace(microsecond=0)
-    pairs = repos.pairs(conn)
+    ahead = pairs is not None
+    pairs = pairs if ahead else repos.pairs(conn)
     names = repos.display_names([(row, repos.declared_label(er)) for row, er in pairs])
     states = batch.job_states(conn)
     items, jobs = {}, {k for k in batch.CATALOG if batch.push_owner_path(k)}
@@ -155,7 +159,7 @@ def collect(conn, *, claude_json=None, now=None):
             "probed_at": er.get("reported_at") or "", "spec": spec, "why": why, "push": push,
             "manifest_ok": bool(er.get("manifest_ok")), "sha": er.get("manifest_sha") or "",
             "deploy": None if loose is None else "deploy" in loose,
-            "tasks": _tasks(key, m, states["key"], batch.when_text) if m else []}
+            "tasks": _tasks(key, m, states["key"], batch.when_text, ahead) if m else []}
     owners = {j: batch.push_owner_path(j) for j in jobs}
     halts = merge_queue._halts(conn, items)
     metas = {k: merge_worker._halt_meta(conn, k) for k in halts}
@@ -217,8 +221,8 @@ def _cap(t, href=""):
     return {"s": s, "cell": cell, "text": text, "href": href}
 
 
-def _fix(kind, title, lines, *, raw="", cmd="", go=None):
-    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "go": go}
+def _fix(kind, title, lines, *, raw="", cmd="", go=None, pick=False):
+    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "go": go, "pick": pick}
 
 
 # ------------------------------------------------------------------ 갈래마다의 판정 — 저마다 (되는 일, [(손볼 것, 낱말, 꼬리)])
@@ -233,14 +237,14 @@ def _session(r, shown):
         return ("bad", "안 됨", "이 PC 에 묶은 폴더가 없다"), [(_fix(
             "bad", "이 PC 에 묶은 폴더가 없다",
             ["등록은 됐지만 어느 폴더에서 일할지 모른다.",
-             "PC 에서 내려받은 폴더를 아래 명령으로 묶는다. 없으면 먼저 내려받는다."],
-            cmd="watchdog repo bind <폴더>"), NO_LAUNCH, "묶은 폴더 없음")]
+             "이미 내려받은 폴더가 있으면 여기서 고른다. 없으면 PC 에서 먼저 내려받는다."],
+            pick=True), NO_LAUNCH, "묶은 폴더 없음")]
     if not r["exists"]:
         return ("bad", "안 됨", "폴더가 없다"), [(_fix(
             "bad", "폴더가 없다",
             [f"{shown} 가 지금 이 PC 에 없다. 세션도 머지도 이 폴더에서 돈다.",
-             "PC 에서 폴더를 되살린 뒤 점검한다. 옮겼다면 옮긴 폴더를 아래 명령으로 다시 묶는다."],
-            cmd="watchdog repo bind <옮긴 폴더>"), NO_LAUNCH, "폴더 없음")]
+             "PC 에서 폴더를 되살린 뒤 점검한다. 옮겼다면 옮긴 폴더를 고른다."],
+            pick=True), NO_LAUNCH, "폴더 없음")]
     if not r["trusted"]:
         return ("bad", "안 됨", "폴더 신뢰가 없다"), [(_fix(
             "bad", "세션을 못 띄운다",
@@ -428,6 +432,8 @@ def _auto(r, facts):
 
     def add(when, what, cmd):
         out.append({"when": when, "what": what, "cmd": cmd})
+    if spec.get("sync"):
+        add("머지할 때마다 시험 앞에서", "원 저장소 따라 받기", " ".join(spec["sync"]["cmd"]))
     rem, gate = spec.get("remote"), " ".join(spec["gate"])
     add("머지할 때마다 도는 시험" + (" · 원격 장비가 먼저, 안 되면 이 PC" if rem else ""), "머지 게이트",
         f"{' '.join([rem['client'], *rem['args']])}\n{gate}" if rem else gate)
@@ -444,7 +450,7 @@ def _auto(r, facts):
     elif not job and r["push"] and r["push"]["after_merge"]:
         add("머지 뒤 바로", "push", f"git push origin {r['base']}")
     for t in r["tasks"]:
-        add(t["when"] + (" · 켜짐" if t["on"] else " · 꺼짐"), t["name"].split(" — ")[0], _task_cmd(t))
+        add(t["when"] + (" · 켜짐" if t["on"] else " · 꺼진 채 생긴다" if t["born"] else " · 꺼짐"), t["name"].split(" — ")[0], _task_cmd(t))
     return out
 
 
@@ -461,7 +467,8 @@ def judge(key, facts):
       `word` 행 낱말, `tail` 꼬리(「외 n」은 안 든다), `more` 앞세운 것 말고 남은 손볼 것 수(기다리면 되는 것은 안 센다)
     - `can_launch` 세션이 뜨는가 — 켜짐, 묶은 폴더, 폴더가 있음, 신뢰
     - `caps` 되는 일 다섯(`session`·`merge`·`push`·`deploy`·`code`) → `s`(`ok`·`wait`·`bad`·`none`)·`cell`(표)·`text`(시트)·`href`
-    - `fixes` 무거운 차례 → `kind`(`bad`·`fix`·`wait`)·`title`·`lines`·`raw`(검사 원문)·`cmd`(PC 명령)·`go`(단추 글, 주소)
+    - `fixes` 무거운 차례 → `kind`(`bad`·`fix`·`wait`)·`title`·`lines`·`raw`(검사 원문)·`cmd`(PC 명령)·`go`(단추 글, 주소)·
+      `pick`(폴더를 골라 푼다)
     - `auto` 사람 없이 도는 일, `probed_at` 마지막 점검, `open_issues` 보관을 뺀 열린 이슈 수
 
     주소(`href`·`go`)에는 사외 접두가 없다 — 그리는 쪽이 `ui.addr` 로 싼다."""

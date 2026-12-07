@@ -356,7 +356,7 @@ def test_토큰과_키를_검사한다(world, monkeypatch):
 
         def boom(*a, **kw):
             raise RuntimeError("x")
-        monkeypatch.setattr(repos_page, "_content", boom)
+        monkeypatch.setattr(repos_page, "content", boom)
         code, _h, b = post(c, {"key": "aa"}, JSON)
         assert code == 500 and json.loads(b) == {"ok": False, "error": "점검하지 못했다: RuntimeError", "toast": "점검하지 못했다"}
 

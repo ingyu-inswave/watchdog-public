@@ -43,6 +43,10 @@ ENABLED_CACHE_SEC = 2.0
 _NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
+class HeadTooBig(Exception):
+    """요청 머리가 중계 프레임 하나(64 KiB)에 안 들어간다."""
+
+
 class Busy(Exception):
     """한 연결의 동시 스트림이 `MAX_STREAMS` 에 닿았다 — 브라우저에는 503."""
 
@@ -177,20 +181,39 @@ class Link:
         self.closed = False
         self.streams = {}
         self._next = 0
+        self._opening = 0                   # 자리를 잡고 번호를 기다리는 요청 — 동시 스트림 32 에 함께 센다
         self._lk = threading.Lock()
+        self._req_lk = threading.Lock()     # 번호 매기기와 REQ 보내기를 한 순서로 묶는다. `_lk` 보다 먼저 잡는다
         self._end = threading.Event()
 
     # 스트림
-    def open_stream(self):
-        """새 스트림 — 연결이 닫혔으면 `Gone`, 동시 스트림이 32 에 닿았으면 `Busy`."""
+    def open_stream(self, build=None):
+        """새 스트림 — 연결이 닫혔으면 `Gone`, 동시 스트림이 32 에 닿았으면 `Busy`.
+
+        `build(번호)` 가 낸 `REQ` 내용을 번호 순서대로 보낸다. 콘솔은 이 연결에서 본 번호 이하를 재전송으로 거절하므로 번호를
+        받고 나서 잠금 밖에서 보내면 나란히 온 정상 요청이 뒤집혀 거절된다(이슈 #20053). `build` 나 보내기가 던지면 스트림을
+        놓고 그대로 올린다. 본문은 이 잠금 밖에서 보낸다 — 느린 올리기가 다른 요청의 시작을 막지 않는다. 소켓 쓰기가 막힐 수
+        있어 읽기 루프와 닫기가 쓰는 `_lk` 로는 묶지 않는다."""
         with self._lk:
             if self.closed:
                 raise Gone()
-            if len(self.streams) >= relayproto.MAX_STREAMS:
+            if len(self.streams) + self._opening >= relayproto.MAX_STREAMS:
                 raise Busy()
-            self._next += 1
-            s = Stream(self, self._next)
-            self.streams[s.id] = s
+            self._opening += 1
+        with self._req_lk:
+            with self._lk:
+                self._opening -= 1
+                if self.closed:
+                    raise Gone()
+                self._next += 1
+                s = Stream(self, self._next)
+                self.streams[s.id] = s
+            if build is not None:
+                try:
+                    s.send(relayproto.REQ, build(s.id))
+                except BaseException:
+                    s.release()
+                    raise
             return s
 
     def _release(self, stream):
@@ -794,15 +817,24 @@ def _gate(handler, req, out):
     n = _content_length(handler.headers)
     if n is not None and n < 0:
         return handler._send(_text(400, "Content-Length 가 정수가 아니다"))
+    refused = None
     try:
-        stream = link.open_stream()                                    # ⑧ 스트림 32
+        stream = link.open_stream(                                     # ⑧ 스트림 32 — REQ 까지 보낸다
+            lambda sid: _req_payload(link, sid, method, target, user_id, n, handler.headers))
     except Busy:
         return handler._send(_text(503, "동시에 열 수 있는 요청(32)을 넘었다 — 잠시 뒤 다시", (("Retry-After", "2"),)))
     except Gone:
         return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
+    except HeadTooBig:
+        refused = _text(431, "요청 머리가 너무 크다")
+    except relayproto.Closed:
+        refused = _text(502, "콘솔과의 연결이 끊겼다")
+    if refused is not None:
+        log_line(link.login, "req", f"{method} {_first_segment(tail)} {refused.code} 0")
+        return handler._send(refused)
     status, nbytes = 0, 0
     try:
-        status, nbytes = _forward(handler, link, stream, method, target, tail, user_id, n, out)
+        status, nbytes = _forward(handler, stream, target, n, out)
     except BaseException:
         stream.cancel("internal")
         raise
@@ -811,24 +843,28 @@ def _gate(handler, req, out):
         log_line(link.login, "req", f"{method} {_first_segment(tail)} {status} {nbytes}")
 
 
-def _forward(handler, link, stream, method, target, tail, user_id, n, out):
-    """한 스트림을 끝까지 나른다 → `(브라우저에 낸 상태, 써 넘긴 응답 본문 바이트)`."""
-    def fail(code, message):
-        handler._send(_text(code, message))
-        return code, 0
-
-    headers = relayproto.request_headers(list(handler.headers.items()))
+def _req_payload(link, sid, method, target, user_id, n, raw_headers):
+    """스트림 `sid` 의 `REQ` 내용(서명 포함). 프레임 하나에 안 들어가면 `HeadTooBig`."""
+    headers = relayproto.request_headers(list(raw_headers.items()))
     body = "none" if n is None else f"length:{n}"
-    sig = relayproto.sign(link.key, conn_id=link.conn_id, stream=stream.id, method=method, target=target,
+    sig = relayproto.sign(link.key, conn_id=link.conn_id, stream=sid, method=method, target=target,
                           user_id=user_id, login=link.login, prefix=link.prefix, body=body, headers=headers)
     payload = json.dumps({"v": 1, "method": method, "target": target, "headers": headers, "user_id": user_id,
                           "login": link.login, "prefix": link.prefix, "body": body, "sig": sig},
                          ensure_ascii=False).encode("utf-8")
     if len(payload) > relayproto.MAX_PAYLOAD:
-        return fail(431, "요청 머리가 너무 크다")
+        raise HeadTooBig()
+    return payload
+
+
+def _forward(handler, stream, target, n, out):
+    """`REQ` 를 보낸 스트림을 끝까지 나른다(본문 → 응답) → `(브라우저에 낸 상태, 써 넘긴 응답 본문 바이트)`."""
+    def fail(code, message):
+        handler._send(_text(code, message))
+        return code, 0
+
     pre = []                              # 본문을 보내는 사이 콘솔이 먼저 답한 항목
     try:
-        stream.send(relayproto.REQ, payload)
         sent = 0
         while n is not None and sent < n:
             chunk = handler.rfile.read(min(relayproto.MAX_PAYLOAD, n - sent))
