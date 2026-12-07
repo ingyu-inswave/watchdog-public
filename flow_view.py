@@ -1241,7 +1241,7 @@ def render_panel(token, iid, *, agents=None, now=None):
     """`GET /issues/<id>/panel` — 1180px 이상에서 목록 오른쪽 `[data-pane=detail]` 에 끼는 조각(`web/flow.js`).
     (상태 코드, html). 뿌리는 `.wf-panel[data-panel=<표시 행 id>]` 하나, 실패는 같은 꼴의 경고 상자다.
 
-    머리(번호, 전체 화면), 제목, 칩 줄(상세 `#iset` 으로), 큰 아홉 칸, 상태 글과 행 동작·행 메뉴(⋯), 리포트 덩이(최근 셋 —
+    머리(번호, 전체 화면), 제목, 칩 줄(상세 `#iset` 으로, 「저장소」는 `#irepo` 로), 큰 아홉 칸, 상태 글과 행 동작·행 메뉴(⋯), 리포트 덩이(최근 셋 —
     이슈 #2344 판 2, `made_view.reports_block`), 열린 결정(공유 결정 판 — `_panel_decisions`), 최근 기록 다섯, 짧은
     작성칸. 사슬 구성원의 열린 결정도 함께 낸다(행의 결정 수가 구성원 합이다).
 
@@ -1265,6 +1265,7 @@ def render_panel(token, iid, *, agents=None, now=None):
             sessions = tracker.sessions_for(conn, row["iid"]) if row else []
             mslot = _panel_band(conn, token, row, now) if row else ""
             reps, rcount = tracker.recent_reports(conn, row["iid"]) if row else ([], 0)
+            repo = issues.repo_facts(conn, issue)[0] if issue else None
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 패널 하나만 접는다(목록은 산다)
@@ -1289,8 +1290,10 @@ def render_panel(token, iid, *, agents=None, now=None):
     import made_view
     rblock = made_view.reports_block(rid, reps, rcount, issue["state"], issue.get("end_kind") or "",
                                      shown_now.strftime("%Y-%m-%d"))
-    body = (head + f'<div class="wf-chipline">{issues._chip_row(issue, href=f"/issues/{rid}#iset", word=(row["turn"] or {}).get("word"))}'
-            f'{shortcut_icons(row)}</div>' + big_cells(row, now=shown_now) + mslot + stage + rblock + fu_block(row) + decs
+    chips = issues._chip_row(issue, href=f"/issues/{rid}#iset", word=(row["turn"] or {}).get("word"),
+                             repo=repo, repo_href=f"/issues/{rid}#irepo")
+    body = (head + f'<div class="wf-chipline">{chips}{shortcut_icons(row)}</div>' + big_cells(row, now=shown_now) + mslot + stage + rblock
+            + fu_block(row) + decs
             + (f'<h3 class="wf-sub">최근 기록</h3>{tl}' if tl else "")
             + _panel_composer(token, rid, sessions, agents))
     return 200, f'<div class="wf-panel" data-panel="{rid}">{body}</div>'

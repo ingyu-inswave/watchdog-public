@@ -498,21 +498,19 @@ def repo_key_for(conn, issue_id=None):
     `tracker.projects_of_issue` 는 쓰지 않는다 — 첫 연결이 이긴다. 키가 등록됐는지는 보지 않는다(모르는 키면
     `launch_cwd` 가 거절한다). ⓪ 이 있는 까닭: 프로젝트 연결이 거의 없어 다른 저장소의 이슈 세션도 site 기본
     저장소에서 떴고, 그 cwd 가 머지 등록 저장소를 잘못 고르게 했다(큐 1426)."""
+    return (issue_tag_repo(conn, issue_id) if issue_id is not None else "") or unpicked_key(conn, issue_id)[0]
+
+
+def unpicked_key(conn, issue_id=None):
+    """저장소를 안 골랐을 때의 `(키, 출처)` — `repo_key_for` 의 ①~③. 출처는 `project`(프로젝트 기본)·`default`(전체 기본)."""
     if issue_id is not None:
-        t = conn.execute("SELECT tags FROM issue WHERE id=?", (issue_id,)).fetchone()
-        for tag in ((t["tags"] if t else "") or "").split(","):
-            tag = tag.strip()
-            if tag.startswith(REPO_TAG_PREFIX):
-                key = tag[len(REPO_TAG_PREFIX):].strip()
-                if key:
-                    return key
         r = conn.execute(
             "SELECT p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
             " WHERE ip.issue_id=? AND p.default_repo<>'' ORDER BY ip.rowid LIMIT 1",
             (issue_id,)).fetchone()
         if r:
-            return r["default_repo"]
-    return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or ""
+            return r["default_repo"], "project"
+    return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or "", "default"
 
 
 def unpicked_open(conn):
@@ -600,34 +598,48 @@ def resolve_new_repo(conn, *, sid, cli, parent_id, tags):
 
 
 class NoLaunchRepo(RuntimeError):
-    """세션을 띄울 저장소를 못 풀었다 — 글이 곧 사람에게 보일 사유다(발사 자리의 `except` 가 그대로 낸다)."""
+    """세션을 띄울 저장소를 못 풀었다 — 글이 곧 사람에게 보일 사유다(발사 자리의 `except` 가 그대로 낸다). `why` 는 저장소 이름을
+    따로 말하는 화면이 쓰는 짧은 까닭이다. 저장소 화면의 판정(`repo_state._session`)과 같은 말이다."""
+
+    def __init__(self, text, why=""):
+        super().__init__(text)
+        self.why = why or text
 
 
 _REGISTER = "watchdog repo add … 뒤 watchdog repo bind <경로>"
+UNKNOWN = "등록되지 않은 저장소다"
+NO_DEFAULT = "전체 기본 저장소가 없다"
 
 
-def launch_cwd(conn, issue_id=None, *, executor_id="local"):
-    """세션을 띄울 폴더 — 등록 저장소의 이 실행기 경로다. 못 풀면 `NoLaunchRepo` 로 거절한다.
+def launch_cwd(conn, issue_id=None, *, executor_id="local", claude_json=None):
+    """세션을 띄울 폴더 — `repo_key_for` 가 고른 저장소의 `launch_path`. 못 풀면 `NoLaunchRepo` 로 거절한다(하위 설계 3 의 6절
+    3·4). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다."""
+    return launch_path(conn, repo_key_for(conn, issue_id), executor_id=executor_id, claude_json=claude_json)
 
-    키는 `repo_key_for`. 그 키가 등록돼 있고 켜져 있고(`enabled=1`) 이 실행기에 경로가 묶여 있어야 한다
-    (하위 설계 3 의 6절 3·4). 실행기가 `local` 이면 묶인 경로가 지금 있는 디렉터리인지도 잰다 — 없는
-    자리에서 띄우면 세션이 홈으로 떨어지거나 신뢰 프롬프트에 선다(P1 잔여 ②). 돌려주는 값은 묶인 글자
-    그대로다(`~` 는 대상 셸이 확장한다). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다."""
-    register = _REGISTER
-    key = repo_key_for(conn, issue_id)
+
+def launch_path(conn, key, *, executor_id="local", claude_json=None):
+    """저장소 `key` 에서 세션을 띄울 폴더 — 이 실행기에 묶인 글자 그대로다(`~` 는 대상 셸이 확장한다). 등록돼 있고 켜져 있고
+    (`enabled=1`) 경로가 묶여 있어야 하고 아니면 `NoLaunchRepo` 다. 실행기가 `local` 이면 그 경로가 지금 있는 디렉터리인지(없는
+    자리에서 띄우면 세션이 홈으로 떨어진다, P1 잔여 ②)와 Claude 의 폴더 신뢰가 있는지(없으면 CLI 가 띄우지 못한다)도 잰다.
+    `claude_json` 은 `.claude.json` 자리(없으면 기본 자리)."""
     repo = get(conn, key) if key else None
     if repo is None:
+        why = UNKNOWN if key else NO_DEFAULT
         if key and rows(conn):
-            raise NoLaunchRepo(f"저장소 {key} 가 등록되지 않았다 — {register}")
-        raise NoLaunchRepo(f"등록된 저장소가 없다 — {register}")
+            raise NoLaunchRepo(f"저장소 {key} 가 등록되지 않았다 — {_REGISTER}", why)
+        raise NoLaunchRepo(f"등록된 저장소가 없다 — {_REGISTER}", why)
     if not repo["enabled"]:
-        raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다")
+        raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다", "꺼져 있다")
     er = _er(conn, key, executor_id)
     path = ((er or {}).get("local_path") or "").strip()
     if not path:
-        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog repo bind <경로>")
-    if executor_id == "local" and not os.path.isdir(os.path.expanduser(path)):
-        raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라")
+        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog repo bind <경로>", "이 PC 에 묶은 폴더가 없다")
+    if executor_id == "local":
+        if not os.path.isdir(os.path.expanduser(path)):
+            raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라", "폴더가 없다")
+        if not trusted(path, claude_json):
+            raise NoLaunchRepo(f"저장소 {key} 의 폴더 신뢰가 없다: {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
+                               "폴더 신뢰가 없다")
     return path
 
 
@@ -642,6 +654,98 @@ def launch_cwd_open(issue_id=None, *, executor_id="local"):
             conn.close()
     except (sqlite3.Error, OSError) as e:
         raise NoLaunchRepo(f"등록 표를 못 읽었다 — {e or e.__class__.__name__}") from e
+
+
+# ------------------------------------------------------------------ 이슈의 저장소 고르기(이슈 #20028)
+
+PICK_HEAD = "[저장소]"                              # 바꾼 기록 — `[저장소] A → B — <어디서>`
+
+
+class PickRefused(Exception):
+    """저장소를 못 바꾼다 — 아무것도 안 썼다. `code` 는 HTTP 상태(404 없는 이슈, 400 모르는 키, 409 세션을 못 띄우는 저장소),
+    `name` 은 화면 이름(모르면 키), `why` 는 짧은 까닭."""
+
+    def __init__(self, code, key, name, why):
+        super().__init__(f"{name}: {why}")
+        self.code, self.key, self.name, self.why = code, key, name, why
+
+
+def names(conn):
+    """`{키: 화면 이름}` — 등록 전부."""
+    return display_names([(row, declared_label(er)) for row, er in pairs(conn)])
+
+
+def check_pick(conn, key):
+    """골라도 되는 저장소인가 — 모르는 키이거나 거기서 세션을 못 띄우면 `PickRefused`."""
+    if get(conn, key) is None:
+        raise PickRefused(400, key, key, UNKNOWN)
+    try:
+        launch_path(conn, key)
+    except NoLaunchRepo as e:
+        raise PickRefused(409, key, names(conn).get(key, key), e.why) from None
+
+
+def check_launch(conn, iid):
+    """이슈(인박스 조각도)가 지금 풀리는 저장소에서 세션을 띄울 수 있나 — 못 띄우면 `PickRefused`(409). 이슈를 만들거나 올린 **뒤에**
+    거절하면 반쪽이 남으므로 그런 길은 쓰기 앞에서 부른다."""
+    try:
+        launch_cwd(conn, iid)
+    except NoLaunchRepo as e:
+        key = repo_key_for(conn, iid)
+        raise PickRefused(409, key, names(conn).get(key, key) or "기본 저장소", e.why) from None
+
+
+def swap_tag(tags, key):
+    """태그열에서 `repo:` 를 모두 떼고 첫 `repo:` 가 있던 자리(없었으면 맨 끝)에 `key` 를 둔다. 빈 `key` 면 떼기만 한다."""
+    parts = [t.strip() for t in (tags or "").split(",")]
+    at = next((i for i, t in enumerate(parts) if t.startswith(REPO_TAG_PREFIX)), len(parts))
+    new = [REPO_TAG_PREFIX + key] if key else []
+    return tracker.norm_tags(",".join(
+        t for t in parts[:at] + new + parts[at:] if t in new or not t.startswith(REPO_TAG_PREFIX)))
+
+
+def pick(conn, iid, key, *, where, undo=False):
+    """이슈의 저장소를 `key` 로 바꾼다(빈 글이면 「안 고름」) → `{"prev": 앞 태그 키(없으면 빈 글), "key", "changed"}`.
+
+    `repo:` 태그만 갈아 끼우고 로그 `[저장소] A → B — <where>` 한 줄을 같은 거래로 남긴다. 지금 값과 같으면 아무것도 안 쓴다.
+    못 바꾸면 `PickRefused`. `undo` 는 되돌리기다 — 마지막 `[저장소]` 로그가 바꾼 바로 그 앞 값이면 모르는 키나 못 띄우는 저장소라도
+    되돌린다. 커밋하므로 거래 밖에서 부른다."""
+    team_was, label = tracker.team_was(conn, iid), _pick_label(conn, iid)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")             # 태그를 읽고 쓰는 사이에 남의 태그 저장이 끼지 않게
+        row = conn.execute("SELECT tags FROM issue WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise PickRefused(404, key, label(key), "없는 이슈다")
+        prev = tag_repo(row["tags"])
+        if prev == key:
+            return {"prev": prev, "key": key, "changed": False}
+        if key and not (undo and last_pick(conn, iid).startswith(f"{PICK_HEAD} {label(key)} → {label(prev)} — ")):
+            check_pick(conn, key)
+        tracker.update(conn, iid, commit=False, tags=swap_tag(row["tags"], key))
+        tracker.add_log(conn, iid, f"{PICK_HEAD} {label(prev)} → {label(key)} — {where}", commit=False)
+    tracker.team_gained(conn, iid, team_was)
+    return {"prev": prev, "key": key, "changed": True}
+
+
+def _pick_label(conn, iid):
+    """`[저장소]` 로그가 키를 부르는 이름 — 빈 키는 「안 고름(풀리는 저장소)」."""
+    named, base = names(conn), unpicked_key(conn, iid)[0]
+    return lambda k: named.get(k, k) if k else f"안 고름({named.get(base, base)})" if base else "안 고름"
+
+
+def picked_from(conn, iid, prev):
+    """마지막 `[저장소]` 로그가 `prev` 를 지금 태그로 바꾼 것이면 그때(`issue_log.at`), 아니면 빈 글."""
+    r = conn.execute("SELECT text, at FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? ORDER BY id DESC LIMIT 1",
+                     (iid, len(PICK_HEAD), PICK_HEAD)).fetchone()
+    label = _pick_label(conn, iid)
+    return r["at"] if r and r["text"].startswith(f"{PICK_HEAD} {label(prev)} → {label(issue_tag_repo(conn, iid))} — ") else ""
+
+
+def last_pick(conn, iid):
+    """마지막 `[저장소]` 로그 글 — 없으면 빈 글."""
+    r = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? ORDER BY id DESC LIMIT 1",
+                     (iid, len(PICK_HEAD), PICK_HEAD)).fetchone()
+    return r["text"] if r else ""
 
 
 # ------------------------------------------------------------------ 선언 검증(순수)
@@ -966,18 +1070,27 @@ def _default_claude_json():
                         ".claude.json")
 
 
+TRUST_RETRY_S = 0.2
+
+
 def trusted(path, claude_json):
     """Claude Code 가 `path` 를 신뢰하나. `claude_json` 은 `.claude.json` 자리(None 이면 기본 자리).
 
     규칙은 `bin/install` 이 쓰던 그대로다: realpath 를 먼저, 안 푼 경로를 다음으로 보고, 각각 조상을
     오르되 git 저장소 안이면 그 루트에서 멈춘다. `hasTrustDialogAccepted is True` 만 신뢰다.
-    파일이 없거나 깨졌으면 False. DB 를 열지 않는다."""
-    try:
-        with open(claude_json or _default_claude_json(), encoding="utf-8") as f:
-            projects = json.load(f).get("projects") or {}
-        if not isinstance(projects, dict):
-            projects = {}
-    except (OSError, ValueError, AttributeError):
+    파일이 없거나 깨졌으면 False. DB 를 열지 않는다.
+    깨져 보이면 잠깐 뒤 한 번 더 읽는다 — 쓰는 중에 읽은 것을 「신뢰 없음」으로 보면 무인 발사가 거절된다."""
+    projects = {}
+    for wait in (TRUST_RETRY_S, 0):
+        try:
+            with open(claude_json or _default_claude_json(), encoding="utf-8") as f:
+                projects = json.load(f).get("projects") or {}
+            break
+        except FileNotFoundError:
+            break
+        except (OSError, ValueError, AttributeError):
+            time.sleep(wait)
+    if not isinstance(projects, dict):
         projects = {}
 
     def walk(start):

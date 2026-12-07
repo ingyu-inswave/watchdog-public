@@ -114,15 +114,16 @@ def _kv_forms(html):
 
 
 def test_sidebar_forms_post_to_set_and_name_their_fields(conn):
-    """설정 블록의 폼은 /set 으로 가고, 폼마다 저장할 칸을 `set` 으로 이름 댄다."""
+    """설정 블록의 폼은 /set 으로 가고, 폼마다 저장할 칸을 `set` 으로 이름 댄다. 저장소는 태그열을 통째로 안 쓰는 제 길로 간다(#20028)."""
     iid = _issue(conn)
     tracker.project_create(conn, "p1080b", "칸이 그려지게")
     block, forms = _kv_forms(_detail(iid))
+    assert block.count(f'action="/issues/{iid}/repo"') == 1
     assert f'action="/issues/{iid}/set"' in block and f'action="/issues/{iid}"' not in block
     for name in ("title", "body"):
         assert f'name="{name}"' not in block
     want = {"state": ["state"], "prio": ["prio"], "size": ["size"], "kind": ["kind", "maint"],
-            "owner": ["owner"], "tags": ["tags"], "proj": ["projects"], "dates": ["due", "promised"]}
+            "owner": ["owner"], "repo": [], "tags": ["tags"], "proj": ["projects"], "dates": ["due", "promised"]}
     got = {}
     for f in re.finditer(r'data-keep="iset-(\w+)"(.*?)</form>', block, flags=re.S):
         got[f.group(1)] = re.findall(r'name="set" value="(\w+)"', f.group(2))

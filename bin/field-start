@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 """field-start — 외근 기술지원 세션을 한 번에 띄운다(이슈 #2022).
 
-    bin/field-start <사이트> [--date YYYY-MM-DD] [--json]
+    bin/field-start <사이트> [--repo <저장소 키>] [--date YYYY-MM-DD] [--json]
 
 관제소가 `[기술지원] <날짜> <사이트>` 이슈를 만들고(같은 제목의 열린 기술지원 이슈가 있으면 그 이슈), 지침을 본문에
 싣고, 조사만·opus·high·상한 90 으로 세션을 띄운 뒤 살려 둠을 켠다. 이미 산 세션이 있으면 새로 띄우지 않는다.
 날짜를 안 주면 관제소 머신의 오늘이다. 사이트 이름에 빈칸이 있으면 따옴표로 묶거나 낱말로 이어 적는다(이어 붙인다).
-화면에서는 `/issues` 머리의 「기술지원 시작」 단추가 같은 일을 한다. 마무리는 watchdog:field-wrapup 스킬이다.
+화면에서는 `/issues` ⋯ 메뉴의 「기술지원 시작」이 같은 일을 한다. 마무리는 watchdog:field-wrapup 스킬이다.
+
+`--repo` 는 세션이 뜰 저장소의 키다(목록은 `watchdog repo list`). 있는 이슈가 다른 저장소로 정해져 있으면 그 이슈의 저장소를 바꾸고
+거기서 띄운다. 산 세션이 있으면 저장소만 바꾸고 새로 띄우지 않는다(새로 띄우는 세션부터 새 폴더다). 안 주면 있는 이슈는 그 이슈의 값, 새 이슈는 사이트 설정
+`[field] tags` 의 `repo:` 나 전체 기본 저장소다. 모르는 키이거나 거기서 세션을 못 띄우면 아무것도 만들지 않고 거절한다.
 
 출력(한 줄):
 
-    launched #<번호> <URL> · 세션 <bg> · 살려 둠 켬
-    existing #<번호> <URL> · 세션 <bg> 이 살아 있다 — 새로 띄우지 않았다
+    launched #<번호> <URL> · <저장소> 에서(<까닭>) · 세션 <bg> · 살려 둠 켬
+    existing #<번호> <URL> · 세션 <bg> 이 <저장소> 에서 살아 있다 — 새로 띄우지 않았다[ · 다음 세션부터 <바꾼 저장소>]
+
+`<까닭>` 은 `고른 값`, `이슈에 정해진 값`, `설정 기본값`, `<앞 저장소> 에서 바꿈` 가운데 하나다. 산 세션의 폴더를 못 읽었으면
+`<저장소> 에서` 가 빠진다.
 
 `--json` 은 관제소 응답 JSON 을 그대로 찍는다.
 
@@ -27,41 +34,37 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import cli_request, cli_token, cli_wants_help  # noqa: E402
 
-USAGE = "usage: field-start <사이트> [--date YYYY-MM-DD] [--json]"
+USAGE = "usage: field-start <사이트> [--repo <저장소 키>] [--date YYYY-MM-DD] [--json]"
 API = "/api/field/start"
 # 서버 최악 실측 약 65초(issue-launch 와 같은 발사 길 — 에이전트 조회·라이브 가드·run_claude·sid 해석).
 TIMEOUT = 90
 
 
 def parse_args(args):
-    """(site, date, as_json, err)."""
-    args = list(args)
-    words, date, as_json = [], "", False
+    """(보낼 칸 `{site, date, repo}`, as_json, err)."""
+    args, words, as_json = list(args), [], False
+    want = {"site": "", "date": "", "repo": ""}
     while args:
         a = args.pop(0)
         if a == "--json":
             as_json = True
-        elif a == "--date":
-            if not args or args[0].startswith("--"):
-                return "", "", as_json, "--date 뒤에 값이 없다"
-            date = args.pop(0)
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-                return "", "", as_json, f"날짜는 YYYY-MM-DD 꼴이다: {date}"
+        elif a in ("--date", "--repo"):
+            if not args or args[0].startswith("--") or not args[0].strip():
+                return want, as_json, f"{a} 뒤에 값이 없다"
+            want[a[2:]] = args.pop(0).strip()
+            if a == "--date" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", want["date"]):
+                return want, as_json, f"날짜는 YYYY-MM-DD 꼴이다: {want['date']}"
         elif a.startswith("--"):
-            return "", "", as_json, f"모르는 옵션이다: {a}"
+            return want, as_json, f"모르는 옵션이다: {a}"
         else:
             words.append(a)
-    site = " ".join(words).strip()
-    if not site:
-        return "", "", as_json, "사이트 이름이 없다"
-    return site, date, as_json, ""
+    want["site"] = " ".join(words).strip()
+    return want, as_json, "" if want["site"] else "사이트 이름이 없다"
 
 
-def post(site, date, src):
+def post(want, src):
     """(상태, 응답 사전)."""
-    data = {"site": site}
-    if date:
-        data["date"] = date
+    data = {k: v for k, v in want.items() if v}
     try:
         with cli_request("field-start", API, data=data, method="POST", timeout=TIMEOUT, resolved=src) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
@@ -83,18 +86,20 @@ def line(obj, base):
     url = f"{base}/issues/{iid}"
     bg = obj.get("bg") or ""
     if obj.get("existing"):
-        return f"existing #{iid} {url} · 세션 {bg} 이 살아 있다 — 새로 띄우지 않았다"
-    if bg and obj.get("kept"):
-        return f"launched #{iid} {url} · 세션 {bg} · 살려 둠 켬"
+        at = f"{obj['live_at']} " if obj.get("live_at") else ""
+        then = f" · 다음 세션부터 {obj.get('repo_name')}" if obj.get("repoed") else ""
+        return f"existing #{iid} {url} · 세션 {bg} 이 {at}살아 있다 — 새로 띄우지 않았다{then}"
+    where = f"{obj['repo_at']}({obj.get('repo_note')}) · " if obj.get("repo_at") else ""
     tail = f"세션 {bg} · " if bg else ""
-    return f"launched #{iid} {url} · {tail}{obj.get('note') or '살려 둠을 켜지 못했다'}"
+    kept = "살려 둠 켬" if bg and obj.get("kept") else obj.get("note") or "살려 둠을 켜지 못했다"
+    return f"launched #{iid} {url} · {where}{tail}{kept}"
 
 
-def run(site, date, as_json, src, out=None, err=None):
+def run(want, as_json, src, out=None, err=None):
     out, err = out or sys.stdout, err or sys.stderr
     base = src[1].rstrip("/")
     try:
-        status, obj = post(site, date, src)
+        status, obj = post(want, src)
     except urllib.error.URLError as e:
         print(f"관제소에 닿지 못했다({base}): {e.reason} — 아무것도 안 했다, 다시 보내도 된다", file=err)
         return 1
@@ -110,6 +115,8 @@ def run(site, date, as_json, src, out=None, err=None):
         return 0
     why = obj.get("error") or f"HTTP {status}"
     where = f" — 이슈 #{obj['issue']} 는 남았다({base}/issues/{obj['issue']})" if obj.get("issue") else ""
+    if obj.get("repoed"):
+        where += f", 그 이슈의 저장소는 {obj.get('repo_name')}({obj.get('repo')})로 바뀌어 있다"
     if obj.get("maybe"):
         print(f"발사를 확정하지 못했다({status}): {why}{where} — 세션이 떴을 수 있다, 다시 보내지 말고 확인해라",
               file=err)
@@ -123,7 +130,7 @@ def main(argv):
     if cli_wants_help(args):
         print(__doc__.strip())
         return 0
-    site, date, as_json, err = parse_args(args)
+    want, as_json, err = parse_args(args)
     if err:
         print(f"{err}\n{USAGE}", file=sys.stderr)
         return 2
@@ -131,7 +138,7 @@ def main(argv):
     if not src[0]:
         print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
         return 1
-    return run(site, date, as_json, src)
+    return run(want, as_json, src)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,9 @@
 
 - 이슈 제목은 `[기술지원] <날짜> <사이트>` 이고 태그 `기술지원`(+ 사이트 설정 `[field] tags`)이 붙는다. 같은 제목의
   열린 기술지원 이슈가 있으면 새로 만들지 않는다 — 산 세션까지 있으면 띄우지도 않고 그 세션을 알려 준다.
+- 저장소는 고른 것이 이긴다(이슈 #20028 결정 68~75, `specs/2026-12-07-repos-screen-mockups/pan2/decisions.md`). 새 이슈는 그 저장소로
+  만들고, 있는 이슈는 `repo:` 만 갈아 끼운다(`repos.pick`). 화면은 반드시 고르고, 안 보낸 API·CLI 는 있는 이슈의 값이나 설정 값을
+  쓴다. 화면은 값이 다를 때만 누르기 전에 무엇이 바뀌는지 말한다 — 글은 `notice` 가 짓고 쪽에 실어 `web/field.js` 가 고른다.
 - 본문은 `prompts/field-support.md` 를 채운 것이다(정본은 이슈 #1896 본문).
 - 발사는 사람 발사의 알맹이(`issues._launch_core`)를 그대로 쓴다 — 조사만·opus·high·상한 90·알림·권한 생략.
   산 세션 가드(`sessguard.check_start`)를 지난 뒤다. 프리플라이트 확인 화면은
@@ -15,14 +18,19 @@
 산 세션에 기록·첨부를 넘기는 길(`sessionchat.forward`)은 이 태그(`FIELD_TAG`)를 본다.
 """
 import datetime
+import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import urllib.parse
 
 import config
 import issues
+import repo_pick
+import repo_state
+import repos
 import sessguard
 import sitecfg
 import tracker
@@ -59,7 +67,11 @@ QUICK = (
 
 
 class Refused(Exception):
-    """입력이 틀렸다 — 아무것도 만들지 않았다. 글은 사람에게 그대로 보인다."""
+    """입력이 틀렸거나 시작할 수 없다 — 아무것도 만들거나 바꾸지 않았다. 글은 사람에게 그대로 보인다. `code` 는 HTTP 상태."""
+
+    def __init__(self, text, code=400):
+        super().__init__(text)
+        self.code = code
 
 
 def title_for(site, date):
@@ -159,17 +171,36 @@ def recent_sites(conn, limit=RECENT_SITES):
 
 
 def _guard(conn, iid):
-    """(띄워도 되나, 산 세션 bg, 사유) — `sessguard.check_start`."""
-    v = sessguard.check_start(conn, iid)
-    if v.ok:
-        return True, "", ""
-    return False, (v.live[0]["bg"] if v.live else ""), v.reason
+    """산 세션 가드(`sessguard.check_start`)의 답. 아직 이슈가 없으면(`iid` None) 세션 등록부를 읽을 수 있는지만 본다."""
+    if iid is not None:
+        return sessguard.check_start(conn, iid)
+    try:
+        sessguard.registry_rows()
+    except sessguard.RegistryError as e:
+        return sessguard.Verdict(False, f"세션 레지스트리를 못 읽었다 — {e}", error=str(e))
+    return sessguard.Verdict(True)
 
 
-def _create(conn, site, date, title):
+def _check_repo(conn, repo, row):
+    """띄울 수 있는 저장소인가 — 아니면 `Refused`. `repo` 가 비면 새 이슈가 쓸 설정 값을 본다(있는 이슈의 값은 발사 자리가 본다)."""
+    key = repo
+    if not key:
+        if row is not None:
+            return
+        key = repos.tag_repo(extra_tags()) or repos.unpicked_key(conn)[0]
+        if not key:
+            raise Refused(f"{repos.NO_DEFAULT}. 아무것도 만들지 않았다", 409)
+    try:
+        repos.check_pick(conn, key)
+    except repos.PickRefused as e:
+        kept = row is not None and e.code == 409
+        raise Refused(repo_pick.refusal_text(e, "아무것도 바꾸지 않았다" if kept else "아무것도 만들지 않았다"), e.code) from None
+
+
+def _create(conn, site, date, title, repo=""):
     """이슈를 만들고 번호로 본문을 채운다 → 행. 담당은 `me`(담당이 비면 이슈 정리자가 「처리」로 띄운다)."""
     tags = ",".join(t for t in (FIELD_TAG, extra_tags()) if t)
-    iid = tracker.create(conn, title, tags=tags, owner="me", size="S", inherit_req=False)
+    iid = tracker.create(conn, title, tags=repos.swap_tag(tags, repo) if repo else tags, owner="me", size="S", inherit_req=False)
     if iid is None:
         raise Refused("이슈를 만들지 못했다")
     tracker.update(conn, iid, body=render_body(site, date, iid))
@@ -177,20 +208,26 @@ def _create(conn, site, date, title):
     return tracker.get(conn, iid)
 
 
-def start(conn, site, date="", *, launch=None, guard=None, today=None):
-    """기술지원 시작 한 번 → 결과 사전. 입력이 틀리면 `Refused` 를 올린다(아무것도 안 만들었다).
+def start(conn, site, date="", *, repo="", open_only=False, launch=None, guard=None, today=None):
+    """기술지원 시작 한 번 → 결과 사전. 시작할 수 없으면 `Refused` 를 올린다(아무것도 안 만들고 안 바꿨다).
+
+    `repo` 는 고른 저장소 키이고 비면 안 고른 것이다(있는 이슈의 값, 새 이슈면 설정 값). `open_only` 는 화면이 「열기」라고 말한
+    제출이다 — 그새 세션이 끝났어도 띄우지 않고, 이슈가 닫혔으면 새로 만들지 않는다. 차례는 저장소 검사, 산 세션 가드, 저장소
+    갈아 끼우기, 발사다. 가드가 산 세션 없이 거절하면 저장소도 그대로다.
 
     칸: `issue`·`created`(이번에 만들었나)·`launched`·`existing`(산 세션이 있어 안 띄웠다)·`bg`·`kept`(살려 둠을
-    켰나)·`note`. 띄우지 못했으면 `refused`(가드·자리 거절 — 아무것도 안 떴다) 또는 `failed`(시도했는데 실패)가 서고
-    `reason`·`maybe`(떠 있을 수도 있다)가 실린다 — 이슈는 남는다(다시 부르면 같은 이슈에 띄운다).
+    켰나)·`note`. 저장소 칸은 `repo`(키)·`repo_name`·`repo_at`(「관제소에서」)·`repo_note`(왜 그 저장소인가)·`live_at`(산 세션이 도는
+    자리, 못 읽었으면 빈 글)·`prev`(바꾸기 전 태그 키, 태그가 없었으면 빈 글, 풀리는 저장소가 안 바뀌었으면 None)다. 띄우지
+    못했으면 `refused`(가드·자리 거절 — 아무것도 안 떴다) 또는 `failed`(시도했는데 실패)가 서고 `reason`·`maybe`(떠 있을 수도
+    있다)가 실린다 — 이슈와 바꾼 저장소는 남는다(다시 부르면 같은 이슈에 띄운다).
 
     `launch`·`guard` 는 시험이 갈아 끼우는 자리다(기본 `issues._launch_core`·`_guard`). `sqlite3.Error` 는 올린다."""
     site = clean_site(site)
     date = clean_date(date, today)
     launch = launch or issues._launch_core
     guard = guard or _guard
-    with _START_LOCK:
-        return _start_locked(conn, site, date, launch, guard)
+    with _START_LOCK, tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
+        return _start_locked(conn, site, date, (repo or "").strip(), open_only, launch, guard)
 
 
 def _keep(conn, iid, bg, out):
@@ -205,30 +242,72 @@ def _keep(conn, iid, bg, out):
     return kept
 
 
-def _start_locked(conn, site, date, launch, guard):
+def _at(name):
+    return repo_state.josa(name, "에서", "에서")
+
+
+def _to(name):
+    return repo_state.josa(name, "으로", "로")
+
+
+def _live_name(live):
+    """산 세션이 도는 자리의 이름(`repo_pick.state` 의 `live`) — 저장소, 어느 것도 아니면 경로, 못 읽었으면 빈 글."""
+    return live["repo"]["name"] if live["repo"] else live["path"]
+
+
+def _settle_repo(conn, row, repo, created, live, out):
+    """있는 이슈면 저장소를 갈아 끼우고 저장소 칸을 채운다 → 이슈 행. 「바뀌었나」는 태그가 아니라 풀리는 저장소로 잰다."""
+    iid, named = row["id"], repos.names(conn)
+    was = repos.repo_key_for(conn, iid)
+    if live:
+        at = _live_name(repo_pick.state(conn, row, repo_state.judge_all(conn), live)["live"])
+        out["live_at"] = _at(at) if at else ""
+    if repo and not created:
+        got = repos.pick(conn, iid, repo, where=repo_pick.WHERE_FIELD)
+        if got["changed"]:
+            import sessionlist  # 함수 안 — 순환 회피(`drop_list_cache` 머리말)
+            sessionlist.drop_list_cache()
+            row = tracker.get(conn, iid)
+        if was != repo:
+            out["prev"] = got["prev"]
+    key = repos.repo_key_for(conn, iid)
+    name = named.get(key, key)
+    note = (f"{_at(named.get(was, was))} 바꿈" if out["prev"] is not None and was else "고른 값" if repo
+            else "이슈에 정해진 값" if not created and repos.tag_repo(row["tags"]) else "설정 기본값")
+    out.update(repo=key, repo_name=name, repo_at=_at(name) if name else "", repo_note=note)
+    return row
+
+
+def _start_locked(conn, site, date, repo, open_only, launch, guard):
     title = title_for(site, date)
     row = find_open(conn, title)
+    _check_repo(conn, repo, row)
     created = row is None
-    out = {"issue": None, "created": created, "launched": False, "existing": False, "bg": "",
-           "kept": False, "note": ""}
-    if row is not None:
-        ok, live_bg, why = guard(conn, row["id"])
+    out = {"issue": None if created else row["id"], "created": created, "launched": False, "existing": False, "bg": "",
+           "kept": False, "note": "", "repo": "", "repo_name": "", "repo_at": "", "repo_note": "", "live_at": "", "prev": None}
+    if created and open_only:
+        raise Refused("열려던 기술지원 이슈가 그새 닫혔다. 아무것도 만들지 않았다", 409)
+    v = guard(conn, out["issue"])
+    if not v.ok and not v.live:
+        if created:
+            raise Refused(f"{v.reason}. 아무것도 만들지 않았다", 409)
+        return {**out, "refused": True, "reason": v.reason}
+    if created:
+        row = _create(conn, site, date, title, repo)
         out["issue"] = row["id"]
-        if not ok:
-            if live_bg:
-                # 산 세션이 있다 — 띄우지 않되 살려 둠은 다시 켠다(멱등). 첫 발사 때 못 켰거나 손으로 띄운 세션이면
-                # 「살아 있다」고 답한 뒤 배치 정리가 멈춘다(머지 전 리뷰 Minor).
-                out.update(existing=True, bg=live_bg)
-                _keep(conn, row["id"], live_bg, out)
-                return out
-            return {**out, "refused": True, "reason": why}
-    else:
-        row = _create(conn, site, date, title)
-        out["issue"] = row["id"]
-        ok, live_bg, why = guard(conn, row["id"])
-        if not ok:
-            return {**out, "refused": True, "reason": why}
     iid = row["id"]
+    try:
+        row = _settle_repo(conn, row, repo, created, v.live, out)
+    except repos.PickRefused as e:               # 검사와 갈아 끼우기 사이에 저장소가 꺼졌다
+        raise Refused(repo_pick.refusal_text(e, "아무것도 바꾸지 않았다"), e.code) from None
+    if v.live:
+        # 산 세션이 있다 — 띄우지 않되 살려 둠은 다시 켠다(멱등). 첫 발사 때 못 켰거나 손으로 띄운 세션이면
+        # 「살아 있다」고 답한 뒤 배치 정리가 멈춘다(머지 전 리뷰 Minor).
+        out.update(existing=True, bg=v.live[0]["bg"])
+        _keep(conn, iid, out["bg"], out)
+        return out
+    if open_only:
+        return out
     res = launch(conn, iid, row, dict(LAUNCH_OPTS), issues.session_prompt(row, LAUNCH_OPTS["mode"]))
     if res.kind != "ok":
         issues._log_launch_fail(conn, iid, res.reason, res.maybe)
@@ -250,67 +329,79 @@ def issue_url(iid):
 # ── API·화면 손잡이 ───────────────────────────────────────────────────────
 
 
-def _run(site, date):
-    """(코드, 결과 사전) — 입력 오류 400, 발사 거절 409, 발사 실패 502(떠 있을 수도 있으면 500), DB 오류 500."""
+_ANSWER = ("issue", "launched", "existing", "bg", "kept", "note", "repo", "repo_name", "repo_at", "repo_note", "live_at")
+
+
+def _run(site, date, repo="", *, open_only=False):
+    """(코드, 결과 사전, 바꾸기 전 태그 키 또는 None) — 입력 오류 400, 거절 409, 발사 실패 502(떠 있을 수도 있으면 500), DB 오류 500."""
     try:
         conn = tracker.connect()
         try:
-            got = start(conn, site, date)
+            got = start(conn, site, date, repo=repo, open_only=open_only)
         finally:
             conn.close()
     except Refused as e:
-        return 400, {"ok": False, "error": str(e)}
+        return e.code, {"ok": False, "error": str(e)}, None
     except sqlite3.Error as e:
-        return 500, {"ok": False, "error": f"저장소 오류 — {e}"}
-    obj = {"ok": True, "issue": got["issue"], "url": issue_url(got["issue"]), "launched": got["launched"],
-           "existing": got["existing"], "bg": got["bg"], "kept": got["kept"], "note": got["note"]}
+        return 500, {"ok": False, "error": f"DB 오류 — {e}"}, None
+    prev = got["prev"]
+    obj = {"ok": True, "url": issue_url(got["issue"]), "repoed": prev is not None, **{k: got[k] for k in _ANSWER}}
     if got.get("refused"):
-        return 409, {**obj, "ok": False, "error": got["reason"]}
+        return 409, {**obj, "ok": False, "error": got["reason"]}, prev
     if got.get("failed"):
         return (500 if got.get("maybe") else 502), {**obj, "ok": False, "error": got["reason"],
-                                                    "maybe": bool(got.get("maybe"))}
-    return 200, obj
+                                                    "maybe": bool(got.get("maybe"))}, prev
+    return 200, obj, prev
 
 
 def parse_body(raw, content_type=""):
-    """API 본문 → (site, date). JSON(`application/json`) 또는 폼 인코딩. JSON 이 깨졌으면 `Refused`."""
+    """API 본문 → (site, date, repo). JSON(`application/json`) 또는 폼 인코딩. JSON 이 깨졌으면 `Refused`."""
     text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else (raw or "")
     if "json" in (content_type or "").lower():
-        import json
         try:
             obj = json.loads(text or "{}")
         except ValueError:
             raise Refused("JSON 본문을 못 읽었다") from None
         if not isinstance(obj, dict):
             raise Refused("JSON 본문은 객체여야 한다")
-        return str(obj.get("site") or ""), str(obj.get("date") or "")
+        return tuple(str(obj.get(k) or "") for k in ("site", "date", "repo"))
     form = urllib.parse.parse_qs(text, keep_blank_values=True)
-    return (form.get("site") or [""])[0], (form.get("date") or [""])[0]
+    return tuple((form.get(k) or [""])[0] for k in ("site", "date", "repo"))
 
 
 def handle_api(raw, content_type=""):
-    """POST /api/field/start → (코드, 응답 사전). 응답 칸 `{ok, issue, url, launched, existing, bg, kept, note}`,
-    실패면 `error`(이슈를 만들었으면 `issue` 도)."""
+    """POST /api/field/start → (코드, 응답 사전). 응답 칸 `{ok, issue, url, launched, existing, bg, kept, note}` 와 저장소 칸
+    `{repo, repo_name, repo_at, repo_note, live_at, repoed}`(뜻은 `start`, `repoed` 는 풀리는 저장소가 바뀌었나), 실패면
+    `error`(이슈가 있으면 나머지 칸도)."""
     try:
-        site, date = parse_body(raw, content_type)
+        site, date, repo = parse_body(raw, content_type)
     except Refused as e:
         return 400, {"ok": False, "error": str(e)}
-    return _run(site, date)
+    return _run(site, date, repo)[:2]
 
 
 def handle_form(form):
-    """POST /field/start(화면 폼, 토큰은 라우트가 쟀다) → (코드, 본문, 302 목적지). 띄웠거나 산 세션이 있으면 그 이슈
-    상세로, 그 밖은 알림 화면이다."""
-    site = (form.get("site") or [""])[0]
-    date = (form.get("date") or [""])[0]
-    code, obj = _run(site, date)
+    """POST /field/start(화면 폼, 토큰은 라우트가 쟀다) → (코드, 본문, 302 목적지). 띄웠거나 이슈를 열면 그 이슈 상세로, 그 밖은 알림
+    화면이다. 저장소를 바꿨으면 `repoed=<바꾸기 전 태그 키>&repoed_kind=open|launched` 를 싣는다 — 이슈 상세가 알림을 낸다."""
+    site, date, repo, opens = ((form.get(k) or [""])[0] for k in ("site", "date", "repo", "open"))
+    if repo.strip():
+        code, obj, prev = _run(site, date, repo, open_only=opens == "1")
+    else:
+        code, obj, prev = 400, {"ok": False, "error": "어느 저장소 일인지 고른다"}, None
     if obj.get("ok"):
-        return 302, "", f"/issues/{int(obj['issue'])}"
+        kind = "launched" if obj["launched"] else "open"
+        tail = "" if prev is None else "?" + urllib.parse.urlencode({"repoed": prev, "repoed_kind": kind})
+        return 302, "", f"/issues/{int(obj['issue'])}{tail}"
     back = (f'<p class="meta"><a href="{ui.addr(f"/issues/{int(obj["issue"])}")}">이슈 #{int(obj["issue"])} 열기</a>'
             " — 이슈는 남아 있다.</p>" if obj.get("issue") else "")
+    changed = f"저장소는 {_to(obj['repo_name'])} 바뀌어 있다. " if prev is not None else ""
     if obj.get("maybe"):
-        why = (f"세션 {obj.get('bg') or '(id 모름)'} 이 떠 있을 수도 있다 — /sessions?view=rounds 에서 확인해라. "
+        why = (f"{changed}세션 {obj.get('bg') or '(id 모름)'} 이 떠 있을 수도 있다 — /sessions?view=rounds 에서 확인해라. "
                "기록이 없어 다시 누르면 중복 세션이 뜬다")
+    elif changed:
+        why = changed + "고친 뒤 다시 누르면 같은 이슈에 거기서 띄운다."
+    elif not obj.get("issue"):
+        why = ""
     elif code == 409:
         why = "거절 사유를 풀고 다시 눌러라 — 같은 이슈에 띄운다"
     else:
@@ -320,35 +411,92 @@ def handle_form(form):
     return code, ui.page("기술지원 시작", body, active="/issues"), ""
 
 
+def notice(st, ran, j):
+    """안내 칸의 본문(pan2 3.1절) — 이슈의 저장소를 판정 `j` 의 저장소로 바꾸면 무엇이 되나. `st` 는 `repo_pick.state` 의 값, `ran` 은
+    세션을 띄운 적이 있나."""
+    to, now = _to(j["name"]), st["repo"]
+    left = " 앞 세션이 만든 파일은 옛 폴더에 남는다." if ran else ""
+    if st["live"]:
+        at = _live_name(st["live"])
+        out = ((f"{_at(at)} 계속 돈다." if at else "지금 세션 폴더를 못 읽었다.")
+               + f" 여기서는 새로 띄우지 않고 이슈의 저장소만 {to} 바꾼다. 새로 띄우는 세션부터 새 폴더에서 돈다.")
+    elif now is None:
+        out = (f"등록되지 않은 저장소({st['key']})로 정해져 있다." if st["key"] else f"{repos.NO_DEFAULT}.") + f" 시작하면 {to} 바꿔 띄운다."
+    elif not now["can_launch"]:
+        out = f"{_to(now['name'])} 정해져 있는데 지금은 거기서 세션을 못 띄운다. 시작하면 {to} 바꿔 새로 띄운다.{left}"
+    elif ran:
+        out = f"{_at(now['name'])} 돌던 세션은 끝났다. 시작하면 {to} 바꿔 새로 띄운다.{left}"
+    else:
+        out = f"{_to(now['name'])} 정해져 있고 아직 띄운 세션이 없다. 시작하면 {to} 바꿔 띄운다."
+    if st["team_issue"]:
+        return out + " 팀 이슈라 바꾼 값이 팀 서버로도 간다."
+    if st["loses_team"] and not j["team"]:
+        return out + " 개인 저장소로 바꾸면 이 이슈의 「팀으로 올리기」가 사라진다. 팀 서버로 가는 것은 없다."
+    return out
+
+
+def _open_issues(conn, judged):
+    """열린 기술지원 이슈마다 화면이 쓸 것 `{"<날짜> <사이트>": {id, key, live, href, head, say}}` — `say` 는 다른 저장소 키마다의
+    `notice` 다. 같은 제목이면 `find_open` 처럼 새것이다. 세션 등록부를 못 읽으면 빈 사전이다 — 산 세션이 있는지 모르는 채 말하지 않는다."""
+    try:
+        rows = sessguard.registry_rows()
+    except sessguard.RegistryError:
+        return {}
+    out = {}
+    for iid, title in conn.execute("SELECT id, title FROM issue_task WHERE title LIKE ? AND state<>'done' ORDER BY id DESC",
+                                   (TITLE_HEAD + " %",)).fetchall():
+        row, name = tracker.get(conn, iid), title[len(TITLE_HEAD) + 1:]
+        if name in out or not _TITLE_RE.fullmatch(title) or not is_field(row):
+            continue
+        st = repo_pick.state(conn, row, judged, sessguard.live_bound(conn, iid, rows))
+        ran = any(x.get("origin") in sessguard.BOUND_ORIGINS for x in tracker.sessions_for(conn, iid))
+        out[name] = {"id": iid, "key": st["key"], "live": bool(st["live"]), "href": ui.url(f"/issues/{iid}"),
+                     "head": f"#{iid} 세션이 살아 있다" if st["live"] else repo_state.josa(f"#{iid}", "이", "가") + " 이미 있다",
+                     "say": {j["key"]: notice(st, ran, j) for j in judged if j["can_launch"] and j["key"] != st["key"]}}
+    return out
+
+
+def _data_script(obj):
+    """쪽에 싣는 JSON — `<` 를 이스케이프해 이름 속 `</script>` 가 빠져나가지 못한다."""
+    return ('<script type="application/json" data-fd-data>'
+            + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c") + "</script>")
+
+
 def render_page(token, *, today=None):
-    """GET /field — 사이트(최근 기술지원 사이트 보기 목록)·날짜(기본 오늘)·「기술지원 시작」 단추."""
+    """GET /field — 사이트(최근 기술지원 사이트 보기 목록), 날짜(기본 오늘), 저장소(미리 고른 값 없음), 안내 칸, 시작 단추. 여는 길은
+    DB 에 쓰지 않고 git 을 부르지 않는다. 스크립트가 없으면 안내 칸 없이 같은 폼이 같은 서버 규칙을 지난다."""
     try:
         conn = tracker.connect()
         try:
-            sites = recent_sites(conn)
+            conn.execute("PRAGMA query_only=1")
+            sites, judged = recent_sites(conn), repo_state.judge_all(conn)
+            tails, opened = repo_pick.team_tails(conn, judged), _open_issues(conn, judged)
         finally:
             conn.close()
-    except sqlite3.Error:
-        sites = []
+    except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
+        print(f"[field] 저장소를 읽지 못했다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return ui.page("기술지원 시작", ui.alert("저장소를 읽지 못했다", f"{type(e).__name__}: {e}", "잠시 뒤 새로 고친다"), active="/issues")
     day = (today or datetime.date.today()).isoformat()
     opts = "".join(f'<option value="{ui.esc(s)}"></option>' for s in sites)
-    body = ('<div class="card"><div class="card-head"><span class="card-title">'
-            f'{ui.icon("support_agent")} 기술지원 시작</span></div>'
-            '<p class="meta">오늘 나가는 고객사 이름을 적고 누르면 기술지원 이슈를 만들고(있으면 그 이슈) 조사만 세션을 '
+    names = {j["key"]: {"at": f"{j['name']}에서 시작", "to": _to(j["name"])} for j in judged if j["can_launch"]}
+    picks = (repo_pick.options(judged, None, tails=tails, name="repo", box=True) if judged else
+             f'<p class="rk-tail">등록된 저장소가 없다. <a href="{ui.url("/repos")}">저장소 화면 열기</a></p>')
+    body = (f"<style>{ui.REPOPICK_CSS}{ui.FIELD_CSS}</style>"
+            # 누른 단추를 「띄우는 중」으로 잠그는 것은 셸의 `submit_guard.js` 다(`data-launch`). 정본은 서버 잠금 `_START_LOCK`
+            f'<div><form class="card fd" action="{ui.base()}{START_PATH}" method="post" data-field data-launch>'
+            + ui.hidden("token", token) + ui.hidden("open", "")
+            + '<p class="fd-lead">오늘 나가는 고객사 이름과 저장소를 고르고 누르면 기술지원 이슈를 만들고(있으면 그 이슈) 조사만 세션을 '
             '띄운 뒤 살려 둠을 켠다. 그 이슈의 세션 대화로 사진·파일을 보내면 된다. 이미 산 세션이 있으면 새로 띄우지 '
             '않고 그 이슈로 간다.</p>'
-            f'<form action="{ui.base()}{START_PATH}" method="post"'
-            # 두 번 누름 막기 — 발사가 수십 초 걸린다(정본은 서버 잠금 `_START_LOCK`, 이건 손맛)
-            ' onsubmit="var b=this.querySelector(\'button\');if(b){b.disabled=true}">'
-            + ui.hidden("token", token)
-            + '<div class="formrow">'
-            + '<div class="field"><span class="flabel">사이트</span>'
+            '<div class="fd-two"><label class="fd-f"><span>사이트</span>'
             f'<input type="text" name="site" required maxlength="{SITE_MAX}" list="field-sites" '
-            'autocomplete="off" placeholder="고객사 이름" aria-label="사이트"></div>'
-            + '<div class="field"><span class="flabel">날짜</span>'
-            f'<input type="date" name="date" value="{ui.esc(day)}" aria-label="날짜"></div></div>'
-            + f'<datalist id="field-sites">{opts}</datalist>'
-            + '<div class="btns end"><button type="submit" class="btn sm"'
-            + ui.tip("기술지원 이슈를 만들고 조사만 세션을 띄운 뒤 살려 둠을 켠다")
-            + f'>{ui.icon("support_agent")} 기술지원 시작</button></div></form></div>')
+            # `autocomplete="off"` 를 달지 않는다 — 실패 화면에서 뒤로 오면 브라우저가 이 칸만 안 되살려 다시 누르지 못한다
+            'placeholder="고객사 이름"></label>'
+            f'<label class="fd-f"><span>날짜</span><input type="date" name="date" value="{ui.esc(day)}"></label></div>'
+            f'<datalist id="field-sites">{opts}</datalist>'
+            f'<div class="fd-f"><span>어느 저장소 일인가</span>{picks}</div>'
+            f'<div><div role="status"><div class="rk-note" data-fd-note hidden><h3>{ui.icon("info")}<span></span></h3><p></p>'
+            '<a class="rk-btn" href="" hidden></a></div></div>'
+            f'<button type="submit" class="fd-go">{ui.icon("support_agent")}<span>기술지원 시작</span></button></div></form></div>'
+            + _data_script({"repos": names, "issues": opened}) + f"<script>{ui.FIELD_JS}</script>")
     return ui.page("기술지원 시작", body, active="/issues")

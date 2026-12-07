@@ -648,11 +648,13 @@ def _plain_console(monkeypatch):
 # #20043(알림 판·「보던 화면으로」 — 셸 번들의 noteover.js·noteback.js 와 shell.css)이 세 화면을 다시 찍었다 — 화면 HTML 은 안 고쳤고 셸 자산 해시만 다르다.
 # #20026(상태 점 `.mk` 와 조용함 행 — shell.css)이 세 화면을 다시 찍었다 — 합친 main 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을
 # 견줘 확인했다.
+# #20028(저장소 고르기 — shell.css·fresh.js·toast_url.js·swipe.js)이 세 화면을 다시 찍었다 — main(2ee3598) 사본이 앞 지문과 같고, 차이가 셸 자산 해시
+# 두 줄과 `/` 와 `/issues` 의 인라인 swipe.js 뿐임을 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "e196ffc8d3628d395de2c75ce2427d6c036dc202b59b4dc9bd219072e7b239e3"),
-    "/issues": (200, "f845ad2f68d5cd34d2c32b78c091f960dbb16d80bccb181f47a6d67542ecdc9c"),
-    "/settings": (200, "42a4ef2e08156a5dfbcff7951038a167cbec01d1ab97085da25cb79f480f7465"),
+    "/": (200, "ebf7dcd3aa354d66adcd6c7d3283944165780ab2195f7438d8f97b5ba11844cb"),
+    "/issues": (200, "4adb0191ee820b64635dec27b5ab31f8f5e8ee2d165e786f1e1716768eea5b55"),
+    "/settings": (200, "de809302a1c52a44c917e012cb67084dc46b81e33067e0b7fa0d8de76eef1716"),
 }
 
 

@@ -174,6 +174,8 @@
 
   /* ── 바쁨 상태 ── */
   var pend=0;        /* 이 문서가 보내는 중인 답·쓰기 수 — Task 5·6 이 올리고 내린다 */
+  var holdTo=0;      /* 화면이 「되돌리기」 알림을 세운 동안 — 스스로 다시 받으면 알림이 걷혀 되돌릴 길이 없다(web/repopick.js) */
+  F.hold=function(ms){holdTo=ms>0?Date.now()+ms:0;};
   var lastTouch=null;
   function touched(){lastTouch=Date.now();}
   var opt={capture:true,passive:true};
@@ -212,7 +214,7 @@
     try{var k=window._keyActs;return !!(k&&k.graceOn&&k.graceOn());}catch(e){return false;}
   }
   function state(){
-    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,grace:graceOn(),
+    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,grace:graceOn()||Date.now()<holdTo,
             touchAgo:lastTouch==null?null:Date.now()-lastTouch};
   }
   function why(){try{return busyWhy(state());}catch(e){return '';}}

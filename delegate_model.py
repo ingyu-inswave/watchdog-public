@@ -15,6 +15,9 @@ import sqlite3
 
 import flow
 import now_model
+import repo_pick
+import repo_state
+import repos
 import sessionlist as sl
 import steward
 import tracker
@@ -114,8 +117,24 @@ def hint_summary(rows):
     return " · ".join(f"{w} {n}" for w, n in sorted(counts.items(), key=lambda kv: (-kv[1], first[kv[0]])))
 
 
-def bundle_fields(head, rows):
-    """묶음 이슈 내용 — `{"title", "body", "tags", "prio"}`(결정 45). 본문은 원래 이슈 줄 → 빈 줄 → 할 일 세 줄."""
+def repo_counts(rows):
+    """저장소 이름별 건수 `[(이름, n)]` — 많은 순(같으면 처음 나온 순). 둘 이상이면 갈린 것이다(이슈 #20028 pan2 결정 79). 태그가 아니라
+    풀린 저장소(`place` 가 단 값)로 센다 — 안 고른 것과 같은 저장소 태그가 섞여도 한 폴더다."""
+    n, name = collections.Counter(), {}
+    for r in rows:
+        st = r["place"]
+        n[st["key"]] += 1
+        name[st["key"]] = place_name(st)
+    return [(name[k], c) for k, c in n.most_common()]
+
+
+def place_name(st):
+    return st["repo"]["name"] if st["repo"] else st["key"] or repos.NO_DEFAULT
+
+
+def bundle_fields(head, rows, repo=""):
+    """묶음 이슈 내용 — `{"title", "body", "tags", "prio"}`(결정 45). 본문은 원래 이슈 줄 → 빈 줄 → 할 일 세 줄. 꼬리표는 모두에 붙은
+    것만 남기되 `repo:` 는 `repo`(`bundle_repo`, 빈 글이면 안 고름)가 정한다."""
     lines = []
     for r in rows:
         h, rest = split_head(r.get("title"))
@@ -130,7 +149,8 @@ def bundle_fields(head, rows):
             and t != BUNDLE_TAG]
     prio = min((r.get("prio") or "normal" for r in rows),
                key=lambda p: {"high": 0, "normal": 1, "low": 2}.get(p, 1), default="normal")
-    return {"title": f"{head} {len(rows)}건 묶음", "body": body, "tags": ",".join(keep + [BUNDLE_TAG]), "prio": prio}
+    tags = repos.swap_tag(",".join(keep), repo)
+    return {"title": f"{head} {len(rows)}건 묶음", "body": body, "tags": ",".join(([tags] if tags else []) + [BUNDLE_TAG]), "prio": prio}
 
 
 def parse_bundle_ids(body):
@@ -163,6 +183,16 @@ def population(conn, *, busy=frozenset(), archived=False):
     for r in rows:
         r["age"] = age_days(r.get("created"), today)
     return rows
+
+
+def place(conn, rows):
+    """행마다 어느 저장소 폴더에서 뜨나(`repo_pick.resolve`)를 `place` 로 단다. 저장소 판정은 여기서 한 번 잰다 — 쪽마다 한 번 부른다.
+    `place["to_team"]` 은 이 행이 든 묶음이 팀 이슈가 되나다. `bundle_repo` 가 묶음에 다는 저장소로 정해진다."""
+    judged = repo_state.judge_all(conn)
+    tails, base = repo_pick.team_tails(conn, judged), repos.unpicked_key(conn)[0]
+    for r in rows:
+        st = repo_pick.resolve(conn, r, judged)
+        r["place"] = {**st, "to_team": st["key"] in tails and bool(st["picked"] or st["key"] != base)}
 
 
 def session_state(conn, *, now=None, viewer=None):
@@ -221,10 +251,17 @@ def build(conn, *, now=None, viewer=None):
 
 # ── 묶음 쓰기(Task 3) ─────────────────────────────────────────────────────────
 
+def bundle_repo(conn, rows):
+    """묶음 이슈에 달 `repo:` 키 — 원래 이슈들이 풀리는 저장소다(갈리지 않은 묶음만 온다). 모두 안 고른 것이고 그 저장소가 전체 기본이면
+    빈 글(묶음도 안 고름)이다. 묶음 이슈는 프로젝트에 안 묶여 프로젝트 기본을 물려받지 못하므로 그때도 단다."""
+    key = repos.repo_key_for(conn, rows[0]["id"])
+    return key if any(repos.tag_repo(r.get("tags")) for r in rows) or key != repos.unpicked_key(conn)[0] else ""
+
+
 def create_bundle_idea(conn, head, rows):
     """묶음 조각 하나를 만든다(인박스 묶음 발사와 같은 순서의 첫 단계, 결정 44·45). 담당 `claude` 는 여기서 준다 —
     조각은 `issue_task` 뷰 밖이라 발사 큐에 안 들고, 크기는 승격이 M 으로 채운다(계획 D3). 실패면 None."""
-    f = bundle_fields(head, rows)
+    f = bundle_fields(head, rows, bundle_repo(conn, rows))
     # 출처(이슈 #619 A2) — 사람이 맡길 거리에서 누른 묶음이다. 담당 `claude` 게이트는 요청 출처(`src_kind_now`)가 연다
     return tracker.create(conn, f["title"], body=f["body"], kind="idea", tags=f["tags"], prio=f["prio"],
                           owner="claude", src=("web", "맡길 거리 묶음"))

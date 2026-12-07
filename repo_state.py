@@ -180,12 +180,14 @@ def collect(conn, *, claude_json=None, now=None):
 
 # ------------------------------------------------------------------ 글 도우미
 
-def _josa(word, a, b):
-    """받침이 있으면 `a`, 없으면 `b` — 시안 `josa` 와 같은 규칙. 끝이 영문·숫자면 한 칸 띈다."""
-    c = word[-1:] or " "
+def josa(word, a, b):
+    """이름 뒤 조사 — 받침이 있으면 `a`, 없으면 `b`. 끝이 영문·숫자면 소리로 가르고 한 칸 띈다. 소리 없는 끝 e 는 앞 글자를
+    본다(「home 으로」). 「로」는 ㄹ 받침 뒤에도 그대로다(「서울로」)."""
+    c, ro = re.sub(r"(?<=[lmn])e$", "", word.lower())[-1:] or " ", b == "로"
     if "가" <= c <= "힣":
-        return word + (a if (ord(c) - 0xAC00) % 28 else b)
-    return f"{word} " + (a if c.lower() in "lmnr013678" else b)
+        tail = (ord(c) - 0xAC00) % 28
+        return word + (b if not tail or ro and tail == 8 else a)
+    return f"{word} " + (a if c in ("mn036" if ro else "lmnr013678") else b)
 
 
 def _days(text):
@@ -397,11 +399,11 @@ def _push(key, r, facts, stop):
         return stop, []
     if not j["made"]:
         text, lines = "배치 작업이 없다", [
-            f"선언에 적힌 배치 작업 {_josa(job, '이', '가')} 배치 화면에 없다.",
+            f"선언에 적힌 배치 작업 {josa(job, '이', '가')} 배치 화면에 없다.",
             "배치 화면에서 다시 만든다." if j["known"] else "관제소가 모르는 이름이다. 선언의 push 작업 이름을 고친다."]
     else:
         text, lines = "배치 작업이 꺼져 있다", [
-            f"배치 작업 {_josa(job, '이', '가')} 꺼져 있다." if not j["enabled"] else f"배치 작업 {job} 에 켜진 시각이 없다.",
+            f"배치 작업 {josa(job, '이', '가')} 꺼져 있다." if not j["enabled"] else f"배치 작업 {job} 에 켜진 시각이 없다.",
             "배치 화면에서 켠다." if not j["enabled"] else "배치 화면에서 시각을 켜거나 더한다."]
     return ("bad", "안 돎", text), [(_fix("fix", "push 가 저절로 돌지 않는다", lines, go=("배치 화면 열기", "/batch")),
                                   "push 안 됨", "머지까지만 된다")]
@@ -438,7 +440,7 @@ def _auto(r, facts):
     if job and j["made"]:
         owner = next((o["name"] for o in facts["repos"].values() if o["real"] == j["real"]), "다른 폴더") if foreign else ""
         add((j["when"] or "켜진 시각 없음") + ("" if j["enabled"] else " · 꺼짐")
-            + (f" · 이 저장소가 아니라 {_josa(owner, '을', '를')} 민다" if foreign else ""), "push", f"배치 세션 {job}")
+            + (f" · 이 저장소가 아니라 {josa(owner, '을', '를')} 민다" if foreign else ""), "push", f"배치 세션 {job}")
     elif not job and r["push"] and r["push"]["after_merge"]:
         add("머지 뒤 바로", "push", f"git push origin {r['base']}")
     for t in r["tasks"]:

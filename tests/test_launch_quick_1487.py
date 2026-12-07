@@ -875,4 +875,4 @@ def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypa
     iid = tracker.create(conn, "자리 없음", size="M")
     issues.handle_session_launch(iid, _qform())
     line, _fold = nv.render_head_for(conn, iid, token="T")
-    assert "띄울 자리가 없다 — 등록된 저장소가 없다. 저장소를 등록한 뒤 다시 띄운다" in line
+    assert "띄울 자리가 없다 — 등록된 저장소가 없다. 까닭을 고친 뒤 다시 띄운다" in line

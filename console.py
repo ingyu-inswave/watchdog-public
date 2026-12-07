@@ -77,6 +77,7 @@ import plugin_registry  # noqa: E402
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
+import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
 import repos_page  # noqa: E402 — 저장소 화면(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
@@ -2622,6 +2623,9 @@ POST_ROUTES = routes.Registry([
     # 사외 길에서도 받는다(결정 48 — 막는 것은 더하기·묶기·켜기다).
     routes.Route("POST", "exact", repos_page.CHECK_PATH, "_post_repos_check",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/repos/check"),
+    # 이슈의 저장소 고르기(이슈 #20028 판 2) — `Accept: application/json` 이면 JSON, 아니면 302 로 그 이슈. 사외 길에서도 받는다.
+    routes.Route("POST", "pred", repo_pick.is_pick_path, "_post_issue_repo",
+                 auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/issues/<id>/repo"),
     # 본 것 되돌리기·본 것으로 적기(이슈 #1374 — spec 5.4, 결정 89) — 303 으로 `back`.
     routes.Route("POST", "exact", "/code/seen/undo", "_post_code_seen",
                  auth="field", body="form", resp="html", name="/code/seen/undo"),
@@ -4170,7 +4174,9 @@ class Handler(BaseHTTPRequestHandler):
                             # 요건 조작 302 의 알림 코드(이슈 #1556) — 꼴은 req_card.toast_text 가 잰다
                             rq=(q.get("rq") or [""])[0],
                             # 새 이슈 판 JS 없는 길의 첨부 실패(이슈 #2344 판 3) — 첨부 카드 위 알림, 렌더 한 번에만
-                            upfail=(q.get("upfail") or [""])[0] == "1")
+                            upfail=(q.get("upfail") or [""])[0] == "1",
+                            # 저장소를 바꾸고 온 길(이슈 #20028) — 앞 키(빈 값은 안 고름)와 갈래. 값은 repo_pick.moved_note 가 잰다
+                            repoed=(q.get("repoed") or [""])[0], repoed_kind=(q.get("repoed_kind") or [""])[0])
                     except Exception as e:
                         code, body = 200, _page(f"이슈 조회 실패: {e}",
                                                 title="이슈", active="/issues")
@@ -5078,7 +5084,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_api_field_start(self, u, length):
         """POST /api/field/start — 기술지원 시작(이슈 #2022). 헤더 토큰은 표가 이미 쟀다. 본문은 폼 또는 JSON(`site`·
-        `date`), 응답 JSON(`fieldstart.handle_api`)."""
+        `date`·`repo`), 응답 JSON(`fieldstart.handle_api`)."""
         data = self.rfile.read(length) if length else b""
         if len(data) != length:
             _log("POST", self.path, True, 400)
@@ -5741,6 +5747,33 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
         else:
             self._send(code, _page(obj["error"], active=repos_page.PATH))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_issue_repo(self, u, length):
+        """POST /issues/<id>/repo — 이슈의 저장소를 바꾼다(이슈 #20028). 토큰은 본문 필드라 여기서 잰다. 「안 고름」이 빈 값이라 폼을 빈
+        값까지 읽는다."""
+        want_json = "application/json" in self.headers.get("Accept", "")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form, iid = urllib.parse.parse_qs(raw, keep_blank_values=True), repo_pick.path_iid(u.path)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "toast": "저장소를 바꾸지 못했다. 화면을 새로 열고 다시 고른다"}
+        else:
+            try:
+                code, obj = repo_pick.handle_post(iid, form)
+            except Exception as e:  # noqa: BLE001 — 스크립트가 읽는 길이라 오류도 JSON 이다
+                traceback.print_exc()
+                code, obj = 500, {"ok": False, "toast": f"저장소를 바꾸지 못했다: {e.__class__.__name__}"}
+        if want_json:
+            self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                             (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        elif code == 200:
+            code = 302
+            self.send_response(302)
+            self.send_header("Location", f"/issues/{iid}")
+            self.end_headers()
+        else:
+            self._send(code, ui.page("이슈", ui.alert("저장소를 바꾸지 못했다", obj["toast"])
+                                     + f'<p class="meta"><a href="{ui.url(f"/issues/{iid}")}">#{iid} 열기</a></p>', active="/issues"))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_code_seen(self, u, length):

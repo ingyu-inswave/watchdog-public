@@ -43,6 +43,8 @@ import migrate    # 옮긴 안내 행·옮기지 않은 부모(이슈 #1165 A10)
 import preflight
 import project_file
 import prompt_pieces  # 알림 줄(⑨, 결정 947.23) — 기본 bin/notify, home 이 phone-say 로 바꿔 낀다
+import repo_pick  # 저장소 고르기(이슈 #20028) — repo_pick 은 issues 를 안 부른다
+import repo_state
 import repos
 import requirement  # 요건 줄(이슈 #1556) — 새 이슈를 어느 요건에 달지, requirement 는 issues 를 안 부른다
 import req_card  # 요건 카드 그리기(이슈 #1556) — req_card 는 issues 를 부를 때만 늦게 부른다
@@ -3487,7 +3489,7 @@ def _coord_form_fields(token, row, back, dflt):
             + f'>{ui.icon("play_circle")} 이슈 조정자 부르기</button></div>')
 
 
-def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, stop_bits=None):
+def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, stop_bits=None, repo=None):
     """이슈 상세 머리 줄 바로 아래 접이 「옵션 바꿔 띄우기」(이슈 #1487 결정 5·11, 대응표) — 뿌리 `<details class="lfold">`.
 
     머리 줄(`nx-line`)은 조각 다시 받기로 통째 바뀌므로 이 접이는 그 **밖**(머리 카드 안, 줄 바로 다음)에 선다 — 안에
@@ -3502,8 +3504,11 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
     `opts` 를 보지 않는다.
 
     stop_bits: `next_view.stop_bits` 의 (폼 속성, 네이티브 확인) — 「멈추고 이 옵션으로 띄우기」도 머리 줄 단추와 같은
-    확인 창(`web/launch.js`)을 거치고, 스크립트가 안 돌면 네이티브 확인이 그물이다."""
+    확인 창(`web/launch.js`)을 거치고, 스크립트가 안 돌면 네이티브 확인이 그물이다.
+
+    repo: `repo_pick.state` — 그 저장소에서 세션을 못 띄우면 제출 단추가 잠기고 까닭과 「바꾸기」가 옆에 선다(이슈 #20028)."""
     iid = int(row["id"])
+    lock = repo is not None and bool(repo_pick.blocked(repo))
     summary = (f'<summary>{ui.icon("expand_more")} 옵션 바꿔 띄우기</summary>')
     if coord.is_coord(row):
         return (f'<details class="lfold" data-coord>{summary}'
@@ -3514,7 +3519,10 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
     ctx = int(o["ctx_max"])
     ctx_opts = [(str(c), f"컨텍스트 상한 {c}%") for c in sorted(set(CTX_CHOICES) | {ctx})]
     stop_attr, onsubmit = (stop_bits or (' data-stop-first="1"', "")) if stop_first else ("", "")
-    if stop_first:
+    if lock:
+        submit = (f'<button type="submit" class="btn sm rk-lock" disabled>{ui.icon("restart_alt" if stop_first else "play_arrow")} '
+                  + ("멈추고 " if stop_first else "") + "이 옵션으로 띄우기</button>" + repo_pick.launch_line(repo, REPO_CHANGE))
+    elif stop_first:
         submit = ('<button type="submit" class="btn sm ghost nx-b risk" data-stop-first="1"'
                   + ui.tip("쉬는 세션을 멈추고 이 칸의 값으로 새 회차를 띄운다 — 확인을 한 번 거친다")
                   + f'>{ui.icon("restart_alt")} 멈추고 이 옵션으로 띄우기</button>')
@@ -3543,7 +3551,7 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
             + '<label class="chk"><input type="checkbox" name="notify" value="1"'
             + (" checked" if o["notify"] else "")
             + '> <span>폰 알림 — 세션이 막히거나 사슬이 끝까지 가면 폰으로 알린다</span></label>'
-            + f'<div class="acts">{submit}'
+            + f'<div class="acts" data-rk-part="fold">{submit}'
             + '<p class="meta">글을 손대지 않으면 방향에 맞는 전문으로 바꿔 보내고, 고쳤으면 고친 글 끝에 방향 지침만 '
               '붙는다</p></div></form>')
     plan = (f'<form class="lplan" action="{ui.base()}/issues/{iid}/milestone-launch" method="post">'
@@ -4138,21 +4146,62 @@ def _team_mark_html(team):
     return f'<span data-teammark="{ui.esc(team["mark"])}">{ui.pill(team["kind"], team["mark"], ic=ic)}</span>'
 
 
-def _side_settings(token, row, back, projs, linked, team=None):
+# 이슈 상세의 「바꾸기」(이슈 #20028 결정 67) — 1000px 아래는 저장소 시트, 이상은 설정 칸의 「저장소」 줄을 편다(스타일이 하나만 보인다)
+REPO_CHANGE = ('<a class="rk-btn rk-nar" href="#irepo" data-sheet>바꾸기</a>'
+               '<a class="rk-btn rk-wide" href="#irepo-row">바꾸기</a>')
+
+
+def repo_facts(conn, row, rows=None):
+    """이슈의 저장소 재료 — (`repo_pick.state`, 저장소 판정 목록). `rows` 는 산 세션 등록부(`_registry_once`)다. 못 재면 (None, []) — 칩과
+    띄우기 줄만 빠지고 화면은 선다. 못 띄우는 저장소는 그때도 서버(`repos.launch_cwd`)가 거절한다."""
+    try:
+        judged = repo_state.judge_all(conn)
+        return repo_pick.state(conn, row, judged, sessguard.live_bound(conn, row["id"], rows or [])), judged
+    except Exception as e:  # noqa: BLE001
+        print(f"[issues] 저장소 읽기 실패(#{row['id']}): {_exc_line(e)}", file=sys.stderr, flush=True)
+        return None, []
+
+
+def _repo_sheet(token, st, judged):
+    """저장소 시트 `#irepo`(이슈 #20028 결정 26·27·64) — 1000px 아래에서 칩과 「바꾸기」가 연다(CSS `:target`, 설정 시트 `#iset` 과 같은 길).
+    차례는 산 세션 안내, 출처와 팀 글, 목록, 「저장소 화면 열기」다."""
+    live = (f'<div class="rk-fix"><h3>{ui.icon("info")}지금 세션은 옮겨 가지 않는다</h3><p>{ui.esc(repo_pick.live_text(st["live"]))}</p></div>'
+            if st["live"] else "")
+    return ('<section class="rk-sheet" id="irepo" aria-label="저장소 고르기" data-sheet-target data-rk-part="sheet">'
+            f'<div class="rk-sh"><b>#{st["iid"]} 저장소 고르기</b>'
+            f'<a class="rk-x" href="#_" data-sheet aria-label="닫기">{ui.icon("close")}</a></div>'
+            f'{live}<p class="rk-tail rk-from">{ui.esc(repo_pick.origin_text(st))}</p>{repo_pick.form(st, judged, token)}'
+            f'<a class="rk-btn" href="{ui.url("/repos")}">저장소 화면 열기</a></section>'
+            '<a class="rk-scrim" href="#_" data-sheet tabindex="-1" aria-hidden="true"></a>')
+
+
+def _repo_row(token, st, judged):
+    """설정 칸의 「저장소」 줄(결정 67) — 1000px 이상에서만 보인다. 시트와 같은 목록이고, 다시 그려도 편 채로 있게 값과 속만 바꾼다."""
+    live = '<p class="rk-tail rk-from">지금 세션은 옮겨 가지 않는다. 새로 띄우는 세션부터 바뀐다.</p>' if st["live"] else ""
+    return ('<details class="kvr rk-row" data-keep="iset-repo"><summary><span class="k">저장소</span>'
+            f'<span class="v" data-rk-part="row-v"><span>{repo_pick.value(st)}</span></span>'
+            f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
+            f'<div class="rk-slim" id="irepo-row" data-rk-part="row">{live}'
+            f'<p class="rk-tail rk-from">{ui.esc(repo_pick.origin_text(st))}</p>{repo_pick.form(st, judged, token)}</div></details>')
+
+
+def _side_settings(token, row, back, projs, linked, team=None, repo_row=""):
     """상세 사이드바 맨 위 설정 블록(이슈 #1080, 계획서 #1055 §3.5).
 
     값 한 줄이 `<details>` 하나다 — 펴면 그 칸 하나짜리 폼이 `/issues/<id>/set` 으로 간다(JS 없음).
     편집 폼 전체를 다시 내지 않는 이유는 `handle_set` 머리말에 있다. 폰(700px 이하)에서는 블록이 숨고
-    머리 아래 칩 줄이 `#iset` 으로 가면 아래 시트로 뜬다(CSS `:target`)."""
+    머리 아래 칩 줄이 `#iset` 으로 가면 아래 시트로 뜬다(CSS `:target`). `repo_row` 는 태그 앞에 서는 「저장소」 줄(`_repo_row`)이다.
+    태그 칸은 저장소를 고른 뒤 그 자리에서 다시 그린다(`data-rk-part`) — 옛 값이 남은 칸을 저장하면 고르기 전 저장소로 돌아간다."""
     iid = row["id"]
 
-    def kv(label, value, fields, key, names):
+    def kv(label, value, fields, key, names, redraw=False):
         # 저장할 칸 이름을 `set` 으로 따로 싣는다 — 브라우저 POST 는 빈 칸을 아예 안 보내므로(parse_qs),
         # 칸 자신의 키로 「실렸다」를 가르면 비운 마감·태그·담당이 「안 실림」이 되어 못 지운다(최종 리뷰 I-1).
+        part_v, part = (f' data-rk-part="{key}-v"', f' data-rk-part="{key}"') if redraw else ("", "")
         return (f'<details class="kvr" data-keep="iset-{key}"><summary>'
-                f'<span class="k">{label}</span><span class="v">{value}</span>'
+                f'<span class="k">{label}</span><span class="v"{part_v}>{value}</span>'
                 f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
-                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay>'
+                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay{part}>'
                 + ui.hidden("token", token) + ui.hidden("back", back)
                 + "".join(ui.hidden("set", n) for n in names) + fields
                 + '<div class="btns"><button type="submit" class="btn sm"'
@@ -4190,9 +4239,10 @@ def _side_settings(token, row, back, projs, linked, team=None):
         kv("담당", ui.esc(tracker.OWNER_LABEL.get(row["owner"] or "", "미정")),
            _select("owner", [(o, tracker.OWNER_LABEL[o]) for o in tracker.OWNERS], row["owner"] or ""),
            "owner", ("owner",)),
+        repo_row,
         kv("태그", tags_v,
            f'<input type="text" name="tags" value="{ui.esc(row["tags"])}" placeholder="태그(콤마)">',
-           "tags", ("tags",)),
+           "tags", ("tags",), redraw=True),
     ]
     if team and team["people"] is not None:
         # 팀 담당(이슈 #2294 판 C 3.9) — 팀 이슈에만. 고를 수 있는 것은 켜진 팀 사람과 「없음」이고, 지금 담당이 꺼진
@@ -4221,18 +4271,19 @@ def _side_settings(token, row, back, projs, linked, team=None):
             + "".join(rows) + '</section>')
 
 
-def _chip_row(row, href="#iset", lead="", word=""):
+def _chip_row(row, href="#iset", lead="", word="", repo=None, repo_href="#irepo"):
     """폰·좁은 화면의 머리 아래 칩 줄(이슈 #1080) — 누르면 설정 블록(`#iset`)으로 간다. 작업 흐름 상세 패널은
     상세 쪽의 그 블록(`/issues/<id>#iset`)을 준다(이슈 #1082 — 패널은 설정 사이드바를 싣지 않는다).
     `word` 는 상태 칩이 저장된 상태 대신 부를 낱말(「예약 12-13」, 이슈 #20018 — `_turn_of`). 값을 고치는 곳(`#iset`)은 저장된 상태다.
     `lead` 는 맨 앞에 서는 칩(이슈 #1556 「요건」 칩, `req_card.chip`) — 이미 그린 마크업이다.
     같은 화면의 시트(`#…`)로 가는 칩만 `data-sheet` 를 단다 — fresh.js 가 `location.replace` 로 열어 기록을 안 늘린다
-    (이슈 #20004 설계 2.5). 흐름 패널의 `/issues/<id>#iset` 은 다른 주소라 그대로 둔다."""
-    sheet = " data-sheet" if href.startswith("#") else ""
-
-    def chip(k, v):
+    (이슈 #20004 설계 2.5). 흐름 패널의 `/issues/<id>#iset` 은 다른 주소라 그대로 둔다.
+    `repo` 는 `repo_pick.state` — 둘째 칸 「저장소」(이슈 #20028 결정 24)이고 저장소 시트 `repo_href` 로 간다. None 이면 그 칸이 없다."""
+    def chip(k, v, href=href):
+        sheet = " data-sheet" if href.startswith("#") else ""
         return f'<a class="ichip" href="{ui.addr(ui.esc(href))}"{sheet}><span class="k">{k}</span> {v}</a>'
     bits = [chip("상태", ui.esc(word or tracker.STATE_LABEL.get(row["state"], row["state"]))),
+            chip("저장소", repo_pick.value(repo), repo_href) if repo else "",
             chip("우선순위", ui.esc(tracker.PRIO_LABEL.get(row["prio"], row["prio"]))),
             chip("크기", ui.esc(row["size"] or "미지정")),
             chip("부류", ui.esc(tracker.KIND_LABEL.get(row["kind"], row["kind"]))),
@@ -4241,7 +4292,8 @@ def _chip_row(row, href="#iset", lead="", word=""):
         bits.append(chip("태그", ui.esc(row["tags"])))
     if row.get("due"):
         bits.append(chip("마감", ui.esc(row["due"])))
-    return '<div class="id-chiprow" role="navigation" aria-label="설정 요약">' + lead + "".join(bits) + '</div>'
+    part = ' data-rk-part="chips"' if repo_href.startswith("#") else ""       # 같은 화면에서 고르면 다시 그린다(태그 칩도 바뀐다)
+    return f'<div class="id-chiprow" role="navigation" aria-label="설정 요약"{part}>' + lead + "".join(bits) + '</div>'
 
 
 def composer_tabs(name, tabs, extra=""):
@@ -4318,7 +4370,7 @@ def _code_card(conn, iid):
 
 def render_issue_detail(token, iid, agents=None, agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
-                        rq="", upfail=False):
+                        rq="", upfail=False, repoed="", repoed_kind=""):
     """back: 이 상세를 연 화면(`?back=`) — 폼의 복귀 경로다(이슈 #36 소소).
     /plan 에서 들어와 [다음으로]를 눌렀는데 /issues 로 떨어지면, 방금 본
     타임라인이 어떻게 바뀌었는지 확인할 자리를 잃는다. 허용 목록은
@@ -4346,7 +4398,10 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     「N회차(bg)를 띄웠다」를 싣는다 — 띄우고 보이는 일은 `web/launch.js`, 주소에서 지우는 일은 `web/toast_url.js` 다.
 
     rq: 요건 조작 302 가 실은 알림 코드(`?rq=`, 이슈 #1556) — `req_card.toast_text` 가 꼴을 재고 한 줄 알림으로 바꾼다.
-    꼴이 틀리면 아무것도 안 띄운다. 주소에서 지우는 일은 `web/toast_url.js` 다."""
+    꼴이 틀리면 아무것도 안 띄운다. 주소에서 지우는 일은 `web/toast_url.js` 다.
+
+    repoed·repoed_kind: 기술지원 시작이 저장소를 바꾸고 보낸 302 의 앞 키와 갈래(이슈 #20028) — `repo_pick.moved_note` 가 값을 재고,
+    알림은 `web/repopick.js`, 주소에서 지우는 일은 `web/toast_url.js` 다."""
     back = safe_back(back)
     look = look if look in LOOKS else ""
     conn = tracker.connect()
@@ -4489,18 +4544,20 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 「옵션 바꿔 띄우기」 접이가 선다. 등록부는 한 번 읽어 머리 줄과 세션 칸 알약이 같이 쓴다(결정 21).
     reg = _registry_once()
     cell_reg = reg[0]
-    lfold = ""
+    lfold, repo_note, repo, judged = "", "", None, []
     try:
         import next_view                # 늦은 import — next_view 가 이 모듈을 import 한다
         lconn = tracker.connect()
         try:
             cell_reg = with_perm_asks(lconn, cell_reg)
+            repo, judged = repo_facts(lconn, row, reg[0])
+            repo_note = repo_pick.moved_note(lconn, iid, repoed, repoed_kind, token) if repoed_kind else ""
             next_line, lfold = next_view.render_head_for(lconn, iid, token=token,
-                                                         look=look, fresh=fresh, registry=reg, probe=probe)
+                                                         look=look, fresh=fresh, registry=reg, probe=probe, repo=repo)
         finally:
             lconn.close()
     except Exception as e:  # noqa: BLE001
-        next_line = ('<div class="nx-line none" id="launch" tabindex="-1" role="status"><p class="what">'
+        next_line = ('<div class="nx-line none" id="launch" tabindex="-1" role="status" data-rk-part="line"><p class="what">'
                      + ui.esc(f"지금 할 일을 읽지 못했다 — {type(e).__name__}") + '</p><div class="go"></div></div>')
     # 두 면 전환(이슈 #2245) — 머리 줄에 정보·대화 링크, 대화 쪽에 탭 상태 한 칸(`talkview.tab_state`, 기본 받는 세션의 지금
     # 줄 종류). 등록부는 위에서 한 번 읽은 것을 그대로 넘긴다(못 읽었으면 None). 30초마다 바꾸는 일은
@@ -4704,7 +4761,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                          f'placeholder="요청자">'
                          f'<datalist id="req-names">{req_opts}</datalist>'),
                     _fld("태그(콤마)",
-                         f'<input type="text" name="tags" '
+                         # 저장소를 고르면 그 자리에서 다시 그린다 — 옛 태그열이 남으면 이 폼의 저장이 고르기 전으로 되돌린다(#20028)
+                         f'<input type="text" name="tags" data-rk-part="edit-tags" '
                          f'value="{ui.esc(row["tags"])}" '
                          f'placeholder="태그(콤마)">'))
             # 유지보수 표기(이슈 #189 5항) — 기술지원시스템(support_reg) 등록
@@ -4862,19 +4920,23 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 위 타임라인이 쓴 것을 그대로 쓴다.
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
     docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock)
-    main = (code_card + promote_card + docs_card + body_card + summary_card + merge_card + chat_card + dec_card + tl_sec
+    # 「팀으로 올리기」는 저장소를 바꾸면 서거나 사라진다(#20028 결정 65) — 자리를 늘 두고 고른 뒤 다시 그린다
+    main = (code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card + summary_card
+            + merge_card + chat_card + dec_card + tl_sec
             + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
     side = (req_card.side_top(token, row["id"], req_data, back, req_open)
-            + _side_settings(token, row, back, projs, linked, team=team_side) + propose_card
+            + _side_settings(token, row, back, projs, linked, team=team_side,
+                             repo_row=_repo_row(token, repo, judged) if repo else "") + propose_card
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
-                        band + moved_note + pending_note + head
-                        + _chip_row(row, lead=req_card.chip(req_data), word=(_turn_of(chain_st, row) or {}).get("word"))
+                        f"<style>{ui.REPOPICK_CSS}</style>" + band + moved_note + pending_note + head
+                        + _chip_row(row, lead=req_card.chip(req_data), word=(_turn_of(chain_st, row) or {}).get("word"), repo=repo)
+                        + (_repo_sheet(token, repo, judged) if repo else "")
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
-                        + toast + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
-                        + f"<script>{ui.MERGE_BAND_JS}</script>"
+                        + toast + repo_note + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
+                        + f"<script>{ui.REPOPICK_JS}</script><script>{ui.MERGE_BAND_JS}</script>"
                         + f"<script>{ui.LAUNCH_JS}</script><script>{ui.REQ_CARD_JS}</script>"
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script>"
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
@@ -4931,26 +4993,6 @@ def project_ids_of(conn, values):
     if missing:
         return [], f"없는 프로젝트다: {', '.join(missing)}"
     return out, ""
-
-
-def _team_was(conn, iid):
-    """고치기 앞 — 합류한 콘솔의 개인 이슈면 지금 팀 조건인가(`teamsync.judge_issue`), 아니면 None(뒤에서 볼 것이
-    없다). 합류하지 않았으면 `teamsync` 를 싣지도 않는다(이슈 #2294 판 C 3.6)."""
-    ts = tracker._teamsync(conn)
-    if ts is None or teamrange.is_team_id(conn, "issue", iid):
-        return None
-    return ts.judge_issue(conn, iid)
-
-
-def _team_gained(conn, iid, was):
-    """고치기 뒤 — 개인 이슈가 팀 조건을 새로 얻었으면 「팀 조건이 됐다」 로그 한 줄(`teamsync.note_gained`, 알림
-    없음). 그 실패는 저장을 되돌리지 않는다 — 고치기는 이미 커밋됐다."""
-    if was is None:
-        return
-    try:
-        tracker._teamsync(conn).note_gained(conn, iid, was)
-    except Exception as e:  # noqa: BLE001
-        print(f"[issues] 팀 조건 로그 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
 
 
 def handle_create(form):
@@ -5471,7 +5513,7 @@ def handle_update(iid, form):
             prev_state = prev_row["state"] if prev_row else None
             if why := _session_hold_refusal(iid, prev_state, new_state):
                 return _hold_refused_page(iid, why)
-            team_was = _team_was(conn, iid) if prev_row else None
+            team_was = tracker.team_was(conn, iid) if prev_row else None
             if new_state == "done" and prev_state not in (None, "done"):
                 refused = _session_close_refusal(iid, "편집 폼 저장(/issues/<N>)")
                 if refused is not None:
@@ -5533,7 +5575,7 @@ def handle_update(iid, form):
                         conn, iid, form.get("milestone_ids") or [])
                 except sqlite3.Error as e:
                     link_err = e
-                _team_gained(conn, iid, team_was)
+                tracker.team_gained(conn, iid, team_was)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -5687,7 +5729,7 @@ def handle_set(iid, form):
                 if why:
                     return 400, ui.page("이슈", ui.alert("담당을 바꾸지 않았다", why, "켜진 팀 사람이나 「없음」을 골라라.")
                                         + _back_card(iid), active="/issues"), ""
-            team_was = _team_was(conn, iid)
+            team_was = tracker.team_was(conn, iid)
             if fields.get("state") == "done":
                 if prev["state"] != "done":
                     refused = _session_close_refusal(iid, "사이드바 설정(/issues/<N>/set)")
@@ -5709,7 +5751,7 @@ def handle_set(iid, form):
             if with_projects and saved:
                 proj_ok = tracker.set_issue_projects(
                     conn, iid, form.get("project_ids") or [])
-            _team_gained(conn, iid, team_was)
+            tracker.team_gained(conn, iid, team_was)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -8951,7 +8993,7 @@ def _row_user(row):
 
 
 # 사람 발사 자리 거절의 꼬리 안내.
-_NO_PLACE_HINT = "세션은 뜨지 않았다 — 저장소를 등록한 뒤 다시 발사해라"
+_NO_PLACE_HINT = "세션은 뜨지 않았다 — 까닭을 고친 뒤 다시 띄운다"
 
 
 def _no_place_alert(e):
@@ -9111,6 +9153,30 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
             skipped = f"(미리 등록한 판 {prereg}개 빼고)" if prereg else ""
             return (f"launch-skipped: 사슬이 {chain_len}단{skipped} — 폭주 백스톱"
                     f"(MAX_AUTO_CHAIN={MAX_AUTO_CHAIN}), 발사는 관제소에서")
+    # 발사 자리 거절은 아래 가드 **앞**이다 — 가드가 쉬는 세션을 멈추므로 뒤에서 거절하면 세션만 잃는다(이슈 #20028).
+    # 아무것도 안 떴다는 확정이라 `launch-blocked` 다(`_spawn_ruled_out`). `run_claude` 의 `except` 로 흘리면 「세션은 떠 있을 수도 있다」고 거짓말한다. 알림은 재발사·프리플라이트 차단과 같은 자리
+    # (`launch_blocked`) — 그 줄을 받은 `_spawn_notify` 는 다시 안 보낸다.
+    try:
+        launch_dir, _eid = dispatch.launch_place(conn, new_id)
+    except repos.NoLaunchRepo as e:
+        reason = str(e) or e.__class__.__name__
+        try:
+            tracker.add_log(conn, new_id, f"[발사 자리 거절] {reason[:200]}")
+        except sqlite3.Error:
+            pass
+        try:
+            notify.emit("launch_blocked",
+                        f"⛔ 발사 자리 거절: #{new_id} {new_row['title']}",
+                        body=reason[:300],
+                        url=f"{OPS_SVC_BASE}/issues/{new_id}", prio=4,
+                        issue_id=new_id, tags=["no_entry"],
+                        dedup=f"launch_place_block:{new_id}:{tracker._now()[:10]}",
+                        dedup_sent_only=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return f"launch-blocked: {reason[:160]} (까닭을 고친 뒤 발사는 관제소에서)"
+    except Exception as e:  # noqa: BLE001 — 이 함수는 예외를 올리지 않는다(아래 run_claude 갈래와 같은 계약)
+        return f"launch-failed: 발사 자리를 못 읽었다 — {e}"
     # 재발사 차단 — 이슈 #106 4항의 **자동 갈래**(독립 리뷰 I-5)를 #841 에서 「한 이슈에
     # 산 세션은 하나」로 넓혔다. 자동엔 볼 사람이 없으니 경고가 아니라 접는다. 실제
     # 위험은 push 재개다: `wait:push` 는 세션이 인계 등록 시점에 붙이는 태그라, 그
@@ -9236,30 +9302,6 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         # 행이라, handle_spawn_api 가 부르기 직전에 단 태그가 보인다.
         spawned=_is_spawned(new_row), fragment_of=fragment_of, ledger=_ledger_block(new_row))
     seq = f"i{new_id}x{len(tracker.sessions_for(conn, new_id)) + 1}"
-    # 발사 자리 거절은 `run_claude` **앞**이다 — 아무것도 안 떴다는 확정이라 `launch-blocked` 다(`_spawn_ruled_out`).
-    # 아래 `except` 로 흘리면 「세션은 떠 있을 수도 있다」고 거짓말한다. 알림은 재발사·프리플라이트 차단과 같은 자리
-    # (`launch_blocked`) — 그 줄을 받은 `_spawn_notify` 는 다시 안 보낸다.
-    try:
-        launch_dir, _eid = dispatch.launch_place(conn, new_id)
-    except repos.NoLaunchRepo as e:
-        reason = str(e) or e.__class__.__name__
-        try:
-            tracker.add_log(conn, new_id, f"[발사 자리 거절] {reason[:200]}")
-        except sqlite3.Error:
-            pass
-        try:
-            notify.emit("launch_blocked",
-                        f"⛔ 발사 자리 거절: #{new_id} {new_row['title']}",
-                        body=reason[:300],
-                        url=f"{OPS_SVC_BASE}/issues/{new_id}", prio=4,
-                        issue_id=new_id, tags=["no_entry"],
-                        dedup=f"launch_place_block:{new_id}:{tracker._now()[:10]}",
-                        dedup_sent_only=True)
-        except Exception:  # noqa: BLE001
-            pass
-        return f"launch-blocked: {reason[:160]} (저장소를 등록한 뒤 발사는 관제소에서)"
-    except Exception as e:  # noqa: BLE001 — 이 함수는 예외를 올리지 않는다(아래 run_claude 갈래와 같은 계약)
-        return f"launch-failed: 발사 자리를 못 읽었다 — {e}"
     # 요청 없는 스레드(자동 이어발사·`wait:*` 재개)는 앞 세션을 시킨 사람을 이어받는다(팀 콘솔 P3) —
     # 발사 기록(`issue_session.user_id`)과 `work.requested_by` 가 같은 사람을 적는다. 개인 모드는 None.
     # 요청의 사람이 이미 있으면(사람이 누른 발사) 그 사람이 이긴다 — 앞 세션의 사람은 요청 사람이 없을 때만
@@ -10788,6 +10830,16 @@ def _one_line(text, limit=200):
     return " ".join((text or "").split())[:limit]
 
 
+def _place(conn, iid):
+    """(세션을 띄울 폴더, None) — 그 저장소에서 못 띄우면 ("", 거절 `LaunchResult`). 쉬는 세션을 멈추고 띄우는 길은 멈추기 **전에**
+    이것을 부른다 — 멈춘 뒤 거절하면 세션만 잃는다(이슈 #20028)."""
+    try:
+        return dispatch.launch_place(conn, iid)[0], None
+    except repos.NoLaunchRepo as e:
+        return "", LaunchResult("refuse", code=409, html=_no_place_alert(e),
+                                reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
+
+
 def _launch_core(conn, iid, row, opts, prompt):
     """사람이 누른 띄우기의 알맹이 — 가드·프리플라이트를 지난 뒤 세션 행 기록까지(이슈 #1487 빈칸 3).
 
@@ -10828,11 +10880,9 @@ def _launch_core(conn, iid, row, opts, prompt):
                              ledger=_ledger_block(row))
     seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
     # 발사 자리 거절은 `run_claude` 앞이다 — 아무것도 안 떴다. 「떠 있을 수도 있다」로 흘리지 않는다.
-    try:
-        launch_dir, _eid = dispatch.launch_place(conn, iid)
-    except repos.NoLaunchRepo as e:
-        return LaunchResult("refuse", code=409, html=_no_place_alert(e),
-                            reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
+    launch_dir, refused = _place(conn, iid)
+    if refused is not None:
+        return refused
     # 이름은 발사 `try` 앞에서 짓는다 — DB 조회 실패를 「떠 있을 수도 있다」로 흘리지 않는다.
     display = _session_display(conn, iid, row["title"])
     try:
@@ -10913,8 +10963,8 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
       그려지지 않은 경고 `pf`.
     - 경고는 닿지 않는 자원·선행 미완 둘만 보고(판 짜기 권함은 안 본다), `pf_seen`(쉼표 목록)에
       없는 종류가 서면 `pf` 다. `pf_force` 는 경고를 건너뛴다(산 세션 가드는 못 건너뛴다).
-    - `stop_first` 면 정지 **앞에서** 경고를 한 번 잰다(builder check 3) — 그려지지 않은 경고가 있으면 멈추지 않는다.
-      정지한 뒤에는 띄우기 직전에 다시 재고, 거기서 새 경고가 서면 실패 길이다(세션은 이미 멈췄다).
+    - `stop_first` 면 정지 **앞에서** 저장소를 보고(`_place` — 못 띄우면 실패 길이고 세션은 산 채다) 경고를 한 번
+      잰다(builder check 3) — 그려지지 않은 경고가 있으면 멈추지 않는다. 정지한 뒤에는 띄우기 직전에 다시 재고, 거기서 새 경고가 서면 실패 길이다(세션은 이미 멈췄다).
     - 띄우다 실패하면 `[띄우기 실패]` 로그를 남기고 머리 줄(`#launch`)로 302 한다(결정 19 둘째).
     - 성공은 `detail_loc` 에 `launched=<bg8>` 다.
 
@@ -10947,8 +10997,16 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
                                          html=_preflight_page(iid, row, fold_form, pf=got, quick=True))
         return look("pf", 200)
 
+    def failed(res):
+        _log_launch_fail(conn, iid, res.reason, res.maybe)
+        return res.code, _launch_loc(iid, back, anchor=True), res
+
     pf = None
     did_stop = False
+    if stop_first:
+        _dir, refused = _place(conn, iid)
+        if refused is not None:
+            return failed(refused)
     if stop_first and not pf_force:
         pf = measure()
         if any(k not in seen for k in preflight_shown(pf)):
@@ -10974,8 +11032,7 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
     res = _launch_core(conn, iid, row, opts, prompt)
     if res.kind == "ok":
         return 200, _launch_loc(iid, back, launched=res.bg), res
-    _log_launch_fail(conn, iid, res.reason, res.maybe)
-    return res.code, _launch_loc(iid, back, anchor=True), res
+    return failed(res)
 
 
 class NewLaunch(NamedTuple):
@@ -11259,6 +11316,9 @@ def handle_session_launch(iid, form, preflight_origin=None):
                 return code, "", loc
             stopped, note = True, ""
             if _f(form, "stop_first") == "1":
+                _dir, refused = _place(conn, iid)
+                if refused is not None:
+                    return refused.code, ui.page("이슈", refused.html + _back_card(iid), active="/issues"), ""
                 stopped, note = _stop_for_manual(conn, iid)
             guard = sessguard.check_start(conn, iid)
             if not stopped or not guard.ok:
@@ -11814,7 +11874,7 @@ def handle_api_update(iid, form):
                 if why:
                     return _json(400, {"error": why})        # 아무것도 적용하기 전에 거절한다
                 fields["assignee"] = assignee
-            team_was = _team_was(conn, iid)
+            team_was = tracker.team_was(conn, iid)
             for dep_id in dep_ids:
                 err = tracker.add_dep(conn, iid, dep_id)
                 if err:
@@ -11830,7 +11890,7 @@ def handle_api_update(iid, form):
                                 "support_url": "https?://…"}})
             if pids is not None and not tracker.set_issue_projects(conn, iid, pids):
                 return _json(400, {"error": "프로젝트를 잇지 못했다 — 그새 프로젝트가 지워졌을 수 있다"})
-            _team_gained(conn, iid, team_was)
+            tracker.team_gained(conn, iid, team_was)
             # 선행을 건 순간 기다릴 머지가 이미 착지했으면 태그는 두고 띄우는 길을 알린다(이슈 #1795, 재리뷰 N1).
             note = _landed_merge_wait_note(conn, iid, cli_bin_for(auth.current())) if dep_ids else ""
             row = tracker.get(conn, iid)

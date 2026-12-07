@@ -19,6 +19,7 @@ import issues
 import next_action as na
 import now_model
 import now_view
+import repo_pick
 import reserve
 import sessionlist as sl
 import tracker
@@ -593,16 +594,18 @@ def _blank_ctx(got, *, look=""):
             "state": row.get("state") or "", "tags": tags, "mark": tracker.NO_LAUNCH_TAG in tags, "rounds": [],
             "fresh": False, "live": None, "reg_err": "", "opts": None, "pf": None, "show_pf": False, "pf_seen": "",
             "fail": None, "reason": "", "look_tail": "", "branch": "", "fold": True, "fold_stop": False,
-            "ended_at": "", "dflt": None, "row": got.get("row"), "turn": None}
+            "ended_at": "", "dflt": None, "row": got.get("row"), "turn": None, "repo": None}
 
 
-def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=None, now_ms=None, force_pf=False):
+def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=None, now_ms=None, force_pf=False,
+               repo=None):
     """머리 줄과 접이가 그릴 재료를 한 번에 모은다 — `got`(`next_action.for_issue`)에 붙일 dict.
 
     registry: `(산 세션 행들, 못 읽은 사유)` — 이슈 상세가 세션 칸과 같이 쓰려고 한 번 읽은 것(`issues._registry_once`).
     None 이면 여기서 읽는다. measure: 닿지 않는 자원을 지금 잰다(조각 요청) — 아니면 캐시만 보고, 없으면 「확인 중」으로
     두고 조각이 늦게 잰다(결정 28). fresh: 캐시를 건너뛴다(「다시 재기」). force_pf: 갈래와 상관없이 경고(프리플라이트)를
-    잰다 — 계보 카드 띄우기 자리(`render_chainact`, 이슈 #1964 판단 3)가 wait·hold 갈래에서도 자기 몫을 잰다."""
+    잰다 — 계보 카드 띄우기 자리(`render_chainact`, 이슈 #1964 판단 3)가 wait·hold 갈래에서도 자기 몫을 잰다.
+    repo: 부르는 쪽이 이미 잰 이 이슈의 저장소(`issues.repo_facts`) — None 이면 여기서 잰다(조각)."""
     import coord
     import sessguard
     row = got["issue"]
@@ -619,6 +622,7 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
         return ctx
     rows, err = registry if registry is not None else issues._registry_once()
     reg_rows = rows
+    ctx["repo"] = repo or issues.repo_facts(conn, row, rows)[0]
     if rows is None:
         ctx["reg_err"] = err or "등록부를 못 읽었다"
     else:
@@ -789,7 +793,8 @@ def stop_bits(ctx, rnd, line):
 def _launch_btn(ctx, token, label, *, filled=True, stop=False):
     """한 번 누름 단추(결정 18) — `POST /issues/N/session` 폼, 숨은 칸은 `manual_launch_opts` 값 + `prompt`(빈 값)·
     `prompt_base`·`quick=1`·`pf_seen`(그린 경고 종류)·`back`. 「멈추고 다시 띄우기」는 `stop_first=1` 이고, 확인 창(덩이 3)이
-    읽는 값을 `data-*` 로 싣는다 — 스크립트가 안 돌면 네이티브 확인이 그물이다(제품 관례 `_post`)."""
+    읽는 값을 `data-*` 로 싣는다 — 스크립트가 안 돌면 네이티브 확인이 그물이다(제품 관례 `_post`). 세션을 못 띄우는 저장소면
+    단추가 잠긴다(이슈 #20028 결정 64) — 까닭과 「바꾸기」는 아래 칸(`_where`)이다."""
     iid, o = ctx["iid"], ctx.get("opts") or {}
     rnd = int(o.get("round") or len(ctx["rounds"]) + 1)
     fields = []
@@ -814,7 +819,8 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False):
         tip = f"{rnd}회차 세션을 이 옵션으로 띄운다"
     return (f'<form class="nw-f" action="{ui.addr(f"/issues/{iid}/session")}" method="post"{onsubmit}{attrs}>'
             + ui.hidden("token", token) + "".join(ui.hidden(k, v) for k, v in fields)
-            + f'<button type="submit" class="{cls}" data-nav-main{ui.tip(tip)}>{ic} {ui.esc(label)}</button></form>')
+            + (f'<button type="submit" class="btn sm rk-lock" disabled{ui.tip(_lock(ctx))}>' if _lock(ctx) else
+               f'<button type="submit" class="{cls}" data-nav-main{ui.tip(tip)}>') + f"{ic} {ui.esc(label)}</button></form>")
 
 
 def _look_row(ctx):
@@ -838,16 +844,33 @@ def _fail_row(ctx):
     if f["maybe"]:
         html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>에서 먼저 본다')
     elif f["text"].startswith(issues.NO_PLACE_REASON):
-        # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)이 말하던 고칠 자리를 잇는다(저장소 등록 안내 글)
-        html += ". 저장소를 등록한 뒤 다시 띄운다"
+        # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)을 잇는다. 무엇을 할지는 까닭 글에 있다
+        html += ". 까닭을 고친 뒤 다시 띄운다"
     return _err_row("실패", html)
+
+
+def _lock(ctx):
+    """이 이슈의 세션을 못 띄우는 까닭 — 띄울 수 있거나 저장소를 못 쟀으면 빈 글."""
+    return repo_pick.blocked(ctx["repo"]) if ctx.get("repo") else ""
+
+
+def _where(ctx):
+    """머리 줄의 아래 칸 — 이 이슈의 세션이 어느 저장소 폴더에서 뜨나(이슈 #20028 결정 25·27). 산 세션이 있으면 그 세션의 폴더와 다음
+    세션이 갈리는지를 말한다. 끝난 이슈에는 안 선다(접이가 잠기면 까닭은 접이에 선다)."""
+    st = ctx.get("repo")
+    if not st or ctx["state"] == "done":
+        return ""
+    return ('<div class="rk-where">'
+            + (repo_pick.live_lines(st, rest=bool(ctx.get("fold")), change=issues.REPO_CHANGE) if st["live"]
+               else repo_pick.launch_line(st, issues.REPO_CHANGE)) + "</div>")
 
 
 def _root(ctx, kind, inner, go, fr, *, none=False, role="status"):
     cls = "nx-line none" if none else "nx-line"
     ic = "" if none else _ic(kind)
     return (f'<div class="{cls}" id="launch" tabindex="-1" role="{role}" data-kind="{kind}"{fr}>'
-            f'<span class="lab">지금 할 일</span>{ic}<div class="what">{inner}</div><div class="go">{go}</div></div>')
+            f'<span class="lab">지금 할 일</span>{ic}<div class="what">{inner}</div><div class="go">{go}</div>'
+            f'{_where(ctx)}</div>')
 
 
 def _age_min(m):
@@ -1067,7 +1090,9 @@ def render_line(got, *, token, frag=""):
         ctx["branch"] = _branch(ctx, got)
     pending_pf = bool(ctx.get("pf")) and ctx["pf"]["unreach"] is None
     fr = f' data-frag="{ui.addr(ui.esc(frag))}"' if (frag and (sess == "pending" or pending_pf)) else ""
-    fr += f' data-src="{ui.addr(f"/issues/{int(issue["id"])}/{LINE_ACTION}")}"'
+    if frag and sess == "pending":      # 세션 목록을 짓는 동안이면 조각도 「확인 중」이다 — 다 지을 때까지 물러서며 다시 받는다(`web/frag.js`)
+        fr += f' data-refetch="{ui.addr(ui.esc(frag))}"'
+    fr += f' data-src="{ui.addr(f"/issues/{int(issue["id"])}/{LINE_ACTION}")}" data-rk-part="line"'
     br = ctx["branch"]
     if br == "coord":
         return _coord_line(got, token=token, fr=fr)
@@ -1114,7 +1139,7 @@ def render_line(got, *, token, frag=""):
     tail += (_warn_rows(ctx) if ctx.get("show_pf") else "") + _look_row(ctx)
     return (f'<div class="nx-line" id="launch" tabindex="-1" role="status" data-kind="{d["kind"]}"{fr}>'
             f'<span class="lab">지금 할 일</span>{_ic(d["kind"])}<div class="what"><p>{what}</p>{sub}{tail}</div>'
-            f'<div class="go">{main}{sec}</div></div>')
+            f'<div class="go">{main}{sec}</div>{_where(ctx)}</div>')
 
 
 def render_fold(ctx, *, token, row):
@@ -1128,7 +1153,7 @@ def render_fold(ctx, *, token, row):
     stop = ctx.get("fold_stop", False) and ctx.get("live") is not None
     rnd = int(ctx["opts"].get("round") or len(ctx["rounds"]) + 1)
     return issues.launch_fold(token, row, ctx["opts"], stop_first=stop,
-                              pf_seen=ctx.get("pf_seen") or "",
+                              pf_seen=ctx.get("pf_seen") or "", repo=ctx.get("repo"),
                               stop_bits=stop_bits(ctx, rnd, f"{rnd}회차: 아래 칸에 고른 값") if stop else None)
 
 
@@ -1146,7 +1171,7 @@ def line_frag_path(iid, seen, *, fresh=False, look=""):
 
 
 def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, measure=False, registry=None,
-          force_pf=False, probe=None):
+          force_pf=False, probe=None, repo=None):
     kw = flow_viewer()
     got = na.for_issue(conn, iid, now=now, seen_override=seen_override, probe=probe, **kw)
     if got is None:
@@ -1158,7 +1183,7 @@ def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, meas
     # 조각(`fresh&look`)이 늦게 잰다. 첫 그림은 여전히 재지 않는다(`measure` 는 부른 쪽 값, 상세는 False). 리뷰 Important 2
     fresh = fresh or look == "pf"
     got["launch"] = launch_ctx(conn, iid, got, look=look, fresh=fresh, measure=measure, registry=registry,
-                               force_pf=force_pf)
+                               force_pf=force_pf, repo=repo)
     return got, line_frag_path(iid, seen, fresh=fresh, look=look)
 
 
@@ -1172,10 +1197,11 @@ def render_line_for(conn, iid, *, token, now=None, seen_override=None, look="", 
     return render_line(got, token=token, frag=frag)
 
 
-def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None, probe=None):
+def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None, probe=None, repo=None):
     """상세 쪽이 부른다 — (머리 줄, 「옵션 바꿔 띄우기」 접이). 열람을 적기 전에 계산한다(B5). 없는 이슈면 빈 글 둘.
-    닿지 않는 자원은 캐시에 있을 때만 그리고, 없으면 「확인 중」으로 두어 조각이 늦게 잰다(결정 28)."""
-    got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry, probe=probe)
+    닿지 않는 자원은 캐시에 있을 때만 그리고, 없으면 「확인 중」으로 두어 조각이 늦게 잰다(결정 28).
+    repo: 쪽이 칩과 시트에 쓰려고 이미 잰 저장소(`issues.repo_facts`)."""
+    got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry, probe=probe, repo=repo)
     if got is None:
         return "", ""
     return (render_line(got, token=token, frag=frag),
@@ -1205,10 +1231,10 @@ def render_line_fragment(token, iid, *, seen=None, fresh=False, look=""):
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
-        return 200, ('<div class="nx-line none" id="launch" tabindex="-1" role="status"><p class="what">'
+        return 200, ('<div class="nx-line none" id="launch" tabindex="-1" role="status" data-rk-part="line"><p class="what">'
                      + ui.esc(f"지금 할 일을 읽지 못했다 — {type(e).__name__}") + '</p><div class="go"></div></div>')
     if not html:
-        return 404, ('<div class="nx-line none" id="launch" tabindex="-1" role="status"><p class="what">없는 이슈다</p>'
+        return 404, ('<div class="nx-line none" id="launch" tabindex="-1" role="status" data-rk-part="line"><p class="what">없는 이슈다</p>'
                      '<div class="go"></div></div>')
     return 200, html
 
@@ -1236,7 +1262,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
     `measure`) — 그린 경고 종류가 `pf_seen` 에 실리고, 경고가 있으면 「그래도 N회차 띄우기」다(판단 3·4).
 
     이 이슈의 사슬 갈래가 끊김·쉬는 중이 아니면, 그리고 머리 줄도 띄우기가 없는 때(접이 없음 — 산 세션·조정 이슈·세션을
-    확인하지 못함, 판단 8)면 '' 다(`web/frag.js` 가 자리를 걷는다). 없는 이슈면 None. registry: `(산 세션 행들, 못 읽은 사유)`."""
+    확인하지 못함, 판단 8)나 세션을 못 띄우는 저장소면 '' 다(`web/frag.js` 가 자리를 걷는다). 없는 이슈면 None. registry: `(산 세션 행들, 못 읽은 사유)`."""
     import sessguard
     row = tracker.get(conn, iid)
     if row is None:
@@ -1255,7 +1281,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
     if got is None:
         return None
     ctx = got["launch"]
-    if not ctx.get("fold") or ctx["branch"] in CHAINACT_HIDE or ctx.get("live") is not None:
+    if not ctx.get("fold") or ctx["branch"] in CHAINACT_HIDE or ctx.get("live") is not None or _lock(ctx):
         return ""
     o = ctx.get("opts") or {}
     rnd = int(o.get("round") or len(ctx["rounds"]) + 1)

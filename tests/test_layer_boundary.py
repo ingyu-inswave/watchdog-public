@@ -131,6 +131,7 @@ CORE_MODULES = frozenset({
     "statusline_merge",                  # 상태 줄 머지 칸의 수집기 — 진행률 재료·게이트 부하 캐시(#1862)
     "repos",                             # 저장소 등록부·선언·신뢰(팀 콘솔 P1, #1153)
     "repo_state",                        # 저장소 판정 — 무엇이 되고 왜 안 되나(#20028)
+    "repo_pick",                         # 저장소 고르기 공용 부품 — 이슈 상세·기술지원·인박스·맡길 거리(#20028 판 2)
     "repos_page",                        # 「저장소」 화면 /repos — 판정을 행과 판으로(#20028)
     "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)
     "repo_jobs",                         # 저장소 선언 작업 해석·command 일(팀 콘솔 P2, #1155)
@@ -451,7 +452,8 @@ def test_boundary_net_catches_the_three_shapes():
 # 이 그물 밖이다(하위 설계 3 의 9절) — 등록부가 채우기 전까지 지금 값을 지키는 자리라서다.
 # 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
 # `test_auth_nets.py::test_new_core_no_repo_literals`(문자열 값 전체로 잰다)가 지킨다.
-_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "merge_lane.py", "repo_state.py", "repos_page.py")
+_NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "merge_lane.py", "repo_state.py", "repos_page.py",
+                   "repo_pick.py")
 _REPO_LITERAL_RES = (
     re.compile(r"""["'](edge|claude)["']"""),
     re.compile(r"~/git/"),

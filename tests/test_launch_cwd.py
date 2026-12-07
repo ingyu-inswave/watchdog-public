@@ -22,8 +22,10 @@ WD = pathlib.Path(__file__).resolve().parent.parent
 
 @pytest.fixture(autouse=True)
 def _real_launch_cwd(monkeypatch):
-    """이 파일은 진짜 판정을 잰다 — 루트 conftest 의 발사 자리 대역(`_fake_launch_cwd`)을 걷는다."""
+    """이 파일은 진짜 판정을 잰다 — 루트 conftest 의 발사 자리 대역(`_fake_launch_cwd`)을 걷는다. 폴더 신뢰는 있는 것으로 둔다
+    (신뢰가 없을 때는 `tests/test_repo_pick.py`)."""
     monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: True)
 
 
 @pytest.fixture

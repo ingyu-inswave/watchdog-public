@@ -134,6 +134,18 @@ def test_unfocused_window_holds_no_long_wait_until_focus():
     assert o["abortedIframeBlur"] == 1                        # 포커스가 문서 안(패널 iframe)에 남았으면 그대로
 
 
+def test_hold_puts_off_the_reload_until_it_ends():
+    """「되돌리기」 알림이 서 있는 동안(`F.hold`) 스스로 다시 받지 않고, 풀면 다시 받는다(이슈 #20028)."""
+    o = _live("""
+        var n = 0, el = {setAttribute: function(){}, addEventListener: function(){}, appendChild: function(){}};
+        window.wdFresh.refresh = function(){ n++; };
+        document.createElement = function(){ return el; }; document.body.insertBefore = function(){};
+        window.wdFresh.hold(10000); window.wdFresh.check('push'); await tick(); o.held = n;
+        window.wdFresh.hold(0); window.wdFresh.check('push'); await tick(); o.freed = n;
+    """)
+    assert o == {"held": 0, "freed": 1}
+
+
 def test_focus_busy_is_only_text_entry():
     assert _call('P.focusBusy("TEXTAREA", "", false)') is True
     assert _call('P.focusBusy("INPUT", "text", false)') is True

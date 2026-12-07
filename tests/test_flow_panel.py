@@ -54,9 +54,9 @@ def test_panel_structure(no_sessions):
     # 머리 — 번호, 전체 화면, 제목(이스케이프)
     assert f'href="/issues/{iid}">' in h and "전체 화면" in h
     assert "패널 견본 &lt;b&gt;굵게&lt;/b&gt;" in h and "<b>굵게</b>" not in h
-    # 칩 줄은 상세의 설정 블록으로
+    # 칩 줄은 상세의 설정 블록으로, 둘째 칸 「저장소」만 저장소 시트로(이슈 #20028)
     chips = re.findall(r'<a class="ichip" href="([^"]+)"', h)
-    assert chips and set(chips) == {f"/issues/{iid}#iset"}
+    assert chips.pop(1) == f"/issues/{iid}#irepo" and chips and set(chips) == {f"/issues/{iid}#iset"}
     # 큰 아홉 칸 — 세션 다섯 + 머지 넷, 단계 이름이 칸 밑에
     big = h[h.index('class="wf-big"'):h.index('class="wf-stage')]
     assert re.findall(r"<b>([^<]+)</b>", big) == list(flow.SESSION_PHASES) + list(flow.MERGE_STAGES)

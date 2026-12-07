@@ -15,6 +15,8 @@ import sqlite3
 
 import config
 import defaults
+import repo_pick
+import repo_state
 import repos
 import issue_file
 import issue_report
@@ -22,6 +24,7 @@ import textlinks
 import tracker
 import ui
 
+WHERE_INBOX = "인박스에서 골랐다"        # `[저장소]` 로그의 꼬리
 THROW_ROWS = 6          # 던지기 상자 줄 수 — 한 줄이면 quick_form 과 같아진다
 
 
@@ -531,6 +534,12 @@ def handle_delete(iid, form):
     return 302, "", f"/inbox/{parent['id']}" if parent else "/inbox"
 
 
+def _thoughts(conn, iid):
+    """덧붙임(오래된 것부터) — 띄우면서 저장소를 바꾼 기록은 사람이 쓴 생각이 아니라 뺀다."""
+    return [r["text"] for r in reversed(tracker.logs(conn, iid))
+            if not (r["text"].startswith(repos.PICK_HEAD) and r["text"].endswith(f" — {WHERE_INBOX}"))]
+
+
 def _gather_walk(conn, iid, level, seen):
     """`iid` 의 자식들을 `level` 단 들여쓰기로 재귀 서술한다(자기 자신은 안
     담음 — `gather`가 이미 담았다).
@@ -558,8 +567,7 @@ def _gather_walk(conn, iid, level, seen):
         body = "".join(f"\n{prefix}  {ln}" for ln in ch["body"].split("\n")) \
             if ch["body"] else ""
         parts.append(f"{prefix}- {ch['title']}{body}")
-        parts += [f"{prefix}  {r['text']}"
-                 for r in reversed(tracker.logs(conn, ch["id"]))]
+        parts += [f"{prefix}  {t}" for t in _thoughts(conn, ch["id"])]
         parts += _gather_walk(conn, ch["id"], level + 1, seen)
     return parts
 
@@ -580,7 +588,7 @@ def gather(conn, iid):
     parts = [row["title"]]
     if row["body"]:
         parts.append(row["body"])
-    parts += [r["text"] for r in reversed(tracker.logs(conn, iid))]
+    parts += _thoughts(conn, iid)
     parts += _gather_walk(conn, iid, 0, {iid})
     return "\n\n".join(p for p in parts if p)
 
@@ -793,9 +801,22 @@ def _launch_team_idea(iid, f, marks):
     return issues.handle_session_launch(run_id, f)
 
 
+def _settle_repo(conn, iid, key):
+    """띄울 저장소를 정한다 — 고른 키(`key`)가 있으면 조각의 `repo:` 를 갈아 끼우고, 거기서 세션을 못 띄우면 `repos.PickRefused`.
+
+    값은 조각에 적는다. 발사 전 확인 화면의 재제출은 정해진 칸만 되싣고(`issues._LAUNCH_FORM_KEYS`), 발사가 실패해도 다시 누르면
+    같은 저장소라야 한다."""
+    if key:
+        repos.pick(conn, iid, key, where=WHERE_INBOX)
+    repos.check_launch(conn, iid)
+
+
 @tracker.manual_entry
 def handle_launch(iid, form):
     """POST /inbox/<id>/launch — 조각을 그대로 발사한다.
+
+    폼의 `repo` 는 사람이 고른 저장소 키다(안 골랐으면 칸이 없다 — 조각의 값 그대로). 팀 이슈로 올릴지는 저장소가 정하므로
+    `_team_bound` **앞에서** 쓰고, 모르는 키(400)와 세션을 못 띄우는 저장소(409)는 조각을 올리기 전에 거절한다(이슈 #20028).
 
     **승격은 발사가 성공했다고 확인된 뒤에만 한다.** 조각인 채로
     `issues.handle_session_launch`를 먼저 부르고, 돌아온 `loc`(위치
@@ -844,6 +865,13 @@ def handle_launch(iid, form):
         if row.get("state") == "done":
             # 닫힌 마크(승격된 묶음의 자식)를 다시 띄우면 세션이 뜨고 그 마크가 둘째 이슈가 된다(#2182 리뷰).
             return _closed_refusal()
+        try:
+            _settle_repo(conn, row["id"], (form.get("repo") or [""])[0].strip())
+        except repos.PickRefused as e:
+            return e.code, ui.page("인박스", ui.alert(
+                "띄우지 않았다", repo_pick.refusal_text(e, "아무것도 만들지 않았다"), "저장소를 바꾸거나 고친 뒤 다시 띄운다")
+                + f'<p class="meta"><a href="{ui.addr(f"/inbox/{row["id"]}")}">이 조각으로 돌아가기</a></p>', active="/inbox"), ""
+        row = _idea_row(conn, iid)
         prompt = gather(conn, iid)
         marks = is_any_mark_group(row)
         team = _team_bound(conn, row)
@@ -894,6 +922,24 @@ def _mark_lines(text):
     return "<br>".join(ui.esc(ln) for ln in (text or "").split("\n"))
 
 
+def _repo_fold(conn, row):
+    """`(띄우기 줄과 「바꾸기」 목록, 띄울 수 있나)`(pan2 결정 80) — 목록은 기술지원 시작과 같고 폼 칸은 `repo` 다. 안 고른 조각은 고른
+    행이 없어 칸도 안 간다. 펴고 접는 것은 `details` 라 스크립트가 없어도 된다. 못 띄우면 편 채 서고, 스크립트(`web/inbox.js`)가 고른
+    저장소의 줄(`template`)로 갈아 끼우며 단추를 푼다. 스크립트가 없으면 `noscript` 단추가 고른 값을 보낸다."""
+    judged = repo_state.judge_all(conn)
+    st = repo_pick.resolve(conn, row, judged)
+    stop = bool(repo_pick.blocked(st))
+    change = '<span class="rk-btn"><span class="rk-open">바꾸기</span><span class="rk-shut">접기</span></span>'
+    picks = (repo_pick.options(judged, st["picked"], tails=repo_pick.team_tails(conn, judged), name="repo", box=True) if judged else
+             f'<p class="rk-tail">등록된 저장소가 없다. <a href="{ui.url("/repos")}">저장소 화면 열기</a></p>')
+    lines = "".join(f'<template data-ib-line="{ui.esc(j["key"])}">'
+                    + repo_pick.launch_line({**st, "key": j["key"], "repo": j, "picked": j["key"]}, change) + "</template>"
+                    for j in judged if j["can_launch"])
+    alone = '<noscript><button type="submit" class="rk-btn rk-save">고른 저장소에서 띄우기</button></noscript>' if stop and lines else ""
+    return (f'<details class="rk-fold"{" open" if stop else ""}><summary class="rk-card">{repo_pick.launch_line(st, change)}</summary>'
+            f'{picks}{alone}{lines}</details>'), not stop
+
+
 def render_detail(token, iid):
     """GET /inbox/<id> — 조각 상세: 본문 + 덧붙임 목록 + 묶인 자식 목록 +
     덧붙이기 폼 + 묶기 셀렉트(다른 최상위 조각). 없거나 조각이 아니면 None —
@@ -915,6 +961,8 @@ def render_detail(token, iid):
         n_under = len(under) - 1   # 삭제 확인창이 알릴 개수
         # 팀 번호대 행이 끼면 버리기가 거절된다(`handle_delete`, 이슈 #2294 판 C 3.3) — 단추를 그리지 않는다
         locked = any(tracker.team_locked(conn, "issue", x) for x in under)
+        closed = row.get("state") == "done"
+        where, can = ("", False) if closed else _repo_fold(conn, row)
     finally:
         conn.close()
 
@@ -964,7 +1012,6 @@ def render_detail(token, iid):
                  + '>묶기</button></div></form></div>')
 
     # 닫힌 조각(승격된 마킹 묶음의 마크)은 띄우기·올리기 카드를 안 그린다 — 핸들러도 400 으로 막는다(#2182 리뷰).
-    closed = row.get("state") == "done"
     if closed:
         body += (f'<div class="card"><p class="meta">{ui.esc(CLOSED_IDEA)} — '
                  '띄우기와 이슈로 올리기는 막아 두었다.</p></div>')
@@ -973,8 +1020,8 @@ def render_detail(token, iid):
     # notify·perm_mode)만 받는다. 프롬프트 칸은 없다 — gather()가 서버에서
     # 채운다(인박스는 옵션을 따로 갖지 않는다, 태스크 브리프 §발사 옵션).
     if not closed:
-        body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/launch"
-                 + '" method="post">' + ui.hidden("token", token)
+        body += (f'<style>{ui.REPOPICK_CSS}</style><div class="card"><form action="{ui.base()}/inbox/{iid}/launch"'
+                 ' method="post" data-inbox-launch>' + ui.hidden("token", token)
                  + _select("model", defaults.SESSION_MODEL_OPTIONS,
                            dflt["launch.model"])
                  + _select("effort", defaults.SESSION_EFFORT_OPTIONS,
@@ -995,10 +1042,10 @@ def render_detail(token, iid):
                  + (" checked" if dflt["launch.notify"] else "")
                  + '> 폰 알림 — 세션이 막히거나 끝나면 ntfy 로 알린다</label>'
                  + '<p class="meta">프롬프트는 위 조각 + 덧붙임 + 묶인 조각을 '
-                   '모두 이어 붙여 서버가 만든다 — 여기서 따로 쓰지 않는다.</p>'
+                   '모두 이어 붙여 서버가 만든다 — 여기서 따로 쓰지 않는다.</p>' + where
                  + '<div class="btns"><button type="submit" class="btn wide"'
-                 + ui.tip("조각을 이슈로 올리고 세션을 띄운다")
-                 + f'>{ui.icon("play_arrow")} 띄우기</button></div></form></div>')
+                 + ("" if can else " disabled") + ui.tip("조각을 이슈로 올리고 세션을 띄운다")
+                 + f'>{ui.icon("play_arrow")} 띄우기</button></div></form></div><script>{ui.INBOX_JS}</script>')
 
         # 이슈로만 올리기(이슈 #2182) — 세션 없이 승격만. 발사 성공 뒤 정리와 같은 함수(`settle_promotion`)를 탄다.
         body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/promote"

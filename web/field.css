@@ -1,0 +1,30 @@
+/* 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 인라인으로 싣는다. 저장소 목록과 안내 칸은
+   `repopick.css` 이고 여기는 폼의 배치와 시작 단추다. 꼴은 시안 `specs/2026-12-07-repos-screen-mockups/pan2/shots/` 를 따른다. */
+/* 폼은 `<div>` 안에 있다 — 셸이 `body` 바로 아래 것의 폭을 정해 `max-width` 를 덮는다 */
+.fd{--fd-tap:44px;display:grid;gap:16px;box-sizing:border-box;width:100%;max-width:640px;margin:0 0 16px;padding:16px;
+  font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.fd>*{min-width:0}
+.fd .rk-note{margin:-4px 0 12px}
+.fd-lead{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
+.fd-two{display:grid;gap:16px}
+.fd-f{display:block;min-width:0;margin:0}
+.fd-f>span{display:block;margin:0 0 4px;font-size:14px;font-weight:600;line-height:1.5;color:var(--text)}
+/* 글자 16px — 그보다 작으면 폰 사파리가 칸을 누를 때 화면을 키운다 */
+.fd .fd-f>input{box-sizing:border-box;width:100%;height:var(--fd-tap);margin:0;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);font-size:16px;line-height:1.5}
+.fd-go{display:flex;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;width:100%;min-height:var(--fd-tap);margin:0;
+  padding:8px 16px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-ink);font-family:inherit;
+  font-size:14px;font-weight:600;line-height:1.5;cursor:pointer}
+.fd-go .msr{flex:none;font-size:20px;line-height:1}
+.fd-go:disabled{border-color:var(--control-border);background:var(--surface-2);color:var(--muted);cursor:not-allowed}
+.fd-go:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (min-width:768px){
+  .fd-two{grid-template-columns:minmax(0,1fr) 200px}
+  .fd-go{width:auto}
+}
+@media (pointer:fine){
+  .fd{--fd-tap:32px}
+  .fd .fd-f>input{font-size:14px}
+  .fd-go{padding:4px 16px}
+  .fd .rk-pick{min-height:52px;padding:4px 12px}
+}

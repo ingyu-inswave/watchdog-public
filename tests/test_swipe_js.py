@@ -113,7 +113,7 @@ def test_engine_defer_api_and_leave_beacon():
     assert "'보내지 못했다 — 행을 되살렸다'" in js and "'서버가 받지 않았다 — 행을 되살렸다'" in js
     # 성공 = PRG 리다이렉트가 민 그 화면(경로)으로 돌아왔다(이어 실행 거절도 302 다 — 아래 서버 대조 시험)
     assert "home(new URL(r.url,location.href).pathname)===home(location.pathname)" in js and "if(!r.redirected)return false;" in js
-    assert "if(!backHere(r)){fail(p,k,k?PART:'서버가 받지 않았다 — 행을 되살렸다');return;}" in js
+    assert "if(!backHere(r)){" in js and "if(k||!p.o.why){fail(p,k,k?PART:NOTOOK);return;}" in js      # 거절 — `why` 를 준 쪽만 까닭을 말한다(#20028)
     assert "look=" not in js.split("var pend=null;")[1]                   # 거절 표시 글자에 기대지 않는다
     # beacon 으로 보낸 뒤 되돌리기 토스트를 남기지 않는다(돌아와 누른 되돌리기가 아무것도 안 하는 거짓말)
     assert "if(toastEl&&toastEl===p.el)toast(p.o.sentText||'이미 보냈다');" in js

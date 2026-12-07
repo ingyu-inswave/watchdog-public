@@ -6,6 +6,8 @@
   (`data-nav-item`)은 데스크톱 표에만 단다.
 - 채운 단추는 화면에 하나(결정 18, 계획 D13): 첫 덩어리 머리 → 없으면 바로 첫 행 「맡기기」 → 바로가 비면 「#N 정리하러」.
 - 맡기기·묶어 맡기기의 발사는 `issues.handle_session_launch` 한 길이고 도달성 실패만 막는다(계획 D2·D5).
+- 맡기는 단추가 있는 판과 확인 줄은 어느 저장소 폴더에서 뜨는지 말한다(이슈 #20028 pan2 결정 76·78·79). 거기서 세션을 못 띄우면
+  맡기기 대신 「발사 준비 화면」이고, 저장소가 갈린 묶음은 잠근다. 서버도 이슈를 만들거나 띄우기 전에 거절한다.
 """
 import datetime as dt
 import html as _html
@@ -17,6 +19,8 @@ import urllib.parse
 import delegate_model as dm
 import issues
 import preflight
+import repo_pick
+import repos
 import rowpanel
 import tracker
 import ui
@@ -36,6 +40,9 @@ _PENDING = "세션 상태를 모으는 중 — 끊긴 회차가 섞여 있을 �
 _TIP_GIVE = "세션 하나를 띄워 클로드에게 맡긴다"
 _TIP_TIDY = "이슈 상세의 편집 칸을 열어 범위·크기를 정한다"
 _TIP_OPEN = "이슈 상세에서 크기·범위를 본다"
+_TIP_READY = "이슈 상세의 띄우기 줄에서 저장소를 바꾸거나 고칠 것을 본다"
+SPLIT = "저장소가 갈린다"
+_SPLIT_WHY = "한 세션은 한 폴더에서 돈다. 한 저장소 것만 남기면 맡길 수 있다."
 
 
 def bundle_href(head):
@@ -83,6 +90,24 @@ GIVE_LABEL = "맡기기 — 10초 안에 되돌릴 수 있다"
 _ICON = {"ready": "outbox", "tidy": "edit_note", "other": "description"}
 
 
+def _stopped(r):
+    """이 이슈의 저장소에서 세션을 못 띄우나 — 저장소를 안 잰 행은 아니다."""
+    return bool(r.get("place")) and bool(repo_pick.blocked(r["place"]))
+
+
+def _ready_href(iid):
+    return _issue_href(iid) + "#launch"
+
+
+def _ready_item(r):
+    return f'<a class="mi" href="{ui.addr(_ready_href(r["id"]))}"{ui.tip(_TIP_READY)}>{ui.icon("launch")}발사 준비 화면</a>'
+
+
+def _place_info(r, kind):
+    """판의 띄우기 줄(pan2 결정 78) — 맡기는 단추가 있는 행에만 선다. 바꾸는 길은 같은 판의 「이슈 열기」다."""
+    return f'<div class="rk-card">{repo_pick.launch_line(r["place"])}</div>' if kind != "tidy" and r.get("place") else ""
+
+
 def _give_form(r, token, *, label=GIVE_LABEL):
     """맡기기 폼 — 평범한 POST 라 스크립트 없이도 선다. 스크립트(`web/delegate.js`)는 제출을 막고 10초 유예
     (`esqSwipe.defer`)로 보낸다(판단 14). `data-open` 은 「방금 처리」 줄의 대화 보기 주소다."""
@@ -124,11 +149,13 @@ def _tidy_btn(r, *, fill=False, label="정리하러"):
 def _acts(r, kind, token, *, sw=False):
     """판의 줄과 주 동작(시안 대응표 「맡길 거리」 줄) — 숨은 `.rp-acts` 하나. 줄 순서는 시안 판 그대로다."""
     if kind == "ready":
-        return rowpanel.acts(_tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r), _give_form(r, token))
+        return rowpanel.acts(_tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r),
+                             _ready_item(r) if _stopped(r) else _give_form(r, token))
     if kind == "tidy":
         return rowpanel.acts(_later_form(r, token, sw=sw) + _open_item(r), _tidy_item(r))
     # 「그 밖」의 맡기기는 크기가 어긋난 일을 밀어 넣는 쪽이라 주 동작이 아니라 줄이다(결정 64 — 위험이 다른 동작은 다르게 보인다)
-    anyway = _give_form(r, token, label=f"그래도 맡기기 — 크기 {_size(r)} · 10초 안에 되돌릴 수 있다")
+    anyway = (_ready_item(r) if _stopped(r) else
+              _give_form(r, token, label=f"그래도 맡기기 — 크기 {_size(r)} · 10초 안에 되돌릴 수 있다"))
     return rowpanel.acts(anyway + _later_form(r, token, sw=sw), _open_item(r, "열기"))
 
 
@@ -142,7 +169,8 @@ def _desk_row(r, kind, token, *, head="", more=False):
     return (f'<tr class="{cls}" data-nav-item data-key="dlg-d-{r["id"]}" data-id="{r["id"]}"{rowpanel.ARIA}>'
             f'<td class="num">#{r["id"]}</td>'
             f'<td class="ttl"><span class="rp-t" title="{ui.esc(title)}">{_prio(r)}{ui.esc(_shown_title(r, head))}</span>'
-            f'<span class="rp-tail" hidden>{ui.esc(_phone_meta(r))}</span>{_acts(r, kind, token)}</td>'
+            f'<span class="rp-tail" hidden>{ui.esc(_phone_meta(r))}</span>{_acts(r, kind, token)}'
+            f'{rowpanel.info(_place_info(r, kind))}</td>'
             f'<td>{ui.esc(_size(r))}</td><td class="num">{_age(r)}</td>'
             f'<td class="hintc">{ui.esc(dm.hint_label(r))}</td>'
             f'<td class="cue"><span class="msr rp-cue" aria-hidden="true">{rowpanel.CUE}</span></td></tr>')
@@ -163,6 +191,7 @@ def _phone_row(r, kind, token, *, head="", more=False):
     return rowpanel.row(key=f"dlg-p-{r['id']}", icon=_ICON[kind],
                         title_html=f'<span title="{ui.esc(title)}">{_prio(r)}{ui.esc(_shown_title(r, head))}</span>',
                         tail_html=ui.esc(_phone_meta(r)), acts_html=_acts(r, kind, token, sw=True),
+                        info_html=_place_info(r, kind),
                         cls="dlg-prow" + (" dlg-more" if more else ""),
                         attrs=f' data-id="{r["id"]}" data-swipe-l="later"')
 
@@ -191,17 +220,51 @@ def _chunk_btn(c, *, fill, nav, wide=False):
             f'{ui.icon("outbox")}<span>{len(c["rows"])}건을 한 세션에 묶어 맡기기</span></a>')
 
 
+def _split_text(rows):
+    return " · ".join(f"{name} {n}건" for name, n in dm.repo_counts(rows))
+
+
+# 묶음 본문에 원래 이슈의 번호와 제목이 실린다 — 개인 이슈가 섞였어도 간다(결정 65·72 「바깥에 닿는지 말한다」)
+_TO_TEAM = '<p class="rk-tail">팀 이슈로 만든다. 고른 이슈의 번호와 제목이 팀 서버로 간다.</p>'
+
+
+def _bundle_place(rows):
+    """`(확인 줄의 저장소 칸, 단추를 잠그나)`(pan2 결정 79) — 체크마다 달라질 칸을 모두 싣고 지금 맞는 하나만 보인다: 저장소마다 띄우기 줄
+    (`data-dlg-at`, 모두 안 고른 것이면 `data-none` 쪽)과 「저장소가 갈린다」 칸(`data-dlg-split`). 체크를 바꾸면 `web/delegate.js` 의
+    `count` 가 같은 규칙으로 다시 고른다."""
+    if not all(r.get("place") for r in rows):
+        return "", False
+    split = len(dm.repo_counts(rows)) > 1
+    none = not any(r["place"]["picked"] for r in rows)
+    lines, lock = "", split
+    for (key, unpicked), st in {(r["place"]["key"], not r["place"]["picked"]): r["place"] for r in rows}.items():
+        on, stop = not split and unpicked == none, bool(repo_pick.blocked(st))
+        lock = lock or (on and stop)
+        lines += (f'<div class="rk-card" data-dlg-at="{ui.esc(key)}"{" data-none" if unpicked else ""}{" data-stop" if stop else ""}'
+                  f'{"" if on else " hidden"}>{repo_pick.launch_line(st)}{_TO_TEAM if st["to_team"] else ""}</div>')
+    return (f'<div class="rk-at" role="status">{lines}<div class="rk-note rk-warn" data-dlg-split{"" if split else " hidden"}>'
+            f'<h3>{ui.icon("priority_high")}{SPLIT}</h3><p><span>{ui.esc(_split_text(rows))}</span>. {_SPLIT_WHY}</p></div></div>'), lock
+
+
+def _repo_marks(r):
+    """체크 칸이 싣는 저장소 — 스크립트가 세는 재료."""
+    st = r.get("place")
+    return (f' data-repo="{ui.esc(st["key"])}" data-name="{ui.esc(dm.place_name(st))}"{" data-picked" if st["picked"] else ""}'
+            if st else "")
+
+
 def _confirm(c, token, *, phone=False):
     """확인 줄(결정 16·58, 계획 D9) — 넣을 이슈 체크(기본 모두), 두 건 미만이면 스크립트가 단추를 끈다."""
     n, head = len(c["rows"]), c["head"]
-    lis = "".join(f'<li><label><input type="checkbox" name="ids" value="{r["id"]}" checked> '
+    where, lock = _bundle_place(c["rows"])
+    lis = "".join(f'<li><label><input type="checkbox" name="ids" value="{r["id"]}"{_repo_marks(r)} checked> '
                   f'#{r["id"]} {ui.esc(_shown_title(r, head))}</label></li>' for r in c["rows"])
     title = f'<p><b>{ui.esc(head)} {n}건 묶어 맡기기</b></p>' if phone else ""
     return (f'<form class="dlg-cf{" card" if phone else ""}" method="post" action="{ui.addr("/delegate/bundle")}">'
             f'{title}<p>새 이슈 「{ui.esc(head)} {n}건 묶음」을 만들고 그 이슈로 세션 하나를 띄운다. 원래 이슈 {n}건은 '
             '그대로 남고, 묶음이 도는 동안 이 화면에서 빠진다. 세션은 고친 이슈를 하나씩 닫고, 끝나면 묶음 이슈도 닫는다.</p>'
-            f'<ul>{lis}</ul>{ui.hidden("head", head)}{ui.hidden("token", token)}'
-            f'<div class="dlg-cfbtns"><button type="submit" class="btn sm dlg-fill" data-min="{dm.PICK_MIN}">'
+            f'<ul>{lis}</ul>{where}{ui.hidden("head", head)}{ui.hidden("token", token)}'
+            f'<div class="dlg-cfbtns"><button type="submit" class="btn sm dlg-fill" data-min="{dm.PICK_MIN}"{" disabled" if lock else ""}>'
             f'{ui.icon("outbox")}<span>{n}건 묶어 맡기기</span></button>'
             f'<a class="btn sm ghost" data-act="cancel" href="{ui.addr(PATH)}">그만두기</a></div></form>')
 
@@ -374,12 +437,19 @@ def _viewer():
     return flow_view._viewer()
 
 
+def _build(conn):
+    """목록 화면의 재료 — 맡기는 단추가 설 행에 저장소를 단다(지금 화면 카드는 안 쓴다)."""
+    m = dm.build(conn, **_viewer())
+    dm.place(conn, m["queue"] + m["singles"] + [r for c in m["chunks"] for r in c["rows"]] + m["other"])
+    return m
+
+
 def render_list_fragment(token, *, more=False, bundle=None):
     """목록 조각(`GET /delegate/list`) — 무엇이 터져도 뿌리는 선다. `bundle` 을 이어 받아 확인 줄을 연 채 그린다."""
     try:
         conn = tracker.connect()
         try:
-            return render_list(dm.build(conn, **_viewer()), token=token, more=more, bundle=bundle)
+            return render_list(_build(conn), token=token, more=more, bundle=bundle)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -402,14 +472,14 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
         try:
             conn = tracker.connect()
             try:
-                m = dm.build(conn, **_viewer())
+                m = _build(conn)
             finally:
                 conn.close()
         except Exception as e:                              # noqa: BLE001
             body = '<div class="dlg dlg-l">' + ui.alert("맡길 거리를 읽지 못했다", f"{type(e).__name__}: {e}",
                                                         "잠시 뒤 다시 읽으면 대개 풀린다") + "</div>"
             return ui.page(TITLE, body, active=PATH)
-    body = recent_slot(PATH) + render_list(m, token=token, more=more, bundle=bundle)
+    body = f"<style>{ui.REPOPICK_CSS}</style>" + recent_slot(PATH) + render_list(m, token=token, more=more, bundle=bundle)
     if gave:
         body += ui.toast(f"#{int(gave)} 세션을 띄웠다 — 대화 보기", _talk_href(int(gave)))
     elif bundled:
@@ -538,8 +608,17 @@ def _give_stale():
                       "아무것도 띄우지 않았다 — 맡길 거리를 다시 열어 확인해라")
 
 
+def _place_refusal(conn, iid, after):
+    """이 이슈의 저장소에서 세션을 못 띄우면 거절 글, 띄울 수 있으면 빈 글."""
+    try:
+        repos.check_launch(conn, iid)
+    except repos.PickRefused as e:
+        return repo_pick.refusal_text(e, after)
+    return ""
+
+
 def handle_give(iid, form):
-    """맡기기(계획 D2) — 도달성 실패만 막고 `handle_session_launch` 로 띄운다. 성공은 `/delegate?gave=<id>`.
+    """맡기기(계획 D2) — 도달성 실패와 세션을 못 띄우는 저장소만 막고 `handle_session_launch` 로 띄운다. 성공은 `/delegate?gave=<id>`.
 
     띄우기 전에 그 이슈가 아직 맡길 거리 모집단인지 다시 잰다(리뷰 반영 1) — 낡은 탭이 묶음에 든 이슈를 맡기면 산 세션
     가드는 못 막는다(묶음 세션은 묶음 이슈 번호에 붙는다). 어긋나면 409 로 아무것도 띄우지 않는다."""
@@ -548,6 +627,7 @@ def handle_give(iid, form):
         try:
             row = tracker.get(conn, iid)
             live = _population_now(conn)[0] if row is not None else set()
+            stop = _place_refusal(conn, iid, "아무것도 띄우지 않았다") if iid in live else ""
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -556,6 +636,9 @@ def handle_give(iid, form):
         return 404, ui.page(TITLE, ui.empty("없는 이슈다"), active=PATH), ""
     if iid not in live:
         return _give_stale()
+    if stop:
+        return _fail_page(409, "맡기지 않았다", stop, "", f'<p><a class="btn sm ghost" href="{ui.addr(_ready_href(iid))}">'
+                          f'{ui.icon("launch")}발사 준비 화면</a></p>')
     fail = _reach_fail(row.get("body"))
     if fail:
         return _fail_page(200, "맡기지 않았다", fail, "본문이 가리키는 자원에 지금 닿지 않는다 — 이슈에서 확인하고 띄워라")
@@ -616,6 +699,20 @@ def _attach(bid, ids, *, promoted=False):
         return f"{type(e).__name__}: {e}"
 
 
+def _not_started(code, bid, ids, form, why):
+    """묶음이 확실히 안 떴다 — 조각은 남았고 「다시 띄우기」가 같은 조각을 띄운다."""
+    token = (form.get("token") or [""])[0]
+    extra = (f'<div class="dlg-cfbtns"><form method="post" action="{ui.addr(f"/delegate/bundle/{bid}/launch")}">'
+             f'{ui.hidden("token", token)}<button type="submit" class="btn sm dlg-fill">{ui.icon("outbox")}다시 띄우기'
+             f'</button></form><a class="btn sm ghost" href="{ui.addr(f"/inbox/{bid}")}">{ui.icon("open_in_new")}'
+             '인박스에서 보기</a></div>'
+             '<p class="dlg-foot">인박스에서 띄우면 승격만 하고 원래 이슈를 묶음에 걸지 않는다 — 원래 이슈가 맡길 거리에 남아'
+             ' 두 번 맡길 수 있으니 「다시 띄우기」를 써라.</p>')
+    return _fail_page(code, "묶음 세션을 못 띄웠다", why,
+                      f"원래 {len(ids)}건은 아무것도 바뀌지 않아 맡길 거리에 그대로 있다. "
+                      f"만들던 묶음은 인박스 조각 #{bid} 으로 남았다.", extra)
+
+
 def _launch_bundle(bid, ids, form):
     """묶음 조각 발사 → `loc` 이면 걸기(결정 44·49, 계획 D4·D5). 실패 갈래마다 화면 말이 사실과 같다(리뷰 반영 2).
 
@@ -623,6 +720,13 @@ def _launch_bundle(bid, ids, form):
     - 떴다(조각이 `doing` — 발사가 진행으로 옮긴 뒤 기록만 실패): 묶음을 걸고 원래 말 그대로 알린다.
     - 떴는지 모른다(`MAYBE_STARTED`): 「다시 띄우기」 없이 원래 말을 그대로 싣고 세션 목록을 보라, 다시 맡기지 말라고 한다."""
     f = {"token": form.get("token", [""]), "notify": ["1"], "back": [PATH], "pf_force": ["1"]}
+    conn = tracker.connect()
+    try:
+        stop = _place_refusal(conn, bid, "아무것도 띄우지 않았다")
+    finally:
+        conn.close()
+    if stop:                                                # 팀 조건 묶음은 아래에서 띄우기 전에 올라간다 — 그 앞에서 멈춘다
+        return _not_started(409, bid, ids, form, stop)
     run = _promote_first(bid)
     if run is not None:
         return _launch_team_bundle(run, ids, f)
@@ -644,16 +748,7 @@ def _launch_bundle(bid, ids, form):
                               f"{why} · 묶음 세션이 떠 있을 수도 있다 — 원래 {len(ids)}건이 맡길 거리에 보여도 다시 맡기지 마라. "
                               f"만들던 묶음은 인박스 조각 #{bid} 으로 남았다",
                               f'<p class="dlg-foot">{sessions}에서 먼저 확인해라.</p>')
-        token = (form.get("token") or [""])[0]
-        extra = (f'<div class="dlg-cfbtns"><form method="post" action="{ui.addr(f"/delegate/bundle/{bid}/launch")}">'
-                 f'{ui.hidden("token", token)}<button type="submit" class="btn sm dlg-fill">{ui.icon("outbox")}다시 띄우기'
-                 f'</button></form><a class="btn sm ghost" href="{ui.addr(f"/inbox/{bid}")}">{ui.icon("open_in_new")}'
-                 '인박스에서 보기</a></div>'
-                 '<p class="dlg-foot">인박스에서 띄우면 승격만 하고 원래 이슈를 묶음에 걸지 않는다 — 원래 이슈가 맡길 거리에 남아'
-                 ' 두 번 맡길 수 있으니 「다시 띄우기」를 써라.</p>')
-        return _fail_page(200, "묶음 세션을 못 띄웠다", title,
-                          f"원래 {len(ids)}건은 아무것도 바뀌지 않아 맡길 거리에 그대로 있다. "
-                          f"만들던 묶음은 인박스 조각 #{bid} 으로 남았다.", extra)
+        return _not_started(200, bid, ids, form, title)
     reason = _attach(bid, ids)
     if reason is not None:
         return _fail_page(200, "세션은 떴는데 묶음을 걸지 못했다", reason, why_attach)
@@ -727,7 +822,7 @@ def _stale():
 @_serialized
 def handle_bundle(form):
     """묶어 맡기기 — 받은 머리·번호가 지금 그 덩어리와 맞아야 하고(낡은 탭 거절, Review Focus 3) 두 건 이상이어야
-    한다. 맞지 않으면 아무것도 쓰지 않는다. 맞으면 도달성 → 조각 → 발사 → 걸기."""
+    한다. 저장소가 갈리거나 거기서 세션을 못 띄워도 거절한다. 거절이면 아무것도 쓰지 않는다. 맞으면 도달성 → 조각 → 발사 → 걸기."""
     head = _first(form, "head")
     ids = []
     for v in form.get("ids") or ():
@@ -747,6 +842,12 @@ def handle_bundle(form):
             if chunk is None or len(ids) < dm.PICK_MIN or any(i not in rows for i in ids):
                 return _stale()
             picked = [rows[i] for i in ids]
+            dm.place(conn, picked)
+            if len(dm.repo_counts(picked)) > 1:
+                return _fail_page(409, SPLIT, f"{_split_text(picked)}. {_SPLIT_WHY}", "아무것도 만들지 않았다")
+            stop = _place_refusal(conn, ids[0], "아무것도 만들지 않았다")
+            if stop:
+                return _fail_page(409, "묶지 않았다", stop, "")
             fail = _reach_fail(dm.bundle_fields(head, picked)["body"])
             if fail:
                 return _fail_page(200, "맡기지 않았다", fail,

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import traceback
@@ -2004,6 +2005,26 @@ def teamsync_for_issue(conn, iid):
     return ts if ts is not None and teamrange.is_team_id(conn, "issue", iid) else None
 
 
+def team_was(conn, iid):
+    """고치기 앞 — 합류한 콘솔의 개인 이슈면 지금 팀 조건인가(`teamsync.judge_issue`), 아니면 None(뒤에서 볼 것이
+    없다). 합류하지 않았으면 `teamsync` 를 싣지도 않는다(이슈 #2294 판 C 3.6). 짝은 `team_gained` 다."""
+    ts = _teamsync(conn)
+    if ts is None or teamrange.is_team_id(conn, "issue", iid):
+        return None
+    return ts.judge_issue(conn, iid)
+
+
+def team_gained(conn, iid, was):
+    """고치기 뒤 — 개인 이슈가 팀 조건을 새로 얻었으면 「팀 조건이 됐다」 로그 한 줄(`teamsync.note_gained`, 알림
+    없음). 그 실패는 저장을 되돌리지 않는다 — 고치기는 이미 커밋됐다."""
+    if was is None:
+        return
+    try:
+        _teamsync(conn).note_gained(conn, iid, was)
+    except Exception as e:  # noqa: BLE001
+        print(f"[tracker] 팀 조건 로그 실패(#{iid}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 # 사람 발사 표지(이슈 #2294 판 C 3.9) — 입구가 세우는 스레드 지역 표지. 출처(`_src`)와 같은 꼴의 자리에 둔다 — 입구를
 # 감싸는 장식이 합류 안 한 콘솔에서 `teamsync` 를 싣지 않게(`teamsync.manual_launch`·`in_manual`·`carry_manual` 은 이것을
 # 그대로 잇는다).
@@ -2050,7 +2071,8 @@ def carry_manual(fn):
 def manual_entry(fn):
     """사람 발사 입구를 `manual_launch()` 로 감싸는 장식 — 입구 다섯(`issues.handle_session_launch`·`inbox.handle_launch`
     ·`sessionlist.handle_launch`·`delegate_view.handle_bundle_launch`, 다섯째 `bin/issue-launch` 는 첫째를 지난다)과
-    맡는 방식 폼(`issues.handle_update`·`handle_set`·`handle_api_update`)이 쓴다."""
+    맡는 방식 폼(`issues.handle_update`·`handle_set`·`handle_api_update`)이 쓴다. 기술지원 시작(`fieldstart.start`)은 문맥을
+    바로 세운다."""
     @functools.wraps(fn)
     def run(*a, **kw):
         with manual_launch():

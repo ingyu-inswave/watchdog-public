@@ -6,6 +6,7 @@
    맡기기(판단 14) — 확인 창 없이 행을 접고 「#N 맡김 — 10초 뒤 세션을 띄운다」 + 되돌리기, 10초 뒤에 보낸다. 지연·되돌리기·
    화면을 떠나면 바로 보내기(sendBeacon)·다음 동작이 오면 앞 것을 바로 보내기는 공통 엔진 `esqSwipe.defer`(web/swipe.js) 몫이다.
    폰 왼쪽 밀기(판단 13) — 세 묶음 모두 「나중에」(10초 유예). 오른쪽 밀기는 없다(맡기기는 세션을 띄우는 바깥 영향).
+   서버가 맡기기를 거절하면(세션을 못 띄우는 저장소 등, 이슈 #20028) 그 화면의 까닭을 알림으로 말하고 목록을 다시 받는다.
    보낸 것은 화면 위 「방금 처리」 줄에 남긴다. 자동 갱신은 없다. 엔진이 없으면(스크립트 일부만 실렸다) 폼은 평범한 POST 로 간다. */
 (function(){
   if(window._dlg)return;window._dlg=1;
@@ -24,13 +25,21 @@
   /* 「방금 처리」 줄(결정 32·53) — 그림·목록은 공통 web/recent_done.js(`window.esqRecent`, 이 파일보다 먼저 실린다) */
   function recentAdd(iid,kind){if(window.esqRecent)window.esqRecent.add(iid,kind);}
 
+  /* 거절 화면(서버의 경고 상자) → 「제목 — 까닭」. 상자가 없으면 빈 글 — 엔진의 글이 선다 */
+  function why(html){
+    var a=new DOMParser().parseFromString(html,'text/html').querySelector('.alert');if(!a)return '';
+    [].forEach.call(a.querySelectorAll('.msr,.why'),function(x){x.remove();});
+    var b=a.querySelector('b'),t=b?b.textContent.trim():'';if(b)b.remove();
+    return [t,a.textContent.trim()].filter(Boolean).join(' — ');
+  }
+
   var ACT={give:{label:'맡기기',icon:'outbox',cls:'go'},later:{label:'나중에',icon:'snooze',cls:'put'}};
   /* 폼 하나를 10초 유예로 — 행(데스크톱 표 행·폰 줄 어느 쪽이든 폼을 품은 `.rp-row`)을 접는다 */
   function deferForm(row,f,name){
     var id=row.getAttribute('data-id')||f.getAttribute('data-id')||'',sec=row.closest('.dlg-sec'),u=f.querySelector('input[name=until]');
     var text=name==='give'?'#'+id+' 맡김 — 10초 뒤 세션을 띄운다':'#'+id+' 나중에 — '+(u?u.value.slice(5):'')+' 까지 보관';
     S.defer(f,{row:row,text:text,sentText:'#'+id+' '+ACT[name].label+' — 이미 보냈다',nums:[sec&&sec.querySelector('h2 .cnt')],
-      card:null,onSent:function(how){
+      card:null,why:function(h){var t=why(h);return t&&'#'+id+' '+t;},onFail:function(){if(!S.pending())refresh();},onSent:function(how){
         recentAdd(id,name);
         if(how!=='beacon'&&!S.pending())refresh();   /* 서버 값으로 맞춘다 — 기다리는 것이 없을 때만(있으면 접힌 줄이 되살아난다) */
       }});
@@ -55,15 +64,37 @@
       }
     }
   });
+  /* 체크한 이슈들(`{key, name, picked}`) → 몇 건이고 어느 저장소인가(pan2 결정 79). 저장소가 둘 이상이면 `split` 이 많은 순으로 센 글이고,
+     하나면 `key` 다. `none` 은 모두 안 고른 것인가 — 서버 `delegate_view._bundle_place` 와 같은 규칙이다 */
+  function plan(items){
+    var seen=[],by={};
+    items.forEach(function(x){
+      var k='k'+x.key;
+      if(!by[k]){by[k]={key:x.key,name:x.name,n:0};seen.push(by[k]);}
+      by[k].n++;
+    });
+    var split=seen.length>1?seen.slice().sort(function(a,b){return b.n-a.n;}).map(function(r){return r.name+' '+r.n+'건';}).join(' · '):'';
+    return {n:items.length,split:split,key:seen.length===1?seen[0].key:null,none:!items.some(function(x){return x.picked;})};
+  }
+  window.esqBundle={plan:plan};
   function count(form){
-    var n=form.querySelectorAll('input[type=checkbox][name=ids]:checked').length;
     var b=form.querySelector('button[type=submit][data-min]');if(!b)return;
-    var lab=b.querySelector('span:not(.msr)');if(lab)lab.textContent=n+'건 묶어 맡기기';
-    b.disabled=n<parseInt(b.dataset.min||'2',10);
+    var p=plan([].map.call(form.querySelectorAll('input[type=checkbox][name=ids]:checked'),function(c){
+      return {key:c.getAttribute('data-repo'),name:c.getAttribute('data-name'),picked:c.hasAttribute('data-picked')};
+    })),stop=!!p.split,box=form.querySelector('[data-dlg-split]');
+    [].forEach.call(form.querySelectorAll('[data-dlg-at]'),function(d){
+      var on=d.getAttribute('data-dlg-at')===p.key&&d.hasAttribute('data-none')===p.none;
+      d.hidden=!on;if(on&&d.hasAttribute('data-stop'))stop=true;
+    });
+    if(box){box.hidden=!p.split;if(p.split)box.querySelector('p>span').textContent=p.split;}
+    var lab=b.querySelector('span:not(.msr)');if(lab)lab.textContent=p.n+'건 묶어 맡기기';
+    b.disabled=stop||p.n<parseInt(b.dataset.min||'2',10);
   }
   function onPick(e){var f=e.target.closest&&e.target.closest('form.dlg-cf');if(f)count(f);}
   document.addEventListener('change',onPick);
   document.addEventListener('input',onPick);
+  /* 뒤로 가기로 돌아오면 브라우저가 체크를 되살린다 — 되살린 뒤의 값으로 다시 센다 */
+  window.addEventListener('pageshow',function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('form.dlg-cf'),count);},0);});
   document.addEventListener('keydown',function(e){
     var t=e.target;
     if(!t.matches||!t.matches('form.dlg-cf input[type=checkbox]'))return;

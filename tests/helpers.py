@@ -589,15 +589,15 @@ def js_function_decls(js):
     return out
 
 
-def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0):
+def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0, cwd=""):
     """가짜 CLI 세션 레지스트리 파일(`<root>/<pid>.json`) — sessguard·coord 테스트용(이슈 #841).
 
     산 판정은 `/proc` 를 읽으므로 테스트는 `sessguard.proc_start` 도 함께 바꾼다
-    (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`). `waiting_for`(무엇을 기다리나)와 `status_at`(그 상태가
-    된 때, epoch 밀리초)은 줄 때만 싣는다."""
+    (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`). `waiting_for`(무엇을 기다리나), `status_at`(그 상태가
+    된 때, epoch 밀리초), `cwd`(세션의 폴더)는 줄 때만 싣는다."""
     import json
     import os
-    extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at)) if v}
+    extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at), ("cwd", cwd)) if v}
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, f"{pid}.json")
     with open(path, "w", encoding="utf-8") as f:
@@ -1123,9 +1123,11 @@ def write_job_state(bg, state):
 
 def launch_from_registry(monkeypatch, conn, path, key=FAKE_MERGE_REPO_DEFAULT):
     """발사 자리를 진짜 판정(`repos.launch_cwd`)으로 되돌리고 기본 저장소 키를 등록해 이 실행기(`local`)에
-    `path` 를 묶는다 — 「등록·묶기를 세운 임시 DB」(이슈 #1155 Task 10). `path` 는 있는 디렉터리여야 한다."""
+    `path` 를 묶는다 — 「등록·묶기를 세운 임시 DB」(이슈 #1155 Task 10). `path` 는 있는 디렉터리여야 한다. 폴더 신뢰는
+    있는 것으로 둔다(이 사용자의 `.claude.json` 을 읽지 않게)."""
     import repos as _repos
     monkeypatch.setattr(_repos, "launch_cwd", _REAL_LAUNCH_CWD)
+    monkeypatch.setattr(_repos, "trusted", lambda path, claude_json=None: True)
     _repos.add(conn, key, github=f"example-org/{key}", base="develop")
     _repos.bind(conn, key, "local", str(path))
     return str(path)

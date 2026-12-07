@@ -29,6 +29,8 @@ def conn():
 def _ok_sessions(monkeypatch):
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
     monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    # 등록된 저장소가 없는 임시 DB 라 띄우기가 모두 잠긴다 — 저장소 줄과 잠금은 `tests/test_issue_repo.py` 가 잰다
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))
     nv._LAST.clear()
     nv._ASK_COUNT.clear()
 

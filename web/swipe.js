@@ -126,7 +126,8 @@
   var toastEl=null,toastTimer=0,toastTick=0;
   function left(until){return Math.max(0,Math.ceil((until-Date.now())/1000));}
   /* now 를 주면(이슈 #20024) 「지금 보내기」 단추를 하나 더 단다 — 폰에서는 시트 주 단추가 있던 바닥 자리에 선다(CSS `.nx-now`) */
-  function toast(text,undo,until,now){
+  /* ms 를 주면 그동안만 선다(되돌릴 것이 없는 알림) */
+  function toast(text,undo,until,now,ms){
     if(pend&&toastEl&&toastEl===pend.el)send(pend,'now');   /* 지연 동작의 토스트가 걷히면 되돌릴 길이 없다 — 그 자리에서 보낸다 */
     if(toastEl)toastEl.remove();clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;
     var t=document.createElement('div');t.className='toast nx-toast'+(now?' nx-now':'');t.setAttribute('role','status');
@@ -144,7 +145,7 @@
       t.removeAttribute('role');t.setAttribute('aria-live','off');
       s.textContent=say();
     },250);
-    toastTimer=setTimeout(gone,T.undo);
+    toastTimer=setTimeout(gone,ms||T.undo);
   }
 
   /* 접힘 — 밀려 나간 행의 높이를 dur() 동안 0 으로, 머리 수(o.nums)를 1 줄이고 한 번 1.2배로 튕긴다. 카드(o.card)의 보이는 행
@@ -192,7 +193,7 @@
        `back=now` → `/`). 거절은 리다이렉트가 아니거나(맡기기 409·200 오류 화면, 상태·보관의 오류 화면) 다른 곳으로 간다 —
        이어 실행은 거절·띄우기 실패를 모두 이슈 머리 줄 `/issues/N…#launch` 로 302 하고(`issues._launch_loc` — `look=` 가
        붙기도 안 붙기도 한다), 로그인이 끊겼으면 로그인 화면이다. 거절이면 행을 되살리고 「서버가 받지 않았다 — 행을
-       되살렸다」, 연결이 끊겼으면 「보내지 못했다 — 행을 되살렸다」(o.onFail). 보냈으면 o.onSent(how) — how 'timer'|'now'|'beacon'.
+       되살렸다」(`o.why(거절 화면 HTML)` 이 글을 내면 그 글), 연결이 끊겼으면 「보내지 못했다 — 행을 되살렸다」(o.onFail). 보냈으면 o.onSent(how) — how 'timer'|'now'|'beacon'.
        기다리는 중에 다른 defer 가 오면 앞 것은 그 자리에서 보낸다(되돌리기 기회는 마지막 하나 — 토스트는 하나다).
        기다리는 중에 화면을 떠나면(visibilitychange hidden·pagehide) sendBeacon 으로 바로 보내고, 토스트를 되돌리기 없는
        o.sentText(기본 「이미 보냈다」)로 바꾼다 — 돌아와서 누른 되돌리기가 아무 일도 안 하는 거짓말을 막는다. beacon 은 답을
@@ -216,7 +217,7 @@
       if(!ok){try{fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,keepalive:true});}catch(x){}}
     });
   }
-  var PART='일부만 보냈다 — 남은 답을 다시 보내라';
+  var PART='일부만 보냈다 — 남은 답을 다시 보내라',NOTOOK='서버가 받지 않았다 — 행을 되살렸다';
   function small(d){return String(d).length<60000;}   /* keepalive 본문 상한은 64KB — 넘는 글은 보통 fetch 로 */
   var going=[];   /* 차례로 보내는 중인 것 — 떠나면 아직 안 나간 뒤 POST 를 beacon 으로 낸다 */
   function land(p){going=going.filter(function(x){return x!==p;});}
@@ -239,7 +240,11 @@
       if(p.i>=p.posts.length){land(p);if(p.o.onSent)p.o.onSent(how);return;}
       var k=p.i,q=p.posts[p.i++];
       fetch(q.action,{method:'POST',credentials:'same-origin',body:q.data,redirect:'follow',keepalive:small(q.data)}).then(function(r){
-        if(!backHere(r)){fail(p,k,k?PART:'서버가 받지 않았다 — 행을 되살렸다');return;}
+        if(!backHere(r)){
+          if(k||!p.o.why){fail(p,k,k?PART:NOTOOK);return;}
+          r.text().then(p.o.why).catch(function(){return '';}).then(function(t){fail(p,k,t||NOTOOK);});
+          return;
+        }
         if(nxOf(r)==='refused'){fail(p,k,'받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다');return;}
         next();
       },function(){fail(p,k,k?PART:'보내지 못했다 — 행을 되살렸다');});

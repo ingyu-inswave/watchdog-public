@@ -171,6 +171,20 @@ def test_defer_posts_refused_marker_is_a_refusal():
     assert r["toast"] == "받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다"
 
 
+@pytest.mark.parametrize("page,want", [("까닭", "까닭을 말한다"), ("", "서버가 받지 않았다 — 행을 되살렸다")])
+def test_defer_refusal_can_say_what_the_server_said(page, want):
+    """`o.why(거절 화면 글)` 가 낸 글이 알림이 된다(이슈 #20028) — 빈 글이면 지금 글 그대로다."""
+    r = _run(f"""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {{text:'t', why:function(h){{ return h && h+'을 말한다'; }}, onFail:function(){{ W.fails++; }},
+                                  onSent:function(h){{ W.sent.push(h); }}}});
+      W.advance(10000);
+      W.calls[0].res({{redirected:false, url:'https://h/f', text:function(){{ return Promise.resolve({json.dumps(page)}); }}}});
+      await flush(); await flush();
+      return {{fails: W.fails, sent: W.sent, toast: W.toastText()}};""")
+    assert r == {"fails": 1, "sent": [], "toast": want}
+
+
 def test_defer_without_posts_sends_the_form_once():
     r = _run("""
       var S = boot(SRC);

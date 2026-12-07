@@ -2101,6 +2101,16 @@ DASHBOARD_CSS = _web("dashboard.css")
 # 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 REPOS_CSS = _web("repos.css")
 REPOS_JS = _web("repos.js")
+# 저장소 고르기(이슈 #20028 판 2) — `repo_pick` 이 그린 목록·띄우기 줄·폼을 쓰는 화면만 인라인으로 싣는다. 스크립트는 알림을 내는
+# 밀기 엔진(`SWIPE_JS`) 뒤에 서고 주소는 폼에서 읽어 둘 다 `_web` 이다.
+REPOPICK_CSS = _web("repopick.css")
+REPOPICK_JS = _web("repopick.js")
+# 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 싣는다. 스크립트는 쪽이 실은 JSON(`data-fd-data`)만
+# 읽고 주소를 만들지 않아 둘 다 `_web` 이다.
+FIELD_CSS = _web("field.css")
+FIELD_JS = _web("field.js")
+# 인박스 「띄우기」의 저장소 고르기(이슈 #20028 판 2) — `inbox.render_detail` 이 그 화면에만 싣는다. 주소를 만들지 않아 `_web` 이다.
+INBOX_JS = _web("inbox.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")
