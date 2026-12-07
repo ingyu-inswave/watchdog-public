@@ -879,6 +879,27 @@ def test_relay_request_logged_with_via(env, tmp_path, monkeypatch):
     assert re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d GET /favicon\.ico hdr_token=N -> 200", lines[0])
 
 
+def test_home_page_over_relay_counts_portal_as_outside(env, monkeypatch):
+    """첫 화면(이슈 #20025) — 사외 길에서 포털 「열기」(같은 출처, 접두 밖 Referer)와 폰 바로가기(`cross-site`)는 바깥에서 연 것이고,
+    접두 안 화면의 「지금」 링크는 앱 안이다."""
+    monkeypatch.setattr(console.ui, "home_path", lambda: "/issues")
+    srv = env.console_srv(console.Handler)
+    fs = env.fake_server()
+    env.set(True)
+    env.start(srv)
+    link = fs.link()
+    nav = [("Sec-Fetch-Mode", "navigate")]
+    cases = ((1, [("Sec-Fetch-Site", "same-origin"), ("Referer", fs.url + "/")], 302),
+             (3, [("Sec-Fetch-Site", "cross-site")], 302),
+             (5, [("Sec-Fetch-Site", "same-origin"), ("Referer", fs.url + link.prefix + "/issues")], 200))
+    for sid, hdr, want in cases:
+        link.req(sid, "/", headers=nav + hdr)
+        st, heads, _b = link.result(sid, 15.0)
+        assert st == want, hdr
+        if want == 302:
+            assert dict((k.lower(), v) for k, v in heads)["location"] == link.prefix + "/issues"
+
+
 def test_direct_request_cannot_claim_relay(env, tmp_path, monkeypatch):
     """A10 — 네트워크로 온 요청은 `X-Watchdog-Relay-*` 를 실어도 아무것도 얻지 못한다(응답에 접두가 없고 로그에 via 가 없다)."""
     log = tmp_path / "ops.log"

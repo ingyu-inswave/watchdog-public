@@ -98,19 +98,34 @@ def test_handle_save_reads_home_field(conn):
 
 # ── 들어오는 길 ──
 
-def test_entry_nav_only_for_browser_initiated_page_moves():
-    assert console.entry_nav(OUTSIDE) is True
-    assert console.entry_nav(INSIDE) is False
-    assert console.entry_nav({"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"}) is False
-    assert console.entry_nav({}) is False
+def _nav(site, ref=None, mode="navigate"):
+    return {"Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode, **({"Referer": ref} if ref else {})}
+
+
+def test_entry_nav_is_every_page_move_not_from_inside_this_console():
+    """이슈 #20025 — 안드로이드 홈 화면 바로가기는 `none` 이 아닐 수 있고, 팀 포털 「열기」는 같은 출처다. 앱 안 이동만 빼고 센다."""
+    for site in ("none", "cross-site", "same-site"):
+        assert console.entry_nav(_nav(site), "h:1", "") is True, site
+    assert console.entry_nav(_nav("cross-site", "https://github.com/"), "h:1", "") is True
+    # 같은 출처 — 이 관제소 화면에서 왔거나 Referer 를 안 남기는 화면(코드 미리보기)이면 앱 안이다
+    assert console.entry_nav(_nav("same-origin", "https://h:1/issues"), "h:1", "") is False
+    assert console.entry_nav(_nav("same-origin"), "h:1", "") is False
+    # 사외 접두 — 포털(접두 밖)에서 넘어오면 바깥, 접두 안이면 앱 안
+    assert console.entry_nav(_nav("same-origin", "https://h/w/"), "h", "/w/c/a") is True
+    assert console.entry_nav(_nav("same-origin", "https://h/w/c/a/issues"), "h", "/w/c/a") is False
+    assert console.entry_nav(_nav("same-origin", "https://h/w/c/a/"), "h", "/w/c/a") is False
+    # 쪽 이동이 아니거나 머리가 없으면 아니다
+    assert console.entry_nav(_nav("none", mode="cors"), "h:1", "") is False
+    assert console.entry_nav({}, "h:1", "") is False
 
 
 def test_root_redirects_outside_entry_to_home(monkeypatch):
     monkeypatch.setattr(ui, "_MINE", MINE)
     monkeypatch.setattr(ui, "_HOME", "/merge")
     with LiveConsole() as lc:
-        st, loc, _b = lc.get_raw("/", headers=OUTSIDE)
-        assert (st, loc) == (302, "/merge")
+        for hdr in (OUTSIDE, _nav("cross-site")):        # 주소창, 안드로이드 바로가기·다른 앱
+            st, loc, _b = lc.get_raw("/", headers=hdr)
+            assert (st, loc) == (302, "/merge"), hdr
         # 앱 안 「지금」 탭·머리 없는 요청·질의 붙은 `/` 는 지금 화면
         for path, hdr in (("/", INSIDE), ("/", None), ("/?added=3", OUTSIDE)):
             st, loc, body = lc.get_raw(path, headers=hdr)

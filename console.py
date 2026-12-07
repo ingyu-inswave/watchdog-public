@@ -204,11 +204,30 @@ ABSORBED = {
 CALENDAR_CARRY = ("view", "off", "src")
 
 
-def entry_nav(headers):
-    """바깥에서 연 쪽 이동인가(이슈 #20010) — 주소창·북마크·홈 화면 앱 실행은 브라우저가 `Sec-Fetch-Site: none` 을 싣고,
-    앱 안 링크·폼 이동은 `same-origin` 이다(Fetch Metadata). 쪽 이동(`Sec-Fetch-Mode: navigate`)만 센다 — fetch 는 아니다.
+def ref_place(headers, host, base):
+    """`Referer` 의 자리 — `-` 없음, `in` 이 관제소(`host` 의 접두 `base` 아래), `out` 그 밖(사외 길의 팀 포털도 여기다)."""
+    ref = headers.get("Referer") or ""
+    if not ref:
+        return "-"
+    try:
+        r = urllib.parse.urlsplit(ref)
+    except ValueError:
+        return "out"
+    return "in" if host and r.netloc == host and (r.path or "/").startswith(base + "/") else "out"
+
+
+def entry_nav(headers, host, base):
+    """바깥에서 연 쪽 이동인가(이슈 #20010·#20025) — 쪽 이동(`Sec-Fetch-Mode: navigate`) 가운데 이 관제소 화면에서 온 것이
+    아닌 것이다. `none`(주소창·북마크) 하나만 세지 않는다: 안드로이드 홈 화면 바로가기는 `cross-site` 로 오고(2026-12-07
+    실기기), 사외 길의 팀 포털 「열기」는 `same-origin` 이지만 `Referer` 가 이 관제소 접두 밖이다. `same-origin` 인데 `Referer` 가
+    없으면 앱 안으로 본다(코드 미리보기처럼 `no-referrer` 인 화면).
     머리가 없으면(https 가 아닌 원격 주소·옛 브라우저) 거짓이라 종전처럼 지금 화면이 선다(`next_action.human_get` 과 같은 기댐)."""
-    return headers.get("Sec-Fetch-Site") == "none" and headers.get("Sec-Fetch-Mode") == "navigate"
+    if headers.get("Sec-Fetch-Mode") != "navigate":
+        return False
+    site = headers.get("Sec-Fetch-Site")
+    if site == "same-origin":
+        return ref_place(headers, host, base) == "out"
+    return site in ("none", "cross-site", "same-site")
 
 
 _NAV_SITES = ("none", "same-origin", "same-site", "cross-site")
@@ -217,21 +236,14 @@ _NAV_MODES = ("navigate", "cors", "no-cors", "same-origin", "websocket")
 
 def nav_mark(headers, host, base):
     """`/` 를 어느 길로 열었나(이슈 #20025) — `ops.log` 꼬리 ` nav=…` 의 값. 요청 머리는 무엇이든 들어올 수 있어 정해진 낱말만
-    적고(없으면 `-`, 낯선 값은 `other`) `Referer` 는 주소를 남기지 않고 자리만 적는다 — `-` 없음, `in` 이 관제소(`host` 의 접두
-    `base` 아래), `out` 그 밖. `reload` 는 새로고침 때 브라우저가 싣는 `Cache-Control`, `mobile` 은 폰 브라우저의 `Sec-CH-UA-Mobile` 이다."""
+    적고(없으면 `-`, 낯선 값은 `other`) `Referer` 는 주소를 남기지 않고 자리만 적는다(`ref_place`).
+    `reload` 는 새로고침 때 브라우저가 싣는 `Cache-Control`, `mobile` 은 폰 브라우저의 `Sec-CH-UA-Mobile` 이다."""
     def word(name, known):
         v = (headers.get(name) or "").strip().lower()
         return v if v in known else ("other" if v else "-")
-    ref = headers.get("Referer") or ""
-    if ref:
-        try:
-            r = urllib.parse.urlsplit(ref)
-            ref = "in" if host and r.netloc == host and (r.path or "/").startswith(base + "/") else "out"
-        except ValueError:
-            ref = "out"
     fresh = (headers.get("Cache-Control") or "").strip().lower() in ("max-age=0", "no-cache")
     return (f"site:{word('Sec-Fetch-Site', _NAV_SITES)},mode:{word('Sec-Fetch-Mode', _NAV_MODES)},"
-            f"user:{int(headers.get('Sec-Fetch-User') == '?1')},ref:{ref or '-'},"
+            f"user:{int(headers.get('Sec-Fetch-User') == '?1')},ref:{ref_place(headers, host, base)},"
             f"reload:{int(fresh)},mobile:{int(headers.get('Sec-CH-UA-Mobile') == '?1')}")
 
 
@@ -3270,10 +3282,12 @@ class Handler(BaseHTTPRequestHandler):
         _REQ.ua = self.headers.get("User-Agent", "")
         try:
             u = urllib.parse.urlparse(self.path)
+            entry = False
             if u.path == "/":
-                origin = tlsserve.relay_origin(self) or ""
-                _REQ.nav = nav_mark(self.headers, urllib.parse.urlsplit(origin).netloc or self.headers.get("Host", ""),
-                                    config.base_path())
+                # 사외 길은 중계가 `Host` 를 떼므로 바깥 origin 의 호스트로 견준다
+                host = urllib.parse.urlsplit(tlsserve.relay_origin(self)).netloc or self.headers.get("Host", "")
+                _REQ.nav = nav_mark(self.headers, host, config.base_path())
+                entry = entry_nav(self.headers, host, config.base_path())
             ui.set_request_path(_app_path(u.path))   # 서브탭 aria-current 의 page/true 가르기(이슈 #2308) — 요청마다 덮어쓴다
             q = urllib.parse.parse_qs(u.query)
             # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.
@@ -3294,9 +3308,9 @@ class Handler(BaseHTTPRequestHandler):
                 if out is None:
                     return
                 code, body = out
-            elif u.path == "/" and not u.query and entry_nav(self.headers) and ui.home_path() != "/":
-                # 첫 화면(이슈 #20010) — 바깥에서 연 관제소 주소만 고른 화면으로 보낸다. 앱 안 「지금」 링크(`/`)는
-                # 같은 출처라 아래 갈래로 가서 지금 화면이 선다. 질의 붙은 `/`(담기 뒤 `?added=`)도 지금 화면이다.
+            elif u.path == "/" and not u.query and entry and ui.home_path() != "/":
+                # 첫 화면(이슈 #20010) — 바깥에서 연 관제소 주소만 고른 화면으로 보낸다(`entry_nav`). 앱 안 「지금」 링크(`/`)는
+                # 이 관제소 화면에서 온 것이라 아래 갈래로 가서 지금 화면이 선다. 질의 붙은 `/`(담기 뒤 `?added=`)도 지금 화면이다.
                 self._redirect(ui.home_path())
                 return
             elif u.path == "/":
