@@ -387,9 +387,9 @@ def test_head_fingerprint_does_not_move_with_the_clock(conn, tmp_path, monkeypat
 
 
 def test_tick_cells_are_not_live_inside_live_regions(conn, tmp_path, monkeypatch):
-    """리뷰 Important 3 — 지금 줄(`.now`, `aria-live="polite"`)과 다른 세션 줄(`.owait`, `role="status"`)은 알림 영역이다.
-    그 안에서 JS 가 1초·1분마다 고치는 초·마감 칸이 알림이 되지 않게 칸마다 `aria-live="off"` 를 단다(가장 가까운
-    `aria-live` 가 이긴다). 지금 줄 종류가 바뀌는 알림은 그대로다."""
+    """리뷰 Important 3 — 다른 세션 줄(`.owait`, `role="status"`)은 알림 영역이다. 그 안에서 JS 가 1초·1분마다 고치는 초·마감
+    칸이 알림이 되지 않게 칸마다 `aria-live="off"` 를 단다(가장 가까운 `aria-live` 가 이긴다). 지금 줄은 알림 영역이 아니고 상태가
+    바뀐 것은 패널 JS 의 `.sc-live` 가 읽는다(이슈 #20026)."""
     import re
     iid = sd.issue_with_session(conn)
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=sd.SID2, bg_id="feedbeef")

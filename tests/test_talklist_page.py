@@ -102,6 +102,24 @@ def test_talk_view_rows_link_to_talk_face(fake_rows):
     assert len(_rows(html)) == 5                    # 이슈 하나 = 한 줄(이슈 없는 세션은 행이 아니다)
 
 
+def test_working_rows_stand_still_with_the_shape_of_their_state(conn, monkeypatch):
+    """일하는 중 행의 점(이슈 #20026) — 세션 목록의 판정을 그대로 읽고, 「N분 전 값」 칩이 서면 모두 흐린 빈 고리다."""
+    for iid in (102, 103):
+        _add(conn, iid, f"도는 일 {iid}")
+    conn.commit()
+    sl_rows = [{"iid": 102, "group": "work", "kind": "working"}, {"iid": 103, "group": "work", "kind": "quiet"}]
+
+    def marks():
+        html = talklist.render_list({}, now=NOW)
+        return dict(re.findall(r'data-iid="(\d+)"[^>]*><span class="tl-ic"><i class="([^"]+)"', html)), _text(html)
+    _fake(monkeypatch, sl_rows, set())
+    got, t = marks()
+    assert got == {"102": "mk ok", "103": "mk ink open"} and "일하는 중 2" in t and "조용함 · 세션 1" in t
+    _fake(monkeypatch, sl_rows, set(), stale=sessionlist.stale_note(90, ""))
+    assert marks()[0] == {"102": "mk open", "103": "mk open"}
+    assert "tl-spin" not in ui.CSS
+
+
 def test_rows_carry_no_terminal_link(conn, monkeypatch):
     """대화 목록 행은 웹 터미널 주소(`data-tl-term`)를 싣지 않는다(이슈 #2395) — bg id 가 있는 회차도."""
     conn.execute("INSERT INTO issue(id, title, created, updated) VALUES (?,?,?,?)",
@@ -476,8 +494,8 @@ def test_filter_input_is_escaped():
 
 def test_icons_exist():
     names = set(open("assets/msr-icons.txt", encoding="utf-8").read().split())
-    for _w, icon, _t in talklist.GROUP_WORD.values():
-        assert icon in names, icon
+    for g, (_w, icon, _t) in talklist.GROUP_WORD.items():
+        assert (icon in names) == (g != "work"), g          # 일하는 중은 아이콘 대신 상태 점이다(이슈 #20026)
     assert {"forum", "chevron_right", "expand_more", "filter_list", "hourglass_top", "article"} <= names
 
 
@@ -508,7 +526,7 @@ def test_console_routes(monkeypatch):
 
 def test_js_contract():
     js = ui.TALKLIST_JS
-    for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-pending",
+    for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-pending", "'.tl-old'",
               "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면",
               "window.wdFilter.mount(input", "data-wd-total"):
         assert s in js, s

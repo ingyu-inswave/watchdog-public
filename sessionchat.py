@@ -2106,12 +2106,15 @@ def _open_perm(conn, sid, tool, now):
 # 지금 줄의 [멈춤]·[멈춤 취소]·[세션 끄기]는 판 2(Task 9a)가 달았다. [답 보내기]·「다른 답」·「하나도 안 고름」·작성칸 접기는
 # 판 2 가 카드 자리(이음매 주석)에 단다.
 
+# 상태 점(이슈 #20026, `web/shell.css` `.mk`) — 일하는 종류의 아이콘 자리. 서버는 「살아 있다」(초록 찬 점)까지만 그리고, 나아가는지
+# 조용한지는 화면의 판정(`web/busy.js`)이 모양을 고쳐 단다.
+MARK = '<i class="mk ok" aria-hidden="true"></i>'
 # 지금 줄 종류 → (색, 아이콘, 이름)(시안 `KIND`). 아이콘은 `ui.icon("…")` 글자 그대로 둔다(`icon_scan`).
 NOW_KIND = {
     "loading": ("idle", ui.icon("sync"), "불러오는 중"),
-    "busy": ("ok", ui.icon("progress_activity"), "작업 중"),
-    "waking": ("ok", ui.icon("progress_activity"), "깨우는 중"),
-    "relay": ("ok", ui.icon("progress_activity"), "다음 회차 뜨는 중"),    # 대화 면 인계 중(#2245 Task 9)
+    "busy": ("ok", MARK, "작업 중"),
+    "waking": ("ok", MARK, "깨우는 중"),
+    "relay": ("ok", MARK, "다음 회차 뜨는 중"),    # 대화 면 인계 중(#2245 Task 9)
     "card": ("warn", ui.icon("contact_support"), "나를 기다림"),
     "perm": ("warn", ui.icon("contact_support"), "나를 기다림"),
     "perm_term": ("warn", ui.icon("contact_support"), "나를 기다림"),
@@ -2123,7 +2126,7 @@ NOW_KIND = {
     "gone": ("idle", ui.icon("stop_circle"), "종료됨"),
     "unknown": ("idle", ui.icon("priority_high"), "상태 모름"),
     "new": ("idle", ui.icon("priority_high"), "상태 모름"),
-    "shell": ("ok", ui.icon("progress_activity"), "작업 중"),     # 턴은 끝났고 백그라운드 작업이 돈다 — CLI 도 working 으로 센다
+    "shell": ("ok", MARK, "작업 중"),     # 턴은 끝났고 백그라운드 작업이 돈다 — CLI 도 working 으로 센다
 }
 # 지금 줄 글(시안 `nowLine`·6.1 표). `idle` 앞에는 「HH:MM:SS 턴 끝 — 」(멈춤이면 「HH:MM:SS 멈춤으로 섰다 — 」),
 # `gone` 앞에는 「HH:MM:SS 에 꺼졌다 — 」가 붙는다(시각을 알 때). `busy` 는 열린 도구가 없을 때 글이다.
@@ -2192,7 +2195,7 @@ def rec_of(label):
 def _up(ms):
     """위로 세는 초 — 시작 시각(epoch ms)만 `data-t0` 로 싣고 글은 비워 둔다. 패널 JS 가 그리자마자 세고 1초마다 다시 센다.
     지금 시각으로 처음 글을 채우면 `.sc-mid` 지문이 그릴 때마다 바뀌어 붙박이가 매번 갈린다(R20). 초 칸은 `aria-live="off"` 다 —
-    지금 줄(`.now`)이 알림 영역이라 안 끄면 스크린리더가 1초마다 숫자를 읽는다(가장 가까운 `aria-live` 가 이긴다)."""
+    알림 영역(`role="status"`) 안에 서면 스크린리더가 1초마다 숫자를 읽는다(가장 가까운 `aria-live` 가 이긴다)."""
     return f'<b data-t0="{int(ms)}" data-tk="up" aria-live="off"></b>'
 
 
@@ -2218,7 +2221,8 @@ def _due_html(row, now):
 
 
 def _now_html(nl):
-    """지금 줄 하나(시안 `nowLine`) — `data-kind` 는 지금 줄 종류다(합격 측정이 `.now[data-kind]` 를 잰다).
+    """지금 줄 하나(시안 `nowLine`) — `data-kind` 는 지금 줄 종류다(합격 측정이 `.now[data-kind]` 를 잰다). 알림 영역이 아니다 —
+    상태가 바뀐 것은 패널 JS 의 숨은 칸(`.sc-live`) 하나가 읽는다(이슈 #20026, 둘이면 같은 낱말을 두 번 읽는다).
     기다림·권한 요청(터미널)·승인 대기 줄의 웹 터미널 [답하기]·[터미널] 단추는 걷었다(이슈 #2395).
     작업 중 갈래(`sub`)는 이름과 글만 바꾼다: 끄는 중은 단추 없음, 멈추는 중은 [멈춤 취소]·[세션 끄기], 그 밖 작업 중은
     [멈춤]. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
@@ -2267,7 +2271,7 @@ def _now_html(nl):
     if not d:
         d = f'<span class="txt">{ui.esc(text)}</span>'
     acts = [a for a in acts if a]
-    return (f'<div class="now{" two" if len(acts) > 1 else ""}" role="status" aria-live="polite" data-kind="{kind}">'
+    return (f'<div class="now{" two" if len(acts) > 1 else ""}" data-kind="{kind}">'
             f'<span class="k {tone}">{ic}{label}</span><span class="d">{d}</span>'
             + (f'<span class="sec">{sec}</span>' if sec else "")
             + (f'<span class="acts">{"".join(acts)}</span>' if acts else "") + "</div>")
@@ -2718,6 +2722,27 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     return v
 
 
+_NOT_UP = ("gone", "waking", "relay")      # 프로세스가 없거나 아직 글을 안 읽었다 — 기록에 남은 도구·하위 작업은 끊긴 것이다
+
+
+def sig_attrs(nl, rows, subs, now):
+    """조각 뿌리 `.sc-frag` 에 다는 신호 속성 둘(이슈 #20026, 앞 공백 포함) — `data-now`(그린 때의 서버 시각, epoch 밀리초 —
+    화면이 시계 차이를 걷는다)와 `data-sig`(JSON — `kind`·`sub`·`turn` 은 지금 줄 `nl` 값, 나머지는 `transcript.signal`).
+    뿌리에 두는 까닭은 `.sc-mid` 지문에 들면 새 줄마다 바닥 카드 노드가 갈려서다. 도장에도 넣지 않는다 — 시계가 들면 기다리는
+    요청이 바뀐 것 없이 깬다. 세션이 없는 조각도 싣는다 — 화면은 뿌리 속성을 덮어쓸 뿐 지우지 않아, 빠뜨리면 앞 신호가 남는다.
+    깨우는 중과 다음 회차 뜨는 중의 `row` 는 그 일의 시작(`nl["at"]`)이다. `now` 는 epoch 초."""
+    kind = nl["kind"]
+    s = transcript.signal(rows, subs)
+    if kind in _NOT_UP:
+        s["tools"] = []
+        s.pop("subs", None)
+    if kind in ("waking", "relay"):
+        s["row"] = nl.get("at")
+    sig = {"kind": kind, "sub": nl.get("sub") or "", "turn": nl.get("turn_t0"), **s}
+    return (f' data-now="{int(now * 1000)}"'
+            f' data-sig="{ui.esc(json.dumps(sig, ensure_ascii=False, separators=(",", ":")))}"')
+
+
 def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in="", registry=_READ, reg_err="",
                     can_wait=True, path_for=transcript.path_for, tail=transcript.tail_rows,
                     is_console=None, now=None):
@@ -2749,8 +2774,8 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     mid = render_mid(conn, nl, prow=v["prow"], now=now, keys=keys,
                      killdata=kill_data(rows, chats, nl, sessionctl.has_gate(sid)), late=v["late"])
     on = nl["kind"] != "gone"
-    sub = render_sub(transcript.subagents(path) if path and on else [], keys,
-                     sl=statusline_of(sid) if on else None)
+    subs = transcript.subagents(path) if path and on else []
+    sub = render_sub(subs, keys, sl=statusline_of(sid) if on else None)
     sent = max((_local_dt(c["created"]).timestamp() for c in chats if _local_dt(c["created"])), default=0.0)
     since = int(now - sent) if sent else 10 ** 6
     # 꺼진 세션의 패널도 기다린다(합격 측정 D3) — 다른 패널·기기가 깨운 행(waking·held·sent·failed)이 지켜보는 패널에 1초 안에
@@ -2760,5 +2785,5 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     words = {s: _status_word(_reg_of(reg_rows, s, r.get("bg_id") or "")) for s, r in pairs}
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(v["st"])}" data-block="{ui.esc(nl["kind"])}" '
                  f'data-live="{int(v["live"])}" data-asked="{int(v["asked"])}" data-wait="{wait}" data-sent="{since}" '
-                 f'data-sessions="{ui.esc(json.dumps(words, ensure_ascii=False))}">'
+                 f'data-sessions="{ui.esc(json.dumps(words, ensure_ascii=False))}"{sig_attrs(nl, rows, subs, now)}>'
                  f'{head}<div class="sc-log" role="log" aria-live="off">{"".join(log)}</div>{mid}{sub}</div>')

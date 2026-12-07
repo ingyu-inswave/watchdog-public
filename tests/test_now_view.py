@@ -389,7 +389,7 @@ def test_now_js_first_row_waits_past_empty_or_waiting_fragment():
 def _run_row(iid, *, kind="work", bg="abcd1234"):
     return {"iid": iid, "title": f"아주 긴 제목 {iid} " * 6, "free": False, "now": "run", "kind": kind, "bg8": bg[:8],
             "n": 1, "gen": 1, "sstatus": "조용함 18분째" if kind == "quiet" else "일하는 중", "cost": "$1.0", "run": "5분째",
-            "member_ids": [iid], "bucket": "run", "next": [],
+            "member_ids": [iid], "bucket": "run", "next": [], "session": {"group": "work", "kind": kind},
             "action": {"kind": "terminal", "label": "터미널", "iid": iid, "bg": bg, "rid": None, "report": None,
                        "report_iid": None, "dec_iid": None}}
 
@@ -424,7 +424,33 @@ def test_run_rows_are_rowpanel_rows():
     assert "<a " not in vis and "<button" not in vis and "<form" not in vis
     assert "대화 보기" in acts and "터미널" not in acts and "이슈 열기" in acts
     assert '<span class="nw-k st-ok">세션 돎</span>' in vis and "1회차" in vis and "일하는 중" in vis
-    assert "progress_activity" in vis and "nw-ic st-ok" in vis
+    assert _mark(vis) == "mk ok" and "progress_activity" not in vis
+
+
+def _mark(h):
+    import re
+    (cls,) = re.findall(r'<span class="nw-ic"><i class="([^"]*)" aria-hidden="true"></i></span>', h)
+    return cls
+
+
+def test_run_row_mark_tells_alive_quiet_and_old():
+    """머리 아이콘은 움직이지 않는 상태 점(이슈 #20026 판단 16) — 도는 고리 그림이 선 채면 고장으로 읽힌다. 글은 그대로다."""
+    def one(row, **kw):
+        return now_view.render_cards(_m(run=[row], **kw), token="T").split('<div class="rp-acts" hidden>')[0]
+    assert _mark(one(_run_row(1))) == "mk ok"
+    assert _mark(one(_run_row(1, kind="quiet"))) == "mk ink open" and "세션 돎" in one(_run_row(1, kind="quiet"))
+    for kind in ("work", "quiet"):
+        assert _mark(one(_run_row(1, kind=kind), old=True)) == "mk open"
+    unknown = {**_run_row(1), "session": {"group": "unknown", "kind": "registry"}}
+    assert _mark(one(unknown)) == "mk open"                         # 살았는지 못 물어본 행에 초록을 달지 않는다
+
+
+def test_free_row_mark_is_quiet_only_when_all_are():
+    def free(*kinds, **kw):
+        rows = [{"bg8": f"aaaa111{i}", "title": "물음", "session": {"group": "work", "kind": k}} for i, k in enumerate(kinds)]
+        return _mark(now_view.render_cards(_m(free=rows, **kw), token="T"))
+    assert free("quiet", "working") == "mk ok" and free("quiet", "quiet") == "mk ink open"
+    assert free("working", old=True) == "mk open"
 
 
 def test_free_sessions_one_line_row():

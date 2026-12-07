@@ -229,7 +229,13 @@ def _run_tail(r):
     return " · ".join(parts)
 
 
-def _run_row(r, token):
+def _run_mark(rows, old):
+    """돌고 있음 행의 머리 점(`sl.mark`) — 상태를 못 물어본 세션(`unknown`)은 일하는 중으로 세지 않는다."""
+    ss = [r.get("session") or {} for r in rows]
+    return f'<span class="nw-ic">{sl.mark([s.get("kind") for s in ss if s.get("group") == "work"], old)}</span>'
+
+
+def _run_row(r, token, old=False):
     """돌고 있음 행 하나 — 공용 두 줄 행(`rowpanel.row`). 판 줄 대화 보기 · 이슈 열기, 판 덧줄은 사슬 긴 꼴."""
     lines = _line(_talk_href(r), ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
     if r.get("iid") is not None:
@@ -241,12 +247,12 @@ def _run_row(r, token):
         attrs = f' data-iid="{int(r["iid"])}"' + attrs + flow_view.swipe_go_attrs(r["iid"], _talk_href(r))
     key = f'run-{int(r["iid"])}' if r.get("iid") is not None else f'run-bg-{r.get("bg8") or ""}'
     info = chain_html(nxt).split('<div class="nw-next">')[0]
-    return rowpanel.row(key=key, icon="", icon_html=f'<span class="nw-ic st-ok">{ui.icon("progress_activity")}</span>',
+    return rowpanel.row(key=key, icon="", icon_html=_run_mark([r], old),
                         title_html=_run_title(r), tail_html=_run_tail(r), acts_html=rowpanel.acts(lines, ""),
                         info_html=info, attrs=attrs)
 
 
-def _free_row(free):
+def _free_row(free, old=False):
     """이슈 없는 세션 한 줄 행 — 「이슈 없는 세션 n — 이름 · … 외 k」, 판 줄은 세션마다 세션 목록 자리."""
     if not free:
         return ""
@@ -255,7 +261,7 @@ def _free_row(free):
     more = f" 외 {len(names) - _FREE_NAMES}" if len(names) > _FREE_NAMES else ""
     lines = "".join(_line("/sessions?s=" + urllib.parse.quote(r.get("bg8") or "", safe=""), ui.icon("forum"), n)
                     for r, n in zip(free, names))
-    return rowpanel.row1(key="run-free", icon_html=f'<span class="nw-ic st-ok">{ui.icon("progress_activity")}</span>',
+    return rowpanel.row1(key="run-free", icon_html=_run_mark(free, old),
                          title_html=ui.esc(f"이슈 없는 세션 {len(free)} — {shown}{more}"),
                          acts_html=rowpanel.acts(lines, ""))
 
@@ -344,7 +350,8 @@ def render_cards(m, *, token):
     elif sess == "ok":
         run, free = m.get("run") or [], m.get("free") or []
         head += f' <span class="nw-cnt">{len(run) + len(free)}</span>'
-        rows = "".join(_run_row(r, token) for r in run) + _free_row(free)
+        old = bool(m.get("old"))
+        rows = "".join(_run_row(r, token, old) for r in run) + _free_row(free, old)
         body += rows or ('<p class="nw-empty">도는 세션이 없다</p>'
                          f'<a class="nw-link" href="{ui.addr("/delegate")}">{ui.icon("outbox")} 맡길 거리 고르기</a>')
     resv = _resv_sect(m.get("resv") or []) if sess == "ok" else ""

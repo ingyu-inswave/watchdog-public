@@ -539,7 +539,7 @@ def _lock_now(lock):
     label, text = LOCK_NOW[lock]
     ic = ui.icon("stop_circle") if lock == "expired" else ""
     kind = "gone" if lock == "expired" else "none"
-    return (f'<div class="now" role="status" aria-live="polite" data-kind="{kind}"><span class="k idle">{ic}{label}</span>'
+    return (f'<div class="now" data-kind="{kind}"><span class="k idle">{ic}{label}</span>'
             f'<span class="d"><span class="txt">{ui.esc(text)}</span></span></div>')
 
 
@@ -584,13 +584,14 @@ def _sheet(view, threads, recv):
             f'<h3>{SHEET_OPEN}</h3><div class="op">{full}</div>')
 
 
-def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys):
+def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys, subs=()):
     """받는 세션 쪽 바닥 조각(판정 C4) — 머리 칸(`.sc-headx`)·지금 줄 자리(`.sc-mid`)·서브에이전트 줄(`.sc-subx`)·받는 세션
     칩(`.sc-whox`, #2291)·시트 몸통(`.sc-sheetx`)·탭 상태(`.sc-tabx`). 패널 JS 가 각 자리로 옮긴다.
 
     `view` 는 받는 세션의 `sessionchat.session_view(full=True)` 값(없으면 None), `threads` 는 `build` 의 실, `recv` 는 받는
     세션 sid, `lock` 은 `""`·`"none"`(받을 세션 없음)·`"expired"`(보관 지난 회차를 고름 — 판단 26), `relay` 는 인계 중
-    지금 줄 값(`{"n": …}`, Task 9) 또는 None, `keys` 는 `render_items` 와 나눠 쓰는 `_Keys`. 아무것도 쓰지 않는다."""
+    지금 줄 값(`{"n": …}`, Task 9) 또는 None, `keys` 는 `render_items` 와 나눠 쓰는 `_Keys`, `subs` 는 받는 세션의 안 끝난 하위
+    작업(`transcript.subagents` — 뿌리의 신호 속성과 한 번 읽어 나눠 쓴다). 아무것도 쓰지 않는다."""
     th = next((t for t in reversed(threads or []) if recv and t.get("sid") == recv), None)
     if view is None or lock in LOCK_NOW:
         head = sessionchat.render_head("", "", keys)
@@ -608,10 +609,8 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
             killdata=sessionchat.kill_data(view.get("rows") or [], view.get("chats") or [], nl,
                                            sessionctl.has_gate(recv)),
             late=view.get("late"))
-        path = view.get("path")
         on = nl["kind"] != "gone"
-        sub = sessionchat.render_sub(transcript.subagents(path) if path and on else [], keys,
-                                     sl=sessionchat.statusline_of(recv) if on else None)
+        sub = sessionchat.render_sub(subs, keys, sl=sessionchat.statusline_of(recv) if on else None)
         kind = nl["kind"]
     who = _who_piece(th, keys)
     sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
@@ -879,9 +878,19 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
                                f'<div class="h">{ui.icon("priority_high")}{sessionchat.ASK_FAIL[0]}</div>'
                                f'<div class="meta"{raw}>{sessionchat.ASK_FAIL[1]}</div>', ' role="alert"'))
     lock = lock or ("" if view is not None else "none")
-    dock = render_dock_pieces(conn, view, iid=iid, threads=f["threads"], recv=recv, lock=lock, relay=now_relay, now=now,
-                              keys=keys)
     block = {"none": "none", "expired": "gone"}.get(lock) or ("relay" if now_relay else view["nl"]["kind"])
+    subs = transcript.subagents(view["path"]) if block not in ("none", "gone") and view.get("path") else []
+    dock = render_dock_pieces(conn, view, iid=iid, threads=f["threads"], recv=recv, lock=lock, relay=now_relay, now=now,
+                              keys=keys, subs=subs)
+    # 잠긴 조각(받을 세션 없음·보관 지남)은 종류만 싣는다. 인계 중의 시작은 잠금을 건 때다
+    if lock:
+        nl, rows = {"kind": block}, []
+    elif now_relay:
+        started = transcript._local_epoch(now_relay["lease"]["started"])
+        nl, rows = {"kind": block, "at": None if started is None else int(started * 1000)}, view["rows"]
+    else:
+        nl, rows = view["nl"], view["rows"]
+    sig = sessionchat.sig_attrs(nl, rows, subs, now)
     th = next((t for t in reversed(f["threads"] or []) if recv and t.get("sid") == recv), None)
     ph = dock_ph(view, th, lock, now_relay)
     ph_n = dock_ph(view, th, lock, now_relay, short=True)
@@ -893,7 +902,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     wait = int(bool(can_wait))
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
-                 f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}">'
+                 f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}"{sig}>'
                  f'{dock}<div class="sc-log" role="log" aria-live="off">{"".join(items)}</div></div>')
 
 
@@ -1231,8 +1240,9 @@ def _bar_html(iid, title):
             f'{ui.icon("chevron_left")}</a>'
             f'<a class="tk-tt" href="{ui.base()}/issues/{iid}" title="{MENU_INFO}">'
             f'<span class="tk-tt1">{ui.esc(title)}</span>'
-            f'<span class="tk-subt"><i class="tk-dot idle" aria-hidden="true"></i>'
-            f'<span class="tk-subw">불러오는 중 · #{iid}</span></span></a>'
+            # 점과 부제는 처음 값(불러오는 중 — 흐린 빈 고리)이고 그 뒤는 페이지 JS 의 판정이 쓴다(이슈 #20026)
+            f'<span class="tk-subt"><i class="tk-dot mk open" aria-hidden="true"></i>'
+            f'<span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span></span></span></a>'
             f'<button type="button" class="tk-more" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" aria-haspopup="menu" '
             f'aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
 
@@ -1438,6 +1448,8 @@ def render_page(token, iid, *, session="", agents, registry):
             + 'data-no-ptr>'
             f'{_theme_boot()}{head}{_dec_html(iid, ndec, len(drows), len(drows) - ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
-            f'<script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>{tl_js}</div>')
+            # 상태의 첫 낱말이 바뀐 것을 읽어 주는 칸(이슈 #20026) — 알림 영역은 글이 바뀌기 전부터 문서에 있어야 읽힌다
+            '<div class="sc-live" role="status"></div>'
+            f'<script>{ui.BUSY_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

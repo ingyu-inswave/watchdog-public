@@ -141,3 +141,85 @@ def test_tool_open_before_process_end_is_not_running_after_the_session_is_back()
                                    )["name"] == "Read"
     done = transcript.turns([td.turn_user("일", "p1", ts=T(1)), BASH, td.tool_result("b", ts=T(5)), td.cost_state()])
     assert done[-1]["entries"][1]["end_ts"] == T(5)
+
+
+# ── 조각 뿌리에 싣는 신호(#20026 decisions 4.3·10절 1·2) ─────────────────────────
+def _at(s):
+    return 1790734800000 + s * 1000            # T(s) 의 epoch ms
+
+
+def test_open_tools_keeps_the_earlier_one_when_the_later_one_ends_first():
+    """둘을 함께 부르고 나중 것이 먼저 끝난 기록 — `open_tool_at` 은 마지막 하나만 봐 「도는 도구 없음」이고(카드·권한 판정이 그
+    뜻에 기댄다), `open_tools` 는 먼저 것을 남긴다."""
+    both = [td.turn_user("일", "p1", ts=T(1)), BASH, td.tool_use("Read", "r", {"file_path": "/a"}, ts=T(4))]
+    assert transcript.open_tools(both) == [
+        {"id": "b", "name": "Bash", "input": {"command": "sleep 8"}, "ts": T(3)},
+        {"id": "r", "name": "Read", "input": {"file_path": "/a"}, "ts": T(4)}]
+    later_done = both + [td.tool_result("r", ts=T(5))]
+    assert [t["id"] for t in transcript.open_tools(later_done)] == ["b"]
+    assert transcript.open_tool_at(later_done) is None
+    assert transcript.open_tools(later_done + [td.tool_result("b", ts=T(9))]) == []
+
+
+def test_open_tools_drops_tools_before_process_end_and_reads_sidechain_rows():
+    dead, later = _resumed_dead_tool_rows()
+    assert transcript.open_tools(dead) == [] and transcript.open_tools(dead + later) == []
+    assert [t["id"] for t in transcript.open_tools(dead + [td.tool_use("Read", "r", ts=T(41))])] == ["r"]
+    side = [dict(BASH, isSidechain=True)]
+    assert transcript.open_tools(side) == [] and [t["id"] for t in transcript.open_tools(side, sidechain=True)] == ["b"]
+
+
+def test_signal_of_an_open_turn_and_of_a_closed_one():
+    rows = [td.turn_user("일", "p1", ts=T(1)), BASH]
+    assert transcript.signal(rows, []) == {"row": _at(3), "ended": None,
+                                           "tools": [{"id": "b", "name": "Bash", "t0": _at(3)}]}
+    done = rows + [td.tool_result("b", ts=T(6)), td.answer("끝", ts=T(7)), td.turn_end(ts=T(8))]
+    assert transcript.signal(done, []) == {"row": _at(8), "ended": _at(8), "tools": []}
+    assert transcript.signal(done + [td.turn_user("다음", "p2", ts=T(20))], [])["ended"] is None
+    assert transcript.signal([], []) == {"row": None, "ended": None, "tools": []}
+
+
+def test_signal_drops_the_open_tool_of_a_cut_turn():
+    """끊긴 턴의 결과 없는 도구는 도는 도구가 아니다 — 실으면 새 턴이 도는 내내 「Bash 119분」으로 남고, 10분 안의 것이면 조용한 세션이
+    초록 점에 머문다(머지 전 리뷰). 같은 `promptId` 로 갈린 턴(`!` 명령)의 도구와 함께 부른 도구는 남는다."""
+    def ids(rows):
+        return [t["id"] for t in transcript.signal(rows, [])["tools"]]
+    head = [dict(td.turn_user("일", "p1", ts=T(1)), promptId="p1"), BASH]
+    esc = {"type": "user", "timestamp": T(5), "uuid": "esc-1",
+           "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
+    nxt = [dict(td.turn_user("다음", "p2", ts=T(6)), promptId="p2"), td.answer("본다", ts=T(7))]
+    read = td.tool_use("Read", "r", ts=T(8))
+    assert ids(head) == ["b"]
+    assert ids(head + [esc]) == [] and ids(head + [esc] + nxt) == [] and ids(head + [esc] + nxt + [read]) == ["r"]
+    assert ids(head + nxt) == [] and ids(head + nxt + [read]) == ["r"]
+    bang = [{"type": "user", "timestamp": T(5), "uuid": "bo", "promptId": "p1", "turnPromptId": "p1b",
+             "message": {"role": "user", "content": "<bash-stdout>ok</bash-stdout>"}}]
+    assert len(transcript.turns(head + bang)) == 2 and ids(head + bang) == ["b"]
+    assert ids(head + [read]) == ["b", "r"] and ids(head + [read, td.tool_result("r", ts=T(9))]) == ["b"]
+
+
+def test_signal_row_is_the_latest_row_the_session_itself_wrote():
+    """큐에 글이 들어온 행과 부속 행은 본 세션이 움직인 것이 아니다 — 세면 멈춘 세션에 글을 보낼 때마다 살아 보인다. 큐 글
+    첨부는 보낸 때의 시각을 달고 늦게 쓰여 파일의 마지막 행이 아니라 가장 늦은 시각이다."""
+    rows = [td.turn_user("일", "p1", ts=T(1)), td.answer("말", ts=T(30))]
+    assert transcript.signal(rows + [td.queue_op("enqueue", "글", ts=T(50))], [])["row"] == _at(30)
+    assert transcript.signal(rows + [dict(td.answer("부속", ts=T(50)), isSidechain=True)], [])["row"] == _at(30)
+    assert transcript.signal(rows + [td.queued("글", ts=T(5))], [])["row"] == _at(30)
+
+
+def test_signal_subs_counts_all_and_takes_the_most_recent_writer(tmp_path):
+    main = tmp_path / f"{td.SID}.jsonl"
+    main.write_text(td.lines([td.answer("x")]))
+    a1 = td.subagent(tmp_path, td.SID, "a1", [td.tool_use("Read", "s0", ts=T(2))], desc="옛것")
+    a2 = td.subagent(tmp_path, td.SID, "a2", [td.tool_use("Bash", "s1", ts=T(4)), td.tool_use("Read", "s2", ts=T(5)),
+                                              td.tool_result("s2", ts=T(6))], desc="새것")
+    td.subagent(tmp_path, td.SID, "a3", [td.answer("끝")], finished=True)
+    os.utime(a1, (1790734802, 1790734802))
+    os.utime(a2, (1790734806.5, 1790734806.5))
+    subs = transcript.subagents(str(main))
+    # 하위 작업도 둘을 함께 부르면 먼저 것이 남는다 — 「도는 도구 없음」이면 60초 뒤 조용함으로 잘못 떨어진다
+    assert transcript.signal([], subs)["subs"] == {"n": 2, "sig": 1790734806500, "tool": {"name": "Bash", "t0": _at(4)}}
+    assert subs[0]["tool"] is None                                   # 하위 작업 줄이 읽는 값은 그대로다
+    with open(a2, "a") as f:
+        f.write(td.lines([dict(td.tool_result("s1", ts=T(9)), isSidechain=True)]))
+    assert transcript.signal([], transcript.subagents(str(main)))["subs"]["tool"] is None

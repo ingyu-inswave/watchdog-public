@@ -769,7 +769,7 @@ body:has(#sessionchat.talk){--colcap:none}
    줄은 숨는다(그 글은 부제와 ⋮ 메뉴 아래 줄이 진다). 숨지 않는 것 — 질문 카드·권한 요청, 끄기 확인 칸, 「멈추는 중」 두 단추 줄,
    [다시 받기]가 있는 끊김 줄. 넓은 창은 새 조각을 모두 숨겨 옛 꼴 그대로다. 보내기 길게 누르기 메뉴와 「/」 목록은 모든 폭이다.
    뜬 칸(⋮ 메뉴·글자 크기 칸·테마 메뉴)은 머리 줄 높이 `--hdh`(JS 가 잰다 — 제목이 두 줄이면 자란다) 아래에 선다 */
-#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,#sessionchat.talk>.tk-menu,
+#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,#sessionchat.talk>.tk-menu,#sessionchat.talk .tk-tail,
 #sessionchat.talk .sc-form .tk-plus,#sessionchat.talk .sc-form .tk-drawer{display:none}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   #sessionchat.talk>.hd{height:auto;min-height:56px;padding:4px 4px 4px 0;gap:2px}
@@ -784,12 +784,24 @@ body:has(#sessionchat.talk){--colcap:none}
     min-height:var(--tap);padding:2px 0;color:var(--text);text-decoration:none}
   #sessionchat.talk .tk-tt1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;
     overflow-wrap:anywhere;font-size:15px;line-height:1.3;font-weight:var(--w-strong)}
-  #sessionchat.talk .tk-subt{display:flex;align-items:center;gap:6px;min-width:0;font-size:var(--fs-meta);line-height:1.4;color:var(--muted)}
-  #sessionchat.talk .tk-subw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
-  #sessionchat.talk .tk-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
-  #sessionchat.talk .tk-dot.ok{background:var(--ok)}
-  #sessionchat.talk .tk-dot.warn{background:var(--warn)}
-  #sessionchat.talk .tk-dot.bad{background:var(--danger)}
+  #sessionchat.talk .tk-subt{display:flex;align-items:center;gap:8px;min-width:0;font-size:var(--fs-meta);line-height:1.4;color:var(--muted)}
+  /* 한 줄 높이만 보이는 감는 줄 — 「컨텍스트 N%」(`.cx`)가 안 들어가면 둘째 줄로 감겨 통째로 안 보인다(이슈 20026 판단 20). 말줄임이면
+     「컨텍스트 2…」로 잘려 틀린 수로 읽혔다. 값은 ⋮ 메뉴에도 있다 */
+  #sessionchat.talk .tk-subw{flex:1 1 auto;min-width:0;display:flex;flex-wrap:wrap;height:1.4em;overflow:hidden;font-variant-numeric:tabular-nums}
+  #sessionchat.talk .tk-subw .s1{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #sessionchat.talk .tk-subw .cx{white-space:pre}
+  #sessionchat.talk .tk-subw b{font-weight:var(--w-strong)}
+  #sessionchat.talk .tk-subw b.ok{color:var(--ok)}
+  #sessionchat.talk .tk-subw b.warn{color:var(--warn)}
+  #sessionchat.talk .tk-subw b.ink{color:var(--text)}
+  /* 흐름 끝줄(이슈 20026) — 다음 줄이 올 자리에 상태 점과 글. 도구 줄과 같은 칸(16px · 글)·높이이고 흐름 아래 여백도 여기로 옮겨, 도구 줄이
+     그 자리를 이어받아도 흐름이 튀지 않는다 */
+  #sessionchat.talk .tk-tail:not([hidden]){display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:center;
+    min-height:max(var(--hit,0px),calc(var(--zk,1px) * 24));margin-bottom:calc(var(--zk,1px) * 8);padding:0 16px;
+    font-size:var(--fs-meta);line-height:1.5;color:var(--muted)}
+  #sessionchat.talk .tk-tail.tk-q{color:var(--text)}
+  #sessionchat.talk .tk-tail .ic{display:flex;justify-content:center}
+  #sessionchat.talk>.sc-body .sc-log:has(+.tk-tail:not([hidden])){padding-bottom:0}
   /* ⋮ 메뉴 — 머리 줄 아래 오른쪽. 항목은 누르는 자리 `--tap`, 오른쪽 흐린 글이 지금 값이다. 아래 줄은 모델·사용량(단추 아님) */
   #sessionchat.talk>.tk-menu{display:flex;flex-direction:column;position:absolute;top:var(--hdh,56px);right:8px;z-index:13;
     box-sizing:border-box;min-width:240px;max-width:calc(100% - 16px);padding:4px;background:var(--surface);

@@ -21,11 +21,13 @@ import ui
 PAGE = 30                          # 「그 밖」 묶음의 한 쪽 줄 수
 RANK = {g: k for k, (g, _w, _h) in enumerate(sessionlist.GROUP_HEAD)}      # wait → work → unknown → ended
 
-# 판단 66 — 묶음 → (상태 낱말, 아이콘 이름, 색 토큰). 아이콘은 `assets/msr-icons.txt` 보유분만 쓴다.
+# 판단 66 — 묶음 → (상태 낱말, 아이콘 이름, 색 토큰). 아이콘은 `assets/msr-icons.txt` 보유분만 쓴다. 일하는 중은 아이콘 대신
+# 상태 점이다(`sessionlist.mark`, 이슈 #20026) — 조용하면 낱말도 `QUIET_WORD` 다.
 GROUP_WORD = {"wait": ("나를 기다림", "contact_support", "--warn"),
-              "work": ("일하는 중", "progress_activity", "--ok"),
+              "work": ("일하는 중", "", "--ok"),
               "unknown": ("상태 모름", "remove", "--muted"),
               "ended": ("끝남", "check_circle", "--ok")}
+QUIET_WORD = "조용함"
 
 
 class TalkRow(NamedTuple):
@@ -61,6 +63,15 @@ def verdicts_of(sl_rows):
             continue
         if iid not in out or RANK.get(g, len(RANK)) < RANK.get(out[iid], len(RANK)):
             out[iid] = g
+    return out
+
+
+def work_kinds(sl_rows):
+    """세션 목록 행 → {이슈 번호: [일하는 중 세션의 판정 종류]} — 조용함은 세션 목록의 판정(15분)을 그대로 읽는다(이슈 #20026)."""
+    out = {}
+    for r in sl_rows:
+        if r.get("iid") is not None and r.get("group") == "work":
+            out.setdefault(r["iid"], []).append(r.get("kind"))
     return out
 
 
@@ -180,12 +191,18 @@ def _load(now):
     return [r for r in sl_rows if not r.get("flow_only")], stale
 
 
-def _row_html(r, *, now=None):
+def _row_html(r, kinds=(), stale=False, *, now=None):
+    """줄 하나. `kinds` 는 이 이슈의 일하는 중 세션들의 판정 종류(`work_kinds`), `stale` 은 세션 목록이 낡은 값인가."""
     word, icon, _tone = GROUP_WORD.get(r.group, GROUP_WORD["ended"])
+    head, cls = ui.icon(icon) if icon else "", ""
+    if r.group == "work":
+        quiet = bool(kinds) and all(k == "quiet" for k in kinds)
+        word = QUIET_WORD if quiet else word
+        head, cls = sessionlist.mark(kinds, stale), " tl-old" if stale else " tl-quiet" if quiet else ""
     mine = f'<span class="tl-s">나: {ui.esc(r.mine)}</span>' if r.mine else ""
-    return (f'<a class="tl-row tl-g-{r.group}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
+    return (f'<a class="tl-row tl-g-{r.group}{cls}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
             f' data-tl-info="{ui.base()}/issues/{r.iid}">'
-            f'<span class="tl-ic">{ui.icon(icon)}</span>'
+            f'<span class="tl-ic">{head}</span>'
             f'<span class="tl-t"><b class="tl-id">#{r.iid}</b> {ui.esc(r.title)}</span>'
             f'<span class="tl-m"><span class="tl-k">{ui.esc(word)}</span> · 세션 {r.n} · {ui.ts(r.last, now=now)}</span>'
             f'{mine}</a>')
@@ -314,8 +331,10 @@ def render_list(q, *, now=None):
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
         return ui.alert("대화 목록을 만들 수 없다", str(e) or e.__class__.__name__)
 
+    kinds = work_kinds(sl_rows)
+
     def cell(r):
-        return _row_html(r, now=now)
+        return _row_html(r, kinds.get(r.iid, ()), bool(stale), now=now)
     rest = [r for r in rs if r.group not in ("wait", "work")]
     chunk = rest[pg * PAGE:(pg + 1) * PAGE]
     left = len(rest) - (pg + 1) * PAGE

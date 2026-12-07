@@ -288,15 +288,12 @@ def card_tool(rows):
     return None if t else late_card(rows)
 
 
-def open_tool_at(rows, sidechain=False):
-    """`_open_tool` 의 짝짓기에 시각을 더한다 — 결과 없는 마지막 tool_use 의 `{id, name, input, ts}` 또는 None.
-    서브에이전트 기록은 모든 행이 `isSidechain` 이라 `sidechain=True` 면 부속 행도 본다(`_wanted` 대신 user·assistant).
-    프로세스 끝 행(`PROCESS_END`) 앞에서 열린 tool_use 는 끊긴 도구다 — 이어 띄운 세션은 첫 글을 읽을 때에야 그 도구의 가짜
-    결과를 쓰므로, 그 사이 등록부에 다시 선 세션의 지금 줄에 끈 도구가 되살아나면 안 된다(D7, R13 과 같은 규칙)."""
-    done, last = set(), None
+def _tool_uses(rows, sidechain):
+    """→ (파일 순서의 tool_use `[{id, name, input, ts}]`, 결과가 온 id 들). 행을 고르는 규칙은 `open_tool_at` 글에 있다."""
+    done, uses = set(), []
     for r in rows:
         if not sidechain and isinstance(r, dict) and r.get("type") == PROCESS_END:
-            last = None
+            uses.clear()
             continue
         if sidechain:
             if not (isinstance(r, dict) and r.get("type") in ("user", "assistant")):
@@ -306,9 +303,26 @@ def open_tool_at(rows, sidechain=False):
         for b in _blocks(r, "tool_result"):
             done.add(b.get("tool_use_id"))
         for b in _blocks(r, "tool_use"):
-            last = {"id": b.get("id"), "name": str(b.get("name") or ""), "input": b.get("input") or {},
-                    "ts": str(r.get("timestamp") or "")}
-    return last if last and last["id"] not in done else None
+            uses.append({"id": b.get("id"), "name": str(b.get("name") or ""), "input": b.get("input") or {},
+                         "ts": str(r.get("timestamp") or "")})
+    return uses, done
+
+
+def open_tool_at(rows, sidechain=False):
+    """`_open_tool` 의 짝짓기에 시각을 더한다 — 결과 없는 마지막 tool_use 의 `{id, name, input, ts}` 또는 None.
+    서브에이전트 기록은 모든 행이 `isSidechain` 이라 `sidechain=True` 면 부속 행도 본다(`_wanted` 대신 user·assistant).
+    프로세스 끝 행(`PROCESS_END`) 앞에서 열린 tool_use 는 끊긴 도구다 — 이어 띄운 세션은 첫 글을 읽을 때에야 그 도구의 가짜
+    결과를 쓰므로, 그 사이 등록부에 다시 선 세션의 지금 줄에 끈 도구가 되살아나면 안 된다(D7, R13 과 같은 규칙)."""
+    uses, done = _tool_uses(rows, sidechain)
+    return uses[-1] if uses and uses[-1]["id"] not in done else None
+
+
+def open_tools(rows, sidechain=False):
+    """결과 없는 tool_use 전부 `[{id, name, input, ts}]`, 오래된 것부터(이슈 #20026). 행을 고르는 규칙은 `open_tool_at` 과 같다.
+    그쪽은 마지막 하나만 봐, 둘을 함께 부르고 나중 것이 먼저 끝나면 도구가 도는데도 None 이다 — 카드·권한 판정이 그 뜻에
+    기대므로 합치지 않는다."""
+    uses, done = _tool_uses(rows, sidechain)
+    return [t for t in uses if t["id"] not in done]
 
 
 GIST_MAX = 300
@@ -1016,6 +1030,29 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
     return K("shell" if st == "shell" else "unknown")
 
 
+def signal(rows, subs):
+    """세션이 마지막으로 움직인 때와 지금 기다리는 것 — 사실만 싣고 「조용함」 판정은 화면이 한다(이슈 #20026). 문턱은 새 줄 없이
+    시간만 흘러도 넘어가 서버가 판정하면 늦는다.
+    → `{row, ended, tools}` 에 안 끝난 하위 작업(`subs` — `subagents(path)` 결과)이 있을 때만 `subs`. 시각은 epoch 밀리초 또는 None.
+    `row` 는 본 세션이 쓴 행(`_wanted`)의 가장 늦은 시각이다. 큐에 글이 들어온 행은 세지 않는다 — 세면 멈춘 세션에 글을 보낼
+    때마다 살아 보인다. 파일의 마지막 행이 아닌 것은 큐 글 첨부가 보낸 때의 시각을 달고 늦게 쓰여서다(실측 2026-12-07, 기록
+    400개에서 60초 넘게 되돌아간 행 17). `ended` 는 마지막 턴이 닫힌 시각(열려 있으면 None), `tools` 는 열린 도구 전부인데
+    끝난 턴의 것은 뺀다 — Esc 로 끊겼거나 다른 프롬프트에 밀린 턴의 도구는 결과가 영영 안 와, 실으면 가장 오래 도는 도구로 남는다.
+    `subs` 의 `sig`·`tool` 은 가장 최근에 쓴 하위 작업 것이고 `tool` 은 그 안에서 가장 오래 도는 도구다."""
+    ts = turns(rows)
+    last = ts[-1] if ts else None
+    cut = {e["id"] for t in ts if t["end"] or t["superseded"] or t["proc_end"] for e in t["entries"] if e["t"] == "tool"}
+    out = {"row": _ms(max((str(r["timestamp"]) for r in rows if _wanted(r) and r.get("timestamp")), default="")),
+           "ended": _ms(last["end"]["ts"]) if last and last["end"] else None,
+           "tools": [{"id": t["id"], "name": t["name"], "t0": _ms(t["ts"])} for t in open_tools(rows) if t["id"] not in cut]}
+    if subs:
+        s = max(subs, key=lambda x: x["mtime"])
+        t = s["tools"][0] if s["tools"] else None
+        out["subs"] = {"n": len(subs), "sig": int(round(s["mtime"] * 1000)),
+                       "tool": {"name": t["name"], "t0": _ms(t["ts"])} if t else None}
+    return out
+
+
 SUB_TAIL_BYTES = 64 * 1024
 _META_MEMO = {}                    # (meta 경로, mtime_ns) → meta dict. 끝난 meta 는 안 바뀐다.
 _META_MEMO_MAX = 4096
@@ -1056,8 +1093,9 @@ def _unfinished(path):
 
 
 def subagents(path):
-    """세션이 띄워 아직 안 끝난 배경 서브에이전트 → `[{id, desc, tool, mtime}]`, 짝 기록 mtime 새것부터.
-    `tool` 은 그 기록 꼬리(`SUB_TAIL_BYTES`)의 도는 도구(`open_tool_at`)이고 없으면 None. 읽기만 한다."""
+    """세션이 띄워 아직 안 끝난 배경 서브에이전트 → `[{id, desc, tool, tools, mtime}]`, 짝 기록 mtime 새것부터.
+    `tool` 은 그 기록 꼬리(`SUB_TAIL_BYTES`)의 도는 도구(`open_tool_at`)이고 없으면 None, `tools` 는 도는 도구 전부
+    (`open_tools`, `signal` 이 읽는다). 읽기만 한다."""
     out = []
     for aid, meta, jp in _unfinished(path):
         desc = str(meta.get("description") or meta.get("agentType") or "")
@@ -1069,10 +1107,11 @@ def subagents(path):
                 mt = os.stat(jp[:-len(".jsonl")] + ".meta.json").st_mtime
             except OSError:
                 continue
-            out.append({"id": aid, "desc": desc, "tool": None, "mtime": mt})
+            out.append({"id": aid, "desc": desc, "tool": None, "tools": [], "mtime": mt})
             continue
-        out.append({"id": aid, "desc": desc,
-                    "tool": open_tool_at(tail_rows(jp, SUB_TAIL_BYTES), sidechain=True), "mtime": mt})
+        rows = tail_rows(jp, SUB_TAIL_BYTES)
+        out.append({"id": aid, "desc": desc, "tool": open_tool_at(rows, sidechain=True),
+                    "tools": open_tools(rows, sidechain=True), "mtime": mt})
     return sorted(out, key=lambda s: s["mtime"], reverse=True)
 
 

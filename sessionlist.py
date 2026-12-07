@@ -200,6 +200,7 @@ class Signals(NamedTuple):
     last_at: object = None   # 잡 타임라인 마지막 줄 시각(지역 시각 datetime) — 조용함 판정과 같은 근거, 못 읽으면 None
     limit_resets: str = ""   # 마지막 assistant 줄이 계정 한도 글이면 그 재설정 글(그대로), 아니면 "" — 끝난 세션도 싣는다
     turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
+    sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
 
 
 class Verdict(NamedTuple):
@@ -226,7 +227,8 @@ def verdict(s):
         if s.tempo == JOB_BROKEN:
             return Verdict("work", "job")
         if s.sub_wait:
-            return Verdict("work", "sub")
+            # 오래 기다린 것은 멈춘 증거가 아니다 — 하위 작업이 조용한지로 가른다(이슈 #20026). 신호를 모르면 조용하다 하지 않는다
+            return Verdict("work", "quiet" if s.sub_min is not None and s.sub_min > QUIET_MIN else "sub")
         if s.quiet_min is not None and s.quiet_min > QUIET_MIN:
             return Verdict("work", "quiet")
         return Verdict("work", "working")
@@ -274,6 +276,19 @@ def _block_of(sid, *, status, tempo, now, waiting_for="", status_at=0):
         return kind, _mins(now, dt.datetime.fromtimestamp(status_at / 1000, KST).replace(tzinfo=None))
     last = next((r.get("timestamp") for r in reversed(rows) if r.get("timestamp")), "")
     return kind, _mins(now, utc_to_kst(last))
+
+
+def _sub_min(sid, quiet, now):
+    """하위 작업을 기다리는 세션의 마지막 신호 뒤 분 — 안 끝난 하위 작업 기록의 가장 늦은 쓰기와 본 세션의 잡 타임라인(`quiet`) 가운데
+    늦은 것. 본 세션이 문턱 안에 움직였으면 기록을 열지 않고(답이 안 바뀐다), 하위 작업 기록이 없으면 모르는 것이라 None 이다."""
+    if quiet is not None and quiet <= QUIET_MIN:
+        return None
+    path = transcript.path_for(sid) if sid else None
+    last = max((ns for _aid, ns, _size in transcript.subagent_stamp(path)), default=0) if path else 0      # 짝 기록 전은 0
+    if not last:
+        return None
+    m = _mins(now, dt.datetime.fromtimestamp(last / 1e9, KST).replace(tzinfo=None))
+    return m if quiet is None else min(m, quiet)
 
 
 def next_turn(conn, issue, machine, today):
@@ -326,7 +341,8 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
         relaunch = relaunch and issue.get("state") in OPEN_STATES
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
-                   _limit_resets(rnd.sid) if block == "limit" else "", turn)
+                   _limit_resets(rnd.sid) if block == "limit" else "", turn,
+                   _sub_min(rnd.sid, quiet, now) if live and sub else None)
 
 
 # ── 목록 화면(spec 4.1~4.3, 6.2) ────────────────────────────────────────────
@@ -413,7 +429,7 @@ def status_line(v, s, row):
         if k == "sub":
             return f"하위 작업 기다림 {dur_text(s.quiet_min)}째{left}"
         if k == "quiet":
-            return f"조용함 {dur_text(s.quiet_min)}째"
+            return f"조용함 {dur_text(s.sub_min if s.sub_wait else s.quiet_min)}째"
         if k == "job":
             return "잡 상태 못 읽음"
         tail = " · 곧 끝남" if row.get("soon") else left
@@ -589,6 +605,14 @@ def _dot(c):
     if g == "ended":
         return "pass" if c.rnd.iid is not None and c.mine and c.rnd.bg != c.mine[-1].bg else "done"
     return "unk"
+
+
+def mark(kinds, stale=False):
+    """「지금」·대화 목록의 상태 점(이슈 #20026 판단 16) — `kinds` 는 그 줄에 걸린 일하는 중 세션들의 판정 종류다. 하나라도 일하면
+    초록 찬 점, 모두 조용하면 본문색 빈 고리, 낡은 값(`stale_note` 가 서는 때)이거나 일하는지 못 물어본 줄은 흐린 빈 고리. 목록 값은
+    늦게 와서 「나아가는 것을 봤다」(점과 테)와 움직임은 쓰지 않는다."""
+    cls = "open" if stale or not kinds else "ink open" if all(k == "quiet" for k in kinds) else "ok"
+    return f'<i class="mk {cls}" aria-hidden="true"></i>'
 
 
 def _row(conn, c, now):
@@ -813,8 +837,9 @@ def _row_html(r, open_html=None):
         status = f'<span class="sl-hot">{status}</span>'
     cost_title = f' title="{ui.esc(COST_PENDING_TITLE)}"' if r["cost"] == COST_PENDING else ""
     op = open_html is not None
+    still = " data-quiet" if (r["group"], r.get("kind")) == ("work", "quiet") else ""     # 조용함은 안 움직인다(이슈 #20026)
     return (f'<div class="sl-item{" open" if op else ""}" data-key="{ui.esc(r["key"])}"'
-            f' data-grp="{ui.esc(r["group"])}" data-ids="{"" if r["iid"] is None else int(r["iid"])}"'
+            f' data-grp="{ui.esc(r["group"])}"{still} data-ids="{"" if r["iid"] is None else int(r["iid"])}"'
             f' data-title="{ui.esc(_find_text(r))}">'
             f'<div class="sl-row" role="button" tabindex="0" aria-expanded="{"true" if op else "false"}">'
             f'{dot}<span class="sl-t" data-wd-name>{head}</span>'

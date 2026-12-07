@@ -907,3 +907,101 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,"
                            "#sessionchat.talk>.tk-menu,")
     assert "{display:none}" in tail
+
+
+# ── 뿌리의 신호 속성(#20026) ──────────────────────────────────────────────
+def _sig(h):
+    import html
+    import json
+    root = re.match(r'<div class="sc-frag"[^>]*>', h)[0]
+    return int(re.search(r' data-now="(\d+)"', root)[1]), json.loads(html.unescape(re.search(r' data-sig="([^"]*)"', root)[1]))
+
+
+def test_flow_root_carries_signal_outside_the_mid_fingerprint(tmp_path, monkeypatch):
+    import sessionchat_data as sd
+    conn = tracker.connect()
+    iid = tracker.create(conn, "신호", size="S")
+    s1, b1 = tk.session(conn, iid, 0, n=1)
+    rows = [td.turn_user("일", "p1", ts=tk.z(1)), td.tool_use("Bash", "b", ts=tk.z(3)), td.tool_use("Read", "r", ts=tk.z(4)),
+            td.tool_result("r", ts=tk.z(5))]
+
+    def flow(now=tk.T0 + 60, stamp_in=""):
+        return talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, stamp_in=stamp_in, now=now,
+                                    registry=[sd.reg(sid=s1, bg=b1, status="busy")])
+    tk.transcript(tmp_path, monkeypatch, s1, rows)
+    _code, a = flow()
+    now, sig = _sig(a)
+    assert now == int((tk.T0 + 60) * 1000)
+    assert sig == {"kind": "busy", "sub": "", "row": tk.ms(5), "turn": tk.ms(1), "ended": None,
+                   "tools": [{"id": "b", "name": "Bash", "t0": tk.ms(3)}]}
+    tk.transcript(tmp_path, monkeypatch, s1, rows + [td.queued("끼운 글", ts=tk.z(9), kind="task")])
+    _code, b = flow()
+    mid = [re.search(r'class="sc-mid" data-k="[^"]*" data-h="([0-9a-f]{10})"', h)[1] for h in (a, b)]
+    assert _sig(b)[1]["row"] == tk.ms(9) and mid[0] == mid[1]
+    # 시계만 흐르면 도장은 그대로다 — 기다리는 요청은 304 로 끝난다
+    assert flow(now=tk.T0 + 79, stamp_in=re.search(r'data-stamp="([^"]+)"', b)[1]) == (304, "")
+
+
+def test_flow_signal_reads_subagents_once(tmp_path, monkeypatch):
+    """하위 작업 줄과 신호가 같은 읽기를 쓴다 — 하위 작업 기록 꼬리를 요청마다 두 번 풀지 않는다."""
+    import sessionchat_data as sd
+    import transcript
+    conn = tracker.connect()
+    iid = tracker.create(conn, "하위", size="S")
+    s1, b1 = tk.session(conn, iid, 0, n=1)
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("끝", ts=tk.z(5)),
+                                              td.turn_end(ts=tk.z(6))])
+    td.subagent(os.path.dirname(transcript.path_for(s1)), s1, "a1", [td.tool_use("Bash", "s1", ts=tk.z(4))], desc="리뷰")
+    real, calls = transcript.subagents, []
+    monkeypatch.setattr(transcript, "subagents", lambda p: calls.append(p) or real(p))
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={},
+                                    registry=[sd.reg(sid=s1, bg=b1, status="busy")])
+    sig = _sig(h)[1]
+    assert len(calls) == 1 and "리뷰" in h[h.index('class="sc-subx"'):h.index('class="sc-whox"')]
+    assert sig["ended"] == tk.ms(6) and sig["subs"]["n"] == 1 and sig["subs"]["tool"] == {"name": "Bash", "t0": tk.ms(4)}
+
+
+def test_flow_signal_is_there_even_without_a_session():
+    """화면은 새 조각의 뿌리 속성을 덮어쓸 뿐 지우지 않는다(`paint`) — 빠뜨리면 앞 세션의 신호가 남아 「작업 중」으로 선다."""
+    conn = tracker.connect()
+    empty = {"sub": "", "row": None, "turn": None, "ended": None, "tools": []}
+    iid = tracker.create(conn, "빈", size="S")
+    _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert 'data-lock="none"' in h and _sig(h)[1] == dict(empty, kind="none")
+    s1, _b1 = tk.session(conn, iid, 0, n=1)                  # 기록 없음 — 보관 지난 회차
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert 'data-lock="expired"' in h and _sig(h)[1] == dict(empty, kind="gone")
+
+
+# ── 상태 점(#20026) ───────────────────────────────────────────────────────
+def test_working_kinds_draw_the_status_mark_instead_of_the_spinner():
+    """일하는 네 종류의 아이콘 자리는 상태 점이다(판단 15) — 도는 고리 그림이 서 있으면 고장으로 읽힌다. 나머지 종류는 아이콘 그대로다."""
+    marked = {k for k, (_tone, ic, _label) in sessionchat.NOW_KIND.items() if ic == sessionchat.MARK}
+    assert marked == {"busy", "waking", "relay", "shell"}
+    assert all('class="msr"' in ic for k, (_tone, ic, _label) in sessionchat.NOW_KIND.items() if k not in marked)
+    for kind in ("busy", "idle"):
+        h = sessionchat._now_html({"kind": kind, "tool": None})
+        assert "progress_activity" not in h and ('class="mk ok"' in h) == (kind == "busy")
+
+
+def test_talk_page_has_one_live_cell_and_the_header_mark(monkeypatch):
+    """상태를 읽어 주는 칸은 하나(`.sc-live`)다 — 지금 줄까지 알림 영역이면 같은 낱말을 두 번 읽는다. 머리 점은 첫 조각까지 빈 고리다."""
+    iid, page = _messenger_page(monkeypatch)
+    assert page.count('<div class="sc-live" role="status"></div>') == 1
+    now = re.search(r'<div class="now"[^>]*>', page).group(0)
+    assert "role=" not in now and "aria-live" not in now
+    assert (f'<i class="tk-dot mk open" aria-hidden="true"></i><span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span>'
+            '</span>') in page
+
+
+def test_flow_tail_is_phone_only_and_the_mark_lives_in_the_shell():
+    """끝줄은 폰에만 선다(넓은 창은 지금 줄이 흐름 바로 아래다). 점은 목록 화면도 쓰니 셸 CSS 에 있고, 움직임은 CSS 가 아니라 화면 JS 가
+    건다 — 목록에 점을 두어도 움직이지 않는다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    i = css.index(_PHONE_HEAD)
+    assert "#sessionchat.talk .tk-tail," in css[:i] and ".tk-tail:not([hidden]){display:grid" in css[i:]
+    assert ".tk-tail:not([hidden]){" not in css[:i]
+    shell = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)
+    rules = re.findall(r"(?m)^(\.mk[^{]*)\{([^}]*)\}", shell)
+    assert {s for s, _b in rules} >= {".mk", ".mk.ok", ".mk.ink", ".mk.open", ".mk::before", ".mk.ring::after"}
+    assert not any("animation" in b for _s, b in rules)

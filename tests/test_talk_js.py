@@ -8,7 +8,7 @@ import json
 
 import sessionchat_data as sd
 import ui
-from test_sessionchat_js import _HARNESS, _PAINT, _node
+from test_sessionchat_js import SRC, _HARNESS, _PAINT, _node
 
 _TALK = _HARNESS + r"""
 function bootTalk(src, opts){
@@ -76,7 +76,7 @@ function tflow(stamp, keys){
 
 
 def _run(scenario, extra=""):
-    return _node(f"var SRC = {json.dumps(ui.SESSIONCHAT_JS)};\nvar SID = {json.dumps(sd.SID)}, SID2 = {json.dumps(sd.SID2)};\n"
+    return _node(f"var SRC = {json.dumps(SRC)};\nvar SID = {json.dumps(sd.SID)}, SID2 = {json.dumps(sd.SID2)};\n"
                  + _TALK + extra + "(async function(){\n" + scenario + "\n})().then(function(r){ console.log(JSON.stringify(r)); },"
                  " function(e){ console.error(e && e.stack || e); process.exit(3); });")
 
@@ -1014,26 +1014,26 @@ def _bar_run(scenario):
     return _run(scenario, extra=_BAR)
 
 
-def test_bar_pure_helpers_build_the_subtitle_and_judge_stop_mode():
+def test_stop_mode_needs_a_busy_session_and_an_empty_composer():
     r = _bar_run("""var w = bootTalk(SRC), b = w.win.scBar;
-      return {busy: b.subtitle('작업 중', '7분 13초', '2393', '컨텍스트 9%'), idle: b.subtitle('쉬는 중', '', '2393', ''),
-              none: b.subtitle('', '', '2393', ''),
-              stop: [b.stopMode(true, true, false, 0, false), b.stopMode(true, true, true, 0, false), b.stopMode(true, true, false, 1, false),
+      return {stop: [b.stopMode(true, true, false, 0, false), b.stopMode(true, true, true, 0, false), b.stopMode(true, true, false, 1, false),
                      b.stopMode(true, false, false, 0, false), b.stopMode(false, true, false, 0, false), b.stopMode(true, true, false, 0, true)]};""")
-    assert r["busy"] == "작업 중 · 7분 13초 · #2393 · 컨텍스트 9%"
-    assert r["idle"] == "쉬는 중 · #2393" and r["none"] == "#2393"
     assert r["stop"] == [True, False, False, False, False, False]
 
 
-def test_subtitle_reads_the_hidden_now_line_and_the_context_share():
-    r = _bar_run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){
+def test_subtitle_follows_the_judgment_and_the_context_share():
+    """부제는 숨은 지금 줄의 글이 아니라 판정(`WDBusy.judge`, 이슈 #20026)에서 온다. 늦은 카드가 지금 줄 자리를 차지하면 종류가 무엇이든
+    「답 기다림」이다."""
+    r = _bar_run("""El.prototype.getAttribute = function(){ return null; };      /* 조각 뿌리의 `data-ph-n` 을 읽는다 */
+      var w = bootTalk(SRC, {win: PHONE, pre: function(o){
         bar(o, {sl: ['Opus 5.5 high', '컨텍스트 9%', '7일 93%']}); nowLine(o, 'busy', '작업 중', 'ok', '3분 2초', true); }});
-      var o = w.one, busy = [o.subw.textContent, o.dot.getAttribute('class')];
+      w.reply(w.lastLoad(), 200, tfrag('s1').replace('data-block="idle"', 'data-block="busy"')); await flush();
+      var o = w.one, txt = function(){ return o.subw.innerHTML.replace(/<[^>]*>/g, ''); }, busy = [txt(), o.dot.getAttribute('class')];
       o.mid.sel = {'.cq': new El('DIV')};                 /* 카드가 지금 줄 자리를 차지했다 */
-      w.emit(o.ta, 'input');                             /* 다음 다시 그리기(여기서는 글 칸 입력)가 부제를 고친다 */
-      return {busy: busy, card: [o.subw.textContent, o.dot.getAttribute('class')]};""")
-    assert r["busy"] == ["작업 중 · 3분 2초 · #7 · 컨텍스트 9%", "tk-dot ok"]
-    assert r["card"] == ["답 기다림 · #7 · 컨텍스트 9%", "tk-dot warn"]
+      w.reply(w.lastLoad(), 304, ''); await flush();     /* 응답마다 다시 판정한다 */
+      return {busy: busy, card: [txt(), o.dot.getAttribute('class')]};""")
+    assert r["busy"] == ["작업 중 · #7 · 컨텍스트 9%", "tk-dot mk ok"]     # 신호(`data-sig`) 없는 조각 — 시간은 안 지어낸다
+    assert r["card"] == ["답 기다림 · #7 · 컨텍스트 9%", "tk-dot mk warn"]
 
 
 def test_send_button_turns_to_stop_while_busy_and_back_when_typing_and_its_tap_stops():
@@ -1091,7 +1091,8 @@ def test_long_press_without_a_click_does_not_swallow_the_next_tap():
 def test_send_button_does_not_turn_to_stop_right_after_a_send():
     """리뷰 I3 — 보내기가 칸을 비우는 순간 단추가 [멈춤]이 되면 폰의 두 번 누름이 보내고 곧바로 멈춘다. 보낸 뒤 1.5초가 지나고
     그 뒤 흐름 조각이 설 때까지(늦은 쪽) [멈춤]이 아니고, 그 사이 빈 칸 누름은 전처럼 「보낼 글이나 파일이 없다」다."""
-    r = _run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+    r = _run("""El.prototype.getAttribute = function(){ return null; };      /* 조각 뿌리의 `data-ph-n` 을 읽는다 */
+      var w = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
       var o = w.one, b = o.btn, st = function(){ return b.classList.contains('tk-stopbtn'); };
       var before = st();
       o.ta.value = '이것도 해 줘'; w.emit(o.ta, 'input');

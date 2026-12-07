@@ -88,7 +88,11 @@ def test_round_windows(conn):
     (dict(tempo="blocked"), ("wait", "blocked")),
     (dict(block=None), ("unknown", "transcript")),
     (dict(tempo=sl.JOB_BROKEN), ("work", "job")),
-    (dict(sub_wait=True, quiet_min=40), ("work", "sub")),           # 둘 다면 하위 작업이 앞선다
+    (dict(sub_wait=True, quiet_min=40), ("work", "sub")),           # 하위 작업 신호를 모르면 조용하다 하지 않는다
+    # 하위 작업의 마지막 신호로 다시 잰다(이슈 #20026) — 본 세션이 오래 기다린 것은 멈춘 증거가 아니다
+    (dict(sub_wait=True, quiet_min=40, sub_min=15), ("work", "sub")),            # 문턱은 그대로 15분 「넘게」
+    (dict(sub_wait=True, quiet_min=40, sub_min=16), ("work", "quiet")),
+    (dict(sub_wait=True, quiet_min=40, sub_min=16, tempo="blocked"), ("wait", "blocked")),     # 나를 기다림이 먼저다
     (dict(quiet_min=16), ("work", "quiet")),
     (dict(quiet_min=15), ("work", "working")),                      # 15분 「넘게」
     (dict(tempo="", quiet_min=None), ("work", "working")),          # 잡 폴더 없음(대화형)은 정상
@@ -158,6 +162,69 @@ def test_sub_agent_and_quiet_from_job(conn, tmp_path, monkeypatch):
     _job(BG, {"tempo": "active", "inFlight": {"kinds": ["local_agent"]}}, timeline_at="2026-10-12T05:30:00.000Z")
     s = _collect(conn, iid)
     assert s.sub_wait and s.quiet_min == 30 and sl.verdict(s) == ("work", "sub")
+
+
+def _subs(*ages, finished=()):
+    """본 세션 기록 옆의 하위 작업 기록 — NOW 보다 `ages` 분 전에 마지막으로 쓰였다. `finished` 번째는 끝난 것이다."""
+    d = os.path.join(os.environ["WATCHDOG_CLAUDE_PROJECTS"], "-x", SID, "subagents")
+    os.makedirs(d, exist_ok=True)
+    for i, m in enumerate(ages):
+        p = os.path.join(d, f"agent-{i}.jsonl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(lines([tool_use("Bash", f"t{i}")]))
+        with open(os.path.join(d, f"agent-{i}.meta.json"), "w", encoding="utf-8") as f:
+            json.dump({"description": "조사", **({"finished": True} if i in finished else {})}, f)
+        at = NOW.replace(tzinfo=sl.KST).timestamp() - m * 60
+        os.utime(p, (at, at))
+
+
+@pytest.mark.parametrize("ages,finished,parent,sub_min,want,status", [
+    ((3,), (), "05:00", 3, "sub", "하위 작업 기다림 1시간째"),            # 하위 작업이 쓰고 있으면 오래 기다려도 일하는 중이다
+    ((40,), (), "05:00", 40, "quiet", "조용함 40분째"),                 # 본 세션이 선 때(1시간)가 아니라 마지막 신호부터 센다
+    ((40, 5), (), "05:00", 5, "sub", "하위 작업 기다림 1시간째"),         # 하나라도 쓰고 있으면
+    ((40, 5), (1,), "05:00", 40, "quiet", "조용함 40분째"),             # 끝난 하위 작업의 기록은 신호가 아니다
+    ((40,), (), "05:35", 25, "quiet", "조용함 25분째"),                 # 본 세션이 더 늦게 움직였으면 그때부터다
+    ((40,), (), "05:50", None, "sub", "하위 작업 기다림 10분째"),         # 본 세션이 막 움직였으면 하위 작업 기록은 열지도 않는다
+    ((), (), "05:00", None, "sub", "하위 작업 기다림 1시간째"),           # 기록이 없으면 모르는 것이지 조용한 것이 아니다
+    ((40,), (), None, 40, "quiet", "조용함 40분째"),                    # 잡 타임라인이 없으면 하위 작업 신호뿐이다
+])
+def test_sub_wait_turns_quiet_on_the_last_signal_of_the_subagents(conn, tmp_path, monkeypatch, ages, finished, parent,
+                                                                  sub_min, want, status):
+    iid = tracker.create(conn, "하위 신호", size="M")
+    _sess(conn, iid, BG, "2026-10-12T13:00:00", sid=SID)
+    _registry(tmp_path, monkeypatch)
+    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:00:00.000Z")])
+    _job(BG, {"tempo": "active", "inFlight": {"kinds": ["local_agent"]}},
+         timeline_at=parent and f"2026-10-12T{parent}:00.000Z")
+    _subs(*ages, finished=finished)
+    s = _collect(conn, iid)
+    v = sl.verdict(s)
+    assert (s.sub_min, tuple(v), sl.status_line(v, s, {})) == (sub_min, ("work", want), status)
+
+
+def test_subagent_records_are_opened_only_for_rows_that_wait_on_them(conn, tmp_path, monkeypatch):
+    """목록은 행마다 이 판정을 부른다 — 하위 작업을 안 기다리는 행은 기록 폴더를 훑지 않는다."""
+    iid = tracker.create(conn, "안 기다림", size="M")
+    _sess(conn, iid, BG, "2026-10-12T13:00:00", sid=SID)
+    _registry(tmp_path, monkeypatch)
+    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:00:00.000Z")])
+    _job(BG, {"tempo": "active"}, timeline_at="2026-10-12T05:00:00.000Z")
+    _subs(3)
+    monkeypatch.setattr(sl.transcript, "subagents", lambda path: pytest.fail("하위 작업 기록을 열었다"))
+    assert sl.verdict(_collect(conn, iid)) == ("work", "quiet")
+
+
+@pytest.mark.parametrize("kinds,stale,cls", [
+    (["working"], False, "ok"), (["sub"], False, "ok"), (["job"], False, "ok"),
+    (["quiet"], False, "ink open"), (["quiet", "working"], False, "ok"),      # 하나라도 일하면 살아 있다
+    ([], False, "open"),                                                     # 살았는지 못 물어봤다
+    (["working"], True, "open"), (["quiet"], True, "open"),                   # 낡은 값은 지금을 말하지 않는다
+])
+def test_list_mark_shapes(kinds, stale, cls):
+    """목록의 상태 점(이슈 #20026 판단 16) — 세 모양뿐이고 「점과 테」는 없다. 대화 화면과 같은 부품이다."""
+    import sessionchat
+    assert sl.mark(kinds, stale) == f'<i class="mk {cls}" aria-hidden="true"></i>'
+    assert sl.mark(["working"]) == sessionchat.MARK
 
 
 def test_broken_job_state(conn, tmp_path, monkeypatch):

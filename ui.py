@@ -239,6 +239,10 @@ TRAY_JS = _web_based("tray.js")
 # 싣는다(TRAY_JS 가 codeview 에 실리는 방식과 같다). 세션 카드가 있는 이슈 상세만 쓴다.
 SESSIONCHAT_JS = _web_based("sessionchat.js")
 
+# 대화 화면의 「작업 중」 판정(이슈 #20026) — `window.WDBusy`: 판정·부제 글·점 클래스의 순수 함수. `SESSIONCHAT_JS` 가 묶을 때 읽으니
+# 그 **앞**에 인라인으로 싣는다. 주소를 안 지어 `_web` 이다.
+BUSY_JS = _web("busy.js")
+
 # 세션 목록(이슈 #1024) — 행 펼침·단계 열기·주소 상태·30초 목록 재조회. 셸 번들이 아니라
 # `sessionlist.render_page` 끝 인라인 <script> 로 싣는다(SESSIONCHAT_JS 와 같은 방식).
 SESSIONS_JS = _web_based("sessions.js")

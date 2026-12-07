@@ -158,7 +158,8 @@ def _updated(conn, ids):
 
 def build(conn, *, now=None, viewer=None):
     """왼쪽 카드 조각의 재료 — `partition` 결과 + `sess`("ok"|"pending"|"failed") + `note`(세션 목록 알림 HTML) +
-    `at`(기준 시각). 돌고 있음 행마다 `next`(다음 판 목록). 세션 상태를 모르면 카드는 모두 빈 목록이다."""
+    `old`(세션 목록이 낡은 값인가 — 「N분 전 값」 칩과 같은 조건) + `at`(기준 시각). 돌고 있음 행마다 `next`(다음 판 목록).
+    세션 상태를 모르면 카드는 모두 빈 목록이다."""
     got = flow.collect(conn, now=now, viewer=viewer, include_doing=True, branches=False)
     notes, stale = got.pop("notes"), got.pop("stale")
     sess = sl.list_state(stale)
@@ -174,7 +175,7 @@ def build(conn, *, now=None, viewer=None):
     m = partition(rows, now=got["now"], last_sess=last_sessions(conn, stall_ids), updated=_updated(conn, stall_iids))
     for r in m["run"]:
         r["next"] = next_pans(conn, r["iid"]) if r.get("iid") is not None else []
-    m.update(sess=sess, note=note, at=at)
+    m.update(sess=sess, note=note, old=bool(stale), at=at)
     return m
 
 

@@ -15,6 +15,9 @@ import sessionchat_data as sd
 import ui
 
 
+SRC = ui.BUSY_JS + ui.SESSIONCHAT_JS      # 대화 면이 싣는 차례 — 판정(`window.WDBusy`)이 먼저다
+
+
 def _node(js):
     """node 로 JS 한 토막을 돌려 마지막 `console.log` 의 JSON 을 돌려준다."""
     node = shutil.which("node")
@@ -95,7 +98,7 @@ function boot(src, opts){
   function fetch(url, o){
     return new Promise(function(res, rej){ W.calls.push({url: url, o: o || {}, res: res, rej: rej, done: false}); });
   }
-  function st(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, ms: ms, live: true}); return W.tid; }
+  function st(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, ms: ms, at: W.clock + ms, live: true}); return W.tid; }
   function ct(id){ W.timers.forEach(function(t){ if (t.id === id) t.live = false; }); }
   function FD(){ this.parts = []; }
   FD.prototype.append = function(k, v, n){ this.parts.push([k, n || v]); };
@@ -148,7 +151,7 @@ function boot(src, opts){
 
 def _run(scenario):
     """시나리오(async 함수 몸통, `w = boot(SRC)` 로 시작해 `return {...}`)를 돌린다."""
-    return _node(f"var SRC = {json.dumps(ui.SESSIONCHAT_JS)};\n"
+    return _node(f"var SRC = {json.dumps(SRC)};\n"
                  f"var SID = {json.dumps(sd.SID)}, SID2 = {json.dumps(sd.SID2)};\n"
                  + _HARNESS
                  + "(async function(){\n" + scenario + "\n})().then(function(r){"
@@ -444,11 +447,11 @@ def test_dock_uses_the_short_placeholder_only_below_1180():
       r.back = w.ta.placeholder;
       r.asked = asked;
       var plain = boot(SRC, {win: win});
-      r.plain = [plain.ta.placeholder === undefined, asked.length];
+      r.plain = [plain.ta.placeholder === undefined, asked.filter(function(q){ return /width/.test(q); }).length];
       return r;
     """)
     assert got["narrow"] == "세션에 보낼 글" and got["wide"] == "긴 안내" and got["back"] == "세션에 보낼 글"
-    assert got["asked"] == ["(max-width:1179px)"]
+    assert [q for q in got["asked"] if "width" in q] == ["(max-width:1179px)"]      # 나머지 하나는 움직임 줄이기(이슈 #20026)
     assert got["plain"] == [True, 1]
 
 
@@ -559,7 +562,8 @@ def test_send_while_waiting_aborts_and_waits_again_at_once():
       w.reply(w.posts()[0], 200, JSON.stringify({ok: true, mode: 'socket', mid: 'c1'})); await flush();
       return {aborted: aborted, more: w.loads().length - n, url: w.lastLoad().url, armed: w.armed()};
     """)
-    assert r["aborted"] == 1 and r["more"] == 1 and r["url"].endswith("&wait=1") and r["armed"] == []
+    assert r["aborted"] == 1 and r["more"] == 1 and r["url"].endswith("&wait=1")
+    assert r["armed"] == [25000]                                            # 걸린 요청의 시간 제한 하나뿐(이슈 #20026)
 
 
 def test_goto_session_switches_the_select_and_loads_that_session_at_once():
@@ -591,13 +595,13 @@ def test_ticks_count_once_right_after_a_draw():
       var o = {before: up.t};
       w.reply(w.lastLoad(), 200, frag(1, 1)); await flush();
       o.drawn = up.t;
-      w.tick(62000); ivs[0].f();
+      w.tick(22000); ivs[0].f();
       o.later = up.t;
       a.root.isConnected = false; ivs[0].f();
       o.iv = ivs.map(function(x){ return x.ms; }); o.cleared = cleared;
       return o;
     """)
-    assert r == {"before": "", "drawn": "3.0초", "later": "1분 5초", "iv": [1000], "cleared": [1]}
+    assert r == {"before": "", "drawn": "3.0초", "later": "25초", "iv": [1000], "cleared": [1]}
 
 
 def test_head_due_counts_right_after_a_draw_without_a_card():
@@ -1417,3 +1421,623 @@ def test_body_read_failure_unlocks_the_ops_with_the_not_reached_note():
       return o;
     """)
     assert "멈춤 요청이 관제소에 닿지 못했다" in r["note"] and r["posts"] == 2
+
+
+# ── 이슈 #20026 — 연결 확인(25초·30초·탭에 돌아옴)과 서버 시계로 고친 판정 ─────────────────────────────────────────────
+
+_CONN = _PAINT + r"""
+/* 대화 면 한 벌 — 시계를 실제처럼 흘린다(`go`): 제한 타이머와 1초 주기를 때가 된 차례로 부른다. 끊은 요청은 브라우저처럼 AbortError 로
+   거절된다. 서버 시계는 화면 시계보다 37초 느리다(`srv`) */
+var GAP = 37000, ivs = [], aborted = 0;
+function cbBoot(opts){
+  opts = opts || {};
+  var win = {setInterval: function(f, ms){ ivs.push({f: f, ms: ms, at: w ? w.clock + ms : 1000000 + ms}); return ivs.length; }, clearInterval: function(){}};
+  win.AbortController = function(){
+    var c = this; c.signal = {};
+    c.abort = function(){ w.calls.forEach(function(x){ if (x.o.signal === c.signal && !x.done) { aborted++; x.done = true; x.rej(new Error('AbortError')); } }); };
+  };
+  var w = null; w = boot(SRC, {noRoot: true, win: win});
+  var a = w.mk('7', SID), s = {}, p = {w: w, a: a, extra: []};
+  if (!opts.old) a.root.classList = {contains: function(c){ return c === 'talk'; }, add: function(){}, remove: function(){}};
+  a.root.dataset.flow = '/issues/7/talk/flow';
+  ['sc-headslot', 'sc-midslot', 'sc-subslot', 'sc-body'].forEach(function(c){ s[c] = slotOf(c); a.root.sel['.' + c] = s[c]; });
+  p.mid = s['sc-midslot']; p.subs = s['sc-subslot']; p.body = s['sc-body'];
+  p.subw = a.root.sel['.tk-subw'] = new E('span', {'class': 'tk-subw'});
+  p.dot = a.root.sel['.tk-dot'] = new E('i', {'class': 'tk-dot mk open'});
+  a.root.querySelectorAll = function(q){ return q === '[data-tk]' ? p.mid.querySelectorAll(q).concat(p.extra) : []; };
+  w.doc.createElement = function(t){
+    if (t !== 'template') { var e = new E(t, {}); e.style = {}; return e; }
+    var tp = {content: new E('div', {})};
+    Object.defineProperty(tp, 'innerHTML', {set: function(h){ tp.content.innerHTML = h; }}); return tp;
+  };
+  a.root.isConnected = true;
+  if (opts.pre) opts.pre(p, win);
+  w.win.scBind(a.root);
+  p.srv = function(){ return w.clock - GAP; };
+  /* 초 흘리기 — 실제 차례대로(같은 때면 타이머 먼저) */
+  p.go = async function(sec){
+    var end = w.clock + Math.round(sec * 1000);
+    for (;;) {
+      var t = w.timers.filter(function(x){ return x.live; }).concat(ivs).sort(function(x, y){ return x.at - y.at; })[0];
+      if (!t || t.at > end) break;
+      w.clock = Math.max(w.clock, t.at);
+      if (t.f) { t.at += t.ms; t.f(); } else { t.live = false; t.fn(); }
+      await flush();
+    }
+    w.clock = end;
+  };
+  p.ans = async function(html){ w.reply(w.lastLoad(), html ? 200 : 304, html || ''); await flush(); };
+  p.open = function(){ return w.loads().filter(function(c){ return !c.done; }).length; };      /* 답을 기다리는 요청 수 — 둘이면 주기가 두 벌이다 */
+  p.waits = function(){ return /wait=1/.test(w.lastLoad().url); };
+  p.now = function(){ var n = p.mid.querySelector('.now'), t = function(q){ var x = n && n.querySelector(q); return x ? x.textContent : ''; };
+    return [t('.k').replace(/^[a-z_]+/, ''), t('.d'), t('.sec')]; };
+  return p;
+}
+/* 조각 — 신호는 지금(서버 시계)에서 몇 초 전인지로 적는다(`row: 5`). 지금 줄 이름·글은 서버가 그린 꼴이다 */
+function cf(p, o){
+  o = o || {};
+  var n = p.srv(), ago = function(v){ return v === null || v === undefined ? null : n - v * 1000; }, k = o.kind || 'busy';
+  var g = {kind: k, sub: o.sub || '', turn: ago(o.turn), row: ago(o.row), ended: ago(o.ended),
+           tools: (o.tools || []).map(function(t){ return {id: t[0], name: t[1], t0: ago(t[2])}; })};
+  if (o.subs) g.subs = {n: o.subs[0], sig: ago(o.subs[1]), tool: null};
+  var mid = o.mid !== undefined ? o.mid : '<div class="now" data-kind="' + k + '"><span class="k ' + (o.tone || 'ok') + '"><span class="msr">progress_activity</span>'
+    + (o.word || '작업 중') + '</span><span class="d">' + (o.d || '<span class="txt">생각하는 중 — 다음 도구나 답을 쓴다</span>') + '</span>'
+    + (o.sec || '') + '</div>';
+  return '<div class="sc-frag" data-stamp="' + (o.stamp || 's1') + '" data-block="' + k + '" data-live="' + (o.live === undefined ? 1 : o.live)
+    + '" data-asked="1" data-sent="1000000" data-wait="' + (o.wait === undefined ? 1 : o.wait) + '" data-lock="" data-now="' + n + '" data-sig="'
+    + JSON.stringify(g).replace(/"/g, '&quot;') + '"><div class="sc-log" role="log">' + (o.log || '') + '</div>'
+    + '<div class="sc-mid" data-k="mid" data-h="' + (o.h || 'M1') + '">' + mid + '</div></div>';
+}
+"""
+
+
+def test_no_answer_freezes_at_25_reasks_without_waiting_and_is_lost_at_30():
+    """응답 없이 24·25·30초(판단 3·9, decisions 4.1). 초는 25초 자리에서 서고, 그때 걸린 요청을 끊고 기다리지 않는 요청으로 다시 묻고, 5초
+    안에 안 오면 「상태 모름」이다. 우리가 끊은 요청(AbortError)은 실패가 아니라 25초에는 「상태 모름」이 안 선다. 걸린 요청은 늘 하나다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {}, at = function(){ return [p.subw.textContent, p.now()[0], p.waits(), w.loads().length, p.open()]; };
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      o.t0 = at();
+      await p.go(24); o.t24 = at(); o.ab24 = aborted;
+      await p.go(1.5); o.t25 = at(); o.ab25 = aborted;
+      await p.go(3.5); o.t29 = at();
+      await p.go(1.5); o.t30 = at();
+      await p.ans(cf(p, {row: 1, turn: 50, stamp: 's2'}));
+      o.back = at();
+      return o;
+    """)
+    assert r["t0"] == ["작업 중 · 20초 · #7", "작업 중", True, 2, 1]
+    assert r["t24"] == ["작업 중 · 44초 · #7", "작업 중", True, 2, 1] and r["ab24"] == 0
+    assert r["t25"] == ["작업 중 · 45초 · #7", "작업 중", False, 3, 1] and r["ab25"] == 1
+    assert r["t29"] == ["작업 중 · 45초 · #7", "작업 중", False, 3, 1]
+    assert r["t30"] == ["상태 모름 · #7", "상태 모름", False, 3, 1]          # 마지막 요청은 다음 받기까지 살려 둔다
+    assert r["back"] == ["작업 중 · 50초 · #7", "작업 중", True, 4, 1]       # 늦게 온 답을 받고 곧바로 다시 기다린다
+
+
+def test_lost_request_is_replaced_in_ten_seconds():
+    """끊긴 동안 건 요청이 죽은 연결에 걸리면 10초 안에 바꿔 건다 — 25초를 다 주면 길이 돌아와도 그동안 「상태 모름」에 머문다
+    (사본 콘솔 실측: 길을 연 뒤 20초가 지나도 안 돌아왔다). 바꿔 건 요청도 기다리지 않는 요청이고 걸린 것은 늘 하나다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      await p.go(36); var a = w.lastLoad(); o.lost = p.subw.textContent;      /* 30초에 끊기고 35초에 다시 건 요청 */
+      await p.go(11); o.next = [w.lastLoad() !== a, p.waits(), p.open()];
+      await p.ans(); o.ok = p.now()[0];
+      return o;
+    """)
+    assert r["lost"] == "상태 모름 · #7"
+    assert r["next"] == [True, False, 1]
+    assert r["ok"] == "작업 중"                             # 마지막 줄에서 49초 — 아직 60초 안이다
+
+
+def test_slow_body_is_not_cut_once_the_headers_came():
+    """응답 머리가 왔으면 서버는 답했다 — 본문에 25초를 새로 준다. 탭에 돌아온 첫 요청의 본문이 12초 걸려도 다 받고(앞 제한이면 10초마다
+    끊고 처음부터 받아 못 나온다), 끊긴 동안 온 것도 같다. 머리만 오고 멎은 길은 끊긴다."""
+    r = _run(_CONN + r"""
+      function head(c){ var b = {}; c.res({ok: true, status: 200, text: function(){ return new Promise(function(res, rej){ b.res = function(h){ c.done = true; res(h); }; }); }}); return b; }
+      var p = cbBoot(), w = p.w, o = {}, n, b;
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      w.show(true); await p.go(40); w.show(false); await flush();
+      n = w.loads().length;
+      await p.go(3); b = head(w.lastLoad()); await flush();
+      await p.go(12); o.body = [p.now()[0], w.loads().length - n];
+      b.res(cf(p, {row: 1, turn: 70, stamp: 's2'})); await flush(); o.done = p.now()[0];
+      await p.go(36.5); o.lost = [p.now()[0], w.loads().length]; b = head(w.lastLoad()); await flush();      /* 끊긴 동안 머리가 왔다 */
+      n = w.loads().length;
+      await p.go(12); o.body2 = w.loads().length - n;
+      b.res(cf(p, {row: 1, turn: 90, stamp: 's3'})); await flush(); o.done2 = p.now()[0];
+      head(w.lastLoad()); await flush();                                                                      /* 머리만 오고 멎었다 */
+      await p.go(24); o.t24 = p.now()[0];
+      await p.go(2); o.t26 = [p.now()[0], p.open()]; o.still = [];
+      for (var i = 0, c = null; i < 70; i++) {                         /* 큰 본문만 멎는 길 — 다시 묻는 요청마다 머리는 온다 */
+        if (w.lastLoad() !== c) { c = w.lastLoad(); head(c); await flush(); }
+        await p.go(1); if (o.still.indexOf(p.now()[0]) < 0) o.still.push(p.now()[0]);
+      }
+      return o;
+    """)
+    assert r["body"] == ["불러오는 중", 0] and r["done"] == "작업 중"
+    assert r["lost"][0] == "상태 모름" and r["body2"] == 0 and r["done2"] == "작업 중"
+    assert r["t24"] == "작업 중" and r["t26"] == ["상태 모름", 1] and r["still"] == ["상태 모름"]
+
+
+def test_lost_keeps_one_loop_and_drops_the_old_answer():
+    """끊긴 뒤에도 주기는 한 벌이다 — 5초 뒤 다시 묻고(앞 요청은 끊는다), 끊긴 요청의 늦은 답은 `seq` 로 버린다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {opens: []};
+      w.win.AbortController = null;                        /* 끊지 못하는 브라우저 — 늦은 답이 실제로 온다 */
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      var first = w.lastLoad();
+      await p.go(31);
+      var second = w.lastLoad();
+      w.reply(first, 200, cf(p, {kind: 'idle', word: '쉬는 중', tone: 'idle', stamp: 'old', h: 'X'})); await flush();
+      o.old = p.subw.textContent;
+      await p.go(5);
+      o.next = [w.lastLoad() !== second, p.waits()];
+      w.reply(second, 200, cf(p, {kind: 'idle', word: '쉬는 중', tone: 'idle', stamp: 'old', h: 'X'})); await flush();
+      o.old2 = p.subw.textContent;
+      var n = w.loads().length;
+      await p.go(120);
+      o.per2min = w.loads().length - n;
+      await p.ans(); o.ok = [p.subw.textContent.split(' · ')[0], p.now()[0], w.timers.filter(function(t){ return t.live; }).length];
+      return o;
+    """)
+    assert r["old"] == r["old2"] == "상태 모름 · #7"
+    assert r["next"] == [True, False]
+    assert r["per2min"] <= 12                              # 두 벌이면 두 배로 는다
+    assert r["ok"] == ["조용함 2분 38초", "조용함", 1]      # 304 로 다시 닿았다 — 신호는 그대로라 조용함이고 걸린 타이머는 새 요청의 제한 하나
+
+
+def test_304_and_a_refused_wait_slot_both_count_as_an_answer():
+    """304 는 본문 없이 「이어져 있다」만 새로 한다. 기다림 자리가 차서 `data-wait="0"` 으로 온 200 도 응답이고 5초 폴링으로 내려간다 — 폴링
+    사이의 5초는 끊김으로 안 센다. 폴링 요청이 안 오면 마지막 응답부터 30초에 끊긴다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      await p.ans(cf(p, {row: 0, turn: 0}));
+      await p.go(20); await p.ans();
+      await p.go(20); o.at40 = [p.subw.textContent, aborted]; await p.ans();
+      await p.ans(cf(p, {row: 0, turn: 40, wait: 0, stamp: 's2'}));
+      for (var i = 0; i < 8; i++) { await p.go(5); await p.ans(); }
+      o.poll = [p.subw.textContent, p.waits(), aborted];
+      await p.go(24.5); o.before = [p.subw.textContent, aborted];
+      await p.go(6); o.lost = p.subw.textContent;
+      return o;
+    """)
+    assert r["at40"] == ["작업 중 · 40초 · #7", 0]
+    assert r["poll"] == ["작업 중 · 1분 20초 · #7", False, 0]
+    assert r["before"] == ["조용함 1분 4초 · #7", 0]
+    assert r["lost"] == "상태 모름 · #7"
+
+
+def test_return_to_the_tab_holds_then_loading_then_lost():
+    """decisions 4.6 — 숨은 동안은 세지 않는다. 돌아온 직후는 떠날 때의 글과 초, 1초가 넘으면 「불러오는 중」, 5초가 넘으면 「상태 모름」.
+    첫 요청은 기다리지 않는 요청이다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {}, at = function(){ return [p.subw.textContent].concat(p.now()); };
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      await p.go(10);
+      w.show(true); await flush(); o.hidden = [aborted, p.open(), w.timers.filter(function(t){ return t.live; }).length];
+      await p.go(600); o.away = [p.subw.textContent, w.loads().length];
+      w.show(false); await flush();
+      o.now = at(); o.req = [p.waits(), p.open()];
+      await p.go(0.9); o.s09 = p.subw.textContent;
+      await p.go(0.2); o.s1 = at();
+      await p.go(3.8); o.s49 = p.subw.textContent;
+      await p.go(0.2); o.s5 = at().slice(0, 2);
+      await p.ans(); o.back = [at(), p.waits(), p.open()];
+      return o;
+    """)
+    assert r["hidden"] == [1, 0, 0]
+    assert r["away"] == ["작업 중 · 30초 · #7", 2]                        # 숨은 동안 끊김도 요청도 없다
+    assert r["now"] == ["작업 중 · 30초 · #7", "작업 중", "생각하는 중 — 다음 도구나 답을 쓴다", "턴 30초"] and r["req"] == [False, 1]
+    assert r["s09"] == "작업 중 · 30초 · #7"
+    assert r["s1"] == ["불러오는 중 · #7", "불러오는 중", "기록과 상태를 받는 중", ""]
+    assert r["s49"] == "불러오는 중 · #7" and r["s5"] == ["상태 모름 · #7", "상태 모름"]
+    assert r["back"] == [["조용함 10분 17초 · #7", "조용함", "새 줄이 없다 — 연결은 이어져 있다", "10분 17초 · 턴 10분 35초"], True, 1]
+
+
+def test_quick_answer_after_return_never_flashes_unknown():
+    """대개 첫 응답이 곧 온다 — 떠날 때 글에서 새 글로 바로 간다. 숨은 사이 실패한 요청(잠든 폰의 폴링)도 「상태 모름」을 남기지 않는다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      await p.ans(cf(p, {row: 2, turn: 20, wait: 0}));
+      await p.go(5);                                       /* 폴링 요청이 걸린 채 숨는다 */
+      w.show(true); w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
+      o.hidden = p.subw.textContent;
+      await p.go(900); w.show(false); await flush();
+      o.now = p.subw.textContent;
+      await p.go(0.3); await p.ans(cf(p, {row: 1, turn: 60, stamp: 's2'}));
+      o.ans = p.subw.textContent; await p.go(2.7); o.later = p.subw.textContent;
+      return o;
+    """)
+    assert r == {"hidden": "작업 중 · 25초 · #7", "now": "작업 중 · 25초 · #7", "ans": "작업 중 · 1분 · #7", "later": "작업 중 · 1분 2초 · #7"}
+
+
+def test_replacing_a_waiting_request_gives_the_new_one_its_full_time():
+    """서버는 기다리는 요청을 20초 붙든다. 18초째에 보내기·커서가 요청을 바꿨는데 앞 응답부터 재면 멀쩡한 연결이 7초 뒤에 끊긴다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      await p.ans(cf(p, {row: 0, turn: 0, log: '<div class="ln" data-k="older" data-h="1"></div>'}));
+      await p.go(18);
+      var b = {getAttribute: function(x){ return {'data-act': 'reload'}[x] || null; }};
+      w.emit(p.a.root, 'click', {target: {closest: function(){ return b; }}});
+      o.re = [aborted, p.waits(), p.open()];
+      await p.go(19.5); o.n = [w.loads().length, p.subw.textContent];
+      return o;
+    """)
+    assert r["re"] == [1, True, 1]
+    assert r["n"] == [3, "작업 중 · 37초 · #7"]
+
+
+def test_stopped_polling_is_not_silence_from_the_server():
+    """종료된 세션(폴링 갈래)은 더 묻지 않는다 — 묻지 않는 동안을 응답 없음으로 세면 가만히 둔 화면이 「상태 모름」이 된다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w;
+      await p.ans(cf(p, {kind: 'gone', word: '종료됨', tone: 'idle', d: '<span class="txt">10:00:00 에 꺼졌다</span>', live: 0, wait: 0}));
+      await p.go(300);
+      return [p.subw.textContent, p.now(), w.loads().length];
+    """)
+    assert r == ["종료됨 · #7", ["종료됨", "10:00:00 에 꺼졌다", ""], 1]
+
+
+def test_first_fragment_that_never_comes_is_lost_at_30_too():
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      o.t0 = p.subw.textContent;
+      await p.go(24); o.t24 = [p.subw.textContent, w.loads().length];
+      await p.go(7); o.t31 = [p.subw.textContent, w.loads().length, p.open()];
+      return o;
+    """)
+    assert r == {"t0": "불러오는 중 · #7", "t24": ["불러오는 중 · #7", 1], "t31": ["상태 모름 · #7", 2, 1]}
+
+
+def test_sleep_without_a_hidden_event_reasks_instead_of_flashing_unknown():
+    """노트북을 덮었다 열면 탭은 안 숨은 채 타이머만 멈췄다 — 깨어난 첫 초에 시계로 알아채고 다시 묻는다(떠날 때 글로 선 채)."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {};
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      await p.go(5);
+      w.timers.forEach(function(t){ t.at += 3600000; }); ivs.forEach(function(t){ t.at += 3600000; }); w.clock += 3600000;
+      await p.go(1); o.woke = [p.subw.textContent, p.waits(), w.loads().length, p.open()];
+      await p.ans(); o.ok = p.subw.textContent.split(' · ')[0];
+      return o;
+    """)
+    assert r["woke"] == ["작업 중 · 45초 · #7", False, 3, 1]                 # 확인된 데까지(마지막 응답에서 25초)만 센 채 선다
+    assert r["ok"].startswith("조용함")
+
+
+def test_seconds_use_the_server_clock_and_deadlines_never_freeze():
+    """`data-t0` 는 서버 시각이다 — 화면 시계가 37초 빠르면 걸린 시간도 마감도 37초씩 어긋났다. 걸린 시간은 25초 자리에서 서고 마감은
+    끊긴 뒤에도 다가온다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, o = {}, cls = {};
+      function cell(tk, t0){ var c = new E('span', {'data-tk': tk, 'data-t0': t0}); c.closest = function(){ return null; };
+        Object.defineProperty(c, 'innerHTML', {get: function(){ return this.h || ''; }, set: function(v){ this.h = v; }}); return c; }
+      var up = cell('up', p.srv() - 12000), due = cell('due', p.srv() + 50000); p.extra = [up, due];
+      var at = function(){ return [up.textContent, due.innerHTML.replace(/<.?b>/g, '')]; };
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      o.t0 = at(); await p.go(20); o.t20 = at(); await p.go(8); o.t28 = at(); await p.go(13); o.t41 = at().concat(p.subw.textContent);
+      await p.go(10); o.t51 = due.innerHTML.indexOf('마감 지남') >= 0;
+      return o;
+    """)
+    assert r == {"t0": ["12초", "마감까지 50초"], "t20": ["32초", "마감까지 30초"], "t28": ["37초", "마감까지 22초"],
+                 "t41": ["37초", "마감까지 9초", "상태 모름 · #7"], "t51": True}
+
+
+def test_now_line_follows_the_judgment_and_comes_back():
+    """데스크톱 지금 줄(4.2 표) — 새 조각 없이 시간만 흘러도 「조용함」이 되고, 새 신호가 오면 돌아온다. 지문이 같은 노드는 그대로다.
+    옛 뿌리(대화 면이 아닌 패널)도 같다."""
+    r = _run(_CONN + r"""
+      var out = [];
+      for (var old of [false, true]) {
+        ivs = []; var p = cbBoot({old: old}), w = p.w, o = {};
+        await p.ans(cf(p, {row: 55, turn: 100}));
+        var n = p.mid.querySelector('.now');
+        o.a = p.now().concat(n.querySelector('.k').getAttribute('class'));
+        await p.go(6); o.b = p.now().concat(n.querySelector('.k').getAttribute('class'));
+        await p.ans(cf(p, {row: 0, turn: 106, stamp: 's2'}));
+        o.c = p.now(); o.same = p.mid.querySelector('.now') === n;
+        await p.ans(cf(p, {row: 0, ended: 0, turn: 106, subs: [2, 3], stamp: 's3'}));
+        o.d = p.now(); out.push(o);
+      }
+      return out;
+    """)
+    assert r[0] == r[1] == {
+        "a": ["작업 중", "생각하는 중 — 다음 도구나 답을 쓴다", "턴 1분 40초", "k ok"],
+        "b": ["조용함", "새 줄이 없다 — 연결은 이어져 있다", "1분 1초 · 턴 1분 46초", "k ink"],
+        "c": ["작업 중", "생각하는 중 — 다음 도구나 답을 쓴다", "턴 1분 46초"], "same": True,
+        "d": ["작업 중", "하위 작업 2개를 기다리는 중", "하위 작업 0초"]}
+
+
+def test_now_line_names_the_oldest_running_tool():
+    """도구 둘이 함께 돌면 세는 것은 먼저 부른 쪽이다. 서버의 지금 줄은 나중 것을 싣고 온다 — 명령은 흐름의 그 도구 줄에서 읽는다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), t = p.srv(), row = function(id, n, c){ return '<div class="ln tool run" data-k="t:' + id + '" data-h="1"><span class="tn">' + n
+        + '</span><code class="cmd">' + c + '</code></div>'; };
+      var d = '<span class="tn">Read</span><code class="cmd">b.py</code>', sec = function(ago){
+        return '<span class="sec"><b data-tk="up" data-t0="' + (t - ago * 1000) + '"></b></span>'; };
+      await p.ans(cf(p, {row: 3, turn: 60, tools: [['a', 'Bash', 30], ['b', 'Read', 3]], d: d, sec: sec(3), log: row('a', 'Bash', 'pytest -q') + row('b', 'Read', 'b.py')}));
+      var two = p.now();
+      await p.ans(cf(p, {row: 0, turn: 60, tools: [['b', 'Read', 3]], d: d, sec: sec(3), h: 'M2', stamp: 's2'}));
+      return [two, p.now(), p.subw.textContent];
+    """)
+    assert r == [["작업 중", "Bashpytest -q", "30초 · 턴 1분"], ["작업 중", "Readb.py", "3초 · 턴 1분"], "작업 중 · 1분 · #7"]
+
+
+def test_panels_on_one_page_judge_on_their_own():
+    """한 쪽에 패널이 둘이면 연결과 판정도 둘이다 — 한쪽이 끊겨도 다른 쪽은 그대로다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), q = cbBoot();                      /* 주기는 `ivs` 에 함께 쌓이지만 시계는 저마다 흐른다 */
+      var mine = ivs.slice(); await p.ans(cf(p, {row: 0, turn: 0})); await q.ans(cf(q, {row: 0, turn: 0}));
+      ivs = [mine[0]]; await p.go(31);
+      ivs = [mine[1]]; await q.go(20); await q.ans(); await q.go(11);
+      return [p.subw.textContent, q.subw.textContent];
+    """)
+    assert r == ["상태 모름 · #7", "작업 중 · 31초 · #7"]
+
+
+# ── 이슈 #20026 — 상태 점과 움직임(`marks`·`motion`), 흐름 끝줄, 도는 줄의 글, 화면 읽기 ──────────────────────────────────
+
+_MARKS = _CONN + r"""
+/* 폰·움직임 줄이기를 시험이 고르는 화면 — `animate` 는 건 움직임을 `anims` 에 쌓고 시각은 가짜 시계다. 흐름 상자는 높이 500 이고 끝까지
+   `p.gap` 만큼 남았다 */
+var anims = [], inner = [];
+function mb(opts){
+  opts = opts || {};
+  var mq = {phone: {matches: opts.phone !== false, ls: []}, rm: {matches: !!opts.rm, ls: []}};
+  Object.keys(mq).forEach(function(k){ mq[k].addEventListener = function(t, f){ this.ls.push(f); };
+    mq[k].removeEventListener = function(t, f){ this.ls = this.ls.filter(function(g){ return g !== f; }); }; });
+  var live = new E('div', {'class': 'sc-live', role: 'status'}), heard = [];
+  Object.defineProperty(live, 'textContent', {set: function(v){ heard.push(v); }});
+  var p = cbBoot({pre: function(p, win){
+    win.matchMedia = function(q){ return /reduced/.test(q) ? mq.rm : mq.phone; };
+    p.a.root.sel['.sc-live'] = live;
+    p.w.doc.timeline = {}; Object.defineProperty(p.w.doc.timeline, 'currentTime', {get: function(){ return p.w.clock - 1000000; }});
+    p.gap = 0; p.body.clientHeight = 500; p.body.scrollHeight = 1500;
+    Object.defineProperty(p.body, 'scrollTop', {get: function(){ return 1000 - p.gap; }, set: function(v){ p.gap = Math.max(0, 1000 - v); }});
+    p.body.addEventListener = function(t, f){ if (t === 'scroll') p.onscroll = f; };
+  }});
+  E.prototype.animate = function(kf, opt){
+    var a = {el: this, opt: opt, n: opt.iterations, startTime: null, dead: false, cancel: function(){ a.dead = true; },
+             effect: {updateTiming: function(t){ a.n = t.iterations; }}};
+    if (opt.pseudoElement === '::after') anims.push(a); else inner.push(a);       /* 한 자리에 테 둘 — 세는 것은 바깥 테다 */
+    if (kf.some(function(k){ return Object.keys(k).some(function(x){ return !/^(opacity|offset|easing)$/.test(x); }); })) throw new Error('opacity 밖');
+    return a;
+  };
+  p.mq = mq; p.heard = heard;
+  p.set = function(k, v){ mq[k].matches = v; mq[k].ls.slice().forEach(function(f){ f({}); }); };
+  p.scroll = function(g){ p.gap = g; p.onscroll(); };
+  /* 지금 도는 움직임 — [자리, 시작, 되풀이 수] */
+  p.run = function(){ var t = p.w.doc.timeline.currentTime;
+    return anims.filter(function(a){ return !a.dead && t < a.startTime + a.n * a.opt.duration; }).map(function(a){
+      var ln = a.el.closest('.ln'), at = a.el.closest('.tk-tail') ? 'tail' : ln ? 'row:' + ln.getAttribute('data-k') : a.el.closest('.now') ? 'now' : a.el === p.dot ? 'head' : '?';
+      return [at, a.startTime, a.n]; }); };
+  p.where = function(){ return p.run().map(function(x){ return x.slice(0, 2); }); };
+  p.mk = function(el){ var m = el && el.querySelector('.mk'); return m ? m.getAttribute('class') : null; };
+  p.tail = function(){ var t = p.body.querySelector('.tk-tail'); return t && !t.hidden ? [t.textContent, p.mk(t), t.getAttribute('class')] : null; };
+  p.row = function(id){ var d = p.body.querySelector('[data-k="t:' + id + '"]').querySelector('.dur'), s = d.children[0];
+    return [d.textContent, p.mk(d), s ? s.getAttribute('class') : '']; };
+  return p;
+}
+function trow(id, h, cls, dur){ return '<div class="ln tool ' + (cls === undefined ? 'run' : cls) + '" data-k="t:' + id + '" data-h="' + (h || 1)
+  + '"><span class="tn">Bash</span><code class="cmd">c</code><span class="dur">' + (dur || '도는 중') + '</span></div>'; }
+"""
+
+
+def test_phone_flow_end_carries_the_mark_and_only_one_place_moves():
+    """폰 — 도구가 없으면 `.sc-log` 바로 뒤 끝줄에, 도구가 돌면 받는 세션의 맨 아래 도는 줄에 점이 선다(둘이 함께 서지 않는다). 줄이 갈려
+    노드가 바뀌어도, 올려 읽어 머리로 자리가 옮겨도 움직임은 하나이고 시작 시각이 같다. 안 움직이는 머리 점은 점과 테로 서 있다."""
+    r = _run(_MARKS + r"""
+      var p = mb(), o = {}, SAY = '<div class="ln say" data-k="m1" data-h="1"></div>';
+      await p.ans(cf(p, {row: 1, turn: 30, log: SAY}));
+      o.think = [p.tail(), p.body.querySelector('.sc-log').nextSibling === p.body.querySelector('.tk-tail'), p.dot.getAttribute('class'), p.run()];
+      await p.go(3);
+      /* 다른 세션의 도는 줄(x)이 더 아래에 있다 — 받는 세션의 것이 아니라 점이 안 선다 */
+      var tools = [['a', 'Bash', 1], ['b', 'Bash', 1]], rows = function(h){ return SAY + trow('a', h) + trow('b', h) + trow('x', h); };
+      await p.ans(cf(p, {row: 1, turn: 33, tools: tools, log: rows(1), stamp: 's2'}));
+      o.tool = [p.tail(), p.row('a'), p.row('b'), p.row('x'), p.where()];
+      var was = p.body.querySelector('[data-k="t:b"]');
+      await p.ans(cf(p, {row: 0, turn: 33, tools: tools, log: rows(2), stamp: 's3'}));
+      o.swap = [p.body.querySelector('[data-k="t:b"]') !== was, p.where()];
+      p.scroll(23); o.at23 = p.where();
+      p.scroll(24); o.up = [p.where(), p.dot.getAttribute('class'), p.row('b')];
+      p.scroll(0); o.down = [p.where(), p.dot.getAttribute('class')];
+      await p.ans(cf(p, {row: 0, turn: 33, log: SAY, stamp: 's4'}));
+      o.again = [p.tail()[0], p.where(), p.body.querySelectorAll('.tk-tail').length];
+      o.pair = anims.length > 4 && inner.length === anims.length && anims.every(function(a, i){ var b = inner[i];       /* 두 테는 한 몸이다 */
+        return a.el === b.el && a.startTime === b.startTime && a.n === b.n && a.dead === b.dead; });
+      return o;
+    """)
+    assert r["think"] == [["생각하는 중", "mk ok", "tk-tail"], True, "tk-dot mk ok ring", [["tail", 0, 30]]]   # 신호 60초까지 서른 번
+    assert r["tool"] == [None, ["도는 중", None, ""], ["도는 중", "mk ok", "rn"], ["도는 중", None, ""], [["row:t:b", 0]]]
+    assert r["swap"] == [True, [["row:t:b", 0]]] and r["at23"] == [["row:t:b", 0]]
+    assert r["up"] == [[["head", 0]], "tk-dot mk ok", ["도는 중", "mk ok ring", "rn"]]
+    assert r["down"] == [[["row:t:b", 0]], "tk-dot mk ok ring"]
+    assert r["again"] == ["생각하는 중", [["tail", 0]], 1] and r["pair"] is True
+
+
+def test_motion_ends_by_itself_and_stops_at_once_when_quiet_lost_hidden_or_detached():
+    """움직임은 신호 60초에서 저절로 선다 — 되풀이 수로 걸어 두어 스크립트가 멈춰 있어도 그때의 맥박까지만 돈다. 응답 25초는 1초 주기가
+    보고 도는 맥박까지로 줄인다. 조용함·끊김·
+    숨은 탭·문서에서 떨어진 뿌리는 바로 걷는다."""
+    r = _run(_MARKS + r"""
+      var o = {}, p = mb();
+      await p.ans(cf(p, {row: 50, turn: 60}));
+      o.lease = p.run();                                                 /* 남은 10초 = 다섯 번 */
+      p.w.clock += 10000; o.alone = p.run(); p.w.clock -= 10000;         /* 타이머가 안 돌아도 선다 */
+      await p.go(10.5); o.quiet = [p.run(), p.tail(), p.dot.getAttribute('class')];
+      await p.ans(cf(p, {row: 0, turn: 70, stamp: 's2'})); o.woke = p.run()[0][0];
+      await p.go(5); p.w.show(true); await flush(); o.hidden = p.run();
+      p.w.show(false); await flush(); o.back = [p.run(), p.tail()[1]];
+      await p.ans(cf(p, {row: 0, turn: 76, stamp: 's3'})); o.ans = p.run().length;
+      p.w.fail(p.w.lastLoad(), 'x'); await flush(); o.lost = [p.run(), p.tail(), p.dot.getAttribute('class')];
+      await p.go(5); await p.ans(cf(p, {row: 0, turn: 81, stamp: 's4'})); o.re = p.run().length;
+      p.a.root.isConnected = false; await p.go(1); o.gone = [p.run(), p.mq.rm.ls.length];
+      anims = []; ivs = []; p = mb();
+      await p.ans(cf(p, {row: 0, turn: 0})); await p.go(24.9); o.t249 = p.run();
+      await p.go(0.5); o.late = [p.run(), p.tail()[1]];                  /* 25초에 돌던 맥박은 마친다 */
+      await p.go(0.7); o.late2 = p.run();
+      return o;
+    """)
+    assert r["lease"] == [["tail", 0, 5]] and r["alone"] == []
+    assert r["quiet"] == [[], ["새 줄이 없다 — 연결은 이어져 있다", "mk ink open", "tk-tail tk-q"], "tk-dot mk ink open"]
+    assert r["woke"] == "tail" and r["hidden"] == [] and r["back"] == [[], "mk ok"] and r["ans"] == 1
+    assert r["lost"] == [[], None, "tk-dot mk open"] and r["re"] == 1
+    assert r["gone"] == [[], 0]
+    assert r["t249"] == [["tail", 0, 30]] and r["late"] == [[["tail", 0, 13]], "mk ok"] and r["late2"] == []
+
+
+def test_unchanged_answers_do_not_touch_the_running_motion():
+    """새 줄이 없는 동안은 응답(304)이 와도 걸린 움직임을 고치지 않는다 — 고치면 그때마다 스타일을 다시 계산한다(합격선 0, 독립 확인 1회차).
+    새 줄이 오면 그만큼 늘린다."""
+    r = _run(_MARKS + r"""
+      var o = {}, p = mb(), n = 0;
+      await p.ans(cf(p, {row: 0, turn: 5}));
+      anims.forEach(function(a){ var f = a.effect.updateTiming; a.effect.updateTiming = function(x){ n++; return f.call(this, x); }; });
+      var k = anims.length;
+      await p.go(20); await p.ans(); await p.go(20); await p.ans(); await p.go(15);
+      o.still = [n, anims.length - k, p.run()];
+      await p.ans(cf(p, {row: 0, turn: 60, stamp: 's2'})); o.more = [n > 0, p.run()[0][2] > 30];
+      return o;
+    """)
+    assert r["still"] == [0, 0, [["tail", 0, 30]]]
+    assert r["more"] == [True, True]
+
+
+def test_confirm_pulse_follows_the_judgment_after_the_answer_at_most_once_in_20s():
+    """긴 도구(1분 뒤)는 서버가 답할 때 한 번만 번진다 — 304 에도 번지고, 5초 폴링이어도 20초에 한 번이고, 응답 없이 시간만 흐르면 안 번진다.
+    응답이 새 신호를 싣고 왔으면 되풀이 움직임이고, 조용함이 된 응답이면 안 번진다(응답을 얹은 판정이 정한다)."""
+    r = _run(_MARKS + r"""
+      var o = {}, p = mb(), long = function(x){ return cf(p, Object.assign({row: 100, turn: 120, tools: [['a', 'Bash', 100]], log: trow('a')}, x)); };
+      var poll = async function(n){ for (var i = 0; i < n; i++) { await p.go(5); await p.ans(); } };
+      await p.ans(long());
+      o.first = [p.run(), p.row('a')[1], p.dot.getAttribute('class')];
+      await p.go(3); o.rest = [p.run(), anims.length];
+      await p.go(16.9); await p.ans(); o.t20 = [p.run()[0][2], anims.length];        /* 19.9초 — 304. 조금 일찍 와도 건너뛰지 않는다 */
+      await p.go(23); o.silent = anims.length;                                       /* 20초가 지났어도 답이 없으면 안 번진다 */
+      await p.ans(long({wait: 0, stamp: 's2'})); var n0 = anims.length;
+      await poll(8); o.poll = anims.length - n0;                                     /* 40초 동안 여덟 번 답했다 */
+      p.scroll(300); await poll(4); o.head = anims[anims.length - 1].el === p.dot;   /* 올려 읽는 중이면 머리 점이 번진다 */
+      p.scroll(0); await p.go(5);
+      await p.ans(long({row: 1, stamp: 's3'})); o.move = p.run()[0][2] > 1;
+      anims = []; ivs = []; p = mb(); await p.ans(long({row: 590, tools: [['a', 'Bash', 590]]})); o.near = anims.length;
+      await p.go(19.5); await p.ans(); o.quiet = [anims.length, p.row('a')];
+      return o;
+    """)
+    assert r["first"] == [[["row:t:a", 0, 1]], "mk ok", "tk-dot mk ok"]
+    assert r["rest"] == [[], 1] and r["t20"] == [1, 2] and r["silent"] == 2
+    assert r["poll"] == 2 and r["head"] is True and r["move"] is True
+    assert r["near"] == 1 and r["quiet"] == [1, ["도는 중", "mk ink open", "rn tk-q"]]
+
+
+def test_reduced_motion_is_zero_animation_and_follows_the_setting_while_open():
+    """움직임 줄이기 — 건 움직임 0 이고 세 모양(선 점과 테·찬 점·빈 고리)으로 같은 뜻이다. 연 채로 기기 설정이 바뀌면 곧바로 따른다."""
+    r = _run(_MARKS + r"""
+      var p = mb({rm: true}), o = {};
+      await p.ans(cf(p, {row: 1, turn: 30})); o.prog = [p.tail()[1], p.dot.getAttribute('class')];
+      await p.ans(cf(p, {row: 90, turn: 100, tools: [['a', 'Bash', 90]], log: trow('a'), stamp: 's2'})); o.alive = p.row('a')[1];
+      await p.ans(cf(p, {row: 90, turn: 100, stamp: 's3'})); o.open = p.tail()[1];
+      await p.ans(cf(p, {row: 1, turn: 30, stamp: 's4'}));
+      o.n = anims.length;
+      p.set('rm', false); o.on = [p.run().length, p.tail()[1]];
+      p.set('rm', true); o.off = [p.run().length, p.tail()[1]];
+      return o;
+    """)
+    assert r == {"prog": ["mk ok ring", "tk-dot mk ok ring"], "alive": "mk ok", "open": "mk ink open", "n": 0,
+                 "on": [1, "mk ok"], "off": [0, "mk ok ring"]}
+
+
+def test_wide_window_moves_the_now_line_and_keeps_the_flow_plain():
+    """넓은 창 — 지금 줄의 아이콘 자리에 점이 서고 거기만 움직인다. 끝줄과 도구 줄의 점은 없고, 조용하면 도는 줄도 초록이 아니다. 이름이 바뀌어
+    점의 노드가 갈려도 박자는 이어진다. 쉬는 중·불러오는 중은 아이콘이다. 폭이 폰으로 바뀌면 자리를 옮긴다."""
+    r = _run(_MARKS + r"""
+      var p = mb({phone: false}), o = {}, T = {tools: [['a', 'Bash', 1]], log: trow('a')}, n = function(){ return p.mid.querySelector('.now').querySelector('.k'); };
+      await p.ans(cf(p, Object.assign({row: 1, turn: 30}, T)));
+      o.work = [p.mk(n()), n().querySelectorAll('.msr').length, p.tail(), p.row('a'), p.where()];
+      await p.go(1);
+      await p.ans(cf(p, Object.assign({row: 1, turn: 31, sub: 'stop', word: '멈추는 중', stamp: 's2', h: 'M2'}, T)));
+      o.stop = [n().textContent, p.where()];
+      p.set('phone', true); o.phone = [p.where(), p.mk(n())];
+      p.set('phone', false);
+      await p.ans(cf(p, {row: 700, turn: 800, tools: [['a', 'Bash', 700]], log: trow('a'), stamp: 's3', h: 'M3'}));
+      o.quiet = [p.mk(n()), p.row('a'), p.run()];
+      p.w.show(true); p.w.show(false); await p.go(1.2); o.load = [n().textContent, p.mk(n()), p.row('a')];
+      await p.ans(cf(p, {kind: 'idle', tone: 'idle', word: '쉬는 중', stamp: 's4', h: 'M4'}));
+      o.idle = [n().textContent, p.mk(n()), p.run()];
+      return o;
+    """)
+    assert r["work"] == ["mk ok", 0, None, ["도는 중", None, ""], [["now", 0]]]
+    assert r["stop"] == ["멈추는 중", [["now", 0]]]
+    assert r["phone"] == [[["row:t:a", 0]], "mk ok ring"]
+    assert r["quiet"] == ["mk ink open", ["도는 중", None, "tk-q"], []]
+    assert r["load"] == ["sync불러오는 중", None, ["불러오는 중", None, "off"]]
+    assert r["idle"] == ["progress_activity쉬는 중", None, []]                 # 시험 조각의 아이콘 이름 — 서버가 그린 것을 그대로 둔다
+
+
+def test_lost_tool_rows_say_unknown_and_come_back():
+    """끊기면 머리·바닥·도구 줄이 한 말을 한다(판단 11) — 다른 세션의 도는 줄도 「상태 모름」이다. 304 로 다시 닿으면 노드 그대로 되돌린다.
+    받는 세션을 바꾼 직후의 「불러오는 중」은 그려 둔 흐름을 안 건드린다."""
+    r = _run(_MARKS + r"""
+      var p = mb(), o = {};
+      await p.ans(cf(p, {row: 1, turn: 30, tools: [['a', 'Bash', 1]], log: trow('a') + trow('x') + trow('e', 1, '', '3초')}));
+      var row = p.body.querySelector('[data-k="t:a"]'), all = function(){ return [p.row('a'), p.row('x'), p.row('e')]; };
+      p.w.fail(p.w.lastLoad(), 'x'); await flush(); o.lost = all(); o.ph = p.a.ta.placeholder;
+      await p.go(5); await p.ans(); o.back = [all(), p.body.querySelector('[data-k="t:a"]') === row];
+      p.w.emit(p.a.sel, 'change'); o.sw = [p.row('a'), p.subw.textContent];
+      return o;
+    """)
+    off = ["상태 모름", None, "off"]
+    assert r["lost"] == [off, off, ["3초", None, ""]] and r["ph"] == "상태를 모른 채 보낸다"
+    assert r["back"] == [[["도는 중", "mk ok", "rn"], ["도는 중", None, ""], ["3초", None, ""]], True]
+    assert r["sw"] == [["도는 중", None, ""], "불러오는 중 · #7"]
+
+
+def test_folded_batch_row_hands_the_motion_to_the_header():
+    """묶음 보기는 배치 세션의 줄을 숨긴다(판단 58) — 거기 단 점은 안 보이니 머리 점이 움직인다."""
+    r = _run(_MARKS + r"""
+      var p = mb();
+      await p.ans(cf(p, {row: 1, turn: 30, tools: [['a', 'Bash', 1]], log: trow('a').replace('<div ', '<div data-fold="aaaa1111" ')}));
+      return [p.row('a'), p.where()];
+    """)
+    assert r == [["도는 중", None, ""], [["head", 0]]]
+
+
+def test_composer_hint_follows_the_judgment():
+    """판단 12 — 조용함·상태 모름·턴이 끝난 하위 작업은 판정의 안내, 그 밖은 지금 줄 종류의 안내 그대로다."""
+    r = _run(_MARKS + r"""
+      var p = mb(), o = [], ph = function(){ o.push(p.a.ta.placeholder); };
+      await p.ans(cf(p, {row: 55, turn: 60})); ph();
+      await p.go(6); ph();
+      await p.ans(cf(p, {row: 0, turn: 66, ended: 0, subs: [2, 3], stamp: 's2'})); ph();
+      await p.ans(cf(p, {row: 0, turn: 0, stamp: 's3'})); ph();
+      return o;
+    """)
+    assert r == ["도구 뒤에 끼어 읽힌다", "세션이 움직이면 읽는다", "보내면 바로 읽는다", "도구 뒤에 끼어 읽힌다"]
+
+
+def test_screen_reader_hears_only_a_changed_first_word():
+    """첫 낱말이 바뀔 때만 한 번 읽는다 — 초, 점과 테에서 찬 점으로 바뀌는 것, 확인 맥박, 도구가 바뀌는 것은 안 읽는다."""
+    r = _run(_MARKS + r"""
+      var p = mb(), wait = async function(n){ for (var i = 0; i < n; i++) { await p.go(20); await p.ans(); } };
+      await p.ans(cf(p, {row: 0, turn: 0}));
+      await p.go(5); await p.ans(cf(p, {row: 0, turn: 5, stamp: 's2', tools: [['a', 'Bash', 0]], log: trow('a')}));
+      await wait(5);                                                                /* 1분 40초 — 찬 점과 확인 맥박 */
+      await p.ans(cf(p, {row: 0, turn: 105, stamp: 's3'}));
+      await wait(4);                                                                /* 조용함 */
+      await p.ans(cf(p, {row: 0, turn: 185, stamp: 's4'}));
+      p.w.fail(p.w.lastLoad(), 'x'); await flush(); await p.go(5);
+      await p.ans(cf(p, {kind: 'idle', tone: 'idle', word: '쉬는 중', stamp: 's5', h: 'M9'}));
+      return p.heard;
+    """)
+    assert r == ["작업 중", "조용함 — 새 줄이 없다", "작업 중", "상태 모름", "쉬는 중"]
+
+
+def test_subtitle_marks_the_first_word_and_wraps_the_context_apart():
+    """첫 낱말(과 거기 붙는 시간)만 굵고 색이 있다. 「컨텍스트 N%」는 제 덩이라 CSS 가 통째로 뺄 수 있다(판단 20)."""
+    r = _run(_MARKS + r"""
+      var p = mb(), o = [], b = function(){ var x = p.subw.querySelector('b'); o.push(x.textContent, x.getAttribute('class')); };
+      p.subs.innerHTML = '<div class="sc-sl"><span class="sl-u">컨텍스트 9%</span></div>';
+      await p.ans(cf(p, {row: 1, turn: 109})); o.push(p.subw.textContent, p.subw.querySelector('.cx').textContent); b();
+      await p.ans(cf(p, {row: 74, turn: 180, stamp: 's2'})); b();
+      return o;
+    """)
+    assert r == ["작업 중 · 1분 49초 · #7 · 컨텍스트 9%", " · 컨텍스트 9%", "작업 중", "ok", "조용함 1분 14초", "ink"]

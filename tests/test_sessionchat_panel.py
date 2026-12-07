@@ -106,7 +106,8 @@ def test_js_retries_after_a_failed_fetch():
     fn = JS[start:end]
     catch_at = fn.index(".catch(")
     then_part, catch_part = fn[:catch_at], fn[catch_at:]
-    assert "again(5000)" in catch_part or "setTimeout(load, 5000)" in catch_part
+    assert "fail(" in catch_part                       # 실패 처리는 시간 초과와 한 함수다(이슈 #20026)
+    assert "again(5000)" in JS[JS.index("function fail("):JS.index("function tick(")]
     assert "loadErr" in then_part and "say('')" in then_part
 
 

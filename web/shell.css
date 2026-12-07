@@ -1200,6 +1200,22 @@ details.tdq-src>summary::before{margin-right:2px}
 .msr.spin{animation:dzspin 1s linear infinite}
 @keyframes dzspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.msr.spin{animation:none}}
+/* 상태 점(이슈 #20026) — 세션이 일하는지 말하는 부품 하나. 대화 화면의 폰 머리·흐름 끝·도는 도구 줄·지금 줄과 목록이 같이 쓴다. 모양이
+   뜻이고 움직임은 첫 모양을 눈에 띄게 할 뿐이다: 점과 테(`.ring`) = 60초 안에 나아가는 것을 봤다 · 찬 점 = 상태를 안다(초록 `.ok` 는
+   살아 있다, 호박 `.warn` 은 내가 답할 것, 흐림은 쉼) · 빈 고리(`.open`) = 확인하지 못한다(`.ink` 는 조용함). 테(`::after`,
+   `::before` 는 나오는 동안의 안쪽 테)는 자리를 안 먹으니 둘레에 4px 을 비운다. 움직임은 대화 화면의 JS(`web/sessionchat.js` `motion`)만 건다 — 목록에는 `.ring` 도 움직임도 없다 */
+.mk{position:relative;display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--mk,var(--muted));
+  transition:background-color var(--t-med) var(--ease-std),box-shadow var(--t-med) var(--ease-std)}
+.mk.ok{--mk:var(--ok)}
+.mk.warn{--mk:var(--warn)}
+.mk.ink{--mk:var(--text)}
+.mk.no{display:none}
+.mk.open{background:transparent;box-shadow:inset 0 0 0 1px var(--mk,var(--muted)),0 0 0 1px var(--mk,var(--muted))}
+.mk::before,.mk::after{content:"";box-sizing:border-box;position:absolute;left:-4px;top:-4px;width:16px;height:16px;border-radius:50%;
+  border:2px solid var(--mk,var(--muted));opacity:0}
+.mk::before{left:-2px;top:-2px;width:12px;height:12px}
+.mk.ring::after{opacity:1}
+@media (prefers-reduced-motion:reduce){.mk{transition:none}}
 .dz-toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;z-index:50;
   padding:4px 4px 4px 16px;border-radius:12px;background:var(--text);color:var(--surface);font-size:var(--fs-3);
   box-shadow:var(--shadow);max-width:calc(100% - 32px)}
@@ -2999,6 +3015,10 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .ln.tool .cmd{overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--muted)}
 #sessionchat .ln.tool .dur{font-size:var(--fs-meta);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;color:var(--muted)}
 #sessionchat .ln.tool.run .dur{color:var(--ok);font-weight:var(--w-strong)}
+/* 도는 줄의 글(이슈 #20026) — `.rn` 은 폰에서 맨 아래 도는 줄 하나에 상태 점이 선 꼴, `.tk-q` 는 조용함(초록이 아니다), `.off` 는 끊겨서 모름 */
+#sessionchat .ln.tool.run .rn{display:inline-flex;align-items:center;gap:8px;padding-left:4px}
+#sessionchat .ln.tool.run .tk-q{color:var(--text)}
+#sessionchat .ln.tool.run .off{color:var(--muted);font-weight:400}
 #sessionchat .ln.tool.wait .dur{color:var(--warn);font-weight:var(--w-strong)}
 #sessionchat .ln.tool.err .dur{color:var(--danger);font-weight:var(--w-strong)}
 #sessionchat .ln.tool.open{height:auto;align-items:start;padding-top:8px;padding-bottom:8px}
@@ -3044,6 +3064,9 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .now .k.ok{color:var(--ok)}
 #sessionchat .now .k.warn{color:var(--warn)}
 #sessionchat .now .k.idle{color:var(--muted)}
+#sessionchat .now .k.ink{color:var(--text)}
+/* 상태 점은 아이콘 칸(16px)만큼 자리를 잡는다 — 일하다 쉬는 중으로 바뀌어도 이름이 옆으로 튀지 않고 테가 그 안에 든다 */
+#sessionchat .now .k .mk{margin:0 4px}
 #sessionchat .now .d{grid-area:d;display:flex;align-items:baseline;gap:8px;min-width:0}
 #sessionchat .now .d .tn{font-weight:var(--w-strong);flex:none}
 #sessionchat .now .d .cmd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--muted)}
@@ -3052,6 +3075,9 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .now .sec b{color:var(--text);font-weight:var(--w-strong)}
 #sessionchat .now .acts{grid-area:acts;display:flex;gap:8px;justify-content:flex-end}
 #sessionchat .now .k,#sessionchat .now .k .msr{transition:color var(--t-med) var(--ease-std)}
+@media (prefers-reduced-motion:reduce){#sessionchat .now .k,#sessionchat .now .k .msr{transition:none}}
+/* 상태가 바뀐 것을 읽어 주는 숨은 칸(이슈 #20026) — 첫 낱말이 바뀔 때만 글이 바뀐다 */
+#sessionchat .sc-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:767px){
   #sessionchat .now{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"k sec acts" "d d d";grid-template-rows:var(--row) auto;padding-bottom:4px}
   #sessionchat .now .sec{justify-self:end}
@@ -3989,6 +4015,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:12px;font-weight:
 .nw-sect>.mpl-list{padding:0 16px}
 .nw-ic{display:inline-flex}
 .nw-ic .msr{font-size:20px;line-height:1}
+.nw-ic .mk{margin:6px}   /* 8px 점을 아이콘과 같은 20px 칸에 — 다른 절 행과 제목 줄이 맞는다 */
 /* 상태 낱말 색(판단 31·69) — 꼬리 낱말 `.nw-k` 와 머리 아이콘 `.nw-ic` 가 같은 클래스를 쓴다 */
 .nw-k{font-weight:600}
 .st-warn{color:var(--warn)}
@@ -4895,9 +4922,9 @@ html.sw-open{overflow:hidden}
 /* 메뉴 시트 「이어 가는 대화」 — 이슈 목록 행의 낱말(이슈 #2417 판단 6). 아이콘 자리는 흐름 고리라 색을 안 준다 */
 .tl-g-me .tl-k{color:var(--warn)}
 .tl-g-run .tl-k{color:var(--accent)}
-.tl-g-work .tl-ic .msr{animation:tl-spin 1.6s linear infinite}
-@keyframes tl-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.tl-g-work .tl-ic .msr{animation:none}}
+/* 일하는 중의 머리는 상태 점(`.mk`, 이슈 #20026)이고 움직이지 않는다. 낱말 색도 점을 따른다 — 조용함은 본문색, 낡은 값은 흐림 */
+.tl-quiet .tl-k{color:var(--text)}
+.tl-old .tl-k{color:var(--muted)}
 .tl-all,.tl-orph{color:var(--muted)}
 .tl-all .tl-t,.tl-orph .tl-t{font-weight:500}
 .tl-all .tl-ic,.tl-orph .tl-ic{grid-row:1}
@@ -5267,6 +5294,8 @@ form.dp[inert]{opacity:.6}   /* 유예 중 — 보낼 답은 이미 떠 두었�
 @keyframes sl-shine{from{background-position:100% 0}to{background-position:0 0}}
 .sl-item[data-grp="work"] .sl-bar i.c{background:repeating-linear-gradient(135deg,var(--text) 0 3px,color-mix(in srgb,var(--surface) 58%,transparent) 3px 6px);background-size:8.5px 4px;animation:sl-stripe 2s linear infinite}
 @keyframes sl-stripe{from{background-position:0 0}to{background-position:17px 0}}
+/* 조용함(이슈 #20026 결정 20026.3) — 15분 넘게 새 신호가 없는 행이 움직이면 일하는 것으로 읽힌다. 점·빗금은 그 자리에 선 채, 글은 보통 상태 글이다 */
+.sl-item[data-quiet] .sl-pulse,.sl-item[data-grp="work"][data-quiet] .sl-bar i.c{animation:none}.sl-item[data-grp="work"][data-quiet] .sl-s{animation:none;background:none;color:var(--muted)}
 /* 끝난 세션 — 흐리게 */
 .sl-ended .sl-row{color:var(--muted)}
 .sl-ended .sl-t{font-weight:500}

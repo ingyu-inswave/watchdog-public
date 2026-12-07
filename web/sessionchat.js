@@ -14,7 +14,13 @@
    팀 모드) 5초 폴링이고, 탭이 보이고 (세션이 살아 있거나, 보낸 뒤 120초 안이거나, 조각이 직전과 달라졌거나, 세션 목록을
    못 물어봤을 때) 돈다. 보낸 직후는 즉시·2초·5초. 실패하면 5초 뒤 폴링 한 번, 그 답이 다시 `data-wait` 를 정한다. 탭이 숨으면 기다리는 요청을 끊는다.
    지난 조각의 stamp 를 같이 보내 같으면 304 다. 이벤트 스트림은 없다.
-   초 세기: 서버는 시작·마감 시각만 `data-t0` 로 주고 여기서 1초마다 센다(그린 직후에도 한 번).
+   연결 확인(이슈 #20026): 응답이 25초 없으면 걸린 요청을 끊고 기다리지 않는 요청으로 다시 묻고, 5초 안에 안 오면 끊김(`lost`)이다.
+   탭에 돌아온 첫 요청도 기다리지 않는 요청이고 5초를 준다. 숨은 동안은 기다린 시간으로 세지 않는다.
+   초 세기: 서버는 시작·마감 시각만 `data-t0` 로 주고 여기서 1초마다 센다(그린 직후에도 한 번). 「지금」은 서버 시계로 고친 값이고
+   확인이 끊기면 걸린 시간은 그 자리에서 선다(마감은 안 선다).
+   지금 상태(이슈 #20026): 조각 뿌리의 신호(`data-sig`)와 연결 상태를 `WDBusy.judge`(`web/busy.js`)에 넣어 판정 하나(`verdict`)를
+   얻는다. 초마다, 응답마다, 연결이 바뀔 때마다 `look` 이 다시 판정하고 지금 줄과 폰 부제, 상태 점(`.mk`)을 맞춘다. 점은 넓은 창이면
+   지금 줄에, 폰이면 머리 부제와 흐름 끝(도는 도구 줄, 없으면 `.sc-log` 바로 뒤 끝줄)에 서고 움직이는 것은 그 가운데 하나다(`motion`).
    묶기는 뿌리(`.sc[data-iid]`)마다 한 번이다(이슈 #1181). 대화 면은 실린 자리에서 뿌리(id `sessionchat`)를 바로
    묶는다 — 흐름 상세 패널에는 세션 대화가 없고 /issues 는 이 스크립트를 싣지 않는다(이슈 #2245). 문서에서 떨어진
    뿌리는 다시 받기·초 세기를 멈춘다(안 멈추면 뿌리를 갈아 끼울 때마다 주기가 하나씩 쌓인다). `window.scBind` 는
@@ -114,6 +120,8 @@ function mins(s){ return s>=60 ? Math.floor(s/60)+'분' : Math.max(0,Math.floor(
 function z(n){ return (n < 10 ? '0' : '') + n; }
 function clock(ms, withSec){ var d = new Date(ms); return z(d.getHours()) + ':' + z(d.getMinutes()) + (withSec ? ':' + z(d.getSeconds()) : ''); }
 function icon(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+/* 상태 점(`web/shell.css` `.mk`, 서버 `sessionchat.MARK`) — 모양 클래스는 `marks` 가 단다 */
+var MARK = '<i class="mk" aria-hidden="true"></i>';
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
 
 /* 작성칸 안내(시안 `phText` — 긴 것, 붙박이 줄의 짧은 것)와 힌트(시안 `cmpHint`) */
@@ -133,15 +141,16 @@ function alertFetch(at, raw){
     + '관제소에 닿지 못했다(네트워크). 저절로 다시 보는 중이다 — 아래는 ' + at + ' 에 받은 기록이다.</div>'
     + '<button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh') + '지금 다시 보기</button>';
 }
-var NOW_OFF = '<div class="now" role="status" aria-live="polite" data-kind="unknown"><span class="k idle">' + icon('priority_high')
+var NOW_OFF = '<div class="now" data-kind="unknown"><span class="k idle">' + icon('priority_high')
   + '상태 모름</span><span class="d"><span class="txt">관제소에 닿지 못해 세션 상태를 모른다</span></span></div>';
-var NOW_LOADING = '<div class="now" role="status" aria-live="polite" data-kind="loading"><span class="k idle">' + icon('sync')
+var NOW_LOADING = '<div class="now" data-kind="loading"><span class="k idle">' + icon('sync')
   + '불러오는 중</span><span class="d"><span class="txt">기록과 상태를 받는 중</span></span></div>';
+var NO_ANSWER = '서버가 답하지 않는다(시간 초과)';
 var SEND_LOST = '못 보냈다 — 관제소에 닿지 못했다. 글은 칸에 그대로 있다';
 /* 대화 면 끊김(판단 40) — 지금 줄 「상태 모름」 + 마지막 200 을 받은 때 + [다시 받기]. 받는 세션 칩은 작성 줄에 그대로 있다.
    대화 탭은 같은 낱말(`TAB_OFF`, 서버 `talkview.tab_html("unknown")` 꼴 — 점 없음) */
 function nowLost(at){
-  return '<div class="now" role="status" aria-live="polite" data-kind="unknown"><span class="k idle">' + icon('priority_high')
+  return '<div class="now" data-kind="unknown"><span class="k idle">' + icon('priority_high')
     + '상태 모름</span><span class="d"><span class="txt">'
     + (at ? at + ' 뒤로 새 줄을 못 받았다 — 다시 받는 중. 보내기는 된다' : '관제소에 닿지 못해 세션 상태를 모른다 — 다시 받는 중. 보내기는 된다')
     + '</span></span><span class="acts"><button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh')
@@ -205,6 +214,16 @@ function confirmHtml(c, kd){
 }
 /* 맨 아래로 보는 문턱(결정 27) — 기록 끝이 보이는 아래 끝에서 이만큼 안이면 맨 아래를 보고 있는 것이다 */
 var SC_BOTTOM_PX = 48;
+/* 상태 점의 움직임(이슈 #20026, 손맛 값은 `specs/2026-12-07-busy-motion-mockups/decisions.md` 7절) — 점에서 테가 나와 머물다 옅어진다.
+   크기(transform)를 키우지 않고 선 테 둘(안쪽 12px `::before`, 바깥 16px `::after`)의 opacity 만 이어 바꾼다. 화면에 IntersectionObserver 가
+   하나라도 있으면(앞 회차 줄, 아직 안 받은 `loading=lazy` 그림, Chrome 의 링크 표본) Chrome 은 transform 움직임을 프레임마다 메인 스레드에서
+   다시 계산한다 — 2026-12-07 실측 10초에 스타일 계산 11번이 210번이 됐고 opacity 는 그대로 11번이었다.
+   흐름 끝이 `END_PX` 넘게 가려지면 머리 점이 이어받는다 */
+var PULSE_MS = 2000, END_PX = 24;
+var PULSE = {'::before': [{opacity: 0, offset: 0}, {opacity: 0, offset: .05}, {opacity: 1, offset: .1}, {opacity: 1, offset: .13}, {opacity: 0, offset: .2}, {opacity: 0, offset: 1}],
+             '::after': [{opacity: 0, offset: 0}, {opacity: 0, offset: .12}, {opacity: 1, offset: .2}, {opacity: 1, offset: .86}, {opacity: 0, offset: 1}]};
+/* 확인 맥박의 사이 — 「20초에 한 번」인데 서버가 붙드는 시간도 20초다. 딱 20초로 묶으면 응답이 조금만 일찍 와도 한 번을 통째로 건너뛴다 */
+var BEAT_GAP_MS = 19000;
 
 function bind(root){
   /* 대화 면 뿌리는 팀 모드에 폼이 없다(보기만, 설계 5.13) — 그래도 흐름은 받는다 */
@@ -229,6 +248,7 @@ function bind(root){
   var newc = root.querySelector('.sc-newc'), dock = root.querySelector('.sc-dockwrap');
   var files = [];
   var win = typeof window !== 'undefined' ? window : {};
+  var BUSY = win.WDBusy, NET = BUSY.NET;
   /* 붙박이 줄(1180px 미만, shell.css 와 같은 문턱)은 짧은 안내를 쓴다 — 390 폭에서 긴 안내가 잘렸다(이슈 #1181).
      폭이 문턱을 넘나들면 따라 바꾼다. 뿌리에 data-ph-dock 이 있을 때만(전체 화면의 dock) */
   var phDock = root.dataset.phDock, phLong = ta ? ta.placeholder : '', mq = null, block = '';
@@ -236,12 +256,13 @@ function bind(root){
     if (!ta) return;
     var narrow = !!(mq && mq.matches) || !!(phone && phone.matches), p = locked() ? null : PH[block];
     var tp = talk && frag ? ((phone && phone.matches && frag.getAttribute('data-ph-n')) || frag.dataset.ph || '') : '';
-    var v = tp || (p ? p[narrow ? 1 : 0] : ((narrow && phDock) || phLong));
+    /* 판정의 안내가 먼저다(이슈 #20026 판단 12) — 조용하거나 끊긴 세션에 「도구 뒤에 끼어 읽힌다」가 서지 않게. 잠긴 칸은 잠금의 글 */
+    var v = (!locked() && verdict && verdict.ph) || tp || (p ? p[narrow ? 1 : 0] : ((narrow && phDock) || phLong));
     if (v !== undefined && ta.placeholder !== v) ta.placeholder = v;
   }
   /* 대화 면 폰(판단 32 문턱)과 좁은 창은 짧은 안내 — `PH` 의 둘째 글과 조각의 `data-ph-n`(#2291). 390 폭 글 칸 한 줄에 든다 */
   var phone = talk && win.matchMedia ? win.matchMedia('(max-width:1179px) and (pointer:coarse),(max-width:767px)') : null;
-  if (phone && phone.addEventListener) phone.addEventListener('change', ph);
+  if (phone && phone.addEventListener) phone.addEventListener('change', look);      /* 안내 글과 점이 서는 자리가 폭을 따른다 */
   if (phDock && win.matchMedia) {
     mq = win.matchMedia('(max-width:1179px)');
     ph();
@@ -250,6 +271,20 @@ function bind(root){
   var timer = 0, seq = 0, loadErr = false, shown = null, stamp = '', sentPlan = [], drawnAt = 0;
   var frag = null, ctl = null, pollOnce = false, off = false, offMid = null, offSub = null, alertEl = null, okAt = 0;
   var hint = null, newLines = 0, iv = 0;
+  /* 연결 확인(이슈 #20026) — `since` 응답을 기다리기 시작한 때(대개 마지막 응답), `pending` 걸린 요청이 있나, `waiting` 그것이 서버가
+     붙들어 두는 요청인가, `quick` 다시 묻는 중이라 5초만 기다리나, `resting` 더 물을 것이 없어 주기를 멈췄나(기다리는 시간이 아니다),
+     `limT` 요청의 시간 제한, `awayT`·`ret` 탭을 떠난 때와 돌아와 첫 응답을 기다리는 동안({at, t 떠난 때}), `retT` 그 1초 타이머,
+     `offT` 끊긴 때. 떠난 때와 끊긴 때는 서버 시계이고 나머지는 화면 시계다 */
+  var since = Date.now(), pending = false, waiting = false, quick = false, resting = false, limT = 0;
+  var coming = false;                                  /* 응답 머리는 왔고 본문을 받는 중 */
+  var awayT = null, ret = null, retT = 0, offT = null;
+  /* 판정 재료와 결과 — `sig` 마지막 조각의 신호(`data-sig`, 없으면 null), `gap` 화면 시계와 서버 시계의 차이(모르면 null) */
+  var sig = null, gap = null, verdict = null;
+  /* 점과 움직임 — `mo` 지금 도는 하나({el, a 테 둘, t0 시작, n 되풀이 수}), `fresh` 방금 응답이 왔다, `beatAt` 마지막 확인 맥박, `endSeen` 흐름 끝이
+     보이나, `tailEl` 흐름 끝줄, `rm` 기기의 움직임 줄이기, `live` 첫 낱말을 읽어 주는 숨은 칸(페이지가 그려 온다), `said` 마지막에 읽은 낱말 */
+  var mo = null, fresh = false, beatAt = 0, endSeen = true, tailEl = null, live = root.querySelector('.sc-live'), said = '불러오는 중';
+  var rm = win.matchMedia ? win.matchMedia('(prefers-reduced-motion:reduce)') : null;
+  if (rm && rm.addEventListener) rm.addEventListener('change', look);
   /* 조작 상태 — 도는 조작(하나씩), 알림 줄의 기준 상태(띄운 뒤 첫 조각이 다시 잡는다), 열린 확인 칸, 편 작성칸,
      카드에서 고른 차례(`pickOrder[tid][qi]`, 노드가 갈려도 남는다), 거두지 못한 글(mid → 시각), 답을 보낸 카드(`sentCard[tid]`) */
   var opBusy = false, noteOn = false, noteBase = null, confirmC = null, confirmShown = '';
@@ -287,8 +322,11 @@ function bind(root){
   /* 뿌리가 문서에서 떨어졌다 — 주기·기다리는 요청·초 세기와 문서 쪽 리스너를 걷는다(떨어진 패널을 붙잡아 두지 않게) */
   function gone(){
     if (root.isConnected !== false) return false;
-    clearTimeout(timer);
+    clearTimeout(timer); clearTimeout(limT); clearTimeout(retT);
+    seq++;                                             /* 여기서 끊는 요청은 실패가 아니다 — 떨어진 패널에 끊김을 그리지 않게 */
     cut();
+    moStop();
+    if (rm && rm.removeEventListener) rm.removeEventListener('change', look);
     if (iv && win.clearInterval) { win.clearInterval(iv); iv = 0; }
     if (document.removeEventListener) {
       document.removeEventListener('visibilitychange', onVis);
@@ -323,7 +361,8 @@ function bind(root){
   }
   function isHeic(f){ return /hei[cf]/i.test(f.type || '') || /\.hei[cf]$/i.test(f.name || ''); }
   function say(msg, fromLoad){ loadErr = !!fromLoad; if (!err) return; err.textContent = msg || ''; err.title = ''; }
-  /* 기다리는 요청을 끊는다(숨은 탭·세션 바꿈·보낸 뒤 다시 걸기) */
+  /* 걸린 요청을 끊는다(숨은 탭·세션 바꿈·보낸 뒤 다시 걸기·시간 제한). 부르는 쪽이 먼저 `seq` 를 올린다 — 안 올리면 끊은 것이
+     실패로 보인다 */
   function cut(){ if (ctl) { var c = ctl; ctl = null; try { c.abort(); } catch (x) { /* 이미 끝났다 */ } } }
 
   var SENT_WINDOW = 120;
@@ -338,18 +377,64 @@ function bind(root){
     // 지난 초를 더해야 120초 창이 닫힌다.
     var sent = parseInt(f.dataset.sent || '1000000', 10) + (drawnAt ? Math.floor((Date.now() - drawnAt) / 1000) : 0);
     if (changed || f.dataset.live === '1' || f.dataset.asked === '0' || sent <= SENT_WINDOW) again(5000);
+    else resting = true;                               /* 안 묻는 동안을 「응답이 없다」로 세지 않는다 */
+  }
+
+  /* 연결 상태(`WDBusy` 가 받는 꼴, 서버 시계) — 숨은 탭은 막 돌아온 것과 같다: 떠날 때의 글과 초를 세워 둔다 */
+  function conn(){
+    var n = Date.now(), g = gap || 0, away = document.hidden && awayT !== null;
+    return {t: n - g, ok: (resting ? n : since) - g, lost: off, lostT: offT,
+            back: ret ? (coming ? Math.min(n - ret.at, NET.load) : n - ret.at) : away ? 0 : null, backT: ret ? ret.t : awayT};
+  }
+  /* 응답 머리가 왔다 — 서버는 답했고 본문이 오는 중이다. 본문 몫으로 25초를 새로 준다: 긴 대화의 조각은 커서 느린 신호에서는 10초를 넘기고,
+     본문까지 앞 제한으로 재면 매번 처음부터 다시 받아 「상태 모름」에서 못 나온다. 머리만 오고 멎은 길은 이 25초 뒤에 끊긴다 */
+  function heads(){
+    clearTimeout(limT); clearTimeout(timer);
+    since = Date.now(); pending = true; quick = false; coming = true;
+    if (!document.hidden) limT = setTimeout(overdue, NET.ask);
+  }
+  /* 응답이 왔다(200·304, 자리가 없어 `data-wait="0"` 으로 온 200 도) — 기다린 시간을 새로 센다 */
+  function heard(){
+    clearTimeout(limT); clearTimeout(retT);
+    since = okAt = Date.now(); pending = false; quick = false; pollOnce = false; ret = null; coming = false;
+    fresh = true;                                      /* 확인 맥박은 이 응답을 얹은 판정이 정한다 — 여기의 `verdict` 는 아직 옛것이다 */
+    if (document.hidden) awayT = since - (gap || 0);
+  }
+  /* 시간 제한이 됐다 — 처음(25초)은 끊고 기다리지 않는 요청으로 다시 묻는다. 다시 물은 것도 5초 안에 안 오면 끊김인데, 그 요청은 다음
+     받기까지 살려 둔다(느린 길이면 그 사이에 온다) */
+  function overdue(){
+    if (document.hidden || gone()) return;
+    /* 머리만 오고 본문이 멎은 요청도 곧바로 끊김이다 — 다시 물으면 또 머리만 와서 받지 못하는 채로 「연결은 이어져 있다」가 선다 */
+    if (pending && (quick || coming)) { fail(NO_ANSWER); return; }
+    since = Date.now() - NET.ask;
+    load();
+  }
+  function fail(raw){
+    clearTimeout(limT); clearTimeout(retT);
+    if (document.hidden) return;                       /* 돌아오면 어차피 새로 묻는다 — 그려 두면 돌아온 순간 「상태 모름」이 번쩍인다 */
+    lost(raw);
+    /* 끊긴 동안의 요청은 서버가 붙들지 않으니 10초면 바꿔 건다 — 25초를 다 주면 길이 돌아와도 죽은 연결에 걸린 요청이 그동안 막는다 */
+    since = Date.now() - (NET.ask - 15000); pending = false; ret = null;
+    pollOnce = true;                                   /* 실패 뒤는 기다리지 않고 5초 뒤 폴링 한 번 */
+    again(5000);
   }
 
   /* 초 세기 — `[data-tk=up]` 은 시작 뒤 지난 초, `[data-tk=due]` 는 마감까지(지나면 「마감 지남 · HH:MM」 + 카드 `late`) */
   function tick(){
     if (gone()) return;
     if (talk && form) pendSweep();                     /* 서버 줄이 선 올리는 중 말풍선을 걷는다(판단 36) — 그린 뒤에도 부른다 */
+    /* 탭이 안 숨은 채 타이머째 멈췄다 깼다(노트북 덮개) — 제한 타이머는 남은 만큼 더 늦으니 시계로 알아채고 탭에 돌아온 것과 같이 한다 */
+    if (!document.hidden && !resting && !off && Date.now() - since >= (quick ? NET.lost : NET.ask) + 1000) {
+      comeBack(BUSY.still(conn()));
+      return;
+    }
+    look();
     if (typeof root.querySelectorAll !== 'function') return;
-    var now = Date.now();
+    var c = conn(), now = c.t, at = BUSY.still(c);     /* 걸린 시간은 확인이 끊기면 서고, 마감은 연결과 상관없이 다가온다 */
     Array.prototype.forEach.call(root.querySelectorAll('[data-tk]'), function(el){
       var t0 = parseInt(el.getAttribute('data-t0'), 10), tk = el.getAttribute('data-tk');
       if (isNaN(t0)) return;
-      if (tk === 'up') { var t = sec(Math.max(0, (now - t0) / 1000)); if (el.textContent !== t) el.textContent = t; return; }
+      if (tk === 'up') { var t = sec(Math.max(0, (at - t0) / 1000)); if (el.textContent !== t) el.textContent = t; return; }
       if (tk !== 'due') return;
       var left = (t0 - now) / 1000, h;
       if (left > 0) h = '마감까지 <b>' + mins(left) + '</b>';
@@ -361,7 +446,6 @@ function bind(root){
       }
       if (el.innerHTML !== h) el.innerHTML = h;
     });
-    barSync();                                         /* 폰 부제의 걸린 시간·메뉴 글(#2395) — 센 뒤에 읽는다, 바뀐 글만 쓴다 */
   }
   if (win.setInterval) iv = win.setInterval(tick, 1000);
 
@@ -395,14 +479,20 @@ function bind(root){
   var stick = false, ro = null, roOn = null;
   function hand(){ stick = false; }
   function onBodyScroll(){
-    if (stick) return;
     var v = view();
     if (v && v.gap <= SC_BOTTOM_PX) stick = true;
+    endLook(v);
+  }
+  /* 흐름 끝이 보이나 — 바뀐 때만 점의 자리를 다시 정한다. 굴림·크기 바뀜·조각을 그린 뒤에만 잰다(초마다 재면 그때마다 배치를 시킨다) */
+  function endLook(v){
+    if (!v || (v.gap < END_PX) === endSeen) return;
+    endSeen = !endSeen;
+    look();
   }
   function watchSize(){
     if (!talk || !win.ResizeObserver) return;
     if (!ro) {
-      ro = new win.ResizeObserver(function(){ if (stick && !gone()) toEnd(); });
+      ro = new win.ResizeObserver(function(){ if (gone()) return; if (stick) toEnd(); endLook(view()); });
       ro.observe(body);
     }
     var f = body.firstElementChild;
@@ -517,6 +607,7 @@ function bind(root){
     graceFrag = false;                                 /* 보낸 뒤 첫 조각이 섰다 — 보내기⇄멈춤 유예의 한 조건(#2395 리뷰 I3) */
     stamp = frag ? (frag.dataset.stamp || '') : '';
     block = frag ? (frag.dataset.block || '') : '';
+    sigRead();
     lockSync();
     noteAge();
     cards();
@@ -534,6 +625,7 @@ function bind(root){
     if (hold) { keepView = false; body.scrollTop = hold.t + (body.scrollHeight - hold.h); }
     else if (placed) follow(was, added);
     if (!placed) place();
+    endLook(view());
     watchSize();
     /* 앞 회차 줄 저절로 받기는 처음 자리를 잡은 뒤에 켠다 — 해시 이음매를 찾는 받기(`from=s:<sid8>`) 동안 흐름은 맨 위라 그 줄이
        보이고, 먼저 켜면 관찰자가 커서를 바꿔 이음매 조각을 낡은 것으로 버린다 */
@@ -797,7 +889,7 @@ function bind(root){
   function hints(){
     if (!form) return;
     var t = off ? HINT_OFF : block === 'card' ? HINT_CARD : block === 'perm' ? HINT_PERM
-      : (block === 'unknown' || block === 'shell') ? HINT_UNKNOWN : '';
+      : block === 'unknown' ? HINT_UNKNOWN : '';
     if (!t && !hint) return;
     if (!hint) {
       hint = document.createElement('div');
@@ -816,11 +908,12 @@ function bind(root){
     /* 그린 기록이 없어도 지금 줄은 「상태 모름」이다 — 세션을 바꾼 뒤 첫 조각이 실패하면 「불러오는 중」에 머물렀다.
        서브에이전트 줄도 걷는다(상태를 모르는데 옛 도구 줄이 남아 있었다) — 다시 닿으면 둘 다 되돌린다 */
     if (midslot && !off) {
+      offT = BUSY.still(conn());
       off = true; offMid = midslot.firstElementChild;
       midslot.innerHTML = talk ? nowLost(got200 ? clock(got200, true) : '') : NOW_OFF;
       if (subslot) { offSub = subslot.firstElementChild; subslot.textContent = ''; }
       if (tabslot) { offTab = tabslot.firstElementChild; tabslot.innerHTML = TAB_OFF; tabName(); }
-      hints(); fold(); barSync();
+      hints(); fold(); look();
     }
     if (!drawn || talk) return;
     var at = clock(okAt || drawnAt, true), key = at + '\n' + raw;
@@ -832,7 +925,8 @@ function bind(root){
     if (alertEl.parentNode !== body) body.insertBefore(alertEl, body.firstChild);
     if (alertEl.getAttribute('data-raw') !== key) { alertEl.setAttribute('data-raw', key); alertEl.innerHTML = alertFetch(at, raw); }
   }
-  /* 다시 닿았다 — 알림 상자를 걷고 지금 줄·서브에이전트 줄을 되돌린다 */
+  /* 다시 닿았다 — 알림 상자를 걷고 지금 줄·서브에이전트 줄을 되돌린다. 판정은 부르는 쪽이 새 조각까지 얹은 뒤 한 번 한다(여기서 하면
+     끊기기 전 상태가 한 번 스친다) */
   function back(){
     if (alertEl && alertEl.parentNode) alertEl.parentNode.removeChild(alertEl);
     if (!off) return;
@@ -841,33 +935,43 @@ function bind(root){
     if (offMid) midslot.appendChild(offMid);
     if (subslot && offSub) { subslot.textContent = ''; subslot.appendChild(offSub); }
     if (tabslot) { tabslot.textContent = ''; if (offTab) tabslot.appendChild(offTab); tabName(); }
-    offMid = null; offSub = null; offTab = null;
-    hints(); fold(); barSync();
+    offMid = null; offSub = null; offTab = null; offT = null;
+    hints(); fold();
   }
   function load(){
-    var my = ++seq, s = flowSid();
-    clearTimeout(timer);
+    var my = ++seq, s = flowSid(), t = Date.now();
+    clearTimeout(timer); clearTimeout(limT);
     cut();
-    if ((!s && !talk) || gone()) return;          /* 대화 면은 빈 sid 면 서버가 기본 받는 세션을 고른다 */
-    var wait = !pollOnce && !document.hidden && !!stamp && !!frag && frag.dataset.wait === '1';
+    /* 대화 면은 빈 sid 면 서버가 기본 받는 세션을 고른다 */
+    if ((!s && !talk) || gone()) { pending = false; resting = true; return; }
+    /* 주기를 멈췄다 다시 묻거나, 답을 기다리던 요청을 우리가 바꿨으면(보낸 뒤·커서) 그 요청의 몫을 처음부터 준다 — 서버가 20초 붙드는
+       요청을 19초에 새로 걸고 앞 시각으로 재면 멀쩡한 연결이 끊긴 것이 된다 */
+    if (resting || (pending && t - since < NET.ask)) since = t;
+    resting = false; pending = true; coming = false;
+    quick = t - since >= NET.ask;
+    waiting = !quick && !off && !pollOnce && !document.hidden && !!stamp && !!frag && frag.dataset.wait === '1';
     pollOnce = false;
-    var q = (stamp ? '&stamp=' + encodeURIComponent(stamp) : '') + (wait ? '&wait=1' : '');
+    var q = (stamp ? '&stamp=' + encodeURIComponent(stamp) : '') + (waiting ? '&wait=1' : '');
     var opt = {cache: 'no-store', credentials: 'same-origin'}, mine = null;
-    var AC = wait ? (win.AbortController || (typeof AbortController !== 'undefined' ? AbortController : null)) : null;
+    var AC = win.AbortController || (typeof AbortController !== 'undefined' ? AbortController : null);
     if (AC) { mine = ctl = new AC(); opt.signal = mine.signal; }
+    if (!document.hidden)
+      limT = setTimeout(function(){ if (my === seq) overdue(); },
+                        Math.max(0, Math.min(NET.ask, since + (quick ? NET.lost : NET.ask) - t)));
     fetch(fragUrl(s) + q, opt)
       .then(function(r){
         if (r.status === 304) return null;
         if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (my === seq) heads();
         return r.text();
       })
       .then(function(html){
         if (my !== seq) return;
         if (ctl === mine) ctl = null;
-        okAt = Date.now();
+        heard();
         if (loadErr) say('');
         back();
-        if (html === null) { schedule(frag, false); return; }
+        if (html === null) { tick(); schedule(frag, false); return; }
         got200 = Date.now();                               /* 끊김 글의 시각은 마지막 200 — 304 는 세지 않는다 */
         // 지난번 조각과 글자가 다르면 5초 뒤 한 번 더 본다 — 세션이 도구를 부르고 답을 쓰는 동안은
         // 조각이 계속 바뀌고, 끝나는 순간의 조각은 목록만으로는 알 수 없다.
@@ -880,9 +984,8 @@ function bind(root){
       .catch(function(x){
         if (my !== seq) return;
         if (ctl === mine) ctl = null;
-        lost(String(x && x.message || x));
-        pollOnce = true;                                   /* 실패 뒤는 기다리지 않고 5초 뒤 폴링 한 번 */
-        again(5000);
+        pending = false;
+        fail(String(x && x.message || x));
       });
   }
   function draw(){
@@ -1239,8 +1342,9 @@ function bind(root){
     if (subslot) subslot.textContent = '';
     if (midslot) midslot.innerHTML = NOW_LOADING;
     shown = null; stamp = ''; block = ''; sentPlan = []; drawnAt = 0; pollOnce = false; wdLate = {}; sentCard = {};
+    sig = null; offT = null; ret = null; since = Date.now();      /* 새 세션의 첫 조각을 처음부터 기다린다 — 옛 신호로 판정하지 않는다 */
     unnote(); confirmC = null; drawConfirm(); unfolded = false;
-    quiet(); say(''); ph(); hints(); fold(); barSync(); load();
+    quiet(); say(''); ph(); hints(); fold(); look(); load();
   }
   if (sel) sel.addEventListener('change', switched);
   /* 받는 세션 시트(판단 23) — 조각이 시트 몸통을 `.tk-sheet` 로 옮겨 둔다. 고르면 시트를 닫고 그 세션으로 받는다 */
@@ -1613,7 +1717,7 @@ function bind(root){
   /* ── 폰 메신저 꼴(이슈 #2395) ─────────────────────────────────────────────────────────────────────────────────────
      머리줄 [‹] 제목·부제 [⋮] 와 작성 줄 [＋] 글 칸 [보내기⇄멈춤]. 조각은 서버(`talkview._bar_html`·`_menu_html`·`_form_html`)가
      모든 폭에 그리고 CSS 가 폰에서만 보인다. 폰에서 숨는 지금 줄·모델 줄·회차 칩은 노드째 그 자리에 남는다 — 여기서는 거기서
-     글을 읽어 부제(「상태 · #번호 · 컨텍스트 N%」)·⋮ 메뉴 글·서랍의 「n회차」를 고치고(`barSync`, 바뀐 글만 쓴다), 숨은 지금 줄에
+     글을 읽어 ⋮ 메뉴 글·서랍의 「n회차」를 고치고, 부제(「상태 · #번호 · 컨텍스트 N%」)는 판정(`verdict`)으로 쓴다(`barSync`). 숨은 지금 줄에
      [멈춤]이 있고 쓴 글·파일이 없으면 보내기 단추를 [멈춤]으로 바꾼다(`stopSync`, 폰만). 보내기 길게 누르기(모든 폭)는 세션이
      일하는 중이고 보낼 것이 있을 때 「지금 끼워 넣기 / 끝난 뒤 보내기 / 멈추고 보내기」를 연다. 「/」 빠른 명령은 뿌리 `data-quick`
      목록이 있을 때만(기술지원 이슈). 없는 자리(시험 대역 DOM·팀 모드)는 조용히 건너뛴다 */
@@ -1625,30 +1729,165 @@ function bind(root){
              back: talk ? q1(root, '.tk-back') : null, foot: talk ? q1(root, '.tk-mfoot') : null,
              plus: talk ? q1(form, '.tk-plus') : null, drawer: talk ? q1(form, '.tk-drawer') : null,
              lp: talk ? q1(form, '.tk-lp') : null, quick: talk ? q1(form, '.tk-quick') : null};
-  /* 아이콘을 뺀 보이는 글(`.k` 안 `.msr` 리거처 이름을 빼고) */
-  function bare(el){
-    if (!el) return '';
-    var t = '';
-    Array.prototype.forEach.call(el.childNodes || [], function(n){
-      if (n.nodeType === 3) t += n.nodeValue;
-      else if (n.nodeType === 1 && !has(n, 'msr')) t += bare(n);
-    });
-    return t.replace(/\s+/g, ' ').trim();
-  }
-  /* 부제 글 — 상태 낱말(일하는 중이면 턴 걸린 시간), #번호, 컨텍스트 N%(알 때만). 순수 함수(시험이 `scBar.subtitle` 로 잰다) */
-  function subText(w, el, n, ctx){ return [w ? w + (el ? ' · ' + el : '') : '', n ? '#' + n : '', ctx || ''].filter(Boolean).join(' · '); }
   /* 보내기 단추가 [멈춤]이 될 때 — 받는 세션이 일하는 중(지금 줄 `busy`)이고 [멈춤]이 서 있고(멈추는·끄는 중이 아님), 쓴 글도 고른
      파일도 없고, 잠기지 않았다. 순수 함수(`scBar.stopMode`) */
   function stopWanted(busy, stopBtn, text, nfiles, lockd){ return !!(busy && stopBtn && !text && !nfiles && !lockd); }
-  if (win) win.scBar = {subtitle: subText, stopMode: stopWanted};
-  /* 숨은 지금 줄에서 상태 — 카드·권한 요청이 서면 「답 기다림」(경고 색) */
-  function nowParts(){
-    if (q1(midslot, '.cq')) return {w: '답 기다림', tone: 'warn', el: ''};
-    var n = q1(midslot, '.now');
-    if (!n) return {w: '', tone: 'idle', el: ''};
-    var k = q1(n, '.k'), tone = 'idle', ups = n.getAttribute('data-kind') === 'busy' ? qa(q1(n, '.sec'), '[data-tk=up]') : [];
-    ['ok', 'warn', 'bad', 'idle'].some(function(t){ if (has(k, t)) { tone = t; return true; } return false; });
-    return {w: bare(k), tone: tone, el: ups.length ? String(ups[ups.length - 1].textContent || '') : ''};
+  if (win) win.scBar = {stopMode: stopWanted};
+  /* ── 지금 상태(이슈 #20026) — 판정은 `verdict` 하나이고 여기(`look`)서만 바뀐다. 1초마다(`tick`), 응답마다(304 도), 끊김·세션 바꿈·
+     탭 오감마다, 움직임 줄이기·폭·흐름 끝이 보이는지가 바뀔 때 부른다 ── */
+  function sigRead(){
+    var d = frag ? frag.dataset : {}, now = parseInt(d.now, 10);
+    try { sig = JSON.parse(d.sig || 'null'); } catch (x) { sig = null; }
+    if (!isNaN(now)) gap = BUSY.skew(gap, Date.now(), now);
+  }
+  function look(){
+    var s = conn(), g = sig || {kind: block || 'loading'}, n = off ? null : nowOf();
+    Object.keys(g).forEach(function(k){ s[k] = g[k]; });
+    s.card = !!q1(midslot, '.cq');
+    s.text = n ? n.wd.text : '';
+    verdict = BUSY.judge(s);
+    if (n) nowSync(n, verdict);
+    barSync();
+    ph();
+    marks(verdict);
+    tell(verdict);
+  }
+  /* 점 — 모양은 어디서나 같고 움직이는 자리는 하나다. 넓은 창은 지금 줄, 폰은 흐름 끝이 보이면 흐름 끝, 올려 읽는 중이거나 흐름 끝에
+     점이 없으면 머리다. 안 움직이는 자리는 점과 테를 선 채로 둔다 — 어느 순간에 봐도 모양이 보인다 */
+  function marks(o){
+    var small = !!(phone && phone.matches), inFlow = flowMark(o, small), inNow = q1(q1(q1(midslot, '.now'), '.k'), '.mk');
+    var at = !small ? inNow : inFlow && endSeen ? inFlow : bar.dot, can = !!at && moves(at);
+    [[inNow, ''], [inFlow, ''], [bar.dot, 'tk-dot ']].forEach(function(x){
+      var c = x[0] ? x[1] + BUSY.mkCls(o, !can || x[0] !== at) : '';
+      if (x[0] && x[0].getAttribute('class') !== c) x[0].setAttribute('class', c);
+    });
+    motion(can ? at : null, o);
+    fresh = false;
+  }
+  function moves(el){ return !(rm && rm.matches) && typeof el.animate === 'function' && !!document.timeline; }
+  /* 흐름 끝의 점 — 폰에만 선다(넓은 창은 지금 줄이 흐름 바로 아래다). 맨 아래 도는 도구 줄의 「도는 중」 앞, 도구가 없으면 끝줄이고 둘이
+     함께 서지 않는다. 한 흐름에 여러 세션의 도구가 돌 수 있어 받는 세션의 도구(`sig.tools`)만 본다. 도는 줄의 글도 판정을 따른다 —
+     끊기면 모든 도는 줄이 「상태 모름」, 조용하면 초록이 아니다. 선 점을 돌려준다(없으면 null) */
+  function flowMark(o, small){
+    var log = logEl(), mine = {}, at = null, rows = [];
+    /* 세션을 막 바꾼 때의 「불러오는 중」(신호 없음)은 그려 둔 흐름을 못 믿을 까닭이 아니다 */
+    var blind = o.lost || (sig && (o.kind === 'loading' || o.kind === 'unknown')) ? o.w : '';
+    ((sig && sig.tools) || []).forEach(function(t){ mine['t:' + t.id] = true; });
+    each(log, '.run', function(r){
+      if (!has(r, 'tool')) return;
+      rows.push(r);
+      if (small && o.tool && mine[r.getAttribute('data-k')] && !folded(r)) at = r;
+    });
+    rows.forEach(function(r){
+      var d = q1(r, '.dur'), my = !!mine[r.getAttribute('data-k')], q = my && o.quiet;
+      if (!d) return;
+      if (!d.wd) d.wd = d.was = esc(d.textContent);                  /* 서버가 그린 글(「도는 중」) — 다시 닿으면 되돌린다 */
+      var h = blind && (o.lost || my) ? '<span class="off">' + esc(blind) + '</span>'
+        : r === at ? '<span class="rn' + (q ? ' tk-q' : '') + '">' + MARK + d.was + '</span>' : q ? '<span class="tk-q">' + d.was + '</span>' : d.was;
+      if (d.wd !== h) { d.wd = h; d.innerHTML = h; }
+    });
+    if (tailSync(log, small && o.work ? o.tail : '', o.quiet)) return q1(tailEl, '.mk');
+    return at ? q1(q1(at, '.dur'), '.mk') : null;
+  }
+  /* 묶음 보기가 숨긴 배치 세션 줄(판단 58) — 거기 단 점은 안 보인다 */
+  function folded(r){ var f = r.getAttribute('data-fold'); return !!f && tv === 'b' && !unfoldSids[f]; }
+  /* 흐름 끝줄 — `.sc-log` 밖 바로 뒤다(열쇠 맞추기가 모르는 줄을 지운다). 노드 하나를 계속 쓰고 글만 바꾼다. 서 있으면 true */
+  function tailSync(log, text, q){
+    if (!text || !log || !frag || typeof frag.insertBefore !== 'function') { if (tailEl) tailEl.hidden = true; return false; }
+    if (!tailEl) {
+      tailEl = document.createElement('div');
+      tailEl.innerHTML = '<span class="ic">' + MARK + '</span><span class="tx"></span>';
+    }
+    if (log.nextSibling !== tailEl) frag.insertBefore(tailEl, log.nextSibling);
+    var c = 'tk-tail' + (q ? ' tk-q' : '');
+    if (tailEl.getAttribute('class') !== c) tailEl.setAttribute('class', c);
+    setText(q1(tailEl, '.tx'), text);
+    tailEl.hidden = false;
+    return true;
+  }
+  /* 움직임은 늘 하나(`mo`)다. 시작 시각(`t0`)을 노드가 아니라 여기 두어, 줄이 갈려 점의 노드가 바뀌거나 자리가 머리로 옮겨도 같은 박자로
+     이어진다. 끝나는 때는 되풀이 수로 미리 정해 둔다 — 신호가 오면 수만 늘고, 안 오면 이 스크립트가 멈춰 있어도 저절로 선다(마지막 맥박은
+     마친다). 나아감이 안 보이게 되면 도는 맥박까지만 마치고, 조용해지거나 끊기거나 탭이 숨으면 바로 걷는다 */
+  function moCut(){ ((mo && mo.a) || []).forEach(function(a){ a.cancel(); }); }
+  function moStop(){ moCut(); mo = null; }
+  function motion(el, o){
+    if (!el || !o.work || o.quiet || document.hidden || root.isConnected === false) { moStop(); return; }
+    var now = document.timeline.currentTime || 0, n = 0;
+    if (mo && now >= mo.t0 + mo.n * PULSE_MS) moStop();
+    if (o.move) {
+      if (!mo) mo = {t0: now, n: 0};
+      /* 서버 시계를 다시 잰 몇십 밀리초 차이로는 늘리지 않는다 */
+      n = mo.n && mo.n * PULSE_MS >= now - mo.t0 + o.left - 500 ? mo.n : Math.max(1, mo.n, Math.ceil((now - mo.t0 + o.left) / PULSE_MS));
+    } else if (mo) n = Math.min(mo.n, Math.max(1, Math.ceil((now - mo.t0) / PULSE_MS)));
+    else if (o.beat && fresh && Date.now() - beatAt >= BEAT_GAP_MS) {      /* 확인 맥박 — 서버가 「아직 돈다」고 답한 때 한 번 */
+      beatAt = Date.now();
+      mo = {t0: now, n: 0}; n = 1;
+    }
+    if (!mo) return;
+    var more = mo.n !== n;
+    mo.n = n;
+    if (mo.el !== el) {
+      moCut();                                                       /* 앞 자리를 먼저 걷는다 — 둘이 함께 움직이지 않게 */
+      mo.el = el;
+      mo.a = Object.keys(PULSE).map(function(ps){
+        var a = el.animate(PULSE[ps], {duration: PULSE_MS, iterations: n, pseudoElement: ps});
+        a.startTime = mo.t0;
+        return a;
+      });
+    } else if (more) mo.a.forEach(function(a){ a.effect.updateTiming({iterations: n}); });
+  }
+  /* 화면 읽기 — 첫 낱말이 바뀔 때만 한 번. 초, 점의 모양, 확인 맥박은 안 읽는다. 읽는 칸은 이것 하나다 — 지금 줄은 폰에서 숨어 있고, 넓은
+     창에서는 도구가 바뀔 때마다 같은 낱말을 다시 읽어 알림 영역에서 뺐다 */
+  function tell(o){
+    if (!live || o.w === said) return;
+    said = o.w;
+    live.textContent = o.w + (o.quiet ? ' — 새 줄이 없다' : '');
+  }
+  /* 서버가 그린 지금 줄과 거기 적혀 온 것(`wd` — 아이콘·이름·색, 도구 이름과 명령 또는 글, 그 도구의 시작). 판정이 글을 바꾼 뒤에도
+     되돌릴 것이 있어야 해 노드에 한 번 적어 둔다(지문이 같은 동안 노드가 그대로다) */
+  function nowOf(){
+    var n = q1(midslot, '.now'), k = q1(n, '.k'), d = q1(n, '.d');
+    if (!n || !k || !d) return null;
+    if (!n.wd) {
+      var ic = q1(k, '.msr'), icn = ic ? ic.textContent : '', tn = q1(d, '.tn'), cmd = q1(d, '.cmd'), up = q1(q1(n, '.sec'), '[data-tk=up]');
+      n.wd = {icon: icn, mark: !!q1(k, '.mk'), word: String(k.textContent || '').slice(icn.length),
+              tone: ['ok', 'warn', 'bad'].filter(function(t){ return has(k, t); })[0] || 'idle',
+              tool: tn ? tn.textContent : '', cmd: cmd ? cmd.textContent : '', text: tn ? '' : String(d.textContent || ''),
+              t0: tn && up ? parseInt(up.getAttribute('data-t0'), 10) : null};
+      n.wdK = [n.wd.tone, n.wd.word, nowIcon(n.wd, {})].join('\n');
+      n.wdD = srvD(n.wd);
+    }
+    return n;
+  }
+  /* 일하는 세션은 아이콘 자리에 상태 점이 선다 — 도는 고리 그림이 서 있으면 고장으로 읽힌다(이슈 #20026 판단 15) */
+  function nowIcon(wd, o){ return o.kind === 'loading' ? icon('sync') : o.work || wd.mark ? MARK : wd.icon ? icon(esc(wd.icon)) : ''; }
+  function textHtml(t){ return '<span class="txt">' + esc(t) + '</span>'; }
+  function toolHtml(name, cmd){ return '<span class="tn">' + esc(name) + '</span><code class="cmd">' + esc(cmd) + '</code>'; }
+  function srvD(wd){ return wd.tool ? toolHtml(wd.tool, wd.cmd) : textHtml(wd.text); }
+  /* 도구 이름과 명령 — 서버의 지금 줄은 나중에 부른 도구를 싣고 세는 것은 가장 오래 도는 도구다. 둘이 다르면 흐름의 그 도구 줄에서
+     명령을 읽는다 */
+  function toolD(wd, t){
+    if (wd.tool && wd.t0 === t.t0) return srvD(wd);
+    var cmd = q1(byKey('t:' + t.id), '.cmd');
+    return toolHtml(t.name, cmd ? cmd.textContent : '');
+  }
+  /* 지금 줄을 판정에 맞춘다 — 일하는 세션과 불러오는 중만 바꾸고 나머지는 서버가 그린 글이다. 바뀐 칸만 쓴다 */
+  function nowSync(n, o){
+    var wd = n.wd, ours = o.work || o.kind === 'loading', word = ours ? o.w : wd.word, tone = ours ? (o.tone || 'idle') : wd.tone;
+    var d = !ours ? srvD(wd) : o.d || !o.tool ? textHtml(o.d) : toolD(wd, o.tool);
+    var ic = nowIcon(wd, o), key = [tone, word, ic].join('\n');
+    if (n.wdK !== key) {
+      var k = q1(n, '.k');
+      n.wdK = key;
+      k.setAttribute('class', 'k ' + tone);
+      k.innerHTML = ic + esc(word);
+    }
+    if (n.wdD !== d) { n.wdD = d; q1(n, '.d').innerHTML = d; }
+    var el = q1(n, '.sec'), h = ours ? esc(o.ds).replace(/\d+분( \d+초)?|\d+초/g, '<b>$&</b>') : '';
+    if (!el && h) { el = document.createElement('span'); el.setAttribute('class', 'sec'); n.appendChild(el); }
+    if (!el || n.wdS === h) return;
+    n.wdS = h;
+    el.innerHTML = h;
   }
   function ctxOf(){
     var out = '';
@@ -1672,11 +1911,12 @@ function bind(root){
   function setText(el, t){ if (el && el.textContent !== t) el.textContent = t; }
   function barSync(){
     if (!talk) return;
-    if (bar.subw) {
-      var p = nowParts();
-      setText(bar.subw, subText(p.w, p.el, iid, ctxOf()));
-      var dc = 'tk-dot ' + p.tone;
-      if (bar.dot && bar.dot.getAttribute('class') !== dc) bar.dot.setAttribute('class', dc);
+    if (bar.subw && verdict) {
+      /* 「컨텍스트 N%」는 따로 싼다 — 자리가 모자라면 CSS(`.tk-subw`)가 그 덩이를 통째로 뺀다(판단 20). 여기서 폭을 재면 초마다 배치를 시킨다 */
+      var s = BUSY.subtitle(verdict, iid, ctxOf());
+      var h = '<span class="s1">' + [s[0] ? '<b class="' + verdict.tone + '">' + esc(s[0]) + '</b>' : '', esc(s[1])].filter(Boolean).join(' · ')
+        + '</span>' + (s[2] ? '<span class="cx"> · ' + esc(s[2]) + '</span>' : '');
+      if (bar.subh !== h) { bar.subh = h; bar.subw.innerHTML = h; }
     }
     var who = q1(q1(whoslot, '.tk-who'), '.n'), n = who ? String(who.textContent || '').trim() : '';
     each(root, '.tk-mn', function(x){ setText(x, n); });
@@ -1899,13 +2139,29 @@ function bind(root){
       e.preventDefault(); e.stopPropagation();
     }, true);
   }
-  barSync();
+  look();
 
-  /* 탭이 숨으면 주기를 멈추고 기다리는 요청을 끊는다. 다시 보이면 곧바로 받는다 */
+  /* 탭이 숨으면 주기와 시간 제한을 멈추고 기다리는 요청을 끊는다(기다리지 않는 요청은 곧 오니 둔다). 다시 보이면 기다리지 않는
+     요청으로 곧바로 받는다(`comeBack`) — 앞 도장으로 기다리면 그새 바뀐 것이 없을 때 20초 뒤에야 답이 와 떠날 때의 상태가 그동안
+     선다. 첫 응답까지는 떠날 때의 글과 초를 세워 두고 1초가 넘으면 「불러오는 중」, 5초가 넘으면 끊김이다 */
   function onVis(){
-    if (!document.hidden) { load(); return; }
-    clearTimeout(timer);
-    if (ctl) { seq++; cut(); }
+    var at = BUSY.still(conn());
+    if (document.hidden) {
+      clearTimeout(timer); clearTimeout(limT); clearTimeout(retT);
+      awayT = at; ret = null;
+      if (ctl && waiting) { seq++; cut(); pending = false; }
+      look();
+      return;
+    }
+    comeBack(awayT === null ? at : awayT);
+  }
+  function comeBack(t){
+    ret = {at: Date.now(), t: t};
+    awayT = null; resting = false;
+    since = ret.at - NET.ask;                          /* 숨은 동안은 세지 않는다 — 돌아온 때부터 5초(`NET.lost` 까지)를 준다 */
+    load();
+    retT = setTimeout(tick, NET.load);
+    tick();
   }
   document.addEventListener('visibilitychange', onVis);
   load();

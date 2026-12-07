@@ -94,6 +94,16 @@ def test_build_hides_cards_when_sessions_failed(monkeypatch):
     assert now_model.build(c)["sess"] == "failed" and now_model.build(c)["stall"] == []
 
 
+def test_build_says_when_the_session_list_is_old(monkeypatch):
+    """낡음은 「세션 목록 N분 전 값」 칩이 서는 때와 같다(이슈 #20026) — 칩과 점이 서로 다른 말을 하지 않게."""
+    c = tracker.connect()
+    for age, old in ((sessionlist.STALE_AFTER_S - 1, False), (sessionlist.STALE_AFTER_S, True)):
+        note = sessionlist.stale_note(age, "")
+        monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), note))
+        m = now_model.build(c)
+        assert (m["sess"], m["old"], "stalechip" in m["note"]) == ("ok", old, old)
+
+
 def test_build_ok_attaches_next_to_run_rows(monkeypatch):
     c = tracker.connect()
     a = _mk(c, "도는 판"); tracker.update(c, a, state="doing"); b = _mk(c, "다음 판", parent_id=a, tags="wait:merge")

@@ -1,5 +1,8 @@
 """이슈 화면 세션 대화 — 답 조각(이슈 #807 spec 7절)."""
+import json
+import os
 import re
+from html import unescape
 
 import pytest
 
@@ -115,7 +118,7 @@ def test_fragment_now_line_kind_and_text(conn, tmp_path, monkeypatch, rows, stat
     mid = html[html.index('class="sc-mid"'):]
     assert text in mid
     if want != "card":
-        assert f'class="now" role="status" aria-live="polite" data-kind="{want}"' in mid
+        assert f'class="now" data-kind="{want}"' in mid                  # 알림 영역이 아니다 — 읽는 칸은 `.sc-live` 하나(이슈 #20026)
 
 
 def test_fragment_unasked_list_keeps_file_judgement_only(conn, tmp_path, monkeypatch):
@@ -211,3 +214,67 @@ def test_fragment_head_without_session_provider_has_no_transcript_link(conn, tmp
     _, html = _frag(conn, iid)
     assert "/ai/s/" not in html and "전체 기록" not in html
     assert 'class="sc-headx" data-k="head"' in html
+
+
+# ── 뿌리의 신호 속성(#20026) ──────────────────────────────────────────────
+def _sig(html):
+    """조각 **뿌리** 태그의 (`data-now`, `data-sig`) — 뿌리 밖에 있으면 못 찾는다."""
+    root = re.match(r'<div class="sc-frag"[^>]*>', html)[0]
+    return int(re.search(r' data-now="(\d+)"', root)[1]), json.loads(unescape(re.search(r' data-sig="([^"]*)"', root)[1]))
+
+
+def _mid_h(html):
+    return re.search(r'class="sc-mid" data-k="[^"]*" data-h="([0-9a-f]{10})"', html)[1]
+
+
+def test_fragment_root_carries_server_time_and_signal_outside_the_mid_fingerprint(conn, tmp_path, monkeypatch):
+    """마지막 줄 시각은 새 줄마다 바뀐다 — 지금 줄 지문에 들면 줄마다 바닥 카드 노드가 갈려 고르던 답이 지워진다."""
+    iid = sd.issue_with_session(conn)
+    busy = {"registry": [sd.reg(status="busy")], "agents": sd.live(status="busy")}
+    rows = [td.turn_user("일", "p1", ts=td.T(1)), td.tool_use('Ba"sh<>', "b", ts=td.T(3))]
+    _file(tmp_path, monkeypatch, rows)
+    _code, a = _frag(conn, iid, **busy)
+    now, sig = _sig(a)
+    assert now == int(sd.NOW * 1000)
+    assert sig == {"kind": "busy", "sub": "", "row": 1790734803000, "turn": 1790734801000, "ended": None,
+                   "tools": [{"id": "b", "name": 'Ba"sh<>', "t0": 1790734803000}]}
+    _file(tmp_path, monkeypatch, rows + [td.queued("끼운 글", ts=td.T(9), kind="task")])
+    _code, b = _frag(conn, iid, **busy)
+    assert _sig(b)[1]["row"] == 1790734809000 and _mid_h(b) == _mid_h(a)
+
+
+def test_fragment_clock_does_not_move_the_stamp(conn, tmp_path, monkeypatch):
+    """`data-now` 는 그릴 때마다 다르다 — 도장에 들면 기다리는 요청이 0.2초마다 깬다."""
+    iid = sd.issue_with_session(conn)
+    _file(tmp_path, monkeypatch, [td.answer("답")])
+    _code, a = _frag(conn, iid)
+    _code, b = _frag(conn, iid, now=sd.NOW + 7)
+    st = [re.search(r'data-stamp="([^"]+)"', h)[1] for h in (a, b)]
+    assert st[0] == st[1] and _sig(b)[0] - _sig(a)[0] == 7000
+    assert _frag(conn, iid, stamp_in=st[0], now=sd.NOW + 19) == (304, "")
+
+
+def test_fragment_signal_names_subagents_and_stays_when_nothing_is_readable(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    _code, html = _frag(conn, iid, registry=None)                                    # 등록부도 기록도 못 읽었다
+    assert _sig(html)[1] == {"kind": "unknown", "sub": "", "row": None, "turn": None, "ended": None, "tools": []}
+    _file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=td.T(1)), td.tool_use("Bash", "b", ts=td.T(3))])
+    p = td.subagent(tmp_path / "projects" / "-home-x", sd.SID, "a1", [td.tool_use("Bash", "s1", ts=td.T(4))])
+    os.utime(p, (1790734805, 1790734805))
+    _code, html = _frag(conn, iid, registry=[sd.reg(status="shell")])
+    assert _sig(html)[1]["subs"] == {"n": 1, "sig": 1790734805000, "tool": {"name": "Bash", "t0": 1790734804000}}
+    _code, html = _frag(conn, iid, registry=[])                                      # 꺼진 세션에는 도는 것이 없다
+    sig = _sig(html)[1]
+    assert (sig["kind"], sig["tools"], "subs" in sig) == ("gone", [], False) and sig["row"] == 1790734803000
+
+
+def test_sig_attrs_waking_counts_from_its_own_start_and_runs_nothing():
+    """깨우는 중·다음 회차 뜨는 중의 시간은 그 일의 시작부터다. 꺼진 프로세스가 남긴 도구와 하위 작업을 실으면 화면이 「하위 작업을
+    기다리는 중」으로 읽는다."""
+    rows = [td.turn_user("일", "p1", ts=td.T(1)), td.tool_use("Agent", "b", ts=td.T(3))]
+    subs = [{"id": "a1", "desc": "d", "tool": None, "tools": [], "mtime": 5.0}]
+    for kind in ("waking", "relay"):
+        h = sessionchat.sig_attrs({"kind": kind, "at": 1790734850000}, rows, subs, 1790734860.25)
+        now, sig = _sig(f'<div class="sc-frag"{h}>')
+        assert now == 1790734860250
+        assert sig == {"kind": kind, "sub": "", "row": 1790734850000, "turn": None, "ended": None, "tools": []}

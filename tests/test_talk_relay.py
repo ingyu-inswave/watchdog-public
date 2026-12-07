@@ -2,6 +2,11 @@
 
 판정은 기록 행 유무다(새 세대 기록에 첫 턴을 연 user 행이 있나) — 시간으로 가르지 않는다. 시각은 지금 기준 상대값
 (`talk_data.loc`·`z`)."""
+import json
+import re
+import time
+from html import unescape
+
 import sessionchat
 import sessionchat_data as sd
 import talk_data as tk
@@ -207,10 +212,13 @@ def test_relay_now_line_in_flow_and_tab(tmp_path, monkeypatch):
     iid, old, new = _two_gens(conn)
     tk.transcript(tmp_path, monkeypatch, old, [td.turn_user("일", "p0", ts=tk.z(1)), td.answer("일 말", ts=tk.z(5))])
     reg = [sd.reg(sid=old, bg=old[:8])]
+    started = int(time.mktime(time.strptime(tracker.leases_open(conn, iid)[-1]["started"], "%Y-%m-%dT%H:%M:%S"))) * 1000
     for recv in ("", old):                                  # 기본 받는 세션(새 세대, 기록 없음)도 옛 세대도
         code, h = talkview.render_flow(conn, iid, sid=recv, token="t", agents=None, registry=reg)
         assert code == 200 and 'data-block="relay"' in h and 'data-lock=""' in h
         assert 'data-kind="relay"' in h and "2회차가 뜨는 중 — 발사 글을 읽은 뒤 보낸 글을 읽는다" in h
+        sig = json.loads(unescape(re.match(r'<div class="sc-frag"[^>]* data-sig="([^"]*)"', h)[1]))     # #20026
+        assert (sig["kind"], sig["row"], sig["tools"], "subs" in sig) == ("relay", started, [], False)
     assert 'data-kind="relay"' in talkview.tab_state(conn, iid, registry=reg, agents=None)
     # 새 세대가 첫 글을 읽으면 풀린다
     tk.transcript(tmp_path, monkeypatch, new, [td.turn_user("발사 글", "p1", ts=tk.z(70))])

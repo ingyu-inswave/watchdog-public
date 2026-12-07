@@ -19,7 +19,7 @@
     if (root._tl) return root._tl;
     var api = root._tl = {load: function(){}};          /* 대화 면 펼침 판이 처음 조각을 받을 때 `load` 를 부른다 */
     var input = root.querySelector('input[data-tl-q]'), list = root.querySelector('[data-tl-list]');
-    var src = root.dataset.src, seq = 0, retry = null, hold = null;
+    var src = root.dataset.src, seq = 0, retry = null, hold = null, olds = 0;
     if (!list || !src) return api;
 
     function url(extra){
@@ -33,6 +33,14 @@
       box.innerHTML = '<div class="alert"><b>대화 목록을 불러오지 못했다</b> <a href="">새로고침</a></div>';
     }
 
+    /* 세션 상태를 아직 못 모았거나 낡은 값(서버는 그 요청에 새로 모으기 시작했다)이면 몇 초 뒤 다시 받는다 — 안 받으면 열어 둔 내내
+       흐린 빈 고리로 남는다(이슈 #20026). 낡은 값은 갱신이 계속 실패하는 때일 수 있어 세 번까지다 */
+    function later(){
+      var wait = list.querySelector('[data-pending]');
+      if (!wait && !list.querySelector('.tl-old')) { olds = 0; return; }
+      if (wait || ++olds <= 3) retry = setTimeout(load, PENDING_MS);
+    }
+
     function load(){
       var my = ++seq;
       clearTimeout(retry);
@@ -41,8 +49,7 @@
         .then(function(t){
           if (my !== seq) return;                       /* 늦게 온 옛 응답은 버린다 */
           list.innerHTML = t;
-          if (list.querySelector('[data-pending]'))     /* 세션 상태를 아직 못 모았다 — 몇 초 뒤 다시 받는다 */
-            retry = setTimeout(load, PENDING_MS);
+          later();
         })
         .catch(function(){ if (my === seq) tlFail(list); });
     }
@@ -141,7 +148,7 @@
       if (coarse() && e.target.closest && e.target.closest('a.tl-row')) e.preventDefault();   /* 길게 누름이 링크 메뉴를 열지 않게 */
     });
 
-    if (list.querySelector('[data-pending]')) retry = setTimeout(load, PENDING_MS);
+    later();
     api.load = load;
     return api;
   }

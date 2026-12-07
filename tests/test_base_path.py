@@ -646,11 +646,13 @@ def _plain_console(monkeypatch):
 # sheet.js), `/` 와 `/issues` 의 인라인 swipe.js·rowpanel.js 뿐임을 견줘 확인했다.
 # #20041(폰 `/keys` 버튼 44px — shell.css 한 줄)이 세 화면을 다시 찍었다 — shell.css 만 main(fef3eb9) 것으로 되돌리면 앞 지문과 같음을 확인했다.
 # #20043(알림 판·「보던 화면으로」 — 셸 번들의 noteover.js·noteback.js 와 shell.css)이 세 화면을 다시 찍었다 — 화면 HTML 은 안 고쳤고 셸 자산 해시만 다르다.
+# #20026(상태 점 `.mk` 와 조용함 행 — shell.css)이 세 화면을 다시 찍었다 — 합친 main 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을
+# 견줘 확인했다.
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "3e7b5dcac3c6a1863784acf9a0606cd775542f5944b3fa4416cce8232a8b7e92"),
-    "/issues": (200, "09d3dcc3d22355f71626d0c21a5b39cfbf530f7a2404c9018dcd26f47d5067cc"),
-    "/settings": (200, "7e3ee5db42575eac191e4bf6f208974541b184ec9aa9345781f458cf1f44c979"),
+    "/": (200, "e196ffc8d3628d395de2c75ce2427d6c036dc202b59b4dc9bd219072e7b239e3"),
+    "/issues": (200, "f845ad2f68d5cd34d2c32b78c091f960dbb16d80bccb181f47a6d67542ecdc9c"),
+    "/settings": (200, "42a4ef2e08156a5dfbcff7951038a167cbec01d1ab97085da25cb79f480f7465"),
 }
 
 

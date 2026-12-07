@@ -103,6 +103,36 @@ def test_issue_in_two_groups_takes_first():
                                  {"iid": None, "group": "work"}]) == {5: "wait"}
 
 
+def test_work_kinds_collects_every_working_session_of_the_issue():
+    assert talklist.work_kinds([{"iid": 5, "group": "work", "kind": "quiet"}, {"iid": 5, "group": "work", "kind": "sub"},
+                                {"iid": 6, "group": "ended", "kind": "done"},
+                                {"iid": None, "group": "work", "kind": "quiet"}]) == {5: ["quiet", "sub"]}
+
+
+def _row_html(kinds, stale=False, group="work"):
+    return talklist._row_html(talklist.TalkRow(7, "t", "doing", group, 1, "2026-12-01 09:00:00", "", ""), kinds, stale)
+
+
+@pytest.mark.parametrize("kinds,stale,mark,word,cls", [
+    (["working"], False, "mk ok", "일하는 중", "tl-g-work"),
+    (["sub", "quiet"], False, "mk ok", "일하는 중", "tl-g-work"),              # 하나라도 나아가면 그 대화는 일하는 중이다
+    (["quiet"], False, "mk ink open", "조용함", "tl-g-work tl-quiet"),
+    (["working"], True, "mk open", "일하는 중", "tl-g-work tl-old"),
+    (["quiet"], True, "mk open", "조용함", "tl-g-work tl-old"),
+])
+def test_working_row_mark_and_word(kinds, stale, mark, word, cls):
+    """일하는 중 행의 점과 낱말(이슈 #20026) — 모양은 「지금」과 같은 셋이고, 조용하면 낱말도 「조용함」이다."""
+    h = _row_html(kinds, stale)
+    assert f'<span class="tl-ic"><i class="{mark}" aria-hidden="true"></i></span>' in h
+    assert f'<span class="tl-k">{word}</span>' in h and f'class="tl-row {cls}"' in h
+
+
+def test_other_groups_keep_their_icon():
+    for g, icon in (("wait", "contact_support"), ("unknown", "remove"), ("ended", "check_circle")):
+        h = _row_html([], True, g)
+        assert icon in h and 'class="mk' not in h and f'class="tl-row tl-g-{g}"' in h
+
+
 def test_href_without_sid():
     assert talklist.href(talklist.TalkRow(7, "t", "open", "ended", 1, "", "", "")) == "/issues/7/talk"
     assert talklist.href(talklist.TalkRow(7, "t", "open", "ended", 1, "", "abcd1234", "")) == "/issues/7/talk#s-abcd1234"

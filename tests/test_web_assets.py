@@ -47,6 +47,7 @@ STYLES = {"CSS": "shell.css",
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
          "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
+         "BUSY_JS",             # 이슈 #20026 — 대화 화면 「작업 중」 판정(순수 함수, SESSIONCHAT_JS 앞 인라인)
          "PALETTE_JS",          # 이슈 #780 — Ctrl+K 팔레트(셸 번들, 키 바탕 뒤 — #2345 판단 28)
          "CODEPICK_JS",         # 이슈 #1015 — code-server 워크트리 선택 창(`/o`)
          "SESSIONS_JS",         # 이슈 #1024 — 세션 목록

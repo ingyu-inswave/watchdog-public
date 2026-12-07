@@ -478,6 +478,23 @@ def test_css_desktop_row_is_two_lines_and_work_motion():
     assert '.sl-item[data-grp="work"] .sl-bar i.c{animation:none}' in rm
 
 
+def test_quiet_row_is_marked_still_and_working_row_is_untouched():
+    """조용함 행은 움직이지 않는다(이슈 #20026 결정 20026.3) — 15분 넘게 새 신호가 없는 행이 일하는 행과 똑같이 반짝여 살아 보였다.
+    일하는 행의 글과 움직임 규칙은 #1040 사용자 확인분 그대로다 — 표식은 조용함 행에만 붙고, 멈추는 규칙은 따로 선다."""
+    def item(kind, group="work"):
+        return sl._row_html(_r("aaaaaaaa", group, kind, bar=[["구현", ["d", "c"]]]))
+    assert '<div class="sl-item" data-key="aaaaaaaa" data-grp="work" data-quiet data-ids="7"' in item("quiet")
+    for kind in ("working", "sub", "job"):
+        assert "data-quiet" not in item(kind), kind
+        assert item("quiet").replace(" data-quiet", "") == item(kind)          # 표식 말고는 같은 글이다
+    assert "data-quiet" not in item("quiet", "ended")
+    css = ui.CSS.splitlines()
+    still = next(ln for ln in css if ln.startswith(".sl-item[data-quiet] .sl-pulse"))
+    # 셋 다 멈춘다 — 빗금과 반짝임은 일하는 행의 규칙(`.sl-item[data-grp="work"] …`)보다 속성 하나만큼 세야 이긴다
+    assert '.sl-item[data-grp="work"][data-quiet] .sl-bar i.c{animation:none}' in still
+    assert '.sl-item[data-grp="work"][data-quiet] .sl-s{animation:none;background:none;color:var(--muted)}' in still
+
+
 def test_summary_chips_jump_to_groups():
     """맨 위 묶음 요약 칩(이슈 #1040) — 그린 묶음마다 하나, 수는 묶음 머리와 같고 누르면 그 묶음으로 간다."""
     html = sl.render_list([_r("aaaaaaaa", "wait", "card", wait_min=1), _r("bbbbbbbb", "work", "working"),
