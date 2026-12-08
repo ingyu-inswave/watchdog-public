@@ -135,3 +135,90 @@ def test_later_of_two_landings_is_the_baseline(tmp_path, monkeypatch):
     assert issues.last_landing_at(conn, iid) == _AFTER
     assert issues.rounds_since_landing(conn, iid) == 2
     conn.close()
+
+
+# ── 이슈 #20076 — 결정 답으로 뜬 회차는 세지 않는다 ──────────────────────
+
+def _real_launches(monkeypatch, conn, iid, ways):
+    """진짜 `issues._auto_launch` 를 `by` 마다 한 번씩 태운다 — 세션 행의 표지가 발사 길에서 박히는지 재려고.
+    실 발사(ssh)는 루트 conftest 의 스텁이 끊고, 여기서는 bg id 를 회차마다 다르게 준다."""
+    import dispatch
+    import preflight
+    import sessguard
+    ids = iter(f"{n:08x}" for n in range(0xa0000000, 0xa0000000 + len(ways)))
+    monkeypatch.setattr(dispatch, "run_claude", lambda *a, **k: ("stub", 0, f"backgrounded · {next(ids)} · stub"))
+    monkeypatch.setattr(dispatch, "agents", lambda *a, **k: [])
+    monkeypatch.setattr(dispatch, "launch_place", lambda *a, **k: ("/tmp", ""))
+    monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
+    monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **k: (True, ""))
+    for by in ways:
+        assert issues._real_auto_launch(conn, iid, {}, by=by, why=by).startswith("launched")
+
+
+def _setup_real(tmp_path, monkeypatch):
+    """`_setup` 과 같되 진짜 `_auto_launch` 를 `issues._real_auto_launch` 로 남겨 둔다."""
+    real = issues._auto_launch
+    conn, iid, seen = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(issues, "_real_auto_launch", real, raising=False)
+    return conn, iid, seen
+
+
+def test_answer_launch_marks_the_session_row(tmp_path, monkeypatch):
+    """결정 답 재개 길(`by="answer"`)로 뜬 행에 표지가 박힌다 — 다른 길은 그 길 이름, 사람이 띄운 행은 빈 값이다."""
+    conn, iid, _seen = _setup_real(tmp_path, monkeypatch)
+    _real_launches(monkeypatch, conn, iid, ["answer", "own", "event"])
+    tracker.add_session(conn, iid, "사람")
+    got = [r["launch_by"] for r in conn.execute("SELECT launch_by FROM issue_session WHERE issue_id=? ORDER BY id", (iid,))]
+    assert got == ["answer", "own", "event", ""]
+    conn.close()
+
+
+def test_answer_round_is_not_counted(tmp_path, monkeypatch):
+    """#2438 꼴 — 결정 답 1 + 이어달리기 11 은 백스톱이 11 로 센다. 이어달리기가 한 번 더 뜬다."""
+    conn, iid, seen = _setup_real(tmp_path, monkeypatch)
+    _real_launches(monkeypatch, conn, iid, ["answer"] + ["own"] * (issues.MAX_AUTO_CHAIN - 1))
+    assert issues.rounds_since_landing(conn, iid) == issues.MAX_AUTO_CHAIN - 1
+    conn.close()
+    code, text = issues.handle_handoff_api(iid, "잔여", "")
+    assert code == 200
+    assert "launch-skipped" not in text
+    assert len(seen) == 1
+
+
+def test_unattended_rounds_still_trip_at_the_cap(tmp_path, monkeypatch):
+    """사람 없이 도는 이어달리기만 12회면 그대로 선다 — 결정 답 회차가 끼어 있어도 그 밖의 회차가 12면 선다."""
+    conn, iid, seen = _setup_real(tmp_path, monkeypatch)
+    _real_launches(monkeypatch, conn, iid, ["own"] * 6 + ["answer"] + ["own"] * (issues.MAX_AUTO_CHAIN - 6))
+    assert issues.rounds_since_landing(conn, iid) == issues.MAX_AUTO_CHAIN
+    conn.close()
+    code, text = issues.handle_handoff_api(iid, "잔여", "")
+    assert code == 200
+    assert seen == []
+    assert f"launch-skipped: 회차가 {issues.MAX_AUTO_CHAIN}회 — 폭주 백스톱" in text
+    conn = tracker.connect()
+    assert f"{issues.BACKSTOP_TAG} 마지막 머지 착지 뒤 회차 {issues.MAX_AUTO_CHAIN}회 — 발사 안 함(발사는 관제소에서)" in _logs(conn, iid)
+    conn.close()
+
+
+def test_backstop_notice_dedup_uses_the_same_count(tmp_path, monkeypatch):
+    """응답 줄·로그 줄·알림 되풀이 막기 키가 같은 셈(결정 답을 뺀 수)을 쓴다."""
+    import notify
+    sent = []
+    monkeypatch.setattr(notify, "emit", lambda kind, title, **kw: sent.append(kw))
+    conn, iid, _seen = _setup_real(tmp_path, monkeypatch)
+    _real_launches(monkeypatch, conn, iid, ["answer"] * 2 + ["own"] * issues.MAX_AUTO_CHAIN)
+    n = issues.rounds_since_landing(conn, iid)
+    assert n == issues.MAX_AUTO_CHAIN
+    line = issues._continue_round(conn, iid, "")
+    assert line == f"launch-skipped: 회차가 {n}회 — 폭주 백스톱(발사는 관제소에서)"
+    assert any(t.startswith(f"{issues.BACKSTOP_TAG} 마지막 머지 착지 뒤 회차 {n}회") for t in _logs(conn, iid))
+    assert [kw["dedup"] for kw in sent if "dedup" in kw and kw["dedup"].startswith("backstop:")] == [f"backstop:{iid}:-:{n}"]
+    conn.close()
+
+
+def test_old_rows_without_the_mark_are_counted(tmp_path, monkeypatch):
+    """표지 칸 전에 뜬 옛 행(빈 값)은 종전대로 센다 — 시각으로 결정 답 회차를 짐작하지 않는다."""
+    conn, iid, _seen = _setup(tmp_path, monkeypatch)
+    _rounds(conn, iid, issues.MAX_AUTO_CHAIN, _AFTER)
+    assert issues.rounds_since_landing(conn, iid) == issues.MAX_AUTO_CHAIN
+    conn.close()

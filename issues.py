@@ -1821,6 +1821,7 @@ def last_landing_at(conn, iid: int) -> str:
 
 def rounds_since_landing(conn, iid: int) -> int:
     """회차 백스톱이 세는 회차 수(이슈 #1779 D5) — 마지막 머지 착지 **뒤에**(같은 초 포함) 시작한 이 이슈의 세션 행 수.
+    결정 답 재개로 뜬 행(`launch_by='answer'`)은 빼고 센다(이슈 #20076).
 
     같은 초를 넣는 까닭: 착지 깨우기(`batch._resume_self`)는 착지와 같은 틱에 다음 회차를 띄우므로 그 회차가 착지와 같은
     초에 찍힌다. 엄격한 `>` 면 그 회차를 안 세 백스톱이 지키는 바로 그 길에서 한 회차 늦게 선다. 착지 앞 같은 초의 회차를
@@ -1828,10 +1829,15 @@ def rounds_since_landing(conn, iid: int) -> int:
 
     머지는 진전이다. 판을 여럿 머지하며 한 이슈로 가는 트랙을 이슈 평생의 회차로 세면 진전하는 트랙도
     `MAX_AUTO_CHAIN` 에 걸린다. 진전 없이 도는 폭주는 여전히 12 에서 선다. 출처(발사·수리·붙이기)는 가리지
-    않는다 — 종전 셈(`sessions_for` 전부)과 같다. 착지가 한 번도 없으면 전부 센다."""
+    않는다 — 종전 셈(`sessions_for` 전부)과 같다. 착지가 한 번도 없으면 전부 센다.
+
+    결정 답 회차를 빼는 까닭: 사람이 결정에 답해서 뜬 회차는 사람 손이 낀 입력이라, 사람 없이 도는 폭주를 막는 백스톱의
+    대상이 아니다(결정 20073.1, 12-08). #2438 은 백스톱 전 12회차 중 하나가 결정 답 회차였다. 판별은 발사 행의 칸
+    (`issue_session.launch_by`)이지 `[결정 재개]` 로그와 시각 맞추기가 아니다. 이 칸 전에 뜬 옛 행은 빈 값이라 종전대로
+    센다. 응답 줄·로그 줄·알림 되풀이 막기 키(`backstop_skip`)는 모두 이 수를 받는다."""
     since = last_landing_at(conn, iid)
     row = conn.execute(
-        "SELECT COUNT(*) AS n FROM issue_session WHERE issue_id=? AND created>=?",
+        "SELECT COUNT(*) AS n FROM issue_session WHERE issue_id=? AND created>=? AND launch_by<>'answer'",
         (int(iid), since)).fetchone()
     return int(row["n"])
 
@@ -1853,7 +1859,8 @@ def backstop_skip(conn, iid: int, n: int) -> str:
         row = tracker.get(conn, iid) or {}
         notify.emit("launch_blocked",
                     f"⛔ 회차 백스톱: #{iid} {row.get('title') or ''}".rstrip(),
-                    body=(f"마지막 머지 착지 뒤 회차가 {n}회라 자동 발사를 멈췄다(상한 {MAX_AUTO_CHAIN}). "
+                    body=(f"마지막 머지 착지 뒤 회차가 {n}회라 자동 발사를 멈췄다(상한 {MAX_AUTO_CHAIN}, 결정 답으로 뜬 회차는 "
+                          "빼고 센다). "
                           "세션은 사람을 기다린다 — 이슈 화면에서 이어 띄운다."),
                     url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"],
                     dedup=f"backstop:{iid}:{last_landing_at(conn, iid) or '-'}:{n}", burst=False, backoff=False)
@@ -9593,7 +9600,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                             auto_next=1 if auto_next else 0, ctx_max=ctx,
                             model=model, effort=effort, skip_perms=skip_perms,
                             perm_mode=perm_mode, notify=notify_flag, auto=True,
-                            user=prev_user)
+                            user=prev_user, launch_by=by)
     except sqlite3.Error:
         return (f"launched · {bg_id} ({why} — 기록은 실패, "
                 "/sessions?view=rounds 에서 확인해라. 재발사는 중복 세션을 만든다)")

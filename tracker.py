@@ -1125,6 +1125,9 @@ _MIGRATE_COLS = {
         ("executor_id", "TEXT NOT NULL DEFAULT ''"),
         # 살려 둠(팀 콘솔 P4, 이슈 #1159) — 1 이면 자동 정리가 이 세션을 닫지 않는다.
         ("keep", "INTEGER DEFAULT 0"),
+        # 자동 발사가 지난 길(이슈 #20076) — `issues._auto_launch` 의 `by`(event·own·answer·queue·hand). ''=사람이 띄운
+        # 발사·붙인 행·이 칸 전의 옛 행. 회차 백스톱(`issues.rounds_since_landing`)이 'answer'(결정 답 재개) 행을 뺀다.
+        ("launch_by", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 실행기 팀 모드(팀 콘솔 P4, 이슈 #1159) — hello=실행기가 소개한 JSON · bye_at=bye 받은 시각 ·
     # offline_noted=꺼짐을 알린 시각(중복 알림 방지). 시각은 모두 콘솔이 받은 시각.
@@ -6094,7 +6097,7 @@ def launch_sched_result(conn, sid, result):
 
 def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
                 ctx_max=70, model="", effort="", skip_perms=0, notify=0,
-                auto=False, perm_mode="", origin="launch", user=None):
+                auto=False, perm_mode="", origin="launch", user=None, launch_by=""):
     """발사 기록. `tmux` 는 표시용 라벨, `bg_id` 가 실행 키다(스키마 주석 참조).
     claude_sid(전체 uuid)는 `/ai` 대화 딥링크용이라 못 구해도 발사는 성공이다 —
     빈 값으로 남기고 화면이 링크만 생략한다. auto_next·ctx_max·model·effort·
@@ -6106,20 +6109,22 @@ def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
     이슈 #841). 손으로 붙이는 값은 attach_session 몫이라 여기서 받으면 ValueError.
 
     사람 칸(팀 콘솔 P3): `user_id` 는 발사를 시킨 사람 — `user` 를 안 주면 스레드에 심긴 사람이고, 자동
-    이어발사·`wait:*` 재개는 부른 쪽이 앞 세션의 사람을 넘긴다. 실행기 칸(`executor_id`)은 빈 값이다."""
+    이어발사·`wait:*` 재개는 부른 쪽이 앞 세션의 사람을 넘긴다. 실행기 칸(`executor_id`)은 빈 값이다.
+
+    `launch_by` 는 자동 발사가 지난 길이다(이슈 #20076, 스키마 주석) — 사람이 띄운 발사는 빈 값이다."""
     if origin not in ("launch", "repair"):
         raise ValueError(f"add_session 의 origin 이 아니다: {origin!r}")
     who = user if user is not None else src_user_now()
     cur = conn.execute(
         "INSERT INTO issue_session(issue_id,tmux,claude_sid,created,bg_id,"
         "auto_next,ctx_max,model,effort,skip_perms,notify,perm_mode,origin,"
-        "user_id,executor_id)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "user_id,executor_id,launch_by)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (iid, tmux, claude_sid, _now(), bg_id,
          1 if auto_next else 0, int(ctx_max), model or "",
          "" if effort == "-" else (effort or ""), 1 if skip_perms else 0,
          1 if notify else 0, "" if perm_mode == "-" else (perm_mode or ""),
-         origin, who, ""))
+         origin, who, "", launch_by or ""))
     _event(conn, "auto_launch" if auto else "launch", iid, bg_id or "", tmux)
     conn.commit()
     return cur.lastrowid
