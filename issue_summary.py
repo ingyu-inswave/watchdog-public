@@ -149,7 +149,7 @@ SECTION_TITLES = ("## 메타", "## 본문", "## 결정 로그(시간순)", "## �
 BODY_CUT_MARK = f"\n…(상한 {MAX_INPUT_CHARS:,}자 때문에 본문 꼬리를 잘랐다)"
 TAIL_CUT_MARK = f"\n…(상한 {MAX_INPUT_CHARS:,}자 때문에 뒷부분을 잘랐다)"
 _ORIGIN_LABEL = {"launch": "발사", "attach": "붙임", "commit": "커밋 훅",
-                 "inherit": "승계", "repair": "머지 수리"}
+                 "inherit": "승계", "repair": "머지 수리", "promote": "팀으로 올림"}
 
 
 def snapshot(conn, iid):

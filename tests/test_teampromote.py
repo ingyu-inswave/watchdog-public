@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import sys
+import urllib.parse
 
 import pytest
 
@@ -19,6 +20,7 @@ import migrate
 import team_fixture
 import teamapi
 import teampromote
+import teamschema
 import teamsync
 import tracker
 from helpers import LiveConsole
@@ -148,19 +150,50 @@ def test_refuses_session_source(tmp_path, monkeypatch, srv):
         conn.close()
 
 
-def test_refuses_live_session(tmp_path, monkeypatch, srv):
+def test_live_session_does_not_refuse(tmp_path, monkeypatch, srv):
+    """이슈 #20080 — 산 세션은 거절 까닭이 아니다. 올린 뒤 새 번호로 잇는다. 세션 출처 요청은 여전히 거절."""
     conn = _console(tmp_path, monkeypatch, srv)
     try:
         iid, _ = _piled(conn)
         tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1")
         rows = [{"sid": "sid-1", "bg": "b1", "pid": 1, "status": "busy", "status_at": 0, "sock": ""}]
-        why = teampromote.refusal(conn, iid, confirmed=True, src=WEB, registry_rows=rows)
-        assert why.startswith("세션이 끝난 뒤 올린다") and "b1" in why
-        assert teampromote.refusal(conn, iid, confirmed=True, src=WEB, registry_rows=[]) == ""     # 끝난 세션
-        why = teampromote.refusal(conn, iid, confirmed=True, src=WEB, registry_rows=None)          # 등록부를 못 읽었다
-        assert why.startswith("세션이 끝난 뒤 올린다") and "못 읽" in why
+        assert teampromote.refusal(conn, iid, confirmed=True, src=WEB, registry_rows=rows) == ""
+        assert teampromote.refusal(conn, iid, confirmed=True, src=WEB, registry_rows=None) == ""
+        sess = ("cli", "issue", "ab12cd34")
+        assert teampromote.refusal(conn, iid, confirmed=True, src=sess, registry_rows=rows).startswith("세션은 올리지 못한다")
     finally:
         conn.close()
+
+
+def test_confirmed_pending_line_skips_live_wait(tmp_path, monkeypatch, srv, registry):
+    """사람이 확인한 올리기 줄(`confirmed`)은 산 세션을 기다리지 않는다 — 확인 전 줄은 기다린다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        srv.stop()
+        iid = tracker.create(conn, "끊긴 팀 일", size="S", tags="repo:edge")
+        (pend,) = conn.execute("SELECT * FROM team_pending").fetchall()
+        assert pend["state"] == "wait" and pend["confirmed"] == ""
+        tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1")
+        rows = [{"sid": "sid-1", "bg": "b1", "pid": 1, "status": "busy", "status_at": 0, "sock": ""}]
+        assert teampromote._ready(conn, iid, rows) is False
+        teampromote.mark_confirmed(conn, iid, "card")
+        assert teampromote._ready(conn, iid, rows) is True
+        assert conn.execute("SELECT confirmed FROM team_pending").fetchone()[0] == "card"
+        teampromote.mark_confirmed(conn, 999999, "card")                              # 줄이 없으면 아무것도 안 한다
+        assert conn.execute("SELECT COUNT(*) FROM team_pending").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_team_pending_confirmed_column_migrates():
+    import sqlite3
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE team_pending (issue_id INTEGER PRIMARY KEY, at TEXT NOT NULL, op_id TEXT NOT NULL,"
+                 " body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'wait', new_id INTEGER,"
+                 " error TEXT NOT NULL DEFAULT '')")
+    teamschema.ensure_tables(conn)
+    teamschema.ensure_tables(conn)                                                    # 두 번째도 오류 없다
+    assert "confirmed" in [r[1] for r in conn.execute("PRAGMA table_info(team_pending)")]
 
 
 # ── 미리 보기 ─────────────────────────────────────────────────────────
@@ -503,6 +536,178 @@ def test_promote_now_returns_sealed_id(tmp_path, monkeypatch, srv):
         conn.close()
 
 
+
+# ── 올린 뒤 산 세션 잇기(이슈 #20080 작업 2) ────────────────────────────
+
+LIVE_ROWS = [{"sid": "sid-1", "bg": "b1", "pid": 1, "status": "busy", "status_at": 0, "sock": "/x.sock"}]
+
+
+def _live_promoted(tmp_path, monkeypatch, srv):
+    """산 세션 b1(소켓 /x.sock)이 묶인 쌓인 이슈를 올린다 → (conn, 옛 번호, 새 번호, 소켓에 넣은 글 목록)."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    iid, _ = _piled(conn)
+    tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+    posted = []
+    monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [dict(r) for r in LIVE_ROWS])
+    import batch
+    monkeypatch.setattr(batch, "_post_live", lambda live, text: posted.append((live["sock"], text)) or False)
+    return conn, iid, teampromote.promote(conn, iid), posted
+
+
+def test_promote_rebinds_live_session_and_owner(tmp_path, monkeypatch, srv, registry):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        assert (tracker.get(conn, iid)["assignee"] or "") == ""
+        tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+        posted = []
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [dict(r) for r in LIVE_ROWS])
+        import batch
+        monkeypatch.setattr(batch, "_post_live", lambda live, text: posted.append((live["sock"], text)) or False)
+        new = teampromote.promote(conn, iid)
+        rows = conn.execute("SELECT origin, bg_id, model, effort FROM issue_session WHERE issue_id=?",
+                            (new,)).fetchall()
+        assert [tuple(r) for r in rows] == [("promote", "b1", "opus", "high")]
+        assert tracker.last_launch_session(conn, new)["bg_id"] == "b1"
+        assert tracker.get(conn, new)["assignee"] == teamsync.login(conn)
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue WHERE id=? AND assignee=?", new,
+                          teamsync.login(conn)) == 1                                # 서버 쪽도 올린 사람
+        assert len(posted) == 1 and posted[0][0] == "/x.sock"
+        assert f"#{new}" in posted[0][1] and f"#{iid}" in posted[0][1] and "{wd_" not in posted[0][1]
+        assert f"commit-renumber {iid} {new}" in posted[0][1]
+        assert any(f"옛 #{iid} 의 세션에 새 번호를 알렸다 — b1 전했다" in r["text"] for r in tracker.logs(conn, new))
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue WHERE id=?", new) == 1   # 서버에는 세션 표가 없다
+        assert conn.execute("SELECT COUNT(*) FROM issue_session WHERE issue_id=?", (iid,)).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_rebind_runs_once(tmp_path, monkeypatch, srv, registry):
+    conn, iid, new, posted = _live_promoted(tmp_path, monkeypatch, srv)
+    try:
+        assert teampromote.promote(conn, iid) == new                                # 이미 봉했다 — 요청 없이 그 번호
+        assert len(posted) == 1
+        assert conn.execute("SELECT COUNT(*) FROM issue_session WHERE issue_id=?", (new,)).fetchone()[0] == 1
+        assert teampromote.rebind_after_promote(conn, iid, new) == []                # 멱등
+        assert conn.execute("SELECT COUNT(*) FROM issue_session WHERE issue_id=?", (new,)).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_sessguard_live_bound_sees_promote_rows(tmp_path, monkeypatch, srv, registry):
+    import batch
+    import sessguard
+    conn, iid, new, _posted = _live_promoted(tmp_path, monkeypatch, srv)
+    try:
+        assert sessguard.live_bound(conn, new, LIVE_ROWS) == [
+            {"bg": "b1", "sid": "sid-1", "status": "busy", "busy": True, "cwd": "", "sock": "/x.sock"}]
+        assert batch._decision_resume_opts(conn, new)[0]["bg_id"] == "b1"
+    finally:
+        conn.close()
+
+
+def test_announce_live_results(tmp_path, monkeypatch, srv, registry):
+    """소켓 결과 셋(전했다·승인 창·실패)과 등록부를 못 읽은 경우의 로그."""
+    import batch
+    conn, iid, new, _posted = _live_promoted(tmp_path, monkeypatch, srv)
+    try:
+        monkeypatch.setattr(batch, "_post_live", lambda live, text: True)
+        assert teampromote.announce_live(conn, iid, new, LIVE_ROWS) == ["b1 승인 창에 걸렸다"]
+        assert tracker.logs(conn, new)[0]["text"] == (
+            f"[팀으로 올림] 옛 #{iid} 의 세션에 새 번호를 알렸다 — b1 승인 창에 걸렸다")
+
+        def boom(live, text):
+            raise OSError("연결 거부")
+        monkeypatch.setattr(batch, "_post_live", boom)
+        assert teampromote.announce_live(conn, iid, new, LIVE_ROWS) == ["b1 소켓 실패: 연결 거부"]
+        assert tracker.logs(conn, new)[0]["text"] == (
+            f"[팀으로 올림] 옛 #{iid} 의 세션에 새 번호를 알렸다 — b1 소켓 실패: 연결 거부")
+        assert teampromote.announce_live(conn, iid, new, []) == []                    # 산 세션이 없으면 로그 없음
+        n = len(tracker.logs(conn, new))
+        assert teampromote.announce_live(conn, iid, new, None) == []
+        assert tracker.logs(conn, new)[0]["text"] == (
+            f"[팀으로 올림] 세션 등록부를 못 읽어 옛 #{iid} 의 세션에 새 번호를 알리지 못했다")
+        assert len(tracker.logs(conn, new)) == n + 1
+    finally:
+        conn.close()
+
+
+
+def test_last_launch_skips_attach_sourced_promote_rows(tmp_path, monkeypatch, srv, registry):
+    """붙인 세션에서 온 복사 행은 발사 옵션이 아니다 — 발사분이 없는 이슈는 새 번호에서도 {}(결정 580.6)."""
+    import batch
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        tracker.attach_session(conn, iid, "b2", {"sid": "sid-2", "started": "2026-12-05T11:00:00"})
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [])
+        new = teampromote.promote(conn, iid)
+        assert [tuple(r) for r in conn.execute("SELECT origin, bg_id FROM issue_session WHERE issue_id=?",
+                                               (new,))] == [("promote", "b2")]
+        assert tracker.last_launch_session(conn, new) == {}
+        assert batch._decision_resume_opts(conn, new) == ({}, "")
+    finally:
+        conn.close()
+
+
+def test_last_launch_prefers_launch_sourced_promote_row(tmp_path, monkeypatch, srv, registry):
+    """옛 번호에 발사분 b1(먼저)과 붙인 b2(나중)가 있으면 새 번호의 발사 옵션은 b1 에서 온 행이다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+        tracker.attach_session(conn, iid, "b2", {"sid": "sid-2", "started": "2999-01-01T00:00:00"})
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [])
+        new = teampromote.promote(conn, iid)
+        assert {r[0] for r in conn.execute("SELECT bg_id FROM issue_session WHERE issue_id=?", (new,))} == {"b1", "b2"}
+        got = tracker.last_launch_session(conn, new)
+        assert (got["bg_id"], got["origin"], got["model"], got["effort"]) == ("b1", "promote", "opus", "high")
+    finally:
+        conn.close()
+
+
+def test_sealed_path_heals_missing_rebind(tmp_path, monkeypatch, srv, registry):
+    """봉한 뒤 묶기 전에 끊겼어도 다음 `promote` 가 묶음을 메운다 — 알림은 다시 안 나간다."""
+    conn, iid, new, posted = _live_promoted(tmp_path, monkeypatch, srv)
+    try:
+        conn.execute("DELETE FROM issue_session WHERE issue_id=?", (new,))
+        conn.commit()
+        assert teampromote.promote(conn, iid) == new
+        assert [tuple(r) for r in conn.execute("SELECT origin, bg_id FROM issue_session WHERE issue_id=?",
+                                               (new,))] == [("promote", "b1")]
+        assert len(posted) == 1
+    finally:
+        conn.close()
+
+def test_attach_origins_excludes_promote():
+    import sessguard
+    assert "promote" in tracker.ORIGINS and "promote" not in tracker.ATTACH_ORIGINS
+    assert "promote" in sessguard.BOUND_ORIGINS
+    assert teampromote.PROMOTE_ORIGIN == "promote"
+
+
+def test_promote_carries_wait_tags(tmp_path, monkeypatch, srv, registry):
+    """`wait:decision` 은 따로 옮기지 않고 만들기 본문으로 새 번호에 간다(spec 5.3-3)."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        assert tracker.update(conn, iid, tags="repo:edge,wait:decision")
+        new = teampromote.promote(conn, iid)
+        assert "wait:decision" in tracker.get(conn, new)["tags"]
+    finally:
+        conn.close()
+
+
+def test_promote_keeps_assignee_when_set(tmp_path, monkeypatch, srv, registry):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        assert tracker.update(conn, iid, assignee="bob")
+        new = teampromote.promote(conn, iid)
+        assert tracker.get(conn, new)["assignee"] == "bob"
+    finally:
+        conn.close()
+
 # ── bin/issue promote ────────────────────────────────────────────────
 
 def test_cli_promote_requires_yes_and_human(tmp_path, monkeypatch, srv, registry, capsys):
@@ -531,5 +736,651 @@ def test_cli_promote_requires_yes_and_human(tmp_path, monkeypatch, srv, registry
         out = capsys.readouterr().out
         link = migrate.sealed_link(conn, iid)
         assert link and f"팀 이슈 #{link.rsplit('/', 1)[1]}" in out
+    finally:
+        conn.close()
+
+
+def test_straggler_log_reaches_new_issue(tmp_path, monkeypatch, srv):
+    """올리는 동안(로그를 다 보낸 뒤) 옛 번호에 들어온 줄 — 봉한 직후 다시 훑어 새 번호로 보낸다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        real, fired = teampromote._send_child, []
+
+        def wrapped(conn_, iid_, new_id, table, r, *, op_id):
+            if table == "file" and not fired:
+                fired.append(1)
+                tracker.add_log(conn_, iid_, "올리는 중에 쓴 줄")
+            return real(conn_, iid_, new_id, table, r, op_id=op_id)
+        monkeypatch.setattr(teampromote, "_send_child", wrapped)
+        new_id = teampromote.promote(conn, iid)
+        assert fired
+        assert any(r["text"] == "올리는 중에 쓴 줄" for r in tracker.logs(conn, new_id))
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND text=?", new_id,
+                          "올리는 중에 쓴 줄") == 1
+        # 봉하기가 남긴 안내 줄은 새 번호로 가지 않는다
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND text=?", new_id,
+                          migrate.PROMOTED_LOG.format(new_id=new_id)) == 0
+        assert teampromote.resend_stragglers(conn, iid, new_id) == 0              # 멱등
+    finally:
+        conn.close()
+
+
+def _late_log(conn, iid, text):
+    conn.execute("INSERT INTO issue_log(issue_id, at, text, src_kind) VALUES(?, ?, ?, 'direct')",
+                 (iid, tracker._now(), text))
+    conn.commit()
+
+
+def test_rescan_recent_sends_late_row(tmp_path, monkeypatch, srv):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        new_id = teampromote.promote(conn, iid)
+        _late_log(conn, iid, "늦게 들어온 줄")
+        assert teampromote.rescan_recent(conn) == 1
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND text=?", new_id,
+                          "늦게 들어온 줄") == 1
+        assert teampromote.rescan_recent(conn) == 0
+        _late_log(conn, iid, "더 늦은 줄")
+        far = "2099-01-01T00:00:00"                                               # 창(RESCAN_WINDOW_S)을 넘겼다
+        assert teampromote.rescan_recent(conn, now=far) == 0
+        assert teampromote.rescan_recent(conn) == 1
+    finally:
+        conn.close()
+
+
+def test_rescan_recent_without_map_table_is_zero(tmp_path):
+    import sqlite3
+    c = sqlite3.connect(":memory:")
+    assert teampromote.rescan_recent(c) == 0
+
+
+def test_rescan_recent_swallows_broken(tmp_path, monkeypatch, srv):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        teampromote.promote(conn, iid)
+        _late_log(conn, iid, "끊길 줄")
+
+        def boom(*a, **k):
+            raise teampromote.TeamPromoteBroken("끊김", "net")
+        monkeypatch.setattr(teampromote, "_send_child", boom)
+        assert teampromote.rescan_recent(conn) == 0                               # 삼키고 다음 바퀴에 맡긴다
+    finally:
+        conn.close()
+
+
+def test_run_cycle_rescans_recent(tmp_path, monkeypatch, srv):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        new_id = teampromote.promote(conn, iid)
+        _late_log(conn, iid, "바퀴가 보낼 줄")
+        assert teamsync.run_cycle(conn) in ("ok", "stopped")
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND text=?", new_id,
+                          "바퀴가 보낼 줄") == 1
+    finally:
+        conn.close()
+
+
+def test_straggler_break_does_not_lose_rebind_or_announce(tmp_path, monkeypatch, srv, registry):
+    """봉한 뒤 늦은 기록 보내기가 끊겨도 올리기는 끝난다 — 새 번호 반환·세션 묶기·알림(fresh)이 그대로이고 늦은 줄은 바퀴가 맡는다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+        posted = []
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [dict(r) for r in LIVE_ROWS])
+        import batch
+        monkeypatch.setattr(batch, "_post_live", lambda live, text: posted.append((live["sock"], text)) or False)
+        real, state = teampromote._send_child, {"cut": True}
+
+        def wrapped(conn_, iid_, new_id, table, r, *, op_id):
+            if table == "file" and "injected" not in state:
+                state["injected"] = tracker.add_log(conn_, iid_, "올리는 중에 쓴 줄")
+            if state["cut"] and table == "log" and r["id"] == state.get("injected"):
+                raise teampromote.TeamPromoteBroken("끊김", "net")
+            return real(conn_, iid_, new_id, table, r, op_id=op_id)
+        monkeypatch.setattr(teampromote, "_send_child", wrapped)
+        new = teampromote.promote(conn, iid)                                       # 올리지 못했다는 예외 없이
+        assert new >= 101 and migrate.sealed_link(conn, iid) == f"/issues/{new}"
+        assert [r["bg_id"] for r in conn.execute("SELECT bg_id FROM issue_session WHERE issue_id=?", (new,))] == ["b1"]
+        assert len(posted) == 1 and f"#{new}" in posted[0][1]                      # fresh — 알렸다
+        assert conn.execute("SELECT COUNT(*) FROM team_pending").fetchone()[0] == 0
+        state["cut"] = False
+        assert teampromote.rescan_recent(conn) == 1                                # 다음 바퀴가 보낸다
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND text=?", new,
+                          "올리는 중에 쓴 줄") == 1
+    finally:
+        conn.close()
+
+
+# ── 세션이 올리기 결정을 올리고 사람 답이 확인이 된다(이슈 #20080 작업 5) ─────────
+
+SESS_HDRS = {"X-Watchdog-Src": "cli:issue-promote-ask", "X-Watchdog-Session": "ab12cd34",
+             "Content-Type": "application/x-www-form-urlencoded"}
+
+
+def test_ask_text_and_refusals(tmp_path, monkeypatch, srv):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        text, why = teampromote.ask_text(conn, iid)
+        assert why == "" and text.startswith(tracker.DECISION_PREFIX)
+        for part in ("팀으로 올리기", "되돌릴 수 없다", "(권장", "기본값(답 없으면): 없음"):
+            assert part in text
+        lone = tracker.create(conn, "팀 조건 없는 일", size="S", tags="")
+        text2, why2 = teampromote.ask_text(conn, lone)
+        assert text2 == "" and "팀 조건" in why2
+        did = tracker.add_decision(conn, iid, title=teampromote.ASK_TITLE, body="", options=["가", "나"])
+        teampromote.record_ask(conn, did, iid)
+        assert teampromote.is_ask(conn, did) and not teampromote.is_ask(conn, did + 999)
+        seq = tracker.get_decision(conn, did)["seq"]
+        text3, why3 = teampromote.ask_text(conn, iid)
+        assert text3 == "" and why3 == f"올리기 결정 {iid}.{seq} 가 답을 기다린다"
+    finally:
+        conn.close()
+
+
+def test_is_ask_without_table():
+    conn = tracker.connect()
+    try:
+        assert teampromote.is_ask(conn, 1) is False
+    finally:
+        conn.close()
+
+
+def _ask_setup(tmp_path, monkeypatch, srv):
+    """산 세션 b1 이 묶인 쌓인 이슈 + 소켓·재개 기록기 → (conn, 옛 번호, 사건 목록)."""
+    import batch
+    conn = _console(tmp_path, monkeypatch, srv)
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    iid, _ = _piled(conn)
+    tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+    events = []
+    monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [dict(r) for r in LIVE_ROWS])
+    monkeypatch.setattr(batch, "_post_live", lambda live, text: events.append(("post", text)) or False)
+    monkeypatch.setattr(batch, "resume_on_decision",
+                        lambda conn_, iid_, **kw: events.append(("resume", iid_, list(kw.get("dids") or ())))
+                        or ("", ""))
+    return conn, iid, events
+
+
+def _ask(c, iid):
+    body = urllib.parse.urlencode({"token": TOKEN}).encode()
+    return c.request("POST", f"/issues/{iid}/promote-ask", headers=SESS_HDRS, body=body)
+
+
+def _ask_did(conn, iid):
+    (did,) = [r[0] for r in conn.execute("SELECT did FROM promote_ask WHERE issue_id=?", (iid,))]
+    return did
+
+
+def test_human_answer_promotes_and_resumes_on_new(tmp_path, monkeypatch, srv, registry):
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        before = len(tracker.unanswered_decisions(conn, iid))
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+            assert code == 200 and page.startswith(f"asked #{iid}.")
+            assert len(tracker.unanswered_decisions(conn, iid)) == before + 1
+            did = _ask_did(conn, iid)
+            row = tracker.get_decision(conn, did)
+            assert row["title"] == teampromote.ASK_TITLE and row["default_opt"] is None
+            code, _h, page = _ask(c, iid)                                             # 두 번째는 답을 기다린다
+            assert code == 400 and "답을 기다린다" in page
+            code, loc, _p = c.post(f"/decisions/{did}/answer", {"opt": "1", "back": "issue"}, token=TOKEN)
+            assert code == 302
+        new = teampromote._sealed_id(conn, iid)
+        assert new is not None and new != iid and tracker.get(conn, new) is not None
+        assert loc.split("?", 1)[0].endswith(f"/issues/{new}")                          # 새 이슈 상세로 돌아간다
+        resumes = [e for e in events if e[0] == "resume"]
+        assert [e[1] for e in resumes] == [new]                                        # 재개는 새 번호로
+        assert resumes[0][2] == [teampromote._mapped(conn, "decision", did)]           # 새 번호의 결정 번호
+        posts = [i for i, e in enumerate(events) if e[0] == "post"]
+        assert posts and posts[0] < events.index(resumes[0])                           # 새 번호 알림이 먼저
+        assert f"#{new}" in events[posts[0]][1]
+    finally:
+        conn.close()
+
+
+def test_session_answer_does_not_promote(tmp_path, monkeypatch, srv, registry):
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            body = urllib.parse.urlencode({"token": TOKEN, "opt": "1"}).encode()
+            hdrs = dict(SESS_HDRS, **{"X-Watchdog-Src": "cli:issue-answer"})
+            code, _h, _p = c.request("POST", f"/decisions/{did}/answer", headers=hdrs, body=body)
+            assert code == 302
+        assert teampromote._sealed_id(conn, iid) is None
+        seq = tracker.get_decision(conn, did)["seq"]
+        assert any(r["text"] == f"[팀으로 올리기] 결정 {iid}.{seq} 는 사람이 화면에서 고른 답이 아니라 올리지 않았다"
+                   for r in tracker.logs(conn, iid))
+        assert [e[1] for e in events if e[0] == "resume"] == [iid]
+    finally:
+        conn.close()
+
+
+def test_answer_other_option_does_not_promote(tmp_path, monkeypatch, srv, registry):
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            assert c.post(f"/decisions/{did}/answer", {"opt": "2"}, token=TOKEN)[0] == 302
+        assert teampromote._sealed_id(conn, iid) is None
+        assert not any(r["text"].startswith("[팀으로 올리기]") for r in tracker.logs(conn, iid))
+        assert [e[1] for e in events if e[0] == "resume"] == [iid]
+    finally:
+        conn.close()
+
+
+def test_answer_break_marks_confirmed(tmp_path, monkeypatch, srv, registry):
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+
+    def cut(*a, **kw):
+        raise teampromote.TeamPromoteBroken("x", "net")
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            monkeypatch.setattr(teampromote, "_send_create", cut)
+            assert c.post(f"/decisions/{did}/answer", {"opt": "1"}, token=TOKEN)[0] == 302
+        (pend,) = conn.execute("SELECT * FROM team_pending").fetchall()
+        assert pend["confirmed"] == f"decision:{did}" and pend["state"] == "wait"
+        assert [e[1] for e in events if e[0] == "post"] == [teampromote.WAIT_NOTE]
+        assert teampromote._sealed_id(conn, iid) is None
+        assert [e[1] for e in events if e[0] == "resume"] == [iid]
+    finally:
+        conn.close()
+
+
+def test_answer_held_sends_held_note(tmp_path, monkeypatch, srv, registry):
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+
+    def refuse(*a, **kw):
+        raise teampromote.TeamPromoteBroken("서버가 거절했다", "http")
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            monkeypatch.setattr(teampromote, "_send_create", refuse)
+            assert c.post(f"/decisions/{did}/answer", {"opt": "1"}, token=TOKEN)[0] == 302
+        assert conn.execute("SELECT state FROM team_pending").fetchone()[0] == "held"
+        assert [e[1] for e in events if e[0] == "post"] == [
+            teampromote.HELD_NOTE_FMT.format(why="서버가 거절했다")]
+    finally:
+        conn.close()
+
+
+def test_bulk_human_answer_promotes(tmp_path, monkeypatch, srv, registry):
+    """여러 건 답(`handle_answers`)도 같은 요청 출처를 읽는다 — 사람 화면 답이면 올리고 새 번호로 재개한다."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            code, loc, _p = c.post(f"/issues/{iid}/decisions/answers", {"d": str(did), f"d{did}_opt": "1"},
+                                   token=TOKEN)
+            assert code == 303
+        new = teampromote._sealed_id(conn, iid)
+        assert new is not None
+        new_did = teampromote._mapped(conn, "decision", did)
+        assert new_did is not None and tracker.get_decision(conn, new_did)["issue_id"] == new
+        # 재개는 새 번호의 결정 번호로 — 산 세션이 새 번호에서 답을 읽는다
+        assert [(e[1], e[2]) for e in events if e[0] == "resume"] == [(new, [new_did])]
+        assert loc.split("?", 1)[0].endswith(f"/issues/{new}")                          # 새 이슈로 돌아간다
+    finally:
+        conn.close()
+
+
+def test_bulk_answers_after_ask_reach_team_copy(tmp_path, monkeypatch, srv, registry):
+    """올리기 결정 뒤에 함께 보낸 다른 답도 새 팀 이슈 사본에 답으로 실린다 — 모두 저장한 뒤 한 번 올린다."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        other = tracker.add_decision(conn, iid, title="다른 것", body="", options=["가", "나"])
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            body = urllib.parse.urlencode({"token": TOKEN, "d": [str(did), str(other)], f"d{did}_opt": "1",
+                                           f"d{other}_opt": "2"}, doseq=True).encode()
+            code, _h, page = c.request("POST", f"/issues/{iid}/decisions/answers", body=body,
+                                       headers={"Content-Type": "application/x-www-form-urlencoded",
+                                                "Accept": "application/json"})
+            assert code == 200
+        new = teampromote._sealed_id(conn, iid)
+        assert new is not None
+        obj = json.loads(page)
+        assert obj["ok"] == [did, other] and obj["open_left"] == len(tracker.unanswered_decisions(conn, new))
+        assert _srv_count(srv, "SELECT COUNT(*) FROM issue_decision WHERE issue_id=? AND title=? AND state='answered'",
+                          new, "다른 것") == 1
+        new_other = teampromote._mapped(conn, "decision", other)
+        assert [sorted(e[2]) for e in events if e[0] == "resume"] == [
+            sorted([teampromote._mapped(conn, "decision", did), new_other])]
+    finally:
+        conn.close()
+
+
+def test_answer_unexpected_failure_logs_and_holds(tmp_path, monkeypatch, srv, registry):
+    """올리기가 끊김이 아닌 뜻밖의 예외로 멈추면 옛 번호 로그 한 줄과 산 세션에 막힘 글 한 통 — 확인 표시는 남기지 않는다."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+
+    def boom(*a, **kw):
+        raise RuntimeError("뜻밖")
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            monkeypatch.setattr(teampromote, "_send_create", boom)
+            assert c.post(f"/decisions/{did}/answer", {"opt": "1"}, token=TOKEN)[0] == 302
+        line = "[팀으로 올리기] 올리기가 멈췄다 — 뜻밖. 이슈 화면 카드에서 다시 올린다"
+        assert [r["text"] for r in tracker.logs(conn, iid)].count(line) == 1
+        assert [e[1] for e in events if e[0] == "post"] == [teampromote.HELD_NOTE_FMT.format(why="뜻밖")]
+        assert tracker.get_decision(conn, did)["state"] == "answered"
+        assert teampromote._sealed_id(conn, iid) is None
+        assert conn.execute("SELECT confirmed FROM team_pending").fetchone()[0] == ""
+        assert [e[1] for e in events if e[0] == "resume"] == [iid]
+    finally:
+        conn.close()
+
+
+def _load_cli(name):
+    path = os.path.join(ROOT, "bin", name)
+    mod_name = name.replace("-", "_") + "_cli_t"
+    spec = importlib.util.spec_from_loader(mod_name, importlib.machinery.SourceFileLoader(mod_name, path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_cli_promote_ask_prints_and_refuses(tmp_path, monkeypatch, srv, registry, capsys):
+    cli = _load_cli("issue-promote-ask")
+    assert cli.main(["issue-promote-ask", "--help"]) == 0 and "issue-promote-ask" in capsys.readouterr().out
+    conn = _console(tmp_path, monkeypatch, srv)
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    monkeypatch.setenv("WATCHDOG_TOKEN", TOKEN)
+    try:
+        iid, _ = _piled(conn)
+        with LiveConsole() as c:
+            monkeypatch.setenv("WATCHDOG_OPS", c.base)
+            monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ab12cd34-5678")            # 세션 셸이 부른다
+            assert cli.main(["issue-promote-ask", str(iid)]) == 0
+            assert capsys.readouterr().out.startswith(f"asked #{iid}.")
+            assert cli.main(["issue-promote-ask", str(iid)]) == 1
+            err = capsys.readouterr().err
+            assert err.startswith("올리기 결정을 올리지 않았다 400:") and "답을 기다린다" in err
+        assert teampromote.is_ask(conn, _ask_did(conn, iid))
+    finally:
+        conn.close()
+
+
+def test_accept_proposals_is_not_confirmation(tmp_path, monkeypatch, srv, registry):
+    """「제안대로 n건 보내기」는 한 건씩 고른 답이 아니다 — 올리지 않고 「사람이 고른 답이 아니라」 로그만."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            code, _loc, _p = c.post(f"/issues/{iid}/decisions/accept-proposals", {"d": f"{did}:1"}, token=TOKEN)
+            assert code == 303
+        assert tracker.get_decision(conn, did)["state"] == "answered"
+        assert teampromote._sealed_id(conn, iid) is None
+        assert any("사람이 화면에서 고른 답이 아니라 올리지 않았다" in r["text"] for r in tracker.logs(conn, iid))
+    finally:
+        conn.close()
+
+
+# ── 옛 번호 접두 커밋과 머지 등록 문턱(이슈 #20080 작업 6) ─────────────────
+
+def _repo_with_stale(tmp_path, old):
+    """main 에 기준 커밋, 브랜치 w 에 `[#old]` 접두 커밋 둘 → 저장소 경로."""
+    import subprocess
+    repo = tmp_path / "stalerepo"
+    repo.mkdir()
+
+    def g(*a):
+        subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    for name, branch, msg in (("a", "main", "기준"), ("b", "w", f"[#{old}] 하나"), ("c", "w", f"[#{old}] 둘")):
+        if name == "b":
+            g("checkout", "-q", "-b", branch)
+        (repo / name).write_text(name)
+        g("add", name)
+        g("commit", "-q", "-m", msg)
+    return repo
+
+
+def test_promoted_from(tmp_path, monkeypatch, srv):
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        assert teampromote.promoted_from(conn, 150) is None                        # 올려서 생긴 이슈가 아니다
+        new_id = teampromote.promote(conn, iid)
+        assert teampromote.promoted_from(conn, new_id) == iid
+        assert teampromote.promoted_from(conn, iid) is None
+    finally:
+        conn.close()
+
+
+def test_merge_request_refuses_old_prefix(tmp_path, monkeypatch, srv):
+    """올린 이슈의 팀 레포 브랜치에 옛 접두 커밋이 남았으면 머지 등록은 400 — `commit-renumber` 로 고친 뒤에는 통과."""
+    import commitfix
+    import config
+    import merge_predict
+    import merge_queue
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        new_id = teampromote.promote(conn, iid)
+        repo = _repo_with_stale(tmp_path, iid)
+        spec = {"path": str(repo), "base": "main", "label": "edge"}
+        monkeypatch.setattr(config, "merge_repo", lambda key, **kw: dict(spec) if key == "edge" else None)
+        monkeypatch.setattr(merge_predict, "for_request",
+                            lambda conn_, repo_, spec_, branch, head="": (head, {"status": "clean"}))
+        monkeypatch.setattr(tracker, "merge_req_create", lambda *a, **k: 4242)
+        code, text = merge_queue.handle_request_api(new_id, "w", "초록", repo="edge")
+        assert code == 400
+        assert f"commit-renumber {iid} {new_id}" in text and "2건" in text
+        assert commitfix.renumber(str(repo), "main", iid, new_id) == 2
+        code, text = merge_queue.handle_request_api(new_id, "w", "초록", repo="edge")
+        assert code != 400 and "commit-renumber" not in text                         # 옛 접두 거절은 사라졌다
+    finally:
+        conn.close()
+
+
+def test_merge_request_old_prefix_check_skips_non_promoted(tmp_path, monkeypatch, srv):
+    """올려서 생긴 이슈가 아니면(옛 번호를 모르면) 커밋을 읽지도 않는다."""
+    import commitfix
+    import merge_queue
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        team_fixture.team_issue(conn, 150, size="S", tags="repo:edge")
+        monkeypatch.setattr(commitfix, "stale_commits", lambda *a: pytest.fail("읽으면 안 된다"))
+        assert merge_queue._stale_prefix_refusal(conn, 150, "edge", "/x", {"base": "main"}, "w") == ""
+    finally:
+        conn.close()
+
+
+def test_merge_refusal_text_points_to_promote_ask():
+    """개인 번호 머지 거절 글 — 세션은 `issue-promote-ask`, 사람은 이슈 화면 카드."""
+    conn = tracker.connect()
+    try:
+        team_fixture.joined(conn)
+        conn.execute("INSERT INTO repo(key, label, github, base, enabled, team, created, updated)"
+                     " VALUES('edge', 'edge', 'org/edge', 'develop', 1, 1, ?, ?)", (NOW, NOW))
+        conn.commit()
+        iid = tracker.create(conn, "개인", size="S")
+        why = teamsync.merge_refusal(conn, iid, "edge")
+        assert f"issue-promote-ask {iid}" in why and "「팀으로 올리기」 카드" in why
+    finally:
+        conn.close()
+
+
+def test_promoted_from_ignores_same_number_seal_rows(tmp_path, monkeypatch, srv):
+    """#1165 팀 콘솔 옮기기가 쓰는 같은 번호 봉함 행(`old_id == new_id`)은 올린 이슈가 아니다 — `commit-renumber N N` 로 영영 막힌다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        conn.execute(migrate.MAP_SCHEMA)
+        conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, at) VALUES(?, 150, 150, ?)", (migrate.SEAL_KIND, NOW))
+        conn.commit()
+        assert teampromote.promoted_from(conn, 150) is None
+    finally:
+        conn.close()
+
+
+def test_stale_prefix_check_skips_before_loading_team_modules(tmp_path, monkeypatch):
+    """합류하지 않은 콘솔은 팀 모듈을 싣지도 git 을 읽지도 않는다."""
+    import commitfix
+    import merge_queue
+    conn = tracker.connect()
+    try:
+        monkeypatch.setattr(teampromote, "promoted_from", lambda *a: pytest.fail("읽으면 안 된다"))
+        monkeypatch.setattr(commitfix, "stale_commits", lambda *a: pytest.fail("읽으면 안 된다"))
+        assert merge_queue._stale_prefix_refusal(conn, 150, "edge", "/x", {"base": "main"}, "w") == ""
+    finally:
+        conn.close()
+
+
+# ── 이미 합류한 콘솔의 옛 `team_pending`(이슈 #20080 마무리 리뷰 CRITICAL) ─────────
+
+# 이슈 #20080 앞의 정의(8e9c95c:teamschema.py) — `confirmed` 칸이 없다
+OLD_PENDING_SQL = ("CREATE TABLE team_pending ("
+                   " issue_id INTEGER PRIMARY KEY, at TEXT NOT NULL, op_id TEXT NOT NULL, body TEXT NOT NULL,"
+                   " state TEXT NOT NULL DEFAULT 'wait', new_id INTEGER, error TEXT NOT NULL DEFAULT '')")
+
+
+def _old_pending(conn):
+    """`team_pending` 을 옛 정의로 다시 세운다 — `join` 을 이 판 앞에 마친 콘솔(합류는 다시 돌지 않는다)."""
+    conn.execute("DROP TABLE team_pending")
+    conn.execute(OLD_PENDING_SQL)
+    conn.commit()
+
+
+def test_joined_console_gets_confirmed_column_on_connect(tmp_path, monkeypatch, srv, registry):
+    """합류를 다시 돌지 않아도 다음 접속이 `confirmed` 칸을 더한다 — 바퀴의 `auto_pending`·카드의 `mark_confirmed`·
+    `promote_now` 가 `no such column` 으로 죽지 않는다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    iid, _ = _piled(conn)
+    _old_pending(conn)
+    conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body) VALUES(?, ?, 'op', '{}')", (iid, NOW))
+    conn.commit()
+    conn.close()
+    conn = tracker.connect()
+    try:
+        monkeypatch.setattr(teampromote, "_promote_pending", lambda conn_, iid_: None)
+        assert teampromote.auto_pending(conn) == 0
+        assert teampromote.promote_now(conn, iid) is None
+        teampromote.mark_confirmed(conn, iid, "card")
+        assert teampromote._ready(conn, iid, []) is True
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(team_pending)")]
+        assert "confirmed" in cols
+        assert conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()[0] == "card"
+    finally:
+        conn.close()
+
+
+def test_unjoined_console_connect_skips_confirmed_column():
+    """합류 안 한 콘솔은 `team_pending` 이 없다 — 접속이 그 표를 만들지도 죽지도 않는다."""
+    conn = tracker.connect()
+    try:
+        teamschema.ensure_confirmed(conn)
+        assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='team_pending'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+# ── 새 번호의 재발사가 사람이 고른 권한 확인 생략을 잇는다(이슈 #20080 마무리 리뷰 IMPORTANT) ─────────
+
+OFF_PERMS, ON_PERMS = {"launch.skip_perms": False}, {"launch.skip_perms": True}
+
+
+def test_decision_relaunch_on_new_keeps_bypass(tmp_path, monkeypatch, srv, registry):
+    """옛 번호에서 권한 확인 생략(skip_perms=1)으로 띄운 세션 — 올린 뒤 새 번호의 결정 답 재발사도 1 이다(spec 목표 4)."""
+    import batch
+    import issues
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high", skip_perms=1)
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [])
+        new = teampromote.promote(conn, iid)
+        row, _src = batch._decision_resume_opts(conn, new)
+        assert (row["origin"], row["bg_id"], row["skip_perms"]) == ("promote", "b1", 1)
+        assert issues._inherited_skip_perms(row, OFF_PERMS, conn) == 1
+    finally:
+        conn.close()
+
+
+def test_attach_copied_promote_row_is_not_launch_options(tmp_path, monkeypatch, srv, registry):
+    """다른 이슈 A 에서 띄워 개인 이슈 B 에 붙인 세션 — B 를 올린 새 번호의 복사 행은 발사분이 아니다(A 의 발사 행이 있어도)."""
+    import issues
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        a = tracker.create(conn, "띄운 곳", size="S")
+        tracker.add_session(conn, a, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high", skip_perms=1)
+        b, _ = _piled(conn)
+        tracker.attach_session(conn, b, "b1", {"sid": "sid-1", "started": "2026-12-05T11:00:00"})
+        monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [])
+        new = teampromote.promote(conn, b)
+        assert [tuple(r) for r in conn.execute("SELECT origin, bg_id FROM issue_session WHERE issue_id=?",
+                                               (new,))] == [("promote", "b1")]
+        assert tracker.last_launch_session(conn, new) == {}
+        copied = tracker.sessions_for(conn, new)[0]
+        assert issues._inherited_skip_perms(copied, ON_PERMS, conn) == 1           # 복사 행 값(0)이 아니라 설정
+        assert issues._inherited_skip_perms(copied, OFF_PERMS, conn) == 0
+    finally:
+        conn.close()
+
+
+def test_last_launch_promote_row_without_map_table():
+    """대응표(`migrate_map`)가 없는 DB 의 promote 행 — 발사분으로 치지 않고 죽지도 않는다."""
+    import issues
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "혼자 일", size="S")
+        tracker.add_session(conn, iid, "t", bg_id="b1", skip_perms=1)
+        conn.execute("UPDATE issue_session SET origin='promote' WHERE issue_id=?", (iid,))
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='migrate_map'").fetchone()[0] == 0
+        assert tracker.last_launch_session(conn, iid) == {}
+        row = tracker.sessions_for(conn, iid)[0]
+        assert issues._inherited_skip_perms(row, OFF_PERMS, conn) == 0
+    finally:
+        conn.close()
+
+
+def test_auto_pending_held_confirmed_line_tells_live_session(tmp_path, monkeypatch, srv, registry):
+    """확인한 줄이 동기화 바퀴에서 `held` 로 굳으면 산 세션에도 막혔다고 한 번 알린다(spec 5.2) — 다음 바퀴는 다시 안 알린다."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
+
+    def cut(*a, **kw):
+        raise teampromote.TeamPromoteBroken("x", "net")
+
+    def refuse(*a, **kw):
+        raise teampromote.TeamPromoteBroken("서버가 거절했다", "http")
+
+    def posts():
+        return [e[1] for e in events if e[0] == "post"]
+    try:
+        with LiveConsole() as c:
+            assert _ask(c, iid)[0] == 200
+            did = _ask_did(conn, iid)
+            monkeypatch.setattr(teampromote, "_send_create", cut)
+            assert c.post(f"/decisions/{did}/answer", {"opt": "1"}, token=TOKEN)[0] == 302
+        assert posts() == [teampromote.WAIT_NOTE]
+        monkeypatch.setattr(teampromote, "_send_create", refuse)
+        teamsync.mark_up(conn)
+        assert teampromote.auto_pending(conn) == 0
+        assert conn.execute("SELECT state FROM team_pending").fetchone()[0] == "held"
+        held = teampromote.HELD_NOTE_FMT.format(why="서버가 거절했다")
+        assert posts() == [teampromote.WAIT_NOTE, held]
+        teamsync.mark_up(conn)
+        teampromote.auto_pending(conn)
+        assert posts() == [teampromote.WAIT_NOTE, held]
     finally:
         conn.close()

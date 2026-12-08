@@ -194,3 +194,41 @@ def test_upload_forwards_saved_files_from_web_only(conn, live_sock):
     tracker.set_src("cli", "issue-attach")
     issue_file_view.handle_upload(iid, {}, [{"filename": "b.log", "data": b"x"}])
     assert len(live_sock) == 1
+
+
+# ── 팀으로 올린 이슈(이슈 #20080) ─────────────────────────────────────
+
+def _promote_copy(conn, old, *, tags="기술지원,repo:x"):
+    """`old` 의 세션 행을 새 번호에 `origin='promote'` 로 복사하고 옛 번호를 봉한다 → 새 번호."""
+    import migrate
+    new = tracker.create(conn, "올린 일", size="M", tags=tags)
+    (src,) = conn.execute("SELECT * FROM issue_session WHERE issue_id=?", (old,)).fetchall()
+    conn.execute("INSERT INTO issue_session(issue_id, tmux, claude_sid, created, bg_id, origin, attached_at)"
+                 " VALUES(?, ?, ?, ?, ?, 'promote', '2026-09-25T20:00:00')",
+                 (new, src["tmux"], src["claude_sid"], src["created"], src["bg_id"]))
+    conn.execute(migrate.MAP_SCHEMA)
+    conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, data, at) VALUES(?, ?, ?, '{}', '')",
+                 (migrate.SEAL_KIND, old, new))
+    conn.commit()
+    return new
+
+
+def test_forward_reaches_session_after_promote(conn):
+    """관제소가 띄운 세션을 팀으로 올렸다 — 새 번호의 복사 행(`promote`)으로도 화면 글이 넘어간다."""
+    new = _promote_copy(conn, _field_issue(conn))
+    got, post = _posts()
+    res, why = _fwd(conn, new, post, text="올린 뒤 글")
+    assert res == "sent", why
+    assert len(got) == 1 and f"[관제소 이슈 #{new} 기록 c" in got[0][1]
+
+
+def test_forward_holds_promoted_attached_session(conn):
+    """붙인 세션을 올린 복사 행은 관제소가 띄운 세션이 아니다 — 넘기지 않고 한 줄 남긴다."""
+    old = _field_issue(conn)
+    conn.execute("UPDATE issue_session SET origin='attach', attached_at='2026-09-25T19:00:00' WHERE issue_id=?", (old,))
+    conn.commit()
+    new = _promote_copy(conn, old)
+    got, post = _posts()
+    res, _ = _fwd(conn, new, post, text="x")
+    assert res == "skip" and got == []
+    assert "관제소가 띄운 세션이 아니다(출처 promote" in _logs(conn, new)[-1]

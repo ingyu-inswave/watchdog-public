@@ -28,7 +28,7 @@ import notify
 import tracker
 from config import OPS_SVC_BASE
 
-BOUND_ORIGINS = ("launch", "inherit", "attach", "repair")
+BOUND_ORIGINS = ("launch", "inherit", "attach", "repair", "promote")   # promote — 팀으로 올린 새 번호(이슈 #20080)
 DEFAULT_ROOT = "~/.claude/sessions"
 STOP_WAIT_S = 15      # 「정지 후 발사」가 프로세스 소멸을 기다리는 상한(spec 9.2)
 LEASE_STOP_S = 120    # 인계 잠금 — 관제소가 띄운 옛 세대가 이만큼 살아 있으면 정지를 한 번 보낸다(spec 9.3)
@@ -152,16 +152,16 @@ def _bound(conn, iid):
 
 
 def live_bound(conn, iid, rows):
-    """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy, cwd}]. 대화형 세션도 센다.
+    """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy, cwd, sock}]. 대화형 세션도 센다.
     쉬는 중은 status 가 `idle` 일 때뿐이다 — 다른 값이면 일하는 중으로 친다(spec 9.1).
-    `cwd` 는 세션이 도는 폴더다 — `rows` 에 없으면(`sessionlist.live_rows`) 빈 글이다."""
+    `cwd` 는 세션이 도는 폴더, `sock` 은 세션 수신 소켓이다 — `rows` 에 없으면(`sessionlist.live_rows`) 빈 글이다."""
     out = []
     for s in _bound(conn, iid):
         bg, sid = s["bg_id"], s.get("claude_sid") or ""
         r = next((x for x in rows if x["bg"] == bg or (sid and x["sid"] == sid)), None)
         if r is not None:
             out.append({"bg": bg, "sid": r["sid"] or sid, "status": r["status"],
-                        "busy": r["status"] != "idle", "cwd": r.get("cwd") or ""})
+                        "busy": r["status"] != "idle", "cwd": r.get("cwd") or "", "sock": r.get("sock") or ""})
     return out
 
 

@@ -112,11 +112,17 @@ def _attached(conn, r):
 
 def primary_issue(conn, bg):
     """세션의 주 이슈 번호 — `tracker.issues_of_session` 의 첫 행이되 배치 덧붙임 행(`_attached`)은 건너뛴다.
-    덧붙임이 첫 행이면 그 세션이 만든 이슈(#816·#984 꼴)가 둘째 행이라 회차를 잃는다(재리뷰 Minor). 없으면 None."""
-    for r in tracker.issues_of_session(conn, bg):
-        if not _attached(conn, r):
-            return r["issue_id"]
-    return None
+    덧붙임이 첫 행이면 그 세션이 만든 이슈(#816·#984 꼴)가 둘째 행이라 회차를 잃는다(재리뷰 Minor). 없으면 None.
+    첫 행의 이슈를 팀으로 올려 봉했고 올린 새 번호에도 이 세션 행이 있으면 새 번호다(이슈 #20080) — 발사 행은
+    `attached_at` 이 빈 값이라 봉한 옛 번호가 늘 앞에 와, 산 세션이 안내 행 밑에 서고 새 번호 회차에서 빠진다."""
+    rows = [r for r in tracker.issues_of_session(conn, bg) if not _attached(conn, r)]
+    if not rows:
+        return None
+    first = rows[0]["issue_id"]
+    new = tracker.sealed_to(conn, first)
+    if new is not None and any(r["issue_id"] == new for r in rows):
+        return new
+    return first
 
 
 def round_of_bg(conn, bg, sid=""):

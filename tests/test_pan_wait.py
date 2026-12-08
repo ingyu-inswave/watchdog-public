@@ -952,3 +952,31 @@ def test_one_failing_issue_does_not_stop_the_rest_and_is_retried(conn, monkeypat
     assert line.startswith("판 깨움 1건")
     assert calls == [bad, good, bad]
     assert "[판 깨움] 판 2 2026-12-09 — launched" in _logs(conn, bad)
+
+
+@pytest.mark.parametrize("state", ["wait", "held"])
+def test_wait_until_rising_confirmed_line_says_server_not_session(conn, no_launch, state):
+    """사람이 확인한 올리기 줄(`confirmed`)은 산 세션을 기다리지 않는다 — 안내가 「이 세션이 끝나야」 라고 틀리게 말하지 않는다."""
+    iid = _issue(conn, "")
+    tracker.update(conn, iid, state="done")
+    team_fixture.joined(conn)
+    conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body, state, confirmed) VALUES(?, '', 'op', '{}', ?, 'card')",
+                 (iid, state))
+    conn.commit()
+    got, text = issues.handle_handoff_api(iid, "기다림", "본문", bg=BG, wait_until=_in(3), cond=COND)
+    assert got == 409 and "이 세션이 끝나야" not in text and "팀 서버에 닿으면 올라간다" in text and f"issue-log {iid} " in text
+
+
+def test_wait_until_rising_old_pending_table_has_no_confirmed(conn, no_launch):
+    """이 판 앞에 합류한 콘솔의 옛 `team_pending`(`confirmed` 칸 없음)도 안내 글을 낸다 — 접속이 칸을 더한다."""
+    iid = _issue(conn, "")
+    tracker.update(conn, iid, state="done")
+    team_fixture.joined(conn)
+    conn.execute("DROP TABLE team_pending")
+    conn.execute("CREATE TABLE team_pending ("
+                 " issue_id INTEGER PRIMARY KEY, at TEXT NOT NULL, op_id TEXT NOT NULL, body TEXT NOT NULL,"
+                 " state TEXT NOT NULL DEFAULT 'wait', new_id INTEGER, error TEXT NOT NULL DEFAULT '')")
+    conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body, state) VALUES(?, '', 'op', '{}', 'wait')", (iid,))
+    conn.commit()
+    got, text = issues.handle_handoff_api(iid, "기다림", "본문", bg=BG, wait_until=_in(3), cond=COND)
+    assert got == 409 and "이 세션이 끝나야 올라간다" in text

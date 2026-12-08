@@ -312,6 +312,30 @@ def _request_pan(conn, issue_row, branch, pan):
     return 0, ""
 
 
+def _stale_prefix_refusal(conn, iid, repo, path, spec, branch):
+    """팀으로 올린 이슈의 팀 레포 브랜치에 옛 개인 번호 접두 `[#옛]` 커밋이 남았으면 거절 글(이슈 #20080) — 팀원 PC 에서는 그
+    번호가 다른 이슈를 가리킨다. 팀 레포가 아니거나 올려서 생긴 이슈가 아니면 빈 값. git 을 못 읽으면 막지 않는다(stderr 한 줄)."""
+    import teamrange
+    if not teamrange.joined(conn):          # 합류 안 한 콘솔은 팀 모듈(`teamsync` 를 싣는 `teampromote`)을 싣지 않는다
+        return ""
+    if not conn.execute("SELECT 1 FROM repo WHERE key=? AND team=1", (repo,)).fetchone():
+        return ""
+    import commitfix
+    import teampromote
+    old = teampromote.promoted_from(conn, iid)
+    if old is None:
+        return ""
+    try:
+        stale = commitfix.stale_commits(path, spec["base"], branch, old)
+    except commitfix.CommitFixError as e:
+        print(f"merge_queue: 옛 번호 접두 점검을 못 했다 — {e}", file=sys.stderr)
+        return ""
+    if not stale:
+        return ""
+    return (f"브랜치 {branch} 에 옛 번호 접두 [#{old}] 커밋이 {len(stale)}건 남았다 — 팀원 PC 에서 다른 이슈에 붙는다. "
+            f"워크트리에서 commit-renumber {old} {iid} 로 고친 뒤 다시 등록하라")
+
+
 def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
     """POST /issues/<id>/merge-request — 세션이 부르는 CLI 평문 경로
     (`bin/merge-request`, close API 와 같은 계약: 헤더 토큰·쿼리 파라미터).
@@ -384,6 +408,9 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
             state, head_sha = merge_predict.branch_state(path, branch)
             if state == "absent":
                 return 400, _absent_branch_text(iid, repo, spec, branch, pan_k)
+            why = _stale_prefix_refusal(conn, iid, repo, path, spec, branch)
+            if why:
+                return 400, why
             head_sha, pred = merge_predict.for_request(conn, repo, spec, branch, head=head_sha)
             if mode == "check":
                 # 예측만 — 행·로그·알림 어느 것도 안 남긴다(수리 세션이 풀기 전에 묻는 자리다). 큐가 서 있으면 그

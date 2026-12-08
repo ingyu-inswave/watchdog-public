@@ -3806,6 +3806,24 @@ _SHA_LIKE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _HEX_ONLY = re.compile(r"^[0-9a-fA-F]+$")
 RECENT_FILES_MAX = 200          # 파일 찾기가 「최근 연 파일」로 읽는 `code_recent` 줄 수(저장소마다)
 _HELD_TIP = ("브랜치를 잡은 워크트리만 센다 — 기준 브랜치와 detached 워크트리는 빠져 /o 의 워크트리 수보다 적다")
+HELD_COUNTS_PATH = "/code/held-counts"  # 첫 화면 뒤에 워크트리 셈 칸(`data-lcount`)을 채우는 조각(이슈 #20060 판 4)
+HELD_COUNT_FAIL = " · 조회 실패"        # 셈 칸의 실패 글 — 서버 조회 실패와 쪽의 요청 실패가 같은 글을 쓴다
+# 브랜치 줄 기억(이슈 #20060 판 4) — (저장소 키, 요청 접두, 탭 문맥) → {열쇠: 줄 HTML}. 줄 HTML 의 링크가 접두(사외 길
+# `/…/c/<id>`)와 탭 문맥에 기대므로 접두마다 따로 든다 — 한 칸을 나눠 쓰면 사외 길과 바로 온 요청이 번갈아 올 때마다
+# 줄 2,310개를 다시 짓는다. 그리기마다 그 칸을 새 사전으로 통째 갈아 끼우고(지난 그리기에 쓴 줄만 남는다), 저장소마다
+# 최근에 쓴 칸 `ROW_MEMO_SLOTS` 개만 남긴다. 칸 꺼내기·바꿔 끼우기는 `_ROW_LOCK` 안에서 한다.
+_ROW_MEMO = {}
+_ROW_LOCK = threading.Lock()
+ROW_MEMO_SLOTS = 4
+ROW_MEMO_FRESH_DAYS = 8         # 커밋이 이보다 최근인 줄은 시각 글이 지금에 기대(`ui.ts` 7일 상대 시각) 기억하지 않는다
+_META_MEMO = {}                 # sha → (at, subject) — 커밋은 바뀌지 않는다(이슈 #20060 판 4)
+_META_MEMO_MAX = 1024
+_META_LOCK = threading.Lock()
+
+
+def _now():
+    """랜딩 줄의 「지금」 — 시험이 갈아 끼운다."""
+    return datetime.datetime.now()
 
 
 def landing_target(ref, pick, go):
@@ -3869,7 +3887,8 @@ def render_landing(q):
             f'<p class="meta" id="lkeys">거르기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
             f'칸 밖에서: f · / 거르기 칸</p>')
     page = (f'<div data-land data-files-min="{remotebranch.FILE_FIND_MIN}" '
-            f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}">{body}</div>'
+            f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}" '
+            f'data-heldcounts="{ui.esc(HELD_COUNTS_PATH)}" data-lcount-fail="{ui.esc(HELD_COUNT_FAIL)}">{body}</div>'
             + _LANDING_STYLE + _landing_remote_style()
             + f'<script>{ui.FETCHPOLL_JS}</script>'
             + f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>')
@@ -3976,28 +3995,35 @@ def _landing_card(spec, *, fetched_no=None):
     base_rows = [r for r in refs if not r.remote and r.name == base]
     held_rows = [r for r in refs if not r.remote and held.get(r.name) and r.name != base]
     other = [r for r in refs if r.name not in mates and not (not r.remote and (r.name == base or held.get(r.name)))]
-    probes = _held_probes(spec, held, [r.name for r in base_rows + held_rows])
     lead = _lead(label)
+    # 워크트리 셈(「이 판 N개 · 미커밋 M개」)은 첫 화면에서 재지 않는다 — 줄에는 빈 칸만 두고 `/code/held-counts` 가
+    # 뒤에 채운다(이슈 #20060 판 4: 워크트리 97개에 git 434번, 5.35초 중 4.61초). 줄은 기억한 것을 다시 쓴다.
+    slot = (key, config.base_path(), _tabctx())
+    now, old, fresh = _now(), _row_memo_take(slot), {}
+
+    def row(r, wt_paths, *, base=False, more=False):
+        return _memo_row(old, fresh, key, lead, r, wt_paths, now, base=base, more=more)
+
     parts = []
     if base_rows:
         r = base_rows[0]
-        parts.append(codepick._group("base", "기준", [_branch_row(key, lead, r, held.get(r.name) or [], probes,
-                                                                    base=True)], kind="local"))
+        parts.append(codepick._group("base", "기준", [row(r, held.get(r.name) or [], base=True)], kind="local"))
     if rm:
         poll = f"/code/fetch-state?repo={key}&screen=landing"
         parts.append(f'<div data-fs-slot="group_html">{_landing_mates(spec, rm, remoteview.view_state(key))}</div>')
     if held_rows:
-        rows = [_branch_row(key, lead, r, held.get(r.name) or [], probes) for r in held_rows]
+        rows = [row(r, held.get(r.name) or []) for r in held_rows]
         title = "내 워크트리"
         parts.append(codepick._group("held", title, rows, sub="브랜치를 잡은 것만", sub_tip=_HELD_TIP, kind="local",
                                      open_n=remotebranch.OPEN_ROWS, find_open=remotebranch.FIND_OPEN_ROWS, label=title))
     if other:
-        rows = [_branch_row(key, lead, r, [], probes, more=i >= BRANCHES_MAX) for i, r in enumerate(other)]
+        rows = [row(r, [], more=i >= BRANCHES_MAX) for i, r in enumerate(other)]
         over = (f'다른 브랜치는 앞 {remotebranch.FIND_OTHER_MAX}개까지 — 더 좁혀라'
                 f'(<span data-fovern>{len(other)}</span>개 걸림).')
         parts.append(codepick._group("other", "다른 브랜치", rows, kind="local", open_n=remotebranch.OPEN_ROWS,
                                      find_open=remotebranch.FIND_OPEN_ROWS, label="다른 브랜치",
                                      idle_max=BRANCHES_MAX, find_max=remotebranch.FIND_OTHER_MAX, over=over))
+    _row_memo_put(slot, fresh)                          # 지난 그리기에 쓴 줄만 남긴다(통째 바꿔 끼우기)
     if recent:
         srows = "".join(_snapshot_row(key, sha, meta.get(sha)) for sha in recent)
         parts.append(f'<div data-g="snaps" data-fhide-typing><div class="sect"><span class="t">최근 연 스냅샷</span>'
@@ -4025,15 +4051,27 @@ def _commit_meta(spec, shas):
     shas 는 `_recent_shas` 가 SHA40 으로 거른 값이라 argv 에 그대로 넣어도 된다."""
     if not shas:
         return {}
+    with _META_LOCK:
+        meta = {sha: _META_MEMO[sha] for sha in shas if sha in _META_MEMO}
+    missing = [sha for sha in shas if sha not in meta]
+    if not missing:                                     # 커밋은 바뀌지 않는다 — 아는 sha 는 git 을 다시 안 부른다(#20060 판 4)
+        return meta
     rc, out, _err = gitlog._run(spec["path"], "log", "--no-walk=unsorted", "--ignore-missing",
-                                f"--format={_SHA_FMT}", *shas, "--")
-    meta = {}
+                                f"--format={_SHA_FMT}", *missing, "--")
     if rc != 0:
         return meta
+    got = {}
     for line in out.splitlines():
         f = line.split("\x1f")
         if len(f) >= 3:
-            meta[f[0]] = (f[1], f[2])
+            got[f[0]] = (f[1], f[2])
+    with _META_LOCK:                                    # 못 찾은 sha 는 기억하지 않는다 — 받은 뒤 생길 수 있다
+        for sha, v in got.items():
+            _META_MEMO.pop(sha, None)
+            _META_MEMO[sha] = v
+        while len(_META_MEMO) > _META_MEMO_MAX:
+            _META_MEMO.pop(next(iter(_META_MEMO)))
+    meta.update(got)
     return meta
 
 
@@ -4042,25 +4080,80 @@ def _ff(*fields):
     return ui.esc("\x1f".join(str(x or "").replace("\x1f", " ") for x in fields))
 
 
-def _branch_row(key, lead, r, wt_paths, probes=None, *, base=False, more=False):
+def _row_memo_take(slot):
+    """그 칸(저장소 키, 요청 접두, 탭 문맥)의 지난 그리기 줄 사전 — 없으면 빈 사전. 꺼낸 칸을 가장 최근으로 올린다."""
+    with _ROW_LOCK:
+        got = _ROW_MEMO.pop(slot, None)
+        if got is not None:
+            _ROW_MEMO[slot] = got
+        return got or {}
+
+
+def _row_memo_put(slot, fresh):
+    """이번 그리기의 줄 사전으로 그 칸을 갈아 끼우고, 같은 저장소의 칸은 최근 `ROW_MEMO_SLOTS` 개만 남긴다."""
+    with _ROW_LOCK:
+        _ROW_MEMO.pop(slot, None)
+        _ROW_MEMO[slot] = fresh
+        same = [k for k in _ROW_MEMO if k[0] == slot[0]]
+        for k in same[:-ROW_MEMO_SLOTS]:
+            del _ROW_MEMO[k]
+
+
+def _memo_row(old, fresh, key, lead, r, wt_paths, now, *, base=False, more=False):
+    """`_branch_row` 를 기억해 쓴다(이슈 #20060 판 4 — 줄 2,310개를 매번 짓던 0.36초). 줄 HTML 이 기대는 값 전부가
+    열쇠다: 줄 필드·워크트리 경로·base·more·머리글(요청 접두·탭 문맥은 `old`·`fresh` 칸이 가른다), 그리고 시각 글이
+    지금에 기대므로 오늘 날짜. 커밋이 `ROW_MEMO_FRESH_DAYS` 보다 최근이면(상대 시각 「N시간 전」) 기억하지 않는다 — 기억한 줄과 새로
+    그린 줄이 바이트로 같다. `old` 는 지난 그리기의 사전, `fresh` 는 이번 그리기가 채우는 사전이다."""
+    dt, _has_time = ui._parse_ts(r.at)
+    if dt is not None and abs((now - dt).total_seconds()) < ROW_MEMO_FRESH_DAYS * 86400:
+        return _branch_row(key, lead, r, wt_paths, base=base, more=more, now=now)
+    k = (lead, r.name, r.sha, r.at, r.subject, tuple(wt_paths), base, more, now.date())
+    html_ = old.get(k)
+    if html_ is None:
+        html_ = _branch_row(key, lead, r, wt_paths, base=base, more=more, now=now)
+    fresh[k] = html_
+    return html_
+
+
+def held_count_text(pr):
+    """워크트리 셈 글 하나(`livediff.Probe`) — `/live` 목록과 같은 셈이고 조회가 실패한 워크트리만 「조회 실패」다.
+    첫 화면 뒤 `/code/held-counts` 가 이 글을 줄의 `data-lcount` 칸에 채운다(문구는 여기 한 곳)."""
+    return HELD_COUNT_FAIL if pr.err else f" · 이 판 {pr.n_all:,}개 · 미커밋 {pr.n_wt:,}개"
+
+
+def held_counts_json(q=None):
+    """GET `/code/held-counts` 몸 — (code, {워크트리 realpath: 셈 글}). 등록 저장소 전부의 브랜치를 잡은 워크트리를
+    `livediff.probe_all_cached` **한 번**(한 열쇠, 8워커)으로 잰다 — 늘 그 자리에서 잰 값이다. `/live` 허용목록 밖
+    저장소·목록에서 빠진 워크트리는 글이 없다(칸이 빈 채로 남는다 — 예전 줄도 셈을 안 달았다)."""
+    import livediff                 # 순환 회피
+    wanted = set()
+    for key, spec in config.MERGE_REPOS.items():
+        spec = dict(spec, key=key)
+        if not _open_repo_root(spec):
+            continue
+        wanted |= {os.path.realpath(p) for ps in _branch_map(spec["path"]).values() for p in (ps or [])}
+    if not wanted:
+        return 200, {}
+    wts = [wt for wt in livediff.worktrees().values() if os.path.realpath(wt.path) in wanted]
+    if not wts:
+        return 200, {}
+    return 200, {os.path.realpath(p.wt.path): held_count_text(p) for p in livediff.probe_all_cached(wts)}
+
+
+def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
     """로컬·원격 브랜치 줄(`remotebranch.RefRow`) — 목적지는 **변경 파일 목록**(IDE 형 진입점), 기준 줄만 파일 트리이고
     곁 링크 「변경 보기」가 변경 화면이다(결정 25). 워크트리가 잡은 브랜치는 `/live` 목록과 같은 셈(「이 판 N개 ·
-    미커밋 M개」)을 덧단다 — 조회가 실패한 행만 「조회 실패」다(다른 행·목록은 산다). 거르기 칸은 이름 하나(로컬
-    줄 — 결정 20), `more` 는 안 칠 때 숨는 줄(결정 46 — 펼침 5 + 접이 15 밖)."""
+    미커밋 M개」)을 덧달 빈 칸(`data-lcount` = 워크트리 realpath)을 둔다 — 첫 화면 뒤 `/code/held-counts` 가
+    채운다(이슈 #20060 판 4). 거르기 칸은 이름 하나(로컬 줄 — 결정 20), `more` 는 안 칠 때 숨는 줄(결정 46 — 펼침
+    5 + 접이 15 밖). `now` 는 시각 글의 「지금」이다(줄 기억과 같은 값을 쓴다)."""
     name = r.name
     wt = "".join(" " + ui.pill("ok", "워크트리 " + os.path.basename(p.rstrip("/")), "edit")
                  for p in wt_paths)
-    counts = ""
-    for p in wt_paths:
-        pr = (probes or {}).get(os.path.realpath(p))
-        if pr is None:
-            continue
-        counts += (" · 조회 실패" if pr.err
-                   else f" · 이 판 {pr.n_all:,}개 · 미커밋 {pr.n_wt:,}개")
+    counts = "".join(f'<span data-lcount="{ui.esc(os.path.realpath(p))}"></span>' for p in wt_paths)
     attrs = f' data-ref="{ui.esc(name)}" data-repo="{ui.esc(key)}" data-f="{_ff(name)}"'
     inner = (f'<div class="row-name"><span data-fi="0">{ui.esc(name)}</span>{wt}</div>'
              f'<div class="row-detail">{lead}<code>{ui.esc(r.sha[:10])}</code> · {ui.esc(r.subject)} · '
-             f'{ui.ts(r.at)}{counts}</div>')
+             f'{ui.ts(r.at, now=now)}{counts}</div>')
     chg = url(key, name, "changes")
     if base:
         tree = url(key, name, "tree")
@@ -4477,19 +4570,6 @@ def _wt_gone(spec, ref, sha, snap, path, q, wtv, why, moved_to=None):
             + f'<div class="card">{ui.alert(title, why)}{meta}</div>')
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
                              subtitle=f'{spec["label"]} · {ref}'))
-
-
-def _held_probes(spec, held, names):
-    """워크트리 realpath → `livediff.Probe`. `/live` 목록과 같은 조회(`probe_all_cached`,
-    2초 메모)를 **그 워크트리들에만** 돈다 — 워크트리 없는 브랜치엔 git 을 안 댄다."""
-    import livediff                 # 순환 회피
-    wanted = {os.path.realpath(p) for n in names for p in (held.get(n) or [])}
-    if not wanted or not _open_repo_root(spec):
-        return {}
-    wts = [wt for wt in livediff.worktrees().values() if os.path.realpath(wt.path) in wanted]
-    if not wts:
-        return {}
-    return {os.path.realpath(p.wt.path): p for p in livediff.probe_all_cached(wts)}
 
 
 def _diff_marks(text):

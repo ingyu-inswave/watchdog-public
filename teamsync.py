@@ -611,6 +611,7 @@ def run_cycle(conn, *, now=None):
     if setting(conn, "team.resync") == "1" or not can_talk(conn, now):
         return "stopped"
     raised = teampromote.auto_pending(conn)              # 못 닿아 개인 번호로 만든 팀 이슈·조각 올리기(작업 6d)
+    raised += teampromote.rescan_recent(conn, now=now)   # 갓 봉한 옛 번호에 늦게 들어온 기록(이슈 #20080 spec 5.5)
     if setting(conn, "team.resync") == "1" or not can_talk(conn, now):
         return "stopped"
     if pushed or raised or _SYNC_NOW.is_set() or _due_pull(conn, now):
@@ -797,7 +798,8 @@ def merge_refusal(conn, iid, repo_key):
     if iid < teamrange.personal_first("issue"):
         return ""
     return (f"팀 레포 {repo_key} 의 머지는 팀 이슈에만 단다 — 커밋의 `[#번호]` 가 팀원 PC 에서 다른 이슈를 가리킨다. "
-            f"이 이슈를 팀으로 올린 뒤 머지한다(`bin/issue promote {iid} --yes`)")
+            f"이 이슈를 팀으로 올린 뒤 머지한다 — 세션은 `issue-promote-ask {iid}` 로 사람 확인을 받는다"
+            "(사람은 이슈 화면의 「팀으로 올리기」 카드)")
 
 
 # ── 상태(작업 10, spec 3.8·3.10) ──────────────────────────────────────

@@ -6,6 +6,7 @@
 뭉개지 않는다).
 """
 import dataclasses
+import datetime
 import json
 import os
 import re
@@ -3179,7 +3180,10 @@ def test_landing_puts_worktree_branches_first_with_counts_and_folds_the_rest(lan
     (fx / "notes.txt").write_text("고침\n")               # 미커밋 1
     for i in range(7):
         _dated_branch(path, f"b{i:02d}", f"subj{i:02d}", f"2030-01-{i + 1:02d}T00:00:00+09:00")
-    body = codeview.handle("/code", {}).body
+    first = codeview.handle("/code", {}).body
+    # 첫 화면은 셈을 재지 않고 빈 칸만 둔다 — `/code/held-counts` 가 뒤에 채운다(이슈 #20060 판 4)
+    assert "이 판" not in first and f'<span data-lcount="{os.path.realpath(fx)}"></span>' in first
+    body = _filled(first)
     i_main = body.index('href="/code/edge/main/changes"')
     i_fx = body.index('href="/code/edge/feature%2Fx/changes"')
     i_b06 = body.index('href="/code/edge/b06/changes"')
@@ -3199,11 +3203,219 @@ def test_landing_puts_worktree_branches_first_with_counts_and_folds_the_rest(lan
     assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in body          # 등록이 하나면 「두 저장소」가 아니다
 
 
+def _filled(body):
+    """첫 화면 뒤 `web/fetchpoll.js` 가 하는 일 — `/code/held-counts` 답으로 `data-lcount` 칸을 채운 본문."""
+    import html as _html
+    code, counts = codeview.held_counts_json({})
+    assert code == 200
+    return re.sub(r'<span data-lcount="([^"]*)"></span>', lambda m: counts.get(_html.unescape(m.group(1)), ""), body)
+
+
+def test_landing_does_not_probe_worktrees(landing, monkeypatch):
+    """첫 화면은 워크트리 셈 조회(`livediff.probe*`)를 부르지 않는다 — 셈 칸은 빈 채로 서고 쪽이 뒤에 채운다
+    (이슈 #20060 판 4: 워크트리 97개에 git 434번이 첫 바이트를 5초로 만들었다)."""
+    path, _shas = landing
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "base", "main")
+    fx = path.parent / "fx"
+    _g(path, "worktree", "add", "-q", str(fx), "feature/x")
+
+    def boom(*a, **k):
+        raise AssertionError("첫 화면이 워크트리를 조회했다")
+    for name in ("probe", "probe_all", "probe_all_cached"):
+        monkeypatch.setattr(livediff, name, boom)
+    r = codeview.handle("/code", {})
+    assert r.code == 200
+    assert f'<span data-lcount="{os.path.realpath(fx)}"></span>' in r.body
+    assert f'<span data-lcount="{os.path.realpath(path)}"></span>' in r.body          # 기준(main)을 잡은 본 체크아웃
+    assert 'data-heldcounts="/code/held-counts"' in r.body
+
+
+def test_held_counts_json_probes_every_repo_once_with_the_old_wording(tmp_path, monkeypatch):
+    """`/code/held-counts` — 등록 저장소 전부의 잡힌 워크트리를 `probe_all_cached` 한 번으로 재고 옛 줄의 문구 그대로 낸다.
+    `/live` 허용목록 밖 저장소의 워크트리와 목록에 없는 워크트리는 빠진다."""
+    repos = {k: tmp_path / k for k in ("a", "b", "off")}
+    wts = {n: tmp_path / n for n in ("wa", "wb", "wb2", "woff", "gone")}
+    for d in [*repos.values(), *wts.values()]:
+        d.mkdir()
+    monkeypatch.setattr(config, "MERGE_REPOS", {k: {"label": k, "path": str(p), "base": "main"}
+                                                for k, p in repos.items()})
+    monkeypatch.setattr(config, "CODE_OPEN_REPOS", (str(repos["a"]), str(repos["b"])))
+    held = {str(repos["a"]): {"fa": [str(wts["wa"])]},
+            str(repos["b"]): {"fb": [str(wts["wb"]), str(wts["wb2"])], "fg": [str(wts["gone"])]},
+            str(repos["off"]): {"fo": [str(wts["woff"])]}}
+    monkeypatch.setattr(codeview, "_branch_map", lambda p: held[p])
+    listed = {n: livediff.WT(n, str(wts[n]), str(repos["a" if n == "wa" else "b"]), "main")
+              for n in ("wa", "wb", "wb2")}
+    monkeypatch.setattr(livediff, "worktrees", lambda: dict(listed))
+    calls = []
+
+    def fake(rows):
+        rows = list(rows)
+        calls.append(sorted(w.slug for w in rows))
+        out = {"wa": livediff.Probe(wt=listed["wa"], n_all=1234, n_wt=5),
+               "wb": livediff.Probe(wt=listed["wb"], err="base 없음"),
+               "wb2": livediff.Probe(wt=listed["wb2"], n_all=0, n_wt=0)}
+        return [out[w.slug] for w in rows]
+    monkeypatch.setattr(livediff, "probe_all_cached", fake)
+    code, got = codeview.held_counts_json({})
+    assert code == 200 and calls == [["wa", "wb", "wb2"]]                    # 한 번, 허용목록 안 저장소만
+    assert got == {os.path.realpath(wts["wa"]): " · 이 판 1,234개 · 미커밋 5개",
+                   os.path.realpath(wts["wb"]): " · 조회 실패",
+                   os.path.realpath(wts["wb2"]): " · 이 판 0개 · 미커밋 0개"}
+
+
+def test_held_counts_route_serves_json(landing):
+    """콘솔 갈래 — `/code` 갈래 앞이라 저장소 키로 읽히지 않고 JSON(`no-store`)이다."""
+    path, _shas = landing
+    with LiveConsole() as c:
+        status, headers, body = c.request("GET", "/code/held-counts")
+    assert status == 200, body[:300]
+    assert headers["content-type"].startswith("application/json") and headers["cache-control"] == "no-store"
+    assert json.loads(body) == codeview.held_counts_json({})[1]
+    assert list(json.loads(body)) == [os.path.realpath(path)]
+
+
+_HC_HARNESS = r"""
+var calls = [];
+function span(p){ return {p: p, textContent: '', getAttribute: function(k){ return k === 'data-lcount' ? this.p : null; }}; }
+var spans = [span('/w/a'), span('/w/b'), span('/w/none')];
+var land = {getAttribute: function(k){ return k === 'data-heldcounts' ? '/code/held-counts'
+    : k === 'data-lcount-fail' ? FAIL : null; },
+  querySelector: function(s){ return s === '[data-lcount]' ? spans[0] : null; },
+  querySelectorAll: function(s){ return s === '[data-lcount]' ? spans : []; }};
+global.window = {WD_BASE: '/wd'};
+global.document = {querySelectorAll: function(s){ return s === '[data-heldcounts]' ? [land] : []; },
+  dispatchEvent: function(){}};
+global.location = {href: 'https://h/wd/code', pathname: '/wd/code', search: '', hash: ''};
+global.history = {state: null, replaceState: function(){}};
+global.URL = require('url').URL;
+global.setTimeout = function(){}; global.setInterval = function(){};
+"""
+
+
+@pytest.mark.parametrize("reply", ["ok", "err", "500"])
+def test_fetchpoll_js_fills_held_counts_once(reply):
+    """쪽 스크립트 — `[data-heldcounts]` 를 앱 접두를 붙여 한 번 묻고 `[data-lcount]` 칸에 온 글을 넣는다. 답에 없는 칸은
+    빈 채로 두고, 요청이 통째로 실패하면(끊김·5xx) 모든 칸에 서버와 같은 「조회 실패」 글(`data-lcount-fail`)을 넣는다."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    fetch = {"ok": "Promise.resolve({ok: true, json: function(){ return Promise.resolve("
+                   "{'/w/a': ' · 이 판 1개 · 미커밋 0개', '/w/b': ' · 조회 실패'}); }})",
+             "err": "Promise.reject(new Error('net'))",
+             "500": "Promise.resolve({ok: false, json: function(){ return Promise.resolve(null); }})"}[reply]
+    js = (f"var FAIL = {json.dumps(codeview.HELD_COUNT_FAIL)};\n" + _HC_HARNESS + f"global.fetch = function(u){{ calls.push(u); return {fetch}; }};\n"
+          f"eval({json.dumps(ui.FETCHPOLL_JS)});\n"
+          "setImmediate(function(){ console.log(JSON.stringify({calls: calls,"
+          " text: spans.map(function(s){ return s.textContent; })})); });")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["calls"] == ["/wd/code/held-counts"]
+    want = ([" · 이 판 1개 · 미커밋 0개", " · 조회 실패", ""] if reply == "ok"
+            else [codeview.HELD_COUNT_FAIL] * 3)
+    assert out["text"] == want
+
+
+def test_landing_row_memo_is_byte_identical(landing, monkeypatch):
+    """브랜치 줄 기억(이슈 #20060 판 4) — 차가운 그리기·데운 그리기·기억 없이 그린 본문이 바이트로 같고, 데운 그리기는
+    오랜 줄(8일 밖)을 다시 짓지 않는다. 최근 줄(픽스처 커밋 — 「방금」)은 늘 새로 짓는다."""
+    path, _shas = landing
+    for i in range(4):
+        _dated_branch(path, f"old{i}", f"오랜 {i}", f"2020-01-0{i + 1}T00:00:00+09:00")
+    real = codeview._branch_row
+    built = []
+
+    def counting(key, lead, r, *a, **k):
+        built.append(r.name)
+        return real(key, lead, r, *a, **k)
+    monkeypatch.setattr(codeview, "_branch_row", counting)
+    codeview._ROW_MEMO.clear()
+    cold = codeview.handle("/code", {}).body
+    n_cold, rebuilt_cold = len(built), list(built)
+    built.clear()
+    warm = codeview.handle("/code", {}).body
+    rebuilt = list(built)
+    assert len(codeview._ROW_MEMO[("edge", "", ("", "", ()))]) == 4          # 지난 그리기에 쓴 오랜 줄만
+    monkeypatch.setattr(codeview, "_memo_row",
+                        lambda old, fresh, key, lead, r, wt, now, **k: real(key, lead, r, wt, **k))
+    plain = codeview.handle("/code", {}).body
+    assert cold == warm == plain
+    assert {f"old{i}" for i in range(4)} <= set(rebuilt_cold)
+    assert n_cold > len(rebuilt) and not any(n.startswith("old") for n in rebuilt)
+    assert rebuilt                                                           # 최근 줄은 기억하지 않는다
+
+
+def test_row_memo_keeps_one_slot_per_request_prefix(landing, monkeypatch):
+    """사외 길(접두 `/…/c/<id>`)과 바로 온 요청이 번갈아 와도 접두마다 제 칸이 있어 오랜 줄을 다시 짓지 않는다.
+    저장소마다 칸은 최근 `ROW_MEMO_SLOTS` 개만 남는다."""
+    path, _shas = landing
+    _dated_branch(path, "old0", "오랜", "2020-01-01T00:00:00+09:00")
+    real = codeview._branch_row
+    built = []
+    monkeypatch.setattr(codeview, "_branch_row",
+                        lambda key, lead, r, *a, **k: built.append(r.name) or real(key, lead, r, *a, **k))
+    import config as _config
+    for base in ("", "/wd/c/abc", "", "/wd/c/abc"):
+        monkeypatch.setattr(_config, "BASE_PATH", base)
+        codeview.handle("/code", {})
+    assert built.count("old0") == 2                                          # 접두마다 처음 한 번씩만
+    for i in range(codeview.ROW_MEMO_SLOTS + 2):
+        monkeypatch.setattr(_config, "BASE_PATH", f"/p{i}")
+        codeview.handle("/code", {})
+    slots = [k for k in codeview._ROW_MEMO if k[0] == "edge"]
+    assert len(slots) == codeview.ROW_MEMO_SLOTS and slots[-1][1] == f"/p{codeview.ROW_MEMO_SLOTS + 1}"
+
+
+def test_row_memo_key_carries_today_and_request_prefix(landing, monkeypatch):
+    """오랜 줄도 날이 바뀌면(올해·지난해 표기) 다시 짓고, 사외 길 접두가 다르면 다시 짓는다."""
+    path, _shas = landing
+    _dated_branch(path, "old0", "오랜", "2020-01-01T00:00:00+09:00")
+    real = codeview._branch_row
+    built = []
+    monkeypatch.setattr(codeview, "_branch_row",
+                        lambda key, lead, r, *a, **k: built.append(r.name) or real(key, lead, r, *a, **k))
+    codeview._ROW_MEMO.clear()
+    codeview.handle("/code", {})
+    built.clear()
+    codeview.handle("/code", {})
+    assert "old0" not in built
+    day = datetime.datetime.now() + datetime.timedelta(days=1)
+    monkeypatch.setattr(codeview, "_now", lambda: day)
+    codeview.handle("/code", {})
+    assert "old0" in built
+    built.clear()
+    monkeypatch.setattr(config, "BASE_PATH", "/wd")
+    body = codeview.handle("/code", {}).body
+    assert "old0" in built and 'href="/wd/code/edge/old0/changes"' in body
+
+
+def test_commit_meta_asks_git_only_for_unknown_shas(landing, monkeypatch):
+    """커밋 메타는 sha 마다 기억한다 — 아는 sha 는 git 을 다시 부르지 않고, 못 찾은 sha 는 기억하지 않는다."""
+    path, (s1, s2) = landing
+    spec = {"path": str(path)}
+    codeview._META_MEMO.clear()
+    real, calls = gitlog._run, []
+    monkeypatch.setattr(gitlog, "_run", lambda p, *a, **k: calls.append(a) or real(p, *a, **k))
+    ghost = "f" * 40
+    first = codeview._commit_meta(spec, [s1, s2, ghost])
+    assert set(first) == {s1, s2} and len(calls) == 1
+    again = codeview._commit_meta(spec, [s1, s2])
+    assert again == first and len(calls) == 1                                # git 0번
+    codeview._commit_meta(spec, [s1, ghost])
+    assert len(calls) == 2 and calls[-1][-2:] == (ghost, "--")               # 모르는 것만 묻는다
+    codeview._META_MEMO.clear()
+    monkeypatch.setattr(codeview, "_META_MEMO_MAX", 1)                      # 상한 — 오래 든 것부터 내보낸다
+    assert set(codeview._commit_meta(spec, [s1, s2])) == {s1, s2}
+    assert list(codeview._META_MEMO) == [s2]
+
+
 def test_landing_probe_failure_marks_only_that_row(landing):
     """base(develop)가 이 저장소에 없다 — 워크트리 행만 「조회 실패」, 목록은 산다."""
     path, (s1, s2) = landing
     _dated_branch(path, "hot", "hottest", "2030-01-01T00:00:00+09:00")
-    body = codeview.handle("/code", {}).body
+    body = _filled(codeview.handle("/code", {}).body)
     assert "조회 실패" in _row_of(body, 'href="/code/edge/main/changes"')
     assert "조회 실패" not in _row_of(body, 'href="/code/edge/hot/changes"')
     assert "브랜치 목록 실패" not in body

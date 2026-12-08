@@ -42,7 +42,7 @@ def test_team_repo_personal_issue_400_no_side_effects(conn, monkeypatch):
     code, text = merge_queue.handle_request_api(iid, "esq-fix", "esq-test 초록", repo="edge")
     assert code == 400
     assert "팀 레포 edge 의 머지는 팀 이슈에만 단다" in text
-    assert f"bin/issue promote {iid}" in text
+    assert f"issue-promote-ask {iid}" in text and "「팀으로 올리기」 카드" in text
     assert _counts(conn) == before
     assert sent == []
 

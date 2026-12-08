@@ -20,6 +20,22 @@ from helpers import LiveConsole
 ROW = {"id": "deadbeef", "kind": "background", "state": "working", "name": "#1 일"}
 
 
+def _wipe_locals():
+    for obj, names in console._TARGET_LOCALS:
+        for n in names:
+            if hasattr(obj, n):
+                delattr(obj, n)
+
+
+@pytest.fixture(autouse=True)
+def _clean_thread_locals():
+    """한 워커가 시험 여럿을 같은 스레드에서 돌린다 — 앞 시험(`test_chrome` 의 `ui.set_chrome(True)` 등)이 남긴 스레드
+    지역 값을 「심기 전」으로 보면 정리 시험이 남의 값에 진다(발행 레인 실측, 이슈 #20084). 들머리·끝에서 비운다."""
+    _wipe_locals()
+    yield
+    _wipe_locals()
+
+
 @pytest.fixture
 def env(monkeypatch):
     """이슈 하나, 데운 세션 캐시, 감시기 없음(번호 `(BOOT, 0)`), 갱신 걸기 막음."""

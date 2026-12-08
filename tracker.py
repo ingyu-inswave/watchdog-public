@@ -58,15 +58,17 @@ TASK_KINDS = tuple(k for k in KINDS if k != "idea")
 # `issue_session.origin` 의 값 도메인(이슈 #378) — 스키마 주석과 짝이다.
 # 'repair'(이슈 #841)는 머지 워커가 띄운 수리 세션이다 — 관제소가 띄웠으니 가드의
 # 묶음(sessguard.BOUND_ORIGINS)에는 들지만, 회차의 발사 옵션 박제가 아니다.
-ORIGINS = ("launch", "attach", "commit", "inherit", "repair")
+# 'promote'(이슈 #20080)는 팀으로 올리기가 옛 번호의 묶인 세션 행을 새 번호로 복사한 행이다 — 가드 묶음에 들고
+# `last_launch_session` 이 발사분이 없을 때 읽지만, 'launch' 가 아니라 자동 정리·판정 큐·회차 수에 두 번 세지 않는다.
+ORIGINS = ("launch", "attach", "commit", "inherit", "repair", "promote")
 # **손 붙이기 입구(`POST /issues/<N>/attach`)가 받는 값**. `launch` 는 관제소가
 # 직접 띄운 발사분 전용이라 여기서 빠진다 — 그 값이 들어오면 사람이 터미널에서
 # 띄운 세션이 자동 회수(`owned_bg_ids`)·판정 큐에 섞이고 `last_launch_session`
 # 으로 잡혀 그 이슈의 자동발사가 조용히 꺼진다. 게다가 되돌릴 길이 없다:
 # `detach_session` 이 발사분을 안 뗀다. TASK_KINDS 와 같은 파생 관용구다.
 # 'repair' 도 뺀다 — 머지 워커만 쓰는 값이라 손 붙이기가 받으면 수리 세션 흉내가
-# 된다(이슈 #841).
-ATTACH_ORIGINS = tuple(o for o in ORIGINS if o not in ("launch", "repair"))
+# 된다(이슈 #841). 'promote' 도 뺀다 — 팀으로 올리기만 쓰는 값이다(이슈 #20080).
+ATTACH_ORIGINS = tuple(o for o in ORIGINS if o not in ("launch", "repair", "promote"))
 # 이슈 출처(이슈 #619)의 닫힌 어휘 — `issue.src_kind` 의 값 도메인이고
 # `decisions.ANSWER_SOURCES`·`issue_session.origin` 과 같은 꼴이다.
 #   web=콘솔 화면 · cli=`bin/issue-*` · session=세션이 모듈을 직접 호출 ·
@@ -1111,7 +1113,8 @@ _MIGRATE_COLS = {
         ("verdict_note", "TEXT NOT NULL DEFAULT ''"),
         # 세션 연결(이슈 #378) — 'launch'=관제소가 발사 · 'attach'=말로 붙임 ·
         # 'commit'=커밋 훅이 붙임 · 'inherit'=이어달리기 승계 ·
-        # 'repair'=머지 워커가 띄운 수리 세션(이슈 #841).
+        # 'repair'=머지 워커가 띄운 수리 세션(이슈 #841) ·
+        # 'promote'=팀으로 올리기가 옛 번호에서 새 번호로 복사한 묶음(이슈 #20080).
         # **자동 정리 화이트리스트(owned_bg_ids)와 판정 큐(pending_verdicts)는
         # 'launch' 만 읽는다** — 손으로 띄운 세션은 사람이 다시 말을 걸 세션이라 하루를
         # 기다리고(docs/sessions.md), 그 세션의 결과는 사람이 대화로 이미 봤다.
@@ -1410,6 +1413,9 @@ def _migrate(conn):
         conn.execute("UPDATE issue SET project_id=NULL"
                      " WHERE project_id IS NOT NULL")
         conn.commit()
+    # 합류한 콘솔의 옛 `team_pending` 에 `confirmed` 칸(이슈 #20080) — 합류(`teamschema.ensure_tables`)는 다시 돌지 않아
+    # 여기서 더한다. 안 더하면 동기화 바퀴의 `teampromote.auto_pending` 이 `no such column` 으로 매번 죽어 받기까지 건너뛴다.
+    teamschema.ensure_confirmed(conn)
 
 
 # 정렬: 완료는 뒤로 → 손으로 정한 순번(rank, 없으면 뒤로) → 높은 우선순위 →
@@ -6262,11 +6268,54 @@ def last_launch_session(conn, iid):
     발사한 것이 아니므로 자동발사 판단(auto_next 게이트)의 근거가 될 수
     없다. `attach_session` 은 `auto_next` 를 안 채워 스키마 기본값 0 이 들어
     가는데, 그 행이 `sessions_for` 의 최신 행이 되는 순간 그 값을 그대로
-    읽으면 붙이기 전엔 켜져 있던 다음 판 자동발사가 조용히 꺼진다."""
+    읽으면 붙이기 전엔 켜져 있던 다음 판 자동발사가 조용히 꺼진다.
+
+    발사분이 없으면 최신 `origin='promote'` 행이다(이슈 #20080 — 팀으로 올리며 옛 번호의 묶음을 복사한 행). 단 발사분의
+    복사 행만이다(`_promote_copy_sql`) — 붙인 세션에서 온 복사 행은 옵션 칸이 스키마 기본값이라 그 행으로 띄우면
+    「빈 옵션 발사」다(`batch._decision_resume_opts`, 결정 580.6)."""
     row = conn.execute(
         "SELECT * FROM issue_session WHERE issue_id=? AND origin='launch'"
         " ORDER BY created DESC, id DESC LIMIT 1", (int(iid),)).fetchone()
+    if row is None and _has_table(conn, "migrate_map"):
+        row = conn.execute(
+            f"SELECT * FROM issue_session s WHERE s.issue_id=? AND {_promote_copy_sql()}"
+            " ORDER BY s.created DESC, s.id DESC LIMIT 1", (int(iid),)).fetchone()
     return dict(row) if row is not None else {}
+
+
+# 발사분의 복사 행(이슈 #20080) — `s` 가 `origin='promote'` 행이고, 그 이슈가 봉한 옛 번호(대응표 `migrate_map` 의
+# `seal`, `migrate.SEAL_KIND` — 같은 번호 봉함 행은 올린 것이 아니다)에 같은 bg 의 발사분이 있다(출처 목록은 부르는 쪽이
+# 정한다 — 기본은 `origin='launch'`). bg 가 「어느 이슈에서든」 발사분인지로 재면 안 된다 — 이슈 A 에서 띄워 B 에 붙인
+# 세션은 A 의 발사 행이 있어, B 를 올린 새 번호의 붙임 복사 행(옵션 칸이 스키마 기본값)이 발사분으로 새어 나간다.
+# 대응표가 있을 때만 쓴다(`_has_table`).
+def _promote_copy_sql(origins=("launch",)):
+    ins = ",".join("'" + o.replace("'", "") + "'" for o in origins)       # 코드 상수만 온다
+    return ("s.origin='promote' AND s.bg_id<>'' AND EXISTS (SELECT 1 FROM migrate_map m"
+            " JOIN issue_session l ON l.issue_id=m.old_id"
+            " WHERE m.kind='seal' AND m.new_id=s.issue_id AND m.old_id<>m.new_id"
+            f" AND l.bg_id=s.bg_id AND l.origin IN ({ins}))")
+
+
+def _has_table(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def is_launch_copy(conn, row, origins=("launch",)):
+    """`row`(issue_session 행 dict)가 옛 번호의 `origins` 출처 행을 올리며 복사한 행(`origin='promote'`)인가 — 이슈 #20080.
+    기본은 발사분(`launch`)의 복사다."""
+    if (row or {}).get("origin") != "promote" or not row.get("id") or not _has_table(conn, "migrate_map"):
+        return False
+    return conn.execute(f"SELECT 1 FROM issue_session s WHERE s.id=? AND {_promote_copy_sql(origins)}",
+                        (int(row["id"]),)).fetchone() is not None
+
+
+def sealed_to(conn, iid):
+    """팀으로 올려 봉한 개인 번호면 그 새 번호, 아니면 None(대응표가 없거나 같은 번호 봉함 행 — 이슈 #20080)."""
+    if not _has_table(conn, "migrate_map"):
+        return None
+    r = conn.execute("SELECT new_id FROM migrate_map WHERE kind='seal' AND old_id=? AND new_id IS NOT NULL"
+                     " AND new_id<>old_id", (int(iid),)).fetchone()
+    return int(r[0]) if r is not None else None
 
 
 def commits_in_session(conn, iid, sid):

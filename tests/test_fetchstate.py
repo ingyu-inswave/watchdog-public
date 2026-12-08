@@ -184,6 +184,22 @@ def test_last_ok_at_falls_back_to_fetch_head_mtime(pair, tmp_path):
     assert fetchstate.last_ok_at("claude", "/nonexistent/x") == ""
 
 
+def test_fetch_head_path_is_asked_once_per_folder(pair, tmp_path, monkeypatch):
+    """`FETCH_HEAD` 자리는 폴더마다 바뀌지 않는다 — 찾은 자리는 다시 묻지 않고, 못 찾은 폴더는 다음에 다시 묻는다
+    (이슈 #20060 판 4 — `/code` 한 번에 12번 묻던 값)."""
+    import gitlog
+    real, calls = gitlog._run, []
+    monkeypatch.setattr(gitlog, "_run", lambda p, *a, **k: calls.append(p) or real(p, *a, **k))
+    first = fetchstate._fetch_head(str(pair.mine))
+    assert first == os.path.join(str(pair.mine), ".git", "FETCH_HEAD") and len(calls) == 1
+    assert fetchstate._fetch_head(str(pair.mine)) == first and len(calls) == 1
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert fetchstate._fetch_head(str(plain)) == "" and len(calls) == 2
+    helpers.git(tmp_path, "init", "-q", str(plain))
+    assert fetchstate._fetch_head(str(plain)) == os.path.join(str(plain), ".git", "FETCH_HEAD") and len(calls) == 3
+
+
 # ── 상태 글 · 결과 문장 ─────────────────────────────────────────────────────
 
 def test_status_html_three_forms_and_stale_at_600s(monkeypatch):

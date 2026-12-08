@@ -44,6 +44,7 @@ import flow_view  # noqa: E402 — 작업 흐름(이슈 #1082)
 import gatelog  # noqa: E402
 import gitlog  # noqa: E402
 import codeview  # noqa: E402
+import sealfwd  # noqa: E402 — 봉한 옛 번호로 친 CLI 쓰기 넘기기(이슈 #20080)
 import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409 T6)
 import fileview  # noqa: E402 — 저장소 밖 허용 자리 파일 보기 `/f/`(이슈 #1409 T7)
 import livediff  # noqa: E402
@@ -666,6 +667,8 @@ def parse_issue_path(path):
                                         "parent", "reinterpret", "pin",
                                         # 이슈 #2294 판 C — 사람 확인 팀으로 올리기(카드·bin/issue promote).
                                         "promote",
+                                        # 이슈 #20080 — 세션이 올리는 올리기 결정(bin/issue-promote-ask).
+                                        "promote-ask",
                                         # 이슈 #1556 — 요건 올리기·달기·떼기·고치기.
                                         "req",
                                         # "launch-cancel"(예약 발사 취소,
@@ -2930,6 +2933,7 @@ ISSUE_FORM_ACTIONS = {
     "split": "handle_split",                  # 이슈 #115
     "pin": "handle_pin",                      # 이슈 #70 8항
     "promote": "handle_promote",              # 팀으로 올리기(이슈 #2294 판 C 3.6) — 카드와 bin/issue promote
+    "promote-ask": "handle_promote_ask",      # 올리기 결정(이슈 #20080) — bin/issue-promote-ask
     "req":"handle_req",                      # 이슈 #1556 — 요건 올리기·달기·떼기·고치기
     "merge-rollback": "handle_merge_rollback",  # 이슈 #70 3항
     "owner": "handle_owner",                  # 이슈 #200
@@ -3634,8 +3638,27 @@ class Handler(BaseHTTPRequestHandler):
         (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다.
         사외 길 요청이면 관제소 절대 주소도 사외 주소로 바꾼다(`config.outside_rewrite_url`, 사외 링크 설계 3.1)."""
         if keyword.lower() == "location":
-            value = config.outside_rewrite_url(ui.addr(value))
+            value = config.outside_rewrite_url(ui.addr(self._forward_location(value)))
         super().send_header(keyword, value)
+
+    _REDIRECTS = (301, 302, 303, 307, 308)
+
+    def send_response(self, code, message=None):
+        """상태 번호를 적어 둔다 — `_forward_location` 이 리다이렉트인지 본다."""
+        self._resp_code = code
+        super().send_response(code, message)
+
+    def _forward_location(self, value):
+        """넘긴 요청(`_forward_sealed`, 이슈 #20080)의 리다이렉트면 콘솔 앱 경로 `Location` 에 `fwd=<옛>-<새>` 를 잇는다
+        (쿼리가 있으면 `&`, 조각 `#…` 은 뒤에 그대로). 302 를 따라가는 CLI(`urlopen`)는 리다이렉트 응답의 머리를 못 보고
+        뒤따른 GET 의 주소만 본다 — `config.cli_request` 가 그 주소의 `fwd` 로 안내를 찍는다. 라우트마다가 아니라 여기 하나다."""
+        fwd = getattr(_REQ, "forwarded", "")
+        if (not fwd or getattr(self, "_resp_code", None) not in self._REDIRECTS
+                or not isinstance(value, str) or not value.startswith("/") or value.startswith("//")):
+            return value
+        head, sep, frag = value.partition("#")
+        mark = "fwd=" + fwd.replace(">", "-")
+        return head + ("&" if "?" in head else "?") + mark + sep + frag
 
     def _send(self, code, body):
         # GET 쪽 이동(`Sec-Fetch-Mode: navigate` — 문서와 패널 iframe)은 `private, no-cache` + `Vary` 세 낱말: 저장하되
@@ -4732,6 +4755,15 @@ class Handler(BaseHTTPRequestHandler):
                 # 본 뒤 셈 조각(이슈 #1374 — spec 5.4, 결정 81). `/code` 갈래 **앞**이라 codeview 가 ref 로 읽지 않는다.
                 # 팀 모드에서는 없는 주소다(5.13) — `counts_json` 이 먼저 404 로 닫는다.
                 code, obj = codeseen.counts_json(q)
+                self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
+                                 "application/json; charset=utf-8",
+                                 (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
+            elif u.path == codeview.HELD_COUNTS_PATH:
+                # 랜딩 워크트리 셈 조각(이슈 #20060 판 4) — 첫 화면 뒤 줄의 `data-lcount` 칸을 채운다. `/code` 갈래
+                # **앞**이라 codeview 가 저장소 키 `held-counts` 로 읽지 않는다.
+                code, obj = codeview.held_counts_json(q)
                 self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                                  "application/json; charset=utf-8",
                                  (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
@@ -6554,14 +6586,50 @@ class Handler(BaseHTTPRequestHandler):
         self._bind_relay_base()
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         try:
+            self._forward_sealed()
             self._do_post()
         finally:
             config.set_request_base(None)
             _REQ.via = ""
+            _REQ.forwarded = ""
             auth.clear()
             tracker.clear_src()
             ui.set_request_path(None)
             teamsync.wake()     # 요청 하나 = 쓰기 몇 줄 — 보낼 칸 줄이 생겼으면 곧바로 보낸다(이슈 #2294 판 C)
+
+    def _forward_sealed(self):
+        """CLI 가 봉한 옛 번호로 친 쓰기를 새 팀 번호로 돌린다(이슈 #20080, `sealfwd`). 화면 폼(`web`)은 넘기지 않는다 —
+        안내 카드가 새 번호를 가리킨다. `self.path` 의 경로만 갈아 끼운다(쿼리는 그대로) — 아래 라우터가 모두
+        `self.path` 를 읽으므로 이 한 자리가 갈래 전부에 닿는다. 응답 머리는 `end_headers` 가 싣는다. 넘김 판정이
+        깨지면 넘기지 않고 stderr 한 줄만 남긴다 — 쓰기 자체를 막지 않는다."""
+        if self._req_src()[0] != "cli":
+            return
+        u = urllib.parse.urlsplit(self.path)
+        if not sealfwd.candidate(u.path):           # 경로 꼴이 아니면 DB 를 열지 않는다 — CLI POST 마다 도는 자리다
+            return
+        try:
+            conn = tracker.connect()
+            try:
+                fwd = sealfwd.forward(conn, u.path)
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 — 넘김은 부가 기능이다
+            print(f"[console] 봉한 번호 넘김 판정 실패({u.path}): {e}", file=sys.stderr)
+            return
+        if fwd is None:
+            return
+        new_path, old, new = fwd
+        self.path = urllib.parse.urlunsplit(u._replace(path=new_path))
+        _REQ.forwarded = f"{old}>{new}"
+
+    def end_headers(self):
+        """넘긴 요청(`_forward_sealed`)이면 어느 응답 갈래든 `sealfwd.FORWARD_HEADER` 를 싣는다 — 갈래마다 짜면 새
+        갈래가 잊는다(`do_POST` 의 출처 심기와 같은 까닭). 거절한 응답(400 이상 — 토큰이 틀린 403 등)에는 싣지 않는다 —
+        넘김 판정은 토큰 검사 앞이라, 실으면 인증 없는 요청이 봉한 번호의 대응을 알아낸다."""
+        fwd = getattr(_REQ, "forwarded", "")
+        if fwd and (getattr(self, "_resp_code", None) or 0) < 400:
+            self.send_header(sealfwd.FORWARD_HEADER, fwd)
+        super().end_headers()
 
     def _do_post(self):
         try:

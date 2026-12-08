@@ -29,6 +29,7 @@ _ERR_MAX = 160
 _MU = threading.Lock()      # _STATE·_LOCKS 를 지킨다(짧게만 쥔다)
 _LOCKS = {}                 # repo_key → 받기 잠금(같은 저장소 받기를 줄 세운다)
 _STATE = {}                 # repo_key → dict(no, ok_at, tried_at, err, miss_at, held_at, head, fail_head, running, result)
+_HEAD_PATHS = {}            # 폴더 → `FETCH_HEAD` 자리(찾은 것만) — 폴더마다 바뀌지 않는다(이슈 #20060 판 4, 요청마다 12번 묻던 값)
 
 # `screen` 이름 → 조각 함수(repo_key, 질의 dict) → JSON 에 더할 칸. /o·랜딩·변경 화면이 import 때 등록한다.
 SCREENS = {}
@@ -61,6 +62,7 @@ def _reset():
     with _MU:
         _STATE.clear()
         _LOCKS.clear()
+    _HEAD_PATHS.clear()
 
 
 def _st(repo_key):
@@ -197,9 +199,12 @@ def result(repo_key):
 
 
 def _fetch_head(path):
-    """그 폴더의 `FETCH_HEAD` 자리, 못 찾으면 빈 글."""
+    """그 폴더의 `FETCH_HEAD` 자리, 못 찾으면 빈 글. 찾은 자리는 프로세스 동안 기억한다(못 찾은 것은 다시 묻는다)."""
     if not path or not os.path.isdir(path):
         return ""
+    hit = _HEAD_PATHS.get(path)
+    if hit:
+        return hit
     try:
         rc, out, _err = gitlog._run(path, "rev-parse", "--git-path", "FETCH_HEAD")
     except gitlog.GitError:
@@ -207,7 +212,9 @@ def _fetch_head(path):
     p = out.strip()
     if rc != 0 or not p:
         return ""
-    return p if os.path.isabs(p) else os.path.join(path, p)
+    p = p if os.path.isabs(p) else os.path.join(path, p)
+    _HEAD_PATHS[path] = p
+    return p
 
 
 def _written_at(head):

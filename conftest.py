@@ -1031,6 +1031,23 @@ def _fresh_fetchstate():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_code_memos():
+    """`/code` 첫 화면의 기억(이슈 #20060 판 4) — 브랜치 줄(`codeview._ROW_MEMO`)·커밋 메타(`_META_MEMO`)·`user.name`·git
+    common dir(`remotebranch.reset_memos`)도 모듈 메모리다. 같은 경로·같은 키를 쓰는 테스트끼리 앞 값이 새지 않게 비운다
+    (FETCH_HEAD 자리는 `fetchstate._reset` 이 함께 비운다)."""
+    import codeview
+    import remotebranch
+
+    def clear():
+        codeview._ROW_MEMO.clear()
+        codeview._META_MEMO.clear()
+        remotebranch.reset_memos()
+    clear()
+    yield
+    clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_codeseen():
     """본 뒤 셈 캐시(`codeseen._COUNTS`, 이슈 #1374)도 모듈 메모리다 — 키가 (저장소 키, sha, sha) 라 임시 저장소를
     갈아 쓰는 테스트끼리 같은 키 `edge` 의 앞 값이 새지 않게 비운다."""

@@ -9,7 +9,10 @@
      사라진다(결정 17).
    - 본 뒤 셈(결정 81): `[data-seencounts]`(값 = `/code/seen-counts?repo=…` 앱 경로) 안의 `[data-seen-b]`(세는 중) 칸을
      모아 한 번 묻고, 온 것은 그 html 로 바꾼다. 빠진 것만 `data-retry-ms` 뒤 다시 묻되 `data-retry-max` 번까지다 —
-     본 커밋을 못 찾는 브랜치처럼 늘 빠지는 것이 있어 끝없이 묻지 않는다. 조각을 갈아 끼운 뒤에도 다시 센다. */
+     본 커밋을 못 찾는 브랜치처럼 늘 빠지는 것이 있어 끝없이 묻지 않는다. 조각을 갈아 끼운 뒤에도 다시 센다.
+   - 워크트리 셈(이슈 #20060 판 4): `[data-heldcounts]`(값 = `/code/held-counts` 앱 경로) 안의 `[data-lcount]`(값 = 워크트리
+     realpath) 빈 칸을 한 번 물어 온 글로 채운다. 답에 없는 칸은 빈 채로 둔다. 요청이 통째로 실패하면(끊김·2xx 밖) 모든
+     칸에 `data-lcount-fail`(서버의 조회 실패 글과 같은 상수)을 넣는다 — 다시 묻지 않는다. 칸은 받기 조각 밖 줄에만 선다. */
 (function(){
   var B=window.WD_BASE||'';
   try{
@@ -70,6 +73,22 @@
     }
     once();
   }
+  function held(el){
+    var path=el.getAttribute('data-heldcounts')||'',bad=el.getAttribute('data-lcount-fail')||'';
+    if(!path||!el.querySelector('[data-lcount]'))return;
+    function spans(){return [].slice.call(el.querySelectorAll('[data-lcount]'));}
+    function fail(){spans().forEach(function(s){s.textContent=bad;});}
+    fetch(B+path,{credentials:'same-origin'})
+      .then(function(r){return r.ok?r.json():null;})
+      .then(function(o){
+        if(!o||typeof o!=='object'){fail();return;}
+        spans().forEach(function(s){
+          var v=o[s.getAttribute('data-lcount')];
+          if(typeof v==='string')s.textContent=v;
+        });
+      },fail);
+  }
+  [].slice.call(document.querySelectorAll('[data-heldcounts]')).forEach(held);
   [].slice.call(document.querySelectorAll('[data-fetchpoll]')).forEach(poll);
   [].slice.call(document.querySelectorAll('[data-seencounts]')).forEach(seen);
   function word(at){

@@ -45,6 +45,9 @@ _REF_FMT = ("%(refname:short)%1f%(objectname)%1f%(committerdate:iso-strict)%1f%(
             "%1f%(authorname)%1f%(refname)")
 _REFS_TTL_SEC = 30
 _REFS_CACHE = {}            # repo_path → (만료 monotonic, [RefRow])
+_ME_TTL_SEC = 60
+_ME_CACHE = {}              # repo_path → (만료 monotonic, user.name) — 이슈 #20060 판 4(요청마다 4번 묻던 값)
+_COMMON_DIRS = {}           # repo_path → git common dir(찾은 것만) — 폴더마다 바뀌지 않는다(이슈 #20060 판 4)
 
 # 목록 소속 대조에 넘길 수 있는 이름의 꼴 — `REV_RE` 의 부분 글자에 괄호만 더한 단일형이다(결정 38
 # 「괄호 든 이름」). 그 밖의 글자(공백·`;`·`$`·한글 …)가 든 이름은 목록을 읽지도 않고 닫는다 — 「규약
@@ -97,12 +100,27 @@ def invalidate(path=None):
 
 
 def me(spec):
-    """그 저장소의 `user.name`. 못 읽으면 ""."""
+    """그 저장소의 `user.name`. 못 읽으면 "". 읽은 값만 저장소 경로마다 60초 기억한다(못 읽은 것은 다음에 다시 묻는다)."""
+    path = spec["path"]
+    now = time.monotonic()
+    hit = _ME_CACHE.get(path)
+    if hit and hit[0] > now:
+        return hit[1]
     try:
-        rc, out, _err = gitlog._run(spec["path"], "config", "user.name")
+        rc, out, _err = gitlog._run(path, "config", "user.name")
     except gitlog.GitError:
         return ""
-    return out.strip() if rc == 0 else ""
+    if rc != 0:
+        return ""
+    who = out.strip()
+    _ME_CACHE[path] = (now + _ME_TTL_SEC, who)
+    return who
+
+
+def reset_memos():
+    """바뀌지 않는다고 기억한 값(`user.name`·git common dir)을 비운다 — 같은 경로에서 그 값을 바꾸는 시험용."""
+    _ME_CACHE.clear()
+    _COMMON_DIRS.clear()
 
 
 def _split(spec, rows):
@@ -151,11 +169,17 @@ def listed(spec, name):
 
 
 def _git_common_dir(path):
+    """그 폴더의 git common dir, 못 찾으면 "". 찾은 값은 프로세스 동안 기억한다(못 찾은 것은 다시 묻는다)."""
+    hit = _COMMON_DIRS.get(path)
+    if hit:
+        return hit
     rc, out, _err = gitlog._run(path, "rev-parse", "--git-common-dir")
     if rc != 0 or not out.strip():
         return ""
     d = out.strip()
-    return d if os.path.isabs(d) else os.path.join(path, d)
+    d = d if os.path.isabs(d) else os.path.join(path, d)
+    _COMMON_DIRS[path] = d
+    return d
 
 
 def _fetched_in(gitdir, name):

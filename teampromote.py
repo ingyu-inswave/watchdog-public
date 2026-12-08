@@ -15,6 +15,13 @@
 그대로 남고 옛 번호 → 새 번호는 대응표(`migrate_map` 의 `log`·`decision`·`report`·`file`·`todo`)에 적는다. 서버가
 돌려준 행은 표지 안에서 새 사본에 넣는다(띄우기가 곧바로 새 번호를 쓴다) — 나머지는 받기가 들인다.
 
+**산 세션이 있어도 올린다**(이슈 #20080). 사람이 한 번 확인하면(이슈 화면 카드, 또는 세션이 `issue-promote-ask` 로 올린 결정에
+사람이 화면에서 「올린다」를 고른 답 — `promote_on_answer`) 그 이슈에 산 세션이 묶여 있어도 올라간다. 올린 직후 옛 번호의 산 세션·
+마지막 발사분 행을 새 번호에 복사하고(`rebind_after_promote`, 출처 `origin='promote'`) 잠금 밖에서 소켓으로 새 번호 안내를 넣는다
+(`announce_live`) — 세션은 새 번호로 이어 일한다. 옛 번호로 친 CLI 쓰기는 `sealfwd.py` 가 새 번호로 넘기고, 머지 등록 전에
+`bin/commit-renumber` 가 브랜치 커밋의 옛 접두를 새 번호로 고친다(`commitfix.py`, 남았으면 머지 등록 문턱이 막는다). 사람 확인이
+없는 자동 올리기(`team_pending` 줄 — `auto_pending`·`promote_now`)는 그대로 산 세션이 끝나기를 기다린다.
+
 **한 번에 하나.** 몸통은 모듈 잠금(`_LOCK`) 안에서 돈다 — 요청 스레드의 `promote_now` 와 동기화 스레드의 `auto_pending`
 이 겹치면 낡은 줄을 보고 두 번 만들 수 있다. 잠금 안에서 줄을 다시 읽어 잡고, 이미 봉한 이슈면 요청 없이 그 새 번호다.
 
@@ -26,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 
@@ -43,6 +51,13 @@ AUTO_LIMIT = 5                                    # 자동 올리기가 한 바�
 RETRY_REASONS = ("net", "down", "refused", "resync", "in_tx")   # 다음 바퀴에 다시 — 줄은 `wait`
 _STR_FIELDS = ("title", "body", "state", "prio", "kind", "end_kind", "owner", "launch_model", "launch_effort",
                "assignee")
+PROMOTE_ORIGIN = "promote"                       # 옛 번호의 묶인 세션 행을 새 번호로 복사한 행의 출처(이슈 #20080)
+# 올린 뒤 산 세션에 넣는 글 한 통(이슈 #20080 spec 5.3-4) — `.format(old=, new=)` 뒤 `prompt_pieces.fill_machine` 이
+# `{wd_bin}` 을 채운다(관제소 위치 글자를 적지 않는다, 이슈 #1052).
+NEW_NUMBER_NOTE = ("이 이슈 #{old} 는 팀 이슈 #{new} 로 올라갔다 — 앞으로 관제소 명령(issue-log·issue-ask·issue-report·"
+                   "merge-request·issue-followup·issue-close 등)에는 {new} 를 써라. 옛 번호로 친 명령도 새 번호로 "
+                   "넘어가지만 안내 줄이 찍힌다. 머지 등록 전에 이 브랜치 커밋 접두를 "
+                   "`{{wd_bin}}/commit-renumber {old} {new}` 로 고친다.")
 
 
 class TeamPromoteBroken(RuntimeError):
@@ -89,14 +104,25 @@ def _fields(conn, row):
     return out
 
 
+def _own(conn, fields):
+    """빈 담당을 올린 사람으로 — 로그인이 빈 값이면 그대로 빈 값(이슈 #20080). `fields` 를 고친다."""
+    if not fields.get("assignee"):
+        fields["assignee"] = teamsync.login(conn) or ""
+
+
 def _create_body(conn, iid, *, op_id, promoted_from=None):
     """`POST /issues` 의 본문 글 — 그 이슈의 지금 칸, 팀 프로젝트 키(`teamsync.create_body`), 출처 `sync`. 사람 확인
     올리기와 조각 올리기는 `promoted_from`(옛 번호)을 싣는다 — 못 닿아 만든 팀 이슈의 자동 올리기는 적어 둔 본문을 그대로
-    다시 보내므로 이 함수를 부르지 않는다(계획 8절 갈림 ⑥). 본문은 얼려 두고 같은 바이트로 다시 보낸다."""
+    다시 보내므로 이 함수를 부르지 않는다(계획 8절 갈림 ⑥). 본문은 얼려 두고 같은 바이트로 다시 보낸다.
+    `promoted_from` 이 있으면 빈 담당은 올린 사람(`teamsync.login`)이다(이슈 #20080 spec 5.3-2 — 담당이 비면 새 번호에서
+    결정 답 재개와 발사 문턱이 막힌다)."""
     row = tracker.get(conn, iid)
     pids = [r[0] for r in conn.execute("SELECT project_id FROM issue_project WHERE issue_id=? ORDER BY rowid",
                                        (iid,))]
-    raw = teamsync.create_body(conn, _fields(conn, row), pids, (teampush.SRC["kind"], teampush.SRC["detail"]),
+    fields = _fields(conn, row)
+    if promoted_from is not None:
+        _own(conn, fields)
+    raw = teamsync.create_body(conn, fields, pids, (teampush.SRC["kind"], teampush.SRC["detail"]),
                                op_id=op_id)
     obj = json.loads(raw)
     if promoted_from is not None:
@@ -157,8 +183,11 @@ def _send_edits_since(conn, iid, new_id):
     row = tracker.get(conn, iid)
     if pend is None or row is None:
         return
-    sent = json.loads(pend["body"]).get("fields") or {}
+    frozen = json.loads(pend["body"])
+    sent = frozen.get("fields") or {}
     now = _fields(conn, row)
+    if frozen.get("promoted_from") is not None:          # 만들기 본문이 세운 담당을 빈 값으로 되돌리지 않는다(#20080)
+        _own(conn, now)
     diff = {f: v for f, v in now.items() if _norm(f, sent.get(f)) != v}
     if not diff:
         return
@@ -337,23 +366,42 @@ def _sealed_id(conn, iid):
     return int(r[0]) if r is not None and r[0] is not None else None
 
 
+def promoted_from(conn, new):
+    """새 팀 번호 `new` 가 올라오기 전 개인 번호 → 없으면 None(올려서 생긴 이슈가 아니거나 대응표가 아직 없다).
+    머지 등록 문턱이 옛 번호 접두 커밋을 찾는 데 쓴다(이슈 #20080). 같은 번호 봉함 행(`old_id == new_id`, #1165 팀 콘솔
+    옮기기가 쓴다)은 올린 이슈가 아니라 건너뛴다."""
+    try:
+        r = conn.execute("SELECT old_id FROM migrate_map WHERE kind=? AND new_id=? AND old_id<>new_id"
+                         " ORDER BY old_id LIMIT 1",
+                         (migrate.SEAL_KIND, int(new))).fetchone()
+    except Exception:                                   # noqa: BLE001 — 대응표가 아직 없다
+        return None
+    return int(r[0]) if r is not None and r[0] is not None else None
+
+
 def promote(conn, iid, *, first=None):
     """개인 번호 `iid` 를 새 팀 이슈로 올린다 → 새 번호. `team_pending` 줄이 있으면 그 `op_id`·본문으로(못 닿아 만든
     팀 이슈·조각 올리기), 없으면 `first`(=`(op_id, 본문)`) 또는 `<pc>-p<iid>-issue-<iid>` 와 지금 칸의 본문(`promoted_from`
     포함)으로 줄을 세운다. 이미 봉한 이슈면 요청 없이 그 새 번호(남은 줄은 지운다). 끊기면 `TeamPromoteBroken` — 다시
-    부르면 이어진다. 몸통은 모듈 잠금 하나로 줄 세운다. 커밋한다(트랜잭션 밖에서 부른다)."""
+    부르면 이어진다. 몸통은 모듈 잠금 하나로 줄 세운다. 커밋한다(트랜잭션 밖에서 부른다).
+    이번 호출이 봉했으면 잠금을 푼 뒤 산 세션에 새 번호를 알린다(`announce_live`, 이슈 #20080)."""
     with _LOCK:
-        return _promote(conn, iid, first=first, pending_only=False)
+        new_id, fresh = _promote(conn, iid, first=first, pending_only=False)
+    if fresh:
+        _announce_quietly(conn, iid, new_id)
+    return new_id
 
 
 def _promote(conn, iid, *, first, pending_only):
     """`promote` 의 몸통 — 잠금 안. 줄은 여기서 다시 읽어 잡는다(부르는 쪽이 본 줄은 낡았을 수 있다 — 다른 스레드가
-    그새 올리고 줄을 지웠다). `pending_only` 면 잡을 `wait`·`promoting` 줄이 없을 때 아무것도 안 하고 None."""
+    그새 올리고 줄을 지웠다). `pending_only` 면 잡을 `wait`·`promoting` 줄이 없을 때 아무것도 안 하고 None.
+    → `(새 번호, fresh)` — `fresh` 는 이번 호출이 옛 번호를 봉했다(이미 봉한 이슈면 거짓)."""
     sealed = _sealed_id(conn, iid)
     if sealed is not None:
+        rebind_after_promote(conn, iid, sealed)          # 멱등 — 봉한 뒤 묶기 전에 끊긴 올리기를 여기서 메운다
         with conn:
             conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
-        return sealed
+        return sealed, False
     pend = conn.execute("SELECT * FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
     if pending_only and (pend is None or pend["state"] not in ("wait", "promoting")):
         return None
@@ -374,20 +422,151 @@ def _promote(conn, iid, *, first, pending_only):
         for r in rows:
             _send_child(conn, iid, new_id, table, r, op_id=f"{pc}-p{iid}-{table}-{r['id']}")
     migrate.seal_one(conn, iid, new_id, f"/issues/{new_id}")
+    try:
+        resend_stragglers(conn, iid, int(new_id))        # 보내는 사이 옛 번호에 들어온 기록(이슈 #20080 spec 5.5)
+    except TeamPromoteBroken as e:                       # 이미 봉했다 — 여기서 올리기를 깨면 묶기·알리기가 사라진다
+        _warn(f"#{iid} 늦은 기록을 못 보냈다 — 동기화 바퀴가 다시 훑는다", str(e))
+    rebind_after_promote(conn, iid, int(new_id))         # 로컬 묶음만 — 서버 요청 없음(이슈 #20080)
     with conn:
         conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
     teamsync.request_sync()                              # 새 팀 이슈 사본은 받기로 들어온다
-    return int(new_id)
+    return int(new_id), True
+
+
+RESCAN_WINDOW_S = 900                                  # 봉한 뒤 이 초 동안은 동기화 바퀴마다 옛 번호를 다시 훑는다
+
+
+def resend_stragglers(conn, old, new):
+    """올리는 동안 옛 번호에 들어와 대응표에 없는 기록을 새 번호로 보낸다 → 보낸 수(이슈 #20080 spec 5.5 끝, 넘기기와
+    봉하기의 경합 — 트랜잭션으로 닫지 않고 봉한 직후 한 번 + `rescan_recent` 가 닫는다). 빼는 것 — 팀 레포 커밋 표 전체
+    (남길 커밋이라 올리기 몸통 몫이다), 봉하기가 남긴 안내 로그, 할 일(`todo` 대응표는 리포트를 보낼 때 적혀 「이미 보냈나」
+    의 신호가 못 된다 — 따로 보낼 수 없다). `TeamPromoteBroken` 은 올려 보낸다. 부르는 쪽이 `_LOCK` 을 쥔다."""
+    pc = teamsync.pc(conn)
+    promoted = migrate.PROMOTED_LOG.format(new_id=new)
+    sent = 0
+    for table, rows in _children(conn, old):
+        if table in ("commit", "todo"):
+            continue
+        for r in rows:
+            if _mapped(conn, table, r["id"]) is not None:
+                continue
+            if table == "log" and r["text"] == promoted:     # 글이 같은지로 거른다(봉하기 안내 줄은 대응표에 없다)
+                continue
+            _send_child(conn, old, new, table, r, op_id=f"{pc}-p{old}-{table}-{r['id']}")
+            sent += 1
+    return sent
+
+
+def rescan_recent(conn, *, now=None):
+    """갓 봉한(`RESCAN_WINDOW_S` 안) 올리기 안내 행의 옛 번호를 다시 훑어 늦게 들어온 기록을 새 번호로 보낸다 → 보낸 수.
+    동기화 바퀴(`teamsync.run_cycle`)가 부른다. 팀 콘솔로 옮긴 안내 행(주소가 http)은 건드리지 않는다. 끊기면 한 줄 남기고
+    다음 바퀴에 맡긴다."""
+    cutoff = teamsync.plus(now, -RESCAN_WINDOW_S)
+    try:
+        found = _rows(conn, "SELECT old_id, new_id, data FROM migrate_map WHERE kind=? AND at>=? ORDER BY at",
+                      migrate.SEAL_KIND, cutoff)
+    except sqlite3.OperationalError:                    # 대응표가 아직 없다
+        return 0
+    sent = 0
+    for m in found:
+        try:
+            url = (json.loads(m["data"] or "{}") or {}).get("url") or ""
+        except ValueError:
+            continue
+        if m["new_id"] is None or url != f"/issues/{m['new_id']}":
+            continue
+        try:
+            with _LOCK:
+                sent += resend_stragglers(conn, int(m["old_id"]), int(m["new_id"]))
+        except TeamPromoteBroken as e:
+            _warn(f"#{m['old_id']} 늦은 기록 다시 훑기가 끊겼다 — 다음 바퀴에", str(e))
+    return sent
 
 
 def _promote_pending(conn, iid):
-    """자동 올리기 한 건 — 잠금 안에서 줄을 다시 읽어 잡고 올린다 → 새 번호, 잡을 줄이 없으면 None."""
+    """자동 올리기 한 건 — 잠금 안에서 줄을 다시 읽어 잡고 올린다 → 새 번호, 잡을 줄이 없으면 None. 이번 호출이
+    봉했으면 잠금을 푼 뒤 산 세션에 새 번호를 알린다."""
     with _LOCK:
-        return _promote(conn, iid, first=None, pending_only=True)
+        got = _promote(conn, iid, first=None, pending_only=True)
+    if got is None:
+        return None
+    new_id, fresh = got
+    if fresh:
+        _announce_quietly(conn, iid, new_id)
+    return new_id
+
+
+# ── 올린 뒤 산 세션 잇기(이슈 #20080 spec 5.3) ───────────────────────
+
+def rebind_after_promote(conn, old, new):
+    """옛 번호의 묶인 세션 행(`sessguard._bound` — bg 마다 최신 하나)을 새 번호에 `origin='promote'` 로 복사한다 →
+    복사한 bg 목록. 나머지 칸(이름·세션 id·발사 옵션·사람 칸·시작 시각)은 그대로, `attached_at` 은 지금. 새 번호에 같은
+    bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 커밋한다."""
+    import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(issue_session)")
+            if r[1] not in ("id", "issue_id", "origin", "attached_at")]
+    done = []
+    for r in sessguard._bound(conn, old):
+        bg = r["bg_id"]
+        if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=?", (new, bg)).fetchone():
+            continue
+        try:
+            conn.execute(f"INSERT INTO issue_session(issue_id, origin, attached_at, {', '.join(cols)})"
+                         f" VALUES(?, ?, ?, {', '.join('?' * len(cols))})",
+                         (new, PROMOTE_ORIGIN, tracker._now(), *(r[c] for c in cols)))
+        except sqlite3.IntegrityError:                  # 그새 같은 쌍이 붙었다(idx_sess_attached_bg) — 멱등
+            continue
+        done.append(bg)
+    conn.commit()
+    return done
+
+
+def _registry_quiet():
+    """세션 등록부 — 못 읽으면 None(경고 없이, 부르는 쪽이 로그로 남긴다)."""
+    import sessguard
+    try:
+        return sessguard.registry_rows()
+    except sessguard.RegistryError:
+        return None
+
+
+def announce_live(conn, old, new, registry_rows):
+    """새 번호에 묶인 산 세션(소켓이 있는 것)마다 새 번호 안내 글 한 통(`batch._post_live`) → 결과 글 목록. 결과는 새 번호에
+    로그 한 줄로 남긴다. 등록부가 None 이면 「못 알렸다」 로그(묶인 세션이 없으면 남기지 않는다), 산 세션이 없으면 로그
+    없음. 세션마다 최대 2초 기다리므로 올리기 잠금 밖에서 부른다."""
+    import batch       # 함수 안 — batch 는 무거운 모듈이고 순환을 피한다
+    import prompt_pieces
+    import sessguard
+    if registry_rows is None:
+        if sessguard._bound(conn, new):
+            tracker.add_log(conn, new, f"[팀으로 올림] 세션 등록부를 못 읽어 옛 #{old} 의 세션에 새 번호를 알리지 못했다")
+        return []
+    text = prompt_pieces.fill_machine(NEW_NUMBER_NOTE.format(old=old, new=new))
+    out = []
+    for live in sessguard.live_bound(conn, new, registry_rows):
+        if not live.get("sock"):
+            continue
+        try:
+            held = batch._post_live(live, text)
+        except Exception as e:                          # noqa: BLE001 — 소켓 실패는 결과 글로 남긴다
+            out.append(f"{live['bg']} 소켓 실패: {e}")
+            continue
+        out.append(f"{live['bg']} 승인 창에 걸렸다" if held else f"{live['bg']} 전했다")
+    if out:
+        tracker.add_log(conn, new, f"[팀으로 올림] 옛 #{old} 의 세션에 새 번호를 알렸다 — {', '.join(out)}")
+    return out
+
+
+def _announce_quietly(conn, old, new):
+    """올리기는 이미 끝났다 — 알리기가 무엇으로 깨져도 새 번호를 돌려주는 길을 막지 않는다."""
+    try:
+        announce_live(conn, old, new, _registry_quiet())
+    except Exception as e:                              # noqa: BLE001
+        _warn(f"#{old} → #{new} 산 세션 알리기를 못 했다", str(e))
 
 
 def _broken(conn, iid, exc):
-    """끊긴 올리기의 줄 — 다시 해 볼 갈래(`RETRY_REASONS`)면 `wait` 로, 아니면 `held` 로 막고 한 번 알린다."""
+    """끊긴 올리기의 줄 — 다시 해 볼 갈래(`RETRY_REASONS`)면 `wait` 로, 아니면 `held` 로 막고 한 번 알린다 → 막았나."""
     held = exc.reason not in RETRY_REASONS
     with conn:
         conn.execute("UPDATE team_pending SET state=?, error=? WHERE issue_id=?",
@@ -396,10 +575,19 @@ def _broken(conn, iid, exc):
         teampush._notify(f"팀으로 올리기가 막혔다: #{iid}", f"{exc} — 서버가 받지 않아 다시 보내지 않는다", iid)
     else:
         _warn(f"#{iid} 올리기를 다음에 다시 한다", str(exc))
+    return held
+
+
+def mark_confirmed(conn, iid, how):
+    """사람이 확인한 올리기 줄 표시(이슈 #20080) — `how` 는 `"card"` 또는 `"decision:<번호>"`. 표시가 선 줄은 산 세션을
+    기다리지 않는다(`_ready`). 줄이 없으면 아무것도 안 한다."""
+    with conn:
+        conn.execute("UPDATE team_pending SET confirmed=? WHERE issue_id=?", (how, iid))
 
 
 def _ready(conn, iid, rows):
-    """올려도 되나 — 팀 조건이 사라졌으면 줄을 지우고 거짓, 산 세션이 묶였으면 거짓. 서버에 새 팀 이슈를 이미 만든
+    """올려도 되나 — 팀 조건이 사라졌으면 줄을 지우고 거짓, 산 세션이 묶였으면 거짓(사람이 확인한 줄 `confirmed` 은
+    산 세션을 기다리지 않는다 — 이슈 #20080). 서버에 새 팀 이슈를 이미 만든
     줄(`new_id`)은 조건과 상관없이 마저 올린다 — 지우면 서버 팀 이슈는 고아로 남고 옛 번호는 봉하지 않아 둘이 된다
     (판 5 결함 5). 지우기도 `new_id IS NULL` 로 걸어 그새 다른 스레드가 `new_id` 를 적은 줄은 건드리지 않는다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
@@ -408,6 +596,9 @@ def _ready(conn, iid, rows):
             gone = conn.execute("DELETE FROM team_pending WHERE issue_id=? AND new_id IS NULL", (iid,)).rowcount
         if gone:
             return False
+    line = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+    if line is not None and line[0]:
+        return True
     return not sessguard.live_bound(conn, iid, rows)
 
 
@@ -442,7 +633,10 @@ def auto_pending(conn):
             if _promote_pending(conn, iid) is not None:
                 raised += 1
         except TeamPromoteBroken as e:
-            _broken(conn, iid, e)
+            # 막혀 굳으면(`held`) 산 세션에도 한 번 알린다(spec 5.2) — 굳은 줄은 이 바퀴가 다시 고르지 않아 한 번뿐이다.
+            # 잠금 밖이다(`_promote_pending` 이 잠금을 풀고 던진다). 확인 없는 줄은 산 세션이 묶이면 여기 오지 않는다.
+            if _broken(conn, iid, e):
+                _note_live(conn, iid, HELD_NOTE_FMT.format(why=str(e)))
     return raised
 
 
@@ -489,9 +683,9 @@ def offer(conn, iid):
 
 def refusal(conn, iid, *, confirmed, src, registry_rows):
     """사람 확인 올리기의 거절 까닭 — 빈 값이면 올려도 된다. 차례는 합류 → 번호대 → 팀 조건 → 확인(`confirm=1` 또는
-    `--yes`) → 출처(세션이 실린 요청은 거절 — `src` 는 `tracker._src_now()` 꼴 `(kind, detail, session)`) → 산 세션.
-    `registry_rows` 는 `sessguard.registry_rows()` 이고 None 이면 등록부를 못 읽은 것이다 — 세션이 끝났는지 모르므로
-    통과로 치지 않는다."""
+    `--yes`) → 출처(세션이 실린 요청은 거절 — `src` 는 `tracker._src_now()` 꼴 `(kind, detail, session)`).
+    산 세션은 거절 까닭이 아니다(이슈 #20080) — 올린 뒤 새 번호로 잇는다. `registry_rows` 는 부르는 쪽 호환으로만
+    남고 더 읽지 않는다."""
     why = _unfit(conn, iid)
     if why:
         return why
@@ -500,12 +694,6 @@ def refusal(conn, iid, *, confirmed, src, registry_rows):
     kind, _detail, session = (tuple(src or ()) + ("", "", ""))[:3]
     if session or kind == "session":
         return "세션은 올리지 못한다 — 사람이 확인한다"
-    import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
-    if registry_rows is None:
-        return "세션이 끝난 뒤 올린다 — 세션 등록부를 못 읽어 산 세션이 있는지 모른다"
-    live = sessguard.live_bound(conn, iid, registry_rows)
-    if live:
-        return f"세션이 끝난 뒤 올린다 — {sessguard.describe(live)}"
     return ""
 
 
@@ -554,3 +742,145 @@ def preview(conn, iid, *, rules=None, customers=None):
             "files": len(kids["file"]), "file_bytes": sum(int(r["bytes"] or 0) for r in kids["file"]),
             "commits_send": len(kids["commit"]), "commits_keep": every - len(kids["commit"]),
             "hits": migrate.scan_issue(conn, row, rules) if row else []}
+
+
+# ── 세션이 올리는 올리기 결정(이슈 #20080 spec 5.2) ───────────────────
+
+# 올리기 결정 표시 — 로컬 전용 표(서버로 가지 않는다). `issue_decision` 에 칸을 더하지 않는다(서버 표와 같은 꼴을 지킨다).
+# 쓰기 전에 실행한다(`migrate.MAP_SCHEMA` 와 같은 관용구).
+ASK_SCHEMA = "CREATE TABLE IF NOT EXISTS promote_ask (did INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL, at TEXT NOT NULL)"
+ASK_TITLE = "팀으로 올리기"
+WAIT_NOTE = "팀으로 올리기가 팀 서버를 기다린다 — 새 번호 알림이 올 때까지 머지 등록을 하지 마라."
+HELD_NOTE_FMT = "팀으로 올리기가 막혔다 — {why}. 사람이 이슈 화면에서 다시 올린다 — 머지 등록을 하지 마라."
+ASK_YES = 1                                     # 「팀 이슈로 올린다」 — 답의 보기 번호(1부터, `decisions._read_answer`)
+
+
+def record_ask(conn, did, iid):
+    """결정 `did` 가 이슈 `iid` 의 올리기 결정이다 — 표시를 남긴다(멱등). 커밋한다."""
+    with conn:
+        conn.execute(ASK_SCHEMA)
+        conn.execute("INSERT OR REPLACE INTO promote_ask(did, issue_id, at) VALUES(?, ?, ?)",
+                     (int(did), int(iid), tracker._now()))
+
+
+def is_ask(conn, did):
+    """결정 `did` 가 올리기 결정인가 — 표가 없으면 거짓."""
+    try:
+        return conn.execute("SELECT 1 FROM promote_ask WHERE did=?", (int(did),)).fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def _open_ask(conn, iid):
+    """이 이슈에 답하지 않은 올리기 결정의 주소(`<iid>.<seq>`) — 없으면 빈 값."""
+    try:
+        r = conn.execute("SELECT d.issue_id, d.seq FROM promote_ask a JOIN issue_decision d ON d.id=a.did"
+                         " WHERE a.issue_id=? AND d.state='open' ORDER BY d.id DESC LIMIT 1", (int(iid),)).fetchone()
+    except sqlite3.OperationalError:
+        return ""
+    return f"{r[0]}.{r[1]}" if r is not None else ""
+
+
+def ask_text(conn, iid):
+    """세션이 올릴 올리기 결정 → `(결정 한 줄, 거절 까닭)`. 까닭이 있으면 글은 빈 값이다. 까닭은 봉함(이미 올렸다),
+    `_unfit` 의 셋, 올라갈 차례인 줄(`wait`·`promoting`), 답을 기다리는 올리기 결정, 조립 실패. 늘 기다리는 결정이다
+    (기본값 없음 — 되돌릴 수 없는 일이 자동 확정되면 안 된다)."""
+    import decisions   # 함수 안 — decisions 는 화면 모듈이다
+    sealed = _sealed_id(conn, iid)
+    if sealed is not None:
+        return "", f"이미 팀 이슈 #{sealed} 로 올렸다"
+    why = _unfit(conn, iid)
+    if why:
+        return "", why
+    pend = conn.execute("SELECT state FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+    if pend is not None and pend["state"] in ("wait", "promoting"):
+        return "", "올라갈 차례다 — 서버에 닿으면 올라간다"
+    addr = _open_ask(conn, iid)
+    if addr:
+        return "", f"올리기 결정 {addr} 가 답을 기다린다"
+    p = preview(conn, iid)
+    # 배경 줄에는 「 — 」 를 두지 않는다 — 카드에서 두 줄로 갈린다(`compose_decision` 이 거절한다).
+    bg = [f"팀 레포 머지는 팀 이슈에만 달린다, 개인 번호 #{iid} 는 머지 등록이 막힌다",
+          f"함께 올라갈 것, 로그 {p['logs']} · 결정 {p['decisions']} · 리포트 {p['reports']} · 첨부 {p['files']}"
+          f" · 보낼 커밋 {p['commits_send']}"]
+    if p["hits"]:
+        bg.append(f"개인 값·고객사 이름이 걸린 자리 {len(p['hits'])}, 이슈 화면 카드에서 본다")
+    bg.append("되돌릴 수 없다, 한 번 올라가면 내려오지 않는다")
+    text, hints = decisions.compose_decision(
+        title=ASK_TITLE, bg=bg,
+        opts=["팀 이슈로 올린다 => 새 팀 번호가 생기고 이 세션이 그 번호로 이어 간다",
+              "올리지 않는다 => 개인 번호로 남고 팀 레포 머지는 막힌 채다"],
+        pick=ASK_YES, why="일이 끝났고 팀 레포 머지를 하려면 팀 이슈여야 한다", wait=True,
+        goal=f"#{iid} 의 일을 팀 레포에 머지할 수 있게 팀 이슈로 올린다",
+        # 「리포트」 낱말이 볼 길을 요구한다 — 볼 것은 카드가 선 이슈 화면이다(spec 5.2).
+        see=[f"이슈 화면의 팀으로 올리기 카드 => /issues/{iid}"])
+    if hints:
+        return "", f"결정 글을 조립하지 못했다 — {'; '.join(hints)}"
+    return text, ""
+
+
+def _note_live(conn, iid, text):
+    """옛 번호에 묶인 산 세션(소켓이 있는 것)마다 글 한 통 — 올리기 잠금 밖에서 부른다(세션마다 최대 2초)."""
+    import batch       # 함수 안 — `announce_live` 와 같은 이유
+    import sessguard
+    rows = _registry_quiet()
+    if rows is None:
+        tracker.add_log(conn, iid, "[팀으로 올리기] 세션 등록부를 못 읽어 산 세션에 기다리라고 알리지 못했다")
+        return
+    for live in sessguard.live_bound(conn, iid, rows):
+        if not live.get("sock"):
+            continue
+        try:
+            batch._post_live(live, text)
+        except Exception as e:                          # noqa: BLE001 — 알리기는 부가 기능
+            _warn(f"#{iid} 세션 {live['bg']} 에 올리기 대기를 못 알렸다", str(e))
+
+
+def promote_on_answer(conn, did, opt, by, src):
+    """올리기 결정 `did` 에 답이 저장된 뒤 — 사람이 화면에서 「팀 이슈로 올린다」를 골랐으면 그 자리에서 올린다 → 새 번호,
+    아니면 None. 사람인가는 요청 출처(`src` = `tracker._src_now()`)와 `by` 로 가른다 — `answered_by` 는 보지 않는다(세션이
+    플래그 없이 `issue-answer` 를 쳐도 `user` 로 남는다). 올리기 결정이 아니거나 다른 보기면 아무것도 안 한다. 사람이 아니면
+    옛 번호에 로그 한 줄. 끊기면 줄에 「결정으로 확인함」을 적고(동기화 바퀴가 산 세션을 기다리지 않고 이어 올린다) 산
+    세션에 기다리라는 글 한 통. 커밋한다(트랜잭션 밖에서 부른다)."""
+    if opt != ASK_YES or not is_ask(conn, did):
+        return None
+    d = tracker.get_decision(conn, did)
+    if d is None:
+        return None
+    iid = int(d["issue_id"])
+    kind, _detail, session = (tuple(src or ()) + ("", "", ""))[:3]
+    if by != "user" or kind != "web" or session:
+        tracker.add_log(conn, iid, f"[팀으로 올리기] 결정 {iid}.{d['seq']} 는 사람이 화면에서 고른 답이 아니라 올리지 않았다")
+        return None
+    sealed = _sealed_id(conn, iid)
+    if sealed is not None:                              # 그새 카드로 올렸다 — 재개는 그 새 번호로
+        return sealed
+    why = refusal(conn, iid, confirmed=True, src=src, registry_rows=None)
+    if why:
+        tracker.add_log(conn, iid, f"[팀으로 올리기] 올리지 않았다 — {why}")
+        return None
+    try:
+        return promote(conn, iid)
+    except TeamPromoteBroken as e:
+        held = _broken(conn, iid, e)
+        mark_confirmed(conn, iid, f"decision:{did}")
+        _note_live(conn, iid, HELD_NOTE_FMT.format(why=str(e)) if held else WAIT_NOTE)
+        return None
+    except Exception as e:                              # noqa: BLE001 — 뜻밖의 멈춤도 사람과 세션이 알게 한다
+        # 확인 표시는 남기지 않는다 — 같은 실패를 동기화 바퀴가 사람 없이 되풀이하면 안 된다. 카드가 다시 올린다.
+        if conn.in_transaction:
+            conn.rollback()
+        tracker.add_log(conn, iid, f"[팀으로 올리기] 올리기가 멈췄다 — {e}. 이슈 화면 카드에서 다시 올린다")
+        _note_live(conn, iid, HELD_NOTE_FMT.format(why=str(e)))
+        return None
+
+
+def new_decision_ids(conn, dids):
+    """옛 번호 결정 id 들 → 올린 새 번호의 결정 id 들(대응표 `migrate_map` 의 `decision`, 로컬 사본 행 id 와 같다).
+    대응이 없는 것은 뺀다(올리기 전 결정이 아니다)."""
+    out = []
+    for d in dids or ():
+        m = _mapped(conn, "decision", d)
+        if m is not None:
+            out.append(int(m))
+    return out

@@ -14,6 +14,7 @@
 
 맨 위에서는 표준 라이브러리만 싣는다."""
 import contextlib
+import sqlite3
 
 SHARED_ISSUE_FIELDS = ("title", "body", "state", "prio", "kind", "size", "tags", "due", "end_kind", "owner",
                        "launch_model", "launch_effort", "parent_id", "assignee")
@@ -44,7 +45,8 @@ CREATE INDEX IF NOT EXISTS idx_outbox_state ON sync_outbox(state, issue_id, id);
 CREATE TABLE IF NOT EXISTS sync_applying (tx TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS team_pending (
   issue_id INTEGER PRIMARY KEY, at TEXT NOT NULL, op_id TEXT NOT NULL, body TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'wait', new_id INTEGER, error TEXT NOT NULL DEFAULT '');
+  state TEXT NOT NULL DEFAULT 'wait', new_id INTEGER, error TEXT NOT NULL DEFAULT '',
+  confirmed TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS team_person (
   login TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS team_fetch (
@@ -60,8 +62,24 @@ _NOW = "strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"   # tracker._now() 꼴
 
 
 def ensure_tables(conn):
-    """판 C 의 표 여섯 — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저 커밋된다."""
+    """판 C 의 표 여섯 — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저 커밋된다.
+    옛 `team_pending` 에는 `confirmed` 칸을 더한다(`ensure_confirmed`)."""
     conn.executescript(TABLES_SQL)
+    ensure_confirmed(conn)
+
+
+def ensure_confirmed(conn):
+    """옛 `team_pending` 에 `confirmed` 칸(이슈 #20080 — 사람이 확인한 줄)을 더한다. 표가 없으면(합류 안 함) 아무것도 안 한다.
+    합류(`ensure_tables`)는 한 번만 돌아 이미 합류한 콘솔은 거기를 다시 지나지 않는다 — 그래서 `tracker._migrate` 가 접속마다
+    부른다. 칸이 이미 있으면 읽기만 하고 끝난다(정착한 접속은 쓰지 않는다). 남이 방금 더한 `duplicate column` 은 넘어간다."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(team_pending)")}
+    if not cols or "confirmed" in cols:
+        return
+    try:
+        conn.execute("ALTER TABLE team_pending ADD COLUMN confirmed TEXT NOT NULL DEFAULT ''")
+    except sqlite3.OperationalError as e:
+        if "duplicate column" not in str(e).lower():
+            raise
 
 
 def _in(col, rng):

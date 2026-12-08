@@ -126,6 +126,40 @@ def test_me_failure_is_empty(tmp_path):
     assert remotebranch.me({"path": str(tmp_path / "nope")}) == ""
 
 
+def test_me_and_common_dir_are_remembered(tmp_path, monkeypatch):
+    """`user.name` 은 60초, git common dir 은 프로세스 동안 기억한다 — 같은 경로에 두 번째는 git 을 안 부른다
+    (이슈 #20060 판 4). `reset_memos` 가 비운다."""
+    pair = helpers.remote_pair(tmp_path)
+    spec = {"path": str(pair.mine)}
+    real, calls = gitlog._run, []
+    monkeypatch.setattr(gitlog, "_run", lambda p, *a, **k: calls.append(a[:2]) or real(p, *a, **k))
+    remotebranch.reset_memos()
+    assert remotebranch.me(spec) == "나" and remotebranch.me(spec) == "나"
+    gd = remotebranch._git_common_dir(spec["path"])
+    assert gd and remotebranch._git_common_dir(spec["path"]) == gd
+    assert calls == [("config", "user.name"), ("rev-parse", "--git-common-dir")]
+    helpers.git(pair.mine, "config", "user.name", "다른 나")
+    assert remotebranch.me(spec) == "나"                                        # 60초 안은 기억한 값
+    t = remotebranch.time.monotonic() + remotebranch._ME_TTL_SEC + 1
+    monkeypatch.setattr(remotebranch.time, "monotonic", lambda: t)
+    assert remotebranch.me(spec) == "다른 나"
+    remotebranch.reset_memos()
+    assert remotebranch._git_common_dir(spec["path"]) == gd and calls[-1] == ("rev-parse", "--git-common-dir")
+
+
+def test_me_does_not_remember_a_failed_read(tmp_path, monkeypatch):
+    """`user.name` 을 못 읽으면(git rc≠0) 기억하지 않는다 — 다음 부름이 다시 묻고, 그 사이 정한 값을 바로 본다."""
+    pair = helpers.remote_pair(tmp_path)
+    spec = {"path": str(pair.mine)}
+    helpers.git(pair.mine, "config", "--unset", "user.name")
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert remotebranch.me(spec) == ""
+    helpers.git(pair.mine, "config", "user.name", "새 이름")
+    assert remotebranch.me(spec) == "새 이름"
+
+
 def _row(name, at):
     return remotebranch.RefRow(name=name, sha="0" * 40, at=at, subject="", author="팀원",
                                remote=True, short=name.split("/", 1)[1])

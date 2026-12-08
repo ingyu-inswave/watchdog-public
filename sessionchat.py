@@ -951,6 +951,14 @@ FORWARD_HELD = f"{LOG_TAG} 넘기지 않음 —"
 FORWARD_ORIGINS = ("launch", "repair")
 
 
+def _forwardable(conn, s):
+    """세션 행 `s` 가 관제소가 띄운 세션인가 — 출처가 `FORWARD_ORIGINS` 이거나, 그런 행을 팀으로 올리며 복사한 행
+    (`origin='promote'`, `tracker.is_launch_copy`)이다(이슈 #20080). 붙인 세션의 복사 행은 아니다 — 「promote」를
+    목록에 그냥 넣으면 사람이 띄워 붙인 세션에도 소켓 글이 가 승인 창에 걸린다."""
+    origin = s.get("origin") or "launch"
+    return origin in FORWARD_ORIGINS or (origin == "promote" and tracker.is_launch_copy(conn, s, FORWARD_ORIGINS))
+
+
 def _bg_sid(bg, registry):
     """claude_sid 가 빈 세션 행의 bg id → 등록부의 sid(없거나 못 읽으면 빈 값)."""
     if not bg:
@@ -1002,7 +1010,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
             reg = lookup(sid)
             if reg is None or not sock_exists(reg["sock"]):
                 continue
-            if (s.get("origin") or "launch") not in FORWARD_ORIGINS:
+            if not _forwardable(conn, s):
                 held = held or (sid, s)
                 continue
             target = (sid, s, reg["sock"])

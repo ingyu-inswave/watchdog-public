@@ -7511,7 +7511,7 @@ def _promote_card_html(token, iid, back, data):
             f'{ui.pill("idle", "개인 이슈")}</div>'
             f'<p class="meta">함께 올라갈 것 — {counts}</p>' + hits
             + '<p class="meta">되돌릴 수 없다 — 서버에 새 팀 이슈를 만들어 기록을 붙이고, 이 번호는 그 팀 이슈를 가리키는 '
-              '안내 행이 된다. 이 이슈에 세션이 도는 동안은 올리지 않는다.</p>'
+              '안내 행이 된다. 세션이 살아 있으면 그 세션이 새 번호로 이어 간다.</p>'
             f'<form action="{ui.base()}/issues/{int(iid)}/promote" method="post">'
             f'{ui.hidden("token", token)}{ui.hidden("back", back)}{ui.hidden("confirm", "1")}'
             '<button type="submit" class="btn sm"'
@@ -7545,7 +7545,7 @@ def handle_promote(iid, form):
 
     이슈 상세의 「팀으로 올리기」 카드(폼 토큰 + `confirm=1`)와 사람 터미널의 `bin/issue promote <번호> --yes` 가 같이
     쓴다. `teampromote.refusal` 이 빈 값일 때만 `teampromote.promote` 를 부른다 — 출처에 세션이 실린 요청(CLI 의
-    `X-Watchdog-Session`)은 거절, 세션 등록부를 못 읽으면 산 세션이 있는지 몰라 거절이다. 성공은 302 → 새 팀 이슈.
+    `X-Watchdog-Session`)은 거절, 산 세션은 거절 까닭이 아니다(이슈 #20080). 성공은 302 → 새 팀 이슈.
 
     끊긴 올리기(`TeamPromoteBroken`)는 500 이 아니다 — 줄이 남아 서버에 닿으면 동기화 스레드가 이어서 올리므로
     `teampromote._broken` 으로 줄 상태를 적고 이 이슈 상세로 302 한다(머리 줄이 「서버에 닿으면 이어서 올라간다」).
@@ -7570,6 +7570,7 @@ def handle_promote(iid, form):
                 new_id = teampromote.promote(conn, iid)
             except teampromote.TeamPromoteBroken as e:
                 teampromote._broken(conn, iid, e)
+                teampromote.mark_confirmed(conn, iid, "card")        # 사람이 확인했다 — 산 세션을 기다리지 않는다
                 return 200, "", detail_loc(iid, back)
         finally:
             conn.close()
@@ -8926,8 +8927,11 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     if code != 200:
         if text == resvact.TEAM_NO_PAN:
             text += f"\n판 장부를 먼저 등록하라: {cli_bin_for(auth.current())}/issue-milestone {iid} --file <장부.md>"
-        elif text in (resvact.TEAM_RISING, resvact.TEAM_STUCK):      # 산 세션이 묶인 이슈는 안 올라간다(`teampromote._ready`)
-            text += ("\n이 세션이 끝나야 올라간다 — 기다리지 말고 다시 잴 날짜와 조건을 남기고 멈춰라: "
+        elif text in (resvact.TEAM_RISING, resvact.TEAM_STUCK):
+            # 사람 확인 없는 줄은 산 세션이 묶이면 안 올라가고, 확인한 줄(`confirmed`)은 서버에 닿을 때를 기다린다(`teampromote._ready`)
+            confirmed = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+            waits = "팀 서버에 닿으면 올라간다" if confirmed and confirmed[0] else "이 세션이 끝나야 올라간다"
+            text += (f"\n{waits} — 기다리지 말고 다시 잴 날짜와 조건을 남기고 멈춰라: "
                      f"{cli_bin_for(auth.current())}/issue-log {iid} \"<날짜와 조건>\"")
         return code, f"{text}\n— 아무것도 남기지 않았다"
     reopened = _reopen_closed_for_round(conn, iid, title, state="doing")
@@ -9271,14 +9275,18 @@ def cli_bin_for(principal):
     return config.CLI_BIN
 
 
-def _inherited_skip_perms(last, d):
+def _inherited_skip_perms(last, d, conn=None):
     """자동 발사의 권한 확인 생략 값(0/1) — `last` 가 발사분이면 그 값, 아니면 설정 `launch.skip_perms`(이슈 #1892).
 
     발사분은 `skip_perms` 키가 있고 `origin` 이 없거나 `'launch'` 인 것이다 — 옵션 dict(조정 발사·재개 옵션)는
-    `origin` 을 안 싣는다. `commit`·`attach`·`inherit`·`repair` 행과 빈 `last` 는 사람이 고른 값이 아니라 설정으로
-    떨어진다(`_auto_launch` 독스트링 skip_perms 문단)."""
+    `origin` 을 안 싣는다. 팀으로 올리며 발사분을 복사한 행(`origin='promote'`, `tracker.is_launch_copy` — `conn` 이
+    있어야 잰다)도 발사분이다(이슈 #20080 — 올린 뒤 새 번호의 재발사가 사람이 고른 값을 잇는다). `commit`·`attach`·
+    `inherit`·`repair` 행, 붙인 세션의 복사 행과 빈 `last` 는 사람이 고른 값이 아니라 설정으로 떨어진다
+    (`_auto_launch` 독스트링 skip_perms 문단)."""
     last = last or {}
-    if "skip_perms" in last and (last.get("origin") or "launch") == "launch":
+    origin = last.get("origin") or "launch"
+    if "skip_perms" in last and (origin == "launch" or (
+            origin == "promote" and conn is not None and tracker.is_launch_copy(conn, last))):
         return 1 if last["skip_perms"] else 0
     return 1 if d["launch.skip_perms"] else 0
 
@@ -9520,7 +9528,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # skip_perms_override 가 None 이면 발사분 승계, 없으면 설정 기본(위 독스트링 skip_perms 문단).
     # None 이 아니면 그 값이 last 를 이긴다.
     if skip_perms_override is None:
-        skip_perms = _inherited_skip_perms(last, d)
+        skip_perms = _inherited_skip_perms(last, d, conn)
     else:
         skip_perms = 1 if skip_perms_override else 0
     if perm_mode not in claude_run.PERM_MODES:
@@ -10571,35 +10579,72 @@ def handle_log(iid, form):
     except sqlite3.Error as e:
         return _db_fail(e)
     if did is not None:
-        # 결정 카드 폰 알림(이슈 #107 4항) — 응답률 9/23 의 병목은 사람이
-        # 결정 요청이 뜬 걸 늦게 아는 것이다. 실패가 본 동작(로그 저장)을
-        # 막으면 안 된다(사슬 완주 알림과 같은 계약). 재알림은 batch tick.
-        # 딥링크(이슈 #404) — 결정이 여럿인 이슈에서 알림이 이슈 화면만
-        # 열면 사람이 어느 줄이 방금 온 건지 다시 찾아야 한다.
+        _notify_new_decision(iid, did, title, text)
+    return 200, "", loc
+
+
+def _notify_new_decision(iid, did, title, text):
+    """새 결정의 폰 알림 한 통 — `handle_log` 와 올리기 결정(`handle_promote_ask`)이 같이 쓴다.
+
+    결정 카드 폰 알림(이슈 #107 4항) — 응답률 9/23 의 병목은 사람이 결정 요청이 뜬 걸 늦게 아는 것이다. 실패가
+    본 동작(로그 저장)을 막으면 안 된다(사슬 완주 알림과 같은 계약). 재알림은 batch tick. 딥링크(이슈 #404) —
+    결정이 여럿인 이슈에서 알림이 이슈 화면만 열면 사람이 어느 줄이 방금 온 건지 다시 찾아야 한다."""
+    try:
+        import batch     # 지연 import — batch 가 issues 를 함수 안에서 부른다(순환 없음)
+        durl = f"{OPS_SVC_BASE}/decisions?d={did}"
+        conn = tracker.connect()
         try:
-            import batch     # 지연 import — batch 가 issues 를 함수 안에서 부른다(순환 없음)
-            durl = f"{OPS_SVC_BASE}/decisions?d={did}"
+            actions = batch.new_decision_actions(conn, did, durl)     # 보기 단추(이슈 #2406 W5)
+        finally:
+            conn.close()
+        pushed, _gate = notify.emit_detail(
+            "decision", f"🧭 결정 필요: #{iid} {title}".strip(),
+            body=text[len(tracker.DECISION_PREFIX):].strip()[:300] or text,
+            url=durl, prio=4,
+            issue_id=iid, tags=["compass"], actions=actions)
+        if pushed:
+            # **도달했을 때만** 박는다 — 조용시간에 막힌 알림으로 시각을
+            # 남기면 자는 동안 1시간 타이머가 돌아 아침에 다 확정돼 있다.
             conn = tracker.connect()
             try:
-                actions = batch.new_decision_actions(conn, did, durl)     # 보기 단추(이슈 #2406 W5)
+                tracker.mark_decision_notified(conn, did)
             finally:
                 conn.close()
-            pushed, _gate = notify.emit_detail(
-                "decision", f"🧭 결정 필요: #{iid} {title}".strip(),
-                body=text[len(tracker.DECISION_PREFIX):].strip()[:300] or text,
-                url=durl, prio=4,
-                issue_id=iid, tags=["compass"], actions=actions)
-            if pushed:
-                # **도달했을 때만** 박는다 — 조용시간에 막힌 알림으로 시각을
-                # 남기면 자는 동안 1시간 타이머가 돌아 아침에 다 확정돼 있다.
-                conn = tracker.connect()
-                try:
-                    tracker.mark_decision_notified(conn, did)
-                finally:
-                    conn.close()
-        except Exception:  # noqa: BLE001 — 알림은 로그 저장의 부가 기능
-            pass
-    return 200, "", loc
+    except Exception:  # noqa: BLE001 — 알림은 로그 저장의 부가 기능
+        pass
+
+
+def handle_promote_ask(iid, form):
+    """POST /issues/<id>/promote-ask — 세션이 「팀으로 올리기」 결정을 올린다(이슈 #20080 spec 5.2, `bin/issue-promote-ask`).
+
+    결정 글은 `teampromote.ask_text` 가 조립한다(기다리는 결정, 기본값 없음). 올릴 수 없는 이슈면 결정 없이 400 과
+    까닭. 올리면 `[결정 필요]` 로그 → 결정 행 → 올리기 결정 표시(`promote_ask`) → 폰 알림(`handle_log` 와 같은 함수).
+    사람이 화면에서 「팀 이슈로 올린다」를 고르면 답 요청 안에서 올린다(`teampromote.promote_on_answer`). 토큰은 console
+    라우팅 몫. 본문은 평문이다 — CLI 가 그대로 찍는다."""
+    import teampromote   # 늦은 import — teampromote 는 동기화 모듈을 싣는다
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.get(conn, iid)
+            if row is None:
+                return 404, "없는 이슈다", ""
+            text, why = teampromote.ask_text(conn, iid)
+            if why:
+                return 400, f"올리기 결정을 올리지 않았다 — {why}", ""
+            lid = tracker.add_log(conn, iid, text)
+            did = decision_from_log(conn, iid, lid, text)
+            if did is None:
+                return 400, "올리기 결정을 올리지 않았다 — 결정 행을 만들지 못했다", ""
+            teampromote.record_ask(conn, did, iid)
+            seq = tracker.get_decision(conn, did)["seq"]
+            title = row["title"]
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _db_fail(e)
+    _notify_new_decision(iid, did, title, text)
+    return 200, (f"asked #{iid}.{seq} — 사람이 화면에서 「팀 이슈로 올린다」를 고르면 올라가고 "
+                 "새 번호 알림이 온다"), ""
 
 
 def handle_log_edit(iid, lid, form):

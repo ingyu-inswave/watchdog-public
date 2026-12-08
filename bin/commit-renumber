@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""commit-renumber — 팀으로 올린 이슈의 브랜치에 남은 옛 번호 커밋 접두를 새 번호로 고친다(이슈 #20080).
+
+    bin/commit-renumber <옛 번호> <새 번호> [--base <ref>]
+
+지금 폴더가 든 git 저장소에서 `<기준>..HEAD` 의 커밋 제목 머리 접두 `[#옛]` 을 `[#새]` 로 다시 쓴다(트리는 그대로, 커밋 id 만
+바뀐다 — 아직 push 하지 않은 로컬 브랜치 한정). 팀 레포 머지 등록은 옛 번호 접두가 남은 브랜치를 막으니, 세션이 올리기
+알림(「#옛 는 팀 이슈 #새 로 올라갔다」)을 받은 뒤 머지 등록 전에 부른다. 커밋하지 않은 변경이 있으면 거절한다.
+
+`--base` 가 없으면 등록된 머지 저장소 가운데 이 저장소와 같은 것의 기준 브랜치를 쓴다(못 찾으면 rc 2)."""
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import commitfix  # noqa: E402
+import config  # noqa: E402
+
+USAGE = "usage: commit-renumber <옛 번호> <새 번호> [--base <ref>]"
+
+
+def _git_out(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=30)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _registered_base(top):
+    """지금 저장소와 같은 등록 머지 저장소의 기준 브랜치 — 없으면 빈 값. 같다 = 공통 git 폴더의 부모가 `path` 와 같다."""
+    common = _git_out("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return ""
+    mine = os.path.realpath(os.path.dirname(common.rstrip("/")))
+    for key in sorted(config.MERGE_REPOS):
+        spec = config.merge_repo(key) or {}
+        path = os.path.expanduser(spec.get("path") or "")
+        if path and os.path.realpath(path) == mine and spec.get("base"):
+            return spec["base"]
+    return ""
+
+
+def main(argv):
+    args = argv[1:]
+    if any(a in ("-h", "--help") for a in args):
+        print(__doc__.strip())
+        return 0
+    base = ""
+    if "--base" in args:
+        i = args.index("--base")
+        if i + 1 >= len(args):
+            print(USAGE, file=sys.stderr)
+            return 2
+        base = args[i + 1]
+        del args[i:i + 2]
+    nums = [a.lstrip("#") for a in args]
+    if len(nums) != 2 or not all(n.isdecimal() for n in nums):
+        print(USAGE, file=sys.stderr)
+        return 2
+    old, new = int(nums[0]), int(nums[1])
+    top = _git_out("rev-parse", "--show-toplevel")
+    if not top:
+        print("git 저장소 안이 아니다", file=sys.stderr)
+        return 2
+    base = base or _registered_base(top)
+    if not base:
+        print("기준 브랜치를 못 찾았다 — --base 를 준다", file=sys.stderr)
+        return 2
+    try:
+        n = commitfix.renumber(top, base, old, new)
+    except commitfix.CommitFixError as e:
+        print(f"고치지 못했다 — {e}", file=sys.stderr)
+        return 1
+    print(f"고쳤다 {n}건: [#{old}] → [#{new}] (기준 {base})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -155,6 +155,9 @@ def test_correspondence_rows_present(world, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(remotebranch, "all_refs", boom)
         failed_land = _get("/code")
+    # 워크트리 셈은 첫 화면 뒤 `/code/held-counts` 가 `data-lcount` 칸에 채운다(이슈 #20060 판 4)
+    lc = re.search(r'data-lcount="([^"]+)"', held)
+    held_count = codeview.held_counts_json({})[1].get(lc.group(1), "") if lc else ""
 
     checks = {
         1: 'class="pktab"' in om and 'role="tablist"' in om,
@@ -179,7 +182,8 @@ def test_correspondence_rows_present(world, monkeypatch):
         # 「열기」 단추는 뗐다 — Enter 가 같은 일(이슈 #20007 판 3 결정 이력 6)
         18: land.count('name="ref"') == 1 and 'enterkeyhint="go"' in land and 'action="/code"' in land,
         19: codeview.landing_target("", "", "1") == (KEY, "develop"),
-        20: 'data-ref="i13-feat"' in held and "워크트리 i13-feat" in held and " · 이 판 " in held and "미커밋 " in held,
+        20: ('data-ref="i13-feat"' in held and "워크트리 i13-feat" in held and " · 이 판 " in held_count
+             and "미커밋 " in held_count),
         21: 'class="row lbase"' in land and 'href="/code/edge/develop/tree"' in land and ">변경 보기</a>" in land,
         22: 'data-ref="old-x"' in other and f'data-open="{remotebranch.OPEN_ROWS}"' in other
             and f'data-find-max="{remotebranch.FIND_OTHER_MAX}"' in other,

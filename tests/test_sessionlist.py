@@ -639,3 +639,35 @@ def test_launch_refuses_a_reserved_issue(conn, monkeypatch):
     monkeypatch.setattr(sessguard, "registry_rows", lambda: [])
     monkeypatch.setattr(issues, "_quick_launch", lambda *a, **k: pytest.fail("예약 이슈를 띄웠다"))
     assert sl.handle_launch({"iid": [str(iid)]})[:3:2] == (409, f"/issues/{iid}?look=notnext#launch")
+
+
+# ── 팀으로 올린 이슈의 세션(이슈 #20080) ──────────────────────────────
+
+def _promoted(conn, old, bg, created):
+    """옛 번호 `old` 를 새 번호로 올려 봉하고 그 세션 행을 `origin='promote'` 로 복사한다 → 새 번호."""
+    import migrate
+    new = tracker.create(conn, "올린 일", size="S")
+    _sess(conn, new, bg, created, origin="promote", attached_at="2026-10-12T14:00:00")
+    conn.execute(migrate.MAP_SCHEMA)
+    conn.execute("INSERT INTO migrate_map(kind, old_id, new_id, data, at) VALUES(?, ?, ?, '{}', '')",
+                 (migrate.SEAL_KIND, old, new))
+    conn.commit()
+    return new
+
+
+def test_promoted_session_lists_under_new_number(conn):
+    """옛 번호의 발사 행(`attached_at` 빈 값)이 먼저 와도 봉한 옛 번호가 아니라 올린 새 번호가 주 이슈다."""
+    old = tracker.create(conn, "옛 일", size="S")
+    _sess(conn, old, "f0000009", "2026-10-12T13:00:00")
+    new = _promoted(conn, old, "f0000009", "2026-10-12T13:00:00")
+    assert sl.primary_issue(conn, "f0000009") == new
+    assert [r.bg for r in sl.rounds_of(conn, new)] == ["f0000009"]
+
+
+def test_unpromoted_first_row_stays_primary(conn):
+    """봉하지 않은 첫 행은 그대로 주 이슈다 — 붙인 다른 이슈가 뒤에 있어도."""
+    a = tracker.create(conn, "띄운 일", size="S")
+    b = tracker.create(conn, "붙인 일", size="S")
+    _sess(conn, a, "f000000a", "2026-10-12T13:00:00")
+    _sess(conn, b, "f000000a", "2026-10-12T13:00:00", origin="attach", attached_at="2026-10-12T14:00:00")
+    assert sl.primary_issue(conn, "f000000a") == a

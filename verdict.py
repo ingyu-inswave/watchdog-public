@@ -347,7 +347,7 @@ def _orphan_html(token, iid, orphan_reports, orphan_commits, *, lock=None):
 # `.get(origin, "")` 에 걸려 발사분과 똑같이 그려진다 — 예외도 로그도 안 난다.
 # 그 조용한 어긋남은 `test_every_origin_has_a_round_card_label` 이 막는다.
 _ORIGIN_LABEL = {"launch": "", "attach": "붙임", "commit": "커밋",
-                 "inherit": "승계", "repair": "수리"}
+                 "inherit": "승계", "repair": "수리", "promote": "올림"}
 
 
 def _session_line(s):

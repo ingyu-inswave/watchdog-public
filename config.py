@@ -8,6 +8,7 @@ import shlex
 import ssl
 import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -781,15 +782,63 @@ def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15,
     h.update(headers or {})
     req = urllib.request.Request(console_url(base, path), data=data, method=method, headers=h)
     ctx = ssl_context(base)
-    if opener is None:
-        # 평문 주소(문맥 None)는 지금까지 세션 CLI 들이 부르던 꼴 그대로 부른다 — `context=None` 과 같은 뜻이다.
-        if ctx is None:
-            return urllib.request.urlopen(req, timeout=timeout)
-        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
-    if not hasattr(opener, "open"):
-        extra = (urllib.request.HTTPSHandler(context=ctx),) if ctx is not None else ()
-        opener = urllib.request.build_opener(opener, *extra)
-    return opener.open(req, timeout=timeout)
+    try:
+        if opener is None:
+            # 평문 주소(문맥 None)는 지금까지 세션 CLI 들이 부르던 꼴 그대로 부른다 — `context=None` 과 같은 뜻이다.
+            if ctx is None:
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            else:
+                resp = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        else:
+            if not hasattr(opener, "open"):
+                extra = (urllib.request.HTTPSHandler(context=ctx),) if ctx is not None else ()
+                opener = urllib.request.build_opener(opener, *extra)
+            resp = opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        cli_forward_note(getattr(e, "headers", None))   # 가짜 오류(시험)·헤더 없는 오류도 그대로 다시 던진다
+        raise
+    if not cli_forward_note(getattr(resp, "headers", None)):
+        _cli_forward_note_url(resp)                      # 302 를 따라간 응답 — 머리는 잃고 주소의 `fwd` 만 남는다
+    return resp
+
+
+FORWARD_NOTE = "옛 #{old} → 팀 #{new} 로 넘겼다 — 앞으로 {new} 를 써라"
+_FORWARDED = re.compile(r"(\d+)>(\d+)")
+_FORWARDED_Q = re.compile(r"(\d+)-(\d+)")
+
+
+def _print_forward(old, new):
+    print(FORWARD_NOTE.format(old=old, new=new), file=sys.stderr)
+
+
+def cli_forward_note(headers):
+    """콘솔이 봉한 옛 번호로 친 쓰기를 새 팀 번호로 넘겼으면(응답 머리 `X-Watchdog-Forwarded: <옛>><새>`,
+    `sealfwd.FORWARD_HEADER`, 이슈 #20080) stderr 에 안내 한 줄을 찍고 참. 머리가 없거나 꼴이 아니면 아무것도 안 하고
+    거짓 — stdout 은 CLI 의 출력 계약이라 건드리지 않는다."""
+    try:
+        raw = (headers or {}).get("X-Watchdog-Forwarded") or ""
+    except Exception:  # noqa: BLE001 — 안내는 부가 기능이다
+        return False
+    m = _FORWARDED.fullmatch(str(raw).strip())
+    if m:
+        _print_forward(m.group(1), m.group(2))
+    return bool(m)
+
+
+def _cli_forward_note_url(resp):
+    """리다이렉트를 따라간 응답의 최종 주소에 `fwd=<옛>-<새>` 가 있으면 같은 안내 한 줄(콘솔 `_forward_location`). 참/거짓."""
+    geturl = getattr(resp, "geturl", None)
+    try:
+        url = geturl() if callable(geturl) else ""
+        vals = urllib.parse.parse_qs(urllib.parse.urlsplit(url or "").query).get("fwd") or []
+    except Exception:  # noqa: BLE001 — 안내는 부가 기능이다
+        return False
+    m = _FORWARDED_Q.fullmatch(str(vals[0]).strip()) if vals else None
+    if m:
+        _print_forward(m.group(1), m.group(2))
+    return bool(m)
+
+
 # 인프라 감시의 상수(전이 상태·스냅숏 경로, 디스크·WG·백업·TLS 문턱, 노트북 ssh, ntfy 점검 주소)는
 # home 플러그인(개인 디렉터리)의 `homeconf.py` 가 갖는다. 환경변수 이름은 그대로다.
 

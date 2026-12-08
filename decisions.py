@@ -450,23 +450,58 @@ def handle_answer(did, form, files=()):
         tail = answer_images_suffix(imgs)
         if opt is None and not text:
             text = "(그림으로 답했다)"
-        _save_answer(conn, row, opt, text, by=by, tail=tail)
+        saved = _save_answer(conn, row, opt, text, by=by, tail=tail)
         _clear_soon()
         import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
         sessionlist.drop_list_cache()
+        # 올리기 결정(이슈 #20080) — 사람이 화면에서 「올린다」를 골랐으면 재개보다 먼저 올린다. 산 세션이 답보다 새 번호
+        # 알림을 먼저 받고, 재개는 새 번호로 간다.
+        new = _promote_on_answer(conn, did, opt, by) if saved else None
+        new_dids = _new_dids(conn, [did]) if new else []
         # 결정 재개(이슈 #580) — 답은 이미 저장됐다. 재개가 무슨 이유로 실패해도
         # 답 요청은 302 여야 한다(`merge_worker._resume_waiters` 가 "재개 실패는
         # 머지 실패가 아니다" 로 둔 것과 같은 판단). 사유는 stderr 로 남긴다.
         try:
             import batch as bmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
-            bmod.resume_on_decision(conn, row["issue_id"], by=by,
-                                    source="answer")
+            # 안 올렸으면 재개 인자는 #20056 단건 길 그대로(`dids` 없음) — 올렸을 때만 새 번호 결정을 싣는다.
+            bmod.resume_on_decision(conn, new or row["issue_id"], by=by, source="answer",
+                                    **({"dids": new_dids} if new else {}))
         except Exception as e:  # noqa: BLE001
             print(f"[decisions] 결정 재개 실패 #{row['issue_id']}: {e}",
                   file=sys.stderr, flush=True)
+        if new:                                    # 올렸다 — 카드 길처럼 새 이슈로 돌아간다
+            return 200, "", _back(form, (new_dids or [did])[0], new)
         return 200, "", _back(form, did, row["issue_id"])
     finally:
         conn.close()
+
+
+def _promote_on_answer(conn, did, opt, by, src=None):
+    """답을 저장한 뒤 올리기 결정 판정 한 번(이슈 #20080) → 올린 새 번호 또는 None. 합류한 콘솔에서만 본다. 사람인가는
+    요청 출처(`tracker._src_now()`)가 가른다 — `answered_by` 가 아니다. `src` 를 주면 그 출처로 판정한다(제안대로 보내기가
+    사람 아닌 갈래를 태울 때). 답은 이미 저장됐다: 무엇으로 깨져도 stderr 한 줄로 삼키고 None(재개는 옛 번호로 간다)."""
+    try:
+        import teamrange  # 지연 import — 팀 모듈은 합류한 콘솔에서만 쓴다
+        if not teamrange.joined(conn):
+            return None
+        import teampromote
+        return teampromote.promote_on_answer(conn, did, opt, by, tracker._src_now() if src is None else src)
+    except Exception as e:  # noqa: BLE001
+        if conn.in_transaction:
+            conn.rollback()
+        print(f"[decisions] 올리기 결정 판정 실패 {did}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def _new_dids(conn, dids):
+    """올린 뒤 옛 결정 id 들 → 새 번호의 결정 id 들(`teampromote.new_decision_ids`). 산 세션이 새 번호에서 이번 답들을 읽게
+    재개에 넘긴다. 못 읽으면 [](재개가 새 번호의 마지막 답 하나를 싣는다)."""
+    try:
+        import teampromote  # 지연 import — `_promote_on_answer` 와 같다
+        return teampromote.new_decision_ids(conn, dids)
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 새 번호 결정 대응을 못 읽었다 {list(dids)}: {e}", file=sys.stderr, flush=True)
+        return []
 
 
 def _back(form, did, iid=None):
@@ -511,9 +546,10 @@ def _bulk_store(conn, did, save):
         return "저장하다 오류가 났다 — 다시 열어 확인한다"
 
 
-def _bulk_after(conn, iid, ok):
+def _bulk_after(conn, iid, ok, dids=None):
     """여러 건 답의 뒤처리 — 폰 알림 거두기·세션 목록 캐시·재개 한 번. 재개 상태 글을 돌려준다. 이번에 답한 번호들을
-    넘겨 산 세션이 글 한 통으로 듣는다(이슈 #20056 — 답마다 부르면 세션이 그 수만큼 깨어 첫 답만 보고 움직인다)."""
+    넘겨 산 세션이 글 한 통으로 듣는다(이슈 #20056 — 답마다 부르면 세션이 그 수만큼 깨어 첫 답만 보고 움직인다).
+    `dids` 는 재개에 넘길 번호다 — 팀으로 올린 뒤라면 새 번호의 결정 id 들(이슈 #20080), 안 주면 `ok`."""
     if not ok:
         return ""
     _clear_soon()
@@ -521,7 +557,8 @@ def _bulk_after(conn, iid, ok):
     sessionlist.drop_list_cache()
     try:
         import batch as bmod  # 지연 import — handle_answer 와 같은 이유
-        resume, _line = bmod.resume_on_decision(conn, iid, by="user", source="answer", dids=ok)
+        resume, _line = bmod.resume_on_decision(conn, iid, by="user", source="answer",
+                                                dids=ok if dids is None else dids)
         return resume or ""
     except Exception as e:  # noqa: BLE001 — 답은 이미 저장됐다(handle_answer 와 같은 판단)
         print(f"[decisions] 결정 재개 실패 #{iid}: {e}", file=sys.stderr, flush=True)
@@ -563,7 +600,7 @@ def handle_accept_proposals(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
-        ok, fail, addrs = [], [], []
+        ok, fail, addrs, opts = [], [], [], []
         for it in items:
             did_s, _, val = str(it).partition(":")
             if not did_s.isdecimal() or len(did_s) > 12:
@@ -590,9 +627,14 @@ def handle_accept_proposals(iid, form):
                 fail.append({"id": did, "why": why})
                 continue
             ok.append(did)
+            opts.append(opt)
             addrs.append(f'{row["issue_id"]}.{row["seq"]}')
         if ok:
             _answer_log(conn, iid, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
+        for did, opt in zip(ok, opts):
+            # 올리기 결정(이슈 #20080) — 제안대로 보내기는 한 건씩 고른 답이 아니라 확인이 아니다. 올리지 않고 「사람이
+            # 고른 답이 아니라」 로그만 남긴다(사람 아닌 출처로 같은 판정 갈래를 탄다).
+            _promote_on_answer(conn, did, opt, "session-default", src=("web", "", ""))
         resume = _bulk_after(conn, iid, ok)
         left = len(tracker.unanswered_decisions(conn, iid))
     finally:
@@ -620,7 +662,7 @@ def handle_answers(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
-        ok, fail = [], []
+        ok, fail, picked, new = [], [], [], None
         for did in ids:
             row, why = _bulk_row(conn, iid, did)
             if row is not None:
@@ -632,11 +674,17 @@ def handle_answers(iid, form):
                 fail.append({"id": did, "why": why})
             else:
                 ok.append(did)
-        resume = _bulk_after(conn, iid, ok)
-        left = len(tracker.unanswered_decisions(conn, iid))
+                picked.append((did, opt))
+        # 올리기 결정(이슈 #20080) — 한 건 답과 같은 판정(요청 출처). 답을 **모두 저장한 뒤** 판정한다: 고리 안에서 올리면
+        # 옛 번호가 봉해진 뒤 저장한 답은 옛 행에만 남고 새 팀 사본에 가지 않는다(대응표에 오른 행은 다시 보내지 않는다).
+        # 올리기 결정이 아닌 것은 `promote_on_answer` 가 그대로 지나간다 — 실제로 오르는 것은 그 하나다.
+        for did, opt in picked:
+            new = _promote_on_answer(conn, did, opt, "user") or new
+        resume = _bulk_after(conn, new or iid, ok, dids=_new_dids(conn, ok) if new else None)
+        left = len(tracker.unanswered_decisions(conn, new or iid))
     finally:
         conn.close()
-    loc = _bulk_loc(form, iid, fail)
+    loc = _bulk_loc(form, new or iid, fail)
     if fail and "nx=refused" not in loc:
         loc += ("&" if "?" in loc else "?") + "nx=refused"
     return 200, {"ok": ok, "fail": fail, "open_left": left, "resume": resume}, loc
