@@ -769,3 +769,170 @@ def test_ticket_preview_pending_snapshot_is_isolated_refresh(preview_snap, relay
     status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
     assert status == 200 and isolate.sandboxed(list(h.items()))
     assert b"refresh" not in body and "오래 걸린다".encode() in body
+
+
+# ── 손님(이슈 #20059 판 4) — 주인이 공유한 `/show/<열쇠>/` 하나만 ──────────────────────────────────────────────
+# 양쪽으로 잰다. 손님의 요청은 `/show/<열쇠>/` 처리기만 답한다. 그 밖의 들머리(라우트 표·옛 사슬·자산·SSE·본문 읽기·413·302·
+# 예외 화면)는 손님에게 닿기 전에 `Handler._guest_refused` 가 글 없는 404 로 끝낸다.
+GUEST_KEY = "ab" * 16
+GUEST_HDRS = {relayproto.H_TICKET: TICKET, relayproto.H_VIEWER: "fedcba9876543210" * 2, relayproto.H_GUEST: "1"}
+
+
+class _FakeGuest(_FakeHandler):
+    def __init__(self, addr, value=None):
+        super().__init__(addr)
+        if value is not None:
+            self.headers[relayproto.H_GUEST] = value
+
+
+def test_relay_guest_only_on_relay_and_only_exactly_one():
+    relay = tlsserve.RelayAddr(3, RELAY_PREFIX, ORIGIN)
+    assert tlsserve.relay_guest(_FakeGuest(relay, "1")) is True
+    assert tlsserve.relay_guest(_FakeGuest(relay)) is False
+    for other in ("", "0", "01", "11", "true", "1 ", "1,1"):
+        assert tlsserve.relay_guest(_FakeGuest(relay, other)) is False, other
+    # 사내 요청은 같은 머리를 실어도 손님이 아니다
+    assert tlsserve.relay_guest(_FakeGuest(("192.0.2.5", 5000), "1")) is False
+    assert tlsserve.relay_guest(object()) is False
+
+
+@pytest.fixture
+def past_gate(monkeypatch):
+    """문 뒤의 자리(봉한 번호 넘김·라우트 표 찾기·413 판정·본문 읽기·`/show/` 처리기)에 닿은 것을 적는다. 정확 경로 `/show` 는
+    닿은 것을 적는 대역이 답한다 — 진짜 목록과 끄기는 `tests/test_showpage.py` 가 같은 손님 요청으로 잰다."""
+    import routes
+    import showroute
+    seen = []
+
+    def page(handler, u, _arg):
+        seen.append("route " + u.path)
+        handler._send_bytes(200, b"list", "text/plain; charset=utf-8", showroute.base_headers(ORIGIN + "/"))
+
+    def with_show_row(reg, method):
+        real, row = reg.resolve, routes.Route(method, "exact", "/show", page)
+
+        def resolve(m, path):
+            seen.append(f"resolve {m} {path}")
+            return row if path == "/show" else real(m, path)
+        monkeypatch.setattr(reg, "resolve", resolve)
+
+    def spy(owner, name):
+        real = getattr(owner, name)
+
+        def wrapped(*a, **kw):
+            seen.append(name)
+            return real(*a, **kw)
+        monkeypatch.setattr(owner, name, wrapped)
+
+    def show(handler, method, u, _length):
+        seen.append(f"show {method} {u.path}")
+        showroute.send_error(handler, showroute.front(handler, GUEST_KEY), 404, "처리기")
+        return 404
+
+    with_show_row(console.GET_ROUTES, "GET")
+    with_show_row(console.POST_ROUTES, "POST")
+    spy(console, "parse_post_length")
+    spy(console.Handler, "_relay_unrewrite_body")
+    spy(console.Handler, "_forward_sealed")
+    monkeypatch.setattr(showroute, "handle", show)
+    return seen
+
+
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/"), ("GET", "/issues"), ("GET", "/issues/1"), ("GET", "/show"), ("GET", "/show/"), ("GET", "/show?x=1"),
+    ("GET", f"/show/{GUEST_KEY}"), ("GET", "/show/nope/x"), ("GET", f"/show/{GUEST_KEY.upper()}/"),
+    ("GET", f"/show//{GUEST_KEY}/"), ("GET", f"/sh%6fw/{GUEST_KEY}/"), ("GET", f"/x/../show/{GUEST_KEY}/"),
+    ("GET", f"http://h/show/{GUEST_KEY}/"), ("GET", f"/code/edge/{'0' * 40}/preview/x.html"),
+    ("GET", f"/screen/edge/{'0' * 40}/websquare/x.js"), ("GET", "/assets/0.css"), ("GET", "/favicon.ico"),
+    ("GET", "/search/stream?q=a"), ("GET", "/fresh?wait=1"), ("GET", "/pending"), ("GET", "/confirm?name=x"),
+    ("GET", "/no-such"),
+    ("POST", "/show"), ("POST", "/show/"), ("POST", f"/show/{GUEST_KEY}"), ("POST", "/api/show/list"), ("POST", "/op"),
+    ("POST", "/relay/on"), ("POST", "/perm/k/answer"), ("POST", "/issues/1/log"), ("POST", "/no-such"),
+])
+def test_guest_outside_show_key_is_refused_before_dispatch(relay_srv, past_gate, monkeypatch, method, path):
+    monkeypatch.setattr(console, "_read_token", lambda: "s3cr3t-write-token")
+    hdrs = {"X-Watchdog-Token": "s3cr3t-write-token", "Content-Type": "application/x-www-form-urlencoded"}
+    body = b"token=s3cr3t-write-token" if method == "POST" else b""
+    for guest in (GUEST_HDRS, {relayproto.H_GUEST: "1"}):          # 표가 없어도 같다 — `_send_bytes` 의 접기에 기대지 않는다
+        status, h, got = _relay(relay_srv, method, path, {**hdrs, **guest}, body, origin=ORIGIN)
+        assert (status, got) == (404, b""), (path, got[:200])
+        assert h["content-type"].startswith("text/plain") and "location" not in h
+        assert past_gate == [], path
+
+
+def test_the_same_requests_reach_dispatch_without_the_guest_header(relay_srv, past_gate):
+    """위 시험의 짝 — 손님 머리만 떼면 `/show` 행이 실제로 답한다. 이 대역이 안 서면 위 시험은 아무것도 재지 않는다."""
+    owner = {k: v for k, v in GUEST_HDRS.items() if k != relayproto.H_GUEST}
+    assert _relay(relay_srv, "GET", "/show", owner, origin=ORIGIN)[::2] == (200, b"list")
+    assert _relay(relay_srv, "POST", "/show", owner, b"a=1", origin=ORIGIN)[::2] == (200, b"list")
+    assert past_gate.count("route /show") == 2
+    assert {"_forward_sealed", "parse_post_length", "_relay_unrewrite_body"} <= set(past_gate)
+    # 사내 요청은 손님 머리를 꾸며 실어도 손님이 아니다
+    past_gate.clear()
+    with LiveConsole() as lc:
+        assert _inside(lc, "/show", {relayproto.H_GUEST: "1"})[::2] == (200, b"list")
+    assert "route /show" in past_gate
+
+
+def test_guest_show_key_goes_to_the_show_handler_and_nowhere_else(relay_srv, past_gate):
+    """`/show/<열쇠>/…` 는 라우트 표보다 먼저 처리기로 간다 — 플러그인이 `/show/` 접두 행을 달아도 손님에게 답하지 않는다."""
+    path = f"/show/{GUEST_KEY}/a"
+    for method, body in (("GET", b""), ("POST", b"a=1")):
+        past_gate.clear()
+        status, _h, got = _relay(relay_srv, method, path, GUEST_HDRS, body, origin=ORIGIN)
+        assert status == 404 and got.decode("utf-8") == "처리기"
+        assert [s for s in past_gate if s not in ("_forward_sealed", "parse_post_length")] == [f"show {method} {path}"]
+
+
+def test_guest_without_ticket_never_reaches_the_show_handler(relay_srv, past_gate):
+    for hdrs in ({relayproto.H_GUEST: "1"}, {**GUEST_HDRS, relayproto.H_TICKET: "nope"}):
+        for method, body in (("GET", b""), ("POST", b"a=1")):
+            status, _h, got = _relay(relay_srv, method, f"/show/{GUEST_KEY}/", hdrs, body, origin=ORIGIN)
+            assert (status, got) == (404, b"")
+    assert past_gate == []
+
+
+_G = relayproto.H_GUEST
+
+
+@pytest.mark.parametrize("marks", [{_G: "0"}, {_G: ""}, {_G: "1,1"}, {_G: "true"}, {_G: "1 "},
+                                   {_G: "1", _G.lower(): "1"}, {_G: "0", _G.lower(): "1"}, {_G: "1", _G.lower(): "0"}],
+                         ids=repr)
+def test_malformed_guest_mark_on_relay_is_refused_everywhere(relay_srv, past_gate, marks):
+    """손님 머리가 있는데 `1` 한 줄이 아니면 주인으로 보지 않는다 — `/show/<열쇠>/` 도 글 없는 404 다. 사내 요청은 그 머리를
+    실어도 지금처럼 답한다."""
+    owner = {k: v for k, v in GUEST_HDRS.items() if k != _G}
+    for method, body in (("GET", b""), ("POST", b"a=1")):
+        for path in ("/show", "/issues", f"/show/{GUEST_KEY}/"):
+            status, _h, got = _relay(relay_srv, method, path, {**owner, **marks}, body, origin=ORIGIN)
+            assert (status, got) == (404, b""), (method, path)
+    assert past_gate == []
+    with LiveConsole() as lc:
+        assert _inside(lc, "/show", marks)[::2] == (200, b"list")
+
+
+def test_guest_never_sees_the_console_error_page(relay_srv, monkeypatch):
+    """처리기가 예외로 끝나도 손님에게는 글 없는 404 다 — 500 화면은 쓰기 토큰을 품은 콘솔 크롬이다."""
+    import showroute
+    monkeypatch.setattr(console, "_read_token", lambda: "s3cr3t-write-token")
+
+    def boom(*_a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(showroute, "handle", boom)
+    for method, body in (("GET", b""), ("POST", b"a=1")):
+        status, _h, got = _relay(relay_srv, method, f"/show/{GUEST_KEY}/", GUEST_HDRS, body, origin=ORIGIN)
+        assert (status, got) == (404, b"")
+
+
+def test_guest_refusal_log_has_no_key_or_ticket(relay_srv, tmp_path, monkeypatch):
+    log = tmp_path / "ops.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    for path in (f"/sh%6fw/{GUEST_KEY}/", f"/~{TICKET}/show/{GUEST_KEY}/", f"/show/{GUEST_KEY}"):
+        assert _relay(relay_srv, "GET", path, GUEST_HDRS, origin=ORIGIN)[0] == 404
+    text = log.read_text(encoding="utf-8")
+    assert text.count(" -> 404 via=relay") == 3 and GUEST_KEY not in text and TICKET not in text
+
+
+def test_handler_answers_only_get_and_post():
+    """손님 문은 `do_GET`·`do_POST` 들머리에 선다 — 다른 `do_*` 가 생기면 그 들머리에도 세워야 한다."""
+    assert {n for n in dir(console.Handler) if n.startswith("do_")} == {"do_GET", "do_POST"}

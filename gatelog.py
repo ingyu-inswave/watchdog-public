@@ -11,7 +11,9 @@
 """
 import os
 
-DIR = os.path.expanduser("~/.watchdog/merge-gate")
+# 환경 `WATCHDOG_GATE_LOG_DIR` 이 앞선다 — 사본 콘솔이 프로세스 안에서 바꾼 자리를 짓기 프로세스가 이 환경으로 받는다
+# (`console.prebuild_manager`, 이슈 #20120).
+DIR = os.environ.get("WATCHDOG_GATE_LOG_DIR") or os.path.expanduser("~/.watchdog/merge-gate")
 KEEP = 500
 
 

@@ -54,6 +54,24 @@ def test_dirty_compares_against_defaults():
     assert _call('P.dirty({tagName:"SELECT", options:[{selected:false, defaultSelected:true}, {selected:true, defaultSelected:false}]})') is True
 
 
+def test_select_without_a_marked_option_defaults_to_the_first_choosable_one():
+    """서버가 `selected` 를 안 단 홑 고르기 칸은 브라우저가 첫 고를 수 있는 보기를 고른다 — 그대로면 손대지 않은 것이다
+    (이슈 #20045, 이슈 상세 「세션 붙이기」 칸 때문에 화면이 스스로 다시 읽지 않았다)."""
+    def sel(picked, first="", extra="", n=3):
+        ops = ", ".join("{selected:%s, defaultSelected:false%s}" % ("true" if i == picked else "false", first if i == 0 else "")
+                        for i in range(n))
+        return _call('P.dirty({tagName:"SELECT", options:[%s]%s})' % (ops, extra))
+    assert sel(0) is False                                                    # 손대지 않았다
+    assert sel(1) is True                                                     # 다른 보기를 골랐다
+    assert sel(None, n=0) is False                                            # 보기가 없는 칸
+    for off in (", disabled:true", ', parentNode:{tagName:"OPTGROUP", disabled:true}'):
+        assert sel(1, first=off) is False                                     # 못 고르는 첫 보기는 브라우저가 건너뛴다
+        assert sel(2, first=off) is True
+    for many in (", multiple:true", ", size:4"):                              # 브라우저가 대신 고르지 않는 칸
+        assert sel(None, extra=many) is False
+        assert sel(0, extra=many) is True
+
+
 def test_busy_reasons_in_order_and_touch_window():
     base = {"dirty": False, "focus": False, "sheet": False, "pending": 0, "grace": False, "touchAgo": None}
     assert _call(f"P.busyWhy({json.dumps(base)})") == ""

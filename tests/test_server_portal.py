@@ -1,4 +1,4 @@
-"""포털 다섯 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
+"""포털 여섯 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
 
 화면마다 GET 200 과 폼 POST, CSRF 없는 POST 403, 쓰기마다 일지 한 행(토큰은 0), 사람 목록에 씨앗 행이 안 보이는지,
 `team.version_lag` 의 0~20 밖 값 거절, 가짜 GitHub 로그인으로 들어가는 길을 루프백 빈 포트의 서버에 대고 잰다.
@@ -86,7 +86,7 @@ def run():
     r.close()
 
 
-SCREENS = ("/", "/repos", "/projects", "/settings", "/people", "/token")
+SCREENS = ("/", "/repos", "/projects", "/settings", "/people", "/token", "/share")
 
 
 @pytest.mark.parametrize("path", SCREENS)
@@ -96,8 +96,8 @@ def test_each_screen_renders_for_a_logged_in_person(run, path):
     assert r.getheader("Content-Type").startswith("text/html")
     assert r.getheader("Cache-Control") == "no-store"
     assert "alice" in text and "로그아웃" in text
-    for p in ("/repos", "/projects", "/settings", "/people", "/token"):
-        assert f'href="{p}"' in text                      # 머리의 다섯 화면
+    for p in ("/repos", "/projects", "/settings", "/people", "/token", "/share"):
+        assert f'href="{p}"' in text                      # 머리의 여섯 화면
 
 
 def test_portal_responses_refuse_framing(run):
@@ -137,6 +137,8 @@ POSTS = (
     ("/people/delete", {"id": "3"}),
     ("/token/new", {"label": "타워"}),
     ("/token/revoke", {"id": "1"}),
+    ("/share/add", {"key": "ab" * 16, "path": "", "name": "표", "to": "team", "days": "7"}),
+    ("/share/off", {"id": "1"}),
     ("/logout", {}),
 )
 
@@ -152,7 +154,8 @@ def test_post_without_csrf_is_403_and_writes_nothing(run, path, form):
     code, _, _ = run.anon().post(path, {**form, "token": me.csrf}, csrf=False)   # 쿠키 없는 같은 값
     assert code == 403
     assert len(run.journal()) == before
-    assert run.conn.execute("SELECT COUNT(*) FROM conn_token").fetchone()[0] == 0
+    for table in ("conn_token", "relay_share"):
+        assert run.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
 # ── 쓰기마다 일지 한 행 ────────────────────────────────────────────────
@@ -739,7 +742,7 @@ def test_login_round_trip_keeps_root_and_admin_home_apart(run):
 # ── 관리자만(이슈 #20049) ─────────────────────────────────────────────
 
 ADMIN_SCREENS = ("/repos", "/projects", "/settings", "/people")
-ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/token", "/logout"))) + (
+ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/token", "/share", "/logout"))) + (
     ("/people/admin", {"id": "4", "on": "1"}),)                 # 4 = bob — 팀원이 스스로를 올리는 길
 
 
@@ -757,17 +760,17 @@ def test_admin_posts_cover_every_admin_route():
     assert want == {p for p, _f in ADMIN_POSTS}
 
 
-def test_member_sees_only_own_token_screen(run):
+def test_member_sees_only_the_open_screens(run):
     people_srv.set_admin(run.conn, run.alice, True)
     bob = run.login(run.bob)
     for path in ("/", "/?admin=1", "/token"):
         code, _, text = bob.get(path)
-        assert code == 200 and 'href="/token"' in text, path
+        assert code == 200 and 'href="/token"' in text and 'href="/share"' in text, path
         for p in ADMIN_SCREENS:
             assert f'href="{p}"' not in text, (path, p)
     assert "관리자(alice)" in bob.get("/")[2]
     alice = run.login(run.alice).get("/")[2]
-    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/token",)) and "관리자가 없어" not in alice
+    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/token", "/share")) and "관리자가 없어" not in alice
 
 
 @pytest.mark.parametrize("path", ADMIN_SCREENS)
@@ -889,3 +892,246 @@ def test_member_root_still_goes_to_linked_console(rrun):
     code, r, _ = alice.get("/")
     assert code == 302 and r.getheader("Location") == "/c/alice/"
     assert alice.get("/settings")[0] == 403
+
+
+# ── 보여 주는 중 `/share`(이슈 #20059 판 4) ────────────────────────────
+
+import html
+import time
+
+from server import relay, relayticket, share
+
+KEY = "ab" * 16
+ASK = "/share?key=" + KEY + "&path=a%2Fb.html&name=%ED%91%9C"
+SHARE_FORM = {"key": KEY, "path": "a/b.html", "name": "표", "to": "team", "days": "7"}
+
+
+def _shares():
+    c = db.connect()
+    try:
+        return [dict(r) for r in c.execute("SELECT * FROM relay_share ORDER BY id")]
+    finally:
+        c.close()
+
+
+def _add_share(client, **form):
+    """확인 화면의 폼을 낸다 → 새 공유 번호."""
+    code, r, text = client.post("/share/add", {**SHARE_FORM, **form})
+    assert code == 303, text
+    return int(re.fullmatch(r"/share\?new=(\d+)", r.getheader("Location")).group(1))
+
+
+def _main(text):
+    return text.split("<main>", 1)[1]
+
+
+def test_share_login_round_trip_keeps_the_query(run, fake_site):
+    people_srv.add(run.conn, webauth.FAKE_GITHUB_USER["login"])
+    anon = run.anon()
+    code, r, _ = anon.get(ASK)
+    assert code == 302
+    nxt = urllib.parse.parse_qs(urllib.parse.urlsplit(r.getheader("Location")).query)["next"]
+    assert nxt == [ASK]
+    _, _, text = anon.get(r.getheader("Location"))                      # 로그인 화면 → GitHub → 되돌아온 곳
+    start = html.unescape(re.search(r'href="(/auth/github/start[^"]*)"', text).group(1))
+    _, r, _ = anon.get(start)
+    code, r, _ = Client(run.port, _cookie(r, webauth.OAUTH_COOKIE)).get(r.getheader("Location"))
+    assert code == 302 and r.getheader("Location") == ASK
+    assert anon.get("/token")[1].getheader("Location") == "/login?next=%2Ftoken"
+
+
+def test_member_opens_and_uses_the_share_screen(run):
+    people_srv.set_admin(run.conn, run.alice, True)
+    bob = run.login(run.bob)
+    code, _, text = bob.get("/share")
+    assert code == 200 and re.search(r'<a href="/share" class=on>보여 주는 중</a>', text)
+    assert "내 콘솔의 「보여 주는 화면」에서 고른다" in text and 'action="/share/add"' not in text
+    _add_share(bob, to=str(run.alice))
+    assert [(s["owner_id"], s["to_user"]) for s in _shares()] == [(run.bob, run.alice)]
+
+
+def test_share_confirm_writes_nothing_and_has_two_forms(run):
+    off = people_srv.add(run.conn, "carol", name="Carol")["id"]
+    people_srv.set_disabled(run.conn, off, True)
+    code, _, text = run.login(run.alice).get(ASK)
+    body = _main(text)
+    assert code == 200 and _shares() == []
+    assert re.search(rf'<a [^>]*href="/c/alice/show/{KEY}/a/b\.html"[^>]*target="_blank"[^>]*>먼저 열어 본다</a>', body)
+    assert "이름은 링크를 만든 쪽이 적은 글이다. 무엇이 열리는지 먼저 열어 확인한다" in body
+    team, link = re.findall(r'<form [^>]*action="/share/add">(.*?)</form>', body, re.S)
+    for f in (team, link):
+        assert f'name="key" value="{KEY}"' in f and 'name="path" value="a/b.html"' in f and 'name="name" value="표"' in f
+    people_opts = re.findall(r'<option value="([^"]*)"', re.search(r'<select name="to".*?</select>', team, re.S).group(0))
+    assert people_opts == ["", "team", str(run.bob)]                    # 나와 꺼진 사람은 없다
+    assert re.findall(r'<option value="(\d+)"( selected)?>', team.split('name="days"')[1]) == [
+        ("1", ""), ("7", " selected"), ("30", "")]
+    assert re.findall(r'<option value="(\d+)"( selected)?>', link.split('name="days"')[1]) == [("1", " selected"), ("7", "")]
+    assert '<input type="checkbox" name="write" value="1">' in team and "로그인과 저장도 허용" in team
+    assert "개발 슬롯처럼 로그인해야 보이는 서버에만 켠다. 켜면 받는 사람이 그 서버에 쓸 수 있다" in team
+    assert 'name="write"' not in link and 'name="to" value="link"' in link
+    assert "주소를 가진 사람은 누구나 기한까지 연다. 보기만 된다" in body
+    assert "새로 만들면 전에 보낸 링크는 열리지 않는다" in body
+
+
+def test_share_add_lists_the_new_row_first_with_its_address(run, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_OPS", "https://ops.example.test/wd")
+    me = run.login(run.alice)
+    before, now = run.journal(), time.time()
+    person = _add_share(me, to=str(run.bob), write="1", days="30")
+    team = _add_share(me, name="둘째")
+    link = _add_share(me, to="link", days="1")
+    rows = {s["id"]: s for s in _shares()}
+    assert [(rows[i]["kind"], rows[i]["can_write"]) for i in (person, team, link)] == [("person", 1), ("team", 0), ("link", 0)]
+    assert abs(rows[person]["expires"] - now - 30 * 86400) < 60
+    assert run.journal() == before                                      # 변경 일지에는 안 남는다
+    share.touch(team, now)
+    items = _main(me.get(f"/share?new={person}")[2]).split('<div class="row share">')[1:]
+    assert [re.search(r'name="id" value="(\d+)"', i).group(1) for i in items] == [str(i) for i in (person, link, team)]
+    assert "허용했다 — 이 주소를 보낸다" in items[0] and all("허용했다" not in i for i in items[1:])
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(rows[person]["expires"]))
+    assert "bob" in items[0] and stamp in items[0] and "아직 안 엶" in items[0] and "로그인과 저장 허용" in items[0]
+    assert "링크를 가진 사람" in items[1] and "로그인과 저장 허용" not in items[1]
+    assert "팀 모두" in items[2] and "아직 안 엶" not in items[2] and "둘째" in items[2]
+    assert f'value="https://ops.example.test/wd/c/alice/show/{KEY}/a/b.html"' in items[0]
+    assert f'value="https://ops.example.test/wd/s/{rows[link]["link"]}/"' in items[1]
+    for i in items:
+        assert "readonly" in i and ">복사</button>" in i and ">끄기</button>" in i
+        assert f'href="/c/alice/show/{KEY}/a/b.html"' in i              # 이름은 내 길로 연다 — 「마지막으로 연 때」를 내가 안 바꾼다
+    assert "허용했다" not in me.get("/share?new=x")[2] and me.get("/share?new=" + "9" * 40)[0] == 200
+    assert 'class="row share"' not in run.login(run.bob).get(f"/share?new={person}")[2]          # 남의 목록에는 없다
+
+
+def test_share_shows_the_person_as_name_and_login(run):
+    people_srv.rename(run.conn, run.bob, "Bob")
+    me = run.login(run.alice)
+    _add_share(me, to=str(run.bob))
+    assert "Bob(bob)" in me.get("/share")[2] and f'<option value="{run.bob}">Bob(bob)</option>' in me.get(ASK)[2]
+
+
+def test_share_writes_need_the_cookie_session_and_the_form_token(rrun):
+    me = rrun.login(rrun.alice)
+    sid = _add_share(me)
+    before = _shares()
+    bearer = {"Authorization": f"Bearer {rrun.tok_a}"}
+    nocookie = rrun.login(rrun.alice)
+    nocookie.cookie = ""
+    for path, form in (("/share/add", {**SHARE_FORM, "to": str(rrun.bob)}), ("/share/off", {"id": str(sid)})):
+        assert nocookie.req("POST", path, form, headers=bearer)[0] == 403
+        assert me.post(path, {**form, "token": "틀림"}, csrf=False)[0] == 403
+        assert me.post(path, form, csrf=False)[0] == 403
+        assert _shares() == before
+
+
+@pytest.mark.parametrize("form,why", [
+    ({"to": "link", "days": "30"}, "기한은 1일·7일"),
+    ({"to": "link", "days": "1", "write": "1"}, "쓰기를 허용할 수 없다"),
+    ({"to": ""}, "받는 사람을 골라야 한다"),
+    ({"to": "x"}, "받는 사람을 골라야 한다"),
+    ({"to": "9" * 40}, "받는 사람을 골라야 한다"),
+    ({"to": "carol"}, "받는 사람이 없거나 꺼져 있다"),
+    ({"to": "me"}, "나 자신에게는"),
+    ({"days": "2"}, "기한은 1일·7일·30일"),
+    ({"days": ""}, "기한은 1일·7일·30일"),
+    ({"key": "XYZ"}, "열쇠 꼴이 아니다"),
+    ({"path": "../x"}, "앞부분을 벗어난다"),
+    ({"path": "a/%2e%2e/x"}, "앞부분을 벗어난다"),
+    ({"path": "a\x01b"}, "제어 문자"),
+    ({"path": "a\r\n"}, "제어 문자"),
+])
+def test_share_add_refusal_keeps_the_card(run, form, why):
+    off = people_srv.add(run.conn, "carol")["id"]
+    people_srv.set_disabled(run.conn, off, True)
+    to = {"carol": str(off), "me": str(run.alice)}.get(form.get("to"))
+    sent = {**SHARE_FORM, "name": "넣은 이름", **form, **({"to": to} if to else {})}
+    code, _, text = run.login(run.alice).post("/share/add", sent)
+    assert code == 400 and why in text and _shares() == []
+    body = _main(text)
+    assert body.count('action="/share/add"') == 2 and 'name="name" value="넣은 이름"' in body
+    assert body.count(f'name="key" value="{sent["key"]}"') == 2
+    assert ("먼저 열어 본다</a>" in body) == (not {"key", "path"} & set(form))    # 꼴이 틀린 주소로는 링크를 안 낸다
+
+
+def test_share_add_refusal_keeps_chosen_values(run):
+    _, _, text = run.login(run.alice).post("/share/add", {**SHARE_FORM, "to": "", "days": "30", "write": "1"})
+    assert '<option value="30" selected>' in text and 'name="write" value="1" checked' in text
+
+
+def test_share_confirm_link_cannot_choose_for_the_owner(run):
+    """받는 사람, 기한, 쓰기는 사람이 고른다 — 링크를 만든 쪽이 주소로 미리 골라 두지 못한다."""
+    me = run.login(run.alice)
+    csrf = re.compile(r'name="token" value="[^"]*"')
+    plain, loaded = (csrf.sub("", _main(me.get(ASK + q)[2])) for q in ("", "&to=team&days=30&write=1"))
+    assert plain == loaded and " checked" not in loaded
+    assert _main(me.get(ASK + "&to=link&days=7")[2]).count('<option value="1" selected>') == 1
+
+
+@pytest.mark.parametrize("query", [
+    {"key": KEY, "path": "../x"}, {"key": KEY, "path": "../../issues"}, {"key": KEY, "path": "a\x01b"},
+    {"key": KEY, "path": "a\n"}, {"key": "zz", "path": "a"}])
+def test_share_confirm_refuses_a_bad_target(run, query):
+    code, _, text = run.login(run.alice).get("/share?" + urllib.parse.urlencode(query))
+    assert code == 400 and "/c/alice/show/" not in text and 'class="card err"' in text
+
+
+def test_share_name_is_escaped_everywhere(run):
+    me, bad = run.login(run.alice), '"><script>alert(1)</script>'
+    _, _, ask = me.get("/share?" + urllib.parse.urlencode({"key": KEY, "path": "", "name": bad}))
+    _, _, refused = me.post("/share/add", {**SHARE_FORM, "name": bad, "to": ""})
+    _add_share(me, name=bad, path='a"><script>x')
+    for text in (ask, refused, me.get("/share")[2]):
+        assert "<script" not in text and "&lt;script&gt;" in text
+
+
+def test_share_off_is_only_mine_and_kills(rrun, monkeypatch):
+    killed, real = [], relay.kill_shares
+    monkeypatch.setattr(relay, "kill_shares", lambda ids: (killed.append(list(ids)), real(ids)))
+    me, bob = rrun.login(rrun.alice), rrun.login(rrun.bob)
+    sid = _add_share(me, to=str(rrun.bob))
+    killed.clear()
+    for bad in (str(sid), "", "x", "9" * 40):
+        assert bob.post("/share/off", {"id": bad})[0] == 404
+    assert len(_shares()) == 1 and killed == []
+    code, r, _ = me.post("/share/off", {"id": str(sid)})
+    assert code == 303 and r.getheader("Location") == "/share"
+    assert _shares() == [] and killed == [[sid]]
+    assert me.post("/share/off", {"id": str(sid)})[0] == 404
+
+
+NAV = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+
+def _ticket_of(client):
+    code, r, _ = client.get(f"/c/alice/show/{KEY}/a/b.html", headers=NAV)
+    assert code == 302
+    return re.search(r"/~([0-9a-f]{32})/", r.getheader("Location")).group(1)
+
+
+def test_allowing_again_leaves_one_row_and_kills_the_old_ticket(rrun, capfd):
+    """쓰기를 보기로 낮추면 옛 쓰기 표가 그 자리에서 죽는다 — 안 죽이면 다음 확인까지 저장이 된다."""
+    me, bob = rrun.login(rrun.alice), rrun.login(rrun.bob)
+    first_id = _add_share(me, to=str(rrun.bob), write="1")
+    old = _ticket_of(bob)
+    assert relayticket.BOOK.get(old, time.time()).write is True
+    again = _add_share(me, to=str(rrun.bob), days="1")
+    assert again != first_id and [s["id"] for s in _shares()] == [again]
+    assert relayticket.BOOK.get(old, time.time()) is None
+    new = _ticket_of(bob)
+    assert relayticket.BOOK.get(new, time.time()).write is False
+    me.get(ASK)
+    log, err = _relay_log(), capfd.readouterr().err
+    assert [ln.split(" ", 1)[1] for ln in log.splitlines() if " share " in ln] == ["alice share person 표"] * 2
+    assert "POST /share/add" in err
+    for secret in (KEY, old, new):                                       # 열쇠와 표는 어느 로그에도 없다
+        assert secret not in log and secret not in err
+
+
+def test_start_share_kills_after_the_commit_and_refuses_an_open_transaction(rrun, monkeypatch):
+    fields = dict(key=KEY, path="", name="표", kind="team", to_user=None, days=7, write=False)
+    old = relay.start_share(rrun.conn, rrun.alice, **fields)
+    seen = []
+    monkeypatch.setattr(relay, "kill_shares", lambda ids: seen.append((list(ids), [s["id"] for s in _shares()])))
+    new = relay.start_share(rrun.conn, rrun.alice, **fields)
+    assert seen == [([old["id"]], [new["id"]])]                          # 끊을 때 다른 연결은 이미 새 행만 본다
+    with pytest.raises(RuntimeError, match="tx"), db.tx(rrun.conn):
+        relay.start_share(rrun.conn, rrun.alice, **fields)
+    assert [s["id"] for s in _shares()] == [new["id"]]

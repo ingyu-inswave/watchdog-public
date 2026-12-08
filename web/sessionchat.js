@@ -1947,7 +1947,7 @@ function bind(root){
     }
     var who = q1(q1(whoslot, '.tk-who'), '.n'), n = who ? String(who.textContent || '').trim() : '';
     each(root, '.tk-mn', function(x){ setText(x, n); });
-    each(root, '.tk-dn', function(x){ setText(x, n); });
+    each(root, '[data-d=sid] .tk-dn', function(x){ setText(x, n); });
     if (bar.foot && bar.menu && !bar.menu.hidden) { var ft = footText(); setText(bar.foot, ft); bar.foot.hidden = !ft; }
     stopSync();
   }
@@ -2081,8 +2081,9 @@ function bind(root){
     });
     bar.drawer.addEventListener('click', function(e){
       var t = e.target && e.target.closest ? e.target.closest('button,a') : null;
-      /* 받는 세션·글자 크기·이슈 정보 — 파일 칸(label)은 고른 뒤(change) 닫는다. 순서 바꾸기 동안(뿌리 `tk-dedit`)은 열어 둔다 */
-      if (t && !has(root, 'tk-dedit')) drawerSet(false);
+      /* 받는 세션·글자 크기·이슈 정보 — 파일 칸(label)은 고른 뒤(change) 닫는다. 순서 바꾸기 동안(뿌리 `tk-dedit`)과 그 자리에서 켜고
+         끄는 칸(`data-dkeep`, 이슈 #20125)은 열어 둔다 */
+      if (t && !has(root, 'tk-dedit') && !(t.hasAttribute && t.hasAttribute('data-dkeep'))) drawerSet(false);
     });
   }
   /* 보내기 길게 누르기(모든 폭) — 450ms(움직임 10px 넘으면 취소), 일하는 중이고 보낼 글·파일이 있을 때만 메뉴를 연다. 연 뒤

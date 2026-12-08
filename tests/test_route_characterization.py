@@ -145,6 +145,10 @@ ALLOW["GET /chat [anon]"] = ("#2348 판 2 — 채팅은 비서로", {"status": 3
 ALLOW["GET /assist/chat [anon]"] = ("#2348 판 2 — 채팅 방 화면 이사",
                                     {"status": 200, "ctype": "text/html", "marker": "관제소 · 채팅"})
 
+# ── 이슈 #20059 판 4: 보여 주는 화면 신설 — 들이기 전엔 GET·POST 다 404 였다. `POST /show/`(열쇠 주소의 몫)와 413 은 그대로다 ──
+ALLOW["GET /show [anon]"] = ("#20059 — 보여 주는 화면", {"status": 200, "ctype": "text/html", "marker": "관제소 · 보여 주는 화면"})
+ALLOW["POST /show [anon]"] = ("#20059 — 끄기는 폼 토큰", {"status": 403, "ctype": "text/html", "marker": "관제소 | 토큰 불일치"})
+
 # ── 이슈 #2348 판 3: 달력은 일정의 보기로 — 옛 `/calendar` 는 302 (`/calendar/`·`/calendar/event/…` 는 그대로) ──
 ALLOW["GET /calendar [anon]"] = ("#2348 판 3 — 달력은 일정의 보기로", {"status": 302, "location": "/plan"})
 
@@ -247,6 +251,8 @@ GET_PATHS = [
     "/issues/{id}/resv",
     # 이슈 #2406 W1 — 서비스 워커. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sw.js",
+    # 이슈 #20059 판 4 — 보여 주는 화면(정확 경로). 골든 값은 들이기 전 코드의 응답(404)이다
+    "/show",
 ]
 
 # GET 인데 헤더 토큰으로 갈리는 경로 — 토큰 있음/없음 둘 다 잰다.
@@ -308,6 +314,7 @@ POST_FORM = [
     "/memos/m1/to-issues", "/calendar/issue/new", "/calendar/event/new",
     "/calendar/event/move", "/calendar/event/e1/delete",
     "/calendar/event/e1/nope", "/", "/no-such-route",
+    "/show",                                # 이슈 #20059 판 4 — 끄기. `/show/` 는 열쇠 주소의 몫이라 404 그대로다
 ]
 
 

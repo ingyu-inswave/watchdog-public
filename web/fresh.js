@@ -46,13 +46,24 @@
     return false;
   }
   var NOVAL={hidden:1,submit:1,button:1,file:1,reset:1,image:1};
+  /* 서버가 selected 를 안 단 홑 고르기 칸에서 브라우저가 대신 고르는 보기 — 첫 고를 수 있는 것, 대신 고르지 않는 칸은 -1(이슈 #20045) */
+  function autoPick(el,op){
+    if(el.multiple||el.size>1)return -1;
+    var first=-1;
+    for(var i=0;i<op.length;i++){
+      if(op[i].defaultSelected)return -1;
+      var g=op[i].parentNode;
+      if(first<0&&!op[i].disabled&&!(g&&g.tagName==='OPTGROUP'&&g.disabled))first=i;
+    }
+    return first;
+  }
   /* 입력란에 친 것이 있는가 — 기본값(서버가 그린 값)과 다르면 친 것이다 */
   function dirty(el){
     if(!el)return false;
     var tag=String(el.tagName||'').toUpperCase();
     if(tag==='SELECT'){
-      var op=el.options||[];
-      for(var i=0;i<op.length;i++)if(!!op[i].selected!==!!op[i].defaultSelected)return true;
+      var op=el.options||[],base=autoPick(el,op);
+      for(var i=0;i<op.length;i++)if(!!op[i].selected!==(!!op[i].defaultSelected||i===base))return true;
       return false;
     }
     var type=String(el.type||'').toLowerCase();

@@ -7,7 +7,7 @@
 불변식:
 - git 을 부르지 않고 DB 에 쓰지 않는다(결정 62). 파일은 묶인 폴더가 있는지와 `.claude.json` 을 보고, 머지가 멈췄을 때만 머지 큐가
   보는 세션 등록부와 대화 기록도 읽는다. 선언은 마지막 점검이 남긴 사본이다.
-- 멈춘 머지를 세션이 고치고 있는지는 여기서 짐작하지 않는다. 머지 큐의 판정(`merge_queue.repair_map`)을 그대로 쓴다 — 5분마다 쓰는
+- 멈춘 머지를 세션이 고치는지, 저절로 풀리는지는 여기서 짐작하지 않는다. 머지 큐의 판정(`merge_queue.halt_repair`)을 쓴다 — 5분마다 쓰는
   세션 상태 파일로 재면 방금 뜬 수리 세션을 놓쳐 「사람이 봐야 한다」고 한다.
 - `judge` 는 순수 함수다 — DB 도 파일도 열지 않고 재료를 바꾸지 않는다.
 - 되는 일은 `manifest_ok` 가 아니라 `repos.spec_of` 가 명세를 내는지로 정한다(결정 59) — 사이트 설정 덮기 오류는 선언이
@@ -30,7 +30,7 @@ import tracker
 RECENT_DAYS = 30                                  # 머지 줄의 「최근 30일 n건」
 _WEIGHT = {"bad": 0, "fix": 1, "wait": 2}         # 무거운 차례(결정 35) — 같은 무게는 세션, 머지, push 순 그대로
 _STATE = {"bad": "nolaunch", "fix": "fix", "wait": "wait"}
-# 멈춘 머지를 고치는 일이 저절로 이어지는 상태(`merge_queue.repair_state` 의 키) → (지금, 그다음)
+# 멈춘 머지를 고치는 일이 저절로 이어지는 상태(`merge_queue.WAIT_FAIL_KEYS`) → (지금, 그다음)
 _REPAIR_WAIT = {
     "repairing": ("세션이 고치고 있다", "고친 요청이 통과하면 저절로 다시 돈다."),
     "repair_wait": ("고치는 세션이 다른 머지를 기다린다", "그 머지가 끝나면 관제소가 세션을 깨워 이어 고친다."),
@@ -78,55 +78,14 @@ def _tasks(key, manifest, states, when_text, ahead):
 
 
 def _repairs(conn, metas, now):
-    """멈춘 저장소 → 그 정지를 풀 수리의 상태. 정지를 건 이슈가 그 줄에 올린 실패마다 머지 큐의 판정(`merge_queue.repair_state`)을
-    보고, 기다리면 되는 것이 하나라도 있으면 그것을, 없으면 가장 새것을 낸다 — 정지 기록의 요청은 처음 실패한 것 그대로라 다시
-    올려 또 실패하면 수리 세션은 뒤 요청에 붙는다. 저절로 안 풀리는 기다림에는 `stuck` 이 붙는다(`_settle`)."""
+    """멈춘 저장소 → 그 정지를 풀 수리의 상태(`merge_queue.halt_repair`). 정지 기록이 없는 저장소는 빠진다."""
     import merge_queue
-    import merge_worker
-    halted = {k: (m or {}).get("issue") for k, m in metas.items()}
     metas = {k: m for k, m in metas.items() if m}
     if not metas:
         return {}
     rows = tracker.merge_reqs(conn)                # 새것부터. 해소·재등록·기다리는 요청을 알려면 다 있어야 한다
-    states, out = merge_queue.repair_map(conn, rows, now), {}
-    sweeps = merge_worker.held_sweeper(rows, now=now)
-    for key, m in metas.items():
-        got = [_settle(conn, m["issue"], states[r["id"]], rows, halted, sweeps(r)) for r in rows
-               if r["state"] == "failed" and r["issue_id"] == m["issue"] and r["id"] >= m["row"]
-               and merge_queue._repo_of(r) == key]
-        out[key] = next((x for x in got if x["key"] in _REPAIR_WAIT and not x.get("stuck")), None) or next(
-            (x for x in got if x["key"] in merge_queue.OPEN_FAIL_KEYS), None) or (got[0] if got else {"key": "failed"})
-    return out
-
-
-def _settle(conn, issue, rep, rows, halted, swept):
-    """머지 큐의 수리 판정(`rep`)에 「저절로 풀리나」를 더한다 — 안 풀리는 기다림에는 `stuck` 이 붙는다.
-
-    `repair_wait` 는 기다리는 머지가 승인 전이거나 그 줄이 남의 정지(`halted`: 멈춘 저장소 → 정지를 건 이슈)에 막혔을 때다.
-    `repair_held` 는 막은 세션이 답을 기다리거나 사람이 터미널에서 띄워 쉴 때, 그리고 일하는 세션이 없는데 스윕이 그 보류를 더 집지
-    않을 때다(`swept` 가 거짓, `stuck` 은 `"unswept"`). 쉬는 관제소 세션은 스윕이 멈추고 수리를 띄운다(`sessguard.clear_for_launch`).
-    수리 세션이 없거나 끝났어도(`failed`·`repair_over`) 이 이슈의 다른 세션이 일하고 있으면 고치는 중이다 — 수리 발사가 실패하면
-    머지 큐가 사람에게 이슈에서 세션을 띄우라고 한다. 세션을 못 읽으면 모르는 것이다."""
-    import merge_queue
-    import sessguard
-    if rep["key"] == "repair_wait":
-        t = next(r for r in rows if r["id"] == rep["wait"])
-        lane = merge_queue._repo_of(t)
-        return dict(rep, stuck=t["state"] == "waiting" or (
-            t["state"] != "running" and lane in halted and halted[lane] != t["issue_id"]))
-    if rep.get("unread") or rep["key"] not in ("repair_held", "repair_over", "failed"):
-        return rep
-    try:
-        live = sessguard.live_bound(conn, issue, sessguard.registry_rows())
-    except sessguard.RegistryError:
-        return {"key": "failed", "unread": True}
-    works = any(x["status"] not in ("idle", "waiting") for x in live)
-    if rep["key"] != "repair_held":
-        return {"key": "repairing"} if works else rep
-    owned = tracker.owned_bg_ids(conn)
-    if any(x["status"] == "waiting" or x["status"] == "idle" and x["bg"] not in owned for x in live):
-        return dict(rep, stuck=True)
-    return dict(rep, stuck="" if works or swept else "unswept")
+    states = merge_queue.repair_map(conn, rows, now)
+    return {key: merge_queue.halt_repair(rows, states, key, m) for key, m in metas.items()}
 
 
 def collect(conn, *, pairs=None, claude_json=None, now=None):
@@ -322,6 +281,8 @@ def _no_gate(r):
 def _repair_why(x):
     """저절로 안 풀리는 정지의 `(까닭, 사람이 먼저 할 일)` — `x` 는 `_repairs` 의 값. 할 일이 빈 글이면 실패한 까닭부터 본다."""
     k = x["key"]
+    if x.get("stuck") == "reds":
+        return "세 번 이어 실패해 더 고치지 않는다", ""
     if x.get("unread"):
         return "세션이 고치고 있는지 알 수 없다", ""
     if k == "repair_idle":
@@ -337,8 +298,8 @@ def _repair_why(x):
 
 def _merge(key, r, facts):
     """명세가 선 저장소의 머지(8.6절). 정지, 확인 불가 순이고 둘이 겹치면 둘 다 낸다."""
+    import merge_queue
     import merge_rows
-    import merge_worker
     lane, human = f"/merge#lane-{key}", "사람이 봐야 한다 · 세션은 뜬다"
     caps, out = [], []
     unc = merge_rows._unc_in(facts, key)            # 하나라도 있으면 줄 전체가 사람을 기다린다 — 고친 요청도 저절로 안 돈다
@@ -357,9 +318,7 @@ def _merge(key, r, facts):
             why = "고친 요청도 확인을 기다린다"
         elif rep is not None:
             wait = "고친 요청을 지금 시험하고 있다" if rep["state"] == "running" else "고친 요청이 차례를 기다린다"
-        elif meta["reds"] >= merge_worker.REPAIR_RED_LIMIT:
-            why = "세 번 이어 실패해 더 고치지 않는다"
-        elif (x := facts["repairs"][key])["key"] not in _REPAIR_WAIT or x.get("stuck"):
+        elif not merge_queue.self_heals(x := facts["repairs"][key]):
             why, todo = _repair_why(x)
         elif unc:
             why = "고친 요청이 와도 확인하기 전에는 돌지 않는다"

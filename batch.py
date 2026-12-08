@@ -51,6 +51,7 @@ import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이�
 import repos
 import reserve     # 장부의 기다림과 이슈 행 예약 가운데 무엇이 깨우나(이슈 #20018) — reserve 는 batch 를 모른다
 import retention  # 보관 자리 측정(이슈 #2325) — retention 은 잡 상태를 읽을 때만 batch 를 함수 안에서 부른다
+import secretary         # 상시 비서 새벽 교체(이슈 #20111)
 import secretary_ledger  # 상시 비서 판정(이슈 #20111) — 표준 라이브러리만 싣는다
 import sessguard   # 착지 때 같은 이슈 깨우기의 산 세션 판정(이슈 #1779 D2-2) — sessguard 는 batch 를 모른다
 import sessionref
@@ -225,6 +226,15 @@ CATALOG = {
         "run": "retention_measure",
         "seed": [("*", "03:50")],
     },
+    # 상시 비서 새벽 교체(이슈 #20111) — 비서에게 원장을 갱신하고 다음 세대로 넘기라는 글을 넣는다. 꺼져 있으면 원장으로 새
+    # 세대를 띄우고, 비서를 안 쓰는 관제소에서는 아무것도 안 한다. 세션 잡이 아니라 command 다 — 교체는 비서가 자기 턴에서 한다.
+    # 04:30 인 까닭: 사람이 안 쓰는 때이고 03:50 크기 재기와 개인 플러그인의 새벽 칸(04:00·04:10·매시 :20·:40)을 피한다.
+    "secretary-renew": {
+        "name": "상시 비서 교체",
+        "action": "command",
+        "run": "secretary_renew",
+        "seed": [("*", "04:30")],
+    },
     # 이슈 관리인(이슈 #914) — 판정 대기 백로그를 위임 정책 안에서 처리하는 정기 세션.
     # 평일 09·13·17시. 볼 이슈가 0건이거나 앞 회차 실행권이 열려 있으면 게이트가 접는다.
     # 실행권은 발사가 성사된 자리(발사 후 훅)에서만 연다 — `AFTER_LAUNCH` 머리말과 같은
@@ -361,6 +371,7 @@ RUNNERS = {
     "dispose_digest": disposition.run_batch,
     "dispose_sample": disposition.run_sample_batch,
     "retention_measure": retention.run_batch,
+    "secretary_renew": secretary.run_batch,
 }
 
 # 이름 → 발사해도 되나. `(통과할까, 사유)` 를 돌려준다. 게이트가 접으면 세션을 안 띄우되
@@ -1688,7 +1699,9 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=()):
             ran_merge = True
         conn.close()
     if not ok and not detached:
-        notify.emit("batch", "배치 실패", body=f'{job["name"]}: {detail}'[:400],
+        # 실패 이유는 출력 끝에 선다 — 머리부터 자르면 진행 줄만 남는다(이슈 #2379, 공개 발행이 주기 작업이 된 #20121)
+        head = f'{job["name"]}: '
+        notify.emit("batch", "배치 실패", body=(head + repo_jobs.brief(detail, max(400 - len(head), 0)))[:400],
                     url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
     if ran_merge:
         # 실행 락을 놓은 뒤 그사이 묶인 대기를 바로 띄운다 — tick(최대 10분)을 기다리지 않는다. 예외를 내지 않는다.
@@ -4904,8 +4917,8 @@ def _job_card(token, job, scheds, runs, now, saved=False, raced=False,
     pill = (ui.pill("ok", "켜짐") if job["enabled"]
             else ui.pill("idle", "꺼짐"))
     # 카탈로그에 없는 잡은 run_due 가 건너뛴다 — 화면이 그 사실을 말해야
-    # "켜짐인데 왜 안 도나"를 헤매지 않는다(리뷰 I4).
-    if (job.get("catalog_key") or "") not in CATALOG:
+    # "켜짐인데 왜 안 도나"를 헤매지 않는다(리뷰 I4). 저장소 선언 작업은 카탈로그 밖이지만 돈다(`_launch_repo`).
+    if not job.get("repo_key") and (job.get("catalog_key") or "") not in CATALOG:
         pill += ui.pill("warn", "자동 발사 안 함", ic="warning")
     kind = '<span class="bt-kind">세션 잡</span>' if is_session_job(job) else ""
     last = '<div class="bt-last"><span>아직 실행 기록이 없다</span></div>'

@@ -25,7 +25,7 @@ DAY_BRIEFING = ("day-open", "day-close")
 # 목요일 잡(주간보고)과 금요일 잡(효과 측정)은 안 뜬다. 파생이 아니라 리터럴이다.
 MONDAY = ("day-open", "day-close", "mail-draft-stale", "issue-triage", "issue-steward",
           "hold-review", "pan-wake", "dispose-digest", "dispose-sample", "mail-draft-prune",
-          "retention-measure")
+          "retention-measure", "secretary-renew")
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +158,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     runners = {name: (lambda: (True, "스텁")) for name in ("issue_triage", "hold_review", "pan_wake",
                                                                  "mail_draft_stale", "dispose_digest",
                                                                  "dispose_sample", "mail_draft_prune",
-                                                                 "retention_measure")}
+                                                                 "retention_measure", "secretary_renew")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

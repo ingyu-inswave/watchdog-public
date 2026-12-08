@@ -505,6 +505,33 @@ def test_target_ok(m, t, ok):
     assert relayproto.target_ok(m, t) is ok
 
 
+@pytest.mark.parametrize("pair", [
+    ["X(y", "1"], ["", "1"], ["bad name", "1"], ["X-A", "1\r\n 2"], ["X-A", "1\n\t2"], ["X-A", "a\0b"], ["X-A", "한글"],
+    ["X-A"], ["X-A", 1], ("X-A", "1")])
+def test_req_clean_refuses_heads_the_console_refuses(pair):
+    """서버가 넘기기 전에, 콘솔이 받은 뒤에 같은 판정을 쓴다(#20059 판 4) — 갈리면 손님이 콘솔의 거절 셈으로 주인 연결을 닫는다."""
+    assert relayproto.req_clean("GET", "/x", [["Accept", "*/*"], pair]) is False
+
+
+def test_req_clean_keeps_ordinary_requests():
+    heads = [["Accept", "a" * 60000], ["X-Tab", "a\tb"], ["X-Latin", "caf\xe9"], ["X-Empty", ""], ["!#$%&'*+.^_`|~9aZ-", "v"]]
+    assert relayproto.req_clean("GET", "/a%20b?q=%ED%95%9C&x=1", heads) is True
+    assert relayproto.req_clean("POST", "/caf\xe9", []) is True
+
+
+@pytest.mark.parametrize("m,t", [("PUT", "/x"), ("GET", "x"), ("GET", "//evil"), ("GET", "/a b"), ("GET", "/a\u00a0b"),
+                                 ("GET", "/한글"), ("GET", "/a\x00")])
+def test_req_clean_refuses_request_lines(m, t):
+    assert relayproto.req_clean(m, t, []) is False
+
+
+@pytest.mark.parametrize("body,want", [("none", None), ("length:0", 0), ("length:33554432", 33554432),
+                                       ("length:999999999999", 999999999999), ("length:1000000000000", -1),
+                                       ("length:-1", -1), ("length:x", -1), ("len:5", -1), ("", -1), (None, -1)])
+def test_body_len(body, want):
+    assert relayproto.body_len(body) == want
+
+
 # ── 흐름 조절 ──────────────────────────────────────────────
 
 def test_credit_blocks_until_window():
@@ -660,3 +687,50 @@ def test_show_private_cache_passes(path, pairs, want):
     """`/show/` 의 콘솔 응답이 `private, max-age=<0~표 수명>` 한 줄을 냈을 때만 그대로 넘긴다(이슈 #20059 판 2)."""
     got = relayproto.response_headers(pairs, path)
     assert [v for k, v in got if k.lower() == "cache-control"] == [want]
+
+
+# ── 손님 응답 머리와 공용 상수(이슈 #20059 판 4) ───────────────
+
+def test_guest_constants_and_shared_names():
+    import isolate
+    import showroute
+    assert relayproto.H_GUEST == "X-Watchdog-Relay-Guest" and relayproto.GUEST_MAX_STREAMS == 12
+    assert relayproto.SANDBOX == "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups"
+    assert isolate.csp("https://h/").startswith(relayproto.SANDBOX + "; default-src ")
+    assert showroute.STATE_SUB == relayproto.STATE_SUB == "__show/state"
+
+
+@pytest.mark.parametrize("cache", [[], ["private, max-age=60"], ["public, max-age=9", "immutable"], [relayproto.NAV_CACHE]])
+def test_ticket_response_headers_sandbox_and_guest_no_store(cache):
+    pairs = [("Content-Type", "text/html"), ("Vary", relayproto.NAV_VARY), ("Set-Cookie", "a=1"),
+             ("content-security-policy", "sandbox allow-scripts allow-same-origin")]
+    pairs += [("cache-Control", v) for v in cache]
+    own = relayproto.ticket_response_headers(pairs, "/show/k/", guest=False)          # 주인의 표 — 격리 줄만 더하고 캐시는 그대로
+    assert own == relayproto.response_headers(pairs, "/show/k/") + [["Content-Security-Policy", relayproto.SANDBOX]]
+    got = relayproto.ticket_response_headers(pairs, "/show/k/", guest=True)
+    assert [v for k, v in got if k.lower() == "cache-control"] == ["no-store"]
+    assert [v for k, v in got if k.lower() == "content-security-policy"] == [        # 콘솔이 낸 것을 안 지운다
+        "sandbox allow-scripts allow-same-origin", relayproto.SANDBOX]
+    assert "set-cookie" not in {k.lower() for k, _ in got}
+
+
+def test_guest_header_from_the_browser_is_dropped():
+    assert relayproto.request_headers([(relayproto.H_GUEST, "1"), ("x-watchdog-relay-guest", "0")]) == []
+
+
+def test_response_headers_drop_origin_wide_and_proxy_control_heads():
+    """출처 전체에 남는 보고 머리와 앞단 nginx 를 부리는 머리는 누구에게도 안 넘긴다(판 4 리뷰 I1)."""
+    bad = [("NEL", "{}"), ("Report-To", "{}"), ("reporting-endpoints", 'a="https://x/"'), ("X-Accel-Redirect", "/secret"),
+           ("x-accel-buffering", "no"), ("X-ACCEL-Expires", "60"), ("X-Accel-Anything", "1")]
+    keep = [["Content-Type", "text/html"], ["X-Accelerate", "1"]]
+    for path in ("/issues", "/show/k/", "/assets/a.css"):
+        for got in (relayproto.response_headers(bad + keep, path),
+                    relayproto.ticket_response_headers(bad + keep, path, guest=False),
+                    relayproto.ticket_response_headers(bad + keep, path, guest=True)):
+            assert [h for h in got if h[0].lower() not in ("cache-control", "content-security-policy")] == keep, path
+
+
+def test_request_headers_drop_the_guest_referer_only():
+    pairs = [("Referer", "https://h/c/bob/issues/7?q=x"), ("Accept", "*/*")]
+    assert relayproto.request_headers(pairs) == [list(p) for p in pairs]
+    assert relayproto.request_headers(pairs, guest=True) == [["Accept", "*/*"]]

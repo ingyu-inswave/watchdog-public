@@ -930,7 +930,8 @@ CREATE INDEX IF NOT EXISTS idx_session_ctl_sid ON session_ctl(sid);
 --   주소를 쥔 프로세스의 작업 폴더(폴더·파일은 빈 값). issue 는 이슈 번호를 적어 두기만 한다 — 칸 이름에 `_id` 를 안 쓰는
 --   것은 팀 올리기의 번호 바꿔 달기를 따라가지 않아서다. 30일 동안 안 연 행(`last_opened`, 없으면 `created`)은 지운다.
 --   시각은 `_now()` 꼴(로컬). pid 는 포트 행의 관제소가 아니라고 잰 리슨 pid — 바뀌면 `showreg.check_live` 가 다시 묻는다
---   (판 2 Task 11, 옛 DB 는 _MIGRATE_COLS 가 끝에 붙인다).
+--   (판 2 Task 11, 옛 DB 는 _MIGRATE_COLS 가 끝에 붙인다). sub 는 포트 행의 첫 경로와 질의(앞 `/` 뗌, 판 4) — target 이
+--   `scheme://host:port` 뿐이라 이것이 없으면 목록에서 열 때 뿌리로 간다.
 CREATE TABLE IF NOT EXISTS show (
   key TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -941,7 +942,8 @@ CREATE TABLE IF NOT EXISTS show (
   session TEXT NOT NULL DEFAULT '',
   created TEXT NOT NULL,
   last_opened TEXT NOT NULL DEFAULT '',
-  pid INTEGER NOT NULL DEFAULT 0);
+  pid INTEGER NOT NULL DEFAULT 0,
+  sub TEXT NOT NULL DEFAULT '');
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.
@@ -986,6 +988,7 @@ _MIGRATE_COLS = {
     # 사본 콘솔 거르기(이슈 #20059 판 2 Task 11) — 등록 때 잰 리슨 pid. 판 2 의 앞 회차 DB 에는 없다.
     "show": (
         ("pid", "INTEGER NOT NULL DEFAULT 0"),
+        ("sub", "TEXT NOT NULL DEFAULT ''"),          # 포트 행의 첫 경로(판 4)
     ),
     # 「머지 안 받음」(이슈 #1165 A6) — 전환 뒤 개인 콘솔의 `edge` 등록이 머지 요청을 팀 콘솔로 돌려보낸다.
     "repo": (
@@ -3235,6 +3238,8 @@ def launch_queue(conn, limit=2):
     #      `by="event"` 다(닫힘·보류는 그 함수가 거른다). 날짜 깨우기 `batch.wake_waiting_pans`(배치 잡 「판 깨우기」)는
     #      `by="date"` 다 — 기다림 판의 날짜와 이슈 행에 적은 예약(이슈 #20018)을 같은 자리가 띄운다. 판 기다림이 세운
     #      옛 보류(`pan_ledger.wait_hold_is_ours`)만 진행으로 되돌린 뒤 부른다.
+    #   ⑫ `by="daily"` 꺼진 상시 비서의 새 세대 `secretary.renew`(이슈 #20111, 배치 잡 `secretary-renew`) — `_auto_launch` 가 아니라
+    #      사람이 누르는 시작과 같은 길(`secretary.start`)로 띄운다. 비서 이슈가 없으면 만들지 않는다.
     #   세션 목록 「띄우기 ▸」(`sessionlist.handle_launch`)와 이슈 상세의 한 번 누름은 이 함수가 아니라 손 발사 길
     #   `issues._quick_launch` 를 탄다(이슈 #1487) — 문을 지나지 않는다.
     arch, arch_day = archive_visible()

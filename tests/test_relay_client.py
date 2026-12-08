@@ -766,6 +766,27 @@ def test_server_426_halts_for_good(env):
     assert fs.attempts == 1 and c.status()["state"] == "upgrade"
 
 
+def test_server_426_state_returns_after_off_and_on(env):
+    """426 으로 멈춘 채 껐다 켜면 상태와 까닭 글이 `upgrade` 로 돌아온다 — 새 연결은 걸지 않는다(이슈 #20123)."""
+    fs = env.fake_server(reject=(426, "upgrade_required", {}))
+    env.set(True)
+    c = env.start()
+    assert state_is(c, "upgrade"), c.status()
+    reason = c.status()["reason"]
+    assert reason
+    env.set(False)
+    c.wake()
+    assert state_is(c, "off"), c.status()               # 중계 스레드가 꺼짐을 실제로 본 뒤에 켠다
+    assert c.status()["reason"] == ""
+    env.set(True)
+    c.wake()
+    assert state_is(c, "upgrade"), c.status()
+    assert c.status()["reason"] == reason
+    t = c.ticks
+    assert wait_until(lambda: c.ticks >= t + 5, 5)
+    assert fs.attempts == 1 and c.status()["state"] == "upgrade"
+
+
 def test_taken_shows_holder(env):
     env.fake_server(reject=(409, "relay_taken", {"label": "노트북"}))
     env.set(True)
@@ -927,6 +948,83 @@ def test_server_close_ends_streams_and_goes_down(env):
     link.close()
     assert env.big_done.wait(5)
     assert state_is(c, "down")
+
+
+def _raw(port, path, headers, *, method="GET", body=b""):
+    """머리를 적은 그대로 보낸다(`http.client` 는 틀린 머리를 스스로 막는다) → (소켓, 응답)."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    head = f"{method} {path} HTTP/1.1\r\nHost: x\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers) + "\r\n"
+    s.sendall(head.encode("latin-1") + body)
+    resp = http.client.HTTPResponse(s, method=method)
+    resp.begin()
+    return s, resp
+
+
+def test_guest_cannot_close_the_owners_link(env):
+    """#20059 판 4 — 진짜 콘솔 연결로 잰다. 콘솔이 거절로 셀 요청을 링크·팀원·주인이 네 번씩 보내도 연결과 주인의 SSE 가 산다."""
+    from server import share
+    more = threading.Event()
+
+    class H(make_handler(env.calls, env.big_done)):
+        def do_GET(self):
+            if self.path != "/live":
+                return super().do_GET()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b"one\n")
+            more.wait(60)
+            self.wfile.write(b"two\n")
+
+    run = RelayRun()
+    key = "ab" * 16
+    doc = [("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+
+    def opened(path, headers):                        # 302 로 받는 표 주소
+        s, resp = _raw(run.port, path, headers)
+        assert resp.status == 302, path
+        s.close()
+        return resp.getheader("Location")
+    try:
+        run.grant(run.alice, run.tid_a)
+        env.url, env.token = f"http://127.0.0.1:{run.port}", run.tok_a
+        env.set(True, "alice")
+        c = env.start(env.console_srv(H))
+        assert state_is(c, "up") and wait_until(lambda: relay.HUB.get(run.alice))
+        alice, bob = (doc + [("Cookie", run.login(u).cookie)] for u in (run.alice, run.bob))
+        common = dict(key=key, path="", name="시안", days=1, now=time.time())
+        link = share.add(run.conn, run.alice, kind="link", to_user=None, write=False, **common)["link"]
+        share.add(run.conn, run.alice, kind="person", to_user=run.bob, write=True, **common)
+        ways = [(doc, opened(f"/s/{link}/", doc)), (bob, opened(f"/c/alice/show/{key}/", bob)), (alice, "/c/alice/x")]
+        conn_id = relay.HUB.get(run.alice).conn_id
+        live_s, live = _raw(run.port, "/c/alice/live", alice)
+        assert live.status == 200 and live.read1(100) == b"one\n"
+        got = {}
+        for i, (headers, path) in enumerate(ways):
+            for bad in (("X(y", "1"), ("X-A", "1\r\n 2"), ("X-A", "a\0b"), ("Content-Length", "1000000000000")):
+                for _ in range(4):
+                    s, resp = _raw(run.port, path, headers + [bad])
+                    got.setdefault((i, bad), []).append(resp.status)
+                    s.close()
+        assert c.status()["state"] == "up" and relay.HUB.get(run.alice).conn_id == conn_id, env.logs
+        assert got == {(i, bad): [413 if bad[0] == "Content-Length" else 400] * 4 for i, bad in got} and len(got) == 12
+        assert env.calls == [] and not [ln for ln in env.logs if "거절" in ln or "닫혔다" in ln]
+        for headers, path in ways:                    # 닮은 보통 요청 — 긴 머리, 그리고 쓰기 공유와 주인의 올리기
+            s, resp = _raw(run.port, path, headers + [("X-Probe", "v" * 30000)])
+            assert resp.status == 200 and b"probe=" + b"v" * 30000 in resp.read(), path
+            s.close()
+        big = b"z" * 300000
+        for headers, path in ((bob, ways[1][1] + "up"), (alice, "/c/alice/up")):
+            h = [headers[-1], ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Dest", "empty"), ("Content-Length", str(len(big)))]
+            s, resp = _raw(run.port, path, h, method="POST", body=big)
+            assert (resp.status, resp.read()) == (200, b"got 300000"), path
+            s.close()
+        more.set()
+        assert live.read() == b"two\n"                # 주인의 SSE 는 처음 그 연결 그대로다
+        live_s.close()
+    finally:
+        more.set()
+        run.close()
 
 
 # ── 콘솔 로그와 접두 ──────────────────────────────────────────

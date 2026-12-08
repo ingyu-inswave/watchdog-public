@@ -122,9 +122,11 @@ pytest 단위 테스트. 순수 함수(점검·전이·파서·payload 빌드·�
 
 ```bash
 python3 -m pytest tests/test_<바꾼 모듈>.py -q   # 관제소 디렉터리에서 — 바꾼 곳의 시험만
+python3 bin/claude-test --only precheck          # 머지 큐에 올리기 전 짧은 점검(보통 1분)
 ```
 
-**전체 시험은 머지 게이트(`bin/claude-test`)가 돈다.** 게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로
+**전체 시험은 머지 게이트(`bin/claude-test`)가 돈다.** 게이트는 짧은 점검을 먼저 돌고 지면 전체 시험 없이 빨강으로 끝난다
+(드는 시험은 그 파일의 `PRECHECK` 한 자리, 이슈 #20121). 게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로
 묶고 자리가 없으면 rc=4 로 거절한다(`fullslots.py`, [`docs/components.md`](docs/components.md)).
 
 루트 conftest 의 바깥(개인) 플러그인 경로 기본값은 빈 값이다. 핵심

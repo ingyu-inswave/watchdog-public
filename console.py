@@ -37,6 +37,7 @@ import codesend  # noqa: E402
 import commits  # noqa: E402
 import coord  # noqa: E402
 import decisions  # noqa: E402
+import desk  # noqa: E402 — 한 창 여러 칸 셸 문서·칸 모드 판정(이슈 #20088)
 import disposition  # noqa: E402 — 판 밖 위임 처분(이슈 #1963)
 import dispatch  # noqa: E402
 import docs_page  # noqa: E402
@@ -67,6 +68,7 @@ import issue_report  # noqa: E402
 import issue_report_view  # noqa: E402
 import issue_summary  # noqa: E402
 import isolate  # noqa: E402 — 격리 머리 한 벌(이슈 #20059)
+import showpage  # noqa: E402 — 「보여 주는 화면」 `/show` 목록(이슈 #20059 판 4)
 import showroute  # noqa: E402 — `/show/<열쇠>/` 등록한 폴더·서버 내기(이슈 #20059 판 2)
 import project_file  # noqa: E402
 import requirement  # noqa: E402 — 점검 기록 본문 상한(이슈 #1975)
@@ -354,6 +356,14 @@ def _page(msg, *, title=ui.BRAND, active=""):
 def _not_found(path):
     """없는 주소 404 화면(#760 G1-21) — 본문은 `ui.not_found_page`(플러그인도 같은 화면을 낸다)."""
     return ui.not_found_page(path)
+
+
+def _drop_query_key(u, key):
+    """파싱된 주소 `u` 의 질의에서 이름이 `key` 인 마디만 뺀다 — 나머지 마디는 글자 그대로(다시 인코딩하지 않는다)."""
+    if not u.query:
+        return u
+    keep = [seg for seg in u.query.split("&") if urllib.parse.unquote_plus(seg.partition("=")[0]) != key]
+    return u._replace(query="&".join(keep))
 
 
 def _app_path(path):
@@ -2804,6 +2814,9 @@ POST_ROUTES = routes.Registry([
     # 302. 사외 길에서는 끄기와 프로젝트 기본만 받는다(`repos_steps.OUTSIDE_OK`).
     *(routes.Route("POST", "exact", p, "_post_repos_step",
                    auth="field", body="form", resp="html", max_bytes=4 * 1024, name=p) for p in repos_steps.PATHS),
+    # 보여 주는 화면의 「끄기」(이슈 #20059 판 4) — 칸 `key`, 303 으로 목록. `/show/` 아래는 `showroute` 가 먼저 받으므로 쓰지 않는다.
+    routes.Route("POST", "exact", showpage.PATH, "_post_show_off",
+                 auth="field", body="form", resp="html", name=showpage.PATH),
     # 이슈의 저장소 고르기(이슈 #20028 판 2) — `Accept: application/json` 이면 JSON, 아니면 302 로 그 이슈. 사외 길에서도 받는다.
     routes.Route("POST", "pred", repo_pick.is_pick_path, "_post_issue_repo",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/issues/<id>/repo"),
@@ -3670,12 +3683,13 @@ def _pb_log(msg):
 
 def prebuild_manager(spawn=None, *, fp=None, **kw):
     """콘솔 손잡이를 꽂은 `prebuild.Manager` — `spawn` 을 안 주면 진짜 짓기 프로세스(`python3 prebuild_worker.py`, 콘솔과 같은
-    작업 디렉터리·환경)를 띄운다. 캐시 자리·DB 자리는 환경으로 따로 넘긴다 — 시험·사본 콘솔은 import 뒤에 프로세스 안에서
-    `cache.CACHE_DIR` 을 바꾸므로 물려받은 환경만으로는 짓기 프로세스가 없는 캐시 자리를 읽는다(늘 miss). 시험은 가짜
-    `spawn`·`Proc` 을 준다."""
+    작업 디렉터리·환경)를 띄운다. 캐시 자리·DB 자리·게이트 로그 자리는 환경으로 따로 넘긴다 — 시험·사본 콘솔은 import 뒤에
+    프로세스 안에서 `cache.CACHE_DIR`·`gatelog.DIR` 을 바꾸므로 물려받은 환경만으로는 짓기 프로세스가 없는 캐시 자리를
+    읽고(늘 miss) 라이브 게이트 로그를 본다(링크가 빠진다, 이슈 #20120). 시험은 가짜 `spawn`·`Proc` 을 준다."""
     proc = kw.pop("proc", None)
     if proc is None:
-        env = dict(os.environ, WATCHDOG_CACHE_DIR=cache.CACHE_DIR, WATCHDOG_TRACKER_DB=tracker.DB_PATH)
+        env = dict(os.environ, WATCHDOG_CACHE_DIR=cache.CACHE_DIR, WATCHDOG_TRACKER_DB=tracker.DB_PATH,
+                   WATCHDOG_GATE_LOG_DIR=gatelog.DIR)
         proc = prebuild.Proc(spawn or prebuild.spawner([sys.executable, PREBUILD_WORKER], env=env),
                              prebuild_worker.fingerprint() if fp is None else fp, log=_pb_log)
     return prebuild.Manager(
@@ -3797,11 +3811,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in out:
             self.send_header(k, v)
+        self.end_headers()
+        self._write_body(data)
+
+    def _write_body(self, data):
+        """본문 한 덩이를 쓴다. 받는 쪽이 떠났으면 같은 연결에 500 을 덧쓰지 않게 닫고 `ClientGone` 으로 올린다(이슈 #20014).
+        머리 쓰기는 `end_headers` 가 같은 일을 한다."""
         try:
-            self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError) as e:
-            # 받는 쪽이 떠났다 — 같은 연결에 500 을 덧쓰지 않게 닫고 `ClientGone` 으로 올린다(이슈 #20014)
             self.close_connection = True
             raise ClientGone(str(e)) from e
 
@@ -3855,7 +3873,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (ClientGone, BrokenPipeError, ConnectionResetError):
             # 받는 쪽이 끊었다(브라우저는 구간 요청을 흔히 끊는다) — `_send_media_file` 과 같이 조용히 닫는다(이슈 #20014)
             self.close_connection = True
         return code
@@ -3921,8 +3939,22 @@ class Handler(BaseHTTPRequestHandler):
         (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다.
         사외 길 요청이면 관제소 절대 주소도 사외 주소로 바꾼다(`config.outside_rewrite_url`, 사외 링크 설계 3.1)."""
         if keyword.lower() == "location":
-            value = config.outside_rewrite_url(ui.addr(self._forward_location(value)))
+            value = config.outside_rewrite_url(ui.addr(self._slot_location(self._forward_location(value))))
         super().send_header(keyword, value)
+
+    def _slot_location(self, value):
+        """칸 모드 요청(`wdslot=1`, 이슈 #20088)의 리다이렉트면 콘솔 앱 경로 `Location` 에 `wdslot=1` 을 잇는다(`_redirect` 의
+        `chrome=0` 잇기와 같은 꼴, 조각 `#…` 은 뒤에 그대로). POST 302 는 라우트마다 이 머리를 직접 쓰므로 `_redirect` 가
+        아니라 여기 한 자리다 — 빠지면 칸 안 폼 제출의 착지가 크롬 켬으로 서 칸 안에 레일이 한 겹 더 선다."""
+        if (not ui.slot_on() or getattr(self, "_resp_code", None) not in self._REDIRECTS
+                or not isinstance(value, str) or not value.startswith("/") or value.startswith("//")):
+            return value
+        parts = urllib.parse.urlsplit(value)
+        mark = f"{ui.SLOT_PARAM}=1"
+        if mark in parts.query.split("&"):
+            return value
+        query = f"{parts.query}&{mark}" if parts.query else mark
+        return urllib.parse.urlunsplit(parts._replace(query=query))
 
     _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -3958,7 +3990,8 @@ class Handler(BaseHTTPRequestHandler):
     def _redirect(self, loc):
         """302 한 건 — Location 과 감사 로그까지. do_GET 은 끝이 `_send` 라 302 를
         낼 공용 자리가 없어, 직접 쓰고 나가는 갈래가 이 줄을 부른다(이슈 #835).
-        패널 안의 요청(`chrome=0`)이면 Location 에도 그 표시를 잇는다."""
+        패널 안의 요청(`chrome=0`)이면 Location 에도 그 표시를 잇는다. 칸 모드(`wdslot=1`)는 `send_header` 의
+        `_slot_location` 이 GET·POST 302 모두에 잇는다(이슈 #20088)."""
         if not ui.chrome_on():
             parts = urllib.parse.urlsplit(loc)
             if "chrome=0" not in parts.query.split("&"):
@@ -4088,6 +4121,22 @@ class Handler(BaseHTTPRequestHandler):
         config.set_request_base(prefix, tlsserve.relay_origin(self), tlsserve.relay_ticket(self))
         _REQ.via = "relay" if prefix is not None else ""    # `_log` 의 ` via=relay` 꼬리 — 출처 주소가 아니라 이 판정 하나로
 
+    def _guest_refused(self, method):
+        """손님(이슈 #20059 판 4)의 요청이 표가 든 `/show/<열쇠>/…` 가 아니면 글 없는 404 로 답하고 True.
+
+        막을 주소를 세지 않고 열 주소 하나를 잰다 — 새 라우트(정확 경로 `/show` 포함)는 저절로 막힌다. `do_GET`·`do_POST` 가
+        라우트 표·413 판정·본문 읽기·봉한 번호 넘김보다 먼저 부른다. 표까지 보는 까닭은 예외 화면이다 — `_send_bytes` 의 접기는
+        표가 있을 때만 서서, 표 없는 손님을 들이면 쓰기 토큰을 품은 콘솔 화면이 나갈 수 있다. 경로는 풀지 않은 글자 그대로
+        잰다(`showroute.split`). 로그에는 주소를 적지 않는다 — 꼴이 틀린 주소에도 열쇠나 표가 들 수 있다."""
+        if not tlsserve.relay_guest_malformed(self):     # 꼴이 틀린 손님 머리는 주인도 손님도 아니다 — 어느 주소든 거절한다
+            if not tlsserve.relay_guest(self):
+                return False
+            if config.request_ticket() and showroute.split(self.path.partition("?")[0]) is not None:
+                return False
+        _log(method, "/<guest>", bool(self.headers.get("X-Watchdog-Token")), 404)
+        self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+        return True
+
     def _target_key(self, path):
         """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 크롬)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3)."""
         return path, (config.base_path() if config.request_is_relay() else None), ui.chrome_on()
@@ -4099,7 +4148,11 @@ class Handler(BaseHTTPRequestHandler):
         앞선 요청이 그린 본문이 가리키는 주소다. 직접 그리기의 예외는 그대로 올린다(라우트가 실패 화면으로 접는다)."""
         key = self._target_key(u.path)
         mgr = _PREBUILD
-        if mgr is None or u.query or self.command != "GET":
+        # 칸 모드(`wdslot=1`, 이슈 #20088)는 미리 짓지 않는다 — 열쇠에 칸 모드가 없어 저장소의 크롬 켬 판을 내 버린다.
+        # 들머리가 `wdslot` 을 질의에서 떼어 내므로(`_drop_query_key`) 맨 주소의 칸 요청은 `u.query` 가 빈다 — 이 줄이 막는다.
+        # 열쇠를 늘리지 않는 대신이다(칸 모드 판 짓기는 판 3). 첫 진입 부트(`deskboot.js`)를 실을 요청도 같다 — 저장소 판엔
+        # 그 스크립트가 없어, 미리 지은 대상(`/`·`/issues`·`/merge`·상세)으로 처음 들어온 데스크톱이 셸로 갈아타지 못한다.
+        if mgr is None or u.query or self.command != "GET" or ui.slot_on() or ui.desk_boot_on():
             return render_target(key, target_ctx(key, agents=agents), q)
         ctx, state, gen = _pb_ctx(key, agents)
         mode = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
@@ -4119,13 +4172,16 @@ class Handler(BaseHTTPRequestHandler):
         # 화면 신선도 번호는 요청 들머리에서 잡는다(이슈 #20004 설계 2.3) — 그린 뒤에 재면 그리는 사이의 쓰기를 놓친다.
         changes.begin()
         try:
-            self._do_get()
+            if not self._guest_refused("GET"):
+                self._do_get()
         finally:
             config.set_request_base(None)
             _REQ.via = _REQ.nav = _REQ.move = ""
             auth.clear()
             changes.end()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
+            ui.set_slot(False)           # 칸 모드·첫 진입 부트도 같은 까닭으로 지운다(이슈 #20088)
+            ui.set_desk_boot(False)
 
     def _do_get(self):
         _REQ.ua = self.headers.get("User-Agent", "")
@@ -4141,11 +4197,43 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(u.query)
             # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.
             ui.set_chrome((q.get("chrome") or [""])[0] != "0")
+            # 칸 모드(이슈 #20088) — `wdslot=1` 만 켠다. 첫 진입 부트는 아래 셸 판정이 정한다. 둘 다 요청마다 덮어쓴다.
+            ui.set_slot((q.get(ui.SLOT_PARAM) or [""])[0] == "1")
+            ui.set_desk_boot(False)
+            # 한 창 여러 칸 셸 문서(이슈 #20088) — 사외 접두 묶기(do_GET) 뒤, 라우트·미리 짓기 앞. 바깥에서 연 `/` 의 첫 화면
+            # 302 는 먼저 보낸다 — 따라온 문서 이동이 그 화면 주소로 셸을 받는다.
+            app = _app_path(u.path)
+            relay = config.request_is_relay()
+            home_hop = (u.path == "/" and (u.query == HOME_OPEN or (not u.query and entry))
+                        and ui.home_path() != "/")
+            if not home_hop:
+                if desk.wants_shell(self.command, app, q, self.headers, relay):
+                    target = app + ("?" + u.query if u.query else "")
+                    self._send_bytes(200, desk.render_shell(target, stamp=changes.stamp()).encode(),
+                                     "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+                    return
+                ui.set_desk_boot(desk.boot_wanted(self.command, app, q, self.headers, relay))
+            # 셸 질의 둘(칸 `wdslot`, 셸 아님 `desk`)은 위 판정만 읽고 라우트에 닿지 않는다 — 「질의가 비었나」·질의 키 집합으로
+            # 보기를 가르는 라우트(맨 `/issues` 의 차례별)와 #20060 미리 짓기(`u.query` 빈 주소만)가 그 질의 없는 주소와 같은 화면을
+            # 내고, `/confirm`·`/op` 의 매개변수에도 섞이지 않는다. 남은 마디는 글자 그대로다. 둘 다 바깥에서 연 첫 화면이 아니다
+            # (떼기 전처럼 `/` 첫 화면 302 를 타지 않는다).
+            bare = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
+            if bare.query != u.query:
+                u = bare
+                q = urllib.parse.parse_qs(u.query)
+                entry = False
             # added: 빠른등록 302 가 싣는 방금 담긴 이슈 id(토스트용). 숫자만
             # 통과시킨다 — 임의 문자열이 토스트로 화면에 오르면 안 된다.
             added_raw = (q.get("added") or [""])[0]
             added = int(added_raw) if added_raw.isdecimal() else None
             # renamed(붙이기 302 가 싣는 '이름은 못 고쳤다' 표식, 이슈 #378)는 상세 그리기(`_draw_target`)가 같은 폭으로 푼다.
+            if u.path.startswith(showroute.PREFIX):
+                # 세션이 등록한 폴더·파일·서버(이슈 #20059 판 2, 설계 4.2) — 응답·격리 머리는 showroute 가 전부 낸다. `_do_post` 와
+                # 같이 표보다 앞이다: 손님에게 열린 주소라(판 4) 플러그인 행이 이 접두를 받아 대신 답하지 못하게 한다
+                scode = showroute.handle(self, "GET", u, 0)
+                _log("GET", "/show/<key>/", bool(self.headers.get("X-Watchdog-Token")), scode)
+                return
             route = GET_ROUTES.resolve("GET", u.path)
             if route is not None:
                 # 표가 받은 라우트(이슈 #737). 핸들러가 직접 응답했으면 None,
@@ -4195,6 +4283,10 @@ class Handler(BaseHTTPRequestHandler):
                 # 저장소(이슈 #20028) — 등록된 저장소에서 무엇이 되고 안 되면 왜인가. 읽기만 하고 git 을 안 부른다. 판정 실패는
                 # `render_page` 가 화면 안에서 말한다
                 code, body = 200, repos_page.render_page(auth.page_token(), q)
+            elif u.path == showpage.PATH:
+                # 보여 주는 화면(이슈 #20059 판 4) — 정확 경로만이다. `/show/` 아래는 위에서 `showroute` 가 받고, 손님은
+                # `_guest_refused` 가 먼저 끊는다. 목록을 못 읽으면 `render_page` 가 화면 안에서 말한다
+                code, body = 200, showpage.render_page(auth.page_token())
             elif u.path == dashboard_page.PATH:
                 # 대시보드(이슈 #2386) — 셸과 뼈대. 본문은 아래 갈래가 다시 세서 낸다(`data-frag`)
                 try:
@@ -5107,11 +5199,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(r.code, data, r.ctype, (("X-Content-Type-Options", "nosniff"),) + tuple(r.headers))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), r.code)
                 return
-            elif u.path.startswith(showroute.PREFIX):
-                # 세션이 등록한 폴더·파일·서버(이슈 #20059 판 2, 설계 4.2) — 응답·격리 머리는 showroute 가 전부 낸다
-                scode = showroute.handle(self, "GET", u, 0)
-                _log("GET", "/show/<key>/", bool(self.headers.get("X-Watchdog-Token")), scode)
-                return
             elif u.path.startswith("/screen/") and config.request_ticket():
                 # 사외 화면 미리보기(이슈 #20059 판 1, 설계서 4.5) — 표로 온 사외 요청에만 있는 주소다. 사내는 8100 그대로라
                 # 표가 없으면 아래 「없는 주소」로 떨어진다.
@@ -5396,7 +5483,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 흩어진 설정 모음(이슈 #189 3항) — 판정은 각 주인 화면,
                 # 저장 폼은 여기에도 있다(settings_page 머리말이 SOT).
                 try:
-                    code, body = 200, settings_page.render_page(auth.page_token())
+                    code, body = 200, settings_page.render_page(
+                        auth.page_token(), desk_on=desk.settings_row(self.headers, config.request_is_relay()))
                 except Exception as e:
                     code, body = 200, _page(f"설정 조회 실패: {e}",
                                             title="설정", active="/settings")
@@ -5847,7 +5935,7 @@ class Handler(BaseHTTPRequestHandler):
                                   " — 저장되지 않았다")
             return
         code, text = issues.handle_secretary_ledger_api(
-            iid, data.decode("utf-8", "replace"))
+            iid, data.decode("utf-8", "replace"), day=urllib.parse.parse_qs(u.query).get("day") == ["1"])
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
@@ -6718,6 +6806,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send(code, repos_steps.render_page(obj))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _post_show_off(self, u, length):
+        """POST /show — 「보여 주는 화면」의 끄기(이슈 #20059 판 4). 토큰은 본문 필드라 여기서 잰다. 열쇠도 본문으로만 와서 로그에 안
+        남는다. 이미 꺼진 열쇠도 303 으로 목록에 돌려보낸다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send(code, _page("토큰 불일치", active=showpage.PATH))
+        else:
+            showpage.handle_off(form)
+            code = 303
+            self.send_response(303)
+            self.send_header("Location", showpage.PATH)
+            self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_issue_repo(self, u, length):
         """POST /issues/<id>/repo — 이슈의 저장소를 바꾼다(이슈 #20028). 토큰은 본문 필드라 여기서 잰다. 「안 고름」이 빈 값이라 폼을 빈
         값까지 읽는다."""
@@ -7009,8 +7113,9 @@ class Handler(BaseHTTPRequestHandler):
         self._bind_relay_base()
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         try:
-            self._forward_sealed()
-            self._do_post()
+            if not self._guest_refused("POST"):
+                self._forward_sealed()
+                self._do_post()
         finally:
             config.set_request_base(None)
             _REQ.via = ""
@@ -7018,6 +7123,7 @@ class Handler(BaseHTTPRequestHandler):
             auth.clear()
             tracker.clear_src()
             ui.set_request_path(None)
+            ui.set_slot(False)
             teamsync.wake()     # 요청 하나 = 쓰기 몇 줄 — 보낼 칸 줄이 생겼으면 곧바로 보낸다(이슈 #2294 판 C)
 
     def _forward_sealed(self):
@@ -7048,17 +7154,29 @@ class Handler(BaseHTTPRequestHandler):
     def end_headers(self):
         """넘긴 요청(`_forward_sealed`)이면 어느 응답 갈래든 `sealfwd.FORWARD_HEADER` 를 싣는다 — 갈래마다 짜면 새
         갈래가 잊는다(`do_POST` 의 출처 심기와 같은 까닭). 거절한 응답(400 이상 — 토큰이 틀린 403 등)에는 싣지 않는다 —
-        넘김 판정은 토큰 검사 앞이라, 실으면 인증 없는 요청이 봉한 번호의 대응을 알아낸다."""
+        넘김 판정은 토큰 검사 앞이라, 실으면 인증 없는 요청이 봉한 번호의 대응을 알아낸다.
+
+        머리를 쓰다 받는 쪽이 떠난 것을 알면 `ClientGone` 으로 올린다 — 302 처럼 `_send_bytes` 없이 머리만 쓰는 갈래가
+        많아 갈래마다 잡지 않고 여기서 이름을 붙인다(이슈 #20067)."""
         fwd = getattr(_REQ, "forwarded", "")
         if fwd and (getattr(self, "_resp_code", None) or 0) < 400:
             self.send_header(sealfwd.FORWARD_HEADER, fwd)
-        super().end_headers()
+        try:
+            super().end_headers()
+        except (BrokenPipeError, ConnectionResetError) as e:
+            self.close_connection = True
+            raise ClientGone(str(e)) from e
 
     def _do_post(self):
         try:
             u = urllib.parse.urlparse(self.path)
             ui.set_request_path(_app_path(u.path))   # do_GET 과 같다 — POST 가 그리는 화면도 같은 표식
             ui.set_chrome((urllib.parse.parse_qs(u.query).get("chrome") or [""])[0] != "0")
+            # 칸 모드(이슈 #20088) — 칸 안 폼은 action 에 `wdslot=1` 을 싣는다(`web/slot.js`). 결과 화면과 302 착지가 칸 모드로 선다.
+            ui.set_slot((urllib.parse.parse_qs(u.query).get(ui.SLOT_PARAM) or [""])[0] == "1")
+            ui.set_desk_boot(False)
+            # GET 과 같다 — 라우트(`/op` 의 질의 합치기 등)는 셸 질의 둘(`wdslot`·`desk`)을 못 본다
+            u = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
             limit = post_max_bytes(u.path, self.headers.get("Content-Type", ""))
             length, too_big = parse_post_length(self.headers.get("Content-Length"), limit)
             if too_big:
@@ -7461,7 +7579,7 @@ class Handler(BaseHTTPRequestHandler):
                             self.send_header("Content-Length", str(len(warn)))
                         self.end_headers()
                         if warn:
-                            self.wfile.write(warn)
+                            self._write_body(warn)
                         _log("POST", self.path,
                              bool(self.headers.get("X-Watchdog-Token")), 302)
                         return

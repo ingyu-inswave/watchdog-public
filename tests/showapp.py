@@ -4,6 +4,7 @@
 `release` 를 기다렸다가 둘째 사건을 보낸다), 캐시 머리가 다른 CSS·그림을 낸다. 받은 요청은 `requests` 에
 (메서드, 경로, 머리 dict) 로 쌓인다.
 """
+import gzip
 import http.cookies
 import http.server
 import json
@@ -80,11 +81,16 @@ class ShowApp:
                                      (("Cache-Control", "max-age=999999"),))
                 if p == "/app/i.png":
                     return self._out(200, b"\x89PNG-fixture", "image/png", (("Cache-Control", "no-cache"),))
+                if p == "/app/c.png":
+                    return self._out(200, b"PNG-cached", "image/png", (("Cache-Control", "max-age=60"),))
+                if p == "/app/z.js":
+                    return self._out(200, gzip.compress(b"1;", mtime=0), "text/javascript",
+                                     (("Cache-Control", "max-age=60"), ("Content-Encoding", "gzip")))
                 return self._out(404, b"nope")
 
             def do_HEAD(self):
                 self._record()
-                return self._out(200, b"x" * 10, "text/plain")
+                return self._out(200, b"x" * 10, "text/plain", (("Cache-Control", "max-age=60"),))
 
             def do_POST(self):
                 self._record()

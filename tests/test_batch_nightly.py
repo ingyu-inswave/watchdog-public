@@ -70,10 +70,12 @@ DISPOSE_DIGEST = ("dispose-digest",)
 DISPOSE_SAMPLE = ("dispose-sample",)
 # 보관 자리 크기 재기(이슈 #2325) — 보관 정책 대장의 자리를 재는 command 잡. 매일 03:50.
 RETENTION_MEASURE = ("retention-measure",)
+# 상시 비서 교체(이슈 #20111) — 비서에게 세대를 넘기라고 시키는 command 잡. 매일 04:30.
+SECRETARY_RENEW = ("secretary-renew",)
 # 월요일 밤에 차례가 오는 핵심 잡 — 평일 잡 전부, 월요일 잡(보류 재고·위임 처분 표본 대조), 매일 잡(판 깨우기·위임 처분
-# 요약·보관 자리 크기 재기). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
+# 요약·보관 자리 크기 재기·상시 비서 교체). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
 MONDAY = ("issue-triage", "issue-steward", "hold-review", "pan-wake", "dispose-digest", "dispose-sample",
-          "retention-measure")
+          "retention-measure", "secretary-renew")
 
 
 # ── ① 철수(#742) ────────────────────────────────────────────────────────
@@ -203,10 +205,10 @@ def test_ensure_catalog_jobs_plants_missing_keys_on_an_already_seeded_db():
     added = batch.ensure_catalog_jobs(conn, FRI_EARLY)
 
     assert sorted(added) == sorted(ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE)
+                          + RETENTION_MEASURE + SECRETARY_RENEW)
     keys = {(j.get("catalog_key") or "") for j in tracker.batch_jobs(conn)}
     assert set(EFFECT + ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE) <= keys
+                          + RETENTION_MEASURE + SECRETARY_RENEW) <= keys
     assert not keys & set(RETIRED), "걷어낸 키가 잡으로 심겼다"
     conn.close()
 
@@ -428,7 +430,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     같은 그물은 그 플러그인 tests 에 있다."""
     runners = {name: (lambda: (True, "스텁")) for name in (
         "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_sample",
-        "retention_measure")}
+        "retention_measure", "secretary_renew")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

@@ -2,13 +2,13 @@
 
 큐 2015(#2245 판 2)는 브랜치가 base 를 이미 담아 게이트가 통째로 생략됐다(`merge_worker.base_is_merged`). 등록 초록
 문구는 pytest 뿐이었고, 그 트리에 든 pubgate 고객사 적중 2건이 main 에 들어가 다음 행의 게이트가 빨강으로 큐를 세웠다.
-그래서 선언(`[gate.skip_check]`)이 있는 저장소는 생략 갈래에서도 그 짧은 점검(claude 는 pubgate 레인)만은 큐가 직접 돈다.
+그래서 선언(`[gate.skip_check]`)이 있는 저장소는 생략 갈래에서도 그 짧은 점검(관제소는 발행 게이트와 짧은 점검 시험, #20121)만은 큐가 직접 돈다.
 
 합격선: base 를 담은 브랜치를 pytest 만 잰 초록으로 등록해도 점검이 적중하면 큐가 머지하지 않고 빨강으로 세운다.
 적중이 없으면 지금처럼 (게이트 없이) 머지한다.
 
 점검 명령은 가짜다 — 머지될 트리에 표지 낱말 `CUSTX` 가 있으면 `pubgate : 실패` 와 적중 줄을 찍고 1 로 끝난다.
-진짜 `claude-test --only pubgate` 의 출력 꼴은 `test_claude_test_gate.py` 가 지킨다.
+진짜 `claude-test --only precheck` 의 출력 꼴은 `test_claude_test_gate.py` 가 지킨다.
 """
 import os
 import subprocess
@@ -209,3 +209,21 @@ def test_check_exit_zero_without_marks_is_red(conn, tmp_path, monkeypatch, no_fu
     assert not ok and verdict == "gate_red", (summary, verdict)
     assert "pubgate : 실행됨" in tracker.merge_req(conn, rid)["detail"]
     assert _sh(r, "rev-parse", "main") == main_before
+
+
+def test_red_check_names_hits_and_failed_tests_and_runs_at_low_priority(conn, tmp_path, monkeypatch, no_full_gate):
+    """짧은 점검에는 시험도 든다(이슈 #20121) — 적중이 많아도 진 시험 이름이 사유에서 밀리지 않고, 게이트처럼 낮은
+    우선순위로 돈다."""
+    _make(tmp_path, monkeypatch, "clean\n")
+    out = ("".join(f"[claude-test] pubgate 적중 · customer · a.py:{i}\n" for i in range(9))
+           + "[claude-test] 짧은점검 진 테스트 · FAILED tests/test_keys.py::t - x\n[claude-test] 판정 : RED\n")
+    seen = []
+
+    def fake(argv, cwd, env, timeout):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout=out, stderr="")
+    monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake)
+    monkeypatch.setattr(merge_worker, "_low_prio_prefix", lambda: ["낮게"])
+    ok, summary = merge_worker.run_skip_check(config.merge_repo("claude"), "feature")[:2]
+    assert not ok and "tests/test_keys.py::t" in summary and summary.count("적중") == merge_worker.SKIP_CHECK_HITS_MAX
+    assert seen[0][0] == "낮게"

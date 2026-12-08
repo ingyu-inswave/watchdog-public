@@ -10,7 +10,8 @@
   로컬 게이트는 `merge_worker._low_prio_prefix` 가 사용자 매니저의 `esqgate.slice` 아래 scope 로 띄우므로 그 slice 의
   cgroup 이 곧 게이트 몫이다(머지 워커 유닛 `merge-worker.service` 는 timer tick 이라 게이트 동안 죽어 있다 — 독립 리뷰
   2026-11-16 실측). 저장소별 레인이 로컬 게이트를 동시에 돌리면(claude 게이트 + edge 로컬 폴백) **두 게이트의 합**이다 —
-  그래서 같은 장비의 로컬 게이트는 같은 게이트 몫을 보인다.
+  그래서 같은 장비의 로컬 게이트는 같은 게이트 몫을 보인다. 공개 발행의 시험(3시간마다, 이슈 #20121)도 같은 slice 라
+  게이트와 겹친 동안에는 함께 더해진다.
   원격 게이트는 remote-run 실행 관리자에 `ls` 를 보내 `merge #<요청번호>` 라벨의 실행을 찾고, 그 실행 유닛
   (`remote-run-<실행 id>.service`)의 cgroup `cpu.stat` 을 일반 ssh 로 읽는다(cgroup 파일은 누구나 읽는다 — lg타워
   실측 2026-11-16). `gate_pct` 는 두 수집 사이 `usage_usec` 의 차이라 첫 수집에는 없다.

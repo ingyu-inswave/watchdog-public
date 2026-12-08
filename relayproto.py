@@ -401,15 +401,22 @@ DROP_SOURCE_ADDR_HEADER = "x-real-ip"
 REQ_DROP = {"cookie", "authorization", "forwarded", DROP_SOURCE_ADDR_HEADER, "host", "connection", "keep-alive",
             "te", "upgrade", "transfer-encoding"}
 REQ_DROP_PREFIX = ("proxy-", "x-forwarded-", "x-watchdog-relay-")
+# 보고 머리 셋(`nel`·`report-to`·`reporting-endpoints`)은 응답 하나가 아니라 **출처 전체**에 남는다 — 포털과 모든 사람의 콘솔이 한
+# 출처라, 한 콘솔이 심으면 그 브라우저가 나중에 연 남의 주소(표가 든 주소까지)를 그 콘솔이 고른 곳에 보고한다. `x-accel-*` 는 앞단
+# nginx 를 부린다 — `X-Accel-Redirect` 면 nginx 가 응답을 통째로 갈아 서버가 붙인 격리 줄이 사라진다. 예외(`-buffering`)도 두지
+# 않는다: 콘솔은 안 내고 nginx 는 `proxy_buffering off` 다.
 RESP_DROP = {"set-cookie", "service-worker-allowed", "clear-site-data", "strict-transport-security",
-             "alt-svc", "connection", "keep-alive", "transfer-encoding"}
+             "alt-svc", "connection", "keep-alive", "transfer-encoding", "nel", "report-to", "reporting-endpoints"}
+RESP_DROP_PREFIX = ("x-accel-",)
 
 
-def request_headers(pairs):
-    """브라우저 요청 머리 → 콘솔로 넘길 머리(포털 쿠키·인증·hop-by-hop·중계 머리를 지운다)."""
+def request_headers(pairs, *, guest=False):
+    """브라우저 요청 머리 → 콘솔로 넘길 머리(포털 쿠키·인증·hop-by-hop·중계 머리를 지운다). `guest`(공유로 온 손님, 이슈 #20059
+    판 4)면 `Referer` 도 지운다 — 손님이 자기 콘솔에서 눌러 왔으면 그 화면 주소와 질의가 든다."""
     hop = {t.strip().lower() for k, v in pairs if k.lower() == "connection" for t in v.split(",")}
     return [[k, v] for k, v in pairs
-            if (lk := k.lower()) not in REQ_DROP and lk not in hop and not lk.startswith(REQ_DROP_PREFIX)]
+            if (lk := k.lower()) not in REQ_DROP and lk not in hop and not lk.startswith(REQ_DROP_PREFIX)
+            and not (guest and lk == "referer")]
 
 
 def _nav_page(pairs):
@@ -442,10 +449,23 @@ def response_headers(pairs, app_path):
     3.5)은 `Vary` 의 `Sec-Fetch-Mode`·`Sec-Fetch-Dest` 가 막는다(스크립트의 `fetch` 는 그 값을 꾸밀 수 없다).
     다른 하나(이슈 #20059 판 2): `/show/` 의 응답이 `private, max-age=<0~표 수명>` 한 줄이면 그대로 넘긴다 — 주인 브라우저만 쓰는
     사설 캐시라 격리 자원이 매번 다시 오지 않게."""
-    out = [[k, v] for k, v in pairs if k.lower() not in RESP_DROP]
+    out = [[k, v] for k, v in pairs if (lk := k.lower()) not in RESP_DROP and not lk.startswith(RESP_DROP_PREFIX)]
     if not app_path.startswith("/assets/") and not _nav_page(out) and not _show_private_cache(out, app_path):
         out = [p for p in out if p[0].lower() != "cache-control"] + [["Cache-Control", "no-store"]]
     return out
+
+
+def ticket_response_headers(pairs, app_path, *, guest):
+    """표 주소로 온 요청에 넘길 응답 머리 — `response_headers` 결과에 격리 줄(`SANDBOX`)을 더한다(이슈 #20059 판 4).
+
+    **주인의 표에도 붙인다.** 표 주소는 쿠키 없이 열려 남의 화면에 틀로 뜰 수 있고, 보는 사람은 그 콘솔을 믿지 않는다 — 고친 콘솔이
+    CSP 를 빼먹으면 보는 사람의 출처(포털과 자기 콘솔)에서 스크립트가 돈다. 콘솔이 낸 CSP 는 안 지운다 — 브라우저는 여러 줄을 모두
+    지켜, 한 줄을 더하면 좁아지기만 한다. 격리 경로 넷이 내는 `sandbox` 는 이 줄과 같거나 더 좁아 주인이 잃는 것은 없다.
+    `guest`(공유로 온 사람)면 `Cache-Control` 이 언제나 `no-store` 다 — 주인의 사설 캐시 규칙은 그대로다."""
+    out = response_headers(pairs, app_path)
+    if guest:
+        out = [p for p in out if p[0].lower() != "cache-control"] + [["Cache-Control", "no-store"]]
+    return out + [["Content-Security-Policy", SANDBOX]]
 
 
 def target_ok(method, target):
@@ -455,6 +475,45 @@ def target_ok(method, target):
     if not isinstance(target, str) or not target.startswith("/") or target.startswith("//"):
         return False
     return not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in target)
+
+
+_BODY_RE = re.compile(r"length:(\d{1,12})")
+_HDR_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def req_clean(method, target, headers):
+    """요청줄·머리로 그대로 쓸 수 있나 — `target_ok` 에 더해 공백(요청줄을 깬다)과 latin-1 밖 글자, 머리 이름·값 꼴.
+
+    콘솔(`relay_client.verify_req`)과 서버(`server/relay.py` `_pass`)가 **같은 이 함수**를 부른다. 콘솔은 어긋난 요청을 한 연결에서 세 번
+    받으면 연결을 닫으므로, 서버가 이보다 넓게 넘기면 로그인 없는 손님이 주인의 연결을 끊는다(이슈 #20059 판 4). 여기를 좁히면 옛
+    서버가 넘긴 요청을 새 콘솔이 세고, 넓히면 새 서버가 넘긴 요청을 옛 콘솔이 센다."""
+    if not target_ok(method, target):
+        return False
+    if any(c.isspace() for c in target):
+        return False
+    try:
+        target.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    for h in headers:
+        if not (isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h)):
+            return False
+        k, v = h
+        if not _HDR_NAME_RE.fullmatch(k) or any(c in v for c in "\r\n\0"):
+            return False
+        try:
+            v.encode("latin-1")
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
+def body_len(body):
+    """서명된 `body` 글 → `None`(본문 없음) · 길이 · `-1`(꼴이 틀림 — 12자리를 넘는 길이 포함). `req_clean` 처럼 양쪽이 함께 쓴다."""
+    if body == "none":
+        return None
+    m = _BODY_RE.fullmatch(body) if isinstance(body, str) else None
+    return int(m.group(1)) if m else -1
 
 
 # ── 격리 경로와 표 주소(이슈 #20059 판 1) ───────────────────────
@@ -467,6 +526,14 @@ TICKET_MAX_STREAMS = 24        # 연결 하나에서 표로 온 요청이 동시
 TICKET_WAIT_SEC = 10.0         # 스트림 자리를 기다리는 한도
 H_TICKET = "X-Watchdog-Relay-Ticket"
 H_VIEWER = "X-Watchdog-Relay-Viewer"
+
+# 손님 길(이슈 #20059 판 4) — 주인이 공유한 `/show/<열쇠>/` 하나를 남이 연다
+H_GUEST = "X-Watchdog-Relay-Guest"   # 손님의 요청이면 `1`(서명된 머리)
+GUEST_MAX_STREAMS = 12         # 연결 하나에서 손님이 동시에 쥘 스트림(`TICKET_MAX_STREAMS` 24 중 — 나머지는 주인 몫)
+STATE_SUB = "__show/state"     # `/show/<열쇠>/` 아래 대리의 쿠키 상태 끝점 — 보기만 허용된 손님도 `POST` 하는 한 자리
+# 격리 문서의 `sandbox` 한 벌 — 콘솔(`isolate.csp`)과 서버(`ticket_response_headers`)가 같은 글자를 쓴다. `allow-same-origin` 을
+# 넣지 않는다(까닭은 `isolate.py` 머리).
+SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups"
 
 _SHA40_RE = re.compile(r"[0-9a-f]{40}")
 

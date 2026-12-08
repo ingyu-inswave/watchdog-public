@@ -21,7 +21,8 @@ import pytest
 _WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 플러그인이 하나도 없을 때 배치 카탈로그 — 핵심 다섯(`test_plugin_slots_g.test_catalog_has_core_jobs_when_only_core`,
 # 판 깨우기는 이슈 #1779).
-_CORE_JOBS = {"cut-gate-effect", "hold-review", "issue-steward", "issue-triage", "pan-wake", "dispose-digest", "dispose-sample", "retention-measure"}
+_CORE_JOBS = {"cut-gate-effect", "hold-review", "issue-steward", "issue-triage", "pan-wake", "dispose-digest", "dispose-sample", "retention-measure",
+              "secretary-renew"}
 _PAGES = ("/issues", "/merge", "/batch", "/settings", "/notifications")
 
 

@@ -153,14 +153,20 @@ def test_repair_rows_place_by_who_must_act():
     """사람 손이 필요한 수리 상태만 손댈 것, 일이 이어지는 것은 도는 중 · 차례, 이미 들어간 것은 오늘 끝남(이슈 #20030)."""
     rows = [_mr(i, "failed", branch=f"f{i}", updated="2026-12-04T10:00:00") for i in range(1, 8)]
     rows.append(_mr(8, "failed", branch="f8", updated="2026-12-03T10:00:00"))
+    rows += [_mr(i, "failed", branch=f"f{i}", updated="2026-12-04T10:00:00") for i in (9, 10, 11, 12)]
     repairs = {1: {"key": "repairing", "mins": 52, "last": 3}, 2: {"key": "repair_wait", "wait": 2258},
                3: {"key": "repair_idle", "mins": 5, "ask": "perm"}, 4: {"key": "repair_held", "bg": "d4de07fb"},
                5: {"key": "repair_over", "last": 35, "waited": (2258, "merged")}, 6: {"key": "failed"},
-               7: {"key": "landed"}, 8: {"key": "landed"}}
+               7: {"key": "landed"}, 8: {"key": "landed"},
+               9: {"key": "repair_held", "stuck": "person", "bg": "cafecafe"}, 10: {"key": "repair_held", "stuck": "unswept"},
+               11: {"key": "repair_wait", "wait": 2258, "stuck": "lane"},
+               12: {"key": "repairing", "other": True, "mins": 10}}
     f = _facts(rows=rows, repairs=repairs)
     out = merge_rows.live_items(f)
-    assert [(x["id"], x["kind"], x["word"]) for x in out["live"]] == [(1, "fix", "수리 중"), (2, "fixw", "머지 기다림")]
-    assert sorted(x["id"] for x in out["needs"]) == [3, 4, 5, 6]
+    assert [(x["id"], x["kind"], x["word"]) for x in out["live"]] == [
+        (1, "fix", "수리 중"), (12, "fix", "수리 중"), (2, "fixw", "머지 기다림"), (4, "fixh", "수리 보류")]
+    assert {(x["id"], x["kind"]) for x in out["needs"]} == {(i, "fail") for i in (3, 5, 6, 9, 10, 11)}
+    assert merge_rows.live_head(out["live"]).startswith("도는 중 0 · 수리 4 · ")
     tail = {x["id"]: x["tail"] for x in out["live"] + out["needs"]}
     assert tail[1].startswith("수리 세션 52분째 · 마지막 활동 3분 전 · ")
     assert tail[2].startswith("수리 멈춤 — 큐 2258 머지를 기다린다 · ")
@@ -168,6 +174,11 @@ def test_repair_rows_place_by_who_must_act():
     assert tail[4].startswith("산 세션 d4de07fb 때문에 수리 발사 보류 · ")
     assert tail[5].startswith("수리 세션이 끝났는데 재등록 안 됨 · 기다리던 큐 2258 머지됨 · ")
     assert tail[6].startswith("수리 세션이 뜬 적 없음 · ")
+    assert tail[9].startswith("사람을 기다리는 세션 cafecafe 때문에 수리 발사 보류 · ")
+    assert tail[10].startswith("수리 발사 보류 — 저절로 다시 안 뜬다 · ")
+    assert tail[11].startswith("수리 멈춤 — 큐 2258 머지를 기다린다(그 머지도 막혔다) · ")
+    assert tail[12].startswith("이 이슈의 세션 10분째 · ")
+    assert merge_rows.row_sig(f, rows[3]) != merge_rows.row_sig(f, rows[8]), "막힌 까닭이 바뀌면 몸통을 새로 받는다"
     done = merge_rows.done_items(f, {})["items"]
     assert [(x["id"], x["tail"]) for x in done] == [(7, "이미 들어감 — 다른 요청에 얹혀 머지됨")], "어제 것은 안 쌓인다"
     assert {x["id"] for x in merge_rows.done_items(f, {}, show_all=True)["items"]} == {7, 8}
@@ -178,7 +189,8 @@ def test_fail_item_tail():
 
     def it(brief, repair=None):
         f = _facts(rows=[row], briefs={1: brief}, repairs={1: repair or {"key": "failed"}})
-        return _by_id(merge_rows.live_items(f)["needs"], 1)
+        out = merge_rows.live_items(f)
+        return _by_id(out["needs"] + out["live"], 1)
     x = it({"stage": "jsTest", "kind": "빨강"})
     # 수리 상태가 사유보다 앞이다(이슈 #20030) — 두 줄 꼬리에서 상태가 잘리면 화면만 보고 못 안다
     no = "수리 세션이 뜬 적 없음 · "
@@ -372,6 +384,29 @@ def test_lane_halt_variants():
     assert lane["q"] == 1
     lane = _lane(_facts(**base), "edge")
     assert lane["tail"][0] == "#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제"
+    failed = _mr(2101, "failed", issue=2351)
+    sigs = set()
+    for x, want in (({"key": "repairing", "mins": 12}, "수리 세션 12분째 · 기다리면 된다"),
+                    ({"key": "repair_held", "bg": "d4de07fb"}, "산 세션 d4de07fb 때문에 수리 발사 보류 · 기다리면 된다"),
+                    ({"key": "repair_idle", "mins": 5, "ask": "ask"},
+                     "수리 세션이 멈춰 물음의 답을 기다린다(5분째) — 눌러서 보기"),
+                    ({"key": "repair_held", "stuck": "unswept"}, "수리 발사 보류 — 저절로 다시 안 뜬다 — 눌러서 보기"),
+                    ({"key": "failed", "unread": True}, "수리 세션 상태를 못 읽음 — 눌러서 보기"),
+                    ({"key": "landed"}, "수리 없음 — 눌러서 정지 해제"),
+                    ({"key": "failed"}, "수리 없음 — 눌러서 정지 해제")):
+        lane = _lane(_facts(rows=[failed], repairs={2101: x}, **base), "edge")
+        assert lane["tail"][0] == f"#2351 jsTest 실패로 정지 · {want}"
+        sigs.add(lane["sig"])
+    assert len(sigs) == 6, "수리 상태가 바뀌면 줄 몸통을 새로 받는다(못 읽음과 뜬 적 없음만 같다)"
+    busy = dict(rows=[failed], repairs={2101: {"key": "repairing", "mins": 12}})
+    reds = dict(base, halt_meta={"edge": dict(_META, reds=3)})
+    assert _lane(_facts(**busy, **reds), "edge")["tail"][0].endswith(" · 수리 세션 12분째 · 기다리면 된다")
+    for x in ({"key": "failed"}, {"key": "repair_held"}):
+        lane = _lane(_facts(rows=[failed], repairs={2101: x}, **reds), "edge")
+        assert lane["tail"][0].endswith(" · 세 번 이어 실패해 더 고치지 않는다 — 눌러서 보기")
+    busy["rows"] = [failed, _mr(2100, "running", issue=7)]
+    lane = _lane(_facts(**busy, uncertain={2100: "2026-12-04T14:30:00"}, **base), "edge")
+    assert lane["tail"][0].endswith(" · 수리 세션 12분째 · 확인 불가부터 푼다")
     timeout = dict(base, briefs={2101: {"stage": "pytest", "kind": "시한 초과"}})
     lane = _lane(_facts(**timeout), "edge")
     assert lane["tail"][0].startswith("#2351 시한 초과(부하 의심)로 정지 · ")

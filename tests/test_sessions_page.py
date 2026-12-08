@@ -227,7 +227,7 @@ def test_db_failure_is_one_alert(monkeypatch):
 def test_menu_and_hotkey():
     # 서브탭 칸이 없고 「도구 모두」에 「세션」으로만 선다(이슈 #2417 판단 3·28) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
     assert "/sessions" not in [p for p, *_ in ui.SUBNAV["/issues"]]
-    assert ui.DRAWER_EXTRA["/issues"] == (("/sessions", "세션", "hourglass_top"),)
+    assert ui.DRAWER_EXTRA["/issues"][0] == ("/sessions", "세션", "hourglass_top")
     assert ("/sessions", "세션", "hourglass_top") in ui.drawer_items("/issues", "작업")
     assert "/sessions" in ui.NO_FIRST_TIER
     assert ui.GROUP["/sessions"] == "/issues"

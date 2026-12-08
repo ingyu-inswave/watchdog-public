@@ -1529,7 +1529,7 @@ def test_live_slot_fragment_timing_on_copy():
 def test_wait_reason_halted_points_at_the_lane():
     r = _mr(2, "approved")
     text, kick = merge_queue.wait_reason(r, [r], "게이트 red", False, NOW_1217)
-    assert text == f"{merge_queue._repo_label('edge')} 큐가 정지해 안 민다 — 줄을 눌러 정지를 풀어야 돈다"
+    assert text == f"{merge_queue._repo_label('edge')} 큐가 정지해 안 민다 — 정지가 풀려야 돈다(까닭은 그 줄에)"
     assert kick is False
 
 
@@ -2048,6 +2048,19 @@ def test_halt_card_does_not_state_an_unknown_count_as_zero():
     card = merge_queue._halt_card("T", "edge", "게이트 red")
     assert "0건" not in card and "뒤 차례가 돈다" in card
     assert "뒤 차례 2건이 돈다" in merge_queue._halt_card("T", "edge", "게이트 red", queued=2)
+
+
+def test_halt_card_does_not_push_release_while_a_session_repairs():
+    """이슈 #20040 — 고친 요청이 큐에 없어도 세션이 고치는 중이면 기다림을 먼저 말한다. 해제 단추는 낮아질 뿐 남는다."""
+    def card(x):
+        return merge_queue._halt_card("T", "edge", "게이트 red", queued=2, fixing=x)
+    busy = card({"key": "repairing", "mins": 12, "bg": "d4de07fb", "issue": 7})
+    assert "보통은 기다린다" in busy and "수리 세션 12분째" in busy and "/issues/7/talk#s-d4de07fb" in busy
+    assert 'class="btn sm ghost" data-mqcf-go' in busy and 'action="/merge/resume?repo=edge"' in busy
+    assert "고치는 일이 아직 안 끝났다" in busy and "해제해야 다시 돈다" not in busy
+    stuck = card({"key": "repair_held", "stuck": "person", "bg": "d4de07fb", "issue": 7})
+    assert "보통은 기다린다" not in stuck and "해제해야 다시 돈다" in stuck and 'class="btn sm" data-mqcf-go' in stuck
+    assert "그 세션에 답하거나 그 세션을 끝낸다" in stuck and "관제소가 수리 세션을 띄운다" not in stuck
 
 
 def test_push_tip_describes_the_second_step():

@@ -1,0 +1,145 @@
+/* 한 창 여러 칸(이슈 #20088) — 셸 문서(`body.desk`, `desk.render_shell`)와 칸 문서(`body.slot`, `wdslot=1`)가 함께 싣는다.
+   공유 `shell.css` 는 고치지 않는다(내용 해시 주소라 한 글자만 바꿔도 폰 바이트가 바뀐다) — 여기서 덮는다.
+   값의 정본은 specs/2026-12-08-mdi-20088-mockups/decisions.md 9절(손맛 값)·판단 10~14·17·18·23·32·33·38. 색은 토큰만. */
+
+/* ── 셸: 레일 · 칸 줄 · 칸 자리 ─────────────────────────────────────────────
+   body 직계는 grid 감싸개 `#desk-app` 하나다. `shell.css` 의 데스크톱 칼럼 규칙(`body > *:not(nav):not(aside)…
+   {max-width:var(--colcap)}`)이 body 직계를 읽기 폭에 가두므로 감싸개만 `max-width:none` 으로 푼다 — 그 규칙은 `:not()` 열둘이라
+   특이도가 (0,6,7)이다. 클래스로는 못 이겨 id 로 잡는다(#20093 시안이 1600 창에서
+   가운데 1280px 로 갇힌 실측). 줄은 명시한다 — 다음 이슈(#20093)가 맨 아래 상태 표시줄 줄을 더한다.
+   열은 셋: 레일 · 메뉴 단추(768 밑에서만 선다) · 칸. */
+body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:hidden;--desk-strip:32px}
+#desk-app{display:grid;max-width:none;margin:0;height:100%;min-height:0;
+  grid-template-columns:var(--rail,0px) auto minmax(0,1fr);
+  grid-template-rows:var(--desk-strip) auto minmax(0,1fr)}
+#desk-strip{grid-column:3;grid-row:1}
+#desk-bars{grid-column:2 / -1;grid-row:2}
+#desk-slots{grid-column:2 / -1;grid-row:3}
+.deskmenu{grid-column:2;grid-row:1;display:none}
+
+/* 칸 줄(판단 10·11·13) — 높이 32, 늘 보인다, 넘치면 가로로 넘어간다(앞 칸은 JS 가 보이게 넘긴다) */
+#desk-strip{position:relative;display:flex;align-items:stretch;min-width:0;height:var(--desk-strip);padding:0 8px;
+  background:var(--surface-2);border-bottom:1px solid var(--border);
+  overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+#desk-strip::-webkit-scrollbar{display:none}
+.dtab{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:96px;max-width:240px;height:var(--desk-strip);
+  padding-left:8px;border-right:1px solid var(--border);color:var(--muted);font-size:13px;line-height:1.5;
+  cursor:default;user-select:none;-webkit-user-select:none;white-space:nowrap}
+.dtab:first-child{border-left:1px solid var(--border)}
+.dtab:has(.dst){min-width:168px}
+.dtab:hover{background:var(--surface)}
+.dtab .gi{flex:none;font-size:16px;color:var(--muted)}
+.dtab .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dtab.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.dtab.on .gi{color:var(--accent)}
+.dtab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 닫기 단추 32×32(9절) — 칸이 하나면 없다(판단 13) */
+.dtab .x{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;
+  background:none;color:var(--muted);font:inherit;cursor:pointer}
+.dtab .x .msr{font-size:16px}
+.dtab .x:hover{background:var(--surface-2);color:var(--text)}
+.dtab.solo{padding-right:12px}
+.dtab.solo .x{display:none}
+/* 옮겨 간·뒤에 연 칸 알림(판단 23, 9절) — 바탕이 300ms 동안 --sel-bg 에서 빠진다. 탭을 눌러 바꿀 때는 없다(0ms) */
+@keyframes deskflash{from{background-color:var(--sel-bg)}}
+.dtab.flash{animation:deskflash 300ms cubic-bezier(0.05,0.7,0.1,1)}
+@media (prefers-reduced-motion:reduce){.dtab.flash{animation:none}}
+
+/* 탭 상태 알약(5절 토큰) — 쓰는 중·새 변경·쉬는 중·여는 중·못 열었다. 알약이 있으면 탭 최소 폭이 168(위) */
+.dtab .dst{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 4px;border-radius:4px;
+  font-size:12px;font-weight:400;color:var(--muted);background:var(--surface-2)}
+.dst .msr{font-size:16px}
+.dst.pen{color:var(--warn);background:var(--warn-bg)}
+.dst.bad{color:var(--danger);background:var(--danger-bg)}
+.dst.new{color:var(--text);background:var(--sel-bg)}
+.dst.new .msr{color:var(--accent)}
+
+/* 칸 줄 밑 줄(판단 33·38) — 본문을 밀 뿐 덮지 않는다 */
+#desk-bars{min-width:0}
+.dbar{display:flex;align-items:center;gap:12px;min-height:40px;padding:4px 8px 4px 16px;background:var(--surface);color:var(--text);
+  box-shadow:inset 4px 0 0 var(--accent);border-bottom:1px solid var(--border);font-size:13px;line-height:1.5}
+.dbar[hidden]{display:none}
+.dbar .msr{flex:none;font-size:20px;color:var(--accent)}
+.dbar .tx{flex:1;min-width:0}
+
+/* 못 연 칸(판단 32) — 그 칸 자리에 서는 판 */
+#desk-fail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  padding:24px;background:var(--bg);color:var(--text);font-size:15px;line-height:1.5}
+#desk-fail[hidden]{display:none}
+#desk-fail > .msr{font-size:32px;color:var(--danger)}
+#desk-fail .tx{margin:0}
+#desk-fail .btn{flex:none;width:auto}   /* 좁은 폭의 `.btn` 은 줄을 나눠 채우는 꼴(flex:1)이라 세로 줄에서는 판 높이만큼 늘어난다 */
+
+/* 쓰던 칸 닫기 확인(판단 13) */
+#desk-ask{max-width:440px;padding:24px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);
+  box-shadow:var(--pop-shadow);font-size:15px;line-height:1.5}
+#desk-ask::backdrop{background:var(--scrim)}
+#desk-ask p{margin:0 0 16px;word-break:keep-all;overflow-wrap:anywhere}
+#desk-ask .acts{display:flex;justify-content:flex-end;gap:8px}
+
+/* 칸 자리 — 칸마다 같은 출처 iframe 하나. 뒤 칸은 `display:none` 이 아니라 가린다: 크기가 0 이 되면 스크롤 자리가 0 으로
+   눌려 돌아왔을 때 읽던 자리를 잃는다. 칸 바꿈은 움직임 없음(0ms) */
+#desk-slots{position:relative;min-width:0;min-height:0;background:var(--bg)}
+#desk-slots > iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+#desk-slots > iframe.off{visibility:hidden;pointer-events:none}
+
+/* ── 768 이상: 드로어가 늘 서는 레일(grid 첫 열)이 된다 ── */
+@media (min-width:768px){
+  body.desk{--fabzone:76px}
+  body.desk aside.drawer{position:relative;top:auto;bottom:auto;left:auto;width:auto;grid-column:1;grid-row:1 / -1;
+    min-height:0;margin-bottom:var(--fabzone);transform:none;visibility:visible;transition:none;z-index:30;
+    overflow-y:auto;overscroll-behavior:contain}
+  body.desk .mtog,body.desk .scrim,body.desk .mtog:checked~.scrim{display:none}
+  /* FAB 는 레일 바닥(1180 블록과 같은 자리) */
+  body.desk .fab,body.desk .fabtog{left:14px;right:auto;bottom:20px}
+  body.desk .fab,body.desk .fabacts{align-items:flex-start}
+}
+/* 768~1179: 레일은 아이콘 줄 56px(판단 17·18) — `html.navfold` 꼴을 이 폭에 그대로 빌린다(그 규칙은 1180 블록 안이라 여기 다시 적는다) */
+@media (min-width:768px) and (max-width:1179px){
+  body.desk{--rail:56px}
+  body.desk aside.drawer{padding:0 6px}
+  body.desk .dhead{position:sticky;top:0;z-index:1;background:var(--surface);margin:0 -6px 6px;padding:10px 0 8px;
+    justify-content:center;border-bottom:1px solid var(--border)}
+  body.desk .dhead b,body.desk .dclose,body.desk .dfold{display:none}
+  body.desk .dsect{font-size:0;gap:0;padding:8px 0 3px;justify-content:center;border-top:1px solid var(--border);margin-top:4px}
+  body.desk .dsect .msr{font-size:16px}
+  body.desk a.ditem,body.desk a.ditem.sub{font-size:0;gap:0;justify-content:center;padding:9px 0;margin-left:0;
+    border-left:0;border-radius:8px}
+  body.desk a.ditem .msr{font-size:20px}
+  body.desk a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:20px;line-height:1;
+    font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}
+  /* 메뉴 숫자(#20115) — 아이콘 오른쪽 위에 걸친다(`html.navfold` 의 `.mcnt` 와 같은 꼴) */
+  body.desk :is(a.ditem,.dtools){position:relative}
+  body.desk :is(a.ditem,.dtools)>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
+  body.desk :is(a.ditem,.dtools)>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
+  body.desk a.ditem.on>.mcnt{box-shadow:0 0 0 2px var(--accent)}
+  body.desk a.ditem.on>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--accent-ink),0 0 0 2px var(--accent)}
+  body.desk .fab,body.desk .fabtog{left:6px}
+  body.desk .fabmain{width:44px;height:44px;padding:0}
+  body.desk .fablbl{display:none}
+  body.desk .fab::before{content:'';position:fixed;left:0;bottom:0;width:var(--rail);height:var(--fabzone);
+    background:var(--surface);border-right:1px solid var(--border);border-top:1px solid var(--border);z-index:-1}
+}
+/* 768 밑: 레일 자리에 메뉴 단추(지금 좁은 창의 드로어). 칸 줄은 그대로(판단 18) — 열린 칸은 닫지 않는다 */
+@media (max-width:767px){
+  #desk-app{grid-template-columns:0 auto minmax(0,1fr)}
+  .deskmenu{display:grid;place-items:center;width:40px;height:var(--desk-strip);cursor:pointer;color:var(--muted);
+    background:var(--surface-2);border-bottom:1px solid var(--border)}
+  .deskmenu:hover{color:var(--text)}
+  .mtog:focus-visible~.deskmenu{outline:2px solid var(--accent);outline-offset:-2px}
+  body.desk .fab,body.desk .fabtog{bottom:16px}
+  /* 대화 면은 바닥이 글 칸이다 — 지금 화면도 FAB 를 접는다(`talk.css`). 여기서는 FAB 가 셸에 있어 「보내기」를 덮는다 */
+  body.desk[data-talk] :is(.fab,.fabtog){display:none}
+}
+
+/* ── 칸 문서(`body.slot`) ────────────────────────────────────────────────
+   칸 문서의 미디어 질의는 **칸 폭**을 본다. 공유 CSS 의 폭 문턱은 서버가 레일만큼 낮춘 판으로 싣고(`ui.slot_css`) 스크립트의
+   `matchMedia` 는 `slot.js` 가 옮기므로, 칸은 같은 창의 지금 화면과 같은 꼴을 받는다. 이 파일은 옮기지 않는다 — 아래 값은 칸 폭이다.
+   레일·FAB·하단 탭은 셸에 있다. 그 자리를 비우는 규칙(본문 여백·대화·코드 트리·단축키 안내)은 변수 둘을 0 으로 눌러 함께 푼다. */
+body.slot{--rail:0px;--fabzone:0px}
+@media (max-width:963px){
+  body.slot{padding-bottom:24px}
+  body.slot .top{padding-left:0}
+}
+/* 셸이 「새 변경」 줄을 세운 칸·뒤 칸에서는 화면 자신의 「새 변경 있음」 줄을 접는다 — 같은 말이 두 줄 선다 */
+html[data-fresh-hold] body.slot .fr-bar{display:none}

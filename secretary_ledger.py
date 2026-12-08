@@ -3,6 +3,7 @@
 한 행이 「아직 끝나지 않은 맡은 일」 하나이고, 세대가 바뀌면 새 세대는 이것부터 읽는다. 쓰는 쪽은 상시 비서 하나다
 (`bin/secretary-ledger` → `POST /issues/<N>/secretary-ledger`). 순수 함수뿐이고 콘솔 모듈을 싣지 않는다.
 조정자의 계획 원장(`ledger`)과 꼴은 같지만 칸 가르기와 마커 판정이 달라 함께 쓰지 않는다."""
+import datetime
 import re
 from typing import NamedTuple
 
@@ -11,6 +12,7 @@ BEGIN = "<!-- 비서원장:시작 -->"
 END = "<!-- 비서원장:끝 -->"
 HEAD = "## 비서 원장"
 LOG_HEAD = "[비서 원장]"
+DAY_HEAD = "[비서 하루]"
 COLUMNS = ("받은 때", "요청", "상태", "걸린 것", "다음")
 STATES = ("진행", "넘김", "답 대기", "배경", "끝")
 DONE = "끝"
@@ -155,3 +157,15 @@ def section(body):
 def open_count(rows):
     """열린 일 수 — 「끝」 아닌 행."""
     return sum(r.state != DONE for r in rows)
+
+
+def without_done(text):
+    """원장 글에서 「끝」 행을 뺀 표 글 — 하루를 접을 때 쓴다(형식이 맞는 글이어야 한다)."""
+    return "\n".join(ln for ln in table_text(text).splitlines() if (_cells(ln) or [""] * 3)[2] != DONE)
+
+
+def day_line(rows, now=None):
+    """하루를 접은 기록 한 줄 — `[비서 하루] MM-DD 끝 n · 넘김 m · 열린 일 k`. 정오 전이면 어제를 접은 것이다(새벽 교체)."""
+    day = (now or datetime.datetime.now()) - datetime.timedelta(hours=12)
+    n = {s: sum(r.state == s for r in rows) for s in (DONE, "넘김")}
+    return f"{DAY_HEAD} {day:%m-%d} 끝 {n[DONE]} · 넘김 {n['넘김']} · 열린 일 {open_count(rows)}"

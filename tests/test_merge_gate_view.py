@@ -337,24 +337,25 @@ def test_first_bound_owns_the_head_and_claude_gets_blocks_before_any_offset(conn
     tracker.merge_progress_reset(conn, rid, iso(T0))
     tracker.merge_progress_set(conn, rid, gate_start_at=iso(T0), gate_where="local", gate_profile="claude")
     tracker.merge_stage_put(conn, rid, "준비", seq=0, started_at=iso(T0), ended_at=iso(T0), result="done")
-    tracker.merge_stage_put(conn, rid, "pytest", seq=1, started_at=iso(T0), result="run")
-    tracker.merge_stage_put(conn, rid, "laptop-run", seq=2, lane=1, started_at=iso(T0), result="run")
+    tracker.merge_stage_put(conn, rid, "짧은점검", seq=1, started_at=iso(T0), ended_at=iso(T0), result="done")
+    tracker.merge_stage_put(conn, rid, "pytest", seq=2, started_at=iso(T0), result="run")
+    tracker.merge_stage_put(conn, rid, "laptop-run", seq=3, lane=1, started_at=iso(T0), result="run")
     conn.commit()
     gatelog.write(rid, "[원격] 머리 줄\n")
     out = gv.poll(conn, rid, start=0, now=NOW)
-    assert not out["no_stage_split"] and out["parts"] == [{"key": "s2", "text": "[원격] 머리 줄\n"}]
+    assert not out["no_stage_split"] and out["parts"] == [{"key": "s3", "text": "[원격] 머리 줄\n"}]
     assert "l0" in out["heads"] and "같이 도는 레인" in out["heads"]["l0"]["html"]
     line = "[claude-test] pytest : 실행됨 · 100 passed in 90s\n"
     with open(gatelog.path(rid), "a", encoding="utf-8") as f:
         f.write(line)
     off = len("[원격] 머리 줄\n".encode())
     tracker.merge_stage_put(conn, rid, "pytest", ended_at=iso(NOW), result="done", log_offset=off)
-    tracker.merge_stage_put(conn, rid, "plugin-edgesquare", seq=3, started_at=iso(NOW), result="run")
+    tracker.merge_stage_put(conn, rid, "plugin-edgesquare", seq=4, started_at=iso(NOW), result="run")
     conn.commit()
     nxt = gv.poll(conn, rid, start=out["end"], sig=out["sig"], layout=out["layout"], live=True, now=NOW)
     assert not nxt["rebuild"], "첫 경계가 서도 머리 줄의 주인은 그대로라 다시 받지 않는다"
-    assert nxt["parts"] == [{"key": "s2", "text": line}]
-    assert nxt["heads"]["s3"]["open"] and not nxt["heads"]["s2"]["open"]
+    assert nxt["parts"] == [{"key": "s3", "text": line}]
+    assert nxt["heads"]["s4"]["open"] and not nxt["heads"]["s3"]["open"]
 
 
 def test_dur_matches_mockup():

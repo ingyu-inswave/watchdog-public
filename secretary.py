@@ -11,26 +11,34 @@
 (API 를 부른다). 셋 다 `start` 하나를 지나고, 비서 이슈와 산 세션은 관제소에 하나뿐이다.
 
 넘기는 길은 하나다 — 비서가 부르는 `handoff-relay --ledger <이슈>`. 허가(`issues.handle_relay_api`)가 원장이 최신인지 재고
-(`ledger_stale`) 다음 세대의 발사문(`handover_prompt`)을 준다."""
+(`ledger_stale`) 다음 세대의 발사문(`handover_prompt`)을 준다.
+
+새벽마다 배치 잡 `secretary-renew` 가 비서에게 교체를 시킨다(`run_batch` → `renew`). 꺼져 있으면 원장으로 새 세대를 띄운다."""
+import contextlib
+import fcntl
 import math
 import os
 import sqlite3
 import sys
-import threading
 import time
 
 import config
+import dispatch
 import issues
+import launchgate
+import peersock
 import prompt_pieces
 import repo_pick
 import repos
 import secretary_ledger
 import sessguard
 import sessionchat
+import sessionctl
 import sessionwake
 import tracker
 import transcript
 import ui
+import work
 
 TITLE = "[상시 비서] 관제소"
 MODE = "secretary"
@@ -42,9 +50,18 @@ RESULT_HEAD = "[새 비서 결과]"
 REPO = "watchdog"                   # 새 비서 이슈를 둘 저장소 키 — 없거나 거기서 못 띄우면 전체 기본이다
 LAUNCH_OPTS = {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1, "skip_perms": 1, "perm_mode": "", "mode": MODE}
 INTRO = "관제소의 상시 비서가 사는 이슈다. 닫지 않는다 — 세션만 세대를 바꿔 이어 간다. 시킬 일은 이 이슈의 대화로 보낸다."
-# 찾기부터 살려 둠까지를 한 줄로 세운다. 산 세션 가드는 세션 행을 보는데 그 행은 발사(최대 수십 초)가 돌아온 뒤에 서므로, 그
-# 사이의 둘째 누름이 이슈를 또 만들거나 세션을 또 띄운다. 콘솔은 한 프로세스라 모듈 잠금이면 닫힌다.
-_START_LOCK = threading.Lock()
+RENEW_HEAD = "[새벽 교체]"
+RENEW_KIND = "secretary_renew"
+RENEW_MAX_SEC = 6 * 3600            # 비서의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
+
+
+@contextlib.contextmanager
+def _start_lock():
+    """찾기부터 살려 둠까지를 한 줄로 세운다. 산 세션 가드는 세션 행을 보는데 그 행은 발사(최대 수십 초)가 돌아온 뒤에 서므로, 그
+    사이의 둘째 시작이 이슈를 또 만들거나 세션을 또 띄운다. 새벽 배치는 콘솔 밖 프로세스(timer)라 파일로 잠근다."""
+    with open(f"{tracker.DB_PATH}.secretary.lock", "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 class Refused(Exception):
@@ -251,7 +268,7 @@ def _keep(conn, iid, bg):
     return {"kept": False, "note": f"살려 둠을 켜지 못했다 — {why}"}
 
 
-def start(conn, *, launch=None, guard=None):
+def start(conn, *, launch=None, guard=None, before=None):
     """상시 비서 시작 한 번 → 결과 사전. 비서 이슈가 없으면 만들고, 산 세션이 없으면 띄운다. 이슈가 없는데 시작할 수 없으면
     `Refused` 를 올린다(아무것도 안 만들었다). 있는 이슈의 저장소는 바꾸지 않는다.
 
@@ -259,13 +276,14 @@ def start(conn, *, launch=None, guard=None):
     띄우지 못했으면 `refused`(아무것도 안 떴다) 또는 `failed`(시도했는데 실패)가 서고 `reason`·`maybe`(떠 있을 수도 있다)가
     실린다 — 이슈는 남고 다시 부르면 같은 이슈에 띄운다.
 
+    `before(conn, 이슈)` 는 산 세션이 없음을 잠금 안에서 본 뒤, 발사문을 짓기 전에 돈다(새벽 교체의 하루 접기).
     `launch`·`guard` 는 시험이 갈아 끼우는 자리다(기본 `issues._launch_core`·`_guard`). `sqlite3.Error` 는 올린다."""
     launch, guard = launch or issues._launch_core, guard or _guard
-    with _START_LOCK, tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
-        return _start_locked(conn, launch, guard)
+    with _start_lock(), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
+        return _start_locked(conn, launch, guard, before)
 
 
-def _start_locked(conn, launch, guard):
+def _start_locked(conn, launch, guard, before):
     row = find_open(conn)
     out = {"issue": row["id"] if row else None, "created": row is None, "launched": False, "existing": False, "bg": "",
            "kept": False, "note": ""}
@@ -282,6 +300,8 @@ def _start_locked(conn, launch, guard):
         row = _create(conn, _new_tags(conn))
         out["issue"] = row["id"]
     iid = row["id"]
+    if before:
+        before(conn, iid)
     res = launch(conn, iid, row, dict(LAUNCH_OPTS), build_prompt(conn, row, gen=generation(conn, iid)))
     if res.kind != "ok":
         issues._log_launch_fail(conn, iid, res.reason, res.maybe)
@@ -295,6 +315,130 @@ def _start_locked(conn, launch, guard):
     except sqlite3.Error as e:   # 세션은 떴다 — 올리면 부른 쪽이 발사 실패로 읽는다
         print(f"[secretary] 시작 기록을 못 남겼다(#{iid}): {e}", file=sys.stderr, flush=True)
     return out
+
+
+# ── 새벽 교체 ───────────────────────────────────────────────────────────
+
+
+def renew_text(iid, bg):
+    """비서에게 교체를 시키는 글. 걸음을 다 적는다 — 지금 세대는 새 지침이 나오기 전에 떴을 수 있다."""
+    return (f"{RENEW_HEAD} 관제소 배치가 세션 {bg} 에 보낸 글이다. 사람 말이 아니니 원장에 적지 말고, 세대를 넘긴 뒤에 보여도 새 세대에 "
+            "전하지 마라. 하던 일이 있으면 그것부터 원장에 옮긴다.\n"
+            f"1. 원장을 갱신한다. 끝난 일은 지우지 말고 「끝」 행으로 둔 채 `{{wd_bin}}/secretary-ledger {iid} --file <원장.md> --day` 로 "
+            f"보낸다. 관제소가 세어 `{secretary_ledger.DAY_HEAD}` 줄을 남기고 「끝」 행을 지운다. 그 뒤에 원장을 또 고치면 세어진 「끝」 행을 다시 넣지 "
+            "말고 `--day` 없이 보낸다.\n"
+            f"2. 그 결과를 본 다음, 따로 `handoff-relay --ledger {iid}` 를 부른다. 거절하면 적힌 까닭대로 고치고 다시 부른다.\n"
+            "사람에게 알림을 보내지 않는다.")
+
+
+def _fold_day(conn, iid):
+    """꺼진 비서의 원장을 대신 접는다 — `secretary-ledger --day` 와 같은 일이다. 표가 깨졌으면 손대지 않는다. `[비서 원장]` 줄은 남기지
+    않는다 — 비서가 갱신한 것이 아니라서, 남기면 그 앞에 온 결정 답이 원장에 있는 것으로 보인다."""
+    body = tracker.get(conn, iid)["body"]
+    table = secretary_ledger.section(body)
+    rows, errs = secretary_ledger.validate(table)
+    if errs:
+        return
+    folded = secretary_ledger.without_done(table)
+    if folded == table or tracker.update(conn, iid, body=issues._apply_marked(
+            body, secretary_ledger.BEGIN, secretary_ledger.END, secretary_ledger.HEAD, folded)):
+        issues.log_secretary_day(conn, iid, rows)
+
+
+def _human_first(conn, sid):
+    """이 세션에 사람 글이 걸려 있나 — 「끝난 뒤 보내기」로 들고 있거나 방금 넣었다. 등록부는 글을 넣은 직후에도 잠깐 「쉬는 중」이라
+    이것을 안 보면 사람 부탁과 새벽 글이 한 턴에 겹쳐, 부탁이 원장의 행으로만 남고 그 세대가 끝난다."""
+    return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state='after' OR updated>=?) LIMIT 1",
+                        (sid, work._now(-dispatch.IDLE_POLL_SEC))).fetchone() is not None
+
+
+def renew(conn, *, only="", launch=None, post=None):
+    """새벽 교체 한 번 → (결과, 한 줄, bg). 결과는 `ok`(시켰거나 띄웠거나 할 일이 없다)·`busy`(비서가 일하는 중이거나 사람
+    글이 먼저라 아무것도 안 했다)·`fail` 이다. 교체는 비서가 자기 턴에서 한다 — 여기는 글을 넣고 돌아온다.
+
+    글은 사람이 보낸 글 표(`issue_session_chat`)에 남기지 않는다. 그 표는 알림과 내 글 찾기가 사람 말로 센다.
+
+    `only` 는 앞서 본 세대다(`run_renew`). 그 사이 다른 세대가 떴으면 이미 바뀐 것이라 시키지 않는다. 비서 이슈가 없으면 만들지
+    않는다 — 이 잡은 비서를 안 쓰는 관제소에도 켜져 있다. `launch`·`post` 는 시험이 갈아 끼우는 자리다."""
+    row = find_open(conn)
+    if row is None:
+        return "ok", "열린 상시 비서 이슈가 없다 — 할 일이 없다", ""
+    iid = row["id"]
+    v = sessguard.check_start(conn, iid)
+    if v.ok:
+        why = launchgate.block(conn, row, by="daily")
+        if why:
+            return "ok", f"#{iid} 비서가 꺼져 있고 띄우지 않는다 — {why}", ""
+        got = start(conn, launch=launch, before=_fold_day)
+        if got["existing"]:         # 그 사이 사람이 띄웠거나 앞의 조회가 놓쳤다 — 산 비서로 다시 본다
+            return "busy", f"#{iid} 비서(세션 {got['bg']})가 살아 있다 — 다시 본다", got["bg"]
+        if got["launched"]:
+            return "ok", f"#{iid} 비서가 꺼져 있어 원장으로 새 세대를 띄웠다 — 세션 {got['bg']}", got["bg"]
+        maybe = " (떠 있을 수도 있다 — /sessions 에서 본다)" if got["maybe"] else ""
+        return "fail", f"#{iid} 비서를 띄우지 못했다 — {got['reason']}{maybe}", ""
+    if v.lease:
+        return "ok", f"#{iid} 이미 세대를 바꾸는 중이다", ""
+    gens = _generations(conn, iid, v.live)
+    if not gens:
+        return "fail", f"#{iid} 산 비서를 못 찾았다 — {v.reason}", ""
+    if only and only not in gens:
+        return "ok", f"#{iid} 이미 다음 세대로 바뀌었다 — 세션 {gens[0]}", gens[0]
+    s = next(x for x in v.live if x["bg"] == gens[0])
+    if sessionchat.turn_busy(s["status"]):
+        return "busy", f"#{iid} 비서(세션 {s['bg']})가 일하는 중이다 — 턴이 끝나면 시킨다", s["bg"]
+    if _human_first(conn, s["sid"]):
+        return "busy", f"#{iid} 비서(세션 {s['bg']})에 사람이 보낸 글이 먼저다 — 그 턴이 끝나면 시킨다", s["bg"]
+    try:
+        if not s["sock"]:
+            raise peersock.PeerError("수신 소켓이 없다")
+        sessionctl.release(conn, s["sid"])     # 사람이 멈춘 채 둔 세션이면 멈춤 표식이 이 턴의 첫 도구를 막는다
+        mark, text = transcript.delivery_mark(s["sid"]), renew_text(iid, s["bg"])
+        (post or dispatch.post_chat)(s["sock"], text)
+    except peersock.PeerError as e:
+        return "fail", f"#{iid} 비서(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
+    sessionchat._after_mark(s["sid"], time.monotonic())
+    if transcript.watch_delivery(mark, prompt_pieces.fill_machine(text)) == "held":
+        return "fail", f"#{iid} 새벽 글이 비서(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
+    tracker.add_log(conn, iid, f"{RENEW_HEAD} 세션 {s['bg']} 에 원장 갱신과 교체를 시켰다")
+    return "ok", f"#{iid} 비서(세션 {s['bg']})에 교체를 시켰다", s["bg"]
+
+
+def run_batch():
+    """배치 명령 잡 `secretary-renew` 의 몸 → (ok, 한 줄). 비서가 일하는 중이면 콘솔의 대기 일로 넘기고 돌아온다."""
+    conn = tracker.connect()
+    try:
+        how, line, bg = renew(conn)
+        if how == "busy" and conn.execute("SELECT 1 FROM work WHERE kind=? AND state IN ('queued','leased','started')",
+                                          (RENEW_KIND,)).fetchone() is None:
+            work.enqueue(conn, RENEW_KIND, {"bg": bg, "give_up": work._now(RENEW_MAX_SEC)}, executor_id=work.LOCAL_EXECUTOR,
+                         not_before=work._now())
+        return how != "fail", line
+    finally:
+        conn.close()
+
+
+def run_renew(p):
+    """대기 일 `secretary_renew` 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 비서의 턴이 끝날 때까지 다시 보고, 끝나면 시킨다.
+    배치 이력은 이미 닫혔으므로 못 하면 비서 이슈에 까닭을 남긴다. 뜻밖의 DB 오류도 기한까지 다시 본다."""
+    conn = tracker.connect()
+    try:
+        try:
+            how, line, _bg = renew(conn, only=p["bg"])
+        except sqlite3.Error as e:
+            how, line = "busy", f"DB 오류 — {e}"
+        if how == "busy":
+            if work._now() < p["give_up"]:
+                return (False, line), "held", {"retry_sec": dispatch.IDLE_POLL_SEC, "reason": line}
+            how, line = "fail", sessionchat.AFTER_TIMEOUT
+        row = find_open(conn)
+        if how == "fail" and row is not None:
+            tracker.add_log(conn, row["id"], f"{RENEW_HEAD} 못 했다 — {line}")
+        return (how == "ok", line), "done" if how == "ok" else "failed", {"reason": line}
+    finally:
+        conn.close()
+
+
+work.register(RENEW_KIND, lambda p: run_renew(p))
 
 
 # ── API·화면 손잡이 ───────────────────────────────────────────────────────

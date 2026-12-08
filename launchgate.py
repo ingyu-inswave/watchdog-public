@@ -18,6 +18,7 @@ _HELD_TAIL = " (발사는 관제소에서)"
 #   event   기본값 결정을 열어 둔 채 잇는 것이 정상 길이라 열린 결정을 안 본다. 선행은 머지 대기자 고르기가 따로 본다
 #   own     세션이 방금 밝힌 뜻이거나 자기 머지를 기다린 것이라 예약까지 이긴다
 #   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 상시 비서면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
+#   daily   상시 비서의 새벽 교체다(이슈 #20111). 비서의 카드와 원장은 서로 다른 부탁이라 사람이 세운 것만 본다
 #   hand    사람이 누른 띄우기다
 _SEES = {
     "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
@@ -25,6 +26,7 @@ _SEES = {
     "event": ("hold", "arch", "manual", "dblock", "resv"),
     "own": ("hold", "arch", "manual", "dblock"),
     "answer": ("hold", "arch", "dblock"),
+    "daily": ("hold", "arch", "manual"),
     "hand": (),
 }
 

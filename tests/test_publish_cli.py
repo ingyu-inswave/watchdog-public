@@ -80,7 +80,8 @@ def env(tmp_path):
     # 사용자 site 는 HOME 에서 떼어 둔다 — pytest 가 `~/.local` 에만 있는 머신(노트북 게이트)에서 빈 HOME 이면
     # `bin/publish` 가 띄우는 `python3 -m pytest` 가 "No module named pytest" 로 진다(큐 853 실측).
     e.update(HOME=str(home), GIT_CONFIG_GLOBAL=str(gitcfg), GIT_CONFIG_NOSYSTEM="1",
-             TMPDIR=str(tmpdir), WATCHDOG_SITE=str(tmp_path / "nosite" / "site.toml"),
+             TMPDIR=str(tmpdir), XDG_RUNTIME_DIR=str(tmpdir),      # 사용자 systemd 없음 — 시험이 실제 scope 를 안 만든다
+             WATCHDOG_SITE=str(tmp_path / "nosite" / "site.toml"),
              PYTHONUSERBASE=os.environ.get("PYTHONUSERBASE") or site.getuserbase())
     return e
 
@@ -867,7 +868,10 @@ def test_publish_tree_pytest_green(tmp_path, env):
     last = out.strip().splitlines()[-1]
     assert last.endswith("이유: pytest core tests/test_core_bad.py::test_bad"), last
     assert _git(remote, "for-each-ref") == ""
-    assert not (tmp_path / "state").exists()
+    # 상태 자리에는 빨강이던 원본 커밋 하나만 남는다(이슈 #20121) — 마지막 발행 SHA 는 쓰지 않는다
+    assert [p.name for p in (tmp_path / "state").iterdir()] == ["publish-last.red"]
+    assert (tmp_path / "state" / "publish-last.red").read_text().strip() == \
+        _git(tmp_path / "claude-home", "rev-parse", "main")
 
 
 # ── 플러그인 대상 ─────────────────────────────────────────────────────────────
@@ -1039,7 +1043,9 @@ def test_red_reason_names_first_failure_timeout_and_gate():
 
 
 def _fake_pytest_run(monkeypatch, publish, stdout, stderr="", rc=0):
-    """`_pytest` 가 부르는 자식을 가짜로 — 부른 인자를 모은다."""
+    """`_pytest` 가 부르는 자식을 가짜로 — 부른 인자를 모은다. 낮은 우선순위 접두는 빈 목록이다(접두는 제 시험이 잰다)."""
+    import claude_run
+    monkeypatch.setattr(claude_run, "low_prio_prefix", lambda: [])
     calls = []
 
     def fake_run(argv, **kw):
@@ -1066,6 +1072,52 @@ def test_core_lane_runs_in_parallel_within_worker_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(publish.importlib.util, "find_spec", lambda name: None)
     assert publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 3)[0]
     assert "-n" not in calls[-1]
+
+
+def test_pytest_runs_at_low_priority(tmp_path, monkeypatch):
+    """발행의 시험은 머지 게이트와 같은 낮은 우선순위 접두로 돈다(이슈 #20121). 접두가 없는 기계는 시험만 돈다."""
+    import claude_run
+    publish = _load_publish()
+    calls = _fake_pytest_run(monkeypatch, publish, "1 passed in 0.01s\n")
+    for prefix in (["low", "--"], []):
+        monkeypatch.setattr(claude_run, "low_prio_prefix", lambda p=prefix: list(p))
+        assert publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 0)[0]
+        assert calls[-1][:len(prefix) + 3] == [*prefix, sys.executable, "-m", "pytest"]
+
+
+def test_if_changed_skips_known_red_commit_until_main_moves(tmp_path, env, monkeypatch, capsys):
+    """주기 실행(`--push --if-changed`)은 빨강이던 커밋을 다시 재지 않는다(이슈 #20121) — main 이 바뀌면 다시 재고, 깃발 없는
+    `--push` 는 같은 커밋도 다시 잰다. 빨강의 마지막 줄은 이유를 든 판정 줄이다(알림이 꼬리를 싣는다)."""
+    home = _claude_home(tmp_path, env)
+    remote, clone = _remote_and_clone(tmp_path, env)
+    for k in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(k)
+    for k in ("HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "TMPDIR", "WATCHDOG_SITE"):
+        monkeypatch.setenv(k, env[k])
+    publish = _load_publish()
+    ran, green = [], [False]
+
+    def fake_pytest(name, cwd, targets, e, work, idx):
+        ran.append(name)
+        return green[0], f"pytest {name} · {'초록' if green[0] else '빨강'} · 가짜"
+
+    monkeypatch.setattr(publish, "_pytest", fake_pytest)
+    base = ["--push", "--source", str(home / SUB), "--repo-dir", str(clone),
+            "--customer-names", _names(tmp_path, CUSTOMER), "--state-file", str(tmp_path / "state" / "publish-last")]
+    tick = base + ["--if-changed"]
+    assert publish.main(tick) == 1 and ran
+    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("[publish] 판정 · 빨강 — ")
+
+    ran.clear()
+    assert publish.main(tick) == 0 and ran == []
+    assert "건너뜀 — 원본이 지난 발행에서 빨강이던" in capsys.readouterr().out
+    assert publish.main(base) == 1 and ran                  # 손으로 치면 다시 잰다
+
+    ran.clear()
+    green[0] = True
+    _commit(home, env, {"FIX.md": "수리\n"})
+    assert publish.main(tick) == 0 and ran
+    assert _git(remote, "tag", "-l") == "r1"
 
 
 def test_pytest_line_carries_summary_not_server_noise(tmp_path, monkeypatch):

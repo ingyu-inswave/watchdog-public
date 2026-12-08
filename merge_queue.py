@@ -1098,7 +1098,7 @@ def wait_reason(r, rows, halted="", alive=False, now=None, halts=()):
     if now is None:
         now = _dt.datetime.now()
     if halted:
-        return (f"{_repo_label(_repo_of(r))} 큐가 정지해 안 민다 — 줄을 눌러 정지를 풀어야 돈다", False)
+        return (f"{_repo_label(_repo_of(r))} 큐가 정지해 안 민다 — 정지가 풀려야 돈다(까닭은 그 줄에)", False)
     lane = _repo_of(r)
     me = tracker.merge_lane_key(r)
     ahead = sum(1 for x in rows if x["state"] == "approved" and x["id"] != r["id"]
@@ -1297,6 +1297,8 @@ _REPAIR_PILL = {
 }
 # 사람이 아직 볼 실패 — 해소됨·재등록됨은 뺀다(그 일은 이미 다른 요청이 맡았다). 요약 카드의 「실패 N건」이 이것을 센다.
 OPEN_FAIL_KEYS = ("repairing", "repair_wait", "repair_idle", "repair_held", "repair_over", "failed")
+# 기다리면 이어지는 상태 — 그 가운데 막힌 것은 `_settle` 이 `stuck` 을 붙인다. 물을 때는 `self_heals` 로 묻는다.
+WAIT_FAIL_KEYS = ("repairing", "repair_wait", "repair_held")
 # 뒤 요청이 이 상태면 그 일을 이어받은 것이다 — 실패도 든다(수리 세션이 다시 등록한 요청이 또 실패한 사슬: 앞 행까지
 # 「실패」로 남으면 한 일이 두 건으로 세이고 앞 행 재시도가 같은 브랜치 시도를 겹친다, 이슈 #1217 리뷰). 머지됨은
 # ① 해소가, 취소는 사람이 손을 뗀 것이라 뺀다.
@@ -1504,8 +1506,103 @@ def repair_inputs(conn, rows, superseded=None):
     return sess, live, held, _repair_waits(conn, cand)
 
 
+def _settle_waits(conn, rows, reps):
+    """`repair_wait`(다른 머지를 기다리는 수리)에 「저절로 풀리나」를 더한다 — 나머지 상태를 다 정한 뒤에 부른다. `reps` 를 고친다.
+
+    기다리는 요청이 승인 전이거나 그 줄에 확인 불가가 있거나 그 줄이 저절로 안 풀리는 남의 정지에 막혔으면 `stuck` 이 `lane` 이다.
+    정지가 저절로 풀리나는 그 정지의 수리가 정하고(`halt_repair`), 그 수리도 남의 머지를 기다릴 수 있다. 그래서 모두 막힌 것으로
+    두고 풀리는 것을 하나씩 걷는다 — 서로 물고 기다리면(정지를 건 이슈가 제 줄의 남의 요청을 기다리는 교착, 이슈 #1860) 끝까지
+    막힌 채로 남는다."""
+    import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
+    todo = {rid for rid, x in reps.items() if x["key"] == "repair_wait"}
+    if not todo:
+        return
+    by_id = {int(x["id"]): x for x in rows}
+    for rid in todo:
+        reps[rid] = dict(reps[rid], stuck="lane")
+    unc = {_repo_of(by_id[i]) for i in uncertain_map(conn, rows) if i in by_id and by_id[i]["state"] == "running"}
+    lanes = {_repo_of(by_id[reps[rid]["wait"]]) for rid in todo}
+    halts = _halts(conn, lanes)
+    metas = {k: merge_worker._halt_meta(conn, k) for k in halts}
+
+    def moves(t):
+        lane = _repo_of(t)
+        if t["state"] == "waiting" or lane in unc:
+            return False
+        meta = metas.get(lane)
+        if t["state"] == "running" or lane not in halts:
+            return True
+        return bool(meta) and (int(meta["issue"]) == int(t["issue_id"])
+                               or merge_rows.repair_row({"halts": halts, "halt_meta": metas, "rows": rows}, lane) is not None
+                               or self_heals(halt_repair(rows, reps, lane, meta)))
+    while free := {rid for rid in todo if moves(by_id[reps[rid]["wait"]])}:
+        for rid in free:
+            reps[rid] = {k: v for k, v in reps[rid].items() if k != "stuck"}
+        todo -= free
+
+
+def _settle(conn, r, rep, sess, live, sweeps, now):
+    """수리 상태(`repair_state` 의 값)에 「저절로 풀리나」를 더한다 — 안 풀리는 기다림에는 `stuck`(까닭)이 붙는다. 머지 큐,
+    메뉴 숫자, 저장소 화면(`repo_state`)이 이 판정 하나를 읽는다(이슈 #20040).
+
+    `repair_wait` 는 다른 실패의 판정에 기대므로 `_settle_waits` 가 맡는다.
+    `repair_held` 는 막은 세션이 답을 기다리거나 사람이 터미널에서 띄워 쉬면 `person`, 일하는 세션이 없는데 스윕이 그 보류를 더
+    집지 않으면 `unswept`, 세션을 못 읽으면 `unread` 다. 쉬는 관제소 세션은 스윕이 멈추고 수리를 띄운다
+    (`sessguard.clear_for_launch`). 수리 세션이 없거나 끝났어도(`failed`·`repair_over`) 이 이슈의 다른 세션이 일하면
+    `repairing`(`other`)이다 — 수리 발사가 실패하면 사람에게 이슈에서 세션을 띄우라고 한다. 묶인 세션이 있는데 등록부를 못
+    읽었으면 `unread` 가 붙는다."""
+    key, iid = rep["key"], int(r["issue_id"])
+    if rep.get("unread") or key not in ("repair_held", "repair_over", "failed"):
+        return rep
+    bound = [s for s in sess or () if int(s.get("issue_id") or 0) == iid and s.get("bg_id")]
+    if bound and live is None:
+        return dict(rep, unread=True, stuck="unread") if key == "repair_held" else dict(rep, key="failed", unread=True)
+    alive = [(s, x) for s, x in ((s, _live_of(s, live or ())) for s in bound) if x is not None]
+    works = next(((s, x) for s, x in alive if x["status"] not in ("idle", "waiting")), None)
+    if key != "repair_held":
+        if works is None:
+            return rep
+        s, x = works
+        out = {"key": "repairing", "other": True, "bg": s["bg_id"], "issue": iid,
+               "mins": _minutes_since(s.get("created"), now)}
+        at = _session_last(s["bg_id"], x.get("sid") or s.get("claude_sid") or "")
+        return out if at is None else dict(out, last=_minutes_since(at.isoformat(), now))
+    owned = tracker.owned_bg_ids(conn) if any(x["status"] == "idle" for _, x in alive) else ()
+    person = next((s for s, x in alive
+                   if x["status"] == "waiting" or x["status"] == "idle" and s["bg_id"] not in owned), None)
+    if person is not None:
+        return dict(rep, stuck="person", bg=person["bg_id"], issue=iid)
+    return rep if works is not None or sweeps(r) else dict(rep, stuck="unswept")
+
+
+def self_heals(rep):
+    """사람이 손대지 않아도 이어지는 실패인가 — 세션이 고치는 중이거나 저절로 풀리는 기다림이다."""
+    return (rep or {}).get("key") in WAIT_FAIL_KEYS and not rep.get("stuck")
+
+
+def needs_hand(rep):
+    """사람 손이 필요한 실패인가 — 해소됨·재등록됨·이미 들어감은 다른 손이 맡았거나 끝난 일이라 아니다."""
+    return (rep or {}).get("key") in OPEN_FAIL_KEYS and not self_heals(rep)
+
+
+def halt_repair(rows, repairs, repo, meta):
+    """정지한 줄을 풀 수리의 상태 — 정지를 건 이슈가 그 줄에 올린 실패마다 `repairs`(`repair_map`)를 보고, 저절로 이어지는 것이
+    하나라도 있으면 그것을, 없으면 가장 새 열린 실패를 낸다. 정지 기록의 요청은 처음 실패한 것 그대로라 다시 올려 또 실패하면
+    수리 세션은 뒤 요청에 붙는다. `REPAIR_RED_LIMIT` 번 이어 실패했으면 관제소가 수리를 더 띄우지 않으니 `stuck` 이 `reds` 다 —
+    일하는 세션이 있으면 아니다. 상한은 발사만 막고, 그 세션이 다시 올린 요청은 정지 중에도 돌아 초록이면 정지를 푼다.
+    `rows` 는 새것부터(`tracker.merge_reqs`)."""
+    got = [repairs[int(r["id"])] for r in rows if r["state"] == "failed" and int(r["issue_id"]) == int(meta["issue"])
+           and int(r["id"]) >= int(meta["row"]) and _repo_of(r) == repo and repairs.get(int(r["id"]))]
+    rep = (next((x for x in got if self_heals(x)), None) or next((x for x in got if x["key"] in OPEN_FAIL_KEYS), None)
+           or (got[0] if got else {"key": "failed"}))
+    if rep["key"] != "repairing" and meta["reds"] >= merge_worker.REPAIR_RED_LIMIT:
+        return dict(rep, stuck="reds")
+    return rep
+
+
 def repair_map(conn, rows, now=None, superseded=None, in_base=None):
-    """failed 행마다 `repair_state` → {큐 번호: 상태}. 재료를 못 읽으면 판정은 「실패」 쪽으로 접힌다.
+    """failed 행마다 `repair_state` 에 「저절로 풀리나」(`_settle`)를 더한 것 → {큐 번호: 상태}. 재료를 못 읽으면 판정은 「실패」
+    쪽으로 접힌다. `rows` 는 머지 요청 전부다(취소된 뒤 요청도 앞 보류를 끝낸다).
 
     `in_base` 는 「브랜치 끝이 base 에 들었나」다. 기본은 화면이 잰 값만 읽는 `branch_in_base_peek` 이고(조각 길은 git 을
     치지 않는다), 화면(`_page_parts`)만 `branch_in_base` 를 준다 — 해소되지도 재등록되지도 않은 실패마다
@@ -1516,9 +1613,16 @@ def repair_map(conn, rows, now=None, superseded=None, in_base=None):
     except Exception:                                   # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다(실패로 접힌다)
         sess, live, held, waits = None, None, frozenset(), {}
     later = later_req_map(rows)
-    return {int(r["id"]): repair_state(r, rows, sess, live, held, now, superseded=sup, later=later,
-                                       in_base=in_base or branch_in_base_peek, waits=waits, last_fn=_session_last)
-            for r in rows if r["state"] == "failed"}
+    now = now or _dt.datetime.now()
+    sweeps = merge_worker.held_sweeper(rows, now=now) if held else None
+    out = {}
+    for r in rows:
+        if r["state"] == "failed":
+            rep = repair_state(r, rows, sess, live, held, now, superseded=sup, later=later,
+                               in_base=in_base or branch_in_base_peek, waits=waits, last_fn=_session_last)
+            out[int(r["id"])] = _settle(conn, r, rep, sess, live, sweeps, now)
+    _settle_waits(conn, rows, out)
+    return out
 
 
 def _ago(mins):
@@ -1530,20 +1634,26 @@ def repair_text(rep, full=False):
     상태(해소됨·재등록됨·이미 들어감)는 빈 글이다. 끝난 세션의 마지막 활동은 `full` 에만 — 행 꼬리는 두 줄에서 잘린다."""
     rep = rep or {}
     key, mins, last = rep.get("key"), rep.get("mins"), rep.get("last")
+    if rep.get("stuck") == "reds":
+        return "세 번 이어 실패해 더 고치지 않는다"
     act = f" · 마지막 활동 {_ago(last)}" if last is not None else ""
     waited = ""
     if rep.get("waited"):
         rid, st = rep["waited"]
         waited = f" · 기다리던 큐 {rid} " + {"merged": "머지됨", "failed": "실패", "canceled": "취소됨"}.get(st, "없음")
     if key == "repairing":
-        who = "이어받은 세션" if rep.get("relay") else "수리 세션"
+        who = "이어받은 세션" if rep.get("relay") else "이 이슈의 세션" if rep.get("other") else "수리 세션"
         return (f"{who} {merge_band.dur(mins * 60)}째" if mins else f"{who} 도는 중") + act
     if key == "repair_wait":
-        return f"수리 멈춤 — 큐 {rep['wait']} 머지를 기다린다"
+        return f"수리 멈춤 — 큐 {rep['wait']} 머지를 기다린다" + ("(그 머지도 막혔다)" if rep.get("stuck") == "lane" else "")
     if key == "repair_idle":
         what = {"perm": "권한 답을", "ask": "물음의 답을"}.get(rep.get("ask"), "답을")
         return f"수리 세션이 멈춰 {what} 기다린다" + (f"({merge_band.dur(mins * 60)}째)" if mins else "") + waited
     if key == "repair_held":
+        if rep.get("stuck") == "unswept":
+            return "수리 발사 보류 — 저절로 다시 안 뜬다"
+        if rep.get("stuck") == "person":
+            return f"사람을 기다리는 세션 {str(rep['bg'])[:8]} 때문에 수리 발사 보류"
         return (f"산 세션 {str(rep['bg'])[:8]} 때문에" if rep.get("bg") else "산 세션이 있어") + " 수리 발사 보류"
     if key == "repair_over":
         return "수리 세션이 끝났는데 재등록 안 됨" + waited + (act if full else "")
@@ -1561,6 +1671,15 @@ _REPAIR_NEXT = {
     "repair_over": "사람 손이 필요하다 — 대화를 읽고 이어 가게 하거나 재시도한다.",
     "failed": "사람 손이 필요하다 — 이슈에서 세션을 띄우거나 재시도한다.",
 }
+# 저절로 안 풀리는 기다림은 막힌 까닭(`stuck` — `_settle`·`_settle_waits`·`halt_repair`·`merge_rows.halt_fixing`)의 줄이 위 표를 갈음한다
+_STUCK_NEXT = {
+    "lane": "사람 손이 필요하다 — 그 요청을 승인하거나 그 줄의 정지를 푼다.",
+    "person": "사람 손이 필요하다 — 그 세션에 답하거나 그 세션을 끝낸다.",
+    "unswept": "사람 손이 필요하다 — 이슈에서 세션을 띄우거나 재시도한다.",
+    "unread": "막은 세션이 일하는지 못 읽었다 — 이슈에서 세션을 본다.",
+    "reds": "사람 손이 필요하다 — 실패한 까닭을 본다.",
+    "unc": "고친 요청이 와도 확인 불가를 풀기 전에는 돌지 않는다.",
+}
 
 
 def _repair_note(repair):
@@ -1574,7 +1693,7 @@ def _repair_note(repair):
         link = (f' · <a href="{ui.base()}/issues/{int(repair["issue"])}/talk#s-{ui.esc(bg8)}">'
                 f'세션 {ui.esc(bg8)} 대화 보기</a>')
     return (f'<p class="meta mq-repair">{ui.esc(text)}{link}</p>'
-            f'<p class="meta">{ui.esc(_REPAIR_NEXT[repair["key"]])}</p>')
+            f'<p class="meta">{ui.esc(_STUCK_NEXT.get(repair.get("stuck")) or _REPAIR_NEXT[repair["key"]])}</p>')
 
 
 # ── 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 판 1 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음) ──────────────────
@@ -1633,8 +1752,7 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
     halt_meta = {k: merge_worker._halt_meta(conn, k) for k in halts}
     by_id = {int(r["id"]): r for r in rows}
     needs_fail = [r for r in rows if r["state"] == "failed"
-                  and (repairs.get(int(r["id"])) or {}).get("key") in
-                  merge_rows.NEEDS_FAIL_KEYS + merge_rows.LIVE_FAIL_KEYS]
+                  and (repairs.get(int(r["id"])) or {}).get("key") in OPEN_FAIL_KEYS]
     meta_rows = [by_id[int(m["row"])] for m in halt_meta.values() if m and int(m["row"]) in by_id]
     brief_rows = list({int(r["id"]): r for r in needs_fail + meta_rows}.values())
     title_ids = [int(r["issue_id"]) for r in rows if r["state"] in ("waiting", "approved", "running")]
@@ -1937,7 +2055,7 @@ def _auto_card(token, auto, halted_labels=()):
     return _srow(f'<b>머지 큐</b> {ui.esc(label)}', side)
 
 
-def _halt_card(token, repo, halted, *, repair=None, queued=None):
+def _halt_card(token, repo, halted, *, repair=None, queued=None, fixing=None):
     """정지 배너 — **크게 말한다**. 저장소 하나당 한 장이다.
 
     잊힌 정지는 "아무 일도 안 하는 큐" 라 조용한 실패의 전형이다. 그래서
@@ -1950,7 +2068,8 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None):
     경로에 `?repo=` 를 실어 보낸다.
 
     해제는 워커를 깨우므로 확인 둘째 걸음이다(이슈 #2413 판 2, 판단 23·25). 수리 요청(`merge_rows.repair_row`)이
-    있으면 「보통은 기다린다」를 먼저 말하고 단추를 테두리로 낮춘다. `queued` 는 그 줄의 자동 차례 수 — 모르면(None,
+    있거나, 아직 없어도 세션이 고치는 중이면(`fixing` — `merge_rows.halt_fixing` 이 저절로 이어지는 것) 「보통은 기다린다」를 먼저
+    말하고 단추를 테두리로 낮춘다. 저절로 안 풀리는 `fixing` 은 상태와 할 일만 말한다. `queued` 는 그 줄의 자동 차례 수 — 모르면(None,
     재료 실패 화면) 수를 말하지 않는다(모르는 수를 0 으로 단정하지 않는다)."""
     label = _repo_label(repo)
     behind = "뒤 차례가 돈다" if queued is None else f"뒤 차례 {int(queued)}건이 돈다"
@@ -1959,18 +2078,23 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None):
                 '도는 게이트를 멈추는 길은 없다(워커가 락을 쥔다).</p>')
         msg = (f"수리(큐 {int(repair['id'])})가 아직 돈다. 지금 풀면 {label} 줄의 {behind} — "
                "원인을 봤을 때만 푼다.")
+    elif self_heals(fixing):
+        note = ('<p class="meta">보통은 기다린다 — 고친 요청이 올라와 초록이면 스스로 풀린다.</p>' + _repair_note(fixing))
+        msg = (f"고치는 일이 아직 안 끝났다({repair_text(fixing)}). 지금 풀면 {label} 줄의 {behind} — "
+               "원인을 봤을 때만 푼다.")
     else:
-        note = ""
+        note = _repair_note(fixing) if fixing else ""
         msg = f"{label} 큐를 다시 돌린다. {behind} — 원인을 봤을 때만 푼다."
+    waits = bool(repair) or self_heals(fixing)
     return (ui.alert(f"{label} 머지 큐가 정지했다 — 아무것도 안 밀고 있다",
                      halted,
                      ("원 저장소를 따라 받다 충돌하면 그 뒤 머지도 같은 자리에서 막혀 "
                       if f" {merge_worker.SYNC_HALT} — " in (halted or "")
                       else "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 ")
-                     + "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다")
+                     + ("큐를 세운다. 지금은 고치는 중이다" if waits else "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다"))
             + '<div class="card">' + note
             + _confirm_form(f"/merge/resume?repo={repo}", token, f"{label} 정지 해제 — 큐 다시 돌리기",
-                            "play_circle", msg, ghost=bool(repair))
+                            "play_circle", msg, ghost=waits)
             + '</div>')
 
 
@@ -2517,7 +2641,7 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
                     + '</div>')
     if (facts.get("halts") or {}).get(key):
         out += _halt_card(token, key, facts["halts"][key], repair=merge_rows.repair_row(facts, key),
-                         queued=lane["q"])
+                         queued=lane["q"], fixing=merge_rows.halt_fixing(facts, key))
         meta = (facts.get("halt_meta") or {}).get(key)
         brief = (facts.get("briefs") or {}).get(int(meta["row"])) if meta else None
         if brief and brief.get("kind") == merge_progress.FAIL_KIND_TIMEOUT:      # 판단 37 — 기계가 아는 만큼만
@@ -2562,7 +2686,7 @@ def _help_card(halts):
     쪽으로도 단정하지 않는다). 「지금 push」는 꺼진 잡도 당긴다(`batch.run_one` 은 잡의 켜짐을 안 본다)."""
     stopped = " · ".join(_repo_label(k) for k in halts)
     tail = (('하는 것이 평상시 흐름인데, <b>지금 ' + ui.esc(stopped)
-             + ' 큐가 정지 상태라 그쪽은 멈춰 있다</b> — 맨 위 「줄」에서 그 줄을 눌러 정지를 풀어야 다시 돈다. ')
+             + ' 큐가 정지 상태라 그쪽은 멈춰 있다</b> — 정지가 풀려야 다시 돈다. 맨 위 「줄」에서 그 줄을 누르면 까닭과 할 일이 있다. ')
             if halts else
             '한다 — 사람은 승인·취소·재시도만 한다. ')
     sched = batch.catalog_sched_text((push_spec(PUSH_REPO) or {}).get("job"))

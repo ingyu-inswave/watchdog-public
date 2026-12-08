@@ -1421,6 +1421,27 @@ def merge_paths(repo_path, base, branch):
     return {f for f in fields if f}, None
 
 
+def hold_paths_reason(spec, base, target):
+    """`target` 이 선언의 보류 경로(`[merge] hold_paths`, 이슈 #20114)를 바꾸면 보류 사유, 아니면 빈 글.
+
+    claude-home 의 대화 기록처럼 추적하지 않는 산 파일의 자리다. 무시 파일이라 `dirty_paths` 에도 git 의 덮어쓰기
+    거절에도 안 걸려, 그 경로를 더한 브랜치를 머지하면 산 파일이 브랜치 판으로 덮인다(`--no-overwrite-ignore` 도 안
+    막는다). 못 재면 통과가 아니라 보류다. 패턴은 git 이 직접 맞춘다 — 파이썬 `fnmatch` 는 `**` 의 뜻이 다르다."""
+    globs = spec.get("hold_paths") or ()
+    if not globs:
+        return ""
+    rc, out, err = _git(spec["path"], "diff", "--name-only", "--no-renames", "-z", f"{base}...{target}", "--",
+                        *(f":(top,glob){g}" for g in globs))
+    if rc != 0:
+        return f"보류 경로를 바꿨는지 못 쟀다(rc={rc}): {err or '원인 불명'}"
+    hit = sorted(f for f in out.split("\0") if f)
+    if not hit:
+        return ""
+    more = f" 외 {len(hit) - 5}건" if len(hit) > 5 else ""
+    return (f"머지하지 않기로 선언한 경로를 브랜치가 바꿨다({', '.join(hit[:5])}{more}) — 머지하면 메인 체크아웃의 산 파일이 "
+            f"덮이거나 지워진다. 브랜치에 기준 브랜치({base})를 머지하고 그 파일들을 그쪽과 같게 되돌려 커밋하면 다시 집는다")
+
+
 def precheck(row):
     """머지 전 안전 확인 — `(사유, terminal)`. 통과는 `(None, False)`.
 
@@ -1481,6 +1502,9 @@ def precheck(row):
     if rc != 0:
         return (f"브랜치 확인 실패(rc={rc}): {err or '원인 불명'} — "
                 f"{row['branch']}"), False
+    held = hold_paths_reason(spec, row["base"], row["branch"])
+    if held:
+        return held, False
     dirty, derr = dirty_paths(repo_path)
     if dirty is None:
         return f"미커밋 목록을 못 읽었다 — {derr}", False
@@ -2195,19 +2219,13 @@ def _gate_env():
 
 
 def _low_prio_prefix():
-    """타워 로컬 게이트 argv 앞에 붙이는 우선순위 낮춤 접두(이슈 #1527, 설계 6.5) → list.
-
-    사용자 systemd scope 를 `esqgate.slice`(CPUWeight=20)에 만들고 그 안에서 `nice -n 19 ionice -c 3` 으로 돈다 —
-    게이트가 타워의 대화형 세션을 느리게 하지 않게. `systemd-run --scope` 는 자식을 띄우지 않고 exec 로 명령이 되므로
-    pid·프로세스 그룹이 그대로다: `_run_gate_cmd` 의 `start_new_session` 과 `_killpg` 가 그대로 닿는다. 사용자 systemd
-    인스턴스가 없는 머신은 빈 목록(옛 동작). EdgeSquare `localrun.low_prio_prefix()` 와 값이 같아야 한다(서로 import 하지 않는다)."""
+    """타워 로컬 게이트 argv 앞에 붙이는 우선순위 낮춤 접두(이슈 #1527, 설계 6.5) → list. 값은 공개 발행의 시험과 함께
+    쓰는 `claude_run.low_prio_prefix` 가 든다. pid·프로세스 그룹이 그대로라 `_run_gate_cmd` 의 `start_new_session` 과
+    `_killpg` 가 닿는다. EdgeSquare `localrun.low_prio_prefix()` 와 값이 같아야 한다(서로 import 하지 않는다)."""
     # 판별은 `claude_run.systemd_user_ok()` 하나로 한다(이슈 #20089) — `systemd-run` 만 보면 매니저 없는 자리(systemd 없는
     # WSL, 패키지만 든 컨테이너)에서 `--user --scope` 가 실패해 게이트가 빨개지고 큐가 선다. 짝인 EdgeSquare
     # `localrun.low_prio_prefix()` 는 아직 `systemd-run` 만 볼 수 있다 — 그쪽 판별은 이 저장소 밖이라 여기서 맞추지 않았다.
-    if not claude_run.systemd_user_ok():
-        return []
-    return ["systemd-run", "--user", "--scope", "--quiet", "--slice=esqgate.slice",
-            "--property=CPUWeight=20", "--", "nice", "-n", "19", "ionice", "-c", "3"]
+    return claude_run.low_prio_prefix()
 
 
 def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None):
@@ -2718,7 +2736,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False):
         _cleanup_temp_worktree(repo_path, temp)
 
 
-SKIP_CHECK_HITS_MAX = 5        # 생략 점검 빨강 요약에 싣는 `적중` 줄 상한
+SKIP_CHECK_HITS_MAX = 5        # 생략 점검 빨강 요약에 싣는 줄 상한 — `적중`·`진 테스트` 각각
 
 
 def run_skip_check(spec, branch, rid=None):
@@ -2726,7 +2744,8 @@ def run_skip_check(spec, branch, rid=None):
 
     브랜치가 base 를 이미 담으면(`base_is_merged`) 게이트를 통째로 건너뛴다 — 큐 2015 는 등록 초록 문구가 pytest
     뿐이었는데 그 트리의 pubgate 고객사 적중이 그대로 main 에 들어갔다. 그래서 선언(`spec["skip_check"]`)이 있는
-    저장소는 이 갈래에서도 그 점검만은 큐가 직접 돈다(claude 는 `bin/claude-test --only pubgate`).
+    저장소는 이 갈래에서도 그 점검만은 큐가 직접 돈다(관제소는 `bin/claude-test --only precheck`, 이슈 #20121). 시험이
+    들어 있으니 게이트처럼 낮은 우선순위로 돈다(`_low_prio_prefix`).
 
     **브랜치 끝 트리를 잰다** — base 가 브랜치의 조상이라, 점검 사이 base 가 그대로면 `--no-ff` 머지 결과 트리가 곧 브랜치
     끝 트리다(auto-sync 가 끼면 3-way 지만 끼어든 커밋은 이미 base 에 있던 것이라 이 브랜치의 적중을 숨기지 못한다). 끝을 sha 로
@@ -2749,7 +2768,7 @@ def run_skip_check(spec, branch, rid=None):
         argv = list(sc["cmd"])
         cwd = os.path.join(temp, sc.get("cwd") or "")
         try:
-            p = _run_gate_cmd(argv, cwd=cwd, env=_gate_env(), timeout=sc["timeout"])
+            p = _run_gate_cmd([*_low_prio_prefix(), *argv], cwd=cwd, env=_gate_env(), timeout=sc["timeout"])
         except subprocess.TimeoutExpired as e:
             _save_gate_log(rid, _as_text(e.stdout) + _as_text(e.stderr))
             return False, f'보류: 생략 점검 타임아웃({sc["timeout"]}초)', None
@@ -2761,8 +2780,9 @@ def run_skip_check(spec, branch, rid=None):
         ok, verdict = gate_verdict({"gate_marks": tuple(sc["marks"])}, text, p.returncode)
         if ok:
             return True, f'생략 점검 초록({" · ".join(sc["marks"])})', tip
-        # 적중 자리(파일:줄)를 요약에 싣는다 — 수리 세션과 사람이 실패 사유만 읽고 찾게.
-        hits = [ln.strip() for ln in text.splitlines() if "적중" in ln][:SKIP_CHECK_HITS_MAX]
+        # 적중 자리(파일:줄)와 진 시험 이름을 요약에 싣는다 — 수리 세션과 사람이 실패 사유만 읽고 찾게.
+        hits = [ln.strip() for word in ("적중", " 진 테스트 · ")
+                for ln in [x for x in text.splitlines() if word in x][:SKIP_CHECK_HITS_MAX]]
         return False, "생략 점검 빨강 — " + " · ".join([verdict, *hits]), None
     finally:
         _cleanup_temp_worktree(repo_path, temp)
@@ -3396,7 +3416,7 @@ def _process(rid, prev_detail=_UNSET):
         # 남으면 precheck 과 같은 held 다 — 커밋되면 다음 tick 에 사람 손 없이 간다.
         staged_hold = _wait_index_clean(repo_path)
         if staged_hold:
-            return _hold_staged(conn, rid, row, staged_hold, prev_detail)
+            return _hold_plain(conn, rid, row, staged_hold, prev_detail)
         # **게이트 뒤 브랜치가 움직였으면 올리지 않는다**(이슈 #1137 독립 리뷰 Important 1) —
         # run_gate 는 게이트가 끝난 순간만 대조하고, 위 스테이지 대기가 그 뒤 최대 30초다.
         # 그사이 들어온 커밋은 M 에 없으니 올리고 「머지 완료」 로 적으면 그 커밋이 머지된
@@ -3420,6 +3440,11 @@ def _process(rid, prev_detail=_UNSET):
                                              "보류: 생략 점검 뒤 브랜치가 움직였다 — 다시 점검한다")
                 return held or _fail_holds(conn, rid, row, reason)
             target = checked
+        # 보류 경로는 **올릴 끝에서** 한 번 더 본다(이슈 #20114) — precheck 은 게이트 전이라 그 뒤 들어온 커밋을 못 봤고,
+        # 덮인 산 파일은 git 에 없어 되살릴 수 없다.
+        path_hold = hold_paths_reason(spec, row["base"], target)
+        if path_hold:
+            return _hold_plain(conn, rid, row, path_hold, prev_detail)
         # 3-way 머지가 sha 를 받아도 훅은 브랜치 이름을 읽어야 한다(아래 ff 와 같은 이유).
         reflog = {"env_extra": {"GIT_REFLOG_ACTION": f'merge {row["branch"]}'}} \
             if gated is not None or checked is not None else {}
@@ -3539,9 +3564,7 @@ def _process(rid, prev_detail=_UNSET):
                 # 위 확인과 머지 명령 사이에 스테이지가 끼었고 재시도 폭 안에 안
                 # 풀렸다(이슈 #1088) — 경합 failed 가 아니라 held 다.
                 staged, _e = staged_paths(repo_path)
-                return _hold_staged(conn, rid, row,
-                                    _staged_reason(staged or ["그새 커밋됨"]),
-                                    prev_detail)
+                return _hold_plain(conn, rid, row, _staged_reason(staged or ["그새 커밋됨"]), prev_detail)
             if _is_contention_error(out, err):
                 # 재시도를 다 쓰고도 메인 체크아웃의 lock·더티 트리가 안
                 # 풀렸다(이슈 #551) — 게이트 경로와 같은 이유로 수리 세션은
@@ -3692,8 +3715,8 @@ def _wait_held(conn, rid, row, summary, prev_detail):
     return False, detail, "held"
 
 
-def _hold_staged(conn, rid, row, reason, prev_detail):
-    """게이트 뒤 스테이지 보류(이슈 #1088) — precheck 의 held 와 같은 갈래다:
+def _hold_plain(conn, rid, row, reason, prev_detail):
+    """게이트 뒤의 스테이지 보류(이슈 #1088)와 보류 경로(이슈 #20114) — precheck 의 held 와 같은 갈래다:
     approved 로 되돌리고, 사유가 직전 detail 과 같으면 다시 알리지 않는다.
     수리 세션도 큐 정지도 없다(#551 — 고칠 것이 없다)."""
     _mark(conn, rid, "approved", reason)
@@ -4657,7 +4680,7 @@ def _held_verdict(conn, row):
 
 
 def held_sweeper(rows, days=HELD_REPAIR_DAYS, now=None):
-    """보류된 실패 행을 `sweep_held_repairs` 가 아직 집는가 — 행을 받아 참·거짓을 내는 함수. 저장소 화면(`repo_state`)도 이것으로
+    """보류된 실패 행을 `sweep_held_repairs` 가 아직 집는가 — 행을 받아 참·거짓을 내는 함수. 머지 큐의 판정(`merge_queue._settle`)도 이것으로
     「기다리면 관제소가 띄운다」를 정한다. `rows` 는 머지 요청 전부다(취소된 뒤 요청도 앞 보류를 끝낸다)."""
     cutoff = ((now or dt.datetime.now()) - dt.timedelta(days=days)).isoformat(timespec="seconds")
 

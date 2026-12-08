@@ -19,12 +19,13 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
    칸만 빼고 같으면 그 버전을 그대로 싣고, 다르거나 처음이면 `0.<발행 날짜 YYYYMMDD>.<n>` 을 찍는다. 팀원
    설치(`bin/install` → `deploy-console` 울타리)는 이 버전을 그대로 쓴다. 원본은 `0.0.0-dev` 그대로다.
 3. 「변경 없음」 가르기 — 트리가 발행 클론 HEAD 와 `release.json` 만 빼고 같으면 `--push` 는 게이트·pytest 없이
-   「변경 없음」으로 끝난다(rc 0, 번호를 쓰지 않는다). 발행에서 빠지는 곳(`specs/`·`.watchdog/` 등)만 바뀐 머지가
+   「변경 없음」으로 끝난다(rc 0, 번호를 쓰지 않는다). `--if-changed` 는 그 앞에서, 원본이 지난 `--push` 때 빨강이던 커밋
+   그대로면 건너뛴다(rc 0) — 주기 실행이 같은 빨강을 되풀이해 재지 않게(이슈 #20121). 발행에서 빠지는 곳(`specs/`·`.watchdog/` 등)만 바뀐 머지가
    이 길이다. `--dry-run` 은 그렇다고 한 줄 찍고 끝까지 돈다. 다르면 `--push` 는 원격·클론에 태그 `r<n>` 이 이미
    있는지 잰다 — 있으면 원격 보호처럼 아무것도 쓰지 않고 멈춘다(3). 그다음 트리 뿌리에 `release.json`
    (`{"number": n, "compat": <원본 release.COMPAT>, "source": <원본 SHA 40자리>, "published": <한국 날짜>}`)을 쓴다.
 4. 게이트 셋(`pubgate.local_groups` — 비밀 값 대조, 신원, 고객사 이름).
-5. 그 트리의 사본에서 레인 (1) pytest(`pubgate.lane1_runs`). 테스트와 그 자식이 트리에 남기는 것
+5. 그 트리의 사본에서 레인 (1) pytest(`pubgate.lane1_runs`), 머지 게이트와 같은 낮은 우선순위로. 테스트와 그 자식이 트리에 남기는 것
    (`__pycache__`, 테스트가 쓴 파일)이 발행본에 실리지 않게 게이트를 지난 원본 트리는 손대지 않는다.
    `--dry-run` 이면 요약을 찍고 끝 — 임시 디렉터리 밖에는 아무것도 쓰지 않고, 임시 디렉터리는 지운다.
 6. 원격 보호: 클론(`--repo-dir`, 기본 site.toml `[publish] repo_dir`)에 미커밋 변경이 있으면 멈춘다. fetch 뒤
@@ -56,7 +57,7 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
 6. 브랜치 만들기, push, 머지 큐 등록은 하지 않는다.
 
 덮어쓰기 인자(테스트가 라이브 상태를 건드리지 않게): `--source`(관제소 디렉터리, 기본은 이 파일의 부모),
-`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`),
+`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`, 빨강 커밋은 그 옆 `.red`),
 `--site`(site.toml — 없으면 `WATCHDOG_SITE`, 그다음 기본 자리).
 
 종료코드: 0 초록(「변경 없음」 포함), 1 게이트·pytest 빨강, 2 인자·설정·원본 오류, 3 원격 보호·태그 겹침·클론 상태로
@@ -368,12 +369,15 @@ def parallel_args(name):
 
 def _pytest(name, cwd, targets, env, work, idx):
     """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다."""
+    import claude_run  # 지연 import — 설정(`config`)을 물고 온다. `--site` 가 `WATCHDOG_SITE` 를 정한 뒤여야 한다
     base = os.path.join(work, f"b{idx}")
     tmp = os.path.join(work, f"t{idx}")
     os.makedirs(tmp, exist_ok=True)
     full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1"}
     try:
-        p = subprocess.run([sys.executable, "-m", "pytest", *targets, *parallel_args(name), "-q", "-rfE",
+        # 머지 게이트와 같은 낮은 우선순위(이슈 #20121) — 발행도 배경 일이라 대화형 세션에 자리를 내준다
+        p = subprocess.run([*claude_run.low_prio_prefix(),
+                            sys.executable, "-m", "pytest", *targets, *parallel_args(name), "-q", "-rfE",
                             "--color=no", "-p", "no:cacheprovider", f"--basetemp={base}"],
                            cwd=cwd, env=full, capture_output=True, text=True, timeout=PYTEST_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
@@ -541,6 +545,11 @@ def write_state(path, sha):
     os.replace(tmp, path)
 
 
+def red_state_path(a):
+    """지난 `--push` 가 빨강이던 원본 SHA 를 적는 파일 — 상태 파일 옆 `<상태 파일>.red`(이슈 #20121)."""
+    return a.state_file + ".red"
+
+
 def check_tag_free(repo, tag):
     """발행 태그 `tag` 가 클론에도 원격에도 없는지 — 있으면 원격 보호처럼 아무것도 쓰지 않고 Stop(3)."""
     if git(repo, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False).returncode == 0:
@@ -665,6 +674,8 @@ def parse(argv):
     ap.add_argument("--dry-run", action="store_true", help="트리·게이트·pytest 까지만, 아무것도 쓰지 않는다")
     ap.add_argument("--push", action="store_true",
                     help="(관제소 대상) 커밋·태그 r<n> 뒤 git push --atomic origin main refs/tags/r<n> — 실제 실행에 필수")
+    ap.add_argument("--if-changed", action="store_true",
+                    help="(--push) 원본이 지난번 빨강이던 커밋 그대로면 시험 없이 끝낸다 — 주기 실행용")
     ap.add_argument("--plugin", metavar="NAME", help="프로젝트 플러그인 발행 대상")
     ap.add_argument("--to", metavar="WORKTREE", help="(--plugin) 프로젝트 워크트리")
     ap.add_argument("--issue", metavar="N", type=int, help="(--plugin) 커밋 제목의 이슈 번호")
@@ -686,6 +697,8 @@ def parse(argv):
             ap.error("--plugin 대상은 push 하지 않는다")
     elif a.to or a.issue is not None:
         ap.error("--to·--issue 는 --plugin 과 같이 쓴다")
+    if a.if_changed and not a.push:
+        ap.error("--if-changed 는 --push 와 같이 쓴다")
     if a.push and a.dry_run:
         ap.error("--dry-run 과 --push 는 같이 못 쓴다")
     if not a.plugin and not a.dry_run and not a.push:
@@ -729,6 +742,18 @@ def prepare_release(a, tree, sha, work):
     return tag
 
 
+def red(a, sha, lines):
+    """빨강 판정 줄을 찍고 RC_RED. `--push` 면 그 원본 SHA 를 적어 `--if-changed` 가 같은 커밋을 다시 재지 않게 한다.
+    원격·클론에서 멈춘 것(Stop)은 적지 않는다 — 커밋이 그대로여도 다음 주기에 될 수 있다."""
+    if a.push:
+        try:
+            write_state(red_state_path(a), sha)
+        except OSError as e:
+            say(f"빨강 커밋을 못 적었다 — 다음 주기가 같은 커밋을 다시 잰다({e.__class__.__name__}: {e})")
+    say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(lines)}")     # 마지막 줄이어야 한다(이슈 #2379)
+    return RC_RED
+
+
 def run(a):
     if not a.plugin and not a.dry_run and not a.repo_dir:
         raise Stop(RC_USAGE, "발행 클론 자리가 없다 — site.toml [publish] repo_dir 나 --repo-dir")
@@ -742,6 +767,10 @@ def run(a):
             say("원격 보호 · " + guard_remote(repo, a.state_file))
     top, prefix, sha = resolve_source(a.source, a.ref)
     say(f"원본 · {top} {a.ref} = {sha[:12]} · 관제소 접두 {prefix or '(뿌리)'}")
+    if a.if_changed and read_state(red_state_path(a)) == sha:
+        say(f"건너뜀 — 원본이 지난 발행에서 빨강이던 {sha[:12]} 그대로다. 바뀌면 다시 재고, 지금 다시 재려면 "
+            "bin/publish --push 를 친다")
+        return 0
     work = tempfile.mkdtemp(prefix="publish-")
     try:
         tree = build_console_tree(top, sha, prefix, os.path.join(work, "wd"))
@@ -762,8 +791,7 @@ def run(a):
         say(" · ".join(results) + f" · {'초록' if gate_ok else '빨강'}")
         if not gate_ok:
             say("pytest · 건너뜀(게이트 빨강)")
-            say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(results)}")
-            return RC_RED
+            return red(a, sha, results)
         pt = os.path.join(work, "pt")
         os.makedirs(pt)
         run_dir = os.path.join(work, "run")      # pytest 는 사본에서 — 원본 트리는 발행까지 그대로
@@ -776,8 +804,7 @@ def run(a):
             test_ok, lines = run_lane1(run_tree, pt)
         results += lines
         if not test_ok:
-            say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(lines)}")
-            return RC_RED
+            return red(a, sha, lines)
         if a.dry_run:
             say("판정 · 초록 (--dry-run — 아무것도 쓰지 않았다)")
             return 0
@@ -786,6 +813,8 @@ def run(a):
         return publish_console(a, sha, tree, tag, results)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
 def main(argv=None):
     a = parse(argv)
     try:

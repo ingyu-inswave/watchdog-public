@@ -44,7 +44,8 @@ STYLES = {"CSS": "shell.css",
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
-          "MQ_CSS": "mq.css"}                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
+          "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
+          "DESK_CSS": "desk.css"}               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
 
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
@@ -79,6 +80,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "TALKMENU_JS",         # 이슈 #20061 — 대화 ⋮ 메뉴·모델·보기 설정 시트·알림 줄
          "TALKMINE_JS",         # 이슈 #20071 — 대화 면 내 글 오가기(순수 판단·오가기 줄·가리킴·넓은 창 단추)
          "TALKDRAWER_JS",       # 이슈 #20071 — 대화 면 ＋ 서랍 순서 바꾸기(순수 차례·끌기·고르기·글쇠·옮길 때마다 저장)
+         "TALKWAKE_JS",         # 이슈 #20125 — 대화 면을 보는 동안 폰 화면 켜 두기(서랍 칸·기기 기억)
          "TALKMEDIA_JS",        # 이슈 #2245 판 3 — 대화 면 그림 덮개(넘기기·키우기·닫기)·영상 음성 제자리 재생
          "DECCARD_JS",          # 이슈 #2403 — 대화 면 결정 카드(펴기·넘기기·갈래·글·그림 답·10초 되돌리기·XHR 올리기)
          "DECSEND_JS",          # 이슈 #2403 판 2 — 결정 그림 답 보내기 공용(XHR multipart·받아짐 판정·열림 확인·실패 글)
@@ -109,6 +111,9 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
          "PINSORT_JS",          # 이슈 #20011 — 차례별 보기 고정 구획 정렬 손잡이(끌기 → /issues/pin-order)
          "SW_JS",               # 이슈 #2406 W1 — 서비스 워커(웹 푸시 받기·알림 탭), 콘솔이 고정 주소 `/sw.js` 로 낸다
+         "DESK_JS",             # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서만 싣는 자산)
+         "SLOT_JS",             # 이슈 #20088 — 칸 모드 문서 머리(셸에 붙기·폼 wdslot=1·보일 때만 다시 싣기)
+         "DESKBOOT_JS",         # 이슈 #20088 — 첫 진입 갈아타기(쿠키 없는 데스크톱 힌트 요청에만)
          "SHOWSHIM_JS",  # 이슈 #20059 판 2 — /show/ 대리 문서의 대역 스크립트(showproxy 가 인라인)
          )
 

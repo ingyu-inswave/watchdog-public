@@ -1044,6 +1044,8 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk .tk-dt .tk-dn{color:var(--muted);font-variant-numeric:tabular-nums}
   #sessionchat.talk .tk-dt .tk-dn:empty{display:none}
   #sessionchat.talk .tk-dt[aria-disabled=true]{opacity:.5;pointer-events:none}
+  /* 켜고 끄는 칸(「화면 켜 두기」, 이슈 #20125) — 켜져 있으면 아이콘 칸이 강조색. 순서 바꾸기 동안은 고른 칸 표시에 자리를 내준다 */
+  #sessionchat.talk:not(.tk-dedit) .tk-dt[aria-checked=true]>.msr{background:var(--sel-bg);color:var(--accent)}
   /* 칸은 길게 누르기·끌기를 받는다(결정 32·12절 26) — 꾹 누르기 메뉴·글 고르기를 끄고, 칸 위 손가락 움직임이 흐름을 굴리지 않는다 */
   #sessionchat.talk .tk-dt{position:relative;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:none}
   /* 순서 바꾸기 동안(뿌리 `tk-dedit`, 시안 mock.css `.tk-drawer.edit`) — 칸마다 옅은 테, 고른 칸은 강조색 테·굵은 이름, 붙박이 칸은 숨는다.

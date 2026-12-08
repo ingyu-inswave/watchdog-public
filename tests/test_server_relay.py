@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -303,6 +304,7 @@ def _connected(r, user=None, token=None, tid=None):
     r.grant(user, tid if tid is not None else r.tid_a)
     c = r.console(token if token is not None else r.tok_a)
     assert c.status == 101
+    assert wait_until(lambda: relay.HUB.get(user))           # 콘솔은 101 을 서버가 `mark_upgraded` 하기 전에 본다 — 그 틈의 요청은 503
     return c
 
 
@@ -333,13 +335,15 @@ def test_person_off_closes_relay_and_drops_grant(run):
     assert r.grant_rows() == [] and relay.HUB.get(r.alice) is None
 
 
-def test_logout_keeps_link_and_grant_cancels_streams(run):   # 갈림길 1 의 권하는 쪽
+def test_logout_keeps_link_and_grant_cancels_streams(run):   # 갈림길 1 의 권하는 쪽 — 그 세션이 연 스트림만(#20059 판 4)
+    from server import webauth
     r = run
     c = _connected(r)
     link = relay.HUB.get(r.alice)
-    s1, s2 = link.open_stream(), link.open_stream()
+    me, other = r.login(r.alice), r.login(r.alice)
+    who, who2 = (relay.Who(webauth.session_ident({"Cookie": x.cookie})[2], r.alice) for x in (me, other))
+    s1, s2, s3 = link.open_stream(who=who), link.open_stream(who=who), link.open_stream(who=who2)
     s1.send(relayproto.REQ, b"{}")
-    me = r.login(r.alice)
     assert me.post("/logout", {})[0] == 303
     cancels = wait_until(lambda: len(c.frames_of(relayproto.CANCEL)) >= 2 and c.frames_of(relayproto.CANCEL))
     assert {f[1] for f in cancels} == {s1.id, s2.id}
@@ -347,7 +351,7 @@ def test_logout_keeps_link_and_grant_cancels_streams(run):   # 갈림길 1 의 �
     assert s1.get(1) == ("cancel", "logout") and s2.get(1) == ("cancel", "logout")
     assert not c.closed.is_set() and relay.HUB.get(r.alice) is link
     assert r.grant_rows() == [{"user_id": r.alice, "token_id": r.tid_a}]
-    assert link.streams == {}
+    assert list(link.streams.values()) == [s3]
 
 
 def test_revoke_grant_closes_relay(run):                    # B8 — 허용 행을 지우는 길
@@ -1973,3 +1977,1075 @@ def test_console_refusal_before_head_maps_off_and_busy_to_503(run, why, code, re
     b.close()
     if why == "off":
         assert relay.NO_LINK_MESSAGE in body
+
+
+# ══ #20059 판 4 — 주인의 길은 그대로다(손님 길을 들이기 전에 고정한 동작) ════════════════
+
+K = "ab" * 16
+_DOC = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+_FETCH = [("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]
+
+
+def _with(client, r, path, *, headers=_DOC, method="GET", site="none", body=None, read_head=True):
+    """쿠키 손님(`Client`, 없으면 None) 하나의 요청 — 같은 로그인 세션을 이어 쓴다."""
+    h = list(headers) + ([("Sec-Fetch-Site", site)] if site else [])
+    if client is not None:
+        h.append(("Cookie", client.cookie))
+    if method == "POST" and not any(k.lower() == "content-length" for k, _ in h):
+        h.append(("Content-Length", str(len(body or b""))))
+    return Raw(r.port, method, path, h, body, read_head=read_head)
+
+
+def _done(b):
+    """응답을 끝까지 읽고 닫는다 → (상태, 본문)."""
+    out = (b.status, b.read_all())
+    b.close()
+    return out
+
+
+def _final(client, r, path, **kw):
+    """같은 브라우저로 302 를 따라간 마지막 답 → (상태, 본문)."""
+    for _ in range(4):
+        b = _with(client, r, path, **kw)
+        if b.status != 302:
+            return _done(b)
+        path = b.header("Location")
+        b.close()
+    raise AssertionError("이동이 안 끝난다")
+
+
+@pytest.mark.parametrize("path, want, reached", [
+    (f"/show/{K}/i.html?x=1", 200, f"/show/{K}/i.html?x=1"),
+    (f"/show/{K}/", 200, f"/show/{K}/"),
+    (f"{_ISO}i.html", 200, f"{_ISO}i.html"),
+    (f"/show/{K}", 200, f"/show/{K}"),                         # 끝 `/` 가 없으면 격리 경로가 아니다 — 보통 길
+    ("/show/%2e%2e/x", 200, "/show/%2e%2e/x"),                 # 앞부분 마디가 틀리면 격리 경로가 아니다 — 보통 길
+    (f"/show/{K}/..%2fx", 404, None),                          # 앞부분 밖으로 새는 격리 경로 — 콘솔에 안 닿는다
+    (f"/show/{K}/../../issues", 404, None),
+    (f"/show/{K}/%2e%2e/x", 404, None),
+    (f"{_ISO}a%5Cb", 404, None),
+])
+@pytest.mark.parametrize("headers", [_DOC, _NAV], ids=["document", "iframe"])
+def test_owner_isolated_navigation_final_answers(run, path, want, reached, headers):
+    seen = []
+    _open(run, lambda c, sid, req: (seen.append(req["target"]), _ok()(c, sid, req)))
+    code, body = _final(run.login(run.alice), run, "/c/alice" + path, headers=headers)
+    assert (code, body) == ((200, b"ok") if want == 200 else (404, "없는 경로다\n".encode()))
+    assert seen == ([reached] if reached else [])
+
+
+def test_owner_ticket_lifetime_headers_and_cache(run):
+    """주인 표는 12시간이고, 콘솔에 가는 중계 머리는 둘뿐이고, 콘솔이 낸 사설 캐시와 CSP 가 그대로 간다(서버가 격리 줄을 더한다)."""
+    from server import relayticket
+    seen = []
+    cache = [("Cache-Control", "private, max-age=60"), ("Content-Security-Policy", "sandbox allow-scripts")]
+    _open(run, lambda c, sid, req: (seen.append(req), _ok(headers=cache)(c, sid, req)))
+    me = run.login(run.alice)
+    t0 = time.time()
+    b = _with(me, run, f"/c/alice/show/{K}/a.css")
+    loc = b.header("Location")
+    b.close()
+    t = relayticket.BOOK.get(re.search(r"~([0-9a-f]{32})/", loc).group(1), time.time())
+    assert t0 + relayproto.TICKET_TTL_SEC <= t.expires <= time.time() + relayproto.TICKET_TTL_SEC
+    assert t0 <= t.checked <= time.time()                      # 막 본 세션이라 60초 동안 다시 안 본다
+    assert (t.user_id, t.login, t.prefix) == (run.alice, "alice", f"/show/{K}/")
+    b = _with(me, run, loc)
+    assert b.status == 200 and b.header("Cache-Control") == "private, max-age=60"
+    assert [v for k, v in b.hlist if k.lower() == "content-security-policy"] == ["sandbox allow-scripts",
+                                                                                     relayproto.SANDBOX]
+    b.close()
+    got = [k for k, _ in seen[0]["headers"] if k.lower().startswith("x-watchdog-relay-")]
+    assert got == [relayproto.H_TICKET, relayproto.H_VIEWER]
+
+
+def test_owner_stale_and_foreign_session_tickets(run):
+    """낡은 표와 다른 세션의 표를 최상위로 열면 그 세션의 새 표로 간다. 앞부분 밖이면 새 표 없이 404."""
+    c = _open(run, _ok())
+    a1, a2 = run.login(run.alice), run.login(run.alice)
+    b = _with(a1, run, f"/c/alice/show/{K}/i")
+    loc = b.header("Location")
+    b.close()
+    for path in (loc, f"/c/alice/~{'0' * 32}/show/{K}/i"):
+        b = _with(a2, run, path)
+        assert b.status == 302 and b.header("Location") != path
+        new = b.header("Location")
+        b.close()
+        assert _done(_with(a2, run, new)) == (200, b"ok")
+    n = len(c.frames_of(relayproto.REQ))
+    for path in (f"/c/alice/~{'0' * 32}/show/{K}/..%2fx", f"/c/alice/~{'0' * 32}/issues"):
+        assert _done(_with(a2, run, path))[0] == 404
+    assert _done(_with(a2, run, f"/c/alice/~{'0' * 32}/show/{K}/i", headers=_NAV))[0] == 404   # 최상위가 아니면 404
+    assert len(c.frames_of(relayproto.REQ)) == n
+
+
+# ══ #20059 판 4 — 손님 길: 공유한 미리보기 하나만 남에게 열린다 ════════════════
+
+K2 = "cd" * 16
+SHOW = f"/show/{K}/"
+
+
+def _share(r, to="bob", *, key=K, write=False, days=7, left=None, kind="person"):
+    """alice 의 공유 하나 → 행. `left` 면 기한을 지금부터 그 초로 고친다."""
+    from server import share
+    row = share.add(r.conn, r.alice, key=key, path="", name="시안", kind=kind,
+                    to_user=getattr(r, to) if kind == "person" else None, days=days, write=write, now=time.time())
+    if left is not None:
+        row["expires"] = int(time.time() + left)
+        r.conn.execute("UPDATE relay_share SET expires=? WHERE id=?", (row["expires"], row["id"]))
+        r.conn.commit()
+    return row
+
+
+def _carol(r):
+    r.carol = people_srv.add(r.conn, "carol", name="Carol")["id"]
+    return r.login(r.carol)
+
+
+def _guest_open(client, r, path=SHOW, **kw):
+    """손님이 주인의 미리보기를 최상위로 연다 → 표가 든 주소(302 의 Location)."""
+    b = _with(client, r, "/c/alice" + path, **kw)
+    loc = b.header("Location")
+    assert (b.status, b.read_all(), b.header("Cache-Control")) == (302, b"", "no-store")
+    b.close()
+    assert re.fullmatch(r"/c/alice/~[0-9a-f]{32}" + re.escape(path), loc), loc
+    return loc
+
+
+def _ticket(loc):
+    """표 주소의 산 표(장부의 것)."""
+    from server import relayticket
+    return relayticket.BOOK.get(re.search(r"/~([0-9a-f]{32})/", loc).group(1), time.time())
+
+
+def _seen_404(b):
+    """구별할 수 있는 것 전부 — 상태·머리(시각 빼고)·본문."""
+    out = (b.status, [h for h in b.hlist if h[0] != "Date"], b.read_all())
+    b.close()
+    return out
+
+
+def _end_share_now(share_id, owner):
+    """다른 스레드(문지기) 안에서 끄기 — DB 연결을 따로 연다."""
+    from server import db
+    conn = db.connect()
+    try:
+        assert relay.end_share(conn, owner, share_id) is True
+    finally:
+        conn.close()
+
+
+def test_guest_without_a_share_sees_the_same_404(run):
+    r = run
+    c = _open(r, _ok())
+    bob = r.login(r.bob)
+    nobody = _seen_404(_with(bob, r, "/c/nobody" + SHOW))
+    assert nobody[0] == 404 and nobody[2] == "없는 경로다\n".encode()
+    assert _seen_404(_with(bob, r, "/c/alice" + SHOW)) == nobody                    # 공유 없음
+    _share(r)
+    carol = _carol(r)
+    assert _seen_404(_with(carol, r, "/c/alice" + SHOW)) == nobody                  # 받는 사람이 아님
+    for path in (f"/show/{K2}/", "/issues", "/", "/code/watchdog/main/preview/x.html", f"/show/{K}", f"{SHOW}..%2fx",
+                 f"{SHOW}../../issues", f"/show/{K.upper()}/"):
+        assert _seen_404(_with(bob, r, "/c/alice" + path)) == nobody, path
+    for headers in (_NAV, _FETCH, _SUB, []):                                        # 최상위 이동이 아니면 공유가 있어도
+        assert _seen_404(_with(bob, r, "/c/alice" + SHOW, headers=headers)) == nobody, headers
+    assert _seen_404(_with(bob, r, "/c/alice" + SHOW, method="POST")) == nobody
+    _share(r, left=-5)                                                              # 기한 지남
+    assert _seen_404(_with(bob, r, "/c/alice" + SHOW)) == nobody
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_guest_opens_the_shared_preview(run):
+    r = run
+    seen = []
+    c = _open(r, lambda c, sid, req: (seen.append((req, c.verifies(sid, req))), _ok()(c, sid, req)))
+    row, bob = _share(r), r.login(r.bob)
+    loc = _guest_open(bob, r, SHOW + "i.html?x=1")
+    t = _ticket(loc)
+    assert (t.user_id, t.login, t.viewer_id, t.share, t.write, t.anon) == (r.alice, "alice", r.bob, row["id"], False, False)
+    assert _done(_with(bob, r, loc, headers=_DOC + [(relayproto.H_GUEST, "0")])) == (200, b"ok")
+    (req, verified), = seen
+    assert verified is True and req["target"] == SHOW + "i.html?x=1"
+    assert (req["user_id"], req["login"], req["prefix"]) == (r.alice, "alice", "/c/alice")        # 서명 칸은 주인의 것
+    got = [[k, v] for k, v in req["headers"] if k.lower().startswith("x-watchdog-relay-")]
+    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"]]
+    assert "cookie" not in {k.lower() for k, _ in req["headers"]}
+    assert _done(_with(None, r, f"/c/alice/~{t.value}{SHOW}a.css", headers=_SUB, site="cross-site")) == (200, b"ok")
+    assert r.conn.execute("SELECT last_opened FROM relay_share WHERE id=?", (row["id"],)).fetchone()[0] > 0
+    assert not c.closed.is_set()
+
+
+def test_guest_click_from_own_console_is_allowed(run):         # `Referer` 가 남의 접두라 `fetch_ok` 로는 막힌다
+    _open(run, _ok())
+    _share(run)
+    ref = [("Referer", f"http://127.0.0.1:{run.port}/c/bob/issues/7")]
+    _guest_open(run.login(run.bob), run, headers=_DOC + ref, site="same-origin")
+
+
+def test_subresource_open_does_not_touch_last_opened(run):
+    _open(run, _ok())
+    row, bob = _share(run), run.login(run.bob)
+    loc = _guest_open(bob, run)
+    assert _done(_with(None, run, loc + "a.css", headers=_SUB, site="cross-site"))[0] == 200
+    assert run.conn.execute("SELECT last_opened FROM relay_share WHERE id=?", (row["id"],)).fetchone()[0] == 0
+
+
+def test_guest_ticket_stays_under_its_prefix(run):
+    c = _open(run, _ok())
+    _share(run)
+    _share(run, key=K2)
+    v = _ticket(_guest_open(run.login(run.bob), run)).value
+    for path in (f"/show/{K2}/", f"{SHOW}..%2fx", f"{SHOW}%2e%2e/x", "/issues/1", "/", f"/show/{K}"):
+        assert _done(_with(None, run, f"/c/alice/~{v}{path}", headers=_SUB, site="cross-site"))[0] == 404, path
+    assert _done(_with(None, run, f"/c/bob/~{v}{SHOW}", headers=_SUB, site="cross-site"))[0] == 404      # 다른 콘솔 주소
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_view_and_write_shares_post_and_preflight(run):
+    r = run
+    seen = []
+    _open(r, lambda c, sid, req: (seen.append((req["method"], req["target"])), _ok()(c, sid, req)))
+    bob = r.login(r.bob)
+    _share(r)
+    view = f"/c/alice/~{_ticket(_guest_open(bob, r)).value}{SHOW}"
+    post = dict(method="POST", headers=_FETCH, site="cross-site", body=b"x")
+    b = _with(None, r, view + "api", **post)
+    assert _done(b) == (403, "보기만 허용된 공유다\n".encode())
+    for sub in ("__show/state/x", "__show/stat", "__sho%77/state", "x/__show/state", ""):       # 상태 경로 흉내
+        assert _done(_with(None, r, view + sub, **post))[0] == 403, sub
+    assert seen == []                                                                            # 콘솔에 안 닿는다
+    assert _done(_with(None, r, view + "__show/state?a=1", **post)) == (200, b"ok")
+    assert seen == [("POST", SHOW + "__show/state?a=1")]
+    b = _preflight(r, view + "api", method="POST")
+    assert b.status == 403 and b.header("Access-Control-Allow-Origin") is None
+    b.close()
+    for path, method, allow in ((view + "__show/state", "POST", "GET, POST"), (view + "api", "GET", "GET")):
+        b = _preflight(r, path, method=method)
+        assert (b.status, b.header("Access-Control-Allow-Methods")) == (204, allow), path
+        b.close()
+    _share(r, write=True)                                      # 쓰기로 바꿔 낸 공유(옛 행은 지워졌다) — 새 표라야 쓴다
+    loc = _guest_open(bob, r)
+    assert not loc.startswith(view)
+    assert _done(_with(None, r, loc + "api", **post)) == (200, b"ok") and seen[-1] == ("POST", SHOW + "api")
+    b = _preflight(r, loc + "api", method="POST")
+    assert (b.status, b.header("Access-Control-Allow-Methods")) == (204, "GET, POST")
+    b.close()
+    assert _done(_with(None, r, view + "api", **post))[0] == 403
+
+
+def test_link_ticket_never_writes_and_needs_no_session(run):
+    """로그인 없는 링크의 표 — 행이 쓰기여도 못 쓰고(`anon`), 최상위 문서에서 세션을 대조하지 않는다."""
+    r = run
+    _open(r, _ok())
+    row = dict(_share(r, kind="link"), can_write=1)
+    t = relay.guest_ticket(row, SHOW, "link:" + "c" * 32, time.time(), anon=True)
+    assert (t.write, t.anon, t.viewer_id, t.user_id, t.expires) == (False, True, 0, r.alice, row["expires"])
+    url = f"/c/alice/~{t.value}{SHOW}"
+    assert _done(_with(None, r, url)) == (200, b"ok")
+    assert _done(_with(r.login(r.bob), r, url)) == (200, b"ok")                  # 로그인한 사람이 열어도 그대로
+    assert _done(_with(None, r, url, method="POST", headers=_FETCH, body=b"x"))[0] == 403
+
+
+@pytest.mark.parametrize("cache", ["private, max-age=60", None])
+def test_guest_response_is_sandboxed_and_not_stored(run, cache):
+    """손님은 주인의 콘솔을 믿지 않는다 — 콘솔이 CSP 없이 HTML 을 내도 서버가 격리 줄을 붙이고 저장을 막는다."""
+    def fn(c, sid, req):
+        c.respond(sid, 200, [("Content-Type", "text/html"), ("Content-Length", "2"), ("Set-Cookie", "a=1")]
+                  + ([("Cache-Control", cache), ("Content-Security-Policy", "default-src 'none'")] if cache else []), b"ok")
+    _open(run, fn)
+    _share(run)
+    bob, alice = run.login(run.bob), run.login(run.alice)
+
+    def heads(client, path):
+        loc = _with(client, run, "/c/alice" + path)
+        b = _with(client, run, loc.header("Location"))
+        assert b.status == 200 and b.header("Set-Cookie") is None
+        out = {n: [v for k, v in b.hlist if k.lower() == n] for n in ("cache-control", "content-security-policy")}
+        b.close()
+        loc.close()
+        return out["cache-control"], out["content-security-policy"]
+    own = ["default-src 'none'"] if cache else []
+    assert heads(bob, SHOW) == (["no-store"], own + [relayproto.SANDBOX])
+    assert heads(alice, SHOW) == ([cache or "no-store"], own + [relayproto.SANDBOX])      # 주인 표는 격리 줄만 — 캐시는 그대로
+    b = _with(alice, run, "/c/alice/issues")                                     # 표가 아닌 주인의 길에는 아무 줄도 안 붙는다
+    assert [v for k, v in b.hlist if k.lower() == "content-security-policy"] == own
+    b.close()
+
+
+def test_someone_elses_ticket_address(run):
+    r = run
+    c = _open(r, _ok())
+    _share(r)
+    bob, carol = r.login(r.bob), _carol(r)
+    loc = _guest_open(bob, r, SHOW + "i?q=1")
+    assert _done(_with(carol, r, loc))[0] == 404                                  # carol 에게 공유가 없다
+    b = _with(None, r, loc)                                                       # 로그인 없이 — 표를 뗀 주소로 로그인
+    import urllib.parse
+    assert b.status == 302
+    assert b.header("Location") == "/login?next=" + urllib.parse.quote(f"/c/alice{SHOW}i?q=1", safe="")
+    b.close()
+    _share(r, "carol")
+    for path in (loc, f"/c/alice/~{'0' * 32}{SHOW}i?q=1"):                        # 남의 표·낡은 표 → carol 의 표
+        b = _with(carol, r, path)
+        assert b.status == 302
+        mine = _ticket(b.header("Location"))
+        b.close()
+        assert mine.viewer_id == r.carol and mine is not _ticket(loc)
+    assert mine.viewer != _ticket(loc).viewer
+    b = _with(r.login(r.alice), r, loc)                                           # 주인이 손님 표를 열면 주인의 표
+    own = _ticket(b.header("Location"))
+    b.close()
+    assert (own.share, own.viewer_id) == (0, r.alice)
+    assert _done(_with(bob, r, f"/c/alice/~{own.value}{SHOW}"))[0] == 302         # 주인의 표를 손님이 열면 손님의 표
+    assert _done(_with(bob, r, f"/c/alice/~{'0' * 32}{SHOW}", headers=_NAV))[0] == 404
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_guest_first_then_owner_keeps_the_link(run):
+    """손님이 먼저 와도 서명 칸은 주인의 것이라 콘솔이 연결을 닫을 일이 없다."""
+    seen = []
+    c = _open(run, lambda c, sid, req: (seen.append((c.verifies(sid, req), req["user_id"], req["login"], req["prefix"])),
+                                        _ok()(c, sid, req)))
+    _share(run)
+    assert _final(run.login(run.bob), run, "/c/alice" + SHOW) == (200, b"ok")
+    assert _final(run.login(run.alice), run, "/c/alice/issues") == (200, b"ok")
+    assert _final(run.login(run.alice), run, "/c/alice" + SHOW) == (200, b"ok")
+    assert seen == [(True, run.alice, "alice", "/c/alice")] * 3
+    assert not c.closed.is_set() and relay.HUB.get(run.alice) is not None
+
+
+def test_guest_sees_its_own_no_link_message(run):
+    _share(run)
+    bob, want = run.login(run.bob), (relay.GUEST_NO_LINK + "\n").encode()
+    assert relay.GUEST_NO_LINK == "보여 주는 사람의 PC 가 이어져 있지 않다 — 잠시 뒤 다시 연다"
+    assert _done(_with(bob, run, _guest_open(bob, run))) == (503, want)
+    _open(run, lambda c, sid, req: c.chan.send(relayproto.CANCEL, sid, b'{"why": "off"}'))      # 콘솔이 끄는 사이
+    assert _done(_with(bob, run, _guest_open(bob, run))) == (503, want)
+    code, body = _final(run.login(run.alice), run, "/c/alice" + SHOW)
+    assert code == 503 and relay.NO_LINK_MESSAGE in body.decode()
+
+
+# ── 끄는 길 — 손님의 표와 열린 요청이 둘 다 죽고, 다른 사람 것은 산다 ─────
+
+class _Sse:
+    """끝나지 않는 응답을 받고 있는 브라우저 하나."""
+
+    def __init__(self, name, b, ticket=None):
+        self.name, self.b, self.ticket = name, b, ticket
+        b.sock.settimeout(5)
+        assert b.status == 200, name
+        got = b""
+        while b"hi" not in got:
+            got += b.recv_some()
+
+    def ended(self):
+        try:
+            return self.b.sock.recv(100) == b""
+        except ConnectionResetError:
+            return True
+
+
+def _scene(r):
+    """alice 의 콘솔을 여럿이 보고 있고 bob 도 자기 콘솔을 열어 둔 장면 → (이름 → `_Sse`, 이름 → 콘솔·스트림, 공유 셋, 세션)."""
+    where = {}
+
+    def fn(c, sid, req):
+        where[req["target"].split("w=")[1]] = (c, sid)
+        c.respond(sid, 200, [("Content-Type", "text/event-stream")], b"hi", end=False)
+    _open(r, fn)
+    _connected(r, r.bob, r.tok_b, r.tid_b).serve(fn)
+    cl = {"a1": r.login(r.alice), "a2": r.login(r.alice), "b1": r.login(r.bob), "b2": r.login(r.bob), "c": _carol(r)}
+    sh = {"bob": _share(r, left=600), "team": _share(r, kind="team", key=K2), "link": _share(r, kind="link")}
+    out = {"alice": _Sse("alice", _with(cl["a1"], r, "/c/alice/live?w=alice")),
+           "bob": _Sse("bob", _with(cl["b1"], r, "/c/bob/live?w=bob"))}
+
+    def ticketed(name, client, path):
+        b = _with(client, r, f"/c/alice{path}live?w={name}")
+        loc = b.header("Location")
+        b.close()
+        out[name] = _Sse(name, _with(client, r, loc), _ticket(loc))
+    ticketed("alice2", cl["a2"], SHOW)
+    ticketed("bob1@alice", cl["b1"], SHOW)
+    ticketed("bob2@alice", cl["b2"], SHOW)
+    ticketed("carol@alice", cl["c"], f"/show/{K2}/")
+    t = relay.guest_ticket(sh["link"], SHOW, "link:" + "c" * 32, time.time(), anon=True)
+    out["link@alice"] = _Sse("link@alice", _with(None, r, f"/c/alice/~{t.value}{SHOW}live?w=link@alice"), t)
+    return out, where, sh, cl
+
+
+_ALL = {"alice", "alice2", "bob", "bob1@alice", "bob2@alice", "carol@alice", "link@alice"}
+
+
+def _logout(r, client):
+    assert client.post("/logout", {})[0] == 303
+
+
+@pytest.mark.parametrize("act, dead, rows", [
+    ("share_off", {"bob1@alice", "bob2@alice"}, {"team", "link"}),
+    ("link_off", {"link@alice"}, {"bob", "team"}),
+    ("expiry", {"bob1@alice", "bob2@alice"}, {"bob", "team", "link"}),
+    ("recipient_disabled", {"bob", "bob1@alice", "bob2@alice"}, {"team", "link"}),
+    ("team_viewer_disabled", {"carol@alice"}, {"bob", "team", "link"}),
+    ("owner_disabled", _ALL - {"bob"}, set()),
+    ("guest_logout", {"bob", "bob1@alice"}, {"bob", "team", "link"}),
+    ("owner_logout", {"alice"}, {"bob", "team", "link"}),
+])
+def test_kill_paths_end_exactly_these(run, act, dead, rows):
+    from server import relayticket
+    r = run
+    sse, where, sh, cl = _scene(r)
+    at = time.time()
+    if act == "share_off":
+        assert relay.end_share(r.conn, r.alice, sh["bob"]["id"]) is True
+    elif act == "link_off":
+        assert relay.end_share(r.conn, r.alice, sh["link"]["id"]) is True
+    elif act == "expiry":
+        at = sh["bob"]["expires"]                              # 다른 손님의 표는 12시간(링크는 7일)이라 이 시각엔 산다
+        for user in (r.alice, r.bob):
+            relay.HUB.get(user).sweep(at)
+    elif act == "recipient_disabled":
+        people_srv.set_disabled(r.conn, r.bob, True)
+    elif act == "team_viewer_disabled":
+        people_srv.set_disabled(r.conn, r.carol, True)
+    elif act == "owner_disabled":
+        people_srv.set_disabled(r.conn, r.alice, True)
+    elif act == "guest_logout":
+        _logout(r, cl["b1"])
+    elif act == "owner_logout":
+        _logout(r, cl["a1"])
+    for name, s in sse.items():
+        if s.ticket is not None:
+            assert (relayticket.BOOK.get(s.ticket.value, at) is None) == (name in dead), name
+    for name in sorted(dead):
+        assert sse[name].ended(), name
+    for name in sorted(_ALL - dead):                           # 산 쪽은 다음 조각을 받는다
+        c, sid = where[name]
+        c.chan.send(relayproto.RESP_BODY, sid, b"more")
+        assert sse[name].b.recv_some() == b"more", name
+    ids = {x[0] for x in r.conn.execute("SELECT id FROM relay_share")}
+    assert ids == {sh[k]["id"] for k in rows}
+    for s in sse.values():
+        s.b.close()
+
+
+def test_end_share_is_only_for_the_owner_and_logs_the_name(run, capsys):
+    r = run
+    _open(r, _ok())
+    row, bob = _share(r), r.login(r.bob)
+    loc = _guest_open(bob, r)
+    assert relay.end_share(r.conn, r.bob, row["id"]) is False                     # 받는 사람은 못 끈다
+    assert relay.end_share(r.conn, r.alice, row["id"] + 99) is False
+    assert _done(_with(bob, r, loc)) == (200, b"ok")
+    assert relay.end_share(r.conn, r.alice, row["id"]) is True
+    assert _done(_with(bob, r, loc))[0] == 404
+    assert _done(_with(None, r, loc, headers=_SUB, site="cross-site"))[0] == 404
+    assert relay.end_share(r.conn, r.alice, row["id"]) is False
+    log = wait_until(lambda: " share-off " in open(relay.log_path(), encoding="utf-8").read()
+                     and open(relay.log_path(), encoding="utf-8").read())
+    assert [ln.split(" ", 1)[1] for ln in log.splitlines() if "share-off" in ln] == ["alice share-off 시안"]
+    err = capsys.readouterr().err
+    for secret in (K, loc.split("~")[1][:32]):                                    # 열쇠와 표는 어느 로그에도 없다
+        assert secret not in log and secret not in err
+
+
+def test_end_share_refuses_an_open_transaction(run):
+    """커밋 전에 표를 죽이면 그 틈의 요청이 아직 산 행을 읽고 새 표를 받는다 — 트랜잭션 안에서는 거절한다."""
+    from server import db
+    row = _share(run)
+    with pytest.raises(RuntimeError, match="tx"), db.tx(run.conn):
+        relay.end_share(run.conn, run.alice, row["id"])
+    assert run.conn.execute("SELECT COUNT(*) FROM relay_share").fetchone()[0] == 1
+
+
+def test_person_off_kills_in_memory_even_if_the_db_write_fails(run, monkeypatch):
+    sse, _where, sh, _cl = _scene(run)
+    monkeypatch.setattr(relay, "_delete_grants", lambda *a: (_ for _ in ()).throw(RuntimeError("busy")))
+    with pytest.raises(RuntimeError, match="busy"):
+        relay.on_person_off(run.bob)
+    assert sse["bob1@alice"].ended() and sse["bob"].ended()
+    left = {x[0] for x in run.conn.execute("SELECT id FROM relay_share")}        # 허용 행을 못 지워도 공유는 지운다 — 남으면
+    assert left == {sh["team"]["id"], sh["link"]["id"]}                          # 다시 켰을 때 기한 안의 공유가 되산다
+    for s in sse.values():
+        s.b.close()
+
+
+# ── 끼어드는 끄기 — 순서를 억지로 만든다 ─────────────────────────────
+
+@pytest.mark.parametrize("act", ["share_off", "recipient_disabled", "owner_disabled", "logout"])
+def test_kill_order_is_commit_then_ticket_then_stream(run, monkeypatch, act):
+    """끊는 차례가 계약이다 — 표를 버릴 때 행은 이미 커밋됐고, 스트림을 끊을 때 표는 이미 없다."""
+    from server import relayticket, share, webauth
+    r = run
+    _open(r, _ok())
+    row, bob = _share(r), r.login(r.bob)
+    t = _ticket(_guest_open(bob, r))
+    sess, steps = t.sess, []
+    real_drop, real_cancel = relayticket.BOOK._drop_where, relay.HUB.cancel_where
+
+    def drop(pred):
+        if pred(t):                                            # 문지기가 읽는 길(새 연결)로 본다 — 커밋 전이면 아직 산다
+            steps.append(("ticket", share.alive(row["id"], time.time()) and webauth.session_alive(sess)))
+        real_drop(pred)
+
+    def cancel(pred, why):
+        steps.append(("stream", relayticket.BOOK.get(t.value, time.time()) is not None))
+        real_cancel(pred, why)
+    monkeypatch.setattr(relayticket.BOOK, "_drop_where", drop)
+    monkeypatch.setattr(relay.HUB, "cancel_where", cancel)
+    if act == "share_off":
+        relay.end_share(r.conn, r.alice, row["id"])
+    elif act == "logout":
+        webauth.logout(r.conn, bob.cookie.split("=", 1)[1])
+    else:
+        people_srv.set_disabled(r.conn, r.bob if act == "recipient_disabled" else r.alice, True)
+    assert steps[0] == ("ticket", False) and {x for x in steps if x[0] == "stream"} == {("stream", False)}, steps
+
+
+@pytest.mark.parametrize("who", ["share_off", "recipient_disabled", "owner_disabled", "logout"])
+def test_kill_between_lookup_and_issue(run, monkeypatch, who):
+    """공유를 찾은 뒤 표를 내기 전에 끄기가 낀다 — 끄기는 아직 없는 표를 못 버리지만 그 표는 첫 요청에서 404 다."""
+    from server import db, relayticket, webauth
+    r = run
+    c = _open(r, _ok())
+    row, bob = _share(r), r.login(r.bob)
+    real = relayticket.BOOK.issue
+    done = []
+
+    def issue(*a, **kw):
+        if not done:
+            done.append(1)
+            conn = db.connect()
+            try:
+                if who == "share_off":
+                    assert relay.end_share(conn, r.alice, row["id"]) is True
+                elif who == "logout":
+                    webauth.logout(conn, bob.cookie.split("=", 1)[1])
+                else:
+                    people_srv.set_disabled(conn, r.bob if who == "recipient_disabled" else r.alice, True)
+            finally:
+                conn.close()
+        return real(*a, **kw)
+    monkeypatch.setattr(relayticket.BOOK, "issue", issue)
+    loc = _guest_open(bob, r)
+    assert done and _ticket(loc) is not None                   # 끈 뒤에 난 표다
+    assert _done(_with(None, r, loc, headers=_SUB, site="cross-site"))[0] == 404
+    assert _ticket(loc) is None and c.frames_of(relayproto.REQ) == []
+
+
+def test_share_off_between_ticket_check_and_stream_open(run, monkeypatch):
+    """표 검사를 지난 뒤 스트림을 열기 전에 끈다 — 콘솔에 닿지 않고 404."""
+    r = run
+    c = _open(r, _ok())
+    row, bob = _share(r, write=True), r.login(r.bob)
+    loc = _guest_open(bob, r)
+    real, done = relay.HUB.get, []
+
+    def get(user_id):
+        link = real(user_id)
+        if not done:
+            done.append(1)
+            _end_share_now(row["id"], r.alice)
+        return link
+    monkeypatch.setattr(relay.HUB, "get", get)
+    b = _with(None, r, loc + "api", method="POST", headers=_FETCH, site="cross-site", body=b"x")
+    assert done and _done(b) == (404, "없는 경로다\n".encode())
+    assert c.frames_of(relayproto.REQ) == [] and real(r.alice).streams == {}
+
+
+def test_share_off_just_before_the_req_leaves(run, monkeypatch):
+    """스트림이 선 뒤 `REQ` 가 나가기 전에 끈다 — 끄기의 `CANCEL` 이 `REQ` 보다 먼저 가도 콘솔이 요청을 쥐고 남지 않는다."""
+    r = run
+    c = _open(r)                                               # 답하지 않는 콘솔
+    row, bob = _share(r), r.login(r.bob)
+    loc = _guest_open(bob, r)
+    real, done = relay._req_payload, []
+
+    def payload(*a, **kw):
+        if not done:
+            done.append(1)
+            _end_share_now(row["id"], r.alice)
+            assert wait_until(lambda: c.frames_of(relayproto.CANCEL))            # 끄기의 CANCEL 이 이미 닿았다
+        return real(*a, **kw)
+    monkeypatch.setattr(relay, "_req_payload", payload)
+    assert _done(_with(None, r, loc, headers=_SUB, site="cross-site")) == (404, "없는 경로다\n".encode())
+    assert wait_until(lambda: len(c.frames_of(relayproto.CANCEL)) == 2)
+    assert [f[0] for f in c.frames] == [relayproto.CANCEL, relayproto.REQ, relayproto.CANCEL]
+    assert relay.HUB.get(r.alice).streams == {}
+
+
+def test_kill_while_waiting_for_the_head_is_the_same_404(run):
+    """콘솔의 답을 기다리는 손님 — 끄면 502 가 아니라 같은 404 다."""
+    r = run
+    c = _open(r)
+    row, bob = _share(r), r.login(r.bob)
+    loc = _guest_open(bob, r)
+    b = _with(None, r, loc, headers=_SUB, site="cross-site", read_head=False)
+    assert wait_until(lambda: c.frames_of(relayproto.REQ))
+    assert relay.end_share(r.conn, r.alice, row["id"]) is True
+    b.read_head()
+    assert _done(b) == (404, "없는 경로다\n".encode())
+
+
+def test_dead_share_is_found_at_the_recheck(run):
+    """훅을 안 거친 끝(다른 프로세스가 행을 지움)은 60초 재확인이 잡는다 — 그 공유의 표와 열린 요청만 끊는다."""
+    r = run
+    _open(r, lambda c, sid, req: _ok()(c, sid, req) if "live" not in req["target"] else
+          c.respond(sid, 200, [("Content-Type", "text/event-stream")], b"hi", end=False))
+    row, bob = _share(r), r.login(r.bob)
+    _share(r, key=K2)
+    loc, other = _guest_open(bob, r), _guest_open(bob, r, f"/show/{K2}/")
+    own = _with(r.login(r.alice), r, "/c/alice" + SHOW)
+    sub = dict(headers=_SUB, site="cross-site")
+    assert _done(_with(None, r, loc, **sub))[0] == 200
+    mine, others = _Sse("mine", _with(None, r, loc + "live", **sub)), _Sse("others", _with(None, r, other + "live", **sub))
+    r.conn.execute("DELETE FROM relay_share WHERE id=?", (row["id"],))
+    r.conn.commit()
+    assert _done(_with(None, r, loc, **sub))[0] == 200                             # 방금 봤다
+    _ticket(loc).checked = time.time() - 61
+    assert _done(_with(None, r, loc, **sub))[0] == 404
+    assert _ticket(loc) is None and _ticket(other) is not None and _ticket(own.header("Location")) is not None
+    assert mine.ended() and [s.share != row["id"] for s in relay.HUB.get(r.alice).streams.values()] == [True]
+    for b in (own, mine.b, others.b):
+        b.close()
+
+
+_BAD = {"name": ("X(y", "1", 400), "fold": ("X-A", "1\r\n 2", 400), "nul": ("X-A", "a\0b", 400),
+        "length": ("Content-Length", "1000000000000", 413), "huge": ("Content-Length", "9" * 5000, 413)}
+
+
+@pytest.mark.parametrize("who", ["link", "teammate", "owner", "owner_ticket"])
+def test_requests_the_console_would_count_never_leave_the_server(run, who):
+    """콘솔은 꼴이 틀린 요청을 한 연결에서 세 번 받으면 연결을 닫는다 — 서버가 먼저 400·413 으로 끝내 손님이 주인 연결을 못 끊는다."""
+    r = run
+    c = _open(r, lambda c, sid, req: _ok()(c, sid, req) if "live" not in req["target"] else
+              c.respond(sid, 200, [("Content-Type", "text/event-stream")], b"hi", end=False))
+    alice, bob = r.login(r.alice), r.login(r.bob)
+    live = _Sse("alice", _with(alice, r, "/c/alice/live"))
+    _share(r, write=True)
+    client, path = {"link": lambda: (None, _link_open(r, _share(r, kind="link")["link"])[0]),
+                    "teammate": lambda: (bob, _guest_open(bob, r)),
+                    "owner": lambda: (alice, "/c/alice/issues"),
+                    "owner_ticket": lambda: (alice, _guest_open(alice, r))}[who]()
+    n = len(c.frames_of(relayproto.REQ))
+    for name, (k, v, want) in _BAD.items():
+        for _ in range(4):
+            assert _done(_with(client, r, path, headers=_DOC + [(k, v)]))[0] == want, name
+    assert len(c.frames_of(relayproto.REQ)) == n and len(relay.HUB.get(r.alice).streams) == 1
+    denied = [ln for ln in _deny_lines() if ln.endswith((" 400 bad_req", " 413 too_long"))]
+    assert len(denied) == 4 * len(_BAD) and not re.search(r"[0-9a-f]{32}", "".join(denied))
+    # 닮은 보통 요청은 그대로 넘어간다 — 긴 머리, 지워질 이름의 틀린 머리(콘솔에 안 간다), 앞에 0 이 붙은 길이
+    for extra in ([("X-Long", "v" * 30000)], [("Connection", "X(y"), ("X(y", "1")], [("Content-Length", "000")]):
+        assert _done(_with(client, r, path, headers=_DOC + extra)) == (200, b"ok"), extra
+    sid = next(iter(relay.HUB.get(r.alice).streams))
+    c.chan.send(relayproto.RESP_BODY, sid, b"more")
+    assert live.b.recv_some() == b"more"
+    live.b.close()
+
+
+@pytest.mark.parametrize("mine, dead", [("bob1@alice", {"bob", "bob1@alice"}), ("alice2", {"alice2"})],
+                         ids=["teammate", "owner"])
+def test_expired_session_ends_its_tickets_and_streams_like_a_logout(run, mine, dead):
+    """표의 세션이 만료된 것을 60초 재확인이 안 순간 — 그 세션의 표와 열린 요청이 함께 끊기고 다른 세션과 다른 사람 것은 산다."""
+    r = run
+    sse, where, _sh, _cl = _scene(r)
+    t = sse[mine].ticket
+    assert r.conn.execute("UPDATE login_session SET last_seen='2000-01-01T00:00:00' WHERE id_hash=?", (t.sess,)).rowcount == 1
+    r.conn.commit()
+    sub = dict(headers=_SUB, site="cross-site")
+    t.checked = time.time()                                   # 방금 본 세션이다 — 아직 산다
+    again = _Sse("again", _with(None, r, f"/c/alice/~{t.value}{SHOW}live?w=again", **sub))
+    t.checked = time.time() - 61
+    assert _done(_with(None, r, f"/c/alice/~{t.value}{SHOW}x?w=x", **sub)) == (404, "없는 경로다\n".encode())
+    assert "x" not in where and again.ended()
+    for name, s in sse.items():
+        if s.ticket is not None:
+            assert _alive(s.ticket) == (name not in dead), name
+    for name in sorted(dead):
+        assert sse[name].ended(), name
+    for name in sorted(_ALL - dead):
+        c, sid = where[name]
+        c.chan.send(relayproto.RESP_BODY, sid, b"more")
+        assert sse[name].b.recv_some() == b"more", name
+    for s in [*sse.values(), again]:
+        s.b.close()
+
+
+def test_db_error_in_the_session_recheck_drops_tickets_but_not_open_streams(run, monkeypatch):
+    """세션 재확인의 DB 오류 — 새 요청은 막히고 표도 죽지만, 산 세션일 수 있어 열린 요청(주인의 것도)은 산다."""
+    r = run
+    sse, where, _sh, _cl = _scene(r)
+    t = sse["alice2"].ticket
+    t.checked = time.time() - 61
+
+    def broken():
+        raise sqlite3.OperationalError("disk I/O error")
+    with monkeypatch.context() as m:
+        m.setattr(relay.webauth, "_light_connect", broken)
+        assert relay.webauth.session_alive(t.sess) is None
+        assert _done(_with(None, r, f"/c/alice/~{t.value}{SHOW}x?w=x", headers=_SUB, site="cross-site"))[0] == 404
+    assert "x" not in where and not _alive(t)
+    for name in sorted(_ALL):
+        c, sid = where[name]
+        c.chan.send(relayproto.RESP_BODY, sid, b"more")
+        assert sse[name].b.recv_some() == b"more", name
+    for s in sse.values():
+        s.b.close()
+
+
+# ── 자리와 쓸기 ──────────────────────────────────────────────────────
+
+def test_guest_streams_capped_at_12(run, monkeypatch):
+    r = run
+    release = threading.Event()
+
+    def fn(c, sid, req):
+        if "/h" in req["target"]:
+            assert release.wait(30)
+        with contextlib.suppress(relayproto.Closed):
+            _ok()(c, sid, req)
+    c = _open(r, fn)
+    row = _share(r)
+    n, guest = relayproto.GUEST_MAX_STREAMS, _guest_open(r.login(r.bob), r)
+    own = _with(r.login(r.alice), r, "/c/alice" + SHOW)
+    sub = dict(headers=_SUB, site="cross-site")
+    conns = [_with(None, r, f"{guest}h{i}", read_head=False, **sub) for i in range(n)]
+    try:
+        assert wait_until(lambda: len(c.frames_of(relayproto.REQ)) == n)
+        monkeypatch.setattr(relayproto, "TICKET_WAIT_SEC", 0.3)
+        t0 = time.monotonic()
+        b = _with(None, r, guest + "more", **sub)
+        assert b.status == 503 and b.header("Retry-After") and 0.25 < time.monotonic() - t0 < 5
+        b.close()
+        monkeypatch.setattr(relayproto, "TICKET_WAIT_SEC", 20)
+        t0 = time.monotonic()
+        assert _done(_with(None, r, own.header("Location") + "a.css", **sub)) == (200, b"ok")     # 주인의 표는 안 기다린다
+        assert time.monotonic() - t0 < 10
+        late = _with(None, r, guest + "late", read_head=False, **sub)             # 표 검사를 지나 자리를 기다리는 손님 앞에서 끈다
+        assert wait_until(lambda: relay.HUB.get(r.alice)._cv._waiters)
+        assert relay.end_share(r.conn, r.alice, row["id"]) is True
+        late.read_head()
+        assert _done(late)[0] == 404
+        assert not [f for f in c.frames_of(relayproto.REQ) if b"/late" in f[2]]   # 자리가 났어도 콘솔에 안 닿는다
+        assert relay.HUB.get(r.alice)._guests == 0 and wait_until(lambda: relay.HUB.get(r.alice)._tickets == 0)
+    finally:
+        release.set()
+        own.close()
+        for x in conns:
+            x.close()
+
+
+def test_guest_slot_wait_is_woken_and_counters_return():
+    link = claim(1, 1)
+    g = relay.Who("g", 2, 7, None)
+    held = [link.open_stream(ticket=True, who=g) for _ in range(relayproto.GUEST_MAX_STREAMS)]
+    assert (link._guests, link._tickets) == (12, 12)
+    with pytest.raises(relay.Busy):
+        link.open_stream(ticket=True, who=g)
+    link.open_stream(ticket=True, who=relay.Who("a", 1)).release()               # 주인의 표는 손님 자리와 상관없다
+    res = []
+    th = threading.Thread(target=lambda: res.append(link.open_stream(ticket=True, wait=10, who=g)), daemon=True)
+    th.start()
+    time.sleep(0.2)
+    assert res == []
+    held[0].release()
+    th.join(5)
+    assert len(res) == 1 and link._guests == 12
+    with pytest.raises(ValueError):                                              # `build` 가 던져도 자리를 돌려준다
+        held[1].release()
+        link.open_stream(lambda sid: int("x"), ticket=True, who=g)
+    for s in [*held, *res]:
+        s.release()
+        s.release()
+    assert (link._guests, link._tickets, link.streams) == (0, 0, {})
+
+
+def test_timer_sweeps_expired_streams_even_while_a_ping_is_stuck(monkeypatch):
+    monkeypatch.setattr(relayproto, "PING_SEC", 0.05)
+    chan = _StuckPingChan()
+    link = claim(6, 1, chan=chan)
+    keep, own = link.open_stream(who=relay.Who("g", 2, 7, time.time() + 900)), link.open_stream(who=relay.Who("a", 6))
+    threading.Thread(target=link._timer, daemon=True).start()
+    try:
+        time.sleep(0.3)                                                          # ping 이 막힌 채 바퀴가 돈다
+        late = link.open_stream(who=relay.Who("g", 2, 8, time.time() - 1))
+        assert late.get(3) == ("cancel", "expired")
+        assert wait_until(lambda: (relayproto.CANCEL, late.id, b'{"why": "expired"}') in chan.sent)
+        assert set(link.streams.values()) == {keep, own} and not link.closed
+    finally:
+        chan.release.set()
+        link.close("test", graceful=False)
+
+
+def test_kill_does_not_wait_for_a_console_that_stopped_reading():
+    """보내기가 막힌 콘솔이 있어도 끄기는 바로 돌아오고, 막힌 연결과 다른 연결의 손님이 함께 끊긴다."""
+    gate = threading.Event()
+
+    class Stuck(FakeChan):
+        def send(self, kind, stream, payload=b""):
+            gate.wait(10)
+            super().send(kind, stream, payload)
+    a, b = claim(1, 1, chan=Stuck()), claim(2, 2)
+    g = relay.Who("g", 3, 7, None)
+    streams = [a.open_stream(who=g), a.open_stream(who=g), b.open_stream(who=g)]
+    own = [a.open_stream(who=relay.Who("a", 1)), b.open_stream()]
+    try:
+        t0 = time.monotonic()
+        relay.kill_shares([7])
+        assert time.monotonic() - t0 < 1
+        assert [s.get(1) for s in streams] == [("cancel", "share_off")] * 3
+        relay.kill_shares([0])                                                   # 0 은 공유가 아니다 — 주인 요청은 안 끊는다
+        relay.on_logout(1, "")                                                   # 빈 세션은 아무것도 안 끊는다
+        assert list(a.streams.values()) == own[:1] and list(b.streams.values()) == own[1:]
+        gate.set()
+        assert wait_until(lambda: len(a.chan.sent) == 2)
+    finally:
+        gate.set()
+
+
+# ── 작업 2 리뷰 반영 — 표 응답의 서버 격리, 출처 전체 머리, 손님의 Referer ─────
+
+def test_framed_owner_ticket_is_sandboxed_by_the_server(run):
+    """주인의 표를 남의 화면에 틀로 띄운다(쿠키 없음) — 콘솔이 CSP 를 빼먹어도 보는 사람의 출처에서 스크립트가 돌지 않는다."""
+    _open(run, lambda c, sid, req: c.respond(sid, 200, [("Content-Type", "text/html"), ("Content-Length", "2")], b"ok"))
+    b = _with(run.login(run.alice), run, "/c/alice" + SHOW)
+    loc = b.header("Location")
+    b.close()
+    assert _ticket(loc).share == 0
+    for site in ("same-origin", "cross-site"):
+        b = _with(None, run, loc, headers=_NAV, site=site)
+        assert b.status == 200
+        assert [v for k, v in b.hlist if k.lower() == "content-security-policy"] == [relayproto.SANDBOX], site
+        b.close()
+
+
+def test_server_sandbox_never_narrows_what_the_console_already_allows(run):
+    """격리 경로 넷의 콘솔 CSP 는 그대로 가고, 그 `sandbox` 낱말은 모두 서버가 더하는 줄에 있다 — 두 줄의 교집합이 콘솔 것 그대로다."""
+    import codeview
+    import console
+    import isolate
+    report = dict(console.REPORT_ASSET_HEADERS)["Content-Security-Policy"]
+    sha = "e" * 40
+    paths = {"/code/r/m/preview/i.html": codeview.PREVIEW_CSP, "/issues/7/report/3/a/i.html": report,
+             SHOW + "i.html": isolate.csp("https://h/c/alice/~t/show/k/"),
+             f"/screen/r/{sha}/i.html": isolate.csp(f"https://h/c/alice/~t/screen/r/{sha}/")}
+    _open(run, lambda c, sid, req: _ok(headers=[("Content-Security-Policy", paths[req["target"]])])(c, sid, req))
+    alice = run.login(run.alice)
+
+    def words(csp):
+        return set(next(d for d in csp.split(";") if d.split()[0] == "sandbox").split())
+    for path, csp in paths.items():
+        b = _with(alice, run, "/c/alice" + path)
+        loc = b.header("Location")
+        b.close()
+        b = _with(alice, run, loc)
+        got = [v for k, v in b.hlist if k.lower() == "content-security-policy"]
+        b.close()
+        assert got == [csp, relayproto.SANDBOX], path
+        assert words(csp) <= words(relayproto.SANDBOX), path
+
+
+def test_guest_referer_does_not_reach_the_owner_console(run):
+    seen = []
+    _open(run, lambda c, sid, req: (seen.append({k.lower(): v for k, v in req["headers"]}), _ok()(c, sid, req)))
+    _share(run)
+    bob, alice = run.login(run.bob), run.login(run.alice)
+    ref = f"http://127.0.0.1:{run.port}/c/bob/issues/7?q=secret"
+    loc = _guest_open(bob, run, headers=_DOC + [("Referer", ref)], site="same-origin")
+    assert _done(_with(bob, run, loc, headers=_DOC + [("Referer", ref)], site="same-origin"))[0] == 200
+    assert "referer" not in seen[-1] and seen[-1][relayproto.H_GUEST.lower()] == "1"
+    own = f"http://127.0.0.1:{run.port}/c/alice/issues/7"                         # 주인의 요청은 보통 길도 표도 그대로다
+    for path in ("/issues", SHOW):
+        assert _final(alice, run, "/c/alice" + path, headers=_DOC + [("Referer", own)], site="same-origin")[0] == 200
+        assert seen[-1]["referer"] == own, path
+
+
+# ══ #20059 판 4 — 로그인 없는 보기 전용 링크 `/s/<공유 열쇠>` ════════════════
+
+_BAD_LINK = "없거나 끝난 링크다 — 보낸 사람에게 다시 받는다"
+
+
+def _link_get(r, path, *, wd=None, port=None, method="GET"):
+    """로그인 없는 브라우저가 링크를 연다(`wd` 면 그 `wd_link` 쿠키를 싣는다)."""
+    h = _DOC + [("Sec-Fetch-Site", "none")] + ([("Cookie", f"a=1; wd_link={wd}")] if wd is not None else [])
+    return Raw(port or r.port, method, path, h)
+
+
+def _link_open(r, link, *, wd=None):
+    """링크를 연다 → (표 주소, 새로 받은 `wd_link` — 안 주면 None)."""
+    b = _link_get(r, f"/s/{link}/", wd=wd)
+    assert (b.status, b.read_all()) == (302, b"")
+    b.close()
+    cookie = b.header("Set-Cookie")
+    return b.header("Location"), cookie and re.match(r"wd_link=([0-9a-f]{32});", cookie).group(1)
+
+
+@pytest.mark.parametrize("secure", [True, False])
+@pytest.mark.parametrize("tail", ["/", "", "/?utm=1"])
+def test_link_opens_without_login(run, monkeypatch, tail, secure):
+    monkeypatch.setattr(relay.conf, "base_path", lambda: "/watchdog")
+    monkeypatch.setattr(relay.conf, "cookie_secure", lambda: secure)
+    row = _share(run, kind="link")
+    run.conn.execute("UPDATE relay_share SET path='a/b.html' WHERE id=?", (row["id"],))
+    run.conn.execute("UPDATE user SET github_login='Alice' WHERE id=?", (run.alice,))        # 주소의 아이디는 늘 소문자다
+    run.conn.commit()
+    with _server_with_base("/watchdog") as port:
+        b = _link_get(run, f"/watchdog/s/{row['link']}{tail}", port=port)
+        assert (b.status, b.read_all()) == (302, b"")
+        b.close()
+    loc = b.header("Location")
+    assert re.fullmatch(r"/watchdog/c/alice/~[0-9a-f]{32}" + re.escape(SHOW) + r"a/b\.html", loc), loc
+    assert (b.header("Cache-Control"), b.header("Referrer-Policy")) == ("no-store", "no-referrer")
+    got = [v for k, v in b.hlist if k.lower() == "set-cookie"]
+    want = r"wd_link=([0-9a-f]{32}); Path=/watchdog/s/; HttpOnly; SameSite=Lax" + ("; Secure" if secure else "")
+    assert len(got) == 1 and re.fullmatch(want, got[0]), got
+    t = _ticket(loc)
+    assert (t.sess, t.user_id, t.viewer_id, t.share, t.write, t.anon, t.expires) == (
+        "link:" + re.fullmatch(want, got[0]).group(1), run.alice, 0, row["id"], False, True, row["expires"])
+
+
+def test_link_ticket_reaches_the_console_as_a_view_only_guest(run):
+    r = run
+    seen = []
+    _open(r, lambda c, sid, req: (seen.append(req), _ok()(c, sid, req)))
+    row = _share(r, kind="link")
+    r.conn.execute("UPDATE relay_share SET can_write=1 WHERE id=?", (row["id"],))            # 행이 쓰기여도 링크는 못 쓴다
+    r.conn.commit()
+    loc, _wd = _link_open(r, row["link"])
+    assert _done(_with(None, r, loc)) == (200, b"ok")                                         # 쿠키 없이 최상위로
+    t = _ticket(loc)
+    got = [[k, v] for k, v in seen[0]["headers"] if k.lower().startswith("x-watchdog-relay-")]
+    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"]]
+    assert (seen[0]["target"], seen[0]["user_id"], seen[0]["login"]) == (SHOW, r.alice, "alice")
+    post = dict(method="POST", headers=_FETCH, site="cross-site", body=b"x")
+    assert _done(_with(None, r, loc + "api", **post)) == (403, "보기만 허용된 공유다\n".encode())
+    assert len(seen) == 1
+    assert _done(_with(None, r, loc + "__show/state", **post)) == (200, b"ok")
+    assert seen[-1]["target"] == SHOW + "__show/state"
+    assert r.conn.execute("SELECT last_opened FROM relay_share WHERE id=?", (row["id"],)).fetchone()[0] > 0
+
+
+def test_link_cookie_keeps_the_viewer(run):
+    link = _share(run, kind="link")["link"]
+    loc, wd = _link_open(run, link)
+    assert _link_open(run, link, wd=wd) == (loc, None)                                        # 같은 브라우저 — 같은 표, 쿠키는 그대로
+    other, wd2 = _link_open(run, link)
+    assert wd2 not in (None, wd) and other != loc and _ticket(other).viewer != _ticket(loc).viewer
+    for bad in ("", "x", "A" * 32, wd + "0", wd[:-1], "link:" + wd):                          # 꼴이 틀린 쿠키는 새로 준다
+        loc3, wd3 = _link_open(run, link, wd=bad)
+        assert wd3 not in (None, wd, bad) and loc3 not in (loc, other), bad
+        assert _ticket(loc3).sess == "link:" + wd3
+
+
+def test_dead_links_are_indistinguishable(run):
+    """없음·끔·기한 지남·주인 꺼짐·다른 경로·팀 공유의 번호 — 상태·머리·본문이 같고 쿠키도 안 준다. 쿠키를 싣고 와도 같다."""
+    from server import relayticket
+    r = run
+    _open(r, _ok())
+    off = _share(r, kind="link", key=K2)
+    loc, wd = _link_open(r, off["link"])
+    assert _done(_with(None, r, loc)) == (200, b"ok")
+    _end_share_now(off["id"], r.alice)
+    assert _done(_with(None, r, loc)) == (404, "없는 경로다\n".encode())                        # 끄면 이미 연 표도 죽는다
+    live, team = _share(r, kind="link"), _share(r, kind="team")
+    late = _share(r, kind="link", key="ef" * 16, left=-5)
+    nobody = _seen_404(_link_get(r, f"/s/{'0' * 32}/"))
+    assert nobody[0] == 404 and _BAD_LINK in nobody[2].decode()
+    heads = {k.lower(): v for k, v in nobody[1]}
+    assert heads["content-type"] == "text/html; charset=utf-8" and "set-cookie" not in heads
+    assert (heads["cache-control"], heads["referrer-policy"]) == ("no-store", "no-referrer")
+    key = live["link"]
+    for path in ("/s/", "/s//", f"/s/{'0' * 32}", f"/s/{off['link']}/", f"/s/{late['link']}/", f"/s/{team['id']}/",
+                 f"/s/{live['id']}", f"/s/{K}/", "/s/None/", f"/s/{key}/x", f"/s/{key}/%EB%8B%A4/y", f"/s/{key}//",
+                 f"/s/{key.upper()}G/", f"/s/{key}%0a", f"/s/{key}/.."):
+        for cookie in (None, wd, "bad"):
+            assert _seen_404(_link_get(r, path, wd=cookie)) == nobody, (path, cookie)
+    assert len(relayticket.BOOK) == 0
+    _link_open(r, key)                                                                        # 산 링크는 열린다
+    r.conn.execute("UPDATE user SET disabled=1 WHERE id=?", (r.alice,))
+    r.conn.commit()
+    assert _seen_404(_link_get(r, f"/s/{key}/")) == nobody
+
+
+def test_link_is_reserved_when_the_switch_is_off(run):
+    link = _share(run, kind="link")["link"]
+    run.set_enabled(False)
+    for path in (f"/s/{link}/", f"/s/{'0' * 32}/", "/s/"):
+        code, body = _http(run.port, "GET", path)
+        assert (code, body["error"]) == (404, "reserved"), path
+
+
+def test_link_tickets_are_capped_per_share(run):
+    from server import relayticket
+    other, _wd = _link_open(run, _share(run, kind="link", key=K2)["link"])
+    row = _share(run, kind="link")
+    locs = [_link_open(run, row["link"])[0] for _ in range(301)]
+    assert len([t for t in relayticket.BOOK._by_value.values() if t.share == row["id"]]) == 300
+    assert _ticket(locs[0]) is None and _ticket(locs[-1]) is not None and _ticket(other) is not None
+
+
+@pytest.mark.parametrize("path", [f"/s/{K}/", f"/s/{K}", f"/s/{K}/x/y", "/s/"])
+def test_log_path_hides_the_link_key(path):
+    assert app.log_path("/watchdog" + path, "/watchdog") == "/watchdog/s/~"
+    assert app.log_path(path) == "/s/~"
+
+
+@pytest.mark.parametrize("path,base,shown", [
+    (f"/watchdog//s/{K}/", "/watchdog", "/watchdog//s/~/"),
+    (f"/watchdog/%73/{K}/", "/watchdog", "/watchdog/%73/~/"),
+    (f"/watchdog/S/{K.upper()}", "/watchdog", "/watchdog/S/~"),
+    (f"/s%2F{K}/", "", "/s%2F~/"),
+    (f"/watchdog/s/{K}/", "", "/watchdog/s/~/"),                     # 접두를 모르는 서버로 온 것
+    (f"//c/alice/~{K}/show/{K2}/a.css", "", "//c/alice/~/show/~/a.css"),
+    (f"/api/v1/files/{'a' * 64}", "", f"/api/v1/files/{'a' * 64}"),   # 32자리가 아닌 것은 그대로
+    (f"/x/{'a' * 31}/y", "", f"/x/{'a' * 31}/y"),
+])
+def test_log_path_hides_keys_on_odd_paths(path, base, shown):
+    """`/s/`·`/c/` 로 안 읽히는 꼴(겹 빗금, 퍼센트 글자, 대문자)도 404 줄이 stderr 에 남는다 — 열쇠는 지운다."""
+    assert app.log_path(path, base) == shown
+
+
+def test_link_turned_off_between_lookup_and_ticket(run, monkeypatch):
+    """행을 읽은 뒤 표를 내기 전에 공유가 꺼진다 — 그 표는 장부에 남지만 첫 쓰기가 공유를 다시 보아 404 다."""
+    c = _open(run, _ok())
+    row = _share(run, kind="link")
+    real = relay.share.by_link
+
+    def late(link, now):
+        got = real(link, now)
+        _end_share_now(got["id"], run.alice)
+        return got
+    monkeypatch.setattr(relay.share, "by_link", late)
+    loc, _wd = _link_open(run, row["link"])
+    assert _ticket(loc).share == row["id"]                                                    # 끄기가 이 표를 못 봤다
+    assert _done(_with(None, run, loc)) == (404, "없는 경로다\n".encode())
+    assert _ticket(loc) is None and c.frames_of(relayproto.REQ) == []
+
+
+def test_link_key_not_in_logs(run, capsys, monkeypatch):
+    """열쇠는 stderr 에도 `relay.log` 에도 없다 — 여는 길, 틀린 메서드, 처리기가 터진 자취까지."""
+    _open(run, _ok())
+    link = _share(run, kind="link")["link"]
+    loc, wd = _link_open(run, link)
+    assert _done(_with(None, run, loc))[0] == 200
+    assert _done(_link_get(run, f"/s/{link}/", method="POST"))[0] == 404
+    for exc in (RuntimeError("x"), OSError("x")):
+        def boom(*_a, _e=exc):
+            raise _e
+        monkeypatch.setattr(relay.share, "by_link", boom)
+        assert _done(_link_get(run, f"/s/{link}/"))[0] == 500
+    seen = []
+
+    def logged():
+        seen.append(capsys.readouterr().err)
+        return "".join(seen).count("GET /s/~ -> 500") == 2
+    assert wait_until(logged, 5)
+    err = "".join(seen)
+    for want in ("GET /s/~ -> 302", "POST /s/~ -> 404", "[server] internal GET /s/~:", "[server] io_error GET /s/~:"):
+        assert want in err, want
+
+    def relay_log():
+        with open(relay.log_path(), encoding="utf-8") as f:
+            return f.read()
+    assert wait_until(lambda: " req " in relay_log())
+    for secret in (link, wd, _ticket(loc).value, K):
+        assert secret not in err and secret not in relay_log()

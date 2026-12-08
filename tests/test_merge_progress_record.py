@@ -32,6 +32,8 @@ FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "gate
 FAKE_CLAUDE_TEST = r'''#!/usr/bin/env python3
 # 가짜 claude-test — 레인 줄을 claude-test 꼴로 찍는다. flush 를 일부러 안 한다(워커의 PYTHONUNBUFFERED 를 잰다).
 import os, sys, time
+print("[claude-test] pubgate : 실행됨 · 고객사 0 in 0.05s")
+print("[claude-test] 짧은점검 : 실행됨 · 2 passed in 0.05s")
 print("[claude-test] pytest : 실행됨 · 3 passed in 0.10s")
 print("\x1b[33m색 줄\x1b[39m")
 go = os.environ.get("GATE_GO")
@@ -42,7 +44,6 @@ print("[claude-test] plugin-edgesquare : 실행됨 · 1 passed in 0.01s")
 print("[claude-test] plugin-personal : 실행됨 · 1 passed in 0.01s")
 print("[claude-test] plugin-hooks : 실행됨 · 1/1 파일 rc=0")
 print("[claude-test] diff-report : 실행됨 · 1 passed in 0.01s")
-print("[claude-test] pubgate : 실행됨 · 고객사 0 in 0.05s")
 print("[claude-test] 판정 : 초록")
 print("stderr 끝 줄", file=sys.stderr)
 '''
@@ -157,7 +158,8 @@ def test_live_gate_appends_records_stages_and_marks_plain_log_partial(conn, clau
             _stages(rid)))
         assert st["준비"]["result"] == "done" and st["준비"]["started_at"] and st["준비"]["ended_at"]
         assert st["pytest"]["result"] == "done"
-        assert st["pubgate"]["lane"] == 1 and st["pubgate"]["result"] == "run"
+        assert st["짧은점검"]["result"] == "done"
+        assert st["pubgate"]["lane"] == 1 and st["pubgate"]["result"] == "done"
         p = _prog(rid)
         assert p["picked_at"] and p["gate_start_at"] and p["gate_end_at"] is None and p["finished_at"] is None
         assert (p["gate_where"], p["gate_profile"]) == ("local", "claude")
@@ -167,7 +169,7 @@ def test_live_gate_appends_records_stages_and_marks_plain_log_partial(conn, clau
         finally:
             c.close()
         assert b["state"] == "running" and b["word"] == "게이트 도는 중"
-        assert b["current"]["name"] == "plugin-edgesquare" and (b["idx"], b["total"]) == (3, 7)
+        assert b["current"]["name"] == "plugin-edgesquare" and (b["idx"], b["total"]) == (4, 8)
         assert b["deadline_at"] is not None and b["gate_href"] == f"/merge/{rid}/gate" and "log_href" not in b
         # 평문 주소는 받은 부분 + 도는 중 표지
         import console
@@ -188,7 +190,8 @@ def test_live_gate_appends_records_stages_and_marks_plain_log_partial(conn, clau
     raw = text.encode()
     st = _stages(rid)
     names = [n for n, s in sorted(st.items(), key=lambda kv: kv[1]["seq"]) if not s["lane"]]
-    assert names == ["준비", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", "올리기"]
+    assert names == ["준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report",
+                     "올리기"]
     assert all(s["result"] == "done" for s in st.values()), st
     assert st["plugin-personal"]["log_offset"] == raw.index("[claude-test] plugin-personal".encode())
     p = _prog(rid)
@@ -227,10 +230,35 @@ def _read(name):
         return f.read()
 
 
+# 짧은 점검 줄(이슈 #20121) — 픽스처 로그는 그 전에 받은 원문이라 앞에 붙인다.
+PRE = "[claude-test] 짧은점검 : 실행됨 · 307 passed in 30.00s\n"
+
+
+def test_red_precheck_shows_the_rest_as_not_run(conn, claude_gate, monkeypatch):
+    """짧은 점검이 지면 나머지 단계는 「안 함」이고 실패 단계·진 시험이 머지 화면에 선다."""
+    _fake_cmd(monkeypatch, _Clock(time.time()),
+              "[claude-test] pubgate : 실행됨 · 고객사 0 in 40.00s\n"
+              "[claude-test] 짧은점검 : 실패 · rc=1 · 1 failed, 306 passed in 30.00s\n"
+              "[claude-test] 짧은점검 진 테스트 · FAILED tests/test_keys.py::t - x\n"
+              "[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다\n"
+              "[claude-test] 판정 : RED\n", rc=1, took=50)
+    iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "gate_red"
+    c = _fresh()
+    try:
+        b = merge_progress.band(c, rid)
+    finally:
+        c.close()
+    assert b["fail"]["stage"] == "짧은점검" and b["fail"]["line"] == "FAILED tests/test_keys.py::t - x"
+    assert {s["name"]: s["state"] for s in b["stages"]} == {
+        "준비": "done", "짧은점검": "fail", "pytest": "close", "plugin-edgesquare": "close", "plugin-personal": "close",
+        "plugin-hooks": "close", "diff-report": "close", "올리기": "close"}
+
+
 def test_times_follow_pick_gate_finish_with_a_fixed_clock(conn, claude_gate, monkeypatch):
     clock = _Clock(time.mktime((2026, 10, 27, 19, 41, 0, 0, 0, -1)))
     monkeypatch.setattr(merge_worker, "_wall", clock)
-    _fake_cmd(monkeypatch, clock, _read("claude-green-flaky.log").replace("판정 : 초록", "판정 : 초록"), took=160)
+    _fake_cmd(monkeypatch, clock, PRE + _read("claude-green-flaky.log"), took=160)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "ok"
     p = _prog(rid)
@@ -238,7 +266,8 @@ def test_times_follow_pick_gate_finish_with_a_fixed_clock(conn, claude_gate, mon
         "2026-10-27T19:41:00", "2026-10-27T19:41:00", "2026-10-27T19:43:40", "2026-10-27T19:43:40")
     st = _stages(rid)
     # 가짜 명령은 줄을 흘리지 않았다 — 첫 번호 단계만 시작 시각을 알고, 나머지는 위치·결과만(정직한 근사)
-    assert st["pytest"]["started_at"] == "2026-10-27T19:41:00" and st["pytest"]["ended_at"] == "2026-10-27T19:43:40"
+    pre = st["짧은점검"]
+    assert pre["started_at"] == "2026-10-27T19:41:00" and pre["ended_at"] == "2026-10-27T19:43:40"
     assert st["plugin-hooks"]["started_at"] is None and st["plugin-hooks"]["result"] == "done"
     assert st["plugin-hooks"]["log_offset"] == gatelog.read(rid).encode().index("[claude-test] plugin-hooks".encode())
 
@@ -262,7 +291,7 @@ def test_skipped_gate_is_flagged(conn, claude_gate):
 
 
 def test_red_gate_records_failed_stage_and_first_line(conn, claude_gate, monkeypatch):
-    _fake_cmd(monkeypatch, _Clock(time.time()), _read("claude-red.log"), rc=1)
+    _fake_cmd(monkeypatch, _Clock(time.time()), PRE + _read("claude-red.log"), rc=1)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"
     p = _prog(rid)
@@ -279,11 +308,11 @@ def test_red_gate_records_failed_stage_and_first_line(conn, claude_gate, monkeyp
     assert b["fail"]["line"] == "FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal"
     up = next(s for s in b["stages"] if s["name"] == "올리기")
     assert up["state"] == "close", "실패로 안 한 단계는 「안 함」(결정 36)"
-    assert b["idx"] == 2
+    assert b["idx"] == 3
 
 
 def test_timeout_is_recorded_as_timeout(conn, claude_gate, monkeypatch):
-    _fake_cmd(monkeypatch, _Clock(time.time()), "[claude-test] pytest : 실행됨 · 1 passed in 1s\n",
+    _fake_cmd(monkeypatch, _Clock(time.time()), PRE + "[claude-test] pytest : 실행됨 · 1 passed in 1s\n",
               raise_timeout=True)
     iid, rid = _row(conn)
     assert merge_worker.process(rid)[2] == "gate_red"

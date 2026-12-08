@@ -69,7 +69,7 @@ def test_migrate_adds_columns_to_old_db(tmp_path):
 
 
 def test_plugin_job_kind():
-    assert "plugin_job" in work.KINDS and len(work.KINDS) == 13
+    assert "plugin_job" in work.KINDS and len(work.KINDS) == 14
     assert work.PRIORITY["plugin_job"] == 2
 
 

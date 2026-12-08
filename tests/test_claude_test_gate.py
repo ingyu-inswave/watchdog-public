@@ -261,16 +261,16 @@ def test_marks_are_printed_only_for_lanes_that_ran(gate, monkeypatch, capsys):
 
 
 def test_lane_lines_come_in_the_declared_order(gate, monkeypatch, capsys):
-    """작업 레포 게이트의 레인(spec 3.4) — 관제소 pytest, 프로젝트 플러그인, 개인 플러그인, 플러그인 훅, diff-report,
-    발행 게이트. 머지 진행 화면의 기본 단계 목록(`gate_stages.DEFAULT_STAGES["claude"]`)이 이 순서를 그린다."""
+    """작업 레포 게이트의 레인(spec 3.4) — 발행 게이트와 짧은 점검(이슈 #20121), 관제소 pytest, 프로젝트 플러그인, 개인
+    플러그인, 플러그인 훅, diff-report. 머지 진행 화면의 기본 단계 목록(`gate_stages.DEFAULT_STAGES["claude"]`)이 이 순서를 그린다."""
     import gate_stages
     _all_lanes_green(gate, monkeypatch)
     assert gate.main() == 0
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS), "plugin-personal", "plugin-hooks",
-                     "diff-report", "pubgate", "판정"]
-    assert gate_stages.gate_plan("claude") == tuple(names[:5])
+    assert names == ["pubgate", "짧은점검", "pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS), "plugin-personal",
+                     "plugin-hooks", "diff-report", "판정"]
+    assert gate_stages.gate_plan("claude") == tuple(names[1:7])
     assert gate_stages.DEFAULT_LANES["claude"] == ("pubgate",)
 
 
@@ -640,7 +640,8 @@ def test_pinned_env_has_no_personal_path(gate, monkeypatch):
 
 # ── 레인 대역 ────────────────────────────────────────────────────────
 
-_REAL_LANE_TESTS = {"test_claude_test_runs_three_lanes",
+_REAL_LANE_TESTS = {"test_precheck_lane_runs_the_listed_files_like_the_console_lane",     # #20121
+                    "test_claude_test_runs_three_lanes",
                     "test_plugin_lanes_are_red_without_their_tests",
                     "test_personal_place_follows_the_config_rule",          # 진짜 `PERSONAL` 값을 잰다
                     # 플러그인 훅 레인 자체 테스트(이슈 #2294 판 A 작업 4) — 가짜 트리·대역 subprocess 에 진짜 `run_plugin_hooks`
@@ -660,7 +661,7 @@ _REAL_LANE_TESTS = {"test_claude_test_runs_three_lanes",
 
 @pytest.fixture(autouse=True)
 def _stub_slow_lanes(request, monkeypatch):
-    """`gate.main()` 을 부르는 테스트가 진짜 플러그인 레인 셋(프로젝트·개인·플러그인 훅)과 발행 게이트를 돌리지 않게
+    """`gate.main()` 을 부르는 테스트가 짧은 점검과 진짜 플러그인 레인 셋(프로젝트·개인·플러그인 훅), 발행 게이트를 돌리지 않게
     한다(결정 7) — 안 막으면 테스트 안에서 자식 pytest 가 프로젝트·개인 플러그인 스위트를, 자식 스크립트가 훅 그물을
     통째로 돈다. 레인 자체 테스트만 원래 함수를 쓴다. `gate` 픽스처를 쓰지 않는 테스트는 건드리지 않는다."""
     if "gate" not in request.fixturenames or request.node.originalname in _REAL_LANE_TESTS:
@@ -669,6 +670,7 @@ def _stub_slow_lanes(request, monkeypatch):
     # 개인 레인이 도는 꼴을 전제로 둔다 — 개인 묶음이 없는 사본(공개 레포·`bin/publish` 의 pytest 사본)에서는
     # `PERSONAL` 이 빈 값이라 main 이 개인 레인을 건너뛴다(그 꼴은 따로 잰다 — `test_without_a_personal_bundle_…`).
     monkeypatch.setattr(g, "PERSONAL", "/stub/watchdog-personal")
+    monkeypatch.setattr(g, "run_precheck", lambda *a: (True, "307 passed in 30.00s", [], []))
     monkeypatch.setattr(g, "run_plugin_project", lambda: (True, "512 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_personal", lambda: (True, "140 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_hooks", lambda: (True, "3/3 파일 rc=0", [], []))
@@ -716,17 +718,23 @@ def test_work_repo_declaration_validates(gate):
     m, err = repos.validate_manifest(_work_repo_decl(gate), base="main")
     assert err == "" and m is not None, err
     assert m["gate"]["cmd"] == ["bin/claude-test"] and m["gate"]["cwd"] == ""
-    assert m["gate"]["skip_check"]["cmd"] == ["bin/claude-test", "--only", "pubgate"]
-    assert [h["key"] for h in m["on"]["merge"]] == ["public-publish"]     # 143 반영 훅은 옮기지 않는다(spec 3.7)
-    # 25분 걸리는 발행이 머지 줄 락을 쥐지 않는다(이슈 #2380) — 락 밖 분리 실행으로 돈다
+    assert m["gate"]["skip_check"]["cmd"] == ["bin/claude-test", "--only", "precheck"]
+    # 부하로 시한을 넘긴 생략 점검은 워커가 끊어야 보류다 — 안쪽 시한이 먼저 터지면 빨강으로 읽혀 큐가 선다
+    assert m["gate"]["skip_check"]["timeout"] < gate.PRECHECK_ONLY_TIMEOUT_SEC
+    # 발행은 머지마다가 아니라 3시간마다다(이슈 #20121) — 전체 시험을 또 도는 일이라 머지마다 돌면 이 컴퓨터가 밀린다
     import repo_jobs
-    assert repo_jobs.find(m, "merge", "public-publish").detach is True
+    assert [t.key for t in repo_jobs.tasks_of(m) if t.trigger == "merge"] == []
+    pub = repo_jobs.find(m, "schedule", "public-publish")
+    assert pub.run == ["bin/publish", "--push", "--if-changed"] and pub.lock is False     # 머지 줄 락을 쥐지 않는다
+    assert {d for d, _ in pub.when} == {"*"}
+    mins = sorted(int(at[:2]) * 60 + int(at[3:]) for _, at in pub.when)
+    assert {(b - a) % 1440 for a, b in zip(mins, mins[1:] + mins[:1])} == {180}
     assert "remote" not in m["gate"]
 
 
 def test_work_repo_green_output_carries_every_declared_mark(gate, monkeypatch, capsys):
     """선언의 [gate] 마크가 claude-test 초록 출력에 다 있어야 한다 — 갈리면 전환 뒤 게이트가 영영 빨갛다.
-    레인은 다 대역이다(진짜 스위트를 시험 안에서 돌리지 않는다). 생략 점검 마크도 `--only pubgate` 출력과 잰다."""
+    레인은 다 대역이다(진짜 스위트를 시험 안에서 돌리지 않는다). 생략 점검 마크도 그 명령(`--only precheck`)의 출력과 잰다."""
     import tomllib
     decl = tomllib.loads(_work_repo_decl(gate))
     for lane in ("run_pytest", "run_diff_report"):
@@ -741,7 +749,93 @@ def test_work_repo_green_output_carries_every_declared_mark(gate, monkeypatch, c
     assert gate.main(decl["gate"]["skip_check"]["cmd"][1:]) == 0
     out = capsys.readouterr().out
     for mark in decl["gate"]["skip_check"]["marks"]:
-        assert mark in out, f"생략 점검 마크가 `--only pubgate` 출력에 없다: {mark}"
+        assert mark in out, f"생략 점검 마크가 그 명령의 출력에 없다: {mark}"
+
+
+# ── 짧은 점검(이슈 #20121) ───────────────────────────────────────────
+# 전체 시험 앞에 선 문이다. 지면 나머지 레인을 돌지 않는다 — 빨강의 대부분이 시험 몇 개가 잡는 것인데 그때마다 전체
+# 시험 8~9분을 다 돌았다.
+
+_FULL_LANES = ("run_pytest", "run_plugin_project", "run_plugin_personal", "run_plugin_hooks", "run_diff_report")
+
+
+def _no_full_lanes(gate, monkeypatch):
+    for lane in _FULL_LANES:
+        monkeypatch.setattr(gate, lane, lambda _n=lane: pytest.fail(f"짧은 점검 뒤에 {_n} 를 돌렸다"))
+    monkeypatch.setattr(gate, "wrong_tree_warning", lambda cwd=None: None)
+
+
+def test_red_precheck_stops_before_the_full_lanes(gate, monkeypatch, capsys):
+    _no_full_lanes(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_precheck",
+                        lambda *a: (False, "rc=1 · 1 failed", ["FAILED tests/test_keys.py::t - x"], []))
+    assert gate.main() == 1
+    out = capsys.readouterr().out
+    assert "[claude-test] 짧은점검 진 테스트 · FAILED tests/test_keys.py::t - x" in out
+    assert "짧은점검 : 실행됨" not in out and "pubgate : 실행됨" in out, "발행 게이트 결과도 같이 낸다 — 한 번에 고치게"
+    assert "[claude-test] 멈춤 · " in out and out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
+def test_red_pubgate_stops_before_the_full_lanes(gate, monkeypatch, capsys):
+    _no_full_lanes(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_pubgate", lambda *a, **k: ("실패", "비밀 0 · 고객사 1 in 30.00s", ["customer · a:3"]))
+    assert gate.main() == 1
+    out = capsys.readouterr().out
+    assert "pubgate 적중 · customer · a:3" in out and "짧은점검 : 실행됨" in out
+    assert "[claude-test] 멈춤 · " in out and out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
+def test_skipped_pubgate_does_not_stop_the_full_lanes(gate, monkeypatch, capsys):
+    """고객사 목록이 없는 사본(공개 레포 클론)도 나머지 레인은 돈다 — 큐의 빨강은 빠진 마크가 낸다."""
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_pubgate", lambda *a, **k: ("건너뜀", "고객사 목록 없음", []))
+    assert gate.main() == 0
+    out = capsys.readouterr().out
+    assert "pytest : 실행됨" in out and "멈춤" not in out and "pubgate : 실행됨" not in out
+
+
+def test_only_precheck_runs_the_two_checks_and_nothing_else(gate, monkeypatch, capsys):
+    _no_full_lanes(gate, monkeypatch)
+    assert gate.main(["--only", "precheck"]) == 0
+    out = capsys.readouterr().out
+    names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
+    assert names == ["pubgate", "짧은점검", "판정"] and "멈춤" not in out
+    monkeypatch.setattr(gate, "run_precheck", lambda *a: (False, "rc=1 · 1 failed", [], []))
+    assert gate.main(["--only", "precheck"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
+def test_precheck_lane_runs_the_listed_files_like_the_console_lane(gate, monkeypatch):
+    """목록의 파일만, 관제소 레인과 같은 env(바깥 플러그인 없음·개인 묶음 자리 고정)와 짧은 시한으로 돈다."""
+    seen = {}
+
+    def spy(argv, *a, **k):
+        seen.update(argv=argv, **k)
+        return _cp(0, "307 passed in 30.00s\n")
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    assert gate.run_precheck()[0] is True
+    assert [a for a in seen["argv"] if a.startswith("tests/")] == list(gate.PRECHECK)
+    assert seen["cwd"] == gate.WD and seen["timeout"] == gate.PRECHECK_TIMEOUT_SEC < gate.PYTEST_TIMEOUT_SEC
+    core = gate._core_env(gate._lane1("core").env)
+    assert {k: seen["env"].get(k) for k in ("WATCHDOG_TEST_PLUGINS", "WATCHDOG_TEST_PLUGIN_PATH", "WATCHDOG_PERSONAL_SRC")} \
+        == {k: core.get(k) for k in ("WATCHDOG_TEST_PLUGINS", "WATCHDOG_TEST_PLUGIN_PATH", "WATCHDOG_PERSONAL_SRC")}
+    assert seen["env"]["WATCHDOG_GATE_RUN"] == "1"
+
+
+def test_precheck_timeout_is_short_in_the_gate_and_long_alone(gate, monkeypatch):
+    seen = []
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_precheck", lambda t: (seen.append(t), (True, "307 passed", [], []))[1])
+    assert gate.main() == 0 and gate.main(["--only", "precheck"]) == 0
+    assert seen == [gate.PRECHECK_TIMEOUT_SEC, gate.PRECHECK_ONLY_TIMEOUT_SEC]
+
+
+def test_precheck_list_names_real_files_with_a_reason(gate):
+    """지우거나 옮긴 시험이 목록에 남으면 큐가 통째로 서고(rc=4), 이유 없는 줄은 왜 드는지 아무도 모른다."""
+    assert gate.PRECHECK
+    for path, why in gate.PRECHECK.items():
+        assert os.path.isfile(os.path.join(gate.WD, path)), f"짧은 점검 목록의 파일이 없다: {path}"
+        assert len(why) >= 10, f"이유가 없다: {path}"
 
 
 # ── `--skip`(이슈 #2294 판 A 작업 5) ─────────────────────────────────
@@ -761,7 +855,7 @@ def test_skip_leaves_out_that_lane_and_its_line(gate, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "pubgate", "판정"]
+    assert names == ["pubgate", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "판정"]
     assert out.splitlines()[-1] == "[claude-test] 판정 : 초록"
     assert gate.SKIPPABLE == ("plugin-personal",)
 
@@ -808,25 +902,26 @@ def test_console_lane_goes_parallel_only_when_xdist_is_there(gate, monkeypatch, 
     assert ("직렬(xdist 없음)" in summary) is (not has_xdist)
 
 
-def test_pubgate_lane_overlaps_the_console_lane(gate, monkeypatch, capsys):
-    """발행 게이트 레인은 관제소 레인이 끝나기 **전에** 시작한다(머리말 「발행 게이트 레인」) — 줄은 끝에 찍는다."""
+def test_pubgate_lane_overlaps_the_precheck(gate, monkeypatch, capsys):
+    """발행 게이트 레인은 짧은 점검이 끝나기 **전에** 시작한다(머리말 「발행 게이트 레인」). 줄은 `짧은점검` 앞에 찍는다 —
+    머지 진행 화면이 레인 줄을 받은 때를 단계 끝으로 읽는다(이슈 #20121)."""
     import threading
     started = threading.Event()
 
-    def console():
-        assert started.wait(10), "발행 게이트 레인이 관제소 레인과 겹치지 않았다"
-        return True, "5997 passed", [], []
+    def check(*_a):
+        assert started.wait(10), "발행 게이트 레인이 짧은 점검과 겹치지 않았다"
+        return True, "307 passed", [], []
 
     def pubgate_lane(root=None, names_file=None):
         started.set()
         return "실행됨", "고객사 0 in 1.00s", []
-    monkeypatch.setattr(gate, "run_pytest", console)
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_precheck", check)
     monkeypatch.setattr(gate, "run_pubgate", pubgate_lane)
-    monkeypatch.setattr(gate, "run_diff_report", lambda: (True, "302 passed", [], []))
     assert gate.main() == 0
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names[-2:] == ["pubgate", "판정"]
+    assert names[:3] == ["pubgate", "짧은점검", "pytest"]
 
 
 # ── 진 테스트 1회 재실행(이슈 #1322) ─────────────────────────────────
@@ -1227,7 +1322,7 @@ def test_pubgate_lines_feed_the_merge_progress_parser(gate, monkeypatch, capsys)
 
 
 # ── `--only pubgate`(이슈 #2285) ─────────────────────────────────────
-# 머지 큐가 게이트를 생략하는 갈래(브랜치가 base 를 담았다)에서 이 레인만은 직접 돈다(`[gate.skip_check]`).
+# 발행 게이트만 빨리 재는 자리다. 생략 갈래의 점검은 이것을 품은 `--only precheck` 다(이슈 #20121).
 
 def _only_pubgate_guard(gate, monkeypatch):
     """다른 레인·경고가 불리면 실패한다 — `--only pubgate` 는 그 레인 하나뿐이다."""
@@ -1236,7 +1331,7 @@ def _only_pubgate_guard(gate, monkeypatch):
     monkeypatch.setattr(gate, "wrong_tree_warning", lambda *a, **k: pytest.fail("--only pubgate 가 경고를 쟀다"))
 
 
-def test_only_pubgate_runs_just_that_lane_and_carries_the_declared_marks(gate, monkeypatch, capsys):
+def test_only_pubgate_runs_just_that_lane(gate, monkeypatch, capsys):
     _only_pubgate_guard(gate, monkeypatch)
     monkeypatch.setattr(gate, "run_pubgate", lambda root=None, names_file=None:
                         ("실행됨", "비밀 0 · 리터럴 0 · 고객사 0 in 1.00s", []))
@@ -1245,15 +1340,6 @@ def test_only_pubgate_runs_just_that_lane_and_carries_the_declared_marks(gate, m
     assert rc == 0
     assert out.splitlines() == ["[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 1.00s",
                                 "[claude-test] 판정 : 초록"]
-    p = os.path.join(gate.ROOT, ".watchdog", "repo.toml")
-    if os.path.isfile(p):                                  # 선언은 원본 저장소에만 있다(발행 트리엔 없다)
-        import tomllib
-        with open(p, "rb") as f:
-            sc = tomllib.load(f)["gate"].get("skip_check")
-        # 선언 칸은 코드가 배포된 뒤 따로 넣는다(옛 코드가 새 칸을 거절한다, components.md) — 칸이 생기면 여기서 잰다.
-        assert sc is None or sc["cmd"] == ["bin/claude-test", "--only", "pubgate"]
-        for mark in (sc or {}).get("marks", ()):
-            assert mark in out, f"생략 점검 선언이 읽는 마크가 출력에 없다: {mark}"
 
 
 def test_only_pubgate_on_a_customer_name_is_red_with_file_and_line(gate, monkeypatch, capsys, tmp_path):
@@ -1272,7 +1358,7 @@ def test_only_pubgate_on_a_customer_name_is_red_with_file_and_line(gate, monkeyp
 @pytest.mark.parametrize("result", [("건너뜀", "고객사 건너뜀(목록 없음) in 1.00s", []), RuntimeError("깨짐")],
                          ids=["건너뜀", "예외"])
 def test_only_pubgate_skip_or_exception_is_red(gate, monkeypatch, capsys, result):
-    """목록이 없어 대조를 못 했으면 초록이 아니다 — 생략 점검은 이 판정 줄만 보고 머지를 보낸다."""
+    """목록이 없어 대조를 못 했으면 초록이 아니다."""
     _only_pubgate_guard(gate, monkeypatch)
     if isinstance(result, Exception):
         def boom(root=None, names_file=None):

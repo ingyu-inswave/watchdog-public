@@ -12,7 +12,7 @@ import json
 import people
 
 KEY = "talk.drawer"
-TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "list", "last")
+TILES = ("pic", "cam", "file", "sid", "fz", "info", "menu", "list", "last", "wake")
 EDIT = "edit"
 
 

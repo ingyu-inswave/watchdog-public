@@ -22,6 +22,14 @@ import textindex
 from helpers import sync_index
 
 
+@pytest.fixture(autouse=True)
+def _roomy_deadlines(monkeypatch):
+    """진짜 기여자의 마감(문서 30ms)을 넉넉히 편다 — 행의 수와 순서를 보는 시험이 부하 걸린 머지 게이트에서 마감에 잘려
+    흔들리지 않게(이슈 #20119). 마감 자체는 `test_search_stream.py` 가 본다."""
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS",
+                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
+
+
 def _put(kind, key, title, body="", meta=None):
     conn = indexer.connect_rw()
     try:

@@ -146,16 +146,17 @@ def session_user(headers):
 
 
 def session_alive(id_hash):
-    """그 해시의 세션 행이 아직 산 것인가 — `session` 과 같은 판정이되 `last_seen` 은 고치지 않는다. DB 오류면 False."""
+    """그 해시의 세션 행이 아직 산 것인가 — `session` 과 같은 판정이되 `last_seen` 은 고치지 않는다. DB 오류면 None —
+    거짓이라 부르는 쪽은 그대로 막고, 죽은 세션(False)과 가르고 싶은 쪽만 본다."""
     try:
         conn = _light_connect()
     except sqlite3.Error:
-        return False
+        return None
     try:
         row = conn.execute(_SESSION_SQL, (id_hash or "",)).fetchone()
         return _row_live(row, id_hash or "", _now())
     except sqlite3.Error:
-        return False
+        return None
     finally:
         conn.close()
 
@@ -235,7 +236,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 USER_URL = "https://api.github.com/user"
 HTTP_TIMEOUT = 10
 DEFAULT_NEXT = "/"
-_NEXT_MAX = 512
+_NEXT_MAX = 1024            # 공유 확인 화면의 질의가 든다 — 한글 이름 40자가 360자, 한글 파일 이름은 글자마다 15자다
 LOGIN_ERRORS = ("not-allowed", "github")
 _LOG_LOGIN_BAD = re.compile(r"[^A-Za-z0-9_.-]")
 FAKE_GITHUB_USER = {"id": 4242424242, "login": "tester", "name": "Tester"}

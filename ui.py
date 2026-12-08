@@ -21,6 +21,7 @@ import datetime as _dt
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import threading
@@ -815,6 +816,8 @@ HOTKEY_DEFAULTS = {
     "/dashboard": "5",
     # 저장소(#20028)는 `6` — 소문자는 다 찼다(위 `/sessions` 주석).
     "/repos": "6",
+    # 보여 주는 화면(#20059)은 `0` — 소문자는 다 찼고(위 `/sessions` 주석) `7`·`8`·`9` 는 시험이 안 쓰는 글자로 쥐고 있다.
+    "/show": "0",
     "/settings": ",", "/keys": "y",
 }
 
@@ -860,14 +863,41 @@ def set_hotkeys(mapping, on=True, promo=True):
 # 요청 컨텍스트(spec §3) — 패널(iframe) 안 화면은 드로어·탭·FAB 없이 그린다. 신호는 요청
 # 쿼리 `chrome=0` 하나고, console 의 do_GET/do_POST 가 **요청마다** set_chrome 을 부른다
 # (기본 True 로 리셋 — 스레드가 재사용돼도 앞 요청의 값이 안 남는다). ThreadingHTTPServer
-# 라 스레드 지역이다 — 모듈 전역이면 동시 요청 사이로 샌다. `Sec-Fetch-Dest: iframe` 으로
-# 가르지 마라: Fetch Metadata 는 potentially-trustworthy URL(https·localhost)에만 붙고
-# 관제소는 http 다.
+# 라 스레드 지역이다 — 모듈 전역이면 동시 요청 사이로 샌다. 관제소는 https 라(#732) 브라우저가
+# `Sec-Fetch-Dest` 를 싣지만, 패널은 그 머리로 가르지 않는다: 같은 iframe 이 패널(`chrome=0`)일
+# 수도 칸(`wdslot=1`)일 수도 있어 머리 하나로는 둘을 못 가른다 — 쿼리가 신호다. 머리는 열람 세기
+# (`next_action.human_get`)와 셸 문서 내기(`desk.wants_shell`)만 읽는다.
 _REQ = threading.local()
 
 
 def set_chrome(on):
     _REQ.chrome = bool(on)
+
+
+# 칸 모드 질의 이름(이슈 #20088). `slot` 이 아니다 — home 플러그인의 `slot-down`·`edgesquare-restart-slot` 이 `slot`(JVM 슬롯
+# 번호)을 `/confirm`·`/op` 매개변수로 쓴다. console 들머리가 읽고 라우팅 전에 떼어 낸다(라우트는 이 키를 못 본다).
+SLOT_PARAM = "wdslot"
+
+
+def set_slot(on):
+    """칸 모드(이슈 #20088) — 한 창 여러 칸 셸의 칸(iframe) 안 문서. 쿼리 `wdslot=1` 이 켠다. console 의 do_GET/do_POST 가
+    `set_chrome` 옆에서 요청마다 덮어쓴다(기본 끔 — 스레드가 재사용돼도 앞 요청의 값이 안 남는다)."""
+    _REQ.slot = bool(on)
+
+
+def slot_on():
+    """칸 모드인가 — 요청 밖이면 False."""
+    return getattr(_REQ, "slot", False)
+
+
+def set_desk_boot(on):
+    """첫 진입 갈아타기 부트(`web/deskboot.js`)를 이 화면 머리에 실을지(이슈 #20088 판단 35). 서버가 요청 머리로 정한다
+    (`desk.boot_wanted` — 쿠키 없음·`Sec-CH-UA-Mobile: ?0`·사외 길 아님). 폰·사외 길·힌트 없는 요청은 끔이라 바이트가 그대로다."""
+    _REQ.desk_boot = bool(on)
+
+
+def desk_boot_on():
+    return getattr(_REQ, "desk_boot", False)
 
 
 def set_request_path(path):
@@ -1167,16 +1197,17 @@ def subnav(active):
 
 # 드로어 꼬리에 싣는 추가 화면(이슈 #140) — 하단 탭·서브탭엔 없지만 드로어의 "전 화면" 계약엔 들어야 하는 경로.
 #
-# 지금은 세션 목록(`/sessions`, 이슈 #1024) 하나다. 이 화면은 「도구 모두」 전용이다 — 서브탭 칸이 없고(이슈 #2417 판단 3·28,
-# #2348 이 세웠던 둘째 칸 「대화」를 걷었다) 첫 단계로도 못 고른다(아래 `NO_FIRST_TIER`).
+# 지금은 세션 목록(`/sessions`, 이슈 #1024)과 그 옆 「보여 주는 화면」(`/show`, 이슈 #20059) 둘이다. 두 화면은 「도구 모두」
+# 전용이다 — 서브탭 칸이 없고(이슈 #2417 판단 3·28, #2348 이 세웠던 둘째 칸 「대화」를 걷었다) 첫 단계로도 못 고른다(아래
+# `NO_FIRST_TIER`).
 #
 # 서브탭에 있는 경로를 여기 겹쳐 두지 마라 — 한 경로에
 # 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다
 # (SUBNAV "머지큐" vs 여기 "머지 큐", #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
-DRAWER_EXTRA = {"/issues": (("/sessions", "세션", "hourglass_top"),)}
+DRAWER_EXTRA = {"/issues": (("/sessions", "세션", "hourglass_top"), ("/show", "보여 주는 화면", "image"))}
 # 첫 단계로 고를 수 없는 화면 — 「도구 모두」 전용(이슈 #2417 판단 3). `first_tier()` 가 거르고 고치기 화면 후보에서도 빠진다.
 # 저장된 `menu.mine` 은 고치지 않는다 — 거기 남은 값은 읽을 때만 건너뛴다(이행 코드 없음).
-NO_FIRST_TIER = frozenset({"/sessions"})
+NO_FIRST_TIER = frozenset({"/sessions", "/show"})
 # 메뉴 시트 「이어 가는 대화」 끝 줄이 가는 곳(이슈 #2417 판단 26). 시트 스크립트는 화면 경로를 제 글로 들지 않으므로
 # (`tests/test_phone_sheet.py` PATH_LITERAL) 시트 껍데기의 `data-talk-all` 로 내려 준다 — 접두를 붙인 주소다.
 TALK_ALL_HREF = "/issues"
@@ -1695,8 +1726,57 @@ def _register_asset(stem, ext, ctype, text):
 def shell_asset(name):
     """`/assets/<이름>` 한 건 → (bytes, Content-Type, ETag). 없으면 None.
 
-    사전 조회라 `..`·슬래시가 낀 이름은 그대로 빗나간다 — 경로를 만들지 않는다."""
-    return _ASSETS.get(name)
+    사전 조회라 `..`·슬래시가 낀 이름은 그대로 빗나간다 — 경로를 만들지 않는다. 칸 판(`slot-<지문>-…`)은 처음 묻는 때
+    원본에서 짓는다 — 이름만으로 되짓는 값이라 다른 프로세스가 지은 문서나 재시작 뒤 요청에도 답한다."""
+    got = _ASSETS.get(name)
+    if got is None and name.startswith(_SLOT_PFX):
+        base_name = name[len(_SLOT_PFX):]
+        src = None if base_name.startswith("slot-") else _ASSETS.get(base_name)   # 칸 판의 칸 판은 없다 — 주소를 겹쳐 물어도 안 쌓인다
+        if src and name.endswith(".css"):
+            data = slot_css(src[0].decode()).encode()
+            got = _ASSETS[name] = (data, src[1], hashlib.sha256(data).hexdigest()[:12])
+    return got
+
+
+# ── 칸 문서의 폭 문턱(이슈 #20088) ──────────────────────────────────────
+# 칸(iframe) 안 미디어 질의는 창이 아니라 **레일을 뺀 칸 폭**을 본다. 그대로 두면 1280 창의 칸(1040)이 1180 문턱 밑이라 검색 칸·
+# 「새 이슈」·상세 판이 없는 좁은 꼴로 선다. 그래서 칸 문서가 싣는 CSS 는 폭 값을 「그 창의 칸 폭」으로 옮긴 판이다. 레일 폭은
+# `shell.css` 의 `--rail` 세 값과 `desk.css` 의 아이콘 줄 56. JS 의 `matchMedia` 는 `web/slot.js` 가 같은 셈으로 옮긴다
+# (`tests/test_desk.py` 가 둘을 견준다).
+_SLOT_RAILS = ((1600, 252), (1280, 240), (1180, 216), (768, 56), (0, 0))
+
+
+def slot_width(px):
+    """창 폭 문턱 `px` 이상인 창의 칸이 가질 수 있는 가장 작은 폭. 레일은 창이 넓어질 때 함께 넓어져 칸이 도로 좁아지는 자리가
+    있으니(1179 창의 칸 1123, 1180 창의 칸 964) 위 구간의 첫 값까지 본다 — 그래야 문턱 순서가 뒤집히지 않는다."""
+    rail = next(r for at, r in _SLOT_RAILS if px >= at)
+    return min([px - rail] + [at - r for at, r in _SLOT_RAILS if at > px])
+
+
+def _slot_cond(m):
+    kind, val = m[1], float(m[2])
+    edge = val if kind == "min" else math.floor(val) + 1
+    return f"{kind}-width:{slot_width(edge) - (edge - val):g}px"
+
+
+_WIDTH_RE = re.compile(r"(min|max)-width:\s*(\d+(?:\.\d+)?)px")
+_MEDIA_RE = re.compile(r"@media[^{]+")
+_STYLE_RE = re.compile(r"<style[^>]*>.*?</style>", re.S)
+_CSS_LINK_RE = re.compile(r'(<link rel="stylesheet" href="[^"]*/assets/)([^"/]+\.css")')
+# 옮기는 셈이 바뀌면 주소도 바뀌어야 한다(자산은 1년 캐시) — 셈이 낸 결과의 지문이다
+_SLOT_PFX = "slot-" + hashlib.sha256("".join(
+    _WIDTH_RE.sub(_slot_cond, f"(min-width:{w}px)(max-width:{w}px)(max-width:{w}.98px)") for w in range(300, 2000)).encode()).hexdigest()[:6] + "-"
+
+
+def slot_css(text):
+    """`@media` 머리의 폭만 옮긴다 — 선언의 `max-width` 와 `@container` 는 그대로."""
+    return _MEDIA_RE.sub(lambda m: _WIDTH_RE.sub(_slot_cond, m[0]), text)
+
+
+def slot_doc(doc):
+    """칸 문서 한 장 — 싣는 CSS 를 칸 판으로, 글 속 `<style>` 도 같은 셈으로. `desk.css` 는 칸 폭으로 쓴 파일이라 뺀다."""
+    doc = _STYLE_RE.sub(lambda m: slot_css(m[0]), doc)
+    return _CSS_LINK_RE.sub(lambda m: m[0] if m[2].startswith("desk.") else m[1] + _SLOT_PFX + m[2], doc)
 
 
 _JS_CTYPE = "text/javascript; charset=utf-8"
@@ -1772,6 +1852,17 @@ TEAM_MENU_JS = _web("team_menu.js")
 TEAM_CSS_URL = _register_asset("team", "css", "text/css; charset=utf-8", TEAM_CSS)
 TEAM_BOOT_URL = _register_asset("teamboot", "js", _JS_CTYPE, TEAM_BOOT_JS)
 TEAM_MENU_JS_URL = _register_asset("teammenu", "js", _JS_CTYPE, TEAM_MENU_JS)
+# 한 창 여러 칸(이슈 #20088) — 셸 문서(`desk.render_shell`)만 싣는 `DESK_CSS`·`DESK_JS`, 칸 모드 문서(`wdslot=1`) 머리의
+# `SLOT_JS`, 첫 진입 갈아타기 `DESKBOOT_JS`(쿠키 없는 데스크톱 힌트 요청에만). 공유 묶음(`SHELL_JS_PARTS`·`shell.css`)에
+# 넣지 않는다 — 한 글자만 넣어도 내용 해시가 바뀌어 폰·사외 길 화면 바이트까지 바뀐다.
+DESK_CSS = _web("desk.css")
+DESK_JS = _web("desk.js")
+SLOT_JS = _web("slot.js")
+DESKBOOT_JS = _web("deskboot.js")
+DESK_CSS_URL = _register_asset("desk", "css", "text/css; charset=utf-8", DESK_CSS)
+DESK_JS_URL = _register_asset("desk", "js", _JS_CTYPE, DESK_JS)
+SLOT_JS_URL = _register_asset("slot", "js", _JS_CTYPE, SLOT_JS)
+DESKBOOT_URL = _register_asset("deskboot", "js", _JS_CTYPE, DESKBOOT_JS)
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
 # 첫 그림 전에 앞 답을 그려야 하고, 드로어만 그리는 쪽도 따라와야 한다. 숫자는 HTML 에 싣지 않는다(미리 지은 본문·골든이 그대로다).
 MENUCNT_JS = _web("menucnt.js")
@@ -1926,6 +2017,42 @@ def _subtitle_html(subtitle):
                     for i, p in enumerate(parts))
 
 
+# 드로어·FAB 토글 체크박스(page 주석 「드로어 체크박스는 body 첫 자식」) — 화면(`page`)과 한 창 여러 칸 셸
+# (`desk.render_shell`, 이슈 #20088)이 같은 글자를 싣는다.
+TOGGLES = ('<input type="checkbox" id="mtog" class="mtog" '
+           'aria-label="메뉴" autocomplete="off">'
+           '<input type="checkbox" id="fabtog" class="fabtog" '
+           'aria-label="빠른 액션" autocomplete="off">')
+
+
+def fab_html():
+    """빠른 액션 FAB(이슈 #143) — 마크업과 까닭은 `page` 의 주석. 한 창 여러 칸 셸(`desk.render_shell`)도 같은 글자를 싣는다."""
+    return ('<label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기">'
+            '</label>'
+            '<div class="fab"><div class="fabacts">'
+            '<span class="fabhead" aria-hidden="true">빠른 액션</span>'
+            # 「새 이슈」는 새 이슈 판(이슈 #2344 판 3) — 이슈 화면이면 `web/newissue.js` 가 이동을 막고 그 자리에 판을 연다(`data-wd-new`)
+            f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")} 새 이슈</a>'
+            f'<a class="fabact" href="{base()}/inbox">{icon("inbox")} '
+            f'인박스에 던지기</a>'
+            '<hr class="fabsep" aria-hidden="true">'
+            f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")} '
+            f'맨위로</a>'
+            '</div>'
+            f'<label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션">'
+            f'{icon("add")}<span class="fablbl" aria-hidden="true">빠른 액션</span></label></div>')
+
+
+_HK_ANCHOR_RE = re.compile(r'<a class="ditem[^"]*"[^>]*\sdata-hk="[^"]*"[^>]*>.*?</a>', re.S)
+
+
+def slot_hotkeys(active):
+    """칸 모드 문서의 숨은 단축키 틀(이슈 #20088) — 드로어를 빼도 `g`+글자 이동(`keys.js` chord 가 `a.ditem[data-hk]` 를
+    찾는다)이 살게 드로어의 단축키 앵커만 `hidden` 틀에 옮겨 싣는다. 드로어가 그린 앵커를 그대로 떠 오므로 모집단(내 메뉴
+    접힘·바로가기 포함)이 드로어와 같다. 단축키 끔이면 앵커가 없어 빈 틀이다."""
+    return f'<div id="slot-hk" hidden>{"".join(_HK_ANCHOR_RE.findall(drawer(active)))}</div>'
+
+
 def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh=""):
     """화면 한 장. refresh 는 초 단위 meta refresh(넣지 않으면 자동 갱신 없음).
 
@@ -1962,7 +2089,13 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     한 파일이고, 조건부 셋(sheet·panel·keys)은 종전과 같은 조건으로 갈린다."""
     if chrome is None:
         chrome = chrome_on()
-    meta_refresh = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
+    # 칸 모드(이슈 #20088) — 한 창 여러 칸 셸의 칸(iframe) 안. 크롬 켬의 한 꼴이다: 토글·메뉴 글·FAB·폰 시트·내비 접기 부트·
+    # 드로어·하단 탭은 셸이 한 번만 그리므로 빼고, 서브탭·`_band`·접힌 메뉴 자산(팀 표지)은 화면 몫이라 남긴다.
+    # 크롬 끔(`chrome=0` 패널)이 이기면 칸 모드는 서지 않는다.
+    slot = chrome and slot_on()
+    # 칸 모드에서는 meta refresh 대신 `data-slot-refresh` — 뒤에 숨은 칸이 30초마다 다시 싣지 않게 `slot.js` 가
+    # 보일 때만 다시 싣는다.
+    meta_refresh = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh and not slot else ""
     # 제목과 부제를 한 줄에 둔다 — 세로로 쌓으면 폰에서 본문 전에 두 줄이 먼저 나간다
     sub = f'<p class="sub">{_subtitle_html(subtitle)}</p>' if subtitle else ""
     # 탭·북마크 이름은 브랜드로 고정하고(폰에서 이걸로 찾는다), 화면 안 제목은
@@ -1978,14 +2111,11 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # aria-label 직접 — label 이 3장(menu·닫기×2) 걸려 있어 이름이 뒤섞인다.
     # autocomplete=off — Firefox 가 뒤로가기에서 폼 상태를 복원해 드로어가 열린 채 온다.
     # FAB 토글도 같은 관례 — 드로어 체크박스 옆에 모아 계약을 한눈에 둔다.
-    toggles = ('<input type="checkbox" id="mtog" class="mtog" '
-               'aria-label="메뉴" autocomplete="off">'
-               '<input type="checkbox" id="fabtog" class="fabtog" '
-               'aria-label="빠른 액션" autocomplete="off">') if chrome else ""
+    toggles = TOGGLES if chrome and not slot else ""
     # 좌상단 메뉴(이슈 #140) — 드로어를 연다. 전 화면 경로가 그 안에 있다. 폰(시트가 서는 터치 폭)과 하단 탭에 「메뉴」 칸이
     # 있는 접힌 메뉴(팀·내 메뉴)에서는 CSS 가 감춘다 — 같은 드로어·시트로 가는 문이 둘이었다(이슈 #2308 판단 1). DOM 은 남긴다.
     topmenu = (f'<label class="topmenu" for="mtog" aria-label="메뉴">'
-               f'{icon("menu")}</label>') if chrome else ""
+               f'{icon("menu")}</label>') if chrome and not slot else ""
     # 빠른 액션 FAB(이슈 #143) — 스피드 다이얼. 액션은 전 화면 동일(page 셸 공통 —
     # 화면별 차등은 두지 않는다). 검색은 상단 바에 상시 있어 넣지 않는다. 맨위로가
     # 다이얼에서 가장 가까운 칸 — 셋 중 가장 잦은 동작이라 엄지 이동이 제일 짧아야 한다.
@@ -1994,20 +2124,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 꼴과 이름(이슈 #2308 판단 3 — #2280 판단 59 의 옅은 꼴을 셸 전체로): 바탕은 `--sel-bg`, 아이콘은 `--accent`, 이름은
     # 어디서나 「빠른 액션」이다. 데스크톱 레일 폭에서는 아이콘 옆 글 이름표(`.fablbl`)가 보이고 그 밖은 `aria-label`·`title`
     # 이 이름이다. 다이얼 머리 「빠른 액션」과 만들기 둘·「맨위로」 사이 가름줄은 보이는 꾸밈이라 읽지 않는다(`aria-hidden`).
-    fab = ('<label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기">'
-           '</label>'
-           '<div class="fab"><div class="fabacts">'
-           '<span class="fabhead" aria-hidden="true">빠른 액션</span>'
-           # 「새 이슈」는 새 이슈 판(이슈 #2344 판 3) — 이슈 화면이면 `web/newissue.js` 가 이동을 막고 그 자리에 판을 연다(`data-wd-new`)
-           f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")} 새 이슈</a>'
-           f'<a class="fabact" href="{base()}/inbox">{icon("inbox")} '
-           f'인박스에 던지기</a>'
-           '<hr class="fabsep" aria-hidden="true">'
-           f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")} '
-           f'맨위로</a>'
-           '</div>'
-           f'<label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션">'
-           f'{icon("add")}<span class="fablbl" aria-hidden="true">빠른 액션</span></label></div>') if chrome else ""
+    fab = fab_html() if chrome and not slot else ""
     # 폰 메뉴 하단 시트(이슈 #522) — 빈 껍데기만 서고 내용은 SHEET_JS 가
     # **드로어 DOM 을 읽어** 채운다. `chrome=False`(iframe 패널)면 싣지 않는다:
     # 패널 안엔 드로어도 하단 탭도 없어 읽을 목록도 여는 손짓도 없다.
@@ -2017,13 +2134,20 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
              f'<div class="sheet" role="dialog" aria-label="화면 이동" data-talk-all="{addr(TALK_ALL_HREF)}"></div>'
              '<div class="edgeband" aria-hidden="true"></div>'
              f'<div class="ptr" aria-hidden="true">{icon("refresh")}</div>'
-             ) if chrome else ""
-    sheet_js = f'<script src="{addr(SHEET_JS_URL)}"></script>' if chrome else ""
+             ) if chrome and not slot else ""
+    sheet_js = f'<script src="{addr(SHEET_JS_URL)}"></script>' if chrome and not slot else ""
     panel_js = "" if chrome else f'<script src="{addr(PANEL_JS_URL)}"></script>'
     page_js = "".join(f'<script src="{addr(u)}"></script>' for u in PAGE_SCRIPT_URLS)
     # 내비 접기 부트(#717) — 레일이 있는 화면(chrome)에만, 스타일시트 **앞**에.
     # 패널(nochrome)엔 레일이 없어 안 싣는다(그 `<head>` 도 종전과 같다).
-    boot = f'<script src="{addr(NAVFOLD_BOOT_URL)}"></script>' if chrome else ""
+    boot = f'<script src="{addr(NAVFOLD_BOOT_URL)}"></script>' if chrome and not slot else ""
+    # 칸 모드 스크립트는 머리 맨 앞 — 셸이 칸을 받는 `adopt` 가 다른 스크립트보다 먼저 동기로 돈다(이슈 #20088).
+    # 첫 진입 갈아타기 부트는 쿠키 없는 데스크톱 힌트 요청에만(`set_desk_boot`) 같은 자리에 선다 — 첫 그리기 전에 갈아탄다.
+    slot_js = f'<script src="{addr(SLOT_JS_URL)}"></script>' if slot else ""
+    # 칸 모드 꼴(`body.slot` — 레일·하단 탭 자리 비우기)은 공유 `shell.css` 가 아니라 셸과 같은 `desk.css` 에 둔다.
+    slot_link = f'<link rel="stylesheet" href="{addr(DESK_CSS_URL)}">' if slot else ""
+    desk_boot = (f'<script src="{addr(DESKBOOT_URL)}"></script>'
+                 if chrome and not slot and desk_boot_on() else "")
     # 패널 표식(리뷰 Important 1) — 요소를 걷으면 CSS 가 그 요소를 위해 비워 둔 자리도
     # 걷어야 한다(하단 탭 68/76px·햄버거 46px·1180px+ 레일 폭). 표식은 class 하나고 그 밖은 크롬 켬과 같다.
     # 신선도 속성(이슈 #20004 설계 2.2-4)은 모든 화면에 — 그릴 때의 기동 id·변경 번호를 싣고, 화면이 보는 낱말이
@@ -2033,7 +2157,12 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     fresh_attr = f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{esc(f_boot)}"'
     if fresh:
         fresh_attr += f' data-fresh="{esc(fresh)}"'
-    body_tag = f'<body{fresh_attr}>' if chrome else f'<body class="nochrome"{fresh_attr}>'
+    if slot:
+        if refresh:
+            fresh_attr += f' data-slot-refresh="{int(refresh)}"'
+        body_tag = f'<body class="slot"{fresh_attr}>'
+    else:
+        body_tag = f'<body{fresh_attr}>' if chrome else f'<body class="nochrome"{fresh_attr}>'
     # `.top` 은 안 쓰는 화면에서 **글자 하나까지 종전과 같아야** 한다 — 값이 있을 때만
     # 속성이 붙는다. 중첩 f-string 을 안 쓰는 이유는 이 파일의 하한이 3.11 이라서다
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).
@@ -2055,7 +2184,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if mine_mark and chrome else ""
     team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if mine_mark and chrome else ""
     team_js = f'<script src="{addr(TEAM_MENU_JS_URL)}"></script>' if mine_mark and chrome else ""
-    return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
+    return (slot_doc if slot else str)(
+            f'<!doctype html>{html_tag}<meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,'
             'viewport-fit=cover">'
             f'{base_head()}<title>{esc(tab)}</title>{meta_refresh}'
@@ -2065,7 +2195,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             ' media="(prefers-color-scheme:light)">'
             f'<meta name="theme-color" content="{dark}"'
             ' media="(prefers-color-scheme:dark)">'
-            f'{boot}{team_boot}<link rel="stylesheet" href="{addr(shell_css_url())}">{team_css}'
+            f'{slot_js}{desk_boot}{boot}{team_boot}<link rel="stylesheet" href="{addr(shell_css_url())}">{team_css}{slot_link}'
             # 빠른 액션 다이얼은 **토글 바로 뒤**에 둔다(#953) — DOM 순서가 곧 Tab 순서라, 본문·하단 탭
             # 뒤(문서 맨 끝)에 두면 Space 로 다이얼을 열어도 항목까지 Tab 을 문서 길이만큼 눌러야 했다
             # (실측 /issues 156회). 서랍을 머리 앞에 둔 #167 과 같은 처방이다. 화면 자리는 `position:fixed`
@@ -2079,7 +2209,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 전체를 지나 맨 끝에서야 탭에 잡힌다(실측: Tab 80회 안에 도달조차 못 했다).
             # `~` 계약은 그대로다 — 토글 두 개가 여전히 앞에 있고, `body > .top + .chips`
             # (서브탭)도 인접이 안 깨진다.
-            f'{drawer(active) if chrome else ""}'
+            f'{(slot_hotkeys(active) if slot else drawer(active)) if chrome else ""}'
             f'<div class="top"{top_attr}>'
             f'{topmenu}'
             f'<h1>{esc(title)}</h1>{sub}'
@@ -2099,7 +2229,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'{tip("화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" + sw_keys)}>'
             f'{icon("search")}<span class="tslbl">검색</span>'
             f'{"<kbd>/</kbd>" if hotkeys_on() and not findbox else ""}</a></div>'
-            f'{sub_html}{band}{body}{nav(active) if chrome else ""}'
+            f'{sub_html}{band}{body}{nav(active) if chrome and not slot else ""}'
             f'{sheet}'
             # 모든 페이지에 싣는다 — 가드는 폼 있는 화면 전부의 연타 방어고,
             # 로더·토스트 정리는 해당 요소 없는 화면에선 no-op 이다.
@@ -2181,6 +2311,9 @@ TALKMINE_JS = _web("talkmine.js")
 # 모드(「순서 바꾸기」 칸·길게 누르기로 들어가 끌기·고르기·‹ ›·글쇠, 옮길 때마다 저장, 기본 순서로·되돌리기). `talkview` 페이지가
 # `TALKMINE_JS` 뒤에 인라인으로 싣는다. 저장 주소는 서버가 서랍 그릇 `data-save` 에 박아 `_web` 이다.
 TALKDRAWER_JS = _web("talkdrawer.js")
+# 대화 면을 보는 동안 폰 화면이 저절로 꺼지지 않게 잡기(이슈 #20125) — ＋ 서랍 「화면 켜 두기」 칸과 기기 기억 `talk:wake`. `talkview`
+# 페이지가 `TALKDRAWER_JS` 뒤에 인라인으로 싣는다. 주소를 짓지 않아 `_web` 이다.
+TALKWAKE_JS = _web("talkwake.js")
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.

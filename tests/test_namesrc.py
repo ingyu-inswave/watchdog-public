@@ -786,6 +786,9 @@ def test_doc_titles_enter_the_name_index(tmp_path, monkeypatch):
     (d / "c.md").write_text("# 정본 새 머리\n", encoding="utf-8")
     assert namesrc.refresh(m, now=1002.0) is True
     nameindex.publish(namesrc.build(m, asof="t"))
+    # 이름 마감(20ms)을 편다 — 부하 걸린 기계에서 조각이 잘려 흔들리지 않게(이슈 #20119)
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS",
+                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
     def name_rows(q, **kw):
         return [it for b in searchstream.response(q, "doc", **kw) for ch in [json.loads(b)]

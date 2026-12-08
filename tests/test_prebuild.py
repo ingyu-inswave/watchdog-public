@@ -23,6 +23,7 @@ import cache
 import changes
 import config
 import console
+import gatelog
 import prebuild
 import prebuild_worker
 import tracker
@@ -904,8 +905,9 @@ def test_request_joining_background_flight_waits_only_gate_wait():
 
 
 def test_worker_gets_console_paths_in_env(monkeypatch):
-    """짓기 프로세스는 콘솔이 프로세스 안에서 바꾼 캐시 자리·DB 자리를 환경으로 받는다(시험·사본 콘솔이 `cache.CACHE_DIR` 을
-    import 뒤에 바꾼다 — 안 넘기면 없는 캐시 자리를 읽어 늘 miss 다)."""
+    """짓기 프로세스는 콘솔이 프로세스 안에서 바꾼 캐시 자리·DB 자리·게이트 로그 자리를 환경으로 받는다(시험·사본 콘솔이
+    `cache.CACHE_DIR`·`gatelog.DIR` 을 import 뒤에 바꾼다 — 안 넘기면 없는 캐시 자리를 읽어 늘 miss 이고, 게이트 로그는
+    라이브 자리를 봐 링크가 빠진다, 이슈 #20120)."""
     got = {}
 
     def fake_spawner(argv, *, cwd=None, env=None):
@@ -914,7 +916,9 @@ def test_worker_gets_console_paths_in_env(monkeypatch):
     monkeypatch.setattr(prebuild, "spawner", fake_spawner)
     monkeypatch.setattr(cache, "CACHE_DIR", "/tmp/pb-cache-x")
     monkeypatch.setattr(tracker, "DB_PATH", "/tmp/pb-db-x.db")
+    monkeypatch.setattr(gatelog, "DIR", "/tmp/pb-gate-x")
     console.prebuild_manager()
     assert got["env"]["WATCHDOG_CACHE_DIR"] == "/tmp/pb-cache-x"
     assert got["env"]["WATCHDOG_TRACKER_DB"] == "/tmp/pb-db-x.db"
+    assert got["env"]["WATCHDOG_GATE_LOG_DIR"] == "/tmp/pb-gate-x"
     assert got["env"].get("PATH") == os.environ.get("PATH")

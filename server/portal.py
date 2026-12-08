@@ -1,6 +1,6 @@
-"""관제소 포털 — 관리 다섯 화면과 로그인(이슈 #2294 판 B 3.8).
+"""관제소 포털 — 여섯 화면과 로그인(이슈 #2294 판 B 3.8, #20059).
 
-포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 다섯이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
+포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 여섯이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
 세대·순번을 보인다. 맨 뿌리 `/` 는 내 콘솔이 이어져 있으면 `/c/<아이디>/` 로 보내고, 아니면 첫 화면을 그대로 낸다(이슈 #20046).
 
 | 화면 | 하는 일 | 일지 |
@@ -10,10 +10,11 @@
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
 | 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
 | 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기 | 없음 |
+| 보여 주는 중 `/share` | 내 콘솔의 미리보기 하나를 팀원·팀·링크에 허용(확인 화면), 허용한 것의 목록, 끄기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
   POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
-- **관리자만(이슈 #20049).** 앞의 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「내 연결 토큰」만 메뉴와 첫 화면
+- **관리자만(이슈 #20049).** 앞의 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「내 연결 토큰」과 「보여 주는 중」만 메뉴와 첫 화면
   목록에 서고, 나머지는 GET 이든 POST 든 403 과 까닭 한 장이다. 모두에게 여는 화면은 `OPEN_SCREENS` 하나에 적는다 — 새 화면은
   적지 않으면 관리자만이다. 관리자가 아직 없으면 켜진 사람 모두가 쓰고 그렇다고 화면에 적는다.
 - **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
@@ -23,19 +24,23 @@
 - **사외 길(판 F).** 토큰 줄마다 「사외 길 허용」(→ 확인 화면 → 허용)·「거두기」 단추(`relay_cell`)가 서고, 뿌리 화면에
   내 콘솔의 사외 길 상태 한 줄이 선다. 쓰기는 `server.relay.grant`·`revoke_grant` 가 하고(커밋 뒤 허브 닫기·`relay.log`)
   허용은 변경 일지에 행을 남기지 않는다(`relay_grant` 는 동기화 대상이 아니다). 쿠키 세션 + 폼 CSRF — Bearer 로는 못 연다.
+- **보여 주는 중(이슈 #20059 판 4).** 콘솔이 `/share?key=&path=&name=` 으로 보내면 확인 화면이 서고, 공유를 켜는 것은 사람이 누른
+  폼뿐이다(`/share/add` → `server.relay.start_share`). 세 값은 주소로 온 글이라 믿지 않는다 — 열쇠와 경로의 꼴이 틀리면 400 이고 그
+  주소로 가는 링크를 안 낸다. 규칙(기한, 링크는 보기만)은 폼이 아니라 `server/share.py` 가 지킨다.
 
 화면 HTML 은 이 모듈이 스스로 짓는다 — 서버는 콘솔의 `ui` 를 싣지 않는다(`tests/test_server_boundary.py`). 꼴은 콘솔의
 카드·알약·`meta` 글 관례를 작게 따른다."""
 import html
 import re
 import sys
+import time
 import urllib.parse
 
 import people
 import repos
 import tracker
 
-from server import app, conf, conntoken, db, journal, people_srv, relay, settings, version_gate, webauth
+from server import app, conf, conntoken, db, journal, people_srv, relay, settings, share, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -53,9 +58,10 @@ SCREENS = (
     ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 사외 길 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
+    ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
 )
 
-OPEN_SCREENS = frozenset(("/token",))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
+OPEN_SCREENS = frozenset(("/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
 
 LOGIN_ERROR_TEXT = {
     "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 관리자에게 아이디를 넣어 달라고 하라"
@@ -124,11 +130,13 @@ border:1px solid var(--line)}button.primary,a.btn.primary{background:var(--accen
 .err{border-color:var(--bad);color:var(--bad)}.secret{font-family:ui-monospace,monospace;word-break:break-all;
 background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
 code{font-family:ui-monospace,monospace;font-size:13px}
+.share{overflow-wrap:anywhere}.copy{display:flex;gap:8px;margin:6px 0}.copy input{flex:1;min-width:0}.copy button{flex:none}
+.check{display:flex;gap:8px;align-items:center}
 """
 
 
 def screens_for(conn, sess):
-    """그 사람에게 서는 화면 줄 — 관리자는 다섯, 팀원은 `OPEN_SCREENS` 만."""
+    """그 사람에게 서는 화면 줄 — 관리자는 모두, 팀원은 `OPEN_SCREENS` 만."""
     admin = people_srv.can_admin(conn, sess.user_id)
     return [s for s in SCREENS if admin or s[0] in OPEN_SCREENS]
 
@@ -204,18 +212,25 @@ def admin_refusal(conn, sess, path):
 
 
 def screen(render, active):
-    """GET 화면 — 세션이 없으면 로그인으로, 관리자만 쓰는 화면이면 403. `render(conn, sess, req)` → (본문, 제목)."""
+    """GET 화면 — 세션이 없으면 로그인으로(질의까지 돌아온다), 관리자만 쓰는 화면이면 403. `render(conn, sess, req, 오류)` → (본문, 제목).
+    `Refused` 는 `action` 처럼 그 화면을 오류와 함께 다시 그린다."""
     def handler(req):
         conn = db.connect()
         try:
             sess = webauth.session(conn, req.headers)
             if sess is None:
-                return redirect("/login?next=" + urllib.parse.quote(req.path, safe=""), code=302)
+                back = req.path + ("?" + urllib.parse.urlencode(req.query, doseq=True) if req.query else "")
+                return redirect("/login?next=" + urllib.parse.quote(back, safe=""), code=302)
             refused = admin_refusal(conn, sess, active)
             if refused is not None:
                 return refused
-            body, title = render(conn, sess, req, "")
-            return html_response(200, page(conn, title, body, sess=sess, active=active))
+            code = 200
+            try:
+                body, title = render(conn, sess, req, "")
+            except Refused as e:
+                code = e.code
+                body, title = render(conn, sess, req, e.message)
+            return html_response(code, page(conn, title, body, sess=sess, active=active))
         finally:
             conn.close()
     handler.__name__ = f"screen_{getattr(render, '__name__', 'page')}"
@@ -531,10 +546,10 @@ def render_people(conn, sess, req, error):
                field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
                + field("이름(선택)", '<input type="text" name="name">')
                + '<button type="submit" class="primary">사람 넣기</button>')
-    rule = ("관리자만 팀 설정, 사람, 저장소, 프로젝트를 고치고 팀원에게는 「내 연결 토큰」만 보인다. 마지막 관리자는 내리거나 끌 수 없다. "
+    rule = ("관리자만 팀 설정, 사람, 저장소, 프로젝트를 고치고 팀원에게는 「내 연결 토큰」과 「보여 주는 중」만 보인다. 마지막 관리자는 내리거나 끌 수 없다. "
             "관리자로 정할 수 있는 사람은 켜져 있고 한 번은 로그인한 사람이다."
             if people_srv.admin_logins(conn) else
-            "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「내 연결 토큰」만 보인다.")
+            "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「내 연결 토큰」과 「보여 주는 중」만 보인다.")
     return (f'<div class="card"><h1>사람</h1>'
             '<p class="meta">끈 사람은 포털에 못 들어오고 그 사람의 연결 토큰도 곧바로 닫힌다. '
             '켜진 사람이 하나뿐이면 끌 수 없다. 지우기는 잘못 넣은 사람만 된다 — 한 번도 로그인하지 않았고 '
@@ -785,6 +800,137 @@ def relay_revoke(conn, sess, form_):
     return None
 
 
+# ── 보여 주는 중 ──────────────────────────────────────────────────────
+
+TO_TEAM, TO_LINK = "team", "link"       # 폼의 받는 사람 칸 `to` — 나머지 값은 사람 번호다
+# 「복사」 — 글을 스크립트에 끼우지 않고 옆 칸의 값을 읽는다. 클립보드를 못 쓰면(http, 거절) 칸을 골라 둬 손으로 복사하게 한다.
+_COPY_JS = ("const b=this,i=b.previousElementSibling,pick=()=>{i.focus();i.select()};"
+            "navigator.clipboard?navigator.clipboard.writeText(i.value).then(()=>{b.textContent='복사했다'},pick):pick()")
+
+
+def _number(raw):
+    """폼·질의의 번호 — 숫자가 아니거나 DB 정수를 넘으면 None."""
+    return int(raw) if raw.isdecimal() and len(raw) <= 18 else None
+
+
+def _who(login, name):
+    return f"{name}({login})" if name and name != login else login
+
+
+def _when(epoch):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+
+
+def _share_path(login, key, path):
+    """미리보기의 앱 경로 — 주인에게도 허용받은 팀원에게도 같은 주소다."""
+    return f"/c/{login.lower()}/show/{key}/{path}"
+
+
+def _share_target(src):
+    """`(열쇠, 첫 경로)` — 경로는 다듬지 않는다(끝의 제어 문자도 꼴 검사가 봐야 한다)."""
+    return first(src, "key"), (src.get("path") or [""])[0]
+
+
+def _days_field(kind, chosen):
+    days = share.DAYS[kind]
+    chosen = chosen if chosen in days else share.DEFAULT_DAYS[kind]
+    opts = "".join(f'<option value="{d}"{" selected" if d == chosen else ""}>{d}일</option>' for d in days)
+    return field("기한", f'<select name="days">{opts}</select>')
+
+
+def _share_card(conn, sess, src, picked):
+    """확인 카드 — 무엇을 보이는지 먼저 열어 보게 하고, 팀원에게와 로그인 없는 링크를 폼 둘로 나눈다(기한의 기본이 다르다).
+    `picked` 는 사람이 낸 폼이다(거절돼 다시 그릴 때만, 아니면 빈 값) — 받는 사람·기한·쓰기를 주소의 질의에서 읽으면 링크를 만든
+    쪽이 쓰기를 미리 켜 둘 수 있다."""
+    key, path = _share_target(src)
+    name, to, days = share.clean_name(first(src, "name")), first(picked, "to"), _number(first(picked, "days"))
+    try:
+        share.check_target(key, path)
+        look = (f'<p><a class="btn sm" href="{esc(href(_share_path(sess.login, key, path)))}" target="_blank" rel="noopener">'
+                '먼저 열어 본다</a></p>'
+                '<p class="meta">이름은 링크를 만든 쪽이 적은 글이다. 무엇이 열리는지 먼저 열어 확인한다.</p>')
+    except share.Bad:               # 앞부분을 벗어나는 경로는 내 콘솔의 다른 화면으로 간다 — 링크를 안 낸다
+        look = ""
+    what = hidden("key", key) + hidden("path", path) + hidden("name", name)
+    people_ = [("", "고른다"), (TO_TEAM, "팀 모두")] + [
+        (str(p["id"]), _who(p["login"], p["name"])) for p in people_srv.list_people(conn)
+        if not p["disabled"] and p["id"] != sess.user_id]
+    opts = "".join(f'<option value="{esc(v)}"{" selected" if v and v == to else ""}>{esc(t)}</option>' for v, t in people_)
+    on = " checked" if first(picked, "write") == "1" else ""
+    team = form("/share/add", sess, what
+                + field("받는 사람", f'<select name="to" required>{opts}</select>')
+                + _days_field(share.KIND_TEAM, None if to == TO_LINK else days)
+                + f'<label class="check"><input type="checkbox" name="write" value="1"{on}>로그인과 저장도 허용</label>'
+                '<p class="meta">개발 슬롯처럼 로그인해야 보이는 서버에만 켠다. 켜면 받는 사람이 그 서버에 쓸 수 있다.</p>'
+                '<button type="submit" class="primary">허용</button>', cls="stack")
+    link = form("/share/add", sess, what + hidden("to", TO_LINK)
+                + _days_field(share.KIND_LINK, days if to == TO_LINK else None)
+                + '<button type="submit" class="primary">링크 만들기</button>', cls="stack")
+    return (f'<div class="card share"><h1>{esc(name)}</h1>{look}</div>'
+            f'<div class="card"><h2>팀원에게</h2>{team}</div>'
+            '<div class="card"><h2>로그인 없는 링크</h2>'
+            '<p class="meta">주소를 가진 사람은 누구나 기한까지 연다. 보기만 된다.</p>'
+            f'<p class="meta">링크는 화면마다 하나다. 새로 만들면 전에 보낸 링크는 열리지 않는다.</p>{link}</div>')
+
+
+def _share_row(sess, s, fresh):
+    if s["kind"] == share.KIND_LINK:
+        who, address = "링크를 가진 사람", f"/s/{s['link']}/"
+    else:
+        who = "팀 모두" if s["kind"] == share.KIND_TEAM else _who(s["to_login"], s["to_name"])
+        address = _share_path(s["owner_login"], s["show_key"], s["path"])
+    # 이름은 링크 공유여도 내 길로 연다 — 내가 확인한 것이 「마지막으로 연 때」로 남지 않는다
+    mine = _share_path(sess.login, s["show_key"], s["path"])
+    opened = _when(s["last_opened"]) if s["last_opened"] else "아직 안 엶"
+    return ('<div class="row share">'
+            + ('<p><b>허용했다 — 이 주소를 보낸다</b></p>' if fresh else "")
+            + f'<a href="{esc(href(mine))}" target="_blank" rel="noopener"><b>{esc(s["name"])}</b></a>'
+            + (pill("ok", "로그인과 저장 허용") if s["can_write"] else pill("idle", "보기만"))
+            + f'<p class="meta">받는 사람 {esc(who)} · 끝나는 때 {_when(s["expires"])} · 마지막으로 연 때 {opened}</p>'
+            f'<div class="copy"><input type="text" readonly value="{esc(conf.public_url() + address)}"'
+            f' aria-label="{esc(s["name"])} 주소"><button type="button" onclick="{esc(_COPY_JS)}">복사</button></div>'
+            + form("/share/off", sess, hidden("id", s["id"]) + '<button type="submit">끄기</button>') + '</div>')
+
+
+def render_share(conn, sess, req, error):
+    picked = _form(req) if req.method == "POST" else {}
+    src = picked or req.query           # 열 때는 질의, 거절된 폼을 다시 그릴 때는 그 폼
+    asked = bool(first(src, "key"))
+    if asked and not error:
+        try:
+            share.check_target(*_share_target(src))
+        except share.Bad as e:
+            raise Refused(400, str(e)) from None
+    new = _number(req.arg("new"))
+    rows = sorted(share.list_for(conn, sess.user_id, time.time()), key=lambda s: s["id"] != new)     # 방금 만든 줄이 맨 위
+    listing = ("".join(_share_row(sess, s, s["id"] == new) for s in rows)
+               or '<p class="meta">지금 남에게 보여 주는 화면이 없다.</p>')
+    head = "h2" if asked else "h1"
+    return (error_card(error) + (_share_card(conn, sess, src, picked) if asked else "")
+            + f'<div class="card"><{head}>보여 주는 중</{head}>'
+            '<p class="meta">새로 보여 주려면 내 콘솔의 「보여 주는 화면」에서 고른다.</p>'
+            f'{listing}</div>'), "보여 주는 중"
+
+
+def share_add(conn, sess, form_):
+    key, path = _share_target(form_)
+    to = first(form_, "to")
+    kind = {TO_TEAM: share.KIND_TEAM, TO_LINK: share.KIND_LINK}.get(to, share.KIND_PERSON)
+    try:
+        row = relay.start_share(conn, sess.user_id, key=key, path=path, name=first(form_, "name"), kind=kind,
+                                to_user=_number(to), days=_number(first(form_, "days")), write=first(form_, "write") == "1")
+    except share.Bad as e:
+        raise Refused(400, str(e)) from None
+    return redirect(f"/share?new={row['id']}")
+
+
+def share_off(conn, sess, form_):
+    sid = _number(first(form_, "id"))
+    if sid is None or not relay.end_share(conn, sess.user_id, sid):
+        raise Refused(404, "끌 수 있는 내 것이 아니다(이미 껐거나 남의 것)")
+    return None
+
+
 # ── 로그인 ────────────────────────────────────────────────────────────
 
 def login_page(req):
@@ -862,6 +1008,7 @@ def routes():
         *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke),
                                          ("/relay/ask", relay_ask), ("/relay/grant", relay_grant),
                                          ("/relay/revoke", relay_revoke))),
+        *pair("/share", render_share, (("/add", share_add), ("/off", share_off))),
         Route("GET", "/login", login_page, name="login"),
         Route("GET", "/auth/github/start", github_start, name="github-start"),
         Route("GET", "/auth/github/callback", github_callback, name="github-callback"),

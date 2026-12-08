@@ -1360,6 +1360,7 @@ def _dmore_html():
 
 
 DRAWER_MENU, DRAWER_LIST, DRAWER_LAST, DRAWER_EDIT = "메뉴", "내 글 목록", "마지막 내 글", "순서 바꾸기"
+DRAWER_WAKE = "화면 켜 두기"
 DRAWER_BAR = "서랍 순서 바꾸기"
 
 
@@ -1391,6 +1392,10 @@ def _drawer_tiles(iid, th, off, mine=1):
         "menu": btn("menu", ui.icon("more_vert"), DRAWER_MENU, ' aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu"'),
         "list": btn("list", ui.icon("person_search"), DRAWER_LIST, ' data-act="mine-list"' + gone),
         "last": btn("last", ui.icon("person"), DRAWER_LAST, ' data-act="mine-last"' + gone),
+        # 보는 동안 폰 화면이 안 꺼지게(이슈 #20125) — 손가락 폰에서만 `web/talkwake.js` 가 세우고, 지금 실제로 잡혔는지를 덧글과
+        # `aria-checked` 에 적는다. `data-dkeep` 은 눌러도 서랍을 닫지 않는 표다(바뀐 것을 그 자리에서 본다)
+        "wake": ('<button type="button" class="tk-dt" data-d="wake" data-dkeep role="switch" aria-checked="false" hidden>'
+                 f'{ui.icon("bedtime_off")}<span>{DRAWER_WAKE}</span><span class="tk-dn"></span></button>'),
         talkdrawer.EDIT: btn(talkdrawer.EDIT, ui.icon("drag_indicator"), DRAWER_EDIT, ' data-act="drawer-edit"'),
     }
 
@@ -1398,7 +1403,7 @@ def _drawer_tiles(iid, th, off, mine=1):
 def _drawer_html(iid, th, off, *, saved=(), mine=0):
     """＋ 서랍(작성 줄 바로 아래, 4열 칸) — 칸 열쇠 표(`_drawer_tiles`)에서 사람이 정한 차례(`talk.drawer`, 결정 36·37)로 짓고
     끝에 붙박이 「순서 바꾸기」. 사진·카메라·파일은 `input type=file`(고른 파일은 `input[name=img]` 와 같은 길로 미리보기·크기
-    검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보, 메뉴(⋮ 메뉴), 내 글 목록·마지막 내 글. 잠금이면 파일 셋을
+    검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보, 메뉴(⋮ 메뉴), 내 글 목록·마지막 내 글, 화면 켜 두기. 잠금이면 파일 셋을
     막는다.
 
     내 글이 없으면(`mine == 0`) 두 내 글 칸은 저장값 자리에 `hidden` 으로 선다(결정 38 — 안 보이고 빈자리 없이 당겨진다). 빼지 않는
@@ -1652,6 +1657,8 @@ def render_page(token, iid, *, session="", agents, registry):
             # 내 글 오가기(이슈 #20071) — `root.scApi` 와 서랍 칸을 읽으니 ⋮ 메뉴 뒤다
             f'<script>{ui.TALKMINE_JS}</script>'
             # ＋ 서랍 순서 바꾸기(이슈 #20071 Task 6) — `root.scApi.composeHold`(오가기와 같은 작성 줄 빌리기)를 쓰니 오가기 뒤다
-            f'<script>{ui.TALKDRAWER_JS}</script>{tl_js}</div>')
+            f'<script>{ui.TALKDRAWER_JS}</script>'
+            # 화면 켜 두기(이슈 #20125)
+            f'<script>{ui.TALKWAKE_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

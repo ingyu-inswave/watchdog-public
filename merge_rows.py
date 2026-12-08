@@ -29,16 +29,15 @@ import merge_worker
 import tracker
 
 WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
-        "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림"}
+        "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림",
+        "fixh": "수리 보류"}
 LANE_WORD = {"halt": "정지", "unc": "확인 불가", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
              "ok": "쉼"}
 UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
-# 손댈 것에 서는 실패(판단 38 「사람이 손대야 하는 것만」) — 재등록됨은 다른 손이 맡았고, 해소됨·이미 들어감은 끝났다.
-NEEDS_FAIL_KEYS = ("failed", "repair_idle", "repair_held", "repair_over")
-# 도는 중 · 차례에 서는 실패(이슈 #20030) — 사람 손은 필요 없지만 일이 끝나지 않았다. 판단 38 은 수리 중을 오늘 끝남에
-# 두었는데, 끝난 일 목록이라 사람이 못 찾고 CPU 와 프로세스를 보고 있었다.
-LIVE_FAIL_KEYS = ("repairing", "repair_wait")
-LIVE_FAIL_KIND = {"repairing": "fix", "repair_wait": "fixw"}
+# 해소 안 된 실패가 설 절은 머지 큐의 판정 하나가 가른다 — 사람 손이 필요하면(`merge_queue.needs_hand`) 손댈 것(판단 38), 저절로
+# 이어지면(`merge_queue.self_heals`) 도는 중 · 차례(이슈 #20030 — 판단 38 은 수리 중을 오늘 끝남에 두었는데, 끝난 일 목록이라
+# 사람이 못 찾고 CPU 와 프로세스를 보고 있었다). 이 표는 도는 중 · 차례에 선 실패의 kind 이고, 적힌 차례로 선다.
+LIVE_FAIL_KIND = {"repairing": "fix", "repair_wait": "fixw", "repair_held": "fixh"}
 # 오늘 끝남에 서는 해소 안 된 실패 — 뒤 요청이 이어받았다(날짜 무관). 이미 들어간 실패(`landed`)는 오늘 것만 선다.
 DONE_FAIL_KEYS = ("reregistered",)
 # 「배포 전」이 줄 꼬리에 서는 문턱(판단 36) — 근거 없는 경험값이다(12-04 실측 머지→배포 6분). 그 전에는 행 꼬리만.
@@ -95,6 +94,11 @@ def _item(facts, r, kind, tail, time, *, band=None, folded=(), sig=None, tail_fo
             "sig": row_sig(facts, r) if sig is None else sig, "tail_fold": tail_fold}
 
 
+def _rep_sig(rep):
+    """수리 상태의 서명 토막 — 몸통 글(`merge_queue._repair_note`)이 갈리는 상태와 막힌 까닭."""
+    return (rep or {}).get("key", "") + (f"!{rep['stuck']}" if (rep or {}).get("stuck") else "")
+
+
 def row_sig(facts, r, pos=None):
     """행 상태 서명 — 화면이 그린 몸통(단추·알림)이 기대는 값만 잇는다(이슈 #2413 판 2). 4초 조각은 서명이 같을 때만
     옛 몸통을 옮겨 심는다(판 1 리뷰 Minor ③). `pos` 는 `merge_queue.lane_positions` 값 — None 이면 차례 토막이 없다."""
@@ -102,7 +106,7 @@ def row_sig(facts, r, pos=None):
     repo = _repo(r)
     halts = facts.get("halts") or {}
     state = r["state"]
-    parts = [state, ((facts.get("repairs") or {}).get(rid) or {}).get("key", "")]
+    parts = [state, _rep_sig((facts.get("repairs") or {}).get(rid))]
     if halts.get(repo):
         parts.append("h")
     if state == "approved" and merge_queue.is_held(r):
@@ -140,6 +144,16 @@ def repair_row(facts, repo):
         return run[0]
     queued = sorted((r for r in mine if r["state"] == "approved"), key=lambda r: r["id"])
     return queued[0] if queued else None
+
+
+def halt_fixing(facts, repo):
+    """고친 요청이 아직 큐에 없는 정지에서 그 정지를 풀 수리의 상태(`merge_queue.halt_repair`). 정지가 아니거나 누가 세웠는지
+    모르거나 고친 요청이 있으면(`repair_row`) None. 확인 불가가 줄을 막고 있으면 세션이 고쳐도 안 도니 `stuck` 이 `unc` 다."""
+    meta = (facts.get("halt_meta") or {}).get(repo)
+    if not (facts.get("halts") or {}).get(repo) or not meta or repair_row(facts, repo) is not None:
+        return None
+    x = merge_queue.halt_repair(facts["rows"], facts.get("repairs") or {}, repo, meta)
+    return dict(x, stuck="unc") if merge_queue.self_heals(x) and _unc_in(facts, repo) else x
 
 
 def _is_repair(facts, r):
@@ -284,8 +298,8 @@ def _fail_item(facts, r, pos=None):
     """해소 안 된 실패 행 — 꼬리는 수리 상태가 먼저, 사유가 뒤다(이슈 #20030 — 사유가 앞이면 두 줄에서 상태가 잘린다)."""
     rep = (facts.get("repairs") or {}).get(int(r["id"]))
     tail = " · ".join(x for x in (merge_queue.repair_text(rep), _fail_why(facts, r)) if x)
-    return _item(facts, r, LIVE_FAIL_KIND.get((rep or {}).get("key"), "fail"), tail, _when(r["updated"], facts["now"]),
-                 sig=row_sig(facts, r, pos))
+    kind = LIVE_FAIL_KIND[rep["key"]] if merge_queue.self_heals(rep) else "fail"
+    return _item(facts, r, kind, tail, _when(r["updated"], facts["now"]), sig=row_sig(facts, r, pos))
 
 
 def _unc_item(facts, r, pos=None):
@@ -301,14 +315,14 @@ def _wait_item(facts, r, pos=None):
 # ── 손댈 것 · 도는 중 · 차례 ──────────────────────────────────────────────────
 
 def needs_rows(rows, repairs, uncertain):
-    """손댈 것에 서는 요청 행 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`) + 확인 불가(판 2 — 그 시각으로 줄 선다),
+    """손댈 것에 서는 요청 행 = 승인 대기 + 사람 손이 필요한 실패(`merge_queue.needs_hand`) + 확인 불가(판 2 — 그 시각으로 줄 선다),
     바뀐 때 내림. 화면(`live_items`)과 메뉴 숫자(`menucount.merge_count`, 이슈 #20115)가 같은 조건을 쓴다."""
     repairs, unc = repairs or {}, uncertain or {}
 
     def is_unc(r):
         return _is_unc({"uncertain": unc}, r)
     out = [r for r in rows if r["state"] == "waiting" or is_unc(r)
-           or (r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") in NEEDS_FAIL_KEYS)]
+           or (r["state"] == "failed" and merge_queue.needs_hand(repairs.get(int(r["id"]))))]
     out.sort(key=lambda r: (str(unc[int(r["id"])] if is_unc(r) else (r.get("updated") or "")), r["id"]), reverse=True)
     return out
 
@@ -323,15 +337,16 @@ def halt_items(facts):
 
 
 def live_items(facts):
-    """→ `{"needs": [item], "live": [item]}`. 손댈 것은 `needs_rows`(정지 행 `halt_items` 는 따로다). 도는 중·차례 = 도는 행(id 오름) 다음 수리 중·머지 기다림 실패
-    (`LIVE_FAIL_KEYS`, id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
+    """→ `{"needs": [item], "live": [item]}`. 손댈 것은 `needs_rows`(정지 행 `halt_items` 는 따로다). 도는 중·차례 = 도는 행(id 오름) 다음 저절로 이어지는 실패
+    (`merge_queue.self_heals` — `LIVE_FAIL_KIND` 차례, 그 안은 id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
     rows = facts["rows"]
     repairs = facts.get("repairs") or {}
     needs = needs_rows(rows, repairs, facts.get("uncertain"))
     pos = merge_queue.lane_positions(rows)
     running = sorted((r for r in rows if r["state"] == "running" and not _is_unc(facts, r)), key=lambda r: r["id"])
-    fixing = [r for k in LIVE_FAIL_KEYS for r in sorted(rows, key=lambda r: r["id"])
-              if r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") == k]
+    order = list(LIVE_FAIL_KIND)
+    fixing = sorted((r for r in rows if r["state"] == "failed" and merge_queue.self_heals(repairs.get(int(r["id"])))),
+                    key=lambda r: (order.index(repairs[int(r["id"])]["key"]), r["id"]))
 
     def need(r):
         if r["state"] == "waiting":
@@ -345,8 +360,8 @@ def live_items(facts):
 
 
 def live_head(live):
-    n = {k: sum(1 for x in live if x["kind"] == k) for k in ("run", "fix", "fixw", "queue")}
-    fix = n["fix"] + n["fixw"]               # 수리 중과 머지를 기다리는 수리를 한 수로 — 폰에서 절 제목이 접히지 않게
+    n = {k: sum(1 for x in live if x["kind"] == k) for k in ("run", "queue")}
+    fix = sum(1 for x in live if x["kind"] in LIVE_FAIL_KIND.values())   # 수리 중과 기다리는 수리를 한 수로 — 폰에서 절 제목이 접히지 않게
     return " · ".join([f"도는 중 {n['run']}"] + ([f"수리 {fix}"] if fix else [])
                       + [f"차례 {n['queue']}", "보통 시간으로 셈" if fix else "시각은 보통 시간으로 셈"])
 
@@ -512,6 +527,18 @@ def _elapsed_text(b):
     return f"{merge_band.dur((b or {}).get('elapsed_sec'))}째"
 
 
+def _fixing_text(x):
+    """고친 요청이 큐에 없는 정지의 수리 토막 — `x` 는 `halt_fixing` 의 값. 정지 해제는 고치는 손이 없을 때만 권한다(이슈 #20040)."""
+    text = merge_queue.repair_text(x)
+    if merge_queue.self_heals(x):
+        return f"{text} · 기다리면 된다"
+    if x.get("stuck") == "unc":
+        return f"{text} · 확인 불가부터 푼다"
+    if not text or (x["key"] == "failed" and not x.get("unread") and not x.get("stuck")):
+        return "수리 없음 — 눌러서 정지 해제"
+    return f"{text} — 눌러서 보기"
+
+
 def _halt_lane(facts, key, rep):
     meta = (facts.get("halt_meta") or {}).get(key)
     if not meta:
@@ -519,7 +546,7 @@ def _halt_lane(facts, key, rep):
         return f"누가 세웠는지 모름 — {reason[:DETAIL_CUT]}", "정지 — 누가 세웠는지 모름"
     tail_cause, cell_cause = _halt_cause((facts.get("briefs") or {}).get(meta["row"]))
     if rep is None:
-        fix = "수리 없음 — 눌러서 정지 해제"
+        fix = _fixing_text(halt_fixing(facts, key))
     elif rep["state"] == "running":
         b = (facts.get("bands") or {}).get(rep["id"]) or {}
         when = (f"초록이면 {b['expect_end_hm']}쯤 풀림" if b.get("expect_end_hm") and not b.get("late_sec")
@@ -670,13 +697,16 @@ def lane_rows(facts):
 
 
 def _lane_sig(facts, key, kind, kick, unc):
-    """줄 상태 서명 — 줄 몸통(정지 카드·수리 글·push 카드·깨우기·확인 불가 풀기)이 기대는 값만 잇는다(판 2)."""
+    """줄 상태 서명 — 줄 몸통(정지 카드·수리 글과 그 상태·push 카드·깨우기·확인 불가 풀기)이 기대는 값만 잇는다(판 2)."""
     parts = [kind]
     if (facts.get("halts") or {}).get(key):
         parts.append("h")
     rep = repair_row(facts, key)
     if rep is not None:
         parts.append(f"r{int(rep['id'])}")
+    fixing = halt_fixing(facts, key)
+    if fixing is not None:
+        parts.append(_rep_sig(fixing))
     if merge_queue.push_spec(key):
         n = ((facts.get("pending") or {}).get(key) or (None, ""))[0]
         parts.append("?" if n is None else ("0" if not n else "n"))

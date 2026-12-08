@@ -707,7 +707,7 @@ def test_name_prefix_kind_filter_reaches_rows_ranked_below_limit(monkeypatch):
                                 name="fooBarScreenMain", path="ui/main.xml", href="/x/s"))
     nameindex.publish(nameindex.NameIndex(items, asof="t"))
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c for c in _REAL_CONTRIBUTORS if c.name == "name"))
+                        tuple(c for c in searchstream.CONTRIBUTORS if c.name == "name"))   # 편 마감 그대로
     (ch,) = _chunks("@fooBar")
     assert [r["title"] for r in ch["items"]] == ["fooBarScreenMain"]
     (ch,) = _chunks("#fooBar")

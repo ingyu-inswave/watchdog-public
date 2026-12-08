@@ -7246,10 +7246,25 @@ def handle_ledger_api(iid, text):
     return 200, f"ledger #{iid} — {counts}"
 
 
-def handle_secretary_ledger_api(iid, text):
+def log_secretary_day(conn, iid, rows):
+    """`[비서 하루]` 줄을 남기고 그 글을 준다. 같은 날을 또 접었는데 새로 끝난 일이 없으면 남기지 않고 `""` 다 — 넘기기가 거절돼
+    원장을 다시 보냈거나 발사에 실패해 다시 돌린 때다. 새로 끝난 일이 있으면 그 수로 한 줄 더 남긴다."""
+    line = secretary_ledger.day_line(rows)
+    last = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND text LIKE ? ORDER BY id DESC LIMIT 1",
+                        (iid, f"{secretary_ledger.DAY_HEAD} %")).fetchone()
+    if last and last["text"].split(" 끝 ")[0] == line.split(" 끝 ")[0] and all(r.state != secretary_ledger.DONE for r in rows):
+        return ""
+    tracker.add_log(conn, iid, line)
+    return line
+
+
+def handle_secretary_ledger_api(iid, text, day=False):
     """POST /issues/<id>/secretary-ledger — 상시 비서가 비서 원장을 자기 이슈 본문에 쓴다(이슈 #20111, CLI
     `bin/secretary-ledger`). 계약은 `handle_ledger_api` 와 같다 — 표를 통째로 받아 구획만 갈아 끼우고, 받은 글을
     떼지 않고 검사해 오류의 줄 번호가 보낸 파일의 것이다.
+
+    `day`(CLI `--day`, 새벽 교체)면 하루를 접는다 — 받은 표의 「끝」 행을 세어 `[비서 하루]` 줄을 남기고 본문에는 그 행을 뺀
+    표를 쓴다. 세는 일을 세션에 맡기지 않는다.
 
     같은 표를 다시 보내도 로그를 남긴다 — 그 줄의 시각이 원장이 최신인지 재는 근거다. 거절은 전부 아무것도 안 쓴다:
     400(비었다·마커를 실었다·형식·상시 비서 이슈가 아니다) · 404(없는 이슈) · 409(닫힌 이슈·마커 짝이 깨졌다)."""
@@ -7274,11 +7289,15 @@ def handle_secretary_ledger_api(iid, text):
             if not secretary_ledger.markers_ok(row["body"]):
                 return 409, "본문의 원장 마커 짝이 깨졌다 — 본문을 고친 뒤 다시 써라"
             new_body = _apply_marked(row["body"], secretary_ledger.BEGIN, secretary_ledger.END,
-                                     secretary_ledger.HEAD, secretary_ledger.table_text(raw))
+                                     secretary_ledger.HEAD,
+                                     (secretary_ledger.without_done if day else secretary_ledger.table_text)(raw))
             if not tracker.update(conn, iid, body=new_body):
                 return 500, f"본문을 바꾸지 못했다: #{iid}"
             count = f"열린 일 {secretary_ledger.open_count(rows)}개"
             tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — {count}")
+            if day:
+                line = log_secretary_day(conn, iid, rows)
+                count += f" · {line}" if line else " · 오늘은 이미 접었다"
         finally:
             conn.close()
     except sqlite3.Error as e:

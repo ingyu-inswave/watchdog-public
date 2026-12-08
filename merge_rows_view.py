@@ -23,11 +23,11 @@ import ui
 # 상태 여섯(판단 6) + 머지 뒤 작업(줄, 판단 34 — 차례 기다림과 같은 아이콘) + 전부 보기의 취소 행.
 ICON = {"run": "progress_activity", "queue": "schedule", "post": "schedule", "wait": "priority_high",
         "halt": "pause_circle", "fail": "warning", "ok": "check_circle", "off": "delete_outline",
-        "unc": "warning", "fix": "build", "fixw": "schedule"}
+        "unc": "warning", "fix": "build", "fixw": "schedule", "fixh": "schedule"}
 # 딕트 룩업이라 소스 스캔이 못 본다 — `icon_scan._constant_icons` 가 이 표를 읽는다.
 # 색 클래스 — 머지 뒤 작업은 차례 기다림과 같은 흐림이다. 그 밖은 kind 이름 그대로(`k-<kind>`).
-# 확인 불가(판 2)는 실패와 같은 색 — 손댈 것이다. 수리 중은 도는 중 색, 머지를 기다리는 수리는 차례 색이다(이슈 #20030).
-KCLASS = {"post": "queue", "unc": "fail", "fix": "run", "fixw": "queue"}
+# 확인 불가(판 2)는 실패와 같은 색 — 손댈 것이다. 수리 중은 도는 중 색, 기다리는 수리는 차례 색이다(이슈 #20030·#20040).
+KCLASS = {"post": "queue", "unc": "fail", "fix": "run", "fixw": "queue", "fixh": "queue"}
 CELL_HEAD = ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기")
 
 

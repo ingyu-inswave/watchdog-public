@@ -1024,7 +1024,7 @@ def _tasks(items, where, *, extra=()):
 
 
 def _check(m, base):
-    _keys(m, "", ("schema", "repo", "gate", "sync", "submit", "push", "deploy", "code", "jobs", "on"),
+    _keys(m, "", ("schema", "repo", "gate", "merge", "sync", "submit", "push", "deploy", "code", "jobs", "on"),
           ("schema", "repo", "gate"))
     _type(_is_int(m["schema"]) and m["schema"] == 1, "schema", "1")
 
@@ -1071,6 +1071,14 @@ def _check(m, base):
         _type(_str_list(sc["marks"], nonempty=True), "gate.skip_check.marks", "비지 않은 문자열 목록")
         if "timeout" in sc:
             _type(_is_int(sc["timeout"]) and sc["timeout"] > 0, "gate.skip_check.timeout", "양의 정수")
+
+    if "merge" in m:
+        # 이 경로를 바꾸는 브랜치는 머지하지 않고 보류한다(이슈 #20114, `merge_worker.hold_paths_reason`). git glob 꼴이고
+        # `**` 가 폴더 여러 층이다. 빈 글은 모든 경로에 맞아 저장소 전체가 서므로 받지 않는다.
+        _keys(m["merge"], "merge", ("hold_paths",))
+        if "hold_paths" in m["merge"]:
+            hp = m["merge"]["hold_paths"]
+            _type(_str_list(hp) and all(x.strip() for x in hp), "merge.hold_paths", "빈 글 없는 문자열 목록")
 
     if "sync" in m:
         # 포크 저장소 — 머지 큐가 게이트 전에 원 저장소(`ref`)를 base 로 따라 받는다(이슈 #2420, `merge_worker.run_sync`).
@@ -1409,7 +1417,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -1453,6 +1461,8 @@ def spec_of(repo_row, er_row, overrides):
         sc = g["skip_check"]
         spec["skip_check"] = {"cmd": list(sc["cmd"]), "cwd": sc.get("cwd", ""), "marks": tuple(sc["marks"]),
                               "timeout": sc.get("timeout", SKIP_CHECK_TIMEOUT_DEFAULT)}
+    if m.get("merge", {}).get("hold_paths"):
+        spec["hold_paths"] = tuple(m["merge"]["hold_paths"])
     if "sync" in m:
         sy = m["sync"]
         spec["sync"] = {"cmd": list(sy["cmd"]), "ref": sy["ref"], "timeout": sy.get("timeout", SYNC_TIMEOUT_DEFAULT)}

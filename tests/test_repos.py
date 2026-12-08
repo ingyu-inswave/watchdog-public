@@ -918,6 +918,28 @@ def test_gate_skip_check_must_be_a_table():
     assert m is None and "gate.skip_check" in err, err
 
 
+# ------------------------------------------------------------------ #20114 merge.hold_paths
+
+def test_merge_hold_paths_into_spec_and_absence():
+    text = MINIMAL + '[merge]\nhold_paths = ["projects/**/*.jsonl"]\n'
+    spec, err = repos.spec_of(*_rows(text, base="develop"), {})
+    assert err == "" and spec["hold_paths"] == ("projects/**/*.jsonl",)
+    for tail in ("", "[merge]\n", "[merge]\nhold_paths = []\n"):
+        spec, err = repos.spec_of(*_rows(MINIMAL + tail, base="develop"), {})
+        assert err == "" and "hold_paths" not in spec
+
+
+@pytest.mark.parametrize("body,where", [
+    ('hold_paths = "projects"\n', "merge.hold_paths"),
+    ('hold_paths = [1]\n', "merge.hold_paths"),
+    ('hold_paths = ["a", " "]\n', "merge.hold_paths"),                     # 빈 글은 모든 경로에 맞는다
+    ('hold = ["a"]\n', "schema 밖 키: merge.hold"),
+])
+def test_merge_hold_paths_rejects_bad_shapes(body, where):
+    m, err = repos.validate_manifest(MINIMAL + "[merge]\n" + body, base="develop")
+    assert m is None and where in err, err
+
+
 # ------------------------------------------------------------------ GitHub 아닌 origin(이슈 #20089 작업 2)
 
 @pytest.mark.parametrize("url, want", [

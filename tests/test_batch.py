@@ -1439,3 +1439,14 @@ def test_batch_page_has_a_filter_box_tile_names_and_folds_the_rest(tmp_path, mon
     at = [body.index(m) for m in marks]
     assert at == sorted(at), at
     assert 'value=""' in re.search(r"<input [^>]*data-wd-filter[^>]*>", batch.render_page("t", now=THU)).group(0)
+
+
+def test_repo_job_card_is_not_marked_as_never_firing():
+    """저장소 선언 작업은 카탈로그에 없어도 `run_due` 가 띄운다 — 「자동 발사 안 함」은 카탈로그에서 사라진 잡에만 선다
+    (이슈 #20121, 주기로 옮긴 공개 발행이 안 도는 것처럼 보였다)."""
+    job = {"id": 1, "key": "repo.x.pub", "name": "공개 발행", "enabled": 1, "catalog_key": "", "repo_key": "x",
+           "trigger": "schedule", "last_run": None, "last_status": "", "model": "", "effort": "", "payload": "",
+           "action": "session"}
+    now = "2026-12-08T23:00:00"
+    assert "자동 발사 안 함" not in batch._job_card("t", job, [], [], now)
+    assert "자동 발사 안 함" in batch._job_card("t", dict(job, key="gone", repo_key=""), [], [], now)

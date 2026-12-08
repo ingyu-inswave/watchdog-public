@@ -18,6 +18,8 @@ import http.client
 import itertools
 import json
 import re
+import select
+import socket
 import ssl
 import threading
 import time
@@ -39,6 +41,12 @@ STREAM_IDLE_SEC = 300                   # 흘리는 동안 한 번 읽기의 상
 CACHE_MAX = relayproto.TICKET_TTL_SEC   # 주인의 브라우저 캐시 상한
 STATE_MAX = 1024 * 1024                 # `__show/state` 본문 상한
 JAR_MAX = 300                           # 한 자리의 쿠키 수 상한
+COOKIE_MAX = 4096                       # 쿠키 하나의 이름+값 바이트 상한(브라우저와 같다) — 넘으면 그 쿠키를 무시한다
+COOKIE_PATH_MAX = 1024                  # 쿠키 경로의 바이트 상한 — 경로도 자리에 남는다
+GUEST_VIEWS_MAX = 64                    # 등록 하나에 손님이 쥘 자리 수 — 주인의 자리는 세지 않는다
+GUEST_UPSTREAMS_MAX = 48                # 손님 몫으로 함께 여는 윗 서버 연결(콘솔 전체) — 주인 몫은 세지 않는다
+GONE_POLL_SEC = 1.0                     # 윗 서버를 기다리는 사이 손님이 떠났는지 보는 주기
+GUEST_STATE_KEYS_MAX = 2000             # 손님 자리의 저장소 한 칸(local·session)의 열쇠 수 상한 — 주인에게는 없다
 _CHUNK = 64 * 1024
 _PREFIX_STATE = "__show/"
 
@@ -92,6 +100,12 @@ def _http_time(value):
     return dt.timestamp()
 
 
+def _wire_len(text, script):
+    """쿠키 글의 바이트 길이 — 문서가 쓴 글자는 UTF-8(짝 없는 대리 글자도 예외 없이), 윗 서버의 머리는 `http.client` 가 한 바이트를
+    한 글자로 풀어 둔 것이라 글자 수 그대로다(다시 UTF-8 로 재면 한글 쿠키가 두 배가 된다)."""
+    return len(text.encode("utf-8", "surrogatepass")) if script else len(text)
+
+
 class Jar:
     """쿠키 한 자리 — (이름, 경로) 마다 값·만료·HttpOnly. `Domain`·`Secure`·`SameSite` 는 무시한다(한 서버만 가리킨다).
     `now` 는 벽시계 초(`time.time()`) — `Expires` 와 같은 자다."""
@@ -101,13 +115,18 @@ class Jar:
         self._n = itertools.count()
         self._lock = threading.Lock()
 
+    def __len__(self):
+        return len(self._c)
+
     def store(self, set_cookie, req_path, now, *, script=False):
         """`Set-Cookie` 값 하나를 먹는다. `Max-Age<=0`·지난 `Expires` 는 지운다. `script` 면 문서(`document.cookie`)가 쓴
-        것이다 — HttpOnly 를 달 수 없고 HttpOnly 쿠키를 덮거나 지우지 못한다(브라우저와 같다)."""
+        것이다 — HttpOnly 를 달 수 없고 HttpOnly 쿠키를 덮거나 지우지 못한다(브라우저와 같다). 크기 상한(`COOKIE_MAX`·
+        `COOKIE_PATH_MAX`)을 넘는 쿠키는 없던 일이다 — 있던 같은 이름을 바꾸지도 지우지도 않는다. 개수만 재면 손님 하나가
+        `__show/state` 로 콘솔 메모리를 수백 MB 쥔다."""
         parts = (set_cookie or "").split(";")
         name, sep, value = parts[0].partition("=")
         name, value = name.strip(), value.strip()
-        if not sep or not name:
+        if not sep or not name or _wire_len(name + value, script) > COOKIE_MAX:
             return
         path, max_age, expires, httponly = None, None, None, False
         for attr in parts[1:]:
@@ -127,6 +146,8 @@ class Jar:
         if max_age is not None:
             expires = now + max_age
         ident = (name, path or _default_path(req_path))
+        if _wire_len(ident[1], script) > COOKIE_PATH_MAX:
+            return
         with self._lock:
             old = self._c.get(ident)
             if script and old is not None and old.httponly:
@@ -163,20 +184,34 @@ class View:
     local: dict
     session: dict
     used: float
+    guest: bool = False
+    wrote: bool = False     # 앱에 `POST` 를 보냈다(로그인 폼 등) — 손님이면 쓰기 공유로 온 팀원뿐이다
+
+    def weight(self):
+        """넘칠 때 버리는 차례(작은 것부터) — 빈 자리, 상태만 든 자리, 앱에 쓴 자리, 같으면 오래 안 쓴 것부터. 보기만 하는 링크 손님은
+        보통 비어 있고, `__show/state` 로 일부러 채워도 앱에 쓴 자리는 못 민다(서버가 그 `POST` 를 막는다). 남는 한계: `POST` 없이
+        로그인한 팀원(SSO 이동)의 자리는 상태를 채운 링크 손님 64명에 밀린다."""
+        return self.wrote, bool(self.jar or self.local or self.session), self.used
 
 
-_views = {}                 # (열쇠, 보는 사람) → View — 콘솔 메모리, 다시 뜨면 사라진다
+_views = {}                 # (열쇠, 보는 사람, 손님인가) → View — 콘솔 메모리, 다시 뜨면 사라진다
 _views_lock = threading.Lock()
 
 
-def view(key, viewer, now):
-    """(열쇠, 보는 사람) 의 자리. 부를 때 `IDLE_SEC` 넘게 안 쓴 자리를 지운다."""
+def view(key, viewer, now, guest=False):
+    """(열쇠, 보는 사람) 의 자리 — 보는 사람 값이 같아도 주인과 손님은 다른 자리다. 부를 때 `IDLE_SEC` 넘게 안 쓴
+    자리를 지운다. 손님의 새 자리가 그 등록의 `GUEST_VIEWS_MAX` 를 넘으면 **손님** 자리를 `View.weight` 차례로 버린다 — 링크를 연
+    사람이 많아도 주인의 로그인과 앱에 `POST` 한(쓰기 공유로 로그인한) 팀원의 로그인은 안 풀린다."""
     with _views_lock:
         for ident in [i for i, v in _views.items() if now - v.used > IDLE_SEC]:
             del _views[ident]
-        v = _views.get((key, viewer))
+        v = _views.get((key, viewer, guest))
         if v is None:
-            v = _views[(key, viewer)] = View(Jar(), {}, {}, now)
+            if guest:
+                old = sorted((i for i, w in _views.items() if i[0] == key and w.guest), key=lambda i: _views[i].weight())
+                for ident in old[:max(0, len(old) - GUEST_VIEWS_MAX + 1)]:
+                    del _views[ident]
+            v = _views[(key, viewer, guest)] = View(Jar(), {}, {}, now, guest)
         v.used = now
         return v
 
@@ -347,7 +382,8 @@ def _state(handler, v, length, front_url, front_path):
 
     본문은 `{"local": {"set": {키: 값}, "del": [키]}, "session": {…}, "cookies": [Set-Cookie 꼴]}`(칸마다 없어도 된다).
     통째로 바꾸지 않고 키마다 넣고 지운다 — 낡은 탭이 다른 탭이 방금 넣은 키(토큰)를 지우지 않게. 합친 저장소 한 칸이
-    `STATE_MAX` 를 넘으면 넣지 않고 413."""
+    `STATE_MAX` 를 넘으면 넣지 않고 413. 손님 자리는 열쇠 수(`GUEST_STATE_KEYS_MAX`)도 잰다 — 글자만 세면 한 글자 열쇠 백만 개로
+    자리 하나가 200 MB 가까이 쥔다."""
     if length > STATE_MAX:
         showroute.send_error(handler, front_url, 413, "상태가 너무 크다")
         return 413
@@ -380,7 +416,8 @@ def _state(handler, v, length, front_url, front_path):
 
     with _views_lock:
         local, session = merged(v.local, obj.get("local")), merged(v.session, obj.get("session"))
-        if max(sum(len(a) + len(b) for a, b in area.items()) for area in (local, session)) > STATE_MAX:
+        if (max(sum(len(a) + len(b) for a, b in area.items()) for area in (local, session)) > STATE_MAX
+                or (v.guest and max(len(local), len(session)) > GUEST_STATE_KEYS_MAX)):
             too_big = True
         else:
             too_big = False
@@ -474,18 +511,38 @@ def _base_type(ctype):
     return (ctype or "").split(";", 1)[0].strip().lower()
 
 
+_guest_slots = threading.BoundedSemaphore(GUEST_UPSTREAMS_MAX)
+
+
+def _hang_up_with_guest(conn, sock, done):
+    """손님이 떠나면(중계가 소켓쌍을 양쪽 다 닫는다 — `relay_client._Stream.abort`) 윗 연결 `sock` 을 끊어 막힌 읽기를 깨운다. `done`
+    까지 돈다. 쓰기 쪽만 닫힌 것은 요청을 다 보낸 산 손님이라 `POLLHUP` 만 본다."""
+    while not done.wait(GONE_POLL_SEC):
+        try:
+            poller = select.poll()
+            poller.register(conn.fileno(), 0)              # 0 — 끊김(HUP)과 오류만
+            if not poller.poll(0):
+                continue
+        except (OSError, ValueError):
+            pass                                           # 이미 닫힌 소켓 — 떠난 것이다
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)  # `SSLSocket.shutdown` 은 읽는 스레드가 쓰는 TLS 상태를 비운다
+        except OSError:
+            pass
+        return
+
+
 def forward(handler, row, method, sub, query, length):
     """표로 온 사외 요청 하나를 등록한 서버에 묻고 답한다 → 낸 상태 코드(설계 4.6, 판 2 계획 Task 5)."""
     key = row["key"]
-    origin = row.get("target") or ""
     front_url = showroute.front(handler, key)
     viewer = tlsserve.relay_viewer(handler)
     if not viewer:
         showroute.send_error(handler, front_url, 404, "없는 주소다")
         return 404
     app_front = f"/~{config.request_ticket()}/show/{key}"
-    now = time.time()
-    v = view(key, viewer, now)
+    guest = tlsserve.relay_guest(handler)
+    v = view(key, viewer, time.time(), guest)
     if sub == showroute.STATE_SUB and method == "POST":
         return _state(handler, v, length, front_url, config.base_path() + app_front)
     if sub.startswith(_PREFIX_STATE):
@@ -499,6 +556,7 @@ def forward(handler, row, method, sub, query, length):
                 showroute.send_error(handler, front_url, 400, "되돌릴 수 없는 메서드다")
                 return 400
             real = want
+        v.wrote = True
     doc = showroute.is_document(handler)
     why = showreg.check_live_cached(row)
     if why:
@@ -507,6 +565,23 @@ def forward(handler, row, method, sub, query, length):
     if len(body) != length:
         showroute.send_error(handler, front_url, 400, "본문이 끊겼다")
         return 400
+    if not guest:
+        return _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front)
+    # 떠난 손님의 조용한 SSE 는 서버의 손님 자리(12)가 먼저 비어, 여기서 안 세면 콘솔 스레드와 윗 연결이 끝없이 쌓인다
+    if not _guest_slots.acquire(blocking=False):
+        showroute.send_error(handler, front_url, 503, "보는 사람이 많다 — 잠시 뒤 다시 연다")
+        return 503
+    done = threading.Event()
+    try:
+        return _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, done)
+    finally:
+        done.set()
+        _guest_slots.release()
+
+
+def _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, done=None):
+    """윗 서버에 묻고 답을 끝까지 낸다 → 낸 상태 코드. 돌아오면 윗 연결은 닫혀 있다. `done`(손님만)은 부른 쪽이 끝났다고 켜는 표시다."""
+    origin, guest, now = row.get("target") or "", v.guest, time.time()
     path = "/" + sub
     # 요청줄은 latin-1 로 풀려 온다 — 같은 바이트로 되돌려 아스키 밖만 퍼센트 꼴로(이미 퍼센트 꼴인 것은 그대로)
     target_path = urllib.parse.quote(path, safe=_PATH_SAFE, encoding="latin-1")
@@ -518,6 +593,8 @@ def forward(handler, row, method, sub, query, length):
     try:
         conn.connect()
         sock = conn.sock
+        if done is not None:
+            threading.Thread(target=_hang_up_with_guest, args=(handler.connection, sock, done), daemon=True).start()
         sock.settimeout(HEAD_SEC)
         conn.putrequest(real, target_path, skip_host=True, skip_accept_encoding=True)
         for k, val in _req_headers(handler, netloc, v.jar.header(path, now), len(body), real, doc):
@@ -548,7 +625,7 @@ def forward(handler, row, method, sub, query, length):
     enc = (resp.getheader("Content-Encoding") or "").strip()
     length_hdr = resp.getheader("Content-Length") or ""
     if real == "HEAD":
-        handler._send_show_stream(status, out + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+        handler._send_show_stream(status, out + [("Cache-Control", cache_header(upstream, guest))], _Stream(resp, conn))
         return status
     if btype == "text/event-stream":
         handler._send_show_stream(status, out + list(_NO_STORE), _Stream(resp, conn))
@@ -556,7 +633,7 @@ def forward(handler, row, method, sub, query, length):
     if enc and enc.lower() != "identity":
         # `identity` 를 청했는데 압축해 왔다 — 바꾸지 않고 머리째 흘린다(머리를 떼면 몸이 깨진다)
         extra = [("Content-Encoding", enc)] + ([("Content-Length", length_hdr)] if length_hdr.isdigit() else [])
-        handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+        handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream, guest))], _Stream(resp, conn))
         return status
     html_doc = btype == "text/html" and doc
     if html_doc or btype == "text/css":
@@ -566,7 +643,7 @@ def forward(handler, row, method, sub, query, length):
             resp.close()
             conn.close()
             return _fail(handler, row, "down", doc, front_url)
-        cc = "no-store" if html_doc else cache_header(upstream)
+        cc = "no-store" if html_doc else cache_header(upstream, guest)
         if len(data) > TEXT_MAX:
             handler._send_show_stream(status, out + [("Cache-Control", cc)], _Stream(resp, conn, data))
             return status
@@ -584,5 +661,5 @@ def forward(handler, row, method, sub, query, length):
         handler._send_bytes(status, data, None, heads, show=True)
         return status
     extra = [("Content-Length", length_hdr)] if length_hdr.isdigit() else []
-    handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+    handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream, guest))], _Stream(resp, conn))
     return status

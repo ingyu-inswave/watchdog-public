@@ -21,6 +21,7 @@
 역프록시(nginx)가 맡는다."""
 import dataclasses
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -192,7 +193,7 @@ def health(req):
 
 
 def default_routes():
-    """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 다섯 화면과
+    """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 여섯 화면과
     로그인(`server/portal.py`). 둘이 이 모듈의 `Route`·`ApiError` 를 쓰므로 여기서 늦게 싣는다."""
     from server import api, portal, relay
     return Router([
@@ -212,11 +213,18 @@ def app_path(path, base):
     return path
 
 
+_LOG_KEY_RE = re.compile(r"(/|%2[fF])~?[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+
+
 def log_path(path, base=""):
     """서버 stderr 로그에 적을 경로 — `/c/` 아래(사람 콘솔 넘기기)는 `/c/<아이디>/<첫 마디>` 까지만 적는다. 둘째 마디 뒤에는
     승인 화면 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294).
-    표 주소(`/c/<아이디>/~<표>/…`)는 표를 지우고 그 뒤 첫 마디를 적는다 — `/c/<아이디>/~/<첫 마디>`(이슈 #20059)."""
+    표 주소(`/c/<아이디>/~<표>/…`)는 표를 지우고 그 뒤 첫 마디를 적는다 — `/c/<아이디>/~/<첫 마디>`(이슈 #20059).
+    로그인 없는 링크(`/s/<공유 열쇠>`)는 열쇠가 곧 여는 힘이라 `/s/~` 만 적는다. 나머지 경로도 32자리 16진수 마디는 `~` 로 지운다 —
+    `//s/<열쇠>/`·`/%73/<열쇠>/`·`/S/<열쇠>/` 처럼 어긋난 주소는 404 지만 그 줄에 산 열쇠가 남는다."""
     p = app_path(path, base)
+    if p.startswith("/s/"):
+        return path[:len(path) - len(p)] + "/s/~"
     if p.startswith("/c/"):
         parts = p.split("/", 5)
         if len(parts) > 3 and parts[3].startswith("~"):
@@ -224,7 +232,7 @@ def log_path(path, base=""):
         else:
             shown = "/".join(parts[:4])
         return path[:len(path) - len(p)] + shown
-    return path
+    return _LOG_KEY_RE.sub(r"\1~", path)
 
 
 def _log(method, path, code):
@@ -304,7 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             return error_response(503, "db_busy", "DB 가 바쁘다 — 잠시 뒤 다시",
                                   headers=(("Retry-After", str(RETRY_AFTER_SEC)),))
         except (db.IoError, OSError) as e:
-            print(f"[server] io_error {req.method} {req.path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            print(f"[server] io_error {req.method} {log_path(req.path)}: {type(e).__name__}: {e}", file=sys.stderr,
+                  flush=True)
             return error_response(500, "io_error", "디스크에 쓰지 못했다 — 트랜잭션은 버렸다")
         except sqlite3.OperationalError as e:
             if db._is_busy(e):
@@ -317,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
     def _internal(self, req):
         """뜻밖의 예외 → 500. 자취는 서버 로그(stderr)에만 남기고 본문에는 싣지 않는다. `/api/` 아래는 2.3 의 JSON
         꼴(`internal`), 밖(포털)은 글 한 줄."""
-        print(f"[server] internal {req.method} {req.path}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        print(f"[server] internal {req.method} {log_path(req.path)}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
         if req.path.startswith(API):
             return error_response(500, "internal", "서버 안에서 뜻밖의 오류가 났다 — 쓰기는 버렸다")
         return Response(500, "서버 안에서 뜻밖의 오류가 났다\n".encode("utf-8"))

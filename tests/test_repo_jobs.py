@@ -323,6 +323,22 @@ def test_spawn_repo_job_detach_failure_is_false(monkeypatch, tmp_path, capsys):
     assert "Cannot allocate memory" in err and "repo.rk.nightly" in err
 
 
+def test_run_repo_job_failure_notice_keeps_the_tail(conn, tmp_path, monkeypatch):
+    """긴 출력의 실패 알림은 끝의 이유를 싣는다(이슈 #2379) — 공개 발행이 주기 작업이 되며 이 길로 온다(이슈 #20121)."""
+    _register(conn, tmp_path, _manifest("""\
+        [[jobs]]
+        key = "boom"
+        action = "command"
+        run = ["sh", "-c", "for i in $(seq 60); do echo progress-line-$i; done; echo why-it-failed; exit 1"]
+        """))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    emits = []
+    monkeypatch.setattr(batch.notify, "emit", lambda *a, **kw: emits.append(kw))
+    assert batch.run_repo_job(_job(conn, "repo.rk.boom")["id"], "")[0] is False
+    body = emits[0]["body"]
+    assert body.endswith("why-it-failed") and "종료 1" in body and len(body) <= 400
+
+
 def test_run_repo_job_records_and_notifies(conn, tmp_path, monkeypatch):
     _register(conn, tmp_path, _manifest("""\
         [[jobs]]

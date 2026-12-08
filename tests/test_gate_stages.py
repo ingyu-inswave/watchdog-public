@@ -68,8 +68,8 @@ def test_claude_home_gate_parses_relayed_and_own_lane_lines():
 
 
 def test_default_plans_follow_decision_6():
-    assert gs.DEFAULT_STAGES["claude"] == ("준비", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks",
-                                          "diff-report", "올리기")
+    assert gs.DEFAULT_STAGES["claude"] == ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal",
+                                          "plugin-hooks", "diff-report", "올리기")
     assert gs.DEFAULT_LANES["claude"] == ("pubgate",)
     assert gs.DEFAULT_STAGES["edge"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
     assert gs.DEFAULT_LANES["edge"] == ()
@@ -114,6 +114,21 @@ def test_claude_red_lane_is_fail_and_others_keep_running():
     assert p.stages["pytest"]["result"] == "fail"
     assert p.stages["plugin-edgesquare"]["result"] == "done"
     assert p.failed_stage() == "pytest"
+
+
+def test_red_precheck_closes_the_lanes_that_never_ran():
+    """짧은 점검이 지면 나머지 레인이 안 돈다(이슈 #20121) — 실패는 짧은점검이고 미리 연 pytest 칸은 「안 함」이다."""
+    text = ("[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 40.00s\n"
+            "[claude-test] 짧은점검 : 실패 · rc=1 · 1 failed, 306 passed in 30.00s\n"
+            "[claude-test] 짧은점검 진 테스트 · FAILED tests/test_keys.py::t - x\n"
+            "[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다\n"
+            "[claude-test] 판정 : RED\n")
+    live = _feed_all("claude", text, t=lambda i: 1050.0 + i)
+    p = gs.merge(live, gs.parse_text("claude", text), False, 1060.0)
+    assert p.failed_stage() == "짧은점검"
+    assert [(s["name"], s["result"]) for s in p.ordered() if not s["lane"]] == [("짧은점검", "fail"), ("pytest", "close")]
+    assert p.stages["pubgate"]["result"] == "done"
+    assert gs.first_fail_line("claude", text) == "FAILED tests/test_keys.py::t - x"
 
 
 def test_claude_unknown_lane_name_takes_the_speculative_slot():

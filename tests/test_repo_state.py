@@ -15,6 +15,7 @@ import config  # noqa: E402
 import helpers  # noqa: E402
 import issues  # noqa: E402
 import merge_queue  # noqa: E402
+import merge_rows  # noqa: E402
 import merge_worker  # noqa: E402
 import repo_state  # noqa: E402
 import repos  # noqa: E402
@@ -117,7 +118,11 @@ class World:
         return repo_state.collect(self.conn, now=NOW, **kw)
 
     def judge(self, key, **kw):
-        return repo_state.judge(key, self.facts(**kw))
+        j = repo_state.judge(key, self.facts(**kw))
+        if j["caps"]["merge"].get("cell") in ("고치는 중", "멈춤"):
+            # 이 시험들의 정지마다 머지 큐의 그 줄도 같은 말을 한다(이슈 #20040)
+            assert lane_wait(self, key) in (None, j["caps"]["merge"]["s"] == "wait"), (key, j["caps"]["merge"])
+        return j
 
     def job(self, monkeypatch, *, path="", made=True, enabled=True, ats=("07:00", "12:00", "18:00"), known=True):
         if known:
@@ -227,6 +232,21 @@ def test_정지와_차례_기다리는_수리는_기다리면_된다(w):
 
 
 HEAD = "시험이 실패해 10:34 에 머지를 멈췄고, "
+
+
+def lane_wait(w, key):
+    """머지 큐의 그 줄이 저절로 풀린다고 보나(`merge_rows.halt_fixing`) — 고친 요청이 있거나 정지 기록이 없으면 None."""
+    rows = tracker.merge_reqs(w.conn)
+    f = {"now": NOW, "rows": rows, "halts": {key: merge_queue._halts(w.conn, [key])[key]},
+         "halt_meta": {key: merge_worker._halt_meta(w.conn, key)}, "repairs": merge_queue.repair_map(w.conn, rows, NOW),
+         "uncertain": merge_queue.uncertain_map(w.conn, rows)}
+    x = merge_rows.halt_fixing(f, key)
+    text = merge_rows._halt_lane(f, key, merge_rows.repair_row(f, key))[0]
+    if x is None:
+        return None
+    assert merge_queue.self_heals(x) == ("기다리면 된다" in text), text
+    assert not merge_queue.self_heals(x) or "정지 해제" not in text, text
+    return merge_queue.self_heals(x)
 
 
 def merge_fix(j):
@@ -507,11 +527,14 @@ def test_남의_이슈_요청은_고친_요청이_아니다(w):
 
 
 def test_연속_실패_세_번이면_손볼_것(w):
+    """상한은 수리 발사만 막는다 — 사람이 띄운 세션이 일하면 다시 기다림이다(이슈 #20040)."""
     w.repo("aa")
-    w.repair(*w.halt("aa", reds=merge_worker.REPAIR_RED_LIMIT))
+    iid, _ = w.halt("aa", reds=merge_worker.REPAIR_RED_LIMIT)
     j = w.judge("aa")
     assert j["state"] == "fix"
     assert j["fixes"][0]["lines"][0] == "시험이 실패해 10:34 에 머지를 멈췄고, 세 번 이어 실패해 더 고치지 않는다."
+    w.other(iid)
+    assert merge_fix(w.judge("aa"))[:2] == ("wait", "세션이 고치고 있다")
 
 
 def test_정지_기록_없음(w):
@@ -1096,3 +1119,52 @@ def test_더하기_전의_모습에서도_할_일을_짓는다(w):
     row, er = repos.pairs(w.conn)[0]
     facts = w.facts(pairs=[({k: v for k, v in row.items() if k != "manifest_path"}, dict(er, manifest_text="x = = 1"))])
     assert [f["todo"]["id"] for f in repo_state.judge("aa", facts)["fixes"]] == ["trust", "decl"] and path.exists()
+
+
+@pytest.mark.parametrize("status,needs", [("busy", False), ("idle", False), ("waiting", True), (None, False)])
+def test_보류된_실패는_저절로_풀릴_때만_손댈_것에서_빠진다(w, status, needs):
+    """정지와 무관하게 머지 큐 목록과 메뉴 숫자(`needs_rows`)도 같은 판정을 쓴다(이슈 #20040)."""
+    w.repo("aa")
+    iid, rid = w.req("aa", "failed")
+    w.held(iid, rid)
+    w.other(iid, status)
+    rows = tracker.merge_reqs(w.conn)
+    got = merge_queue.repair_map(w.conn, rows, NOW)
+    assert got[rid]["key"] == "repair_held"
+    assert [r["id"] for r in merge_rows.needs_rows(rows, got, {})] == ([rid] if needs else [])
+
+
+def test_이슈의_다른_세션이_일하면_그_세션을_가리킨다(w):
+    w.repo("aa")
+    iid, rid = w.req("aa", "failed")
+    w.other(iid)
+    x = merge_queue.repair_map(w.conn, tracker.merge_reqs(w.conn), NOW)[rid]
+    assert (x["key"], x["other"], x["issue"]) == ("repairing", True, iid) and x["bg"]
+    assert merge_queue.repair_text(x).startswith("이 이슈의 세션 ")
+
+
+@pytest.mark.parametrize("fixed_by,needs", [("session", False), ("queued", False), ("wait", False), ("", True),
+                                            ("deadlock", True), ("unc", True)])
+def test_기다리는_머지가_정지_뒤면_그_정지가_풀리나를_본다(w, fixed_by, needs):
+    """정지가 저절로 풀리면 그 뒤 차례를 기다리는 수리도 저절로 이어진다 — 사람에게 정지를 풀라고 하지 않는다(이슈 #20040)."""
+    w.repo("aa")
+    w.repo("bb")
+    w.repo("cc")
+    iid, rid = w.halt("aa")
+    target = w.req("aa", "approved")[1]
+    if fixed_by in ("session", "unc"):
+        w.repair(iid, rid)
+    elif fixed_by == "queued":
+        w.req("aa", "approved", iid, branch="fixed-branch")
+    elif fixed_by in ("wait", "deadlock"):
+        w.repair(iid, rid, "idle")
+        w.awaits(iid, w.req("cc", "approved")[1] if fixed_by == "wait" else target)
+    if fixed_by == "unc":
+        w.uncertain("aa")
+    mine, row = w.req("bb", "failed")
+    w.repair(mine, row, "idle")
+    w.awaits(mine, target)
+    rows = tracker.merge_reqs(w.conn)
+    got = merge_queue.repair_map(w.conn, rows, NOW)
+    assert (got[row]["key"], got[row].get("stuck")) == ("repair_wait", "lane" if needs else None)
+    assert (row in {r["id"] for r in merge_rows.needs_rows(rows, got, {})}) is needs

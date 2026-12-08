@@ -536,7 +536,25 @@ def test_register_stores_probed_pid(tmp_path, conn):
         _stop(proc)
 
 
-def test_show_table_pid_column_migrates_old_db(tmp_path):
+def test_register_remembers_the_first_path_of_a_port(tmp_path, conn):
+    """표에는 `scheme://호스트:포트` 만 있어 목록에서 열면 뿌리로 갔다(판 4) — 경로와 질의를 `sub` 에 적는다. 경로 없이 다시 등록해도
+    있던 값을 지우지 않고, 새 경로는 덮는다."""
+    port = _free_port()
+    proc = _serve(port, str(tmp_path))
+    base = f"http://127.0.0.1:{port}"
+    try:
+        def sub(url):
+            row, _existing = showreg.register(conn, url, issue=None, title="", session="", now=tracker._now())
+            return row["sub"]
+        assert sub(base + "/cmp/가.html?x=1#조각") == "cmp/%EA%B0%80.html?x=1"
+        assert sub(base) == sub(base + "/") == "cmp/%EA%B0%80.html?x=1"
+        assert sub(base + "/b.html") == "b.html"
+        assert showreg.get(conn, showreg.find_target(conn, base)["key"])["sub"] == "b.html"
+    finally:
+        _stop(proc)
+
+
+def test_show_table_new_columns_migrate_old_db(tmp_path):
     import sqlite3
     path = tmp_path / "old.db"
     c = sqlite3.connect(path)
@@ -548,7 +566,7 @@ def test_show_table_pid_column_migrates_old_db(tmp_path):
     c.close()
     conn = tracker.connect(str(path))
     try:
-        assert dict(conn.execute("SELECT pid FROM show WHERE key='k'").fetchone()) == {"pid": 0}
+        assert dict(conn.execute("SELECT pid, sub FROM show WHERE key='k'").fetchone()) == {"pid": 0, "sub": ""}
     finally:
         conn.close()
 

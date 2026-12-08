@@ -159,3 +159,20 @@ def test_show_post_cap_is_32mib_and_plain(relay_srv):
                                 "Content-Length": str(showroute.MAX_BODY + 1)}, origin="https://out.example")
     assert s == 413 and _ctype(h) == "text/plain" and body
     assert h["content-security-policy"].startswith("sandbox")
+
+
+def test_guest_413_is_only_for_show_key(relay_srv):
+    """손님(이슈 #20059 판 4)의 큰 본문 — `/show/<열쇠>/` 만 413 이고 나머지는 상한을 재기 전에 글 없는 404 다. 413 의 글과
+    형식은 어느 라우트가 있는지를 알려 준다. 표 없는 손님도 같다."""
+    import relayproto
+    from helpers import relay_request
+    show = f"/show/{'0123456789abcdef' * 2}/x"
+    bare = {relayproto.H_GUEST: "1", "Content-Length": HUGE}
+    guest = {**bare, relayproto.H_TICKET: "fedcba9876543210" * 2}
+    for hdrs, path in [(h, p) for h in (bare, guest)
+                       for p in ("/show", "/show/", "/api/show/list", "/issues/1/report", "/no-such-route")] + [(bare, show)]:
+        s, h, body = relay_request(relay_srv, "POST", path, hdrs, origin="https://out.example")
+        assert (s, _ctype(h), body) == (404, "text/plain", b""), path
+    s, h, body = relay_request(relay_srv, "POST", show, guest, origin="https://out.example")
+    assert s == 413 and _ctype(h) == "text/plain" and body
+    assert h["content-security-policy"].startswith("sandbox")

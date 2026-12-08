@@ -156,6 +156,23 @@ def relay_viewer(handler):
     return value if isinstance(value, str) and relayproto.TICKET_RE.fullmatch(value) else ""
 
 
+def relay_guest(handler):
+    """사외 길 요청이 손님의 것인가(`X-Watchdog-Relay-Guest: 1` — 주인이 공유한 것을 남이 연다, 이슈 #20059 판 4).
+    `relay_ticket` 과 같이 `RelayAddr` 로 온 요청에서만 믿는다 — 사내 요청은 같은 머리를 실어도 False 다."""
+    if not isinstance(getattr(handler, "client_address", None), RelayAddr):
+        return False
+    headers = getattr(handler, "headers", None)
+    return headers is not None and headers.get(relayproto.H_GUEST) == "1"
+
+
+def relay_guest_malformed(handler):
+    """사외 길 요청에 손님 머리가 있는데 `1` 한 줄이 아닌가(다른 값·빈 값·두 줄). 서버는 그렇게 보내지 않는다 — 주인으로 보지 않고
+    거절하라는 뜻이다(`console.Handler._guest_refused`). 사내 요청은 늘 False 다."""
+    if not isinstance(getattr(handler, "client_address", None), RelayAddr):
+        return False
+    return handler.headers.get_all(relayproto.H_GUEST, ["1"]) != ["1"]
+
+
 def _has_ctl(b):
     return any(c < 0x20 or c == 0x7F for c in b)
 

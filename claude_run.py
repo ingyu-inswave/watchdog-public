@@ -68,6 +68,19 @@ def systemd_user_ok():
     return os.path.exists(os.path.join(rt, "systemd", "private"))
 
 
+def low_prio_prefix():
+    """긴 시험 argv 앞에 붙이는 우선순위 낮춤 접두 → list. 머지 게이트(`merge_worker._low_prio_prefix`, 이슈 #1527)와 공개
+    발행의 시험(`bin/publish`, 이슈 #20121)이 함께 쓴다.
+
+    사용자 systemd scope 를 `esqgate.slice`(CPUWeight=20)에 만들고 그 안에서 `nice -n 19 ionice -c 3` 으로 돈다 —
+    시험이 대화형 세션을 느리게 하지 않게. `systemd-run --scope` 는 자식을 띄우지 않고 exec 로 명령이 되므로 pid·프로세스
+    그룹이 그대로다. 부른 쪽의 제한 시간과 kill 이 그대로 닿는다. 사용자 systemd 인스턴스가 없는 머신은 빈 목록이다."""
+    if not systemd_user_ok():
+        return []
+    return ["systemd-run", "--user", "--scope", "--quiet", "--slice=esqgate.slice",
+            "--property=CPUWeight=20", "--", "nice", "-n", "19", "ionice", "-c", "3"]
+
+
 def local_prefix(systemd=None):
     """로컬 길(`run_ssh = "local"`)의 접두. `systemd` 를 안 주면 `systemd_user_ok()` 로 잰다 — 시험은 양쪽을 직접 준다."""
     if systemd is None:

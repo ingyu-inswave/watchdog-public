@@ -22,6 +22,7 @@ TICKET = "0123456789abcdef0123456789abcdef"
 VIEWER = "fedcba9876543210fedcba9876543210"
 ORIGIN = "https://out.example"
 TICKET_HDRS = {relayproto.H_TICKET: TICKET, relayproto.H_VIEWER: VIEWER}
+GUEST_HDRS = {**TICKET_HDRS, relayproto.H_GUEST: "1"}
 
 
 @pytest.fixture
@@ -301,6 +302,41 @@ def test_fail_page_words():
     folder = dict(row, kind="folder", target="/x/y", issue=None)
     page = showroute.fail_page(folder, "gone")
     assert "보여 줄 폴더(파일)가 사라졌다 · 12-07 23:13 에 등록" in page and "/issues/" not in page
+
+
+@pytest.mark.parametrize("why", sorted(showroute._WHY))
+def test_fail_page_for_guest_is_the_reason_only(why):
+    """손님에게는 까닭 한 줄만 — 이슈 번호·이슈 링크·제목·등록한 때는 주인의 것이다(이슈 #20059 판 4)."""
+    row = {"key": "0" * 32, "kind": "port", "target": "http://127.0.0.1:8104", "issue": 2438,
+           "created": "2026-12-07T23:13:05", "workdir": "/w", "title": "비밀 제목", "session": "", "last_opened": ""}
+    page = showroute.fail_page(row, why, guest=True)
+    assert f"<body><p>{showroute.why_text(row, why)}</p></body>" in page
+    for leak in ("2438", "/issues", "비밀 제목", "12-07", "23:13", "에 등록", "<a "):
+        assert leak not in page, leak
+    owner = showroute.fail_page(row, why)
+    assert "<h1>비밀 제목</h1>" in owner and "#2438 이 12-07 23:13 에 등록" in owner and 'href="/issues/2438"' in owner
+
+
+def test_guest_gets_the_folder_and_the_short_fail_page(area, relay_srv):
+    k = _register(area["site"], issue=2438)["key"]
+    s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
+    assert s == 200 and body == b"<p>show-index</p>" and h["cache-control"] == "no-store"
+    _assert_isolated(h, k)
+    os.rename(str(area["site"]), str(area["tmp"] / "gone"))
+    s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
+    text = body.decode("utf-8")
+    assert s == 502 and "보여 줄 폴더(파일)가 사라졌다" in text
+    assert "2438" not in text and "/issues" not in text and "에 등록" not in text
+    _assert_isolated(h, k)
+    # 같은 순간 주인은 지금 그대로다
+    s, _h, body = _relay(relay_srv, "GET", f"/show/{k}/", TICKET_HDRS)
+    assert s == 502 and f'href="{ORIGIN}{RELAY_PREFIX}/issues/2438"' in body.decode("utf-8")
+
+
+def test_guest_without_ticket_is_404(area, relay_srv):
+    k = _register(area["site"])["key"]
+    s, _h, body = _relay(relay_srv, "GET", f"/show/{k}/", {relayproto.H_GUEST: "1", relayproto.H_VIEWER: VIEWER})
+    assert s == 404 and b"show-index" not in body
 
 
 def test_split():

@@ -1,5 +1,7 @@
 """받는 쪽이 먼저 끊은 응답 쓰기(이슈 #20014, 합친 #20015) — 사외 길 긴 대기(`talk/flow?wait=1`)가 화면 이동·탭 가림으로
 끊기면 콘솔이 응답을 쓰다 BrokenPipe 를 받는다. 그 요청을 500·traceback 으로 적지 않고 499 한 줄로 닫는다."""
+import io
+
 import pytest
 
 import console
@@ -91,3 +93,43 @@ def test_media_range_client_gone_closes_quietly(monkeypatch, rng):
     h.headers = {"Range": rng} if rng else {}
     assert h._send_media(b"\x1a\x45\xdf\xa3" + b"x" * 100, "video/webm") in (200, 206)
     assert h.close_connection is True
+
+
+def _post_route(monkeypatch, write):
+    class _Routes:
+        def resolve(self, method, path):
+            return type("R", (), {"limit": staticmethod(lambda: None)})()
+    monkeypatch.setattr(console, "POST_ROUTES", _Routes())
+    monkeypatch.setattr(console.Handler, "_run_post_route", lambda self, route, u, length: write(self))
+
+
+def _redirect(h):
+    h.send_response(302)
+    h.send_header("Location", "/issues/1")
+    h.end_headers()
+
+
+@pytest.mark.parametrize("exc", [BrokenPipeError(32, "Broken pipe"), ConnectionResetError(104, "reset")])
+def test_redirect_client_gone_is_499_not_500(env, monkeypatch, capsys, exc):
+    """`_send_bytes` 를 거치지 않고 머리만 쓰는 302 도 같다(이슈 #20067) — 사외 길에서 세션을 띄우고 화면을 떠난 POST 가
+    500·traceback 으로 남았다."""
+    _post_route(monkeypatch, _redirect)
+    h, logged, _sent = _handler("/issues/1/session", exc, monkeypatch)
+    h.command, h.requestline = "POST", "POST /issues/1/session HTTP/1.1"
+    h.do_POST()
+    assert logged == [console.CLIENT_GONE_CODE]
+    assert h.close_connection is True
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_own_broken_pipe_stays_500(env, monkeypatch, capsys):
+    """응답 쓰기가 아닌 자리의 BrokenPipe(자식 프로세스 파이프 등)는 콘솔 결함이다 — 지금처럼 500 과 traceback 을 남긴다."""
+    def boom(h):
+        raise BrokenPipeError(32, "child pipe")
+    _post_route(monkeypatch, boom)
+    h, logged, _sent = _handler("/issues/1/session", None, monkeypatch)
+    h.wfile = io.BytesIO()
+    h.command, h.requestline = "POST", "POST /issues/1/session HTTP/1.1"
+    h.do_POST()
+    assert logged == [500]
+    assert "child pipe" in capsys.readouterr().err

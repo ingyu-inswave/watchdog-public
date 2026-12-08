@@ -24,6 +24,7 @@ import donefacts
 import links
 import merge_queue
 import reserve
+import secretary_ledger
 import sessguard
 import sessionlist as sl
 import tracker
@@ -478,8 +479,8 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     itags = [t for t in (issue.get("tags") or "").split(",") if t]
     own_round = bool(srow) and srow.get("iid") == issue["id"]
     # 진행인데 아무도 안 도는 이슈의 멈춤 — 팀 모드는 보는 사람 몫만(`mine_turn` — 「내 차례」와 같은 규칙). 개인 모드는 늘
-    # 참이다(머지 전 리뷰 Important 1)
-    idle_doing = (mine_turn and own_state == "doing" and not any(t.startswith("wait:") for t in itags)
+    # 참이다(머지 전 리뷰 Important 1). 꺼진 상시 비서는 멈춤이 아니다 — 글을 보내면 깨어나고 새벽 교체가 새 세대를 띄운다(이슈 #20111)
+    idle_doing = (mine_turn and own_state == "doing" and secretary_ledger.TAG not in itags and not any(t.startswith("wait:") for t in itags)
                   and lstate not in _ACTIVE and not live_sess and not sess_new)
     if turned and bucket == "me":
         # 회차로 한 번에 띄우는 것은 표시 이슈 자신의 회차일 때만 — 다른 구성원의 회차면 이슈 상세에서 띄운다

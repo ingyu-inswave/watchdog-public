@@ -391,6 +391,16 @@ def _finish(conn, val, state, code="the-code"):
     return webauth.oauth_finish(conn, code=code, state=state, oauth_cookie=val, ip="1.2.3.4", ua="ua")
 
 
+def test_next_takes_a_share_screen_with_a_long_korean_name(gh):
+    """공유 확인 화면(이슈 #20059)의 주소 — 열쇠, 한글 파일 이름, 한글 40자 이름이 로그인을 다녀와도 남는다."""
+    raw = "/share?" + urllib.parse.urlencode(
+        {"key": "a" * 32, "path": urllib.parse.quote("시" * 33), "name": "가" * 40})
+    assert 512 < len(raw) <= 1024 and webauth.safe_next(raw) == raw
+    _url, val, _state = _begin(raw)
+    assert urllib.parse.unquote(val).endswith("|" + raw) and len(val) < 3800       # 브라우저가 쿠키 하나에 받는 크기(4096) 안
+    assert webauth.safe_next("/" + "a" * 1023) != "/" and webauth.safe_next("/" + "a" * 1024) == "/"
+
+
 def test_authorize_url_and_redirect_uri(gh):
     url, val, state = _begin("/token")
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)

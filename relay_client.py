@@ -68,8 +68,6 @@ _NONCE_RE = re.compile(r"[0-9a-f]{32}")
 # 서버가 101 로 주는 접두 `<사이트 접두>/c/<아이디 소문자>` — `</script>` 같은 글이 `ui.base_head` 의 `json.dumps(prefix)` 로 들어가지
 # 않게 판을 세우기 전에 꼴을 본다(작업 2 이월).
 _PREFIX_RE = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/c/([a-z0-9][a-z0-9-]{0,38})")
-_BODY_RE = re.compile(r"length:(\d{1,12})")
-_HDR_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _SKIP_REQ_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te"}
 
 CLIENT = None
@@ -107,37 +105,6 @@ def _table_code(code, error):
             or (code == 403 and error in ("relay_off", "relay_not_allowed")))
 
 
-def _target_clean(method, target, headers):
-    """요청줄·머리로 그대로 쓸 수 있나 — `relayproto.target_ok` 에 더해 공백(요청줄을 깬다)과 latin-1 밖 글자, 머리 이름·값 꼴."""
-    if not relayproto.target_ok(method, target):
-        return False
-    if any(c.isspace() for c in target):
-        return False
-    try:
-        target.encode("latin-1")
-    except UnicodeEncodeError:
-        return False
-    for h in headers:
-        if not (isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h)):
-            return False
-        k, v = h
-        if not _HDR_NAME_RE.fullmatch(k) or any(c in v for c in "\r\n\0"):
-            return False
-        try:
-            v.encode("latin-1")
-        except UnicodeEncodeError:
-            return False
-    return True
-
-
-def _body_len(body):
-    """서명된 `body` 글 → `None`(본문 없음) · 길이 · `-1`(꼴이 틀림)."""
-    if body == "none":
-        return None
-    m = _BODY_RE.fullmatch(body) if isinstance(body, str) else None
-    return int(m.group(1)) if m else -1
-
-
 def verify_req(link, req, stream, last_stream, owner, switch_on):
     """`REQ` 하나를 핸들러에 넣어도 되나 → 빈 값이면 통과, 아니면 `CANCEL` 사유.
 
@@ -160,7 +127,7 @@ def verify_req(link, req, stream, last_stream, owner, switch_on):
         return "bad_owner"
     if stream <= last_stream:
         return "replay"
-    if _body_len(f["body"]) == -1 or not _target_clean(f["method"], f["target"], f["headers"]):
+    if relayproto.body_len(f["body"]) == -1 or not relayproto.req_clean(f["method"], f["target"], f["headers"]):
         return "bad_target"
     if not switch_on:
         return "off"
@@ -298,7 +265,7 @@ class _Stream:
         self.link, self.id = link, sid
         self.method, self.target = req["method"], req["target"]
         self.headers = req["headers"]
-        self.expect = _body_len(req["body"])           # None = 본문 없음
+        self.expect = relayproto.body_len(req["body"])  # None = 본문 없음
         self.received = 0
         self.unread = 0                                # 받았지만 아직 핸들러 소켓에 쓰지 않은 본문 바이트
         self.req_done = False
@@ -590,7 +557,7 @@ class RelayClient:
         self._cv = threading.Condition()
         self._gen = 0
         self._stop = threading.Event()
-        self._halt = None                              # ("token", 지문) · ("upgrade",)
+        self._halt = None                              # ("token", 지문) · ("upgrade", 까닭 글)
         self._fails = 0
         self._not_before = 0.0
         self._link = None
@@ -681,6 +648,8 @@ class RelayClient:
             if self._halt[0] == "token" and _token_fp() != self._halt[1]:
                 self._halt = None                      # 토큰 파일이 바뀌었다 — 다시 시도한다
             else:
+                if self._halt[0] == "upgrade":
+                    self._set("upgrade", reason=self._halt[1])     # 껐다 켜도 멈춤은 남는다 — `off` 로 덮인 글을 되돌린다(이슈 #20123)
                 self._wait(SWITCH_POLL_SEC, gen)
                 return
         now = self._clock()
@@ -697,7 +666,7 @@ class RelayClient:
         self._fails += 1
         delay = next_delay(self._fails - 1, code=code, error=error, alive_sec=alive, fails=self._fails, rand=random.random())
         if delay is None:
-            self._halt = ("upgrade",) if code == 426 else ("token", fp)
+            self._halt = ("upgrade", reason) if code == 426 else ("token", fp)
             self._not_before = 0.0
             self._set(state, reason=reason, holder=holder)
             return

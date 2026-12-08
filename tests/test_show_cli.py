@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 import config
 import console
 import showreg
+import teamapi
 from helpers import LiveConsole, git_commit, git_tester
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,7 +107,8 @@ def test_usage_errors_are_rc2(lc):
     assert run_show(lc, "--list", "--off", "x").returncode == 2
 
 
-def test_port_registration_keeps_path_and_query(lc, area):
+def test_port_registration_keeps_path_and_query(lc, area, monkeypatch):
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example/watchdog")
     import http.server
     import threading
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
@@ -117,11 +120,63 @@ def test_port_registration_keeps_path_and_query(lc, area):
         # 이 시험 프로세스의 작업 폴더가 곧 서버의 작업 폴더라 등록은 통과한다
         assert r.returncode == 0, r.stderr
         assert re.fullmatch(url_re() + r"a/b\.html\?x=1", r.stdout.strip()), r.stdout
+        assert run_show(lc, "--list").stdout.strip().endswith("/a/b.html?x=1")        # 목록도 등록한 첫 경로를 낸다(판 4)
+        # 뿌리를 주면 뿌리를 낸다 — 두 줄 다. 목록은 기억한 첫 경로 그대로다(빈 값은 있던 값을 안 지운다)
+        for root in (f"http://127.0.0.1:{port}/", f"http://127.0.0.1:{port}"):
+            first, second = run_show(lc, root, "--share").stdout.splitlines()
+            assert re.fullmatch(url_re(), first), first
+            assert urllib.parse.parse_qs(second.partition("?")[2], keep_blank_values=True)["path"] == [""]
+        assert run_show(lc, "--list").stdout.strip().endswith("/a/b.html?x=1")
+        first, second = run_show(lc, f"http://127.0.0.1:{port}/c/d.html", "--share").stdout.splitlines()
+        assert first.endswith("/c/d.html") and "path=c%2Fd.html" in second
+        note = "관제소 주소로 낼 수 없는"
+        for bad in ("a/../../../issues", "a%2Fb", "a%5Cb?x=1"):                       # 뿌리로 바뀌면 그렇다고 한 줄 알린다
+            out = run_show(lc, f"http://127.0.0.1:{port}/{bad}")
+            assert (out.returncode, out.stdout) == (0, first[:-len("c/d.html")] + "\n"), bad
+            assert sum(note in ln for ln in out.stderr.splitlines()) == 1 and "0.0.0.0" in out.stderr, out.stderr
+        for fine in ("", "/", "/?x=1", "/a/b.html?x=../y"):
+            assert note not in run_show(lc, f"http://127.0.0.1:{port}{fine}").stderr, fine
         assert "0.0.0.0" in r.stderr                  # 127.0.0.1 에만 듣는다 — 사내 링크가 다른 기기에서 안 열린다(R-T11-2)
     finally:
         srv.shutdown()
         srv.server_close()
         t.join(timeout=5)
+
+
+SHARE_NOTE = "남에게 보이려면 사람이 둘째 주소에서 「허용」을 누른다 — 세션은 켜지 못한다"
+
+
+def test_share_prints_the_confirm_address_on_the_second_line(lc, area, monkeypatch):
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example/watchdog")
+    r = run_show(lc, str(area["docs"]), "--title", "매뉴얼", "--share")
+    assert r.returncode == 0, r.stderr
+    first, second = r.stdout.splitlines()
+    assert re.fullmatch(url_re(), first)
+    key = first.rstrip("/").rsplit("/", 1)[1]
+    assert second == "https://team.example/watchdog/share?" + urllib.parse.urlencode({"key": key, "path": "", "name": "매뉴얼"})
+    assert SHARE_NOTE in r.stderr.splitlines()
+    plain = run_show(lc, str(area["docs"]))                 # `--share` 없이는 지금처럼 주소 한 줄이다
+    assert plain.stdout.splitlines() == [first] and SHARE_NOTE not in plain.stderr
+
+
+def test_share_without_team_server_keeps_the_first_line(lc, area, monkeypatch):
+    monkeypatch.setattr(teamapi, "url", lambda: "")
+    r = run_show(lc, str(area["docs"]), "--share")
+    assert r.returncode == 0 and re.fullmatch(url_re(), r.stdout.strip()) and len(r.stdout.splitlines()) == 1
+    assert "팀 서버" in r.stderr and SHARE_NOTE not in r.stderr
+
+
+def test_share_of_a_file_name_the_portal_refuses_says_so(lc, area, monkeypatch):
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example/watchdog")
+    (area["docs"] / "a\\b.html").write_text("x", encoding="utf-8")
+    r = run_show(lc, str(area["docs"] / "a\\b.html"), "--share")
+    assert r.returncode == 0 and r.stdout.strip().endswith("/a%5Cb.html") and len(r.stdout.splitlines()) == 1
+    assert "포털이 받지 않는 이름" in r.stderr
+
+
+def test_share_needs_a_target(lc):
+    assert run_show(lc, "--list", "--share").returncode == 2
+    assert run_show(lc, "--off", "x", "--share").returncode == 2
 
 
 def test_api_needs_header_token(lc):

@@ -130,7 +130,7 @@ def test_module_imports_only_the_standard_library():
         tree = ast.parse(f.read())
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert names == {"re", "typing"}
+    assert names == {"datetime", "re", "typing"}
 
 
 # ── 쓰기 API ────────────────────────────────────────────────────────────
@@ -302,7 +302,7 @@ def cli(monkeypatch):
 def test_cli_bad_usage_sends_nothing(cli, args):
     with pytest.raises(SystemExit) as e:
         cli.main(["secretary-ledger", *args])
-    assert str(e.value.code) == "usage: secretary-ledger <이슈번호> --file <원장.md>"
+    assert str(e.value.code) == "usage: secretary-ledger <이슈번호> --file <원장.md> [--day]"
 
 
 def test_cli_unreadable_file_and_missing_token_send_nothing(cli, monkeypatch, tmp_path):

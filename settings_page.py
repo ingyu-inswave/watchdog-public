@@ -33,6 +33,7 @@ import time
 
 import auth
 import defaults
+import desk
 import people
 import tracker
 import ui
@@ -122,6 +123,29 @@ def _my_menu_card():
             f'<p class="meta"><a href="{ui.base()}/settings/menu">내 메뉴 고치기</a></p></div>')
 
 
+# 이 기기 켬끔(이슈 #20088 판단 31) — 서버 설정이 아니라 쿠키 `desk.COOKIE` 다. 셸의 칸 안이면 셸에 맡긴다(`web/desk.js` 의
+# `wdDesk.power`): 쓰던 글을 묻고 푸는 것은 셸의 일이고, 물렀으면 셸이 켬끔 자리를 되돌려 준다. 셸 밖이면 쿠키만 쓴다.
+_DESK_JS = """(function(){
+  var b=document.getElementById('set-desk'), D=null;
+  function say(on){ b.checked=on; }
+  try{ D=window.top.wdDesk; }catch(e){}
+  b.addEventListener('change', function(){
+    if(D&&D.power){ D.power(b.checked, say); return; }
+    var v=b.checked?'1':'0';
+    document.cookie='%s='+v+'; %s';
+    if(!new RegExp('(^|; )%s='+v+'(;|$)').test(document.cookie))say(!b.checked);   /* 쿠키를 막은 브라우저 */
+  });
+})();""" % (desk.COOKIE, desk.COOKIE_TAIL, desk.COOKIE)
+
+
+def desk_card(on):
+    """「데스크톱」 묶음 — 저장 폼 밖이다(폼에 실을 값이 아니다). `data-fresh-ignore` 가 없으면 누른 것만으로 설정 칸이 「쓰는 중」이 된다."""
+    return ('<div class="card"><div class="card-head"><span class="card-title">데스크톱</span></div>'
+            '<div class="field"><label class="cbline"><input type="checkbox" id="set-desk" data-fresh-ignore autocomplete="off"'
+            + (" checked" if on else "")
+            + f'> 이 기기에서 한 창 여러 칸</label></div></div><script>{_DESK_JS}</script>')
+
+
 # 사외 길 칸(이슈 #2294 판 F 작업 8) — 상태마다 한 줄. 이 글이 화면의 정본이고 `tests/test_relay_switch.py` 가 아홉 줄을 골든으로 잰다.
 RELAY_RISK = "켜면 서버가 사외 요청을 평문으로 본다 — 서버를 운영하는 사람이 사외에서 오가는 화면 내용을 볼 수 있다."
 RELAY_STATE_WORDS = {
@@ -195,7 +219,8 @@ def _relay_card_live(token):
                 f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
-def render_page(token):
+def render_page(token, desk_on=None):
+    """`desk_on` 은 이 기기의 한 창 여러 칸 켬끔(`desk.settings_row`) — None 이면 그 묶음이 없다(폰·사외 길·힌트 없는 요청)."""
     try:
         conn = tracker.connect()
         try:
@@ -226,6 +251,7 @@ def render_page(token):
         '</button></div></div></form>'
         # 사외 길(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
+        + (desk_card(desk_on) if desk_on is not None else "")
         + '<div class="card"><div class="card-head">'
         '<span class="card-title">알림 게이트</span></div>'
         '<p class="meta">조용시간·최소 중요도·음소거는 알림 화면의 폼이 '

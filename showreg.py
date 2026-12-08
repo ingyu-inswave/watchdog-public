@@ -33,6 +33,8 @@ import urllib.parse
 import codeopen
 import config
 import fileview
+import relayproto
+import teamapi
 import tracker
 
 JOBS_ROOT = os.path.expanduser("~/.claude/jobs")
@@ -44,6 +46,8 @@ PURGE_DAYS = 30
 KEY_RE = re.compile(r"[0-9a-f]{32}")
 FILE_EXTS = (".html", ".htm")
 TOUCH_GAP_SEC = 60
+SHARE_PATH_MAX = 300        # 포털이 받는 첫 경로의 길이 — `server/share.py` 의 PATH_MAX 와 같은 값(서버 모듈을 싣지 않는다)
+SHARE_NAME_MAX = 40
 CACHE_SEC = 10
 _CACHE_MAX = 1024           # 넘으면 지난 항목을 쓸어 낸다 — 없는 열쇠 찌르기로 캐시가 끝없이 자라지 않게
 
@@ -366,11 +370,16 @@ def check_port(url):
     return target, who.cwd, who.pid
 
 
+_SUB_RAW = re.compile(r'[^!-~]|["<>`]')        # 주소에 맨 글자로 못 두는 것 — 퍼센트 글자로 바꾼다(있던 `%` 는 그대로)
+
+
 def url_sub(url):
-    """등록 주소의 경로(앞 `/` 뗌)와 질의 — 포트 행의 `public_url(row, sub)` 에 준다."""
+    """등록 주소의 경로(앞 `/` 뗌)와 질의 — 포트 행의 `sub` 이자 `public_url(row, sub)` 에 주는 값. 한글·빈칸·제어 문자는
+    브라우저처럼 퍼센트 글자로 바꾼다 — 화면의 `href`(`ui.addr` 는 제어 문자를 거절한다)와 포털(영문만 받는다)에 그대로 싣는다."""
     p = urllib.parse.urlsplit((url or "").strip())
     sub = p.path.lstrip("/")
-    return f"{sub}?{p.query}" if p.query else sub
+    return _SUB_RAW.sub(lambda m: urllib.parse.quote(m.group(), safe="", errors="replace"),
+                        f"{sub}?{p.query}" if p.query else sub)
 
 
 def check_live(row):
@@ -468,15 +477,16 @@ def find_target(conn, target):
 
 
 def register(conn, target, *, issue, title, session, now):
-    """대상을 등록한다 → (행, 이미 있었나). 같은 대상이면 있던 행(제목·이슈는 새 값이 있을 때만 고친다).
+    """대상을 등록한다 → (행, 이미 있었나). 같은 대상이면 있던 행(제목·이슈·포트의 첫 경로 `sub` 는 새 값이 있을 때만
+    고친다).
 
     포트는 **같은 대상이고 지금 잰 작업 폴더도 같아야** 있던 행이다(R-T11-1). 폴더가 다르면 다른 프로그램이다 — 옛 행을 끄고
     (`off`, 옛 주소는 없는 주소 — 「물려받으면 닫힌다」) 새 열쇠로 넣고, 돌려주는 행에 `replaced`(옛 열쇠)를 붙인다."""
     purge(conn, now)
     target = (target or "").strip()
-    pid = 0
+    pid, sub = 0, ""
     if target.startswith(("http://", "https://")):
-        kind, (norm, workdir, pid) = "port", check_port(target)
+        kind, (norm, workdir, pid), sub = "port", check_port(target), url_sub(target)
     elif os.path.isdir(target):
         kind, norm, workdir = "folder", check_folder(target), ""
     else:
@@ -488,9 +498,9 @@ def register(conn, target, *, issue, title, session, now):
         off(conn, old["key"])
         replaced = old["key"]
     cur = conn.execute(
-        "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid) VALUES(?,?,?,?,?,?,?,?,?)"
-        " ON CONFLICT(target) DO NOTHING",
-        (secrets.token_hex(16), kind, norm, workdir, title, issue, session or "", now, pid))
+        "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid, sub)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(target) DO NOTHING",
+        (secrets.token_hex(16), kind, norm, workdir, title, issue, session or "", now, pid, sub))
     existing = cur.rowcount == 0
     if existing:
         sets, args = [], []
@@ -500,6 +510,9 @@ def register(conn, target, *, issue, title, session, now):
         if issue is not None:
             sets.append("issue=?")
             args.append(issue)
+        if sub:
+            sets.append("sub=?")
+            args.append(sub)
         if kind == "port":
             sets.append("pid=?")              # 방금 관제소가 아니라고 잰 pid
             args.append(pid)
@@ -633,11 +646,63 @@ def locate(row):
     return None
 
 
-def public_url(row, sub=""):
-    """관제소 주소 `…/show/<열쇠>/<sub>`. 파일 종류는 `sub` 가 비면 그 파일 이름, 폴더는 빈 값."""
-    if not sub and row.get("kind") == "file":
-        sub = urllib.parse.quote(os.path.basename(row["target"]))
-    return config.console_url(config.OPS_SVC_BASE, f"/show/{row['key']}/{sub}")
+def first_sub(row, sub=None):
+    """열쇠 뒤의 첫 경로 — 파일은 그 이름(그 이름으로만 열린다), 포트는 `sub`(안 줬으면 행이 기억한 경로와 질의), 폴더는 빈 값.
+    `sub` 의 None 은 「안 줬다」이고 빈 글은 「뿌리」다 — 방금 뿌리를 등록한 사람에게 옛 경로를 내지 않는다.
+
+    앞부분을 벗어나는 경로(`..`·`%2e%2e`·역슬래시·`%2F`)는 뿌리로 바꾼다 — 브라우저가 풀면 콘솔의 다른 화면이 되고, 사외에서는
+    문지기가 같은 검사로 막는 주소다."""
+    if row.get("kind") == "file":
+        return urllib.parse.quote(os.path.basename(row["target"]))
+    sub = (row.get("sub") or "") if sub is None else sub
+    prefix = f"/show/{row['key']}/"
+    return sub if relayproto.under_prefix(prefix + sub, prefix) else ""
+
+
+def app_path(row, sub=None):
+    """콘솔 안 경로 `/show/<열쇠>/<첫 경로>` — `sub` 의 뜻은 `first_sub` 와 같다."""
+    return f"/show/{row['key']}/{first_sub(row, sub)}"
+
+
+def public_url(row, sub=None):
+    """관제소 절대 주소 — 경로는 `app_path` 다."""
+    return config.console_url(config.OPS_SVC_BASE, app_path(row, sub))
+
+
+def show_name(row):
+    """사람에게 보일 이름 — 제목, 비었으면 대상의 끝 마디. 안 보이는 글자를 빼고 빈칸을 접는다(포털의 `share.clean_name` 과 같다)."""
+    for text in (row.get("title") or "", (row.get("target") or "").rstrip("/").rsplit("/", 1)[-1]):
+        name = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
+        if name:
+            return name
+    return "이름 없음"
+
+
+def portal_share_url():
+    """팀 서버 포털의 「보여 주는 중」 주소 — `[team] url` 이 http(s) 주소가 아니면 빈 값."""
+    try:
+        p = urllib.parse.urlsplit(teamapi.url())
+        ok = p.scheme in ("http", "https") and bool(p.hostname)
+    except ValueError:
+        ok = False
+    return teamapi.portal_url("/share") if ok else ""
+
+
+def share_url(row, sub=None):
+    """사람이 남에게 허용하는 포털 확인 화면의 주소(판 4) — 팀 서버가 없으면 빈 값. 이 주소를 여는 것만으로 켜지는 것은 없다.
+
+    첫 경로는 `first_sub(row, sub)` 에서 질의를 뗀 것이다. 포털이 받는 꼴(`server/share.py` 의 `check_target` —
+    영문, 300자, 앞부분을 안 벗어남)이 아니면 포트는 뿌리로 보내고, 그 이름으로만 열리는 파일은 빈 값이다."""
+    portal = portal_share_url()
+    if not portal:
+        return ""
+    path, prefix = first_sub(row, sub).partition("?")[0], f"/show/{row['key']}/"
+    if len(path) > SHARE_PATH_MAX or not relayproto.under_prefix(prefix + path, prefix):
+        if row.get("kind") == "file":
+            return ""
+        path = ""
+    return portal + "?" + urllib.parse.urlencode(
+        {"key": row["key"], "path": path, "name": show_name(row)[:SHARE_NAME_MAX].strip()})
 
 
 # ── 등록 API(`POST /api/show/<동작>`, `bin/show` 가 부른다) ────────────────────────
@@ -650,8 +715,8 @@ def _form(form, name):
     return "" if v is None else str(v).strip()
 
 
-def _row_json(row, sub=""):
-    """목록·등록 응답의 한 행. 포트 행은 표에 origin 만 있어 등록 때 준 경로·질의(`sub`)를 이어야 한다."""
+def _row_json(row, sub=None):
+    """목록·등록 응답의 한 행. 등록은 방금 준 경로·질의(`sub`, 빈 글이면 뿌리)를, 목록(None)은 행이 기억한 첫 경로를 잇는다."""
     return {"key": row["key"], "kind": row["kind"], "target": row["target"], "title": row["title"],
             "issue": row["issue"], "created": row["created"], "last_opened": row["last_opened"],
             "url": public_url(row, sub)}
@@ -660,7 +725,8 @@ def _row_json(row, sub=""):
 def handle_api(action, form, session):
     """`POST /api/show/<동작>` → `(HTTP 코드, 사전)`. `register`(칸 `target`·`issue`·`title`)·`list`·`off`(칸 `key`).
     거절은 400 `{"error": 까닭}`, 없는 열쇠 끄기와 모르는 동작은 404. `session` 은 `X-Watchdog-Session` 머리(8자).
-    `off` 는 행과 이 프로세스의 캐시(`forget`)만 지운다."""
+    `off` 는 행과 이 프로세스의 캐시(`forget`)만 지운다. 등록 응답의 `share_url` 은 포털 확인 화면 주소다(없으면 빈 값).
+    `warn` 은 등록은 됐지만 사람이 알 것 — 한 줄에 하나고 없으면 칸도 없다."""
     if action not in ("register", "list", "off"):
         return 404, {"error": f"모르는 동작: {action}"}
     conn = tracker.connect()
@@ -682,13 +748,19 @@ def handle_api(action, form, session):
                                      title=_form(form, "title"), session=(session or "").strip()[:8], now=now)
         except Refused as e:
             return 400, {"error": str(e)}
-        out = _row_json(row, url_sub(given) if row["kind"] == "port" else "")
+        sub = url_sub(given) if row["kind"] == "port" else None
+        out = _row_json(row, sub)
         res = {"key": out["key"], "kind": out["kind"], "target": out["target"], "url": out["url"],
-               "existing": existing, "replaced": bool(row.get("replaced"))}
+               "existing": existing, "replaced": bool(row.get("replaced")), "share_url": share_url(row, sub)}
+        warn = []
+        if sub and not first_sub(row, sub):
+            warn.append("준 경로는 관제소 주소로 낼 수 없는 꼴(`..`·`%2F`·역슬래시)이라 뿌리 주소를 냈다")
         port = urllib.parse.urlsplit(row["target"]).port if row["kind"] == "port" else None
         if port and loopback_only(port):
-            res["warn"] = (f"{port} 가 루프백(127.0.0.1·::1)에만 듣는다 — 사내 링크를 다른 기기(VPN 폰·다른 PC)에서 열려면 "
-                           f"0.0.0.0 으로 띄운다(사외 길은 관제소를 거쳐 그대로 열린다)")
+            warn.append(f"{port} 가 루프백(127.0.0.1·::1)에만 듣는다 — 사내 링크를 다른 기기(VPN 폰·다른 PC)에서 열려면 "
+                        f"0.0.0.0 으로 띄운다(사외 길은 관제소를 거쳐 그대로 열린다)")
+        if warn:
+            res["warn"] = "\n".join(warn)
         return 200, res
     finally:
         conn.close()

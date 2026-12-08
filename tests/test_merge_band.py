@@ -178,7 +178,8 @@ def _failed(conn, iid):
                                finished_at=iso(T0 + dt.timedelta(seconds=61)), gate_profile="claude",
                                gate_where="local")
     tracker.merge_stage_put(conn, rid, "준비", seq=0, started_at=iso(T0), ended_at=iso(T0), result="done")
-    tracker.merge_stage_put(conn, rid, "pytest", seq=1, started_at=iso(T0), ended_at=iso(T0 + dt.timedelta(seconds=59)),
+    tracker.merge_stage_put(conn, rid, "짧은점검", seq=1, started_at=iso(T0), ended_at=iso(T0), result="done")
+    tracker.merge_stage_put(conn, rid, "pytest", seq=2, started_at=iso(T0), ended_at=iso(T0 + dt.timedelta(seconds=59)),
                             result="fail")
     return rid
 
@@ -191,7 +192,7 @@ def test_failed_band_detail_has_log_then_quiet_retry(conn):
     assert 'data-state="fail"' in h and "data-mplive" not in h
     assert "warning 머지 실패 19:01 pytest 단계 · 등록부터 3분 1초" in t
     assert "<code>게이트 종료코드 1</code>" in h
-    assert re.findall(r'class="mp-seg (\w+)"', h)[:3] == ["done", "fail", "close"], "못 간 단계는 「안 함」"
+    assert re.findall(r'class="mp-seg (\w+)"', h)[:4] == ["done", "done", "fail", "close"], "못 간 단계는 「안 함」"
     acts = h[h.index('class="mp-acts mp-acts-end"'):]
     assert acts.index(f'href="/merge/{rid}/gate"') < acts.index(f'action="/merge/{rid}/retry"'), "로그 먼저"
     assert '<a class="mp-btn" href' in acts and 'class="mp-btn quiet">' in acts, "로그는 테두리, 재시도는 글자 단추"

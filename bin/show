@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """show — 세션이 만든 폴더·파일·내 포트를 관제소 주소로 보여 준다(이슈 #20059 판 2).
 
-    show <대상> [--issue N] [--title T]     # 대상: 폴더·파일 경로(상대면 지금 작업 폴더 기준) 또는 http(s):// 주소
+    show <대상> [--issue N] [--title T] [--share]     # 대상: 폴더·파일 경로(상대면 지금 작업 폴더 기준) 또는 http(s):// 주소
     show --list
     show --off <열쇠>
 
 등록은 주소 한 줄만 stdout 에 낸다(스크립트가 받아 쓴다). 이미 등록돼 있던 대상이면 같은 열쇠의 같은 주소를
 내고 stderr 에 한 줄 알린다. 포트를 다른 폴더의 프로그램이 쥐고 다시 등록하면 옛 등록을 끄고 새 열쇠를 낸다(그렇다고
-stderr 에 알린다). 그 포트가 루프백에만 들으면 사내 링크가 다른 기기에서 안 열린다고 stderr 에 알린다. 허용 자리 검사(저장소·워크트리 아래 등)와 포트 검사(`/proc`)는 콘솔 프로세스가
+stderr 에 알린다). 그 포트가 루프백에만 들으면 사내 링크가 다른 기기에서 안 열린다고, 준 경로를
+관제소 주소로 낼 수 없어(`..`·`%2F` 등) 뿌리로 바꿨으면 그렇다고 stderr 에 알린다. 허용 자리 검사(저장소·워크트리 아래 등)와 포트 검사(`/proc`)는 콘솔 프로세스가
 한 번 한다 — HTTP 로만 쓰고 DB 를 열지 않는다(`tests/test_session_cli_db.py` 가 잰다). 토큰·주소는 `bin/repo` 와
 같다(env `WATCHDOG_TOKEN` → `~/.watchdog/token`, env `WATCHDOG_OPS` → `config.OPS_SVC_BASE`).
+
+`--share` 는 둘째 줄에 팀 서버 포털의 확인 화면 주소를 더 낸다(판 4). 남에게 보이는 것은 사람이 그 화면에서 「허용」을
+눌러야 켜진다 — 이 CLI 는 켜지 못한다. 팀 서버가 없거나 포털이 받지 않는 파일 이름이면
+첫 줄만 내고 까닭을 stderr 에 낸다(등록은 됐으니 종료 코드 0).
 
 종료 코드: 0 성공 · 1 거절 또는 콘솔에 닿지 못함(까닭 한 줄이 stderr) · 2 인자 오류."""
 import argparse
@@ -64,12 +69,15 @@ def main(argv):
     p.add_argument("target", nargs="?", help="폴더·파일 경로 또는 http(s):// 주소")
     p.add_argument("--issue", type=int, default=None, help="이슈 번호")
     p.add_argument("--title", default="", help="목록에 보일 이름")
+    p.add_argument("--share", action="store_true", help="사람이 남에게 허용하는 화면의 주소도 낸다")
     p.add_argument("--list", action="store_true", help="등록된 것을 나열한다")
     p.add_argument("--off", metavar="열쇠", default=None, help="등록을 끈다")
     n = p.parse_args(argv[1:])
     modes = [bool(n.target), n.list, n.off is not None]
     if sum(modes) != 1:
         p.error("대상 하나, --list, --off <열쇠> 중 하나만 준다")
+    if n.share and not n.target:
+        p.error("--share 는 대상과 함께 준다")
     if n.list:
         code, obj = call("list", {})
         if code != 200:
@@ -99,6 +107,12 @@ def main(argv):
     if obj.get("warn"):
         print(obj["warn"], file=sys.stderr)
     print(obj["url"])
+    if n.share and obj.get("share_url"):
+        print(obj["share_url"])
+        print("남에게 보이려면 사람이 둘째 주소에서 「허용」을 누른다 — 세션은 켜지 못한다", file=sys.stderr)
+    elif n.share:
+        print("둘째 주소는 없다 — 사이트 설정에 팀 서버 주소([team] url)가 없거나, "
+              "파일 이름이 포털이 받지 않는 이름이다(너무 길거나 역슬래시가 들었다)", file=sys.stderr)
     return 0
 
 

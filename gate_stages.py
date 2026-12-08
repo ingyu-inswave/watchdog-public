@@ -11,9 +11,11 @@
 실패가 아니다 — 개인 묶음이 없는 사본의 `plugin-personal`. 발행 게이트 `pubgate` 의 건너뜀만 실패로 친다: 고객사 대조를
 못 해 큐 마크가 빠지고 머지가 빨강이다 — `_SKIP_IS_FAIL`) 은 그 레인이 **끝난 뒤** 한 번
 찍힌다(레인 안에서는 아무것도 안 찍는다). 그래서 레인 줄을 받은 때가 그 단계의 끝이고, 다음 번호 단계의 시작이다.
-첫 번호 단계(pytest)는 게이트 명령 시작에 연다. 레인 사이 순서는 기본 목록(결정 6)을 따른다 — 목록 밖 이름
-(프로젝트 플러그인이 늘어 `plugin-a-b` 가 된 경우)이 오면 미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인
-(발행 게이트 `pubgate` — claude-home 갈래는 `laptop-run` 도)은 게이트 시작에 열고, 줄은 다른 레인이 다 끝난 뒤(join) 찍히므로 끝은 받은 때가 아니라
+첫 번호 단계(claude 는 `짧은점검`)는 게이트 명령 시작에 연다. `짧은점검` 이나 발행 게이트가 지면 claude-test 는 나머지
+레인을 돌지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다.
+레인 사이 순서는 기본 목록(결정 6)을 따른다 — 목록 밖 이름(프로젝트 플러그인이 늘어 `plugin-a-b` 가 된 경우)이 오면
+미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` — claude-home 갈래는 `laptop-run` 도)은 게이트
+시작에 열고, 줄은 겹쳐 돈 레인이 끝난 뒤(join) 찍히므로 끝은 받은 때가 아니라
 「시작 + 그 줄의 `in N s`」(받은 때보다 늦으면 받은 때)다. 정직한 근사다: 레인 줄 사이 시각은 claude-test 가
 줄을 내보낸 때이고, 머지 워커가 `PYTHONUNBUFFERED=1` 로 띄워야 레인이 끝날 때마다 줄이 온다(`merge_worker._gate_env`).
 
@@ -42,7 +44,8 @@ PREP, UPLOAD = "준비", "올리기"
 GENERIC_GATE = "게이트"
 DEFAULT_STAGES = {
     # 관제소 작업 레포 게이트(이슈 #2294 판 A 작업 4, spec 3.4) — 훅·laptop-run 레인은 claude-home 게이트로 갔다
-    "claude": (PREP, "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", UPLOAD),
+    # 짧은 점검이 맨 앞이고 지면 나머지는 돌지 않는다(이슈 #20121)
+    "claude": (PREP, "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", UPLOAD),
     # 1단계 꼴 — 옮겨 찍는 claude-test 레인(개인 플러그인은 `--skip`) 뒤에 제 레인이 온다
     "claude-home": (PREP, "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "plugin-personal", "hooks",
                     "scrub-hooks", "facade", UPLOAD),

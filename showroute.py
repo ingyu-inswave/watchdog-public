@@ -9,6 +9,9 @@
 (꼴이 틀린 열쇠, 바깥 origin 을 모르는 표 요청, 표 없는 사외 요청)만 CSP 없는 404 다 — 접혀도 같은 글 없는 404 다.
 
 `POST` 는 중계로 왔고 표가 있는 요청만 받는다. 사내(로그인 없이 답한다)와 표 없는 사외는 404 — 대상에 한 바이트도 닿지 않는다.
+
+손님(`tlsserve.relay_guest`, 판 4)에게 열린 콘솔 주소는 여기뿐이다 — 그 밖은 `console.Handler._guest_refused` 가 라우트보다 먼저
+끝낸다.
 """
 import datetime
 import html
@@ -22,13 +25,15 @@ import codeview
 import config
 import fileview
 import isolate
+import relayproto
 import showproxy
 import showreg
+import tlsserve
 import tracker
 import ui
 
 MAX_BODY = 32 * 1024 * 1024                 # 표로 온 POST 본문 상한(대리 몫)
-STATE_SUB = "__show/state"                   # 대리의 쿠키 상태 끝점(Task 5·6)
+STATE_SUB = relayproto.STATE_SUB             # 대리의 쿠키 상태 끝점 — 서버 문지기도 같은 글자를 본다
 FILE_MAX = codeview.PREVIEW_MAX_BYTES        # 폴더·파일에서 낼 한 파일의 상한(16 MiB) — mp4 는 구간으로 내므로 따로
 PREFIX = "/show/"
 _HOST_RE = re.compile(r"[A-Za-z0-9.:\[\]-]+")
@@ -128,15 +133,18 @@ def why_text(row, why):
     return _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?")
 
 
-def fail_page(row, why):
-    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지."""
+def fail_page(row, why, guest=False):
+    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지. 손님에게는 까닭 한 줄만
+    낸다 — 이슈와 제목, 등록한 때는 공유한 것이 아니다."""
     msg = why_text(row, why)
-    when = _when(row.get("created"))
-    issue = row.get("issue")
-    tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"
-    link = (f'<p><a href="{html.escape(ui.addr(_issue_link(issue)))}">#{int(issue)} 이슈 보기</a></p>' if issue else "")
-    title = html.escape(row.get("title") or "")
-    head = f"<h1>{title}</h1>" if title else ""
+    head = tail = link = ""
+    if not guest:
+        when = _when(row.get("created"))
+        issue = row.get("issue")
+        tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"
+        link = (f'<p><a href="{html.escape(ui.addr(_issue_link(issue)))}">#{int(issue)} 이슈 보기</a></p>' if issue else "")
+        title = html.escape(row.get("title") or "")
+        head = f"<h1>{title}</h1>" if title else ""
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>미리보기를 열 수 없다</title>'
@@ -148,8 +156,8 @@ def fail_page(row, why):
 
 def send_fail_page(handler, row, why, front_url):
     """문서 요청의 502 — `fail_page` 를 격리 머리와 `no-store` 로 낸다(폴더·파일·대리가 함께 쓴다)."""
-    handler._send_bytes(502, fail_page(row, why).encode("utf-8"), "text/html; charset=utf-8",
-                        base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+    handler._send_bytes(502, fail_page(row, why, guest=tlsserve.relay_guest(handler)).encode("utf-8"),
+                        "text/html; charset=utf-8", base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
 
 
 def _touch(key):

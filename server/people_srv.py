@@ -23,7 +23,7 @@
 지우고 다시 넣는다."""
 import people
 
-from server import db, relay
+from server import db, relay, share
 
 
 class LastPersonError(ValueError):
@@ -207,7 +207,7 @@ def delete(conn, user_id, *, me, also=None):
     """사람을 지운다 → 지운 사람 행(지우기 전 값). `me` 는 지우는 사람의 id 다.
     없는 사람은 `NotFound`, 나 자신은 `SelfError`, 기록이 붙은 사람은 `InUseError`(`delete_blockers`), 켜진 마지막 사람은
     `LastPersonError`, 마지막 관리자는 `people.LastAdminError`. 검사와 쓰기가 한 트랜잭션이다.
-    `also(conn, row)` 는 지우기 **전** 행을 받는다 — 변경 일지(`person` `delete`)가 여기 붙는다."""
+    `also(conn, row)` 는 지우기 **전** 행을 받는다 — 변경 일지(`person` `delete`)가 여기 붙는다. 그 사람의 미리보기 공유(`share.drop_person`)도 같은 트랜잭션에서 지운다."""
     with db.tx(conn):
         row = get(conn, user_id)
         if row is None:
@@ -224,6 +224,7 @@ def delete(conn, user_id, *, me, also=None):
             also(conn, row)
         for table in ("login_session", "op_seen", "relay_grant"):     # 로그인한 적 없으면 비었지만 남김없이
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+        share.drop_person(conn, user_id)      # 주인이거나 받는 사람인 미리보기 공유(같은 tx 안)
         conn.execute("DELETE FROM user WHERE id=?", (user_id,))
     return row
 
