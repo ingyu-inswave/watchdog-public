@@ -20,7 +20,8 @@
 마지막 발사분 행을 새 번호에 복사하고(`rebind_after_promote`, 출처 `origin='promote'`) 잠금 밖에서 소켓으로 새 번호 안내를 넣는다
 (`announce_live`) — 세션은 새 번호로 이어 일한다. 옛 번호로 친 CLI 쓰기는 `sealfwd.py` 가 새 번호로 넘기고, 머지 등록 전에
 `bin/commit-renumber` 가 브랜치 커밋의 옛 접두를 새 번호로 고친다(`commitfix.py`, 남았으면 머지 등록 문턱이 막는다). 사람 확인이
-없는 자동 올리기(`team_pending` 줄 — `auto_pending`·`promote_now`)는 그대로 산 세션이 끝나기를 기다린다.
+없는 자동 올리기(`team_pending` 줄 — `auto_pending`·`promote_now`)는 그대로 산 세션이 끝나기를 기다린다. 세션이
+묻지 않고 올리다 끊긴 줄(`confirmed='auto'`, 이슈 #20092 — site 설정이 곧 사람 확인이다)은 기다리지 않는다.
 
 **한 번에 하나.** 몸통은 모듈 잠금(`_LOCK`) 안에서 돈다 — 요청 스레드의 `promote_now` 와 동기화 스레드의 `auto_pending`
 이 겹치면 낡은 줄을 보고 두 번 만들 수 있다. 잠금 안에서 줄을 다시 읽어 잡고, 이미 봉한 이슈면 요청 없이 그 새 번호다.
@@ -40,6 +41,7 @@ import threading
 import issue_file
 import issue_report
 import migrate
+import sitecfg
 import teamapply
 import teampush
 import teamrange
@@ -579,7 +581,8 @@ def _broken(conn, iid, exc):
 
 
 def mark_confirmed(conn, iid, how):
-    """사람이 확인한 올리기 줄 표시(이슈 #20080) — `how` 는 `"card"` 또는 `"decision:<번호>"`. 표시가 선 줄은 산 세션을
+    """사람이 확인한 올리기 줄 표시(이슈 #20080) — `how` 는 `"card"`·`"decision:<번호>"`·`"auto"`(site 설정으로 묻지
+    않고 올리다 끊김, 이슈 #20092). 표시가 선 줄은 산 세션을
     기다리지 않는다(`_ready`). 줄이 없으면 아무것도 안 한다."""
     with conn:
         conn.execute("UPDATE team_pending SET confirmed=? WHERE issue_id=?", (how, iid))
@@ -684,6 +687,7 @@ def offer(conn, iid):
 def refusal(conn, iid, *, confirmed, src, registry_rows):
     """사람 확인 올리기의 거절 까닭 — 빈 값이면 올려도 된다. 차례는 합류 → 번호대 → 팀 조건 → 확인(`confirm=1` 또는
     `--yes`) → 출처(세션이 실린 요청은 거절 — `src` 는 `tracker._src_now()` 꼴 `(kind, detail, session)`).
+    세션이 올리는 길은 여기가 아니라 `promote-ask` 의 묻지 않고 올리기다(`auto_check` → `promote_auto`, 이슈 #20092).
     산 세션은 거절 까닭이 아니다(이슈 #20080) — 올린 뒤 새 번호로 잇는다. `registry_rows` 는 부르는 쪽 호환으로만
     남고 더 읽지 않는다."""
     why = _unfit(conn, iid)
@@ -781,28 +785,151 @@ def _open_ask(conn, iid):
     return f"{r[0]}.{r[1]}" if r is not None else ""
 
 
-def ask_text(conn, iid):
-    """세션이 올릴 올리기 결정 → `(결정 한 줄, 거절 까닭)`. 까닭이 있으면 글은 빈 값이다. 까닭은 봉함(이미 올렸다),
-    `_unfit` 의 셋, 올라갈 차례인 줄(`wait`·`promoting`), 답을 기다리는 올리기 결정, 조립 실패. 늘 기다리는 결정이다
-    (기본값 없음 — 되돌릴 수 없는 일이 자동 확정되면 안 된다)."""
-    import decisions   # 함수 안 — decisions 는 화면 모듈이다
+def ask_refusal(conn, iid):
+    """세션의 `promote-ask` 를 받지 않는 까닭 — 빈 값이면 받는다(묻지 않고 올리든 결정을 올리든). 까닭은 봉함(이미
+    올렸다), `_unfit` 의 셋, 올라갈 차례인 줄(`wait`·`promoting`), 막힌 줄(`held` — 사람이 카드에서 다시 올린다), 답을
+    기다리는 올리기 결정."""
     sealed = _sealed_id(conn, iid)
     if sealed is not None:
-        return "", f"이미 팀 이슈 #{sealed} 로 올렸다"
+        return f"이미 팀 이슈 #{sealed} 로 올렸다"
     why = _unfit(conn, iid)
     if why:
-        return "", why
+        return why
     pend = conn.execute("SELECT state FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
     if pend is not None and pend["state"] in ("wait", "promoting"):
-        return "", "올라갈 차례다 — 서버에 닿으면 올라간다"
+        return "올라갈 차례다 — 서버에 닿으면 올라간다"
+    if pend is not None and pend["state"] == "held":
+        # 서버가 받지 않아 굳은 줄 — 세션이 다시 쳐도 같은 거절과 폰 알림만 되풀이한다(이슈 #20092 리뷰)
+        return "올리기가 막혀 있다 — 사람이 이슈 화면의 「팀으로 올리기」 카드에서 다시 올린다"
     addr = _open_ask(conn, iid)
     if addr:
-        return "", f"올리기 결정 {addr} 가 답을 기다린다"
+        return f"올리기 결정 {addr} 가 답을 기다린다"
+    return ""
+
+
+# ── 묻지 않고 올리기(이슈 #20092) ─────────────────────────────────────
+# 사람이 2026-12-08 결정 2447.2 에 「팀레포 올리는 것을 묻지 않고 알아서」라고 적었다. 그래서 세션의 `promote-ask` 는
+# 기본으로 결정 없이 곧바로 올린다. 비밀값 패턴이 걸린 이슈만 지금처럼 사람에게 묻는다 — 홈 경로·사용자 이름·호스트·
+# 고객사 이름은 개발 이슈 거의 모두에 걸려 막으면 매번 묻게 되므로 걸린 수만 로그에 남긴다(결정 20092.1).
+
+AUTO_KEY = "team.promote_without_asking"        # site.toml `[team] promote_without_asking` — 빼면 켬
+
+
+def auto_on():
+    """세션이 묻지 않고 올려도 되나(site 설정, 기본 켬). 참·거짓이 아닌 값은 경고 한 줄과 거짓 — 묻는 쪽이 안전하다."""
+    v = sitecfg.get(AUTO_KEY, True)
+    if isinstance(v, bool):
+        return v
+    _warn(f"site.toml 의 {AUTO_KEY} 는 true 나 false 여야 한다 — 묻는 쪽으로 간다", repr(v))
+    return False
+
+
+AUTO_SCAN_MAX = 16 * 1024 * 1024               # 리포트·첨부 한 개에서 훑는 바이트 상한 — 넘는 꼬리는 못 봤다고 묻는다
+
+
+def _secret_rules(values=None):
+    """비밀값 규칙 [(이름, 정규식)] — scrub 패턴(`secret:<종류>`)과 이 머신의 실제 비밀 값(`secret:value`,
+    `pubgate.secret_hits` 와 같은 출처·길이 하한). `values` 가 None 이면 이 머신의 값을 읽는다."""
+    import pubgate
+    from pathlib import Path
+    scrub = pubgate.scrub_module()
+    rules = [(pubgate._secret_rule(repl), pat) for pat, repl in scrub.PATTERNS]
+    vals = scrub.load_secret_values(Path.home()) if values is None else values
+    vals = sorted({v for v in vals if len(v) >= scrub._MIN_DEDICATED_LEN}, key=len, reverse=True)
+    if vals:
+        rules.append(("secret:value", re.compile("|".join(re.escape(v) for v in vals))))
+    return rules
+
+
+def _blob_hits(path, rules):
+    """파일 하나(리포트 본문·첨부 내용)의 비밀값 걸린 수 → (수, 다 읽었나). 못 읽으면 (0, 참) — 그 파일은 올리기가
+    그 자리에서 막혀 알린다(`_read`)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(AUTO_SCAN_MAX + 1)
+    except OSError:
+        return 0, True
+    text = data[:AUTO_SCAN_MAX].decode("utf-8", "replace")
+    return sum(len(rx.findall(text)) for _name, rx in rules), len(data) <= AUTO_SCAN_MAX
+
+
+def secret_count(conn, iid, *, rules=None):
+    """올라갈 것 전부에서 비밀값 걸린 수 → (수, 다 훑었나). 미리 보기(`migrate.scan_issue` — 제목·본문·로그·결정·첨부
+    이름)에 더해 실제로 보내는 리포트 본문과 첨부 내용(`_children` 의 report·file)까지 훑는다 — 묻지 않고 올리기에서는
+    이 검사가 사람 눈을 대신한다(이슈 #20092 리뷰)."""
+    rules = _secret_rules() if rules is None else rules
+    row = tracker.get(conn, iid)
+    n = len(migrate.scan_issue(conn, row, rules)) if row else 0
+    whole = True
+    kids = dict(_children(conn, iid))
+    for r in kids["report"]:
+        k, ok = _blob_hits(issue_report.path_for(iid, r["id"]), rules)
+        n, whole = n + k, whole and ok
+    for r in kids["file"]:
+        k, ok = _blob_hits(issue_file.path_for(iid, r["id"]), rules)
+        n, whole = n + k, whole and ok
+    return n, whole
+
+
+def auto_check(conn, iid):
+    """묻지 않고 올릴 수 있나 → `(갈 수 있나, 글)`. 갈 수 없으면 글은 결정 배경에 실을 까닭(쉼표 없는 한 문장), 갈 수
+    있으면 로그에 남길 걸린 수(「걸린 자리 N, 비밀값 0」). 설정이 꺼졌으면 `(False, "")` — 지금처럼 묻는다. 비밀값이
+    걸렸거나 너무 커서 다 훑지 못한 파일이 있으면 묻는다."""
+    if not auto_on():
+        return False, ""
+    secrets, whole = secret_count(conn, iid)
+    if secrets:
+        return False, f"비밀값이 걸린 자리 {secrets}곳이 있어 묻지 않고 올리지 않았다"
+    if not whole:
+        return False, "다 훑지 못한 큰 리포트나 첨부가 있어 묻지 않고 올리지 않았다"
+    p = preview(conn, iid)
+    return True, f"걸린 자리 {len(p['hits'])}, 비밀값 0"
+
+
+AUTO_LOG_FMT = "[팀으로 올리기] 묻지 않고 올린다 — site 설정 {key} 가 켜져 있다. 개인 값·고객사 이름 {counts}"
+AUTO_DONE_FMT = ("promoted #{old} → #{new} — 묻지 않고 팀 이슈로 올렸다. 앞으로 관제소 명령에는 {new} 를 쓴다. 다음:"
+                 " `{bin}/commit-renumber {old} {new}` 로 브랜치 커밋 접두를 고치고"
+                 " `{bin}/merge-request {new} <브랜치> --green \"<증적>\"` 로 다시 등록한다")
+AUTO_WAIT_TEXT = ("waiting #{old} — 묻지 않고 올리려 했으나 팀 서버에 닿지 않아 올라갈 차례에 두었다({why}). "
+                  "새 번호 알림이 올 때까지 머지 등록을 하지 마라")
+
+
+def promote_auto(conn, iid, counts):
+    """세션 요청으로 묻지 않고 올린다 → `(새 번호 또는 None, CLI 에 찍을 글)`. 부르는 쪽이 `ask_refusal`·`auto_check` 를
+    먼저 본다. 기록 한 줄을 옛 번호에 남긴 뒤 올린다(그 줄도 새 번호로 간다). 끊기면 줄에 확인 표시(`auto`)를 적어
+    동기화 바퀴가 산 세션을 기다리지 않고 이어 올리게 한다 — 사람 설정이 곧 확인이다. 커밋한다(트랜잭션 밖에서 부른다)."""
+    import config      # 함수 안 — 콘솔 설정 모듈(CLI_BIN)
+    tracker.add_log(conn, iid, AUTO_LOG_FMT.format(key=AUTO_KEY, counts=counts))
+    try:
+        new = promote(conn, iid)
+    except TeamPromoteBroken as e:
+        held = _broken(conn, iid, e)
+        mark_confirmed(conn, iid, "auto")
+        if held:
+            return None, f"올리기가 막혔다 — {e}. 사람이 이슈 화면에서 다시 올린다 — 머지 등록을 하지 마라"
+        return None, AUTO_WAIT_TEXT.format(old=iid, why=str(e))
+    except Exception as e:                              # noqa: BLE001 — 뜻밖의 멈춤도 세션이 알게 한다(`promote_on_answer` 와 같다)
+        if conn.in_transaction:
+            conn.rollback()
+        tracker.add_log(conn, iid, f"[팀으로 올리기] 올리기가 멈췄다 — {e}. 이슈 화면 카드에서 다시 올린다")
+        return None, f"올리기가 멈췄다 — {e}. 사람이 이슈 화면 카드에서 다시 올린다 — 머지 등록을 하지 마라"
+    return new, AUTO_DONE_FMT.format(old=iid, new=new, bin=config.CLI_BIN)
+
+
+def ask_text(conn, iid, *, why_ask=""):
+    """세션이 올릴 올리기 결정 → `(결정 한 줄, 거절 까닭)`. 까닭이 있으면 글은 빈 값이다. 까닭은 `ask_refusal` 과 조립
+    실패. 늘 기다리는 결정이다(기본값 없음 — 되돌릴 수 없는 일이 자동 확정되면 안 된다). `why_ask` 는 묻지 않고 올리기를
+    멈춘 까닭(`auto_check`) — 있으면 배경 첫 줄로 싣는다."""
+    import decisions   # 함수 안 — decisions 는 화면 모듈이다
+    why = ask_refusal(conn, iid)
+    if why:
+        return "", why
     p = preview(conn, iid)
     # 배경 줄에는 「 — 」 를 두지 않는다 — 카드에서 두 줄로 갈린다(`compose_decision` 이 거절한다).
-    bg = [f"팀 레포 머지는 팀 이슈에만 달린다, 개인 번호 #{iid} 는 머지 등록이 막힌다",
-          f"함께 올라갈 것, 로그 {p['logs']} · 결정 {p['decisions']} · 리포트 {p['reports']} · 첨부 {p['files']}"
-          f" · 보낼 커밋 {p['commits_send']}"]
+    bg = [why_ask] if why_ask else []
+    bg += [f"팀 레포 머지는 팀 이슈에만 달린다, 개인 번호 #{iid} 는 머지 등록이 막힌다",
+           f"함께 올라갈 것, 로그 {p['logs']} · 결정 {p['decisions']} · 리포트 {p['reports']} · 첨부 {p['files']}"
+           f" · 보낼 커밋 {p['commits_send']}"]
     if p["hits"]:
         bg.append(f"개인 값·고객사 이름이 걸린 자리 {len(p['hits'])}, 이슈 화면 카드에서 본다")
     bg.append("되돌릴 수 없다, 한 번 올라가면 내려오지 않는다")

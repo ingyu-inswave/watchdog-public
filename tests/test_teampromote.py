@@ -891,10 +891,13 @@ def test_is_ask_without_table():
         conn.close()
 
 
-def _ask_setup(tmp_path, monkeypatch, srv):
-    """산 세션 b1 이 묶인 쌓인 이슈 + 소켓·재개 기록기 → (conn, 옛 번호, 사건 목록)."""
+def _ask_setup(tmp_path, monkeypatch, srv, *, asking=True):
+    """산 세션 b1 이 묶인 쌓인 이슈 + 소켓·재개 기록기 → (conn, 옛 번호, 사건 목록). `asking` 이면 묻지 않고 올리기를
+    끈다(이슈 #20092 — 결정 길을 재는 시험)."""
     import batch
     conn = _console(tmp_path, monkeypatch, srv)
+    if asking:
+        _auto_setting(tmp_path, "false")
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     iid, _ = _piled(conn)
     tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
@@ -1100,6 +1103,7 @@ def test_cli_promote_ask_prints_and_refuses(tmp_path, monkeypatch, srv, registry
     cli = _load_cli("issue-promote-ask")
     assert cli.main(["issue-promote-ask", "--help"]) == 0 and "issue-promote-ask" in capsys.readouterr().out
     conn = _console(tmp_path, monkeypatch, srv)
+    _auto_setting(tmp_path, "false")
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     monkeypatch.setenv("WATCHDOG_TOKEN", TOKEN)
     try:
@@ -1382,5 +1386,176 @@ def test_auto_pending_held_confirmed_line_tells_live_session(tmp_path, monkeypat
         teamsync.mark_up(conn)
         teampromote.auto_pending(conn)
         assert posts() == [teampromote.WAIT_NOTE, held]
+    finally:
+        conn.close()
+
+
+# ── 세션이 묻지 않고 올린다(이슈 #20092) ─────────────────────────────
+
+def _auto_setting(tmp_path, value):
+    """콘솔 site.toml 의 `[team]` 절에 `promote_without_asking` 을 적는다(`console_site` 가 쓴 마지막 절이 `[team]` 이다)."""
+    import sitecfg
+    site = tmp_path / "console-site.toml"
+    with open(site, "a", encoding="utf-8") as f:
+        f.write(f"promote_without_asking = {value}\n")
+    sitecfg.reset_for_tests()
+
+
+def test_session_promotes_without_asking_by_default(tmp_path, monkeypatch, srv, registry):
+    """설정을 안 적은 콘솔(기본 켬) — 세션의 `promote-ask` 가 결정 없이 곧바로 올리고 새 번호와 다음 명령을 낸다."""
+    conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    try:
+        before = len(tracker.unanswered_decisions(conn, iid))
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+        new = teampromote._sealed_id(conn, iid)
+        assert code == 200 and new is not None and new != iid, page
+        assert page.startswith(f"promoted #{iid} → #{new}"), page
+        assert f"commit-renumber {iid} {new}" in page and f"merge-request {new} " in page and "{wd_" not in page
+        assert len(tracker.unanswered_decisions(conn, iid)) == before                  # 결정은 서지 않았다
+        assert teampromote._open_ask(conn, iid) == ""                                     # 올리기 결정도 없다
+        texts = [r["text"] for r in tracker.logs(conn, new)]
+        assert any(t.startswith("[팀으로 올리기] 묻지 않고 올린다") for t in texts), texts   # 새 번호에 기록이 간다
+        posts = [e for e in events if e[0] == "post"]
+        assert posts and f"#{new}" in posts[0][1]                                      # 산 세션에도 새 번호 안내
+    finally:
+        conn.close()
+
+
+def test_setting_off_keeps_asking(tmp_path, monkeypatch, srv, registry):
+    """site 설정 `[team] promote_without_asking = false` 면 지금처럼 기다리는 결정을 올린다."""
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    _auto_setting(tmp_path, "false")
+    try:
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+        assert code == 200 and page.startswith(f"asked #{iid}."), page
+        assert teampromote._sealed_id(conn, iid) is None
+    finally:
+        conn.close()
+
+
+def test_secret_hit_asks_instead(tmp_path, monkeypatch, srv, registry):
+    """비밀값 패턴이 걸리면 묻지 않고 올리지 않는다 — 결정을 올리고 배경에 그 까닭을 싣는다. 홈 경로 같은 개인 값만
+    걸리면 그대로 올린다(걸린 수는 로그에)."""
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    try:
+        tracker.add_log(conn, iid, "토큰을 붙였다 ghp_" + "a" * 36)
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+        assert code == 200 and page.startswith(f"asked #{iid}."), page
+        assert teampromote._sealed_id(conn, iid) is None
+        did = _ask_did(conn, iid)
+        assert "비밀값" in tracker.get_decision(conn, did)["body"]
+    finally:
+        conn.close()
+
+
+def test_personal_value_hit_still_promotes(tmp_path, monkeypatch, srv, registry):
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    try:
+        tracker.add_log(conn, iid, f"경로는 {os.environ.get('HOME', '/' + 'home/someone')}/work 이다")
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+        new = teampromote._sealed_id(conn, iid)
+        assert code == 200 and new is not None, page
+        line = [r["text"] for r in tracker.logs(conn, new) if r["text"].startswith("[팀으로 올리기] 묻지 않고")]
+        assert line and "걸린 자리" in line[0] and "비밀값 0" in line[0], line
+        assert "걸린 자리 0," not in line[0], line                                     # 홈 경로가 실제로 걸렸다
+    finally:
+        conn.close()
+
+
+def test_cli_prints_promoted(tmp_path, monkeypatch, srv, registry, capsys):
+    cli = _load_cli("issue-promote-ask")
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    monkeypatch.setenv("WATCHDOG_TOKEN", TOKEN)
+    try:
+        with LiveConsole() as c:
+            monkeypatch.setenv("WATCHDOG_OPS", c.base)
+            monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ab12cd34-5678")
+            assert cli.main(["issue-promote-ask", str(iid)]) == 0
+        new = teampromote._sealed_id(conn, iid)
+        assert capsys.readouterr().out.startswith(f"promoted #{iid} → #{new}")
+    finally:
+        conn.close()
+
+
+def test_merge_refusal_says_no_asking():
+    """개인 번호 머지 거절 글 — 세션이 `issue-promote-ask` 로 묻지 않고 올린다는 것과 다음 명령을 안내한다."""
+    conn = tracker.connect()
+    try:
+        team_fixture.joined(conn)
+        conn.execute("INSERT INTO repo(key, label, github, base, enabled, team, created, updated)"
+                     " VALUES('edge', 'edge', 'org/edge', 'develop', 1, 1, ?, ?)", (NOW, NOW))
+        conn.commit()
+        iid = tracker.create(conn, "개인 일", size="S", tags="repo:edge")
+        why = teamsync.merge_refusal(conn, iid, "edge")
+        assert f"issue-promote-ask {iid}" in why and "묻지 않고" in why and "commit-renumber" in why
+    finally:
+        conn.close()
+
+
+def test_secret_in_report_or_file_asks(tmp_path, monkeypatch, srv, registry):
+    """미리 보기가 안 보는 리포트 본문·첨부 내용의 비밀값도 묻지 않고 올리기를 멈춘다(이슈 #20092 리뷰)."""
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    try:
+        issue_report.save(conn, iid, "출력", ("<html><body>토큰 ghp_" + "b" * 36 + "</body></html>").encode())
+        n, whole = teampromote.secret_count(conn, iid)
+        assert n == 1 and whole
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+        assert code == 200 and page.startswith(f"asked #{iid}."), page
+        assert teampromote._sealed_id(conn, iid) is None
+        other, _ = _piled(conn)
+        issue_file.save(conn, other, "env.txt", ("AKIA" + "A" * 16).encode())
+        assert teampromote.secret_count(conn, other)[0] == 1
+    finally:
+        conn.close()
+
+
+def test_secret_value_without_pattern_counts(tmp_path, monkeypatch, srv):
+    """패턴에 안 맞는 이 머신의 실제 비밀 값도 센다(`secret:value`)."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        tracker.add_log(conn, iid, "토큰 값은 plainteamtoken42 이다")
+        rules = teampromote._secret_rules(values=["plainteamtoken42"])
+        assert teampromote.secret_count(conn, iid, rules=rules) == (1, True)
+        assert teampromote.secret_count(conn, iid, rules=teampromote._secret_rules(values=[]))[0] == 0
+    finally:
+        conn.close()
+
+
+def test_broken_auto_promote_waits_then_sync_continues(tmp_path, monkeypatch, srv, registry, capsys):
+    """묻지 않고 올리다 서버에 닿지 않으면 503 과 「기다려라」, 줄은 `wait`·확인 `auto` — 산 세션이 묶여 있어도 다음
+    동기화 바퀴가 이어 올린다. 막힌 줄(`held`)에서는 다시 쳐도 보내지 않는다."""
+    conn, iid, _events = _ask_setup(tmp_path, monkeypatch, srv, asking=False)
+    real = teampromote._send_create
+    monkeypatch.setattr(teampromote, "_send_create",
+                        lambda *a, **k: (_ for _ in ()).throw(teampromote.TeamPromoteBroken("끊김", "net")))
+    try:
+        cli = _load_cli("issue-promote-ask")
+        monkeypatch.setenv("WATCHDOG_TOKEN", TOKEN)
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, iid)
+            assert code == 503 and page.startswith(f"waiting #{iid}"), page
+            line = conn.execute("SELECT state, confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+            assert tuple(line) == ("wait", "auto")
+            monkeypatch.setenv("WATCHDOG_OPS", c.base)
+            monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ab12cd34-5678")
+            assert cli.main(["issue-promote-ask", str(iid)]) == 1                # 올라갈 차례 — 다시 보내지 않는다
+            assert "올라갈 차례다" in capsys.readouterr().err
+        monkeypatch.setattr(teampromote, "_send_create", real)
+        monkeypatch.setattr(teampromote, "_registry", lambda: [dict(r) for r in LIVE_ROWS])
+        assert teampromote.auto_pending(conn) == 1                                   # 산 세션을 기다리지 않는다
+        assert teampromote._sealed_id(conn, iid) is not None
+        other, _ = _piled(conn)
+        with conn:
+            conn.execute("INSERT INTO team_pending(issue_id, at, op_id, body, state) VALUES(?, ?, 'x', '{}', 'held')",
+                         (other, NOW))
+        with LiveConsole() as c:
+            code, _h, page = _ask(c, other)
+        assert code == 400 and "막혀 있다" in page, page
     finally:
         conn.close()

@@ -3,12 +3,19 @@
 
     bin/issue-promote-ask <이슈번호>
 
-팀 레포 머지는 팀 이슈에만 달린다. 개인 번호에서 일한 세션이 머지 등록 전에 부른다. 콘솔이 미리 보기(함께 올라갈
-기록 수·개인 값과 고객사 이름이 걸린 자리)로 결정 글을 조립해 올린다 — 늘 기다리는 결정이다(기본값 없음). 사람이
+팀 레포 머지는 팀 이슈에만 달린다. 개인 번호에서 일한 세션이 머지 등록 전에 부른다 — 사람에게 묻지 말고 부른다.
+
+묻지 않고 올린다(이슈 #20092, 기본): 콘솔이 그 자리에서 팀 이슈로 올리고 `promoted #옛 → #새` 와 다음 명령 두 개
+(`commit-renumber <옛> <새>`, 새 번호로 `merge-request`)를 찍는다 — 그대로 이어 친다. 걸린 개인 값·고객사 이름 수는
+이슈 로그에 남는다. 서버에 닿지 않으면 올라갈 차례에 두고 rc 1 — 새 번호 알림이 올 때까지 머지 등록을 하지 않는다.
+
+결정으로 묻는 경우: site 설정 `[team] promote_without_asking = false` 이거나 비밀값(패턴·이 머신의 실제 값 —
+리포트 본문과 첨부 내용까지 훑는다)이 걸리면 미리 보기(함께
+올라갈 기록 수·걸린 자리)로 결정 글을 조립해 올린다(`asked #N.k`) — 늘 기다리는 결정이다(기본값 없음). 사람이
 화면에서 「팀 이슈로 올린다」를 고르면 콘솔이 그 자리에서 올리고, 이 세션은 새 번호 알림을 받는다. 그 뒤 명령에는
 새 번호를 쓴다. 세션이 그 결정에 답해도(`issue-answer`) 올라가지 않는다 — 사람이 화면에서 고른 답만 확인이다.
 
-올릴 수 없는 이슈(합류 안 함·이미 팀·팀 조건 없음·이미 올림·올라갈 차례·답을 기다리는 올리기 결정)면 결정을 올리지
+올릴 수 없는 이슈(합류 안 함·이미 팀·팀 조건 없음·이미 올림·올라갈 차례·답을 기다리는 올리기 결정)면 올리지도 묻지도
 않고 까닭을 찍고 rc 1 로 끝난다.
 
 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(헤더 X-Watchdog-Token), 주소는 `WATCHDOG_OPS`
@@ -39,10 +46,13 @@ def main(argv):
     base = base.rstrip("/")
     try:
         with cli_request("issue-promote-ask", f"/issues/{n}/promote-ask", data={"token": token}, method="POST",
-                         timeout=60, resolved=(token, base)) as resp:
+                         timeout=600, resolved=(token, base)) as resp:
             print(resp.read().decode("utf-8", "replace").strip())
         return 0
     except urllib.error.HTTPError as e:
+        if e.code == 503:                               # 묻지 않고 올리다 끊겼다 — 콘솔 글이 무엇을 할지 말한다
+            print(e.read().decode("utf-8", "replace").strip(), file=sys.stderr)
+            return 1
         print(f"올리기 결정을 올리지 않았다 {e.code}: {e.read().decode('utf-8', 'replace').strip()[:300]}",
               file=sys.stderr)
         return 1

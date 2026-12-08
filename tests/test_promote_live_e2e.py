@@ -18,7 +18,7 @@ import teamsync
 import tracker
 from helpers import LiveConsole
 from team_server import ServerProc
-from test_teampromote import TOKEN, _ask_did, _console, _piled, _srv_count
+from test_teampromote import TOKEN, _ask_did, _auto_setting, _console, _piled, _srv_count
 
 SID = "sid-e2e-1"
 BG = "b1"
@@ -115,6 +115,7 @@ def _form(**kw):
 def test_promote_live_end_to_end(tmp_path, monkeypatch, srv, sock):
     import console
     conn = _console(tmp_path, monkeypatch, srv)
+    _auto_setting(tmp_path, "false")                     # 결정 길을 잰다(묻지 않고 올리기는 test_teampromote 몫, 이슈 #20092)
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     try:
         # 세션 등록부 대역 — 이 프로세스가 산 세션이다(pid), 소켓은 위 대역

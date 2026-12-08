@@ -167,6 +167,9 @@ id_ceiling = 0
 # [team]
 # url = "https://team.example.com/watchdog"     # 적으면 메뉴 「바로가기」에 「팀 서버 관리」가 선다
 # token_file = "~/.watchdog/team-token"
+# 팀 레포 머지 때 세션이 `issue-promote-ask` 를 부르면 사람에게 묻지 않고 곧바로 팀 이슈로 올린다(이슈 #20092). 빼면 켬이다.
+# 비밀값 패턴이 걸린 이슈는 켜져 있어도 결정으로 묻는다. false 면 늘 사람 확인 결정을 올린다.
+# promote_without_asking = true
 
 [field]
 # 기술지원 시작(이슈 #2022 — `/field`·`watchdog field-start`)이 만드는 이슈에 `기술지원` 태그 말고 더 붙일 태그(쉼표 목록).

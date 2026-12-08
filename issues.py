@@ -10627,7 +10627,11 @@ def handle_promote_ask(iid, form):
     결정 글은 `teampromote.ask_text` 가 조립한다(기다리는 결정, 기본값 없음). 올릴 수 없는 이슈면 결정 없이 400 과
     까닭. 올리면 `[결정 필요]` 로그 → 결정 행 → 올리기 결정 표시(`promote_ask`) → 폰 알림(`handle_log` 와 같은 함수).
     사람이 화면에서 「팀 이슈로 올린다」를 고르면 답 요청 안에서 올린다(`teampromote.promote_on_answer`). 토큰은 console
-    라우팅 몫. 본문은 평문이다 — CLI 가 그대로 찍는다."""
+    라우팅 몫. 본문은 평문이다 — CLI 가 그대로 찍는다.
+
+    묻지 않고 올리기(이슈 #20092): site 설정 `[team] promote_without_asking`(기본 켬)이 켜져 있고 비밀값 패턴이 안
+    걸렸으면 결정 없이 그 자리에서 올리고 `promoted #옛 → #새` 와 다음 명령을 낸다(`teampromote.promote_auto`). 설정이
+    꺼졌거나 비밀값이 걸렸으면 위처럼 결정을 올린다 — 비밀값 까닭은 결정 배경 첫 줄이다."""
     import teampromote   # 늦은 import — teampromote 는 동기화 모듈을 싣는다
     try:
         conn = tracker.connect()
@@ -10635,7 +10639,14 @@ def handle_promote_ask(iid, form):
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, "없는 이슈다", ""
-            text, why = teampromote.ask_text(conn, iid)
+            why = teampromote.ask_refusal(conn, iid)
+            if why:
+                return 400, f"올리기 결정을 올리지 않았다 — {why}", ""
+            go, note = teampromote.auto_check(conn, iid)
+            if go:
+                new_id, out = teampromote.promote_auto(conn, iid, note)
+                return (200 if new_id is not None else 503), out, ""
+            text, why = teampromote.ask_text(conn, iid, why_ask=note)
             if why:
                 return 400, f"올리기 결정을 올리지 않았다 — {why}", ""
             lid = tracker.add_log(conn, iid, text)
