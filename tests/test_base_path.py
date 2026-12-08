@@ -673,11 +673,13 @@ def _plain_console(monkeypatch):
 # 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2331 게이트 red 수리).
 # #20060 판 3(되살아난 그림이 선 뒤 다시 받기 — 셸 스크립트 fresh.js, `/issues` 의 인라인 decide.js)가 세 화면을 다시 찍었는데 골든을 안
 # 고쳤다 — 두 파일만 844c849~1 것으로 되돌리면 main(e8bfac4)과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2333 게이트 red 수리).
+# #20012(폰 검색 창 탭 줄 — web/shell.css, 셸 스크립트 searchwin.js)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — 두 파일만
+# main(c318d03) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2346 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "0c82e7e91405e7dc1c11592cc2d390e6898e8db7110016ba1cec8fe857501c72"),
-    "/issues": (200, "57c8d92ac1bd6f2e07bcfecf85c1f69cbcb6bbb4be6203d3587b2fe30ee7dbb9"),
-    "/settings": (200, "c4e3582e212e47fb6307fd8983bf6aac5f86467ff43e88d1e5bd1f584fb60b97"),
+    "/": (200, "745c61ecebb9effca53f77702141f1cdb545ee4eb7639eb0b09e7015324d130b"),
+    "/issues": (200, "8ebf49044c939e8387c05cf58075898dfd842bebb7c197de6ba32b6d20ddfd29"),
+    "/settings": (200, "60e97fcc2a99785fa56d29bc832475dfe8b35186da1062d9ff5b743c64998864"),
 }
 
 

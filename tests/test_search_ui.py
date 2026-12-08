@@ -230,6 +230,19 @@ def test_phone_layer_back_closes():
     assert "height:48px" in css_rule(ui.CSS, ".sw.sw-phone .sw-row")
 
 
+def test_phone_filter_button_outside_tab_scroller():
+    """이슈 #20012 — 폰 「거르기」는 탭 스크롤 칸 밖 도구 줄 단추 하나다. 칸 안 붙박이(sticky)로 되돌리면 390 에서 「본문」 뒤 탭을
+    덮고 칸 안쪽 여백으로 뒤 글자가 「-」 조각으로 비친다. 넘치는 탭 줄은 가장자리를 흐리고 고른 탭을 보이게 민다."""
+    win = _web("searchwin.js")
+    assert "sw-tflt" not in win and "sw-tflt" not in ui.CSS
+    assert "position:sticky" not in css_rule(ui.CSS, ".sw.sw-phone .sw-bar>.sw-flt")
+    assert ".sw.sw-phone .sw-bar>.sw-tbtn:not(.sw-flt){display:none}" in ui.CSS
+    assert "mask-image" in css_rule(ui.CSS, ".sw-tabs.sw-more-r")
+    # 탭 밀기는 도구 줄 칸(경로·사본까지)을 숨긴 뒤 — 앞에서 재면 첫 그림의 탭 칸 폭이 86px 로 재져 「화면 안」 이 밀려 나간다
+    r = win[win.index("P.render = function"):]
+    assert r.index("this.tabIntoView(tab)") > r.index("pbox.hidden = phone")
+
+
 def test_streaming_request_aborts_and_carries_gen():
     """결정 35 — 글쇠마다 앞 fetch 를 AbortController 로 끊고 바로 보낸다(디바운스 없음). cid·gen 을 싣고 늦은 옛 gen
     조각은 버린다. 창 10초·페이지 30초(결정 41). `/code` 의 `#codeq` 150ms 경로는 건드리지 않는다."""

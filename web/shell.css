@@ -4820,6 +4820,11 @@ html.sw-open{overflow:hidden}
 .sw-bar{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px 0 4px;border-bottom:1px solid var(--border);flex:none}
 .sw-tabs{display:flex;align-items:stretch;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;height:32px}
 .sw-tabs::-webkit-scrollbar{display:none}
+/* 넘치는 쪽 가장자리 흐림(이슈 #20012) — 마스크는 색의 알파만 본다. 불투명 아무 색이면 되니 색 값 대신 currentColor */
+.sw-tabs.sw-more-r{-webkit-mask-image:linear-gradient(to right,currentColor calc(100% - 32px),transparent);mask-image:linear-gradient(to right,currentColor calc(100% - 32px),transparent)}
+.sw-tabs.sw-more-l{-webkit-mask-image:linear-gradient(to right,transparent,currentColor 32px);mask-image:linear-gradient(to right,transparent,currentColor 32px)}
+.sw-tabs.sw-more-l.sw-more-r{-webkit-mask-image:linear-gradient(to right,transparent,currentColor 32px,currentColor calc(100% - 32px),transparent);
+  mask-image:linear-gradient(to right,transparent,currentColor 32px,currentColor calc(100% - 32px),transparent)}
 .sw-tab{border:0;background:transparent;height:32px;padding:0 12px;font-family:inherit;font-size:14px;color:var(--muted);cursor:pointer;
   white-space:nowrap;border-bottom:2px solid transparent;flex:none;border-radius:0}
 .sw-tab:hover{color:var(--text)}
@@ -4954,9 +4959,10 @@ html.sw-open{overflow:hidden}
 .sw.sw-phone .sw-bar{height:48px;padding:0}
 .sw.sw-phone .sw-tabs{height:48px;padding:0 4px}
 .sw.sw-phone .sw-tab{height:48px;min-width:44px}
-.sw.sw-phone .sw-tflt{display:inline-flex;align-items:center;gap:4px;color:var(--muted);
-  position:sticky;right:0;background:var(--surface);border-left:1px solid var(--border);padding:0 12px}
-.sw.sw-phone .sw-bar .sw-opt,.sw.sw-phone .sw-bar>.sw-tbtn{display:none}
+/* 폰 「거르기」 — 탭 스크롤 칸 밖 도구 줄 단추(이슈 #20012). 칸 안 붙박이였을 때는 「본문」 뒤 탭을 덮고 칸 안쪽 여백으로 뒤 글자가
+   「-」 조각으로 비쳤다. 탭 줄은 제 칸 안에서만 밀리고, 넘치는 쪽 가장자리를 흐린다(.sw-more-l·r, searchwin.js tabEdges) */
+.sw.sw-phone .sw-bar>.sw-flt{height:48px;padding:0 12px;border:0;border-left:1px solid var(--border);border-radius:0;font-size:14px}
+.sw.sw-phone .sw-bar .sw-opt,.sw.sw-phone .sw-bar>.sw-tbtn:not(.sw-flt){display:none}
 .sw.sw-phone .sw-prev{display:none}
 .sw.sw-phone .sw-list{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .sw.sw-phone .sw-row{height:48px;padding:0 0 0 12px}

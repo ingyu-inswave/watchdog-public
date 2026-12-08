@@ -198,6 +198,8 @@
     });
     this.pathIn.addEventListener('focus', function(){ me.pathFocusMark(true); });
     this.pathIn.addEventListener('blur', function(){ me.pathFocusMark(false); });
+    var tb = r.querySelector('.sw-tabs');
+    tb.addEventListener('scroll', function(){ tabEdges(tb); }, {passive: true});
     this.inp.addEventListener('keydown', function(e){ me.key(e); });
     this.list.addEventListener('mousedown', function(e){ if (!isPhone() && e.target.closest('.sw-row')) e.preventDefault(); });
     r.addEventListener('click', function(e){ me.click(e); });
@@ -208,6 +210,26 @@
       if (f) me.setFilt(f, t.checked);
     });
     this.gestures();
+  };
+
+  /* 탭 줄이 넘칠 때(폰 390 에서 아홉 탭 ≈ 600px, 이슈 #20012) — 더 밀 쪽 가장자리를 흐리게 해 「밀 수 있다」를 보인다 */
+  function tabEdges(tb){
+    var x = tb.scrollLeft, over = tb.scrollWidth - tb.clientWidth;
+    tb.classList.toggle('sw-more-l', over > 1 && x > 1);
+    tb.classList.toggle('sw-more-r', over > 1 && x < over - 1);
+  }
+  /* 고른 탭이 바뀌었으면 그 탭이 흐린 가장자리 밖에 온전히 보이게 민다. 같은 탭으로 다시 그릴 때는 손대지 않는다 —
+     사람이 밀어 둔 자리를 결과가 올 때마다 되돌리지 않는다 */
+  P.tabIntoView = function(tab){
+    var tb = this.root.querySelector('.sw-tabs'), cur = tb.querySelector('.sw-tab[aria-selected=true]'), tr = tb.getBoundingClientRect();
+    if (!tr.width) return;                                 /* 닫힌 창 — 다음에 보일 때 민다 */
+    if (cur && tab !== this.tabSeen && tb.scrollWidth > tb.clientWidth + 1){
+      var cr = cur.getBoundingClientRect(), pad = 32;
+      if (cr.left < tr.left + pad) tb.scrollLeft -= tr.left + pad - cr.left;
+      else if (cr.right > tr.right - pad) tb.scrollLeft += cr.right - (tr.right - pad);
+    }
+    this.tabSeen = tab;
+    tabEdges(tb);
   };
 
   P.click = function(e){
@@ -769,14 +791,14 @@
       return '<button class="sw-tab" role="tab" type="button" data-tab="' + t + '" aria-selected="' + (t === tab) + '" tabindex="-1">' + esc(tabWord(t)) +
         (t === 'page' && pfq && pfN != null ? '<span class="sw-tn">' + pfN + '</span>' : '') + '</button>';
     }).join('');
-    if (phone) tabs += '<button class="sw-tab sw-tflt" type="button" data-act="filters" tabindex="-1">' + icon('filter_list') + '거르기</button>';
+    /* 폰의 「거르기」는 탭 줄 밖 도구 줄 단추(.sw-flt) 하나다 — 탭 스크롤 칸 안에 붙박이로 얹으면 뒤 탭을 덮고 끝에 조각이 비친다(#20012) */
     r.querySelector('.sw-tabs').innerHTML = tabs;
     r.querySelector('[data-act=inc]').checked = st.inc;
     var wide = r.getBoundingClientRect().width >= 1100, showPrev = st.prev && !phone && wide;
     /* 미리보기가 꺼지는 폭 — 자리 칩 행에 ⋯ 를 보이고 누르면 폰과 같은 시트(자리 목록 포함, #1722 B44) */
     r.classList.toggle('sw-narrow', !phone && !wide);
     var pvb = r.querySelector('.sw-pvb');
-    r.querySelector('.sw-flt').setAttribute('aria-pressed', String(!!st.filters));
+    r.querySelector('.sw-flt').setAttribute('aria-pressed', String(!!st.filters && !phone));   /* 폰은 시트를 여는 단추라 눌림이 없다 */
     /* 본문 손잡이는 「화면 안」에도 같은 뜻으로 건다(2.3 Q5) */
     var isBody = tab === 'body' || tab === 'page', bo = st.bo;
     r.querySelector('.sw-bo').hidden = !isBody;
@@ -793,6 +815,7 @@
     var fl = r.querySelector('.sw-filters');
     fl.hidden = !st.filters || phone;
     if (!fl.hidden) fl.innerHTML = this.filtersHTML();
+    this.tabIntoView(tab);                                 /* 도구 줄 칸(경로·사본까지)을 숨긴 뒤라야 탭 칸 폭이 맞다 */
 
     /* 안내 줄(결정 14·49) — 이름 조각의 note. 경로 알림 줄(이슈 #1720 D8)이 맨 위다 */
     var notes = '', nc = v.contrib.name, note = nc && nc.note, pn = st.q.trim() && this.pathOn(tab) ? S.pathNotice(tab, S.pathInfo(v)) : null;
