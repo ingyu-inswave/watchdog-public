@@ -16,6 +16,7 @@ import threading
 import urllib.parse
 from dataclasses import dataclass
 
+import config
 import people
 import tracker
 
@@ -128,6 +129,13 @@ def clear():
     _REQ.principal = None
     _REQ.resolver = None
     _REQ.caller = ""
+    _REQ.token = None
+
+
+def bind_page_token(token):
+    """이 스레드가 그리는 화면의 쓰기 토큰을 덮는다 — 미리 짓기(`console.render_target`, 이슈 #20060 판 3)가 콘솔이 잰
+    값을 심는다. `None` 이면 덮지 않는다(공유 토큰 원천을 읽는다). 검사(`form_ok`·`header_ok`)는 이 값을 보지 않는다."""
+    _REQ.token = token
 
 
 def current():
@@ -161,8 +169,13 @@ def acting_user():
 
 
 def page_token():
-    """화면이 폼·fetch 에 싣는 쓰기 토큰 — 공유 토큰."""
-    return _shared_token()
+    """화면이 폼·fetch 에 싣는 쓰기 토큰 — 공유 토큰. 이 스레드에 심은 값(`bind_page_token`)이 있으면 그것이다.
+    표로 온 사외 요청(쿠키 없이 표만 든 요청, 이슈 #20059)에는 빈 값이다 — 그 응답은 CORS `*` 로 나가 표를 가진 누구나
+    읽는다. 격리 머리 없는 응답은 `console.Handler._send_bytes` 가 따로 접는다."""
+    if config.request_ticket():
+        return ""
+    t = getattr(_REQ, "token", None)
+    return _shared_token() if t is None else t
 
 
 def form_ok(provided):

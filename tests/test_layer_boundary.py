@@ -164,6 +164,8 @@ CORE_MODULES = frozenset({
     "now_model", "now_view",             # 첫 화면 「지금」 행 모델과 그림(#1214)
     "next_action", "next_view",          # 다음 할 일 판정·열람 기록과 그림(#1327)
     "delegate_model", "delegate_view",   # 맡길 거리 모델과 그림(#1228)
+    "prebuild",                          # 미리 짓기 저장소·판정·짓기 프로세스 관리(#20060 판 3)
+    "prebuild_worker",                   # 미리 짓기 프로세스 — 파이프로 받아 대상 화면을 읽기 전용으로 그린다(#20060 판 3)
     # 핵심 — 배치 엔진
     "batch",
     # 핵심 — 코드 뷰어
@@ -194,6 +196,7 @@ CORE_MODULES = frozenset({
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
     "relayproto",                        # 사외 길 중계 규약 — 서버 허브와 콘솔 나가는 연결이 함께 쓴다(#2294 판 F 3.2)
     "relay_client",                      # 사외 길 콘솔 쪽 나가는 연결 — 서버가 보낸 브라우저 요청을 프로세스 안 핸들러로(#2294 판 F 3.7)
+    "isolate",                           # 격리 머리 한 벌(CSP·CORS) — 사외 `/screen/`·`/show/` 가 같이 쓴다(#20059)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
     "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)

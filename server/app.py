@@ -131,7 +131,7 @@ class Route:
     slot: bool = False          # 판 F 자리(`RESERVED` 아래)에 서는 행 — 이 행만 그 아래 패턴을 쓴다
 
     def __post_init__(self):
-        if self.method not in ("GET", "POST"):
+        if self.method not in ("GET", "POST", "OPTIONS"):     # OPTIONS 는 사외 길 표 주소의 확인 요청 행(이슈 #20059)
             raise ValueError(f"method: {self.method!r}")
         if not (isinstance(self.pattern, str) and self.pattern.startswith("/")):
             raise ValueError(f"pattern: {self.pattern!r}")
@@ -214,10 +214,16 @@ def app_path(path, base):
 
 def log_path(path, base=""):
     """서버 stderr 로그에 적을 경로 — `/c/` 아래(사람 콘솔 넘기기)는 `/c/<아이디>/<첫 마디>` 까지만 적는다. 둘째 마디 뒤에는
-    승인 화면 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294)."""
+    승인 화면 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294).
+    표 주소(`/c/<아이디>/~<표>/…`)는 표를 지우고 그 뒤 첫 마디를 적는다 — `/c/<아이디>/~/<첫 마디>`(이슈 #20059)."""
     p = app_path(path, base)
     if p.startswith("/c/"):
-        return path[:len(path) - len(p)] + "/".join(p.split("/", 4)[:4])
+        parts = p.split("/", 5)
+        if len(parts) > 3 and parts[3].startswith("~"):
+            shown = "/".join(parts[:3] + ["~"] + parts[4:5])
+        else:
+            shown = "/".join(parts[:4])
+        return path[:len(path) - len(p)] + shown
     return path
 
 
@@ -321,6 +327,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._dispatch("POST")
+
+    def do_OPTIONS(self):
+        self._dispatch("OPTIONS")                # 행이 없는 경로면 다른 메서드처럼 404
 
 
 def make_server(host=None, port=None, router=None, base=None):

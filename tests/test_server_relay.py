@@ -613,7 +613,7 @@ def test_slot_route_rules():
 def test_default_routes_have_the_connect_and_gate_rows():
     rows = [r for r in app.default_routes().routes() if r.slot]
     assert sorted((r.method, r.pattern, r.raw) for r in rows) == [
-        ("GET", "/c/", True), ("GET", "/relay/v1/connect", True), ("POST", "/c/", True)]
+        ("GET", "/c/", True), ("GET", "/relay/v1/connect", True), ("OPTIONS", "/c/", True), ("POST", "/c/", True)]
 
 
 @pytest.mark.parametrize("first", ["conntoken", "webauth", "people_srv", "relay", "portal", "app"])
@@ -1232,7 +1232,7 @@ def test_relay_log_line_has_no_query(run):
 def test_gate_unexpected_error_is_503_not_a_dropped_socket(run, monkeypatch):
     def boom(headers):
         raise RuntimeError("boom")
-    monkeypatch.setattr(relay.webauth, "session_user", boom)
+    monkeypatch.setattr(relay.webauth, "session_ident", boom)
     b = _browse(run, "/c/alice/x")
     assert b.status == 503
     b.close()
@@ -1322,3 +1322,447 @@ def test_browser_gone_high_fd_is_not_a_false_gone():
             os.close(high)
         a.close()
         b.close()
+
+
+# ══ #20059 판 1 — 표 장부가 죽는 자리 ════════════════════════════════
+
+def _ticket_of(client, user, prefix="/c/alice/~"):
+    """클라이언트 쿠키의 세션 해시로 표를 낸다."""
+    from server import relayticket, webauth
+    ident = webauth.session_ident({"Cookie": client.cookie})
+    assert ident is not None and ident[0] == user
+    return relayticket.BOOK.issue(ident[2], user, ident[1], prefix, time.time())
+
+
+def _alive(t):
+    from server import relayticket
+    return relayticket.BOOK.get(t.value, time.time()) is not None
+
+
+def test_ticket_hooks_drop(run):
+    from server import relayticket, webauth
+    r = run
+    a1, a2 = r.login(r.alice), r.login(r.alice)
+    t1, t2 = _ticket_of(a1, r.alice), _ticket_of(a2, r.alice)
+    assert t1.value != t2.value and _alive(t1) and _alive(t2)
+    # 로그아웃 — 그 쿠키 세션의 표만 죽는다
+    cookie = a1.cookie.split("=", 1)[1]
+    assert webauth.session_alive(webauth._hash(cookie)) is True
+    webauth.logout(r.conn, cookie)
+    assert not _alive(t1) and _alive(t2)
+    assert webauth.session_alive(webauth._hash(cookie)) is False
+    # 사람 꺼짐
+    relay.on_person_off(r.alice)
+    assert not _alive(t2)
+    # 허용 행을 지우는 길
+    r.grant(r.alice, r.tid_a)
+    t3 = _ticket_of(a2, r.alice)
+    assert relay.revoke_grant(r.conn, r.alice) is True and not _alive(t3)
+    # 허용 토큰 폐기
+    r.grant(r.alice, r.tid_a)
+    t4 = _ticket_of(a2, r.alice)
+    relay.on_token_revoked(r.tid_a)
+    assert not _alive(t4)
+    # 스위치 꺼짐 — 모든 사람의 표
+    t5, tb = _ticket_of(a2, r.alice), _ticket_of(r.login(r.bob), r.bob, "/c/bob/~")
+    r.set_enabled(False)
+    relay.on_setting_saved(relay.ENABLED_KEY)
+    assert not _alive(t5) and not _alive(tb)
+    assert relayticket.BOOK.get(t5.value, 0) is None
+
+
+def test_ticket_grant_other_token_drops_but_same_token_keeps(run):
+    r = run
+    a = r.login(r.alice)
+    r.grant(r.alice, r.tid_a)
+    t = _ticket_of(a, r.alice)
+    assert r.grant(r.alice, r.tid_a) is False and _alive(t)  # 바뀐 게 없으면 산다
+    tid2, _ = conntoken.issue(r.conn, r.alice, "노트북")
+    assert r.grant(r.alice, tid2) is True and not _alive(t)
+
+
+# ══ #20059 판 1 — 문지기가 격리 경로에 표를 내고 표로 온 요청을 넘긴다 ════════════════
+
+_ISO = "/code/r/m/preview/"
+_NAV = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
+_SUB = [("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "style")]
+
+
+def _issue_by_nav(r, user="alice", path=None):
+    """로그인한 브라우저가 격리 경로로 이동 → 문지기가 내준 표 값."""
+    login = "alice" if user == "alice" else "bob"
+    b = _browse(r, path or f"/c/{login}{_ISO}i.html", user=user, headers=_NAV)
+    assert b.status == 302, b.status
+    loc = b.header("Location")
+    b.close()
+    m = re.fullmatch(rf"/c/{login}/~([0-9a-f]{{32}}){re.escape(_ISO)}i\.html", loc)
+    assert m, loc
+    return m.group(1)
+
+
+def test_isolated_navigation_redirects_to_ticket(run):
+    c = _open(run, _ok())
+    b = _browse(run, f"/c/alice{_ISO}i.html", headers=_NAV)
+    assert b.status == 302
+    assert re.fullmatch(rf"/c/alice/~[0-9a-f]{{32}}{re.escape(_ISO)}i\.html", b.header("Location"))
+    assert b.header("Cache-Control") == "no-store"
+    assert b.read_all() == b""
+    b.close()
+    b = _browse(run, f"/c/alice{_ISO}i.html?x=1", headers=_NAV)           # 질의는 표 주소 뒤에 그대로
+    assert b.status == 302 and b.header("Location").endswith(f"{_ISO}i.html?x=1")
+    b.close()
+    assert c.frames_of(relayproto.REQ) == []                               # 이동 둘은 콘솔에 닿지 않았다
+    b = _browse(run, f"/c/alice{_ISO}a.css", headers=_SUB)                 # 이동이 아니면 표 없이 지금처럼 넘긴다
+    assert (b.status, b.read_all()) == (200, b"ok")
+    b.close()
+    assert len(c.frames_of(relayproto.REQ)) == 1
+
+
+def test_ticket_subresource_without_cookie_is_forwarded(run):
+    from server import relayticket
+    seen = []
+
+    def fn(c, sid, req):
+        seen.append((req, c.verifies(sid, req)))
+        c.respond(sid, 200, [("Content-Length", "2")], b"ok")
+    _open(run, fn)
+    t = _issue_by_nav(run)
+    b = _browse(run, f"/c/alice/~{t}{_ISO}a.css?v=2", cookie=False, site="cross-site",
+                headers=_SUB + [("X-Watchdog-Relay-Viewer", "forged"), ("X-Watchdog-Relay-Ticket", "forged")])
+    assert (b.status, b.read_all()) == (200, b"ok")
+    b.close()
+    (req, verified), = seen
+    assert verified is True
+    assert req["target"] == f"{_ISO}a.css?v=2"
+    assert (req["user_id"], req["login"], req["prefix"]) == (run.alice, "alice", "/c/alice")
+    ticket = relayticket.BOOK.get(t, time.time())
+    got = [[k, v] for k, v in req["headers"] if k.lower().startswith("x-watchdog-relay-")]
+    assert got == [[relayproto.H_TICKET, t], [relayproto.H_VIEWER, ticket.viewer]]   # 브라우저가 실은 가짜는 지워졌다
+    assert not {k.lower() for k, _ in req["headers"]} & {"cookie"}
+
+
+def test_ticket_rejects(run, monkeypatch):
+    from server import relayticket
+    c = _open(run, _ok())
+    t = _issue_by_nav(run)
+    tb = _issue_by_nav(run, user="bob")
+    sub = dict(cookie=False, site="cross-site", headers=_SUB)
+    for path in (f"/c/alice/~{'0' * 32}{_ISO}a.css",                       # 낡은(없는) 표
+                 f"/c/alice/~{tb}{_ISO}a.css",                               # bob 의 표를 alice 주소로
+                 f"/c/alice/~{t}{_ISO}../../issues",                         # 앞부분 밖
+                 f"/c/alice/~{t}{_ISO}%2e%2e/%2e%2e/issues",
+                 f"/c/alice/~{t}/code/r/m/other/a.css"):                     # 다른 앞부분
+        b = _browse(run, path, **sub)
+        assert b.status == 404, path
+        b.close()
+    b = _browse(run, f"/c/alice/~{t}{_ISO}a.css", method="POST", cookie=False, site="cross-site",
+                headers=[("Content-Length", "0")])                           # `/code/` 앞부분의 POST
+    assert b.status == 405
+    b.close()
+    # 60초가 지난 표는 세션이 살았나 다시 본다 — 죽었으면 그 세션의 표를 버리고 404
+    relayticket.BOOK.get(t, time.time()).checked = time.time() - 61
+    monkeypatch.setattr(relay.webauth, "session_alive", lambda h: False)
+    b = _browse(run, f"/c/alice/~{t}{_ISO}a.css", **sub)
+    assert b.status == 404
+    b.close()
+    assert relayticket.BOOK.get(t, time.time()) is None
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_ticket_post_allowed_only_under_show(run):
+    seen = []
+    _open(run, lambda c, sid, req: (seen.append(req["target"]), c.respond(sid, 204)))
+    b = _browse(run, "/c/alice/show/k1/i.html", headers=_NAV)
+    loc = b.header("Location")
+    b.close()
+    t = re.fullmatch(r"/c/alice/~([0-9a-f]{32})/show/k1/i\.html", loc).group(1)
+    b = _browse(run, f"/c/alice/~{t}/show/k1/act", method="POST", cookie=False, site="cross-site",
+                headers=[("Content-Length", "0"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")])
+    assert b.status == 204
+    b.close()
+    assert seen == ["/show/k1/act"]
+
+
+def test_ticket_top_document_needs_login(run):
+    c = _open(run, _ok())
+    t = _issue_by_nav(run)
+    doc = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+    b = _browse(run, f"/c/alice/~{t}{_ISO}i.html?q=1", cookie=False, site="none", headers=doc)
+    assert b.status == 302
+    assert b.header("Location").startswith("/login?next=")
+    assert t not in b.header("Location")                                     # 표를 로그인 주소에 싣지 않는다
+    b.close()
+    b = _browse(run, f"/c/alice/~{t}{_ISO}i.html", user="bob", headers=doc)  # 남의 세션
+    assert b.status == 404
+    b.close()
+    assert c.frames_of(relayproto.REQ) == []
+    b = _browse(run, f"/c/alice/~{t}{_ISO}i.html", headers=doc)              # alice 의 다른 세션 → 그 세션의 새 표
+    assert b.status == 302
+    m = re.fullmatch(rf"/c/alice/~([0-9a-f]{{32}}){re.escape(_ISO)}i\.html", b.header("Location"))
+    assert m and m.group(1) != t
+    b.close()
+    b = _browse(run, f"/c/alice/~{'0' * 32}{_ISO}i.html", headers=doc)       # 낡은 표 + 로그인한 최상위 문서 → 새 표
+    assert b.status == 302 and re.fullmatch(rf"/c/alice/~[0-9a-f]{{32}}{re.escape(_ISO)}i\.html",
+                                            b.header("Location"))
+    b.close()
+    b = _browse(run, f"/c/alice/~{'0' * 32}{_ISO}i.html", cookie=False, headers=doc)   # 로그인 없으면 404
+    assert b.status == 404
+    b.close()
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_ticket_without_fetch_dest_is_treated_as_document(run):   # 리뷰 초점 1 — Sec-Fetch-* 를 안 싣는 브라우저
+    c = _open(run, _ok())
+    t = _issue_by_nav(run)
+    for dest in (None, ""):
+        h = [] if dest is None else [("Sec-Fetch-Dest", dest)]
+        b = _browse(run, f"/c/alice/~{t}{_ISO}i.html", cookie=False, site=None, headers=h)
+        assert b.status == 302, dest
+        assert b.header("Location").startswith("/login?next=")
+        b.close()
+    b = _browse(run, f"/c/alice/~{t}{_ISO}i.html", user="bob", site=None)   # 남의 세션이면 404
+    assert b.status == 404
+    b.close()
+    assert c.frames_of(relayproto.REQ) == []
+
+
+def test_ticket_top_document_same_session_is_forwarded(run):
+    c = _open(run, _ok())
+    cl = run.login(run.alice)
+    b = Raw(run.port, "GET", f"/c/alice{_ISO}i.html",
+            [("Sec-Fetch-Site", "none"), ("Cookie", cl.cookie)] + [("Sec-Fetch-Mode", "navigate"),
+                                                                   ("Sec-Fetch-Dest", "document")])
+    loc = b.header("Location")
+    b.close()
+    b = Raw(run.port, "GET", loc, [("Sec-Fetch-Site", "none"), ("Cookie", cl.cookie),
+                                   ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")])
+    assert (b.status, b.read_all()) == (200, b"ok")
+    b.close()
+    assert len(c.frames_of(relayproto.REQ)) == 1
+
+
+def test_browser_ticket_headers_are_stripped(run):
+    seen = []
+
+    def fn(c, sid, req):
+        seen.append(req["headers"])
+        c.respond(sid, 204)
+    _open(run, fn)
+    b = _browse(run, "/c/alice/x", headers=[("X-Watchdog-Relay-Ticket", "forged"),
+                                            ("X-Watchdog-Relay-Viewer", "forged")])
+    b.read_all()
+    b.close()
+    (h,) = seen
+    assert not [k for k, _ in h if k.lower().startswith("x-watchdog-relay-")]
+
+
+@pytest.mark.parametrize("path,shown", [
+    ("/c/alice/~" + "a" * 32 + "/code/r/m/preview/a.css", "/c/alice/~/code"),
+    ("/c/alice/~" + "a" * 32, "/c/alice/~"),
+    ("/c/alice/~" + "a" * 32 + "/", "/c/alice/~/"),
+])
+def test_log_path_hides_the_ticket(path, shown):
+    assert app.log_path(path) == shown
+    assert app.log_path("/watchdog" + path, "/watchdog") == "/watchdog" + shown
+
+
+def test_ticket_not_in_logs(run, capsys):
+    _open(run, _ok())
+    t = _issue_by_nav(run)
+    b = _browse(run, f"/c/alice/~{t}{_ISO}a.css", cookie=False, site="cross-site", headers=_SUB)
+    assert b.status == 200
+    b.read_all()
+    b.close()
+
+    def lines():
+        try:
+            return [ln for ln in open(relay.log_path(), encoding="utf-8").read().splitlines() if " req " in ln]
+        except OSError:
+            return []
+    assert wait_until(lines)
+    assert t not in "\n".join(lines())
+    assert lines()[-1].split(" req ", 1)[1].startswith("GET /code ")
+    seen = []
+
+    def logged():
+        seen.append(capsys.readouterr().err)
+        return "GET /c/alice/~/code -> raw" in "".join(seen)
+    assert wait_until(logged, 5)
+    assert t not in "".join(seen)
+    assert t not in app.log_path(f"/c/alice/~{t}{_ISO}a.css")
+
+
+# ══ #20059 판 1 — 표 주소의 확인 요청(OPTIONS)과 동시 24 상한 ════════════════
+
+def _preflight(r, path, method="GET", req_headers="content-type", origin="null"):
+    h = [("Origin", origin), ("Access-Control-Request-Method", method)]
+    if req_headers is not None:
+        h.append(("Access-Control-Request-Headers", req_headers))
+    return Raw(r.port, "OPTIONS", path, h)
+
+
+def test_options_route_row_is_accepted():
+    h = lambda handler, req: None  # noqa: E731
+    app.Route("OPTIONS", "/c/", h, prefix=True, raw=True, slot=True)      # ValueError 가 아니다
+    with pytest.raises(ValueError):
+        app.Route("PUT", "/c/", h, prefix=True, raw=True, slot=True)
+
+
+def test_options_preflight_for_ticket(run):
+    c = _open(run, _ok())
+    t = _issue_by_nav(run)
+    b = _preflight(run, f"/c/alice/~{t}{_ISO}a.css", req_headers="content-type, X-Ok, b@d")
+    assert b.status == 204
+    assert b.header("Access-Control-Allow-Origin") == "*"
+    assert b.header("Access-Control-Allow-Methods") == "GET"
+    assert b.header("Access-Control-Allow-Headers") == "content-type, X-Ok"   # 꼴이 틀린 이름은 버린다
+    assert b.header("Access-Control-Max-Age") == "600"
+    assert b.read_all() == b""
+    b.close()
+    b = _preflight(run, f"/c/ALICE/~{t}{_ISO}a.css")                          # 아이디는 소문자로 잰다(308 없이)
+    assert b.status == 204
+    b.close()
+    b = _preflight(run, f"/c/alice/~{t}{_ISO}a.css", method="POST")           # `/code/` 앞부분은 GET 만 — 도우미의 405
+    assert b.status == 405
+    b.close()
+    # `/show/` 앞부분은 GET, POST
+    b = _browse(run, "/c/alice/show/k1/i.html", headers=_NAV)
+    ts = re.fullmatch(r"/c/alice/~([0-9a-f]{32})/show/k1/i\.html", b.header("Location")).group(1)
+    b.close()
+    b = _preflight(run, f"/c/alice/~{ts}/show/k1/act", method="POST", req_headers=None)
+    assert b.status == 204
+    assert b.header("Access-Control-Allow-Methods") == "GET, POST"
+    assert b.header("Access-Control-Allow-Headers") is None
+    b.close()
+    for path in (f"/c/alice{_ISO}a.css",                                       # 표 없는 경로
+                 f"/c/alice/~{'0' * 32}{_ISO}a.css",                           # 낡은 표
+                 f"/c/bob/~{t}{_ISO}a.css",                                    # 남의 아이디
+                 f"/c/alice/~{t}{_ISO}../../issues",                           # 앞부분 밖
+                 "/c/", "/nothing"):                                           # 행이 없는 경로도 404
+        b = _preflight(run, path)
+        assert b.status == 404, path
+        assert b.header("Access-Control-Allow-Origin") is None
+        b.close()
+    run.set_enabled(False)                                                     # 스위치 꺼짐
+    b = _preflight(run, f"/c/alice/~{t}{_ISO}a.css")
+    assert b.status == 404 and json.loads(b.read_all())["error"] == "reserved"
+    b.close()
+    assert c.frames_of(relayproto.REQ) == []                                   # 콘솔에는 하나도 안 갔다
+
+
+def test_ticket_streams_capped_at_24_then_wait(run, monkeypatch):          # 리뷰 초점 5
+    hold = {}                                                                  # 대상 → 풀어 줄 사건
+
+    def fn(c, sid, req):
+        if "/h" in req["target"]:
+            ev = hold.setdefault(req["target"], threading.Event())
+            assert ev.wait(30)
+        try:
+            c.respond(sid, 200, [("Content-Length", "2")], b"ok")
+        except relayproto.Closed:                                              # 시험이 끝나 콘솔이 먼저 닫혔다
+            pass
+    c = _open(run, fn)
+    t = _issue_by_nav(run)
+    sub = dict(cookie=False, site="cross-site", headers=_SUB, read_head=False)
+    n = relayproto.TICKET_MAX_STREAMS
+    conns = [_browse(run, f"/c/alice/~{t}{_ISO}h{i}", **sub) for i in range(n)]
+    got = {}
+    try:
+        assert wait_until(lambda: len(c.frames_of(relayproto.REQ)) == n, 10)
+
+        def late(name):
+            b = _browse(run, f"/c/alice/~{t}{_ISO}{name}", **dict(sub, read_head=True))
+            got[name] = (b.status, b.read_all(), time.monotonic())
+            b.close()
+        th = threading.Thread(target=late, args=("h25",), daemon=True)
+        th.start()
+        time.sleep(0.4)
+        assert "h25" not in got and len(c.frames_of(relayproto.REQ)) == n     # 25번째는 기다린다
+        t0 = time.monotonic()
+        b = _browse(run, "/c/alice/quick")                                     # 그 사이 보통 요청은 바로 지난다
+        assert (b.status, b.read_all()) == (200, b"ok") and time.monotonic() - t0 < 3
+        b.close()
+        assert wait_until(lambda: f"{_ISO}h0" in hold)
+        freed = time.monotonic()
+        hold[f"{_ISO}h0"].set()                                                # 하나가 끝나면 25번째가 열린다
+        assert conns[0].read_head() is None and conns[0].status == 200
+        assert wait_until(lambda: f"{_ISO}h25" in hold, 5)                     # 25번째가 콘솔에 닿았다(붙들린다)
+        hold[f"{_ISO}h25"].set()
+        th.join(10)
+        assert got["h25"][:2] == (200, b"ok") and got["h25"][2] - freed < 5
+        monkeypatch.setattr(relayproto, "TICKET_WAIT_SEC", 0.2)               # 붙든 채 기다림을 줄이면 503
+        assert wait_until(lambda: f"{_ISO}h26" not in hold)
+        conns.append(_browse(run, f"/c/alice/~{t}{_ISO}h26", **sub))           # 다시 24 를 채운다
+        assert wait_until(lambda: f"{_ISO}h26" in hold, 5)
+        t0 = time.monotonic()
+        b = _browse(run, f"/c/alice/~{t}{_ISO}h27", **dict(sub, read_head=True))
+        assert b.status == 503 and b.header("Retry-After") and time.monotonic() - t0 < 3
+        b.close()
+        assert f"{_ISO}h27" not in hold
+    finally:
+        for ev in list(hold.values()):
+            ev.set()
+        for x in conns:
+            x.close()
+
+
+def _ticket_waiter(link, res, wait=10):
+    def go():
+        try:
+            link.open_stream(ticket=True, wait=wait)
+            res.append("opened")
+        except relay.Gone:
+            res.append("gone")
+        except relay.Busy:
+            res.append("busy")
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    return th
+
+
+def test_ticket_wait_capped_ends_gone_when_link_closes_and_normal_cap_stays_32():
+    link = claim(1, 1)
+    held = [link.open_stream(ticket=True) for _ in range(relayproto.TICKET_MAX_STREAMS)]
+    res = []
+    th = _ticket_waiter(link, res)
+    time.sleep(0.2)
+    assert res == []                                                           # 표 24 — 기다린다
+    more = [link.open_stream() for _ in range(relayproto.MAX_STREAMS - relayproto.TICKET_MAX_STREAMS)]
+    with pytest.raises(relay.Busy):                                            # 보통 요청은 32 에서 바로 Busy
+        link.open_stream()
+    with link._lk:                                                             # 보통 요청 하나가 자리를 잡는 중(32 에 센다)
+        link._opening += 1
+    held[0].release()                                                          # 표 자리는 났지만 깨어 보니 32 가 차 있다
+    time.sleep(0.2)
+    assert res == []                                                           # → Busy 가 아니라 남은 시간만큼 더 기다린다
+    more[0].release()                                                          # 보통 스트림이 놓이면 그 자리를 받는다
+    th.join(5)
+    assert res == ["opened"]
+    with link._lk:
+        link._opening -= 1
+    th = _ticket_waiter(link, res)
+    time.sleep(0.2)
+    assert res == ["opened"]                                                   # 다시 표 24 — 기다린다
+    link.close("test", graceful=False)
+    th.join(5)
+    assert res == ["opened", "gone"]
+
+
+def test_ticket_waits_for_the_32_cap_too():
+    link = claim(1, 1)
+    normal = [link.open_stream() for _ in range(relayproto.MAX_STREAMS)]       # 32 를 보통 스트림이 다 쥐었다
+    t0 = time.monotonic()
+    with pytest.raises(relay.Busy):                                            # 보통 요청은 바로 Busy
+        link.open_stream()
+    assert time.monotonic() - t0 < 0.1
+    t0 = time.monotonic()
+    with pytest.raises(relay.Busy):                                            # 표 요청은 기다린 끝에 Busy
+        link.open_stream(ticket=True, wait=0.2)
+    assert 0.15 < time.monotonic() - t0 < 2
+    res = []
+    th = _ticket_waiter(link, res)
+    time.sleep(0.2)
+    assert res == []                                                           # 32 가 차 있어 기다린다
+    normal[0].release()                                                        # 보통 스트림 하나가 놓이면
+    th.join(5)
+    assert res == ["opened"] and len(link.streams) == relayproto.MAX_STREAMS   # 표 요청이 그 자리를 받는다

@@ -20,6 +20,7 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
+import relayproto
 import sitecfg
 
 _MAXLINE = 65536        # http.server 와 같은 한 줄 상한
@@ -132,6 +133,17 @@ def relay_origin(handler):
     """`relay_prefix` 의 짝 — 사외 길 요청이면 바깥 origin(모르면 빈 값), 아니면 빈 값."""
     addr = getattr(handler, "client_address", None)
     return addr.origin if isinstance(addr, RelayAddr) else ""
+
+
+def relay_ticket(handler):
+    """사외 길 요청이 표 주소로 왔으면 그 표(`X-Watchdog-Relay-Ticket`, 이슈 #20059 판 1), 아니면 빈 값. 머리는 서버가 서명한
+    중계 요청에만 싣는다(브라우저가 보낸 `X-Watchdog-Relay-*` 는 서버가 지운다). 그래서 `RelayAddr` 로 온 요청에서만 믿고
+    꼴(`relayproto.TICKET_RE`)이 맞을 때만 준다 — 사내 요청은 같은 머리를 꾸며 실어도 빈 값이다(CORS 가 거기서 안 열린다)."""
+    if not isinstance(getattr(handler, "client_address", None), RelayAddr):
+        return ""
+    headers = getattr(handler, "headers", None)
+    value = headers.get(relayproto.H_TICKET) if headers is not None else None
+    return value if isinstance(value, str) and relayproto.TICKET_RE.fullmatch(value) else ""
 
 
 def _has_ctl(b):

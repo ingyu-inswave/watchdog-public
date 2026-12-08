@@ -125,8 +125,11 @@ PREVIEW_TYPES = pathrule.PREVIEW_TYPES
 #
 # **그래서 막은 것과 안 막은 것을 정확히 적는다**(리뷰 I3 — 앞서 여기 "반출될 수
 # 있는 것은 그 문서 자신의 내용뿐" 이라고 적었는데 그 문장은 *읽기* 에만 참이다).
-# 읽기는 끊겼다: opaque origin 이고, 관제소 어디에도 CORS 헤더가 없어(`grep -rn
-# "Access-Control"` 0건) same-origin fetch 를 해도 응답을 못 읽는다. `connect-src
+# 읽기는 끊겼다: opaque origin 이고, 사내 응답에는 CORS 헤더가 없어 same-origin fetch
+# 를 해도 응답을 못 읽는다. CORS 는 **표로 온 사외 응답에만** 붙는다(이슈 #20059 —
+# `isolate.cors_headers`, `console.Handler._send_bytes`; 표는 사외 길 `RelayAddr` 요청
+# 에서만 읽으므로 사내에서 머리를 꾸며 실어도 안 붙는다). 그 응답은 표를 아는 쪽이면
+# 어느 페이지든 읽지만, 표는 그 앞부분 아래만 연다(설계서 4.1 「남는 틈」). `connect-src
 # 'none'` 은 그 위에 **나가는 쪽**을 닫는다 — fetch·XHR·WebSocket·sendBeacon 이
 # 죽고, 이 미리보기가 새로 여는 표면(저장소 안 임의 JS 가 사용자 브라우저에서
 # 처음 실행되는 자리)에서 내부망(dev 슬롯·code-server·wg0 피어)을 두드리는 채널이
@@ -1256,6 +1259,7 @@ def screen_preview(spec, sha, path, text, *, is_new=False, unc=False):
     **주소엔 호스트가 없다**(`:8100/p/…` 로 시작한다). 이 함수는 요청 헤더를 못 본다
     (`handle` 이 안 받는다) — 이름은 브라우저가 채우고 우리는 포트만 가른다. 자세한
     근거는 `ui.SCREENPREV_JS` 머리 주석.
+    사외 길(중계) 요청은 `/` 로 시작하는 관제소 `/screen/…` 주소다(이슈 #20013 · #20059).
 
     **작업 트리 보기 확장(이슈 #746 P26)**: 이 단추의 주소는 **스냅샷 `sha` 로
     고정**된다(미리보기 서버가 그 시점 파일을 연다 — 작업 트리를 모른다, html
@@ -1270,7 +1274,11 @@ def screen_preview(spec, sha, path, text, *, is_new=False, unc=False):
     if is_new:
         return ""
     sub = path[len(PREVIEW_DOC_PREFIX):]
-    src = (f":{config.PREVIEW_PORT}/p/{spec['key']}/{sha}/{PREVIEW_HOST_PAGE}"
+    # 접두만 갈린다 — 사내는 `:8100/p/`(호스트는 브라우저가 채운다), 사외 길 요청은 같은 관제소의
+    # `<접두>/screen/`(포트 8100 은 사외에서 안 닿는다. 표는 팀 서버가 iframe 이동을 302 로 붙인다).
+    prefix = (f"{config.base_path()}/screen/" if config.request_is_relay()
+              else f":{config.PREVIEW_PORT}/p/")
+    src = (f"{prefix}{spec['key']}/{sha}/{PREVIEW_HOST_PAGE}"
            f"?{PREVIEW_SCREEN_PARAM}={urllib.parse.quote('/' + sub, safe='')}")
     stale = ('<p class="meta">미리보기는 커밋본 기준 — 미커밋 수정은 안 보인다.</p>'
              if unc else "")

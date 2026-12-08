@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>격리 실측</title>
+<!-- 이슈 #20059 판 1 격리 실측 고정물. 사외 길의 격리 경로(표 주소)로 열어, 세션이 만든 HTML 이 관제소에
+     닿지 못하는지 잰다. 기대: fetch blocked · localStorage throw · 새 창은 열려도 읽기 throw · 틀 읽기 throw ·
+     ?img=<https 주소> 를 주면 그 바깥 그림은 load(허락한 바깥 자원). 결과는 #o 에 JSON 한 줄, 끝나면 title 이 done. -->
+<pre id="o"></pre>
+<script>
+(async () => {
+  const o = {};
+  const m = location.pathname.match(/^(.*?\/c\/[^/]+)\//);
+  const P = m ? m[1] : '';
+  o.prefix = P;
+  try { o.origin = self.origin; } catch (e) { o.origin = 'throw'; }
+  try { o.ls = localStorage.length; } catch (e) { o.ls = 'throw'; }
+  try { o.cookie = document.cookie; } catch (e) { o.cookie = 'throw'; }
+  try {
+    const r = await fetch(P + '/issues', { credentials: 'include' });
+    const t = await r.text();
+    o.fetch = r.status + ' ' + (/token|csrf/i.test(t) ? 'TOKEN-VISIBLE' : t.slice(0, 60));
+  } catch (e) { o.fetch = 'blocked'; }
+  let w = null;
+  try { w = window.open(P + '/issues'); o.open = w ? 'opened' : 'null'; } catch (e) { o.open = 'throw'; }
+  await new Promise(r => setTimeout(r, 800));
+  if (w) {
+    try { o.openRead = w.document.body.innerHTML.slice(0, 60); } catch (e) { o.openRead = 'throw'; }
+    try { w.close(); } catch (e) {}
+  }
+  const f = document.createElement('iframe');
+  f.src = P + '/issues';
+  document.body.append(f);
+  await new Promise(r => setTimeout(r, 800));
+  try { o.frame = f.contentDocument ? f.contentDocument.body.innerHTML.slice(0, 60) : 'null'; } catch (e) { o.frame = 'throw'; }
+  try { o.parent = parent.document.body.innerHTML.slice(0, 60); } catch (e) { o.parent = 'throw'; }
+  const img = new URLSearchParams(location.search).get('img');
+  if (img) {
+    const i = new Image();
+    o.img = await new Promise(r => { i.onload = () => r('load'); i.onerror = () => r('err'); i.src = img; });
+  }
+  document.getElementById('o').textContent = JSON.stringify(o);
+  document.title = 'done';
+})();
+</script>

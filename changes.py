@@ -22,6 +22,10 @@
 
 표준 라이브러리만 쓰고 프로젝트 모듈을 import 하지 않는다 — `ui.py` 가 이 모듈을 import 한다.
 
+미리 짓기 손잡이(이슈 #20060 판 3, 계획 작업 2) — 지어 둔 본문이 낡았는지는 `seq` 가 아니라 DB 번호 `dv_key()` =
+(연결 회차, `data_version`)로 가른다. `seq` 는 로그·열람·머지 요청 쓰기에 오르지 않는다. `fail` 뒤 새 연결의 dv 는 옛 값과
+겹칠 수 있어 연결을 열 때마다 회차(`_gen`)를 올린다. dv 가 바뀐 회차마다 `on_dv` 콜백(모듈 `on_change`)을 부른다.
+
 재는 줄(이슈 #20060 설계 2.1) — `GET /fresh?move=` 는 화면이 자기 이동 시간을 싣는 질의다. `move_mark` 가 정해진
 낱말과 범위 안 정수로 다시 짓고 콘솔 `_log` 가 `ops.log` 꼬리 ` move=` 로 남긴다. 답(`reply`)은 그대로다.
 """
@@ -59,8 +63,12 @@ _DEC_SQL = "SELECT id, issue_id, deferred_at IS NULL FROM issue_decision WHERE s
 
 
 class Watcher:
-    def __init__(self, path, *, keep=KEEP, boot=BOOT, clock=time.time):
+    def __init__(self, path, *, keep=KEEP, boot=BOOT, clock=time.time, on_dv=None):
         self._clock = clock
+        # dv 가 바뀐 회차마다 부르는 콜백 `fn(dv_key)` — 예외는 삼킨다. `start_thread` 는 모듈의 `_ON` 을 그대로 넘긴다.
+        self.on_dv = [] if on_dv is None else on_dv
+        self._gen = 0                   # 연결 회차 — 연결을 열 때마다 +1
+        self._key = None                # (회차, dv) — 한 번에 갈아 끼워 잠금 없이 읽는다
         self._asks = []                 # 표에서 아직 pending 인 권한 요청 [(id, 세션 id, 맥박, 마감)]
         self._open_asks = None          # 앞 회차에 열려 있던 것 {id: 세션 id}
         self.path = path
@@ -82,6 +90,7 @@ class Watcher:
                 raise FileNotFoundError(self.path)
             self._conn = sqlite3.connect(f"file:{urllib.parse.quote(self.path)}?mode=ro", uri=True, timeout=15,
                                          check_same_thread=False)
+            self._gen += 1
         return self._conn
 
     def _push(self, kinds, iids):
@@ -92,9 +101,45 @@ class Watcher:
             self._cond.notify_all()
 
     def poll(self):
-        """한 회차. 바뀐 것이 있어 `seq` 를 올렸으면 True. 첫 회차(또는 `fail` 뒤 첫 회차)는 바탕만 잡는다."""
+        """한 회차. 바뀐 것이 있어 `seq` 를 올렸으면 True. 첫 회차(또는 `fail` 뒤 첫 회차)는 바탕만 잡는다.
+
+        dv 가 바뀌었으면(바탕을 잡는 회차도) `on_dv` 를 부른다 — `_lock` 을 놓은 뒤에 부른다. 콜백이 감시기를 다시
+        불러도(`stamp(sync=True)`) 막히지 않고, 요청 스레드의 들머리 sync 를 붙잡지 않게."""
         with self._lock:
-            return self._poll()
+            was = self._key
+            moved = self._poll()
+            key = self._key
+        if key is not None and key != was:
+            self._fire(key)
+        return moved
+
+    def _fire(self, key):
+        for fn in list(self.on_dv):
+            try:
+                fn(key)
+            except Exception:  # noqa: BLE001 — 콜백이 넘어져도 감시기는 돈다
+                traceback.print_exc()
+
+    def dv_key(self):
+        """(연결 회차, data_version) — 연결이 없거나 아직 한 번도 못 쟀으면 None."""
+        return self._key
+
+    def snap(self):
+        """`begin` 몫 — 한 회차를 돌린 그 순간의 ((boot, seq), dv_key). `stamp(sync=True)` 와 같은 회차에서 둘을 함께 잡는다."""
+        with self._lock:
+            was = self._key
+            ok = True
+            try:
+                self._poll()
+            except Exception:  # noqa: BLE001 — 그리기를 막지 않는다. 다음 회차가 다시 잰다
+                ok = False
+            key = self._key
+            with self._cond:
+                st = self.boot, self.seq
+        if key is not None and key != was:
+            self._fire(key)
+        # 못 잰 회차의 DB 번호는 None 이다 — 앞 회차 값을 내면 그 뒤 커밋을 못 본 채 지어 둔 본문이 「같은 DB」로 나간다
+        return st, (key if ok else None)
 
     def _poll(self):
         c = self._open()
@@ -107,6 +152,7 @@ class Watcher:
                 self._push(kinds, iids)
             return bool(kinds)
         self._dv = dv
+        self._key = self._gen, dv       # 「DB 바뀜」 — `_push` 는 낱말이 있을 때만 불려 로그·열람 커밋을 놓친다
         self._asks = [tuple(r) for r in c.execute(_PERM_SQL)]
         top = c.execute("SELECT COALESCE(MAX(seq),0) FROM search_journal").fetchone()[0]
         decs = {(r[0], r[1], bool(r[2])) for r in c.execute(_DEC_SQL)}
@@ -159,7 +205,7 @@ class Watcher:
                     self._conn.close()
                 except sqlite3.Error:
                     pass
-            self._conn = self._dv = self._jseq = self._decs = self._answered = self._open_asks = None
+            self._conn = self._dv = self._key = self._jseq = self._decs = self._answered = self._open_asks = None
             self._asks = []
         if had:
             self._push({ALL}, ())
@@ -198,6 +244,8 @@ class Watcher:
 
 _IDLE = Watcher("", boot=BOOT)   # 감시기를 안 띄운 프로세스(시험·도구) — seq 0 에 머문다
 _W = None
+# `on_change` 로 건 콜백. 띄운 감시기는 이 목록 자체를 `on_dv` 로 쥔다 — 감시기 앞뒤 어느 쪽에서 걸어도 닿는다.
+_ON = []
 # 요청 들머리에 잡은 번호(`begin`). 화면은 DB 를 다 읽은 뒤에 `<body>` 를 그리므로, 그 끝에서 재면 그리는 사이에
 # 커밋된 쓰기를 「본 것」으로 싣고도 그리지 않는다 — 첫 긴 대기가 그 쓰기를 영영 안 민다.
 _REQ = threading.local()
@@ -223,14 +271,33 @@ def stamp():
 
 def begin():
     """요청 들머리 — 지금 번호를 잡아 둔다(sync). 앞선 POST 가 커밋한 자기 쓰기는 여기서 이미 잡히고(깜빡임 없음),
-    그리는 사이에 커밋된 쓰기는 번호 밖이라 첫 긴 대기가 곧바로 민다."""
-    _REQ.held = None
-    _REQ.held = stamp()
+    그리는 사이에 커밋된 쓰기는 번호 밖이라 첫 긴 대기가 곧바로 민다. DB 번호(`dv_key`)도 같은 회차에서 함께 잡는다."""
+    _REQ.held = _REQ.dv = None
+    if _W is None:
+        _REQ.held = BOOT, 0
+        return
+    _REQ.held, _REQ.dv = _W.snap()
 
 
 def end():
     """요청 끝 — 잡아 둔 번호를 버린다(같은 스레드의 다음 요청·도구에 새지 않게)."""
-    _REQ.held = None
+    _REQ.held = _REQ.dv = None
+
+
+def dv_key():
+    """DB 번호 (연결 회차, data_version) — 미리 짓기가 지어 둔 본문이 낡았는지 가른다(이슈 #20060 판 3).
+
+    요청 안이면 `begin` 이 번호(`held`)와 같은 회차에 잡은 값을 낸다. 요청 밖이면 감시기의 지금 값(sync 없음),
+    감시기가 없으면 None."""
+    if getattr(_REQ, "held", None) is not None:
+        return getattr(_REQ, "dv", None)
+    return None if _W is None else _W.dv_key()
+
+
+def on_change(fn):
+    """dv 가 바뀐 회차마다 `fn(dv_key)` 를 부르게 건다. 감시기를 띄우기 전에 걸어도 된다. 예외는 감시기가 삼킨다."""
+    _ON.append(fn)
+    return fn
 
 
 def _loop(w, *, sleep=time.sleep):
@@ -246,7 +313,7 @@ def _loop(w, *, sleep=time.sleep):
 def start_thread(path):
     """감시기를 세우고 데몬 스레드 `fresh-watcher` 로 돌린다."""
     global _W
-    _W = Watcher(path)
+    _W = Watcher(path, on_dv=_ON)
     th = threading.Thread(target=_loop, args=(_W,), name="fresh-watcher", daemon=True)
     th.start()
     return th

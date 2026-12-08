@@ -130,6 +130,24 @@ TEST_OPS_BASE = helpers.TEST_OPS_BASE
 
 
 @pytest.fixture
+def relay_srv():
+    """사외 길(중계) 요청을 넣을 실제 콘솔 서버 — `helpers.relay_request` 와 짝(이슈 #20059 에 test_base_path 에서 옮김)."""
+    import console
+    import tlsserve
+    srv = tlsserve.Server(("127.0.0.1", 0), console.Handler)
+    try:
+        yield srv
+    finally:
+        srv.server_close()
+
+
+@pytest.fixture
+def preview_snap(tmp_path, monkeypatch):
+    """화면 미리보기 스냅샷(저장소 키 `edge`) — 몸은 `helpers.make_preview_snapshot`(이슈 #20059 에 test_preview 에서 옮김)."""
+    return helpers.make_preview_snapshot(tmp_path, monkeypatch)
+
+
+@pytest.fixture
 def https_console_base(monkeypatch):
     cur = config.OPS_SVC_BASE
     for mod in list(sys.modules.values()):
@@ -1156,7 +1174,8 @@ def _no_coord_deliver_thread(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_console_threads(monkeypatch):
     """콘솔이 뜰 때 띄우는 데몬 스레드들 — 대기 일 고리(`console._local_queue`, 15초)·본문 색인기
-    (`console._search_indexer`, 이슈 #1382)·화면 신선도 감시기(`console._fresh_watcher`, 이슈 #20004) 등 — 를 띄우지 않고
+    (`console._search_indexer`, 이슈 #1382)·화면 신선도 감시기(`console._fresh_watcher`, 이슈 #20004)·미리 짓기
+    (`console._prebuild_start`, 이슈 #20060) 등 — 를 띄우지 않고
     부른 이름만 센다(이슈 #1159). `console.main()` 을 부르는 시험이
     진짜 스레드를 띄우면 그 시험이 끝난 뒤에도 남아 뒤 시험의 임시 DB 를 처리한다(때 지난 `stop` 일이면 진짜
     `claude stop` 까지 간다). 고리를 재는 시험은 `helpers._REAL_LOCAL_QUEUE` 로 되돌린다."""
@@ -1169,6 +1188,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_search_indexer", lambda: started.append("search-indexer"))
     # 화면 신선도 감시기(이슈 #20004) — 진짜 스레드가 남으면 끝난 시험의 임시 DB 를 0.5초마다 계속 연다.
     monkeypatch.setattr(console, "_fresh_watcher", lambda: started.append("fresh-watcher"))
+    # 미리 짓기(이슈 #20060 판 3) — 진짜로 부르면 관리 스레드가 짓기 프로세스(파이썬 하나, 콘솔 모듈을 싣는다)를 띄운다.
+    monkeypatch.setattr(console, "_prebuild_start", lambda: started.append("prebuild"))
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를
     # 통째로 얼린다. 부른 이름만 센다.
     monkeypatch.setattr(console, "_gc_tune", lambda: started.append("gc-tune"))

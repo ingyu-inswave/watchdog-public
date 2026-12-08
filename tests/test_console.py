@@ -1176,21 +1176,31 @@ def test_merge_agents_reads_the_cache_and_never_waits(monkeypatch):
     monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: kicks.append(min_gap))
     monkeypatch.setattr(console, "_agents_or_none", lambda: pytest.fail("/merge 는 묻느라 기다리지 않는다"))
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"deadbeef": row}, 1))
-    assert console._merge_agents() == [row] and kicks == []
+    assert console._merge_agents() == {"deadbeef": row} and kicks == []
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"deadbeef": row}, console._AGENTS_TTL + 1))
-    assert console._merge_agents() == [row] and kicks == [console._AGENTS_TTL]
+    assert console._merge_agents() == {"deadbeef": row} and kicks == [console._AGENTS_TTL]
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (None, None))
-    with pytest.raises(RuntimeError, match="비었다"):
-        console._merge_agents()
+    assert console._merge_agents() is None
     assert kicks == [console._AGENTS_TTL, console._AGENTS_TTL]
 
 
 def test_merge_route_passes_the_cache_reader(monkeypatch):
+    """`/merge` 라우트는 캐시 행을 ctx 에 실어 그린다(`render_target`, 이슈 #20060 판 3) — 판정 함수는 그 행을 목록으로 내고,
+    캐시가 비었으면 던진다(판정이 ""로 접힌다)."""
     import merge_queue
     from helpers import LiveConsole
+    row = {"id": "deadbeef", "kind": "background", "state": "working"}
     seen = {}
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: None)
     monkeypatch.setattr(merge_queue, "render_page", lambda token, **kw: seen.update(kw) or "<p>mq</p>")
+    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({"deadbeef": row}, 1))
     with LiveConsole() as c:
         code, _html = c.get("/merge?all=1")
-    assert code == 200 and seen["agents"] is console._merge_agents and seen["show_all"] is True
+    assert code == 200 and seen["agents"]() == [row] and seen["show_all"] is True
+    monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (None, None))
+    with LiveConsole() as c:
+        code, _html = c.get("/merge")
+    assert code == 200 and seen["show_all"] is False
+    with pytest.raises(RuntimeError, match="비었다"):
+        seen["agents"]()

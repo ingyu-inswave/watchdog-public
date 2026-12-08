@@ -129,6 +129,13 @@ _INFLIGHT_LOCK = threading.Lock()
 # 백그라운드 갱신이 잇달아 실패한 수와 마지막 오류 글(이슈 #1082) — 키 → (수, 글). 성공하면 지운다. 캐시가 아예 없는
 # 자리(`cached_nowait`)는 낡은 값도 나이도 없어, 이것이 없으면 「모으는 중」이 영영 돈다.
 _FAILS = {}
+# 콘솔 무효화 회차(이슈 #20060 판 3) — `invalidate` 마다 +1. 미리 지어 둔 화면은 지을 때의 이 값과 지금 값이 다르면 내지 않는다:
+# DB 를 안 쓰고 캐시만 지우는 쓰기(세션 끄기 뒤 `drop_list_cache` 등)도 옛 본문을 무효로 만든다.
+_EPOCH = 0
+# 이름 → (fetch, lag, ttl) — 이 프로세스가 마지막으로 그 이름을 읽은 수집 함수(`cached`·`_refresh_async` 가 적는다). 미리 짓기가
+# 낸 본문의 낡은 캐시 갱신을 콘솔이 그 화면을 그리지 않고 걸 때 쓴다(`kick`). fetch 는 이미 요청 밖 스레드에서 다시 부르는
+# 함수다(`_refresh_async`) — 늦게 불러도 된다.
+_FETCH = {}
 
 
 def fail_info(name):
@@ -139,9 +146,11 @@ def fail_info(name):
 
 def invalidate(*names):
     _guard_write()
+    global _EPOCH
     for n in names:
         with _INFLIGHT_LOCK:
             _GEN[n] = _GEN.get(n, 0) + 1
+            _EPOCH += 1
         try:
             os.remove(_path(n))
         except FileNotFoundError:
@@ -210,6 +219,7 @@ def _refresh_async(name, fetch, lag=0.0):
     `lag` 초를 쉬고 시작한다 — 파이썬 일이 무거운 수집은 이 갱신을 부른 요청과 GIL 을 다퉈 그 화면을 늦춘다(이슈 #20027).
     세대는 쉰 뒤에 읽는다. 쉬는 사이 온 invalidate 는 수집 전이라 버릴 까닭이 없다."""
     with _INFLIGHT_LOCK:
+        _FETCH[name] = (fetch, lag, _FETCH.get(name, (None, 0.0, None))[2])
         if name in _INFLIGHT:
             return
         _INFLIGHT.add(name)
@@ -272,6 +282,8 @@ def cached(name, fetch, fresh=False, ttl=TTL_SEC, lag=0.0):
       갱신 실패로 화면을 비우는 건 더 나쁘다. 스테일도 없으면 전파.
 
     실패는 캐시에 남기지 않는다(다음 시도가 바로 재수집하게)."""
+    with _INFLIGHT_LOCK:
+        _FETCH[name] = (fetch, lag, ttl)
     if not fresh:
         got = load(name, ttl=ttl)
         if got is not None:
@@ -293,3 +305,45 @@ def cached(name, fetch, fresh=False, ttl=TTL_SEC, lag=0.0):
     # 나가지만 캐시엔 남기지 않는다(다음 조회가 재수집).
     _save_if_current(name, gen0, rows)
     return rows, None, None, False
+
+
+# ── 미리 짓기가 쓰는 손잡이(이슈 #20060 판 3) ─────────────────────────────────────────────────────
+
+def failing():
+    """마지막 백그라운드 갱신이 실패한 캐시 이름들(정렬) — `fail_info` 가 None 이 아닌 것."""
+    with _INFLIGHT_LOCK:
+        return sorted(_FAILS)
+
+
+def epoch():
+    """콘솔 무효화 회차 — `invalidate` 가 한 번 돌 때마다 오른다."""
+    with _INFLIGHT_LOCK:
+        return _EPOCH
+
+
+def kick(name):
+    """그 이름의 낡은 캐시 갱신을 건다(`_refresh_async`) — 이 프로세스가 그 이름의 수집 함수를 알면 True(이미 신선하거나
+    갱신 중이어도 True), 모르면 False. 신선한지는 파일 시각으로 잰다(본문 JSON 을 읽지 않는다 — 세션 목록 캐시는 크다).
+    미리 짓기 프로세스가 낸 본문(`stale`·지난 신선 기한)을 콘솔이 낼 때 지금 라우트가 그리며 걸던 갱신을 대신 건다."""
+    with _INFLIGHT_LOCK:
+        got = _FETCH.get(name)
+        if got is None:
+            return False
+        if name in _INFLIGHT:
+            return True
+    fetch, lag, ttl = got
+    if ttl is not None:
+        try:
+            age = time.time() - os.path.getmtime(_path(name))
+        except OSError:
+            age = None
+        if age is not None and 0 <= age < ttl:
+            return True
+    _refresh_async(name, fetch, lag)
+    return True
+
+
+def refreshing(names):
+    """이름들 가운데 하나라도 지금 갱신 중이면 True — 미리 짓기가 갱신이 끝난 뒤에 다시 짓게 기다리는 자리."""
+    with _INFLIGHT_LOCK:
+        return any(n in _INFLIGHT for n in names)

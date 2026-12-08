@@ -528,3 +528,168 @@ def test_confirm_back_link_comes_from_op_spec(monkeypatch):
     m = re.search(r'<p class="meta"><a [^>]*>[^<]*(<span[^>]*>[^<]*</span>)?'
                   r'\s*취소 — 돌아가기</a>', body)
     assert m and "history.back()" in m.group(0)
+
+
+# ── 표로 온 요청(이슈 #20059 판 1) — CORS 머리와 사외 화면 미리보기 `/screen/` ─────────────────────────────
+# 문지기가 표 주소로 온 요청을 넘기며 `X-Watchdog-Relay-Ticket` 을 싣는다. 콘솔은 그 머리를 사외 길(`RelayAddr`)로 온 요청에서만
+# 믿는다 — 사내 요청은 로그인 없이 답하므로 같은 머리를 꾸며 실어도 CORS 도 `/screen/` 도 안 열린다(Review Focus 4).
+import email.message  # noqa: E402
+import http.client  # noqa: E402
+
+import codeview  # noqa: E402
+import config  # noqa: E402
+import isolate  # noqa: E402
+import relayproto  # noqa: E402
+import tlsserve  # noqa: E402
+from helpers import RELAY_PREFIX, LiveConsole, PREVIEW_DOC as DOC, relay_request as _relay  # noqa: E402
+
+TICKET = "0123456789abcdef0123456789abcdef"
+ORIGIN = "https://out.example"
+SCREEN_Q = "?w2xPath=%2Fsetting%2FauditLog.xml"
+
+
+class _FakeHandler:
+    def __init__(self, addr, ticket=None):
+        self.client_address = addr
+        self.headers = email.message.Message()
+        if ticket is not None:
+            self.headers[relayproto.H_TICKET] = ticket
+
+
+def test_relay_ticket_only_on_relay_and_only_well_formed():
+    relay = tlsserve.RelayAddr(3, RELAY_PREFIX, ORIGIN)
+    assert tlsserve.relay_ticket(_FakeHandler(relay, TICKET)) == TICKET
+    assert tlsserve.relay_ticket(_FakeHandler(relay)) == ""
+    for bad in ("0123", TICKET.upper(), TICKET + "0", TICKET + "\n", "../" + TICKET[3:], ""):
+        assert tlsserve.relay_ticket(_FakeHandler(relay, bad)) == "", bad
+    # 사내 요청은 머리를 꾸며 실어도 빈 값이다
+    assert tlsserve.relay_ticket(_FakeHandler(("192.0.2.5", 5000), TICKET)) == ""
+    assert tlsserve.relay_ticket(object()) == ""
+
+
+def test_request_ticket_set_and_cleared_with_the_prefix():
+    try:
+        config.set_request_base(RELAY_PREFIX, ORIGIN, TICKET)
+        assert config.request_ticket() == TICKET
+        config.set_request_base(RELAY_PREFIX, ORIGIN)
+        assert config.request_ticket() == ""
+        config.set_request_base(RELAY_PREFIX, ORIGIN, TICKET)
+    finally:
+        config.set_request_base(None)
+    assert config.request_ticket() == ""
+
+
+def _inside(lc, path, headers=None):
+    host, port = lc.srv.server_address[:2]
+    c = http.client.HTTPConnection(host, port, timeout=10)
+    try:
+        c.request("GET", path, headers=headers or {})
+        r = c.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    finally:
+        c.close()
+
+
+def test_ticket_relay_response_carries_cors_and_inside_stays_byte_identical(preview_snap, relay_srv):
+    codeview.get_snap("edge", preview_snap.sha)
+    path = f"/code/edge/{preview_snap.sha}/preview/{DOC}/index.html"
+    status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200 and "화면" in body.decode()
+    assert h["access-control-allow-origin"] == "*"
+    exposed = [n.strip() for n in h["access-control-expose-headers"].split(",")]
+    for name in ("Content-Type", "Content-Security-Policy", "Referrer-Policy", "X-Content-Type-Options",
+                 "Content-Length"):
+        assert name in exposed, (name, exposed)
+    assert "allow-same-origin" not in h["content-security-policy"]
+    # 표 없는 사외 요청은 CORS 가 없다
+    status, h, _b = _relay(relay_srv, "GET", path, origin=ORIGIN)
+    assert status == 200 and "access-control-allow-origin" not in h
+    # 사내 요청은 같은 머리를 실어도 없다 — 머리·본문이 머리 없는 요청과 같다(날짜만 뺀다)
+    with LiveConsole() as lc:
+        s1, h1, b1 = _inside(lc, path)
+        s2, h2, b2 = _inside(lc, path, {relayproto.H_TICKET: TICKET})
+    h1.pop("date", None)
+    h2.pop("date", None)
+    assert (s1, h1, b1) == (s2, h2, b2) and s1 == 200
+    assert not any(k.startswith("access-control-") for k in h2)
+
+
+def test_screen_route_serves_the_host_document_only_to_ticket_relay(preview_snap, relay_srv):
+    sha = preview_snap.sha
+    path = f"/screen/edge/{sha}/websquare/__preview_host__.html" + SCREEN_Q
+    status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200, body[:300]
+    front = f"{ORIGIN}{RELAY_PREFIX}/~{TICKET}/screen/edge/{sha}/"
+    assert h["content-security-policy"] == isolate.csp(front)
+    assert h["referrer-policy"] == "no-referrer"
+    assert h["x-content-type-options"] == "nosniff"
+    assert h["access-control-allow-origin"] == "*"
+    ctx = f"{RELAY_PREFIX}/~{TICKET}/screen/edge/{sha}"
+    text = body.decode("utf-8")
+    assert f'var CTX = "{ctx}", API = "{ctx}"' in text
+    assert "/p/edge/" not in text
+    # 엔진 번들도 같은 갈래로 나간다
+    status, h, js = _relay(relay_srv, "GET", f"/screen/edge/{sha}/websquare/_websquare_/wbd_R1564_babel_main.js",
+                           {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200 and js == b"/* engine */\n" and h["access-control-allow-origin"] == "*"
+    # 표 없는 사외 요청·사내 요청(머리를 꾸며 실어도)은 없는 주소다
+    status, _h, _b = _relay(relay_srv, "GET", path, origin=ORIGIN)
+    assert status == 404
+    # 바깥 origin 을 모르면 경로뿐인 CSP 출처를 내지 않고 404 다
+    status, h, _b = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET})
+    assert status == 404 and "content-security-policy" not in h
+    with LiveConsole() as lc:
+        status, h, _b = _inside(lc, path, {relayproto.H_TICKET: TICKET})
+    assert status == 404 and "content-security-policy" not in h
+
+
+def test_screen_route_folds_bad_paths_into_404(preview_snap, relay_srv):
+    sha = preview_snap.sha
+    for bad in (f"/screen/edge/{sha[:12]}/websquare/__preview_host__.html{SCREEN_Q}",
+                f"/screen/nope/{sha}/websquare/__preview_host__.html{SCREEN_Q}",
+                f"/screen/edge/{sha}/..%2F..%2Fconfig/SiteA/logback-spring-prod.xml",
+                f"/screen/edge/{sha}/../../config/SiteA/logback-spring-prod.xml",
+                f"/screen/edge/{sha}/link.js",
+                f"/screen/edge/{sha}/websquare/__preview_host__.html?w2xPath=..%2Fx.xml",
+                f"/screen/edge/{sha}",
+                "/screen/edge"):
+        status, _h, body = _relay(relay_srv, "GET", bad, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+        assert status == 404, (bad, status)
+        assert b"s3cr3t" not in body, bad
+
+
+def test_ticket_relay_folds_unsandboxed_pages_into_plain_404(preview_snap, relay_srv, monkeypatch):
+    """표 앞부분 안이어도 격리 머리(sandbox CSP) 없는 응답(콘솔 오류 화면·예외 화면)은 글 없는 404 다 — 그 화면은
+    쓰기 토큰을 품고 CORS `*` 가 붙어, 표만 가진 쪽이 쿠키 없이 읽는다(이슈 #20059 판 1 리뷰 Important)."""
+    import ui
+    monkeypatch.setattr(ui, "_page_token", lambda: "s3cr3t-write-token")
+    codeview.get_snap("edge", preview_snap.sha)
+    sha = preview_snap.sha
+    for path in (f"/code/edge/{sha}/preview/{DOC}/nope.html", f"/code/edge/{sha}/preview/{DOC}/a.zz",
+                 "/issues/1/report/1/a/nope.html"):
+        status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+        assert status == 404, (path, status)
+        assert body == b"" and h["content-type"].startswith("text/plain"), (path, body[:200])
+        assert h["x-content-type-options"] == "nosniff"
+        assert b"s3cr3t" not in body and b"data-token" not in body
+    # 같은 경로라도 표 없는 사외 요청(로그인 쿠키로 온 것)은 지금 그대로 콘솔 화면이다
+    status, _h, body = _relay(relay_srv, "GET", f"/code/edge/{sha}/preview/{DOC}/nope.html", origin=ORIGIN)
+    assert status == 404 and b"<html" in body.lower()
+    # 정상 미리보기는 그대로 200 이다
+    status, h, _b = _relay(relay_srv, "GET", f"/code/edge/{sha}/preview/{DOC}/index.html",
+                           {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200 and "sandbox" in h["content-security-policy"]
+
+
+def test_page_token_is_empty_under_ticket(monkeypatch):
+    """표로 온 요청에는 화면이 쓰기 토큰을 싣지 않는다 — 오류 화면 접기와 별개인 방어 한 겹(리뷰 Important)."""
+    import auth
+    monkeypatch.setattr(auth, "_shared_token", lambda: "s3cr3t-write-token")
+    try:
+        config.set_request_base(RELAY_PREFIX, ORIGIN, TICKET)
+        assert auth.page_token() == ""
+        config.set_request_base(RELAY_PREFIX, ORIGIN)
+        assert auth.page_token() == "s3cr3t-write-token"
+    finally:
+        config.set_request_base(None)
+    assert auth.page_token() == "s3cr3t-write-token"

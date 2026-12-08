@@ -61,6 +61,7 @@
 | 관제소 상태 야간 백업의 범위, 목적지, 검증, 퇴화 경보를 알거나 복원할 때 | 「`state_backup.py`·`bin/backup-state`」 |
 | 워크트리 백업을 찾거나 워크트리 삭제가 가드에 막힌 이유를 알 때 | 「`worktree_archive.py`」 |
 | 지운 워크트리에 남은 프로세스를 보거나 거둘 때 | 「`worktree_procs.py`·`bin/worktree-procs`」 |
+| 자주 여는 화면이 왜 지어 둔 본문으로 나가는지·옛 상태가 서지 않는 까닭을 보거나 미리 짓기를 끌 때 | 「미리 짓기」 |
 | 이슈 화면의 커밋 링크나 커밋 수집 경로를 고칠 때 | 「`commits.py`」 |
 | 큐를 타지 않은 커밋을 이슈에 등록할 때 | 「`bin/issue-commit`」 |
 | 부모 없는 이슈를 새로 열거나 등록 즉시 세션을 띄울 때(--now) | 「`bin/issue-new`」 |
@@ -115,6 +116,8 @@
 | `routes.py` | **콘솔 라우트 표**(이슈 #737)다. 경로 → 핸들러에 메타 네 칸(`auth`, `body`, `max_bytes`, `resp`)을 붙인다. `console.GET_ROUTES`, `POST_ROUTES` 를 먼저 보고 못 찾으면 옛 if/elif 사슬이 받는다. 우선순위는 정확 > 접두 > 술어이고, 겹치는 접두와 두 술어 동시 적중은 거절한다. 행동 보존 그물은 `tests/test_route_characterization.py` 골든(허용 목록 `ALLOW`)이다. | 없음 |
 | `ui.py` | 화면 공통 껍데기(디자인 토큰, 부품)다. 하단 탭 `NAV` 와 2단 탭 `SUBNAV` 의 SOT 이고, `page(chrome=)` 와 `PANEL_JS`(spec §3, 요청 쿼리 `chrome=0`)도 여기 있다. **셸 CSS/JS 는 인라인이 아니라 내용주소 자산**이다(이슈 #356, `shell.<sha12>.css`). | `ui.py` 절, 「전송량을 줄이는 응답 gzip 과 셸 자산」 절 |
 | `changes.py` | **화면 신선도 감시기**(이슈 #20004)다. 콘솔 데몬 스레드 `fresh-watcher` 가 트래커 DB 의 커밋을 변경 번호 `seq` 와 낱말(`issues`·`decisions`·`perms`)로 바꾸고, `GET /fresh` 긴 대기가 그 번호를 낸다. 감시기는 읽기만 하고 아무것도 쓰지 않는다. `ui.page` 가 import 한다(그래서 프로젝트 모듈을 import 하지 않는다). | 「화면 신선도 감시기」 절 |
+| `prebuild.py` | **미리 짓기 저장소와 판정**(이슈 #20060 판 3)이다. 자주 여는 화면 다섯 갈래(`/`·지금 조각 다섯·맨 `/issues`·`/merge`·이슈 상세)의 지어 둔 본문을 콘솔 메모리에 들고(24건·16MB), DB 번호가 같을 때만 낸다. 짓기 프로세스 하나를 띄우고 거두며, 감시기의 「DB 바뀜」에 1초 묶어 다시 짓는다. 프로젝트 모듈을 import 하지 않는다 — 콘솔 값은 `console.prebuild_manager` 가 손잡이로 넣는다. | 「미리 짓기」 절 |
+| `prebuild_worker.py` | **짓기 프로세스**(이슈 #20060 판 3)다. 콘솔이 `python3 prebuild_worker.py` 로 띄우고 표준입출력 틀(4바이트 길이 + JSON)로 「이 열쇠를 이 ctx 로 지어라」를 받아 `console.render_target` 본문을 돌려준다. 포트를 열지 않고, DB 는 `query_only`, 캐시 저장·갱신 걸기는 막는다. | 「미리 짓기」 절 |
 | `mdrender.py` | **마크다운 미니 렌더러**(이슈 #961 판 B)다. `md_html(text)` 는 먼저 이스케이프하고 표, 목록, 코드만 그린다. mangru 의 `ai_sessions` 에 있던 것을 핵심으로 올렸다. 이슈 본문, 요약, 회의록, 세션 턴을 그리는 모듈이 이 한 벌을 쓴다(`grep -l mdrender` 가 답한다). 선택 인자 `anchors`(이슈 #1619)는 관제소 문서 화면만 켠다 — 머리글 id 와 같은 문서 안 `[글](#닻)` 링크를 단다. 선택 인자 `fence`(이슈 #2245 판 2)는 이슈 대화 면만 켠다 — 코드 울타리마다 여는 줄 첫 낱말과 escape 하지 않은 원문을 받아 HTML 을 돌려주고, None 이면 옛 `<pre><code>` 꼴이다. 둘 다 안 주면 출력이 글자 하나까지 그대로다(`tests/test_docsections.py`). | 없음 |
 | `docsections.py` | **관제소 문서 절 가르기와 절 주소**(이슈 #1619, #1611 설계 4.2·6.1)다. md 는 `##`·`###`(펜스 안 `#` 제외, 판정은 `mdrender.HEADING_RE` 와 같다), 안내서 html 은 `<h2>` 에서 자르고, 주소는 GitHub 꼴(`slug`, `Slugger`)이다. `/docs` 허브(절 수·절 링크·거르기)와 md 문서 화면(머리 id·목차)이 쓰고, 판 2 의 본문 색인기가 같은 함수를 부른다 — 두 곳에 다시 짓지 마라. `doc_info` 는 파일 서명으로 결과를 쥔다. `indexer` 의 `html_plain`·`_file_sig` 는 부를 때 import 한다(색인기가 이 모듈을 import 하면 순환이다). | `/docs` 관제소 문서 묶음 절(console-screens.md) |
 | `hotkeys.py` | **`g` 코드 화면 이동 글자의 공장값, 검증, 저장, 읽기**를 맡는다(이슈 #349). | `hotkeys.py` 절 |
@@ -204,6 +207,7 @@
 | `teampromote.py` | **팀으로 올리기**(이슈 #2294 판 C 3.6, 작업 6d 의 몸통) — 개인 번호 이슈를 서버의 새 팀 이슈로 올리고 옛 번호를 안내 행으로 봉한다(`migrate.seal_one`, `sealed_link` 가 로컬 경로 `/issues/<새 번호>` 를 돌려준다). 차례(`promote`)는 `team_pending` 의 같은 `op_id`·같은 바이트로 만들기(처음 요청이 닿았으면 서버가 `replayed`) → 만들기 본문 뒤로 바뀐 칸 고치기 한 번(`_send_edits_since`) → 로그 → 결정(+답·상태) → 리포트 → 첨부 → 할 일의 「했다」 → 팀 레포 커밋. 기록 한 행마다 `op_id` = `<pc>-p<옛 번호>-<표>-<옛 행 id>` 라 끊겨도(`TeamPromoteBroken`) 다시 부르면 이어진다(`state='promoting'`, 받은 새 번호는 `new_id`). 옛 → 새는 대응표(`log`·`decision`·`report`·`file`·`todo`). 자동 올리기 둘 — `auto_pending`(스레드 바퀴마다 다섯 건까지, 팀 조건이 사라지면 줄을 지우되 서버에 새 팀 이슈를 이미 만든 줄(`new_id`)은 마저 올리고(판 5 결함 5), 산 세션이 묶였으면 건너뛴다)과 `promote_now`(팀 조건 인박스 조각을 띄우기 직전, `inbox.handle_launch`). 끊김·5xx·거절은 줄을 `wait` 로 두고, 영구 4xx·응답 꼴 틀림·옛 본문 파일 없음은 `held`(오류 글)로 막고 `team` 알림 한 건. 조각이 이슈가 될 때 줄을 넣는 것은 `teamsync.on_idea_promoted`(`tracker.promote` 뒤, `promoted_from` 을 싣는다). 사람 확인 입구(작업 7)는 `refusal`(합류 → 번호대 → 팀 조건 → 확인 → 세션 출처 → 산 세션 차례, 빈 값이면 통과)과 카드 재료 `preview`·`offer` 이고(미리 보기는 상세 첫 그림이 아니라 카드 조각 `GET /issues/<id>/promotecard` 만 셈한다 — 판 5 결함 7), 부르는 곳은 콘솔의 `POST /issues/<id>/promote`(`issues.handle_promote` — 이슈 상세 카드와 `bin/issue promote --yes` 가 같이 쓴다) 하나다. `promote_now` 는 이미 봉한 이슈면 그 새 번호를 돌려준다. | [`specs/2026-12-03-team-shape-pan-c-sync.md`](../specs/2026-12-03-team-shape-pan-c-sync.md) 3.6 |
 | `team_page.py` | **`/team` 팀 동기화 상태 화면**(이슈 #2294 판 C 3.10) — `render(conn, token=, msg=)` 가 `teamsync.status` 한 벌을 그린다(상태 알약과 무엇을 하라는지 한 줄, 서버·나·세대·순번과 커서·마지막 받기와 보내기·보낼 것·남은 팀 이슈 번호, 막힌 줄·올라갈 차례·부딪힘·서버에 없는 팀 기록). 읽기만 하고 망을 부르지 않는다. `handle_post(action, form)` 은 `POST /team/held` 의 단추 넷 — `retry`·`drop`(`teampush.retry`·`drop_and_refetch`)·`raise`(올리기가 막힌 `team_pending` 줄을 `wait` 로)·`sync`(`teamsync.request_sync`). 콘솔만 싣는다. | [`console-screens.md`](console-screens.md) 「`/team` 팀 동기화 상태와 팀·담당 표지」 |
 | `relayproto.py` | **사외 길 중계의 공용 부품**(이슈 #2294 판 F)이다. 서버(`server/relay.py`)와 콘솔(`relay_client.py`)이 한 벌을 나눠 쓰고 `console`·`issues`·`ui`·`codeview`·`plugin_registry` 를 싣지 않는다(`tests/test_server_boundary.py`·`test_layer_boundary.py`). RFC 6455 의 일부만 짓는다 — 핸드셰이크 `Sec-WebSocket-Accept`, 이진 프레임, 클라이언트 쪽 가림, ping·pong·close(확장·조각 메시지 없음). 중계 프레임은 `[종류 1바이트][스트림 4바이트][내용 ≤64 KiB]`(1 `REQ`·2 `REQ_BODY`·3 `REQ_END`·4 `RESP_HEAD`·5 `RESP_BODY`·6 `RESP_END`·7 `CANCEL`·8 `WINDOW`, 넘으면 close 1009). 흐름 조절은 스트림마다 방향마다 창 512 KiB 이고 써 넘긴 바이트 256 KiB 마다 `WINDOW` 를 보낸다(`Credit`·`Acker`). `REQ` 는 HMAC-SHA256 으로 서명한다(`sign`, 시각 없이 스트림 번호 증가로 되풀이를 막는다). 브라우저 머리 가운데 `Cookie`·`Authorization`·`X-Forwarded-*`·`X-Real-IP` 같은 것은 `request_headers` 가 지우고 응답에서도 `Set-Cookie` 같은 머리를 지운다(`REQ_DROP`·`RESP_DROP`). 시험 `tests/test_relayproto.py`. | [`deploy.md`](deploy.md) 「사외 길」, `specs/2026-12-03-team-shape-pan-f-outside-path.md` 3.2·3.4·3.5 |
+| `isolate.py` | **격리 머리 한 벌**(이슈 #20059 판 1)이다. `csp(front)` 는 `allow-same-origin` 없는 sandbox 와 표가 든 바깥 앞부분만 여는 `connect-src`·`frame-src`·`form-action` 을, `cors_headers(names)` 는 `Access-Control-Allow-Origin: *` 와 응답 머리 이름 전부의 공개 목록을 낸다. 사외 `/screen/`(콘솔 `screen_response`)이 쓰고 판 2 의 `/show/` 도 쓴다. CORS 는 표로 온 사외 응답에만 붙는다(`console.Handler._send_bytes` — 표는 `tlsserve.relay_ticket` 이 `RelayAddr` 요청에서만 읽는다). 시험 `tests/test_isolate.py`. | `specs/2026-12-08-show-links-20059-design.md` 4.1·4.2·4.5 |
 | `relay_client.py` | **사외 길 콘솔 쪽**(이슈 #2294 판 F)이다. 콘솔(이 프로세스)이 `[team] url` 의 `/relay/v1/connect` 로 **먼저 나가** 웹소켓 하나를 열고(listen·bind 0, `tests/test_relay_client.py::test_no_bind_or_listen`), 서버가 보낸 브라우저 요청(`REQ`)을 같은 프로세스 안에서 `tlsserve.Server.serve_inproc` 로 콘솔 `Handler` 에 넣어 응답을 `RESP_*` 로 되돌린다(소켓쌍 하나, 요청줄·머리·본문을 쓰고 응답은 `read1(65536)` 로 읽히는 대로). `relay-client` 데몬 스레드는 스위치(콘솔 `setting` 의 `relay.enabled`·`relay.owner_login` — `defaults.SPECS` 밖)를 5초 주기(산 연결 동안은 감시 스레드 2초)로 읽는다. `REQ` 는 `verify_req`(서명·주인·스트림 번호 증가·요청줄·스위치)를 지난 것만 넣고 틀리면 그 스트림만 `CANCEL`, 한 연결에서 세 번이면 연결을 닫는다. 상태 `off`·`connecting`·`up`·`down`·`taken`·`waiting_grant`·`token_refused`·`upgrade`·`unsupported`(`status()`), 다시 잇기 간격은 순수 함수 `next_delay`(응답 코드별 기다림: 401 멈춤·409 300초·403 `relay_off` 600초·403 `relay_not_allowed` 30초·426 멈춤·404 600초, 그 밖은 1·2·4·…·60초 ±20%, 연달아 10번 실패면 300초). 콘솔 쪽 쓰는 길: `/relay/on`(확인 화면 → `confirm=1` 이면 서버 `/me` 아이디와 대조해 켠다, 중계로 온 요청은 403)·`/relay/off`·`/relay/status`(헤더 토큰)와 설정 화면의 「사외 길」 칸(`settings_page.relay_state`). 알림 링크는 설정 `relay.links=outside` 일 때 `notify` 가 주소를 사외 주소로 바꾼다(`notify._outside_pair` — `relay_client` 는 함수 안에서 늦게 싣는다). 연결마다 서버 주소의 `scheme://netloc` 을 `link.origin` 에 두고 요청마다 `RelayAddr.origin` 으로 넘긴다 — 콘솔이 응답 속 관제소 절대 주소를 사외 절대 주소로 바꿀 때 쓴다. 시험 `tests/test_relay_client.py`·`test_relay_switch.py`·`test_notify_relay_links.py`, 끝에서 끝 `tests/live/relay-e2e.sh`·`relay-nginx-e2e.sh`(걸음 `relay_e2e_steps.py`). | [`deploy.md`](deploy.md) 「사외 길」, [`install-app.md`](install-app.md) 「사외 길로 폰에 깔기」 |
 | `server/` | **팀 서버 모듈**(이슈 #2294 판 B) — 콘솔이 아니다. `app.py`(라우트 표·`raw=True` 행·접두·`/c/`·`/relay/` 404·판 머리 `X-Watchdog-Server-Version`·서버 판 짝 `version_pair()`), `db.py`(`DeferCommit`·`tx()`·세대·일곱 표 상한 검사·`init`), `schema.py`(서버 표 넷), `relay.py`(**사외 길 중계 허브**, 판 F — 아래 `relay_client.py` 행의 서버 쪽. 연결 받기 `connect`(웹소켓 101, 차례는 서버 스위치 403 `relay_off` → 401 → 포털 허용 없음 403 `relay_not_allowed` → 콘솔 판 426 → 꼴 400 → 다른 토큰이 쥠 409 `relay_taken`), 사람 한 명에 연결 하나 `HUB`·동시 스트림 32, 훅 `on_token_revoked`·`on_person_off`·`on_logout`·`on_setting_saved`(커밋 뒤), 문지기 `gate`(`/c/<아이디>/` — 스위치 꺼짐 404 → 공개 아이콘 → 아이디 대문자 308 → 로그인 → 남의 아이디 404 → 같은 출처 `fetch_ok` 403 → 연결 없음 503), 허용 `grant`·`revoke_grant`, `relay.log`(쿼리 없음)). 서버 DB 표 `relay_grant`, `conf.py`(서버 자리·주소 기본 — 포트 8098, 쿠키 `Secure`), `webauth.py`(포털 쿠키 세션·GitHub 로그인·`safe_next`·`session_user` — `auth.py` 에서 옮겼다, 가짜 로그인 검사 `fake_problem`), `people_srv.py`(사람 목록·넣기·끄고 켜기·관리자 정하기 — 마지막 켜진 사람과 마지막 관리자 보호, 관리 화면 넷을 가르는 `can_admin`, 관리자가 없으면 켜진 사람 모두 참), `conntoken.py`(연결 토큰 `wdc_` 발급·조회·`token_hash`·폐기), `journal.py`(변경 일지 `team_change` 한 행 쓰기·묶음 `tx`·이슈 `sync_seq` 올리기·`changes_after` 페이지(한 묶음은 가르지 않는다)·2.3 행의 꼴), `api.py`(`/api/v1/` JSON 끝점 — Bearer 연결 토큰·`X-Watchdog-Epoch` 410·`op_id` 멱등(`op_seen`, 30일)·쓰기 한 번의 틀 `run_write`(일지 행이 없으면 되돌린다)·`me` 의 `ranges`·`version`·426 본문 `upgrade_required`), `version_gate.py`(판 문 — 콘솔 판 머리의 호환 번호가 서버 호환 − `team.version_lag` 아래이거나 꼴이 틀리면 426 `upgrade_required`, `api.endpoint` 가 인증 뒤·세대 검사 앞에 건다, `me`·`health` 는 밖. 포털 뿌리는 허용 최저 호환을, 사람 화면은 사람마다 가장 낮은 콘솔 판과 「갱신 필요」를 보인다), `blobs.py`(리포트·첨부 올리기와 내려받기 — `issue_report`·`issue_file` 의 저장 몫만 싣는다. HTML 날 본문 또는 `pack_upload` tar, 상한은 콘솔과 같은 8 MiB·8 MiB·200개·17 MiB·첨부 200 MiB(넘으면 413), 본문 sha256 을 메타와 내려받기 머리에, 할 일은 리포트와 같은 tx, 트랜잭션을 버리면 막 쓴 파일을 지운다), `portal.py`(관제소 포털 — 뿌리 `/` 와 다섯 화면 `/repos`·`/projects`·`/settings`·`/people`·`/token`, 로그인 길 `/login`·`/auth/github/*`·`/logout`. 쿠키 세션이 없으면 GET 은 로그인으로, 폼은 CSRF `token` 칸이 없으면 403. 폼 하나 = 한 tx = 일지 한 행(`via` `web`, 토큰은 일지 없음). 화면 HTML 은 스스로 짓는다 — `ui` 를 싣지 않는다. 가짜 GitHub 로그인이 허락된 루프백 사본은 시작이 GitHub 대신 콜백으로 바로 간다), `settings.py`(팀 설정 표 셋 `team.label`·`team.version_lag`(0~20)·`relay.enabled` — 값 검사, 기본값, `GET /api/v1/settings` 의 목록). 폐기·사람 끄기·로그아웃은 커밋 뒤 `relay` 훅을 부른다. 진입점 `bin/watchdog-server`, 유닛 틀 `server/systemd/`. 콘솔 모듈을 건너서도 import 하지 않는다(`tests/test_server_boundary.py`). | [`specs/2026-12-03-team-shape-pan-b-server-module.md`](../specs/2026-12-03-team-shape-pan-b-server-module.md) 3.1 |
 | `bin/watchdog-server` | **팀 서버 CLI**(이슈 #2294 판 B 3.1)다. `init`(스키마·세대·`[server.first_ids]`·씨앗 사람 끄기, 멱등)·`serve`·`status`(읽기 전용 연결)·`user add <아이디> [--admin]`·`user admin <아이디> [--off]`·`new-epoch`·`units [--out DIR | --install [--yes]]`. 맨 앞에서 `server.conf.env_defaults()` 로 서버 자리(`~/.watchdog-server/`)를 심고 나서 `tracker` 를 싣는다. | [`deploy.md`](deploy.md) 「서버 모듈」 |
@@ -1496,6 +1500,59 @@ int 칸의 `coerce` 는 그 키의 `choices(key)` 로 값을 잰다. 예전엔 i
 - **되돌리면 안 되는 것** — 낱말에 `tbl='log'` 를 넣는 것(위), `decisions` 집합에서 `deferred_at` 을 빼는 것(밀어 두기를 놓친다), 감시기에서 쓰기(쓰는 쪽을 늘리면 읽기 전용이라는 전제가 깨진다).
 
 `web/fresh.js` 는 셸 번들 맨 끝이다. 본문 안 인라인 화면 스크립트(`next.js`·`flow.js`)는 셸 번들보다 **먼저** 돌며 `window.wdFresh.refresh` 를 걸고, 숫자 키 답 유예는 번들 뒤에 실리는 키 자산의 `window._keyActs.graceOn()` 을 그때그때 읽는다. 그래서 이름 공간 `window.wdFresh` 는 양쪽 모두 `||{}` 로 잇는다 — 먼저 걸린 hook 을 fresh.js 가 지우지 않는다. DOM 없는 판정은 `wdFresh.pure` 에 모았고 `tests/test_fresh_js.py` 가 node 로 잰다. 브라우저 전역은 처리기 안에서만 만진다(그 시험이 전역 없이 싣는다).
+
+## 미리 짓기 (`prebuild.py`·`prebuild_worker.py`)
+
+자주 여는 화면을 짓기 프로세스가 미리 지어 두고, 콘솔은 지어 둔 본문을 바로 낸다(이슈 #20060 판 3, 설계
+`specs/2026-12-08-fast-nav-20060-design.md` 2.4, 계획 `specs/2026-12-08-fast-nav-20060-pan3-plan.md`). 대상은 `/` 뼈대, 지금 조각
+다섯(`console.TARGET_FRAGS`), 맨 `/issues`, `/merge`, 이슈 상세다. 그리기는 `console.render_target` 한 자리라 짓기 프로세스와
+콘솔 직접 그리기가 같은 바이트를 낸다(`tests/test_render_target.py`·`tests/test_prebuild_worker.py`).
+
+- **왜 따로 프로세스인가** — 콘솔은 파이썬 프로세스 하나라 같은 안에서 지으면 화면 요청과 GIL 을 다툰다(같은 화면 넷을 겹치면 하나의 4~5배).
+  짓기 프로세스는 같은 코드를 싣고 파이프로만 받는다. 메모리 상한 250MB(넘으면 콘솔이 새로 띄운다 — 첫 번은 바로, 잇달아 넘으면 1·2·4…초
+  쉬고 다섯 번 잇달으면 끈다). 캐시 자리·DB 자리는 환경(`WATCHDOG_CACHE_DIR`·`WATCHDOG_TRACKER_DB`)으로 콘솔의 지금 값을 넘긴다.
+- **열쇠와 낼지 가르기** — 열쇠는 `(앱 경로, 사외 접두 | None, 크롬)` 이고 질의 붙은 주소와 GET 아닌 요청은 짓지도 내지도 않는다.
+  `prebuild.decide` 가 셋으로 가른다.
+  - `build` — 지어 둔 것이 없거나, **DB 번호가 다르다**. 콘솔의 DB 번호는 (감시기 `changes.dv_key()`, 캐시 무효화 회차
+    `cache.epoch()`, 토큰·셸 값 지문, 화면 신선도 번호 `changes.stamp()`, 상세·`/merge` 는 세션 목록 무효화 세대)다. 신선도 번호는 DB 를
+    안 쓰고 오르는 번호(권한 요청 만료의 `perms`)를 잡는다 — 지어 둔 본문의 `data-fresh-seq` 가 뒤지면 긴 대기가 곧바로 돌아와 새로고침이
+    같은 옛 본문을 받는 고리가 된다. 세션 목록 세대는 `invalidate_agents`(띄우기·깨우기·끄기 뒤)를 잡는다 — 상세 라우트는
+    `_agents_shown` 이 비운 캐시를 곧바로 다시 채운 뒤 열쇠를 보므로, 「비었다」만으로는 못 잡는다. 요청 안의 `dv_key` 는 들머리 `changes.begin()` 이 sync 로 잰 값이라 앞선 POST 의 커밋이 이미
+    들어 있다 — 답하기·상태 바꾸기 뒤 첫 GET 은 옛 본문을 받지 않는다(#20003). 무효화 회차는 DB 를 안 쓰고 캐시만 지우는 쓰기(세션 끄기
+    뒤 `drop_list_cache`)를 잡는다. 감시기가 없거나 그 회차를 못 쟀으면 DB 번호가 None 이라 늘 직접 그린다. 세션 목록을 들고 지었는데
+    지금 비었으면(`invalidate_agents` — 띄우기·끄기 직후) 이것도 `build` 다. 지은 지 10분 넘은 것도 짓는다(쉬다 돌아온 첫 화면).
+  - `serve_rebuild` — DB 는 같은데 세션 목록 캐시 시각(`_agents_cache` 의 `at`, 10초 갱신)이 다르거나, 60초가 지났거나, 읽은 캐시의 신선 기한이
+    지났거나, 지을 때 이미 낡은 캐시가 있었다. 지어 둔 것을 내고 뒤에서 다시 짓는다 — 지금 라우트도 낡은 캐시 값을 먼저 내고 갱신을 건다.
+  - `serve` — 모두 맞다.
+- **낡은 캐시(`stale`·`fresh`)** — 짓기 프로세스는 캐시 갱신을 걸 수 없다(세대 표가 프로세스마다 따로라 콘솔의 `drop_list_cache` 뒤에 옛
+  행을 되살린다, #20004 퇴행). 그래서 답에 「갱신을 못 건 이름」(`stale`)과 「읽은 이름마다 신선 기한까지 남은 초」(`fresh`)를 싣고,
+  **사람에게 낼 때** 콘솔이 지금 라우트처럼 갱신을 건다(`cache.kick` — 이 프로세스가 마지막으로 쓴 그 이름의 수집 함수를 다시 건다).
+  수집 함수를 모르면(기동 뒤 그 화면을 콘솔이 한 번도 안 그렸다) 요청 밖 스레드에서 그 화면을 콘솔이 한 번 그려 데운다(열쇠마다 60초에
+  한 번). 갱신이 끝나면(`cache.refreshing`) 다시 짓는다. 캐시 파일이 아예 없으면 짓기 프로세스는 모으지 않고 `miss` 로 답하고 콘솔이 직접
+  그린다(그 그리기가 모으고 저장한다). 직접 그린 본문은 저장소에 두지 않는다 — 읽은 캐시의 신선 기한을 모른다.
+- **겹침과 차례** — 같은 열쇠·같은 DB 번호를 겹쳐 부르면 한 번만 짓는다(`Flights`). 짓기 프로세스 차례(`Gate`)는 요청이 낸 짓기가 뒤의
+  다시 짓기보다 먼저다. 요청은 차례를 1초까지, 답을 10초까지 기다리고 넘으면 직접 그린다. 10초를 넘긴 짓기 프로세스는 거두고 다시 띄운다.
+  요청이 뒤의 다시 짓기에 같은 번호로 붙으면 차례 한도(1초)만 기다린다. `ok: false`(miss 아님)로 실패한 열쇠는 60초 동안 짓지 않고 직접 그린다.
+- **다시 짓기** — `changes.on_change` → 1초 묶음 → 사람이 최근 10분 안에 대상 화면을 **쪽 이동으로 연** 때만. 열어 둔 탭의 조각
+  다시 받기는 「연 때」가 아니다(종일 열린 탭이 종일 짓게 하지 않게). 대상은 그 사이(10분) 요청된 열쇠(토큰 머리 요청 제외)뿐이다 — 계획의
+  CPU 예산. `prebuild.DETAIL_CAP` 을 0 보다 크게 하면 상세에 최근 본 다섯(나이 무관, 콘솔 메모리 기록) + 열린 결정·도는 세션
+  이슈(`console._pb_extra`, 가벼운 연결)를 그 합까지 덧붙인다(기본 0 — 끔). 다시 짓기는 캐시 갱신을 걸지 않는다. 짓기 프로세스가 아직 안
+  떴으면 관리 스레드는 다시 띄울 때까지 잔다.
+- **지문** — 짓기 프로세스 첫 틀의 지문(`prebuild_worker.fingerprint()` — 셸 JS·CSS 해시와 팀 판)이 콘솔 것과 다르면 끈다(배포 도중 다른
+  판이 떴다). 끈 뒤로는 다시 띄우지 않고 모든 요청을 직접 그린다 — 콘솔을 다시 띄우면 다시 켜진다.
+- **낼 때 부수 효과는 라우트 그대로** — `_agents_warm`·`_merge_agents`(갱신 걸기)·`_record_view`(상세, 200 일 때)·`_log` 와 `_send`
+  (판 2 머리 규칙·사외 바꿔 쓰기·압축)는 본문이 어디서 왔든 같다. 사외 접두면 `ui.shell_css_url()`·`ui.manifest_url()` 을 한 번 불러 본문이
+  가리키는 `/assets/<해시>` 를 이 콘솔에 등록한다.
+- **짓기 프로세스가 막는 것** — `sqlite3.connect` 를 감싸 파일 DB 연결에 `PRAGMA query_only=ON`(쓰기는 예외 → 직접 그리기), `cache.save`·
+  `invalidate` 등은 할 일 없음, `cache._refresh_async` 는 이름만 적는다. 표준출력은 틀 전용(fd 1 을 떼고 그 자리에 stderr), 표준입력도
+  떼어 자식 프로세스가 틀을 먹지 않게 한다. 머리말에 까닭이 있다.
+- **끄기** — 사이트 값 `[console] prebuild = false` 또는 환경변수 `WATCHDOG_PREBUILD=0`(`config.prebuild_on`). `console.main` 만
+  켠다(`_prebuild_start`) — 시험·도구·`LiveConsole` 은 `_PREBUILD` 가 None 이라 지금처럼 직접 그리고, 루트 conftest 가 `main()` 을 부르는
+  시험에서도 막는다.
+- **재기** — `Manager.stats()`(판정별 수, 짓기 수·누적 초, 짓기 프로세스 CPU·RSS·띄운 수·시간 초과·죽음, 저장소 건수·바이트). 관리 스레드가
+  10분마다 한가할 때 저널에 `[prebuild] 재기 {...}` 한 줄을 남긴다. 새 주소는 만들지 않았다.
+- **시험** — `tests/test_prebuild.py`(판정 표, 상한, 겹침, 시간 초과·죽음·RSS·지문, 다시 짓기, 라우트 머리 규칙·DB 커밋 뒤 옛 본문 안 냄,
+  진짜 짓기 프로세스 하나), `tests/test_prebuild_worker.py`(같은 바이트·막기·틀).
 
 ## `projects.py`
 

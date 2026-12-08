@@ -53,7 +53,7 @@ def hooks(monkeypatch):
     calls = []
     monkeypatch.setattr(relay, "on_token_revoked", lambda tid: calls.append(("token", tid)))
     monkeypatch.setattr(relay, "on_person_off", lambda uid: calls.append(("person", uid)))
-    monkeypatch.setattr(relay, "on_logout", lambda uid: calls.append(("logout", uid)))
+    monkeypatch.setattr(relay, "on_logout", lambda uid, sess="": calls.append(("logout", uid, sess)))
     return calls
 
 
@@ -245,7 +245,8 @@ def test_logout_deletes_session_and_calls_hook(conn, two, hooks):
     assert webauth.logout(conn, cookie) == a
     assert webauth.session(conn, {"Cookie": f"wd_session={cookie}"}) is None
     assert webauth.logout(conn, cookie) is None                                 # 없는 세션 — 훅 없음
-    assert hooks == [("logout", a)]
+    # 훅은 그 로그인 세션의 해시를 받는다 — 표 장부가 그 세션의 표만 죽인다(이슈 #20059 리뷰 초점 3)
+    assert hooks == [("logout", a, webauth._hash(cookie))]
 
 
 def test_cookie_flags_follow_server_site(tmp_path, monkeypatch):

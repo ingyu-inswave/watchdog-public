@@ -41,6 +41,8 @@ import tlsserve
 #   열린다 · `document.domain` 대입이 된다.
 # · `allow-same-origin` 을 줄 수 있는 근거는 **다른 포트** 하나뿐이다. 콘솔 포트로
 #   합치는 날 이 한 낱말이 위 사슬을 통째로 되연다.
+#   사외 `/screen/`(콘솔 포트, 이슈 #20059)은 이 낱말 없이(`isolate.csp`) 같은 엔진을 낸다 — 격리로 연 화면이
+#   지금 방식과 요소 수가 같았다(132개, 설계서 2절 실측).
 # · `connect-src 'none'` 이 나가는 쪽(fetch·XHR·WebSocket·sendBeacon)을 닫는다.
 CSP = ("sandbox allow-scripts allow-same-origin; "
        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
@@ -62,6 +64,10 @@ HOST = config.CONSOLE_BIND
 
 class _NotFound(Exception):
     """404 로 모으는 내부 신호 — 밖에는 사유를 말하지 않는다(경로 존재 여부가 곧 정보다)."""
+
+
+# 공개 이름 — 이 모듈 밖(콘솔의 사외 `/screen/`, 이슈 #20059)이 `resolve` 의 404 를 잡을 때 쓴다.
+NotFound = _NotFound
 
 
 # ── Task 14: 화면 한 장이 실제로 부르는 자산 ──────────────────────────────
@@ -252,7 +258,7 @@ def screen_from_query(snap, query):
 def host_page(snap, prefix, query):
     """호스트 문서 바이트 — **스냅샷에서 읽지 않고 짓는다**(위 블록 주석의 근거).
 
-    `prefix` 는 이 서버가 이 문서를 낸 URL 접두사(`/p/<저장소>/<sha40>`)다. 엔진이
+    `prefix` 는 이 문서를 낸 URL 접두사(8100 은 `/p/<저장소>/<sha40>`, 사외 `/screen/` 은 표가 든 주소)다. 엔진이
     부를 자산 주소를 전부 여기서 만들므로 **박아 두면 안 된다** — 박으면 저장소·
     sha 가 바뀌어도 같은 자리를 물어 딱 한 ref 에서만 뜨는 문서가 된다."""
     screen = screen_from_query(snap, query)
@@ -359,7 +365,7 @@ def wpack_module(snap, screen_path):
 
     경로는 **doc root 아래 `.xml` 하나뿐**이다. 서브프로세스에 경로를 넘기는
     갈래라 봉쇄가 한 겹 더 중요하다: 정규화 → doc root 매핑 → `.files` 멤버십 →
-    realpath 를 다 지난 경로만 변환기에 준다(`_resolve` 와 같은 순서다).
+    realpath 를 다 지난 경로만 변환기에 준다(`resolve` 와 같은 순서다).
 
     생성물은 **스냅샷 밖**(`config.CODE_PREVIEW_ROOT/<저장소>/<sha>/…`)에 캐시한다.
     스냅샷은 `git archive` 산출물이라 한 번 오염되면 그 sha 의 트리가 더는 그 sha 가
@@ -387,6 +393,71 @@ def wpack_module(snap, screen_path):
     out = _run_converter(conv, src, "/" + sub)    # amd 표기는 커밋본과 같은 꼴
     _write_cache(cache, out)
     return out
+
+
+def split_path(path, head):
+    """`/<head>/<repo>/<sha>/<sub>` → `(repo, sha, sub)`(마디마다 한 번 푼다). 꼴이 아니면 `_NotFound`.
+    8100 의 `/p/` 와 콘솔의 사외 `/screen/` 이 같이 쓴다 — 쪼개는 규칙이 두 벌로 갈리지 않게."""
+    if not path.startswith("/"):
+        raise _NotFound
+    parts = [unquote(p) for p in path[1:].split("/")]
+    if len(parts) < 3 or parts[0] != head:
+        raise _NotFound
+    return parts[1], parts[2], "/".join(parts[3:])
+
+
+def resolve(repo, sha, sub, query, ctx):
+    """(바이트, content-type). 규칙 밖이면 `_NotFound` — 디스크도 안 만진다.
+
+    `ctx` 는 이 문서를 낸 URL 접두사(호스트 문서의 CTX·API)다 — 8100 은 `/p/<repo>/<sha>`, 콘솔의 사외
+    `/screen/` 은 `<접두>/~<표>/screen/<repo>/<sha>`(이슈 #20059 판 1, 설계서 4.5). sha 고정·doc root 한정은
+    부르는 쪽과 무관하게 여기서 그대로 선다."""
+    # 형식 검사가 먼저다 — 여기서 떨어지면 디스크 접근 0회.
+    spec = config.merge_repo(repo)        # git 갈래가 `spec["path"]` 를 쓴다
+    if spec is None or not SHA_RE.match(sha):
+        raise _NotFound
+    snap = codecache.load(repo, sha)      # 완성된 스냅샷 또는 None(안 만든다)
+    if snap is None:
+        raise _NotFound
+    rel = codeview.norm_path(sub)         # `..`·절대·NUL·비정규형 → NotFound
+    if not rel:
+        raise _NotFound                   # 파일을 안 가리키는 요청 — 디렉터리도 안 연다
+    # **doc root 봉쇄는 검사가 아니라 매핑이다.** URL 은 언제나 doc root 아래로만
+    # 번역되므로 리포 루트 기준 경로를 표현할 방법이 아예 없다. 이 한 줄을
+    # 지우면 `config/<고객사>` 의 크리덴셜이 그대로 열린다(실측 11개 파일).
+    rel = DOC_PREFIX + rel
+    ctype = codeview.PREVIEW_TYPES.get(codeview._ext(rel))
+    if ctype is None:
+        raise _NotFound                   # 표에 없는 타입은 안 낸다(fail-closed)
+    # ── 만들어 내는 둘. 저장소에 **없는** 파일이라 `.files` 검사를 못 지난다.
+    # 비교 대상은 정규화·doc root 매핑을 다 지난 뒤의 `rel` 이고 오른쪽은 상수라,
+    # 사용자 입력이 낄 자리가 없다 — 봉쇄를 도는 갈래가 아니다.
+    if rel == DOC_PREFIX + HOST_PAGE:
+        # CTX·API 는 **이 요청이 온 접두사**(`ctx`)에서 나온다 — 8100 은 `/p/<repo>/<sha>`, 사외
+        # `/screen/` 은 표가 든 주소(console). 부르는 쪽이 `repo`·`sha` 로 짓는데, 이 둘은 위
+        # `merge_repo` 를 지난 등록된 키(별칭이 없다)와 `SHA_RE` 를 지난 40자 hex 다 — 둘 다 자유 입력이 아니다.
+        return host_page(snap, ctx, query), ctype
+    if rel == DOC_PREFIX + CONFIG_RUNTIME:
+        return config_runtime(snap), ctype
+    # ── 커밋본을 **안 낸다**. `_wpack_/…js` 는 늘 그 ref 의 xml 에서 다시
+    # 만든다(위 `wpack_module` 주석의 stale 근거). 실패는 404 로 접힌다 —
+    # 아래 `.files`·git 갈래로 흘러가면 그게 곧 커밋본을 내는 길이다.
+    screen = _wpack_screen(rel)
+    if screen is not None:
+        return wpack_module(snap, screen), ctype
+    codeview.check_file(snap, rel)        # 그 sha 의 `.files` 안에 있나 → NotFound
+    try:
+        body = _read_confined(snap, rel)  # realpath 봉쇄 포함(심링크 탈출 차단)
+    except OSError:
+        # 제외 확장자(래스터 이미지·웹폰트)는 스냅샷 트리에 없다 — `.files` 엔 있다.
+        # **봉쇄 검사를 다 지난 뒤에만 온다**: repo·sha·정규화·doc root 매핑·타입
+        # 표·`.files` 를 통과한 `rel` 만 git 에 묻는다. 이 순서를 뒤집으면 doc root
+        # 밖의 제외 확장자(고객사 자산)가 "파일이 없다" 는 이유만으로 그대로 나간다.
+        body = codeview.read_blob(spec, snap, sha, rel)
+    # 저장소 HTML 은 **한 바이트도 안 고친다.** 엔진 자리를 몰래 갈아 끼우면
+    # "본 것이 저장소에 있는 것" 이라는 계약이 깨지고, 그렇게 고쳐 봐야 앱 셸은
+    # 백엔드가 없어 어차피 안 뜬다 — 엔진을 띄우는 자리는 호스트 문서 하나다.
+    return body, ctype
 
 
 class Server(tlsserve.Server):
@@ -424,63 +495,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _resolve(self, path, query=""):
-        """(바이트, content-type). 규칙 밖이면 `_NotFound` — 디스크도 안 만진다.
+        """(바이트, content-type). `/p/<repo>/<sha>/<sub>` 를 풀어 `resolve` 에 넘긴다 — 규칙 밖이면 `_NotFound`.
 
         빈 칸을 버리지 않고 쪼갠다(`if p` 로 거르지 않는다) — `a//b` 를 조용히
         `a/b` 로 고쳐 주면 같은 파일에 URL 이 여럿 생기고, 그 다름이 검증을
         우회하는 길이 된다(`codeview.norm_path` 의 위생 9 와 같은 계약)."""
-        if not path.startswith("/"):
-            raise _NotFound
-        parts = [unquote(p) for p in path[1:].split("/")]
-        if len(parts) < 3 or parts[0] != "p":
-            raise _NotFound
-        repo, sha, sub = parts[1], parts[2], "/".join(parts[3:])
-        # 형식 검사가 먼저다 — 여기서 떨어지면 디스크 접근 0회.
-        spec = config.merge_repo(repo)        # git 갈래가 `spec["path"]` 를 쓴다
-        if spec is None or not SHA_RE.match(sha):
-            raise _NotFound
-        snap = codecache.load(repo, sha)      # 완성된 스냅샷 또는 None(안 만든다)
-        if snap is None:
-            raise _NotFound
-        rel = codeview.norm_path(sub)         # `..`·절대·NUL·비정규형 → NotFound
-        if not rel:
-            raise _NotFound                   # 파일을 안 가리키는 요청 — 디렉터리도 안 연다
-        # **doc root 봉쇄는 검사가 아니라 매핑이다.** URL 은 언제나 doc root 아래로만
-        # 번역되므로 리포 루트 기준 경로를 표현할 방법이 아예 없다. 이 한 줄을
-        # 지우면 `config/<고객사>` 의 크리덴셜이 그대로 열린다(실측 11개 파일).
-        rel = DOC_PREFIX + rel
-        ctype = codeview.PREVIEW_TYPES.get(codeview._ext(rel))
-        if ctype is None:
-            raise _NotFound                   # 표에 없는 타입은 안 낸다(fail-closed)
-        # ── 만들어 내는 둘. 저장소에 **없는** 파일이라 `.files` 검사를 못 지난다.
-        # 비교 대상은 정규화·doc root 매핑을 다 지난 뒤의 `rel` 이고 오른쪽은 상수라,
-        # 사용자 입력이 낄 자리가 없다 — 봉쇄를 도는 갈래가 아니다.
-        if rel == DOC_PREFIX + HOST_PAGE:
-            # CTX·API 는 **이 요청이 온 접두사**에서 나온다. `repo` 는 위
-            # `merge_repo` 를 지난 등록된 키고(별칭이 없다), `sha` 는 `SHA_RE` 를
-            # 지난 40자 hex 다 — 둘 다 자유 입력이 아니다.
-            return host_page(snap, f"/p/{repo}/{sha}", query), ctype
-        if rel == DOC_PREFIX + CONFIG_RUNTIME:
-            return config_runtime(snap), ctype
-        # ── 커밋본을 **안 낸다**. `_wpack_/…js` 는 늘 그 ref 의 xml 에서 다시
-        # 만든다(위 `wpack_module` 주석의 stale 근거). 실패는 404 로 접힌다 —
-        # 아래 `.files`·git 갈래로 흘러가면 그게 곧 커밋본을 내는 길이다.
-        screen = _wpack_screen(rel)
-        if screen is not None:
-            return wpack_module(snap, screen), ctype
-        codeview.check_file(snap, rel)        # 그 sha 의 `.files` 안에 있나 → NotFound
-        try:
-            body = _read_confined(snap, rel)  # realpath 봉쇄 포함(심링크 탈출 차단)
-        except OSError:
-            # 제외 확장자(래스터 이미지·웹폰트)는 스냅샷 트리에 없다 — `.files` 엔 있다.
-            # **봉쇄 검사를 다 지난 뒤에만 온다**: repo·sha·정규화·doc root 매핑·타입
-            # 표·`.files` 를 통과한 `rel` 만 git 에 묻는다. 이 순서를 뒤집으면 doc root
-            # 밖의 제외 확장자(고객사 자산)가 "파일이 없다" 는 이유만으로 그대로 나간다.
-            body = codeview.read_blob(spec, snap, sha, rel)
-        # 저장소 HTML 은 **한 바이트도 안 고친다.** 엔진 자리를 몰래 갈아 끼우면
-        # "본 것이 저장소에 있는 것" 이라는 계약이 깨지고, 그렇게 고쳐 봐야 앱 셸은
-        # 백엔드가 없어 어차피 안 뜬다 — 엔진을 띄우는 자리는 호스트 문서 하나다.
-        return body, ctype
+        repo, sha, sub = split_path(path, "p")
+        return resolve(repo, sha, sub, query, ctx=f"/p/{repo}/{sha}")
 
     def log_message(self, *a):
         # 화면 한 장이 112줄을 남긴다 — 콘솔 프로세스의 저널을 미리보기가 덮는다.

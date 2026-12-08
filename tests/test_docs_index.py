@@ -62,7 +62,8 @@ def test_index_toml_matches_the_docs_folder():
     # 팀 발행본 꼴: 안내서가 빠져도 그 이름은 발행 제외 목록이라 통과한다
     team = [n for n in folder if n not in _pub_excluded()]
     assert cross_check(team, groups, _pub_excluded()) == []
-    assert set(guide["docs"]) <= _pub_excluded()
+    # 예시 기록으로 찍은 1~5편은 발행본에 싣고, 실제 기록 캡처가 남은 조정자 안내만 뺀다(이슈 #20083)
+    assert set(guide["docs"]) & _pub_excluded() == {"coordinator-guide.html"}
 
 
 def test_cross_check_goes_red_on_each_kind_of_drift():

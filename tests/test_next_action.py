@@ -289,6 +289,60 @@ def test_record_view_keeps_later_time_and_skips_unknown_issue(conn):
     assert na.record_view(conn, 999999) is None and tracker.seen_get(conn, 999999, me) is None
 
 
+def _unseen_same_as_old_write(conn, me, iid, at):
+    """옛 동작(열람마다 `at` 을 적던 것)으로 셌을 때와 지금 DB 로 셌을 때 안 본 리포트 판정이 같은가."""
+    now_db = [r["id"] for r in tracker.unseen_reports(conn, me, "", iid=iid)]
+    old = [r["id"] for r in tracker.unseen_reports(conn, me, "", iid=iid, seen_override=at)]
+    return now_db == old
+
+
+def test_seen_mark_skips_write_without_newer_report(conn):
+    """#20060 작업 1 — 리포트가 없으면 두 번째 열람은 쓰지 않는다(`data_version` 을 올리지 않는다), 판정은 같다."""
+    a = _mk(conn, "a")
+    me = na.reader(conn)
+    assert tracker.seen_mark(conn, a, me, at="2026-12-08T09:00:00") is None            # prev None 이면 쓴다
+    assert tracker.seen_get(conn, a, me) == "2026-12-08T09:00:00"
+    before = conn.total_changes
+    assert tracker.seen_mark(conn, a, me, at="2026-12-08T10:00:00") == "2026-12-08T09:00:00"
+    assert conn.total_changes == before and tracker.seen_get(conn, a, me) == "2026-12-08T09:00:00"
+    assert _unseen_same_as_old_write(conn, me, a, "2026-12-08T10:00:00")
+
+
+def test_seen_mark_skips_write_when_reports_are_older_than_prev(conn):
+    a = _mk(conn, "a")
+    me = na.reader(conn)
+    _report(conn, a, "판", "2026-12-08T08:00:00")
+    tracker.seen_set(conn, a, me, "2026-12-08T09:00:00")
+    before = conn.total_changes
+    tracker.seen_mark(conn, a, me, at="2026-12-08T10:00:00")
+    assert conn.total_changes == before and tracker.seen_get(conn, a, me) == "2026-12-08T09:00:00"
+    assert tracker.unseen_reports(conn, me, "", iid=a) == []
+    assert _unseen_same_as_old_write(conn, me, a, "2026-12-08T10:00:00")
+
+
+def test_seen_mark_writes_when_newer_report_exists(conn):
+    a = _mk(conn, "a")
+    me = na.reader(conn)
+    tracker.seen_set(conn, a, me, "2026-12-08T09:00:00")
+    _report(conn, a, "판", "2026-12-08T09:30:00")
+    assert len(tracker.unseen_reports(conn, me, "", iid=a)) == 1
+    before = conn.total_changes
+    assert tracker.seen_mark(conn, a, me, at="2026-12-08T10:00:00") == "2026-12-08T09:00:00"
+    assert conn.total_changes > before and tracker.seen_get(conn, a, me) == "2026-12-08T10:00:00"
+    assert tracker.unseen_reports(conn, me, "", iid=a) == []
+    assert _unseen_same_as_old_write(conn, me, a, "2026-12-08T10:00:00")
+
+
+def test_seen_mark_writes_when_never_seen_even_with_report(conn):
+    a = _mk(conn, "a")
+    me = na.reader(conn)
+    _report(conn, a, "판", "2026-12-08T08:00:00")
+    before = conn.total_changes
+    assert tracker.seen_mark(conn, a, me, at="2026-12-08T10:00:00") is None
+    assert conn.total_changes > before and tracker.seen_get(conn, a, me) == "2026-12-08T10:00:00"
+    assert _unseen_same_as_old_write(conn, me, a, "2026-12-08T10:00:00")
+
+
 def test_issue_delete_drops_seen_rows(conn):
     a = _mk(conn, "a")
     na.record_view(conn, a)

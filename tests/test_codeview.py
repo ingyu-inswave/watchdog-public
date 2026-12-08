@@ -4130,6 +4130,35 @@ def test_websquare_screen_preview_button_labels_uncommitted_and_omits_for_new_sc
     assert 'id="wsqprevbtn"' not in new_body
 
 
+def test_screen_preview_data_src_follows_relay():
+    """이슈 #20059 판 1 — 화면 미리보기 단추의 `data-src` 는 사내는 `:8100/p/…`(바이트 그대로),
+    사외 길(중계) 요청은 접두가 붙은 관제소 `/screen/…` 이다(표는 서버가 붙인다 — 단추엔 없다)."""
+    spec = {"key": "edge"}
+    sub = "x/s.xml"
+    path = codeview.PREVIEW_DOC_PREFIX + sub
+    text = '<w2:screen xmlns:w2="http://www.jbizware.com/websquare"></w2:screen>'
+    tail = (f"edge/abc123/{codeview.PREVIEW_HOST_PAGE}"
+            f"?{codeview.PREVIEW_SCREEN_PARAM}={urllib.parse.quote('/' + sub, safe='')}")
+    inner = codeview.screen_preview(spec, "abc123", path, text)
+    assert f'data-src=":{config.PREVIEW_PORT}/p/{tail}"' in inner
+    config.set_request_base("/watchdog/c/alice", "https://h")
+    try:
+        outer = codeview.screen_preview(spec, "abc123", path, text)
+    finally:
+        config.set_request_base(None)
+    assert f'data-src="/watchdog/c/alice/screen/{tail}"' in outer
+    assert ":8100" not in outer.split("<script>")[0]
+    # 지운 뒤엔 사내 꼴로 돌아오고 바이트가 같다.
+    assert codeview.screen_preview(spec, "abc123", path, text) == inner
+
+
+def test_screenprev_js_has_both_src_branches():
+    """`data-src` 가 `/` 로 시작하면(사외 `/screen/…`) 그대로, `:` 로 시작하면(사내) 호스트를 앞에 붙인다."""
+    js = ui.SCREENPREV_JS
+    assert "charAt(0)==='/'" in js
+    assert "location.hostname" in js
+
+
 def test_symlink_leaving_the_worktree_is_reported_not_read(changes_wt, tmp_path):
     repo, work = changes_wt
     outside = tmp_path / "outside.txt"

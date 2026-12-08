@@ -351,3 +351,29 @@ def test_refresh_words_match_the_server(monkeypatch):
     assert [x[:2] for x in r[:2]] == [server(2), server(1)]
     assert r[0][0] == "제안대로 2건 보내기" and "위에 보이는 답 2건이 나간다 · 7초 안에" in r[0][1]
     assert r[2][0] == "보낼 답이 없다" and r[2][2] is True and "0건" not in r[2][1]
+
+
+def test_restored_page_reloads_after_its_second_frame():
+    """뒤로 가기 캐시에서 돌아오면 다시 받되, 되살아난 그림이 선 뒤(두 번째 그림 틀)에 한 번만 — 미리 지어 둔 화면은
+    첫 바이트가 0.01초라 바로 받으면 되살아난 그림이 서기 전에 문서가 갈린다(이슈 #20060 판 3)."""
+    r = _run("""
+      var w = boot(SRC), frames = [], out = {};
+      w.win.requestAnimationFrame = function(f){ frames.push(f); return frames.length; };
+      function frame(){ var q = frames; frames = []; q.forEach(function(f){ f(16); }); }
+      w.emit(w.win, 'pageshow', {persisted: false}); out.notRestored = w.reloads;
+      w.emit(w.win, 'pageshow', {persisted: true}); out.shown = w.reloads; out.armed = w.armed();
+      frame(); out.one = w.reloads;
+      frame(); out.two = w.reloads;
+      w.fire(); out.fallback = w.reloads;
+      return out;""")
+    assert r == {"notRestored": 0, "shown": 0, "armed": [250], "one": 0, "two": 1, "fallback": 1}
+
+
+def test_restored_hidden_page_reloads_at_quarter_second():
+    """가려진 창은 그림 틀이 안 온다 — 0.25초에 받는다."""
+    r = _run("""
+      var w = boot(SRC);
+      w.win.requestAnimationFrame = function(){ return 1; };
+      w.emit(w.win, 'pageshow', {persisted: true}); var before = w.reloads;
+      w.fire(); return [before, w.reloads];""")
+    assert r == [0, 1]

@@ -1257,3 +1257,117 @@ def mq_item(html, key):
 LEGACY_TEST_BASE = "http://192.0.2.8:8097"
 TEST_CODE_SERVER_BASE = "https://192.0.2.9:8443"
 TEST_OPS_BASE = "https://192.0.2.8:8097"
+
+
+# ── git 시험 저장소(test_codecache 에서 옮김, 이슈 #20059 — 시험 모듈끼리 import 하지 않게) ─────────────────
+import os as _os2  # noqa: E402
+import socket as _socket  # noqa: E402
+
+GIT_TEST_ENV = {**_os2.environ, "GIT_AUTHOR_NAME": "tester", "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "tester", "GIT_COMMITTER_EMAIL": "t@example.com",
+                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def git_tester(cwd, *args):
+    """작성자 `tester`·rc≠0 이면 CalledProcessError — 위 `git`(작성자 인자) 과 다른 부품이라 이름을 가른다."""
+    return _subprocess.run(["git", "-C", str(cwd), *args], check=True,
+                           capture_output=True, text=True, env=GIT_TEST_ENV).stdout.strip()
+
+
+def git_commit(path, msg, **files):
+    for name, text in files.items():
+        p = path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, bytes):
+            p.write_bytes(text)
+        else:
+            p.write_text(text)
+    git_tester(path, "add", "-A")
+    git_tester(path, "commit", "-q", "-m", msg)
+    return git_tester(path, "rev-parse", "HEAD")
+
+
+# ── 중계(사외 길) 요청을 실제 `console.Handler` 로(test_base_path 에서 옮김, 이슈 #20059) ─────────────────
+RELAY_PREFIX = "/watchdog/c/alice"
+
+
+def relay_request(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX, origin=""):
+    """`serve_inproc` 로 요청 하나를 실제 콘솔 핸들러에 넣고 (상태, 헤더 dict(소문자), 본문 bytes)."""
+    import http.client
+    import tlsserve
+    a, b = _socket.socketpair()
+    hdrs = {"Host": "relay", "Connection": "close", **(headers or {})}
+    if body:
+        hdrs["Content-Length"] = str(len(body))
+    raw = (f"{method} {path} HTTP/1.1\r\n".encode() + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()).encode()
+           + b"\r\n" + body)
+    th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix, origin))
+    try:
+        b.settimeout(10)
+        b.sendall(raw)
+        b.shutdown(_socket.SHUT_WR)
+        resp = http.client.HTTPResponse(b, method=method)
+        resp.begin()
+        data = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+    finally:
+        th.join(10)
+        b.close()
+
+
+# ── 화면 미리보기 스냅샷(test_preview 에서 옮김, 이슈 #20059) — 고정물 `preview_snap`(루트 conftest)이 짓는다 ──────
+PREVIEW_DOC = "webapp-manager/src/main/resources/ui/WebContent"
+PREVIEW_SECRET = "s3cr3t-fixture"
+# 화면 호스트 HTML 은 **jar 안 서블릿**을 부른다 — 스냅샷엔 그 파일이 없다.
+PREVIEW_SCREEN_HTML = ('<html><head><meta charset="utf-8">'
+                       '<script src="_websquare_/javascriptLoader.wq?ts=1"></script>'
+                       '</head><body></body></html>\n')
+PREVIEW_CONFIG_JS_SRC = "var wq = {'img':'/cm/images/a.png', 'msg':'/lang/en.js'};\n"
+PREVIEW_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"bg-code01-fixture-pixels"
+PREVIEW_SCREEN_XML_SRC = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                          '<html xmlns:w2="http://www.inswave.com/websquare">'
+                          '<body><w2:textbox id="t"/></body></html>\n')
+
+
+def make_preview_snapshot(tmp_path, monkeypatch):
+    """doc root **안팎**을 다 갖춘 진짜 스냅샷(저장소 키 `edge`).
+
+    밖에 두는 것: `config/SiteA/` — 실 저장소에서 고객사 접속정보가 사는 자리다
+    (`application*.yml`·`env.sh` 11개가 `password:`/`secret:` 을 담는다, 실측).
+    `.yml` 말고 `logback-spring-prod.xml` 도 함께 두는 이유는 **타입 표에 기대지
+    않기 위해서**다 — `.yml` 은 `codeview.PREVIEW_TYPES` 에 없어 doc root 를 지워도
+    타입 검사가 대신 404 를 내 그물이 거짓 초록이 된다. `.xml` 은 표 안이라
+    doc root 만이 막는다.
+    """
+    import codecache
+    import config
+    doc = PREVIEW_DOC
+    path = tmp_path / "repo"
+    path.mkdir()
+    git_tester(path, "init", "-q", "-b", "main")
+    git_commit(path, "[#380] 미리보기 픽스처", **{
+        f"{doc}/websquare/app.js": "console.log('app');\n",
+        f"{doc}/index.html": "<h1>화면</h1>\n",
+        f"{doc}/cm/css/base.css": "body{margin:0}\n",
+        # Task 14 — 화면 한 장이 실제로 부르는 자산의 최소 모형.
+        f"{doc}/websquare/config.js": PREVIEW_CONFIG_JS_SRC,
+        f"{doc}/websquare/websquare.html": PREVIEW_SCREEN_HTML,
+        f"{doc}/setting/auditLog.xml": PREVIEW_SCREEN_XML_SRC,
+        f"{doc}/websquare/_websquare_/wbd_R1564_babel_main.js": "/* engine */\n",
+        # 제외 확장자 — `.files` 엔 오르지만 스냅샷 트리엔 안 풀린다(git archive `:!*.png`).
+        f"{doc}/cm/images/bg_code01.png": PREVIEW_PNG_BYTES,
+        # **doc root 밖의 제외 확장자.** git 갈래가 봉쇄 앞으로 새면 이게 새어 나간다.
+        "webapp-manager/src/main/resources/config/SiteA/topology.png":
+            b"\x89PNG\r\n\x1a\n" + PREVIEW_SECRET.encode(),
+        "webapp-manager/src/main/resources/config/SiteA/application.yml":
+            f"datasource:\n  password: {PREVIEW_SECRET}\n",
+        "webapp-manager/src/main/resources/config/SiteA/logback-spring-prod.xml":
+            f"<configuration><property name='pw' value='{PREVIEW_SECRET}'/></configuration>\n",
+    })
+    # 저장소가 루트 밖을 가리키는 심링크를 담고 있는 경우 — `git archive | tar` 가
+    # 심링크를 그대로 풀고 `.files` 에도 올라온다. 즉 `.files` 멤버십 검사는
+    # 이걸 통과시킨다. 막는 것은 realpath 하나뿐이다.
+    _os2.symlink("/etc/passwd", str(path / doc / "link.js"))
+    sha = git_commit(path, "[#380] 루트 밖 심링크")
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(path))
+    return codecache.snapshot("edge", sha)

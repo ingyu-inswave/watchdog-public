@@ -301,8 +301,11 @@
   }
 
   /* ── 다시 받기 ── */
-  var rTimer=0;
+  var rTimer=0,holdPaint=false;
   function run(w,forced,nogap){
+    /* 뒤로가기 캐시에 든 문서는 되살아난 그림이 서기 전에 다시 받지 않는다 — 되살아날 때 visibilitychange 가 pageshow 보다
+       먼저 와 묻기(resume)의 답이 그림보다 앞선다. 붙든 받기는 버린다: pageshow 의 afterPaint 가 다시 묻는다 */
+    if(holdPaint)return;
     if(!forced&&why()){showBar(w);return;}   /* 기다리는 사이 바빠졌다 */
     /* 되살아난 뒤 다시 받기(nogap)는 5초 묶음을 열지 않는다 — 떠날 때 beacon 으로 나간 답(decide.js)이 이 받기보다 늦게
        닿으면 곧이어 밀려온 변경이 5초를 기다려 옛 상태가 선다(신선도 하네스 s3a, 이슈 #20060 판 2) */
@@ -602,13 +605,25 @@
     if(waiting||wTimer||!visible())return;   /* 이미 잇고 있다(iframe 에서 돌아옴 등) */
     resume();
   });
-  window.addEventListener('pagehide',stop);
+  window.addEventListener('pagehide',function(e){
+    stop();
+    if(e&&e.persisted)holdPaint=true;   /* 뒤로가기 캐시로 간다 — 되살아난 그림 뒤에 푼다(run) */
+  });
+  /* 되살아난 문서가 한 번 그린 뒤(두 번째 그림 틀) — 미리 지어 둔 화면은 다시 받기가 0.1초 안에 와서, 바로 부르면 되살아난
+     그림이 서기 전에 문서를 갈아 치워 첫 그림이 다시 받은 문서의 것(0.35초)이 된다(이슈 #20060 판 3 back-nav 재기).
+     가려진 창은 그림 틀이 안 오니 0.25초에 부른다. 그림 틀이 없는 창(시험의 가짜 창)은 바로 부른다 */
+  function afterPaint(f){
+    var raf=window.requestAnimationFrame,done=false;
+    if(!raf){f();return;}
+    function go(){if(done)return;done=true;f();}
+    raf.call(window,function(){raf.call(window,go);});
+    setTimeout(go,250);
+  }
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
     lastTouch=null;            /* 떠나기 전 누른 손가락이 되살아나 「바쁨」으로 읽히지 않게 */
     moveBack(e);
-    F.check('back',false,true);
-    if(visible())loop();
+    afterPaint(function(){holdPaint=false;F.check('back',false,true);if(visible())loop();});   /* 긴 대기의 첫 답도 다시 받기를 부른다 */
   });
 
   /* ── 재는 줄(이슈 #20060 설계 2.1) — 위층 창에서 화면이 선 뒤 한 번, 되살아날 때마다 한 번 GET /fresh?move= 를 싣는다.

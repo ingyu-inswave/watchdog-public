@@ -49,7 +49,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 PROJECT_PLUGINS = ("edgesquare",)
 
-# 관제소 발행 트리에서 빼는 자리 — 기록(spec 6절), 라이브 데이터 캡처 문서(결정 1083.7), 라이브 콘솔
+# 관제소 발행 트리에서 빼는 자리 — 기록(spec 6절), 실제 기록을 캡처한 안내서(결정 1083.7 — 이슈 #20083 에서 편마다
+# 캡처를 보고 예시 기록으로 찍은 1~5편은 실었다. 조정자 안내는 캡처에 고객사 이름과 홈 경로가 있어 남는다), 라이브 콘솔
 # 하네스(판 B Task 0 재측정 3 — 레인 (1) 이 import·경로로 읽지 않는다), 작업 레포 선언과 git 훅(이슈 #2294 판 A
 # spec 3.7·3.10 — 작업 레포 몫이라 공개 레포에는 싣지 않는다).
 PUBLISH_EXCLUDE = (
@@ -58,11 +59,6 @@ PUBLISH_EXCLUDE = (
     "evidence/",
     "specs/",
     "plans/",
-    "docs/console-guide-1-start.html",
-    "docs/console-guide-2-issues.html",
-    "docs/console-guide-3-merge.html",
-    "docs/console-guide-4-watch.html",
-    "docs/console-guide-5-requirements.html",
     "docs/coordinator-guide.html",
     "tests/live/",
 )

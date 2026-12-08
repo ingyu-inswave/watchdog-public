@@ -26,6 +26,9 @@ base_path = ""
 # python = "/usr/bin/python3"
 # 로그인 쿠키에 Secure 를 붙일지. 적지 않으면 false 다(모드와 상관없다).
 # cookie_secure = true
+# 자주 여는 화면(지금·이슈 목록·머지 큐·이슈 상세)을 짓기 프로세스가 미리 지어 둘지. 적지 않으면 켠다.
+# 끄면 콘솔이 지금처럼 열 때마다 그린다. 환경변수 WATCHDOG_PREBUILD=0 도 끈다.
+# prebuild = true
 
 [auth.github]
 # 팀 모드 GitHub 로그인(GitHub App). 콜백 주소는 `url` 뒤에 /auth/github/callback 이다.

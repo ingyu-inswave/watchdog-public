@@ -578,7 +578,7 @@ import threading  # noqa: E402
 
 import tlsserve  # noqa: E402
 
-RELAY_PREFIX = "/watchdog/c/alice"
+from helpers import RELAY_PREFIX, relay_request as _relay  # noqa: E402,F401 — 옮겼다(이슈 #20059), 이름은 그대로
 
 
 def _plain_console(monkeypatch):
@@ -671,11 +671,13 @@ def _plain_console(monkeypatch):
 # main(7d1d594) 것으로 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2325 게이트 red 수리).
 # #20061(대화 ⋮ 메뉴 — web/shell.css, `/issues` 의 인라인 infind.js)가 세 화면을 다시 찍었다 — 두 파일만 main(dbe4259) 것으로
 # 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2331 게이트 red 수리).
+# #20060 판 3(되살아난 그림이 선 뒤 다시 받기 — 셸 스크립트 fresh.js, `/issues` 의 인라인 decide.js)가 세 화면을 다시 찍었는데 골든을 안
+# 고쳤다 — 두 파일만 844c849~1 것으로 되돌리면 main(e8bfac4)과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2333 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "f2f3e6fa0226b27cac52108f09ada5493842c442721a65d2ef6bbada162ea07e"),
-    "/issues": (200, "66f83407e7e8cb369e4a8064c3e5044d1ce6a435c561db93a2c55e9411e31d45"),
-    "/settings": (200, "3118d257baaab42fba57f06be913960add85d307d5b0c7836a144c4514d98950"),
+    "/": (200, "0c82e7e91405e7dc1c11592cc2d390e6898e8db7110016ba1cec8fe857501c72"),
+    "/issues": (200, "57c8d92ac1bd6f2e07bcfecf85c1f69cbcb6bbb4be6203d3587b2fe30ee7dbb9"),
+    "/settings": (200, "c4e3582e212e47fb6307fd8983bf6aac5f86467ff43e88d1e5bd1f584fb60b97"),
 }
 
 
@@ -811,38 +813,7 @@ def test_request_base_does_not_leak_across_threads(monkeypatch):
 
 # ── 중계(사외 길) 요청을 실제 `console.Handler` 로 ─────────────────────────────────────────────────
 
-import http.client  # noqa: E402
-
-
-def _relay(srv, method, path, headers=None, body=b"", prefix=RELAY_PREFIX, origin=""):
-    """`serve_inproc` 로 요청 하나를 실제 콘솔 핸들러에 넣고 (상태, 헤더 dict(소문자), 본문 bytes)."""
-    a, b = socket.socketpair()
-    hdrs = {"Host": "relay", "Connection": "close", **(headers or {})}
-    if body:
-        hdrs["Content-Length"] = str(len(body))
-    raw = (f"{method} {path} HTTP/1.1\r\n".encode() + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()).encode()
-           + b"\r\n" + body)
-    th = srv.serve_inproc(a, tlsserve.RelayAddr(3, prefix, origin))
-    try:
-        b.settimeout(10)
-        b.sendall(raw)
-        b.shutdown(socket.SHUT_WR)
-        resp = http.client.HTTPResponse(b, method=method)
-        resp.begin()
-        data = resp.read()
-        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
-    finally:
-        th.join(10)
-        b.close()
-
-
-@pytest.fixture
-def relay_srv():
-    srv = tlsserve.Server(("127.0.0.1", 0), console.Handler)
-    try:
-        yield srv
-    finally:
-        srv.server_close()
+# `_relay` 는 `helpers.relay_request`, 고정물 `relay_srv` 는 루트 conftest 로 옮겼다(이슈 #20059).
 
 
 def test_relay_prefix_location(monkeypatch, relay_srv):
@@ -870,18 +841,25 @@ def test_relay_binding_is_cleared_after_each_request(monkeypatch, relay_srv):
 
 
 def test_relay_handler_plants_origin_and_clears(monkeypatch, relay_srv):
-    """`Handler` 가 중계 요청의 접두와 바깥 origin 을 함께 심고, 끝나면 `set_request_base(None)` 으로 둘 다 지운다."""
+    """`Handler` 가 중계 요청의 접두와 바깥 origin·표(이슈 #20059)를 함께 심고, 끝나면 `set_request_base(None)` 으로 다 지운다."""
     lc, _iid, cookie = _plain_console(monkeypatch)
     calls, real = [], config.set_request_base
+    ticket = "0123456789abcdef0123456789abcdef"
 
-    def spy(value, origin=""):
-        calls.append((value, origin))
-        real(value, origin)
+    def spy(value, origin="", ticket=""):
+        calls.append((value, origin, ticket))
+        real(value, origin, ticket)
     monkeypatch.setattr(config, "set_request_base", spy)
     with lc:
         status, _h, _b = _relay(relay_srv, "GET", "/issues", cookie, origin="https://out.example")
-    assert status == 200
-    assert calls[0] == (RELAY_PREFIX, "https://out.example") and calls[-1][0] is None, calls
+        assert status == 200
+        assert calls[0] == (RELAY_PREFIX, "https://out.example", "") and calls[-1][0] is None, calls
+        calls.clear()
+        status, _h, _b = _relay(relay_srv, "GET", "/issues", {**cookie, "X-Watchdog-Relay-Ticket": ticket},
+                                origin="https://out.example")
+    assert status == 404                     # 표로 온 요청의 격리 머리 없는 화면은 글 없는 404 로 접힌다(리뷰 Important)
+    assert calls[0] == (RELAY_PREFIX, "https://out.example", ticket) and calls[-1][0] is None, calls
+    assert config.request_ticket() == ""
 
 
 def _stray_for(doc, prefix):

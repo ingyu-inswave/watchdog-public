@@ -6,12 +6,19 @@
   어떤 머리도 주인을 정하지 않는다.
 - **허브** `HUB` — 사람(`user_id`) 하나에 산 연결(`Link`) 하나. 같은 토큰이 다시 오면 옛 연결을 닫고 바꾼다. 연결 하나가
   동시에 32 스트림(`Stream`)을 나른다. `Link.run()` 이 읽기 루프고 작은 타이머 스레드가 ping 과 죽은 연결 닫기를 맡는다.
-- **훅** `on_token_revoked`·`on_person_off`·`on_logout`·`on_setting_saved` — 커밋 **뒤에** 부른다. 폐기·끄기는 `relay_grant`
+- **훅** `on_token_revoked`·`on_person_off`·`on_logout`·`on_setting_saved` — 커밋 **뒤에** 부른다(사외 미리보기 표 `relayticket.BOOK` 도 같이 죽인다). 폐기·끄기는 `relay_grant`
   행을 지우고 연결을 닫는다. 로그아웃은 행과 연결을 두고 그 사람의 산 스트림만 `CANCEL logout` 한다(허용은 PC 에 대한 것이고
   로그아웃은 브라우저에 대한 것이다).
 - **문지기·넘기기** `gate`(`GET`·`POST` `/c/`, raw) — 브라우저 요청을 `/c/<아이디>/…` 에서 받아 그 사람 콘솔에 스트림으로 넘기고
   응답을 되돌려 쓴다. 차례(먼저 걸린 것이 답): 스위치 꺼짐 404 `reserved` → 공개 아이콘 → 아이디 대문자 308 → 로그인 없음 302 →
-  남의 아이디·없는 아이디 404(같은 본문) → 같은 출처 아님 403(`fetch_ok`) → 콘솔 연결 없음 503 → 스트림 32 넘음 503.
+  남의 아이디·없는 아이디 404(같은 본문) → 같은 출처 아님 403(`fetch_ok`) → 격리 경로 이동이면 표 주소로 302 → 콘솔 연결 없음 503
+  → 스트림 32 넘음 503. **표 갈래**(`/c/<아이디>/~<표>/…`, 이슈 #20059)는 아이디 대문자 308 뒤에 갈라진다 — 로그인·같은 출처를
+  보지 않고 `ticket_check`(표 없음·남의 표 404 → 60초마다 세션 생존 404 → 앞부분 밖 404 → 메서드 405)를 지난 뒤, 최상위 문서
+  (`Sec-Fetch-Dest` 가 없어도 문서로 본다)면 쿠키 세션이 표의 세션이어야 하고(없으면 로그인 302, 같은 사람의 다른 세션이면 그
+  세션의 새 표 302, 남이면 404), 그다음은 보통 길과 같은 콘솔 연결·스트림 차례다 — 다만 표 요청은 한 연결에서 24
+  (`TICKET_MAX_STREAMS`)까지만 쥐고, 24 나 32 가 차 있으면 자리가 나기를 `TICKET_WAIT_SEC` 까지 기다린다. 표와 보는 사람(viewer)은 서명된 머리
+  `X-Watchdog-Relay-Ticket`·`-Viewer` 로만 콘솔에 가고, 브라우저가 실은 같은 이름 머리는 `relayproto.request_headers` 가 지운다.
+- **확인 요청** `gate_options`(`OPTIONS` `/c/`, raw) — 표 주소에 온 CORS 확인 요청에 서버가 직접 204 로 답한다(콘솔에 안 간다).
 - **허용** `grant`·`revoke_grant` — 포털 단추가 부르는 쓰기. 한 사람 한 행(`relay_grant`).
 
 `conntoken`·`webauth`·`people_srv` 가 맨 위에서 이 모듈을 싣는다. 그래서 이 모듈은 그것들을 `from server import conntoken`
@@ -36,7 +43,7 @@ import people
 import relayproto
 import tracker
 
-from server import app, conf, conntoken, db, settings, version_gate, webauth
+from server import app, conf, conntoken, db, relayticket, settings, version_gate, webauth
 
 ENABLED_KEY = "relay.enabled"
 ENABLED_CACHE_SEC = 2.0
@@ -48,7 +55,7 @@ class HeadTooBig(Exception):
 
 
 class Busy(Exception):
-    """한 연결의 동시 스트림이 `MAX_STREAMS` 에 닿았다 — 브라우저에는 503."""
+    """한 연결의 동시 스트림이 `MAX_STREAMS` 에 닿았다(표 요청은 자리를 기다리다 못 얻었다) — 브라우저에는 503."""
 
 
 class Gone(Exception):
@@ -109,8 +116,8 @@ class Stream:
     `("cancel", 사유)` · `("closed", 502 | None)`(연결이 끊겼다 — 머리를 아직 못 받았으면 502). 본문 조각은 쓴 만큼
     `consumed(n)` 로 알린다."""
 
-    def __init__(self, link, sid):
-        self.link, self.id = link, sid
+    def __init__(self, link, sid, ticket=False):
+        self.link, self.id, self.ticket = link, sid, ticket
         self.q = queue.Queue()
         self.credit = relayproto.Credit()   # 서버 → 콘솔 요청 본문 창
         self.acker = relayproto.Acker()     # 콘솔 → 서버 응답 본문 확인
@@ -182,13 +189,19 @@ class Link:
         self.streams = {}
         self._next = 0
         self._opening = 0                   # 자리를 잡고 번호를 기다리는 요청 — 동시 스트림 32 에 함께 센다
+        self._tickets = 0                   # 표 요청이 쥔 자리(번호를 기다리는 것 포함) — `TICKET_MAX_STREAMS` 상한
         self._lk = threading.Lock()
+        self._cv = threading.Condition(self._lk)   # 스트림 자리가 나거나 연결이 닫히면 기다리는 표 요청을 깨운다
         self._req_lk = threading.Lock()     # 번호 매기기와 REQ 보내기를 한 순서로 묶는다. `_lk` 보다 먼저 잡는다
         self._end = threading.Event()
 
     # 스트림
-    def open_stream(self, build=None):
+    def open_stream(self, build=None, *, ticket=False, wait=0.0):
         """새 스트림 — 연결이 닫혔으면 `Gone`, 동시 스트림이 32 에 닿았으면 `Busy`.
+
+        `ticket` 이면(표 주소 요청, 이슈 #20059) 표 요청이 쥔 자리가 `TICKET_MAX_STREAMS` 에 닿았거나 32 전체가 차 있을 때
+        `wait` 초까지 자리가 나기를 기다리고(깨어나 보니 아직 차 있으면 남은 시간만큼 더) 그래도 없으면 `Busy`, 기다리는 사이
+        연결이 닫히면 `Gone`. 미리보기 한 장의 하위 자원이 몰려도 보통 요청 8 자리는 남는다. 보통 요청은 기다리지 않는다.
 
         `build(번호)` 가 낸 `REQ` 내용을 번호 순서대로 보낸다. 콘솔은 이 연결에서 본 번호 이하를 재전송으로 거절하므로 번호를
         받고 나서 잠금 밖에서 보내면 나란히 온 정상 요청이 뒤집혀 거절된다(이슈 #20053). `build` 나 보내기가 던지면 스트림을
@@ -197,16 +210,28 @@ class Link:
         with self._lk:
             if self.closed:
                 raise Gone()
-            if len(self.streams) + self._opening >= relayproto.MAX_STREAMS:
-                raise Busy()
+            deadline = time.monotonic() + wait
+            while ((ticket and self._tickets >= relayproto.TICKET_MAX_STREAMS)
+                   or len(self.streams) + self._opening >= relayproto.MAX_STREAMS):
+                left = deadline - time.monotonic() if ticket else 0
+                if left <= 0:
+                    raise Busy()
+                self._cv.wait(left)
+                if self.closed:
+                    raise Gone()
             self._opening += 1
+            if ticket:
+                self._tickets += 1
         with self._req_lk:
             with self._lk:
                 self._opening -= 1
                 if self.closed:
+                    if ticket:
+                        self._tickets -= 1
+                    self._cv.notify_all()
                     raise Gone()
                 self._next += 1
-                s = Stream(self, self._next)
+                s = Stream(self, self._next, ticket)
                 self.streams[s.id] = s
             if build is not None:
                 try:
@@ -218,7 +243,14 @@ class Link:
 
     def _release(self, stream):
         with self._lk:
-            return self.streams.pop(stream.id, None) is not None
+            gone = self.streams.pop(stream.id, None) is not None
+            if gone:
+                if stream.ticket:
+                    self._tickets -= 1
+                # 보통 스트림이 놓여도 32 자리가 난다. 깬 요청이 아직 막혀 자리를 안 가져가도 다른 기다림이 그 자리를
+                # 놓치지 않게 하나만 깨우지 않는다
+                self._cv.notify_all()
+            return gone
 
     def cancel_streams(self, why):
         """산 스트림을 모두 `CANCEL why` 로 끊는다(연결은 둔다)."""
@@ -264,6 +296,7 @@ class Link:
             self.closed = True
             live = list(self.streams.values())
             self.streams.clear()
+            self._cv.notify_all()               # 표 자리를 기다리던 요청은 `Gone` 으로 깬다
         for s in live:
             s._fail()
         HUB._drop(self)
@@ -420,6 +453,7 @@ def reset_for_tests():
     with HUB._lock:
         HUB._links.clear()
     _invalidate_enabled()
+    relayticket.BOOK.reset_for_tests()
 
 
 # ── 로그 ──────────────────────────────────────────────────────────────
@@ -465,6 +499,7 @@ def grant(conn, user_id, token_id):
             conn.execute("INSERT OR REPLACE INTO relay_grant(user_id, token_id, granted_at) VALUES (?, ?, ?)",
                          (user_id, token_id, tracker._now()))
     if changed:
+        relayticket.BOOK.drop_user(user_id)
         live = HUB.get(user_id)
         if live is not None and live.token_id != token_id:
             live.close("grant_changed")
@@ -482,6 +517,7 @@ def revoke_grant(conn, user_id):
             conn.execute("DELETE FROM relay_grant WHERE user_id=?", (user_id,))
     if row is None:
         return False
+    relayticket.BOOK.drop_user(user_id)
     HUB.close_user(user_id, "revoked")
     log_line(row["login"] or str(user_id), "revoke", row["label"] or "")
     return True
@@ -490,28 +526,36 @@ def revoke_grant(conn, user_id):
 # ── 훅 ────────────────────────────────────────────────────────────────
 
 def _delete_grants(where, arg):
+    """`where=arg` 인 허용 행을 지우고 지운 행의 사람 id 목록을 돌려준다(표를 죽일 사람)."""
     conn = db.connect()
     try:
         with db.tx(conn):
+            users = [r["user_id"] for r in conn.execute(
+                f"SELECT user_id FROM relay_grant WHERE {where}=?", (arg,))]
             conn.execute(f"DELETE FROM relay_grant WHERE {where}=?", (arg,))
+        return users
     finally:
         conn.close()
 
 
 def on_token_revoked(token_id):
     """연결 토큰 `token_id` 가 폐기됐다 — 그 토큰의 허용 행을 지우고 연결을 닫는다."""
-    _delete_grants("token_id", token_id)
+    for uid in _delete_grants("token_id", token_id):
+        relayticket.BOOK.drop_user(uid)
     HUB.close_token(token_id, "revoked")
 
 
 def on_person_off(user_id):
     """사람 `user_id` 가 꺼졌다 — 허용 행을 지우고 연결을 닫는다."""
     _delete_grants("user_id", user_id)
+    relayticket.BOOK.drop_user(user_id)
     HUB.close_user(user_id, "person_off")
 
 
-def on_logout(user_id):
-    """사람 `user_id` 가 로그아웃했다 — 허용 행과 연결은 두고 그 사람의 산 스트림만 `CANCEL logout`."""
+def on_logout(user_id, sess=""):
+    """사람 `user_id` 가 로그아웃했다 — 허용 행과 연결은 두고 그 사람의 산 스트림만 `CANCEL logout`. 로그아웃한 세션 `sess`
+    (`login_session.id_hash`)의 표도 죽인다 — 같은 사람의 다른 브라우저 표는 산다."""
+    relayticket.BOOK.drop_session(sess)
     link = HUB.get(user_id)
     if link is not None:
         link.cancel_streams("logout")
@@ -523,6 +567,7 @@ def on_setting_saved(key):
         return
     _invalidate_enabled()
     if not enabled(fresh=True):
+        relayticket.BOOK.drop_all()
         HUB.close_all("off")
 
 
@@ -660,6 +705,7 @@ ICON_NAMES = tuple(ICON_TYPES)
 NO_LINK_MESSAGE = "콘솔이 사외 길을 열고 있지 않다 — 그 PC 의 관제소에서 사외 길을 켜고 연결됐는지 확인한다"
 BODY_STALL_SEC = 30          # 요청 본문을 보내다 콘솔이 창을 안 열어 주는 한도
 _IDLE_POLL_SEC = 1.0         # 큐를 기다리는 사이 브라우저가 떠났는지 보는 주기
+TICKET_RECHECK_SEC = 60      # 표 갈래가 표 세션이 아직 산 줄 다시 보는 주기(이슈 #20059)
 
 
 def fetch_ok(method, headers, prefix, base):
@@ -816,22 +862,107 @@ def _gate(handler, req, out):
     if idseg != idseg.lower() and people.LOGIN_RE.fullmatch(idseg):    # ③ 아이디는 소문자 — 로그인 전에도 같은 응답
         lower = "/c/" + idseg.lower() + rest[len(idseg):] + ("?" + query if query else "")
         return handler._send(app.Response(308, b"", headers=(("Location", lower),)))
-    who = webauth.session_user(handler.headers)                        # ④ 로그인
-    if who is None:
+    split = relayproto.split_ticket(tail)
+    if split is not None:                                              # 표 갈래 — ④ 로그인·⑥ 같은 출처를 보지 않는다
+        return _gate_ticket(handler, out, method, idseg, split[0], split[1], query)
+    ident = webauth.session_ident(handler.headers)                     # ④ 로그인 — 세션 해시까지 한 번에 읽는다
+    if ident is None:
         nxt = urllib.parse.quote(req.path + ("?" + query if query else ""), safe="")
         return handler._send(app.Response(302, b"", headers=(("Location", "/login?next=" + nxt),)))
-    user_id, login = who
+    user_id, login, sess = ident
     if login.lower() != idseg:                                         # ⑤ 남의 아이디·없는 아이디(같은 404)
         return handler._send(_not_found())
     prefix = handler.base + "/c/" + idseg
     if not fetch_ok(method, handler.headers, prefix, handler.base):    # ⑥ 같은 출처
         _deny_log(idseg, method, tail, 403, _fetch_note(handler.headers))
         return handler._send(_text(403, "다른 사이트가 시킨 요청이라 받지 않는다"))
+    iso = relayproto.isolated_prefix(tail) if method == "GET" and _navigate(handler.headers) else None
+    if iso is not None:                                                # 격리 경로로의 이동 — 쿠키 대신 표 주소로 돌려보낸다
+        t = relayticket.BOOK.issue(sess, user_id, login, iso, time.time())
+        return handler._send(_ticket_redirect(idseg, t.value, tail, query))
+    return _pass(handler, out, idseg, user_id, method, tail + ("?" + query if query else ""), _first_segment(tail))
+
+
+def _navigate(headers):
+    return (headers.get("Sec-Fetch-Mode") or "").strip().lower() == "navigate"
+
+
+def _top_document(method, headers):
+    """최상위 문서 이동인가 — 표 주소를 주소창·새 탭에 연 것."""
+    return (method == "GET" and _navigate(headers)
+            and (headers.get("Sec-Fetch-Dest") or "").strip().lower() == "document")
+
+
+def _ticket_redirect(idseg, value, rest, query):
+    """표 주소 `/c/<아이디>/~<표><나머지>[?질의]` 로 302 — 본문 없음, 캐시 안 함(접두는 `Handler.send_header` 가 붙인다)."""
+    loc = "/c/" + idseg + "/~" + value + rest + ("?" + query if query else "")
+    return app.Response(302, b"", headers=(("Location", loc), ("Cache-Control", "no-store")))
+
+
+def ticket_check(idseg, value, rest, method, now, on_stale=None):
+    """표 주소 요청의 검사 — 문지기와 사전 요청(OPTIONS)이 함께 쓴다. 통과면 `(표, 나머지 경로)`, 아니면 거절 `app.Response`.
+
+    차례(먼저 걸린 것이 답): 표가 없거나 낡았거나 다른 아이디의 표 → `on_stale(나머지)` 가 있으면 그 답, 없으면 404 →
+    `TICKET_RECHECK_SEC` 가 지났으면 표 세션이 산 줄 다시 보고 죽었으면 그 세션의 표를 버리고 404 → 나머지가 표의 앞부분 밖 404
+    → `GET` 이 아니고 `/show/` 앞부분의 `POST` 도 아니면 405. `method` 는 사전 요청이면 그 요청이 물은 메서드다."""
+    t = relayticket.BOOK.get(value, now)
+    if t is None or t.login.lower() != idseg:
+        return on_stale(rest) if on_stale is not None else _not_found()
+    if now - t.checked > TICKET_RECHECK_SEC:
+        if not webauth.session_alive(t.sess):
+            relayticket.BOOK.drop_session(t.sess)
+            return _not_found()
+        t.checked = now
+    if not relayproto.under_prefix(rest, t.prefix):
+        return _not_found()
+    if not (method == "GET" or (method == "POST" and t.prefix.startswith("/show/"))):
+        allow = "GET, POST" if t.prefix.startswith("/show/") else "GET"
+        return _text(405, "이 주소가 받지 않는 메서드다", (("Allow", allow),))
+    return t, rest
+
+
+def _gate_ticket(handler, out, method, idseg, value, rest, query):
+    """표 갈래 — `ticket_check` 를 지나면 최상위 문서만 쿠키 세션을 대조하고 보통 길과 같은 차례로 넘긴다."""
+    headers = handler.headers
+    top = _top_document(method, headers)
+    now = time.time()
+
+    def reissue(path):                    # 쓸 수 없는 표 — 그 아이디로 로그인한 최상위 문서만 새 표를 받는다
+        ident = webauth.session_ident(headers) if top else None
+        iso = relayproto.isolated_prefix(path)
+        if ident is None or ident[1].lower() != idseg or iso is None or not relayproto.under_prefix(path, iso):
+            return _not_found()
+        t = relayticket.BOOK.issue(ident[2], ident[0], ident[1], iso, now)
+        return _ticket_redirect(idseg, t.value, path, query)
+
+    got = ticket_check(idseg, value, rest, method, now, on_stale=reissue)
+    if isinstance(got, app.Response):
+        return handler._send(got)
+    t, rest = got
+    if (headers.get("Sec-Fetch-Dest") or "").strip().lower() in ("", "document"):   # 최상위 문서는 표의 세션이어야 한다 —
+        # `Sec-Fetch-Dest` 를 안 싣는 브라우저(옛 Safari·일부 웹뷰)도 문서로 본다(fail-closed, `fetch_ok` 와 같은 쪽)
+        ident = webauth.session_ident(headers)
+        if ident is None:                 # 표를 뗀 주소로 로그인을 보낸다 — 돌아오면 그 세션의 표를 새로 받는다
+            nxt = urllib.parse.quote("/c/" + idseg + rest + ("?" + query if query else ""), safe="")
+            return handler._send(app.Response(302, b"", headers=(("Location", "/login?next=" + nxt),)))
+        if ident[2] != t.sess:
+            if ident[1].lower() != idseg:
+                return handler._send(_not_found())
+            mine = relayticket.BOOK.issue(ident[2], ident[0], ident[1], t.prefix, now)
+            return handler._send(_ticket_redirect(idseg, mine.value, rest, query))
+    extra = [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer]]
+    return _pass(handler, out, idseg, t.user_id, method, rest + ("?" + query if query else ""), _first_segment(rest), extra,
+                 ticket=True)
+
+
+def _pass(handler, out, login, user_id, method, target, log_seg, extra=(), *, ticket=False):
+    """⑦ 콘솔 연결부터 끝까지 — 보통 길과 표 갈래가 함께 쓴다. `login` 은 주소의 아이디 마디(거절 로그 몫), `log_seg` 는
+    `relay.log` 에 적을 첫 마디(표는 이미 뗐다 — 거절 로그도 이것만 적는다).
+    `ticket` 이면 스트림 자리(표 24·전체 32)를 `TICKET_WAIT_SEC` 까지 기다린다 — 보통 길은 기다리지 않는다."""
     link = HUB.get(user_id)                                            # ⑦ 콘솔 연결
     if link is None:
-        _deny_log(idseg, method, tail, 503, "no_link")
+        _deny_log(login, method, log_seg, 503, "no_link")
         return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
-    target = tail + ("?" + query if query else "")
     if not relayproto.target_ok(method, target):
         return handler._send(_text(400, "요청 경로가 틀리다"))
     if handler.headers.get("Transfer-Encoding") is not None:
@@ -841,20 +972,22 @@ def _gate(handler, req, out):
         return handler._send(_text(400, "Content-Length 가 정수가 아니다"))
     refused = None
     try:
-        stream = link.open_stream(                                     # ⑧ 스트림 32 — REQ 까지 보낸다
-            lambda sid: _req_payload(link, sid, method, target, user_id, n, handler.headers))
+        stream = link.open_stream(                                     # ⑧ 스트림 32(표는 24) — REQ 까지 보낸다
+            lambda sid: _req_payload(link, sid, method, target, user_id, n, handler.headers, extra),
+            ticket=ticket, wait=relayproto.TICKET_WAIT_SEC if ticket else 0.0)
     except Busy:
-        _deny_log(idseg, method, tail, 503, "busy")
-        return handler._send(_text(503, "동시에 열 수 있는 요청(32)을 넘었다 — 잠시 뒤 다시", (("Retry-After", "2"),)))
+        _deny_log(login, method, log_seg, 503, "busy")
+        busy = "동시에 열 수 있는 요청을 넘었다 — 잠시 뒤 다시" if ticket else "동시에 열 수 있는 요청(32)을 넘었다 — 잠시 뒤 다시"
+        return handler._send(_text(503, busy, (("Retry-After", "2"),)))
     except Gone:
-        _deny_log(idseg, method, tail, 503, "gone")
+        _deny_log(login, method, log_seg, 503, "gone")
         return handler._send(_text(503, NO_LINK_MESSAGE, (("Retry-After", "5"),)))
     except HeadTooBig:
         refused = _text(431, "요청 머리가 너무 크다")
     except relayproto.Closed:
         refused = _text(502, "콘솔과의 연결이 끊겼다")
     if refused is not None:
-        log_line(link.login, "req", f"{method} {_first_segment(tail)} {refused.code} 0")
+        log_line(link.login, "req", f"{method} {log_seg} {refused.code} 0")
         return handler._send(refused)
     status, nbytes = 0, 0
     try:
@@ -864,12 +997,13 @@ def _gate(handler, req, out):
         raise
     finally:
         stream.release()
-        log_line(link.login, "req", f"{method} {_first_segment(tail)} {status} {nbytes}")
+        log_line(link.login, "req", f"{method} {log_seg} {status} {nbytes}")
 
 
-def _req_payload(link, sid, method, target, user_id, n, raw_headers):
-    """스트림 `sid` 의 `REQ` 내용(서명 포함). 프레임 하나에 안 들어가면 `HeadTooBig`."""
-    headers = relayproto.request_headers(list(raw_headers.items()))
+def _req_payload(link, sid, method, target, user_id, n, raw_headers, extra=()):
+    """스트림 `sid` 의 `REQ` 내용(서명 포함). 프레임 하나에 안 들어가면 `HeadTooBig`. `extra` 는 걸러진 브라우저 머리 뒤에
+    붙이는 `[이름, 값]` 목록이다(표 갈래의 표·viewer — 브라우저가 실은 같은 이름은 `request_headers` 가 이미 지웠다)."""
+    headers = relayproto.request_headers(list(raw_headers.items())) + [[k, v] for k, v in extra]
     body = "none" if n is None else f"length:{n}"
     sig = relayproto.sign(link.key, conn_id=link.conn_id, stream=sid, method=method, target=target,
                           user_id=user_id, login=link.login, prefix=link.prefix, body=body, headers=headers)
@@ -949,8 +1083,63 @@ def _forward(handler, stream, target, n, out):
     return status, nbytes
 
 
+PREFLIGHT_MAX_AGE = "600"
+
+
+def gate_options(handler, req):
+    """`OPTIONS` `/c/` — raw 행. 표 주소(`/c/<아이디>/~<표>/…`)에 온 브라우저의 확인 요청(CORS preflight)에 서버가 직접
+    답한다. 콘솔에는 보내지 않는다. 확인 요청은 쿠키가 없고 불투명 출처(`Origin: null`)에서 오므로 로그인을 보지 않는다.
+
+    차례(먼저 걸린 것이 답): 스위치 꺼짐 404 `reserved` → 표 주소가 아님 404 → `ticket_check`(아이디는 ③ 처럼 소문자로 잰다,
+    308 은 내지 않는다 — 확인 요청은 이동을 따르지 않는다). 메서드는 요청이 물은 `Access-Control-Request-Method`(없으면
+    `GET`)로 재고 도우미의 거절(404·405)을 그대로 낸다. 지나면 204 와 허용 머리 넷."""
+    handler.close_connection = True
+    try:
+        got = _preflight(handler, req)
+        if isinstance(got, app.Response):
+            return handler._send(got)
+        handler.send_response(204)            # 204 에는 Content-Length 를 싣지 않는다(RFC 9110 8.6) — `_send` 를 안 쓴다
+        for k, v in got:
+            handler.send_header(k, v)
+        handler.end_headers()
+    except OSError:                       # 브라우저가 이미 떠났다
+        pass
+    except Exception:  # noqa: BLE001 — 던지면 소켓이 응답 없이 끊긴다(`gate` 와 같은 그물)
+        print(f"[relay] gate_options 예외:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        try:
+            handler._send(_text(503, "서버 안에서 뜻밖의 오류가 났다 — 잠시 뒤 다시"))
+        except OSError:
+            pass
+
+
+def _preflight(handler, req):
+    """확인 요청의 답 — 거절이면 `app.Response`, 지나면 204 에 실을 머리 목록."""
+    if not enabled():
+        return app.error_response(404, "reserved", "아직 열지 않은 자리다")
+    idseg, _, after = req.path[len("/c/"):].partition("/")
+    if idseg != idseg.lower() and people.LOGIN_RE.fullmatch(idseg):
+        idseg = idseg.lower()
+    split = relayproto.split_ticket("/" + after) if idseg else None
+    if split is None:
+        return _not_found()
+    asked = (handler.headers.get("Access-Control-Request-Method") or "GET").strip()
+    got = ticket_check(idseg, split[0], split[1], asked, time.time())
+    if isinstance(got, app.Response):
+        return got
+    t, _ = got
+    headers = [("Access-Control-Allow-Origin", "*"),
+               ("Access-Control-Allow-Methods", "GET, POST" if t.prefix.startswith("/show/") else "GET"),
+               ("Access-Control-Max-Age", PREFLIGHT_MAX_AGE)]
+    names = [x.strip() for x in (handler.headers.get("Access-Control-Request-Headers") or "").split(",")]
+    names = [x for x in names if _header_ok(x, "")]
+    if names:
+        headers.insert(2, ("Access-Control-Allow-Headers", ", ".join(names)))
+    return headers
+
+
 def routes():
-    """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. `/c/` 행은 문지기(`gate`)다."""
+    """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. `/c/` 행은 문지기(`gate`)와 표 주소의 확인 요청(`gate_options`)이다."""
     return [app.Route("GET", "/relay/v1/connect", connect, raw=True, slot=True, name="relay-connect"),
             app.Route("GET", "/c/", gate, prefix=True, raw=True, slot=True, name="relay-forward-get"),
-            app.Route("POST", "/c/", gate, prefix=True, raw=True, slot=True, name="relay-forward-post")]
+            app.Route("POST", "/c/", gate, prefix=True, raw=True, slot=True, name="relay-forward-post"),
+            app.Route("OPTIONS", "/c/", gate_options, prefix=True, raw=True, slot=True, name="relay-forward-options")]

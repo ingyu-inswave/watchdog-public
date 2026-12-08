@@ -167,11 +167,112 @@ def test_console_get_takes_the_stamp_before_routing(monkeypatch):
         def stamp(self, sync=False):
             calls.append(ui.request_path())
             return "abcd1234", len(calls)
+
+        def snap(self):                 # `begin` 은 번호와 DB 번호를 한 번에 잡는다(이슈 #20060 판 3)
+            return self.stamp(sync=True), None
     monkeypatch.setattr(changes, "_W", W())
     with LiveConsole() as c:
         _s, body = c.get("/infra")
     assert calls == [None]
     assert 'data-fresh-seq="1" data-fresh-boot="abcd1234"' in body
+
+
+# ── 미리 짓기 손잡이(이슈 #20060 판 3) — DB 번호 (연결 회차, data_version) 와 「DB 바뀜」 콜백 ──
+
+def test_dv_key_moves_and_on_dv_fires_once_per_commit(db):
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+    w = _armed(p)
+    k0 = w.dv_key()
+    assert k0 is not None and k0[0] == 1
+    hits = []
+    w.on_dv.append(hits.append)
+    tracker.update(c, iid, state="doing")
+    assert w.poll() is True
+    k1 = w.dv_key()
+    assert k1 != k0 and k1[0] == 1 and hits == [k1]
+    assert w.poll() is False and hits == [k1]          # 커밋이 없으면 부르지 않는다
+
+
+def test_on_dv_fires_on_a_commit_with_no_word(db):
+    """로그만 쓴 커밋은 낱말(`seq`)을 안 올리지만 DB 번호는 바뀐다 — 지어 둔 본문(로그가 실린 상세)은 낡았다."""
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+    w = _armed(p)
+    hits = []
+    w.on_dv.append(hits.append)
+    tracker.add_log(c, iid, "세션 로그 한 줄")
+    assert w.poll() is False and w.stamp()[1] == 0
+    assert hits == [w.dv_key()]
+
+
+def test_fail_drops_dv_key_and_reconnect_bumps_generation(db):
+    p, _c = db
+    w = _armed(p)
+    g0, _dv = w.dv_key()
+    hits = []
+    w.on_dv.append(hits.append)
+    w.fail()
+    assert w.dv_key() is None and hits == []           # 연결이 없으면 번호도 없다
+    w.poll()
+    g1, _dv = w.dv_key()
+    assert g1 == g0 + 1 and hits == [(g1, _dv)]        # 다시 연 연결의 dv 는 옛 것과 겹칠 수 있다 — 회차가 가른다
+
+
+def test_raising_callback_does_not_break_polling(db):
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+    w = _armed(p)
+    hits = []
+
+    def boom(_k):
+        raise RuntimeError("콜백이 넘어졌다")
+    w.on_dv[:] = [boom, hits.append]
+    tracker.update(c, iid, state="doing")
+    assert w.poll() is True and w.stamp()[1] == 1
+    assert hits == [w.dv_key()]
+    tracker.update(c, iid, state="open")
+    assert w.poll() is True and len(hits) == 2
+
+
+def test_module_dv_key_without_watcher_is_none(monkeypatch):
+    monkeypatch.setattr(changes, "_W", None)
+    assert changes.dv_key() is None
+    changes.begin()
+    try:
+        assert changes.dv_key() is None
+    finally:
+        changes.end()
+
+
+def test_module_dv_key_in_request_is_the_one_taken_at_begin(db, monkeypatch):
+    """요청 안의 DB 번호는 `begin` 이 번호(`held`)를 잡은 그 회차의 것이다 — 그 뒤 커밋은 다음 짓기 몫."""
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+    w = _armed(p)
+    monkeypatch.setattr(changes, "_W", w)
+    tracker.update(c, iid, state="doing")              # 들머리 sync 가 잡는다
+    changes.begin()
+    try:
+        k = changes.dv_key()
+        assert changes.stamp() == ("b0", 1) and k == w.dv_key()
+        tracker.update(c, iid, state="open")
+        w.poll()                                       # 감시기 스레드가 그 사이 커밋을 봤다
+        assert w.dv_key() != k and changes.dv_key() == k
+    finally:
+        changes.end()
+    assert changes.dv_key() == w.dv_key()              # 요청 밖은 감시기의 지금 값
+
+
+def test_on_change_reaches_the_watcher_whichever_comes_first(monkeypatch, tmp_path):
+    monkeypatch.setattr(changes, "_W", None)
+    monkeypatch.setattr(changes, "_ON", [])
+    monkeypatch.setattr(changes, "_loop", lambda w, **_kw: None)
+    f, g = (lambda _k: None), (lambda _k: None)
+    changes.on_change(f)                               # 감시기를 띄우기 전
+    changes.start_thread(str(tmp_path / "t.db")).join(5)
+    changes.on_change(g)                               # 띄운 뒤
+    assert changes._W.on_dv == [f, g]
 
 
 # ── 권한 요청(이슈 #20020) ──

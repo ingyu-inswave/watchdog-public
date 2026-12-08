@@ -399,6 +399,11 @@ BLOB_JS = _web("blob.js")
 # allow-same-origin` 을 싣는다 — 여기서 더 좁게 달면 둘이 교집합이 되어 문서가 opaque
 # origin 으로 떨어지고, 엔진이 만지는 `sessionStorage` 가 죽어 부팅이 통째로 실패한다.
 #
+# **사외 길에선 `data-src` 가 `/` 로 시작한다**(이슈 #20013 · #20059 판 1) — 포트 8100 은 사외에서 안
+# 닿으므로 `codeview.screen_preview` 가 관제소 자신의 `<접두>/screen/…` 를 낸다. 이 주소는 호스트를 붙이지
+# 않고 그대로 `f.src` 에 쓴다(`:` 로 시작하는 사내 주소만 호스트를 붙인다). 표는 단추에 없다 — 팀 서버가
+# 사외 iframe 이동을 표 주소로 302 한다.
+#
 # **이 조각은 화면 xml 블롭에서만 싣는다**(`BLAME_JS` 와 같은 자리) — `ui.page` 가
 # 실어 나르는 전역 층에 올리면 이 문자열이 온 사이트 HTML 에 그대로 박힌다.
 SCREENPREV_JS = _web("screenprev.js")

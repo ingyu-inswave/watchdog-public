@@ -56,11 +56,14 @@ import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
+import prebuild  # noqa: E402 — 자주 여는 화면 미리 짓기 저장소·짓기 프로세스 관리(이슈 #20060 판 3)
+import prebuild_worker  # noqa: E402 — 짓기 프로세스 지문(`fingerprint`) — 머리에서 표준 라이브러리만 싣는다
 import issue_file  # noqa: E402
 import issue_file_view  # noqa: E402
 import issue_report  # noqa: E402
 import issue_report_view  # noqa: E402
 import issue_summary  # noqa: E402
+import isolate  # noqa: E402 — 격리 머리 한 벌(이슈 #20059)
 import project_file  # noqa: E402
 import requirement  # noqa: E402 — 점검 기록 본문 상한(이슈 #1975)
 import issues  # noqa: E402
@@ -1485,13 +1488,14 @@ def _merge_agents():
     쓰고, `_AGENTS_TTL` 보다 낡았거나 비었으면 요청 밖에서 갱신만 건다. `_agents_shown` 과 달리 **비었을 때도 기다리지
     않는다** — 폰 알림에서 곧바로 연 `/merge` 가 ssh 왕복을 기다리지 않게(리뷰 Minor 1). 비었으면 던져 판정
     (`batch.running_push_session`)이 지금처럼 ""(단추를 세움)로 접힌다 — push 를 실제로 거는 길은 이것을 안 쓰고 그 자리에서
-    묻는다(`batch.push_session_idle`). 행은 `dispatch.agents()` 와 같은 꼴의 목록이다."""
+    묻는다(`batch.push_session_idle`).
+
+    {bg id: 행} 또는 None(비었다)을 돌려준다 — 라우트가 그리기(`render_target`) 앞에서 한 번 부르고 그 행을 ctx 에 싣는다
+    (이슈 #20060 판 3). 판정이 부르는 함수(`dispatch.agents()` 꼴 목록, 비었으면 던짐)는 `_draw_target` 이 ctx 로 짓는다."""
     rows, age = peek_agents(max_age=PANEL_AGENTS_AGE)
     if rows is None or age >= _AGENTS_TTL:
         _agents_refresh_bg(min_gap=_AGENTS_TTL)
-    if rows is None:
-        raise RuntimeError("세션 목록 캐시가 비었다 — 요청 밖에서 데운다")
-    return list(rows.values())
+    return rows
 
 
 AGENTS_WARM_AGE = 20        # 목록 조각은 30초마다 온다 — 두 번 사이에 `PANEL_AGENTS_AGE`(60초)를 넘지 않게
@@ -3143,6 +3147,353 @@ def offsite_page(path, query=""):
     return 200, ui.page("사내 망 전용 링크", body)
 
 
+def screen_response(path, query):
+    """사외 `/screen/<repo>/<sha>/<sub>` 한 건 → (상태, 바이트, content-type, 머리). 표로 온 요청에서만 부른다.
+
+    몸은 8100 의 `/p/` 와 같은 `preview.resolve` 다(sha 고정·doc root 한정·만드는 둘·wpack·`.files`·git). 다른 것은
+    둘 — 호스트 문서의 CTX 가 표가 든 사외 주소이고(엔진이 부르는 자산이 다시 표 주소로 온다), 머리가 `allow-same-origin`
+    없는 격리(`isolate.csp`)다. 막힌 요청은 8100 과 같이 404·500 으로 접고 사유를 말하지 않는다(경로 존재 여부가 곧 정보다)."""
+    ticket = config.request_ticket()
+    outside = config.request_outside_base()
+    if not outside.startswith(("https://", "http://")):
+        # 바깥 origin 을 모르면 CSP 의 앞부분이 경로뿐인 출처가 된다 — 그런 머리를 내지 않고 없는 주소로 답한다.
+        return 404, b"", "text/plain; charset=utf-8", _NOSNIFF
+    try:
+        repo, sha, sub = preview.split_path(path, "screen")
+        ctx = f"/~{ticket}/screen/{repo}/{sha}"
+        body, ctype = preview.resolve(repo, sha, sub, query, ctx=config.base_path() + ctx)
+    except (preview.NotFound, codeview.NotFound, ValueError):
+        return 404, b"", "text/plain; charset=utf-8", _NOSNIFF
+    except Exception:
+        traceback.print_exc()
+        return 500, b"", "text/plain; charset=utf-8", _NOSNIFF
+    # `repo`·`sha` 는 `resolve` 를 지난 등록된 키와 40자 hex 다 — 머리에 실어도 자유 입력이 아니다.
+    return 200, body, ctype, (("Content-Security-Policy", isolate.csp(outside + ctx + "/")),
+                              ("Referrer-Policy", "no-referrer")) + _NOSNIFF
+
+
+# ── 미리 짓기 대상의 그리기 한 자리(이슈 #20060 판 3 작업 3) ─────────────────────────────────────────────
+# 자주 여는 화면 다섯 갈래(`/` 뼈대, 지금 조각 다섯, 맨 `/issues`, `/merge`, 이슈 상세)의 그리기를 `render_target` 하나로
+# 모았다. 라우트도 이것을 불러 같은 바이트를 낸다 — 미리 짓기 프로세스가 지은 본문과 콘솔이 직접 그린 본문이 갈리지 않게.
+# 그리기 앞뒤의 부수 효과(세션 목록 데우기·갱신 걸기, 열람 기록, 감사 로그, 302 판정, 머리·보내기)는 라우트에 남는다.
+# 그리는 데 쓰는 요청 지역 값은 모두 `ctx` 로 받는다(`target_ctx` 가 짓는다) — 짓기 프로세스에는 요청이 없다.
+#
+# ctx (JSON 으로 오가도 같아야 한다 — 튜플은 목록으로 돌아온다):
+#   token  — 화면이 싣는 쓰기 토큰(`auth.page_token()`)
+#   stamp  — [boot, seq] 화면 신선도 번호(`changes.stamp()`). `<body>` 의 `data-fresh-*` 가 이 값이다
+#   dv     — [연결 회차, data_version] 또는 None(`changes.dv_key()`)
+#   agents — {rows: {bg id: 행} | None, error: 사유, at: 캐시 시각, gen: 캐시 세대} 또는 None(캐시가 비었거나 낡았다 —
+#            상세·`/merge` 는 짓지 않는다, `target_ready`)
+#   shell  — {hk: {map, on, promo}, mine: [경로…], home: 경로} — 셸이 읽는 프로세스 캐시(단축키·내 메뉴·첫 화면)
+
+TARGET_FRAGS = (next_view.PATH, now_view.CARDS_PATH, now_view.PINS_PATH, now_view.DONE_PATH, delegate_view.CARD_PATH)
+
+
+def target_kind(path):
+    """미리 짓기 대상이면 갈래 이름(`home`·`frag`·`issues`·`merge`·`detail`), 아니면 None. 상세는 동작 없는 이슈 주소다
+    (`parse_issue_path` 가 가른다 — 라우트 갈래와 같은 잣대)."""
+    if path == "/":
+        return "home"
+    if path in TARGET_FRAGS:
+        return "frag"
+    if path == "/issues":
+        return "issues"
+    if path == "/merge":
+        return "merge"
+    iid, action = parse_issue_path(path)
+    return "detail" if iid is not None and not action else None
+
+
+def _agents_ctx(rows, error=""):
+    """ctx 의 `agents` 칸 — 행·사유에 지금 캐시의 시각·세대를 붙인다(저장소가 「지을 때의 세션 목록인가」를 견준다)."""
+    with _agents_lock:
+        at, gen = _agents_cache["at"], _agents_cache["gen"]
+    return {"rows": rows, "error": error or "", "at": at, "gen": gen}
+
+
+def _stamp_dv():
+    """((boot, seq), dv_key) — 요청 안이면 들머리에 잡은 값(`changes.begin`), 밖이면 감시기 한 회차에서 둘을 함께 잰다."""
+    if getattr(changes._REQ, "held", None) is not None:
+        return changes.stamp(), changes.dv_key()
+    w = changes._W
+    return ((changes.BOOT, 0), None) if w is None else w.snap()
+
+
+def target_ctx(key, *, agents=None):
+    """지금 값으로 `render_target` 의 ctx 를 짓는다. `agents` 는 라우트가 이미 잰 (행, 사유)이다 — 주면 그 값을 싣는다.
+    안 주면 세션 캐시를 묻지 않고 들여다본다(`PANEL_AGENTS_AGE` 안이면 행, 비었거나 낡았으면 None)."""
+    del key                     # 대상마다 같은 꼴이다 — 열쇠는 부르는 쪽 꼴을 맞추려고 받는다
+    stamp, dv = _stamp_dv()
+    if agents is not None:
+        a = _agents_ctx(*agents)
+    else:
+        with _agents_lock:
+            rows, at, gen = _agents_cache["rows"], _agents_cache["at"], _agents_cache["gen"]
+        age = time.time() - at
+        a = ({"rows": rows, "error": "", "at": at, "gen": gen}
+             if rows is not None and 0 <= age < PANEL_AGENTS_AGE else None)
+    return {"token": auth.page_token(), "stamp": list(stamp), "dv": None if dv is None else list(dv), "agents": a,
+            "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
+                      "mine": list(ui._MINE), "home": ui._HOME},
+            # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
+            "fails": cache.failing()}
+
+
+def target_ready(key, ctx):
+    """그 ctx 로 미리 지어도 되나 — 대상 경로이고, 세션 목록을 읽는 상세·`/merge` 는 ctx 에 목록이 있어야 한다."""
+    kind = target_kind(key[0])
+    return kind is not None and (kind not in ("detail", "merge") or ctx.get("agents") is not None)
+
+
+# `render_target` 이 심고 되돌리는 스레드 지역 칸 — (객체, 칸 이름들)
+_TARGET_LOCALS = ((auth._REQ, ("principal", "resolver", "caller", "token")),
+                  (config._RB, ("value", "origin", "ticket")),   # 표(이슈 #20059) — 빠지면 그린 뒤 표가 지워져 접기·CORS 가 안 선다
+                  (ui._REQ, ("chrome", "path", "hk")),
+                  (changes._REQ, ("held", "dv")))
+_UNSET = object()
+
+
+def _locals_save():
+    return [(obj, {n: getattr(obj, n, _UNSET) for n in names}) for obj, names in _TARGET_LOCALS]
+
+
+def _locals_restore(saved):
+    for obj, vals in saved:
+        for n, v in vals.items():
+            if v is _UNSET:
+                if hasattr(obj, n):
+                    delattr(obj, n)
+            else:
+                setattr(obj, n, v)
+
+
+def render_target(key, ctx, q=None, *, adopt_shell=False):
+    """미리 짓기 대상 하나를 그린다 → (상태, 본문 str). `key = (경로, 사외 접두 | None, 크롬)`.
+
+    ctx 를 이 스레드에 심고(쓰기 토큰·「누구」·요청 접두·크롬·지금 경로·단축키·신선도 번호) 그린 뒤 **심기 전 값으로
+    되돌린다** — 요청 밖(짓기 프로세스)에서는 모두 빈 값으로, 라우트 안에서는 그 요청의 값으로 돌아간다. 예외도 그대로
+    올린다(라우트가 지금처럼 실패 화면으로 접는다 — 짓기 쪽은 실패를 콘솔 직접 그리기로 넘긴다).
+
+    `q` 는 라우트만 준다(질의 붙은 주소 — 미리 짓지 않는다). `adopt_shell` 은 짓기 프로세스 몫이다: 내 메뉴·첫 화면
+    프로세스 캐시를 ctx 값으로 갈아 끼운다(다를 때만). 콘솔은 그 캐시의 주인이라 끼우지 않는다 — 그리는 사이 저장된 새
+    값을 옛 ctx 가 되덮으면 안 된다. 세션 목록은 ctx 값만 읽는다 — 묻거나 갱신을 걸지 않는다."""
+    path, prefix, chrome = key
+    kind = target_kind(path)
+    if kind is None:
+        raise ValueError(f"미리 짓기 대상이 아니다: {path}")
+    q = q or {}
+    shell = ctx.get("shell") or {}
+    if adopt_shell:
+        mine = tuple(shell.get("mine") or ())
+        if mine != ui._MINE:
+            ui.set_mine(mine)
+        if (shell.get("home") or "") != ui._HOME:
+            ui.set_home(shell.get("home") or "")
+    saved = _locals_save()
+    try:
+        auth.bind_request({})
+        auth.bind_page_token(ctx.get("token") or "")
+        config.set_request_base(prefix, None)
+        ui.set_chrome(bool(chrome))
+        ui.set_request_path(_app_path(path))
+        hk = shell.get("hk")
+        if hk is not None:
+            ui.bind_request_hotkeys(hk.get("map") or {}, hk.get("on", True), hk.get("promo", True))
+        changes._REQ.held = tuple(ctx["stamp"])
+        dv = ctx.get("dv")
+        changes._REQ.dv = None if dv is None else tuple(dv)
+        return _draw_target(kind, path, ctx, q)
+    finally:
+        _locals_restore(saved)
+
+
+def _qint(q, name):
+    """숫자만 통과(토스트 칸 `added`·`renamed` — 라우트 들머리와 같은 폭). 임의 문자열이 토스트로 화면에 오르면 안 된다."""
+    raw = (q.get(name) or [""])[0]
+    return int(raw) if raw.isdecimal() else None
+
+
+def _draw_target(kind, path, ctx, q):
+    token = ctx.get("token") or ""
+    a = ctx.get("agents")
+    if kind == "home":
+        return 200, now_view.render_page(token, added=_qint(q, "added"), snap=_load_snapshot(),
+                                         nx=(q.get("nx") or [""])[0])
+    if kind == "frag":
+        if path == next_view.PATH:
+            return 200, next_view.render_fragment(token, snap=_load_snapshot())
+        if path == now_view.CARDS_PATH:
+            return 200, now_view.render_cards_fragment(token)
+        if path == now_view.PINS_PATH:
+            return 200, now_view.render_pins_fragment(token)
+        if path == now_view.DONE_PATH:
+            return 200, now_view.render_done_fragment(token)
+        return 200, delegate_view.render_card_fragment(token)
+    if kind == "issues":
+        return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0])
+    if kind == "merge":
+        rows = a.get("rows") if a else None
+
+        def agents():
+            # `_merge_agents` 의 ctx 판 — 비었으면 던져 판정이 ""(단추를 세움)로 접힌다. 갱신 걸기는 라우트 몫이다.
+            if rows is None:
+                raise RuntimeError("세션 목록 캐시가 비었다 — 요청 밖에서 데운다")
+            return list(rows.values())
+        return 200, merge_queue.render_page(token, pushed=(q.get("pushed") or [""])[0] == "1",
+                                            raced=(q.get("raced") or [""])[0] == "1",
+                                            show_all=(q.get("all") or [""])[0] == "1", agents=agents)
+    # detail
+    iid = parse_issue_path(path)[0]
+    rows, agents_error = (a.get("rows"), a.get("error") or "") if a else (None, "세션 목록 캐시가 비었다")
+    # editlog(이슈 #142 3항) — 숫자 밖 값은 0(편집 없음)으로 접는다: 404 로 죽이면 손으로 만든 낡은 링크가 상세
+    # 전체를 막는다.
+    try:
+        editlog = int((q.get("editlog") or ["0"])[0])
+    except ValueError:
+        editlog = 0
+    return issues.render_issue_detail(
+        token, iid, agents=rows,
+        agents_error=agents_error,
+        back=(q.get("back") or ["/issues"])[0],
+        edit=(q.get("edit") or [""])[0] == "1",
+        editlog=editlog, renamed=_qint(q, "renamed"),
+        # 한 번 누름이 돌려보낸 까닭(이슈 #1487 결정 19) — 렌더 한 번에만 쓰고 저장하지 않는다.
+        # 값 이름은 `issues.LOOKS` 안에서만 받는다(render_issue_detail 이 거른다)
+        look=(q.get("look") or [""])[0],
+        fresh=(q.get("fresh") or [""])[0] == "1",
+        # 한 번 누름이 띄운 bg 앞 8자(결정 10) — 꼴(16진 8자)과 최신 세션 행은 issues 가 본다
+        launched=(q.get("launched") or [""])[0],
+        # 요건 조작 302 의 알림 코드(이슈 #1556) — 꼴은 req_card.toast_text 가 잰다
+        rq=(q.get("rq") or [""])[0],
+        # 새 이슈 판 JS 없는 길의 첨부 실패(이슈 #2344 판 3) — 첨부 카드 위 알림, 렌더 한 번에만
+        upfail=(q.get("upfail") or [""])[0] == "1",
+        # 저장소를 바꾸고 온 길(이슈 #20028) — 앞 키(빈 값은 안 고름)와 갈래. 값은 repo_pick.moved_note 가 잰다
+        repoed=(q.get("repoed") or [""])[0], repoed_kind=(q.get("repoed_kind") or [""])[0])
+
+
+
+# ── 미리 짓기 연결(이슈 #20060 판 3 작업 5) ──────────────────────────────────────────────────────────────
+# 저장소·판정·짓기 프로세스는 `prebuild.Manager` 다. 여기는 콘솔 값을 넣는 손잡이와 기동만 둔다. `_PREBUILD` 가 None 이면
+# (시험·도구·끈 사이트) 다섯 갈래는 지금처럼 `render_target` 으로 직접 그린다 — `main()` 만 켠다.
+_PREBUILD = None
+PREBUILD_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuild_worker.py")
+
+
+def _pb_state(ctx, epoch, key=None):
+    """저장소가 견주는 DB 번호 — (dv_key, 캐시 무효화 회차, 토큰·셸 값 지문, 화면 신선도 번호, 세션 목록 무효화 세대).
+    dv 를 모르면 None(짓지도 내지도 않는다). 회차는 DB 를 안 쓰고 캐시만 지우는 쓰기(세션 끄기 뒤 목록 캐시 지우기 등)를, 지문은
+    토큰 교체·단축키·내 메뉴 값을 잡는다. 신선도 번호(`stamp`)는 DB 를 안 쓰고 오르는 번호(권한 요청 만료의 `perms`)를 잡는다 —
+    지어 둔 본문의 `data-fresh-seq` 가 뒤지면 긴 대기가 곧바로 돌아와 새로고침이 같은 옛 본문을 받는 고리가 된다.
+    세대는 상세·`/merge` 만 싣는다 — `invalidate_agents`(띄우기·깨우기·끄기 뒤)는 라우트의 `_agents_shown` 이 곧바로 다시 채워
+    ctx 에 행이 있으니, 세대가 번호에 없으면 옛 본문이 나간다(캐시 시각만 바뀐 10초 갱신은 `_pb_agents_gen` 몫 — 내고 다시 짓기)."""
+    if ctx.get("dv") is None:
+        return None
+    sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell")], sort_keys=True,
+                                  ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    gen = None
+    if key is not None and target_kind(key[0]) in ("detail", "merge"):
+        gen = (ctx.get("agents") or {}).get("gen")
+    return tuple(ctx["dv"]), epoch, sig, tuple(ctx.get("stamp") or ()), gen, tuple(ctx.get("fails") or ())
+
+
+def _pb_agents_gen(key, ctx):
+    """세션 목록 세대 — 상세·`/merge` 만 읽는다. 행이 없으면 None(비었다), 있으면 (무효화 세대, 캐시 시각). 그 밖 화면은 늘 "-"."""
+    if target_kind(key[0]) not in ("detail", "merge"):
+        return "-"
+    a = ctx.get("agents")
+    return None if not a or a.get("rows") is None else (a.get("gen"), a.get("at"))
+
+
+def _pb_ctx(key, agents=None):
+    """(ctx, state, agents_gen) — 회차는 ctx(번호) 보다 먼저 읽는다: 그 사이 무효화가 끼면 옛 회차로 적혀 다음 요청이 새로 짓는다."""
+    epoch = cache.epoch()
+    ctx = target_ctx(key, agents=agents)
+    return ctx, _pb_state(ctx, epoch, key), _pb_agents_gen(key, ctx)
+
+
+def _pb_direct(key, ctx):
+    return render_target(key, ctx)
+
+
+def _pb_kick(names):
+    """지어 둔 본문의 낡은 캐시 갱신을 건다 — 수집 함수를 몰라 못 건 이름을 돌려준다."""
+    return [n for n in names if not cache.kick(n)]
+
+
+def _pb_warm(key, done):
+    """수집 함수를 모르는 캐시 몫 — 요청 밖 스레드에서 그 화면을 콘솔이 한 번 그려(본문은 버린다) 그리기가 거는 갱신을 건다.
+    그 뒤로는 수집 함수를 안다(`cache._FETCH`)."""
+    def run():
+        try:
+            ctx = target_ctx(key)
+            if target_ready(key, ctx):
+                render_target(key, ctx)
+        except Exception:  # noqa: BLE001 — 데우기 실패는 화면에 닿지 않는다
+            traceback.print_exc()
+        finally:
+            done()
+    threading.Thread(target=run, name="prebuild-warm", daemon=True).start()
+
+
+def _pb_extra():
+    """손댈 이슈 — 열린 결정(밀어 두지 않은 것)이 있거나 세션이 도는(세션 목록 캐시에 산) 이슈 번호. 읽기만 한다.
+    `prebuild.DETAIL_CAP` 이 0(기본)이면 부르지 않는다. 다시 짓기 물결마다 불리니 스키마·이전을 도는 `tracker.connect` 대신
+    가벼운 연결(`auth.light_connect`)로 연다."""
+    rows = peek_agents(max_age=PANEL_AGENTS_AGE)[0] or {}
+    conn = auth.light_connect()
+    try:
+        out = [r[0] for r in conn.execute(
+            "SELECT issue_id FROM issue_decision WHERE state='open' AND deferred_at IS NULL AND issue_id IS NOT NULL"
+            " GROUP BY issue_id ORDER BY MAX(id) DESC")]
+        ids = [str(i)[:8] for i in rows if i]
+        if ids:
+            marks = ",".join("?" * len(ids))
+            out += [r[0] for r in conn.execute(
+                f"SELECT issue_id FROM issue_session WHERE bg_id IN ({marks}) GROUP BY issue_id ORDER BY MAX(id) DESC",
+                ids) if r[0] not in out]
+        return out
+    finally:
+        conn.close()
+
+
+def _pb_detail_key(iid, like):
+    path = f"/issues/{int(iid)}"
+    return (path, like[1], like[2]) if like is not None else (path, None, True)
+
+
+def _pb_log(msg):
+    print(f"[prebuild] {msg}", file=sys.stderr, flush=True)
+
+
+def prebuild_manager(spawn=None, *, fp=None, **kw):
+    """콘솔 손잡이를 꽂은 `prebuild.Manager` — `spawn` 을 안 주면 진짜 짓기 프로세스(`python3 prebuild_worker.py`, 콘솔과 같은
+    작업 디렉터리·환경)를 띄운다. 캐시 자리·DB 자리는 환경으로 따로 넘긴다 — 시험·사본 콘솔은 import 뒤에 프로세스 안에서
+    `cache.CACHE_DIR` 을 바꾸므로 물려받은 환경만으로는 짓기 프로세스가 없는 캐시 자리를 읽는다(늘 miss). 시험은 가짜
+    `spawn`·`Proc` 을 준다."""
+    proc = kw.pop("proc", None)
+    if proc is None:
+        env = dict(os.environ, WATCHDOG_CACHE_DIR=cache.CACHE_DIR, WATCHDOG_TRACKER_DB=tracker.DB_PATH)
+        proc = prebuild.Proc(spawn or prebuild.spawner([sys.executable, PREBUILD_WORKER], env=env),
+                             prebuild_worker.fingerprint() if fp is None else fp, log=_pb_log)
+    return prebuild.Manager(
+        proc, snapshot=_pb_ctx, direct=_pb_direct, ready=target_ready, kick=_pb_kick, busy=cache.refreshing,
+        warm=_pb_warm, kind=lambda key: target_kind(key[0]), extra=_pb_extra, detail_key=_pb_detail_key, log=_pb_log,
+        **kw)
+
+
+def _prebuild_start():
+    """미리 짓기를 켠다(`main` 몫) — 끈 사이트(`config.prebuild_on`)면 None. 짓기 프로세스는 관리 스레드가 띄운다."""
+    global _PREBUILD
+    if not config.prebuild_on():
+        _pb_log("꺼짐 — [console] prebuild = false 또는 WATCHDOG_PREBUILD=0")
+        return None
+    mgr = prebuild_manager()
+    changes.on_change(mgr.on_change)
+    mgr.start()
+    _PREBUILD = mgr
+    return mgr
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_bytes(self, code, data, ctype=None, headers=(), vary=None):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
@@ -3160,6 +3511,13 @@ class Handler(BaseHTTPRequestHandler):
         내려받기 헤더 묶음이 타입까지 들고 오는 경로 몫). 길이를 미리 못 정하는
         스트리밍(SSE)은 이 길을 타지 않는다 — 거기서 압축하면 ping 이 버퍼에
         갇혀 keepalive 가 죽는다."""
+        if config.request_ticket() and not isolate.sandboxed(headers):
+            # 표로 온 요청은 격리 앞부분 안이어도 격리 머리 없는 응답(콘솔 오류 화면·예외 화면 — 쓰기 토큰을 품은 크롬)을
+            # 글 없는 404 로 접는다(이슈 #20059 판 1 리뷰). 표는 쿠키 없이 넘어오므로 그 화면이 CORS `*` 로 나가면 표를
+            # 가진 누구나 읽는다. 기준을 「경로」가 아니라 「격리 머리」로 둔 까닭은 정상 미리보기·시안 묶음·`/screen/` 의
+            # 200 을 건드리지 않으려는 것이다 — 그 셋은 머리를 늘 단다(`codeview.PREVIEW_HEADERS`·`REPORT_ASSET_HEADERS`·
+            # `screen_response`).
+            code, data, ctype, headers = 404, b"", "text/plain; charset=utf-8", _NOSNIFF
         ct = ctype
         if ct is None:
             for k, v in headers:
@@ -3176,16 +3534,20 @@ class Handler(BaseHTTPRequestHandler):
             enc = "gzip"
         else:
             enc = None
-        self.send_response(code)
-        if ctype is not None:
-            self.send_header("Content-Type", ctype)
-        for k, v in headers:
-            self.send_header(k, v)
+        out = ([("Content-Type", ctype)] if ctype is not None else []) + list(headers)
         if enc:
-            self.send_header("Content-Encoding", enc)
+            out.append(("Content-Encoding", enc))
         if compressible:
-            self.send_header("Vary", vary or "Accept-Encoding")
-        self.send_header("Content-Length", str(len(data)))
+            out.append(("Vary", vary or "Accept-Encoding"))
+        out.append(("Content-Length", str(len(data))))
+        if config.request_ticket():
+            # 표로 온 사외 응답만(이슈 #20059 판 1, 설계서 4.2) — 격리된 문서(opaque origin)의 fetch·웹 글꼴·모듈 스크립트가
+            # 읽게 한다. 사내 요청은 표가 늘 빈 값이라(`tlsserve.relay_ticket`) 바이트가 그대로다 — 사내 콘솔은 로그인 없이
+            # 답하므로 거기까지 걸면 다른 웹 페이지가 저장소 파일을 읽는다.
+            out.extend(isolate.cors_headers([k for k, _v in out]))
+        self.send_response(code)
+        for k, v in out:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -3416,8 +3778,32 @@ class Handler(BaseHTTPRequestHandler):
         `config.base_path()` 로 읽는다(판 F 3.8). 중계가 아닌 요청은 `None` 이라 사이트 접두 그대로다. 서버는 접두를 뗀 앱 경로를
         넘기므로 라우트는 그대로다. 짝(지움)은 `do_GET`·`do_POST` 의 `finally` 가 맡는다."""
         prefix = tlsserve.relay_prefix(self)
-        config.set_request_base(prefix, tlsserve.relay_origin(self))   # 바깥 origin 도 함께 — 지우면 둘 다 지워진다
+        # 바깥 origin·표(이슈 #20059)도 함께 — 지우면 셋 다 지워진다
+        config.set_request_base(prefix, tlsserve.relay_origin(self), tlsserve.relay_ticket(self))
         _REQ.via = "relay" if prefix is not None else ""    # `_log` 의 ` via=relay` 꼬리 — 출처 주소가 아니라 이 판정 하나로
+
+    def _target_key(self, path):
+        """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 크롬)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3)."""
+        return path, (config.base_path() if config.request_is_relay() else None), ui.chrome_on()
+
+    def _target_body(self, u, q, agents=None):
+        """다섯 대상 갈래의 (code, body) — 미리 짓기가 켜졌고 질의 없는 GET 이면 저장소를 먼저 본다(`prebuild.Manager.get`),
+        아니면 지금처럼 직접 그린다. 머리·사외 바꿔 쓰기·압축은 부르는 쪽의 `_send` 그대로다(본문만 바뀐다). `agents` 는 상세·
+        `/merge` 라우트가 잰 (행, 사유). 사외 접두면 셸 자산 주소(`/assets/<해시>`)를 이 콘솔에 등록해 둔다 — 짓기 프로세스나
+        앞선 요청이 그린 본문이 가리키는 주소다. 직접 그리기의 예외는 그대로 올린다(라우트가 실패 화면으로 접는다)."""
+        key = self._target_key(u.path)
+        mgr = _PREBUILD
+        if mgr is None or u.query or self.command != "GET":
+            return render_target(key, target_ctx(key, agents=agents), q)
+        ctx, state, gen = _pb_ctx(key, agents)
+        mode = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
+        # 사람 = 토큰 머리 없는 요청(세션·CLI 가 아니다). 쪽 이동 = navigate, 또는 Fetch Metadata 가 없는 요청(`next_action.human_get` 과
+        # 같은 판단 — https 가 아닌 주소엔 그 머리가 안 붙는다). 조각 fetch(`cors`·`same-origin`)는 다시 짓기를 깨우지 않는다.
+        out = mgr.get(key, ctx, state, gen, human=not self.headers.get("X-Watchdog-Token"), nav=mode in ("", "navigate"))
+        if key[1] is not None:
+            ui.shell_css_url()
+            ui.manifest_url()
+        return out
 
     def do_GET(self):
         """GET 라우트. 본체는 `_do_get` — 여기는 요청의 「누구」를 심고 지우는 짝만 맡는다(`do_POST` 와 같다)."""
@@ -3452,10 +3838,7 @@ class Handler(BaseHTTPRequestHandler):
             # 통과시킨다 — 임의 문자열이 토스트로 화면에 오르면 안 된다.
             added_raw = (q.get("added") or [""])[0]
             added = int(added_raw) if added_raw.isdecimal() else None
-            # renamed: 붙이기 302 가 싣는 '이름은 못 고쳤다' 표식(이슈 #378).
-            # added 와 **같은 폭**으로 숫자만 통과시킨다 — 같은 이유다.
-            renamed_raw = (q.get("renamed") or [""])[0]
-            renamed = int(renamed_raw) if renamed_raw.isdecimal() else None
+            # renamed(붙이기 302 가 싣는 '이름은 못 고쳤다' 표식, 이슈 #378)는 상세 그리기(`_draw_target`)가 같은 폭으로 푼다.
             route = GET_ROUTES.resolve("GET", u.path)
             if route is not None:
                 # 표가 받은 라우트(이슈 #737). 핸들러가 직접 응답했으면 None,
@@ -3473,9 +3856,9 @@ class Handler(BaseHTTPRequestHandler):
                 # 루트는 코어 지금 화면이다(이슈 #1214) — google 이 켜져 있어도 표에 `/` 행이 없다(옛 오늘 화면은
                 # 걷었고 `/today` 는 `/` 로 302 한다, #2348 판 4).
                 # 예외는 `render_page` 안에서 접는다 — 여기까지 새는 것은 접히지 않은 예외다.
+                # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 302 판정은 위 갈래가 먼저 했다.
                 try:
-                    code, body = 200, now_view.render_page(auth.page_token(), added=added, snap=_load_snapshot(),
-                                                           nx=(q.get("nx") or [""])[0])
+                    code, body = self._target_body(u, q)
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"지금 화면 조회 실패: {e}", title="지금", active="/")
             elif u.path == changes.PATH:
@@ -3509,26 +3892,20 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == fieldstart.PATH:
                 # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
                 code, body = 200, fieldstart.render_page(auth.page_token())
-            elif u.path == next_view.PATH:
-                # 손댈 것 조각(이슈 #1327 B10 → #2349 `now_list`) — 세션 상태가 아직이면 `data-refetch` 를 단다. 경고 갈래가
-                # 감시 스냅숏을 읽는다
-                code, body = 200, next_view.render_fragment(auth.page_token(),
-                                                            snap=_load_snapshot())
+            elif u.path in TARGET_FRAGS:
+                # 지금 화면 조각 다섯 — 그리기는 미리 짓기와 한 자리다(`render_target`·`_draw_target`, 이슈 #20060 판 3).
+                # 손댈 것 조각(`next_view.PATH`, 이슈 #1327 B10 → #2349 `now_list`) — 세션 상태가 아직이면 `data-refetch` 를
+                # 단다. 경고 갈래가 감시 스냅숏을 읽는다. 왼쪽 카드 조각(`now_view.CARDS_PATH`, 이슈 #1214) — 차례별 보기의
+                # `/issues/flow` 처럼 코어 조각은 `/fragment/` 밖에 둔다(`/fragment/` 는 전부 플러그인 행이다). 세션 상태가 아직이면
+                # 조각이 `data-refetch` 를 단다. 고정 조각(`now_view.PINS_PATH`, 이슈 #20011 판 2) — 쪽 맨 위, 차례별 보기 고정
+                # 구획과 같은 고정 행. 오늘 끝남 조각(`now_view.DONE_PATH`, 이슈 #2349 Task 7) — 오늘 00:00 뒤 닫힘·머지·리포트를
+                # 이슈마다 한 줄. 맡길 거리 카드 조각(`delegate_view.CARD_PATH`, 이슈 #1228 D14) — 오른쪽 단 맨 위.
+                code, body = self._target_body(u, q)
             elif u.path == todos.NEXT_PATH:
                 # 할 일 화면 조각(이슈 #2145) — 골격의 두 자리 `part=top`(답 기다림·머지 실패·멈춤·계정)·`part=rep`(안 본
                 # 리포트). 그 밖 값은 위 자리.
                 part = (q.get("part") or [""])[0]
                 code, body = 200, todos.render_fragment(auth.page_token(), part=part if part in todos.PARTS else "top")
-            elif u.path == now_view.CARDS_PATH:
-                # 지금 화면 왼쪽 카드 조각(이슈 #1214) — 차례별 보기의 `/issues/flow` 처럼 코어 조각은 `/fragment/`
-                # 밖에 둔다(`/fragment/` 는 전부 플러그인 행이다). 세션 상태가 아직이면 조각이 `data-refetch` 를 단다.
-                code, body = 200, now_view.render_cards_fragment(auth.page_token())
-            elif u.path == now_view.PINS_PATH:
-                # 지금 화면 고정 조각(이슈 #20011 판 2) — 쪽 맨 위, 차례별 보기 고정 구획과 같은 고정 행
-                code, body = 200, now_view.render_pins_fragment(auth.page_token())
-            elif u.path == now_view.DONE_PATH:
-                # 지금 화면 오늘 끝남 조각(이슈 #2349 Task 7) — 오늘 00:00 뒤 닫힘·머지·리포트를 이슈마다 한 줄
-                code, body = 200, now_view.render_done_fragment(auth.page_token())
             elif u.path == delegate_view.PATH:
                 # 맡길 거리(이슈 #1228). bundle 은 글자 그대로(그리는 쪽이 덩어리 머리와 대조만 한다), gave·bundled 는
                 # added 와 같은 폭으로 숫자만 통과시킨다 — 임의 문자열이 토스트로 오르면 안 된다.
@@ -3539,9 +3916,6 @@ class Handler(BaseHTTPRequestHandler):
                     bundle=(q.get("bundle") or [None])[0],
                     gave=int(gave_raw) if gave_raw.isdecimal() else None,
                     bundled=int(bundled_raw) if bundled_raw.isdecimal() else None)
-            elif u.path == delegate_view.CARD_PATH:
-                # 지금 화면 오른쪽 단 맨 위 맡길 거리 카드 조각(이슈 #1228 D14)
-                code, body = 200, delegate_view.render_card_fragment(auth.page_token())
             elif u.path == delegate_view.LIST_PATH:
                 # 맡길 거리 목록 조각 — 맡긴 뒤 다시 받기와 세션 모으는 중 백오프(`data-refetch`)가 부른다
                 code, body = 200, delegate_view.render_list_fragment(
@@ -3670,14 +4044,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 토글. 실행 주체는 워커다 — 사람은 승인·취소·재시도만 한다.
                 # `?pushed=1`/`?raced=1` 은 「지금 push」(이슈 #240 B2)의 결과
                 # 배너 — batch 의 `?raced=` 와 같은 꼴.
+                # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 「도는 push 세션」 판정 재료는 ctx 의 세션
+                # 행이다. 캐시가 낡았거나 비었으면 요청 밖 갱신을 거는 것(`_merge_agents` 의 부수 효과)은 여기서 한다.
                 try:
-                    q = urllib.parse.parse_qs(u.query)
-                    code, body = 200, merge_queue.render_page(
-                        auth.page_token(),
-                        pushed=(q.get("pushed") or [""])[0] == "1",
-                        raced=(q.get("raced") or [""])[0] == "1",
-                        show_all=(q.get("all") or [""])[0] == "1",
-                        agents=_merge_agents)
+                    rows = _merge_agents()
+                    code, body = self._target_body(u, q, agents=(rows, ""))
                 except Exception as e:
                     code, body = 200, _page(f"머지 큐 조회 실패: {e}",
                                             title="머지 큐", active="/merge")
@@ -3833,9 +4204,10 @@ class Handler(BaseHTTPRequestHandler):
                     # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`·빠른 등록 `added`) 아래 상태별 목록이다.
                     # 목록 다음에 여는 것은 대개 이슈나 대화다 — 그 화면이 쓸 세션 상태를 요청 밖에서 미리 데운다(`_agents_shown`,
                     # 이슈 #20027). 이 화면은 기다리지 않는다.
+                    # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 데우기는 그 앞, 여기 라우트 몫이다.
                     _agents_warm()
                     try:
-                        code, body = 200, flow_view.render_page(auth.page_token(), q=iq)
+                        code, body = self._target_body(u, q)
                     except Exception as e:  # noqa: BLE001
                         code, body = 200, _page(f"차례별 보기 조회 실패: {e}", title="이슈",
                                                 active="/issues")
@@ -4286,33 +4658,11 @@ class Handler(BaseHTTPRequestHandler):
                     #
                     # 위 두 화면과 같은 얼굴로 접는다 — 상세만 500 이면 같은
                     # 장애에 화면마다 다른 결과가 나온다.
+                    # 그리기(질의 값 풀이 포함)는 미리 짓기와 한 자리다(`render_target`·`_draw_target`, 이슈 #20060 판 3).
+                    # 세션 목록 재기(`_agents_shown` — 비었으면 기다린다)와 열람 기록은 여기 라우트 몫이다.
                     agents, agents_error = _agents_shown()
-                    # editlog(이슈 #142 3항) — 숫자 밖 값은 0(편집 없음)으로
-                    # 접는다: 404 로 죽이면 손으로 만든 낡은 링크가 상세
-                    # 전체를 막는다.
                     try:
-                        editlog = int((q.get("editlog") or ["0"])[0])
-                    except ValueError:
-                        editlog = 0
-                    try:
-                        code, body = issues.render_issue_detail(
-                            auth.page_token(), iid, agents=agents,
-                            agents_error=agents_error,
-                            back=(q.get("back") or ["/issues"])[0],
-                            edit=(q.get("edit") or [""])[0] == "1",
-                            editlog=editlog, renamed=renamed,
-                            # 한 번 누름이 돌려보낸 까닭(이슈 #1487 결정 19) — 렌더 한 번에만 쓰고 저장하지 않는다.
-                            # 값 이름은 `issues.LOOKS` 안에서만 받는다(render_issue_detail 이 거른다)
-                            look=(q.get("look") or [""])[0],
-                            fresh=(q.get("fresh") or [""])[0] == "1",
-                            # 한 번 누름이 띄운 bg 앞 8자(결정 10) — 꼴(16진 8자)과 최신 세션 행은 issues 가 본다
-                            launched=(q.get("launched") or [""])[0],
-                            # 요건 조작 302 의 알림 코드(이슈 #1556) — 꼴은 req_card.toast_text 가 잰다
-                            rq=(q.get("rq") or [""])[0],
-                            # 새 이슈 판 JS 없는 길의 첨부 실패(이슈 #2344 판 3) — 첨부 카드 위 알림, 렌더 한 번에만
-                            upfail=(q.get("upfail") or [""])[0] == "1",
-                            # 저장소를 바꾸고 온 길(이슈 #20028) — 앞 키(빈 값은 안 고름)와 갈래. 값은 repo_pick.moved_note 가 잰다
-                            repoed=(q.get("repoed") or [""])[0], repoed_kind=(q.get("repoed_kind") or [""])[0])
+                        code, body = self._target_body(u, q, agents=(agents, agents_error))
                     except Exception as e:
                         code, body = 200, _page(f"이슈 조회 실패: {e}",
                                                 title="이슈", active="/issues")
@@ -4394,6 +4744,13 @@ class Handler(BaseHTTPRequestHandler):
                 data = r.body if isinstance(r.body, bytes) else r.body.encode()
                 self._send_bytes(r.code, data, r.ctype, (("X-Content-Type-Options", "nosniff"),) + tuple(r.headers))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), r.code)
+                return
+            elif u.path.startswith("/screen/") and config.request_ticket():
+                # 사외 화면 미리보기(이슈 #20059 판 1, 설계서 4.5) — 표로 온 사외 요청에만 있는 주소다. 사내는 8100 그대로라
+                # 표가 없으면 아래 「없는 주소」로 떨어진다.
+                scode, sdata, sctype, shdrs = screen_response(u.path, u.query)
+                self._send_bytes(scode, sdata, sctype, shdrs)
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), scode)
                 return
             elif u.path.startswith(fileview.PREFIX) or u.path == "/f":
                 # 저장소 밖 허용 자리 파일 보기(이슈 #1409 T7). 자리·경로 검사는 fileview 가 전부 — 403·404 는 페이지,
@@ -7023,6 +7380,7 @@ def main():
     _team_sync()
     _search_indexer()
     _fresh_watcher()
+    _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한
     # 평문 폴백은 두지 않는다(tlsserve.load_context_or_exit docstring). 루프백 바인드만은
     # 인증서 없이 평문으로 뜬다(이슈 #1050 — tlsserve.context_for_bind).

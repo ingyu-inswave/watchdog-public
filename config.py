@@ -183,11 +183,18 @@ def base_path():
     return BASE_PATH if v is None else v
 
 
-def set_request_base(value, origin=""):
+def set_request_base(value, origin="", ticket=""):
     """이 스레드의 요청 접두를 심는다(`None` 이면 지운다). `origin` 은 사외 길의 바깥 origin(`https://<서버 호스트>` —
-    `tlsserve.RelayAddr.origin`)이고 접두와 함께 심고 함께 지운다(사외 링크 설계 3.2)."""
+    `tlsserve.RelayAddr.origin`)이고, `ticket` 은 표 주소로 온 요청의 표(`tlsserve.relay_ticket`, 이슈 #20059 판 1)다.
+    둘 다 접두와 함께 심고 함께 지운다(사외 링크 설계 3.2)."""
     _RB.value = value
     _RB.origin = (origin or "") if value is not None else ""
+    _RB.ticket = (ticket or "") if value is not None else ""
+
+
+def request_ticket():
+    """이 스레드 요청의 표 — 표 주소로 온 사외 길 요청이면 그 값, 아니면(사내 요청 포함) 빈 값."""
+    return getattr(_RB, "ticket", "") or ""
 
 
 def request_is_relay():
@@ -214,6 +221,20 @@ def _site_cookie_secure():
 
 
 COOKIE_SECURE = _site_cookie_secure()
+
+
+def prebuild_on(env=None):
+    """자주 여는 화면 미리 짓기(이슈 #20060 판 3, `prebuild.py`)를 켤지 — 환경변수 `WATCHDOG_PREBUILD=0` 이면 끈다, 그 밖은
+    site.toml `[console] prebuild`(true/false, 적지 않으면 켬). 콘솔 기동(`console.main`)이 한 번 읽는다."""
+    env = os.environ if env is None else env
+    if env.get("WATCHDOG_PREBUILD", "").strip() == "0":
+        return False
+    v = sitecfg.get("console.prebuild")
+    if v is None:
+        return True
+    if not isinstance(v, bool):
+        raise sitecfg.SiteError(f"site.toml 의 console.prebuild 는 true/false 여야 한다 — {sitecfg.site_path()}: {v!r}")
+    return v
 # GitHub 로그인(OAuth 앱) — 서버 모듈의 포털 로그인과 파일 보기의 비밀 자리가 읽는다. 비밀값은 site.toml 이 아니라 0600 파일에 둔다.
 GITHUB_LOGIN = {
     "client_id": _site_str("auth.github.client_id", ""),

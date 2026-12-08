@@ -2624,8 +2624,8 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
     확인은 둘째 걸음). 줄 + 손댈 것 + 도는 중·차례는 `queue` 띠 자리라 4초·30초마다 다시 받고, 오늘 끝남·접힌 줄은
     30초 갱신 몫이다. 고른 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 고른다(`web/mq.js`).
 
-    `agents` — 콘솔이 주는 세션 목록 읽기(`console._merge_agents`). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로
-    캐시를 못 읽는다(이슈 #20060)."""
+    `agents` — 콘솔이 주는 세션 목록 읽기(`console._draw_target` 이 ctx 의 행으로 짓는다 — 행은 `console._merge_agents`
+    가 캐시에서 든다). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로 캐시를 못 읽는다(이슈 #20060)."""
     try:
         conn = tracker.connect()
         try:

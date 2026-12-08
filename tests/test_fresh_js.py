@@ -399,3 +399,50 @@ def test_restore_wiring_strings():
     assert "lastTouch=null" in handler and "F.check('back',false,true)" in handler
     assert src.count("F.check('back',false,true)") == 2          # pageshow 와 첫 실림(backCheck)
     assert "cachedBack(nav)" in src
+
+
+# 되살아난 그림이 선 뒤에 다시 받는다(이슈 #20060 판 3 back-nav 재기) — 그림 틀을 손으로 돌리는 창
+_RAF_PRE = _SS_PRE + r"""
+var frames = [];
+window.requestAnimationFrame = function(f){ frames.push(f); return frames.length; };
+function frame(){ var q = frames; frames = []; q.forEach(function(f){ f(16); }); }
+"""
+
+
+def test_restored_page_refreshes_after_its_second_frame():
+    """미리 지어 둔 화면은 다시 받기가 0.1초 안에 와 되살아난 그림을 앞지른다 — 두 번째 그림 틀 뒤에 받는다."""
+    o = _live_move(_RAF_PRE, """
+        show(); await tick(); o.none = refreshed;
+        frame(); await tick(); o.one = refreshed;
+        frame(); await tick(); o.two = refreshed;
+        frame(); await tick(); o.three = refreshed;
+        await new Promise(function(r){ setTimeout(r, 300); }); o.late = refreshed;
+        console.log(JSON.stringify(o)); process.exit(0);
+    """)
+    assert o == {"none": 0, "one": 0, "two": 1, "three": 1, "late": 1}   # 0.25초 그물은 한 번 더 받지 않는다
+
+
+def test_restored_hidden_page_refreshes_after_quarter_second_without_frames():
+    """가려진 창은 그림 틀이 안 온다 — 0.25초에 받는다."""
+    o = _live_move(_RAF_PRE, """
+        show(); await tick(); o.early = refreshed;
+        await new Promise(function(r){ setTimeout(r, 300); }); o.late = refreshed;
+        console.log(JSON.stringify(o)); process.exit(0);
+    """)
+    assert o == {"early": 0, "late": 1}
+
+
+def test_bfcache_hidden_page_holds_refresh_until_restored_paint():
+    """되살아날 때 visibilitychange 가 pageshow 보다 먼저 와 묻기(resume)의 답이 그림을 앞선다 — 뒤로가기 캐시에 든 문서는
+    두 번째 그림 틀까지 다시 받지 않고, 그 뒤 한 번만 받는다. 캐시에 안 든 pagehide 는 붙들지 않는다."""
+    o = _live_move(_RAF_PRE, """
+        (H.win.pagehide || []).forEach(function(f){ f({persisted: true}); });
+        window.wdFresh.check('tab'); await tick(); o.held = refreshed;
+        show(); frame(); await tick(); o.oneFrame = refreshed;
+        frame(); await tick(); o.painted = refreshed;
+        window.wdFresh.check('push', true); await tick(); o.released = refreshed;
+        (H.win.pagehide || []).forEach(function(f){ f({persisted: false}); });
+        window.wdFresh.check('push', true); await tick(); o.notHeld = refreshed;
+        console.log(JSON.stringify(o)); process.exit(0);
+    """)
+    assert o == {"held": 0, "oneFrame": 0, "painted": 1, "released": 2, "notHeld": 3}

@@ -5,14 +5,14 @@
 포털 화면은 쿠키 세션과 폼 CSRF 를 거친다.
 
 판 F 에게 공개하는 것: 쿠키 이름 `COOKIE`(`wd_session`)·`OAUTH_COOKIE`(`wd_oauth`)와
-`session_user(headers) -> (user_id, login) | None`. 판 F 의 `/c/` 가 이것으로 사람을 가리고 넘길 요청에서 그 쿠키를
+`session_ident(headers) -> (user_id, login, id_hash) | None`(`session_user` 는 그 앞 둘). 판 F 의 `/c/` 가 이것으로 사람을 가리고 넘길 요청에서 그 쿠키를
 지운다. 로그인 뒤 돌아갈 곳(`safe_next`)은 `/` 로 시작하는 앱 경로면 통과시키므로 `/c/<아이디>/…` 도 받는다 — 기본만
 `/` 다(콘솔의 `/issues` 가 서버에는 없다).
 
 - **비밀값은 DB 에 해시만 둔다.** 세션 쿠키 값은 sha256 만 저장한다(`login_session.id_hash`). CSRF 는 대조해야 해서
   평문이지만 그것만으로는 세션을 열지 못한다. GitHub 액세스 토큰은 `github_exchange` 의 지역 변수로만 산다.
 - **쓰기는 `tx()` 안이다.** 로그인 세션 만들기·지우기는 서버의 다른 쓰기와 같이 한 트랜잭션이고, 로그아웃은 커밋 뒤
-  `relay.on_logout(user_id)` 를 부른다.
+  `relay.on_logout(user_id, 세션 해시)` 를 부른다.
 - **가짜 GitHub 로그인(`WATCHDOG_GITHUB_FAKE=1`)** 은 `fake_problem()` 이 빈 값일 때만 쓴다 — 콘솔 쪽 검사
   (`config.github_fake_problem`, 운영 자리 `~/.watchdog/`·`~/.watchdog-server/` 의 DB·사이트 파일이 아님)에 서버의
   바인드·공개 주소·쿠키 `Secure` 를 더 잰다(서버 값은 `config` 의 콘솔 기본과 다르다)."""
@@ -87,6 +87,19 @@ class Session:
     csrf: str
 
 
+_SESSION_SQL = ("SELECT s.*, u.disabled AS u_disabled, u.kind AS u_kind, u.github_login AS u_login"
+                " FROM login_session s JOIN user u ON u.id = s.user_id WHERE s.id_hash=?")
+
+
+def _row_live(row, digest, now):
+    """세션 행이 산 것인가 — 없음·사람 꺼짐·아이디 없음·절대 만료·미사용 만료면 False. `session`·`session_alive` 가 같이 쓴다."""
+    if row is None or not hmac.compare_digest(row["id_hash"], digest):
+        return False
+    if row["u_disabled"] or row["u_kind"] != "person" or not row["u_login"]:
+        return False
+    return not (row["created"] < _stamp(now - ABSOLUTE_SECONDS) or row["last_seen"] < _stamp(now - IDLE_SECONDS))
+
+
 def session(conn, headers):
     """요청의 쿠키 세션 → `Session` 또는 None(없음·만료·사람 꺼짐·아이디 없음). 60초에 한 번 `last_seen` 을 고친다
     — 그 갱신은 그것만의 짧은 쓰기이고, 실패해도 요청을 막지 않는다."""
@@ -94,15 +107,9 @@ def session(conn, headers):
     if not cookie.startswith(SESSION_PREFIX):
         return None
     digest = _hash(cookie)
-    row = conn.execute(
-        "SELECT s.*, u.disabled AS u_disabled, u.kind AS u_kind, u.github_login AS u_login"
-        " FROM login_session s JOIN user u ON u.id = s.user_id WHERE s.id_hash=?", (digest,)).fetchone()
-    if row is None or not hmac.compare_digest(row["id_hash"], digest):
-        return None
-    if row["u_disabled"] or row["u_kind"] != "person" or not row["u_login"]:
-        return None
+    row = conn.execute(_SESSION_SQL, (digest,)).fetchone()
     now = _now()
-    if row["created"] < _stamp(now - ABSOLUTE_SECONDS) or row["last_seen"] < _stamp(now - IDLE_SECONDS):
+    if not _row_live(row, digest, now):
         return None
     if row["last_seen"] < _stamp(now - TOUCH_SECONDS):
         try:
@@ -113,8 +120,12 @@ def session(conn, headers):
     return Session(row["user_id"], row["u_login"], row["csrf"])
 
 
-def session_user(headers):
-    """판 F 의 도우미 — 요청의 쿠키 세션 사람 `(user_id, login)`, 아니면 None. DB 를 못 열어도 None(fail-closed)."""
+def session_ident(headers):
+    """요청의 쿠키 세션 `(user_id, login, id_hash)`, 아니면 None. `id_hash` 는 `login_session.id_hash` 그대로 —
+    표 장부가 세션을 가르는 열쇠다. DB 를 못 열어도 None(fail-closed)."""
+    cookie = cookie_get(headers, COOKIE)
+    if not cookie.startswith(SESSION_PREFIX):
+        return None
     try:
         conn = _light_connect()
     except sqlite3.Error:
@@ -125,7 +136,28 @@ def session_user(headers):
         return None
     finally:
         conn.close()
-    return (s.user_id, s.login) if s else None
+    return (s.user_id, s.login, _hash(cookie)) if s else None
+
+
+def session_user(headers):
+    """판 F 의 도우미 — 요청의 쿠키 세션 사람 `(user_id, login)`, 아니면 None. DB 를 못 열어도 None(fail-closed)."""
+    ident = session_ident(headers)
+    return ident[:2] if ident else None
+
+
+def session_alive(id_hash):
+    """그 해시의 세션 행이 아직 산 것인가 — `session` 과 같은 판정이되 `last_seen` 은 고치지 않는다. DB 오류면 False."""
+    try:
+        conn = _light_connect()
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute(_SESSION_SQL, (id_hash or "",)).fetchone()
+        return _row_live(row, id_hash or "", _now())
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def _light_connect():
@@ -163,7 +195,7 @@ def logout(conn, cookie_value):
         conn.execute("DELETE FROM login_session WHERE id_hash=?", (digest,))
     uid = row["user_id"] if row is not None else None
     if uid is not None:
-        relay.on_logout(uid)
+        relay.on_logout(uid, digest)
     return uid
 
 

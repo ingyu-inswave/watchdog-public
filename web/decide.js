@@ -341,8 +341,16 @@
     var card=t.closest('.dz');if(card&&!(pend&&pend.card===card))refresh(card);
   });
   window.addEventListener('pagehide',function(){if(pend)beacon();});
-  /* 뒤로 가기 캐시에서 돌아오면 보낸 뒤의 옛 화면이다 — 다시 그린다 */
-  window.addEventListener('pageshow',function(e){if(e&&e.persisted)location.reload();});
+  /* 뒤로 가기 캐시에서 돌아오면 보낸 뒤의 옛 화면이다 — 다시 그린다. 되살아난 그림이 선 뒤(두 번째 그림 틀, 가려진 창은
+     0.25초)에 받는다 — 미리 지어 둔 화면은 첫 바이트가 0.01초라 바로 받으면 되살아난 그림이 서기 전에 문서가 갈린다(이슈 #20060 판 3) */
+  window.addEventListener('pageshow',function(e){
+    if(!e||!e.persisted)return;
+    var raf=window.requestAnimationFrame,done=false;
+    function go(){if(done)return;done=true;location.reload();}
+    if(!raf){go();return;}
+    raf.call(window,function(){raf.call(window,go);});
+    setTimeout(go,250);
+  });
   document.addEventListener('visibilitychange',function(){if(document.hidden&&pend)beacon();});
   if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));
   window.addEventListener('hashchange',function(){if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});

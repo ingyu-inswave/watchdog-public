@@ -21,27 +21,8 @@ import gitlog  # noqa: E402
 import symbols  # noqa: E402
 from test_symbols import _fake_rg  # noqa: E402
 
-_ENV = {**os.environ, "GIT_AUTHOR_NAME": "tester", "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "tester", "GIT_COMMITTER_EMAIL": "t@example.com",
-        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-def _g(cwd, *args):
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True,
-                          capture_output=True, text=True, env=_ENV).stdout.strip()
-
-
-def _commit(path, msg, **files):
-    for name, text in files.items():
-        p = path / name
-        p.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(text, bytes):
-            p.write_bytes(text)
-        else:
-            p.write_text(text)
-    _g(path, "add", "-A")
-    _g(path, "commit", "-q", "-m", msg)
-    return _g(path, "rev-parse", "HEAD")
+# git 시험 저장소 부품은 `helpers` 로 옮겼다(이슈 #20059). 이 이름들을 import 해 가는 시험이 여럿이라 그대로 다시 낸다.
+from helpers import GIT_TEST_ENV as _ENV, git_tester as _g, git_commit as _commit  # noqa: E402,F401
 
 
 @pytest.fixture

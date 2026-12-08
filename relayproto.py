@@ -12,10 +12,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import struct
 import threading
 import time
+import urllib.parse
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455 4.2.2
 
@@ -439,3 +441,81 @@ def target_ok(method, target):
     if not isinstance(target, str) or not target.startswith("/") or target.startswith("//"):
         return False
     return not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in target)
+
+
+# ── 격리 경로와 표 주소(이슈 #20059 판 1) ───────────────────────
+# 문지기는 로그인한 브라우저의 "격리 경로" 이동 요청을 표 주소 `/c/<id>/~<표>/…` 로 돌려보낸다. 아래는 그 경로를 가르고
+# 표 주소를 풀고 앞부분 밖으로 새지 않는지 재는 순수 함수다(서버 `relay.py` 와 콘솔 `tlsserve.py` 가 함께 읽는다).
+
+TICKET_RE = re.compile(r"[0-9a-f]{32}")
+TICKET_TTL_SEC = 12 * 3600     # 표 하나의 수명
+TICKET_MAX_STREAMS = 24        # 연결 하나에서 표로 온 요청이 동시에 쥘 스트림(`MAX_STREAMS` 32 중)
+TICKET_WAIT_SEC = 10.0         # 스트림 자리를 기다리는 한도
+H_TICKET = "X-Watchdog-Relay-Ticket"
+H_VIEWER = "X-Watchdog-Relay-Viewer"
+
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _seg_ok(seg, allow_slash=False):
+    """앞부분 마디 하나를 한 번 풀어 낸 값이 `.`·`..` 가 아니고 `\\`·NUL 이 없고(`allow_slash` 가 아니면 `/` 도 없으면) True.
+    `allow_slash` 면 푼 값을 `/` 로 나눈 조각마다 `.`·`..`·빈 값이 아니어야 한다(`..%2F..` 같은 ref 를 막는다)."""
+    val = urllib.parse.unquote(seg)
+    if val in (".", "..") or "\\" in val or "\x00" in val:
+        return False
+    if not allow_slash:
+        return "/" not in val
+    return all(part not in ("", ".", "..") for part in val.split("/"))
+
+
+def _num_ok(seg):
+    return seg.isascii() and seg.isdecimal()
+
+
+def isolated_prefix(app_path):
+    """질의를 뗀 앱 경로가 격리 경로 넷(`/code/<저장소>/<ref>/preview/`·`/issues/<n>/report/<m>/a/`·`/show/<키>/`·
+    `/screen/<이름>/<sha40>/`) 중 하나 아래면 그 앞부분(끝 `/` 포함)을, 아니면 None. 앞부분 마디는 비어 있으면 안 되고,
+    한 번 풀어 낸 값이 `.`·`..` 이거나 `\\`·NUL 을 품으면 안 된다. `/` 는 `/code/` 의 ref 마디만 `%2F` 로 품을 수 있다."""
+    parts = app_path.split("?", 1)[0].split("/")
+    if parts[0] != "":
+        return None
+    n = 0                                   # 앞부분을 이루는 마디 수(맨 앞 빈 마디 포함)
+    if (len(parts) > 4 and parts[1] == "code" and parts[2] and parts[3] and parts[4] == "preview"
+            and _seg_ok(parts[2]) and _seg_ok(parts[3], allow_slash=True)):
+        n = 5
+    elif (len(parts) > 5 and parts[1] == "issues" and _num_ok(parts[2]) and parts[3] == "report"
+          and _num_ok(parts[4]) and parts[5] == "a"):
+        n = 6
+    elif len(parts) > 2 and parts[1] == "show" and parts[2] and _seg_ok(parts[2]):
+        n = 3
+    elif (len(parts) > 3 and parts[1] == "screen" and parts[2] and _seg_ok(parts[2])
+          and _SHA40_RE.fullmatch(parts[3])):
+        n = 4
+    if not n or len(parts) <= n:            # 앞부분 뒤에 `/` 가 하나는 더 있어야 한다
+        return None
+    return "/".join(parts[:n]) + "/"
+
+
+def split_ticket(tail):
+    """`/~<표>/<나머지>` → `(표, "/<나머지>")`. `~` 로 시작하지 않거나 표 꼴이 아니면 None. 나머지가 없으면 `/`,
+    표 바로 뒤가 질의면 `/` 를 끼워 `/?x=1` 로 돌려준다."""
+    if not isinstance(tail, str) or not tail.startswith("/~"):
+        return None
+    m = re.fullmatch(r"([^/?]*)(.*)", tail[2:], re.S)
+    ticket, rest = m.group(1), m.group(2)
+    if not TICKET_RE.fullmatch(ticket):
+        return None
+    return ticket, rest if rest.startswith("/") else "/" + rest
+
+
+def under_prefix(app_path, prefix):
+    """`app_path` 가 `prefix` 로 글자 그대로 시작하고, 그 뒤 마디마다 한 번 풀어 낸 값에 `/`·`\\` 가 없고 `.`·`..` 도
+    아니면 True(표 주소의 앞부분 밖으로 새는 길을 막는다). 질의는 떼고 잰다."""
+    path = app_path.split("?", 1)[0]
+    if not path.startswith(prefix):
+        return False
+    for seg in path[len(prefix):].split("/"):
+        val = urllib.parse.unquote(seg)
+        if "/" in val or "\\" in val or val in (".", ".."):
+            return False
+    return True

@@ -562,3 +562,83 @@ def test_acker_every_256k():
 def test_no_console_imports():
     src = pathlib.Path(relayproto.__file__).read_text()
     assert not re.search(r"^\s*(import|from)\s+(console|issues|ui|codeview|plugin_registry|server)\b", src, re.M)
+
+
+# ── 격리 경로와 표 주소(이슈 #20059 판 1 작업 1) ───────────────
+
+def test_isolated_prefix_four_kinds():
+    assert relayproto.isolated_prefix("/code/watchdog/feat%2Fx/preview/a/b.html") == "/code/watchdog/feat%2Fx/preview/"
+    assert relayproto.isolated_prefix("/issues/12/report/3/a/index.html") == "/issues/12/report/3/a/"
+    assert relayproto.isolated_prefix("/show/k1/x.png") == "/show/k1/"
+    sha = "a" * 40
+    assert relayproto.isolated_prefix(f"/screen/esq/{sha}/websquare/x.js") == f"/screen/esq/{sha}/"
+
+
+def test_isolated_prefix_rejects_others():
+    for p in ("/code/watchdog/main/blob/a.html", "/issues/12/report/3", "/issues/x/report/3/a/i.html",
+              "/screen/esq/abc/x.js", "/show//x", "/issues", "/"):
+        assert relayproto.isolated_prefix(p) is None
+
+
+def test_isolated_prefix_strips_query():
+    assert relayproto.isolated_prefix("/show/k1/x.png?v=2") == "/show/k1/"
+    assert relayproto.isolated_prefix("/show/k1?x=/a/b") is None
+
+
+def test_split_ticket():
+    t = "0123456789abcdef" * 2
+    assert relayproto.split_ticket(f"/~{t}/code/r/m/preview/x") == (t, "/code/r/m/preview/x")
+    assert relayproto.split_ticket("/~XYZ/code") is None
+    assert relayproto.split_ticket("/code/x") is None
+
+
+def test_under_prefix_blocks_escape():
+    pre = "/code/r/feat%2Fx/preview/"
+    assert relayproto.under_prefix(pre + "a/b.css", pre)
+    for bad in (pre + "../x", pre + "a/%2e%2e/x", pre + "a%2Fb", pre + "a%5Cb", "/code/r/main/preview/x"):
+        assert not relayproto.under_prefix(bad, pre)
+
+
+def test_isolated_prefix_rejects_dot_and_escape_segments():
+    sha = "a" * 40
+    for p in ("/show/%2e%2e/issues/1/", "/show/%2E%2E/x", "/show/../x", "/code/../x/preview/a",
+              "/code/%2e%2e/x/preview/a", "/code/r/%2e%2e/preview/a", "/code/r/./preview/a",
+              "/code/r%2Fx/m/preview/a", "/code/r/m%5Cx/preview/a", "/code/r/m%00/preview/a",
+              "/show/a%2Fb/x", "/show/a%5Cb/x", "/show/a%00b/x",
+              "/issues/1/report/2/%2e%2e/x", "/issues/1/report/2/a%2Fb/x",
+              f"/screen/%2e%2e/{sha}/x", f"/screen/a%2Fb/{sha}/x"):
+        assert relayproto.isolated_prefix(p) is None, p
+    # ref 마디만 %2F 를 품을 수 있다.
+    assert relayproto.isolated_prefix("/code/r/a%2Fb/preview/x") == "/code/r/a%2Fb/preview/"
+    # ref 마디를 한 번 풀어 `/` 로 나눈 조각도 `.`·`..`·빈 값이면 안 된다.
+    for p in ("/code/r/..%2F../preview/x", "/code/r/a%2F..%2Fb/preview/x", "/code/r/a%2F%2Fb/preview/x",
+              "/code/r/a%2F.%2Fb/preview/x", "/code/r/%2Fa/preview/x", "/code/r/a%2F/preview/x"):
+        assert relayproto.isolated_prefix(p) is None, p
+    assert relayproto.isolated_prefix("/code/r/feat%2Fx/preview/x") == "/code/r/feat%2Fx/preview/"
+
+
+def test_isolated_prefix_ascii_digits_only():
+    assert relayproto.isolated_prefix("/issues/\u0661\u0662/report/3/a/x") is None   # 아랍 인도 숫자
+    assert relayproto.isolated_prefix("/issues/12/report/\uff13/a/x") is None         # 전각 3
+    assert relayproto.isolated_prefix("/issues/12/report/3/a/x") == "/issues/12/report/3/a/"
+    # 리포트 갈래는 시안 묶음 마디 `a` 하나뿐이다 — 콘솔이 내는 것도 `/a/` 뿐(리뷰 Minor)
+    for other in ("/issues/12/report/3/b/x", "/issues/12/report/3/delete/x", "/issues/12/report/3/A/x"):
+        assert relayproto.isolated_prefix(other) is None, other
+
+
+def test_split_ticket_tolerates_query():
+    t = "0123456789abcdef" * 2
+    assert relayproto.split_ticket(f"/~{t}?x=1") == (t, "/?x=1")
+    assert relayproto.split_ticket(f"/~{t}/a?x") == (t, "/a?x")
+    assert relayproto.split_ticket(f"/~{t}") == (t, "/")
+    assert relayproto.split_ticket(f"/~{t}x?y") is None
+
+
+def test_under_prefix_literal_cases():
+    pre = "/code/r/feat%2Fx/preview/"
+    assert not relayproto.under_prefix(pre + "../../issues", pre)
+    assert not relayproto.under_prefix(pre + "%2E%2E/x", pre)
+    assert not relayproto.under_prefix(pre + "a/%2E/x", pre)
+    # 한 번만 푼다: `%252e%252e` 는 한 번 풀면 글자 `%2e%2e` 라 마디 검사를 통과한다(True).
+    # 다시 풀어 `..` 로 읽는 일은 이 함수 밖 몫이고, 규약은 "정확히 한 번 푼다" 이다.
+    assert relayproto.under_prefix(pre + "%252e%252e/x", pre)

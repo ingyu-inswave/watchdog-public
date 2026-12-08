@@ -6405,10 +6405,18 @@ def seen_set(conn, iid, user_id, at):
 
 
 def seen_mark(conn, iid, user_id, at=None):
-    """지금(또는 `at`) 열었다고 적는다 — 더 늦은 시각이 이미 있으면 그대로 둔다. 그 전 값을 낸다."""
+    """지금(또는 `at`) 열었다고 적는다 — 더 늦은 시각이 이미 있으면 그대로 둔다. 그 전 값을 낸다.
+
+    그 전 값 뒤에 나온 리포트(`created > prev`)가 없으면 적지 않는다(이슈 #20060 작업 1). 열람 시각을 읽는 곳은 안 본
+    리포트 판정(`created > seen`)과 머리 줄 조각 주소뿐이라, 그런 리포트가 없으면 prev 로 세나 `at` 으로 세나 판정이
+    같다 — 쓰기만 빼서 열 때마다 `data_version` 이 올라 지어 둔 본문이 무효가 되는 것을 막는다. 연 적 없으면(prev
+    None) 지금처럼 적는다. 「봤음」(`seen_set`)은 이 문턱을 거치지 않는다."""
     at = at or _now()
     prev = seen_get(conn, iid, user_id)
     if prev is not None and prev >= at:
+        return prev
+    if prev is not None and conn.execute(
+            "SELECT 1 FROM issue_report WHERE issue_id=? AND created>? LIMIT 1", (int(iid), prev)).fetchone() is None:
         return prev
     seen_set(conn, iid, user_id, at)
     return prev

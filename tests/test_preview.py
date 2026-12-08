@@ -33,24 +33,14 @@ import config  # noqa: E402
 import preview  # noqa: E402
 import tlsserve  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
-from test_codecache import _g, _commit  # noqa: E402
-
-DOC = "webapp-manager/src/main/resources/ui/WebContent"
-SECRET = "s3cr3t-fixture"
-
-# 화면 호스트 HTML 은 **jar 안 서블릿**을 부른다 — 스냅샷엔 그 파일이 없다.
-SCREEN_HTML = ('<html><head><meta charset="utf-8">'
-               '<script src="_websquare_/javascriptLoader.wq?ts=1"></script>'
-               '</head><body></body></html>\n')
-CONFIG_JS_SRC = "var wq = {'img':'/cm/images/a.png', 'msg':'/lang/en.js'};\n"
-PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"bg-code01-fixture-pixels"
+from helpers import (PREVIEW_DOC as DOC, PREVIEW_PNG_BYTES as PNG_BYTES,  # noqa: E402
+                     PREVIEW_SCREEN_HTML as SCREEN_HTML,
+                     PREVIEW_SECRET as SECRET)
+from helpers import git_tester as _g, git_commit as _commit  # noqa: E402
 
 # Task 16 — 호스트 문서가 여는 화면. 질의로 오는 꼴은 doc root 기준 **절대경로**다
 # (앱이 쓰는 표기 그대로 — `?w2xPath=/setting/auditLog.xml`).
 HOST_SCREEN = "/setting/auditLog.xml"
-SCREEN_XML_SRC = ('<?xml version="1.0" encoding="UTF-8"?>\n'
-                  '<html xmlns:w2="http://www.inswave.com/websquare">'
-                  '<body><w2:textbox id="t"/></body></html>\n')
 
 
 def _host_url(sha, query="?w2xPath=%2Fsetting%2FauditLog.xml"):
@@ -89,45 +79,9 @@ class Client:
 
 
 @pytest.fixture
-def snap(tmp_path, monkeypatch):
-    """doc root **안팎**을 다 갖춘 진짜 스냅샷.
-
-    밖에 두는 것: `config/SiteA/` — 실 저장소에서 고객사 접속정보가 사는 자리다
-    (`application*.yml`·`env.sh` 11개가 `password:`/`secret:` 을 담는다, 실측).
-    `.yml` 말고 `logback-spring-prod.xml` 도 함께 두는 이유는 **타입 표에 기대지
-    않기 위해서**다 — `.yml` 은 `codeview.PREVIEW_TYPES` 에 없어 doc root 를 지워도
-    타입 검사가 대신 404 를 내 그물이 거짓 초록이 된다. `.xml` 은 표 안이라
-    doc root 만이 막는다.
-    """
-    path = tmp_path / "repo"
-    path.mkdir()
-    _g(path, "init", "-q", "-b", "main")
-    _commit(path, "[#380] 미리보기 픽스처", **{
-        f"{DOC}/websquare/app.js": "console.log('app');\n",
-        f"{DOC}/index.html": "<h1>화면</h1>\n",
-        f"{DOC}/cm/css/base.css": "body{margin:0}\n",
-        # Task 14 — 화면 한 장이 실제로 부르는 자산의 최소 모형.
-        f"{DOC}/websquare/config.js": CONFIG_JS_SRC,
-        f"{DOC}/websquare/websquare.html": SCREEN_HTML,
-        f"{DOC}/setting/auditLog.xml": SCREEN_XML_SRC,
-        f"{DOC}/websquare/_websquare_/wbd_R1564_babel_main.js": "/* engine */\n",
-        # 제외 확장자 — `.files` 엔 오르지만 스냅샷 트리엔 안 풀린다(git archive `:!*.png`).
-        f"{DOC}/cm/images/bg_code01.png": PNG_BYTES,
-        # **doc root 밖의 제외 확장자.** git 갈래가 봉쇄 앞으로 새면 이게 새어 나간다.
-        "webapp-manager/src/main/resources/config/SiteA/topology.png":
-            b"\x89PNG\r\n\x1a\n" + SECRET.encode(),
-        "webapp-manager/src/main/resources/config/SiteA/application.yml":
-            f"datasource:\n  password: {SECRET}\n",
-        "webapp-manager/src/main/resources/config/SiteA/logback-spring-prod.xml":
-            f"<configuration><property name='pw' value='{SECRET}'/></configuration>\n",
-    })
-    # 저장소가 루트 밖을 가리키는 심링크를 담고 있는 경우 — `git archive | tar` 가
-    # 심링크를 그대로 풀고 `.files` 에도 올라온다. 즉 `.files` 멤버십 검사는
-    # 이걸 통과시킨다. 막는 것은 realpath 하나뿐이다.
-    os.symlink("/etc/passwd", str(path / DOC / "link.js"))
-    sha = _commit(path, "[#380] 루트 밖 심링크")
-    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(path))
-    return codecache.snapshot("edge", sha)
+def snap(preview_snap):
+    """doc root **안팎**을 다 갖춘 진짜 스냅샷 — 몸과 그 까닭은 `helpers.make_preview_snapshot`(루트 conftest `preview_snap`)."""
+    return preview_snap
 
 
 @pytest.fixture
@@ -485,6 +439,23 @@ def test_host_page_context_paths_come_from_this_servers_prefix(snap, srv):
     assert f'"/p/edge/{snap.sha}"' in body
     assert "/preview/esq/" not in body
     assert "http://" not in body and "//127.0.0.1" not in body
+
+
+def test_resolve_takes_the_context_prefix_it_is_given(snap):
+    """`preview.resolve` 는 호스트 문서의 CTX 를 **받은 접두**로 짓는다(이슈 #20059 판 1 — 사외 `/screen/` 이 표가 든
+    주소를 넘긴다). `/p/` 를 박아 두면 사외 문서가 엔진을 8100 꼴 주소로 찾다가 빈다."""
+    ctx = f"/watchdog/c/a/~t/screen/r/{snap.sha}"
+    body, ctype = preview.resolve("edge", snap.sha, preview.HOST_PAGE,
+                                  "w2xPath=%2Fsetting%2FauditLog.xml", ctx=ctx)
+    assert ctype.startswith("text/html")
+    text = body.decode("utf-8")
+    assert f'var CTX = "{ctx}", API = "{ctx}"' in text
+    assert "/p/edge/" not in text
+    # 형식 검사·doc root 한정은 그대로다 — 등록 안 된 저장소, 짧은 sha, doc root 밖은 못 연다
+    for repo, sha, sub in (("nope", snap.sha, preview.HOST_PAGE), ("edge", snap.sha[:12], preview.HOST_PAGE),
+                           ("edge", snap.sha, "../config/SiteA/logback-spring-prod.xml")):
+        with pytest.raises((preview.NotFound, codeview.NotFound, ValueError)):
+            preview.resolve(repo, sha, sub, "", ctx=ctx)
 
 
 def test_host_page_config_path_points_at_something_this_server_serves(snap, srv):
