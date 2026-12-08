@@ -1,0 +1,588 @@
+"""`/show/` 사외 대리 — 등록한 서버(포트)를 표로 온 사외 요청에 대신 묻고 답한다(이슈 #20059 판 2, 설계 4.6).
+
+격리된 문서(`sandbox`, `allow-same-origin` 없음)는 쿠키와 저장소를 못 쓴다. 그래서 콘솔이 (열쇠, 보는 사람) 마다 자리(`View`)를
+쥔다 — 윗 서버가 준 `Set-Cookie` 는 브라우저로 보내지 않고 자리의 `Jar` 가 먹고, 다음 요청에 경로가 맞는 것만 붙인다. 문서가
+바꾼 저장소·스크립트 쿠키는 대역 스크립트(`web/showshim.js`, Task 6)가 `__show/state` 로 보내고 다음 문서가 `window.__SHOW__` 로
+이어받는다. 보는 사람은 서버가 서명해 싣는 `X-Watchdog-Relay-Viewer`(`tlsserve.relay_viewer`)다 — 없으면 404.
+
+주소: HTML·CSS 의 절대 주소(`/x`, 윗 origin)와 `Location` 을 표가 든 앞부분으로 바꾼다. 메서드: 사외 길은 GET·POST 만 나르므로
+`POST` + `X-Show-Method` 를 `TUNNEL` 메서드로 되돌린다. 응답·본문은 사외 주소 바꾸기(`config.outside_rewrite`)와 되돌리기
+(`Handler._relay_unrewrite_body`)를 거치지 않는다 — 발신은 `Handler._send_bytes(…, show=True)`·`Handler._send_show_stream` 뿐.
+연결 전에 포트 주인과 이름(`showreg.check_live_cached` — 10초 캐시)을 요청마다 잰다.
+"""
+import dataclasses
+import datetime
+import email.utils
+import functools
+import http.client
+import itertools
+import json
+import re
+import ssl
+import threading
+import time
+import urllib.parse
+
+import config
+import relayproto
+import showreg
+import showroute
+import tlsserve
+import ui
+
+IDLE_SEC = 12 * 3600                    # 이만큼 안 쓴 자리는 지운다(다시 로그인)
+TEXT_MAX = 8 * 1024 * 1024              # 넘는 HTML·CSS 는 바꾸지 않고 흘린다
+TUNNEL = {"PUT", "PATCH", "DELETE", "HEAD"}
+CONNECT_SEC = 5
+HEAD_SEC = 60                           # 윗 응답 머리를 기다리는 상한
+STREAM_IDLE_SEC = 300                   # 흘리는 동안 한 번 읽기의 상한(SSE 가 조용한 동안)
+CACHE_MAX = relayproto.TICKET_TTL_SEC   # 주인의 브라우저 캐시 상한
+STATE_MAX = 1024 * 1024                 # `__show/state` 본문 상한
+JAR_MAX = 300                           # 한 자리의 쿠키 수 상한
+_CHUNK = 64 * 1024
+_PREFIX_STATE = "__show/"
+
+_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
+        "trailers", "transfer-encoding", "upgrade"}
+# `authorization` 은 브라우저가 실은 것을 넘기지 않는다 — 대역이 옮겨 실은 `X-Show-Authorization` 만 되돌린다(팀 서버가
+# 표 요청에서도 `Authorization` 을 지우므로, `server/relay.py`). 콘솔의 머리(`X-Watchdog-*`)는 아래에서 접두로 뺀다
+_REQ_DROP = _HOP | {"cookie", "host", "origin", "referer", "accept-encoding", "x-show-method", "content-length",
+                    "authorization", "x-show-authorization"}
+_SHOW_AUTH = "x-show-authorization"
+_REQ_DROP_DOC = {"if-none-match", "if-modified-since"}     # 문서는 늘 새로 받는다 — 캐시에서 뜨면 옛 저장소를 물려받는다
+_RESP_DROP = _HOP | {"set-cookie", "content-security-policy", "content-security-policy-report-only",
+                     "strict-transport-security", "content-length", "content-encoding", "cache-control",
+                     "referrer-policy", "date", "server"}  # 날짜·서버는 `send_response` 가 단다(두 줄 금지)
+_NOSNIFF = (("X-Content-Type-Options", "nosniff"),)
+_NO_STORE = (("Cache-Control", "no-store"),)
+_PATH_SAFE = "".join(chr(c) for c in range(0x21, 0x7F))   # 이미 퍼센트 꼴인 값은 그대로, 아스키 밖만 인코딩
+
+
+# ── 쿠키 자리 ─────────────────────────────────────────────────────────────────
+
+@dataclasses.dataclass
+class _Cookie:
+    value: str
+    expires: float | None
+    httponly: bool
+    order: int
+
+
+def _default_path(req_path):
+    """RFC 6265 5.1.4 — 요청 경로의 디렉터리(마지막 `/` 앞). 없으면 `/`."""
+    if not req_path.startswith("/") or req_path.count("/") <= 1:
+        return "/"
+    return req_path[:req_path.rfind("/")]
+
+
+def _path_match(req_path, cookie_path):
+    return req_path == cookie_path or (req_path.startswith(cookie_path)
+                                       and (cookie_path.endswith("/") or req_path[len(cookie_path)] == "/"))
+
+
+def _http_time(value):
+    try:
+        dt = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+class Jar:
+    """쿠키 한 자리 — (이름, 경로) 마다 값·만료·HttpOnly. `Domain`·`Secure`·`SameSite` 는 무시한다(한 서버만 가리킨다).
+    `now` 는 벽시계 초(`time.time()`) — `Expires` 와 같은 자다."""
+
+    def __init__(self):
+        self._c = {}
+        self._n = itertools.count()
+        self._lock = threading.Lock()
+
+    def store(self, set_cookie, req_path, now, *, script=False):
+        """`Set-Cookie` 값 하나를 먹는다. `Max-Age<=0`·지난 `Expires` 는 지운다. `script` 면 문서(`document.cookie`)가 쓴
+        것이다 — HttpOnly 를 달 수 없고 HttpOnly 쿠키를 덮거나 지우지 못한다(브라우저와 같다)."""
+        parts = (set_cookie or "").split(";")
+        name, sep, value = parts[0].partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not name:
+            return
+        path, max_age, expires, httponly = None, None, None, False
+        for attr in parts[1:]:
+            k, _s, v = attr.partition("=")
+            k, v = k.strip().lower(), v.strip()
+            if k == "path" and v.startswith("/"):
+                path = v
+            elif k == "max-age":
+                try:
+                    max_age = int(v)
+                except ValueError:
+                    continue
+            elif k == "expires":
+                expires = _http_time(v)
+            elif k == "httponly":
+                httponly = True
+        if max_age is not None:
+            expires = now + max_age
+        ident = (name, path or _default_path(req_path))
+        with self._lock:
+            old = self._c.get(ident)
+            if script and old is not None and old.httponly:
+                return
+            if expires is not None and expires <= now:
+                self._c.pop(ident, None)
+                return
+            if old is None and len(self._c) >= JAR_MAX:
+                return
+            self._c[ident] = _Cookie(value, expires, httponly and not script,
+                                     old.order if old is not None else next(self._n))
+
+    def _matching(self, path, now, *, script):
+        with self._lock:
+            for ident in [i for i, c in self._c.items() if c.expires is not None and c.expires <= now]:
+                del self._c[ident]
+            hits = [(p, c, n) for (n, p), c in self._c.items()
+                    if _path_match(path, p) and not (script and c.httponly)]
+        hits.sort(key=lambda t: (-len(t[0]), t[1].order))
+        return "; ".join(f"{n}={c.value}" for _p, c, n in hits)
+
+    def header(self, path, now):
+        """요청 `Cookie` 머리 값 — 경로가 맞는 것, 긴 경로 먼저(같으면 먼저 만든 것)."""
+        return self._matching(path, now, script=False)
+
+    def script(self, path, now):
+        """문서가 볼 `document.cookie` 첫 값 — HttpOnly 아닌 것만."""
+        return self._matching(path, now, script=True)
+
+
+@dataclasses.dataclass
+class View:
+    jar: Jar
+    local: dict
+    session: dict
+    used: float
+
+
+_views = {}                 # (열쇠, 보는 사람) → View — 콘솔 메모리, 다시 뜨면 사라진다
+_views_lock = threading.Lock()
+
+
+def view(key, viewer, now):
+    """(열쇠, 보는 사람) 의 자리. 부를 때 `IDLE_SEC` 넘게 안 쓴 자리를 지운다."""
+    with _views_lock:
+        for ident in [i for i, v in _views.items() if now - v.used > IDLE_SEC]:
+            del _views[ident]
+        v = _views.get((key, viewer))
+        if v is None:
+            v = _views[(key, viewer)] = View(Jar(), {}, {}, now)
+        v.used = now
+        return v
+
+
+def drop_key(key):
+    """등록 하나의 모든 자리와 포트 검사 캐시를 버린다(`showreg.off`)."""
+    with _views_lock:
+        for ident in [i for i in _views if i[0] == key]:
+            del _views[ident]
+    showreg.forget(key)
+
+
+# ── 주소 바꾸기 ───────────────────────────────────────────────────────────────
+
+_LEAD_HTML = rb"""(?P<lead>(?<![\w-])(?:href|src|action|formaction|poster|data)\s*=\s*["']|url\(\s*["']?|@import\s+["'])"""
+_LEAD_CSS = rb"""(?P<lead>url\(\s*["']?|@import\s+["'])"""
+
+
+@functools.lru_cache(maxsize=64)
+def _pattern(lead, origin):
+    start = rb"/(?![/\\])"
+    if origin:
+        start = rb"(?:" + start + rb"|" + re.escape(origin.encode("utf-8")) + rb"/)"
+    return re.compile(lead + start, re.I)
+
+
+def _rewrite(pat, body, front):
+    repl = front.encode("utf-8") + b"/"
+    # 이미 앞부분 아래인 경로(`~` 의 `%7E` 꼴 포함) — 쪽이 `location.pathname` 으로 지은 주소다(대역 `under` 와 같은 규칙)
+    unders = (repl, repl.replace(b"~", b"%7E"), repl.replace(b"~", b"%7e"))
+
+    def sub(m):
+        at = m.end() - 1                  # 맞은 꼴의 끝 `/` — `origin/` 꼴이면 origin 뒤 경로의 첫 `/`
+        if body.startswith(unders, at):
+            return m.group("lead") + b"/"
+        return m.group("lead") + repl
+    return pat.sub(sub, body)
+
+
+def rewrite_html(body, front, origin):
+    """따옴표 친 `href|src|action|formaction|poster|data` 값과 `url(…)`·`@import` 의 `/…`(`//`·`/\\` 제외)와 `origin/…` 를
+    `front/…` 로. 이미 `front/` 아래인 경로는 그대로 둔다(`origin/front/…` 는 `/front/…`). 바이트 정규식(아스키 꼴)이라
+    디코딩하지 않는다."""
+    return _rewrite(_pattern(_LEAD_HTML, origin), body, front)
+
+
+def rewrite_css(body, front, origin):
+    """`url(…)`·`@import` 만 — `rewrite_html` 과 같은 규칙."""
+    return _rewrite(_pattern(_LEAD_CSS, origin), body, front)
+
+
+def rewrite_location(value, origin, app_front):
+    """`/x` 와 `origin/x` 는 `app_front + "/x"`(앱 경로 꼴 — `send_header` 가 접두를 붙인다), 그 밖은 그대로."""
+    if value.startswith("/") and not value.startswith(("//", "/\\")):
+        return app_front + value
+    if origin and value.lower().startswith(origin.lower()):
+        rest = value[len(origin):]
+        if rest == "":
+            return app_front + "/"
+        if rest[0] == "/" and not rest.startswith(("//", "/\\")):
+            return app_front + rest
+        if rest[0] in "?#":
+            return app_front + "/" + rest
+    return value
+
+
+_HEAD_RE = re.compile(rb"<head(?:\s[^>]*)?>", re.I)
+_HTML_RE = re.compile(rb"<html(?:\s[^>]*)?>", re.I)
+_HEAD_STOP_RE = re.compile(rb"<script|</head|<body|<!--", re.I)     # 주석 속 메타를 자리로 잡으면 대역이 주석에 든다
+_DOCTYPE_RE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*<!doctype[^>]*>", re.I)
+_META_CHARSET_RE = re.compile(rb"""<meta\s[^>]*?(?:charset\s*=|http-equiv\s*=\s*["']?content-type)[^>]*>""", re.I)
+
+
+def inject_shim(html, cfg):
+    """`<script>window.__SHOW__=<JSON>;</script><script>대역</script>` 를 첫 `<head…>` 바로 뒤에(없으면 `<html…>` 뒤, 그것도
+    없으면 머리의 `<!doctype…>` 뒤, 그것도 없으면 맨 앞 — doctype 앞에 넣으면 quirks 모드다). 머리 안에서 첫 `<script`·
+    주석(`<!--`)보다 앞에 charset 메타(`<meta charset>`·`http-equiv=Content-Type`)가 있으면 그
+    메타 바로 뒤다 — 대역이 메타를 첫 1024 바이트 밖으로 밀면 charset 없는 서버의 글자가 깨진다. 어느 쪽이든 쪽의 스크립트보다
+    앞이다. `<head>` 태그가 없는 문서도 같다(머리는 `<body` 까지). JSON 의 `<`·`>`·`&` 는 유니코드 이스케이프 — 값 속 `</script>` 가 태그를 닫지 못한다."""
+    data = (json.dumps(cfg, ensure_ascii=True, separators=(",", ":"))
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+    tag = f"<script>window.__SHOW__={data};</script><script>{ui.SHOWSHIM_JS}</script>".encode("utf-8")
+    m = _HEAD_RE.search(html) or _HTML_RE.search(html) or _DOCTYPE_RE.search(html)
+    at = m.end() if m else 0
+    if m:
+        stop = _HEAD_STOP_RE.search(html, at)
+        meta = _META_CHARSET_RE.search(html, at, stop.start() if stop else len(html))
+        if meta:
+            at = meta.end()
+    return html[:at] + tag + html[at:]
+
+
+# ── 캐시 ─────────────────────────────────────────────────────────────────────
+
+def _directives(upstream):
+    cc = ",".join(v for k, v in upstream if k.lower() == "cache-control")
+    out = {}
+    for part in cc.split(","):
+        k, _s, v = part.partition("=")
+        k = k.strip().lower()
+        if k:
+            out[k] = v.strip().strip('"')
+    return out
+
+
+def _first(upstream, name):
+    for k, v in upstream:
+        if k.lower() == name:
+            return v
+    return None
+
+
+def cache_header(upstream, guest=False):
+    """문서 아닌 파일의 `Cache-Control`(설계 4.6 「캐시」). 손님이거나 `no-store`·`no-cache`·`private`(max-age 없음)·기한
+    없음이면 `no-store`, 아니면 `private, max-age=min(N, CACHE_MAX)` — N 은 `max-age` 또는 `Expires - Date`."""
+    if guest:
+        return "no-store"
+    d = _directives(upstream)
+    if "no-store" in d or "no-cache" in d:
+        return "no-store"
+    n = None
+    if "max-age" in d:
+        try:
+            n = int(d["max-age"])
+        except ValueError:
+            return "no-store"
+    elif "private" in d:
+        return "no-store"
+    else:
+        exp = _http_time(_first(upstream, "expires") or "")
+        if exp is not None:
+            date = _http_time(_first(upstream, "date") or "")
+            n = int(exp - (date if date is not None else time.time()))
+    if n is None or n <= 0:
+        return "no-store"
+    return f"private, max-age={min(n, CACHE_MAX)}"
+
+
+# ── 대리 ─────────────────────────────────────────────────────────────────────
+
+def _fail(handler, row, why, doc, front_url):
+    if doc:
+        showroute.send_fail_page(handler, row, why, front_url)
+    else:
+        showroute.send_error(handler, front_url, 502, "미리보기 서버에 닿지 못했다")
+    return 502
+
+
+_COOKIE_PATH_RE = re.compile(r"(;\s*path\s*=\s*)([^;]*)", re.I)
+
+
+def _cookie_path(set_cookie, front_path):
+    """스크립트 쿠키의 `Path` 가 앞부분(`front_path`, `~` 의 `%7E` 꼴 포함) 아래면 윗 서버의 경로로 되돌린다 — 쪽이
+    `location.pathname` 으로 경로를 지으면 앞부분을 달고 온다(실제 개발 슬롯의 ADMIN-TOKEN, 판 2 Task 11)."""
+    def sub(m):
+        val = m.group(2).strip()
+        n = len(front_path)
+        for k in range(n, n + 3 * front_path.count("~") + 1):   # 앞부분만 `%7E`→`~` 로 맞춘다 — 뒤(앱 경로)는 그대로
+            head = val[:k]
+            if head.replace("%7E", "~").replace("%7e", "~") == front_path and (len(val) == k or val[k] == "/"):
+                return m.group(1) + (val[k:] or "/")
+        return m.group(0)
+    return _COOKIE_PATH_RE.sub(sub, set_cookie)
+
+
+def _state(handler, v, length, front_url, front_path):
+    """`POST __show/state` — 문서가 바꾼 저장소 키·스크립트 쿠키를 자리에 합친다 → 204. 꼴이 틀리면 400.
+
+    본문은 `{"local": {"set": {키: 값}, "del": [키]}, "session": {…}, "cookies": [Set-Cookie 꼴]}`(칸마다 없어도 된다).
+    통째로 바꾸지 않고 키마다 넣고 지운다 — 낡은 탭이 다른 탭이 방금 넣은 키(토큰)를 지우지 않게. 합친 저장소 한 칸이
+    `STATE_MAX` 를 넘으면 넣지 않고 413."""
+    if length > STATE_MAX:
+        showroute.send_error(handler, front_url, 413, "상태가 너무 크다")
+        return 413
+    raw = handler.rfile.read(length) if length else b""
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        obj = None
+
+    def delta(x):
+        if x is None:
+            return True
+        return (isinstance(x, dict) and set(x) <= {"set", "del"}
+                and isinstance(x.get("set", {}), dict)
+                and all(isinstance(a, str) and isinstance(b, str) for a, b in x.get("set", {}).items())
+                and isinstance(x.get("del", []), list) and all(isinstance(a, str) for a in x.get("del", [])))
+
+    ok = (isinstance(obj, dict) and len(raw) == length and delta(obj.get("local")) and delta(obj.get("session"))
+          and isinstance(obj.get("cookies", []), list) and all(isinstance(c, str) for c in obj.get("cookies", [])))
+    if not ok:
+        showroute.send_error(handler, front_url, 400, "상태 꼴이 아니다")
+        return 400
+
+    def merged(cur, d):
+        out = dict(cur)
+        for key in (d or {}).get("del", []):
+            out.pop(key, None)
+        out.update((d or {}).get("set", {}))
+        return out
+
+    with _views_lock:
+        local, session = merged(v.local, obj.get("local")), merged(v.session, obj.get("session"))
+        if max(sum(len(a) + len(b) for a, b in area.items()) for area in (local, session)) > STATE_MAX:
+            too_big = True
+        else:
+            too_big = False
+            v.local, v.session = local, session
+    if too_big:
+        showroute.send_error(handler, front_url, 413, "저장소가 너무 크다")
+        return 413
+    now = time.time()
+    for c in obj.get("cookies", [])[:JAR_MAX]:
+        v.jar.store(_cookie_path(c, front_path), "/", now, script=True)
+    handler._send_bytes(204, b"", "text/plain; charset=utf-8",
+                        showroute.base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+    return 204
+
+
+def _req_headers(handler, netloc, cookie, body_len, method, doc):
+    listed = {t.strip().lower() for t in (handler.headers.get("Connection") or "").split(",")}
+    out = [("Host", netloc), ("Accept-Encoding", "identity")]
+    for k, v in handler.headers.items():
+        lk = k.lower()
+        if lk == _SHOW_AUTH and lk not in listed:
+            out.append(("Authorization", v))
+            continue
+        if (lk in _REQ_DROP or lk in listed or lk.startswith(("x-watchdog-", "sec-fetch-"))
+                or (doc and lk in _REQ_DROP_DOC)):
+            continue
+        out.append((k, v))
+    if cookie:
+        out.append(("Cookie", cookie))
+    if body_len or method in ("POST", "PUT", "PATCH"):
+        out.append(("Content-Length", str(body_len)))
+    return out
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    """IP 글자로 잇되 TLS 의 SNI 는 등록한 이름으로 — 잰 주소에만 닿는다(검증 없는 문맥: 이 머신의 서버다)."""
+
+    def __init__(self, ip, port, sni, **kw):
+        super().__init__(ip, port, **kw)
+        self._sni = sni
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self._sni)
+
+
+def _connect(target):
+    """등록 대상 → (연결, Host 머리 값) 또는 (None, …). 이름을 **여기서 한 번** 풀어 모든 주소가 이 머신인지 재고
+    (`showreg.local_addrs`) 잰 IP 로 직접 잇는다 — `check_live` 뒤에 이름이 바뀌어도(DNS 재바인딩) 바깥으로 가지 않는다."""
+    p = urllib.parse.urlsplit(target)
+    addrs = showreg.local_addrs(p.hostname) if p.hostname else []
+    if not addrs:
+        return None, p.netloc
+    if p.scheme == "https":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE           # 이 머신의 서버다 — 사설 인증서도 받는다
+        conn = _PinnedHTTPS(addrs[0], p.port, p.hostname, timeout=CONNECT_SEC, context=ctx)
+    else:
+        conn = http.client.HTTPConnection(addrs[0], p.port, timeout=CONNECT_SEC)
+    return conn, p.netloc
+
+
+class _Stream:
+    """윗 몸을 받는 대로 내는 묶음 — 끊기거나 `STREAM_IDLE_SEC` 동안 조용하면 끝낸다. `close()` 는 한 번도 읽지 않았어도
+    윗 응답과 연결을 닫는다(시작 안 한 생성기의 `close()` 는 `finally` 를 돌지 않는다)."""
+
+    def __init__(self, resp, conn, first=b""):
+        self._resp, self._conn, self._first = resp, conn, first
+
+    def __iter__(self):
+        try:
+            if self._first:
+                yield self._first
+            while True:
+                chunk = self._resp.read1(_CHUNK)
+                if not chunk:
+                    return
+                yield chunk
+        except (OSError, http.client.HTTPException):
+            return
+        finally:
+            self.close()
+
+    def close(self):
+        self._resp.close()
+        self._conn.close()
+
+
+def _base_type(ctype):
+    return (ctype or "").split(";", 1)[0].strip().lower()
+
+
+def forward(handler, row, method, sub, query, length):
+    """표로 온 사외 요청 하나를 등록한 서버에 묻고 답한다 → 낸 상태 코드(설계 4.6, 판 2 계획 Task 5)."""
+    key = row["key"]
+    origin = row.get("target") or ""
+    front_url = showroute.front(handler, key)
+    viewer = tlsserve.relay_viewer(handler)
+    if not viewer:
+        showroute.send_error(handler, front_url, 404, "없는 주소다")
+        return 404
+    app_front = f"/~{config.request_ticket()}/show/{key}"
+    now = time.time()
+    v = view(key, viewer, now)
+    if sub == showroute.STATE_SUB and method == "POST":
+        return _state(handler, v, length, front_url, config.base_path() + app_front)
+    if sub.startswith(_PREFIX_STATE):
+        showroute.send_error(handler, front_url, 404, "없는 주소다")
+        return 404
+    real = method
+    if method == "POST":
+        want = (handler.headers.get("X-Show-Method") or "").strip().upper()
+        if want:
+            if want not in TUNNEL:
+                showroute.send_error(handler, front_url, 400, "되돌릴 수 없는 메서드다")
+                return 400
+            real = want
+    doc = showroute.is_document(handler)
+    why = showreg.check_live_cached(row)
+    if why:
+        return _fail(handler, row, why, doc, front_url)
+    body = handler.rfile.read(length) if length else b""
+    if len(body) != length:
+        showroute.send_error(handler, front_url, 400, "본문이 끊겼다")
+        return 400
+    path = "/" + sub
+    # 요청줄은 latin-1 로 풀려 온다 — 같은 바이트로 되돌려 아스키 밖만 퍼센트 꼴로(이미 퍼센트 꼴인 것은 그대로)
+    target_path = urllib.parse.quote(path, safe=_PATH_SAFE, encoding="latin-1")
+    if query:
+        target_path += "?" + urllib.parse.quote(query, safe=_PATH_SAFE, encoding="latin-1")
+    conn, netloc = _connect(origin)
+    if conn is None:
+        return _fail(handler, row, "far", doc, front_url)
+    try:
+        conn.connect()
+        sock = conn.sock
+        sock.settimeout(HEAD_SEC)
+        conn.putrequest(real, target_path, skip_host=True, skip_accept_encoding=True)
+        for k, val in _req_headers(handler, netloc, v.jar.header(path, now), len(body), real, doc):
+            conn.putheader(k, val)
+        conn.endheaders(body or None)
+        resp = conn.getresponse()
+        sock.settimeout(STREAM_IDLE_SEC)
+    except (OSError, http.client.HTTPException, ValueError):
+        conn.close()
+        return _fail(handler, row, "down", doc, front_url)
+    upstream = resp.getheaders()
+    listed = {t.strip().lower() for t in (resp.getheader("Connection") or "").split(",")}
+    now = time.time()
+    out = []
+    for k, val in upstream:
+        lk = k.lower()
+        if lk == "set-cookie":
+            v.jar.store(val, path, now)         # 브라우저로 보내지 않는다 — 다른 보는 사람에게도 안 간다
+            continue
+        if lk in _RESP_DROP or lk in listed or lk.startswith("access-control-"):
+            continue
+        if lk == "location":
+            val = rewrite_location(val, origin, app_front)
+        out.append((k, val))
+    out.extend(showroute.base_headers(front_url))
+    status = resp.status
+    btype = _base_type(resp.getheader("Content-Type"))
+    enc = (resp.getheader("Content-Encoding") or "").strip()
+    length_hdr = resp.getheader("Content-Length") or ""
+    if real == "HEAD":
+        handler._send_show_stream(status, out + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+        return status
+    if btype == "text/event-stream":
+        handler._send_show_stream(status, out + list(_NO_STORE), _Stream(resp, conn))
+        return status
+    if enc and enc.lower() != "identity":
+        # `identity` 를 청했는데 압축해 왔다 — 바꾸지 않고 머리째 흘린다(머리를 떼면 몸이 깨진다)
+        extra = [("Content-Encoding", enc)] + ([("Content-Length", length_hdr)] if length_hdr.isdigit() else [])
+        handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+        return status
+    html_doc = btype == "text/html" and doc
+    if html_doc or btype == "text/css":
+        try:
+            data = resp.read(TEXT_MAX + 1)
+        except (OSError, http.client.HTTPException):
+            resp.close()
+            conn.close()
+            return _fail(handler, row, "down", doc, front_url)
+        cc = "no-store" if html_doc else cache_header(upstream)
+        if len(data) > TEXT_MAX:
+            handler._send_show_stream(status, out + [("Cache-Control", cc)], _Stream(resp, conn, data))
+            return status
+        resp.close()
+        conn.close()
+        front_path = config.base_path() + app_front
+        if html_doc:
+            cfg = {"front": front_path, "origin": origin, "state": f"{front_path}/{showroute.STATE_SUB}",
+                   "local": dict(v.local), "session": dict(v.session), "cookie": v.jar.script(path, now)}
+            data = inject_shim(rewrite_html(data, front_path, origin), cfg)
+        else:
+            data = rewrite_css(data, front_path, origin)
+        # `_send_bytes` 가 압축하면 `Vary` 를 단다 — 윗 `Vary` 와 두 줄이 되지 않게 뗀다
+        heads = tuple((k, val) for k, val in out if k.lower() != "vary") + (("Cache-Control", cc),)
+        handler._send_bytes(status, data, None, heads, show=True)
+        return status
+    extra = [("Content-Length", length_hdr)] if length_hdr.isdigit() else []
+    handler._send_show_stream(status, out + extra + [("Cache-Control", cache_header(upstream))], _Stream(resp, conn))
+    return status

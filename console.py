@@ -66,6 +66,7 @@ import issue_report  # noqa: E402
 import issue_report_view  # noqa: E402
 import issue_summary  # noqa: E402
 import isolate  # noqa: E402 — 격리 머리 한 벌(이슈 #20059)
+import showroute  # noqa: E402 — `/show/<열쇠>/` 등록한 폴더·서버 내기(이슈 #20059 판 2)
 import project_file  # noqa: E402
 import requirement  # noqa: E402 — 점검 기록 본문 상한(이슈 #1975)
 import issues  # noqa: E402
@@ -101,6 +102,7 @@ import preview  # noqa: E402
 import projects  # noqa: E402
 import prompt_pieces  # noqa: E402
 import repos  # noqa: E402
+import showreg  # noqa: E402 — `watchdog show` 등록 표(이슈 #20059 판 2)
 import fieldstart  # noqa: E402 — 기술지원 시작(이슈 #2022)
 import remoteview  # noqa: E402 — 원격 보기 진행 작업(이슈 #1374)
 import routes  # noqa: E402
@@ -310,6 +312,9 @@ def _log(method, path, tok_hdr, code):
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
+    if path.startswith(showroute.PREFIX):
+        # `/show/` 열쇠는 사내에서 로그인 없이 읽는 자격이다 — 예외 갈래처럼 `self.path` 를 그대로 넘겨도 가린다(#20059 판 2)
+        path = "/show/<key>/"
     _REQ.logged = True                     # 한 요청 한 줄 — 끊김 갈래(`ClientGone`)가 이미 적힌 요청에 줄을 더하지 않게
     try:
         with open(OPS_LOG, "a") as f:
@@ -2647,6 +2652,9 @@ POST_ROUTES = routes.Registry([
     # 저장소 등록(이슈 #1153) — `bin/repo` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
     routes.Route("POST", "prefix", "/api/repos/", "_post_api_repos",
                  auth="header", body="form", resp="json", name="/api/repos/<action>"),
+    # 보여 줄 폴더·파일·포트 등록(이슈 #20059 판 2) — `bin/show` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
+    routes.Route("POST", "prefix", "/api/show/", "_post_api_show",
+                 auth="header", body="form", resp="json", name="/api/show/<action>"),
     routes.Route("POST", "prefix", "/api/guard/", "_post_api_guard",
                  auth="header", body="none", resp="json",
                  name="/api/guard/relay"),
@@ -3007,6 +3015,8 @@ def post_max_bytes(path, content_type=""):
     # 여기서도 같은 표를 본다(행과 이 함수가 따로 놀면 상한이 두 벌이 된다).
     if _dual_body(path) and not is_multipart(content_type):
         return MAX_POST_BYTES
+    if path.startswith(showroute.PREFIX):
+        return showroute.MAX_BODY       # 표로 온 `/show/` POST — 대리가 대상 서버로 넘기는 본문(이슈 #20059 판 2)
     route = POST_ROUTES.resolve("POST", path)
     limit = route.limit() if route is not None else None
     if limit is not None:
@@ -3025,7 +3035,9 @@ FALLBACK_POST_RESP = {"/code-inbox/send": "json"}
 def post_resp_kind(path):
     """POST 경로의 응답 형식(html·plain·json) — 403·413 이 함께 쓰는 한 칸.
     표 행이 정본이고, 표 밖은 FALLBACK_POST_RESP, 그 밖의 `/api/` 는 json,
-    나머지는 html(브라우저 폼·없는 주소)이다."""
+    나머지는 html(브라우저 폼·없는 주소)이다. `/show/` 는 평문이다(격리된 문서의 fetch — 콘솔 화면을 내지 않는다)."""
+    if path.startswith(showroute.PREFIX):
+        return "plain"
     route = POST_ROUTES.resolve("POST", path)
     if route is not None:
         return route.resp
@@ -3154,16 +3166,22 @@ def offsite_page(path, query=""):
     target = offsite_target(path, query)
     if target is None:
         return 404, _not_found(path)
-    shown = ui.esc(target).replace(":", "&#58;")
+    offsite_abs = ui.esc(target).replace(":", "&#58;")
     copy_js = ("var i=document.getElementById('offsite-url');i.select();"
                "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
                ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
+    # 「원래 주소로 열기」(이슈 #20105) — 사내 망에 있으면서 도메인(사외 길)으로 붙은 기기는 누르면 바로 열린다. href 도
+    # 같은 `&#58;` 로 적어 바꾸기를 비켜 가고, 브라우저는 풀어 원래 주소로 간다. 화면이 원래 origin 에 닿는지 미리 재지
+    # 않는다 — 사외 도메인은 공용 IP 라 Chrome 의 Local Network Access 가 권한 창 없이는 사설 주소 요청을 막는다(실측).
     body = ('<div class="card">'
-            '<p>이 링크는 사내 망 전용이라 사외 길에서는 열 수 없다.</p>'
-            '<p class="meta">사내 망(VPN 포함)에 붙은 기기에서 아래 원래 주소를 열어라.</p>'
-            f'<p><code>{shown}</code></p>'
-            f'<p><input id="offsite-url" type="text" readonly value="{shown}" style="width:100%"></p>'
-            f'<div class="btns"><button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
+            '<p>이 링크는 사내 망 전용이라 사외 길로는 열어 주지 못한다.</p>'
+            '<p class="meta">이 기기가 사내 망(VPN 포함)에 붙어 있으면 「원래 주소로 열기」로 바로 열린다. '
+            '사외(폰 데이터망 등)에서는 눌러도 열리지 않는다 — 사내 망에 붙은 기기에서 아래 주소를 열어라.</p>'
+            f'<p><code>{offsite_abs}</code></p>'
+            f'<p><input id="offsite-url" type="text" readonly value="{offsite_abs}" style="width:100%"></p>'
+            '<div class="btns">'
+            f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
+            f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
             '</div>')
     return 200, ui.page("사내 망 전용 링크", body)
 
@@ -3519,7 +3537,7 @@ def _prebuild_start():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send_bytes(self, code, data, ctype=None, headers=(), vary=None):
+    def _send_bytes(self, code, data, ctype=None, headers=(), vary=None, *, show=False):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
 
         라우트마다 손으로 gzip 을 붙이면 새 라우트가 조용히 무압축으로 빠진다.
@@ -3534,7 +3552,11 @@ class Handler(BaseHTTPRequestHandler):
         `ctype` 을 안 주면 `headers` 안의 Content-Type 을 읽는다(첨부처럼
         내려받기 헤더 묶음이 타입까지 들고 오는 경로 몫). 길이를 미리 못 정하는
         스트리밍(SSE)은 이 길을 타지 않는다 — 거기서 압축하면 ping 이 버퍼에
-        갇혀 keepalive 가 죽는다."""
+        갇혀 keepalive 가 죽는다.
+
+        `show` 는 `/show/` 응답(이슈 #20059 판 2, `showroute`) — 사외 주소 바꿔 쓰기를 건너뛰고(등록한 파일·서버의 바이트
+        그대로), 표가 없는 사내 요청에도 CORS 를 단다(설계 4.2 「`/show/` 와 `/screen/` 은 늘」). 접기 검사는 그대로다 —
+        `/show/` 응답은 격리 머리를 늘 달아 지난다."""
         if config.request_ticket() and not isolate.sandboxed(headers):
             # 표로 온 요청은 격리 앞부분 안이어도 격리 머리 없는 응답(콘솔 오류 화면·예외 화면 — 쓰기 토큰을 품은 크롬)을
             # 글 없는 404 로 접는다(이슈 #20059 판 1 리뷰). 표는 쿠키 없이 넘어오므로 그 화면이 CORS `*` 로 나가면 표를
@@ -3549,7 +3571,8 @@ class Handler(BaseHTTPRequestHandler):
                     ct = v
                     break
         # 사외 길 요청이면 저장된 글 속 관제소 절대 주소를 사외 주소로(사외 링크 설계 3.1) — 압축 **전**, 길이는 바꾼 뒤로
-        data = config.outside_rewrite(data, ct)
+        if not show:
+            data = config.outside_rewrite(data, ct)
         compressible = gzip_type(ct)
         accept = self.headers.get("Accept-Encoding")
         if should_gzip(ct, len(data), accept):
@@ -3564,10 +3587,10 @@ class Handler(BaseHTTPRequestHandler):
         if compressible:
             out.append(("Vary", vary or "Accept-Encoding"))
         out.append(("Content-Length", str(len(data))))
-        if config.request_ticket():
+        if config.request_ticket() or show:
             # 표로 온 사외 응답만(이슈 #20059 판 1, 설계서 4.2) — 격리된 문서(opaque origin)의 fetch·웹 글꼴·모듈 스크립트가
             # 읽게 한다. 사내 요청은 표가 늘 빈 값이라(`tlsserve.relay_ticket`) 바이트가 그대로다 — 사내 콘솔은 로그인 없이
-            # 답하므로 거기까지 걸면 다른 웹 페이지가 저장소 파일을 읽는다.
+            # 답하므로 거기까지 걸면 다른 웹 페이지가 저장소 파일을 읽는다. 예외는 `/show/`(`show`) — 등록한 것만 내고 늘 격리다.
             out.extend(isolate.cors_headers([k for k, _v in out]))
         self.send_response(code)
         for k, v in out:
@@ -3579,6 +3602,33 @@ class Handler(BaseHTTPRequestHandler):
             # 받는 쪽이 떠났다 — 같은 연결에 500 을 덧쓰지 않게 닫고 `ClientGone` 으로 올린다(이슈 #20014)
             self.close_connection = True
             raise ClientGone(str(e)) from e
+
+    def _send_show_stream(self, code, headers, chunks):
+        """`/show/` 의 길이를 미리 모르는 응답(대리의 흘려 보내기·SSE, 이슈 #20059 판 2) — 상태줄과 `headers` 에 CORS 를 더해
+        쓰고 `chunks` 를 받는 대로 쓴다. 끝은 연결 닫힘이다(HTTP/1.0). 압축·사외 바꿔 쓰기를 하지 않는다. 받는 쪽이 끊으면
+        (OSError) 조용히 닫는다. `Location` 은 `send_header` 를 지나 접두가 붙는다 — 앱 경로 꼴로 넘긴다."""
+        headers = list(headers)
+        if config.request_ticket() and not isolate.sandboxed(headers):
+            # `_send_bytes` 와 같은 접기(이슈 #20059 판 1) — 표로 온 응답에 격리 머리가 없으면 글 없는 404 로
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()             # 흘리려던 윗 연결을 닫는다
+            code, headers, chunks = 404, list(_NOSNIFF), ()
+        self.close_connection = True
+        try:
+            self.send_response(code)
+            for k, v in headers + list(isolate.cors_headers([k for k, _v in headers])):
+                self.send_header(k, v)
+            self.end_headers()
+            for chunk in chunks:
+                if chunk:
+                    self.wfile.write(chunk)
+        except OSError:            # 받는 쪽이 끊었다 — 상태줄은 나갔을 수 있다, 오류 화면으로 못 돌린다
+            self.close_connection = True
+        finally:
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()             # 다 읽었든 머리에서 끊겼든 윗 연결을 닫는다(`showproxy._Stream`)
 
     def _send_media(self, data, ctype, headers=()):
         """영상 바이트 — `Range` 를 보고 200·206·416 중 하나로 답하고 그 상태 코드를 돌려준다.
@@ -3608,17 +3658,19 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         return code
 
-    def _send_media_file(self, path, size, ctype, headers=()):
+    def _send_media_file(self, path, size, ctype, headers=(), *, fail_headers=()):
         """디스크의 음성·영상 파일 — `_send_media` 와 같은 200·206·416 계약이지만 **요청 구간만** 읽는다(이슈 #2245 판 3,
         어긋난 자리 1): `seek` 한 뒤 `MEDIA_CHUNK` 씩 끊어 읽어 보낸다(49MB 영상을 요청마다 통째로 올리지 않는다). 상태
         코드를 돌려준다. 보내는 중 파일이 줄어 약속한 길이를 못 채우면 연결을 닫는다(받는 쪽이 짧은 본문을 알아채게).
         받는 쪽이 중간에 끊으면(브라우저는 `preload="metadata"` 뒤 `bytes=0-` 연결을 흔히 끊는다) 쓰기 쪽 OSError 는 정상
         종료다 — 연결을 닫고 조용히 끝낸다(`_stream_response` 와 같은 꼴). `_do_get` 의 500 갈래로 가면 이미 나간 상태줄 뒤에
-        500 을 덧쓰고 journal 에 traceback 이 남는다."""
+        500 을 덧쓰고 journal 에 traceback 이 남는다. `fail_headers` 는 416 에도 실을 머리다(`/show/` 의 격리 머리·CORS)."""
         rng = byte_range(self.headers.get("Range"), size)
         if rng == "unsatisfiable":
             self.send_response(416)
             self.send_header("Content-Range", f"bytes */{size}")
+            for k, v in fail_headers:
+                self.send_header(k, v)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return 416
@@ -4824,6 +4876,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(r.code, data, r.ctype, (("X-Content-Type-Options", "nosniff"),) + tuple(r.headers))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), r.code)
                 return
+            elif u.path.startswith(showroute.PREFIX):
+                # 세션이 등록한 폴더·파일·서버(이슈 #20059 판 2, 설계 4.2) — 응답·격리 머리는 showroute 가 전부 낸다
+                scode = showroute.handle(self, "GET", u, 0)
+                _log("GET", "/show/<key>/", bool(self.headers.get("X-Watchdog-Token")), scode)
+                return
             elif u.path.startswith("/screen/") and config.request_ticket():
                 # 사외 화면 미리보기(이슈 #20059 판 1, 설계서 4.5) — 표로 온 사외 요청에만 있는 주소다. 사내는 8100 그대로라
                 # 표가 없으면 아래 「없는 주소」로 떨어진다.
@@ -5870,6 +5927,20 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", self.path, True, code)
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
+    def _post_api_show(self, u, length):
+        """POST /api/show/<동작> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 동작은 `showreg.handle_api`."""
+        form = self._read_form(length, '{"error": "본문이 끊겼다"}')
+        if form is None:
+            return
+        try:
+            code, obj = showreg.handle_api(u.path[len("/api/show/"):], form,
+                                           (self.headers.get("X-Watchdog-Session") or "").strip())
+        except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
+            traceback.print_exc()
+            code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
     def _post_api_guard(self, u, length):
         """POST /api/guard/relay — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`)."""
         if u.path != "/api/guard/relay":
@@ -6713,12 +6784,25 @@ class Handler(BaseHTTPRequestHandler):
             length, too_big = parse_post_length(self.headers.get("Content-Length"), limit)
             if too_big:
                 # 본문은 읽지 않는다 — HTTP/1.0 이라 응답 후 연결이 닫힌다.
-                _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), 413)
+                # `/show/` 의 열쇠는 사내에서 로그인 없이 읽는 자격이라 감사 로그에 남기지 않는다(아래 `/show/` 갈래와 같다)
+                _log("POST", "/show/<key>/" if u.path.startswith(showroute.PREFIX) else self.path,
+                     bool(self.headers.get("X-Watchdog-Token")), 413)
                 msg = (f"본문이 {_limit_label(limit)} 상한을"
                        " 넘는다 — 저장되지 않았다")
                 # 형식은 그 라우트의 403 과 같은 칸(post_resp_kind) — CLI 경로에
                 # HTML 을 주면 셸 출력에 태그가 찍히고, /api 는 JSON 을 읽는다.
+                if u.path.startswith(showroute.PREFIX):
+                    # 표로 온 `/show/` 의 413 은 격리 머리를 달아야 글 없는 404 로 접히지 않는다(이슈 #20059 판 2)
+                    sp = showroute.split(u.path)
+                    showroute.send_error(self, showroute.front(self, sp[0]) if sp else "", 413, msg)
+                    return
                 self._send_error(413, msg, post_resp_kind(u.path))
+                return
+            if u.path.startswith(showroute.PREFIX):
+                # 등록한 서버로 가는 POST(이슈 #20059 판 2) — 표로 온 사외만 받는다(그 밖 404, `showroute.handle`). 본문은
+                # 사외 주소 되돌리기(`_relay_unrewrite_body`)를 거치지 않는다 — 대상 서버가 받을 바이트 그대로다.
+                scode = showroute.handle(self, "POST", u, length)
+                _log("POST", "/show/<key>/", bool(self.headers.get("X-Watchdog-Token")), scode)
                 return
             length = self._relay_unrewrite_body(length)
             route = POST_ROUTES.resolve("POST", u.path)

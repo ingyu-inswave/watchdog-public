@@ -14,7 +14,13 @@
 커밋 뒤 `relay.on_person_off(user_id)` 를 부른다.
 
 `also` 인자는 같은 트랜잭션 안에서 바뀐 사람 행을 받아 더 쓸 함수다 — 다음 작업의 변경 일지(`person` `upsert`)가
-여기 붙는다."""
+여기 붙는다.
+
+**지우기는 잘못 넣은 사람만 한다**(이슈 #20104) — 한 번도 로그인하지 않았고 연결 토큰도, 서버에 쓴 기록도, 그 아이디를
+가리키는 이슈·결정·할 일도 없는 사람이다(`delete_blockers`). 기록이 붙은 사람을 지우면 일지와 이슈의 아이디가 아무도
+아닌 이름이 되므로 지우지 않고 끈다. 나 자신·마지막 켜진 사람·마지막 관리자는 지우지 못한다. 지우기의 일지는
+`person` `delete` 이고 `also` 가 지우기 **전** 행을 받는다. 이름 고치기(`rename`)는 표시 이름만 바꾼다 — 아이디 오타는
+지우고 다시 넣는다."""
 import people
 
 from server import db, relay
@@ -31,6 +37,21 @@ class NotSeenError(ValueError):
 
 class NotFound(LookupError):
     """없는 사람(또는 아이디 없는 씨앗 행)."""
+
+
+class SelfError(ValueError):
+    """나 자신을 지우려 했다."""
+
+
+class InUseError(ValueError):
+    """기록이 붙은 사람을 지우려 했다 — `reasons` 에 까닭 글(사람 말)이 든다. 지우지 말고 끈다."""
+
+    def __init__(self, reasons):
+        self.reasons = list(reasons)
+        super().__init__("기록이 붙어 지울 수 없다 — " + ", ".join(self.reasons) + ". 대신 끈다")
+
+
+NAME_MAX = 60       # 표시 이름 글자 수 상한
 
 
 _COLS = "id, github_login AS login, name, role, disabled, created, last_login"
@@ -122,6 +143,88 @@ def set_disabled(conn, user_id, flag, *, also=None):
             also(conn, row)
     if changed and flag:
         relay.on_person_off(user_id)
+    return row
+
+
+def clean_name(name, login):
+    """표시 이름 → 저장할 꼴. 공백을 한 칸으로 접고, 비면 아이디가 이름이다(`people.add` 와 같다). `NAME_MAX` 를 넘으면 ValueError."""
+    out = " ".join(str(name or "").split())
+    if len(out) > NAME_MAX:
+        raise ValueError(f"이름은 {NAME_MAX}자까지다")
+    return out or login
+
+
+def rename(conn, user_id, name, *, also=None):
+    """표시 이름을 고친다 → 바뀐 사람 행. 빈 이름은 아이디로 돌아간다. 없는 사람은 `NotFound`, 너무 길면 ValueError.
+    이미 그 이름이면 아무것도 쓰지 않고 훅도 부르지 않는다. 아이디는 고치지 않는다 — 잘못 넣은 아이디는 지우고 다시 넣는다."""
+    with db.tx(conn):
+        me = get(conn, user_id)
+        if me is None:
+            raise NotFound(f"사람이 없다: {user_id}")
+        want = clean_name(name, me["login"])
+        if want == me["name"]:
+            return me
+        conn.execute("UPDATE user SET name=? WHERE id=?", (want, user_id))
+        row = get(conn, user_id)
+        if also is not None:
+            also(conn, row)
+    return row
+
+
+def delete_blockers(conn, user_id):
+    """그 사람을 지우면 안 되는 까닭(사람 말 목록) — 비면 지울 수 있다. 지울 수 있는 사람은 **한 번도 로그인하지 않았고
+    연결 토큰(거둔 것 포함)도, 서버에 쓴 기록도, 그 아이디를 가리키는 이슈·결정·할 일도 없는** 사람이다 — 잘못 넣은
+    아이디가 그렇다. 기록이 붙은 사람은 지우면 일지·이슈의 아이디가 아무도 아닌 이름이 되므로 지우지 않고 끈다.
+    마지막 사람·마지막 관리자·나 자신은 여기서 재지 않는다(`delete` 가 따로 잰다)."""
+    me = conn.execute("SELECT id, github_login, github_id, last_login FROM user WHERE id=? AND kind='person'"
+                      " AND github_login<>''", (user_id,)).fetchone()
+    if me is None:
+        return []
+    login = me["github_login"]
+    out = []
+    if me["last_login"] or me["github_id"] is not None:
+        out.append("로그인한 적이 있다")
+    n = conn.execute("SELECT COUNT(*) FROM conn_token WHERE user_id=?", (user_id,)).fetchone()[0]
+    if n:
+        out.append(f"연결 토큰 {n}개를 받았다")
+    n = conn.execute("SELECT COUNT(*) FROM team_change WHERE by_user=?", (user_id,)).fetchone()[0]
+    if n:
+        out.append(f"서버에 쓴 기록 {n}건이 있다")
+    n = conn.execute(
+        "SELECT COUNT(*) FROM issue WHERE assignee=? COLLATE NOCASE OR created_login=? COLLATE NOCASE"
+        " OR closed_login=? COLLATE NOCASE", (login, login, login)).fetchone()[0]
+    if n:
+        out.append(f"이슈 {n}건이 이 아이디를 담당·작성자로 가리킨다")
+    n = conn.execute("SELECT COUNT(*) FROM issue_decision WHERE answered_login=? COLLATE NOCASE",
+                     (login,)).fetchone()[0]
+    n += conn.execute("SELECT COUNT(*) FROM human_todo WHERE done_login=? COLLATE NOCASE", (login,)).fetchone()[0]
+    if n:
+        out.append(f"결정·할 일 {n}건에 이 아이디가 남았다")
+    return out
+
+
+def delete(conn, user_id, *, me, also=None):
+    """사람을 지운다 → 지운 사람 행(지우기 전 값). `me` 는 지우는 사람의 id 다.
+    없는 사람은 `NotFound`, 나 자신은 `SelfError`, 기록이 붙은 사람은 `InUseError`(`delete_blockers`), 켜진 마지막 사람은
+    `LastPersonError`, 마지막 관리자는 `people.LastAdminError`. 검사와 쓰기가 한 트랜잭션이다.
+    `also(conn, row)` 는 지우기 **전** 행을 받는다 — 변경 일지(`person` `delete`)가 여기 붙는다."""
+    with db.tx(conn):
+        row = get(conn, user_id)
+        if row is None:
+            raise NotFound(f"사람이 없다: {user_id}")
+        if user_id == me:
+            raise SelfError("나 자신은 지울 수 없다")
+        reasons = delete_blockers(conn, user_id)
+        if reasons:
+            raise InUseError(reasons)
+        if not row["disabled"] and live_count(conn, excluding=user_id) == 0:
+            raise LastPersonError("GitHub 아이디가 묶인 켜진 사람이 이 사람뿐이다 — 지우면 아무도 못 들어온다")
+        people.guard_last_admin(conn, user_id, "마지막 관리자는 지울 수 없다")
+        if also is not None:
+            also(conn, row)
+        for table in ("login_session", "op_seen", "relay_grant"):     # 로그인한 적 없으면 비었지만 남김없이
+            conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM user WHERE id=?", (user_id,))
     return row
 
 

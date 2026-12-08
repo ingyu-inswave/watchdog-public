@@ -146,6 +146,9 @@ CORE_MODULES = frozenset({
     "claude_run", "dispatch", "sessguard",
     "sessionchat", "peersock", "transcript",
     "sessionctl",                        # 세션 대화의 멈춤·끄기 — 표식 파일·session_ctl 표·정리 쓸기(#2112)
+    "showreg",                           # 세션이 보여 줄 것 등록부 — show 표·허용 자리·포트 검사(#20059)
+    "showroute",                         # 콘솔 `/show/<열쇠>/` — 등록한 폴더·서버 내기(#20059)
+    "showproxy",                         # `/show/` 사외 대리 — 쿠키 자리·주소 바꾸기·메서드 되돌리기(#20059)
     "sessionwake",                       # 세션 대화의 깨우기 일 — 이어 띄우기·등록 확인·받아 둔 글 넘기기(#2112)
     "sessionacts",                       # 세션 대화 패널의 조작 몸통 — 카드 답·끄고 답 보내기·다시 보내기·거두기(#2112)
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)

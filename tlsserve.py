@@ -146,6 +146,16 @@ def relay_ticket(handler):
     return value if isinstance(value, str) and relayproto.TICKET_RE.fullmatch(value) else ""
 
 
+def relay_viewer(handler):
+    """사외 길 요청의 보는 사람(`X-Watchdog-Relay-Viewer` — 로그인 세션과 앞부분의 해시, 이슈 #20059 판 2), 아니면 빈 값.
+    `relay_ticket` 과 같은 꼴이다 — `RelayAddr` 로 온 요청에서만 믿고 꼴(`relayproto.TICKET_RE`)이 맞을 때만 준다."""
+    if not isinstance(getattr(handler, "client_address", None), RelayAddr):
+        return ""
+    headers = getattr(handler, "headers", None)
+    value = headers.get(relayproto.H_VIEWER) if headers is not None else None
+    return value if isinstance(value, str) and relayproto.TICKET_RE.fullmatch(value) else ""
+
+
 def _has_ctl(b):
     return any(c < 0x20 or c == 0x7F for c in b)
 

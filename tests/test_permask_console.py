@@ -171,13 +171,15 @@ def test_pending_polls_stay_out_of_the_ops_log(live):
 
 
 def test_only_the_answer_route_is_open_without_a_token(live):
-    """토큰 없이 받는 POST 는 `/perm/<키>/answer` 하나다 — 표의 행은 모두 토큰을 재고(`auth` 칸), 옛 사슬의 대표
-    쓰기 경로들도 토큰 없이 403 이다."""
+    """토큰 없이 받는 POST 는 `/perm/<키>/answer` 와 중계·표로 온 `/show/` 둘이다 — 표의 행은 모두 토큰을 재고(`auth` 칸),
+    옛 사슬의 대표 쓰기 경로들도 토큰 없이 403 이다. 사내 `/show/` POST 는 404 다(이슈 #20059 판 2)."""
     lc, _sent = live
     assert all(r.auth != "none" for r in console.POST_ROUTES.routes())
     for path in ("/op", "/issues/new", "/settings/save", "/inbox/new", "/claude-run", "/api/notify", "/api/perm"):
         s, _h, _p = lc.request("POST", path, dict(FORM), b"name=x&title=t&decision=allow")
         assert s == 403, path
+    s, _h, _p = lc.request("POST", "/show/" + "0123456789abcdef" * 2 + "/x", dict(FORM), b"a=1")
+    assert s == 404
 
 
 def test_key_never_reaches_the_ops_log(live):

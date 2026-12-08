@@ -208,6 +208,30 @@ def test_person_and_setting(conn):
     assert tracker.setting_get(conn, "team_merge.auto") in (None, "")
 
 
+def test_person_delete_removes_copy_and_replay_ends_the_same(conn):
+    """서버가 잘못 넣은 사람을 지웠다(이슈 #20104) — 사본에서 빠지고, 처음부터 다시 받아도(넣고 지우고 다시 넣기) 끝이 같다."""
+    add = _ch("person", "upsert", {"login": "Sonhwang", "name": "손", "disabled": 0})
+    gone = _ch("person", "delete", {"login": "Sonhwang", "name": "손", "disabled": 1})
+    _apply(conn, add, _ch("person", "upsert", {"login": "carol", "name": "캐럴", "disabled": 0}))
+    _apply(conn, gone)
+    assert [r[0] for r in conn.execute("SELECT login FROM team_person ORDER BY login")] == ["carol"]
+    _apply(conn, add, gone, _ch("person", "upsert", {"login": "sonhwang", "name": "손", "disabled": 0}))
+    assert [tuple(r) for r in conn.execute("SELECT login, disabled FROM team_person ORDER BY login")] == [
+        ("carol", 0), ("sonhwang", 0)]
+
+
+def test_person_delete_on_old_apply_leaves_a_disabled_row():
+    """옛 콘솔은 `delete` 를 모르고 upsert 로 넣는다 — 서버가 `disabled` 1 을 실으므로 켜진 사람으로 되살아나지 않는다.
+    옛 길(`apply_person`)에 지우기 행의 data 를 그대로 넣어 잰다."""
+    c = tracker.connect()
+    try:
+        team_fixture.joined(c)
+        teamapply.apply_person(c, {"login": "Sonhwang", "name": "손", "disabled": 1})
+        assert tuple(_row(c, "SELECT login, disabled FROM team_person")) == ("Sonhwang", 1)
+    finally:
+        c.close()
+
+
 # ── 아직 안 간 내 쓰기 ────────────────────────────────────────────────
 
 def test_pending_fields_are_skipped(conn):

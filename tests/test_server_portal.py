@@ -132,6 +132,9 @@ POSTS = (
     ("/settings", {"key": "team.label", "value": "응용팀"}),
     ("/people/add", {"login": "carol"}),
     ("/people/toggle", {"id": "2", "off": "1"}),
+    ("/people/rename", {"id": "2", "name": "새 이름"}),
+    ("/people/delete/ask", {"id": "3"}),
+    ("/people/delete", {"id": "3"}),
     ("/token/new", {"label": "타워"}),
     ("/token/revoke", {"id": "1"}),
     ("/logout", {}),
@@ -353,6 +356,78 @@ def test_last_person_is_protected(run):
     code, _, text = me.post("/people/toggle", {"id": str(run.alice), "off": "1"})
     assert code == 409 and "하나뿐" in text
     assert len(run.journal()) == n
+
+
+# ── 이름 고치기·지우기(이슈 #20104) ───────────────────────────────────
+
+def test_rename_writes_one_row_and_keeps_login(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    assert me.post("/people/rename", {"id": str(run.bob), "name": "  손  황호 "})[0] == 303
+    data, fields = _one_row(run, n, "person", "bob")
+    assert data == {"login": "bob", "name": "손 황호", "disabled": 0} and fields == ["name"]
+    n = len(run.journal())
+    assert me.post("/people/rename", {"id": str(run.bob), "name": "손 황호"})[0] == 303     # 그대로면 쓰지 않는다
+    assert len(run.journal()) == n
+    assert me.post("/people/rename", {"id": str(run.bob), "name": ""})[0] == 303           # 비우면 아이디로
+    assert _one_row(run, n, "person", "bob")[0]["name"] == "bob"
+    n = len(run.journal())
+    code, _, text = me.post("/people/rename", {"id": str(run.bob), "name": "가" * (people_srv.NAME_MAX + 1)})
+    assert code == 400 and "자까지" in text
+    assert me.post("/people/rename", {"id": "999", "name": "x"})[0] == 404
+    assert len(run.journal()) == n
+
+
+def _delete_rows(run, before):
+    rows = run.journal()[before:]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_delete_asks_once_then_removes_and_journals(run):
+    me = run.login(run.alice)
+    n = len(run.journal())
+    code, _, text = me.post("/people/delete/ask", {"id": str(run.bob)})
+    assert code == 200 and "사람 지우기" in text and 'action="/people/delete"' in text
+    assert len(run.journal()) == n and people_srv.get(run.conn, run.bob) is not None     # 확인 화면은 쓰지 않는다
+    assert me.post("/people/delete", {"id": str(run.bob)})[0] == 303
+    row = _delete_rows(run, n)
+    assert (row["entity"], row["op"], row["entity_id"], row["by_login"]) == ("person", "delete", "bob", "alice")
+    assert json.loads(row["data"]) == {"login": "bob", "name": "bob", "disabled": 1}     # 옛 콘솔엔 꺼진 사람으로
+    assert people_srv.get(run.conn, run.bob) is None
+    _, _, text = me.get("/people")
+    assert "<b>bob</b>" not in text
+    assert me.post("/people/add", {"login": "bob"})[0] == 303                         # 같은 아이디를 다시 넣는다
+    assert me.post("/people/delete", {"id": str(run.bob)})[0] == 404
+
+
+def test_delete_refuses_people_with_records(run):
+    me = run.login(run.alice)
+    carol = people_srv.add(run.conn, "carol")["id"]
+    conntoken.issue(run.conn, carol, "carol PC")
+    dave = people_srv.add(run.conn, "dave")["id"]
+    with db.tx(run.conn):
+        run.conn.execute("INSERT INTO issue(title, state, created, updated, assignee) VALUES('맡은 일', 'open', 'x', 'x', 'Dave')")
+    n = len(run.journal())
+    code, _, text = me.post("/people/delete/ask", {"id": str(carol)})
+    assert code == 200 and "지울 수 없다" in text and "연결 토큰 1개" in text and "대신 끄기" in text
+    code, _, text = me.post("/people/delete/ask", {"id": str(dave)})
+    assert code == 200 and "이슈 1건" in text
+    code, _, text = me.post("/people/delete/ask", {"id": str(run.alice)})
+    assert code == 200 and "나 자신이다" in text and "대신 끄기" not in text
+    for uid in (carol, dave, run.alice):
+        code, _, _ = me.post("/people/delete", {"id": str(uid)})
+        assert code == 409
+        assert people_srv.get(run.conn, uid) is not None
+    assert len(run.journal()) == n
+
+
+def test_people_list_offers_rename_and_delete_but_not_self_delete(run):
+    me = run.login(run.alice)
+    _, _, text = me.get("/people")
+    assert text.count('action="/people/rename"') == 2
+    assert text.count('action="/people/delete/ask"') == 1                             # 나(alice) 줄엔 없다
+    assert f'name="id" value="{run.bob}"><button type="submit">지우기' in text
 
 
 def test_token_issue_shows_plain_once_and_writes_no_journal(run):

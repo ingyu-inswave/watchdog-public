@@ -295,6 +295,10 @@ def test_no_new_raw_list_queries():
         # 조회로 옮긴 것뿐이다(`issue_meta_map` 과 같은 사정). 목록의 모집단은 머지 요청 행이지 이슈가 아니라 조각이
         # 새는 길이 아니다. 정확성은 `test_tracker.py::test_issue_titles_batch` 가 지킨다.
         ("tools/watchdog/tracker.py", "issue_titles"),
+        # 이슈 #20104 — 팀 서버 「사람」 지우기의 막음 검사(이 아이디를 담당·작성·닫은 이로 가리키는 이슈 수). 목록이
+        # 아니라 참조 무결성 집계라 조각(kind='idea')도 세야 한다 — 뷰로 세면 조각만 가리키는 사람이 지워져 아이디가
+        # 허공을 가리킨다. 정확성은 `test_server_auth.py::test_delete_blockers_count_idea_fragments` 가 지킨다.
+        ("tools/watchdog/server/people_srv.py", "delete_blockers"),
     }
     bad = []
     for path in _leak_scan_files():

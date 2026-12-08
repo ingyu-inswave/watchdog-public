@@ -173,6 +173,66 @@ def test_last_person_cannot_be_turned_off(conn, two, hooks):
     assert hooks == [("person", a)]
 
 
+def test_delete_guards_last_person_last_admin_and_self(conn, two):
+    """지우기(이슈 #20104) — 포털에선 지우는 사람이 켜진 관리자라 닿지 않는 두 문턱을 함수에서 잰다."""
+    a, b = two
+    with pytest.raises(people_srv.SelfError):
+        people_srv.delete(conn, a, me=a)
+    people_srv.set_disabled(conn, a, True)                   # 켜진 사람은 b 하나
+    with pytest.raises(people_srv.LastPersonError):
+        people_srv.delete(conn, b, me=a)
+    people_srv.set_disabled(conn, a, False)
+    people_srv.set_admin(conn, b, True)                      # 로그인할 수 있는 관리자는 b 하나
+    with pytest.raises(people.LastAdminError):
+        people_srv.delete(conn, b, me=a)
+    assert people_srv.get(conn, b) is not None
+    people_srv.set_admin(conn, a, True)
+    seen = []
+    gone = people_srv.delete(conn, b, me=a, also=lambda c, row: seen.append(row["login"]))
+    assert gone["login"] == "bob" and seen == ["bob"] and people_srv.get(conn, b) is None
+
+
+def test_delete_blockers_name_each_record(conn, two):
+    a, b = two
+    assert people_srv.delete_blockers(conn, b) == []
+    conn.execute("UPDATE user SET last_login='2026-12-08T10:00:00' WHERE id=?", (b,))
+    conntoken.issue(conn, b, "PC")
+    with db.tx(conn):
+        conn.execute("INSERT INTO team_change(tx, at, by_user, by_login, entity, op, entity_id, data)"
+                     " VALUES(1, 'x', ?, 'bob', 'issue', 'create', '1', '{}')", (b,))
+        conn.execute("INSERT INTO human_todo(issue_id, report_id, label, text, created, done_login) VALUES(1, 1, 'l', 't', 'x', 'BOB')")
+    got = people_srv.delete_blockers(conn, b)
+    assert [r.split(" ")[0] for r in got] == ["로그인한", "연결", "서버에", "결정·할"]
+    with pytest.raises(people_srv.InUseError) as e:
+        people_srv.delete(conn, b, me=a)
+    assert e.value.reasons == got and "대신 끈다" in str(e.value)
+
+
+def test_delete_blockers_count_idea_fragments(conn, two):
+    """조각(kind='idea') 이슈만 이 아이디를 가리켜도 막는다 — 막음 검사는 `issue_task` 뷰가 아니라 표를 센다."""
+    a, b = two
+    iid = tracker.create(conn, "조각", kind="idea")
+    conn.execute("UPDATE issue SET assignee='bob' WHERE id=?", (iid,))
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM issue_task WHERE id=?", (iid,)).fetchone()[0] == 0
+    got = people_srv.delete_blockers(conn, b)
+    assert got == ["이슈 1건이 이 아이디를 담당·작성자로 가리킨다"]
+    with pytest.raises(people_srv.InUseError):
+        people_srv.delete(conn, b, me=a)
+
+
+def test_rename_cleans_and_skips_same(conn, two):
+    _a, b = two
+    seen = []
+    assert people_srv.rename(conn, b, " 손   황호 ", also=lambda c, row: seen.append(row["name"]))["name"] == "손 황호"
+    people_srv.rename(conn, b, "손 황호", also=lambda c, row: seen.append(row["name"]))
+    assert seen == ["손 황호"]
+    with pytest.raises(ValueError):
+        people_srv.rename(conn, b, "x" * (people_srv.NAME_MAX + 1))
+    with pytest.raises(people_srv.NotFound):
+        people_srv.rename(conn, 999, "x")
+
+
 def test_seed_row_is_not_a_person_here(conn, two):
     seed = conn.execute("SELECT id FROM user WHERE kind='person' AND github_login=''").fetchone()["id"]
     with pytest.raises(people_srv.NotFound):

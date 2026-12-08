@@ -134,6 +134,12 @@ def resolve(place, rel):
     root = places().get(place)
     if not root:
         return 404, None
+    return resolve_under(root, parts)
+
+
+def resolve_under(root, parts):
+    """`resolve` 의 세 겹을 임의 뿌리에 — (상태, 실제 경로 또는 None). `/f/` 는 자리 표에서, `/show/` 는 등록 표에서
+    뿌리를 찾아 부른다(이슈 #20059 판 2). 뿌리 자체가 링크인 것은 풀고, 그 아래 조각만 잰다."""
     if not parts:
         return 404, None
     if any(p in ("", ".", "..") or "\0" in p for p in parts):

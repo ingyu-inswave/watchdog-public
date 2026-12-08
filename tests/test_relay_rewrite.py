@@ -199,9 +199,12 @@ def test_offsite_target_rebuilds_original(bases, monkeypatch):
 def test_offsite_page_shows_original_even_through_relay(relay_req):
     """안내 화면도 사외 길 응답이라 바꾸기를 지난다 — 원래 주소가 다시 `/offsite/` 로 바뀌어 보이지 않아야 한다."""
     code, body = console.offsite_page("/offsite/192.0.2.8:8100/p/a", "q=1&r=2")
-    assert code == 200 and "사내 망 전용이라 사외 길에서는 열 수 없다" in body
+    assert code == 200 and "사내 망 전용이라 사외 길로는 열어 주지 못한다" in body
     sent = config.outside_rewrite(body.encode(), HTML).decode()
     assert f'value="{PREVIEW}/p/a?q=1&r=2"' in _html.unescape(sent)
+    # 「원래 주소로 열기」(이슈 #20105) — 바꾸기를 지나도 href 가 원래 주소로 풀린다(새 창)
+    assert f'id="offsite-open" href="{PREVIEW}/p/a?q=1&r=2" target="_blank"' in _html.unescape(sent)
+    assert "사외(폰 데이터망 등)에서는 눌러도 열리지 않는다" in body
     assert "/offsite/192.0.2.8:8100" not in sent
     code, body = console.offsite_page("/offsite/192.0.2.8:8100/p", 'x="><script>alert(1)</script>')
     assert code == 200 and "<script>alert(1)" not in body                      # 쿼리는 이스케이프돼 실린다
@@ -280,8 +283,9 @@ def test_offsite_route_through_relay(seeded, relay_srv):
     cs_hp = TEST_CODE_SERVER_BASE.split("://")[1]
     status, _h, body = _relay(relay_srv, "GET", f"/offsite/{cs_hp}/?folder=/w", cookie, origin=ORIGIN)
     page = body.decode()
-    assert status == 200 and "사외 길에서는 열 수 없다" in page
+    assert status == 200 and "사외 길로는 열어 주지 못한다" in page
     assert f"{TEST_CODE_SERVER_BASE}/?folder=/w" in _html.unescape(page)
+    assert f'href="{TEST_CODE_SERVER_BASE}/?folder=/w" target="_blank"' in _html.unescape(page)   # 이슈 #20105 열기 링크
     status, _h, _b = _relay(relay_srv, "GET", "/offsite/evil.example/x", cookie, origin=ORIGIN)
     assert status == 404
 

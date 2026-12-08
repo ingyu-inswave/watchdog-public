@@ -1,0 +1,265 @@
+"""콘솔 `/show/<열쇠>/…` — 세션이 등록한 폴더·파일·서버를 관제소 주소로 낸다(이슈 #20059 판 2, 설계 4.2).
+
+등록부는 `showreg` 다. 여기는 요청 하나를 받아 무엇을 낼지 정한다 — 폴더·파일은 콘솔이 직접 읽어 내고, 포트는 사내면 그 서버로
+302, 표로 온 사외면 대리(`showproxy`)다.
+
+**모든 응답이 격리 머리(`isolate.csp(앞부분)`)와 CORS 를 단다** — 200·302·404·405·413·502 모두. 표로 온 응답에 `sandbox` CSP 가
+없으면 `console.Handler._send_bytes` 가 글 없는 404 로 접는다(판 1 교훈). 그래서 응답은 이 모듈의 발신 자리(`send_error`·
+`Handler._send_bytes(…, show=True)`·`Handler._send_show_stream`·`Handler._send_media_file`)로만 낸다. 앞부분을 모르는 응답
+(꼴이 틀린 열쇠, 바깥 origin 을 모르는 표 요청, 표 없는 사외 요청)만 CSP 없는 404 다 — 접혀도 같은 글 없는 404 다.
+
+`POST` 는 중계로 왔고 표가 있는 요청만 받는다. 사내(로그인 없이 답한다)와 표 없는 사외는 404 — 대상에 한 바이트도 닿지 않는다.
+"""
+import datetime
+import html
+import os
+import re
+import sqlite3
+import ssl
+import urllib.parse
+
+import codeview
+import config
+import fileview
+import isolate
+import showproxy
+import showreg
+import tracker
+import ui
+
+MAX_BODY = 32 * 1024 * 1024                 # 표로 온 POST 본문 상한(대리 몫)
+STATE_SUB = "__show/state"                   # 대리의 쿠키 상태 끝점(Task 5·6)
+FILE_MAX = codeview.PREVIEW_MAX_BYTES        # 폴더·파일에서 낼 한 파일의 상한(16 MiB) — mp4 는 구간으로 내므로 따로
+PREFIX = "/show/"
+_HOST_RE = re.compile(r"[A-Za-z0-9.:\[\]-]+")
+_NOSNIFF = (("X-Content-Type-Options", "nosniff"),)
+_NO_STORE = (("Cache-Control", "no-store"),)
+_DOC_DESTS = ("", "document", "iframe", "frame")
+_TEXT = "; charset=utf-8"
+
+# 낼 확장자 → 형식. 여기 없는 확장자는 404 다(정적 웹 형식과 mp4 만 — 설계 4.2).
+TYPES = {
+    "html": "text/html" + _TEXT, "htm": "text/html" + _TEXT, "css": "text/css" + _TEXT,
+    "js": "text/javascript" + _TEXT, "mjs": "text/javascript" + _TEXT,
+    "json": "application/json" + _TEXT, "map": "application/json" + _TEXT,
+    "svg": "image/svg+xml" + _TEXT, "txt": "text/plain" + _TEXT, "xml": "application/xml" + _TEXT,
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    "avif": "image/avif", "ico": "image/x-icon",
+    "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf",
+    "wasm": "application/wasm", "mp4": "video/mp4",
+}
+
+_WHY = {
+    "down": "미리보기 서버(포트 {port})가 꺼져 있다",
+    "moved": "포트 {port} 를 다른 폴더의 프로그램이 쥐고 있다",
+    "gone": "보여 줄 폴더(파일)가 사라졌다",
+    "far": "포트 {port} 의 등록 주소가 이 머신을 가리키지 않는다",
+    "console": "포트 {port} 를 관제소(사본 포함)·팀 포털이 쥐고 있다 — 열지 않는다",
+    "unsure": "포트 {port} 를 새로 쥔 서버가 관제소인지 확인하지 못했다 — 열지 않는다",
+}
+
+
+def split(app_path):
+    """`/show/<열쇠>/<나머지>` → `(열쇠, 나머지)`(나머지는 퍼센트 그대로), 꼴이 아니면 None. 열쇠는 `showreg.KEY_RE` 꼴만 —
+    머리(CSP)에 싣는 값이라 자유 입력을 받지 않는다."""
+    if not isinstance(app_path, str) or not app_path.startswith(PREFIX):
+        return None
+    key, sep, rest = app_path[len(PREFIX):].partition("/")
+    if not sep or not showreg.KEY_RE.fullmatch(key):
+        return None
+    return key, rest
+
+
+def is_document(handler):
+    """문서(화면 이동·틀) 요청인가 — `Sec-Fetch-Dest` 가 없거나 document·iframe·frame."""
+    return (handler.headers.get("Sec-Fetch-Dest") or "").strip().lower() in _DOC_DESTS
+
+
+def front(handler, key):
+    """그 등록 문서가 사는 바깥 절대 주소의 앞부분(끝 `/`) — 격리 CSP 의 출처다. 모르면 빈 값.
+
+    표로 온 사외는 `<바깥 origin><접두>/~<표>/show/<열쇠>/`(바깥 origin 을 모르면 빈 값 — `console.screen_response` 와 같다),
+    표 없는 사외는 빈 값, 사내는 요청의 `Host` 로 짓는다(꼴이 아니면 빈 값)."""
+    if config.request_is_relay():
+        ticket = config.request_ticket()
+        outside = config.request_outside_base()
+        if not ticket or not outside.startswith(("https://", "http://")):
+            return ""
+        return f"{outside}/~{ticket}/show/{key}/"
+    host = handler.headers.get("Host") or ""
+    if not _HOST_RE.fullmatch(host):
+        return ""
+    scheme = "https" if isinstance(getattr(handler, "connection", None), ssl.SSLSocket) else "http"
+    return f"{scheme}://{host}{config.base_path()}/show/{key}/"
+
+
+def base_headers(front_url):
+    """격리 머리 둘 — `allow-same-origin` 없는 `sandbox` CSP 와 `no-referrer`."""
+    return (("Content-Security-Policy", isolate.csp(front_url)), ("Referrer-Policy", "no-referrer"))
+
+
+def send_error(handler, front_url, code, msg):
+    """짧은 평문 오류. 앞부분을 알면 격리 머리를 단다(표로 온 응답이 접히지 않게). CORS 는 `show=True` 가 단다."""
+    headers = (base_headers(front_url) if front_url else ()) + _NOSNIFF + _NO_STORE
+    handler._send_bytes(code, msg.encode("utf-8"), "text/plain; charset=utf-8", headers, show=True)
+
+
+def _when(created):
+    try:
+        return datetime.datetime.fromisoformat(created).strftime("%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return created or ""
+
+
+def _issue_link(issue):
+    """이슈 주소 — 사외 길이면 바깥 전체 주소, 아니면 콘솔 안 경로. 접두는 부르는 자리의 `ui.addr` 가 붙인다."""
+    path = f"/issues/{int(issue)}"
+    if config.request_is_relay():
+        return config.request_outside_base() + path
+    return path
+
+
+def fail_page(row, why):
+    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지."""
+    try:
+        port = urllib.parse.urlsplit(row.get("target") or "").port
+    except ValueError:
+        port = None
+    msg = _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?")
+    when = _when(row.get("created"))
+    issue = row.get("issue")
+    tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"
+    link = (f'<p><a href="{html.escape(ui.addr(_issue_link(issue)))}">#{int(issue)} 이슈 보기</a></p>' if issue else "")
+    title = html.escape(row.get("title") or "")
+    head = f"<h1>{title}</h1>" if title else ""
+    return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>미리보기를 열 수 없다</title>'
+            '<style>body{font:15px/1.6 system-ui,sans-serif;margin:2rem 1rem;color:#222;background:#fff}'
+            'h1{font-size:1.1rem}a{color:#0b57d0}'
+            '@media (prefers-color-scheme:dark){body{color:#ddd;background:#16181c}a{color:#8ab4f8}}</style>'
+            f'</head><body>{head}<p>{html.escape(msg + tail)}</p>{link}</body></html>')
+
+
+def send_fail_page(handler, row, why, front_url):
+    """문서 요청의 502 — `fail_page` 를 격리 머리와 `no-store` 로 낸다(폴더·파일·대리가 함께 쓴다)."""
+    handler._send_bytes(502, fail_page(row, why).encode("utf-8"), "text/html; charset=utf-8",
+                        base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+
+
+def _touch(key):
+    conn = tracker.connect()
+    try:
+        showreg.touch(conn, key, tracker._now())
+    except sqlite3.Error:
+        pass                    # 마지막으로 연 때를 못 적어도 내기는 그대로다
+    finally:
+        conn.close()
+
+
+def _send_media(handler, front_url, path, size, ctype):
+    """mp4 — 구간 요청(`Range`)을 받는 `_send_media_file` 에 격리 머리와 CORS 를 실어 넘긴다(416 에도)."""
+    hdrs = base_headers(front_url) + _NOSNIFF + _NO_STORE
+    names = ["Content-Type", "Accept-Ranges", "Content-Range", *(k for k, _v in hdrs), "Content-Length"]
+    cors = isolate.cors_headers(names)
+    return handler._send_media_file(path, size, ctype, hdrs + cors, fail_headers=hdrs + cors)
+
+
+def inside_location(row, rest, query, host_header):
+    """사내 302 의 주소 — 등록한 `scheme://호스트:포트` + `/나머지?질의`. 호스트가 루프백(`localhost`·127.x·::1, 그렇게 풀리는
+    머신 이름)이면 요청 `Host` 의 호스트로 바꾼다(포트·경로는 그대로, R-T11-2) — 루프백으로 가면 VPN 폰·다른 PC 는 제
+    루프백에 닿는다. 단 그 포트가 루프백에만 들으면 그대로 둔다 — 바꾸면 같은 머신에서도 안 열리고(관제소가 wg0 주소에 묶여
+    `Host` 가 늘 그 주소다) 다른 기기는 어차피 못 연다. 그 경우는 등록 때 `showreg.loopback_only` 가 알린다."""
+    p = urllib.parse.urlsplit(row.get("target") or "")
+    netloc = p.netloc
+    port = p.port or (443 if p.scheme == "https" else 80)
+    if p.hostname and showreg.loopback_host(p.hostname) and not showreg.loopback_only(port):
+        seen = urllib.parse.urlsplit("//" + (host_header or "")).hostname
+        if seen:
+            netloc = (f"[{seen}]" if ":" in seen else seen) + (f":{p.port}" if p.port else "")
+    return f"{p.scheme}://{netloc}/{rest}" + (f"?{query}" if query else "")
+
+
+def _serve_local(handler, method, row, rest, front_url):
+    """폴더·파일 등록 — 콘솔이 직접 읽어 낸다. 탈출(`..`·링크·`.git`·비밀 이름)·형식 밖·상한 넘김은 404."""
+    if method != "GET":
+        send_error(handler, front_url, 405, "읽기만 된다")
+        return 405
+    root = showreg.locate(row)
+    if root is None:
+        send_error(handler, front_url, 502, "보여 줄 대상이 없다")
+        return 502
+    if os.path.realpath(root) != root:
+        # 등록 뒤 위 폴더가 링크로 바뀌었다 — `locate` 는 마지막 조각만 잰다
+        send_error(handler, front_url, 404, "없는 파일이다")
+        return 404
+    name = urllib.parse.unquote(rest)
+    if row.get("kind") == "file":
+        path = root if name == os.path.basename(root) else None
+    else:
+        parts = name.split("/")
+        if parts[-1] == "":
+            parts[-1] = "index.html"
+        code, path = ((404, None) if any(p.lower() == ".git" for p in parts)
+                      else fileview.resolve_under(root, parts))
+        if code != 200:
+            path = None
+    ctype = TYPES.get(os.path.splitext(path)[1][1:].lower()) if path else None
+    try:
+        size = os.stat(path).st_size if ctype else 0
+    except OSError:
+        ctype = None
+    if ctype is None or (ctype != "video/mp4" and size > FILE_MAX):
+        send_error(handler, front_url, 404, "없는 파일이다")
+        return 404
+    if ctype == "video/mp4":
+        return _send_media(handler, front_url, path, size, ctype)
+    try:
+        with open(path, "rb") as f:
+            data = f.read(FILE_MAX + 1)
+    except OSError:
+        data = None
+    if data is None or len(data) > FILE_MAX:
+        send_error(handler, front_url, 404, "없는 파일이다")
+        return 404
+    handler._send_bytes(200, data, ctype, base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+    return 200
+
+
+def handle(handler, method, u, length):
+    """`/show/<열쇠>/<나머지>` 한 건(GET·POST) → 낸 상태 코드. 먼저 걸린 것이 답이다(설계 4.2, 판 2 계획 Task 4).
+    본문(`length`)은 표로 온 사외 포트 대리(`showproxy.forward`)만 읽는다 — 다른 갈래는 읽지 않는다(HTTP/1.0 이라 응답 뒤 닫힌다)."""
+    sp = split(u.path)
+    row = showreg.lookup(sp[0]) if sp else None
+    if row is None:
+        send_error(handler, front(handler, sp[0]) if sp else "", 404, "없는 주소다")
+        return 404
+    key, rest = sp
+    relay, ticket = config.request_is_relay(), config.request_ticket()
+    if (relay and not ticket) or (method == "POST" and not (relay and ticket)):
+        # 표 없는 사외(로그인 쿠키로 온 화면 이동)는 격리 앞부분이 없다. 사내 POST 는 로그인 없이 대상에 닿는 길이라 닫는다
+        send_error(handler, front(handler, key), 404, "없는 주소다")
+        return 404
+    front_url = front(handler, key)
+    if not front_url or any(ord(c) < 0x21 or ord(c) == 0x7F for c in rest + u.query):
+        send_error(handler, front_url, 404, "없는 주소다")
+        return 404
+    if is_document(handler):
+        # 문서를 열 때는 대상을 새로 잰다(딸린 파일마다 `/proc` 을 훑지 않는다 — 대리는 이 값을 10초 캐시로 다시 쓴다) —
+        # 포트를 다른 폴더의 프로그램이 물려받았으면 닫는다
+        why = showreg.check_live_cached(row, fresh=True)
+        if why:
+            send_fail_page(handler, row, why, front_url)
+            return 502
+        _touch(key)
+    if row.get("kind") in ("folder", "file"):
+        return _serve_local(handler, method, row, rest, front_url)
+    if not relay:
+        if method != "GET":
+            send_error(handler, front_url, 405, "읽기만 된다")
+            return 405
+        loc = inside_location(row, rest, u.query, handler.headers.get("Host") or "")
+        handler._send_bytes(302, b"", "text/plain; charset=utf-8",
+                            (("Location", loc),) + base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+        return 302
+    return showproxy.forward(handler, row, method, rest, u.query, length)

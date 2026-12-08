@@ -331,3 +331,54 @@ def test_serve_adopts_dev_host_only_on_exit_zero(tmp_path, rc, adopted):
         assert (f"http://fake-dev-host:{port}/" in url) is adopted, url
     finally:
         _kill_servers(home)
+
+
+def test_serve_prints_console_address_when_registered(tmp_path, monkeypatch):
+    """콘솔이 닿으면 `serve` 가 같은 리포트를 `bin/show` 로 등록하고 끝에 `관제소: <주소>` 줄을 더한다(이슈 #20059 판 2).
+    기존 `READY`·`URL:` 줄은 그대로다."""
+    import re
+    import config
+    import console
+    import showreg
+    sys.path.insert(0, os.path.join(HERE, "tests"))
+    from helpers import LiveConsole
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(showreg, "SERVED_ROOT", str(home / ".watchdog/diff-report/served"))
+    monkeypatch.setattr(console, "_read_token", lambda: "serve-show-token")
+    page = tmp_path / "r.html"
+    page.write_text("<p>시험</p>\n", encoding="utf-8")
+    port = _free_port()
+    try:
+        with LiveConsole() as lc:
+            env = _serve_env(home, port)
+            env.update(WATCHDOG_OPS=lc.base, WATCHDOG_TOKEN="serve-show-token")
+            r = subprocess.run(["bash", os.path.join(NEW, "serve"), str(page)], capture_output=True, text=True,
+                               env=env, cwd=str(tmp_path), timeout=60)
+        assert r.returncode == 0, r.stderr
+        lines = r.stdout.splitlines()
+        assert lines[-1].startswith("관제소: "), r.stdout
+        assert re.fullmatch(rf"관제소: {re.escape(config.OPS_SVC_BASE.rstrip('/'))}/show/[0-9a-f]{{32}}/r\.html",
+                            lines[-1]), lines[-1]
+        assert lines[-3].startswith("READY diff-report ") and lines[-2].startswith("URL:  "), r.stdout
+    finally:
+        _kill_servers(home)
+
+
+def test_serve_without_console_keeps_old_output(tmp_path):
+    """콘솔에 못 닿으면 `관제소:` 줄만 빠지고 종료 코드·`URL:` 줄은 지금 그대로다."""
+    home = tmp_path / "home"
+    home.mkdir()
+    page = tmp_path / "r.html"
+    page.write_text("<p>시험</p>\n", encoding="utf-8")
+    port = _free_port()
+    env = _serve_env(home, port)
+    env.update(WATCHDOG_OPS="https://127.0.0.1:1", WATCHDOG_TOKEN="x")
+    try:
+        r = subprocess.run(["bash", os.path.join(NEW, "serve"), str(page)], capture_output=True, text=True,
+                           env=env, cwd=str(tmp_path), timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert any(line.startswith("URL:") for line in r.stdout.splitlines()), r.stdout
+        assert "관제소:" not in r.stdout
+    finally:
+        _kill_servers(home)

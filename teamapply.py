@@ -241,6 +241,12 @@ def apply_person(conn, row):
                  (row["login"], row.get("name") or "", 1 if row.get("disabled") else 0, _now()))
 
 
+def delete_person(conn, row):
+    """서버가 사람을 지웠다(이슈 #20104 — 잘못 넣은 사람만 지운다) — 사본에서 그 아이디를 뺀다. 같은 아이디를 다시 넣으면
+    뒤의 `upsert` 가 되살린다. 처음부터 다시 받아도 순번대로 넣으니 끝 상태가 같다."""
+    conn.execute("DELETE FROM team_person WHERE login=? COLLATE NOCASE", (row["login"],))
+
+
 def apply_setting(conn, row):
     """팀 설정은 `team.srv.<키>` 로 넣는다 — 콘솔 키와 섞지 않는다."""
     now = _now()
@@ -477,7 +483,10 @@ def apply(conn, change, ctx):
     elif entity == "project":
         reconcile_project(conn, data)
     elif entity == "person":
-        apply_person(conn, data)
+        if op == "delete":
+            delete_person(conn, data)
+        else:
+            apply_person(conn, data)
     elif entity == "setting":
         apply_setting(conn, data)
 

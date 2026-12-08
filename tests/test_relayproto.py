@@ -642,3 +642,21 @@ def test_under_prefix_literal_cases():
     # 한 번만 푼다: `%252e%252e` 는 한 번 풀면 글자 `%2e%2e` 라 마디 검사를 통과한다(True).
     # 다시 풀어 `..` 로 읽는 일은 이 함수 밖 몫이고, 규약은 "정확히 한 번 푼다" 이다.
     assert relayproto.under_prefix(pre + "%252e%252e/x", pre)
+
+
+@pytest.mark.parametrize("path, pairs, want", [
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=43200")], "private, max-age=43200"),
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=0")], "private, max-age=0"),
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=43201")], "no-store"),          # 표 수명 밖
+    ("/show/k/a.css", [("Cache-Control", "public, max-age=60")], "no-store"),             # 공유 캐시
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=60"), ("Cache-Control", "private, max-age=60")], "no-store"),
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=60, public")], "no-store"),
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=-1")], "no-store"),
+    ("/show/k/a.css", [("Cache-Control", "private, max-age=٣")], "no-store"),             # 아랍 숫자
+    ("/show/k/a.css", [("Content-Type", "text/css")], "no-store"),                        # 머리 없음
+    ("/code/r/m/preview/a.css", [("Cache-Control", "private, max-age=60")], "no-store"),  # /show/ 밖
+])
+def test_show_private_cache_passes(path, pairs, want):
+    """`/show/` 의 콘솔 응답이 `private, max-age=<0~표 수명>` 한 줄을 냈을 때만 그대로 넘긴다(이슈 #20059 판 2)."""
+    got = relayproto.response_headers(pairs, path)
+    assert [v for k, v in got if k.lower() == "cache-control"] == [want]

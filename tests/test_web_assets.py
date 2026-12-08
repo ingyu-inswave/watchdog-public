@@ -108,6 +108,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
          "PINSORT_JS",          # 이슈 #20011 — 차례별 보기 고정 구획 정렬 손잡이(끌기 → /issues/pin-order)
          "SW_JS",               # 이슈 #2406 W1 — 서비스 워커(웹 푸시 받기·알림 탭), 콘솔이 고정 주소 `/sw.js` 로 낸다
+         "SHOWSHIM_JS",  # 이슈 #20059 판 2 — /show/ 대리 문서의 대역 스크립트(showproxy 가 인라인)
          )
 
 

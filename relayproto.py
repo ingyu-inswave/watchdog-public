@@ -422,14 +422,28 @@ def _nav_page(pairs):
             and vals("cache-control") == [NAV_CACHE] and vals("vary") == [NAV_VARY])
 
 
+_SHOW_CACHE_RE = re.compile(r"private, max-age=([0-9]{1,6})")
+
+
+def _show_private_cache(pairs, app_path):
+    """`/show/` 응답이 `Cache-Control: private, max-age=<0~TICKET_TTL_SEC>` 한 줄을 **글자 그대로** 냈나(이슈 #20059 판 2)."""
+    if not app_path.startswith("/show/"):
+        return False
+    vals = [v for k, v in pairs if k.lower() == "cache-control"]
+    m = len(vals) == 1 and _SHOW_CACHE_RE.fullmatch(vals[0])
+    return bool(m) and int(m.group(1)) <= TICKET_TTL_SEC
+
+
 def response_headers(pairs, app_path):
     """콘솔 응답 머리 → 브라우저로 넘길 머리. `/assets/` 밖은 `Cache-Control: no-store` 로 덮는다.
 
     예외 하나(이슈 #20060 판 2): 콘솔이 쪽 이동 화면 머리(`NAV_CACHE` + `NAV_VARY`)를 정확히 그 값으로 낸 HTML 은 그대로
     넘긴다 — 뒤로가기 캐시로 되살아나게. 덮던 까닭(같은 출처 다른 앱이 브라우저 캐시에서 콘솔 화면을 꺼내 읽기, 사외 길 설계
-    3.5)은 `Vary` 의 `Sec-Fetch-Mode`·`Sec-Fetch-Dest` 가 막는다(스크립트의 `fetch` 는 그 값을 꾸밀 수 없다)."""
+    3.5)은 `Vary` 의 `Sec-Fetch-Mode`·`Sec-Fetch-Dest` 가 막는다(스크립트의 `fetch` 는 그 값을 꾸밀 수 없다).
+    다른 하나(이슈 #20059 판 2): `/show/` 의 응답이 `private, max-age=<0~표 수명>` 한 줄이면 그대로 넘긴다 — 주인 브라우저만 쓰는
+    사설 캐시라 격리 자원이 매번 다시 오지 않게."""
     out = [[k, v] for k, v in pairs if k.lower() not in RESP_DROP]
-    if not app_path.startswith("/assets/") and not _nav_page(out):
+    if not app_path.startswith("/assets/") and not _nav_page(out) and not _show_private_cache(out, app_path):
         out = [p for p in out if p[0].lower() != "cache-control"] + [["Cache-Control", "no-store"]]
     return out
 

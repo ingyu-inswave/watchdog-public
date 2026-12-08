@@ -143,3 +143,19 @@ def test_accept_json_caller_gets_json_for_both(live):
     s413, h413, _ = _too_large(lc, path, accept)
     assert (s403, _ctype(h403)) == (403, "application/json")
     assert (s413, _ctype(h413)) == (413, "application/json")
+
+
+def test_show_post_cap_is_32mib_and_plain(relay_srv):
+    """`/show/` POST 는 32 MiB 상한·평문 오류다. 표로 온 사외 413 도 격리 머리(sandbox CSP)를 달아 글 없는 404 로 접히지
+    않는다(이슈 #20059 판 2)."""
+    import relayproto
+    import showroute
+    from helpers import relay_request
+    assert console.post_max_bytes("/show/k/x") == showroute.MAX_BODY == 32 * 1024 * 1024
+    assert console.post_resp_kind("/show/k/x") == "plain"
+    key = "0123456789abcdef" * 2
+    s, h, body = relay_request(relay_srv, "POST", f"/show/{key}/x",
+                               {relayproto.H_TICKET: "fedcba9876543210" * 2,
+                                "Content-Length": str(showroute.MAX_BODY + 1)}, origin="https://out.example")
+    assert s == 413 and _ctype(h) == "text/plain" and body
+    assert h["content-security-policy"].startswith("sandbox")

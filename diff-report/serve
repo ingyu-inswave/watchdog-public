@@ -133,3 +133,11 @@ fi
 
 echo "READY diff-report $ROOT $PORT"
 echo "URL:  http://$HOST:$PORT/$NAME"
+
+# 같은 리포트를 관제소 주소로도 등록한다(이슈 #20059 판 2) — 사외에서도 열리는 `/show/` 주소. 콘솔이 없거나 토큰이 없거나
+# 거절되면(rc≠0) 이 줄만 빠지고 위 출력과 종료 코드는 그대로다.
+SHOW_BIN="$(dirname "$(readlink -f "$0")")/../bin/show"
+if [ -f "$SHOW_BIN" ]; then
+    SHOW_URL="$(python3 "$SHOW_BIN" "$ROOT/$NAME" --title "$NAME" 2>/dev/null)" && [ -n "$SHOW_URL" ] \
+        && echo "관제소: $SHOW_URL" || true
+fi

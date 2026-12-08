@@ -77,6 +77,18 @@ def test_place_root_symlink_is_followed_once(tmp_path, monkeypatch):
     assert fileview.resolve("p", "x.txt") == (200, os.path.join(str(real), "x.txt"))
 
 
+def test_resolve_under_blocks_escape(place, tmp_path):
+    """임의 뿌리 판(`resolve_under`, 이슈 #20059 판 2 — `/show/` 가 쓴다)도 같은 세 겹이다."""
+    (place / "sub" / "a.env").write_text("SECRET=1\n", encoding="utf-8")
+    root = str(place)
+    assert fileview.resolve_under(root, ["..", "outside", "secret.txt"])[0] == 403
+    assert fileview.resolve_under(root, ["dir-out", "secret.txt"]) == (403, None)
+    assert fileview.resolve_under(root, ["link-in.txt"]) == (403, None)
+    assert fileview.resolve_under(root, ["sub", "a.env"]) == (404, None)
+    assert fileview.resolve_under(root, []) == (404, None)
+    assert fileview.resolve_under(root, ["sub", "a.py"]) == (200, os.path.join(os.path.realpath(root), "sub", "a.py"))
+
+
 # ── 404: 모르는 자리·없는 것·팀 모드 ─────────────────────────────────────────
 
 def test_unknown_place_404(place):

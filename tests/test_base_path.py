@@ -385,6 +385,7 @@ ADDR_EXPR_OK = {
     ("href", "path_url"),                                                 # ui._esc_paths — `path_href` 가 접두까지 붙여 돌려준 경로 주소(이슈 #1638)
     ("href", "html.escape(g['key'])"),                                    # 리포트 묶음 안 상대 주소 — 묶음 속 정적 한 장(콘솔 화면이 아니라 접두를 붙이면 깨진다, 이슈 #1556)
     ("src", "src"),                                                       # 같은 묶음 안 상대 주소(이미지)
+    ("href", "offsite_abs"),                                              # 사내 망 전용 링크 안내의 원래 주소(바깥 절대 주소, 이슈 #20105)
 }
 _DATA_ADDR_NAME = re.compile(r"url|href|frag|link", re.I)             # data-* 칸의 값 식 이름이 주소처럼 읽히면 접두를 요구한다
 

@@ -924,6 +924,23 @@ CREATE TABLE IF NOT EXISTS session_ctl (
   detail TEXT NOT NULL DEFAULT '',
   updated TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_session_ctl_sid ON session_ctl(sid);
+-- show: 세션이 관제소 주소로 보여 줄 것의 등록부(이슈 #20059 판 2, `showreg`). key 는 임의 128비트 16진 32자,
+--   kind folder|file|port, target 은 폴더·파일이면 실제 경로·주소면 `scheme://host:port`(같은 대상은 한 행), workdir 는
+--   주소를 쥔 프로세스의 작업 폴더(폴더·파일은 빈 값). issue 는 이슈 번호를 적어 두기만 한다 — 칸 이름에 `_id` 를 안 쓰는
+--   것은 팀 올리기의 번호 바꿔 달기를 따라가지 않아서다. 30일 동안 안 연 행(`last_opened`, 없으면 `created`)은 지운다.
+--   시각은 `_now()` 꼴(로컬). pid 는 포트 행의 관제소가 아니라고 잰 리슨 pid — 바뀌면 `showreg.check_live` 가 다시 묻는다
+--   (판 2 Task 11, 옛 DB 는 _MIGRATE_COLS 가 끝에 붙인다).
+CREATE TABLE IF NOT EXISTS show (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL UNIQUE,
+  workdir TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  issue INTEGER,
+  session TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL,
+  last_opened TEXT NOT NULL DEFAULT '',
+  pid INTEGER NOT NULL DEFAULT 0);
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.
@@ -965,6 +982,10 @@ BEGIN INSERT INTO search_journal(tbl, rid) VALUES ('project', OLD.id); END;
 
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
+    # 사본 콘솔 거르기(이슈 #20059 판 2 Task 11) — 등록 때 잰 리슨 pid. 판 2 의 앞 회차 DB 에는 없다.
+    "show": (
+        ("pid", "INTEGER NOT NULL DEFAULT 0"),
+    ),
     # 「머지 안 받음」(이슈 #1165 A6) — 전환 뒤 개인 콘솔의 `edge` 등록이 머지 요청을 팀 콘솔로 돌려보낸다.
     "repo": (
         ("merge_redirect", "TEXT NOT NULL DEFAULT ''"),

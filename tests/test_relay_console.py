@@ -567,6 +567,24 @@ def test_relay_ticket_only_on_relay_and_only_well_formed():
     assert tlsserve.relay_ticket(object()) == ""
 
 
+class _FakeViewer(_FakeHandler):
+    def __init__(self, addr, viewer=None):
+        super().__init__(addr)
+        if viewer is not None:
+            self.headers[relayproto.H_VIEWER] = viewer
+
+
+def test_relay_viewer_only_on_relay_and_only_well_formed():
+    """보는 사람(`X-Watchdog-Relay-Viewer`, 이슈 #20059 판 2)도 표와 같은 꼴 — 중계 요청에서만, 꼴이 맞을 때만."""
+    relay = tlsserve.RelayAddr(3, RELAY_PREFIX, ORIGIN)
+    assert tlsserve.relay_viewer(_FakeViewer(relay, TICKET)) == TICKET
+    assert tlsserve.relay_viewer(_FakeViewer(relay)) == ""
+    for bad in ("0123", TICKET.upper(), TICKET + "0", TICKET + "\n", "../" + TICKET[3:], ""):
+        assert tlsserve.relay_viewer(_FakeViewer(relay, bad)) == "", bad
+    assert tlsserve.relay_viewer(_FakeViewer(("192.0.2.5", 5000), TICKET)) == ""
+    assert tlsserve.relay_viewer(object()) == ""
+
+
 def test_request_ticket_set_and_cleared_with_the_prefix():
     try:
         config.set_request_base(RELAY_PREFIX, ORIGIN, TICKET)

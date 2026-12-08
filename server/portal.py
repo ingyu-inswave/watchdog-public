@@ -8,7 +8,7 @@
 | 팀 레포 `/repos` | 목록, 더하기(키·이름표·GitHub `owner/name`·base·묶을 팀 프로젝트), 켜고 끄기 | `repo` `upsert` |
 | 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
-| 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 끄고 켜기, 관리자 정하고 내리기(마지막 사람·마지막 관리자 보호) | `person` `upsert` |
+| 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
 | 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
@@ -51,7 +51,7 @@ SCREENS = (
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
     ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 사외 길 스위치"),
-    ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 끄고 켜기, 관리자 정하기"),
+    ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
 )
 
@@ -114,6 +114,7 @@ h1{font-size:20px;margin:0 0 10px}h2{font-size:16px;margin:0 0 8px}.meta{color:v
 .pill.bad{color:var(--bad);background:var(--badbg)}
 form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:6px 0}
 form.stack{display:grid;gap:8px;margin:6px 0}
+.acts{display:flex;flex-wrap:wrap;gap:0 12px;align-items:flex-end}.acts>a.btn{margin:6px 0}
 .field{display:flex;flex-direction:column;gap:2px;min-width:0}.flabel{font-size:12px;color:var(--muted)}
 input,select,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;
 padding:4px 8px;max-width:100%}textarea{width:100%;min-height:80px}
@@ -516,9 +517,16 @@ def render_people(conn, sess, req, error):
         if p["admin"] or people_srv.can_be_named(p):
             grant = form("/people/admin", sess, hidden("id", p["id"]) + hidden("on", "0" if p["admin"] else "1")
                          + f'<button type="submit">{"관리자에서 내리기" if p["admin"] else "관리자로 정하기"}</button>')
+        rename = form("/people/rename", sess, hidden("id", p["id"])
+                      + f'<input type="text" name="name" value="{esc(p["name"])}" maxlength="{people_srv.NAME_MAX}"'
+                      f' aria-label="{esc(p["login"])} 이름">'
+                      + '<button type="submit">이름 고치기</button>')
+        drop = "" if me else form("/people/delete/ask", sess, hidden("id", p["id"])
+                                  + '<button type="submit">지우기</button>')
         rows.append(f'<div class="row"><b>{esc(p["login"])}</b>{esc(me)} {esc(p["name"])}{on}{role}'
                     f'<p class="meta">넣은 때 {esc(p["created"])} · 마지막 로그인 {esc(last)}'
-                    f' · 콘솔 판 {_console_cell(conn, p["id"], minimum)}</p>{grant}{toggle}</div>')
+                    f' · 콘솔 판 {_console_cell(conn, p["id"], minimum)}</p>'
+                    f'<div class="acts">{rename}{grant}{toggle}{drop}</div></div>')
     add = form("/people/add", sess,
                field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
                + field("이름(선택)", '<input type="text" name="name">')
@@ -529,11 +537,13 @@ def render_people(conn, sess, req, error):
             "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「내 연결 토큰」만 보인다.")
     return (f'<div class="card"><h1>사람</h1>'
             '<p class="meta">끈 사람은 포털에 못 들어오고 그 사람의 연결 토큰도 곧바로 닫힌다. '
-            '켜진 사람이 하나뿐이면 끌 수 없다.</p>'
+            '켜진 사람이 하나뿐이면 끌 수 없다. 지우기는 잘못 넣은 사람만 된다 — 한 번도 로그인하지 않았고 '
+            '연결 토큰도 기록도 없는 사람이다. 기록이 붙은 사람은 끈다.</p>'
             f'<p class="meta">{rule}</p>'
             f'{error_card(error)}{"".join(rows)}</div>'
             f'<div class="card"><h2>넣기</h2>{add}'
-            '<p class="meta">숫자 GitHub id 는 그 사람의 첫 로그인이 묶는다.</p></div>'), "사람"
+            '<p class="meta">숫자 GitHub id 는 그 사람의 첫 로그인이 묶는다. 아이디를 잘못 넣었으면 그 사람을 지우고 '
+            '다시 넣는다.</p></div>'), "사람"
 
 
 def _person_journal(conn, sess, fields):
@@ -555,11 +565,8 @@ def person_add(conn, sess, form_):
 
 
 def person_toggle(conn, sess, form_):
-    raw = first(form_, "id")
-    if not raw.isdecimal():
-        raise Refused(400, "사람 번호가 아니다")
     try:
-        people_srv.set_disabled(conn, int(raw), first(form_, "off") == "1",
+        people_srv.set_disabled(conn, _person_id(form_), first(form_, "off") == "1",
                                 also=_person_journal(conn, sess, ["disabled"]))
     except (people_srv.LastPersonError, people.LastAdminError) as e:
         raise Refused(409, str(e)) from None
@@ -580,6 +587,68 @@ def person_admin(conn, sess, form_):
         raise Refused(404, str(e)) from None
     if not people_srv.can_admin(conn, sess.user_id):      # 나를 내렸다 — 사람 화면은 이제 403 이라 첫 화면으로
         return redirect(ADMIN_HOME)
+    return None
+
+
+def _person_id(form_):
+    raw = first(form_, "id")
+    if not raw.isdecimal():
+        raise Refused(400, "사람 번호가 아니다")
+    return int(raw)
+
+
+def person_rename(conn, sess, form_):
+    try:
+        people_srv.rename(conn, _person_id(form_), first(form_, "name"),
+                          also=_person_journal(conn, sess, ["name"]))
+    except people_srv.NotFound as e:
+        raise Refused(404, str(e)) from None
+    except ValueError as e:
+        raise Refused(400, str(e)) from None
+    return None
+
+
+def person_delete_ask(conn, sess, form_):
+    """「지우기」를 눌렀다 — 쓰지 않고 확인 화면만 낸다(사외 길 허용과 같은 꼴). 지울 수 없는 사람이면 까닭과 「끄기」를 낸다."""
+    uid = _person_id(form_)
+    p = people_srv.get(conn, uid)
+    if p is None:
+        raise Refused(404, f"사람이 없다: {uid}")
+    who = f'<b>{esc(p["login"])}</b> {esc(p["name"])}'
+    back = f'<a class="btn sm" href="{esc(href("/people"))}">사람으로 돌아가기</a>'
+    reasons = ["나 자신이다"] if uid == sess.user_id else people_srv.delete_blockers(conn, uid)
+    if reasons:
+        off = "" if p["disabled"] or uid == sess.user_id else form("/people/toggle", sess, hidden("id", uid) + hidden("off", "1")
+                                            + '<button type="submit" class="primary">대신 끄기</button>')
+        body = ('<div class="card"><h1>지울 수 없다</h1>'
+                f'<p>{who} 은(는) 기록이 붙어 지우지 않는다.</p>'
+                '<ul>' + "".join(f"<li>{esc(r)}</li>" for r in reasons) + '</ul>'
+                '<p class="meta">지우면 일지와 이슈에 남은 아이디가 아무도 아닌 이름이 된다. 더 쓰지 않을 사람이면 끈다 — '
+                '끈 사람은 포털에 못 들어오고 연결 토큰도 닫힌다.</p>'
+                f'<div class="acts">{off}{back}</div></div>')
+        return html_response(200, page(conn, "지울 수 없다", body, sess=sess, active="/people"))
+    body = ('<div class="card"><h1>사람 지우기</h1>'
+            f'<p>{who} 을(를) 사람 목록에서 지운다.</p>'
+            '<p class="meta">한 번도 로그인하지 않았고 연결 토큰도 기록도 없는 사람이다. 지우면 되돌릴 수 없고, '
+            '콘솔들의 사람 목록에서도 빠진다. 같은 아이디는 다시 넣을 수 있다.</p>'
+            + form("/people/delete", sess, hidden("id", uid)
+                   + '<button type="submit" class="primary">지우기</button>'
+                   + f'<a class="btn sm" href="{esc(href("/people"))}">취소</a>')
+            + '</div>')
+    return html_response(200, page(conn, "사람 지우기", body, sess=sess, active="/people"))
+
+
+def person_delete(conn, sess, form_):
+    def also(c, row):           # 콘솔은 이 행을 받아 사람 사본에서 지운다. 옛 콘솔은 `delete` 를 모르고 upsert 로
+        # 넣으므로 `disabled` 를 1 로 싣는다 — 옛 콘솔에는 꺼진 사람으로 남을 뿐 켜진 사람으로 되살아나지 않는다.
+        _journal(c, sess).add("person", "delete", row["login"], fields=["login"],
+                              data={"login": row["login"], "name": row["name"], "disabled": 1})
+    try:
+        people_srv.delete(conn, _person_id(form_), me=sess.user_id, also=also)
+    except people_srv.NotFound as e:
+        raise Refused(404, str(e)) from None
+    except (people_srv.SelfError, people_srv.InUseError, people_srv.LastPersonError, people.LastAdminError) as e:
+        raise Refused(409, str(e)) from None
     return None
 
 
@@ -788,7 +857,8 @@ def routes():
         *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
         *pair("/settings", render_settings, (("", setting_save),)),
         *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle),
-                                          ("/admin", person_admin))),
+                                          ("/admin", person_admin), ("/rename", person_rename),
+                                          ("/delete/ask", person_delete_ask), ("/delete", person_delete))),
         *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke),
                                          ("/relay/ask", relay_ask), ("/relay/grant", relay_grant),
                                          ("/relay/revoke", relay_revoke))),

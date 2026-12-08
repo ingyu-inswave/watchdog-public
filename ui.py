@@ -408,6 +408,10 @@ BLOB_JS = _web("blob.js")
 # 실어 나르는 전역 층에 올리면 이 문자열이 온 사이트 HTML 에 그대로 박힌다.
 SCREENPREV_JS = _web("screenprev.js")
 
+# `/show/` 대리 문서의 대역 스크립트(이슈 #20059 판 2, 설계 4.6) — 격리 문서가 못 쓰는 쿠키·저장소를 흉내 내고 절대 주소를
+# 표가 든 앞부분으로 바꾼다. `showproxy.inject_shim` 이 HTML 문서의 `<head>` 첫 자리에 인라인으로 넣는다(셸 번들에 올리지 않는다).
+SHOWSHIM_JS = _web("showshim.js")
+
 # 제자리 diff 펼침 — blame 의 커밋 띠(`.bl`, 이슈 #380)와 기록·문자열 기록 목록의
 # 「이 커밋 diff」(`.cdiff`, 이슈 #717)가 같은 계약을 쓴다. 매다는 자리만 다르다:
 # blame 은 코드 줄(`.l`) 아래, 목록은 행(`.row`) 아래. 그래서 선택자를 요소 이름이
