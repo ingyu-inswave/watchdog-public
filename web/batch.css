@@ -1,0 +1,157 @@
+/* 배치 화면(`/batch`, 이슈 #2310 판 2) — `batch.render_page` 가 그 화면에만 인라인으로 싣는다. 꼴은 시안
+   `specs/2026-12-03-console-all-screens-mockups/C`(판단 4·5·7·8·16)이고 색은 셸 토큰만, 글자는 16·14·12 와 400·600 만 쓴다.
+   펼친 칸 `.bt-x` 안의 규칙은 타일(`.bt`)에 기대지 않는다 — 폰 시트가 `.bt-x` 를 통째로 복제해 타일 밖에 세운다.
+   상태는 아이콘 + 색 + 낱말이고 알약·테두리 틀이 없다. 타일 격자(`.tilegrid`)의 바탕 꼴은 셸에 있다(다른 화면도 쓴다). */
+
+/* 켜짐·꺼짐으로 두 벌 그린 글 — `.off` 가 조상 어디에 있든 하나만 보인다 */
+.w-off,.off .w-on{display:none}
+.off .w-off{display:inline}
+
+/* 건강 한 줄(판단 4) — 화면에서 맨 먼저 읽는 글 */
+.bt-health,.bt-note{display:flex;align-items:flex-start;gap:8px;margin:0 0 12px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);
+  border-radius:8px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.bt-health b,.bt-note b{font-weight:600}
+.bt-health small{font-size:12px;color:var(--muted)}
+.bt-health>.msr,.bt-note>.msr{flex:none;font-size:20px;line-height:21px;color:var(--muted)}
+.bt-health.ok>.msr,.bt-note.ok>.msr{color:var(--ok)}
+.bt-health.bad>.msr,.bt-health.bad b{color:var(--danger)}
+
+/* 절 — 머리(이름·수·오른쪽 글), 격자, 접힌 나머지 */
+.bt-sec{margin:16px 0}
+.bt-sh{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px;margin:0 0 8px;line-height:1.5;font-variant-numeric:tabular-nums}
+.bt-sh h2{margin:0;font-size:14px;font-weight:600}
+.bt-n,.bt-r{font-size:12px;color:var(--muted)}
+.bt-r{margin-left:auto}
+.bt-sec .tilegrid{gap:8px;margin:0;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));grid-auto-flow:row dense}
+@media (min-width:900px){.bt-sec .tilegrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* 펼친 타일은 격자 한 줄을 다 쓰고, 그 앞에 남은 빈 칸은 뒤 타일이 채운다(위 `dense`). 화면 순서는 바뀌어도 키 순서는 문서 순서
+   그대로다 — 펼친 타일이 포커스를 쥐고 있어 눈이 그 타일을 따라간다(#1078). */
+.bt:has(>details[open]){grid-column:1/-1}
+.bt-more{margin-top:8px}
+.bt-more>summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;
+  background:var(--surface);color:var(--muted);font-size:14px;line-height:1.5;list-style:none;cursor:pointer;font-variant-numeric:tabular-nums}
+.bt-more>summary>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-more>summary>.msr{flex:none;font-size:20px;transition:transform var(--t-med) var(--ease-std)}
+.bt-more[open]>summary>.msr{transform:rotate(180deg)}
+.bt-more[open]>.tilegrid{margin-top:8px}
+@media (prefers-reduced-motion:reduce){.bt-more>summary>.msr{transition:none}}
+
+/* 타일 머리 — 통째로 누르는 자리 하나, 64px 두 줄. 단추·폼·링크는 펼친 칸에만 있다 */
+.bt{padding:0;border-radius:8px;box-shadow:none}
+.bt>details>summary{display:flex;align-items:center;gap:12px;min-height:62px;padding:8px 12px;border-radius:7px;list-style:none;cursor:pointer;
+  -webkit-user-select:none;user-select:none}
+.bt>details>summary::-webkit-details-marker,.bt-more>summary::-webkit-details-marker,.bt-edit>summary::-webkit-details-marker{display:none}
+.bt>details[open]>summary{background:var(--sel-bg);border-radius:7px 7px 0 0}
+@media (hover:hover){.bt>details:not([open])>summary:hover,.bt-more>summary:hover{background:var(--surface-2)}}
+.bt>details>summary:focus-visible,.bt-more>summary:focus-visible,.bt-b:focus-visible,.bt-sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bt-ic{flex:none;line-height:0}
+.bt-ic .msr{font-size:20px;vertical-align:0}
+.bt-txt{flex:1;min-width:0;display:block}
+.bt-name,.bt-tail{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
+.bt-name{font-size:14px;font-weight:600}
+.bt-tail{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.bt>details[open]>summary .bt-name{font-size:16px}
+.bt>details[open]>summary .bt-tail{white-space:normal}
+.bt-warn{color:var(--warn)}
+.st-fail .bt-ic,.st-fail .bt-st,.st-miss .bt-ic,.st-miss .bt-st{color:var(--danger)}
+.st-recovered .bt-ic,.st-recovered .bt-st{color:var(--warn)}
+.bt-ic .w-on,.bt-st .w-on{color:var(--ok)}
+.bt-ic .w-off,.bt-st .w-off{color:var(--muted)}
+
+/* 펼친 칸 — 왼쪽 값, 오른쪽 스위치와 단추, 그 아래 지난 실행. 좁으면 한 줄로 쌓는다 */
+.bt-x{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 12px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.bt-x form{margin:0}
+.bt-x b{font-weight:600}
+.bt-vals{margin:0;font-variant-numeric:tabular-nums}
+.bt-vals>div{display:flex;gap:12px;padding:2px 0}
+.bt-vals dt{flex:none;width:72px;font-size:12px;line-height:21px;color:var(--muted)}
+.bt-vals dd{flex:1;min-width:0;margin:0}
+.bt-d{font-size:12px;line-height:18px;color:var(--muted)}
+.bt-vals .bt-d{display:block;margin-top:2px;white-space:pre-line}
+.bt-hist h3{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--muted)}
+.bt-none{margin:0;font-size:12px;color:var(--muted)}
+.bt-runs{list-style:none;margin:0;padding:0;border-bottom:1px solid var(--border)}
+.bt-runs li{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;padding:6px 0;border-top:1px solid var(--border);font-size:12px;line-height:18px}
+.bt-runs time{color:var(--muted);font-variant-numeric:tabular-nums}
+.bt-runs .msr{align-self:flex-start;font-size:18px;color:var(--muted)}
+.bt-runs .ok>.msr{color:var(--ok)}
+.bt-runs .bad>.msr,.bt-runs .bad>b{color:var(--danger)}
+.bt-runs .bt-d{flex:1 1 240px;min-width:0}
+.bt-runs .bt-d>summary{display:block;min-height:0;list-style:none;cursor:pointer}
+.bt-runs .bt-d>summary::-webkit-details-marker{display:none}
+.bt-runs .bt-d>summary>i{font-style:normal;color:var(--accent)}
+.bt-runs .bt-d:not([open])>summary>i,.bt-runs .bt-d[open]>summary>span{display:none}
+
+/* 스위치 — 줄 전체가 누르는 자리다. 켜짐은 자리(손잡이)와 색 둘로 보인다 */
+.bt-sw{display:flex;align-items:center;gap:12px;min-height:40px;margin:0;padding:4px 8px 4px 0;border:0;border-radius:8px;background:none;color:var(--text);
+  font-family:inherit;font-size:14px;line-height:1.5;text-align:left;cursor:pointer}
+.bt-knob{flex:none;position:relative;width:44px;height:24px;border-radius:12px;background:var(--control-border);transition:background var(--t-med) var(--ease-std)}
+.bt-knob::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--surface);
+  transition:transform var(--t-med) var(--ease-std)}
+.bt-sw[aria-checked=true] .bt-knob{background:var(--accent)}
+.bt-sw[aria-checked=true] .bt-knob::after{transform:translateX(20px)}
+@media (prefers-reduced-motion:reduce){.bt-knob,.bt-knob::after{transition:none}}
+
+/* 단추 둘 — 「지금 실행」은 폭이 정해져 있어 편집을 펴도 둘 다 제자리에 있고, 편집 칸은 그 폭만큼 왼쪽으로 나와 폭을 다 쓴다 */
+.bt-btns{display:flex;align-items:flex-start;gap:8px;margin-top:8px}
+.bt-run{flex:none;width:112px}
+.bt-edit{flex:1;min-width:0}
+.bt-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;margin:0;padding:4px 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:14px;font-weight:600;line-height:1.5;list-style:none;cursor:pointer;
+  white-space:nowrap}
+.bt-b .msr{font-size:20px}
+.bt-pri{width:100%;padding:4px 0;border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.bt-edit[open]>.bt-b{background:var(--sel-bg)}
+@media (hover:hover){.bt-b:not(.bt-pri):hover{background:var(--surface-2)}}
+
+/* 편집 칸 — 폼 속(요일·시각·삭제 줄, 세션 옵션)은 종전 부품 그대로다. 일정 한 행은 폭이 되면 한 줄에 모은다 */
+.bt-form{margin:8px 0 0 -120px}
+.bt-form .btn,.bt-form label,.bt-form .fold-inline>summary{font-size:14px;font-weight:400}
+.bt-form .btn{font-weight:600}
+.bt-form .flabel,.bt-form .row-detail{font-size:12px}
+.bt-form .row{padding-left:0;padding-right:0}
+.bt-form select{padding-right:32px}      /* 펼침 화살표 자리 — 셸의 마우스 창 규칙(`padding:5px 9px`)이 지운다. 폭이 글자에 맞는 칸이라 끝 글자와 겹친다 */
+.bt-form .row:focus-within{outline:0}      /* 목록 행의 자리 표시다 — 여기서는 좌우 여백이 없어 칸을 가로지르고, 포커스는 칸마다 제 테두리로 보인다 */
+@media (min-width:701px){
+  .bt-form .row-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+  .bt-form .row-main>select,.bt-form .row-main>input[type=time]{width:auto;min-width:9em;flex:none}
+  .bt-form .row-main>details,.bt-form .row-main>.row-detail,.bt-form .row-main>.flabel{flex-basis:100%}
+  .bt-form .btns{justify-content:flex-start}
+}
+@media (min-width:900px){
+  .bt-x{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 24px;padding:16px}
+  .bt-hist{grid-column:1/-1}
+}
+
+/* 폰(터치)은 격자가 아니라 이어진 행이다 — 화면 끝까지 가는 흰 바탕에 행 사이 선, 누르는 자리 44px 이상 */
+@media (max-width:1179px) and (pointer:coarse){
+  .bt-health{margin:0 -10px 12px;padding:12px 16px;border-width:1px 0;border-radius:0}
+  .bt-sec{margin:16px -10px}
+  .bt-sh{padding:0 16px}
+  .bt-sec .tilegrid,.bt-more[open]>.tilegrid{display:block;margin:0;background:var(--surface);border-top:1px solid var(--border)}
+  .bt-sec>.tilegrid:last-child,.bt-more{border-bottom:1px solid var(--border)}
+  .bt{border:0;border-radius:0;background:none}
+  .bt:not([hidden])~.bt::before{content:"";display:block;margin-left:48px;border-top:1px solid var(--border)}
+  .bt>details>summary,.bt>details[open]>summary{min-height:64px;padding:8px 16px;border-radius:0}
+  .bt>details>summary:focus-visible,.bt-more>summary:focus-visible{outline-offset:-2px}
+  .bt-more{margin:0}
+  .bt-more>summary{min-height:48px;padding:4px 16px;border-width:1px 0 0;border-radius:0}
+  .bt-names{display:none}
+  .bt-x{padding:16px}
+  .bt-sw{width:100%;min-height:56px}
+  .bt-b{min-height:44px}
+  .bt-runs .bt-d>summary{min-height:44px}
+  /* 상세 시트(web/swipe.js `detail`) — 이름 16px, 상태 한 줄, 펼친 칸의 복제. 좌우 여백은 시트 몸이 준다 */
+  .sheet .sd-head .sd-t{font-size:16px}
+  .sheet .sd-body .sd-m{font-size:12px;line-height:20px;font-variant-numeric:tabular-nums}
+  .sheet .sd-m .bt-ic{margin-right:4px}
+  .sheet .sd-m .bt-ic .msr{vertical-align:top}
+  .sheet .sd-body .bt-x{margin:0;padding:8px 0 16px;color:var(--text);font-size:14px}
+  .sheet .bt-form :is(.btn,select,input[type=time],.fold-inline>summary){min-height:44px}
+  .sheet .bt-form label{display:inline-flex !important;align-items:center;gap:8px;min-height:44px;margin:0 12px 0 0}
+  /* 알림은 시트 밑에 깔린다(50 대 70) — 열린 시트 바로 위에 세워 시트 속 단추를 안 가린다. 시트를 끝까지 올렸으면 시트 바닥에 선다 */
+  .sheet.on~.nx-toast{z-index:71}
+  .toast.nx-toast{word-break:keep-all}
+  .toast.nx-toast button{min-height:44px;padding:0 8px}
+  .sheet.sdet.on:not(.full)~.nx-toast{bottom:calc(58dvh + 8px)}
+}

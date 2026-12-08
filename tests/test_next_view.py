@@ -303,9 +303,9 @@ def test_detail_page_shows_line_instead_of_decision_pill(conn):
     tracker.add_decision(conn, a, title="고를 것", body="b")
     code, h = issues.render_issue_detail("T", a)
     assert code == 200 and 'class="nx-line dg-tk"' in h and "결정 1건이 답을 기다린다" in h and "「고를 것」" in h
-    head = h[h.index('class="card id-head"'):h.index('class="id-sub"') + 400]
+    head = h[h.index('class="card id-head"'):h.index('<div class="id-grid">')]
     assert "결정 1</span>" not in head
-    assert h.index('class="nx-line') < h.index('class="id-sub"')
+    assert head.index('class="id-tail"') < head.index('class="nx-line')
 
 
 def _failed_req(c, iid, branch="b1327"):
@@ -324,8 +324,8 @@ def test_detail_page_has_one_retry_form_for_a_failed_merge(conn):
     rid = _failed_req(conn, a)
     code, h = issues.render_issue_detail("T", a)
     assert code == 200 and h.count(f'action="/merge/{rid}/retry"') == 1
-    line = h[h.index('class="nx-line'):]
-    line = line[:line.index('<details class="lfold"')]
+    line = h[h.index('class="nx-line'):h.index(f'data-mpk="head:{a}"')]         # 줄부터 머지 띠까지 — 접이는 ⋯ 안이다(#2309)
+    assert "lfold" not in line
     assert "머지 실패 · " in line and "아래 머지 띠에서 게이트 로그·재시도" in line and f"큐 {rid}" in line
     assert "/merge/" not in line and "<form" not in line
     assert h.index('class="nx-line') < h.index(f'data-mpk="head:{a}"')
@@ -389,7 +389,7 @@ def test_detail_get_records_view_after_drawing_line(lc, conn):
     assert code == 200 and "리포트 열기" in body                           # 착지한 그 화면에는 선다(B5)
     assert _seen(a) is not None
     code, body = lc.get(f"/issues/{a}")
-    assert "리포트 열기" not in body[body.index('class="card id-head"'):body.index('class="id-sub"')]
+    assert "리포트 열기" not in body[body.index('class="card id-head"'):body.index('<div class="id-grid">')]
 
 
 def test_token_header_and_headless_and_fragments_do_not_count(lc, conn):
@@ -489,7 +489,7 @@ def _live(conn, alive, iid, *, status="idle", mins=12, sid=SID_A, pid=4242, add_
 
 
 def _head(conn, iid, **kw):
-    line, fold = nv.render_head_for(conn, iid, token="T", **kw)
+    line, fold, _out = nv.render_head_for(conn, iid, token="T", **kw)
     return line, fold
 
 
@@ -866,7 +866,7 @@ def test_ask_branch_keeps_its_main_action_and_the_fold_stops_a_resting_session(c
 
 
 def test_detail_page_places_the_fold_outside_the_line_and_names_rounds(conn, alive):
-    """접이는 `nx-line` 밖, 머리 카드 안, 줄 바로 다음(조각 다시 받기가 줄을 통째 바꾼다). 세션 칸: 「N회차 · 」 이름,
+    """쉬는 세션이 있으면 접이는 `nx-line` 밖, 머리 카드 안, 줄 바로 다음(조각 다시 받기가 줄을 통째 바꾼다). 세션 칸: 「N회차 · 」 이름,
     산 세션 알약은 등록부 말(결정 21). 작성칸에는 발사 폼이 없고, 세션이 있으면 그 위에 대화 면 줄(이슈 #2245 — 「산 세션이
     없다」 안내는 대화 면 바닥 칸 잠금이 맡는다)."""
     a = tracker.create(conn, "상세", size="M")
@@ -876,7 +876,7 @@ def test_detail_page_places_the_fold_outside_the_line_and_names_rounds(conn, ali
     _live(conn, alive, a, status="idle", mins=5)
     code, h = issues.render_issue_detail("T", a)
     assert code == 200
-    head = h[h.index('class="card id-head"'):h.index('class="id-sub"')]
+    head = h[h.index('class="card id-head"'):h.index('<div class="id-grid">')]
     ls, fs = head.index('<div class="nx-line'), head.index('<details class="lfold"')
     line = head[ls:fs]
     assert ls < fs and "lfold" not in line and line.endswith("</div></div>")

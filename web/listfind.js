@@ -1,7 +1,9 @@
 /* 목록 화면의 거르기 엔진(이슈 #20007 판 4) — 배치·회의록·알림이 공용 모듈(web/filterbox.js `window.wdFilter`) 뒤에 인라인으로
    싣는다. 목록 뿌리를 적은 칸(`[data-wd-filter][data-wd-lst]`)마다 그 뿌리의 data 속성에 맞는 엔진을 한 번 붙인다.
-   - `[data-wd-tiles]`(배치) — 기본 엔진에 ① 보이는 첫 타일만 `tabindex=0`(숨은 타일이 쥐고 있으면 Tab 이 격자에 못 들어간다)
-     ② Enter 는 맨 위 타일의 편집 접이를 열고 타일에 포커스를 준다(타일에서 Enter 를 누른 것과 같다, keys.js `enter`).
+   - `[data-wd-tiles]`(배치) — 기본 엔진에 ① 거르는 동안 맞는 타일이 든 접이(`details.bt-more`)를 펴고, 맞는 타일이 없는 접이와
+     절(`[data-bt-sec]`)을 숨긴다. 글을 지우면 접이는 거르기 전대로 돌아간다(이슈 #2310) ② 보이는 첫 타일만 `tabindex=0`(숨은
+     타일이 쥐고 있으면 Tab 이 격자에 못 들어간다) ③ Enter 는 맨 위 타일을 펼치고 타일에 포커스를 준다(타일에서 Enter 를 누른
+     것과 같다, keys.js `enter`). 머리를 눌러서 펼치므로 폰에서는 그 누름을 받는 화면 스크립트(`ui.BATCH_JS`)가 시트를 연다.
    - `[data-wd-nlist]`(알림) — 나눠 싣는 목록(`paged`). 지금 주소의 `q` 만 바꿔 조각(`frag=list`)을 받아 뿌리 안쪽을 간다.
      친 글과 목록이 안 맞은 동안 「더 보기」(`[data-wd-nmore]`)를 숨기고(옛 글의 다음 쪽이다), 글이 있으면 「모두 읽음」
      (`[data-wd-readall]`)에 대상 수(`data-n`)를 박는다 — 그 동작은 거른 것만이 아니라 전부를 읽음으로 바꾼다.
@@ -13,22 +15,40 @@
   var FAIL = '거른 목록을 받지 못했다 — 글을 고치면 다시 받는다';
 
   function tiles(inp, root){
-    var eng = F.basic(inp), apply = eng.apply;
-    function first(){
-      var ts = root.querySelectorAll('[data-title]');
-      for (var i = 0; i < ts.length; i++) if (!ts[i].hidden) return ts[i];
+    var eng = F.basic(inp), apply = eng.apply, was = null;         /* was: 거르기 전 접이들의 열림(거르는 동안만) */
+    function each(box, sel, f){ Array.prototype.forEach.call(box.querySelectorAll(sel), f); }
+    /* box 안 첫 맞는 타일. open 이면 접힌 묶음 속 타일은 뺀다 */
+    function hit(box, open){
+      var ts = box.querySelectorAll('[data-title]');
+      for (var i = 0; i < ts.length; i++) {
+        var d = open ? ts[i].closest('details.bt-more') : null;
+        if (!ts[i].hidden && (!d || d.open)) return ts[i];
+      }
       return null;
     }
+    function first(){ return hit(root, true) || hit(root); }
+    function folds(q){
+      if (q && !was) { was = []; each(root, 'details.bt-more', function(d){ was.push([d, d.open]); }); }
+      each(root, 'details.bt-more', function(d){
+        var h = !q || !!hit(d);
+        d.hidden = !h;
+        if (q && h) d.open = true;
+      });
+      each(root, '[data-bt-sec]', function(s){ s.hidden = !!q && !hit(s); });
+      if (!q && was) { was.forEach(function(w){ w[0].open = w[1]; }); was = null; }
+    }
     eng.apply = function(q){
-      var res = apply(q), f = first();
-      Array.prototype.forEach.call(root.querySelectorAll('[data-title]'), function(t){ t.setAttribute('tabindex', t === f ? '0' : '-1'); });
+      var res = apply(q), f;
+      folds(q);
+      f = first();
+      each(root, '[data-title]', function(t){ t.setAttribute('tabindex', t === f ? '0' : '-1'); });
       return res;
     };
     /* 접이를 먼저 편다 — 편 타일은 격자 한 줄을 다 써 자리가 바뀌고, 포커스가 바뀐 자리로 화면을 옮긴다 */
     eng.top = function(){
       var t = first(), m = t ? t.querySelector('[data-nav-main]') : null, d = m ? m.closest('details') : null;
       if (!t) return null;
-      if (d) d.open = true;
+      if (d && !d.open) m.click();
       t.focus();
       return false;
     };

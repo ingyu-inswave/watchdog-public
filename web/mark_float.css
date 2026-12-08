@@ -40,6 +40,7 @@ html.marking body{cursor:crosshair}
   border:1px solid var(--mk-border);border-radius:8px;background:var(--mk-surface-2);color:var(--mk-text);
   font:inherit;font-size:16px;resize:vertical}
 .markwhere{font-size:12px;color:var(--mk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.marknote{margin:0 0 4px;font-size:12px;line-height:1.5;color:var(--mk-muted);word-break:keep-all}
 .markerr{font-size:12px;color:var(--mk-danger);min-height:1em}
 .markbox .btns{display:flex;gap:8px;margin-top:6px}
 .markui .btn{flex:1;min-height:32px;margin:0;padding:0 10px;border:0;border-radius:8px;white-space:nowrap;

@@ -11,11 +11,13 @@
   더하고 글을 채운다. 주소에는 이름만 있고 글은 지금 판정에서 다시 만든다. 마치거나 닫으면 저장소 화면으로 돌아간다(폼 칸 `home`).
 - `handle_post(fields, files)` — `POST /issues/new` 의 multipart 한 번 길: 담기 → 첨부 올리기 → (모두 올랐을 때만) 띄우기·다듬기.
   urlencoded(빠른등록 폼·CLI `bin/issue-new`)는 종전 `issues.handle_create` 가 그대로 받는다(`console._post_issue_new` 가 가른다).
+- 같은 길의 `to=keeper` 는 화면 보내기 창이 관제소 담당자에게 보낸 요청이다(이슈 #20110, `_to_keeper`) — 담당자에게 맡긴 팀 이슈만 만들고 아무것도 안 띄운다.
 - `upfail_alert(log_entries)` — JS 없는 길에서 첨부가 실패했을 때 상세 첨부 카드 위에 서는 알림(`?upfail=1#files`).
 
 글 칸은 `textarea name=text` 하나다 — 첫 줄 제목·나머지 본문(`inbox._split`, 판단 23). `input[name=title]` 을 쓰지 않는다: 키 층
 `focusTitle`(web/keys.js)이 지금 화면의 빠른등록 칸을 찾는 이름이다. CSS 는 `web/shell.css` 「새 이슈 판」 절."""
 import sqlite3
+import threading
 
 import defaults
 import inbox
@@ -23,6 +25,9 @@ import issue_file
 import issues
 import repo_pick
 import repos
+import screensend
+import teamrange
+import teamsync
 import tracker
 import ui
 
@@ -292,6 +297,139 @@ def _repo_tags(conn, key, *, launches):
     return repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], key)
 
 
+# 담당자에게 보내기는 한 번에 하나 — 팀 서버가 답하는 동안(`teamsync.JSON_TIMEOUT`) 들어온 둘째 누름이 첫째의 이슈를 보게
+_KEEPER_LOCK = threading.Lock()
+
+
+SAME_SEC = 600                                       # 같은 요청이 이 안에 또 오면 다시 보낸 것이다 — 본문에 화면 주소와 찍은 시각이 든다
+NOT_SENT_HEAD = "[화면 보내기] 담당자에게 가지 않았다 — "
+# 못 닿은 것이 아니라 서버가 이 콘솔을 안 받는다(`team.state`) — 사람이 고쳐야 간다
+_FIX_FIRST = {"refused": "팀 서버가 연결 토큰을 받지 않는다. 포털에서 토큰을 다시 받아 두면 저절로 간다.",
+              "upgrade": "팀 서버가 이 콘솔의 판을 받지 않는다. 관제소를 새 판으로 갱신하면 저절로 간다."}
+
+
+def _not_sent_why(conn, iid):
+    """담당자에게 보내다 서버가 안 받은 이슈면 그때 남긴 까닭, 아니면 빈 글."""
+    r = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? ORDER BY id LIMIT 1",
+                     (iid, len(NOT_SENT_HEAD), NOT_SENT_HEAD)).fetchone()
+    return r["text"][len(NOT_SENT_HEAD):] if r is not None else ""
+
+
+def _sent_before(conn, title, body):
+    """`SAME_SEC` 안에 내가 담당자에게 보낸 같은 요청(제목·본문·출처가 다 같다)의 이슈 번호, 없으면 None. 첫 줄만 같은 다른 요청은 다른 일이다.
+    같은 출처라도 이 창의 「새 이슈」로 만든 것은 담당자에게 간 것이 아니다 — 담당이 남인 팀 이슈, 올라갈 차례인 것, 서버가 안 받은 것만 본다.
+    올라가며 안내 행이 된 옛 번호는 셋 다 아니라 새 번호가 잡힌다."""
+    me = teamsync.login(conn)
+    for r in conn.execute("SELECT id, assignee FROM issue_task WHERE title=? AND body=? AND src_kind=? AND src_detail=? AND created>=?"
+                          " AND (created_login='' OR created_login=? COLLATE NOCASE) ORDER BY id DESC",
+                          (title, body, *tracker.SCREEN_SEND_SRC, teamsync.plus(None, -SAME_SEC), me)).fetchall():
+        if teamrange.is_team_id(conn, "issue", r["id"]):
+            if r["assignee"] and r["assignee"].lower() != me.lower():
+                return r["id"]
+        elif _pending(conn, r["id"]) or _not_sent_why(conn, r["id"]):
+            return r["id"]
+    return None
+
+
+def _pending(conn, iid):
+    return conn.execute("SELECT state, error FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+
+
+def _refusal_text(no, login):
+    """팀 서버의 거절(`teamsync.NotTeam`) → 보낸 사람이 읽을 까닭. 담당자가 GitHub 아이디를 바꾸면 팀 설정에는 옛 아이디가 남는다."""
+    if no.error == "unknown_person":
+        return f"팀 서버에 담당자 {login} 이 없다(아이디가 바뀌었을 수 있다). 관리자가 팀 설정의 「관제소 담당자」를 다시 고른 뒤 새로 보낸다."
+    return no.message
+
+
+def _to_keeper(title, body, files):
+    """화면 보내기 창이 관제소 담당자에게 보낸 요청(`to=keeper`, 이슈 #20110 판단 43~47) → (code, JSON 답, "").
+
+    담당자(`screensend.keeper`)와 프로젝트(`screensend.PROJECT`)는 이 콘솔이 정한다. 폼에서 읽는 것은 글과 그림뿐이다 — 받는 사람·저장소·
+    띄우기·다듬기 칸은 실려 와도 보지 않는다. 세션은 띄우지 않고 등록 기본값(태그·처리 주체)도 안 쓴다: 처리 주체가 「클로드」인 팀 이슈는 담당자의
+    콘솔이 저절로 띄운다(`tracker.launch_queue`). 그래서 `issues.create_core` 를 지나지 않는다.
+
+    두 콘솔 어디서도 사람이 누를 때만 시작한다 — 정리자처럼 스스로 이슈를 고르는 일은 `tracker.by_hand_clause` 로 뺀다.
+
+    답의 `team` — `sent` 팀 서버가 받았다(팀 번호), `piclate` 글은 갔고 그림은 보낼 칸에 남아 저절로 간다, `picrefused` 글은 갔고 그림은
+    서버가 안 받았다(저절로 안 간다), `queued` 못 보내 개인 번호로 담았고 저절로 올라간다(`team_pending`, 사람이 먼저 고칠 것이 있으면 `why`),
+    `refused` 서버가 받지 않아 개인 이슈로 남았다. `picrefused`·`refused` 는 `why` 가 까닭이고 `ok` 가 거짓이다. 그림을 못 담았으면 `failed` 가
+    차고 `ok` 가 거짓이다. 안 받은 이슈는 팀 프로젝트에 묶지 않는다 — 「팀으로 올리기」로 올리면 담당이 보낸 사람이 된다.
+    담당자나 팀 프로젝트가 없으면 400 이고 아무것도 안 만든다. 500 은 팀 서버에 이미 생겼을 수 있다."""
+    out = {"ok": False, "issue": None, "title": title, "uploaded": [], "failed": [], "launched": False, "talk": "", "loc": "", "why": "",
+           "team": "", "keeper": ""}
+    try:
+        with _KEEPER_LOCK:
+            conn = tracker.connect()
+            try:
+                login = screensend.keeper(conn)
+                if not login:
+                    return _refused(True, "지금은 관제소 담당자가 없다. 보낼 곳을 다시 고른다. 아무것도 만들지 않았다.")
+                proj = tracker.project_get(conn, screensend.PROJECT)
+                if proj is None or not proj["team"]:
+                    return _refused(True, f"팀에 관제소 프로젝트({screensend.PROJECT})가 없어 담당자에게 보낼 수 없다. 관리자가 팀 프로젝트로 만든 뒤 "
+                                          "다시 보낸다. 아무것도 만들지 않았다.")
+                body, no = body or "", []
+                iid = _sent_before(conn, title, body)
+                if iid is None:
+                    iid = tracker.create(conn, title, body=body, size=defaults.factory("issue")["issue.size"], projects=[proj["id"]],
+                                         assignee=login, src=tracker.SCREEN_SEND_SRC, refused=no)
+                if not iid:
+                    return 500, {**out, "why": "이슈를 적지 못했다"}, ""
+                if no:
+                    tracker.add_log(conn, iid, NOT_SENT_HEAD + _refusal_text(no[0], login))
+                got, wait = teamrange.is_team_id(conn, "issue", iid), _pending(conn, iid)
+                out.update(issue=iid, loc=issues.detail_loc(iid, "/issues"), keeper=got and tracker.get(conn, iid)["assignee"] or login)
+                if got:
+                    out["team"] = "sent"
+                elif wait and wait["state"] != "held":
+                    out.update(team="queued", why=_FIX_FIRST.get(teamsync.setting(conn, "team.state"), ""))
+                else:
+                    out.update(team="refused", why=wait["error"] if wait else _not_sent_why(conn, iid))
+                _keep_pictures(conn, iid, files, out)
+                if got:
+                    _late_pictures(conn, iid, out)
+            finally:
+                conn.close()
+    except sqlite3.Error as e:
+        return 500, {**out, "why": f"저장소 오류 — {str(e) or e.__class__.__name__}"}, ""
+    out["ok"] = out["team"] not in ("refused", "picrefused") and not out["failed"]
+    return 200, out, ""
+
+
+def _keep_pictures(conn, iid, files, out):
+    """그림을 이슈에 붙이고 답(`uploaded`·`failed`)을 채운다. 둘째 누름이 또 실어 온 같은 이름은 다시 안 붙인다."""
+    have = {f["name"] for f in tracker.files_for(conn, iid)}
+    new = [f for f in files if f["filename"] not in have]
+    results, _saved = issue_file.store_files(conn, iid, new, [""] * len(new))
+    out.update(issue_file.upload_answer(results + [(f["filename"], True, "") for f in files if f["filename"] in have]))
+    if out["failed"]:
+        try:
+            tracker.add_log(conn, iid, fail_line(out["failed"], wanted_session=False))
+        except sqlite3.Error:
+            pass                         # 글은 이미 갔다 — 로그 한 줄이 그 답을 막지 않는다
+
+
+def _late_pictures(conn, iid, out):
+    """팀 이슈에 글은 갔는데 서버에 없는 그림이 있으면 답의 `team` 을 바꾼다 — 보낼 칸이 막혔으면(서버가 안 받았다) `picrefused` 와 까닭.
+    그때는 이슈 로그에도 한 줄 남긴다 — 로그는 팀 서버로 가서 담당자가 그림이 안 온다는 것을 안다. 다시 눌러도 한 줄이다."""
+    here = {f["id"]: f["name"] for f in tracker.files_for(conn, iid) if not teamrange.is_team_id(conn, "issue_file", f["id"])}
+    if not here:
+        return
+    held = conn.execute("SELECT row_id, error FROM sync_outbox WHERE issue_id=? AND entity='file' AND state='held'"
+                        f" AND row_id IN ({','.join('?' * len(here))})", (iid, *here)).fetchone()
+    out["team"] = "picrefused" if held else "piclate"
+    if not held:
+        return
+    out["why"] = held["error"]
+    line = fail_line([{"name": here[held["row_id"]], "why": f"팀 서버가 받지 않았다({held['error']})"}], wanted_session=False)
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND text=?", (iid, line)).fetchone() is None:
+        try:
+            tracker.add_log(conn, iid, line)
+        except sqlite3.Error:
+            pass                         # 글은 이미 갔다 — 로그 한 줄이 그 답을 막지 않는다
+
+
 def handle_post(fields, files):
     """`POST /issues/new` multipart → (code, 답, loc). 답은 `fmt=json` 이면 사전(콘솔이 JSON 으로 낸다), 아니면 HTML 이고
     `loc` 이 있으면 302 다.
@@ -307,7 +445,10 @@ def handle_post(fields, files):
 
     칸 `repo`(저장소 화면에서 연 판)는 그 이슈의 `repo:` 태그가 된다. 못 고르는 저장소면 **만들기 전에** 거절한다. `home=repos` 면 JSON 답에
     `home`(저장소 화면 주소)이 들고 JS 없는 담기만의 302 도 그리로 간다. 그때 `repo` 와 `home_key` 가 다 비었으면 등록 전인 폴더의 할 일이라
-    등록 기본 태그의 `repo:` 도 뗀다."""
+    등록 기본 태그의 `repo:` 도 뗀다.
+
+    칸 `to` 는 화면 보내기 창이 싣는다(이슈 #20110) — `keeper` 는 관제소 담당자에게 보내는 팀 이슈라 `_to_keeper` 가 따로 맡고, `new` 는 출처만
+    「화면 보내기」다. 모르는 값이면 만들지 않는다."""
     js = _f(fields, "fmt") == "json"
     back = issues.safe_back(_f(fields, "back"))
     if "text" in fields:
@@ -316,6 +457,11 @@ def handle_post(fields, files):
         title, body = _f(fields, "title").strip(), issues._norm_text(_f(fields, "body")).strip()
     if not title:
         return _refused(js, TITLE_MISSING)
+    to = _f(fields, "to")
+    if to == "keeper":
+        return _to_keeper(title, body, files)
+    if to not in ("", "new"):
+        return _refused(js, "모르는 보낼 곳이다 — 아무것도 만들지 않았다")
     want_launch = _f(fields, "launch") == "1"
     want_refine = _f(fields, "refine") == "1" and not want_launch
     form = {"title": [title], "body": [body or ""], "back": [back],
@@ -336,7 +482,7 @@ def handle_post(fields, files):
                     return _refused(js, repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code)
             elif repo is not None:
                 form["tags"] = [repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], "")]
-            iid, why, _hint = issues.create_core(conn, form, src_detail=SRC_DETAIL, repo=repo)
+            iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo)
             if why:
                 return _refused(js, why)
             if not iid:

@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -211,6 +212,19 @@ def test_reserved_paths_are_404(serve, path):
         assert code == 404
         assert json.loads(body)["error"] == "reserved"
         assert "X-Watchdog-Server-Version" in headers
+
+
+def test_doubled_slash_404_line_has_no_perm_key(serve, capsys):
+    """접두 뒤 빗금이 겹친 승인 화면 주소는 404 고, 그 로그 줄에 승인 키가 없다(이슈 #20127)."""
+    port = serve(base="/watchdog")
+    assert _get(port, "/watchdog//c/alice/perm/SECRETKEY")[0] == 404
+    err = ""
+    for _ in range(100):                    # 로그 줄은 응답을 보낸 뒤에 적힌다
+        err += capsys.readouterr().err
+        if " -> 404" in err:
+            break
+        time.sleep(0.05)
+    assert "GET /watchdog//c/alice/perm -> 404" in err and "SECRETKEY" not in err
 
 
 def test_unknown_api_path_is_json_404(serve):

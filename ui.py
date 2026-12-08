@@ -301,6 +301,14 @@ NOW_JS = _web("now.js")
 # 실행 `defer`·알림 `toast`. 쓰는 쪽(NEXT_JS, DELEGATE_JS)보다 **먼저** 싣는다 — 그쪽이 읽자마자 `esqSwipe` 를 쓴다. 주소를 안 읽어 `_web` 이다.
 SWIPE_JS = _web("swipe.js")
 
+# 머리 「더 보기」(이슈 #2310 판단 3) — 단추(`page(more=…)`)를 누르면 본문의 `[data-more-src]` 를 상세 시트로 연다. 엔진(`SWIPE_JS`)
+# **뒤**에 싣는다. `page()` 가 `more` 있는 화면에만 둘을 자산으로 싣는다. 주소를 안 읽어 `_web` 이다.
+TOPMORE_JS = _web("topmore.js")
+
+# 코드 첫 화면 폰(이슈 #2310 판단 11·20) — 팀원·기준 브랜치 행(`[data-lsheet]`)을 누르면 상세 시트. 엔진(`SWIPE_JS`) **뒤**에
+# `codeview.render_landing` 이 인라인으로 싣는다. 주소를 안 읽어 `_web` 이다.
+CODELAND_JS = _web("codeland.js")
+
 # 행 → 판(이슈 #2308 판 2, 공용 부품 `rowpanel.py`) — `.rp-row` 를 누르면 폰은 상세 시트(엔진의 `detail`), 데스크톱은 오른쪽
 # 판. 판이 열린 동안 Enter 주 동작·j/k 다음 행·Esc 닫기. 엔진(`SWIPE_JS`) **뒤**, 화면 스크립트 **앞**에 싣는다. 주소를 안 읽어 `_web`.
 ROWPANEL_JS = _web("rowpanel.js")
@@ -453,11 +461,16 @@ TREE_JS = _web("tree.js")
 NAVFOLD_BOOT_JS = _web("navfold_boot.js")
 NAVFOLD_JS = _web("navfold.js")
 
-# 화면 마킹(이슈 #1120, #1113 설계 §9.5) — 상단 바 토글(`.topmark`)을 켜면 고칠 자리를 콕 찍어
+# 화면 마킹(이슈 #1120, #1113 설계 §9.5) — 토글(`.topmark` — 크롬 화면에서는 감춰 두고 화면 보내기 창과 `m` 이 켠다, #20110)을 켜면 고칠 자리를 콕 찍어
 # 메모와 함께 인박스 「화면 마킹」 묶음에 담는다(`POST /inbox/mark`). 구석 알약 「마킹 N」은
 # `GET /inbox/mark` 로 채운다. 캡처는 찍지 않는다 — 선택자·뷰포트만 담고, 발사된 세션이
 # `capture shot` 으로 같은 자리를 다시 찍는다(D7 ①).
 MARK_JS = _web("mark.js")
+
+# 지금 보이는 화면을 브라우저에서 JPEG 로 굽는다(이슈 #20110) — `window.wdBake(opt)`. 입력칸 값은 가린다.
+BAKE_JS = _web("bake.js")
+# 화면 보내기 창(이슈 #20110) — 찍은 화면과 글을 기술지원·이슈 세션·새 이슈로 보낸다(`window.wdScreenSend`). 굽기(`BAKE_JS`)와 한 자산이다.
+SCREENSEND_JS = _web("screensend.js")
 
 # 별도 창(리포트 열람·/docs 문서) 마킹 토글의 아이콘(이슈 #1132). 그 창들은 아이콘 폰트를 싣지
 # 않는다 — 리포트 CSP 는 `font-src data:` 라 msr.woff2 를 못 받는다. 그래서 MSR `ads_click` 글리프를
@@ -1836,6 +1849,11 @@ SHELL_JS_URL = _register_asset("shell", "js", _JS_CTYPE,
 # 한 덩이로 묶으면 안 쓰는 화면까지 지고 간다. 셋 다 캐시되면 이동마다 0바이트다.
 SHEET_JS_URL = _register_asset("sheet", "js", _JS_CTYPE, SHEET_JS)
 PANEL_JS_URL = _register_asset("panel", "js", _JS_CTYPE, PANEL_JS)
+# 화면 보내기(이슈 #20110)는 누를 때만 쓰므로 셸 묶음과 갈라 `defer` 로 싣는다. 패널 화면(`chrome=False`)에는 첫 판에 안 싣는다.
+SCREENSEND_JS_URL = _register_asset("screensend", "js", _JS_CTYPE, BAKE_JS + "\n;\n" + SCREENSEND_JS)
+# 화면 동작이 있는 화면만 싣는 둘(`page(more=…)`, 이슈 #2310) — 밀기 엔진, 그것을 쓰는 「더 보기」 차례다.
+SWIPE_JS_URL = _register_asset("swipe", "js", _JS_CTYPE, SWIPE_JS)
+TOPMORE_JS_URL = _register_asset("topmore", "js", _JS_CTYPE, TOPMORE_JS)
 # 내비 접기 부트(#717) — 스타일시트 앞에 서는 한 줄짜리 외부 자산(NAVFOLD_BOOT_JS 주석).
 NAVFOLD_BOOT_URL = _register_asset("navfold", "js", _JS_CTYPE, NAVFOLD_BOOT_JS)
 # 키 표 하나(이슈 #2345 판단 18) — 겹침·툴팁이 읽는 표를 키 스크립트 앞에 싣는다. 내용주소 자산이라 표가 바뀌면 주소도 바뀐다.
@@ -1863,6 +1881,11 @@ DESK_CSS_URL = _register_asset("desk", "css", "text/css; charset=utf-8", DESK_CS
 DESK_JS_URL = _register_asset("desk", "js", _JS_CTYPE, DESK_JS)
 SLOT_JS_URL = _register_asset("slot", "js", _JS_CTYPE, SLOT_JS)
 DESKBOOT_URL = _register_asset("deskboot", "js", _JS_CTYPE, DESKBOOT_JS)
+# 상태 표시줄(이슈 #20109) — 셸 문서만 싣는다. 칸 문서에는 없다(표지 `data-sb` 는 셸이 단다).
+STATUSBAR_CSS = _web("statusbar.css")
+STATUSBAR_JS = _web("statusbar.js")
+STATUSBAR_CSS_URL = _register_asset("statusbar", "css", "text/css; charset=utf-8", STATUSBAR_CSS)
+STATUSBAR_JS_URL = _register_asset("statusbar", "js", _JS_CTYPE, STATUSBAR_JS)
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
 # 첫 그림 전에 앞 답을 그려야 하고, 드로어만 그리는 쪽도 따라와야 한다. 숫자는 HTML 에 싣지 않는다(미리 지은 본문·골든이 그대로다).
 MENUCNT_JS = _web("menucnt.js")
@@ -2004,8 +2027,8 @@ def _subtitle_html(subtitle):
     """부제 본문 — 「 · 」 로 나뉜 마디마다 `.subseg` 로 싼다(#760 G5-14).
 
     폰에서 부제가 「claude-」/「home ·」 처럼 하이픈에서 갈려 저장소·브랜치 이름을
-    잘못 읽게 했다. 마디를 한 덩이(CSS `.sub>.subseg`)로 만들면 마디 **사이**에서만
-    줄이 바뀐다. 가운뎃점은 **앞 마디에 붙인다** — 줄이 「· main」 처럼 점으로
+    잘못 읽게 했다. 지금 머리 부제는 한 줄 말줄임이라 줄이 안 바뀐다(이슈 #2310) — 감싸는
+    꼴은 그대로 둔다. 가운뎃점은 **앞 마디에 붙인다** — 줄이 「· main」 처럼 점으로
     시작하지 않게. 그래서 글자(textContent)는 종전과 한 글자도 안 다르고, 마디는
     종전과 같이 하나씩 이스케이프한다. 마디가 하나뿐이면 종전 출력 그대로다."""
     s = str(subtitle)
@@ -2025,7 +2048,7 @@ TOGGLES = ('<input type="checkbox" id="mtog" class="mtog" '
            'aria-label="빠른 액션" autocomplete="off">')
 
 
-def fab_html():
+def fab_html(sendkey=True):
     """빠른 액션 FAB(이슈 #143) — 마크업과 까닭은 `page` 의 주석. 한 창 여러 칸 셸(`desk.render_shell`)도 같은 글자를 싣는다."""
     return ('<label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기">'
             '</label>'
@@ -2035,6 +2058,9 @@ def fab_html():
             f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")} 새 이슈</a>'
             f'<a class="fabact" href="{base()}/inbox">{icon("inbox")} '
             f'인박스에 던지기</a>'
+            # 「화면 보내기」(이슈 #20110 판단 4) — 다이얼을 닫고 찍는다. 값은 찍는 동안 도는 단추(닫힌 다이얼 안은 안 보인다)
+            f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("photo_camera")} 화면 보내기'
+            f'{"<kbd>p</kbd>" if hotkeys_on() and sendkey else ""}</button>'
             '<hr class="fabsep" aria-hidden="true">'
             f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")} '
             f'맨위로</a>'
@@ -2053,11 +2079,12 @@ def slot_hotkeys(active):
     return f'<div id="slot-hk" hidden>{"".join(_HK_ANCHOR_RE.findall(drawer(active)))}</div>'
 
 
-def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh=""):
-    """화면 한 장. refresh 는 초 단위 meta refresh(넣지 않으면 자동 갱신 없음).
+def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", more="", sendkey=True):
+    """화면 한 장. refresh 는 스스로 새로 고치는 초 단위 간격이다(넣지 않으면 자동 갱신 없음). 표지 `<meta name="wd-refresh">` 를 보고
+    `web/fresh.js` 의 타이머가 새로 고친다 — 화면 보내기 창이 열려 있으면 건너뛴다(이슈 #20110). 스크립트가 꺼진 브라우저만 meta refresh 다.
 
     자동 갱신을 인자로 받는 이유: 사람이 <textarea> 에 답을 쓰는 화면(/pending)에서
-    meta refresh 를 켜면 **입력 중인 답이 통째로 날아간다**. 그래서 화면마다 켤지
+    이것을 켜면 **입력 중인 답이 통째로 날아간다**. 그래서 화면마다 켤지
     끌지를 부르는 쪽이 정하고, 기본은 끔이다.
 
     chrome(spec §3): None 이면 요청 컨텍스트(`chrome_on()` — 쿼리 `chrome=0` 이 끈다)를
@@ -2079,9 +2106,17 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     `/` 표식이 둘이면 누르기 전에 어디에 설지 모른다. 쓰는 곳은 `/docs` 허브와 `/code` 랜딩·찾기 화면이고, 안 쓰는
     화면은 글자 하나까지 종전과 같다.
 
+    sendkey(이슈 #20110): `p` 가 화면 보내기인 화면인가. 그 글자를 제 것으로 쓰는 화면(관전의 변경 스트림 — 「이전 변경」)은 False 를 준다.
+    머리 단추가 `data-nokey` 를 달아 키 층이 `p` 를 흘리고, 툴팁·빠른 액션·도움말에 `p` 를 적지 않는다. 단추 자체는 그대로 연다.
+
     fresh(이슈 #20004 설계 2.2-4·2.7): 이 화면이 보는 변경 낱말 — `issues`·`decisions`·`perms`(권한 요청)·`issue:<번호>` 를 공백으로
     나눈다. `<body>` 는 늘 그릴 때의 기동 id·변경 번호(`changes.stamp()`)를 `data-fresh-seq`·`data-fresh-boot` 로 싣고,
     값이 있으면 그 뒤에 `data-fresh` 를 붙인다. `web/fresh.js` 가 이 셋을 읽는다.
+
+    more(이슈 #2310 판단 3): 이 화면 동작 판의 이름(예: 「파일 동작」). 주면 머리에 폰에서만 보이는 「더 보기」 단추가 서고,
+    누르면 본문의 `[data-more-src]` 하나가 상세 시트로 열린다 — 그 안의 `[data-more-t]` 가 판 제목, `[data-more-m]` 이 꼬리,
+    `[data-more-i]` 의 자식이 줄이다(web/topmore.js). 시트 껍데기가 없는 패널(`chrome=False`)과 칸 모드(마우스 창에서만 선다)에서는 안 준 것과
+    같다 — 그래서 폰에서 본문의 동작을 감추는 화면은 패널(`body.nochrome`)에서는 감추지 않는다. 안 쓰는 화면은 글자 하나까지 종전과 같다.
 
     셸 CSS·JS 는 **본문이 아니라 `/assets/<내용해시>` 참조로** 나간다(이슈 #356) —
     화면마다 지고 가던 184KB 가 첫 방문 한 번으로 줄고, 그 다음부터는 캐시다.
@@ -2093,10 +2128,11 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 드로어·하단 탭은 셸이 한 번만 그리므로 빼고, 서브탭·`_band`·접힌 메뉴 자산(팀 표지)은 화면 몫이라 남긴다.
     # 크롬 끔(`chrome=0` 패널)이 이기면 칸 모드는 서지 않는다.
     slot = chrome and slot_on()
-    # 칸 모드에서는 meta refresh 대신 `data-slot-refresh` — 뒤에 숨은 칸이 30초마다 다시 싣지 않게 `slot.js` 가
-    # 보일 때만 다시 싣는다.
-    meta_refresh = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh and not slot else ""
-    # 제목과 부제를 한 줄에 둔다 — 세로로 쌓으면 폰에서 본문 전에 두 줄이 먼저 나간다
+    # 칸 모드에서는 `wd-refresh` 표지 대신 `data-slot-refresh` — 뒤에 숨은 칸이 30초마다 다시 싣지 않게 `slot.js` 가
+    # 보일 때만 다시 싣는다(새로 고치는 것은 둘 가운데 하나다).
+    meta_refresh = (f'<meta name="wd-refresh" content="{int(refresh)}">'
+                    f'<noscript><meta http-equiv="refresh" content="{int(refresh)}"></noscript>') if refresh and not slot else ""
+    # 제목과 부제는 저마다 한 줄이다 — 데스크톱은 나란히, 폰은 부제가 아래 줄(CSS 「머리 폰 꼴」, 이슈 #2310)
     sub = f'<p class="sub">{_subtitle_html(subtitle)}</p>' if subtitle else ""
     # 탭·북마크 이름은 브랜드로 고정하고(폰에서 이걸로 찾는다), 화면 안 제목은
     # 지금 보고 있는 섹션을 말한다. 둘을 같게 두면 북마크가 "판단 대기함"이 된다.
@@ -2124,7 +2160,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 꼴과 이름(이슈 #2308 판단 3 — #2280 판단 59 의 옅은 꼴을 셸 전체로): 바탕은 `--sel-bg`, 아이콘은 `--accent`, 이름은
     # 어디서나 「빠른 액션」이다. 데스크톱 레일 폭에서는 아이콘 옆 글 이름표(`.fablbl`)가 보이고 그 밖은 `aria-label`·`title`
     # 이 이름이다. 다이얼 머리 「빠른 액션」과 만들기 둘·「맨위로」 사이 가름줄은 보이는 꾸밈이라 읽지 않는다(`aria-hidden`).
-    fab = fab_html() if chrome and not slot else ""
+    fab = fab_html(sendkey) if chrome and not slot else ""
     # 폰 메뉴 하단 시트(이슈 #522) — 빈 껍데기만 서고 내용은 SHEET_JS 가
     # **드로어 DOM 을 읽어** 채운다. `chrome=False`(iframe 패널)면 싣지 않는다:
     # 패널 안엔 드로어도 하단 탭도 없어 읽을 목록도 여는 손짓도 없다.
@@ -2137,6 +2173,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
              ) if chrome and not slot else ""
     sheet_js = f'<script src="{addr(SHEET_JS_URL)}"></script>' if chrome and not slot else ""
     panel_js = "" if chrome else f'<script src="{addr(PANEL_JS_URL)}"></script>'
+    send_js = f'<script src="{addr(SCREENSEND_JS_URL)}" defer></script>' if chrome else ""
     page_js = "".join(f'<script src="{addr(u)}"></script>' for u in PAGE_SCRIPT_URLS)
     # 내비 접기 부트(#717) — 레일이 있는 화면(chrome)에만, 스타일시트 **앞**에.
     # 패널(nochrome)엔 레일이 없어 안 싣는다(그 `<head>` 도 종전과 같다).
@@ -2167,6 +2204,13 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 속성이 붙는다. 중첩 f-string 을 안 쓰는 이유는 이 파일의 하한이 3.11 이라서다
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).
     top_attr = f' data-recent="{esc(recent)}"' if recent else ""
+    top_cls, more_btn, more_js = "top", "", ""
+    if more and chrome and not slot:
+        more_name = f"더 보기 — {more}"
+        top_cls = "top hasmore"
+        more_btn = (f'<button type="button" class="topmore tipdown" data-more-open aria-haspopup="dialog"'
+                    f' aria-label="{esc(more_name)}"{tip(more_name)}>{icon("more_horiz")}</button>')
+        more_js = "".join(f'<script src="{addr(u)}"></script>' for u in (SWIPE_JS_URL, TOPMORE_JS_URL))
     # 발사 준비 띠(이슈 #1267 T5)는 서브탭 **뒤**에 선다 — `body > .top + .chips` 인접 계약(서브탭 숨김·폰 칩 띠)을
     # 안 깨려고 `.top` 바로 뒤가 아니다. 모드를 보지 않는다 — 원천이 꽂혀 있고 크롬 화면이면 부른다(이슈 #2294).
     band = _band(active) if chrome else ""
@@ -2180,6 +2224,11 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
         sub_html = NOSUB
     html_tag = '<html lang="ko" class="mine">' if mine_mark else '<html lang="ko">'
     # 머리 검색 단추의 단축키 안내 — 찾기 칸이 선 화면은 `/` 가 그 칸으로 가므로 Shift 두 번만 적는다(결정 31).
+    # 머리 단추 하나에 두 이름(이슈 #20110 판단 1·3) — 누르면 화면 보내기 창이 열리고 화면 마킹은 그 창에서 고른다(`m` 은 한 번에 켠다).
+    # 화면 마킹 토글은 감춘 채 남는다 — mark.js 가 그것으로 서고, 토큰도 거기서 읽는다. 패널 화면은 창을 안 실어 토글이 그대로 보인다.
+    send_tip = f'화면 보내기{" (p)" if sendkey else ""} · 화면 마킹 (m)' if hotkeys_on() else "화면 보내기 · 화면 마킹"
+    send_btn = (f'<button type="button" class="topsend tipdown" data-ss-open{"" if sendkey else " data-nokey"} aria-label="화면 보내기"{tip(send_tip)}>'
+                f'{icon("photo_camera")}</button>') if chrome else ""
     sw_keys = ((" (Shift 두 번)" if findbox else " (/ · Shift 두 번)") if hotkeys_on() else "")
     team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if mine_mark and chrome else ""
     team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if mine_mark and chrome else ""
@@ -2210,19 +2259,19 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # `~` 계약은 그대로다 — 토글 두 개가 여전히 앞에 있고, `body > .top + .chips`
             # (서브탭)도 인접이 안 깨진다.
             f'{(slot_hotkeys(active) if slot else drawer(active)) if chrome else ""}'
-            f'<div class="top"{top_attr}>'
+            f'<div class="{top_cls}"{top_attr}>'
             f'{topmenu}'
             f'<h1>{esc(title)}</h1>{sub}'
             # 검색은 어느 그룹에도 안 속한다(이슈 #68 1항) — 요건이 "어느 화면을 열지
             # 모를 때"라, 탭 하나로 가두면 정작 헤맬 때 못 찾는다. 그래서 머리에 상시로 둔다.
             # 화면 마킹 토글(이슈 #1120) — 검색 옆. 누르면 일어나는 일이 「이 화면의 자리를
             # 찍는다」라 상단 바에 둔다(패널 화면에도 상단 바는 선다 — FAB 는 없다).
-            f'<button type="button" class="topmark tipdown" aria-label="화면 마킹"'
-            f' aria-pressed="false"{_token_attr()}'
+            f'{more_btn}<button type="button" class="topmark tipdown" aria-label="화면 마킹"'
+            f' aria-pressed="false"{_token_attr()}{" hidden" if chrome else ""}'
             # 단축키 m(이슈 #1132)은 keys.js 가 실릴 때(단축키 켬)만 살아 있으니 그때만 적는다.
             # 이름은 「화면 마킹 — 고칠 자리를 찍는다」(이슈 #2308 구현자 몫). 아이콘만 두고 글 이름표는 달지 않는다(#2280 판단 67).
             f'{tip("화면 마킹 — 고칠 자리를 찍는다" + (" (m)" if hotkeys_on() else ""))}>'
-            f'{icon("ads_click")}</button>'
+            f'{icon("ads_click")}</button>{send_btn}'
             # 검색 창을 여는 단추(이슈 #1409 UX 결정 4) — 입력이 아니라 창을 연다. 데스크톱 레일 폭에서는 240px 칸 꼴
             # (「검색」·`/`), 그 밖은 돋보기 하나. 스크립트가 없으면 링크대로 /search 다.
             f'<a class="topsearch tipdown" href="{base()}/search" data-swopen aria-label="검색"'
@@ -2238,7 +2287,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 앞에 순서대로 서면 파서가 차례로 기다렸다 돌린다.
             f'<script src="{addr(SHELL_JS_URL)}"></script>'
             # 플러그인의 전 화면 스크립트(`PAGE_SCRIPT_URLS`, 판 G)는 셸 바로 뒤에 선다.
-            f'{page_js}{sheet_js}{panel_js}{keys}{team_js}</body></html>')
+            f'{page_js}{send_js}{sheet_js}{more_js}{panel_js}{keys}{team_js}</body></html>')
 
 
 def _token_attr():
@@ -2278,10 +2327,20 @@ DASHBOARD_CSS = _web("dashboard.css")
 # 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 REPOS_CSS = _web("repos.css")
 REPOS_JS = _web("repos.js")
+# 배치(`/batch`)와 설정(`/settings`, 이슈 #2310 판 2) — `batch.render_page`·`settings_page.render_page` 가 그 화면에만 인라인으로
+# 싣는다. 주소는 화면이 그린 폼에서 읽어 넷 다 `_web` 이고, `BATCH_JS` 는 유예와 시트를 내는 `SWIPE_JS` 뒤에 선다.
+BATCH_CSS = _web("batch.css")
+BATCH_JS = _web("batch.js")
+SETTINGS_CSS = _web("settings.css")
+SETTINGS_JS = _web("settings.js")
 # 저장소 고르기(이슈 #20028 판 2) — `repo_pick` 이 그린 목록·띄우기 줄·폼을 쓰는 화면만 인라인으로 싣는다. 스크립트는 알림을 내는
 # 밀기 엔진(`SWIPE_JS`) 뒤에 서고 주소는 폼에서 읽어 둘 다 `_web` 이다.
 REPOPICK_CSS = _web("repopick.css")
 REPOPICK_JS = _web("repopick.js")
+# 이슈 상세 머리(이슈 #2309) — 꼬리 줄·표지 줄·⋯ 뜬 칸과 폰의 설정 시트. `issues.render_issue_detail` 이 그 화면에만 인라인으로 싣는다. 머리 격자는
+# 셸 `.id-hrow` 다. 스크립트는 저장소 고르기(`REPOPICK_JS`)의 `wdParts` 로 다시 그리므로 그 뒤에 서고, 주소는 폼에서 읽어 둘 다 `_web` 이다.
+IDHEAD_CSS = _web("idhead.css")
+IDHEAD_JS = _web("idhead.js")
 # 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 싣는다. 스크립트는 쪽이 실은 JSON(`data-fd-data`)만
 # 읽고 주소를 만들지 않아 둘 다 `_web` 이다. CSS 는 상시 비서 시작(`secretary.render_page`)도 싣는다.
 FIELD_CSS = _web("field.css")
@@ -2482,15 +2541,26 @@ def alert(title, detail, why=""):
             f"{why_html}</div>")
 
 
-def stale_chip(label, detail, why=""):
+def stale_chip(label, detail, why="", *, on_bar=False):
     """값이 낡았다는 한 줄 표시(이슈 #2320) — 「N분 전 값 · 새로고침 중」.
 
     `alert` 는 실패를 실패로 보이게 하는 상자라 세 줄을 차지한다. 낡음은 실패가 아니라 「아래 값은 그 시점
     것이다」라는 단서라 그 상자로 그리면 봐야 할 데이터를 밀어낸다(폰 /issues 실측). 그래서 한 줄 칩으로 서고,
-    누르면 사유(detail·why)가 펼쳐진다. 색은 빨강이 아니라 주황(warn)이다 — 그래도 초록 위에서 눈에 띈다."""
+    누르면 사유(detail·why)가 펼쳐진다. 색은 빨강이 아니라 주황(warn)이다 — 그래도 초록 위에서 눈에 띈다.
+
+    on_bar: 데스크톱 상태 표시줄(이슈 #20109)이 같은 낡음을 말하는 칩 — 표시줄이 산 칸 문서에서만 `desk.css` 가 감춘다."""
     why_html = f'<div class="why">{esc(why)}</div>' if why else ""
-    return (f'<details class="stalechip"><summary>{icon("history")} {esc(label)}</summary>'
+    return (f'<details class="stalechip{" on-bar" if on_bar else ""}"><summary>{icon("history")} {esc(label)}</summary>'
             f'<div class="stalechip-more">{esc(detail)}{why_html}</div></details>')
+
+
+def sink_words(health):
+    """`notify.sink_health` 의 경고 → (한 줄, 까닭) 글. 화면 머리 띠와 상태 표시줄(이슈 #20109)이 같은 말을 쓴다."""
+    if health.get("why") == "no_sink":
+        return "알림을 보낼 곳이 없다", f"켠 발송처 중 동작하는 것이 없어 알림이 알림함에만 쌓인다 — {health.get('first', '')}"
+    n = int(health.get("count") or 0)
+    return (f"알림 {n}건 발송 실패",
+            f"최근 24시간에 {n}건이 나가지 못했고 그 뒤로 나간 알림이 없다 — 최근 사유: {health.get('first', '')}")
 
 
 def sink_banner(health):
@@ -2501,13 +2571,7 @@ def sink_banner(health):
     아니다)으로 서고, 누르면 사유와 고칠 자리(`/notifications` — 게이트 폼과 원장) 링크가 펼쳐진다."""
     if not health:
         return ""
-    if health.get("why") == "no_sink":
-        label = "알림을 보낼 곳이 없다"
-        detail = f"켠 발송처 중 동작하는 것이 없어 알림이 알림함에만 쌓인다 — {health.get('first', '')}"
-    else:
-        n = int(health.get("count") or 0)
-        label = f"알림 {n}건 발송 실패"
-        detail = f"최근 24시간에 {n}건이 나가지 못했고 그 뒤로 나간 알림이 없다 — 최근 사유: {health.get('first', '')}"
+    label, detail = sink_words(health)
     return (f'<details class="sinkband" role="alert"><summary>{icon("warning")} {esc(label)}</summary>'
             f'<div class="sinkband-more">{esc(detail)}'
             f'<div class="why"><a href="{base()}/notifications">알림 설정 보기</a></div></div></details>')

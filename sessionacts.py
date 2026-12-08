@@ -341,9 +341,9 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             old = _chat_row(conn, iid, sid, _one(fields, "mid"))
             if old is None:
                 return 409, {"error": NO_CHAT}
-            chats = tracker.session_chats(conn, iid, sid)
-            if any(c.get("resend_of") == old["id"] for c in chats):
+            if tracker.session_chat_resent(conn, iid, old["id"]):
                 return 200, {"late": "resent"}
+            chats = tracker.session_chats(conn, iid, sid)
             running = sessionwake.running(sid)
             kills = [k for k in tracker.session_ctls(conn, sid) if k.get("kind") == "kill"]
             lad = transcript.ladders(rows, chats, alive=None if reg_row is None else bool(reg_row), waking=running,

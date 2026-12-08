@@ -82,7 +82,7 @@ def test_css_reverts_space_reserved_for_chrome():
     assert "body.nochrome{padding:10px}" in css
     assert "body.nochrome{padding:18px 24px}" in css
     assert "body.nochrome{padding:20px var(--gut) 36px}" in css
-    assert ".nochrome .top{padding-left:0}" in css
+    assert ".nochrome .top{--tl:0px}" in css             # 햄버거 자리는 변수다(이슈 #2310)
     assert css.index("padding:10px 10px 68px") < css.index("body.nochrome{padding:10px}")
     assert (css.index("padding:18px 24px 76px")
             < css.index("body.nochrome{padding:18px 24px}"))

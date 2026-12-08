@@ -221,17 +221,20 @@ def log_path(path, base=""):
     승인 화면 키(`/perm/<키>`) 같은 비밀이 올 수 있어 journald 에 남기지 않는다(`relay.log` 와 같은 규칙, 이슈 #2294).
     표 주소(`/c/<아이디>/~<표>/…`)는 표를 지우고 그 뒤 첫 마디를 적는다 — `/c/<아이디>/~/<첫 마디>`(이슈 #20059).
     로그인 없는 링크(`/s/<공유 열쇠>`)는 열쇠가 곧 여는 힘이라 `/s/~` 만 적는다. 나머지 경로도 32자리 16진수 마디는 `~` 로 지운다 —
-    `//s/<열쇠>/`·`/%73/<열쇠>/`·`/S/<열쇠>/` 처럼 어긋난 주소는 404 지만 그 줄에 산 열쇠가 남는다."""
+    `//s/<열쇠>/`·`/%73/<열쇠>/`·`/S/<열쇠>/` 처럼 어긋난 주소는 404 지만 그 줄에 산 열쇠가 남는다.
+    앞이나 접두 뒤의 빗금이 겹친 `/c/` 주소도 404 지만 승인 키는 16진수가 아니라 그 거르기에 안 걸린다 — 빗금을 하나로 모아 `/c/`
+    규칙을 걸고, 적는 글에는 온 빗금을 그대로 둔다(이슈 #20127)."""
     p = app_path(path, base)
     if p.startswith("/s/"):
         return path[:len(path) - len(p)] + "/s/~"
-    if p.startswith("/c/"):
-        parts = p.split("/", 5)
-        if len(parts) > 3 and parts[3].startswith("~"):
-            shown = "/".join(parts[:3] + ["~"] + parts[4:5])
-        else:
-            shown = "/".join(parts[:4])
-        return path[:len(path) - len(p)] + shown
+    one = "/" + app_path("/" + path.lstrip("/"), base).lstrip("/")      # `/c/` 로 시작하면 늘 `path` 의 꼬리다
+    if one.startswith("/c/"):
+        parts = one.split("/", 5)
+        head = path[:len(path) - len(one)]
+        if len(parts) <= 3 or not parts[3].startswith("~"):
+            return head + "/".join(parts[:4])
+        if one == p:                # 빗금이 겹친 표 주소는 아래 거르기가 표와 열쇠를 지운다(표로는 승인 화면이 열리지 않는다)
+            return head + "/".join(parts[:3] + ["~"] + parts[4:5])
     return _LOG_KEY_RE.sub(r"\1~", path)
 
 

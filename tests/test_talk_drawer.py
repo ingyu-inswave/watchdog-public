@@ -41,12 +41,12 @@ def test_load_tolerant():
 def test_order_tolerates_broken_pref():
     assert talkdrawer.order([], TILES) == list(TILES)
     assert talkdrawer.order([], (k for k in TILES)) == list(TILES)       # 한 번만 도는 반복자도 칸을 잃지 않는다
-    assert TILES == ("pic", "cam", "file", "sid", "fz", "info", "menu", "list", "last", "wake") and talkdrawer.EDIT == "edit"
+    assert TILES == ("pic", "cam", "file", "sid", "fz", "info", "menu", "list", "last", "wake", "screen") and talkdrawer.EDIT == "edit"
 
 
 def test_order_rule():
     assert talkdrawer.order(["last", "gone", "menu", "pic"], TILES) == \
-        ["last", "menu", "pic", "cam", "file", "sid", "fz", "info", "list", "wake"]
+        ["last", "menu", "pic", "cam", "file", "sid", "fz", "info", "list", "wake", "screen"]
     # 칸 묶음을 좁히면 그 안에서만 — 모르는 열쇠와 묶음 밖 칸은 그리지 않는다
     assert talkdrawer.order(["last", "pic"], ("pic", "cam")) == ["pic", "cam"]
 
@@ -117,10 +117,10 @@ def _keys(h):
 
 def test_drawer_html_order_and_edit_last():
     h = _drawer(["last"])
-    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "wake", "edit"]
+    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "wake", "screen", "edit"]
     names = {k: re.search(r'data-d="' + k + r'"[^>]*>.*?<span>([^<]+)</span>', h, re.S).group(1) for k in _keys(h)}
     assert names == {"pic": "사진", "cam": "카메라", "file": "파일", "sid": "받는 세션", "fz": "글자 크기", "info": "이슈 정보",
-                     "menu": "메뉴", "list": "내 글 목록", "last": "마지막 내 글", "wake": "화면 켜 두기", "edit": "순서 바꾸기"}
+                     "menu": "메뉴", "list": "내 글 목록", "last": "마지막 내 글", "wake": "화면 켜 두기", "screen": "화면 보내기", "edit": "순서 바꾸기"}
     assert ('<button type="button" class="tk-dt" data-d="menu" aria-haspopup="menu" aria-expanded="false" '
             f'aria-controls="tk-menu">{ui.icon("more_vert")}<span>메뉴</span></button>') in h
     assert f'data-d="list" data-act="mine-list">{ui.icon("person_search")}<span>내 글 목록</span>' in h
@@ -131,7 +131,7 @@ def test_drawer_html_order_and_edit_last():
     assert 'data-d="sid" data-act="sheet"' in h and 'data-d="fz" data-fzopen' in h and '<a class="tk-dt" data-d="info" href="/issues/7#info">' in h
     box = re.search(r'<div class="tk-drawer"[^>]*>', h).group(0)
     assert json.loads(html.unescape(re.search(r'data-order="([^"]*)"', box).group(1))) == ["last"]
-    assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,list,last,wake"' in box
+    assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,list,last,wake,screen"' in box
     assert 'id="tk-drawer-7"' in box and box.endswith(" hidden>")
 
 
@@ -146,7 +146,7 @@ def test_mine_tiles_hidden_without_mine():
     """내 글이 없으면(`mine == 0`) 두 칸은 저장값 자리 그대로 그리되 `hidden` 이다(결정 38 — 칸이 안 서고 빈자리 없이 당겨진다).
     첫 글을 보내면(새로 읽지 않는다) `web/talkmine.js` 가 조각 뿌리 `data-mine` 을 보고 그 칸을 다시 세운다 — 칸이 DOM 에 있어야 한다."""
     h = _drawer(["last", "pic", "gone"], mine=0)
-    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "wake", "edit"]
+    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "wake", "screen", "edit"]
     assert _hidden(h) == ["last", "list"]
     assert _hidden(_drawer(["last", "pic", "gone"], mine=1)) == []
     raw = html.unescape(re.search(r'data-order="([^"]*)"', h).group(1))
@@ -179,12 +179,12 @@ def test_page_draws_the_drawer_from_the_saved_order(monkeypatch):
     assert code == 200
     drawer = page[page.index('<div class="tk-drawer"'):]
     drawer = drawer[:drawer.index("</form>")]
-    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "wake", "edit"]
+    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "wake", "screen", "edit"]
     assert _hidden(drawer) == ["last", "list"]
     sid, _bg = tk.session(conn, iid, 0, n=1)
     tk.chat(conn, iid, 10, sid, "c0000000a", "글")
     code, page = talkview.render_page("tok", iid, agents={}, registry=None)
     drawer = page[page.index('<div class="tk-drawer"'):]
     drawer = drawer[:drawer.index("</form>")]
-    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "wake", "edit"]
+    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "wake", "screen", "edit"]
     assert _hidden(drawer) == []

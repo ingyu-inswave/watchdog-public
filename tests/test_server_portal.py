@@ -316,13 +316,72 @@ def test_unknown_or_server_setting_key_is_rejected(run):
 
 
 def test_settings_table_and_api_list(run):
-    assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "relay.enabled"]
+    assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "team.console_keeper", "relay.enabled"]
     assert settings.rows(run.conn) == [{"key": "team.label", "value": "팀"},
                                        {"key": "team.version_lag", "value": "2"},
+                                       {"key": "team.console_keeper", "value": ""},
                                        {"key": "relay.enabled", "value": "0"}]
     import tracker
     tracker.setting_set(run.conn, "team.version_lag", "99")             # 손으로 고친 꼴 밖 값은 기본값으로 읽는다
     assert settings.get(run.conn, "team.version_lag") == 2
+
+
+# ── 관제소 담당자(이슈 #20110 판단 51) ─────────────────────────────────
+
+KEEPER = "team.console_keeper"
+
+
+def _keeper_row(me):
+    """팀 설정 화면의 「관제소 담당자」 줄 → (글 전체, [(값, 골라졌나)])."""
+    text = me.get("/settings")[2]
+    row = next(r for r in text.split('<div class="row">') if f"<code>{KEEPER}</code>" in r)
+    return row, [(v, bool(on)) for v, on in re.findall(r'<option value="([^"]*)"( selected)?>', row)]
+
+
+def test_keeper_is_picked_among_people_turned_on(run):
+    people_srv.add(run.conn, "carol", name="캐럴")
+    people_srv.set_disabled(run.conn, run.bob, True)
+    me = run.login(run.alice)
+    row, opts = _keeper_row(me)
+    assert "관제소 담당자" in row and "지금 값: 정하지 않음" in row
+    assert opts == [("", True), ("alice", False), ("carol", False)]
+    n = len(run.journal())
+    assert me.post("/settings", {"key": KEEPER, "value": "Carol"})[0] == 303       # 저장은 사람 목록의 꼴로
+    data, _ = _one_row(run, n, "setting", KEEPER)
+    assert data == {"key": KEEPER, "value": "carol"}
+    row, opts = _keeper_row(me)
+    assert "지금 값: carol" in row and opts == [("", False), ("alice", False), ("carol", True)]
+    n = len(run.journal())
+    assert me.post("/settings", {"key": KEEPER, "value": ""})[0] == 303             # 비울 수 있다
+    assert _one_row(run, n, "setting", KEEPER)[0] == {"key": KEEPER, "value": ""}
+
+
+def test_keeper_rejects_anyone_not_turned_on(run):
+    people_srv.set_disabled(run.conn, run.bob, True)
+    me = run.login(run.alice)
+    n = len(run.journal())
+    for value in ("bob", "nobody", "a b", "x" * 60):
+        code, _, text = me.post("/settings", {"key": KEEPER, "value": value})
+        assert code == 400 and "관제소 담당자" in text and 'class="card err"' in text, value
+    assert len(run.journal()) == n and settings.get(run.conn, KEEPER) == ""
+
+
+def test_keeper_turned_off_later_is_shown_as_off_and_not_pickable(run):
+    """끄기와 지우기는 설정을 안 고친다(한 쓰기 = 일지 한 행) — 값은 남고 콘솔이 없는 것으로 본다. 화면은 그렇다고 말한다."""
+    me = run.login(run.alice)
+    assert me.post("/settings", {"key": KEEPER, "value": "bob"})[0] == 303
+    n = len(run.journal())
+    people_srv.set_disabled(run.conn, run.bob, True)
+    row, opts = _keeper_row(me)
+    assert "bob(켜진 사람이 아님" in row and opts == [("", True), ("alice", False)]
+    assert settings.get(run.conn, KEEPER) == "bob" and len(run.journal()) == n
+
+
+def test_only_the_keeper_key_takes_an_empty_value():
+    assert [k.key for k in settings.KEYS if k.allow_empty] == [KEEPER]
+    assert settings.parse(KEEPER, "  ") == ""
+    with pytest.raises(ValueError):
+        settings.parse("team.label", "  ")
 
 
 def test_people_list_hides_seed_and_toggle_writes_one_row(run):

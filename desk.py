@@ -1,6 +1,6 @@
 """한 창 여러 칸(이슈 #20088) — 데스크톱 앱 창의 셸 문서와 그 문서를 낼지 가르는 서버 몫.
 
-셸은 레일(드로어)·FAB·칸 줄·칸 자리만 그리고, 화면은 칸마다 같은 출처 iframe 이 칸 모드(`wdslot=1`, `ui.slot_on`)로 싣는다.
+셸은 레일(드로어)·FAB·칸 줄·칸 자리·상태 표시줄 뼈대(`bar_html`)만 그리고, 화면은 칸마다 같은 출처 iframe 이 칸 모드(`wdslot=1`, `ui.slot_on`)로 싣는다.
 셸 문서는 **기기 표지 쿠키 `wd_desk=1` 과 데스크톱 힌트(`Sec-CH-UA-Mobile: ?0`)가 함께 선 문서 이동**에만 낸다
 (`wants_shell`). 폰·사외 길·힌트 없는 요청에는 쿠키도 힌트도 닿지 않아 지금 바이트 그대로다.
 
@@ -129,8 +129,56 @@ def boot_wanted(method, path, query, headers, relay):
     return cookie(headers, COOKIE) is None and _gate(method, path, query, headers, relay)
 
 
+# 상태 표시줄의 갈래 → (탭 이름, 줄의 칸). 칸과 판의 글은 `statusbar.py` 가 짓고 셸이 받아 끼운다(`web/statusbar.js`).
+BAR = {"me": ("내 몫", ("dec", "turn", "perm", "sink")),
+       "ops": ("관제소", ("merge", "sess", "batch", "acct", "infra", "conn")),
+       "box": ("", ("cpu", "load", "temp", "mem", "disk"))}          # 이름은 이 머신의 이름(`statusbar.box_name`)
+_BAR_LATER = {"sink", "acct", "infra", "conn", "temp", "mem"}          # 말할 것이 있을 때나 넓을 때만 서는 칸 — 첫 답 전에는 자리를 안 잡는다
+
+
+def bar_html():
+    """상태 표시줄의 뼈대(이슈 #20109) — 값은 없다. 첫 답 전에는 칸마다 ○, 판의 상자마다 머리와 「갱신 --:--」(시안 10절 「받는 중」)."""
+    import statusbar        # 함수 안 — statusbar 가 싣는 settings_page 가 이 모듈을 싣는다
+    off, arrow = '<i class="sb-mk sb-off"></i>', ui.icon("expand_less")
+    keys = ui.hotkeys_on()          # 끈 콘솔에서는 `s` 가 안 먹는다 — 글쇠도 안 그린다
+    names = {g: name or statusbar.box_name() for g, (name, _cells) in BAR.items()}
+
+    def cell(key):
+        path, icon, label = statusbar.CELLS[key]
+        return (f'<a class="sb-c" data-c="{key}" href="{ui.esc(ui.addr(path))}" aria-label="{ui.esc(label)} — 받는 중">'
+                f'{icon}<span class="sb-lb">{ui.esc(label)}</span>{off}</a>')
+
+    def group(g, cells):
+        name = ui.esc(names[g])
+        return (f'<div class="sb-g" data-g="{g}" data-cells="{" ".join(cells)}">'
+                f'<button type="button" class="sb-tab" id="sb-t-{g}" data-k="{g}" role="tab" aria-selected="false" aria-controls="sb-p-{g}"'
+                f' popovertarget="sb-p-{g}" title="{name} 펼치기 — 다시 누르거나 Esc, 바깥을 누르면 닫힌다{". 키 s 다음 ←·→" if keys else ""}">'
+                f'{arrow}<span>{name}</span></button>{"".join(cell(c) for c in cells if c not in _BAR_LATER)}</div>')
+
+    legend = "".join(f'<span class="sb-lgi">{mark}<span class="sb-sub">{word}</span></span>' for mark, word in (
+        ('<i class="sb-mk sb-wr"></i>', "주의"), ('<i class="sb-mk sb-dg"></i>', "멈춤"), ('<i class="sb-mk sb-ok"></i>', "정상"),
+        *([('<kbd class="sb-kbd">s</kbd>', "펼침")] if keys else ())))
+    hint = ('<span class="sb-keyhint" title="키 s 로 마지막 탭을 연다. ←·→ 로 탭을 옮기고 Esc 로 닫는다"><kbd class="sb-kbd">s</kbd></span>'
+            if keys else "")
+
+    def panel(g):
+        wait = f'<span class="sb-kv sb-wide"><span class="sb-k"></span><span class="sb-v">{off}<span class="sb-sub">갱신 --:--</span></span></span>'
+        boxes = "".join(f'<section class="sb-bx"><span class="sb-bxh">{ui.esc(name)}</span>{wait}</section>' for name, _draw in statusbar.BOXES[g])
+        return (f'<div popover id="sb-p-{g}" class="sb-pnl" role="tabpanel" aria-labelledby="sb-t-{g}" tabindex="-1">'
+                f'<div class="sb-body"><div class="sb-cols">{boxes}</div></div><div class="sb-side">'
+                f'<button type="button" class="sb-x" title="닫기 (Esc)" aria-label="펼침 닫기">{ui.icon("close")}</button>'
+                f'<span class="sb-lg">{legend}</span></div></div>')
+
+    return ('<footer class="sb" aria-label="관제소 상태"><div class="sb-line"><div class="sb-tabs" role="tablist" aria-label="상태 표시줄 펼침">'
+            + "".join(group(g, cells) for g, (_name, cells) in BAR.items())
+            + f'</div><i class="sb-sp"></i><div class="sb-g">{hint}'
+            '<span class="sb-clock"><b class="sb-time">--:--</b><span class="sb-date"></span>'
+            '<span class="sb-asof"><span class="sb-lb">갱신</span><i class="sb-mk sb-wr"></i><span class="sb-n">--:--</span></span></span></div></div>'
+            + "".join(map(panel, BAR)) + "</footer>")
+
+
 def render_shell(target, *, stamp=None):
-    """셸 문서 — 머리(manifest·`shell.css`·`desk.css`·`desk.js`·내비 접기 부트)와 몸(레일·FAB·빈 칸 줄·빈 칸 자리).
+    """셸 문서 — 머리(manifest·`shell.css`·`desk.css`·`desk.js`·내비 접기 부트)와 몸(레일·FAB·빈 칸 줄·빈 칸 자리·값 없는 상태 표시줄).
     화면 몸통은 그리지 않는다 — 첫 칸은 셸 JS 가 `target`(접두 뗀 앱 주소, 질의 포함)을 칸 모드로 연다.
     `stamp` 는 그릴 때의 (기동 id, 변경 번호) — 안 주면 `changes.stamp()`."""
     f_boot, f_seq = stamp if stamp is not None else changes.stamp()
@@ -153,7 +201,9 @@ def render_shell(target, *, stamp=None):
             f'<script src="{ui.addr(ui.NAVFOLD_BOOT_URL)}"></script>{team_boot}'
             f'<link rel="stylesheet" href="{ui.addr(ui.shell_css_url())}">{team_css}'
             f'<link rel="stylesheet" href="{ui.addr(ui.DESK_CSS_URL)}">'
-            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script>'
+            f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'
+            # 표시줄 스크립트는 desk.js 뒤다 — `wdDesk.front()` 가 선 뒤에 뜬다
+            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script><script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
             # 레일·FAB 는 화면(`ui.page`)과 같은 마크업 — 토글 체크박스가 형제들 맨 앞이라야 `~` 계약이 선다.
             # body 직계는 grid 감싸개 `#desk-app` 하나다: `shell.css` 의 데스크톱 칼럼 규칙(`body > *:not(nav):not(aside)…`)이
             # body 직계를 읽기 폭에 가두므로 `desk.css` 가 감싸개 하나만 푼다. 좁은 창(768 밑)은 레일 대신 메뉴 단추(`.deskmenu`)가
@@ -161,6 +211,6 @@ def render_shell(target, *, stamp=None):
             f'<body class="desk"{body_attr}><div class="deskapp" id="desk-app">{ui.TOGGLES}{ui.fab_html()}{ui.drawer("")}'
             f'<label class="deskmenu" for="mtog" aria-label="메뉴" title="메뉴">{ui.icon("menu")}</label>'
             '<div role="tablist" id="desk-strip" aria-label="칸"></div>'
-            '<main id="desk-slots"></main></div>'
+            f'<main id="desk-slots"></main>{bar_html()}</div>'
             f'{team_js}</body></html>')
 

@@ -11,9 +11,26 @@ import urllib.parse
 
 import issue_file
 import prompt_pieces
+import teamrange
 import tracker
 import ui
 from config import OPS_SVC_BASE
+
+
+IMG_WAIT = 10          # 그림이 팀 서버를 기다리는 상한(초) — 못 받으면 칸이 「다시 가져오기」라 요청 자리를 오래 쥐지 않는다
+
+
+def body(conn, iid, fid, **wait):
+    """화면이 연 첨부의 본문 바이트, 없으면 None. 팀원의 콘솔에서 온 첨부는 메타만 와 있다(`teamapply.apply_file_meta`) — 처음 열 때 팀
+    서버에서 받는다(`teampull.fetch_now`, 끊김 동안은 기다리지 않는다). 못 받아도 줄은 남아 다시 열면 다시 받는다.
+    `wait` 는 `fetch_now` 의 `timeout` 이다(그림은 `IMG_WAIT`)."""
+    data = issue_file.read(conn, iid, fid)
+    if data is not None or tracker.teamsync_for_issue(conn, iid) is None or not teamrange.is_team_id(conn, "issue_file", fid) \
+            or tracker.get_file(conn, iid, fid) is None:
+        return data
+    import teampull          # 합류한 콘솔만 싣는다
+    teampull.fetch_now(conn, "file", fid, **wait)
+    return issue_file.read(conn, iid, fid)      # 같은 첨부를 여는 다른 요청이 먼저 받았을 수도 있다
 
 
 def handle_upload(iid, form_fields, form_files):
@@ -61,8 +78,11 @@ def handle_upload_json(iid, form_fields, form_files):
     """POST /issues/<id>/file 에 `fmt=json` 이 실린 제출 → (code, 답 사전). 새 이슈 판의 「다시 올리기」(이슈 #2344 판 3,
     r1 점검 문항 7)가 판이 들고 있던 실패 파일만 다시 보낸다 — 화면은 HTML 결과 쪽이 아니라 파일마다의 성패가 필요하다.
     답은 `{ok, uploaded:[이름], failed:[{name, why}]}` 이고 `ok` 는 모두 올랐나다. 저장 규칙은 HTML 길과 같은
-    `issue_file.store_files` 다(종전 HTML·302 길은 그대로)."""
-    kind, got = _upload(iid, form_fields, form_files)
+    `issue_file.store_files` 다(종전 HTML·302 길은 그대로).
+
+    `once=1` 이면 이 이슈에 이미 있는 이름은 다시 붙이지 않고 올린 것으로 답한다 — 화면 보내기 창이 답을 못 받고 다시 올릴 때다(찍은 초가
+    이름에 있어 다른 그림과 안 겹친다, 이슈 #20110)."""
+    kind, got = _upload(iid, form_fields, form_files, once=(form_fields.get("once") or [""])[0] == "1")
     if kind == "none":
         return 400, {"ok": False, "uploaded": [], "failed": [], "why": "올릴 파일이 없다"}
     if kind == "db":
@@ -72,7 +92,7 @@ def handle_upload_json(iid, form_fields, form_files):
     return 200, issue_file.upload_answer(got)
 
 
-def _upload(iid, form_fields, form_files):
+def _upload(iid, form_fields, form_files, once=False):
     """첨부 카드 제출 한 건의 알맹이 → (갈래, 값). 갈래 `none`(파일 없음)·`db`(연결 실패, 값은 사유)·`missing`(없는 이슈)·
     `ok`(값은 `store_files` 의 results). HTML 길(`handle_upload`)과 JSON 길(`handle_upload_json`)이 같이 부른다."""
     if not form_files:
@@ -86,7 +106,10 @@ def _upload(iid, form_fields, form_files):
     try:
         if tracker.get(conn, iid) is None:
             return "missing", None
-        results, saved = issue_file.store_files(conn, iid, form_files, notes, evidence=evidence)
+        have = {f["name"] for f in tracker.files_for(conn, iid)} if once else set()
+        new = [(f, n) for f, n in zip(form_files, notes) if f["filename"] not in have]
+        results, saved = issue_file.store_files(conn, iid, [f for f, _n in new], [n for _f, n in new], evidence=evidence)
+        results += [(f["filename"], True, "") for f in form_files if f["filename"] in have]
         if saved and tracker.src_kind_now() == "web":
             # 기술지원·상시 비서 이슈(이슈 #2022·#20111) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
             # 늦은 import — sessionchat 이 이 모듈을 싣는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.

@@ -1,4 +1,6 @@
 """이슈 본문·편집창 통합(이슈 #68 4항) — 같은 자리에서 읽고 고친다."""
+import re
+
 import issues
 import tracker
 import ui
@@ -122,3 +124,25 @@ def test_edit_pane_can_be_closed_again():
     edit_pane = card[card.index('class="pane edit"'):]
     assert f'for="edittog{iid}"' in edit_pane          # 편집 pane 안에 닫는 길
     assert "읽기로</label>" in edit_pane               # 라벨이 온전히 닫힌다
+
+
+def _view(iid):
+    html = _html(iid)
+    return html[html.index('<div class="pane view">'):html.index('<div class="pane edit">')]
+
+
+def test_reading_pane_has_a_phone_clip():
+    """폰은 본문을 세 줄만 보이고 「펼치기」로 편다(이슈 #2309) — 스크립트 없이 체크 칸이 가르고, 펼친 기억은 탭에 남는다."""
+    iid = _mk("첫 줄\n\n둘째 줄")
+    view = _view(iid)
+    tog = re.search(r'<input type="checkbox" class="bodytog"[^>]*>', view).group(0)
+    assert f'id="bodytog{iid}"' in tog and 'data-keep-tab="body"' in tog and "data-fresh-ignore" in tog
+    assert view.index('class="bodytog"') < view.index('<div class="id-clip">') < view.index(f'<label class="bodylbl" for="bodytog{iid}"')
+    clip = view[view.index('<div class="id-clip">'):view.index('<label class="bodylbl"')]
+    assert "둘째 줄" in clip and "편집" not in clip
+    assert "펼치기" in view and "접기" in view
+
+
+def test_empty_body_has_nothing_to_unfold():
+    view = _view(_mk(""))
+    assert "본문이 없다" in view and "bodytog" not in view and "편집" in view

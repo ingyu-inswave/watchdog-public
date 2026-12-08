@@ -120,7 +120,8 @@ def test_new_and_changed_rows():
     assert {r.grp for r in keytable.ROWS} <= set(keytable.GROUPS)
     # 새·바뀜이 아닌 줄은 since 가 없다 — 30일 「새」 표시가 옛 키에 붙지 않게
     assert {r.keys for r in keytable.all_rows() if r.since} == {
-        (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9")}
+        (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",)}
+    assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
 
 
 def test_fresh_window():
@@ -148,7 +149,7 @@ def test_json_is_overlay_only():
 
 def test_acts_cover_ruling_45():
     sels = [a[0] for a in keytable.ACTS]
-    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:has(kbd)", ".topmark", "form.quickdone button",
+    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:has(kbd)", ".topmark", ".topsend", "form.quickdone button",
               "details.rowmenu>summary", "form.def button[type=submit]", "form.rev button[type=submit]",
               "button[name=opt]:not(.sq)", "[data-tabs] a.chip", "[data-wd-help]"):
         assert any(s in x for x in sels), s

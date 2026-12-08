@@ -134,8 +134,8 @@ def test_recent_row_reuses_the_existing_filters():
 def test_fab_is_named_quick_action_with_dial_head_and_divider():
     html = ui.page("인박스", "<p>x</p>", active="/inbox")
     dial = re.search(r'<div class="fab"><div class="fabacts">(.*?)</div><label class="fabmain"', html).group(1)
-    order = [m.group(0) for m in re.finditer(r'class="fab(?:head|sep)"|> 새 이슈<|인박스에 던지기|맨위로', dial)]
-    assert order == ['class="fabhead"', "> 새 이슈<", "인박스에 던지기", 'class="fabsep"', "맨위로"]
+    order = [m.group(0) for m in re.finditer(r'class="fab(?:head|sep)"|> 새 이슈<|인박스에 던지기|화면 보내기|맨위로', dial)]
+    assert order == ['class="fabhead"', "> 새 이슈<", "인박스에 던지기", "화면 보내기", 'class="fabsep"', "맨위로"]
     assert '<span class="fabhead" aria-hidden="true">빠른 액션</span>' in dial
     assert '<hr class="fabsep" aria-hidden="true">' in dial
     assert ('<label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션">'

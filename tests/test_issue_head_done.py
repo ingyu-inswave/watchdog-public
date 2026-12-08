@@ -6,6 +6,8 @@ import re
 import html
 import subprocess
 
+import pytest
+
 import issues
 import next_view as nv
 import todos
@@ -71,6 +73,70 @@ def test_head_done_form_goes_through_state_handler(conn):  # noqa: F811
     assert got["state"] == "done"                                 # 지금 상태 — 머리 폼의 `was` 를 맞추는 재료
     code, body, _ = issues.handle_state(b, {k: [v] for k, v in got["undo"].items()} | {"fmt": ["json"]})
     assert json.loads(body)["ok"] and tracker.get(conn, b)["state"] == "open"
+
+
+# ── 설정 시트의 상태 고르기(이슈 #2309) ───────────────────────────────
+
+def _state(iid, **kw):
+    code, body, loc = issues.handle_state(iid, {k: [v] for k, v in kw.items() if v != ""} | {"fmt": ["json"]})
+    assert loc == ""
+    return code, json.loads(body)
+
+
+def _round(conn, iid):
+    tracker.add_session(conn, iid, f"i{iid}x", bg_id="ab12cd34")
+
+
+@pytest.mark.parametrize("was,to,rounds,end", [
+    ("doing", "hold", 1, ""), ("open", "hold", 1, ""), ("open", "hold", 0, ""), ("open", "doing", 0, ""), ("hold", "open", 1, ""),
+    ("hold", "doing", 1, ""), ("done", "doing", 1, "절단"), ("done", "open", 0, "")])
+def test_any_state_change_can_be_undone_when_asked(conn, was, to, rounds, end):  # noqa: F811
+    """`undo_any=1` — 되돌리면 앞 상태 그대로다. 회차가 있는 이슈의 보류를 열림으로 되돌려도 진행으로 바꿔 읽지 않는다."""
+    a = _mk(conn, "바꿀 것")
+    for _ in range(rounds):
+        _round(conn, a)
+    tracker.update(conn, a, state=was, **({"end_kind": end} if end else {}))
+    code, got = _state(a, state=to, was=was, undo_any="1")
+    assert code == 200 and got["ok"] and tracker.get(conn, a)["state"] == got["state"] != was
+    code, back = _state(a, **got["undo"])
+    row = tracker.get(conn, a)
+    assert code == 200 and back["ok"] and row["state"] == was, (got, back)
+    assert row["end_kind"] == ((end or "완료") if was == "done" else "")
+
+
+def test_undoing_a_mistaken_reopen_keeps_the_old_finish_time(conn, monkeypatch):  # noqa: F811
+    """오래전에 끝난 이슈를 잘못 풀었다가 되돌리면 완료 시각도 그때다. 선행 해제 알림은 다시 안 나간다."""
+    a = _mk(conn, "끝난 것")
+    tracker.update(conn, a, state="done", end_kind="절단")
+    conn.execute("UPDATE issue SET done_at='2026-10-01T10:00:00' WHERE id=?", (a,))
+    conn.commit()
+    b = _mk(conn, "기다리던 것")
+    assert tracker.add_dep(conn, b, a, allow_done=True) is None
+    sent = []
+    monkeypatch.setattr(issues, "_emit_unblocked", lambda *x: sent.append(x))
+    undo = _state(a, state="doing", was="done", undo_any="1")[1]["undo"]
+    for bad in ("어제", "2999-01-01T00:00:00"):
+        assert _state(a, **undo | {"done_at": bad})[0] == 400 and tracker.get(conn, a)["state"] == "doing"
+    assert _state(a, **undo)[1]["ok"]
+    row = tracker.get(conn, a)
+    assert (row["state"], row["end_kind"], row["done_at"], sent) == ("done", "절단", "2026-10-01T10:00:00", [])
+
+
+def test_state_answer_without_undo_any_is_as_before(conn):  # noqa: F811
+    a = _mk(conn, "바꿀 것")
+    assert _state(a, state="hold", was="open") == (200, {"ok": True, "said": "보류로 바꿨다", "undo": None, "state": "hold"})
+    tracker.update(conn, a, state="done", end_kind="완료")
+    assert _state(a, state="doing", was="done")[1]["undo"] is None
+
+
+def test_state_undo_never_overwrites_a_newer_state(conn):  # noqa: F811
+    """되돌리기 전에 다른 세션이 상태를 바꿨으면 409 이고 덮어쓰지 않는다(Review Focus 4)."""
+    a = _mk(conn, "바꿀 것")
+    undo = _state(a, state="hold", was="open", undo_any="1")[1]["undo"]
+    tracker.update(conn, a, state="doing")
+    code, got = _state(a, **undo)
+    assert code == 409 and got == {"ok": False, "said": "그새 바뀌었다 — 지금은 「진행」다. 아무것도 바꾸지 않았다."}
+    assert tracker.get(conn, a)["state"] == "doing"
 
 
 def test_mine_row_close_form_and_swipe(conn):  # noqa: F811

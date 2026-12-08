@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
+import screensend
 import sessionlist
 import tracker
 import transcript
@@ -118,7 +119,7 @@ def _latest(conn):
     ev = {iid: _kst(at) for iid, at in conn.execute(
         "SELECT issue_id, MAX(at) FROM session_event"
         " WHERE kind IN ('close','report') AND issue_id IS NOT NULL GROUP BY issue_id")}
-    chat = {iid: (_kst(at), text or "") for iid, at, text in conn.execute(
+    chat = {iid: (_kst(at), screensend.bare(text)) for iid, at, text in conn.execute(
         "SELECT issue_id, created, text FROM issue_session_chat"
         " WHERE id IN (SELECT MAX(id) FROM issue_session_chat GROUP BY issue_id)")}
     return ev, chat

@@ -41,10 +41,11 @@ SPEC_ICONS = ["refresh", "open_in_new", "undo", "inventory_2", "restore", "delet
               "description"]
 NEW_MODULES = ["remoteview.py", "fetchstate.py", "codeseen.py", "remotebranch.py",
                "web/codefind.js", "web/fetchpoll.js", "web/rvjob.js"]
-# 이 판이 고친 기존 화면 모듈과 그 모듈이 이 판 앞(HEAD 4f321a25a)에 쓰던 아이콘 이름 — 시험에 박는다
-BEFORE_ICONS = {"codepick.py": set(), "web/codepick.js": set(),
+# 이 판이 고친 기존 화면 모듈과 그 모듈이 이 판 앞(HEAD 4f321a25a)에 쓰던 아이콘 이름 — 시험에 박는다.
+# `sync`·`account_tree` 는 코드 첫 화면 폰 판의 줄 아이콘이다(이슈 #2310 시안 C 아이콘 표)
+BEFORE_ICONS = {"codepick.py": {"sync"}, "web/codepick.js": set(),
                 "codeview.py": {"description", "difference", "folder_open", "history", "manage_search", "search",
-                                "visibility"}}
+                                "visibility", "account_tree"}}
 
 # `decisions.md` 11절 표 순서(spec 4절 정본) — 12행은 팀 모드와 함께 걷었다
 ROWS = {

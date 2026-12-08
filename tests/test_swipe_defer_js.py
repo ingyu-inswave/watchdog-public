@@ -185,6 +185,32 @@ def test_defer_refusal_can_say_what_the_server_said(page, want):
     assert r == {"fails": 1, "sent": [], "toast": want}
 
 
+def test_defer_back_names_what_was_put_back():
+    """`o.back` 은 「행을 되살렸다」 자리만 바꾼다(이슈 #2310 — 배치 스위치는 접은 행이 없다). 안 주면 종전 글이다(위 시험들)."""
+    r = _run("""
+      var S = boot(SRC), out = [];
+      for (var how of ['refuse', 'cut']) {
+        W.calls = [];
+        S.defer(form('/f', 'z=0'), {keep:true, text:'t', back:'$& 스위치를 되돌렸다'});
+        W.advance(10000);
+        if (how === 'cut') W.calls[0].rej(new Error('x')); else W.calls[0].res({redirected:false, url:'https://h/f'});
+        await flush(); out.push(W.toastText());
+      }
+      return out;""")
+    assert r == ["서버가 받지 않았다 — $& 스위치를 되돌렸다", "보내지 못했다 — $& 스위치를 되돌렸다"]
+
+
+def test_leave_from_outside_sends_the_waiting_one_by_beacon():
+    """`esqSwipe.leave()` — 새로 고침처럼 엔진이 떠나기 전에 못 듣는 길을 화면 스크립트가 알린다. 기다리는 것이 없으면 아무 일도 없다."""
+    r = _run("""
+      var S = boot(SRC);
+      S.leave(); var none = W.beacons.length;
+      S.defer(form('/f', 'z=0'), {text:'t', onSent:function(h){ W.sent.push(h); }});
+      S.leave(); S.leave();
+      return {none: none, beacons: W.beacons, sent: W.sent};""")
+    assert r == {"none": 0, "beacons": [["/f", "z=0"]], "sent": ["beacon"]}
+
+
 def test_defer_without_posts_sends_the_form_once():
     r = _run("""
       var S = boot(SRC);

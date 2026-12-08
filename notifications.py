@@ -497,8 +497,9 @@ def _count_text(rows):
     return f"알림 {len(rows)}건" + (f" · 안 읽음 {unread}" if unread else "")
 
 
-def _group(iid, rows, nx, titles, known, *, token):
+def _group(iid, rows, nx, titles, known, *, token, recv=None):
     """이슈 하나의 묶음. 할 일이 있으면 머리 행(「지금」 행과 같은 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
+    받은 요청(`recv` — `flow.received`)은 접지 않고 「받은 요청 · <보낸 사람>」 머리를 세운다(이슈 #20110 판단 49). 세션 상태와 상관없다.
     세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다.
     거르기 칸은 묶음 뿌리의 번호·이슈 제목을 보고 머리 이름을 칠한다(이슈 #20007 판 4)."""
     find = f' data-ids="{iid}" data-title="{ui.esc(titles.get(iid) or "")}"'
@@ -514,6 +515,10 @@ def _group(iid, rows, nx, titles, known, *, token):
                 .replace(" data-nav-item", "", 1).replace('<a class="nx-t"', '<a class="nx-t" data-wd-name', 1))
         return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}"{find}>{head}'
                 f'<p class="ngrp-n meta">{count}</p>{items}</div>')
+    if iid in (recv or {}):
+        return (f'<div class="nx ngrp recv" data-iid="{iid}" data-kind="recv"{find}><div class="ngrp-s">'
+                f'<a class="nx-t" data-wd-name href="{ui.addr(href)}">{ui.esc(title)}</a>'
+                f'<span class="meta"><b>{flow.RECV_WORD}</b> · {ui.esc(recv[iid])} · {ui.ts(rows[0]["at"])} · {count}</span></div>{items}</div>')
     if nx is None:
         why = "지금 할 일을 읽지 못했다"
     elif nx["sess"] != "ok":
@@ -530,9 +535,9 @@ def _group(iid, rows, nx, titles, known, *, token):
             f'<span class="meta">지금 할 일 없음 · {count}</span></summary>{items}</details>')
 
 
-def _list_html(rows, known, nx, titles, *, token):
+def _list_html(rows, known, nx, titles, *, token, recv=None):
     return "".join(_row(p[1], known) if p[0] == "one"
-                   else _group(p[1], p[2], nx, titles, known, token=token)
+                   else _group(p[1], p[2], nx, titles, known, token=token, recv=recv)
                    for p in grouped(rows, known))
 
 
@@ -598,7 +603,8 @@ def _list_inner(conn, token, kinds, n, q, me):
         # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
         # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
         out.append('<div data-rows style="display:contents">'
-                   + _list_html(rows, set(meta), nx, titles, token=token) + '</div>')
+                   + _list_html(rows, set(meta), nx, titles, token=token, recv=flow.received(conn) if titles else None)
+                   + '</div>')
         if more:
             out.append(_more_link(kinds, n, q))
     elif not q:

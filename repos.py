@@ -651,16 +651,23 @@ def repo_key_for(conn, issue_id=None):
 
     순서(하위 설계 3 의 6절, ⓪은 이슈 #1709): ⓪ 이슈 태그 `repo:<키>`(쉼표 구분 태그 중 첫 번째, 값 앞뒤 공백은
     지우고 빈 값은 건너뛴다) ① 이슈에 연결된 프로젝트를 **연결 순서**(`issue_project` rowid)로 읽어
-    `default_repo` 가 빈 값이 아닌 첫 프로젝트의 키 ② site `merge.default_repo` ③ `config.MERGE_REPO_DEFAULT`
-    (켜진 등록 행의 첫 키). 이슈 없는 물음은 `issue_id=None`(②부터). 프로젝트 이름순
+    `default_repo` 가 빈 값이 아닌 첫 프로젝트의 키, 화면 보내기로 온 관제소 요청이면 관제소가 든 저장소(이슈 #20110)
+    ② site `merge.default_repo` ③ `config.MERGE_REPO_DEFAULT`(켜진 등록 행의 첫 키). 이슈 없는 물음은 `issue_id=None`(②부터). 프로젝트 이름순
     `tracker.projects_of_issue` 는 쓰지 않는다 — 첫 연결이 이긴다. 키가 등록됐는지는 보지 않는다(모르는 키면
     `launch_cwd` 가 거절한다). ⓪ 이 있는 까닭: 프로젝트 연결이 거의 없어 다른 저장소의 이슈 세션도 site 기본
     저장소에서 떴고, 그 cwd 가 머지 등록 저장소를 잘못 고르게 했다(큐 1426)."""
     return (issue_tag_repo(conn, issue_id) if issue_id is not None else "") or unpicked_key(conn, issue_id)[0]
 
 
+# 화면 보내기로 온 관제소 요청 — 출처가 그 창이고 그 요청의 프로젝트에 묶였다. `config.SELF_REPO` 는 빈 값이면 읽을 때마다 git 을 불러 맞는 이슈에서만 읽는다
+_SENT = ("SELECT i.id FROM issue_task i JOIN issue_project ip ON ip.issue_id=i.id JOIN project p ON p.id=ip.project_id"
+         " WHERE i.src_kind=? AND i.src_detail=? AND p.key=?")
+_SENT_ARGS = (*tracker.SCREEN_SEND_SRC, tracker.SCREEN_SEND_PROJECT)
+
+
 def unpicked_key(conn, issue_id=None):
-    """저장소를 안 골랐을 때의 `(키, 출처)` — `repo_key_for` 의 ①~③. 출처는 `project`(프로젝트 기본)·`default`(전체 기본)."""
+    """저장소를 안 골랐을 때의 `(키, 출처)` — `repo_key_for` 의 ①~③. 출처는 `project`(프로젝트 기본)·`self`(화면 보내기로 온 관제소
+    요청 — 관제소가 든 저장소)·`default`(전체 기본). `self` 가 없으면 받은 요청이 담당자 콘솔의 전체 기본(제품 저장소)에서 뜬다."""
     if issue_id is not None:
         r = conn.execute(
             "SELECT p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
@@ -668,15 +675,20 @@ def unpicked_key(conn, issue_id=None):
             (issue_id,)).fetchone()
         if r:
             return r["default_repo"], "project"
+        if conn.execute(_SENT + " AND i.id=?", (*_SENT_ARGS, issue_id)).fetchone() and config.SELF_REPO[0]:
+            return config.SELF_REPO[0], "self"
     return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or "", "default"
 
 
 def unpicked_open(conn):
     """저장소를 안 골라 전체 기본으로 오는 열린 이슈 수(보관 중인 것은 뺀다) — `repo_key_for` 가 ②·③ 까지 내려가는 이슈다:
-    `repo:` 태그도, 기본 저장소를 정한 프로젝트 연결도 없다."""
+    `repo:` 태그도, 기본 저장소를 정한 프로젝트 연결도 없고, 관제소 저장소로 가는 화면 요청도 아니다."""
     clause, day = tracker.archive_visible()
     by_project = {r[0] for r in conn.execute(
         "SELECT ip.issue_id FROM issue_project ip JOIN project p ON p.id=ip.project_id WHERE p.default_repo<>''")}
+    sent = {r[0] for r in conn.execute(_SENT, _SENT_ARGS)}
+    if sent and config.SELF_REPO[0]:
+        by_project |= sent
     return sum(1 for r in conn.execute("SELECT id, tags FROM issue_task WHERE state<>'done'" + clause, (day,))
                if r["id"] not in by_project and not tag_repo(r["tags"]))
 

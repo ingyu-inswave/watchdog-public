@@ -68,7 +68,7 @@
 
 사람이 관제소 화면을 열거나 앞으로 가져올 때 `web/webpush.js` 가 `/webpush/seen` 을 부른다(폼 `token`, 대화 화면이면 `talk=<이슈>` 도). 사람 없이 실린
 화면은 싣는 순간 부르지 않고 첫 손길(누름·키)이나 다시 앞에 올 때 부른다 — 가려진 채 실린 화면, 스스로 다시 읽은 화면(`web/fresh.js`·`web/mq.js` 가 남기는
-`sessionStorage` 표지 `wd.move.auto`), `<meta http-equiv="refresh">` 화면(`/infra`·`/relay` 등)이다. 서버는 「마지막으로 관제소를 본 때」를
+`sessionStorage` 표지 `wd.move.auto`), 간격마다 스스로 새로 고치는 화면(`/infra`·`/relay` 등 — `<meta name="wd-refresh">`, 칸에서는 `data-slot-refresh`)이다. 서버는 「마지막으로 관제소를 본 때」를
 적고 그 뒤에 온 할 일만 「안 본」으로 센다. `talk` 가 오면 그 이슈의 답 카드를 닫는다. 알림을 밀어 치운 것은 서비스 워커의 `close` 이벤트가
 `close` 줄로 관측 로그에 남기고, 카드는 `click`·`close` 줄을 「그 장까지 봤다」로 센다(`wpsend.DISMISS_TYPES`) —
 같은 대상에 그 뒤에 온 할 일은 안 본 것이다. 결정은 결정마다 만들어진 때로 재서, 한 이슈가 안 본 것과 본 것에 함께 들 수 있다.

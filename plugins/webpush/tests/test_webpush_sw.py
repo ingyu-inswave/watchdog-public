@@ -183,7 +183,7 @@ const add = (k, f) => { (on[k] = on[k] || []).push(f); }, del = (k, f) => { on[k
 const fire = k => (on[k] || []).slice().forEach(f => f({}));
 const doc = {hidden: !!C.hidden, getElementById: () => null, addEventListener: add, removeEventListener: del,
              querySelector: s => s.indexOf('data-token') >= 0 ? {getAttribute: () => 'tok'}
-               : s.indexOf('http-equiv') >= 0 && C.meta ? {} : null};
+               : C.meta && s.indexOf(C.meta) >= 0 ? {} : null};
 const loc = {pathname: '/wd/issues', search: '?a=1'};
 const win = {isSecureContext: true, PushManager: 1, Notification: 1, WD_BASE: '/wd', location: loc};
 class D extends Date { static now() { return now; } }
@@ -226,7 +226,8 @@ def test_human_load_sends_seen_at_once_and_input_adds_nothing():
 
 def test_load_without_a_human_waits_for_input_or_return():
     """스스로 다시 실린 화면(표지 + reload)·`meta refresh` 화면·가려진 채 실린 화면은 싣는 순간 안 보내고, 첫 손길이나 앞으로 올 때 한 번 보낸다."""
-    for c in ({"nav": "reload", "mark": HERE}, {"mark": HERE}, {"nav": "navigate", "meta": True}, {"nav": "reload", "meta": True}):
+    for c in ({"nav": "reload", "mark": HERE}, {"mark": HERE}, {"nav": "navigate", "meta": "wd-refresh"}, {"nav": "reload", "meta": "wd-refresh"},
+              {"nav": "reload", "meta": "data-slot-refresh"}):
         assert _load(then=["pointerdown", "keydown", "pointerdown"], **c) == [0, 1, 1, 1], c
         assert _load(then=["keydown", "pointerdown"], **c) == [0, 1, 1], c
         assert _load(then=["hidden", "visible", "pointerdown"], **c) == [0, 0, 1, 1], c

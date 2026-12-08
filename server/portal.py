@@ -55,7 +55,7 @@ BASE_DEFAULT = "main"
 SCREENS = (
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
-    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 사외 길 스위치"),
+    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 사외 길 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
     ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
@@ -466,7 +466,27 @@ def project_edit(conn, sess, form_):
 
 # ── 팀 설정 ───────────────────────────────────────────────────────────
 
-def _setting_input(s, value):
+def _picked(value, logins):
+    """저장된 아이디 → 켜진 사람 목록(`logins`)에 있는 꼴, 없으면 빈 글(정하지 않았거나 그 뒤 꺼졌거나 지웠다)."""
+    return next((x for x in logins if x.lower() == value.lower()), "")
+
+
+def _setting_shown(s, value, logins):
+    """「지금 값」 글 — 정한 뒤 꺼지거나 지운 사람이면 그렇다고 말한다(값은 남지만 콘솔이 안 쓴다)."""
+    if s.kind == "bool":
+        return "켬" if value == "1" else "끔"
+    if s.kind == "person":
+        off = f"{value}(켜진 사람이 아님 — 콘솔은 정하지 않은 것으로 본다)" if value else "정하지 않음"
+        return _picked(value, logins) or off
+    return value
+
+
+def _setting_input(s, value, logins):
+    if s.kind == "person":
+        on = _picked(value, logins)
+        return '<select name="value">' + "".join(
+            f'<option value="{esc(x)}"{" selected" if x == on else ""}>{esc(x or "정하지 않음")}</option>'
+            for x in ["", *logins]) + '</select>'
     if s.kind == "bool":
         return ('<select name="value">'
                 f'<option value="1"{" selected" if value == "1" else ""}>켬</option>'
@@ -478,15 +498,15 @@ def _setting_input(s, value):
 
 def render_settings(conn, sess, req, error):
     rows = []
+    logins = [p["login"] for p in people_srv.list_people(conn) if not p["disabled"]]
     for s in settings.KEYS:
         value = settings.text(conn, s.key)
-        shown = ("켬" if value == "1" else "끔") if s.kind == "bool" else value
-        f_ = form("/settings", sess, hidden("key", s.key) + field("값", _setting_input(s, value))
+        f_ = form("/settings", sess, hidden("key", s.key) + field("값", _setting_input(s, value, logins))
                   + '<button type="submit">저장</button>')
         rows.append(f'<div class="row"><b>{esc(s.label)}</b> <code>{esc(s.key)}</code>'
-                    f'<p class="meta">{esc(s.help)} 지금 값: {esc(shown)}</p>{f_}</div>')
+                    f'<p class="meta">{esc(s.help)} 지금 값: {esc(_setting_shown(s, value, logins))}</p>{f_}</div>')
     return (f'<div class="card"><h1>팀 설정</h1>'
-            '<p class="meta">서버가 스스로 읽는 값만 둔다. 세션 발사 기본값 같은 값은 각자의 콘솔 설정이다.</p>'
+            '<p class="meta">서버가 읽거나 팀의 모든 콘솔이 똑같이 따르는 값만 둔다. 세션 발사 기본값 같은 값은 각자의 콘솔 설정이다.</p>'
             f'{error_card(error)}{"".join(rows)}</div>'), "팀 설정"
 
 

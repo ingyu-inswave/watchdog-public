@@ -20,6 +20,7 @@ import fieldstart
 import helpers
 import issues
 import repos
+import screensend
 import sessguard
 import sitecfg
 import team_fixture
@@ -89,6 +90,13 @@ def test_title_and_input_checks():
     for bad in ("2026-02-30", "26-11-24", "2026/11/24", "2026-11-24x"):
         with pytest.raises(fieldstart.Refused):
             fieldstart.clean_date(bad)
+
+
+def test_the_guide_tells_a_sent_screen_from_a_site_symptom():
+    body = fieldstart.render_body("어느 사이트", "2026-12-08", 7)
+    part = body.split(f"### `{screensend.HEAD}`", 1)[1].split("\n### ", 1)[0]
+    assert "관제소 자체의 개선 요청" in part and "watchdog capture shot --url" in part and "issue-log 7 " in part
+    assert "{{" not in body
 
 
 def test_render_body_fills_placeholders_site_last():

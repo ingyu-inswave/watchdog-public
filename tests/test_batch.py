@@ -715,31 +715,13 @@ def test_saved_banner_names_the_next_run_and_todays_verdict():
     assert "09:00" in html and "건너" in html   # 오늘 몫 소진분
 
 
-def test_job_card_renders_the_banner_only_when_saved():
-    """리뷰 라운드 1 — `_saved_banner` 자체는 테스트됐지만, 아무도 그것을
-    **호출하는지**는 안 재고 있었다(뮤테이션: `_job_card` 가 `saved` 를
-    무시하고 배너를 영영 안 그려도 기존 37개는 전부 초록이었다). "저장했다"는
-    `_saved_banner` 의 `ui.alert` 제목뿐이라 카드 다른 어디에도 안 나온다
-    (저장 버튼 글자는 "저장"까지만) — 다음 실행 문구처럼 배너 밖에도 있는
-    문자열을 짚으면 이 배너가 실제로 그려졌는지 못 가른다."""
-    job = _job(catalog_key="issue-steward")
-    scheds = [_sched(id=1, dow="0,1,2,3,4", at="09:00")]
-    saved_html = batch._job_card("t", job, scheds, [], THU, saved=True)
-    unsaved_html = batch._job_card("t", job, scheds, [], THU, saved=False)
-    assert "저장했다" in saved_html, "saved=True 인데 배너가 안 그려졌다"
-    assert "저장했다" not in unsaved_html, \
-        "saved=False 인데 배너가 그려졌다 — 카드마다 상시 노출되면 " \
-        "'저장 직후'라는 신호가 사라진다"
-
-
-def test_render_page_shows_the_banner_only_on_the_saved_job(tmp_path,
-                                                            monkeypatch):
-    """`render_page` 의 `saved == job["id"]` 선택 배선 — 뮤테이션이 빠져나간
-    자리다. 잡 두 개를 두고 `saved`로 지정한 잡의 카드에만 배너가 떠야
-    하고, 다른 잡 카드에는 새지 않아야 한다."""
+def test_render_page_shows_the_banner_only_for_the_saved_job(tmp_path,
+                                                             monkeypatch):
+    """`render_page` 의 `saved == job["id"]` 선택 배선 — `_saved_banner` 자체만 재면 아무도 그것을
+    **호출하는지**는 안 잰다(리뷰 라운드 1 의 뮤테이션이 빠져나간 자리). 배너는 건강 줄 아래에 한 번,
+    `saved` 로 지정한 잡의 이름과 함께 서고(이슈 #2310) 저장 직후가 아니면 안 선다."""
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     conn = tracker.connect()
-    # 카드가 정확히 두 장이라는 전제 — 자동 등록(이슈 #164)을 끄고 잰다.
     mark_catalog_registered(conn)
     j1 = tracker.batch_job_create(conn, "a", "cut-gate-effect", "가잡")
     tracker.batch_sched_add(conn, j1, "3", "08:30")
@@ -749,13 +731,11 @@ def test_render_page_shows_the_banner_only_on_the_saved_job(tmp_path,
 
     html = batch.render_page("t", now=THU, saved=j2)
 
-    marker = 'data-key="job-'
-    cards = html.split(marker)[1:]
-    assert len(cards) == 2, "잡 카드 두 장이 렌더돼야 한다"
-    assert "저장했다" not in cards[0], \
-        "saved 로 지정 안 한 잡(가잡) 카드에 배너가 새어 나갔다"
-    assert "저장했다" in cards[1], \
-        "saved 로 지정한 잡(나잡) 카드에 배너가 안 떴다"
+    assert html.count("저장했다") == 1
+    box = html[html.index("저장했다"):html.index('<div class="fbox-bar">')]
+    assert "나잡" in box and "가잡" not in box, "지정 안 한 잡의 이름이 배너에 섰다"
+    assert "저장했다" not in batch.render_page("t", now=THU), \
+        "상시 노출되면 '저장 직후'라는 신호가 사라진다"
 
 
 # ── Task 5: 핸들러 ────────────────────────────────────────────────────────
@@ -938,17 +918,14 @@ def test_handle_run_lost_race_does_not_render_as_plain_success(tmp_path,
     assert loc != "/batch",         "진짜 발사와 같은 응답이면 화면에서 구분이 안 돼 재클릭을 부른다"
     assert loc == f"/batch?raced={jid}"
 
-    # 그 리다이렉트 target 을 실제로 렌더해 이 카드에만 배너가 뜨는지,
-    # 다른 잡의 카드에는 안 새는지 확인한다(saved 배너와 같은 스코프 계약).
+    # 그 리다이렉트 target 을 실제로 렌더해 이 잡 이름으로 배너가 뜨는지,
+    # 다른 잡 이름으로는 안 뜨는지 확인한다(saved 배너와 같은 스코프 계약).
     html = batch.render_page("t", raced=jid)
-    marker = 'data-key="job-'
-    cards = html.split(marker)[1:]
-    raced_card = next(c for c in cards if "주간보고" in c.split("</span>")[0])
-    other_card = next(c for c in cards if "AI 보고" in c.split("</span>")[0])
-    assert "이미 처리됐다" in raced_card, "레이스 진 카드에 배너가 안 떴다"
-    assert "이미 처리됐다" not in other_card, "다른 잡 카드로 배너가 샜다"
+    assert html.count("이미 처리됐다") == 1, "레이스 진 잡의 배너가 안 떴다"
+    box = html[html.index("이미 처리됐다"):html.index('<div class="fbox-bar">')]
+    assert "주간보고" in box and "AI 보고" not in box, "다른 잡 이름으로 배너가 샜다"
 
-    # raced 파라미터 없이 렌더하면 아무 카드에도 안 뜬다 — 이 배너는 그
+    # raced 파라미터 없이 렌더하면 안 뜬다 — 이 배너는 그
     # 리다이렉트 1회에만 유효하다.
     plain = batch.render_page("t")
     assert "이미 처리됐다" not in plain
@@ -1296,28 +1273,36 @@ def test_run_label_session_job_says_launched_not_success():
     assert batch.run_label(repo, 1, "종료 0") == "성공"
 
 
+def _runs_html(html):
+    return re.findall(r"<li [^>]*>(.*?)</li>", html, re.S)
+
+
+def _tail_html(html):
+    return html[html.index('<span class="bt-tail">'):html.index("</summary>")]
+
+
 def test_session_job_card_says_launched_with_where_the_result_is():
     job = _job(catalog_key="cut-gate-effect")
     runs = [_run(), _run(at="2026-08-19T08:30:00"),
             _run(detail="게이트 — 발사 안 함: 조건 아님", at="2026-08-18T08:30:00"),
             _run(ok=0, detail="발사 실패 rc=1: x", at="2026-08-17T08:30:00")]
     html = batch._job_card("t", job, [_sched()], runs, THU)
-    last = html.split('<div class="bt-last">', 1)[1].split("</div>", 1)[0]
-    assert '<i class="dot ok">' in last and "발사함" in last and "성공" not in last
-    assert f'title="{batch.SESSION_RESULT_NOTE}"' in last      # 결과가 어디 있는지 툴팁
-    hist = html.split("data-nav-space", 1)[1]
-    assert "· 발사함 " in hist and "· 안 띄움 " in hist and "· ✗ " in hist
-    assert "· ✓ " not in hist and "성공" not in hist
+    tail = _tail_html(html)
+    assert "지난 발사 08-20 08:30" in tail and "성공" not in tail
+    hist = _runs_html(html)
+    assert ["발사함" in h for h in hist] == [True, True, False, False]
+    assert f'title="{batch.SESSION_RESULT_NOTE}"' in hist[0]      # 결과가 어디 있는지 툴팁
+    assert ">안 띄움<" in hist[2] and ">실패<" in hist[3]
+    assert "성공" not in "".join(hist)
 
 
 def test_command_job_card_keeps_success():
     job = _job(catalog_key="issue-triage")
     runs = [_run(detail="queued #3"), _run(detail="queued #2", at="2026-08-19T08:30:00")]
     html = batch._job_card("t", job, [_sched()], runs, THU)
-    last = html.split('<div class="bt-last">', 1)[1].split("</div>", 1)[0]
-    assert "성공" in last and "발사함" not in last
+    assert "지난 성공 08-20 08:30" in _tail_html(html) and "발사" not in _tail_html(html)
     assert batch.SESSION_RESULT_NOTE not in html
-    assert "· ✓ " in html.split("data-nav-space", 1)[1]
+    assert all(">성공<" in h for h in _runs_html(html))
 
 
 def test_batch_page_carries_session_result_note(tmp_path, monkeypatch):
@@ -1432,8 +1417,8 @@ def test_batch_page_has_a_filter_box_tile_names_and_folds_the_rest(tmp_path, mon
     assert 'data-wd-lst="[data-wd-tiles]"' in inp
     assert 'data-title="가 &lt;&quot;잡&quot;&gt;"' in body and 'data-title="나잡"' in body
     assert body.count('<span class="bt-name" data-wd-name ') == 2
-    # 차례: 칸 → 격자 → 0건 줄 → 접는 절(새 잡 카드·설명 줄) → 공용 모듈 → 화면 엔진
-    marks = ['<div class="tilegrid" data-wd-tiles>', '<div class="fbox-zero" data-wd-fzero data-subj="배치가" hidden>',
+    # 차례: 칸 → 묶음 뿌리 → 0건 줄 → 접는 절(새 잡 카드·설명 줄) → 공용 모듈 → 화면 엔진
+    marks = ['<div data-wd-tiles>', '<div class="fbox-zero" data-wd-fzero data-subj="배치가" hidden>',
              '<div data-wd-fhide><details class="card"><summary>새 잡 만들기', batch.SESSION_RESULT_NOTE,
              f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>']
     at = [body.index(m) for m in marks]

@@ -1,4 +1,4 @@
-"""이슈 상세의 저장소(이슈 #20028 판 2 작업 2) — 칩·시트·설정 칸·띄우기 줄·산 세션의 폴더, 못 띄우는 저장소의 잠금, 멈추고 띄우는 길이 세션을
+"""이슈 상세의 저장소(이슈 #20028 판 2 작업 2) — 시트·설정 칸·띄우기 줄·산 세션의 폴더, 못 띄우는 저장소의 잠금, 멈추고 띄우는 길이 세션을
 멈추기 전에 저장소를 보는 것, 다른 화면이 실어 보낸 바꾼 알림(`repoed=`). 저장소 다섯은 `tests/test_repo_pick.py` 의 것이다."""
 import re
 
@@ -14,6 +14,7 @@ import repos
 import sessguard
 import sessionlist
 import tracker
+import ui
 from helpers import LiveConsole, write_session
 from test_repo_pick import issue, w  # noqa: F401 — 저장소 다섯을 세우는 fixture
 
@@ -157,23 +158,29 @@ def buttons(html):
     return re.findall(r"<button[^>]*>", html)
 
 
-PARTS = ["chips", "edit-tags", "fold", "line", "promote", "row", "row-v", "sheet", "tags", "tags-v"]
+PARTS = ["edit-tags", "fold", "line", "promote", "row", "row-v", "sheet", "tags", "tags-v", "tail"]
 
 
-@pytest.mark.parametrize("tag,chip", [
-    ("repo:bb", "저장소 관제소"), ("", "저장소 안 고름 · Alpha"), ("repo:nt", "저장소 새것 못 띄움"), ("repo:ghost", "저장소 ghost 못 띄움")])
-def test_칩_줄_둘째_칸과_설정_칸의_값(w, tag, chip):
+@pytest.mark.parametrize("tag,value", [
+    ("repo:bb", "관제소"), ("", "안 고름 · Alpha"), ("repo:nt", "새것 못 띄움"), ("repo:ghost", "ghost 못 띄움")])
+def test_설정_칸의_저장소_줄이_값을_말하고_좁은_화면에서도_보인다(w, tag, value):
+    """칩이 하던 일(값을 보이고 고르는 자리로 잇기)을 설정 시트의 「저장소」 줄이 맡는다(이슈 #2309)."""
     html = detail(issue(w, tag))
-    chips = re.findall(r'<a class="ichip"[^>]*>.*?</a>', part(html, "chips"))
-    assert text(chips[1]) == chip and 'href="#irepo" data-sheet' in chips[1] and "#irepo" not in chips[0] + chips[2]
-    assert text(part(html, "row-v")) == chip.split(" ", 1)[1]
+    row = re.search(r'<details class="kvr rk-row".*?</details>', html[html.index('id="iset"'):], re.S).group(0)
+    assert text(part(html, "row-v")) == value and text(row).startswith(f"저장소 {value}") and "data-repo-pick" in row
+    assert 'href="#iset" data-sheet' in re.search(r'<a [^>]*data-rk-part="tail"[^>]*>', html).group(0)
+    css = re.sub(r"/\*.*?\*/", "", str(ui.REPOPICK_CSS), flags=re.S)
+    assert not re.search(r"\.rk-row\b[^{}]*\{[^}]*display:none", css)
 
 
 def test_저장소_값이_보이는_자리는_값이_무엇이든_늘_있다(w):
     """고른 뒤 이 자리들을 서버가 다시 그린 것으로 바꾼다 — 빠진 자리는 옛 값으로 남고, 옛 태그 칸을 저장하면 저장소가 되돌아간다."""
     iids = [issue(w, t) for t in ("repo:bb", "", "repo:nt", "repo:ghost", "repo:bb,x")]
     live(w, iids[-1])
-    assert [names(detail(i)) for i in iids] == [PARTS] * 5
+    own = re.search(r"var OWN=\[([^\]]+)\]", str(ui.REPOPICK_JS)).group(1)
+    assert sorted(re.findall(r"'([\w-]+)'", own)) == PARTS                # 고른 뒤 바꾸는 이름 — 설정의 다른 줄은 안 바꾼다(#2309)
+    assert [[n for n in names(detail(i)) if n in PARTS] for i in iids] == [PARTS] * 5
+    assert len({tuple(names(detail(i))) for i in iids}) == 1
     html = detail(iids[0])
     assert 'value="repo:bb"' in part(html, "tags") and 'value="repo:bb"' in part(html, "edit-tags")
 
@@ -280,7 +287,7 @@ def test_끝난_이슈와_조정_이슈의_머리_줄은_그대로다(w):
     for iid in (done, coord):
         html = detail(iid)
         assert where(html) is None and 'class="btn sm rk-lock"' not in html
-        assert "저장소" in text(part(html, "chips"))
+        assert text(part(html, "row-v"))                        # 값은 설정 칸의 줄이 말한다
     bad = issue(w, "repo:nt")
     tracker.update(w, bad, state="done")
     html = detail(bad)

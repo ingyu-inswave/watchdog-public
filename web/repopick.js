@@ -7,10 +7,13 @@
    - 데스크톱(1000px 이상)은 시트 대신 설정 칸의 줄을 쓴다. 「바꾸기」와 시트 주소(`#irepo`)가 그 줄(`#irepo-row`)을 편다.
    - 다른 화면이 바꾸고 보낸 길이면 서버가 숨은 칸(`[data-rk-moved]`, `repo_pick.moved_note`)을 싣고 여기서 같은 알림을 낸다.
    - 보내는 동안과 「되돌리기」가 서 있는 동안 화면 스스로 다시 받기를 미룬다(`wdFresh.hold`) — 내 저장이 부른 새로 고침이 알림을 걷는다.
-   알림은 밀기 엔진(`SWIPE_JS`) 하나다. 주소는 폼과 지금 주소에서 읽는다. */
+   알림은 밀기 엔진(`SWIPE_JS`) 하나다. 주소는 폼과 지금 주소에서 읽는다.
+   다시 그리기는 `window.wdParts.redraw(이름들)` 로 내놓는다 — 설정 시트(web/idhead.js)가 고친 줄만 바꿀 때 쓴다. 이름을 안 주면 저장소 값이
+   보이는 자리(`OWN`)만이다: 설정의 다른 줄도 표지를 달고 있어, 다 바꾸면 거기 친 값이 지워진다. 되면 true 로 풀린다. */
 (function(){
   if(window._rk||!window.fetch||!window.URLSearchParams)return;window._rk=1;
   var UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000,FAIL='저장소를 바꾸지 못했다. 다시 고른다',NOUNDO='되돌리지 못했다',keyed=false;
+  var OWN=['tail','line','fold','promote','sheet','row','row-v','tags','tags-v','edit-tags'];
 
   /* 답 → {ok, say, undo}. `undo` 는 되돌리기가 보낼 키(빈 글은 「안 고름」)이고 바뀐 것이 없으면 null */
   function outcome(d,fail){
@@ -24,14 +27,14 @@
     });
     form.classList.remove('rk-keyed');form.removeAttribute('aria-busy');
   }
-  /* `doc` 의 자리마다 `fresh` 의 같은 이름으로 바꾼다. 초점이 그 안의 라디오에 있었으면 새 목록의 고른 행으로, 가로로 민 칩 줄은 그 자리로.
+  /* `doc` 의 `names` 자리마다 `fresh` 의 같은 이름으로 바꾼다. 초점이 그 안의 라디오에 있었으면 새 목록의 고른 행으로, 가로로 민 칩 줄은 그 자리로.
      늦게 받는 조각(`data-frag`)이 든 자리는 첫 화면에서만 채우므로(web/frag.js) 여기서 부른다 */
-  function swap(doc,fresh){
+  function swap(doc,fresh,names){
     var got={};
     [].forEach.call(fresh.querySelectorAll('[data-rk-part]'),function(n){got[n.getAttribute('data-rk-part')]=n;});
     [].forEach.call(doc.querySelectorAll('[data-rk-part]'),function(o){
       var n=got[o.getAttribute('data-rk-part')],a=doc.activeElement,on=a&&a.type==='radio'&&o.contains(a),x=o.scrollLeft;
-      if(!n)return;
+      if(!n||names.indexOf(o.getAttribute('data-rk-part'))<0)return;
       n=doc.importNode(n,true);
       /* 저장이 세션 목록 캐시를 지워 머리 줄이 「확인 중」으로 온다 — 있던 줄을 두고 저장소 칸만 바꾼 뒤 다 지어지면 통째로 받는다 */
       if(n.hasAttribute('data-refetch')&&!o.hasAttribute('data-refetch')&&window.nxRefetch){
@@ -56,11 +59,12 @@
       signal:ctl?ctl.signal:undefined}).then(function(r){return r.json();}).then(null,function(){return null;})
       .then(function(d){clearTimeout(t);return d;});
   }
-  function redraw(){
+  function redraw(names){
     return fetch(location.pathname+location.search,{credentials:'same-origin',cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error(r.status);return r.text();
-    }).then(function(h){swap(document,new DOMParser().parseFromString(h,'text/html'));}).catch(function(){});
+    }).then(function(h){swap(document,new DOMParser().parseFromString(h,'text/html'),names||OWN);return true;}).catch(function(){return false;});
   }
+  window.wdParts={redraw:redraw,own:OWN};
   function close(form){
     var s=form.closest('[data-sheet-target]');
     if(s&&s.matches(':target'))location.replace('#_');

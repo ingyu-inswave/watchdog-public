@@ -16,6 +16,7 @@ import issue_report
 import notify
 import team_fixture
 import teamapply
+import teampull
 import teamrange
 import teamschema
 import teamapi
@@ -324,6 +325,27 @@ def test_rejoin_keeps_cursor_and_outbox(srv, tmp_path, monkeypatch):
                              (iid,)).fetchone()[0] == 1
         finally:
             s.close()
+    finally:
+        c.close()
+
+
+def test_joining_another_team_drops_the_old_teams_settings(srv, tmp_path, monkeypatch):
+    """팀 설정의 사본(`team.srv.*`)은 그 팀의 것이다 — 남으면 떠난 팀의 사람이 관제소 담당자가 된다(이슈 #20110). 다시 합류는 잇는다."""
+    console_site(tmp_path, monkeypatch, srv)
+    old = "team.srv.team.console_keeper"
+    c = tracker.connect()
+    try:
+        teamrange.reserve(c)
+        tracker.setting_set(c, old, "옛담당")
+        tracker.setting_set(c, "teamXsrv.mine", "내 것")
+        seen = []
+        real = teampull.pull_once
+        monkeypatch.setattr(teampull, "pull_once", lambda conn: seen.append(teamsync.setting(conn, old)) or real(conn))
+        assert teamsync.join(c)[0] == 0
+        assert seen == [""] and teamsync.setting(c, old) == "" and teamsync.setting(c, "teamXsrv.mine") == "내 것"
+        tracker.setting_set(c, old, "지금담당")
+        assert teamsync.join(c)[0] == 0                              # 같은 사람·같은 번호대 — 커서를 이으니 다시 안 온다
+        assert teamsync.setting(c, old) == "지금담당"
     finally:
         c.close()
 

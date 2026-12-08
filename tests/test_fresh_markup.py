@@ -36,8 +36,8 @@ def test_detail_forms_stay_and_sheet_links_replace(seeded):
     assert ans
     for t in ans:                                   # 그림 답(multipart)만 원래 제출로 남는다
         assert ("data-stay" in t) != ("multipart/form-data" in t), t
-    chips = _tags(body, r'<a class="ichip" href="#iset"[^>]*>')
-    assert chips and all("data-sheet" in t for t in chips)
+    opens = _tags(body, r'<a [^>]*href="#iset"[^>]*>')                 # 설정을 여는 자리 — 머리의 꼬리 줄
+    assert opens and all("data-sheet" in t for t in opens)
     assert re.search(r'<a [^>]*href="#_"[^>]*data-sheet|<a [^>]*data-sheet[^>]*href="#_"', body)
 
 

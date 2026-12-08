@@ -649,6 +649,31 @@ def next_run(job, scheds, now):
     return min(cands) if cands else "-"
 
 
+# 예정 시각 뒤 이만큼(분) 넘게 실행 행이 없으면 「놓침」이다(이슈 #2310 판단 8) — 배치 tick(10분)보다 긴 경험값.
+MISS_GRACE_MIN = 15
+# 슬롯을 잡은 실행에 기록을 남길 말미(분). 이만큼 지나도 행이 없으면 그 실행은 죽었다 — tick 은 유닛 시한(3분)에 끊기고, 오래 도는
+# 저장소 `command` 작업은 시작할 때 행을 남긴다.
+CLAIM_LIMIT_MIN = 30
+
+
+def prev_slot(scheds, now, grace=MISS_GRACE_MIN):
+    """켜진 스케줄들의 예정 시각 가운데 `now - grace`분 이전에서 가장 늦은 `(datetime, 스케줄)`. 없으면 None(순수).
+
+    `next_run` 의 거울이다 — 공휴일을 보지 않는다(실행기 `is_due` 도 안 본다)."""
+    cut = _parse_now(now) - _dt.timedelta(minutes=grace)
+    best = None
+    for s in scheds:
+        days = _dows(s.get("dow")) if s.get("enabled", 1) else ()
+        for step in range(0, 8):
+            d = cut.date() - _dt.timedelta(days=step)
+            t = _dt.datetime.combine(d, _dt.time()) + _dt.timedelta(minutes=_at_minutes(s.get("at")))
+            if d.weekday() in days and t <= cut:
+                if best is None or t > best[0]:
+                    best = (t, s)
+                break
+    return best
+
+
 def job_by_key(conn, key):
     """잡 표 `key` 칸으로 잡 한 행 — 없으면 None. `tracker.batch_job_by_key` 는 `catalog_key` 로 찾아
     저장소 작업 행(catalog_key 빈 값, 이슈 #1155)을 못 찾는다. 플러그인이 잡 표 이름을 모른 채 잡 id 를 얻는
@@ -1526,6 +1551,12 @@ def _repo_task(job):
     return task, spec["path"], ""
 
 
+# 저장소 `command` 작업의 초록 행 가운데 **일이 끝난 것이 아닌** 둘 — 분리 유닛을 띄웠다는 행과 미룬 행이다. 결과는 자식이 따로
+# 적는다. 배치 화면(`_run_word`)이 이 글자로 「성공」과 가르므로 쓰는 쪽과 읽는 쪽이 같은 상수를 본다(이슈 #2310).
+REPO_SPAWNED = "저장소 작업을 띄웠다(분리 실행)"
+REPO_DELAYED = "미뤘다 — 다음 tick 에 다시 한다"
+
+
 def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     """`_launch` 의 저장소 갈래 — 같은 `(ok, 한 줄, 소진할까)`.
 
@@ -1560,7 +1591,7 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     if not _spawn_repo_job(job, slot, sched.get("id") if claim else None, tip,
                            prev=prev, timeout=task.timeout):
         return False, "저장소 작업을 못 띄웠다(systemd-run 실패 — 저널을 보라)", False
-    return True, "저장소 작업을 띄웠다(분리 실행)", True
+    return True, REPO_SPAWNED, True
 
 
 # systemd 사용자 인스턴스가 없는 자리에서 떼어 띄운 저장소 작업의 출력(이슈 #20089, `_spawn_repo_job`).
@@ -1650,7 +1681,7 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=()):
             run_lock = merge_worker._try_flock(_merge_hook_lock_path(jid))
             if run_lock is None:
                 if _arm_merge_hook(conn, jid, issues, now):
-                    detail = "앞 실행이 돌고 있어 미뤘다 — 다음 tick 에 다시 한다"
+                    detail = f"앞 실행이 돌고 있어 {REPO_DELAYED}"
                     tracker.batch_mark_run(conn, jid, None, "", True, detail)
                     return None, detail
                 # 대기를 못 되살리면 묶인 이슈의 실행이 조용히 사라진다 — 실패로 남겨 알린다.
@@ -1667,12 +1698,12 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=()):
             elif lock is None:
                 if trig == "schedule" and sched_id and slot:
                     tracker.batch_sched_claim(conn, sched_id, slot, prev)
-                    detail = "머지 락이 잡혀 있어 미뤘다 — 다음 tick 에 다시 한다"
+                    detail = f"머지 락이 잡혀 있어 {REPO_DELAYED}"
                     tracker.batch_mark_run(conn, jid, sched_id, slot, True, detail)
                     return None, detail
                 if trig == "push":
                     tracker.batch_job_set_hook(conn, jid, now, tip, prev_due=None)
-                    detail = "머지 락이 잡혀 있어 미뤘다 — 다음 tick 에 다시 한다"
+                    detail = f"머지 락이 잡혀 있어 {REPO_DELAYED}"
                     tracker.batch_mark_run(conn, jid, None, "", True, detail)
                     return None, detail
                 task, err = None, "머지 락이 잡혀 있어 돌지 않았다"
@@ -3812,7 +3843,8 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     """배치 명령 잡 「판 깨우기」(`CATALOG["pan-wake"]`, 매일 08:00)의 몸 — 기다림 날짜가 된 판의 이슈를 다시 띄운다
     (이슈 #1779 D3). `(True, 한 줄 요약)`.
 
-    대상은 닫히지 않은 이슈 가운데 본문에 판 장부 표지가 든 것이다(SQL `LIKE` 로 먼저 거르고 `parse_ledger` 로 읽는다).
+    대상은 닫히지 않은 이슈 가운데 본문에 판 장부 표지가 든 것이다(SQL `LIKE` 로 먼저 거르고 `parse_ledger` 로 읽는다). 화면 보내기
+    요청(`tracker.by_hand_clause`)은 이 콘솔에서 예약을 건 사건이 있을 때만이다.
     `wait_due(pans, 오늘)` — 날짜가 오늘 **이하**인 기다림 판이라, 타이머를 놓친 날(꺼짐·배포)의 판도 다음 실행이
     깨운다. 그 가운데 아직 안 깨운 첫 판 하나만 본다 — 로그에 `[판 깨움] 판 k 날짜` 줄이 있으면 그 판은 깨웠다(같은
     이슈·판·날짜는 한 번, 세션이 새 날짜로 다시 기다리면 그 날짜에 또 깨운다).
@@ -3844,6 +3876,10 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     try:
         today = (now or tracker._now())[:10]
         mine = tracker.mine_clause(conn, "issue_task.id")      # 팀 이슈는 내 담당만(판 C 3.9)
+        # 화면 보내기 요청(이슈 #20110)은 사람이 눌러야 시작한다 — 붙여 넣은 장부의 날짜로 뜨지 않고, 이 콘솔에서 예약을 건 것만 깨운다.
+        # 진행인 것은 다른 사람이 일하다 넘긴 것이라 종전대로 깨운다(장부는 그 사람의 것이다)
+        booked = (f"(state<>'open' OR NOT {tracker.by_hand_clause(conn, 'issue_task.id')} OR EXISTS (SELECT 1 FROM session_event e"
+                  f" WHERE e.issue_id=issue_task.id AND e.kind='{pan_ledger.RESV_ON_EV}'))")
         outs = []
 
         def rows(where, arg):
@@ -3854,7 +3890,7 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
                 if row is not None:
                     yield row, pan_ledger.parse_ledger(row["body"] or "") or []
 
-        for row, pans in rows("body LIKE ?", f"%{pan_ledger.BEGIN}%"):
+        for row, pans in rows(f"body LIKE ? AND {booked}", f"%{pan_ledger.BEGIN}%"):
             if reserve.row_leads(row, pans):
                 continue
             p = next((x for x in pan_ledger.wait_due(pans, today)
@@ -4638,11 +4674,16 @@ def sweep_finished(now=None):
 
 # ── 화면 ────────────────────────────────────────────────────────────────
 #
-# 이 판의 화면 불만 4가지(이슈 #146) — 요일 체크박스 7개를 매번 다시 클릭,
-# 카드가 폰에서 끝없이 스크롤, 저장 뒤 뭐가 바뀌었는지 모름, 끄기와 지금
-# 실행이 붙어 있어 오탭 — 을 아래 부품들이 하나씩 맡는다: `_sched_rows` 의
-# 프리셋 select(직접 요일은 `<details>` 안에 접어 둔다), `_job_card` 의 짧은
-# 요약 줄 + 편집 전체를 접는 `<details>`, `_saved_banner`, 헤더로 옮긴 토글.
+# 화면 불만 4가지(이슈 #146) — 요일 체크박스 7개를 매번 다시 클릭, 카드가 폰에서 끝없이 스크롤, 저장 뒤 뭐가 바뀌었는지 모름,
+# 끄기와 지금 실행이 붙어 있어 오탭 — 을 아래 부품들이 하나씩 맡는다: `_sched_rows` 의 프리셋 select(직접 요일은 `<details>` 안에
+# 접어 둔다), `_job_card` 의 두 줄 타일(단추는 모두 펼친 칸에), `_saved_banner`, 동작이 아니라 상태를 보이는 스위치(이슈 #2310).
+
+
+FAIL_DAYS = 7            # 실패 묶음이 되돌아보는 날, 꺼진 잡을 펼쳐 두는 날(판단 4·8)
+ON_SHOWN = 9             # 켜짐 절에서 펼쳐 두는 타일 — 나머지는 「켜짐 n개 더」
+RUNS_SHOWN = 5           # 펼친 칸의 「지난 실행」 줄
+LONG_DETAIL = 140        # 「지난 실행」 한 줄에 다 싣는 글자 수 — 넘으면 접는다
+NOT_AUTO = "자동으로 돌지 않는다 — 카탈로그에 없는 잡이다"
 
 
 def _sched_summary(scheds):
@@ -4732,6 +4773,10 @@ SESSION_RESULT_NOTE = ("세션 잡의 「발사함」은 세션을 띄웠다는 
                        "리포트에, push 잡이면 origin 에 있다.")
 
 
+# 초록이지만 아무것도 안 띄운 행의 첫 줄 — 게이트가 접었거나(`_launch`) 다른 스케줄에 흡수됐다(`_fire`). 수동 접두가 앞에 붙을 수 있다.
+_IDLE_RE = re.compile(r"(?:\[수동[^\]]*\] )?(?:게이트 — 발사 안 함|건너뜀 — \S+ 스케줄에 흡수)")
+
+
 def run_label(job, ok, detail=""):
     """배치 실행 한 행의 판정 글 — 「실패」·「발사함」·「안 띄움」·「성공」(이슈 #2006).
 
@@ -4766,26 +4811,39 @@ def _opts_rows(job):
           '없이 뜬다(계정·CLI 기본).</div></div></div>')
 
 
-def _saved_banner(job, scheds, now):
+def _note(title, text, ic="pause_circle"):
+    """건강 줄 아래의 알림 상자 — `ui.alert` 의 빨강을 안 쓴다. 이 화면에서 빨강은 「지금도 실패」와 「놓침」 둘뿐이다(이슈 #2310)."""
+    return (f'<div class="bt-note{" ok" if ic == "check_circle" else ""}" role="status">{ui.icon(ic)}'
+            f"<span><b>{ui.esc(title)}</b> {ui.esc(text)}</span></div>")
+
+
+def _saved_banner(job, scheds, now, block=""):
     """저장 결과를 **그 자리에서** 말한다 — 목록으로 돌아가면 무엇이 바뀌었는지
     확인이 안 된다. 판정은 저장 때 다시 적지 않고 **저장된 상태를 읽어** 만든다
     (컨트롤러 룰링 — `is_due` 가 이미 든 판단을 저장 경로에 두 번째로 두면,
     화면이 엔진과 다른 말을 하게 되는 그 지점이 된다)."""
     today = _parse_now(now).date().isoformat()
-    skipped = [s["at"] for s in scheds
-               if (s.get("last_run") or "").startswith(today)]
-    pending = [s["at"] for s in scheds if is_due(job, s, now)]
-    parts = [f'다음 실행 {ui.esc(next_run(job, scheds, now))}']
-    if skipped:
-        parts.append(f'오늘 {" · ".join(skipped)} 몫은 이미 지나 건너뜁니다')
-    if pending:
-        parts.append(f'오늘 {" · ".join(pending)} 이 걸려 다음 tick 에 뜹니다')
-    return ui.alert("저장했다", " — ".join(parts), "")
+    if not job["enabled"]:
+        parts = ["꺼져 있어 돌지 않는다"]
+    elif block:                                     # 저장소가 막혔다(`_block_text`) — 다음 실행을 약속하지 않는다
+        parts = [block]
+    elif not _ticks(job):
+        hook = _hook_word(job)
+        parts = [f"{hook}에 돈다" if hook else NOT_AUTO]
+    else:
+        parts = [f"다음 실행 {next_run(job, scheds, now)}"]
+        skipped = [s["at"] for s in scheds if (s.get("last_run") or "").startswith(today)]
+        pending = [s["at"] for s in scheds if is_due(job, s, now)]
+        if skipped:
+            parts.append(f'오늘 {" · ".join(skipped)} 몫은 이미 지나 건너뜁니다')
+        if pending:
+            parts.append(f'오늘 {" · ".join(pending)} 이 걸려 다음 tick 에 뜹니다')
+    return _note("저장했다", " — ".join([job["name"]] + parts), "check_circle")
 
 
-def _raced_banner():
+def _raced_banner(job):
     """「지금 실행」이 다른 발사기(자동 tick)에 슬롯을 뺏겼을 때(F2 —
-    claim-before-launch 가 진 쪽) 그 카드에 뜨는 배너. `_saved_banner` 와
+    claim-before-launch 가 진 쪽) 뜨는 배너. `_saved_banner` 와
     같은 자리·같은 `saved=<jid>` 리다이렉트 관용구를 `raced=<jid>` 로
     얹어 재사용한다(재리뷰 승격 — 새 배너 자체를 만들지 말고 있는 자리를
     쓰라는 지시).
@@ -4795,24 +4853,24 @@ def _raced_banner():
     "실행 실패" 로 보이게 하면 사람이 재시도하고, 그땐 슬롯이 이미
     소진돼 재시도가 진짜 세션을 하나 더 띄운다(F2 가 막은 이중 발사가
     사람 손을 거쳐 되살아나는 경로 — 이번 라운드의 재발 지점)."""
-    return ui.alert(
+    return _note(
         "이미 처리됐다",
-        "방금 「지금 실행」은 세션을 안 띄웠다 — 같은 스케줄을 자동 발사가 "
-        "바로 그 사이에 먼저 처리했다. 다시 누를 필요 없다.", "")
+        f'{job["name"]} — 방금 「지금 실행」은 세션을 안 띄웠다. 같은 스케줄을 자동 발사가 '
+        "바로 그 사이에 먼저 처리했다. 다시 누를 필요 없다.")
 
 
-def _gated_banner():
-    """게이트가 접어 세션을 안 띄웠을 때 그 카드에 뜨는 배너.
+def _gated_banner(job):
+    """게이트가 접어 세션을 안 띄웠을 때 뜨는 배너.
 
     `_raced_banner` 와 갈라 둔 이유는 **문구가 사실이어야 하기 때문**이다. `_launch` 가
     돌려주는 `ok is None` 에 의미가 둘(선점 패배·게이트 접음) 붙어 있는데, 게이트 케이스에
     "자동 발사가 먼저 처리했다" 를 띄우면 거짓말이다 — 사람이 알아야 할 것은 "조건이 아니라
     안 띄웠다" 이고, 조건이 무엇이었는지(초록·아직 도는 중·안 돌았다)는 카드의 마지막 실행
     기록에 그대로 남아 있다."""
-    return ui.alert(
+    return _note(
         "조건이 아니라 안 띄웠다",
-        "이 잡은 게이트가 열릴 때만 세션을 띄운다 — 지금은 조건이 아니다. "
-        "사유는 아래 마지막 실행 기록에 있다. 다시 눌러도 같다.", "")
+        f'{job["name"]} — 게이트가 열릴 때만 세션을 띄우는 잡이고 지금은 조건이 아니다. '
+        "사유는 그 잡을 펼친 「지난 실행」 첫 줄에 있다. 다시 눌러도 같다.")
 
 
 # 실행 상세의 세션 발사 표식 — 형식의 SOT 는 `tracker.LAUNCH_DETAIL_FMT` 다.
@@ -4905,101 +4963,262 @@ def _detail_html(detail, refs=None):
     return ui.link_refs(out, refs.get("issues") or frozenset())
 
 
-def _job_card(token, job, scheds, runs, now, saved=False, raced=False,
-              gated=False, refs=None, first=False):
-    """잡 타일 하나(#1078, 계획서 #1055 §3.1 A). 머리에 이름·「지금 실행」·켜기 끄기, 그 아래 일정과
-    다음 실행 두 줄, 지난 결과 한 줄, 맨 아래 접이 둘(편집, 지난 실행). 접이를 펼치면 타일이 격자 한 줄을
-    다 쓴다(`shell.css` `.bt:has(>details[open])`).
+def _run_word(job, r):
+    """실행 한 행의 화면 낱말 — `run_label` 의 넷에 저장소 작업의 「시작함」을 더한다(이슈 #2310).
 
-    타일은 키 층의 항목이다(`.tilegrid > *`) — ← → 로 좌우, Enter 는 편집 접이(`data-nav-main`), Space 는
-    지난 실행 접이(`data-nav-space`). 격자의 첫 타일만 `tabindex=0` 이라 Tab 이 격자에 한 번 들어온다
-    (판 1 이 남긴 규약, 계획서 §5.1 실행 이탈 ①)."""
-    pill = (ui.pill("ok", "켜짐") if job["enabled"]
-            else ui.pill("idle", "꺼짐"))
-    # 카탈로그에 없는 잡은 run_due 가 건너뛴다 — 화면이 그 사실을 말해야
-    # "켜짐인데 왜 안 도나"를 헤매지 않는다(리뷰 I4). 저장소 선언 작업은 카탈로그 밖이지만 돈다(`_launch_repo`).
-    if not job.get("repo_key") and (job.get("catalog_key") or "") not in CATALOG:
-        pill += ui.pill("warn", "자동 발사 안 함", ic="warning")
-    kind = '<span class="bt-kind">세션 잡</span>' if is_session_job(job) else ""
-    last = '<div class="bt-last"><span>아직 실행 기록이 없다</span></div>'
-    if runs:
-        r = runs[0]
-        label = run_label(job, r["ok"], r["detail"])
-        # 발사 행이면 결과가 어디 있는지 툴팁으로 단다(이슈 #2006) — 점(ok·bad)은 종전 뜻 그대로다.
-        tip = ui.tip(SESSION_RESULT_NOTE) if label == LAUNCHED_LABEL else ""
-        last = (f'<div class="bt-last"><i class="dot {"ok" if r["ok"] else "bad"}"></i>'
-                f'<span{tip}>{ui.ts(r["at"])} {label}'
-                f' {_detail_html(r["detail"], refs)}</span></div>')
+    초록 행이라고 다 일이 끝난 것이 아니다. 저장소 `command` 작업은 분리 유닛을 띄웠다는 행을 먼저 남기고 결과는 자식이 따로 적으며,
+    다른 스케줄에 흡수된 행과 미룬 행은 아무것도 안 돌렸다. 이것들을 「성공」으로 부르면 실패한 잡이 다음 실행을 시작하자마자 「회복」이 된다."""
+    if r["ok"]:
+        first = (r["detail"] or "").split("\n", 1)[0]
+        if REPO_SPAWNED in first:
+            return "시작함"
+        if REPO_DELAYED in first or _IDLE_RE.match(first):
+            return "안 띄움"
+    return run_label(job, r["ok"], r["detail"])
 
-    def _mark(r):
-        # 지난 실행 행 — 세션을 안 띄우는 잡의 초록은 종전대로 ✓, 발사·안 띄움은 그 말을 쓴다(이슈 #2006).
-        label = run_label(job, r["ok"], r["detail"])
-        return "✗" if label == "실패" else ("✓" if label == "성공" else label)
-    hist = "".join(
-        f'<div class="row"><div class="row-main"><div class="row-detail">'
-        f'{ui.ts(r["at"])} · {_mark(r)}'
-        f' {_detail_html(r["detail"], refs)}'
-        '</div></div></div>' for r in runs[1:6])
-    # 끄기와 지금 실행이 나란히 있어 오탭이 났다(불만 4) — 그래서 「지금 실행」은 아이콘 하나로
-    # 줄이고 확인 화면을 한 번 더 거친다(`/batch/<id>/run` → 확인). 접힘 안에 두면 키보드와
-    # 팔레트가 못 닿았다(계획서 #1055 §3.1) — 타일 머리로 꺼낸다.
-    toggle = (
-        f'<form action="{ui.base()}/batch/{job["id"]}/toggle" method="post">'
-        + ui.hidden("token", token)
-        + '<button type="submit" class="btn ghost sm"'
-        + ui.tip("끄면 예정 시각이 와도 안 띄운다 — 정의는 남는다")
-        + f'>{ui.icon("schedule")} {"끄기" if job["enabled"] else "켜기"}'
-          '</button></form>')
-    run_btn = (
-        f'<form action="{ui.base()}/batch/{job["id"]}/run" method="post">'
-        + ui.hidden("token", token)
-        + '<button type="submit" class="btn ghost sm icon" aria-label="지금 실행"'
-        + ui.tip("지금 실행 — 지금 한 번 띄운다, 확인을 한 번 더 묻는다")
-        + f'>{ui.icon("play_circle")}</button></form>')
-    delete_btn = (
-        f'<form action="{ui.base()}/batch/{job["id"]}/delete" method="post">'
-        + ui.hidden("token", token)
-        + '<button type="submit" class="btn sm danger"'
-        + ui.tip("잡과 스케줄을 지운다 — 실행 이력은 남는다")
-        + f'>{ui.icon("delete")} 잡 삭제</button></form>')
-    # 발사 옵션은 **접기 밖에도** 낸다 — 배치 세션은 사람이 안 보는
-    # 시각에 뜨므로, 무엇으로 뜨는지가 접힌 채면 "왜 이 세션만 다르지" 를
-    # 카드 밖에서 되짚게 된다. 지정 안 한 잡은 종전과 같은 줄이다.
-    _opts = opts_summary(job.get("model") or "", job.get("effort") or "") \
-        if is_session_job(job) else ""
-    opts_line = f' · {ui.esc(_opts)}' if _opts else ""
-    fold_label = "스케줄·세션 옵션 편집" if is_session_job(job) else "스케줄 편집"
-    editable_tail = (" 와 <b>어떤 모델·effort 로 뜨는가</b>다"
-                     if is_session_job(job) else "다")
+
+def _ticks(job):
+    """스케줄을 보고 도는 **종류**의 잡인가 — 카탈로그 잡이거나 저장소의 주기 작업.
+
+    `run_due` 는 이 가운데 저장소를 지금 쓸 수 있는 것만 쏜다(`_repo_rows_firable`). 저장소가 꺼졌거나 탈 났는지는 여기서 안 보고
+    `_repo_fact` 가 재어 `job_state` 에 넘긴다."""
+    if job.get("repo_key"):
+        return (job.get("trigger") or "schedule") == "schedule"
+    return (job.get("catalog_key") or "") in CATALOG
+
+
+def _hook_word(job):
+    """사건이 띄우는 저장소 작업의 때 — 「머지 뒤」·「push 뒤」. 그 밖은 빈 글이다."""
+    return {"merge": "머지 뒤", "push": "push 뒤"}.get(job.get("trigger") or "", "") if job.get("repo_key") else ""
+
+
+REPO_OFF = "저장소가 꺼져 있어 돌지 않는다"
+
+
+def _repo_fact(conn, key):
+    """저장소 하나가 제 잡을 돌릴 수 있나 — `{"why", "at"}`. `why` 는 못 도는 까닭(돌 수 있으면 빈 글, 사람이 껐으면 `REPO_OFF`),
+    `at` 은 등록 행을 고친 시각이다(켜고 끄면 밀린다). 판정은 `_repo_rows_firable` 과 같은 `repos.manifest` 이고 git 을 안 부른다."""
+    try:
+        repo = repos.get(conn, key)
+        if not repo:
+            return {"why": "등록되지 않은 저장소다", "at": ""}
+        out = {"why": "", "at": repo["updated"]}
+        if not repo["enabled"]:
+            return dict(out, why=REPO_OFF)
+        if repos.manifest(conn, key) is not None:
+            return out
+        er = repos.probe_view(conn, key)
+        if not er["local_path"]:
+            return dict(out, why="이 PC 에 묶은 폴더가 없다")
+        raw = repos.raw_error(repos.spec_of(repo, er, {})[1] or er["manifest_error"])
+        return dict(out, why="저장소 폴더가 없다" if raw.startswith("경로가 없다") else repos.human_error(raw))
+    except Exception as e:                                  # noqa: BLE001 — 저장소 하나 탓에 화면이 통째로 안 서면 안 된다
+        return {"why": f"저장소 선언을 확인하지 못했다({e.__class__.__name__})", "at": ""}
+
+
+def _block_text(st):
+    """저장소 탓에 안 도는 잡의 「다음」 자리 글 — 막히지 않았으면 빈 글이다."""
+    return st["why"] if st["why"] in ("", REPO_OFF) else f'저장소를 고칠 때까지 돌지 않는다 — {st["why"]}'
+
+
+def _missed_slot(job, scheds, runs, now, repo=None):
+    """놓친 예정 시각(datetime) — 놓치지 않았으면 None. 켜져 있고 자동으로 도는 잡의 가장 최근 예정(`prev_slot`) 뒤에 실행 행이
+    하나도 없을 때다. 다른 스케줄에 흡수됐다는 행은 제 몫만 덮는다 — 흡수한 쪽이 돈 증거가 아니다.
+
+    사람이 손댄 것은 놓침이 아니다. 잡의 `created`·`updated`, 스케줄의 `created`, 저장소의 `updated`(다시 켬) 가운데 하나라도 그 예정
+    뒤면 뺀다. 스케줄의 `updated` 는 둘이 쓴다 — 실행기의 선점(`batch_sched_claim`)과 사람의 저장(`handle_schedules`)이고, 저장이 지난
+    오늘 몫을 미리 소진하면 `last_run` 까지 같다. 그래서 저장은 잡 행도 함께 민다(`batch_job_touch`). 선점은 잡 행을 안 건드린다.
+
+    소진한 몫(`last_run` 이 그 예정)인데 잡이 조용하면 실행기가 잡은 것이다. 잡은 지 `CLAIM_LIMIT_MIN` 분까지는 도는 중으로 보고,
+    그 뒤에는 잡고 죽은 것이라 놓침이다. 예정보다 먼저 소진됐으면 저장이 이미 쓴 오늘 몫을 새 시각으로 옮긴 것이다(`_carry_today`)."""
+    hit = prev_slot(scheds, now) if job["enabled"] and _ticks(job) else None
+    if hit is None:
+        return None
+    slot, sched = hit
+    mark, name = slot.isoformat(timespec="seconds"), slot_of(sched, slot)
+
+    def since(x):
+        return str(x or "")[:19] >= mark
+    if any(map(since, (job.get("created"), job.get("updated"), sched.get("created"), (repo or {}).get("at")))):
+        return None
+    if any(since(r["at"]) for r in runs if r.get("slot") == name or not str(r["detail"] or "").startswith("건너뜀 — ")):
+        return None
+    touched = str(sched.get("updated") or "")[:19]
+    if (sched.get("last_run") or "") != name:
+        return None if since(touched) else slot
+    limit = (_parse_now(now) - _dt.timedelta(minutes=CLAIM_LIMIT_MIN)).isoformat(timespec="seconds")
+    return slot if mark <= touched <= limit else None
+
+
+def job_state(job, scheds, runs, fail, now, after=(), repo=None):
+    """잡 하나의 지금 상태(이슈 #2310 판단 8) — 순수 함수다.
+
+    `runs` 는 최신 먼저, `fail` 은 `tracker.batch_recent_failures` 의 그 잡 값(없으면 None), `after` 는 그 마지막 실패 뒤의 실행 행(최신
+    먼저), `repo` 는 저장소 잡의 저장소 사정(`_repo_fact`, 없으면 None)이다. 돌려주는 `kind` 는 다섯이다.
+    - `fail` 지금도 실패: 최근 7일 실패 뒤에 진짜 성공이 없거나, 켜진 잡의 마지막 실행 행이 실패다(7일이 넘었어도)
+    - `miss` 예정 실행 놓침(`_missed_slot`)
+    - `recovered` 회복: 최근 7일에 실패가 있고 그 뒤에 진짜 성공이 있다
+    - `on`·`off` 나머지
+    진짜 성공은 「성공」·「발사함」 행이다(`_run_word`). 꺼진 잡은 7일이 지난 실패로 빨강에 서지 않는다 — 오래전에 끈 잡이 영영 빨갛다.
+    사람이 끈 저장소의 잡도 같고, 안 도는 것이 당연하니 놓침도 아니다. 선언이 깨졌거나 폴더가 없는 저장소는 사람이 모르는 탈이라
+    놓침으로 남긴다.
+
+    곁에 싣는 값: `n` 7일 실패 수, `bad` 마지막 실패 행(없으면 None), `good` 그 뒤 마지막 성공 행, `slot` 놓친 예정 시각, `why` 저장소
+    탓에 안 도는 까닭(없으면 빈 글)."""
+    why = (repo or {}).get("why") or ""
+    live = job["enabled"] and why != REPO_OFF
+    good = next((r for r in after if _run_word(job, r) in ("성공", LAUNCHED_LABEL)), None) if fail else None
+    stuck = runs[0] if live and runs and not runs[0]["ok"] else None
+    slot = _missed_slot(job, scheds, runs, now, repo) if live else None
+    out = {"n": fail["n"] if fail else 0, "bad": fail or stuck, "good": good, "slot": None, "why": why}
+    if stuck or (fail and not good):
+        return dict(out, kind="fail")
+    if slot:
+        return dict(out, kind="miss", slot=slot)
+    if fail:
+        return dict(out, kind="recovered")
+    return dict(out, kind="on" if job["enabled"] else "off")
+
+
+def _after_fail(conn, job, runs, fail):
+    """마지막 실패 뒤의 실행 행 — 실은 다섯 줄에서 답이 나오면 그것으로, 다섯 줄이 모두 실패 뒤인데 성공이 없을 때만 더 읽는다."""
+    if not fail:
+        return []
+    rows = [r for r in runs if r["id"] > fail["id"]]
+    if len(rows) < len(runs) or any(_run_word(job, r) in ("성공", LAUNCHED_LABEL) for r in rows):
+        return rows
+    return tracker.batch_runs(conn, limit=-1, job_id=job["id"], after_id=fail["id"])
+
+
+def _mdhm(raw):
+    """배치 화면의 시각 글자 `MM-DD HH:MM` — 예정 시각과 실행 시각을 한 줄에서 견주는 화면이라 「3시간 전」 꼴을 안 쓴다."""
+    return (raw.strftime("%m-%d %H:%M") if isinstance(raw, _dt.datetime) else ui.esc(str(raw or "")[5:16].replace("T", " ")))
+
+
+def _next_word(job, scheds, now):
+    """다음에 도는 때 — `MM-DD HH:MM`·「머지 뒤」·「push 뒤」·「정해진 때 없음」. 자동으로 안 도는 잡(카탈로그 밖)은 빈 글이다."""
+    if not _ticks(job):
+        return _hook_word(job)
+    text = next_run(job, scheds, now)
+    return "정해진 때 없음" if text == "-" else text[5:]
+
+
+def _two(on, off=""):
+    """켜짐·꺼짐으로 갈리는 글 두 벌 — CSS 가 `.off` 로 하나만 보인다. 스위치를 누른 뒤 화면을 다시 읽기 전까지 타일이 제 말을 고친다."""
+    return "".join(f'<span class="{c}">{t}</span>' for c, t in (("w-on", on), ("w-off", off)) if t)
+
+
+_KIND = {"fail": ("report_problem", "지금도 실패"), "miss": ("report_problem", "예정 실행 놓침"), "recovered": ("restore", "회복")}
+_LAST_WORD = {"성공": "지난 성공", LAUNCHED_LABEL: "지난 발사", "실패": "지난 실패"}
+
+
+def _tail_html(job, scheds, runs, now, st):
+    """타일 꼬리 한 줄(판단 5) — 첫 낱말은 상태, 뒤는 그 상태를 믿게 하는 시각들이다."""
+    kind, word = st["kind"], _KIND.get(st["kind"], ("", ""))[1]
+    bits = [f'<span class="bt-st">{word or _two("켜짐", "꺼짐")}</span>']
+    last = f'{_LAST_WORD.get(_run_word(job, runs[0]), _run_word(job, runs[0]))} {_mdhm(runs[0]["at"])}' if runs else "실행 기록 없음"
+    if kind in ("fail", "recovered"):
+        if st["n"]:
+            bits.append(f'7일 실패 {st["n"]}')
+        bits[-1] += _two("", " · 꺼짐")
+        bits.append(f'마지막 실패 {_mdhm(st["bad"]["at"])}')
+        if st["good"]:
+            bits.append(f'그 뒤 성공 {_mdhm(st["good"]["at"])}')
+        return " · ".join(bits)
+    if kind == "off":
+        run = f'마지막 실행 {_mdhm(runs[0]["at"])} {_run_word(job, runs[0])}' if runs else last
+        return " · ".join(bits + [f'{_mdhm(job.get("updated"))} 에 바뀜', run])
+    if st["why"]:                                   # 까닭을 상태 바로 뒤에 — 꼬리는 한 줄 말줄임이라 끝에 두면 안 보인다
+        bits[0] += _two(f' · {ui.esc(st["why"])}')
+    if kind == "miss":
+        bits.append(f'{_mdhm(st["slot"])} 몫 기록 없음')
+    if st["why"]:
+        return " · ".join(bits + [last])
+    nxt = _next_word(job, scheds, now)
+    return " · ".join(bits + [last]) + (_two(f" · 다음 {nxt}") if nxt else ' · <span class="bt-warn">자동 발사 안 함</span>')
+
+
+def _values_html(job, scheds, now, st, refs):
+    """펼친 칸의 값 줄 — 스케줄, 다음, (놓침이면) 놓친 예정, (실패가 있으면) 마지막 실패의 글 전부."""
+    sched = _hook_word(job) or _sched_summary(scheds)
+    # 세션 잡은 무엇으로 뜨는지도 여기서 말한다 — 사람이 안 보는 시각에 뜨는 세션이라 편집을 펴야만 보이면 되짚게 된다.
+    opts = opts_summary(job.get("model") or "", job.get("effort") or "") if is_session_job(job) else ""
+    nxt = ui.esc(_block_text(st)) or _next_word(job, scheds, now)
+    rows = [("스케줄", ui.esc(" · ".join(x for x in (sched, opts) if x))),
+            ("다음", _two(nxt, "꺼져 있어 돌지 않는다") if nxt else NOT_AUTO)]
+    if st["slot"]:
+        rows.append(("놓친 예정", f'{_mdhm(st["slot"])} — {MISS_GRACE_MIN}분 넘게 기록이 없다'))
+    if st["bad"]:
+        rows.append(("마지막 실패", f'{_mdhm(st["bad"]["at"])}<span class="bt-d">{_detail_html(st["bad"]["detail"], refs)}</span>'))
+    return '<dl class="bt-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows) + "</dl>"
+
+
+_RUN_MARK = {"실패": ("bad", "report_problem"), "안 띄움": ("idle", "pause_circle"), "시작함": ("idle", "play_circle")}
+
+
+def _run_text(detail, refs):
+    """지난 실행 한 줄의 글 — 길면(저장소 작업의 출력은 600자까지 간다) 끝을 남긴 짧은 글로 접고 누르면 전부 보인다."""
+    full = _detail_html(detail, refs)
+    if len(detail or "") <= LONG_DETAIL:
+        return f'<span class="bt-d">{full}</span>'
+    return (f'<details class="bt-d"><summary><span>{ui.esc(repo_jobs.brief(detail, LONG_DETAIL))}</span><i>접기</i></summary>'
+            f'{full}</details>')
+
+
+def _run_li(job, r, refs):
+    word = _run_word(job, r)
+    cls, ic = _RUN_MARK.get(word, ("ok", "check_circle"))
+    # 발사 행이면 결과가 어디 있는지 툴팁으로 단다(이슈 #2006)
+    tip = ui.tip(SESSION_RESULT_NOTE) if word == LAUNCHED_LABEL else ""
+    return (f'<li class="{cls}">{ui.icon(ic)}<time>{_mdhm(r["at"])}</time><b{tip}>{word}</b>'
+            f'{_run_text(r["detail"], refs)}</li>')
+
+
+def _job_card(token, job, scheds, runs, now, refs=None, first=False, state=None):
+    """잡 타일 하나(#1078 → 이슈 #2310 판단 5). 접힌 타일은 상태 아이콘·이름·꼬리 한 줄뿐이고 통째로 누르는 자리 하나다 — 단추·폼·
+    링크는 모두 펼친 칸(`.bt-x`)에 있다. 펼치면 타일이 격자 한 줄을 다 쓴다(`web/batch.css`).
+
+    타일은 키 층의 항목이다(`.tilegrid > *`) — Enter(`data-nav-main`)와 Space(`data-nav-space`)가 같은 접이를 여닫는다. 화면의 첫
+    타일만 `tabindex=0` 이라 Tab 이 격자에 한 번 들어온다.
+
+    `.bt-x` 는 폰 시트가 통째로 복제한다 — `id` 를 두지 않고, 폼마다 `token` 을 싣고, 잡 번호(`data-job`)와 꺼짐(`.off`)을 제 몸에 든다."""
+    st = state or job_state(job, scheds, runs, None, now)
+    jid, off = job["id"], "" if job["enabled"] else " off"
     name = ui.esc(job["name"])
+    ic = _KIND.get(st["kind"], ("", ""))[0]
+    ic_html = ui.icon(ic) if ic else _two(ui.icon("schedule"), ui.icon("pause_circle"))
+
+    def form(action, inner, cls=""):
+        return (f'<form action="{ui.base()}/batch/{jid}/{action}" method="post"{cls}>' + ui.hidden("token", token) + inner + "</form>")
+    # 보내는 값은 누르면 될 값이다 — 뒤집기로 보내면 유예와 겹친 두 번 누름이 거꾸로 선다(`handle_toggle`)
+    switch = form("toggle", ui.hidden("on", "0" if job["enabled"] else "1")
+                  + f'<button type="submit" role="switch" aria-checked="{"true" if job["enabled"] else "false"}" class="bt-sw" data-bt-sw>'
+                    '<span class="bt-knob" aria-hidden="true"></span>스케줄대로 돌기</button>')
+    run_btn = form("run", '<button type="submit" class="bt-b bt-pri"' + ui.tip("지금 한 번 띄운다 — 확인을 한 번 더 묻는다")
+                   + f'>{ui.icon("play_arrow")}지금 실행</button>', ' class="bt-run"')
+    delete_btn = form("delete", '<button type="submit" class="btn sm danger"' + ui.tip("잡과 스케줄을 지운다 — 실행 이력은 남는다")
+                      + f'>{ui.icon("delete")} 잡 삭제</button>')
+    ses = is_session_job(job)
+    edit = (f'<details class="bt-edit"><summary class="bt-b">{ui.icon("edit")}{"스케줄·세션 옵션 편집" if ses else "스케줄 편집"}</summary>'
+            '<div class="bt-form">'
+            + form("schedules", _sched_rows(token, job, scheds) + _opts_rows(job)
+                   + '<div class="btns"><button type="submit" class="btn wide"' + ui.tip("저장은 세션을 띄우지 않는다")
+                   + f'>{ui.icon("edit")} 저장</button></div>')
+            + f'<p class="meta">무엇을 띄우는지는 코드(<code>CATALOG</code>)가 든다 '
+              f'— 이 잡은 <code>{ui.esc(job.get("catalog_key") or "")}</code>. 여기서 바꾸는 것은 <b>언제 몇 번 도는가</b>'
+              f'{" 와 <b>어떤 모델·effort 로 뜨는가</b>다" if ses else "다"}.</p>'
+              f'<div class="btns end">{delete_btn}</div></div></details>')
+    hist = ('<ul class="bt-runs">' + "".join(_run_li(job, r, refs) for r in runs[:RUNS_SHOWN]) + "</ul>" if runs
+            else '<p class="bt-none">아직 실행 기록이 없다</p>')
     return (
-        f'<article class="card bt{"" if job["enabled"] else " off"}" '
-        f'tabindex="{0 if first else -1}" data-key="job-{job["id"]}" data-title="{name}">'
-        f'<div class="bt-h"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
-        f'{run_btn}{toggle}</div>'
-        f'<div class="bt-pills">{pill}{kind}</div>'
-        + (_saved_banner(job, scheds, now) if saved else "")
-        + (_raced_banner() if raced else "")
-        + (_gated_banner() if gated else "")
-        + f'<div class="bt-line">{ui.icon("schedule")}'
-          f'<span class="t">{ui.esc(_sched_summary(scheds))}</span></div>'
-        + f'<div class="bt-line">{ui.icon("event")}<span class="t"><span class="k">다음</span> '
-          f'{ui.esc(next_run(job, scheds, now))}{opts_line}</span></div>'
-        + last
-        + f'<details class="fold-inline"><summary data-nav-main>{fold_label}</summary>'
-        + f'<form action="{ui.base()}/batch/{job["id"]}/schedules" method="post">'
-        + ui.hidden("token", token) + _sched_rows(token, job, scheds)
-        + _opts_rows(job)
-        + '<div class="btns"><button type="submit" class="btn wide"'
-        + ui.tip("저장은 세션을 띄우지 않는다")
-        + f'>{ui.icon("edit")} 저장</button></div></form>'
-        + f'<p class="meta">무엇을 띄우는지는 코드(<code>CATALOG</code>)가 든다 '
-          f'— 이 잡은 <code>{ui.esc(job.get("catalog_key") or "")}</code>. '
-          f'여기서 바꾸는 것은 <b>언제 몇 번 도는가</b>{editable_tail}.</p>'
-        + '<div class="btns end">' + delete_btn + '</div></details>'
-        + (f'<details class="fold-inline" data-nav-space><summary>지난 실행 {len(runs) - 1}</summary>'
-           f'{hist}</details>' if hist else "")
-        + '</article>')
+        f'<article class="card bt st-{st["kind"]}{off}" '
+        f'tabindex="{0 if first else -1}" data-key="job-{jid}" data-job="{jid}" data-title="{name}">'
+        f'<details name="bt" data-nav-space><summary data-nav-main><span class="bt-ic">{ic_html}</span>'
+        f'<span class="bt-txt"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
+        f'<span class="bt-tail">{_tail_html(job, scheds, runs, now, st)}</span></span></summary>'
+        f'<div class="bt-x{off}" data-job="{jid}">{_values_html(job, scheds, now, st, refs)}'
+        f'<div class="bt-acts">{switch}<div class="bt-btns">{run_btn}{edit}</div></div>'
+        f'<section class="bt-hist"><h3>지난 실행</h3>{hist}</section></div></details></article>')
 
 
 def _new_job_card(token):
@@ -5027,6 +5246,76 @@ def _new_job_card(token):
         + f'>{ui.icon("add")} 잡 만들기</button></div></form></details>')
 
 
+def _health_html(now, n, on, off):
+    """화면 첫 줄(판단 4) — 안 돈 잡이 있는지부터 말한다. `n` 은 상태마다 센 수다. 굵은 글이 이미 말한 수는 뒤에서 되풀이하지 않는다."""
+    bad = [(k, w) for k, w in (("fail", "지금도 실패"), ("miss", "예정 실행 놓침")) if n[k]]
+    if bad:
+        cls, ic, head = "bad", "report_problem", " · ".join(f"{w} {n[k]}" for k, w in bad)
+    elif on:
+        cls, ic, head = "ok", "check_circle", "켜진 잡은 모두 예정대로 돌았다"
+    else:
+        cls, ic, head = "idle", "pause_circle", "켜진 잡이 없다"
+    rest = [f"{w} 0" for k, w in (("fail", "지금도 실패"), ("miss", "예정 실행 놓침")) if not n[k]]
+    rest += [f'7일 안 실패했다 회복 {n["recovered"]}', f"켜짐 {on}", f"꺼짐 {off}"]
+    return (f'<p class="bt-health {cls}">{ui.icon(ic)}<span><b>{head}</b> — {" · ".join(rest)} '
+            f'<small>({_parse_now(now).strftime("%H:%M")} 기준. 예정 시각 뒤 {MISS_GRACE_MIN}분 넘게 기록이 없으면 놓침)</small></span></p>')
+
+
+def _eun(n):
+    """숫자 뒤 「은·는」 — 2·4·5·9 로 끝나면 받침이 없다."""
+    return f'{n} {"는" if n % 10 in (2, 4, 5, 9) else "은"}'
+
+
+def _grid(tiles):
+    return f'<div class="tilegrid">{"".join(tiles)}</div>' if tiles else ""
+
+
+def _section(name, count, right, tiles, more="", folded=()):
+    """절 하나 — 머리(이름·수·오른쪽 글), 타일 격자, 접힌 나머지(`more` 가 접이 머리 글)."""
+    fold = f'<details class="bt-more"><summary>{ui.icon("expand_more")}<span>{more}</span></summary>{_grid(folded)}</details>' if folded else ""
+    return (f'<section class="bt-sec" data-bt-sec><div class="bt-sh"><h2>{name}</h2><span class="bt-n">{count}</span>'
+            + (f'<span class="bt-r">{right}</span>' if right else "") + f"</div>{_grid(tiles)}{fold}</section>")
+
+
+def _sections_html(token, loaded, now, refs):
+    """상태로 묶은 세 절(판단 4) — 최근 7일 실패·놓침, 켜짐(다음 실행 순), 꺼짐. 한 잡은 한 절에만 선다."""
+    n = {k: sum(st["kind"] == k for *_x, st in loaded) for k in ("fail", "miss", "recovered")}
+    on = sum(1 for job, *_x in loaded if job["enabled"])
+
+    def when(x):                                    # 실패·놓침 묶음 안의 차례 — 최근 것 먼저
+        st = x[3]
+        return st["slot"].isoformat() if st["kind"] == "miss" else str(st["bad"]["at"])
+
+    def due(x):                                     # 다음 실행이 이른 순, 다음이 없는 잡은 끝에 이름 순
+        job, scheds, st = x[0], x[1], x[3]
+        text = next_run(job, scheds, now) if _ticks(job) and not st["why"] else "-"
+        return (text == "-", "" if text == "-" else text, job["name"])
+    trouble = [x for k in ("fail", "miss", "recovered") for x in sorted((x for x in loaded if x[3]["kind"] == k), key=when, reverse=True)]
+    ons = sorted((x for x in loaded if x[3]["kind"] == "on"), key=due)
+    offs = [x for x in loaded if x[3]["kind"] == "off"]
+    since = _days_ago(now, FAIL_DAYS)
+    fresh = sorted((x for x in offs if str(x[0].get("updated") or "")[:19] >= since), key=lambda x: str(x[0]["updated"]), reverse=True)
+    stale = [x for x in offs if str(x[0].get("updated") or "")[:19] < since]
+    order = trouble + ons + fresh + stale
+    tiles = [_job_card(token, job, scheds, runs, now, refs=refs, first=(i == 0), state=st)
+             for i, (job, scheds, runs, st) in enumerate(order)]
+    a, b, c = len(trouble), len(trouble) + len(ons), len(trouble) + len(ons) + len(fresh)
+    out = ""
+    if trouble:
+        out += _section("최근 7일 실패·놓침", f'{a} — 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 회복 {n["recovered"]}', "", tiles[:a])
+    up = on - len(ons)
+    out += _section("켜짐 — 다음 실행 순", len(ons), f"켜짐 {on} 가운데 {_eun(up)} 위 묶음에" if up else "",
+                    tiles[a:b][:ON_SHOWN], f"켜짐 {len(ons) - ON_SHOWN}개 더", tiles[a:b][ON_SHOWN:])
+    names = " · ".join(ui.esc(x[0]["name"]) for x in stale[:3]) + (" 외" if len(stale) > 3 else "")
+    out += _section("꺼짐", len(offs), f"최근 {FAIL_DAYS}일에 바뀐 {_eun(len(fresh))} 펼쳐 둔다" if fresh and stale else "", tiles[b:c],
+                    f'꺼진 지 {FAIL_DAYS}일 넘은 {len(stale)}<span class="bt-names"> — {names}</span>', tiles[c:])
+    return out, n, on
+
+
+def _days_ago(now, days):
+    return (_parse_now(now) - _dt.timedelta(days=days)).isoformat(timespec="seconds")
+
+
 def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
     now = now or tracker._now()
     _ensure_plugin_jobs()
@@ -5043,29 +5332,35 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
             # 표를 쓰게 되어 그 값싼 이득이 경합을 산다. 등록(`ensure_catalog_jobs`)
             # 은 잡을 *만드는* 일이라 화면이 즉시 보여야 할 값이 있지만, 이관은
             # 이미 있는 잡의 시각을 옮기는 일이라 그렇지 않다.
-            jobs = tracker.batch_jobs(conn)
+            by_job = {}
+            for s in tracker.batch_schedules(conn):
+                by_job.setdefault(s["job_id"], []).append(s)
+            fails = tracker.batch_recent_failures(conn, _days_ago(now, FAIL_DAYS))
             # 카드를 그리기 **전에** 이력을 모은다(이슈 #715) — 참조 확인을
             # 카드마다 하면 잡 수만큼 쿼리가 늘어난다.
-            loaded = [(job, tracker.batch_schedules(conn, job["id"]),
-                       tracker.batch_runs(conn, limit=6, job_id=job["id"]))
-                      for job in jobs]
-            refs = run_refs(conn, [r for _j, _s, runs in loaded for r in runs])
-            cards = [_job_card(token, job, scheds, runs, now,
-                               saved=(saved == job["id"]),
-                               raced=(raced == job["id"]),
-                               gated=(gated == job["id"]), refs=refs,
-                               first=(i == 0))
-                     for i, (job, scheds, runs) in enumerate(loaded)]
+            loaded, jobs = [], tracker.batch_jobs(conn)
+            # 저장소 사정은 저장소마다 한 번만 잰다(잡마다가 아니다)
+            facts = {k: _repo_fact(conn, k) for k in sorted({j["repo_key"] for j in jobs if j.get("repo_key")})}
+            for job in jobs:
+                scheds, fail = by_job.get(job["id"], []), fails.get(job["id"])
+                runs = tracker.batch_runs(conn, limit=RUNS_SHOWN, job_id=job["id"])
+                loaded.append((job, scheds, runs, job_state(job, scheds, runs, fail, now, _after_fail(conn, job, runs, fail),
+                                                            facts.get(job.get("repo_key")))))
+            # 마지막 실패 행은 보이는 다섯 줄 밖일 수 있다 — 그 글의 링크도 같은 한 번에 확인한다
+            refs = run_refs(conn, [r for _j, _s, runs, _st in loaded for r in runs] + [st["bad"] for *_x, st in loaded if st["bad"]])
+            sections, n, on = _sections_html(token, loaded, now, refs)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
         return ui.page("배치", ui.alert("조회 실패", str(e), ""), active="/batch")
-    on = sum(1 for j in jobs if j["enabled"])
-    # 잡 타일 격자(#1078) — 타일 하나하나가 키 층의 항목이다(j/k·↑↓ 는 줄, ← → 는 좌우). 새 잡
-    # 만들기 폼은 격자 밖이다.
-    # 거르기 칸(이슈 #20007 판 4)은 타일을 이름으로 거른다(web/listfind.js). 격자 밖 절은 거르는 동안 접는다(`data-wd-fhide`).
-    cards_html = ('<div class="fbox-bar">' + ui.filter_box("배치 이름", "배치", q=q, lst="[data-wd-tiles]") + '</div>'
-                  '<div class="tilegrid" data-wd-tiles>' + "".join(cards) + '</div>' + ui.filter_zero("배치가"))
+    # 배너는 타일 안이 아니라 건강 줄 바로 아래에 잡 이름과 함께 선다 — 폰은 타일이 펼쳐지지 않아 안에 두면 안 보인다.
+    banner = "".join(_saved_banner(job, scheds, now, _block_text(st)) * (saved == job["id"]) + _raced_banner(job) * (raced == job["id"])
+                     + _gated_banner(job) * (gated == job["id"]) for job, scheds, _runs, st in loaded)
+    # 타일 하나하나가 키 층의 항목이다(#1078 — j/k·↑↓ 는 줄, ← → 는 좌우). 새 잡 만들기 폼은 묶음 밖이다.
+    # 거르기 칸(이슈 #20007 판 4)은 타일을 이름으로 거른다(web/listfind.js). 묶음 밖 절은 거르는 동안 접는다(`data-wd-fhide`).
+    cards_html = (f"<style>{ui.BATCH_CSS}</style>" + _health_html(now, n, on, len(loaded) - on) + banner
+                  + '<div class="fbox-bar">' + ui.filter_box("배치 이름", "배치", q=q, lst="[data-wd-tiles]") + '</div>'
+                  f'<div data-wd-tiles>{sections}</div>' + ui.filter_zero("배치가"))
 
     import plugin_registry  # 함수 안에서 싣는다 — `_ensure_plugin_jobs` 와 같다
     body = cards_html + '<div data-wd-fhide>' + _new_job_card(token) + (
@@ -5076,19 +5371,26 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
         + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p>'
         # 맨 아래 줄은 조각 자리(이슈 #1051) — edgesquare 가 143 야간 봇 리포트 줄을 꽂는다.
         + plugin_registry.render_fragments("batch.footer")
-        + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>')
+        + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>'
+          f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>')
     return ui.page("배치", body, active="/batch",
-                   subtitle=f'{on}/{len(jobs)}개 켜짐 · 10분마다 확인')
+                   subtitle=f'켜짐 {on} · 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 10분마다 확인')
 
 
-def handle_toggle(jid, _form):
+def handle_toggle(jid, form):
+    """스케줄대로 돌기를 켜고 끈다. `on` 이 `0`·`1` 이면 그 값으로 세우고, 없거나 다른 글이면 종전대로 뒤집는다.
+
+    화면은 누르면 될 값을 싣는다(이슈 #2310) — 10초 유예 안에 두 번 누르면 요청이 둘 나가는데, 뒤집기면 다른 탭이 바꾼 값 위에서
+    거꾸로 선다. 이미 그 값이면 쓰지 않는다 — `updated` 가 밀리면 놓친 예정이 화면에서 사라진다(`_missed_slot`)."""
     conn = tracker.connect()
     try:
         job = tracker.batch_job(conn, jid)
         if job is None:
             return 404, ui.page("배치", ui.empty("없는 잡이다"),
                                 active="/batch"), ""
-        tracker.batch_set_enabled(conn, jid, not job["enabled"])
+        want = {"0": False, "1": True}.get((form.get("on") or [""])[0], not job["enabled"])
+        if want != bool(job["enabled"]):
+            tracker.batch_set_enabled(conn, jid, want)
     finally:
         conn.close()
     return 200, "", "/batch"
@@ -5236,6 +5538,8 @@ def handle_schedules(jid, form, now=None):
                 tracker.batch_sched_mark(conn, sid, slot_of(fresh, now))
         if opts is not None:
             tracker.batch_job_set_launch_opts(conn, jid, *opts)
+        # 스케줄만 고친 저장도 잡 행에 남긴다 — 화면이 이것으로 사람의 저장과 실행기의 선점을 가른다(`_missed_slot`)
+        tracker.batch_job_touch(conn, jid)
     finally:
         conn.close()
     return 200, "", f"/batch?saved={jid}"
@@ -5299,6 +5603,19 @@ def _confirm_page(title, msg, action, token, label, *, back="/batch",
           f'<p class="meta"><a href="{ui.addr(back)}">← 그만두기</a></p></div>', active=back)
 
 
+def _launches_session(conn, job):
+    """이 잡을 지금 돌리면 세션이 뜨나 — 저장소 작업은 선언이 정한다(`_launch_repo` 와 같은 갈래). 모르면 거짓이다."""
+    rk = job.get("repo_key")
+    if not rk:
+        return is_session_job(job)
+    task = repo_jobs.find(repos.manifest(conn, rk), job.get("trigger") or "schedule", repo_jobs.task_key_of(rk, job["key"]))
+    if task is None:
+        return False
+    if task.action == "plugin":
+        return is_session_job({"catalog_key": repo_jobs.plugin_ref(task.run)[1]})
+    return task.action == "session"
+
+
 def handle_run(jid, form):
     """「지금 실행」 — 확인 1단을 거친다. 카드에서 끄기 바로 옆에 있던 시절
     폰에서 오터치가 쉬웠다."""
@@ -5307,14 +5624,14 @@ def handle_run(jid, form):
         conn = tracker.connect()
         try:
             job = tracker.batch_job(conn, jid)
+            ses = job is not None and _launches_session(conn, job)
         finally:
             conn.close()
         if job is None:
             return 404, ui.page("배치", ui.empty("없는 잡이다"),
                                 active="/batch"), ""
-        return 200, _confirm_page(
-            "정말 지금 띄울까", f'{job["name"]} 세션을 한 번 띄운다.',
-            f"/batch/{jid}/run", token, "지금 실행"), ""
+        title, what = ("정말 지금 띄울까", "세션을 한 번 띄운다.") if ses else ("정말 지금 돌릴까", "작업을 한 번 돌린다.")
+        return 200, _confirm_page(title, f'{job["name"]} {what}', f"/batch/{jid}/run", token, "지금 실행"), ""
     ok, detail = run_one(jid, manual=True)
     if ok is None and detail.startswith(_GATE_PREFIX):
         # 게이트가 접었다 — 선점 패배와 다른 사실이라 다른 배너로 보낸다.

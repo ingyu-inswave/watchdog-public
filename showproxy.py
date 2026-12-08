@@ -100,15 +100,22 @@ def _http_time(value):
     return dt.timestamp()
 
 
-def _wire_len(text, script):
-    """쿠키 글의 바이트 길이 — 문서가 쓴 글자는 UTF-8(짝 없는 대리 글자도 예외 없이), 윗 서버의 머리는 `http.client` 가 한 바이트를
-    한 글자로 풀어 둔 것이라 글자 수 그대로다(다시 UTF-8 로 재면 한글 쿠키가 두 배가 된다)."""
-    return len(text.encode("utf-8", "surrogatepass")) if script else len(text)
+_WS = " \t\r\n"             # 맨 `strip()` 은 A0·85 도 깎는다 — 「젠」(EC A0 A0) 같은 UTF-8 글자의 끝 바이트다
+_CTL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+_LONE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _wire(text):
+    """문서가 쓴 글자 → UTF-8 바이트를 latin-1 로 푼 글자(`http.client` 가 머리를 주고받는 꼴 — 글자 수가 곧 바이트 수다).
+    짝 없는 대리 글자는 브라우저처럼 U+FFFD 다."""
+    return _LONE_RE.sub("\ufffd", text).encode("utf-8").decode("latin-1")
 
 
 class Jar:
     """쿠키 한 자리 — (이름, 경로) 마다 값·만료·HttpOnly. `Domain`·`Secure`·`SameSite` 는 무시한다(한 서버만 가리킨다).
-    `now` 는 벽시계 초(`time.time()`) — `Expires` 와 같은 자다."""
+    `now` 는 벽시계 초(`time.time()`) — `Expires` 와 같은 자다. 이름·값·경로는 모두 바이트를 latin-1 로 푼 글자(`_wire`)로
+    쥔다 — 윗 서버가 준 것은 받은 바이트 그대로 돌려주고, 문서가 쓴 것은 브라우저처럼 UTF-8 바이트로 간다
+    (이슈 #20127)."""
 
     def __init__(self):
         self._c = {}
@@ -122,16 +129,22 @@ class Jar:
         """`Set-Cookie` 값 하나를 먹는다. `Max-Age<=0`·지난 `Expires` 는 지운다. `script` 면 문서(`document.cookie`)가 쓴
         것이다 — HttpOnly 를 달 수 없고 HttpOnly 쿠키를 덮거나 지우지 못한다(브라우저와 같다). 크기 상한(`COOKIE_MAX`·
         `COOKIE_PATH_MAX`)을 넘는 쿠키는 없던 일이다 — 있던 같은 이름을 바꾸지도 지우지도 않는다. 개수만 재면 손님 하나가
-        `__show/state` 로 콘솔 메모리를 수백 MB 쥔다."""
-        parts = (set_cookie or "").split(";")
+        `__show/state` 로 콘솔 메모리를 수백 MB 쥔다. 문서가 쓴 것에 제어 문자가 들었으면 그것도 없던 일이다(브라우저와 같다) —
+        줄바꿈을 쥐면 `Cookie` 머리를 못 써 그 자리가 계속 막힌다."""
+        set_cookie = set_cookie or ""
+        if script:
+            if _CTL_RE.search(set_cookie):
+                return
+            set_cookie = _wire(set_cookie)
+        parts = set_cookie.split(";")
         name, sep, value = parts[0].partition("=")
-        name, value = name.strip(), value.strip()
-        if not sep or not name or _wire_len(name + value, script) > COOKIE_MAX:
+        name, value = name.strip(_WS), value.strip(_WS)
+        if not sep or not name or len(name + value) > COOKIE_MAX:
             return
         path, max_age, expires, httponly = None, None, None, False
         for attr in parts[1:]:
             k, _s, v = attr.partition("=")
-            k, v = k.strip().lower(), v.strip()
+            k, v = k.strip(_WS).lower(), v.strip(_WS)
             if k == "path" and v.startswith("/"):
                 path = v
             elif k == "max-age":
@@ -146,7 +159,7 @@ class Jar:
         if max_age is not None:
             expires = now + max_age
         ident = (name, path or _default_path(req_path))
-        if _wire_len(ident[1], script) > COOKIE_PATH_MAX:
+        if len(ident[1]) > COOKIE_PATH_MAX:
             return
         with self._lock:
             old = self._c.get(ident)
@@ -174,8 +187,8 @@ class Jar:
         return self._matching(path, now, script=False)
 
     def script(self, path, now):
-        """문서가 볼 `document.cookie` 첫 값 — HttpOnly 아닌 것만."""
-        return self._matching(path, now, script=True)
+        """문서가 볼 `document.cookie` 첫 값 — HttpOnly 아닌 것만, 바이트를 UTF-8 로 푼다(브라우저와 같다)."""
+        return self._matching(path, now, script=True).encode("latin-1").decode("utf-8", "replace")
 
 
 @dataclasses.dataclass

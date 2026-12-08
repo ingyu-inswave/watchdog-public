@@ -278,7 +278,7 @@ class _Remote:
             return f'<span class="seenc wait" data-seen-b="{ui.esc(name)}">세는 중</span>'
         if c == "err":
             return '<span class="seenc" title="본 기록의 커밋을 이 저장소에서 못 찾았다">본 커밋을 못 찾았다</span>'
-        return '<span class="seenc">아직 안 봄</span>'
+        return '<span class="seenc never">아직 안 봄</span>'
 
     def got_html(self, r):
         at = self.got.get(r.name)
@@ -289,11 +289,12 @@ class _Remote:
                 f'커밋 {ui.esc(remotebranch.when(r.at))}</span>')
 
 
-def _remote_row(rm, r, view, *, mine=False, back="/o", new_tab=False, lead=""):
+def _remote_row(rm, r, view, *, mine=False, back="/o", new_tab=False, lead="", sheet=False):
     """원격 줄(결정 45·57) — 줄 = 변경 화면, 굵은 곁 링크 「변경 보기」, 조용한 단추 「원격 보기 바꿔 열기」(지금 원격
     보기이고 끝이 같으면 바꾸지 않는 「code-server 에서 열기」 — 결정 14), 잘리지 않는 상태 글과 말줄임하는 작성자·제목.
     /code 랜딩(결정 57 — 같은 모양·같은 동작)은 `back="/code"`·`new_tab`(단추가 새 탭에서 연다)·`lead`(친 동안
-    둘째 줄 앞에 서는 저장소 이름, 결정 59)를 준다."""
+    둘째 줄 앞에 서는 저장소 이름, 결정 59)를 준다. `sheet` 면 폰에서 행을 눌러 여는 판(이슈 #2310)의 열쇠와 줄 아이콘을 싣는다 —
+    아이콘은 판에서만 보인다."""
     key = rm.key
     is_view = bool(view and view["head_known"] and (view["cur"] or {}).get("branch") == r.name)
     tags = ""
@@ -305,19 +306,21 @@ def _remote_row(rm, r, view, *, mine=False, back="/o", new_tab=False, lead=""):
         tags += ui.pill("ok", "방금 받음") + " "
     if is_view and (view["cur"] or {}).get("sha") == r.sha:
         btn = (f'<a class="btn sm quiet" href="{ui.esc(ui.url("/o/" + remoteview.slug(key)))}" '
-               f'title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">code-server 에서 열기</a>')
+               f'title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">{ui.icon("open_in_new") if sheet else ""}code-server 에서 열기</a>')
     else:
-        btn = remoteview.switch_form(key, r.name, r.sha, back, label="원격 보기 바꿔 열기", new_tab=new_tab)
+        btn = remoteview.switch_form(key, r.name, r.sha, back, label="원격 보기 바꿔 열기", new_tab=new_tab,
+                                     ic="sync" if sheet else "")
     chg = _changes(key, r.name)
     tip = "변경 화면 — 본 뒤 올라온 파일부터. 원격 보기는 그대로다"
+    mark = f' data-lsheet="{ui.esc(key)}:{ui.esc(r.name)}"' if sheet else ""
     return (f'<div class="row pkrow pkremote" data-ref="{ui.esc(r.name)}" data-repo="{ui.esc(key)}" data-nav="push" '
-            f'data-href="{ui.esc(ui.url(chg))}" data-f="{_f(r.short, r.author, r.subject)}">'
+            f'data-href="{ui.esc(ui.url(chg))}" data-f="{_f(r.short, r.author, r.subject)}"{mark}>'
             f'<a class="row-main" href="{ui.esc(ui.url(chg))}" title="{tip}">'
             f'<div class="row-name">{tags}<span data-fi="0">{ui.esc(r.short)}</span></div>'
             f'<div class="row-detail pksplit">{lead}<span class="fix">{rm.seen_html(r.name)} · {rm.got_html(r)} ·&nbsp;</span>'
             f'<span class="ell"><span data-fi="1">{ui.esc(r.author)}</span> · '
             f'<span data-fi="2">{ui.esc(r.subject)}</span></span></div></a>'
-            f'<a class="pkside" href="{ui.esc(ui.url(chg))}" title="{tip}">변경 보기</a>{btn}</div>')
+            f'<a class="pkside" href="{ui.esc(ui.url(chg))}" title="{tip}">{ui.icon("difference") if sheet else ""}변경 보기</a>{btn}</div>')
 
 
 def _group(gid, title, rows_html, *, sub="", right="", open_n=0, find_open=0, typing_only=False, label="",

@@ -483,16 +483,20 @@
     im.setAttribute('src', bust(im.getAttribute('src'), n));
   }
   function failed(a){
+    var why = a.getAttribute('data-fail'), again = a.getAttribute('data-again') || '다시 받기';
     a.classList.add('tm-fail');
-    a.setAttribute('aria-label', '그림을 못 받았다 — 다시 받기');
+    a.setAttribute('aria-label', (why || '그림을 못 받았다') + ' — ' + again);
     if (a.querySelector('.tm-failx')) return;
     var x = document.createElement('span');
     x.setAttribute('class', 'tm-failx');
-    x.innerHTML = '<span class="msr" aria-hidden="true">refresh</span><span class="tm-failw">다시 받기</span>';
+    if (why) {                    /* 큰 칸은 까닭과 단추를 따로 적는다(받은 화면 카드, 이슈 #20110 판단 50) */
+      x.innerHTML = '<span class="msr" aria-hidden="true">report_problem</span>';
+      el('span', '', x).textContent = why;
+      el('span', 'btn ghost', x).textContent = again;
+    } else x.innerHTML = '<span class="msr" aria-hidden="true">refresh</span><span class="tm-failw">다시 받기</span>';
     a.appendChild(x);
   }
-  document.addEventListener('error', function(e){
-    var im = e.target;
+  function broke(im){
     if (!im || im.tagName !== 'IMG' || !im.closest) return;
     var a = im.closest('a.tm-shot');
     if (!a || a.querySelector('img') !== im) return;
@@ -502,7 +506,16 @@
       return;
     }
     failed(a);
-  }, true);
+  }
+  document.addEventListener('error', function(e){ broke(e.target); }, true);
+  /* 이 조각은 쪽 끝에 실린다 — 본문 머리의 큰 칸은 듣개가 서기 전에 이미 실패했을 수 있다. 쪽의 `load` 는 그림마다의 사건 뒤라, 그때 표시가
+     없으면 놓친 것이다 */
+  win.addEventListener('load', function(){
+    Array.prototype.forEach.call(document.querySelectorAll('a.tm-shot[data-fail]'), function(a){
+      var im = a.querySelector('img');
+      if (im && im.complete && !im.naturalWidth && !a.getAttribute('data-tries')) broke(im);
+    });
+  });
   document.addEventListener('load', function(e){
     var im = e.target;
     if (!im || im.tagName !== 'IMG' || !im.closest) return;

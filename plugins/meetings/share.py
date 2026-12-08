@@ -173,14 +173,12 @@ def render_card(mid, meta, names, token):
     # (#760 G6-25). ui.ts 가 이스케이프까지 한다.
     last = (f' — 최근 발송 {ui.ts(str(shared[-1].get("at", "")))}'
             if shared else "")
-    # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
-    # 글이 44px 상자 위에 붙고 아래가 빈 띠였다. 글을 한 칸(span)에 담는 이유:
+    # 「회의록 손질」의 한 줄이다(이슈 #2310) — 꼴은 `meetings._tool` 과 같다. 글을 한 칸(span)에 담는 이유:
     # 관용구의 summary 는 flex 라 글 조각·시각이 따로 떨어져 사이가 벌어진다.
     return (
-        '<details class="card">'
-        f'<summary>{ui.icon("mail")} <span>메일 공유{last}</span></summary>'
+        '<details class="fold-inline mt-tool" id="share">'
+        f'<summary>{ui.icon("mail")} <span>메일 공유{last}</span></summary><div class="mt-in">'
         f'<form action="{ui.base()}/meetings/{mid}/share" method="post" '
-        'style="margin-top:8px" '
         "onsubmit=\"return confirm('선택한 수신자에게 발송할까요?')\">"
         f'{ui.hidden("token", token)}'
         + "".join(rows) +
@@ -192,7 +190,7 @@ def render_card(mid, meta, names, token):
         '<p class="meta">'
         + (f'본인({ui.esc(CC_SELF)})은 항상 참조로 들어간다. ' if CC_SELF else '')
         + '빈칸을 채워 보내면 다음부터 자동 제안된다.</p>'
-        '</form></details>')
+        '</form></div></details>')
 
 
 def _back_btn(mid):

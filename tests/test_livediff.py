@@ -1493,3 +1493,55 @@ def test_the_more_line_never_promises_what_the_full_view_cannot_show(wt, monkeyp
     assert m, one[-300:]
     assert int(m.group(1).replace(",", "")) > 0
     assert "20줄에서 잘랐다" in full and "raw 로 전체" in full
+
+
+# ── `p` 의 임자(이슈 #20110) ─────────────────────────────────────────────────
+
+def test_worktree_page_shows_no_screen_send_key(wt):
+    """변경 스트림 화면에서 `p` 는 「이전 변경」이다 — 머리 툴팁·빠른 액션이 화면 보내기 키로 적지 않는다. 아직 비어 있어도 스왑으로
+    스트림이 들어오므로 같다. 목록과 파일 화면의 `p` 는 화면 보내기 그대로다."""
+    for path, q, own in (("/live/feat-wt", {}, True), ("/live/feat-wt", {"view": ["wt"]}, True), ("/live", {}, False), ("/live/feat-wt/f/src/a.py", {}, False)):
+        body = h(path, q).body
+        send = re.search(r'<button type="button" class="topsend[^>]*>', body).group(0)
+        assert ("data-nokey" in send) is own and ('title="화면 보내기 (p) · 화면 마킹 (m)"' in send) is not own, path
+        assert ('title="화면 보내기 · 화면 마킹 (m)"' in send) is own and ("<kbd>p</kbd>" in body.split("빠른 액션</span>", 1)[1].split("fabsep", 1)[0]) is not own, path
+
+
+def test_lost_page_shows_no_screen_send_key(wt):
+    """「이 갈래엔 지금 없다」 쪽도 폴링으로 스트림이 들어올 수 있다 — `p` 를 화면 보내기 키로 적지 않는다."""
+    r = h("/live/feat-wt/f/src/keep.py", {})
+    assert "이 갈래엔 지금 없다" in r.body
+    send = re.search(r'<button type="button" class="topsend[^>]*>', r.body).group(0)
+    assert "data-nokey" in send and "(p)" not in send
+
+
+_KEY_SCENE = r"""
+S.stream = async () => {
+  const x = await start({ url: '/live/feat-wt' }), { page } = x, r = {}, st = () => page.evaluate(() => [document.getElementById('lvunit').textContent, document.getElementById('lvpos').textContent]), reset = () => page.keyboard.press('j');
+  for (const [n, k] of [['n', { key: 'n', code: 'KeyN' }], ['nko', { key: 'ㅜ', code: 'KeyN' }], ['p', { key: 'p', code: 'KeyP' }], ['pko', { key: 'ㅔ', code: 'KeyP' }], ['pcaps', { key: 'P', code: 'KeyP' }], ['pshift', { key: 'P', code: 'KeyP', shiftKey: true }]]) {
+    await reset(); const took = await key(page, k); r[n] = [took, (await st())[0]]; }
+  await sleep(400); r.none = [await shots(page), await page.evaluate(() => wdScreenSend.isOpen())];
+  await page.keyboard.press('?'); await page.waitForSelector('dialog.keyhelp[open]'); r.help = await page.evaluate(() => [...document.querySelectorAll('dialog.keyhelp p')].map((e) => e.textContent).filter((t) => /화면 (보내기|마킹)/.test(t)).length); await page.keyboard.press('Escape'); await sleep(100);
+  r.keyFor = await page.evaluate(() => _keyActs.keyFor(document.querySelector('.topsend')));
+  await x.hit('.topsend'); await x.ready(); r.button = [await shots(page), await page.$$eval('.ss-mode kbd', (l) => l.map((e) => e.textContent))]; await page.keyboard.press('Escape'); await sleep(400);
+  await x.hit('.fabmain'); await sleep(250); await x.hit('.fabact[data-ss-open]'); await x.ready(); r.dial = await shots(page); await page.keyboard.press('Escape'); await sleep(400);
+  await page.keyboard.press('m'); r.mark = await page.evaluate(() => [wdMark.on(), _keyActs.keyFor(document.querySelector('.topsend')).key]); return { ...r, x };
+};
+"""
+
+
+def test_stream_page_keeps_p_for_the_previous_change(wt, tmp_path, monkeypatch):
+    """진짜 스트림 화면 — 한글 자판(ㅔ·ㅜ)과 Caps Lock 에서도 변경 사이를 옮기고 화면 보내기 창은 안 열린다. 단추와 빠른 액션은 연다."""
+    from test_decpanel_js import PW
+    from test_screensend_entry import _WRAP
+    from test_screensend_js import run_scene, write_payload
+    if not os.path.isdir(PW):
+        pytest.skip("Playwright 없음")
+    d = tmp_path / "ss"
+    d.mkdir()
+    r = run_scene((write_payload(d, monkeypatch, lambda: h("/live/feat-wt").body, _WRAP + _KEY_SCENE), d / "p.json"))("stream")
+    for k in ("n", "nko", "p", "pko", "pcaps"):
+        assert r[k] == [True, "단위: 변경"], k
+    assert r["pshift"] == [False, "단위: 파일"]
+    assert r["none"] == [0, False] and r["help"] == 1 and r["keyFor"] is None      # 도움말에는 화면 마킹 줄만
+    assert r["button"] == [1, ["m"]] and r["dial"] == 2 and r["mark"] == [True, "m"]

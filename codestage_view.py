@@ -149,11 +149,15 @@ CARD_TITLE = "코드가 쓸 수 있기까지"
 
 
 def issue_card(stage, now):
-    """이슈 상세 「코드가 쓸 수 있기까지」 카드(시안 판단 25, 상세 본문 열 맨 앞) — 머리 「아이콘 코드가 쓸 수 있기까지 · 낱말」,
-    저장소마다 단계 목록, 요청 없음 안내(셀 단계 없음 갈래), 다음 걸음 링크 줄(`.cd-lines`, 없으면 안 그림). 끝 표지
+    """이슈 상세 「코드가 쓸 수 있기까지」 카드(시안 판단 25, 상세 본문 열 맨 앞) — 머리 「아이콘 코드가 쓸 수 있기까지 · 낱말」 한 줄인
+    접이다(이슈 #2309). 저장소 줄 가운데 실패나 내 차례가 있을 때만 펴서 낸다 — 사람이 손댈 것이 없으면 머리의 낱말로 족하다.
+    안은 저장소마다 단계 목록, 요청 없음 안내(셀 단계 없음 갈래), 다음 걸음 링크 줄(`.cd-lines`, 없으면 안 그림)이다. 펼침 기억
+    (`data-keep-tab`)의 이름에 상태를 넣는다 — 「쓸 수 있음」일 때 접어 둔 기억이 실패를 덮지 않게. 끝 표지
     `<!--/cd-card-->` 는 시험이 카드 끝을 찾는 자리다."""
-    head = (f'<div class="card-head"><span class="card-title">{state_icon(stage.get("k"))} {CARD_TITLE} · '
-            f'{word_html(stage.get("k"), stage.get("word") or "")}</span></div>')
+    k = stage.get("k") or "none"
+    head = (f'<summary><span class="card-title">{state_icon(k)} {CARD_TITLE} · '
+            f'{word_html(k, stage.get("word") or "")}</span></summary>')
+    opened = " open" if any(it.get("k") in ("fail", "me") for it in stage.get("items") or ()) else ""
     body = "".join(pipe_html(it, now) for it in stage.get("items") or ())
     if stage.get("none"):
         det = stage.get("det") or ""
@@ -162,7 +166,8 @@ def issue_card(stage, now):
     lines = fix_lines(stage.get("items"), now)
     if lines:
         body += f'<div class="cd-lines">{lines}</div>'
-    return f'<div class="card cd-card" id="code">{head}{body}</div><!--/cd-card-->'
+    return (f'<details class="card cd-card" id="code" data-keep-tab="code-{ui.esc(k)}"{opened}>{head}{body}'
+            '</details><!--/cd-card-->')
 
 
 def _merged_at(item):

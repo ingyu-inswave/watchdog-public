@@ -10,12 +10,12 @@
 - `events(conn, iid, …)` — 조립기. **DB 만 읽는다**(`issue_summary.snapshot` 과 같은 계약). 사건을
   시각 오름차순으로 낸다(종류, 시각, 회차 번호, 원본 행). git 은 호출자가 이미 한 일(`commits.discover`
   의 발견분)을 인자로 받을 뿐 여기서 부르지 않는다.
-- `render(…)` — 세로선 html. 회차 시작 상자는 `verdict.round_parts` 를 그대로 쓴다(범위 diff 검증,
+- `render(…)` — 세로선 html. 상세(`section`)는 새것이 위이고 작업 흐름 패널은 시간 순이다(이슈 #2309). 회차 시작 상자는 `verdict.round_parts` 를 그대로 쓴다(범위 diff 검증,
   나란히 놓기, 증적, 판정 — 회차 카드와 한 벌). 로그 행은 호출자(`issues.py`)가 그린다: 고치기 폼,
   출처 배지, 태그 줄 접기가 거기 산다.
 
-**접은 것은 지운 것이 아니다**(이슈 #802 의 계약을 잇는다) — 가운데 접이 안에도 사건은 전부 DOM 에
-있고, `#log<id>` 딥링크는 브라우저가 닫힌 접이를 스스로 편다. `?editlog=` 가 가운데 행을 가리키면
+**접은 것은 지운 것이 아니다**(이슈 #802 의 계약을 잇는다) — 「이전 기록」 접이 안에도 사건은 전부 DOM 에
+있고, `#log<id>` 딥링크는 브라우저가 닫힌 접이를 스스로 편다. `?editlog=` 가 접힌 행을 가리키면
 서버가 접이를 연 채로 낸다."""
 import datetime as _dt
 
@@ -42,14 +42,11 @@ MERGE_END = ("merged", "failed", "canceled")
 # 통째로 박으면 한 회차에 커밋 20건이 줄줄이 서서 그 앞뒤 사건이 화면 밖으로 밀렸다.
 COMMIT_RUN_MIN = 4
 COMMIT_SHOW = 3
-# 가운데 접기(계획서 §5.3) — 앞 TL_FIRST 건은 출발 맥락(등록, 첫 회차, 첫 결정), 뒤 TL_RECENT 건은
-# 지금 상태다. 사건이 TL_FOLD_MIN 보다 많을 때만 접는다 — 접힐 것이 한 건이면 요약 줄 하나로 바꿔 봐야
-# 줄지 않는다(이슈 #802 의 로그 접기가 쓰던 판단과 같다).
-TL_FIRST = 3
-TL_RECENT = 12
-TL_FOLD_MIN = TL_FIRST + TL_RECENT + 1
+# 상세가 펴 두는 새 사건 수(이슈 #2309, 시안 B) — 그보다 이른 것은 접는다. 접힐 것이 한 건이면 접지 않는다: 요약 줄
+# 하나로 바꿔 봐야 줄지 않는다(이슈 #802 의 로그 접기가 쓰던 판단과 같다).
+TL_OPEN = 3
 
-# 가운데 접이 요약에 세는 종류 이름(사람 말). 키가 없는 종류는 여기서 빠지지 않게 `_kind_label` 이
+# 접이 요약에 세는 종류 이름(사람 말). 키가 없는 종류는 여기서 빠지지 않게 `_kind_label` 이
 # 종류 키를 그대로 낸다.
 KIND_LABEL = {"create": "등록", "round": "회차 시작", "round_end": "회차 끝", "log": "기록",
               "dec_q": "결정 물음", "dec_a": "결정 답", "commit": "커밋", "commits": "커밋",
@@ -539,13 +536,14 @@ def _has_log(e, lid):
 
 
 def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=None, src_frag="",
-           editlog=0, note="", keep=(), lock=None):
-    """사건 목록 → 세로선 html(`.tl`). 사건이 TL_FOLD_MIN 보다 많으면 가운데를 접는다.
+           editlog=0, note="", keep=(), lock=None, newest=False):
+    """사건 목록(시각 오름차순) → 세로선 html(`.tl`). 기본은 시간 순이고 접지 않는다(작업 흐름 패널).
 
+    - newest: 새것을 위로 그리고 앞 `TL_OPEN` 건만 편다. 나머지는 「이전 기록 N건」 접이다(상세)
     - log_item(row) → 로그 행 하나의 `.tli` html(호출자 몫 — 고치기 폼·출처 배지·태그 줄)
     - dec_log(log id) → 결정 물음 상자가 펼 그 로그의 원문 html(고치기 연필 포함), 없으면 ''
     - round_parts: {세션 행 id: `verdict.round_parts` 결과} — 회차 시작 상자의 곁가지
-    - editlog: 고치기 폼을 편 로그 id — 그 줄이 가운데에 있으면 접이를 연 채로 낸다
+    - editlog: 고치기 폼을 편 로그 id — 그 줄이 접이 안이면 접이를 연 채로 낸다
     - note: 커밋 자동 수집이 불완전할 때의 사유 한 줄(`commits.discover`) — 조용히 적게 내지 않는다
     - keep: 결정 상자의 답 폼마다 실을 숨은 칸 `(이름, 값)` — 답한 뒤 돌아올 화면(`decisions._back`)
     - lock: `tracker.team_lock_check` 술어 — 팀 이슈의 서버에 간 리포트·결정의 지우기·「다시 열기」 단추를 가린다
@@ -563,22 +561,21 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
         return band + _one(token, iid, e, log_item=log_item, dec_log=dec_log, round_parts=round_parts,
                            src_frag=src_frag, keep=keep, lock=lock)
 
-    n = len(evs)
-    if n > TL_FOLD_MIN:
-        head, mid, tail = evs[:TL_FIRST], evs[TL_FIRST:n - TL_RECENT], evs[n - TL_RECENT:]
-        opened = " open" if editlog and any(_has_log(e, editlog) for e in mid) else ""
-        span = _span(mid)
-        why = " · ".join(x for x in (_counts(mid), span) if x)
-        body = ("".join(one(e) for e in head)
-                + f'<details class="tlmore" data-keep="tlmore"{opened}><summary>'
-                f'<span class="tlbtn">{ui.icon("more_horiz")} 이전 기록 {len(mid)}건'
+    if newest and len(evs) > TL_OPEN + 1:
+        old, top = evs[:-TL_OPEN], evs[-TL_OPEN:]
+        opened = " open" if editlog and any(_has_log(e, editlog) for e in old) else ""
+        why = " · ".join(x for x in (_counts(old), _span(old)) if x)
+        # `data-keep` 도 남긴다 — 딥링크나 `editlog` 로 펴진 접이는 누른 적이 없어 탭 기억(`data-keep-tab`)에 없는데, 그 안에서 폼을 내면
+        # 편 화면 기준 자리로 돌아가야 한다. `data-fresh-ok` 는 「다시 열기」 폼이 든 접이를 펴 두어도 화면이 스스로 바뀌게 한다.
+        body = ("".join(one(e) for e in reversed(top))
+                + f'<details class="tlmore" data-keep="tlmore" data-keep-tab="tlmore" data-fresh-ok{opened}><summary>'
+                f'<span class="tlbtn">{ui.icon("more_horiz")} 이전 기록 {len(old)}건'
                 f'<span class="why">{ui.esc(why)}</span></span></summary>'
-                + "".join(one(e) for e in mid) + '</details><!--/tlmore-->'
-                + "".join(one(e) for e in tail))
+                + "".join(one(e) for e in reversed(old)) + '</details><!--/tlmore-->')
     else:
-        body = "".join(one(e) for e in evs)
+        body = "".join(one(e) for e in (reversed(evs) if newest else evs))
     warn = f'<p class="meta tlnote">{ui.icon("warning")} {ui.esc(note)}</p>' if note else ""
-    # 목록 역할(list)을 주지 않는다 — 가운데 접이(details)와 날짜 띠가 세로선의 직계 자식이라 listitem 소유가
+    # 목록 역할(list)을 주지 않는다 — 접이(details)와 날짜 띠가 세로선의 직계 자식이라 listitem 소유가
     # 깨진다(리뷰 Minor). 이름 붙은 묶음(group)으로 둔다.
     return f'<div class="tl" role="group" aria-label="시간순 기록">{body}</div>{warn}'
 
@@ -586,6 +583,9 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
 def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=None, keep=(), found=None):
     """상세가 부르는 입구 — 조립(DB), 회차 부품(git 범위 검증), 렌더를 한 번에. 연결은 제 것을 연다
     (`verdict.render_session_cards` 와 같은 관용 — 상세의 연결은 렌더 전에 닫힌다).
+
+    돌려주는 것은 (html, 사건 수)다 — 수는 머리 꼬리 줄의 「기록 N」이 쓴다(이슈 #2309). html 은 「기록 N · 새것이 위」 머리와 새것이
+    위인 세로선이다.
 
     log_item·dec_log·keep: `render` 의 같은 이름 인자. found: 부르는 쪽이 이미 물은 `commits.discover` 의 답 `(행, 사유)` —
     한 화면이 저장소별 커밋 캐시(JSON)를 두 번 풀지 않게(이슈 #20027)."""
@@ -611,5 +611,6 @@ def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=Non
     finally:
         conn.close()
     recorded = any(e["kind"] in ("commit", "commits") for e in evs)
-    return render(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=parts, src_frag=src_frag,
-                  editlog=editlog, note=note if recorded else "", keep=keep, lock=lock)
+    return (f'<div class="tlhead">기록 {len(evs)} · 새것이 위</div>'
+            + render(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=parts, src_frag=src_frag,
+                     editlog=editlog, note=note if recorded else "", keep=keep, lock=lock, newest=True), len(evs))

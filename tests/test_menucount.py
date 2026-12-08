@@ -2,7 +2,8 @@
 
 축: ① 같은 시험 DB 에서 메뉴 수와 화면 머리 수가 0·1·여럿에서 같다 ② 실패는 던지고, 60초까지 앞 값, 넘으면 그 칸만 `null`, 그대로인
 수는 낡지 않는다 ③ 이슈 셈의 계기 — 달라졌을 때와 60초마다, 묻는 창이 없으면 목록을 읽지 않는다 ④ 화면 요청 길은 세지 않는다
-⑤ 주소의 꼴·머리·감사 줄·사외 길."""
+⑤ 주소의 꼴·머리·감사 줄·사외 길
+⑥ 상태 표시줄(이슈 #20109)이 쓰는 앞 행은 수와 같은 셈의 짝이고 같은 규칙으로 고른다."""
 import json
 import re
 import time
@@ -77,10 +78,10 @@ def _issues_head():
 
 
 def test_issue_count_is_the_screen_head(conn):
-    assert mc.issue_count(conn) == _issues_head() == 0
+    assert mc.issue_count(conn).n == _issues_head() == 0
     a = new_issue(conn, "결정 걸린 이슈")
     _ask(conn, a)
-    assert mc.issue_count(conn) == _issues_head() == 1
+    assert mc.issue_count(conn).n == _issues_head() == 1
     b = new_issue(conn, "둘째")
     _ask(conn, b)
     _fail(conn, new_issue(conn, "머지 실패"), "i3-x")
@@ -89,7 +90,7 @@ def test_issue_count_is_the_screen_head(conn):
     conn.execute("UPDATE issue SET pinned=1 WHERE id=?", (pinned,))
     conn.commit()
     _halt(conn)
-    n = mc.issue_count(conn)
+    n = mc.issue_count(conn).n
     assert n == _issues_head() == 4            # 결정 둘 + 머지 실패 + 정지 행, 고정은 뺀다
 
 
@@ -103,16 +104,84 @@ def _decisions_head():
 def test_decision_count_is_the_screen_head(conn, monkeypatch):
     cards = []
     monkeypatch.setattr(permask, "card_waits", lambda c, live=None: [dict(x) for x in cards])
-    assert mc.decision_count(conn) == _decisions_head() == 0
+    assert mc.decision_count(conn).n == _decisions_head() == 0
     iid = new_issue(conn, "결정 이슈")
     _ask(conn, iid)
-    assert mc.decision_count(conn) == _decisions_head() == 1
+    assert mc.decision_count(conn).n == _decisions_head() == 1
     _ask(conn, iid, "둘째 물음 — 1) 예 2) 아니오")
     _ask(conn, iid, "밀어 둘 물음 — 1) 예 2) 아니오")
     tracker.defer_decision(conn, tracker.decisions(conn, iid, state="open")[-1]["id"], True)
     cards += [{"iid": iid, "rid": n, "sid": f"s{n}", "question": "물음", "late": False, "path": f"/issues/{iid}/talk"}
               for n in (1, 2)]
-    assert mc.decision_count(conn) == _decisions_head() == 4        # 결정 둘 + 카드 둘, 밀어 둔 것은 뺀다
+    assert mc.decision_count(conn).n == _decisions_head() == 4        # 결정 둘 + 카드 둘, 밀어 둔 것은 뺀다
+
+
+def test_issue_rows_follow_the_number_and_the_screen(conn, monkeypatch):
+    """정지 행이 맨 앞, 고정 행은 빠지고, 이슈 없는 세션 행은 번호 없이 세션 목록으로 잇는다. 차례는 화면의 차례다."""
+    free = {"iid": None, "bg": "aaaaaaaa", "group": "wait", "kind": "ask", "title": "이슈 없는 물음", "wait_min": 3}
+    monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([dict(free)], [], 0), ""))
+    a, pinned = new_issue(conn, "결정 <걸린> 이슈"), new_issue(conn, "고정한 이슈")
+    _ask(conn, a), _ask(conn, pinned)
+    conn.execute("UPDATE issue SET pinned=1 WHERE id=?", (pinned,))
+    conn.commit()
+    _halt(conn)
+    got = mc.issue_count(conn)
+    lab = merge_queue.halt_rows(conn)[0][0]
+    assert got.n == len(got.rows) == 3 == _issues_head()
+    assert got.rows[0] == {"key": f"halt-{lab}", "iid": None, "title": lab, "word": "멈춤", "href": "/merge"}
+    by = {r["key"]: r for r in got.rows}
+    assert by[f"issue-{a}"] == {"key": f"issue-{a}", "iid": a, "title": "결정 <걸린> 이슈", "word": by[f"issue-{a}"]["word"],
+                                "href": f"/issues/{a}"} and "결정 1건 답 기다림" in by[f"issue-{a}"]["word"]
+    assert by["bg-aaaaaaaa"]["iid"] is None and by["bg-aaaaaaaa"]["href"] == "/sessions?s=aaaaaaaa"
+    page = re.search(r'id="wf-g-me".*?</section>', flow_view.render_page("T"), re.S).group(0)
+    assert re.findall(r'data-nav-item data-key="([^"]+)"', page) == [r["key"] for r in got.rows]
+
+
+def test_only_the_first_five_issue_rows_and_folded_ones_last(conn, monkeypatch):
+    rows = [{"bucket": "me", "key": f"issue-{i}", "iid": i, "free": False, "title": f"t{i}", "status": "s", "old_relaunch": i == 1}
+            for i in range(1, 8)]
+    monkeypatch.setattr(mc.flow, "rows", lambda **k: rows)
+    got = mc.issue_count(conn)
+    assert got.n == 7 and [r["iid"] for r in got.rows] == [2, 3, 4, 5, 6]      # 화면이 접이에 넣는 1 은 뒤다
+    del rows[4:]
+    assert [r["iid"] for r in mc.issue_count(conn).rows] == [2, 3, 4, 1]
+
+
+def test_folded_rows_follow_the_two_folds_of_the_screen(conn, monkeypatch):
+    """화면의 접이는 둘이다 — 「띄울 차례」 다음에 「오래 끊긴 회차」(`flow_view.render_list`)."""
+    rows = [{"bucket": "me", "key": f"issue-{i}", "iid": i, "free": False, "title": f"t{i}", "status": "s", "old_relaunch": old, "round_said": said}
+            for i, old, said in ((1, True, False), (2, True, True), (3, False, True), (4, False, False), (5, True, True))]
+    monkeypatch.setattr(mc.flow, "rows", lambda **k: rows)
+    got = [r["key"] for r in mc.issue_count(conn).rows]
+    monkeypatch.setattr(flow_view, "row_html", lambda r, **k: f'<r data-key="{r["key"]}">')
+    assert got == re.findall(r'<r data-key="([^"]+)"', flow_view.render_list(rows)) == [f"issue-{i}" for i in (3, 4, 2, 5, 1)]
+
+
+def test_decision_rows_are_cards_then_the_screen_order(conn, monkeypatch):
+    cards = []
+    monkeypatch.setattr(permask, "card_waits", lambda c, live=None: [dict(x) for x in cards])
+    a, b = new_issue(conn, "먼저 만든 이슈"), new_issue(conn, "나중 이슈")
+    _ask(conn, b, "나중 이슈의 물음 — 1) 예 2) 아니오")
+    _ask(conn, a, "첫 물음 — 1) 예 2) 아니오")
+    _ask(conn, a, "둘째 물음 — 1) 예 2) 아니오")
+    _ask(conn, a, "밀어 둘 물음 — 1) 예 2) 아니오")
+    da, db = tracker.decisions(conn, a, state="open"), tracker.decisions(conn, b, state="open")
+    tracker.defer_decision(conn, da[-1]["id"], True)
+    conn.execute("UPDATE issue_decision SET created='2026-12-08T09:00:00' WHERE issue_id=?", (b,))
+    conn.execute("UPDATE issue_decision SET created='2026-12-08T10:00:00' WHERE issue_id=?", (a,))
+    conn.commit()
+    cards.append({"iid": b, "rid": 7, "sid": "s", "question": "어느 쪽?", "late": False, "path": f"/issues/{b}/talk"})
+    got = mc.decision_count(conn)
+    assert got.n == len(got.rows) == 4 == _decisions_head()
+    assert got.rows[0] == {"key": "card-7", "iid": b, "title": "나중 이슈", "ask": "어느 쪽?", "since": None, "href": f"/issues/{b}/talk"}
+    assert [(r["key"], r["iid"], r["title"]) for r in got.rows[1:]] == [
+        (str(da[0]["id"]), a, "먼저 만든 이슈"), (str(da[1]["id"]), a, "먼저 만든 이슈"), (str(db[0]["id"]), b, "나중 이슈")]
+    assert got.rows[1] | {"title": ""} == {"key": str(da[0]["id"]), "iid": a, "title": "", "ask": da[0]["title"], "since": "2026-12-08T10:00:00",
+                                           "href": f"/issues/{a}/talk#dec-{da[0]['id']}"}
+    for _ in range(3):
+        _ask(conn, a, "더 — 1) 예 2) 아니오")
+    got = mc.decision_count(conn)
+    assert got.n == 7 and len(got.rows) == mc.ROWS == 5
 
 
 def _merge_head(h):
@@ -473,7 +542,32 @@ def test_late_started_count_wins():
     slow = iter([lambda: (b.c.reply(), 5)[1], lambda: 2])
     b.c._fns[mc.DECISIONS] = lambda: next(slow)()
     b.c._count(mc.DECISIONS)                                         # 5 를 세는 도중 reply 가 2 를 센다
-    assert b.c._slots[mc.DECISIONS].n == 2
+    assert b.c._slots[mc.DECISIONS].got == mc.Tally(2)
+
+
+def test_number_and_rows_are_one_pair():
+    """늦게 시작한 셈이 수와 행을 함께 이긴다. 실패는 앞 짝을 그대로 두고, 60초가 지나면 둘 다 없다."""
+    b = Box()
+    old, new = mc.Tally(5, [{"key": "old"}]), mc.Tally(1, [{"key": "new"}])
+    slow = iter([lambda: (b.c.view(), old)[1], lambda: new])
+    b.c._fns[mc.DECISIONS] = lambda: next(slow)()
+    b.c._count(mc.DECISIONS)
+    assert b.c._slots[mc.DECISIONS].got == new
+    b.c._fns[mc.DECISIONS] = _boom
+    assert b.c.view() == {mc.DECISIONS: new} and b.n == {mc.DECISIONS: 1}
+    b.clock.t += mc.STALE_S
+    assert b.c.view() == {mc.DECISIONS: None} and b.n == {mc.DECISIONS: None}
+
+
+def test_view_is_the_reply_with_rows_and_never_starts_an_issue_count():
+    b = Box(issues=mc.Tally(3, [{"key": "issue-1"}]))
+    assert b.c.view() == {mc.DECISIONS: mc.Tally(0)} and b.calls == [mc.DECISIONS]         # 아직 못 센 칸은 빠진다
+    b.step()
+    b.calls.clear()
+    got = b.c.view()
+    assert got == {mc.ISSUES: mc.Tally(3, [{"key": "issue-1"}]), mc.DECISIONS: mc.Tally(0), mc.MERGE: mc.Tally(1)}
+    assert b.calls == [mc.DECISIONS] and b.c._asked_at is None and not b.c._wake.is_set()
+    assert b.n == {p: t.n for p, t in got.items()}
 
 
 def test_issue_counted_only_when_mark_moves_or_60s():
@@ -684,25 +778,40 @@ def test_manager_ask_steps_back_for_screens(monkeypatch):
 
 def test_console_issue_count_prefers_the_worker(conn, monkeypatch):
     asked, kicked = [], []
-    reply = {"ok": True, "n": 9, "stale": ["sl-list-0"]}
+    rows = [{"key": "issue-3", "iid": 3, "title": "t", "word": "w", "href": "/issues/3"}]
+    reply = {"ok": True, "n": 9, "rows": rows, "stale": ["sl-list-0"]}
     monkeypatch.setattr(console, "_PREBUILD", types.SimpleNamespace(ask=lambda obj: asked.append(obj) or reply))
     monkeypatch.setattr(cache, "kick", lambda n: kicked.append(n) or True)
-    assert console._menu_issues() == 9 and kicked == ["sl-list-0"]
+    assert console._menu_issues() == mc.Tally(9, rows) and kicked == ["sl-list-0"]
     assert asked == [{"op": "menu-issues", "repos": config.repos_mark()}]
     reply = {"ok": False, "error": "캐시 없음: sl-list-0"}
     with pytest.raises(RuntimeError, match="sl-list-0"):
         console._menu_issues()
     _ask(conn, new_issue(conn, "결정"))
     reply = None                                                     # 꺼졌거나 아직 안 떴다
-    assert console._menu_issues() == 1
+    assert console._menu_issues().n == 1
     monkeypatch.setattr(console, "_PREBUILD", None)
-    assert console._menu_issues() == 1
+    assert console._menu_issues().n == 1
+
+
+def test_worker_and_console_give_the_same_tally(conn, monkeypatch):
+    """미리 짓기가 꺼졌을 때의 콘솔 안 셈(한 번)과, 짓기 프로세스의 답이 JSON 을 건너온 것이 같다."""
+    _ask(conn, new_issue(conn, "결정 하나"))
+    _halt(conn)
+    calls, real = [], mc.flow.rows
+    monkeypatch.setattr(mc.flow, "rows", lambda **k: calls.append(1) or real(**k))
+    monkeypatch.setattr(console, "_PREBUILD", None)
+    here = console._menu_issues()
+    assert len(calls) == 1 and here.n == len(here.rows) == 2
+    ask = lambda obj: json.loads(json.dumps(prebuild_worker.handle(json.dumps(obj).encode(), "fp")))       # noqa: E731
+    monkeypatch.setattr(console, "_PREBUILD", types.SimpleNamespace(ask=ask))
+    assert console._menu_issues() == here
 
 
 def test_worker_handles_menu_issues(conn):
     _ask(conn, new_issue(conn, "결정"))
     req = json.dumps({"op": "menu-issues", "repos": config.repos_mark()}).encode()
-    assert prebuild_worker.handle(req, "fp") == {"ok": True, "n": 1, "fp": "fp", "stale": []}
+    assert prebuild_worker.handle(req, "fp") == {"ok": True, "n": 1, "rows": mc.issue_count(conn).rows, "fp": "fp", "stale": []}
 
 
 def test_worker_menu_issues_failures(conn, monkeypatch):
@@ -729,7 +838,7 @@ def test_real_worker_counts_like_the_screen(conn, tmp_path):
         assert ask()["miss"] == "sl-list-0"
         cache.save("sl-list-0", [[], [], 0])
         got = ask()
-        assert got["ok"] and got["n"] == 1, got
+        assert got["ok"] and got["n"] == 1 and [r["iid"] for r in got["rows"]] == [iid], got
         assert "ok" in w.ask(("/issues", None, True), console.target_ctx(("/issues", None, True)))
         assert ask()["n"] == 1
     finally:
@@ -748,7 +857,8 @@ def test_route_is_json_no_store_and_never_logged(conn, tmp_path, monkeypatch):
         assert s == 200 and h.get("Cache-Control") == "no-store" and h["Content-Type"].startswith("application/json")
         assert isinstance(got["at"], float) and got["n"] == {mc.DECISIONS: 1}
         console.MENU.tick()
-        assert json.loads(_raw(c, mc.PATH)[2])["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0}
+        got = json.loads(_raw(c, mc.PATH)[2])
+        assert list(got) == ["at", "n"] and got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0}       # 행은 나가지 않는다
         assert not log.exists() or mc.PATH not in log.read_text(encoding="utf-8")
         _raw(c, "/fresh")
     assert "/fresh" in log.read_text(encoding="utf-8")               # 기록 자리는 살아 있다

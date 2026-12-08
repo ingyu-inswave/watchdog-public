@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
 import desk  # noqa: E402
+import statusbar  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
 from helpers import LiveConsole, fake_ops, relay_request  # noqa: E402
@@ -131,8 +132,9 @@ def test_slot_drops_meta_refresh():
         _s, full = c.get("/infra")
         s, html = c.get("/infra?wdslot=1")
     assert s == 200
-    assert 'http-equiv="refresh"' in full                          # 대조군
+    assert 'http-equiv="refresh"' in full and '<meta name="wd-refresh"' in full   # 대조군
     assert 'http-equiv="refresh"' not in html
+    assert '<meta name="wd-refresh"' not in html                   # 있으면 `fresh.js` 의 타이머까지 둘이 새로 고친다(#20110)
     assert 'data-slot-refresh="30"' in _body_tag(html)
 
 
@@ -182,6 +184,29 @@ def test_shell_served_on_document():
     assert s2 == 200 and 'id="desk-strip"' not in plain
 
 
+def test_shell_carries_the_empty_statusbar(monkeypatch):
+    """상태 표시줄(#20109) — 셸 문서에만 서고 값은 없다. 탭의 칸 차례는 서버 답의 차례와 같다."""
+    monkeypatch.setattr(statusbar, "box_name", lambda: "타<워>")
+    out = desk.render_shell("/", stamp=("b", "3"))
+    assert out.count('<footer class="sb"') == 1 and out.index('id="desk-slots"') < out.index('<footer class="sb"')
+    assert out.index(ui.DESK_JS_URL) < out.index(ui.STATUSBAR_JS_URL) and ui.STATUSBAR_CSS_URL in out
+    assert re.findall(r'role="tab" [^>]*popovertarget="([^"]+)"', out) == ["sb-p-me", "sb-p-ops", "sb-p-box"]
+    assert re.findall(r'<div popover id="([^"]+)"', out) == ["sb-p-me", "sb-p-ops", "sb-p-box"]
+    assert "<span>타&lt;워&gt;</span>" in out and "<워>" not in out
+    assert " ".join(re.findall(r'data-cells="([^"]+)"', out)).split() == list(statusbar.CELLS)
+    assert list(desk.BAR) == list(statusbar.BOXES)
+    assert out.count("갱신 --:--") == sum(map(len, statusbar.BOXES.values())) and "sb-big" not in out
+
+
+def test_statusbar_shows_the_s_key_only_while_hotkeys_are_on(monkeypatch):
+    """단축키를 끈 콘솔은 `s` 가 안 먹는다 — 안 먹는 키를 그리지 않는다."""
+    def bar(on):
+        monkeypatch.setattr(ui, "hotkeys_on", lambda: on)
+        return desk.bar_html()
+    assert bar(True).count('<kbd class="sb-kbd">s</kbd>') == 4 and "키 s" in bar(True)
+    assert "<kbd" not in bar(False) and "키 s" not in bar(False) and "sb-keyhint" not in bar(False)
+
+
 def test_shell_target_keeps_query():
     with LiveConsole() as c:
         _s, _h, html = c.request("GET", "/issues?view=list", ON)
@@ -207,7 +232,7 @@ def _norm(raw):
 
 def test_phone_and_relay_bytes_unchanged(monkeypatch, relay_srv):
     """고정 지문이 아니라 같은 트리에서 견준다(#20102) — 빈 접두와 사외 접두가 같은지는 `test_empty_prefix_pages_byte_identical` 이 잰다."""
-    marks = [m.encode() for m in ('id="desk-strip"', ui.DESKBOOT_URL, ui.SLOT_JS_URL, "data-desk", "wdslot", "이 기기에서 한 창 여러 칸")]
+    marks = [m.encode() for m in ('id="desk-strip"', "/assets/statusbar", "sb-tab", ui.DESKBOOT_URL, ui.SLOT_JS_URL, "data-desk", "wdslot", "이 기기에서 한 창 여러 칸")]
     lc, _iid, cookie = _plain_console(monkeypatch)
     with lc:
         # 폰(힌트 `?1`)은 켬 쿠키를 실어도 지금 화면 그대로다

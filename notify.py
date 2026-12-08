@@ -932,8 +932,9 @@ def working_sinks():
     return ok, why
 
 
-def sink_health(conn, now=None):
-    """화면 머리 경고 띠의 상태. 정상이면 None, 아니면 {"why", "count", "first"}.
+def sink_state(conn, now=None):
+    """알림 발송 상태. 정상이면 None, 아니면 {"why", "count", "first"}. 못 재면 던진다 — 「못 쟀다」와 「정상」을 갈라야 하는 자리(상태
+    표시줄, 이슈 #20109)가 부르고, 화면 머리 띠는 `sink_health` 다.
 
     조건은 둘이다(결정 1103.11). ① 동작할 발송처가 0(`why="no_sink"`) ② 최근 24시간에
     게이트를 지났는데 못 보낸 행(`sent=0 AND gate=''`)이 1건 이상(`why="send_failed"`,
@@ -941,34 +942,38 @@ def sink_health(conn, now=None):
     sent=0 이라** `gate=''` 를 빼면 사용자 화면에 늘 띠가 선다(#1108 Task 0 실측: 하루 73건).
 
     모든 화면 렌더마다 부르므로 질의는 `idx_noti_at` 를 탄다(24시간 창만 읽는다). 사유는 센 수가 0 이
-    아닐 때만 한 번 더 묻는다 — 정상인 화면은 질의 하나다. 무엇이 터져도 화면으로 흘리지 않는다 — 띠 없이
-    stderr 한 줄."""
-    try:
-        ok, why = working_sinks()
-        if not ok:
-            return {"why": "no_sink", "count": 0, "first": "; ".join(why) or NO_SINK}
-        at = now or _now()
-        since = (datetime.datetime.fromisoformat(at)
-                 - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
-        cond, args = "FROM notification WHERE at>=? AND sent=0 AND gate=''", (since,)
+    아닐 때만 한 번 더 묻는다 — 정상인 화면은 질의 하나다."""
+    ok, why = working_sinks()
+    if not ok:
+        return {"why": "no_sink", "count": 0, "first": "; ".join(why) or NO_SINK}
+    at = now or _now()
+    since = (datetime.datetime.fromisoformat(at)
+             - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
+    cond, args = "FROM notification WHERE at>=? AND sent=0 AND gate=''", (since,)
+    n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
+    if not n:
+        return None
+    # 회복한 실패는 세지 않는다(이슈 #2378) — 그 뒤에 한 건이라도 나갔으면 발송 길은 산 것이다. 이 띠는 「지금
+    # 알림이 안 나간다」를 알리는 자리라, 일시 실패 한 건(배포 중 판 엇갈림)이 하루 내내 화면 머리에 서면 안 된다.
+    # 못 나간 그 행은 알림함·`/notifications` 원장에 남는다.
+    # 실패가 있을 때만 묻는다 — 정상 화면은 질의 하나 그대로다.
+    ok_row = conn.execute("SELECT at, id FROM notification WHERE at>=? AND sent=1 "
+                          "ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
+    if ok_row:
+        cond += " AND (at>? OR (at=? AND id>?))"
+        args += (ok_row[0], ok_row[0], ok_row[1])
         n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
         if not n:
             return None
-        # 회복한 실패는 세지 않는다(이슈 #2378) — 그 뒤에 한 건이라도 나갔으면 발송 길은 산 것이다. 이 띠는 「지금
-        # 알림이 안 나간다」를 알리는 자리라, 일시 실패 한 건(배포 중 판 엇갈림)이 하루 내내 화면 머리에 서면 안 된다.
-        # 못 나간 그 행은 알림함·`/notifications` 원장에 남는다.
-        # 실패가 있을 때만 묻는다 — 정상 화면은 질의 하나 그대로다.
-        ok_row = conn.execute("SELECT at, id FROM notification WHERE at>=? AND sent=1 "
-                              "ORDER BY at DESC, id DESC LIMIT 1", (since,)).fetchone()
-        if ok_row:
-            cond += " AND (at>? OR (at=? AND id>?))"
-            args += (ok_row[0], ok_row[0], ok_row[1])
-            n = conn.execute(f"SELECT COUNT(*) {cond}", args).fetchone()[0]
-            if not n:
-                return None
-        # 「가장 최근」은 시각 순이다 — `ORDER BY id` 면 플래너가 rowid 를 거꾸로 훑어 창 밖까지 읽는다.
-        r = conn.execute(f"SELECT send_error {cond} ORDER BY at DESC, id DESC LIMIT 1", args).fetchone()
-        return {"why": "send_failed", "count": int(n), "first": (r and r[0]) or NO_REASON}
+    # 「가장 최근」은 시각 순이다 — `ORDER BY id` 면 플래너가 rowid 를 거꾸로 훑어 창 밖까지 읽는다.
+    r = conn.execute(f"SELECT send_error {cond} ORDER BY at DESC, id DESC LIMIT 1", args).fetchone()
+    return {"why": "send_failed", "count": int(n), "first": (r and r[0]) or NO_REASON}
+
+
+def sink_health(conn, now=None):
+    """화면 머리 경고 띠의 상태 — `sink_state` 와 같되 무엇이 터져도 화면으로 흘리지 않는다(띠 없이 stderr 한 줄)."""
+    try:
+        return sink_state(conn, now)
     except Exception as e:  # noqa: BLE001 — 띠 하나 때문에 화면이 죽으면 안 된다
         print(f"[notify] 발송 상태를 못 쟀다(띠 생략): {e}", file=sys.stderr)
         return None

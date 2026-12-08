@@ -30,7 +30,8 @@
      (data-files-min 자 밑이면 묻지 않고 `[data-lshort]` 가 선다, X-Pending 이면 수를 모르는 채로 둔다). 주소 `?q=`·지우기·
      Esc·칸 안 수(「브랜치 n건」 — 두 카드의 걸린 브랜치·워크트리 줄 합)·0건 줄(`[data-lempty]` 안 `[data-wd-fzero]`)은 모듈이
      하고, 여기는 「지금 받기」 폼의 `[data-lback]` 을 친 값으로 고친다. 받기 조각을 갈아 끼우면(`wd:fetch-swapped`,
-     detail.el = 카드) 다시 걸러 친 값과 고른 줄을 지킨다.
+     detail.el = 카드) 다시 걸러 친 값과 고른 줄을 지킨다. 거르기 칸 옆 「지금 받기」(`.lfall`, 폰, 이슈 #2310)는 한 저장소라도
+     받는 중이면 꺼진 채 오고, 카드마다의 상태 읽기가 다 끝나면(`wd:fetch-done`) 켠다.
    - lists(root): 변경 화면의 「이 목록 거르기」(결정 55). root 안 `[data-lfilt]` 덩이마다 칸 `[data-lfin]` 의 input
      이벤트마다(지연 0, 조합 중에도) 덩이 안 `[data-lf]`(값 = 경로) 줄을 같은 맞춤 규칙(띄어 쓴 말 모두, 대소문자 무시)으로
      숨기고, 걸린 줄이 없는 폴더 소제목(`[data-lsect]`, 같은 부모 안에서 다음 소제목 앞까지)도 숨긴다. 친 동안
@@ -284,6 +285,14 @@
       var d=e.detail||{};
       cards.forEach(function(c){if(c.el===d.el){c.w.refresh();swapped();}});
     });
+    var left=all(root,'[data-fetchpoll]'),allBtn=root.querySelector('.lfall button');
+    function idle(el){
+      left=left.filter(function(c){return c!==el;});
+      if(!left.length&&allBtn&&!allBtn.dataset.guard){   /* 방금 누른 단추는 제출 가드 몫 */
+        allBtn.disabled=false;allBtn.removeAttribute('aria-busy');}
+    }
+    if(doc&&doc.addEventListener)doc.addEventListener('wd:fetch-done',function(e){idle((e.detail||{}).el);});
+    idle(null);
     var q0='';
     try{q0=new URLSearchParams(location.search).get('q')||'';}catch(e){}
     if(q0&&!inp.value)inp.value=q0;

@@ -80,7 +80,7 @@ Material Symbols Rounded 한 벌을 self-host subset 으로 쓴다([`icons.md`](
 | 방향 판정 | 처음 8px | Android touch slop 8dp |
 | 왼쪽 가장자리 비움 | 약 20px | 근거 없음 — 경험값 |
 
-이 값들은 시작값이고, 시제품 「손맛 조정」에서 사용자가 맞춘 값으로 확정한다. 구현의 손맛 값은 다섯 곳에 산다 — `web/swipe.js` 머리의 `T`(밀기 문턱·튕김·되돌리기·전환·방향 판정·가장자리·진동·길게 누르기·당기기와 곡선 둘), `web/searchwin.js` 머리의 `FEEL`(검색 창 폰 손짓 — 길게 누르기 500ms·8px·문턱 50%·튕김 120/60·전환 300ms·진동 10ms·가장자리 20px 를 따로 든다), `web/sheet.js`(상세 시트 24px·30%·25%·진동 6~14ms·click 막기 450ms), `web/shell.css` 의 `.sheet.sdet`(높이 58%·92%·전환 0.3초), `web/deccard.js` 머리의 상수(대화 결정 카드 — 고른 것을 보이는 시간 200ms·쪽 바뀜 300ms 24px·둘째 누름 막기 600ms·긁기 판정 8px·진동 10ms). 값을 바꿀 때는 다섯을 함께 본다. 자리별 값은 [`console-screens.md`](console-screens.md) 「폰 손짓」 절.
+이 값들은 시작값이고, 시제품 「손맛 조정」에서 사용자가 맞춘 값으로 확정한다. 구현의 손맛 값은 여섯 곳에 산다 — `web/swipe.js` 머리의 `T`(밀기 문턱·튕김·되돌리기·전환·방향 판정·가장자리·진동·길게 누르기·당기기와 곡선 둘), `web/searchwin.js` 머리의 `FEEL`(검색 창 폰 손짓 — 길게 누르기 500ms·8px·문턱 50%·튕김 120/60·전환 300ms·진동 10ms·가장자리 20px 를 따로 든다), `web/sheet.js`(상세 시트 24px·30%·25%·진동 6~14ms·click 막기 450ms), `web/shell.css` 의 `.sheet.sdet`(높이 58%·92%·전환 0.3초), `web/deccard.js` 머리의 상수(대화 결정 카드 — 고른 것을 보이는 시간 200ms·쪽 바뀜 300ms 24px·둘째 누름 막기 600ms·긁기 판정 8px·진동 10ms), `web/screensend.js` 머리의 `FEEL`(화면 보내기 창 — 끌어 닫는 문턱 25%·튕김 120/60·8px·진동 10ms·둘째 누름 막기 600ms·알림 10초). 값을 바꿀 때는 여섯을 함께 본다. 자리별 값은 [`console-screens.md`](console-screens.md) 「폰 손짓」 절.
 
 폰 알림 손맛 값(#20072): 내 글에 온 답을 가르는 창 15분(`notify.REPLY_MIN`), 맨 위 카드의 안 본 할 일 줄 3개(`wpcard.CARD_TODO_LINES`)·접힌 줄(확인할 것·소식) 5개(`CARD_FOLD_LINES`), 바뀐 것이 없어도 낮에 카드를 다시 쓰는 간격 60분(`wpsend.CARD_REFRESH_MIN`). 근거 없음 — 경험값.
 

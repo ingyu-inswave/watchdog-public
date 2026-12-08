@@ -14,7 +14,7 @@ var H={},calls=[],says=[],holds=[],gone=[],swaps=0,fresh=[],reply=null;
 function cls(){var s={};return {add:function(c){s[c]=1},remove:function(c){delete s[c]},has:function(c){return !!s[c]}}}
 var H2={},moved=null,refetched=[],els={};
 function part(name,v,frag){return {v:v,getAttribute:function(){return name},hasAttribute:function(k){return k===frag},replaceWith:function(n){swaps++;this.v=n.v;}}}
-var parts=[part('chip','옛'),part('gone','그대로')];
+var parts=[part('tail','옛'),part('promote','그대로')];
 var document={addEventListener:function(k,f){(H[k]=H[k]||[]).push(f)},documentElement:{classList:cls()},
   querySelectorAll:function(){return parts},importNode:function(n){return n},querySelector:function(){return moved},
   getElementById:function(i){return els[i]||null}};
@@ -53,7 +53,7 @@ def run(steps, before=""):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-OK = "reply={ok:true,changed:true,prev:'aa',key:'bb',toast:'바꿨다'};fresh=[part('chip','새')];"
+OK = "reply={ok:true,changed:true,prev:'aa',key:'bb',toast:'바꿨다'};fresh=[part('tail','새')];"
 
 
 def test_누르면_저장하고_시트를_닫고_다시_그린_뒤_되돌리기를_낸다():
@@ -103,7 +103,7 @@ def test_바뀐_것이_없으면_조용히_닫는다():
 
 
 def test_늦게_받는_조각이_든_자리는_바꾼_뒤_다시_받는다():
-    o = run(OK + "fresh=[part('chip','머리 줄','data-frag')];choose(1);await tick();o.r=[refetched,parts[0].v];")
+    o = run(OK + "fresh=[part('tail','머리 줄','data-frag')];choose(1);await tick();o.r=[refetched,parts[0].v];")
     assert o["r"] == [["머리 줄"], "머리 줄"]
 
 
@@ -111,7 +111,7 @@ def test_확인_중으로_온_머리_줄은_저장소_칸만_바꾸고_다_지�
     """저장이 세션 목록 캐시를 지운다 — 그대로 바꾸면 있던 띄우기 단추가 「확인 중」에 사라진다."""
     o = run(OK + """
         var was={replaceWith:function(x){this.now=x}};parts[0].querySelector=function(){return was};
-        fresh=[part('chip','확인 중','data-refetch')];fresh[0].querySelector=function(){return '새 칸'};
+        fresh=[part('tail','확인 중','data-refetch')];fresh[0].querySelector=function(){return '새 칸'};
         choose(1);await tick();o.o=[was.now,parts[0].v,refetched];
     """)
     assert o["o"] == ["새 칸", "옛", ["옛"]]
@@ -145,3 +145,15 @@ def test_바꾸기는_주소를_안_바꾸고_줄을_편다():
     o = run("var a={closest:function(){return {}}},n=0;fire('click',{target:a,preventDefault:function(){n++}});o.o=[row.open,n];",
             SIDE % ("true", ""))
     assert o["o"] == [True, 1]
+
+
+def test_다시_그리기는_저장소_값이_보이는_자리만_바꾼다():
+    """설정의 다른 줄도 같은 표지를 단다(이슈 #2309) — 저장소를 고르다 거기 친 값을 지우지 않는다. 이름을 대면 그 자리만이다."""
+    o = run(OK + """
+        parts.push(part('prio','친 값'));fresh=[part('tail','새'),part('prio','서버 값')];
+        choose(1);await tick();o.pick=parts.map(function(p){return p.v});
+        fresh=[part('tail','또'),part('prio','서버 값')];
+        o.ok=await window.wdParts.redraw(['prio']);o.named=parts.map(function(p){return p.v});
+        fetch=function(){return Promise.reject(new Error('끊김'))};o.lost=await window.wdParts.redraw(['prio']);
+    """)
+    assert o == {"pick": ["새", "그대로", "친 값"], "ok": True, "named": ["새", "그대로", "서버 값"], "lost": False}

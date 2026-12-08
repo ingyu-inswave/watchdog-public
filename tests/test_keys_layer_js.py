@@ -438,3 +438,56 @@ console.log(JSON.stringify(out));
     assert r["end"] == r["j"][-2:] and r["prevented"] is True     # 마지막 이슈 행을 거쳐 손잡이로 — .sel 이 j 와 같은 행에
     assert r["plain"] == ["issue-3"]
     assert r["again"] == ["fold-wf-wait"]                          # 손잡이에서 다시 End — j 처럼 .sel 을 옮기지 않는다
+
+
+_S_KEY = """
+var noop = function(){}, el = {classList: {add: noop, remove: noop, contains: function(){ return false; }}};
+var document = {documentElement: el, querySelectorAll: function(){ return []; }}, location = {hash: '', pathname: '/', search: ''};
+var H = {}, hit = [], tog = 0, body = {tagName: 'BODY', closest: function(){ return null; }, classList: el.classList};
+document.addEventListener = function(t, f){ (H[t] = H[t] || []).push(f); };
+document.body = body;
+var links = {s: {href: '/assist', getAttribute: function(){ return null; }}};
+document.querySelector = function(q){ var m = /^a\\.ditem\\[data-hk="(.)"\\]$/.exec(q); return m && links[m[1]] || null; };
+var W = {addEventListener: noop, top: %s};
+location.href = '/issues'; location.origin = 'x';
+(new Function('window', 'document', %s))(W, document);
+(new Function('window', 'document', 'location', 'URL', 'setTimeout', 'clearTimeout', %s))(
+  W, document, location, function(){ this.origin = 'x'; this.pathname = '/assist'; }, function(){ return 1; }, noop);
+function key(c, o){
+  var e = {key: c, code: 'Key' + c.toUpperCase(), target: body, stop: 0, preventDefault: function(){ this.defaultPrevented = true; }};
+  for (var k in o || {}) e[k] = o[k];
+  H.keydown.forEach(function(f){ f(e); });
+  return !!e.defaultPrevented;
+}
+"""
+_SHELL = "{wdDesk: {bar: {toggle: function(){ tog++; }}}}"
+
+
+def _s(top, body):
+    """`W.top` 이 `top` 인 창에 키 자산을 올리고 `key(글쇠)` 로 친다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — 키 s 검사를 건너뛴다")
+    p = subprocess.run([node, "-"], input=_S_KEY % (top, json.dumps(ui.KBDBASE_JS), json.dumps(ui.KEYS_JS)) + body,
+                       capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_s_opens_the_shell_statusbar_once_per_press():
+    """`s` 는 셸의 표시줄을 여닫는다(#20109). 누르고 있는 반복, Ctrl+S, 입력칸의 s 는 아니고, 한글 자판은 물리 자리로 읽는다."""
+    edit = "{target: {tagName: 'INPUT', type: 'text', closest: function(){ return this; }}}"
+    assert _s(_SHELL, "var r = [key('s'), tog, key('s', {repeat: true}), tog, key('s', {ctrlKey: true}), tog, key('s', %s), tog,"
+                      " key('ㄴ', {code: 'KeyS'}), tog]; console.log(JSON.stringify(r));" % edit) == [
+        True, 1, False, 1, False, 1, False, 1, True, 2]
+
+
+def test_g_s_still_goes_to_its_screen():
+    assert _s(_SHELL, "key('g'); key('s'); console.log(JSON.stringify([tog, location.href]));") == [0, "/assist"]
+
+
+@pytest.mark.parametrize("top", ["null", "{}", "Object.defineProperty({}, 'wdDesk', {get: function(){ throw new Error('다른 출처'); }})"])
+def test_s_does_nothing_without_a_shell(top):
+    """폰과 브라우저 탭 — 키를 막지 않고 흘린다. `?` 겹침에도 줄이 안 선다."""
+    assert _s(top, "var q = W._keyActs.pure; console.log(JSON.stringify([key('s'), tog, q.whenOk('bar')]));") == [False, 0, False]
+    assert _s(_SHELL, "console.log(JSON.stringify(W._keyActs.pure.whenOk('bar')));") is True

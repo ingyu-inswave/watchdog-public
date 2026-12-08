@@ -66,7 +66,7 @@ def test_g4_4_root_crumb_is_the_repo_name_and_g4_15_breaks_after_slashes(repo):
     assert got == ('<a href="/code/edge/main/tree">EdgeSquare</a>/<wbr>'
                    '<a href="/code/edge/main/tree/src">src</a>/<wbr><b>A.java</b>')
     body = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
-    crumbs = re.search(r'<div class="crumbs">(.*?)</div>', body).group(1)
+    crumbs = re.search(r'<div class="crumbs"><bdi dir="ltr">(.*?)</bdi></div>', body).group(1)
     assert crumbs.startswith('<a href="/code/edge/main/tree">EdgeSquare</a>/<wbr>')
     assert ">/</a>" not in crumbs                                    # 폭 4px 짜리 「/」 링크가 없다
     tree = codeview.handle("/code/edge/main/tree", {}).body            # 뿌리는 같은 이름(링크 아님)
@@ -227,7 +227,7 @@ def test_g4_13_image_and_binary_head_has_no_code_only_actions(repo):
     codeview._BRANCH_MAP_CACHE.clear()
     for p in ("img/x.png", "bin/blob.bin"):
         body = codeview.handle(f"/code/edge/main/blob/{p}", {}).body
-        acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
+        acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
         assert 'data-view="blame"' not in acts and ">blame</a>" not in acts, p
         assert "/pick/" not in acts and "문자열 기록" not in acts, p
         assert "편집↗" not in acts and "code-server 에서 열기" not in acts, p
@@ -236,7 +236,7 @@ def test_g4_13_image_and_binary_head_has_no_code_only_actions(repo):
             assert want in acts, (p, want)
     # 대조 — 코드 파일은 종전 그대로 셋 다 선다.
     body = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
-    acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
+    acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
     assert 'data-view="blame"' in acts and "/pick/" in acts and "편집↗" in acts
 
 

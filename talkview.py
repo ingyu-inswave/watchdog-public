@@ -1275,6 +1275,7 @@ MENU_MODEL = "모델 바꾸기"
 MENU_RELAUNCH = "다시 띄우기"
 MENU_FIND = "이 대화에서 찾기"
 MENU_VIEWSET = "보기 설정"
+MENU_SCREEN = "화면 보내기"     # 서랍 칸도 같은 이름이다(이슈 #20110)
 MENU_KILL = "세션 끄기"
 # 작성 줄 ＋ 서랍 칸 — (이름, 아이콘). 파일 셋은 `input type=file`, 나머지는 단추·링크다
 DRAWER_PIC, DRAWER_CAM, DRAWER_FILE, DRAWER_SID = "사진", "카메라", "파일", "받는 세션"
@@ -1311,6 +1312,8 @@ def _menu_html(iid, th, *, token, facts):
        `POST /sessions/launch` 를 `back=talk` 로 보낸다).
     2. 옮겨 가기와 보기(`.tk-mg2`): 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
        `rounds`, 그 뒤는 JS 가 지금 회차로 고친다) · 보기 설정(도구 줄 보기·글자 크기·테마·새 창을 시트 한 장에).
+       넓은 창은 이 묶음을 숨기고 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
+       이 줄을 숨긴다. 창을 안 싣는 새 창(`chrome=0`)에는 없다.
     3. 끊는 일(`.tk-mg3`, 숨음): 세션 끄기 — 산 세션일 때 JS 가 켠다.
 
     뿌리 속성은 JS 가 읽는 사실이다 — `facts` 의 고정(`pinned`)·조정(`coord`)·이슈 다음 회차 값(`pm`·`pe`)·발사 설정(`dm`·`de`)·
@@ -1331,6 +1334,9 @@ def _menu_html(iid, th, *, token, facts):
                f'<input type="hidden" name="token" value="{ui.esc(token)}">'
                f'<input type="hidden" name="iid" value="{iid}">'
                f'<input type="hidden" name="back" value="{sessionlist.TALK_BACK}"></form>')
+    screen = ('<hr class="tk-mgd" role="separator">'
+              f'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-ss-open=".tk-dmore">{ui.icon("photo_camera")}'
+              f'<span class="l">{MENU_SCREEN}</span>{"<kbd>p</kbd>" if ui.hotkeys_on() else ""}</button>') if ui.chrome_on() else ""
     return (f'<div class="tk-menu" id="tk-menu" role="menu" aria-label="{MORE_LABEL}" tabindex="-1" {attrs} hidden>'
             f'<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="{"true" if pinned else "false"}" '
             f'data-act="pin">{ui.icon("push_pin", fill=pinned)}<span class="l">{MENU_UNPIN if pinned else MENU_PIN}</span></button>'
@@ -1346,6 +1352,7 @@ def _menu_html(iid, th, *, token, facts):
               f'<span class="l">{MENU_SID}</span><span class="dim tk-mn">{_round_label(th)}</span></button>'
             + f'<button {m2} data-act="viewset">{ui.icon("tune")}<span class="l">{MENU_VIEWSET}</span>'
               f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
+            + screen
             + '<hr class="tk-mg3" role="separator" hidden>'
             + f'<button type="button" class="tk-mi risk tk-mg3" role="menuitem" data-act="kill" hidden>{ui.icon("stop_circle")}'
               f'<span class="l">{MENU_KILL}</span></button>'
@@ -1396,6 +1403,8 @@ def _drawer_tiles(iid, th, off, mine=1):
         # `aria-checked` 에 적는다. `data-dkeep` 은 눌러도 서랍을 닫지 않는 표다(바뀐 것을 그 자리에서 본다)
         "wake": ('<button type="button" class="tk-dt" data-d="wake" data-dkeep role="switch" aria-checked="false" hidden>'
                  f'{ui.icon("bedtime_off")}<span>{DRAWER_WAKE}</span><span class="tk-dn"></span></button>'),
+        # 화면 보내기(이슈 #20110 판단 5) — 서랍을 닫고 찍는다. 찍는 동안 ＋ 가 돈다
+        "screen": btn("screen", ui.icon("photo_camera"), MENU_SCREEN, ' data-ss-open=".tk-plus"'),
         talkdrawer.EDIT: btn(talkdrawer.EDIT, ui.icon("drag_indicator"), DRAWER_EDIT, ' data-act="drawer-edit"'),
     }
 
@@ -1403,8 +1412,8 @@ def _drawer_tiles(iid, th, off, mine=1):
 def _drawer_html(iid, th, off, *, saved=(), mine=0):
     """＋ 서랍(작성 줄 바로 아래, 4열 칸) — 칸 열쇠 표(`_drawer_tiles`)에서 사람이 정한 차례(`talk.drawer`, 결정 36·37)로 짓고
     끝에 붙박이 「순서 바꾸기」. 사진·카메라·파일은 `input type=file`(고른 파일은 `input[name=img]` 와 같은 길로 미리보기·크기
-    검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보, 메뉴(⋮ 메뉴), 내 글 목록·마지막 내 글, 화면 켜 두기. 잠금이면 파일 셋을
-    막는다.
+    검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보, 메뉴(⋮ 메뉴), 내 글 목록·마지막 내 글, 화면 켜 두기, 화면 보내기(창을 안
+    싣는 새 창 `chrome=0` 에는 없다 — 저장해 둔 자리는 남는다). 잠금이면 파일 셋을 막는다.
 
     내 글이 없으면(`mine == 0`) 두 내 글 칸은 저장값 자리에 `hidden` 으로 선다(결정 38 — 안 보이고 빈자리 없이 당겨진다). 빼지 않는
     까닭: 첫 글은 새로 읽지 않고 보내니 `web/talkmine.js` 가 조각 뿌리 `data-mine` 을 보고 그 자리에서 다시 세워야 한다.
@@ -1412,7 +1421,7 @@ def _drawer_html(iid, th, off, *, saved=(), mine=0):
     `saved` 는 저장값 원본(`talkdrawer.load` — 모르는 열쇠 포함)이고 그릇 `data-order` 에 그대로 싣는다(순서 바꾸기 JS 가 저장할 때
     보존한다). `data-save` 는 저장 주소(사외 길 접두 포함), `data-dflt` 는 기본 차례다."""
     tiles = _drawer_tiles(iid, th, off, mine)
-    keys = talkdrawer.order(list(saved), talkdrawer.TILES)
+    keys = talkdrawer.order(list(saved), (k for k in talkdrawer.TILES if k != "screen" or ui.chrome_on()))
     raw = ui.esc(json.dumps(list(saved), ensure_ascii=False))
     dflt = ",".join(talkdrawer.TILES)
     return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" '

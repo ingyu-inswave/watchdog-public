@@ -10,6 +10,9 @@ JSON 배열을 stdout 으로 낸다(사람이 읽기 좋게 들여쓴다). `addr
 `bin/issue-answer` 에 넘겨라. 화면 HTML 을 curl 로 긁지 마라 — 이 CLI 와
 `bin/issue` 가 조회 정본이다(docs/components.md).
 
+답한 결정은 `answer_opt`(고른 보기 번호)와 `answer`(답 글)를 함께 읽는다. 보기를 고르고 글을 붙인 답은 `answer` 가
+그 글뿐이라, 번호가 있으면 그 보기를 고른 것이고 null 이면 자유 글이다(이슈 #20110).
+
 이 경로가 없던 동안 세션은 발사 프롬프트에 실린 로그 10건이 전부였다 — 도중에
 "지금 뭐가 열려 있나" 를 물을 수 없었다. `GET /api/decisions` 가 그 pull 경로다.
 

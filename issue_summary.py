@@ -532,17 +532,18 @@ def _older_block(rows):
 
 
 def render_card(token, iid, back, detail_url, rows, snap, now=None):
-    """이슈 상세의 「요약설명」 카드(`id="summary"`) — 본문 카드 바로 아래에 선다.
+    """이슈 상세의 「요약설명」 접이(`id="summary"`) — 머리의 ⋯ 안에 선다(이슈 #2309 판단 3).
 
-    **카드는 늘 그린다.** 머리 상태는 최신 행이 정한다(최신이 error 면 done 이
+    **접이는 늘 그린다.** 머리 상태는 최신 행이 정한다(최신이 error 면 done 이
     있어도 error 를 보인다) — 「done 행이 있을 때만 그린다」로 쓰면 실패가 통째로
     안 보인다(#477 교훈). 본문은 이슈 본문과 같은 escape-first `md_html` 이다.
     이전 요약은 main 으로 안 보인 done 행 전부를 `<details>` 에 넣는다."""
     iid = int(iid)
     latest = rows[0] if rows else None
     st = display_state(latest, now) if latest else "none"
-    head_pill, inner = "", []
+    head_pill, inner, hint = "", [], ""
     if st == "none":
+        hint = '<span class="d">전 기록을 읽고 복기용 요약을 쓴다 · 계정 사용량 씀</span>'
         inner.append('<p class="meta">이 이슈의 전 기록(메타, 본문, 결정 로그, 결정, '
                      '리포트, 첨부, 커밋, 머지 요청, 세션, 계보)을 sonnet 이 읽고 '
                      '복기용 요약을 쓴다. 누를 때만 돌고 계정 사용량을 쓴다.</p>')
@@ -574,9 +575,8 @@ def render_card(token, iid, back, detail_url, rows, snap, now=None):
     older = [r for r in rows if r["state"] == "done" and r["id"] != main_id]
     if older:
         inner.append(_older_block(older))
-    return ('<div class="card" id="summary"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("edit_note")} 요약설명</span>'
-            f'{head_pill}</div>' + "".join(inner) + "</div>")
+    return (f'<details class="id-msum" id="summary"><summary>{ui.icon("edit_note")}<span class="n">요약설명</span>'
+            f'{head_pill}{hint}</summary><div class="id-msin">' + "".join(inner) + "</div></details>")
 
 
 def api_field(conn, iid):

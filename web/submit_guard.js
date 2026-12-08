@@ -40,8 +40,11 @@ function launchBusy(f,stop){
     if(!mine){var b=document.createElement('button');b.type='button';b.className='btn sm';b.disabled=true;
       b.textContent=stop?'멈추고 띄우는 중':'띄우는 중';go.appendChild(b)}
   }
-  var fold=document.querySelector('.id-head>.lfold');
-  if(fold){fold.style.display='none';fold.dataset.busyHid='1'}
+  var fold=document.querySelector('.lfold');
+  if(fold){
+    fold.style.display='none';fold.dataset.busyHid='1';
+    var more=fold.closest&&fold.closest('.id-more');if(more)more.open=false;      /* ⋯ 안에서 띄웠으면 칸을 걷어 위 글을 보인다(이슈 #2309) */
+  }
 }
 window.addEventListener('pageshow',function(){
   document.querySelectorAll('button[type=submit][data-guard]').forEach(function(b){

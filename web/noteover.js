@@ -8,7 +8,7 @@
      - 닫는 길은 단추, Esc, 뒤로 가기, 판 안 대화 면의 [‹](`shut`)다. 브라우저는 포커스가 든 창에만 닫기 신호를 주어, 판 안을 만진 뒤의 뒤로 가기는
        `<dialog>` 에 안 온다 — 그래서 방문 기록을 한 칸 쌓아 `popstate` 로 닫는다. 판 안에서 답을 보내면 기록이 더 쌓이므로 걷을 때는 한 칸
        뒤로가 아니라 열기 전 자리(Navigation API 열쇠)로 간다. 우리 몫 `popstate` 는 시트·덮개의 처리기에 넘기지 않는다.
-     - 스스로 새로 고치는 화면(`<meta http-equiv=refresh>`)에는 안 덮는다 — 답하는 중에 판이 사라진다. 글 칸이 없는 현황 화면이라 옮겨도 된다.
+     - 스스로 새로 고치는 화면(`<meta name=wd-refresh>`, web/fresh.js)에는 안 덮는다 — 답하는 중에 판이 사라진다. 글 칸이 없는 현황 화면이라 옮겨도 된다.
      열린 `<dialog>` 는 `web/fresh.js`·`web/mq.js` 가 바쁜 화면으로 보아 밑의 쪽을 다시 받지 않고, `web/keys.js` 도 쉰다. */
   var B = window.WD_BASE || '';
   /* 덮을 수 있는 주소면 iframe 이 열 주소, 아니면 '' */
@@ -65,7 +65,7 @@
   }
   function open(url){
     var src = inner(url, location.href), o = top();
-    if (!src || document.querySelector('meta[http-equiv="refresh" i]')) return false;
+    if (!src || document.querySelector('meta[name="wd-refresh"]')) return false;
     if (o && o.src === src && (!o.at || href(o) === o.at)) return true;
     var d = document.createElement('dialog');
     if (!d.showModal) return false;

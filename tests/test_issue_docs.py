@@ -4,11 +4,13 @@
 ① 무엇을 문서로 세나 — 경로 규칙(`classify`), 지운 경로·나중에 지운 문서·인계 스냅샷(파일 1,000개 넘는
    커밋) 거르기, 이름 바꾸기. git 출력은 진짜 저장소로도, 손으로 만든 `-z` 출력으로도 잰다(1,000개 경계는
    파일 2천 개짜리 저장소를 세우는 대신 출력 문자열로 잰다).
-② 칸이 무엇을 보이나 — 링크가 40자 SHA 를 담는지, 비면 안 그리는지, 사유가 있으면 0 이어도 서는지, 펴 둘
-   행 수, 회차, 머지 큐 입구 세 경우, 사람 문자열 esc.
+② 칸이 무엇을 보이나 — 펴진 것은 최신 리포트 한 행뿐이고 나머지는 접힌 한 줄(수와 안 본 것, 이슈 #2309 판단 4),
+   링크가 40자 SHA 를 담는지, 비면 안 그리는지, 사유가 있으면 0 이어도 서는지, 펴 둘 행 수, 회차, 머지 큐 입구 세 경우,
+   사람 문자열 esc.
 ③ 이슈 상세에서 본문 카드보다 앞에 서고 옛 「결과 리포트」 단독 카드는 사라졌는지.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -88,9 +90,19 @@ def _doc(path, at="2026-10-27T10:00:00+09:00", kind="문서", sha=SHA_A, new=Tru
     return row
 
 
-def _card(docs=(), reports=(), note="", sessions=(), merge_reqs=()):
+def _card(docs=(), reports=(), note="", sessions=(), merge_reqs=(), **kw):
     return issue_docs.render_card("TOK", 9, list(reports), list(docs), note,
-                                  list(sessions), list(merge_reqs))
+                                  list(sessions), list(merge_reqs), **kw)
+
+
+def _sums(html):
+    """접이 머리 글들 — 바깥 접이가 첫째다."""
+    return [re.sub(r"<[^>]+>", "", x) for x in re.findall(r"<summary>(.*?)</summary>", html, flags=re.S)]
+
+
+def _fold(html):
+    """바깥 접이의 안쪽."""
+    return html[html.index("</summary>"):html.rindex("</details>")]
 
 
 # ── ① 경로 규칙(시험 11) ─────────────────────────────────────────────────
@@ -319,25 +331,33 @@ def test_nothing_to_show_draws_nothing():
 def test_note_draws_the_card_even_with_zero_rows():
     html = _card(note="문서 목록이 불완전하다 — 못 읽은 저장소: EdgeSquare(저장소 경로가 없다)")
     assert 'id="docs"' in html and "이 판의 문서" in html
-    assert "커밋된 문서 0" in html
+    assert "<details" not in html and "커밋된 문서" not in html, "셀 것이 없으면 접이도 「0」도 없다"
     assert "warning" in html and "EdgeSquare(저장소 경로가 없다)" in html
 
 
 def test_six_docs_show_five_and_fold_one():
     docs = [_doc(f"docs/notes/d{i}.md", at=f"2026-10-27T1{i}:00:00+09:00") for i in range(6)]
     html = _card(docs)
-    head, _sep, fold = html.partition("<details")
-    assert head.count('<a class="row"') == 5
-    assert "문서 1건 더" in fold and fold.count('<a class="row"') == 1
-    assert "커밋된 문서 6" in html
+    head, outer, inner = html.split("<details")
+    assert '<a class="row"' not in head and _sums(html)[0] == "커밋된 문서 6"
+    assert outer.count('<a class="row"') == 5
+    assert "문서 1건 더" in inner and inner.count('<a class="row"') == 1
 
 
 def test_evidence_is_always_folded_and_not_counted_in_n():
     html = _card([_doc("docs/notes/a.md"),
                   _doc("evidence/2026-10-27-e", kind="증적", files=4)])
     assert "커밋된 문서 1" in html and "증적 폴더 1개" in html
+    assert _sums(html) == ["커밋된 문서 1", "증적 폴더 1개"]
     ev = html[html.index("증적 폴더 1개"):]
     assert "파일 4" in ev and "2026-10-27-e" in ev
+
+
+def test_only_evidence_is_named_by_its_folders():
+    """문서는 없고 증적 폴더만 있으면 「커밋된 문서 0」 대신 폴더 수를 적고, 접이 안에 접이를 또 두지 않는다."""
+    html = _card([_doc("evidence/2026-10-27-e", kind="증적", files=4, merged=False)])
+    assert _sums(html) == ["증적 폴더 1"] and "커밋된 문서" not in html
+    assert "파일 4" in _fold(html) and "EdgeSquare develop 머지 전" in _fold(html)
 
 
 def test_round_label_only_with_two_or_more_rounds():
@@ -409,16 +429,48 @@ def test_two_repos_name_the_repo_on_each_row():
     assert "EdgeSquare" not in a_row[:a_row.index("</a>")], "저장소가 하나면 행에 적지 않는다"
 
 
-def test_reports_group_reuses_report_rows_with_older_fold():
-    reports = [{"id": 3, "title": "셋째", "created": "2026-10-27T12:00:00", "bytes": 10},
-               {"id": 2, "title": "둘째", "created": "2026-10-27T11:00:00", "bytes": 10},
-               {"id": 1, "title": "첫째", "created": "2026-10-27T10:00:00", "bytes": 10}]
-    html = _card(reports=reports)
-    assert "결과 리포트 3" in html
-    assert "이전 결과 리포트 2건" in html
+_REPORTS = [{"id": 3, "title": "셋째", "created": "2026-10-27T12:00:00", "bytes": 10},
+            {"id": 2, "title": "둘째", "created": "2026-10-27T11:00:00", "bytes": 10},
+            {"id": 1, "title": "첫째", "created": "2026-10-27T10:00:00", "bytes": 10}]
+_SEEN = "2026-10-28T00:00:00"                # 리포트가 다 나온 뒤에 연 적 있다
+
+
+def test_only_the_latest_report_is_open():
+    docs = [_doc(f"docs/notes/d{i}.md") for i in range(6)]
+    html = _card(docs, reports=_REPORTS[:2], seen=_SEEN)
+    assert "결과 리포트 2</span>" in html[:html.index("</div>")] and "이 판의 문서" not in html
     first = html[:html.index("<details")]
-    assert "셋째" in first and "둘째" not in first
-    assert "/issues/9/report/3" in first and "커밋된 문서" not in html
+    assert "셋째" in first and "/issues/9/report/3" in first and first.count('class="row"') == 1
+    assert _sums(html)[0] == "이전 리포트 1 · 커밋된 문서 6"
+    fold = _fold(html)
+    tag = re.search(r"<details[^>]*>", html).group(0)
+    assert 'data-keep-tab="docs"' in tag and " open" not in tag
+    assert "data-fresh-ok" in tag, "지우기 폼이 든 접이를 펴 두어도 화면은 스스로 다시 받는다(web/fresh.js)"
+    assert fold.index("둘째") < fold.index("커밋된 문서 6</div>") < fold.index("d0.md")      # 이전 리포트, 소제목, 문서 차례
+
+
+def test_one_report_without_documents_has_no_fold():
+    html = _card(reports=_REPORTS[:1])
+    assert "결과 리포트 1</span>" in html and "<details" not in html and "커밋된 문서" not in html
+
+
+def test_documents_only_names_the_card_and_the_fold():
+    html = _card([_doc("docs/notes/a.md"), _doc("docs/notes/b.md")])
+    assert "이 판의 문서</span>" in html and "결과 리포트" not in html
+    assert _sums(html) == ["커밋된 문서 2"]
+
+
+@pytest.mark.parametrize("seen,tail", [
+    ("2026-10-27T09:00:00", " · 안 본 것 2"), ("2026-10-27T10:30:00", " · 안 본 것 1"),
+    ("2026-10-27T11:00:00", ""), (None, " · 안 본 것 2")])
+def test_fold_counts_unseen_older_reports(seen, tail):
+    """접힌 이전 리포트 가운데 마지막으로 연 뒤에 나온 것의 수 — 펴진 최신 리포트는 세지 않는다. 연 적 없으면 모두 안 본 것이다."""
+    assert _sums(_card(reports=_REPORTS, seen=seen)) == ["이전 리포트 2" + tail]
+
+
+def test_note_stays_outside_the_fold():
+    html = _card([_doc("docs/notes/a.md")], note="못 읽은 저장소: X", reports=_REPORTS[:2])
+    assert html.rindex("</details>") < html.index("못 읽은 저장소: X")
 
 
 def test_human_strings_are_escaped():
@@ -442,6 +494,29 @@ def test_issue_detail_puts_the_card_above_the_body_and_absorbs_reports(monkeypat
     card = html[html.index('id="docs"'):html.index('class="card bodycard"')]
     assert "흡수된 결과" in card and "결과 리포트 1" in card
     assert "결과 리포트</span>" not in html, "옛 단독 카드는 없다"
+
+
+def test_issue_detail_counts_unseen_from_before_this_view(monkeypatch):
+    """상세가 넘기는 열람 시각은 이 쪽을 열기 **전** 값이다 — 그리는 일은 열람을 적지 않고, 콘솔이 응답을 만든 뒤에 적는다."""
+    import next_action
+    monkeypatch.setattr(commits, "discover", lambda iid: ([], ""))
+    conn = tracker.connect()
+    iid = tracker.create(conn, "안 본 리포트", size="M")
+    for n, at in enumerate(("10:00:00", "11:00:00", "12:00:00")):
+        rid = tracker.add_report(conn, iid, f"리포트 {n}", 10)
+        conn.execute("UPDATE issue_report SET created=? WHERE id=?", (f"2026-10-27T{at}", rid))
+    conn.commit()
+    who = next_action.reader(conn)
+    assert who is not None, "전제: 여는 사람이 있다"
+    tracker.seen_set(conn, iid, who, "2026-10-27T10:30:00")
+
+    def line():
+        return _sums(issues.render_issue_detail("T", iid, agents={})[1].split('id="docs"', 1)[1])[0]
+    assert line() == "이전 리포트 2 · 안 본 것 1"
+    assert line() == "이전 리포트 2 · 안 본 것 1" and tracker.seen_get(conn, iid, who) == "2026-10-27T10:30:00"
+    next_action.record_view(conn, iid)
+    assert line() == "이전 리포트 2"
+    conn.close()
 
 
 def test_fold_heads_in_this_card_use_the_link_color():

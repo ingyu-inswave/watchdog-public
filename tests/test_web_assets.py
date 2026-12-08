@@ -42,10 +42,14 @@ STYLES = {"CSS": "shell.css",
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
+          "BATCH_CSS": "batch.css",             # 이슈 #2310 판 2 — 배치 화면(batch.render_page 가 인라인)
+          "SETTINGS_CSS": "settings.css",       # 이슈 #2310 판 2 — 설정 화면(settings_page.render_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
+          "IDHEAD_CSS": "idhead.css",           # 이슈 #2309 — 이슈 상세 머리(issues.render_issue_detail 이 인라인)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
-          "DESK_CSS": "desk.css"}               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
+          "DESK_CSS": "desk.css",               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
+          "STATUSBAR_CSS": "statusbar.css"}     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
 
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
@@ -57,11 +61,17 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "TALKLIST_JS",         # 이슈 #2348 — 대화 목록(거르기·더 보기·폰 길게 누르기 시트)
          "FLOW_JS",             # 이슈 #1082 — 작업 흐름(상세 패널·조각 갱신)
          "MARK_JS",             # 이슈 #1120 — 화면 마킹(상단 바 토글·오버레이)
+         "BAKE_JS",             # 이슈 #20110 — 지금 보이는 화면을 JPEG 로 굽기(wdBake)
+         "SCREENSEND_JS",       # 이슈 #20110 — 화면 보내기 창(wdScreenSend, 굽기와 한 자산)
          "NOW_JS",              # 이슈 #1214 — 지금 화면 폰 행 누름
          "DELEGATE_JS",         # 이슈 #1228 — 맡길 거리 맡기기·확인 줄·폰 줄 메뉴
          "DECIDE_JS",           # 이슈 #1326 — 결정 바로 답하기(모두 제안대로 유예·되돌리기·beacon)
          "NEXT_JS",             # 이슈 #1327 — 다음 할 일 펼침·봤음 되돌리기·폰 밀기·당기기
          "SWIPE_JS",            # 이슈 #1229 — 공통 밀기 엔진(esqSwipe — 손맛 값·문턱·배경 띠)
+         "TOPMORE_JS",          # 이슈 #2310 — 머리 「더 보기」(본문의 [data-more-src] 를 상세 시트로)
+         "CODELAND_JS",         # 이슈 #2310 — 코드 첫 화면 폰(팀원·기준 브랜치 행을 누르면 상세 시트)
+         "BATCH_JS",            # 이슈 #2310 판 2 — 배치 화면(스위치 10초 되돌리기·폰 상세 시트)
+         "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
          "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
          "DECPANEL_JS",         # 이슈 #2349 — 결정 판 클라이언트(주 단추 글·잠금·보낼 답 줄·POST 목록 유예)
          "RECENT_DONE_JS",      # 이슈 #1229 — 「방금 처리」 줄(esqRecent — 같은 탭 목록·그림)
@@ -72,6 +82,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "MERGE_BAND_JS",       # 이슈 #1328 — 머지 진행 띠 묶음 받기·경과·갱신 끊김
          "REPOS_JS",            # 이슈 #20028 — 저장소 화면 점검·주소 조각(#repo-<키>)으로 판 열기·「명령 복사」
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
+         "IDHEAD_JS",           # 이슈 #2309 — 이슈 상세 설정 시트(고르면 저장·되돌리기)·⋯·본문 펼치기
          "FIELD_JS",            # 이슈 #20028 판 2 — 기술지원 시작의 안내 칸과 되말하는 단추
          "INBOX_JS",            # 이슈 #20028 판 2 — 인박스 「띄우기」의 저장소 고르기
          "MQ_JS",               # 이슈 #2413 — 머지 큐 행 펼침·주소 조각(#mq<id>·#lane-<키>)
@@ -114,6 +125,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "DESK_JS",             # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서만 싣는 자산)
          "SLOT_JS",             # 이슈 #20088 — 칸 모드 문서 머리(셸에 붙기·폼 wdslot=1·보일 때만 다시 싣기)
          "DESKBOOT_JS",         # 이슈 #20088 — 첫 진입 갈아타기(쿠키 없는 데스크톱 힌트 요청에만)
+         "STATUSBAR_JS",        # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
          "SHOWSHIM_JS",  # 이슈 #20059 판 2 — /show/ 대리 문서의 대역 스크립트(showproxy 가 인라인)
          )
 

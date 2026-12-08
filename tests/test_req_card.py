@@ -195,9 +195,9 @@ def test_attached_issues_order_and_done_fold(conn):
 def test_requirement_chip_texts(conn):
     r = _req(conn)
     html = _detail(r)
-    chips = html.split('<div class="id-chiprow"', 1)[1].split("</div>", 1)[0]
-    assert chips.index('class="ichip rq-chip" href="#req"') < chips.index("상태")
-    assert "요건</span> 이슈 0" in chips
+    marks = html.split('<div class="id-marks">', 1)[1].split("</div>", 1)[0]
+    assert 'class="ichip rq-chip" href="#req"' in marks and html.index('class="id-tail"') < html.index('class="id-marks"')
+    assert "요건</span> 이슈 0" in marks
     a = _new(conn, "달림", req_id=r)
     _report(conn, a, "회차", {requirement.CHECK_FILE: _check(("q", "기능", "e"), ("p", "문서", "e"))})
     assert "요건</span> 물음 2" in _detail(r)
@@ -412,7 +412,7 @@ def test_card_links_are_plain_gets(conn):
     line = _side(top_html).split('class="rq-line"', 1)[1].split("</form>", 1)[0]
     entries = [h.split('<details class="fold-inline rq-entry">', 1)[1].split("</details>", 1)[0]
                for h in (top_html, _detail(loner))]
-    chips = [h.split('<div class="id-chiprow"', 1)[1].split("</div>", 1)[0] for h in (r_html, a_html)]
+    chips = [h.split('<div class="id-marks">', 1)[1].split("</div>", 1)[0] for h in (r_html, a_html)]
     assert all("rq-chip" in c for c in chips) and 'href="/issues/' in line
     for html in (_card(r_html), _card(a_html), line, *entries, *chips):
         for href in re.findall(r'href="([^"]+)"', html):

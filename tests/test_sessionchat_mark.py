@@ -348,7 +348,7 @@ try {
   // 올려 놓기로는 고르지 않는다(이슈 #20090) — 행을 눌러 그 패널을 연다
   await page.locator(`[data-pane=list] .wf-row[data-key="issue-${target}"]`).click();
   await page.waitForSelector(`[data-pane=detail] [data-panel="${target}"] .tk-go`, { timeout: 15000 });
-  await page.click('.topmark');
+  await page.keyboard.press('m');
   const t = page.locator(`[data-pane=detail] [data-panel="${target}"] .wf-dt a`);
   const bb = await t.boundingBox();
   await page.mouse.click(bb.x + 5, bb.y + bb.height / 2);
@@ -436,7 +436,7 @@ try {
   async function run(row) {
     await page.goto(base + '/issues');
     await page.waitForSelector(`[data-pane=detail] [data-panel="${first}"]`, { timeout: 15000 });
-    await page.click('.topmark');
+    await page.keyboard.press('m');
     // 마우스를 먼저 올려 두지 않고 곧바로 그 행을 누른다(재현 그대로)
     const bb = await page.locator(`[data-pane=list] .wf-row[data-key="issue-${row}"]`).boundingBox();
     await page.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
@@ -518,7 +518,7 @@ El.prototype.querySelector = function(s){
 El.prototype.closest = function(s){
   for (var e = this; e; e = e.parentElement) {
     if (s === '[hidden]' && e.hidden) return e;
-    if (s === '.markui,.topmark' && /(^| )(markui|topmark)( |$)/.test(e.className)) return e;
+    if (/^\.markui,\.topmark,/.test(s) && /(^| )(markui|topmark)( |$)/.test(e.className)) return e;
     if (s === '[data-pane=detail] [data-panel]' && e.getAttribute('data-panel') !== null) {
       for (var a = e.parentElement; a; a = a.parentElement) if (a.getAttribute('data-pane') === 'detail') return e;
     }

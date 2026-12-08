@@ -90,6 +90,57 @@ def test_socket_post_failure_answers_with_the_failed_row_sid(tmp_path):
     assert code3 == 200 and obj3["state"] == "sent" and sent == [str(sock)]
 
 
+def _resender(conn, iid, obj, *, up, sock, sent):
+    """`obj`(실패한 보내기의 답)의 글을 다시 보낸다 — `up` 은 지금 등록부에 선 세션들, `sent` 는 소켓으로 나간 수."""
+    import sessionacts
+    return lambda: sessionacts.act(conn, iid, "resend", {"sid": [obj["sid"]], "mid": [obj["mid"]]}, agents={}, agents_err="",
+                                   agents_all=lambda: ([], ""), registry=[], resume=lambda *a: (True, ""),
+                                   lookup=lambda s: {"sock": str(sock)} if s in up else None,
+                                   post=lambda s, b: sent.append(s), path_for=lambda s: None)
+
+
+def test_resend_during_a_handover_goes_out_once(tmp_path):
+    """이슈 #20110 — 옛 세대로 보내 실패한 글을 새 세대가 뜬 뒤 두 번 다시 보낸다. 새 행은 새 세대 sid 로 서므로 누른 sid 의 행만
+    보면 둘째도 나간다. 다시 보냈는지는 이슈 전체에서 본다."""
+    conn = tracker.connect()
+    iid, old, new = _two_gens(conn)
+    obj = _send(conn, iid, old, lookup=lambda s: None)[1]
+    sock, sent = tmp_path / "s.sock", []
+    sock.write_text("")
+    again = _resender(conn, iid, obj, up={new}, sock=sock, sent=sent)
+    code, first = again()
+    assert code == 200 and first["state"] == "sent" and first["retarget"]["sid"] == new
+    assert again() == (200, {"late": "resent"}) and len(sent) == 1
+
+
+def test_resend_that_failed_is_not_already_sent(tmp_path):
+    """다시 보내기가 또 실패했거나 거둔 행은 「이미 다시 보냈다」가 아니다. 그 실패한 행을 대화 면에서 다시 보냈으면 간 것이다."""
+    conn = tracker.connect()
+    iid, old, new = _two_gens(conn)
+    obj = _send(conn, iid, old, lookup=lambda s: None)[1]
+    sock, sent, up = tmp_path / "s.sock", [], set()
+    sock.write_text("")
+    again = _resender(conn, iid, obj, up=up, sock=sock, sent=sent)
+    code, bad = again()
+    assert (code, bad["state"]) == (502, "failed")
+    code, bad2 = again()                                    # 답이 끊겨 옛 mid 로 한 번 더 — 간 척하지 않는다
+    assert (code, bad2["state"]) == (502, "failed") and bad2["mid"] != bad["mid"] and sent == []
+    up.add(new)
+    assert _resender(conn, iid, bad, up=up, sock=sock, sent=sent)()[1]["state"] == "sent"
+    assert again() == (200, {"late": "resent"}) and len(sent) == 1
+    # 형제 사본(둘째 누름이 세운 행)으로 눌러도 같다
+    assert _resender(conn, iid, bad2, up=up, sock=sock, sent=sent)() == (200, {"late": "resent"}) and len(sent) == 1
+    # 거둔 사본만 있으면 다시 보낸다
+    obj = _send(conn, iid, old, lookup=lambda s: None)[1]
+    up.clear()
+    again = _resender(conn, iid, obj, up=up, sock=sock, sent=sent)
+    copy = again()[1]
+    cid = conn.execute("SELECT id FROM issue_session_chat WHERE mid=?", (copy["mid"],)).fetchone()[0]
+    tracker.set_session_chat_state(conn, cid, "withdrawn")
+    up.add(new)
+    assert again()[1]["state"] == "sent" and len(sent) == 2
+
+
 def test_live_old_generation_still_gets_the_text():
     conn = tracker.connect()
     iid, old, _new = _two_gens(conn)

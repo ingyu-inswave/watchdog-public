@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+import flow_view
 import issues
 import next_view as nv
 import pan_ledger
@@ -155,14 +156,14 @@ def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):   
 
 @pytest.mark.parametrize("status,word", [(f"기다림 {_day(6)} — 재기", f"예약 {_day(6)[5:]}"), ("끝남 abc1234", "닫을 차례"),
                                          (f"기다림 {_day(-3)} — 재기", f"지난 예약 {_day(-3)[5:]}")])
-def test_head_pill_and_chip_use_the_list_word(conn, alive, status, word):             # noqa: F811
+def test_head_tail_and_panel_chip_use_the_list_word(conn, alive, status, word):             # noqa: F811
     i = _mk(conn, status, state="hold")
     conn.commit()
     h = issues.render_issue_detail("T", i)
     h = h[1] if isinstance(h, tuple) else h
-    sub = h.split('<div class="id-sub">')[1].split("</span>")
-    assert word in "".join(sub[:2]) and "보류" not in "".join(sub[:2])
-    assert f'<span class="k">상태</span> {word}</a>' in h
+    tail = h.split('<a class="id-tail"')[1].split("</a>")[0]
+    assert word in tail.split(" · M 하루")[0].split('class="a"')[1] and "보류" not in tail
+    assert f'<span class="k">상태</span> {word}</a>' in flow_view.render_panel("T", i)[1]      # 칩 줄은 작업 흐름 패널에 남았다(#2309)
 
 
 def test_head_pill_after_a_normal_round_end(conn, alive):                             # noqa: F811

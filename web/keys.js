@@ -232,11 +232,11 @@
     var a=document.activeElement;
     if(!a||(a.closest&&a.closest('button,summary,select')))return null;
     var r=rowOf();
-    /* 항목이 Space 몫을 따로 고르면(data-nav-space — 배치 타일은 Enter 가 편집, Space 가 지난 실행) 그것 */
+    /* 항목이 Space 몫을 따로 고르면(data-nav-space — 배치 타일은 Enter 와 Space 가 같은 접이(타일 펼침)다) 그것 */
     if(!r)return null;
     var sp=firstShown(r.row,'details[data-nav-space]');
     if(sp)return sp;
-    /* data-nav-space 를 쓰는 타일(배치)에 그 접이가 없으면(지난 실행 없음) Space 는 아무것도 안 연다 — 편집으로 떨어지지 않게 */
+    /* 그 접이가 없는 타일에서 Space 는 아무것도 안 연다 — 타일 안 다른 접이로 떨어지지 않게 */
     return r.row.matches('.tilegrid > *')?null:firstShown(r.row,'details:not(.rowmenu)');
   }
   function space(){
@@ -268,7 +268,7 @@
       var back=document.querySelector('[data-pane=list] .sel');
       if(back){if(!back.hasAttribute('tabindex'))back.setAttribute('tabindex','-1');back.focus({preventScroll:true});return true;}
     }
-    /* 스스로 포커스를 받는 항목(타일)의 펼친 접이(배치 타일의 편집·지난 실행, #1078)도 편집이다 — 닫고 항목으로 */
+    /* 스스로 포커스를 받는 항목(타일)의 펼친 접이(펼친 배치 타일과 그 안 편집, #1078)도 편집이다 — 닫고 항목으로 */
     if(r&&r.row.matches(SELF)){
       var od=r.row.querySelectorAll('details[open]:not(.rowmenu)');
       if(od.length){Array.prototype.forEach.call(od,function(d){d.open=false;});r.link.focus({preventScroll:true});return true;}
@@ -297,8 +297,16 @@
     if(window._navfold)window._navfold.label();
   }
   function zenOn(){return document.documentElement.classList.contains('zen');}
+  /* s — 데스크톱 상태 표시줄 펼침(#20109). 표시줄은 셸 문서의 것이라 맨 위 창에서 찾는다(칸 안 패널에서도 같은 창이다). 셸이 없는 폰과
+     브라우저 탭에서는 null 이고 키를 막지 않는다. */
+  function shellBar(){try{return window.top.wdDesk.bar||null;}catch(e){return null;}}
   /* m — 상단 바 마킹 토글을 누른다(#1132). 토글이 없으면 아무 일 없음. */
   function toggleMark(){var t=document.querySelector('.topmark');if(t)t.click();}
+  /* p — 머리의 「화면 보내기」를 누른다(#20110, `wdScreenSend.press`). 단추가 없는 화면, `p` 가 제 것인 화면(`data-nokey` — 관전의 변경 스트림),
+     창이 밑에 깔릴 층이 떠 있는 동안은 흘린다. */
+  function sendScreen(){
+    return !!(document.querySelector('.topsend:not([data-nokey])')&&window.wdScreenSend&&window.wdScreenSend.press());
+  }
   /* ? — 「이 화면 단축키」 겹침(이슈 #1077 → #2345 판단 17·18). 키 표 하나(window._WDKEYS — keytable.py 가 키 자산 앞에
      싣는다)에서 그린다 — /keys 고정 키와 같은 표다. 거르기 칸이 비면 이 화면에서 되는 줄만(when — 옛 손 목록의 DOM 질의를
      옮긴 것), 치면 다른 화면 줄도 「 · 자리」를 달고 나온다. 코드 화면·검색 창 키는 접이 둘. 「새」·「바뀜」은 싣지 않는다
@@ -340,10 +348,12 @@
     if(tail&&n.length>tail.length&&n.slice(-tail.length)===tail)n=n.slice(0,-tail.length);
     return n;
   }
-  /* 키 표 when 한 칸 — "" 늘 · "rows" 행 모집단 · "dfold" 메뉴 손잡이가 보이고 코드 화면이 아님 · 그 밖은 CSS 선택자 */
+  /* 키 표 when 한 칸 — "" 늘 · "rows" 행 모집단 · "dfold" 메뉴 손잡이가 보이고 코드 화면이 아님 · "bar" 셸의 상태 표시줄이 있음 ·
+     그 밖은 CSS 선택자 */
   function whenOk(w){
     if(!w)return true;
     if(w==='rows')return rows().length>0;
+    if(w==='bar')return !!shellBar();
     try{
       if(w==='dfold'){var fb=document.querySelector('.dfold');return !!(fb&&shown(fb)&&!document.querySelector('.code > .l'));}
       return !!document.querySelector(w);
@@ -927,10 +937,12 @@
         case ';':e.preventDefault();showHints();break;   /* 표지(#2345 판단 11) — 키가 없는 단추를 글자로 누른다 */
         case 'c':e.preventDefault();codeTrayAdd();break;   /* /code 코멘트 바구니에 담기(#746) — 없으면 아무 일 없음 */
         case 'e':e.preventDefault();edit();break;
+        case 'p':if(sendScreen())e.preventDefault();break;   /* 화면 보내기(#20110) */
         case 'm':e.preventDefault();toggleMark();break;   /* 화면 마킹 켜고 끄기(#1132) — 토글은 mark.js 가 쥔다 */
         /* 메뉴 접기·펴기(#1179). 처리했을 때만 막는다 — 코드 화면에서 먼저 막으면 annot.js 가 defaultPrevented 를 보고 줄 blame 을 버린다 */
         case 'b':if(navFold())e.preventDefault();break;
         case 'z':e.preventDefault();zen(!zenOn());break;   /* 집중 보기(#1179) — Esc 로도 푼다 */
+        case 's':var sb=shellBar();if(sb){e.preventDefault();sb.toggle();}break;   /* 상태 표시줄 펼침(#20109) */
         /* 대화 면 도구 보기 돌리기(#2245 판단 4) — 대화 면이 아니면 막지 않는다(코드 화면의 o 는 annot.js 몫). 한글 ㅐ 도 ch() 가 KeyO 로 */
         case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;
         case '?':e.preventDefault();used('?');showHelp();break;   /* 이 화면의 키 겹침(#1077) — 전체는 그 안의 /keys 링크 */

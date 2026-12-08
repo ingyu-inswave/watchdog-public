@@ -139,7 +139,7 @@
 
   /* ── ④ 다시 재기·접이 pf_seen ──────────────────────────────────────── */
   function syncFold(){
-    var ln=line(),fold=document.querySelector('.id-head form.lform[data-launch]');
+    var ln=line(),fold=document.querySelector('.lfold form.lform[data-launch]');
     var lf=ln&&ln.querySelector('form[data-launch]');
     if(!lf||!fold)return;
     var v=lf.getAttribute('data-pf-seen')||'';

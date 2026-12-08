@@ -6,6 +6,8 @@
 
 - 셈 셋 — `issue_count`(이슈 화면 「내 차례」), `decision_count`(「답할 결정」 + 질문 카드), `merge_count`(머지 큐 「손댈 것」,
   정지 행까지). 실패는 삼키지 않고 던진다. 거짓 0 이 「?」보다 나쁘다.
+- 앞의 둘은 수와 함께 앞 `ROWS` 행을 낸다(`Tally`) — 상태 표시줄(`statusbar`, 이슈 #20109)이 `Counter.view` 로 읽는다. 수와 행은
+  같은 셈에서 나온 짝이고, `/menu-counts` 에는 행이 나가지 않는다.
 - `Counter` — 칸마다 앞 값과 「실패가 이어진 첫 시각」. 이슈 셈은 무거워(CPU 0.2~0.9초) 계기(`issue_mark` + 머지 큐 칸의 마지막
   수)가 달라졌을 때와 `FULL_S` 마다만 센다. 최근 `FULL_S` 안에 물은 창이 없으면 계기도 보지 않는다.
 - 세션 목록 — 다시 모으기가 콘솔 CPU 약 2초라 계기는 목록을 읽지 않고 세션 등록부를 읽는다. 계기가 T 에 달라졌으면 있는 목록으로 한
@@ -27,6 +29,7 @@ import sys
 import threading
 import time
 import traceback
+import typing
 
 import changes
 import decisions
@@ -40,18 +43,38 @@ import tracker
 
 PATH = "/menu-counts"
 ISSUES, DECISIONS, MERGE = "/issues", "/decisions", "/merge"
+HALT = "halt-"                 # 정지 행의 `key` 앞말(화면 행의 data-key 와 같다)
 TICK_S = 5.0
 FULL_S = 60.0                  # 이슈 셈의 가장 긴 간격이자 「묻는 창이 있다」로 치는 시간
 LIST_GAP_S = 10.0              # 이 스레드가 세션 목록을 다시 모으는 가장 짧은 간격(목록의 신선 기한과 같다)
 STEP_S = 0.5                   # 새 목록을 기다리는 동안의 걸음
 STALE_S = 60.0                 # 첫 실패부터 이만큼 이어 실패하면 못 셈(`null`)
+ROWS = 5                       # 수와 함께 내는 앞 행 — 상태 표시줄 판의 목록 길이
 
 
 # ── 셈 ────────────────────────────────────────────────────────────────────────────────────────────
 
+class Tally(typing.NamedTuple):
+    """셈 하나 — 수와 그 수를 이루는 앞 `ROWS` 행(dict, 화면 차례). 행의 글은 이스케이프 전이고 `href` 는 접두 없는 콘솔 경로다.
+    짓기 프로세스의 답으로도 건너오므로 JSON 을 거쳐도 같은 값만 담는다."""
+    n: int
+    rows: typing.Sequence = ()
+
+
 def decision_count(conn):
-    """`/decisions` 의 「답할 결정」(밀어 둔 것 빼고) + 그 위 질문 카드."""
-    return tracker.pending_decision_total(conn) + len(decisions.waiting_cards(conn))
+    """`/decisions` 의 「답할 결정」(밀어 둔 것 빼고) + 그 위 질문 카드. 행은 `{key, iid, title(이슈 제목), ask(물음), since(물은 때,
+    질문 카드는 None), href}` 이고 결정마다 하나다(화면은 이슈마다 한 줄이지만 수는 결정 수다)."""
+    cards, groups = decisions.waiting_cards(conn), {}
+    for r in tracker.decisions(conn, state="open"):
+        if not r["deferred_at"]:
+            groups.setdefault(r["issue_id"], []).append(r)
+    rows = [{"key": f"card-{c['rid']}", "iid": c["iid"], "ask": c["question"] or "물음 글을 못 읽었다", "since": None, "href": c["path"]}
+            for c in cards]
+    rows += [{"key": str(r["id"]), "iid": iid, "ask": r["title"], "since": r["created"], "href": f"/issues/{iid}/talk#dec-{r['id']}"}
+             for iid, items in decisions._by_recent(groups) for r in items]
+    top = rows[:ROWS]
+    titles = tracker.issue_titles(conn, [r["iid"] for r in top])
+    return Tally(len(rows), [{**r, "title": titles.get(r["iid"]) or f"이슈 #{r['iid']}"} for r in top])
 
 
 def merge_count(conn):
@@ -67,15 +90,25 @@ def merge_count(conn):
     return len(merge_queue.halt_rows(conn)) + len(merge_rows.needs_rows(rows, repairs, uncertain))
 
 
+def _fold(r):
+    """내 차례 행이 서는 자리 — 0 목록, 1 「n일 넘은 띄울 차례」 접이, 2 「오래 끊긴 회차」 접이(`flow_view.render_list`)."""
+    return 0 if not r.get("old_relaunch") else 1 if r.get("round_said") else 2
+
+
 def issue_count(conn):
     """`/issues` 의 「내 차례」(고정 행 빼고 정지 행까지). 세션 목록을 아직 못 모았거나 잇달아 못 모았으면 던진다 — 세션 행이 0 이라
-    물음·멈춤이 빠진 수가 된다."""
+    물음·멈춤이 빠진 수가 된다. 행은 `{key(화면 행의 data-key), iid(이슈 없는 세션과 정지 행은 None), title, word(상태 글), href}` 다."""
     got = flow.collect(conn, branches=False, pins=True)
     got.pop("notes", None)
     state = sessionlist.list_state(got.pop("stale", ""))
     if state != "ok":
         raise RuntimeError(f"세션 목록이 아직 없다({state})")
-    return flow_view.bucket_counts(flow.rows(**got), len(merge_queue.halt_rows(conn)))["me"]
+    rows, halts = flow.rows(**got), merge_queue.halt_rows(conn)
+    mine = sorted((r for r in rows if r["bucket"] == "me" and not r.get("pin")), key=_fold)
+    top = [{"key": HALT + name, "iid": None, "title": name, "word": "멈춤", "href": MERGE} for name, _why in halts]
+    top += [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": r["status"], "href": flow_view.row_href(r)}
+            for r in mine[:ROWS]]
+    return Tally(flow_view.bucket_counts(rows, len(halts))["me"], top[:ROWS])
 
 
 def _session_marks():
@@ -115,20 +148,20 @@ class SessionList:
 # ── 들고 있기 ─────────────────────────────────────────────────────────────────────────────────────
 
 class _Slot:
-    __slots__ = ("n", "turn", "since", "told")
+    __slots__ = ("got", "turn", "since", "told")
 
     def __init__(self):
-        self.n = None            # 마지막으로 센 수
+        self.got = None          # 마지막으로 센 것(`Tally`)
         self.turn = 0            # 그 값(또는 실패)을 낸 셈의 시작 차례
         self.since = None        # 실패가 이어진 첫 시각
         self.told = False        # 이 실패 줄기를 저널에 적었나
 
 
 class Counter:
-    """칸 → 수. `count_fns` 는 `{경로: 인자 없는 셈 함수}`(실패는 던진다), `mark` 는 이슈 셈의 계기 함수(같다고 견줄 수 있는 값),
-    `lists` 는 세션 목록 손잡이(`SessionList`), `seq` 는 변경 번호 함수 — 물은 창이 새 번호를 보면 스레드를 깨운다.
+    """칸 → 수. `count_fns` 는 `{경로: 인자 없는 셈 함수}`(수나 `Tally` 를 내고 실패는 던진다), `mark` 는 이슈 셈의 계기 함수(같다고
+    견줄 수 있는 값), `lists` 는 세션 목록 손잡이(`SessionList`), `seq` 는 변경 번호 함수 — 물은 창이 새 번호를 보면 스레드를 깨운다.
 
-    `tick` 은 스레드가, `asked`·`reply` 는 요청이 부른다. 두 쪽이 함께 세는 결정 칸은 **늦게 시작한 셈이 이긴다.**"""
+    `tick` 은 스레드가, `asked`·`reply`·`view` 는 요청이 부른다. 두 쪽이 함께 세는 결정 칸은 **늦게 시작한 셈이 이긴다.**"""
 
     def __init__(self, count_fns, clock=time.time, *, mark=None, lists=None, seq=None):
         self._fns, self._clock, self._mark_fn, self._lists, self._seq_fn = dict(count_fns), clock, mark, lists, seq
@@ -157,14 +190,14 @@ class Counter:
             self._turn += 1
             return self._turn, self._clock()
 
-    def _put(self, path, turn, at, n=None, err=None):
+    def _put(self, path, turn, at, got=None, err=None):
         with self._lock:
             s = self._slots[path]
             if turn < s.turn:
                 return                                  # 더 늦게 시작한 셈이 이미 적었다
             s.turn = turn
             if err is None:
-                s.n, s.since, s.told = n, None, False
+                s.got, s.since, s.told = got, None, False
                 return
             if s.since is None:
                 s.since = at
@@ -177,16 +210,17 @@ class Counter:
         """그 칸에 마지막으로 센 수(못 셌거나 없는 칸은 None)."""
         with self._lock:
             s = self._slots.get(path)
-            return None if s is None else s.n
+            return None if s is None or s.got is None else s.got.n
 
     def _count(self, path):
         turn, at = self._start()
         try:
-            n = int(self._fns[path]())
+            got = self._fns[path]()
+            got = got if isinstance(got, Tally) else Tally(int(got))
         except Exception as e:  # noqa: BLE001 — 실패는 칸에 적는다
             self._put(path, turn, at, err=e)
             return False
-        self._put(path, turn, at, n)
+        self._put(path, turn, at, got)
         return True
 
     def tick(self):
@@ -274,19 +308,25 @@ class Counter:
         return woke
 
     def reply(self):
-        """`GET /menu-counts` 의 답 dict — `at`(서버 epoch 초)과 `n`(경로 → 수, 못 셈은 None). 한 번도 못 센 칸은 첫 실패부터
-        `STALE_S` 가 될 때까지 빠진다. 결정만 지금 센다. `at` 은 세기 전에 잡는다 — 먼저 센 답이 늦게 나가도 옛 답으로 읽힌다."""
+        """`GET /menu-counts` 의 답 dict — `at`(서버 epoch 초)과 `n`(경로 → 수, 못 셈은 None, `view` 와 같은 칸). `at` 은 세기 전에
+        잡는다 — 먼저 센 답이 늦게 나가도 옛 답으로 읽힌다."""
+        at = self._clock()
+        return {"at": at, "n": {path: None if got is None else got.n for path, got in self.view().items()}}
+
+    def view(self):
+        """경로 → 마지막으로 센 `Tally`, 못 셈은 None. 한 번도 못 센 칸은 첫 실패부터 `STALE_S` 가 될 때까지 빠진다. 결정만 지금 센다 —
+        이슈 셈을 걸지 않고 「묻는 창」(`asked`)으로도 치지 않는다."""
         at = self._clock()
         if DECISIONS in self._fns:
             self._count(DECISIONS)
-        n = {}
+        out = {}
         with self._lock:
             for path, s in self._slots.items():
                 if s.since is not None and at - s.since >= STALE_S:
-                    n[path] = None
-                elif s.n is not None:
-                    n[path] = s.n
-        return {"at": at, "n": n}
+                    out[path] = None
+                elif s.got is not None:
+                    out[path] = s.got
+        return out
 
 
 def _loop(counter, *, mono=time.monotonic):

@@ -6,6 +6,7 @@
 """
 import re
 
+import screensend
 import teamrange
 
 PAT = (re.compile(r"후속\s*#(\d+)"),
@@ -130,7 +131,7 @@ def facts(conn, ids):
             "SELECT issue_id, text FROM issue_session_chat WHERE id IN"
             f" (SELECT MAX(id) FROM issue_session_chat WHERE issue_id IN ({q}) GROUP BY issue_id)", ids):
         if iid in out:
-            out[iid]["mine"] = text or ""
+            out[iid]["mine"] = screensend.bare(text)
     return out
 
 

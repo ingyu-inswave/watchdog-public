@@ -649,7 +649,8 @@ def _done(conn, iid, body="### 무엇을\n요약 본문", basis=None, cost=0.012
 def test_card_none_state_offers_start_form_with_token_and_back(conn):
     iid = tracker.create(conn, "요약 없음", size="M")
     html = _card(conn, iid)
-    assert html.startswith('<div class="card" id="summary">')
+    assert html.startswith('<details class="id-msum" id="summary"><summary>')
+    assert "전 기록을 읽고 복기용 요약을 쓴다 · 계정 사용량 씀" in html.split("</summary>")[0]
     assert f'action="/issues/{iid}/summary" method="post"' in html
     assert 'name="token" value="TOK"' in html and 'name="back" value="/issues"' in html
     assert "<script>" not in html
@@ -744,16 +745,15 @@ def test_card_truncated_logs_are_announced(conn):
     assert "오래된 로그 412건 제외" in _card(conn, iid)
 
 
-def test_detail_places_summary_card_right_after_body_card(conn):
-    """위치는 제목 글자가 아니라 **한 번만 나오는 마크업**으로 잰다(#477 교훈 —
+def test_detail_places_summary_in_the_head_more_panel(conn):
+    """머리의 ⋯ 안이고 본문 열에는 없다(이슈 #2309). 위치는 제목 글자가 아니라 **한 번만 나오는 마크업**으로 잰다(#477 교훈 —
     셸 내비에 비슷한 낱말이 이미 있다)."""
     iid = tracker.create(conn, "배치", size="M")
     code, html = issues.render_issue_detail("TOK", iid)
     assert code == 200
     assert html.count('id="summary"') == 1
-    end = "<!--/bodycard--></div>"
-    assert html.count(end) == 1
-    assert html[html.index(end) + len(end):].startswith('<div class="card" id="summary">')
+    assert html.index('<div class="id-mpanel">') < html.index('<details class="id-msum" id="summary">') < html.index('class="id-tail"')
+    assert html.count("<!--/bodycard--></div>") == 1 and html.index('id="summary"') < html.index('<div class="id-main">')
 
 
 def test_detail_shows_error_card_from_db(conn):

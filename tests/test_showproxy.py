@@ -393,6 +393,43 @@ def test_script_cookie_path_under_front_maps_to_upstream_path(app, k, relay_srv)
     assert sorted(cookie.split("; ")) == ["T1=a", "T2=b", "T3=c"], cookie
 
 
+def _wire(text):
+    """UTF-8 바이트를 latin-1 로 푼 꼴 — `http.client`·`http.server` 가 머리를 주고받는 글자."""
+    return text.encode("utf-8").decode("latin-1")
+
+
+def test_script_cookie_outside_latin1_goes_upstream_as_utf8(app, k, relay_srv):
+    """브라우저처럼 UTF-8 바이트로 간다 — 예전에는 머리를 못 써 「서버가 꺼졌다」 502 가 그 자리에 계속 남았다(이슈 #20127)."""
+    _relay(relay_srv, "POST", f"/show/{k}/app/login", _hdrs(V1), b"alice")
+    body = json.dumps({"cookies": ["a=가; Path=/", "이름=젠; Path=/", "e=é; Path=/", "s=\ud800; Path=/", "k=v; Path=/"]}).encode()
+    assert _relay(relay_srv, "POST", f"/show/{k}/__show/state", _hdrs(V1), body)[0] == 204
+    s, _h, got = _relay(relay_srv, "GET", f"/show/{k}/app/", _hdrs(V1, "document"))
+    assert s == 200, got
+    sent = app.seen("GET", "/app/")[-1]["Cookie"].split("; ")
+    assert sent == ["sid=alice-1", "XSRF=x1", _wire("a=가"), _wire("이름=젠"), _wire("e=é"), _wire("s=\ufffd"), "k=v"]
+    assert _show_cfg(got)["cookie"] == "XSRF=x1; a=가; 이름=젠; e=é; s=\ufffd; k=v"
+
+
+def test_script_cookie_with_control_chars_is_ignored(app, k, relay_srv):
+    """줄바꿈이 든 쿠키는 브라우저가 버린다 — 쥐고 있으면 머리를 못 써 그 자리가 계속 502 다."""
+    body = json.dumps({"cookies": ["n=x\ny; Path=/", "r=x\r\n z; Path=/", "k=v; Path=/"]}).encode()
+    assert _relay(relay_srv, "POST", f"/show/{k}/__show/state", _hdrs(V1), body)[0] == 204
+    assert _relay(relay_srv, "GET", f"/show/{k}/app/", _hdrs(V1, "document"))[0] == 200
+    assert app.seen("GET", "/app/")[-1]["Cookie"] == "k=v"
+
+
+def test_jar_keeps_upstream_bytes_and_shows_them_decoded():
+    """윗 서버가 준 쿠키는 받은 바이트 그대로 돌려주고(두 번 인코딩하지 않는다) 문서에는 UTF-8 로 풀어 보인다."""
+    j = showproxy.Jar()
+    for c in ("dept=응용팀; Path=/", "w=젠; Path=/"):                  # 「젠」의 끝 바이트 A0 은 파이썬 strip 이 빈칸으로 본다
+        j.store(_wire(c), "/", 0)
+    j.store("old=\xe9; Path=/", "/", 0)                              # UTF-8 이 아닌 바이트
+    assert j.header("/", 0) == _wire("dept=응용팀; w=젠") + "; old=\xe9"
+    assert j.script("/", 0) == "dept=응용팀; w=젠; old=\ufffd"
+    j.store("dept=영업팀; Path=/", "/", 0, script=True)               # 스크립트가 같은 쿠키를 덮는다
+    assert j.header("/", 0).startswith(_wire("dept=영업팀; w="))
+
+
 def test_cookie_path_normalizes_only_the_front():
     """`%7E` 는 앞부분 안에서만 `~` 로 맞춘다 — 앱 자체 경로의 `%7E` 는 그대로 윗 서버로 간다(재리뷰 Minor)."""
     F = "/watchdog/c/u/~T/show/K"

@@ -9,8 +9,8 @@
 - `since`·`chg` 는 「새」·「바뀜」 표시(판단 44)다. `/keys` 에만, `since` 부터 30일 그린다(`fresh`). 겹침 JSON 에는 싣지
   않는다(판단 17 — 겹침은 지금 동작만).
 - `when` 은 「이 화면에서 되는 키」 판정이다. 옛 `helpRows` 의 DOM 질의를 그대로 옮겼다(구현자 몫). `""` 늘 · `"rows"` 행
-  모집단이 하나 이상 · `"dfold"` 메뉴 손잡이가 보이고 코드 화면이 아님 · 그 밖은 CSS 선택자(`querySelector` 가 하나라도
-  찾으면 됨).
+  모집단이 하나 이상 · `"dfold"` 메뉴 손잡이가 보이고 코드 화면이 아님 · `"bar"` 데스크톱 셸의 상태 표시줄이 있음 · 그 밖은
+  CSS 선택자(`querySelector` 가 하나라도 찾으면 됨).
 - `ACTS` 는 툴팁 끝 키(판단 45)다 — 「그 화면 어디서나 그 키를 누르면 그 단추를 누른 것과 똑같은 일」이 나는 단추만.
 
 자료만 든다 — `ui` 를 import 하면 `ui → keytable → ui` 순환이다(`ui` 가 import 때 `as_json()` 을 키 자산 앞에 붙인다).
@@ -36,8 +36,9 @@ _SPACE = ".rows .row details:not(.rowmenu), .tilegrid details"
 
 
 def _r(grp, keys, d, more="", *, alt=(), when="", where="", new=False, chg=""):
+    """`new` 는 True(`SINCE` 부터)나 그 줄만의 시작 날."""
     return Key(tuple(keys), tuple(alt), grp, d, more, when, where,
-               SINCE if (new or chg) else "", chg)
+               new if isinstance(new, str) else SINCE if (new or chg) else "", chg)
 
 
 ROWS = (
@@ -61,6 +62,9 @@ ROWS = (
     _r("어디서나", ("z",), "집중 보기 켜고 끄기",
        "집중 보기 켜기·끄기 — 메뉴를 접고 머리 줄·하위 탭을 숨기고 본문을 넓힌다(1180px 이상. 기억하지 않는다 — 다른 "
        "화면으로 가거나 새로 열면 풀린다). Esc 로도 푼다. 단축키를 켰을 때만"),
+    _r("어디서나", ("p",), "화면 보내기",
+       "지금 보이는 화면을 찍어 요청과 함께 기술지원 세션, 지금 보는 이슈의 세션, 새 이슈로 보낸다. 관전의 변경 화면에서는 「이전 변경」 키다. 단축키를 켰을 때만",
+       when=".topsend:not([data-nokey])"),
     _r("어디서나", ("m",), "화면 마킹 켜고 끄기",
        "화면 마킹 켜기·끄기 — 결과 리포트·문서 창에서도 된다. Esc 로도 끈다. 단축키를 켰을 때만", when=".topmark"),
     _r("어디서나", ("Esc",), "닫기 · 글 칸에서 나와 들어오기 전 자리로",
@@ -102,6 +106,9 @@ ROWS = (
        when="form.def", where="제안이 있는 결정"),
     _r("결정", ("u",), "자동 확정 되돌리기", "자동 확정된 결정 되돌림(되돌릴 수 있음 구역)",
        when="form.rev", where="되돌릴 수 있는 결정"),
+    _r("화면 꼴", ("s",), "상태 표시줄 펼침 — 다시 누르면 닫는다",
+       "데스크톱 앱 창 맨 아래 줄의 판을 연다. 마지막에 본 탭이 열리고, 왼쪽·오른쪽 화살표로 탭을 옮기고 Esc 로도 닫는다. 폰과 브라우저 "
+       "탭에는 그 줄이 없다. 단축키를 켰을 때만", when="bar", where="데스크톱 앱 창", new="2026-12-09"),
     _r("화면 꼴", ("o",), "대화 면 도구 보기 바꾸기",
        "대화 면의 도구 보기를 묶음, 줄마다, 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만",
        when=".sc.talk", where="대화 면"),
@@ -181,6 +188,8 @@ ACTS = (
     (".topsearch:has(kbd)", "/", ""),                          # 찾기 칸 화면은 / 표식이 없다(ui.py 「topsearch」)
     ("[data-wd-help]", "?", ""),
     (".topmark", "m", ""),
+    (".topsend:not([aria-pressed]):not([data-nokey])", "p", ""),   # `p` 를 제 것으로 쓰는 화면에는 없다(ui.page `sendkey`)
+    (".topsend[aria-pressed]", "m", ""),                       # 화면 마킹 중 — 누르면 끈다
     ("form.quickdone button", "x", ""),
     ("details.rowmenu>summary", ".", ""),
     ('.pane.view label[for^="edittog"]', "e", ""),

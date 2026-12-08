@@ -2001,12 +2001,12 @@ function bind(root){
      작성 줄 위에서 위로 연다(`menuPlace`). 순서 바꾸기 모드(뿌리 `tk-dedit`) 동안은 칸을 눌러도 열지 않는다. 손가락·마우스로 열면
      (`click` 의 `detail > 0`) 초점은 메뉴 그릇, 자판으로 열면(`detail === 0`) 보이는 첫 줄이다 — 첫 줄이 「골라진 것」으로 읽히지
      않게(10절). ↑↓ 로 옮긴다. 줄은 `.tk-mi` 가운데 `hidden` 이 아닌 것이고, 넓은 창은 CSS 가 숨기는 옮겨 가기 묶음(`.tk-mg2`)을
-     뺀다(초점이 안 가는 줄에서 ↑↓ 가 멈추지 않게) */
+     뺀다(초점이 안 가는 줄에서 ↑↓ 가 멈추지 않게). 폰이 숨기는 줄은 「화면 보내기」(`.tk-mgd`, 이슈 #20110)다 */
   bar.dmore = talk ? q1(root, '.tk-dmore') : null;
   bar.opener = null;
   function items(){
     var wide = !(phone && phone.matches);
-    return Array.prototype.filter.call(qa(bar.menu, '.tk-mi'), function(x){ return !x.hidden && !(wide && has(x, 'tk-mg2')); });
+    return Array.prototype.filter.call(qa(bar.menu, '.tk-mi'), function(x){ return !x.hidden && !has(x, wide ? 'tk-mg2' : 'tk-mgd'); });
   }
   /* 서랍 칸으로 연 메뉴의 자리 — 아래 끝은 작성 줄(폼) 위 4px, 높이 한도는 머리 줄 아래 8px 까지(넘으면 메뉴 안에서 굴린다). 값은
      뿌리 기준이고 CSS 변수(`--tk-mb`·`--tk-mh`)로 넘겨 폰 꼴 CSS 만 쓴다(넓은 창 ⋮ 자리를 건드리지 않는다) */

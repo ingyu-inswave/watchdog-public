@@ -49,7 +49,8 @@ def _wrap(fn):
 
 
 def _list(path, q, token=""):
-    return 200, meetings.render_list_page(token, (q.get("q") or [""])[0]), None
+    text, sort, upload = ((q.get(k) or [""])[0] for k in ("q", "sort", "upload"))
+    return 200, meetings.render_list_page(token, q=text, sort=sort, upload=upload == "1"), None
 
 
 def _meeting_get(path, q, token=""):

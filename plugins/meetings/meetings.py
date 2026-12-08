@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import time
 import traceback
+import urllib.parse
 
 import dispatch
 import prompt_pieces
@@ -29,6 +30,17 @@ MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
 # UTF-8 을 약 3배 부풀리므로 2MB 의 실효 원문은 ~650KB(spec §5). 다른 라우트는 콘솔 기본 64KB
 # 그대로(긴 메모 절단 사고 ESQD-141). 라우트 행의 `max_bytes` 가 이 값을 부를 때 읽는다.
 UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+def _web(name):
+    with open(os.path.join(_WEB, name), encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+# 회의록 화면(목록과 한 건) 전용 꼴과 손맛(이슈 #2310 판 3) — 여기서만 쓰여 셸 자산에 넣지 않고 본문에 싣는다.
+CSS = _web("meetings.css")
+JS = _web("meetings.js")
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}(-[a-z0-9-]+)?\Z")
 
 
@@ -444,14 +456,20 @@ def handle_add_term(mid, form):
     if (wrong, right) not in pairs:
         with open(GLOSSARY, "a", encoding="utf-8") as f:
             f.write(f"{wrong}\t{right}\n")
-    return 302, "", f"/meetings/{mid}"
+    return 302, "", f"/meetings/{mid}#terms"       # 등록한 줄이 펼쳐진 채 선다(web/meetings.js 「앵커 착지」)
 
 
 _UNCERTAIN = re.compile(r"([가-힣A-Za-z0-9·\- ]{1,20}?)\s*\(\?\)")
 
 
+def _tool(key, icon, label, body):
+    """손질 줄 하나 — 누르면 그 자리에서 펴진다. `key` 는 앵커(`#spk` 들)다."""
+    return (f'<details class="fold-inline mt-tool" id="{key}"><summary>{icon} <span>{label}</span></summary>'
+            f'<div class="mt-in">{body}</div></details>')
+
+
 def _terms_card(mid, token):
-    """용어 교정 카드 — 회의록의 (?) 항목 힌트 + 교정 쌍 등록 폼."""
+    """손질의 「용어 교정」 줄 — 회의록의 (?) 항목 힌트 + 교정 쌍 등록 폼."""
     notes = read_text(mid, "notes.md")
     if not notes:
         return ""
@@ -463,23 +481,15 @@ def _terms_card(mid, token):
     hints = ""
     if marks:
         chips = " · ".join(ui.esc(t) for t in marks[:10])
-        hints = f'<div class="row-detail">확인 필요(?): {chips}</div>'
-    n = len(load_glossary())
-    return (
-        '<div class="card"><div class="card-head">'
-        f'<span class="card-title">{ui.icon("label")} 용어 교정</span>'
-        f'<span class="meta">누적 {n}쌍</span></div>'
+        hints = f'<div class="row-detail">확인할 말(?): {chips}</div>'
+    return _tool("terms", ui.icon("label"), f"용어 교정 {len(load_glossary())}쌍" + (f" · 확인할 말 {len(marks)}" if marks else ""), (
         f'{hints}'
-        f'<form action="{ui.base()}/meetings/{mid}/terms/add" method="post" '
-        'style="display:flex;gap:6px;margin-top:6px">'
+        f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/terms/add" method="post">'
         f'{ui.hidden("token", token)}'
-        '<input type="text" name="wrong" placeholder="잘못된 표기" '
-        'style="flex:1;min-width:0">'
-        '<input type="text" name="right" placeholder="맞는 표기" '
-        'style="flex:1;min-width:0">'
+        '<input type="text" name="wrong" placeholder="잘못된 표기">'
+        '<input type="text" name="right" placeholder="맞는 표기">'
         '<button type="submit" class="btn sm">등록</button></form>'
-        '<p class="meta">등록하면 다음 회의부터 자동 교정 — 이 회의록에 반영하려면 '
-        '재정리 버튼</p></div>')
+        '<p class="meta">등록하면 다음 회의부터 자동으로 고친다. 이 회의록에 반영하려면 아래 「재정리」를 누른다.</p>'))
 
 
 def load_speakers(mid):
@@ -593,7 +603,7 @@ def handle_name_speaker(mid, form):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(sp, f, ensure_ascii=False, indent=1)
     os.replace(tmp, os.path.join(MEETINGS_DIR, mid, "speakers.json"))
-    return 302, "", f"/meetings/{mid}"
+    return 302, "", f"/meetings/{mid}#spk"         # 여럿을 잇달아 등록한다 — 그때마다 손질을 다시 펴게 하지 않는다
 
 
 def handle_delete(mid):
@@ -626,9 +636,19 @@ def handle_reviewed(mid, form):
         meta["reviewed"] = {"at": time.strftime("%Y-%m-%d %H:%M")}
     _write_meta(mid, meta)
     # next 는 키워드 매핑만 — 폼 값으로 URL 을 받으면 open redirect 가 된다.
-    # 목록의 알약 버튼은 next=list 로 제자리 복귀한다(상세로 튕기면 왕복 2탭 손해).
-    nxt = (form.get("next") or [""])[0]
-    return 302, "", "/meetings" if nxt == "list" else f"/meetings/{mid}"
+    # 목록의 확인 단추·밀기는 next=list 로 보던 목록(차례·거르던 글)에 돌아간다(상세로 튕기면 왕복 2탭 손해).
+    if (form.get("next") or [""])[0] != "list":
+        return 302, "", f"/meetings/{mid}"
+    return 302, "", _list_path((form.get("sort") or [""])[0], (form.get("q") or [""])[0])
+
+
+def _list_path(sort, q):
+    """목록 주소(접두 없는 콘솔 경로) — 뜻이 있는 차례(`date`)와 거르던 글만 싣는다. 글은 거르기 칸이 주소에 쓰는 꼴
+    (web/filterbox.js `enc` — 공백은 `%20`)과 글자까지 같게 쓴다. 다르면 폼을 낸 뒤 스크롤 자리를 못 찾는다(web/scroll_keep.js)."""
+    keep = ["sort=date"] if sort == "date" else []
+    if q:
+        keep.append("q=" + urllib.parse.quote(q, safe="").replace("~", "%7E"))
+    return "/meetings" + ("?" + "&".join(keep) if keep else "")
 
 
 def _extracted_mids():
@@ -691,11 +711,18 @@ _ENC_CHOICES = (("auto", "인코딩 자동"), ("utf-8", "utf-8"), ("euc-kr", "eu
                 ("utf-16le", "utf-16le"), ("utf-16be", "utf-16be"))
 
 
-def _status_pill(meta, failed=False):
-    if meta.get("status") == "완료":
-        return ui.pill("ok", "완료", ic="check_circle")
-    return (ui.pill("bad", "실패", ic="warning") if failed
-            else ui.pill("warn", "처리중", ic="hourglass_top"))
+def _state(meta, how, failed):
+    """회의록 한 건의 상태(시안 판단 16) — 아이콘 + 색 + 낱말이고 알약이 없다. `cls` 의 색은 `web/meetings.css` 가 준다.
+    정리 상태가 먼저다 — 확인한 회의를 재정리하는 동안은 「정리 중」이다."""
+    if meta.get("status") != "완료":
+        if failed:
+            return {"key": "fail", "icon": ui.icon("warning"), "cls": "mt-fail", "word": "정리 실패"}
+        return {"key": "run", "icon": ui.icon("hourglass_top"), "cls": "mt-run", "word": "정리 중"}
+    if how == "issues":
+        return {"key": "issues", "icon": ui.icon("check_circle"), "cls": "mt-done", "word": "이슈로 확인"}
+    if how == "manual":
+        return {"key": "done", "icon": ui.icon("check_circle"), "cls": "mt-done", "word": "확인함"}
+    return {"key": "need", "icon": ui.icon("priority_high"), "cls": "mt-need", "word": "확인 필요"}
 
 
 def _subject_of(mid, meta):
@@ -712,7 +739,7 @@ def _subject_of(mid, meta):
 
 
 def _attendee_names(mid):
-    """식별된 실명(등장순)과 익명 수 — 표시(_attendees_of)와 메일 공유 제안이
+    """식별된 실명(등장순)과 익명 수 — 목록 꼬리(`_who`)와 메일 공유 제안이
     같은 목록을 쓴다."""
     sp = load_speakers(mid)
     if not sp or sp.get("status") != "ok":
@@ -729,15 +756,19 @@ def _attendee_names(mid):
     return names, anon
 
 
-def _attendees_of(mid):
-    """회의 구분 마킹 2축 — 식별된 실명(등장순) + 익명 수."""
+def _who(mid):
+    """목록 꼬리의 사람 — 첫 실명 한 명과 나머지 수(「김하늘 팀장 외 2」, 익명까지 센다). 실명이 없으면 「익명 2」."""
     names, anon = _attendee_names(mid)
-    if not names and not anon:
-        return ""
-    parts = " · ".join(names)
-    if anon:
-        parts = f"{parts} (+익명{anon})" if parts else f"익명 {anon}명"
-    return parts
+    if not names:
+        return f"익명 {anon}" if anon else ""
+    rest = len(names) - 1 + anon
+    return names[0] + (f" 외 {rest}" if rest else "")
+
+
+def _kind(meta):
+    """「통화」나 「회의」 — 폰 녹음 앱은 통화 파일 이름을 「통화」로 시작하고, 다듬은 제목은 「통화」로 끝난다."""
+    title, orig = (meta.get("title") or "").strip(), (meta.get("orig_name") or "").strip()
+    return "통화" if orig.startswith("통화") or title.startswith("통화") or title.endswith("통화") else "회의"
 
 
 def _find_attrs(m, name):
@@ -756,15 +787,13 @@ def _find_attrs(m, name):
             + f' data-title="{ui.esc(" ".join(str(p) for p in parts if p))}"')
 
 
-def render_list_page(token, q=""):
+def _upload_card(token, close):
+    """STT 업로드 폼 — 이 화면의 1차 용도는 열람이라 찾아 들어왔을 때와 회의록이 하나도 없을 때만 선다.
+    `close` 는 「닫기」를 두는가(돌아갈 목록이 있다)."""
     opts = "".join(f'<option value="{v}">{ui.esc(t)}</option>' for v, t in _ENC_CHOICES)
-    items = list_meetings()
-    # 업로드 폼은 접어둔다 — 이 화면의 1차 용도는 열람이고, 폼을 펼쳐두면
-    # 첫 화면을 통째로 먹는다(2026-08-13 사용자 피드백). 단 회의록이 하나도
-    # 없으면 다음 행동이 업로드뿐이라 그때만 펼친 채로 시작한다.
-    form = (
-        f'<details class="card"{" data-wd-fhide" if items else " open"}>'
-        f'<summary>{ui.icon("mic")} STT 업로드</summary>'
+    closer = f'<a class="mt-x" href="{ui.base()}/meetings">닫기</a>' if close else ""
+    return (
+        f'<div class="card"><div class="card-head"><span class="card-title">{ui.icon("mic")} STT 업로드</span>{closer}</div>'
         f'<form action="{ui.base()}/meetings/upload" method="post">'
         f'{ui.hidden("token", token)}'
         '<input type="hidden" name="source" id="src" value="paste">'
@@ -783,86 +812,73 @@ def render_list_page(token, q=""):
         '미리보기가 뜬다 — 깨져 보이면 위에서 인코딩을 바꿔라. 직접 붙여넣어도 된다">'
         '</textarea>'
         '<div class="btns"><button type="submit" class="btn wide">'
-        f'{ui.icon("mic")} 업로드 → 자동 정리</button></div></form></details>' + _UPLOAD_JS)
-    if items:
-        rows = ""
-        extracted = _extracted_mids()
-        live = False                           # 아직 안 셌다 — None(모른다)과 구분
-        for m in items:
-            subject = _subject_of(m["id"], m)
-            attendees = _attendees_of(m["id"])
-            # 제목 줄은 사람용 이름(주제)이 먼저다 — 파일명 슬러그는 기계용
-            # 식별자라 일시 옆으로 강등한다(2026-08-13 사용자 결정, 목록만).
-            # 주제가 비면(처리중·notes 없는 구 회의) 파일명이 제목 줄로 온다.
-            name = subject or m.get("title")
-            detail = ui.ts(m.get("created"))
-            if isinstance(m.get("no"), int):
-                detail = f'M{m["no"]} · ' + detail
-            if subject:
-                detail += f' · {ui.esc(m.get("title"))}'
-            marks = ""
-            if attendees:
-                marks += (f'<div class="row-detail">{ui.icon("group")} '
-                          f'{ui.esc(attendees)}</div>')
-            sh = m.get("shared") or []
-            if sh:
-                marks += (f'<div class="row-detail">{ui.icon("mail")} '
-                          f'{ui.ts(str(sh[-1].get("at", "")))} 공유</div>')
-            # 알약은 '내가 뭘 해야 하나'를 말한다 — 정리 완료 여부(기계 상태)보다
-            # 확인 여부(사람 상태)가 목록에서 필요한 구분이다(2026-08-13 사용자
-            # 피드백: "어느 건이 확인해야 하는 건인지 구분이 안 된다").
-            how = _reviewed_how(m["id"], m, extracted)
-            main = (f'<div class="row-name" data-wd-name>{ui.esc(name)}</div>'
-                    f'<div class="row-detail" data-wd-name>{detail}</div>{marks}')
-            find = _find_attrs(m, name)
-            # 확인 필요·손 마킹 확인 알약은 그 자리에서 누르는 토글 버튼이다
-            # (2026-08-13 사용자 요청: 목록에서 확인 처리 + 되돌리기). 폼은 <a>
-            # 안에 못 들어가니 그 행만 div 로 바꾸고 본문만 상세 링크로 남긴다.
-            # 이슈 파생 확인은 담긴 이슈가 증거라 버튼이 아니다(해제 불가).
-            #
-            # 두 「확인」을 글과 툴팁으로 가른다(#760 G6-26) — 누르는 버튼(손 확인)과
-            # 못 누르는 알약(이슈 파생)이 라벨·설명 없이 같은 「확인」이라, 왜 모양이
-            # 다른지 몰랐고 버튼 쪽은 상태를 말하는 라벨이라 한 번 더 누르면 확인이
-            # 풀렸다. 버튼은 누르면 무엇이 되는지를, 알약은 왜 못 푸는지를 말한다.
-            toggle = None                      # (알약류, 라벨, mode, 툴팁)
-            if m.get("status") != "완료":
-                if live is False:
-                    live = _live_run_labels()      # 처리중이 있을 때만, 한 화면에 한 번
-                pill = _status_pill(m, run_failed(m, live))
-            elif how == "manual":
-                toggle = ("ok", f'{ui.icon("check_circle")} 확인', "clear",
-                          "누르면 확인 취소")
-            elif how == "issues":
-                pill = (f'<span class="pill ok" tabindex="0"'
-                        f'{ui.tip("이슈로 담아 확인됐다 — 담긴 이슈가 증거라 여기서 못 푼다")}>'
-                        f'{ui.icon("check_circle")} 이슈로 확인</span>')
-            else:
-                toggle = ("warn", f'{ui.icon("visibility")} 확인 필요', "set",
-                          "누르면 확인으로 표시한다")
-            if toggle:
-                kind, label, mode, tip = toggle
-                rows += (
-                    f'<div class="row"{find}>'
-                    f'<a class="row-main" href="{ui.base()}/meetings/{m["id"]}">{main}</a>'
-                    f'<form action="{ui.base()}/meetings/{m["id"]}/reviewed" method="post">'
-                    f'{ui.hidden("token", token)}{ui.hidden("next", "list")}'
-                    f'{ui.hidden("mode", mode)}'
-                    f'<button type="submit" class="pill {kind}"{ui.tip(tip)}>{label}'
-                    '</button></form></div>')
-            else:
-                rows += (
-                    f'<a class="row" href="{ui.base()}/meetings/{m["id"]}"{find}>'
-                    f'<div class="row-main">{main}</div>{pill}</a>')
-        listing = ('<div class="card"><div class="card-head">'
-                   f'<span class="card-title">회의록 {len(items)}</span></div>'
-                   f'<div class="rows" data-wd-meets>{rows}</div>{ui.filter_zero("회의록이")}</div>'
-                   f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>')
-        # 칸은 업로드 카드 위다 — 그 카드는 거르는 동안 접히므로(`data-wd-fhide`) 아래에 두면 첫 글자에 칸이 위로 튄다
-        box = '<div class="fbox-bar">' + ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]") + '</div>'
-    else:
-        listing = f'<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
-        box = ""                               # 거를 것이 없다
-    return ui.page("회의록", box + form + listing, active="/meetings")
+        f'{ui.icon("mic")} 업로드 → 자동 정리</button></div></form></div>' + _UPLOAD_JS)
+
+
+# 목록에서 바로 바꿀 수 있는 상태 → (mode, 누르면 되는 것). 이슈로 확인한 것은 담긴 이슈가 증거라 여기서 못 푼다.
+_REVIEW = {"need": ("set", "확인함으로"), "done": ("clear", "확인 해제")}
+
+
+def _list_row(m, st, token, q, sort):
+    """목록 한 건 — 두 줄이고 행 전체가 그 회의록으로 가는 자리다(링크가 행을 덮는다, `web/meetings.css`). 확인·해제 폼은 링크
+    밖에 있다 — 마우스는 행에 올리면 끝 화살표 자리에 서고, 폰은 왼쪽으로 민다(`web/meetings.js`)."""
+    mid = m["id"]
+    # 제목은 사람용 이름(주제)이다(2026-08-13 사용자 결정). 주제가 비면(정리 중·notes 없는 옛 회의) 파일 이름이 제목이고,
+    # 그 밖에는 파일 이름이 거르는 글(`_find_attrs`)에만 남는다.
+    name = _subject_of(mid, m) or m.get("title")
+    no = f'M{m["no"]} · ' if isinstance(m.get("no"), int) else ""
+    why = ' title="이슈로 담아 확인됐다 — 담긴 이슈가 증거라 여기서 못 푼다"' if st["key"] == "issues" else ""
+    tail = [f'<span class="{st["cls"]}"{why}>{st["word"]}</span>', f'<span data-wd-name>{no}{ui.ts(m.get("created"))}</span>',
+            _kind(m), ui.esc(_who(mid))]
+    form = swipe = ""
+    if st["key"] in _REVIEW:
+        mode, act = _REVIEW[st["key"]]
+        swipe = f' data-swipe-l="{mode}"'
+        form = (f'<form class="mt-ok" action="{ui.base()}/meetings/{mid}/reviewed" method="post">'
+                f'{ui.hidden("token", token)}{ui.hidden("next", "list")}{ui.hidden("mode", mode)}{ui.hidden("sort", sort)}'
+                f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
+                f'<button type="submit" class="btn sm ghost">{act}</button></form>')
+    return (f'<div class="rp-2 mt-row" data-nav-item{swipe}{_find_attrs(m, name)}>'
+            f'<span class="rp-ic {st["cls"]}" aria-hidden="true">{st["icon"]}</span>'
+            f'<a class="rp-txt" data-nav-main href="{ui.base()}/meetings/{mid}"><div class="rp-t" data-wd-name>{ui.esc(name)}</div>'
+            f'<div class="rp-tail">{" · ".join(t for t in tail if t)}</div></a>{form}'
+            '<span class="msr rp-cue" aria-hidden="true">chevron_right</span></div>')
+
+
+def render_list_page(token, q="", sort="", upload=False):
+    """회의록 목록(이슈 #2310 판 3, 시안 판단 10). `sort` 는 `date`(날짜순)만 뜻이 있고 그 밖은 「확인 필요부터」다."""
+    q, sort = (q or "").strip(), "date" if sort == "date" else ""
+    items = list_meetings()
+    style = f"<style>{CSS}</style>"
+    if not items:                              # 거를 것도 차례도 없다 — 다음 행동은 업로드뿐이다
+        return ui.page("회의록", f'{style}{_upload_card(token, False)}<div class="card">{ui.empty("아직 회의록이 없다")}</div>',
+                       active="/meetings")
+    extracted = _extracted_mids()
+    live = False                               # 아직 안 셌다 — None(모른다)과 구분
+    rows = []
+    for m in items:
+        failed = False
+        if m.get("status") != "완료":
+            if live is False:
+                live = _live_run_labels()      # 정리 중이 있을 때만, 한 화면에 한 번
+            failed = run_failed(m, live)
+        rows.append((m, _state(m, _reviewed_how(m["id"], m, extracted), failed)))
+    if not sort:                               # 안정 정렬이라 묶음 안은 새것 먼저 그대로다
+        rows.sort(key=lambda r: r[1]["key"] not in ("need", "run", "fail"))
+    up = f'href="{ui.base()}/meetings?upload=1">{ui.icon("mic")} STT 업로드</a>'
+    segs = [(_list_path("", q), "확인 필요부터", not sort, "data-keepq"), (_list_path("date", q), "날짜순", bool(sort), "data-keepq")]
+    bar = (f'<div class="wf-bar mt-bar">{ui.view_bar(segs, label="차례")}'
+           f'{ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]")}<span class="mt-n">회의록 {len(items):,}</span>'
+           + ("" if upload else f'<a class="mt-up" {up}') + '</div>')
+    # 폰은 머리 「더 보기」 판이 이 줄을 복제해 누른다(web/topmore.js) — 출처는 숨은 채다. 폼이 이미 펴졌으면 둘 다 안 둔다
+    more = "" if upload else (f'<div data-more-src="meetings" hidden><b data-more-t>회의록</b><div data-more-i><a {up}</div></div>')
+    # `mt-press` — 「더 보기」가 없는 화면에는 밀기 엔진도 없다(`ui.page(more=)`). 폰에서도 행 안 단추를 세운다
+    listing = (f'<div class="card mt-list{" mt-press" if upload else ""}"><div class="mt-rows" data-wd-meets>'
+               + "".join(_list_row(m, st, token, q, sort) for m, st in rows)
+               + f'</div>{ui.filter_zero("회의록이")}</div>'
+               f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script>')
+    return ui.page("회의록", style + (_upload_card(token, True) if upload else "") + bar + more + listing,
+                   active="/meetings", more="" if upload else "회의록 동작")
 
 
 def _fmt_ts(sec):
@@ -955,33 +971,23 @@ def _plain_raw_html(raw):
     return "\n".join(out)
 
 
-# 앵커 착지 JS — ⏱ 링크의 목적지가 접힌 <details> 안이라, 브라우저 기본 앵커
-# 스크롤이 조용히 실패한다(Chrome 은 자동 펼침이 있지만 iOS Safari 는 버전에
-# 따라 없다). 해시가 가리키는 조상 details 를 열고 가운데로 스크롤한다.
-# `_UPLOAD_JS` 와 같은 이유로 즉시 실행 함수로 감싼다(`_jmp` 가 전역에 샜다).
-_JUMP_JS = """
-<script>
-(function(){
-function _jmp(){if(location.hash.length<2)return;
-  var el=document.getElementById(location.hash.slice(1));if(!el)return;
-  var d=el.closest('details');if(d&&!d.open)d.open=true;
-  el.scrollIntoView({block:'center'});}
-addEventListener('hashchange',_jmp);_jmp();
-})();
-</script>"""
-
-
 def _speakers_card(mid, token):
+    """손질의 「화자」 줄. 들을 것도 고칠 것도 없으면(음성 없음, 식별 실패) 펴지지 않는 글 줄이다."""
     sp = load_speakers(mid)
     if sp is None:
         return ""
     if sp.get("status") == "no-audio":
-        return (f'<div class="card"><p class="meta">{ui.icon("person_search")} 화자 식별 생략 — '
-                '회의 음성 파일이 없다</p></div>')
+        return f'<p class="mt-tool mt-note">{ui.icon("people")} <span>화자 식별 생략 — 회의 음성 파일이 없다</span></p>'
     if sp.get("status") != "ok":
-        return (f'<div class="card"><p class="meta">{ui.icon("person_search")} 화자 식별 실패 — '
-                'spk-identify 로그 참조</p></div>')
+        return f'<p class="mt-tool mt-note">{ui.icon("people")} <span>화자 식별 실패 — spk-identify 로그 참조</span></p>'
     disp = _display_names(sp)
+
+    def name_form(c, hint, act):
+        return (f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/speakers/name" method="post">'
+                f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
+                f'<input type="text" name="name" placeholder="{hint}">'
+                f'<button type="submit" class="btn sm">{act}</button></form>')
+
     rows = []
     for c in sp.get("clusters", []):
         mins = f'{c.get("minutes", 0)}분'
@@ -997,20 +1003,11 @@ def _speakers_card(mid, token):
             # summary 는 flex 가 아니라, 터치의 `details>summary{min-height:44px}`
             # 가 글을 44px 상자 위에 붙이고 아래 26px 을 빈 띠로 남겼다. 전역으로
             # 맨 summary 에 flex 를 주면 기본 마커가 사라져 그 길은 안 쓴다.
-            fix = (
-                f'<details class="fold-inline" style="margin-top:4px">'
-                f'<summary>{ui.icon("edit")} 정정</summary>'
-                f'<form action="{ui.base()}/meetings/{mid}/speakers/name" method="post" '
-                'style="display:flex;gap:6px;margin-top:6px">'
-                f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
-                '<input type="text" name="name" '
-                'placeholder="맞는 이름 (비우고 반영하면 익명 전환)" '
-                'style="flex:1;min-width:0">'
-                '<button type="submit" class="btn sm">반영</button></form></details>')
             rows.append('<div class="row"><div class="row-main">'
                         f'<div class="row-name">{ui.esc(c["name"])}</div>'
-                        f'<div class="row-detail">{mins} · {how}</div>{fix}'
-                        '</div>' + ui.pill("ok", "식별", ic="check_circle") + '</div>')
+                        f'<div class="row-detail"><span class="mt-done">{ui.icon("check_circle")} 식별</span> · {mins} · {how}</div>'
+                        f'<details class="fold-inline"><summary>{ui.icon("edit")} 정정</summary>'
+                        + name_form(c, "맞는 이름 (비우고 반영하면 익명 전환)", "반영") + '</details></div></div>')
             continue
         quotes = "".join(
             f'<div class="row-detail">{_fmt_ts(s)} “{ui.esc(t)}”</div>'
@@ -1023,18 +1020,14 @@ def _speakers_card(mid, token):
             '<div class="row"><div class="row-main">'
             f'<div class="row-name">{ui.esc(disp.get(c["cid"], "익명 화자"))}</div>'
             f'<div class="row-detail">{mins}</div>{quotes}{clips}'
-            f'<form action="{ui.base()}/meetings/{mid}/speakers/name" method="post" '
-            'style="display:flex;gap:6px;margin-top:6px">'
-            f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
-            '<input type="text" name="name" placeholder="이름 (듣고 입력)" '
-            'style="flex:1;min-width:0">'
-            '<button type="submit" class="btn sm">등록</button></form>'
-            '</div></div>')
+            + name_form(c, "이름 (듣고 입력)", "등록") + '</div></div>')
     if not rows:
         return ""
-    return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("person_search")} 화자 {len(rows)}</span></div>'
-            f'<div class="rows">{"".join(rows)}</div></div>')
+    anon = _attendee_names(mid)[1]
+    # 조각은 이름을 달면 지운다(`handle_name_speaker`) — 들을 것이 있을 때만 듣기를 말한다
+    hear = "·조각 듣기" if any("<audio" in r for r in rows) else ""
+    label = (f"화자 {len(rows)}(익명 {anon}) — 이름 달기" if anon else f"화자 {len(rows)} — 정정") + hear
+    return _tool("spk", ui.icon("people"), label, f'<div class="rows">{"".join(rows)}</div>')
 
 
 _ACTION_HEAD = re.compile(r"^##\s*(?:\d+\.\s*)?액션\s*아이템\s*$")
@@ -1125,7 +1118,7 @@ def _taken_idx_map(conn, mid):
     return out
 
 
-# 액션 아이템 고른 수 — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
+# 액션 아이템 고른 수(메모 화면도 쓴다, `memos.py`) — 라벨의 N 과 단추 잠금(pickmin 미만이면 disabled). 뒤로 가기로
 # 돌아오면 브라우저가 체크를 되살리므로 처음과 pageshow 에서 센다. 즉시 실행 함수 — `_UPLOAD_JS` 와 같은 이유.
 _PICK_JS = """
 <script>
@@ -1167,43 +1160,43 @@ def _to_issue_card_inner(mid, token):
             return ""
         i = bisect.bisect_right(block_secs, sec) - 1
         tgt = block_secs[i] if i >= 0 else block_secs[0]
-        return (f' · <a href="#t{tgt}">{ui.icon("schedule")} '
-                f'{_fmt_ts(sec)} 원문</a>')
+        return f'<a href="#t{tgt}">{ui.icon("schedule")} {_fmt_ts(sec)} 원문</a>'
 
     rows, pending = "", 0
     for it in items:
         key = str(it["idx"])
-        owner = f'{ui.esc(it["owner"])} · ' if it["owner"] else ""
         # 미담김 행은 label 로 감싼다 — 체크박스만 노리게 하면 폰에서 탭 타깃이
         # 너무 작다(2026-08-13 사용자 피드백). 행 안의 <a>(⏱·이슈 링크)는 label
         # 활성화에서 제외되는 interactive content 라 링크 클릭이 체크를 안 건드린다.
+        tail = [ui.esc(it["owner"]), "회의록에 완료 표시" if it["done"] else "미완"]
         if key in taken:
-            tag, mark = "div", f'<a href="{ui.base()}/issues/{taken[key]}">#{taken[key]}</a>'
+            tag, mark = "div", f'<span class="mt-done">{ui.icon("check_circle")}</span>'
+            tail.append(f'<a href="{ui.base()}/issues/{taken[key]}">담음 #{taken[key]}</a>')
         else:
             tag, pending = "label", pending + 1
-            mark = (f'<input type="checkbox" name="pick" value="{it["idx"]}">')
-        rows += (f'<{tag} class="row"><div class="row-main">'
-                 f'<div class="row-name">{ui.esc(it["text"])}</div>'
-                 f'<div class="row-detail">{owner}'
-                 f'{"회의록에 완료 표시" if it["done"] else "미완"}'
-                 f'{src_link(it["src"])}</div></div>'
-                 f'{mark}</{tag}>')
+            mark = f'<input type="checkbox" name="pick" value="{it["idx"]}">'
+        tail.append(src_link(it["src"]))
+        text = ui.esc(it["text"])                  # 두 줄에서 잘린다(web/meetings.css) — 전문은 `title`
+        rows += (f'<{tag} class="row mt-act">{mark}<div class="row-main"><div class="row-name" title="{text}">{text}</div>'
+                 f'<div class="row-detail">{" · ".join(t for t in tail if t)}</div></div></{tag}>')
+    # 처음에는 폰 2개, 그 밖은 4개만 보인다. 감추는 것은 CSS 라 접힌 행의 체크도 폼에 실린다. 펴는 줄의 글은 폭마다 한 벌이다.
+    n, more = len(items), ""
+    if n > 2:
+        more = (f'<details class="mt-more{"" if n > 4 else " mt-pmore"}" data-keep-tab="acts"><summary><span class="mt-mp">{n - 2}개 더</span>'
+                + (f'<span class="mt-mw">{n - 4}개 더</span>' if n > 4 else "") + '<span class="mt-mo">접기</span></summary></details>')
     # '한 건으로'는 2건 이상일 때만 — 1건 묶음은 각각 담기와 같아 버튼만 는다.
-    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 카드 끝 오른쪽에 sm 둘, 채운 것은
-    # 주 동작 하나. 고른 수를 라벨에 싣고 0건이면 잠근다 — 서버를 다녀와서야 「고른
-    # 것이 없다」를 알던 자리다. 잠금은 스크립트가 건다(스크립트가 없으면 종전대로 눌린다).
+    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 채운 것은 주 동작 하나. 고른 수를 라벨에 싣고 0건이면
+    # 잠근다 — 서버를 다녀와서야 「고른 것이 없다」를 알던 자리다. 잠금은 스크립트가 건다(스크립트가 없으면 종전대로 눌린다).
     one = ('<button type="submit" name="mode" value="one" class="btn sm ghost" '
            'data-pickmin="2">한 건으로 묶어 담기</button>') if pending >= 2 else ""
-    btn = ('<div class="btns end" data-pickbar>'
+    btn = ('<div class="btns" data-pickbar>'
            '<button type="submit" name="mode" value="each" class="btn sm" '
-           'data-pickmin="1"><span>선택 <span data-pickn>0</span>건 담기</span></button>'
-           f'{one}</div>{_PICK_JS}') if pending else ""
-    return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("push_pin")} 액션 아이템 → 이슈</span>'
-            f'{ui.pill("idle", f"{len(items)}건")}</div>'
-            f'<form action="{ui.base()}/meetings/{mid}/to-issues" method="post">'
-            f'{ui.hidden("token", token)}'
-            f'<div class="rows">{rows}</div>{btn}</form></div>')
+           'data-pickmin="1"><span>고른 아이템 담기 (<span data-pickn>0</span>)</span></button>'
+           f'{one}</div>{_PICK_JS}<p class="mt-hint">고르면 단추가 켜진다</p>') if pending else ""
+    count = f'{n} · 미완 {sum(not it["done"] for it in items)}' + (f" · 담음 {n - pending}" if n > pending else "")
+    return (f'<form class="mt-take" action="{ui.base()}/meetings/{mid}/to-issues" method="post">{ui.hidden("token", token)}'
+            f'<div class="mt-h"><h2>액션 아이템 — 이슈로 담기</h2> <span>{count}</span></div>'
+            f'<div class="card rows mt-acts">{rows}{more}</div>{btn}</form>')
 
 
 def handle_to_issues(mid, form):
@@ -1269,109 +1262,82 @@ def handle_to_issues(mid, form):
     return 200, "", f"/meetings/{mid}"
 
 
+def _head_card(mid, meta, st, token):
+    """한 건의 머리 — 제목, 되짚는 데 쓰는 꼬리, 지금 할 일 하나(확인함으로나 재정리). 나머지 동작은 손질에 있다."""
+    # 제목은 목록과 같은 규칙이다(#760 G6-27) — 사람용 이름(주제)이 제목이고 파일 이름은 꼬리로 간다. 주제가 비면(정리 중,
+    # notes 없는 옛 회의) 파일 이름이 제목이고 꼬리에는 되풀이하지 않는다.
+    file, anon = meta.get("title") or "", _attendee_names(mid)[1]
+    title = _subject_of(mid, meta) or file
+    at = " " + ui.ts((meta.get("reviewed") or {}).get("at", "")) if st["key"] == "done" else ""
+    tail = [f'<span class="{st["cls"]}">{st["icon"]} {st["word"]}{at}</span>', f'M{meta["no"]}' if isinstance(meta.get("no"), int) else "",
+            ui.ts(meta.get("created")), _kind(meta), ui.esc(file) if file != title else "",
+            f'<a href="#spk">익명 화자 {anon}</a>' if anon else ""]
+    act = {"need": ("reviewed", "확인함으로"), "fail": ("rerun", "재정리")}.get(st["key"])
+    btn = (f'<form action="{ui.base()}/meetings/{mid}/{act[0]}" method="post">{ui.hidden("token", token)}'
+           f'<button type="submit" class="btn sm">{act[1]}</button></form>') if act else ""
+    return (f'<header class="card mt-head"><div><h2 class="mt-t">{ui.esc(title)}</h2>'
+            f'<p class="mt-tail">{" · ".join(t for t in tail if t)}</p></div>{btn}</header>')
+
+
+def _tools_card(mid, meta, how, notes, token):
+    """「회의록 손질」 — 가끔 쓰는 동작을 접힌 한 줄에 모은다(시안 판단 9·18). 해당 없는 줄은 그리지 않고 삭제는 맨 끝이다.
+    펴고 접은 것은 탭이 기억한다(`data-keep-tab`) — 정리 중의 30초 갱신과 폼을 낸 뒤에도 편 채다. 안쪽 줄을 편 동안은
+    그 갱신이 쉰다(`web/meetings.js`)."""
+    def form(act, icon, label, mode="", cls="", more=""):
+        return (f'<form class="mt-tool{cls}" action="{ui.base()}/meetings/{mid}/{act}" method="post"{more}>{ui.hidden("token", token)}'
+                f'{ui.hidden("mode", mode) if mode else ""}<button type="submit">{icon} <span>{label}</span></button></form>')
+
+    rows = [_speakers_card(mid, token), _terms_card(mid, token),
+            # 보낼 정리본이 있을 때만 — 빈 회의록을 팀에 쏘는 실수를 UI 에서 막는다
+            share.render_card(mid, meta, _attendee_names(mid)[0], token) if notes else "",
+            form("rerun", ui.icon("restart_alt"), "재정리"),
+            # 이슈로 확인한 것은 못 푼다 — 담긴 이슈가 증거라 마킹만 걷어낼 수 없다
+            form("reviewed", ui.icon("visibility"), "확인 해제", mode="clear") if how == "manual" else "",
+            form("delete", ui.icon("delete"), "회의록 삭제", cls=" mt-del",
+                 more=" onsubmit=\"return confirm('이 회의록을 삭제할까요? 되돌릴 수 없습니다')\"")]
+    return ('<details class="card mt-tools" id="tools" data-keep-tab="tools"><summary>회의록 손질</summary>'
+            f'{"".join(rows)}</details>')
+
+
 def render_detail_page(mid, token):
+    """회의록 한 건(이슈 #2310 판 3, 시안 판단 9·16~19) — 머리, 실패 안내, 요약과 액션 아이템, 손질, 원문 차례다."""
     meta = load_meta(mid)
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다"), active="/meetings")
-    enc_part = f' · {ui.esc(meta["orig_encoding"])}' if meta.get("orig_encoding") else ""
-    subj = _subject_of(mid, meta)
-    # 제목 줄은 목록과 같은 규칙이다(#760 G6-27) — 사람용 이름(주제)이 제목이고
-    # 파일명 슬러그는 일시 옆으로 내린다. 2026-08-13 결정이 목록만 바꿔, 목록에서
-    # 누른 제목과 상세 제목이 달라 같은 회의가 맞는지 한 번 더 확인하게 했다.
-    # 주제가 비면(처리중·notes 없는 구 회의) 종전대로 슬러그가 제목이다.
-    title = subj or meta.get("title")
-    slug_part = f' · {ui.esc(meta.get("title"))}' if subj else ""
     failed = meta.get("status") != "완료" and run_failed(meta, _live_run_labels())
-    # 확인 상태 — 손 마킹(meta.reviewed) 또는 이슈 추출 파생. 미확인이면 확인
-    # 버튼을 머리 단추 무리의 첫 채운 단추로 둔다(이 화면에서 가장 잦은 마무리 행동).
-    # 이슈 파생 확인은 해제 버튼이 없다 — 담긴 이슈가 증거라 마킹만 걷어낼 수 없다.
     how = _reviewed_how(mid, meta, _extracted_mids())
-    if how == "manual":
-        at = ui.ts((meta.get("reviewed") or {}).get("at", ""))
-        # p 는 phrasing content 만 담는다 — 안에 form 을 넣으면 파서가 p 를 먼저
-        # 닫아 버튼이 밖으로 떨어진다. div 에 meta 클래스만 빌린다.
-        reviewed_part = (
-            f'<div class="meta">{ui.icon("check_circle")} {at} 확인함 · '
-            f'<form action="{ui.base()}/meetings/{mid}/reviewed" method="post" '
-            'style="display:inline">'
-            f'{ui.hidden("token", token)}{ui.hidden("mode", "clear")}'
-            '<button type="submit" class="chip" '
-            'style="font-family:inherit;cursor:pointer">해제</button></form></div>')
-        review_btn = ""
-    elif how == "issues":
-        reviewed_part = (f'<p class="meta">{ui.icon("check_circle")} '
-                         '확인함 — 이슈로 담음</p>')
-        review_btn = ""
-    else:
-        reviewed_part = ""
-        review_btn = (
-            f'<form action="{ui.base()}/meetings/{mid}/reviewed" method="post">'
-            f'{ui.hidden("token", token)}'
-            f'<button type="submit" class="btn sm">{ui.icon("visibility")} 확인 처리</button></form>')
-    # `wrap`(여러 줄) — 주제는 종전 부제 자리에선 줄바꿈해 전문이 보였다. 한 줄
-    # 말줄임 제목으로 올리면 긴 주제가 폰에서 잘려 그만큼 잃는다.
-    no_part = f'M{meta["no"]} · ' if isinstance(meta.get("no"), int) else ""
-    # 단추 꼴(docs/console-screens.md 「단추 꼴」): 제목 줄 오른쪽에 sm 셋 — 확인 처리(채움,
-    # 주 동작) · 재정리(ghost) · 삭제(danger, 맨 끝). form 에 flex:1 을 주지 마라 — 둘이 카드
-    # 폭을 반씩 먹고 데스크톱에서 단추가 각 form 왼쪽에 붙어 「삭제」가 카드 가운데 떴다(#1139 마크 11).
-    head = ('<div class="card"><div class="card-head">'
-            f'<span class="card-title wrap">{ui.esc(title)}</span>'
-            f'{_status_pill(meta, failed)}'
-            f'<div class="card-acts">{review_btn}'
-            f'<form action="{ui.base()}/meetings/{mid}/rerun" method="post">'
-            f'{ui.hidden("token", token)}'
-            f'<button type="submit" class="btn sm ghost">{ui.icon("refresh")} 재정리</button></form>'
-            f'<form action="{ui.base()}/meetings/{mid}/delete" method="post" '
-            "onsubmit=\"return confirm('이 회의록을 삭제할까요? 되돌릴 수 없습니다')\">"
-            f'{ui.hidden("token", token)}'
-            f'<button type="submit" class="btn sm danger">{ui.icon("delete")} 삭제</button></form>'
-            '</div></div>'
-            f'<p class="meta">{no_part}{ui.ts(meta.get("created"))}{slug_part} · '
-            f'{ui.esc(meta.get("source"))}{enc_part}</p>'
-            f'{reviewed_part}</div>')
-    speakers_html = _speakers_card(mid, token)
-    terms_html = _terms_card(mid, token)
     notes = read_text(mid, "notes.md")
-    notes_html = (f'<div class="card">{md_html(notes)}</div>'
-                  if notes else
-                  "" if failed else
-                  f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>')
+    has_notes = bool(notes and notes.strip())
+    script = f"<script>{JS}</script>"              # 요약 바로 뒤에 서야 긴 요약이 펼쳐진 채 한 번 그려지지 않는다
+    if has_notes:
+        main = (f'<div class="mt-two"><div class="card mt-sum" data-mt-sum>{md_html(notes)}'
+                f'<button type="button" class="mt-rest" hidden>요약 나머지 읽기</button></div>{script}{_to_issue_card(mid, token)}</div>')
+    else:
+        main = ("" if failed else f'<div class="card">{ui.empty("정리 중 — 완료되면 폰 알림이 온다")}</div>') + script
     if failed:
         # 세션이 스스로 남긴 마지막 말이 곧 실패 사유다(이슈 #801) — 관제소가 지어내지 않는다.
         # 마지막 말은 Markdown 여러 줄이라 alert 의 why(한 줄 글) 대신 회의록과 같은 렌더로.
         last = run_log_tail(meta)
-        notes_html = (ui.alert("정리 세션이 완료 표시 없이 끝났다",
-                               " 재정리로 다시 돌린다.",
-                               why=("아래가 세션의 마지막 말이다." if last
-                                    else "세션 로그가 남아 있지 않다(최근 20개만 보관)."))
-                      + (f'<div class="card">{md_html(last)}</div>' if last else "")
-                      + notes_html)
-    # 공유 카드는 보낼 정리본이 있을 때만 — 빈 회의록을 팀에 쏘는 실수를 UI 에서 막는다
-    share_html = (share.render_card(mid, meta, _attendee_names(mid)[0], token)
-                  if notes and notes.strip() else "")
+        main = (ui.alert("정리 세션이 완료 표시 없이 끝났다",
+                         " 재정리로 다시 돌린다.",
+                         why=("아래가 세션의 마지막 말이다." if last
+                              else "세션 로그가 남아 있지 않다(최근 20개만 보관)."))
+                + (f'<div class="card">{md_html(last)}</div>' if last else "") + main)
     raw = read_text(mid, "raw.txt") or ""
     attributed = _attributed_raw_html(mid)
+    origin = " · ".join(f"{k} {ui.esc(meta[f])}" for k, f in (("출처", "source"), ("인코딩", "orig_encoding")) if meta.get(f))
     # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
-    # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이(오른쪽 ▶)와 달랐다.
-    if attributed:
-        raw_html = ('<details class="card"><summary>원문 보기 — 화자 매칭 '
-                    f'({len(raw)}자)</summary>'
-                    f'<div class="q">{attributed}</div></details>')
-    else:
-        raw_html = (f'<details class="card"><summary>원문 보기 ({len(raw)}자)</summary>'
-                    f'<div class="q">{_plain_raw_html(raw)}</div></details>')
-    raw_html += _JUMP_JS
-    done = meta.get("status") == "완료"
+    # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이와 달랐다.
+    raw_html = (f'<details class="card mt-raw"><summary>원문 보기{" — 화자 매칭" if attributed else ""} ({len(raw):,}자)</summary>'
+                + (f'<p class="meta">{origin}</p>' if origin else "")
+                + f'<div class="q">{attributed or _plain_raw_html(raw)}</div></details>')
     # 자동 갱신은 '타이핑할 폼이 없는' 초기 처리(=notes 없음)에만 건다. 재정리
     # 중엔 notes 와 함께 공유·화자·용어 폼이 떠 있어 30초 갱신이 입력 중인
     # 텍스트를 날린다(리뷰 I2) — 그때는 수동 새로고침으로 결과를 본다.
-    refreshing = not done and not notes and not failed
-    # 액션 카드는 화자·용어보다 **위**에 둔다. 화자·용어는 정정용 보조 카드고,
-    # 회의록을 열고 실제로 하는 일은 '내 몫을 담는 것'이다 — 아래로 밀면 스크롤
-    # 끝에 있어 안 쓰게 된다(2026-08-11 폰 폭 캡처에서 확인).
+    refreshing = meta.get("status") != "완료" and not notes and not failed
     return 200, ui.page("회의록",
-                        head + _to_issue_card(mid, token) + share_html
-                        + speakers_html + terms_html + notes_html + raw_html,
+                        f"<style>{CSS}</style>" + _head_card(mid, meta, _state(meta, how, failed), token) + main
+                        + _tools_card(mid, meta, how, has_notes, token) + raw_html,
                         active="/meetings",
                         refresh=30 if refreshing else None,
                         subtitle="30초 갱신" if refreshing else "")

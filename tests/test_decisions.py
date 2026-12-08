@@ -1045,6 +1045,19 @@ def test_decisions_api_lists_pending(conn):
     assert rows[0]["addr"] == f"{iid}.1"
 
 
+def test_decisions_api_gives_picked_option_with_note(conn):
+    """보기를 고르고 글을 붙인 답은 `answer` 가 글뿐이다 — 고른 번호(`answer_opt`)가 없으면 세션이 자유 글로 읽는다(#20110)."""
+    import issues
+    iid = _issue(conn)
+    did = tracker.add_decision(conn, iid, title="승인", body="b", options=["이대로", "고친다"])
+    tracker.answer_decision(conn, did, answer="단추는 하나로", answer_opt=1, by="user")
+    free = tracker.add_decision(conn, iid, title="자유", body="b", options=["가", "나"])
+    tracker.answer_decision(conn, free, answer="글만", by="user")
+    rows = json.loads(issues.handle_decisions_api({"issue": [str(iid)]})[1])
+    got = {r["id"]: (r["answer"], r["answer_opt"]) for r in rows}
+    assert got == {did: ("단추는 하나로", 1), free: ("글만", None)}
+
+
 # --- Task 6 자체 검증: 브리프의 3종 밖에서 컨트롤러가 명시 요구한 것 —
 # `issues.handle_decisions_api` 를 직접 부르는 위 테스트는 console.py 의
 # 라우팅 등록을 한 줄도 안 지난다(`tests/helpers.py` LiveConsole 머리말과

@@ -6,12 +6,12 @@
    body 직계는 grid 감싸개 `#desk-app` 하나다. `shell.css` 의 데스크톱 칼럼 규칙(`body > *:not(nav):not(aside)…
    {max-width:var(--colcap)}`)이 body 직계를 읽기 폭에 가두므로 감싸개만 `max-width:none` 으로 푼다 — 그 규칙은 `:not()` 열둘이라
    특이도가 (0,6,7)이다. 클래스로는 못 이겨 id 로 잡는다(#20093 시안이 1600 창에서
-   가운데 1280px 로 갇힌 실측). 줄은 명시한다 — 다음 이슈(#20093)가 맨 아래 상태 표시줄 줄을 더한다.
+   가운데 1280px 로 갇힌 실측). 줄은 칸 줄 · 안내 줄 · 칸 자리 · 상태 표시줄(`web/statusbar.css`, #20109) 넷이다.
    열은 셋: 레일 · 메뉴 단추(768 밑에서만 선다) · 칸. */
-body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:hidden;--desk-strip:32px}
+body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:hidden;--desk-strip:32px;--desk-bar:32px}
 #desk-app{display:grid;max-width:none;margin:0;height:100%;min-height:0;
   grid-template-columns:var(--rail,0px) auto minmax(0,1fr);
-  grid-template-rows:var(--desk-strip) auto minmax(0,1fr)}
+  grid-template-rows:var(--desk-strip) auto minmax(0,1fr) auto}
 #desk-strip{grid-column:3;grid-row:1}
 #desk-bars{grid-column:2 / -1;grid-row:2}
 #desk-slots{grid-column:2 / -1;grid-row:3}
@@ -86,12 +86,13 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 /* ── 768 이상: 드로어가 늘 서는 레일(grid 첫 열)이 된다 ── */
 @media (min-width:768px){
   body.desk{--fabzone:76px}
-  body.desk aside.drawer{position:relative;top:auto;bottom:auto;left:auto;width:auto;grid-column:1;grid-row:1 / -1;
+  body.desk aside.drawer{position:relative;top:auto;bottom:auto;left:auto;width:auto;grid-column:1;grid-row:1 / 4;
     min-height:0;margin-bottom:var(--fabzone);transform:none;visibility:visible;transition:none;z-index:30;
     overflow-y:auto;overscroll-behavior:contain}
   body.desk .mtog,body.desk .scrim,body.desk .mtog:checked~.scrim{display:none}
-  /* FAB 는 레일 바닥(1180 블록과 같은 자리) */
-  body.desk .fab,body.desk .fabtog{left:14px;right:auto;bottom:20px}
+  /* FAB 는 레일 바닥(1180 블록과 같은 자리) — 레일과 함께 상태 표시줄 위에 선다 */
+  body.desk .fab,body.desk .fabtog{left:14px;right:auto;bottom:calc(20px + var(--desk-bar))}
+  body.desk .fab::before{bottom:var(--desk-bar)}
   body.desk .fab,body.desk .fabacts{align-items:flex-start}
 }
 /* 768~1179: 레일은 아이콘 줄 56px(판단 17·18) — `html.navfold` 꼴을 이 폭에 그대로 빌린다(그 규칙은 1180 블록 안이라 여기 다시 적는다) */
@@ -117,7 +118,7 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk .fab,body.desk .fabtog{left:6px}
   body.desk .fabmain{width:44px;height:44px;padding:0}
   body.desk .fablbl{display:none}
-  body.desk .fab::before{content:'';position:fixed;left:0;bottom:0;width:var(--rail);height:var(--fabzone);
+  body.desk .fab::before{content:'';position:fixed;left:0;bottom:var(--desk-bar);width:var(--rail);height:var(--fabzone);
     background:var(--surface);border-right:1px solid var(--border);border-top:1px solid var(--border);z-index:-1}
 }
 /* 768 밑: 레일 자리에 메뉴 단추(지금 좁은 창의 드로어). 칸 줄은 그대로(판단 18) — 열린 칸은 닫지 않는다 */
@@ -127,7 +128,7 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
     background:var(--surface-2);border-bottom:1px solid var(--border)}
   .deskmenu:hover{color:var(--text)}
   .mtog:focus-visible~.deskmenu{outline:2px solid var(--accent);outline-offset:-2px}
-  body.desk .fab,body.desk .fabtog{bottom:16px}
+  body.desk .fab,body.desk .fabtog{bottom:calc(16px + var(--desk-bar))}
   /* 대화 면은 바닥이 글 칸이다 — 지금 화면도 FAB 를 접는다(`talk.css`). 여기서는 FAB 가 셸에 있어 「보내기」를 덮는다 */
   body.desk[data-talk] :is(.fab,.fabtog){display:none}
 }
@@ -139,7 +140,10 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 body.slot{--rail:0px;--fabzone:0px}
 @media (max-width:963px){
   body.slot{padding-bottom:24px}
-  body.slot .top{padding-left:0}
+  body.slot .top{--tl:0px}   /* 변수로 비운다 — 폰 꼴 부제가 같은 값을 되돌린다(이슈 #2310) */
 }
 /* 셸이 「새 변경」 줄을 세운 칸·뒤 칸에서는 화면 자신의 「새 변경 있음」 줄을 접는다 — 같은 말이 두 줄 선다 */
 html[data-fresh-hold] body.slot .fr-bar{display:none}
+/* 상태 표시줄(#20109)로 옮긴 경고 — 알림 발송, 팀 판과 맞추기, 빌려 쓴 세션 목록의 낡음. `data-sb` 는 표시줄이 답을 받고 그 칸이 줄에 서 있는 동안만 선다
+   (`web/statusbar.js` `flag`). 표지를 안 보고 감추면 표시줄이 죽은 창과 폰에서 경고가 어디에도 안 보인다 */
+html[data-sb] body.slot :is(details.sinkband,details.stalechip.on-bar,a.teamline){display:none}

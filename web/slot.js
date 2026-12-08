@@ -11,7 +11,11 @@
     return String(q).replace(/(min|max)-width:\s*(\d+(?:\.\d+)?)px/g,function(_,k,v){
       v=+v;var edge=k==='min'?v:Math.floor(v)+1;return k+'-width:'+ +(slotWidth(edge)-(edge-v)).toFixed(3)+'px';});
   }
-  if(mm)window.matchMedia=function(q){return mm.call(window,slotQuery(q));};
+  /* `real` 은 옮기지 않는 물음 — 화면 굽기(`web/bake.js`)는 이미 칸 폭으로 옮겨진 CSS 의 조건을 묻는다. 또 옮기면 걸리지 않은 규칙이 그림에 걸린다 */
+  if(mm){
+    window.matchMedia=function(q){return mm.call(window,slotQuery(q));};
+    window.matchMedia.real=function(q){return mm.call(window,q);};
+  }
   // ① 셸이 이 칸을 받는다 — 셸(`web/desk.js` 의 `wdDesk.adopt`)이 아직 없거나 다른 출처면 조용히 넘어간다.
   try{if(window.parent&&window.parent!==window&&window.parent.wdDesk&&window.parent.wdDesk.adopt)window.parent.wdDesk.adopt(window);}catch(e){}
   // ①-2 메뉴 숫자(#20115)는 레일을 든 셸에만 있다 — 칸 안에서 답이 저장되면 셸에게 바로 다시 묻게 한다(`fresh.js`·`sessionchat.js` 가 부른다).
@@ -28,11 +32,13 @@
       if(!f.querySelector('input[name="wdslot"]')){var i=document.createElement('input');i.type='hidden';i.name='wdslot';i.value='1';f.appendChild(i);}
     }else{f.setAttribute('action',mark(f.getAttribute('action')||(location.pathname+location.search)));}
   },true);
-  // ③ meta refresh 대신 — 보이는 칸만 정한 초마다 다시 싣는다. 뒤에 숨은 칸(`document.hidden`)은 쉰다.
+  // ③ meta refresh 대신 — 보이는 칸만 정한 초마다 다시 싣는다. 뒤에 숨은 칸(`document.hidden`)은 쉰다. 화면 보내기 창이 열렸거나 글이 남은
+  // 칸(`hold`)과 읽으면 사라지는 알림이 선 칸은 건너뛴다(이슈 #20110, `fresh.js` 의 타이머와 같다). `<html>` 의 같은 속성은 셸의 것이라 안 본다.
+  function held(){var n=window.wdScreenSend;return !!((n&&n.hold())||document.querySelector('body [data-fresh-hold]'));}
   function every(){
     var b=document.body,n=b?parseInt(b.getAttribute('data-slot-refresh'),10):0;
     if(!(n>0))return;
-    setInterval(function(){if(!document.hidden)location.reload();},n*1000);
+    setInterval(function(){if(!document.hidden&&!held())location.reload();},n*1000);
   }
   // ④ `?` 「이 화면 단축키」 목록 끝 한 줄(판단 37) — 공유 키 표(`keytable.py`)를 고치지 않고 이 문서가 든 사본(`window._WDKEYS`)의
   // 마지막 묶음에 더한다. 셸이 받은 칸에서만: 칸 주소를 그냥 열면 가운데 클릭은 브라우저 탭이다.

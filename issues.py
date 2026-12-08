@@ -303,8 +303,8 @@ def _continue_summary(text):
 # 태그 칩을 접기 전에 보이는 수(이슈 #240 E3-1) — 그 뒤는 「N개 더」 접이.
 TAG_SHOW = 6
 
-# 상세·목록 세로 길이(이슈 #802). 상세의 기록은 시간순 타임라인 하나가 가운데를 「이전 기록
-# N건」으로 접는다(이슈 #1081 — 수와 규칙은 `timeline.TL_FIRST`·`TL_RECENT`). 목록은 대기 구획
+# 상세·목록 세로 길이(이슈 #802). 상세의 기록은 타임라인 하나가 새것 셋만 펴고 나머지를 「이전 기록
+# N건」으로 접는다(이슈 #1081·#2309 — 수와 규칙은 `timeline.TL_OPEN`). 목록은 대기 구획
 # 상위 WAIT_FOLD_AFTER 건만 편다.
 WAIT_FOLD_AFTER = 20
 SESSIONS_SHOW = 3
@@ -1122,6 +1122,17 @@ def _team_hm(at, today):
     return a[11:16] if a[:10] == today else f"{a[5:10]} {a[11:16]}"
 
 
+def team_text(st):
+    """`teamsync.status` → 「맞춤 14:02 · 보낼 것 0」 — 이슈 목록 머리 줄과 상태 표시줄(이슈 #20109)이 같이 쓴다."""
+    when = _team_hm(st["last_pull"], tracker.today_str())
+    if st["state"] == "ok":
+        head = f"맞춤 {when}" if when else "아직 맞춘 적 없음"
+    else:
+        head = st["state_label"] + (f" · 마지막 맞춤 {when}" if when else "")
+    blocked = len(st["held"]) + sum(1 for p in st["pending"] if p["state"] == "held")
+    return f"{head} · 보낼 것 {st['outbox']}" + (f" · 막힌 줄 {blocked}" if blocked else "")
+
+
 def team_line(conn):
     """이슈 목록 머리 한 줄(이슈 #2294 판 C 3.8) — 「팀 서버 — 맞춤 14:02 · 보낼 것 0」, 누르면 `/team`. 합류하지 않았으면
     빈 글이고 `teamsync` 를 싣지 않는다(값싼 합류 판정이 먼저다). 끊김이 10분을 넘거나 막힌 줄이 있으면(`status` 의
@@ -1134,13 +1145,7 @@ def team_line(conn):
     except sqlite3.Error as e:
         return (f'<a class="teamline warn" href="{ui.addr(ui.esc("/team"))}">{ui.icon("sync")} '
                 f'{ui.esc("팀 서버 — 상태를 못 읽었다: " + _exc_line(e))}</a>')
-    when = _team_hm(st["last_pull"], tracker.today_str())
-    if st["state"] == "ok":
-        head = f"맞춤 {when}" if when else "아직 맞춘 적 없음"
-    else:
-        head = st["state_label"] + (f" · 마지막 맞춤 {when}" if when else "")
-    blocked = len(st["held"]) + sum(1 for p in st["pending"] if p["state"] == "held")
-    text = f"팀 서버 — {head} · 보낼 것 {st['outbox']}" + (f" · 막힌 줄 {blocked}" if blocked else "")
+    text = f"팀 서버 — {team_text(st)}"
     return (f'<a class="teamline{" warn" if st["warn"] else ""}" href="{ui.addr(ui.esc("/team"))}"{ui.tip("팀 동기화 상태 — /team")}>'
             f'{ui.icon("sync")} {ui.esc(text)}</a>')
 
@@ -3606,9 +3611,9 @@ def _coord_form_fields(token, row, back, dflt):
 
 
 def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, stop_bits=None, repo=None):
-    """이슈 상세 머리 줄 바로 아래 접이 「옵션 바꿔 띄우기」(이슈 #1487 결정 5·11, 대응표) — 뿌리 `<details class="lfold">`.
+    """이슈 상세 머리의 접이 「옵션 바꿔 띄우기」(이슈 #1487 결정 5·11, 대응표) — 뿌리 `<details class="lfold">`.
 
-    머리 줄(`nx-line`)은 조각 다시 받기로 통째 바뀌므로 이 접이는 그 **밖**(머리 카드 안, 줄 바로 다음)에 선다 — 안에
+    머리 줄(`nx-line`)은 조각 다시 받기로 통째 바뀌므로 이 접이는 그 **밖**(띄울 차례면 줄 바로 다음, 아니면 ⋯ 안 — `next_view.fold_out`)에 선다 — 안에
     두면 고치던 글이 날아간다. 칸은 옛 작성칸 탭의 발사 폼 그대로이고 처음 값은 머리 줄 옵션 줄과 같은
     `manual_launch_opts`(`opts`)다. 폼은 머리 줄 단추와 같은 한 번 누름(`quick=1`, 그린 경고 종류 `pf_seen`)이고
     `fold=1` 을 더 싣는다 — 그려지지 않은 경고를 서버가 만나면 머리 줄 302 대신 고친 값을 되싣는 발사 전 확인 화면
@@ -4269,12 +4274,29 @@ def _team_side(conn, row):
     return {"mark": mark, "kind": kind, "people": people}
 
 
-def _team_mark_html(team):
-    """상세 머리 상태 알약 옆 「팀 · 담당 <아이디>」·「개인」 알약 — 재료가 없으면(합류 안 함) 빈 글."""
-    if not team:
-        return ""
-    ic = "group" if team["people"] is not None else "person"
-    return f'<span data-teammark="{ui.esc(team["mark"])}">{ui.pill(team["kind"], team["mark"], ic=ic)}</span>'
+def _tail_row(row, *, word_html, rounds, records, team=None):
+    """상세 머리의 꼬리 줄(이슈 #2309 판단 2·16) — 줄 전체가 설정(`#iset`)을 여는 링크 하나다. 첫 줄은 상태·크기·우선순위·담당, 둘째 줄은
+    수정 시각과 회차·기록 수다. 담당은 비어도 「미정」이라고 적는다.
+
+    word_html: 상태 알약(`_head_pill`). rounds·records: 회차 수와 기록 수. team: `_team_side` — 팀 이슈면 「담당 …」 대신 팀 담당 표지 하나만
+    말하고, 합류한 콘솔의 개인 이슈면 둘째 줄 끝에 「개인」을 단다. 저장소를 고치면 쪽을 다시 열지 않고 이 줄만 다시 그린다(`data-rk-part`)."""
+    mark = f'<span data-teammark="{ui.esc(team["mark"])}">{ui.esc(team["mark"])}</span>' if team else ""
+    on_team = bool(team) and team["people"] is not None
+    size = (ui.esc(f'{row["size"]} {tracker.SIZE_LABEL.get(row["size"], "?")}') if row.get("size") else "크기 미지정")
+    a = [word_html, size, ui.esc(tracker.PRIO_LABEL.get(row["prio"], row["prio"])),
+         mark if on_team else "담당 " + ui.esc(tracker.OWNER_LABEL.get(row["owner"] or "", "미정"))]
+    b = [f'수정 {ui.esc(ui.fmt_dt(row["updated"]))}', f"회차 {int(rounds)}", f"기록 {int(records)}",
+         mark if not on_team else "", "유지보수" if row.get("maint") else ""]
+    return ('<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">'
+            f'<span class="t"><span class="a">{" · ".join(a)}</span><span class="b">{" · ".join(x for x in b if x)}</span></span>'
+            f'{ui.icon("edit")}</a>')
+
+
+def _head_more(*, fold, summary, metas, next_btn):
+    """상세 머리의 ⋯(이슈 #2309 판단 3) — 옵션 바꿔 띄우기(띄울 차례가 아닐 때), 요약설명, 「다음으로」, 정보 줄의 차례다. `details` 라
+    스크립트가 없어도 열리고, 넓은 화면에서는 단추 아래에 뜬 칸이다. 인자는 모두 이미 그린 마크업이고 빈 글이면 그 칸이 없다."""
+    return ('<details class="id-more" id="imore"><summary aria-label="더 보기"' + ui.tip("더 보기 — 옵션 바꿔 띄우기 · 요약설명")
+            + f'>{ui.icon("more_horiz")}</summary><div class="id-mpanel">{fold}{summary}{next_btn}{metas}</div></details>')
 
 
 # 이슈 상세의 「바꾸기」(이슈 #20028 결정 67) — 1000px 아래는 저장소 시트, 이상은 설정 칸의 「저장소」 줄을 편다(스타일이 하나만 보인다)
@@ -4283,7 +4305,7 @@ REPO_CHANGE = ('<a class="rk-btn rk-nar" href="#irepo" data-sheet>바꾸기</a>'
 
 
 def repo_facts(conn, row, rows=None):
-    """이슈의 저장소 재료 — (`repo_pick.state`, 저장소 판정 목록). `rows` 는 산 세션 등록부(`_registry_once`)다. 못 재면 (None, []) — 칩과
+    """이슈의 저장소 재료 — (`repo_pick.state`, 저장소 판정 목록). `rows` 는 산 세션 등록부(`_registry_once`)다. 못 재면 (None, []) — 설정 줄과
     띄우기 줄만 빠지고 화면은 선다. 못 띄우는 저장소는 그때도 서버(`repos.launch_cwd`)가 거절한다."""
     try:
         judged = repo_state.judge_all(conn)
@@ -4294,7 +4316,7 @@ def repo_facts(conn, row, rows=None):
 
 
 def _repo_sheet(token, st, judged):
-    """저장소 시트 `#irepo`(이슈 #20028 결정 26·27·64) — 1000px 아래에서 칩과 「바꾸기」가 연다(CSS `:target`, 설정 시트 `#iset` 과 같은 길).
+    """저장소 시트 `#irepo`(이슈 #20028 결정 26·27·64) — 1000px 아래에서 「바꾸기」가 연다(CSS `:target`, 설정 시트 `#iset` 과 같은 길).
     차례는 산 세션 안내, 출처와 팀 글, 목록, 「저장소 화면 열기」다."""
     live = (f'<div class="rk-fix"><h3>{ui.icon("info")}지금 세션은 옮겨 가지 않는다</h3><p>{ui.esc(repo_pick.live_text(st["live"]))}</p></div>'
             if st["live"] else "")
@@ -4307,7 +4329,8 @@ def _repo_sheet(token, st, judged):
 
 
 def _repo_row(token, st, judged):
-    """설정 칸의 「저장소」 줄(결정 67) — 1000px 이상에서만 보인다. 시트와 같은 목록이고, 다시 그려도 편 채로 있게 값과 속만 바꾼다."""
+    """설정 칸의 「저장소」 줄(결정 67) — 1000px 아래에서는 설정 시트 안에 선다(이슈 #2309). 저장소 시트와 같은 목록이고,
+    다시 그려도 편 채로 있게 값과 속만 바꾼다."""
     live = '<p class="rk-tail rk-from">지금 세션은 옮겨 가지 않는다. 새로 띄우는 세션부터 바뀐다.</p>' if st["live"] else ""
     return ('<details class="kvr rk-row" data-keep="iset-repo"><summary><span class="k">저장소</span>'
             f'<span class="v" data-rk-part="row-v"><span>{repo_pick.value(st)}</span></span>'
@@ -4321,18 +4344,18 @@ def _side_settings(token, row, back, projs, linked, team=None, repo_row=""):
 
     값 한 줄이 `<details>` 하나다 — 펴면 그 칸 하나짜리 폼이 `/issues/<id>/set` 으로 간다(JS 없음).
     편집 폼 전체를 다시 내지 않는 이유는 `handle_set` 머리말에 있다. 폰(700px 이하)에서는 블록이 숨고
-    머리 아래 칩 줄이 `#iset` 으로 가면 아래 시트로 뜬다(CSS `:target`). `repo_row` 는 태그 앞에 서는 「저장소」 줄(`_repo_row`)이다.
-    태그 칸은 저장소를 고른 뒤 그 자리에서 다시 그린다(`data-rk-part`) — 옛 값이 남은 칸을 저장하면 고르기 전 저장소로 돌아간다."""
+    머리의 꼬리 줄(`_tail_row`)이 `#iset` 으로 가면 아래 시트로 뜬다(CSS `:target`). `repo_row` 는 태그 앞에 서는 「저장소」 줄(`_repo_row`)이다.
+    줄마다 값과 폼을 따로 다시 그린다(`data-rk-part`) — 폰의 설정 시트는 고르면 바로 저장하고 그 줄만 바꾼다(`web/idhead.js`). 저장소를 고른
+    뒤에는 태그 줄만 바꾼다(`web/repopick.js`): 옛 값이 남은 칸을 저장하면 고르기 전 저장소로 돌아간다."""
     iid = row["id"]
 
-    def kv(label, value, fields, key, names, redraw=False):
+    def kv(label, value, fields, key, names):
         # 저장할 칸 이름을 `set` 으로 따로 싣는다 — 브라우저 POST 는 빈 칸을 아예 안 보내므로(parse_qs),
         # 칸 자신의 키로 「실렸다」를 가르면 비운 마감·태그·담당이 「안 실림」이 되어 못 지운다(최종 리뷰 I-1).
-        part_v, part = (f' data-rk-part="{key}-v"', f' data-rk-part="{key}"') if redraw else ("", "")
         return (f'<details class="kvr" data-keep="iset-{key}"><summary>'
-                f'<span class="k">{label}</span><span class="v"{part_v}>{value}</span>'
+                f'<span class="k">{label}</span><span class="v" data-rk-part="{key}-v">{value}</span>'
                 f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
-                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay{part}>'
+                f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay data-rk-part="{key}">'
                 + ui.hidden("token", token) + ui.hidden("back", back)
                 + "".join(ui.hidden("set", n) for n in names) + fields
                 + '<div class="btns"><button type="submit" class="btn sm"'
@@ -4373,7 +4396,7 @@ def _side_settings(token, row, back, projs, linked, team=None, repo_row=""):
         repo_row,
         kv("태그", tags_v,
            f'<input type="text" name="tags" value="{ui.esc(row["tags"])}" placeholder="태그(콤마)">',
-           "tags", ("tags",), redraw=True),
+           "tags", ("tags",)),
     ]
     if team and team["people"] is not None:
         # 팀 담당(이슈 #2294 판 C 3.9) — 팀 이슈에만. 고를 수 있는 것은 켜진 팀 사람과 「없음」이고, 지금 담당이 꺼진
@@ -4403,8 +4426,8 @@ def _side_settings(token, row, back, projs, linked, team=None, repo_row=""):
 
 
 def _chip_row(row, href="#iset", lead="", word="", repo=None, repo_href="#irepo"):
-    """폰·좁은 화면의 머리 아래 칩 줄(이슈 #1080) — 누르면 설정 블록(`#iset`)으로 간다. 작업 흐름 상세 패널은
-    상세 쪽의 그 블록(`/issues/<id>#iset`)을 준다(이슈 #1082 — 패널은 설정 사이드바를 싣지 않는다).
+    """값 요약 칩 줄(이슈 #1080) — 누르면 설정 블록(`#iset`)으로 간다. 지금은 작업 흐름 상세 패널만 쓰고 상세 쪽의 그 블록
+    (`/issues/<id>#iset`)을 준다(이슈 #1082 — 패널은 설정 사이드바를 싣지 않는다). 이슈 상세는 꼬리 줄(`_tail_row`)이 맡는다(이슈 #2309).
     `word` 는 상태 칩이 저장된 상태 대신 부를 낱말(「예약 12-13」, 이슈 #20018 — `_turn_of`). 값을 고치는 곳(`#iset`)은 저장된 상태다.
     `lead` 는 맨 앞에 서는 칩(이슈 #1556 「요건」 칩, `req_card.chip`) — 이미 그린 마크업이다.
     같은 화면의 시트(`#…`)로 가는 칩만 `data-sheet` 를 단다 — fresh.js 가 `location.replace` 로 열어 기록을 안 늘린다
@@ -4499,6 +4522,97 @@ def _code_card(conn, iid):
         return ""
 
 
+# 「화면 보내기」 창이 본문에 적는 줄들(`web/screensend.js` `bodyText`)을 글자까지 맞춘다 — 카드가 걷어 내는 줄에 다른 글이 숨지 못하게.
+# 짝이 맞는지는 tests/test_screensend_recv.py 가 잰다
+_SENT = re.compile(r"^화면: (\S*)(?: \((.*)\))? · ([1-9][0-9]{0,4})×([1-9][0-9]{0,4})\n자리: \(화면 전체\)"
+                   r"(?:\n(그림 없음)\((?:사람이 뺐다|찍지 못했다)\)|\n그림에서 입력칸 ([1-9][0-9]{0,3})곳의 값을 가렸다)?"
+                   r"(?:\n그림: (screen-[0-9]{8}-[0-9]{6}\.jpg))?$", re.M)
+_PICTURE = re.compile(r"\.(?:jpe?g|png|gif|webp)$", re.I)          # `sessionchat.raster_type` 이 내는 형식
+SENT_LATE = "그림이 아직 오지 않았다. 나중에 이슈를 다시 열면 보인다."
+SENT_LOST = "보낸 사람이 그림을 올리지 못했다. 저절로 오지 않으니 다시 받아야 한다."
+SENT_NONE = "그림 없이 보냈다"
+SENT_FAIL = "그림을 가져오지 못했다"
+SENT_AGAIN = "다시 가져오기"
+
+
+def sent_screen(body):
+    """화면 보내기 본문 → `{"hit", "text", "path", "title", "w", "h", "left", "masked", "pic", "rest"}`(순수). `hit` 은 창이 적은 줄을 찾았나, `left`
+    는 그림을 안 보냈다고 적혔나다. 앞뒤로 글이 더 붙었으면 `text` 와 `rest` 에 남고, 못 찾으면 `text` 가 본문 그대로다. 남이 쓴 글이라 값은
+    믿지 않는다. 걷은 줄의 값은 카드가 빠짐없이 보여야 한다(`_sent_card`)."""
+    body, m = (body or "").replace("\r\n", "\n"), None
+    for m in _SENT.finditer(body):               # 요청 글에 같은 꼴이 있어도 창이 적은 것은 마지막 것이다
+        pass
+    if m is None:
+        return {"hit": False, "text": body.strip(), "path": "", "title": "", "w": 0, "h": 0, "left": False, "masked": 0, "pic": "", "rest": ""}
+    return {"hit": True, "text": body[:m.start()].strip(), "path": m[1], "title": m[2] or "", "w": int(m[3]), "h": int(m[4]), "left": bool(m[5]),
+            "masked": int(m[6] or 0), "pic": m[7] or "", "rest": body[m.end():].strip()}
+
+
+def _sent_by(conn, row):
+    """(보낸 사람, 나를 기다리나). 남이 화면 보내기로 보낸 이슈면 「~ 님이 보낸 화면」 카드가 서고 띄우거나 닫은 뒤에도 같다. 아니면 빈 글이다.
+    기다리나는 받은 요청이고 열려 있나다 — 세션 기록은 팀 서버로 안 가서, 이 콘솔에 세션이 없다는 것만으로는 아직 안 띄운 것이 아니다."""
+    by, me = row.get("created_login") or "", tracker.setting_get(conn, "team.login") or ""
+    sent = (row.get("src_kind"), row.get("src_detail")) == tracker.SCREEN_SEND_SRC
+    if not (sent and me and by and by.lower() != me.lower()):
+        return "", False
+    return by, conn.execute("SELECT 1 FROM issue_task WHERE id=? AND state='open' AND " + tracker.received_clause(conn, "issue_task.id"),
+                            (row["id"],)).fetchone() is not None
+
+
+def _sent_file(files, pic, sessions):
+    """보낸 그림의 첨부 행, 없으면 None. 첨부 번호는 올라가며 바뀌어 이름으로 찾는다. 그 이름이 없으면 나중에 붙인 그림 가운데 첫 것이다 —
+    증적과 첫 회차 뒤에 붙은 것은 세션이 만든 그림이라 빼고 본다."""
+    rows = sorted(files, key=lambda f: f["id"])
+    same = next((f for f in rows if pic and f["name"] == pic), None)
+    first = min((s["created"] or "" for s in sessions), default="")
+    return same or next((f for f in rows if _PICTURE.search(f["name"] or "") and not f.get("evidence")
+                         and (not first or (f["created"] or "") < first)), None)
+
+
+def _sent_card(row, by, waiting, files, logs, sessions):
+    """「<보낸 사람> 님이 보낸 화면」(이슈 #20110 판단 50) — 이슈 본문 자리에 서는 그림, 화면 이름과 주소, 크기, 가린 칸 수와 본문.
+
+    나를 기다리는 요청(`waiting`)은 요청 글을 쓰인 그대로 보인다. markdown 은 주석 줄을 감추는데 세션은 그 글을 읽는다 — 띄울지 정하는 사람이
+    다 보아야 한다. 창이 적은 줄만 걷어 사실 칸으로 옮긴다. 그 밖(띄운 것, 닫힌 것, 남이 맡은 것)은 그림과 사실 칸뿐이고 본문은 그 아래에
+    부르는 쪽이 다른 이슈와 똑같이 세운다 — 일하는 세션이 본문을 고쳐 써서 줄을 걷으면 글이 깨진다.
+
+    그림은 본문이 아니라 첨부에서 읽는다. 누르면 덮개이고(`web/talkmedia.js`), 못 가져왔으면 그 칸이 「다시 가져오기」다. 주소는 글자로만
+    둔다 — 보낸 사람 콘솔의 주소라 내 콘솔에서는 다른 것이 열린다."""
+    import newissue          # 늦은 import — newissue 가 이 모듈을 싣는다
+    s = sent_screen(row["body"])
+    f = _sent_file(files, s["pic"], sessions)
+
+    def none(ic, text):
+        return f'<div class="sp-shot none">{ic}<span>{ui.esc(text)}</span></div>'
+    if f is not None:
+        path = f'/issues/{int(row["id"])}/file/{int(f["id"])}/img'
+        size = f' width="{s["w"]}" height="{s["h"]}"' if s["hit"] and f["name"] == s["pic"] else ""
+        box = (f'<div class="sp-shot" data-flow><a class="tm-shot" href="{ui.url(path)}" data-shot="{ui.url(path)}" target="_blank" rel="noopener"'
+               f' data-fail="{SENT_FAIL}" data-again="{SENT_AGAIN}" title="크게 보기"><img{size} alt="{ui.esc(by)} 님이 보낸 화면"'
+               f' src="{ui.url(path)}"></a></div>')
+    elif s["pic"]:
+        lost = any((e.get("text") or "").startswith(newissue.FAIL_HEAD) and s["pic"] in e["text"] for e in logs)
+        box = none(ui.icon("report_problem"), SENT_LOST) if lost else none(ui.icon("schedule"), SENT_LATE)
+    else:
+        box = none(ui.icon("image"), SENT_NONE) if s["left"] else ""
+    facts = []
+    if s["hit"]:
+        facts = [("화면", " · ".join(x for x in (s["title"], s["path"]) if x)), ("크기", f'가로 {s["w"]}, 세로 {s["h"]}')]
+    if s["masked"]:
+        facts.append(("가린 값", f'입력칸 {s["masked"]}곳'))
+    if f is None and s["pic"]:
+        facts.append(("그림", s["pic"]))
+    elif f is not None and (s["pic"] or s["left"]) and f["name"] != s["pic"]:
+        facts.append(("그림", f'{f["name"]} (나중에 붙은 것)'))
+    dl = "".join(f"<dt>{k}</dt><dd>{ui.esc(v)}</dd>" for k, v in facts)
+    head = f'<h2 class="sp-h">{ui.esc(by)} 님이 보낸 화면</h2>'
+    card = f'<div class="sentpic">{box}' + (f"<dl>{dl}</dl>" if dl else "") + '</div>' if box or dl else ""
+    if waiting:
+        text, rest = (f'<p class="sp-text">{ui.esc(t)}</p>' if t else "" for t in (s["text"], s["rest"]))
+        return head + text + card + rest
+    return head + card if card else ""
+
+
 def render_issue_detail(token, iid, agents=None, agents_error="",
                         back="/issues", edit=False, editlog=0, renamed=None, look="", fresh=False, launched="",
                         rq="", upfail=False, repoed="", repoed_kind=""):
@@ -4545,6 +4659,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         log_entries = tracker.logs(conn, iid) if row else []
         sessions = tracker.sessions_for(conn, iid) if row else []
         files = tracker.files_for(conn, iid) if row else []
+        sent_by, waiting = _sent_by(conn, row) if row else ("", False)      # 남이 화면 보내기로 보냈다(이슈 #20110)
         minfo = tracker.merge_of(conn, iid) if row else None
         # 팀 이슈의 서버에 간 기록은 지우기·고치기가 거절된다(이슈 #2294 판 C 3.3) — 그 단추를 그리지 않는다.
         # 렌더는 연결이 닫힌 뒤라 번호대를 여기서 한 번 읽어 둔다.
@@ -4589,12 +4704,16 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         # 「제안대로 n건 보내기」 결과 줄을 세워야 해서 열린 결정 수로 가르지 않는다.
         has_decisions = bool(row) and conn.execute(
             "SELECT 1 FROM issue_decision WHERE issue_id=? LIMIT 1", (iid,)).fetchone() is not None
-        # 요약설명 카드(이슈 #552) — 이력과 낡음 판정 재료를 같은 conn 에서 읽는다.
+        # 요약설명(이슈 #552) — 이력과 낡음 판정 재료를 같은 conn 에서 읽는다.
         summary_rows = tracker.summaries_for(conn, iid) if row else []
         # 「이 판의 문서」 칸(이슈 #1331) 재료 — 결과 리포트(#1297), 등록분 커밋, 머지 큐 입구의 요청.
         reports = tracker.reports_for(conn, iid) if row else []
         recorded = tracker.commits_for(conn, iid) if row else []
         merge_reqs = tracker.merge_reqs_for(conn, iid) if row else []
+        # 이 쪽을 열기 전 열람 시각 — 접힌 이전 리포트의 「안 본 것 N」이 견준다(이슈 #2309). 열람은 콘솔이 응답을 만든 뒤에 적는다(B5).
+        import next_action              # 늦은 import — next_action 이 흐름 화면 모듈을 끌고 온다
+        viewer = next_action.reader(conn)
+        seen = tracker.seen_get(conn, iid, viewer) if row and viewer is not None else None
         # 「코드가 쓸 수 있기까지」 카드(이슈 #2415 판단 25) — 머지 요청이 있는 이슈만 잰다(본문 열 맨 앞)
         code_card = _code_card(conn, iid) if row and merge_reqs else ""
         # 스냅샷은 낡음 판정(done 행)에만 쓰인다 — 요약이 없는 이슈(대다수)에서
@@ -4642,8 +4761,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     if row["state"] in ("open", "doing"):
         # [다음으로](이슈 #35) — 전역 rank 최상위. done·hold 는 「다음」 도출이
         # 건너뛰는 상태라 버튼도 안 낸다(`tracker.make_next` 도 거절한다).
-        next_btn = (f'<form action="{ui.base()}/issues/{row["id"]}/next" method="post" '
-                    'style="display:inline">'
+        next_btn = (f'<form class="id-mnext" action="{ui.base()}/issues/{row["id"]}/next" method="post">'
                     f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
                     f'<button type="submit" class="btn ghost sm"'
                     + ui.tip("전역 순서 맨 앞으로 올린다 — 일정이 이 이슈를 다음 차례로 잡는다")
@@ -4664,19 +4782,16 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     if open_chain:
         ids = " ".join(f'#{m["id"]}' for m in open_chain)
         open_pill = ui.pill("warn", f"후속 열림 {ids}", ic="account_tree")
-    # 유지보수 표기(이슈 #189 5항) — 기술지원시스템 등록 대상 식별 알약.
-    # 등록이 끝나 URL 이 붙었으면 바로가기 줄도 낸다(저장 게이트가 https?://
-    # 만 통과시키므로 href 로 안전).
-    maint_pill = (ui.pill("warn", "유지보수", ic="build")
-                  if row.get("maint") else "")
+    # 유지보수 표기(이슈 #189 5항)는 꼬리 줄이 글로 말한다. 기술지원 등록이 끝나 URL 이 붙었으면 ⋯ 안에 바로가기 줄도
+    # 낸다(저장 게이트가 https?:// 만 통과시키므로 href 로 안전).
     # 「이 이슈에서 지금 할 일」 머리 한 줄(이슈 #1327 결정 2·14~17, B12) — 옛 「결정 N」 알약(이슈 #404)이 하던 일을
     # 동작까지 붙여서 한다(결정 15). 이 쪽의 열람은 콘솔이 응답을 만든 **뒤에** 적으므로(B5) 착지한 이 화면에는 안 본
     # 리포트가 그대로 선다. 한 줄 하나가 터져도 상세는 선다.
-    # 이슈 #1487 — 같은 머리 줄이 「띄울 차례」·산 세션 상태(등록부)·경고 줄을 그리고, 그 바로 아래(줄 밖, 머리 카드 안)에
-    # 「옵션 바꿔 띄우기」 접이가 선다. 등록부는 한 번 읽어 머리 줄과 세션 칸 알약이 같이 쓴다(결정 21).
+    # 이슈 #1487 — 같은 머리 줄이 「띄울 차례」·산 세션 상태(등록부)·경고 줄을 그린다. 「옵션 바꿔 띄우기」 접이는 띄울
+    # 차례면(`fold_out`) 그 바로 아래(줄 밖, 머리 카드 안)에, 아니면 ⋯ 안에 선다. 등록부는 한 번 읽어 머리 줄과 세션 칸 알약이 같이 쓴다(결정 21).
     reg = _registry_once()
     cell_reg = reg[0]
-    lfold, repo_note, repo, judged = "", "", None, []
+    lfold, fold_out, repo_note, repo, judged = "", False, "", None, []
     try:
         import next_view                # 늦은 import — next_view 가 이 모듈을 import 한다
         lconn = tracker.connect()
@@ -4684,8 +4799,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             cell_reg = with_perm_asks(lconn, cell_reg)
             repo, judged = repo_facts(lconn, row, reg[0])
             repo_note = repo_pick.moved_note(lconn, iid, repoed, repoed_kind, token) if repoed_kind else ""
-            next_line, lfold = next_view.render_head_for(lconn, iid, token=token,
-                                                         look=look, fresh=fresh, registry=reg, probe=probe, repo=repo)
+            next_line, lfold, fold_out = next_view.render_head_for(lconn, iid, token=token, look=look, fresh=fresh,
+                                                                   registry=reg, probe=probe, repo=repo)
         finally:
             lconn.close()
     except Exception as e:  # noqa: BLE001
@@ -4733,7 +4848,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         plan_line += f'<p class="meta">다음 발사 {ui.esc(_preset)} (판에 정함)</p>'
     # 브랜치 입구 줄(이슈 #715 → #1119) — 이 이슈의 브랜치를 바로가기 셋(코드 · code-server
     # · 관전, `links.branch_entries`)으로 잇는다. **새 카드를 만들지 않는다**(「관련」 묶음
-    # 카드 금지, ESQD-141) — 머리 카드의 메타 줄 하나로 붙고, 항목이 없으면 줄도 없다.
+    # 카드 금지, ESQD-141) — 머리 ⋯ 안의 메타 줄 하나로 붙고, 항목이 없으면 줄도 없다.
     # 브랜치 이름을 함께 적는 이유: 머지 요청이 여럿이면 링크는 **가장 최근** 것을 가리킨다.
     # 머지된 요청은 「코드」가 범위 diff(빈 화면) 대신 머지 커밋으로 간다 — 묶음이 정한다.
     branch_line = ""
@@ -4748,8 +4863,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # `wrap`(#760 G2-18) — 상세 머리 제목만 줄바꿈한다. 이 화면이 그 이슈가
     # 무엇인지 말하는 자리인데 한 줄 말줄임이면 폰에서 제목 절반이 잘렸다.
     # 목록 카드 머리(`.card-title`)는 그대로 한 줄이다.
-    # 상세 2단(이슈 #1080) — 머리는 제목 줄 끝에 작은 버튼(편집, 다음으로, 고정), 아래 줄에 상태
-    # 알약과 등록·수정 줄이다. 편집은 본문 카드의 토글 체크박스를 가리키는 label 이라 JS 가 없다.
+    # 편집은 본문 카드의 토글 체크박스를 가리키는 label 이라 JS 가 없다.
     # 옮긴 안내 행(spec 4.4) — 머리 카드보다 위에 팀 콘솔의 같은 번호로 가는 링크 하나. 여기 본문과 기록은
     # 되돌릴 때의 원본이라 지우지 않는다. 주소는 seal 이 http(s) 꼴을 재고 적은 값이다.
     moved_note = ""
@@ -4776,23 +4890,25 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     edit_btn = (f'<label class="btn ghost sm" for="edittog{row["id"]}"'
                 + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다")
                 + f'>{ui.icon("edit")} 편집</label>')
-    head = ('<div class="card id-head"><div class="id-hrow">'
-            f'<span class="card-title wrap">'
-            f'{ui.icon("push_pin", fill=True) + " " if pinned else ""}'
-            f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
-            f'<span class="id-hacts">{done_btn}{edit_btn}{next_btn}{pin_btn}</span></div>{field_warn}'
-            f'{next_line}{lfold}'
-            f'<div class="id-sub">{_head_pill(chain_st, row)}{_team_mark_html(team_side)}{maint_pill}{open_pill}'
-            f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 '
-            f'{ui.ts(row["updated"], both=True)}{_src_frag(row)}</p></div>'
-            f'{support_line}{parent_line}{proj_line}{ms_line}{plan_line}{branch_line}{merge_slot}</div>')
     # 본문과 편집은 **한 카드**다(이슈 #68 4항). 예전엔 읽기 카드가 위,
     # 편집 접기가 리포트·계보 카드 뒤에 따로 있어 한 줄 고치는 데 화면 두
     # 판을 지나야 했다. 두 pane 을 토글로 갈라 두면 제목·본문이 두 번 나오는
     # 일(이슈 #25 6항이 편집을 접어 둔 이유)도 그대로 막힌다.
+    # 폰은 본문 세 줄과 「펼치기」다(이슈 #2309, 꼴은 `web/idhead.css`) — 체크 칸이 글과 라벨보다 **앞**이라야 CSS 의 `~` 가 닿는다.
+    # `autocomplete=off` 는 브라우저가 새로 고칠 때 옛 체크를 되살려 탭 기억(`data-keep-tab`)과 다투지 않게 한다.
+    # 받은 요청(이슈 #20110)은 카드가 본문을 쓰인 그대로 다 보인다 — 접으면 띄우기 전에 못 본 글이 세션에 간다.
+    if waiting:
+        body_html = ""
+    elif row["body"]:
+        body_html = (f'<input type="checkbox" class="bodytog" id="bodytog{row["id"]}" data-keep-tab="body" data-fresh-ignore '
+                     'autocomplete="off" aria-label="본문 펼치기">'
+                     f'<div class="id-clip">{md_html(row["body"])}</div>'
+                     f'<label class="bodylbl" for="bodytog{row["id"]}"><span class="more">{ui.icon("expand_more")} 펼치기</span>'
+                     f'<span class="less">{ui.icon("expand_less")} 접기</span></label>')
+    else:
+        body_html = ui.empty("본문이 없다 — 편집으로 채운다")
     view_pane = ('<div class="pane view">'
-                 + (md_html(row["body"]) if row["body"]
-                    else ui.empty("본문이 없다 — 편집으로 채운다"))
+                 + (_sent_card(row, sent_by, waiting, files, log_entries, sessions) if sent_by else "") + body_html
                  + '<div class="btns">'
                  + f'<label class="btn ghost" for="edittog{row["id"]}"'
                  + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다")
@@ -4911,7 +5027,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             # multi-select 보다 낫다). done 프로젝트도 포함한다 — 지금 연결된
             # 프로젝트가 종결이어도 보기에서 빠지면 저장이 조용히 연결을 끊는다.
             + _project_checks(projs, {p["id"] for p in linked})
-            + _milestone_checks(ms_pool, {m["id"] for m in linked_ms})
+            # 설정 시트에서 프로젝트를 고치면 고를 일정이 달라진다 — 그 자리에서 다시 그린다(web/idhead.js)
+            + f'<div data-rk-part="edit-ms">{_milestone_checks(ms_pool, {m["id"] for m in linked_ms})}</div>'
             # 저장 뒤 어디로 갈지는 **누른 버튼**이 정한다(이슈 #64 1항).
             # 목록으로 튕겨 나가는 한 갈래만 있던 탓에, 한 이슈를 두세 번
             # 고칠 때마다 목록에서 그 이슈를 다시 찾아 들어와야 했다.
@@ -4949,9 +5066,9 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 미응답 결정 판정(unanswered_decisions)이 이미 이 표를 본다. 표가 둘이면
     # 사람 응답이 어느 쪽에 적혔는지에 따라 결정 판정이 갈린다.
     detail_url = detail_loc(row["id"], back)
-    # 요약설명 카드(이슈 #552) — 본문 카드 바로 아래에 둔다. 새로고침 링크가
+    # 요약설명 접이(이슈 #552) — 머리의 ⋯ 안이다(이슈 #2309). 새로고침 링크가
     # back 을 실은 상세 URL 을 써야 해서 detail_url 뒤에 만든다.
-    summary_card = issue_summary.render_card(token, row["id"], back, detail_url,
+    summary_fold = issue_summary.render_card(token, row["id"], back, detail_url,
                                              summary_rows, summary_snap)
     # 시간순 기록(이슈 #1081, 계획서 #1055 §5.3) — 회차·리포트·커밋 카드와 댓글·결정 로그 목록이 세로선
     # 하나로 접혔다. 로그 행 모양(고치기 폼, 출처 배지, 태그 줄)은 여기 `_log_item` 이 그대로 진다.
@@ -4970,12 +5087,27 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 작성칸(이슈 #1080)은 타임라인 바로 아래다 — 댓글·결정 기록 / 후속 등록 탭 둘, 기록이 기본. 세션이 있으면 그 위에
     # 「대화 면에서 보내기」 한 줄(이슈 #2245 — 세션에 보내기는 대화 면이 맡는다).
     found, found_note = commits.discover(row["id"])     # 화면 한 장에 한 번 — 타임라인과 문서 칸이 같이 쓴다
-    tl_sec = ('<section class="tlsec" aria-label="기록">'
-              + timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log, found=(found, found_note),
-                                 src_frag=_src_frag(row), editlog=editlog, agents=agents,
-                                 keep=(("back", "issue"), ("iback", back)))
+    tl_html, n_records = timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log, found=(found, found_note),
+                                          src_frag=_src_frag(row), editlog=editlog, agents=agents,
+                                          keep=(("back", "issue"), ("iback", back)))
+    tl_sec = ('<section class="tlsec" aria-label="기록">' + tl_html
               + _composer(token, row, back, talkview.talk_go(row["id"], sessions, agents))
               + '</section>')
+    # 머리(이슈 #2309 판단 1~3) — DOM 차례가 곧 보이는 차례다: 제목·면 전환·단추·⋯, 꼬리 줄, 표지 줄, 지금 할 일, 접이(띄울 차례면),
+    # 머지 띠. 나머지 정보 줄은 ⋯ 안이다. 꼬리 줄의 기록 수가 타임라인 셈이라 여기서 짓는다.
+    metas = (f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 {ui.ts(row["updated"], both=True)}{_src_frag(row)}</p>'
+             + plan_line + branch_line + proj_line + ms_line + support_line + parent_line)
+    marks = open_pill + req_card.chip(req_data)
+    head = ('<div class="card id-head"><div class="id-hrow">'
+            f'<span class="card-title wrap">'
+            f'{ui.icon("push_pin", fill=True) + " " if pinned else ""}'
+            f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
+            f'<span class="id-hacts" data-rk-part="acts">{done_btn}{edit_btn}{pin_btn}</span>'
+            + _head_more(fold="" if fold_out else lfold, summary=summary_fold, metas=metas, next_btn=next_btn)
+            + f'</div>{field_warn}'
+            + _tail_row(row, word_html=_head_pill(chain_st, row), rounds=len(sessions), records=n_records, team=team_side)
+            + (f'<div class="id-marks">{marks}</div>' if marks else "")
+            + next_line + (lfold if fold_out else "") + merge_slot + '</div>')
     # 제안 카드(이슈 #200) — 세션 카드 바로 위. hint 만 있고 owner 미정일 때만
     # 렌더(_propose_card 가 빈 문자열로 접는다).
     propose_card = _propose_card(token, row, back)
@@ -5042,18 +5174,18 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                       '<summary>' + " · ".join(lb for lb, _ in empties)
                       + ' — 펼쳐서 추가</summary>'
                       + "".join(c for _, c in empties) + '</details></div>')
-    # 2단(이슈 #1080, 계획서 #1055 §3.5 B) — 왼쪽은 읽고 답하는 절(본문, 요약설명, 병합, 채팅, 결정 대기,
+    # 2단(이슈 #1080, 계획서 #1055 §3.5 B) — 왼쪽은 읽고 답하는 절(본문, 병합, 채팅, 결정 대기,
     # 시간순 기록과 작성칸), 오른쪽은 설정과 관계(설정 블록, 담당 제안, 계보, 선행, 첨부, 세션 목록)다.
     # 1000px 아래는 한 줄로 서고 본문 쪽이 먼저다. 남는 카드 넷과 결정 대기는 시각이 있는 사건이 아니거나
     # 답할 자리라 타임라인에 접지 않는다(계획서 §5.3).
-    # 「이 판의 문서」 칸(이슈 #1331)이 본문 열 맨 위다 — 결과 리포트 카드(#1297)를 흡수했다. 리포트는 타임라인
-    # 사건만으로는 뒤에 사건이 TL_RECENT 건 넘게 붙으면 「이전 기록」 접기에 묻혔고(#1290), 본문 아래에 두면 긴
+    # 결과 리포트·문서 칸(이슈 #1331)이 본문보다 위다 — 결과 리포트 카드(#1297)를 흡수했다. 리포트는 타임라인
+    # 사건만으로는 뒤에 사건이 몇 건 붙으면 「이전 기록」 접기에 묻혔고(#1290), 본문 아래에 두면 긴
     # 본문(#1316, 3589자)에서 첫 화면 밖이었다. 사이드가 아니라 본문 열인 이유: 1000px 아래에서 사이드는 타임라인
     # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 위 타임라인이 쓴 것을 그대로 쓴다.
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
-    docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock)
+    docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock, seen=seen)
     # 「팀으로 올리기」는 저장소를 바꾸면 서거나 사라진다(#20028 결정 65) — 자리를 늘 두고 고른 뒤 다시 그린다
-    main = (code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card + summary_card
+    main = (code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card
             + merge_card + chat_card + dec_card + tl_sec
             + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
@@ -5062,13 +5194,12 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                              repo_row=_repo_row(token, repo, judged) if repo else "") + propose_card
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
-                        f"<style>{ui.REPOPICK_CSS}</style>" + band + moved_note + pending_note + head
-                        + _chip_row(row, lead=req_card.chip(req_data), word=(_turn_of(chain_st, row) or {}).get("word"), repo=repo)
+                        f"<style>{ui.REPOPICK_CSS}{ui.IDHEAD_CSS}</style>" + band + moved_note + pending_note + head
                         + (_repo_sheet(token, repo, judged) if repo else "")
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
                         + toast + repo_note + f"<script>{ui.SWIPE_JS}</script><script>{ui.NEXT_JS}</script>"
-                        + f"<script>{ui.REPOPICK_JS}</script><script>{ui.MERGE_BAND_JS}</script>"
+                        + f"<script>{ui.REPOPICK_JS}</script><script>{ui.IDHEAD_JS}</script><script>{ui.MERGE_BAND_JS}</script>"
                         + f"<script>{ui.LAUNCH_JS}</script><script>{ui.DIAG_JS}</script><script>{ui.RESV_JS}</script><script>{ui.REQ_CARD_JS}</script>"
                         + f"<script>{ui.LINEAGE_JS}</script><script>{ui.FACETAB_JS}</script>"
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
@@ -5812,12 +5943,12 @@ def _state_json(code, ok, said, **more):
     return code, json.dumps({"ok": ok, "said": said, **more}, ensure_ascii=False), ""
 
 
-def _state_refused(iid, as_json, code, title, why):
-    """아무것도 안 바꾼 까닭 한 벌 — JSON 이면 `{"ok": false, "said"}`, 아니면 경고 화면."""
+def _state_refused(iid, as_json, code, title, why, fix=""):
+    """아무것도 안 바꾼 까닭 한 벌 — JSON 이면 `{"ok": false, "said"}`, 아니면 경고 화면(`fix` 는 거기에만 서는 다음 할 일)."""
     if as_json:
         return _state_json(code, False, f"{title} — {why}")
     back = "" if code == 404 else _back_card(iid)
-    return code, ui.page("이슈", ui.alert(title, why) + back, active="/issues"), ""
+    return code, ui.page("이슈", ui.alert(title, why, fix) + back, active="/issues"), ""
 
 
 def _state_stale(iid, as_json, row):
@@ -5846,6 +5977,9 @@ def handle_state(iid, form):
     - `end` 는 종료 유형(`tracker.END_KINDS`), `was` 는 화면을 그릴 때의 상태다. 모르는 종료 유형은 400, 그새 바뀐 상태와
       이미 닫힌 이슈를 또 닫는 것은 409 이고 아무것도 안 쓴다. `end` 로 닫으면 로그 「[완료] 화면에서 닫음」이 함께 남는다.
     - `fmt=json` 이면 `{"ok", "said", "undo"}` 로 답한다. `undo` 는 `end` 로 닫을 때만 있고, 그대로 되보낼 폼 칸이다(`_undo_close`).
+      `undo_any=1`(설정 시트, 이슈 #2309)이면 닫기가 아닌 전이에도 `undo` 가 있다. 새 상태를 `was` 로 실어 그새 바뀐 상태는 안 덮고,
+      `exact=1` 로 보류를 푸는 것을 진행으로 바꿔 읽지 않는다(`tracker.released_state`) — 앞 상태 그대로 돌아간다. 다시 연 것을
+      되돌리는 닫기는 앞 완료 시각(`done_at`)도 싣는다 — 오래전에 끝난 일이 오늘 끝난 일로 서지 않고, 선행 해제 알림도 다시 안 나간다.
       거절은 `{"ok": false, "said"}`, 판 밖 등록 경고가 서면 `{"ok": false, "page": true}` — 화면이 같은 폼을 보통으로
       보내 경고 화면을 거친다."""
     if _f(form, "undo") == "1":
@@ -5854,6 +5988,7 @@ def handle_state(iid, form):
     new_state = _f(form, "state")
     end = _f(form, "end")
     as_json = _f(form, "fmt") == "json"
+    done_at = _f(form, "done_at")
     checked = as_json or "end" in form or "was" in form
     unblocked, undo, said = [], None, ""
     try:
@@ -5873,13 +6008,15 @@ def handle_state(iid, form):
                 if "end" in form and (end not in tracker.END_KINDS or new_state != "done"):
                     return _state_refused(iid, as_json, 400, "끝난 방식이 맞지 않다",
                                           "닫을 때 완료·절단·인계 가운데 하나를 고른다. 아무것도 바꾸지 않았다.")
+                if done_at and (not end or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", done_at) or done_at > tracker._now()):
+                    return _state_refused(iid, as_json, 400, "되돌릴 값이 맞지 않다", "아무것도 바꾸지 않았다.")
                 if _f(form, "was", prev_state) != prev_state or new_state == prev_state == "done":
                     return _state_stale(iid, as_json, prev)
             if new_state == "done":
                 warn = _register_ask_gate(conn, iid, form, "state")
                 if warn is not None:
                     return (200, json.dumps({"ok": False, "page": True}), "") if as_json else warn
-            if new_state == "open" and prev_state == "hold":
+            if new_state == "open" and prev_state == "hold" and _f(form, "exact") != "1":
                 new_state = tracker.released_state(conn, iid)
             if not checked:
                 ok = tracker.update(conn, iid, state=new_state)
@@ -5891,6 +6028,8 @@ def handle_state(iid, form):
                     return _state_stale(iid, as_json, tracker.get(conn, iid))
                 if end:
                     tracker.add_log(conn, iid, f"[{end}{CLOSE_LOG_TAIL}", commit=False)
+                if done_at:
+                    conn.execute("UPDATE issue SET done_at=? WHERE id=?", (done_at, iid))
                 if new_state == "done":
                     said = CLOSED_AS.get(end, "닫았다")
                     dropped = [t for t in (prev["tags"] or "").split(",") if t in tracker.WAIT_TAGS_DROPPED_ON_DONE]
@@ -5903,6 +6042,10 @@ def handle_state(iid, form):
                     said = f"보류를 풀었다 — {STATE_TO[new_state]} 갔다"
                 else:
                     said = f"{STATE_TO[new_state]} 바꿨다"
+                if _f(form, "undo_any") == "1" and new_state not in ("done", prev_state):
+                    undo = ({"state": "done", "end": prev["end_kind"] or "완료", "was": new_state, "done_at": prev["done_at"] or ""}
+                            if prev_state == "done"
+                            else {"state": prev_state, "was": new_state, "exact": "1"})
                 conn.commit()
             if ok:
                 import sessionlist  # 함수 안 — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
@@ -5911,7 +6054,7 @@ def handle_state(iid, form):
             # update **성공 뒤**에 모은다(handle_close_api 와 같은 순서
             # 논거). 수집 실패는 [] 로 접고 전이 자체는 그대로 살린다 —
             # 알림이 상태 전이를 볼모로 잡지 않는다.
-            if new_state == "done" and ok:
+            if new_state == "done" and ok and not done_at:
                 try:
                     unblocked = tracker.done_facts(conn, iid).unblocked
                 except sqlite3.Error:
@@ -5989,6 +6132,67 @@ SIDE_SET_FIELDS = ("state", "prio", "size", "kind", "maint", "owner", "tags",
                    "due", "promised")
 
 
+# 설정 칸 이름 → 알림이 부르는 이름(이슈 #2309). `milestones` 는 프로젝트를 빼며 함께 걷힌 일정 연결이라 따로 부르지 않는다.
+SIDE_SET_WORD = {"state": "상태", "prio": "우선순위", "size": "크기", "kind": "부류", "maint": "유지보수 표기", "owner": "담당",
+                 "assignee": "팀 담당", "tags": "태그", "due": "마감", "promised": "약속일", "projects": "프로젝트"}
+SIDE_LINK_KEY = {"projects": "project_ids", "milestones": "milestone_ids"}      # 여러 값 칸의 폼 이름
+
+
+def _side_vals(conn, row, names):
+    """설정 칸의 지금 값 — {이름: 폼에 실을 글}. 빈 칸은 "", 연결은 번호를 쉼표로 이은 글이다."""
+    links = {"projects": tracker.projects_of_issue, "milestones": tracker.milestones_of_issue}
+    return {n: ",".join(str(i) for i in sorted(x["id"] for x in links[n](conn, row["id"]))) if n in links
+            else "" if row[n] is None else str(row[n]) for n in names}
+
+
+def _side_word(conn, iid, name, val):
+    """설정 칸 값의 화면 글 — 「높음」, 「M 하루」, 「없음」."""
+    if name == "projects":
+        return ", ".join(p["name"] for p in tracker.projects_of_issue(conn, iid)) or "없음"
+    if name == "size":
+        return f"{val} {tracker.SIZE_LABEL.get(val, '?')}" if val else "미지정"
+    if name == "maint":
+        return "유지보수" if val == "1" else "일반"
+    label = {"state": tracker.STATE_LABEL, "prio": tracker.PRIO_LABEL, "kind": tracker.KIND_LABEL, "owner": tracker.OWNER_LABEL}.get(name)
+    return label.get(val, val) if label else val.replace(",", ", ") or "없음"
+
+
+def _side_saved(conn, iid, prev, before, undoing):
+    """설정 한 칸 저장의 JSON 답(이슈 #2309) — 바뀐 칸과 새 값을 말하고, 그대로 되보낼 `undo` 를 싣는다.
+
+    `undo` 는 앞 값과 이번에 쓴 값(`was`, 이름별 JSON 글)이다. 되돌릴 때 지금 값이 `was` 와 다르면 그새 남이 바꾼 것이라 안 덮는다
+    (상태 폼의 `was` 와 같은 뜻). 상태는 여기서 되돌리지 않는다 — 닫기가 떼는 태그와 순위까지 되살리는 `/state` 가 맡는다."""
+    row = tracker.get(conn, iid)
+    after = _side_vals(conn, row, before)
+    changed = [n for n in before if before[n] != after[n]]
+    if not changed:
+        return _state_json(200, True, "바뀐 것이 없다", undo=None)
+    said = ", ".join(f"{repo_state.josa(SIDE_SET_WORD[n], '을', '를')} {repo_state.josa(_side_word(conn, iid, n, after[n]), '으로', '로')}"
+                     for n in changed if n in SIDE_SET_WORD)
+    # 못 지킬 되돌리기는 내밀지 않는다 — 한 번 정한 크기는 못 비우고(`tracker.update`), 꺼진 팀 사람은 담당이 못 된다.
+    keep = [n for n in changed if n != "state" and not (n == "size" and not before[n])
+            and not (n == "assignee" and _assignee_refusal(conn, iid, before[n]))]
+    if "owner" in keep and "assignee" in before and not after["assignee"] and "assignee" not in keep and not _assignee_refusal(conn, iid, ""):
+        keep.append("assignee")      # 비어 있던 팀 담당도 이름을 대야, 담당을 되돌리는 저장이 그 칸을 새로 채우지 않는다(`tracker.update`)
+    undo = None
+    if keep and not undoing:
+        undo = {"set": ",".join(keep), **{SIDE_LINK_KEY.get(n, n): before[n] for n in keep},
+                "was": json.dumps({n: after[n] for n in keep}, ensure_ascii=False)}
+        if "owner" in keep and prev["owner_hint"] and not row["owner_hint"]:
+            undo["hint"] = prev["owner_hint"]           # 담당을 정하면 제안이 지워진다
+    return _state_json(200, True, f"{said or '연결을'} {'되돌렸다' if undoing else '바꿨다'}", undo=undo)
+
+
+def _side_was(form):
+    """되돌리기가 실은 `was` — 없으면 None, 꼴이 틀리면 ValueError."""
+    if "was" not in form:
+        return None
+    was = json.loads(_f(form, "was"))
+    if not isinstance(was, dict) or not was or set(was) - (set(SIDE_SET_WORD) | set(SIDE_LINK_KEY)) or "state" in was:
+        raise ValueError("was")
+    return was
+
+
 @tracker.manual_entry
 def handle_set(iid, form):
     """POST /issues/<id>/set — 사이드바 설정 블록의 한 칸 저장(이슈 #1080).
@@ -5998,44 +6202,69 @@ def handle_set(iid, form):
     「실렸다」를 가르지 않는 것은 브라우저 POST 가 빈 칸을 안 보내서다 — 그러면 마감·태그·담당을
     비울 수 없다. 이름 댄 칸이 빠졌으면 비운 것이다(`""`). 필수 칸(상태, 우선순위, 부류)의 빈 값은
     `tracker.update` 가 허용 목록에서 거절해 화면으로 알린다. 프로젝트 연결(`set=projects`)은 체크를
-    다 풀면 전부 해제다. 완료 전이는 `handle_state` 처럼 선행 해제 알림을 낸다."""
+    다 풀면 전부 해제다. 완료 전이는 `handle_state` 처럼 선행 해제 알림을 낸다.
+
+    `fmt=json`(설정 시트, 이슈 #2309)이면 `{"ok", "said", "undo"}` 로 답한다(`_side_saved`). 거절은 `{"ok": false, "said"}`, 판 밖 등록
+    경고가 서면 `{"ok": false, "page": true}` 다. 이 길에서는 `set`·`project_ids`·`milestone_ids` 를 쉼표로 이어 실어도 되고, `undo` 를
+    되보낸 것이면(`was` 가 있으면) 지금 값을 견주어 그새 바뀌었으면 409 로 아무것도 안 쓴다."""
     back = safe_back(_f(form, "back"))
-    names = form.get("set") or []
+    as_json = _f(form, "fmt") == "json"
+    names, pids, mids = (form.get(k) or [] for k in ("set", "project_ids", "milestone_ids"))
+    was = None
+    if as_json:
+        names, pids, mids = ([x for v in vs for x in v.split(",") if x] for vs in (names, pids, mids))
+        try:
+            was = _side_was(form)
+        except ValueError:
+            return _state_refused(iid, True, 400, "되돌릴 값이 맞지 않다", "아무것도 바꾸지 않았다.")
     fields = {k: _f(form, k) for k in SIDE_SET_FIELDS if k in names}
     with_projects = "projects" in names
     if "assignee" in names:
         fields["assignee"] = _f(form, "assignee").strip()      # 팀 담당(이슈 #2294 판 C 3.9) — 아래에서 거르기
     if not fields and not with_projects:
-        return 400, ui.page("이슈", ui.alert("바꿀 칸이 없다", "폼에 저장할 칸이 실리지 않았다.")
-                            + _back_card(iid), active="/issues"), ""
+        return _state_refused(iid, as_json, 400, "바꿀 칸이 없다", "폼에 저장할 칸이 실리지 않았다.")
     unblocked = []
     saved = proj_ok = True
+    answer = None
     try:
         conn = tracker.connect()
         try:
+            if as_json:
+                # 앞 값, 쓴 값, 되돌릴 때 견줄 값을 남이 사이에 못 바꾼다(`_undo_close` 와 같다). 프로젝트 연결은 쓰면서 커밋한다
+                conn.execute("BEGIN IMMEDIATE")
             prev = tracker.get(conn, iid)
             if prev is None:
-                return 404, ui.page("이슈", ui.empty("없는 이슈다"), active="/issues"), ""
+                return (_state_stale(iid, True, None) if as_json
+                        else (404, ui.page("이슈", ui.empty("없는 이슈다"), active="/issues"), ""))
+            if was is not None:
+                now = _side_vals(conn, prev, was)
+                moved = [f"{SIDE_SET_WORD[n]} 「{_side_word(conn, iid, n, now[n])}」" for n in was if n in SIDE_SET_WORD and now[n] != was[n]]
+                if now != was:
+                    return _state_refused(iid, True, 409, "그새 바뀌었다",
+                                          (f"지금은 {', '.join(moved)}이다. " if moved else "") + "아무것도 바꾸지 않았다.")
             if why := _session_hold_refusal(iid, prev["state"], fields.get("state")):
-                return _hold_refused_page(iid, why)
+                return _state_json(409, False, why) if as_json else _hold_refused_page(iid, why)
             if "assignee" in fields:
                 why = _assignee_refusal(conn, iid, fields["assignee"])
                 if why:
-                    return 400, ui.page("이슈", ui.alert("담당을 바꾸지 않았다", why, "켜진 팀 사람이나 「없음」을 골라라.")
-                                        + _back_card(iid), active="/issues"), ""
+                    return _state_refused(iid, as_json, 400, "담당을 바꾸지 않았다", why, "켜진 팀 사람이나 「없음」을 골라라.")
             team_was = tracker.team_was(conn, iid)
             if fields.get("state") == "done":
                 if prev["state"] != "done":
-                    refused = _session_close_refusal(iid, "사이드바 설정(/issues/<N>/set)")
+                    refused = _state_session_refusal(iid, as_json, prev["state"], "done", "사이드바 설정(/issues/<N>/set)", True)
                     if refused is not None:
                         return refused
                 warn = _register_ask_gate(conn, iid, form, "set")
                 if warn is not None:
-                    return warn
+                    return (200, json.dumps({"ok": False, "page": True}), "") if as_json else warn
             if fields.get("state") == "open" and prev["state"] == "hold":
                 fields["state"] = tracker.released_state(conn, iid)
+            if as_json:
+                # 담당을 정하면 빈 팀 담당이 함께 채워지고(`tracker.update`), 프로젝트를 빼면 그 일정 연결이 함께 걷힌다 — 같이 견준다
+                before = _side_vals(conn, prev, [*fields, *(["assignee"] if "owner" in fields and "assignee" not in fields else []),
+                                                 *(SIDE_LINK_KEY if with_projects else ())])
             if fields:
-                saved = tracker.update(conn, iid, **fields)
+                saved = tracker.update(conn, iid, commit=not as_json, **fields)
                 if (saved and fields.get("state") == "done"
                         and prev["state"] != "done"):
                     try:
@@ -6043,26 +6272,32 @@ def handle_set(iid, form):
                     except sqlite3.Error:
                         unblocked = []
             if with_projects and saved:
-                proj_ok = tracker.set_issue_projects(
-                    conn, iid, form.get("project_ids") or [])
+                proj_ok = tracker.set_issue_projects(conn, iid, pids)
+                if proj_ok and was is not None and "milestones" in names:
+                    # 되돌리기만 일정 연결을 싣는다. 그새 지워진 일정은 뺀다 — 하나라도 없으면 통째로 안 쓴다.
+                    there = {str(m["id"]) for m in tracker.milestones_for_issue_form(conn, iid)}
+                    tracker.set_issue_milestones(conn, iid, [m for m in mids if m in there])
+            if as_json and saved and proj_ok:
+                answer = _side_saved(conn, iid, prev, before, was is not None)
+                conn.commit()
+                if was is not None and _f(form, "hint") and fields.get("owner") == "":
+                    tracker.set_owner_hint(conn, iid, _f(form, "hint"))      # 모르는 제안 값은 그쪽이 거절한다
             tracker.team_gained(conn, iid, team_was)
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return _db_fail(e)
+        return _state_db_fail(e, as_json)
     if unblocked:
         _emit_unblocked(unblocked, iid)
     if not (saved and proj_ok):
-        return 200, ui.page(
-            "이슈",
-            ui.alert("저장하지 못했다", "값이 허용 목록 밖이거나 고를 수 없는 프로젝트다"
-                     " — 그새 이슈가 지워졌거나 이미 정해진 담당일 수도 있다.",
-                     "다른 칸은 그대로다 — 상세에서 다시 골라라.")
-            + _back_card(iid),
-            active="/issues"), ""
+        return _state_refused(
+            iid, as_json, 400 if as_json else 200, "저장하지 못했다",
+            "값이 허용 목록 밖이거나 고를 수 없는 프로젝트다"
+            " — 그새 이슈가 지워졌거나 이미 정해진 담당일 수도 있다.",
+            "다른 칸은 그대로다 — 상세에서 다시 골라라.")
     import sessionlist  # 함수 안 — handle_state 와 같은 이유
     sessionlist.drop_list_cache()
-    return 200, "", detail_loc(iid, back)
+    return answer if as_json else (200, "", detail_loc(iid, back))
 
 
 def handle_next(iid, form):
@@ -12022,7 +12257,7 @@ API_SET_FIELDS = ("title", "body", "state", "prio", "tags", "due", "promised",
 def handle_summary(iid, form):
     """POST /issues/<id>/summary — 「요약설명」 버튼(이슈 #552).
 
-    행을 열고 데몬 스레드를 띄운 뒤 **기다리지 않고** 상세 카드(`#summary`)로
+    행을 열고 데몬 스레드를 띄운 뒤 **기다리지 않고** 상세의 요약설명(`#summary`)으로
     302 한다. 이미 살아 있는 요약이 있거나('busy') 스레드를 못 띄웠어도('spawn')
     같은 자리로 돌아간다 — 카드가 진행 중·실패를 그대로 보인다. 없는 이슈만 404."""
     back = safe_back(_f(form, "back"))
@@ -12929,6 +13164,7 @@ def handle_decisions_api(q):
             "options": tracker.decision_options(r),
             "default_opt": r["default_opt"],
             "default_note": r["default_note"], "state": r["state"],
-            "answer": r["answer"], "answered_by": r["answered_by"]}
+            "answer": r["answer"], "answer_opt": r["answer_opt"],   # 보기를 고르고 글도 붙인 답은 answer 가 글뿐이다(#20110)
+            "answered_by": r["answered_by"]}
            for r in rows]
     return _json(200, out)

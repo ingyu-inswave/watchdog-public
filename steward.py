@@ -73,7 +73,8 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
     """후보 조건(spec 5.1) — 게이트·sheet·행동 검사가 이 함수 하나를 쓴다.
 
     열림·담당 빈칸·아이디어 아님(`issue_task`)·보관 아님·조정 이슈도 조각도 아님(계획 P3)·
-    세션이 한 번도 안 붙음·열린 결정 없음·관리인/판 밖 발사/`wait:`/`위임대기`(이슈 #1963) 태그 없음.
+    세션이 한 번도 안 붙음·열린 결정 없음·관리인/판 밖 발사/`wait:`/`위임대기`(이슈 #1963) 태그 없음·사람이 눌러야 하는
+    화면 보내기 요청 아님(`tracker.by_hand_clause`).
 
     `for_action=True` 는 행동 시점의 재확인이다. 그때는 `정리자:제안` 을 거르지 않는다 —
     제안 모드에서 같은 이슈에 선행을 적고 이어서 승인을 제안할 수 있어야 한다(계획 P6)."""
@@ -86,7 +87,9 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
              " WHERE d.issue_id=issue_task.id AND d.state='open')"
            + " AND instr(',' || issue_task.tags, ',wait:') = 0"
            # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 담당이 빈 팀 이슈는 어느 PC 의 정리자도 보지 않는다
-           + " AND " + tracker.mine_clause(conn, "issue_task.id"))
+           + " AND " + tracker.mine_clause(conn, "issue_task.id")
+           # 담당자에게 보낸 화면 보내기 요청은 받은 쪽도 보낸 쪽도 사람이 누를 때만 시작한다(이슈 #20110 판단 47) — 정리 세션을 깨우지도 않는다
+           + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     args = [arch_day, *tree_args]
     # 위임 처분 「등록만」 판(`위임대기`, 이슈 #1963 설계 6.3)은 위임 처분 요약 뒤에 풀릴 때까지 정리자 몫이 아니다.
     skip = [TAG_HUMAN, TAG_DEFER, _old(TAG_HUMAN), _old(TAG_DEFER), tracker.SPAWN_TAG, disposition.HOLD_TAG]

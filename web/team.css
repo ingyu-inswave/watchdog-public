@@ -16,7 +16,7 @@
 /* 머리 햄버거는 걷는다(이슈 #2308 판단 1) — 하단 탭 「메뉴」 칸이 같은 드로어의 label 이라 문이 둘이었다. 1180px 이상은 셸이
    이미 걷는다. 드로어 토글(`.mtog`)의 키보드 포커스 표시는 햄버거 대신 「메뉴」 칸에 그린다. */
 :is(html.team,html.mine) .topmenu{display:none}
-:is(html.team,html.mine) .top{padding-left:0}
+:is(html.team,html.mine) .top{--tl:0px}
 :is(html.team,html.mine) .mtog:focus-visible~nav .nmenu{outline:2px solid var(--accent);outline-offset:-2px}
 @media (hover:hover){
   :is(html.team,html.mine) nav .nmenu:hover{color:var(--text)}

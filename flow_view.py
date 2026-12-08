@@ -387,7 +387,9 @@ def tail(row):
     「실패 낱말은 --danger」) — 앞 낱말은 구획 색 그대로다.
 
     최근 끝남 행에 `code` 가 붙으면(이슈 #2415 판단 22·R17) 「단계 낱말(상태 색) · 근거 · 닫힘 n시간 전」·「… · 회차 끝 n시간
-    전 · 세션 글」 — 흐름 상태 글의 첫 「 · 」 를 띄어쓰기로 붙여 꼬리 끝에 둔다."""
+    전 · 세션 글」 — 흐름 상태 글의 첫 「 · 」 를 띄어쓰기로 붙여 꼬리 끝에 둔다.
+
+    받은 요청은 「받은 요청 · <보낸 사람>」이고 폰은 보낸 사람(`.wf-who`)을 안 보인다(이슈 #20110 판단 48)."""
     code = row.get("code")
     if code and row.get("bucket") == "done":
         import codestage_view
@@ -404,6 +406,8 @@ def tail(row):
     out = f'<span class="nw-k st-{tail_tone(row)}">{ui.esc(head)}</span>'
     if not sep:
         return out
+    if row.get("recv"):
+        return f'{out}<span class="wf-who"> · {ui.esc(rest)}</span>'
     words = rest.split(" ")
     hit = next((i for i, w in enumerate(words) if w.startswith("실패")), None) if _failed(row) else None
     return out + " · " + " ".join(f'<span class="nw-k st-bad">{ui.esc(w)}</span>' if i == hit else ui.esc(w)
@@ -496,6 +500,15 @@ SHEET_UNPIN = "고정 해제"
 
 
 
+def row_href(row):
+    """행 본문 링크의 경로(접두 없음) — 산 세션이 있는 이슈는 대화, 없는 이슈는 상세, 이슈 없는 세션은 세션 목록. 상태 표시줄의 「내 차례」
+    목록(`menucount.issue_count`, 이슈 #20109)도 이 함수를 쓴다. 대화 주소의 회차 자리 `#s-<sid8>` 는 행이 `talk_href` 를 실었을 때만
+    붙는다 — `flow.collect` 에 끝난 행 재료(`done_facts`)가 없으면 같은 행도 자리 없는 대화 주소다."""
+    if row["free"]:
+        return f'/sessions?s={row.get("bg8") or row["key"][3:]}'
+    return _talk(row) if taps_talk(row) else f'/issues/{row["iid"]}'
+
+
 def row_html(row, *, token="", over=False, now=None, pin=False):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 산 세션이
     있는 이슈는 대화 면 — `taps_talk`, 없는 이슈는 이슈 상세, 이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
@@ -509,13 +522,11 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
     달고 행에 `data-pin-iid` 를 단다. 손잡이가 링크 안이면 끌기 끝의 손 떼기가 이슈 열기가 된다. `.drag-h` 라 시트·밀기
     엔진은 거기서 시작하지 않는다(`web/sheet.js` OWNED)."""
     import issues
-    title = row["title"]
+    title, href = row["title"], row_href(row)
     if row["free"]:
-        href = f'/sessions?s={row.get("bg8") or row["key"][3:]}'
         head = f'<span class="free">이슈 없음</span> {ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
         full = title
     else:
-        href = _talk(row) if taps_talk(row) else f'/issues/{row["iid"]}'
         head = f'<span class="id">#{row["iid"]}</span> {ui.esc(title)}'
         full = f'#{row["iid"]} {title}'
     # 흐름 전용 인자(이슈 #1117·#1119) — 회차 끝 행에만 「다음 회차 띄우기」, 브랜치가 있는 행엔 바로가기 묶음(§4.7).

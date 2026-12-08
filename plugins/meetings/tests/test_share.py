@@ -248,14 +248,15 @@ def test_detail_refresh_off_when_notes_present(monkeypatch, tmp_path):
     assert 'http-equiv="refresh"' in html2
 
 
-def test_list_page_marks_shared(monkeypatch, tmp_path):
+def test_share_time_is_on_the_meeting_and_not_on_the_list_row(monkeypatch, tmp_path):
+    """언제 공유했는지는 한 건의 메일 공유 자리가 말한다 — 목록 행은 두 줄이라 싣지 않는다(이슈 #2310)."""
     _use_tmp(monkeypatch, tmp_path)
     mid = _mk_meeting()
     meta = meetings.load_meta(mid)
     meta["shared"] = [{"at": "2026-08-13 12:00", "to": ["a@example.com"]}]
     meetings._write_meta(mid, meta)
-    html = meetings.render_list_page("tok")
-    assert '<span class="msr" aria-hidden="true">mail</span>' in html and "2026-08-13 12:00" in html
+    assert "2026-08-13 12:00" in meetings.render_detail_page(mid, "tok")[1]
+    assert "2026-08-13 12:00" not in meetings.render_list_page("tok")
 
 
 # ── 메일 본문 정돈 ────────────────────────────────────────────────────────

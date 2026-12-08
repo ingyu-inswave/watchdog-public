@@ -24,6 +24,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import traceback
 
 import issue_file
@@ -193,11 +194,14 @@ def _sha_of_file(path):
 
 def _write(path, data):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)                     # 원자 교체 — 반쯤 쓰인 본문을 열지 않게
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))      # 600. 같은 본문을 함께 받는 둘이 서로의 임시 파일을 안 건드린다
+    try:
+        with open(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)                 # 원자 교체 — 반쯤 쓰인 본문을 열지 않게
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def _set_state(conn, kind, fid, state, *, bump=False):
@@ -261,7 +265,7 @@ def _fetch_bundle(conn, fid, iid, *, now=None):
     return "done"
 
 
-def _fetch_one(conn, kind, fid, iid, sha, *, now=None):
+def _fetch_one(conn, kind, fid, iid, sha, *, now=None, timeout=teamsync.BLOB_TIMEOUT):
     """본문 하나 → `"done"`·`"bad"`(sha 가 다르다·받을 수 없는 응답)·`"stop"`(끊김·거절·다시 받기 표시가 섰다).
     디스크에 이미 같은 sha 의 본문이 있으면 받지 않는다. 리포트에 묶음이 있으면 본문 뒤에 묶음도 받는다
     (`_fetch_bundle`) — 본문은 먼저 쓰여 묶음이 실패해도 산다. 본문만 있고 묶음이 없는 줄은 다음 바퀴가 묶음만 받는다."""
@@ -269,7 +273,7 @@ def _fetch_one(conn, kind, fid, iid, sha, *, now=None):
     path = path_for(iid, fid)
     if sha and _sha_of_file(path) == sha:
         return _finish(conn, kind, fid, iid, now=now)
-    code, body, headers = teamsync.api(conn, "GET", f"{prefix}/{int(fid)}", timeout=teamsync.BLOB_TIMEOUT)
+    code, body, headers = teamsync.api(conn, "GET", f"{prefix}/{int(fid)}", timeout=timeout)
     if code != 200:
         if teamsync.on_http_fail(conn, code, body, headers, now=now) != "http":
             return "stop"
@@ -315,9 +319,9 @@ def fetch_due(conn, *, limit=5, now=None):
     return done
 
 
-def fetch_now(conn, kind, id, *, now=None):  # noqa: A002 — 계약 이름(spec 3.7)
+def fetch_now(conn, kind, id, *, now=None, timeout=teamsync.BLOB_TIMEOUT):  # noqa: A002 — 계약 이름(spec 3.7)
     """화면이 본문을 열 때 — 그 본문을 지금 받는다 → 디스크에 맞는 본문이 있게 됐나. 끊김·거절 동안은 기다리지 않고
-    거짓. 줄이 없으면 메타 행에서 이슈·sha 를 읽어 줄을 세운다."""
+    거짓. 줄이 없으면 메타 행에서 이슈·sha 를 읽어 줄을 세운다. timeout: 서버 답을 기다리는 상한(초)."""
     if kind not in _BLOB:
         return False
     fid = int(id)
@@ -337,4 +341,4 @@ def fetch_now(conn, kind, id, *, now=None):  # noqa: A002 — 계약 이름(spec
         return True
     if not teamsync.can_talk(conn, now):
         return False
-    return _fetch_one(conn, kind, fid, r["issue_id"], sha, now=now) == "done"
+    return _fetch_one(conn, kind, fid, r["issue_id"], sha, now=now, timeout=timeout) == "done"

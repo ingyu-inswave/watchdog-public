@@ -144,7 +144,15 @@ FRAGMENT_SLOTS = ("infra.row",
                   #   "status", "lanes": [{"key", "sec", "status", "ref": 요구 레인 밖, "lock": 머지 락 못 잡음, "neighbor": 이웃 겹침}]}
                   # `gate` 가 있으면 단계 표가 [머지 게이트, gate.name, push] 가 되고, 없으면(플러그인 꺼짐) [머지 게이트, push].
                   # `runs` 는 끝난 회차만 — `ok` None 은 「판정 못 함」(코어는 단계 모름), 도는 중은 `running_since` 만 말한다.
-                  "merge.lane")
+                  "merge.lane",
+                  # 이슈 #20109: 상태 표시줄의 Claude 계정 한도 — fn() -> [{"name": str, "me": bool, "p5": int | None,
+                  # "p7": int | None, "at": epoch 초}]. `me` 는 지금 로그인한 계정, `p5`·`p7` 은 5시간·7일 창을 쓴 비율(모르면
+                  # None), `at` 은 그 값을 받은 때다. **있는 값을 바로 낸다** — 표시줄을 새로 지을 때마다(창이 열려 있으면
+                  # 4~5초마다, 변경 번호가 오르면 그때도) 표시줄의 잠금 안에서 부른다. 여기서 기다리면 모든 창의 표시줄이 멈춘다. 부르는 쪽은
+                  # 간격을 지키지 않는다 — 15분 간격으로 뒤에서 새로 받기, 겹쳐 걸지 않기, 실패 뒤에도 15분 쉬기가 모두 플러그인 몫이다.
+                  # `fragment_results` 를 거치지 않고 `statusbar._acct` 가 직접 부른다. 등록된 함수 하나라도 예외를 내면 칸과 상자가 통째로
+                  # 「못 읽음」이다. 등록이 없거나 빈 목록이면 계정 칸과 상자가 빠진다
+                  "statusbar.accounts")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
 # `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:

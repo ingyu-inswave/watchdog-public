@@ -78,7 +78,7 @@
       });
     }
     Array.prototype.forEach.call(document.querySelectorAll(ACT),function(el){
-      if(el.disabled||!visible(el))return;
+      if(el.disabled||!(visible(el)||el.matches('.topmark')))return;   /* 화면 마킹 토글은 감춰 두었지만(#20110) 이름으로 찾아 켠다 */
       if(el.closest('nav,.drawer,.sw-layer,.sw-sheet,[data-swpage]'))return;
       if(ka.rowOf(el))return;
       add(el,'','이 화면');

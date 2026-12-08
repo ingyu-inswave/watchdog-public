@@ -679,7 +679,7 @@ def test_fold_submit_meeting_an_unseen_warning_keeps_the_edits_and_shows_the_war
     302 하지 않는다(302 면 접이가 처음 값으로 다시 그려져 고친 값이 버려진다). 고친 값을 되싣는 발사 전 확인 화면이 경고를
     보이고, 아무것도 안 뜬다."""
     a, b = held_with_blocker
-    line, fold = nv.render_head_for(conn, a, token="T")
+    line, fold, _out = nv.render_head_for(conn, a, token="T")
     assert "앞 이슈가 끝나야 풀린다" in line and "warnrow" not in line
     fields = _fold_form(fold)
     assert fields["pf_seen"] == "" and fields["quick"] == "1"
@@ -698,7 +698,7 @@ def test_fold_submit_meeting_an_unseen_warning_keeps_the_edits_and_shows_the_war
 def test_fold_confirm_page_resubmit_launches_once_with_the_edits(conn, held_with_blocker, launches):
     """반대 상태 — 확인 화면의 「그래도 띄우기」는 고친 값으로 꼭 한 번 띄우고 머리 줄로 돌아간다."""
     a, _b = held_with_blocker
-    _line, fold = nv.render_head_for(conn, a, token="T")
+    _line, fold, _out = nv.render_head_for(conn, a, token="T")
     _code, page, _loc = issues.handle_session_launch(a, _edited(_fold_form(fold)))
     assert launches == []
     code, body, loc = issues.handle_session_launch(a, _form(**_page_resubmit(page)))
@@ -711,7 +711,7 @@ def test_fold_confirm_page_resubmit_launches_once_with_the_edits(conn, held_with
 def test_fold_submit_that_saw_the_warning_launches_once(conn, held_with_blocker, launches):
     """반대 상태 — 경고를 그린 접이(`look=pf` 로 돌아온 머리 줄, `pf_seen=blocked`)는 확인 화면 없이 꼭 한 번 띄운다."""
     a, _b = held_with_blocker
-    line, fold = nv.render_head_for(conn, a, token="T", look="pf")
+    line, fold, _out = nv.render_head_for(conn, a, token="T", look="pf")
     assert "warnrow" in line
     fields = _fold_form(fold)
     assert fields["pf_seen"] == "blocked"
@@ -742,7 +742,7 @@ def test_stop_fold_meeting_an_unseen_warning_keeps_the_edits_and_does_not_stop(c
         alive.pop(11, None)
         return True, "stopped"
     monkeypatch.setattr(dispatch, "stop_session", stop)
-    _line, fold = nv.render_head_for(conn, a, token="T")
+    _line, fold, _out = nv.render_head_for(conn, a, token="T")
     fields = _fold_form(fold)
     assert fields["stop_first"] == "1"
     code, page, loc = issues.handle_session_launch(a, _edited(fields, pf_seen=""))      # 그 사이 경고가 섰다
@@ -767,7 +767,7 @@ def _stop_fold_confirm(conn, alive, monkeypatch):
         alive.pop(11, None)
         return True, "stopped"
     monkeypatch.setattr(dispatch, "stop_session", stop)
-    _line, fold = nv.render_head_for(conn, a, token="T")
+    _line, fold, _out = nv.render_head_for(conn, a, token="T")
     _code, page, _loc = issues.handle_session_launch(a, _edited(_fold_form(fold), pf_seen=""))
     return a, _page_resubmit(page), stopped
 
@@ -848,13 +848,13 @@ def test_look_pf_after_the_cache_said_reachable_draws_the_warning(conn, probe_st
     monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))      # 임시 DB 에는 등록된 저장소가 없어 띄우기가 잠긴다
     a = tracker.create(conn, "자원 있음", size="M", body="h:1")
     _cache(a, "h:1", OK)
-    line, _fold = nv.render_head_for(conn, a, token="T")
+    line, _fold, _out = nv.render_head_for(conn, a, token="T")
     assert "warnrow" not in line and "확인 중" not in line
     probe_state["res"] = DOWN
     _no_launch(monkeypatch)
     code, _b, loc = issues.handle_session_launch(a, _qform(pf_seen=""))
     assert loc == f"/issues/{a}?look=pf#launch"
-    line, fold = nv.render_head_for(conn, a, token="T", look="pf")
+    line, fold, _out = nv.render_head_for(conn, a, token="T", look="pf")
     assert "아래 경고를 먼저 보이려고 띄우지 않았다" in line
     assert ("본문 자원 1건 확인 중" in line and "fresh=1" in line) or "본문 자원 1건에 지금 닿지 않는다" in line
     probe_state["allow"] = True
@@ -867,10 +867,10 @@ def test_look_pf_skips_the_cache_without_probing_on_the_first_paint(conn, probe_
     """`look=pf` 는 캐시를 건너뛴다 — 상세 첫 그림은 재지 않고(「확인 중」, 조각 주소가 `fresh=1&look=pf`), 조각이 잰다."""
     a = tracker.create(conn, "자원 있음", size="M", body="h:1")
     _cache(a, "h:1", OK)
-    line, _fold = nv.render_head_for(conn, a, token="T", look="pf")
+    line, _fold, _out = nv.render_head_for(conn, a, token="T", look="pf")
     assert "본문 자원 1건 확인 중" in line and f'data-frag="/issues/{a}/todoline?seen=none&amp;fresh=1&amp;look=pf"' in line
     assert probe_state["calls"] == 0
-    line, _fold = nv.render_head_for(conn, a, token="T")                 # 보통 그림은 그대로 캐시를 믿는다
+    line, _fold, _out = nv.render_head_for(conn, a, token="T")                 # 보통 그림은 그대로 캐시를 믿는다
     assert "확인 중" not in line
 
 
@@ -881,7 +881,7 @@ def test_server_measure_is_written_to_the_head_line_cache(conn, probe_state, mon
     probe_state["res"] = DOWN
     _no_launch(monkeypatch)
     issues.handle_session_launch(a, _qform(pf_seen=""))
-    line, _fold = nv.render_head_for(conn, a, token="T")
+    line, _fold, _out = nv.render_head_for(conn, a, token="T")
     assert "본문 자원 1건에 지금 닿지 않는다" in line and "확인 중" not in line
 
 
@@ -890,7 +890,7 @@ def test_cache_unreachable_but_server_reachable_anyway_launches_once(conn, probe
     monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))      # 임시 DB 에는 등록된 저장소가 없어 띄우기가 잠긴다
     a = tracker.create(conn, "자원 있음", size="M", body="h:1")
     _cache(a, "h:1", DOWN)
-    line, _fold = nv.render_head_for(conn, a, token="T")
+    line, _fold, _out = nv.render_head_for(conn, a, token="T")
     assert "그래도 띄우기" in line
     seen = _re.search(r'name="pf_seen" value="([^"]*)"', line).group(1)
     assert seen == "unreach"
@@ -924,5 +924,5 @@ def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypa
     _no_launch(monkeypatch)
     iid = tracker.create(conn, "자리 없음", size="M")
     issues.handle_session_launch(iid, _qform())
-    line, _fold = nv.render_head_for(conn, iid, token="T")
+    line, _fold, _out = nv.render_head_for(conn, iid, token="T")
     assert "띄울 자리가 없다 — 등록된 저장소가 없다. 까닭을 고친 뒤 다시 띄운다" in line

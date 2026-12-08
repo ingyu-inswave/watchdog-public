@@ -613,9 +613,9 @@ def _sub(html):
     return re.search(r'<p class="sub">(.*?)</p>', html).group(1)
 
 
-def test_g5_14_subtitle_segments_break_only_between_segments():
-    """부제가 「claude-」/「home ·」 처럼 하이픈에서 갈렸다. 「 · 」 로 나눈 마디마다
-    한 덩이로 싸서 마디 사이에서만 줄이 바뀌게 한다. 글자(textContent)는 그대로다."""
+def test_g5_14_subtitle_segments_are_wrapped_one_by_one():
+    """부제가 「claude-」/「home ·」 처럼 하이픈에서 갈려 「 · 」 로 나눈 마디마다 한 덩이로 쌌다. 한 줄
+    말줄임(이슈 #2310)이 된 뒤에도 마크업은 그대로다. 글자(textContent)는 감싸기 전과 같다."""
     sub = _sub(ui.page("코드", "<p>x</p>", subtitle="claude-home · worktree-i760-ux-r3 · a<b>.py",
                        chrome=False))
     assert sub == ('<span class="subseg">claude-home ·</span> '
@@ -631,11 +631,13 @@ def test_g5_14_single_segment_subtitle_is_unchanged():
 
 
 def test_g5_14_segment_css_never_widens_the_head():
-    """nowrap 으로 싸면 긴 마디 하나(긴 경로)가 `.sub` 의 min-content 가 되어 폰 머리를
-    넘친다(C2 — fixed 하단 탭이 화면 밖으로). inline-block + max-width:100% 는 마디가
-    칸보다 길 때만 안에서 접히고, min-content 는 종전(가장 긴 낱말)과 같다."""
+    """긴 마디 하나(긴 경로)가 부제의 최소 폭이 되면 폰 머리를 넘친다(C2 — fixed 하단 탭이 화면 밖으로). 부제가
+    한 줄(nowrap)이 된 뒤로는(이슈 #2310) `min-width:0` 과 `overflow:hidden` 이 그것을 막고, 마디는 inline 이라
+    글자 단위로 말줄임한다(inline-block 이면 넘친 마디가 통째로 사라진다). 실제 넘침은 tests/test_pagehead_2310.py 가 잰다."""
     d = _decls(_rule_body(CSS, ".sub>.subseg"))
-    assert d == {"display": "inline-block", "max-width": "100%"}, d
+    assert d == {"display": "inline"}, d
+    head = _decls(_rule_body(CSS, ".top>.sub"))
+    assert (head["min-width"], head["overflow"], head["text-overflow"]) == ("0", "hidden", "ellipsis"), head
 
 
 # ── F1-b 토스트 링크 ────────────────────────────────────────────────────────

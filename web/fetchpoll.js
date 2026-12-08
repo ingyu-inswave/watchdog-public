@@ -4,6 +4,7 @@
      끝났고 응답에 조각 칸이 실려 오면 그 원소 안의 `[data-fs-slot="<칸 이름>"]` 의 innerHTML 을 갈아 끼우고
      `data-since` 를 새 번호로 올린 뒤 `wd:fetch-swapped` 를 쏜다 — 거르기 JS 가 친 값과 고른 줄을 다시 건다.
      읽기가 실패하면(끊김·5xx) 간격을 두 배씩 늘려 `data-err-max` 번까지 다시 읽고, 넘기면 멈춘다(조각을 안 바꾼다).
+     조각을 갈았든 아니든, 멈췄든 더 읽지 않게 되면 `wd:fetch-done`(detail.el)을 쏜다 — 꺼 둔 「지금 받기」를 켜는 신호다.
    - `.fsrel[data-at]` 은 60초마다 상대 시각 글을 다시 적는다(서버를 안 부른다). 낱말은 `ui.ago` 와 같다.
    - 쪽 주소의 `fetched=` 는 한 번 그리고 나면 `history.replaceState` 로 걷어 낸다 — 다시 읽으면 결과 문장이
      사라진다(결정 17).
@@ -36,7 +37,8 @@
     var ms=+el.getAttribute('data-poll-ms')||0,path=el.getAttribute('data-fetchpoll')||'';
     var errMax=+el.getAttribute('data-err-max')||0,errs=0;
     if(!path||!ms)return;
-    function fail(){errs++;if(errs<=errMax)setTimeout(once,ms*Math.pow(2,errs));}
+    function done(){try{document.dispatchEvent(new CustomEvent('wd:fetch-done',{detail:{el:el}}));}catch(e){}}
+    function fail(){errs++;if(errs<=errMax)setTimeout(once,ms*Math.pow(2,errs));else done();}
     function once(){
       var since=el.getAttribute('data-since')||'0';
       fetch(B+path+(path.indexOf('?')<0?'?':'&')+'since='+encodeURIComponent(since),{credentials:'same-origin'})
@@ -45,7 +47,7 @@
           if(!o){fail();return;}
           errs=0;
           if(o.state==='run'){setTimeout(once,ms);return;}
-          swap(el,o);
+          swap(el,o);done();
         },fail);
     }
     setTimeout(once,ms);

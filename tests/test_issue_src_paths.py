@@ -338,7 +338,7 @@ def test_create_event_has_a_feed_label():
 # 16개였다 — `plan.py` 의 진단 탭 중복 병합이 표에 없다(단계 2 구현 세션 실측,
 # 2026-09-16). 그 뒤 배치 두 자리(`nightly.py` 야간·`docs_stale.py` 문서낡음)가
 # 143 으로 옮겨 #742 에서 빠져 14개였고, 관리인 병합(`steward.py`, 이슈 #914)이
-# 더해져 15개, 배치 게이트 빨강(`ci_check.open_push_issue`, 이슈 #991)이 더해져 16개, 팀 큐 제출 수리(`team_queue._repair_issue`, 이슈 #1161)·맡길 거리 묶음 조각(`delegate_model.create_bundle_idea`, 이슈 #1228)이 더해져 18개, 머지 워커 flaky 반복(`merge_worker._raise_flaky_issue`, 이슈 #1322)이 더해져 19개, 위임 처분 「등록만」(`disposition.act`, 이슈 #1963)이 더해져 20개, 위임 처분 표본 대조의 감사 이슈(`disposition.audit_issue`, 이슈 #1963)가 더해져 21개, 이슈 조정자 자가 승인 조각(`disposition.approve`, 이슈 #1963 판 3)이 더해져 22개, 기술지원 시작(`fieldstart._create`, 이슈 #2022)이 더해져 23개다. 여기 수를 고치기 전에 그 경로에 출처를 심었는지부터 봐라.
+# 더해져 15개, 배치 게이트 빨강(`ci_check.open_push_issue`, 이슈 #991)이 더해져 16개, 팀 큐 제출 수리(`team_queue._repair_issue`, 이슈 #1161)·맡길 거리 묶음 조각(`delegate_model.create_bundle_idea`, 이슈 #1228)이 더해져 18개, 머지 워커 flaky 반복(`merge_worker._raise_flaky_issue`, 이슈 #1322)이 더해져 19개, 위임 처분 「등록만」(`disposition.act`, 이슈 #1963)이 더해져 20개, 위임 처분 표본 대조의 감사 이슈(`disposition.audit_issue`, 이슈 #1963)가 더해져 21개, 이슈 조정자 자가 승인 조각(`disposition.approve`, 이슈 #1963 판 3)이 더해져 22개, 기술지원 시작(`fieldstart._create`, 이슈 #2022)이 더해져 23개, 화면 보내기의 담당자에게(`newissue._to_keeper`, 이슈 #20110)가 더해져 24개다. 여기 수를 고치기 전에 그 경로에 출처를 심었는지부터 봐라.
 # 프로젝트 플러그인의 `ci_check.py` 두 자리(배치 CI · 배치 게이트 빨강)는 그 플러그인 `test_esq_issue_src.py` 가
 # 센다(4단계 판 A) — 이 표는 관제소 레인 몫이다.
 _CREATION_SITES = {
@@ -352,6 +352,7 @@ _CREATION_SITES = {
     "meetings.py": 2,      # 회의록 따오기(묶음·낱개)
     "merge_worker.py": 1,  # flaky 테스트 반복 이슈(이슈 #1322) — src=("batch", …) 를 심는다
     "memos.py": 2,         # 메모 따오기(묶음·낱개)
+    "newissue.py": 1,      # 화면 보내기 — 관제소 담당자에게(#20110), src=tracker.SCREEN_SEND_SRC 를 심는다
     "plan.py": 1,          # 진단 탭 중복 병합(표에 없던 16번째)
     "secretary.py": 1,     # 상시 비서 시작(#20111) — 출처는 부른 요청(화면 web · CLI cli:secretary-start)이 심은 그대로
     "steward.py": 1,       # 관리인 병합 — 출처는 act 가 먼저 심는다
@@ -385,4 +386,4 @@ def test_creation_paths_are_all_accounted_for():
         if n:
             found[name] = n
     assert found == _CREATION_SITES
-    assert sum(found.values()) == 25       # 상시 비서 시작(#20111) · 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 27
+    assert sum(found.values()) == 26       # 화면 보내기(#20110) · 상시 비서 시작(#20111) · 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 28

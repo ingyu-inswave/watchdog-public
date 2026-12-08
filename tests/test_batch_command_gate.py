@@ -169,8 +169,9 @@ class GateBannerTest(unittest.TestCase):
                         "handle_run 이 갈래를 못 가른다")
 
     def test_the_two_banners_say_different_things(self):
-        self.assertNotEqual(batch._raced_banner(), batch._gated_banner())
-        self.assertNotIn("먼저 처리했다", batch._gated_banner())
+        job = {"id": 1, "name": "시험 잡"}
+        self.assertNotEqual(batch._raced_banner(job), batch._gated_banner(job))
+        self.assertNotIn("먼저 처리했다", batch._gated_banner(job))
 
 
 if __name__ == "__main__":

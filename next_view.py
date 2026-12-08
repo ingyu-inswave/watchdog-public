@@ -1280,7 +1280,7 @@ def render_line(got, *, token, frag=""):
 
 
 def render_fold(ctx, *, token, row):
-    """「옵션 바꿔 띄우기」 접이(결정 5) — 머리 줄 밖, 줄 바로 다음. 산 세션이 일하는 중이면 없다(띄우면 거절된다)."""
+    """「옵션 바꿔 띄우기」 접이(결정 5) — 머리 줄 밖. 줄 바로 다음이나 ⋯ 안에 선다(`fold_out`). 산 세션이 일하는 중이면 없다(띄우면 거절된다)."""
     if not ctx.get("fold"):
         return ""
     if ctx["branch"] == "coord":
@@ -1292,6 +1292,19 @@ def render_fold(ctx, *, token, row):
     return issues.launch_fold(token, row, ctx["opts"], stop_first=stop,
                               pf_seen=ctx.get("pf_seen") or "", repo=ctx.get("repo"),
                               stop_bits=stop_bits(ctx, rnd, f"{rnd}회차: 아래 칸에 고른 값") if stop else None)
+
+
+def fold_out(ctx):
+    """접이가 「지금 할 일」 바로 아래에 설지(이슈 #2309, 결정 2309.1) — 띄우기가 서는 이슈만 밖이고 나머지는 머리의 ⋯ 안이다. 쉬는 세션
+    (「멈추고 다시 띄우기」)과 승인 뒤 설계 회차는 밖, 조정 이슈·다른 할 일이 머리인 이슈·일하는 세션·등록부를 못 읽은 때는 안, 그 밖은
+    고치는 동작에 누를 수 있는 띄우기가 있나로 가른다. `render_line` 이 `fixes` 를 비우기 전에 부른다."""
+    br = ctx["branch"]
+    if br in ("idle", "design"):
+        return True
+    if br in ("coord", "other", "busy", "regerr"):
+        return False
+    d = ctx.get("diag") or _no_diag(ctx, "")         # 진단이 터져도 남는 띄우기 단추를 따라간다
+    return any(f.kind == "launch" and f.changes for f in d.fixes)
 
 
 def line_frag_path(iid, seen, *, fresh=False, look=""):
@@ -1341,14 +1354,16 @@ def render_line_for(conn, iid, *, token, now=None, seen_override=None, look="", 
 
 
 def render_head_for(conn, iid, *, token, now=None, look="", fresh=False, registry=None, probe=None, repo=None):
-    """상세 쪽이 부른다 — (머리 줄, 「옵션 바꿔 띄우기」 접이). 열람을 적기 전에 계산한다(B5). 없는 이슈면 빈 글 둘.
+    """상세 쪽이 부른다 — (머리 줄, 「옵션 바꿔 띄우기」 접이, 접이가 줄 바로 아래에 설지 `fold_out`). 열람을 적기 전에 계산한다(B5).
+    없는 이슈면 빈 글 둘과 False.
     닿지 않는 자원은 캐시에 있을 때만 그리고, 없으면 「확인 중」으로 두어 조각이 늦게 잰다(결정 28).
-    repo: 쪽이 칩과 시트에 쓰려고 이미 잰 저장소(`issues.repo_facts`)."""
+    repo: 쪽이 설정 줄과 시트에 쓰려고 이미 잰 저장소(`issues.repo_facts`)."""
     got, frag = _prep(conn, iid, now=now, look=look, fresh=fresh, registry=registry, probe=probe, repo=repo)
     if got is None:
-        return "", ""
+        return "", "", False
+    out = fold_out(got["launch"])
     return (render_line(got, token=token, frag=frag),
-            render_fold(got["launch"], token=token, row=got["issue"]))
+            render_fold(got["launch"], token=token, row=got["issue"]), out)
 
 
 def _band_fail_rids(conn, iid, now=None):

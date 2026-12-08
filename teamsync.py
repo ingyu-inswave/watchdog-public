@@ -139,8 +139,16 @@ def backoff_after(tries):
 
 def mark_down(conn, *, retry_after=None, now=None):
     """끊김 표시 — 연속 실패 수를 하나 올리고 `team.backoff` = `retry_after` 또는 `backoff_after(실패 수)`,
-    `team.down_until` = 지금 + 그 값. 미루기(초)를 돌려준다."""
-    tries = int(setting(conn, "team.down_tries") or 0) + 1
+    `team.down_until` = 지금 + 그 값. 미루기(초)를 돌려준다.
+
+    표시가 이미 서 있으면 같은 끊김이다 — 함께 나간 요청(이슈 하나의 그림 여럿)이 저마다 실패해도 수를 올리지 않는다. 서버가 말한
+    기다림(`retry_after`)이 더 길면 기한만 늘린다."""
+    tries, until = int(setting(conn, "team.down_tries") or 0), setting(conn, "team.down_until")
+    if until and until > now_str(now):
+        if not retry_after or plus(now, int(retry_after)) <= until:
+            return int(setting(conn, "team.backoff") or 0)
+    else:
+        tries += 1
     wait = int(retry_after) if retry_after else backoff_after(tries)
     set_setting(conn, "team.down_tries", tries)
     set_setting(conn, "team.backoff", wait)
@@ -325,8 +333,9 @@ class Pending:
 
 @dataclasses.dataclass
 class NotTeam:
-    """서버가 `422 not_team` 으로 팀 이슈로 받지 않았다 — 개인으로 둔다. `message` 는 서버의 까닭."""
+    """서버가 팀 이슈로 받지 않았다(`422 not_team`, `strict` 면 다른 거절도) — 개인으로 둔다. `message` 는 서버의 까닭, `error` 는 그 이름."""
     message: str
+    error: str = "not_team"
 
 
 def _dumps(obj):
@@ -359,17 +368,21 @@ def create_body(conn, fields, project_ids, src, *, op_id):
     return _dumps({"op_id": op_id, "fields": fields, "projects": keys, "src": wire_src(src[0], src[1])})
 
 
-def create_remote(conn, fields, project_ids, src):
+def create_remote(conn, fields, project_ids, src, *, strict=False):
     """팀 이슈를 서버에 먼저 만든다 → `Created`·`Pending`·`NotTeam`. `fields` 는 서버 이슈 칸 사전, `src` 는
     `(kind, detail)`. 2xx 면 `Created`, `422 not_team` 이면 `NotTeam`(로그는 만든 뒤 부르는 쪽이 남긴다), 그 밖은
-    모두 `Pending`(같은 `op_id`·같은 바이트로 다시 보내면 서버가 처음 응답을 돌려준다 — 팀 이슈가 둘 생기지 않는다)."""
+    모두 `Pending`(같은 `op_id`·같은 바이트로 다시 보내면 서버가 처음 응답을 돌려준다 — 팀 이슈가 둘 생기지 않는다).
+    `strict` 면 다시 보내도 같을 거절(`on_http_fail` 의 `"http"` — 올리기가 `held` 로 막을 것)도 `NotTeam` 이다."""
     op = new_op_id(conn)
     body = create_body(conn, fields, project_ids, src, op_id=op)
     r = remote_first(conn, "POST", "/issues", op_id=op, json_bytes=body)
     if r.ok and isinstance(r.body, dict) and isinstance(r.body.get("issue"), dict):
         return Created(r.body["issue"])
-    if r.code == 422 and isinstance(r.body, dict) and r.body.get("error") == "not_team":
-        return NotTeam(str(r.body.get("message") or ""))
+    said = r.body if isinstance(r.body, dict) else {}
+    if r.code == 422 and said.get("error") == "not_team":
+        return NotTeam(str(said.get("message") or ""))
+    if strict and r.reason == "http":
+        return NotTeam(str(said.get("message") or f"HTTP {r.code}"), str(said.get("error") or ""))
     return Pending(op, body.decode("utf-8"))
 
 
@@ -399,6 +412,18 @@ def freeze(conn, entity, row_id, got):
         return
     conn.execute("UPDATE sync_outbox SET op_id=?, body=? WHERE entity=? AND row_id=? AND state='pending' AND op_id=''",
                  (got[0], got[1], entity, row_id))
+
+
+def hold_refused(conn, entity, row_id, r):
+    """서버 먼저의 거절이 다시 보내도 같을 것(`"http"`)이면 임시 행의 보낼 칸 줄을 곧바로 막는다 — 보내기(`teampush.send_row`)가 다음
+    바퀴에 같은 답을 받고 할 일을 앞당긴다. 부른 쪽이 그 자리에서 「저절로 간다」와 「안 간다」를 가를 수 있다(이슈 #20110)."""
+    if r.reason != "http":
+        return
+    line = conn.execute("SELECT * FROM sync_outbox WHERE entity=? AND row_id=? AND op_id=? AND state='pending'",
+                        (entity, row_id, r.op_id)).fetchone()
+    if line is not None:
+        import teampush  # 함수 안 — teampush 가 이 모듈을 맨 위에서 싣는다
+        teampush.hold_answer(conn, line, [line["id"]], r.code, r.body)
 
 
 def _apply_ctx(conn):
@@ -963,8 +988,8 @@ LEAVE_RESET_KEYS = ("team.cursor", "team.head", "team.caught_up", "team.orphans"
                     "team.pull_fail")
 
 
-def _set_many(conn, pairs, clear=()):
-    """설정 여럿을 한 커밋으로 적고(`pairs`) 지운다(`clear`)."""
+def _set_many(conn, pairs, clear=(), prefix=""):
+    """설정 여럿을 한 커밋으로 적고(`pairs`) 지운다(`clear`, 그리고 `prefix` 로 시작하는 것 모두)."""
     now = now_str()
     with conn:
         for key, value in pairs:
@@ -973,6 +998,8 @@ def _set_many(conn, pairs, clear=()):
                          (key, str(value), now))
         if clear:
             conn.execute(f"DELETE FROM setting WHERE key IN ({', '.join('?' for _ in clear)})", tuple(clear))
+        if prefix:
+            conn.execute("DELETE FROM setting WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
 
 
 def _me_ranges(body):
@@ -1010,7 +1037,7 @@ def join(conn):
 
     통과하면 따로 커밋되는 세 단계 — ① `teamschema.ensure_tables`(`executescript`) ② `install`(`BEGIN IMMEDIATE`,
     떠난 콘솔의 읽기 전용 트리거도 갈아 끼운다) ③ 설정 한 커밋(`team.login`·`team.pc`(처음만 8자 임의 글)·
-    `team.ranges`·`team.state='ok'`, 첫 합류면 `team.epoch`·`team.cursor=0`). 합류 판정(`team.ranges`)이 마지막에 서므로
+    `team.ranges`·`team.state='ok'`, 첫 합류면 `team.epoch`·`team.cursor=0` 이고 앞 팀의 설정 사본 `team.srv.*` 를 지운다). 합류 판정(`team.ranges`)이 마지막에 서므로
     ①·② 뒤에 꺼져도 합류 안 한 콘솔로 남고(트리거는 서버 번호대에 로컬 행이 없어 아무것도 하지 않는다) 다시 치면
     처음부터 한다. 그 뒤 첫 받기는 `teampull.pull_once` 를 지난다 — 첫 합류면 `team.caught_up` 이 비어 옛 이력의 알림·
     재개 없이 조용히 따라잡는다. 콘솔의 `team-sync` 스레드와 함께 받아도 된다(커서는 `MAX` 로만 오른다)."""
@@ -1046,7 +1073,7 @@ def join(conn):
         clear += [k for k in LEAVE_RESET_KEYS if k != "team.cursor"]   # 커서를 0 으로 돌리면 첫 따라잡기부터다
     elif not epoch(conn):
         pairs.append(("team.epoch", ep))
-    _set_many(conn, pairs, clear)
+    _set_many(conn, pairs, clear, prefix="" if rejoin else "team.srv.")      # 커서를 0 으로 돌려 이 팀의 설정은 첫 받기가 다시 준다
     notes = []
     n = 0
     if rejoin:

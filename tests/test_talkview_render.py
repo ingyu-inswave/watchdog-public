@@ -871,7 +871,8 @@ def test_more_menu_has_three_groups_in_order(monkeypatch):
     assert page[end:].startswith('</header><div class="tk-menu" id="tk-menu" role="menu"')
     m = _menu(page)
     assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "tl-open", "find", "sheet", "viewset", "kill"]
-    assert m.count("<hr ") == 2 and m.index('class="tk-mg2"') < m.index('class="tk-mg3"')
+    # 넓은 창은 둘째 묶음을 숨기고 그 끝의 「화면 보내기」만 세운다 — 제 가름줄을 따로 든다(#20110)
+    assert m.count("<hr ") == 3 and m.index('class="tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
     for ic in ("push_pin", "memory", "play_circle", "info", "forum", "find_in_page", "swap_horiz", "tune", "stop_circle"):
         assert f">{ic}<" in m, ic
     assert '<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="false" data-act="pin">' in m
@@ -976,7 +977,7 @@ def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(mo
     for tile in ("사진", "카메라", "파일", "받는 세션", "글자 크기", "이슈 정보"):
         assert f"<span>{tile}</span>" in drawer
     cam = ui.icon("photo_camera")
-    assert page.count(cam) == 1 and cam in drawer        # 글 칸 안·옆 카메라 아이콘은 없다(사용자가 버렸다)
+    assert form.count(cam) == drawer.count(cam) == 2     # 카메라·화면 보내기(#20110) 칸 — 글 칸 안·옆 카메라 아이콘은 없다(사용자가 버렸다)
     # 클립 칸(`name="img"`)은 지금 길 그대로 — 서랍 파일이 그 앞에 서지 않는다(`querySelector('input[type=file]')`)
     assert form.index('name="img"') < form.index('<div class="tk-drawer"')
 

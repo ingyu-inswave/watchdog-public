@@ -685,7 +685,8 @@ def _file_page(spec, ref, sha, snap, path, q, title, inner, data=None, action="b
                              + blob_head(spec, ref, sha, path, size, nlines, q,
                                         current=action if current is None else current,
                                         wtv=wtv, chip=False, is_new=is_new, kind=kind, rng=rng) + inner,
-                             active="/code", subtitle=f'{spec["label"]} · {ref} · {path.rsplit("/", 1)[-1]}'))
+                             active="/code", subtitle=f'{spec["label"]} · {ref} · {path.rsplit("/", 1)[-1]}',
+                             more=FILE_MORE))
 
 
 # 파일 git 네 화면(기록·blame·문자열 기록·diff)의 본문 꼴(#747 — #717 판 3). 큰 제목과 카드 제목은
@@ -2612,6 +2613,18 @@ def _crumbs(spec, ref, path, leaf=False):
     return "".join(out)
 
 
+# 파일 화면(파일·하위 화면·지운 파일)이 머리 「더 보기」 단추에 주는 이름(`ui.page(more=…)`, 이슈 #2310).
+FILE_MORE = "파일 동작"
+# 폰은 파일 동작을 본문에서 감추고 판으로 연다 — 스크립트가 없으면 판이 안 열리므로 본문에 되살리고 단추를 걷는다.
+_FILEHEAD_NOSCRIPT = ('<noscript><style>@media (max-width:1179px) and (pointer:coarse){'
+                      'body:not(.nochrome,.slot) .filehead .agrp{display:inline-flex}.top>.topmore{display:none}}</style></noscript>')
+
+
+def _size_text(size, nlines):
+    """「26,328 B · 334줄」 — 줄 수가 없는 파일(이미지·이진)은 크기만, 크기를 모르면 빈 글."""
+    return "" if size is None else f"{size:,} B" + (f" · {nlines:,}줄" if nlines else "")
+
+
 def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, chip=True,
               is_new=False, wt_err="", kind=None, rng=None):
     """파일 머리 — 경로 · 크기 한 줄과 링크 줄.
@@ -2621,6 +2634,9 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     GitHub 의 Preview/Code/Blame). 가운데는 이 파일의 다른 화면(기록 · 문자열 기록 · 직전
     diff — 네 화면의 큰 제목·카드 제목이 이 이름과 같다, #747), 오른쪽은 파일 도구(원문 · 이 폴더 검색 · 편집 — 편집은 링크가 있는 ref 만).
     무리 안에 `·` 는 없다 — 무리 사이 틈이 가른다.
+    폰은 경로와 보기 토글이 한 줄이고, 두 무리(`data-more-i`)는 감춘 채 머리 「더 보기」 판의 줄이 된다(이슈 #2310 판단 3·12) —
+    그래서 무리의 자식은 링크나 폼 하나씩이다. 쪽 제목이 파일 이름인 화면(파일 보기)은 카드에 `titled` 가 붙어 폰에서 경로 끝
+    마디를 감춘다.
 
     `current` 는 지금 보는 칸이다. 파일 보기는 `code`(md 렌더는 `render`), 하위 화면은
     제 동작 이름(`log`·`blame`·`pick`·`diff`). 그 칸에 `aria-current` 를 단다(보기
@@ -2661,7 +2677,7 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     blob = url(key, ref, "blob", path)
     wt_meta, wt_unc = "", wtv is not None and path in wtv.unc
     if wt_err:
-        wt_meta = f' · <span class="meta">작업 트리 조회 실패 — 커밋본: {ui.esc(wt_err)}</span>'
+        wt_meta = f'<span class="meta">작업 트리 조회 실패 — 커밋본: {ui.esc(wt_err)}</span>'
     elif wtv is not None:
         mode = f'작업 트리{" · 미커밋" if wt_unc else ""}'
         commit_link = ("" if is_new else
@@ -2683,7 +2699,7 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
                 # "커밋본으로 물러났다" 는 거짓이다. 모드 표시는 살리고 자동 갱신
                 # chip(`.wtstate`)만 빼며, 지문을 못 재서 자동 갱신이 안 된다는
                 # **정확한** 사실만 한 줄 더한다.
-                wt_meta = (f' · {mode}{tail} · <span class="meta">작업 트리 지문 조회 실패 — '
+                wt_meta = (f'{mode}{tail} · <span class="meta">작업 트리 지문 조회 실패 — '
                            f'자동 갱신 안 됨: {ui.esc(str(e) or e.__class__.__name__)}</span>')
             else:
                 # `data-wtunc`(P32, 이슈 #746 Task 7) — wt.js 가 스왑마다 이 값을 살펴
@@ -2691,14 +2707,14 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
                 # 이면 못 믿는다(P1b 와 같은 판정, 서버는 이미 그때 data-annot 을
                 # 뺀다 — 이 속성은 그 판정을 **클라이언트가 다시 읽을 자리**다).
                 wtunc_attr = ' data-wtunc="1"' if wt_unc else ""
-                wt_meta = (f' · <span class="wtstate" data-wtfp="{ui.addr(ui.esc(url(key, ref, "blob", path, wtfp="f")))}"'
+                wt_meta = (f'<span class="wtstate" data-wtfp="{ui.addr(ui.esc(url(key, ref, "blob", path, wtfp="f")))}"'
                            f' data-wttfp="{ui.addr(ui.esc(url(key, ref, "blob", path, wtfp="t")))}"'
                            f' data-wtfp0="{ui.esc(fp0)}" data-wttfp0="{ui.esc(tfp0)}"{wtunc_attr}>'
                            f'{mode} · <span class="wtago">방금</span> 갱신{tail}</span>')
         else:
-            wt_meta = f' · {mode}{tail}'
+            wt_meta = f'{mode}{tail}'
     elif _first(q, "wt") == "0" and _wt_of(spec, ref, {}) is not None:
-        wt_meta = f' · <a href="{ui.addr(ui.esc(url(key, ref, "blob", path)))}">작업 트리 보기</a>'
+        wt_meta = f'<a href="{ui.addr(ui.esc(url(key, ref, "blob", path)))}">작업 트리 보기</a>'
     view = ([(blob, "렌더", "render"), (url(key, ref, "blob", path, v="src"), "코드", "code")]
             if _ext(path) == "md" else [(blob, "코드", "code")])
     if not is_new:
@@ -2744,18 +2760,26 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
         if rv:
             right += rv + _RV_TOOL_STYLE
     # 크기 글은 한 덩이(`.nw`, #760 G4-15) — 한국어 줄바꿈 규칙이 숫자와 「줄」 사이를 끊었다.
-    size_txt = ("이 시점엔 없음" if size is None
-                else f'<span class="nw">{size:,} B{f" · {nlines:,}줄" if nlines else ""}</span>')
+    plain = _size_text(size, nlines) or "이 시점엔 없음"
+    size_txt = plain if size is None else f'<span class="nw">{plain}</span>'
     # 보기 토글은 글자 파일만 — 이미지·이진은 칸이 하나(「코드」)뿐인 토글이 되어 그림을 코드라
     # 부른다(G4-13). 무리째 빼도 `.acts` 는 flex 라 나머지 두 무리가 그대로 선다.
     seg_grp = f'<span class="seg" role="group" aria-label="보기">{seg}</span>' if textual else ""
+    # 폰(`web/shell.css` `.filehead`)은 경로와 보기 토글 한 줄이고 나머지 동작은 머리 「더 보기」 판이 이 DOM 을 복제해 누른다
+    # (`.acts` 가 판의 출처). 브랜치·sha·크기는 판의 꼬리에 서고, `.meta` 줄에서는 작업 트리 상태(`.fwt`)만 폰에 남는다.
+    titled = " titled" if current in ("code", "render") else ""
+    meta = (f'<span class="fbase">{ui.pill("idle", ref)} <span title="{ui.esc(sha)}">{ui.esc(sha[:10])}</span>'
+            f' · {size_txt}{" · " if wt_meta else ""}</span>'
+            + (f'<span class="fwt">{wt_meta}</span>' if wt_meta else ""))
     return (_gone_bar(ref, q, wtv)
-            + f'<div class="card"><div class="crumbs">{_crumbs(spec, ref, path)}</div>'
-            f'<p class="meta">{ui.pill("idle", ref)} <span title="{ui.esc(sha)}">{ui.esc(sha[:10])}</span>'
-            f' · {size_txt}{wt_meta}</p>'
-            f'<div class="acts">{seg_grp}'
-            f'<span class="agrp" role="group" aria-label="이 파일의 다른 화면">{mid}</span>'
-            f'<span class="agrp tools" role="group" aria-label="파일 도구">{right}</span></div></div>')
+            + f'<div class="card filehead{titled}"><div class="crumbs"><bdi dir="ltr">{_crumbs(spec, ref, path)}</bdi></div>'
+            f'<p class="meta">{meta}</p>'
+            f'<div class="acts" data-more-src="file">{seg_grp}'
+            f'<b hidden data-more-t>{ui.esc(posixpath.basename(path))}</b>'
+            f'<span hidden data-more-m>{ui.esc(ref)} {ui.esc(sha[:10])} · {plain}</span>'
+            f'<span class="agrp" role="group" aria-label="이 파일의 다른 화면" data-more-i>{mid}</span>'
+            f'<span class="agrp tools" role="group" aria-label="파일 도구" data-more-i>{right}</span></div></div>'
+            + _FILEHEAD_NOSCRIPT)
 
 
 def _gone_bar(ref, q, wtv):
@@ -3198,7 +3222,8 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 원문 모드는 일반 코드 갈래와 같은 꼴(찾기 칸·`?f=`·`#L<n>`·BLOB_JS)이고
         # 렌더가 접이로 내려간다. 되돌아가는 손잡이(「렌더」)는 같은 자리에 선다.
         lines, mode = code_lines(path, text)
-        rendered = f'<div class="card">{mdrender.md_html(text)}</div>'
+        # 읽는 글이라 폭을 묶는다(`.mdread`, 이슈 #2310 판단 13) — 코드·표·미리보기는 폭 전부다.
+        rendered = f'<div class="card mdread">{mdrender.md_html(text)}</div>'
         if md_src:
             find = _first(q, "f").strip()[:codecache.Q_MAX]
             src_lines = _src_lines(text)
@@ -3216,7 +3241,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
             if wtv is not None:
                 # md 렌더 모드(기본 화면)는 이 카드가 **본문 전체**다 — wt.js(Task 7)
                 # 가 이 카드를 통째로 간다(브리프 Step 4 — `wtcode wtmd`).
-                rendered = f'<div class="card wtcode wtmd">{mdrender.md_html(text)}</div>'
+                rendered = f'<div class="card wtcode wtmd mdread">{mdrender.md_html(text)}</div>'
             # 이 화면엔 BLOB_JS 조차 없다(위 주석 "스크립트 없음") — 그래도 작업
             # 트리 모드면 wt.js 한 줄은 필요하다(본문 끝에 붙인다, 브리프 Step 3).
             body += rendered + _fold("mdraw", "원문", _code_block(lines, mode)) + wt_js_tag
@@ -3341,8 +3366,9 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         else:
             body += (f'<div class="card">{ui.alert("잘림", _what, "")}'
                      f'<p class="meta"><a href="{ui.addr(ui.esc(url(key, ref, "raw", path)))}">raw 로 전체</a></p></div>')
+    # 크기와 줄 수는 부제에도 선다(이슈 #2310 판단 12) — 폰은 카드의 `.fbase` 를 감춘다.
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
-                             subtitle=f'{spec["label"]} · {ref}'))
+                             subtitle=f'{spec["label"]} · {ref} · {_size_text(size, nlines)}', more=FILE_MORE))
 
 
 def render_raw(spec, ref, sha, snap, path, q=None, wtv=None):
@@ -3898,7 +3924,8 @@ def render_landing(q):
     qv = _first(q, "q")[:200]
     repos = [(key, dict(spec, key=key)) for key, spec in config.MERGE_REPOS.items()]
     cards = [_landing_card(spec, fetched_no=fetched.get(key)) for key, spec in repos]
-    body = (_landing_find(qv) + _landing_empty(repos)
+    running = any(fetchstate.state(key)["state"] == "run" for key, _spec in repos)
+    body = (_landing_find(qv, running=running) + _landing_empty(repos)
             + f'<div class="cardgrid wide" id="lgrid" data-lgrid aria-live="polite">{"".join(cards)}</div>'
             f'<p class="meta" id="lkeys">거르기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
             f'칸 밖에서: f · / 거르기 칸</p>')
@@ -3906,8 +3933,10 @@ def render_landing(q):
             f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}" '
             f'data-heldcounts="{ui.esc(HELD_COUNTS_PATH)}" data-lcount-fail="{ui.esc(HELD_COUNT_FAIL)}">{body}</div>'
             + _LANDING_STYLE + _landing_remote_style()
+            + (_LANDING_PHONE if ui.chrome_on() and not ui.slot_on() else "")   # 패널·칸엔 시트가 없어 행 안 단추를 남긴다
             + f'<script>{ui.FETCHPOLL_JS}</script>'
-            + f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>')
+            + f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>'
+            + f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script><script>{ui.CODELAND_JS}</script>')
     # 저장소 카드는 넓은 칸 격자에 나란히(#1078) — 안의 브랜치 행이 키 층의 항목이라 .tilegrid 가 아니다.
     sub = f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다"
     # 보이는 찾기 칸(`data-wd-find`)이 서는 화면 — 머리 검색 단추의 `/` 표식을 뗀다(이슈 #1619, #1611 결정 31).
@@ -3931,19 +3960,22 @@ def _landing_remote_style():
     return codepick._STYLE_REMOTE
 
 
-def _landing_find(q):
+def _landing_find(q, *, running=False):
     """카드 위 칸 하나(결정 58) — GET `/code`, `name=ref`, 숨은 `go=1`·`pick`. 칸은 공용 거르기 칸(`ui.filter_box`, 이슈
     #20007 판 3 결정 이력 6)이라 보이는 「찾기」 레이블과 「열기」 단추가 없다 — Enter(`enterkeyhint=go`)가 같은 일이고 빈 칸
     Enter 도 폼을 보낸다(web/codefind.js). `/` 는 `data-wd-find`(keys.js `focusSearch`), `f` 는 `data-wd-filter` 로 이 칸에
-    온다. 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js) 몫이다. 자동 포커스하지 않는다."""
+    온다. 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js) 몫이다. 자동 포커스하지 않는다.
+    폼 곁의 「지금 받기」(등록 저장소 모두)는 폰에서만 보인다(이슈 #2310) — `running`(한 저장소라도 받는 중)이면 꺼진 채 그리고
+    받기가 끝나면 web/codefind.js 가 켠다."""
+    import codepick                 # 순환 회피
     first = next(iter(config.MERGE_REPOS.values()), None) or {}
     tip = f'비우고 Enter 면 {first.get("label", "")} 의 {first.get("base", "")}'
     attrs = (f'data-delay="{remotebranch.FIND_DELAY_MS}" aria-controls="lgrid" aria-describedby="lkeys" '
              f'title="{ui.esc(tip)}"')
     return (f'<div class="card lfindcard"><form method="get" action="{ui.base()}/code" class="lfind" data-lform>'
             + ui.filter_box("브랜치·파일·커밋", "브랜치", q=q, keys=("f", "/"), name="ref", attrs=attrs)
-            + '<input type="hidden" name="go" value="1"><input type="hidden" name="pick" value="" data-lpick>'
-            '</form></div>')
+            + '<input type="hidden" name="go" value="1"><input type="hidden" name="pick" value="" data-lpick></form>'
+            + codepick._fetch_form("", running=running, back="/code", cls="lfetch lfall", back_attr=" data-lback") + '</div>')
 
 
 def _landing_empty(repos):
@@ -3969,7 +4001,7 @@ def _landing_mates(spec, rm, view):
     if not rm.mates:
         return ""
     lead = _lead(spec["label"])
-    rows = [codepick._remote_row(rm, r, view, back="/code", new_tab=True, lead=lead) for r in rm.mates]
+    rows = [codepick._remote_row(rm, r, view, back="/code", new_tab=True, lead=lead, sheet=True) for r in rm.mates]
     running = fetchstate.state(rm.key)["state"] == "run"
     state = (f'<div class="pkstate lstate">{fetchstate.status_html(rm.key, notes=True)}<span class="grow"></span>'
              f'{codepick._fetch_form(rm.key, running=running, back="/code", cls="lfetch", back_attr=" data-lback")}'
@@ -4158,7 +4190,8 @@ def held_counts_json(q=None):
 
 def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
     """로컬·원격 브랜치 줄(`remotebranch.RefRow`) — 목적지는 **변경 파일 목록**(IDE 형 진입점), 기준 줄만 파일 트리이고
-    곁 링크 「변경 보기」가 변경 화면이다(결정 25). 워크트리가 잡은 브랜치는 `/live` 목록과 같은 셈(「이 판 N개 ·
+    곁 링크 「변경 보기」가 변경 화면이다(결정 25). 폰에서는 기준 줄을 누르면 판(`data-lsheet`, 이슈 #2310)이라 판의 줄이 될 숨은
+    링크 「파일 트리」를 둔다. 워크트리가 잡은 브랜치는 `/live` 목록과 같은 셈(「이 판 N개 ·
     미커밋 M개」)을 덧달 빈 칸(`data-lcount` = 워크트리 realpath)을 둔다 — 첫 화면 뒤 `/code/held-counts` 가
     채운다(이슈 #20060 판 4). 거르기 칸은 이름 하나(로컬 줄 — 결정 20), `more` 는 안 칠 때 숨는 줄(결정 46 — 펼침
     5 + 접이 15 밖). `now` 는 시각 글의 「지금」이다(줄 기억과 같은 값을 쓴다)."""
@@ -4167,16 +4200,19 @@ def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
                  for p in wt_paths)
     counts = "".join(f'<span data-lcount="{ui.esc(os.path.realpath(p))}"></span>' for p in wt_paths)
     attrs = f' data-ref="{ui.esc(name)}" data-repo="{ui.esc(key)}" data-f="{_ff(name)}"'
+    head = f'{lead}<code>{ui.esc(r.sha[:10])}</code> · {ui.esc(r.subject)}'
+    if not more:                    # 폰 한 줄 꼬리에서 이 마디만 준다 — 2천 개 넘는 숨은 줄에는 요소를 더하지 않는다
+        head = f'<span class="lcut">{head}</span>'
     inner = (f'<div class="row-name"><span data-fi="0">{ui.esc(name)}</span>{wt}</div>'
-             f'<div class="row-detail">{lead}<code>{ui.esc(r.sha[:10])}</code> · {ui.esc(r.subject)} · '
-             f'{ui.ts(r.at, now=now)}{counts}</div>')
+             f'<div class="row-detail">{head} · {ui.ts(r.at, now=now)}{counts}</div>')
     chg = url(key, name, "changes")
     if base:
         tree = url(key, name, "tree")
-        return (f'<div class="row lbase"{attrs} data-href="{ui.esc(ui.url(tree))}">'
+        return (f'<div class="row lbase"{attrs} data-href="{ui.esc(ui.url(tree))}" data-lsheet="{ui.esc(key)}:{ui.esc(name)}">'
                 f'<a class="row-main" href="{ui.addr(ui.esc(tree))}" title="파일 트리로 간다">{inner}</a>'
+                f'<a hidden href="{ui.addr(ui.esc(tree))}">{ui.icon("account_tree")}파일 트리</a>'
                 f'<a class="pkside" href="{ui.addr(ui.esc(chg))}" title="변경 화면 — 미커밋 카드와 갈라진 뒤 비교">'
-                f'변경 보기</a></div>')
+                f'{ui.icon("difference")}변경 보기</a></div>')
     return (f'<a class="row" href="{ui.addr(ui.esc(chg))}"{attrs}{" data-more hidden" if more else ""}>'
             f'<div class="row-main">{inner}</div></a>')
 
@@ -4206,7 +4242,43 @@ _LANDING_STYLE = ('<style>'
                   '.lempty p{margin:0 0 8px}.lempty form{margin:0}.lempty>.fbox-zero{padding:0 0 4px}'
                   '[data-lempty][hidden],[data-lbody][hidden],[data-lhit][hidden],[data-lnone][hidden],'
                   '[data-lwait][hidden],[data-lshort][hidden],[data-lfiles][hidden]{display:none!important}'
+                  # 폰에만 서는 것(이슈 #2310) — 거르기 칸 옆 「지금 받기」, 판에 옮겨 갈 줄 아이콘
+                  '.lfall{display:none}[data-lsheet]>:not(.row-main) .msr{display:none}'
                   '</style>')
+# 폰 꼴(이슈 #2310 판단 11·20) — 브랜치 한 건은 두 줄이고 행 안에 단추가 없다. 팀원·기준 행의 동작은 행을 누르면 여는 판으로 간다
+# (web/codeland.js). `/o` 와 같이 쓰는 원격 줄 꼴(`codepick._STYLE_REMOTE`)을 덮으므로 그 뒤에 싣고 `[data-land]` 안에만 건다.
+# 행이 2천 개가 넘어 앞 아이콘은 요소 대신 `::before` 로 그린다(글꼴 값은 셸의 접이 표식과 같다).
+_LANDING_PHONE = ('<style>@media (max-width:1179px) and (pointer:coarse){'
+                  '[data-land] .lfindcard{display:flex;align-items:center;gap:8px}'
+                  '[data-land] .lfind{flex:1;min-width:0}'
+                  '[data-land] .lfetch{display:none}'
+                  '[data-land] .lfall{display:block;flex:none;margin:0}'
+                  '[data-land] .lfall .btn{min-height:44px;font-size:14px;font-weight:600;white-space:nowrap}'
+                  '[data-land] [data-lsheet]>:not(.row-main){display:none}'
+                  # 가름줄은 아이콘 자리를 비우고 글 자리부터 긋는다
+                  '[data-land] .row[data-ref]{flex-wrap:nowrap;gap:12px;box-sizing:border-box;min-height:64px;'
+                  'border-image:linear-gradient(to right,transparent 44px,var(--border) 44px) 1}'
+                  '[data-land] .row[data-ref]::before{content:"call_split";flex:none;color:var(--muted);'
+                  "font-family:'Material Symbols Rounded';font-weight:400;font-size:20px;line-height:1;"
+                  "font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}"
+                  '[data-land] .row[data-ref]>.row-main{flex:1 1 0;min-width:0}'
+                  '[data-land] [data-ref] .row-name{display:flex;align-items:center;gap:8px;font-size:14px;line-height:22px}'
+                  '[data-land] [data-ref] .row-name>*{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+                  '[data-land] [data-ref] .row-name>.pill{flex-shrink:.3;max-width:50%;line-height:18px}'
+                  # 이름이 앞, 알약은 줄 오른쪽 끝 — 원격 줄은 알약이 이름보다 먼저 적혀 있다
+                  '[data-land] [data-ref] .row-name>[data-fi]{order:-1;margin-right:auto}'
+                  '[data-land] [data-ref] .row-detail{display:block;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+                  # 로컬 줄은 판이 없어 잘린 글을 볼 자리가 없다 — 커밋 제목만 줄고 시각과 「이 판 N개 · 미커밋 M개」는 남는다
+                  '[data-land] [data-ref] .row-detail:has(>.lcut){display:flex;white-space:pre}'
+                  '[data-land] [data-ref] .row-detail>.lcut{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}'
+                  '[data-land] [data-ref] .row-detail:has(>.lcut)>:not(.lcut){flex:none}'
+                  '[data-land] .pksplit .fix,[data-land] .pksplit .ell{display:inline;white-space:nowrap}'
+                  '[data-land] .seenc.never{color:var(--warn)}'
+                  '[data-land] .fsres{margin:0 12px 8px}'
+                  # 거르는 동안 행에 서는 저장소 이름과 칠한 글자는 그 행의 판에서도 같은 꼴이다
+                  'body:has([data-typing]) .sheet .lrepo{display:inline}'
+                  'body:has([data-typing]) .sheet mark{background:var(--mark-bg);color:var(--text);border-radius:2px;padding:0}'
+                  '}</style>')
 
 
 # ── 파일 찾기(결정 27·82) ─────────────────────────────────────────────────
@@ -4585,7 +4657,7 @@ def _wt_gone(spec, ref, sha, snap, path, q, wtv, why, moved_to=None):
             + blob_head(spec, ref, sha, path, None, 0, q, wtv=wtv, chip=False, is_new=is_new)
             + f'<div class="card">{ui.alert(title, why)}{meta}</div>')
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
-                             subtitle=f'{spec["label"]} · {ref}'))
+                             subtitle=f'{spec["label"]} · {ref}', more=FILE_MORE))
 
 
 def _diff_marks(text):

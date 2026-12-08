@@ -10,6 +10,7 @@ import threading
 import time
 
 import commits
+import screensend
 import sessionchat
 import timeline
 import tracker
@@ -326,10 +327,11 @@ _CHAT_LOG_TAILS = "|".join(("socket", "resume", "held", r"queued #\d+")
 _CHAT_LOG_RE = re.compile(rf"^\[대화\] .*\((c[0-9a-f]{{8}}), ({_CHAT_LOG_TAILS})\)$")
 _MERGE_WAIT_RE = re.compile(r"^\[머지 대기\] 큐 (\d+) ")
 _REMAINDER_HEAD = "[잔여 본문]"
-_MARK_HEAD = "[화면 마킹]"
 WHO_FORWARD = "이슈 기록에 남긴 글"
 WHO_FORWARD_FILE = "첨부 카드에 올린 파일"
 WHO_MARK = "화면 마킹"
+WHO_SCREEN = "화면 보내기"
+_HEADS = ((sessionchat.MARK_HEAD, WHO_MARK), (screensend.HEAD, WHO_SCREEN))      # 글머리 → 말풍선 머리
 
 
 def _result():
@@ -453,7 +455,7 @@ PAIRS = (
 def pair(ctx):
     """`PAIRS` 를 차례로 돌린 합 → `{"drop_logs", "drop_dec", "who", "seam_text", "log_mid"}`. 지울 것은 합집합,
     `who`·`seam_text`·`log_mid` 는 앞 짝이 이긴다. `log_mid`(로그 id → 글 mid)에 든 로그는 그 mid 의 말풍선이 그려졌을 때만
-    지운다(`build`). 화면 마킹 글(`[화면 마킹]` 로 시작)은 짝이 아니라 말풍선 머리만 「화면 마킹」(짝이 단 머리가 이긴다).
+    지운다(`build`). 화면 마킹·화면 보내기 글(`_HEADS` 의 글머리로 시작)은 짝이 아니라 말풍선 머리만 그 이름이다(짝이 단 머리가 이긴다).
 
     `ctx` 열쇠(없으면 빈 값): `logs`(로그 행, 오래된 순)·`events`(`timeline.events` 사건)·`chats`(이 이슈 글 행, 오래된
     순)·`threads`(실)·`leases`(인계 잠금 행)·`decisions`(`tracker.decisions` 행)·`field`(기록을 세션에 넘기는
@@ -467,8 +469,9 @@ def pair(ctx):
             for key, val in got[k].items():
                 out[k].setdefault(key, val)
     for c in ctx.get("chats", ()):
-        if (c.get("text") or "").startswith(_MARK_HEAD):
-            out["who"].setdefault(c["mid"], WHO_MARK)
+        for head, who in _HEADS:
+            if (c.get("text") or "").startswith(head):
+                out["who"].setdefault(c["mid"], who)
     return out
 
 

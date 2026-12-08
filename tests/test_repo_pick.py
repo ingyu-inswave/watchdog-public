@@ -16,6 +16,7 @@ import icon_scan
 import repo_pick
 import repo_state
 import repos
+import screensend
 import sessguard
 import team_fixture
 import teamsync
@@ -272,6 +273,42 @@ def test_출처_셋(w):
     assert [repo_pick.origin_text(s) for s in sts] == [
         "이 이슈에서 고른 값이다.", "고른 적이 없어 프로젝트 기본 관제소에서 뜬다.", "고른 적이 없어 전체 기본 Alpha 에서 뜬다.",
         "등록되지 않은 저장소(ghost)로 정해져 있다."]
+
+
+def sent(conn, project=True, src=tracker.SCREEN_SEND_SRC):
+    """화면 보내기로 온 이슈(이슈 #20110) — 팀 프로젝트 「관제소」에 묶이고 저장소 태그가 없다."""
+    iid = tracker.create(conn, "목록이 안 보인다", size="S", src=src)
+    if project:
+        if not tracker.project_get(conn, screensend.PROJECT):
+            tracker.project_create(conn, screensend.PROJECT, "관제소")
+        assert tracker.set_issue_projects(conn, iid, [tracker.project_get(conn, screensend.PROJECT)["id"]])
+    return iid
+
+
+def test_화면_요청은_관제소_저장소에서_뜬다(w, monkeypatch, tmp_path):
+    """받은 화면 요청 — 저장소 태그와 프로젝트 기본이 없으면 관제소가 든 저장소다. 시트의 글과 뜨는 폴더와 세는 수가 같다."""
+    monkeypatch.setattr(config, "SELF_REPO", ("bb", ""))
+    iid, n = sent(w), repos.unpicked_open(w)
+    st = state(w, iid)
+    assert (st["key"], st["source"], st["picked"], repos.repo_key_for(w, iid)) == ("bb", "self", "", "bb")
+    assert repos.launch_cwd(w, iid) == str(tmp_path / "bb") and n == 0                         # 전체 기본으로 오는 이슈가 아니다
+    assert repo_pick.origin_text(st) == "고른 적이 없어 화면 보내기 기본 관제소에서 뜬다."
+    assert repo_pick._none_text(st["base"]) == "화면 보내기 기본 관제소에서 뜬다"
+    repos.pick(w, iid, "aa", where="가")                                                          # 고른 것이 이긴다
+    assert (state(w, iid)["key"], state(w, iid)["base"]["key"]) == ("aa", "bb") and picked_logs(w, iid) == ["[저장소] 안 고름(관제소) → Alpha — 가"]
+    repos.pick(w, iid, "", where="나")
+    repos.set_default(w, screensend.PROJECT, "aa-fork")                                           # 프로젝트 기본도 이긴다
+    assert (state(w, iid)["key"], state(w, iid)["source"]) == ("aa-fork", "project")
+
+
+def test_화면_요청이_아니면_전체_기본_그대로다(w, monkeypatch):
+    """같은 프로젝트의 다른 이슈, 프로젝트에 안 묶인 화면 요청, 관제소 저장소를 등록하지 않은 콘솔은 전과 같다."""
+    monkeypatch.setattr(config, "SELF_REPO", ("bb", ""))
+    ids = [sent(w, src=("web", "새 이슈 판")), sent(w, project=False)]
+    assert [(state(w, i)["key"], state(w, i)["source"]) for i in ids] == [("aa", "default")] * 2 and repos.unpicked_open(w) == 2
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""))
+    iid = sent(w)
+    assert (state(w, iid)["key"], state(w, iid)["source"]) == ("aa", "default") and repos.unpicked_open(w) == 3
 
 
 def test_기본이_못_띄우거나_없으면_뜬다고_하지_않는다(w, monkeypatch):

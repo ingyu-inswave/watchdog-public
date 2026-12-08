@@ -31,7 +31,7 @@ MARK = {"wait": ("schedule", "rk-c-off"), "fix": ("priority_high", "rk-c-warn"),
         "off": ("pause_circle", "rk-c-off")}
 LIVE_UNREAD = "지금 세션 폴더를 못 읽었다"
 CHANGED = "바꿨다. 새로 띄우는 세션부터다"
-_SOURCE = {"project": "프로젝트 기본", "default": "전체 기본"}
+_SOURCE = {"project": "프로젝트 기본", "self": "화면 보내기 기본", "default": "전체 기본"}
 _PATH_RE = re.compile(r"/issues/([0-9]{1,9})/repo")
 
 
@@ -41,7 +41,7 @@ def resolve(conn, row, judged):
     """이 이슈가 지금 어느 저장소로 풀리나. `row` 는 이슈 행이고 `id`(아직 이슈가 아니면 None)와 `tags` 만 본다. 돌려주는 사전:
 
     - `iid`, `key` 풀린 키(저장소가 하나도 없으면 빈 글), `repo` 그 판정(등록되지 않은 키면 None)
-    - `picked` 이슈에서 고른 키(안 골랐으면 빈 글), `source` 는 `issue`·`project`·`default`
+    - `picked` 이슈에서 고른 키(안 골랐으면 빈 글), `source` 는 `issue`·`project`·`self`(화면 보내기로 온 관제소 요청)·`default`
     - `base` 안 고르면 풀리는 `{"key", "repo", "source"}`"""
     by = {j["key"]: j for j in judged}
     picked = repos.tag_repo(row["tags"])

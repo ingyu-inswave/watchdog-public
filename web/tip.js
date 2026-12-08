@@ -46,6 +46,8 @@ function keyOf(el){
   if(!ka||!ka.keyFor||!el||el.nodeType!==1)return null;
   if(window.matchMedia&&matchMedia('(pointer:coarse)').matches)return null;
   var k=ka.keyFor(el);
+  /* 글이 이름마다 키를 적었으면(머리 단추 「화면 보내기 (p) · 화면 마킹 (m)」, #20110) 끝에 또 달지 않는다 */
+  if(k&&k.key&&(el.getAttribute('data-tip')||'').indexOf('('+k.key+') ')>=0)return null;
   return k&&(k.key||k.note)?k:null;
 }
 /* 가장 가까운 툴팁 주인 — 키가 있으면 그 요소, data-tip 만 있으면 null(지금 길) */
@@ -129,7 +131,7 @@ document.addEventListener('mouseover',function(e){
   if(kcur)hideKey();
   if(k){showKey(k);return;}
   var el=e.target.closest&&e.target.closest('[data-tip]');
-  if(el&&!(e.relatedTarget&&el.contains(e.relatedTarget)))place(el);
+  if(el&&!(e.relatedTarget&&el.contains(e.relatedTarget))){el.classList.remove('tipk');place(el);}   /* tipk — 글이 바뀌어 이제 이 길인 단추(머리 단추가 마킹을 끈 뒤) */
 },true);
 document.addEventListener('mouseout',function(e){if(kcur&&!e.relatedTarget)hideKey();},true);
 document.addEventListener('focusin',function(e){tipTargets(e.target).forEach(place);});

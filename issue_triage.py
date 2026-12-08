@@ -158,7 +158,9 @@ def candidates(conn, limit=MAX_PER_RUN):
     arch, arch_day = tracker.archive_visible()
     tree, tree_args = tracker.without_coord_clause(coords=True)
     # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 남의 담당·담당 없음은 어느 PC 도 분류하지 않는다.
-    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")
+    # 담당자에게 보낸 화면 보내기 요청도 사람이 손대기 전에는 모델에 안 넣는다(이슈 #20110 판단 47).
+    mine = (" AND " + tracker.mine_clause(conn, "issue_task.id")
+            + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     return conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND owner='' "
         "AND owner_hint='' AND is_req=0" + arch + tree + mine + " ORDER BY created ASC, id ASC LIMIT ?",

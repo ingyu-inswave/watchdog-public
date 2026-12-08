@@ -184,12 +184,12 @@
     await post('/webpush/seen', m ? {talk: m[1]} : {});
   }
 
-  /* 사람 없이 실렸나 — 가려진 채 실렸거나, `meta refresh` 로 스스로 새로 고치는 화면(`/infra`·`/relay`)이거나, 스크립트가 스스로 다시 읽은
+  /* 사람 없이 실렸나 — 가려진 채 실렸거나, 간격마다 스스로 새로 고치는 화면(`/infra`·`/relay` — `ui.page(refresh=)`)이거나, 스크립트가 스스로 다시 읽은
      화면(표지 `wd.move.auto` — `web/fresh.js`·`web/mq.js`)이다. 표지는 읽기만 한다: `fresh.js` 가 `load` 뒤에 지우고 이 스크립트는 그 앞(본문 끝, 셸
      바로 뒤)에 돈다. 패널 iframe 처럼 안 지워진 낡은 표지는 주소와 「다시 읽음」 여부로 거른다 */
   var AUTO = 'wd.move.auto';
   function unattended(){
-    if (document.hidden || document.querySelector('meta[http-equiv="refresh" i]')) return true;
+    if (document.hidden || document.querySelector('meta[name="wd-refresh"],body[data-slot-refresh]')) return true;
     try { if (sessionStorage.getItem(AUTO) !== location.pathname + location.search) return false; } catch (e) { return false; }
     var nav = null;
     try { nav = performance.getEntriesByType('navigation')[0]; } catch (e) { nav = null; }

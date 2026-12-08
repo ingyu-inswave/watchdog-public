@@ -1288,6 +1288,20 @@ def test_log_path_keeps_only_the_first_segment_under_c(path, base, shown):   # F
     assert app.log_path(path, base) == shown
 
 
+@pytest.mark.parametrize("path,base,shown", [
+    ("//c/alice/perm/SECRETKEY", "", "//c/alice/perm"),
+    ("/watchdog//c/alice/perm/SECRETKEY", "/watchdog", "/watchdog//c/alice/perm"),
+    ("/watchdog///c/alice/perm/SECRETKEY/answer", "/watchdog", "/watchdog///c/alice/perm"),
+    ("//watchdog/c/alice/perm/SECRETKEY", "/watchdog", "//watchdog/c/alice/perm"),
+    ("//watchdog//c/alice/perm/SECRETKEY", "/watchdog", "//watchdog//c/alice/perm"),
+    ("//login", "", "//login"),
+    ("//", "", "//"),
+    ("", "", ""),
+])
+def test_log_path_hides_the_perm_key_behind_doubled_slashes(path, base, shown):   # 이슈 #20127 — 404 줄에 승인 키가 남았다
+    assert app.log_path(path, base) == shown
+
+
 def test_stderr_log_never_carries_the_perm_key(run, capsys):                # F6 — journald 에 키가 남지 않는다
     _open(run, _ok())
     for cookie in (False, True):

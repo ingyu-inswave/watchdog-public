@@ -371,6 +371,7 @@ ENDED_DAYS, MORE_DAYS = 3, 14
 LIST_TTL_S = 10
 LIST_LAG_S = 1.0                 # 낡은 목록의 뒤 갱신은 부른 화면이 나간 뒤에 — 조립이 CPU 0.6~1.4초라 같이 돌면 이슈 화면이 두 배로 늦다(#20027)
 STALE_AFTER_S = 60              # 이보다 낡은 목록 값은 나이를 알린다(만료 직후 SWR 은 조용히)
+BAR_OLD_S = 120                 # 이걸 넘기면 상태 표시줄의 세션 칸도 경고한다(`statusbar.LIMITS`). 목록은 1분마다 다시 모여 60 으로 낮추면 깜빡인다
 GROUP_HEAD = (("wait", "나를 기다림", "내가 움직여야 넘어갑니다"),
               ("work", "일하는 중", "세션이 혼자 하는 중"),
               ("unknown", "상태 모름", "못 물어봐서 묶지 못했습니다"),
@@ -1033,7 +1034,7 @@ def _assembled_base(more, now, *, wait=True):
                 return ([], [], 0), pending_failed(*fails)
             return ([], [], 0), PENDING
         got, age, err, _refreshing = hit
-        return got, stale_note(age, err)
+        return got, stale_note(age, err, on_bar=not more)
     got, age, err, _refreshing = cache.cached(name, fetch, ttl=LIST_TTL_S, lag=LIST_LAG_S)
     return got, stale_note(age, err)
 
@@ -1044,6 +1045,41 @@ def list_taken():
     부른다 — 그 사이 새로 모아도 더 이른 시각이라 「모른다」 쪽으로만 틀린다."""
     hit = cache.load("sl-list-0", ttl=float("inf"))
     return None if hit is None else dt.datetime.now() - dt.timedelta(seconds=hit[1] + ASSEMBLE_SLACK_S)
+
+
+def _list_stat():
+    try:
+        return os.stat(cache._path("sl-list-0"))
+    except OSError:
+        return None
+
+
+def list_age(now):
+    """세션 목록 캐시의 (나이 초 | None, 다시 모으기 오류 글) — 상태 표시줄 몫(이슈 #20109). 캐시가 없거나 시계가 거꾸로 갔으면 나이가
+    None, 마지막 뒤 갱신이 성공했으면 오류가 빈 글이다. 파일 시각만 보고 **갱신을 걸지 않는다**. `now` 는 epoch 초."""
+    st, fail = _list_stat(), cache.fail_info("sl-list-0")
+    age = None if st is None else int(now - st.st_mtime)
+    return (None if age is None or age < 0 else age), (fail[1] if fail else "")
+
+
+_LIVE_N = (None, None)           # (캐시 파일의 시각·크기, 산 세션 수)
+
+
+def list_live_n():
+    """캐시에 든 목록의 산 세션 수 — 목록이 없거나 그 목록이 등록부를 못 읽었으면 None. 갱신을 걸지 않고, 파일이 그대로면 다시 풀지
+    않는다(5초마다 묻는데 목록이 수백 KB 다)."""
+    global _LIVE_N
+    st = _list_stat()
+    if st is None:
+        return None
+    sig = st.st_mtime_ns, st.st_size
+    if _LIVE_N[0] != sig:
+        hit = cache.load("sl-list-0", ttl=float("inf"))
+        if hit is None:                 # 그 사이 지워졌거나 시계가 어긋났다 — 기억하지 않고 다음에 다시 푼다
+            return None
+        live = live_rows(hit[0][0], hit[0][1])
+        _LIVE_N = sig, None if live is None else len(live)
+    return _LIVE_N[1]
 
 
 def drop_list_cache():
@@ -1084,16 +1120,21 @@ def list_state(note):
     return "ok"
 
 
-def stale_note(age, err):
+def stale_note(age, err, *, on_bar=False):
     """목록이 TTL 을 한참 넘긴 값이거나(갱신이 계속 실패) 갱신 오류를 실은 값이면 그 나이를 알린다.
     만료 직후 SWR(곧 새 값이 끼워진다)은 알리지 않는다. 한 줄 칩이다(이슈 #2320) — 빨간 상자는 폰에서 목록 위
-    세 줄을 먹어 봐야 할 행을 밀어냈다. 사유는 칩을 눌러 펼친다."""
+    세 줄을 먹어 봐야 할 행을 밀어냈다. 사유는 칩을 눌러 펼친다.
+
+    on_bar: 상태 표시줄의 세션 칸이 말하는 목록(`sl-list-0`, `list_age`)을 빌려 쓰는 화면의 칩. 14일 목록(`sl-list-1`)과 세션 목록 화면은
+    아니다 — 앞은 표시줄이 안 보는 파일이고 뒤는 그 출처의 화면이다. 그 칸이 경고할 때(`BAR_OLD_S` 를 넘겼거나 오류)만 칩에 표식을 단다
+    (`ui.stale_chip`) — 그 전에 감추면 낡음을 말하는 곳이 없다."""
     if age is None or (age < STALE_AFTER_S and not err):
         return ""
     label = f"{age // 3600}시간 전 값" if age >= 3600 else f"{max(1, age // 60)}분 전 값"
     return ui.stale_chip(f"세션 목록 {label} · {'갱신 실패' if err else '새로고침 중'}",
                          err or "목록 갱신이 끝나지 않았다",
-                         "묶음과 상태는 그 시점 것이다 — 지금 상태가 아닐 수 있다")
+                         "묶음과 상태는 그 시점 것이다 — 지금 상태가 아닐 수 있다",
+                         on_bar=on_bar and (bool(err) or age > BAR_OLD_S))
 
 
 def _more(q):

@@ -1,6 +1,7 @@
 """meetings 저장 계층 — 왕복·id 검증·정렬 + 액션 아이템 이슈화."""
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -238,12 +239,12 @@ def test_handle_rerun_returns_302_despite_launch_exception(monkeypatch, tmp_path
 def test_list_page_has_form_and_items(monkeypatch, tmp_path):
     _use_tmp(monkeypatch, tmp_path)
     mid = meetings.create_meeting("본문", "킥오프", "file")
-    html = meetings.render_list_page("tok-1")
+    html = meetings.render_list_page("tok-1", upload=True)      # 폼은 찾아 들어왔을 때 편 채로 선다(이슈 #2310)
     assert 'action="/meetings/upload"' in html
     assert 'name="text"' in html and 'type="file"' in html
     assert 'value="tok-1"' in html            # hidden 토큰
     assert f"/meetings/{mid}" in html and "킥오프" in html
-    assert "처리중" in html
+    assert "정리 중" in html
     assert "TextDecoder" in html              # 브라우저측 디코드 JS 탑재
 
 
@@ -336,7 +337,7 @@ def test_name_speaker_registers_gallery(monkeypatch, tmp_path):
          "suspect_merge": False, "emb": [1.0, 0.0], "quotes": [], "turns": []}])
     code, _, loc = meetings.handle_name_speaker(
         mid, {"name": ["본부장"], "cid": ["3"]})
-    assert code == 302 and loc == f"/meetings/{mid}"
+    assert code == 302 and loc == f"/meetings/{mid}#spk"
     with open(str(tmp_path / "gallery.json"), encoding="utf-8") as f:
         g = json.load(f)
     assert g["본부장"]["n"] == 1 and g["본부장"]["emb"] == [1.0, 0.0]
@@ -411,7 +412,7 @@ def test_list_shows_subject_and_attendees(monkeypatch, tmp_path):
          "suspect_merge": False, "emb": [0.0], "quotes": [], "turns": []}])
     body = meetings.render_list_page("tok")
     assert "덤프 분석 대응" in body
-    assert "박영희 본부장" in body and "+익명1" in body
+    assert " · 박영희 본부장 외 1</div>" in body      # 첫 실명 한 명과 나머지 수(익명까지) — 이슈 #2310
 
 
 def test_subject_falls_back_to_notes_heading(monkeypatch, tmp_path):
@@ -579,7 +580,7 @@ def test_add_term_appends_and_dedupes(monkeypatch, tmp_path):
     monkeypatch.setattr(meetings, "GLOSSARY", str(tmp_path / "glossary.tsv"))
     mid = meetings.create_meeting("본문", "t", "paste")
     code, _, loc = meetings.handle_add_term(mid, {"wrong": ["민더브"], "right": ["WinDbg"]})
-    assert code == 302 and loc == f"/meetings/{mid}"
+    assert code == 302 and loc == f"/meetings/{mid}#terms"
     code, _, _ = meetings.handle_add_term(mid, {"wrong": ["민더브"], "right": ["WinDbg"]})
     assert code == 302                        # 중복 등록해도 한 줄만
     assert meetings.load_glossary() == [("민더브", "WinDbg")]
@@ -770,8 +771,7 @@ def test_attendees_excludes_suspect_merge(monkeypatch, tmp_path):
         {"cid": 1, "minutes": 3.0, "name": "박영희 본부장", "registered": False,
          "score": 0.95, "suspect_merge": False, "emb": [0.0], "quotes": [],
          "turns": []}])
-    a = meetings._attendees_of(mid)
-    assert "박영희 본부장" in a and "유령" not in a
+    assert meetings._who(mid) == "박영희 본부장"      # 유령은 이름도 「외 N」의 수도 아니다
 
 
 # --- 2R I6: 익명 번호 충돌 없음 ---
@@ -904,8 +904,8 @@ def test_to_issue_card_pending_rows_are_labels(tmp_path, monkeypatch):
     monkeypatch.setattr(meetings, "read_text", _fake_read(NOTES, ""))
     meetings.handle_to_issues("M1", {"pick": ["0"]})
     html = meetings._to_issue_card("M1", "TOK")
-    assert html.count('<label class="row">') == 3  # 미담 3건
-    assert '<div class="row">' in html             # 담긴 1건은 div
+    assert html.count('<label class="row mt-act">') == 3  # 미담 3건
+    assert html.count('<div class="row mt-act">') == 1    # 담긴 1건은 div
 
 
 def test_plain_raw_html_anchors_ts_lines():
@@ -934,8 +934,8 @@ def test_handle_reviewed_set_and_clear(monkeypatch, tmp_path):
     assert meetings.handle_reviewed("no-such", {})[0] == 404
 
 
-def test_list_pill_reviewed_states(monkeypatch, tmp_path):
-    """목록 알약: 처리중 / 완료+미확인=확인 필요 / 손 마킹=확인."""
+def test_list_reviewed_states(monkeypatch, tmp_path):
+    """목록 상태 낱말: 정리 중 / 완료+미확인=확인 필요 / 손 마킹=확인함."""
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     _use_tmp(monkeypatch, tmp_path / "m")
     (tmp_path / "m").mkdir(exist_ok=True)
@@ -945,13 +945,13 @@ def test_list_pill_reviewed_states(monkeypatch, tmp_path):
     meta["status"] = "완료"
     meetings._write_meta(done, meta)
     html = meetings.render_list_page("TOK")
-    assert 'hourglass_top</span> 처리중' in html
-    assert 'visibility</span> 확인 필요' in html
+    assert '<span class="mt-run">정리 중</span>' in html
+    assert '<span class="mt-need">확인 필요</span>' in html
     meetings.handle_reviewed(done, {})
     html = meetings.render_list_page("TOK")
-    assert '<span class="msr" aria-hidden="true">check_circle</span> 확인' in html
-    assert pending  # 처리중 건은 마킹과 무관하게 처리중 유지
-    assert 'hourglass_top</span> 처리중' in html
+    assert '<span class="mt-done">확인함</span>' in html and '<span class="mt-need">' not in html
+    assert pending  # 정리 중 건은 마킹과 무관하게 그대로다
+    assert '<span class="mt-run">정리 중</span>' in html
 
 
 def test_issue_extraction_derives_reviewed(monkeypatch, tmp_path):
@@ -963,13 +963,13 @@ def test_issue_extraction_derives_reviewed(monkeypatch, tmp_path):
     assert meetings._reviewed_how(mid, meetings.load_meta(mid),
                                   meetings._extracted_mids()) == "issues"
     html = meetings.render_list_page("TOK")
-    assert "확인 필요" not in html
-    # 이슈 파생은 「이슈로 확인」이다(#760 G6-26) — 누르는 손 확인 버튼과 가른다.
-    assert '<span class="msr" aria-hidden="true">check_circle</span> 이슈로 확인' in html
+    assert '<span class="mt-need">' not in html
+    # 이슈 파생은 「이슈로 확인」이다(#760 G6-26) — 푸는 길이 있는 손 확인(「확인함」)과 가른다.
+    assert re.search(r'<span class="mt-done"[^>]*>이슈로 확인</span>', html)
 
 
 def test_handle_reviewed_next_list_redirects_to_list(monkeypatch, tmp_path):
-    """목록 알약 버튼(next=list)은 목록으로 복귀 — 상세로 튕기면 왕복 2탭 손해.
+    """목록의 확인 단추(next=list)는 목록으로 복귀 — 상세로 튕기면 왕복 2탭 손해.
     next 는 키워드 매핑만이라 임의 값은 상세로 간다(open redirect 차단)."""
     mid = _make_done(monkeypatch, tmp_path)
     assert meetings.handle_reviewed(mid, {"next": ["list"]})[2] == "/meetings"
@@ -979,7 +979,7 @@ def test_handle_reviewed_next_list_redirects_to_list(monkeypatch, tmp_path):
 
 
 def test_list_review_button_toggles(monkeypatch, tmp_path):
-    """확인 필요·손 마킹 행의 알약은 토글 버튼(set↔clear)이고 본문은 상세 링크.
+    """확인 필요·손 마킹 행에는 확인·해제 폼(set↔clear)이 있고 본문은 상세 링크.
     손 마킹을 누르면 다시 확인 필요로 되돌아온다."""
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     mid = _make_done(monkeypatch, tmp_path)
@@ -987,11 +987,10 @@ def test_list_review_button_toggles(monkeypatch, tmp_path):
     assert f'action="/meetings/{mid}/reviewed"' in html
     assert 'name="next" value="list"' in html
     assert 'name="mode" value="set"' in html
-    assert f'<a class="row-main" href="/meetings/{mid}">' in html
+    assert f'<a class="rp-txt" data-nav-main href="/meetings/{mid}">' in html
     meetings.handle_reviewed(mid, {"next": ["list"]})
     html = meetings.render_list_page("TOK")
-    assert 'name="mode" value="clear"' in html      # ✅ 알약이 해제 버튼
-    assert '<span class="msr" aria-hidden="true">check_circle</span> 확인' in html
+    assert 'name="mode" value="clear"' in html and '<span class="mt-done">확인함</span>' in html
     meetings.handle_reviewed(mid, {"mode": ["clear"], "next": ["list"]})
     assert 'name="mode" value="set"' in meetings.render_list_page("TOK")
 
@@ -1003,9 +1002,9 @@ def test_list_issue_derived_reviewed_is_not_a_button(monkeypatch, tmp_path):
     (tmp_path / mid / "notes.md").write_text(NOTES, encoding="utf-8")
     meetings.handle_to_issues(mid, {"pick": ["0"]})
     html = meetings.render_list_page("TOK")
-    assert '<span class="msr" aria-hidden="true">check_circle</span> 이슈로 확인' in html   # #760 G6-26
+    assert re.search(r'<span class="mt-done"[^>]*>이슈로 확인</span>', html)   # #760 G6-26
     assert f'action="/meetings/{mid}/reviewed"' not in html
-    assert f'<a class="row" href="/meetings/{mid}"' in html
+    assert f'<a class="rp-txt" data-nav-main href="/meetings/{mid}">' in html
 
 
 def test_extracted_mids_none_on_db_failure(monkeypatch, tmp_path):
@@ -1016,7 +1015,7 @@ def test_extracted_mids_none_on_db_failure(monkeypatch, tmp_path):
     assert meetings._extracted_mids() is None
     _use_tmp(monkeypatch, tmp_path)
     meetings.create_meeting("본문", "t", "paste")
-    assert 'hourglass_top</span> 처리중' in meetings.render_list_page("TOK")
+    assert '<span class="mt-run">정리 중</span>' in meetings.render_list_page("TOK")
 
 
 def test_to_issues_creates_only_checked(tmp_path, monkeypatch):
@@ -1239,17 +1238,18 @@ def test_action_item_text_has_no_markdown_markup():
 
 
 def test_issue_card_comes_before_speakers(tmp_path, monkeypatch):
-    """회의록을 열고 실제로 하는 일은 '내 몫을 담는 것' — 화자·용어 뒤로 밀면
-    스크롤 끝에 있어 안 쓰게 된다."""
+    """회의록을 열고 실제로 하는 일은 되짚어 읽고 '내 몫을 담는 것' — 화자·용어 뒤로 밀면
+    스크롤 끝에 있어 안 쓰게 된다. 요약이 그보다 먼저다(이슈 #2310 판단 9)."""
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     _use_tmp(monkeypatch, tmp_path)
     mid = meetings.create_meeting("본문", "회의", "test")
     meetings._write_meta(mid, dict(meetings.load_meta(mid), status="완료"))
     with open(os.path.join(meetings.MEETINGS_DIR, mid, "notes.md"), "w") as f:
         f.write(NOTES)
+    _make_speakers(tmp_path, mid, [{"cid": 0, "minutes": 5.0, "name": "본부장", "score": 0.9, "emb": [1.0], "quotes": [], "turns": []}])
     _code, html = meetings.render_detail_page(mid, "TOK")
-    # 정리본(notes_html)에 들어가는 '결정 사항' 헤더보다 액션 카드가 앞이어야 한다.
-    assert html.index("액션 아이템 → 이슈") < html.index("결정 사항")
+    at = [html.index(s) for s in ("결정 사항", "액션 아이템 — 이슈로 담기", 'id="spk"', 'id="terms"')]
+    assert at == sorted(at), at
 
 
 def test_issue_card_isolates_tracker_failure(tmp_path, monkeypatch):
@@ -1287,9 +1287,9 @@ def test_detail_page_survives_tracker_failure(tmp_path, monkeypatch):
 
 
 # ── 페이지 스크립트가 전역 이름을 흘리지 않는다(이슈 #735 발견 9) ──────────────
-# `_UPLOAD_JS` 는 var 여덟과 함수 둘, `_JUMP_JS` 는 함수 하나를 전역에 흘렸다
-# (stt, txt, enc, oenc, oname, src, ttl, buf, sniff, show, _jmp). 셸 스크립트가
-# 전부 즉시 실행 함수 하나로 도는 것과 같은 꼴로 가뒀다.
+# `_UPLOAD_JS` 는 var 여덟과 함수 둘을 전역에 흘렸다(stt, txt, enc, oenc, oname, src, ttl, buf,
+# sniff, show). 셸 스크립트가 전부 즉시 실행 함수 하나로 도는 것과 같은 꼴로 가뒀다.
+# 한 건의 앵커 착지는 `web/meetings.js` 로 갔다 — 그 파일은 `test_meetings_2310.py` 가 실제로 돌려 잰다.
 
 def _script_body(block):
     s = block.strip()
@@ -1312,7 +1312,7 @@ def _first_close(js):
     return -1
 
 
-@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_JUMP_JS"])
+@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_PICK_JS"])
 def test_page_script_is_one_iife(name):
     """스크립트 전체가 즉시 실행 함수 하나다. 앞뒤 글자만 보면 `})(); var x;`
     처럼 감싼 뒤에 이어 붙인 선언을 놓친다. 그래서 맨 앞 괄호가 **맨 끝 `})();`
@@ -1322,7 +1322,7 @@ def test_page_script_is_one_iife(name):
     assert _first_close(js) == len(js) - len("();") - 1, name
 
 
-@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_JUMP_JS"])
+@pytest.mark.parametrize("name", ["_UPLOAD_JS", "_PICK_JS"])
 def test_page_script_parses(name, tmp_path):
     node = shutil.which("node")
     if not node:
@@ -1392,14 +1392,14 @@ def test_live_run_labels_sees_a_named_process(monkeypatch):
     assert meetings._live_run_labels() is not None
 
 
-def test_list_page_shows_failed_pill(monkeypatch, tmp_path):
+def test_list_page_shows_failed_state(monkeypatch, tmp_path):
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     _pending_with_run(monkeypatch, tmp_path / "m")
     monkeypatch.setattr(meetings, "_live_run_labels", lambda: set())
     html = meetings.render_list_page("TOK")
-    assert 'warning</span> 실패' in html and '처리중' not in html
+    assert '<span class="mt-fail">정리 실패</span>' in html and '정리 중' not in html
     monkeypatch.setattr(meetings, "_live_run_labels", lambda: {"subexec-1-x"})
-    assert 'hourglass_top</span> 처리중' in meetings.render_list_page("TOK")
+    assert '<span class="mt-run">정리 중</span>' in meetings.render_list_page("TOK")
 
 
 def test_detail_page_shows_session_last_words_and_stops_refreshing(monkeypatch, tmp_path):
@@ -1415,7 +1415,7 @@ def test_detail_page_shows_session_last_words_and_stops_refreshing(monkeypatch, 
     monkeypatch.setattr(meetings, "_live_run_labels", lambda: set())
     code, html = meetings.render_detail_page(mid, "TOK")
     assert code == 200
-    assert 'warning</span> 실패' in html
+    assert 'warning</span> 정리 실패' in html
     assert "끝내지 못했습니다" in html and "회복되면" in html
     assert "Permission allow rule" not in html
     assert "30초 갱신" not in html
@@ -1423,7 +1423,7 @@ def test_detail_page_shows_session_last_words_and_stops_refreshing(monkeypatch, 
     # 로그가 지워졌어도(최근 20개만 남는다) 실패는 그대로 보인다
     (logs / "once-subexec-1-x.log").unlink()
     code, html = meetings.render_detail_page(mid, "TOK")
-    assert 'warning</span> 실패' in html and "30초 갱신" not in html
+    assert 'warning</span> 정리 실패' in html and "30초 갱신" not in html
 
 
 def _old_meta(mid, **extra):

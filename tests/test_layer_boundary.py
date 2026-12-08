@@ -62,6 +62,8 @@ CORE_MODULES = frozenset({
     "desk",                              # 한 창 여러 칸 셸 문서·칸 모드 판정(#20088)
     "cache", "defaults", "settings_page",
     "changes",                           # 화면 신선도 감시기·/fresh 긴 대기(이슈 #20004)
+    "boxstat",                           # 타워 수집기 — 상태 표시줄의 CPU·메모리·온도·디스크·네트워크(이슈 #20109)
+    "statusbar",                         # 상태 표시줄 — 문턱 표와 줄 칸·펼친 판 조각, GET /statusbar(이슈 #20109)
     "menucount",                         # 메뉴 숫자 셈과 들고 있기·/menu-counts(이슈 #20115)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
@@ -93,6 +95,7 @@ CORE_MODULES = frozenset({
     "teampull",                          # 받기·커서·세대 다시 받기·본문 내려받기(#2294 판 C 3.7)
     "teampromote",                       # 팀으로 올리기 — 못 닿아 만든 팀 이슈·조각 자동 올리기(#2294 판 C 3.6)
     "sealfwd",                           # 봉한 옛 번호로 친 CLI 쓰기를 새 팀 번호로 넘긴다(#20080)
+    "screensend",                        # 화면 보내기 창의 보낼 곳 목록 — 읽기만(#20110)
     "commitfix",                         # 팀으로 올린 이슈 브랜치의 옛 번호 커밋 접두 고치기(#20080)
     "team_page",                         # `/team` 동기화 상태 화면 — 막힌 줄 다시 보내기·버리기(#2294 판 C 3.10)
     "auth",                             # 요청의 「누구」·로그인 세션·CSRF·실행기 토큰(팀 콘솔 P3, #1157)

@@ -3871,8 +3871,10 @@ def test_current_line_blame_hint_18th_round_contract(repo):
 
 
 def _head_groups(body):
-    """파일 머리 링크 줄(`.acts`)과 세 무리 — 보기 토글 · 다른 화면 · 파일 도구."""
-    acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
+    """파일 머리 링크 줄(`.acts`)과 세 무리 — 보기 토글 · 다른 화면 · 파일 도구. 「더 보기」 판의 제목·꼬리(`hidden`, 이슈 #2310)는
+    링크 줄에 안 보이므로 뺀다."""
+    acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
+    acts = re.sub(r'<b hidden data-more-t>.*?</b><span hidden data-more-m>.*?</span>', "", acts)
     seg, mid, tools = acts.split('<span class="agrp')
     return acts, seg, mid, tools
 
@@ -4873,7 +4875,7 @@ def test_md_render_mode_carries_the_refresher_without_blob_js(changes_wt):
     「스크립트 없음」) — 그래도 작업 트리 모드면 이 카드가 통째로 wt.js 의
     대상(`wtcode wtmd`)이니 WT_JS 한 줄은 본문 끝에 붙어야 스스로 갱신된다."""
     body = codeview.handle("/code/edge/feat/blob/doc/r.md", {}).body
-    assert 'class="card wtcode wtmd"' in body
+    assert 'class="card wtcode wtmd mdread"' in body
     assert ui.BLOB_JS not in body
     assert ui.WT_JS in body
     # 양성 대조(P18, 리뷰 M1) — 같은 파일의 `v=src`(원문) 화면은 BLOB_JS 를 그대로

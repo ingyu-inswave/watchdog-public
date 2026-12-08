@@ -299,14 +299,17 @@ def handle_mark(payload):
 
 
 def mark_status():
-    """GET /inbox/mark → 열린 묶음과 그 안 마크 수(`web/mark.js` 알약). 없으면 n=0."""
+    """GET /inbox/mark → 열린 묶음과 그 안 마크 수(`web/mark.js` 알약). 없으면 n=0. 관제소 담당자가 따로 있는
+    콘솔(팀원)이면 `keeper` 가 참이다 — 메모 상자가 마크는 담당자에게 안 간다고 말한다(이슈 #20110 판단 52)."""
+    import screensend  # 함수 안 — screensend 는 issues 를 거쳐 이 모듈을 싣는다
     conn = tracker.connect()
     try:
+        mate = {"keeper": True} if screensend.keeper(conn) else {}
         g = open_mark_group(conn)
         if g is None:
-            return {"group": None, "n": 0}
+            return {"group": None, "n": 0, **mate}
         return {"group": g["id"],
-                "n": len(tracker.list_ideas(conn, parent_id=g["id"]))}
+                "n": len(tracker.list_ideas(conn, parent_id=g["id"])), **mate}
     finally:
         conn.close()
 

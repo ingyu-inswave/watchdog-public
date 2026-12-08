@@ -370,6 +370,12 @@ def _hold(conn, line, ids, error, body=None):
         _warn(f"#{iid} 막힌 줄의 서버 값을 다시 받지 못했다 — /team 의 「버리고 서버 것으로 맞추기」로 맞춘다")
 
 
+def hold_answer(conn, line, ids, code, body):
+    """서버의 거절 응답으로 그 줄(묶음)을 막는다(`_hold`) — 오류 글은 `<코드> <이름> <까닭>`."""
+    err = body if isinstance(body, dict) else {}
+    _hold(conn, line, ids, f"{code} {err.get('error', '')} {err.get('message', '')}".strip(), err)
+
+
 def _apply_one(conn, entity, iid, body, ctx):
     """거절 응답에 실린 서버 행 하나를 넣는다(`_hold`)."""
     if entity == "issue":
@@ -581,7 +587,7 @@ def send_row(conn, row, *, now=None):
     if (code == 409 and err.get("error") in ("already_answered", "not_open")
             and entity in ("decision_answer", "decision_state") and isinstance(err.get("decision"), dict)):
         return "done" if _on_closed(conn, line, ids, err["decision"], now_s) else "stop"
-    _hold(conn, line, ids, f"{code} {err.get('error', '')} {err.get('message', '')}".strip(), err)
+    hold_answer(conn, line, ids, code, body)
     return "held"
 
 

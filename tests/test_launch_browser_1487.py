@@ -77,6 +77,7 @@ def test_shell_css_tokens_and_new_line_rules():
     # 접이를 펴면 머리 줄 띄우기 단추가 물러나고 옵션 줄 글이 바뀐다 — 머리 카드는 `.id-head` 다
     assert ".id-head:has(>.lfold[open])>.nx-line .go form[data-launch]{display:none}" in css
     assert ".id-head:has(>.lfold[open])>.nx-line .opt .when-open{display:inline}" in css
+    assert ".id-head:has(>.id-hrow>.id-more[open] .lfold[open])>.nx-line :is(.go,.dg-go) form[data-launch]{display:none}" in css      # ⋯ 안의 접이(#2309)
     for sel in (".nx-line .what .warnrow{", ".nx-line .what .errrow{", ".nx-line .what .pend{",
                 ".btn.sm.ghost.nx-b.risk{", "dialog.lconfirm{", "dialog.lconfirm::backdrop{", ".toast.lt{",
                 ".lfold>summary{", ".lform .grid{", "b.danger{"):
@@ -333,7 +334,7 @@ console.log(JSON.stringify({attr: W.fold.getAttribute('data-pf-seen'), val: W.hi
   var line = new El('DIV'), lf = new El('FORM', {'data-pf-seen': 'unreach,blocked'}); line.sel['form[data-launch]'] = lf;
   var fold = new El('FORM', {'data-pf-seen': ''}), hid = {value: ''}; fold.sel['input[name=pf_seen]'] = hid;
   W.fold = fold; W.hid = hid;
-  return {'#launch': line, '.id-head form.lform[data-launch]': fold, '.id-head': new El('DIV')};
+  return {'#launch': line, '.lfold form.lform[data-launch]': fold, '.id-head': new El('DIV')};
 })()""")
     assert out == {"attr": "unreach,blocked", "val": "unreach,blocked"}
 
@@ -355,7 +356,7 @@ function guardRig(stop, fromFold){
   if (fromFold) { go.children = [talk, new El('FORM')]; } else { go.children = [talk, f]; line.inside = [f]; }
   if (!stop) line.sel['.nx-ic'] = (function(){ var i = new El('SPAN'); i.classList.add('nx-ic'); return i; })();
   W.rig = {line: line, what: what, go: go, talk: talk, f: f, b: b, fold: fold};
-  W.doc = mkdoc({'#launch': line, '.id-head>.lfold': fold});
+  W.doc = mkdoc({'#launch': line, '.lfold': fold});
   return W.rig;
 }
 """ + body)
@@ -392,6 +393,15 @@ def test_guard_stop_first_text_and_icon_on_an_icon_less_line():
 def test_guard_fold_submit_puts_one_locked_button_on_the_line():
     out = _guard_run(False, True)
     assert out["extra"] == "띄우는 중" and out["talk"] == "none"
+
+
+def test_guard_closes_the_more_panel_when_the_fold_stands_in_it():
+    """접이가 ⋯ 안이면(이슈 #2309) 띄우는 동안 그 칸이 걷혀 머리 줄의 「띄우는 중」이 보인다."""
+    out = _guard("var r = guardRig(false, true), more = {open: true};\n"
+                 "r.fold.closest = function(s){ return s === '.id-more' ? more : null; };\n"
+                 "W.win = run(" + json.dumps(ui.SUBMIT_GUARD_JS) + ", W.doc);\nsubmit(W.doc, r.f, r.b); flush();\n"
+                 "console.log(JSON.stringify({open: more.open, fold: r.fold.style.display}));")
+    assert out == {"open": False, "fold": "none"}
 
 
 def test_guard_other_forms_keep_the_ellipsis_and_bfcache_restores_html():

@@ -45,33 +45,31 @@ def _with_logs(n, text=lambda i: f"자유 문장 {i}"):
 
 
 def _split_log_card(html):
-    """시간순 기록(이슈 #1081) → (앞, 접이 안, 뒤). 접이가 없으면 (전부, "", "")."""
+    """시간순 기록(이슈 #1081) → (펴진 것, 접이 안). 접이가 없으면 (전부, "")."""
     tl = html[html.index('<div class="tl"'):html.index('<div class="composer"')]
-    if 'details class="tlmore"' not in tl:
-        return tl, "", ""
-    head, rest = tl.split('<details class="tlmore"', 1)
-    mid, tail = rest.split("</details><!--/tlmore-->", 1)
-    return head, mid, tail
+    head, _sep, rest = tl.partition('<details class="tlmore"')
+    mid, _sep, tail = rest.partition("</details><!--/tlmore-->")
+    assert _log_ids(tail) == []
+    return head, mid
 
 
-# ── 기록: 처음 3 · 접이 · 최근 12(이슈 #1081 이 로그 접기를 타임라인 접기로 바꿨다) ──────
+# ── 기록: 새것 셋 · 접이(이슈 #2309 가 처음 3 · 최근 12 를 바꿨다) ──────
 
-def test_log_keeps_recent_ten_and_first_three_and_folds_the_middle():
-    """사건 21건(등록 1 + 로그 20) — 앞 3(등록과 첫 로그 둘) · 접이 6 · 뒤 12. 시간순이라 오래된 것이 위다."""
+def test_log_keeps_the_newest_three_and_folds_the_rest():
+    """사건 21건(등록 1 + 로그 20) — 새것 셋이 펴져 있고 나머지 18은 접이 안에 새것부터 다 있다."""
     iid, ids = _with_logs(20)
-    head, mid, tail = _split_log_card(_html(iid))
-    assert _log_ids(head) == ids[:2]
-    assert _log_ids(mid) == ids[2:8]                    # 펼치면 나머지 전부
-    assert _log_ids(tail) == ids[8:]
-    assert "이전 기록 6건" in mid
+    head, mid = _split_log_card(_html(iid))
+    assert _log_ids(head) == ids[:-4:-1]
+    assert _log_ids(mid) == ids[-4::-1]                 # 펼치면 나머지 전부
+    assert "이전 기록 18건" in mid
 
 
 def test_log_does_not_fold_a_single_row():
     """접힐 것이 한 건이면 요약 줄 하나로 바꿔 봐야 줄지 않는다."""
-    iid, ids = _with_logs(15)                           # 사건 16 — 접지 않는다
-    head, mid, _ = _split_log_card(_html(iid))
-    assert mid == "" and len(_log_ids(head)) == 15
-    iid, _ = _with_logs(16)
+    iid, ids = _with_logs(3)                            # 사건 4 — 접지 않는다
+    head, mid = _split_log_card(_html(iid))
+    assert mid == "" and len(_log_ids(head)) == 3
+    iid, _ = _with_logs(4)
     assert "이전 기록 2건" in _html(iid)
 
 
@@ -80,10 +78,11 @@ def test_editlog_in_the_fold_opens_it():
     iid, ids = _with_logs(20)
     target = ids[4]
     html = _html(iid, editlog=target)
-    assert 'data-keep="tlmore" open>' in html
+    opened = re.compile(r'<details class="tlmore"[^>]* open>')
+    assert opened.search(html)
     assert f'/log/{target}/edit' in html
     # 접이 밖의 기록을 고칠 때는 접이를 열지 않는다.
-    assert 'data-keep="tlmore" open' not in _html(iid, editlog=ids[-1])
+    assert not opened.search(_html(iid, editlog=ids[-1]))
 
 
 # ── 로그 태그 줄 ─────────────────────────────────────────────────────────

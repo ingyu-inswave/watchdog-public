@@ -1,5 +1,5 @@
 /* 화면 신선도(이슈 #20004 설계 2.2) — 셸 번들 끝 조각이라 ui.page() 를 쓰는 모든 화면에 실린다.
-   하는 일은 다섯이다.
+   하는 일은 여섯이다.
      1. 뒤로가기 복귀 — pageshow 의 persisted 면 다시 받는다(body 속성 유무와 상관없이). 떠나기 전 손가락 시각은 지우고
         5초 묶음은 이 한 번 건너뛴다(F.check 의 nogap). 뒤로가기 캐시를 놓쳐 HTTP 캐시 저장본으로 실린 뒤로가기
         (F.pure.cachedBack)도 첫 실림에서 같게 다시 받는다(이슈 #20060 판 2). 친 글·시트 같은 바쁨은 지금처럼 줄로 미룬다.
@@ -8,6 +8,7 @@
         잃으면 끊고, 포커스를 받으면 한 번 묻고 다시 잇는다(데스크톱 창마다 연결을 쥐지 않게).
      4. 화면이 보는 변경 — <body data-fresh="issues decisions issue:12"> 낱말(셸이 data-fresh-seq·data-fresh-boot 와 함께 싣는다).
      5. 재는 줄 — 위층 창이 화면이 선 뒤·되살아날 때 GET /fresh?move= 한 줄(이슈 #20060).
+     6. 스스로 새로 고치는 화면(`ui.page(refresh=)`, <meta name=wd-refresh> 의 초)의 타이머 — 화면 보내기 창이 서 있으면 건너뛰고, 다른 이동이 시작되면 거둔다(이슈 #20110).
    다시 받기는 화면이 건 window.wdFresh.refresh(why) 를 부르고, 없으면 location.reload() 다. 바쁜 화면(친 글·포커스·
    열린 시트·보내는 중·숫자 키 답 유예·2초 안 손가락/스크롤)은 미루고 머리 아래에 「새 변경 있음」 줄을 세운다. 한가해지면
    (3초 잇달아) 스스로 다시 받는다. 다시 받기는 5초에 한 번까지로 묶는다(밀려온 변경 여럿은 한 번).
@@ -242,7 +243,10 @@
     if(!a||!a.tagName)return false;
     return focusBusy(a.tagName,a.type,a.isContentEditable);
   }
+  /* 화면 보내기 창(이슈 #20110) — 열려 있거나 찍는 중, 닫은 채 보내는 중이면 다시 받기가 글과 그림을 끊는다 */
+  function sending(){var sn=window.wdScreenSend;return !!(sn&&sn.hold());}
   function sheetOpen(){
+    if(sending())return true;
     if(document.querySelector('dialog[open]'))return true;
     var ds=document.querySelectorAll('details[open]');
     /* 처음부터 펴 두는 접이(`data-fresh-ok`, 이슈 #20018 진단)는 연 시트가 아니다 — 세면 그 화면은 영영 스스로 다시 받지 않는다 */
@@ -340,8 +344,29 @@
     rTimer=setTimeout(function(){rTimer=0;run(w,!!forced,!!nogap);},st.delay);
   };
 
+  /* 스스로 새로 고치는 화면(현황 30초, relay 20초 등) — meta refresh 는 미룰 길이 없어 스크립트가 꺼진 브라우저에만 남겼다. 미루는 것은 화면
+     보내기 창과 다시 읽으면 사라지는 알림뿐이고, 그 밖의 바쁨(만진 지 2초·편 접이)은 안 본다 — 전처럼 간격마다 새로 고친다.
+     meta refresh 는 다른 이동이 시작되면 스스로 물러났다 — 타이머도 그래야 한다. 간격마다 도는 타이머는 답을 기다리는 이동(스냅샷 준비 중 화면의
+     다음 답, 눌린 링크·낸 폼)을 끊고, 끊긴 쪽이 다시 청해 영영 안 열린다. 그래서 한 번짜리 타이머 하나를 쓰고, 이동이 시작되면(beforeunload —
+     링크·폼·제 새로 고침 모두) 거둔다. 이동이 이 문서에 머문 채 끝나는 경우(내려받기·취소)에 새로 고침이 영영 죽지 않도록 넉넉한 기다림(60초,
+     간격이 더 길면 간격) 뒤에 다시 건다. 되살아난 문서(pageshow persisted)는 간격으로 다시 건다 — 어느 경우에도 타이머는 하나다 */
+  var tickBack=null,tick=document.querySelector('meta[name="wd-refresh"]'),every=tick&&tick.getAttribute?parseInt(tick.getAttribute('content'),10):0;
+  if(every>0){
+    var tickT=0,TICK_WAIT=60000;
+    var armTick=function(ms){if(tickT)clearTimeout(tickT);tickT=setTimeout(onTick,ms);};
+    var onTick=function(){
+      tickT=0;
+      if(sending()||document.querySelector('[data-fresh-hold]')){armTick(every*1000);return;}
+      try{sessionStorage.setItem(AUTO,here());}catch(e){}
+      window.location.reload();   /* 이 새로 고침도 beforeunload 를 부른다 — 답이 오기 전에 또 부르지 않는다 */
+    };
+    armTick(every*1000);
+    window.addEventListener('beforeunload',function(){armTick(Math.max(TICK_WAIT,every*1000));});
+    tickBack=function(){armTick(every*1000);};   /* 되살아난 문서 — 아래 pageshow 듣개가 부른다 */
+  }
+
   /* ── 쓰기 뒤 같은 주소 기록을 쌓지 않기(설계 2.5) ── */
-  /* 설정 시트 링크(a[data-sheet], 상태 칩 #iset·닫기 #_) — 해시만 바꾸고 기록은 늘리지 않는다. :target CSS 는 그대로 돈다. */
+  /* 설정 시트 링크(a[data-sheet], 머리 꼬리 줄 #iset·닫기 #_) — 해시만 바꾸고 기록은 늘리지 않는다. :target CSS 는 그대로 돈다. */
   document.addEventListener('click',function(e){
     if(e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
     var a=e.target&&e.target.closest?e.target.closest('a[data-sheet]'):null;
@@ -633,6 +658,7 @@
   }
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
+    if(tickBack)tickBack();
     lastTouch=null;            /* 떠나기 전 누른 손가락이 되살아나 「바쁨」으로 읽히지 않게 */
     moveBack(e);
     afterPaint(function(){holdPaint=false;F.check('back',false,true);if(visible())loop();});   /* 긴 대기의 첫 답도 다시 받기를 부른다 */

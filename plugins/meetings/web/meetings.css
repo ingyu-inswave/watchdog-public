@@ -1,0 +1,137 @@
+/* 회의록(이슈 #2310 판 3, 시안 판단 9·10·16~19) — `meetings.render_list_page` 와 `render_detail_page` 가 이 두 화면에만 인라인으로
+   싣는다(셸 CSS 에 섞지 않는다). 목록의 도구 줄은 셸의 `.wf-bar`, 행은 `.rp-2` 이고 한 건의 액션·화자 행은 `.row`, 접이는 `.fold-inline` 이다.
+   여기에는 모자란 것만 둔다. 색은 토큰만. */
+
+/* ── 상태 ── 목록의 행, 한 건의 머리, 담은 액션, 식별한 화자. 아이콘 + 낱말이고 틀이 없다 */
+.mt-head .mt-need,.mt-row .mt-need{color:var(--warn)}
+.mt-head .mt-fail,.mt-row .mt-fail{color:var(--danger)}
+.mt-head .mt-run,.mt-row .mt-run{color:var(--muted)}
+.mt-head .mt-done,.mt-acts .mt-done,.mt-tools .mt-done,.mt-row .mt-done{color:var(--ok)}
+
+/* ── 도구 줄 ── 차례 · 거르기 칸 · 오른쪽 끝에 총수와 STT 업로드 */
+.mt-n{flex:none;margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mt-up{flex:none;margin-left:8px;display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:14px;text-decoration:none}
+.mt-up .msr{font-size:18px}
+.mt-up:hover{text-decoration:underline}
+.mt-x{flex:none;display:inline-flex;align-items:center;min-height:32px;font-size:14px}
+@media (pointer:coarse){.mt-up,.mt-x{min-height:44px}}
+/* 셸이 거르기 칸을 한 줄 전부로 벌리는 폭 — 칸을 둘째 줄로 내려 첫 줄에 차례와 총수가 함께 선다 */
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){.mt-bar>.fbox{order:1}}
+/* 폰은 업로드가 머리 「더 보기」 판에 있다. 그 단추가 없는 패널(`chrome=0`)에서는 감추지 않는다 */
+@media (max-width:1179px) and (pointer:coarse){body:not(.nochrome) .mt-up{display:none}}
+
+/* ── 목록 ── 자르는 것은 둥근 모서리와 밀려 나가는 행 몫이고, 밀기 띠(`.sw-bg`)의 위치 기준은 행 묶음이다 */
+.mt-list{padding:0;border-radius:8px;box-shadow:none;overflow:hidden}
+.mt-rows{position:relative}
+.mt-list>.fbox-zero{padding:16px}
+.mt-row{box-shadow:none}
+.mt-row[hidden]{display:none}
+.mt-row::after{content:"";position:absolute;left:48px;right:0;bottom:0;border-bottom:1px solid var(--border)}
+.mt-row:last-child::after{display:none}
+.mt-row .rp-t{font-weight:600}
+/* 링크가 행을 덮는다. 설명이 달린 조각(시각, 못 푸는 까닭)은 그 위로 올려 마우스를 올리면 보이게 한다 — 여전히 링크 안이다 */
+.mt-row>.rp-txt{color:inherit;text-decoration:none}
+.mt-row>.rp-txt::after{content:"";position:absolute;inset:0}
+.mt-row>.rp-txt [title]{position:relative;z-index:1}
+.mt-row .ts{border-bottom:0;cursor:inherit}
+/* 초점 테는 행에 그린다 — 목록이 넘치는 것을 자르므로 안쪽으로 */
+.mt-row:focus-visible,.mt-row:has(>.rp-txt:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.mt-row>.rp-txt:focus-visible{outline:none}
+
+/* 확인·해제 — 마우스는 행에 올리거나 초점이 갈 때만 끝 화살표 자리에 선다. 안 보이는 동안에도 초점은 받고(`opacity`),
+   눌리지는 않는다(`pointer-events`) — 터치로 행 끝을 건드렸을 때 안 보이는 단추가 눌리지 않게.
+   올릴 수 없는 넓은 터치 화면은 밀기도 없으므로 늘 보인다. */
+.mt-ok{flex:none;position:relative;z-index:1;margin:0}
+.mt-ok .btn.ghost{border-color:var(--control-border);background:var(--surface)}
+@media (hover:hover){
+  .mt-row:not(:hover,:focus-within)>.mt-ok{position:absolute;right:16px;opacity:0;pointer-events:none}
+  .mt-row:is(:hover,:focus-within)>.mt-ok+.rp-cue{display:none}
+}
+@media (max-width:1179px) and (pointer:coarse){body:not(.nochrome) .mt-list:not(.mt-press) .mt-ok{display:none}}
+@media (min-width:1180px) and (pointer:fine){.mt-row{min-height:48px;padding:4px 16px}}
+
+/* ── 한 건: 머리 ── 제목은 여러 줄, 꼬리는 넘치면 줄을 바꾼다. 단추는 지금 할 일 하나다 */
+.mt-head,.mt-head~.card,.mt-two>.card{border-radius:8px;box-shadow:none}
+.mt-head{display:flex;align-items:center;gap:16px;margin-bottom:16px;padding:12px 16px}
+.mt-head>div{flex:1;min-width:0}
+.mt-head>form{flex:none;margin:0}
+.mt-t{margin:0;font-size:16px;font-weight:600;line-height:1.5;word-break:keep-all}
+.mt-tail{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--muted);word-break:keep-all}
+.mt-tail .msr{font-size:16px;vertical-align:-3px}
+.mt-tail>span:first-child{font-weight:600}
+.mt-tail .ts{border-bottom:0}
+
+/* ── 한 건: 두 칸 ── 액션은 마우스 넓은 창에서 요약 오른쪽, 그 밖에는 요약 다음 */
+.mt-two{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin-bottom:16px}
+@media (min-width:1180px) and (pointer:fine){.mt-two{grid-template-columns:minmax(0,1fr) 340px}}
+.mt-sum~*{align-self:start;min-width:0;margin:0;word-break:keep-all}   /* 액션 폼, 액션 없음 카드, DB 실패 상자 — 요약만큼 늘어나지 않는다 */
+.mt-sum{margin:0;padding:8px 16px}
+.mt-sum>.md{display:flow-root;font-size:14px;line-height:1.6;word-break:keep-all;overflow:hidden}
+/* 폰에서 긴 요약을 접었을 때만 서는 단추(web/meetings.js) — 카드 아래 가장자리까지 채운다 */
+.mt-rest{display:flex;align-items:center;justify-content:center;width:calc(100% + 32px);min-height:44px;margin:8px -16px -8px;padding:8px 16px;
+  border:0;border-top:1px solid var(--border);background:none;color:var(--accent);font-size:14px;font-weight:600;line-height:1.5;cursor:pointer}
+.mt-rest[hidden]{display:none}
+
+/* ── 한 건: 액션 아이템 ── 고르는 동안 뜻을 읽게 제목은 두 줄까지 */
+.mt-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;padding:0 16px 8px}
+.mt-h h2{margin:0;font-size:14px;font-weight:600;line-height:1.5}
+.mt-h>span{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mt-acts{margin:0;padding:0;border-radius:8px;box-shadow:none;overflow:hidden}
+.mt-act{position:relative;gap:12px;min-height:64px;padding:8px 16px;border-top:0}
+.mt-act::after{content:"";position:absolute;left:48px;right:0;bottom:0;border-bottom:1px solid var(--border)}
+.mt-act:last-child::after{display:none}
+.mt-act input[type=checkbox]{width:20px;height:20px}
+.mt-act>.mt-done{flex:none;width:20px;height:20px}
+.mt-act>.mt-done .msr{font-size:20px;vertical-align:top}
+.mt-act .row-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.5;word-break:keep-all}
+.mt-act .row-detail{line-height:1.5}
+.mt-more>summary{display:flex;align-items:center;min-height:48px;padding:0 16px;color:var(--muted);font-size:14px;cursor:pointer;list-style:none}
+.mt-more>summary::-webkit-details-marker{display:none}
+/* 접이 표식은 셸의 한 벌(`expand_more`)을 쓰되 체크 칸 자리에 세운다 */
+.mt-more>summary::before{content:"expand_more";width:32px;font:normal 20px/1 'Material Symbols Rounded'}
+.mt-more[open]>summary::before{content:"expand_less"}
+.mt-mp,.mt-more:not([open]) .mt-mo,.mt-more[open] .mt-mw{display:none}
+.mt-pmore{display:none}
+.mt-acts:not(:has(>.mt-more[open]))>.mt-act:nth-child(n+5){display:none}
+.mt-take .btns{flex-wrap:wrap;margin-top:8px}
+.mt-take .btn{border:1px solid transparent}
+.mt-take .btn.ghost{border-color:var(--control-border)}
+.mt-take .btn[disabled]{background:var(--surface-2);color:var(--muted);border-color:var(--border);opacity:1;filter:none}
+.mt-hint{margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+.mt-take:has(input[name=pick]:checked) .mt-hint{display:none}
+
+/* ── 한 건: 손질 ── 접힌 한 줄. 편 안은 줄 하나가 한 동작이고 펴지는 줄에만 오른쪽에 접이 표식이 선다.
+   `details` 를 붙이는 까닭은 셸의 `details.card>summary`·`details.fold-inline>summary` 와 특이도를 맞추려는 것이다 */
+.mt-tools{padding:0;margin-bottom:16px}
+details.mt-tools>summary{min-height:48px;padding:0 16px;gap:12px;font-size:14px;font-weight:400;color:var(--muted)}
+details.mt-tools>summary::after{order:-1;margin:0;width:20px;font-size:20px}
+.mt-tool{margin:0;border-top:1px solid var(--border);scroll-margin-top:8px}
+details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:48px;padding:8px 16px;
+  border:0;background:none;color:var(--text);font-size:14px;font-weight:400;line-height:1.5;text-align:left;cursor:pointer}
+.mt-note{border-top:1px solid var(--border);color:var(--muted);cursor:default}
+.mt-tool>summary>.msr,.mt-tool>button>.msr,.mt-note>.msr{flex:none;font-size:20px}
+.mt-tool>summary>span:last-child{flex:1;min-width:0}
+.mt-tool.mt-del>button{color:var(--danger)}
+.mt-tool .ts{border-bottom:0}
+.mt-in{padding:0 16px 16px 48px;word-break:keep-all}
+.mt-in .meta{margin-top:8px}
+.mt-in .rows{margin:0}
+.mt-in .row{padding:8px 0}
+.mt-in .rows>.row:first-child{border-top:0;padding-top:0}
+.mt-line{display:flex;align-items:center;gap:8px;margin-top:8px}
+.mt-line input[type=text]{flex:1;min-width:0;margin:0}
+@media (hover:hover){.mt-tools>summary:hover,.mt-tool>summary:hover,.mt-tool>button:hover,.mt-more>summary:hover{background:var(--surface-2)}}
+.mt-tools summary:focus-visible,.mt-tool>button:focus-visible,.mt-more>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mt-raw{padding:0 16px}
+details.mt-raw>summary{min-height:48px;padding:0;font-size:14px;font-weight:400;color:var(--muted)}
+.mt-raw>.meta{margin:0 0 8px}
+
+@media (max-width:1179px) and (pointer:coarse){
+  .mt-tail a{display:inline-block;padding:14px 8px;margin:-14px -8px}
+  .mt-acts:not(:has(>.mt-more[open]))>.mt-act:nth-child(n+3){display:none}
+  .mt-pmore{display:block}
+  .mt-more:not([open]) .mt-mp{display:inline}
+  .mt-mw{display:none}
+  details.mt-tool>summary,.mt-tool>button,.mt-note{min-height:56px}
+  .mt-in{padding-left:16px}
+}

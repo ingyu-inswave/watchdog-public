@@ -204,6 +204,7 @@ def test_fab_quick_action_links():
     assert 'href="/issues#new" data-wd-new' in acts      # 새 이슈 판(#2344 판 3) — 이슈 화면 위에 판이 선다
     assert 'href="/inbox"' in acts
     assert "인박스에 던지기" in acts
+    assert 'data-ss-open=".topsend"' in acts             # 화면 보내기는 이 화면을 찍는 일이라 주소가 없다(#20110)
     assert '/claude-run' not in html, "전 화면 FAB 가 접힌 화면을 가리킨다"
 
 

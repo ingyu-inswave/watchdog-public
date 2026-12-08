@@ -1174,12 +1174,13 @@ def test_keys_page_filter_script_contract():
 
 
 def test_fixed_card_marks_new_for_30_days():
-    """판단 44 — 「새」·「바뀜 — {chg}」 는 SINCE 부터 30일만."""
+    """판단 44 — 「새」·「바뀜 — {chg}」 는 줄마다 시작 날(`since`)부터 30일만."""
     import datetime as dt
     since = dt.date.fromisoformat(keytable.SINCE)
     html = keys_page.render_page("T", today=since)
     assert "<em>새</em>" in html and "<em>바뀜 — 지금은 바로 보낸다</em>" in html
-    html = keys_page.render_page("T", today=since + dt.timedelta(days=30))
+    last = dt.date.fromisoformat(max(r.since for r in keytable.all_rows()))
+    html = keys_page.render_page("T", today=last + dt.timedelta(days=30))
     assert "<em>새</em>" not in html and "<em>바뀜" not in html
 
 

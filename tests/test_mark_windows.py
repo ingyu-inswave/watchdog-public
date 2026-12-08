@@ -143,7 +143,7 @@ def test_shell_toggle_uses_ads_click_and_shows_m_when_hotkeys_on():
     html = ui.page("t", "<p>b</p>")
     top = re.search(r'<button type="button" class="topmark tipdown".*?</button>', html, re.S).group(0)
     assert ">ads_click</span>" in top and "sticky_note_2" not in top
-    assert "(m)" in top
+    assert "(m)" in top and " hidden" in top            # 크롬 화면은 감춘다 — 머리 단추는 화면 보내기 하나(#20110)
     ui.set_hotkeys(hotkeys.factory(), False)
     top = re.search(r'<button type="button" class="topmark tipdown".*?</button>',
                     ui.page("t", "<p>b</p>"), re.S).group(0)

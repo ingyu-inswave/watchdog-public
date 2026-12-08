@@ -4,6 +4,7 @@ import json
 import pytest
 
 import donefacts
+import screensend
 import teamrange
 import tracker
 from helpers import new_issue
@@ -144,6 +145,8 @@ def test_facts_counts_reports_sessions_files_and_last_chat(conn):
     assert (fb["rep_n"], fb["rep_last"], fb["rep_title"], fb["sess_n"], fb["sid8"], fb["files_n"], fb["mine"]) == \
         (0, None, "", 0, "", 0, "")
     assert donefacts.facts(conn, []) == {}
+    conn.execute("UPDATE issue_session_chat SET text=? WHERE issue_id=?", (screensend.HEAD + " 목록이 밀린다", a))
+    assert donefacts.facts(conn, [a])[a]["mine"] == "목록이 밀린다"
 
 
 def test_team_ids_follow_teamrange_not_a_number(conn):

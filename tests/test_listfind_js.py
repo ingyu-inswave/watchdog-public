@@ -4,7 +4,7 @@
 지키는 것(계획 `specs/2026-12-07-screen-find-pan4-plan.md` 「공용 계약에 더하는 것」):
 - `paged` — 표지(`data-wd-total`·`data-q`)가 지금 글이면 그 수, 아니면 「n건+」. 맞았으면 안 받고, 안 맞은 Enter 는 받고 나서 고른다.
 - `eng.url` 이 글자면 그 주소를 싣는다.
-- 배치 — 보이는 첫 타일만 `tabindex=0`, Enter 는 편집 접이를 열고 타일에 포커스.
+- 배치 — 보이는 첫 타일만 `tabindex=0`, Enter 는 타일 머리를 눌러 펼치고 타일에 포커스. 접힌 묶음은 거르는 동안만 편다(이슈 #2310).
 - 알림 — 지금 주소의 `q` 를 바꿔 조각을 받고, 늦은 답은 버리고, 실패하면 목록을 둔 채 한 줄을 세운다. 글과 목록이 안 맞은 동안
   「더 보기」를 숨기고, 글이 있으면 「n건 모두 읽음」이다.
 """
@@ -27,6 +27,7 @@ El.prototype.insertBefore = function(n, ref){
   n.parentElement = this; this.children.splice(this.children.indexOf(ref), 0, n); this.kids.splice(this.kids.indexOf(ref), 0, n); return n; };
 El.prototype.removeChild = function(n){
   this.children.splice(this.children.indexOf(n), 1); this.kids.splice(this.kids.indexOf(n), 1); n.parentElement = null; return n; };
+El.prototype.click = function(){ if (this.tagName === 'SUMMARY') this.parentElement.open = !this.parentElement.open; };
 /* web/listfind.js 를 싣는다 — 문서는 boot 이 만든 것. 요청은 W.reqs 에 쌓이고 답은 시험이 고른다 */
 function listfind(loc){
   W.reqs = [];
@@ -40,7 +41,7 @@ function mark(q, n){ return h('i', {hidden: '', 'data-wd-total': n, 'data-q': q}
 function row(t, href, ids){ return h('div', {'data-title': t, 'data-ids': ids || ''}, [h('a', {href: href}, [h('span', {'data-wd-name': ''}, [t])])]); }
 function tile(t, first){
   return h('article', {'data-title': t, tabindex: first ? '0' : '-1'}, [h('span', {'data-wd-name': ''}, [t]),
-    h('details', {}, [h('summary', {'data-nav-main': ''}, ['스케줄 편집'])]), h('details', {'data-nav-space': ''}, [h('summary', {}, ['지난 실행'])])]);
+    h('details', {'data-nav-space': ''}, [h('summary', {'data-nav-main': ''}, [t])]), h('details', {}, [h('summary', {}, ['스케줄 편집'])])]);
 }
 function titles(root){ return root.querySelectorAll('[data-title]').filter(function(x){ return !x.hidden; }).map(function(x){ return x.getAttribute('data-title'); }); }
 """
@@ -134,7 +135,7 @@ def test_eng_url_string_is_the_address_and_keepq_still_follows():
 
 # ── listfind.js — 배치 ────────────────────────────────────────────────────
 
-def test_batch_tiles_keep_one_tab_stop_and_enter_opens_the_edit_fold():
+def test_batch_tiles_keep_one_tab_stop_and_enter_unfolds_the_top_tile():
     got = _run(r"""
       var grid = h('div', {'data-wd-tiles': ''}, [tile('개시 알림', true), tile('push 오전'), tile('push 오후')]);
       boot({nodes: [h('div', {}, [fbox({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'})]), grid, fzero('배치가')]});
@@ -159,6 +160,32 @@ def test_batch_tiles_keep_one_tab_stop_and_enter_opens_the_edit_fold():
     assert got["none"] == [False, ["-1", "-1", "-1"]]
     assert got["search"] == [[None, "없는 배치"]]
     assert got["back"] == [3, ["0", "-1", "-1"]]
+
+
+def test_batch_folds_open_for_hits_and_go_back_when_the_text_is_cleared():
+    """맞는 타일이 든 접이는 펴고 없는 접이와 절은 숨긴다. 지우면 접이가 거르기 전대로 — 사람이 편 것은 편 채로 — 돌아간다."""
+    got = _run(r"""
+      var more = function(ts){ return h('details', {'class': 'bt-more'}, [h('summary', {}, ['더'])].concat(ts)); };
+      var sec = function(kids){ return h('section', {'data-bt-sec': ''}, kids); };
+      var m1 = more([tile('나 push'), tile('다')]), m2 = more([tile('라')]), m3 = more([tile('마 push')]);
+      var root = h('div', {'data-wd-tiles': ''}, [sec([tile('가', true), m1]), sec([m2]), sec([m3])]), ss = root.children;
+      m2.open = true;                                                // 사람이 편 묶음
+      boot({nodes: [fbox({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'}), root, fzero('배치가')]});
+      listfind();
+      var look = function(){ return [[m1, m2, m3].map(function(m){ return (m.hidden ? '숨' : '') + (m.open ? '폄' : '접'); }).join(' '),
+        ss.map(function(s){ return s.hidden ? 0 : 1; }).join(''), root.querySelectorAll('[tabindex="0"]').map(function(t){ return t.getAttribute('data-title'); }).join()]; };
+      var r = {};
+      W.type('push'); r.push = look();
+      W.type('가'); r.ga = look();
+      W.type('push'); m1.open = false; W.type('나 push'); r.na = look();
+      W.type(''); r.back = look();
+      W.type('마'); W.type(''); r.twice = look();
+      return r;
+    """)
+    assert got["push"] == ["폄 숨폄 폄", "101", "나 push"]
+    assert got["ga"][1:] == ["100", "가"] and got["ga"][0].split()[0].startswith("숨")
+    assert got["na"] == ["폄 숨폄 숨폄", "100", "나 push"]
+    assert got["back"] == got["twice"] == ["접 폄 접", "111", "가"]
 
 
 def test_listfind_mounts_address_text_once_and_uses_basic_for_other_lists():

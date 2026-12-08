@@ -26,6 +26,10 @@ merge.auto·cal.overlay_personal 을 "0" 으로, cal.work_id 를 "" 로 조용�
 덮는다(독립 리뷰 Important 2 실측). 부분 POST 의 bool 은 "1"/"0" 명시값만
 받는다. 빈 값(`issue_tags=`)은 콘솔 `parse_qs` 가 버리므로 부분 POST 로는
 text 를 비울 수 없다 — 비우기는 화면 폼(전체)으로.
+
+**화면 폼도 바뀐 칸만 쓴다**(이슈 #2310 판 2). `web/settings.js` 가 제출 직전에 바뀐 칸 이름을 `_changed`
+(`CHANGED`)에 쉼표로 실으면 그 이름의 칸만 쓴다 — 폼에 실린 나머지 값은 화면을 열 때의 것이라, 그대로 쓰면
+다른 탭이나 CLI 가 그새 바꾼 값을 옛 값으로 되돌린다. 스크립트가 없으면 `_changed` 도 없고 전체 폼 뜻 그대로다.
 """
 import re
 import sqlite3
@@ -41,32 +45,22 @@ import ui
 # 화면 폼의 표식(name=value). 있으면 전체 폼 의미(안 실린 bool → "0"), 없으면
 # 부분 POST(보낸 키만) — 모듈 머리말.
 FORM_MARKER = ("_form", "settings")
+# 바뀐 칸 이름(쉼표로 나눈 `defaults.form_name`) — 스크립트가 싣는다. 바뀐 것이 없으면 「,」 하나(빈 값은 폼에서 사라진다).
+CHANGED = "_changed"
 
 # 도움말 안의 `코드` 조각(#760 SYS-F). 줄바꿈은 안 건넌다 — 한 조각이 한 줄이다.
 _HELP_CODE_RE = re.compile(r"`([^`\n]+)`")
 
 
 def _field(s, val):
-    """스펙 하나 → 필드 한 칸. 입력 이름은 `defaults.form_name`.
+    """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
-    **라벨과 설명은 블록으로 세운다**(이슈 #395 I1). 종전엔 한 칸이
-    `<label>라벨 <select>…<span class="meta">설명</span></label>` 인라인 한
-    덩이라, 설명 끝과 **다음 칸의 라벨**이 같은 줄에 붙어 읽혔다 — 폰에서는
-    공백조차 없이 「…승계되지 않는다컨텍스트 상한」이었고, 체크박스 셋은
-    설명과 함께 한 문단으로 뭉개져 어느 설명이 어느 체크박스 것인지 가를 수
-    없었다. `.flabel`(display:block)·`.meta`(블록)·`label.cbline`(flex) 로 한
-    칸이 라벨/입력/설명 세 줄로 선다. 이 관용구는 `issues.py`·`batch.py` 가
-    이미 쓰고 있었고 이 화면만 안 쓰고 있었다(web/shell.css `.flabel` 주석이 SOT).
+    네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
+    `label for`/`id` 로 잇는다 — 안 이으면 이름을 눌러도 칸으로 안 가고 스크린리더가 이름을 잃는다(그물:
+    `tests/test_settings_page.py::test_field_labels_are_wired_to_their_controls`). 설명은 `aria-describedby` 로
+    **따로** 잇는다 — 라벨 안에 두면 접근명에 통째로 빨려 들어간다(이슈 #395 I1 실측).
 
-    라벨이 더는 입력을 감싸지 않으므로 **`for`/`id` 로 잇는다** — 안 이으면
-    라벨 탭이 입력으로 안 가고 스크린리더가 이름을 잃는다(그물:
-    `tests/test_settings_page.py::test_field_labels_are_wired_to_their_controls`).
-
-    설명은 `aria-describedby` 로 **따로** 잇는다(독립 리뷰 Minor). 인라인
-    시절엔 설명이 라벨 안에 있어 접근명에 통째로 빨려 들어갔다 — 실측
-    접근명이 「달력 기본 뷰 월주일 — 빈 주소(/calendar)로 …」였다. 블록으로
-    떼면 이름은 깨끗해지지만(「달력 기본 뷰」) 설명이 프로그램적으로 끊긴다.
-    이름은 라벨, 설명은 describedby — 둘을 나눠 잇는 게 제 모양이다."""
+    `.set-was` 는 「바뀜 — 전 값 …」 자리다(`web/settings.js` 가 채운다)."""
     name = defaults.form_name(s.key)
     fid = f"set-{name}"
     hid = f"{fid}-help"
@@ -77,36 +71,45 @@ def _field(s, val):
     help_ = (f'<div class="meta" id="{hid}">{help_html}</div>'
              if s.help else "")
     desc = f' aria-describedby="{hid}"' if s.help else ""
+    attrs = f'id="{fid}"{desc} name="{name}"'
 
     if s.kind == "secret":
         # 비밀값은 값을 되돌려 싣지 않는다 — 끝 4자만 보이고, 빈 제출은 「그대로」다(`handle_save`).
         cur_txt = f"저장됨 …{ui.esc(val[-4:])}" if val else "아직 없다"
-        return (f'<div class="field"><label class="flabel" for="{fid}">'
-                f'{ui.esc(s.label)}</label>'
-                f'<input type="password" id="{fid}"{desc} name="{name}" value="" '
-                f'placeholder="새 주소(비우면 그대로)" autocomplete="off">'
-                f'<div class="meta">현재: {cur_txt}</div>{help_}</div>')
-    if s.kind == "bool":
-        # 체크박스만은 라벨이 상자 **오른쪽**에 붙는 게 관용구라 감싼 채 둔다
-        # (그래서 for/id 가 필요 없다). 설명만 아래 줄로 뺀다.
-        return ('<div class="field">'
-                f'<label class="cbline"><input type="checkbox"{desc} '
-                f'name="{name}" value="1"' + (" checked" if val else "")
-                + f'> {ui.esc(s.label)}</label>{help_}</div>')
-    if s.kind in ("select", "int"):
+        ctl = (f'<input type="password" {attrs} value="" placeholder="새 주소(비우면 그대로)" autocomplete="off">'
+               f'<div class="meta">현재: {cur_txt}</div>')
+    elif s.kind == "bool":
+        # 상자를 감싼 빈 라벨은 누르는 자리(폰 44px)다 — 이름은 첫 칸의 `label for` 가 준다.
+        ctl = (f'<label class="set-cb"><input type="checkbox" {attrs} value="1"' + (" checked" if val else "") + '></label>')
+    elif s.kind in ("select", "int"):
         cur = str(val)
         opts = "".join(
             f'<option value="{ui.esc(str(v))}"'
             f'{" selected" if str(v) == cur else ""}>{ui.esc(label)}</option>'
             for v, label in s.options)
-        return (f'<div class="field"><label class="flabel" for="{fid}">'
-                f'{ui.esc(s.label)}</label>'
-                f'<select id="{fid}"{desc} name="{name}">{opts}</select>'
-                f'{help_}</div>')
-    return (f'<div class="field"><label class="flabel" for="{fid}">'
-            f'{ui.esc(s.label)}</label>'
-            f'<input type="text" id="{fid}"{desc} name="{name}" '
-            f'value="{ui.esc(val)}" autocomplete="off">{help_}</div>')
+        ctl = f'<select {attrs}>{opts}</select>'
+    else:
+        ctl = f'<input type="text" {attrs} value="{ui.esc(val)}" autocomplete="off">'
+    return (f'<div class="field set-row" data-set="{name}"><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
+            f'<div class="set-v">{ctl}</div><div class="set-h"><p class="set-was" hidden></p>{help_}</div></div>')
+
+
+def _jump(cards):
+    """절 이동 칩(이슈 #2310 판단 14) — `cards` 는 화면에 선 카드의 `(id, 이름)`, 화면 차례 그대로다. 폰에는 안 선다(CSS).
+    `<nav>` 요소가 아닌 까닭은 셸이 맨 `nav` 를 화면 바닥에 붙는 하단 탭으로 칠해서다(`web/shell.css` `nav{position:fixed}`)."""
+    return ('<div class="set-jump" role="navigation" aria-label="절 이동">'
+            + "".join(f'<a href="#{cid}">{ui.esc(name)}</a>' for cid, name in cards) + '</div>')
+
+
+def _save_bar():
+    """저장 줄 — 폼 끝의 제출 단추 자리다. 바뀐 것이 있으면 `web/settings.js` 가 `.on` 을 달아 바닥에 붙인다(CSS).
+    셈 글과 되돌리기는 스크립트가 켠다 — 없으면 저장 단추만 선다."""
+    return ('<div class="set-bar" tabindex="-1"><div class="set-msg" hidden>'
+            '<div class="set-chg"><span class="set-n" role="status"></span><ul class="set-list" hidden></ul>'
+            '<button type="button" class="set-more" aria-expanded="false" hidden></button></div>'
+            '<p class="set-note" hidden>저장하면 이 값만 바뀐다. 다른 절은 지금 값 그대로.</p></div>'
+            '<div class="set-acts"><button type="button" class="btn ghost set-undo" hidden>바꾼 것 되돌리기</button>'
+            f'<button type="submit" class="btn">{ui.icon("save")} 저장</button></div></div>')
 
 
 def _my_menu_card():
@@ -117,7 +120,7 @@ def _my_menu_card():
         desc = f'고른 화면 {len(standing)}칸 — {" · ".join(ui.esc(lb) for _p, lb, _i in standing)}'
     else:
         desc = "고른 화면이 없다 — 메뉴는 기본 모양이다"
-    return ('<div class="card"><div class="card-head">'
+    return ('<div class="card" id="sec-menu"><div class="card-head">'
             f'<span class="card-title">{ui.icon("edit")} 내 메뉴</span></div>'
             f'<p class="meta">{desc}</p>'
             f'<p class="meta"><a href="{ui.base()}/settings/menu">내 메뉴 고치기</a></p></div>')
@@ -140,7 +143,7 @@ _DESK_JS = """(function(){
 
 def desk_card(on):
     """「데스크톱」 묶음 — 저장 폼 밖이다(폼에 실을 값이 아니다). `data-fresh-ignore` 가 없으면 누른 것만으로 설정 칸이 「쓰는 중」이 된다."""
-    return ('<div class="card"><div class="card-head"><span class="card-title">데스크톱</span></div>'
+    return ('<div class="card" id="sec-desk"><div class="card-head"><span class="card-title">데스크톱</span></div>'
             '<div class="field"><label class="cbline"><input type="checkbox" id="set-desk" data-fresh-ignore autocomplete="off"'
             + (" checked" if on else "")
             + f'> 이 기기에서 한 창 여러 칸</label></div></div><script>{_DESK_JS}</script>')
@@ -215,7 +218,7 @@ def _relay_card_live(token):
         st, on, owner, team_url = relay_state()
         return relay_card(token, st, enabled=on, owner=owner, team_url=team_url)
     except Exception as e:  # noqa: BLE001 — 사외 길 칸이 설정 화면 전체를 죽이지 않는다
-        return ('<div class="card"><div class="card-head"><span class="card-title">사외 길</span></div>'
+        return ('<div class="card" id="relay-card"><div class="card-head"><span class="card-title">사외 길</span></div>'
                 f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
@@ -230,29 +233,31 @@ def render_page(token, desk_on=None):
     except sqlite3.Error as e:
         return ui.page("설정", ui.alert("조회 실패", str(e), ""),
                        active="/settings")
-    cards = ""
+    cards, jump = "", [("sec-menu", "내 메뉴")]
     for gid, title in defaults.GROUPS:
         fields = "".join(_field(defaults.spec(k), vals[k])
                          for k in defaults.keys(gid))
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다
-        cards += ('<div class="card"><div class="card-head">'
+        jump.append((f"sec-g-{gid}", title.removesuffix(" 기본값")))
+        cards += (f'<div class="card set-sec" id="sec-g-{gid}"><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span></div>'
                   f'{fields}</div>')
+    jump += [("relay-card", "사외 길")] + ([("sec-desk", "데스크톱")] if desk_on is not None else [])
+    jump += [("sec-notify", "알림 게이트"), ("sec-keys", "단축키")]
     body = (
+        f'<style>{ui.SETTINGS_CSS}</style><div class="set">{_jump(jump)}'
         # 내 메뉴(이슈 #1647 판단 9 ①) — 고른 것이 없어도 늘 선다. 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다(설계 6.8).
         # 폼 밖이다 — 「폼은 하나다」 규칙과 안 부딪힌다.
-        _my_menu_card()
-        + f'<form method="post" action="{ui.base()}/settings/save">'
+        + _my_menu_card()
+        + f'<form class="set-form" method="post" action="{ui.base()}/settings/save">'
         f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
         + cards
-        + '<div class="card"><div class="btns">'
-        f'<button type="submit" class="btn wide">{ui.icon("save")} 저장'
-        '</button></div></div></form>'
+        + _save_bar() + '</form>'
         # 사외 길(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
         + (desk_card(desk_on) if desk_on is not None else "")
-        + '<div class="card"><div class="card-head">'
+        + '<div class="card" id="sec-notify"><div class="card-head">'
         '<span class="card-title">알림 게이트</span></div>'
         '<p class="meta">조용시간·최소 중요도·음소거는 알림 화면의 폼이 '
         '정본이다.</p>'
@@ -261,10 +266,11 @@ def render_page(token, desk_on=None):
         f'<p class="meta"><a href="{ui.base()}/notifications">알림 설정으로</a></p></div>'
         # 단축키(이슈 #349) — g 코드 글자·사용 여부는 /keys 가 정본이다.
         # 21칸 교차 검증이 SPECS 모양에 안 맞아 여기 폼엔 안 싣는다(스펙 D4).
-        '<div class="card"><div class="card-head">'
+        '<div class="card" id="sec-keys"><div class="card-head">'
         '<span class="card-title">단축키</span></div>'
         '<p class="meta">화면 이동 글자와 사용 여부는 단축키 화면이 정본이다.</p>'
-        f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>')
+        f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>'
+        f'</div><script>{ui.SETTINGS_JS}</script>')
     return ui.page("설정", body, active="/settings",
                    subtitle="판정은 각 화면, 저장은 여기서도")
 
@@ -273,7 +279,8 @@ def handle_save(form):
     """레지스트리 순회 저장. 두 의미다(모듈 머리말) —
 
     - **전체 폼**(`_form=settings` 표식 있음): bool 은 **항상 쓴다**("1"/"0" —
-      풀린 박스는 폼에 안 실린다), 나머지는 보낸 값.
+      풀린 박스는 폼에 안 실린다), 나머지는 보낸 값. `_changed` 가 함께 오면 같은
+      규칙을 거기 적힌 이름의 칸에만 쓴다(모르는 이름은 버린다).
     - **부분 POST**(표식 없음): **보낸 키만** 쓴다. bool 은 "1"/"0" 명시값만.
 
     둘 다 select 밖·int 밖·text 부적합은 **버리고 옛 값을 유지**한다 — 저장
@@ -283,6 +290,7 @@ def handle_save(form):
         return (form.get(key) or [""])[0].strip()
 
     full = _f(FORM_MARKER[0]) == FORM_MARKER[1]
+    only = set(_f(CHANGED).split(",")) if full and _f(CHANGED) else None
     viewer = auth.acting_user()
     try:
         conn = tracker.connect()
@@ -290,7 +298,7 @@ def handle_save(form):
             plan = []
             for s in defaults.SPECS:
                 name = defaults.form_name(s.key)
-                if not full and not form.get(name):
+                if (not full and not form.get(name)) or (only is not None and name not in only):
                     continue
                 raw = _f(name)
                 if s.kind == "bool":

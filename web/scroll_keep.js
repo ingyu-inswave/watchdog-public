@@ -1,3 +1,44 @@
+/* 펼침 기억(이슈 #2309) — `data-keep-tab="<이름>"` 을 단 접이(`details`)나 체크 칸을 사람이 펴고 접으면 그 탭이 사는 동안 경로별로
+   기억하고, 다시 실릴 때 그대로 맞춘다. 자동 갱신과 다시 열기가 펼친 것을 도로 접지 않게. 기억이 없으면 서버가 그린 대로다.
+   아래 `data-keep` 은 폼 제출 한 번을 건너는 다른 길이다. 이 조각이 앞에 서야 펼친 높이에 맞춰 스크롤이 돌아간다. */
+(function(){
+  var K='wd.keeptab',MAX=40;
+  function read(){
+    var v=null;
+    try{v=JSON.parse(sessionStorage.getItem(K))}catch(_){}
+    return v&&typeof v==='object'?v:{};
+  }
+  function note(el,on){
+    var all=read(),p=location.pathname,one=all[p]||{},ks;
+    one[el.getAttribute('data-keep-tab')]=on?1:0;
+    delete all[p];all[p]=one;               /* 지웠다 넣어 맨 뒤(가장 최근)로 보낸다 */
+    ks=Object.keys(all);
+    while(ks.length>MAX)delete all[ks.shift()];
+    try{sessionStorage.setItem(K,JSON.stringify(all))}catch(_){}
+  }
+  document.addEventListener('click',function(e){
+    var s=e.target&&e.target.closest?e.target.closest('summary'):null,d=s&&s.parentNode;
+    if(!d||!d.matches||!d.matches('details[data-keep-tab]'))return;
+    if(e.defaultPrevented||e.target.closest('summary a,summary button,summary input,summary label'))return;   /* 접이를 여닫지 않는 누름 */
+    note(d,!d.open);         /* 여닫히기 바로 전이다. 미루면(setTimeout) 곧바로 옮겨 간 화면에서 기록을 잃는다 */
+  });
+  document.addEventListener('change',function(e){
+    if(e.target&&e.target.matches&&e.target.matches('input[type=checkbox][data-keep-tab]'))note(e.target,e.target.checked);
+  });
+  function apply(){
+    var mem=read()[location.pathname],to=null;
+    if(!mem)return;
+    try{to=location.hash.length>1&&document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(_){}
+    document.querySelectorAll('[data-keep-tab]').forEach(function(el){
+      var v=mem[el.getAttribute('data-keep-tab')];
+      if(v==null)return;
+      if(el.type==='checkbox')el.checked=!!v;
+      else if(v||!to||to===el||!el.contains(to))el.open=!!v;    /* 주소가 가리킨 것을 숨기지 않는다 */
+    });
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',apply);
+  else apply();
+})();
 
 (function(){
   var K='esq:sy',pending=null;

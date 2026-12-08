@@ -1,6 +1,8 @@
 """대화 목록 행 짓기 — 이슈 하나 한 줄(이슈 #2348 판 1, 판단 65·66·67·80)."""
 import pytest
 
+import screensend
+import sessionchat
 import talklist
 import tracker
 import transcript
@@ -153,6 +155,13 @@ def test_mine_is_last_sent_text(db):                # issue_session_chat 의 마
     rs, _ = talklist.rows(db, verdicts={}, have=HAVE)
     assert next(r for r in rs if r.iid == 101).mine == "답 왔나?"
     assert next(r for r in rs if r.iid == 102).mine == ""
+
+
+@pytest.mark.parametrize("head", [screensend.HEAD, sessionchat.MARK_HEAD])
+def test_mine_drops_the_head_of_a_sent_screen(db, head):
+    db.execute("UPDATE issue_session_chat SET text=? WHERE issue_id=101", (f"{head} 목록이 밀린다\n\n화면: /issues",))
+    rs, _ = talklist.rows(db, verdicts={}, have=HAVE)
+    assert next(r for r in rs if r.iid == 101).mine == "목록이 밀린다\n\n화면: /issues"
 
 
 def test_sid8_is_latest_session(db):

@@ -5,9 +5,10 @@
 1. 조립기 — 사건이 시각 오름차순이고, 같은 시각이면 계획서의 차례(등록 → 회차 시작 → 로그 → 결정 → 커밋 →
    리포트 → 머지 → 후속 → 회차 끝)다. 묶기: 같은 분의 결정 물음 한 상자, 물음을 만든 로그는 따로 안 냄,
    같은 회차의 연속 커밋 넷 이상은 한 사건.
-2. 렌더 — 세로선 구조(`.tl`·`.tli`·`.tcard`), 가운데 접기(앞 3, 뒤 12, `?editlog=` 가 가운데면 열림).
+2. 렌더 — 세로선 구조(`.tl`·`.tli`·`.tcard`), 상세는 새것이 위이고 셋만 편다(이슈 #2309, `?editlog=` 가 접힌 것이면 열림).
+   `newest` 를 안 주면 시간 순이고 접지 않는다(작업 흐름 패널).
 3. 절별 대조표(태스크 5) — #1049 꼴 픽스처에서 **옛 절이 보이던 글**(리포트 제목, 커밋 sha, 로그 본문, 회차
-   대화 링크, 판정, 머지 큐 번호)이 새 상세 html 에 모두 있고, 사건이 시간순으로 선다."""
+   대화 링크, 판정, 머지 큐 번호)이 새 상세 html 에 모두 있고, 사건이 새것부터 선다."""
 import re
 
 import pytest
@@ -259,19 +260,73 @@ def test_render_structure_and_boxes():
     assert sec.index('<div class="tl"') < sec.index('<div class="composer"') < sec.index("</section>")
 
 
-def test_middle_fold_keeps_first_three_and_last_twelve():
+def _n(fragment):
+    return len(re.findall(r'class="tli[ "]', fragment))
+
+
+def _split(h):
+    """→ (펴진 것, 접이 안). 접이가 없으면 뒤가 빈 글."""
+    head, _sep, rest = _tl(h).partition('<details class="tlmore"')
+    mid, _sep, tail = rest.partition("</details><!--/tlmore-->")
+    assert _n(tail) == 0
+    return head, mid
+
+
+def _with_events(n):
+    """등록 하나와 로그 `n - 1` 개 — 시각을 1분씩 벌린다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "기록 접기", size="S")
+    _at(conn, "issue", iid, "created", T + "09:00:00")
+    ids = []
+    for i in range(1, n):
+        ids.append(tracker.add_log(conn, iid, f"기록 글 {i}"))
+        _at(conn, "issue_log", ids[-1], "at", T + f"09:{i:02d}:00")
+    conn.commit()
+    conn.close()
+    return iid, ids
+
+
+def _logs(fragment):
+    return [int(x) for x in re.findall(r'id="log(\d+)"', fragment)]
+
+
+def test_newest_three_are_open_and_the_rest_fold():
+    iid, ids = _with_events(5)
+    h = _html(iid, agents={})
+    head, mid = _split(h)
+    assert _logs(head) == ids[:0:-1] and _n(head) == 3               # 새것부터 셋
+    assert _logs(mid) == ids[:1] and _n(mid) == 2                    # 가장 이른 로그와 등록
+    assert "이전 기록 2건" in mid and "기록 1" in mid and "10-13 09:00~09:01" in mid
+    tag = re.search(r'<details class="tlmore"[^>]*>', h).group(0)
+    assert 'data-keep-tab="tlmore"' in tag and " open" not in tag    # 기본은 닫힘
+    assert 'data-keep="tlmore"' in tag and "data-fresh-ok" in tag    # 폼 제출 뒤 자리, 펴 둔 채 자동 갱신
+    sec = h[h.index('<section class="tlsec"'):h.index('<div class="tl"')]
+    assert "기록 5 · 새것이 위" in sec
+
+
+def test_a_single_leftover_is_not_folded():
+    """접힐 것이 한 건이면 요약 줄 하나로 바꿔 봐야 줄지 않는다."""
+    iid, _ids = _with_events(4)
+    head, mid = _split(_html(iid, agents={}))
+    assert _n(head) == 4 and mid == ""
+
+
+def test_editing_a_folded_log_opens_the_fold():
+    iid, ids = _with_events(6)
+    opened = re.compile(r'<details class="tlmore"[^>]* open>')
+    assert opened.search(_html(iid, agents={}, editlog=ids[0]))
+    assert not opened.search(_html(iid, agents={}, editlog=ids[-1]))
+    # 결정 물음 상자 안의 로그도 같다
     f = _issue_1049_like()
-    tl = _tl(_html(f["iid"], agents={}))
-    head, rest = tl.split('<details class="tlmore"', 1)
-    mid, tail = rest.split("</details><!--/tlmore-->", 1)
-    n = lambda s: len(re.findall(r'class="tli[ "]', s))     # noqa: E731
-    assert n(head) == timeline.TL_FIRST and n(tail) == timeline.TL_RECENT
-    assert re.search(r"이전 기록 \d+건", mid) and "기록 " in mid and "10-13 14:" in mid
-    assert 'data-keep="tlmore">' in tl                     # 기본은 닫힘
-    # 가운데 로그를 고치면 접이를 연 채로 낸다 — 물음 상자 안의 로그도 같다
-    mids = [int(x) for x in re.findall(r'id="log(\d+)"', mid)]
-    assert mids
-    assert 'data-keep="tlmore" open>' in _tl(_html(f["iid"], agents={}, editlog=mids[0]))
+    h = _html(f["iid"], agents={})
+    assert f'id="log{f["asks"][0]}"' in _split(h)[1]
+    assert opened.search(_html(f["iid"], agents={}, editlog=f["asks"][0]))
+
+
+def test_render_keeps_time_order_without_folding_by_default():
+    iid, ids = _with_events(20)
+    h = timeline.render("TOK", iid, _events(iid), log_item=lambda r: f'<div class="tli" id="log{r["id"]}"></div>')
+    assert _logs(h) == ids and "tlmore" not in h and "새것이 위" not in h
 
 
 def test_scan_note_reaches_the_timeline(monkeypatch):
@@ -312,11 +367,11 @@ def test_every_piece_the_old_sections_showed_is_in_the_new_detail():
     assert not missing, missing
 
 
-def test_events_appear_in_chronological_order_in_the_html():
+def test_events_appear_newest_first_in_the_html():
     f = _issue_1049_like()
     tl = _tl(_html(f["iid"], agents={}))
     ats = re.findall(r'data-at="([^"]*)"', tl)
-    assert len(ats) >= 15 and ats == sorted(ats)
+    assert len(ats) >= 15 and ats == sorted(ats, reverse=True)
     # 줄 끝 시각은 HH:MM, 날짜는 띠 한 줄 — 같은 날이면 띠가 하나다
     assert tl.count('class="tlday"') == 1 and "10-13 (화)" in tl
     assert ">14:17</span>" in tl

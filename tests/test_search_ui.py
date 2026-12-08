@@ -135,7 +135,7 @@ def test_head_button_opens_window_and_falls_back():
     assert "[data-swopen]" in _web("searchwin.js")
     assert "a.getAttribute('href') !== WDB + '/search'" in _web("searchwin.js")     # 드로어 「검색」 칸도 창(11절)
     css = ui.CSS
-    assert "width:240px" in css[css.index("@media (min-width:1180px){\n  .top{padding-right:294px}"):]
+    assert "width:240px" in css[css.index("@media (min-width:1180px){\n  .top{--tr:294px}"):]
 
 
 def test_window_opens_with_shift_shift_ctrl_k_slash_and_button():

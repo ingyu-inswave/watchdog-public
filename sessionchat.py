@@ -1070,6 +1070,7 @@ def _paths(iid, ok_imgs, ok_files, fids):
 # 으로 찍어 PNG 를 붙인 대화 글 하나로 이 이슈의 산 세션에 보낸다. 보내기는 위 `send` 그대로다(가드·소켓·
 # 기록·로그가 같은 길). 브라우저 캡처 라이브러리는 들이지 않는다(계획 마크 9 결정 4).
 
+MARK_HEAD = "[화면 마킹]"         # 그렇게 보낸 글의 글머리 — 화면들이 이것으로 알아본다(`talkflow`·`screensend.bare`)
 CAPTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "diff-report", "capture")
 CAPTURE_TIMEOUT_S = 60          # 브라우저 띄우기 + 화면 열기(30초 상한) + 선택자 기다리기를 덮는다
 CAPTURE_SELECTOR_MS = 5000      # 이만큼 기다려도 안 보이면 뷰포트로 대신 찍는다(`--fallback-viewport`)
@@ -1192,7 +1193,7 @@ def mark_text(m, url, shot, why=""):
     끝에 캡처가 어떻게 됐는지 한 줄. 화면 주소는 관제소 주소까지 붙인 전체다(세션이 다시 찍을 수 있게)."""
     import inbox                        # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
     tail = SHOT_NOTE[shot] + (f"({why})" if why else "")
-    return (f"[화면 마킹] {m['memo']}\n\n{inbox.mark_body({**m, 'path': url})}\n캡처: {tail}")
+    return (f"{MARK_HEAD} {m['memo']}\n\n{inbox.mark_body({**m, 'path': url})}\n캡처: {tail}")
 
 
 MARK_STOPPED = "찍는 동안 세션이 멈췄다 — 보내지 않았다(마킹은 멈춘 세션을 이어 띄우지 않는다)"

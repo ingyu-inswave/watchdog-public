@@ -161,8 +161,25 @@ def _update_cmd():
     return f"cd {shlex.quote(src)} && git pull && bin/install" if isinstance(src, str) and src else "공개 클론에서 git pull && bin/install"
 
 
+def words(st):
+    """경고 상태(`behind`·`blocked`·`token`)의 사전 → (한 줄, 까닭, 갱신 명령) 글. 없는 칸은 빈 글이다. 화면 머리 띠와 상태
+    표시줄(이슈 #20109)이 같은 말을 쓴다."""
+    kind = st.get("state")
+    if kind == "token":
+        return "팀 연결이 끊겼다 — 토큰이 폐기됐거나 사람이 꺼졌다", _detail(st), ""
+    if kind == "blocked":
+        return "팀 이슈 맞추기가 멈췄다 — 갱신", _detail(st), _update_cmd()
+    s = parse(st.get("server") or "")
+    if s and mine()[0] < s[0]:
+        label = f"서버 API 가 바뀌었다(호환 {s[0]}) — 갱신"
+    else:
+        label = f"새 판 r{s[1]} — 갱신" if s else "새 판 — 갱신"
+    return label, "", _update_cmd()
+
+
 def band(active):
-    """`ui.set_band_source` 에 꽂는 띠 — `behind` 는 옅은 칩, `blocked`·`token` 은 짙은 띠. `[team] url` 이 비면 DB 를
+    """`ui.set_band_source` 에 꽂는 띠 — `behind` 는 옅은 칩, `blocked`·`token` 은 짙은 띠(셋 다
+    상태 표시줄이 산 칸 문서에서는 `desk.css` 가 감춘다, 이슈 #20109). `[team] url` 이 비면 DB 를
     열기도 전에 빈 값, 어떤 실패도 빈 값이다(화면마다 도는 길)."""
     try:
         import teamapi
@@ -179,21 +196,12 @@ def band(active):
         kind = st.get("state")
         if kind not in ("behind", "blocked", "token") or left:
             return ""
-        esc = ui.esc
+        label, detail, cmd = (ui.esc(x) for x in words(st))
+        code = f"<code>{cmd}</code>" if cmd else ""
         if kind == "behind":
-            ck, _cn = mine()
-            s = parse(st.get("server") or "")
-            if s and ck < s[0]:
-                label = f"서버 API 가 바뀌었다(호환 {s[0]}) — 갱신"
-            else:
-                label = f"새 판 r{s[1]} — 갱신" if s else "새 판 — 갱신"
-            return (f'<details class="stalechip" role="status"><summary>{ui.icon("history")} {esc(label)}</summary>'
-                    f'<div class="stalechip-more"><code>{esc(_update_cmd())}</code></div></details>')
-        if kind == "blocked":
-            return (f'<details class="sinkband" role="alert"><summary>{ui.icon("warning")} 팀 이슈 맞추기가 멈췄다 — 갱신'
-                    f'</summary><div class="sinkband-more">{esc(_detail(st))} — <code>{esc(_update_cmd())}</code>'
-                    f'</div></details>')
-        return (f'<details class="sinkband" role="alert"><summary>{ui.icon("warning")} 팀 연결이 끊겼다 — 토큰이 폐기됐거나 '
-                f'사람이 꺼졌다</summary><div class="sinkband-more">{esc(_detail(st))}</div></details>')
+            return (f'<details class="stalechip on-bar" role="status"><summary>{ui.icon("history")} {label}</summary>'
+                    f'<div class="stalechip-more">{code}</div></details>')
+        return (f'<details class="sinkband" role="alert"><summary>{ui.icon("warning")} {label}</summary>'
+                f'<div class="sinkband-more">{" — ".join(x for x in (detail, code) if x)}</div></details>')
     except Exception:  # noqa: BLE001
         return ""

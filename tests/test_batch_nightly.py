@@ -125,8 +125,7 @@ def test_a_leftover_retired_row_folds_closed():
 
     html = batch.render_page("t", now=FRI_EARLY)
     head = html.index('<span class="bt-name" data-wd-name title="EdgeSquare 야간 풀테스트"')
-    pills = html.index('<div class="bt-pills">', head)
-    assert "자동 발사 안 함" in html[pills:html.index("</div>", pills)]
+    assert "자동 발사 안 함" in html[head:html.index("</summary>", head)]
 
 
 def test_the_batch_screen_has_no_retired_option(monkeypatch):

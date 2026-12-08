@@ -433,7 +433,7 @@ def side_top(token, iid, d, back, open_reqs):
 
 
 def chip(d):
-    """칩 줄 맨 앞 「요건」 칩(판단 2·40) — 1000px 아래에서만 서는 칩 줄에서 카드(`#req`)로 간다."""
+    """머리 표지 줄(`.id-marks`, 이슈 #2309)의 「요건」 칩(판단 2·40) — 카드(`#req`)로 간다. 카드가 옆에 서는 1000px 이상에서는 숨는다."""
     if d is None or d["kind"] not in ("requirement", "attached"):
         return ""
     if d["kind"] == "attached":

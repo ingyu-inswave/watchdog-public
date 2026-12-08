@@ -2,6 +2,7 @@
 import pytest
 
 import fieldstart
+import screensend
 import talkflow
 import talk_data as tk
 import tracker
@@ -128,6 +129,12 @@ def test_screen_mark_row_gets_its_head(one):
     tk.chat(conn, iid, 5, sid, "c0000000e", "[화면 마킹] 여기 이상", mode="resume")
     tk.log(conn, iid, 5, "[대화] 세션 x ← 글 12자, 이미지 1장 (c0000000e, resume)")
     assert talkflow.pair(_ctx(conn, iid))["who"]["c0000000e"] == "화면 마킹"
+
+
+def test_screen_send_row_gets_its_head(one):
+    conn, iid, sid = one
+    tk.chat(conn, iid, 5, sid, "c0000000e", screensend.HEAD + " 목록이 밀린다\n\n화면: /issues (이슈) · 390×844", mode="resume")
+    assert talkflow.pair(_ctx(conn, iid))["who"]["c0000000e"] == "화면 보내기"
 
 
 def test_decision_answer_pair_same_title_twice(one):

@@ -193,7 +193,7 @@ def test_band_writes_update_command_from_install_json(monkeypatch, tmp_path):
     assert "최저 호환 모름" in teamver.band("/issues")
     _set_state("behind", server="5.40")
     b = teamver.band("/issues")
-    assert 'class="stalechip"' in b and "새 판 r40 — 갱신" in b
+    assert 'class="stalechip on-bar"' in b and "새 판 r40 — 갱신" in b
     _set_state("behind", server="6.1")
     assert "서버 API 가 바뀌었다(호환 6) — 갱신" in teamver.band("/issues")
     _set_state("token")

@@ -994,6 +994,7 @@ body:has(#sessionchat.talk){--colcap:none}
     box-sizing:border-box;min-width:240px;max-width:calc(100% - 16px);padding:4px;background:var(--surface);
     border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
   #sessionchat.talk>.tk-menu[hidden]{display:none}
+  #sessionchat.talk>.tk-menu>.tk-mgd{display:none}     /* 화면 보내기 — 폰은 ＋ 서랍 칸이 입구다(이슈 #20110) */
   #sessionchat.talk .tk-mi{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:var(--tap);margin:0;
     padding:0 12px;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;font-size:var(--fs-body);text-align:left;
     text-decoration:none;cursor:pointer}

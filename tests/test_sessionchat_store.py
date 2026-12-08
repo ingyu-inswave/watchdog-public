@@ -51,3 +51,19 @@ def test_set_session_chat_state_always_writes_updated(conn, monkeypatch):
     assert (r["state"], r["reason"], r["updated"]) == ("failed", "소켓", "2099-01-01T00:00:00")
     assert tracker.set_session_chat_state(conn, cid, "sent") == 1
     assert tracker.session_chats(conn, iid, SID)[0]["reason"] == "소켓"
+
+
+def test_session_chat_resent_counts_only_later_copies_that_went(conn):
+    """이슈 #20110 — 다시 보낸 사본은 이슈 전체에서 찾되, 이 행 뒤에 섰고 못 가거나 거두지 않은 것만 센다."""
+    iid, other = (tracker.create(conn, "대화 이슈", size="M") for _ in range(2))
+    n = iter(range(1, 9))
+
+    def add(state, of=None, sid=SID):
+        return tracker.add_session_chat(conn, iid, sid, f"c0000000{next(n)}", "socket", "가", [], state=state, resend_of=of)
+    first = add("failed")
+    bad = add("failed", first)
+    assert not tracker.session_chat_resent(conn, iid, first)
+    went = add("sent", first, sid="새-세대")
+    assert tracker.session_chat_resent(conn, iid, first) and tracker.session_chat_resent(conn, iid, bad)
+    assert not tracker.session_chat_resent(conn, iid, went)          # 간 사본이 읽히기 전에 멈췄으면 그것을 다시 보낸다
+    assert not tracker.session_chat_resent(conn, iid, add("failed")) and not tracker.session_chat_resent(conn, other, first)

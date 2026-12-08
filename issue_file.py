@@ -88,7 +88,7 @@ def save(conn, iid, name, data, note="", *, at=None):
 
     **서버 먼저(이슈 #2294 판 C 3.5).** 합류한 콘솔의 팀 이슈면 서버에 먼저 올려 서버 번호로 넣는다. 그 뒤 본문 쓰기가
     실패하면 행을 지우지 않고(`PartialSave` 도 아니다 — 본문은 서버에 있다) 내려받기 줄을 세우고 fid 를 돌려준다.
-    못 닿으면 지금 길(개인 번호대의 임시 첨부)이고 보낼 칸 줄에 그 요청을 얼린다."""
+    못 닿으면 지금 길(개인 번호대의 임시 첨부)이고 보낼 칸 줄에 그 요청을 얼린다. 다시 보내도 같을 거절이면 그 줄을 막는다."""
     if tracker.get(conn, iid) is None:
         return None
     frozen = None
@@ -117,6 +117,8 @@ def save(conn, iid, name, data, note="", *, at=None):
         except sqlite3.Error as e:
             raise PartialSave(str(e)) from e
         raise
+    if frozen is not None:
+        ts.hold_refused(conn, "file", fid, r)
     return fid
 
 

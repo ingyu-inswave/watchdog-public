@@ -1,7 +1,7 @@
 (function(){
   /* 요건 카드(이슈 #1556) — 이슈 상세 사이드 열의 요건 카드·달린 이슈 카드·지정 제안 줄·계보 카드 입구.
      ① 조작 폼(form[data-rq])은 JS 없이 PRG 로 돈다. 여기서는 fmt=json 으로 가로채 셸 되돌리기 알림(web/next.js 의
-        window.nxToast — 10초, .toast.nx-toast)을 달고 사이드 열과 칩 줄을 다시 받는다. 되돌리기는 서버가 준 undo 칸을
+        window.nxToast — 10초, .toast.nx-toast)을 달고 사이드 열과 머리 표지 줄을 다시 받는다. 되돌리기는 서버가 준 undo 칸을
         같은 주소로 보낸다(시안 판단 37 — 내리기의 되돌리기는 뗀 번호 only 칸까지 그대로 싣는다). JSON 이 실패하면 폼을 그대로 보낸다(PRG — next.js seen() 과 같다).
         서버가 거절 사유를 JSON 으로 주면 아무것도 안 바뀐 것이라 그 사유만 알림에 띄운다.
      ② 「물음 전문 펼치기/접기」 단추 하나만 JS 다 — 물음 하나하나는 details 라 JS 없이 열린다. 단추는 JS 가 없으면 숨어 있다.
@@ -13,16 +13,19 @@
   }
   arm(document);
 
-  /* 사이드 열·칩 줄 다시 받기 — 카드는 서버가 그린다. 못 받으면 그대로 둔다(새로 고침이 답이다) */
+  /* 사이드 열·머리 표지 줄 다시 받기 — 카드는 서버가 그린다. 표지 줄(`.id-marks`)은 표지가 있을 때만 서므로 생기면 꼬리 줄 뒤에
+     세우고 없어지면 걷는다. 못 받으면 그대로 둔다(새로 고침이 답이다) */
   function refresh(){
     var u=location.pathname+location.search;
     return fetch(u,{credentials:'same-origin',cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error(r.status);return r.text();
     }).then(function(h){
       var doc=new DOMParser().parseFromString(h,'text/html');
-      ['aside.id-side','.id-chiprow'].forEach(function(sel){
-        var cur=document.querySelector(sel),got=doc.querySelector(sel);
-        if(cur&&got)cur.replaceWith(document.importNode(got,true));
+      ['aside.id-side','.id-marks'].forEach(function(sel){
+        var cur=document.querySelector(sel),got=doc.querySelector(sel),at=document.querySelector('.id-tail');
+        if(got)got=document.importNode(got,true);
+        if(cur&&got)cur.replaceWith(got);
+        else if(sel==='.id-marks'){if(cur)cur.remove();else if(got&&at)at.after(got);}
       });
       arm(document);
     }).catch(function(){});

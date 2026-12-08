@@ -2,7 +2,7 @@
   var WDB=window.WD_BASE||'';
   /* 앱 경로(접두 뗀) — 라우트 판정과 서버가 다시 접두를 붙이는 값(저장된 화면 주소)에 쓴다 */
   function ap(p){return WDB&&p.indexOf(WDB+'/')===0?p.slice(WDB.length):p;}
-  /* 화면 마킹(이슈 #1120, #1113 설계 §9.5) — 상단 바 토글(.topmark)을 켜면 고칠 자리를 콕 찍어
+  /* 화면 마킹(이슈 #1120, #1113 설계 §9.5) — 토글(.topmark)을 켜면 고칠 자리를 콕 찍어
      메모와 함께 인박스 「화면 마킹」 묶음에 담는다. 마크 모양은 EdgeSquare tools/mark/core/overlay.js
      를 따랐다(요소 강조 → 클릭 → 메모 상자, 요소 없이 화면 전체 마크). 코드는 옮기지 않았다(D6 A).
      담는 칸은 화면 주소·화면 제목·CSS 선택자·요소 글 발췌 80자·뷰포트 폭·높이·요소 좌표·메모다.
@@ -10,15 +10,19 @@
      사람 입력은 서버가 ui.esc 로 그린다. 여기서는 innerHTML 에 사람 글을 넣지 않는다(textContent 만).
      산 세션이 붙은 이슈 화면이면 상자에 「#<번호> 세션에 보내기」가 더 선다(이슈 #1181, 번호는 #1232) — 같은 마크를
      `POST /issues/<id>/sessionchat/mark` 로 보내면 서버가 그 자리를 `capture shot` 으로 찍어 PNG 를 붙인
-     대화 글 하나로 그 세션에 보낸다. 그 갈래만은 서버가 캡처를 찍는다. */
+     대화 글 하나로 그 세션에 보낸다. 그 갈래만은 서버가 캡처를 찍는다.
+     크롬 화면의 토글은 감춰 두었다(이슈 #20110) — 머리에는 「화면 보내기」 단추(.topsend) 하나가 서고, 마킹은 그 창에서 고르거나 `m` 으로
+     켠다. 마킹 중에는 그 단추가 이 토글 노릇을 하고(`face`), 띠에 「화면 보내기」가 서서 돌아간다. 창(web/screensend.js)은 `window.wdMark`
+     로 켜고 끄고, 지금 화면의 주소·제목·이슈를 읽는다. */
   /* 별도 창(#1132)에선 우리가 붙인 `.topmark.markfloat` 를 먼저 집는다 — 리포트 본문이 `<html>`·head 요소에
      topmark 클래스를 달아도 그것을 토글로 잡지 않게. 셸 화면엔 markfloat 가 없어 종전대로 `.topmark`. */
   var tog=document.querySelector('.topmark.markfloat')||document.querySelector('.topmark');
   if(!tog)return;
-  var on=false,locked=false,hl=null,bar=null,box=null,pill=null,watch=null;
+  var snd=tog.classList.contains('markfloat')?null:document.querySelector('.topsend'),sndTip=snd?snd.getAttribute('data-tip')||'':'',toSend=null;
+  var on=false,locked=false,hl=null,bar=null,box=null,pill=null,watch=null,mate=false;
 
   function mk(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
-  function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark'));}
+  function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark,.topsend,div.ss,.ss-view,.ss-toast'));}   /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 잡는다 */
   function squash(t){return String(t||'').replace(/\s+/g,' ').trim();}
 
   /* 선택자 — overlay.js cssPath 와 같은 꼴: id 가 있으면 거기서 끊고, 아니면 태그+클래스 하나+nth-child 를
@@ -58,11 +62,19 @@
     var pn=el.closest('[data-pane=detail] [data-panel]');
     return pn&&/^\d+$/.test(pn.getAttribute('data-panel')||'')?pn:null;
   }
+  /* 셸이 다는 질의 둘(칸 `wdslot`, 셸 아님 `desk` — 이슈 #20088)을 뺀 질의. 남으면 그 주소가 레일 없는 칸 문서로 열린다. 나머지는 글자까지 그대로다 */
+  function query(){
+    var q=location.search.slice(1).split('&').filter(function(s){return s&&!/^(wdslot|desk)(=|$)/.test(s);}).join('&');
+    return q?'?'+q:'';
+  }
   /* 마크의 화면 주소. 패널 안 자리면 `#sel=issue-<번호>` 를 붙여 새로 연 화면(세션의 capture shot, 서버 캡처)이
      첫 행이 아니라 그 이슈의 패널을 열게 한다(web/flow.js init). 쿼리가 아니라 해시인 것은 쿼리가 하나라도 붙은
-     `/issues` 는 서버가 흐름 화면이 아니라 옛 목록을 그리기 때문이다(console.py `/issues` 갈래). */
+     `/issues` 는 서버가 흐름 화면이 아니라 옛 목록을 그리기 때문이다(console.py `/issues` 갈래).
+     이슈의 정보 면이면 `#info` 를 붙인다 — 표지 없는 주소는 산 세션이 있으면 대화 면으로 넘어가(`talkview.INFO_GO_JS`) 다른 화면이 열린다. */
   function markPath(scope){
-    return ap(location.pathname)+location.search+(scope?'#sel=issue-'+scope.getAttribute('data-panel'):'');
+    var p=ap(location.pathname),m=/^\/issues\/(\d+)\/?$/.exec(p);
+    return p+query()+(scope?'#sel=issue-'+scope.getAttribute('data-panel')
+      :m&&document.querySelector('nav.faces[data-iid="'+m[1]+'"]')?'#info':'');
   }
   function excerpt(el){
     var t=squash(el.innerText||el.value||el.getAttribute('aria-label')||el.getAttribute('title')||'');
@@ -101,25 +113,41 @@
   }
   function unplace(){if(hl)hl.style.display='none';}
 
-  function closeBox(){if(watch){watch.disconnect();watch=null;}if(box){box.remove();box=null;}locked=false;unplace();}
+  function closeBox(){if(watch){watch.disconnect();watch=null;}if(box){box.remove();box=null;}if(toSend)toSend.disabled=false;locked=false;unplace();}
+  /* 머리 단추의 꼴 — 마킹 중에는 눌린 「화면 마킹」이고 누르면 꺼진다 */
+  function face(v){
+    if(!snd)return;
+    var t=v?'화면 마킹 끄기'+(/\(m\)/.test(sndTip)?' (m)':''):sndTip,ic=snd.querySelector('.msr');
+    snd.classList.toggle('on',v);
+    if(v)snd.setAttribute('aria-pressed','true');else snd.removeAttribute('aria-pressed');
+    snd.setAttribute('aria-label',v?'화면 마킹':'화면 보내기');
+    snd.setAttribute('data-tip',t);snd.title=t;
+    if(ic)ic.textContent=v?'ads_click':'photo_camera';
+  }
   function setMode(v){
     on=v;tog.setAttribute('aria-pressed',v?'true':'false');tog.classList.toggle('on',v);
-    document.documentElement.classList.toggle('marking',v);
-    if(!v){closeBox();if(bar){bar.remove();bar=null;}return;}
+    document.documentElement.classList.toggle('marking',v);face(v);
+    if(!v){closeBox();if(bar){bar.remove();bar=null;toSend=null;}return;}
     bar=mk('div','markui markbar');bar.setAttribute('role','status');
     bar.appendChild(mk('span','markhint','고칠 자리를 누르세요'));
     var whole=mk('button','btn ghost','화면 전체');whole.type='button';
     whole.addEventListener('click',function(){openBox(null);});
     var off=mk('button','btn ghost','끄기');off.type='button';
     off.addEventListener('click',function(){setMode(false);});
-    bar.appendChild(whole);bar.appendChild(off);
+    bar.appendChild(whole);
+    /* 「화면 보내기」로 돌아가기(#20110 판단 42) — 마킹을 끄고 새로 찍는 것은 web/screensend.js 의 입구(`data-ss-open`)가 한다 */
+    if(snd){
+      toSend=mk('button','btn ghost','화면 보내기');toSend.type='button';toSend.setAttribute('data-ss-open','.topsend');
+      bar.appendChild(toSend);
+    }
+    bar.appendChild(off);
     document.body.appendChild(bar);
   }
 
   /* 메모 상자. el 이 null 이면 화면 전체 마크다. 저장 뒤에도 마킹 모드는 켜 둔다 — 「콕콕 찍어서
      모아뒀다가」라 연달아 찍는 것이 기본 동작이다. */
   function openBox(el){
-    closeBox();locked=true;
+    closeBox();locked=true;if(toSend)toSend.disabled=true;
     var r=el?el.getBoundingClientRect():null;
     if(r)place(r);
     box=mk('div','markui markbox');box.setAttribute('role','dialog');box.setAttribute('aria-label','마크 메모');
@@ -153,7 +181,9 @@
     aim();
     var cancel=mk('button','btn sm ghost','취소');cancel.type='button';
     row.appendChild(save);row.appendChild(toS);row.appendChild(cancel);
-    box.appendChild(where);box.appendChild(ta);box.appendChild(err);box.appendChild(row);
+    /* 팀원 콘솔에만(#20110 판단 52) — 마크는 팀 이슈가 되지 않는다. 담당자에게 간 줄 알고 기다리지 않게 */
+    var note=mate?mk('p','marknote','담은 마크는 내 인박스에만 남는다. 담당자에게는 「화면 보내기」로 보낸다.'):null;
+    box.appendChild(where);box.appendChild(ta);if(note)box.appendChild(note);box.appendChild(err);box.appendChild(row);
     document.body.appendChild(box);
     if(r){
       /* 찍은 자리를 가리지 않게 — 아래에 들어가면 아래, 아니면 위, 둘 다 안 되면 화면 아래 끝. */
@@ -234,7 +264,18 @@
     pill.setAttribute('aria-label','화면 마킹 '+st.n+'건 — 묶음 열기');
   }
 
-  tog.addEventListener('click',function(e){e.preventDefault();setMode(!on);});
+  /* 화면 보내기가 찍는 동안(길면 5초)은 켜지 않는다(#20110) — 다 찍으면 창이 마킹을 덮어, 그새 적던 메모를 잃는다 */
+  tog.addEventListener('click',function(e){e.preventDefault();if(!on&&window.wdScreenSend&&wdScreenSend.shooting())return;setMode(!on);});
+  /* 화면 보내기 창이 쓰는 문(#20110) — where 는 마크에 싣는 것과 같은 주소(열린 패널이면 `#sel=`, 이슈 정보 면이면 `#info`)·제목, iid 는 산 세션이 붙은 이슈 */
+  window.wdMark={
+    on:function(){return on;},
+    set:function(v){if(!!v!==on)setMode(!!v);},
+    where:function(){
+      var pn=document.querySelector('[data-pane=detail] [data-panel]');
+      return {path:markPath(pn&&!pn.closest('[hidden]')?panelOf(pn):null),title:screenTitle(),iid:liveIssue()};
+    },
+    live:liveIssue
+  };
   document.addEventListener('mousemove',function(e){
     if(!on||locked)return;
     var el=document.elementFromPoint(e.clientX,e.clientY);
@@ -277,7 +318,7 @@
   function load(){
     if(document.body.classList.contains('nochrome'))return;
     fetch(WDB+'/inbox/mark',{credentials:'same-origin',headers:{'Accept':'application/json'}})
-      .then(function(r){return r.ok?r.json():null;}).then(showPill).catch(function(){});
+      .then(function(r){return r.ok?r.json():null;}).then(function(j){mate=!!(j&&j.keeper);showPill(j);}).catch(function(){});
   }
   if(document.readyState==='complete')load();else window.addEventListener('load',load);
 })();

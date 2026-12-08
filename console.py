@@ -48,6 +48,7 @@ import gitlog  # noqa: E402
 import codeview  # noqa: E402
 import sealfwd  # noqa: E402 — 봉한 옛 번호로 친 CLI 쓰기 넘기기(이슈 #20080)
 import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409 T6)
+import screensend  # noqa: E402 — 화면 보내기 창의 보낼 곳 목록(이슈 #20110, 읽기만)
 import fileview  # noqa: E402 — 저장소 밖 허용 자리 파일 보기 `/f/`(이슈 #1409 T7)
 import livediff  # noqa: E402
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
@@ -59,6 +60,8 @@ import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
+import boxstat  # noqa: E402 — 타워 수집기 스레드(이슈 #20109)
+import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
 import menucount  # noqa: E402 — 메뉴 숫자 셈·`/menu-counts`(이슈 #20115)
 import prebuild  # noqa: E402 — 자주 여는 화면 미리 짓기 저장소·짓기 프로세스 관리(이슈 #20060 판 3)
 import prebuild_worker  # noqa: E402 — 짓기 프로세스 지문(`fingerprint`) — 머리에서 표준 라이브러리만 싣는다
@@ -401,6 +404,11 @@ def _search_indexer():
 def _fresh_watcher():
     """화면 신선도 감시기 데몬 스레드(이슈 #20004 설계 2.3). 트래커 DB 의 커밋을 변경 번호로 바꿔 `/fresh` 긴 대기를 깨운다. 읽기만 한다."""
     return changes.start_thread(tracker.DB_PATH)
+
+
+def _box_stat():
+    """타워 수집기 데몬 스레드(이슈 #20109). 상태 표시줄이 읽을 CPU·메모리·온도·네트워크를 5초마다 메모리에 잰다."""
+    return boxstat.start_thread()
 
 
 def _gc_tune():
@@ -1192,7 +1200,7 @@ def _fold(key, title, tail, inner, badge=""):
     """현황의 접힌 카드 한 장(이슈 #2350) — 머리 한 줄이 `<summary>` 이고 누르면 몸통이 편다. 꺾쇠는 셸의 접이 카드
     (`details.card>summary::after`, shell.css 「접이 표식」)가 그린다 — 따로 달면 두 개가 선다(12-04 사본 390 실측).
 
-    현황은 30초 meta refresh 라 다시 그리면 편 것이 접힌다. 편 채로 두려고 `INFRA_FOLD_JS` 가 편 키를
+    현황은 30초마다 새로 고쳐서 다시 그리면 편 것이 접힌다. 편 채로 두려고 `INFRA_FOLD_JS` 가 편 키를
     sessionStorage 에 적고 다시 그린 뒤 되편다 — `scroll_keep.js` 의 `data-keep` 은 폼 제출 때만 적어 여기엔 안 듣는다."""
     return (f'<details class="card infra-fold" data-infra-fold="{key}"><summary class="card-head">'
             f'<span class="card-title">{ui.esc(title)}</span><span class="ctail">{ui.esc(tail)}</span>'
@@ -1228,9 +1236,7 @@ INFRA_CSS = """<style>
 .disk-sec .disk-more{display:block;margin-top:6px;font-size:12.5px}
 </style>"""
 
-# disk 점검(개인 home 플러그인 `homeconf.DISK_PCT_MAX`, docs/monitoring.md 「사용률 > 85%」)과 같은 문턱. 핵심은 개인
-# 묶음을 import 하지 않으므로 값을 따로 든다 — 바꾸면 둘 다 바꾼다.
-DISK_WARN_PCT = 85
+DISK_WARN_PCT = statusbar.warn_at("disk")       # 이 수를 넘으면 주의 — 정본은 상태 표시줄의 문턱 표(`statusbar.LIMITS`)
 DISK_TOP_N = 5
 
 
@@ -1361,7 +1367,7 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
         age = None
     bad = sum(1 for c in snap["checks"] if not c.get("ok"))
     head = ui.pill("bad", f"{bad}건 실패") if bad else ui.pill("ok", "모두 정상")
-    # 신선도. watch.timer 가 죽어도 meta refresh 가 낡은 내용을 계속 다시 내주므로
+    # 신선도. watch.timer 가 죽어도 자동 새로 고침이 낡은 내용을 계속 다시 내주므로
     # 화면은 **살아 있는 전면 초록**으로 읽힌다 — 시각을 찍는 것만으로는 부족하다.
     # 빨간 상자가 아니라 한 줄 칩이다(이슈 #2320) — 주황 칩도 초록 위에서 「그 시점 값」을 말한다.
     stale = ""
@@ -2229,7 +2235,7 @@ def render_relay(rows, token, error=None):
     """트랙 화면 — 상태·질문·답·시작·정지가 카드 한 장에 모인다(2026-08-07 통합).
 
     자동 갱신은 **답 입력 폼이 없을 때만** 켠다. 폼이 있으면 사람이 <textarea> 에
-    답을 쓰는 중일 수 있고, 그때 meta refresh 가 돌면 쓰던 답이 통째로 날아간다
+    답을 쓰는 중일 수 있고, 그때 새로 고치면 쓰던 답이 통째로 날아간다
     (옛 /pending 의 규칙을 그대로 가져왔다).
 
     시작·정지 버튼을 둘 다 항상 그린다 — 상태에 따라 하나만 그리면 트랙이 도는 중일 때
@@ -3732,7 +3738,7 @@ def _menu_issues():
     if not got.get("ok"):
         raise RuntimeError(got.get("error") or "짓기 프로세스가 못 셌다")
     _pb_kick(got.get("stale") or ())
-    return got["n"]
+    return menucount.Tally(got["n"], got["rows"])
 
 
 def menu_counter(**kw):
@@ -3745,6 +3751,7 @@ def menu_counter(**kw):
 
 
 MENU = menu_counter()
+statusbar.BOARD.menu = lambda: MENU.view()       # 상태 표시줄의 「결정」·「내 차례」가 메뉴 숫자와 같은 값을 읽는다(이슈 #20109)
 
 
 def _menu_count():
@@ -4264,6 +4271,16 @@ class Handler(BaseHTTPRequestHandler):
                                  "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                 return
+            elif u.path == statusbar.PATH:
+                # 상태 표시줄(이슈 #20109) — 데스크톱 셸이 창마다 5초에 한 번 묻는다. 그래서 감사 줄을 남기지 않는다(받는 쪽이 끊은 때도
+                # 같게 「이미 적었다」로 둔다). 사외 길에는 표시줄이 없다 — 명령과 기계 값이 나가지 않게 글 없는 404 다.
+                _REQ.logged = True
+                if config.request_is_relay():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                body = json.dumps(statusbar.BOARD.reply((q.get("pane") or [""])[0]), ensure_ascii=False)
+                self._send_bytes(200, body.encode(), "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
+                return
             elif u.path == menucount.PATH:
                 # 메뉴 숫자(이슈 #20115) — 스레드가 세어 둔 값을 내고 결정만 지금 센다. `/fresh` 처럼 토큰을 보지 않는다(수만 나간다).
                 # 감사 줄을 남기지 않는다 — 창마다 5초에 한 번이라 하루 1만 줄이 넘고 화면 연 날 셈에 섞인다. 받는 쪽이 끊은 때도
@@ -4691,7 +4708,7 @@ class Handler(BaseHTTPRequestHandler):
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
-                        data = issue_file.read(conn, fiid, fid)
+                        data = issue_file_view.body(conn, fiid, fid, timeout=issue_file_view.IMG_WAIT)
                     finally:
                         conn.close()
                 if not self._send_image(data):
@@ -4734,7 +4751,7 @@ class Handler(BaseHTTPRequestHandler):
                     conn = tracker.connect()
                     try:
                         frow = tracker.get_file(conn, fiid, fid)
-                        data = issue_file.read(conn, fiid, fid)
+                        data = issue_file_view.body(conn, fiid, fid)
                         if frow is None:
                             # 서버 번호로 바꿔 단 임시 첨부의 옛 번호(이슈 #2294 판 C 3.5) — 대응표가 새 번호로 넘긴다.
                             import migrate
@@ -4843,7 +4860,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 title="이슈", active="/issues")
                 elif iid is not None and action == "summary":
                     # 요약설명 상태(이슈 #552) — 카드의 폴러가 5초마다 친다.
-                    # JSON 만 낸다(화면은 상세 `#summary` 카드가 그린다).
+                    # JSON 만 낸다(화면은 상세 ⋯ 안 `#summary` 가 그린다).
                     if (q.get("format") or [""])[0] == "json":
                         code, text = issue_summary.handle_status(iid)
                         _log("GET", self.path,
@@ -5279,6 +5296,24 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     code, obj = 200, inbox.mark_status()
                 except Exception as e:  # noqa: BLE001 — 알약 하나가 화면을 죽이면 안 된다
+                    code, obj = 500, {"error": str(e) or e.__class__.__name__}
+                self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
+                                 "application/json; charset=utf-8",
+                                 (("X-Content-Type-Options", "nosniff"),
+                                  ("Cache-Control", "no-store")))
+                _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
+            elif u.path == "/screensend/dests":
+                # 화면 보내기 창이 열릴 때 받는 보낼 곳 목록(이슈 #20110). 읽기만 한다 — 보내는 길은 있는 두 길이다.
+                # `iid` 는 창이 열린 화면의 이슈 번호(없거나 못 읽으면 「지금 보는 이슈」 줄만 빠진다).
+                try:
+                    agents, _agents_err = _agents_shown()
+                    conn = tracker.connect()
+                    try:
+                        code, obj = 200, screensend.dests(conn, agents=agents, here=(q.get("iid") or [""])[0])
+                    finally:
+                        conn.close()
+                except Exception as e:  # noqa: BLE001 — 창이 못 받으면 보낼 곳만 못 고른다
                     code, obj = 500, {"error": str(e) or e.__class__.__name__}
                 self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                                  "application/json; charset=utf-8",
@@ -8028,6 +8063,7 @@ def main():
     _team_sync()
     _search_indexer()
     _fresh_watcher()
+    _box_stat()
     _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
     _menu_count()       # 메뉴 숫자(이슈 #20115) — 이슈 셈을 위 짓기 프로세스에 맡긴다
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한

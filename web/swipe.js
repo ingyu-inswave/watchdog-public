@@ -204,6 +204,7 @@
        있으면 토스트가 남은 초를 센다.
        o.keep 이 참이면 행을 접지 않고 유예만 건다(되돌리기·거절에 되살릴 것도 없다) — 결정 판이 「보내는 중」 표지를 단 행을 두고
        저장된 뒤에 스스로 접는다(이슈 #20004 설계 2.6).
+       o.back 을 주면 거절·끊김 글의 「행을 되살렸다」 자리에 그 글이 선다(접은 행이 없는 화면 — 배치 스위치, 이슈 #2310).
        o.now 가 참이면(결정 답, 이슈 #20024) 토스트에 「지금 보내기」가 서고, 같은 일을 `now(p)` 로도 부른다 — 남은 시간을 기다리지 않고
        보낸다. 첫 누름 뒤 T.again 안의 둘째 누름은 빠른 두 번 누름이라 치지 않는다. o.onGo() 는 보내기 시작할 때(beacon 빼고) 부른다. */
   var pend=null;
@@ -267,6 +268,7 @@
     var sent=p.posts.filter(function(q,j){return j<(ok||0)||q.beamed;});
     p.posts=p.posts.filter(function(q,j){return j>=(ok||0)&&!q.beamed;});
     if(!ok&&sent.length)text=PART;
+    if(p.o.back)text=text.replace('행을 되살렸다',function(){return p.o.back;});
     p.restore();
     toast(text);
     if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts,refused:!!refused});
@@ -294,6 +296,7 @@
     if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;}
     return true;
   }
+  /* 밖에도 낸다(`esqSwipe.leave`) — 새로 고침처럼 엔진이 떠나기 전에 못 듣는 길을 화면 스크립트가 알린다(web/batch.js) */
   function leave(dying){
     var was=going.slice();
     if(pend)send(pend,'beacon',dying);
@@ -331,6 +334,7 @@
        c.primary 주 동작을 가리는 선택자(맨 아래 채운 단추로) · c.lines 나머지를 글 줄로(행 → 판 부품, web/rowpanel.js, 이슈 #2308) ·
        c.full 이 선택자에 맞는 행은 시트를 92% 로 연다(결정 판, 이슈 #2349) · c.open(시트, 행)은 시트를 채울 때마다(옆 행으로 넘길 때도),
        c.close() 는 닫힐 때 부른다(이슈 #20018 — 누를 때 받는 덧줄). 시트 안에 `[data-dirty]` 가 있으면 좌우 넘김을 멈춘다.
+       c.tap 이 false 면 탭·길게 누르기로는 안 열고 `openRow` 로만 연다(머리 「더 보기」, web/topmore.js, 이슈 #2310).
      탭 = 폰 판정에서 행의 단추·링크·폼·summary 가 아닌 곳을 누르고 8px 안에서 뗀다 → 시트(제목·메타·덧줄·동작).
      길게 누르기 = 누른 뒤 T.hold 동안 8px 를 안 넘는다 → 진동 + 같은 시트를 동작 먼저로. 8px 를 넘으면(밀기·스크롤) 취소.
      시트의 동작은 행 동작을 **복제한 것**이고 탭이라 바로 실행한다(밀기의 10초 지연은 없다) — 누르면 시트를 닫고 행의 원래
@@ -425,6 +429,7 @@
     var S=sheetApi();if(!S||S.isOpen())return;
     if(owned(e.target))return;   /* 정렬 손잡이(이슈 #20011)를 잡고 가만히 있어도 시트를 열지 않는다 — 끌기 몫이다 */
     var hit=findDet(e.target);if(!hit||e.target.closest('input,select,textarea,[contenteditable]'))return;
+    if(hit.d.c.tap===false)return;
     if(hit.row.matches('a.rp-row'))return;   /* 링크 행(`a.rp-row`)은 판·시트가 없다 — 길게 눌러도 빈 시트를 열지 않는다 */
     var me={row:hit.row,d:hit.d,pid:e.pointerId,x:e.clientX,y:e.clientY,moved:false,long:false,up:false};
     me.timer=setTimeout(function(){
@@ -613,5 +618,5 @@
   window.addEventListener('pageshow',function(e){if(!e.persisted||!gone)return;var r=gone;gone=null;settle(r);});
 
   window.esqSwipe={T:T,PHONE:PHONE,phone:phone,still:still,dur:dur,buzz:buzz,EASE:EASE,EASE_IN:EASE_IN,bind:bind,
-                   toast:toast,fold:fold,defer:defer,now:now,pending:function(){return !!pend;},detail:detail,openRow:openRow,hint:hint};
+                   toast:toast,fold:fold,defer:defer,now:now,leave:function(){leave();},pending:function(){return !!pend;},detail:detail,openRow:openRow,hint:hint};
 })();

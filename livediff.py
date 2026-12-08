@@ -1199,7 +1199,7 @@ STREAM_JS = """
     var el=e.target;
     if(el&&el.closest&&el.closest('input,textarea,select,[contenteditable]'))return;
     if(!box())return;
-    var k=e.key;
+    var K0=window._kb0,k=K0&&K0.ch?K0.ch(e):e.key;   /* 한글 자판(ㅜ·ㅔ)과 Caps Lock 도 같은 키다 — 흘리면 키 층의 새 이슈·화면 보내기가 받는다 */
     if(k==='j'||k==='k'){e.preventDefault();setUnit('file');jump(k==='j'?1:-1);return;}
     if(k==='n'||k==='p'){e.preventDefault();setUnit('hunk');jump(k==='n'?1:-1);}
   });
@@ -1317,13 +1317,14 @@ def _wrap(inner, *, fp, v_url, frag_url, poll, stream=False):
             f'{inner}</div>')
 
 
-def _shell(title, inner, *, subtitle=""):
+def _shell(title, inner, *, subtitle="", stream=False):
     # `STREAM_JS` 는 `ui.KEYS_JS` 보다 **먼저** 실려야 한다 — `page()` 가 키 층을
     # 문서 맨 끝에 싣고, 먼저 등록된 listener 가 먼저 듣는다(그쪽은 첫 줄에서
-    # `defaultPrevented` 를 보고 물러난다). 여기 순서가 곧 `j`·`k`·`n` 의 임자다.
+    # `defaultPrevented` 를 보고 물러난다). 여기 순서가 곧 `j`·`k`·`n`·`p` 의 임자다.
+    # `stream` 은 변경 스트림이 서는 화면(비어 있어도 스왑으로 들어온다) — `p` 가 「이전 변경」이라 화면 보내기 키로 적지 않는다.
     return ui.page(title, CSS + inner + f"<script>{LIVE_JS}</script>"
                    f"<script>{STREAM_JS}</script>",
-                   active=NAV_HOME, subtitle=subtitle)
+                   active=NAV_HOME, subtitle=subtitle, sendkey=not stream)
 
 
 def _live_pill():
@@ -2079,7 +2080,7 @@ def _not_found(msg, slug="", action="", sub="", view=VIEW_ALL, gone=False):
     body = _wrap(_lost_body(msg, slug, view, gone),
                  fp=advertised_fp(slug, action, sub, view),
                  v_url=v_url, frag_url=frag_url, poll=POLL_MS_DETAIL)
-    return Resp(404, _shell("관전", body))
+    return Resp(404, _shell("관전", body, stream=True))   # 폴링으로 스트림이 들어올 수 있다 — `p` 는 「이전 변경」
 
 
 def _page(msg):
@@ -2134,7 +2135,7 @@ def handle(raw_path, q, agents=None, agents_error=""):
                         else _shell(title, inner, subtitle=f"{wt.slug} · 관전"))
         inner = render_worktree(wt, view, q)
         return Resp(200, inner if frag
-                    else _shell(wt.slug, inner, subtitle="라이브 관전"))
+                    else _shell(wt.slug, inner, subtitle="라이브 관전", stream=True))
     except NotFound as e:
         if sec:
             return Resp(200, _lost_section(str(e)))

@@ -1681,6 +1681,38 @@ _src = threading.local()
 # 사람이 읽는 한 줄이지 로그가 아니므로 행이 무한정 커지게 두지 않는다.
 _SRC_DETAIL_MAX = 300
 
+# 「화면 보내기」 창(이슈 #20110)이 만든 이슈의 출처 — 담당자에게 넘긴 팀 이슈와 그 창의 새 이슈가 같이 쓴다. 팀 서버로도 그대로 가서
+# (`teamsync.wire_src`) 받는 콘솔이 이 값과 담당으로 받은 요청을 알아본다.
+SCREEN_SEND_SRC = ("web", "화면 보내기")
+# 담당자에게 넘긴 요청이 묶이는 팀 프로젝트 「관제소」의 키(판단 47) — 팀 서버에 그 키로 있어야 한다. 저장소 풀기(`repos.unpicked_key`)도 이 값을 본다.
+SCREEN_SEND_PROJECT = "watchdog"
+
+
+def received_clause(conn, col):
+    """받은 요청을 고르는 SQL 조건 — 남이 「화면 보내기」로 나에게 맡겼고 세션이 한 번도 안 붙은 이슈(이슈 #20110 판단 47·48).
+    내가 보낸 것은 받은 것이 아니다(등록한 사람이 비었거나 나다). 상태는 부르는 쪽이 본다. 저절로 이슈를 고르는 일은 이것이 아니라
+    `by_hand_clause` 를 뺀다. `col`(이슈 번호 열)은 부르는 쪽 코드의 상수다."""
+    kind, detail = SCREEN_SEND_SRC
+    return (f"(EXISTS (SELECT 1 FROM issue_task rq WHERE rq.id={col} AND rq.src_kind='{kind}' AND rq.src_detail='{detail}'"
+            " AND rq.created_login<>''"
+            " AND rq.created_login<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
+            f" AND NOT EXISTS (SELECT 1 FROM issue_session rs WHERE rs.issue_id={col}) AND {mine_clause(conn, col)})")
+
+
+def by_hand_clause(conn, col):
+    """사람이 눌러야만 시작하는 화면 보내기 요청을 고르는 SQL 조건(이슈 #20110 판단 47) — 받은 요청(`received_clause`)과, 내가 담당자에게
+    보냈는데 아직 안 올라간 요청(`team_pending` 에 있고 담당이 남이며 세션이 안 붙었다)이다. 뒤의 것을 내 콘솔이 저절로 집으면 처리 주체
+    「클로드」가 함께 올라가 담당자의 콘솔이 띄운다. 사람이 안 눌러도 이슈를 고르는 일(정리자·분류 제안·판 깨우기)이 이것을 빼고, 사람이
+    띄우거나 처리 주체를 정하는 길은 보지 않는다."""
+    got = received_clause(conn, col)
+    if _teamsync(conn) is None:              # 합류하지 않은 DB 에는 `team_pending` 표가 없다
+        return got
+    kind, detail = SCREEN_SEND_SRC
+    return (f"({got} OR (EXISTS (SELECT 1 FROM issue_task sq JOIN team_pending sp ON sp.issue_id=sq.id WHERE sq.id={col}"
+            f" AND sq.src_kind='{kind}' AND sq.src_detail='{detail}' AND sq.assignee<>''"
+            " AND sq.assignee<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
+            f" AND NOT EXISTS (SELECT 1 FROM issue_session ss WHERE ss.issue_id={col})))")
+
 
 def set_src(kind, detail="", session=None, user=None):
     """이 스레드가 이제부터 만드는 이슈의 출처를 심는다.
@@ -1880,7 +1912,7 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
            kind="normal", requester="", channel="", promised=None, size=None,
            parent_id=None, owner="", src=None,
            is_req=0, req_id=None, inherit_req=True, recipient="", mail_thread="",
-           projects=(), assignee=None):
+           projects=(), assignee=None, refused=None):
     """이슈 하나. 제목이 비거나 상태/우선순위/kind/size/owner 가 허용 목록 밖이면
     None. kind 가 'idea' 가 아닌데 size 가 비어도 None(이슈 #703 크기 게이트,
     아래 INSERT 앞 주석 참조). source 가 이미 있으면 None(회의록 중복 등록).
@@ -1902,6 +1934,10 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
 
     `projects` 는 묶을 프로젝트 id 목록이다 — 만든 뒤 `set_issue_projects` 로 잇는다(팀 판정이 만들 때 한 번에
     서야 해서 받는다, 이슈 #2294 판 C 3.6). `assignee` 는 팀 이슈의 담당이고 개인 이슈는 보지 않는다(spec 3.9).
+    `refused` 에 목록을 주면 서버의 거절(`teamsync.NotTeam`)을 거기 담고, `not_team` 아닌 거절도 올라갈 차례에 세우지
+    않고 개인으로 둔다 — 보냈는지를 그 자리에서 말해야 하는 화면 보내기가 쓴다(이슈 #20110). 거절된 이슈는 `projects` 에도
+    묶지 않는다: 묶으면 「팀으로 올리기」가 서고, 거기서 올린 이슈는 담당이 보낸 사람이라 받을 사람에게 안 간다. 거절 로그는 까닭을
+    받은 부르는 쪽이 남긴다.
 
     **팀 길(판 C 3.5·3.6).** 합류한 콘솔에서 `teamsync.judge` 가 팀 조건이면 서버에 먼저 만든다
     (`teamsync.create_remote`). 받으면 서버 번호로 넣고(표지 안 — 보낼 칸 0줄), 못 닿으면 개인 번호로 만들고
@@ -1972,7 +2008,10 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
             team_plan = ts.create_remote(conn, dict(title=title, body=body or "", state=state, prio=prio, kind=kind,
                                                     size=size, tags=norm_tags(tags), due=due or None, owner=owner,
                                                     parent_id=parent_id, assignee=assignee or ""),
-                                         projects, (s_kind or "direct", s_detail))
+                                         projects, (s_kind or "direct", s_detail),
+                                         strict=refused is not None)
+            if refused is not None and isinstance(team_plan, ts.NotTeam):
+                refused.append(team_plan)
     created = ts is not None and isinstance(team_plan, ts.Created)
     pending = ts is not None and isinstance(team_plan, ts.Pending)
     # 사람 칸(팀 콘솔 P3) — 만든 요청의 사람(스레드에 심긴 사람, 없으면 NULL).
@@ -2025,14 +2064,14 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
         if created and conn.in_transaction:
             conn.rollback()  # 표지가 커밋되면 모든 연결의 트리거가 꺼진다
         raise
-    if not created and projects:
+    if not created and projects and not refused:
         # 만들기는 이미 커밋됐다 — 연결 실패를 예외로 올리면 부르는 쪽이 「아무것도 안 됐다」로 접어 재시도가
         # 중복을 만든다(handle_followup 의 등록-후-실패 계약). 남기고 번호를 돌려준다.
         try:
             set_issue_projects(conn, new_id, projects)
         except sqlite3.Error:
             traceback.print_exc()
-    if ts is not None and isinstance(team_plan, ts.NotTeam):
+    if ts is not None and isinstance(team_plan, ts.NotTeam) and not refused:
         add_log(conn, new_id, f"팀 서버가 팀 이슈로 받지 않았다({team_plan.message})", src=("sync", ""))
     return new_id
 
@@ -6778,6 +6817,20 @@ def session_chats(conn, iid, sid, limit=None):
     return [dict(r) for r in reversed(rows)]
 
 
+def session_chat_resent(conn, iid, cid):
+    """그 글을 이미 다시 보냈나(이슈 #20110) — 같은 첫 글에서 갈라진 다시 보내기 사슬(`resend_of`)에 이 행보다 뒤에 선 행이 있고 그
+    행이 `failed`·`withdrawn` 이 아니면 참이다. 이슈 전체에서 본다: 인계 중이면 새 행은 새 세대 sid 로 선다."""
+    rows = conn.execute("SELECT id, resend_of, state FROM issue_session_chat WHERE issue_id=? AND resend_of IS NOT NULL",
+                        (int(iid),)).fetchall()
+    of = {r[0]: r[1] for r in rows}
+
+    def first(i):
+        while of.get(i) is not None:
+            i = of[i]
+        return i
+    return any(i > cid and state not in ("failed", "withdrawn") and first(i) == first(cid) for i, _of, state in rows)
+
+
 def set_session_chat_state(conn, cid, state, *, reason=None, only_from=None, mode=None):
     """보낸 글 한 행의 전달 상태를 바꾼다 → 바뀐 행 수(이슈 #2112 F11). `issue_session_chat` 의 상태 전이는 모두 이 길로
     — `updated` 를 늘 쓴다(조각 도장이 이 칸과 상태 요약으로 바뀜을 잰다). `reason`·`mode` 가 None 이면 그 칸은 그대로,
@@ -7391,6 +7444,15 @@ def batch_job_set_launch_opts(conn, jid, model, effort):
     conn.commit()
 
 
+def batch_job_touch(conn, jid):
+    """사람이 그 잡을 고쳤다는 표 — 잡 행의 `updated` 만 민다(이슈 #2310).
+
+    스케줄 저장은 지난 오늘 몫을 미리 소진해 스케줄 행에 `batch_sched_claim` 과 똑같은 글자를 남긴다. 실행기의 선점은 잡 행을
+    안 건드리므로 이 시각이 둘을 가른다(`batch._missed_slot`)."""
+    conn.execute("UPDATE batch_job SET updated=? WHERE id=?", (_now(), jid))
+    conn.commit()
+
+
 def batch_job_delete(conn, jid):
     """잡과 그 스케줄을 지운다. **batch_run 은 남긴다** — 감사 기록이라
     session_event 가 이슈 FK CASCADE 를 안 거는 것과 같은 판단이다."""
@@ -7461,7 +7523,10 @@ def batch_sched_claim(conn, sid, prev_last_run, slot):
     면, 선점한 값을 `batch_sched_mark` 로 되돌려야 한다 — 안 그러면 실패한
     실행이 슬롯을 거짓으로 먹어 다음 tick 도 건너뛴다. 타임아웃은 예외다
     (`_launch` 의 기존 계약 — 원격 세션이 떴을 수도 있어 슬롯을 일부러
-    먹는다)."""
+    먹는다).
+
+    **잡 행(`batch_job`)은 여기서 건드리지 않는다** — 배치 화면이 잡 행의 `updated` 로 사람의 저장과
+    이 선점을 가른다(`batch._missed_slot`, 이슈 #2310)."""
     cur = conn.execute(
         "UPDATE batch_schedule SET last_run=?, updated=? "
         "WHERE id=? AND last_run IS ?",
@@ -7588,14 +7653,15 @@ def owned_bg_ids(conn, days=7):
     return out
 
 
-def batch_runs(conn, limit=20, job_id=None):
+def batch_runs(conn, limit=20, job_id=None, after_id=0):
+    """실행 행 — 최신 먼저. `after_id` 를 주면 그 행보다 뒤의 것만(마지막 실패 뒤에 성공이 있었나, 이슈 #2310)."""
     if job_id is None:
         rows = conn.execute(
-            "SELECT * FROM batch_run ORDER BY id DESC LIMIT ?", (limit,))
+            "SELECT * FROM batch_run WHERE id>? ORDER BY id DESC LIMIT ?", (after_id, limit))
     else:
         rows = conn.execute(
-            "SELECT * FROM batch_run WHERE job_id=? ORDER BY id DESC LIMIT ?",
-            (job_id, limit))
+            "SELECT * FROM batch_run WHERE job_id=? AND id>? ORDER BY id DESC LIMIT ?",
+            (job_id, after_id, limit))
     return [dict(r) for r in rows]
 
 
@@ -7615,6 +7681,11 @@ def batch_run_failures(conn, since, until):
         " ORDER BY br.id DESC", (since, until))]
 
 
+def batch_run_total(conn, since, until):
+    """창 `[since, until)` 안의 실행 수(실패 포함) — 상태 표시줄의 「실패 n / m번」(이슈 #20109)."""
+    return conn.execute("SELECT COUNT(*) FROM batch_run WHERE at>=? AND at<?", (since, until)).fetchone()[0]
+
+
 def batch_last_runs(conn):
     """{잡 id: 그 잡의 **마지막** 실행 행} — 잡 수와 무관하게 질의 한 번.
 
@@ -7629,6 +7700,15 @@ def batch_last_runs(conn):
     return {int(r["job_id"]): dict(r) for r in conn.execute(
         "SELECT job_id, MAX(id) AS id, at, ok, detail FROM batch_run"
         " GROUP BY job_id")}
+
+
+def batch_recent_failures(conn, since):
+    """{잡 id: {"n": `since` 부터의 실패 수, "id"·"at"·"detail": 그 가운데 마지막 실패 행}} — 질의 한 번(이슈 #2310 판 2).
+
+    `MAX(id)` 곁의 벌거벗은 칸이 그 행의 값인 것은 위 `batch_last_runs` 와 같다. 실패가 없는 잡은 빠진다."""
+    return {int(r["job_id"]): {"n": r["n"], "id": r["id"], "at": r["at"], "detail": r["detail"]} for r in conn.execute(
+        "SELECT job_id, COUNT(*) AS n, MAX(id) AS id, at, detail FROM batch_run"
+        " WHERE ok=0 AND at>=? GROUP BY job_id", (since,))}
 
 
 def project_revs(conn, pid):

@@ -112,7 +112,7 @@ def test_reservation_measures_later_and_does_not_grow_a_warning_row(conn, monkey
     monkeypatch.setattr(preflight, "probe", lambda r, **kw: calls.append(1) or [
         {"label": "/srv/none.sh", "ok": False, "detail": "경로 없음"}])
     iid = _issue(conn, state="doing", body=_pans(_until(6)), rounds=1)
-    h, fold = nv.render_head_for(conn, iid, token="T", registry=((), ""))
+    h, fold, _out = nv.render_head_for(conn, iid, token="T", registry=((), ""))
     assert calls == [] and f'data-frag="/issues/{iid}/todoline' in h and "떠도 막힌다" not in h
     h = nv.render_line_for(conn, iid, token="T", measure=True, registry=((), ""))
     assert calls == [1] and "data-frag" not in h and "떠도 막힌다 — /srv/none.sh: 경로 없음" in h

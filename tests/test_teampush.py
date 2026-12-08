@@ -540,13 +540,26 @@ def test_stop_returns_zero_and_sets_flag(conn, monkeypatch):
 # ── 끊김 바탕 함수(teamsync) ──────────────────────────────────────────
 
 def test_backoff_sequence(conn):
-    waits = [teamsync.mark_down(conn, now=T0) for _ in range(9)]
+    waits, at = [], T0
+    for _ in range(9):                                            # 미루기가 지날 때마다 또 실패한다
+        waits.append(teamsync.mark_down(conn, now=at))
+        last, at = at, teamsync.setting(conn, "team.down_until")
     assert waits[:5] == [5, 10, 20, 40, 80] and waits[8] == 300
     assert teamsync.setting(conn, "team.backoff") == "300"
-    assert teamsync.setting(conn, "team.down_until") == _at(300)
+    assert teamsync.setting(conn, "team.down_until") == teamsync.plus(last, 300)
     assert [teamsync.backoff_after(n) for n in (1, 2, 3, 6, 7, 30)] == [5, 10, 20, 160, 300, 300]
     teamsync.mark_up(conn)
     assert teamsync.mark_down(conn, now=T0) == 5
+
+
+def test_failures_under_a_standing_mark_count_once(conn):
+    """함께 받던 그림 여럿이 잇달아 실패해도 한 번으로 센다(이슈 #20110) — 서버가 말한 기다림이 더 길면 그때까지로 늘린다."""
+    assert [teamsync.mark_down(conn, now=T0) for _ in range(4)] == [5] * 4
+    assert (teamsync.setting(conn, "team.down_tries"), teamsync.setting(conn, "team.down_until")) == ("1", _at(5))
+    teamsync.mark_down(conn, retry_after=60, now=T0)
+    assert teamsync.mark_down(conn, retry_after=2, now=T0) == 60
+    assert (teamsync.setting(conn, "team.down_tries"), teamsync.setting(conn, "team.down_until")) == ("1", _at(60))
+    assert teamsync.mark_down(conn, now=_at(60)) == 10            # 지난 뒤의 실패는 다음 번이다
 
 
 def test_503_retry_after(conn):

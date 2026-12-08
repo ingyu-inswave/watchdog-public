@@ -46,7 +46,7 @@ BASELINE = {
     # 이슈 #2112 판 2 — 질문 카드의 「답 보내기」(.pri). 승인 시안(specs/…-2112-mockups `cardAct`)이 카드의 유일한 채운 단추로
     # 그린 주 동작이다. 멈춤·다시 보내기·거두기는 ghost, 끄기는 danger 로 셌다
     "sessionchat.py": (1, 0),
-    "settings_page.py": (1, 1),
+    "settings_page.py": (1, 0),       # 이슈 #2310 판 2 — 저장은 바닥 저장 줄의 유일한 채운 단추, 전폭 wide 는 걷었다
     # 이슈 #2245 — 대화 면 바닥 칸의 「보내기」(.pri)와 잠긴 입력칸의 「세션 띄우기」·「새 회차 띄우기」 링크(.pri). 한 화면에
     # 둘 중 하나만 선다 — 바닥 칸의 유일한 주 동작이다(설계 판단 26, 계획 Task 8 Interfaces). 클립·도구 보기는 ghost
     "talkview.py": (2, 0),

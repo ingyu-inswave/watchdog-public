@@ -103,10 +103,10 @@
     }
   }
   /* 「스냅샷 준비 중」 표식 — `codeview._dispatch_file` 이 그 알림을 `refresh=3` 로 낸다
-     (`ui.page` → `<meta http-equiv="refresh">`, codeview.py 의 그 alert 자리 하나뿐이다).
+     (`ui.page` → `<meta name="wd-refresh">`, 한 창 여러 칸의 칸에서는 `<body data-slot-refresh>`, codeview.py 의 그 alert 자리 하나뿐이다).
      이 표식이 있는 카드 없는 응답만 실패로 안 센다(판정 P36) — 그 밖은 화면 종류 자체가
      바뀐 것이다(지움·이름바뀜·2MB 초과·이진 전환). */
-  function wtPending(doc){return !!doc.querySelector('meta[http-equiv="refresh"]');}
+  function wtPending(doc){return !!doc.querySelector('meta[name="wd-refresh"],body[data-slot-refresh]');}
   /* 다시 열 때 쓰는 진짜 주소 — 지금 주소에서 `wtre` 만 뺀다(해시는 이미 있는 값을
      그대로 들고 간다, `.hash` 대입은 안 한다 — 판정 P36). */
   function wtReloadUrl(){var u=new URL(location.href);u.searchParams.delete('wtre');return u.toString();}

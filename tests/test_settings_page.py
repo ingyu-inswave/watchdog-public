@@ -175,10 +175,9 @@ def test_field_labels_are_wired_to_their_controls():
     ids = re.findall(r'\sid="([^"]+)"', form)
     shown = list(defaults.SPECS)
     n_spec = len(shown)
-    n_bool = sum(1 for s in shown if s.kind == "bool")
 
-    # 스펙 하나가 칸 하나 — bool 은 label 이 상자를 감싸므로 for/id 가 없다
-    assert len(fors) == n_spec - n_bool > 0, f"라벨 배선 {len(fors)}칸"
+    # 스펙 하나가 칸 하나 — bool 도 첫 칸의 이름이 `for` 로 잇는다(이슈 #2310)
+    assert len(fors) == n_spec > 0, f"라벨 배선 {len(fors)}칸"
     assert len(ids) == len(set(ids)), "중복 id"
     for f in fors:
         assert f'id="{f}"' in form, f"끊긴 for: {f}"
