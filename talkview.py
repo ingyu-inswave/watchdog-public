@@ -9,6 +9,7 @@
 페이지(`render_page`)·흐름 조각(`render_flow`)·이슈 한 벌 도장(`flow_stamp`)·탭 상태(`tab_state`)·기본 받는 세션
 (`default_sid`)도 여기다(설계 6.1·6.6·6.8). 페이지 GET 만 `commits.discover` 를 부른다 — 흐름 조각·탭 상태는 아무것도
 쓰지 않는다."""
+import datetime
 import functools
 import hashlib
 import json
@@ -16,15 +17,18 @@ import os
 import re
 import time
 
+import claude_run   # 받는 세션 저장 옵션(`respawn_opts`, 이슈 #20061)
 import codeview     # 칠하기 색 규칙(`hl_css`) — talkview 는 콘솔 안에서만 실린다
 import commits
 import decision_panel   # 대화 결정 카드(`talk_card`, 이슈 #2403)
 import decisions        # 답 글 조각·답한 그림 줄(`answer_parts`·`answer_got_html`)
+import defaults         # 발사 설정 `launch.model`·`launch.effort`(⋮ 메뉴 사실, 이슈 #20061)
 import issue_file
 import issue_report
 import sessionchat
 import sessionctl
 import sessionwake
+import talkacts         # ⋮ 메뉴 이름·「모델 바꿈」 줄·띄우기 갈래(이슈 #20061)
 import talkflow
 import talkhl
 import talklist
@@ -207,6 +211,9 @@ def _hist_parts(iid, ev):
     if k == "create":
         return "note_add", "", "등록"
     if k == "log":
+        t = talkacts.flow_text(row.get("text") or "")
+        if t:                                   # `[모델]` 기록 줄은 「모델 바꿈 · …」(이슈 #20061)
+            return "memory", "", _clip(t)
         return "label_outline", "", _clip(row.get("text"))
     if k == "dec_q":
         return _dec_q(iid, ev)
@@ -545,10 +552,11 @@ def _lock_now(lock):
             f'<span class="d"><span class="txt">{ui.esc(text)}</span></span></div>')
 
 
-def dock_ph(view, th, lock, relay, short=False):
+def dock_ph(view, th, lock, relay, short=False, model=""):
     """입력칸 안내(#2291, 조각 뿌리 `data-ph`·`short` 면 폰·좁은 창 `data-ph-n`) — 종료됨(지금 줄이 서지 않는다)이면 「n회차는
     HH:MM 에 꺼졌다 — …」(짧은 글 「보내면 이어 띄운다」), 보관 지난 회차를 고른 잠금이면 「n회차는 보관 기간이 지나 이어 띄울 수
-    없다」(「보관 기간이 지났다」), 그 밖은 빈 글(페이지 JS 가 지금 줄 종류의 안내를 쓴다)."""
+    없다」(「보관 기간이 지났다」), 그 밖은 빈 글(페이지 JS 가 지금 줄 종류의 안내를 쓴다). `model` 은 받는 세션 저장 옵션의
+    모델 라벨에 조사를 붙인 글(「Sonnet high로」) — 있으면 「보내면 Sonnet high로 이어 띄운다」다(이슈 #20061 결정 13)."""
     if th is None or relay:
         return ""
     if lock == "expired":
@@ -556,9 +564,11 @@ def dock_ph(view, th, lock, relay, short=False):
     if lock or view is None or view["nl"]["kind"] != "gone":
         return ""
     if short:
-        return PH_GONE_N
-    at = view["nl"].get("at")
-    return PH_GONE.format(n=int(th["n"]), at=(time.strftime("%H:%M", time.localtime(at / 1000)) + " 에 ") if at else "")
+        out = PH_GONE_N
+    else:
+        at = view["nl"].get("at")
+        out = PH_GONE.format(n=int(th["n"]), at=(time.strftime("%H:%M", time.localtime(at / 1000)) + " 에 ") if at else "")
+    return out.replace(PH_GONE_N, f"보내면 {model} 이어 띄운다") if model else out
 
 
 def _sheet(view, threads, recv):
@@ -612,7 +622,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
                                            sessionctl.has_gate(recv)),
             late=view.get("late"))
         on = nl["kind"] != "gone"
-        sub = sessionchat.render_sub(subs, keys, sl=sessionchat.statusline_of(recv) if on else None)
+        sub = sessionchat.render_sub(subs, keys, sl=sessionchat.statusline_of(recv) if on else None, handle=True)
         kind = nl["kind"]
     who = _who_piece(th, keys)
     sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
@@ -894,8 +904,19 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         nl, rows = view["nl"], view["rows"]
     sig = sessionchat.sig_attrs(nl, rows, subs, now)
     th = next((t for t in reversed(f["threads"] or []) if recv and t.get("sid") == recv), None)
-    ph = dock_ph(view, th, lock, now_relay)
-    ph_n = dock_ph(view, th, lock, now_relay, short=True)
+    # ⋮ 메뉴 사실(이슈 #20061) — 받는 세션 저장 옵션은 한 번 읽어 `data-opts` 와 꺼진 세션 안내의 모델에 함께 쓴다
+    row = (th or {}).get("row") or {}
+    bg = row.get("bg_id") or (recv[:8] if recv else "")
+    opts = claude_run.respawn_opts(bg) if recv else None
+    has_opts = "" if not recv else "1" if opts is not None else "0"
+    mlabel = talkacts.ro(talkacts.label(opts["model"] or "", opts["effort"] or "")) if opts and opts["model"] else ""
+    relaunch = (talkacts.relaunch_kind(conn, iid, tracker.get(conn, iid), registry=registry,
+                                       now=datetime.datetime.fromtimestamp(now)) if block in ("gone", "none") else "")
+    # 이 이슈 실 가운데 등록부에 산 세션이 있나 — 끝난 지난 회차를 받는 세션으로 골라도 메뉴가 「다시 띄우기」를 안 세운다(산 세션은
+    # 하나 가드, 서버는 look=live 로 거절한다)
+    ilive = int(registry is not None and any(sessionchat._reg_of(registry, t["sid"], t["bg"]) for t in ths))
+    ph = dock_ph(view, th, lock, now_relay, model=mlabel)
+    ph_n = dock_ph(view, th, lock, now_relay, short=True, model=mlabel)
     chats = (view or {}).get("chats") or []
     sent = max((t for t in (sessionchat._local_dt(c["created"]) for c in chats) if t), default=None)
     since = int(now - sent.timestamp()) if sent else 10 ** 6
@@ -904,7 +925,10 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     wait = int(bool(can_wait))
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
-                 f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}"{sig}>'
+                 f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}" '
+                 f'data-opts="{has_opts}" data-relaunch="{ui.esc(relaunch)}" data-ilive="{ilive}" '
+                 f'data-sm="{ui.esc(row.get("model") or "")}" '
+                 f'data-se="{ui.esc(row.get("effort") or "")}"{sig}>'
                  f'{dock}<div class="sc-log" role="log" aria-live="off">{"".join(items)}</div></div>')
 
 
@@ -1217,10 +1241,15 @@ BACK_LABEL = "뒤로"
 MORE_LABEL = "더 보기"
 PLUS_LABEL = "첨부와 도구"     # ＋ 서랍 — ⋮(`MORE_LABEL`)와 이름이 같으면 화면 낭독기가 둘을 못 가른다
 MENU_INFO = "이슈 정보"
-MENU_VIEW = "도구 줄 보기"
 MENU_FZ = "글자 크기"
-MENU_FZ_NOTE = "집기로도 됨"
 MENU_SID = "받는 세션 바꾸기"
+# ⋮ 메뉴 이름(이슈 #20061 결정 21) — 「켜기」는 쓰지 않는다
+MENU_PIN, MENU_UNPIN = "이슈 고정", "고정 해제"
+MENU_MODEL = "모델 바꾸기"
+MENU_RELAUNCH = "다시 띄우기"
+MENU_FIND = "이 대화에서 찾기"
+MENU_VIEWSET = "보기 설정"
+MENU_KILL = "세션 끄기"
 # 작성 줄 ＋ 서랍 칸 — (이름, 아이콘). 파일 셋은 `input type=file`, 나머지는 단추·링크다
 DRAWER_PIC, DRAWER_CAM, DRAWER_FILE, DRAWER_SID = "사진", "카메라", "파일", "받는 세션"
 # 보내기 길게 누르기 메뉴(이슈 #2395 C) — (보내는 때 `when`, 이름, 설명). 서버 계약은 `sessionchat` POST 의 `when`
@@ -1249,18 +1278,59 @@ def _bar_html(iid, title):
             f'aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
 
 
-def _menu_html(iid, th):
-    """⋮ 메뉴 — 이슈 정보 · 대화 목록 · 도구 줄 보기 · 글자 크기 · 받는 세션 바꾸기, 아래는 모델·사용량 줄(단추 아님). 숨은 머리
-    손잡이(`.tk-tl`·`.tk-view1`·`.tk-fz1`·칩)가 하던 일을 같은 길로 부른다 — `data-act` 는 `web/sessionchat.js`, `data-fzopen` 은
-    `web/talkzoom.js` 가 받는다. 머리 줄(`<header>`) 밖 뿌리 자식이다(머리 줄 그물이 손잡이 수를 센다)."""
+def _menu_html(iid, th, *, token, facts):
+    """⋮ 메뉴(이슈 #20061 결정 3·4) — 세 묶음이고 줄마다 아이콘이다.
+
+    1. 이슈와 세션에 하는 일: 이슈 고정(고정이면 「고정 해제」, `menuitemcheckbox`) · 모델 바꾸기(조정 이슈는 없다 — 조정자 호출은
+       이슈 값을 안 쓴다) · 다시 띄우기(숨음 — 흐름 조각 `data-relaunch` 를 읽어 JS 가 켠다. 누르면 바로 뒤 숨은 폼
+       `POST /sessions/launch` 를 `back=talk` 로 보낸다).
+    2. 옮겨 가기와 보기(`.tk-mg2`): 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
+       `rounds`, 그 뒤는 JS 가 지금 회차로 고친다) · 보기 설정(도구 줄 보기·글자 크기·테마·새 창을 시트 한 장에).
+    3. 끊는 일(`.tk-mg3`, 숨음): 세션 끄기 — 산 세션일 때 JS 가 켠다.
+
+    뿌리 속성은 JS 가 읽는 사실이다 — `facts` 의 고정(`pinned`)·조정(`coord`)·이슈 다음 회차 값(`pm`·`pe`)·발사 설정(`dm`·`de`)·
+    회차 수(`rounds`). `data-act` 는 `web/sessionchat.js`·`web/talkmenu.js` 가 받는다. 머리 줄(`<header>`) 밖 뿌리 자식이다(머리
+    줄 그물이 손잡이 수를 센다)."""
+    import sessionlist      # 함수 안 — sessionlist 는 대화 면 모듈을 함수 안에서 싣는다(순환을 피한다)
+    iid = int(iid)
+    pinned, rounds = bool(facts["pinned"]), int(facts["rounds"])
     mi = 'type="button" class="tk-mi" role="menuitem"'
-    return (f'<div class="tk-menu" id="tk-menu" role="menu" aria-label="{MORE_LABEL}" hidden>'
-            f'<a class="tk-mi" role="menuitem" href="{ui.base()}/issues/{int(iid)}">{MENU_INFO}</a>'
-            f'<button {mi} data-act="tl-open">{TL_LABEL}</button>'
-            f'<button {mi} data-act="view">{MENU_VIEW}<span class="dim tk-mv">{VIEWS[0][1]}</span></button>'
-            f'<button {mi} data-fzopen>{MENU_FZ}<span class="dim"><span class="tk-fzpct">100%</span> · {MENU_FZ_NOTE}</span></button>'
-            f'<button {mi} data-act="sheet">{MENU_SID}<span class="dim tk-mn">{_round_label(th)}</span></button>'
-            '<div class="tk-mfoot" role="none" hidden></div></div>')
+    m2 = 'type="button" class="tk-mi tk-mg2" role="menuitem"'
+    attrs = (f'data-iid="{iid}" data-pinned="{int(pinned)}" data-coord="{int(bool(facts["coord"]))}" '
+             + " ".join(f'data-{k}="{ui.esc(facts[k] or "")}"' for k in ("pm", "pe", "dm", "de"))
+             + f' data-rounds="{rounds}"')
+    model = ("" if facts["coord"] else
+             f'<button {mi} data-act="model">{ui.icon("memory")}<span class="l">{MENU_MODEL}</span>'
+             '<span class="dim tk-mv2"><span class="tk-mcur"></span><span class="tk-mnext"></span></span></button>')
+    launchf = (f'<form class="tk-launchf" action="{ui.base()}/sessions/launch" method="post" hidden>'
+               f'<input type="hidden" name="token" value="{ui.esc(token)}">'
+               f'<input type="hidden" name="iid" value="{iid}">'
+               f'<input type="hidden" name="back" value="{sessionlist.TALK_BACK}"></form>')
+    return (f'<div class="tk-menu" id="tk-menu" role="menu" aria-label="{MORE_LABEL}" tabindex="-1" {attrs} hidden>'
+            f'<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="{"true" if pinned else "false"}" '
+            f'data-act="pin">{ui.icon("push_pin", fill=pinned)}<span class="l">{MENU_UNPIN if pinned else MENU_PIN}</span></button>'
+            + model
+            + f'<button {mi} data-act="relaunch" hidden>{ui.icon("play_circle")}<span class="l">{MENU_RELAUNCH}</span>'
+              '<span class="dim tk-mround"></span></button>' + launchf
+            + '<hr class="tk-mg2" role="separator">'
+            + f'<a class="tk-mi tk-mg2" role="menuitem" href="{ui.base()}/issues/{iid}">{ui.icon("info")}'
+              f'<span class="l">{MENU_INFO}</span></a>'
+            + f'<button {m2} data-act="tl-open">{ui.icon("forum")}<span class="l">{TL_LABEL}</span></button>'
+            + f'<button {m2} data-act="find">{ui.icon("find_in_page")}<span class="l">{MENU_FIND}</span></button>'
+            + f'<button {m2} data-act="sheet"{"" if rounds >= 2 else " hidden"}>{ui.icon("swap_horiz")}'
+              f'<span class="l">{MENU_SID}</span><span class="dim tk-mn">{_round_label(th)}</span></button>'
+            + f'<button {m2} data-act="viewset">{ui.icon("tune")}<span class="l">{MENU_VIEWSET}</span>'
+              f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
+            + '<hr class="tk-mg3" role="separator" hidden>'
+            + f'<button type="button" class="tk-mi risk tk-mg3" role="menuitem" data-act="kill" hidden>{ui.icon("stop_circle")}'
+              f'<span class="l">{MENU_KILL}</span></button>'
+            + '<div class="tk-mfoot" role="none" hidden></div></div>')
+
+
+def _dmore_html():
+    """데스크톱 머리 줄 ⋮(이슈 #20061) — 폰 ⋮(`.tk-more`)와 같은 메뉴 `#tk-menu` 를 연다. 글자 크기 손잡이 뒤, 폰 머리줄 셋 앞."""
+    return (f'<button type="button" class="btn ghost tk-dmore" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" '
+            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
 
 
 def _drawer_html(iid, th, off):
@@ -1379,6 +1449,19 @@ def render_deccard(token, iid, *, agents):
     return 200, _deccard_html(token, issue, drows, live=live, next_iid=nxt)
 
 
+def _menu_facts(conn, iid, issue):
+    """⋮ 메뉴 뿌리 사실(이슈 #20061) — 고정(사슬 구성원 any, 이슈 목록이 보이는 고정과 같은 자), 조정 이슈, 이슈의 다음 회차
+    모델·effort, 발사 설정의 모델·effort(목록 밖 값 — effort 「-」(지정 안 함) 등 — 은 빈 값), 회차 수."""
+    import sessionlist      # 함수 안 — 순환을 피한다(`_menu_html` 과 같다)
+    chain = tracker.chain_of(conn, tracker.chain_root_id(conn, iid))
+    d = defaults.load(conn, "launch")
+    dm, de = d.get("launch.model") or "", d.get("launch.effort") or ""
+    return {"pinned": any(m.get("pinned") for m in chain), "coord": tracker.has_coord_tag(issue.get("tags")),
+            "pm": issue.get("launch_model") or "", "pe": issue.get("launch_effort") or "",
+            "dm": dm if dm in claude_run.MODELS else "", "de": de if de in claude_run.EFFORT_LEVELS else "",
+            "rounds": len(sessionlist.rounds_of(conn, iid))}
+
+
 def render_page(token, iid, *, session="", agents, registry):
     """GET /issues/<id>/talk → (코드, 페이지). 머리 줄(번호·제목·면 전환·도구 보기 손잡이·흐름 글자 크기) · `?session=` 칩 · 빈 흐름 틀(처음
     조각은 페이지 JS 가 `data-flow` 로 받는다 — `data-frag` 는 전 화면 `ui.FRAG_JS` 가 처음에 받아 갈아 끼우는 이름이다)
@@ -1406,6 +1489,7 @@ def render_page(token, iid, *, session="", agents, registry):
         live = face_live(rows, agents)
         drows = decision_panel.batch_rows(conn, iid)
         nxt = _next_iid(conn, iid, drows)
+        facts = _menu_facts(conn, iid, issue)
     finally:
         conn.close()
     ndec = sum(1 for r in drows if r["state"] == "open")
@@ -1418,8 +1502,8 @@ def render_page(token, iid, *, session="", agents, registry):
     # 폰 머리줄 셋(#2395 — ‹ · 제목 덩이 · ⋮)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
     head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
             f'{ui.esc(title)}</span>{faces}{_tl_html(iid)}{_win_html(iid, session)}{_views_html()}'
-            f'{_theme_html(_win_item(iid, session))}{_zoom_html()}'
-            f'{_bar_html(iid, title)}</header>{_menu_html(iid, first)}')
+            f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
+            f'{_bar_html(iid, title)}</header>{_menu_html(iid, first, token=token, facts=facts)}')
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
     tl_panel = _tl_panel()
@@ -1427,7 +1511,8 @@ def render_page(token, iid, *, session="", agents, registry):
     chip = (f'<div class="tk-chip">{ui.esc(SESSION_CHIP.format(sid8=session))} · '
             f'<a href="{ui.base()}/issues/{iid}/talk">{ALL_FLOW}</a></div>' if session else "")
     dock = ('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'
-            '<div class="sc-noteslot"></div><div class="sc-confirmslot"></div>'
+            # 알림 줄(이슈 #20061 — 고정·모델 바꿈과 [되돌리기])은 옛 알림 칸 바로 위다. 둘 다 설 수 있다
+            '<div class="tk-noteslot" role="status"></div><div class="sc-noteslot"></div><div class="sc-confirmslot"></div>'
             # 머리 칸 자리(판정 C17) — 조각의 `.sc-headx`(다른 세션 줄)가 여기로 온다. 대화 면에는 패널 머리가 없다
             '<div class="sc-headslot"></div>'
             f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"})}</div>'
@@ -1450,8 +1535,12 @@ def render_page(token, iid, *, session="", agents, registry):
             + 'data-no-ptr>'
             f'{_theme_boot()}{head}{_dec_html(iid, ndec, len(drows), len(drows) - ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
+            # 모델·보기 설정 시트 그릇(이슈 #20061) — 셸 시트(`esqSheet`)가 없을 때와 데스크톱에서 `web/talkmenu.js` 가 채운다
+            '<div class="tk-msheet" role="dialog" aria-modal="false" aria-labelledby="tk-msh-t" hidden></div>'
             # 상태의 첫 낱말이 바뀐 것을 읽어 주는 칸(이슈 #20026) — 알림 영역은 글이 바뀌기 전부터 문서에 있어야 읽힌다
             '<div class="sc-live" role="status"></div>'
-            f'<script>{ui.BUSY_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>{tl_js}</div>')
+            f'<script>{ui.BUSY_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
+            # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다
+            f'<script>{ui.TALKMENU_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

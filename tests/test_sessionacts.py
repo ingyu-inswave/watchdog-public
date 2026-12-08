@@ -524,3 +524,202 @@ def test_kill_answer_returns_the_answer_when_the_send_after_the_kill_is_refused(
     code, obj = _act(env, conn, iid, "kill-answer", {"picks": PICKS}, guard=guard)
     assert code != 200 and obj["keep"] == ANSWER and obj.get("error") and "mid" not in obj
     assert env.stops == [sd.BG] and env.resumes == [] and tracker.session_chats(conn, iid, sd.SID) == []
+
+
+# ── 모델 바꾸기(이슈 #20061) — 끊고 지금 / 쉬는 중·꺼진 세션 바꾸기 ─────────────────────────────
+
+import claude_run  # noqa: E402
+import dispatch  # noqa: E402
+import talkacts  # noqa: E402
+
+BUSY = [td.user("일을 해라", ts=T(1)), td.tool_use("Bash", "b1", {"command": "make"}, ts=T(3))]
+FLAGS = ["--bg", "--model", "opus", "--effort", "high"]
+
+
+def _jobs(flags=FLAGS):
+    return sd.respawn_state(list(flags))
+
+
+def _flags(p):
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)["respawnFlags"]
+
+
+def _model(env, conn, iid, how, *, status, model="sonnet", effort="high", **kw):
+    reg = [] if status is None else [sd.reg(status=status)]
+    return _act(env, conn, iid, "model", {"how": how, "model": model, "effort": effort, "was": "Opus 5.5 high"},
+                registry=reg, **kw)
+
+
+def _model_logs(conn, iid):
+    return [r["text"] for r in tracker.logs(conn, iid) if r["text"].startswith("[모델]")]
+
+
+def test_cut_kills_edits_the_options_and_sends_the_continue_line(conn, tmp_path, monkeypatch, _isolate_sessionwake):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path, sock=False)                       # 끈 뒤 — 소켓이 없어 깨우기 길
+    code, obj = _model(env, conn, iid, "cut", status="busy")
+    assert code == 200 and obj["how"] == "cut" and obj["state"] == "waking" and env.stops == [sd.BG]
+    assert obj["flags_prev"] == {"model": "opus", "effort": "high"} and obj["label"] == "Sonnet high"
+    assert _flags(p) == ["--bg", "--model", "sonnet", "--effort", "high"]
+    (chat,) = tracker.session_chats(conn, iid, sd.SID)
+    assert chat["text"] == "모델을 Sonnet high로 바꾸느라 하던 일이 끊겼다. 이어서 한다."
+    row = tracker.get(conn, iid)
+    assert (row["launch_model"], row["launch_effort"]) == ("sonnet", "high")
+    assert _model_logs(conn, iid) == ["[모델] Opus 5.5 high → Sonnet high (지금 세션)"]
+
+
+def test_swap_on_an_idle_session_kills_edits_and_leaves_it_off(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, "swap", status="idle")
+    assert code == 200 and obj["how"] == "swap" and env.stops == [sd.BG]
+    assert env.posts == [] and env.resumes == [] and tracker.session_chats(conn, iid, sd.SID) == []
+    assert _flags(p) == ["--bg", "--model", "sonnet", "--effort", "high"]
+    assert obj["prev"] == {"model": "", "effort": ""}
+
+
+def test_swap_on_a_stopped_session_only_edits(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path, sock=False)
+    code, obj = _model(env, conn, iid, "swap", status=None)
+    assert code == 200 and obj["how"] == "swap" and env.stops == []
+    assert _flags(p)[2] == "sonnet"
+
+
+def test_swap_pressed_but_now_busy_changes_nothing(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    assert _model(env, conn, iid, "swap", status="busy") == (409, {"late": "busy"})
+    assert env.stops == [] and _flags(p) == FLAGS and tracker.get(conn, iid)["launch_model"] == ""
+    assert _model_logs(conn, iid) == []
+
+
+def test_cut_pressed_but_now_idle_takes_the_idle_path(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    _jobs()
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, "cut", status="idle")
+    assert code == 200 and obj["how"] == "swap" and tracker.session_chats(conn, iid, sd.SID) == []
+
+
+def test_waiting_session_gets_no_change_now(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    assert _model(env, conn, iid, "cut", status="waiting") == (409, {"late": "waiting"})
+    assert env.stops == [] and _flags(p) == FLAGS
+
+
+def test_terminal_session_without_saved_options_fails_closed(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, "cut", status="busy")
+    assert code == 409 and obj["terminal"] is True and obj["error"] == sessionacts.TERMINAL
+    assert env.stops == [] and tracker.get(conn, iid)["launch_model"] == ""
+
+
+def test_cut_asks_the_guard_before_killing(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    seen = []
+    code, obj = _model(env, conn, iid, "cut", status="busy",
+                       guard=lambda c, bg, resume: seen.append((bg, resume)) or ("산 세션이 이미 있다" if resume else ""))
+    assert (code, obj) == (409, {"error": "산 세션이 이미 있다"})
+    assert seen == [(sd.BG, True)] and env.stops == [] and _flags(p) == FLAGS
+
+
+def test_cut_while_waking_is_refused(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    _jobs()
+    env = _Env(tmp_path)
+    monkeypatch.setitem(sessionchat._waking, sd.SID, float("inf"))    # 첫 누름이 이어 띄우는 중(전역 자리를 남기지 않는다)
+    assert _model(env, conn, iid, "cut", status="busy") == (409, {"error": dispatch.WAKING_BUSY})
+    assert env.stops == [] and tracker.session_chats(conn, iid, sd.SID) == []
+
+
+def test_session_not_gone_after_kill_changes_nothing_more(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, "swap", status="idle", wait_gone=lambda sid, **k: False)
+    assert (code, obj) == (409, {"error": sessionacts.MODEL_NOT_GONE, "killed": True}) and _flags(p) == FLAGS
+
+
+@pytest.mark.parametrize("how,status", [("swap", "idle"), ("cut", "busy")])
+def test_flags_write_failure_after_the_kill_says_the_session_is_off(conn, tmp_path, monkeypatch, how, status):
+    """끈 뒤 옵션 쓰기가 실패하면 「그대로」라 하지 않는다 — 세션은 꺼졌고(끊긴 일은 아무도 이어 띄우지 않는다) 바꾸기는 안 됐다."""
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    _jobs()
+    monkeypatch.setattr(claude_run, "set_respawn_opts", lambda *a: False)
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, how, status=status)
+    assert code == 502 and obj == {"error": sessionacts.FLAGS_FAIL_KILLED, "killed": True}
+    assert sessionacts.FLAGS_FAIL_KILLED == "세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다."
+    assert "그대로" not in obj["error"] and env.stops == [sd.BG] and env.resumes == []
+    assert tracker.get(conn, iid)["launch_model"] == "" and _model_logs(conn, iid) == []
+    assert tracker.session_chats(conn, iid, sd.SID) == []
+
+
+def test_flags_write_failure_on_a_stopped_session_keeps_the_model(conn, tmp_path, monkeypatch):
+    """끄지 않은(이미 꺼진) 세션의 옵션 쓰기 실패만 「모델은 그대로다」다."""
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    _jobs()
+    monkeypatch.setattr(claude_run, "set_respawn_opts", lambda *a: False)
+    env = _Env(tmp_path, sock=False)
+    code, obj = _model(env, conn, iid, "swap", status=None)
+    assert code == 502 and obj == {"error": sessionacts.FLAGS_FAIL, "killed": False} and env.stops == []
+    assert tracker.get(conn, iid)["launch_model"] == "" and _model_logs(conn, iid) == []
+
+
+def test_model_refuses_bad_values_and_coordinator_issues(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    _jobs()
+    env = _Env(tmp_path)
+    assert _model(env, conn, iid, "swap", status="idle", model="gpt")[0] == 400
+    assert _model(env, conn, iid, "later", status="idle")[0] == 400
+    conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.COORD_TAG, iid))
+    conn.commit()
+    assert _model(env, conn, iid, "swap", status="idle")[1] == {"error": talkacts.COORD_NO}
+    assert env.stops == []
+
+
+def test_model_while_killing_is_refused(conn, tmp_path, monkeypatch):
+    """끄는 중(마지막 kill 행이 asked 이고 pid 가 지금 등록부와 같다)이면 끄기를 또 걸지 않는다."""
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    tracker.add_session_ctl(conn, iid, sd.SID, "kill", "", json.dumps({"pid": 4242, "unread": []}))
+    env = _Env(tmp_path)
+    assert _model(env, conn, iid, "cut", status="busy") == (409, {"error": sessionacts.KILLING})
+    assert env.stops == [] and _flags(p) == FLAGS
+
+
+def test_cut_whose_send_is_refused_after_the_kill_says_it_changed(conn, tmp_path, monkeypatch):
+    """끈 뒤 「이어서 한다」 보내기가 거절돼도(작업 폴더 조회 실패) 옵션과 이슈 값은 이미 바뀌었다 — `changed` 로 알린다."""
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path, sock=False)
+    env.agents_all = lambda: (None, "ssh 끊김")
+    code, obj = _model(env, conn, iid, "cut", status="busy")
+    assert code != 200 and obj["changed"] is True and obj["how"] == "cut" and obj.get("error") and "mid" not in obj
+    assert env.stops == [sd.BG] and _flags(p)[2] == "sonnet" and tracker.get(conn, iid)["launch_model"] == "sonnet"

@@ -365,14 +365,34 @@
     var ns = document.querySelectorAll('body>nav:not(.faces)');
     return ns.length ? ns[ns.length - 1] : null;
   }
+  /* 칩이 설 바닥 기준선 — 하단 탭·대화 작성 줄(바닥 칸) 가운데 화면 안(아래 절반)의 더 위쪽, 없으면 창 높이(#20061 결정 22) */
+  function chipTop(h, navTop, dockTop){
+    var top = h;
+    [navTop, dockTop].forEach(function(x){ if (x != null && x > h / 2 && x < h && x < top) top = x; });
+    return top;
+  }
+  /* 대화 화면의 바닥 칸(작성 줄·알림 줄·＋ 서랍) — 대화 밖 화면은 없다 */
+  function talkDock(){ return document.querySelector('#sessionchat.talk>.sc-dockwrap'); }
+  var dockRo = null;
+  function watchDock(on){
+    if (dockRo){ dockRo.disconnect(); dockRo = null; }
+    var d = on && talkDock();
+    /* 알림 줄·＋ 서랍으로 바닥 칸이 자라면 칩이 함께 오른다 */
+    if (d && window.ResizeObserver){ dockRo = new ResizeObserver(replace); dockRo.observe(d); }
+  }
   function placeChip(){
     if (!chip) return;
-    var ph = isPhone(), nav = bottomNav(), top = window.innerHeight;
+    var ph = isPhone(), nav = bottomNav(), h = window.innerHeight, navTop = null, dockTop = null, dock = talkDock();
     chip.classList.toggle('inf-ph', ph); note.classList.toggle('inf-ph', ph);
     if (nav){
       var nr = nav.getBoundingClientRect(), cs = getComputedStyle(nav);
-      if (nr.height && cs.display !== 'none' && cs.visibility !== 'hidden' && nr.top > top / 2 && nr.top < top) top = nr.top;
+      if (nr.height && cs.display !== 'none' && cs.visibility !== 'hidden') navTop = nr.top;
     }
+    if (dock){
+      var dr = dock.getBoundingClientRect();
+      if (dr.height) dockTop = dr.top;
+    }
+    var top = chipTop(h, navTop, dockTop);
     /* 하단 탭이 보이면 그 위 8px, 아니면 CSS 값(화면 아래 8px + 안전 여백) */
     chip.style.bottom = top < window.innerHeight ? (window.innerHeight - top + 8) + 'px' : '';
     /* 경고 줄은 칩 위 8px — 들어오는 움직임(translate) 중인 칩의 사각형이 아니라 놓인 자리(bottom + 높이)로 잰다 */
@@ -385,7 +405,9 @@
     if (nav && nav.parentNode === document.body) document.body.insertBefore(spacer, nav);
     else if (spacer.parentNode !== document.body) document.body.appendChild(spacer);
     spacer.style.height = SPACER_PX + 'px';
-    if (!chipOn){ chipOn = true; chip.classList.add('on'); }   /* 들어오는 움직임은 CSS(.on 이 붙을 때만, 움직임 줄이기면 없음) */
+    if (!chipOn){ chipOn = true; chip.classList.add('on'); watchDock(true); }   /* 들어오는 움직임은 CSS(.on 이 붙을 때만, 움직임 줄이기면 없음) */
+    /* 대화 화면은 흐름 상자가 굴려 문서 끝 여백이 안 먹는다 — 같은 여백을 CSS(talk.css `html.inf-on`)가 흐름 끝에 준다 */
+    document.documentElement.classList.add('inf-on');
     placeChip();
   }
   function updChip(){
@@ -408,6 +430,8 @@
       if (spacer.parentNode) spacer.parentNode.removeChild(spacer);
     }
     chipOn = false;
+    watchDock(false);
+    document.documentElement.classList.remove('inf-on');
     unclampOff();
     paint();
   }
@@ -608,6 +632,6 @@
     onRecount: function(fn){ if (typeof fn === 'function') cbs.push(fn); },
     state: function(){ return {q: S.q, n: S.n, cur: S.cur, chip: chipOn}; },
     /* 시험 손잡이(tests/test_infind_js.py) — DOM 없는 순수 부분만 */
-    _t: {makeRx: makeRx, scanIdx: scanIdx, SEP: SEP}
+    _t: {makeRx: makeRx, scanIdx: scanIdx, SEP: SEP, chipTop: chipTop}
   };
 })(window, document);

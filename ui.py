@@ -2156,6 +2156,9 @@ FACETAB_JS = _web("facetab.js")
 # 대화 면 흐름 글자 크기(이슈 #2245 판 2) — 머리 단추·좁은 창 뜬 칸·흐름 위 Ctrl+휠·두 손가락, 뿌리 `--fz` 하나와 기기 기억
 # `talk:fz`. `talkview` 페이지가 `SESSIONCHAT_JS` 뒤에 인라인으로 싣는다. 주소를 짓지 않아 `_web` 이다.
 TALKZOOM_JS = _web("talkzoom.js")
+# 대화 ⋮ 메뉴·모델 시트·보기 설정 시트·알림 줄(이슈 #20061) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkMenu`, 5절 상태표·시트 글·알림
+# 글), 뒤는 화면에 붙이기. `talkview` 페이지가 `SESSIONCHAT_JS` 뒤에 인라인으로 싣는다. 주소는 서버가 data 로 박아 `_web` 이다.
+TALKMENU_JS = _web("talkmenu.js")
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.

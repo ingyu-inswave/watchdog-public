@@ -742,6 +742,12 @@ def test_flow_root_carries_both_input_notices(tmp_path, monkeypatch):
     assert 'data-ph="1회차는 보관 기간이 지나 이어 띄울 수 없다"' in h and 'data-ph-n="보관 기간이 지났다"' in h
 
 
+def _sc_form(page):
+    """바닥 칸 작성 폼 — ⋮ 메뉴의 숨은 띄우기 폼(`.tk-launchf`, #20061)이 앞에 있어 그 폼 다음의 `</form>` 까지 자른다."""
+    start = page.index('<form id="sc-form-')
+    return page[start:page.index("</form>", start)]
+
+
 def _page(iid, monkeypatch, **kw):
     import commits
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
@@ -769,7 +775,7 @@ def test_page_puts_the_receiving_session_chip_in_the_form_before_the_text_box(mo
     iid = sd.issue_with_session(conn)
     conn.commit()
     _code, page = _page(iid, monkeypatch)
-    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    form = _sc_form(page)
     assert re.search(r'<span class="tk-whoslot"><span class="sc-whox" data-k="who" data-h="[0-9a-f]{10}">'
                      r'<button class="tk-who" type="button" data-act="sheet" aria-haspopup="dialog"[^>]*>'
                      r'<span class="n">\d+회차</span>', form)
@@ -833,24 +839,111 @@ def test_phone_header_has_back_full_title_subtitle_and_more(monkeypatch):
         assert old in head                             # 넓은 창 손잡이는 그대로다
 
 
-def test_more_menu_lists_the_five_jobs_in_order_and_a_footer(monkeypatch):
+def _menu(page):
+    return page[page.index('<div class="tk-menu"'):page.index('<div class="tk-mfoot"')]
+
+
+def test_more_menu_has_three_groups_in_order(monkeypatch):
+    """#20061 결정 3·4 — 이슈와 세션에 하는 일, 옮겨 가기와 보기, 끊는 일. 줄마다 아이콘. 다시 띄우기·세션 끄기는 상태가 정할
+    때까지 숨는다(JS 가 켠다)."""
     iid, page = _messenger_page(monkeypatch)
     end = page.index("</header>")
-    menu = re.search(r'<div class="tk-menu" id="tk-menu" role="menu"[^>]*hidden>(.*?)<div class="tk-mfoot"', page[end:], re.S)
-    assert menu and page[end:].startswith('</header><div class="tk-menu"')
-    items = re.findall(r'<(a|button)[^>]*role="menuitem"[^>]*>(.*?)</\1>', menu.group(1), re.S)
-    names = [" ".join(re.sub(r"<[^>]+>", " ", body).split()[0:2]) for _t, body in items]
-    assert names == ["이슈 정보", "대화 목록", "도구 줄", "글자 크기", "받는 세션"]
-    m = menu.group(1)
-    assert f'href="/issues/{iid}"' in m
-    assert 'data-act="tl-open"' in m and 'data-act="view"' in m and "data-fzopen" in m and 'data-act="sheet"' in m
-    assert "묶음" in m and "100%" in m and "집기로도 됨" in m and re.search(r'class="dim tk-mn">\d+회차<', m)
-    assert '<div class="tk-mfoot" role="none" hidden></div>' in page
+    assert page[end:].startswith('</header><div class="tk-menu" id="tk-menu" role="menu"')
+    m = _menu(page)
+    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "tl-open", "find", "sheet", "viewset", "kill"]
+    assert m.count("<hr ") == 2 and m.index('class="tk-mg2"') < m.index('class="tk-mg3"')
+    for ic in ("push_pin", "memory", "play_circle", "info", "forum", "find_in_page", "swap_horiz", "tune", "stop_circle"):
+        assert f">{ic}<" in m, ic
+    assert '<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="false" data-act="pin">' in m
+    assert "이슈 고정" in m and "모델 바꾸기" in m and "이 대화에서 찾기" in m and "보기 설정" in m and "세션 끄기" in m
+    assert re.search(r'data-act="relaunch" hidden>', m) and re.search(r'data-act="kill" hidden>', m)
+    assert re.search(r'data-act="sheet" hidden>', m)                       # 회차 하나 — 고를 것이 없다(결정 6)
+    f = re.search(r'<form class="tk-launchf" action="/sessions/launch" method="post" hidden>(.*?)</form>', m, re.S)
+    assert f and '<input type="hidden" name="back" value="talk">' in f.group(1)
+    assert f'<input type="hidden" name="iid" value="{iid}">' in f.group(1) and 'name="token"' in f.group(1)
+    head = re.search(r'<div class="tk-menu"[^>]*>', page).group(0)
+    assert f'data-iid="{iid}"' in head and 'data-pinned="0"' in head and 'data-coord="0"' in head
+    assert 'data-rounds="1"' in head and 'tabindex="-1"' in head and " hidden" in head
+
+
+def test_more_menu_facts_follow_the_issue(monkeypatch):
+    import sessionchat_data as sd
+    conn = tracker.connect()
+    iid = tracker.create(conn, "사실", size="M")
+    tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=sd.SID, bg_id=sd.BG)
+    tracker.set_pinned(conn, iid, 1)
+    tracker.set_launch_preset(conn, iid, model="fable", effort="max")
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    head = re.search(r'<div class="tk-menu"[^>]*>', page).group(0)
+    assert 'data-pinned="1"' in head and 'data-pm="fable"' in head and 'data-pe="max"' in head
+    assert 'data-dm="' in head and 'data-de="' in head
+    m = _menu(page)
+    assert 'aria-checked="true" data-act="pin">' + ui.icon("push_pin", fill=True) in m and "고정 해제" in m
+
+
+def test_coordinator_issue_menu_has_no_model_row(monkeypatch):
+    conn = tracker.connect()
+    iid = tracker.create(conn, "조정", size="M")
+    conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.COORD_TAG, iid))
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    assert 'data-act="model"' not in _menu(page) and 'data-coord="1"' in page
+
+
+def test_desktop_head_has_its_own_more_button(monkeypatch):
+    _iid, page = _messenger_page(monkeypatch)
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    b = re.search(r'<button type="button" class="btn ghost tk-dmore"[^>]*>', head).group(0)
+    assert 'aria-haspopup="menu"' in b and 'aria-controls="tk-menu"' in b and 'aria-label="더 보기"' in b
+    assert head.index("tk-fz1") < head.index("tk-dmore") < head.index('class="tk-back"')
+
+
+def test_dock_has_the_status_line_slot_and_the_sheet_box(monkeypatch):
+    _iid, page = _messenger_page(monkeypatch)
+    assert page.index('<div class="tk-noteslot" role="status"></div>') < page.index('<div class="sc-noteslot">')
+    assert '<div class="tk-msheet" role="dialog" aria-modal="false" aria-labelledby="tk-msh-t" hidden></div>' in page
+
+
+def test_model_log_line_reads_as_a_model_change():
+    h = _render([_hist("log", 7, {"id": 4, "text": "[모델] Opus 5.5 high → Sonnet high (지금 세션)", "at": tk.loc(7)})])
+    assert ui.icon("memory") in h and "모델 바꿈 · Opus 5.5 high → Sonnet high (지금 세션)" in h and "[모델]" not in h
+
+
+def test_flow_root_carries_the_menu_facts(tmp_path, monkeypatch):
+    import json as _json
+    import os as _os
+    import claude_run
+    import transcript_data as td
+    conn = tracker.connect()
+    iid = tracker.create(conn, "메뉴 사실", size="S")
+    _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert 'data-opts=""' in h and 'data-relaunch="launch"' in h and 'data-sm=""' in h
+    s1, b1 = tk.session(conn, iid, 0, n=1, model="opus")
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("끝", ts=tk.z(5))])
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert 'data-block="gone"' in h and 'data-opts="0"' in h and 'data-sm="opus"' in h
+    assert 'data-ph-n="보내면 이어 띄운다"' in h
+    d = _os.path.join(claude_run.jobs_dir(), b1)
+    _os.makedirs(d, exist_ok=True)
+    with open(_os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
+        _json.dump({"respawnFlags": ["--bg", "--model", "sonnet", "--effort", "high"]}, f)
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert 'data-opts="1"' in h and 'data-ph-n="보내면 Sonnet high로 이어 띄운다"' in h
+
+
+def test_statusline_model_is_a_handle_only_on_the_talk():
+    d = {"model": {"display_name": "Opus 5.5"}, "effort": "high"}
+    plain = sessionchat._statusline_html(d)
+    assert '<span class="sl-m">Opus 5.5 high</span>' in plain
+    btn = sessionchat._statusline_html(d, handle=True)
+    assert ('<button type="button" class="sl-m" data-act="model" title="모델 바꾸기" '
+            'aria-label="모델 바꾸기 — Opus 5.5 high">Opus 5.5 high</button>') in btn
 
 
 def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(monkeypatch):
     iid, page = _messenger_page(monkeypatch)
-    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    form = _sc_form(page)
     plus = re.search(r'<button type="button" class="tk-plus"[^>]*>', form).group(0)
     assert 'aria-label="첨부와 도구"' in plus and 'aria-expanded="false"' in plus and f'aria-controls="tk-drawer-{iid}"' in plus
     assert form.index("tk-plus") < form.index("<textarea")
@@ -870,7 +963,7 @@ def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(mo
 
 def test_send_long_press_menu_offers_three_whens(monkeypatch):
     _iid, page = _messenger_page(monkeypatch)
-    form = page[page.index('<form id="sc-form-'):page.index("</form>")]
+    form = _sc_form(page)
     lp = re.search(r'<div class="tk-lp" role="menu"[^>]*hidden>(.*?)</div>', form, re.S).group(1)
     assert re.findall(r'data-when="(\w+)"', lp) == ["now", "after", "stop"]
     assert "지금 끼워 넣기" in lp and "끝난 뒤 보내기" in lp and "멈추고 보내기" in lp
@@ -907,6 +1000,37 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,"
                            "#sessionchat.talk>.tk-menu,")
     assert "{display:none}" in tail
+
+
+def test_menu_css_groups_icons_and_desktop_menu():
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    phone = css[css.index(_PHONE_HEAD):]
+    assert "#sessionchat.talk>.hd>.tk-dmore" in phone[:phone.index("{display:none}")]     # 폰은 머리 ⋮ 하나
+    assert "#sessionchat.talk .tk-mi.risk" in css and "#sessionchat.talk>.tk-menu>hr" in css
+    assert ".tk-mg2" in css and "#sessionchat.talk .tk-noteslot" in css
+    # 이월 1 — `.tk-mi{display:flex}` 가 `hidden` 을 이기지 않는다(숨은 다시 띄우기·받는 세션·끄기 줄과 그 선)
+    assert "#sessionchat.talk .tk-mi[hidden],#sessionchat.talk>.tk-menu>hr[hidden]{display:none}" in css
+    # 데스크톱(폰의 반대 문턱) — 열린 메뉴는 머리 줄 아래 오른쪽, 옮겨 가기 묶음과 아래 줄은 숨는다(결정 19, 판정 4)
+    desk = css[css.index("@media (min-width:1180px),(min-width:768px) and (pointer:fine){\n  #sessionchat.talk>.tk-menu:not([hidden])"):]
+    desk = desk[:desk.index("\n}")]
+    assert "#sessionchat.talk>.tk-menu .tk-mg2,#sessionchat.talk>.tk-menu .tk-mfoot{display:none}" in desk
+    assert "top:var(--hdh,56px);right:8px" in desk
+
+
+def test_flow_root_says_when_another_session_of_the_issue_is_live(tmp_path, monkeypatch):
+    """이월 4·6 — 끝난 지난 회차를 받는 세션으로 골라도 이슈에 산 세션이 있으면 `data-ilive="1"` 이다(메뉴가 「다시 띄우기」를 안 세운다).
+    등록부에 이 이슈 세션이 없으면 0."""
+    import sessionchat_data as sd
+    import transcript_data as td
+    conn = tracker.connect()
+    iid = tracker.create(conn, "산 세션", size="S")
+    s1, _b1 = tk.session(conn, iid, 0, n=1)
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("끝", ts=tk.z(5))])
+    s2, b2 = tk.session(conn, iid, 60, n=2)
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert 'data-block="gone"' in h and 'data-ilive="0"' in h
+    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[sd.reg(sid=s2, bg=b2)])
+    assert 'data-block="gone"' in h and 'data-ilive="1"' in h
 
 
 # ── 뿌리의 신호 속성(#20026) ──────────────────────────────────────────────
@@ -1005,3 +1129,9 @@ def test_flow_tail_is_phone_only_and_the_mark_lives_in_the_shell():
     rules = re.findall(r"(?m)^(\.mk[^{]*)\{([^}]*)\}", shell)
     assert {s for s, _b in rules} >= {".mk", ".mk.ok", ".mk.ink", ".mk.open", ".mk::before", ".mk.ring::after"}
     assert not any("animation" in b for _s, b in rules)
+
+
+def test_flow_end_makes_room_for_the_find_chip():
+    """대화 화면은 흐름 상자가 굴려 문서 끝 여백(.inf-spacer)이 안 먹는다 — 칩이 서 있는 동안 흐름 끝에 같은 여백(#20061 결정 22)."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    assert "html.inf-on #sessionchat.talk>.sc-body{padding-bottom:64px}" in css

@@ -63,3 +63,33 @@ def rows_file(tmp_path, monkeypatch, rows, sid=SID):
     path = d / f"{sid}.jsonl"
     path.write_text(td.lines(rows))
     return path
+
+
+def respawn_state(flags, bg=BG):
+    """잡 폴더(`claude_run.jobs_dir()` — 운영 코드가 읽는 그 자리)에 `<bg>/state.json` 의 `respawnFlags` 를 쓴다 → 파일 경로
+    (이슈 #20061, 세션 옵션 되돌리기 시험이 같이 쓴다)."""
+    import json
+
+    import claude_run
+    d = os.path.join(claude_run.jobs_dir(), bg)
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "state.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"respawnFlags": flags}, f)
+    return p
+
+
+def ended_round(conn, iid, bg="a0000001", **kw):
+    """끝난 회차 하나 — `issue_session` 행(2026-10-12 09:00)과 잡 폴더(`claude_run.jobs_dir()`)의 `done` state.json
+    (이슈 #20061, 다시 띄우기 판정 시험이 같이 쓴다)."""
+    import json
+
+    import claude_run
+    import tracker
+    tracker.add_session(conn, iid, "s1", "", bg, **kw)
+    conn.execute("UPDATE issue_session SET created='2026-10-12T09:00:00' WHERE bg_id=?", (bg,))
+    conn.commit()
+    d = os.path.join(claude_run.jobs_dir(), bg)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
+        json.dump({"state": "done", "updatedAt": "2026-10-12T03:00:00.000Z"}, f)

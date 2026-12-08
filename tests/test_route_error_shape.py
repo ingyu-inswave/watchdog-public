@@ -43,8 +43,14 @@ def _multipart(token):
 
 
 def _path(route, iid):
-    return (route.label.replace("<id>", str(iid))
+    path = (route.label.replace("<id>", str(iid))
             .replace("<key>", "shape-key"))
+    # 「<op>」 자리는 그 행이 받는 실제 조작 이름으로 채운다 — 글자 그대로 두면 다른 행(HTML)으로 빠진다(이슈 #20061).
+    for op in ("stop", "pin"):
+        cand = path.replace("<op>", op)
+        if "<op>" in path and console.POST_ROUTES.resolve("POST", cand) is route:
+            return cand
+    return path
 
 
 def _forbidden(lc, route, path, extra=None):

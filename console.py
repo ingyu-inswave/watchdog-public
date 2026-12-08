@@ -107,6 +107,7 @@ import sessionchat  # noqa: E402
 import sessionctl  # noqa: E402
 import sessionlist  # noqa: E402
 import talklist  # noqa: E402
+import talkacts  # noqa: E402 — 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061)
 import settings_page  # noqa: E402
 import hotkeys  # noqa: E402
 import mymenu  # noqa: E402
@@ -1785,8 +1786,8 @@ def sessionchat_mark_send(iid, payload):
 
 def sessionchat_act(iid, op, fields):
     """POST /issues/<id>/sessionchat/<op> 본문 처리(이슈 #2112 판 2) — 토큰 검증은 라우트가 이미 했다. 팀 모드 404·없는 조작·
-    등록부를 못 읽었을 때의 502 는 `sessionacts.act` 가 한 자리에서 정한다(여기서 다시 가르지 않는다). 끄기·끄고 답 보내기가
-    성공하면 agents 캐시를 비운다 — 방금 끈 세션이 8초 캐시 뒤에 산 것으로 남지 않게. 깨우기 뒤 비우기는 일이 끝날 때(`on_woke`)."""
+    등록부를 못 읽었을 때의 502 는 `sessionacts.act` 가 한 자리에서 정한다(여기서 다시 가르지 않는다). 끄기·끄고 답 보내기·모델
+    바꾸기가 성공하면 agents 캐시를 비운다 — 방금 끈 세션이 8초 캐시 뒤에 산 것으로 남지 않게. 깨우기 뒤 비우기는 일이 끝날 때(`on_woke`)."""
     agents, agents_err = _agents_or_none()
     registry, _why = _registry_or_none()
     conn = tracker.connect()
@@ -1796,7 +1797,7 @@ def sessionchat_act(iid, op, fields):
                                     resume=dispatch.resume_claude, guard=_wake_guard, on_woke=invalidate_agents)
     finally:
         conn.close()
-    if code == 200 and op in ("kill", "kill-answer"):
+    if code == 200 and op in ("kill", "kill-answer", "model"):
         invalidate_agents()
     return code, obj
 
@@ -2351,9 +2352,35 @@ def sessionchat_op(path):
 
 
 def is_sessionchat_op(path):
-    """POST /issues/<id>/sessionchat/<조작> — 패널 조작 일곱(설계 5.10, `sessionacts.OPS`)과 그 밖의 한두 마디(없는 조작 — JSON
+    """POST /issues/<id>/sessionchat/<조작> — 패널 조작 여덟(설계 5.10·이슈 #20061, `sessionacts.OPS`)과 그 밖의 한두 마디(없는 조작 — JSON
     404). 본문은 `token=…&sid=…` urlencoded 폼이고 응답은 JSON 이다."""
     return sessionchat_op(path) is not None
+
+
+_TALK_OP_RE = re.compile(r"/issues/(\d{1,9})/talk/(pin|model|model-undo)")
+
+
+def talk_op(path):
+    """POST /issues/<id>/talk/<op>(이슈 #20061, 대화 ⋮ 메뉴) → `(이슈 번호, 조작)`, 아니면 None. 4 세그먼트라
+    `parse_issue_path` 허용목록 밖이다(`sessionchat_op` 과 같은 자리). 숫자는 ASCII 만."""
+    m = _TALK_OP_RE.fullmatch(path or "")
+    return (int(m.group(1)), m.group(2)) if m and m.group(1).isascii() else None
+
+
+def is_talk_op(path):
+    """POST /issues/<id>/talk/<pin|model|model-undo> — 고정·다음 회차 모델·되돌리기(`talkacts.OPS`). 본문은
+    `token=…` urlencoded 폼이고 응답은 JSON 이다."""
+    return talk_op(path) is not None
+
+
+def talk_act(iid, op, fields):
+    """POST /issues/<id>/talk/<op> 본문 처리(이슈 #20061) — 토큰 검증은 라우트가 이미 했다. 몸통은 `talkacts.act` 하나다."""
+    registry, _why = _registry_or_none()
+    conn = tracker.connect()
+    try:
+        return talkacts.act(conn, iid, op, fields, registry=registry)
+    finally:
+        conn.close()
 
 
 _ACCEPT_RE = re.compile(r"/issues/(\d{1,9})/decisions/accept-proposals")
@@ -2666,6 +2693,10 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_sessionchat_op, "_post_sessionchat_op",
                  auth="field", body="form", resp="json",
                  name="/issues/<id>/sessionchat/<op>"),
+    # 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061) — 폼 토큰, JSON 응답.
+    routes.Route("POST", "pred", is_talk_op, "_post_talk_op",
+                 auth="field", body="form", resp="json",
+                 name="/issues/<id>/talk/<op>"),
     # 「제안대로 n건 보내기」(이슈 #1326) — `Accept: application/json` 이면 결정별 성패 JSON, 아니면 303 으로 상세.
     routes.Route("POST", "pred", is_accept_proposals, "_post_accept_proposals",
                  auth="field", body="form", resp="html",
@@ -5757,6 +5788,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             iid, op = sessionchat_op(u.path)
             code, obj = sessionchat_act(iid, op, form)
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
+                         "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_talk_op(self, u, length):
+        """POST /issues/<id>/talk/<op> — `_post_sessionchat_op` 와 같은 꼴이다. 다른 점 하나: 빈 값을 살려 푼다
+        (`keep_blank_values`) — 되돌리기의 `model=&effort=` 는 「예약을 지운다」는 뜻이라 칸이 있는지가 값이다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"error": "토큰 불일치"}
+        else:
+            iid, op = talk_op(u.path)
+            code, obj = talk_act(iid, op, form)
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8",
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))

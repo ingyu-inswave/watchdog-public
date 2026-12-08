@@ -249,6 +249,7 @@ def verdict(s):
     return Verdict("ended", "done")
 
 
+TALK_BACK = "talk"     # `POST /sessions/launch` 의 `back=talk` — 대화 화면에서 눌렀다(이슈 #20061)
 # 다음 회차 후보의 판정 셋(이슈 #1117) — 끊김(나를 기다림), 세움, 정상 종료. 흐름의 「다시 띄우기」와 ⋯ 메뉴
 # 「다음 회차 띄우기」, 세션 목록 펼침의 「다시 띄우기」가 `/sessions/launch` 로 가고, 서버 게이트도 이 셋을 받는다(흐름 대기
 # 행의 「띄우기」는 `/issues/<id>#launch` 로 가 상세 머리 줄에 닿는다). 3일 창 예외도 이 셋이다
@@ -1207,6 +1208,15 @@ def _opened(token, q, rows, *, now):
     return row["key"], None, found
 
 
+def next_round_ok(conn, iid, issue, rounds, *, registry, now):
+    """이 이슈의 마지막 회차가 다음 회차 후보(`NEXT_ROUND`)인가 — `handle_launch` 와 대화 ⋮ 의 「다시 띄우기」가 같은 자로 잰다
+    (이슈 #20061). 등록부(`registry`)는 부르는 쪽이 읽어 준다 — 못 읽는 경우의 갈래는 부르는 쪽 몫이다."""
+    live = {r["bg"] for r in registry}
+    sig = collect(conn, rounds[-1], registry=registry, now=now, issue=issue,
+                  issue_live=any(r.bg in live for r in rounds), latest=True)
+    return verdict(sig) in NEXT_ROUND
+
+
 @tracker.manual_entry
 def handle_launch(form):
     """POST /sessions/launch — 끝난 회차의 다음 회차를 띄운다(spec 4.4). 다음 회차 후보 판정(`NEXT_ROUND` — 끊김·세움·
@@ -1220,7 +1230,11 @@ def handle_launch(form):
     닫힘·열린 결정 — 화면이 낡았을 수 있다. 대기 꼬리표가 남아도 사슬 판정이 끊김이면 후보이고, 예약과 닫을 차례는 후보가 아니다 — `next_turn`) `look=notnext`, 산 세션이면 `look=live`, 등록부를 못 읽으면 `look=regerr` 다.
     세션은 어느 경우에도 멈추지 않는다 — 멈추는 일은 머리 줄 「멈추고 다시 띄우기」와 확인 창을 거친다. 띄우다 실패하면
     `[띄우기 실패]` 로그 뒤 머리 줄로 간다. `[프리플라이트 차단]`·`[재발사 차단]` 로그와 폰 알림은 자동 길 몫이라 없다.
-    성공은 눌렀던 화면으로 돌아간다(세션 화면은 그 회차, 작업 흐름은 `/issues`)."""
+    성공은 눌렀던 화면으로 돌아간다(세션 화면은 그 회차, 작업 흐름은 `/issues`).
+
+    대화 화면 ⋮ 의 「다시 띄우기」·「띄우기」(이슈 #20061)는 `back=talk` 로 대화로 돌아오고, 회차가 없는 이슈도 이 길로
+    띄운다(이슈 상세 한 번 누름과 같은 `_quick_launch`, 옵션은 `manual_launch_opts`). 띄울 수 있는 갈래 판정은
+    `talkacts.relaunch_kind` 하나다 — 회차가 없으면 열린 이슈만, 있으면 `next_round_ok`."""
     import coord
     import issues
     raw = (form.get("iid") or [""])[0]
@@ -1228,21 +1242,20 @@ def handle_launch(form):
     if not raw.isdecimal() or len(raw) > 7:
         return 400, "이슈 번호가 아니다", ""
     iid = int(raw)
+    talk = (form.get("back") or [""])[0] == TALK_BACK
     conn = tracker.connect()
     try:
         issue = tracker.get(conn, iid)
         rounds = rounds_of(conn, iid)
-        if not issue or not rounds:
+        if not issue or (not rounds and not talk):
             return 404, f"없는 이슈거나 회차가 없다: #{iid}", ""
         try:
             registry = sessguard.registry_rows()
         except sessguard.RegistryError:
             # 사유는 쿼리에 싣지 않는다 — 머리 줄이 그릴 때 등록부를 다시 읽는다(계획 빈칸 1).
             return 409, "", issues._launch_loc(iid, "/issues", look="regerr")
-        live = {r["bg"] for r in registry}
-        sig = collect(conn, rounds[-1], registry=registry, now=dt.datetime.now(), issue=issue,
-                      issue_live=any(r.bg in live for r in rounds), latest=True)
-        if verdict(sig) not in NEXT_ROUND:
+        import talkacts     # 함수 안 — talkacts 가 이 모듈을 함수 안에서 싣는다(대칭)
+        if not talkacts.relaunch_kind(conn, iid, issue, registry=registry, now=dt.datetime.now()):
             return 409, "", issues._launch_loc(iid, "/issues", look="notnext")
         held = issues._migrate_hold_line(issue)
         if held:
@@ -1266,6 +1279,8 @@ def handle_launch(form):
     finally:
         conn.close()
     import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
+    if talk:        # 대화 화면 ⋮ 의 「다시 띄우기」·「띄우기」(이슈 #20061) — 눌렀던 대화로
+        return 200, "", f"/issues/{iid}/talk"
     back = flow.back_loc(form)          # 작업 흐름의 「띄우기」(이슈 #1082) — 고정 값 `/issues` 만
     if back:
         return 200, "", back

@@ -12,12 +12,10 @@
 `dispatch.run_claude` 대역으로 받는다(루트 conftest 가 진짜 발사를 이미 끊는다)."""
 import datetime as dt
 import json
-import os
 import sqlite3
 
 import pytest
 
-import claude_run
 import config
 import defaults
 import dispatch
@@ -32,6 +30,7 @@ import sessguard
 import sessionlist as sl
 import tracker
 from helpers import write_session
+from sessionchat_data import ended_round as _ended_round
 
 SID_A = "aaaaaaaa-1111-4222-8333-944455556666"
 SID_B = "bbbbbbbb-1111-4222-8333-944455556666"
@@ -409,14 +408,6 @@ def test_old_path_without_quick_keeps_its_screens(conn, alive, monkeypatch):
 
 # ── 4. /sessions/launch — 같은 알맹이(builder check 정리 1) ─────────────────
 
-def _ended_round(conn, iid, bg="a0000001", **kw):
-    tracker.add_session(conn, iid, "s1", "", bg, **kw)
-    conn.execute("UPDATE issue_session SET created='2026-10-12T09:00:00' WHERE bg_id=?", (bg,))
-    conn.commit()
-    d = os.path.join(claude_run.JOBS_DIR, bg)
-    os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
-        json.dump({"state": "done", "updatedAt": "2026-10-12T03:00:00.000Z"}, f)
 
 
 def test_sessions_launch_uses_the_manual_options_and_records_a_human_launch(conn, alive, launches, monkeypatch):
@@ -514,6 +505,53 @@ def test_sessions_launch_prompt_carries_the_mark_preamble(conn, alive, launches,
     _ended_round(conn, iid)
     sl.handle_launch({"iid": [str(iid)], "s": ["a0000001"]})
     assert launches[0]["prompt"].startswith("마크마다 자리를 찍어라\n")
+
+
+def test_sessions_launch_from_the_talk_comes_back_to_the_talk(conn, alive, launches):
+    iid = tracker.create(conn, "대화에서", size="M")
+    _ended_round(conn, iid)
+    assert sl.handle_launch({"iid": [str(iid)], "back": ["talk"]})[2] == f"/issues/{iid}/talk"
+
+
+def test_never_launched_issue_launches_from_the_talk_with_the_issue_values(conn, alive, launches):
+    _set(conn, **{"launch.model": "sonnet", "launch.effort": "high"})
+    iid = tracker.create(conn, "처음 띄움", size="M")
+    tracker.set_launch_preset(conn, iid, model="fable", effort="max")
+    code, _m, loc = sl.handle_launch({"iid": [str(iid)], "back": ["talk"]})
+    assert (code, loc) == (200, f"/issues/{iid}/talk")
+    (call,) = launches
+    assert (call["model"], call["effort"]) == ("fable", "max")
+
+
+def test_never_launched_issue_without_the_talk_back_stays_404(conn, alive, monkeypatch):
+    _no_launch(monkeypatch)
+    iid = tracker.create(conn, "목록에서", size="M")
+    assert sl.handle_launch({"iid": [str(iid)]})[0] == 404
+
+
+def test_never_launched_closed_issue_is_not_launched_from_the_talk(conn, alive, monkeypatch):
+    _no_launch(monkeypatch)
+    iid = tracker.create(conn, "닫힘", size="M")
+    tracker.update(conn, iid, state="done")
+    code, _m, loc = sl.handle_launch({"iid": [str(iid)], "back": ["talk"]})
+    assert (code, loc) == (409, f"/issues/{iid}?look=notnext#launch")
+
+
+def test_never_launched_idea_is_not_launched_from_the_talk(conn, alive, monkeypatch):
+    """조각은 이슈가 아니다 — 대화 길(`back=talk`)도 `handle_session_launch` 처럼 띄우지 않는다(머지 전 리뷰 Important 1)."""
+    _no_launch(monkeypatch)
+    iid = tracker.create(conn, "조각", kind="idea")
+    code, _m, loc = sl.handle_launch({"iid": [str(iid)], "back": ["talk"]})
+    assert (code, loc) == (409, f"/issues/{iid}?look=notnext#launch")
+
+
+def test_talk_launch_keeps_the_single_live_session_guard(conn, alive, monkeypatch):
+    """대화에서 처음 띄우는 길도 산 세션이 있으면 `_quick_launch` 가드가 막는다 — 가드를 건너뛰지 않는다."""
+    _no_launch(monkeypatch)
+    iid = tracker.create(conn, "산 세션 있음", size="M")
+    _add_live(conn, alive, iid, SID_A, 4001, status="busy")
+    code, _m, loc = sl.handle_launch({"iid": [str(iid)], "back": ["talk"]})
+    assert code == 409 and "look=" in loc
 
 
 # ── 5. spec 구현자 몫 「/sessions/launch」 시험 넷 ────────────────────────

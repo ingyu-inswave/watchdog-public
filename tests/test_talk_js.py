@@ -1139,3 +1139,478 @@ def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note
       return {n: w.pendCount(), err: o.err.textContent, cls: o.pend.children[0].className};""")
     assert r["n"] == 1 and "bad" not in r["cls"]          # 서버 줄(m:m9)이 설 때까지 보낸 말풍선으로 남는다
     assert r["err"] == "멈춤을 못 걸었다 — 세션이 이미 쉬는 중이다"
+
+
+# ── 대화 ⋮ 메뉴 붙이기(이슈 #20061 작업 7) — `root.scApi`·`web/talkmenu.js` 의 `bind` ───────────────────────────────────
+
+def test_talk_root_exposes_the_menu_api():
+    r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
+      return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
+    assert r == {"keys": ["kill", "op", "post", "refresh", "state"], "view": "b"}
+
+
+def test_menu_api_op_posts_with_the_receiving_session():
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.root.scApi.op('model', {how: 'swap', model: 'sonnet', effort: 'high'}); await flush();
+      var ps = w.posts(), p = ps[ps.length - 1]; return {url: p.url, body: String(p.o.body)};""")
+    assert r["url"] == "/issues/7/sessionchat/model"
+    assert "sid=" in r["body"] and "how=swap" in r["body"] and "model=sonnet" in r["body"]
+
+
+_MENU = _BAR + r"""
+/* ⋮ 메뉴 대역 — 뿌리에 `.tk-menu`(뿌리 사실 `d`)·`.tk-noteslot`·`.tk-more`, 메뉴 안 줄마다 `[data-act=…]` 와 그 안 글 칸 */
+function menuFake(o, d){
+  var m = at(new El('DIV')); m.hidden = true; m.focused = 0;
+  m.focus = function(){ m.focused++; };
+  m.dataset = Object.assign({iid: '7', pinned: '0', coord: '0', pm: '', pe: '', dm: '', de: '', rounds: '1'}, d || {});
+  var all = [];
+  function row(act, kids, hidden){
+    var b = at(new El('BUTTON'), 'tk-mi'); b.setAttribute('data-act', act); b.hidden = !!hidden;
+    b.focus = function(){ o.focusedAct = act; };
+    kids.forEach(function(k){ b.sel[k] = k === '.msr' ? at(new El('SPAN'), 'msr') : new El('SPAN'); });
+    m.sel['[data-act=' + act + ']'] = b; all.push(b); return b;
+  }
+  o.pin = row('pin', ['.msr', '.l']); o.model = row('model', ['.tk-mcur', '.tk-mnext']); o.rel = row('relaunch', ['.l', '.tk-mround'], true);
+  o.find = row('find', []); o.sheetRow = row('sheet', [], true); o.vs = row('viewset', ['.tk-mvs']); o.kill = row('kill', [], true);
+  m.querySelectorAll = function(s){ return s === '.tk-mi' ? all.slice() : []; };
+  o.hr3 = new El('HR'); o.hr3.hidden = true; m.sel['hr.tk-mg3'] = o.hr3;
+  o.launchf = new El('FORM'); o.sent = [];
+  o.launchf.submit = function(){ o.sent.push('submit'); };
+  o.launchf.requestSubmit = function(){ o.sent.push('requestSubmit'); };
+  m.sel['form.tk-launchf'] = o.launchf;
+  o.menu = m; o.root.sel['.tk-menu'] = m;
+  o.noteslot = new El('DIV'); o.root.sel['.tk-noteslot'] = o.noteslot;
+  o.more = at(new El('BUTTON')); o.more.focus = function(){ o.focusedAct = 'more'; }; o.more.contains = function(t){ return t === o.more; };
+  o.root.sel['.tk-more'] = o.more;
+}
+/* 뿌리 사실이 붙은 흐름 조각 — 받는 세션 상태 `block`, 서버가 받는 띄우기 갈래 `rl`, 이슈에 산 세션 `il` */
+function mfrag(stamp, block, rl, il){
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="' + block + '" data-live="0" data-asked="1" data-wait="1"'
+    + ' data-sent="1000000" data-from="" data-lock="" data-opts="1" data-relaunch="' + (rl || '') + '" data-ilive="' + (il ? 1 : 0)
+    + '" data-sm="" data-se=""><div class="sc-log"></div></div>';
+}
+function bootMenu(d, opts){
+  opts = opts || {};
+  var w = bootTalk(SRC + TM, Object.assign({}, opts, {pre: function(o){ menuFake(o, d); if (opts.pre) opts.pre(o); }}));
+  w.win.WDTalkMenu.bind(w.one.root);
+  return w;
+}
+/* 알림 줄 단추 누름 — `data-tn` 이 그 단추 */
+function tapNote(w, tn){
+  var b = {getAttribute: function(a){ return a === 'data-tn' ? tn : null; }};
+  return w.emit(w.one.noteslot, 'click', {target: {closest: function(){ return b; }}});
+}
+function txt(el){ return String(el.innerHTML || el.textContent || '').replace(/<[^>]*>/g, ''); }
+"""
+
+
+def _menu_run(scenario):
+    return _run(scenario, extra=f"var TM = {json.dumps(ui.TALKMENU_JS)};\n" + _MENU)
+
+
+def test_ended_session_the_server_accepts_shows_relaunch_and_no_kill():
+    """5절 마지막 행(이월 7·8) — 끝난 세션은 대화 면 지금 줄이 `gone` 이다(세션 목록의 `Verdict("wait","relaunch")` 는 이 면에 안 온다).
+    메뉴는 그것을 `off` 로 읽어 서버가 받는 갈래(`data-relaunch`)일 때만 「다시 띄우기 n회차」를 세우고 끄기는 숨긴다. 이슈에 산 세션이
+    있으면(`data-ilive`) 회차가 없어도 「띄우기」는 안 선다(이월 4·6). 쉬는 세션은 끄기와 그 선이 선다."""
+    r = _menu_run("""var w = bootMenu({rounds: '2'}), o = w.one, M = w.win.WDTalkMenu, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'gone', 'next')); await flush();
+      var st = o.root.scApi.state(); o.root.tkMenu.sync();
+      out.gone = [M.cls(st), st.relaunch, o.rel.hidden, txt(o.rel.sel['.l']), o.rel.sel['.tk-mround'].textContent, o.kill.hidden, o.hr3.hidden,
+                  o.sheetRow.hidden];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'gone', '')); await flush(); o.root.tkMenu.sync();
+      out.refused = o.rel.hidden;
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s3', 'none', 'launch', true)); await flush(); o.root.tkMenu.sync();
+      out.liveElsewhere = o.rel.hidden;
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s4', 'none', 'launch')); await flush(); o.root.tkMenu.sync();
+      out.fresh = [o.rel.hidden, txt(o.rel.sel['.l'])];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s5', 'idle', '')); await flush(); o.root.tkMenu.sync();
+      out.idle = [o.rel.hidden, o.kill.hidden, o.hr3.hidden];
+      return out;""")
+    assert r["gone"] == ["off", "next", False, "다시 띄우기", "3회차", True, True, False]
+    assert r["refused"] is True
+    assert r["liveElsewhere"] is True
+    assert r["fresh"] == [False, "띄우기"]
+    assert r["idle"] == [True, False, False]
+
+
+def test_model_row_rests_with_the_state_word_while_waking():
+    """깨우는 중·불러오는 중·상태 모름 — 모델 줄은 쉬고(`aria-disabled`) 오른쪽에 상태 낱말이다. 쉬는 세션은 다시 열리고 다음 회차
+    예약을 둘째 줄에 보인다. 꺼진 세션은 다음에 뜰 모델(예약)이다."""
+    r = _menu_run("""var w = bootMenu({pm: 'sonnet', pe: 'high'}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'waking', '')); await flush(); o.root.tkMenu.sync();
+      out.rest = [o.model.getAttribute('aria-disabled'), o.model.sel['.tk-mcur'].textContent, o.model.sel['.tk-mnext'].textContent];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'idle', '')); await flush(); o.root.tkMenu.sync();
+      out.idle = [o.model.getAttribute('aria-disabled'), o.model.sel['.tk-mnext'].textContent];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s3', 'gone', 'next')); await flush(); o.root.tkMenu.sync();
+      out.off = o.model.sel['.tk-mcur'].textContent;
+      return out;""")
+    assert r["rest"] == ["true", "깨우는 중", ""]
+    assert r["idle"] == [None, "다음 회차 Sonnet high"]
+    assert r["off"] == "Sonnet high"
+
+
+def test_pin_saves_then_offers_undo_that_keeps_the_rank():
+    """결정 5·23, 판정 14 — 고정은 바로 저장하고 메뉴 줄이 「고정 해제」·채운 핀이 된다. 알림 줄 [되돌리기]는 600ms 막기를 지나고,
+    한 건이고 이 이슈인 해제만 되돌리기가 서며 그때 풀린 차례(`rank`)를 싣는다. 사슬 여럿을 풀면 되돌리기가 없다."""
+    r = _menu_run("""var w = bootMenu(), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'idle', '')); await flush();
+      press(w, {'data-act': 'pin'}); await flush();
+      var p = w.posts()[0]; out.on = [p.url, String(p.o.body)];
+      w.reply(p, 200, JSON.stringify({ok: true, pinned: true, ids: [7], ranks: {}})); await flush();
+      out.pinned = [o.menu.dataset.pinned, o.pin.getAttribute('aria-checked'), txt(o.pin.sel['.l']), o.pin.sel['.msr'].classList.contains('msr--fill'),
+                    txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn="undo"') >= 0, w.armed().indexOf(4000) >= 0];
+      tapNote(w, 'undo'); await flush();
+      out.guarded = w.posts().length;
+      w.tick(700); tapNote(w, 'undo'); await flush();
+      p = w.posts()[1]; out.off = String(p.o.body);
+      w.reply(p, 200, JSON.stringify({ok: true, pinned: false, ids: [7], ranks: {'7': 3}})); await flush();
+      out.unpinned = [o.pin.getAttribute('aria-checked'), txt(o.pin.sel['.l']), txt(o.noteslot)];
+      w.tick(700); tapNote(w, 'undo'); await flush();
+      p = w.posts()[2]; out.back = String(p.o.body);
+      w.reply(p, 200, JSON.stringify({ok: true, pinned: true, ids: [7], ranks: {}})); await flush();
+      w.tick(700); press(w, {'data-act': 'pin'}); await flush();
+      w.reply(w.posts()[3], 200, JSON.stringify({ok: true, pinned: false, ids: [5, 7], ranks: {'5': 1, '7': 2}})); await flush();
+      out.chain = [txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn=') >= 0];
+      return out;""")
+    assert r["on"] == ["/issues/7/talk/pin", "token=tok&on=1"]
+    assert r["pinned"] == ["1", "true", "고정 해제", True, "push_pin고정했다. 이슈 목록 맨 위에 둔다.되돌리기", True, True]
+    assert r["guarded"] == 1
+    assert r["off"] == "token=tok&on=0"
+    assert r["unpinned"] == ["false", "이슈 고정", "push_pin고정을 풀었다.되돌리기"]
+    assert r["back"] == "token=tok&on=1&rank=3"
+    assert r["chain"] == ["push_pin사슬의 고정 2건을 풀었다.", False]
+
+
+def test_pin_failures_say_what_happened():
+    """안 닿음(0·5xx)은 붉은 줄과 [다시](같은 누름), 4xx 는 서버 글, 되돌리기 실패는 「되돌리지 못했다 — …」(판정 14)."""
+    r = _menu_run("""var w = bootMenu(), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'idle', '')); await flush();
+      press(w, {'data-act': 'pin'}); await flush();
+      w.fail(w.posts()[0], 'Failed to fetch'); await flush();
+      out.net = [txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn="retry"') >= 0, o.menu.dataset.pinned, w.armed().indexOf(4000) >= 0];
+      w.tick(700); tapNote(w, 'retry'); await flush();
+      out.retry = String(w.posts()[1].o.body);
+      w.reply(w.posts()[1], 404, JSON.stringify({error: '없는 이슈다'})); await flush();
+      out.err = txt(o.noteslot);
+      w.tick(700); press(w, {'data-act': 'pin'}); await flush();
+      w.reply(w.posts()[2], 200, JSON.stringify({ok: true, pinned: true, ids: [7], ranks: {}})); await flush();
+      w.tick(700); tapNote(w, 'undo'); await flush();
+      w.reply(w.posts()[3], 500, JSON.stringify({error: '쓰다 실패'})); await flush();
+      out.undo = txt(o.noteslot);
+      return out;""")
+    assert r["net"] == ["report_problem고정을 못 했다 — 관제소에 닿지 않았다. 고정 상태는 그대로다.다시", True, "0", False]
+    assert r["retry"] == "token=tok&on=1"
+    assert r["err"] == "report_problem없는 이슈다"
+    assert r["undo"] == "report_problem되돌리지 못했다 — 쓰다 실패"
+
+
+def test_relaunch_submits_the_hidden_form_once_and_find_opens_the_page_search():
+    """다시 띄우기는 숨은 폼을 `requestSubmit` 으로 보낸다(이월 2) — 600ms 안 둘째 누름은 막는다. 찾기는 검색 창 「화면 안」 탭이고, 창이
+    없으면 줄이 숨는다. 조정 이슈는 바닥 모델 손잡이를 눌러도 시트를 안 연다(이월 3). 쉬는 모델 줄도 안 연다."""
+    r = _menu_run("""var opened = [], w = bootMenu({rounds: '1'}, {win: {_sw: {open: function(t){ opened.push(t); }}}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'gone', 'next')); await flush(); o.root.tkMenu.sync();
+      press(w, {'data-act': 'relaunch'}); press(w, {'data-act': 'relaunch'});
+      out.once = o.sent.slice();
+      w.tick(700); press(w, {'data-act': 'relaunch'});
+      out.twice = o.sent.length;
+      press(w, {'data-act': 'find'});
+      out.find = [opened, o.find.hidden];
+      var hits = [];
+      o.root.tkMenu.openModel = function(){ hits.push('m'); }; o.root.tkMenu.openView = function(){ hits.push('v'); };
+      press(w, {'data-act': 'model'}); press(w, {'data-act': 'viewset'});
+      var w2 = bootMenu({coord: '1'}), o2 = w2.one;
+      o2.root.tkMenu.openModel = function(){ hits.push('coord'); };
+      w2.reply(w2.lastLoad(), 200, mfrag('s1', 'idle', '')); await flush(); o2.root.tkMenu.sync();
+      press(w2, {'data-act': 'model'});
+      var w3 = bootMenu(), o3 = w3.one;
+      o3.root.tkMenu.openModel = function(){ hits.push('rest'); };
+      w3.reply(w3.lastLoad(), 200, mfrag('s1', 'waking', '')); await flush();
+      press(w3, {'data-act': 'model'});
+      out.hooks = hits; out.noFind = o2.find.hidden;
+      return out;""")
+    assert r["once"] == ["requestSubmit"]
+    assert r["twice"] == 2
+    assert r["find"] == [["page"], False]
+    assert r["hooks"] == ["m", "v"]
+    assert r["noFind"] is True
+
+
+def test_more_button_focus_follows_how_the_menu_was_opened():
+    """10절 — 손가락·마우스로 열면(`detail > 0`) 초점은 메뉴 그릇, 자판으로 열면(`detail === 0`) 보이는 첫 줄. 쉬는 줄(`aria-disabled`)을
+    누르면 메뉴가 닫히지 않는다."""
+    r = _menu_run("""var w = bootMenu(), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'waking', '')); await flush();
+      w.emit(o.more, 'click', {detail: 1});
+      out.tap = [o.menu.hidden, o.menu.focused, o.more.getAttribute('aria-expanded')];
+      var dis = {getAttribute: function(a){ return a === 'aria-disabled' ? 'true' : null; }};
+      w.emit(o.menu, 'click', {target: {closest: function(){ return dis; }}});
+      out.disabledKeepsOpen = o.menu.hidden;
+      w.emit(o.more, 'click', {detail: 1});
+      out.closed = [o.menu.hidden, o.more.getAttribute('aria-expanded')];
+      o.focusedAct = '';
+      w.emit(o.more, 'click', {detail: 0});
+      out.key = [o.menu.hidden, o.focusedAct];
+      return out;""")
+    assert r["tap"] == [False, 1, "true"]
+    assert r["disabledKeepsOpen"] is False
+    assert r["closed"] == [True, "false"]
+    assert r["key"] == [False, "pin"]
+
+
+# ── 모델 시트·보기 설정 시트(이슈 #20061 작업 8) — 셸 시트(`esqSheet`, 폰)와 뜬 칸(`.tk-msheet`, 데스크톱) ─────────────────────
+
+_SHEET = _MENU + r"""
+/* 셸 시트 대역 — 연 글·바꿔 낀 글·닫기를 적고, 닫히면 `onClose` 를 부른다 */
+function shellFake(){
+  var S = {log: [], on: false, html: '', cb: null};
+  S.open = function(h, o){ S.log.push('open:' + o.label); S.on = true; S.html = h; S.cb = o.onClose; return true; };
+  S.swap = function(h){ S.log.push('swap'); S.html = h; return true; };
+  S.close = function(){ S.log.push('close'); S.on = false; var c = S.cb; S.cb = null; if (c) c(); };
+  S.isOpen = function(){ return S.on; };
+  return S;
+}
+var PH = function(){ return {matches: true, addEventListener: function(){}}; };
+/* 폰 폭이면 sessionchat.js 가 조각 뿌리의 `data-ph-n` 을 `getAttribute` 로 읽는다 — 대역 조각(dataset 만 쥔다)에 그 손을 준다 */
+if (!El.prototype.getAttribute) El.prototype.getAttribute = function(k){
+  var m = /^data-(.+)$/.exec(k); return m && m[1] in this.dataset ? this.dataset[m[1]] : null; };
+/* 뿌리 사실 + 세션 모델(`sm`·`se`)·저장 옵션(`opts`)이 붙은 흐름 조각 */
+function sfrag(stamp, block, x){
+  x = x || {};
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="' + block + '" data-live="1" data-asked="1" data-wait="1"'
+    + ' data-sent="1000000" data-from="" data-lock="" data-opts="' + (x.opts === undefined ? '1' : x.opts) + '" data-relaunch="'
+    + (x.rl || '') + '" data-ilive="0" data-sm="' + (x.sm === undefined ? 'opus' : x.sm) + '" data-se="' + (x.se === undefined ? 'high' : x.se)
+    + '"><div class="sc-log"></div></div>';
+}
+/* 뜬 칸·데스크톱 ⋮·바닥 모델 손잡이 대역을 더한 메뉴 */
+function bootSheet(d, opts){
+  opts = opts || {};
+  return bootMenu(d, Object.assign({}, opts, {pre: function(o){
+    o.box = at(new El('DIV')); o.box.hidden = true; o.root.sel['.tk-msheet'] = o.box;
+    o.dmore = at(new El('BUTTON'), 'tk-dmore'); o.dmore.focus = function(){ o.focusedAct = 'dmore'; };
+    o.dmore.getBoundingClientRect = function(){ return {top: 8, bottom: 48, left: 1200, right: 1240}; };
+    o.root.sel['.tk-dmore'] = o.dmore;
+    o.menu.sel['.tk-mvs'] = o.vs.sel['.tk-mvs'];       /* 메뉴 안 「보기 설정」 값 칸(진짜 DOM 은 자손을 찾는다) */
+    o.slm = at(new El('BUTTON'), 'sl-m'); o.slm.setAttribute('data-act', 'model'); o.slm.focus = function(){ o.focusedAct = 'slm'; };
+    o.slm.getBoundingClientRect = function(){ return {top: 760, bottom: 784, left: 100, right: 220}; };
+    if (opts.win && opts.win.winLink) { o.win = at(new El('A'), 'tk-win'); o.win.setAttribute('href', opts.win.winLink); o.root.sel['.tk-win'] = o.win; }
+    if (opts.pre) opts.pre(o);
+  }}));
+}
+/* 시트 안 누름(문서 듣개) — `closest('[data-tm]')` 가 그 칸 */
+function tapTm(w, attrs){
+  var b = {getAttribute: function(a){ return a in attrs ? attrs[a] : null; }, disabled: !!attrs.disabled};
+  return w.emit(w.doc, 'click', {target: {closest: function(s){ return s === '[data-tm]' ? b : null; }}});
+}
+/* 시트 밖 누름 — 아무 칸도 아니다 */
+function tapOut(w){ return w.emit(w.doc, 'click', {target: {closest: function(){ return null; }}}); }
+function pressEl(w, el){ return w.emit(w.one.root, 'click', {target: {closest: function(){ return el; }}}); }
+function body(p){ return decodeURIComponent(String(p.o.body)); }
+"""
+
+
+def _sheet_run(scenario):
+    return _run(scenario, extra=f"var TM = {json.dumps(ui.TALKMENU_JS)};\n" + _SHEET)
+
+
+def test_phone_model_sheet_cuts_now_in_the_shell_sheet_and_hands_focus_back():
+    """폰은 셸 시트에 연다(제목 「모델 바꾸기」). 첫 값은 지금 모델(`sm`·`se`), 라디오를 고르면 같은 시트를 바꿔 끼운다. 「끊고 지금」은
+    받는 세션 조작 `model` 에 `how=cut`·`was` 를 싣고, 200 이면 시트를 닫고 ⋮ 로 초점을 돌리고 알림 줄(되돌리기 없음)·메뉴의 예약 값·
+    다시 받기."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({}, {win: {matchMedia: PH, esqSheet: S}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      press(w, {'data-act': 'model'});
+      out.open = [S.log.slice(), S.html.indexOf('data-tm="m" data-v="opus" aria-checked="true"') >= 0,
+                  S.html.indexOf('data-tm="now" disabled') >= 0, S.html.indexOf('하던 일이 결과 없이 끊긴다') >= 0];
+      tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      out.pick = [S.log.slice(-1)[0], S.html.indexOf('data-tm="m" data-v="sonnet" aria-checked="true"') >= 0,
+                  S.html.indexOf('끊고 지금 Sonnet high로') >= 0];
+      var loads = w.loads().length;
+      tapTm(w, {'data-tm': 'now'}); tapTm(w, {'data-tm': 'now'}); await flush();
+      var ps = w.posts(); out.post = [ps.length, ps[0].url, body(ps[0])];
+      w.reply(ps[0], 200, JSON.stringify({ok: true, how: 'cut', label: 'Sonnet high', prev: {model: '', effort: ''}, mid: 'm1'})); await flush();
+      out.after = [S.on, o.focusedAct, txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn=') >= 0, o.menu.dataset.pm, o.menu.dataset.pe,
+                   w.loads().length > loads];
+      return out;""")
+    assert r["open"] == [["open:모델 바꾸기"], True, True, True]
+    assert r["pick"] == ["swap", True, True]
+    assert r["post"][0] == 1 and r["post"][1] == "/issues/7/sessionchat/model"
+    assert "how=cut&model=sonnet&effort=high&was=Opus high" in r["post"][2]
+    assert r["after"] == [False, "more", "checkSonnet high로 바꿨다. 하던 일을 잇는 중이다.", False, "sonnet", "high", True]
+
+
+def test_idle_swap_offers_undo_that_restores_session_options_and_says_when_the_session_already_woke():
+    """쉬는 중 「… 바꾸기」는 받는 세션 조작 `how=swap`. 되돌리기는 이슈 전 값(빈 값 포함)과 세션 저장 옵션 전 값(`fm`·`fe`)을 싣는다.
+    서버가 세션이 이미 떴다고(`session: live`) 하면 그 말을 덧붙인다."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({}, {win: {matchMedia: PH, esqSheet: S}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      press(w, {'data-act': 'model'});
+      tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      out.btn = S.html.indexOf('data-tm="set">Sonnet high로 바꾸기<') >= 0;
+      tapTm(w, {'data-tm': 'set'}); await flush();
+      var p = w.posts()[0]; out.set = [p.url, body(p)];
+      w.reply(p, 200, JSON.stringify({ok: true, how: 'swap', label: 'Sonnet high', prev: {model: '', effort: ''},
+                                      flags_prev: {model: 'opus', effort: ''}})); await flush();
+      out.note = [S.on, txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn="undo"') >= 0];
+      w.tick(700); tapNote(w, 'undo'); await flush();
+      p = w.posts()[1]; out.undo = [p.url, body(p)];
+      w.reply(p, 200, JSON.stringify({ok: true, session: 'live'})); await flush();
+      out.back = [txt(o.noteslot), o.menu.dataset.pm, o.menu.dataset.pe];
+      return out;""")
+    assert r["btn"] is True
+    assert r["set"][0] == "/issues/7/sessionchat/model" and "how=swap&model=sonnet&effort=high" in r["set"][1]
+    assert r["note"] == [False, "checkSonnet high로 바꿨다. 다음 글부터 이 모델이 답한다.되돌리기", True]
+    assert r["undo"][0] == "/issues/7/talk/model-undo"
+    assert r["undo"][1].startswith("token=tok&model=&effort=&sid=") and r["undo"][1].endswith("&fm=opus&fe=")
+    assert r["back"] == ["check되돌렸다. 모델은 정하지 않음. 세션은 이미 새 모델로 떴다 — 지금 세션 모델은 그대로다.", "", ""]
+
+
+def test_pressing_swap_while_the_session_started_keeps_the_sheet_and_the_pick():
+    """빈칸 1 — 「바꾸기」를 눌렀는데 서버가 작업 중을 보면(409 late busy) 시트를 닫지 않고 고른 값 그대로 작업 중 꼴로 다시 그리고
+    「그새」 줄을 세운다. 나를 기다림(late waiting)은 다음 회차만, 터미널 세션(409 terminal)은 터미널 글과 다음 회차만이다(판정 5)."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({}, {win: {matchMedia: PH, esqSheet: S}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      press(w, {'data-act': 'model'}); tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      tapTm(w, {'data-tm': 'set'}); await flush();
+      w.reply(w.posts()[0], 409, JSON.stringify({late: 'busy'})); await flush();
+      out.moved = [S.on, S.html.indexOf('<div class="tm-moved" role="alert">') >= 0, S.html.indexOf('data-tm="now"') >= 0,
+                   S.html.indexOf('data-tm="m" data-v="sonnet" aria-checked="true"') >= 0, txt(o.noteslot)];
+      w.tick(700); tapTm(w, {'data-tm': 'now'}); await flush();
+      w.reply(w.posts()[1], 409, JSON.stringify({late: 'waiting'})); await flush();
+      out.wait = [S.on, S.html.indexOf('data-tm="now"') >= 0, S.html.indexOf('나를 기다리는 동안') >= 0,
+                  S.html.indexOf('tm-moved') >= 0];       /* 「그새 일을 시작했다」 줄은 기다림 꼴로 바뀌면 걷힌다 */
+      w.tick(700); tapTm(w, {'data-tm': 'reserve'}); await flush();
+      w.reply(w.posts()[2], 409, JSON.stringify({error: '이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다', terminal: true})); await flush();
+      out.term = [S.on, S.html.indexOf('이 세션은 터미널에서 연 것이라') >= 0];
+      return out;""")
+    assert r["moved"] == [True, True, True, True, ""]
+    assert r["wait"] == [True, False, True, False]
+    assert r["term"] == [True, True]
+
+
+def test_model_change_failures_say_what_happened():
+    """판정 5 — 안 닿음(0)만 「못 바꿨다」와 [다시](같은 시트를 고른 값 그대로 연다). HTTP 오류는 서버 글이고, 끈 뒤 옵션을 못 고친
+    502 는 그 서버 글(「세션은 꺼졌고 …」)이다. 끊고 바꿨는데 이어 띄우지 못했으면(`changed`, `mid` 없음) 「…로 바꿨다. 이어 띄우지
+    못했다 — 서버 글」, `mid` 가 있으면 알림 줄 없이 다시 받기만(사다리가 말한다)."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({}, {win: {matchMedia: PH, esqSheet: S}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      press(w, {'data-act': 'model'}); tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      tapTm(w, {'data-tm': 'now'}); await flush();
+      w.fail(w.posts()[0], 'Failed to fetch'); await flush();
+      out.net = [S.on, txt(o.noteslot), o.noteslot.innerHTML.indexOf('data-tn="retry"') >= 0];
+      w.tick(700); tapNote(w, 'retry');
+      out.retry = [S.on, S.html.indexOf('data-tm="m" data-v="sonnet" aria-checked="true"') >= 0];
+      w.tick(700); tapTm(w, {'data-tm': 'now'}); await flush();
+      w.reply(w.posts()[1], 502, JSON.stringify({error: '세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다.', killed: true}));
+      await flush();
+      out.killed = [S.on, txt(o.noteslot)];
+      press(w, {'data-act': 'model'}); tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      w.tick(700); tapTm(w, {'data-tm': 'now'}); await flush();
+      w.reply(w.posts()[2], 409, JSON.stringify({error: '다른 세션이 산다', how: 'cut', label: 'Sonnet high', changed: true})); await flush();
+      out.changed = [txt(o.noteslot), o.menu.dataset.pm];
+      press(w, {'data-act': 'model'}); tapTm(w, {'data-tm': 'm', 'data-v': 'fable'});
+      w.tick(700); tapTm(w, {'data-tm': 'now'}); await flush();
+      var loads = w.loads().length;
+      w.reply(w.posts()[3], 502, JSON.stringify({ok: false, mid: 'm9', note: '이어 깨우기 실패', changed: true})); await flush();
+      out.mid = [txt(o.noteslot), w.loads().length > loads, o.menu.dataset.pm];
+      return out;""")
+    assert r["net"] == [False, "report_problem모델을 못 바꿨다 — 관제소에 닿지 않았다. 모델과 세션은 그대로다.다시", True]
+    assert r["retry"] == [True, True]
+    assert r["killed"] == [False, "report_problem세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다."]
+    assert r["changed"] == ["report_problemSonnet high로 바꿨다. 이어 띄우지 못했다 — 다른 세션이 산다", "sonnet"]
+    assert r["mid"] == ["", True, "fable"]
+
+
+def test_reserve_writes_the_issue_value_and_picking_the_current_model_writes_it_too():
+    """「다음 회차부터 …」는 이슈 값만(`talk/model`) — 되돌리기는 전 값을 되살리고 「다음 회차는 …」. 예약이 있을 때 지금 모델을 다시
+    고르면 단추가 「다음 회차도 …」가 되고 지금 모델 값을 그대로 쓴다(빈칸 11) — 예약을 지우면 다음 회차가 지금 모델이 아니라
+    마지막 발사분 모델로 뜰 수 있어서다(머지 전 리뷰 Important 2)."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({pm: 'sonnet', pe: 'high'}, {win: {matchMedia: PH, esqSheet: S}}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      press(w, {'data-act': 'model'});
+      out.label = S.html.indexOf('data-tm="reserve">다음 회차도 Opus high로<') >= 0;
+      tapTm(w, {'data-tm': 'reserve'}); await flush();
+      var p = w.posts()[0]; out.clear = [p.url, body(p)];
+      w.reply(p, 200, JSON.stringify({ok: true, label: 'Opus high', prev: {model: 'sonnet', effort: 'high'}})); await flush();
+      out.cleared = [txt(o.noteslot), o.menu.dataset.pm];
+      press(w, {'data-act': 'model'}); tapTm(w, {'data-tm': 'm', 'data-v': 'fable'}); tapTm(w, {'data-tm': 'e', 'data-v': 'low'});
+      w.tick(700); tapTm(w, {'data-tm': 'reserve'}); await flush();
+      p = w.posts()[1]; out.set = body(p);
+      w.reply(p, 200, JSON.stringify({ok: true, label: 'Fable low', prev: {model: '', effort: ''}})); await flush();
+      out.note = txt(o.noteslot);
+      w.tick(700); tapNote(w, 'undo'); await flush();
+      p = w.posts()[2]; out.undo = body(p);
+      w.reply(p, 200, JSON.stringify({ok: true, session: 'none'})); await flush();
+      out.back = [txt(o.noteslot), o.menu.dataset.pm];
+      return out;""")
+    assert r["label"] is True
+    assert r["clear"] == ["/issues/7/talk/model", "token=tok&model=opus&effort=high"]
+    assert r["cleared"] == ["check다음 회차도 Opus high.되돌리기", "opus"]
+    assert r["set"] == "token=tok&model=fable&effort=low"
+    assert r["note"] == "check다음 회차부터 Fable low.되돌리기"
+    assert r["undo"] == "token=tok&model=&effort="
+    assert r["back"] == ["check되돌렸다. 다음 회차는 정하지 않음.", ""]
+
+
+def test_desktop_bottom_handle_opens_a_box_above_it_that_redraws_on_state_and_closes_back_to_the_handle():
+    """결정 20 — 데스크톱 바닥 「Opus high」 손잡이를 누르면 그 바로 위에 뜬 칸(`.tk-msheet`). 상태가 바뀌면(`tk:state`) 고른 값 그대로
+    다시 그린다(빈칸 1). Esc 로 닫으면 손잡이로 초점을 돌리고, 바깥 누름은 닫기만 한다. 메뉴 줄로 열면 데스크톱 ⋮ 아래다(이월 9).
+    조정 이슈는 열지 않는다(이월 3)."""
+    r = _sheet_run("""var w = bootSheet(), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      pressEl(w, o.slm);
+      out.open = [o.box.hidden, o.box.getAttribute('data-at'), o.box.style.bottom, o.box.style.left, o.slm.getAttribute('aria-expanded'),
+                  o.box.innerHTML.indexOf('data-tm="set"') >= 0, o.box.classList.contains('in')];
+      tapTm(w, {'data-tm': 'm', 'data-v': 'sonnet'});
+      w.fire(); w.reply(w.lastLoad(), 200, sfrag('s2', 'busy')); await flush();
+      w.emit(o.root, 'tk:state');
+      out.redrawn = [o.box.innerHTML.indexOf('data-tm="now"') >= 0, o.box.innerHTML.indexOf('data-tm="m" data-v="sonnet" aria-checked="true"') >= 0];
+      var escStop = false;
+      w.emit(w.doc, 'keydown', {key: 'Escape', stopPropagation: function(){ escStop = true; }});
+      out.esc = [o.box.hidden, o.focusedAct, o.slm.getAttribute('aria-expanded'), escStop];
+      press(w, {'data-act': 'model'});
+      out.menuRow = [o.box.hidden, o.box.getAttribute('data-at'), o.box.style.top, o.box.style.right];
+      o.focusedAct = ''; tapOut(w);
+      out.out = [o.box.hidden, o.focusedAct];
+      var w2 = bootSheet({coord: '1'}), o2 = w2.one;
+      w2.reply(w2.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      pressEl(w2, o2.slm); o2.root.tkMenu.openModel(o2.slm);
+      out.coord = o2.box.hidden;
+      return out;""")
+    assert r["open"] == [False, "up", "48px", "100px", "true", True, True]
+    assert r["redrawn"] == [True, True]
+    assert r["esc"] == [True, "slm", "false", True]   # 셸 단축키 Esc 가 같이 돌지 않는다
+    assert r["menuRow"] == [False, "down", "56px", "40px"]
+    assert r["out"] == [True, ""]          # 바깥 누름은 누른 자리가 초점을 가진다
+    assert r["coord"] is True
+
+
+def test_view_sheet_sets_view_zoom_theme_and_opens_the_new_window_like_the_header_button():
+    """결정 7 — 도구 줄 보기(`talkView.set`)·글자 크기(`talkZoom.step`/`set(14)`)·테마(`talkTheme.set`). 바뀌면 시트를 다시 그리고
+    메뉴 「보기 설정」 값을 고친다. 새 창은 머리 줄 단추와 같은 따로 창(`window.open` 같은 꼴)이고 시트를 닫는다(판정 16)."""
+    r = _sheet_run("""var calls = [], fz = 16, th = 'default';
+      var win = {winLink: '/issues/7/talk?chrome=0',
+                 talkZoom: {get: function(){ return fz; }, set: function(v){ calls.push('set:' + v); fz = v; },
+                            step: function(d){ calls.push('step:' + d); fz += 2 * d; }},
+                 talkTheme: {THEMES: {'default': '기본', 'term-dark': '터미널 어두움'}, get: function(){ return th; },
+                             set: function(v){ calls.push('th:' + v); th = v; }},
+                 open: function(u, n, f){ calls.push([u, n, f]); return {focus: function(){}}; }};
+      var w = bootSheet({}, {win: win}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      press(w, {'data-act': 'viewset'});
+      out.open = [o.box.hidden, o.box.innerHTML.indexOf('>114%<') >= 0, o.box.innerHTML.indexOf('<option value="default" selected>') >= 0,
+                  o.box.innerHTML.indexOf('target="wd-talk-7"') >= 0];
+      tapTm(w, {'data-tm': 'v', 'data-v': 'l'});
+      out.view = [w.win.talkView.get(), o.box.innerHTML.indexOf('data-tm="v" data-v="l" aria-checked="true"') >= 0, o.vs.sel['.tk-mvs'].textContent];
+      tapTm(w, {'data-tm': 'z', 'data-v': '1'}); tapTm(w, {'data-tm': 'z', 'data-v': '0'});
+      out.zoom = o.box.innerHTML.indexOf('>100%<') >= 0;
+      w.emit(w.doc, 'change', {target: {value: 'term-dark', getAttribute: function(a){ return a === 'data-tm' ? 'th' : null; }}});
+      out.theme = o.box.innerHTML.indexOf('<option value="term-dark" selected>') >= 0;
+      var ev = tapTm(w, {'data-tm': 'win', href: '/issues/7/talk?chrome=0', target: 'wd-talk-7'});
+      out.win = [ev.defaultPrevented, o.box.hidden];
+      out.calls = calls;
+      return out;""")
+    assert r["open"] == [False, True, True, True]
+    assert r["view"] == ["l", True, "줄마다 · 114%"]
+    assert r["zoom"] is True and r["theme"] is True
+    assert r["win"] == [True, True]
+    assert r["calls"] == ["step:1", "set:14", "th:term-dark", ["/issues/7/talk?chrome=0", "wd-talk-7", "popup,width=560,height=860"]]

@@ -1,0 +1,251 @@
+"""web/talkmenu.js 의 순수 판단(이슈 #20061) — 5절 상태표, 모델 시트 글과 단추, 끊기는 것의 이름(빈칸 3), 알림 줄 글. 정본은
+`specs/2026-12-08-talk-menu-20061-mockups/decisions.md` 와 `proto.html` 의 `menuHtml`·`modelHtml`·`ACT`. node 가 없으면 건너뛴다."""
+import json
+
+import pytest
+
+import ui
+from test_sessionchat_js import _node
+
+_HEAD = "var window = {};\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"
+CUR = {"name": "Opus 5.5 high", "model": "opus", "effort": "high"}
+SON = {"model": "sonnet", "effort": "high"}
+
+
+def _js(expr):
+    return _node(_HEAD + f"console.log(JSON.stringify({expr}));")
+
+
+def _sheet(**st):
+    base = {"c": "busy", "term": False, "fresh": False, "n": 2, "cur": CUR, "next": None, "dflt": None,
+            "draft": SON, "cut": "", "unread": 0, "moved": False}
+    return _js("M.sheet(" + json.dumps({**base, **st}) + ")")
+
+
+@pytest.mark.parametrize("v,want", [
+    ({"kind": "busy"}, "busy"), ({"kind": "shell"}, "busy"), ({"kind": "busy", "sub": "stop"}, "busy"),
+    ({"kind": "busy", "sub": "kill"}, "rest"), ({"kind": "idle"}, "idle"), ({"kind": "gone"}, "off"),
+    ({"kind": "none"}, "off"), ({"kind": "card"}, "wait"), ({"kind": "perm"}, "wait"), ({"kind": "wait"}, "wait"),
+    ({"kind": "limit"}, "wait"), ({"kind": "waking"}, "rest"), ({"kind": "relay"}, "rest"),
+    ({"kind": "loading"}, "rest"), ({"kind": "unknown"}, "rest"), ({"kind": "busy", "lost": True}, "rest"),
+    ({"kind": "perm_term"}, "wait"), ({"kind": "ask"}, "wait"), ({"kind": "held"}, "wait"),
+    ({"kind": ""}, "off"), ({"kind": "zzz"}, "rest"), ({}, "off")])
+def test_state_class(v, want):
+    assert _js("M.cls(" + json.dumps(v) + ")") == want
+
+
+def test_plan_follows_the_state_table():
+    r = _js("""['busy','idle','off','wait','rest'].map(function(c){
+      return M.plan({c: c, pinned: false, coord: false, relaunch: 'next', rounds: 2}); })""")
+    busy, idle, off, wait, rest = r
+    assert (busy["relaunch"], busy["kill"], busy["model"]) == (None, True, {"rest": False})
+    assert (idle["relaunch"], idle["kill"]) == (None, True)
+    assert off["relaunch"] == {"label": "다시 띄우기", "round": 3} and off["kill"] is False
+    assert (wait["relaunch"], wait["kill"], wait["model"]) == (None, True, {"rest": False})
+    assert (rest["relaunch"], rest["kill"], rest["model"]) == (None, False, {"rest": True})
+    assert busy["sid"] is True and busy["pin"] == {"on": False, "label": "이슈 고정"}
+
+
+def test_plan_edges():
+    r = _js("""[M.plan({c: 'off', pinned: true, coord: true, relaunch: 'launch', rounds: 0}),
+                M.plan({c: 'off', pinned: false, coord: false, relaunch: '', rounds: 1})]""")
+    assert r[0]["relaunch"] == {"label": "띄우기", "round": 1} and r[0]["model"] is None
+    assert r[0]["pin"] == {"on": True, "label": "고정 해제"}
+    assert r[1]["relaunch"] is None and r[1]["sid"] is False
+
+
+def test_plan_hides_relaunch_while_a_registry_session_is_alive():
+    """회차가 없어도 등록부에 산 세션이 있으면 서버가 look=live 로 거절한다 — 메뉴에 「띄우기」를 세우지 않는다."""
+    r = _js("""[M.plan({c: 'off', pinned: false, coord: false, relaunch: 'launch', rounds: 0, live: true}),
+                M.plan({c: 'off', pinned: false, coord: false, relaunch: 'launch', rounds: 0, live: false})]""")
+    assert r[0]["relaunch"] is None and r[1]["relaunch"] == {"label": "띄우기", "round": 1}
+
+
+def test_busy_sheet_offers_cut_then_reserve_last():
+    s = _sheet(cut="Bash")
+    assert s["lead"] == "지금 2회차는 Opus 5.5 high." and s["moved"] == ""
+    assert s["btns"] == [{"act": "now", "cls": "risk", "label": "끊고 지금 Sonnet high로", "disabled": False},
+                         {"act": "reserve", "cls": "pri", "label": "다음 회차부터 Sonnet high로", "disabled": False}]
+    assert s["rows"][0] == {"tone": "bad", "icon": "warning", "t": "하던 일이 결과 없이 끊긴다 — Bash",
+                            "d": "새 모델이 하던 일을 잇는다. 첫 답은 대화를 다시 읽어 느리고 한도를 더 쓴다."}
+    assert s["rows"][1] == {"tone": "ok", "icon": "check", "t": "끊기는 일이 없다",
+                            "d": "2회차는 Opus 5.5 high로 끝까지 간다."}
+
+
+def test_thinking_only_has_no_tool_name_and_unread_adds_a_line():
+    s = _sheet(cut="", unread=2)
+    assert s["rows"][0]["t"] == "하던 일이 결과 없이 끊긴다"
+    assert s["rows"][0]["d"].endswith(" 안 읽은 글 2건은 거둔다 — 뒤에 「다시 보내기」가 붙는다.")
+
+
+def test_same_as_now_locks_cut_and_keeps_or_clears_the_reservation():
+    s = _sheet(draft={"model": "opus", "effort": "high"})
+    assert s["btns"][0] == {"act": "now", "cls": "risk", "label": "끊고 지금 바꾸기", "disabled": True}
+    assert s["btns"][1] == {"act": "reserve", "cls": "pri", "label": "모델이나 effort 를 고른다", "disabled": True}
+    s = _sheet(draft={"model": "opus", "effort": "high"}, next=SON)               # 빈칸 11 — 예약 풀기
+    assert s["lead"] == "지금 2회차는 Opus 5.5 high. 다음 회차는 Sonnet high."
+    assert s["btns"][1] == {"act": "reserve", "cls": "pri", "label": "다음 회차도 Opus 5.5 high로", "disabled": False}
+    s = _sheet(next=SON)
+    assert s["btns"][1]["label"] == "다음 회차는 이미 Sonnet high" and s["btns"][1]["disabled"] is True
+
+
+def test_wait_and_terminal_sheets_offer_only_the_next_round():
+    s = _sheet(c="wait")
+    assert [b["act"] for b in s["btns"]] == ["reserve"] and s["rows"][0]["d"] == "나를 기다리는 동안 2회차 모델은 그대로 둔다."
+    s = _sheet(c="idle", term=True)
+    assert [b["act"] for b in s["btns"]] == ["reserve"]
+    assert s["lead"] == "이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다"
+    s = _sheet(c="busy", term=True)                        # 터미널 세션은 작업 중이어도 「끊고 지금」이 없다(빈칸 6)
+    assert [b["act"] for b in s["btns"]] == ["reserve"] and len(s["rows"]) == 1 and s["rows"][0]["tone"] == "ok"
+
+
+def test_idle_off_and_fresh_have_one_set_button():
+    s = _sheet(c="idle")
+    assert s["btns"] == [{"act": "set", "cls": "pri", "label": "Sonnet high로 바꾸기", "disabled": False}]
+    assert s["rows"] == [{"tone": "ok", "icon": "check", "t": "쉬는 중이라 끊기는 일이 없다",
+                          "d": "다음 글부터 이 모델이 답한다(뜨는 데 30초쯤). 첫 답은 대화를 다시 읽어 느리고 한도를 더 쓴다. "
+                               "다음 회차도 이 모델이다."}]
+    assert _sheet(c="off")["rows"][0]["t"] == "도는 세션이 없어 끊기는 일이 없다"
+    s = _sheet(c="off", fresh=True, cur=None, dflt={"model": "opus", "effort": "high"})
+    assert s["lead"] == "아직 띄운 적이 없다. 정하지 않으면 설정 기본값 Opus high로 뜬다."
+    assert s["rows"][0]["d"] == "1회차가 이 모델로 뜬다."
+    assert _sheet(c="idle", draft={"model": "opus", "effort": "high"})["btns"][0] == \
+        {"act": "set", "cls": "pri", "label": "모델이나 effort 를 고른다", "disabled": True}
+
+
+def test_fresh_without_a_real_default_does_not_print_a_blank_model():
+    """서버가 기본값을 안 알리면(`data-dm` 빈 값) 「정하지 않음로」 같은 글이 나가지 않는다."""
+    s = _sheet(c="off", fresh=True, cur=None, dflt=None)
+    assert "정하지 않음" not in s["lead"] and s["lead"].startswith("아직 띄운 적이 없다.")
+    s = _sheet(c="off", fresh=True, cur=None, dflt={"model": "", "effort": ""})
+    assert "정하지 않음" not in s["lead"]
+
+
+def test_unknown_current_model_opens_on_a_full_pick():
+    odd = {"name": "Haiku 4 low", "model": "", "effort": ""}
+    assert _sheet(c="idle", cur=odd, draft={"model": "", "effort": ""})["btns"][0]["disabled"] is True
+    assert _sheet(c="idle", cur=odd, draft={"model": "sonnet", "effort": "low"})["btns"][0]["disabled"] is False
+    assert _sheet(c="idle", cur=odd)["lead"] == "지금 2회차는 Haiku 4 low."
+    s = _sheet(c="busy", cur=odd, draft={"model": "", "effort": ""})                  # 작업 중 — 「정하지 않음로」 가 안 나온다
+    assert [b["label"] for b in s["btns"]] == ["모델이나 effort 를 고른다"] * 2 and all(b["disabled"] for b in s["btns"])
+    s = _sheet(c="busy", cur=odd, draft={"model": "sonnet", "effort": "low"})
+    assert s["btns"][0] == {"act": "now", "cls": "risk", "label": "끊고 지금 Sonnet low로", "disabled": False}
+
+
+def test_moved_line():
+    assert _sheet(moved=True)["moved"] == "그새 세션이 일을 시작했다. 아직 바꾸지 않았다."
+
+
+@pytest.mark.parametrize("args,want", [((["Bash"], 0, False), "Bash"), ((["Bash", "Read", "Edit"], 0, False), "Bash 외 2개"),
+                                       (([], 2, False), "배경 작업 2개"), (([], 0, True), "배경 작업"), (([], 0, False), "")])
+def test_cut_what(args, want):
+    assert _js("M.cutWhat(" + ",".join(json.dumps(a) for a in args) + ")") == want
+
+
+def test_small_helpers():
+    r = _js("""[M.ro('Sonnet high'), M.ro('Opus medium'), M.label('fable', 'max'), M.label('', ''),
+                M.parseCur('Opus 5.5 high'), M.parseCur(''), M.parseCur('Haiku 4 low')]""")
+    assert r[:4] == ["Sonnet high로", "Opus medium으로", "Fable max", "정하지 않음"]
+    assert r[4] == {"name": "Opus 5.5 high", "model": "opus", "effort": "high"} and r[5] is None
+    assert r[6] == {"name": "Haiku 4 low", "model": "", "effort": "low"}
+
+
+def test_note_texts():
+    r = _js("""[M.noteText('pin-on', {}), M.noteText('pin-off', {n: 1, own: true}), M.noteText('pin-off', {n: 3}),
+                M.noteText('pin-fail', {on: true}), M.noteText('reserve', {label: 'Sonnet high', clear: false, n: 2}),
+                M.noteText('reserve', {label: 'Opus 5.5 high', clear: true, n: 2}),
+                M.noteText('set', {label: 'Sonnet high', fresh: false}), M.noteText('set', {label: 'Sonnet high', fresh: true}),
+                M.noteText('now', {label: 'Sonnet high'}), M.noteText('model-fail', {}),
+                M.noteText('undo', {label: 'Opus high', next: true}), M.noteText('error', {t: '서버 글'})]""")
+    assert r[0] == {"t": "고정했다. 이슈 목록 맨 위에 둔다.", "undo": True, "retry": False, "bad": False}
+    assert r[1]["t"] == "고정을 풀었다." and r[1]["undo"] is True
+    assert r[2] == {"t": "사슬의 고정 3건을 풀었다.", "undo": False, "retry": False, "bad": False}
+    assert r[3] == {"t": "고정을 못 했다 — 관제소에 닿지 않았다. 고정 상태는 그대로다.", "undo": False, "retry": True, "bad": True}
+    assert r[4]["t"] == "다음 회차부터 Sonnet high. 2회차는 그대로다." and r[4]["undo"] is True
+    assert r[5]["t"] == "다음 회차도 Opus 5.5 high. 2회차는 그대로다."
+    assert r[6]["t"] == "Sonnet high로 바꿨다. 다음 글부터 이 모델이 답한다." and r[6]["undo"] is True
+    assert r[7]["t"] == "Sonnet high로 바꿨다. 1회차가 이 모델로 뜬다."
+    assert r[8] == {"t": "Sonnet high로 바꿨다. 하던 일을 잇는 중이다.", "undo": False, "retry": False, "bad": False}
+    assert r[9]["t"] == "모델을 못 바꿨다 — 관제소에 닿지 않았다. 모델과 세션은 그대로다." and r[9]["retry"] is True
+    assert r[10]["t"] == "되돌렸다. 다음 회차는 Opus high."
+    assert r[11] == {"t": "서버 글", "undo": False, "retry": False, "bad": True}
+
+
+def test_pin_undo_only_for_one_own_pin_and_undo_failures_show_the_server_text():
+    """판정 14 — 되돌리기는 풀린 고정이 이 이슈 하나일 때만. 되돌리기가 `failed`/`unknown` 이면 서버 글을 붙인다."""
+    r = _js("""[M.noteText('pin-off', {n: 1, own: false}), M.noteText('pin-off', {n: 1, own: true}),
+                M.noteText('pin-fail', {on: false}), M.noteText('undo-fail', {t: '세션을 못 되돌렸다'}),
+                M.noteText('undo-fail', {}), M.noteText('undo', {label: 'Opus high', next: false})]""")
+    assert r[0]["t"] == "고정을 풀었다." and r[0]["undo"] is False
+    assert r[1]["undo"] is True
+    assert _js("M.noteText('pin-off', {n: 1}).undo") is False                    # own 을 안 알리면 되돌리기 없음
+    assert r[2]["t"] == "고정 해제를 못 했다 — 관제소에 닿지 않았다. 고정 상태는 그대로다."
+    assert r[3] == {"t": "되돌리지 못했다 — 세션을 못 되돌렸다", "undo": False, "retry": False, "bad": True}
+    assert r[4]["t"] == "되돌리지 못했다" and r[4]["bad"] is True
+    assert r[5]["t"] == "되돌렸다. 모델은 Opus high."
+
+
+def test_missing_round_number_never_prints_undefined():
+    s = _sheet(n=None)
+    assert "undefined" not in json.dumps(s) and s["lead"] == "지금 Opus 5.5 high."
+    assert _sheet(c="wait", n=None)["rows"][0]["d"] == "나를 기다리는 동안 모델은 그대로 둔다."
+    assert _js("M.noteText('reserve', {label: 'Sonnet high', clear: false})")["t"] == "다음 회차부터 Sonnet high."
+
+
+# ── 모델 시트·보기 설정 시트 HTML(작업 8) ────────────────────────────────────────────────────────────────────────────────
+
+def test_model_sheet_markup_keeps_the_safe_button_last():
+    h = _js("""M.modelHtml(M.sheet({c: 'busy', term: false, fresh: false, n: 2, cur: {name: 'Opus 5.5 high', model: 'opus',
+               effort: 'high'}, next: null, dflt: null, draft: {model: 'sonnet', effort: 'high'}, cut: 'Bash', unread: 0,
+               moved: false}), {model: 'sonnet', effort: 'high'})""")
+    assert h.index('id="tk-msh-t"') < h.index('role="radiogroup" aria-label="모델"') < h.index('role="radiogroup" aria-label="effort"')
+    assert h.index('data-tm="now"') < h.index('data-tm="reserve"')
+    assert 'data-tm="m" data-v="sonnet" aria-checked="true"' in h and 'data-tm="e" data-v="high" aria-checked="true"' in h
+    assert 'class="btn risk"' in h and 'class="btn pri"' in h and "높을수록 오래 생각하고 한도를 더 쓴다" in h
+    assert 'data-tm="shut" aria-label="닫기"' in h
+
+
+def test_view_sheet_markup():
+    h = _js("""M.viewHtml({view: 'l', pct: 120, theme: 'term-dark', themes: [['default', '기본'], ['term-dark', '터미널 어두움']],
+               win: '/issues/7/talk?chrome=0'})""")
+    assert "보기 설정" in h and "이 기기에만 남는다." in h
+    assert 'data-tm="v" data-v="l" aria-checked="true"' in h and ">120%<" in h
+    assert '<option value="term-dark" selected>' in h and 'href="/issues/7/talk?chrome=0"' in h and "새 창으로 열기" in h
+    assert "흐름을 두 손가락으로 집어도 바뀐다" in h
+    assert "새 창으로 열기" not in _js("M.viewHtml({view: 'b', pct: 100, theme: 'default', themes: [], win: ''})")
+
+
+def test_model_sheet_markup_details():
+    """고른 것만 `tabindex="0"`(아무것도 안 골랐으면 첫 칸), 「그새」 줄은 알림 꼴, 잠긴 단추는 `disabled`, 모든 글은 이스케이프한다.
+    새 창 링크는 같은 이슈를 같은 창 이름(`wd-talk-<id>`)으로 연다."""
+    h = _js("""M.modelHtml(M.sheet({c: 'idle', term: false, fresh: false, n: 1, cur: {name: '<b>Haiku 4</b>', model: '', effort: ''},
+               next: null, dflt: null, draft: {model: '', effort: ''}, cut: '', unread: 0, moved: true}), {model: '', effort: ''})""")
+    assert "<b>Haiku" not in h and "&lt;b&gt;Haiku 4&lt;/b&gt;" in h
+    assert 'data-tm="m" data-v="opus" aria-checked="false" tabindex="0"' in h
+    assert 'data-tm="m" data-v="sonnet" aria-checked="false" tabindex="-1"' in h
+    assert '<div class="tm-moved" role="alert">' in h and "그새 세션이 일을 시작했다. 아직 바꾸지 않았다." in h
+    assert 'data-tm="set" disabled>모델이나 effort 를 고른다<' in h
+    assert '<div class="tm-cut ok">' in h and '<p class="tm-d">' in h
+    v = _js("""M.viewHtml({view: 'a', pct: 100, theme: 'default', themes: [['default', '기본']], win: '/base/issues/12/talk?chrome=0'})""")
+    assert 'target="wd-talk-12"' in v and 'data-tm="win"' in v and 'data-tm="z" data-v="-1" aria-label="글자 작게"' in v
+    assert 'data-tm="z" data-v="0" aria-label="기본 크기로"' in v and 'data-tm="z" data-v="1" aria-label="글자 크게"' in v
+    assert '<select class="tm-sel" id="tk-msh-th" data-tm="th">' in v and "전부 펼침" in v
+
+
+def test_sheet_css_lives_outside_the_root_and_keeps_the_feel_values():
+    """시트 글은 셸 시트(뿌리 밖)에도 서니 `.tm-*` 은 `#sessionchat` 에 가두지 않고 토큰을 다시 쥔다. 실행 단추 꼴은 셸 시트와 뜬 칸
+    둘 다에서 서고(판정 3), 폰은 48px. 뜬 칸은 고정 자리·z 15·열기 300ms(들어오는 곡선)·움직임 줄이기면 없음(9절). 바닥 손잡이는
+    단추 초기화와 초점 테(판정 13). 빨강은 `--danger`(판정 3)."""
+    css = ui.TALK_CSS
+    assert ".tm-sh{--fs-meta:12px;--fs-code:13px;--fs-body:14px;--w-strong:600;--tap:32px;" in css
+    assert "@media (pointer:coarse){.tm-sh{--tap:44px}}" in css
+    assert ".tm-cut.bad{color:var(--danger)}" in css and ".tm-cut.ok{color:var(--ok)}" in css and "var(--bad)" not in css
+    assert ".tm-d{margin:4px 0 0;padding-left:24px;font-size:13px;line-height:1.5;color:var(--muted);word-break:keep-all;" in css
+    assert ":is(#sessionchat,.sheet) .tm-go .btn.risk{background:var(--surface);border:1px solid var(--danger);color:var(--danger)}" in css
+    assert "@media (max-width:1179px) and (pointer:coarse),(max-width:767px){:is(#sessionchat,.sheet) .tm-go .btn{min-height:48px}}" in css
+    assert ".tm-seg>button[aria-checked=true]{background:var(--sel-bg);" in css
+    assert "#sessionchat.talk>.tk-msheet{position:fixed;z-index:15;" in css
+    assert ".tk-msheet.in{opacity:1;transform:none;transition-timing-function:cubic-bezier(0.05,0.7,0.1,1)}" in css
+    assert "@media (prefers-reduced-motion:reduce){#sessionchat.talk>.tk-msheet{transition:none}}" in css
+    assert "#sessionchat.talk>.tk-msheet[hidden]{display:none}" in css
+    assert "#sessionchat.talk button.sl-m:focus-visible{outline:2px solid var(--accent);outline-offset:2px}" in css

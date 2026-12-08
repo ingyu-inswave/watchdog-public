@@ -669,11 +669,13 @@ def _plain_console(monkeypatch):
 # #20060 판 2(되살아난 뒤 다시 받기 — 셸 스크립트 fresh.js)가 세 화면을 다시 찍었다 — fresh.js 만 main(f06154d) 것으로 되돌리면 main 의 지문과 같음을 확인했다(되살아난 뒤 받기가 5초 묶음을 열지 않게 고친 뒤 다시 찍음).
 # #20074(머리·할 일 바로 완료 — web/diag.js·resv.js·todos.js)가 `/` 와 `/issues` 를 다시 찍었다 — 세 파일만
 # main(7d1d594) 것으로 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2325 게이트 red 수리).
+# #20061(대화 ⋮ 메뉴 — web/shell.css, `/issues` 의 인라인 infind.js)가 세 화면을 다시 찍었다 — 두 파일만 main(dbe4259) 것으로
+# 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2331 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "403b7f1a6d1f165d9790a8f0703b08655869ca5df21eb7bd0753cbeef5b28512"),
-    "/issues": (200, "34de5837ed10541d36400780d683cc440016d92cacd80f51e9b8d497cf2ede82"),
-    "/settings": (200, "3660f539bc2d9fb4be421147be9a6ad6dfc672c94523e103dfc4c6e2f8e83b20"),
+    "/": (200, "f2f3e6fa0226b27cac52108f09ada5493842c442721a65d2ef6bbada162ea07e"),
+    "/issues": (200, "66f83407e7e8cb369e4a8064c3e5044d1ce6a435c561db93a2c55e9411e31d45"),
+    "/settings": (200, "3118d257baaab42fba57f06be913960add85d307d5b0c7836a144c4514d98950"),
 }
 
 

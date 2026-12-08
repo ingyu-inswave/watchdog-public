@@ -1,8 +1,14 @@
 """sessionacts — 이슈 화면 세션 대화 패널의 조작 몸통(이슈 #2112 판 2, 설계 5.6·5.7·5.8·5.13).
 
-라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 일곱 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
-카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기. 글을 넣는 갈래는 모두
-`sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
+라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 여덟 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
+카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기, 모델 바꾸기(`model`, 이슈 #20061).
+글을 넣는 갈래는 모두 `sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
+
+- 모델 바꾸기(`model`)는 누른 때의 등록부 상태로 다시 가른다 — 일하는 중이면 「끊고 지금」(`cut`: 가드 → 끄기 → 꺼짐 확인 →
+  저장 옵션 두 칸 고치기 → 「이어서 한다」 글을 보통 보내기 길로), 쉬는 중이면 끄고 옵션만 고쳐 꺼 둔다, 꺼진 세션은 옵션만
+  고친다(`swap`). 나를 기다리는 세션·깨우는 중·끄는 중·저장 옵션이 없는(터미널에서 연) 세션은 아무것도 바꾸지 않고 거절한다.
+  옵션을 CLI 인자로 주는 이어 띄우기는 새 id 사본을 띄우고, 글 없는 이어 띄우기는 빈 새 세션을 띄운다 — 그래서 옵션 파일을
+  고치고 글 하나로 깨운다(`claude_run.set_respawn_opts`).
 
 - 카드 답 꼴(설계 5.6-4)은 서버가 짓는다(`card_answers`, 계획 P7) — 화면은 고른 라벨·차례·「다른 답」 글만 보낸다.
 - 카드 행 찾기는 한 규칙 `permask.card_of`(F8) — 붙박이 그리기도 같은 것을 쓴다.
@@ -15,6 +21,7 @@ import datetime
 import json
 import threading
 
+import claude_run
 import dispatch
 import peersock
 import permask
@@ -22,19 +29,29 @@ import sessguard
 import sessionchat
 import sessionctl
 import sessionwake
+import talkacts
 import tracker
 import transcript
 
-OPS = ("stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw")
+OPS = ("stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw", "model")
 NO_OP = "없는 조작이다"
 NOHOOK = "이 세션은 관제소 답을 바로 못 받는다 — 「끄고 답 보내기」를 쓴다"
 NO_CARD = "답할 질문 카드가 없다 — 세션이 이미 카드를 넘겼다"
 CARD_MISSING = "그 카드 요청을 못 찾았다 — 화면을 다시 그려 본다"
 BAD_PICKS = "답 꼴이 맞지 않는다"
 NOT_GONE = "못 보냈다 — 세션이 아직 꺼지지 않았다"
+MODEL_NOT_GONE = "세션을 끄라고 했으나 아직 남아 있다 — 모델은 그대로다. 잠시 뒤 다시 눌러라"
 NO_CHAT = "그 글을 못 찾았다"
 ONLY_LOST = "전달 안 됨인 글만 다시 보낸다"
 NONE_TEXT = "(하나도 안 고름)"
+# 모델 바꾸기(이슈 #20061)
+TERMINAL = "이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다"
+FLAGS_FAIL = "세션 저장 옵션을 못 고쳤다 — 모델은 그대로다"                    # 끄지 않았을 때만(이미 꺼진 세션)
+FLAGS_FAIL_KILLED = "세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다."   # 끈 뒤 — 「그대로」가 아니다
+KILLING = "세션을 끄는 중이다 — 끝난 뒤 다시 누른다"
+BAD_HOW = "바꾸는 때 값이 아니다"
+CONT_TEXT = "모델을 {label} 바꾸느라 하던 일이 끊겼다. 이어서 한다."
+HOWS = ("cut", "swap")
 
 _resend_lock = threading.Lock()        # 다시 보내기 확인과 새 행 쓰기를 한 콘솔 안에서 한 번에 — 두 번 눌러도 새 행은 하나
 
@@ -212,6 +229,62 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         return sessionctl.cancel(conn, iid, sid, rows=rows)
     if op == "kill":
         return kill()
+
+    def change_model():
+        """모델 바꾸기 — 누른 때의 상태로 다시 가른다(모듈 머리 글). 응답 `how` 는 실제로 간 갈래다."""
+        how, model, effort = _one(fields, "how"), _one(fields, "model"), _one(fields, "effort")
+        if how not in HOWS:
+            return 400, {"error": BAD_HOW}
+        if not (model in claude_run.MODELS and effort in claude_run.EFFORT_LEVELS):
+            return 400, {"error": talkacts.BAD_MODEL}
+        if tracker.has_coord_tag((tracker.get(conn, iid) or {}).get("tags")):
+            return 409, {"error": talkacts.COORD_NO}
+        if reg_row is None:
+            return 502, {"error": sessionctl.REG_FAIL}
+        if sessionchat.waking(sid):
+            return 409, {"error": dispatch.WAKING_BUSY}
+        if sessionctl.killing(tracker.session_ctls(conn, sid), reg_row):
+            return 409, {"error": KILLING}
+        flags = claude_run.respawn_opts(bg)
+        if flags is None:                      # 저장 옵션이 없다 — 터미널에서 연 세션이다. 끄기 전에 거절한다
+            return 409, {"error": TERMINAL, "terminal": True}
+        live = bool(reg_row)
+        status = reg_row.get("status") or ""
+        if live and status == "waiting":
+            return 409, {"late": "waiting"}
+        busy = live and sessionchat.turn_busy(status)
+        if busy and how == "swap":             # 쉬는 줄 알고 눌렀는데 일하는 중 — 끊지 않는다
+            return 409, {"late": "busy"}
+        eff = "cut" if busy else "swap"
+        # 끄기는 되돌릴 수 없다 — 끈 뒤 이어 띄우기를 가드가 막을 길이면 끄지 않는다(`kill-answer` 와 같은 자리)
+        if eff == "cut" and guard is not None:
+            why = guard(conn, sessionchat._who(mine[sid], sid), True)
+            if why:
+                return 409, {"error": why}
+        if live:
+            code, obj = kill()
+            if code != 200:
+                return code, obj
+            if obj.get("late") != "gone" and not wait_gone(sid, registry=sessguard.registry_rows):
+                # 끄라고는 했다 — 턴은 이미 끊겼을 수 있다. 「못 보냈다」가 아니라 모델이 그대로라고 말하고 화면을 다시 재게 한다
+                return 409, {"error": MODEL_NOT_GONE, "killed": True}
+        if not claude_run.set_respawn_opts(bg, model, effort):
+            return 502, {"error": FLAGS_FAIL_KILLED if live else FLAGS_FAIL, "killed": live}
+        lab = talkacts.label(model, effort)
+        was = " ".join(_one(fields, "was").split())[:40] or talkacts.label(flags["model"] or "", flags["effort"] or "")
+        prev = talkacts.write_now(conn, iid, model, effort, was)
+        out = {"how": eff, "label": lab, "prev": prev,
+               "flags_prev": {"model": flags["model"] or "", "effort": flags["effort"] or ""}}
+        if eff == "swap":
+            return 200, {"ok": True, **out}
+        code, obj = send(CONT_TEXT.format(label=talkacts.ro(lab)))
+        if code == 200:
+            return 200, {"ok": True, **obj, **out}
+        return code, {**obj, **out, "changed": True}     # 끈 뒤 보내기가 안 됐다 — 옵션과 이슈 값은 이미 바뀌었다
+
+    if op == "model":
+        return change_model()
+
     def late_answered(rid, why):
         got = permask.get(conn, rid) or {}
         return 200, {"late": "answered", "by": "terminal" if why == "terminal" else "panel",

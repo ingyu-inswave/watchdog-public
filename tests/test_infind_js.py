@@ -107,3 +107,10 @@ def test_invalid_regex_and_prefix_give_zero():
         hits([], 'a').length
       ]));""")
     assert got == [0, None, 0, 0, 0, 0]
+
+
+def test_chip_stands_above_the_talk_compose_row():
+    """대화 화면은 작성 줄(바닥 칸) 위 8px 에 칩이 선다(#20061 결정 22) — 하단 탭·바닥 칸 가운데 화면 안의 더 위쪽."""
+    r = _node("console.log(JSON.stringify([T.chipTop(844, null, 700), T.chipTop(844, 780, 700), "
+              "T.chipTop(844, null, null), T.chipTop(844, 780, null), T.chipTop(844, null, 900)]))")
+    assert r == [700, 700, 844, 780, 844]

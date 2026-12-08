@@ -2371,14 +2371,22 @@ def statusline_key(sid):
     return _sl_view(statusline_of(sid))
 
 
-def _statusline_html(d):
+def _statusline_html(d, handle=False):
     """statusline 값 한 줄 — 모델·effort · 컨텍스트 % · 5시간 % · 7일 % · +추가 −삭제. 비율 색은 터미널과 같다(50 미만 초록,
-    90 미만 노랑, 그 위 빨강). 한도의 풀리는 시각은 툴팁에 싣는다(남은 시간은 그린 뒤 굳어 낡으므로 안 싣는다). 값이 없으면 ''."""
+    90 미만 노랑, 그 위 빨강). 한도의 풀리는 시각은 툴팁에 싣는다(남은 시간은 그린 뒤 굳어 낡으므로 안 싣는다). 값이 없으면 ''.
+    `handle` 이면 모델 글이 「모델 바꾸기」 단추(`data-act="model"`)다 — 대화 화면 바닥만 쓴다(이슈 #20061)."""
     v = _sl_view(d)
     if v is None:
         return ""
     head, rates, (add, rem) = v
-    parts = [f'<span class="sl-m">{ui.esc(head)}</span>'] if head else []
+    h = ui.esc(head)
+    if not head:
+        parts = []
+    elif handle:
+        parts = [f'<button type="button" class="sl-m" data-act="model" title="모델 바꾸기" aria-label="모델 바꾸기 — {h}">'
+                 f'{h}</button>']
+    else:
+        parts = [f'<span class="sl-m">{h}</span>']
     for name, p, at in rates:
         tone = "bad" if p >= 90 else "warn" if p >= 50 else "ok"
         tip = f' title="{name} 한도 — {at} 에 풀린다"' if at else ""
@@ -2573,11 +2581,11 @@ def render_mid(conn, nl, *, prow, now, keys, killdata=None, late=None):
     return _keyed(keys("mid"), "div", "sc-mid", view + (_killdata_html(killdata) if killdata is not None else ""))
 
 
-def render_sub(subs, keys, sl=None):
+def render_sub(subs, keys, sl=None, handle=False):
     """배경 서브에이전트 줄 자리(`.sc-subx`, 열쇠 `sub`) — `.sc-mid` 지문 밖이다. 서브에이전트가 없으면 빈 열쇠 줄이다.
-    `sl` 은 statusline 입력(`statusline_of`) — 있으면 그 값 줄을 서브에이전트 줄 아래에 싣는다(이슈 #2301).
-    패널 JS 가 `.sc-subslot` 으로 옮겨 지문이 바뀔 때만 바꾼다."""
-    return _keyed(keys("sub"), "div", "sc-subx", _sub_html(subs) + _statusline_html(sl))
+    `sl` 은 statusline 입력(`statusline_of`) — 있으면 그 값 줄을 서브에이전트 줄 아래에 싣는다(이슈 #2301). `handle` 이면 그
+    줄의 모델 글이 「모델 바꾸기」 단추다(대화 화면, 이슈 #20061). 패널 JS 가 `.sc-subslot` 으로 옮겨 지문이 바뀔 때만 바꾼다."""
+    return _keyed(keys("sub"), "div", "sc-subx", _sub_html(subs) + _statusline_html(sl, handle))
 
 
 def _owait_what(row, due):

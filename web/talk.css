@@ -634,6 +634,8 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk>.tk-pend{flex:none;max-height:40vh;overflow-y:auto}
 #sessionchat.talk>.tk-pend:empty{display:none}
 #sessionchat.talk>.sc-dockwrap{flex:none;position:relative;bottom:auto;border-radius:0}
+/* 찾은 자리 칩이 서 있는 동안 흐름 끝 여백 — 흐름 상자가 굴려 문서 끝 .inf-spacer 가 안 먹는다(infind.js SPACER_PX 와 같은 값, #20061 결정 22) */
+html.inf-on #sessionchat.talk>.sc-body{padding-bottom:64px}
 /* 새 줄 칩(16절 16) — 흐름 오른쪽 아래, 바닥 칸 바로 위에 뜬다. 자판이 올라오면(뿌리 `kbd`, 판단 39) 지금 줄 설명을 숨긴다 */
 #sessionchat.talk .sc-newc{position:absolute;right:16px;bottom:calc(100% + 8px);z-index:2;margin:0;gap:4px}
 #sessionchat.talk.kbd .now .d{display:none}
@@ -856,7 +858,8 @@ body:has(#sessionchat.talk){--colcap:none}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   #sessionchat.talk>.hd{height:auto;min-height:56px;padding:4px 4px 4px 0;gap:2px}
   #sessionchat.talk>.hd>.tk-id,#sessionchat.talk>.hd>.tk-title,#sessionchat.talk>.hd>nav.faces,#sessionchat.talk>.hd>.tk-tl,
-  #sessionchat.talk>.hd>.tk-views,#sessionchat.talk>.hd>.tk-view1,#sessionchat.talk>.hd>.tk-th,#sessionchat.talk>.hd>.tk-fz1{display:none}
+  #sessionchat.talk>.hd>.tk-views,#sessionchat.talk>.hd>.tk-view1,#sessionchat.talk>.hd>.tk-th,#sessionchat.talk>.hd>.tk-fz1,
+  #sessionchat.talk>.hd>.tk-dmore{display:none}
   #sessionchat.talk>.hd>.tk-back,#sessionchat.talk>.hd>.tk-more{display:inline-flex;flex:none;align-items:center;justify-content:center;
     width:var(--tap);height:var(--tap);min-width:var(--tap);margin:0;padding:0;border:0;border-radius:999px;background:none;
     color:var(--text);text-decoration:none;cursor:pointer}
@@ -956,3 +959,119 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .tk-qi span{min-width:0;color:var(--muted);font-size:var(--fs-code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sessionchat.talk .tk-qi[aria-selected=true],#sessionchat.talk .tk-qi:hover{background:var(--sel-bg)}
 #sessionchat.talk .sc-form .btns>.btn.pri{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+
+/* ── 대화 ⋮ 메뉴 줄·데스크톱 ⋮·알림 줄(이슈 #20061) ───────────────────────────────────────────────────────────────────
+   줄마다 아이콘(20px, 흐림 — 켠 고정은 채운 핀이 강조색), 이름, 오른쪽 값(둘째 줄은 다음 회차 예약). 숨은 줄과 선은 `hidden` 이
+   이긴다 — `.tk-mi{display:flex}` 가 숨은 다시 띄우기·받는 세션·끄기 줄을 덮었다. 끄기 줄은 붉다. 쉬는 줄(`aria-disabled`)은 값을
+   그대로 보이고 누름 꼴만 뺀다. 넓은 창(폰의 반대 문턱)은 머리 줄 끝 ⋮(`.tk-dmore`)가 같은 메뉴를 머리 줄 아래 오른쪽에 열고, 줄은
+   고정·모델·띄우기·끄기만이다(결정 19 — 옮겨 가기 묶음과 아래 줄은 머리 손잡이가 이미 있다). 전환은 없다 */
+#sessionchat.talk .tk-mi>.msr{flex:none;font-size:20px;color:var(--muted);vertical-align:0}
+#sessionchat.talk .tk-mi[aria-checked=true]>.msr{color:var(--accent)}
+#sessionchat.talk .tk-mi .l{flex:1 1 auto;min-width:0}
+#sessionchat.talk .tk-mv2{display:flex;flex-direction:column;align-items:flex-end}
+#sessionchat.talk .tk-mv2>:empty{display:none}
+#sessionchat.talk .tk-mi.risk,#sessionchat.talk .tk-mi.risk>.msr{color:var(--danger)}
+#sessionchat.talk .tk-mi[aria-disabled=true]{cursor:default}
+#sessionchat.talk .tk-mi[hidden],#sessionchat.talk>.tk-menu>hr[hidden]{display:none}
+#sessionchat.talk>.tk-menu>hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+#sessionchat.talk .tk-dmore{flex:none;width:auto;min-width:var(--tap);min-height:var(--tap);margin:0;padding:0 6px;display:inline-flex;
+  align-items:center;justify-content:center;border:1px solid var(--control-border);border-radius:8px;color:var(--text)}
+#sessionchat.talk .tk-dmore .msr{font-size:18px;vertical-align:0}
+#sessionchat.talk .tk-dmore[aria-expanded=true]{background:var(--sel-bg)}
+@media (min-width:1180px),(min-width:768px) and (pointer:fine){
+  #sessionchat.talk>.tk-menu:not([hidden]){display:flex;flex-direction:column;position:absolute;top:var(--hdh,56px);right:8px;z-index:13;
+    box-sizing:border-box;min-width:260px;max-width:calc(100% - 16px);padding:4px;background:var(--surface);
+    border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
+  #sessionchat.talk>.tk-menu .tk-mg2,#sessionchat.talk>.tk-menu .tk-mfoot{display:none}
+  #sessionchat.talk .tk-mi{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:32px;margin:0;
+    padding:0 12px;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;font-size:var(--fs-body);text-align:left;
+    text-decoration:none;cursor:pointer}
+  #sessionchat.talk .tk-mi:hover,#sessionchat.talk .tk-mi:focus-visible{background:var(--surface-2)}
+  #sessionchat.talk .tk-mi .dim{margin-left:auto;color:var(--muted);font-size:var(--fs-meta);white-space:nowrap;font-variant-numeric:tabular-nums}
+}
+/* 알림 줄 — 작성 줄 바로 위 한 줄(13px·1.5, 아이콘 20px), 실패는 붉다. 단추는 [되돌리기]·[다시]. 비면 높이 0 */
+#sessionchat.talk .tk-noteslot:empty{display:none}
+#sessionchat.talk .tk-note{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 4px;font-size:13px;line-height:1.5;
+  color:var(--text);word-break:keep-all;overflow-wrap:anywhere}
+#sessionchat.talk .tk-note>.msr{flex:none;font-size:20px;color:var(--muted);vertical-align:0}
+#sessionchat.talk .tk-note>.msr--fill{color:var(--accent)}
+#sessionchat.talk .tk-note .t{flex:1 1 auto;min-width:0}
+#sessionchat.talk .tk-note .btn{flex:none}
+#sessionchat.talk .tk-note.bad,#sessionchat.talk .tk-note.bad>.msr{color:var(--danger)}
+
+/* ── 모델 시트·보기 설정 시트(이슈 #20061 작업 8) ─────────────────────────────────────────────────────────────────────────
+   글은 셸 시트(`.sheet`, 뿌리 밖)에도 서니 `#sessionchat` 로 가두지 않는다(대화 면만 이 CSS 를 싣는다). 대화 면 토큰은 `.sc` 안에만
+   있어 `.tm-sh` 가 같은 값을 다시 쥔다. 글자 12·13·14·15, 굵기 400·600, 간격 4 배수. 실행 단추는 `.btn pri|risk` 인데 그 꼴은
+   `#sessionchat` 안에만 있어(판정 3) 여기서 따로 짓는다 — 셸 시트(`.sheet`)와 뜬 칸 둘 다 같은 특이도로 이긴다 */
+.tm-sh{--fs-meta:12px;--fs-code:13px;--fs-body:14px;--w-strong:600;--tap:32px;box-sizing:border-box;padding:0 16px 16px;
+  color:var(--text);font-size:var(--fs-body);line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.tm-sh{--tap:44px}}
+.tm-hd{display:flex;align-items:center;gap:8px;min-height:var(--tap);margin:0 0 4px}
+.tm-hd h3{flex:1 1 auto;min-width:0;margin:0;font-size:15px;font-weight:var(--w-strong)}
+.tm-x{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--tap);height:var(--tap);margin:0 -8px 0 0;
+  padding:0;border:0;border-radius:999px;background:none;color:var(--muted);cursor:pointer}
+.tm-x:hover{background:var(--surface-2)}
+.tm-x .msr{font-size:20px;vertical-align:0}
+.tm-lead{margin:0 0 12px;color:var(--muted);font-size:var(--fs-code);line-height:1.5}
+.tm-fld{min-width:0;margin:0 0 16px}
+.tm-lg{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 4px;font-size:var(--fs-code);
+  font-weight:var(--w-strong)}
+.tm-hint{color:var(--muted);font-size:var(--fs-meta);font-weight:400}
+.tm-seg{display:flex;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
+.tm-seg>button{flex:1 1 0;min-width:0;min-height:var(--tap);margin:0;padding:0 4px;border:0;border-left:1px solid var(--control-border);
+  background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-code);cursor:pointer}
+.tm-seg>button:first-child{border-left:0}
+.tm-seg>button:hover{background:var(--surface-2)}
+.tm-seg>button[aria-checked=true]{background:var(--sel-bg);font-weight:var(--w-strong);box-shadow:inset 0 0 0 2px var(--accent)}
+.tm-seg>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tm-moved{display:flex;align-items:center;gap:4px;margin:0 0 12px;padding:8px 12px 8px 8px;border-left:2px solid var(--warn);
+  border-radius:0 8px 8px 0;background:var(--surface-2);font-size:var(--fs-code)}
+.tm-moved .msr{flex:none;font-size:20px;color:var(--warn);vertical-align:0}
+.tm-opt{padding:12px 0 0;border-top:1px solid var(--border)}
+.tm-cut{display:flex;align-items:flex-start;gap:4px;font-size:var(--fs-body)}
+.tm-cut b{font-weight:var(--w-strong)}
+.tm-cut .msr{flex:none;font-size:20px;line-height:21px;vertical-align:0}
+.tm-cut.bad{color:var(--danger)}
+.tm-cut.ok{color:var(--ok)}
+.tm-cut.ok b{color:var(--text)}
+.tm-d{margin:4px 0 0;padding-left:24px;font-size:13px;line-height:1.5;color:var(--muted);word-break:keep-all;overflow-wrap:anywhere}
+.tm-go{display:flex;margin:8px 0 12px}
+:is(#sessionchat,.sheet) .tm-go .btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:1 1 auto;box-sizing:border-box;
+  width:100%;min-width:0;min-height:var(--tap);margin:0;padding:4px 12px;border-radius:8px;font:inherit;font-size:var(--fs-body);
+  font-weight:var(--w-strong);white-space:normal;text-align:center;box-shadow:none}
+:is(#sessionchat,.sheet) .tm-go .btn.pri{background:var(--accent);border:1px solid var(--accent);color:var(--accent-ink)}
+:is(#sessionchat,.sheet) .tm-go .btn.risk{background:var(--surface);border:1px solid var(--danger);color:var(--danger)}
+:is(#sessionchat,.sheet) .tm-go .btn.risk:hover{background:var(--danger-bg)}
+:is(#sessionchat,.sheet) .tm-go .btn[disabled]{background:var(--surface);border:1px dashed var(--control-border);color:var(--muted);
+  cursor:not-allowed}
+:is(#sessionchat,.sheet) .tm-go .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:1179px) and (pointer:coarse),(max-width:767px){:is(#sessionchat,.sheet) .tm-go .btn{min-height:48px}}
+.tm-row2{display:flex;align-items:center;gap:8px}
+.tm-row2>.tm-b{flex:1 1 0}
+.tm-sh .tm-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-width:0;min-height:var(--tap);
+  margin:0;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;
+  font-size:var(--fs-body);font-weight:400;text-decoration:none;font-variant-numeric:tabular-nums;cursor:pointer}
+.tm-sh .tm-b:hover{background:var(--surface-2)}
+.tm-sh .tm-b .msr{font-size:20px;vertical-align:0}
+.tm-sh .tm-b.wide{width:100%}
+.tm-sel{box-sizing:border-box;width:100%;height:var(--tap);margin:0;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-body)}
+/* 뜬 칸 그릇 — 데스크톱은 연 손잡이 옆(자리는 JS 가 `data-at` 과 함께 준다, 폭 360·모서리 12·그림자), 폰 대체(셸 시트가 없을 때)는
+   바닥에 붙은 칸(모서리 16). 열기 전환 300ms, 움직임 줄이기면 없다. 닫기는 전환 없이 바로 숨는다(talkmenu.js `shut` — 아래 바탕
+   전환 선언은 `.in` 이 붙는 열기에 길이를 대는 몫이다) */
+#sessionchat.talk>.tk-msheet{position:fixed;z-index:15;box-sizing:border-box;width:360px;max-width:calc(100vw - 16px);max-height:80vh;
+  overflow-y:auto;overscroll-behavior:contain;padding-top:8px;background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  box-shadow:var(--pop-shadow);opacity:0;transform:translateY(8px);
+  transition:opacity 300ms cubic-bezier(0.2,0,0,1),transform 300ms cubic-bezier(0.2,0,0,1)}
+#sessionchat.talk>.tk-msheet[data-at=down]{transform:translateY(-8px)}
+#sessionchat.talk>.tk-msheet.in{opacity:1;transform:none;transition-timing-function:cubic-bezier(0.05,0.7,0.1,1)}
+#sessionchat.talk>.tk-msheet[data-at=ph]{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-width:1px 0 0;
+  border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(100%)}
+#sessionchat.talk>.tk-msheet[data-at=ph].in{transform:none}
+#sessionchat.talk>.tk-msheet[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){#sessionchat.talk>.tk-msheet{transition:none}}
+/* 바닥 모델 손잡이(판정 13) — 글 그대로 보이는 단추. 누를 수 없으면(쉬는 중·조정 이슈) 단추 꼴을 뺀다 */
+#sessionchat.talk button.sl-m{margin:0;padding:0;border:0;border-radius:4px;background:none;color:inherit;font:inherit;cursor:pointer}
+#sessionchat.talk button.sl-m:hover{text-decoration:underline}
+#sessionchat.talk button.sl-m:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#sessionchat.talk button.sl-m[disabled]{cursor:default;text-decoration:none}

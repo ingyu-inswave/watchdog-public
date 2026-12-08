@@ -457,7 +457,7 @@ def test_fragment_route_and_get_writes_nothing(env, tmp_path, monkeypatch):
 
 # --- 조작 라우트 일곱(이슈 #2112 판 2 Task 8) — `POST /issues/<id>/sessionchat/<op>` ---------------------------------
 
-@pytest.mark.parametrize("op", ["stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw"])
+@pytest.mark.parametrize("op", ["stop", "stop/cancel", "kill", "card", "kill-answer", "resend", "withdraw", "model"])
 def test_op_routes_need_the_form_token_and_answer_json(env, op, monkeypatch):
     iid = _issue()
     monkeypatch.setattr(console.sessionacts, "act", lambda conn, i, o, f, **kw: (200, {"ok": True, "op": o}))
@@ -506,7 +506,8 @@ def test_op_route_passes_the_console_wiring_to_act(env, monkeypatch):
 
 
 @pytest.mark.parametrize("op,code,want", [("kill", 200, 1), ("kill-answer", 200, 1), ("stop", 200, 0), ("kill", 502, 0),
-                                          ("kill-answer", 409, 0), ("card", 200, 0)])
+                                          ("kill-answer", 409, 0), ("card", 200, 0), ("model", 200, 1),
+                                          ("model", 409, 0)])
 def test_op_route_drops_the_agent_cache_only_after_a_kill_succeeds(env, monkeypatch, op, code, want):
     iid = _issue()
     hits = []

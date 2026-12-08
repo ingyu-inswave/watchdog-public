@@ -775,8 +775,6 @@ function bind(root){
     var one = root.querySelector('.tk-view1'), ic = one && one.querySelector ? one.querySelector('.msr') : null;
     if (ic) ic.textContent = VIEWS[v][2];
     if (one) { one.title = '도구 보기: ' + VIEWS[v][0]; one.setAttribute('aria-label', one.title); }
-    var mv = root.querySelector('.tk-mv');             /* 폰 ⋮ 메뉴의 「도구 줄 보기: <방식>」(#2395) */
-    if (mv) mv.textContent = VIEWS[v][0];
     foldSync();
     if (was && was.gap <= SC_BOTTOM_PX) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
     if (keep) { try { win.localStorage.setItem(VIEW_KEY, v); } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ } }
@@ -784,7 +782,9 @@ function bind(root){
   if (talk) {
     var tv0 = '';
     try { tv0 = win.localStorage.getItem(VIEW_KEY) || ''; } catch (x) { tv0 = ''; }
-    win.talkView = {cycle: function(){ viewSet(VIEWS[tv || 'b'][1], true); }, set: function(v){ viewSet(v, true); }};
+    /* ⋮ 메뉴 「보기 설정」 값과 시트(이슈 #20061)가 지금 값(`get`)과 이름표(`VIEWS`)를 읽는다 */
+    win.talkView = {cycle: function(){ viewSet(VIEWS[tv || 'b'][1], true); }, set: function(v){ viewSet(v, true); },
+                    get: function(){ return tv || 'b'; }, VIEWS: VIEWS};
   }
   /* 묶음 하나 펴기(판단 8) — 그 묶음(`.tb`)의 `open` 만 바꾼다(`aria-expanded` 는 머리 `.tg`). 보기 방식은 그대로, 기억 안 함 */
   function bundleToggle(tg){
@@ -1381,11 +1381,16 @@ function bind(root){
   /* 조작 한 번 — `POST …/sessionchat/<name>`(폼 토큰·sid + data, urlencoded) → {status, j}. 안 닿으면 status 0. `s` 를 주면
      받는 세션 대신 그 sid(올리는 중 말풍선의 다시 보내기 — 그 글을 쓴 세션) */
   function op(name, data, s){
-    var tok = form ? form.querySelector('input[name=token]') : null, parts = ['token=' + encodeURIComponent(tok ? tok.value : ''),
-                                                                'sid=' + encodeURIComponent(s === undefined ? sid() : s)];
+    var all = {sid: s === undefined ? sid() : s};
+    Object.keys(data || {}).forEach(function(k){ all[k] = data[k]; });
+    return post(base() + '/' + name, all);
+  }
+  /* POST 한 번(폼 토큰 + data, urlencoded, JSON 응답) → {status, j} — `op` 와 대화 ⋮ 메뉴(`root.scApi.post`, 이슈 #20061)가 쓴다 */
+  function post(url, data){
+    var tok = form ? form.querySelector('input[name=token]') : null, parts = ['token=' + encodeURIComponent(tok ? tok.value : '')];
     Object.keys(data || {}).forEach(function(k){ parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k])); });
-    return fetch(base() + '/' + name, {method: 'POST', body: parts.join('&'), credentials: 'same-origin',
-                                       headers: {'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'}})
+    return fetch(url, {method: 'POST', body: parts.join('&'), credentials: 'same-origin',
+                       headers: {'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'}})
       .then(function(r){
         return r.text().then(function(t){
           var j = null;
@@ -1751,6 +1756,18 @@ function bind(root){
     ph();
     marks(verdict);
     tell(verdict);
+    stateTell();
+  }
+  /* 대화 ⋮ 메뉴에 알린다(이슈 #20061, `web/talkmenu.js`) — 메뉴가 보는 것(판정 종류·첫 낱말·끄는 중 같은 덧말·받는 세션·띄우기
+     갈래·저장 옵션·이슈에 산 세션)이 바뀔 때만 `tk:state`. 사건을 못 내는 자리(시험 대역 DOM)는 건너뛴다 */
+  var stateKey = null;
+  function stateTell(){
+    if (!talk || !verdict) return;
+    var d = frag ? frag.dataset : {};
+    var k = [verdict.kind, verdict.w, sig && sig.sub, sid(), d.relaunch, d.opts, d.ilive].join('|');
+    if (k === stateKey) return;
+    stateKey = k;
+    if (typeof root.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') root.dispatchEvent(new win.CustomEvent('tk:state'));
   }
   /* 점 — 모양은 어디서나 같고 움직이는 자리는 하나다. 넓은 창은 지금 줄, 폰은 흐름 끝이 보이면 흐름 끝, 올려 읽는 중이거나 흐름 끝에
      점이 없으면 머리다. 안 움직이는 자리는 점과 테를 선 채로 둔다 — 어느 순간에 봐도 모양이 보인다 */
@@ -1898,12 +1915,13 @@ function bind(root){
     });
     return out;
   }
-  /* ⋮ 메뉴 아래 줄 — 모델 줄(`.sc-sl`, 추가·삭제 줄 수는 뺀다)과 배경 서브에이전트 줄(`.sc-sub`) */
+  /* ⋮ 메뉴 아래 줄 — 모델 줄(`.sc-sl`)의 사용량(모델 이름은 「모델 바꾸기」 줄이 진다 — 이슈 #20061, 추가·삭제 줄 수도 뺀다)과
+     배경 서브에이전트 줄(`.sc-sub`) */
   function footText(){
     var sl = q1(subslot, '.sc-sl'), parts = [];
     Array.prototype.forEach.call(sl ? sl.children || [] : [], function(c){
       var t = String(c.textContent || '').trim();
-      if (t && !has(c, 'sl-ln')) parts.push(t);
+      if (t && !has(c, 'sl-ln') && !has(c, 'sl-m')) parts.push(t);
     });
     var sub = q1(subslot, '.sc-sub');
     return [parts.join(' · '), sub ? String(sub.textContent || '').trim() : ''].filter(Boolean).join('\n');
@@ -1968,27 +1986,54 @@ function bind(root){
   });
   /* 숨은 「대화 목록」 머리 단추가 하던 일 — 그 단추를 누른다(열기·닫기·시트는 `web/talklist.js` 몫) */
   function tlOpen(){ var b = q1(root, '.tk-tl'); if (b && b.click) b.click(); }
-  /* ⋮ 메뉴 — 바깥 누름·Esc·항목 고름에 닫힌다. 여는 즉시 첫 항목에 초점, ↑↓ 로 옮긴다 */
-  function items(){ return Array.prototype.slice.call(qa(bar.menu, '[role=menuitem]')); }
-  function menuSet(on, refocus){
-    if (!bar.menu || !bar.more || bar.menu.hidden === !on) return;
-    bar.menu.hidden = !on;
-    bar.more.setAttribute('aria-expanded', on ? 'true' : 'false');
-    if (on) { barSync(); var f = items()[0]; if (f && f.focus) f.focus(); }
-    else if (refocus && bar.more.focus) bar.more.focus();
+  /* ⋮ 메뉴 — 바깥 누름·Esc·항목 고름에 닫힌다. 폰 머리 ⋮(`.tk-more`)와 데스크톱 머리 ⋮(`.tk-dmore`, 이슈 #20061 결정 19)가 같은
+     메뉴를 열고, 연 단추에 `aria-expanded` 를 달아 닫을 때 그 단추로 초점을 돌린다. 손가락·마우스로 열면(`click` 의 `detail > 0`)
+     초점은 메뉴 그릇, 자판으로 열면(`detail === 0`) 보이는 첫 줄이다 — 첫 줄이 「골라진 것」으로 읽히지 않게(10절). ↑↓ 로 옮긴다.
+     줄은 `.tk-mi` 가운데 `hidden` 이 아닌 것이고, 넓은 창은 CSS 가 숨기는 옮겨 가기 묶음(`.tk-mg2`)을 뺀다(초점이 안 가는 줄에서
+     ↑↓ 가 멈추지 않게) */
+  bar.dmore = talk ? q1(root, '.tk-dmore') : null;
+  bar.opener = null;
+  function items(){
+    var wide = !(phone && phone.matches);
+    return Array.prototype.filter.call(qa(bar.menu, '.tk-mi'), function(x){ return !x.hidden && !(wide && has(x, 'tk-mg2')); });
   }
-  if (bar.more && bar.menu) {
-    bar.more.addEventListener('click', function(){ menuSet(bar.menu.hidden); });
-    /* 항목을 고르면 닫는다 — 항목의 일은 뿌리 위임(`data-act`)·`talkzoom.js`(`data-fzopen`)·링크가 한다 */
+  function menuSet(on, refocus, key, by){
+    if (!bar.menu || bar.menu.hidden === !on) return;
+    var b = on ? (by || bar.more || bar.dmore) : bar.opener;
+    bar.menu.hidden = !on;
+    if (bar.opener && bar.opener !== b) bar.opener.setAttribute('aria-expanded', 'false');
+    if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false');
+    bar.opener = on ? b : null;
+    if (on) {
+      barSync();
+      var f = key ? items()[0] : bar.menu;
+      if (f && f.focus) f.focus();
+    } else if (refocus && b && b.focus) b.focus();
+  }
+  function opener(b){
+    if (b) b.addEventListener('click', function(e){
+      var open = bar.menu.hidden || bar.opener !== b;
+      if (!bar.menu.hidden) menuSet(false);
+      if (open) menuSet(true, false, !(e && e.detail > 0), b);
+    });
+  }
+  function inOpener(t){ return [bar.more, bar.dmore].some(function(b){ return b && b.contains && b.contains(t); }); }
+  if (bar.menu) {
+    opener(bar.more);
+    opener(bar.dmore);
+    /* 항목을 고르면 닫는다 — 항목의 일은 뿌리 위임(`data-act` — `web/talkmenu.js` 도 뿌리에서 받는다)·링크가 한다. 쉬는 줄
+       (`aria-disabled`)은 닫지 않는다 */
     bar.menu.addEventListener('click', function(e){
-      var it = e.target && e.target.closest ? e.target.closest('[role=menuitem]') : null;
-      if (it) menuSet(false);
+      var it = e.target && e.target.closest ? e.target.closest('[role=menuitem],[role=menuitemcheckbox]') : null;
+      if (it && it.getAttribute('aria-disabled') !== 'true') menuSet(false);
     });
     bar.menu.addEventListener('keydown', function(e){
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       var l = items(), i = l.indexOf(document.activeElement);
       e.preventDefault();
-      i = e.key === 'ArrowDown' ? (i + 1) % l.length : (i - 1 + l.length) % l.length;
+      if (!l.length) return;
+      /* 그릇에 초점이 있으면(손가락으로 열었다) ↓ 는 첫 줄, ↑ 는 끝 줄 */
+      i = e.key === 'ArrowDown' ? (i + 1) % l.length : i < 0 ? l.length - 1 : (i - 1 + l.length) % l.length;
       if (l[i] && l[i].focus) l[i].focus();
     });
   }
@@ -2125,7 +2170,7 @@ function bind(root){
   if (talk && document.addEventListener) {
     document.addEventListener('pointerdown', function(e){
       var t = e.target;
-      if (bar.menu && !bar.menu.hidden && !bar.menu.contains(t) && !bar.more.contains(t)) menuSet(false);
+      if (bar.menu && !bar.menu.hidden && !bar.menu.contains(t) && !inOpener(t)) menuSet(false);
       if (bar.lp && !bar.lp.hidden && !bar.lp.contains(t) && !(btn && btn.contains(t))) lpSet(false);
       if (bar.drawer && !bar.drawer.hidden && !bar.drawer.contains(t) && !bar.plus.contains(t)
           && !(sheet && sheet.contains && sheet.contains(t))) drawerSet(false);
@@ -2139,6 +2184,24 @@ function bind(root){
       e.preventDefault(); e.stopPropagation();
     }, true);
   }
+  /* 대화 ⋮ 메뉴가 쓰는 손(이슈 #20061, `web/talkmenu.js`) — 대화 면 뿌리에만. `post` 는 폼 토큰을 싣는 POST, `op` 는 받는 세션의
+     조작(`…/sessionchat/<name>`), `kill` 은 있는 끄기 확인 칸(첫 초점 [취소]), `state` 는 메뉴가 판단할 지금 사실이다 — 판정
+     (`kind`·`w`·`lost`), 신호 덧말(`sub` — 끄는 중·멈추는 중), 받는 세션, 받는 세션 칩의 회차 수(`round`), 조각 뿌리 사실(저장 옵션
+     `opts`·띄우기 갈래 `relaunch`·세션 모델 `sm`·`se`·이슈에 산 세션 `ilive`), 바닥 모델 글(`head`), 도는 도구 이름(`tools`), 배경
+     작업 수(`bgN`), 백그라운드 작업 중(`shell`), 안 읽은 글 수(`unread`) */
+  function menuState(){
+    var v = verdict || {}, d = frag ? frag.dataset : {};
+    var who = q1(q1(whoslot, '.tk-who'), '.n'), rn = parseInt(String(who ? who.textContent : '').replace(/[^0-9]/g, ''), 10);
+    var slm = q1(subslot, '.sl-m'), kd = q1(midslot, '.sc-killdata'), unread = [];
+    if (kd && typeof kd.getAttribute === 'function') { try { unread = JSON.parse(kd.getAttribute('data-unread') || '[]'); } catch (x) { unread = []; } }
+    return {kind: v.kind || '', w: v.w || '', sub: (sig && sig.sub) || '', lost: !!v.lost, sid: sid(), round: isNaN(rn) ? 0 : rn,
+            opts: d.opts || '', relaunch: d.relaunch || '', sm: d.sm || '', se: d.se || '', ilive: d.ilive === '1',
+            head: slm ? String(slm.textContent || '').trim() : '',
+            tools: ((sig && sig.tools) || []).map(function(t){ return t.name; }), bgN: sig && sig.subs ? sig.subs.n : 0,
+            shell: v.kind === 'shell', unread: unread && unread.length ? unread.length : 0};
+  }
+  if (talk) root.scApi = {post: post, op: function(name, data){ return op(name, data); }, refresh: refresh,
+                          kill: function(){ openConfirm({}); }, state: menuState};
   look();
 
   /* 탭이 숨으면 주기와 시간 제한을 멈추고 기다리는 요청을 끊는다(기다리지 않는 요청은 곧 오니 둔다). 다시 보이면 기다리지 않는

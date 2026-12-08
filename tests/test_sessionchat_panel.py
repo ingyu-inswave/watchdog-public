@@ -40,9 +40,11 @@ def test_talk_face_carries_the_dock_form_with_the_script_once(conn, monkeypatch)
     assert sum('accept="image/*"' in f for f in files) == 2
     assert any("accept=" not in f and 'name="img"' not in f for f in files)
     assert '<span class="sc-lab">파일</span>' in html
-    # 붙박이(이슈 #2112): 새 줄 칩 · 알림 줄 · 확인 칸 · 머리 칸 자리 · 지금 줄 자리 · 작성칸. 처음 지금 줄은 「불러오는 중」이다
+    # 붙박이(이슈 #2112): 새 줄 칩 · 알림 줄(#20061 ⋮ 메뉴 알림 줄이 바로 위) · 확인 칸 · 머리 칸 자리 · 지금 줄 자리 · 작성칸.
+    # 처음 지금 줄은 「불러오는 중」이다
     dock = html[html.index('<div class="sc-dockwrap">'):]
     assert dock.startswith('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'
+                           '<div class="tk-noteslot" role="status"></div>'
                            '<div class="sc-noteslot"></div><div class="sc-confirmslot"></div>')
     assert dock.index('data-kind="loading"') < dock.index("<form ")
     assert "불러오는 중" in dock and "기록과 상태를 받는 중" in dock

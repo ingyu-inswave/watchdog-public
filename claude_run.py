@@ -808,6 +808,102 @@ def rename_session(bg_id, issue_no, jobs_dir=None):
     return _write_state(path, state)
 
 
+def _read_respawn_flags(bg_id):
+    """`(경로, state, respawnFlags)` — 못 읽으면 None. 잡 파일이 없거나 JSON 이 아니거나 최상위가 dict 가 아니거나
+    `respawnFlags` 가 문자열 리스트가 아니면 전부 None(fail closed)."""
+    path = job_path(bg_id, "state.json")
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    flags = state.get("respawnFlags")
+    if not isinstance(flags, list) or not all(isinstance(x, str) for x in flags):
+        return None
+    return path, state, flags
+
+
+def _flag_span(flags, i, name):
+    """`flags[i]` 가 `name` 플래그면 `(값, 차지한 칸 수, 등호 꼴인가)`, 아니면 None. 값이 없거나 다음 칸이 또 다른
+    플래그(`-` 로 시작)면 값은 None 이고 1칸만 차지한다."""
+    f = flags[i]
+    if f == name:
+        if i + 1 < len(flags) and not flags[i + 1].startswith("-"):
+            return flags[i + 1], 2, False
+        return None, 1, False
+    if f.startswith(name + "="):
+        return f[len(name) + 1:], 1, True
+    return None
+
+
+def respawn_opts(bg_id):
+    """멈춘 세션이 깨어날 때 쓸 모델·effort — `state.json` 의 `respawnFlags` 에서 `--model`·`--effort` 만 읽는다
+    (`--x v`·`--x=v` 두 꼴). `{"model": str|None, "effort": str|None}`, 못 읽으면 None. 같은 플래그가 둘이면 첫 값.
+    비지원 경로 읽기다(`rename_session` 과 같은 예외, 이슈 #20061)."""
+    got = _read_respawn_flags(bg_id)
+    if got is None:
+        return None
+    flags = got[2]
+    out = {}
+    for key, name in (("model", "--model"), ("effort", "--effort")):
+        out[key] = None
+        i = 0
+        while i < len(flags):
+            span = _flag_span(flags, i, name)
+            if span is not None:
+                out[key] = span[0]
+                break
+            i += 1
+    return out
+
+
+def _with_pair(flags, name, value):
+    """`flags` 에서 `name` 짝을 `value` 로 바꾼 새 리스트. 있으면 첫 자리에서 그 꼴(`--x v`·`--x=v`)로 값만 바꾸고
+    같은 플래그의 둘째 이후는 지운다. 없으면 `value` 가 있을 때 끝에 `[name, value]` 를 붙인다. `value` 가 None 이면 짝을 지운다."""
+    out, seen, i = [], False, 0
+    while i < len(flags):
+        span = _flag_span(flags, i, name)
+        if span is None:
+            out.append(flags[i])
+            i += 1
+            continue
+        _val, width, eq = span
+        i += width
+        if seen or value is None:
+            continue
+        seen = True
+        out.extend([f"{name}={value}"] if eq else [name, value])
+    if not seen and value is not None:
+        out.extend([name, value])
+    return out
+
+
+def set_respawn_opts(bg_id, model, effort):
+    """멈춘 세션의 저장 옵션에서 `--model`·`--effort` 두 짝만 고친다 — 나머지 플래그와 `state.json` 의 다른 칸은 그대로.
+    `None` 은 그 짝을 뺀다(계정 기본값). 값이 `MODELS`·`EFFORT_LEVELS` 밖이면 쓰기 전에 `ValueError`. 못 읽으면 False
+    (파일 그대로), 썼으면 True. 이미 있는 짝은 그 자리 그 꼴로 값만 바꾸고, 없는 짝은 끝에 붙인다.
+
+    **비지원 경로다**(`rename_session` 과 같은 예외) — 이슈 #20061 실측: 멈춘 세션의 이 두 칸을 고치고
+    `--bg --resume <uuid> <글>` 로 깨우면 같은 id·같은 맥락으로 새 모델이 답한다. 인자로 옵션을 주면 새 id 사본이 뜬다.
+    `--model` 없이 띄운 세션도 `["--model","opus"]` 가 저장돼 있고, 짝을 끝에 붙여도 같은 id 로 깨어난다(실측)."""
+    if model is not None and model not in MODELS:
+        raise ValueError(f"model {model!r} not in {MODELS}")
+    if effort is not None and effort not in EFFORT_LEVELS:
+        raise ValueError(f"effort {effort!r} not in {EFFORT_LEVELS}")
+    got = _read_respawn_flags(bg_id)
+    if got is None:
+        return False
+    path, state, flags = got
+    flags = _with_pair(flags, "--model", model)
+    flags = _with_pair(flags, "--effort", effort)
+    state["respawnFlags"] = flags
+    return _write_state(path, state)
+
+
 def _write_state(path, state):
     """`state.json` 을 통째로 갈아 끼운다 — 임시 파일 + `os.replace`.
 

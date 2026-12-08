@@ -3428,6 +3428,20 @@ def set_sched(conn, iid, mode):
     return True
 
 
+def unpin_chain(conn, iid):
+    """사슬 고정 해제 — `iid` 가 든 사슬의 고정 구성원을 전부 풀고 `{번호: 풀기 전 pin_rank}` 를 돌려준다(이슈 #20061).
+
+    고정은 사슬 단위로 보인다(구성원 하나라도 고정이면 접힌 행이 고정) — 표시 행만 풀면 숨은 구성원의 고정 때문에 행이 고정
+    구획에 남는다. 목록 시트(`issues.handle_pin` `on=0`), 끌어 옮기기(`issues._bucket_commit`), 대화 ⋮(`talkacts.pin`)가 이
+    함수 하나를 부른다 — 규칙을 한 곳에 둬 세 입구가 다르게 풀지 않게 한다. 돌려준 차례는 되돌리기(다시 고정)가 싣는다."""
+    ranks = {}
+    for m in chain_of(conn, chain_root_id(conn, iid)):
+        if m["pinned"]:
+            ranks[m["id"]] = m["pin_rank"]
+            set_pinned(conn, m["id"], 0)
+    return ranks
+
+
 def set_pinned(conn, iid, flag):
     """PIN 토글(이슈 #70 8항). 반영은 `/issues` 렌더 계층에서만 한다 —
     `_ORDER` 에 넣지 않는 것이 계약이다: 그 정렬은 plan 예측 큐 같은 여러 화면이
@@ -3450,6 +3464,14 @@ def set_pinned(conn, iid, flag):
         cur = conn.execute("UPDATE issue SET pinned=0, pin_rank=NULL WHERE id=?", (iid,))
     conn.commit()
     return cur.rowcount > 0
+
+
+def set_pin_rank(conn, iid, rank):
+    """고정 이슈의 `pin_rank` 만 정한다(이슈 #20061) — 고정 해제가 지운 끌기 차례를 되돌리기가 다시 실어 보낼 때 쓴다.
+    고정이 아닌 이슈는 건드리지 않는다(False). `updated` 는 안 건드린다(`set_pinned` 와 같은 까닭)."""
+    cur = conn.execute("UPDATE issue SET pin_rank=? WHERE id=? AND pinned=1", (int(rank), iid))
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def pin_order(conn, ids):

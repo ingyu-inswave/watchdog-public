@@ -5461,9 +5461,7 @@ def _bucket_commit(conn, sid, plan):
             # 하나라도 핀이면 접힌 행이 핀). 표시 행만 풀면 숨은 구성원의 핀
             # 때문에 행이 고정 구획에 그대로 남아, 끌어낸 결과가 화면에 안
             # 나타난다("먹지 않았다"로 읽힌다).
-            for m in tracker.chain_of(conn, tracker.chain_root_id(conn, sid)):
-                if m["pinned"]:
-                    tracker.set_pinned(conn, m["id"], 0)
+            tracker.unpin_chain(conn, sid)
             # 사슬을 다시 걷는다 — _bucket_gate 가 걷은 것은 그 사이에
             # 낡았을 수 있고(gate→reorder→commit 사이 다른 writer), 이
             # 순회는 pinned 인 행에만 UPDATE 를 쏘므로 값이 싸다.
@@ -7606,9 +7604,7 @@ def handle_pin(iid, form):
                 return 404, ui.page("이슈", ui.empty("없는 이슈다"),
                                     active="/issues"), ""
             if on == "0":
-                for m in tracker.chain_of(conn, tracker.chain_root_id(conn, iid)):
-                    if m["pinned"]:
-                        tracker.set_pinned(conn, m["id"], 0)
+                tracker.unpin_chain(conn, iid)
             elif on == "1":
                 tracker.set_pinned(conn, iid, 1)
             else:
